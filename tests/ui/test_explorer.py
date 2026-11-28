@@ -1381,3 +1381,18 @@ class TestFoldersOnTheRight:
         assert panel.go_to_crumb(2)
         _settle(panel)
         assert _tree_place(panel) == str(deep_sounds / "爆発")
+
+    def test_an_ampersand_in_a_crumb_is_shown_as_is(
+        self, panel: ExplorerPanel, deep_sounds: Path
+    ) -> None:
+        # 壊れると、名前に & のあるフォルダの段のボタンが & を押し所の印として読み、「AB」と出る
+        _touch(deep_sounds / "A&B" / "中" / "ポン.wav")
+        panel.register(str(deep_sounds), CATEGORY_SOUND_EFFECT)
+        _settle(panel)
+        assert panel.open_folder(str(deep_sounds / "A&B" / "中"))
+        _settle(panel)
+        assert panel.location_text() == "効果音 › 効果音 › A&B › 中"
+        assert panel._crumb_buttons[2].text() == "A&&B"
+        panel._crumb_buttons[2].click()
+        _settle(panel)
+        assert _tree_place(panel) == str(deep_sounds / "A&B")

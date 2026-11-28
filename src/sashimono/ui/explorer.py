@@ -1369,7 +1369,7 @@ class ExplorerPanel(QWidget):
     def open_folder(self, path: str) -> bool:
         """木で登録したフォルダ（か、その下のフォルダ）を選ぶ"""
         target = os.path.normcase(os.path.normpath(path))
-        found = self._find_node(target)
+        found = self._find_node(target, path)
         if found is None:
             return False
         self._tree.setCurrentItem(found)
@@ -1386,7 +1386,7 @@ class ExplorerPanel(QWidget):
         item = self._tree.currentItem()
         found: QTreeWidgetItem | None = None
         if item is not None and _is_folder_node(item):
-            found = self._descend(item, target)
+            found = self._descend(item, target, str(path))
         elif item is not None:
             # 分類の根とお気に入りの根 並べたフォルダはその子（登録したフォルダ・お気に入り）
             # 先に子そのものと同じ場所を探す お気に入りに A と A/B があるとき、A の下から辿ると
@@ -1399,7 +1399,7 @@ class ExplorerPanel(QWidget):
             for child in children:
                 if found is not None:
                     break
-                found = self._descend(child, target) if child is not None else None
+                found = self._descend(child, target, str(path)) if child is not None else None
         if found is None:
             return self.open_folder(str(path))
         self._tree.setCurrentItem(found)
@@ -1502,7 +1502,8 @@ class ExplorerPanel(QWidget):
                 self._crumb_layout.addWidget(self._crumb_label(label, height))
                 continue
             button = QToolButton(self._crumbs)
-            button.setText(label)
+            # ボタンの & は次の字を押し所の印にする フォルダ名の & を重ねないと「A&B」が「AB」と出る
+            button.setText(label.replace("&", "&&"))
             button.setAutoRaise(True)
             # 説明は段によらず同じにする 操作の台帳（ai/ledger.py）は字と説明で 1 行に当てるので、
             # 段の名前を説明に入れると、フォルダの名前ごとに別の操作として数えられる
@@ -1661,7 +1662,7 @@ class ExplorerPanel(QWidget):
             if category_root is not None:
                 self._tree.setCurrentItem(category_root)
         elif current is not None and current[1]:
-            found = self._find_node(os.path.normcase(os.path.normpath(current[1])))
+            found = self._find_node(os.path.normcase(os.path.normpath(current[1])), current[1])
             if found is not None:
                 self._tree.setCurrentItem(found)
 
@@ -1708,7 +1709,7 @@ class ExplorerPanel(QWidget):
                 return item
         return None
 
-    def _find_node(self, target: str) -> QTreeWidgetItem | None:
+    def _find_node(self, target: str, original: str = "") -> QTreeWidgetItem | None:
         """場所の木の項目 まだ開いていない下のフォルダは、辿りながら開く
 
         登録したフォルダの下を先に探す お気に入りのフォルダは登録したフォルダの中にもあるので、
@@ -1721,12 +1722,19 @@ class ExplorerPanel(QWidget):
                 continue
             for index in range(root.childCount()):
                 child = root.child(index)
-                found = self._descend(child, target) if child is not None else None
+                found = self._descend(child, target, original) if child is not None else None
                 if found is not None:
                     return found
         return None
 
-    def _descend(self, item: QTreeWidgetItem, target: str) -> QTreeWidgetItem | None:
+    def _descend(
+        self, item: QTreeWidgetItem, target: str, original: str = ""
+    ) -> QTreeWidgetItem | None:
+        """``target`` は比べるための正規化した文字列 ``original`` は名前の大文字と小文字を残した物
+
+        まだ読んでいない段の項目を作るときは ``original`` から名前を取る 正規化した文字から作ると、
+        場所の表示と木に「A&B」が「a&b」と出る
+        """
         node = item.data(0, _NODE)
         if not isinstance(node, tuple):
             return None
@@ -1739,17 +1747,19 @@ class ExplorerPanel(QWidget):
         # （読むのは裏 前回の場所を開くたびに、応答の遅い登録先を画面のスレッドで待たない）
         self._expand(item)
         item.setExpanded(True)
-        step = Path(target).relative_to(here).parts[0] if here != target else ""
+        depth = len(Path(here).parts)
+        named = Path(os.path.normpath(original or target)).parts
+        step = named[depth] if here != target and len(named) > depth else ""
         for index in range(item.childCount()):
             child = item.child(index)
-            found = self._descend(child, target) if child is not None else None
+            found = self._descend(child, target, original) if child is not None else None
             if found is not None:
                 return found
         if not step:
             return None
         child = self._folder_item(node[0], Path(node[1]) / step)
         item.addChild(child)
-        return self._descend(child, target)
+        return self._descend(child, target, original)
 
     def _folder_item(self, owner: str, directory: Path) -> QTreeWidgetItem:
         child = QTreeWidgetItem([directory.name])
