@@ -339,6 +339,11 @@ class TestPanel:
         panel.set_project(remembered)
         assert bar.has_mark()
         assert bar.clear_button.isEnabled()
+        # 選びを外して隠したときも印を戻す 壊れると、入口が無いのに前の素材の「既定あり」が残る
+        panel.set_selection(())
+        assert bar.isHidden()
+        assert not bar.has_mark()
+        assert not bar.clear_button.isEnabled()
 
     def test_the_buttons_name_the_clip_and_the_media(
         self, qt_application: QApplication, video_media: MediaItem

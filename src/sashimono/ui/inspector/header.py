@@ -325,12 +325,14 @@ class MediaDefaultsBar(QWidget):
         """``clip_id`` のクリップと素材 ``media`` の入口を出す どちらかが ``None`` なら隠す"""
         self._clip_id = clip_id
         self._media = media
+        # 隠すときも印とボタンを戻す 前の素材の「既定あり」が残ると、入口が無いのに
+        # has_mark が真になる
+        remembered = media is not None and media.defaults is not None
+        self._mark.setVisible(remembered)
+        self._clear.setEnabled(remembered)
         if clip_id is None or media is None:
             self.hide()
             return
-        remembered = media.defaults is not None
-        self._mark.setVisible(remembered)
-        self._clear.setEnabled(remembered)
         self.show()
 
     def _on_remember(self) -> None:
