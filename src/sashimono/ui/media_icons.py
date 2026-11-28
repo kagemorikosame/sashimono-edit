@@ -14,7 +14,14 @@ from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPainterPath, QPen, Q
 
 from sashimono.ui.theme import Colors
 
-__all__ = ["GRID_ICON_SIZE", "LIST_ICON_SIZE", "audio_icon", "pending_icon", "thumbnail_icon"]
+__all__ = [
+    "GRID_ICON_SIZE",
+    "LIST_ICON_SIZE",
+    "audio_icon",
+    "folder_icon",
+    "pending_icon",
+    "thumbnail_icon",
+]
 
 #: 一覧表示の行の頭に出す絵の大きさ 16:9 にそろえる 素材ごとに縦横比が違う絵を
 #: そのまま出すと、行ごとに文字の始まる位置がずれて読みにくい
@@ -82,6 +89,31 @@ def pending_icon() -> QIcon:
     triangle.lineTo(QPointF(center_x - 10, center_y + 14))
     triangle.closeSubpath()
     painter.fillPath(triangle, Colors.CLIP_LABEL)
+    painter.end()
+    return QIcon(canvas)
+
+
+def folder_icon() -> QIcon:
+    """フォルダの印（エクスプローラーの中身の頭に並べる #554）
+
+    素材と同じ 16:9 の大きさで描く OS の印（``SP_DirIcon``）は小さい絵しか持たず、
+    アイコン表示では大きな枠の真ん中に小さく出て、素材の絵と並べると欠けて見える
+    """
+    canvas = _canvas(GRID_ICON_SIZE)
+    painter = QPainter(canvas)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    width, height = GRID_ICON_SIZE.width(), GRID_ICON_SIZE.height()
+    # 素材の印より一回り小さく描き、枠いっぱいの素材の絵と取り違えないようにする
+    left, top, right, bottom = width * 0.28, height * 0.18, width * 0.72, height * 0.84
+    tab = QPainterPath(QPointF(left, top + 6))
+    tab.lineTo(QPointF(left, top))
+    tab.lineTo(QPointF(left + (right - left) * 0.4, top))
+    tab.lineTo(QPointF(left + (right - left) * 0.48, top + 6))
+    tab.closeSubpath()
+    painter.setPen(QPen(Colors.FOLDER_BORDER, 2))
+    painter.setBrush(Colors.FOLDER)
+    painter.drawPath(tab)
+    painter.drawRoundedRect(QRectF(left, top + 6, right - left, bottom - top - 6), 4, 4)
     painter.end()
     return QIcon(canvas)
 

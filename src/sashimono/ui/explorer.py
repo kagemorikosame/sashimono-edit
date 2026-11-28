@@ -120,7 +120,13 @@ from sashimono.engine.audio.library_sound import (
     still_of,
 )
 from sashimono.ui.flow_layout import FlowLayout, narrow_combo
-from sashimono.ui.media_icons import GRID_ICON_SIZE, audio_icon, pending_icon, thumbnail_icon
+from sashimono.ui.media_icons import (
+    GRID_ICON_SIZE,
+    audio_icon,
+    folder_icon,
+    pending_icon,
+    thumbnail_icon,
+)
 from sashimono.ui.theme import Colors
 
 __all__ = [
@@ -181,6 +187,12 @@ _ID = Qt.ItemDataRole.UserRole + 2
 _UNDER = Qt.ItemDataRole.UserRole + 3
 #: お気に入りか（アイコン表示で名前の頭に印を出す）
 _FAV = Qt.ItemDataRole.UserRole + 4
+#: フォルダの行か（#554） フォルダの行は置かず・下見せず、ダブルクリックと Enter で中へ入る
+_DIR = Qt.ItemDataRole.UserRole + 5
+#: フォルダの行の種類の欄
+_FOLDER_KIND = "フォルダ"
+#: 場所の表示の段のボタンの説明
+_CRUMB_TIP = "押すとこの段へ戻る"
 
 #: 木の項目の持つ物 （登録したフォルダの場所, 開いたフォルダの場所） 分類の根は分類の名前
 _NODE = Qt.ItemDataRole.UserRole
@@ -415,7 +427,15 @@ class _FileModel(QStandardItemModel):
     def mimeData(self, indexes: Sequence[QModelIndex]) -> QMimeData:  # noqa: N802 - Qt の命名規約
         mime = QMimeData()
         rows = sorted({index.row() for index in indexes})
-        mime.setUrls([QUrl.fromLocalFile(str(self.item(row, _NAME).data(_PATH))) for row in rows])
+        # フォルダの行は載せない タイムラインはフォルダの URL を受けると中を読み込もうとし、
+        # 置くつもりの無い素材までまとめて置かれる（フォルダの行は引けないようにもしてある）
+        mime.setUrls(
+            [
+                QUrl.fromLocalFile(str(self.item(row, _NAME).data(_PATH)))
+                for row in rows
+                if not self.item(row, _NAME).data(_DIR)
+            ]
+        )
         return mime
 
     def supportedDragActions(self) -> Qt.DropAction:  # noqa: N802 - Qt の命名規約
@@ -424,11 +444,26 @@ class _FileModel(QStandardItemModel):
 
 
 class _SortProxy(QSortFilterProxyModel):
-    """列の見出しで並べ替える 数の列は数で並べる（文字で並べると 10 秒が 9 秒の前に来る）"""
+    """列の見出しで並べ替える 数の列は数で並べる（文字で並べると 10 秒が 9 秒の前に来る）
+
+    フォルダの行はどの列・どちら向きで並べても頭に名前の順で置く（#554） ファイルと混ぜると、
+    長さで並べ替えたときにフォルダが一覧の途中へ散り、中へ入る口を探すことになる
+    """
 
     def lessThan(  # noqa: N802 - Qt の命名規約
         self, left: QModelIndex | QPersistentModelIndex, right: QModelIndex | QPersistentModelIndex
     ) -> bool:
+        source = self.sourceModel()
+        left_name = source.index(left.row(), _NAME)
+        right_name = source.index(right.row(), _NAME)
+        left_dir, right_dir = bool(left_name.data(_DIR)), bool(right_name.data(_DIR))
+        # 逆向きの並べ替えでは Qt がこの答えを裏返して並べる その分を先に裏返しておく
+        descending = self.sortOrder() == Qt.SortOrder.DescendingOrder
+        if left_dir != right_dir:
+            return left_dir != descending
+        if left_dir:
+            a, b = left_name.data(_SORT), right_name.data(_SORT)
+            return bool(b < a) if descending else bool(a < b)
         a, b = left.data(_SORT), right.data(_SORT)
         if a is None:
             return b is not None
@@ -895,6 +930,7 @@ class ExplorerPanel(QWidget):
         self._peaks: dict[str, np.ndarray] = {}
         self._audio_icon = audio_icon()
         self._pending_icon = pending_icon()
+        self._folder_icon = folder_icon()
 
         self._worker = _Worker(self)
         self._worker.finished.connect(self._on_worker)
@@ -949,8 +985,25 @@ class ExplorerPanel(QWidget):
         left_layout.addWidget(self._tree, 1)
 
         # --- 右の上 道具の帯と中身 ---
-        self._crumbs = QLabel(self)
-        self._crumbs.setTextFormat(Qt.TextFormat.PlainText)
+        # 場所の表示は段ごとに押せる（#554） 押すとその段へ戻る 文字だけだと、戻るのに左の木を
+        # 探して押すことになる
+        self._crumbs = QWidget(self)
+        self._crumb_layout = FlowLayout(self._crumbs, spacing=2)
+        self._crumb_text = ""
+        self._crumb_buttons: list[QToolButton] = []
+        self._crumb_shown: list[tuple[str, tuple[str, str]]] = []
+        # 押しボタンにする 配色の決まりは押しボタンにだけ押せないときの色があり、道具のボタンだと
+        # 根で押せなくなっても見た目が変わらない
+        self._up_button = QPushButton("上へ", self)
+        self._up_button.setToolTip(
+            "1 つ上のフォルダへ戻る（Backspace） "
+            "登録したフォルダとお気に入りのフォルダより上へは出ない"
+        )
+        self._up_button.clicked.connect(self.go_up)
+        crumb_row = QHBoxLayout()
+        crumb_row.setContentsMargins(0, 0, 0, 0)
+        crumb_row.addWidget(self._up_button, 0, Qt.AlignmentFlag.AlignTop)
+        crumb_row.addWidget(self._crumbs, 1)
         self._filter = QLineEdit(self)
         self._filter.setPlaceholderText("名前で絞り込む（下のフォルダも探す）")
         self._filter.textChanged.connect(self._show_files)
@@ -1040,7 +1093,7 @@ class ExplorerPanel(QWidget):
         browse_layout = QVBoxLayout(browse)
         browse_layout.setContentsMargins(0, 0, 0, 0)
         browse_layout.setSpacing(4)
-        browse_layout.addWidget(self._crumbs)
+        browse_layout.addLayout(crumb_row)
         browse_layout.addWidget(self._filter)
         browse_layout.addLayout(view_row)
         browse_layout.addWidget(self._views, 1)
@@ -1257,11 +1310,17 @@ class ExplorerPanel(QWidget):
         self._tree_lister.close()
 
     def visible_files(self) -> list[Path]:
-        """中身に出ている行のファイル（今の並びで）"""
+        """中身に出ている行のファイル（今の並びで） 頭に並べたフォルダは入れない"""
         return [
-            Path(str(self._proxy.index(row, _NAME).data(_PATH)))
-            for row in range(self._proxy.rowCount())
+            Path(str(index.data(_PATH))) for index in self._name_indexes() if not index.data(_DIR)
         ]
+
+    def visible_folders(self) -> list[Path]:
+        """中身の頭に並べたフォルダ（今の並びで）"""
+        return [Path(str(index.data(_PATH))) for index in self._name_indexes() if index.data(_DIR)]
+
+    def _name_indexes(self) -> list[QModelIndex]:
+        return [self._proxy.index(row, _NAME) for row in range(self._proxy.rowCount())]
 
     def cell(self, path: Path, column: int) -> str:
         """その行のその列に出ている文字（試験と写真で使う）"""
@@ -1302,8 +1361,10 @@ class ExplorerPanel(QWidget):
         return count
 
     def selected_files(self) -> list[Path]:
+        """選んだ行のファイル フォルダの行は入れない（置く・下見・読み込むの対象にしない）"""
         rows = sorted({index.row() for index in self._table.selectionModel().selectedRows()})
-        return [Path(str(self._proxy.index(row, _NAME).data(_PATH))) for row in rows]
+        names = [self._proxy.index(row, _NAME) for row in rows]
+        return [Path(str(index.data(_PATH))) for index in names if not index.data(_DIR)]
 
     def open_folder(self, path: str) -> bool:
         """木で登録したフォルダ（か、その下のフォルダ）を選ぶ"""
@@ -1314,11 +1375,143 @@ class ExplorerPanel(QWidget):
         self._tree.setCurrentItem(found)
         return True
 
+    def enter_folder(self, path: Path | str) -> bool:
+        """中身に並べたフォルダへ入る 木の選びもそこへ動く（#554）
+
+        今の木の項目の下から辿る（:meth:`open_folder` と同じく、まだ開いていない段は辿りながら
+        開く） 木の頭から探すと、お気に入りのフォルダの中で入ったのに登録したフォルダの下へ
+        移り、〔上へ〕でお気に入りの外まで戻れてしまう
+        """
+        target = os.path.normcase(os.path.normpath(str(path)))
+        item = self._tree.currentItem()
+        found: QTreeWidgetItem | None = None
+        if item is not None and _is_folder_node(item):
+            found = self._descend(item, target)
+        elif item is not None:
+            # 分類の根とお気に入りの根 並べたフォルダはその子（登録したフォルダ・お気に入り）
+            for index in range(item.childCount()):
+                child = item.child(index)
+                found = self._descend(child, target) if child is not None else None
+                if found is not None:
+                    break
+        if found is None:
+            return self.open_folder(str(path))
+        self._tree.setCurrentItem(found)
+        self._tree.scrollToItem(found)
+        return True
+
+    def go_up(self) -> bool:
+        """1 つ上のフォルダへ戻る 登録したフォルダ（お気に入りのフォルダ）の根では何もしない"""
+        target = self._up_target()
+        if target is None:
+            return False
+        self._tree.setCurrentItem(target)
+        self._tree.scrollToItem(target)
+        return True
+
+    def go_to_crumb(self, index: int) -> bool:
+        """場所の表示の ``index`` 段目へ戻る（押したのと同じ 試験で使う）"""
+        if not 0 <= index < len(self._crumb_shown):
+            return False
+        return self._go_to(self._crumb_shown[index][1])
+
+    def _up_target(self) -> QTreeWidgetItem | None:
+        """〔上へ〕で移る木の項目 木の親が分類の根かお気に入りの根なら根にいるので無い
+
+        木の親で決める 場所の親（``Path.parent``）で探し直すと、登録が重なるときに別の枝へ移る
+        """
+        item = self._tree.currentItem()
+        parent = item.parent() if item is not None else None
+        if item is None or parent is None or not _is_folder_node(item):
+            return None
+        return parent if _is_folder_node(parent) else None
+
+    def _go_to(self, target: tuple[str, str]) -> bool:
+        kind, place = target
+        if kind == "category":
+            found = self._category_root(place)
+        elif kind == "favorites":
+            found = self._favorite_root()
+        elif kind == "path":
+            found = self._ancestor_at(place)
+            if found is None:
+                return self.open_folder(place)
+        else:
+            return False
+        if found is None:
+            return False
+        self._tree.setCurrentItem(found)
+        self._tree.scrollToItem(found)
+        return True
+
+    def _ancestor_at(self, place: str) -> QTreeWidgetItem | None:
+        """今の木の項目から上って、場所が ``place`` の項目 今いる枝の中で戻るため"""
+        item = self._tree.currentItem()
+        while item is not None and _is_folder_node(item):
+            node = item.data(0, _NODE)
+            if same_place(node[1], place):
+                return item
+            item = item.parent()
+        return None
+
+    def _branch_top(self) -> QTreeWidgetItem | None:
+        """今の木の項目の枝の根（登録したフォルダかお気に入りのフォルダの項目）"""
+        item = self._tree.currentItem()
+        while item is not None and _is_folder_node(item):
+            parent = item.parent()
+            if parent is None or not _is_folder_node(parent):
+                return item
+            item = parent
+        return None
+
     def status_text(self) -> str:
         return self._status.text()
 
     def location_text(self) -> str:
-        return self._crumbs.text()
+        return self._crumb_text
+
+    def _set_crumbs(self, crumbs: Sequence[tuple[str, tuple[str, str]]]) -> None:
+        """場所の表示を作り直す 最後の段は今いる所なので押せない文字にする"""
+        crumbs = list(crumbs)
+        self._crumb_text = " › ".join(label for label, _target in crumbs)
+        if crumbs == self._crumb_shown:
+            # 名前の欄を 1 文字変えるたびに作り直さない
+            return
+        self._crumb_shown = crumbs
+        while self._crumb_layout.count():
+            taken = self._crumb_layout.takeAt(0)
+            widget = taken.widget() if taken is not None else None
+            if widget is not None:
+                # 押したボタンの知らせの中で作り直すこともあるので、すぐには消さない
+                widget.hide()
+                widget.deleteLater()
+        self._crumb_buttons = []
+        # 文字の段もボタンと同じ高さにして縦の真ん中へ置く 折り返しの並びは上にそろえるので、
+        # そのままだと区切りと今いる段だけが上へずれて見える
+        height = self._up_button.sizeHint().height()
+        for position, (label, target) in enumerate(crumbs):
+            if position:
+                self._crumb_layout.addWidget(self._crumb_label("›", height))
+            if position == len(crumbs) - 1 or not target[0]:
+                self._crumb_layout.addWidget(self._crumb_label(label, height))
+                continue
+            button = QToolButton(self._crumbs)
+            button.setText(label)
+            button.setAutoRaise(True)
+            # 説明は段によらず同じにする 操作の台帳（ai/ledger.py）は字と説明で 1 行に当てるので、
+            # 段の名前を説明に入れると、フォルダの名前ごとに別の操作として数えられる
+            button.setToolTip(_CRUMB_TIP)
+            button.clicked.connect(lambda _checked=False, chosen=target: self._go_to(chosen))
+            self._crumb_buttons.append(button)
+            self._crumb_layout.addWidget(button)
+        self._crumbs.updateGeometry()
+
+    def _crumb_label(self, text: str, height: int) -> QLabel:
+        label = QLabel(text, self._crumbs)
+        label.setTextFormat(Qt.TextFormat.PlainText)
+        label.setMinimumHeight(height)
+        label.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+        return label
 
     def drag_data(self) -> QMimeData:
         """選んだ行をドラッグしたときの中身（試験用 本物のドラッグは OS の窓を待つ）"""
@@ -1340,6 +1533,18 @@ class ExplorerPanel(QWidget):
         reveal = menu.addAction("エクスプローラーで開く")
         reveal.triggered.connect(lambda _checked=False: self._reveal(chosen))
         self._add_favorite_actions(menu, chosen)
+        return menu
+
+    def build_folder_menu(self, path: Path) -> QMenu:
+        """中身に並べたフォルダの右クリックメニュー 入る・お気に入りの付け外し
+
+        置く・読み込むは並べない フォルダを丸ごと置くと、中の素材がまとめてタイムラインへ並ぶ
+        """
+        menu = QMenu(self)
+        enter = menu.addAction("開く")
+        enter.triggered.connect(lambda _checked=False: self.enter_folder(path))
+        enter.setEnabled(not self.listing)
+        self._add_favorite_actions(menu, [path])
         return menu
 
     def build_tree_menu(self, path: Path) -> QMenu:
@@ -1653,27 +1858,54 @@ class ExplorerPanel(QWidget):
 
     # --- 中身 ---
 
-    def _location(self) -> tuple[list[tuple[LibraryFolder, Path]], list[str]]:
-        """今の場所で見る（登録したフォルダ, その中の場所）の組と、今いる場所の名前の並び"""
+    def _location(
+        self,
+    ) -> tuple[list[tuple[LibraryFolder, Path]], list[tuple[str, tuple[str, str]]]]:
+        """今の場所で見る（登録したフォルダ, その中の場所）の組と、今いる場所の段の並び
+
+        段は（名前, 押したときに移る先） 移る先は（"category", 分類）・（"favorites", 空）・
+        （"path", 場所） 移る先の無い段は（空, 空）
+        """
         node = self._node()
         if node is None:
-            return [(folder, Path(folder.path)) for folder in self._folders], ["すべてのフォルダ"]
+            pairs = [(folder, Path(folder.path)) for folder in self._folders]
+            return pairs, [("すべてのフォルダ", ("", ""))]
         registered, where = node
         if registered == _FAVORITE_NODE:
+            favorites_crumb = (FAVORITES, ("favorites", ""))
             if not where:
-                return [], [FAVORITES]
-            return [(self._owner(Path(where)), Path(where))], [FAVORITES, Path(where).name]
+                return [], [favorites_crumb]
+            directory = Path(where)
+            top = self._branch_top()
+            top_node = top.data(0, _NODE) if top is not None else None
+            base = Path(top_node[1]) if isinstance(top_node, tuple) else directory
+            crumbs = [favorites_crumb, (base.name or str(base), ("path", str(base)))]
+            # お気に入りのフォルダの下へ入ったときは、そこからの段を並べる 最後の名前だけだと、
+            # 何段入ったのかも、どこへ戻れるのかも分からない
+            with contextlib.suppress(ValueError):
+                step = base
+                for part in directory.relative_to(base).parts:
+                    step = step / part
+                    crumbs.append((part, ("path", str(step))))
+            return [(self._owner(directory), directory)], crumbs
         if not registered:
             members = [folder for folder in self._folders if folder.category == where]
-            return [(folder, Path(folder.path)) for folder in members], [CATEGORIES[where]]
+            pairs = [(folder, Path(folder.path)) for folder in members]
+            return pairs, [(CATEGORIES[where], ("category", where))]
         if self._registered(registered) is None:
             return [], []
         directory = Path(where)
         # 開いた場所を含む一番深い登録で見る（登録の下に別の分類で登録した子があれば子の分類）
         folder = self._owner(directory)
-        crumbs = [folder.category_name, Path(folder.path).name or folder.path]
+        crumbs = [
+            (folder.category_name, ("category", folder.category)),
+            (Path(folder.path).name or folder.path, ("path", folder.path)),
+        ]
         with contextlib.suppress(ValueError):
-            crumbs.extend(directory.relative_to(folder.path).parts)
+            step = Path(folder.path)
+            for part in directory.relative_to(folder.path).parts:
+                step = step / part
+                crumbs.append((part, ("path", str(step))))
         return [(folder, directory)], crumbs
 
     def _show_files(self) -> None:
@@ -1689,14 +1921,15 @@ class ExplorerPanel(QWidget):
         self._remove_button.setEnabled(
             node is not None and bool(node[0]) and node[0] != _FAVORITE_NODE
         )
-        self._crumbs.setText(" › ".join(crumbs))
+        self._set_crumbs(crumbs)
+        self._up_button.setEnabled(self._up_target() is not None)
         query = self._filter.text().strip()
         kind = str(self._kind_box.currentData() or "")
         favorite_place = node is not None and node[0] == _FAVORITE_NODE
         if not self._folders and not self._favorites:
             self._listing_number += 1
             self._listed_number = self._listing_number
-            self._fill_rows([])
+            self._fill_rows([], [])
             self._status.setText(
                 "フォルダが登録されていません 〔登録…〕で効果音や BGM のフォルダを登録すると、"
                 "ここで探して下見し、置けます AI に使わせる分類は 表示 → 設定… で選びます"
@@ -1743,15 +1976,16 @@ class ExplorerPanel(QWidget):
         self._listed_number = self._listing_number
         self._views.setEnabled(True)
         if not isinstance(result, tuple):
-            self._fill_rows([])
+            self._fill_rows([], [])
             self._status.setText("この場所を読めません")
             return
-        files, status = result
-        self._fill_rows(files)
+        files, folders, status = result
+        self._fill_rows(files, folders)
         self._status.setText(status)
         self._emit_location()
 
-    def _fill_rows(self, files: Sequence[LibraryFile]) -> None:
+    def _fill_rows(self, files: Sequence[LibraryFile], folders: Sequence[Path]) -> None:
+        """中身を並べ直す ``folders`` は頭に並べる下のフォルダ（#554）"""
         selected = self.selected_files()
         if self._pending_select:
             # 前回の場所から開いたときの選び 中身を読み終えてから選ぶ
@@ -1766,6 +2000,8 @@ class ExplorerPanel(QWidget):
         self._icons = {key: icon for key, icon in self._icons.items() if key in keep}
         self._peaks = {key: peaks for key, peaks in self._peaks.items() if key in keep}
         unmeasured: list[LibraryFile] = []
+        for directory in folders:
+            self._model.appendRow(self._folder_row(directory))
         for file in files:
             self._files[file.id] = file
             measure = self._book.get(file)
@@ -1819,6 +2055,30 @@ class ExplorerPanel(QWidget):
         else:
             cells[_NAME].setIcon(self._icons.get(_stamp(file), self._pending_icon))
         self._fill_measure(cells, measure)
+        return cells
+
+    def _folder_row(self, directory: Path) -> list[QStandardItem]:
+        """下のフォルダの行 測らず・見本も作らない（:attr:`_files` に入れない）"""
+        cells = [QStandardItem() for _ in COLUMNS]
+        favorite = self.is_favorite(directory)
+        cells[_STAR].setText(STAR_ON if favorite else STAR_OFF)
+        cells[_STAR].setData(int(favorite), _SORT)
+        cells[_STAR].setToolTip("押すとお気に入りに入れる・外す")
+        cells[_STAR].setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+        name = directory.name or str(directory)
+        cells[_NAME].setText(name)
+        cells[_NAME].setData(favorite, _FAV)
+        cells[_NAME].setData(str(directory), _PATH)
+        cells[_NAME].setData(True, _DIR)
+        cells[_NAME].setData(name.casefold(), _SORT)
+        cells[_NAME].setToolTip(f"{directory}\nダブルクリックか Enter で中へ入る")
+        cells[_NAME].setIcon(self._folder_icon)
+        cells[_KIND].setText(_FOLDER_KIND)
+        for cell in cells:
+            cell.setEditable(False)
+            cell.setDropEnabled(False)
+            # 引けないようにする タイムラインへフォルダを丸ごと落とすと、中の素材がまとめて並ぶ
+            cell.setDragEnabled(False)
         return cells
 
     def _fill_measure(self, cells: Sequence[QStandardItem], measure: Measure | None) -> None:
@@ -1992,8 +2252,13 @@ class ExplorerPanel(QWidget):
             self._request_picture(file)
 
     def _on_double_click(self, index: QModelIndex) -> None:
-        del index
         if self.listing:
+            return
+        folder = _folder_at(index)
+        if folder is not None:
+            # フォルダは好みの設定（下見・タイムラインへ）にかかわらず中へ入る 好みはファイルの
+            # 行のための物で、フォルダを置いたり鳴らしたりはできない
+            self.enter_folder(folder)
             return
         if self._double_click == DOUBLE_CLICK_TIMELINE:
             self._place_selected()
@@ -2009,6 +2274,14 @@ class ExplorerPanel(QWidget):
     def _show_menu(self, view: QAbstractItemView, position: QPoint) -> None:
         index = view.indexAt(position)
         if not index.isValid():
+            return
+        folder = _folder_at(index)
+        if folder is not None:
+            if not view.selectionModel().isRowSelected(index.row(), QModelIndex()):
+                self.select_file(folder)
+            folder_menu = self.build_folder_menu(folder)
+            folder_menu.exec(view.viewport().mapToGlobal(position))
+            folder_menu.deleteLater()
             return
         # 右クリックした行が選ばれていなければ選び直す 選んでいた別の行が対象になると、
         # 置いたつもりのない物が置かれる
@@ -2027,6 +2300,15 @@ class ExplorerPanel(QWidget):
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt の命名規約
         if (
+            event.type() == QEvent.Type.KeyPress
+            and isinstance(event, QKeyEvent)
+            and isinstance(watched, QAbstractItemView)
+            and watched in (self._table, self._icons_view)
+            and not event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+            and self._folder_key(watched, event.key())
+        ):
+            return True
+        if (
             event.type() in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress)
             and isinstance(event, QKeyEvent)
             and event.key() == Qt.Key.Key_Space
@@ -2040,6 +2322,21 @@ class ExplorerPanel(QWidget):
             return True
         return super().eventFilter(watched, event)
 
+    def _folder_key(self, view: QAbstractItemView, key: int) -> bool:
+        """中身での Enter（フォルダへ入る）と Backspace（上へ） 受け取ったら真
+
+        Backspace は OS のエクスプローラーと同じ「戻る」の癖に合わせる ファイルの行での Enter は
+        受け取らない（今までの動きのまま）
+        """
+        if self.listing:
+            return False
+        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            folder = _folder_at(view.currentIndex())
+            return folder is not None and self.enter_folder(folder)
+        if key == Qt.Key.Key_Backspace:
+            return self.go_up()
+        return False
+
     def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802 - Qt の命名規約
         super().resizeEvent(event)
         # 狭いときは木を上・中身を下へ並べ替える 横に並べたままだと、素材一覧と重ねた左の
@@ -2047,6 +2344,22 @@ class ExplorerPanel(QWidget):
         wanted = Qt.Orientation.Vertical if self.width() < _NARROW else Qt.Orientation.Horizontal
         if self._outer.orientation() != wanted:
             self._outer.setOrientation(wanted)
+
+
+def _is_folder_node(item: QTreeWidgetItem) -> bool:
+    """木の項目がフォルダか（登録したフォルダ・お気に入りのフォルダとその下） 分類の根と
+    お気に入りの根は違う
+    """
+    node = item.data(0, _NODE)
+    return isinstance(node, tuple) and bool(node[0]) and bool(node[1])
+
+
+def _folder_at(index: QModelIndex) -> Path | None:
+    """中身の行がフォルダならその場所"""
+    if not index.isValid():
+        return None
+    name = index.siblingAtColumn(_NAME)
+    return Path(str(name.data(_PATH))) if name.data(_DIR) else None
 
 
 def _bound(job: Callable[[Path], object], path: Path) -> Callable[[], object]:
@@ -2083,8 +2396,12 @@ def _listing(
     kind: str,
     registered: Sequence[LibraryFolder] = (),
     nested: bool = False,
-) -> tuple[list[LibraryFile], str]:
-    """場所の中身と状態の文（裏のスレッドで呼ぶ）
+) -> tuple[list[LibraryFile], list[Path], str]:
+    """場所の中身・頭に並べるフォルダ・状態の文（裏のスレッドで呼ぶ）
+
+    フォルダは名前で絞っていないときだけ返す（#554） 1 段を見るときは下のフォルダ、分類の根では
+    その分類の登録したフォルダ 名前で絞るときは下まで探したファイルだけにする（フォルダを混ぜると、
+    名前の合わないフォルダまで並ぶ）
 
     登録が重なる（親と子を同じ分類で登録した）ときは、深い登録から読んで同じファイルを 1 つに
     まとめる 子の分類とフォルダの物を残す 重ねたまま出すと同じ行が 2 つ並び、両方を選んで
@@ -2098,7 +2415,10 @@ def _listing(
 
     notes: list[str] = []
     files: dict[str, LibraryFile] = {}
+    folders: dict[str, Path] = {}
     pairs = list(pairs)
+    # 下まで探すのに名前で絞っていない（分類の根） 登録したフォルダそのものを入る口として並べる
+    roots = {os.path.normcase(str(directory)) for _folder, directory in pairs} if deep else set()
     if deep and nested:
         # 開いたフォルダの中に別に登録したフォルダがあれば、その登録自身の分類で見て回る
         for inner in registered:
@@ -2117,6 +2437,8 @@ def _listing(
                 else f"{folder.label} を{problem}"
             )
             continue
+        if deep and not query and os.path.normcase(str(directory)) in roots:
+            folders.setdefault(os.path.normcase(str(directory)), directory)
         if deep:
             # 名前で絞るときと分類の根では下まで探す 場所は登録したフォルダのまま数える
             # 中の別の登録には入らない（その登録の物は、その登録の分類で別に見る） 入ると、親の
@@ -2154,6 +2476,9 @@ def _listing(
                 notes.append(f"{directory.name} が見つかりません（消えたか移った）")
             for file in listed.files:
                 files.setdefault(os.path.normcase(str(file.path)), file)
+            if not query:
+                for below in listed.folders:
+                    folders.setdefault(os.path.normcase(str(below)), below)
     # 並びは名前の順（深い登録から読んだ順のままにしない）
     matched = sorted(
         (file for file in files.values() if accept(file)), key=lambda file: file.relative.casefold()
@@ -2161,7 +2486,8 @@ def _listing(
     count = f"{len(matched)} 個"
     if len(matched) > DISPLAY_LIMIT:
         count += f"（頭の {DISPLAY_LIMIT} 個を表示 名前で絞り込んでください）"
-    return matched[:DISPLAY_LIMIT], "  ".join([count, *notes])
+    shown = sorted(folders.values(), key=lambda path: (path.name.casefold(), str(path)))
+    return matched[:DISPLAY_LIMIT], shown, "  ".join([count, *notes])
 
 
 def _favorite_listing(
@@ -2169,13 +2495,19 @@ def _favorite_listing(
     owner: Callable[[Path], LibraryFolder],
     query: str,
     kind: str,
-) -> tuple[list[LibraryFile], str]:
-    """お気に入りの根の中身 印を付けたファイル（フォルダは木から辿る）"""
+) -> tuple[list[LibraryFile], list[Path], str]:
+    """お気に入りの根の中身 印を付けたファイルと、頭に並べる印を付けたフォルダ
+
+    フォルダは名前で絞っていないときだけ並べる（場所の中身と同じ決まり）
+    """
     files: list[LibraryFile] = []
+    folders: list[Path] = []
     missing = 0
     for entry in favorites:
         place = Path(entry)
         if reachable_dir(place)[0]:
+            if not query:
+                folders.append(place)
             continue
         try:
             stat = place.stat()
@@ -2186,11 +2518,12 @@ def _favorite_listing(
         files.append(LibraryFile(place, owner(place.parent), stat.st_size, stat.st_mtime_ns))
     matched = [file for file in match_files(files, query) if not kind or kind_of(file.path) == kind]
     if not favorites:
-        return [], "お気に入りはありません"
+        return [], [], "お気に入りはありません"
     notes = [f"{len(matched)} 個"]
     if missing:
         notes.append(f"{missing} 個が見つかりません（消えたか移った） 右クリックで外せます")
-    return matched, "  ".join(notes)
+    shown = sorted(folders, key=lambda path: (path.name.casefold(), str(path)))
+    return matched, shown, "  ".join(notes)
 
 
 def _version(file: LibraryFile) -> tuple[str, int, int]:

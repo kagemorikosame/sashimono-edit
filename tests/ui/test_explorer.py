@@ -1145,3 +1145,199 @@ class TestSeventhReview:
         assert store.load(file, "still") is None
         store.save(file, "peaks", np.zeros(8, dtype=np.float32))
         assert store.load(file, "peaks") is not None
+
+
+def _folder_index(panel: ExplorerPanel, path: Path) -> QModelIndex:
+    """中身に並べたフォルダの行の名前の欄"""
+    name = COLUMNS.index("名前")
+    for row in range(panel._proxy.rowCount()):
+        index = panel._proxy.index(row, name)
+        if Path(str(index.data(explorer_module._PATH))) == path:
+            return index
+    raise AssertionError(f"{path} の行が無い")
+
+
+def _tree_place(panel: ExplorerPanel) -> str:
+    item = panel._tree.currentItem()
+    node = item.data(0, Qt.ItemDataRole.UserRole) if item is not None else None
+    return str(node[1]) if isinstance(node, tuple) else ""
+
+
+@pytest.fixture
+def deep_sounds(sounds: Path) -> Path:
+    _touch(sounds / "爆発" / "大" / "ドドン.wav")
+    _touch(sounds / "雨" / "しとしと.wav")
+    return sounds
+
+
+class TestFoldersOnTheRight:
+    """右側の一覧とアイコンにフォルダを並べ、中へ入って上へ戻る（#554）"""
+
+    def test_folders_head_the_list_and_the_icons(
+        self, panel: ExplorerPanel, deep_sounds: Path
+    ) -> None:
+        # 壊れると、選んだフォルダの先のフォルダを右側から選べず、左の木を辿るしかない
+        # 並べ替えでフォルダが途中へ散ると、長さで並べたときに入る口を探すことになる
+        panel.register(str(deep_sounds), CATEGORY_SOUND_EFFECT)
+        _settle(panel)
+        assert panel.visible_folders() == [deep_sounds / "爆発", deep_sounds / "雨"]
+        assert sorted(p.name for p in panel.visible_files()) == ["ドン.wav", "中.wav", "長い.wav"]
+        assert panel.cell(deep_sounds / "爆発", COLUMNS.index("種類")) == "フォルダ"
+        panel._table.sortByColumn(_LENGTH, Qt.SortOrder.DescendingOrder)
+        first = panel._proxy.index(0, COLUMNS.index("名前"))
+        second = panel._proxy.index(1, COLUMNS.index("名前"))
+        assert Path(str(first.data(explorer_module._PATH))) == deep_sounds / "爆発"
+        assert Path(str(second.data(explorer_module._PATH))) == deep_sounds / "雨"
+        # アイコン表示も同じ並びを使う
+        panel.set_view_mode(VIEW_ICONS)
+        _settle(panel)
+        model = panel._icons_view.model()
+        top = model.index(0, panel._icons_view.modelColumn())
+        assert Path(str(top.data(explorer_module._PATH))) == deep_sounds / "爆発"
+        assert not top.data(Qt.ItemDataRole.DecorationRole).isNull()
+
+    def test_double_click_and_enter_go_inside_and_the_tree_follows(
+        self, panel: ExplorerPanel, deep_sounds: Path
+    ) -> None:
+        # 壊れると、フォルダをダブルクリックしてもタイムラインへ置こうとするか何も起きず、
+        # 左の木の選びが右側とずれて〔上へ〕や前回の場所が違う所を指す
+        panel.register(str(deep_sounds), CATEGORY_SOUND_EFFECT)
+        _settle(panel)
+        placed: list[list[Path]] = []
+        panel.place_requested.connect(placed.append)
+        panel.set_double_click(DOUBLE_CLICK_TIMELINE)
+        panel._on_double_click(_folder_index(panel, deep_sounds / "爆発"))
+        _settle(panel)
+        assert _tree_place(panel) == str(deep_sounds / "爆発")
+        assert [p.name for p in panel.visible_files()] == ["ドカン.mp3"]
+        assert panel.visible_folders() == [deep_sounds / "爆発" / "大"]
+        assert placed == []
+        assert panel.select_file(deep_sounds / "爆発" / "大")
+        panel._table.setCurrentIndex(_folder_index(panel, deep_sounds / "爆発" / "大"))
+        enter = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.NoModifier)
+        assert panel.eventFilter(panel._table, enter)
+        _settle(panel)
+        assert _tree_place(panel) == str(deep_sounds / "爆発" / "大")
+        assert [p.name for p in panel.visible_files()] == ["ドドン.wav"]
+
+    def test_up_goes_back_and_stops_at_the_registered_root(
+        self, panel: ExplorerPanel, deep_sounds: Path
+    ) -> None:
+        # 壊れると、戻るのに左の木を探して押すことになるか、登録したフォルダの外（本人が
+        # 登録していない場所）まで出てしまう
+        panel.register(str(deep_sounds), CATEGORY_SOUND_EFFECT)
+        _settle(panel)
+        assert not panel._up_button.isEnabled()
+        assert not panel.go_up()
+        assert panel.open_folder(str(deep_sounds / "爆発" / "大"))
+        _settle(panel)
+        assert panel._up_button.isEnabled()
+        panel._up_button.click()
+        _settle(panel)
+        assert _tree_place(panel) == str(deep_sounds / "爆発")
+        backspace = QKeyEvent(
+            QEvent.Type.KeyPress, Qt.Key.Key_Backspace, Qt.KeyboardModifier.NoModifier
+        )
+        assert panel.eventFilter(panel._table, backspace)
+        _settle(panel)
+        assert _tree_place(panel) == str(deep_sounds)
+        assert not panel._up_button.isEnabled()
+        assert not panel.eventFilter(panel._table, backspace)
+        assert _tree_place(panel) == str(deep_sounds)
+
+    def test_each_crumb_goes_back_there(self, panel: ExplorerPanel, deep_sounds: Path) -> None:
+        # 壊れると、場所の表示は読めても押せず、何段も上へ戻るのに〔上へ〕を何度も押す
+        panel.register(str(deep_sounds), CATEGORY_SOUND_EFFECT)
+        _settle(panel)
+        assert panel.open_folder(str(deep_sounds / "爆発" / "大"))
+        _settle(panel)
+        assert panel.location_text() == "効果音 › 効果音 › 爆発 › 大"
+        # 押せるのは今いる段より上だけ（分類・登録したフォルダ・爆発）
+        assert [button.text() for button in panel._crumb_buttons] == ["効果音", "効果音", "爆発"]
+        panel._crumb_buttons[2].click()
+        _settle(panel)
+        assert _tree_place(panel) == str(deep_sounds / "爆発")
+        assert panel.go_to_crumb(1)
+        _settle(panel)
+        assert _tree_place(panel) == str(deep_sounds)
+        assert panel.go_to_crumb(0)
+        _settle(panel)
+        assert panel.location_text() == "効果音"
+        # 分類の根では、その分類の登録したフォルダを入る口として並べる
+        assert panel.visible_folders() == [deep_sounds]
+        panel._on_double_click(_folder_index(panel, deep_sounds))
+        _settle(panel)
+        assert _tree_place(panel) == str(deep_sounds)
+
+    def test_a_folder_row_is_never_placed(self, panel: ExplorerPanel, deep_sounds: Path) -> None:
+        # 壊れると、フォルダの行を引くか〔タイムラインへ〕を押したときに、中の素材がまとめて
+        # タイムラインへ並ぶか、フォルダを下見しようとして止まる
+        panel.register(str(deep_sounds), CATEGORY_SOUND_EFFECT)
+        _settle(panel)
+        placed: list[list[Path]] = []
+        panel.place_requested.connect(placed.append)
+        assert panel.select_file(deep_sounds / "爆発")
+        _settle(panel)
+        assert panel.selected_files() == []
+        assert not panel._place_button.isEnabled()
+        panel._place_selected()
+        assert placed == []
+        assert panel.drag_data().urls() == []
+        assert panel.preview.player.path is None
+        name = _folder_index(panel, deep_sounds / "爆発")
+        assert not panel._model.itemFromIndex(panel._proxy.mapToSource(name)).isDragEnabled()
+        menu = panel.build_folder_menu(deep_sounds / "爆発")
+        names = [action.text() for action in menu.actions() if action.text()]
+        assert names == ["開く", "お気に入りに入れる", "お気に入りから外す"]
+        menu.deleteLater()
+        # ファイルと一緒に選んでも、置くのはファイルだけ
+        panel.select_files([deep_sounds / "爆発", deep_sounds / "ドン.wav"])
+        _settle(panel)
+        panel._place_selected()
+        assert placed == [[deep_sounds / "ドン.wav"]]
+
+    def test_the_name_filter_shows_files_only(
+        self, panel: ExplorerPanel, deep_sounds: Path
+    ) -> None:
+        # 壊れると、名前で探している間に名前の合わないフォルダまで頭に並び、探した物が埋もれる
+        panel.register(str(deep_sounds), CATEGORY_SOUND_EFFECT)
+        _settle(panel)
+        panel._filter.setText("ド")
+        _settle(panel)
+        assert panel.visible_folders() == []
+        assert "ドカン.mp3" in [p.name for p in panel.visible_files()]
+        panel._filter.setText("")
+        _settle(panel)
+        assert panel.visible_folders() == [deep_sounds / "爆発", deep_sounds / "雨"]
+
+    def test_inside_a_favorite_folder_up_stops_at_the_favorite(
+        self, panel: ExplorerPanel, deep_sounds: Path
+    ) -> None:
+        # 壊れると、お気に入りの中で入ったフォルダが登録したフォルダの木へ移り、〔上へ〕で
+        # お気に入りの外まで戻るか、場所の表示が最後の名前だけになって何段入ったか分からない
+        panel.register(str(deep_sounds), CATEGORY_SOUND_EFFECT)
+        _settle(panel)
+        panel.set_favorite([deep_sounds / "爆発"], True)
+        _settle(panel)
+        root = panel._tree.topLevelItem(0)
+        assert root is not None
+        panel._tree.setCurrentItem(root)
+        _settle(panel)
+        assert panel.visible_folders() == [deep_sounds / "爆発"]
+        assert not panel._up_button.isEnabled()
+        panel._on_double_click(_folder_index(panel, deep_sounds / "爆発"))
+        _settle(panel)
+        assert panel.location_text() == f"{FAVORITES} › 爆発"
+        assert not panel._up_button.isEnabled()
+        panel._on_double_click(_folder_index(panel, deep_sounds / "爆発" / "大"))
+        _settle(panel)
+        assert panel.location_text() == f"{FAVORITES} › 爆発 › 大"
+        item = panel._tree.currentItem()
+        parent = item.parent() if item is not None else None
+        assert parent is not None and parent.parent() is root
+        assert panel.go_up()
+        _settle(panel)
+        assert panel.location_text() == f"{FAVORITES} › 爆発"
+        assert panel.go_to_crumb(0)
+        _settle(panel)
+        assert panel.location_text() == FAVORITES
