@@ -11,9 +11,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from sashimono.compat.aviutl.custom_object import (
     CUSTOM_OBJECT_LABEL,
@@ -31,9 +31,10 @@ from sashimono.core.model import (
 )
 from sashimono.effects import registry
 from sashimono.effects.sources import source_registry
+from sashimono.ui.flow_layout import FlowLayout
 from sashimono.ui.theme import Colors, themed_style
 
-__all__ = ["ClipHeader", "ClipIdentity", "identify_clip"]
+__all__ = ["ClipHeader", "ClipIdentity", "MediaDefaultsBar", "defaults_target", "identify_clip"]
 
 #: 生成オブジェクトの中身を名前として添えるときの長さ 長い文を全部出すと 1 行に収まらない
 _TEXT_PREVIEW = 16
@@ -245,3 +246,99 @@ class ClipHeader(QWidget):
         self._detail.show()
         self.setAccessibleName(identity.summary())
         self.setToolTip(identity.summary())
+
+
+def defaults_target(project: Project, clip_id: ClipId) -> tuple[Clip, MediaItem] | None:
+    """素材の既定（#524）を覚えられるクリップと、その素材 素材を置いたクリップでなければ ``None``
+
+    テキスト・図形・フィルタ・シーンは素材を持たず、覚える先が無い（右クリックと同じ決まり）
+    """
+    located = project.timeline.locate_clip(clip_id)
+    if located is None:
+        return None
+    clip = located[1]
+    if clip.media_id is None or clip.scene_id is not None or clip.source is not None:
+        return None
+    media = project.find_media(clip.media_id)
+    return None if media is None else (clip, media)
+
+
+class MediaDefaultsBar(QWidget):
+    """見出しの下の〔この設定を素材の既定にする〕〔素材の既定を消す〕と「既定あり」（#556）
+
+    値を整えるのは設定パネルなのに、既定にする入口がタイムラインの右クリックにしか無く、
+    設定パネルで音量を決めた人が入口を探して迷った 覚える中身は右クリックと同じ窓の口を通す
+    （ここは押されたことを知らせるだけ） 素材を持たないクリップでは隠す
+    """
+
+    #: 〔この設定を素材の既定にする〕 引数はクリップの ID
+    remember_requested = Signal(str)
+    #: 〔素材の既定を消す〕 引数は素材の ID
+    clear_requested = Signal(str)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._clip_id: ClipId | None = None
+        self._media: MediaItem | None = None
+        self._remember = QPushButton("この設定を素材の既定にする", self)
+        self._remember.setToolTip(
+            "このクリップの位置・大きさ・音量・頭のずれを素材に覚え、次にこの素材を置くときの"
+            "初めの値にする（タイムラインの右クリックと同じ） 取り消しで戻る"
+        )
+        self._remember.clicked.connect(self._on_remember)
+        self._clear = QPushButton("素材の既定を消す", self)
+        # 補足は変えない 灰色の訳も同じ文に入れる（押せない訳が分からないと壊れていると思われる）
+        # 素材ごとに文を変えると、AI の台帳（ai/ledger.py）が画面の操作を文で見分けられない
+        self._clear.setToolTip(
+            "この素材の置き方の既定を消す（素材一覧の右クリックと同じ） 取り消しで戻る"
+            " まだ覚えていない素材では押せない"
+        )
+        self._clear.clicked.connect(self._on_clear)
+        self._mark = QLabel("既定あり", self)
+        themed_style(self._mark, lambda: f"color: {Colors.ACCENT.name()}; font-weight: bold;")
+        self._mark.setToolTip("この素材は置き方の既定を覚えている 置くたびにその値で置く")
+
+        # 折り返す 2 つのボタンを横 1 列に並べると、その幅が設定パネルの最小の幅になり、
+        # 狭い画面で窓が収まらない（:mod:`sashimono.ui.flow_layout`）
+        layout = FlowLayout(self)
+        # 左は見出しの文字（帯の右）にそろえる 帯の下から始めると、どのクリップの話か読みにくい
+        left = 8 + ClipHeader.BAND_WIDTH + 8
+        layout.setContentsMargins(left, 0, 8, 6)
+        layout.addWidget(self._mark)
+        layout.addWidget(self._remember)
+        layout.addWidget(self._clear)
+        self.show_target(None, None)
+
+    @property
+    def remember_button(self) -> QPushButton:
+        return self._remember
+
+    @property
+    def clear_button(self) -> QPushButton:
+        return self._clear
+
+    def has_mark(self) -> bool:
+        """「既定あり」を出しているか（隠した部品の isVisible は親が隠れていても偽になるため）"""
+        return not self._mark.isHidden()
+
+    def show_target(self, clip_id: ClipId | None, media: MediaItem | None) -> None:
+        """``clip_id`` のクリップと素材 ``media`` の入口を出す どちらかが ``None`` なら隠す"""
+        self._clip_id = clip_id
+        self._media = media
+        # 隠すときも印とボタンを戻す 前の素材の「既定あり」が残ると、入口が無いのに
+        # has_mark が真になる
+        remembered = media is not None and media.defaults is not None
+        self._mark.setVisible(remembered)
+        self._clear.setEnabled(remembered)
+        if clip_id is None or media is None:
+            self.hide()
+            return
+        self.show()
+
+    def _on_remember(self) -> None:
+        if self._clip_id is not None:
+            self.remember_requested.emit(str(self._clip_id))
+
+    def _on_clear(self) -> None:
+        if self._media is not None and self._media.defaults is not None:
+            self.clear_requested.emit(str(self._media.id))

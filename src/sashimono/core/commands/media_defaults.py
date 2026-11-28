@@ -18,6 +18,8 @@ from sashimono.core.commands.base import Command
 from sashimono.core.commands.fixed import (
     PICTURE_FIXED,
     SOUND_FIXED,
+    VOLUME_EFFECT_KIND,
+    fixed_effect,
     fixed_slot,
 )
 from sashimono.core.model import (
@@ -39,6 +41,7 @@ __all__ = [
     "SetMediaDefaults",
     "defaults_from_clip",
     "placed_offset",
+    "volume_defaults",
     "with_picture_defaults",
     "with_sound_defaults",
 ]
@@ -116,6 +119,21 @@ def defaults_from_clip(project: Project, clip_id: ClipId) -> tuple[MediaId, Medi
     if defaults.is_empty:
         raise ValueError(f"素材 {media.name!r} のクリップに覚える項目が無い")
     return media.id, defaults
+
+
+def volume_defaults(media: MediaItem, percent: float) -> MediaDefaults | None:
+    """素材の全部の音声ストリームを ``percent``（%）で置く既定（#555 分類ごとの置くときの音量）
+
+    100%（変えない）と音を持たない素材は ``None`` 既定を付けると素材一覧に「既定あり」が出るので、
+    何も変えない既定を付けて、覚えた物があるように見せない
+    左右は真ん中のまま（置いたときの値） 分類で決めるのは音の大きさだけ
+    """
+    if percent == 100 or not media.audio_streams:
+        return None
+    volume = fixed_effect(VOLUME_EFFECT_KIND)
+    volume = replace(volume, params={**volume.params, "volume": AnimatedValue(float(percent))})
+    sounds = sorted({stream.index: (volume,) for stream in media.audio_streams}.items())
+    return MediaDefaults(sounds=tuple(sounds))
 
 
 def _applied(clip: Clip, remembered: tuple[Effect, ...]) -> Clip:
