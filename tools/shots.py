@@ -1233,8 +1233,13 @@ def shot_explorer(context: Context) -> QImage:
         _wait_until(lambda: not panel.busy and not panel.measuring, "一覧と見本の絵")
         if not panel.select_file(movies / "街.mp4"):
             raise ShotError("エクスプローラーで見本の動画を選べない")
-        _wait_until(lambda: not panel.busy and not panel.measuring, "下見")
-        _wait(panel, 0.5)
+        # 下見の絵は別の糸で読む 一覧が終わっても絵がまだなら、下見の欄が空のまま写る
+        _wait_until(
+            lambda: not panel.busy and not panel.measuring and panel.preview.picture_settled,
+            "下見の絵",
+        )
+        if panel.preview.player.frame() is None:
+            raise ShotError("エクスプローラーの下見の絵を読めない")
         hide_work_folder(panel)
         return grab(panel)
     finally:

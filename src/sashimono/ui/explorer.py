@@ -665,6 +665,18 @@ class _PreviewPane(QWidget):
     def player(self) -> PreviewPlayer:
         return self._player
 
+    @property
+    def picture_settled(self) -> bool:
+        """止まっている下見の絵を読み終え、届いた絵を出し終えたか
+
+        読んでいる途中は偽 届いた絵が無い（音だけの素材・読めなかった）ときは真になるので、
+        絵が要る側は :meth:`PreviewPlayer.frame` も見る
+        """
+        if self._player.still_pending:
+            return False
+        frame = self._player.frame()
+        return frame is None or frame[0] == self._shown_frame
+
     def set_volume(self, percent: int) -> None:
         self._volume.setValue(max(0, min(100, percent)))
         self._player.set_volume(self._volume.value() / 100)
