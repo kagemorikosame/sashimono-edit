@@ -1196,7 +1196,10 @@ class _SilentSink:
 
 
 def shot_explorer(context: Context) -> QImage:
-    """エクスプローラー 登録した動画のフォルダをアイコンで出し、1 本を下見に出したところ"""
+    """エクスプローラー 登録した動画のフォルダをアイコンで出し、1 本を下見に出したところ
+
+    下にフォルダも置く 頭にフォルダが並び中へ入れること（#554）が写真から分かるように
+    """
     if context.work is None or context.media is None:
         raise ShotError("作業用のフォルダか見本の素材が無いので、エクスプローラーを撮れない")
     library = context.work / "素材"
@@ -1205,6 +1208,9 @@ def shot_explorer(context: Context) -> QImage:
     movies.mkdir(parents=True, exist_ok=True)
     for name in ("オープニング.mp4", "街.mp4", "まとめ.mp4"):
         shutil.copyfile(context.media, movies / name)
+    for name in ("空撮", "背景"):
+        (movies / name).mkdir(exist_ok=True)
+        shutil.copyfile(context.media, movies / name / "見本.mp4")
     _write_sample_sound(sounds / "ドン.wav", 0.8, -8.0)
     _write_sample_sound(sounds / "ピコン.wav", 0.4, -12.0)
     panel = ExplorerPanel(
