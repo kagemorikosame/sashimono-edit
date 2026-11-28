@@ -83,6 +83,7 @@ from sashimono.core.commands.media_defaults import (
     SetMediaDefaults,
     defaults_from_clip,
     placed_offset,
+    volume_defaults,
     with_picture_defaults,
     with_sound_defaults,
 )
@@ -249,6 +250,7 @@ __all__ = [
     "trimmable",
     "valid_marker_color",
     "voice_label",
+    "volume_defaults",
     "with_picture_defaults",
     "with_sound_defaults",
 ]

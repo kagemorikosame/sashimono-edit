@@ -137,6 +137,7 @@ NOT_FOR_THE_CHILD = frozenset(
         "explorer_ai_categories",
         "explorer_ai_bgm",
         "explorer_preview_volume",
+        "explorer_place_volumes",
         "explorer_view",
         "explorer_icon_size",
         "explorer_double_click",

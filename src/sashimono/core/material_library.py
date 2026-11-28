@@ -43,7 +43,10 @@ __all__ = [
     "KIND_IMAGE",
     "KIND_SOUND",
     "KIND_VIDEO",
+    "PLACE_VOLUME_PLAIN",
+    "PLACE_VOLUME_RANGE",
     "SCAN_LIMIT",
+    "SOUND_CATEGORIES",
     "VIDEO_SUFFIXES",
     "FolderListing",
     "FolderScan",
@@ -53,6 +56,7 @@ __all__ = [
     "Measure",
     "MeasureBook",
     "add_folder",
+    "chosen_volumes",
     "file_id",
     "is_favorite",
     "kind_of",
@@ -61,6 +65,9 @@ __all__ = [
     "parse_categories",
     "parse_folders",
     "parse_paths",
+    "parse_place_volumes",
+    "place_volume",
+    "place_volume_of",
     "reachable_dir",
     "remove_folder",
     "same_place",
@@ -519,6 +526,78 @@ def parse_categories(value: object, default: tuple[str, ...]) -> tuple[str, ...]
     chosen = {item for item in value if isinstance(item, str) and item in CATEGORIES}
     # 並びは分類の表の並びにそろえる 保存するたびに並びが変わると、設定の差が読みにくい
     return tuple(key for key in CATEGORIES if key in chosen)
+
+
+# --- 置くときの音量（#555） ---
+
+#: 置くときの音量を決められる分類 画像は音を持たないので外す（並べても効かない欄になる）
+SOUND_CATEGORIES: tuple[str, ...] = tuple(key for key in CATEGORIES if key != CATEGORY_IMAGE)
+
+#: 置くときの音量として受け付ける範囲（%） 音量の欄（0〜400）より狭い 200 で止める
+#: 分類の全部の素材に掛かるので、手が滑って 400% にすると置くたびに音が割れる 個々の
+#: 素材をもっと上げたい人は、置いた後に欄で上げるか、その素材だけの既定（#524）を覚える
+PLACE_VOLUME_RANGE = (0, 200)
+
+#: 置くときの音量の既定（%） 100 は素材のまま 既定で何かを変えると、知らない人の置き方が変わる
+PLACE_VOLUME_PLAIN = 100
+
+
+def place_volume(volumes: Sequence[tuple[str, int]], category: str) -> int:
+    """分類の置くときの音量（%） 決めていなければ :data:`PLACE_VOLUME_PLAIN`"""
+    return next((percent for key, percent in volumes if key == category), PLACE_VOLUME_PLAIN)
+
+
+def place_volume_of(
+    folders: Sequence[LibraryFolder], volumes: Sequence[tuple[str, int]], path: str | Path
+) -> int:
+    """``path`` を置くときの音量（%） 登録したフォルダの外なら :data:`PLACE_VOLUME_PLAIN`
+
+    中に別の登録があれば一番深い登録の分類で決める（AI の見て回り方と同じ） BGM の中に
+    効果音のフォルダを登録した人は、効果音の音量で置きたい
+    """
+    owner = MaterialLibrary(folders=tuple(folders)).owner_of(path)
+    return PLACE_VOLUME_PLAIN if owner is None else place_volume(volumes, owner.category)
+
+
+def chosen_volumes(values: dict[str, int]) -> tuple[tuple[str, int], ...]:
+    """分類ごとの音量から、設定に書く形 100（変えない）は書かず、分類の表の並びにそろえる
+
+    100 を書かないのは、既定のままの人の設定のファイルに要らない行を増やさないため
+    並びをそろえるのは、保存するたびに並びが変わって設定の差が読みにくくならないため
+    """
+    low, high = PLACE_VOLUME_RANGE
+    return tuple(
+        (key, min(high, max(low, int(values[key]))))
+        for key in SOUND_CATEGORIES
+        if key in values and int(values[key]) != PLACE_VOLUME_PLAIN
+    )
+
+
+def parse_place_volumes(value: object) -> tuple[tuple[str, int], ...]:
+    """設定のファイルから読んだ置くときの音量 壊れた行・知らない分類・範囲の外は落とす
+
+    行ごとに落とすのは、1 つの分類を手で壊しただけで、ほかの分類の音量まで失わないため
+    """
+    if isinstance(value, dict):
+        rows: Iterable[object] = value.items()
+    elif isinstance(value, list | tuple):
+        rows = value
+    else:
+        return ()
+    low, high = PLACE_VOLUME_RANGE
+    found: dict[str, int] = {}
+    for row in rows:
+        if not isinstance(row, list | tuple) or len(row) != 2:
+            continue
+        key, percent = row
+        # 真偽も整数の仲間なので先に外す（true が 1% として読まれる）
+        if not isinstance(key, str) or key not in SOUND_CATEGORIES:
+            continue
+        if not isinstance(percent, int) or isinstance(percent, bool):
+            continue
+        if low <= percent <= high:
+            found.setdefault(key, percent)
+    return chosen_volumes(found)
 
 
 # --- 測って覚えた手がかり ---

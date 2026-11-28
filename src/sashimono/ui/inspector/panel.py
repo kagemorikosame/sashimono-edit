@@ -131,7 +131,13 @@ from sashimono.ui import library_dialog, library_save
 from sashimono.ui.flow_layout import ElidedLabel
 from sashimono.ui.inspector.alias import IdSwap
 from sashimono.ui.inspector.gradient import GradientEditor
-from sashimono.ui.inspector.header import ClipHeader, ClipIdentity, identify_clip
+from sashimono.ui.inspector.header import (
+    ClipHeader,
+    ClipIdentity,
+    MediaDefaultsBar,
+    defaults_target,
+    identify_clip,
+)
 from sashimono.ui.inspector.widgets import (
     FontStyleEditor,
     ParameterEditor,
@@ -262,6 +268,11 @@ class InspectorPanel(QWidget):
     #: 配置のテンプレート（左上・中央など）が押された 引数は :data:`ALIGNMENTS` の名前
     #: 大きさは描く側の枠で決まるので、枠を持つプレビューが X・Y を決める
     align_requested = Signal(str)
+    #: 〔この設定を素材の既定にする〕（#556） 引数はクリップの ID 覚えるのは窓の側
+    #: （右クリックと同じ口 本人の設定を見て作品の外にも覚える）
+    media_defaults_requested = Signal(str)
+    #: 〔素材の既定を消す〕（#556） 引数は素材の ID
+    media_defaults_cleared = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -324,6 +335,12 @@ class InspectorPanel(QWidget):
 
         #: 何のクリップの設定を見ているか（種類・名前・トラック）
         self._title = ClipHeader(self)
+        #: 見出しの下の素材の既定の入口（#556） 欄の組み直しとは別に出し入れする
+        #: 既定を覚えても消してもクリップは変わらず、欄の値の入れ直し（:meth:`_values_key`）が
+        #: 起きないので、組み直しの側に載せると「既定あり」が古いまま残る
+        self._defaults = MediaDefaultsBar(self)
+        self._defaults.remember_requested.connect(self.media_defaults_requested)
+        self._defaults.clear_requested.connect(self.media_defaults_cleared)
 
         #: 送りに入れる台 作り直しても残す（入れ替えると送りの位置が頭へ戻る）
         self._body = QWidget(self)
@@ -368,6 +385,7 @@ class InspectorPanel(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         layout.addWidget(self._title)
+        layout.addWidget(self._defaults)
         layout.addWidget(scroll, 1)
         layout.addLayout(buttons)
 
@@ -382,6 +400,7 @@ class InspectorPanel(QWidget):
         """
         self._real_project = project
         self._show_project()
+        self._show_media_defaults()
 
     def _point_at_current(self) -> None:
         """今の主のクリップへ欄を向け直す入れ替えを決め、欄が見るプロジェクトと選択を作る
@@ -458,7 +477,30 @@ class InspectorPanel(QWidget):
 
         何本も選んでいれば、触った設定を選んだ全部へ当てる（同じ設定を持つものだけ）
         """
-        clip_ids = tuple(clip_ids)
+        self._select(tuple(clip_ids))
+        self._show_media_defaults()
+
+    def _show_media_defaults(self) -> None:
+        """素材の既定の入口（#556）を、今の主のクリップに合わせる
+
+        本当のプロジェクトと選択を見る（欄の向け直しの入れ替えを通さない） 窓へ渡す ID は
+        本当の物でないと、別のクリップの置き方を覚える スライダーを押している間に来た
+        選び替えは、欄と同じく離すまで待つ 入口だけ先に向け直すと、欄と入口が別のクリップを指す
+        """
+        project = self._real_project
+        primary = self._real_selection[0] if self._real_selection else None
+        found = defaults_target(project, primary) if project is not None and primary else None
+        if found is None:
+            self._defaults.show_target(None, None)
+        else:
+            self._defaults.show_target(found[0].id, found[1])
+
+    @property
+    def defaults_bar(self) -> MediaDefaultsBar:
+        """見出しの下の素材の既定の入口（#556）"""
+        return self._defaults
+
+    def _select(self, clip_ids: tuple[ClipId, ...]) -> None:
         self._pending_selection = None
         if clip_ids == self._real_selection:
             return

@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -51,8 +52,12 @@ from sashimono.core.material_library import (
     CATEGORIES as LIBRARY_CATEGORIES,
 )
 from sashimono.core.material_library import (
+    PLACE_VOLUME_RANGE,
+    SOUND_CATEGORIES,
     LibraryFolder,
     add_folder,
+    chosen_volumes,
+    place_volume,
     remove_folder,
     set_category,
 )
@@ -1767,6 +1772,9 @@ class PreferencesDialog(QDialog):
             ),
             explorer_ai_bgm=self._explorer_ai_bgm.isChecked(),
             explorer_preview_volume=self._explorer_volume.value(),
+            explorer_place_volumes=chosen_volumes(
+                {key: spin.value() for key, spin in self._explorer_place_boxes.items()}
+            ),
             explorer_double_click=str(self._explorer_double_click.currentData()),
             explorer_view=str(self._explorer_view.currentData()),
             explorer_icon_size=self._explorer_icon_size.value(),
@@ -2056,6 +2064,35 @@ class PreferencesDialog(QDialog):
             "（素材をそのまま鳴らす）"
         )
         form.addRow("エクスプローラー: 下見の音量", self._explorer_volume)
+
+        # 置くときの音量（#555） 分類ごとに 1 つの数の欄 表にしないのは、分類が 4 つしか無く、
+        # 1 行に並べた方が見比べやすいため 狭い窓では折り返す（FlowLayout）
+        self._explorer_place_boxes: dict[str, QSpinBox] = {}
+        volumes = QWidget(self)
+        volume_row = FlowLayout(volumes)
+        volume_row.setContentsMargins(0, 0, 0, 0)
+        for key in SOUND_CATEGORIES:
+            name = LIBRARY_CATEGORIES[key]
+            spin = QSpinBox(self)
+            spin.setRange(*PLACE_VOLUME_RANGE)
+            spin.setSuffix(" %")
+            spin.setValue(place_volume(preferences.explorer_place_volumes, key))
+            spin.setAccessibleName(f"{name}を置くときの音量")
+            spin.setToolTip(
+                f"{name}の分類で登録したフォルダの素材を、読み込んで置くときの音量 100 % は"
+                "素材のまま その素材だけの既定（〔この設定を素材の既定にする〕）を覚えてあれば"
+                "そちらが勝つ 変えても、もう読み込んだ素材には効かない"
+            )
+            # 幅を数の長さに止める 広がると 4 つが 1 行に収まらず、どの数がどの分類か読みにくい
+            spin.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            self._explorer_place_boxes[key] = spin
+            cell = QWidget(volumes)
+            pair = QHBoxLayout(cell)
+            pair.setContentsMargins(0, 0, 8, 0)
+            pair.addWidget(QLabel(name, cell))
+            pair.addWidget(spin)
+            volume_row.addWidget(cell)
+        form.addRow("エクスプローラー: 置くときの音量", volumes)
 
         self._explorer_double_click = QComboBox(self)
         # 選択肢はパネルと同じ表から作る ここで書き直すと、名前を変えたときに設定画面だけ古く残る
