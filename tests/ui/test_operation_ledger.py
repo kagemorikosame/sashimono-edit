@@ -54,6 +54,7 @@ from PySide6.QtWidgets import (
 from sashimono.ai import ledger
 from sashimono.core.io.aliases import AliasStore
 from sashimono.core.io.presets import PresetStore
+from sashimono.core.material_library import CATEGORY_SOUND_EFFECT, LibraryFolder
 from sashimono.core.model import (
     AnimatedValue,
     Clip,
@@ -525,11 +526,19 @@ def _scan_stage(window: MainWindow, stage: _Stage, folder: Path, scan: Scan) -> 
     walk_buttons(window._scene_bar, "シーンの帯", scan)
     walk_buttons(window._transport, "再生の操作", scan)
     walk_buttons(window._media_pool, "素材一覧", scan)
+    # 場所の表示の段のボタンは、登録したフォルダの下へ入ったときだけ出る（#554）
+    below = folder / "効果音"
+    below.mkdir(exist_ok=True)
+    window._explorer.set_folders([LibraryFolder(str(folder), CATEGORY_SOUND_EFFECT)])
+    assert window._explorer.open_folder(str(below))
     walk_buttons(window._explorer, "エクスプローラー", scan)
     walk_menu(
         window._explorer.build_menu([folder / "音.wav"]), "エクスプローラーの右クリック", scan
     )
     walk_menu(window._explorer.build_tree_menu(folder), "エクスプローラーの木の右クリック", scan)
+    walk_menu(
+        window._explorer.build_folder_menu(below), "エクスプローラーのフォルダの右クリック", scan
+    )
     walk_buttons(window._subtitles, "字幕パネル", scan)
 
     if stage.media is not None:

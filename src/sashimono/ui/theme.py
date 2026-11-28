@@ -163,6 +163,11 @@ class Colors:
     WORK_AREA_TINT = QColor(150, 200, 90, 28)
     WORK_AREA_EDGE = QColor("#a6d65a")
 
+    #: エクスプローラーの中身に並べるフォルダの印（#554） クリップの青と緑から離した山吹色にし、
+    #: ファイル（動画・音）の印と一目で見分けられるようにする
+    FOLDER = QColor("#b08a3a")
+    FOLDER_BORDER = QColor("#e0b85a")
+
 
 def _tokens() -> dict[str, QColor]:
     """``Colors`` の色の名前と QColor 同じ QColor を指す別名（``EDITING``）は 1 度だけ数える"""
@@ -230,6 +235,8 @@ _LIGHT: dict[str, QColor] = {
     "WORK_AREA": QColor(70, 140, 20, 150),
     "WORK_AREA_TINT": QColor(70, 140, 20, 30),
     "WORK_AREA_EDGE": QColor("#4f8f17"),
+    "FOLDER": QColor("#e8c77a"),
+    "FOLDER_BORDER": QColor("#8a6410"),
 }
 
 #: テーマ → 色 試験も読む
