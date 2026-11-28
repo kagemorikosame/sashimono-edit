@@ -131,6 +131,7 @@ from sashimono.core.commands import (
     new_scene,
     place_media,
     switch_layer_mode,
+    volume_defaults,
 )
 from sashimono.core.commands.fit import placed_small, small_note
 from sashimono.core.commands.insert import media_alone, with_known_video_end
@@ -178,6 +179,7 @@ from sashimono.core.material_library import (
     LibraryFolder,
     MaterialLibrary,
     MeasureBook,
+    place_volume_of,
 )
 from sashimono.core.mixing import (
     DuckShape,
@@ -1740,6 +1742,14 @@ class MainWindow(QMainWindow):
         self._inspector.param_focused.connect(self._graph.set_path)
         self._inspector.seek_requested.connect(self._seek)
         self._inspector.align_requested.connect(self._align_selected)
+        # 設定パネルの素材の既定の入口（#556） 右クリックと同じ口を通す（取り消し 1 回で戻り、
+        # ほかの作品にも効くかは設定に従う）
+        self._inspector.media_defaults_requested.connect(
+            lambda clip_id: self.remember_media_defaults(ClipId(clip_id))
+        )
+        self._inspector.media_defaults_cleared.connect(
+            lambda media_id: self.clear_media_defaults(MediaId(media_id))
+        )
         # 触ったのが部分フィルタなら、プレビューにその範囲の枠を出す
         self._inspector.effect_focused.connect(
             lambda effect_id: self._preview.set_region_effect(EffectId(effect_id))
@@ -2182,17 +2192,27 @@ class MainWindow(QMainWindow):
         self._import_timer.start()
 
     def _import_probe(self) -> Callable[[Path], MediaItem]:
-        """読み込みで素材を調べる関数 本人の置き場に覚えた既定（#524）も写す
+        """読み込みで素材を調べる関数 本人の置き場に覚えた既定（#524）と分類の音量（#555）も写す
 
         設定はここ（画面のスレッド）で読む 調べる関数は裏のスレッドで動くので、そこで
         設定を読むと、読み込みの途中で設定を変えたときに素材ごとに扱いが割れる
         """
         memory = self._media_memory if self._preferences.media_defaults_global else None
+        folders = self._preferences.explorer_folders
+        volumes = self._preferences.explorer_place_volumes
 
         def probe(path: Path) -> MediaItem:
             # probe_media はこのモジュールの名前から呼ぶたびに引く 試験が差し替えるため
             item = probe_media(path)
-            return item if memory is None else with_remembered(item, memory)
+            if memory is not None:
+                item = with_remembered(item, memory)
+            if item.defaults is not None or not volumes:
+                # その素材だけに覚えた既定（#524）が勝つ 分類の音量は「まだ決めていない物」の
+                # 初めの値で、本人が 1 本ずつ決めた音量を分類でまとめて上書きしない
+                return item
+            # 登録したフォルダの分類の置くときの音量（#555） 場所だけで決める（中身は読まない）
+            placed = volume_defaults(item, place_volume_of(folders, volumes, item.path))
+            return item if placed is None else replace(item, defaults=placed)
 
         return probe
 
@@ -2201,7 +2221,7 @@ class MainWindow(QMainWindow):
 
         作品の素材に覚え（取り消せる）、設定が入っていれば本人の置き場にも覚える
         本人の置き場は取り消しで戻らない 作品の外の物で、取り消しの段に載らないため
-        消すのは素材一覧の〔素材の既定を消す〕
+        消すのは素材一覧の〔素材の既定を消す〕 設定パネルの入口（#556）もここを通る
         """
         try:
             media_id, defaults = defaults_from_clip(self.view_project, clip_id)
