@@ -72,6 +72,7 @@ from sashimono.core.material_library import (
     parse_categories,
     parse_folders,
     parse_paths,
+    parse_place_volumes,
 )
 from sashimono.core.mixing import (
     DEFAULT_DUCK_ATTACK_MS,
@@ -908,6 +909,11 @@ class Preferences:
     #: エクスプローラーで試聴する音量（%） 100 は作品の再生と同じ大きさ（素材をそのまま鳴らす）
     #: 大きな効果音を続けて聞くと耳が疲れるので、下げたい人が下げられるようにする
     explorer_preview_volume: int = 100
+    #: 登録したフォルダの素材を置くときの音量（#555 分類, %） 100（素材のまま）の分類は書かない
+    #: BGM を何十曲も入れる人は、1 曲ずつ〔既定にする〕を選ばずに分類ごとの大きさで置きたい
+    #: 既定は空（どの分類も 100% 知らない人の置き方を変えない） 読み込むときに素材の既定
+    #: （#524）として付けるので、その素材だけの既定を覚えてあればそちらが勝つ
+    explorer_place_volumes: tuple[tuple[str, int], ...] = ()
     #: エクスプローラーの表示 一覧（列のある表 既定）かアイコン（見本の絵） 一覧の方が名前と
     #: 長さを並べて比べられ、見本の絵を作る裏の仕事も起きない パネルのボタンで選んだ物を覚える
     explorer_view: str = EXPLORER_VIEWS[0]
@@ -1570,6 +1576,7 @@ class PreferenceStore:
                 EXPLORER_PREVIEW_VOLUME_RANGE,
                 plain.explorer_preview_volume,
             ),
+            explorer_place_volumes=parse_place_volumes(data.get("explorer_place_volumes")),
             explorer_view=_choice(data.get("explorer_view"), EXPLORER_VIEWS, plain.explorer_view),
             explorer_icon_size=_within(
                 data.get("explorer_icon_size"), EXPLORER_ICON_SIZES, plain.explorer_icon_size
