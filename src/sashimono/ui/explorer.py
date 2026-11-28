@@ -1276,6 +1276,16 @@ class ExplorerPanel(QWidget):
             or self._checking is not None
         )
 
+    @property
+    def measuring(self) -> bool:
+        """裏で長さ・見本の絵・波形を作っている途中か :attr:`busy` には入れない
+
+        :attr:`busy` は場所を開いた・下見したの待ちで、操作の台帳と AI もそれで待つ ここで
+        見本の絵まで待たせると、大きなフォルダでは開くたびに全部の絵が出そろうまで待たされる
+        画面の写真のように、出そろってから撮りたい側だけがこれを見る
+        """
+        return self._worker.busy
+
     def set_preview_volume(self, percent: int) -> None:
         self._preview.set_volume(percent)
 

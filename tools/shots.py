@@ -1225,17 +1225,34 @@ def shot_explorer(context: Context) -> QImage:
     panel.resize(1100, 640)
     panel.show()
     try:
-        panel.open_folder(str(movies))
+        if not panel.open_folder(str(movies)):
+            raise ShotError("エクスプローラーで動画のフォルダを開けない")
         panel.set_view_mode(VIEW_ICONS)
-        # 見本の絵は裏の糸で作る 出そろう前に撮ると灰色の箱が並ぶ
-        _wait(panel, 4.0)
-        panel.select_file(movies / "街.mp4")
-        _wait(panel, 1.5)
+        # 一覧と見本の絵は裏の糸で作る 決まった秒数だけ待つと、遅い機械では一覧が出る前に
+        # 選んで何も選ばれず、絵が出そろう前に撮って灰色の箱が並ぶ
+        _wait_until(lambda: not panel.busy and not panel.measuring, "一覧と見本の絵")
+        if not panel.select_file(movies / "街.mp4"):
+            raise ShotError("エクスプローラーで見本の動画を選べない")
+        _wait_until(lambda: not panel.busy and not panel.measuring, "下見")
+        _wait(panel, 0.5)
         hide_work_folder(panel)
         return grab(panel)
     finally:
         panel.shutdown()
         panel.deleteLater()
+
+
+def _wait_until(done: Callable[[], bool], what: str, limit: float = 60.0) -> None:
+    """``done`` が真になるまで画面の仕事を回す ``limit`` 秒を過ぎたら撮らずに止める
+
+    半端な写真を README に残すより、撮れなかったと分かる方が直せる
+    """
+    end = time.monotonic() + limit
+    while not done():
+        if time.monotonic() > end:
+            raise ShotError(f"{what}が {limit:.0f} 秒で終わらない")
+        QApplication.processEvents()
+        time.sleep(0.02)
 
 
 def _wait(widget: QWidget, seconds: float) -> None:
