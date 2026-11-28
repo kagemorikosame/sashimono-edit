@@ -1341,3 +1341,43 @@ class TestFoldersOnTheRight:
         assert panel.go_to_crumb(0)
         _settle(panel)
         assert panel.location_text() == FAVORITES
+
+    def test_a_favorite_inside_another_favorite_is_its_own_root(
+        self, panel: ExplorerPanel, deep_sounds: Path
+    ) -> None:
+        # 壊れると、お気に入りに A と A/B があるとき、根から A/B へ入ると A の中のフォルダとして
+        # 開き、〔上へ〕で独立したお気に入りの外の A へ戻れてしまう
+        panel.register(str(deep_sounds), CATEGORY_SOUND_EFFECT)
+        _settle(panel)
+        panel.set_favorite([deep_sounds / "爆発", deep_sounds / "爆発" / "大"], True)
+        _settle(panel)
+        root = panel._tree.topLevelItem(0)
+        assert root is not None
+        panel._tree.setCurrentItem(root)
+        _settle(panel)
+        panel._on_double_click(_folder_index(panel, deep_sounds / "爆発" / "大"))
+        _settle(panel)
+        assert panel.location_text() == f"{FAVORITES} › 大"
+        assert not panel._up_button.isEnabled()
+        item = panel._tree.currentItem()
+        assert item is not None and item.parent() is root
+
+    def test_crumbs_start_at_the_branch_root_over_a_nested_registration(
+        self, panel: ExplorerPanel, deep_sounds: Path
+    ) -> None:
+        # 壊れると、R の下に別の分類で R/A/B を登録したとき、R から A → B → C と入ると段が
+        # 一番深い登録から始まり、R と A の段が消えて場所の表示から戻れない
+        _touch(deep_sounds / "爆発" / "大" / "中" / "ドドドン.wav")
+        panel.register(str(deep_sounds), CATEGORY_SOUND_EFFECT)
+        panel.register(str(deep_sounds / "爆発" / "大"), CATEGORY_MUSIC)
+        _settle(panel)
+        assert panel.open_folder(str(deep_sounds))
+        _settle(panel)
+        for name in ("爆発", "大", "中"):
+            panel._on_double_click(_folder_index(panel, Path(_tree_place(panel)) / name))
+            _settle(panel)
+        assert _tree_place(panel) == str(deep_sounds / "爆発" / "大" / "中")
+        assert panel.location_text() == "効果音 › 効果音 › 爆発 › 大 › 中"
+        assert panel.go_to_crumb(2)
+        _settle(panel)
+        assert _tree_place(panel) == str(deep_sounds / "爆発")

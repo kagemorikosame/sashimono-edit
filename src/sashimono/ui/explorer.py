@@ -1389,11 +1389,17 @@ class ExplorerPanel(QWidget):
             found = self._descend(item, target)
         elif item is not None:
             # 分類の根とお気に入りの根 並べたフォルダはその子（登録したフォルダ・お気に入り）
-            for index in range(item.childCount()):
-                child = item.child(index)
-                found = self._descend(child, target) if child is not None else None
+            # 先に子そのものと同じ場所を探す お気に入りに A と A/B があるとき、A の下から辿ると
+            # A/B を A の中のフォルダとして開き、〔上へ〕で独立したお気に入りの外の A へ戻れてしまう
+            children = [item.child(index) for index in range(item.childCount())]
+            found = next(
+                (child for child in children if child is not None and _same_node(child, target)),
+                None,
+            )
+            for child in children:
                 if found is not None:
                     break
+                found = self._descend(child, target) if child is not None else None
         if found is None:
             return self.open_folder(str(path))
         self._tree.setCurrentItem(found)
@@ -1897,13 +1903,20 @@ class ExplorerPanel(QWidget):
         directory = Path(where)
         # 開いた場所を含む一番深い登録で見る（登録の下に別の分類で登録した子があれば子の分類）
         folder = self._owner(directory)
+        # 段は今の木の枝の根から並べる R の下に別の分類で R/A/B を登録したとき、R から入って
+        # 一番深い登録を根にすると R と A の段が消え、場所の表示から戻れなくなる
+        top = self._branch_top()
+        top_node = top.data(0, _NODE) if top is not None else None
+        root = self._registered(top_node[0]) if isinstance(top_node, tuple) else None
+        if root is None or not _is_within(directory, Path(root.path)):
+            root = folder
         crumbs = [
-            (folder.category_name, ("category", folder.category)),
-            (Path(folder.path).name or folder.path, ("path", folder.path)),
+            (root.category_name, ("category", root.category)),
+            (Path(root.path).name or root.path, ("path", root.path)),
         ]
         with contextlib.suppress(ValueError):
-            step = Path(folder.path)
-            for part in directory.relative_to(folder.path).parts:
+            step = Path(root.path)
+            for part in directory.relative_to(root.path).parts:
                 step = step / part
                 crumbs.append((part, ("path", str(step))))
         return [(folder, directory)], crumbs
@@ -2344,6 +2357,19 @@ class ExplorerPanel(QWidget):
         wanted = Qt.Orientation.Vertical if self.width() < _NARROW else Qt.Orientation.Horizontal
         if self._outer.orientation() != wanted:
             self._outer.setOrientation(wanted)
+
+
+def _same_node(item: QTreeWidgetItem, target: str) -> bool:
+    """木の項目がフォルダ ``target``（正規化した文字列）そのものを指すか"""
+    node = item.data(0, _NODE)
+    return isinstance(node, tuple) and os.path.normcase(os.path.normpath(node[1])) == target
+
+
+def _is_within(directory: Path, root: Path) -> bool:
+    """``directory`` が ``root`` か、その下か（ファイルを開かずに文字の上で比べる）"""
+    here = os.path.normcase(os.path.normpath(str(directory)))
+    base = os.path.normcase(os.path.normpath(str(root)))
+    return here == base or here.startswith(base.rstrip(os.sep) + os.sep)
 
 
 def _is_folder_node(item: QTreeWidgetItem) -> bool:
