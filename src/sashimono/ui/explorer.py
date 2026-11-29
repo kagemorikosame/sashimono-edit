@@ -665,6 +665,18 @@ class _PreviewPane(QWidget):
     def player(self) -> PreviewPlayer:
         return self._player
 
+    @property
+    def picture_settled(self) -> bool:
+        """止まっている下見の絵を読み終え、届いた絵を出し終えたか
+
+        読んでいる途中は偽 届いた絵が無い（音だけの素材・読めなかった）ときは真になるので、
+        絵が要る側は :meth:`PreviewPlayer.frame` も見る
+        """
+        if self._player.still_pending:
+            return False
+        frame = self._player.frame()
+        return frame is None or frame[0] == self._shown_frame
+
     def set_volume(self, percent: int) -> None:
         self._volume.setValue(max(0, min(100, percent)))
         self._player.set_volume(self._volume.value() / 100)
@@ -1275,6 +1287,16 @@ class ExplorerPanel(QWidget):
             or self._restoring is not None
             or self._checking is not None
         )
+
+    @property
+    def measuring(self) -> bool:
+        """裏で長さ・見本の絵・波形を作っている途中か :attr:`busy` には入れない
+
+        :attr:`busy` は場所を開いた・下見したの待ちで、操作の台帳と AI もそれで待つ ここで
+        見本の絵まで待たせると、大きなフォルダでは開くたびに全部の絵が出そろうまで待たされる
+        画面の写真のように、出そろってから撮りたい側だけがこれを見る
+        """
+        return self._worker.busy
 
     def set_preview_volume(self, percent: int) -> None:
         self._preview.set_volume(percent)
