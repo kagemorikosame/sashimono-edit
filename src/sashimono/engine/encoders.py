@@ -224,6 +224,10 @@ _probe_lock = threading.Lock()
 #: 超えただけで libx264 まで使えないと覚えると、アプリを閉じるまで書き出しの窓に候補が 1 つも
 #: 出ない（#564 の CI で揺れた試験から見つけた） 子が落ちた物は今までどおり使えないと覚える（#464）
 _unsettled: dict[str, tuple[int, float]] = {}
+#: :data:`_unsettled` だけの錠 書き出しの窓（画面のスレッド）が読み書きするのはこれだけ
+#: 確かめの錠（:data:`_probe_lock`）を待つと、走っている確かめが終わるまで（候補ごとに 15 秒）
+#: 画面が固まる（PR #565 の CodeRabbit の指摘） 取る順は確かめの錠が先 逆に取らない
+_unsettled_lock = threading.Lock()
 
 #: 時間切れの物を確かめ直すまでに置く長さ（秒） 窓を開くたびに確かめ直すと、本当に固まる
 #: 駆動の機械では開くたびに 15 秒待たせる 混んでいただけなら、少し置けば確かめが間に合う
@@ -280,7 +284,7 @@ def unsettled(names: Iterable[str] | None = None) -> list[str]:
     書き出しの窓はこれで「確かめが間に合わなかった物があります」を出す 出さないと、使える
     GPU があるのに候補に無い訳が分からない
     """
-    with _probe_lock:
+    with _unsettled_lock:
         found = list(_unsettled)
     if names is None:
         return found
@@ -292,9 +296,10 @@ def retry_unsettled() -> None:
     """時間切れの物を、次に問われたときにすぐ確かめ直す（書き出しの窓の〔確かめ直す〕）
 
     続けて時間切れになった回数は残す 固まる駆動の機械で押し続けても、:data:`UNSETTLED_ATTEMPTS`
-    回で使えない物と覚えて、それ以上は待たせない
+    回で使えない物と覚えて、それ以上は待たせない 画面のスレッドから呼ぶので確かめの錠は待たない
+    確かめ直すのは、この後に裏で候補を問うたとき（:func:`usable_encoders`）
     """
-    with _probe_lock:
+    with _unsettled_lock:
         for name, (count, _at) in list(_unsettled.items()):
             _unsettled[name] = (count, float("-inf"))
 
@@ -302,23 +307,27 @@ def retry_unsettled() -> None:
 def _to_probe(wanted: list[str]) -> list[str]:
     """錠を取った後 まだ確かめていない物と、時間切れから :data:`UNSETTLED_RETRY_AFTER_S` たった物"""
     now = time.monotonic()
+    with _unsettled_lock:
+        waiting = dict(_unsettled)
     return [
         name
         for name in wanted
         if name not in _verdicts
-        and (name not in _unsettled or now - _unsettled[name][1] >= UNSETTLED_RETRY_AFTER_S)
+        and (name not in waiting or now - waiting[name][1] >= UNSETTLED_RETRY_AFTER_S)
     ]
 
 
 def _note_timeout(name: str) -> None:
     """錠を取った後 時間切れを数える :data:`UNSETTLED_ATTEMPTS` 回目で使えない物と覚える"""
-    count = _unsettled.pop(name, (0, 0.0))[0] + 1
+    with _unsettled_lock:
+        count = _unsettled.pop(name, (0, 0.0))[0] + 1
+        if count < UNSETTLED_ATTEMPTS:
+            _unsettled[name] = (count, time.monotonic())
     if count >= UNSETTLED_ATTEMPTS:
         _verdicts[name] = False
         _troubles[name] = f"{TIMED_OUT}（{count} 回続けて）"
         _log.warning("エンコーダ %s の確かめが %d 回続けて時間切れになった", name, count)
         return
-    _unsettled[name] = (count, time.monotonic())
     _troubles[name] = TIMED_OUT
     _log.warning("エンコーダ %s の確かめが時間切れになった 後で確かめ直す", name)
 
@@ -326,8 +335,10 @@ def _note_timeout(name: str) -> None:
 def _settle(found: dict[str, bool]) -> None:
     """錠を取った後 確かめ終えた答えを覚える 時間切れの印と、書けた物の前の理由は消す"""
     _verdicts.update(found)
+    with _unsettled_lock:
+        for name in found:
+            _unsettled.pop(name, None)
     for name, ok in found.items():
-        _unsettled.pop(name, None)
         if ok:
             _troubles.pop(name, None)
 
@@ -424,7 +435,9 @@ class ProbeMemory:
 
 
 def _memory_locked() -> ProbeMemory:
-    return ProbeMemory(tuple(_verdicts.items()), tuple(_troubles.items()), tuple(_unsettled))
+    with _unsettled_lock:
+        waiting = tuple(_unsettled)
+    return ProbeMemory(tuple(_verdicts.items()), tuple(_troubles.items()), waiting)
 
 
 def remembered() -> ProbeMemory:
@@ -436,17 +449,18 @@ def remembered() -> ProbeMemory:
 def remember(memory: ProbeMemory) -> None:
     """別のプロセスで覚えた答えを、このプロセスへ足す 知らない名前は次に問われたときに確かめる
 
-    分からないままの物は、確かめ直すまでの間を今から数える 書き出しの子が始めにまた確かめて、
-    書き出しの頭で 15 秒待たせない
+    分からないままの物は、このプロセスでは確かめ直さずに外す（:attr:`ProbeMemory.unsettled`）
+    受け取るのは書き出しの子で、子は孫を起こせないので、確かめ直すとこの中で時間の限りなく
+    開くことになる 駆動が固まっていると書き出しの子ごと止まる（PR #565 の CodeRabbit の指摘）
     """
     with _probe_lock:
         _verdicts.update(memory.verdicts)
         _troubles.update(memory.troubles)
-        now = time.monotonic()
-        for name in memory.unsettled:
-            if name not in _verdicts:
-                count = _unsettled.get(name, (1, now))[0]
-                _unsettled[name] = (count, now)
+        with _unsettled_lock:
+            for name in memory.unsettled:
+                if name not in _verdicts:
+                    count = _unsettled.get(name, (1, 0.0))[0]
+                    _unsettled[name] = (count, float("inf"))
 
 
 def forget_probes() -> None:
@@ -458,7 +472,8 @@ def forget_probes() -> None:
     with _probe_lock:
         _verdicts.clear()
         _troubles.clear()
-        _unsettled.clear()
+        with _unsettled_lock:
+            _unsettled.clear()
 
 
 def _probe(names: list[str]) -> dict[str, bool]:

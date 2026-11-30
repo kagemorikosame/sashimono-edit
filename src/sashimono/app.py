@@ -307,6 +307,7 @@ def _open_editor(
 
     splash.step(STEP_PARTS)
     from sashimono.core.io import ProjectFileError, load_project
+    from sashimono.core.io.recovery import restore_unplaced
     from sashimono.ui.main_window import MainWindow
     from sashimono.ui.translation import install_qt_translation
     from sashimono.ui.workspace import PreferenceStore
@@ -323,6 +324,9 @@ def _open_editor(
     path = None
     if len(arguments) > 1:
         splash.step(STEP_PROJECT)
+        # 保存の途中で止まって元の名前が空なら、退けた名前から戻してから開く（PR #565）
+        # 戻さないと「開けない」と出て、作品が消えたように見える
+        restore_unplaced(Path(arguments[1]))
         try:
             project = load_project(
                 Path(arguments[1]), relative_first=preferences.media_relative_first

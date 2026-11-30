@@ -132,3 +132,38 @@ def test_the_export_child_does_not_check_an_unsettled_one_again(batches: _Batche
     encoders.remember(memory)
     assert encoders.usable_encoders_now(["libx264"]) == []
     assert batches.calls == [["libx264"]]
+
+
+def test_the_window_does_not_wait_for_a_running_check() -> None:
+    """書き出しの窓が読む・押す所は、確かめの錠を待たない
+
+    待つと、走っている確かめが終わるまで（候補ごとに 15 秒）画面ごと固まる（PR #565 の指摘）
+    """
+    import threading
+
+    encoders._unsettled["h264_nvenc"] = (1, 0.0)
+    done = threading.Event()
+
+    def from_the_window() -> None:
+        encoders.unsettled()
+        encoders.retry_unsettled()
+        done.set()
+
+    with encoders._probe_lock:
+        worker = threading.Thread(target=from_the_window)
+        worker.start()
+        assert done.wait(5), "確かめの錠を待った"
+    worker.join()
+
+
+def test_the_export_child_never_checks_an_unsettled_one(
+    batches: _Batches, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 子は孫を起こせず、確かめ直すと時間の限り無くこの中で開く 置く間がたっても確かめない
+    encoders.usable_encoders(["libx264"])
+    memory = encoders.remembered()
+    encoders.forget_probes()
+    encoders.remember(memory)
+    monkeypatch.setattr(encoders, "UNSETTLED_RETRY_AFTER_S", 0.0)
+    assert encoders.usable_encoders(["libx264"]) == []
+    assert batches.calls == [["libx264"]]

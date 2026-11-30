@@ -28,6 +28,7 @@ import argparse
 import contextlib
 import functools
 import json
+import os
 import sys
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
@@ -59,8 +60,9 @@ from sashimono.core.io.atomic import (
 )
 from sashimono.core.io.bounded import read_bounded
 from sashimono.core.io.locks import HeldLock, hold_new, others_holding
-from sashimono.core.io.recovery import project_presence_dir
+from sashimono.core.io.recovery import project_presence_dir, restore_unplaced
 from sashimono.core.io.serialize import (
+    LEGACY_SUFFIXES,
     SUFFIX,
     ProjectFileError,
     json_text,
@@ -253,7 +255,50 @@ def render(outcome: Outcome) -> str:
     return json_text(outcome.as_json(), indent=2, default=_jsonable) + "\n"
 
 
-def _emit(outcome: Outcome, json_out: Path | None) -> Exit:
+@dataclass(frozen=True, slots=True)
+class ResultFile:
+    """``--json-out`` の書き先 コマンドを動かす前に、作品と重ならないことと上書きを確かめた物"""
+
+    path: Path
+    #: 前からある物を置き換えてよいか（``--json-overwrite``） 偽なら新しい名前にだけ書く
+    replace: bool
+
+
+def _plan_result(options: argparse.Namespace) -> ResultFile | None:
+    """``--json-out`` を動かす前に確かめる 作品と同じ場所・前からあるファイルは断る
+
+    確かめずに最後に書くと、``--json-out 作品.sme info 作品.sme`` で作品が結果の JSON に
+    置き換わる 上書きの断りも控えも通らない（PR #565 の Codex と CodeRabbit の指摘）
+    """
+    raw = options.json_out
+    if raw is None:
+        return None
+    path = Path(raw).absolute()
+    if path.suffix.lower() in (SUFFIX, *LEGACY_SUFFIXES):
+        raise UsageError(f"結果の JSON を作品の名前（{path.suffix}）では書きません: {path}")
+    projects = [getattr(options, key, None) for key in ("project", "path", "output")]
+    if any(entry is not None and _same_place(path, Path(entry)) for entry in projects):
+        raise UsageError(f"結果の JSON を作品と同じ場所へは書きません: {path}")
+    if path.is_dir():
+        raise UsageError(f"結果の書き先がフォルダです: {path}")
+    exists = expect_now(path).identity is not None
+    if exists and not options.json_overwrite:
+        raise RefusalError(
+            f"結果の書き先がもうあるので書きません: {path}"
+            " 置き換えるなら --json-overwrite を付けます"
+        )
+    return ResultFile(path, replace=exists)
+
+
+def _same_place(first: Path, second: Path) -> bool:
+    """同じ場所か 大文字と小文字・相対の書き方・リンクの違いで別物と見ない"""
+    try:
+        return os.path.normcase(first.resolve()) == os.path.normcase(second.resolve())
+    except OSError:
+        return os.path.normcase(first.absolute()) == os.path.normcase(second.absolute())
+
+
+def _emit(outcome: Outcome, result: ResultFile | None) -> Exit:
     text = render(outcome)
     stream = sys.stdout
     # 窓の exe を端末から起こすと標準出力が無い（None） そのときは --json-out だけが届く
@@ -267,12 +312,14 @@ def _emit(outcome: Outcome, json_out: Path | None) -> Exit:
         else:
             stream.write(text)
             stream.flush()
-    if json_out is not None:
+    if result is not None:
         try:
-            write_atomic(json_out, text)
+            # 置き換えを許していなければ、確かめた後に現れた同じ名前も潰さない（新しく付ける）
+            expect = None if result.replace else Expected(None)
+            write_atomic(result.path, text, expect=expect)
         except OSError as exc:
             if sys.stderr is not None:
-                print(f"結果を書けませんでした: {json_out} ({exc})", file=sys.stderr)
+                print(f"結果を書けませんでした: {result.path} ({exc})", file=sys.stderr)
             return Exit.IO
     return outcome.exit
 
@@ -298,7 +345,14 @@ def _plan_target(raw: Path, *, overwrite: bool, dry_run: bool) -> _Target:
         raise UsageError(f"作品は {SUFFIX} の名前で書きます: {path}")
     if path.is_dir():
         raise UsageError(f"書く先がフォルダです: {path}")
-    if path.exists() and not overwrite:
+    # 書く先が前の保存の途中で止まって空なら、先に戻す 戻さずに書くと、新しい作品として
+    # 書いてしまい、退けた前の作品が名前の無いまま残る
+    restore_unplaced(path)
+    # 身元を先に覚え、その身元で上書きかを決める 有るかを見てから覚えると、その間に置かれた
+    # 作品を許していない上書きで退ける（PR #565 の CodeRabbit の指摘） リンクは辿らずに
+    # 見るので、行き先の無いリンクも「有る」として --overwrite が要る（書くとリンクごと替わる）
+    expect = expect_now(path)
+    if expect.identity is not None and not overwrite:
         raise RefusalError(
             f"書く先がもうあるので上書きしません: {path}"
             " 上書きするなら --overwrite を付けます（前の作品は同じフォルダに残します）"
@@ -310,8 +364,8 @@ def _plan_target(raw: Path, *, overwrite: bool, dry_run: bool) -> _Target:
         raise RefusalError(
             f"{path.name} は Sashimono の窓で開いています 窓を閉じるか、-o で別の名前にします"
         )
-    # 身元は錠を取る前に覚える 覚えた後に別の物が書けば、書く所で照らして断る
-    target = _Target(path, expect_now(path))
+    # 覚えた後に別の物が書けば、書く所で照らして断る
+    target = _Target(path, expect)
     if not dry_run:
         try:
             target.lock = hold_new(folder)
@@ -373,6 +427,9 @@ class Context:
 
     def host(self, path: Path) -> HeadlessHost:
         source = Path(path).absolute()
+        # 前の保存（画面か CLI）が途中で止まって元の名前が空なら、退けた名前から戻してから読む
+        # 戻さないと入出力の失敗（5）になり、作品が消えたように見える（PR #565）
+        restore_unplaced(source)
         try:
             project = load_project(source, relative_first=self.preferences.media_relative_first)
         except ProjectFileError as exc:
@@ -594,6 +651,11 @@ def build_parser() -> argparse.ArgumentParser:
         description="画面を出さずに Sashimono Edit の作品を作り、編集する 結果は JSON で出す",
     )
     parser.add_argument("--json-out", type=Path, help="結果の JSON をこのファイルにも書く")
+    parser.add_argument(
+        "--json-overwrite",
+        action="store_true",
+        help="--json-out の書き先がもうあれば置き換える（作品の場所へは書かない）",
+    )
     commands = parser.add_subparsers(dest="command", required=True, parser_class=_Parser)
 
     new = commands.add_parser("new", help="空の作品を作る")
@@ -644,7 +706,9 @@ def _command_of(argv: Sequence[str]) -> str:
     return next((entry for entry in argv if entry in COMMANDS), "")
 
 
-def execute(argv: Sequence[str], context: Context | None = None) -> tuple[Outcome, Path | None]:
+def execute(
+    argv: Sequence[str], context: Context | None = None
+) -> tuple[Outcome, ResultFile | None]:
     """引数を読んでコマンドを 1 つ動かす 出すのは呼んだ側（試験は出さずに結果を見る）"""
     context = context if context is not None else Context()
     try:
@@ -655,9 +719,13 @@ def execute(argv: Sequence[str], context: Context | None = None) -> tuple[Outcom
     command: str = options.command
     dry_run = bool(getattr(options, "dry_run", False))
     operation: str | None = getattr(options, "operation", None)
-    if command != "ops":
-        gui_application()
+    result: ResultFile | None = None
     try:
+        # 結果の書き先はコマンドを動かす前に確かめる 動かした後に断ると、作品は書いたのに結果が
+        # どこにも残らない 断ったときは結果の書き先へは書かない（標準出力にだけ出す）
+        result = _plan_result(options)
+        if command != "ops":
+            gui_application()
         outcome = handler(options, context)
     except UsageError as exc:
         outcome = Outcome(str(Status.INVALID), command, message=str(exc))
@@ -666,10 +734,10 @@ def execute(argv: Sequence[str], context: Context | None = None) -> tuple[Outcom
     except InputError as exc:
         outcome = Outcome(IO_ERROR, command, message=str(exc))
     else:
-        return outcome, options.json_out
+        return outcome, result
     outcome.operation = operation
     outcome.dry_run = dry_run
-    return outcome, options.json_out
+    return outcome, result
 
 
 @functools.cache
@@ -694,5 +762,5 @@ def main(argv: Sequence[str] | None = None) -> int:
     包むと、落ちるべき不具合が「断られた」に見える（契約の :func:`~sashimono.ai.contract.run`
     と同じ決まり）
     """
-    outcome, json_out = execute(sys.argv[1:] if argv is None else argv)
-    return int(_emit(outcome, json_out))
+    outcome, result = execute(sys.argv[1:] if argv is None else argv)
+    return int(_emit(outcome, result))

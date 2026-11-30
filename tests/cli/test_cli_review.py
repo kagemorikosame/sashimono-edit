@@ -1,0 +1,211 @@
+"""PR #565 の CodeRabbit と Codex の指摘から足した試験
+
+結果の書き先が作品を潰さない・保存の途中で止まっても作品の名前が空のまま残らない・
+読めない音を無音として切らない、を見る
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from pathlib import Path
+from types import TracebackType
+
+import numpy as np
+import pytest
+
+from sashimono.cli.commands import Context, Exit, Outcome, execute, main
+from sashimono.core.io import atomic
+from sashimono.core.io.locks import hold_new
+from sashimono.core.io.recovery import project_presence_dir, restore_unplaced
+from sashimono.engine.audio import waveform as waveform_module
+from sashimono.engine.audio.waveform import WaveformDecodeError, analyze_waveform
+from sashimono.engine.cache.store import CacheStore
+from tests.media_fixtures import make_silent_gap
+
+Run = Callable[..., Outcome]
+
+
+@pytest.fixture
+def cli(tmp_path: Path) -> Run:
+    context = Context(cache=CacheStore(tmp_path / "cache"))
+
+    def run(*argv: str | Path) -> Outcome:
+        outcome, _ = execute([str(entry) for entry in argv], context)
+        return outcome
+
+    return run
+
+
+@pytest.fixture
+def made(cli: Run, tmp_path: Path) -> Path:
+    path = tmp_path / "作業" / "作品.sme"
+    path.parent.mkdir()
+    assert cli("new", path).status == "ok"
+    return path
+
+
+def _aside(path: Path) -> Path:
+    """保存の途中で止まったときと同じ形に、作品を退けた名前へ動かす"""
+    aside = path.with_name(f"{path.name}.0123abcd{atomic.ASIDE_SUFFIX}")
+    path.rename(aside)
+    return aside
+
+
+class TestTheResultFile:
+    def test_the_result_is_not_written_over_the_project(
+        self, made: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """結果の書き先が作品なら、動かす前に引数の誤りで断る 書くと作品が JSON に替わる"""
+        before = made.read_bytes()
+        code = main(["--json-out", str(made), "info", str(made)])
+        assert code == int(Exit.INVALID)
+        assert json.loads(capsys.readouterr().out)["status"] == "invalid"
+        assert made.read_bytes() == before
+
+    def test_a_project_without_the_usual_name_is_still_protected(
+        self, made: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        # .sme でない名前の作品でも、同じ場所なら断る 名前の形だけで見ると、ここで作品を潰す
+        other = made.with_name("作品.json")
+        made.rename(other)
+        before = other.read_bytes()
+        code = main(["--json-out", str(other), "info", str(other)])
+        assert code == int(Exit.INVALID)
+        capsys.readouterr()
+        assert other.read_bytes() == before
+
+    def test_an_existing_result_file_is_kept_by_default(
+        self, made: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        # 既定で置き換えると、前の結果や別のファイルを打ち間違い 1 つで潰す
+        result = made.with_name("結果.json")
+        result.write_text("前の結果", encoding="utf-8")
+        code = main(["--json-out", str(result), "info", str(made)])
+        assert code == int(Exit.REFUSED)
+        capsys.readouterr()
+        assert result.read_text(encoding="utf-8") == "前の結果"
+
+    def test_the_result_file_can_be_replaced_when_asked(
+        self, made: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        # 置き換えを頼んでも書けないと、バッチで毎回名前を変えることになる
+        result = made.with_name("結果.json")
+        result.write_text("前の結果", encoding="utf-8")
+        code = main(["--json-out", str(result), "--json-overwrite", "info", str(made)])
+        assert code == int(Exit.OK)
+        printed = capsys.readouterr().out
+        assert json.loads(result.read_text(encoding="utf-8")) == json.loads(printed)
+
+
+class TestAnInterruptedSave:
+    def test_reading_puts_the_project_back(self, cli: Run, made: Path) -> None:
+        """前の保存が退けた後に止まって元の名前が空なら、読む前に戻す 戻さないと消えて見える"""
+        before = made.read_bytes()
+        aside = _aside(made)
+        outcome = cli("info", made)
+        assert outcome.status == "ok", outcome.message
+        assert made.read_bytes() == before
+        assert not aside.exists()
+
+    def test_writing_puts_the_project_back_before_deciding(self, cli: Run, made: Path) -> None:
+        # 戻さずに書くと、新しい作品として書き、退けた前の作品が名前の無いまま残る 上書きの断りも
+        # 効かない（無い物として扱う）
+        before = made.read_bytes()
+        _aside(made)
+        outcome = cli("new", made)
+        assert outcome.status == "refused"
+        assert made.read_bytes() == before
+
+    def test_an_existing_project_is_not_replaced_by_a_leftover(self, made: Path) -> None:
+        # 元の名前があるのに戻すと、今の作品を古い控えで潰す
+        leftover = made.with_name(f"{made.name}.89abcdef{atomic.ASIDE_SUFFIX}")
+        leftover.write_text("古い", encoding="utf-8")
+        before = made.read_bytes()
+        assert restore_unplaced(made) is None
+        assert made.read_bytes() == before
+        assert leftover.exists()
+
+    def test_a_project_open_in_a_window_is_left_to_that_window(self, made: Path) -> None:
+        # 開いている窓が今まさに退けた所へ戻すと、その窓の保存が名前を付けられずに失敗する
+        aside = _aside(made)
+        lock = hold_new(project_presence_dir(made))
+        try:
+            assert restore_unplaced(made) is None
+        finally:
+            lock.release()
+        assert aside.exists()
+        assert not made.exists()
+
+
+class _BrokenDecoder:
+    """途中から読めなかったデコーダ 読めなかった所から先は無音で埋める（本物と同じ）"""
+
+    duration = 1.0
+    decode_error = "Invalid data found when processing input"
+    decode_error_at = 24_000
+
+    def __init__(self, *_args: object, **_kwargs: object) -> None:
+        pass
+
+    def __enter__(self) -> _BrokenDecoder:
+        return self
+
+    def __exit__(
+        self,
+        kind: type[BaseException] | None,
+        value: BaseException | None,
+        trace: TracebackType | None,
+    ) -> None:
+        del kind, value, trace
+
+    def read(self, start: int, count: int) -> np.ndarray:
+        del start
+        return np.zeros((count, 2), dtype=np.float32)
+
+
+class TestUnreadableSound:
+    def test_the_waveform_refuses_sound_it_could_not_read(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """読めなかった所は無音で埋まる 波形にすると、読めていない話し声が無音カットで切られる"""
+        monkeypatch.setattr(waveform_module, "AudioDecoder", _BrokenDecoder)
+        with pytest.raises(WaveformDecodeError, match=r"0\.5 秒"):
+            analyze_waveform(tmp_path / "壊れた.wav")
+
+    def test_the_cli_refuses_and_keeps_no_waveform(
+        self, cli: Run, made: Path, media_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 断らずに切ると話し声が消え、控えに残すと読めるようになった後もその波形で切り続ける
+        gap = make_silent_gap(media_dir, "review_gap.wav")
+        assert cli("import", made, gap, "--overwrite").status == "ok"
+        info = cli("info", made)
+        assert isinstance(info.value, dict)
+        media_id = info.value["media"]["media"][0]["media_id"]
+        monkeypatch.setattr(waveform_module, "AudioDecoder", _BrokenDecoder)
+        before = made.read_bytes()
+        outcome = cli(
+            "run", made, "jet_cut", "--args", json.dumps({"media_id": media_id}), "--overwrite"
+        )
+        assert outcome.status == "refused"
+        assert "読めません" in outcome.message
+        assert made.read_bytes() == before
+        assert not any((tmp_path / "cache").rglob("*.*")), "読めなかった波形を控えに残した"
+
+    def test_a_sound_that_can_no_longer_be_opened_is_refused(
+        self, cli: Run, made: Path, media_dir: Path
+    ) -> None:
+        """取り込んだ後に壊れた素材は断りで返す 拾わないと終了コード 1（不具合）で落ちる"""
+        source = make_silent_gap(media_dir, "review_gap.wav")
+        copied = made.with_name("壊れる.wav")
+        copied.write_bytes(source.read_bytes())
+        assert cli("import", made, copied, "--overwrite").status == "ok"
+        info = cli("info", made)
+        assert isinstance(info.value, dict)
+        media_id = info.value["media"]["media"][0]["media_id"]
+        copied.write_bytes(b"not a sound file at all")
+        outcome = cli(
+            "run", made, "jet_cut", "--args", json.dumps({"media_id": media_id}), "--overwrite"
+        )
+        assert outcome.status == "refused", outcome.message
+        assert outcome.exit is Exit.REFUSED

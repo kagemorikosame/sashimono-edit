@@ -239,3 +239,59 @@ def test_nothing_is_told_when_every_check_finished(
         assert not dialog.unsettled_shown
     finally:
         dialog.deleteLater()
+
+
+def test_an_audio_format_hides_the_unsettled_note(
+    probe_here: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 音声だけの形式では映像のコーデックを確かめないので、押しても何も起きない釦が残る
+    import time
+
+    from tests.ui.export_codecs import settled
+
+    monkeypatch.setattr(exporter, "VIDEO_CODEC_PREFERENCE", ("h264_nvenc", "libx264"))
+    encoders.remember(encoders.ProbeMemory(verdicts=(("libx264", True),)))
+    encoders._unsettled["h264_nvenc"] = (1, time.monotonic())
+    dialog = settled(ExportDialog(Project.create(ProjectSettings())))
+    try:
+        assert dialog.unsettled_shown
+        dialog.select_format("mp3")
+        assert not dialog.unsettled_shown
+        dialog.select_format("mp4")
+        assert dialog.unsettled_shown
+    finally:
+        dialog.deleteLater()
+
+
+def test_rechecking_blocks_export_until_the_list_is_back(
+    probe_here: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """確かめ直している間は書き出しを押せない 押せると、押しても設定を作れず何も起きない"""
+    import threading
+    import time
+
+    from tests.ui.export_codecs import settled
+
+    gate = threading.Event()
+
+    def slow(_name: str) -> None:
+        gate.wait(5)
+
+    monkeypatch.setattr(exporter, "VIDEO_CODEC_PREFERENCE", ("h264_nvenc", "libx264"))
+    monkeypatch.setattr(encoders, "probe_encoder", slow)
+    encoders.remember(encoders.ProbeMemory(verdicts=(("libx264", True),)))
+    encoders._unsettled["h264_nvenc"] = (1, time.monotonic())
+    dialog = settled(ExportDialog(_non_empty_project()))
+    ok = dialog._buttons.button(QDialogButtonBox.StandardButton.Ok)
+    try:
+        assert ok.isEnabled()
+        dialog._recheck.click()
+        assert dialog.checking_codecs
+        assert not ok.isEnabled()
+        assert not dialog._recheck.isEnabled()
+        gate.set()
+        settled(dialog)
+        assert ok.isEnabled()
+    finally:
+        gate.set()
+        dialog.deleteLater()

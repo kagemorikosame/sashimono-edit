@@ -51,7 +51,7 @@ from sashimono.core.subtitle_timing import SubtitleTiming
 from sashimono.core.timebase import FrameRate
 from sashimono.engine.audio.mixer import history_seconds
 from sashimono.engine.audio.voicevox import NarrationSettings
-from sashimono.engine.audio.waveform import Waveform, analyze_waveform
+from sashimono.engine.audio.waveform import Waveform, WaveformDecodeError, analyze_waveform
 from sashimono.engine.cache import SceneState, ScreenState
 from sashimono.engine.cache.analyzer import waveform_stream
 from sashimono.engine.cache.store import CacheStore
@@ -262,7 +262,10 @@ class HeadlessHost:
                     channels=settings.channels,
                     stream_index=key_stream,
                 )
-            except (OSError, av.error.FFmpegError) as exc:
+            except (OSError, ProbeError, WaveformDecodeError, av.error.FFmpegError) as exc:
+                # 開けない（ProbeError 取り込んだ後に壊れた・差し替わった）と、途中から読めない
+                # （WaveformDecodeError 読めない所を無音として切らない）も断りで返す
+                # 拾わないと終了コード 1（不具合）で落ち、壊れた波形は控えにも残る
                 raise ToolError(f"{media.name} の音を読めません: {exc}") from exc
             if waveform is None:
                 raise ToolError(f"{media.name} の音を読めません")

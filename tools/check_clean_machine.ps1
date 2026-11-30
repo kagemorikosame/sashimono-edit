@@ -263,7 +263,7 @@ function Invoke-Program([string]$Program, [string]$Name, [string[]]$Arguments, [
     Set-Content -LiteralPath $log -Encoding utf8 -Value @(
         "終了コード: $($process.ExitCode)", '--- 標準出力 ---', $stdout, '--- 標準エラー ---', $stderr
     )
-    return [pscustomobject]@{ ExitCode = $process.ExitCode; Out = $stdout; Err = $stderr; Id = $process.Id }
+    return [pscustomobject]@{ ExitCode = $process.ExitCode; Out = $stdout; Err = $stderr; Id = $process.Id; OutBytes = $out.ToArray() }
 }
 
 Add-Type -AssemblyName System.Drawing
@@ -391,7 +391,8 @@ try {
     # 効いていないと、自己診断が外へ出ても「止めた 0 件」で通ってしまう
     $curlCopy = Join-Path $Temp 'firewall-check.exe'
     Copy-Item -LiteralPath "$Windows\System32\curl.exe" -Destination $curlCopy
-    $script:Guarded = Enable-NetworkGuard @($Exe, $curlCopy)
+    # 端末用の exe（中継役）も止める 本体を子として起こすだけで、自分では外へ出ないはず
+    $script:Guarded = Enable-NetworkGuard @($Exe, $curlCopy, $CliExe)
     if (-not $script:Guarded) {
         Note 'CI の runner ではないので、ファイアウォールと監査の設定に触らず、外へ出ないことの確かめを飛ばした'
     } else {
@@ -496,7 +497,14 @@ try {
         )) {
         $ran = Invoke-Cli $step.Name $step.Arguments
         $answer = $null
-        try { $answer = $ran.Out | ConvertFrom-Json } catch { }
+        # CLI は UTF-8 で書く 読めなければ別の文字コードへ逃がさずに落とす 逃がすと、cp932 で
+        # 書いた JSON でも status さえ合えば通ってしまう（PR #565 の CodeRabbit の指摘）
+        try {
+            $strict = [System.Text.UTF8Encoding]::new($false, $true).GetString($ran.OutBytes)
+            $answer = $strict | ConvertFrom-Json
+        } catch {
+            Fail "端末用の exe の $($step.Name) の標準出力が UTF-8 の JSON として読めない: $_"
+        }
         if ($ran.ExitCode -ne $step.Code -or $null -eq $answer -or $answer.status -ne $step.Status) {
             Write-Host $ran.Out
             Write-Host $ran.Err
@@ -504,7 +512,8 @@ try {
         }
     }
     if (-not (Test-Path -LiteralPath $cliProject)) { Fail "端末用の exe の new が作品を書いていない: $cliProject" }
-    $cliDrops = @(Get-Blocked $since 'sashimono-cli.exe')
+    # 作品を扱うのは中継役が起こした Sashimono.exe --cli なので、両方の記録を数える
+    $cliDrops = @(Get-Blocked $since 'sashimono-cli.exe') + @(Get-Blocked $since 'sashimono.exe')
     if ($cliDrops.Count -gt 0) {
         Fail "端末用の exe が外へ出ようとした（止めた接続 $($cliDrops.Count) 件）"
         $cliDrops | ForEach-Object { Write-Host $_.Message }

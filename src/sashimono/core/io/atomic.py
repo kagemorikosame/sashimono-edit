@@ -33,6 +33,7 @@ __all__ = [
     "expect_now",
     "fill_atomic",
     "held_for_update",
+    "restore_aside",
     "write_atomic",
     "write_atomic_bytes",
 ]
@@ -501,6 +502,44 @@ def _scratch_head(name: str) -> str:
     while len(head.encode("utf-8")) > room:
         head = head[:-1]
     return head + digest
+
+
+def restore_aside(path: Path) -> Path | None:
+    """元の名前が無く、置き換えの途中で退けた物（``<名前>.<印>.replaced``）だけが残っていれば戻す
+
+    :func:`_replace_expected` は前のファイルを退けてから新しいファイルに名前を付ける その間に
+    プロセスごと止まる（強制終了・電源・端末用の exe の Ctrl+C で子を止めた）と、例外の後始末が
+    走らず、元の名前が空のまま残る 人からは作品が消えたように見える（PR #565 の CodeRabbit の指摘）
+    読む前と書く前にこれを呼び、退けた物を置き換えない改名で元の名前へ戻す 戻した物を返す
+
+    元の名前があれば何もしない（戻せずに残した物は人が決める :func:`_put_back`）
+    いくつも残っていれば一番新しい物を戻す 別の書き手が今まさに退けている所と重ならないよう、
+    呼ぶ側は作品の錠（別の窓が開いていないこと）を確かめてから呼ぶ
+    """
+    path = Path(path)
+    if os.path.lexists(path):
+        return None
+    head = f"{_scratch_head(path.name)}."
+    try:
+        with os.scandir(path.parent) as entries:
+            found = [
+                Path(entry.path)
+                for entry in entries
+                if entry.name.startswith(head)
+                and entry.name.endswith(ASIDE_SUFFIX)
+                and _MARK.fullmatch(entry.name[len(head) : -len(ASIDE_SUFFIX)]) is not None
+                and entry.is_file(follow_symlinks=False)
+            ]
+    except OSError:
+        return None
+    if not found:
+        return None
+    newest = max(found, key=lambda candidate: candidate.stat(follow_symlinks=False).st_mtime_ns)
+    try:
+        _rename_new(newest, path)
+    except OSError:
+        return None
+    return newest
 
 
 def _is_leftover(name: str, target: str) -> bool:

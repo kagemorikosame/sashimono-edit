@@ -35,9 +35,10 @@ from sashimono.core.io.atomic import (
     STALE_WRITING_SECONDS,
     WRITING_SUFFIX,
     held_for_update,
+    restore_aside,
     write_atomic,
 )
-from sashimono.core.io.locks import HeldLock, is_held, try_hold
+from sashimono.core.io.locks import HeldLock, is_held, others_holding, try_hold
 from sashimono.core.io.serialize import LEGACY_SUFFIXES, SUFFIX, save_project
 from sashimono.core.model import Project
 
@@ -64,6 +65,7 @@ __all__ = [
     "project_presence_dir",
     "remember_root",
     "remembered_roots",
+    "restore_unplaced",
     "state_usage",
     "tidy_orphans",
     "trim_state",
@@ -561,6 +563,17 @@ def _saved_project(folder: Path, session: str) -> Path | None:
         if path.is_file():
             return path
     return None
+
+
+def restore_unplaced(path: Path, root: Path | None = None) -> Path | None:
+    """保存の途中で止まって元の名前が空になった作品を、退けた名前から戻す（:func:`atomic.restore_aside`）
+
+    別の窓がこの作品を開いている（錠がある）間は戻さない その窓が今まさに保存で退けている
+    所へ戻すと、その窓が新しい作品に名前を付けられず保存に失敗する 戻した物の場所を返す
+    """
+    if others_holding(project_presence_dir(path, root)):
+        return None
+    return restore_aside(path)
 
 
 def project_presence_dir(target: Path, root: Path | None = None) -> Path:

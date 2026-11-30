@@ -173,7 +173,7 @@ from sashimono.core.io import (
 from sashimono.core.io.atomic import Expected, expect_now, write_atomic_bytes
 from sashimono.core.io.library import Library
 from sashimono.core.io.media_memory import MediaMemory, fingerprint, with_remembered
-from sashimono.core.io.recovery import TrimItem
+from sashimono.core.io.recovery import TrimItem, restore_unplaced
 from sashimono.core.io.serialize import keep_pre_upgrade_copy
 from sashimono.core.material_library import (
     LibraryFolder,
@@ -3258,6 +3258,9 @@ class MainWindow(QMainWindow):
         )
         if not name:
             return
+        # 保存の途中で止まって元の名前が空なら、退けた名前から戻してから開く（PR #565）
+        # 戻さないと「開けない」と出て、作品が消えたように見える
+        restore_unplaced(Path(name))
         try:
             project = load_project(
                 Path(name), relative_first=self._preferences.media_relative_first
@@ -4548,6 +4551,9 @@ class MainWindow(QMainWindow):
         """
         if self.is_modified:
             raise ToolError(UNSAVED_REFUSAL)
+        # 保存の途中で止まって元の名前が空なら、退けた名前から戻してから開く（PR #565）
+        # 戻さないと「開けない」と出て、作品が消えたように見える
+        restore_unplaced(path)
         try:
             project = load_project(path, relative_first=self._preferences.media_relative_first)
         except ProjectFileError as exc:

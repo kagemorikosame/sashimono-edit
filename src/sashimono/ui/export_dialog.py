@@ -496,7 +496,9 @@ class ExportDialog(QDialog):
 
     def _show_unsettled(self) -> None:
         """時間切れで分からないままのエンコーダを、確かめ直す釦と一緒に出す 無ければ隠す"""
-        names = unsettled()
+        names = [] if self._chosen_format.audio_only else unsettled()
+        # 確かめている間は押せなくする 押すと同じ確かめを裏でもう 1 つ待つだけになる
+        self._recheck.setEnabled(not self.checking_codecs)
         if names:
             labels = "・".join(CODEC_LABELS.get(name, name) for name in names)
             self._unsettled_note.setText(
@@ -509,6 +511,10 @@ class ExportDialog(QDialog):
         """〔確かめ直す〕 間に合わなかった物を裏で確かめ直し、終わったら候補を並べ直す"""
         retry_unsettled()
         self._load_codecs()
+        # 欄が「確かめています」になったので、書き出しを押せなくする 押せるままだと、押しても
+        # 設定を作れず何も起きない（PR #565 の CodeRabbit の指摘） 終わったら並べ直す所で戻す
+        self._recheck.setEnabled(not self.checking_codecs)
+        self._refresh_ok()
 
     def _wait_for_codecs(self, request: object, encoder_priority: str) -> None:
         """走っている確かめが終わるのを裏で待ち、終わったら候補を並べる
@@ -595,6 +601,9 @@ class ExportDialog(QDialog):
         self._form.setRowVisible(self._bitrate, not chosen.audio_only)
         self._form.setRowVisible(self._audio_quality, chosen.audio_quality)
         self._chapters.setEnabled(chosen.chapters)
+        # 音声だけの形式では映像のコーデックを確かめないので、間に合わなかった印も隠す
+        # 出したままだと、押しても何も確かめない〔確かめ直す〕が残る（PR #565 の CodeRabbit の指摘）
+        self._show_unsettled()
 
     def _on_path_edited(self, text: str) -> None:
         """打った名前の拡張子が知っている形式なら、形式の欄をそれに合わせる"""
