@@ -63,7 +63,7 @@ from sashimono.engine.encode import (
 # 試験が差し替える名前は前のまま（書き出しの偽物を ``run_export`` へ当てる）
 from sashimono.engine.encode.export_job import export_anywhere as run_export
 from sashimono.engine.encode.formats import VIDEO_WEB
-from sashimono.engine.encoders import PRIORITY_AUTO
+from sashimono.engine.encoders import PRIORITY_AUTO, retry_unsettled, unsettled
 from sashimono.engine.render import DEFAULT_DECODE_THREADS
 from sashimono.ui.system_clipboard import clipboard
 
@@ -284,6 +284,19 @@ class ExportDialog(QDialog):
         self._codec_request: object = object()
         self._encoder_priority = encoder_priority
         _courier().codecs_found.connect(self._on_codecs_found)
+        # 時間切れで分からないままのエンコーダがあれば言う（encoders.unsettled）
+        # 言わないと、使える GPU が候補に無い訳が分からず、混んでいただけなのに CPU で書き続ける
+        self._unsettled_note = QLabel(self)
+        self._unsettled_note.setWordWrap(True)
+        self._recheck = QPushButton("確かめ直す", self)
+        self._recheck.setToolTip("間に合わなかったエンコーダを、もう 1 度確かめる")
+        self._recheck.clicked.connect(self._recheck_unsettled)
+        self._unsettled_row = QWidget(self)
+        unsettled_layout = QHBoxLayout(self._unsettled_row)
+        unsettled_layout.setContentsMargins(0, 0, 0, 0)
+        unsettled_layout.addWidget(self._unsettled_note, 1)
+        unsettled_layout.addWidget(self._recheck)
+        self._unsettled_row.setVisible(False)
         self._load_codecs()
 
         #: 音声だけの形式の音質（MP3・M4A） 窓の中で選ぶ物で、本人の設定には覚えない
@@ -341,6 +354,7 @@ class ExportDialog(QDialog):
         form.addRow("形式", self._format)
         form.addRow("書き出す物", self._scene)
         form.addRow("コーデック", self._codec)
+        form.addRow("", self._unsettled_row)
         form.addRow("ビットレート", self._bitrate)
         form.addRow("音質", self._audio_quality)
         form.addRow("内容", self._summary)
@@ -473,6 +487,28 @@ class ExportDialog(QDialog):
             self._codec.addItem("利用できるコーデックが無い", None)
         self._codec.setEnabled(bool(codecs))
         self._codecs_ready = bool(codecs)
+        self._show_unsettled()
+
+    @property
+    def unsettled_shown(self) -> bool:
+        """時間切れで分からないままのエンコーダがあると窓に出しているか"""
+        return not self._unsettled_row.isHidden()
+
+    def _show_unsettled(self) -> None:
+        """時間切れで分からないままのエンコーダを、確かめ直す釦と一緒に出す 無ければ隠す"""
+        names = unsettled()
+        if names:
+            labels = "・".join(CODEC_LABELS.get(name, name) for name in names)
+            self._unsettled_note.setText(
+                f"確かめが間に合わなかったエンコーダがあります（{labels}） 混んでいただけなら、"
+                "確かめ直すと候補に出ます"
+            )
+        self._unsettled_row.setVisible(bool(names))
+
+    def _recheck_unsettled(self) -> None:
+        """〔確かめ直す〕 間に合わなかった物を裏で確かめ直し、終わったら候補を並べ直す"""
+        retry_unsettled()
+        self._load_codecs()
 
     def _wait_for_codecs(self, request: object, encoder_priority: str) -> None:
         """走っている確かめが終わるのを裏で待ち、終わったら候補を並べる

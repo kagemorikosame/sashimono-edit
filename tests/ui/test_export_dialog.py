@@ -198,3 +198,44 @@ def test_pinned_codecs_do_not_depend_on_what_the_machine_remembered(
         assert dialog._settings() is not None
     finally:
         dialog.deleteLater()
+
+
+def test_an_unsettled_encoder_is_told_and_can_be_checked_again(
+    probe_here: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """時間切れで分からない物があると窓に出し、〔確かめ直す〕で確かめ直して候補へ足す
+
+    出さないと、混んでいただけで使える GPU が候補に無い訳が分からず、CPU で書き続ける
+    """
+    import time
+
+    from tests.ui.export_codecs import settled
+
+    monkeypatch.setattr(exporter, "VIDEO_CODEC_PREFERENCE", ("h264_nvenc", "libx264"))
+    monkeypatch.setattr(encoders, "probe_encoder", lambda _name: None)
+    encoders.remember(encoders.ProbeMemory(verdicts=(("libx264", True),)))
+    encoders._unsettled["h264_nvenc"] = (1, time.monotonic())
+    dialog = settled(ExportDialog(Project.create(ProjectSettings())))
+    try:
+        assert dialog.unsettled_shown
+        assert "確かめが間に合わなかった" in dialog._unsettled_note.text()
+        assert dialog._codec.findData("h264_nvenc") < 0
+        dialog._recheck.click()
+        settled(dialog)
+        assert not dialog.unsettled_shown
+        assert dialog._codec.findData("h264_nvenc") >= 0
+    finally:
+        dialog.deleteLater()
+
+
+def test_nothing_is_told_when_every_check_finished(
+    probe_here: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # いつも出すと、確かめが終わっている普通の機械でも注意が出て、何を直せばよいか迷う
+    monkeypatch.setattr(exporter, "VIDEO_CODEC_PREFERENCE", ("libx264",))
+    encoders.remember(encoders.ProbeMemory(verdicts=(("libx264", True),)))
+    dialog = settled(ExportDialog(Project.create(ProjectSettings())))
+    try:
+        assert not dialog.unsettled_shown
+    finally:
+        dialog.deleteLater()
