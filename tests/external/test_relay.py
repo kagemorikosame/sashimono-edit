@@ -1,0 +1,248 @@
+"""``--mcp`` の中継（#559 :mod:`sashimono.external.relay`）
+
+入口の起動は別のプロセスで確かめる（このプロセスはもう Qt を読んでいる）
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import uuid
+from collections.abc import Iterator
+from functools import partial
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from sashimono.external import pipe
+from sashimono.external.mcp import INTERNAL_ERROR, INVALID_PARAMS, UNAVAILABLE, BackendError
+from sashimono.external.pipe import (
+    NotRunningError,
+    PipeServer,
+    reply_error,
+    reply_ok,
+)
+from sashimono.external.relay import PipeBackend
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _child(
+    code: str, lines: list[dict[str, Any]] | None = None, *arguments: str
+) -> subprocess.CompletedProcess[str]:
+    environment = {**os.environ, "PYTHONPATH": str(ROOT / "src"), "PYTHONUTF8": "1"}
+    command = [sys.executable, "-c", code, *arguments]
+    text = "".join(json.dumps(line, ensure_ascii=False) + "\n" for line in lines or [])
+    return subprocess.run(
+        command,
+        input=text,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        cwd=ROOT,
+        env=environment,
+        timeout=300,
+        check=False,
+    )
+
+
+def test_the_relay_does_not_load_qt_or_the_ai_parts() -> None:
+    """外の AI は道具を使うたびに子を起こしうる 編集画面の部品を読むと 1 回ごとに 1 秒以上待つ"""
+    completed = _child(
+        "import sys, sashimono.app, sashimono.external.relay\n"
+        "print('PySide6' in sys.modules, 'sashimono.ai' in sys.modules)"
+    )
+    assert completed.stdout.strip() == "False False", completed.stderr
+
+
+def _answer(answer: dict[str, Any], message: dict[str, Any]) -> dict[str, Any]:
+    return answer
+
+
+class TestBackend:
+    def test_an_unreachable_app_is_unavailable(self) -> None:
+        """繋がらない訳を誤りの番号で分けないと、初期化で終わるべきか分からない"""
+
+        def send(message: dict[str, Any]) -> dict[str, Any]:
+            raise NotRunningError(pipe.NOT_RUNNING_MESSAGE)
+
+        with pytest.raises(BackendError) as caught:
+            PipeBackend(send).hello()
+        assert caught.value.code == UNAVAILABLE
+        assert "起動していない" in caught.value.message
+
+    def test_a_vanished_app_during_a_call_is_a_tool_failure(self) -> None:
+        """誤りの番号で返すと、AI が本人に「アプリを起動して」と伝えられない"""
+
+        def send(message: dict[str, Any]) -> dict[str, Any]:
+            raise NotRunningError(pipe.NOT_RUNNING_MESSAGE)
+
+        result = PipeBackend(send).call_tool("get_project", {})
+        assert result["isError"] is True
+        assert "起動していない" in result["content"][0]["text"]
+
+    def test_the_apps_refusals_keep_their_kind(self) -> None:
+        """知らない道具を中の失敗にすると、AI は名前の誤りに気付かず同じ名前で呼び続ける"""
+        answers = {
+            "unknown": reply_error("unknown", "そんな操作はありません: split_clip"),
+            "odd": reply_error("odd", ""),
+        }
+        for kind, code in (("unknown", INVALID_PARAMS), ("odd", INTERNAL_ERROR)):
+            backend = PipeBackend(partial(_answer, answers[kind]))
+            with pytest.raises(BackendError) as caught:
+                backend.call_tool("split_clip", {})
+            assert caught.value.code == code
+            assert caught.value.message
+
+    def test_a_call_passes_the_name_and_arguments(self) -> None:
+        """引数を詰め直すと、AI が書いた引数とアプリが受ける引数が食い違う"""
+        sent: list[dict[str, Any]] = []
+
+        def send(message: dict[str, Any]) -> dict[str, Any]:
+            sent.append(message)
+            return reply_ok({"content": [{"type": "text", "text": "x"}], "isError": False})
+
+        assert PipeBackend(send).call_tool("list_clips", {"limit": 3})["isError"] is False
+        assert sent == [
+            {"method": "tools/call", "params": {"name": "list_clips", "arguments": {"limit": 3}}}
+        ]
+
+
+INITIALIZE = {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "initialize",
+    "params": {"protocolVersion": "2025-06-18"},
+}
+
+
+#: 子の入口（``sashimono.app.main`` に ``--mcp``）を、試験ごとの名前のパイプへ向けて起こす
+#: 既定の名前（ユーザーの SID）は、同じ機械で同じユーザーが走らせる物すべてで 1 つ CI の 3.12 と
+#: 3.14 の組や本人のアプリと取り合い、別の送り手の hello が混ざった（PR #564 の CI） 名前を
+#: 変える口は本体に足さず、子の中で名前の関数だけを差し替える
+RELAY_CHILD = (
+    "import sys\n"
+    "from sashimono.external import pipe\n"
+    "pipe.pipe_name = lambda sid=None: sys.argv[1]\n"
+    "from sashimono.app import main\n"
+    "raise SystemExit(main(['sashimono', '--mcp']))\n"
+)
+
+
+def _relay(name: str, lines: list[dict[str, Any]]) -> subprocess.CompletedProcess[str]:
+    return _child(RELAY_CHILD, lines, name)
+
+
+def _test_name() -> str:
+    return f"{pipe.PIPE_PREFIX}test-{uuid.uuid4().hex}"
+
+
+@pytest.fixture
+def app_pipe() -> Iterator[tuple[str, list[dict[str, Any]]]]:
+    """アプリの代わりの受け口 試験ごとの名前で受ける"""
+    if not pipe.supported():
+        pytest.skip("名前付きパイプは Windows だけ")
+    seen: list[dict[str, Any]] = []
+
+    def handle(message: dict[str, Any]) -> dict[str, Any]:
+        seen.append(message)
+        if message["method"] == "tools/list":
+            return reply_ok(
+                {"tools": [{"name": "get_project", "description": "", "inputSchema": {}}]}
+            )
+        if message["method"] == "tools/call":
+            return reply_ok({"content": [{"type": "text", "text": "作品"}], "isError": False})
+        return reply_ok({"app": "Sashimono Edit"})
+
+    server = PipeServer(handle, name=_test_name())
+    server.start()
+    try:
+        yield server.name, seen
+    finally:
+        server.stop()
+
+
+def test_the_mcp_flag_relays_to_the_app(app_pipe: tuple[str, list[dict[str, Any]]]) -> None:
+    """入口が --mcp を受けないと、外の AI が起こすたびに編集画面がもう 1 つ出る
+    標準出力に JSON 以外が混ざると、外の AI は読めずに切る 子がアプリへ送る hello は初期化の 1 回
+    """
+    name, seen = app_pipe
+    completed = _relay(
+        name,
+        [
+            INITIALIZE,
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "get_project"}},
+        ],
+    )
+    assert completed.returncode == 0, completed.stderr
+    replies = {reply["id"]: reply for reply in map(json.loads, completed.stdout.splitlines())}
+    assert replies[1]["result"]["serverInfo"]["name"] == "sashimono"
+    assert replies[2]["result"]["tools"][0]["name"] == "get_project"
+    assert replies[3]["result"]["content"][0]["text"] == "作品"
+    # hello は初期化の 1 回で、ほかより先（初期化に答えるまで次の行を読まない） 残りの 2 つは
+    # 別のスレッドで送るので、届く順は決まらない
+    methods = [message["method"] for message in seen]
+    assert methods[0] == "hello"
+    assert sorted(methods[1:]) == ["tools/call", "tools/list"]
+
+
+@pytest.mark.skipif(not pipe.supported(), reason="名前付きパイプは Windows だけ")
+def test_the_mcp_flag_without_the_app_says_so_and_ends() -> None:
+    """アプリが無いのに待ち続けると、外の AI の起動が上限まで止まる"""
+    completed = _relay(
+        _test_name(), [INITIALIZE, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}]
+    )
+    assert completed.returncode == 1, completed.stderr
+    (reply,) = map(json.loads, completed.stdout.splitlines())
+    assert reply["id"] == 1
+    assert reply["error"]["code"] == UNAVAILABLE
+    assert "外の AI からの接続を受け付ける" in reply["error"]["message"]
+
+
+@pytest.mark.skipif(not pipe.supported(), reason="受け継いだハンドルから開き直すのは Windows だけ")
+def test_missing_std_streams_are_reopened_from_inherited_handles(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """窓のアプリの Python が標準入出力を作らずに起きても、親が継がせたパイプのハンドルから
+    開き直さないと、外の AI がパイプを渡して起こしても --mcp が答えずに終わる
+    """
+    import msvcrt
+
+    from sashimono.external.relay import standard_streams
+
+    read_in, write_in = os.pipe()
+    read_out, write_out = os.pipe()
+    handles = {
+        0xFFFFFFF6: msvcrt.get_osfhandle(read_in),
+        0xFFFFFFF5: msvcrt.get_osfhandle(write_out),
+    }
+    monkeypatch.setattr(sys, "stdin", None)
+    monkeypatch.setattr(sys, "stdout", None)
+    streams = standard_streams(get_handle=handles.get)
+    assert streams is not None
+    reader, writer = streams
+    try:
+        os.write(write_in, b"ping\n")
+        assert reader.readline() == b"ping\n"
+        writer.write(b"pong\n")
+        writer.flush()
+        assert os.read(read_out, 5) == b"pong\n"
+    finally:
+        reader.close()
+        writer.close()
+        os.close(write_in)
+        os.close(read_out)
+
+
+def test_no_handles_means_no_streams(monkeypatch: pytest.MonkeyPatch) -> None:
+    """受け継いだハンドルも無い（ダブルクリック）ときに開いたことにすると、話す相手の無いまま待つ"""
+    from sashimono.external.relay import standard_streams
+
+    monkeypatch.setattr(sys, "stdin", None)
+    monkeypatch.setattr(sys, "stdout", None)
+    assert standard_streams(get_handle=lambda _: None) is None

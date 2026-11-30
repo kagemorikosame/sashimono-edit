@@ -664,3 +664,39 @@ class TestHostileInput:
         outcome = cli("run", made, "jet_cut", "--args-file", arguments, "--overwrite")
         assert outcome.status == "invalid"
         assert "UTF-8" in outcome.message
+
+
+class TestTheTwoEntrances:
+    """--cli（#505）と --mcp（#559）の入口が混ざらない"""
+
+    def test_the_terminal_exe_never_reaches_the_mcp_relay(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """端末用の exe は頭に --cli を付けて渡すので、--mcp を打っても CLI の引数の誤りで返す
+
+        MCP の中継へ入ると、端末から打った人の前で、外の AI 用の初期化を待って止まる
+        """
+        import sashimono.external.relay as mcp_relay
+        from sashimono.cli import relay
+
+        def wrong(*_args: object, **_kwargs: object) -> int:
+            pytest.fail("--cli から MCP の中継へ入った")
+
+        monkeypatch.setattr(mcp_relay, "main", wrong)
+        command = relay.command_for(Path("C:/Sashimono/Sashimono-cli.exe"), ["--mcp"])
+        assert command[1:] == [app.CLI_FLAG, app.MCP_FLAG]
+        code = app.main(["Sashimono.exe", *command[1:]])
+        assert code == int(Exit.INVALID)
+        assert json.loads(capsys.readouterr().out)["status"] == "invalid"
+
+    def test_mcp_does_not_go_into_the_cli(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # 外の AI が起こす --mcp を CLI が受けると、JSON-RPC でなく CLI の JSON を返して繋がらない
+        import sashimono.cli as cli_package
+        import sashimono.external.relay as mcp_relay
+
+        def wrong(*_args: object, **_kwargs: object) -> int:
+            pytest.fail("--mcp が CLI へ入った")
+
+        monkeypatch.setattr(cli_package, "main", wrong)
+        monkeypatch.setattr(mcp_relay, "main", lambda: 7)
+        assert app.main(["Sashimono.exe", app.MCP_FLAG]) == 7

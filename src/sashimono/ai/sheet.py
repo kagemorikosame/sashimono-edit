@@ -19,6 +19,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+# 1 枚の長い辺の上限（画素） 理由はモジュールの説明 値は外の受け口（#559）の 1 通の上限も
+# 決めるので、Qt を読まない置き場に持つ（:mod:`sashimono.external.limits`）
+from sashimono.external.limits import MAX_SHEET_EDGE
+
 __all__ = [
     "GAP",
     "LABEL_HEIGHT",
@@ -39,8 +43,6 @@ class SheetError(ValueError):
     """
 
 
-#: 1 枚の長い辺の上限（画素） 理由はモジュールの説明
-MAX_SHEET_EDGE = 1568
 #: 升の幅の下限（画素） タイムコード（00:00:00:00）と番号が 1 行に収まる幅
 MIN_CELL_WIDTH = 120
 #: 列の数の上限 これより多く並べると、どの升が何番目かを AI が数え違える

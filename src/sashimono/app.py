@@ -34,6 +34,7 @@ __all__ = [
     "CLI_EXECUTABLE",
     "CLI_FLAG",
     "IMPORT_CHECK_FLAG",
+    "MCP_FLAG",
     "SELF_CHECK_FLAG",
     "main",
 ]
@@ -53,6 +54,10 @@ CLI_FLAG = "--cli"
 #: 端末から打つと終わりを待ち、標準出力と終了コードがそのまま届く 窓の Sashimono.exe は
 #: 端末が待たない
 CLI_EXECUTABLE = "Sashimono-cli"
+
+#: 画面を出さずに、標準入出力の MCP サーバとして起動中のアプリへ中継する（#559）
+#: 外の AI（Claude Code・Codex）が子として起こす（:mod:`sashimono.external.relay`）
+MCP_FLAG = "--mcp"
 
 
 def import_check(places: str, modules: list[str], write: Callable[[str], None] = print) -> int:
@@ -173,6 +178,13 @@ def main(argv: list[str] | None = None) -> int:
 
     if is_python_script_start(arguments):
         return refuse_script(arguments[1])
+
+    if list(arguments[1:]) == [MCP_FLAG]:
+        # 外の AI が子として起こす 編集画面も本人の置き場の引き継ぎも要らない（起動中の
+        # アプリへ中継するだけ） 下の起動へ進むと、道具を使うたびに窓がもう 1 つ出る
+        from sashimono.external.relay import main as relay
+
+        return relay()
 
     if list(arguments[1:]) == [SELF_CHECK_FLAG]:
         from sashimono.selfcheck import main as self_check

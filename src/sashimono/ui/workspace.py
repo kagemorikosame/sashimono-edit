@@ -815,6 +815,11 @@ class Preferences:
     #: いつも任せる人は入れておけば、起動のたびに入れ直さずに済む 取り消せない操作（保存・書き出し）
     #: と外へ送る物の確かめは、入れていても出る
     ai_auto_approve: bool = False
+    #: 外の AI（Claude Code・Codex が ``Sashimono.exe --mcp`` を子として起こす）から、
+    #: 起動中のアプリの作品を読めるようにする（#559） 既定は切 入れると今のユーザーだけが開ける
+    #: 名前付きパイプを開き、保存していない編集まで外の AI に読まれる 知らない人の作品を、
+    #: 頼んでいないプログラムに読ませない 切のときはパイプを開かない 今は読み取りの道具だけ
+    ai_external_access: bool = False
     #: 削除して詰めたあと（Shift+Delete と右クリックの「削除して詰める」）、再生ヘッドを
     #: 消した所の頭（つなぎ目）へ動かす（Issue #299） 既定は入 詰めると後ろが前へ寄り、
     #: 元の位置はつなぎ目と関係の無い所を指す つなぎ目を確かめたい人が多い
@@ -1506,6 +1511,7 @@ class PreferenceStore:
                 data.get("ai_ask_before_ungroup"), plain.ai_ask_before_ungroup
             ),
             ai_auto_approve=_flag(data.get("ai_auto_approve"), plain.ai_auto_approve),
+            ai_external_access=_flag(data.get("ai_external_access"), plain.ai_external_access),
             ripple_playhead=_flag(data.get("ripple_playhead"), plain.ripple_playhead),
             ripple_layers=_flag(data.get("ripple_layers"), plain.ripple_layers),
             check_loudness_target=_loudness_target(
