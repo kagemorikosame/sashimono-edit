@@ -498,9 +498,12 @@ class SendRequest:
     #: 道具の呼び出しごとに尋ねているか（設定） 窓は「アプリを閉じるまで送る」の代わりに
     #: 「今回は送る」を出す
     each_call: bool = False
-    #: 尋ねているのが外の AI（#559）なら、その名乗り アプリの中の AI なら空
+    #: 尋ねているのが外の AI（#559 #560）なら、その名乗り アプリの中の AI なら空
     #: 送り先がアプリの中の Claude ではなく、本人が繋いだ AI の会社になるので、窓の文を書き分ける
     source: str = ""
+    #: 返事を待つ締め切り（``time.monotonic`` の値） 過ぎたら送らずに畳む 窓は残りの秒を出し、
+    #: 畳まれたら自分で閉じる ``None`` は締め切りを見せない（アプリの中の AI）
+    deadline: float | None = None
     done: threading.Event = field(default_factory=threading.Event)
     answer: SendAnswer | None = None
     #: 答えずに畳んだわけ

@@ -175,6 +175,11 @@ class Approval:
     reason: str = ""
     #: 取り消せない操作なら、何をどこへするか 画面はこれがあると「以降は確認しない」を出さない
     consent: Consent | None = None
+    #: 頼んだのが外の AI（#560）なら、その名乗り アプリの中の AI なら空 画面は出し所を窓に書く
+    source: str = ""
+    #: 返事を待つ締め切り（``time.monotonic`` の値） 過ぎたら断る ``None`` は締め切りを見せない
+    #: 外の AI は自分の時間切れで諦めるので、窓に残りの秒を出して、それより前に断る
+    deadline: float | None = None
 
     @property
     def irreversible(self) -> bool:
@@ -354,9 +359,6 @@ class EditorBridge:
         #: 窓の答えを覚えるのは画面か（外の AI の受け口 #559 :meth:`note_send_answer`） 真なら
         #: 待っている AI のスレッドは覚えない 遅れて覚えると、その間に設定で消した答えを書き戻す
         self.screen_keeps_answers = False
-        #: 尋ねているのが外の AI なら、その名乗り（送ってよいかの窓に出す #559）
-        #: アプリの中の AI は空
-        self.send_source = ""
         self._sends_lock = threading.Lock()
         self._send_requests: queue.Queue[SendRequest] = queue.Queue()
         #: 画面が取り出して窓に出している確かめ 中断のときに畳む
@@ -815,19 +817,24 @@ class EditorBridge:
             pairs=self._name_pairs(),
             name_keys=operation.name_keys,
         )
+        source, deadline = self._origin()
         request = SendRequest(
             tool=operation.name,
             kinds=tuple(pending),
             samples=samples,
             each_call=self.ask_each_call,
-            source=self.send_source,
+            source=source,
+            deadline=deadline,
         )
         self._send_requests.put(request)
         if self._cancel.is_set():
             # 積んだ後に確かめる（:meth:`ask` と同じ） 積む前の中断を見落とすと 10 分待つ
             request.give_up("中断されました")
-        if not request.done.wait(SEND_TIMEOUT):
-            request.give_up("送ってよいかの返事がありませんでした")
+        unanswered = self._await_answer(
+            request.done, SEND_TIMEOUT, "送ってよいかの返事がありませんでした"
+        )
+        if unanswered:
+            request.give_up(unanswered)
         if request.answer is None:
             _grant(frozenset())
             # 答えていないので覚えない 次に送るときにまた尋ねる
@@ -1070,9 +1077,24 @@ class EditorBridge:
         if self._cancel.is_set():
             # 積んだ後に確かめる（:meth:`ask` と同じ） 積む前の中断を見落とすと 10 分待つ
             approval.deny("中断されました")
-        if not approval.done.wait(APPROVAL_TIMEOUT):
-            approval.deny("確認の返事がありませんでした")
+        unanswered = self._await_answer(
+            approval.done, APPROVAL_TIMEOUT, "確認の返事がありませんでした"
+        )
+        if unanswered:
+            approval.deny(unanswered)
         return approval.allowed
+
+    def _await_answer(self, done: threading.Event, seconds: float, unanswered: str) -> str:
+        """人の返事（許可・送ってよいか）を待つ 返事が来たら空、来なければ畳む訳を返す
+
+        外の AI のブリッジ（#560 :class:`~sashimono.ai.remote.ExternalBridge`）は、相手が切れた
+        ときと、外の AI の時間切れより前の締め切りで畳むよう置き換える
+        """
+        return "" if done.wait(seconds) else unanswered
+
+    def _origin(self) -> tuple[str, float | None]:
+        """確かめの窓に書く出し所と締め切り アプリの中の AI は空と無し（今までの文面のまま）"""
+        return "", None
 
     def ask(self, spec: QuestionSpec, *, gate: str = "") -> dict[str, object]:
         """画面に質問を出し、答えを待つ 答えなければ失敗にする

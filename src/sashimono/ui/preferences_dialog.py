@@ -140,6 +140,8 @@ from sashimono.engine.vision.parts import (
     OCR_WINDOWS,
 )
 from sashimono.engine.vision.sampling import MEASURED_SCREEN_SAMPLE
+from sashimono.external.limits import DEFAULT_WAIT_SECONDS as DEFAULT_EXTERNAL_WAIT
+from sashimono.external.limits import WAIT_CHOICES as EXTERNAL_WAIT_CHOICES
 from sashimono.gc_policy import IDLE_S, MAX_DEFER_S
 from sashimono.stall_watch import DEFAULT_THRESHOLD_MS, default_log_path
 from sashimono.ui.backup_settings import BackupSection, confirm_backup_changes
@@ -1305,12 +1307,42 @@ class PreferencesDialog(QDialog):
         self._ai_external_access.setChecked(preferences.ai_external_access)
         self._ai_external_access.setToolTip(
             "Claude Code や Codex などの外の AI から、起動中のこのアプリで開いている作品を"
-            "読めるようにする 外の AI の MCP の設定に「Sashimono.exe --mcp」を書くと繋がる"
-            " 保存していない編集も読まれる 今は読むだけで、作品は変えない 繋げるのはこの PC の"
-            "今のユーザーのプログラムだけ AI へ送る物の確かめは、アプリの中の AI と同じく出る"
-            " 切のときは受け口を開かない"
+            "読み、取り消せる編集をできるようにする 外の AI の MCP の設定に"
+            "「Sashimono.exe --mcp」を書くと繋がる 保存していない編集も読まれる 作品を変える"
+            "頼みは、許可の窓で許したときだけ行い、〔元に戻す〕で戻せる 保存・書き出しなど"
+            "取り消せない操作は外からはできない"
+            " 繋げるのはこの PC の今のユーザーのプログラムだけ AI へ送る物の確かめは、アプリの中の"
+            " AI と同じく出る 切のときは受け口を開かない"
         )
         form.addRow(self._ai_external_access)
+
+        self._ai_external_auto_approve = QCheckBox("外の AI の変更を自動で承認する", self)
+        self._ai_external_auto_approve.setChecked(preferences.ai_external_auto_approve)
+        self._ai_external_auto_approve.setToolTip(
+            "外の AI からの取り消せる編集を、許可の窓を出さずに行う アプリの中の AI の"
+            "〔変更を自動で承認〕とは別の設定 入れると、窓を見ていない間にも外から作品が変わる"
+            "（〔元に戻す〕で戻せる 取り消しの名前の頭に〔外の AI …〕と出る） AI へ送る物の"
+            "確かめは入れていても出る"
+        )
+        form.addRow(self._ai_external_auto_approve)
+
+        self._ai_external_wait = QComboBox(self)
+        for seconds in EXTERNAL_WAIT_CHOICES:
+            name = f"{seconds // 60} 分" if seconds >= 60 and seconds % 60 == 0 else f"{seconds} 秒"
+            if seconds == DEFAULT_EXTERNAL_WAIT:
+                name += "（既定）"
+            self._ai_external_wait.addItem(name, seconds)
+        self._ai_external_wait.setCurrentIndex(
+            max(0, self._ai_external_wait.findData(preferences.ai_external_wait_seconds))
+        )
+        self._ai_external_wait.setToolTip(
+            "外の AI からの頼み 1 回で、許可の窓と送ってよいかの窓の返事、アプリの中の AI の"
+            "作業の終わりを待つ長さ 過ぎたら作品を変えずに断る 外の AI にも待つ長さがあり"
+            "（Codex は既定で約 60 秒）、それより長くすると、窓に答えても結果が外の AI へ届かない"
+            " 長くするときは外の AI の側の待ち（Codex なら config.toml の"
+            " tool_timeout_sec）も伸ばす"
+        )
+        form.addRow("外の AI の頼みを待つ長さ", self._ai_external_wait)
         self._check_loudness = QComboBox(self)
         for target, name in LOUDNESS_TARGETS:
             self._check_loudness.addItem(name, target)
@@ -1744,6 +1776,8 @@ class PreferencesDialog(QDialog):
             ai_ask_before_ungroup=self._ai_ask_before_ungroup.isChecked(),
             ai_auto_approve=self._ai_auto_approve.isChecked(),
             ai_external_access=self._ai_external_access.isChecked(),
+            ai_external_auto_approve=self._ai_external_auto_approve.isChecked(),
+            ai_external_wait_seconds=int(self._ai_external_wait.currentData()),
             ripple_playhead=self._ripple_playhead.isChecked(),
             ripple_layers=self._ripple_layers.isChecked(),
             ai_send_frames=self._send_value(Outbound.FRAMES),

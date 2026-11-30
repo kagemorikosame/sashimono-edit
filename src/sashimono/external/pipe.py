@@ -36,6 +36,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from contextvars import ContextVar
 from ctypes import wintypes
 from functools import partial
 from typing import Any
@@ -43,11 +44,14 @@ from typing import Any
 from sashimono.external.limits import MAX_MESSAGE_BYTES
 
 __all__ = [
+    "Cancel",
+    "CancelledError",
     "NotRunningError",
     "OtherUserError",
     "PipeError",
     "PipeInUseError",
     "PipeServer",
+    "connection_closed",
     "current_user_sid",
     "full_sid",
     "pipe_dacl",
@@ -97,6 +101,16 @@ class PipeInUseError(PipeError):
 
 class _StoppedError(Exception):
     """受け口を止めた 待っている読み書きをやめる"""
+
+
+#: いま答えている 1 通の相手が切れた合図 :class:`PipeServer` が ``handle`` を呼ぶ間だけ立てる
+#: 受け口の形（``handle`` の引数）を変えずに、待つ側（許可の窓 #560）へ渡すため
+_CONNECTION: ContextVar[threading.Event | None] = ContextVar("pipe_connection", default=None)
+
+
+def connection_closed() -> threading.Event | None:
+    """いま答えている 1 通の相手が切れたら立つ合図 パイプの受け口の外から呼べば ``None``"""
+    return _CONNECTION.get()
 
 
 def supported() -> bool:
@@ -595,7 +609,8 @@ class PipeServer:
         画面のスレッドから呼ぶので、送る前の確かめを待つ接続を待つと画面が止まる 答えを
         作っている接続は、出来上がっても答えを送らずに閉じる 呼ぶ側は先にブリッジを中断させる
         （:meth:`~sashimono.ai.bridge.EditorBridge.cancel`） 残った接続の終わりを待つのは
-        :meth:`wait_clients`
+        :meth:`wait_clients` 待っている呼び出しには相手が切れた合図（:func:`connection_closed`）
+        も立てる 外の AI の許可の待ち（#560）はそれを見て、作品を変えずに断る
         """
         thread = self._thread
         if thread is None:
@@ -810,7 +825,7 @@ class PipeServer:
             # この間で止めるための口
             self._after_check()
             try:
-                answer = answer_with(message)
+                answer = self._answer_watching(handle, message, answer_with)
                 if self._stopped.is_set() or generation != self._generation:
                     # 答えを作る間に止めた（設定を切った） 切った後に作品の中身を外へ出さない
                     return
@@ -827,6 +842,76 @@ class PipeServer:
             self._slots.release()
             with self._lock:
                 self._clients.discard(threading.current_thread())
+
+    def _answer_watching(
+        self,
+        handle: int,
+        message: dict[str, Any],
+        answer_with: Callable[[dict[str, Any]], dict[str, Any]],
+    ) -> dict[str, Any]:
+        """``answer_with`` を呼ぶ 呼んでいる間、相手が切れたら :func:`connection_closed` の
+        合図を立てる
+
+        外の AI の編集（#560）は、本人が許可の窓に答えるまで待つ その間に外の AI が終わったり
+        時間切れで諦めたりしたら、許可されても編集してはいけない（頼んだ相手はもう結果を
+        受け取らず、知らない間に作品が変わる） 1 通を読んだ後の相手は答えを待つだけで何も
+        送らないので、1 バイトの読みを出しておけば、相手が閉じたときにだけ終わる
+        """
+        gone = threading.Event()
+        finished = _CreateEventW(None, True, False, None)
+        watcher: threading.Thread | None = None
+        if finished:
+            watcher = threading.Thread(
+                target=self._watch,
+                args=(handle, gone, finished),
+                name="sashimono-mcp-watch",
+                daemon=True,
+            )
+            watcher.start()
+        token = _CONNECTION.set(gone)
+        try:
+            return answer_with(message)
+        finally:
+            _CONNECTION.reset(token)
+            if finished:
+                _SetEvent(finished)
+                if watcher is not None:
+                    watcher.join()
+                _CloseHandle(finished)
+
+    def _watch(self, handle: int, gone: threading.Event, finished: int) -> None:
+        """相手が閉じるか、受け口を止めたら ``gone`` を立てる ``finished`` が立ったらやめる"""
+        event = _CreateEventW(None, True, False, None)
+        if not event:
+            return
+        overlapped = _Overlapped()
+        overlapped.hEvent = event
+        pointer = ctypes.pointer(overlapped)
+        # 受け皿は読み終えるか取り消しが済むまで持つ 先に捨てると OS が消えた所へ書く
+        buffer = _scratch()
+        try:
+            if _ReadFile(handle, buffer, 1, None, pointer):
+                # 答えを待つ間に何かを送ってきた 決まりの外だが、切れたわけではない
+                return
+            if _last_error() != _ERROR_IO_PENDING:
+                gone.set()
+                return
+            handles = (_HANDLE * 3)(event, finished, self._stop_event)
+            waited = _WaitForMultipleObjects(3, handles, False, _INFINITE)
+            if waited != _WAIT_OBJECT_0:
+                _CancelIoEx(handle, pointer)
+                done = _DWORD()
+                # 取り消しが済むまで待つ 済む前に overlapped を捨てると、OS が後から書き込む
+                _GetOverlappedResult(handle, pointer, ctypes.byref(done), True)
+                if waited == _WAIT_OBJECT_0 + 2:
+                    # 受け口を止めた（設定を切った・アプリを閉じる） 答えはもう誰にも届かない
+                    gone.set()
+                return
+            done = _DWORD()
+            if not _GetOverlappedResult(handle, pointer, ctypes.byref(done), False):
+                gone.set()
+        finally:
+            _CloseHandle(event)
 
     def _answer(self, handle: int, answer: dict[str, Any]) -> None:
         try:
@@ -896,42 +981,53 @@ class PipeServer:
 
     def _wait_io(self, handle: int, start: Callable[[Any], int], timeout: float | None) -> int:
         """重ねた入出力を 1 つ始め、終わるか止める合図か上限まで待つ 運んだバイト数を返す"""
-        event = _CreateEventW(None, True, False, None)
-        if not event:
-            raise _fail("待つ合図を作るの")
-        overlapped = _Overlapped()
-        overlapped.hEvent = event
-        pointer = ctypes.pointer(overlapped)
-        try:
-            if not start(pointer):
-                code = _last_error()
-                if code == _ERROR_PIPE_CONNECTED:
-                    # 作ってから待ち始めるまでの間に繋がった
-                    return 0
-                if code in (_ERROR_BROKEN_PIPE, _ERROR_NO_DATA):
-                    return 0
-                if code != _ERROR_IO_PENDING:
-                    raise _fail("パイプの読み書き", code)
-                handles = (_HANDLE * 2)(event, self._stop_event)
-                milliseconds = _INFINITE if timeout is None else int(timeout * 1000)
-                waited = _WaitForMultipleObjects(2, handles, False, milliseconds)
-                if waited != _WAIT_OBJECT_0:
-                    _CancelIoEx(handle, pointer)
-                    done = _DWORD()
-                    # 取り消しが済むまで待つ 済む前に overlapped を捨てると、OS が後から書き込む
-                    _GetOverlappedResult(handle, pointer, ctypes.byref(done), True)
-                    if waited == _WAIT_TIMEOUT:
-                        raise PipeError("相手が時間内に何も送りませんでした")
-                    raise _StoppedError
-            done = _DWORD()
-            if not _GetOverlappedResult(handle, pointer, ctypes.byref(done), False):
-                code = _last_error()
-                if code in (_ERROR_BROKEN_PIPE, _ERROR_NO_DATA):
-                    return 0
+        return _overlapped_io(handle, start, timeout, self._stop_event)
+
+
+def _overlapped_io(
+    handle: int, start: Callable[[Any], int], timeout: float | None, stop: int
+) -> int:
+    """重ねた入出力を 1 つ始め、終わるか ``stop`` の合図か上限まで待つ 運んだバイト数を返す
+
+    相手が切れていれば 0 合図で止めたら :class:`_StoppedError` アプリの受け口は止める合図を、
+    ``--mcp`` の側は問いを取り消す合図（:class:`Cancel` #560）を渡す
+    """
+    event = _CreateEventW(None, True, False, None)
+    if not event:
+        raise _fail("待つ合図を作るの")
+    overlapped = _Overlapped()
+    overlapped.hEvent = event
+    pointer = ctypes.pointer(overlapped)
+    try:
+        if not start(pointer):
+            code = _last_error()
+            if code == _ERROR_PIPE_CONNECTED:
+                # 作ってから待ち始めるまでの間に繋がった
+                return 0
+            if code in (_ERROR_BROKEN_PIPE, _ERROR_NO_DATA):
+                return 0
+            if code != _ERROR_IO_PENDING:
                 raise _fail("パイプの読み書き", code)
-            return int(done.value)
-        finally:
-            _CloseHandle(event)
+            handles = (_HANDLE * 2)(event, stop)
+            milliseconds = _INFINITE if timeout is None else int(timeout * 1000)
+            waited = _WaitForMultipleObjects(2, handles, False, milliseconds)
+            if waited != _WAIT_OBJECT_0:
+                _CancelIoEx(handle, pointer)
+                done = _DWORD()
+                # 取り消しが済むまで待つ 済む前に overlapped を捨てると、OS が後から書き込む
+                _GetOverlappedResult(handle, pointer, ctypes.byref(done), True)
+                if waited == _WAIT_TIMEOUT:
+                    raise PipeError("相手が時間内に何も送りませんでした")
+                raise _StoppedError
+        done = _DWORD()
+        if not _GetOverlappedResult(handle, pointer, ctypes.byref(done), False):
+            code = _last_error()
+            if code in (_ERROR_BROKEN_PIPE, _ERROR_NO_DATA):
+                return 0
+            raise _fail("パイプの読み書き", code)
+        return int(done.value)
+    finally:
+        _CloseHandle(event)
 
 
 def _scratch() -> ctypes.Array[ctypes.c_char]:
@@ -949,11 +1045,13 @@ def request(
     max_bytes: int = MAX_MESSAGE_BYTES,
     connect_timeout: float = CONNECT_TIMEOUT,
     same_user: Callable[[int], bool] | None = None,
+    cancel: Cancel | None = None,
 ) -> dict[str, Any]:
     """アプリへ 1 通送り、答えの 1 通を返す
 
     アプリが居なければ :class:`NotRunningError`、相手が別のユーザーなら
-    :class:`OtherUserError` を投げる
+    :class:`OtherUserError` を投げる ``cancel`` が立ったら答えを待たずに接続を閉じ、
+    :class:`CancelledError` を投げる（アプリは相手が切れたと見て、待っている窓を畳む #560）
     ``same_user`` は試験が別のユーザーの相手を真似るための口
     """
     if not supported():
@@ -961,17 +1059,57 @@ def request(
     target = name if name is not None else pipe_name()
     check = same_user if same_user is not None else server_is_same_user
     data = _encode(message, max_bytes)
+    stop = cancel if cancel is not None else Cancel()
+    if stop.is_set():
+        raise CancelledError(CANCELLED_MESSAGE)
     handle = _open(target, connect_timeout)
     try:
         if not check(handle):
             raise OtherUserError(OTHER_USER_MESSAGE)
-        _client_write(handle, data)
-        (size,) = _HEADER.unpack(_client_read(handle, _HEADER.size))
+        _client_write(handle, data, stop)
+        (size,) = _HEADER.unpack(_client_read(handle, _HEADER.size, stop))
         if size > max_bytes:
             raise PipeError(f"アプリの答えが大きすぎます（{size} バイト 上限 {max_bytes} バイト）")
-        return _decode(_client_read(handle, size))
+        return _decode(_client_read(handle, size, stop))
     finally:
         _CloseHandle(handle)
+
+
+CANCELLED_MESSAGE = "外の AI が問いを取り消したので、答えを待たずに接続を閉じました"
+
+
+class CancelledError(PipeError):
+    """外の AI が問いを取り消した（``notifications/cancelled`` #560）"""
+
+
+class Cancel:
+    """1 回の問いを途中でやめる合図 ``--mcp`` の側が、外の AI の取り消しを受けて立てる
+
+    答えを待つ読みを止めて接続を閉じる アプリはそれを相手が切れたと見て、許可の窓などを
+    畳み、作品を変えずに終える 外の AI が諦めた後に本人が許して、知らない間に作品が
+    変わらないように 待つのは Windows の合図（重ねた入出力と一緒に待てる物）
+    """
+
+    def __init__(self) -> None:
+        self._event: int = _CreateEventW(None, True, False, None) if supported() else 0
+        self._set = threading.Event()
+
+    @property
+    def event(self) -> int:
+        return self._event
+
+    def set(self) -> None:
+        self._set.set()
+        if self._event:
+            _SetEvent(self._event)
+
+    def is_set(self) -> bool:
+        return self._set.is_set()
+
+    def __del__(self) -> None:
+        event = getattr(self, "_event", 0)
+        if event:
+            _CloseHandle(event)
 
 
 def _open(target: str, connect_timeout: float) -> int:
@@ -984,7 +1122,8 @@ def _open(target: str, connect_timeout: float) -> int:
             None,
             _OPEN_EXISTING,
             # 相手に自分の権限を借りさせない（名乗りを確かめるだけを許す）
-            _SECURITY_SQOS_PRESENT | _SECURITY_IDENTIFICATION,
+            # 重ねた入出力で開く 答えを待つ読みを、外の AI の取り消しで止められるように
+            _SECURITY_SQOS_PRESENT | _SECURITY_IDENTIFICATION | _FILE_FLAG_OVERLAPPED,
             None,
         )
         if handle is not None and handle != _INVALID_HANDLE:
@@ -1003,31 +1142,35 @@ def _open(target: str, connect_timeout: float) -> int:
         _WaitNamedPipeW(target, max(1, int(remaining * 1000)))
 
 
-def _client_write(handle: int, data: bytes) -> None:
+def _client_io(handle: int, start: Callable[[Any], int], stop: Cancel) -> int:
+    """``--mcp`` の側の読み書き 1 回 取り消されたら :class:`CancelledError`"""
+    try:
+        moved = _overlapped_io(handle, start, None, stop.event)
+    except _StoppedError:
+        raise CancelledError(CANCELLED_MESSAGE) from None
+    if moved == 0:
+        # 答える前にアプリが閉じた（設定を切った・終了した）
+        raise NotRunningError("Sashimono Edit が答える前に接続を閉じました " + NOT_RUNNING_MESSAGE)
+    return moved
+
+
+def _client_write(handle: int, data: bytes, stop: Cancel | None = None) -> None:
+    stop = stop if stop is not None else Cancel()
     view = memoryview(data)
     while view:
         piece = bytes(view[:_BUFFER])
-        sent = _DWORD()
-        if not _WriteFile(handle, piece, len(piece), ctypes.byref(sent), None):
-            raise _broken("送るの")
-        view = view[sent.value :]
+        # 受け皿は書き終えるまで持つ（partial が持つ） 先に捨てると OS が消えた所を読む
+        buffer = ctypes.create_string_buffer(piece, len(piece))
+        sent = _client_io(handle, partial(_WriteFile, handle, buffer, len(piece), None), stop)
+        view = view[sent:]
 
 
-def _client_read(handle: int, size: int) -> bytes:
+def _client_read(handle: int, size: int, stop: Cancel | None = None) -> bytes:
+    stop = stop if stop is not None else Cancel()
     chunks = bytearray()
     while len(chunks) < size:
         want = min(size - len(chunks), _BUFFER)
         buffer = ctypes.create_string_buffer(want)
-        got = _DWORD()
-        if not _ReadFile(handle, buffer, want, ctypes.byref(got), None) or got.value == 0:
-            raise _broken("答えを読むの")
-        chunks += buffer.raw[: got.value]
+        got = _client_io(handle, partial(_ReadFile, handle, buffer, want, None), stop)
+        chunks += buffer.raw[:got]
     return bytes(chunks)
-
-
-def _broken(what: str) -> PipeError:
-    code = _last_error()
-    if code in (_ERROR_BROKEN_PIPE, _ERROR_NO_DATA):
-        # 答える前にアプリが閉じた（設定を切った・終了した）
-        return NotRunningError("Sashimono Edit が答える前に接続を閉じました " + NOT_RUNNING_MESSAGE)
-    return _fail(what, code)

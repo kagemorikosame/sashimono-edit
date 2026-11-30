@@ -182,7 +182,13 @@ class Handoff:
             # （CodeRabbit の指摘 #396）
             if label is None:
                 return "取り消しの履歴に、この指示の段はもう残っていません"
-            whose = "人の変更" if by is Author.PERSON else "この指示の後に積んだ段"
+            if by is Author.PERSON:
+                whose = "人の変更"
+            elif by is Author.EXTERNAL:
+                # 外の AI（#560）の段 本人が窓で許した物で、この指示とは別の頼み
+                whose = "外の AI の変更"
+            else:
+                whose = "この指示の後に積んだ段"
             head = (
                 f"今 Ctrl+Z で先に戻るのは{whose}（「{label}」）です この指示の段を戻すには、"
                 "先にそれを戻す必要があり、戻すとその変更も消えます"

@@ -1,16 +1,25 @@
-"""外の AI（``--mcp`` の子）からの問いに答える、アプリの側の受け口（#559）
+"""外の AI（``--mcp`` の子）からの問いに答える、アプリの側の受け口（#559 #560）
 
 名前付きパイプ（:mod:`sashimono.external.pipe`）で届いた 1 通を、契約
 （:mod:`sashimono.ai.contract`）の名前で呼ぶ 操作を動かすのはブリッジ
-（:meth:`~sashimono.ai.bridge.EditorBridge.invoke`）で、
+（:class:`ExternalBridge` :class:`~sashimono.ai.bridge.EditorBridge` の外の AI 用）で、
 アプリの中の AI と同じく編集画面のスレッドで順に動く ここで操作を直に呼ばない 呼ぶと
-送る前の同意（#342）と画面のスレッドの順番を飛ばす
+送る前の同意（#342）・許可の窓・画面のスレッドの順番を飛ばす
 
-出すのは作品を読むだけの 12 個（:data:`~sashimono.ai.operations.QUIET_READS` #504 の 1 段目）
-区分が読み取りでも、人と分け合う物（コピーの置き場・選択・再生位置・計画）を書き換える操作
-（``copy_clips``・``select_clips``・``seek`` など）と人に尋ねる操作は出さない 外の AI が人の
-作業中の置き場や選択を黙って変えないように（#562） 出さない操作は一覧に載せず、名前を
-知っていても知らない名前と同じ文で断る（:meth:`Registry.call`）
+出すのは次の 2 つ（:func:`exposed` 一覧と名前での呼び出しの両方をこれで絞る）
+
+- 作品を読むだけの 12 個（:data:`~sashimono.ai.operations.QUIET_READS` #504 の 1 段目）
+  区分が読み取りでも、人と分け合う物（コピーの置き場・選択・再生位置・計画）を書き換える操作
+  （``copy_clips``・``select_clips``・``seek`` など）と人に尋ねる操作は出さない（#562）
+- 取り消せる編集（#560 :data:`EDITS`） 印（``writes`` が有り、``irreversible``・``asks``・
+  ``asks_first`` が無い）だけでは決めず、1 つずつ確かめた名前を挙げる 印では取り消せる編集でも
+  出さない物は :data:`HELD_BACK` に訳を書く 道具を足したら、どちらかに入れないと試験が落ちる
+
+出さない操作は一覧に載せず、名前を知っていても知らない名前と同じ文で断る（:meth:`Registry.call`）
+
+外からの編集は、アプリの画面に許可の窓を出し（設定「外の AI の変更を自動で承認する」が入なら
+出さない）、許されたときだけ ``Command`` 経由で行う 取り消し 1 回で戻り、取り消しの名前の頭に
+どの接続から来たか（外の AI の名乗り）を書く（:func:`history_label`）
 
 結果の形はアプリの中の MCP と同じ物を使う（:func:`~sashimono.ai.server.result_content`）
 受け口ごとに作ると、絵の渡し方や長すぎる結果の断り方が食い違う
@@ -18,30 +27,229 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import os
+import threading
+import time
+import unicodedata
+from collections.abc import Callable, Iterable
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from functools import partial
+from pathlib import Path
 from typing import Any
 
 from sashimono import __version__
-from sashimono.ai.contract import Invoke, Operation, OperationSpec, Registry, Status, allowing
-from sashimono.ai.operations import QUIET_READS, REGISTRY
+from sashimono.ai.bridge import WAIT_SLICE, Approval, EditorBridge, describe_call
+from sashimono.ai.contract import (
+    Continue,
+    Invoke,
+    Operation,
+    OperationSpec,
+    Registry,
+    Status,
+    read_only,
+)
+from sashimono.ai.host import EditorHost, ToolError
+from sashimono.ai.operations import QUIET_READS, REGISTRY, Pending
+from sashimono.ai.send_log import SendLog
 from sashimono.ai.server import result_content
+from sashimono.core.commands.history import Author
+from sashimono.core.model import Project
+from sashimono.engine.package.plan import file_paths
+from sashimono.external.limits import DEFAULT_WAIT_SECONDS, WAIT_CHOICES
 from sashimono.external.pipe import (
     PipeError,
     PipeServer,
+    connection_closed,
     reply_error,
     reply_ok,
     supported,
 )
 
-__all__ = ["EXPOSED", "EXTERNAL_SOURCE", "RemoteAccess", "RemoteService", "mcp_tool"]
+__all__ = [
+    "DEFAULT_WAIT_SECONDS",
+    "EDITS",
+    "EXPOSED",
+    "HELD_BACK",
+    "PATH_ARGUMENTS",
+    "SHELF_EDITS",
+    "WAIT_CHOICES",
+    "Caller",
+    "EditOrder",
+    "ExternalBridge",
+    "RemoteAccess",
+    "RemoteService",
+    "exposed",
+    "history_label",
+    "label_prefix",
+    "mcp_tool",
+    "outside_reason",
+    "undoable_edit",
+]
 
 #: アプリの名前 ``hello`` の答えに入れる（外の AI の記録で、どのアプリに繋がったかが分かる）
 APP_NAME = "Sashimono Edit"
-#: 送ってよいかの窓に出す、外の AI の名乗り 繋いだ AI の名前は受け口まで届かないので、繋ぎ方で言う
-EXTERNAL_SOURCE = "MCP で繋いだ AI"
-#: 外の AI に出す操作 一覧と名前での呼び出しの両方をこれで絞る（片方だけだと、一覧に無い
-#: 操作を名前で呼べる）
-EXPOSED = allowing(QUIET_READS)
+
+#: 外の AI に出す取り消せる編集（#560） どれも人の画面の操作と同じコマンドを積み、
+#: 取り消し 1 回で戻る 編集の後に置いた物を選ぶ・開いたシーンを替えるのは画面の操作と同じで、
+#: 本人が許した編集の一部として出す（読み取りの道具が黙って選択を変えるのとは違う）
+EDITS = frozenset(
+    {
+        # 目印
+        "add_markers",
+        "update_marker",
+        "delete_markers",
+        # 素材（場所を受け取る物は :data:`PATH_ARGUMENTS` の範囲で確かめる）
+        "import_media",
+        "relink_media",
+        "place_media",
+        "remove_media",
+        "set_media_defaults",
+        "import_objects",
+        "place_sound",
+        # トラックとシーン
+        "add_track",
+        "set_track_state",
+        "remove_track",
+        "rename_track",
+        "move_track",
+        "set_track_height",
+        "add_scene",
+        "place_scene",
+        "rename_scene",
+        "remove_scene",
+        # 作品の設定
+        "set_resolution",
+        "set_project_settings",
+        "set_work_area",
+        "switch_layer_mode",
+        # クリップを置く・動かす・消す
+        "add_text",
+        "add_shape",
+        "add_transition",
+        "add_filter",
+        "add_group_control",
+        "add_custom_object",
+        "split_clip",
+        "trim_clip",
+        "move_clip",
+        "delete_clip",
+        "group_clips",
+        "move_clips",
+        "delete_clips",
+        "cut_range",
+        "duplicate_clips",
+        "freeze_frame",
+        "align_clip",
+        "use_standard_layout",
+        "set_clip_property",
+        "set_speed",
+        "set_volume",
+        # エフェクトと縁取りとキーフレーム
+        "add_effect",
+        "remove_effect",
+        "move_effect",
+        "set_effect_enabled",
+        "add_stroke",
+        "remove_stroke",
+        "move_stroke",
+        "set_stroke_enabled",
+        "set_param",
+        "add_keyframe",
+        "remove_keyframe",
+        "clear_keyframes",
+        "emphasize",
+        # 字幕（起こした後の直し）
+        "split_subtitle",
+        "merge_subtitles",
+        "delete_subtitle",
+        "retime_subtitles",
+        "set_subtitle_text",
+        "replace_subtitle_text",
+        "clean_subtitles",
+        "place_subtitles",
+        "rename_speaker",
+        "set_subtitle_speaker",
+        # 棚（本人が保存したプリセット・エイリアス・テンプレート）
+        "apply_preset",
+        "place_alias",
+        "place_template",
+        "apply_template",
+        # 詰める・音と色
+        "jet_cut",
+        "cut_fillers",
+        "smooth_cuts",
+        "duck_audio",
+        "auto_color",
+        "reduce_noise",
+    }
+)
+
+#: 印では取り消せる編集だが、外へは出さない物と訳（#560）
+HELD_BACK: dict[str, str] = {
+    "undo": (
+        "人の履歴を辿る 外の AI が足した編集だけでなく、本人やアプリの中の AI の編集まで戻す"
+        " 取り消しは本人が画面の〔元に戻す〕で行う"
+    ),
+    "redo": "人の履歴を辿る（undo と同じ） 本人が画面の〔やり直す〕で行う",
+    "cancel_export": "本人が始めた書き出しを止める 作品は変えず、取り消しでも戻らない",
+    "cut_clips": "人と分け合うコピーの置き場を書き換える（copy_clips を出さないのと同じ #562）",
+    "paste_clips": (
+        "人と分け合うコピーの置き場から貼る 本人が別の用で写した物を外の AI が使う"
+        "（写す copy_clips も出していない）"
+    ),
+    "transcribe": (
+        "裏で起こし始め、字幕は呼び出しが終わった後に入る 許可した呼び出しの外で作品が変わり、"
+        "取り消しの名前に出し所も付かない 起こすのに外の AI の時間切れより長くかかる"
+    ),
+    "separate_speakers": "裏で分け始め、話者は呼び出しの後に付く（transcribe と同じ）",
+    "reframe": (
+        "場面と顔の解析を待つ（Pending） 待つ間に外の AI が時間切れで諦め、諦めた後に作品が変わる"
+    ),
+    "normalize_loudness": "音の解析を待つ（reframe と同じ）",
+}
+
+#: 外からの編集で、ファイルの場所を受け取る引数 動かす前に範囲（:func:`outside_reason`）を見る
+#: 動かしてから断ると、範囲の外のファイルを開いて中を読んだ後になる（無いかどうかも答えてしまう）
+PATH_ARGUMENTS: dict[str, tuple[str, ...]] = {
+    "import_media": ("paths",),
+    "relink_media": ("path",),
+    "import_objects": ("path",),
+}
+
+#: 本人が保存した棚から置く編集 置いた物が指すファイルは本人が棚に入れた物で、外の AI が
+#: 選んだ場所ではないので、作品が新しく指すファイルの範囲を見ない 見ると、作品のフォルダの
+#: 外の素材を使うテンプレートが外からは置けなくなる
+SHELF_EDITS = frozenset({"apply_preset", "place_alias", "place_template", "apply_template"})
+
+
+def undoable_edit(operation: Operation) -> bool:
+    """印の上で取り消せる編集か（作品を変え、取り消せない操作でも質問でも問いを挟む物でもない）
+
+    動かす前に問う道具（``asks_first`` グループを解く #428）は外す 問いはアプリの中の会話の欄に
+    しか出せず、「解いてよいか」の重さを許可の窓で代わりに伝えられない
+    """
+    return (
+        operation.writes
+        and not operation.irreversible
+        and not operation.asks
+        and operation.asks_first is None
+    )
+
+
+def exposed(operation: Operation) -> bool:
+    """外の AI に出す操作か 一覧と名前での呼び出しの両方をこれで絞る
+
+    名前だけで決めず印も合わせて見る 挙げた名前の操作を後から取り消せない操作に変えても、
+    外へ黙って出ないように
+    """
+    if read_only(operation):
+        return operation.name in QUIET_READS
+    return undoable_edit(operation) and operation.name in EDITS
+
+
+#: 外の AI に出す操作 片方だけで絞ると、一覧に無い操作を名前で呼べる
+EXPOSED: Callable[[Operation], bool] = exposed
 
 
 def mcp_tool(spec: OperationSpec) -> dict[str, Any]:
@@ -53,6 +261,411 @@ def mcp_tool(spec: OperationSpec) -> dict[str, Any]:
         # 読み取りだけの道具に印を付ける 外の AI は印を見て、許可を尋ねずに使える
         "annotations": {"readOnlyHint": not spec.writes},
     }
+
+
+# --- 呼び出しの出し所 ---
+
+
+#: 名乗りの欄の上限（文字） 窓と取り消しの名前に出すだけなので、長い物は切る
+_NAME_LIMIT = 40
+
+
+def _clean(value: object) -> str:
+    """名乗りの 1 欄を、窓と取り消しの名前に出せる形にする
+
+    名乗りは相手が好きに書ける 改行や制御の文字で窓の文を崩したり、取り消しの名前の
+    括弧を閉じて別の出し所に見せたりしないよう、文字の種類で落とす
+    """
+    if not isinstance(value, str):
+        return ""
+    kept = "".join(
+        " " if character.isspace() else character
+        for character in value
+        if unicodedata.category(character)[0] != "C" and character not in "〔〕（）()"
+    )
+    return " ".join(kept.split())[:_NAME_LIMIT]
+
+
+@dataclass(frozen=True, slots=True)
+class Caller:
+    """外の AI の呼び出し 1 回の出し所"""
+
+    #: 外の AI の名乗り（``clientInfo`` の名前） 無ければ空
+    name: str = ""
+    version: str = ""
+    #: ``--mcp`` の子のプロセスの番号 同じ AI を 2 つ繋いだときの見分けに使う
+    pid: int | None = None
+    #: 相手が切れたら立つ（パイプの受け口が立てる） 立ったら待つのをやめ、編集しない
+    gone: threading.Event = field(default_factory=threading.Event)
+
+    @classmethod
+    def from_params(cls, params: object, gone: threading.Event | None) -> Caller:
+        client = params.get("client") if isinstance(params, dict) else None
+        if not isinstance(client, dict):
+            client = {}
+        pid = client.get("pid")
+        return cls(
+            name=_clean(client.get("name")),
+            version=_clean(client.get("version")),
+            pid=pid if isinstance(pid, int) and not isinstance(pid, bool) else None,
+            gone=gone if gone is not None else threading.Event(),
+        )
+
+    @property
+    def short(self) -> str:
+        """取り消しの名前に書く名乗り"""
+        return self.name or "名乗り無し"
+
+    @property
+    def label(self) -> str:
+        """窓に書く出し所 名乗りと版と、子のプロセスの番号"""
+        parts = [self.short]
+        if self.version:
+            parts.append(self.version)
+        if self.pid is not None:
+            parts.append(f"プロセス {self.pid}")
+        return " ".join(parts)
+
+
+#: いま受けている外の呼び出しの出し所 :class:`RemoteService` が立て、ブリッジが読む
+_CALLER: ContextVar[Caller | None] = ContextVar("external_caller", default=None)
+
+
+def history_label(caller: Caller, steps: Iterable[str]) -> str:
+    """外から行った編集の取り消しの名前 道具が付けた名前の頭に、どの接続から来たかを付ける
+
+    「動き: 対象」の形は崩さない（取り消しと履歴の道具は「: 」の後を伏せて AI へ送る #342）
+    段の中の小さな段の名前に付いた頭（:meth:`Document.labelled`）は外してから並べる
+    """
+    prefix = label_prefix(caller)
+    named = [step.removeprefix(prefix) for step in steps if step]
+    body = named[0] if len(named) == 1 else "・".join(named) or "編集"
+    return prefix + body
+
+
+def label_prefix(caller: Caller) -> str:
+    """外から行った編集の取り消しの名前の頭"""
+    return f"〔外の AI {caller.short}〕"
+
+
+# --- 読んでよい場所 ---
+
+
+def _readable_roots(host: EditorHost) -> list[Path]:
+    """外の AI が渡した場所で使ってよいフォルダ 作品のフォルダと、AI に使わせる分類の登録フォルダ"""
+    roots: list[Path] = []
+    project_path = host.project_path
+    if project_path is not None:
+        roots.append(project_path.parent)
+    roots.extend(Path(folder.path) for folder in host.material_library.ai_folders)
+    resolved: list[Path] = []
+    for root in roots:
+        try:
+            resolved.append(root.resolve())
+        except OSError:
+            continue
+    return resolved
+
+
+def _inside(path: Path, root: Path) -> bool:
+    child = os.path.normcase(str(path))
+    parent = os.path.normcase(str(root))
+    if child == parent:
+        return True
+    return child.startswith(parent if parent.endswith(os.sep) else parent + os.sep)
+
+
+def outside_reason(host: EditorHost, raw: object) -> str:
+    """外の AI が渡した場所が、使ってよい範囲の外なら断りの文 範囲の中なら空
+
+    範囲は作品のフォルダ（保存した作品の .sme の隣）と、エクスプローラーに登録したフォルダの
+    うち AI に使わせる分類の物（#520） 外の AI が選べる場所をアプリが代わりに開くと、外の AI が
+    自分では読めない（読ませないよう本人が絞った）ファイルを、アプリを通して読めてしまう
+    リンクは辿った先で見る 途中の ``..`` も解いてから比べる ``:`` は代わりの流れ（ADS）を
+    指せるので、ドライブの後ろにあれば断る
+    """
+    if not isinstance(raw, str) or not raw.strip():
+        # 形の誤りは道具が直し方を書いて断る
+        return ""
+    text = raw.strip()
+    refusal = (
+        "外の AI からは、作品のフォルダとエクスプローラーに登録したフォルダ（AI に使わせる分類）"
+        f"の外のファイルは使えません: {text} 本人に、そのフォルダへ置くか登録してもらってください"
+    )
+    if ":" in text[2:] or text.startswith(("\\\\?\\", "\\\\.\\")):
+        return refusal
+    path = Path(text)
+    if not path.is_absolute():
+        project_path = host.project_path
+        if project_path is None:
+            return refusal
+        path = project_path.parent / path
+    try:
+        resolved = path.resolve()
+    except (OSError, RuntimeError):
+        return refusal
+    if any(_inside(resolved, root) for root in _readable_roots(host)):
+        return ""
+    return refusal
+
+
+def _given_places(operation: Operation, arguments: dict[str, Any]) -> list[object]:
+    places: list[object] = []
+    for key in PATH_ARGUMENTS.get(operation.name, ()):
+        value = arguments.get(key)
+        if isinstance(value, list):
+            places.extend(value)
+        elif value is not None:
+            places.append(value)
+    return places
+
+
+def _references(project: Project) -> set[str]:
+    """作品が指すファイル（素材と、エフェクトが読む画像などの欄） 比べるための形"""
+    found = {os.path.normcase(str(item.path)) for item in project.media}
+    found.update(os.path.normcase(value) for value in file_paths(project))
+    return found
+
+
+# --- 順番 ---
+
+
+class EditOrder:
+    """アプリの中の AI と外の AI の編集の順番（#560）
+
+    アプリの中の AI が指示に応えている間は、外の編集を始めずに待たせる（先に動いている方が
+    終わるまで待つ #560 の決め） 断ると外の AI が何度も頼み直す 待ち切れなければ、外の AI の
+    時間切れより前に断る 外の編集は 1 回が画面のスレッドの 1 件で終わり、許可の窓は本人の
+    操作を止める（モーダル）ので、外の編集の途中にアプリの中の指示が割り込むことは無い
+    窓を出している間に始まった指示は、動かす直前の確かめ（段が開いているか）で断る
+    """
+
+    def __init__(self) -> None:
+        self._idle = threading.Event()
+        self._idle.set()
+
+    def set_inside_working(self, working: bool) -> None:
+        """アプリの中の AI が指示に応えているかを当てる 画面のスレッドから呼ぶ"""
+        if working:
+            self._idle.clear()
+        else:
+            self._idle.set()
+
+    @property
+    def inside_working(self) -> bool:
+        return not self._idle.is_set()
+
+    def wait_idle(self, seconds: float) -> bool:
+        """アプリの中の AI が応え終えるまで、長くて ``seconds`` 待つ 終えていれば真"""
+        return self._idle.wait(max(0.0, seconds))
+
+
+# --- 外の AI のブリッジ ---
+
+
+@dataclass(frozen=True, slots=True)
+class _Call:
+    """外の呼び出し 1 回の、待つ締め切りと、受けた時の作品"""
+
+    caller: Caller
+    #: ``time.monotonic`` の値 許可・送ってよいか・アプリの中の AI を待つのは全部ここまで
+    deadline: float
+    seconds: float
+    #: 受けた時の作品の差し替えの回数（:attr:`Document.generation`） 編集だけが持つ
+    generation: int | None = None
+
+
+_STATE: ContextVar[_Call | None] = ContextVar("external_call", default=None)
+
+GONE_REFUSAL = "外の AI との接続が切れたので、編集していません"
+REOPENED_REFUSAL = (
+    "待つ間に別の作品が開かれた（か新しい作品を作った）ので、編集していません"
+    " 今の作品を読み直してから頼み直してください"
+)
+INSIDE_STARTED_REFUSAL = (
+    "アプリの中で別の編集（アプリの中の AI アシスタントの指示か、本人の操作）の途中だったので、"
+    "編集していません 終わってから頼み直してください"
+)
+
+
+class ExternalBridge(EditorBridge):
+    """外の AI の呼び出しを運ぶブリッジ アプリの中の AI のブリッジとは分ける（#559）
+
+    アプリの中の AI と違う所（#560）
+
+    - 確かめの窓（許可・送ってよいか）に出し所（外の AI の名乗り）と締め切りを渡す
+    - 待つのは :attr:`wait_seconds` まで 外の AI の時間切れより前に断る 相手が切れたら
+      すぐ断る 待つ長さは 1 回の呼び出しで 1 つ（送ってよいかと許可とアプリの中の AI を
+      待つ分の合計） 窓ごとに伸ばすと、2 つの窓で外の AI の時間切れを越える
+    - 「変更を自動で承認」はアプリの中の AI と別の値（:attr:`auto_approve` 設定
+      「外の AI の変更を自動で承認する」） 「以降は確認しない」「この指示の間は許可」は無い
+    - 編集は 1 つの段に包み、出し所を付けた名前で積む（:func:`history_label`） 動かす直前に、
+      相手が切れていないか・別の作品を開いていないか・アプリの中の AI が段を開いていないか・
+      渡された場所が範囲の中かを、画面のスレッドで確かめる
+    """
+
+    def __init__(
+        self,
+        host: EditorHost,
+        *,
+        send_log: SendLog | None = None,
+        order: EditOrder | None = None,
+    ) -> None:
+        super().__init__(host, send_log=send_log)
+        self.order = order if order is not None else EditOrder()
+        #: 1 回の呼び出しで人の返事とアプリの中の AI を待つ長さ（秒 設定）
+        self.wait_seconds: float = float(DEFAULT_WAIT_SECONDS)
+
+    def invoke(self, operation: Operation, arguments: dict[str, Any]) -> object:
+        caller = _CALLER.get() or Caller()
+        seconds = self.wait_seconds
+        state = _Call(caller, time.monotonic() + seconds, seconds)
+        token = _STATE.set(state)
+        try:
+            if operation.writes:
+                document = self._host.document
+                generation = self.call(lambda: document.generation)
+                assert isinstance(generation, int)
+                state = _Call(caller, state.deadline, seconds, generation)
+                _STATE.set(state)
+                self._wait_inside(state)
+            return super().invoke(operation, arguments)
+        finally:
+            _STATE.reset(token)
+
+    def _wait_inside(self, state: _Call) -> None:
+        """アプリの中の AI が応え終えるのを待つ 待ち切れなければ断る（作品は変えない）"""
+        while not self.order.wait_idle(min(WAIT_SLICE, state.deadline - time.monotonic())):
+            if state.caller.gone.is_set():
+                raise ToolError(GONE_REFUSAL)
+            if self._cancel.is_set():
+                raise ToolError("中断されました")
+            if time.monotonic() >= state.deadline:
+                raise ToolError(
+                    f"アプリの中の AI アシスタントが作業中です {_seconds(state.seconds)}待っても"
+                    "終わらなかったので、編集していません 終わってから頼み直してください"
+                )
+
+    def _origin(self) -> tuple[str, float | None]:
+        state = _STATE.get()
+        if state is None:
+            return "", None
+        return state.caller.label, state.deadline
+
+    def _await_answer(self, done: threading.Event, seconds: float, unanswered: str) -> str:
+        state = _STATE.get()
+        if state is None:
+            return super()._await_answer(done, seconds, unanswered)
+        while True:
+            remaining = state.deadline - time.monotonic()
+            if done.wait(min(WAIT_SLICE, max(0.0, remaining))):
+                return ""
+            if state.caller.gone.is_set():
+                return "外の AI との接続が切れました"
+            if self._cancel.is_set():
+                return "中断されました"
+            if remaining <= 0:
+                return (
+                    f"{_seconds(state.seconds)}待っても返事がありませんでした"
+                    "（表示 → 設定… の「外の AI の頼みを待つ長さ」）"
+                )
+
+    def _approved(self, operation: Operation, arguments: dict[str, Any]) -> bool:
+        """外からの編集の許可 自動で承認でなければ窓を出す 断った訳はそのまま外の AI へ返す"""
+        if self.auto_approve:
+            return True
+        state = _STATE.get()
+        caller = state.caller if state is not None else Caller()
+        document = self._host.document
+        name = self.call(lambda: document.project.name)
+        approval = Approval(
+            tool=operation.name,
+            summary=f"作品: {name}\n{describe_call(operation, arguments)}",
+            arguments=arguments,
+            source=caller.label,
+            deadline=state.deadline if state is not None else None,
+        )
+        if self._wait_for(approval):
+            return True
+        reason = approval.reason or "ユーザーが許可しませんでした"
+        raise ToolError(f"{reason} 作品は変えていません")
+
+    def _execute(
+        self,
+        operation: Operation,
+        arguments: dict[str, Any],
+        body: Callable[[], object] | None = None,
+    ) -> object:
+        state = _STATE.get()
+        if operation.writes and body is None and state is not None:
+            body = partial(self._edit, operation, arguments, state)
+        return super()._execute(operation, arguments, body)
+
+    def _edit(self, operation: Operation, arguments: dict[str, Any], state: _Call) -> object:
+        """外からの編集の本体 画面のスレッドで、確かめてから 1 つの段に包んで動かす"""
+        host = self._host
+        document = host.document
+        if state.caller.gone.is_set():
+            raise ToolError(GONE_REFUSAL)
+        if state.generation is not None and document.generation != state.generation:
+            raise ToolError(REOPENED_REFUSAL)
+        if document.in_checkpoint:
+            # 待つ間にアプリの中の AI へ指示が送られたか、本人がドラッグなどで段を開いている
+            # その段の中で動かすと、外の編集がその段の取り消しに混ざり、出し所の名前も付かない
+            raise ToolError(INSIDE_STARTED_REFUSAL)
+        for place in _given_places(operation, arguments):
+            reason = outside_reason(host, place)
+            if reason:
+                raise ToolError(reason)
+        start = document.project
+        before = _references(start)
+        # 段の中の小さな段にも出し所を付ける 道具の途中で画面が読む取り消しのメニューは、
+        # 段の中の小さな段の名前を出すので、外の段の名前だけ替えても出し所が出ない
+        # 印は外の AI（Author.EXTERNAL） アプリの中の AI の印だと、アプリの中の AI の取り消しが
+        # 頼まれていない外の編集まで戻す 道具が編集画面の口で開く AI の段も同じ印にそろえる
+        with (
+            document.labelled(label_prefix(state.caller), by=Author.EXTERNAL),
+            document.checkpoint(history_label(state.caller, ()), by=Author.EXTERNAL),
+        ):
+            try:
+                result = operation.start(host, arguments)
+                if isinstance(result, Continue | Pending):
+                    # 続きを待つ道具は 1 つの段に包めない 出す物から外してあるので、ここへ
+                    # 来たら作りの誤り 段ごと戻して断る
+                    raise ToolError(f"{operation.name} は続きを待つ道具なので、外からは使えません")
+                if operation.name not in SHELF_EDITS:
+                    for place in sorted(_references(document.project) - before):
+                        reason = outside_reason(host, place)
+                        if reason:
+                            raise ToolError(reason)
+                document.rename_checkpoint(
+                    history_label(state.caller, document.steps_in_checkpoint)
+                )
+            except BaseException:
+                self._roll_back(start)
+                raise
+        return result
+
+    def _roll_back(self, start: Project) -> None:
+        """段の中で当てた物を、本人の〔元に戻す〕と同じ口で戻す
+
+        段が断られると文書は始めの形へ戻るが、画面（タイムライン・メニューの名前）は文書の
+        変わり目を自分では拾わない ホストの口で戻せば画面も今の形に合う
+        """
+        document = self._host.document
+        while document.project is not start and document.steps_in_checkpoint:
+            self._host.undo()
+
+
+def _seconds(value: float) -> str:
+    """待った長さの書き方（「45 秒」「3 分」）"""
+    whole = round(value)
+    if whole >= 60 and whole % 60 == 0:
+        return f"{whole // 60} 分"
+    return f"{whole} 秒"
+
+
+# --- 受け口 ---
 
 
 class RemoteService:
@@ -88,7 +701,15 @@ class RemoteService:
         name = params.get("name")
         if not isinstance(name, str):
             return reply_error("invalid", "道具の name を文字で送ってください")
-        reply = self._registry.call(name, params.get("arguments", {}), self._invoke, self._exposed)
+        # 出し所（名乗りと、相手が切れた合図）を呼び出しの文脈に立てる ブリッジが窓と
+        # 取り消しの名前に書き、切れたら待つのをやめる
+        token = _CALLER.set(Caller.from_params(params, connection_closed()))
+        try:
+            reply = self._registry.call(
+                name, params.get("arguments", {}), self._invoke, self._exposed
+            )
+        finally:
+            _CALLER.reset(token)
         if reply.status is Status.UNKNOWN:
             return reply_error("unknown", reply.message)
         if not reply.ok:

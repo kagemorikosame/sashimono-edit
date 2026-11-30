@@ -38,6 +38,10 @@ class Author(Enum):
 
     PERSON = "person"
     AI = "ai"
+    #: 外の AI（#560 ``--mcp`` から繋いだ Claude Code・Codex など）の編集 本人が窓で許した物
+    #: アプリの中の AI の段と分ける 同じ印だと、アプリの中の AI の取り消しが、頼んでいない
+    #: 外の AI の編集まで戻す 履歴は作品のファイルに書かないので、保存の形式は変わらない
+    EXTERNAL = "external"
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,6 +129,10 @@ class Document:
         self._earlier_steps: list[tuple[Project, tuple[str, ...], bool]] = []
         #: 開いている一番外の段の中で作品を差し替えたか（:attr:`replaced_in_checkpoint`）
         self._replaced = False
+        #: 今積む段の名前の頭に付ける文字（:meth:`labelled` 外の AI の編集 #560）
+        self._label_prefix = ""
+        #: 今積む段の印を、渡された印に関わらずこれにする（:meth:`labelled` の ``by``）
+        self._author_override: Author | None = None
         #: この文書が一度でも持った素材と作品の名前 :attr:`seen_media` を見る
         self._seen_media: set[SeenMedia] = set()
         self._seen_names: set[str] = set()
@@ -179,6 +187,7 @@ class Document:
         何も変えなかったコマンド（同じプロジェクトを返した）は履歴に積まない 積むと、
         取り消しても何も起きない段が挟まり、人の段に数えられて AI の取り消しを止める
         """
+        by = self._author_override or by
         updated = command.apply(self._project)
         if updated is self._project:
             return updated
@@ -194,14 +203,15 @@ class Document:
         if self._checkpoint_depth <= 1:
             # まとめ（段の中の段）の中のコマンドは数えない まとめを閉じたときに、まとめの印で数える
             self._changes[author] += 1
+        label = self._labelled(command.label)
         if self._checkpoint_depth == 0:
-            self._push_undo(HistoryEntry(command.label, self._project, author))
+            self._push_undo(HistoryEntry(label, self._project, author))
             self._redo.clear()
         elif self._checkpoint_depth == 1:
             if author is not self._checkpoint_by:
-                self._land_other(command.label, self._project, updated, author, merge=False)
+                self._land_other(label, self._project, updated, author, merge=False)
             else:
-                self._push_inner(HistoryEntry(command.label, self._project, author), merge=False)
+                self._push_inner(HistoryEntry(label, self._project, author), merge=False)
 
         self._set_project(updated)
         return updated
@@ -216,6 +226,7 @@ class Document:
         refusal = packed_refusal(self._project, updated, self._sound_history)
         if refusal is not None:
             return refusal
+        by = self._author_override or by
         author = by or (self._checkpoint_by if self._checkpoint_depth else Author.PERSON)
         if self._replaced and author is Author.AI:
             return REPLACED_REFUSAL
@@ -276,6 +287,8 @@ class Document:
         混ぜると、AI の指示を取り消したときに人の変更まで消える 逆に人の段の中の AI の変更も
         分ける 省くと開いている段の印を継ぐ（段の外なら人）
         """
+        label = self._labelled(label)
+        by = self._author_override or by
         if self._checkpoint_depth == 0:
             self._checkpoint_serial += 1
             self._checkpoint_label = label
@@ -443,6 +456,46 @@ class Document:
     def checkpoint_label(self) -> str | None:
         """開いている一番外の段の名前 段を開いていなければ ``None``"""
         return self._checkpoint_label if self._checkpoint_depth else None
+
+    @contextmanager
+    def labelled(self, prefix: str, *, by: Author | None = None) -> Iterator[None]:
+        """この中で積む段と、段の中の小さな段の名前の頭に ``prefix`` を付ける
+
+        外の AI の編集（#560）が、どの接続から来たかを取り消しの名前に残すのに使う 道具が付ける
+        名前（「テキストを追加: …」）は道具が決めるので、段を開く前には分からない 段の名前だけを
+        後から替えると、道具の途中で画面が読んだ取り消しのメニュー（段の中の小さな段の名前）には
+        出し所が付かないまま残る
+
+        ``by`` を渡すと、この中で積む段の印を渡された印に関わらずそれにする 道具は編集画面の口
+        （``apply_commands``）を通り、口は AI の印で段を開くので、外の AI の印で包んでも中の段が
+        別の人の段として割れる
+        """
+        before = self._label_prefix, self._author_override
+        self._label_prefix = prefix
+        if by is not None:
+            self._author_override = by
+        try:
+            yield
+        finally:
+            self._label_prefix, self._author_override = before
+
+    def _labelled(self, label: str) -> str:
+        prefix = self._label_prefix
+        if not prefix or label.startswith(prefix):
+            return label
+        return prefix + label
+
+    def rename_checkpoint(self, label: str) -> bool:
+        """開いている一番外の段の名前を替える 替えたら真 段を開いていない・まとめの途中なら偽
+
+        外の AI の編集（#560）は、道具が付けた名前（「テキストを追加: …」）を見てから段の名前に
+        する 開く前に名前を決めると、道具の名前（``add_text``）しか書けず、取り消しのメニューで
+        何が戻るのかが読めない :meth:`labelled` の中なら頭の文字も付ける
+        """
+        if self._checkpoint_depth != 1:
+            return False
+        self._checkpoint_label = self._labelled(label)
+        return True
 
     def split_checkpoint(self, label: str) -> bool:
         """開いている段をここで区切り、ここから先を ``label`` の段として続ける（#339）

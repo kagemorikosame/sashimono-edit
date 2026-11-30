@@ -14,6 +14,7 @@ from typing import IO, Any
 import pytest
 
 from sashimono.external.mcp import (
+    CLIENT_FIELD_LIMIT,
     INTERNAL_ERROR,
     INVALID_PARAMS,
     INVALID_REQUEST,
@@ -35,16 +36,24 @@ class FakeBackend:
         self.reachable = reachable
         self.calls: list[tuple[str, object]] = []
         self.hellos = 0
+        self.clients: list[dict[str, str]] = []
+        self.cancelled: list[str | int] = []
 
-    def hello(self) -> None:
+    def hello(self, client: dict[str, str]) -> None:
         self.hellos += 1
+        self.clients.append(client)
         if not self.reachable:
             raise BackendError(UNAVAILABLE, "Sashimono Edit が起動していません")
 
     def list_tools(self) -> list[dict[str, Any]]:
         return [TOOL]
 
-    def call_tool(self, name: str, arguments: object) -> dict[str, Any]:
+    def cancel(self, call_id: str | int) -> None:
+        self.cancelled.append(call_id)
+
+    def call_tool(
+        self, name: str, arguments: object, *, call_id: str | int | None = None
+    ) -> dict[str, Any]:
         self.calls.append((name, arguments))
         if name == "boom":
             raise RuntimeError("壊れた")
@@ -137,6 +146,24 @@ class TestHandshake:
         _, replies = _serve([message], FakeBackend())
         assert replies[0]["result"]["protocolVersion"] == PROTOCOL_VERSIONS[0]
         assert "2025-03-26" not in PROTOCOL_VERSIONS
+
+    def test_the_clients_name_reaches_the_backend(self) -> None:
+        """名乗りを渡さないと、外からの編集の窓と取り消しの名前に、どの AI の頼みかが出ない（#560）
+        名乗りは相手が好きに書けるので、文字でない欄と長すぎる名前は落とす
+        """
+        backend = FakeBackend()
+        message = _request(
+            1,
+            "initialize",
+            {"clientInfo": {"name": "codex-mcp-client", "version": "0.162.0"}},
+        )
+        odd = _request(1, "initialize", {"clientInfo": {"name": "x" * 500, "version": 3}})
+        _serve([message], backend)
+        _serve([odd], backend)
+        _serve([_request(1, "initialize", {})], backend)
+        assert backend.clients[0] == {"name": "codex-mcp-client", "version": "0.162.0"}
+        assert backend.clients[1] == {"name": "x" * CLIENT_FIELD_LIMIT, "version": ""}
+        assert backend.clients[2] == {"name": "", "version": ""}
 
     def test_an_unknown_version_gets_the_newest(self) -> None:
         """知らない版をそのまま返すと、受けていない形で話すことになる"""
@@ -281,10 +308,12 @@ def test_a_slow_call_does_not_hold_up_ping() -> None:
     answered = threading.Event()
 
     class SlowBackend(FakeBackend):
-        def call_tool(self, name: str, arguments: object) -> dict[str, Any]:
+        def call_tool(
+            self, name: str, arguments: object, *, call_id: str | int | None = None
+        ) -> dict[str, Any]:
             # 秒で区切らず合図を待つ 合図は ping の答えを書いた時と、試験の終わり（finally）
             release.wait()
-            return super().call_tool(name, arguments)
+            return super().call_tool(name, arguments, call_id=call_id)
 
     class Stream(io.BytesIO):
         def write(self, data: Any) -> int:
@@ -325,10 +354,12 @@ def test_waiting_calls_are_capped(monkeypatch: pytest.MonkeyPatch) -> None:
     release = threading.Event()
 
     class SlowBackend(FakeBackend):
-        def call_tool(self, name: str, arguments: object) -> dict[str, Any]:
+        def call_tool(
+            self, name: str, arguments: object, *, call_id: str | int | None = None
+        ) -> dict[str, Any]:
             if name == "slow":
                 release.wait()
-            return super().call_tool(name, arguments)
+            return super().call_tool(name, arguments, call_id=call_id)
 
     class Stream(io.BytesIO):
         def write(self, data: Any) -> int:
@@ -359,9 +390,11 @@ def test_a_hung_app_does_not_keep_the_child_alive(monkeypatch: pytest.MonkeyPatc
     never = threading.Event()
 
     class HungBackend(FakeBackend):
-        def call_tool(self, name: str, arguments: object) -> dict[str, Any]:
+        def call_tool(
+            self, name: str, arguments: object, *, call_id: str | int | None = None
+        ) -> dict[str, Any]:
             never.wait()
-            return super().call_tool(name, arguments)
+            return super().call_tool(name, arguments, call_id=call_id)
 
     lines = [INITIALIZE, _request(2, "tools/call", {"name": "get_project"})]
     raw = b"".join(json.dumps(line).encode() + b"\n" for line in lines)
@@ -389,9 +422,11 @@ def test_a_call_that_ends_within_the_grace_is_answered() -> None:
     waiting = threading.Event()
 
     class SlowBackend(FakeBackend):
-        def call_tool(self, name: str, arguments: object) -> dict[str, Any]:
+        def call_tool(
+            self, name: str, arguments: object, *, call_id: str | int | None = None
+        ) -> dict[str, Any]:
             release.wait()
-            return super().call_tool(name, arguments)
+            return super().call_tool(name, arguments, call_id=call_id)
 
     server = McpServer(SlowBackend(), name="s", version="0")
 
@@ -433,7 +468,7 @@ def test_a_hung_hello_does_not_keep_the_child_alive(monkeypatch: pytest.MonkeyPa
     never = threading.Event()
 
     class HungBackend(FakeBackend):
-        def hello(self) -> None:
+        def hello(self, client: dict[str, str]) -> None:
             never.wait()
 
     out = io.BytesIO()
@@ -457,10 +492,12 @@ def test_an_answer_after_the_end_is_dropped_quietly(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(threading, "excepthook", lambda args: caught.append(args.exc_value))
 
     class SlowBackend(FakeBackend):
-        def call_tool(self, name: str, arguments: object) -> dict[str, Any]:
+        def call_tool(
+            self, name: str, arguments: object, *, call_id: str | int | None = None
+        ) -> dict[str, Any]:
             release.wait()
             try:
-                return super().call_tool(name, arguments)
+                return super().call_tool(name, arguments, call_id=call_id)
             finally:
                 finished.set()
 
@@ -512,3 +549,49 @@ def test_a_request_without_id_or_method_is_invalid_not_a_notice() -> None:
     )
     assert [reply["id"] for reply in replies] == [1, None, 2]
     assert replies[1]["error"]["code"] == INVALID_REQUEST
+
+
+def test_a_cancelled_call_is_stopped_and_not_answered() -> None:
+    """取り消しを受け流すと、外の AI が諦めた後も許可の窓が残り、後で許すと知らない間に
+    作品が変わる（#560） 取り消した要求に答えると、相手は知らない id の答えとして切りうる
+    """
+    release = threading.Event()
+    started = threading.Event()
+
+    class WaitingBackend(FakeBackend):
+        def cancel(self, call_id: str | int) -> None:
+            super().cancel(call_id)
+            release.set()
+
+        def call_tool(
+            self, name: str, arguments: object, *, call_id: str | int | None = None
+        ) -> dict[str, Any]:
+            assert call_id == 2
+            started.set()
+            assert release.wait(30)
+            return super().call_tool(name, arguments, call_id=call_id)
+
+    class Lines(io.BytesIO):
+        """取り消しの知らせは、呼び出しが始まってから届く"""
+
+        def readline(self, size: int | None = -1) -> bytes:
+            line = super().readline(size)
+            if b"notifications/cancelled" in line:
+                assert started.wait(30)
+            return line
+
+    backend = WaitingBackend()
+    lines = [
+        INITIALIZE,
+        _request(2, "tools/call", {"name": "add_text"}),
+        {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 2}},
+        # 知らない id と答え終えた id の取り消しは何もしない
+        {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 99}},
+        _request(3, "ping"),
+    ]
+    raw = b"".join(json.dumps(line).encode() + b"\n" for line in lines)
+    out = io.BytesIO()
+    McpServer(backend, name="s", version="0").serve(Lines(raw), out)
+    ids = [json.loads(line)["id"] for line in out.getvalue().splitlines()]
+    assert ids == [1, 3]
+    assert backend.cancelled == [2]

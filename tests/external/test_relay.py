@@ -70,7 +70,7 @@ class TestBackend:
             raise NotRunningError(pipe.NOT_RUNNING_MESSAGE)
 
         with pytest.raises(BackendError) as caught:
-            PipeBackend(send).hello()
+            PipeBackend(send).hello({"name": "codex", "version": "1"})
         assert caught.value.code == UNAVAILABLE
         assert "起動していない" in caught.value.message
 
@@ -105,9 +105,17 @@ class TestBackend:
             sent.append(message)
             return reply_ok({"content": [{"type": "text", "text": "x"}], "isError": False})
 
-        assert PipeBackend(send).call_tool("list_clips", {"limit": 3})["isError"] is False
-        assert sent == [
-            {"method": "tools/call", "params": {"name": "list_clips", "arguments": {"limit": 3}}}
+        backend = PipeBackend(send)
+        backend.hello({"name": "codex-mcp-client", "version": "0.162.0"})
+        assert backend.call_tool("list_clips", {"limit": 3})["isError"] is False
+        # 名乗りと子の番号も渡す（#560） 渡さないと、外からの編集の窓と取り消しの名前に、
+        # どの接続から来た頼みかが出ない
+        client = {"name": "codex-mcp-client", "version": "0.162.0", "pid": os.getpid()}
+        assert sent[1:] == [
+            {
+                "method": "tools/call",
+                "params": {"name": "list_clips", "arguments": {"limit": 3}, "client": client},
+            }
         ]
 
 

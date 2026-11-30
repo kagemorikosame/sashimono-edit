@@ -20,7 +20,7 @@ import pytest
 from sashimono.ai.bridge import EditorBridge
 from sashimono.ai.operations import QUIET_READS, REGISTRY
 from sashimono.ai.outbound import ASKED, SendChoice
-from sashimono.ai.remote import EXPOSED, RemoteAccess, RemoteService
+from sashimono.ai.remote import EDITS, EXPOSED, ExternalBridge, RemoteAccess, RemoteService
 from sashimono.ai.safety import Safety
 from sashimono.core.io.serialize import json_text
 from sashimono.external import pipe
@@ -88,7 +88,7 @@ def _call(request_id: int, name: str, arguments: object = None) -> dict[str, Any
 def linked(host: FakeHost) -> Iterator[Linked]:
     if not pipe.supported():
         pytest.skip("名前付きパイプは Windows だけ")
-    bridge = EditorBridge(host)
+    bridge = ExternalBridge(host)
     # 送る前の確かめの窓はこの試験では出さない（窓の道は test_external_access で見る）
     bridge.set_send_choices(dict.fromkeys(ASKED, SendChoice.ALLOW))
     invoked: list[str] = []
@@ -108,24 +108,26 @@ def linked(host: FakeHost) -> Iterator[Linked]:
         access.close()
 
 
-def test_the_list_holds_only_reading_tools(linked: Linked) -> None:
-    """変更の道具が一覧に出ると、外の AI が許可の窓の無いまま作品を変えに来る"""
+def test_the_list_holds_reading_tools_and_undoable_edits(linked: Linked) -> None:
+    """取り消せない操作が一覧に出ると、外の AI が許可の窓 1 つで上書き保存や書き出しまでする
+    読み取りの印を付け違えると、外の AI が作品を変える道具を確かめずに呼ぶ（#560）
+    """
     replies = linked.mcp({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     tools = replies[1]["result"]["tools"]
     names = [tool["name"] for tool in tools]
     assert names == [spec.name for spec in REGISTRY.specs(EXPOSED)]
-    assert set(names) == QUIET_READS
-    assert len(names) == 12
+    assert set(names) == QUIET_READS | EDITS
     # 区分が読み取りでも、人と分け合う置き場（コピー・選択・再生位置）を変える道具と、
-    # 人に尋ねる道具（外からは答えの来ない問いになる）は出さない
-    for hidden in ("split_clip", "save_project", "copy_clips", "select_clips", "seek", "ask_user"):
+    # 人に尋ねる道具（外からは答えの来ない問いになる）は出さない 取り消せない操作も出さない
+    for hidden in ("save_project", "copy_clips", "select_clips", "seek", "ask_user", "undo"):
         assert hidden not in names
     for tool in tools:
         operation = REGISTRY.find(tool["name"])
-        assert operation is not None and operation.safety is Safety.READ_ONLY
+        assert operation is not None
+        assert operation.safety in (Safety.READ_ONLY, Safety.UNDOABLE)
         # スキーマは書き換えずに渡す（契約の約束）
         assert tool["inputSchema"] == operation.schema
-        assert tool["annotations"] == {"readOnlyHint": True}
+        assert tool["annotations"] == {"readOnlyHint": operation.safety is Safety.READ_ONLY}
 
 
 def test_the_project_and_its_clips_can_be_read(linked: Linked) -> None:
@@ -161,24 +163,11 @@ def test_the_calls_run_on_the_pumping_thread(linked: Linked) -> None:
 
 @pytest.mark.parametrize(
     "name",
-    [
-        "split_clip",
-        "delete_clips",
-        "save_project",
-        "ask_user",
-        # 区分は読み取りでも、人と分け合う置き場を変える（#562）
-        "copy_clips",
-        "select_clips",
-        "select_clip",
-        "seek",
-        "set_active_scene",
-        "set_plan",
-        "copy_snapshot",
-        "x",
-    ],
+    [operation.name for operation in REGISTRY if not EXPOSED(operation)] + ["x"],
 )
-def test_changing_tools_cannot_be_called_by_name(linked: Linked, name: str) -> None:
-    """名前を知っていれば呼べると、一覧から外しても作品を変えられる 知らない名前と同じ文で断る
+def test_hidden_tools_cannot_be_called_by_name(linked: Linked, name: str) -> None:
+    """名前を知っていれば呼べると、一覧から外しても上書き保存・書き出し・外へ送る道具や、
+    人と分け合う置き場を変える道具を外から動かせる 知らない名前と同じ文で断る
     （違う文にすると、出していない道具の名前を外から探り当てられる）
     """
     before = _snapshot(linked.host)
