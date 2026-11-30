@@ -63,7 +63,7 @@ from package_notices import canonical_name, listed_versions  # noqa: E402
 
 from sashimono import __version__  # noqa: E402
 from sashimono.addon_check import ADD_ON_PACKS, INSTALL_TIMEOUT  # noqa: E402
-from sashimono.app import ADD_ON_CHECK_FLAG, SELF_CHECK_FLAG  # noqa: E402
+from sashimono.app import ADD_ON_CHECK_FLAG, MCP_FLAG, SELF_CHECK_FLAG  # noqa: E402
 from sashimono.compat.aviutl.catalog import PORTABLE_SCRIPTS_DIR  # noqa: E402
 from sashimono.links import INSTALL_URL, REPORT_URL  # noqa: E402
 from sashimono.runtime import python_abi  # noqa: E402
@@ -1162,6 +1162,7 @@ def smoke_test(archive: Path, notices: Mapping[str, str]) -> int:
         failures += update_failures(home, checked.stdout)
 
         failures += runtime_import_failures(executable, folder)
+        failures += mcp_failures(executable, folder)
 
         wheel = write_sample_wheel(Path(folder))
         target = Path(folder) / "runtime"
@@ -1181,6 +1182,54 @@ def smoke_test(archive: Path, notices: Mapping[str, str]) -> int:
         for failure in failures:
             print(f"[NG] {failure}")
         return 1 if failures else 0
+
+
+#: 外の AI が ``--mcp`` へ最初に送る 1 行（#559）
+MCP_INITIALIZE = (
+    json.dumps(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18"},
+        }
+    )
+    + "\n"
+)
+
+
+def mcp_failures(
+    executable: Path,
+    folder: str,
+    run: Callable[..., subprocess.CompletedProcess[bytes]] = subprocess.run,
+) -> list[str]:
+    """配る exe の ``--mcp`` が、パイプで渡した標準入出力で MCP に答えるか（#559）
+
+    配る exe は窓のアプリ（``--windowed``）として組むので、標準入出力が使えるかは組んだ exe で
+    しか確かめられない 素の Python で走らせる試験は、この条件を通らない アプリは起動していない
+    ので、初期化はアプリへ届かない訳（-32002）で答えれば、標準入出力は使えている
+    """
+    # 監査済み 渡すのはこの道具が展開した exe と、この道具の中で決めた引数と 1 行だけ
+    answered = run(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit
+        [str(executable), MCP_FLAG],
+        cwd=folder,
+        env=minimal_environment(os.environ),
+        input=MCP_INITIALIZE.encode("utf-8"),
+        capture_output=True,
+        timeout=120,
+        check=False,
+    )
+    lines = answered.stdout.decode("utf-8", "replace").splitlines()
+    try:
+        reply = json.loads(lines[0]) if lines else None
+    except ValueError:
+        reply = None
+    if isinstance(reply, dict) and reply.get("id") == 1 and ("result" in reply or "error" in reply):
+        print(f"[ok] exe の {MCP_FLAG} が標準入出力で答えた（終了コード {answered.returncode}）")
+        return []
+    print(answered.stdout.decode("utf-8", "replace").rstrip())
+    print(answered.stderr.decode(locale.getencoding(), "replace").rstrip())
+    return [f"exe の {MCP_FLAG} が標準入出力で答えない（外の AI から繋げない）"]
 
 
 def install_note_failures(unpacked: Path) -> list[str]:

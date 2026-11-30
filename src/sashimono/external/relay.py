@@ -14,11 +14,12 @@ MCP を話す 子は編集画面を出さず、要求を 1 つずつ名前付き
 
 from __future__ import annotations
 
+import ctypes
 import os
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from sashimono import __version__
 from sashimono.external.mcp import (
@@ -31,7 +32,12 @@ from sashimono.external.mcp import (
 )
 from sashimono.external.pipe import PipeError, request
 
-__all__ = ["INSTRUCTIONS", "SERVER_NAME", "PipeBackend", "main"]
+__all__ = ["INSTRUCTIONS", "SERVER_NAME", "PipeBackend", "main", "standard_streams"]
+
+#: Windows の標準のハンドルの番号（``GetStdHandle`` へ渡す）
+_STD_INPUT = 0xFFFFFFF6  # STD_INPUT_HANDLE（-10）
+_STD_OUTPUT = 0xFFFFFFF5  # STD_OUTPUT_HANDLE（-11）
+_INVALID_HANDLE = ctypes.c_void_p(-1).value
 
 #: MCP のサーバの名前（``serverInfo.name``） アプリの中の MCP と同じにする
 SERVER_NAME = "sashimono"
@@ -98,14 +104,45 @@ class PipeBackend:
         )
 
 
+def standard_streams(
+    get_handle: Callable[[int], int | None] | None = None,
+) -> tuple[IO[bytes], IO[bytes]] | None:
+    """MCP を話す標準入力と標準出力 無ければ ``None``
+
+    配る exe は窓のアプリ（PyInstaller の ``--windowed``）として組む 親がパイプを継がせて起こせば
+    Python の ``sys.stdin`` と ``sys.stdout`` はそのパイプになる（組んだ exe で確かめた） ただ、
+    窓のアプリの Python が標準の入出力を作らない起こされ方もありうるので、そのときは Windows が
+    継がせた標準のハンドル（``GetStdHandle``）から開き直す ハンドルも無い（ダブルクリック）ときだけ
+    ``None`` ``get_handle`` は試験が受け継いだハンドルを真似る口
+    """
+    if sys.stdin is not None and sys.stdout is not None:
+        return sys.stdin.buffer, sys.stdout.buffer
+    if sys.platform != "win32":
+        return None
+    import msvcrt
+
+    if get_handle is None:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetStdHandle.restype = ctypes.c_void_p
+        kernel32.GetStdHandle.argtypes = [ctypes.c_uint32]
+        get_handle = kernel32.GetStdHandle
+    handles = [get_handle(_STD_INPUT), get_handle(_STD_OUTPUT)]
+    if any(handle in (None, 0, _INVALID_HANDLE) for handle in handles):
+        return None
+    reading = msvcrt.open_osfhandle(int(handles[0] or 0), os.O_RDONLY | os.O_BINARY)
+    writing = msvcrt.open_osfhandle(int(handles[1] or 0), os.O_WRONLY | os.O_BINARY)
+    return os.fdopen(reading, "rb"), os.fdopen(writing, "wb")
+
+
 def main() -> int:
     """標準入出力で MCP を話す 読み終えたら 0、初期化でアプリへ届かなければ 1
 
     標準入出力の無い起こされ方（窓の無い exe を手で起こした）なら 2 で終わる
     """
-    if sys.stdin is None or sys.stdout is None:
+    streams = standard_streams()
+    if streams is None:
         # 外の AI は標準入出力をパイプで渡して起こすので、ここへは来ない 手で起こした（窓の無い
-        # 配布版をダブルクリック・端末から入出力を渡さずに起こした）ときだけ 話す相手がいない
+        # 配布版をダブルクリックした）ときだけ 話す相手がいない
         if sys.stderr is not None:
             print(
                 "--mcp は外の AI（Claude Code・Codex）が標準入出力を繋いで起こす物です"
@@ -113,8 +150,7 @@ def main() -> int:
                 file=sys.stderr,
             )
         return 2
-    reader = sys.stdin.buffer
-    writer = sys.stdout.buffer
+    reader, writer = streams
     # 話す道は標準出力だけ ほかの所が print した文が混ざると、相手は JSON として読めず切る
     # 標準出力に書く物は標準エラーへ回す（外の AI はそれを記録に残す）
     sys.stdout = sys.stderr if sys.stderr is not None else Path(os.devnull).open("w")  # noqa: SIM115

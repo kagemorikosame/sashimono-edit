@@ -202,3 +202,47 @@ def test_the_mcp_flag_without_the_app_says_so_and_ends() -> None:
     assert reply["id"] == 1
     assert reply["error"]["code"] == UNAVAILABLE
     assert "外の AI からの接続を受け付ける" in reply["error"]["message"]
+
+
+@pytest.mark.skipif(not pipe.supported(), reason="受け継いだハンドルから開き直すのは Windows だけ")
+def test_missing_std_streams_are_reopened_from_inherited_handles(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """窓のアプリの Python が標準入出力を作らずに起きても、親が継がせたパイプのハンドルから
+    開き直さないと、外の AI がパイプを渡して起こしても --mcp が答えずに終わる
+    """
+    import msvcrt
+
+    from sashimono.external.relay import standard_streams
+
+    read_in, write_in = os.pipe()
+    read_out, write_out = os.pipe()
+    handles = {
+        0xFFFFFFF6: msvcrt.get_osfhandle(read_in),
+        0xFFFFFFF5: msvcrt.get_osfhandle(write_out),
+    }
+    monkeypatch.setattr(sys, "stdin", None)
+    monkeypatch.setattr(sys, "stdout", None)
+    streams = standard_streams(get_handle=handles.get)
+    assert streams is not None
+    reader, writer = streams
+    try:
+        os.write(write_in, b"ping\n")
+        assert reader.readline() == b"ping\n"
+        writer.write(b"pong\n")
+        writer.flush()
+        assert os.read(read_out, 5) == b"pong\n"
+    finally:
+        reader.close()
+        writer.close()
+        os.close(write_in)
+        os.close(read_out)
+
+
+def test_no_handles_means_no_streams(monkeypatch: pytest.MonkeyPatch) -> None:
+    """受け継いだハンドルも無い（ダブルクリック）ときに開いたことにすると、話す相手の無いまま待つ"""
+    from sashimono.external.relay import standard_streams
+
+    monkeypatch.setattr(sys, "stdin", None)
+    monkeypatch.setattr(sys, "stdout", None)
+    assert standard_streams(get_handle=lambda _: None) is None

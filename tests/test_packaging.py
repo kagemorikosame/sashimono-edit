@@ -2634,3 +2634,30 @@ class TestTheSoftwareGLIsLeftOut:
         積んでいても GPU の無い機械で描けないことは変わらない
         """
         assert "PySide6/opengl32sw.dll" in builder.UNUSED_QT_PARTS
+
+
+class TestTheMcpCheckOfTheZip:
+    """配る exe の --mcp が標準入出力で答えるかの確かめ（#559 ``build_package.mcp_failures``）"""
+
+    def _answer(self, stdout: bytes, code: int = 1) -> Any:
+        def run(command: list[str], **options: Any) -> subprocess.CompletedProcess[bytes]:
+            assert command[1:] == ["--mcp"]
+            assert b'"method": "initialize"' in options["input"]
+            return subprocess.CompletedProcess(command, code, stdout, b"")
+
+        return run
+
+    def test_an_answer_to_initialize_passes(self, builder: ModuleType) -> None:
+        """アプリの居ない確かめの機械では初期化は断られる 断りで答えれば標準入出力は使えている
+        これを落とすと、配る exe が繋がるのに組み立てが止まる
+        """
+        line = b'{"jsonrpc": "2.0", "id": 1, "error": {"code": -32002, "message": "x"}}\n'
+        assert builder.mcp_failures(Path("Sashimono.exe"), ".", run=self._answer(line)) == []
+
+    @pytest.mark.parametrize("stdout", [b"", b"not json\n", b'{"id": 2}\n'])
+    def test_no_answer_fails(self, builder: ModuleType, stdout: bytes) -> None:
+        """窓のアプリとして組んだ exe が標準入出力を使えないまま配られると、
+        外の AI から繋がらない
+        """
+        failures = builder.mcp_failures(Path("Sashimono.exe"), ".", run=self._answer(stdout, 2))
+        assert failures and "--mcp" in failures[0]
