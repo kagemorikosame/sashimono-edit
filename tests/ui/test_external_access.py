@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import threading
-import time
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from PySide6.QtWidgets import QApplication
@@ -20,6 +20,7 @@ from sashimono.ui.chat import ChatPanel
 from sashimono.ui.workspace import Preferences
 from tests.ai.conftest import FakeHost, make_loaded
 from tests.ui.test_chat_panel import _ready
+from tests.waiting import wait_until
 
 
 def test_it_is_off_from_the_start() -> None:
@@ -126,27 +127,7 @@ def test_an_outside_call_is_read_on_the_ui_thread_and_asks_before_sending(
         return SendAnswer.UNTIL_CLOSE
 
     widget.ask_send = answer
-    box: dict[str, object] = {}
-    done = threading.Event()
-
-    def call() -> None:
-        try:
-            box["answer"] = pipe.request(
-                {"method": "tools/call", "params": {"name": "get_project", "arguments": {}}},
-                name=name,
-            )
-        finally:
-            done.set()
-
-    threading.Thread(target=call, daemon=True).start()
-    deadline = time.monotonic() + 60
-    while not done.is_set() and time.monotonic() < deadline:
-        # 見張りの時計の代わり ここが画面のスレッド
-        widget._poll()
-        time.sleep(0.01)
-    assert done.is_set()
-    answer_box = box["answer"]
-    assert isinstance(answer_box, dict)
+    answer_box = _read_project(widget, name)
     assert answer_box["result"]["isError"] is False, answer_box
     assert [request.tool for request in asked] == ["get_project"]
     assert any("外の AI" in text for _, text in widget._log)
@@ -187,7 +168,45 @@ def test_turning_it_off_folds_waiting_calls_and_on_again_works(
     assert asked == []
 
     widget.apply_preferences(Preferences(ai_external_access=True, ai_send_files="allow"))
+    reply = _read_project(widget, name)
+    assert reply["result"]["isError"] is False, reply
+
+
+def test_a_call_queued_before_turning_off_never_runs(panel: tuple[ChatPanel, str]) -> None:
+    """切る前に積まれた呼び出しが、画面の仕事を拾う前に入れ直したときに動くと、切ったはずの
+    問いに作品の中身で答える
+    """
+    widget, _ = panel
+    widget.apply_preferences(Preferences(ai_external_access=True, ai_send_files="allow"))
+    operation = find_operation("get_project")
+    assert operation is not None
+    bridge = widget._external_bridge
     box: dict[str, object] = {}
+    done = threading.Event()
+
+    def call() -> None:
+        try:
+            box["value"] = bridge.invoke(operation, {})
+        except ToolError as exc:
+            box["error"] = exc
+        finally:
+            done.set()
+
+    threading.Thread(target=call, daemon=True).start()
+    # 画面の仕事として積まれるまで待つ（ここでは拾わない）
+    wait_until(lambda: not bridge._work.empty(), "外の呼び出しが積まれる")
+    widget.apply_preferences(Preferences(ai_external_access=False))
+    widget.apply_preferences(Preferences(ai_external_access=True, ai_send_files="allow"))
+    wait_until(done.is_set, "積まれた呼び出しの終わり", step=widget._poll)
+    assert "value" not in box
+    assert "中断" in str(box["error"])
+
+
+def _read_project(widget: ChatPanel, name: str) -> dict[str, Any]:
+    """パイプから get_project を呼び、画面のスレッドの仕事を拾いながら答えを待つ
+    繋ぐ所の失敗は答えと分けて持ち、どちらで終わったかを見分けて落とす
+    """
+    box: dict[str, Any] = {}
     done = threading.Event()
 
     def call() -> None:
@@ -196,14 +215,15 @@ def test_turning_it_off_folds_waiting_calls_and_on_again_works(
                 {"method": "tools/call", "params": {"name": "get_project", "arguments": {}}},
                 name=name,
             )
+        except pipe.PipeError as exc:
+            box["error"] = exc
         finally:
             done.set()
 
     threading.Thread(target=call, daemon=True).start()
-    deadline = time.monotonic() + 60
-    while not done.is_set() and time.monotonic() < deadline:
-        widget._poll()
-        time.sleep(0.01)
-    reply = box["answer"]
-    assert isinstance(reply, dict)
-    assert reply["result"]["isError"] is False, reply
+    # 見張りの時計の代わり ここが画面のスレッド
+    wait_until(done.is_set, "外の呼び出しの答え", step=widget._poll)
+    assert "error" not in box, box["error"]
+    answer = box["answer"]
+    assert isinstance(answer, dict)
+    return answer

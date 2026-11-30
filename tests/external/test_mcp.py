@@ -242,7 +242,8 @@ def test_a_slow_call_does_not_hold_up_ping() -> None:
 
     class SlowBackend(FakeBackend):
         def call_tool(self, name: str, arguments: object) -> dict[str, Any]:
-            assert release.wait(30)
+            # 秒で区切らず合図を待つ 合図は ping の答えを書いた時と、試験の終わり（finally）
+            release.wait()
             return super().call_tool(name, arguments)
 
     class Stream(io.BytesIO):
@@ -256,7 +257,10 @@ def test_a_slow_call_does_not_hold_up_ping() -> None:
     lines = [INITIALIZE, _request(2, "tools/call", {"name": "get_project"}), _request(3, "ping")]
     raw = b"".join(json.dumps(line).encode() + b"\n" for line in lines)
     out = Stream()
-    McpServer(SlowBackend(), name="s", version="0").serve(io.BytesIO(raw), out)
+    try:
+        McpServer(SlowBackend(), name="s", version="0").serve(io.BytesIO(raw), out)
+    finally:
+        release.set()
     assert answered.is_set()
     replies = [json.loads(line) for line in out.getvalue().splitlines()]
     # ping は待っている呼び出しより先に、成功で答えている（断りの答えでも合図は立つので中身も見る）
@@ -286,7 +290,7 @@ def test_waiting_calls_are_capped(monkeypatch: pytest.MonkeyPatch) -> None:
     class SlowBackend(FakeBackend):
         def call_tool(self, name: str, arguments: object) -> dict[str, Any]:
             if name == "slow":
-                assert release.wait(30)
+                release.wait()
             return super().call_tool(name, arguments)
 
     class Stream(io.BytesIO):
@@ -304,7 +308,10 @@ def test_waiting_calls_are_capped(monkeypatch: pytest.MonkeyPatch) -> None:
     ]
     raw = b"".join(json.dumps(line).encode() + b"\n" for line in lines)
     out = Stream()
-    McpServer(SlowBackend(), name="s", version="0").serve(io.BytesIO(raw), out)
+    try:
+        McpServer(SlowBackend(), name="s", version="0").serve(io.BytesIO(raw), out)
+    finally:
+        release.set()
     answers = _by_id([json.loads(line) for line in out.getvalue().splitlines()])
     assert answers[4]["error"]["code"] == SERVER_BUSY
     assert "result" in answers[2] and "result" in answers[3]
@@ -319,7 +326,7 @@ def test_a_hung_app_does_not_keep_the_child_alive(monkeypatch: pytest.MonkeyPatc
 
     class HungBackend(FakeBackend):
         def call_tool(self, name: str, arguments: object) -> dict[str, Any]:
-            never.wait(30)
+            never.wait()
             return super().call_tool(name, arguments)
 
     lines = [INITIALIZE, _request(2, "tools/call", {"name": "get_project"})]
@@ -327,6 +334,30 @@ def test_a_hung_app_does_not_keep_the_child_alive(monkeypatch: pytest.MonkeyPatc
     out = io.BytesIO()
     try:
         assert McpServer(HungBackend(), name="s", version="0").serve(io.BytesIO(raw), out) == 0
+        # 放す前に見る 放した後だと、止めていた呼び出しが答えを書きうる
+        assert [json.loads(line)["id"] for line in out.getvalue().splitlines()] == [1]
     finally:
         never.set()
-    assert [json.loads(line)["id"] for line in out.getvalue().splitlines()] == [1]
+
+
+def test_a_hung_hello_does_not_keep_the_child_alive(monkeypatch: pytest.MonkeyPatch) -> None:
+    """初期化の確かめで固まると、標準入力の終わりも読めず、外の AI を閉じた後も子が残る"""
+    from sashimono.external import mcp
+
+    monkeypatch.setattr(mcp, "HELLO_TIMEOUT", 0.2)
+    never = threading.Event()
+
+    class HungBackend(FakeBackend):
+        def hello(self) -> None:
+            never.wait()
+
+    out = io.BytesIO()
+    try:
+        code = McpServer(HungBackend(), name="s", version="0").serve(
+            io.BytesIO(json.dumps(INITIALIZE).encode() + b"\n"), out
+        )
+        assert code == 1
+        (reply,) = map(json.loads, out.getvalue().splitlines())
+        assert reply["error"]["code"] == UNAVAILABLE
+    finally:
+        never.set()

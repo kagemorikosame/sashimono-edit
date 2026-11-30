@@ -137,7 +137,8 @@ def test_the_project_and_its_clips_can_be_read(linked: Linked) -> None:
     assert project["fps"]
     clips = json.loads(replies[2]["result"]["content"][0]["text"])
     assert clips, "クリップの一覧が空"
-    assert linked.invoked == ["get_project", "list_clips"]
+    # 2 つは別のスレッドで呼ぶので、届く順は決まらない
+    assert sorted(linked.invoked) == ["get_project", "list_clips"]
     assert _snapshot(linked.host) == before
 
 

@@ -71,8 +71,10 @@ WRITE_TIMEOUT = 60.0
 #: （ブリッジが編集画面のスレッドで順に動かす） 送る前の確かめを待つ呼び出しがあっても、
 #: ほかの道具の答えが返るよう少し多めに取る
 MAX_CLIENTS = 8
-#: 受け口を開き直すとき、前に止めた時の接続が終わるのを待つ上限（秒）
-LEFTOVER_TIMEOUT = 5.0
+#: 満員のとき、席が空くのを待ってから断るまでの上限（秒） 答えを受け取った相手が閉じてから
+#: 席が返るまでには少し間があり、すぐ断ると、答えを受け取ってすぐ次を呼んだ外の AI が訳の
+#: 分からない満員で断られる（CI の遅い機械で起きた）
+SLOT_WAIT = 1.0
 #: アプリが別の呼び出しの答えを書いている間、``--mcp`` の側が空きを待つ上限（秒）
 CONNECT_TIMEOUT = 5.0
 
@@ -286,6 +288,7 @@ _PIPE_TYPE_BYTE = 0x00000000
 _PIPE_READMODE_BYTE = 0x00000000
 _PIPE_WAIT = 0x00000000
 _PIPE_REJECT_REMOTE_CLIENTS = 0x00000008
+_PIPE_UNLIMITED_INSTANCES = 255
 _GENERIC_READ = 0x80000000
 _GENERIC_WRITE = 0x40000000
 _OPEN_EXISTING = 3
@@ -508,6 +511,10 @@ class PipeServer:
         self._clients: set[threading.Thread] = set()
         #: 止めたか 止めた後に出来上がった答えは送らない（切る前の問いの結果が後から外へ出ない）
         self._stopped = threading.Event()
+        #: 開いた回数 接続は受けた時の世代を覚え、答える時に違えば送らない
+        self._generation = 0
+        #: 満員の時に席が空くのを待つ接続の数 これも越えたら断らずに閉じる（パイプを使い切らない）
+        self._waiters = threading.BoundedSemaphore(max_clients)
         sid = current_user_sid()
         self._descriptor = _LPVOID()
         if not _ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -527,10 +534,19 @@ class PipeServer:
         """受け付けを始める 最初のパイプはここで作るので、名前が先にあればここで投げる"""
         if self.running:
             return
-        # 前に止めた時の接続が残っていると、最初の 1 本の印（FIRST_PIPE_INSTANCE）で作れない
-        # 止める前にブリッジを中断してあれば答えはすぐ返るので、少しだけ待つ
-        self.wait_clients(LEFTOVER_TIMEOUT)
-        first = self._create(first=True)
+        try:
+            first = self._create(first=True)
+        except PipeInUseError:
+            # 前に止めた時の接続がまだ残っていると、最初の 1 本の印（FIRST_PIPE_INSTANCE）で
+            # 作れない 残りが自分の物なら名前は自分が持っている（ほかのユーザーは権限で同じ
+            # 名前の 2 本目を作れない）ので、印を付けずに作る 待つと画面のスレッドが止まる
+            with self._lock:
+                leftover = bool(self._clients)
+            if not leftover:
+                raise
+            first = self._create(first=False)
+        # 世代を進める 前の世代の接続が開き直した後に答えを作り終えても、その答えは送らない
+        self._generation += 1
         self._stopped.clear()
         _ResetEvent(self._stop_event)
         self._listening = first
@@ -581,9 +597,10 @@ class PipeServer:
             self.name,
             open_mode,
             _PIPE_TYPE_BYTE | _PIPE_READMODE_BYTE | _PIPE_WAIT | _PIPE_REJECT_REMOTE_CLIENTS,
-            # 答えを作る接続（_slots の数）と、満員を断る 1 本と、次を待つ 1 本 少ないと満員の時に
-            # 次を待つパイプを作れず、受け付けのスレッドが終わって以後誰も繋がれない
-            self._max_clients + 2,
+            # 本数は OS に絞らせない（PIPE_UNLIMITED_INSTANCES） 答えを作る接続・満員で待つ接続・
+            # 次を待つ 1 本の和は _slots と _waiters で抑える OS の上限に当てると、次を待つパイプを
+            # 作れずに受け付けのスレッドが終わり、以後誰も繋がれない
+            _PIPE_UNLIMITED_INSTANCES,
             _BUFFER,
             _BUFFER,
             0,
@@ -623,13 +640,21 @@ class PipeServer:
                 with self._lock:
                     self._listening = listening
                 if not self._slots.acquire(blocking=False):
-                    # 断りも別のスレッドで返す 相手が送り終えるのを待つ間、次の接続を塞がない
-                    threading.Thread(
-                        target=self._refuse_busy,
+                    if not self._waiters.acquire(blocking=False):
+                        # 待つ接続まで満ちた 断りも返さずに閉じる（相手は繋ぎ直す）
+                        _CloseHandle(connected)
+                        continue
+                    # 席が空くのを少し待ち、空かなければ断る どちらも別のスレッドで行い、待つ間も
+                    # 次の接続を塞がない
+                    waiter = threading.Thread(
+                        target=self._serve_when_free,
                         args=(connected,),
                         name="sashimono-mcp-busy",
                         daemon=True,
-                    ).start()
+                    )
+                    with self._lock:
+                        self._clients.add(waiter)
+                    waiter.start()
                     continue
                 client = threading.Thread(
                     target=self._serve, args=(connected,), name="sashimono-mcp-client", daemon=True
@@ -642,6 +667,19 @@ class PipeServer:
                 handle, self._listening = self._listening, None
             if handle is not None:
                 _CloseHandle(handle)
+
+    def _serve_when_free(self, handle: int) -> None:
+        got = self._slots.acquire(timeout=SLOT_WAIT)
+        self._waiters.release()
+        if got:
+            # 席を取れた 答えを返す所（_serve）が席と接続の印を返す
+            self._serve(handle)
+            return
+        try:
+            self._refuse_busy(handle)
+        finally:
+            with self._lock:
+                self._clients.discard(threading.current_thread())
 
     def _refuse_busy(self, handle: int) -> None:
         """満員の断りを返す 中身は動かさないが、送り終えるまでは読む 読まずに閉じると、相手の
@@ -662,6 +700,7 @@ class PipeServer:
             _CloseHandle(handle)
 
     def _serve(self, handle: int) -> None:
+        generation = self._generation
         try:
             try:
                 message = self._receive(handle)
@@ -673,7 +712,7 @@ class PipeServer:
                 return
             try:
                 answer = self._handle(message)
-                if self._stopped.is_set():
+                if self._stopped.is_set() or generation != self._generation:
                     # 答えを作る間に止めた（設定を切った） 切った後に作品の中身を外へ出さない
                     return
             except Exception as exc:

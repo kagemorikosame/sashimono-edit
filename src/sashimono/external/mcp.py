@@ -60,6 +60,9 @@ SERVER_BUSY = -32000
 #: ように並べるが、上限を置かないと、答えの来ない呼び出しの引数を持ったまま積み上がる
 #: アプリの受け口が同時に受ける数（``pipe.MAX_CLIENTS``）と同じにする
 MAX_PENDING = 8
+#: 初期化でアプリに繋がるかを確かめる上限（秒） アプリの hello は画面のスレッドを通らずに
+#: すぐ答えるので、これを越えるのはアプリが固まったとき 待ち続けると標準入力の終わりも読めない
+HELLO_TIMEOUT = 10.0
 #: 相手が標準入力を閉じた後、答えを作っている呼び出しを待つ上限（秒） アプリが答えないまま
 #: でも子を終わらせる 待つのは並べて送った呼び出しの答えを書き終えるため
 EOF_GRACE = 30.0
@@ -229,7 +232,7 @@ class McpServer:
 
     def _initialize(self, request_id: str | int, params: dict[str, Any]) -> None:
         try:
-            self._backend.hello()
+            self._hello()
         except BackendError as exc:
             # 仕様どおり、繋げないことを返して終わる 繋がったふりをすると、道具の一覧が
             # 空のまま会話が進み、AI がアプリの在りかを探し回る
@@ -246,6 +249,30 @@ class McpServer:
         if self._info.instructions:
             result["instructions"] = self._info.instructions
         self._result(request_id, result)
+
+    def _hello(self) -> None:
+        """アプリへ繋がるかを、上限を決めて確かめる 確かめは裏のスレッドで行う"""
+        box: dict[str, BaseException | None] = {}
+
+        def run() -> None:
+            try:
+                self._backend.hello()
+                box["error"] = None
+            except BaseException as exc:  # 投げた物はこのスレッドへ渡し直す
+                box["error"] = exc
+
+        thread = threading.Thread(target=run, name="sashimono-mcp-hello", daemon=True)
+        thread.start()
+        thread.join(HELLO_TIMEOUT)
+        if "error" not in box:
+            raise BackendError(
+                UNAVAILABLE,
+                "Sashimono Edit が答えません（固まっているかもしれません）"
+                " 様子を見て繋ぎ直してください",
+            )
+        error = box["error"]
+        if error is not None:
+            raise error
 
     def _list_tools(self) -> dict[str, Any]:
         return {"tools": self._backend.list_tools()}

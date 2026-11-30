@@ -1011,8 +1011,10 @@ class ChatPanel(QWidget):
             external.resume()
         else:
             # 受け付けた呼び出しと送る前の確かめを畳んでから閉じる 畳まないと、切った後に
-            # 画面のスレッドで動いて答えが外へ出たり、送ってよいかの窓が出たりする
+            # 画面のスレッドで動いて答えが外へ出たり、送ってよいかの窓が出たりする 積まれた仕事は
+            # ここ（画面のスレッド）で中断として返す 残すと、次に入れ直して中断を解いたときに動く
             external.cancel()
+            external.pump()
         problem = self._remote.set_enabled(preferences.ai_external_access)
         if problem:
             # 開けなかった訳を出す 黙ると、設定を入れたのに外の AI から繋がらない訳が分からない

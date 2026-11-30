@@ -9,7 +9,6 @@ from __future__ import annotations
 import contextlib
 import re
 import threading
-import time
 import uuid
 from collections.abc import Iterator
 from typing import Any
@@ -25,6 +24,7 @@ from sashimono.external.pipe import (
     reply_ok,
     request,
 )
+from tests.waiting import GUARD_SECONDS, wait_until
 
 pytestmark = pytest.mark.skipif(not pipe.supported(), reason="名前付きパイプは Windows だけ")
 
@@ -160,7 +160,7 @@ def test_stopping_closes_the_pipe_even_with_a_silent_client() -> None:
             stopped.set()
 
         threading.Thread(target=stop, daemon=True).start()
-        assert stopped.wait(30)
+        assert stopped.wait(GUARD_SECONDS)
         assert not server.running
         with pytest.raises(NotRunningError):
             request({"method": "hello"}, name=server.name)
@@ -209,7 +209,7 @@ def test_a_full_server_refuses_and_recovers() -> None:
     def slow(message: dict[str, Any]) -> dict[str, Any]:
         if message["method"] == "slow":
             entered.set()
-            assert release.wait(30)
+            release.wait()
         return reply_ok({"method": message["method"]})
 
     server = PipeServer(slow, name=_name(), max_clients=1)
@@ -221,16 +221,71 @@ def test_a_full_server_refuses_and_recovers() -> None:
     )
     try:
         waiting.start()
-        assert entered.wait(30)
+        assert entered.wait(GUARD_SECONDS)
         busy = request({"method": "hello"}, name=server.name)
         assert busy["error"]["kind"] == "busy"
         assert server.running
         release.set()
-        waiting.join(30)
+        waiting.join(GUARD_SECONDS)
         assert box["answer"]["ok"] is True
+        # 席を返し終えた合図（接続のスレッドの終わり）を待ってから次を呼ぶ 返す前の隙間に
+        # 来た呼び出しは、本体が席の空きを少し待って受ける（SLOT_WAIT）
+        assert server.wait_clients(GUARD_SECONDS)
         assert request({"method": "hello"}, name=server.name)["ok"] is True
     finally:
         release.set()
+        server.stop()
+
+
+def test_a_call_right_after_an_answer_waits_for_the_seat() -> None:
+    """答えを受け取ってすぐ次を呼んだ外の AI が、席が返る前の隙間で満員と断られると、
+    訳が分からない
+    """
+    server = PipeServer(Recorder(), name=_name(), max_clients=1)
+    server.start()
+    try:
+        for _ in range(20):
+            assert request({"method": "hello"}, name=server.name)["ok"] is True
+    finally:
+        server.stop()
+
+
+def test_refusals_held_open_do_not_stop_the_server() -> None:
+    """断りを待たせた接続でパイプを使い切ると、受け付けのスレッドが終わって以後誰も繋がれない"""
+    release = threading.Event()
+    entered = threading.Event()
+
+    def slow(message: dict[str, Any]) -> dict[str, Any]:
+        if message["method"] == "slow":
+            entered.set()
+            release.wait()
+        return reply_ok({})
+
+    server = PipeServer(slow, name=_name(), max_clients=1)
+    server.start()
+    held: list[int] = []
+    waiting = threading.Thread(
+        target=lambda: request({"method": "slow"}, name=server.name), daemon=True
+    )
+    try:
+        waiting.start()
+        assert entered.wait(GUARD_SECONDS)
+        # 黙ったまま繋いで、満員の断りの側を塞ぐ
+        for _ in range(3):
+            held.append(pipe._open(server.name, 2.0))
+        assert server.running
+        release.set()
+        waiting.join(GUARD_SECONDS)
+        for handle in held:
+            pipe._CloseHandle(handle)
+        held.clear()
+        assert server.wait_clients(GUARD_SECONDS)
+        assert server.running
+        assert request({"method": "hello"}, name=server.name)["ok"] is True
+    finally:
+        release.set()
+        for handle in held:
+            pipe._CloseHandle(handle)
         server.stop()
 
 
@@ -243,7 +298,7 @@ def test_stopping_does_not_wait_for_a_call_and_drops_its_answer() -> None:
 
     def slow(message: dict[str, Any]) -> dict[str, Any]:
         entered.set()
-        assert release.wait(30)
+        release.wait()
         return reply_ok({"secret": "作品"})
 
     server = PipeServer(slow, name=_name())
@@ -259,12 +314,19 @@ def test_stopping_does_not_wait_for_a_call_and_drops_its_answer() -> None:
     caller = threading.Thread(target=call, daemon=True)
     try:
         caller.start()
-        assert entered.wait(30)
-        started = time.monotonic()
-        server.stop()
-        assert time.monotonic() - started < 2.0
+        assert entered.wait(GUARD_SECONDS)
+        # 答えを作る接続を放す前に stop が戻ること（待つ作りなら、ここで止まって先へ進めない）
+        stopped = threading.Event()
+
+        def stop() -> None:
+            server.stop()
+            stopped.set()
+
+        threading.Thread(target=stop, daemon=True).start()
+        assert stopped.wait(GUARD_SECONDS)
+        assert not release.is_set()
         release.set()
-        caller.join(30)
+        caller.join(GUARD_SECONDS)
         assert "answer" not in box
         assert isinstance(box["error"], NotRunningError)
         # 残った接続が終われば、同じ受け口を開き直せる
@@ -282,26 +344,42 @@ def test_a_lone_surrogate_crosses_the_pipe(served: tuple[PipeServer, Recorder]) 
     assert answer["result"]["echo"]["params"]["value"] == "\udcffあ"
 
 
-def test_a_slow_sender_cannot_hold_a_slot_past_one_deadline() -> None:
-    """頭と中身で上限を数え直すと、少しずつ送る相手に受け口を占められ続ける"""
+def test_a_slow_sender_cannot_hold_a_slot_past_one_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """頭と中身で上限を数え直すと、少しずつ送る相手に受け口を占められ続ける
+    期限は頭を読む前に 1 つだけ決まり、中身の途中で過ぎたら断る 時計は試験が進める
+    """
+
+    class Clock:
+        def __init__(self) -> None:
+            self.now = 1000.0
+            self.server_reads = 0
+
+        def monotonic(self) -> float:
+            if threading.current_thread().name == "sashimono-mcp-client":
+                self.server_reads += 1
+            return self.now
+
+    clock = Clock()
+    monkeypatch.setattr(pipe, "time", clock)
     recorder = Recorder()
-    server = PipeServer(recorder, name=_name(), read_timeout=1.0)
+    server = PipeServer(recorder, name=_name(), read_timeout=30.0)
     server.start()
     handle = pipe._open(server.name, 2.0)
     try:
         body = b'{"method": "late"}'
-        started = time.monotonic()
         pipe._client_write(handle, pipe._HEADER.pack(len(body)))
-        time.sleep(0.6)
-        pipe._client_write(handle, body[:5])
-        time.sleep(0.6)
+        # 受け口が期限を決め（1 回目）、頭の前（2 回目）と中身の前（3 回目）に残りを見たのを待つ
+        wait_until(lambda: clock.server_reads >= 3, "受け口が中身を待ち始める")
+        clock.now += 31.0
+        # 中身の途中で期限が過ぎている 送る所が先に切られても試験は落とさない
         with contextlib.suppress(pipe.PipeError):
-            pipe._client_write(handle, body[5:])
-        with contextlib.suppress(pipe.PipeError):
+            pipe._client_write(handle, body[:5])
             (size,) = pipe._HEADER.unpack(pipe._client_read(handle, pipe._HEADER.size))
             answer = pipe._decode(pipe._client_read(handle, size))
-            assert answer["ok"] is False
-        assert time.monotonic() - started < 10
+            assert answer["error"]["kind"] == "invalid"
+            assert "時間内" in answer["error"]["message"]
     finally:
         pipe._CloseHandle(handle)
         server.stop()
