@@ -240,6 +240,10 @@ def _entries_for(path: Path, root: Path) -> list[TemplateEntry]:
             source="ymm4",
             index=index,
             origin=template.origin,
+            # 読める項目の無いテンプレート（除いた項目だけ・Items が列でない）も、理由付きで
+            # 並べる 並べないと、同じファイルの正しいテンプレートだけが出て、除いた訳が
+            # 誰にも届かない（#563 の CodeRabbit の指摘） 選ぶと理由を出して置かない
+            error="" if template.items else "、".join(template.skipped),
         )
         for index, template in enumerate(templates)
     ]

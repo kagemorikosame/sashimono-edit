@@ -21,7 +21,7 @@ from sashimono.compat.aviutl.exo import ExoParseError, parse_exo
 from sashimono.compat.aviutl.mapping import map_object
 from sashimono.compat.aviutl.report import CompatibilityReport
 from sashimono.compat.catalog import TemplateCatalog
-from sashimono.compat.ymm4.template import map_template
+from sashimono.compat.ymm4.template import Ymm4ParseError, load_template, map_template
 from sashimono.compat.ymm4.values import number, whole
 from sashimono.core.timebase import FrameRate
 from tests.broken_values import mutate
@@ -88,6 +88,59 @@ def test_items_skipped_while_reading_a_file_reach_the_report(
     assert len(entries[0].load(report=report)) == 1
     assert any("1 番目 NoneType" in name for name in report.missing)
     assert any("3 番目 int" in name for name in report.missing)
+
+
+def test_a_flood_of_skipped_items_keeps_the_record_small(tmp_path: Path) -> None:
+    """数十万の 0 を並べた列で、除いた項目ごとに記録を作ると、64 MB に収まる入力から数 GB の
+    記録ができて棚の走査がメモリを使い切る（#563 の CodeRabbit の指摘） 少ないときは位置と型を
+    書き、超えた分は件数だけにする 正しい項目は読む
+    """
+    flood = [text_item(), *([0] * 300_000)]
+    path = tmp_path / "大量.ymmt"
+    path.write_text(json.dumps({"ItemTemplates": [{"Name": "あ", "Items": flood}]}), "utf-8")
+    template = load_template(path)[0]
+    assert len(template.items) == 1
+    assert len(template.skipped) == 21
+    assert "2 番目 int" in template.skipped[0]
+    assert "ほかに 299980 件" in template.skipped[-1]
+    assert sum(len(note) for note in template.skipped) < 2000
+    # 直に渡したときも同じ上限で記録する
+    report = CompatibilityReport()
+    assert len(map_template(flood, report=report)) == 1  # type: ignore[arg-type]  # 崩れた列を渡す試験
+    assert sum(report.missing.values()) == 21
+
+
+def test_templates_without_readable_items_are_listed_with_a_reason(tmp_path: Path) -> None:
+    """読める項目の無いテンプレート（Items が列でない・辞書でない物だけ）を黙って落とすと、同じ
+    ファイルの正しいテンプレートだけが棚に出て、除いた訳が誰にも届かない（#563 の CodeRabbit の
+    指摘） 理由付きで並べ、正しいテンプレートは今まで通り置ける 空の列は壊れていないので並べない
+    """
+    document = {
+        "ItemTemplates": [
+            {"Name": "数", "Items": 3},
+            {"Name": "空", "Items": []},
+            {"Name": "null だけ", "Items": [None]},
+            {"Name": "正しい", "Items": [text_item()]},
+        ]
+    }
+    (tmp_path / "混ざり.ymmt").write_text(json.dumps(document), "utf-8")
+    entries = {entry.name: entry for entry in TemplateCatalog().scan((tmp_path,))}
+    assert set(entries) == {"数", "null だけ", "正しい"}
+    assert "Items が列でない（int）" in entries["数"].error
+    assert "1 番目 NoneType" in entries["null だけ"].error
+    assert not entries["正しい"].error
+    assert len(entries["正しい"].load(report=CompatibilityReport())) == 1
+    with pytest.raises(Ymm4ParseError, match="列でない"):
+        entries["数"].load(report=CompatibilityReport())
+
+
+def test_a_file_with_only_broken_templates_says_why(tmp_path: Path) -> None:
+    # 読める物が 1 つも無いファイルの断りに理由が無いと、何を直せばよいかが分からない
+    document = {"ItemTemplates": [{"Name": "数", "Items": 3}, {"Name": "空", "Items": []}]}
+    path = tmp_path / "全部壊れ.ymmt"
+    path.write_text(json.dumps(document), "utf-8")
+    with pytest.raises(Ymm4ParseError, match="列でない"):
+        load_template(path)
 
 
 def test_broken_exo_values_map_without_an_error() -> None:

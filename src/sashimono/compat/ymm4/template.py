@@ -240,29 +240,70 @@ def _templates_of(document: Any, path: Path) -> list[ItemTemplate]:
                 )
                 if isinstance(entry, dict)
             )
-            found = [item for item in built if item.items]
-            if found:
+            # 読める項目が無くても、除いた記録のある物は残す 正しいテンプレートと同じ
+            # ファイルにあると、ここで落とせばファイルは読めたまま除いた訳が誰にも届かない
+            # 棚はそれを読めない理由付きで並べる（#563 の CodeRabbit の指摘） 空の列
+            # （``Items: []``）は壊れていないので記録を持たず、今まで通り並べない
+            found = [item for item in built if item.items or item.skipped]
+            if any(item.items for item in found):
                 return found
-            raise Ymm4ParseError(f"{path.name}: アイテムの入ったテンプレートが無い")
+            notes = [note for item in found for note in item.skipped]
+            reason = f"（{'、'.join(notes[:_SKIPPED_NOTES])}）" if notes else ""
+            raise Ymm4ParseError(f"{path.name}: アイテムの入ったテンプレートが無い{reason}")
 
     # 古い形、あるいはアイテムだけを書き出したもの
     items, skipped = _bare_items(document)
     if items:
         return [ItemTemplate(name=path.stem, items=items, skipped=skipped)]
-    raise Ymm4ParseError(f"{path.name}: アイテムが見つからない")
+    reason = f"（{'、'.join(skipped)}）" if skipped else ""
+    raise Ymm4ParseError(f"{path.name}: アイテムが見つからない{reason}")
 
 
 def _template_of(entry: dict[str, Any]) -> ItemTemplate:
     raw_path = entry.get("Path")
     parts = tuple(str(part) for part in raw_path) if isinstance(raw_path, list) else ()
     name = str(entry.get("Name") or (parts[-1] if parts else ""))
-    items, skipped = _split_items(entry.get("Items"))
+    raw = entry.get("Items")
+    if "Items" in entry and not isinstance(raw, list):
+        # 列でない値（``Items: 3`` や null）は壊れた物として記録に残す 項目が無いだけの
+        # 空の列とは分ける（#563 の CodeRabbit の指摘）
+        note = f"YMM4 のテンプレートの Items が列でない（{_type_name(raw)}）"
+        return ItemTemplate(name=name, path=parts, skipped=(note,))
+    items, skipped = _split_items(raw)
     return ItemTemplate(name=name, path=parts, items=items, skipped=skipped)
+
+
+#: 除いた項目の記録を 1 つずつ書く数の上限 超えた分は件数だけを 1 行で書く
+#: 64 MB の上限に収まる入力でも、数千万の 0 を並べれば項目ごとの記録だけで数 GB になる
+#: （#563 の CodeRabbit の指摘） 1 つの文は型の名前を切り詰めるので、文字の総量もこれで決まる
+_SKIPPED_NOTES = 20
+#: 記録に書く型の名前の長さの上限 直に map_template を呼ぶ側は任意の型を渡せる
+_TYPE_NAME = 40
+
+
+def _type_name(value: object) -> str:
+    return type(value).__name__[:_TYPE_NAME]
 
 
 def skipped_note(number: int, item: object) -> str:
     """除いた項目の記録の文 番号は元の並びで 1 から数える（原本と照らし合わせられるように）"""
-    return f"YMM4 のアイテムとして読めない項目（{number} 番目 {type(item).__name__}）"
+    return f"YMM4 のアイテムとして読めない項目（{number} 番目 {_type_name(item)}）"
+
+
+def skipped_notes(raw: list[Any]) -> tuple[str, ...]:
+    """列のうち辞書でない項目の記録の文 :data:`_SKIPPED_NOTES` を超えた分は件数だけ"""
+    notes: list[str] = []
+    more = 0
+    for position, item in enumerate(raw, start=1):
+        if isinstance(item, dict):
+            continue
+        if len(notes) < _SKIPPED_NOTES:
+            notes.append(skipped_note(position, item))
+        else:
+            more += 1
+    if more:
+        notes.append(f"YMM4 のアイテムとして読めない項目（ほかに {more} 件）")
+    return tuple(notes)
 
 
 def _split_items(raw: object) -> tuple[tuple[dict[str, Any], ...], tuple[str, ...]]:
@@ -270,12 +311,7 @@ def _split_items(raw: object) -> tuple[tuple[dict[str, Any], ...], tuple[str, ..
     if not isinstance(raw, list):
         return (), ()
     items = tuple(item for item in raw if isinstance(item, dict))
-    skipped = tuple(
-        skipped_note(number, item)
-        for number, item in enumerate(raw, start=1)
-        if not isinstance(item, dict)
-    )
-    return items, skipped
+    return items, skipped_notes(raw)
 
 
 #: 映像エフェクトのテンプレートを包むアイテム エフェクトだけを持つグループと同じ扱いになる
@@ -341,9 +377,8 @@ def map_template(
         # 残す（#563 の CodeRabbit の指摘） ファイルから読む道では読み込みが除いて
         # :attr:`ItemTemplate.skipped` に持たせ、置くときに棚（``TemplateEntry.load``）が写す
         # ここで記録するのは、AI の道具や試験が列を直に渡したときの分
-        for number, item in enumerate(items, start=1):
-            if not isinstance(item, dict):
-                log.note_missing(skipped_note(number, item))
+        for note in skipped_notes(list(items)):
+            log.note_missing(note)
         return _map_items([item for item in items if isinstance(item, dict)], log)
 
 
