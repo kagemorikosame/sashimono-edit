@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import replace
 
 from PySide6.QtCore import Qt
@@ -391,9 +392,18 @@ class PreferencesDialog(QDialog):
         parent: QWidget | None = None,
         *,
         send_log: SendLog | None = None,
+        external_command: Sequence[str] | None = None,
     ) -> None:
-        """今の設定から項目を並べる ``send_log`` があれば送った物を見るボタンを出す"""
+        """今の設定から項目を並べる ``send_log`` があれば送った物を見るボタンを出す
+
+        ``external_command`` は外の AI に貼る設定の文の起動のコマンド（#561） 省くと今の起動の
+        場所から組む 画面の写真（``tools/shots.py``）は見本の場所を渡す 渡さないと、撮った人の
+        python の場所（本人の名前を含みうる）が写真に写る
+        """
         super().__init__(parent)
+        self._external_command = (
+            list(external_command) if external_command is not None else mcp_command()
+        )
         #: 開いたときの設定 :meth:`preferences` はここから画面の項目だけを変える
         self._given = preferences
         #: AI へ送った物の記録（#425） 渡されなければ記録を見るボタンを出さない（AI の欄の無い所）
@@ -1740,7 +1750,7 @@ class PreferencesDialog(QDialog):
         文は今の起動の場所から組む（配る版は Sashimono.exe 開発の環境は python と -m sashimono）
         Codex の待ちは「外の AI の頼みを待つ長さ」に合わせるので、選び直したら書き直す
         """
-        command = mcp_command()
+        command = self._external_command
         self.claude_setup = QLineEdit(claude_code_command(command), self)
         self.claude_setup.setReadOnly(True)
         self.claude_setup.setCursorPosition(0)
@@ -1749,7 +1759,7 @@ class PreferencesDialog(QDialog):
             "起動し直すと道具が見える 繋がるのはこのアプリを起動して、上の「外の AI からの"
             "接続を受け付ける」を入れている間だけ"
         )
-        copy_claude = QPushButton("写す", self)
+        copy_claude = self.copy_claude = QPushButton("写す", self)
         copy_claude.clicked.connect(lambda: _copy_text(self.claude_setup.text()))
         claude_row = QHBoxLayout()
         claude_row.addWidget(self.claude_setup, 1)
@@ -1759,7 +1769,9 @@ class PreferencesDialog(QDialog):
         self.codex_setup = QPlainTextEdit(self)
         self.codex_setup.setReadOnly(True)
         self.codex_setup.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
-        self.codex_setup.setMaximumHeight(150)
+        # 節の全部（10 行）が巻物にせずに見える高さ 切れると、写す前に最後の行が見えない
+        lines = self.codex_setup.fontMetrics().lineSpacing()
+        self.codex_setup.setFixedHeight(lines * 10 + 2 * self.codex_setup.frameWidth() + 12)
         self.codex_setup.setToolTip(
             "Codex の設定のファイル（%USERPROFILE%\\.codex\\config.toml）の終わりに足す 足したら"
             "Codex を起動し直す tool_timeout_sec は上の「外の AI の頼みを待つ長さ」に合わせて"
@@ -1773,13 +1785,13 @@ class PreferencesDialog(QDialog):
 
         refresh_codex()
         self._ai_external_wait.currentIndexChanged.connect(lambda _index: refresh_codex())
-        copy_codex = QPushButton("写す", self)
+        copy_codex = self.copy_codex = QPushButton("写す", self)
         copy_codex.clicked.connect(lambda: _copy_text(self.codex_setup.toPlainText()))
         codex_row = QHBoxLayout()
         codex_row.addWidget(self.codex_setup, 1)
         codex_row.addWidget(copy_codex, 0, Qt.AlignmentFlag.AlignTop)
         form.addRow("Codex に繋ぐ", codex_row)
-        guide = QLabel(
+        guide = self.external_guide = QLabel(
             "繋ぎ方と、繋がらないときの直し方は、Wiki の「外の AI から操作する」に書いてあります",
             self,
         )

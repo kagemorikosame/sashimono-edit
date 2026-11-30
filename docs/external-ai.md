@@ -1,6 +1,7 @@
 # 外の AI から操作する
 
 Wiki の手順書「外の AI から操作する」の下書き（#561） 版を出すときに Wiki へ写す
+写真は `tools/shots.py --only external-connect external-settings external-status` で撮り直せる（見本の場所と名乗りで撮る）
 
 Claude Code や Codex などの、この PC で動かしている AI（ここでは「外の AI」と呼ぶ）から、起動中の
 Sashimono Edit で開いている作品を読み、取り消せる編集をしてもらえる アプリの中の AI アシスタント
@@ -19,6 +20,8 @@ Sashimono Edit で開いている作品を読み、取り消せる編集をし�
 1. Sashimono Edit を起動し、`表示 → 設定…` を開く
 2. 「外の AI からの接続を受け付ける」を入れて OK を押す（既定は切）
 3. 同じ窓の「Claude Code に繋ぐ」「Codex に繋ぐ」に、そのまま貼れる設定の文が出ている〔写す〕で写す
+
+![設定の窓の外の AI の節](external-settings.png)
 
 設定の文には、今使っている `Sashimono.exe` の場所が入っている zip を別の場所へ展開し直したら、写し直す
 （開発版では `.venv\Scripts\python.exe -m sashimono --mcp` が入る）
@@ -94,6 +97,8 @@ approval_mode = "approve"
 外の AI が初めて道具を呼ぶと、アプリに「外の AI（名乗り 版 プロセス 番号）が、このアプリに繋ごうとしています」の
 窓が出る（外の AI を起動しただけでは出ない）
 
+![接続を許すかの窓](external-connect.png)
+
 | ボタン | 動き |
 |---|---|
 | この接続の間だけ許す | 外の AI を終えるまで許す 次に起動したときはもう 1 度尋ねる |
@@ -111,6 +116,8 @@ approval_mode = "approve"
 
 状態の表示（窓の下の帯）の右に「外の AI と接続中（名乗り）」が出る マウスを載せると、どの接続がいつから繋がり、
 どう許したかが出る 外の AI を終えると消える
+
+![状態の表示の外の AI と接続中](external-status.png)
 
 切るとき
 

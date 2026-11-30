@@ -42,6 +42,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import traceback
 import wave
@@ -77,6 +78,7 @@ from PySide6.QtWidgets import (
 
 from sashimono import __version__
 from sashimono.ai.host import ToolError
+from sashimono.ai.remote_clients import ConnectRequest, Session
 from sashimono.compat.aviutl.catalog import (
     PORTABLE_SCRIPTS_DIR,
     ScriptCatalog,
@@ -119,7 +121,9 @@ from sashimono.effects.definition import registry
 from sashimono.effects.sources import TEXT
 from sashimono.effects.strokes import STROKE
 from sashimono.engine.audio.library_sound import PreviewPlayer
+from sashimono.external.setup_text import mcp_command
 from sashimono.runtime import PackageStatus, PackStatus
+from sashimono.ui.chat.external_connect import ExternalConnectDialog
 from sashimono.ui.compat_dialog import CompatibilityDialog
 from sashimono.ui.explorer import VIEW_ICONS, ExplorerPanel
 from sashimono.ui.inspector import InspectorPanel
@@ -1275,13 +1279,115 @@ def _full_preferences() -> PreferencesDialog:
     窓は画面の 9 割で止めて残りを巻物にする 撮る機械の画面の大きさで写る項目が
     変わらないよう、中身の高さまで伸ばしてから撮る
     """
-    dialog = PreferencesDialog(Preferences())
+    return _tall_preferences(Preferences())
+
+
+def _tall_preferences(preferences: Preferences) -> PreferencesDialog:
+    """設定の窓を全部が見える高さで開く 外の AI に貼る文の場所は見本の場所にする（#561）
+
+    渡さないと、撮った人の python の場所（ユーザー名を含みうる）が「Claude Code に繋ぐ」の欄に写る
+    """
+    dialog = PreferencesDialog(
+        preferences, external_command=mcp_command(frozen=True, executable=SAMPLE_EXE)
+    )
     hide_work_folder(dialog)
     area = dialog.findChild(QScrollArea)
     body = area.widget() if area is not None else None
     if body is not None:
         dialog.resize(dialog.width(), body.sizeHint().height() + 64)
     return dialog
+
+
+# --- 外の AI から操作する（#561 docs/external-ai.md） ---
+
+#: 写真に出す配る版の場所 撮った人の置き場は写さない
+SAMPLE_EXE = r"C:\Program Files\Sashimono Edit\Sashimono.exe"
+#: 写真に出す外の AI の名乗り Codex が名乗る名前と同じ 版とプロセスの番号は見本の値
+SAMPLE_CLIENT_NAME = "codex-mcp-client"
+SAMPLE_CLIENT_VERSION = "0.162.0"
+SAMPLE_CLIENT_PID = 4321
+#: 設定画面の「許した外の AI」に並べる見本
+SAMPLE_KNOWN_CLIENTS = (
+    ("codex-mcp-client", "2026-11-30T10:00:00"),
+    ("claude-code", "2026-11-30T10:05:00"),
+)
+#: 接続の窓に出す残りの秒 撮るたびに 1 秒ずれて絵が変わらないよう、締め切りを撮る直前に決める
+CONNECT_SECONDS = 45
+
+
+def shot_external_connect(context: Context) -> QImage:
+    """外の AI が初めて道具を呼んだときの、接続を許すかの窓（3 つのボタン）"""
+    del context
+    request = ConnectRequest(
+        SAMPLE_CLIENT_NAME,
+        SAMPLE_CLIENT_VERSION,
+        SAMPLE_CLIENT_PID,
+        time.monotonic() + CONNECT_SECONDS - 0.5,
+    )
+    dialog = ExternalConnectDialog(request)
+    # 残りの秒の時計を止める 撮る間に 1 秒進むと、撮るたびに違う絵になる
+    timer = dialog.findChild(QTimer)
+    if timer is not None:
+        timer.stop()
+    return _grab_dialog(dialog, ["この接続の間だけ許す", "次からも許す", "断る"])
+
+
+def shot_external_settings(context: Context) -> QImage:
+    """設定の窓の外の AI の節 許した外の AI の一覧と、Claude Code と Codex に貼る文と〔写す〕"""
+    del context
+    dialog = _tall_preferences(
+        Preferences(ai_external_access=True, ai_external_clients=SAMPLE_KNOWN_CLIENTS)
+    )
+    hide_from_screen(dialog)
+    dialog.show()
+    settle(dialog)
+    try:
+        image = grab(dialog)
+        top = rect_in(dialog, dialog._ai_external_access).top() - 8
+        bottom = rect_in(dialog, dialog.external_guide).bottom() + 8
+        mark(
+            image,
+            [rect_in(dialog, button) for button in (dialog.copy_claude, dialog.copy_codex)],
+        )
+        return image.copy(QRect(0, top, image.width(), bottom - top))
+    finally:
+        dialog.close()
+        QApplication.processEvents()
+
+
+def shot_external_status(context: Context) -> QImage:
+    """状態の表示の「外の AI と接続中（名乗り）」 本物の帳面に見本の接続を 1 つ繋いで出す
+
+    接続は帳面の ``hello`` と ``attach`` を通す（パイプは開かない） 表示を直に書くと、帳面から
+    表示を組む所が壊れても写真では気付けない
+    """
+    del context
+    with editor(sample_project()) as window:
+        chat = window._chat
+        book = chat.external_clients
+        session = book.hello(
+            {"name": SAMPLE_CLIENT_NAME, "version": SAMPLE_CLIENT_VERSION, "pid": SAMPLE_CLIENT_PID}
+        )
+        if not isinstance(session, Session):
+            raise ShotError("見本の外の AI を名乗らせられない")
+        gone = threading.Event()
+        holder = threading.Thread(target=book.attach, args=(session.token, gone), daemon=True)
+        holder.start()
+        try:
+            _wait_until(lambda: bool(book.connected()), "見本の外の AI の接続")
+            chat._poll()
+            indicator = chat.external_indicator
+            if indicator.isHidden():
+                raise ShotError("状態の表示に「外の AI と接続中」が出ない")
+            image = grab(window)
+            bar = rect_in(window, window.statusBar())
+            mark(image, [rect_in(window, indicator)])
+            # 帯の右の半分だけ 左は一時の知らせの所で、写真では空いている
+            half = bar.width() // 2
+            return image.copy(QRect(bar.left() + half, bar.top() - 4, half, bar.height() + 4))
+        finally:
+            gone.set()
+            holder.join(5)
 
 
 #: 作業用のフォルダへ向けた置き場と、写真に出す書き方 長い（深い）物から順に当てる
@@ -2175,6 +2281,25 @@ SHOTS: tuple[Shot, ...] = (
     Shot("preferences", "Wiki の設定のページ", shot_preferences, needs_media=False),
     Shot("explorer", "README のエクスプローラー", shot_explorer),
     Shot("compat-report", "Wiki の困ったときのページ", shot_compat_report, needs_media=False),
+    # 外の AI から操作する（docs/external-ai.md Wiki へ写すときもここの写真を使う）
+    Shot(
+        "external-connect",
+        "外の AI から操作する: 接続を許すかの窓",
+        shot_external_connect,
+        needs_media=False,
+    ),
+    Shot(
+        "external-settings",
+        "外の AI から操作する: 設定の外の AI の節",
+        shot_external_settings,
+        needs_media=False,
+    ),
+    Shot(
+        "external-status",
+        "外の AI から操作する: 状態の表示の接続中",
+        shot_external_status,
+        needs_media=False,
+    ),
     # ここから Wiki の手順書 名前の頭は手順書のページ
     Shot("first-new", "手順書 最初の 1 本: 新規", wiki_first_new, needs_media=False, wiki=True),
     Shot(

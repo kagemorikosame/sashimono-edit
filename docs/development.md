@@ -6575,6 +6575,7 @@ Wiki の写真（手順書と、プリセットや AI アシスタントなど�
 | `templates.png` `ymm4.png` | 見本のエイリアスの棚と、自分で打った字幕に `見本の金文字` を着せた所 |
 | `ymm4-shelf.png` `ymm4-template.png` | 見本の `.ymmt` の棚と、`回転しながら登場` を置いて 6 フレーム目で止めた所 |
 | `preferences.png` | 〔表示〕→〔設定…〕を既定の値のまま、巻物にせず全部が見える高さで開いた所 |
+| `external-connect.png` `external-settings.png` `external-status.png` | 手順書 `docs/external-ai.md`（外の AI から操作する #561） 接続を許すかの窓（3 つのボタンを囲む 残りの秒の時計は止める）・設定の窓の外の AI の節だけを切り出す（許した外の AI に見本の名乗り 2 つ 貼る文の場所は見本の `C:\Program Files\Sashimono Edit\Sashimono.exe` 〔写す〕を囲む）・編集画面の状態の表示の右半分（本物の帳面に見本の接続を `hello` と `attach` で 1 つ繋ぐ パイプは開かない） |
 | `compat-report.png` | 〔互換〕→〔互換性レポート…〕 見本の記録を並べ、探索先は相対の名前に差し替える |
 | `explorer.png` | エクスプローラーのパネルだけ 見本の素材を 3 本写した動画のフォルダと、その場で作った正弦波の効果音のフォルダを登録し、アイコンの表示で 1 本を下見に出した所 下見の音は鳴らさない |
 | `first-*.png` ほか | Wiki の手順書（最初の 1 本・字幕・テンプレート・AviUtl のスクリプト・重い素材・困ったとき） |
