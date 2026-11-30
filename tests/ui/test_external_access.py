@@ -333,6 +333,16 @@ def test_a_call_paused_after_the_check_never_reaches_the_new_bridge(
         return SendAnswer.UNTIL_CLOSE
 
     widget.ask_send = answer
+    # get_project が作品を読んだ回数（下見のために先に動く道も含む）
+    operation = find_operation_or_fail("get_project")
+    original_handler = operation.handler
+    ran: list[bool] = []
+
+    def counted(host: Any, arguments: dict[str, Any]) -> object:
+        ran.append(True)
+        return original_handler(host, arguments)
+
+    object.__setattr__(operation, "handler", counted)  # 凍った操作の中身を試験の間だけ差し替える
     box: dict[str, Any] = {}
     done = threading.Event()
 
@@ -358,17 +368,31 @@ def test_a_call_paused_after_the_check_never_reaches_the_new_bridge(
         wait_until(done.is_set, "前の呼び出しの終わり", step=widget._poll)
         for _ in range(5):
             widget._poll()
+    except BaseException:
+        object.__setattr__(operation, "handler", original_handler)
+        raise
     finally:
         release.set()
+    try:
+        # 前の呼び出しは作品を読んでいない（窓も出ていない）
+        assert ran == []
+    except BaseException:
+        object.__setattr__(operation, "handler", original_handler)
+        raise
     assert asked == []
     assert "answer" not in box
     # 答えを受け取らずにパイプが閉じた（別の失敗で終わったのではない）
     assert isinstance(box.get("error"), pipe.PipeError)
     # 前の接続が終われば、見張りの時計が開き直す
     wait_until(lambda: widget.external_listening, "受け口の開き直し", step=widget._poll)
-    reply = _read_project(widget, name)
+    try:
+        reply = _read_project(widget, name)
+    finally:
+        object.__setattr__(operation, "handler", original_handler)
     assert reply["result"]["isError"] is False, reply
     assert [request.tool for request in asked] == ["get_project"]
+    # 新しい呼び出しは作品を読む
+    assert ran
 
 
 @pytest.mark.parametrize("given", [SendAnswer.UNTIL_CLOSE, SendAnswer.DENY])
@@ -479,3 +503,37 @@ def test_closing_folds_queued_outside_work(panel: tuple[ChatPanel, str]) -> None
     widget.close_session()
     wait_until(done.is_set, "積まれた呼び出しの終わり")
     assert "中断" in str(box["error"])
+
+
+def test_a_refusal_is_kept_before_the_waiting_caller_wakes(panel: tuple[ChatPanel, str]) -> None:
+    """答えを渡して待っている呼び出しを起こしてから覚えると、起きた呼び出しが前の答え（呼び出し
+    ごとに尋ねる設定へ変える前の「送る」）を読み、今「送らない」と答えた物を送りうる
+    """
+    widget, _ = panel
+    widget.apply_preferences(Preferences(ai_external_access=True))
+    bridge = widget._external_bridge
+    earlier = SendRequest(tool="get_subtitles", kinds=(Outbound.TEXT,))
+    bridge.note_send_answer(earlier, SendAnswer.UNTIL_CLOSE)
+    bridge.ask_each_call = True
+    request = SendRequest(tool="get_subtitles", kinds=(Outbound.TEXT,), each_call=True)
+    seen: list[bool | None] = []
+
+    def caller() -> None:
+        request.done.wait()
+        seen.append(bridge.answered(Outbound.TEXT))
+
+    waiter = threading.Thread(target=caller, daemon=True)
+    waiter.start()
+    assert bridge.answer_send(request, SendAnswer.DENY)
+    wait_until(lambda: not waiter.is_alive(), "起きた呼び出しが答えを読む")
+    assert seen == [False]
+
+
+def test_an_answer_to_a_folded_question_is_not_kept(panel: tuple[ChatPanel, str]) -> None:
+    """中断か時間切れで畳まれた問いへの答えを覚えると、誰も受け取らなかった答えが残る"""
+    widget, _ = panel
+    bridge = widget._external_bridge
+    request = SendRequest(tool="get_project", kinds=(Outbound.FILES,))
+    request.give_up("時間切れ")
+    assert not bridge.answer_send(request, SendAnswer.UNTIL_CLOSE)
+    assert bridge.answered(Outbound.FILES) is None

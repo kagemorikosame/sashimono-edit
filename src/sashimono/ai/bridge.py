@@ -717,6 +717,26 @@ class EditorBridge:
             return None
         return choice is SendChoice.ALLOW
 
+    def answer_send(self, request: SendRequest, answer: SendAnswer) -> bool:
+        """窓の答えを覚えてから、待っている AI のスレッドへ渡す 渡せたら真
+
+        覚えるのと渡すのを同じ錠の中で行い、覚え終えてから放す 先に放すと、待っていた
+        スレッドが前の答え（呼び出しごとに尋ねる設定へ変える前の「送る」など）を読んで、
+        今「送らない」と答えた物を送りうる 渡せなかった（中断か時間切れで畳まれた）答えは
+        覚えたのを元へ戻す
+        """
+        with self._sends_lock:
+            before = {kind: self._session_sends.get(kind) for kind in request.kinds}
+            self._note_locked(request, answer)
+            if request.reply(answer):
+                return True
+            for kind, value in before.items():
+                if value is None:
+                    self._session_sends.pop(kind, None)
+                else:
+                    self._session_sends[kind] = value
+            return False
+
     def note_send_answer(self, request: SendRequest, answer: SendAnswer) -> None:
         """画面が窓で受けた答えを、この場で「アプリを閉じるまで」の答えとして覚える
 
@@ -724,13 +744,21 @@ class EditorBridge:
         先に覚えておくと、答えた直後にブリッジを取り替えても（外の AI の受け口を切る #559）、
         スレッドが覚える前の答えを取りこぼさない
         """
-        allowed = answer is not SendAnswer.DENY
         with self._sends_lock:
-            for kind in request.kinds:
-                if not allowed:
-                    self._session_sends[kind] = False
-                elif not self.ask_each_call:
-                    self._session_sends[kind] = True
+            self._note_locked(request, answer)
+
+    def _note_locked(self, request: SendRequest, answer: SendAnswer) -> None:
+        """答えを「アプリを閉じるまで」の答えにする 錠を持って呼ぶ"""
+        allowed = answer is not SendAnswer.DENY
+        for kind in request.kinds:
+            if not allowed:
+                self._session_sends[kind] = False
+            elif not self.ask_each_call:
+                self._session_sends[kind] = True
+            else:
+                # 呼び出しごとに尋ねる設定では「送る」を覚えない 前に覚えた「送る」も消す
+                # 残すと、次の呼び出しで尋ねずに送る（may_send が前の答えを先に読む）
+                self._session_sends.pop(kind, None)
 
     def carry_send_answers(self, other: EditorBridge) -> None:
         """``other`` の確かめの窓の答え（アプリを閉じるまで）を受け継ぐ

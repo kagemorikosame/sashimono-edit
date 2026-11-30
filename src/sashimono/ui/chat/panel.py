@@ -1691,15 +1691,15 @@ class ChatPanel(QWidget):
             if not external:
                 self._record.refused(f"{request.tool}（{names} を送るかの窓を閉じました）")
             return
-        if not request.reply(answer):
+        # 外の AI の答えは画面が覚え、覚え終えてから待っている呼び出しを放す（answer_send）
+        # 放してから覚えると、呼び出しが前の答えを読んで、今断った物を送りうる 答えた直後に
+        # 切ってブリッジを取り替えても、受け継ぐ答えから漏れない
+        delivered = bridge.answer_send(request, answer) if external else request.reply(answer)
+        if not delivered:
             # 窓を出している間に、中断か時間切れで畳まれた 答えは AI へ届かない
             if not external:
                 self._refuse_folded_send(request)
             return
-        if external:
-            # 答えをこの場（画面のスレッド）で覚える 待っている AI のスレッドが覚える前に設定を
-            # 切ってブリッジを取り替えても、受け継ぐ答えから漏れない
-            bridge.note_send_answer(request, answer)
         if answer is SendAnswer.ALWAYS:
             choices = dict(bridge.send_choices)
             for kind in request.kinds:

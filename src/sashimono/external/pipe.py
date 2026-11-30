@@ -671,13 +671,14 @@ class PipeServer:
                 except _StoppedError:
                     return
                 except PipeError:
-                    # 繋ぐ途中で相手が消えた 次のパイプで待ち直す 閉じた物は持ち物から外してから
-                    # 作る 作るのに失敗したとき、終わりの片付けが閉じた番号をもう 1 度閉じない
-                    self._release_listening(listening)
-                    listening = None
-                    listening = self._create(first=False)
+                    # 繋ぐ途中で相手が消えた 次のパイプを作ってから、失敗した物を閉じる 先に
+                    # 閉じると、最後の 1 本が無くなった間に同じユーザーの別のアプリが名前を取り、
+                    # 2 つのアプリが同じ名前で受けうる 作れなければ失敗した物は片付けで閉じる
+                    replacement = self._create(first=False)
+                    failed, listening = listening, replacement
                     with self._lock:
-                        self._listening = listening
+                        self._listening = replacement
+                    _CloseHandle(failed)
                     continue
                 # 次のパイプを作ってから、繋がった物を渡す 先に渡すと、作るまでの間に名前の
                 # パイプが 1 本も無い時ができ、ほかのプロセスに同じ名前を作られうる

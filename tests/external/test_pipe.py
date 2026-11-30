@@ -753,3 +753,43 @@ def test_a_listener_that_cannot_start_leaves_nothing_behind(
         assert request({"method": "hello"}, name=server.name)["ok"] is True
     finally:
         server.stop()
+
+
+def test_a_failed_wait_keeps_the_name_while_it_is_replaced() -> None:
+    """待ち受けに失敗したパイプを先に閉じてから作り直すと、名前の最後の 1 本が無い間に同じ
+    ユーザーの別のアプリが名前を取り、2 つのアプリが同じ名前で受ける 作り直す時に別のアプリを
+    立ててみて、名前を取れないことを見る
+    """
+    server = PipeServer(Recorder(), name=_name())
+    original_io = server._wait_io
+    original_create = server._create
+    failed_once = threading.Event()
+    others: list[str] = []
+
+    def failing_io(handle: int, start: Any, timeout: float | None) -> int:
+        if getattr(start, "func", None) is pipe._ConnectNamedPipe and not failed_once.is_set():
+            failed_once.set()
+            raise pipe.PipeError("繋ぐ途中で相手が消えた")
+        return original_io(handle, start, timeout)
+
+    def watched_create(*, first: bool) -> int:
+        if failed_once.is_set() and not others and not first:
+            other = PipeServer(Recorder(), name=server.name)
+            try:
+                other.start()
+                others.append("取れた")
+                other.stop()
+            except pipe.PipeInUseError:
+                others.append("取れない")
+        return original_create(first=first)
+
+    server._wait_io = failing_io  # type: ignore[method-assign]  # 待ち受けを 1 度失敗させる
+    server._create = watched_create  # type: ignore[method-assign]  # 作り直す時を見る
+    server.start()
+    try:
+        wait_until(lambda: bool(others), "待ち受けを作り直す")
+        assert others == ["取れない"]
+        assert server.running
+        assert request({"method": "hello"}, name=server.name)["ok"] is True
+    finally:
+        server.stop()
