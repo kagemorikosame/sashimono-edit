@@ -2673,15 +2673,34 @@ class TestTheCliExecutable:
     同じ部品を分け合うコンソールのアプリを隣に置き、端末とバッチから CLI を使えるようにする
     """
 
-    def test_the_spec_gets_a_console_exe_in_the_same_collect(self, builder: ModuleType) -> None:
-        """端末用の exe を同じ COLLECT に入れる 別に組むと _internal が 2 組になり zip がほぼ倍"""
-        spec = builder.with_cli_executable(_SPEC_TAIL, Path("C:/w/version_info_cli.txt"))
+    def test_the_spec_gets_a_small_console_relay_in_the_same_collect(
+        self, builder: ModuleType
+    ) -> None:
+        """端末用の exe は標準の部品だけの組み立てで、本体と同じ COLLECT に入る
+
+        本体の組み立て（a と pyz）で作ると本体の書庫をまるごと抱えて zip が 15 MB 増え、
+        別に COLLECT すると _internal が 2 組になる
+        """
+        spec = builder.with_cli_executable(
+            _SPEC_TAIL, Path("C:/w/version_info_cli.txt"), Path("C:/s/relay.py")
+        )
         main, cli = spec.split("cli_exe = EXE(")
         assert "console=False," in main and "name='Sashimono'," in main
+        assert "relay = Analysis(\n    ['C:/s/relay.py']," in main
+        assert "relay_pyz = PYZ(relay.pure)" in main
+        assert "    relay_pyz,\n    relay.scripts,\n" in cli and "a.scripts" not in cli
         assert "console=True," in cli and "name='Sashimono-cli'," in cli
         assert "version='C:/w/version_info_cli.txt'," in cli
-        assert "coll = COLLECT(\n    exe,\n    cli_exe,\n" in spec
+        assert "    exe,\n    cli_exe,\n    a.binaries,\n    a.datas,\n" in spec
+        assert "    relay.binaries,\n    relay.datas,\n" in spec
         assert spec.count("COLLECT(") == 1
+        # 書き足した spec は Python として読める（組み立てで初めて落ちない）
+        compile(spec, "Sashimono.spec", "exec")
+
+    def test_the_relay_is_the_shipped_script(self, builder: ModuleType) -> None:
+        # 中継役の場所を書き違えると、組み立てが見つからない台本で止まるか、別の物を配る
+        assert builder.RELAY_SCRIPT == ROOT / "src" / "sashimono" / "cli" / "relay.py"
+        assert builder.RELAY_SCRIPT.is_file()
 
     @pytest.mark.parametrize(
         ("old", "new"),
@@ -2689,6 +2708,7 @@ class TestTheCliExecutable:
             ("exe = EXE(", "program = EXE("),
             ("console=False,", "console=None,"),
             ("coll = COLLECT(\n    exe,", "coll = COLLECT(\n    a.binaries,"),
+            ("    pyz,\n    a.scripts,", "    a.scripts,"),
             ("    version='C:/w/version_info.txt',\n", ""),
         ],
     )
@@ -2766,23 +2786,3 @@ class TestTheCliExecutable:
     def test_the_readme_names_the_cli_exe(self, builder: ModuleType) -> None:
         # 配る zip の説明に無いと、端末から使う人が窓の Sashimono.exe を打って結果を受け取れない
         assert "Sashimono-cli.exe" in builder.README_TEXT
-
-    def test_the_cli_exe_runs_the_cli(self, frozen: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        """名前で見分けて --cli を頭に足す 足さないと、端末用の exe が編集画面を立てる"""
-        from sashimono import app
-
-        del frozen
-        cli = Path(sys.executable).with_name("Sashimono-cli.exe")
-        monkeypatch.setattr(sys, "executable", str(cli))
-        assert app.cli_executable_arguments([str(cli), "info", "a.sme"]) == [
-            str(cli),
-            "--cli",
-            "info",
-            "a.sme",
-        ]
-
-    def test_the_window_exe_is_left_alone(self, frozen: Path) -> None:
-        # 窓の Sashimono.exe の引数（開く作品）に --cli を足すと、作品を開かずに CLI が断る
-        from sashimono import app
-
-        assert app.cli_executable_arguments([str(frozen), "a.sme"]) == [str(frozen), "a.sme"]

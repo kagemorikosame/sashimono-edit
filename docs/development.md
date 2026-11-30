@@ -571,13 +571,17 @@ Qt への頼り方
 
 - **端末からは `Sashimono-cli.exe` を使う**（`Sashimono-cli.exe info 作品.sme`） 窓のアプリの
   `Sashimono.exe` は、端末から打つと端末が終わりを待たず、標準出力も届かない（PyInstaller の
-  `--windowed`） `Sashimono-cli.exe` は同じ部品を分け合うコンソールのアプリで、PowerShell の
-  `& exe` でも cmd の素の呼び出しでも終わりを待ち、JSON と終了コードがそのまま届く
-- 2 つの exe は同じ spec の中の 2 つの EXE で、COLLECT（`_internal`）は 1 組 増えるのは exe の中の
-  書庫（PYZ）の分だけ（`tools/build_package.py` の `with_cli_executable`） 入口も同じで、
-  `app.cli_executable_arguments` が自分の名前を見て頭に `--cli` を足す
-- `Sashimono.exe --cli` も残す パイプや `Start-Process -Wait -RedirectStandardOutput` で呼ぶ外の
-  道具が既にこちらを使いうるため 窓の exe を使うときは `--json-out` でファイルにも書かせると確実
+  `--windowed`） `Sashimono-cli.exe` はコンソールのアプリで、PowerShell の `& exe` でも cmd の
+  素の呼び出しでも終わりを待ち、JSON と終了コードがそのまま届く
+- `Sashimono-cli.exe` は標準の部品だけの小さな中継役（`src/sashimono/cli/relay.py`） 隣の
+  `Sashimono.exe --cli <引数>` を起こして標準入出力を渡し、同じ終了コードで終わる Ctrl+C は子へ
+  届かない（子は端末に付いていない）ので、中継役が受けて子を止め 130 で終わる 本体を起こせなければ 1
+- 組み立ては同じ spec の中の 2 つ目の Analysis と EXE で、COLLECT（`_internal`）は 1 組
+  （`tools/build_package.py` の `with_cli_executable`） exe は自分の中に書庫（PYZ）を抱えるので、
+  本体と同じ組み立てで作ると本体の書庫をまるごと抱えて zip が 15 MB 増えた 中継役は 2 MB ほど
+  中継役は sashimono を読まない（読むと書庫が膨らむ 試験が見張る）
+- `Sashimono.exe --cli` は中継役の行き先で、パイプや `Start-Process -Wait -RedirectStandardOutput`
+  で直に呼ぶ外の道具もそのまま使える 窓の exe を直に使うときは `--json-out` でファイルにも書かせると確実
 - 自動更新はインストール先から動いている物をすべて待ってからフォルダを入れ替えるので、端末用の exe も
   そのまま待たれる 配る zip の確かめ（`build_package.py` の `cli_failures`）と clean-machine
   （`check_clean_machine.ps1`）が、端末用の exe がコンソールのアプリで、作品を作って読み、上書きを

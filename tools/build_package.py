@@ -647,13 +647,35 @@ def build_arguments(spec: Path, work: Path, dist: Path) -> list[str]:
 _EXE_BLOCK = re.compile(r"^exe = EXE\(\n.*?^\)\n", re.M | re.S)
 
 
-def with_cli_executable(spec: str, cli_version: Path) -> str:
-    """PyInstaller が作った spec に、端末用の exe を足す
+#: 端末用の exe の中身（標準の部品だけで隣の Sashimono.exe --cli へ中継する）
+RELAY_SCRIPT = ROOT / "src" / "sashimono" / "cli" / "relay.py"
 
-    同じ組み立ての中で EXE をもう 1 つ作り、COLLECT は 1 つのまま両方を入れる 部品
-    （``_internal``）は 1 組を分け合い、増えるのは exe 1 つ分（中の書庫 PYZ）だけになる
-    別に組むと ``_internal`` が 2 組になり、zip がほぼ 2 倍になる
-    端末用は窓を作らないコンソールのアプリ（``console=True``） 名前と版情報のほかは同じにする
+#: 中継役の組み立て 標準の部品だけを読むので、積む物の指定は何も要らない
+_RELAY_ANALYSIS = """relay = Analysis(
+    [{script!r}],
+    pathex=[],
+    binaries=[],
+    datas=[],
+    hiddenimports=[],
+    hookspath=[],
+    hooksconfig={{}},
+    runtime_hooks=[],
+    excludes=[],
+    noarchive=False,
+    optimize=0,
+)
+relay_pyz = PYZ(relay.pure)
+"""
+
+
+def with_cli_executable(spec: str, cli_version: Path, relay: Path = RELAY_SCRIPT) -> str:
+    """PyInstaller が作った spec に、端末用の exe（中継役）を足す
+
+    中継役は標準の部品だけの別の組み立て（Analysis）で、隣の ``Sashimono.exe --cli`` を起こす
+    （:mod:`sashimono.cli.relay`） exe は自分の中に書庫（PYZ）を抱えるので、本体と同じ組み立てで
+    もう 1 つ作ると本体の書庫をまるごと抱え、zip が 15 MB 増えた COLLECT は 1 つのまま両方を
+    入れ、``_internal``（Python の DLL と標準の部品）は本体と分け合う 名前の重なる物は本体の物が残る
+    端末用は窓を作らないコンソールのアプリ（``console=True``） 名前と版情報と中身のほかは同じにする
     書き足す所が見つからなければ止める（PyInstaller の spec の書き方が変わったとき 黙って
     窓のアプリだけを配らない）
     """
@@ -663,21 +685,27 @@ def with_cli_executable(spec: str, cli_version: Path) -> str:
     block = found.group(0)
     cli = block.replace("exe = EXE(", "cli_exe = EXE(", 1)
     for old, new in (
+        ("    pyz,\n    a.scripts,\n", "    relay_pyz,\n    relay.scripts,\n"),
         (f"name='{APP_NAME}',", f"name='{CLI_EXECUTABLE}',"),
         ("console=False,", "console=True,"),
     ):
         if cli.count(old) != 1:
-            raise ValueError(f"spec の exe の組み立てに {old} が 1 つだけ無い")
+            raise ValueError(f"spec の exe の組み立てに {old!r} が 1 つだけ無い")
         cli = cli.replace(old, new)
     version = re.search(r"version='([^']*)',", cli)
     if version is None:
         raise ValueError("spec の exe の組み立てに版情報（version=）が無い")
     cli = cli.replace(version.group(0), f"version={cli_version.as_posix()!r},")
-    collect = "coll = COLLECT(\n    exe,\n"
+    collect = "coll = COLLECT(\n    exe,\n    a.binaries,\n    a.datas,\n"
     if spec.count(collect) != 1:
         raise ValueError("spec に exe を入れる COLLECT が無い")
-    spec = spec.replace(block, block + cli)
-    return spec.replace(collect, "coll = COLLECT(\n    exe,\n    cli_exe,\n")
+    analysis = _RELAY_ANALYSIS.format(script=relay.as_posix())
+    spec = spec.replace(block, block + analysis + cli)
+    return spec.replace(
+        collect,
+        "coll = COLLECT(\n    exe,\n    cli_exe,\n    a.binaries,\n    a.datas,\n"
+        "    relay.binaries,\n    relay.datas,\n",
+    )
 
 
 def write_spec(work: Path, arguments: Sequence[str]) -> Path:
