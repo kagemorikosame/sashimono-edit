@@ -351,6 +351,12 @@ class EditorBridge:
         self.send_choices: dict[Outbound, SendChoice] = dict.fromkeys(ASKED, SendChoice.ASK)
         #: 確かめの窓で「アプリを閉じるまで」送る・送らないと答えた物 設定には書かない
         self._session_sends: dict[Outbound, bool] = {}
+        #: 窓の答えを覚えるのは画面か（外の AI の受け口 #559 :meth:`note_send_answer`） 真なら
+        #: 待っている AI のスレッドは覚えない 遅れて覚えると、その間に設定で消した答えを書き戻す
+        self.screen_keeps_answers = False
+        #: 尋ねているのが外の AI なら、その名乗り（送ってよいかの窓に出す #559）
+        #: アプリの中の AI は空
+        self.send_source = ""
         self._sends_lock = threading.Lock()
         self._send_requests: queue.Queue[SendRequest] = queue.Queue()
         #: 画面が取り出して窓に出している確かめ 中断のときに畳む
@@ -699,6 +705,75 @@ class EditorBridge:
                 if before.get(kind) != choices.get(kind):
                     self._session_sends.pop(kind, None)
 
+    def answered(self, kind: Outbound) -> bool | None:
+        """今その物を尋ねずに決められるか 送るなら真、送らないなら偽、尋ねるなら ``None``
+
+        窓へ出す前に読み直す 先に積まれた問いの間に別の問いで「送らない」と答えていれば、
+        アプリを閉じるまで尋ねない約束を守る
+        """
+        with self._sends_lock:
+            answered = self._session_sends.get(kind)
+        if answered is not None and not (answered and self.ask_each_call):
+            return answered
+        choice = self.send_choices.get(kind, SendChoice.ASK)
+        if choice is SendChoice.ASK:
+            return None
+        return choice is SendChoice.ALLOW
+
+    def answer_send(self, request: SendRequest, answer: SendAnswer) -> bool:
+        """窓の答えを覚えてから、待っている AI のスレッドへ渡す 渡せたら真
+
+        覚えるのと渡すのを同じ錠の中で行い、覚え終えてから放す 先に放すと、待っていた
+        スレッドが前の答え（呼び出しごとに尋ねる設定へ変える前の「送る」など）を読んで、
+        今「送らない」と答えた物を送りうる 渡せなかった（中断か時間切れで畳まれた）答えは
+        覚えたのを元へ戻す
+        """
+        with self._sends_lock:
+            before = {kind: self._session_sends.get(kind) for kind in request.kinds}
+            self._note_locked(request, answer)
+            if request.reply(answer):
+                return True
+            for kind, value in before.items():
+                if value is None:
+                    self._session_sends.pop(kind, None)
+                else:
+                    self._session_sends[kind] = value
+            return False
+
+    def note_send_answer(self, request: SendRequest, answer: SendAnswer) -> None:
+        """画面が窓で受けた答えを、この場で「アプリを閉じるまで」の答えとして覚える
+
+        覚えるのは待っている AI のスレッド（:meth:`_agree_to_send`）と同じ決まり 画面のスレッドでも
+        先に覚えておくと、答えた直後にブリッジを取り替えても（外の AI の受け口を切る #559）、
+        スレッドが覚える前の答えを取りこぼさない
+        """
+        with self._sends_lock:
+            self._note_locked(request, answer)
+
+    def _note_locked(self, request: SendRequest, answer: SendAnswer) -> None:
+        """答えを「アプリを閉じるまで」の答えにする 錠を持って呼ぶ"""
+        allowed = answer is not SendAnswer.DENY
+        for kind in request.kinds:
+            if not allowed:
+                self._session_sends[kind] = False
+            elif not self.ask_each_call:
+                self._session_sends[kind] = True
+            else:
+                # 呼び出しごとに尋ねる設定では「送る」を覚えない 前に覚えた「送る」も消す
+                # 残すと、次の呼び出しで尋ねずに送る（may_send が前の答えを先に読む）
+                self._session_sends.pop(kind, None)
+
+    def carry_send_answers(self, other: EditorBridge) -> None:
+        """``other`` の確かめの窓の答え（アプリを閉じるまで）を受け継ぐ
+
+        外の AI の受け口（#559）は、切るたびにブリッジを取り替える 答えを受け継がないと、
+        アプリを閉じていないのに、入れ直しただけで同じ物をまた尋ねる（送らない答えも消える）
+        """
+        with other._sends_lock:
+            answers = dict(other._session_sends)
+        with self._sends_lock:
+            self._session_sends.update(answers)
+
     def _agree_to_send(self, operation: Operation, arguments: dict[str, Any]) -> _Held | None:
         """道具の結果に入りうる物のうち、同意の要る物を確かめる 断られたら道具を動かさない
 
@@ -745,6 +820,7 @@ class EditorBridge:
             kinds=tuple(pending),
             samples=samples,
             each_call=self.ask_each_call,
+            source=self.send_source,
         )
         self._send_requests.put(request)
         if self._cancel.is_set():
@@ -762,12 +838,15 @@ class EditorBridge:
         # 下見のために立てた許しは、答えで置き換える 送らないと答えた物を、この呼び出しの
         # 残り（伏せ字にして動かし直す道）で送らないように
         _grant(frozenset(pending) if allowed else frozenset())
-        with self._sends_lock:
-            for kind in pending:
-                if not allowed:
-                    self._session_sends[kind] = False
-                elif not self.ask_each_call:
-                    self._session_sends[kind] = True
+        if not self.screen_keeps_answers:
+            # 画面が覚えるブリッジでは覚えない（答えた時に覚えてある） この呼び出しには
+            # 上の許しが効く
+            with self._sends_lock:
+                for kind in pending:
+                    if not allowed:
+                        self._session_sends[kind] = False
+                    elif not self.ask_each_call:
+                        self._session_sends[kind] = True
         self._refuse_unsent(operation)
         # 名前と場所だけを断ったときは、保留した結果を捨てて伏せ字の道で動かし直す
         # 保留した結果は名前を伏せずに作ったので、そのまま返すと断った名前が外へ出る

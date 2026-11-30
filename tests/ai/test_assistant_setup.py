@@ -25,7 +25,7 @@ from sashimono.ai.budget import IMAGE_EDGES
 from sashimono.ai.environment import AI_PACK
 from sashimono.ai.models import effort_for
 from sashimono.ai.operations import ImageResult
-from sashimono.ai.server import MAX_RESULT_CHARS, _content
+from sashimono.ai.server import MAX_RESULT_CHARS, result_content
 from sashimono.ai.session import AUTO_MEMORY_OFF, AgentSession, EventKind
 from sashimono.ai.sheet import MAX_SHEET_EDGE
 from sashimono.runtime import install_command
@@ -299,11 +299,11 @@ class TestSessionOptions:
     def test_a_long_text_result_never_reaches_claude_code(self) -> None:
         # Claude Code は長い結果をホームの下のファイルへ逃がす 記録を止めても残るので（実物で
         # 確かめた）、壊れると字幕の全文がファイルに残り、道具を持たない AI は読めもしない
-        sent = _content("あ" * (MAX_RESULT_CHARS + 1))
+        sent = result_content("あ" * (MAX_RESULT_CHARS + 1))
         assert sent["is_error"] is True
         assert "あ" not in sent["content"][0]["text"]
         assert "絞って" in sent["content"][0]["text"]
-        assert "is_error" not in _content("あ" * MAX_RESULT_CHARS)
+        assert "is_error" not in result_content("あ" * MAX_RESULT_CHARS)
 
     def test_dense_text_is_not_moved_to_a_file_by_its_token_count(self, machine: Path) -> None:
         # 漢字の多い文は 1 文字が 1 トークンを超えることがある 既定の 25000 トークンのままだと、
@@ -322,7 +322,7 @@ class TestSessionOptions:
         del machine
         side = MAX_SHEET_EDGE
         png = _png(side, side)
-        sent = _content(ImageResult(png=png, caption="説明"))
+        sent = result_content(ImageResult(png=png, caption="説明"))
         # 実物の 1 通は道具の結果と tool_use_result に同じ絵が入る
         line = json.dumps({"content": sent["content"], "tool_use_result": sent["content"]})
         assert len(png) > side * side * 4

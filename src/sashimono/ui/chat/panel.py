@@ -64,6 +64,7 @@ from sashimono.ai.models import EFFORTS, MODELS, effort_for, find_model
 from sashimono.ai.operations import ASK_USER
 from sashimono.ai.outbound import SendAnswer, SendChoice, SendRequest
 from sashimono.ai.plan import RESUME_PROMPT, Stopped
+from sashimono.ai.remote import EXTERNAL_SOURCE, RemoteAccess, RemoteService
 from sashimono.ai.send_log import SendLog, SendLogStore
 from sashimono.ai.session import (
     LIMIT_DETAIL,
@@ -301,6 +302,27 @@ class ChatPanel(QWidget):
             usage=UsageMeter(DailyUsageStore(config_root() / USAGE_FILE)),
             send_log=send_log,
         )
+        #: 外の AI（``--mcp`` の子 #559）の呼び出しを運ぶブリッジ アプリの中の AI とは分ける
+        #: 同じ物を使うと、アプリの中の会話を畳んだときの中断（cancel）が外の呼び出しにも
+        #: 効き続け、次にアプリの中で指示を送るまで外から何も読めない 送ってよいかの答え
+        #: （アプリを閉じるまで）も分ける 送る先が別の AI なので、Claude へ送ると答えた物を
+        #: 黙って別の AI へも送らない 編集画面のスレッドで動かすのは同じ見張りの時計（_poll）
+        #: 送った物の記録は同じ物に残す（設定画面の「送った物を見る…」で全部が見える）
+        self._external_bridge = EditorBridge(host, send_log=send_log)
+        # 窓の答えは画面が覚える（待っている呼び出しは覚えない :meth:`_check_send`）
+        self._external_bridge.screen_keeps_answers = True
+        # 送ってよいかの窓に、送り先がアプリの中の Claude ではないと出す
+        self._external_bridge.send_source = EXTERNAL_SOURCE
+        self._send_log = send_log
+        #: 開けずにいた受け口を次に開き直す時刻（:meth:`_poll`）
+        self._remote_retry_at = 0.0
+        #: 設定「外の AI からの接続を受け付ける」で開け閉めする受け口 切の間はパイプが無い
+        #: 答え方はブリッジに結ぶ 切るとブリッジを取り替え、次に開いてから受けた接続だけが
+        #: 新しいブリッジへ渡る 前に受けた接続は古い（中断した）ブリッジのまま
+        self._remote = RemoteAccess(RemoteService(self._external_bridge.invoke).handle)
+        #: 設定で外の AI からの接続を入れているか 受け口が先に止まっていても、切るときに
+        #: 受け付けた呼び出しを畳むため、受け口の様子ではなく設定で見る
+        self._external_on = False
         self._session: AgentSession | None = None
         #: 画面に出している「上限に達しました 続けますか」（#344）
         self._budget: BudgetRequest | None = None
@@ -991,7 +1013,39 @@ class ChatPanel(QWidget):
             self._auto.setChecked(preferences.ai_auto_approve)
         # 上限は次の道具の前から効く 応えている途中で変えても、会話を作り直さずに済む
         self._bridge.usage.limits = preferences.budget_limits()
+        # 外の AI のブリッジにも、送る物の設定を同じく当てる 当てないと、設定で「尋ねずに
+        # 送る」にした物まで外の AI の分だけ毎回尋ねる（ブリッジの既定は尋ねる）
+        external = self._external_bridge
+        external.set_send_choices(preferences.send_choices())
+        external.ask_each_call = preferences.ai_send_ask_each_call
+        if self._external_on and not preferences.ai_external_access:
+            # 受け付けた呼び出しと送る前の確かめを畳んでから閉じる 畳まないと、切った後に
+            # 画面のスレッドで動いて答えが外へ出たり、送ってよいかの窓が出たりする 積まれた仕事は
+            # ここ（画面のスレッド）で中断として返す ブリッジは取り替え、古い物は中断したまま
+            # 捨てる 同じ物の中断を解くと、中断を見た後で積む途中だった古い仕事が、入れ直した
+            # 後に動きうる
+            external.cancel()
+            external.pump()
+            fresh = EditorBridge(self._host, send_log=self._send_log)
+            fresh.screen_keeps_answers = True
+            fresh.send_source = EXTERNAL_SOURCE
+            fresh.set_send_choices(preferences.send_choices())
+            fresh.ask_each_call = preferences.ai_send_ask_each_call
+            # 「アプリを閉じるまで」の答えは受け継ぐ（アプリの中の AI の答えとは混ぜない）
+            fresh.carry_send_answers(external)
+            self._external_bridge = fresh
+            self._remote.set_handle(RemoteService(fresh.invoke).handle)
+        self._external_on = preferences.ai_external_access
+        problem = self._remote.set_enabled(preferences.ai_external_access)
+        if problem:
+            # 開けなかった訳を出す 黙ると、設定を入れたのに外の AI から繋がらない訳が分からない
+            self.status_message.emit(problem)
         self._refresh_status()
+
+    @property
+    def external_listening(self) -> bool:
+        """外の AI からの接続を受け付けているか（#559）"""
+        return self._remote.listening
 
     def _select_choices(self, model: str, effort: str) -> None:
         # 当てるだけで「選び直した」と知らせない 知らせると、設定を読んだだけで
@@ -1278,6 +1332,14 @@ class ChatPanel(QWidget):
     def close_session(self) -> None:
         """会話を畳む ウィンドウを閉じるときに呼ぶ"""
         self._timer.stop()
+        # 外の AI の受け口を閉じ、答えを待っている呼び出しを放す 窓が消えた後に、見張りの
+        # 時計の止まったブリッジで外の呼び出しが待ち続けないように
+        # 先に中断する 確かめを待つ呼び出しに答えを返させてから受け口を閉じる
+        self._external_bridge.cancel()
+        # 積まれた仕事も中断として返す 見張りの時計を止めた後なので、残すと呼び出しが待つ上限まで
+        # 答えを待ち続ける
+        self._external_bridge.pump()
+        self._remote.close()
         self._updater.stop()
         self._setup.cancel()
         if self._session is not None:
@@ -1316,9 +1378,16 @@ class ChatPanel(QWidget):
     def _poll(self) -> None:
         # まず AI からの依頼を実行する ここが UI スレッド
         self._bridge.pump()
+        # 外の AI（#559）の呼び出しも同じ画面のスレッドで、アプリの中の AI の後に動かす
+        self._external_bridge.pump()
+        if self._remote.waiting_to_open and time.monotonic() >= self._remote_retry_at:
+            # 前の接続が残っていて開けずにいた 1 秒おきに開き直してみる
+            self._remote_retry_at = time.monotonic() + 1.0
+            self._remote.retry()
         self._check_approval()
         self._check_question()
         self._check_send()
+        self._check_send(external=True)
         self._check_budget()
         now = self._clock()
         if now - self._flushed_at >= USAGE_FLUSH_SECONDS:
@@ -1579,23 +1648,36 @@ class ChatPanel(QWidget):
 
     # --- 外へ送ってよいか（#342） ---
 
-    def _check_send(self) -> None:
+    def _check_send(self, *, external: bool = False) -> None:
         """送ってよいかの確かめがあれば、窓を出して答える
 
         窓は閉じるまで待つ（モーダル） 待つ間も見張りの時計は回るので、2 つ目を出さない
         AI のスレッドは答えが出るまで止まっているので、窓の間に新しい仕事は来ない
+        ``external`` は外の AI（#559）の確かめ 何が尋ねているかを先に欄へ書き、アプリの中の
+        指示の引き継ぎ（#346）には載せない（外の呼び出しはアプリの中の指示ではない）
         """
         if self._asking_send:
             return
-        request = self._bridge.take_send_request()
+        bridge = self._external_bridge if external else self._bridge
+        request = bridge.take_send_request()
         if request is None:
             return
         if request.done.is_set():
             # 画面が取り出す前に、中断か時間切れで畳まれていた 出すと押しても何も起きない窓が
             # 残る 送れずに終わったことは引き継ぎ（#346）に残す 残さないと、AI が断りを聞いて
             # 普通に終えたとき、止まった訳が無くなり引き継ぎが作られない（Codex の指摘 #396）
-            self._refuse_folded_send(request)
+            if not external:
+                self._refuse_folded_send(request)
             return
+        if external:
+            # 先に積まれた問いの間に、同じ物へ答えが出ていれば尋ねない（「送らない」と答えた物を
+            # アプリを閉じるまで尋ねない約束） 窓を出す直前の今の答えと設定で読み直す
+            known = [bridge.answered(kind) for kind in request.kinds]
+            if None not in known:
+                request.reply(SendAnswer.UNTIL_CLOSE if all(known) else SendAnswer.DENY)
+                return
+            # 窓だけでは、アプリの中の AI が尋ねているのと見分けが付かない
+            self._note(f"外の AI（MCP）が {request.tool} で送ってよいかを尋ねています")
         self._asking_send = True
         try:
             window = self.window()
@@ -1609,18 +1691,27 @@ class ChatPanel(QWidget):
         if answer is None:
             request.give_up("ユーザーが送らずに窓を閉じました")
             self._note(f"{names} を送りませんでした（窓を閉じました 次に送るときにまた尋ねます）")
-            self._record.refused(f"{request.tool}（{names} を送るかの窓を閉じました）")
+            if not external:
+                self._record.refused(f"{request.tool}（{names} を送るかの窓を閉じました）")
             return
-        if not request.reply(answer):
+        # 外の AI の答えは画面が覚え、覚え終えてから待っている呼び出しを放す（answer_send）
+        # 放してから覚えると、呼び出しが前の答えを読んで、今断った物を送りうる 答えた直後に
+        # 切ってブリッジを取り替えても、受け継ぐ答えから漏れない
+        delivered = bridge.answer_send(request, answer) if external else request.reply(answer)
+        if not delivered:
             # 窓を出している間に、中断か時間切れで畳まれた 答えは AI へ届かない
-            self._refuse_folded_send(request)
+            if not external:
+                self._refuse_folded_send(request)
             return
         if answer is SendAnswer.ALWAYS:
-            choices = dict(self._bridge.send_choices)
+            choices = dict(bridge.send_choices)
             for kind in request.kinds:
                 choices[kind] = SendChoice.ALLOW
                 self.send_allowed.emit(kind.value)
+            # 「次からは尋ねない」は設定の「AI へ送る物」を変える 設定は両方のブリッジに当てて
+            # いるので、片方だけ変えると次に設定を開くまで食い違う
             self._bridge.set_send_choices(choices)
+            self._external_bridge.set_send_choices(choices)
             self._note(f"{names} を送ります（次からは尋ねません 表示 → 設定… で変えられます）")
         elif answer is SendAnswer.UNTIL_CLOSE and request.each_call:
             self._note(f"{names} を今回は送ります（次に使うときにまた尋ねます）")
@@ -1628,7 +1719,8 @@ class ChatPanel(QWidget):
             self._note(f"{names} をアプリを閉じるまで送ります")
         else:
             self._note(f"{names} を送りません（アプリを閉じるまで 表示 → 設定… で変えられます）")
-            self._record.refused(f"{request.tool}（{names} を送らないと答えました）")
+            if not external:
+                self._record.refused(f"{request.tool}（{names} を送らないと答えました）")
 
     # --- 使う量の上限（#344） ---
 

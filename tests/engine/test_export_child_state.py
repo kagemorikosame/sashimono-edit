@@ -202,6 +202,7 @@ NOT_FOR_THE_CHILD = frozenset(
         "ai_plan_first",
         "ai_ask_before_ungroup",
         "ai_auto_approve",
+        "ai_external_access",
         "ai_fix_rounds",
         "ai_send_frames",
         "ai_send_text",

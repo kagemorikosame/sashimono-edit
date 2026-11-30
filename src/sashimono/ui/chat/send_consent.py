@@ -169,7 +169,14 @@ class SendConsentDialog(QDialog):
         body = QWidget(self)
         layout = QVBoxLayout(body)
         layout.setContentsMargins(0, 0, 0, 0)
-        question = QLabel("AI アシスタントへ、次の物を送ってよいですか？", body)
+        # 外の AI（#559）の確かめは、送り先がアプリの中の Claude ではないと問いの頭から分かるように
+        asked = (
+            f"外の AI（{request.source}）へ、次の物を送ってよいですか？"
+            if request.source
+            else "AI アシスタントへ、次の物を送ってよいですか？"
+        )
+        question = QLabel(asked, body)
+        question.setWordWrap(True)
         font = question.font()
         font.setBold(True)
         question.setFont(font)
