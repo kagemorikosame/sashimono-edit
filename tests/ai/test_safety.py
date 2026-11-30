@@ -26,13 +26,22 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
 
 from sashimono.ai import operations
 from sashimono.ai.bridge import Approval, EditorBridge
 from sashimono.ai.host import EditorHost, ToolError
 from sashimono.ai.operations import OPERATIONS, Operation, find_operation
 from sashimono.ai.outbound import Outbound, from_arguments
-from sashimono.ai.safety import Consent, Safety, check_writable, writable_path
+from sashimono.ai.safety import (
+    Consent,
+    Safety,
+    check_writable,
+    openable_project,
+    readable_output,
+    writable_path,
+)
 from sashimono.core.model import MediaItem, Transcript
 from tests.ai.conftest import FakeHost, allow_sending, make_loaded
 from tests.ai.test_bridge import call_in_thread
@@ -493,6 +502,172 @@ class TestWritablePlaces:
         # 壊れると、空の場所が作品のフォルダそのものと読まれる
         with pytest.raises(ToolError, match="path"):
             writable_path(saved, raw)
+
+
+# --- 外から渡る変な場所（#515） ---
+
+#: 場所を組み立てる部品 抜け道になりうる物（上へ戻る・ドライブ・共有のフォルダ・機器の名前・
+#: 流れの名前・NUL・展開されない記号）を多めに混ぜる
+_PIECES = st.one_of(
+    st.sampled_from(
+        [
+            "..",
+            ".",
+            "作品",
+            "外",
+            "素材.mp4",
+            "出力.mp4",
+            "C:",
+            "D:",
+            "\\\\",
+            "\\\\?\\",
+            "\\\\.\\",
+            "a.mp4:隠し",
+            "CON",
+            "nul.mp4",
+            "~",
+            "%TEMP%",
+            "素材.mp4.",
+            "素材.mp4 ",
+            "\x00",
+            "x" * 300,
+        ]
+    ),
+    st.text(max_size=6),
+)
+
+
+def _place(pieces: list[str], separator: str, head: str) -> str:
+    return head + separator.join(pieces)
+
+
+class TestHostilePlaces:
+    """AI（0.2.8 からは外の MCP の呼び手も）が渡す場所は何でもありうる 確かめが ToolError
+    以外で止まると、断りの文面が AI へ返らず、AI は理由の分からないまま同じ呼び出しを繰り返す
+    通すときは、必ず書ける場所の中で、元の素材ではない
+    """
+
+    @pytest.fixture
+    def places(
+        self, video_media: MediaItem, transcript: Transcript, tmp_path: Path
+    ) -> tuple[FakeHost, Path, Path]:
+        """作品のフォルダに元の素材を置いた作品と、書き出しのフォルダ"""
+        folder = tmp_path / "作品"
+        folder.mkdir()
+        original = folder / "素材.mp4"
+        original.write_bytes(b"original")
+        host = FakeHost(make_loaded(replace(video_media, path=original), transcript))
+        host.saved_at = folder / "作品.sme"
+        host.saved_at.write_text("{}", encoding="utf-8")
+        exported = tmp_path / "書き出し"
+        exported.mkdir()
+        host.exported_to = exported
+        (tmp_path / "外").mkdir()
+        (tmp_path / "外" / "人の作品.sme").write_text("{}", encoding="utf-8")
+        return host, original, tmp_path
+
+    @settings(
+        max_examples=150,
+        deadline=None,
+        suppress_health_check=[HealthCheck.function_scoped_fixture],
+    )
+    @given(
+        pieces=st.lists(_PIECES, max_size=5),
+        separator=st.sampled_from(["\\", "/"]),
+        anchored=st.sampled_from(["", "base", "folder"]),
+    )
+    def test_any_place_is_refused_only_as_a_tool_error(
+        self,
+        places: tuple[FakeHost, Path, Path],
+        pieces: list[str],
+        separator: str,
+        anchored: str,
+    ) -> None:
+        """変な場所 1 つで素の例外になると、AI に断りの文面が返らない 通した場所が書ける場所の
+        外か元の素材なら、AI が人の作品や素材を上書きできる
+        """
+        host, original, base = places
+        assert host.saved_at is not None
+        head = {
+            "": "",
+            "base": f"{base}{separator}",
+            "folder": f"{host.saved_at.parent}{separator}",
+        }
+        raw = _place(pieces, separator, head[anchored])
+        roots = [host.saved_at.parent.resolve(), base.joinpath("書き出し").resolve()]
+        checks: dict[str, Callable[[], Path]] = {
+            "書く": lambda: writable_path(host, raw),
+            "調べる": lambda: readable_output(host, raw),
+            "開く": lambda: openable_project(host, raw),
+        }
+        for label, check in checks.items():
+            try:
+                resolved = check()
+            except ToolError:
+                continue
+            key = os.path.normcase(str(resolved))
+            assert any(
+                os.path.commonpath([key, os.path.normcase(str(root))])
+                == os.path.normcase(str(root))
+                for root in roots
+            ), f"{label}: 書ける場所の外を通した {raw!r} → {resolved}"
+            assert "\x00" not in str(resolved), f"{label}: NUL を含む場所を通した {raw!r}"
+            if label == "書く" and resolved.exists():
+                assert not resolved.samefile(original), f"元の素材を書く場所として通した {raw!r}"
+
+    def test_a_place_with_a_null_is_refused(self, places: tuple[FakeHost, Path, Path]) -> None:
+        """NUL を含む場所は、元の素材と比べる所（samefile）で ValueError が漏れていた（#515）
+        Python の版によっては NUL を含んだまま解決するので、通すと書く所で素の例外になる
+        """
+        host, _original, _base = places
+        assert host.saved_at is not None
+        raw = str(host.saved_at.parent / "a\x00.mp4")
+        for check in (writable_path, readable_output, openable_project):
+            with pytest.raises(ToolError, match="NUL"):
+                check(host, raw)
+
+    def test_a_too_long_place_is_not_a_raw_error(self, places: tuple[FakeHost, Path, Path]) -> None:
+        """Windows の長さの上限を超える場所も、元の素材と比べる所で ValueError が漏れていた
+        （#515） 書ける場所の中なので通してよいが、通すなら中の場所で、素の例外は出さない
+        """
+        host, _original, _base = places
+        assert host.saved_at is not None
+        folder = host.saved_at.parent
+        raw = str(folder / ("x" * 40_000))
+        for check in (writable_path, readable_output, openable_project):
+            try:
+                resolved = check(host, raw)
+            except ToolError:
+                continue
+            assert resolved.parent == folder.resolve()
+
+    def test_reading_and_opening_stay_in_the_same_two_folders(
+        self, places: tuple[FakeHost, Path, Path]
+    ) -> None:
+        """調べる・開くの範囲が広がると、本人が AI に見せるつもりの無い作品の中身（字幕・素材の
+        名前）まで読み込んで外へ送る（2026-10-20 利用者の決定）
+        """
+        host, _original, base = places
+        outside = base / "外" / "人の作品.sme"
+        with pytest.raises(ToolError, match="開ける場所の外"):
+            openable_project(host, str(outside))
+        with pytest.raises(ToolError, match="調べられる場所の外"):
+            readable_output(host, str(outside))
+        assert host.saved_at is not None
+        assert openable_project(host, str(host.saved_at)) == host.saved_at.resolve()
+
+    def test_a_link_out_of_the_folder_is_not_opened(
+        self, places: tuple[FakeHost, Path, Path]
+    ) -> None:
+        """作品のフォルダに置いたリンクを通ると、範囲の外の作品を AI が開いて中身を読む"""
+        host, _original, base = places
+        assert host.saved_at is not None
+        link = host.saved_at.parent / "近道"
+        _symlink_dir(link, base / "外")
+        with pytest.raises(ToolError, match="開ける場所の外"):
+            openable_project(host, str(link / "人の作品.sme"))
+        with pytest.raises(ToolError, match="調べられる場所の外"):
+            readable_output(host, str(link / "人の作品.sme"))
 
 
 # --- 確かめは二段 ---

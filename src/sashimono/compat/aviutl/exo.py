@@ -147,7 +147,9 @@ class ExoEntry:
             return default
         try:
             return int(float(raw))
-        except ValueError:
+        # 1e400 や inf は float で無限大になり、int が OverflowError で断る ValueError だけを
+        # 受けると、桁の大きい値を書いた .exo 1 つで読み込みごと落ちる（#515）
+        except (ValueError, OverflowError):
             return default
 
     def text(self, key: str = "") -> str:
@@ -422,5 +424,7 @@ def _as_int(value: str | None, default: int) -> int:
         return default
     try:
         return int(float(value))
-    except ValueError:
+    # 無限大になる値（1e400・inf）は OverflowError で来る 受けないと開始や長さの欄 1 つで
+    # .exo の読み込みごと落ちる（#515）
+    except (ValueError, OverflowError):
         return default

@@ -1241,16 +1241,36 @@ def keep_pre_upgrade_copy(path: Path, source: Path | None = None) -> Path | None
     return copy
 
 
+#: 作品のファイルの大きさの上限 作品はまるごと読んで JSON にするので、上限が無いと
+#: 作品と名乗る巨大なファイル（拡張子を付け替えた動画など）を開くだけでメモリを使い切って落ちる
+#: 持ち出し用パッケージの中の作品も同じ上限で照らす（#515） 字幕と語の時刻を何時間分も
+#: 持つ作品でも数十 MB なので、手で作った作品が届く値ではない
+PROJECT_SIZE_LIMIT = 512 << 20
+
+
 def load_project(path: Path, *, relative_first: bool = False) -> Project:
-    """プロジェクトファイルを読み込む ``relative_first`` は :func:`_media_place` を見る"""
+    """プロジェクトファイルを読み込む ``relative_first`` は :func:`_media_place` を見る
+
+    ファイルの側の事情で読めない物は、どれも :class:`ProjectFileError` にして返す
+    起動のときに渡された作品を開く所（``app.py``）は ProjectFileError しか受けないので、
+    ほかの例外が漏れると、壊れた作品をダブルクリックしただけでソフトが起動しない
+    """
     path = Path(path)
+    limit = PROJECT_SIZE_LIMIT
     try:
-        text = path.read_text(encoding="utf-8")
+        with path.open("rb") as reader:
+            # 大きさは先に見ず、上限の 1 つ先までだけ読む 見てから読むまでの間に伸ばされても、
+            # それ以上は手元に置かない
+            raw = reader.read(limit + 1)
     except OSError as exc:
         raise ProjectFileError(f"プロジェクトファイルを開けない: {path}") from exc
+    if len(raw) > limit:
+        raise ProjectFileError(f"プロジェクトファイルが大きすぎる（{limit >> 20} MB まで）: {path}")
     try:
-        data = json.loads(text)
-    except (json.JSONDecodeError, RecursionError) as exc:
+        data = json.loads(raw.decode("utf-8"))
+    # UTF-8 でない並び（UnicodeDecodeError）と 4300 桁を超える数は、JSONDecodeError ではない
+    # ValueError で来る（#515 で見つけた） 深すぎる入れ子は RecursionError
+    except (ValueError, RecursionError) as exc:
         raise ProjectFileError(f"JSON として読めない: {path} ({exc})") from exc
 
     project = project_from_dict(data, base=path.parent.resolve(), relative_first=relative_first)

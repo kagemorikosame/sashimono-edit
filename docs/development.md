@@ -1425,6 +1425,28 @@ YMM4 との差が大きく縮み（83.7 → 66.6、13.2 → 2.6）、中を sRGB
 `held_for_update` の錠で守り、変えた所だけを重ねる（設定の `PreferenceStore.save`）
 消し合ってよいなら、その理由を保存の所のコメントに書く
 
+### 外から入る物の境目（#515）
+
+人から渡る・外の AI（MCP）や CLI が渡す物は、どれも壊れているか細工してあると見なす
+境目は次の 4 つ 読む所は、断るときに決まった 1 つの例外だけを投げる（受ける側はそれしか知らない）
+
+| 境目 | 入口 | 断るときの例外 | 試験 |
+|---|---|---|---|
+| 作品の読み込み | `core/io/serialize.py` の `load_project` | `ProjectFileError` | `tests/core/test_project_file_hostile.py` `test_io_fuzz.py` |
+| 持ち出し用パッケージの展開 | `engine/package/archive.py` の `open_package` | `PackageError` | `tests/engine/test_package_hostile.py` |
+| 互換の読み込み | `compat/aviutl/exo.py` の `load_exo` と `compat/ymm4/template.py` の `load_template` | `ExoParseError` `Ymm4ParseError` | `tests/compat/test_exo.py` `test_ymm4.py` |
+| AI の操作の場所 | `ai/safety.py` の `writable_path` `readable_output` `openable_project` | `ToolError` | `tests/ai/test_safety.py` の `TestHostilePlaces` |
+
+- JSON を読む所は `ValueError` と `RecursionError` を受ける `JSONDecodeError` だけを受けると、
+  UTF-8 でない並び・4300 桁を超える数・深すぎる入れ子が素の例外のまま漏れる
+- ZIP を読む所は `core/io/archive_errors.py` の `ARCHIVE_ERRORS` を受ける 圧縮の壊れ・暗号化・
+  知らない圧縮方式は `OSError` でも `BadZipFile` でもない形で来る 所ごとに一覧を持たない
+- まるごと読む物には大きさの上限を置く 作品は `PROJECT_SIZE_LIMIT`（パッケージの中の作品も同じ値）
+- 開く・展開するだけで、前からある作品や横のファイルを変えない 展開は新しいフォルダへ書き、
+  失敗したら書きかけを消す 試験は前後でフォルダの中身を比べる
+- 試験の素材は合成する（配布物は使わない） Hypothesis の例の数は 1 本あたり数十から百数十に抑え、
+  CI の 1 ジョブを延ばさない
+
 ### Y 軸は上が正
 
 テキストの位置・影のずれ・変形・マスク、すべて**正の値で上へ動く**

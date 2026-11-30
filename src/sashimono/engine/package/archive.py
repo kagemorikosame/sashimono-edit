@@ -32,8 +32,11 @@ from pathlib import Path
 from typing import IO, Any, BinaryIO
 
 from sashimono import __version__
+from sashimono.core.io.aliases import reserved_name
+from sashimono.core.io.archive_errors import ARCHIVE_ERRORS
 from sashimono.core.io.atomic import Expected, fill_atomic
 from sashimono.core.io.serialize import (
+    PROJECT_SIZE_LIMIT,
     SUFFIX,
     ProjectFileError,
     json_text,
@@ -122,8 +125,15 @@ _SCRUB_LIMIT = 256 << 20
 #: 目録と作品を手元へ読み込むときの大きさの上限 どちらもまるごと読んで JSON にするので、
 #: 細工したパッケージが巨大な物を置くと、開くだけで編集画面がメモリを使い切って落ちる
 #: （#449 の CodeRabbit の指摘） 目録は名前と数の一覧、作品は長い物でも数十 MB に収まる
+#: 作品の上限は普段の作品を開くときと同じ値にする 違うと、手元で開ける作品を持ち出せない
 _MANIFEST_LIMIT = 16 << 20
-_PROJECT_LIMIT = 512 << 20
+_PROJECT_LIMIT = PROJECT_SIZE_LIMIT
+
+#: 中身を読むときにファイルの側の事情で来る失敗 どれも壊れたパッケージとして断る（#515）
+#: 圧縮の壊れ・暗号化・知らない圧縮方式・壊れた見出しは OSError でも BadZipFile でもない形で来る
+_READ_ERRORS: tuple[type[Exception], ...] = (OSError, *ARCHIVE_ERRORS)
+#: 目録を読むとき 深すぎる入れ子の JSON は RecursionError で来る（ValueError は上の一覧に入る）
+_MANIFEST_ERRORS: tuple[type[Exception], ...] = (RecursionError, *_READ_ERRORS)
 
 
 class PackageError(Exception):
@@ -764,7 +774,9 @@ def _read_manifest(zipped: zipfile.ZipFile) -> dict[str, Any]:
         raise PackageError(
             "Sashimono Edit の持ち出し用パッケージではありません（目録が無い）"
         ) from exc
-    except (ValueError, zipfile.BadZipFile, OSError) as exc:
+    # 圧縮の壊れ・暗号化・知らない圧縮方式・壊れた見出しは OSError でない形で来る 深すぎる
+    # 入れ子の JSON は RecursionError 受けないと細工したパッケージ 1 つで素の例外が漏れる（#515）
+    except _MANIFEST_ERRORS as exc:
         raise PackageError(f"パッケージの目録が壊れています: {exc}") from exc
     if not isinstance(manifest, dict) or manifest.get("format") != PACKAGE_FORMAT:
         raise PackageError("Sashimono Edit の持ち出し用パッケージではありません")
@@ -814,8 +826,14 @@ def _listed(raw: object, *, project: bool = False) -> _Listed:
 
 def _safe_folder_name(name: str) -> str:
     """作品の名前から、フォルダの名前に使える物を作る"""
-    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip(" .")
-    return cleaned[:60] or "作品"
+    # 切り詰めた後にもう 1 度端を落とす 60 字目が点や空白だと、Windows が黙って落とし、
+    # 作った名前と置いた名前が食い違う
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip(" .")[:60].strip(" .")
+    if reserved_name(cleaned):
+        # 目録の作品の名前は細工できる CON や NUL（``CON.sme`` も）は Windows 10 までは機器を
+        # 指すので、展開した作品を書けずに断るか、機器へ書く（#515）
+        cleaned = f"_{cleaned}"
+    return cleaned or "作品"
 
 
 def _unique_folder(root: Path, name: str) -> Path:
@@ -940,7 +958,8 @@ def _open_checked(package: Path, expect: Expected | None) -> tuple[IO[bytes], zi
                 raise PackageError("パッケージが選んだ後に変わったので、開きませんでした")
         try:
             zipped = zipfile.ZipFile(handle)
-        except (zipfile.BadZipFile, OSError) as exc:
+        # 名前の UTF-8 の壊れなど、BadZipFile でない形でも来る（#515 で壊した ZIP で見つけた）
+        except _READ_ERRORS as exc:
             raise PackageError(
                 f"パッケージを開けません（壊れているか、途中で切れています）: {exc}"
             ) from exc
@@ -962,7 +981,7 @@ def _verified_bytes(zipped: zipfile.ZipFile, item: _Listed) -> bytes:
     """中身を読み、大きさと SHA-256 を目録と照らす"""
     try:
         data = _bounded_read(zipped, item.path, _PROJECT_LIMIT, "作品")
-    except (zipfile.BadZipFile, OSError) as exc:
+    except _READ_ERRORS as exc:
         raise PackageError(f"パッケージの中身が壊れています: {item.path} ({exc})") from exc
     if len(data) != item.size or hashlib.sha256(data).hexdigest() != item.sha256:
         raise PackageError(f"パッケージの中身が壊れています（SHA-256 が合わない）: {item.path}")
@@ -986,7 +1005,8 @@ def _extract(
                     break
                 digest.update(chunk)
                 writer.write(chunk)
-    except (zipfile.BadZipFile, OSError) as exc:
+    # 圧縮した中身の壊れ（zlib.error など）や暗号化も、壊れたパッケージとして断る（#515）
+    except _READ_ERRORS as exc:
         raise PackageError(f"パッケージの中身を取り出せません: {item.path} ({exc})") from exc
     if written != item.size or digest.hexdigest() != item.sha256:
         raise PackageError(f"パッケージの中身が壊れています（SHA-256 が合わない）: {item.path}")
@@ -1002,7 +1022,8 @@ def _relocated(
     """中の相対の場所を、展開した先の場所へ付け替えた作品"""
     try:
         project = project_from_dict(json.loads(project_bytes.decode("utf-8")))
-    except (ValueError, ProjectFileError) as exc:
+    # 深すぎる入れ子の JSON は RecursionError で来る（#515）
+    except (ValueError, RecursionError, ProjectFileError) as exc:
         raise PackageError(f"パッケージの中の作品が読めません: {exc}") from exc
     for item in project.media:
         place = item.path.as_posix()

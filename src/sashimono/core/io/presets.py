@@ -381,7 +381,9 @@ class PresetStore:
             # JSONDecodeError とは別の ValueError 変えないと、管理の画面の読み込み（#276）で
             # 違うファイルを選んだときに、知らせではなく落ちる
             raise ProjectFileError(f"プリセットが UTF-8 として読めない: {path}") from exc
-        except json.JSONDecodeError as exc:
+        # 4300 桁を超える数（JSONDecodeError でない ValueError）と深すぎる入れ子（RecursionError）
+        # も JSON の失敗として受ける 受けないと、管理の画面で選んだ細工した 1 つで落ちる（#515）
+        except (ValueError, RecursionError) as exc:
             raise ProjectFileError(f"プリセットが JSON として読めない: {path} ({exc})") from exc
         return Preset.from_dict(data)
 

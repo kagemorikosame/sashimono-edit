@@ -49,6 +49,7 @@ __all__ = [
     "AliasStore",
     "alias_refusal",
     "default_alias_root",
+    "reserved_name",
 ]
 
 FORMAT_NAME = "sashimono-alias"
@@ -66,6 +67,15 @@ _RESERVED_NAMES = frozenset(
     | {f"COM{number}" for number in range(10)}
     | {f"LPT{number}" for number in range(10)}
 )
+
+
+def reserved_name(name: str) -> bool:
+    """Windows が機器として扱う名前か 見るのは最初の点より前（``aux.txt`` も機器の名前）
+
+    持ち出し用パッケージの展開（#515）も、作品の名前から作るフォルダとファイルの名前に使う
+    決まりを所ごとに持つと、片方だけ機器の名前を通してしまう
+    """
+    return name.split(".")[0].strip().upper() in _RESERVED_NAMES
 
 
 def alias_refusal(clip: Clip) -> str | None:
@@ -218,7 +228,9 @@ class AliasStore:
             # ValueError の子で JSONDecodeError とは別 ここで変えないと :meth:`all` の
             # 読み飛ばしを抜け、壊れた 1 つで一覧全体が出なくなる
             raise ProjectFileError(f"エイリアスが UTF-8 として読めない: {path}") from exc
-        except json.JSONDecodeError as exc:
+        # 4300 桁を超える数（JSONDecodeError でない ValueError）と深すぎる入れ子（RecursionError）
+        # も JSON の失敗として受ける 受けないと、細工した 1 つで一覧全体が出なくなる（#515）
+        except (ValueError, RecursionError) as exc:
             raise ProjectFileError(f"エイリアスが JSON として読めない: {path} ({exc})") from exc
         return Alias.from_dict(data)
 
@@ -247,7 +259,7 @@ def _file_stem(name: str) -> str:
     cleaned = cleaned.strip().strip(".") or "無題"
     # CON や NUL は拡張子を付けても Windows が機器として扱い、書き込みが失敗する
     # 見るのは最初の点より前（aux.txt も機器の名前） 後ろに印を足しても逃げられないので頭に付ける
-    reserved = cleaned.split(".")[0].strip().upper() in _RESERVED_NAMES
+    reserved = reserved_name(cleaned)
     if cleaned == name and name == name.lower() and not reserved:
         return cleaned
     mark = hashlib.sha1(name.encode("utf-8")).hexdigest()[:8]

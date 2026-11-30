@@ -230,6 +230,15 @@ class TestAliases:
         (tmp_path / "シフトJIS.smea").write_bytes('{"name": "字"}'.encode("cp932"))
         assert [a.name for a in store.all()] == ["残る"]
 
+    def test_crafted_json_does_not_hide_the_others(self, tmp_path: Path) -> None:
+        # 4300 桁を超える数は JSONDecodeError でない ValueError、深い入れ子は RecursionError で来る
+        # （#515） 受けないと、細工した 1 つで〔エイリアス〕の一覧全体が出ない
+        store = AliasStore(tmp_path)
+        store.save(Alias.of("残る", _styled_text()))
+        (tmp_path / "桁.smea").write_text("1" * 5000, "utf-8")
+        (tmp_path / "入れ子.smea").write_text("[" * 100_000, "utf-8")
+        assert [a.name for a in store.all()] == ["残る"]
+
     def test_names_that_fold_to_one_file_are_kept_apart(self, tmp_path: Path) -> None:
         # 使えない文字を置き換えると同じ名前になり、Windows は大文字と小文字も区別しない
         # 同じファイルへ書くと、後から保存した方が前の物を黙って消す

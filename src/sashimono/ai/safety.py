@@ -208,6 +208,7 @@ def check_writable(
     """
     if not isinstance(raw, str) or not raw.strip():
         raise ToolError("path（書く場所）を文字で渡してください")
+    _refuse_null(raw)
     roots = write_roots(project_path, export_folder)
     if not roots:
         raise ToolError(
@@ -231,7 +232,7 @@ def check_writable(
         candidate = project_path.parent / candidate
     # リンク（シンボリックリンク・ジャンクション）を辿った先で判定する 辿らずに見ると、
     # 作品のフォルダの中に置いたリンクを通って、外のファイルを上書きできてしまう
-    resolved = candidate.resolve()
+    resolved = _resolve(candidate)
     allowed = [root.resolve() for root in roots]
     if not any(_inside(resolved, root) for root in allowed):
         places = " / ".join(str(root) for root in allowed)
@@ -266,6 +267,7 @@ def check_readable(raw: object, *, project_path: Path | None, export_folder: Pat
     """:func:`readable_output` の中身 ホストを持たない試験からも呼べるように分けてある"""
     if not isinstance(raw, str) or not raw.strip():
         raise ToolError("path（調べる動画の場所）を文字で渡してください")
+    _refuse_null(raw)
     roots = write_roots(project_path, export_folder)
     if not roots:
         raise ToolError(
@@ -283,7 +285,7 @@ def check_readable(raw: object, *, project_path: Path | None, export_folder: Pat
                 "作品をまだ保存していないので、相対の場所は使えません 絶対の場所を渡してください"
             )
         candidate = project_path.parent / candidate
-    resolved = candidate.resolve()
+    resolved = _resolve(candidate)
     allowed = [root.resolve() for root in roots]
     if not any(_inside(resolved, root) for root in allowed):
         places = " / ".join(str(root) for root in allowed)
@@ -302,6 +304,7 @@ def openable_project(host: EditorHost, raw: object) -> Path:
     """
     if not isinstance(raw, str) or not raw.strip():
         raise ToolError("path（開く作品の場所）を文字で渡してください")
+    _refuse_null(raw)
     roots = write_roots(host.project_path, host.export_folder)
     if not roots:
         raise ToolError(
@@ -319,7 +322,7 @@ def openable_project(host: EditorHost, raw: object) -> Path:
                 "作品をまだ保存していないので、相対の場所は使えません 絶対の場所を渡してください"
             )
         candidate = host.project_path.parent / candidate
-    resolved = candidate.resolve()
+    resolved = _resolve(candidate)
     allowed = [root.resolve() for root in roots]
     if not any(_inside(resolved, root) for root in allowed):
         places = " / ".join(str(root) for root in allowed)
@@ -330,6 +333,28 @@ def openable_project(host: EditorHost, raw: object) -> Path:
     if not resolved.is_file():
         raise ToolError(f"ファイルがありません: {resolved}")
     return resolved
+
+
+def _refuse_null(raw: str) -> None:
+    """NUL の文字を含む場所を断る
+
+    Windows の場所は NUL で終わる Python は版によって、解決で ValueError を出すか、NUL を
+    含んだまま返す 含んだまま通すと、確かめを抜けた後の書く所で素の例外になる（#515）
+    """
+    if "\x00" in raw:
+        raise ToolError("場所に NUL の文字は使えません 場所をそのまま渡してください")
+
+
+def _resolve(candidate: Path) -> Path:
+    """リンクを辿った場所 解決できない場所（長すぎるなど）は ToolError で断る
+
+    解決の失敗は版と OS によって OSError か ValueError で来る 素のまま漏らすと、AI の渡した
+    変な文字 1 つで、断りの文面が AI へ返らない（#515）
+    """
+    try:
+        return candidate.resolve()
+    except (OSError, ValueError) as exc:
+        raise ToolError(f"場所として読めません: {candidate} ({exc})") from exc
 
 
 def _key(path: Path) -> str:
@@ -361,5 +386,8 @@ def _same_file(path: Path, original: Path) -> bool:
     """
     try:
         return path.samefile(original)
-    except OSError:
+    # 途中に NUL を含む場所や Windows の長さの上限を超える場所は、OSError でなく ValueError で
+    # 来る 受けないと、AI が渡した変な文字 1 つで確かめが ToolError でない例外で止まる（#515）
+    # そういう場所はどのファイルも指さないので、同じではない
+    except (OSError, ValueError):
         return False
