@@ -1,0 +1,161 @@
+"""設定「外の AI からの接続を受け付ける」（#559 ``Preferences.ai_external_access``）"""
+
+from __future__ import annotations
+
+import threading
+import time
+import uuid
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from PySide6.QtWidgets import QApplication
+
+from sashimono.ai.outbound import Outbound, SendAnswer, SendChoice, SendRequest
+from sashimono.core.model import MediaItem, Transcript
+from sashimono.external import pipe
+from sashimono.ui.chat import ChatPanel
+from sashimono.ui.workspace import Preferences
+from tests.ai.conftest import FakeHost, make_loaded
+from tests.ui.test_chat_panel import _ready
+
+
+def test_it_is_off_from_the_start() -> None:
+    """既定が入だと、知らない人の保存していない作品まで、頼んでいないプログラムに読まれる"""
+    assert Preferences().ai_external_access is False
+
+
+def test_the_choice_survives_a_restart(tmp_path: Path) -> None:
+    """保存し忘れると、入れたはずの受け口が次の起動で開かない"""
+    from sashimono.ui.workspace import PreferenceStore
+
+    store = PreferenceStore(tmp_path / "preferences.json")
+    store.save(Preferences(ai_external_access=True))
+    assert store.load().ai_external_access is True
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_the_settings_dialog_keeps_it(qt_application: QApplication, value: bool) -> None:
+    """設定の窓に出し忘れると、開いて OK を押しただけで既定に戻る"""
+    from sashimono.ui.preferences_dialog import PreferencesDialog
+
+    del qt_application
+    dialog = PreferencesDialog(Preferences(ai_external_access=value))
+    try:
+        assert dialog.preferences().ai_external_access is value
+    finally:
+        dialog.deleteLater()
+
+
+@pytest.fixture
+def panel(
+    qt_application: QApplication,
+    monkeypatch: pytest.MonkeyPatch,
+    video_media: MediaItem,
+    transcript: Transcript,
+) -> Iterator[tuple[ChatPanel, str]]:
+    del qt_application
+    if not pipe.supported():
+        pytest.skip("名前付きパイプは Windows だけ")
+    _ready(monkeypatch)
+    # 本人が起こしているアプリの受け口とぶつからない名前にする
+    name = f"{pipe.PIPE_PREFIX}test-{uuid.uuid4().hex}"
+    monkeypatch.setattr(pipe, "pipe_name", lambda sid=None: name)
+    widget = ChatPanel(FakeHost(make_loaded(video_media, transcript)))
+    try:
+        yield widget, name
+    finally:
+        widget.close_session()
+        widget.deleteLater()
+
+
+def test_the_panel_opens_and_closes_the_pipe(panel: tuple[ChatPanel, str]) -> None:
+    """切っても受け口が残ると、断ったつもりの人の作品が外から読める 入れても開かないと繋がらない"""
+    widget, name = panel
+    widget.apply_preferences(Preferences())
+    assert not widget.external_listening
+    with pytest.raises(pipe.NotRunningError):
+        pipe.request({"method": "hello"}, name=name)
+    widget.apply_preferences(Preferences(ai_external_access=True))
+    assert widget.external_listening
+    assert pipe.request({"method": "hello"}, name=name)["ok"] is True
+    widget.apply_preferences(Preferences(ai_external_access=False))
+    assert not widget.external_listening
+    with pytest.raises(pipe.NotRunningError):
+        pipe.request({"method": "hello"}, name=name)
+
+
+def test_closing_the_panel_closes_the_pipe(panel: tuple[ChatPanel, str]) -> None:
+    """窓を閉じても受け口が残ると、閉じたアプリへ繋いだ外の AI が答えを待ち続ける"""
+    widget, name = panel
+    widget.apply_preferences(Preferences(ai_external_access=True))
+    widget.close_session()
+    with pytest.raises(pipe.NotRunningError):
+        pipe.request({"method": "hello"}, name=name)
+
+
+def test_a_taken_name_is_shown(panel: tuple[ChatPanel, str]) -> None:
+    """開けなかった訳を出さないと、設定を入れたのに繋がらない訳が分からない"""
+    widget, name = panel
+    holder = pipe.PipeServer(lambda message: pipe.reply_ok({}), name=name)
+    holder.start()
+    shown: list[str] = []
+    widget.status_message.connect(shown.append)
+    try:
+        widget.apply_preferences(Preferences(ai_external_access=True))
+    finally:
+        holder.stop()
+    assert not widget.external_listening
+    assert any("先にあります" in message for message in shown)
+
+
+def test_an_outside_call_is_read_on_the_ui_thread_and_asks_before_sending(
+    panel: tuple[ChatPanel, str],
+) -> None:
+    """外の AI の呼び出しが送る前の確かめを飛ばすと、断った名前や本文が別の AI へ渡る
+    確かめはアプリの中の会話のブリッジと分ける Claude へ送ると答えた物を黙って別の AI へ送らない
+    """
+    widget, name = panel
+    widget.apply_preferences(Preferences(ai_external_access=True))
+    asked: list[SendRequest] = []
+
+    def answer(_parent: object, request: SendRequest) -> SendAnswer:
+        asked.append(request)
+        return SendAnswer.UNTIL_CLOSE
+
+    widget.ask_send = answer
+    box: dict[str, object] = {}
+    done = threading.Event()
+
+    def call() -> None:
+        try:
+            box["answer"] = pipe.request(
+                {"method": "tools/call", "params": {"name": "get_project", "arguments": {}}},
+                name=name,
+            )
+        finally:
+            done.set()
+
+    threading.Thread(target=call, daemon=True).start()
+    deadline = time.monotonic() + 60
+    while not done.is_set() and time.monotonic() < deadline:
+        # 見張りの時計の代わり ここが画面のスレッド
+        widget._poll()
+        time.sleep(0.01)
+    assert done.is_set()
+    answer_box = box["answer"]
+    assert isinstance(answer_box, dict)
+    assert answer_box["result"]["isError"] is False, answer_box
+    assert [request.tool for request in asked] == ["get_project"]
+    assert any("外の AI" in text for _, text in widget._log)
+    # アプリの中の会話の答えには混ぜない
+    assert widget._bridge.may_send(Outbound.FILES) is False
+    assert widget._external_bridge.may_send(Outbound.FILES) is True
+
+
+def test_the_send_settings_reach_the_outside_bridge(panel: tuple[ChatPanel, str]) -> None:
+    """当て忘れると、設定で「尋ねずに送る」にした物も外の AI の分だけ毎回尋ねる"""
+    widget, _ = panel
+    preferences = Preferences(ai_send_files=SendChoice.ALLOW.value)
+    widget.apply_preferences(preferences)
+    assert widget._external_bridge.send_choices == preferences.send_choices()

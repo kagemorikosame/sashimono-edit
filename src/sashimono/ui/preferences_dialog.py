@@ -1300,6 +1300,17 @@ class PreferencesDialog(QDialog):
             "任せることもできる"
         )
         form.addRow(self._ai_auto_approve)
+
+        self._ai_external_access = QCheckBox("外の AI からの接続を受け付ける", self)
+        self._ai_external_access.setChecked(preferences.ai_external_access)
+        self._ai_external_access.setToolTip(
+            "Claude Code や Codex などの外の AI から、起動中のこのアプリで開いている作品を"
+            "読めるようにする 外の AI の MCP の設定に「Sashimono.exe --mcp」を書くと繋がる"
+            " 保存していない編集も読まれる 今は読むだけで、作品は変えない 繋げるのはこの PC の"
+            "今のユーザーのプログラムだけ AI へ送る物の確かめは、アプリの中の AI と同じく出る"
+            " 切のときは受け口を開かない"
+        )
+        form.addRow(self._ai_external_access)
         self._check_loudness = QComboBox(self)
         for target, name in LOUDNESS_TARGETS:
             self._check_loudness.addItem(name, target)
@@ -1732,6 +1743,7 @@ class PreferencesDialog(QDialog):
             ai_plan_first=self._ai_plan_first.isChecked(),
             ai_ask_before_ungroup=self._ai_ask_before_ungroup.isChecked(),
             ai_auto_approve=self._ai_auto_approve.isChecked(),
+            ai_external_access=self._ai_external_access.isChecked(),
             ripple_playhead=self._ripple_playhead.isChecked(),
             ripple_layers=self._ripple_layers.isChecked(),
             ai_send_frames=self._send_value(Outbound.FRAMES),

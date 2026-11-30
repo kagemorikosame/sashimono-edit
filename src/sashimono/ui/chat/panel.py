@@ -64,6 +64,7 @@ from sashimono.ai.models import EFFORTS, MODELS, effort_for, find_model
 from sashimono.ai.operations import ASK_USER
 from sashimono.ai.outbound import SendAnswer, SendChoice, SendRequest
 from sashimono.ai.plan import RESUME_PROMPT, Stopped
+from sashimono.ai.remote import RemoteAccess, RemoteService
 from sashimono.ai.send_log import SendLog, SendLogStore
 from sashimono.ai.session import (
     LIMIT_DETAIL,
@@ -301,6 +302,15 @@ class ChatPanel(QWidget):
             usage=UsageMeter(DailyUsageStore(config_root() / USAGE_FILE)),
             send_log=send_log,
         )
+        #: 外の AI（``--mcp`` の子 #559）の呼び出しを運ぶブリッジ アプリの中の AI とは分ける
+        #: 同じ物を使うと、アプリの中の会話を畳んだときの中断（cancel）が外の呼び出しにも
+        #: 効き続け、次にアプリの中で指示を送るまで外から何も読めない 送ってよいかの答え
+        #: （アプリを閉じるまで）も分ける 送る先が別の AI なので、Claude へ送ると答えた物を
+        #: 黙って別の AI へも送らない 編集画面のスレッドで動かすのは同じ見張りの時計（_poll）
+        #: 送った物の記録は同じ物に残す（設定画面の「送った物を見る…」で全部が見える）
+        self._external_bridge = EditorBridge(host, send_log=send_log)
+        #: 設定「外の AI からの接続を受け付ける」で開け閉めする受け口 切の間はパイプが無い
+        self._remote = RemoteAccess(RemoteService(self._external_bridge.invoke).handle)
         self._session: AgentSession | None = None
         #: 画面に出している「上限に達しました 続けますか」（#344）
         self._budget: BudgetRequest | None = None
@@ -991,7 +1001,21 @@ class ChatPanel(QWidget):
             self._auto.setChecked(preferences.ai_auto_approve)
         # 上限は次の道具の前から効く 応えている途中で変えても、会話を作り直さずに済む
         self._bridge.usage.limits = preferences.budget_limits()
+        # 外の AI のブリッジにも、送る物の設定を同じく当てる 当てないと、設定で「尋ねずに
+        # 送る」にした物まで外の AI の分だけ毎回尋ねる（ブリッジの既定は尋ねる）
+        external = self._external_bridge
+        external.set_send_choices(preferences.send_choices())
+        external.ask_each_call = preferences.ai_send_ask_each_call
+        problem = self._remote.set_enabled(preferences.ai_external_access)
+        if problem:
+            # 開けなかった訳を出す 黙ると、設定を入れたのに外の AI から繋がらない訳が分からない
+            self.status_message.emit(problem)
         self._refresh_status()
+
+    @property
+    def external_listening(self) -> bool:
+        """外の AI からの接続を受け付けているか（#559）"""
+        return self._remote.listening
 
     def _select_choices(self, model: str, effort: str) -> None:
         # 当てるだけで「選び直した」と知らせない 知らせると、設定を読んだだけで
@@ -1278,6 +1302,10 @@ class ChatPanel(QWidget):
     def close_session(self) -> None:
         """会話を畳む ウィンドウを閉じるときに呼ぶ"""
         self._timer.stop()
+        # 外の AI の受け口を閉じ、答えを待っている呼び出しを放す 窓が消えた後に、見張りの
+        # 時計の止まったブリッジで外の呼び出しが待ち続けないように
+        self._remote.close()
+        self._external_bridge.cancel()
         self._updater.stop()
         self._setup.cancel()
         if self._session is not None:
@@ -1316,9 +1344,12 @@ class ChatPanel(QWidget):
     def _poll(self) -> None:
         # まず AI からの依頼を実行する ここが UI スレッド
         self._bridge.pump()
+        # 外の AI（#559）の呼び出しも同じ画面のスレッドで、アプリの中の AI の後に動かす
+        self._external_bridge.pump()
         self._check_approval()
         self._check_question()
         self._check_send()
+        self._check_send(external=True)
         self._check_budget()
         now = self._clock()
         if now - self._flushed_at >= USAGE_FLUSH_SECONDS:
@@ -1579,23 +1610,30 @@ class ChatPanel(QWidget):
 
     # --- 外へ送ってよいか（#342） ---
 
-    def _check_send(self) -> None:
+    def _check_send(self, *, external: bool = False) -> None:
         """送ってよいかの確かめがあれば、窓を出して答える
 
         窓は閉じるまで待つ（モーダル） 待つ間も見張りの時計は回るので、2 つ目を出さない
         AI のスレッドは答えが出るまで止まっているので、窓の間に新しい仕事は来ない
+        ``external`` は外の AI（#559）の確かめ 何が尋ねているかを先に欄へ書き、アプリの中の
+        指示の引き継ぎ（#346）には載せない（外の呼び出しはアプリの中の指示ではない）
         """
         if self._asking_send:
             return
-        request = self._bridge.take_send_request()
+        bridge = self._external_bridge if external else self._bridge
+        request = bridge.take_send_request()
         if request is None:
             return
         if request.done.is_set():
             # 画面が取り出す前に、中断か時間切れで畳まれていた 出すと押しても何も起きない窓が
             # 残る 送れずに終わったことは引き継ぎ（#346）に残す 残さないと、AI が断りを聞いて
             # 普通に終えたとき、止まった訳が無くなり引き継ぎが作られない（Codex の指摘 #396）
-            self._refuse_folded_send(request)
+            if not external:
+                self._refuse_folded_send(request)
             return
+        if external:
+            # 窓だけでは、アプリの中の AI が尋ねているのと見分けが付かない
+            self._note(f"外の AI（MCP）が {request.tool} で送ってよいかを尋ねています")
         self._asking_send = True
         try:
             window = self.window()
@@ -1609,18 +1647,23 @@ class ChatPanel(QWidget):
         if answer is None:
             request.give_up("ユーザーが送らずに窓を閉じました")
             self._note(f"{names} を送りませんでした（窓を閉じました 次に送るときにまた尋ねます）")
-            self._record.refused(f"{request.tool}（{names} を送るかの窓を閉じました）")
+            if not external:
+                self._record.refused(f"{request.tool}（{names} を送るかの窓を閉じました）")
             return
         if not request.reply(answer):
             # 窓を出している間に、中断か時間切れで畳まれた 答えは AI へ届かない
-            self._refuse_folded_send(request)
+            if not external:
+                self._refuse_folded_send(request)
             return
         if answer is SendAnswer.ALWAYS:
-            choices = dict(self._bridge.send_choices)
+            choices = dict(bridge.send_choices)
             for kind in request.kinds:
                 choices[kind] = SendChoice.ALLOW
                 self.send_allowed.emit(kind.value)
+            # 「次からは尋ねない」は設定の「AI へ送る物」を変える 設定は両方のブリッジに当てて
+            # いるので、片方だけ変えると次に設定を開くまで食い違う
             self._bridge.set_send_choices(choices)
+            self._external_bridge.set_send_choices(choices)
             self._note(f"{names} を送ります（次からは尋ねません 表示 → 設定… で変えられます）")
         elif answer is SendAnswer.UNTIL_CLOSE and request.each_call:
             self._note(f"{names} を今回は送ります（次に使うときにまた尋ねます）")
@@ -1628,7 +1671,8 @@ class ChatPanel(QWidget):
             self._note(f"{names} をアプリを閉じるまで送ります")
         else:
             self._note(f"{names} を送りません（アプリを閉じるまで 表示 → 設定… で変えられます）")
-            self._record.refused(f"{request.tool}（{names} を送らないと答えました）")
+            if not external:
+                self._record.refused(f"{request.tool}（{names} を送らないと答えました）")
 
     # --- 使う量の上限（#344） ---
 

@@ -1,0 +1,197 @@
+"""起動中のアプリと ``--mcp`` の子をつなぐ名前付きパイプ（#559 :mod:`sashimono.external.pipe`）
+
+本物のパイプを作って確かめる 名前は試験ごとに変え、本人が起こしているアプリの受け口と
+ぶつからないようにする
+"""
+
+from __future__ import annotations
+
+import re
+import threading
+import uuid
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+
+from sashimono.external import pipe
+from sashimono.external.pipe import (
+    NotRunningError,
+    OtherUserError,
+    PipeInUseError,
+    PipeServer,
+    reply_ok,
+    request,
+)
+
+pytestmark = pytest.mark.skipif(not pipe.supported(), reason="名前付きパイプは Windows だけ")
+
+
+def _name() -> str:
+    return f"{pipe.PIPE_PREFIX}test-{uuid.uuid4().hex}"
+
+
+class Recorder:
+    def __init__(self) -> None:
+        self.seen: list[dict[str, Any]] = []
+
+    def __call__(self, message: dict[str, Any]) -> dict[str, Any]:
+        self.seen.append(message)
+        return reply_ok({"echo": message})
+
+
+@pytest.fixture
+def served() -> Iterator[tuple[PipeServer, Recorder]]:
+    recorder = Recorder()
+    server = PipeServer(recorder, name=_name(), max_bytes=4096)
+    server.start()
+    try:
+        yield server, recorder
+    finally:
+        server.stop()
+
+
+def test_a_message_goes_there_and_back(served: tuple[PipeServer, Recorder]) -> None:
+    """往復できないと、外の AI からは何も読めない 日本語も崩さずに運ぶ"""
+    server, recorder = served
+    answer = request({"method": "hello", "params": {"字": "あ"}}, name=server.name)
+    assert answer == reply_ok({"echo": {"method": "hello", "params": {"字": "あ"}}})
+    # 2 回目も繋がる（1 往復ごとに接続し直す）
+    request({"method": "again"}, name=server.name)
+    assert [message["method"] for message in recorder.seen] == ["hello", "again"]
+
+
+def test_only_the_current_user_may_open_it(served: tuple[PipeServer, Recorder]) -> None:
+    """既定の権限のままだと Everyone に読み取りが許され、別のユーザーが作品を読める"""
+    server, _ = served
+    listening = server._listening
+    assert listening is not None
+    sddl = pipe.pipe_security(listening)
+    sid = pipe.current_user_sid()
+    # 親から受け継がない（P） 1 つだけの許しが今のユーザー
+    assert sddl.startswith("D:P")
+    aces = re.findall(r"\(([^)]*)\)", sddl)
+    assert len(aces) == 1, sddl
+    assert aces[0].startswith("A;") and aces[0].endswith(f";{sid}"), sddl
+    for other in ("WD", "AN", "BA", "SY", "BU", "AU"):
+        assert f";{other})" not in sddl
+
+
+def test_no_app_means_not_running() -> None:
+    """起動していないのに固まると、外の AI の道具が上限まで待つ"""
+    with pytest.raises(NotRunningError, match="起動していない"):
+        request({"method": "hello"}, name=_name())
+
+
+def test_another_users_pipe_gets_nothing(served: tuple[PipeServer, Recorder]) -> None:
+    """相手を確かめずに送ると、名前を横取りした別のユーザーへ作品の問いが渡る"""
+    server, recorder = served
+    with pytest.raises(OtherUserError, match="今のユーザーの物ではない"):
+        request({"method": "hello"}, name=server.name, same_user=lambda handle: False)
+    assert recorder.seen == []
+
+
+def test_the_real_server_check_accepts_our_own_app(served: tuple[PipeServer, Recorder]) -> None:
+    """自分のアプリを別のユーザーと見誤ると、設定を入れても繋がらない"""
+    server, _ = served
+    checked: list[bool] = []
+
+    def check(handle: int) -> bool:
+        checked.append(pipe.server_is_same_user(handle))
+        return checked[-1]
+
+    request({"method": "hello"}, name=server.name, same_user=check)
+    assert checked == [True]
+
+
+def test_an_oversized_message_is_refused_unread(served: tuple[PipeServer, Recorder]) -> None:
+    """長さを確かめずに読むと、1 通で数 GB を取らせられる"""
+    server, recorder = served
+    answer = request({"method": "big", "params": {"x": "a" * 5000}}, name=server.name)
+    assert answer["ok"] is False
+    assert answer["error"]["kind"] == "invalid"
+    assert "大きすぎます" in answer["error"]["message"]
+    assert recorder.seen == []
+    # 断った後も受け口は動いている
+    assert request({"method": "hello"}, name=server.name)["ok"] is True
+
+
+def test_broken_json_is_refused_and_the_server_lives(served: tuple[PipeServer, Recorder]) -> None:
+    """壊れた 1 通で受け口のスレッドが落ちると、次から誰も繋がらない"""
+    server, recorder = served
+    handle = pipe._open(server.name, 2.0)
+    try:
+        body = b"{broken"
+        pipe._client_write(handle, pipe._HEADER.pack(len(body)) + body)
+        (size,) = pipe._HEADER.unpack(pipe._client_read(handle, pipe._HEADER.size))
+        answer = pipe._decode(pipe._client_read(handle, size))
+    finally:
+        pipe._CloseHandle(handle)
+    assert answer["error"]["kind"] == "invalid"
+    assert recorder.seen == []
+    assert request({"method": "hello"}, name=server.name)["ok"] is True
+
+
+def test_a_second_server_with_the_same_name_is_refused(
+    served: tuple[PipeServer, Recorder],
+) -> None:
+    """名前が先にあるのに受けると、横取りした物と同じ名前で並び、どちらへ繋がるか分からない"""
+    server, _ = served
+    other = PipeServer(Recorder(), name=server.name)
+    with pytest.raises(PipeInUseError, match="先にあります"):
+        other.start()
+    assert not other.running
+
+
+def test_stopping_closes_the_pipe_even_with_a_silent_client() -> None:
+    """繋いだまま黙る相手がいても止められないと、設定を切ってもパイプが残る"""
+    server = PipeServer(Recorder(), name=_name())
+    server.start()
+    handle = pipe._open(server.name, 2.0)
+    try:
+        stopped = threading.Event()
+
+        def stop() -> None:
+            server.stop()
+            stopped.set()
+
+        threading.Thread(target=stop, daemon=True).start()
+        assert stopped.wait(30)
+        assert not server.running
+        with pytest.raises(NotRunningError):
+            request({"method": "hello"}, name=server.name)
+    finally:
+        pipe._CloseHandle(handle)
+
+
+def test_a_server_can_start_again_after_stopping() -> None:
+    """切って入れ直したときに作り直せないと、アプリを起動し直すまで繋がらない"""
+    server = PipeServer(Recorder(), name=_name())
+    server.start()
+    server.stop()
+    server.start()
+    try:
+        assert request({"method": "hello"}, name=server.name)["ok"] is True
+    finally:
+        server.stop()
+
+
+def test_a_failing_handler_still_answers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """答えずに落ちると、外の AI は答えの来ない問いで待ち続ける 落ちた訳は記録の係
+    （``threading.excepthook`` 診断情報の #516）へ届く 握りつぶすと作りの誤りに気付けない
+    """
+    caught: list[BaseException | None] = []
+    monkeypatch.setattr(threading, "excepthook", lambda args: caught.append(args.exc_value))
+
+    def broken(message: dict[str, Any]) -> dict[str, Any]:
+        raise RuntimeError("壊れた")
+
+    server = PipeServer(broken, name=_name())
+    server.start()
+    try:
+        answer = request({"method": "hello"}, name=server.name)
+        assert answer["error"]["kind"] == "internal"
+        assert "壊れた" in answer["error"]["message"]
+    finally:
+        server.stop()
+    assert [str(error) for error in caught] == ["壊れた"]

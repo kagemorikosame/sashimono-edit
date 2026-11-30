@@ -502,6 +502,56 @@ FastAPI が作る仕様書は 3.1 なので、そのまま入れてよい
 - FastAPI で出すときは、pydantic の型を書き直さず、この JSON Schema を要求の本文の仕様に
   入れる（書き直すと AI の道具と HTTP の引数が食い違う）
 
+### 外の AI から起動中のアプリを読む（#559）
+
+外の AI（Claude Code・Codex）が `Sashimono.exe --mcp`（開発では `.venv\Scripts\python.exe -m sashimono --mcp`）を
+標準入出力の MCP サーバとして起こす 子は編集画面を出さず、要求を 1 つずつ Windows の名前付きパイプで
+起動中のアプリへ中継する 保存していない作品はアプリのメモリにしか無いので、ファイルを読む形では届かない
+#504 の 1 段目で、出すのは作品を読むだけの 12 個（`contract.allowing(operations.QUIET_READS)` 一覧と
+名前での呼び出しの両方をこれで絞る） 区分が読み取りでも人と分け合う置き場（コピー・選択・再生位置・計画）を
+変える `copy_clips`・`select_clips`・`seek` などと、人に尋ねる `ask_user` は出さない 許可の窓と接続の一覧は #561
+
+| 層 | 置き場 | すること |
+|---|---|---|
+| MCP の JSON-RPC | `external/mcp.py` | `initialize`・`ping`・`tools/list`・`tools/call` と知らせ 1 行 1 通 |
+| 中継 | `external/relay.py` | MCP の要求をパイプの 1 通に直す 一覧も結果もアプリが返した物をそのまま渡す |
+| パイプ | `external/pipe.py` | 長さ付きの JSON の 1 往復 守り（下） |
+| アプリの受け口 | `ai/remote.py` | `REGISTRY.call(name, args, bridge.invoke, remote.EXPOSED)` を呼び、`Reply` を MCP の結果へ直す |
+| 画面 | `ui/chat/panel.py` | 外の AI 用のブリッジを見張りの時計で動かし、設定で受け口を開け閉めする |
+
+- `sashimono.external` は Qt も `sashimono.ai` も読まない（`tests/external/test_relay.py` が見張る）
+  `--mcp` の子は道具を使うたびに起こされうるので、編集画面の部品を読むと 1 回ごとに 1 秒以上待たせる
+  `claude_agent_sdk` と `mcp` の包みにも頼らない どちらも配る zip に入っていない
+- 1 通の上限は `external/limits.py` の `MAX_MESSAGE_BYTES`（アプリの中の MCP の `server.MAX_MESSAGE_BYTES`
+  と同じ物） 標準入出力の 1 行もパイプの 1 通もこれで断る 上限を越えた行は行の終わりまで読み捨てる
+- パイプの名前は `\\.\pipe\SashimonoEdit-mcp-<ユーザーの SID>` DACL は今のユーザーの SID だけ
+  （`D:P(A;;GA;;;<SID>)` 既定の DACL は Everyone に読み取りを許す） `PIPE_REJECT_REMOTE_CLIENTS` で別の PC を断る
+  最初の 1 本は `FILE_FLAG_FIRST_PIPE_INSTANCE` で作り、名前が先にあれば開かずに訳を出す（2 つ目の
+  Sashimono か、名前の横取り） `--mcp` の側は、繋いだパイプのサーバのプロセスのユーザーを確かめてから送り、
+  `SECURITY_IDENTIFICATION` で相手に権限を借りさせない
+- アプリが起動していない・設定が切・別のユーザーのパイプなら、`initialize` を誤りで返して子は終わる
+  会話の途中でアプリが居なくなったら、道具の結果（`isError`）に訳を書いて返す
+- 外の AI のブリッジはアプリの中の AI のブリッジと分ける 同じ物だと、アプリの中の会話を畳んだときの中断が
+  外の呼び出しにも効き続ける 送ってよいかの答え（アプリを閉じるまで）も分ける 送る先が別の AI なので、
+  Claude へ送ると答えた物を黙って別の AI へ送らない 設定の「AI へ送る物」と送った物の記録は同じ物を使う
+- 区切りで止めた計画（#340）は作品ごとなので、外の AI のブリッジにも効く（止めている間は計画の道具の
+  ほかを断る）
+- 知らない名前・出していない操作は JSON-RPC の `-32602`（文は契約の「そんな操作はありません」） 引数の形の誤りと
+  操作の断りは道具の結果の `isError` にする（AI が文を読んで呼び直せるように）
+
+外の AI の設定（配る exe の場所は本人の置き場に合わせる）
+
+```
+claude mcp add sashimono -- "C:\Program Files\Sashimono Edit\Sashimono.exe" --mcp
+```
+
+```toml
+# %USERPROFILE%\.codex\config.toml
+[mcp_servers.sashimono]
+command = 'C:\Program Files\Sashimono Edit\Sashimono.exe'
+args = ["--mcp"]
+```
+
 ### AI の道具と操作の台帳
 
 画面で人ができる操作は、AI アシスタントも全部できるようにする（#298） 抜けは場当たりで

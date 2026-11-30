@@ -1,0 +1,250 @@
+"""標準入出力の MCP の JSON-RPC（#559 :mod:`sashimono.external.mcp`）
+
+道具の持ち主は偽物にして、話し方だけを見る 繋ぎ先のアプリとの中継は ``test_relay.py``
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import threading
+from typing import Any
+
+import pytest
+
+from sashimono.external.mcp import (
+    INTERNAL_ERROR,
+    INVALID_PARAMS,
+    INVALID_REQUEST,
+    METHOD_NOT_FOUND,
+    PARSE_ERROR,
+    PROTOCOL_VERSIONS,
+    UNAVAILABLE,
+    BackendError,
+    McpServer,
+)
+
+TOOL = {"name": "get_project", "description": "作品", "inputSchema": {"type": "object"}}
+
+
+class FakeBackend:
+    def __init__(self, *, reachable: bool = True) -> None:
+        self.reachable = reachable
+        self.calls: list[tuple[str, object]] = []
+        self.hellos = 0
+
+    def hello(self) -> None:
+        self.hellos += 1
+        if not self.reachable:
+            raise BackendError(UNAVAILABLE, "Sashimono Edit が起動していません")
+
+    def list_tools(self) -> list[dict[str, Any]]:
+        return [TOOL]
+
+    def call_tool(self, name: str, arguments: object) -> dict[str, Any]:
+        self.calls.append((name, arguments))
+        if name == "boom":
+            raise RuntimeError("壊れた")
+        if name == "missing":
+            raise BackendError(INVALID_PARAMS, "そんな操作はありません: missing")
+        return {"content": [{"type": "text", "text": "読んだ"}], "isError": False}
+
+
+def _serve(
+    lines: list[object | bytes], backend: FakeBackend, *, max_bytes: int = 10_000
+) -> tuple[int, list[dict[str, Any]]]:
+    raw = b"".join(
+        (line if isinstance(line, bytes) else json.dumps(line).encode("utf-8")) + b"\n"
+        for line in lines
+    )
+    out = io.BytesIO()
+    code = McpServer(backend, name="sashimono", version="0.0.0", max_bytes=max_bytes).serve(
+        io.BytesIO(raw), out
+    )
+    return code, [json.loads(line) for line in out.getvalue().splitlines()]
+
+
+def _request(request_id: int, method: str, params: dict[str, Any] | None = None) -> object:
+    message: dict[str, Any] = {"jsonrpc": "2.0", "id": request_id, "method": method}
+    if params is not None:
+        message["params"] = params
+    return message
+
+
+def _by_id(replies: list[dict[str, Any]]) -> dict[object, dict[str, Any]]:
+    return {reply.get("id"): reply for reply in replies}
+
+
+INITIALIZE = _request(1, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}})
+
+
+class TestHandshake:
+    def test_initialize_answers_the_asked_version_and_tools_only(self) -> None:
+        """版を取り違えると、Claude Code や Codex が繋いだ直後に切る"""
+        code, replies = _serve([INITIALIZE], FakeBackend())
+        assert code == 0
+        result = replies[0]["result"]
+        assert result["protocolVersion"] == "2025-06-18"
+        assert result["capabilities"] == {"tools": {"listChanged": False}}
+        assert result["serverInfo"]["name"] == "sashimono"
+
+    def test_an_unknown_version_gets_the_newest(self) -> None:
+        """知らない版をそのまま返すと、受けていない形で話すことになる"""
+        message = _request(1, "initialize", {"protocolVersion": "1999-01-01"})
+        _, replies = _serve([message], FakeBackend())
+        assert replies[0]["result"]["protocolVersion"] == PROTOCOL_VERSIONS[0]
+
+    def test_an_unreachable_app_is_reported_and_the_server_ends(self) -> None:
+        """アプリが居ないのに繋がったふりをすると、外の AI が空の一覧のまま探し回る"""
+        code, replies = _serve(
+            [INITIALIZE, _request(2, "tools/list")], FakeBackend(reachable=False)
+        )
+        assert code == 1
+        assert len(replies) == 1
+        assert replies[0]["error"]["code"] == UNAVAILABLE
+        assert "起動していません" in replies[0]["error"]["message"]
+
+    def test_notifications_and_ping(self) -> None:
+        """知らせに答えると、相手は知らない id の答えとして会話を切る"""
+        _, replies = _serve(
+            [
+                INITIALIZE,
+                {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {}},
+                _request(2, "ping"),
+            ],
+            FakeBackend(),
+        )
+        assert [reply["id"] for reply in replies] == [1, 2]
+        assert replies[1]["result"] == {}
+
+
+class TestTools:
+    def test_list_and_call(self) -> None:
+        """一覧と呼び出しの形が仕様と違うと、外の AI が道具を見つけられない"""
+        backend = FakeBackend()
+        _, replies = _serve(
+            [
+                INITIALIZE,
+                _request(2, "tools/list"),
+                _request(3, "tools/call", {"name": "get_project", "arguments": {"a": 1}}),
+                _request(4, "tools/call", {"name": "get_project"}),
+            ],
+            backend,
+        )
+        answers = _by_id(replies)
+        assert answers[2]["result"] == {"tools": [TOOL]}
+        assert answers[3]["result"]["content"][0]["text"] == "読んだ"
+        # 引数を省いたら空の object で呼ぶ（仕様では省ける）
+        assert backend.calls == [("get_project", {"a": 1}), ("get_project", {})]
+
+    def test_an_unknown_tool_is_an_invalid_params_error(self) -> None:
+        """知らない道具を結果として返すと、名前の誤りが道具の失敗に見える"""
+        _, replies = _serve(
+            [INITIALIZE, _request(2, "tools/call", {"name": "missing"})], FakeBackend()
+        )
+        assert _by_id(replies)[2]["error"]["code"] == INVALID_PARAMS
+
+    def test_a_call_without_a_name_is_refused(self) -> None:
+        """名前の無い呼び出しを通すと、持ち主へ None の名前が渡って落ちる"""
+        backend = FakeBackend()
+        _, replies = _serve([INITIALIZE, _request(2, "tools/call", {})], backend)
+        assert _by_id(replies)[2]["error"]["code"] == INVALID_PARAMS
+        assert backend.calls == []
+
+    def test_a_broken_backend_answers_and_keeps_serving(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """答えずに落ちると、外の AI は答えの来ない問いで待ち続ける"""
+        _, replies = _serve(
+            [
+                INITIALIZE,
+                _request(2, "tools/call", {"name": "boom"}),
+                _request(3, "tools/call", {"name": "get_project"}),
+            ],
+            FakeBackend(),
+        )
+        answers = _by_id(replies)
+        assert answers[2]["error"]["code"] == INTERNAL_ERROR
+        assert "result" in answers[3]
+        assert "壊れた" in capsys.readouterr().err
+
+
+class TestBrokenInput:
+    def test_broken_json_is_a_parse_error_and_the_next_line_is_read(self) -> None:
+        """壊れた 1 行で終わると、外の AI の誤り 1 つで繋ぎ直しになる"""
+        _, replies = _serve([INITIALIZE, b"{broken", _request(2, "ping")], FakeBackend())
+        assert replies[1] == {
+            "jsonrpc": "2.0",
+            "id": None,
+            "error": {"code": PARSE_ERROR, "message": replies[1]["error"]["message"]},
+        }
+        assert replies[2]["id"] == 2
+
+    def test_a_leading_bom_is_ignored(self) -> None:
+        """PowerShell から流すと頭に BOM が付く 読めないと最初の initialize で繋がらない"""
+        line = "﻿" + json.dumps(INITIALIZE)
+        _, replies = _serve([line.encode("utf-8")], FakeBackend())
+        assert replies[0]["result"]["protocolVersion"] == "2025-06-18"
+
+    def test_a_line_over_the_limit_is_skipped_whole(self) -> None:
+        """途中で読むのをやめると、残りの半分を次の 1 通として読んで断り続ける"""
+        huge = _request(2, "tools/call", {"name": "get_project", "arguments": {"x": "あ" * 5000}})
+        backend = FakeBackend()
+        _, replies = _serve([INITIALIZE, huge, _request(3, "ping")], backend, max_bytes=1000)
+        assert replies[1]["id"] is None
+        assert replies[1]["error"]["code"] == INVALID_REQUEST
+        assert "大きすぎます" in replies[1]["error"]["message"]
+        assert replies[2]["id"] == 3
+        # 大きすぎた呼び出しは道具を動かしていない
+        assert backend.calls == []
+
+    def test_batches_and_non_rpc_messages_are_refused(self) -> None:
+        """束を受けると、仕様の版によって答え方が変わる"""
+        _, replies = _serve(
+            [INITIALIZE, [_request(2, "ping")], {"id": 3, "method": "ping"}, _request(4, "nope")],
+            FakeBackend(),
+        )
+        assert replies[1]["error"]["code"] == INVALID_REQUEST
+        assert replies[2] == {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "error": {"code": INVALID_REQUEST, "message": replies[2]["error"]["message"]},
+        }
+        assert replies[3]["error"]["code"] == METHOD_NOT_FOUND
+
+    def test_params_must_be_an_object(self) -> None:
+        """配列の params を通すと、名前を引く所で落ちる"""
+        _, replies = _serve(
+            [INITIALIZE, {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": [1]}],
+            FakeBackend(),
+        )
+        assert replies[1]["error"]["code"] == INVALID_PARAMS
+
+
+def test_a_slow_call_does_not_hold_up_ping() -> None:
+    """送る前の確かめを待つ道具が、ほかの答え（ping）まで止めると、外の AI が切る"""
+    release = threading.Event()
+    answered = threading.Event()
+
+    class SlowBackend(FakeBackend):
+        def call_tool(self, name: str, arguments: object) -> dict[str, Any]:
+            assert release.wait(30)
+            return super().call_tool(name, arguments)
+
+    class Stream(io.BytesIO):
+        def write(self, data: Any) -> int:
+            written = super().write(data)
+            if b'"id": 3' in bytes(data):
+                answered.set()
+                release.set()
+            return written
+
+    lines = [INITIALIZE, _request(2, "tools/call", {"name": "get_project"}), _request(3, "ping")]
+    raw = b"".join(json.dumps(line).encode() + b"\n" for line in lines)
+    out = Stream()
+    McpServer(SlowBackend(), name="s", version="0").serve(io.BytesIO(raw), out)
+    assert answered.is_set()
+    ids = [json.loads(line)["id"] for line in out.getvalue().splitlines()]
+    # ping は待っている呼び出しより先に答えている
+    assert ids == [1, 3, 2]
