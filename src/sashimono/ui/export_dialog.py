@@ -54,6 +54,7 @@ from sashimono.engine.encode import (
     build_settings,
     chosen_range,
     export_target,
+    exporter,
     format_named,
     format_of,
     has_sound,
@@ -496,7 +497,15 @@ class ExportDialog(QDialog):
 
     def _show_unsettled(self) -> None:
         """時間切れで分からないままのエンコーダを、確かめ直す釦と一緒に出す 無ければ隠す"""
-        names = [] if self._chosen_format.audio_only else unsettled()
+        # 今の形式で確かめる候補に絞る 絞らないと、MP4 で間に合わなかった NVENC が WebM でも
+        # 出て、押しても WebM の候補だけを確かめるので印が消えない（PR #565 の CodeRabbit の指摘）
+        chosen = self._chosen_format
+        if chosen.audio_only:
+            names: list[str] = []
+        elif chosen.video == VIDEO_WEB:
+            names = unsettled(exporter.WEB_VIDEO_CODECS)
+        else:
+            names = unsettled(exporter.VIDEO_CODEC_PREFERENCE)
         # 確かめている間は押せなくする 押すと同じ確かめを裏でもう 1 つ待つだけになる
         self._recheck.setEnabled(not self.checking_codecs)
         if names:

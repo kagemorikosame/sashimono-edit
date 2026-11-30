@@ -32,6 +32,7 @@ __all__ = [
     "copy_atomic",
     "expect_now",
     "fill_atomic",
+    "find_aside",
     "held_for_update",
     "restore_aside",
     "write_atomic",
@@ -515,31 +516,55 @@ def restore_aside(path: Path) -> Path | None:
     元の名前があれば何もしない（戻せずに残した物は人が決める :func:`_put_back`）
     いくつも残っていれば一番新しい物を戻す 別の書き手が今まさに退けている所と重ならないよう、
     呼ぶ側は作品の錠（別の窓が開いていないこと）を確かめてから呼ぶ
+    退けた物がリンク（作品へのリンクを保存した）でも、リンクのまま戻す 戻さないと元の名前が
+    空のまま残り、次の書き込みが無い物として上書きの断りを通り抜ける
+    """
+    path = Path(path)
+    # 別の手が同じ時に戻したら、次の候補で試し直す 試し直さないと、先に戻された候補の
+    # 改名の失敗を「戻せない」と読んで、残った候補を名前の無いまま残す
+    while (found := find_aside(path)) is not None:
+        try:
+            _rename_new(found, path)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return None
+        return found
+    return None
+
+
+def find_aside(path: Path) -> Path | None:
+    """元の名前が無く、退けた物だけが残っていれば、戻す候補（一番新しい物）を返す 触らない
+
+    試すだけで何も変えない ``--dry-run`` は戻したときと同じ判断（上書きか・何を読むか）を
+    これで行う（PR #565 の CodeRabbit の指摘 試しでファイルの名前を変えない）
     """
     path = Path(path)
     if os.path.lexists(path):
         return None
     head = f"{_scratch_head(path.name)}."
+    newest: tuple[int, Path] | None = None
     try:
         with os.scandir(path.parent) as entries:
-            found = [
-                Path(entry.path)
-                for entry in entries
-                if entry.name.startswith(head)
-                and entry.name.endswith(ASIDE_SUFFIX)
-                and _MARK.fullmatch(entry.name[len(head) : -len(ASIDE_SUFFIX)]) is not None
-                and entry.is_file(follow_symlinks=False)
-            ]
+            for entry in entries:
+                if not (
+                    entry.name.startswith(head)
+                    and entry.name.endswith(ASIDE_SUFFIX)
+                    and _MARK.fullmatch(entry.name[len(head) : -len(ASIDE_SUFFIX)]) is not None
+                ):
+                    continue
+                try:
+                    if not (entry.is_symlink() or entry.is_file(follow_symlinks=False)):
+                        continue
+                    stamp = entry.stat(follow_symlinks=False).st_mtime_ns
+                except OSError:
+                    # 並べた後に別の手が戻した・消した 残りの候補で決める
+                    continue
+                if newest is None or stamp > newest[0]:
+                    newest = (stamp, Path(entry.path))
     except OSError:
         return None
-    if not found:
-        return None
-    newest = max(found, key=lambda candidate: candidate.stat(follow_symlinks=False).st_mtime_ns)
-    try:
-        _rename_new(newest, path)
-    except OSError:
-        return None
-    return newest
+    return None if newest is None else newest[1]
 
 
 def _is_leftover(name: str, target: str) -> bool:

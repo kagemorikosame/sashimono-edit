@@ -209,3 +209,87 @@ class TestUnreadableSound:
         )
         assert outcome.status == "refused", outcome.message
         assert outcome.exit is Exit.REFUSED
+
+
+class TestTheReviewFollowUps:
+    """PR #565 の 2 回目のレビューの指摘"""
+
+    def test_a_dry_run_does_not_rename_a_leftover(self, cli: Run, made: Path) -> None:
+        """試しは退けた作品を戻さずに読み、名前も変えない 変えると試しのつもりでファイルが動く"""
+        before = made.read_bytes()
+        aside = _aside(made)
+        outcome = cli("run", made, "add_track", "--overwrite", "--dry-run")
+        assert outcome.status == "ok", outcome.message
+        assert outcome.project is not None and outcome.project["changed"] is True
+        assert not made.exists()
+        assert aside.read_bytes() == before
+
+    def test_a_dry_run_counts_a_leftover_as_the_project(self, cli: Run, made: Path) -> None:
+        # 退けた作品を無い物として試すと、試しは通って本番だけ上書きで断られる
+        aside = _aside(made)
+        outcome = cli("new", made, "--dry-run")
+        assert outcome.status == "refused"
+        assert aside.exists() and not made.exists()
+
+    def test_a_linked_project_is_put_back_as_a_link(self, made: Path, tmp_path: Path) -> None:
+        """作品へのリンクを退けた後に止まっても、リンクのまま戻す 戻さないと名前が空のまま残る"""
+        link = tmp_path / "作業" / "リンク.sme"
+        try:
+            link.symlink_to(made)
+        except OSError:
+            pytest.skip("この機械ではリンクを作れない（開発者モードか管理者が要る）")
+        aside = _aside(link)
+        assert restore_unplaced(link) == aside
+        assert link.is_symlink()
+        assert link.resolve() == made.resolve()
+
+    def test_a_leftover_taken_by_someone_else_moves_on_to_the_next(
+        self, made: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 並べた後に別の手が先に戻すと、その候補の改名は「無い」で落ちる 落ちたまま諦めると、
+        # 残った候補が名前の無いまま残り、読み込みも起動も止まる
+        older = _aside(made)
+        newer = made.with_name(f"{made.name}.fedcba98{atomic.ASIDE_SUFFIX}")
+        newer.write_bytes(older.read_bytes())
+        real = atomic._rename_new
+        taken: list[Path] = []
+
+        def someone_else_first(source: Path, destination: Path) -> None:
+            if not taken:
+                taken.append(source)
+                source.unlink()
+                raise FileNotFoundError(source)
+            real(source, destination)
+
+        monkeypatch.setattr(atomic, "_rename_new", someone_else_first)
+        restored = restore_unplaced(made)
+        assert restored is not None and restored != taken[0]
+        assert made.exists()
+
+    def test_a_result_place_that_cannot_be_checked_is_an_input_error(
+        self, made: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        # 権限の無いフォルダで止まると、JSON を返さずに終了コード 1（不具合）で落ちる
+        from sashimono.cli import commands
+
+        def denied(_path: Path) -> object:
+            raise PermissionError("見る権限が無い")
+
+        monkeypatch.setattr(commands, "expect_now", denied)
+        code = main(["--json-out", str(made.with_name("結果.json")), "ops"])
+        assert code == int(Exit.IO)
+        assert json.loads(capsys.readouterr().out)["status"] == "io_error"
+
+    def test_a_project_place_that_cannot_be_checked_is_an_input_error(
+        self, cli: Run, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 書く先を見る所の失敗も同じ 作品に何も書いていないのに不具合と読まれる
+        from sashimono.cli import commands
+
+        def denied(_path: Path) -> object:
+            raise PermissionError("見る権限が無い")
+
+        monkeypatch.setattr(commands, "expect_now", denied)
+        outcome = cli("new", tmp_path / "新しい.sme")
+        assert outcome.status == "io_error"
+        assert outcome.exit is Exit.IO

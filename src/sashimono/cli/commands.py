@@ -60,7 +60,7 @@ from sashimono.core.io.atomic import (
 )
 from sashimono.core.io.bounded import read_bounded
 from sashimono.core.io.locks import HeldLock, hold_new, others_holding
-from sashimono.core.io.recovery import project_presence_dir, restore_unplaced
+from sashimono.core.io.recovery import project_presence_dir, restore_unplaced, unplaced
 from sashimono.core.io.serialize import (
     LEGACY_SUFFIXES,
     SUFFIX,
@@ -265,6 +265,20 @@ class ResultFile:
 
 
 def _plan_result(options: argparse.Namespace) -> ResultFile | None:
+    """``--json-out`` を確かめる 見る所で起きた入出力の失敗は 5 で返し、コマンドは動かさない
+
+    拾わないと、権限の無いフォルダを渡しただけで終了コード 1（不具合）で落ちる
+    （PR #565 の CodeRabbit の指摘）
+    """
+    try:
+        return _plan_result_checked(options)
+    except (UsageError, RefusalError):
+        raise
+    except OSError as exc:
+        raise InputError(f"結果の書き先を確かめられません: {options.json_out} ({exc})") from exc
+
+
+def _plan_result_checked(options: argparse.Namespace) -> ResultFile | None:
     """``--json-out`` を動かす前に確かめる 作品と同じ場所・前からあるファイルは断る
 
     確かめずに最後に書くと、``--json-out 作品.sme info 作品.sme`` で作品が結果の JSON に
@@ -340,14 +354,35 @@ class _Target:
 
 
 def _plan_target(raw: Path, *, overwrite: bool, dry_run: bool) -> _Target:
+    """書く先を確かめる 見る所で起きた入出力の失敗（権限の無いフォルダなど）は 5 で返す
+
+    拾わないと、作品に何も書いていないのに終了コード 1（不具合）で落ちる
+    """
+    try:
+        return _plan_target_checked(raw, overwrite=overwrite, dry_run=dry_run)
+    except (UsageError, RefusalError, InputError):
+        raise
+    except OSError as exc:
+        raise InputError(f"書く先を確かめられません: {raw} ({exc})") from exc
+
+
+def _plan_target_checked(raw: Path, *, overwrite: bool, dry_run: bool) -> _Target:
     path = Path(raw).absolute()
     if path.suffix.lower() != SUFFIX:
         raise UsageError(f"作品は {SUFFIX} の名前で書きます: {path}")
     if path.is_dir():
         raise UsageError(f"書く先がフォルダです: {path}")
     # 書く先が前の保存の途中で止まって空なら、先に戻す 戻さずに書くと、新しい作品として
-    # 書いてしまい、退けた前の作品が名前の無いまま残る
-    restore_unplaced(path)
+    # 書いてしまい、退けた前の作品が名前の無いまま残る 試し（--dry-run）は名前を変えず、
+    # 戻したときと同じに、前の作品がある物として上書きかを決める
+    if dry_run:
+        if unplaced(path) is not None and not overwrite:
+            raise RefusalError(
+                f"書く先に、前の保存の途中で退けた作品が残っています: {path}"
+                " 上書きするなら --overwrite を付けます（試しなので名前は戻していません）"
+            )
+    else:
+        restore_unplaced(path)
     # 身元を先に覚え、その身元で上書きかを決める 有るかを見てから覚えると、その間に置かれた
     # 作品を許していない上書きで退ける（PR #565 の CodeRabbit の指摘） リンクは辿らずに
     # 見るので、行き先の無いリンクも「有る」として --overwrite が要る（書くとリンクごと替わる）
@@ -425,13 +460,21 @@ class Context:
     preferences: Preferences = field(default_factory=Preferences)
     cache: CacheStore | None = None
 
-    def host(self, path: Path) -> HeadlessHost:
+    def host(self, path: Path, *, dry_run: bool = False) -> HeadlessHost:
+        """作品を読む ``dry_run`` なら、退けた作品を戻さずにそちらから読む（名前を変えない）"""
         source = Path(path).absolute()
         # 前の保存（画面か CLI）が途中で止まって元の名前が空なら、退けた名前から戻してから読む
         # 戻さないと入出力の失敗（5）になり、作品が消えたように見える（PR #565）
-        restore_unplaced(source)
         try:
-            project = load_project(source, relative_first=self.preferences.media_relative_first)
+            if dry_run:
+                read_from = unplaced(source) or source
+            else:
+                restore_unplaced(source)
+                read_from = source
+        except OSError as exc:
+            raise InputError(f"作品を確かめられません: {source} ({exc})") from exc
+        try:
+            project = load_project(read_from, relative_first=self.preferences.media_relative_first)
         except ProjectFileError as exc:
             raise InputError(str(exc)) from exc
         return HeadlessHost(project, path=source, preferences=self.preferences, cache=self.cache)
@@ -474,7 +517,7 @@ def _edit(
         else None
     )
     with _holding(target):
-        host = context.host(source)
+        host = context.host(source, dry_run=options.dry_run)
         reply = REGISTRY.call(name, arguments, HeadlessInvoke(host))
         outcome = _from_reply(reply, command, name)
         changed = host.is_modified
@@ -592,7 +635,7 @@ def _save(options: argparse.Namespace, context: Context) -> Outcome:
         Path(options.output), overwrite=options.overwrite, dry_run=options.dry_run
     )
     with _holding(target):
-        host = context.host(source)
+        host = context.host(source, dry_run=options.dry_run)
         if not options.dry_run:
             _write(host, target)
         outcome = Outcome(str(Status.OK), "save", value={"path": str(target.path)})

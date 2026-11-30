@@ -34,6 +34,7 @@ from sashimono.core import userdirs
 from sashimono.core.io.atomic import (
     STALE_WRITING_SECONDS,
     WRITING_SUFFIX,
+    find_aside,
     held_for_update,
     restore_aside,
     write_atomic,
@@ -69,6 +70,7 @@ __all__ = [
     "state_usage",
     "tidy_orphans",
     "trim_state",
+    "unplaced",
 ]
 
 #: 1 つのプロジェクトについて残すバックアップの数
@@ -574,6 +576,13 @@ def restore_unplaced(path: Path, root: Path | None = None) -> Path | None:
     if others_holding(project_presence_dir(path, root)):
         return None
     return restore_aside(path)
+
+
+def unplaced(path: Path, root: Path | None = None) -> Path | None:
+    """:func:`restore_unplaced` が戻すはずの物 何も変えない（試しの判断に使う）"""
+    if others_holding(project_presence_dir(path, root)):
+        return None
+    return find_aside(path)
 
 
 def project_presence_dir(target: Path, root: Path | None = None) -> Path:

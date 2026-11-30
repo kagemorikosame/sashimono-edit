@@ -295,3 +295,25 @@ def test_rechecking_blocks_export_until_the_list_is_back(
     finally:
         gate.set()
         dialog.deleteLater()
+
+
+def test_the_unsettled_note_follows_the_chosen_format(
+    probe_here: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # MP4 で間に合わなかった NVENC を WebM でも出すと、押しても WebM の候補だけを確かめ印が残る
+    import time
+
+    from tests.ui.export_codecs import settled
+
+    monkeypatch.setattr(exporter, "VIDEO_CODEC_PREFERENCE", ("h264_nvenc", "libx264"))
+    encoders.remember(encoders.ProbeMemory(verdicts=(("libx264", True),)))
+    encoders._unsettled["h264_nvenc"] = (1, time.monotonic())
+    dialog = settled(ExportDialog(Project.create(ProjectSettings())))
+    try:
+        assert dialog.unsettled_shown
+        monkeypatch.setattr(export_dialog, "available_web_codecs_now", lambda _p: ["libvpx-vp9"])
+        dialog.select_format("webm")
+        settled(dialog)
+        assert not dialog.unsettled_shown
+    finally:
+        dialog.deleteLater()
