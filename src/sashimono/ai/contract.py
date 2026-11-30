@@ -54,6 +54,7 @@ __all__ = [
     "Registry",
     "Reply",
     "Status",
+    "allowing",
     "check_arguments",
     "finish",
     "read_only",
@@ -510,9 +511,27 @@ class Registry:
 
 
 def read_only(operation: Operation) -> bool:
-    """読み取りだけの操作か 外の受け口の 1 段目（#559）はこれだけを出す
+    """区分が読み取りで、人に尋ねない操作か
 
+    外の受け口に出す物を決めるには足りない 区分の読み取りは「作品を変えない（確かめの窓が
+    要らない）」だけで、選択・再生ヘッド・人と分け合うコピーの置き場（``copy_clips``）・解析の
+    始まりのように、作品の外の状態を変える道具も入る 外に出すときは :func:`allowing` で、
+    状態を変えないと確かめた名前に絞る
     人に尋ねる道具（ask_user）は区分が読み取りでも外す 尋ねる窓はアプリの中の会話にしか
     出せず、外から呼ぶと答えの来ない問いで待ち続ける
     """
     return operation.safety is Safety.READ_ONLY and not operation.asks
+
+
+def allowing(names: Iterable[str]) -> Callable[[Operation], bool]:
+    """``names`` に挙げた読み取りの操作だけを出す ``exposed`` に渡す
+
+    区分（:func:`read_only`）も合わせて見る 挙げた名前の操作を後から変える操作に変えても、
+    外の受け口へ黙って出ないように
+    """
+    chosen = frozenset(names)
+
+    def exposed(operation: Operation) -> bool:
+        return operation.name in chosen and read_only(operation)
+
+    return exposed

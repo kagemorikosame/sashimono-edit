@@ -72,13 +72,22 @@ def _text(records: list[dict[str, Any]]) -> str:
     return json.dumps(records, ensure_ascii=False, indent=1, sort_keys=True) + "\n"
 
 
+def _write(text: str) -> None:
+    """仮のファイルへ書いてから置き換える
+
+    並べて走らせたほかの試験に書きかけの写しを見せない"""
+    partial = CATALOG.with_name(f"{CATALOG.name}.{os.getpid()}.tmp")
+    partial.write_text(text, encoding="utf-8", newline="\n")
+    partial.replace(CATALOG)
+
+
 class TestCatalog:
     def test_the_operations_match_the_recorded_catalog(self) -> None:
         """切り出しで操作の名前・説明・スキーマ・安全の印が変わると、AI と外の受け口が
         前と同じ呼び方で呼べなくなるか、確かめの窓や送る前の同意を通らずに動く"""
         records = current()
         if os.environ.get("SASHIMONO_WRITE_OPERATION_CATALOG"):
-            CATALOG.write_text(_text(records), encoding="utf-8", newline="\n")
+            _write(_text(records))
         recorded = json.loads(CATALOG.read_text(encoding="utf-8"))
         assert [entry["name"] for entry in records] == [entry["name"] for entry in recorded], (
             "操作の名前か並びが写しと違います"
@@ -88,6 +97,6 @@ class TestCatalog:
 
     def test_the_catalog_is_written_in_a_stable_form(self) -> None:
         # 書き方が揺れると、中身が同じでも書き直すたびに差分が出て、本当の変化が埋もれる
-        assert CATALOG.read_text(encoding="utf-8") == _text(
-            json.loads(CATALOG.read_text(encoding="utf-8"))
-        )
+        # 1 度だけ読む 書き直しを並べて走らせたとき、2 度読むと別の版どうしを比べてしまう
+        text = CATALOG.read_text(encoding="utf-8")
+        assert text == _text(json.loads(text))

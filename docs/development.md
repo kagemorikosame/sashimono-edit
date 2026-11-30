@@ -456,7 +456,7 @@ HTTP の要求）に寄せず、操作の名前・引数の JSON Schema・結果
 | 段 | 受け持つ所 | すること |
 |---|---|---|
 | 1 読む | 受け口 | 要求を操作の名前と引数の辞書に直す |
-| 2 登録 | `Registry`（`operations.REGISTRY`） | 名前から `Operation` を引く 受け口が出す操作は `exposed` で絞る（#559 は `contract.read_only`） 出していない操作は名前を知っていても知らない名前と同じ文で断る |
+| 2 登録 | `Registry`（`operations.REGISTRY`） | 名前から `Operation` を引く 受け口が出す操作は `exposed` で絞る（#559 は `contract.allowing(operations.QUIET_READS)` 区分が読み取りでも選択やコピーの置き場を変える道具があるので、変えないと確かめた名前に絞る） 出していない操作は名前を知っていても知らない名前と同じ文で断る |
 | 3 検証 | `check_arguments` | 引数が object か・`required` があるか・知らない引数が無いかをスキーマで見る 値の型と範囲は操作の handler が直し方を書いて断る |
 | 4 実行と承認 | `EditorBridge.invoke`（`Invoke` の形で渡す） | 確かめの窓・送る前の同意（#342）・取り消しの段・編集画面のスレッドの順番 受け口に同じ処理を書かない |
 | 5 返す | 受け口 | `Reply`（`status` `value` `message`）を自分の形へ直す |
@@ -486,11 +486,15 @@ HTTP の要求）に寄せず、操作の名前・引数の JSON Schema・結果
 - 道具のソースを読む見張り（ファイルを書かない・消す命令を数える・真偽を `bool()` で読まない）は
   `ops/` の下も読む 分野を足しても並べ直さずに済むよう、フォルダから集める
 
-`Operation.schema` は OpenAPI の Schema Object としてそのまま使える（#507 で確かめた）
+`Operation.schema` は OpenAPI 3.1 の Schema Object としてそのまま使える（#507 で確かめた）
+FastAPI が作る仕様書は 3.1 なので、そのまま入れてよい
 
 - 使っている語は `type` `description` `properties` `required` `additionalProperties` `items`
-  `enum` `minItems` `maxItems` `maxLength` だけで、OpenAPI 3.0 と 3.1 で意味が同じ
-  `type` の配列・`null`・`const`・`$ref` は使っていない（`tests/ai/test_contract.py` が見張る）
+  `enum` `minItems` `maxItems` `maxLength` だけ `type` の配列・`null`・`const`・`$ref` は
+  使っていない（`tests/ai/test_contract.py` が見張る）
+- 3.0 へはそのままでは出せない 引数の無い操作（`get_project` など `schema({})`）は `required: []`
+  を持ち、3.0 の土台の JSON Schema は空の `required` を認めない 3.0 で出すときは、書き出す所で
+  空の `required` を省いた写しを作る（AI の道具のスキーマは変えない）
 - どの操作も引数の頂は `additionalProperties: false` の object で、JSON Schema 2020-12 として正しい
 - 名前は `[a-z][a-z0-9_]*` なので、そのまま `operationId` と TypeScript のメソッドの名前にできる
 - 型を書いていない欄が 2 つある（`set_param` と `set_clip_property` の `value` 数・文字・真偽・

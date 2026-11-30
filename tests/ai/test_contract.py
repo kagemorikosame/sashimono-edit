@@ -22,13 +22,14 @@ from sashimono.ai.contract import (
     Registry,
     Reply,
     Status,
+    allowing,
     check_arguments,
     read_only,
     run,
     spec_of,
 )
 from sashimono.ai.host import EditorHost, ToolError
-from sashimono.ai.operations import OPERATIONS, REGISTRY, find_operation
+from sashimono.ai.operations import OPERATIONS, QUIET_READS, REGISTRY, find_operation
 from sashimono.ai.ops import subtitles
 from sashimono.ai.ops.common import STRUCTURE, schema, string
 from sashimono.ai.outbound import ASKED, Outbound, SendChoice
@@ -208,9 +209,9 @@ class TestSpecs:
 
 
 class TestReadOnlyExposure:
-    def test_only_reading_operations_are_shown(self) -> None:
-        """外の受け口の 1 段目（#559）に変える操作が混ざると、確かめの窓の出ない外から
-        作品を変えられる 質問の道具が混ざると、答えの来ない問いで待ち続ける"""
+    def test_read_only_leaves_out_writing_and_asking(self) -> None:
+        """区分で絞る所が変える操作を通すと、確かめの窓の出ない外から作品を変えられる
+        質問の道具が混ざると、答えの来ない問いで待ち続ける"""
         shown = {spec.name for spec in REGISTRY.specs(read_only)}
         expected = {
             operation.name
@@ -224,8 +225,51 @@ class TestReadOnlyExposure:
 
     def test_a_writing_operation_cannot_be_called_by_name(self) -> None:
         # 名前を知っていれば呼べると、一覧に出さないだけの見せかけの守りになる
-        reply = REGISTRY.call("set_subtitle_text", {}, _never, read_only)
+        reply = REGISTRY.call("set_subtitle_text", {}, _never, allowing(QUIET_READS))
         assert reply.status is Status.UNKNOWN
+
+    def test_reads_that_change_shared_state_are_not_shown(self) -> None:
+        """copy_clips は区分が読み取りでも、人と分け合うコピーの置き場を書き換える 外から
+        呼べると、人が次に Ctrl+V したとき自分のコピーではなく外の AI のクリップが貼られる
+        選択と再生ヘッドを動かす道具も同じく、人の見ている画面を外から変えてしまう"""
+        exposed = allowing(QUIET_READS)
+        shown = {spec.name for spec in REGISTRY.specs(exposed)}
+        assert "get_project" in shown
+        for name in ("copy_clips", "select_clips", "seek", "detect_scenes", "ask_user"):
+            assert name not in shown
+            assert REGISTRY.call(name, {}, _never, exposed).status is Status.UNKNOWN
+
+    def test_every_quiet_read_is_a_registered_read(self) -> None:
+        # 綴りを違えると、出したつもりの道具が出ない 変える道具に変わったら黙って出さない
+        for name in QUIET_READS:
+            operation = REGISTRY.find(name)
+            assert operation is not None, name
+            assert read_only(operation), name
+
+    @pytest.mark.parametrize("name", sorted(QUIET_READS))
+    def test_a_quiet_read_changes_nothing(self, host: FakeHost, name: str) -> None:
+        """出してよいと挙げた道具が作品・選択・再生ヘッド・コピーの置き場のどれかを変えると、
+        外から読んだだけで人の編集画面が変わる"""
+        clip = host.document.project.timeline.tracks[0].clips[0].id
+        host.select_clip(clip)
+        before = (
+            host.document.project,
+            host.document.undo_label,
+            host.playhead,
+            host.selected_clips,
+            host.clipboard,
+            host.active_scene,
+        )
+        _operation(name)(host, {})
+        after = (
+            host.document.project,
+            host.document.undo_label,
+            host.playhead,
+            host.selected_clips,
+            host.clipboard,
+            host.active_scene,
+        )
+        assert after == before
 
 
 class TestSubtitleModule:
@@ -262,11 +306,16 @@ def _call_on_ai_thread(
     """外の受け口のつもりで、AI のスレッドから名前で呼ぶ このスレッドは画面のスレッドの役"""
     done = threading.Event()
     box: dict[str, Reply] = {}
+    errors: list[BaseException] = []
     seen: list[Approval] = []
 
     def call() -> None:
         try:
             box["reply"] = REGISTRY.call(name, arguments, bridge.invoke)
+        except BaseException as exc:
+            # 契約が包まない例外（作りの誤り）は試験の本体で投げ直す 捨てると box が空のまま
+            # KeyError で落ち、どの道具のどんな例外かが記録に残らない
+            errors.append(exc)
         finally:
             done.set()
 
@@ -283,6 +332,8 @@ def _call_on_ai_thread(
     threading.Thread(target=call, daemon=True).start()
     wait_until(done.is_set, f"{name} の呼び出し", step=step)
     bridge.pump()
+    if errors:
+        raise errors[0]
     return box["reply"], seen
 
 
@@ -358,6 +409,8 @@ class TestThroughTheBridge:
 #: OpenAPI 3.0 の Schema Object と 3.1（JSON Schema 2020-12）の両方で同じ意味になる語
 #: これより外の語（type の配列・null・const・$ref・prefixItems など）は 3.0 と 3.1 で書き方が違い、
 #: FastAPI の版や TypeScript の型を作る道具によって読み方が割れる 使うなら書き出し方を決めてから
+#: 語の意味はそろうが、値の決まりは 3.0 の方が狭い（空の required を認めない） 3.0 へ出すときは
+#: 書き出す所で空の required を省く（docs/development.md） ここで見るのは 3.1 へそのまま出せること
 PORTABLE_KEYWORDS = frozenset(
     {
         "type",
@@ -390,6 +443,33 @@ def _schema_objects(node: object, path: str) -> list[tuple[str, dict[str, Any]]]
     if isinstance(node.get("additionalProperties"), dict):
         found += _schema_objects(node["additionalProperties"], f"{path}{{}}")
     return found
+
+
+def _check_openapi_31(document: dict[str, Any]) -> None:
+    """OpenAPI 3.1 の文書として要る物がそろっているかを見る
+
+    仕様書の検査の道具（openapi-spec-validator）は依存に入れていないので、3.1 の決まりの
+    うち、ここで組む形が外しうる所を自分で見る 入っていれば、その道具でも全体を確かめる
+    """
+    assert re.fullmatch(r"3\.1\.\d+", document["openapi"])
+    info = document["info"]
+    assert isinstance(info.get("title"), str) and info["title"]
+    assert isinstance(info.get("version"), str) and info["version"]
+    ids = []
+    for path, item in document["paths"].items():
+        assert path.startswith("/"), path
+        for method, operation in item.items():
+            assert method in {"get", "put", "post", "delete", "patch"}, path
+            ids.append(operation["operationId"])
+            schema = operation["requestBody"]["content"]["application/json"]["schema"]
+            assert isinstance(schema, dict), path
+    # operationId は文書の中で 1 つずつ 重なると型を作る道具がメソッドを上書きする
+    assert len(set(ids)) == len(ids)
+    try:
+        from openapi_spec_validator import validate  # type: ignore[import-not-found]
+    except ImportError:
+        return
+    validate(document)
 
 
 class TestOpenApi:
@@ -427,7 +507,11 @@ class TestOpenApi:
     def test_a_document_can_be_built_from_the_specs(self) -> None:
         """仕様書の 1 本は操作 1 つ スキーマをそのまま本文に入れて組めることを見る
         組むたびにスキーマを書き換える作りにすると、AI の道具と HTTP の引数が食い違う"""
-        document: dict[str, Any] = {"openapi": "3.1.0", "paths": {}}
+        document: dict[str, Any] = {
+            "openapi": "3.1.0",
+            "info": {"title": "Sashimono Edit", "version": "0"},
+            "paths": {},
+        }
         for spec in REGISTRY.specs():
             body = {"content": {"application/json": {"schema": spec.input_schema}}}
             document["paths"][f"/operations/{spec.name}"] = {
@@ -438,4 +522,6 @@ class TestOpenApi:
                     "x-sashimono-gate": str(spec.gate),
                 }
             }
+        # 操作が抜けると、HTTP から呼べない操作が黙って生まれる
         assert len(document["paths"]) == len(OPERATIONS)
+        _check_openapi_31(document)

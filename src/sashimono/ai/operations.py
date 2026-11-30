@@ -590,6 +590,7 @@ __all__ = [
     "MAX_WAIT_SECONDS",
     "NARRATION_MODEL",
     "OPERATIONS",
+    "QUIET_READS",
     "REGISTRY",
     "Choice",
     "Continue",
@@ -15052,6 +15053,28 @@ OPERATIONS: tuple[Operation, ...] = (
 #: 受け口（アプリの中の MCP・外の MCP #559・CLI #505・HTTP #507）が操作を引く登録
 #: 名前が重なれば、ここで読み込みが落ちる（:class:`~sashimono.ai.contract.Registry`）
 REGISTRY = Registry(OPERATIONS)
+
+#: 外の受け口へ出してよい読み取り（#559 の 1 段目は作品の情報とクリップの一覧を読む）
+#: 区分が読み取りの道具には、選択・再生ヘッド・人と分け合うコピーの置き場（copy_clips）・
+#: 解析の始まりを変える物もあるので、区分では絞らず名前で挙げる 挙げたのは handler が編集画面の
+#: 値を読むだけで、何も書き換えないと読んで確かめた物（tests/ai/test_contract.py が動かして見る）
+#: 足すときも、作品・選択・再生ヘッド・コピーの置き場・裏の仕事を変えないかを確かめてから
+QUIET_READS = frozenset(
+    {
+        "get_project",
+        "list_media",
+        "list_tracks",
+        "list_clips",
+        "list_scenes",
+        "list_markers",
+        "list_effects",
+        "get_subtitles",
+        "get_chapters",
+        "get_clip",
+        "get_selection",
+        "get_screen",
+    }
+)
 
 
 def find_operation(name: str) -> Operation | None:

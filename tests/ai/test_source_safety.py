@@ -51,6 +51,7 @@ from typing import Any
 import pytest
 
 import sashimono.ai.bridge
+import sashimono.ai.contract
 import sashimono.ai.operations
 import sashimono.ai.ops
 import sashimono.ai.safety
@@ -302,10 +303,14 @@ def _tool_modules() -> list[ModuleType]:
 
     名前を並べずに ops のフォルダから集める 分野を足すたびに並べ直すと、足し忘れた分野の
     道具が書く・消す命令を使っても、ここの見張りに掛からない
+    契約（contract 操作を動かす ``run`` と ``Operation.start``）と ops の頭（``__init__``
+    iter_modules は子だけを並べる）も入れる 外すと、どの操作も通る所に書く命令が入っても見えない
     """
     package = sashimono.ai.ops
     return [
         sashimono.ai.operations,
+        sashimono.ai.contract,
+        package,
         *(
             importlib.import_module(f"{package.__name__}.{info.name}")
             for info in pkgutil.iter_modules(package.__path__)
@@ -314,7 +319,12 @@ def _tool_modules() -> list[ModuleType]:
 
 
 def _tool_source() -> ast.Module:
-    """道具のコードを 1 つの木にまとめる 呼ぶ関数の名前はモジュールをまたいで重ならない"""
+    """道具のコードを 1 つの木にまとめる
+
+    まとめた木では関数を名前で見分けるので、同じ名前の関数がモジュールをまたいで 2 つあると
+    片方の記録が上書きされ、数えていない呼び手が見張りを通る 重なりは
+    ``test_tool_functions_have_distinct_names`` が断る
+    """
     return ast.Module(
         body=[node for module in _tool_modules() for node in _source(module).body],
         type_ignores=[],
@@ -406,6 +416,18 @@ class TestCounted:
         writing = called & (_WRITING_CALLS | {f"os.{name}" for name in ("replace", "rename")})
         writing |= {name for name in called if name.startswith("shutil.")}
         assert writing == set()
+
+    def test_tool_functions_have_distinct_names(self) -> None:
+        # 重なると、まとめた木で後の関数が先の記録を上書きし、書く口を呼ぶ数えていない関数が
+        # 見張りを通る（呼び手の集合でも 1 つにまとまる）
+        names = [
+            node.name
+            for module in _tool_modules()
+            for node in _source(module).body
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)
+        ]
+        repeated = sorted({name for name in names if names.count(name) > 1})
+        assert repeated == [], f"モジュールをまたいで同じ名前の関数があります: {repeated}"
 
     def test_tools_only_remove_what_was_counted(self) -> None:
         # 壊れると、数えていない消す命令を道具が使い、確かめていない物（素材のファイルの
