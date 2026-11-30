@@ -29,7 +29,7 @@ if TYPE_CHECKING:
     from sashimono.ui.main_window import MainWindow
     from sashimono.ui.splash import SplashChoices, StartupSplash
 
-__all__ = ["ADD_ON_CHECK_FLAG", "IMPORT_CHECK_FLAG", "SELF_CHECK_FLAG", "main"]
+__all__ = ["ADD_ON_CHECK_FLAG", "CLI_FLAG", "IMPORT_CHECK_FLAG", "SELF_CHECK_FLAG", "main"]
 
 #: 画面を出さずに、同梱した部品が動くかだけを確かめる
 SELF_CHECK_FLAG = "--self-check"
@@ -39,6 +39,8 @@ IMPORT_CHECK_FLAG = "--import-check"
 #: 画面を出さずに、後から入れる部品を導入ボタンと同じ入れ方で渡した置き場へ入れ、読んでみる
 #: 配る zip の確かめが使う（:mod:`sashimono.addon_check`） ネットにつなぐ
 ADD_ON_CHECK_FLAG = "--add-on-check"
+#: 画面を出さずに作品を作り編集する（:mod:`sashimono.cli` #505） 後ろの引数は CLI のコマンド
+CLI_FLAG = "--cli"
 
 
 def import_check(places: str, modules: list[str], write: Callable[[str], None] = print) -> int:
@@ -164,6 +166,13 @@ def main(argv: list[str] | None = None) -> int:
         from sashimono.selfcheck import main as self_check
 
         return self_check()
+
+    # 画面を出さずに作品を作り編集する（#505） 編集画面の起動（置き場の引き継ぎ・更新の入れ替え・
+    # 起動画面）より前に分ける それらは画面の起動のためで、端末から打つたびに走らせない
+    if list(arguments[1:2]) == [CLI_FLAG]:
+        from sashimono.cli import main as cli
+
+        return cli(arguments[2:])
 
     return _start_editor(arguments)
 

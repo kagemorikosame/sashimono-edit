@@ -1,0 +1,592 @@
+"""画面を出さない CLI（#505）
+
+端末やバッチから作品を作り、素材を読み、操作を 1 つ動かして書く そのどこで失敗しても、
+元の作品を失わないことと、結果の JSON と終了コードで何が起きたかを見分けられることを見る
+画面（MainWindow）で開いた結果と同じになるかは ``test_cli_gui.py`` が見る
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from collections.abc import Callable, Iterator
+from pathlib import Path
+
+import pytest
+
+import sashimono
+from sashimono import app
+from sashimono.ai.contract import Gate
+from sashimono.ai.operations import REGISTRY
+from sashimono.cli import commands
+from sashimono.cli import host as host_module
+from sashimono.cli.commands import Context, Exit, Outcome, execute, main, refusal_for
+from sashimono.cli.host import HEADLESS_REFUSAL
+from sashimono.core.io import atomic
+from sashimono.core.io.locks import hold_new
+from sashimono.core.io.recovery import project_presence_dir
+from sashimono.core.io.serialize import load_project
+from sashimono.core.timebase import FrameRate
+from sashimono.engine.cache.store import CacheStore
+from sashimono.engine.decode import probe_media
+from tests.media_fixtures import make_silent_gap
+
+SOURCE = Path(sashimono.__file__).resolve().parents[1]
+
+Run = Callable[..., Outcome]
+
+
+@pytest.fixture
+def cli(tmp_path: Path) -> Run:
+    """CLI を同じプロセスで 1 回走らせる 波形の控えは試験ごとの置き場へ書く"""
+    context = Context(cache=CacheStore(tmp_path / "cache"))
+
+    def run(*argv: str | Path) -> Outcome:
+        outcome, _ = execute([str(entry) for entry in argv], context)
+        return outcome
+
+    return run
+
+
+@pytest.fixture
+def work(tmp_path: Path) -> Path:
+    folder = tmp_path / "作業"
+    folder.mkdir()
+    return folder
+
+
+@pytest.fixture
+def gap(media_dir: Path) -> Path:
+    """前後に音があり真ん中が 2 秒無音の 6 秒の WAV 無音カットの相手"""
+    return make_silent_gap(media_dir, "cli_gap.wav")
+
+
+@pytest.fixture
+def made(cli: Run, work: Path) -> Path:
+    """CLI で作った空の作品"""
+    path = work / "作品.sme"
+    assert cli("new", path).status == "ok"
+    return path
+
+
+@pytest.fixture
+def with_gap(cli: Run, made: Path, gap: Path) -> Path:
+    """無音のある音を 1 本置いた作品"""
+    outcome = cli("import", made, gap, "--overwrite")
+    assert outcome.status == "ok", outcome.message
+    return made
+
+
+def _media_id(cli: Run, path: Path) -> str:
+    outcome = cli("info", path)
+    assert outcome.status == "ok", outcome.message
+    assert isinstance(outcome.value, dict)
+    rows = outcome.value["media"]["media"]
+    return str(rows[0]["media_id"])
+
+
+def _scraps(folder: Path) -> list[str]:
+    """書きかけと退けた物 失敗した後に残っていれば片付け損ね"""
+    return sorted(
+        entry.name
+        for entry in folder.iterdir()
+        if entry.name.endswith((atomic.WRITING_SUFFIX, atomic.ASIDE_SUFFIX))
+    )
+
+
+def _kept(folder: Path) -> list[Path]:
+    """上書きの前に残した作品（名前.before-時刻.sme）"""
+    return sorted(folder.glob("*.before-*.sme"))
+
+
+class TestTheCoreAlone:
+    def test_the_core_makes_saves_and_reads_a_project_without_qt(self, tmp_path: Path) -> None:
+        """コアの作成・コマンド・保存・読み込みが Qt を読まずに動くか（#505 の最初の一歩）
+
+        コアが Qt を読むようになると、CLI は画面の部品を読まないと作品を 1 つも作れなくなる
+        別のプロセスで見る（この試験のプロセスは conftest がもう Qt を読んでいる）
+        """
+        script = (
+            "import sys\n"
+            "from pathlib import Path\n"
+            "from sashimono.core.commands import AddTrack, Document\n"
+            "from sashimono.core.io.serialize import load_project, save_project\n"
+            "from sashimono.core.model import Project, Track, TrackKind\n"
+            "document = Document(Project.create())\n"
+            "document.execute(AddTrack(Track(TrackKind.VIDEO, 'V1')))\n"
+            "path = Path(sys.argv[1])\n"
+            "save_project(document.project, path)\n"
+            "assert len(load_project(path).timeline.tracks) == 1\n"
+            "print(sorted(m for m in sys.modules if m.startswith(('PySide6', 'shiboken6'))))\n"
+        )
+        result = _python(["-c", script, str(tmp_path / "コア.sme")], tmp_path)
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == "[]"
+
+    def test_the_cli_entry_does_not_read_qt_until_a_command_runs(self, tmp_path: Path) -> None:
+        """アプリの入口が ``--cli`` で読む所（sashimono.cli）が軽いままか
+
+        重い部品（操作の一覧と Qt）まで読むと、アプリの入口の試験が守っている「一番上で Qt を
+        読まない」が CLI の道から崩れる
+        """
+        script = (
+            "import sys\nimport sashimono.cli\n"
+            "print(sorted(m for m in sys.modules if m.startswith(('PySide6', 'sashimono.ai'))))\n"
+        )
+        result = _python(["-c", script], tmp_path)
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == "[]"
+
+
+class TestNew:
+    def test_a_new_project_is_written(self, cli: Run, work: Path) -> None:
+        # 作ったと答えて何も書いていないと、続く import が「開けない」で止まる
+        path = work / "新しい.sme"
+        outcome = cli("new", path, "--width", "1280", "--height", "720", "--fps", "29.97")
+        assert outcome.status == "ok", outcome.message
+        assert outcome.exit is Exit.OK
+        project = load_project(path)
+        assert (project.settings.width, project.settings.height) == (1280, 720)
+        assert project.settings.frame_rate == FrameRate(30000, 1001)
+        assert outcome.project is not None and outcome.project["written"] is True
+
+    def test_an_existing_file_is_not_overwritten(self, cli: Run, made: Path) -> None:
+        # 既定で上書きすると、同じ名前で new を打っただけで作業した作品が空になる
+        before = made.read_bytes()
+        outcome = cli("new", made)
+        assert outcome.status == "refused"
+        assert outcome.exit is Exit.REFUSED
+        assert "--overwrite" in outcome.message
+        assert made.read_bytes() == before
+        assert _kept(made.parent) == []
+
+    def test_overwriting_keeps_the_previous_project_beside(self, cli: Run, made: Path) -> None:
+        # 上書きを許しても前の作品は消さない 消すと打ち間違いの 1 回で作業を失う
+        before = made.read_bytes()
+        outcome = cli("new", made, "--overwrite", "--width", "640", "--height", "480")
+        assert outcome.status == "ok", outcome.message
+        kept = _kept(made.parent)
+        assert len(kept) == 1
+        assert kept[0].read_bytes() == before
+        assert outcome.project is not None and outcome.project["kept"] == str(kept[0])
+
+    def test_a_dry_run_writes_nothing(self, cli: Run, work: Path) -> None:
+        # 試しに打っただけでファイルができると、次の本番の new が上書きで断られる
+        path = work / "試し.sme"
+        outcome = cli("new", path, "--dry-run")
+        assert outcome.status == "ok"
+        assert outcome.dry_run is True
+        assert not path.exists()
+
+    def test_half_a_size_is_refused_by_the_operation(self, cli: Run, work: Path) -> None:
+        # 片方だけの大きさを黙って既定で埋めると、頼んだのと違う大きさの作品ができる
+        # 文は操作（new_project）の物をそのまま返す（受け口ごとに文を作らない）
+        path = work / "半端.sme"
+        outcome = cli("new", path, "--width", "640")
+        assert outcome.status == "refused"
+        assert "width と height" in outcome.message
+        assert not path.exists()
+
+    def test_a_name_that_is_not_a_project_is_an_argument_error(self, cli: Run, work: Path) -> None:
+        # .sme でない名前で書くと、画面の〔開く…〕の窓に出ず、作ったのに見つけられない
+        outcome = cli("new", work / "作品.txt")
+        assert outcome.status == "invalid"
+        assert outcome.exit is Exit.INVALID
+        assert not (work / "作品.txt").exists()
+
+
+class TestImportAndInfo:
+    def test_imported_media_is_listed(self, cli: Run, with_gap: Path, gap: Path) -> None:
+        # 読み込んだと答えて作品に入っていないと、続く run の media_id が見つからない
+        outcome = cli("info", with_gap)
+        assert outcome.status == "ok", outcome.message
+        assert isinstance(outcome.value, dict)
+        rows = outcome.value["media"]["media"]
+        assert [row["path"] for row in rows] == [str(gap)]
+        assert outcome.value["project"]["duration_frames"] == 180
+        assert outcome.value["missing_media"] == []
+
+    def test_import_in_place_needs_overwrite(self, cli: Run, made: Path, gap: Path) -> None:
+        # 読んだ作品へ黙って書き戻すと、試しに打っただけで作品が変わる
+        before = made.read_bytes()
+        outcome = cli("import", made, gap)
+        assert outcome.status == "refused"
+        assert made.read_bytes() == before
+
+    def test_import_to_another_name_leaves_the_source_alone(
+        self, cli: Run, made: Path, gap: Path
+    ) -> None:
+        # -o で別の名前へ書いたのに元の作品まで書き換えると、元に戻す先が無くなる
+        before = made.read_bytes()
+        output = made.with_name("読み込んだ.sme")
+        outcome = cli("import", made, gap, "-o", output)
+        assert outcome.status == "ok", outcome.message
+        assert made.read_bytes() == before
+        assert len(load_project(output).media) == 1
+
+    def test_a_missing_file_is_refused_and_nothing_is_written(
+        self, cli: Run, made: Path, work: Path
+    ) -> None:
+        # 無いファイルを読み込んだことにすると、見つからない素材が 1 本入った作品が残る
+        before = made.read_bytes()
+        outcome = cli("import", made, work / "無い.wav", "--overwrite")
+        assert outcome.status == "refused"
+        assert "ファイルがありません" in outcome.message
+        assert made.read_bytes() == before
+        assert _kept(made.parent) == []
+
+    def test_media_that_went_missing_is_reported(
+        self, cli: Run, made: Path, gap: Path, work: Path
+    ) -> None:
+        # 素材が消えた作品を「問題無し」と読むと、書き出してから音が無いことに気付く
+        copied = work / "消える.wav"
+        shutil.copyfile(gap, copied)
+        assert cli("import", made, copied, "--overwrite").status == "ok"
+        copied.unlink()
+        outcome = cli("info", made)
+        assert outcome.status == "ok"
+        assert isinstance(outcome.value, dict)
+        assert len(outcome.value["missing_media"]) == 1
+        assert outcome.value["media"]["media"][0]["missing"] is True
+
+
+class TestRun:
+    def test_jet_cut_cuts_the_silence(self, cli: Run, with_gap: Path) -> None:
+        # 無音カットが CLI で動かないと、定型の編集を端末から再現する目標（#505）に届かない
+        media_id = _media_id(cli, with_gap)
+        outcome = cli(
+            "run", with_gap, "jet_cut", "--args", json.dumps({"media_id": media_id}), "--overwrite"
+        )
+        assert outcome.status == "ok", outcome.message
+        assert isinstance(outcome.value, dict)
+        assert outcome.value["cuts"] == 1
+        assert load_project(with_gap).duration < 180
+        assert len(_kept(with_gap.parent)) == 2
+
+    def test_a_dry_run_answers_but_does_not_write(self, cli: Run, with_gap: Path) -> None:
+        # 試しに動かしただけで作品が詰まると、どこを切るかを確かめる手立てが無い
+        media_id = _media_id(cli, with_gap)
+        before = with_gap.read_bytes()
+        kept = _kept(with_gap.parent)
+        outcome = cli(
+            "run",
+            with_gap,
+            "jet_cut",
+            "--args",
+            json.dumps({"media_id": media_id}),
+            "--overwrite",
+            "--dry-run",
+        )
+        assert outcome.status == "ok", outcome.message
+        assert isinstance(outcome.value, dict) and outcome.value["cuts"] == 1
+        assert outcome.project is not None
+        assert outcome.project["changed"] is True
+        assert outcome.project["written"] is False
+        assert with_gap.read_bytes() == before
+        assert _kept(with_gap.parent) == kept
+
+    def test_editing_a_missing_media_is_refused_and_the_project_stays(
+        self, cli: Run, made: Path, gap: Path, work: Path
+    ) -> None:
+        # 素材が無いのに無音カットを「切る所が無い」と読むと、作品は無傷でも理由が分からない
+        copied = work / "消える.wav"
+        shutil.copyfile(gap, copied)
+        assert cli("import", made, copied, "--overwrite").status == "ok"
+        media_id = _media_id(cli, made)
+        copied.unlink()
+        before = made.read_bytes()
+        outcome = cli(
+            "run", made, "jet_cut", "--args", json.dumps({"media_id": media_id}), "--overwrite"
+        )
+        assert outcome.status == "refused"
+        assert "見つかりません" in outcome.message
+        assert made.read_bytes() == before
+
+    def test_a_read_only_operation_needs_no_overwrite(self, cli: Run, with_gap: Path) -> None:
+        # 読むだけの操作にまで --overwrite を求めると、info 以外で中身を読めない
+        before = with_gap.read_bytes()
+        outcome = cli("run", with_gap, "list_clips")
+        assert outcome.status == "ok", outcome.message
+        assert with_gap.read_bytes() == before
+        assert outcome.project is not None and outcome.project["output"] is None
+
+    @pytest.mark.parametrize(
+        ("arguments", "expected"),
+        [
+            ("{壊れた", "JSON"),
+            ("[1, 2]", "名前と値の組"),
+            ('{"threshold_db": -30}', "足りない引数"),
+            ('{"media_id": "x", "nope": 1}', "知らない引数"),
+        ],
+    )
+    def test_wrong_arguments_are_argument_errors(
+        self, cli: Run, with_gap: Path, arguments: str, expected: str
+    ) -> None:
+        # 引数の誤りを「断られた」と同じ番号で返すと、直せば通るのか直しても通らないのか
+        # 呼んだ側が見分けられない 作品も変えない
+        before = with_gap.read_bytes()
+        outcome = cli("run", with_gap, "jet_cut", "--args", arguments, "--overwrite")
+        assert outcome.status == "invalid", outcome.message
+        assert outcome.exit is Exit.INVALID
+        assert expected in outcome.message
+        assert with_gap.read_bytes() == before
+
+    def test_an_unknown_operation_is_its_own_code(self, cli: Run, work: Path) -> None:
+        # 打ち間違いの名前を「断られた」と返すと、名前を直せば通ることに気付けない
+        # 作品は読まない（無い作品でも名前の誤りを先に返す）
+        outcome = cli("run", work / "無い.sme", "jet_kut")
+        assert outcome.status == "unknown"
+        assert outcome.exit is Exit.UNKNOWN
+        assert "jet_kut" in outcome.message
+
+    def test_arguments_can_come_from_a_file(self, cli: Run, with_gap: Path, work: Path) -> None:
+        # Windows の端末は JSON の引用符を崩しやすい ファイルで渡せないと引数を書けない
+        media_id = _media_id(cli, with_gap)
+        arguments = work / "引数.json"
+        # 書き手のエディタが付ける BOM でも読めるように
+        arguments.write_text(json.dumps({"media_id": media_id}), encoding="utf-8-sig")
+        outcome = cli("run", with_gap, "jet_cut", "--args-file", arguments, "--overwrite")
+        assert outcome.status == "ok", outcome.message
+
+    def test_a_feature_that_needs_the_screen_is_refused_plainly(
+        self, cli: Run, with_gap: Path
+    ) -> None:
+        # 描けない窓口が空の絵や「解析中」を返すと、待っても終わらない答えを返し続ける
+        outcome = cli("run", with_gap, "preview_frame")
+        assert outcome.status == "refused"
+        assert outcome.message.startswith(HEADLESS_REFUSAL)
+
+
+#: 画面が無いと確かめられないので、CLI が既定で断る確かめの種類（#502 の決め）
+REFUSED_GATES = {Gate.EVERY_TIME, Gate.QUESTION, Gate.ASK_FIRST}
+
+
+class TestApproval:
+    @pytest.mark.parametrize("name", [spec.name for spec in REGISTRY.specs()])
+    def test_operations_that_need_a_person_are_refused(self, name: str) -> None:
+        # 取り消せない・尋ねる・外へ出す操作を CLI で通すと、人が確かめないまま上書き保存や
+        # 書き出しが走る 取り消せる編集は打ったコマンドが許可になる（画面の「許可」と同じ）
+        operation = REGISTRY.find(name)
+        assert operation is not None
+        spec = next(spec for spec in REGISTRY.specs() if spec.name == name)
+        needs_person = spec.gate in REFUSED_GATES or operation.frames_elsewhere
+        assert (refusal_for(operation) is not None) == needs_person
+
+    @pytest.mark.parametrize(
+        ("name", "arguments"),
+        [
+            ("save_project", {}),
+            ("save_project_as", {"path": "別名.sme"}),
+            ("new_project", {}),
+            ("ask_user", {"question": "どれ", "options": [{"label": "A"}]}),
+            ("ungroup_clips", {}),
+            ("copy_snapshot", {}),
+            ("export_video", {"path": "出力.mp4"}),
+        ],
+    )
+    def test_refused_operations_leave_the_project_alone(
+        self, cli: Run, made: Path, name: str, arguments: dict[str, object]
+    ) -> None:
+        # --overwrite を付けても断る 付けたのは上書きの許しで、取り消せない操作の許しではない
+        before = made.read_bytes()
+        outcome = cli("run", made, name, "--args", json.dumps(arguments), "--overwrite")
+        assert outcome.status == "refused"
+        assert outcome.exit is Exit.REFUSED
+        assert name in outcome.message
+        assert made.read_bytes() == before
+        assert _kept(made.parent) == []
+        assert sorted(entry.name for entry in made.parent.iterdir()) == [made.name]
+
+    def test_ops_marks_what_the_cli_refuses(self, cli: Run) -> None:
+        # 一覧で断る操作が分からないと、呼んでから断られるまで気付けない
+        outcome = cli("ops")
+        assert outcome.status == "ok"
+        assert isinstance(outcome.value, list)
+        marks = {row["name"]: row["cli"] for row in outcome.value}
+        assert marks["save_project"] == "refused"
+        assert marks["jet_cut"] == "allowed"
+        assert len(marks) == len(REGISTRY)
+
+    def test_one_operation_shows_its_schema(self, cli: Run) -> None:
+        # 引数の形が読めないと、--args に何を書けばよいか分からない スキーマは契約の物そのまま
+        outcome = cli("ops", "--name", "jet_cut")
+        assert outcome.status == "ok"
+        assert isinstance(outcome.value, list)
+        operation = REGISTRY.find("jet_cut")
+        assert operation is not None
+        assert outcome.value[0]["input_schema"] == operation.schema
+
+
+class TestKeepingTheProject:
+    def test_a_broken_project_is_an_input_error(self, cli: Run, work: Path) -> None:
+        # 壊れた作品を空の作品として読むと、そのまま書き戻して中身を失う
+        broken = work / "壊れた.sme"
+        broken.write_text("{壊れた", encoding="utf-8")
+        before = broken.read_bytes()
+        for argv in (("info", broken), ("run", broken, "add_track", "--overwrite")):
+            outcome = cli(*argv)
+            assert outcome.status == "io_error", argv
+            assert outcome.exit is Exit.IO
+        assert broken.read_bytes() == before
+        assert _kept(work) == []
+
+    def test_a_file_that_is_not_a_project_is_an_input_error(self, cli: Run, work: Path) -> None:
+        # 別のアプリの JSON を作品として読むと、上書きで相手のファイルを潰す
+        other = work / "別物.sme"
+        other.write_text(json.dumps({"format": "other"}), encoding="utf-8")
+        outcome = cli("save", other, "-o", work / "写し.sme")
+        assert outcome.status == "io_error"
+        assert not (work / "写し.sme").exists()
+
+    def test_a_missing_project_is_an_input_error(self, cli: Run, work: Path) -> None:
+        # 無い作品を「断られた」と返すと、場所の打ち間違いだと気付けない
+        outcome = cli("info", work / "無い.sme")
+        assert outcome.status == "io_error"
+        assert outcome.exit is Exit.IO
+
+    def test_a_failed_write_keeps_the_previous_project(
+        self, cli: Run, with_gap: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 前の作品を退けた後に新しい名前を付けられなかったら、前の作品を元の名前へ戻す
+        # 戻さないと、書けなかった 1 回で作品が消える
+        before = with_gap.read_bytes()
+        kept = _kept(with_gap.parent)
+
+        def refuse(temporary: Path, path: Path) -> None:
+            del temporary, path
+            raise PermissionError("ウイルス対策が掴んでいる")
+
+        monkeypatch.setattr(atomic, "_place_new", refuse)
+        outcome = cli("run", with_gap, "add_track", "--overwrite")
+        assert outcome.status == "io_error", outcome.message
+        assert outcome.exit is Exit.IO
+        assert with_gap.read_bytes() == before
+        assert _kept(with_gap.parent) == kept
+        assert _scraps(with_gap.parent) == []
+
+    def test_a_project_changed_while_editing_is_not_overwritten(
+        self, cli: Run, made: Path, gap: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 読んでから書くまでの間に別のアプリ（画面の保存など）が書いた中身を潰さない
+        # 潰すと、その人の保存が黙って消える
+        theirs = b'{"written": "by someone else"}'
+        real = probe_media
+
+        def probe_while_someone_saves(path: Path) -> object:
+            made.write_bytes(theirs)
+            return real(path)
+
+        monkeypatch.setattr(host_module, "probe_media", probe_while_someone_saves)
+        outcome = cli("import", made, gap, "--overwrite")
+        assert outcome.status == "refused", outcome.message
+        assert made.read_bytes() == theirs
+        assert _scraps(made.parent) == []
+
+    def test_a_project_open_in_a_window_is_not_written(
+        self, cli: Run, made: Path, gap: Path
+    ) -> None:
+        # 画面で開いている作品へ書くと、後で画面が保存したときに CLI の編集が黙って消える
+        before = made.read_bytes()
+        lock = hold_new(project_presence_dir(made))
+        try:
+            outcome = cli("import", made, gap, "--overwrite")
+        finally:
+            lock.release()
+        assert outcome.status == "refused"
+        assert "開いています" in outcome.message
+        assert made.read_bytes() == before
+
+    def test_the_lock_is_released_after_writing(self, cli: Run, made: Path, gap: Path) -> None:
+        # 錠を残すと、画面で開くたびに「別の窓で開いています」と出続ける
+        assert cli("import", made, gap, "--overwrite").status == "ok"
+        assert cli("import", made, gap, "--overwrite").status == "ok"
+
+    def test_save_writes_a_copy_under_a_new_name(self, cli: Run, with_gap: Path) -> None:
+        # 名前を付けて保存した作品を開き直して中身が違うと、写しを配った相手の所で崩れる
+        copy = with_gap.with_name("写し.sme")
+        outcome = cli("save", with_gap, "-o", copy)
+        assert outcome.status == "ok", outcome.message
+        assert load_project(copy).media == load_project(with_gap).media
+
+
+class TestOutput:
+    def test_argument_errors_come_back_as_json(self, cli: Run) -> None:
+        # argparse のまま文を出して終わると、呼んだプログラムが JSON を読めずに落ちる
+        outcome = cli()
+        assert outcome.status == "invalid"
+        assert outcome.exit is Exit.INVALID
+
+    def test_the_result_goes_to_stdout_and_the_json_file(
+        self, made: Path, work: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        # 窓の exe は端末へ出せないことがある ファイルにも同じ物が無いと結果を受け取れない
+        written = work / "結果.json"
+        code = main(["--json-out", str(written), "info", str(made)])
+        assert code == 0
+        printed = capsys.readouterr().out
+        assert json.loads(printed) == json.loads(written.read_text(encoding="utf-8"))
+        assert json.loads(printed)["status"] == "ok"
+
+    def test_the_app_hands_cli_to_the_cli(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        # 配る exe は 1 つ（Sashimono.exe） --cli で画面を立てると、端末から打つたびに窓が出る
+        def start_editor(arguments: list[str]) -> int:
+            del arguments
+            pytest.fail("--cli なのに編集画面を立てた")
+
+        monkeypatch.setattr(app, "_start_editor", start_editor)
+        code = app.main(["Sashimono.exe", app.CLI_FLAG, "ops", "--name", "get_project"])
+        assert code == 0
+        assert json.loads(capsys.readouterr().out)["value"][0]["name"] == "get_project"
+
+
+def _python(arguments: list[str], home: Path) -> subprocess.CompletedProcess[str]:
+    """本物の Python を子として起こす 本人の置き場を試験の置き場へ向ける
+
+    PYTHONUTF8 は立てない 立てると、端末の文字コード（cp932）で書いてしまう誤りを見逃す
+    """
+    environment = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in ("PYTHONUTF8", "PYTHONIOENCODING")
+    }
+    environment["PYTHONPATH"] = str(SOURCE)
+    environment["APPDATA"] = str(home / "roaming")
+    environment["LOCALAPPDATA"] = str(home / "local")
+    return subprocess.run(
+        [sys.executable, *arguments],
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        env=environment,
+        check=False,
+        timeout=120,
+    )
+
+
+class TestTheProcess:
+    def test_the_exit_code_and_the_json_from_a_real_process(
+        self, made: Path, tmp_path: Path
+    ) -> None:
+        """本物のプロセスの終了コードと標準出力（UTF-8 の JSON）
+
+        日本語の Windows の既定（cp932）で出すと、読む側が UTF-8 で読んだときに文字が崩れて
+        JSON として読めない 終了コードが 0 と 3 で分かれないと、バッチが断りに気付けない
+        """
+        ok = _python(["-m", "sashimono.cli", "info", str(made)], tmp_path)
+        assert ok.returncode == 0, ok.stderr
+        assert json.loads(ok.stdout)["value"]["project"]["name"] == "作品"
+        refused = _python(["-m", "sashimono", "--cli", "run", str(made), "save_project"], tmp_path)
+        assert refused.returncode == int(Exit.REFUSED), refused.stderr
+        assert json.loads(refused.stdout)["status"] == "refused"
+
+
+@pytest.fixture(autouse=True)
+def forget_the_gui_application() -> Iterator[None]:
+    """試験のプロセスでは conftest の QApplication を使う 覚えた物を次の試験へ持ち越さない"""
+    yield
+    commands.gui_application.cache_clear()
