@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import sys
+import uuid
 from collections.abc import Iterator
 from functools import partial
 from pathlib import Path
@@ -20,7 +21,6 @@ from sashimono.external import pipe
 from sashimono.external.mcp import INTERNAL_ERROR, INVALID_PARAMS, UNAVAILABLE, BackendError
 from sashimono.external.pipe import (
     NotRunningError,
-    PipeInUseError,
     PipeServer,
     reply_error,
     reply_ok,
@@ -31,10 +31,10 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def _child(
-    code: str | None, lines: list[dict[str, Any]] | None = None
+    code: str, lines: list[dict[str, Any]] | None = None, *arguments: str
 ) -> subprocess.CompletedProcess[str]:
     environment = {**os.environ, "PYTHONPATH": str(ROOT / "src"), "PYTHONUTF8": "1"}
-    command = [sys.executable, "-c", code] if code else [sys.executable, "-m", "sashimono", "--mcp"]
+    command = [sys.executable, "-c", code, *arguments]
     text = "".join(json.dumps(line, ensure_ascii=False) + "\n" for line in lines or [])
     return subprocess.run(
         command,
@@ -119,9 +119,30 @@ INITIALIZE = {
 }
 
 
+#: 子の入口（``sashimono.app.main`` に ``--mcp``）を、試験ごとの名前のパイプへ向けて起こす
+#: 既定の名前（ユーザーの SID）は、同じ機械で同じユーザーが走らせる物すべてで 1 つ CI の 3.12 と
+#: 3.14 の組や本人のアプリと取り合い、別の送り手の hello が混ざった（PR #564 の CI） 名前を
+#: 変える口は本体に足さず、子の中で名前の関数だけを差し替える
+RELAY_CHILD = (
+    "import sys\n"
+    "from sashimono.external import pipe\n"
+    "pipe.pipe_name = lambda sid=None: sys.argv[1]\n"
+    "from sashimono.app import main\n"
+    "raise SystemExit(main(['sashimono', '--mcp']))\n"
+)
+
+
+def _relay(name: str, lines: list[dict[str, Any]]) -> subprocess.CompletedProcess[str]:
+    return _child(RELAY_CHILD, lines, name)
+
+
+def _test_name() -> str:
+    return f"{pipe.PIPE_PREFIX}test-{uuid.uuid4().hex}"
+
+
 @pytest.fixture
-def default_pipe() -> Iterator[list[dict[str, Any]]]:
-    """``--mcp`` の子が繋ぐ既定の名前で受ける 本人のアプリが受けていれば飛ばす"""
+def app_pipe() -> Iterator[tuple[str, list[dict[str, Any]]]]:
+    """アプリの代わりの受け口 試験ごとの名前で受ける"""
     if not pipe.supported():
         pytest.skip("名前付きパイプは Windows だけ")
     seen: list[dict[str, Any]] = []
@@ -136,31 +157,21 @@ def default_pipe() -> Iterator[list[dict[str, Any]]]:
             return reply_ok({"content": [{"type": "text", "text": "作品"}], "isError": False})
         return reply_ok({"app": "Sashimono Edit"})
 
-    server = PipeServer(handle)
+    server = PipeServer(handle, name=_test_name())
+    server.start()
     try:
-        server.start()
-    except PipeInUseError:
-        pytest.skip("本人の Sashimono Edit が外の AI からの接続を受け付けている")
-    try:
-        yield seen
+        yield server.name, seen
     finally:
         server.stop()
 
 
-#: 既定の名前のパイプを使う試験を同じワーカーに並べる 並べて走らせると、片方の試験が
-#: アプリの有無を確かめる hello がもう片方の受け口へ届き、届いた要求の数が揺れる
-#: （CI の 3.14 で起きた）
-DEFAULT_PIPE = pytest.mark.xdist_group("default-pipe")
-
-
-@DEFAULT_PIPE
-@pytest.mark.skipif(not pipe.supported(), reason="名前付きパイプは Windows だけ")
-def test_the_mcp_flag_relays_to_the_app(default_pipe: list[dict[str, Any]]) -> None:
+def test_the_mcp_flag_relays_to_the_app(app_pipe: tuple[str, list[dict[str, Any]]]) -> None:
     """入口が --mcp を受けないと、外の AI が起こすたびに編集画面がもう 1 つ出る
-    標準出力に JSON 以外が混ざると、外の AI は読めずに切る
+    標準出力に JSON 以外が混ざると、外の AI は読めずに切る 子がアプリへ送る hello は初期化の 1 回
     """
-    completed = _child(
-        None,
+    name, seen = app_pipe
+    completed = _relay(
+        name,
         [
             INITIALIZE,
             {"jsonrpc": "2.0", "method": "notifications/initialized"},
@@ -173,21 +184,16 @@ def test_the_mcp_flag_relays_to_the_app(default_pipe: list[dict[str, Any]]) -> N
     assert replies[1]["result"]["serverInfo"]["name"] == "sashimono"
     assert replies[2]["result"]["tools"][0]["name"] == "get_project"
     assert replies[3]["result"]["content"][0]["text"] == "作品"
-    assert [message["method"] for message in default_pipe] == ["hello", "tools/list", "tools/call"]
+    assert [message["method"] for message in seen] == ["hello", "tools/list", "tools/call"]
 
 
-@DEFAULT_PIPE
 @pytest.mark.skipif(not pipe.supported(), reason="名前付きパイプは Windows だけ")
 def test_the_mcp_flag_without_the_app_says_so_and_ends() -> None:
     """アプリが無いのに待ち続けると、外の AI の起動が上限まで止まる"""
-    try:
-        pipe.request({"method": "hello"})
-    except NotRunningError:
-        pass
-    else:
-        pytest.skip("本人の Sashimono Edit が外の AI からの接続を受け付けている")
-    completed = _child(None, [INITIALIZE, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}])
-    assert completed.returncode == 1
+    completed = _relay(
+        _test_name(), [INITIALIZE, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}]
+    )
+    assert completed.returncode == 1, completed.stderr
     (reply,) = map(json.loads, completed.stdout.splitlines())
     assert reply["id"] == 1
     assert reply["error"]["code"] == UNAVAILABLE
