@@ -10,10 +10,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import replace
-from fractions import Fraction
 from pathlib import Path
-
-import pytest
 
 from sashimono.ai.bridge import EditorBridge
 from sashimono.ai.budget import DEFAULT_IMAGE_EDGE
@@ -811,20 +808,3 @@ def make_loaded(video_media: MediaItem, transcript: Transcript) -> Project:
     track = Track(kind=TrackKind.VIDEO, name="V1")
     base = base.with_timeline(replace(base.timeline, tracks=(track,)))
     return AddClip(track.id, make_clip(0, 300, with_transcript)).apply(base)
-
-
-@pytest.fixture
-def loaded(video_media: MediaItem, transcript: Transcript) -> Project:
-    return make_loaded(video_media, transcript)
-
-
-@pytest.fixture
-def host(loaded: Project, video_media: MediaItem) -> FakeHost:
-    created = FakeHost(loaded)
-    created.probe_result = MediaItem(
-        path=Path("C:/素材/追加.mp4"),
-        duration=Fraction(5),
-        video_streams=video_media.video_streams,
-        audio_streams=video_media.audio_streams,
-    )
-    return created

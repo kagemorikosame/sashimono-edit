@@ -10,7 +10,7 @@ import pytest
 
 from sashimono.core.commands import AddClip, Command, insert_filter, insert_generated
 from sashimono.core.commands.insert import is_effect_track, new_track
-from sashimono.core.io.aliases import Alias, AliasStore, alias_refusal
+from sashimono.core.io.aliases import Alias, AliasStore, alias_refusal, reserved_name
 from sashimono.core.io.serialize import FORMAT_VERSION, ProjectFileError
 from sashimono.core.model import (
     AnimatedValue,
@@ -230,6 +230,15 @@ class TestAliases:
         (tmp_path / "シフトJIS.smea").write_bytes('{"name": "字"}'.encode("cp932"))
         assert [a.name for a in store.all()] == ["残る"]
 
+    def test_crafted_json_does_not_hide_the_others(self, tmp_path: Path) -> None:
+        # 4300 桁を超える数は JSONDecodeError でない ValueError、深い入れ子は RecursionError で来る
+        # （#515） 受けないと、細工した 1 つで〔エイリアス〕の一覧全体が出ない
+        store = AliasStore(tmp_path)
+        store.save(Alias.of("残る", _styled_text()))
+        (tmp_path / "桁.smea").write_text("1" * 5000, "utf-8")
+        (tmp_path / "入れ子.smea").write_text("[" * 100_000, "utf-8")
+        assert [a.name for a in store.all()] == ["残る"]
+
     def test_names_that_fold_to_one_file_are_kept_apart(self, tmp_path: Path) -> None:
         # 使えない文字を置き換えると同じ名前になり、Windows は大文字と小文字も区別しない
         # 同じファイルへ書くと、後から保存した方が前の物を黙って消す
@@ -239,14 +248,23 @@ class TestAliases:
         assert len(paths) == len(names)
         assert sorted(a.name for a in store.all()) == sorted(names)
 
-    @pytest.mark.parametrize("name", ["CON", "nul", "Com1", "LPT1", "aux.txt"])
+    @pytest.mark.parametrize("name", ["CON", "nul", "Com1", "LPT1", "aux.txt", "COM¹", "lpt³.x"])
     def test_windows_device_names_still_save(self, tmp_path: Path, name: str) -> None:
         # CON.smea は Windows が機器として扱い、書き込みが失敗する
         store = AliasStore(tmp_path)
         path = store.save(Alias.of(name, _styled_text()))
+        # 上付きの数字（COM¹ など）も Windows は機器として扱う（#563 の指摘）
+        assert not reserved_name(path.name)
         assert path.stem.split(".")[0].upper() not in {"CON", "NUL", "COM1", "LPT1", "AUX"}
         assert [a.name for a in store.all()] == [name]
         assert store.exists(name)
+
+    @pytest.mark.parametrize("name", ["COM¹", "lpt².txt", "Com³ .sme"])
+    def test_superscript_device_names_are_reserved(self, name: str) -> None:
+        # Windows は上付きの数字の COM と LPT も機器の名前として取っておく 見分けないと、
+        # その名前の作品を持ち出し用パッケージから展開するときに書けずに断る（#563 の指摘）
+        assert reserved_name(name)
+        assert not reserved_name("COM¹¹")
 
     def test_names_that_windows_rejects_still_save(self, tmp_path: Path) -> None:
         # ファイル名に使えない文字で書き込みが失敗すると、その名前ではいつまでも保存できない

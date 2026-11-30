@@ -10,6 +10,7 @@ JSON にしているのは、外部ツールと AI エージェントから素�
 
 from __future__ import annotations
 
+import errno
 import json
 import math
 import os
@@ -22,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from sashimono.core.io.atomic import Expected, copy_atomic, write_atomic
+from sashimono.core.io.bounded import read_bounded
 from sashimono.core.model import (
     AnimatedValue,
     AudioStreamInfo,
@@ -1064,6 +1066,22 @@ def project_to_dict(project: Project, *, base: Path | None = None) -> dict[str, 
     }
 
 
+#: 型を 1 つずつ確かめる検査をすり抜けた壊れた値が、モデルの検査や数の変換で出す例外
+#: 作品・プリセット・エイリアスの読み込みは、どれもこれを ProjectFileError に変える
+#: 所ごとに一覧を持つと、片方だけ足りずに壊れた 1 つで一覧全体が出なくなる（#515 で
+#: プリセットに足りなかった）
+BROKEN_VALUE_ERRORS: tuple[type[Exception], ...] = (
+    ValueError,
+    TypeError,
+    KeyError,
+    IndexError,
+    AttributeError,
+    OverflowError,
+    ZeroDivisionError,
+    RecursionError,
+)
+
+
 def project_from_dict(
     data: object, *, base: Path | None = None, relative_first: bool = False
 ) -> Project:
@@ -1080,16 +1098,7 @@ def project_from_dict(
         return _project_from_dict(data, base, relative_first)
     except ProjectFileError:
         raise
-    except (
-        ValueError,
-        TypeError,
-        KeyError,
-        IndexError,
-        AttributeError,
-        OverflowError,
-        ZeroDivisionError,
-        RecursionError,
-    ) as exc:
+    except BROKEN_VALUE_ERRORS as exc:
         raise ProjectFileError(f"壊れた値がある: {exc}") from exc
 
 
@@ -1203,7 +1212,19 @@ def save_project(
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     base = (relative_to or path.parent).resolve() if relative else None
-    write_atomic(path, json_text(project_to_dict(project, base=base)), durable=True, expect=expect)
+    text = json_text(project_to_dict(project, base=base))
+    size = len(text.encode("utf-8", "surrogatepass"))
+    if size > PROJECT_SIZE_LIMIT:
+        # 開くときの上限を超える作品を書くと、保存は通っても次に開けない 置き換えるので前に
+        # 保存した版も残らず、作品を失う 書く前に断り、前のファイルには触らない（#563 の
+        # CodeRabbit の指摘） 書けないときの約束（OSError）に合わせる
+        raise OSError(
+            errno.EFBIG,
+            f"作品が大きすぎるので保存しません（{PROJECT_SIZE_LIMIT >> 20} MB まで"
+            f"、この作品は {size >> 20} MB） 開くときの上限を超えると、次に開けなくなります",
+            str(path),
+        )
+    write_atomic(path, text, durable=True, expect=expect)
 
 
 #: 形式を上げる前の写しに足す尻（``名前.sme.bak``）
@@ -1241,16 +1262,35 @@ def keep_pre_upgrade_copy(path: Path, source: Path | None = None) -> Path | None
     return copy
 
 
+#: 作品のファイルの大きさの上限 作品はまるごと読んで JSON にするので、上限が無いと
+#: 作品と名乗る巨大なファイル（拡張子を付け替えた動画など）を開くだけでメモリを使い切って落ちる
+#: 持ち出し用パッケージの中の作品も同じ上限で照らす（#515） 字幕と語の時刻を何時間分も
+#: 持つ作品でも数十 MB なので、手で作った作品が届く値ではない
+PROJECT_SIZE_LIMIT = 512 << 20
+
+
 def load_project(path: Path, *, relative_first: bool = False) -> Project:
-    """プロジェクトファイルを読み込む ``relative_first`` は :func:`_media_place` を見る"""
+    """プロジェクトファイルを読み込む ``relative_first`` は :func:`_media_place` を見る
+
+    ファイルの側の事情で読めない物は、どれも :class:`ProjectFileError` にして返す
+    起動のときに渡された作品を開く所（``app.py``）は ProjectFileError しか受けないので、
+    ほかの例外が漏れると、壊れた作品をダブルクリックしただけでソフトが起動しない
+    """
     path = Path(path)
+    limit = PROJECT_SIZE_LIMIT
     try:
-        text = path.read_text(encoding="utf-8")
+        with path.open("rb") as reader:
+            # 大きさは先に見ず、上限の 1 つ先までだけ読む（:mod:`.bounded`）
+            raw = read_bounded(reader, limit)
     except OSError as exc:
         raise ProjectFileError(f"プロジェクトファイルを開けない: {path}") from exc
+    if len(raw) > limit:
+        raise ProjectFileError(f"プロジェクトファイルが大きすぎる（{limit >> 20} MB まで）: {path}")
     try:
-        data = json.loads(text)
-    except (json.JSONDecodeError, RecursionError) as exc:
+        data = json.loads(raw.decode("utf-8"))
+    # UTF-8 でない並び（UnicodeDecodeError）と 4300 桁を超える数は、JSONDecodeError ではない
+    # ValueError で来る（#515 で見つけた） 深すぎる入れ子は RecursionError
+    except (ValueError, RecursionError) as exc:
         raise ProjectFileError(f"JSON として読めない: {path} ({exc})") from exc
 
     project = project_from_dict(data, base=path.parent.resolve(), relative_first=relative_first)

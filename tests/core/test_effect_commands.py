@@ -463,6 +463,19 @@ class TestPresets:
 
         assert [p.name for p in store.all()] == ["よい"]
 
+    @pytest.mark.parametrize(
+        "text",
+        [pytest.param("1" * 5000, id="桁の多い数"), pytest.param("[" * 100_000, id="深い入れ子")],
+    )
+    def test_crafted_json_is_a_file_error(self, store: PresetStore, text: str) -> None:
+        # 4300 桁を超える数は JSONDecodeError でない ValueError、深い入れ子は RecursionError で来る
+        # （#515） 受けないと、管理の画面で選んだ細工した 1 つで知らせではなく落ちる
+        path = store.root / "ユーザー" / f"細工{SUFFIX}"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        with pytest.raises(ProjectFileError, match="JSON"):
+            store.load(path)
+
     def test_missing_directory(self, tmp_path: Path) -> None:
         # 置き場のフォルダがまだ無いときに落ちると、プリセットを作る前の人が一覧を開いただけで止まる
         assert PresetStore(tmp_path / "まだ無い").all() == ()

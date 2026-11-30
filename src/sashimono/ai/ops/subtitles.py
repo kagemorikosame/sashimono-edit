@@ -30,6 +30,7 @@ from sashimono.ai.ops.common import (
     schema,
     string,
     string_items,
+    whole_number,
     whole_within,
 )
 from sashimono.ai.ops.common import (
@@ -224,8 +225,10 @@ def _clean_subtitles(host: EditorHost, arguments: dict[str, Any]) -> object:
         raise ToolError(f"{media.name} にはまだ字幕がありません")
 
     options = CleanupOptions(
-        max_line_chars=int(arguments.get("max_line_chars", 20)),
-        max_lines=int(arguments.get("max_lines", 2)),
+        # 整数で確かめる int() で読むと、配列・辞書・null が素の TypeError で漏れ、2.7 は
+        # 黙って 2 になる（#515 の壊れた引数の試験で見つけた）
+        max_line_chars=whole_number(arguments, "max_line_chars", 20),
+        max_lines=whole_number(arguments, "max_lines", 2),
         punctuation=str(arguments.get("punctuation", "keep")),
     )
     cleaned = clean_transcript(transcript, options)

@@ -208,6 +208,7 @@ def check_writable(
     """
     if not isinstance(raw, str) or not raw.strip():
         raise ToolError("path（書く場所）を文字で渡してください")
+    _refuse_null(raw)
     roots = write_roots(project_path, export_folder)
     if not roots:
         raise ToolError(
@@ -231,8 +232,10 @@ def check_writable(
         candidate = project_path.parent / candidate
     # リンク（シンボリックリンク・ジャンクション）を辿った先で判定する 辿らずに見ると、
     # 作品のフォルダの中に置いたリンクを通って、外のファイルを上書きできてしまう
-    resolved = candidate.resolve()
-    allowed = [root.resolve() for root in roots]
+    resolved = _resolve(candidate)
+    # 根の側も同じく解決の失敗を ToolError にする 根（書き出しのフォルダ）がリンクの輪だと、
+    # 渡した場所が正しくても素の RuntimeError が漏れる（#563 の CodeRabbit の指摘）
+    allowed = [_resolve(root) for root in roots]
     if not any(_inside(resolved, root) for root in allowed):
         places = " / ".join(str(root) for root in allowed)
         raise ToolError(
@@ -240,12 +243,12 @@ def check_writable(
             " ほかの場所へは、人がファイルの窓で選んで保存してもらってください"
         )
     for original in protected:
-        if _same(resolved, original.resolve()) or _same_file(resolved, original):
+        if _same(resolved, _resolved_or_as_is(original)) or _same_file(resolved, original):
             # 元の素材は作品の外の物 上書きすると、取り消しても戻らない（#341）
             raise ToolError(f"元の素材のファイルには書けません: {resolved}")
-    if resolved.is_dir():
+    if _is_dir(resolved):
         raise ToolError(f"フォルダではなくファイルの場所を渡してください: {resolved}")
-    if not resolved.parent.is_dir():
+    if not _is_dir(resolved.parent):
         # フォルダは作らない 作れるようにすると、書ける場所の中へ AI が好きな形の
         # フォルダを増やせる 人が知らない置き場が残る
         raise ToolError(f"フォルダがありません: {resolved.parent}")
@@ -266,6 +269,7 @@ def check_readable(raw: object, *, project_path: Path | None, export_folder: Pat
     """:func:`readable_output` の中身 ホストを持たない試験からも呼べるように分けてある"""
     if not isinstance(raw, str) or not raw.strip():
         raise ToolError("path（調べる動画の場所）を文字で渡してください")
+    _refuse_null(raw)
     roots = write_roots(project_path, export_folder)
     if not roots:
         raise ToolError(
@@ -283,12 +287,14 @@ def check_readable(raw: object, *, project_path: Path | None, export_folder: Pat
                 "作品をまだ保存していないので、相対の場所は使えません 絶対の場所を渡してください"
             )
         candidate = project_path.parent / candidate
-    resolved = candidate.resolve()
-    allowed = [root.resolve() for root in roots]
+    resolved = _resolve(candidate)
+    # 根の側も同じく解決の失敗を ToolError にする 根（書き出しのフォルダ）がリンクの輪だと、
+    # 渡した場所が正しくても素の RuntimeError が漏れる（#563 の CodeRabbit の指摘）
+    allowed = [_resolve(root) for root in roots]
     if not any(_inside(resolved, root) for root in allowed):
         places = " / ".join(str(root) for root in allowed)
         raise ToolError(f"{resolved} は調べられる場所の外です 調べられるのは {places} の中だけです")
-    if not resolved.is_file():
+    if not _is_file(resolved):
         raise ToolError(f"ファイルがありません: {resolved}")
     return resolved
 
@@ -302,6 +308,7 @@ def openable_project(host: EditorHost, raw: object) -> Path:
     """
     if not isinstance(raw, str) or not raw.strip():
         raise ToolError("path（開く作品の場所）を文字で渡してください")
+    _refuse_null(raw)
     roots = write_roots(host.project_path, host.export_folder)
     if not roots:
         raise ToolError(
@@ -319,17 +326,70 @@ def openable_project(host: EditorHost, raw: object) -> Path:
                 "作品をまだ保存していないので、相対の場所は使えません 絶対の場所を渡してください"
             )
         candidate = host.project_path.parent / candidate
-    resolved = candidate.resolve()
-    allowed = [root.resolve() for root in roots]
+    resolved = _resolve(candidate)
+    # 根の側も同じく解決の失敗を ToolError にする 根（書き出しのフォルダ）がリンクの輪だと、
+    # 渡した場所が正しくても素の RuntimeError が漏れる（#563 の CodeRabbit の指摘）
+    allowed = [_resolve(root) for root in roots]
     if not any(_inside(resolved, root) for root in allowed):
         places = " / ".join(str(root) for root in allowed)
         raise ToolError(
             f"{resolved} は開ける場所の外です 開けるのは {places} の中だけです"
             " ほかの作品は人が〔開く…〕の窓で開いてください"
         )
-    if not resolved.is_file():
+    if not _is_file(resolved):
         raise ToolError(f"ファイルがありません: {resolved}")
     return resolved
+
+
+def _refuse_null(raw: str) -> None:
+    """NUL の文字を含む場所を断る
+
+    Windows の場所は NUL で終わる Python は版によって、解決で ValueError を出すか、NUL を
+    含んだまま返す 含んだまま通すと、確かめを抜けた後の書く所で素の例外になる（#515）
+    """
+    if "\x00" in raw:
+        raise ToolError("場所に NUL の文字は使えません 場所をそのまま渡してください")
+
+
+def _resolve(candidate: Path) -> Path:
+    """リンクを辿った場所 解決できない場所（長すぎるなど）は ToolError で断る
+
+    解決の失敗は版と OS によって OSError か ValueError で来る リンクが輪になっていると、
+    Python 3.12 は RuntimeError を出す（#563 の CodeRabbit と Sourcery の指摘） 素のまま漏らすと、
+    AI の渡した変な文字 1 つで、断りの文面が AI へ返らない（#515）
+    """
+    try:
+        return candidate.resolve()
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise ToolError(f"場所として読めません: {candidate} ({exc})") from exc
+
+
+def _resolved_or_as_is(path: Path) -> Path:
+    """元の素材の場所を解決する 解決できなければそのまま（比べはファイルの ID でも行う）"""
+    try:
+        return path.resolve()
+    except (OSError, ValueError, RuntimeError):
+        return path
+
+
+def _is_dir(path: Path) -> bool:
+    """フォルダか 見られない場所（長すぎる名前など）は ToolError で断る
+
+    Linux の Python 3.12 は、解決が通った長すぎる名前でも ``is_dir`` が ENAMETOOLONG を出す
+    （#563 の CodeRabbit の指摘） 素のまま漏らすと、断りの文面が AI へ返らない
+    """
+    try:
+        return path.is_dir()
+    except (OSError, ValueError) as exc:
+        raise ToolError(f"場所として読めません: {path} ({exc})") from exc
+
+
+def _is_file(path: Path) -> bool:
+    """ファイルか 見られない場所は :func:`_is_dir` と同じく ToolError で断る"""
+    try:
+        return path.is_file()
+    except (OSError, ValueError) as exc:
+        raise ToolError(f"場所として読めません: {path} ({exc})") from exc
 
 
 def _key(path: Path) -> str:
@@ -363,3 +423,8 @@ def _same_file(path: Path, original: Path) -> bool:
         return path.samefile(original)
     except OSError:
         return False
+    # Windows の長さの上限を超える場所は ValueError で来る（#515） 同じではないと見なして
+    # 通すと、確かめを抜けた後の書く所で素の例外になるので、読めない場所として断る
+    # （#563 の Sourcery の指摘）
+    except ValueError as exc:
+        raise ToolError(f"場所として読めません: {path} ({exc})") from exc

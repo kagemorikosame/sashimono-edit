@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from sashimono.compat.limits import read_limited
+
 __all__ = ["decode_bytes", "decode_utf16_hex", "encode_utf16_hex", "read_text"]
 
 #: AviUtl1 世代の文字コード Shift_JIS ではなく cp932 を使う
@@ -43,8 +45,11 @@ def decode_bytes(data: bytes) -> tuple[str, str]:
 
 
 def read_text(path: Path) -> tuple[str, str]:
-    """ファイルを読んで ``(本文, 文字コード)`` を返す"""
-    return decode_bytes(Path(path).read_bytes())
+    """ファイルを読んで ``(本文, 文字コード)`` を返す
+
+    大きすぎるファイルは ``OSError`` で断る（:mod:`sashimono.compat.limits` #515）
+    """
+    return decode_bytes(read_limited(Path(path)))
 
 
 def decode_utf16_hex(value: str) -> str:
