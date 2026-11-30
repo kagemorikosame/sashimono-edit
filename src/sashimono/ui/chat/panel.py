@@ -64,7 +64,7 @@ from sashimono.ai.models import EFFORTS, MODELS, effort_for, find_model
 from sashimono.ai.operations import ASK_USER
 from sashimono.ai.outbound import SendAnswer, SendChoice, SendRequest
 from sashimono.ai.plan import RESUME_PROMPT, Stopped
-from sashimono.ai.remote import RemoteAccess, RemoteService
+from sashimono.ai.remote import EXTERNAL_SOURCE, RemoteAccess, RemoteService
 from sashimono.ai.send_log import SendLog, SendLogStore
 from sashimono.ai.session import (
     LIMIT_DETAIL,
@@ -311,6 +311,8 @@ class ChatPanel(QWidget):
         self._external_bridge = EditorBridge(host, send_log=send_log)
         # 窓の答えは画面が覚える（待っている呼び出しは覚えない :meth:`_check_send`）
         self._external_bridge.screen_keeps_answers = True
+        # 送ってよいかの窓に、送り先がアプリの中の Claude ではないと出す
+        self._external_bridge.send_source = EXTERNAL_SOURCE
         self._send_log = send_log
         #: 開けずにいた受け口を次に開き直す時刻（:meth:`_poll`）
         self._remote_retry_at = 0.0
@@ -1026,6 +1028,7 @@ class ChatPanel(QWidget):
             external.pump()
             fresh = EditorBridge(self._host, send_log=self._send_log)
             fresh.screen_keeps_answers = True
+            fresh.send_source = EXTERNAL_SOURCE
             fresh.set_send_choices(preferences.send_choices())
             fresh.ask_each_call = preferences.ai_send_ask_each_call
             # 「アプリを閉じるまで」の答えは受け継ぐ（アプリの中の AI の答えとは混ぜない）

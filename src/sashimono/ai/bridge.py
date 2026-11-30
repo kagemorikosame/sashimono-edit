@@ -354,6 +354,9 @@ class EditorBridge:
         #: 窓の答えを覚えるのは画面か（外の AI の受け口 #559 :meth:`note_send_answer`） 真なら
         #: 待っている AI のスレッドは覚えない 遅れて覚えると、その間に設定で消した答えを書き戻す
         self.screen_keeps_answers = False
+        #: 尋ねているのが外の AI なら、その名乗り（送ってよいかの窓に出す #559）
+        #: アプリの中の AI は空
+        self.send_source = ""
         self._sends_lock = threading.Lock()
         self._send_requests: queue.Queue[SendRequest] = queue.Queue()
         #: 画面が取り出して窓に出している確かめ 中断のときに畳む
@@ -817,6 +820,7 @@ class EditorBridge:
             kinds=tuple(pending),
             samples=samples,
             each_call=self.ask_each_call,
+            source=self.send_source,
         )
         self._send_requests.put(request)
         if self._cancel.is_set():

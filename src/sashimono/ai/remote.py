@@ -33,10 +33,12 @@ from sashimono.external.pipe import (
     supported,
 )
 
-__all__ = ["EXPOSED", "RemoteAccess", "RemoteService", "mcp_tool"]
+__all__ = ["EXPOSED", "EXTERNAL_SOURCE", "RemoteAccess", "RemoteService", "mcp_tool"]
 
 #: アプリの名前 ``hello`` の答えに入れる（外の AI の記録で、どのアプリに繋がったかが分かる）
 APP_NAME = "Sashimono Edit"
+#: 送ってよいかの窓に出す、外の AI の名乗り 繋いだ AI の名前は受け口まで届かないので、繋ぎ方で言う
+EXTERNAL_SOURCE = "MCP で繋いだ AI"
 #: 外の AI に出す操作 一覧と名前での呼び出しの両方をこれで絞る（片方だけだと、一覧に無い
 #: 操作を名前で呼べる）
 EXPOSED = allowing(QUIET_READS)

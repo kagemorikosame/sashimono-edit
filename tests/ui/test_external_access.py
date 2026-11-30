@@ -537,3 +537,57 @@ def test_an_answer_to_a_folded_question_is_not_kept(panel: tuple[ChatPanel, str]
     request.give_up("時間切れ")
     assert not bridge.answer_send(request, SendAnswer.UNTIL_CLOSE)
     assert bridge.answered(Outbound.FILES) is None
+
+
+def test_the_outside_question_names_the_outside_ai_not_anthropic(
+    panel: tuple[ChatPanel, str],
+) -> None:
+    """外の AI の問いの窓に送り先を Anthropic と書くと、本人は Claude へ送るつもりで、繋いだ別の
+    会社の AI へ作品の中身を渡す アプリの中の AI の窓の文は変えない
+    """
+    from PySide6.QtWidgets import QLabel
+
+    from sashimono.ai.remote import EXTERNAL_SOURCE
+    from sashimono.ui.chat.send_consent import SendConsentDialog
+
+    widget, _ = panel
+    widget.apply_preferences(Preferences(ai_external_access=True))
+    bridge = widget._external_bridge
+    operation = find_operation_or_fail("get_project")
+    done = threading.Event()
+
+    def call() -> None:
+        with contextlib.suppress(ToolError):
+            bridge.invoke(operation, {})
+        done.set()
+
+    threading.Thread(target=call, daemon=True).start()
+    taken: list[SendRequest] = []
+
+    def take() -> bool:
+        request = bridge.take_send_request()
+        if request is not None:
+            taken.append(request)
+        return bool(taken)
+
+    try:
+        wait_until(take, "送ってよいかの問い", step=bridge.pump)
+        outside = taken[0]
+        assert outside.source == EXTERNAL_SOURCE
+        text = outside.text()
+        assert "Anthropic" not in text
+        assert f"外の AI（{EXTERNAL_SOURCE}）" in text
+        dialog = SendConsentDialog(outside)
+        try:
+            labels = [label.text() for label in dialog.findChildren(QLabel)]
+            assert any(f"外の AI（{EXTERNAL_SOURCE}）へ" in label for label in labels)
+            assert not any("Anthropic" in label for label in labels)
+        finally:
+            dialog.deleteLater()
+    finally:
+        for request in taken:
+            request.give_up("試験の終わり")
+        wait_until(done.is_set, "呼び出しの終わり", step=bridge.pump)
+    inside = SendRequest(tool="get_project", kinds=(Outbound.FILES,))
+    assert "Anthropic" in inside.text()
+    assert widget._bridge.send_source == ""

@@ -498,6 +498,9 @@ class SendRequest:
     #: 道具の呼び出しごとに尋ねているか（設定） 窓は「アプリを閉じるまで送る」の代わりに
     #: 「今回は送る」を出す
     each_call: bool = False
+    #: 尋ねているのが外の AI（#559）なら、その名乗り アプリの中の AI なら空
+    #: 送り先がアプリの中の Claude ではなく、本人が繋いだ AI の会社になるので、窓の文を書き分ける
+    source: str = ""
     done: threading.Event = field(default_factory=threading.Event)
     answer: SendAnswer | None = None
     #: 答えずに畳んだわけ
@@ -523,8 +526,19 @@ class SendRequest:
             return True
 
     def text(self) -> str:
-        """確かめの窓に出す文"""
-        lines = [f"AI アシスタントが、次の物を {DESTINATION} へ送ろうとしています"]
+        """確かめの窓に出す文
+
+        外の AI（:attr:`source`）が尋ねているときは、送り先がアプリの中の Claude ではないと書く
+        同じ文面のままだと、Anthropic へ送ると思って答えた物が、本人が繋いだ別の会社の AI へ渡る
+        """
+        if self.source:
+            lines = [
+                f"外の AI（{self.source}）が、次の物を受け取ろうとしています",
+                "送り先はアプリの中の AI アシスタント（Claude）ではなく、この PC であなたが繋いだ"
+                "外の AI と、その AI を提供する会社です",
+            ]
+        else:
+            lines = [f"AI アシスタントが、次の物を {DESTINATION} へ送ろうとしています"]
         amounts = {sample.kind: sample.amount for sample in self.samples}
         for kind in self.kinds:
             amount = amounts.get(kind)
@@ -534,10 +548,17 @@ class SendRequest:
                 else f"・{kind.label}: {kind.detail}"
             )
         lines.append(f"使う道具: {self.tool}")
-        lines.append(
-            "送った物の扱いは Anthropic の規約と個人情報の方針によります"
-            " 選んだ答えは 表示 → 設定… の「AI へ送る物」でいつでも変えられます"
-        )
+        if self.source:
+            lines.append(
+                "送った物の扱いは、繋いだ AI を提供する会社の規約と個人情報の方針によります"
+                " Sashimono Edit からは取り消せません 選んだ答えは 表示 → 設定… の"
+                "「AI へ送る物」でいつでも変えられます（アプリの中の AI と同じ設定です）"
+            )
+        else:
+            lines.append(
+                "送った物の扱いは Anthropic の規約と個人情報の方針によります"
+                " 選んだ答えは 表示 → 設定… の「AI へ送る物」でいつでも変えられます"
+            )
         return "\n".join(lines)
 
 
