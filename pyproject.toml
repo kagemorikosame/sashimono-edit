@@ -45,6 +45,10 @@ dev = [
     # 直列では pytest が CI の 9 割以上を占め、1 回に 6 分かかっていた（#239）
     "pytest-xdist>=3.6",
     "hypothesis>=6.100",
+    # 操作の契約（#503）から組んだ OpenAPI の文書を 3.1 として確かめる（tests/ai/test_contract.py）
+    # HTTP の API（#507）の仕様書の元なので、CI のどの版でも必ず走らせる 本体は読まないので配る
+    # zip には入らない
+    "openapi-spec-validator>=0.7",
     "ruff>=0.14",
     "mypy>=1.14",
     # 配る zip を作る（tools/build_package.py） 使う人の機械には入らない

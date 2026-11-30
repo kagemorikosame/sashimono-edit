@@ -37,18 +37,23 @@ from __future__ import annotations
 
 import ast
 import builtins
+import importlib
 import io
 import os
+import pkgutil
 import shutil
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import pytest
 
 import sashimono.ai.bridge
+import sashimono.ai.contract
 import sashimono.ai.operations
+import sashimono.ai.ops
 import sashimono.ai.safety
 import sashimono.ui.main_window
 from sashimono.ai.host import ToolError
@@ -293,6 +298,39 @@ def _source(module: object) -> ast.Module:
     return ast.parse(Path(path).read_text(encoding="utf-8"))
 
 
+def _tool_modules() -> list[ModuleType]:
+    """道具のコードを持つモジュール operations と、分野ごとに切り出した ops の下の全部（#503）
+
+    名前を並べずに ops のフォルダから集める 分野を足すたびに並べ直すと、足し忘れた分野の
+    道具が書く・消す命令を使っても、ここの見張りに掛からない
+    契約（contract 操作を動かす ``run`` と ``Operation.start``）と ops の頭（``__init__``
+    iter_modules は子だけを並べる）も入れる 外すと、どの操作も通る所に書く命令が入っても見えない
+    """
+    package = sashimono.ai.ops
+    return [
+        sashimono.ai.operations,
+        sashimono.ai.contract,
+        package,
+        *(
+            importlib.import_module(f"{package.__name__}.{info.name}")
+            for info in pkgutil.iter_modules(package.__path__)
+        ),
+    ]
+
+
+def _tool_source() -> ast.Module:
+    """道具のコードを 1 つの木にまとめる
+
+    まとめた木では関数を名前で見分けるので、同じ名前の関数がモジュールをまたいで 2 つあると
+    片方の記録が上書きされ、数えていない呼び手が見張りを通る 重なりは
+    ``test_tool_functions_have_distinct_names`` が断る
+    """
+    return ast.Module(
+        body=[node for module in _tool_modules() for node in _source(module).body],
+        type_ignores=[],
+    )
+
+
 def _called_names(tree: ast.Module) -> set[str]:
     names: set[str] = set()
     for node in ast.walk(tree):
@@ -335,7 +373,7 @@ class TestCounted:
     def test_only_the_counted_tools_ask_the_host_to_write(self) -> None:
         # 壊れると、確かめを通らない道具（読む道具や編集の道具）から作品の保存や書き出しを
         # 呼べ、「変更を自動で承認」の人の作品や書き出し先を黙って上書きする
-        tree = _source(sashimono.ai.operations)
+        tree = _tool_source()
         writers = {name for names in _HOST_WRITERS.values() for name in names}
         found: dict[str, set[str]] = {}
         for node in ast.walk(tree):
@@ -362,15 +400,13 @@ class TestCounted:
             assert _callers(_source(sashimono.ui.main_window), shared) == window
             assert tools & set(handlers.values())
         # 本体の中で書く先の身元を採り直さない（確かめの中身の身元で照らす）
-        tree = _source(sashimono.ai.operations)
+        tree = _tool_source()
         for node in ast.walk(tree):
             if isinstance(node, ast.FunctionDef) and node.name in _HOST_WRITERS:
                 called = _called_names(ast.Module(body=node.body, type_ignores=[]))
                 assert "expect_now" not in called, node.name
 
-    @pytest.mark.parametrize(
-        "module", [sashimono.ai.operations, sashimono.ai.bridge, sashimono.ai.safety]
-    )
+    @pytest.mark.parametrize("module", [*_tool_modules(), sashimono.ai.bridge, sashimono.ai.safety])
     def test_no_tool_code_writes_files(self, module: object) -> None:
         # 壊れると、AI の道具が元の素材や作品のファイルを書き換え、「元に戻す」で戻らない
         # 書く道具（保存・書き出し #327）も、ここでは書かずにホストへ頼む（数えた口だけ
@@ -381,10 +417,22 @@ class TestCounted:
         writing |= {name for name in called if name.startswith("shutil.")}
         assert writing == set()
 
+    def test_tool_functions_have_distinct_names(self) -> None:
+        # 重なると、まとめた木で後の関数が先の記録を上書きし、書く口を呼ぶ数えていない関数が
+        # 見張りを通る（呼び手の集合でも 1 つにまとまる）
+        names = [
+            node.name
+            for module in _tool_modules()
+            for node in _source(module).body
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)
+        ]
+        repeated = sorted({name for name in names if names.count(name) > 1})
+        assert repeated == [], f"モジュールをまたいで同じ名前の関数があります: {repeated}"
+
     def test_tools_only_remove_what_was_counted(self) -> None:
         # 壊れると、数えていない消す命令を道具が使い、確かめていない物（素材のファイルの
         # 扱い・中身のある入れ物）を AI が消せる
-        tree = _source(sashimono.ai.operations)
+        tree = _tool_source()
         used = {
             node.id
             for node in ast.walk(tree)

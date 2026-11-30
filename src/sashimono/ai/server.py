@@ -5,7 +5,9 @@
 保存していない状態を AI が触れなくなる
 
 :mod:`sashimono.ai.operations` に並べた操作を、ここで 1 つずつ MCP ツールへ包む
-包む処理は全部同じなので、ツールを足すときに触るのは operations だけで済む
+包む処理は全部同じなので、ツールを足すときに触るのは operations（と分野ごとの
+:mod:`sashimono.ai.ops`）だけで済む 呼び出しは :mod:`sashimono.ai.contract` の
+:func:`~sashimono.ai.contract.run` を通す（外の受け口と同じ検証と断り方 #503）
 
 **SDK の import は関数の中で行う** AI 連携の実行環境は同梱しておらず、
 ソフト内の導入ボタンで後から入れる（計画書 F-9-9） ここで表に import すると、
@@ -24,8 +26,8 @@ if TYPE_CHECKING:
     from claude_agent_sdk.types import McpSdkServerConfig
 
 from sashimono.ai.bridge import EditorBridge
-from sashimono.ai.host import ToolError
-from sashimono.ai.operations import OPERATIONS, ImageResult, Operation
+from sashimono.ai.contract import ImageResult, Operation, run
+from sashimono.ai.operations import OPERATIONS
 from sashimono.ai.plan import PLAN_TOOLS
 from sashimono.ai.sheet import MAX_SHEET_EDGE
 from sashimono.core.io.serialize import json_text
@@ -116,18 +118,15 @@ def _wrap(operation: Operation, bridge: EditorBridge) -> SdkMcpTool[Any]:
 
     async def handler(arguments: dict[str, Any]) -> dict[str, Any]:
         loop = asyncio.get_running_loop()
-        try:
-            # ブリッジの中で UI スレッドの返事を待つ ここで直接待つと、
-            # SDK のメッセージ受信まで止まって中断が効かなくなる
-            result = await loop.run_in_executor(
-                None, lambda: bridge.invoke(operation, dict(arguments))
-            )
-        except ToolError as exc:
-            return _error(str(exc))
-        except (ValueError, KeyError) as exc:
-            # 編集コマンドが弾いた場合 理由はそのまま返す方が次の手を選びやすい
-            return _error(str(exc))
-        return _content(result)
+        # 外の受け口（#559 #505 #507）と同じ契約（検証してからブリッジへ）を通す ここだけ
+        # 別の道にすると、受け口によって引数の確かめや断りの文が食い違う
+        # ブリッジの中で UI スレッドの返事を待つ ここで直接待つと、
+        # SDK のメッセージ受信まで止まって中断が効かなくなる
+        reply = await loop.run_in_executor(None, lambda: run(operation, arguments, bridge.invoke))
+        if not reply.ok:
+            # 断りの理由はそのまま返す方が次の手を選びやすい（編集コマンドが弾いた文も同じ）
+            return _error(reply.message)
+        return _content(reply.value)
 
     return SdkMcpTool(
         name=operation.name,

@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from sashimono.ai import operations
+from sashimono.ai import operations, ops
 from sashimono.ai.host import ToolError
 from sashimono.ai.operations import find_operation
 from tests.ai.conftest import FakeHost
@@ -120,10 +120,12 @@ def test_no_tool_reads_a_flag_with_bool() -> None:
     """壊れると、新しく足した道具が bool() で真偽を読み、文字の "false" を真として
     頼んだのと逆の編集をする（この表に道具を足し忘れても、ここで気付ける）
     """
-    source = Path(operations.__file__).read_text(encoding="utf-8")
+    # 分野ごとに切り出した道具（ops の下 #503）も見る 見ないと、切り出した先で緩く読んでも通る
+    paths = [Path(operations.__file__), *sorted(Path(ops.__file__).parent.glob("*.py"))]
     loose = [
-        number
-        for number, line in enumerate(source.splitlines(), start=1)
+        f"{path.name}:{number}"
+        for path in paths
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1)
         if re.search(r"\bbool\(\s*arguments\b", line)
     ]
     assert loose == [], f"bool(arguments…) で読んでいる行: {loose} _flag_argument で読む"

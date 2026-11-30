@@ -1,0 +1,7756 @@
+[
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "プロジェクトの設定（解像度・fps・長さ）と再生ヘッドの位置、開いているタイムラインの書き出し範囲（work_area 無ければ null）を返す",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "get_project",
+  "name_keys": [
+   "name"
+  ],
+  "preview": {
+   "reader": false,
+   "source": "result",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {},
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "files",
+   "project"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "メディアプールの素材を一覧する media_id はここで得る missing が true の素材はファイルが見つからない（relink_media で付け替える） packed_seconds がある素材は持ち出し用パッケージで入っている区間だけがあり、外を読む編集は断られる 返事は長くなりすぎないよう切って返す 続きがあれば next_offset が付くので、offset にその値を渡して続きを読む 多いときは絞り込みの引数で先に絞る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "list_media",
+  "name_keys": [
+   "name"
+  ],
+  "preview": {
+   "reader": false,
+   "source": "result",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "contains": {
+     "description": "名前に含む言葉で絞る",
+     "type": "string"
+    },
+    "limit": {
+     "description": "いくつ（既定 50 返事が長ければ少なく返す）",
+     "type": "integer"
+    },
+    "offset": {
+     "description": "何件目から（0 から 続きは返事の next_offset）",
+     "type": "integer"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "files",
+   "project"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "タイムラインのトラックを一覧する 返事は長くなりすぎないよう切って返す 続きがあれば next_offset が付くので、offset にその値を渡して続きを読む 多いときは絞り込みの引数で先に絞る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "list_tracks",
+  "name_keys": [],
+  "preview": null,
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "limit": {
+     "description": "いくつ（既定 50 返事が長ければ少なく返す）",
+     "type": "integer"
+    },
+    "offset": {
+     "description": "何件目から（0 から 続きは返事の next_offset）",
+     "type": "integer"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "クリップを一覧する track_id を省くと全トラックが対象 返事は長くなりすぎないよう切って返す 続きがあれば next_offset が付くので、offset にその値を渡して続きを読む 多いときは絞り込みの引数で先に絞る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "list_clips",
+  "name_keys": [
+   "media"
+  ],
+  "preview": {
+   "reader": false,
+   "source": "result",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "from_seconds": {
+     "description": "この秒より後に掛かるクリップだけ（タイムラインの秒）",
+     "type": "number"
+    },
+    "limit": {
+     "description": "いくつ（既定 50 返事が長ければ少なく返す）",
+     "type": "integer"
+    },
+    "offset": {
+     "description": "何件目から（0 から 続きは返事の next_offset）",
+     "type": "integer"
+    },
+    "to_seconds": {
+     "description": "この秒より前に始まるクリップだけ（ちょうどから始まる物は外す）",
+     "type": "number"
+    },
+    "track_id": {
+     "description": "絞り込むトラック",
+     "type": "string"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "files",
+   "project"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "人が選んでいる物 タイムラインのクリップ（clip_id が設定パネルに出ている 1 本）・再生ヘッドの位置・素材一覧で選んでいる素材（media_id）・字幕パネルが出している素材と音声と選んでいる行（subtitles） 「これ」「選んだ」と言われたらまず読む",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "get_selection",
+  "name_keys": [],
+  "preview": null,
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {},
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "人が画面で見ている表示の様子を読む タイムラインに見えている範囲と拡大の度合い・再生しているか・グラフエディタを出しているかと出している値（get_clip にそのまま渡せる）・書き出しと仕上がりの検査の進み具合（人が書き出しの窓で始めた物も） 「見えている所」「今出ているグラフ」と言われたときに読む 読むだけで表示は変えない",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "get_screen",
+  "name_keys": [],
+  "preview": null,
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {},
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "クリップ 1 本の値を、設定パネルとグラフエディタに出ている物と同じだけ読む クリップ自身の欄・不透明度・中身（テキストや図形）の値・縁取りの層・エフェクトの値（触っていない欄は既定の値） キーフレームのある値は点の並び（frame はクリップの頭から数える 補間の種類と曲線の制御点つき） samples を渡すと、点の間の形（曲線）も等しく分けた所の値で返す 値を変える前に今の値を読む 点の多い値は頭の点だけを載せ、more_keyframes の引数で読み直すとその値の点を全部区切って読める エフェクトの一覧（effects）は 返事は長くなりすぎないよう切って返す 続きがあれば next_offset が付くので、offset にその値を渡して続きを読む 多いときは絞り込みの引数で先に絞る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [
+   "text"
+  ],
+  "irreversible": false,
+  "labels": false,
+  "name": "get_clip",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "result",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "after": {
+     "description": "name の値が場面切り替えの後の場面のエフェクトにある",
+     "type": "boolean"
+    },
+    "clip_id": {
+     "description": "読むクリップ 省くと選択中のクリップ（設定パネルに出ている物）",
+     "type": "string"
+    },
+    "effect_id": {
+     "description": "name の値があるエフェクト",
+     "type": "string"
+    },
+    "limit": {
+     "description": "いくつ（既定 50 返事が長ければ少なく返す）",
+     "type": "integer"
+    },
+    "name": {
+     "description": "値 1 つだけを読むときの欄の名前 渡すとその値のキーフレームを全部、offset と limit で区切って返す（全体の点が切られた値の more_keyframes の引数）",
+     "type": "string"
+    },
+    "offset": {
+     "description": "何件目から（0 から 続きは返事の next_offset）",
+     "type": "integer"
+    },
+    "samples": {
+     "description": "キーフレームのある値ごとに曲線を引く点の数（2〜60 省くと引かない）",
+     "type": "integer"
+    },
+    "stroke_id": {
+     "description": "縁取りの層 name なしで渡すと、その層の値と層のエフェクト（offset で区切る）を読む name と渡すとその層の値 1 つ",
+     "type": "string"
+    },
+    "target": {
+     "description": "name の値の在りか source か clip（clip は opacity）",
+     "type": "string"
+    },
+    "value_offset": {
+     "description": "name の値が長い文字や並びのとき、何文字目（何番目）から返すか（続きは返事の next_value_offset）",
+     "type": "integer"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "files",
+   "project",
+   "text"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "使えるエフェクトと生成オブジェクトの一覧 パラメータ名と範囲は kind を渡したときだけ 返す（全部を並べると長すぎる） 返事は長くなりすぎないよう切って返す 続きがあれば next_offset が付くので、offset にその値を渡して続きを読む 多いときは絞り込みの引数で先に絞る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "list_effects",
+  "name_keys": [],
+  "preview": null,
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "category": {
+     "description": "分類で絞る（色・ぼかし・音 など）",
+     "type": "string"
+    },
+    "contains": {
+     "description": "種類か名前に含む言葉で絞る",
+     "type": "string"
+    },
+    "kind": {
+     "description": "詳しく見るエフェクトの種類（パラメータまで返す）",
+     "type": "string"
+    },
+    "limit": {
+     "description": "いくつ（既定 50 返事が長ければ少なく返す）",
+     "type": "integer"
+    },
+    "offset": {
+     "description": "何件目から（0 から 続きは返事の next_offset）",
+     "type": "integer"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "タイムラインに出る字幕を、表示位置つきで一覧する 誤植を探すときは compact で行の番号・時刻・本文だけを読み、contains（言葉）や時刻で絞る 直すときは replace_subtitle_text で「誤 → 正」をまとめて渡す 話者を分けた字幕の行は speaker（誰が話しているか）を持つ 音の切れ目をまたぐ行は heard（字幕の下に残った音の語 語の時刻があるときだけ）を持つ 本文が heard より長ければ、言っていない言葉が字幕に出ている 返事は長くなりすぎないよう切って返す 続きがあれば next_offset が付くので、offset にその値を渡して続きを読む 多いときは絞り込みの引数で先に絞る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "get_subtitles",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "result",
+   "text_keys": [
+    "heard",
+    "speaker",
+    "text"
+   ]
+  },
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "audio": {
+     "description": "絞り込む音声の番号（1 から）",
+     "type": "integer"
+    },
+    "compact": {
+     "description": "行の番号・時刻・本文だけを返す（軽い一覧）",
+     "type": "boolean"
+    },
+    "contains": {
+     "description": "本文に含む言葉で絞る（部分一致）",
+     "type": "string"
+    },
+    "from_seconds": {
+     "description": "この秒より後に出る字幕だけ（タイムラインの秒）",
+     "type": "number"
+    },
+    "heard": {
+     "description": "すべての行に heard を付ける（既定は音の切れ目をまたぐ行だけ）",
+     "type": "boolean"
+    },
+    "limit": {
+     "description": "いくつ（既定 50 返事が長ければ少なく返す）",
+     "type": "integer"
+    },
+    "media_id": {
+     "description": "絞り込む素材",
+     "type": "string"
+    },
+    "offset": {
+     "description": "何件目から（0 から 続きは返事の next_offset）",
+     "type": "integer"
+    },
+    "segment_id": {
+     "description": "この 1 行だけ 長くて切り詰められた（truncated）行の全文を読む",
+     "type": "string"
+    },
+    "speaker": {
+     "description": "話者の名前で絞る（行の speaker separate_speakers で付けた「話者 1」など）",
+     "type": "string"
+    },
+    "text_offset": {
+     "description": "segment_id の行の本文を何文字目から返すか（続きは返事の next_text_offset）",
+     "type": "integer"
+    },
+    "to_seconds": {
+     "description": "この秒より前に出始める字幕だけ（ちょうどから出る物は外す）",
+     "type": "number"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "project",
+   "text"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "直近の操作履歴と、取り消せるか・やり直せるか this_instruction は今の指示で変えた手（古い順）で、undo はそこから戻す",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [
+   "text"
+  ],
+  "irreversible": false,
+  "labels": true,
+  "name": "get_history",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "result",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {},
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "files",
+   "project",
+   "text"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "途中で止まった前の指示の引き継ぎ（止まった訳・変えた手・取り消しの段・失敗した操作・許されなかった物・残り）を読む 止まった指示の続きを頼まれたら、まずこれを読む changes と checkpoint は作品の履歴から組んだ物、ai_words は前の AI の言葉",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [
+   "text"
+  ],
+  "irreversible": false,
+  "labels": true,
+  "name": "get_handoff",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "result",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {},
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "conversation",
+   "files",
+   "project",
+   "text"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "タイムラインの目印（マーカー）を位置の順に一覧する 目印は位置（frame）で指す シーンを開いていればそのシーンの目印 返事は長くなりすぎないよう切って返す 続きがあれば next_offset が付くので、offset にその値を渡して続きを読む 多いときは絞り込みの引数で先に絞る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "list_markers",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "result",
+   "text_keys": [
+    "label"
+   ]
+  },
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "limit": {
+     "description": "いくつ（既定 50 返事が長ければ少なく返す）",
+     "type": "integer"
+    },
+    "offset": {
+     "description": "何件目から（0 から 続きは返事の next_offset）",
+     "type": "integer"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "project",
+   "text"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "目印（マーカー）をまとめて置く 取り消し 1 回で全部戻る 名前を付けた目印は get_chapters で目次（チャプター）になる 同じ位置に 2 つは置けない 1 つでも置けなければ何も置かない",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "add_markers",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "arguments",
+   "text_keys": [
+    "label"
+   ]
+  },
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "markers": {
+     "description": "置く目印（200 個まで）",
+     "items": {
+      "additionalProperties": false,
+      "properties": {
+       "color": {
+        "description": "色 #RRGGBB（省くと黄色）",
+        "type": "string"
+       },
+       "frame": {
+        "description": "置く位置（タイムラインのフレーム）",
+        "type": "integer"
+       },
+       "label": {
+        "description": "名前 チャプターの見出しになる（100 文字まで） 省くと目次に入らない覚え書きの目印",
+        "type": "string"
+       }
+      },
+      "required": [
+       "frame"
+      ],
+      "type": "object"
+     },
+     "maxItems": 200,
+     "minItems": 1,
+     "type": "array"
+    }
+   },
+   "required": [
+    "markers"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project",
+   "text"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "目印を動かす・名前や色を変える 変える物だけを渡す",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "update_marker",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "arguments",
+   "text_keys": [
+    "label"
+   ]
+  },
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "color": {
+     "description": "新しい色 #RRGGBB",
+     "type": "string"
+    },
+    "frame": {
+     "description": "変える目印の今の位置（list_markers の frame）",
+     "type": "integer"
+    },
+    "label": {
+     "description": "新しい名前（100 文字まで 空で名前を外す）",
+     "type": "string"
+    },
+    "to_frame": {
+     "description": "動かす先の位置",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "frame"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project",
+   "text"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "目印を消す 位置をまとめて渡す 1 つでも無い位置があれば何も消さない",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "delete_markers",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "all": {
+     "description": "真ならすべての目印を消す",
+     "type": "boolean"
+    },
+    "frames": {
+     "description": "消す目印の位置（list_markers の frame）",
+     "items": {
+      "type": "integer"
+     },
+     "type": "array"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "名前の付いた目印から目次（チャプター）を作って返す 時刻は書き出す範囲の頭から数え、youtube は YouTube の概要欄に貼る形（0:00 はじめに） YouTube が目次にしない（先頭が 0:00 でない・3 行より少ない・10 秒より短い行がある）ときは warnings に理由が入る 書き出すメインの目次は、シーンを開いていればメインに戻ってから読む 行の一覧（chapters）は 返事は長くなりすぎないよう切って返す 続きがあれば next_offset が付くので、offset にその値を渡して続きを読む 多いときは絞り込みの引数で先に絞る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "get_chapters",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "result",
+   "text_keys": [
+    "title",
+    "youtube"
+   ]
+  },
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "limit": {
+     "description": "いくつ（既定 50 返事が長ければ少なく返す）",
+     "type": "integer"
+    },
+    "offset": {
+     "description": "何件目から（0 から 続きは返事の next_offset）",
+     "type": "integer"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "project",
+   "text"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "そのフレームを合成して画像で返す 編集した結果を自分の目で確かめるために使う再生中なら止めてから描く",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "preview_frame",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "result",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "frame": {
+     "description": "見たいフレーム 省略すると再生ヘッド",
+     "type": "integer"
+    },
+    "width": {
+     "description": "画像の横幅（160〜1280、既定 640） 長い辺がユーザーの設定の上限を超えるときは縮める（縮めたら説明に書く）",
+     "type": "integer"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "app_settings",
+   "frames",
+   "project"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "何コマも 1 枚に並べた画像で、全体を見渡す（コンタクトシート） 既定はタイムライン全体を 12 等分した真ん中のコマ from_frame・to_frame で区切るか、frames で見たいコマ（場面の切り替わりの一覧など）を直に渡す 各コマの下にタイムコードとフレーム番号を書く 当たりを付けたら preview_frame で 1 コマを大きく見る 1 枚の長い辺はユーザーの設定（既定 1568 画素）までで、超えるときは升を縮める",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "contact_sheet",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "result",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "cell_width": {
+     "description": "1 コマの横幅（120〜640、既定 240）",
+     "type": "integer"
+    },
+    "columns": {
+     "description": "列の数（1〜8） 省くと升が大きく取れる数",
+     "type": "integer"
+    },
+    "count": {
+     "description": "並べる枚数（1〜36、既定 12）",
+     "type": "integer"
+    },
+    "frames": {
+     "description": "並べるフレーム（36 個まで） 渡すと from_frame・to_frame・count は使わない",
+     "items": {
+      "type": "integer"
+     },
+     "type": "array"
+    },
+    "from_frame": {
+     "description": "見渡す範囲の頭（既定 0）",
+     "type": "integer"
+    },
+    "to_frame": {
+     "description": "見渡す範囲の終わり このフレームの前まで（既定 終わりまで）",
+     "type": "integer"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "app_settings",
+   "frames",
+   "project"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "続いたコマを 1 枚に並べた画像で、動きを確かめる（場面切り替え・キーフレーム・字幕の出入りなど） start_frame から step おきに count 枚 各コマの下にタイムコードとフレーム番号を書く 終わりを越える分は描かず、減らしたことを返事に書く 2 コマ未満になる頼みは断る 長い範囲を見渡すときは contact_sheet を使う 同じ範囲の音は audio_graph に並べたフレームを marks で渡すと、縦線で揃えて見られる",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "preview_range",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "result",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "cell_width": {
+     "description": "1 コマの横幅（120〜640、既定 320）",
+     "type": "integer"
+    },
+    "columns": {
+     "description": "列の数（1〜8、既定 4） 左上から右へ時間順",
+     "type": "integer"
+    },
+    "count": {
+     "description": "並べる枚数（2〜16、既定 8）",
+     "type": "integer"
+    },
+    "start_frame": {
+     "description": "頭のフレーム 省くと再生ヘッド",
+     "type": "integer"
+    },
+    "step": {
+     "description": "何フレームおきに取るか（既定 1 = 1 コマずつ）",
+     "type": "integer"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "app_settings",
+   "frames",
+   "project"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "素材（動画）の場面の切り替わり（カット）の位置を一覧する フレーム間の差から探すので、映像を 1 枚ずつ見るより速い 見つけた位置の前後だけを preview_frame で確かめる 位置は素材の秒（source_seconds）で、切り替わりは after_seconds との間にある timeline はその場面の最初の絵が出るタイムラインのフレーム（preview_frame やcontact_sheet の frames へそのまま渡せる 今のタイムラインに置いていなければ空） 解析は素材を読み込んだときに裏で始まり、結果は覚える 終わっていなければ wait_seconds まで待ち、それでも終わらなければ読んだ所までを返す（complete が false） 映像が何本もある素材は先頭の映像（video_stream）を調べ、timeline にはその映像を出すクリップだけを載せる 返事は長くなりすぎないよう切って返す 続きがあれば next_offset が付くので、offset にその値を渡して続きを読む 多いときは絞り込みの引数で先に絞る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "detect_scenes",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "result",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "from_seconds": {
+     "description": "この素材の秒から後の切り替わりだけ",
+     "type": "number"
+    },
+    "limit": {
+     "description": "いくつ（既定 50 返事が長ければ少なく返す）",
+     "type": "integer"
+    },
+    "media_id": {
+     "description": "素材（list_media の media_id）",
+     "type": "string"
+    },
+    "min_scene_seconds": {
+     "description": "最短の場面の秒（既定 0.5） これより近い切り替わりは強い方だけ残す フラッシュなどで 2 回続けて拾うのを防ぐ",
+     "type": "number"
+    },
+    "offset": {
+     "description": "何件目から（0 から 続きは返事の next_offset）",
+     "type": "integer"
+    },
+    "threshold": {
+     "description": "感度 0.02〜1（既定 0.15） 小さいほど小さな変化も切り替わりに数える 一覧の score がこれ以上の所を返す",
+     "type": "number"
+    },
+    "to_seconds": {
+     "description": "この素材の秒より前の切り替わりだけ",
+     "type": "number"
+    },
+    "wait_seconds": {
+     "description": "解析が終わっていないときに待つ秒（0〜120、既定 30） 0 なら待たずに読んだ所までを返す",
+     "type": "number"
+    }
+   },
+   "required": [
+    "media_id"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "files",
+   "project"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "作品の素材すべて（タイムラインに置いていない素材も）の字幕と、覚えた場面の説明（remember_scene_descriptions）から、語を含む物を引く「あの場面」を探すときに使う 表記のゆれ（全角と半角・ひらがなとカタカナ・大文字と小文字・空白）は揃えて比べる 意味の近い言い換え（「食べた」と「食事」）は拾わないので、言い換えを queries に並べるか、語を変えて何度か引く 多くの語が当たった物から並べ、各行に当たった語（matched）を書く 時刻は素材の秒（source_seconds〜source_end_seconds） timeline はその時刻が流れるタイムラインのフレーム（preview_frame へそのまま渡せる 置いていなければ空） 字幕の行は audio と segment_id で get_subtitles・set_subtitle_text の行を指せる no_subtitles は字幕を起こしていない素材（transcribe で起こすと引ける） 返事は長くなりすぎないよう切って返す 続きがあれば next_offset が付くので、offset にその値を渡して続きを読む 多いときは絞り込みの引数で先に絞る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "search_media",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "result",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "kinds": {
+     "description": "引く物 subtitle（字幕）・scene（場面の説明）（省くと両方）",
+     "items": {
+      "enum": [
+       "subtitle",
+       "scene"
+      ],
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "limit": {
+     "description": "いくつ（既定 50 返事が長ければ少なく返す）",
+     "type": "integer"
+    },
+    "media_id": {
+     "description": "この素材だけを引く（省くと作品の素材すべて）",
+     "type": "string"
+    },
+    "offset": {
+     "description": "何件目から（0 から 続きは返事の next_offset）",
+     "type": "integer"
+    },
+    "queries": {
+     "description": "引く語（20 語まで どれか 1 つを含めば当たる） 言い換え・別の書き方も並べる 文ではなく、含まれていそうな短い語にする",
+     "items": {
+      "type": "string"
+     },
+     "maxItems": 20,
+     "minItems": 1,
+     "type": "array"
+    }
+   },
+   "required": [
+    "queries"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project",
+   "text"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "本人がエクスプローラーに登録したフォルダから、AI が使ってよい分類（本人の設定 既定は効果音 sound_effect と BGM music）の素材を名前・フォルダ・長さで探す（読むだけ） 効果音や BGM を付けるときは、作品に音の素材が無くてもまずこれで探す 返す file_id を place_sound・place_media の library_file_id か propose_direction の sound_file_id に渡す 長さ（seconds）と頭の 1 分の大きさ（loudness_lufs）は測って覚えた物（1 回に数十個ずつ測る） 雰囲気は分からないので名前とフォルダで選ぶ 登録が無いか使ってよい分類で無ければ付けずにそう伝える auto_bgm が false なら BGM は頼まれたときだけ付ける 一覧（files）は 返事は長くなりすぎないよう切って返す 続きがあれば next_offset が付くので、offset にその値を渡して続きを読む 多いときは絞り込みの引数で先に絞る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "search_library",
+  "name_keys": [
+   "folder",
+   "name"
+  ],
+  "preview": {
+   "reader": false,
+   "source": "result",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "category": {
+     "description": "分類 sound_effect（効果音）・music（BGM）・video（動画）・image（画像）・other（その他） 省くと AI が使ってよい分類すべて",
+     "enum": [
+      "sound_effect",
+      "music",
+      "video",
+      "image",
+      "other"
+     ],
+     "type": "string"
+    },
+    "favorites_only": {
+     "description": "本人がお気に入りに入れた物（とお気に入りのフォルダの中の物）だけ 「いつもの」と頼まれたときに使う（既定 false）",
+     "type": "boolean"
+    },
+    "limit": {
+     "description": "いくつ（既定 50 返事が長ければ少なく返す）",
+     "type": "integer"
+    },
+    "max_seconds": {
+     "description": "この秒より長い物を外す（効果音は 10 以下）",
+     "type": "number"
+    },
+    "min_seconds": {
+     "description": "この秒より短い物を外す（BGM を探すとき）",
+     "type": "number"
+    },
+    "offset": {
+     "description": "何件目から（0 から 続きは返事の next_offset）",
+     "type": "integer"
+    },
+    "query": {
+     "description": "名前で絞る語（空白で区切ると全部を含む物 下のフォルダの名前も見る） 例「拍手」「ドン 爆発」",
+     "type": "string"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "app_settings",
+   "files",
+   "project"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "素材（動画）の場面ごとの真ん中の絵を 1 枚に並べる 場面の説明を作るための絵で、本人に頼まれたとき（話していない場面も探したい・素材の中身をまとめてほしい）だけ使う（絵を送るので費用がかかる 勝手に全部の素材を見ない） タイムラインに置いていない素材も見られる 場面は detect_scenes の切り替わりで分け、max_scene_seconds より長い場面は等分する 見たら場面ごとに見えている物・人・場所・出来事を 1〜2 文で書き、remember_scene_descriptions で覚えると search_media で引ける 説明済みの場面には（説明あり）が付く 場面が多ければ offset で続きを見る 解析が終わっていなければ wait_seconds まで待つ 1 枚の長い辺は 1568 画素までで、超えるときは升を縮める",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "media_scene_sheet",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "result",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "cell_width": {
+     "description": "1 コマの横幅（120〜640、既定 240）",
+     "type": "integer"
+    },
+    "columns": {
+     "description": "列の数（1〜8） 省くと升が大きく取れる数",
+     "type": "integer"
+    },
+    "count": {
+     "description": "並べる場面の数（1〜36、既定 12）",
+     "type": "integer"
+    },
+    "max_scene_seconds": {
+     "description": "場面の長さの上限の秒（5〜600、既定 30） 長い場面はこの長さ以下に等分する",
+     "type": "number"
+    },
+    "media_id": {
+     "description": "素材（list_media の media_id）",
+     "type": "string"
+    },
+    "offset": {
+     "description": "何番目の場面から（0 から 続きは返事に書く offset）",
+     "type": "integer"
+    },
+    "threshold": {
+     "description": "切り替わりの感度（detect_scenes と同じ 既定 0.15）",
+     "type": "number"
+    },
+    "wait_seconds": {
+     "description": "解析が終わっていないときに待つ秒（0〜120、既定 30）",
+     "type": "number"
+    }
+   },
+   "required": [
+    "media_id"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "app_settings",
+   "frames",
+   "project"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "media_scene_sheet で見た場面の説明を素材ごとに覚える 覚えた説明は search_media で引ける from_seconds・to_seconds は media_scene_sheet に書いた場面の秒のまま渡す 同じ場面をもう 1 度渡すと説明を置き換える clear を true にすると、その素材の説明を先に全部忘れる 説明は作品の外（アプリの解析の控え）に覚えるので、作品も取り消しの履歴も変わらない 同じ素材のファイルなら別の作品でも引ける",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "remember_scene_descriptions",
+  "name_keys": [],
+  "preview": null,
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "clear": {
+     "description": "真なら、この素材の説明を先に全部忘れる",
+     "type": "boolean"
+    },
+    "media_id": {
+     "description": "素材（list_media の media_id）",
+     "type": "string"
+    },
+    "scenes": {
+     "description": "覚える場面（1 回に 100 個まで）",
+     "items": {
+      "additionalProperties": false,
+      "properties": {
+       "from_seconds": {
+        "description": "場面の頭（素材の秒）",
+        "type": "number"
+       },
+       "text": {
+        "description": "場面の説明 見えている物・人・場所・出来事を 1〜2 文で（300 文字まで）",
+        "type": "string"
+       },
+       "to_seconds": {
+        "description": "場面の終わり（素材の秒）",
+        "type": "number"
+       }
+      },
+      "required": [
+       "from_seconds",
+       "to_seconds",
+       "text"
+      ],
+      "type": "object"
+     },
+     "maxItems": 100,
+     "type": "array"
+    }
+   },
+   "required": [
+    "media_id"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "素材の盛り上がりの区間を一覧する（読むだけ） 手がかりは笑い声（laughter）・音量の山（loud 普段の大きさより大きい所）・動きの大きい所（motion 切り替わりを除いたフレーム間の差）の 3 つで、どれも 0〜1 の点 score は「どれか 1 つでも強ければ高い」形で合わせた点 素材を読み直さず、取り込んだときに作った波形と場面の解析を使うので速い 区間の秒は素材の秒 timeline は区間が出る今のタイムラインの範囲（start_frame〜end_frame）と頂（peak_frame preview_frame や preview_range へそのまま渡せる） 見つけた区間は preview_range で動きを、字幕で中身を確かめてから使う 限り: 笑い声は音の大きさの上下のリズム（1 秒に 3〜8 回、深く、同じ間隔）から見る候補で、声の質までは聞き分けない 話し声（特に 1 音ずつ区切る話し方）・拍手・一定のリズムの音楽や効果音も拾うことがあり、BGM に埋もれた小さな笑いや息だけの笑いは拾わない 話し声や BGM と重なった実際の笑いは音だけからはほとんど拾えず（実際の素材 5 本で 0 件）、字幕の笑いの印（（笑）・ははは・www など）が主な手がかりになる 笑いを探すときは字幕を起こしてから呼ぶ 音量の山は素材の中の普段との比べで、ずっと大きい素材では山にならない 動きは画面全体の明るさの差なので、明るさが急に変わる所（フラッシュ・照明）も動きに数え、小さく映った人の動きは拾いにくい 映像の解析が終わっていなければ wait_seconds まで待ち、それでも終わらなければ読んだ所までで返す（complete が false） 返事は長くなりすぎないよう切って返す 続きがあれば next_offset が付くので、offset にその値を渡して続きを読む 多いときは絞り込みの引数で先に絞る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "find_highlights",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "result",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "audio": {
+     "description": "調べる音声の番号（1 から 既定 1）",
+     "type": "integer"
+    },
+    "from_seconds": {
+     "description": "この素材の秒より後に掛かる区間だけ",
+     "type": "number"
+    },
+    "limit": {
+     "description": "いくつ（既定 50 返事が長ければ少なく返す）",
+     "type": "integer"
+    },
+    "media_id": {
+     "description": "素材（list_media の media_id）",
+     "type": "string"
+    },
+    "min_seconds": {
+     "description": "これより短い区間は返さない秒（既定 0.5）",
+     "type": "number"
+    },
+    "offset": {
+     "description": "何件目から（0 から 続きは返事の next_offset）",
+     "type": "integer"
+    },
+    "order": {
+     "description": "並べ方 score（強い順 既定）か time（時刻の順）",
+     "enum": [
+      "score",
+      "time"
+     ],
+     "type": "string"
+    },
+    "signals": {
+     "description": "見る手がかり 省くと全部",
+     "items": {
+      "enum": [
+       "laughter",
+       "loud",
+       "motion"
+      ],
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "threshold": {
+     "description": "区間とみなす点 0.1〜1（既定 0.5） 小さいほど弱い盛り上がりも拾う",
+     "type": "number"
+    },
+    "to_seconds": {
+     "description": "この素材の秒より前に掛かる区間だけ",
+     "type": "number"
+    },
+    "wait_seconds": {
+     "description": "映像の解析が終わっていないときに待つ秒（0〜120、既定 30） 0 なら待たずに読んだ所までで返す",
+     "type": "number"
+    }
+   },
+   "required": [
+    "media_id"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "files",
+   "project"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "素材（動画）の画面の中の文字（テロップ・看板・スライド）を読む（OCR 読むだけ） 場面の切り替わりで素材を区切り、場面ごとに数枚を手元の OCR で読む（絵は外へ送らない 読めた文字は送る） 文字のあった絵ごとに source_seconds（素材の秒）・lines（文と枠）・timeline（その絵が出るタイムラインのフレーム preview_frame へ渡せる）を返す x と y は枠の中心で、絵（素材の映像）の中心からの画素 右と上が正（作品の位置と同じ向き） width と height は枠の大きさ 字幕やテキストを画面の文字に重ねずに置くときや、スライドの切り替わりで切るときに使う 読む方式は本人の設定に従い、結果の ocr に書く（windows は速いが飾った文字・縦書き・小さな文字は読めないことがある rapidocr は飾った文字も読むが遅い 方式は AI からは変えられない） 結果は覚え、2 度目からは待たない 終わっていなければ wait_seconds まで待ち、それでも終わらなければ読んだ所までを返す（complete が false） 部品が入っていなければ理由と入れ方を返して断る 返事は長くなりすぎないよう切って返す 続きがあれば next_offset が付くので、offset にその値を渡して続きを読む 多いときは絞り込みの引数で先に絞る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "detect_text",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "result",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "from_seconds": {
+     "description": "この素材の秒から後の絵だけ",
+     "type": "number"
+    },
+    "limit": {
+     "description": "いくつ（既定 50 返事が長ければ少なく返す）",
+     "type": "integer"
+    },
+    "media_id": {
+     "description": "素材（list_media の media_id）",
+     "type": "string"
+    },
+    "offset": {
+     "description": "何件目から（0 から 続きは返事の next_offset）",
+     "type": "integer"
+    },
+    "to_seconds": {
+     "description": "この素材の秒より前の絵だけ",
+     "type": "number"
+    },
+    "wait_seconds": {
+     "description": "調べ終えていないときに待つ秒（0〜120、既定 30） 0 なら待たずに調べた所までを返す",
+     "type": "number"
+    }
+   },
+   "required": [
+    "media_id"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "files",
+   "project",
+   "text"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "素材（動画）の中の顔の位置を調べる（読むだけ） 場面の切り替わりで素材を区切り、場面ごとに数枚を顔の検出（YuNet）で手元で調べる（絵は外へ送らない） 絵ごとにsource_seconds（素材の秒）・faces（枠と score 0〜1 の確からしさ）・timeline（その絵が出るタイムラインのフレーム）を返す 顔の無かった絵も faces を空で返す x と y は枠の中心で、絵（素材の映像）の中心からの画素 右と上が正（作品の位置と同じ向き） width と height は枠の大きさ 話し手へ寄る・縦の作品へ作り替える・字幕を顔に重ねずに置くときに使う 顔の向きや誰の顔かは分からない 横顔・とても小さな顔は見落とすことがある 結果は覚え、2 度目からは待たない 終わっていなければ wait_seconds まで待つ 部品（画面の解析）が入っていなければ断る 返事は長くなりすぎないよう切って返す 続きがあれば next_offset が付くので、offset にその値を渡して続きを読む 多いときは絞り込みの引数で先に絞る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "detect_faces",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "result",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "from_seconds": {
+     "description": "この素材の秒から後の絵だけ",
+     "type": "number"
+    },
+    "limit": {
+     "description": "いくつ（既定 50 返事が長ければ少なく返す）",
+     "type": "integer"
+    },
+    "media_id": {
+     "description": "素材（list_media の media_id）",
+     "type": "string"
+    },
+    "min_score": {
+     "description": "返す顔の確からしさの下限（0.5〜1、既定 0.8） 下げると小さな顔も拾うが、顔でない物も混ざる",
+     "type": "number"
+    },
+    "offset": {
+     "description": "何件目から（0 から 続きは返事の next_offset）",
+     "type": "integer"
+    },
+    "to_seconds": {
+     "description": "この素材の秒より前の絵だけ",
+     "type": "number"
+    },
+    "wait_seconds": {
+     "description": "調べ終えていないときに待つ秒（0〜120、既定 30） 0 なら待たずに調べた所までを返す",
+     "type": "number"
+    }
+   },
+   "required": [
+    "media_id"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "files",
+   "project"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "仕上がりを調べて問題の一覧を返す（読むだけ 何も変えない） 黒いコマ（black）・止まった絵（freeze）・無音（silence）・音割れ（clipping）・音量の基準（loudness ITU-R BS.1770 の積分ラウドネス）・字幕のはみ出し（text_overflow 画面の外へ出て切れる字）・書体に無い字（missing_glyph 選んだ書体に無くて代わりの書体で出る字 characters）・長さ（length expected_seconds を渡したとき）・言葉の途中の切れ目（word_cut クリップの音の入りと出が語の途中で、切った所に声が続く シーンの中と速度変更も元の時刻で見る suggested_head_delta か suggested_tail_delta は trim_clip へそのまま渡せる）・字幕と音の食い違い（subtitle_words 字幕の文言の語が残した音に無い heard は残った語、missing は無い語）・字幕の時刻のずれ（subtitle_timing 行の出る・消える時刻が声から0.25 秒以上離れた行 start_offset_seconds と end_offset_seconds は正が声より遅い 本人の設定のずらしを足した所と比べる）を調べる word_cut と subtitle_words は語の時刻、subtitle_timing は波形の解析が要り、どれもタイムラインだけ 既定は今のタイムライン（書き出す前の、描いた絵と混ぜた音） path を渡すと書き出した動画のファイルを調べる（作品のフォルダと書き出しのフォルダの中だけ 字幕のはみ出しは調べられない AAC など圧縮した音では音割れを取りこぼすことがある） 各問題は kind・severity（high / medium / low）・start_frame・end_frame・秒・detail と程度の数を持つ タイムラインのフレームは preview_frame へそのまま渡して確かめる 全部のコマを描くので長い作品では時間がかかる 裏で調べ、終わっていなければwait_seconds まで待ち、それでも終わらなければ調べた所までを返す（complete が false 同じ引数でもう 1 度呼ぶと続きを返す） 人はステータスバーの〔止める〕で止められる checks で種類を絞ると速い（音だけなら絵を描かない） 作品を変えてから呼ぶと調べ直す 各問題の fix は直し方（action が auto は直してよい・ask は人に尋ねてから・handoff は直さず人へ伝える・leave は直さない tools は使う道具 how は直し方） 直してからもう 1 度呼ぶと、直した回を fix_round に数え、直す回ごとに取り消し 1 回で戻る段に分ける 本人の設定の上限に達すると fix_round の closed が真になり、その指示ではもう編集できない path で書き出した動画を調べた結果は、今の作品から書き出した物とは限らないので fix がどれも handoff になり、回数も数えない 返事は長くなりすぎないよう切って返す 続きがあれば next_offset が付くので、offset にその値を渡して続きを読む 多いときは絞り込みの引数で先に絞る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [
+   "text"
+  ],
+  "irreversible": false,
+  "labels": false,
+  "name": "check_output",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "arguments",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "black_level": {
+     "description": "黒とみなす明るさ 0〜0.5（既定 0.1 FFmpeg の blackdetect と同じ） 画面の 98% 以上がこれ以下なら黒いコマ",
+     "type": "number"
+    },
+    "checks": {
+     "description": "調べる種類 省くと全部",
+     "items": {
+      "enum": [
+       "black",
+       "freeze",
+       "silence",
+       "clipping",
+       "loudness",
+       "text_overflow",
+       "missing_glyph",
+       "length",
+       "word_cut",
+       "subtitle_words",
+       "subtitle_timing"
+      ],
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "clip_db": {
+     "description": "音割れとみなす大きさ dBFS -6〜0（既定 -0.01）",
+     "type": "number"
+    },
+    "clip_samples": {
+     "description": "続けて頭打ちになったサンプルがこの数以上で音割れ（既定 3 Audacity と同じ）",
+     "type": "integer"
+    },
+    "expected_seconds": {
+     "description": "長さの目安（秒） 渡すと外れたときに length を返す",
+     "type": "number"
+    },
+    "freeze_noise": {
+     "description": "止まりとみなす明るさの差の平均 0〜0.1（既定 0.001 FFmpeg の freezedetect と同じ）",
+     "type": "number"
+    },
+    "from_frame": {
+     "description": "タイムラインのこのフレームから（既定 0）",
+     "type": "integer"
+    },
+    "length_tolerance_seconds": {
+     "description": "長さの目安からの許す差（秒 既定 0.5）",
+     "type": "number"
+    },
+    "limit": {
+     "description": "いくつ（既定 50 返事が長ければ少なく返す）",
+     "type": "integer"
+    },
+    "loudness_target": {
+     "description": "音量の基準 LUFS（既定は本人の設定 -14 は配信（YouTube・Spotify / -16 はApple / -23 は欧州の放送（EBU / -24 は日本の放送（ARIB）",
+     "type": "number"
+    },
+    "loudness_tolerance": {
+     "description": "基準からの許す差 LU（既定 1）",
+     "type": "number"
+    },
+    "min_black_seconds": {
+     "description": "これより短い黒は返さない（既定 0 = 1 コマでも返す つなぎ目の 1 コマの黒も拾う）",
+     "type": "number"
+    },
+    "min_freeze_seconds": {
+     "description": "これより短い止まりは返さない（既定 2）",
+     "type": "number"
+    },
+    "min_silence_seconds": {
+     "description": "これより短い無音は返さない（既定 2）",
+     "type": "number"
+    },
+    "offset": {
+     "description": "何件目から（0 から 続きは返事の next_offset）",
+     "type": "integer"
+    },
+    "path": {
+     "description": "書き出した動画のファイル 省くと今のタイムライン（開いているシーン）を調べる",
+     "type": "string"
+    },
+    "safe_margin_percent": {
+     "description": "字幕を置いてよい範囲の余白 各辺の % 0〜20（既定 0 = 画面の端 テレビの安全域なら 5）",
+     "type": "number"
+    },
+    "silence_db": {
+     "description": "無音とみなす大きさ dBFS（既定 -60 FFmpeg の silencedetect と同じ）",
+     "type": "number"
+    },
+    "to_frame": {
+     "description": "タイムラインのこのフレームの手前まで（既定 終わり）",
+     "type": "integer"
+    },
+    "wait_seconds": {
+     "description": "終わっていないときに待つ秒（0〜120、既定 30） 0 なら待たずに調べた所までを返す",
+     "type": "number"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "app_settings",
+   "files",
+   "project",
+   "text"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "音を数で読む（読むだけ 何も変えない） 全体の積分ラウドネス・ラウドネスの幅（LRA）・最大の瞬時と短時間のラウドネス・最大のサンプル（summary）と、音量の推移（levels points 点に束ねた 各点はフレーム・短時間（3 秒）のラウドネス・瞬時（400 ms）の最大・最大のサンプル）と、一覧（list）を返す 一覧は segments（話し声 speech・音楽 music・BGM の上の話し声 speech_and_music・無音 silence・雑音 noise・見分けられない unclear を 1 秒ごとに見分けた区間）か silences（無音の区間 100 ms 刻み） 既定は今のタイムライン（書き出す前の混ぜた音） path を渡すと書き出した動画のファイル（作品のフォルダと書き出しのフォルダの中だけ） check_output と同じ解析を使い回す 同じ範囲を前に調べていれば読み直さない 長い作品は裏で調べ、終わっていなければ wait_seconds まで待ち、それでも終わらなければ調べた所までを返す（complete が false 同じ引数でもう 1 度呼ぶと続きを返す） タイムラインなら jet_cut に、一番長く鳴っている素材の元の音で見た無音カットの threshold_db の勧める値と切れる見込みを返す 絵で見るなら audio_graph 話し声と音楽の見分けは、字幕（文字起こし）の重なりと、音の大きさの上下（話し声は音節と息継ぎで上下し、谷が無音近くまで落ちる 音楽は谷も鳴っている）と、話の谷に残る音で見る 外のモデルは使わない 歌は音楽として返す ラップ・笑い声・拍手・打楽器だけの音楽は外れやすく、ゲームの効果音や中の声は話し声に寄る（録画の話していない所の半分ほどを話し声と読む） 1 秒より短い切り替わりは拾わない confidence は high（字幕と合う）・medium・low 大事な所は preview_range と再生で確かめる 返事は長くなりすぎないよう切って返す 続きがあれば next_offset が付くので、offset にその値を渡して続きを読む 多いときは絞り込みの引数で先に絞る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "analyze_audio",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "result",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "from_frame": {
+     "description": "タイムラインのこのフレームから（既定 0）",
+     "type": "integer"
+    },
+    "limit": {
+     "description": "いくつ（既定 50 返事が長ければ少なく返す）",
+     "type": "integer"
+    },
+    "list": {
+     "description": "返す一覧 segments（見分けた区間 既定）か silences（無音）",
+     "enum": [
+      "segments",
+      "silences"
+     ],
+     "type": "string"
+    },
+    "min_silence_seconds": {
+     "description": "silences で返す無音の最短（秒 既定 0.5）",
+     "type": "number"
+    },
+    "offset": {
+     "description": "何件目から（0 から 続きは返事の next_offset）",
+     "type": "integer"
+    },
+    "path": {
+     "description": "書き出した動画のファイル 省くと今のタイムライン（開いているシーン）を調べる",
+     "type": "string"
+    },
+    "points": {
+     "description": "推移の点の数（0〜200、既定 60） 0 なら 推移を返さない 狭い範囲を細かく見たいときは from_frame・to_frame で絞る",
+     "type": "integer"
+    },
+    "silence_db": {
+     "description": "無音とみなす大きさ dBFS（既定 -50 話の間も拾う check_output の既定 -60 より大きい）",
+     "type": "number"
+    },
+    "to_frame": {
+     "description": "タイムラインのこのフレームの手前まで（既定 終わり）",
+     "type": "integer"
+    },
+    "wait_seconds": {
+     "description": "終わっていないときに待つ秒（0〜120、既定 30） 0 なら待たずに調べた所までを返す",
+     "type": "number"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "app_settings",
+   "files",
+   "project"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "音量の推移をグラフの画像で返す（読むだけ） 横は時間・縦はラウドネス（LUFS） 太い線は短時間（3 秒）、細い線は瞬時（400 ms）の最大 点線は音量の基準 上の端の赤い印は頭打ち 線の下の帯は話し声・音楽・無音の見分け（色の意味は返事の説明） その下の細い帯は字幕のある所 marks に渡したフレームに番号付きの縦線を引く（preview_range で見るコマのフレームを渡すと、動きと音を並べて確かめられる） 範囲は from_frame・to_frame（既定 タイムライン全体） path を渡すと書き出した動画 解析は analyze_audio・check_output と同じ物を使い回し、終わっていなければ wait_seconds まで待つ",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "audio_graph",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "result",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "from_frame": {
+     "description": "タイムラインのこのフレームから（既定 0）",
+     "type": "integer"
+    },
+    "height": {
+     "description": "画像の高さ（200〜600、既定 320）",
+     "type": "integer"
+    },
+    "marks": {
+     "description": "縦線を引くフレーム（32 個まで 範囲の中だけ）",
+     "items": {
+      "type": "integer"
+     },
+     "type": "array"
+    },
+    "path": {
+     "description": "書き出した動画のファイル 省くと今のタイムライン（開いているシーン）を描く",
+     "type": "string"
+    },
+    "silence_db": {
+     "description": "見分けの帯で無音とみなす大きさ dBFS（既定 -50）",
+     "type": "number"
+    },
+    "to_frame": {
+     "description": "タイムラインのこのフレームの手前まで（既定 終わり）",
+     "type": "integer"
+    },
+    "wait_seconds": {
+     "description": "終わっていないときに待つ秒（0〜120、既定 30）",
+     "type": "number"
+    },
+    "width": {
+     "description": "画像の横幅（480〜1568、既定 1200）",
+     "type": "integer"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "app_settings",
+   "files",
+   "frames",
+   "project"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "アプリ自身の設定を読む（本人の好み・ショートカット・画面配置・版・更新・ヘルプ） 編集の判断に使う 読むだけで、変えるのは人だけ（表示 → 設定… など）",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "get_app_settings",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "result",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {},
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "app_settings",
+   "files"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "互換性レポートを読む（画面の 互換 → 互換性レポート… と同じ中身） AviUtl のスクリプトが呼んだまだ無い API・読めなかった制御文字・読み込めなかったスクリプトを多い順に並べる 読み込んだ作品の見た目が AviUtl と違う訳を探すときに読む 読むだけで、記録を消す・読み直すのは人だけ 一覧（records）は 返事は長くなりすぎないよう切って返す 続きがあれば next_offset が付くので、offset にその値を渡して続きを読む 多いときは絞り込みの引数で先に絞る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [
+   "text"
+  ],
+  "irreversible": false,
+  "labels": false,
+  "name": "get_compat_report",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "result",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "limit": {
+     "description": "いくつ（既定 50 返事が長ければ少なく返す）",
+     "type": "integer"
+    },
+    "offset": {
+     "description": "何件目から（0 から 続きは返事の next_offset）",
+     "type": "integer"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "app_settings",
+   "files",
+   "text"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "作品の編集の方針（スタイルガイド）を読む 使う書体・使う色（#RRGGBB）・字幕の見た目・テンポ・使ってよい効果（エフェクトの kind）・そのほか 見た目や効果やカットの間を決める前に読んで従う 空の欄は決めていない 読むだけで、変えるのは本人だけ 効果の一覧（effects）は 返事は長くなりすぎないよう切って返す 続きがあれば next_offset が付くので、offset にその値を渡して続きを読む 多いときは絞り込みの引数で先に絞る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "get_style_guide",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "result",
+   "text_keys": [
+    "notes",
+    "subtitles",
+    "tempo"
+   ]
+  },
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "limit": {
+     "description": "いくつ（既定 50 返事が長ければ少なく返す）",
+     "type": "integer"
+    },
+    "offset": {
+     "description": "何件目から（0 から 続きは返事の next_offset）",
+     "type": "integer"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "project",
+   "text"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "編集の方針に照らして、方針の外の書体・色・効果を使うクリップを返す（メインとすべてのシーン） 照らすのは決めてある欄だけ（checked） 直す先は allowed 一覧（problems）は 返事は長くなりすぎないよう切って返す 続きがあれば next_offset が付くので、offset にその値を渡して続きを読む 多いときは絞り込みの引数で先に絞る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "check_style_guide",
+  "name_keys": [],
+  "preview": null,
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "limit": {
+     "description": "いくつ（既定 50 返事が長ければ少なく返す）",
+     "type": "integer"
+    },
+    "offset": {
+     "description": "何件目から（0 から 続きは返事の next_offset）",
+     "type": "integer"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "演出のレシピ（どの盛り上がりに何を付けるか・1 分に何回まで・何秒あけるか・強さ）を本人の設定のジャンルと強さで引く（読むだけ） 演出を付ける前に読み、find_highlights の盛り上がりへレシピの数と間隔の内で付ける 方針の使ってよい効果の外を使うレシピは left_out に外して返す 頼みの文で「派手に」「控えめに」などと言われたときだけ strength を渡す",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "get_direction_recipes",
+  "name_keys": [],
+  "preview": null,
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "genre": {
+     "description": "ジャンル lets_play（実況） 省くと本人の設定",
+     "enum": [
+      "lets_play"
+     ],
+     "type": "string"
+    },
+    "strength": {
+     "description": "強さ subtle（控えめ）・normal（ふつう）・bold（派手） 省くと本人の設定",
+     "enum": [
+      "subtle",
+      "normal",
+      "bold"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "app_settings",
+   "project"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "演出の計画を作って AI のパネルの計画の欄に一覧で出す（作品は変えない） find_highlights の区間を cues に渡すと、get_direction_recipes のレシピ（本人の設定の強さとジャンル）で、どこに何を付けるかを選ぶ ユーザーが要らない項目を外して〔付ける〕を押すと、残りを取り消し 1 回で戻せるまとまりとして付ける 演出を任されたら emphasize を 1 つずつ使わずにこれを使う 前の計画は捨てる",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "propose_direction",
+  "name_keys": [],
+  "preview": null,
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "cues": {
+     "description": "手がかり find_highlights の区間ごとに、主な手がかり（reasons の先頭）をsignal に、timeline の範囲を start_frame・end_frame に、その clip_id とscore を入れる（500 個まで）",
+     "items": {
+      "additionalProperties": false,
+      "properties": {
+       "clip_id": {
+        "type": "string"
+       },
+       "end_frame": {
+        "type": "integer"
+       },
+       "score": {
+        "type": "number"
+       },
+       "signal": {
+        "enum": [
+         "laughter",
+         "loud",
+         "motion"
+        ],
+        "type": "string"
+       },
+       "start_frame": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "signal",
+       "start_frame",
+       "end_frame"
+      ],
+      "type": "object"
+     },
+     "maxItems": 500,
+     "type": "array"
+    },
+    "end_frame": {
+     "description": "範囲の終わり（含まない） 省くとタイムラインの終わり",
+     "type": "integer"
+    },
+    "genre": {
+     "description": "ジャンル 頼みの文で言われたときだけ渡す 省くと本人の設定",
+     "enum": [
+      "lets_play"
+     ],
+     "type": "string"
+    },
+    "sound_file_id": {
+     "description": "効果音に使う登録したフォルダの音（search_library の file_id 音だけ・10 秒以下） 〔付ける〕で作品の素材へ取り込む sound_media_id とどちらか 1 つ",
+     "type": "string"
+    },
+    "sound_media_id": {
+     "description": "効果音に使う本人の素材（音だけ・短い） 省くと効果音は計画に入れない",
+     "type": "string"
+    },
+    "start_frame": {
+     "description": "演出を付ける範囲の頭 省くとタイムラインの頭",
+     "type": "integer"
+    },
+    "strength": {
+     "description": "強さ 頼みの文で言われたときだけ渡す 省くと本人の設定",
+     "enum": [
+      "subtle",
+      "normal",
+      "bold"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "cues"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "app_settings",
+   "project"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "演出の計画の今の様子（出している・付けた・やめた）と、ユーザーが外した項目、付けた項目と付けられなかった項目を読む 項目の一覧（items）は 返事は長くなりすぎないよう切って返す 続きがあれば next_offset が付くので、offset にその値を渡して続きを読む 多いときは絞り込みの引数で先に絞る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "get_direction_plan",
+  "name_keys": [],
+  "preview": null,
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "limit": {
+     "description": "いくつ（既定 50 返事が長ければ少なく返す）",
+     "type": "integer"
+    },
+    "offset": {
+     "description": "何件目から（0 から 続きは返事の next_offset）",
+     "type": "integer"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "app_settings",
+   "project"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "作品に付いた演出（寄る・ずらす zoom 揺らす shake 場面切り替え transition テロップ telop 効果音 sound 色 color テンポ cut）を型ごとに数える（読むだけ） kinds に回数・1 分あたり（per_minute）・続く 2 回の間隔（最短と中央 秒）・強さ・やりすぎの目安の下限（limit_seconds）より近い所（too_close）を返す 型ごとに何を数えたかは counts の文 演出を付けた後に、付けすぎ・足りない・偏りを数で確かめるのに使う 字幕（起こしから置いた物）・映像の音・BGM・ナレーションは数えない 範囲（start_frame〜end_frame）を省くと全体 一覧（events）は 返事は長くなりすぎないよう切って返す 続きがあれば next_offset が付くので、offset にその値を渡して続きを読む 多いときは絞り込みの引数で先に絞る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "measure_direction",
+  "name_keys": [],
+  "preview": null,
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "end_frame": {
+     "description": "測る範囲の終わり（含まない） 省くとタイムラインの終わり",
+     "type": "integer"
+    },
+    "limit": {
+     "description": "いくつ（既定 50 返事が長ければ少なく返す）",
+     "type": "integer"
+    },
+    "min_gaps": {
+     "additionalProperties": {
+      "type": "number"
+     },
+     "description": "型ごとのやりすぎの目安の下限（秒）の上書き 例 {\"zoom\": 6} 省いた型は既定（kinds の limit_seconds）",
+     "type": "object"
+    },
+    "offset": {
+     "description": "何件目から（0 から 続きは返事の next_offset）",
+     "type": "integer"
+    },
+    "scene_id": {
+     "description": "測るシーン 省くとメイン（開いているシーンではない）",
+     "type": "string"
+    },
+    "start_frame": {
+     "description": "測る範囲の頭 省くとタイムラインの頭",
+     "type": "integer"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "再生ヘッドを動かす",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "seek",
+  "name_keys": [],
+  "preview": null,
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "frame": {
+     "description": "移動先のフレーム",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "frame"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "クリップを選択する clip_id を空にすると選択を解く",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "select_clip",
+  "name_keys": [],
+  "preview": null,
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "clip_id": {
+     "description": "選ぶクリップ",
+     "type": "string"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "シーン（入れ子のタイムライン）の一覧と、いま開いているシーン",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "list_scenes",
+  "name_keys": [],
+  "preview": null,
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {},
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "編集するシーンを切り替える scene_id を空にするとメイン 以後の読み取りと編集は、そのシーンのタイムラインが相手になる",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "set_active_scene",
+  "name_keys": [],
+  "preview": null,
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "scene_id": {
+     "description": "開くシーン 空ならメイン",
+     "type": "string"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "何本かのクリップをまとめて選ぶ 空の配列で選択を解く 最後の 1 本が主になる",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "select_clips",
+  "name_keys": [],
+  "preview": null,
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "clip_ids": {
+     "description": "選ぶ",
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    }
+   },
+   "required": [
+    "clip_ids"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "ファイルを読み込んでタイムラインの末尾へ置く library_file_ids（search_library の file_id）で登録したフォルダの素材も読み込める pool_only を true にすると素材一覧へ入れるだけで置かない 取り消し 1 回で戻る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "import_media",
+  "name_keys": [
+   "imported"
+  ],
+  "preview": {
+   "reader": false,
+   "source": "arguments",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "library_file_ids": {
+     "description": "登録したフォルダの素材（search_library の file_id）",
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "paths": {
+     "description": "ファイルパス",
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "pool_only": {
+     "description": "素材一覧へ入れるだけで置かない（既定 false）",
+     "type": "boolean"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "files",
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "ファイルが見つからない素材（list_media の missing）を、別の場所のファイルへ付け替える（画面の〔見つからない素材を探し直す…〕と同じ） 取り消し 1 回で戻る 既定では、同じフォルダか同じ並びのフォルダにある残りの見つからない素材も名前で見つけてまとめて付け替える 長さや道の数が違うファイルは付け替えずに訳を返す",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "relink_media",
+  "name_keys": [
+   "name"
+  ],
+  "preview": {
+   "reader": false,
+   "source": "arguments",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "force": {
+     "description": "長さや道の数が違っても付け替える（既定 false ユーザーが確かめたときだけ）",
+     "type": "boolean"
+    },
+    "media_id": {
+     "description": "付け替える素材の media_id（list_media で得る）",
+     "type": "string"
+    },
+    "path": {
+     "description": "付け替える先のファイルの場所",
+     "type": "string"
+    },
+    "search_others": {
+     "description": "残りの見つからない素材も同じフォルダで探す（既定 true）",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "media_id",
+    "path"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "files",
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "読み込み済みの素材をタイムラインへ置く ranges を渡すと素材の一部だけを、渡した順に隙間なく並べて置く 長い素材から何か所か取るときは全体を置いて分割せず ranges を使う library_file_id（search_library の file_id）を渡すと、登録したフォルダの素材を取り込んで置く 取り消し 1 回で全部戻る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "place_media",
+  "name_keys": [
+   "folder",
+   "placed"
+  ],
+  "preview": {
+   "reader": false,
+   "source": "arguments",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "at_frame": {
+     "description": "置く位置 省略すると末尾",
+     "type": "integer"
+    },
+    "library_file_id": {
+     "description": "登録したフォルダの素材（search_library の file_id） 作品の素材へ取り込んで置く",
+     "type": "string"
+    },
+    "media_id": {
+     "description": "置く素材 library_file_id とどちらか 1 つ",
+     "type": "string"
+    },
+    "ranges": {
+     "description": "置く素材の区間（素材の秒 200 個まで）",
+     "items": {
+      "additionalProperties": false,
+      "properties": {
+       "end_seconds": {
+        "description": "区間の終わり（素材の秒）",
+        "type": "number"
+       },
+       "start_seconds": {
+        "description": "区間の頭（素材の秒）",
+        "type": "number"
+       }
+      },
+      "required": [
+       "start_seconds",
+       "end_seconds"
+      ],
+      "type": "object"
+     },
+     "type": "array"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "files",
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "トラックを足す",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "add_track",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "effect": {
+     "description": "フィルタを置くための映像トラック（エフェクトトラック FX と番号の名前）にする 一番上に入り、置いたフィルタがほかの映像トラックすべてに掛かる video だけ",
+     "type": "boolean"
+    },
+    "kind": {
+     "description": "video・audio・mixed のどれか mixed は映像・音声・テキストを何でも置けるレイヤー（YMM4 と同じ 番号が大きいレイヤーほど手前に描く） 省くとプロジェクトの方式（get_project の layer_mode）に合わせる",
+     "type": "string"
+    },
+    "name": {
+     "description": "表示名",
+     "type": "string"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "トラックのミュート・ソロ・ロックを切り替える 指定しなかった項目はそのままソロは同じ種類（映像なら映像）のほかのトラックを止める",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "set_track_state",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "locked": {
+     "description": "ロックするか",
+     "type": "boolean"
+    },
+    "muted": {
+     "description": "ミュートするか",
+     "type": "boolean"
+    },
+    "solo": {
+     "description": "ソロにするか",
+     "type": "boolean"
+    },
+    "track_id": {
+     "description": "対象のトラック",
+     "type": "string"
+    }
+   },
+   "required": [
+    "track_id"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "出力の解像度を変える 縦横とも偶数 クリップの位置は中央からの画素数なので中央のものは中央に残る 縦動画なら 1080x1920",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "set_resolution",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "height": {
+     "description": "縦の画素数",
+     "type": "integer"
+    },
+    "width": {
+     "description": "横の画素数",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "width",
+    "height"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "テキストオブジェクトを置く テロップや字幕の焼き込みに使う",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "add_text",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "arguments",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "at_frame": {
+     "description": "置く位置 省略すると再生ヘッド",
+     "type": "integer"
+    },
+    "border_width": {
+     "description": "縁取りの太さ",
+     "type": "number"
+    },
+    "duration": {
+     "description": "長さ（フレーム、既定 150）",
+     "type": "integer"
+    },
+    "pos_x": {
+     "description": "中央からの横位置",
+     "type": "number"
+    },
+    "pos_y": {
+     "description": "中央からの縦位置 正が上",
+     "type": "number"
+    },
+    "size": {
+     "description": "文字サイズ",
+     "type": "number"
+    },
+    "text": {
+     "description": "本文 改行を含めてよい",
+     "type": "string"
+    }
+   },
+   "required": [
+    "text"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project",
+   "text"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "図形オブジェクトを置く テロップの下の帯や目印に使う shape は rect（矩形）rounded（角丸）ellipse（楕円）triangle star arrow background（画面全体）など",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "add_shape",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "at_frame": {
+     "description": "置く位置 省略すると再生ヘッド",
+     "type": "integer"
+    },
+    "color": {
+     "description": "色 #RRGGBB か #RRGGBBAA",
+     "type": "string"
+    },
+    "corner_radius": {
+     "description": "角丸の半径",
+     "type": "number"
+    },
+    "duration": {
+     "description": "長さ（フレーム、既定 150）",
+     "type": "integer"
+    },
+    "height": {
+     "description": "高さ（画素）",
+     "type": "number"
+    },
+    "line_width": {
+     "description": "線の太さ",
+     "type": "number"
+    },
+    "pos_x": {
+     "description": "中央からの横位置",
+     "type": "number"
+    },
+    "pos_y": {
+     "description": "中央からの縦位置 正が上",
+     "type": "number"
+    },
+    "rotation": {
+     "description": "回転（度）",
+     "type": "number"
+    },
+    "shape": {
+     "description": "図形の種類 既定は rect",
+     "type": "string"
+    },
+    "width": {
+     "description": "幅（画素）",
+     "type": "number"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "場面切り替えを置く 下のトラックのクリップの切れ目に重ねて使う 切り替え方は switch（切り替え）fade（クロスフェード）push（押し出し）slide（スライド）overlay（重ねる）",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "add_transition",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "angle": {
+     "description": "押し出しとスライドの向き（度、0 で右へ）",
+     "type": "number"
+    },
+    "at_frame": {
+     "description": "置く位置 省略すると再生ヘッド",
+     "type": "integer"
+    },
+    "duration": {
+     "description": "長さ（フレーム、既定 30）",
+     "type": "integer"
+    },
+    "style": {
+     "description": "切り替え方 既定は fade",
+     "type": "string"
+    },
+    "target": {
+     "description": "スライドと重ねるで動かす・手前にする場面 before か after",
+     "type": "string"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "クリップを分割する clip_id を省くと選択中のクリップ リンクした映像と音声と、グループの仲間のうち同じ位置をまたぐ物も一緒に割る 割った後ろどうしは新しいグループになり（後ろが 1 本だけならグループから外れる）、前とまたがない仲間は元のグループに残る new_clips が後ろの ID",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "split_clip",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "clip_id": {
+     "description": "対象",
+     "type": "string"
+    },
+    "frame": {
+     "description": "分割位置 省略すると再生ヘッド",
+     "type": "integer"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "クリップの端を動かす head_delta は正で短く、負で頭を前へ伸ばす tail_delta は正で長くなる テキストや図形も頭を前へ伸ばせる 伸ばしすぎた分は、素材の先頭・前のクリップの終わり・タイムラインの先頭・後ろのクリップの頭で止め、結果の note と stopped_at で知らせる 頭を短くすると隙間が残る 後ろごと詰めるなら cut_range を使う",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "trim_clip",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "clip_id": {
+     "description": "対象",
+     "type": "string"
+    },
+    "head_delta": {
+     "description": "先頭を動かす量",
+     "type": "integer"
+    },
+    "tail_delta": {
+     "description": "末尾を動かす量",
+     "type": "integer"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "クリップを別の位置・別のトラックへ動かす",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "move_clip",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "clip_id": {
+     "description": "対象",
+     "type": "string"
+    },
+    "timeline_start": {
+     "description": "移動先",
+     "type": "integer"
+    },
+    "track_id": {
+     "description": "移動先トラック",
+     "type": "string"
+    }
+   },
+   "required": [
+    "timeline_start"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "クリップを消す ripple を真にすると後ろを詰める 番組の時間が抜けるとき（同じ時間に別の絵が残らないとき）は別のトラックの字幕・テロップ・場面切り替えも動かす（本人の設定） 曲がまたいだトラックとロックしたトラックは動かさない 答えの tracks_moved と tracks_left で読める layers_followed は字幕と重ねの層が付いてきたら true、置いていかれた物があれば false、動かす物が無ければ null",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "delete_clip",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "clip_id": {
+     "description": "対象",
+     "type": "string"
+    },
+    "ripple": {
+     "description": "詰めるか",
+     "type": "boolean"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "空のシーンを作る 既定でそのまま開く（open を偽にすると開かない）",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "add_scene",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "name": {
+     "description": "シーンの名前",
+     "type": "string"
+    },
+    "open": {
+     "description": "作ったシーンを開くか",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "name"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "シーンを、いま開いているタイムラインへ 1 本のクリップとして置く 自分自身や、自分を含むシーンは置けない",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "place_scene",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "at_frame": {
+     "description": "置く位置 省略すると再生ヘッド",
+     "type": "integer"
+    },
+    "duration": {
+     "description": "長さ（フレーム） 省略するとシーンの長さ",
+     "type": "integer"
+    },
+    "scene_id": {
+     "description": "置くシーン",
+     "type": "string"
+    }
+   },
+   "required": [
+    "scene_id"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "2 本以上のクリップを 1 つのグループに束ねる 束ねたものは一緒に選ばれて動く",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "group_clips",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "clip_ids": {
+     "description": "対象のクリップ 省略すると選択中のクリップすべて",
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": true,
+  "consent": false,
+  "description": "クリップが入っているグループを、仲間ごと解く グループはユーザーが作った束なので、頼まれたときだけ使う 動かす前にアプリがユーザーへ解いてよいかを尋ねる",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "ungroup_clips",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "clip_ids": {
+     "description": "対象のクリップ 省略すると選択中のクリップすべて",
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "何本かのクリップをまとめて前後へずらす トラックは変えない リンクした映像と音声も一緒に動く 1 本でも動かせなければ何も動かない",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "move_clips",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "clip_ids": {
+     "description": "対象のクリップ 省略すると選択中のクリップすべて",
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "delta": {
+     "description": "ずらすフレーム数 負で前へ",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "delta"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "何本かのクリップをまとめて消す ripple を真にすると後ろを詰める 番組の時間が抜けるとき（同じ時間に別の絵が残らないとき）は別のトラックの字幕・テロップ・場面切り替えも動かす（本人の設定） 曲がまたいだトラックとロックしたトラックは動かさない 答えの tracks_moved と tracks_left で読める layers_followed は字幕と重ねの層が付いてきたら true、置いていかれた物があれば false、動かす物が無ければ null",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "delete_clips",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "clip_ids": {
+     "description": "対象のクリップ 省略すると選択中のクリップすべて",
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "ripple": {
+     "description": "詰めるか",
+     "type": "boolean"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "タイムラインの範囲を全部のトラックから切って後ろを詰める（字幕・テロップ・BGM・場面切り替えも同じ所が切れる ロックしたトラックは切らない） 頭や途中の不要な所を切るときに使う 分割と削除を組み合わせるより手数が少なく、層がずれない 範囲に掛かった場面切り替えは外れるので、つなぎ目を処理し直すなら smooth_cuts を呼ぶ 取り消し 1 回で戻る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "cut_range",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "end_frame": {
+     "description": "切る範囲の終わり（このフレームは残る）",
+     "type": "integer"
+    },
+    "start_frame": {
+     "description": "切る範囲の頭（タイムラインのフレーム）",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "start_frame",
+    "end_frame"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "クリップをコピーして貼り付ける（画面のコピー・貼り付けと同じ） 並びの間隔は保つ 元のトラックが塞がっていれば同じ種類の別のトラック、無ければ新しく作る 貼ったクリップが選ばれた状態になる",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "duplicate_clips",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "at_frame": {
+     "description": "貼る先頭の位置 省略すると再生ヘッド",
+     "type": "integer"
+    },
+    "clip_ids": {
+     "description": "対象のクリップ 省略すると選択中のクリップすべて",
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "開いているタイムラインのクリップを全部選ぶ（〔すべて選択〕と同じ ロックしたトラックも） 消す・動かす道具で clip_ids を省けば選んだ全部に効く",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "select_all",
+  "name_keys": [],
+  "preview": null,
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {},
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "クリップをコピーする（画面の〔コピー〕と同じ置き場 人の Ctrl+V でも貼れる） リンクした映像と音声・グループの仲間も入る 作品は変えない 人の前のコピーは置き換わる コピーと貼り付けを 1 回で済ますなら duplicate_clips",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "copy_clips",
+  "name_keys": [],
+  "preview": null,
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "clip_ids": {
+     "description": "対象のクリップ 省略すると選択中のクリップすべて",
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "クリップを切り取る（コピーしてから消す 画面の〔切り取り〕と同じ） 隙間は詰めない 貼るのは paste_clips 取り消し 1 回で消した物が戻る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "cut_clips",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "clip_ids": {
+     "description": "対象のクリップ 省略すると選択中のクリップすべて",
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "コピー・切り取りした物を貼る（人がコピーした物も同じ置き場） 並びの間隔は保つ insert を真にすると、貼る位置から後ろを貼る長さぶん押し出してから貼る（〔貼り付け（挿入）〕 押すトラックは本人の設定のまま） 貼った物が選ばれる 間に人が別の物をコピーすると中身が変わるので、返す pasted で確かめる",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "paste_clips",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "at_frame": {
+     "description": "貼る先頭の位置 省略すると再生ヘッド",
+     "type": "integer"
+    },
+    "insert": {
+     "description": "後ろを押し出して挿入するか（既定 false）",
+     "type": "boolean"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "空のトラックを消す（〔トラックを削除〕と同じ） クリップのあるトラックは断る（先に delete_clips で空にする） 取り消し 1 回で戻る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "remove_track",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "track_id": {
+     "description": "消すトラック",
+     "type": "string"
+    }
+   },
+   "required": [
+    "track_id"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "トラックの名前を変える 空にするとその位置の既定の名前（V2 など）へ戻る 名前が FX と番号の映像トラックはフィルタ用（エフェクトトラック）として扱われる",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "rename_track",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "name": {
+     "description": "新しい名前",
+     "type": "string"
+    },
+    "track_id": {
+     "description": "対象のトラック",
+     "type": "string"
+    }
+   },
+   "required": [
+    "track_id",
+    "name"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "トラックの並びを変える 同じ種類（映像どうし・音声どうし・レイヤーどうし）の中だけ index は list_tracks の並びで同じ種類だけを数えた番号（0 から） 映像とレイヤーは番号が大きいほど手前に重なる ロックしたトラックは動かせない",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "move_track",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "index": {
+     "description": "行き先（0 から）",
+     "type": "integer"
+    },
+    "track_id": {
+     "description": "動かすトラック",
+     "type": "string"
+    }
+   },
+   "required": [
+    "track_id",
+    "index"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "シーンの名前を変える scene_id を省くと開いているシーン メインは変えられない",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "rename_scene",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "name": {
+     "description": "新しい名前",
+     "type": "string"
+    },
+    "scene_id": {
+     "description": "対象のシーン",
+     "type": "string"
+    }
+   },
+   "required": [
+    "name"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "シーンを消す（〔シーンを削除〕と同じ） どこか（メイン・ほかのシーン）に置かれていれば断る 開いているシーンを消すとメインへ戻る scene_id を省くと開いているシーン 取り消し 1 回で戻る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "remove_scene",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "scene_id": {
+     "description": "消すシーン",
+     "type": "string"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "素材を素材一覧から外す（〔プールから外す〕と同じ） ファイルは消さない どこかのタイムラインで使っていれば断る 取り消し 1 回で戻る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "remove_media",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "media_id": {
+     "description": "外す素材",
+     "type": "string"
+    }
+   },
+   "required": [
+    "media_id"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "素材の置き方の既定を覚える・消す（クリップの右クリック〔この設定を素材の既定にする〕と素材一覧の右クリック〔素材の既定を消す〕と同じ） 覚えると、その素材を次に置いたときに位置・拡大率・回転・反転・不透明度・画素で置くか・音量とパン・フェード・素材の頭のずれが初めからその値になる 覚えるのは clip_id のクリップ（省くと選択中）とリンクした仲間から キーフレームはクリップの頭の値で覚える 置いてあるクリップは変えない clear を真にして media_id を渡すと消す この作品の中だけを変え、ほかの作品の分は変えない 取り消し 1 回で戻る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "set_media_defaults",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "clear": {
+     "description": "既定を消す",
+     "type": "boolean"
+    },
+    "clip_id": {
+     "description": "覚える元のクリップ 省くと選択中",
+     "type": "string"
+    },
+    "media_id": {
+     "description": "既定を消す素材（clear のとき）",
+     "type": "string"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "書き出し範囲（目盛りの帯）を決める・解く 決めた範囲は書き出しの範囲 work_area で使う clear を真にすると解く（〔書き出し範囲を解除〕） 範囲はタイムラインのフレーム [start, end)",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "set_work_area",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "clear": {
+     "description": "範囲を解く",
+     "type": "boolean"
+    },
+    "end_frame": {
+     "description": "終わり（含まない）",
+     "type": "integer"
+    },
+    "start_frame": {
+     "description": "始まり（含む）",
+     "type": "integer"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "フィルタを置く（〔フィルタを追加〕と同じ） 下に重なった絵全体へ、積んだエフェクトを掛ける 置いた時点ではエフェクトを持たない 返す clip_id へ add_effect で積む 置いた物が選ばれる",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "add_filter",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "at_frame": {
+     "description": "置く位置 省略すると再生ヘッド",
+     "type": "integer"
+    },
+    "duration": {
+     "description": "長さ（フレーム、既定 150）",
+     "type": "integer"
+    },
+    "track_id": {
+     "description": "置きたいトラック（右クリックした所） 塞がっていればいつもの決まりで選ぶ",
+     "type": "string"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "グループ制御を置く 手前の対象レイヤー数ぶんのトラックの物を、位置・拡大率などでまとめて動かす（値は set_param で変える） 置いた物が選ばれる",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "add_group_control",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "at_frame": {
+     "description": "置く位置 省略すると再生ヘッド",
+     "type": "integer"
+    },
+    "duration": {
+     "description": "長さ（フレーム、既定 150）",
+     "type": "integer"
+    },
+    "track_id": {
+     "description": "置きたいトラック（右クリックした所） 塞がっていればいつもの決まりで選ぶ",
+     "type": "string"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "クリップのエフェクトを外す（設定パネルの ✕） 最初から持つ欄（fixed）は外せない（set_effect_enabled で無効にする） 取り消し 1 回で戻る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "remove_effect",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "after": {
+     "description": "場面切り替えの後の場面のエフェクト（list_clips の after_effects）",
+     "type": "boolean"
+    },
+    "clip_id": {
+     "description": "対象（省くと選択中のクリップ）",
+     "type": "string"
+    },
+    "effect_id": {
+     "description": "外すエフェクト（list_clips の effects）",
+     "type": "string"
+    },
+    "stroke_id": {
+     "description": "縁取りの層（list_clips の strokes） その層のエフェクト",
+     "type": "string"
+    }
+   },
+   "required": [
+    "effect_id"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "エフェクトの順番を変える（設定パネルの ▲ ▼） 掛ける順で絵が変わる 0 が一番先に掛かる 最初から持つ欄（fixed）は動かせず、またぐこともできない 返す order が並んだ後の順",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "move_effect",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "after": {
+     "description": "場面切り替えの後の場面のエフェクト（list_clips の after_effects）",
+     "type": "boolean"
+    },
+    "clip_id": {
+     "description": "対象（省くと選択中のクリップ）",
+     "type": "string"
+    },
+    "effect_id": {
+     "description": "動かすエフェクト",
+     "type": "string"
+    },
+    "index": {
+     "description": "行き先（0 から）",
+     "type": "integer"
+    },
+    "stroke_id": {
+     "description": "縁取りの層（list_clips の strokes） その層のエフェクト",
+     "type": "string"
+    }
+   },
+   "required": [
+    "effect_id",
+    "index"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "エフェクトを消さずに無効・有効にする（設定パネルの〔有効〕 掛ける前と後を見比べる） 最初から持つ欄の組（描画・音声など）は、組の欄の ID を effect_ids にまとめて渡す 何個渡しても取り消し 1 回で戻る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "set_effect_enabled",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "after": {
+     "description": "場面切り替えの後の場面のエフェクト（list_clips の after_effects）",
+     "type": "boolean"
+    },
+    "clip_id": {
+     "description": "対象（省くと選択中のクリップ）",
+     "type": "string"
+    },
+    "effect_id": {
+     "description": "切り替えるエフェクト 1 つ",
+     "type": "string"
+    },
+    "effect_ids": {
+     "description": "切り替えるエフェクト（1 つなら effect_id でもよい）",
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "enabled": {
+     "description": "有効にするか",
+     "type": "boolean"
+    },
+    "stroke_id": {
+     "description": "縁取りの層（list_clips の strokes） その層のエフェクト",
+     "type": "string"
+    }
+   },
+   "required": [
+    "enabled"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "キーフレームを 1 つ消す（設定パネルの ◆ でキーの所を押すのと同じ） 最後の 1 つを消すと、その値で固定される 指し方は add_keyframe と同じ",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "remove_keyframe",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "after": {
+     "description": "場面切り替えの後の場面へ積んだエフェクト（list_clips の after_effects）を指す",
+     "type": "boolean"
+    },
+    "clip_id": {
+     "description": "対象（省くと選択中のクリップ）",
+     "type": "string"
+    },
+    "effect_id": {
+     "description": "エフェクト",
+     "type": "string"
+    },
+    "frame": {
+     "description": "位置（クリップの頭から数えたフレーム） 省略すると再生ヘッドの所",
+     "type": "integer"
+    },
+    "name": {
+     "description": "パラメータ名",
+     "type": "string"
+    },
+    "stroke_id": {
+     "description": "縁取りの層",
+     "type": "string"
+    },
+    "target": {
+     "description": "source か clip",
+     "type": "string"
+    }
+   },
+   "required": [
+    "name"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "パラメータのアニメーションを解除し、frame の所の値で固定する（◆ の右クリックの〔アニメーションを解除〕） 指し方は add_keyframe と同じ",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "clear_keyframes",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "after": {
+     "description": "場面切り替えの後の場面へ積んだエフェクト（list_clips の after_effects）を指す",
+     "type": "boolean"
+    },
+    "clip_id": {
+     "description": "対象（省くと選択中のクリップ）",
+     "type": "string"
+    },
+    "effect_id": {
+     "description": "エフェクト",
+     "type": "string"
+    },
+    "frame": {
+     "description": "位置（クリップの頭から数えたフレーム） 省略すると再生ヘッドの所",
+     "type": "integer"
+    },
+    "name": {
+     "description": "パラメータ名",
+     "type": "string"
+    },
+    "stroke_id": {
+     "description": "縁取りの層",
+     "type": "string"
+    },
+    "target": {
+     "description": "source か clip",
+     "type": "string"
+    }
+   },
+   "required": [
+    "name"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "字幕 1 枚を 2 枚に割る（字幕パネルの〔再生ヘッドで分割〕） 位置は素材の中の秒（get_subtitles の source_start_seconds と同じ数え方） 省くと再生ヘッドの所 本文は言葉の時刻があればその境目、無ければ長さの比で分ける 返す segment_ids は前と後",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "split_subtitle",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "at_seconds": {
+     "description": "割る所（素材の中の秒）",
+     "type": "number"
+    },
+    "audio": {
+     "description": "音声の番号（1 から タイムラインの「音声 N」と同じ） 省くと 1 本目 字幕は音声ごとに別",
+     "type": "integer"
+    },
+    "media_id": {
+     "description": "素材",
+     "type": "string"
+    },
+    "segment_id": {
+     "description": "字幕（get_subtitles の segment_id）",
+     "type": "string"
+    }
+   },
+   "required": [
+    "media_id",
+    "segment_id"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "字幕を次の 1 枚と繋げる（字幕パネルの〔次と結合〕） 本文は空白で繋ぐ 繋いだ字幕は前の ID のまま 返す merged が消えた次の字幕",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "merge_subtitles",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "audio": {
+     "description": "音声の番号（1 から タイムラインの「音声 N」と同じ） 省くと 1 本目 字幕は音声ごとに別",
+     "type": "integer"
+    },
+    "media_id": {
+     "description": "素材",
+     "type": "string"
+    },
+    "segment_id": {
+     "description": "字幕（get_subtitles の segment_id）",
+     "type": "string"
+    }
+   },
+   "required": [
+    "media_id",
+    "segment_id"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "字幕 1 枚を消す（字幕パネルの〔削除〕） 素材に付いた字幕なので、その素材を置いたどの所からも消える 焼き込んだテキストは消えない 取り消し 1 回で戻る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "delete_subtitle",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "audio": {
+     "description": "音声の番号（1 から タイムラインの「音声 N」と同じ） 省くと 1 本目 字幕は音声ごとに別",
+     "type": "integer"
+    },
+    "media_id": {
+     "description": "素材",
+     "type": "string"
+    },
+    "segment_id": {
+     "description": "字幕（get_subtitles の segment_id）",
+     "type": "string"
+    }
+   },
+   "required": [
+    "media_id",
+    "segment_id"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "字幕の行の頭と終わりを声に合わせ、好みの分だけずらす（字幕パネルの〔時刻を合わせる…〕） 文言・語の時刻・話者は変えない 字幕が声より早く出る・遅く消えるときに使う 寄せるのは前後 0.5 秒の声の出だしと終わりまで ずらす量は今の時刻から数える（2 回当てると 2 回ずれる） 次の行の頭は越えない 取り消し 1 回で戻る 返す segments は動いた行の頭と終わりの差（秒 先頭の 20 行まで） 焼き込んだテキストは付いてこない（burned_unchanged に数を返す 焼き込み直す）",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "retime_subtitles",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "audio": {
+     "description": "音声の番号（1 から タイムラインの「音声 N」と同じ） 省くと 1 本目 字幕は音声ごとに別",
+     "type": "integer"
+    },
+    "end_offset_ms": {
+     "description": "終わりをずらすミリ秒 正は遅く消す（-1000〜2000 既定 0）",
+     "type": "integer"
+    },
+    "fit_voice": {
+     "description": "声の出だしと終わりへ寄せる（既定 true 波形の解析が要る）",
+     "type": "boolean"
+    },
+    "media_id": {
+     "description": "素材",
+     "type": "string"
+    },
+    "segment_ids": {
+     "description": "合わせる字幕の ID（get_subtitles の segment_id） 省けば全部",
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "start_offset_ms": {
+     "description": "頭をずらすミリ秒 負は早く出す（-1000〜2000 既定 0）",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "media_id"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "置き方の方式（分ける ⇔ 混合のレイヤー）を今と逆へ切り替える（〔置き方の方式を切り替える…〕と同じ） メインとすべてのシーンに掛かるので、シーンを開いていれば断る convert が真なら置いてあるトラックも変換し、引き継げない物を notices に返す 取り消し 1 回で戻る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "switch_layer_mode",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "convert": {
+     "description": "置いてあるトラックも変換するか（画面は毎回尋ねる）",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "convert"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "プロジェクト設定の窓で変えられる物（解像度・半透明の重ね合わせ blending）を変える 1 回の取り消しで戻る フレームレートは作った後に変えられない 編集の方針は変えない（本人の決まり get_style_guide で読む）",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "set_project_settings",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "blending": {
+     "description": "半透明の重ね合わせ srgb・linear（srgb は AviUtl と YMM4 と同じ）",
+     "type": "string"
+    },
+    "height": {
+     "description": "縦の画素（偶数）",
+     "type": "integer"
+    },
+    "width": {
+     "description": "横の画素（偶数）",
+     "type": "integer"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "パラメータの前か次のキーフレームへ再生位置を動かす（設定パネルの ◀ ▶） 見るのはクリップの中のキーだけ 指し方は add_keyframe と同じ",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "seek_keyframe",
+  "name_keys": [],
+  "preview": null,
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "after": {
+     "description": "場面切り替えの後の場面のエフェクトを指す",
+     "type": "boolean"
+    },
+    "clip_id": {
+     "description": "対象（省くと選択中のクリップ）",
+     "type": "string"
+    },
+    "direction": {
+     "description": "previous か next（既定 next）",
+     "type": "string"
+    },
+    "effect_id": {
+     "description": "エフェクト",
+     "type": "string"
+    },
+    "name": {
+     "description": "パラメータ名",
+     "type": "string"
+    },
+    "stroke_id": {
+     "description": "縁取りの層",
+     "type": "string"
+    },
+    "target": {
+     "description": "source か clip",
+     "type": "string"
+    }
+   },
+   "required": [
+    "name"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "置き場の AviUtl スクリプトを読み直す（〔スクリプトを読み直す〕） 置き場へ足したスクリプトを、アプリを開き直さずに使えるようにする 作品は変えない",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "reload_scripts",
+  "name_keys": [],
+  "preview": null,
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {},
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "置けるカスタムオブジェクト（AviUtl の .obj）の鍵（key）と名前と分類 置くのは add_custom_object 同じ名前が並ぶ物は key で選ぶ",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "list_custom_objects",
+  "name_keys": [],
+  "preview": null,
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "limit": {
+     "description": "いくつ（既定 50 返事が長ければ少なく返す）",
+     "type": "integer"
+    },
+    "offset": {
+     "description": "何件目から（0 から 続きは返事の next_offset）",
+     "type": "integer"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "app_settings",
+   "project"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "カスタムオブジェクト（AviUtl の .obj）を置く（右クリックの〔追加〕と同じ） 鍵と名前は list_custom_objects で分かる 同じ名前が並ぶときは key で選ぶ 値は set_param で変える 置いた物が選ばれる",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "add_custom_object",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "at_frame": {
+     "description": "置く位置 省略すると再生ヘッド",
+     "type": "integer"
+    },
+    "duration": {
+     "description": "長さ（フレーム、既定 150）",
+     "type": "integer"
+    },
+    "key": {
+     "description": "置く物の鍵（list_custom_objects の key） name より先に見る",
+     "type": "string"
+    },
+    "name": {
+     "description": "置くカスタムオブジェクトの名前（key を渡すなら要らない）",
+     "type": "string"
+    },
+    "track_id": {
+     "description": "置きたいトラック 塞がっていればいつもの決まりで選ぶ",
+     "type": "string"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "app_settings",
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "クリップを見えている範囲ごと画面の端や中央へ寄せる（設定パネルの配置のテンプレート ↖〜↘） 再生位置に映っている物だけ 回した絵は見えている範囲で揃える",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "align_clip",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "anchor": {
+     "description": "寄せる所",
+     "enum": [
+      "top_left",
+      "top",
+      "top_right",
+      "left",
+      "center",
+      "right",
+      "bottom_left",
+      "bottom",
+      "bottom_right"
+     ],
+     "type": "string"
+    },
+    "clip_id": {
+     "description": "対象（省くと選択中のクリップ）",
+     "type": "string"
+    }
+   },
+   "required": [
+    "anchor"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "AviUtl2 の組み方のテキストを「標準」の組み方へ替え、灰色の欄（太字・字間など）を使えるようにする（設定パネルの〔組み方を「標準」にする〕） 字の位置や幅が少し動く 灰色でないテキストは触らない 何本でも取り消し 1 回で戻る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "use_standard_layout",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "clip_ids": {
+     "description": "対象のクリップ 省略すると選択中のクリップすべて",
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "今のタイムラインの 1 コマを、画面の〔静止画をコピー〕と同じ描き方（作品の解像度）で OS のクリップボードへ置く 人がほかのアプリへ貼るため 作品は変えない 絵がアプリの外へ出るので、映像の絵を送ってよいかの同意に乗る",
+  "edits": false,
+  "frames_elsewhere": true,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "copy_snapshot",
+  "name_keys": [],
+  "preview": {
+   "reader": true,
+   "source": "arguments",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "frame": {
+     "description": "描くフレーム 省くと再生ヘッドの位置",
+     "type": "integer"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "app_settings",
+   "frames",
+   "project"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "字幕 1 枚の本文を OS のクリップボードへ置く（字幕パネルの〔文字をコピー〕） 本文は返さない（読むのは get_subtitles） 字幕と文字を送ってよいかの同意に乗る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "copy_subtitle_text",
+  "name_keys": [],
+  "preview": {
+   "reader": true,
+   "source": "arguments",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "audio": {
+     "description": "音声の番号（1 から） 省くと 1 本目",
+     "type": "integer"
+    },
+    "media_id": {
+     "description": "素材",
+     "type": "string"
+    },
+    "segment_id": {
+     "description": "字幕（get_subtitles の segment_id）",
+     "type": "string"
+    }
+   },
+   "required": [
+    "media_id",
+    "segment_id"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project",
+   "text"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "タイムラインでのトラックの高さ（画素）を変える 28〜240 の外は端へ寄せる track_id を省くと全トラック 既定は 60",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "set_track_height",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "height": {
+     "description": "高さ（画素）",
+     "type": "integer"
+    },
+    "track_id": {
+     "description": "対象のトラック",
+     "type": "string"
+    }
+   },
+   "required": [
+    "height"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "クリップの blend_mode / speed / enabled / stream_index / hold_at / source_in / clip_to_below / native_size を変える hold_at は絵を止める素材の時刻（秒） null で止めない source_in は素材のどこから再生するか（秒） clip_to_below はすぐ下のクリップの形で切り抜くか native_size は素材を画素の大きさで置くか（偽なら画面に収める）",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "set_clip_property",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "clip_id": {
+     "description": "対象",
+     "type": "string"
+    },
+    "name": {
+     "description": "項目名",
+     "type": "string"
+    },
+    "value": {
+     "description": "新しい値"
+    }
+   },
+   "required": [
+    "name",
+    "value"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "クリップの再生速度を変える（スロー・早送り） リンクした絵と音も同じ速度にする keep が content（既定）なら素材の同じ範囲を流す長さにする（200% で長さが半分） length なら長さを変えず流す素材の範囲が変わる（設定パネルの「再生速度」と同じ） 長くなって後ろのクリップにぶつかるなら断る 音は高さも変わる",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "set_speed",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "clip_ids": {
+     "description": "対象のクリップ 省くと選んでいるクリップすべて",
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "keep": {
+     "description": "content（中身を保って長さを変える 既定）か length（長さを保つ）",
+     "type": "string"
+    },
+    "speed_percent": {
+     "description": "速度（% 1〜1000 100 で等倍、50 で半分の速さ）",
+     "type": "number"
+    }
+   },
+   "required": [
+    "speed_percent"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "クリップにエフェクトを積む 使える kind は list_effects で分かる stroke_id を渡すとテキストの縁取りの層だけに掛ける（掛けられる kind は blur、glow、lens_blur、directional_blur、border_blur、sharpen、opacity、fill、color、color_correct、tint、invert、exposure、color_grade、gradient、gradient_map、mosaic、shadow、border、inner_shadow、inner_outline、bevel_light、morphology）",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "add_effect",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "after": {
+     "description": "場面切り替えの後の場面へ積む（設定パネルの〔後の場面へ〕） 省くと前の場面",
+     "type": "boolean"
+    },
+    "clip_id": {
+     "description": "対象",
+     "type": "string"
+    },
+    "kind": {
+     "description": "エフェクトの種類",
+     "type": "string"
+    },
+    "params": {
+     "description": "初期値",
+     "type": "object"
+    },
+    "stroke_id": {
+     "description": "縁取りの層（list_clips の strokes）",
+     "type": "string"
+    }
+   },
+   "required": [
+    "kind"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "テキストに縁取りの層を足す（Photoshop の境界線のように何重にも重ねられる） 並びの頭（index 0）が一番手前 太さは字の輪郭から数える 層の無い字に前からの縁（border_width）があれば、先にそれが 1 つ目の層になる 省いた項目は今の縁の外側に見える太さと色になる 層の項目は list_effects kind=stroke",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "add_stroke",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "clip_id": {
+     "description": "対象のテキスト",
+     "type": "string"
+    },
+    "color": {
+     "description": "色 #RRGGBB か #RRGGBBAA",
+     "type": "string"
+    },
+    "index": {
+     "description": "入れる位置 省略すると一番下（一番外）",
+     "type": "integer"
+    },
+    "join": {
+     "description": "角 round / miter / bevel",
+     "type": "string"
+    },
+    "opacity": {
+     "description": "不透明度（%）",
+     "type": "number"
+    },
+    "position": {
+     "description": "outside（外側）/ center（中央）/ inside（内側）",
+     "type": "string"
+    },
+    "width": {
+     "description": "太さ（画素 字の輪郭から）",
+     "type": "number"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "テキストの縁取りの層を外す 層に掛けたエフェクトも一緒に外れる",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "remove_stroke",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "clip_id": {
+     "description": "対象のテキスト",
+     "type": "string"
+    },
+    "stroke_id": {
+     "description": "縁取りの層",
+     "type": "string"
+    }
+   },
+   "required": [
+    "stroke_id"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "テキストの縁取りの層の順番を変える 0 が一番手前",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "move_stroke",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "clip_id": {
+     "description": "対象のテキスト",
+     "type": "string"
+    },
+    "index": {
+     "description": "行き先",
+     "type": "integer"
+    },
+    "stroke_id": {
+     "description": "縁取りの層",
+     "type": "string"
+    }
+   },
+   "required": [
+    "stroke_id",
+    "index"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "テキストの縁取りの層を消さずに隠す・出す",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "set_stroke_enabled",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "clip_id": {
+     "description": "対象のテキスト",
+     "type": "string"
+    },
+    "enabled": {
+     "description": "描くか",
+     "type": "boolean"
+    },
+    "stroke_id": {
+     "description": "縁取りの層",
+     "type": "string"
+    }
+   },
+   "required": [
+    "stroke_id",
+    "enabled"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "パラメータを変える effect_id を渡せばそのエフェクト、省略すればテキストや図形の中身（target=clip でクリップ自身） stroke_id を渡せば縁取りの層の項目（effect_id も渡せば層に掛けたエフェクト） 同じ値を何本にも渡すときは clip_ids を使う（取り消し 1 回で戻り、1 本でも当てられなければ何も変えない）",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [
+   "text"
+  ],
+  "irreversible": false,
+  "labels": false,
+  "name": "set_param",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "arguments",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "after": {
+     "description": "effect_id のエフェクトが場面切り替えの後の場面にある（get_clip の行の after・list_clips の after_effects をそのまま渡す）",
+     "type": "boolean"
+    },
+    "clip_id": {
+     "description": "対象",
+     "type": "string"
+    },
+    "clip_ids": {
+     "description": "同じ値を渡すクリップ clip_id とは一緒に渡せない",
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "effect_id": {
+     "description": "エフェクト",
+     "type": "string"
+    },
+    "name": {
+     "description": "パラメータ名",
+     "type": "string"
+    },
+    "stroke_id": {
+     "description": "縁取りの層",
+     "type": "string"
+    },
+    "target": {
+     "description": "source か clip",
+     "type": "string"
+    },
+    "value": {
+     "description": "新しい値"
+    }
+   },
+   "required": [
+    "name",
+    "value"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "files",
+   "project",
+   "text"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "パラメータにキーフレームを打つ 値は数値のみ",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [
+   "text"
+  ],
+  "irreversible": false,
+  "labels": false,
+  "name": "add_keyframe",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "after": {
+     "description": "effect_id のエフェクトが場面切り替えの後の場面にある（get_clip の行の after・list_clips の after_effects をそのまま渡す）",
+     "type": "boolean"
+    },
+    "clip_id": {
+     "description": "対象",
+     "type": "string"
+    },
+    "effect_id": {
+     "description": "エフェクト",
+     "type": "string"
+    },
+    "frame": {
+     "description": "位置（クリップの頭から数えたフレーム get_clip の keyframes と同じ） 省略すると再生ヘッドの所",
+     "type": "integer"
+    },
+    "interpolation": {
+     "description": "次の点までの動き方 hold / linear / ease_in / ease_out / ease_in_out（既定 linear）",
+     "type": "string"
+    },
+    "name": {
+     "description": "パラメータ名",
+     "type": "string"
+    },
+    "stroke_id": {
+     "description": "縁取りの層",
+     "type": "string"
+    },
+    "target": {
+     "description": "source か clip",
+     "type": "string"
+    },
+    "value": {
+     "description": "その位置での値",
+     "type": "number"
+    }
+   },
+   "required": [
+    "name",
+    "value"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project",
+   "text"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "話の要所を目立たせる動き（強調の動き）を、絵のクリップの範囲に付ける zoom は寄って止まり戻る（focus_x・focus_y の点を止めたまま寄る 話者の顔など） pan は位置をずらして戻る ポップ（pop）は一瞬ふくらんで戻る 揺れ（shake）は細かく揺らす zoom と pan は keep で戻さずクリップの終わりまで残せる どれも配置の値（揺れはランダム移動のエフェクトの幅）にキーフレームを打つので、人が設定パネルとグラフエディタで直せる 範囲の外の動きは変えない 範囲の中に前からのキーフレームがあるか、前からの動きが範囲の中で続いていれば断る（元の動きの形を保てないため） 強さ・動き切る長さ・動き方を省くと本人の設定（表示 → 設定… の強調の動き）を使う 取り消し 1 回で戻る 位置は画素で Y は上が正",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "emphasize",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "amplitude_px": {
+     "description": "shake の幅 上下左右それぞれの画素（1〜200 省くと本人の設定）",
+     "type": "number"
+    },
+    "clip_id": {
+     "description": "対象（省くと選択中のクリップ）",
+     "type": "string"
+    },
+    "direction": {
+     "description": "pan の向き offset_x・offset_y とどちらか",
+     "enum": [
+      "left",
+      "right",
+      "up",
+      "down"
+     ],
+     "type": "string"
+    },
+    "distance_px": {
+     "description": "direction のときにずらす画素（1〜2000 省くと本人の設定）",
+     "type": "number"
+    },
+    "easing": {
+     "description": "動き方 smooth はなめらかに動き出して止まる back・elastic・bounce は着いた所で跳ねる（省くと本人の設定）",
+     "enum": [
+      "smooth",
+      "linear",
+      "sine",
+      "quad",
+      "cubic",
+      "expo",
+      "circ",
+      "back",
+      "elastic",
+      "bounce"
+     ],
+     "type": "string"
+    },
+    "end_frame": {
+     "description": "戻り終える位置（タイムラインのフレーム） keep のときは渡さない",
+     "type": "integer"
+    },
+    "focus_x": {
+     "description": "zoom で止めておく点の X 配置の中心（既定は画面の中央）からの画素 作品の画面の左上から x の所なら x - 幅/2 省くと絵の中心へ寄る",
+     "type": "number"
+    },
+    "focus_y": {
+     "description": "zoom で止めておく点の Y（上が正） 作品の画面の左上から y の所なら 高さ/2 - y",
+     "type": "number"
+    },
+    "keep": {
+     "description": "zoom と pan を戻さずクリップの終わりまで残す（既定 false）",
+     "type": "boolean"
+    },
+    "kind": {
+     "description": "動きの種類",
+     "enum": [
+      "zoom",
+      "pan",
+      "shake",
+      "pop"
+     ],
+     "type": "string"
+    },
+    "offset_x": {
+     "description": "pan でずらす X の画素（右が正） direction とどちらか",
+     "type": "number"
+    },
+    "offset_y": {
+     "description": "pan でずらす Y の画素（上が正）",
+     "type": "number"
+    },
+    "ramp_ms": {
+     "description": "動き始めてから動き切るまで（と戻るまで）のミリ秒（0〜3000 0 は 1 フレームで切り替える 省くと本人の設定）",
+     "type": "number"
+    },
+    "scale_percent": {
+     "description": "zoom と pop の拡大率 今の大きさからの %（zoom は 101〜400、pop は 101〜200 省くと本人の設定）",
+     "type": "number"
+    },
+    "start_frame": {
+     "description": "動き始める位置（タイムラインのフレーム 省くと再生ヘッド）",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "kind"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "app_settings",
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "横の作品を縦（9:16 など）の作品に作り替える 解像度を変え、背景の動画と画像は前の画面に置いた縦の枠の中を縦の画面いっぱいに映し、枠は場面ごとに被写体へ合わせる（止める・追う） 文字・図形・小さい画像などの重ねた物は縦の画面の同じ割合の所へ置き直し、文字は縦の画面の幅で折り返し、はみ出す位置なら内側へ寄せる メインとすべてのシーンをまとめて変え、取り消し 1 回で戻る 今の作品を書き換えるので、横の作品を残すなら save_project_as で別の名前に保存するよう人に伝える 被写体は場面の解析（detect_scenes と同じ読み込み）のついでに、動きと肌色から見積もり、画面の解析の部品が入っていれば detect_faces と同じ顔の位置も使う（顔の無い場面は肌色に近い壁や床・動く背景・焼き込まれた字幕の出入りにも寄る 獣のアバターなど顔として拾わない絵もある 位置の細かさは素材の幅の 1/32 ほど） 返事の faces が used なら顔を使った（shots の faces は場面ごと） off は顔を使わないと選んだ center と no_video は被写体を見積もっていない 解析が終わっていなければ wait_seconds まで待ち、場面の解析が終わらなければ何も変えずに戻る 顔の位置だけが終わらなければ、その素材は動きと肌色だけで作る 終わったら preview_range か contact_sheet で枠を確かめ、外れた場面は背景のクリップの pos_x の点を直す 大きさ・枠の動かし方・ならす長さを省くと本人の設定（表示 → 設定… の縦動画への作り替え）を使う 開いているシーンがあれば断る（メインに戻してから） ロックしたトラックに動かす物があれば断る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "reframe",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "faces": {
+     "description": "顔の位置も被写体の手がかりにするか（画面の解析の部品が入っているときだけ効く 省くと本人の設定 既定は使う） 顔でない物（手元・品物）を映したい場面で顔に枠が取られるときに false にする",
+     "type": "boolean"
+    },
+    "follow": {
+     "description": "枠の動かし方 auto は被写体が枠に収まる場面は止め、収まらない場面は追う steady は場面ごとに止める follow はなめらかに追う center は追わずに真ん中を切り出す（解析を待たない） 省くと本人の設定",
+     "enum": [
+      "auto",
+      "steady",
+      "follow",
+      "center"
+     ],
+     "type": "string"
+    },
+    "height": {
+     "description": "作る縦の画素（偶数）",
+     "type": "integer"
+    },
+    "smooth_ms": {
+     "description": "追うときにならす長さ（ミリ秒 200〜5000 長いほどゆっくり動く 省くと本人の設定）",
+     "type": "integer"
+    },
+    "wait_seconds": {
+     "description": "解析が終わっていないときに待つ秒（0〜120、既定 30） 待ちきれなければ何も変えずに戻る",
+     "type": "number"
+    },
+    "width": {
+     "description": "作る横の画素（偶数 width と height は両方か両方省く 省くと本人の設定 よく使うのは 1080x1920・1080x1350・1080x1080・720x1280）",
+     "type": "integer"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "app_settings",
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "字幕 1 枚の本文を書き換える 素材に紐付くので全出現箇所に反映される",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "set_subtitle_text",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "arguments",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "audio": {
+     "description": "音声の番号（1 から タイムラインの「音声 N」と同じ） 省くと 1 本目 字幕は音声ごとに別",
+     "type": "integer"
+    },
+    "media_id": {
+     "description": "素材",
+     "type": "string"
+    },
+    "segment_id": {
+     "description": "字幕",
+     "type": "string"
+    },
+    "text": {
+     "description": "新しい本文",
+     "type": "string"
+    }
+   },
+   "required": [
+    "media_id",
+    "segment_id",
+    "text"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project",
+   "text"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "字幕の本文の「誤 → 正」をまとめて置き換える 字幕と、字幕から置いたテキスト（焼き込み）の両方を直し、1 回の取り消しで戻る 置き換えた数と、当たらなかった組を返す 焼き込みは字幕から置いた印のあるテキストだけを直す 印の無い前の版の焼き込みは直さず unmarked_text_clips に数える",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "replace_subtitle_text",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "arguments",
+   "text_keys": [
+    "from",
+    "to"
+   ]
+  },
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "audio": {
+     "description": "絞り込む音声の番号（1 から media_id と一緒に）",
+     "type": "integer"
+    },
+    "media_id": {
+     "description": "絞り込む素材（省けば全部）",
+     "type": "string"
+    },
+    "pairs": {
+     "description": "置き換える組 [{from: 誤, to: 正}, …] 前から順に当てる",
+     "items": {
+      "properties": {
+       "from": {
+        "type": "string"
+       },
+       "to": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "from",
+       "to"
+      ],
+      "type": "object"
+     },
+     "type": "array"
+    }
+   },
+   "required": [
+    "pairs"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project",
+   "text"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "フィラー語を落とし、改行位置を整える",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "clean_subtitles",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "audio": {
+     "description": "音声の番号（1 から タイムラインの「音声 N」と同じ） 省くと 1 本目 字幕は音声ごとに別",
+     "type": "integer"
+    },
+    "max_line_chars": {
+     "description": "1 行の文字数（0 で折り返さない）",
+     "type": "integer"
+    },
+    "max_lines": {
+     "description": "行数の上限",
+     "type": "integer"
+    },
+    "media_id": {
+     "description": "素材",
+     "type": "string"
+    },
+    "punctuation": {
+     "description": "keep / space / strip",
+     "type": "string"
+    }
+   },
+   "required": [
+    "media_id"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "字幕をテキストオブジェクトとしてタイムラインへ置く（焼き込み） 話し手（素材と音声と、separate_speakers で付けた話者）ごとに別のレイヤーへ入れる 省けば出ている字幕を全部 見た目はひな形のテキストのクリップを写すか、保存したエイリアス・プリセット・テンプレートの棚から選んで着せる（本文と長さは字幕のまま 動きは字幕の長さに合わせる） どちらも省けば下寄せ・縁取りの既定 選べる物は list_looks で読める",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "place_subtitles",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "arguments",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "audio": {
+     "description": "絞り込む音声の番号（1 から） media_id と一緒に",
+     "type": "integer"
+    },
+    "look_category": {
+     "description": "プリセットの分類 同じ名前のプリセットが分類違いで重なるときに指定する",
+     "type": "string"
+    },
+    "look_kind": {
+     "description": "look_name の種類 alias（自作のエイリアス 既定）・preset（プリセット）・template（テンプレートの棚）",
+     "type": "string"
+    },
+    "look_name": {
+     "description": "見た目にする保存したエイリアスかプリセットの名前 棚は list_looks のtemplate_id template_clip_id と一緒には使えない 文字を持たない物（図形など）は使えない",
+     "type": "string"
+    },
+    "media_id": {
+     "description": "絞り込む素材",
+     "type": "string"
+    },
+    "segment_ids": {
+     "description": "置く字幕の ID（get_subtitles の segment_id） 省けば全部",
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "speaker": {
+     "description": "絞り込む話者の名前（get_subtitles の speaker）",
+     "type": "string"
+    },
+    "template_clip_id": {
+     "description": "見た目を写すテキストのクリップ",
+     "type": "string"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "app_settings",
+   "files",
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "保存したプリセット（クリップに当てる見た目）・自作のエイリアス（置き直すクリップ）・テンプレートの棚（AviUtl のエイリアスと YMM4 のアイテムテンプレート）を一覧する 見た目を一から作る前に、ここにある物を apply_preset・place_alias・place_template・apply_template で使う 棚は template_id で指す 返事は長くなりすぎないよう切って返す 続きがあれば next_offset が付くので、offset にその値を渡して続きを読む 多いときは絞り込みの引数で先に絞る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "list_looks",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "result",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "contains": {
+     "description": "名前に含む言葉で絞る",
+     "type": "string"
+    },
+    "kind": {
+     "description": "preset・alias・template のどれかで絞る 省けば全部",
+     "type": "string"
+    },
+    "limit": {
+     "description": "いくつ（既定 50 返事が長ければ少なく返す）",
+     "type": "integer"
+    },
+    "offset": {
+     "description": "何件目から（0 から 続きは返事の next_offset）",
+     "type": "integer"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "app_settings",
+   "files"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "保存したプリセット（見た目ひとそろい）をクリップへ当てる 設定パネルの〔プリセット…〕と同じ当て方（文字と位置を当てるかは本人の設定のまま） 取り消し 1 回で全部戻る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "apply_preset",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "category": {
+     "description": "分類 同じ名前が分類違いで重なるときに指定する",
+     "type": "string"
+    },
+    "clip_ids": {
+     "description": "対象のクリップ 省略すると選択中のクリップすべて",
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "name": {
+     "description": "プリセットの名前（list_looks の kind=preset）",
+     "type": "string"
+    }
+   },
+   "required": [
+    "name"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "app_settings",
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "保存したエイリアス（作り込んだクリップ）を置く 右クリックの〔追加〕→〔エイリアス〕と同じ 長さと動きは保存したまま",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "place_alias",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "at_frame": {
+     "description": "置く位置 省けば再生ヘッド",
+     "type": "integer"
+    },
+    "name": {
+     "description": "エイリアスの名前（list_looks の kind=alias）",
+     "type": "string"
+    },
+    "track_id": {
+     "description": "置くトラック 空いていなければいつもの決まりで選ぶ",
+     "type": "string"
+    }
+   },
+   "required": [
+    "name"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "app_settings",
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "テンプレートの棚の 1 本（AviUtl のエイリアス・YMM4 のアイテムテンプレート）を置く 互換の〔テンプレート…〕の〔置く〕と同じ 指している画像や音声も素材として登録する 元のレイヤーの所が埋まっていれば、全部を一番手前の新しいトラックへ上下の並びのまま置く 取り消し 1 回で素材ごと戻る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "place_template",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "arguments",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "at_frame": {
+     "description": "置く位置 省けば再生ヘッド",
+     "type": "integer"
+    },
+    "template_id": {
+     "description": "棚の 1 本（list_looks の kind=template の template_id）",
+     "type": "string"
+    },
+    "track_id": {
+     "description": "置くトラック 置く物が 1 つでそこが空いていれば使う 省けば元のレイヤーの並び（埋まっていれば一番手前の新しいトラック）",
+     "type": "string"
+    }
+   },
+   "required": [
+    "template_id"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "app_settings",
+   "files",
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "テンプレートの棚の 1 本の見た目をテキストのクリップに着せる 互換の〔テンプレート…〕の〔選択中のクリップに適用〕と同じ 文字と長さはそのまま",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "apply_template",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "arguments",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "clip_id": {
+     "description": "着せるテキストのクリップ 省けば選択中のクリップ",
+     "type": "string"
+    },
+    "template_id": {
+     "description": "棚の 1 本（list_looks の kind=template の template_id）",
+     "type": "string"
+    }
+   },
+   "required": [
+    "template_id"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "app_settings",
+   "files",
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "AviUtl のオブジェクトのファイル（.exo .exa .exo2 .exa2 .object）を読み込んで置く 互換の〔オブジェクトを読み込む…〕と同じ 元のレイヤーの並びのまま頭から置き、指している素材も登録する 元のレイヤーの所が埋まっていれば、全部を一番手前の新しいトラックへ上下の並びのまま置く 取り消し 1 回で素材ごと戻る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "import_objects",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "arguments",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "path": {
+     "description": "読み込むファイルの場所",
+     "type": "string"
+    }
+   },
+   "required": [
+    "path"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "files",
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "無音区間をタイムラインからまとめて削って詰める threshold_db は当てずっぽうで振らず、先に analyze_audio の jet_cut が勧める値と切れる見込みを読む",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "jet_cut",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "arguments",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "audio": {
+     "description": "音声の番号（1 から タイムラインの「音声 N」と同じ） 省くと 1 本目 字幕は音声ごとに別",
+     "type": "integer"
+    },
+    "audio_fade_ms": {
+     "description": "音の継ぎ目のフェード（ミリ秒 0〜200 0 で音は触らない） 省くと本人の設定",
+     "type": "integer"
+    },
+    "crossfade_ms": {
+     "description": "クロスフェードの長さ（ミリ秒 10〜1000） 省くと本人の設定",
+     "type": "integer"
+    },
+    "keep_speech": {
+     "description": "字幕のある区間は切らない（既定 true）",
+     "type": "boolean"
+    },
+    "media_id": {
+     "description": "素材",
+     "type": "string"
+    },
+    "min_silence": {
+     "description": "最短の無音（秒、既定 0.5）",
+     "type": "number"
+    },
+    "padding": {
+     "description": "前後に残す余白（秒、既定 0.1）",
+     "type": "number"
+    },
+    "smooth": {
+     "description": "詰めたつなぎ目を smooth_cuts と同じく目立たなくする（既定 false） 同じ取り消し 1 回に入る video などの引数も smooth_cuts と同じ",
+     "type": "boolean"
+    },
+    "threshold_db": {
+     "description": "無音とみなす音量（既定 -40）",
+     "type": "number"
+    },
+    "video": {
+     "description": "映像の処理 crossfade・zoom・none 省くと本人の設定",
+     "type": "string"
+    },
+    "zoom_percent": {
+     "description": "寄りの拡大率（% 101〜150） 省くと本人の設定",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "media_id"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "app_settings",
+   "files",
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "言いよどみ（えーと・えっと・あのー・えー・あー・うーん など）の音を、字幕の語の時刻から探してタイムラインから削って詰める（#414 無音カットと同じ詰め方） 字幕の文言は変えない（文言は clean_subtitles） 語の時刻が要る（無ければ transcribe の words_only） 字幕起こしは言いよどみを書かないことが多く、書かなかった物は探せない 驚きの「えっ」と、意味を持ちうる「まあ」「なんか」は既定では切らない（words で足せる） 切った後は check_output の word_cut で言葉の途中になっていないかを確かめる ロックしたトラックは切らず、答えの tracks_left に書く 取り消し 1 回で戻る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "cut_fillers",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "arguments",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "audio": {
+     "description": "音声の番号（1 から タイムラインの「音声 N」と同じ） 省くと 1 本目 字幕は音声ごとに別",
+     "type": "integer"
+    },
+    "media_id": {
+     "description": "素材",
+     "type": "string"
+    },
+    "only_words": {
+     "description": "true なら既定の言いよどみを使わず words だけを探す",
+     "type": "boolean"
+    },
+    "words": {
+     "description": "既定の言いよどみに足す語（まあ など）",
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    }
+   },
+   "required": [
+    "media_id"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "files",
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "ジャンプカットのつなぎ目を目立たなくする frames を省くと、同じ素材を飛び飛びにつないだ所（無音を詰めた所など）を探す video は crossfade（場面切り替えの短いクロスフェードを重ねる）zoom（後ろのクリップを 1 本おきに少し拡大する パンチイン）none（映像は触らない） 三脚で据えた話し手のように同じ構図が続く映像は、crossfade では人が跳ぶのが見えて隠れないので zoom を選ぶ 音は継ぎ目の前後に短いフェードを入れて「プツッ」を消す 省いた値は本人の設定 同じ所へ掛け直しても重ならない",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "smooth_cuts",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "audio_fade_ms": {
+     "description": "音の継ぎ目のフェード（ミリ秒 0〜200 0 で音は触らない） 省くと本人の設定",
+     "type": "integer"
+    },
+    "crossfade_ms": {
+     "description": "クロスフェードの長さ（ミリ秒 10〜1000） 省くと本人の設定",
+     "type": "integer"
+    },
+    "end_frame": {
+     "description": "探す範囲の終わり 含まない（frames を省いたときだけ）",
+     "type": "integer"
+    },
+    "frames": {
+     "description": "つなぎ目のフレーム（前のクリップの終わり=後ろのクリップの頭）",
+     "items": {
+      "type": "integer"
+     },
+     "type": "array"
+    },
+    "start_frame": {
+     "description": "探す範囲の頭（frames を省いたときだけ）",
+     "type": "integer"
+    },
+    "track_id": {
+     "description": "このトラックのクリップ（とリンクした相手）の所だけを処理する 省くと全部",
+     "type": "string"
+    },
+    "video": {
+     "description": "映像の処理 crossfade・zoom・none 省くと本人の設定",
+     "type": "string"
+    },
+    "zoom_percent": {
+     "description": "寄りの拡大率（% 101〜150） 省くと本人の設定",
+     "type": "integer"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "app_settings",
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "音のクリップの音量と左右を変える（設定パネルの「音量」「パン」と同じ欄） volume_percent は決めた値にする（100 が素材のまま 0〜400 点は消える） gain_db は今の音量から上げ下げする（+6 でおよそ 2 倍 点の付いた線も形を保って動かす） 何本かまとめて変えられる 取り消し 1 回で戻る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "set_volume",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "clip_ids": {
+     "description": "対象のクリップ 省略すると選択中のクリップすべて",
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "gain_db": {
+     "description": "今の音量から上げ下げする dB（-60〜+24）",
+     "type": "number"
+    },
+    "pan_percent": {
+     "description": "左右 %（-100 が左 +100 が右 0 が真ん中）",
+     "type": "number"
+    },
+    "volume_percent": {
+     "description": "音量 %（0〜400 100 が素材のまま）",
+     "type": "number"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "BGM などを、声が話している間だけ下げる（ダッキング） 声のクリップの話している所を字幕（無ければ波形）から拾い、下げるクリップの音量の線に点を打つ（タイムラインの音量の線と同じ点なので人が後で直せる） 下げ幅と速さを省くと本人の設定（表示 → 設定… の BGM を声の間に下げる量・速さ）を使う 掛け直すと前の線を置き換える（基準は線の一番大きい値） 取り消し 1 回で戻る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "duck_audio",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "arguments",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "attack_ms": {
+     "description": "話し始めの前から下げ始めて下がり切るまでのミリ秒（20〜3000 省くと本人の設定）",
+     "type": "number"
+    },
+    "base_volume_percent": {
+     "description": "下げていない所の音量 %（省くと今の線の一番大きい値）",
+     "type": "number"
+    },
+    "clip_ids": {
+     "description": "下げるクリップ（BGM） track_id とどちらか",
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "depth_db": {
+     "description": "下げる量 dB（3〜40 省くと本人の設定）",
+     "type": "number"
+    },
+    "release_ms": {
+     "description": "話し終えてから元へ戻るまでのミリ秒（20〜5000 省くと本人の設定） 間がこれと attack_ms の和より短い文どうしは、下げたままつなぐ",
+     "type": "number"
+    },
+    "speech_from": {
+     "description": "話している所を何から拾うか auto は字幕があれば字幕、無ければ波形（既定 auto）",
+     "enum": [
+      "auto",
+      "subtitles",
+      "waveform"
+     ],
+     "type": "string"
+    },
+    "threshold_db": {
+     "description": "波形から拾うとき、これより大きい所を声とみなす dBFS（既定 -40）",
+     "type": "number"
+    },
+    "track_id": {
+     "description": "下げるトラック（その上の音のクリップすべて）",
+     "type": "string"
+    },
+    "voice_clip_ids": {
+     "description": "声のクリップ voice_track_id とどちらか",
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "voice_track_id": {
+     "description": "声のトラック（その上の音のクリップすべて）",
+     "type": "string"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "app_settings",
+   "files",
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "音量をラウドネスの基準（ITU-R BS.1770 の積分ラウドネス）へそろえる 測った音へ同じ dB を掛けるので、声と BGM の釣り合いは変えない clip_ids を省くと作品全体（ミュートしていないトラックの音すべて）、渡すとそのクリップだけを混ぜて測る 音の山が peak_ceiling_db を超えるときは、limiter が true ならリミッターで山を抑えて上げ（limiter_db に抑えた量）、それでも届かないときと音量の欄の上限 400% に当たるときは、基準の手前で止めて limited_by に書く（reached が false なら基準に届いていない） 声と BGM など重なって鳴る音は、抑えた音どうしの和が割れないようリミッターの上限を下げて置く（ceiling_lowered_db 下げた分も抑える深さに数える） 測るのに時間がかかる 終わらなければ何も変えずに measuring を返す（同じ引数でもう 1 度呼ぶと続きから） 取り消し 1 回で戻る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "normalize_loudness",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "arguments",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "clip_ids": {
+     "description": "そろえるクリップ 省くと作品全体",
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "limiter": {
+     "description": "山が上限に当たって基準に届かないとき、音のクリップの最後にリミッターを積んで山を本人の設定の深さ（6・9・12 dB 既定 12）まで抑え、基準まで上げるか（省くと本人の設定 既定は true） false なら山の手前で止める もう 1 度呼んでも抑える前の音から数え直すので重ねて潰れない",
+     "type": "boolean"
+    },
+    "peak_ceiling_db": {
+     "description": "音の山の上限 dBFS（-20〜0 既定 -1）",
+     "type": "number"
+    },
+    "target_lufs": {
+     "description": "基準 LUFS（-40〜-5 省くと本人の設定 -14 は配信（YouTube・Spotify / -16 はApple / -23 は欧州の放送（EBU / -24 は日本の放送（ARIB）",
+     "type": "number"
+    },
+    "wait_seconds": {
+     "description": "測り終えるまで待つ秒（0〜120、既定 30）",
+     "type": "number"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "app_settings",
+   "files",
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "クリップの色を自動で整える 素材の絵（サムネイル）を測り、暗い端を黒へ・明るい端を白へ広げ（露出とコントラスト）、白や灰色の物の色かぶりを取る（白のつり合い） match_clip_id を渡すと、そのクリップの明るさと色合い・彩度に寄せる（クリップ同士の色合わせ） 値は拡張色調補正としてクリップの頭に積む（前に積んだ物があれば値を置き換え 人が設定パネルで直せる） 強さを省くと本人の設定 取り消し 1 回で戻る 掛けた後は preview_frame で確かめる",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "auto_color",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "arguments",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "clip_ids": {
+     "description": "対象のクリップ 省略すると選択中のクリップすべて",
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "exposure": {
+     "description": "明るさ（露出とコントラスト）を直す（既定 true）",
+     "type": "boolean"
+    },
+    "match_clip_id": {
+     "description": "色を合わせる相手のクリップ 省くと素材ごとに整える",
+     "type": "string"
+    },
+    "strength_percent": {
+     "description": "強さ %（10〜100 100 で測ったとおりに直す 省くと本人の設定）",
+     "type": "number"
+    },
+    "white_balance": {
+     "description": "白のつり合い（色かぶり）を直す（既定 true）",
+     "type": "boolean"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "app_settings",
+   "files",
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "音のノイズ（空調・機械の音・マイクのサーのように一定に鳴り続ける雑音）を自動で減らす クリップの波形から雑音の大きさを測り、聞こえる雑音があって静かな所（息継ぎ）があるクリップにだけ、音のエフェクト「ノイズ除去」を足す（前からあれば値を置き換え） 掛けなかったクリップは skipped に訳を書く 音楽や雑音に埋もれた声は声まで削れるので掛けない（force で掛ける） 咳や物音のような突然の音は消えない 量を省くと本人の設定 取り消し 1 回で戻る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "reduce_noise",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "arguments",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "clip_ids": {
+     "description": "減らすクリップ track_id とどちらか",
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "force": {
+     "description": "測って掛けないと決めたクリップにも掛ける（既定 false）",
+     "type": "boolean"
+    },
+    "reduction_db": {
+     "description": "下げる量 dB（3〜40 12 で雑音がおよそ 4 分の 1 大きいほど声も削れる 省くと本人の設定）",
+     "type": "number"
+    },
+    "sensitivity_db": {
+     "description": "雑音とみなす幅 dB（0〜20 既定 4 大きいほど残る雑音が減り、小さな声も下がる）",
+     "type": "number"
+    },
+    "track_id": {
+     "description": "減らすトラック（その上の音のクリップすべて）",
+     "type": "string"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "app_settings",
+   "files",
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "BGM や効果音（音だけの素材）をタイムラインへ置く 音声トラック（混合の作品では空いたレイヤー）の空いた所へ置く until_frame を渡すと、そこまで素材を繰り返して敷き詰め（loop が true のとき）、最後の 1 本を until_frame で切る 音量とフェードは置いたクリップの音量・フェードの欄に入る 動画の素材は place_media で置く library_file_id（search_library の file_id）を渡すと、登録したフォルダの音を作品の素材へ取り込んで置く（取り込みも同じ取り消しの段） BGM を敷いたら duck_audio で声と重なる所を下げる 取り消し 1 回で戻る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "place_sound",
+  "name_keys": [
+   "folder",
+   "name"
+  ],
+  "preview": {
+   "reader": false,
+   "source": "arguments",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "at_frame": {
+     "description": "置く位置 省くと再生位置",
+     "type": "integer"
+    },
+    "fade_in_seconds": {
+     "description": "頭のフェードイン 秒（0〜60）",
+     "type": "number"
+    },
+    "fade_out_seconds": {
+     "description": "終わりのフェードアウト 秒（0〜60）",
+     "type": "number"
+    },
+    "library_file_id": {
+     "description": "登録したフォルダの音（search_library の file_id） 作品の素材へ取り込んで置く",
+     "type": "string"
+    },
+    "loop": {
+     "description": "until_frame まで繰り返す（既定 true）",
+     "type": "boolean"
+    },
+    "media_id": {
+     "description": "置く素材（音だけの素材） library_file_id とどちらか 1 つ",
+     "type": "string"
+    },
+    "track_id": {
+     "description": "置きたいトラック 埋まっていればほかの空いたトラックへ",
+     "type": "string"
+    },
+    "until_frame": {
+     "description": "ここで終える（BGM を敷く範囲の終わり）",
+     "type": "integer"
+    },
+    "volume_percent": {
+     "description": "音量 %（0〜400 既定 100）",
+     "type": "number"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "files",
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "素材の字幕起こしを始める 終わるまで数分かかる wait_seconds を付けると終わりまで待つ モデル・語の時刻・声へ寄せるかは、省くと本人の設定で起こす（既定は一番正確な large-v3・語の時刻あり・声へ寄せる） ユーザーが速さなどを頼んだときだけ渡す 自分の判断で小さいモデルや速い方式を選ばない 渡した値はその起こしだけで、設定は変わらない 返事の method に使った方式が出るので、ユーザーに伝える 語の時刻が無い字幕には words_only で足せる（word_boundaries の has_words が false のとき）",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "transcribe",
+  "name_keys": [
+   "started"
+  ],
+  "preview": {
+   "reader": false,
+   "source": "arguments",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "audio": {
+     "description": "起こす音声の番号（1 から タイムラインの「音声 N」と同じ） 省くと 1 本目 音声の本数は list_media の audio_count",
+     "type": "integer"
+    },
+    "fit_to_voice": {
+     "description": "起こした行の頭と終わりを声の出だしと終わりへ寄せるか ユーザーが頼んだときだけ渡す 省くと本人の設定（既定 true） words_only とは true で一緒に使えない",
+     "type": "boolean"
+    },
+    "media_id": {
+     "description": "素材",
+     "type": "string"
+    },
+    "model": {
+     "description": "モデル名 ユーザーが頼んだときだけ渡す 省くと本人の設定（既定 large-v3） large-v3 が一番正確 large-v3-turbo は速度重視の下書き用 medium・small は精度が落ち、base・tiny は確認用",
+     "enum": [
+      "large-v3",
+      "large-v3-turbo",
+      "medium",
+      "small",
+      "base",
+      "tiny"
+     ],
+     "type": "string"
+    },
+    "replace": {
+     "description": "その音声に字幕があるとき置き換える（既定 false 既にあれば断る）",
+     "type": "boolean"
+    },
+    "wait_seconds": {
+     "description": "片付くまで待つ秒（0〜300、既定 0 は待たない） 待ちきれなければその時の様子を返すので、もう 1 度呼ぶ",
+     "type": "number"
+    },
+    "word_timestamps": {
+     "description": "語の時刻も取るか ユーザーが頼んだときだけ渡す 省くと本人の設定（既定 true） false にすると語の境目で切れず、字幕の文言と音を確かめられない words_only とは false で一緒に使えない",
+     "type": "boolean"
+    },
+    "words_only": {
+     "description": "語の時刻だけを今の字幕へ足す 文言と話者は変えない（既定 false）",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "media_id"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "app_settings",
+   "files",
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "指定の時刻の前後の語と、切ってよい位置を返す（読むだけ） 音を切る・つなぐ前に読む frame（タイムライン）か、media_id と seconds（素材の秒）で指す inside_word が真なら言葉の途中 cut_points は語の境目を近い順に並べ、語の時刻を音の波形で補った位置を返す kind は pause（話の間）・valley（音の谷）・joined（語の境目だが声が続く）・unchecked（波形がまだ）の順に語尾がつながりやすくなる in_seconds は音の入り、out_seconds は音の出に使う（frame で指すと in_frame と out_frame も返す） 語は認識の字を文節ほどに束ねた物で、時刻は見積もり has_words が false なら、語の時刻の無い字幕の行の切れ目で見て、inside_word は音で読む（静かな所は false、言えない所は null）（transcribe の words_only で足せる）",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [
+   "text"
+  ],
+  "irreversible": false,
+  "labels": false,
+  "name": "word_boundaries",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "result",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "audio": {
+     "description": "音声の番号（1 から 省くと 1 本目 media_id で指すとき）",
+     "type": "integer"
+    },
+    "clip_id": {
+     "description": "frame で音が重なるときに見るクリップ（シーンの中なら scene_clip_id の値も渡せる） 省くと字幕のある音のうち並びの最初",
+     "type": "string"
+    },
+    "frame": {
+     "description": "タイムラインのフレーム",
+     "type": "integer"
+    },
+    "media_id": {
+     "description": "素材 frame を省くときに渡す",
+     "type": "string"
+    },
+    "seconds": {
+     "description": "素材の中の秒 frame を省くときに渡す",
+     "type": "number"
+    },
+    "window_seconds": {
+     "description": "前後に見る秒（0.2〜10、既定 2）",
+     "type": "number"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "files",
+   "project",
+   "text"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "タイムラインの範囲で実際に鳴る語を返す（読むだけ） 切った後に字幕やテロップの文言と残した音が合っているかを比べる シーンの中と速度変更も元の素材の語へ戻して読む 語の時刻が無い音声は no_words に media_id と audio で並ぶ（transcribe の words_only に同じ audio を渡すと足せる） 返事は長くなりすぎないよう切って返す 続きがあれば next_offset が付くので、offset にその値を渡して続きを読む 多いときは絞り込みの引数で先に絞る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "heard_words",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "result",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "from_frame": {
+     "description": "このフレームから（既定 0）",
+     "type": "integer"
+    },
+    "limit": {
+     "description": "いくつ（既定 50 返事が長ければ少なく返す）",
+     "type": "integer"
+    },
+    "offset": {
+     "description": "何件目から（0 から 続きは返事の next_offset）",
+     "type": "integer"
+    },
+    "to_frame": {
+     "description": "このフレームの手前まで（既定 終わり）",
+     "type": "integer"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "project",
+   "text"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "字幕起こしと話者の分離の様子を見る 走っている物と順番待ちの物を並べる 起こしと分離は 1 本ずつ順に走り、終わった物はその素材と音声の字幕へ入る 終わりを待つときは別の道具を呼び続けず wait_seconds を付ける（transcribing が false になれば片付いた）",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "transcription_status",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "result",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "wait_seconds": {
+     "description": "片付くまで待つ秒（0〜300、既定 0 は待たない） 待ちきれなければその時の様子を返すので、もう 1 度呼ぶ",
+     "type": "number"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "files",
+   "project"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "字幕に、誰が話しているか（話者 1・話者 2 …）を付ける 対談や実況のように 1 本の音に何人も入った素材で使う この機械で分け（音は外へ送らない）、終わるまで数分かかる 起こしと同じ列で順に走る 様子は transcription_status 終わったら get_subtitles の speaker で読め、place_subtitles は話者ごとに別のレイヤーへ置く 字幕 1 枚の途中で話し手が替わるときは重なりの長い人を付ける 部品（話者の分離）が入っていなければ断る（人に字幕パネルの〔話者を分ける…〕から入れてもらう）",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "separate_speakers",
+  "name_keys": [
+   "started"
+  ],
+  "preview": {
+   "reader": false,
+   "source": "arguments",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "audio": {
+     "description": "分ける音声の番号（1 から タイムラインの「音声 N」と同じ） 省くと 1 本目",
+     "type": "integer"
+    },
+    "media_id": {
+     "description": "素材（先に transcribe で字幕を起こしておく）",
+     "type": "string"
+    },
+    "replace": {
+     "description": "話者が付いた字幕を分け直す（既定 false 付いていれば断る 付け替えた名前も消える）",
+     "type": "boolean"
+    },
+    "speakers": {
+     "description": "話す人の数（2 から 10） 分からなければ省く（自動で決める）",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "media_id"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "files",
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "話者の名前を付け替える（「話者 1」→ 人の名前） その素材と音声の同じ名前の字幕すべて ほかの話者と同じ名前にすると 1 人にまとまる（1 人を 2 人に割ったときの直し方） 焼き込みのレイヤーの名前にも出る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "rename_speaker",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "arguments",
+   "text_keys": [
+    "from",
+    "to"
+   ]
+  },
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "audio": {
+     "description": "音声の番号（1 から） 省くと 1 本目",
+     "type": "integer"
+    },
+    "from": {
+     "description": "今の名前（get_subtitles の speaker）",
+     "type": "string"
+    },
+    "media_id": {
+     "description": "素材",
+     "type": "string"
+    },
+    "to": {
+     "description": "新しい名前",
+     "type": "string"
+    }
+   },
+   "required": [
+    "media_id",
+    "from",
+    "to"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project",
+   "text"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "字幕の行の話者を付け替える（分離が取り違えた行を直す） speaker を空にすると話者を外す",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "set_subtitle_speaker",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "arguments",
+   "text_keys": [
+    "speaker"
+   ]
+  },
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "audio": {
+     "description": "音声の番号（1 から） 省くと 1 本目",
+     "type": "integer"
+    },
+    "media_id": {
+     "description": "素材",
+     "type": "string"
+    },
+    "segment_ids": {
+     "description": "付け替える字幕の ID（get_subtitles の segment_id）",
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "speaker": {
+     "description": "付ける話者の名前（空なら外す）",
+     "type": "string"
+    }
+   },
+   "required": [
+    "media_id",
+    "segment_ids",
+    "speaker"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project",
+   "text"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "直前の操作を取り消す（画面の〔元に戻す〕と同じ） 今の指示の途中なら、この指示で変えた手を 1 つずつ戻す この指示で変えた物を全部戻すなら this_instruction を真にする この指示でまだ何も変えていなければ、前の指示の変更をまとめて 1 段で戻す 人が手で変えた段は戻さない（当たったら断るか、そこで止めて stopped に書く 人に Ctrl+Z を頼む） 次に戻す段が誰の物かは get_history の undo_by で分かる 戻した物は redo でやり直せる",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [
+   "text"
+  ],
+  "irreversible": false,
+  "labels": true,
+  "name": "undo",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "arguments",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "steps": {
+     "description": "戻す段数（既定 1）",
+     "type": "integer"
+    },
+    "this_instruction": {
+     "description": "今の指示で変えた物を全部戻す（steps とは一緒に使わない）",
+     "type": "boolean"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "files",
+   "project",
+   "text"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "取り消した操作をやり直す（画面の〔やり直す〕と同じ） 取り消した後に別の編集をするとやり直しは消える やり直せる物は get_history の redo_label で分かる 人が手で変えた段（redo_by が person）はやり直さない",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [
+   "text"
+  ],
+  "irreversible": false,
+  "labels": true,
+  "name": "redo",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "arguments",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "steps": {
+     "description": "やり直す段数（既定 1）",
+     "type": "integer"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "files",
+   "project",
+   "text"
+  ],
+  "writes": true
+ },
+ {
+  "approved": true,
+  "asks": false,
+  "asks_first": false,
+  "consent": true,
+  "description": "作品を今の場所へ上書き保存する（画面の〔保存〕と同じ） 取り消せない操作なので、「変更を自動で承認」でも毎回ユーザーに確かめる まだ保存していない作品は save_project_as を使う",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": true,
+  "labels": false,
+  "name": "save_project",
+  "name_keys": [
+   "previous_kept_as",
+   "saved"
+  ],
+  "preview": {
+   "reader": false,
+   "source": "arguments",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "irreversible",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {},
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "files",
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": true,
+  "asks": false,
+  "asks_first": false,
+  "consent": true,
+  "description": "作品に名前を付けて保存し、以後はその場所の作品として編集する（画面の〔名前を付けて保存〕と同じ） 書けるのは今の作品のフォルダと、書き出しの窓で前に選んだフォルダの中だけ ほかの場所は人がファイルの窓で選ぶ 毎回ユーザーに確かめる",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": true,
+  "labels": false,
+  "name": "save_project_as",
+  "name_keys": [
+   "previous_kept_as",
+   "saved"
+  ],
+  "preview": {
+   "reader": false,
+   "source": "arguments",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "irreversible",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "path": {
+     "description": "保存先（.sme で終える） 相対の場所は今の作品のフォルダから読む フォルダは作らない",
+     "type": "string"
+    }
+   },
+   "required": [
+    "path"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "files",
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": true,
+  "asks": false,
+  "asks_first": false,
+  "consent": true,
+  "description": "作品（.sme）を開いて今の作品と差し替える（画面の〔開く…〕と同じ） 毎回ユーザーに確かめる 開けるのは今の作品のフォルダと、書き出しの窓で前に選んだフォルダの中だけ 保存していない変更があれば断る（先に save_project で保存する） 開いた後、この指示の中では編集の道具を使えない 続きは次の指示で",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": true,
+  "labels": false,
+  "name": "open_project",
+  "name_keys": [
+   "name",
+   "opened"
+  ],
+  "preview": {
+   "reader": false,
+   "source": "arguments",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "irreversible",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "path": {
+     "description": "開く作品（.sme） 相対の場所は今の作品のフォルダから読む",
+     "type": "string"
+    }
+   },
+   "required": [
+    "path"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "files",
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": true,
+  "asks": false,
+  "asks_first": false,
+  "consent": true,
+  "description": "新しい空の作品を作って今の作品と差し替える（画面の〔新規〕と同じ） 毎回ユーザーに確かめる 省いた値と置き方の方式・編集の方針は本人の「新しい作品」の設定 フレームレートは作った後に変えられない 保存していない変更があれば断る（先に save_project で保存する） 作った後、この指示の中では編集の道具を使えない",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": true,
+  "labels": false,
+  "name": "new_project",
+  "name_keys": [],
+  "preview": null,
+  "safety": "irreversible",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "frame_rate": {
+     "description": "フレームレート（30・29.97・60 など）",
+     "type": "number"
+    },
+    "height": {
+     "description": "縦の画素（16〜8192 の偶数 width と一緒に）",
+     "type": "integer"
+    },
+    "width": {
+     "description": "横の画素（16〜8192 の偶数 height と一緒に）",
+     "type": "integer"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": true,
+  "asks": false,
+  "asks_first": false,
+  "consent": true,
+  "description": "動画を書き出す（画面の書き出しの窓と同じ設定と処理） 毎回ユーザーに確かめる 書き出しは裏で進み、すぐ戻る 進み具合は export_status で読み、止めるのは cancel_export 書けるのは今の作品のフォルダと、書き出しの窓で前に選んだフォルダの中だけ 元の素材と同じファイルには書かない 名前を .wav / .mp3 / .m4a / .flac で終えると、映像を描かずに音声だけを書き出す（鳴る物が無い作品では断る）",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": true,
+  "labels": false,
+  "name": "export_video",
+  "name_keys": [
+   "started"
+  ],
+  "preview": {
+   "reader": false,
+   "source": "arguments",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "irreversible",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "audio_kbps": {
+     "description": "音質（kbps） .mp3 と .m4a だけ 省くと 192（画面の書き出しの窓の初めの値と同じ）",
+     "enum": [
+      128,
+      192,
+      256,
+      320
+     ],
+     "type": "integer"
+    },
+    "bitrate_mbps": {
+     "description": "映像のビットレート（1〜200 Mbps） 省くと画面の書き出しの窓と同じ初めの値（本人の設定で、置いた素材に合わせて上限 12 Mbps か、決めた値） 素材より高くしても見た目は良くならず、ファイルだけが大きくなる 音声だけの形式では渡さない",
+     "type": "integer"
+    },
+    "codec": {
+     "description": "映像のコーデック auto（既定 使えなければ次の候補へ）か、h264_nvenc / h264_amf / h264_qsv / libx264 などこの機械で使える物 .webm は libvpx-vp9 / libsvtav1 / av1_nvenc（auto は VP9） 音声だけの形式では渡さない",
+     "type": "string"
+    },
+    "path": {
+     "description": "書き出し先 形式は名前の終わりで決まる（.mp4 / .mov / .mkv / .webm / .wav / .mp3 / .m4a / .flac） .webm の映像は VP9（既定）か AV1、音声は Opus .wav .mp3 .m4a .flac は 音声だけ 相対の場所は今の作品のフォルダから読む",
+     "type": "string"
+    },
+    "range": {
+     "description": "書き出す範囲 all は全体、work_area はタイムラインで決めた範囲 省くと、範囲があれば範囲、無ければ全体（画面と同じ）",
+     "enum": [
+      "all",
+      "work_area"
+     ],
+     "type": "string"
+    },
+    "scene_id": {
+     "description": "書き出すシーン 省くとメイン（開いているシーンではない）",
+     "type": "string"
+    },
+    "wait_seconds": {
+     "description": "終わるまで待つ秒数（0〜300、既定 0 は待たずに戻る） 待っても終わらなければ、その時の進み具合を返す",
+     "type": "number"
+    }
+   },
+   "required": [
+    "path"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "app_settings",
+   "files",
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": true,
+  "asks": false,
+  "asks_first": false,
+  "consent": true,
+  "description": "作品と素材を 1 つのファイル（.smex）にまとめて、素材の無い別の PC でも開いて編集・書き出しできるようにする（画面の〔持ち出し用に書き出す…〕と同じ） 毎回ユーザーに確かめる 既定は画質と音質が元のまま（再エンコードしない） 既定は使っている範囲だけを入れ、撮った場所などの付け足しの情報を取り除く 書体と AviUtl のスクリプトは入れない 書き出しは裏で進み、すぐ戻る 様子は package_status で読む 書けるのは今の作品のフォルダと、書き出しの窓で前に選んだフォルダの中だけ",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": true,
+  "labels": false,
+  "name": "export_package",
+  "name_keys": [
+   "started"
+  ],
+  "preview": {
+   "reader": false,
+   "source": "arguments",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "irreversible",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "keep_metadata": {
+     "description": "撮った場所・機器の名前などを残す（既定 false は取り除く 回転と色は残る）",
+     "type": "boolean"
+    },
+    "margin_seconds": {
+     "description": "使っている範囲の前後に足す秒（0〜60、既定 1）",
+     "type": "integer"
+    },
+    "path": {
+     "description": "書き出し先（.smex で終える） 相対の場所は今の作品のフォルダから読む",
+     "type": "string"
+    },
+    "reencode": {
+     "description": "ProRes・DNxHR・無圧縮などの編集用の大きな形式の映像を H.264 にし直して小さくする（既定 false 画質がわずかに変わるので、ユーザーが小さくしたいと言ったときだけ true にする）",
+     "type": "boolean"
+    },
+    "wait_seconds": {
+     "description": "終わるまで待つ秒数（0〜300、既定 0 は待たずに戻る）",
+     "type": "number"
+    },
+    "whole": {
+     "description": "素材の全体を入れる（既定 false は使っている範囲だけ 全体なら範囲の外へもトリムを伸ばせるが大きくなる）",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "path"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "files",
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": true,
+  "asks": false,
+  "asks_first": false,
+  "consent": true,
+  "description": "持ち出し用パッケージ（.smex）を作業用のフォルダへ展開し、今の作品と差し替える（画面の〔持ち出し用パッケージを開く…〕と同じ） 毎回ユーザーに確かめる 中身は SHA-256 で確かめ、壊れていれば開かない 展開は裏で進み、すぐ戻る 様子は package_status で読む 開けるのは今の作品のフォルダと、書き出しの窓で前に選んだフォルダの中だけ 保存していない変更があれば断る 開いた後、この指示の中では編集の道具を使えない",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": true,
+  "labels": false,
+  "name": "open_package",
+  "name_keys": [
+   "started"
+  ],
+  "preview": {
+   "reader": false,
+   "source": "arguments",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "irreversible",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "path": {
+     "description": "開くパッケージ（.smex） 相対の場所は今の作品のフォルダから読む",
+     "type": "string"
+    },
+    "wait_seconds": {
+     "description": "終わるまで待つ秒数（0〜300、既定 0 は待たずに戻る）",
+     "type": "number"
+    }
+   },
+   "required": [
+    "path"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "files",
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "持ち出し用パッケージの書き出しか展開の様子を読む kind は export / open、state は idle / working / done / failed / cancelled message に入れなかった物（書き出し）やこの PC に足りない書体とスクリプト（展開）の一覧が入る wait_seconds を付けると、終わるかその秒数まで待ってから返す",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "package_status",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "result",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "wait_seconds": {
+     "description": "終わるまで待つ秒数（0〜300、既定 0 は今の様子をすぐ返す）",
+     "type": "number"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "files",
+   "project"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "AI が始めた書き出しの進み具合を読む state は idle / rendering（描いている）/ placing（書き出し先へ置いている）/ done / failed / cancelled wait_seconds を付けると、終わるかその秒数まで待ってから返す",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "export_status",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "result",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "wait_seconds": {
+     "description": "終わるまで待つ秒数（0〜300、既定 0 は今の様子をすぐ返す）",
+     "type": "number"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "files",
+   "project"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "走っている書き出しを止める 書きかけは捨て、書き出し先の前からあるファイルはそのまま残る 作品は変わらない 書き出し先へ置き始めた後（placing）は止めずに断る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "cancel_export",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "arguments",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {},
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "files",
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": true,
+  "asks": false,
+  "asks_first": false,
+  "consent": true,
+  "description": "開いているタイムラインの字幕をファイルへ書き出す（画面の字幕の〔書き出し…〕と同じ形式と処理） 毎回ユーザーに確かめる 書けるのは今の作品のフォルダと、書き出しの窓で前に選んだフォルダの中だけ",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": true,
+  "labels": false,
+  "name": "export_subtitles",
+  "name_keys": [
+   "previous_kept_as",
+   "written"
+  ],
+  "preview": {
+   "reader": false,
+   "source": "arguments",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "irreversible",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "path": {
+     "description": "書き出し先 形式は名前の終わりで決まる（.srt / .vtt / .txt） 相対の場所は今の作品のフォルダから読む",
+     "type": "string"
+    },
+    "range": {
+     "description": "all は全体を時刻のまま、work_area はタイムラインで決めた範囲だけを頭を 0 秒にずらして書く（範囲で書き出した動画に合う） 省くと、範囲があれば範囲、無ければ全体（画面と同じ）",
+     "enum": [
+      "all",
+      "work_area"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "path"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "files",
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": true,
+  "asks": false,
+  "asks_first": false,
+  "consent": true,
+  "description": "開いているタイムラインの 1 フレームを、プロジェクトの解像度の PNG で保存する（画面の〔静止画を保存…〕と同じ描き方） 絵を見るだけなら preview_frame を使う 毎回ユーザーに確かめる 書けるのは今の作品のフォルダと、書き出しの窓で前に選んだフォルダの中だけ",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": true,
+  "labels": false,
+  "name": "save_snapshot",
+  "name_keys": [
+   "previous_kept_as",
+   "saved"
+  ],
+  "preview": {
+   "reader": false,
+   "source": "arguments",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "irreversible",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "frame": {
+     "description": "描くフレーム 省くと再生ヘッドの位置",
+     "type": "integer"
+    },
+    "path": {
+     "description": "保存先（.png で終える） 相対の場所は今の作品のフォルダから読む",
+     "type": "string"
+    }
+   },
+   "required": [
+    "path"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "files",
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": true,
+  "asks": false,
+  "asks_first": false,
+  "consent": true,
+  "description": "開いているタイムラインの 1 フレームを重ねた絵ごと PNG にし、作品のフォルダの stills へ書いて素材一覧へ読み込む（画面の〔静止画を素材にする〕） place を真にすると再生ヘッドへ置く（〔静止画をタイムラインへ置く〕 長さは本人の設定） 同じ名前があれば番号を足し、前の物を上書きしない 作品を保存していなければ断る 毎回ユーザーに確かめる 取り消し 1 回で読み込みと置いた物が戻る（書いた PNG は残る） 1 本のクリップの絵だけを止めるなら freeze_frame",
+  "edits": true,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": true,
+  "labels": false,
+  "name": "snapshot_to_media",
+  "name_keys": [
+   "file"
+  ],
+  "preview": {
+   "reader": false,
+   "source": "arguments",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "irreversible",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "frame": {
+     "description": "描くフレーム 省くと再生ヘッドの位置",
+     "type": "integer"
+    },
+    "place": {
+     "description": "再生ヘッドの位置へ置く",
+     "type": "boolean"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "files",
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "映像のクリップを frame（省くと再生ヘッド）で割り、後ろ側をそのコマの絵で止める（クリップの右クリック〔このコマで止める〕） ファイルは作らない クリップの頭なら割らずに全体を止める リンクした音は一緒に割るが止めない 止めるのはそのクリップの絵だけで、重ねた絵ごと止めるなら snapshot_to_media 取り消し 1 回で戻る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "freeze_frame",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "clip_id": {
+     "description": "止めるクリップ 省くと選択中",
+     "type": "string"
+    },
+    "frame": {
+     "description": "止めるタイムラインのフレーム 省くと再生ヘッドの位置",
+     "type": "integer"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "ナレーションの声を作るエンジン（本人が入れて起動した VOICEVOX か AivisSpeech）の声の一覧を読む 声ごとに voice_id・名前・書き出した動画に添える表記（credit）が並ぶ 本人の設定の既定の声と、AI が声を選んでよいか（ai_may_choose_voice）も返す terms は voice_id で頼んだ声（省くと既定の声）の、エンジンが返した規約の文 企業での利用や非商用だけの声があるので、使う前にユーザーへ伝える generate_narration の前に必ず 1 度呼ぶ エンジンが動いていなければ理由を書いて断る 呼ぶのは自分の機械の中のエンジンだけで、外のサービスへはつながない 返事は長くなりすぎないよう切って返す 続きがあれば next_offset が付くので、offset にその値を渡して続きを読む 多いときは絞り込みの引数で先に絞る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "list_voices",
+  "name_keys": [],
+  "preview": null,
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "limit": {
+     "description": "いくつ（既定 50 返事が長ければ少なく返す）",
+     "type": "integer"
+    },
+    "offset": {
+     "description": "何件目から（0 から 続きは返事の next_offset）",
+     "type": "integer"
+    },
+    "voice_id": {
+     "description": "規約の文を読みたい声（省くと既定の声）",
+     "type": "integer"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "app_settings"
+  ],
+  "writes": false
+ },
+ {
+  "approved": true,
+  "asks": false,
+  "asks_first": false,
+  "consent": true,
+  "description": "台本の文をナレーションの声にして、タイムラインに置く 本人が入れて起動した VOICEVOX か AivisSpeech のエンジンで作り、WAV を作品のフォルダの narration へ書き、素材として読み込み、音声トラック（混合の作品では空いたレイヤー）の空いた所へ置く 読み込み・置く・表記を覚えるのは取り消し 1 回で戻る（書いた WAV は残る） ファイルを書くので毎回ユーザーに確かめる 先に list_voices を呼ぶこと 1 回に 500 文字まで 長い台本は場面ごとに分けて、at_frame をずらして何回かに分ける 作品を保存していなければ断るので、先に保存してもらう 使った声の表記（VOICEVOX:ずんだもん など）は作品に覚え、書き出しのときにユーザーへ知らせる 台本の文は自分の機械の中のエンジンへだけ渡し、結果には載らない 本人の設定が入なら、台本から文ごとに字幕を付ける（声の長さに合わせる 素材の字幕として字幕パネルに出る subtitle_lines が付けた数） 人も〔字幕〕→〔ナレーションを作る…〕で同じことができる",
+  "edits": true,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": true,
+  "labels": false,
+  "name": "generate_narration",
+  "name_keys": [
+   "file"
+  ],
+  "preview": {
+   "reader": false,
+   "source": "arguments",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "irreversible",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "at_frame": {
+     "description": "置く位置 省くと再生位置",
+     "type": "integer"
+    },
+    "intonation_percent": {
+     "description": "抑揚 %（0〜200 既定 100 AivisSpeech では感情の強さ）",
+     "type": "integer"
+    },
+    "pitch": {
+     "description": "声の高さ（-15〜15 既定 0）",
+     "type": "integer"
+    },
+    "speed_percent": {
+     "description": "話す速さ %（50〜200 省くと本人の設定）",
+     "type": "integer"
+    },
+    "text": {
+     "description": "読ませる台本の文（500 文字まで）",
+     "type": "string"
+    },
+    "track_id": {
+     "description": "置きたいトラック 埋まっていればほかの空いたトラックへ",
+     "type": "string"
+    },
+    "voice_id": {
+     "description": "声（list_voices の voice_id） 省くと本人の設定の既定の声 本人が AI に声を選ばせない設定なら、渡すと断る",
+     "type": "integer"
+    },
+    "volume_percent": {
+     "description": "声の大きさ %（0〜200 省くと本人の設定）",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "text"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "app_settings",
+   "files",
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": true,
+  "asks_first": false,
+  "consent": false,
+  "description": "ユーザーに質問し、答えを待つ 指示があいまいで、どう受け取るかで結果が大きく変わるときだけ、作業の前に使う 答えは選んだ選択肢の label（selected）と、ユーザーが自由に書いた文（free_text）で返る 返事が無ければ失敗で返る",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "ask_user",
+  "name_keys": [],
+  "preview": null,
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "choices": {
+     "description": "選択肢 2〜4 個 違いが分かるように、それぞれ短い名前と説明を付ける",
+     "items": {
+      "additionalProperties": false,
+      "properties": {
+       "description": {
+        "description": "選ぶと何をするか（60 文字まで）",
+        "maxLength": 60,
+        "type": "string"
+       },
+       "label": {
+        "description": "ボタンに出す名前（16 文字まで）",
+        "maxLength": 16,
+        "type": "string"
+       }
+      },
+      "required": [
+       "label",
+       "description"
+      ],
+      "type": "object"
+     },
+     "maxItems": 4,
+     "minItems": 2,
+     "type": "array"
+    },
+    "free_text": {
+     "description": "選択肢に無い答えを書けるようにする（既定 true）",
+     "type": "boolean"
+    },
+    "multiple": {
+     "description": "複数を選べるようにする（既定 false）",
+     "type": "boolean"
+    },
+    "question": {
+     "description": "質問の文 1 つの話題だけを聞く（200 文字まで）",
+     "maxLength": 200,
+     "type": "string"
+    }
+   },
+   "required": [
+    "question",
+    "choices"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "conversation"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "何手もかかる頼み（目安は手順が 3 つ以上）を始める前に、目標と手順を AI のパネルの計画の欄に出す ユーザーは進み具合を見て、区切りで止めたり続きを頼んだりする 前の計画は捨てる 1〜2 手で済む頼みには使わない",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "set_plan",
+  "name_keys": [],
+  "preview": null,
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "goal": {
+     "description": "何を仕上げる計画か（200 文字まで）",
+     "maxLength": 200,
+     "type": "string"
+    },
+    "steps": {
+     "description": "手順 1〜30 個 やる順に、それぞれ何をするかを短く",
+     "items": {
+      "maxLength": 80,
+      "type": "string"
+     },
+     "maxItems": 30,
+     "minItems": 1,
+     "type": "array"
+    }
+   },
+   "required": [
+    "goal",
+    "steps"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "conversation"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "計画の手順の進み具合を書く 取りかかる時に running、終えたら done、やめたら skipped、できなければ failed（訳を note に） 結果に paused があればユーザーが区切りで止めたので、道具を使わずに済んだことと残りを伝えて終える",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "update_plan_step",
+  "name_keys": [],
+  "preview": null,
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "note": {
+     "description": "添える一言（120 文字まで 省いてよい）",
+     "maxLength": 120,
+     "type": "string"
+    },
+    "state": {
+     "description": "進み具合",
+     "enum": [
+      "pending",
+      "running",
+      "done",
+      "skipped",
+      "failed"
+     ],
+     "type": "string"
+    },
+    "step": {
+     "description": "手順の番号（1 から）",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "step",
+    "state"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "conversation"
+  ],
+  "writes": false
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "今の計画（目標・計画を作ったときの指示・手順ごとの進み具合と一言・止めた訳）を読む 計画の続きを頼まれたら、まずこれで済んだ手順と止めた所を確かめる",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [
+   "text"
+  ],
+  "irreversible": false,
+  "labels": false,
+  "name": "get_plan",
+  "name_keys": [],
+  "preview": {
+   "reader": false,
+   "source": "result",
+   "text_keys": [
+    "text"
+   ]
+  },
+  "safety": "read_only",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {},
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "conversation",
+   "files",
+   "text"
+  ],
+  "writes": false
+ }
+]
