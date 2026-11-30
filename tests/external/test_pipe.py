@@ -67,14 +67,16 @@ def test_only_the_current_user_may_open_it(served: tuple[PipeServer, Recorder]) 
     listening = server._listening
     assert listening is not None
     sddl = pipe.pipe_security(listening)
-    sid = pipe.current_user_sid()
     # 親から受け継がない（P） 1 つだけの許しが今のユーザー
-    assert sddl.startswith("D:P")
+    assert sddl.startswith("D:P"), sddl
     aces = re.findall(r"\(([^)]*)\)", sddl)
     assert len(aces) == 1, sddl
-    assert aces[0].startswith("A;") and aces[0].endswith(f";{sid}"), sddl
-    for other in ("WD", "AN", "BA", "SY", "BU", "AU"):
-        assert f";{other})" not in sddl
+    kind, _flags, rights, _object, _inherited, trustee = aces[0].split(";")
+    assert kind == "A", sddl
+    # 書き戻すと SID は別名（組み込みの Administrator なら LA）になりうるので、解いて比べる
+    assert pipe.full_sid(trustee) == pipe.current_user_sid(), sddl
+    # 作るときに渡した GA（すべて）は、パイプの決まりの対応でファイルの FA（すべて）へ直って残る
+    assert rights == "FA", sddl
 
 
 def test_no_app_means_not_running() -> None:

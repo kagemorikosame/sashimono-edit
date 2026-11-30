@@ -48,6 +48,7 @@ __all__ = [
     "PipeInUseError",
     "PipeServer",
     "current_user_sid",
+    "full_sid",
     "pipe_dacl",
     "pipe_name",
     "pipe_security",
@@ -238,6 +239,9 @@ if sys.platform == "win32":
     _ConvertSidToStringSidW = _declare(
         _advapi32, "ConvertSidToStringSidW", _BOOL, _LPVOID, ctypes.POINTER(wintypes.LPWSTR)
     )
+    _ConvertStringSidToSidW = _declare(
+        _advapi32, "ConvertStringSidToSidW", _BOOL, wintypes.LPCWSTR, ctypes.POINTER(_LPVOID)
+    )
     _ConvertStringSecurityDescriptorToSecurityDescriptorW = _declare(
         _advapi32,
         "ConvertStringSecurityDescriptorToSecurityDescriptorW",
@@ -353,6 +357,27 @@ def pipe_dacl(sid: str) -> str:
     SYSTEM と管理者も書かない 書くと、別の管理者のユーザーが作品を読める
     """
     return f"D:P(A;;GA;;;{sid})"
+
+
+def full_sid(text: str) -> str:
+    """SDDL の SID（``LA`` などの別名も）を ``S-1-5-…`` の形に直す
+
+    Windows は SDDL へ書き戻すとき、よく知られた SID を別名で書く 組み込みの Administrator で
+    動かすと今のユーザーが ``LA`` になる（CI の機械） 文字のまま比べると、正しい権限を違うと見誤る
+    """
+    sid = _LPVOID()
+    if not _ConvertStringSidToSidW(text, ctypes.byref(sid)):
+        raise _fail("SID を読むの")
+    try:
+        out = wintypes.LPWSTR()
+        if not _ConvertSidToStringSidW(sid, ctypes.byref(out)):
+            raise _fail("SID を文字にするの")
+        try:
+            return str(out.value)
+        finally:
+            _LocalFree(out)
+    finally:
+        _LocalFree(sid)
 
 
 def pipe_security(handle: int) -> str:

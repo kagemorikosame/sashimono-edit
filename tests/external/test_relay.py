@@ -147,6 +147,13 @@ def default_pipe() -> Iterator[list[dict[str, Any]]]:
         server.stop()
 
 
+#: 既定の名前のパイプを使う試験を同じワーカーに並べる 並べて走らせると、片方の試験が
+#: アプリの有無を確かめる hello がもう片方の受け口へ届き、届いた要求の数が揺れる
+#: （CI の 3.14 で起きた）
+DEFAULT_PIPE = pytest.mark.xdist_group("default-pipe")
+
+
+@DEFAULT_PIPE
 @pytest.mark.skipif(not pipe.supported(), reason="名前付きパイプは Windows だけ")
 def test_the_mcp_flag_relays_to_the_app(default_pipe: list[dict[str, Any]]) -> None:
     """入口が --mcp を受けないと、外の AI が起こすたびに編集画面がもう 1 つ出る
@@ -169,6 +176,7 @@ def test_the_mcp_flag_relays_to_the_app(default_pipe: list[dict[str, Any]]) -> N
     assert [message["method"] for message in default_pipe] == ["hello", "tools/list", "tools/call"]
 
 
+@DEFAULT_PIPE
 @pytest.mark.skipif(not pipe.supported(), reason="名前付きパイプは Windows だけ")
 def test_the_mcp_flag_without_the_app_says_so_and_ends() -> None:
     """アプリが無いのに待ち続けると、外の AI の起動が上限まで止まる"""
