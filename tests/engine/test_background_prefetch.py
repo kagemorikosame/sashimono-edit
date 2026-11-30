@@ -185,7 +185,11 @@ class TestWhatItHandsOver:
             edited = _gray_project(0.8)
             background.set_project(edited, Invalidation.all())
             assert background.cached == frozenset(), "編集の後も古い絵を出せるまま残っている"
-            assert screen.shown(background, 0) is None
+            # 走り係は直した後の絵をすぐ描き始めるので、混んでいない時はここで新しい絵がもう
+            # 出せることがある（並べて走らせた CI で 204 の灰色 直した後の絵が出て揺れた）
+            # 見たいのは古い絵を出さないことなので、出たなら直した後の絵であることを見る
+            early = screen.shown(background, 0)
+            assert early is None or np.array_equal(early, screen.direct(0, edited))
             _wait_until(lambda: len(background.cached) == 4)
             shown = screen.shown(background, 2)
         finally:

@@ -25,7 +25,7 @@ from sashimono.cli import commands
 from sashimono.cli import host as host_module
 from sashimono.cli.commands import Context, Exit, Outcome, execute, main, refusal_for
 from sashimono.cli.host import HEADLESS_REFUSAL
-from sashimono.core.io import atomic
+from sashimono.core.io import atomic, serialize
 from sashimono.core.io.locks import hold_new
 from sashimono.core.io.recovery import project_presence_dir
 from sashimono.core.io.serialize import load_project
@@ -602,3 +602,65 @@ def test_the_cli_uses_the_existing_qt_application() -> None:
 
     commands.gui_application.cache_clear()
     assert commands.gui_application() is QCoreApplication.instance()
+
+
+class TestHostileInput:
+    """#515 の上限（作品の読み書き 512 MB・数の桁・入れ子の深さ）と CLI の終了コードがかみ合うか"""
+
+    def test_a_project_too_large_to_open_is_an_input_error(
+        self, cli: Run, made: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 大きすぎる作品を不具合（1）や断り（3）で返すと、壊れた作品と同じ扱いだと分からない
+        monkeypatch.setattr(serialize, "PROJECT_SIZE_LIMIT", 16)
+        outcome = cli("info", made)
+        assert outcome.status == "io_error"
+        assert outcome.exit is Exit.IO
+        assert "大きすぎる" in outcome.message
+
+    def test_a_project_too_large_to_save_keeps_the_previous_one(
+        self, cli: Run, made: Path, gap: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """書く前に大きさで断り、前の作品はそのまま 書いてしまうと次に開けない作品が残る"""
+        before = made.read_bytes()
+        monkeypatch.setattr(serialize, "PROJECT_SIZE_LIMIT", len(before) + 16)
+        outcome = cli("import", made, gap, "--overwrite")
+        assert outcome.status == "io_error", outcome.message
+        assert outcome.exit is Exit.IO
+        assert made.read_bytes() == before
+        assert _kept(made.parent) == []
+        assert _scraps(made.parent) == []
+
+    @pytest.mark.parametrize(
+        "arguments",
+        ['{"threshold_db": ' + "9" * 5000 + "}", "[" * 100_000 + "]" * 100_000],
+        ids=["huge_number", "deep_nesting"],
+    )
+    def test_hostile_json_is_an_argument_error(self, cli: Run, made: Path, arguments: str) -> None:
+        # 4300 桁を超える数と深すぎる入れ子は JSONDecodeError ではない例外で来る 拾わないと
+        # 終了コード 1（不具合）で落ち、呼んだ側が引数の誤りと分からない
+        before = made.read_bytes()
+        outcome = cli("run", made, "jet_cut", "--args", arguments, "--overwrite")
+        assert outcome.status == "invalid"
+        assert outcome.exit is Exit.INVALID
+        assert made.read_bytes() == before
+
+    def test_a_huge_arguments_file_is_refused_before_reading_it_all(
+        self, cli: Run, made: Path, work: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 取り違えた大きなファイルをまるごと読んでから断ると、動画 1 本分を手元に抱える
+        monkeypatch.setattr(commands, "ARGUMENTS_SIZE_LIMIT", 8)
+        arguments = work / "大きい.json"
+        arguments.write_text('{"media_id": "0123456789"}', encoding="utf-8")
+        outcome = cli("run", made, "jet_cut", "--args-file", arguments, "--overwrite")
+        assert outcome.status == "invalid"
+        assert "大きすぎ" in outcome.message
+
+    def test_an_arguments_file_that_is_not_utf8_is_an_argument_error(
+        self, cli: Run, made: Path, work: Path
+    ) -> None:
+        # cp932 で保存した引数を読み違えて不具合（1）で落ちると、文字コードの誤りだと分からない
+        arguments = work / "引数.json"
+        arguments.write_bytes('{"media_id": "素材"}'.encode("cp932"))
+        outcome = cli("run", made, "jet_cut", "--args-file", arguments, "--overwrite")
+        assert outcome.status == "invalid"
+        assert "UTF-8" in outcome.message

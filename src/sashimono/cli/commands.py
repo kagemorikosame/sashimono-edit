@@ -57,6 +57,7 @@ from sashimono.core.io.atomic import (
     expect_now,
     write_atomic,
 )
+from sashimono.core.io.bounded import read_bounded
 from sashimono.core.io.locks import HeldLock, hold_new, others_holding
 from sashimono.core.io.recovery import project_presence_dir
 from sashimono.core.io.serialize import (
@@ -490,19 +491,40 @@ def _import(options: argparse.Namespace, context: Context) -> Outcome:
     return _edit(options, context, "import", "import_media", arguments)
 
 
+#: 操作の引数のファイルの大きさの上限 操作の引数は数 KB に収まる 上限が無いと、取り違えた
+#: 大きなファイル（動画など）をまるごと読んでから JSON でないと断ることになる
+ARGUMENTS_SIZE_LIMIT = 1 << 20
+
+
+def _read_arguments(path: Path) -> str:
+    """``--args-file`` を読む 上限を超えた物と UTF-8 でない物は引数の誤りとして断る"""
+    try:
+        with path.open("rb") as reader:
+            raw = read_bounded(reader, ARGUMENTS_SIZE_LIMIT)
+    except OSError as exc:
+        raise InputError(f"引数のファイルを読めません: {path} ({exc})") from exc
+    if len(raw) > ARGUMENTS_SIZE_LIMIT:
+        raise UsageError(
+            f"引数のファイルが大きすぎます（{ARGUMENTS_SIZE_LIMIT >> 10} KB まで）: {path}"
+        )
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise UsageError(f"引数のファイルは UTF-8 で書きます: {path}") from exc
+
+
 def _run(options: argparse.Namespace, context: Context) -> Outcome:
     if options.args is not None and options.args_file is not None:
         raise UsageError("--args と --args-file はどちらか 1 つだけ渡します")
     text = options.args
     if options.args_file is not None:
-        try:
-            text = Path(options.args_file).read_text(encoding="utf-8-sig")
-        except OSError as exc:
-            raise InputError(f"引数のファイルを読めません: {options.args_file} ({exc})") from exc
+        text = _read_arguments(Path(options.args_file))
     try:
         arguments = json.loads(text) if text is not None else {}
-    except json.JSONDecodeError as exc:
-        raise UsageError(f"--args は JSON の object で渡します: {exc}") from exc
+    except (ValueError, RecursionError) as exc:
+        # JSONDecodeError のほか、4300 桁を超える数（ValueError）と深すぎる入れ子（RecursionError）
+        # も来る（#515） 拾わないと、引数の誤りが終了コード 1（不具合）に見える
+        raise UsageError(f"--args は JSON の object で渡します: {type(exc).__name__}") from exc
     # object でない物も契約に渡す 契約が「名前と値の組で渡してください」と同じ文で断る
     return _edit(options, context, "run", options.operation, arguments)
 
