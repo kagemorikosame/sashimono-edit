@@ -650,7 +650,9 @@ _EXE_BLOCK = re.compile(r"^exe = EXE\(\n.*?^\)\n", re.M | re.S)
 #: 端末用の exe の中身（標準の部品だけで隣の Sashimono.exe --cli へ中継する）
 RELAY_SCRIPT = ROOT / "src" / "sashimono" / "cli" / "relay.py"
 
-#: 中継役の組み立て 標準の部品だけを読むので、積む物の指定は何も要らない
+#: 中継役の組み立て 標準の部品だけを読むので、積む物の指定は要らない
+#: 外す物（:data:`EXCLUDED_MODULES`）は本体と同じにする 標準の部品の差し込みが組む機械の
+#: pywin32 などを辿っても、中継役にも積まない
 _RELAY_ANALYSIS = """relay = Analysis(
     [{script!r}],
     pathex=[],
@@ -660,7 +662,7 @@ _RELAY_ANALYSIS = """relay = Analysis(
     hookspath=[],
     hooksconfig={{}},
     runtime_hooks=[],
-    excludes=[],
+    excludes={excludes!r},
     noarchive=False,
     optimize=0,
 )
@@ -699,7 +701,7 @@ def with_cli_executable(spec: str, cli_version: Path, relay: Path = RELAY_SCRIPT
     collect = "coll = COLLECT(\n    exe,\n    a.binaries,\n    a.datas,\n"
     if spec.count(collect) != 1:
         raise ValueError("spec に exe を入れる COLLECT が無い")
-    analysis = _RELAY_ANALYSIS.format(script=relay.as_posix())
+    analysis = _RELAY_ANALYSIS.format(script=relay.as_posix(), excludes=list(EXCLUDED_MODULES))
     spec = spec.replace(block, block + analysis + cli)
     return spec.replace(
         collect,

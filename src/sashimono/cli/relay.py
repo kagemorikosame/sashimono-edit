@@ -31,6 +31,8 @@ INTERRUPTED = 130
 #: 本体が見つからない・起こせないときの終了コード 本体の CLI は 1 を使わない（不具合の番号）
 #: ので、中継役が起こせなかったことと本体の答えを見分けられる
 NOT_STARTED = 1
+#: 子の終わりを待つ 1 回の長さ（秒） Ctrl+C が効くまでの遅れの上限になる
+WAIT_SLICE = 0.2
 
 
 def command_for(executable: Path, arguments: Sequence[str]) -> list[str]:
@@ -68,7 +70,13 @@ def run(command: Sequence[str]) -> int:
         print(f"Sashimono を起こせません: {command[0]} ({exc})", file=sys.stderr)
         return NOT_STARTED
     try:
-        return child.wait()
+        while True:
+            # 区切って待つ Windows で区切らずに待つと、待つ間は Ctrl+C が届かず、子が自分で
+            # 終わるまで止められない（2 時間の音の無音カットで、押してから 20 秒余り戻らなかった）
+            try:
+                return child.wait(timeout=WAIT_SLICE)
+            except subprocess.TimeoutExpired:
+                continue
     except KeyboardInterrupt:
         child.terminate()
         child.wait()

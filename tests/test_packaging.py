@@ -2688,6 +2688,9 @@ class TestTheCliExecutable:
         assert "console=False," in main and "name='Sashimono'," in main
         assert "relay = Analysis(\n    ['C:/s/relay.py']," in main
         assert "relay_pyz = PYZ(relay.pure)" in main
+        # 外す物は本体と同じ 組む機械の .venv の部品を中継役にだけ積まない
+        relay_part = main[main.index("relay = Analysis(") :]
+        assert "'yaml'" in relay_part and "'pywintypes'" in relay_part
         assert "    relay_pyz,\n    relay.scripts,\n" in cli and "a.scripts" not in cli
         assert "console=True," in cli and "name='Sashimono-cli'," in cli
         assert "version='C:/w/version_info_cli.txt'," in cli
