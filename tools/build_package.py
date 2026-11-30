@@ -224,6 +224,13 @@ EXCLUDED_MODULES = (
     "hypothesis",
     "mypy",
     "PyInstaller",
+    # 操作の契約の試験（#503）が使う OpenAPI の検査の道具と、その依存 本体は読まない
+    # PyYAML は numpy の ``show_config`` が入っていれば使う（無ければ JSON で出す）ので、
+    # 開発の .venv に入っていると PyInstaller が辿って積む 組む機械で中身が変わらないよう外す
+    "openapi_spec_validator",
+    "openapi_schema_validator",
+    "jsonschema_path",
+    "yaml",
 )
 
 #: 後から画面のボタンで入れる部品（:data:`EXCLUDED_MODULES` のうち、使う人の手元で pip が入れる物）
