@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Callable
 from pathlib import Path
 from types import TracebackType
@@ -237,6 +238,10 @@ class TestTheReviewFollowUps:
         try:
             link.symlink_to(made)
         except OSError:
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                # CI の機械（管理者で動く）ではリンクを作れるはず 作れずに飛ばすと、リンクを
+                # 戻す所を誰も確かめないまま通る 飛ばさずに落として目に見えるようにする
+                raise
             pytest.skip("この機械ではリンクを作れない（開発者モードか管理者が要る）")
         aside = _aside(link)
         assert restore_unplaced(link) == aside
@@ -293,3 +298,55 @@ class TestTheReviewFollowUps:
         outcome = cli("new", tmp_path / "新しい.sme")
         assert outcome.status == "io_error"
         assert outcome.exit is Exit.IO
+
+
+class TestALeftoverThatCannotBePutBack:
+    """退けた作品を戻せないときは書かずに止め、退けた場所を知らせる（PR #565 の 3 回目の指摘）"""
+
+    def test_new_does_not_write_over_an_empty_name(
+        self, cli: Run, made: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """戻せないまま進めると、元の名前が空なので新しい作品を書き、前の作品が名前無しで残る
+
+        終了コードは入出力の失敗（5） 断り（3）は直し方が引数にある時に使う この失敗は
+        ファイルの状態（権限・使用中）で起きるので、壊れた作品を読めないときと同じ番号にする
+        """
+        before = made.read_bytes()
+        aside = _aside(made)
+
+        def refused(_source: Path, _destination: Path) -> None:
+            raise PermissionError("ウイルス対策が掴んでいる")
+
+        monkeypatch.setattr(atomic, "_rename_new", refused)
+        outcome = cli("new", made, "--overwrite")
+        assert outcome.status == "io_error", outcome.message
+        assert outcome.exit is Exit.IO
+        assert str(aside) in outcome.message
+        assert not made.exists()
+        assert aside.read_bytes() == before
+
+    def test_reading_stops_too(self, cli: Run, made: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        # 読む側も、戻せない訳と退けた場所を出す 「開けない」だけだと作品を探せない
+        aside = _aside(made)
+
+        def refused(_source: Path, _destination: Path) -> None:
+            raise PermissionError("使用中")
+
+        monkeypatch.setattr(atomic, "_rename_new", refused)
+        outcome = cli("info", made)
+        assert outcome.status == "io_error"
+        assert str(aside) in outcome.message
+
+    def test_a_folder_that_cannot_be_listed_is_not_read_as_no_leftover(
+        self, cli: Run, made: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 探せないのを「候補なし」と読むと、退けた作品があるのに空の名前へ新しく書く
+        _aside(made)
+
+        def denied(_path: object) -> object:
+            raise PermissionError("フォルダを読む権限が無い")
+
+        monkeypatch.setattr(os, "scandir", denied)
+        outcome = cli("new", made, "--overwrite")
+        assert outcome.status == "io_error"
+        assert not made.exists()

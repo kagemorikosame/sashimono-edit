@@ -27,6 +27,7 @@ from sashimono.core.io.locks import try_hold
 __all__ = [
     "STALE_WRITING_SECONDS",
     "WRITING_SUFFIX",
+    "AsideRestoreError",
     "Expected",
     "TargetChangedError",
     "copy_atomic",
@@ -167,6 +168,14 @@ class PlacingError(OSError):
     """許した前のファイルを退けた後、新しいファイルを付けられなかった
 
     文には、前のファイルを元の名前へ戻せたか、戻せずに残した名前を入れる
+    """
+
+
+class AsideRestoreError(OSError):
+    """元の名前が空で退けた物が残っているのに、戻せなかった（または探せなかった）
+
+    戻せないまま進めると、元の名前が無い物として新しい作品を書き、退けた前の作品が名前の無いまま
+    残る（PR #565 の CodeRabbit の指摘） 呼ぶ側は書くのも読むのも止める 文には退けた物の場所を入れる
     """
 
 
@@ -527,8 +536,14 @@ def restore_aside(path: Path) -> Path | None:
             _rename_new(found, path)
         except FileNotFoundError:
             continue
-        except OSError:
+        except FileExistsError:
+            # 戻す間に元の名前が現れた（別の手が戻した・書いた） 名前は空でないので進めてよい
             return None
+        except OSError as exc:
+            raise AsideRestoreError(
+                f"前の保存の途中で退けた作品を元の名前へ戻せませんでした: {found} → {path}"
+                f"（{exc}） 退けた作品は {found} に残っています"
+            ) from exc
         return found
     return None
 
@@ -538,6 +553,8 @@ def find_aside(path: Path) -> Path | None:
 
     試すだけで何も変えない ``--dry-run`` は戻したときと同じ判断（上書きか・何を読むか）を
     これで行う（PR #565 の CodeRabbit の指摘 試しでファイルの名前を変えない）
+    フォルダを読めないときは :class:`AsideRestoreError` 候補なしと読むと、退けた作品があるのに
+    無い物として書いてしまう フォルダが無いときだけは候補なし（新しいフォルダへ書く）
     """
     path = Path(path)
     if os.path.lexists(path):
@@ -562,8 +579,12 @@ def find_aside(path: Path) -> Path | None:
                     continue
                 if newest is None or stamp > newest[0]:
                     newest = (stamp, Path(entry.path))
-    except OSError:
+    except FileNotFoundError:
         return None
+    except OSError as exc:
+        raise AsideRestoreError(
+            f"前の保存の途中で退けた作品があるかを確かめられませんでした: {path.parent}（{exc}）"
+        ) from exc
     return None if newest is None else newest[1]
 
 

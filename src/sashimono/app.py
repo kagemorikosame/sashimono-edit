@@ -326,13 +326,14 @@ def _open_editor(
         splash.step(STEP_PROJECT)
         # 保存の途中で止まって元の名前が空なら、退けた名前から戻してから開く（PR #565）
         # 戻さないと「開けない」と出て、作品が消えたように見える
-        restore_unplaced(Path(arguments[1]))
         try:
+            restore_unplaced(Path(arguments[1]))
             project = load_project(
                 Path(arguments[1]), relative_first=preferences.media_relative_first
             )
             path = Path(arguments[1])
-        except ProjectFileError as exc:
+        except (ProjectFileError, OSError) as exc:
+            # 退けた作品を戻せないとき（AsideRestoreError）も、空の作品で起こして理由を残す
             print(f"プロジェクトを開けない: {exc}", file=sys.stderr)
 
     splash.step(STEP_WINDOW)
