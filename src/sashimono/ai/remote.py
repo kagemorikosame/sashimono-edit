@@ -141,6 +141,9 @@ class RemoteAccess:
             return ""
         if self.listening:
             return ""
+        if self._server is not None and self._server.stopping:
+            # 前の受け口がまだ閉じ終えていない 開けたとは返さない（次に設定を当てたときにまた試す）
+            return "前の受け口を閉じている途中です 少し待ってから設定を入れ直してください"
         if not supported():
             return "外の AI からの接続は、今は Windows だけで使えます"
         try:

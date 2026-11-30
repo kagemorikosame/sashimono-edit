@@ -1678,6 +1678,10 @@ class ChatPanel(QWidget):
             if not external:
                 self._refuse_folded_send(request)
             return
+        if external:
+            # 答えをこの場（画面のスレッド）で覚える 待っている AI のスレッドが覚える前に設定を
+            # 切ってブリッジを取り替えても、受け継ぐ答えから漏れない
+            bridge.note_send_answer(request, answer)
         if answer is SendAnswer.ALWAYS:
             choices = dict(bridge.send_choices)
             for kind in request.kinds:

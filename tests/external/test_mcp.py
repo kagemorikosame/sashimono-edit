@@ -8,6 +8,7 @@ from __future__ import annotations
 import io
 import json
 import threading
+from collections.abc import Callable
 from typing import IO, Any
 
 import pytest
@@ -66,27 +67,42 @@ def _serve(
     return code, [json.loads(line) for line in out.getvalue().splitlines()]
 
 
-def _serve_apart(server: McpServer, raw: bytes, out: IO[bytes], *blocked: threading.Event) -> int:
+def _serve_apart(
+    server: McpServer,
+    raw: bytes,
+    out: IO[bytes],
+    *blocked: threading.Event,
+    before_release: Callable[[], None] | None = None,
+) -> int:
     """``serve`` を別のスレッドで走らせ、終わりの合図を待つ 止まったまま終わらなければ
     スレッドの居場所を書いて落とす 道具を止めている合図（``blocked``）は最後に必ず放す
     待つ作りが崩れて ``serve`` が道具を待ち続けても、試験は放す所まで進んで終われる
+    ``before_release`` は放す前に見る物 ``serve`` が投げたら、その物をこのスレッドで投げ直す
     """
-    box: dict[str, int] = {}
+    box: dict[str, Any] = {}
     done = threading.Event()
 
     def run() -> None:
         try:
             box["code"] = server.serve(io.BytesIO(raw), out)
+        except BaseException as exc:  # 試験のスレッドへ渡し直す
+            box["error"] = exc
         finally:
             done.set()
 
     threading.Thread(target=run, daemon=True).start()
     try:
         wait_until(done.is_set, "serve の終わり")
+        if "error" in box:
+            raise box["error"]
+        if before_release is not None:
+            before_release()
     finally:
         for event in blocked:
             event.set()
-    return box["code"]
+    code = box["code"]
+    assert isinstance(code, int)
+    return code
 
 
 def _request(request_id: int, method: str, params: dict[str, Any] | None = None) -> object:
@@ -350,24 +366,63 @@ def test_a_hung_app_does_not_keep_the_child_alive(monkeypatch: pytest.MonkeyPatc
     lines = [INITIALIZE, _request(2, "tools/call", {"name": "get_project"})]
     raw = b"".join(json.dumps(line).encode() + b"\n" for line in lines)
     out = io.BytesIO()
-    server = McpServer(HungBackend(), name="s", version="0")
-    box: dict[str, int] = {}
-    done = threading.Event()
 
-    def run() -> None:
-        try:
-            box["code"] = server.serve(io.BytesIO(raw), out)
-        finally:
-            done.set()
-
-    threading.Thread(target=run, daemon=True).start()
-    try:
-        wait_until(done.is_set, "serve の終わり")
-        assert box["code"] == 0
+    def only_the_handshake() -> None:
         # 放す前に見る 放した後だと、止めていた呼び出しが答えを書きうる
         assert [json.loads(line)["id"] for line in out.getvalue().splitlines()] == [1]
-    finally:
-        never.set()
+
+    code = _serve_apart(
+        McpServer(HungBackend(), name="s", version="0"),
+        raw,
+        out,
+        never,
+        before_release=only_the_handshake,
+    )
+    assert code == 0
+
+
+def test_a_call_that_ends_within_the_grace_is_answered() -> None:
+    """標準入力の終わりを読んですぐ戻ると、並べて送った呼び出しの答えを書かずに子が終わる
+    猶予の待ちに入った合図の後で道具を放し、答えを書いてから戻ることを見る
+    """
+    release = threading.Event()
+    waiting = threading.Event()
+
+    class SlowBackend(FakeBackend):
+        def call_tool(self, name: str, arguments: object) -> dict[str, Any]:
+            release.wait()
+            return super().call_tool(name, arguments)
+
+    server = McpServer(SlowBackend(), name="s", version="0")
+
+    class Idle:
+        """猶予の待ちに入ったら道具を放す"""
+
+        def __init__(self, inner: threading.Condition) -> None:
+            self.inner = inner
+
+        def __enter__(self) -> bool:
+            return self.inner.__enter__()
+
+        def __exit__(self, *exc: Any) -> None:
+            self.inner.__exit__(*exc)
+
+        def notify_all(self) -> None:
+            self.inner.notify_all()
+
+        def wait_for(self, predicate: Callable[[], bool], timeout: float | None = None) -> bool:
+            waiting.set()
+            release.set()
+            return self.inner.wait_for(predicate, timeout)
+
+    server._idle = Idle(server._idle)  # type: ignore[assignment]  # 猶予の待ちに入った合図
+    lines = [INITIALIZE, _request(2, "tools/call", {"name": "get_project"})]
+    raw = b"".join(json.dumps(line).encode() + b"\n" for line in lines)
+    out = io.BytesIO()
+    assert _serve_apart(server, raw, out, release) == 0
+    assert waiting.is_set()
+    replies = _by_id([json.loads(line) for line in out.getvalue().splitlines()])
+    assert replies[2]["result"]["content"][0]["text"] == "読んだ"
 
 
 def test_a_hung_hello_does_not_keep_the_child_alive(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -387,3 +442,37 @@ def test_a_hung_hello_does_not_keep_the_child_alive(monkeypatch: pytest.MonkeyPa
     assert code == 1
     (reply,) = map(json.loads, out.getvalue().splitlines())
     assert reply["error"]["code"] == UNAVAILABLE
+
+
+def test_an_answer_after_the_end_is_dropped_quietly(monkeypatch: pytest.MonkeyPatch) -> None:
+    """猶予を過ぎて戻った後に出来た答えを、閉じた出力へ書いて投げると、終わり際に裏のスレッドの
+    失敗が残る（記録の係が拾い、作りの誤りと見分けが付かない）
+    """
+    from sashimono.external import mcp
+
+    monkeypatch.setattr(mcp, "EOF_GRACE", 0.0)
+    release = threading.Event()
+    finished = threading.Event()
+    caught: list[BaseException | None] = []
+    monkeypatch.setattr(threading, "excepthook", lambda args: caught.append(args.exc_value))
+
+    class SlowBackend(FakeBackend):
+        def call_tool(self, name: str, arguments: object) -> dict[str, Any]:
+            release.wait()
+            try:
+                return super().call_tool(name, arguments)
+            finally:
+                finished.set()
+
+    lines = [INITIALIZE, _request(2, "tools/call", {"name": "get_project"})]
+    raw = b"".join(json.dumps(line).encode() + b"\n" for line in lines)
+    out = io.BytesIO()
+    server = McpServer(SlowBackend(), name="s", version="0")
+    try:
+        assert _serve_apart(server, raw, out) == 0
+        out.close()
+    finally:
+        release.set()
+    wait_until(finished.is_set, "遅れた呼び出しの終わり")
+    wait_until(lambda: server._active == 0, "遅れた答えを書き終える")
+    assert caught == []

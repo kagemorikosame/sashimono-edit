@@ -529,8 +529,15 @@ class PipeServer:
 
     @property
     def running(self) -> bool:
+        """受け付けているか 止めるよう頼んだ後、まだ終わっていない間は偽"""
         thread = self._thread
-        return thread is not None and thread.is_alive()
+        return thread is not None and thread.is_alive() and not self._stopped.is_set()
+
+    @property
+    def stopping(self) -> bool:
+        """止めるよう頼んだ受け付けのスレッドが、まだ終わっていない この間は開き直せない"""
+        thread = self._thread
+        return thread is not None and thread.is_alive() and self._stopped.is_set()
 
     def start(self, handle: Callable[[dict[str, Any]], dict[str, Any]] | None = None) -> None:
         """受け付けを始める 最初のパイプはここで作るので、名前が先にあればここで投げる
@@ -540,6 +547,9 @@ class PipeServer:
         """
         if self.running:
             return
+        if self.stopping:
+            # 前の受け付けのスレッドがまだ片付けている 重ねて立てると、2 本が同じ名前で受ける
+            raise PipeError("前の受け口を閉じている途中です 少し待ってから設定を入れ直してください")
         if handle is not None:
             self._handle = handle
         try:
@@ -677,6 +687,9 @@ class PipeServer:
             if listening is not None:
                 self._release_listening(listening)
 
+    def _after_check(self) -> None:
+        """世代を照らした後、答え始める前 何もしない（試験が差し替えて、この間で止める）"""
+
     def _release_listening(self, handle: int) -> None:
         """自分の待ち受けを閉じる 共有の印が同じ物を指すときだけ印を外す"""
         with self._lock:
@@ -706,6 +719,8 @@ class PipeServer:
                 _CloseHandle(handle)
                 return False
             self._clients.add(thread)
+            # 終わった物はここで外す wait_clients を誰も呼ばない（アプリ）と、接続のたびに増える
+            self._spawned = [item for item in self._spawned if item.is_alive()]
             self._spawned.append(thread)
         return True
 
@@ -766,6 +781,9 @@ class PipeServer:
             if self._stopped.is_set() or generation != self._generation:
                 # 受けた後に切って入れ直した 前の世代の問いは動かさずに閉じる
                 return
+            # 照らした後に切って入れ直しても、答えるのは受けた時の答え方（answer_with） 試験が
+            # この間で止めるための口
+            self._after_check()
             try:
                 answer = answer_with(message)
                 if self._stopped.is_set() or generation != self._generation:

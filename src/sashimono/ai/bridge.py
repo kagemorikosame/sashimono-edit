@@ -699,6 +699,21 @@ class EditorBridge:
                 if before.get(kind) != choices.get(kind):
                     self._session_sends.pop(kind, None)
 
+    def note_send_answer(self, request: SendRequest, answer: SendAnswer) -> None:
+        """画面が窓で受けた答えを、この場で「アプリを閉じるまで」の答えとして覚える
+
+        覚えるのは待っている AI のスレッド（:meth:`_agree_to_send`）と同じ決まり 画面のスレッドでも
+        先に覚えておくと、答えた直後にブリッジを取り替えても（外の AI の受け口を切る #559）、
+        スレッドが覚える前の答えを取りこぼさない
+        """
+        allowed = answer is not SendAnswer.DENY
+        with self._sends_lock:
+            for kind in request.kinds:
+                if not allowed:
+                    self._session_sends[kind] = False
+                elif not self.ask_each_call:
+                    self._session_sends[kind] = True
+
     def carry_send_answers(self, other: EditorBridge) -> None:
         """``other`` の確かめの窓の答え（アプリを閉じるまで）を受け継ぐ
 

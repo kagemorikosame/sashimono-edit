@@ -10,7 +10,7 @@ import contextlib
 import re
 import threading
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -253,8 +253,19 @@ def test_a_call_right_after_an_answer_waits_for_the_seat() -> None:
             self.returning = threading.Event()
             self.go = threading.Event()
 
+            #: 席の空きを待ち始めた（上限つきで取りに来た）合図と、その上限
+            self.waiting = threading.Event()
+            self.timeouts: list[float | None] = []
+
         def acquire(self, blocking: bool = True, timeout: float | None = None) -> bool:
-            return self.seat.acquire(blocking, timeout)
+            if timeout is not None:
+                # 席の空きを待つ所 合図を出し、試験が前の接続を放して席が返るまで待ってから取る
+                # 実時間の上限に順番を頼らない（上限の値は別に確かめる）
+                self.timeouts.append(timeout)
+                self.waiting.set()
+                self.go.wait()
+                return self.seat.acquire(True)
+            return self.seat.acquire(blocking)
 
         def release(self) -> None:
             if not self.go.is_set():
@@ -263,17 +274,8 @@ def test_a_call_right_after_an_answer_waits_for_the_seat() -> None:
             self.seat.release()
 
     held = HeldSeat(server._slots)
-    server._slots = held  # type: ignore[assignment]  # 席を返す時を止める
-    waiting = threading.Event()
-    original = server._serve_when_free
-
-    def serve_when_free(
-        handle: int, generation: int, answer: Callable[[dict[str, Any]], dict[str, Any]]
-    ) -> None:
-        waiting.set()
-        original(handle, generation, answer)
-
-    server._serve_when_free = serve_when_free  # type: ignore[method-assign]  # 待ち始めの合図
+    server._slots = held  # type: ignore[assignment]  # 席を返す時と、席を待つ時を止める
+    waiting = held.waiting
     server.start()
     box: dict[str, Any] = {}
     try:
@@ -288,6 +290,7 @@ def test_a_call_right_after_an_answer_waits_for_the_seat() -> None:
         held.go.set()
         wait_until(lambda: not second.is_alive(), "次の問いの終わり")
         assert box["answer"]["ok"] is True, box["answer"]
+        assert held.timeouts == [pipe.SLOT_WAIT]
     finally:
         held.go.set()
         server.stop()
@@ -358,15 +361,28 @@ def test_stopping_does_not_wait_for_a_call_and_drops_its_answer() -> None:
     try:
         caller.start()
         wait_until(entered.is_set, "entered の合図")
-        # 答えを作る接続を放す前に stop が戻ること（待つ作りなら、ここで止まって先へ進めない）
+        # 答えを作る接続を放す前に stop が戻ること stop の中で接続のスレッドを待とうとしたら、
+        # 待つ前にその場で記録して落とす（上限まで待ってから戻る作りも見分ける）
         stopped = threading.Event()
+        joined: list[str] = []
+        real_join = threading.Thread.join
+
+        def watched_join(thread: threading.Thread, timeout: float | None = None) -> None:
+            if thread.name != "sashimono-mcp-pipe":
+                joined.append(thread.name)
+                return
+            real_join(thread, timeout)
 
         def stop() -> None:
             server.stop()
             stopped.set()
 
-        threading.Thread(target=stop, daemon=True).start()
-        wait_until(stopped.is_set, "stopped の合図")
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(threading.Thread, "join", watched_join)
+            stopper = threading.Thread(target=stop, daemon=True)
+            stopper.start()
+            wait_until(stopped.is_set, "stopped の合図")
+        assert joined == []
         assert not release.is_set()
         release.set()
         wait_until(lambda: not caller.is_alive(), "caller の終わり")
@@ -411,9 +427,15 @@ def test_a_slow_sender_cannot_hold_a_slot_past_one_deadline(
     received: list[int] = []
     original_io = server._wait_io
 
+    reading_rest = threading.Event()
+
     def counted(handle: int, start: Any, timeout: float | None) -> int:
+        server_side = threading.current_thread().name == "sashimono-mcp-client"
+        if server_side and sum(received) >= pipe._HEADER.size + 5:
+            # 9 バイトを読んだ後、残りを読む前（残りの時間はもう計り終えている）
+            reading_rest.set()
         got = original_io(handle, start, timeout)
-        if threading.current_thread().name == "sashimono-mcp-client":
+        if server_side:
             received.append(got)
         return got
 
@@ -423,13 +445,13 @@ def test_a_slow_sender_cannot_hold_a_slot_past_one_deadline(
     try:
         body = b'{"method": "late"}'
         # 受け口が期限を決めて頭を待ち始めたら 20 秒進め、頭と中身の頭 5 バイトを送る
-        # 受け口が 9 バイトを読み終えた合図を待って、もう 20 秒進めてから残りを送る どちらの
-        # 間も上限（30 秒）より短く、合わせると越える 中身の初めに期限を決め直す作りなら、
-        # 残りを受けて道具を呼ぶので試験が落ちる
+        # 受け口が 9 バイトを読み、残りの時間を計って残りを読み始めた合図を待ってから、もう
+        # 20 秒進めて残りを送る どちらの間も上限（30 秒）より短く、合わせると越える 中身の
+        # 初めに期限を決め直す作りや、読めた後に期限を見ない作りなら、残りを受けて道具を呼ぶ
         wait_until(lambda: clock.server_reads >= 2, "受け口が頭を待ち始める")
         clock.now += 20.0
         pipe._client_write(handle, pipe._HEADER.pack(len(body)) + body[:5])
-        wait_until(lambda: sum(received) >= pipe._HEADER.size + 5, "受け口が 9 バイトを読む")
+        wait_until(reading_rest.is_set, "受け口が 9 バイトを読み、残りを読み始める")
         clock.now += 20.0
         # 送る所が先に切られても試験は落とさない（どちらでも道具は呼ばれない）
         with contextlib.suppress(pipe.PipeError):
@@ -546,17 +568,15 @@ def test_a_call_waiting_for_a_seat_across_a_restart_never_runs(
 
 
 def test_an_old_connection_answers_with_the_old_handler() -> None:
-    """切って入れ直した後、前に受けた接続が新しい答え方（新しいブリッジ）へ問いを渡すと、
-    切ったはずの問いに新しいブリッジが作品を読んで答える
+    """世代を照らした直後・答え始める前に切って入れ直したとき、前の接続が新しい答え方（新しい
+    ブリッジ）へ問いを渡すと、切ったはずの問いに新しいブリッジが作品を読んで答える
     """
-    entered = threading.Event()
+    paused = threading.Event()
     release = threading.Event()
     used: list[str] = []
 
     def old(message: dict[str, Any]) -> dict[str, Any]:
         used.append("old")
-        entered.set()
-        release.wait()
         return reply_ok({})
 
     def new(message: dict[str, Any]) -> dict[str, Any]:
@@ -564,6 +584,14 @@ def test_an_old_connection_answers_with_the_old_handler() -> None:
         return reply_ok({})
 
     server = PipeServer(old, name=_name())
+
+    def after_check() -> None:
+        # 前の接続だけを、照らした後・答え始める前で止める
+        if not paused.is_set():
+            paused.set()
+            release.wait()
+
+    server._after_check = after_check  # type: ignore[method-assign]  # この間で止める口
     server.start()
     box: dict[str, Any] = {}
 
@@ -576,15 +604,48 @@ def test_an_old_connection_answers_with_the_old_handler() -> None:
     caller = threading.Thread(target=call, daemon=True)
     try:
         caller.start()
-        wait_until(entered.is_set, "前の接続が答え始める")
+        wait_until(paused.is_set, "前の接続が照らし終える")
         server.stop()
         server.start(new)
         release.set()
         wait_until(lambda: not caller.is_alive(), "前の接続の終わり")
+        # 前の接続は受けた時の答え方で答え、その答えは送らない 新しい答え方は呼ばない
         assert used == ["old"]
         assert "answer" not in box
         assert request({"method": "y"}, name=server.name)["ok"] is True
         assert used == ["old", "new"]
     finally:
         release.set()
+        server.stop()
+
+
+def test_a_stop_that_has_not_finished_blocks_reopening() -> None:
+    """止めた受け付けのスレッドがまだ片付けている間に開いたと返すと、新しい受け付けが立たないまま
+    入れたことになり、外の AI から繋がらない 終われば開き直せる
+    """
+    server = PipeServer(Recorder(), name=_name())
+    finishing = threading.Event()
+    let_go = threading.Event()
+    original = server._release_listening
+
+    def slow_release(handle: int) -> None:
+        if not finishing.is_set():
+            finishing.set()
+            let_go.wait()
+        original(handle)
+
+    server._release_listening = slow_release  # type: ignore[method-assign]  # 片付けを止める
+    server.start()
+    try:
+        server.stop(timeout=0.01)
+        wait_until(finishing.is_set, "受け付けのスレッドが片付け始める")
+        assert server.stopping and not server.running
+        with pytest.raises(pipe.PipeError, match="閉じている途中"):
+            server.start()
+        let_go.set()
+        wait_until(lambda: not server.stopping, "受け付けのスレッドの終わり")
+        server.start()
+        assert request({"method": "hello"}, name=server.name)["ok"] is True
+    finally:
+        let_go.set()
         server.stop()

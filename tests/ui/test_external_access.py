@@ -304,3 +304,90 @@ def test_answers_until_close_survive_turning_it_off_and_on(panel: tuple[ChatPane
     assert len(asked) == 1
     assert widget._external_bridge.may_send(Outbound.FILES) is True
     assert widget._bridge.may_send(Outbound.FILES) is False
+
+
+def test_a_call_paused_after_the_check_never_reaches_the_new_bridge(
+    panel: tuple[ChatPanel, str],
+) -> None:
+    """世代を照らした直後・ブリッジへ渡す前に切って入れ直したとき、前の呼び出しが新しい
+    ブリッジへ渡ると、切ったはずの問いで送ってよいかの窓が出て作品を読む 新しい呼び出しは
+    いつもどおり動く
+    """
+    widget, name = panel
+    widget.apply_preferences(Preferences(ai_external_access=True))
+    server = widget._remote._server
+    assert server is not None
+    paused = threading.Event()
+    release = threading.Event()
+
+    def after_check() -> None:
+        if not paused.is_set():
+            paused.set()
+            release.wait()
+
+    server._after_check = after_check  # type: ignore[method-assign]  # この間で止める口
+    asked: list[SendRequest] = []
+
+    def answer(_parent: object, request: SendRequest) -> SendAnswer:
+        asked.append(request)
+        return SendAnswer.UNTIL_CLOSE
+
+    widget.ask_send = answer
+    box: dict[str, Any] = {}
+    done = threading.Event()
+
+    def old_call() -> None:
+        try:
+            box["answer"] = pipe.request(
+                {"method": "tools/call", "params": {"name": "get_project", "arguments": {}}},
+                name=name,
+            )
+        except pipe.PipeError as exc:
+            box["error"] = exc
+        finally:
+            done.set()
+
+    threading.Thread(target=old_call, daemon=True).start()
+    try:
+        wait_until(paused.is_set, "前の呼び出しが照らし終える")
+        widget.apply_preferences(Preferences(ai_external_access=False))
+        widget.apply_preferences(Preferences(ai_external_access=True))
+        release.set()
+        wait_until(done.is_set, "前の呼び出しの終わり", step=widget._poll)
+        for _ in range(5):
+            widget._poll()
+    finally:
+        release.set()
+    assert asked == []
+    assert "answer" not in box
+    reply = _read_project(widget, name)
+    assert reply["result"]["isError"] is False, reply
+    assert [request.tool for request in asked] == ["get_project"]
+
+
+@pytest.mark.parametrize("given", [SendAnswer.UNTIL_CLOSE, SendAnswer.DENY])
+def test_an_answer_is_kept_even_if_turned_off_before_the_caller_wakes(
+    panel: tuple[ChatPanel, str], given: SendAnswer
+) -> None:
+    """窓で答えた直後、待っている呼び出しが答えを覚える前に切って入れ直すと、答えが受け継がれず
+    閉じていないのにまた尋ねる（送らない答えも消える） 窓の答えは画面のスレッドで覚える
+    """
+    widget, _ = panel
+    widget.apply_preferences(Preferences(ai_external_access=True))
+    widget.ask_send = lambda _parent, _request: given
+    # 待っている呼び出しは無い（答えを覚えるのは画面だけ） 覚え漏れがそのまま見える
+    widget._external_bridge._send_requests.put(
+        SendRequest(tool="get_project", kinds=(Outbound.FILES,))
+    )
+    widget._check_send(external=True)
+    widget.apply_preferences(Preferences(ai_external_access=False))
+    widget.apply_preferences(Preferences(ai_external_access=True))
+    expected = given is not SendAnswer.DENY
+    assert widget._external_bridge.may_send(Outbound.FILES) is expected
+    assert widget._external_bridge._pending_sends(find_operation_or_fail("get_project")) == []
+
+
+def find_operation_or_fail(name: str) -> Any:
+    operation = find_operation(name)
+    assert operation is not None
+    return operation

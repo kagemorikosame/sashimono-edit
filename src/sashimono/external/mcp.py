@@ -318,8 +318,13 @@ class McpServer:
         except UnicodeEncodeError:
             data = json.dumps(message).encode("ascii") + b"\n"
         with self._write_lock:
-            writer.write(data)
-            writer.flush()
+            try:
+                writer.write(data)
+                writer.flush()
+            except (OSError, ValueError):
+                # 相手が閉じた後（猶予を過ぎて serve が戻った後）に答えが出来上がった 書く先は
+                # もう無い 投げると、裏のスレッドの失敗として終わり際に記録が残るだけになる
+                pass
 
 
 def _id_of(message: object) -> object:
