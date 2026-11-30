@@ -161,6 +161,10 @@ class ItemTemplate:
     #: 並ぶ順の番号では原本と照らし合わせられない アイテムの入っていない物を
     #: 除いた後の番号で、アイテムとエフェクトの 2 つの一覧を続けて数えているため
     origin: str = ""
+    #: 読み込みで除いた、アイテムとして読めない項目（何番目か・何の型か）の記録の文
+    #: 読み込み（棚の走査）は報告先を持たないので、テンプレートに持たせて、置くときに
+    #: 報告へ写す（:meth:`~sashimono.compat.catalog.TemplateEntry.load` #563 の指摘）
+    skipped: tuple[str, ...] = ()
 
     @property
     def folder(self) -> str:
@@ -242,9 +246,9 @@ def _templates_of(document: Any, path: Path) -> list[ItemTemplate]:
             raise Ymm4ParseError(f"{path.name}: アイテムの入ったテンプレートが無い")
 
     # 古い形、あるいはアイテムだけを書き出したもの
-    items = _bare_items(document)
+    items, skipped = _bare_items(document)
     if items:
-        return [ItemTemplate(name=path.stem, items=tuple(items))]
+        return [ItemTemplate(name=path.stem, items=items, skipped=skipped)]
     raise Ymm4ParseError(f"{path.name}: アイテムが見つからない")
 
 
@@ -252,14 +256,26 @@ def _template_of(entry: dict[str, Any]) -> ItemTemplate:
     raw_path = entry.get("Path")
     parts = tuple(str(part) for part in raw_path) if isinstance(raw_path, list) else ()
     name = str(entry.get("Name") or (parts[-1] if parts else ""))
-    items = entry.get("Items")
-    return ItemTemplate(
-        name=name,
-        path=parts,
-        items=tuple(item for item in items if isinstance(item, dict))
-        if isinstance(items, list)
-        else (),
+    items, skipped = _split_items(entry.get("Items"))
+    return ItemTemplate(name=name, path=parts, items=items, skipped=skipped)
+
+
+def skipped_note(number: int, item: object) -> str:
+    """除いた項目の記録の文 番号は元の並びで 1 から数える（原本と照らし合わせられるように）"""
+    return f"YMM4 のアイテムとして読めない項目（{number} 番目 {type(item).__name__}）"
+
+
+def _split_items(raw: object) -> tuple[tuple[dict[str, Any], ...], tuple[str, ...]]:
+    """アイテムの列を、読める辞書と、除いた項目の記録の文に分ける 列でなければどちらも空"""
+    if not isinstance(raw, list):
+        return (), ()
+    items = tuple(item for item in raw if isinstance(item, dict))
+    skipped = tuple(
+        skipped_note(number, item)
+        for number, item in enumerate(raw, start=1)
+        if not isinstance(item, dict)
     )
+    return items, skipped
 
 
 #: 映像エフェクトのテンプレートを包むアイテム エフェクトだけを持つグループと同じ扱いになる
@@ -282,19 +298,19 @@ def _effect_template_of(entry: dict[str, Any]) -> ItemTemplate:
     return ItemTemplate(name=name, path=("映像エフェクト", name), items=(holder,))
 
 
-def _bare_items(document: Any) -> list[dict[str, Any]]:
+def _bare_items(document: Any) -> tuple[tuple[dict[str, Any], ...], tuple[str, ...]]:
     if isinstance(document, list):
-        return [item for item in document if isinstance(item, dict)]
+        return _split_items(document)
     if not isinstance(document, dict):
-        return []
+        return (), ()
     for key in ("Items", "TimelineItems", "Contents"):
         found = document.get(key)
         if isinstance(found, list):
-            return [item for item in found if isinstance(item, dict)]
+            return _split_items(found)
     single = document.get("Item")
     if isinstance(single, dict):
-        return [single]
-    return [document] if "$type" in document else []
+        return (single,), ()
+    return ((document,), ()) if "$type" in document else ((), ())
 
 
 def map_template(
@@ -320,14 +336,14 @@ def map_template(
     # 値を読む関数の多くは記録を受け取らない 知らない移動方法の形がこの読み込みの
     # 記録に残るよう、入口で置いておく
     with reporting(log):
-        # 読み込み（:func:`_template_of`）も辞書でない物を除くが、AI の道具や試験は列を直に
-        # 渡す 除かずに渡すと、1 つの崩れた項目で同じテンプレートの全部が読めなくなる（#515）
-        # 除いた物は黙って捨てず、何番目の何を除いたかを記録に残す（#563 の CodeRabbit の指摘）
+        # 辞書でない項目は除く 除かずに渡すと、1 つの崩れた項目で同じテンプレートの全部が
+        # 読めなくなる（#515） どの道で除いた物も黙って捨てず、何番目の何を除いたかを記録に
+        # 残す（#563 の CodeRabbit の指摘） ファイルから読む道では読み込みが除いて
+        # :attr:`ItemTemplate.skipped` に持たせ、置くときに棚（``TemplateEntry.load``）が写す
+        # ここで記録するのは、AI の道具や試験が列を直に渡したときの分
         for number, item in enumerate(items, start=1):
             if not isinstance(item, dict):
-                log.note_missing(
-                    f"YMM4 のアイテムとして読めない項目（{number} 番目 {type(item).__name__}）"
-                )
+                log.note_missing(skipped_note(number, item))
         return _map_items([item for item in items if isinstance(item, dict)], log)
 
 

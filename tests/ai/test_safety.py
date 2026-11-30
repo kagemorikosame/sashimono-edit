@@ -683,6 +683,31 @@ class TestHostilePlaces:
             with pytest.raises(ToolError, match="場所として読めません"):
                 check(host, raw)
 
+    def test_a_root_that_cannot_be_resolved_is_a_tool_error(
+        self, places: tuple[FakeHost, Path, Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """渡した場所が正しくても、書ける場所の根（書き出しのフォルダ）がリンクの輪だと、根を
+        解決する所で素の RuntimeError が漏れていた（#563 の CodeRabbit の指摘） 断りの文面が
+        AI へ返らない
+        """
+        host, _original, base = places
+        assert host.saved_at is not None
+        loop = base / "輪"
+        loop.mkdir()
+        host.exported_to = loop
+        original = Path.resolve
+
+        def failing(self: Path, *args: Any, **kwargs: Any) -> Path:
+            if "輪" in self.parts:
+                raise RuntimeError("Symlink loop")
+            return original(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "resolve", failing)
+        raw = str(host.saved_at.parent / "a.sme")
+        for check in (writable_path, readable_output, openable_project):
+            with pytest.raises(ToolError, match="場所として読めません"):
+                check(host, raw)
+
     def test_reading_and_opening_stay_in_the_same_two_folders(
         self, places: tuple[FakeHost, Path, Path]
     ) -> None:

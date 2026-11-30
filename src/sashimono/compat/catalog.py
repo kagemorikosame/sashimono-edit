@@ -149,7 +149,11 @@ class TemplateEntry:
             templates = load_template(self.path)
             if not 0 <= self.index < len(templates):
                 return []
-            return map_template(list(templates[self.index].items), report=log)
+            template = templates[self.index]
+            # 読み込みが除いた項目を、置くときの報告へ写す 読み込みは報告先を持たない（#563）
+            for note in template.skipped:
+                log.note_missing(note)
+            return map_template(list(template.items), report=log)
 
         exo = load_exo(self.path)
         mapped = [map_object(obj, FrameRate(30, 1), report=log) for obj in exo.objects]

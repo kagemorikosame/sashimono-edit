@@ -233,7 +233,9 @@ def check_writable(
     # リンク（シンボリックリンク・ジャンクション）を辿った先で判定する 辿らずに見ると、
     # 作品のフォルダの中に置いたリンクを通って、外のファイルを上書きできてしまう
     resolved = _resolve(candidate)
-    allowed = [root.resolve() for root in roots]
+    # 根の側も同じく解決の失敗を ToolError にする 根（書き出しのフォルダ）がリンクの輪だと、
+    # 渡した場所が正しくても素の RuntimeError が漏れる（#563 の CodeRabbit の指摘）
+    allowed = [_resolve(root) for root in roots]
     if not any(_inside(resolved, root) for root in allowed):
         places = " / ".join(str(root) for root in allowed)
         raise ToolError(
@@ -286,7 +288,9 @@ def check_readable(raw: object, *, project_path: Path | None, export_folder: Pat
             )
         candidate = project_path.parent / candidate
     resolved = _resolve(candidate)
-    allowed = [root.resolve() for root in roots]
+    # 根の側も同じく解決の失敗を ToolError にする 根（書き出しのフォルダ）がリンクの輪だと、
+    # 渡した場所が正しくても素の RuntimeError が漏れる（#563 の CodeRabbit の指摘）
+    allowed = [_resolve(root) for root in roots]
     if not any(_inside(resolved, root) for root in allowed):
         places = " / ".join(str(root) for root in allowed)
         raise ToolError(f"{resolved} は調べられる場所の外です 調べられるのは {places} の中だけです")
@@ -323,7 +327,9 @@ def openable_project(host: EditorHost, raw: object) -> Path:
             )
         candidate = host.project_path.parent / candidate
     resolved = _resolve(candidate)
-    allowed = [root.resolve() for root in roots]
+    # 根の側も同じく解決の失敗を ToolError にする 根（書き出しのフォルダ）がリンクの輪だと、
+    # 渡した場所が正しくても素の RuntimeError が漏れる（#563 の CodeRabbit の指摘）
+    allowed = [_resolve(root) for root in roots]
     if not any(_inside(resolved, root) for root in allowed):
         places = " / ".join(str(root) for root in allowed)
         raise ToolError(

@@ -10,14 +10,17 @@
 from __future__ import annotations
 
 import copy
+import json
 import math
 import random
+from pathlib import Path
 
 import pytest
 
 from sashimono.compat.aviutl.exo import ExoParseError, parse_exo
 from sashimono.compat.aviutl.mapping import map_object
 from sashimono.compat.aviutl.report import CompatibilityReport
+from sashimono.compat.catalog import TemplateCatalog
 from sashimono.compat.ymm4.template import map_template
 from sashimono.compat.ymm4.values import number, whole
 from sashimono.core.timebase import FrameRate
@@ -59,6 +62,32 @@ def test_an_item_that_is_not_a_dict_is_recorded_and_skipped() -> None:
     mapped = map_template([None, text_item()], report=report)  # type: ignore[list-item]  # 崩れた列を渡す試験
     assert len(mapped) == 1
     assert any("1 番目 NoneType" in name for name in report.missing)
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        pytest.param(
+            {"ItemTemplates": [{"Name": "振り子", "Items": [None, text_item(), 3]}]},
+            id="テンプレートの一覧",
+        ),
+        pytest.param([None, text_item(), 3], id="アイテムだけの古い形"),
+    ],
+)
+def test_items_skipped_while_reading_a_file_reach_the_report(
+    tmp_path: Path, document: object
+) -> None:
+    """ファイルから読む道では、読み込みが辞書でない項目を先に除くので、写す所の記録まで届かず
+    黙って消えていた（#563 の CodeRabbit の指摘） 棚から置くときの報告に、元の並びの何番目の
+    何を除いたかが残る
+    """
+    (tmp_path / "崩れ.ymmt").write_text(json.dumps(document), "utf-8")
+    entries = TemplateCatalog().scan((tmp_path,))
+    assert len(entries) == 1
+    report = CompatibilityReport()
+    assert len(entries[0].load(report=report)) == 1
+    assert any("1 番目 NoneType" in name for name in report.missing)
+    assert any("3 番目 int" in name for name in report.missing)
 
 
 def test_broken_exo_values_map_without_an_error() -> None:
