@@ -159,13 +159,35 @@ class _ExportWorker(QObject):
 _BITRATE_SLOTS = threading.BoundedSemaphore(2)
 
 
+class _Courier(QObject):
+    """裏のスレッドで求めた物を窓のスレッドへ届ける 窓より長く生き、どの窓も 1 つを分け合う
+
+    窓の信号を裏のスレッドから出すと、出している途中に窓のスレッドが窓を消したとき、プロセスごと
+    落ちる（access violation 例外にならず RuntimeError でも拾えない CI の試験の worker が落ちた）
+    消えない物から出せば、消えた窓への繋ぎは外れているので何も届かないだけになる
+    届いた結果は窓が頼んだときの印で見分ける（ほかの窓の結果は捨てる）
+    """
+
+    #: 素材に合わせたビットレートが出た（頼んだ印、Mbps）
+    bitrate_found = Signal(object, int)
+    #: 確かめ終えたコーデックの候補（頼んだときの印, 候補）
+    codecs_found = Signal(object, object)
+
+
+_COURIERS: list[_Courier] = []
+
+
+def _courier() -> _Courier:
+    """届け役を 1 つ作って持ち続ける 作るのは窓を作る所（窓のスレッド）なので、届けた物は窓の
+    スレッドで受ける 裏のスレッドで作ると、届け先の窓と別のスレッドに住み、受ける所がずれる
+    """
+    if not _COURIERS:
+        _COURIERS.append(_Courier())
+    return _COURIERS[0]
+
+
 class ExportDialog(QDialog):
     """書き出しの設定と実行"""
-
-    #: 素材に合わせたビットレートが出た（頼んだ印、Mbps） 読むのはスレッドの外
-    _bitrate_found = Signal(object, int)
-    #: 裏で確かめ終えた候補を、窓のスレッドで並べる（頼んだときの印, 候補）
-    _codecs_found = Signal(object, object)
 
     def __init__(
         self,
@@ -261,7 +283,7 @@ class ExportDialog(QDialog):
         #: 最後に候補を頼んだ印（:meth:`_load_codecs`）
         self._codec_request: object = object()
         self._encoder_priority = encoder_priority
-        self._codecs_found.connect(self._on_codecs_found)
+        _courier().codecs_found.connect(self._on_codecs_found)
         self._load_codecs()
 
         #: 音声だけの形式の音質（MP3・M4A） 窓の中で選ぶ物で、本人の設定には覚えない
@@ -286,7 +308,7 @@ class ExportDialog(QDialog):
         self._set_bitrate(choice.mbps)
         self._bitrate.setSuffix(" Mbps")
         self._bitrate.valueChanged.connect(self._on_bitrate_edited)
-        self._bitrate_found.connect(self._on_bitrate_found)
+        _courier().bitrate_found.connect(self._on_bitrate_found)
         if choice.auto:
             # 決め打ちでない訳が分からないと、毎回違う初めの値を不具合と読む
             self._bitrate.setToolTip(
@@ -458,6 +480,7 @@ class ExportDialog(QDialog):
         ``request`` は頼んだときの印 待つ間に形式を替えたら、届いた候補を捨てる
         """
         video = self._chosen_format.video
+        courier = _courier()
 
         def work() -> None:
             try:
@@ -469,11 +492,7 @@ class ExportDialog(QDialog):
                 # 拾わないと「確かめています」のまま残り、書き出しを押せない理由が分からない
                 _log.exception("書き出しの窓でエンコーダを確かめられなかった")
                 codecs = []
-            try:
-                self._codecs_found.emit(request, codecs)
-            except RuntimeError:
-                # 先に窓を閉じた 届け先が無い
-                return
+            courier.codecs_found.emit(request, codecs)
 
         threading.Thread(target=work, name="sashimono-export-codecs", daemon=True).start()
 
@@ -558,6 +577,7 @@ class ExportDialog(QDialog):
         token = object()
         self._bitrate_token = token
         choice = self._bitrate_choice
+        courier = _courier()
         # 求め終えるまでは上限を出す 前のシーンの低い値のまま押すと、そのまま低く書き出す
         self._set_bitrate(choice.mbps)
         if not _BITRATE_SLOTS.acquire(blocking=False):
@@ -576,11 +596,7 @@ class ExportDialog(QDialog):
                 return
             finally:
                 _BITRATE_SLOTS.release()
-            try:
-                self._bitrate_found.emit(token, value)
-            except RuntimeError:
-                # 先に窓を閉じた 届け先が無い
-                return
+            courier.bitrate_found.emit(token, value)
 
         threading.Thread(target=work, name="sashimono-export-bitrate", daemon=True).start()
 

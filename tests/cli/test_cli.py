@@ -590,3 +590,15 @@ def forget_the_gui_application() -> Iterator[None]:
     """試験のプロセスでは conftest の QApplication を使う 覚えた物を次の試験へ持ち越さない"""
     yield
     commands.gui_application.cache_clear()
+
+
+def test_the_cli_uses_the_existing_qt_application() -> None:
+    """Qt の土台が既にある（画面の中・試験）ならそれを使い、もう 1 つ作らない
+
+    1 つのプロセスに 2 つ作ろうとすると Qt が止まる 種類の違う物（QApplication と
+    QGuiApplication）が混ざると、後から窓を作る所が落ちうる
+    """
+    from PySide6.QtCore import QCoreApplication
+
+    commands.gui_application.cache_clear()
+    assert commands.gui_application() is QCoreApplication.instance()
