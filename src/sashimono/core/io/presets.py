@@ -27,6 +27,7 @@ from pathlib import Path
 from sashimono.core import userdirs
 from sashimono.core.io.atomic import write_atomic
 from sashimono.core.io.serialize import (
+    BROKEN_VALUE_ERRORS,
     ProjectFileError,
     effect_from_json,
     effect_to_json,
@@ -238,6 +239,21 @@ class Preset:
 
     @classmethod
     def from_dict(cls, data: object) -> Preset:
+        """:meth:`to_dict` の出力から戻す 壊れた値はどの段で見つかっても ProjectFileError
+
+        エフェクトの値の変換（数・キーフレーム）は素の ValueError や TypeError を出す 素のまま
+        漏らすと、一覧の読み飛ばしを抜けて壊れた 1 つで一覧全体が出なくなる（#515 の試験で
+        見つけた）
+        """
+        try:
+            return cls._from_dict(data)
+        except ProjectFileError:
+            raise
+        except BROKEN_VALUE_ERRORS as exc:
+            raise ProjectFileError(f"プリセットに壊れた値がある: {exc}") from exc
+
+    @classmethod
+    def _from_dict(cls, data: object) -> Preset:
         if not isinstance(data, dict):
             raise ProjectFileError("プリセットがオブジェクトではない")
         if data.get("format") not in (FORMAT_NAME, *LEGACY_FORMAT_NAMES):
@@ -381,7 +397,9 @@ class PresetStore:
             # JSONDecodeError とは別の ValueError 変えないと、管理の画面の読み込み（#276）で
             # 違うファイルを選んだときに、知らせではなく落ちる
             raise ProjectFileError(f"プリセットが UTF-8 として読めない: {path}") from exc
-        except json.JSONDecodeError as exc:
+        # 4300 桁を超える数（JSONDecodeError でない ValueError）と深すぎる入れ子（RecursionError）
+        # も JSON の失敗として受ける 受けないと、管理の画面で選んだ細工した 1 つで落ちる（#515）
+        except (ValueError, RecursionError) as exc:
             raise ProjectFileError(f"プリセットが JSON として読めない: {path} ({exc})") from exc
         return Preset.from_dict(data)
 

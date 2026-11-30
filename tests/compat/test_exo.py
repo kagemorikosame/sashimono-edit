@@ -114,6 +114,18 @@ class TestParsing:
         with pytest.raises(ExoParseError):
             parse_exo("")
 
+    @pytest.mark.parametrize("value", ["1e400", "inf", "-inf"])
+    def test_an_infinite_number_falls_back_to_the_default(self, value: str) -> None:
+        # float で無限大になる値は int が OverflowError で断る（#515） ValueError だけを受けると、
+        # 桁の大きい値を書いた .exo 1 つで〔オブジェクトを読み込む…〕ごと落ちる
+        broken = SAMPLE.replace("start=1\n", f"start={value}\n").replace(
+            "サイズ=48\n", f"サイズ={value}\n"
+        )
+        obj = parse_exo(broken).objects[0]
+        assert obj.start == 0
+        assert obj.content is not None
+        assert obj.content.integer("サイズ", 7) == 7
+
 
 class TestAlias:
     def test_an_alias_has_one_object_and_no_screen_size(self) -> None:
