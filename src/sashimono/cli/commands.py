@@ -118,7 +118,7 @@ _IRREVERSIBLE_HINTS = {
     "save_project_as": "保存は -o（--output）か save コマンドで行います",
     "new_project": "新しい作品は new コマンドで作ります",
     "open_project": "作品はコマンドの引数で渡します",
-    "export_video": "動画の書き出しは CLI ではまだできません（#506）",
+    "export_video": "動画の書き出しは CLI ではまだできません",
 }
 
 
