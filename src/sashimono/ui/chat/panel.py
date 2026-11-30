@@ -309,8 +309,15 @@ class ChatPanel(QWidget):
         #: 黙って別の AI へも送らない 編集画面のスレッドで動かすのは同じ見張りの時計（_poll）
         #: 送った物の記録は同じ物に残す（設定画面の「送った物を見る…」で全部が見える）
         self._external_bridge = EditorBridge(host, send_log=send_log)
+        self._send_log = send_log
         #: 設定「外の AI からの接続を受け付ける」で開け閉めする受け口 切の間はパイプが無い
-        self._remote = RemoteAccess(RemoteService(self._external_bridge.invoke).handle)
+        # 呼ぶたびに今のブリッジを引く 切るとブリッジを取り替えるので、作った時の物を持つと
+        # 中断したままの古いブリッジへ渡し続ける
+        self._remote = RemoteAccess(
+            RemoteService(
+                lambda operation, arguments: self._external_bridge.invoke(operation, arguments)
+            ).handle
+        )
         self._session: AgentSession | None = None
         #: 画面に出している「上限に達しました 続けますか」（#344）
         self._budget: BudgetRequest | None = None
@@ -1006,15 +1013,18 @@ class ChatPanel(QWidget):
         external = self._external_bridge
         external.set_send_choices(preferences.send_choices())
         external.ask_each_call = preferences.ai_send_ask_each_call
-        if preferences.ai_external_access:
-            # 前に切ったときの中断を解いてから開く 解かないと、外の呼び出しがすべて断られる
-            external.resume()
-        else:
+        if not preferences.ai_external_access and self._remote.listening:
             # 受け付けた呼び出しと送る前の確かめを畳んでから閉じる 畳まないと、切った後に
             # 画面のスレッドで動いて答えが外へ出たり、送ってよいかの窓が出たりする 積まれた仕事は
-            # ここ（画面のスレッド）で中断として返す 残すと、次に入れ直して中断を解いたときに動く
+            # ここ（画面のスレッド）で中断として返す ブリッジは取り替え、古い物は中断したまま
+            # 捨てる 同じ物の中断を解くと、中断を見た後で積む途中だった古い仕事が、入れ直した
+            # 後に動きうる
             external.cancel()
             external.pump()
+            fresh = EditorBridge(self._host, send_log=self._send_log)
+            fresh.set_send_choices(preferences.send_choices())
+            fresh.ask_each_call = preferences.ai_send_ask_each_call
+            self._external_bridge = fresh
         problem = self._remote.set_enabled(preferences.ai_external_access)
         if problem:
             # 開けなかった訳を出す 黙ると、設定を入れたのに外の AI から繋がらない訳が分からない

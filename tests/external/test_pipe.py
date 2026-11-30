@@ -196,6 +196,8 @@ def test_a_failing_handler_still_answers(monkeypatch: pytest.MonkeyPatch) -> Non
         answer = request({"method": "hello"}, name=server.name)
         assert answer["error"]["kind"] == "internal"
         assert "壊れた" in answer["error"]["message"]
+        # 接続のスレッドは答えた後に投げる 記録の係へ渡し終えるのを待ってから見る
+        assert server.wait_clients(GUARD_SECONDS)
     finally:
         server.stop()
     assert [str(error) for error in caught] == ["壊れた"]
@@ -369,10 +371,14 @@ def test_a_slow_sender_cannot_hold_a_slot_past_one_deadline(
     handle = pipe._open(server.name, 2.0)
     try:
         body = b'{"method": "late"}'
+        # 受け口が期限を決め（1 回目）、頭の前に残りを見た（2 回目）のを待ってから 20 秒進めて
+        # 頭を送る 中身の前に残りを見た（3 回目）のを待って、もう 20 秒進める どちらの間も
+        # 上限（30 秒）より短く、合わせると越える 読むたびに期限を決め直す作りなら断らない
+        wait_until(lambda: clock.server_reads >= 2, "受け口が頭を待ち始める")
+        clock.now += 20.0
         pipe._client_write(handle, pipe._HEADER.pack(len(body)))
-        # 受け口が期限を決め（1 回目）、頭の前（2 回目）と中身の前（3 回目）に残りを見たのを待つ
         wait_until(lambda: clock.server_reads >= 3, "受け口が中身を待ち始める")
-        clock.now += 31.0
+        clock.now += 20.0
         # 中身の途中で期限が過ぎている 送る所が先に切られても試験は落とさない
         with contextlib.suppress(pipe.PipeError):
             pipe._client_write(handle, body[:5])
@@ -384,3 +390,96 @@ def test_a_slow_sender_cannot_hold_a_slot_past_one_deadline(
         pipe._CloseHandle(handle)
         server.stop()
     assert recorder.seen == []
+
+
+def test_silent_refusals_are_capped_and_the_server_recovers() -> None:
+    """断りの枠を、断り終える前に返すと、黙った相手で断りの接続とスレッドが限り無く増える"""
+    release = threading.Event()
+    entered = threading.Event()
+
+    def slow(message: dict[str, Any]) -> dict[str, Any]:
+        if message["method"] == "slow":
+            entered.set()
+            release.wait()
+        return reply_ok({})
+
+    server = PipeServer(slow, name=_name(), max_clients=1)
+    server.start()
+    held: list[int] = []
+    waiting = threading.Thread(
+        target=lambda: request({"method": "slow"}, name=server.name), daemon=True
+    )
+    try:
+        waiting.start()
+        assert entered.wait(GUARD_SECONDS)
+        # 黙った相手 1 つが、席の空きを待ってから断りに入り、断りの枠（1 つ）を持つ
+        held.append(pipe._open(server.name, 2.0))
+        wait_until(lambda: server._waiters._value == 0, "断りの枠が使われる")
+        # 枠が無いので、次の相手は断りも受けずに閉じられる
+        with pytest.raises(NotRunningError):
+            request({"method": "hello"}, name=server.name)
+        assert server.running
+        release.set()
+        waiting.join(GUARD_SECONDS)
+        for handle in held:
+            pipe._CloseHandle(handle)
+        held.clear()
+        assert server.wait_clients(GUARD_SECONDS)
+        assert request({"method": "hello"}, name=server.name)["ok"] is True
+    finally:
+        release.set()
+        for handle in held:
+            pipe._CloseHandle(handle)
+        server.stop()
+
+
+def test_a_call_waiting_for_a_seat_across_a_restart_never_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """席の空きを待つ間に切って入れ直すと、前の世代の問いが新しい世代として動き、答えも返る"""
+    monkeypatch.setattr(pipe, "SLOT_WAIT", GUARD_SECONDS)
+    release = threading.Event()
+    entered = threading.Event()
+    seen: list[str] = []
+
+    def slow(message: dict[str, Any]) -> dict[str, Any]:
+        seen.append(message["method"])
+        if message["method"] == "slow":
+            entered.set()
+            release.wait()
+        return reply_ok({})
+
+    server = PipeServer(slow, name=_name(), max_clients=1)
+    server.start()
+    box: dict[str, Any] = {}
+
+    def old_call() -> None:
+        try:
+            box["answer"] = request({"method": "old"}, name=server.name)
+        except NotRunningError as exc:
+            box["error"] = exc
+
+    def slow_call() -> None:
+        # 止めて入れ直したので、この呼び出しの答えは送られない（前の世代）
+        with contextlib.suppress(NotRunningError):
+            request({"method": "slow"}, name=server.name)
+
+    waiting = threading.Thread(target=slow_call, daemon=True)
+    old = threading.Thread(target=old_call, daemon=True)
+    try:
+        waiting.start()
+        assert entered.wait(GUARD_SECONDS)
+        old.start()
+        wait_until(lambda: server._waiters._value == 0, "前の問いが席を待ち始める")
+        server.stop()
+        server.start()
+        release.set()
+        old.join(GUARD_SECONDS)
+        assert "answer" not in box
+        assert isinstance(box["error"], NotRunningError)
+        assert "old" not in seen
+        assert server.wait_clients(GUARD_SECONDS)
+        assert request({"method": "hello"}, name=server.name)["ok"] is True
+    finally:
+        release.set()
+        server.stop()

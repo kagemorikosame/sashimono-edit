@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import threading
 import uuid
 from collections.abc import Iterator
@@ -152,7 +153,10 @@ def test_turning_it_off_folds_waiting_calls_and_on_again_works(
     """
     widget, name = panel
     widget.apply_preferences(Preferences(ai_external_access=True))
+    before = widget._external_bridge
     widget.apply_preferences(Preferences(ai_external_access=False))
+    # 切ったら前のブリッジは中断したまま捨て、新しい物へ取り替える
+    assert widget._external_bridge is not before
     asked: list[SendRequest] = []
 
     def answer(_parent: object, request: SendRequest) -> SendAnswer:
@@ -163,7 +167,7 @@ def test_turning_it_off_folds_waiting_calls_and_on_again_works(
     operation = find_operation("get_project")
     assert operation is not None
     with pytest.raises(ToolError, match="中断"):
-        widget._external_bridge.invoke(operation, {})
+        before.invoke(operation, {})
     widget._poll()
     assert asked == []
 
@@ -227,3 +231,32 @@ def _read_project(widget: ChatPanel, name: str) -> dict[str, Any]:
     answer = box["answer"]
     assert isinstance(answer, dict)
     return answer
+
+
+def test_late_work_for_the_old_bridge_never_runs(panel: tuple[ChatPanel, str]) -> None:
+    """中断を見た後で積む途中だった古い仕事が、入れ直した後に画面のスレッドで動くと、切った後の
+    問いに作品の中身で答える 切ったら古いブリッジは捨て、画面は新しい物だけを拾う
+    """
+    widget, _ = panel
+    widget.apply_preferences(Preferences(ai_external_access=True))
+    before = widget._external_bridge
+    widget.apply_preferences(Preferences(ai_external_access=False))
+    widget.apply_preferences(Preferences(ai_external_access=True))
+    ran: list[bool] = []
+    # 中断を見て通り過ぎた後に積む所を真似る（中断の印を戻してから積む）
+    before._cancel.clear()
+    done = threading.Event()
+
+    def late() -> None:
+        with contextlib.suppress(ToolError):
+            before.call(lambda: ran.append(True))
+        done.set()
+
+    before.call_timeout = 0.5
+    threading.Thread(target=late, daemon=True).start()
+    wait_until(lambda: not before._work.empty() or done.is_set(), "古い仕事が積まれる")
+    for _ in range(5):
+        widget._poll()
+    wait_until(done.is_set, "古い仕事を待つ側が諦める")
+    assert ran == []
+    before.cancel()

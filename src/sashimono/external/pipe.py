@@ -509,6 +509,8 @@ class PipeServer:
         #: 作ったまま繋がるのを待っているパイプ 止めるときに閉じる
         self._listening: int | None = None
         self._clients: set[threading.Thread] = set()
+        #: 作った接続のスレッド（終わったものは wait_clients が外す）
+        self._spawned: list[threading.Thread] = []
         #: 止めたか 止めた後に出来上がった答えは送らない（切る前の問いの結果が後から外へ出ない）
         self._stopped = threading.Event()
         #: 開いた回数 接続は受けた時の世代を覚え、答える時に違えば送らない
@@ -572,14 +574,20 @@ class PipeServer:
         self._thread = None
 
     def wait_clients(self, timeout: float) -> bool:
-        """答えを作っている接続が終わるまで待つ 上限までに終われば真"""
+        """接続のスレッドが終わるまで待つ 上限までに終われば真
+
+        スレッドは自分を一覧から外した後にも、投げた物を記録の係（``threading.excepthook``）へ
+        渡す 一覧だけを見ると、渡し終える前に終わったと見なすので、作ったスレッドを全部覚えて
+        終わりまで待つ
+        """
         deadline = time.monotonic() + timeout
         with self._lock:
-            clients = list(self._clients)
-        for client in clients:
-            client.join(max(0.0, deadline - time.monotonic()))
+            spawned = list(self._spawned)
+        for thread in spawned:
+            thread.join(max(0.0, deadline - time.monotonic()))
         with self._lock:
-            return not self._clients
+            self._spawned = [thread for thread in self._spawned if thread.is_alive()]
+            return not self._spawned
 
     def __del__(self) -> None:
         descriptor = getattr(self, "_descriptor", None)
@@ -646,21 +654,27 @@ class PipeServer:
                         continue
                     # 席が空くのを少し待ち、空かなければ断る どちらも別のスレッドで行い、待つ間も
                     # 次の接続を塞がない
+                    # 受けた時の世代を渡す 待つ間に切って入れ直しても、前の世代の問いは動かさない
                     waiter = threading.Thread(
                         target=self._serve_when_free,
-                        args=(connected,),
+                        args=(connected, self._generation),
                         name="sashimono-mcp-busy",
                         daemon=True,
                     )
                     with self._lock:
                         self._clients.add(waiter)
+                        self._spawned.append(waiter)
                     waiter.start()
                     continue
                 client = threading.Thread(
-                    target=self._serve, args=(connected,), name="sashimono-mcp-client", daemon=True
+                    target=self._serve,
+                    args=(connected, self._generation),
+                    name="sashimono-mcp-client",
+                    daemon=True,
                 )
                 with self._lock:
                     self._clients.add(client)
+                    self._spawned.append(client)
                 client.start()
         finally:
             with self._lock:
@@ -668,16 +682,19 @@ class PipeServer:
             if handle is not None:
                 _CloseHandle(handle)
 
-    def _serve_when_free(self, handle: int) -> None:
+    def _serve_when_free(self, handle: int, generation: int) -> None:
         got = self._slots.acquire(timeout=SLOT_WAIT)
-        self._waiters.release()
         if got:
+            self._waiters.release()
             # 席を取れた 答えを返す所（_serve）が席と接続の印を返す
-            self._serve(handle)
+            self._serve(handle, generation)
             return
         try:
             self._refuse_busy(handle)
         finally:
+            # 断り終えて閉じてから枠を返す 先に返すと、送らずに黙る相手で断りの接続が上限を
+            # 越えて増える
+            self._waiters.release()
             with self._lock:
                 self._clients.discard(threading.current_thread())
 
@@ -699,8 +716,7 @@ class PipeServer:
         finally:
             _CloseHandle(handle)
 
-    def _serve(self, handle: int) -> None:
-        generation = self._generation
+    def _serve(self, handle: int, generation: int) -> None:
         try:
             try:
                 message = self._receive(handle)
@@ -709,6 +725,9 @@ class PipeServer:
             except PipeError as exc:
                 # 大きすぎる・壊れた 1 通は、中身を動かさずに訳を返す
                 self._answer(handle, reply_error("invalid", str(exc)))
+                return
+            if self._stopped.is_set() or generation != self._generation:
+                # 受けた後に切って入れ直した 前の世代の問いは動かさずに閉じる
                 return
             try:
                 answer = self._handle(message)
