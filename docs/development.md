@@ -1434,7 +1434,9 @@ YMM4 との差が大きく縮み（83.7 → 66.6、13.2 → 2.6）、中を sRGB
 |---|---|---|---|
 | 作品の読み込み | `core/io/serialize.py` の `load_project` | `ProjectFileError` | `tests/core/test_project_file_hostile.py` `test_io_fuzz.py` |
 | 持ち出し用パッケージの展開 | `engine/package/archive.py` の `open_package` | `PackageError` | `tests/engine/test_package_hostile.py` |
-| 互換の読み込み | `compat/aviutl/exo.py` の `load_exo` と `compat/ymm4/template.py` の `load_template` | `ExoParseError` `Ymm4ParseError` | `tests/compat/test_exo.py` `test_ymm4.py` |
+| 互換の読み込み | `compat/aviutl/exo.py` の `load_exo` と `compat/ymm4/template.py` の `load_template` | `ExoParseError` `Ymm4ParseError` | `tests/compat/test_exo.py` `test_ymm4.py` `test_compat_limits.py` |
+| 互換の写す段 | `map_object` `map_template` | 例外を出さない（読めない値は既定へ戻す） | `tests/compat/test_mapping_fuzz.py` |
+| プリセット・エイリアス | `PresetStore.load` `AliasStore.load` と `from_dict` | `ProjectFileError` | `tests/core/test_library_fuzz.py` |
 | AI の操作の場所 | `ai/safety.py` の `writable_path` `readable_output` `openable_project` | `ToolError` | `tests/ai/test_safety.py` の `TestHostilePlaces` |
 
 - JSON を読む所は `ValueError` と `RecursionError` を受ける `JSONDecodeError` だけを受けると、
@@ -1442,6 +1444,12 @@ YMM4 との差が大きく縮み（83.7 → 66.6、13.2 → 2.6）、中を sRGB
 - ZIP を読む所は `core/io/archive_errors.py` の `ARCHIVE_ERRORS` を受ける 圧縮の壊れ・暗号化・
   知らない圧縮方式は `OSError` でも `BadZipFile` でもない形で来る 所ごとに一覧を持たない
 - まるごと読む物には大きさの上限を置く 作品は `PROJECT_SIZE_LIMIT`（パッケージの中の作品も同じ値）
+  互換の読み込みは `compat/limits.py` の `FILE_LIMIT`（ZIP なら展開した中身 1 つごと） 値は手元の
+  実物の配布物の一番大きい物の 50 倍を超えるように取った 超えた物は `OSError` で断り、棚は残りを続ける
+- 値を壊して読ませる生成試験の壊し方は `tests/broken_values.py` の `mutate` を使う 値の検査を
+  すり抜けた物が出す例外は `serialize.BROKEN_VALUE_ERRORS` にまとめ、作品・プリセット・エイリアスが共に使う
+- YMM4 の長さ・レイヤー・フレームを整数へ直すときは `whole` を使う `int(number(...))` と書くと
+  `NaN` や `Infinity` で落ちる `number` は壊れた値を記録へ残せるよう、非有限の値をそのまま返す
 - 開く・展開するだけで、前からある作品や横のファイルを変えない 展開は新しいフォルダへ書き、
   失敗したら書きかけを消す 試験は前後でフォルダの中身を比べる
 - 試験の素材は合成する（配布物は使わない） Hypothesis の例の数は 1 本あたり数十から百数十に抑え、

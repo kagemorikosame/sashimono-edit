@@ -30,6 +30,7 @@ YMM4 は .NET のシリアライザで書き出しているので、型の名前
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -52,6 +53,7 @@ __all__ = [
     "reporting",
     "timespan",
     "type_name",
+    "whole",
 ]
 
 #: .NET の TimeSpan の文字列 ``[-][日.]時:分:秒[.小数]``
@@ -133,6 +135,17 @@ def number(value: Any, default: float = 0.0) -> float:
     return default
 
 
+def whole(value: Any, default: int) -> int:
+    """整数として読む（長さ・レイヤー・フレーム） 有限でない値（NaN・無限大）は既定へ戻す
+
+    JSON の読みは ``NaN`` ``Infinity`` も数として通す :func:`number` はそれをそのまま返す
+    （呼び手が壊れた値を見分けて記録に残せるように） 整数へ直す所で直に ``int`` を掛けると
+    ValueError か OverflowError で落ち、同じテンプレートの正常なアイテムまで読めなくなる（#515）
+    """
+    found = number(value, float(default))
+    return int(found) if math.isfinite(found) else default
+
+
 def interpolation_of(name: str) -> Interpolation:
     """移動方法の名前を補間方法へ 知らない名前は直線にする
 
@@ -196,7 +209,7 @@ def frame_positions(keyframes: Any, length: int, count: int) -> list[int]:
     if isinstance(keyframes, dict):
         raw = keyframes.get("Frames")
         if isinstance(raw, list):
-            middle = [int(number(frame)) for frame in raw]
+            middle = [whole(frame, 0) for frame in raw]
 
     positions = [0, *middle, max(1, length)]
     if len(positions) == count:

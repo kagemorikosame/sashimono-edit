@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from sashimono.compat.aviutl.report import CompatibilityReport, global_report
+from sashimono.compat.limits import read_limited, read_member
 from sashimono.compat.mapped import MappedObject, fitted_effect
 from sashimono.compat.ymm4.brushes import BLEND_NAMES, brush_effect, is_solid
 from sashimono.compat.ymm4.decorations import (
@@ -52,6 +53,7 @@ from sashimono.compat.ymm4.values import (
     reporting,
     timespan,
     type_name,
+    whole,
 )
 from sashimono.core.io.archive_errors import ARCHIVE_ERRORS
 from sashimono.core.model import (
@@ -200,6 +202,8 @@ def _read_catalog(path: Path) -> str:
 
     ZIP なら ``catalog.json`` を、そうでなければファイルそのものを読む
     BOM が付くことがあるので ``utf-8-sig`` で開く
+    どちらも大きさに上限を置く（:mod:`sashimono.compat.limits` #515） 中身を展開すると何 GB にも
+    なる ZIP を置かれると、棚の走査が読むだけでメモリを使い切る 超えれば ``OSError`` で断る
     """
     if zipfile.is_zipfile(path):
         with zipfile.ZipFile(path) as archive:
@@ -207,8 +211,8 @@ def _read_catalog(path: Path) -> str:
             chosen = CATALOG_NAME if CATALOG_NAME in names else (names[0] if names else "")
             if not chosen:
                 raise Ymm4ParseError(f"{path.name}: {CATALOG_NAME} が入っていない")
-            return archive.read(chosen).decode("utf-8-sig")
-    return path.read_text(encoding="utf-8-sig")
+            return read_member(archive, chosen).decode("utf-8-sig")
+    return read_limited(path).decode("utf-8-sig")
 
 
 def _templates_of(document: Any, path: Path) -> list[ItemTemplate]:
@@ -316,7 +320,9 @@ def map_template(
     # 値を読む関数の多くは記録を受け取らない 知らない移動方法の形がこの読み込みの
     # 記録に残るよう、入口で置いておく
     with reporting(log):
-        return _map_items(list(items), log)
+        # 読み込み（:func:`_template_of`）も辞書でない物を除くが、AI の道具や試験は列を直に
+        # 渡す 除かずに渡すと、1 つの崩れた項目で同じテンプレートの全部が読めなくなる（#515）
+        return _map_items([item for item in items if isinstance(item, dict)], log)
 
 
 def _map_items(items: list[dict[str, Any]], log: CompatibilityReport) -> list[MappedObject]:
@@ -342,7 +348,7 @@ def _map_items(items: list[dict[str, Any]], log: CompatibilityReport) -> list[Ma
                 _Container(
                     layer=_layer_of(item),
                     reach=_reach_of(item),
-                    length=max(1, int(number(item.get("Length"), 1.0))),
+                    length=max(1, whole(item.get("Length"), 1)),
                     effects=effects,
                 )
             )
@@ -403,7 +409,7 @@ class _Container:
 
 
 def _layer_of(item: dict[str, Any]) -> int:
-    return int(number(item.get("Layer"), 0.0))
+    return whole(item.get("Layer"), 0)
 
 
 def _reach_of(item: dict[str, Any]) -> int | None:
@@ -417,7 +423,7 @@ def _reach_of(item: dict[str, Any]) -> int | None:
     """
     if "GroupRange" not in item:
         return None
-    return max(1, int(number(item.get("GroupRange"), 1.0)))
+    return max(1, whole(item.get("GroupRange"), 1))
 
 
 def _composite_groups(
@@ -467,8 +473,8 @@ def _composite_groups(
 
 
 def _span_of(item: dict[str, Any]) -> tuple[int, int]:
-    start = int(number(item.get("Frame"), 0.0))
-    return start, start + max(1, int(number(item.get("Length"), 1.0)))
+    start = whole(item.get("Frame"), 0)
+    return start, start + max(1, whole(item.get("Length"), 1))
 
 
 def _overlaps(item: dict[str, Any], group: dict[str, Any]) -> bool:
@@ -523,7 +529,7 @@ def _composite(
     center = str(group.get("CompositeCenter") or "ScreenCenter")
     if center != "ScreenCenter":
         log.note_missing(f"YMM4 のグループの合成の中心: {center}")
-    start = int(number(group.get("Frame"), 0.0))
+    start = whole(group.get("Frame"), 0)
     earliest = min((_span_of(item)[0] for item in members), default=start)
     origin = min(start, earliest)
     base = _layer_of(group) + 1
@@ -539,7 +545,7 @@ def _composite(
     if not any(child.has_picture for child in children):
         return None
 
-    length = max(1, int(number(group.get("Length"), 1.0)))
+    length = max(1, whole(group.get("Length"), 1))
     keyframes = group.get("KeyFrames")
     remark = str(group.get("Remark") or "").strip().splitlines()
     return MappedObject(
@@ -599,7 +605,7 @@ def _group_effects(item: dict[str, Any], log: CompatibilityReport) -> list[Effec
     掛かる 映像エフェクトの読み方（:func:`map_video_effects`）がテキスト以外の縁取りを
     並びの位置のまま縁取りエフェクトにするので、ここでは並べるだけでよい
     """
-    length = max(1, int(number(item.get("Length"), 1.0)))
+    length = max(1, whole(item.get("Length"), 1))
     keyframes = item.get("KeyFrames")
     _, chain, final, _ = _video_chain(item, log, length, keyframes)
     return [*chain, *final]
@@ -768,7 +774,7 @@ def _patterned_fill(
 def _map_item(item: dict[str, Any], log: CompatibilityReport) -> MappedObject | None:
     name = type_name(item)
 
-    length = max(1, int(number(item.get("Length"), 1.0)))
+    length = max(1, whole(item.get("Length"), 1))
     keyframes = item.get("KeyFrames")
 
     if _preview_only(item):
@@ -844,7 +850,7 @@ def _map_item(item: dict[str, Any], log: CompatibilityReport) -> MappedObject | 
     source_in = _content_offset(item, log) if media_path else Fraction(0)
     return MappedObject(
         clip=Clip(
-            timeline_start=max(0, int(number(item.get("Frame"), 0.0))),
+            timeline_start=max(0, whole(item.get("Frame"), 0)),
             duration=length,
             source=source,
             source_in=source_in,
@@ -864,7 +870,7 @@ def _map_item(item: dict[str, Any], log: CompatibilityReport) -> MappedObject | 
             native_size=bool(media_path) and source is None,
         ),
         # YMM4 のレイヤーは 0 始まり こちらのトラックは 1 始まり
-        layer=max(1, int(number(item.get("Layer"), 0.0)) + 1),
+        layer=max(1, whole(item.get("Layer"), 0) + 1),
         media_path=media_path,
         kind=kind,
         has_span="Length" in item,
@@ -1211,13 +1217,13 @@ def _transition(
         log.note_missing("YMM4 の場面切り替えのアイテム自体に掛けたエフェクト")
     return MappedObject(
         clip=Clip(
-            timeline_start=max(0, int(number(item.get("Frame"), 0.0))),
+            timeline_start=max(0, whole(item.get("Frame"), 0)),
             duration=length,
             source=source,
             effects=tuple(before.effects),
             after_effects=tuple(after.effects),
         ),
-        layer=max(1, int(number(item.get("Layer"), 0.0)) + 1),
+        layer=max(1, whole(item.get("Layer"), 0) + 1),
         media_path="",
         kind="transition",
     )
@@ -1326,7 +1332,7 @@ def _content(
 
 
 def _text(item: dict[str, Any], log: CompatibilityReport) -> GeneratedSource:
-    length = max(1, int(number(item.get("Length"), 1.0)))
+    length = max(1, whole(item.get("Length"), 1))
     keyframes = item.get("KeyFrames")
     size = number(item.get("FontSize"), 64.0)
     align, valign = _base_point(item)
@@ -1410,7 +1416,7 @@ def _shape(item: dict[str, Any], log: CompatibilityReport) -> GeneratedSource:
     # 単色以外のブラシは、アイテムを写すとき（_map_item）に模様で塗るエフェクトを足す
     colour_value = brush_colour(parameter.get("Brush"), fallback)
 
-    length = max(1, int(number(item.get("Length"), 1.0)))
+    length = max(1, whole(item.get("Length"), 1))
     keyframes = item.get("KeyFrames")
 
     def track(key: str, default: float) -> AnimatedValue:
@@ -1479,7 +1485,7 @@ def _pen(
     ``Offset`` と ``Length`` は線のどこからどこまでを描くかの割合 太さは描いたときの
     ペンの幅（``DrawingAttributes.Width``）に ``Thickness`` の割合を掛ける
     """
-    length = max(1, int(number(item.get("Length"), 1.0)))
+    length = max(1, whole(item.get("Length"), 1))
     keyframes = item.get("KeyFrames")
 
     def track(key: str, default: float) -> AnimatedValue:
@@ -1523,7 +1529,7 @@ def _pen(
 
 def _timer(parameter: dict[str, Any], item: dict[str, Any]) -> GeneratedSource:
     """時間を数える図形 文字として描く 数え下げはクリップの終わりで初めの値になる"""
-    length = max(1, int(number(item.get("Length"), 1.0)))
+    length = max(1, whole(item.get("Length"), 1))
     keyframes = item.get("KeyFrames")
     size = number(parameter.get("FontSize"), 64.0)
     align, valign = _base_point(parameter)
@@ -1556,7 +1562,7 @@ def _timer(parameter: dict[str, Any], item: dict[str, Any]) -> GeneratedSource:
 
 def _concentration(parameter: dict[str, Any], item: dict[str, Any]) -> GeneratedSource:
     """集中線 大きさは線が届く円の直径、中心の幅はぼかし、速さは選び直す回数"""
-    length = max(1, int(number(item.get("Length"), 1.0)))
+    length = max(1, whole(item.get("Length"), 1))
     keyframes = item.get("KeyFrames")
 
     def track(key: str, default: float) -> AnimatedValue:

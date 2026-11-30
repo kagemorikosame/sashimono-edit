@@ -30,13 +30,14 @@ from typing import Any
 from sashimono.core import userdirs
 from sashimono.core.io.atomic import write_atomic
 from sashimono.core.io.serialize import (
-    FORMAT_VERSION as CLIP_FORMAT_VERSION,
-)
-from sashimono.core.io.serialize import (
+    BROKEN_VALUE_ERRORS,
     ProjectFileError,
     clip_from_json,
     clip_to_json,
     json_text,
+)
+from sashimono.core.io.serialize import (
+    FORMAT_VERSION as CLIP_FORMAT_VERSION,
 )
 from sashimono.core.model import Clip, Effect, new_clip_id
 
@@ -145,7 +146,9 @@ class Alias:
             raise ProjectFileError(f"新しい版で保存したエイリアス (clip_version {clip_version})")
         try:
             clip = clip_from_json(data.get("clip"))
-        except (ValueError, TypeError) as exc:
+        # 作品とプリセットと同じ一覧で受ける ValueError と TypeError だけだと、型の検査を
+        # すり抜けた値の KeyError などで一覧全体が出なくなる（#515）
+        except BROKEN_VALUE_ERRORS as exc:
             raise ProjectFileError(f"エイリアスのクリップが読めない: {exc}") from exc
         if alias_refusal(clip) is not None:
             raise ProjectFileError("素材やシーンを使うクリップはエイリアスとして読まない")

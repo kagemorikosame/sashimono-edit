@@ -1064,6 +1064,22 @@ def project_to_dict(project: Project, *, base: Path | None = None) -> dict[str, 
     }
 
 
+#: 型を 1 つずつ確かめる検査をすり抜けた壊れた値が、モデルの検査や数の変換で出す例外
+#: 作品・プリセット・エイリアスの読み込みは、どれもこれを ProjectFileError に変える
+#: 所ごとに一覧を持つと、片方だけ足りずに壊れた 1 つで一覧全体が出なくなる（#515 で
+#: プリセットに足りなかった）
+BROKEN_VALUE_ERRORS: tuple[type[Exception], ...] = (
+    ValueError,
+    TypeError,
+    KeyError,
+    IndexError,
+    AttributeError,
+    OverflowError,
+    ZeroDivisionError,
+    RecursionError,
+)
+
+
 def project_from_dict(
     data: object, *, base: Path | None = None, relative_first: bool = False
 ) -> Project:
@@ -1080,16 +1096,7 @@ def project_from_dict(
         return _project_from_dict(data, base, relative_first)
     except ProjectFileError:
         raise
-    except (
-        ValueError,
-        TypeError,
-        KeyError,
-        IndexError,
-        AttributeError,
-        OverflowError,
-        ZeroDivisionError,
-        RecursionError,
-    ) as exc:
+    except BROKEN_VALUE_ERRORS as exc:
         raise ProjectFileError(f"壊れた値がある: {exc}") from exc
 
 
