@@ -25,18 +25,16 @@
 
 from __future__ import annotations
 
-import importlib
 import json
-import lzma
 import math
 import zipfile
-import zlib
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
 from sashimono.compat.aviutl.report import CompatibilityReport, global_report
+from sashimono.compat.limits import read_limited, read_member
 from sashimono.compat.mapped import MappedObject, fitted_effect
 from sashimono.compat.ymm4.brushes import BLEND_NAMES, brush_effect, is_solid
 from sashimono.compat.ymm4.decorations import (
@@ -55,7 +53,9 @@ from sashimono.compat.ymm4.values import (
     reporting,
     timespan,
     type_name,
+    whole,
 )
+from sashimono.core.io.archive_errors import ARCHIVE_ERRORS
 from sashimono.core.model import (
     AnimatedValue,
     Clip,
@@ -161,49 +161,15 @@ class ItemTemplate:
     #: 並ぶ順の番号では原本と照らし合わせられない アイテムの入っていない物を
     #: 除いた後の番号で、アイテムとエフェクトの 2 つの一覧を続けて数えているため
     origin: str = ""
+    #: 読み込みで除いた、アイテムとして読めない項目（何番目か・何の型か）の記録の文
+    #: 読み込み（棚の走査）は報告先を持たないので、テンプレートに持たせて、置くときに
+    #: 報告へ写す（:meth:`~sashimono.compat.catalog.TemplateEntry.load` #563 の指摘）
+    skipped: tuple[str, ...] = ()
 
     @property
     def folder(self) -> str:
         """分類の先頭 棚の見出しに使う"""
         return self.path[0] if len(self.path) > 1 else ""
-
-
-def _zstd_errors() -> tuple[type[Exception], ...]:
-    """Zstandard の展開の失敗 Python 3.14 から ZIP の中身に使える
-
-    3.14 より前には無いので名前で引く 3.12 や 3.13 では、Zstandard の中身は
-    ``zipfile`` が「対応していない圧縮方式」（``NotImplementedError``）として断る
-    """
-    try:
-        module = importlib.import_module("compression.zstd")
-    except ImportError:
-        return ()
-    error = getattr(module, "ZstdError", None)
-    return (error,) if isinstance(error, type) and issubclass(error, Exception) else ()
-
-
-#: ZIP の中身を取り出すときに ``zipfile`` が投げうる物のうち、``OSError`` でない物
-#: どれもファイルの側の事情で、ここで「読めない」に変えないと棚の走査ごと落ち、
-#: ほかのテンプレートまで並ばない（``zipfile`` の実装を読んで拾った）
-#:
-#: * ``BadZipFile`` — 目録や見出しが壊れている・CRC が合わない
-#: * ``RuntimeError`` — 暗号化されていてパスワードが要る・展開に要るモジュールが無い
-#: * ``NotImplementedError`` — 対応していない圧縮方式・強い暗号化・ZIP の版が新しすぎる
-#: * ``EOFError`` — 中身が途中で切れている
-#: * ``zlib.error`` ``lzma.LZMAError`` と Zstandard の失敗 — 圧縮された中身が壊れている
-#:   （bz2 の失敗は ``OSError`` で来る）
-#:
-#: ``NotImplementedError`` は ``RuntimeError`` の仲間だが、分けて書いておく
-#: 暗号化と未知の圧縮方式のどちらを受けるつもりかが、並びから読めるように
-_ARCHIVE_ERRORS: tuple[type[Exception], ...] = (
-    zipfile.BadZipFile,
-    RuntimeError,
-    NotImplementedError,
-    EOFError,
-    zlib.error,
-    lzma.LZMAError,
-    *_zstd_errors(),
-)
 
 
 def load_template(path: Path) -> list[ItemTemplate]:
@@ -218,16 +184,19 @@ def load_template(path: Path) -> list[ItemTemplate]:
         raw = _read_catalog(target)
     except OSError as exc:
         raise Ymm4ParseError(f"開けない: {target} ({exc})") from exc
-    except _ARCHIVE_ERRORS as exc:
-        raise Ymm4ParseError(f"{target.name}: ZIP として読めない ({exc})") from exc
     # UTF-8 でない物は ``ValueError`` の仲間で来る OSError ではないので、受けないと
-    # 棚の走査ごと落ちる
+    # 棚の走査ごと落ちる ZIP の失敗の一覧も ValueError を含むので、こちらを先に受ける
+    # （後にすると、ZIP でない文字のファイルまで「ZIP として読めない」と出る）
     except UnicodeDecodeError as exc:
         raise Ymm4ParseError(f"{target.name}: UTF-8 の文字として読めない ({exc})") from exc
+    except ARCHIVE_ERRORS as exc:
+        raise Ymm4ParseError(f"{target.name}: ZIP として読めない ({exc})") from exc
 
     try:
         document = json.loads(raw)
-    except json.JSONDecodeError as exc:
+    # 4300 桁を超える数（ValueError）と深すぎる入れ子（RecursionError）は JSONDecodeError
+    # ではない形で来る 受けないと、細工したテンプレート 1 つで棚の走査ごと落ちる（#515）
+    except (ValueError, RecursionError) as exc:
         raise Ymm4ParseError(f"{target.name}: JSON として読めない ({exc})") from exc
     return _templates_of(document, target)
 
@@ -237,6 +206,8 @@ def _read_catalog(path: Path) -> str:
 
     ZIP なら ``catalog.json`` を、そうでなければファイルそのものを読む
     BOM が付くことがあるので ``utf-8-sig`` で開く
+    どちらも大きさに上限を置く（:mod:`sashimono.compat.limits` #515） 中身を展開すると何 GB にも
+    なる ZIP を置かれると、棚の走査が読むだけでメモリを使い切る 超えれば ``OSError`` で断る
     """
     if zipfile.is_zipfile(path):
         with zipfile.ZipFile(path) as archive:
@@ -244,8 +215,8 @@ def _read_catalog(path: Path) -> str:
             chosen = CATALOG_NAME if CATALOG_NAME in names else (names[0] if names else "")
             if not chosen:
                 raise Ymm4ParseError(f"{path.name}: {CATALOG_NAME} が入っていない")
-            return archive.read(chosen).decode("utf-8-sig")
-    return path.read_text(encoding="utf-8-sig")
+            return read_member(archive, chosen).decode("utf-8-sig")
+    return read_limited(path).decode("utf-8-sig")
 
 
 def _templates_of(document: Any, path: Path) -> list[ItemTemplate]:
@@ -269,30 +240,78 @@ def _templates_of(document: Any, path: Path) -> list[ItemTemplate]:
                 )
                 if isinstance(entry, dict)
             )
-            found = [item for item in built if item.items]
-            if found:
+            # 読める項目が無くても、除いた記録のある物は残す 正しいテンプレートと同じ
+            # ファイルにあると、ここで落とせばファイルは読めたまま除いた訳が誰にも届かない
+            # 棚はそれを読めない理由付きで並べる（#563 の CodeRabbit の指摘） 空の列
+            # （``Items: []``）は壊れていないので記録を持たず、今まで通り並べない
+            found = [item for item in built if item.items or item.skipped]
+            if any(item.items for item in found):
                 return found
-            raise Ymm4ParseError(f"{path.name}: アイテムの入ったテンプレートが無い")
+            notes = [note for item in found for note in item.skipped]
+            reason = f"（{'、'.join(notes[:_SKIPPED_NOTES])}）" if notes else ""
+            raise Ymm4ParseError(f"{path.name}: アイテムの入ったテンプレートが無い{reason}")
 
     # 古い形、あるいはアイテムだけを書き出したもの
-    items = _bare_items(document)
+    items, skipped = _bare_items(document)
     if items:
-        return [ItemTemplate(name=path.stem, items=tuple(items))]
-    raise Ymm4ParseError(f"{path.name}: アイテムが見つからない")
+        return [ItemTemplate(name=path.stem, items=items, skipped=skipped)]
+    reason = f"（{'、'.join(skipped)}）" if skipped else ""
+    raise Ymm4ParseError(f"{path.name}: アイテムが見つからない{reason}")
 
 
 def _template_of(entry: dict[str, Any]) -> ItemTemplate:
     raw_path = entry.get("Path")
     parts = tuple(str(part) for part in raw_path) if isinstance(raw_path, list) else ()
     name = str(entry.get("Name") or (parts[-1] if parts else ""))
-    items = entry.get("Items")
-    return ItemTemplate(
-        name=name,
-        path=parts,
-        items=tuple(item for item in items if isinstance(item, dict))
-        if isinstance(items, list)
-        else (),
-    )
+    raw = entry.get("Items")
+    if "Items" in entry and not isinstance(raw, list):
+        # 列でない値（``Items: 3`` や null）は壊れた物として記録に残す 項目が無いだけの
+        # 空の列とは分ける（#563 の CodeRabbit の指摘）
+        note = f"YMM4 のテンプレートの Items が列でない（{_type_name(raw)}）"
+        return ItemTemplate(name=name, path=parts, skipped=(note,))
+    items, skipped = _split_items(raw)
+    return ItemTemplate(name=name, path=parts, items=items, skipped=skipped)
+
+
+#: 除いた項目の記録を 1 つずつ書く数の上限 超えた分は件数だけを 1 行で書く
+#: 64 MB の上限に収まる入力でも、数千万の 0 を並べれば項目ごとの記録だけで数 GB になる
+#: （#563 の CodeRabbit の指摘） 1 つの文は型の名前を切り詰めるので、文字の総量もこれで決まる
+_SKIPPED_NOTES = 20
+#: 記録に書く型の名前の長さの上限 直に map_template を呼ぶ側は任意の型を渡せる
+_TYPE_NAME = 40
+
+
+def _type_name(value: object) -> str:
+    return type(value).__name__[:_TYPE_NAME]
+
+
+def skipped_note(number: int, item: object) -> str:
+    """除いた項目の記録の文 番号は元の並びで 1 から数える（原本と照らし合わせられるように）"""
+    return f"YMM4 のアイテムとして読めない項目（{number} 番目 {_type_name(item)}）"
+
+
+def skipped_notes(raw: list[Any]) -> tuple[str, ...]:
+    """列のうち辞書でない項目の記録の文 :data:`_SKIPPED_NOTES` を超えた分は件数だけ"""
+    notes: list[str] = []
+    more = 0
+    for position, item in enumerate(raw, start=1):
+        if isinstance(item, dict):
+            continue
+        if len(notes) < _SKIPPED_NOTES:
+            notes.append(skipped_note(position, item))
+        else:
+            more += 1
+    if more:
+        notes.append(f"YMM4 のアイテムとして読めない項目（ほかに {more} 件）")
+    return tuple(notes)
+
+
+def _split_items(raw: object) -> tuple[tuple[dict[str, Any], ...], tuple[str, ...]]:
+    """アイテムの列を、読める辞書と、除いた項目の記録の文に分ける 列でなければどちらも空"""
+    if not isinstance(raw, list):
+        return (), ()
+    items = tuple(item for item in raw if isinstance(item, dict))
+    return items, skipped_notes(raw)
 
 
 #: 映像エフェクトのテンプレートを包むアイテム エフェクトだけを持つグループと同じ扱いになる
@@ -315,19 +334,19 @@ def _effect_template_of(entry: dict[str, Any]) -> ItemTemplate:
     return ItemTemplate(name=name, path=("映像エフェクト", name), items=(holder,))
 
 
-def _bare_items(document: Any) -> list[dict[str, Any]]:
+def _bare_items(document: Any) -> tuple[tuple[dict[str, Any], ...], tuple[str, ...]]:
     if isinstance(document, list):
-        return [item for item in document if isinstance(item, dict)]
+        return _split_items(document)
     if not isinstance(document, dict):
-        return []
+        return (), ()
     for key in ("Items", "TimelineItems", "Contents"):
         found = document.get(key)
         if isinstance(found, list):
-            return [item for item in found if isinstance(item, dict)]
+            return _split_items(found)
     single = document.get("Item")
     if isinstance(single, dict):
-        return [single]
-    return [document] if "$type" in document else []
+        return (single,), ()
+    return ((document,), ()) if "$type" in document else ((), ())
 
 
 def map_template(
@@ -353,7 +372,14 @@ def map_template(
     # 値を読む関数の多くは記録を受け取らない 知らない移動方法の形がこの読み込みの
     # 記録に残るよう、入口で置いておく
     with reporting(log):
-        return _map_items(list(items), log)
+        # 辞書でない項目は除く 除かずに渡すと、1 つの崩れた項目で同じテンプレートの全部が
+        # 読めなくなる（#515） どの道で除いた物も黙って捨てず、何番目の何を除いたかを記録に
+        # 残す（#563 の CodeRabbit の指摘） ファイルから読む道では読み込みが除いて
+        # :attr:`ItemTemplate.skipped` に持たせ、置くときに棚（``TemplateEntry.load``）が写す
+        # ここで記録するのは、AI の道具や試験が列を直に渡したときの分
+        for note in skipped_notes(list(items)):
+            log.note_missing(note)
+        return _map_items([item for item in items if isinstance(item, dict)], log)
 
 
 def _map_items(items: list[dict[str, Any]], log: CompatibilityReport) -> list[MappedObject]:
@@ -379,7 +405,7 @@ def _map_items(items: list[dict[str, Any]], log: CompatibilityReport) -> list[Ma
                 _Container(
                     layer=_layer_of(item),
                     reach=_reach_of(item),
-                    length=max(1, int(number(item.get("Length"), 1.0))),
+                    length=max(1, whole(item.get("Length"), 1)),
                     effects=effects,
                 )
             )
@@ -440,7 +466,7 @@ class _Container:
 
 
 def _layer_of(item: dict[str, Any]) -> int:
-    return int(number(item.get("Layer"), 0.0))
+    return whole(item.get("Layer"), 0)
 
 
 def _reach_of(item: dict[str, Any]) -> int | None:
@@ -454,7 +480,7 @@ def _reach_of(item: dict[str, Any]) -> int | None:
     """
     if "GroupRange" not in item:
         return None
-    return max(1, int(number(item.get("GroupRange"), 1.0)))
+    return max(1, whole(item.get("GroupRange"), 1))
 
 
 def _composite_groups(
@@ -504,8 +530,8 @@ def _composite_groups(
 
 
 def _span_of(item: dict[str, Any]) -> tuple[int, int]:
-    start = int(number(item.get("Frame"), 0.0))
-    return start, start + max(1, int(number(item.get("Length"), 1.0)))
+    start = whole(item.get("Frame"), 0)
+    return start, start + max(1, whole(item.get("Length"), 1))
 
 
 def _overlaps(item: dict[str, Any], group: dict[str, Any]) -> bool:
@@ -560,7 +586,7 @@ def _composite(
     center = str(group.get("CompositeCenter") or "ScreenCenter")
     if center != "ScreenCenter":
         log.note_missing(f"YMM4 のグループの合成の中心: {center}")
-    start = int(number(group.get("Frame"), 0.0))
+    start = whole(group.get("Frame"), 0)
     earliest = min((_span_of(item)[0] for item in members), default=start)
     origin = min(start, earliest)
     base = _layer_of(group) + 1
@@ -576,7 +602,7 @@ def _composite(
     if not any(child.has_picture for child in children):
         return None
 
-    length = max(1, int(number(group.get("Length"), 1.0)))
+    length = max(1, whole(group.get("Length"), 1))
     keyframes = group.get("KeyFrames")
     remark = str(group.get("Remark") or "").strip().splitlines()
     return MappedObject(
@@ -636,7 +662,7 @@ def _group_effects(item: dict[str, Any], log: CompatibilityReport) -> list[Effec
     掛かる 映像エフェクトの読み方（:func:`map_video_effects`）がテキスト以外の縁取りを
     並びの位置のまま縁取りエフェクトにするので、ここでは並べるだけでよい
     """
-    length = max(1, int(number(item.get("Length"), 1.0)))
+    length = max(1, whole(item.get("Length"), 1))
     keyframes = item.get("KeyFrames")
     _, chain, final, _ = _video_chain(item, log, length, keyframes)
     return [*chain, *final]
@@ -805,7 +831,7 @@ def _patterned_fill(
 def _map_item(item: dict[str, Any], log: CompatibilityReport) -> MappedObject | None:
     name = type_name(item)
 
-    length = max(1, int(number(item.get("Length"), 1.0)))
+    length = max(1, whole(item.get("Length"), 1))
     keyframes = item.get("KeyFrames")
 
     if _preview_only(item):
@@ -881,7 +907,7 @@ def _map_item(item: dict[str, Any], log: CompatibilityReport) -> MappedObject | 
     source_in = _content_offset(item, log) if media_path else Fraction(0)
     return MappedObject(
         clip=Clip(
-            timeline_start=max(0, int(number(item.get("Frame"), 0.0))),
+            timeline_start=max(0, whole(item.get("Frame"), 0)),
             duration=length,
             source=source,
             source_in=source_in,
@@ -901,7 +927,7 @@ def _map_item(item: dict[str, Any], log: CompatibilityReport) -> MappedObject | 
             native_size=bool(media_path) and source is None,
         ),
         # YMM4 のレイヤーは 0 始まり こちらのトラックは 1 始まり
-        layer=max(1, int(number(item.get("Layer"), 0.0)) + 1),
+        layer=max(1, whole(item.get("Layer"), 0) + 1),
         media_path=media_path,
         kind=kind,
         has_span="Length" in item,
@@ -1248,13 +1274,13 @@ def _transition(
         log.note_missing("YMM4 の場面切り替えのアイテム自体に掛けたエフェクト")
     return MappedObject(
         clip=Clip(
-            timeline_start=max(0, int(number(item.get("Frame"), 0.0))),
+            timeline_start=max(0, whole(item.get("Frame"), 0)),
             duration=length,
             source=source,
             effects=tuple(before.effects),
             after_effects=tuple(after.effects),
         ),
-        layer=max(1, int(number(item.get("Layer"), 0.0)) + 1),
+        layer=max(1, whole(item.get("Layer"), 0) + 1),
         media_path="",
         kind="transition",
     )
@@ -1363,7 +1389,7 @@ def _content(
 
 
 def _text(item: dict[str, Any], log: CompatibilityReport) -> GeneratedSource:
-    length = max(1, int(number(item.get("Length"), 1.0)))
+    length = max(1, whole(item.get("Length"), 1))
     keyframes = item.get("KeyFrames")
     size = number(item.get("FontSize"), 64.0)
     align, valign = _base_point(item)
@@ -1447,7 +1473,7 @@ def _shape(item: dict[str, Any], log: CompatibilityReport) -> GeneratedSource:
     # 単色以外のブラシは、アイテムを写すとき（_map_item）に模様で塗るエフェクトを足す
     colour_value = brush_colour(parameter.get("Brush"), fallback)
 
-    length = max(1, int(number(item.get("Length"), 1.0)))
+    length = max(1, whole(item.get("Length"), 1))
     keyframes = item.get("KeyFrames")
 
     def track(key: str, default: float) -> AnimatedValue:
@@ -1516,7 +1542,7 @@ def _pen(
     ``Offset`` と ``Length`` は線のどこからどこまでを描くかの割合 太さは描いたときの
     ペンの幅（``DrawingAttributes.Width``）に ``Thickness`` の割合を掛ける
     """
-    length = max(1, int(number(item.get("Length"), 1.0)))
+    length = max(1, whole(item.get("Length"), 1))
     keyframes = item.get("KeyFrames")
 
     def track(key: str, default: float) -> AnimatedValue:
@@ -1560,7 +1586,7 @@ def _pen(
 
 def _timer(parameter: dict[str, Any], item: dict[str, Any]) -> GeneratedSource:
     """時間を数える図形 文字として描く 数え下げはクリップの終わりで初めの値になる"""
-    length = max(1, int(number(item.get("Length"), 1.0)))
+    length = max(1, whole(item.get("Length"), 1))
     keyframes = item.get("KeyFrames")
     size = number(parameter.get("FontSize"), 64.0)
     align, valign = _base_point(parameter)
@@ -1593,7 +1619,7 @@ def _timer(parameter: dict[str, Any], item: dict[str, Any]) -> GeneratedSource:
 
 def _concentration(parameter: dict[str, Any], item: dict[str, Any]) -> GeneratedSource:
     """集中線 大きさは線が届く円の直径、中心の幅はぼかし、速さは選び直す回数"""
-    length = max(1, int(number(item.get("Length"), 1.0)))
+    length = max(1, whole(item.get("Length"), 1))
     keyframes = item.get("KeyFrames")
 
     def track(key: str, default: float) -> AnimatedValue:

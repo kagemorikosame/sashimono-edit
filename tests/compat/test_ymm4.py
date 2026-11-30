@@ -236,6 +236,33 @@ class TestTheContainer:
         with pytest.raises(Ymm4ParseError):
             load_template(path)
 
+    @pytest.mark.parametrize(
+        "text",
+        [
+            pytest.param("1" * 5000, id="桁の多い数"),
+            pytest.param('{"ItemTemplates": ' + "[" * 100_000, id="深い入れ子"),
+        ],
+    )
+    def test_json_that_is_not_a_decode_error_says_so_too(self, tmp_path: Path, text: str) -> None:
+        # 4300 桁を超える数は JSONDecodeError でない ValueError、深い入れ子は RecursionError で
+        # 来る（#515） 受けないと、細工した .ymmt 1 つで棚の走査ごと落ちる
+        path = tmp_path / "細工.ymmt"
+        path.write_text(text, "utf-8")
+        with pytest.raises(Ymm4ParseError, match="JSON"):
+            load_template(path)
+
+    def test_a_broken_zip_header_says_so(self, tmp_path: Path) -> None:
+        # 終わりの記録が指す目録の始まりを壊すと、zipfile は中身を読むときに負の場所へ移ろうと
+        # する（#515） ファイルからは OSError、手元の写しからは ValueError で来る どちらも
+        # 読めないテンプレートとして受けないと、棚の走査ごと落ちる
+        path = write_ymmt(tmp_path / "束.ymmt", template("振り子", text_item()))
+        data = bytearray(path.read_bytes())
+        end = data.rfind(b"PK\x05\x06")
+        data[end + 16 : end + 20] = (5000).to_bytes(4, "little")
+        path.write_bytes(bytes(data))
+        with pytest.raises(Ymm4ParseError):
+            load_template(path)
+
 
 class TestTypeNames:
     def test_only_the_class_name_is_used(self) -> None:
