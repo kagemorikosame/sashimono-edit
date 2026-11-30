@@ -179,3 +179,22 @@ class TestChoosingAScene:
             assert dialog._path.text() == "C:/out/mine.mp4"
         finally:
             dialog.deleteLater()
+
+
+def test_pinned_codecs_do_not_depend_on_what_the_machine_remembered(
+    probe_here: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """前の試験の確かめが libx264 まで使えないと覚えても、候補を決めた試験の窓は設定を読める
+
+    覚えた答えに頼ると、混んだ CI で時間切れになった確かめの後、コーデックと関係の無い値の
+    試験まで ``settings is not None`` で落ちる（#564 の CI） 覚えた答えは probe_here が後で忘れる
+    """
+    from tests.ui.export_codecs import pin_codecs, readable
+
+    encoders.remember(encoders.ProbeMemory(verdicts=(("libx264", False),)))
+    pin_codecs(monkeypatch)
+    dialog = readable(ExportDialog(Project.create(ProjectSettings())))
+    try:
+        assert dialog._settings() is not None
+    finally:
+        dialog.deleteLater()
