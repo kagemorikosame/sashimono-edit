@@ -509,7 +509,7 @@ FastAPI が作る仕様書は 3.1 なので、そのまま入れてよい
 
 ```
 .venv\Scripts\python.exe -m sashimono.cli info 作品.sme
-Sashimono.exe --cli run 作品.sme jet_cut --args-file 引数.json --overwrite
+Sashimono-cli.exe run 作品.sme jet_cut --args-file 引数.json --overwrite
 ```
 
 | コマンド | すること |
@@ -567,10 +567,21 @@ Qt への頼り方
 - 字の幅を測る所（`engine/glyphs.py` の `QFontMetricsF` `QRawFont`）は、`QGuiApplication` が無いと
   例外ではなくプロセスごと落ちる（0xC0000409） CLI は操作を動かす前に `QGuiApplication` を 1 つ
   作る（`gui_application` 種類は画面と同じ Windows の物 窓は出さない）
-- 配る exe は窓のアプリ（PyInstaller の `--windowed`）なので、端末から打つと端末が終わりを待たず、
-  標準出力も出ないことがある 終わりを待って結果を受けるには、パイプでつなぐ
-  （`Sashimono.exe --cli info a.sme | Out-String`）か `Start-Process -Wait -RedirectStandardOutput`
-  を使うか、`--json-out` でファイルに書かせる
+配る zip での呼び方
+
+- **端末からは `Sashimono-cli.exe` を使う**（`Sashimono-cli.exe info 作品.sme`） 窓のアプリの
+  `Sashimono.exe` は、端末から打つと端末が終わりを待たず、標準出力も届かない（PyInstaller の
+  `--windowed`） `Sashimono-cli.exe` は同じ部品を分け合うコンソールのアプリで、PowerShell の
+  `& exe` でも cmd の素の呼び出しでも終わりを待ち、JSON と終了コードがそのまま届く
+- 2 つの exe は同じ spec の中の 2 つの EXE で、COLLECT（`_internal`）は 1 組 増えるのは exe の中の
+  書庫（PYZ）の分だけ（`tools/build_package.py` の `with_cli_executable`） 入口も同じで、
+  `app.cli_executable_arguments` が自分の名前を見て頭に `--cli` を足す
+- `Sashimono.exe --cli` も残す パイプや `Start-Process -Wait -RedirectStandardOutput` で呼ぶ外の
+  道具が既にこちらを使いうるため 窓の exe を使うときは `--json-out` でファイルにも書かせると確実
+- 自動更新はインストール先から動いている物をすべて待ってからフォルダを入れ替えるので、端末用の exe も
+  そのまま待たれる 配る zip の確かめ（`build_package.py` の `cli_failures`）と clean-machine
+  （`check_clean_machine.ps1`）が、端末用の exe がコンソールのアプリで、作品を作って読み、上書きを
+  断ることを見る
 
 ### AI の道具と操作の台帳
 

@@ -6,6 +6,7 @@ r"""配る zip を作る
 やること
 
 1. PyInstaller で ``Sashimono.exe`` と部品一式（``_internal``）を組み立てる
+   端末用の ``Sashimono-cli.exe``（コンソールのアプリ）も同じ部品を分け合って隣に置く
    exe のプロパティには製品名と版（``__version__``）を入れる（``version_info_text``）
 2. PyInstaller がプラグインごと積んだ Qt の部品のうち、使わない物を外す
    （``UNUSED_QT_PARTS`` 外した物を読む物が残っていれば止まる）
@@ -63,7 +64,11 @@ from package_notices import canonical_name, listed_versions  # noqa: E402
 
 from sashimono import __version__  # noqa: E402
 from sashimono.addon_check import ADD_ON_PACKS, INSTALL_TIMEOUT  # noqa: E402
-from sashimono.app import ADD_ON_CHECK_FLAG, SELF_CHECK_FLAG  # noqa: E402
+from sashimono.app import (  # noqa: E402
+    ADD_ON_CHECK_FLAG,
+    CLI_EXECUTABLE,
+    SELF_CHECK_FLAG,
+)
 from sashimono.compat.aviutl.catalog import PORTABLE_SCRIPTS_DIR  # noqa: E402
 from sashimono.links import INSTALL_URL, REPORT_URL  # noqa: E402
 from sashimono.runtime import python_abi  # noqa: E402
@@ -90,6 +95,12 @@ FILE_DESCRIPTION = "Sashimono Edit video editor"
 #: 版情報の置き場 ``--clean`` が消すのは作業フォルダの下の ``Sashimono`` だけなので、
 #: その外（作業フォルダの直下）へ書く
 VERSION_FILE_NAME = "version_info.txt"
+#: 端末用の exe の版情報の置き場 名前と説明だけが違う（エクスプローラーで見分けられるように）
+CLI_VERSION_FILE_NAME = "version_info_cli.txt"
+#: 端末用の exe の説明
+CLI_FILE_DESCRIPTION = "Sashimono Edit command line"
+#: 組み立てたフォルダの直下に並ぶ exe 窓のアプリと端末用 ほかは ``_internal`` の下
+EXECUTABLES = (f"{APP_NAME}.exe", f"{CLI_EXECUTABLE}.exe")
 
 #: 版情報の言語と文字コード 英語（米国 0x0409）と Unicode（1200） 文言を英語で書くので、
 #: 日本語の Windows でも同じ文言が出る
@@ -127,7 +138,13 @@ def version_numbers(version: str) -> tuple[int, int, int, int]:
     return (padded[0], padded[1], padded[2], padded[3])
 
 
-def version_info_text(version: str, license_text: str) -> str:
+def version_info_text(
+    version: str,
+    license_text: str,
+    *,
+    name: str = APP_NAME,
+    description: str = FILE_DESCRIPTION,
+) -> str:
     """PyInstaller の ``--version-file`` に渡す版情報（VSVersionInfo の書き方）
 
     入れないと exe のプロパティが空のまま配られ、署名した後の発行元の表示と製品名・版が
@@ -141,11 +158,11 @@ def version_info_text(version: str, license_text: str) -> str:
     owner = notice.split(maxsplit=3)[3]
     strings = [
         ("CompanyName", owner),
-        ("FileDescription", FILE_DESCRIPTION),
+        ("FileDescription", description),
         ("FileVersion", version),
-        ("InternalName", APP_NAME),
+        ("InternalName", name),
         ("LegalCopyright", notice),
-        ("OriginalFilename", f"{APP_NAME}.exe"),
+        ("OriginalFilename", f"{name}.exe"),
         ("ProductName", PRODUCT_NAME),
         ("ProductVersion", version),
     ]
@@ -183,8 +200,14 @@ def write_version_file(work: Path) -> Path:
     """版情報を作業フォルダへ書く 組み立てのたびに ``__version__`` と LICENSE から作り直す"""
     path = work / VERSION_FILE_NAME
     path.parent.mkdir(parents=True, exist_ok=True)
-    text = version_info_text(__version__, (ROOT / "LICENSE").read_text(encoding="utf-8"))
-    path.write_text(text, encoding="utf-8")
+    license_text = (ROOT / "LICENSE").read_text(encoding="utf-8")
+    path.write_text(version_info_text(__version__, license_text), encoding="utf-8")
+    (work / CLI_VERSION_FILE_NAME).write_text(
+        version_info_text(
+            __version__, license_text, name=CLI_EXECUTABLE, description=CLI_FILE_DESCRIPTION
+        ),
+        encoding="utf-8",
+    )
     return path
 
 
@@ -420,6 +443,8 @@ COLLECTED_PACKAGES = ("lupa", "pip")
 README_TEXT = f"""Sashimono Edit {__version__}
 
 起動: Sashimono.exe
+端末から: {CLI_EXECUTABLE}.exe（画面を出さずに作品を作り編集する 結果は JSON
+  例 {CLI_EXECUTABLE}.exe info 作品.sme  コマンドの一覧は {CLI_EXECUTABLE}.exe --help）
 
 Sashimono.exe だけを取り出さないでください 隣の _internal フォルダに Python などの部品が
 入っていて、exe はそれを読んで起動します このフォルダごと置き、デスクトップには
@@ -583,6 +608,94 @@ def pyinstaller_arguments(work: Path, dist: Path) -> list[str]:
         arguments += ["--exclude-module", module]
     arguments.append(str(ROOT / "src" / "sashimono" / "__main__.py"))
     return arguments
+
+
+#: 組み立てだけに効く引数（値を取る物は True） spec を作る所へは渡せない
+#: （PyInstaller は spec を渡すと spec を作る引数を断り、spec を作る所は組み立ての引数を知らない）
+BUILD_OPTIONS = {"--noconfirm": False, "--clean": False, "--workpath": True, "--distpath": True}
+
+
+def makespec_arguments(arguments: Sequence[str]) -> list[str]:
+    """:func:`pyinstaller_arguments` から、spec を作る所へ渡す分だけを残す"""
+    kept: list[str] = []
+    skip = False
+    for argument in arguments:
+        if skip:
+            skip = False
+            continue
+        if argument in BUILD_OPTIONS:
+            skip = BUILD_OPTIONS[argument]
+            continue
+        kept.append(argument)
+    return kept
+
+
+def build_arguments(spec: Path, work: Path, dist: Path) -> list[str]:
+    """書き足した spec で組み立てる引数 組み立てだけの引数は :func:`pyinstaller_arguments` と同じ"""
+    return [
+        "--noconfirm",
+        "--clean",
+        "--workpath",
+        str(work),
+        "--distpath",
+        str(dist),
+        str(spec),
+    ]
+
+
+#: spec の窓のアプリの exe の組み立て ``exe = EXE(`` から閉じ括弧の行まで
+_EXE_BLOCK = re.compile(r"^exe = EXE\(\n.*?^\)\n", re.M | re.S)
+
+
+def with_cli_executable(spec: str, cli_version: Path) -> str:
+    """PyInstaller が作った spec に、端末用の exe を足す
+
+    同じ組み立ての中で EXE をもう 1 つ作り、COLLECT は 1 つのまま両方を入れる 部品
+    （``_internal``）は 1 組を分け合い、増えるのは exe 1 つ分（中の書庫 PYZ）だけになる
+    別に組むと ``_internal`` が 2 組になり、zip がほぼ 2 倍になる
+    端末用は窓を作らないコンソールのアプリ（``console=True``） 名前と版情報のほかは同じにする
+    書き足す所が見つからなければ止める（PyInstaller の spec の書き方が変わったとき 黙って
+    窓のアプリだけを配らない）
+    """
+    found = _EXE_BLOCK.search(spec)
+    if found is None:
+        raise ValueError("spec に exe = EXE( の組み立てが無い")
+    block = found.group(0)
+    cli = block.replace("exe = EXE(", "cli_exe = EXE(", 1)
+    for old, new in (
+        (f"name='{APP_NAME}',", f"name='{CLI_EXECUTABLE}',"),
+        ("console=False,", "console=True,"),
+    ):
+        if cli.count(old) != 1:
+            raise ValueError(f"spec の exe の組み立てに {old} が 1 つだけ無い")
+        cli = cli.replace(old, new)
+    version = re.search(r"version='([^']*)',", cli)
+    if version is None:
+        raise ValueError("spec の exe の組み立てに版情報（version=）が無い")
+    cli = cli.replace(version.group(0), f"version={cli_version.as_posix()!r},")
+    collect = "coll = COLLECT(\n    exe,\n"
+    if spec.count(collect) != 1:
+        raise ValueError("spec に exe を入れる COLLECT が無い")
+    spec = spec.replace(block, block + cli)
+    return spec.replace(collect, "coll = COLLECT(\n    exe,\n    cli_exe,\n")
+
+
+def write_spec(work: Path, arguments: Sequence[str]) -> Path:
+    """PyInstaller に spec を作らせ、端末用の exe を足して書き直す 書いた spec の場所を返す
+
+    spec を手で持たない 積む物の指定（``--collect-all`` など）を spec と引数の 2 か所に書くと、
+    片方だけ直したときに配る物が食い違う 引数から作らせて、足りない所だけを書き足す
+    """
+    import PyInstaller.building.makespec
+    from PyInstaller.utils.cliutils.makespec import generate_parser
+
+    options = generate_parser().parse_args(makespec_arguments(arguments))
+    spec = Path(PyInstaller.building.makespec.main(options.scriptname, **vars(options)))
+    spec.write_text(
+        with_cli_executable(spec.read_text(encoding="utf-8"), work / CLI_VERSION_FILE_NAME),
+        encoding="utf-8",
+    )
+    return spec
 
 
 def assemble(bundle: Path) -> None:
@@ -884,7 +997,7 @@ def bundle_record(
     packages: dict[str, dict[str, str]] = {}
     for entry in collected:
         inner = PureWindowsPath(entry[0]).as_posix()
-        placed = inner if inner == f"{APP_NAME}.exe" else f"_internal/{inner}"
+        placed = inner if inner in EXECUTABLES else f"_internal/{inner}"
         if not (bundle / placed).is_file():
             continue
         source = Path(entry[1])
@@ -909,7 +1022,8 @@ def bundle_record(
         if distribution is not None:
             name = distribution.metadata["Name"]
             packages[canonical_name(name)] = {"name": name, "version": distribution.version}
-    # 起動部（Sashimono.exe）は作業フォルダから来るので、ファイルを辿っても包みに行き着かない
+    # 起動部（Sashimono.exe と Sashimono-cli.exe）は作業フォルダから来るので、ファイルを辿っても
+    # 包みに行き着かない
     for name in ALWAYS_BUNDLED:
         with contextlib.suppress(importlib.metadata.PackageNotFoundError):
             distribution = importlib.metadata.distribution(name)
@@ -934,7 +1048,7 @@ def untracked_files(bundle: Path, record: Path) -> list[str]:
     そろえられない
     """
     collected = ast.literal_eval((record / "COLLECT-00.toc").read_text(encoding="utf-8"))[0]
-    # 記録の置き先は exe だけがフォルダの直下で、ほかは ``_internal`` の下
+    # 記録の置き先は exe（窓のアプリと端末用）だけがフォルダの直下で、ほかは ``_internal`` の下
     known = {
         PurePosixPath(PureWindowsPath(entry[0]).as_posix()).as_posix().lower()
         for entry in collected
@@ -1160,6 +1274,7 @@ def smoke_test(archive: Path, notices: Mapping[str, str]) -> int:
         if beside not in checked.stdout:
             failures.append("exe の隣の置き場に置いたスクリプトが読まれていない")
         failures += update_failures(home, checked.stdout)
+        failures += cli_failures(home, folder)
 
         failures += runtime_import_failures(executable, folder)
 
@@ -1227,6 +1342,84 @@ def update_failures(home: Path, self_check_output: str) -> list[str]:
         script = None
     if script != HELPER_SCRIPT:
         failures.append(f"入れ替え係の台本（{BUNDLED_SCRIPT}）が無いか、この版の物と違う")
+    return failures
+
+
+#: PE の頭の Subsystem の値 窓のアプリ（WINDOWS_GUI）とコンソールのアプリ（WINDOWS_CUI）
+GUI_SUBSYSTEM = 2
+CONSOLE_SUBSYSTEM = 3
+
+
+def pe_subsystem(data: bytes) -> int:
+    """exe の頭（PE の optional header）の Subsystem 端末が終わりを待つかはこれで決まる
+
+    窓のアプリ（2）は端末が待たずに戻り、標準出力も端末へ届かない コンソールのアプリ（3）は待つ
+    """
+    offset = int.from_bytes(data[0x3C:0x40], "little")
+    if data[offset : offset + 4] != b"PE\0\0":
+        raise ValueError("PE の印が無い")
+    # 署名（4）と COFF の頭（20）の後が optional header で、Subsystem はその 68 バイト目
+    start = offset + 24 + 68
+    return int.from_bytes(data[start : start + 2], "little")
+
+
+#: 端末用の exe で確かめるコマンド（引数・終了コード・status） 作る・読む・上書きを断る
+_CLI_STEPS = (
+    ("new", 0, "ok"),
+    ("info", 0, "ok"),
+    ("new", 3, "refused"),
+)
+
+
+def cli_failures(home: Path, folder: str) -> list[str]:
+    """展開した zip の端末用の exe が、コンソールのアプリとして作品を作って読めるか
+
+    窓のアプリのまま組んでしまうと、端末から打っても待たずに戻り、結果も終了コードも受け取れない
+    結果の JSON は UTF-8 で読む（CLI は端末の文字コードに任せず UTF-8 で書く）
+    """
+    failures: list[str] = []
+    cli = home / f"{CLI_EXECUTABLE}.exe"
+    for path, expected in ((cli, CONSOLE_SUBSYSTEM), (home / f"{APP_NAME}.exe", GUI_SUBSYSTEM)):
+        try:
+            found = pe_subsystem(path.read_bytes()[:4096])
+        except (OSError, ValueError) as exc:
+            failures.append(f"{path.name} の頭を読めない: {exc}")
+            continue
+        if found != expected:
+            failures.append(f"{path.name} の Subsystem が {found}（{expected} のはず）")
+    if failures:
+        return failures
+    project = Path(folder) / "端末 確かめ" / "作品.sme"
+    project.parent.mkdir(parents=True, exist_ok=True)
+    for command, code, status in _CLI_STEPS:
+        # 監査済み 引数は展開した exe の場所と、この道具の中で決めた物だけ shell も通さない
+        result = (
+            subprocess.run(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit
+                [str(cli), command, str(project)],
+                cwd=folder,
+                env=minimal_environment(os.environ),
+                capture_output=True,
+                timeout=300,
+                check=False,
+            )
+        )
+        try:
+            answer = json.loads(result.stdout.decode("utf-8"))
+        except ValueError:
+            answer = None
+        if (
+            result.returncode != code
+            or not isinstance(answer, dict)
+            or answer.get("status") != status
+        ):
+            print(result.stdout.decode("utf-8", errors="replace").rstrip())
+            print(result.stderr.decode("utf-8", errors="replace").rstrip())
+            failures.append(
+                f"端末用の exe の {command} が終了コード {result.returncode}"
+                f"（{code} と status {status} のはず）"
+            )
+    if not failures:
+        print(f"[ok] 端末用の exe で作品を作って読めた: {cli}")
     return failures
 
 
@@ -1418,11 +1611,13 @@ def main(argv: list[str] | None = None, *, dist: Path | None = None) -> int:
         import PyInstaller.__main__
 
         write_version_file(work)
+        spec = write_spec(work, pyinstaller_arguments(work, dist))
         with _without_developer_path():
-            PyInstaller.__main__.run(pyinstaller_arguments(work, dist))
-    if not (bundle / f"{APP_NAME}.exe").exists():
-        print(f"{bundle} に {APP_NAME}.exe が無い 組み立てに失敗している")
-        return 1
+            PyInstaller.__main__.run(build_arguments(spec, work, dist))
+    for name in EXECUTABLES:
+        if not (bundle / name).exists():
+            print(f"{bundle} に {name} が無い 組み立てに失敗している")
+            return 1
     # --skip-build では前に組んだ物を zip にするので、積んだ DLL の版でも見る 前に古い
     # Python で組んだ物を、今の Python が新しいからといって通さない
     problem = python_problem(bundled_python_version(bundle / "_internal"), "組み立てた物の Python")

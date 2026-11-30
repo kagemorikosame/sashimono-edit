@@ -29,7 +29,15 @@ if TYPE_CHECKING:
     from sashimono.ui.main_window import MainWindow
     from sashimono.ui.splash import SplashChoices, StartupSplash
 
-__all__ = ["ADD_ON_CHECK_FLAG", "CLI_FLAG", "IMPORT_CHECK_FLAG", "SELF_CHECK_FLAG", "main"]
+__all__ = [
+    "ADD_ON_CHECK_FLAG",
+    "CLI_EXECUTABLE",
+    "CLI_FLAG",
+    "IMPORT_CHECK_FLAG",
+    "SELF_CHECK_FLAG",
+    "cli_executable_arguments",
+    "main",
+]
 
 #: 画面を出さずに、同梱した部品が動くかだけを確かめる
 SELF_CHECK_FLAG = "--self-check"
@@ -41,6 +49,10 @@ IMPORT_CHECK_FLAG = "--import-check"
 ADD_ON_CHECK_FLAG = "--add-on-check"
 #: 画面を出さずに作品を作り編集する（:mod:`sashimono.cli` #505） 後ろの引数は CLI のコマンド
 CLI_FLAG = "--cli"
+#: 配る zip に付ける端末用の exe の名前（拡張子なし） 中身は Sashimono.exe と同じ部品で、
+#: 窓のアプリではなくコンソールのアプリとして組む（tools/build_package.py） 端末から打つと
+#: 終わりを待ち、標準出力と終了コードがそのまま届く 窓のアプリの Sashimono.exe は端末が待たない
+CLI_EXECUTABLE = "Sashimono-cli"
 
 
 def import_check(places: str, modules: list[str], write: Callable[[str], None] = print) -> int:
@@ -99,6 +111,21 @@ def _add_on_check(place: str, rest: list[str]) -> int:
     return add_on_check(place, seconds)
 
 
+def cli_executable_arguments(arguments: list[str]) -> list[str]:
+    """端末用の exe（:data:`CLI_EXECUTABLE`）として起こされたら、頭に ``--cli`` を足した引数
+
+    2 つの exe は同じ部品と同じ入口を分け合う（zip を 2 倍にしないため） 見分けるのは自分の
+    名前だけで、``Sashimono-cli.exe info 作品.sme`` は ``Sashimono.exe --cli info 作品.sme`` と
+    同じ道を通る
+    開発の環境では ``sys.executable`` が Python なので何もしない
+    """
+    from sashimono.runtime import is_frozen
+
+    if not is_frozen() or Path(sys.executable).stem.lower() != CLI_EXECUTABLE.lower():
+        return list(arguments)
+    return [*arguments[:1], CLI_FLAG, *arguments[1:]]
+
+
 def is_python_script_start(arguments: list[str]) -> bool:
     """配布版の exe が ``Sashimono.exe 何か.py ...`` と、Python の台本を渡されて起こされたか
 
@@ -140,7 +167,7 @@ def main(argv: list[str] | None = None) -> int:
         import multiprocessing
 
         multiprocessing.freeze_support()
-    arguments = sys.argv if argv is None else argv
+    arguments = cli_executable_arguments(sys.argv if argv is None else argv)
 
     # 配布版は自分自身が pip の代わりになる 導入ボタンと --add-on-check はもう子を起こさず
     # このプロセスの中で pip を走らせる（runtime.run_pip_here） ここは手で
@@ -169,6 +196,8 @@ def main(argv: list[str] | None = None) -> int:
 
     # 画面を出さずに作品を作り編集する（#505） 編集画面の起動（置き場の引き継ぎ・更新の入れ替え・
     # 起動画面）より前に分ける それらは画面の起動のためで、端末から打つたびに走らせない
+    # 端末からは Sashimono-cli.exe を使うが、窓の Sashimono.exe の --cli も残す パイプや
+    # Start-Process で呼ぶ外の道具が既にこちらを使いうるため
     if list(arguments[1:2]) == [CLI_FLAG]:
         from sashimono.cli import main as cli
 
