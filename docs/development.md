@@ -70,6 +70,11 @@ $env:SASHIMONO_TEST_SHOW_WINDOWS = "1"; .venv\Scripts\python.exe tools\verify.py
   切れる 描かせたいときは `grab()` を使う 画面へ出す指定のときだけ待つなら
   `windows_on_screen()` で分ける
 
+共有する fixture は根の `tests/conftest.py` に置き、下のフォルダの `conftest.py` には置かない
+pytest 9.1.1 は `pytest tests/core/a.py tests/b.py tests/core/c.py` のように、別のフォルダを挟んで
+同じフォルダへ戻ると下の conftest の fixture を見失い、中身の正しい試験が「fixture が無い」で落ちる
+見張りは `tests/test_conftest_fixtures.py`（#515）
+
 個別に走らせたいとき:
 
 ```

@@ -7,8 +7,10 @@ import gc
 import shutil
 import sys
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 import shiboken6
@@ -38,6 +40,9 @@ from sashimono.ui import system_clipboard
 from tests.fake_clipboard import FakeClipboard
 from tests.media_fixtures import SampleMedia, ffmpeg_available, make_sample
 from tests.offscreen_windows import hide_windows
+
+if TYPE_CHECKING:
+    from tests.ai.conftest import FakeHost
 
 RATE_30 = FrameRate(30)
 
@@ -537,3 +542,115 @@ def probe_here(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     )
     yield
     encoders.forget_probes()
+
+
+# --- フォルダの下の試験が使う題材（#515） ---
+#
+# 下のフォルダの conftest.py に fixture を置かない pytest 9.1.1 は、引数で 1 つのフォルダの
+# ファイルを渡し、別のフォルダのファイルを挟んで同じフォルダへ戻ると、戻った側にそのフォルダの
+# 入れ物（Package）をもう 1 つ作り、下の conftest の fixture を見失う
+# （``pytest tests/core/a.py tests/b.py tests/core/c.py`` で c の fixture が見つからない
+# 手元の最小の形でも起きた） 根の conftest の fixture はどの並べ方でも見えるので、ここに置く
+# 見張りは tests/test_conftest_fixtures.py
+# 題材の組み立てに要る AI の偽物は重いので、使うときにだけ読み込む
+
+
+@pytest.fixture
+def rich_project(
+    project: Project, video_media: MediaItem, audio_media: MediaItem, transcript: Transcript
+) -> Project:
+    """ひととおりの要素が入ったプロジェクト 往復テストの対象（core の試験が使う）"""
+    from sashimono.core.commands import AddClip, AddMedia, AddTrack, SetTranscript
+    from sashimono.core.model import (
+        AnimatedValue,
+        Effect,
+        Interpolation,
+        Keyframe,
+        Marker,
+        Word,
+    )
+
+    result = AddMedia(audio_media).apply(project)
+    result = SetTranscript(
+        video_media.id,
+        replace(
+            transcript,
+            segments=(
+                replace(
+                    transcript.segments[0],
+                    words=(
+                        Word(start=Fraction(1), end=Fraction(2), text="今日"),
+                        Word(start=Fraction(2), end=Fraction(3), text="は"),
+                    ),
+                    speaker="話者A",
+                ),
+                *transcript.segments[1:],
+            ),
+        ),
+    ).apply(result)
+
+    audio_track = Track(kind=TrackKind.AUDIO, name="A1", volume_db=-3.5, pan=0.25)
+    result = AddTrack(audio_track).apply(result)
+
+    video_clip = replace(
+        make_clip(0, 300, video_media),
+        speed=Fraction(3, 2),
+        effects=(
+            Effect(
+                kind="blur",
+                params={
+                    "radius": AnimatedValue(
+                        keyframes=(
+                            Keyframe(frame=0, value=0.0, interpolation=Interpolation.EASE_IN),
+                            Keyframe(
+                                frame=60,
+                                value=24.0,
+                                interpolation=Interpolation.BEZIER,
+                                control_points=(0.1, 0.2, 0.3, 0.4),
+                            ),
+                            Keyframe(frame=120, value=4.0, interpolation=Interpolation.HOLD),
+                        )
+                    ),
+                    "color": (1.0, 0.5, 0.25, 1.0),
+                    "invert": True,
+                    "quality": 3,
+                    "label": "ぼかし",
+                },
+            ),
+        ),
+        opacity=AnimatedValue(
+            keyframes=(Keyframe(frame=0, value=0.0), Keyframe(frame=30, value=1.0))
+        ),
+    )
+    result = AddClip(result.timeline.tracks[0].id, video_clip).apply(result)
+    result = AddClip(audio_track.id, make_clip(0, 900, audio_media)).apply(result)
+
+    timeline = replace(
+        result.timeline,
+        markers=(Marker(frame=120, label="ここから本編", color="#ff0000"),),
+        work_area=(30, 600),
+    )
+    return result.with_timeline(timeline).renamed("配信回_07")
+
+
+@pytest.fixture
+def loaded(video_media: MediaItem, transcript: Transcript) -> Project:
+    """文字起こしの付いた素材を 1 本置いた作品（AI の試験が使う）"""
+    from tests.ai import conftest as ai
+
+    return ai.make_loaded(video_media, transcript)
+
+
+@pytest.fixture
+def host(loaded: Project, video_media: MediaItem) -> FakeHost:
+    """編集ソフトのふりをするホスト（AI の試験が使う）"""
+    from tests.ai import conftest as ai
+
+    created = ai.FakeHost(loaded)
+    created.probe_result = MediaItem(
+        path=Path("C:/素材/追加.mp4"),
+        duration=Fraction(5),
+        video_streams=video_media.video_streams,
+        audio_streams=video_media.audio_streams,
+    )
+    return created
