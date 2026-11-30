@@ -1316,7 +1316,10 @@ def _get_subtitles(host: EditorHost, arguments: dict[str, Any]) -> object:
     """
     project = _project(host)
     wanted = str(arguments.get("media_id") or "")
-    wanted_audio = arguments.get("audio")
+    # 整数で確かめてから比べる int() で読むと、配列や辞書の audio が素の TypeError で漏れ、
+    # 外の受け口に断りの文が返らない（#515 の壊れた引数の試験で見つけた）
+    raw_audio = arguments.get("audio")
+    wanted_audio = None if raw_audio is None else _integer_value(raw_audio, "audio")
     contains = str(arguments.get("contains") or "")
     wanted_speaker = str(arguments.get("speaker") or "")
     compact = _flag_argument(arguments, "compact", False)
@@ -1344,7 +1347,7 @@ def _get_subtitles(host: EditorHost, arguments: dict[str, Any]) -> object:
             continue
         media = project.find_media(media_id) if media_id is not None else None
         audio = _audio_number(media, subtitle.stream)
-        if wanted_audio is not None and audio != int(wanted_audio):
+        if wanted_audio is not None and audio != wanted_audio:
             continue
         speaker = subtitle.segment.speaker
         if wanted_speaker and speaker != wanted_speaker:
