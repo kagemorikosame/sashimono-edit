@@ -352,6 +352,8 @@ def test_a_call_paused_after_the_check_never_reaches_the_new_bridge(
         wait_until(paused.is_set, "前の呼び出しが照らし終える")
         widget.apply_preferences(Preferences(ai_external_access=False))
         widget.apply_preferences(Preferences(ai_external_access=True))
+        # 前の接続が残っている間は開き直さない（入れたことは覚え、後で開き直す）
+        assert not widget.external_listening
         release.set()
         wait_until(done.is_set, "前の呼び出しの終わり", step=widget._poll)
         for _ in range(5):
@@ -360,6 +362,10 @@ def test_a_call_paused_after_the_check_never_reaches_the_new_bridge(
         release.set()
     assert asked == []
     assert "answer" not in box
+    # 答えを受け取らずにパイプが閉じた（別の失敗で終わったのではない）
+    assert isinstance(box.get("error"), pipe.PipeError)
+    # 前の接続が終われば、見張りの時計が開き直す
+    wait_until(lambda: widget.external_listening, "受け口の開き直し", step=widget._poll)
     reply = _read_project(widget, name)
     assert reply["result"]["isError"] is False, reply
     assert [request.tool for request in asked] == ["get_project"]
@@ -391,3 +397,85 @@ def find_operation_or_fail(name: str) -> Any:
     operation = find_operation(name)
     assert operation is not None
     return operation
+
+
+def test_a_waiting_caller_does_not_write_the_answer_back(panel: tuple[ChatPanel, str]) -> None:
+    """答えを待っていた呼び出しが後から「アプリを閉じるまで」を覚えると、その間に設定で消した
+    許しを書き戻し、送らない設定でも名前を伏せずに返す 覚えるのは画面だけ
+    """
+    widget, _ = panel
+    widget.apply_preferences(Preferences(ai_external_access=True))
+    bridge = widget._external_bridge
+    assert bridge.screen_keeps_answers
+    operation = find_operation_or_fail("get_project")
+    done = threading.Event()
+
+    def call() -> None:
+        with contextlib.suppress(ToolError):
+            bridge.invoke(operation, {})
+        done.set()
+
+    threading.Thread(target=call, daemon=True).start()
+    taken: list[SendRequest] = []
+
+    def take() -> bool:
+        request = bridge.take_send_request()
+        if request is not None:
+            taken.append(request)
+        return bool(taken)
+
+    wait_until(take, "送ってよいかの問い", step=bridge.pump)
+    # 画面を通さずに答える（画面が覚えなかった時の、呼び出しの側の振る舞いだけを見る）
+    taken[0].reply(SendAnswer.UNTIL_CLOSE)
+    wait_until(done.is_set, "呼び出しの終わり", step=bridge.pump)
+    assert bridge.answered(Outbound.FILES) is None
+
+
+def test_a_queued_question_is_not_asked_again_after_a_refusal(
+    panel: tuple[ChatPanel, str],
+) -> None:
+    """先に積まれた問いの後で「送らない」と答えたのに、後の問いでまた窓を出すと、アプリを閉じる
+    まで尋ねない約束を破る
+    """
+    widget, _ = panel
+    widget.apply_preferences(Preferences(ai_external_access=True))
+    asked: list[SendRequest] = []
+
+    def answer(_parent: object, request: SendRequest) -> SendAnswer:
+        asked.append(request)
+        return SendAnswer.DENY
+
+    widget.ask_send = answer
+    first = SendRequest(tool="get_project", kinds=(Outbound.FILES,))
+    second = SendRequest(tool="list_clips", kinds=(Outbound.FILES,))
+    widget._external_bridge._send_requests.put(first)
+    widget._external_bridge._send_requests.put(second)
+    widget._check_send(external=True)
+    widget._check_send(external=True)
+    assert asked == [first]
+    assert second.answer is SendAnswer.DENY
+
+
+def test_closing_folds_queued_outside_work(panel: tuple[ChatPanel, str]) -> None:
+    """窓を閉じても積まれた外の呼び出しを中断として返さないと、見張りの時計が止まった後、
+    呼び出しが待つ上限まで答えを待ち続ける
+    """
+    widget, _ = panel
+    widget.apply_preferences(Preferences(ai_external_access=True, ai_send_files="allow"))
+    bridge = widget._external_bridge
+    box: dict[str, object] = {}
+    done = threading.Event()
+
+    def call() -> None:
+        try:
+            box["value"] = bridge.invoke(find_operation_or_fail("get_project"), {})
+        except ToolError as exc:
+            box["error"] = exc
+        finally:
+            done.set()
+
+    threading.Thread(target=call, daemon=True).start()
+    wait_until(lambda: not bridge._work.empty(), "外の呼び出しが積まれる")
+    widget.close_session()
+    wait_until(done.is_set, "積まれた呼び出しの終わり")
+    assert "中断" in str(box["error"])

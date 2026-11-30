@@ -471,8 +471,44 @@ def test_an_answer_after_the_end_is_dropped_quietly(monkeypatch: pytest.MonkeyPa
     try:
         assert _serve_apart(server, raw, out) == 0
         out.close()
+        # 呼び出しのスレッドを掴んでおき、記録の係へ渡し終える（スレッドが終わる）まで待つ
+        workers = [item for item in threading.enumerate() if item.name == "sashimono-mcp-call"]
     finally:
         release.set()
     wait_until(finished.is_set, "遅れた呼び出しの終わり")
-    wait_until(lambda: server._active == 0, "遅れた答えを書き終える")
+    wait_until(lambda: not any(item.is_alive() for item in workers), "呼び出しのスレッドの終わり")
+    assert workers
     assert caught == []
+
+
+def test_non_json_numbers_are_a_parse_error() -> None:
+    """JSON に無い数（NaN）を読むと、壊れた要求が成功の答えを受ける 次の行はいつもどおり"""
+    _, replies = _serve(
+        [
+            INITIALIZE,
+            b'{"jsonrpc": "2.0", "id": 2, "method": "ping", "params": {"x": NaN}}',
+            _request(3, "ping"),
+        ],
+        FakeBackend(),
+    )
+    assert replies[1]["id"] is None
+    assert replies[1]["error"]["code"] == PARSE_ERROR
+    assert replies[2] == {"jsonrpc": "2.0", "id": 3, "result": {}}
+
+
+def test_a_request_without_id_or_method_is_invalid_not_a_notice() -> None:
+    """method の無い・文字でない物を知らせとして捨てると、壊れた要求に何も返らない
+    正しい知らせと、こちらが出していない問いへの答えには返さない
+    """
+    _, replies = _serve(
+        [
+            INITIALIZE,
+            {"jsonrpc": "2.0", "method": 1},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 9, "result": {}},
+            _request(2, "ping"),
+        ],
+        FakeBackend(),
+    )
+    assert [reply["id"] for reply in replies] == [1, None, 2]
+    assert replies[1]["error"]["code"] == INVALID_REQUEST

@@ -104,6 +104,14 @@ def main() -> int:
     標準入出力の無い起こされ方（窓の無い exe を手で起こした）なら 2 で終わる
     """
     if sys.stdin is None or sys.stdout is None:
+        # 外の AI は標準入出力をパイプで渡して起こすので、ここへは来ない 手で起こした（窓の無い
+        # 配布版をダブルクリック・端末から入出力を渡さずに起こした）ときだけ 話す相手がいない
+        if sys.stderr is not None:
+            print(
+                "--mcp は外の AI（Claude Code・Codex）が標準入出力を繋いで起こす物です"
+                " 手で起こしても使えません",
+                file=sys.stderr,
+            )
         return 2
     reader = sys.stdin.buffer
     writer = sys.stdout.buffer

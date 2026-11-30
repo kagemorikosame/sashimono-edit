@@ -460,9 +460,14 @@ def dump_json(message: object) -> bytes:
         return json.dumps(message).encode("ascii")
 
 
+def _refuse_constant(name: str) -> object:
+    """JSON に無い数（NaN・Infinity）を読まない Python の既定は読んでしまい、壊れた 1 通が通る"""
+    raise ValueError(f"JSON に無い数です: {name}")
+
+
 def _decode(body: bytes) -> dict[str, Any]:
     try:
-        value = json.loads(body.decode("utf-8"))
+        value = json.loads(body.decode("utf-8"), parse_constant=_refuse_constant)
     except (UnicodeDecodeError, ValueError, RecursionError) as exc:
         raise PipeError(f"読めない 1 通でした（JSON ではありません: {exc}）") from None
     if not isinstance(value, dict):
@@ -509,6 +514,8 @@ class PipeServer:
         #: 作ったまま繋がるのを待っているパイプ 止めるときに閉じる
         self._listening: int | None = None
         self._clients: set[threading.Thread] = set()
+        #: 接続ごとの 1 通目の期限（受けた時に決める :meth:`_spawn`）
+        self._deadlines: dict[int, float] = {}
         #: 作った接続のスレッド（終わったものは wait_clients が外す）
         self._spawned: list[threading.Thread] = []
         #: 止めたか 止めた後に出来上がった答えは送らない（切る前の問いの結果が後から外へ出ない）
@@ -555,23 +562,32 @@ class PipeServer:
         try:
             first = self._create(first=True)
         except PipeInUseError:
-            # 前に止めた時の接続がまだ残っていると、最初の 1 本の印（FIRST_PIPE_INSTANCE）で
-            # 作れない 残りが自分の物なら名前は自分が持っている（ほかのユーザーは権限で同じ
-            # 名前の 2 本目を作れない）ので、印を付けずに作る 待つと画面のスレッドが止まる
+            # 前に止めた時の接続がまだ残っている（または名前を先に取られた） 残りが自分の物でも、
+            # 最後の 1 本を閉じた瞬間に同じユーザーの別のアプリが名前を取りうるので、印を外して
+            # 作り直すことはしない 残りが終わってから開き直す（呼ぶ側が後でまた試す）
             with self._lock:
                 leftover = bool(self._clients)
-            if not leftover:
-                raise
-            first = self._create(first=False)
+            if leftover:
+                raise PipeError(
+                    "前の接続を閉じている途中です 少し待ってから設定を入れ直してください"
+                ) from None
+            raise
         # 世代を進める 前の世代の接続が開き直した後に答えを作り終えても、その答えは送らない
         self._generation += 1
         self._stopped.clear()
         _ResetEvent(self._stop_event)
         self._listening = first
-        self._thread = threading.Thread(
+        thread = threading.Thread(
             target=self._accept, args=(first,), name="sashimono-mcp-pipe", daemon=True
         )
-        self._thread.start()
+        try:
+            thread.start()
+        except RuntimeError as exc:
+            # 立てられなければ、作った待ち受けを閉じて元へ戻す 残すと、次に開くときに自分の
+            # 待ち受けを「先にある」と見て開けない
+            self._release_listening(first)
+            raise PipeError(f"外の AI の受け口を開けませんでした: {exc}") from None
+        self._thread = thread
 
     def stop(self, timeout: float = 5.0) -> None:
         """受け付けをやめる 待つのは受け付けのスレッドだけで、答えを作っている接続は待たない
@@ -665,6 +681,10 @@ class PipeServer:
                     continue
                 # 次のパイプを作ってから、繋がった物を渡す 先に渡すと、作るまでの間に名前の
                 # パイプが 1 本も無い時ができ、ほかのプロセスに同じ名前を作られうる
+                if self._stopped.is_set():
+                    # 繋がった時には止めるよう頼まれていた 新しい待ち受けを作らず、受けた接続は
+                    # 片付け（finally）で閉じる
+                    return
                 connected = listening
                 listening = self._create(first=False)
                 with self._lock:
@@ -712,9 +732,13 @@ class PipeServer:
             target=target, args=(handle, self._generation, self._handle), name=name, daemon=True
         )
         with self._lock:
+            # 1 通目の期限は受けた時に決める 席の空きを待った後に決めると、繋いでから期限を
+            # 過ぎて届いた問いでも動かすことになる
+            self._deadlines[handle] = time.monotonic() + self._read_timeout
             try:
                 thread.start()
             except RuntimeError:
+                self._deadlines.pop(handle, None)
                 seat.release()
                 _CloseHandle(handle)
                 return False
@@ -823,7 +847,10 @@ class PipeServer:
     def _receive(self, handle: int) -> dict[str, Any]:
         # 頭と中身で 1 つの期限 読むたびに上限を数え直すと、少しずつ送る相手に受け口を
         # いつまでも占められる
-        deadline = time.monotonic() + self._read_timeout
+        with self._lock:
+            deadline = self._deadlines.pop(handle, None)
+        if deadline is None:
+            deadline = time.monotonic() + self._read_timeout
         header = self._read_exactly(handle, _HEADER.size, deadline)
         (size,) = _HEADER.unpack(header)
         if size > self._max_bytes:

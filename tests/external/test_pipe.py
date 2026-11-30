@@ -389,6 +389,7 @@ def test_stopping_does_not_wait_for_a_call_and_drops_its_answer() -> None:
         assert "answer" not in box
         assert isinstance(box["error"], NotRunningError)
         # 残った接続が終われば、同じ受け口を開き直せる
+        wait_until(lambda: server.wait_clients(0.05), "接続のスレッドの終わり")
         server.start()
         assert request({"method": "hello"}, name=server.name)["ok"] is True
     finally:
@@ -448,7 +449,8 @@ def test_a_slow_sender_cannot_hold_a_slot_past_one_deadline(
         # 受け口が 9 バイトを読み、残りの時間を計って残りを読み始めた合図を待ってから、もう
         # 20 秒進めて残りを送る どちらの間も上限（30 秒）より短く、合わせると越える 中身の
         # 初めに期限を決め直す作りや、読めた後に期限を見ない作りなら、残りを受けて道具を呼ぶ
-        wait_until(lambda: clock.server_reads >= 2, "受け口が頭を待ち始める")
+        # 期限は受けた時に決まる（受け付けのスレッド） 受け口は頭の前に残りを見て（1 回目）待つ
+        wait_until(lambda: clock.server_reads >= 1, "受け口が頭を待ち始める")
         clock.now += 20.0
         pipe._client_write(handle, pipe._HEADER.pack(len(body)) + body[:5])
         wait_until(reading_rest.is_set, "受け口が 9 バイトを読み、残りを読み始める")
@@ -554,13 +556,17 @@ def test_a_call_waiting_for_a_seat_across_a_restart_never_runs(
         old.start()
         wait_until(lambda: server._waiters._value == 0, "前の問いが席を待ち始める")
         server.stop()
-        server.start()
+        # 前の接続が残っている間は開き直さない（名前を持ち続けられない間に作り直すと、
+        # 同じユーザーの別のアプリと同じ名前で受けうる）
+        with pytest.raises(pipe.PipeError, match="閉じている途中"):
+            server.start()
         release.set()
         wait_until(lambda: not old.is_alive(), "old の終わり")
         assert "answer" not in box
         assert isinstance(box["error"], NotRunningError)
         assert "old" not in seen
         wait_until(lambda: server.wait_clients(0.05), "接続のスレッドの終わり")
+        server.start()
         assert request({"method": "hello"}, name=server.name)["ok"] is True
     finally:
         release.set()
@@ -606,12 +612,17 @@ def test_an_old_connection_answers_with_the_old_handler() -> None:
         caller.start()
         wait_until(paused.is_set, "前の接続が照らし終える")
         server.stop()
-        server.start(new)
+        # 前の接続が残る間は開き直せない その後で開き直しても、前の接続は受けた時の答え方の
+        # まま（開き直しを先に許す作りに変えても、新しい答え方へは渡らない）
+        with pytest.raises(pipe.PipeError, match="閉じている途中"):
+            server.start(new)
         release.set()
         wait_until(lambda: not caller.is_alive(), "前の接続の終わり")
         # 前の接続は受けた時の答え方で答え、その答えは送らない 新しい答え方は呼ばない
         assert used == ["old"]
         assert "answer" not in box
+        wait_until(lambda: server.wait_clients(0.05), "接続のスレッドの終わり")
+        server.start(new)
         assert request({"method": "y"}, name=server.name)["ok"] is True
         assert used == ["old", "new"]
     finally:
@@ -648,4 +659,97 @@ def test_a_stop_that_has_not_finished_blocks_reopening() -> None:
         assert request({"method": "hello"}, name=server.name)["ok"] is True
     finally:
         let_go.set()
+        server.stop()
+
+
+def test_non_json_numbers_are_refused(served: tuple[PipeServer, Recorder]) -> None:
+    """JSON に無い数（NaN）を読むと、壊れた 1 通が道具まで届く"""
+    server, recorder = served
+    handle = pipe._open(server.name, 2.0)
+    try:
+        body = b'{"method": "hello", "params": {"x": NaN}}'
+        pipe._client_write(handle, pipe._HEADER.pack(len(body)) + body)
+        (size,) = pipe._HEADER.unpack(pipe._client_read(handle, pipe._HEADER.size))
+        answer = pipe._decode(pipe._client_read(handle, size))
+    finally:
+        pipe._CloseHandle(handle)
+    assert answer["error"]["kind"] == "invalid"
+    assert recorder.seen == []
+
+
+def test_the_first_deadline_starts_when_the_call_is_accepted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """席の空きを待った後に期限を決めると、繋いでから期限を過ぎて届いた問いでも動かす"""
+
+    class Clock:
+        now = 1000.0
+
+        def monotonic(self) -> float:
+            return self.now
+
+    clock = Clock()
+    monkeypatch.setattr(pipe, "time", clock)
+    monkeypatch.setattr(pipe, "SLOT_WAIT", GUARD_SECONDS)
+    release = threading.Event()
+    entered = threading.Event()
+    seen: list[str] = []
+
+    def slow(message: dict[str, Any]) -> dict[str, Any]:
+        seen.append(message["method"])
+        if message["method"] == "slow":
+            entered.set()
+            release.wait()
+        return reply_ok({})
+
+    server = PipeServer(slow, name=_name(), max_clients=1, read_timeout=30.0)
+    server.start()
+    waiting = threading.Thread(
+        target=lambda: request({"method": "slow"}, name=server.name), daemon=True
+    )
+    handle: int | None = None
+    try:
+        waiting.start()
+        wait_until(entered.is_set, "前の問いが席を取る")
+        handle = pipe._open(server.name, 2.0)
+        wait_until(lambda: bool(server._deadlines), "受けた時に期限が決まる")
+        clock.now += 31.0
+        body = b'{"method": "late"}'
+        pipe._client_write(handle, pipe._HEADER.pack(len(body)) + body)
+        release.set()
+        (size,) = pipe._HEADER.unpack(pipe._client_read(handle, pipe._HEADER.size))
+        answer = pipe._decode(pipe._client_read(handle, size))
+        assert answer["error"]["kind"] == "invalid"
+        assert "late" not in seen
+    finally:
+        release.set()
+        if handle is not None:
+            pipe._CloseHandle(handle)
+        server.stop()
+
+
+def test_a_listener_that_cannot_start_leaves_nothing_behind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """受け付けのスレッドを立てられないまま待ち受けを残すと、次に開くときに自分の物を
+    「先にある」と見て開けない
+    """
+    server = PipeServer(Recorder(), name=_name())
+    real_start = threading.Thread.start
+
+    def failing_start(thread: threading.Thread) -> None:
+        if thread.name == "sashimono-mcp-pipe":
+            raise RuntimeError("立てられない")
+        real_start(thread)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(threading.Thread, "start", failing_start)
+        with pytest.raises(pipe.PipeError, match="開けませんでした"):
+            server.start()
+    assert not server.running
+    assert server._listening is None
+    server.start()
+    try:
+        assert request({"method": "hello"}, name=server.name)["ok"] is True
+    finally:
         server.stop()

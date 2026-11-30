@@ -124,6 +124,8 @@ class RemoteAccess:
         self._handle = handle
         self._name = name
         self._server: PipeServer | None = None
+        #: 設定で入れているか（開けたかどうかに依らない）
+        self._wanted = False
 
     @property
     def listening(self) -> bool:
@@ -134,8 +136,22 @@ class RemoteAccess:
         """次に開くときから使う答え方 開いている間に受けた接続は、受けた時の物で答える"""
         self._handle = handle
 
+    @property
+    def waiting_to_open(self) -> bool:
+        """入れたのに、前の接続が残っていて開けずにいる 画面が時々 :meth:`retry` を呼ぶ"""
+        return self._wanted and not self.listening
+
+    def retry(self) -> bool:
+        """開けずにいた受け口をもう 1 度開いてみる 開けたら真"""
+        return self._wanted and not self.set_enabled(True)
+
     def set_enabled(self, enabled: bool) -> str:
-        """入切を当てる 開けなかったときは訳の文を返す（開けたか切ったなら空）"""
+        """入切を当てる 開けなかったときは訳の文を返す（開けたか切ったなら空）
+
+        開けなかったときも入れたことは覚え、:attr:`waiting_to_open` を立てる 前の接続が終われば
+        :meth:`retry` で開ける 覚えないと、設定は入なのに受け口が無いまま残る
+        """
+        self._wanted = enabled
         if not enabled:
             self.close()
             return ""
@@ -147,8 +163,8 @@ class RemoteAccess:
         if not supported():
             return "外の AI からの接続は、今は Windows だけで使えます"
         try:
-            # 受け口は作り直さず使い回す 前に切った時の接続が残っていても、自分の物と分かるので
-            # 最初の 1 本を作れる（別の物にすると、残った接続のせいで作れない）
+            # 受け口は作り直さず使い回す 前に切った時の接続が残っていれば、それが終わるまで
+            # 開かずに訳を返す（別の物にすると、残った接続を見分けられない）
             if self._server is None:
                 self._server = PipeServer(self._handle, name=self._name)
             self._server.start(self._handle)

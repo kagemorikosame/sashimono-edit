@@ -191,7 +191,7 @@ class McpServer:
         # 最初の initialize が読めず、繋がらない
         line = line.removeprefix(b"\xef\xbb\xbf")
         try:
-            message = json.loads(line.decode("utf-8"))
+            message = json.loads(line.decode("utf-8"), parse_constant=_refuse_constant)
         except (UnicodeDecodeError, ValueError, RecursionError) as exc:
             self._error(None, PARSE_ERROR, f"JSON として読めません: {exc}")
             return
@@ -203,9 +203,15 @@ class McpServer:
             self._error(_id_of(message), INVALID_REQUEST, "JSON-RPC 2.0 の要求ではありません")
             return
         method = message.get("method")
+        if "method" not in message and ("result" in message or "error" in message):
+            # こちらが出していない問いへの答え 何も返さない 返すと相手が知らない id の答えとして断る
+            return
         if "id" not in message:
-            # 知らせ（initialized・cancelled など）と、こちらが出していない問いへの答えには
-            # 何も返さない 返すと相手が知らない id の答えとして断る
+            if isinstance(method, str):
+                # 知らせ（initialized・cancelled など） 何も返さない
+                return
+            # method の無い・文字でない物は知らせではなく壊れた要求（JSON-RPC の決まり）
+            self._error(None, INVALID_REQUEST, "method がありません")
             return
         request_id = message["id"]
         if not isinstance(request_id, (str, int)) or isinstance(request_id, bool):
@@ -325,6 +331,11 @@ class McpServer:
                 # 相手が閉じた後（猶予を過ぎて serve が戻った後）に答えが出来上がった 書く先は
                 # もう無い 投げると、裏のスレッドの失敗として終わり際に記録が残るだけになる
                 pass
+
+
+def _refuse_constant(name: str) -> object:
+    """JSON に無い数（NaN・Infinity）を読まない Python の既定は読んでしまい、壊れた要求が通る"""
+    raise ValueError(f"JSON に無い数です: {name}")
 
 
 def _id_of(message: object) -> object:

@@ -309,7 +309,11 @@ class ChatPanel(QWidget):
         #: 黙って別の AI へも送らない 編集画面のスレッドで動かすのは同じ見張りの時計（_poll）
         #: 送った物の記録は同じ物に残す（設定画面の「送った物を見る…」で全部が見える）
         self._external_bridge = EditorBridge(host, send_log=send_log)
+        # 窓の答えは画面が覚える（待っている呼び出しは覚えない :meth:`_check_send`）
+        self._external_bridge.screen_keeps_answers = True
         self._send_log = send_log
+        #: 開けずにいた受け口を次に開き直す時刻（:meth:`_poll`）
+        self._remote_retry_at = 0.0
         #: 設定「外の AI からの接続を受け付ける」で開け閉めする受け口 切の間はパイプが無い
         #: 答え方はブリッジに結ぶ 切るとブリッジを取り替え、次に開いてから受けた接続だけが
         #: 新しいブリッジへ渡る 前に受けた接続は古い（中断した）ブリッジのまま
@@ -1021,6 +1025,7 @@ class ChatPanel(QWidget):
             external.cancel()
             external.pump()
             fresh = EditorBridge(self._host, send_log=self._send_log)
+            fresh.screen_keeps_answers = True
             fresh.set_send_choices(preferences.send_choices())
             fresh.ask_each_call = preferences.ai_send_ask_each_call
             # 「アプリを閉じるまで」の答えは受け継ぐ（アプリの中の AI の答えとは混ぜない）
@@ -1328,6 +1333,9 @@ class ChatPanel(QWidget):
         # 時計の止まったブリッジで外の呼び出しが待ち続けないように
         # 先に中断する 確かめを待つ呼び出しに答えを返させてから受け口を閉じる
         self._external_bridge.cancel()
+        # 積まれた仕事も中断として返す 見張りの時計を止めた後なので、残すと呼び出しが待つ上限まで
+        # 答えを待ち続ける
+        self._external_bridge.pump()
         self._remote.close()
         self._updater.stop()
         self._setup.cancel()
@@ -1369,6 +1377,10 @@ class ChatPanel(QWidget):
         self._bridge.pump()
         # 外の AI（#559）の呼び出しも同じ画面のスレッドで、アプリの中の AI の後に動かす
         self._external_bridge.pump()
+        if self._remote.waiting_to_open and time.monotonic() >= self._remote_retry_at:
+            # 前の接続が残っていて開けずにいた 1 秒おきに開き直してみる
+            self._remote_retry_at = time.monotonic() + 1.0
+            self._remote.retry()
         self._check_approval()
         self._check_question()
         self._check_send()
@@ -1655,6 +1667,12 @@ class ChatPanel(QWidget):
                 self._refuse_folded_send(request)
             return
         if external:
+            # 先に積まれた問いの間に、同じ物へ答えが出ていれば尋ねない（「送らない」と答えた物を
+            # アプリを閉じるまで尋ねない約束） 窓を出す直前の今の答えと設定で読み直す
+            known = [bridge.answered(kind) for kind in request.kinds]
+            if None not in known:
+                request.reply(SendAnswer.UNTIL_CLOSE if all(known) else SendAnswer.DENY)
+                return
             # 窓だけでは、アプリの中の AI が尋ねているのと見分けが付かない
             self._note(f"外の AI（MCP）が {request.tool} で送ってよいかを尋ねています")
         self._asking_send = True

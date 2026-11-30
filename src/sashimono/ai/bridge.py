@@ -351,6 +351,9 @@ class EditorBridge:
         self.send_choices: dict[Outbound, SendChoice] = dict.fromkeys(ASKED, SendChoice.ASK)
         #: 確かめの窓で「アプリを閉じるまで」送る・送らないと答えた物 設定には書かない
         self._session_sends: dict[Outbound, bool] = {}
+        #: 窓の答えを覚えるのは画面か（外の AI の受け口 #559 :meth:`note_send_answer`） 真なら
+        #: 待っている AI のスレッドは覚えない 遅れて覚えると、その間に設定で消した答えを書き戻す
+        self.screen_keeps_answers = False
         self._sends_lock = threading.Lock()
         self._send_requests: queue.Queue[SendRequest] = queue.Queue()
         #: 画面が取り出して窓に出している確かめ 中断のときに畳む
@@ -699,6 +702,21 @@ class EditorBridge:
                 if before.get(kind) != choices.get(kind):
                     self._session_sends.pop(kind, None)
 
+    def answered(self, kind: Outbound) -> bool | None:
+        """今その物を尋ねずに決められるか 送るなら真、送らないなら偽、尋ねるなら ``None``
+
+        窓へ出す前に読み直す 先に積まれた問いの間に別の問いで「送らない」と答えていれば、
+        アプリを閉じるまで尋ねない約束を守る
+        """
+        with self._sends_lock:
+            answered = self._session_sends.get(kind)
+        if answered is not None and not (answered and self.ask_each_call):
+            return answered
+        choice = self.send_choices.get(kind, SendChoice.ASK)
+        if choice is SendChoice.ASK:
+            return None
+        return choice is SendChoice.ALLOW
+
     def note_send_answer(self, request: SendRequest, answer: SendAnswer) -> None:
         """画面が窓で受けた答えを、この場で「アプリを閉じるまで」の答えとして覚える
 
@@ -788,12 +806,15 @@ class EditorBridge:
         # 下見のために立てた許しは、答えで置き換える 送らないと答えた物を、この呼び出しの
         # 残り（伏せ字にして動かし直す道）で送らないように
         _grant(frozenset(pending) if allowed else frozenset())
-        with self._sends_lock:
-            for kind in pending:
-                if not allowed:
-                    self._session_sends[kind] = False
-                elif not self.ask_each_call:
-                    self._session_sends[kind] = True
+        if not self.screen_keeps_answers:
+            # 画面が覚えるブリッジでは覚えない（答えた時に覚えてある） この呼び出しには
+            # 上の許しが効く
+            with self._sends_lock:
+                for kind in pending:
+                    if not allowed:
+                        self._session_sends[kind] = False
+                    elif not self.ask_each_call:
+                        self._session_sends[kind] = True
         self._refuse_unsent(operation)
         # 名前と場所だけを断ったときは、保留した結果を捨てて伏せ字の道で動かし直す
         # 保留した結果は名前を伏せずに作ったので、そのまま返すと断った名前が外へ出る
