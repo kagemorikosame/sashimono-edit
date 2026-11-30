@@ -53,6 +53,7 @@ from sashimono.external import pipe
 from sashimono.external.mcp import McpServer
 from sashimono.external.relay import PipeBackend
 from tests.ai.conftest import FakeHost
+from tests.ai.remote_clients_helpers import AllowingBook, session_token
 from tests.ai.test_remote import _call, _snapshot
 
 pytestmark = pytest.mark.skipif(not pipe.supported(), reason="名前付きパイプは Windows だけ")
@@ -127,7 +128,10 @@ class Outside:
         raw = b"".join(json.dumps(line).encode("utf-8") + b"\n" for line in lines)
         out = io.BytesIO()
         backend = PipeBackend(partial(pipe.request, name=self.name))
-        McpServer(backend, name="sashimono", version="0").serve(io.BytesIO(raw), out)
+        try:
+            McpServer(backend, name="sashimono", version="0").serve(io.BytesIO(raw), out)
+        finally:
+            backend.close()
         return {reply["id"]: reply for reply in map(json.loads, out.getvalue().splitlines())}
 
     def call(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -145,7 +149,7 @@ def outside(host: FakeHost) -> Iterator[Outside]:
     bridge.set_send_choices(dict.fromkeys(ASKED, SendChoice.ALLOW))
     bridge.wait_seconds = GUARD
     name = f"{pipe.PIPE_PREFIX}test-{uuid.uuid4().hex}"
-    access = RemoteAccess(RemoteService(bridge.invoke).handle, name=name)
+    access = RemoteAccess(RemoteService(bridge.invoke, clients=AllowingBook()).handle, name=name)
     assert access.set_enabled(True) == ""
     screen = Screen(bridge)
     screen.start()
@@ -290,6 +294,7 @@ def test_a_hung_up_caller_changes_nothing_even_if_allowed_later(outside: Outside
             "name": "add_text",
             "arguments": {"text": "切れる", "at_frame": 0},
             "client": {**CLIENT, "pid": 1},
+            "session": session_token(outside.name, {**CLIENT, "pid": 1}),
         },
     }
     handle = pipe._open(outside.name, 2.0)

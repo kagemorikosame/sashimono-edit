@@ -515,7 +515,7 @@ FastAPI が作る仕様書は 3.1 なので、そのまま入れてよい
 #504 の 1 段目で、出すのは作品を読むだけの 12 個（`contract.allowing(operations.QUIET_READS)` 一覧と
 名前での呼び出しの両方をこれで絞る） 区分が読み取りでも人と分け合う置き場（コピー・選択・再生位置・計画）を
 変える `copy_clips`・`select_clips`・`seek` などと、人に尋ねる `ask_user` は出さない 取り消せる編集と許可の窓は
-2 段目（#560 下の節） 接続の許可と一覧は #561
+2 段目（#560 下の節） 接続の許可と一覧は #561（下の節）
 
 | 層 | 置き場 | すること |
 |---|---|---|
@@ -545,22 +545,11 @@ FastAPI が作る仕様書は 3.1 なので、そのまま入れてよい
 - 知らない名前・出していない操作は JSON-RPC の `-32602`（文は契約の「そんな操作はありません」） 引数の形の誤りと
   操作の断りは道具の結果の `isError` にする（AI が文を読んで呼び直せるように）
 
-外の AI の設定（配る exe の場所は本人の置き場に合わせる） 先にアプリの `表示 → 設定…` で
+外の AI の設定の文は、設定画面の「Claude Code に繋ぐ」「Codex に繋ぐ」が今の起動の場所から組む
+（`external/setup_text.py` 下の #561 の節） 手順書は `docs/external-ai.md` 先にアプリの `表示 → 設定…` で
 「外の AI からの接続を受け付ける」を入れておく 既定は切で、切のままだと `initialize` で断られて子が終わる
 `--mcp` は外の AI が標準入出力をパイプで繋いで起こす物で、端末から手で打つ物ではない（配る exe は窓の
 アプリとして組むので、入出力を渡さずに起こすと訳を出して 2 で終わる）
-
-```
-claude mcp add sashimono -- "C:\Program Files\Sashimono Edit\Sashimono.exe" --mcp
-```
-
-```toml
-# %USERPROFILE%\.codex\config.toml
-[mcp_servers.sashimono]
-command = 'C:\Program Files\Sashimono Edit\Sashimono.exe'
-args = ["--mcp"]
-```
-
 ### 外の AI から取り消せる編集を行う（#560）
 
 #504 の 2 段目 外の AI に取り消せる編集を出し、アプリの画面で本人が許したときだけ `Command` 経由で行う
@@ -648,6 +637,66 @@ args = ["--mcp"]
 - 動かした後に、作品が新しく指すファイル（素材と、エフェクトの画像などの欄 `package.plan.file_paths`）も同じ
   範囲で見る 引数を見るだけでは、値の欄（`set_param` の `value` など）から入る場所をすり抜ける 本人が保存した棚から
   置く物（`remote.SHELF_EDITS`）は見ない 棚の物は本人が入れた物で、外の AI が選んだ場所ではない
+
+### 外の AI の接続の許しと、繋がっている間の表示（#561）
+
+#504 の 3 段目 作りは `ai/remote_clients.py` の `ClientBook`（Qt を読まない帳面） 設定は
+`Preferences.ai_external_clients`（「次からも」と許した名乗りと初めて繋いだ時刻の組）
+
+接続の見分け方
+
+- パイプの 1 通は 1 往復で閉じるので、それだけでは外の AI が居るのか分からない `--mcp` の子は `initialize` で
+  `hello`（名乗りと子のプロセスの番号）を送り、アプリから札（`session` 16 バイトの乱数）を受け取る 子はその札で
+  1 本のパイプ（`attach`）を開けたままにし、道具を呼ぶたびに札を渡す アプリは `attach` が閉じたら接続が終わったと見る
+- アプリが `attach` に答える（返す）のは、許しを取り消した・設定を切った・アプリを閉じたとき 子は札を捨て、次の
+  道具の呼び出しで名乗り直して 1 度だけ呼び直す（断りの種類 `session`） 子は終わらない 外の AI を起動し直さずに、
+  アプリを開き直せば続けられる（#559 の約束のまま）
+- 札の無い・知らない札の道具の呼び出しは断る 一覧（`tools/list`）は札が無くても返す 道具の名前と説明だけで、
+  外の AI は起動の頭で読む
+- 接続は 8 つまで（`MAX_SESSIONS`） 開けたままの 1 本がパイプの受け口を埋めないよう、受け口の数（`pipe.MAX_CLIENTS`）は
+  16 にした `attach` が来ないまま 60 秒残った接続は捨てる
+
+許しを尋ねる時（決めたこと）
+
+- `initialize` ではなく、その接続が初めて道具を呼んだときに尋ねる Codex の起動の待ち（`startup_timeout_sec`）は既定
+  10 秒で、窓に答える前に切れる 道具の待ち（既定 60 秒）なら答えられる 尋ねる窓で待った分は、送ってよいかと許可の窓
+  を待つ分と同じ 1 つの長さ（「外の AI の頼みを待つ長さ」）に数える（`Caller.started`）
+- 許し方は「この接続の間だけ」と「次からも」の 2 つ（Issue の決めること） 断ったらその接続からはもう尋ねない（窓が
+  出続けないように） 窓を閉じた・時間切れは断ったのと分け、次の呼び出しでもう 1 度尋ねる
+- 「次からも」は名乗りで覚える 名乗りは相手が好きに書けるので確かな見分けにならない 窓（`IDENTITY_NOTE`）・設定画面の
+  一覧のツールチップ・状態の表示のツールチップ・手順書に書いた 覚えるのは本人が窓で答えたときだけ
+- 取り消し（設定画面の一覧で〔取り消す〕→ OK）は、その名乗りで繋がっている接続も切る（「この接続の間だけ」の物も
+  名乗りでしか見分けられないので切る） 次の接続はもう 1 度尋ねる 断る一覧は持たない（断ったら次は尋ねるだけ）
+- 設定「外の AI からの接続を受け付ける」を切ると、受け口を閉じ（開けたままの 1 本も切れる）、帳面の接続と待っている
+  問いを畳む
+
+状態の表示は `ChatPanel.external_indicator`（主の窓のステータスバーの右 パネルを畳んでいても見える）
+「外の AI と接続中（名乗り）」 3 つ目からは「ほか N つ」 ツールチップに名乗り・版・プロセスの番号・繋いだ時刻・許し方
+
+MCP の道具の印（`remote.tool_annotations`）
+
+- 読み取りは `readOnlyHint` 真・`destructiveHint` 偽・`idempotentHint` 真 編集は `readOnlyHint` 偽 どれも
+  `openWorldHint` 偽（触るのは起動中のアプリの作品だけ）
+- `destructiveHint` は、足すだけの編集（`remote.ADDITIVE_EDITS` 道具の説明を 1 つずつ読んで決めた）だけ偽 ほかは
+  取り消せても前からある物を動かす・消す・書き換えるので真 `idempotentHint` は値を決める編集
+  （`remote.IDEMPOTENT_EDITS`）だけ真
+- Codex 0.162.0 の `codex exec`（承認の方式 never）で確かめた（2026-11-30） 読み取りと `add_text` は Codex の側で
+  確かめずに通り、`delete_clip` は「MCP tool call requires approval, but approval policy is never」で断られた
+  `default_tools_approval_mode = "approve"` を足すと `delete_clip` も通った アプリの許可の窓は Codex の設定と関係なく出る
+  （このときは試すために「外の AI の変更を自動で承認する」を入れた） 手順書には、省いてもアプリの窓が守ることを書いた上で
+  省く書き方を載せ、設定画面の文には注釈の行として添える（既定では省かない）
+
+設定の文（`external/setup_text.py`）
+
+- 起動のコマンドは `mcp_command()` 配る版は `[Sashimono.exe, --mcp]` 開発の環境は `[python, -m, sashimono, --mcp]`
+- Claude Code は `claude mcp add --scope user sashimono "--" <exe> --mcp` `--` を二重引用符で包むのは、npm で入れた
+  Claude Code の入口が PowerShell の台本（`claude.ps1`）で、PowerShell は台本へ渡す素の `--` を落とすため
+  （PowerShell 5.1 で確かめた） 包んだ物はコマンドプロンプトと bash でも `--` として届く
+- Codex は `[mcp_servers.sashimono]` の節 場所は TOML の文字どおりの形（`'…'`）で `\` を書き直さない
+  `tool_timeout_sec` は待つ長さ + 15 秒（60 秒より短くしない）
+- 実機の確かめでは、設定画面と同じ関数で作った節を TOML として読み、`codex exec -c` の上書きにして渡した
+  （本人の `config.toml` は書き換えない） PowerShell 5.1 は台本へ渡す引数の中の二重引用符も落とすので、`-c` の値も
+  文字どおりの形で渡す worktree から試したので、子の `PYTHONPATH` だけ足した（本人の環境では要らない）
 
 ### AI の道具と操作の台帳
 

@@ -17,12 +17,14 @@ from sashimono.ai.bridge import Approval
 from sashimono.ai.host import ToolError
 from sashimono.ai.operations import find_operation
 from sashimono.ai.outbound import Outbound, SendAnswer, SendChoice, SendRequest
+from sashimono.ai.remote_clients import ConnectAnswer
 from sashimono.core.model import MediaItem, Transcript
 from sashimono.external import pipe
 from sashimono.external.limits import WAIT_CHOICES
 from sashimono.ui.chat import ChatPanel
 from sashimono.ui.workspace import Preferences
 from tests.ai.conftest import FakeHost, make_loaded
+from tests.ai.remote_clients_helpers import session_token
 from tests.ui.test_chat_panel import _ready
 from tests.waiting import wait_until
 
@@ -69,6 +71,8 @@ def panel(
     name = f"{pipe.PIPE_PREFIX}test-{uuid.uuid4().hex}"
     monkeypatch.setattr(pipe, "pipe_name", lambda sid=None: name)
     widget = ChatPanel(FakeHost(make_loaded(video_media, transcript)))
+    # 接続を許すかの窓（#561）は確かめる試験だけが答えを変える ほかは「この接続の間だけ」
+    widget.ask_connect = lambda _parent, _request: ConnectAnswer.ONCE
     try:
         yield widget, name
     finally:
@@ -213,13 +217,18 @@ def _read_project(widget: ChatPanel, name: str) -> dict[str, Any]:
     """パイプから get_project を呼び、画面のスレッドの仕事を拾いながら答えを待つ
     繋ぐ所の失敗は答えと分けて持ち、どちらで終わったかを見分けて落とす
     """
+    # 札の無い呼び出しは断る（#561） 名乗ってから呼ぶ
+    token = session_token(name)
     box: dict[str, Any] = {}
     done = threading.Event()
 
     def call() -> None:
         try:
             box["answer"] = pipe.request(
-                {"method": "tools/call", "params": {"name": "get_project", "arguments": {}}},
+                {
+                    "method": "tools/call",
+                    "params": {"name": "get_project", "arguments": {}, "session": token},
+                },
                 name=name,
             )
         except pipe.PipeError as exc:
@@ -328,6 +337,8 @@ def test_a_call_paused_after_the_check_never_reaches_the_new_bridge(
             paused.set()
             release.wait()
 
+    # 名乗りは止める口を付ける前に済ませる 後にすると、名乗りの 1 通が止める口で止まる（#561）
+    token = session_token(name)
     server._after_check = after_check  # type: ignore[method-assign]  # この間で止める口
     asked: list[SendRequest] = []
 
@@ -352,7 +363,10 @@ def test_a_call_paused_after_the_check_never_reaches_the_new_bridge(
     def old_call() -> None:
         try:
             box["answer"] = pipe.request(
-                {"method": "tools/call", "params": {"name": "get_project", "arguments": {}}},
+                {
+                    "method": "tools/call",
+                    "params": {"name": "get_project", "arguments": {}, "session": token},
+                },
                 name=name,
             )
         except pipe.PipeError as exc:
@@ -668,6 +682,8 @@ def _call_from_outside(
     """外の AI と同じ道で 1 つ呼び、見張りの時計の代わりに _poll を回して答えを待つ"""
     box: dict[str, object] = {}
     done = threading.Event()
+    client: dict[str, object] = {"name": "codex-test", "version": "1", "pid": 5}
+    token = session_token(name, client)
 
     def call() -> None:
         try:
@@ -677,7 +693,8 @@ def _call_from_outside(
                     "params": {
                         "name": tool,
                         "arguments": arguments,
-                        "client": {"name": "codex-test", "version": "1", "pid": 5},
+                        "client": client,
+                        "session": token,
                     },
                 },
                 name=name,
@@ -754,6 +771,7 @@ def test_turning_it_off_while_the_window_is_open_changes_nothing(
     widget.ask_external = turn_off_then_allow
     host = widget._host
     labels = host.document.history_labels
+    token = session_token(name, {"name": "codex-test", "version": "1", "pid": 5})
     done = threading.Event()
 
     def call() -> None:
@@ -766,6 +784,7 @@ def test_turning_it_off_while_the_window_is_open_changes_nothing(
                         "name": "add_text",
                         "arguments": {"text": "切った後", "at_frame": 0},
                         "client": {"name": "codex-test", "version": "1", "pid": 5},
+                        "session": token,
                     },
                 },
                 name=name,

@@ -1774,6 +1774,9 @@ class MainWindow(QMainWindow):
             )
         )
         self._chat.send_allowed.connect(self._remember_send_allowed)
+        self._chat.external_client_remembered.connect(self._remember_external_client)
+        # 外の AI と繋がっている間だけ出る（#561） パネルを畳んでいても見えるよう状態の表示に置く
+        self.statusBar().addPermanentWidget(self._chat.external_indicator)
 
         self._transport.play_toggled.connect(self._playback.toggle)
         self._transport.step_requested.connect(
@@ -2727,6 +2730,18 @@ class MainWindow(QMainWindow):
             PreferenceStore().save(self._preferences)
         except OSError as exc:
             self.statusBar().showMessage(f"設定を保存できなかった: {exc}", 5000)
+
+    def _remember_external_client(self, name: str, stamp: str) -> None:
+        """外の AI の接続の窓で「次からも許す」と答えた 設定の「許した外の AI」に覚える（#561）
+
+        覚えるのは人が窓で答えたときだけ 同じ名乗りがあれば先の時刻を残す
+        """
+        known = self._preferences.ai_external_clients
+        if any(entry[0] == name for entry in known):
+            return
+        self._remember_preferences(
+            replace(self._preferences, ai_external_clients=(*known, (name, stamp)))
+        )
 
     def _remember_send_allowed(self, kind: str) -> None:
         """AI へ送る物の窓で「送る（次からは尋ねない）」と答えた 設定の「AI へ送る物」に覚える

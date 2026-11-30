@@ -18,10 +18,12 @@ from PySide6.QtWidgets import QApplication
 
 from sashimono.ai.outbound import ASKED, SendChoice
 from sashimono.ai.remote import ExternalBridge, RemoteService
+from sashimono.ai.remote_clients import Session
 from sashimono.core.commands import AddClip, AddTrack
 from sashimono.core.model import Clip, MediaItem, Project, ProjectSettings, Track, TrackKind
 from sashimono.core.timebase import FrameRate
 from sashimono.ui.main_window import MainWindow
+from tests.ai.remote_clients_helpers import AllowingBook
 
 
 def _small_project() -> Project:
@@ -45,7 +47,11 @@ def _from_outside(window: MainWindow, tool: str, arguments: dict[str, Any]) -> d
     bridge = ExternalBridge(window)
     bridge.auto_approve = True
     bridge.set_send_choices(dict.fromkeys(ASKED, SendChoice.ALLOW))
-    service = RemoteService(bridge.invoke)
+    clients = AllowingBook()
+    service = RemoteService(bridge.invoke, clients=clients)
+    client = {"name": "codex", "version": "1", "pid": 3}
+    session = clients.hello(client)
+    assert isinstance(session, Session)
     box: dict[str, Any] = {}
     done = threading.Event()
 
@@ -57,7 +63,8 @@ def _from_outside(window: MainWindow, tool: str, arguments: dict[str, Any]) -> d
                     "params": {
                         "name": tool,
                         "arguments": arguments,
-                        "client": {"name": "codex", "version": "1", "pid": 3},
+                        "client": client,
+                        "session": session.token,
                     },
                 }
             )

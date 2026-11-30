@@ -30,7 +30,6 @@ from __future__ import annotations
 import os
 import threading
 import time
-import unicodedata
 from collections.abc import Callable, Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -51,6 +50,7 @@ from sashimono.ai.contract import (
 )
 from sashimono.ai.host import EditorHost, ToolError
 from sashimono.ai.operations import QUIET_READS, REGISTRY, Pending
+from sashimono.ai.remote_clients import ClientBook, Refusal, clean_name
 from sashimono.ai.send_log import SendLog
 from sashimono.ai.server import result_content
 from sashimono.core.commands.history import Author
@@ -67,10 +67,12 @@ from sashimono.external.pipe import (
 )
 
 __all__ = [
+    "ADDITIVE_EDITS",
     "DEFAULT_WAIT_SECONDS",
     "EDITS",
     "EXPOSED",
     "HELD_BACK",
+    "IDEMPOTENT_EDITS",
     "PATH_ARGUMENTS",
     "SHELF_EDITS",
     "WAIT_CHOICES",
@@ -84,6 +86,7 @@ __all__ = [
     "label_prefix",
     "mcp_tool",
     "outside_reason",
+    "tool_annotations",
     "undoable_edit",
 ]
 
@@ -252,38 +255,89 @@ def exposed(operation: Operation) -> bool:
 EXPOSED: Callable[[Operation], bool] = exposed
 
 
+#: 作品に足すだけで、前からある物を書き換えも消しもしない編集（MCP の ``destructiveHint`` が偽）
+#: #561 足した物は〔元に戻す〕で消える 道具の説明を 1 つずつ読んで決めた ほかの編集は、
+#: 取り消せても前からある物を動かす・消す・置き換えるので、壊しうる印（真）を付ける
+#: 縁取りの層を足す ``add_stroke`` は前からの縁を 1 つ目の層へ直すので入れない
+ADDITIVE_EDITS = frozenset(
+    {
+        "add_markers",
+        "import_media",
+        "place_media",
+        "place_sound",
+        "place_scene",
+        "place_alias",
+        "add_track",
+        "add_scene",
+        "add_text",
+        "add_shape",
+        "add_transition",
+        "add_filter",
+        "add_group_control",
+        "add_custom_object",
+        "add_effect",
+        "add_keyframe",
+        "duplicate_clips",
+    }
+)
+
+#: 同じ引数で 2 度呼んでも、作品が 1 度目の後と変わらない編集（MCP の ``idempotentHint`` #561）
+#: 値を決める物だけ 今の値から上げ下げする物（``set_volume`` の ``gain_db``・``set_speed``）や、
+#: 切り替える物（``switch_layer_mode``）は入れない 取り消しの段は呼ぶたびに 1 つ積む
+IDEMPOTENT_EDITS = frozenset(
+    {
+        "update_marker",
+        "set_track_state",
+        "rename_track",
+        "set_track_height",
+        "rename_scene",
+        "set_resolution",
+        "set_project_settings",
+        "set_work_area",
+        "set_effect_enabled",
+        "set_stroke_enabled",
+        "set_subtitle_text",
+        "set_subtitle_speaker",
+        "rename_speaker",
+    }
+)
+
+
+def tool_annotations(spec: OperationSpec) -> dict[str, bool]:
+    """MCP の道具の印（``annotations``） 外の AI はこれを見て、自分の側で確かめるかを決める
+
+    Codex は ``readOnlyHint`` が真でない道具を、Codex の側でも確かめる（``codex exec`` の既定では
+    確かめられずに断る #560 で分かった） 読み取りに真を付け忘れると、作品を読むだけで止まる
+    ``openWorldHint`` は偽 道具が触るのは起動中のアプリの作品だけで、ネットや外の物には触れない
+    ``destructiveHint`` は読み取りでも偽を書く 書かないと既定は真で、真を見て読み取りでも
+    確かめる外の AI がある（MCP の仕様は既定を真としている）
+    """
+    if not spec.writes:
+        return {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        }
+    return {
+        "readOnlyHint": False,
+        "destructiveHint": spec.name not in ADDITIVE_EDITS,
+        "idempotentHint": spec.name in IDEMPOTENT_EDITS,
+        "openWorldHint": False,
+    }
+
+
 def mcp_tool(spec: OperationSpec) -> dict[str, Any]:
     """MCP の ``tools/list`` の 1 本 スキーマは書き換えずに渡す（契約の約束）"""
     return {
         "name": spec.name,
         "description": spec.description,
         "inputSchema": spec.input_schema,
-        # 読み取りだけの道具に印を付ける 外の AI は印を見て、許可を尋ねずに使える
-        "annotations": {"readOnlyHint": not spec.writes},
+        "annotations": tool_annotations(spec),
     }
 
 
 # --- 呼び出しの出し所 ---
-
-
-#: 名乗りの欄の上限（文字） 窓と取り消しの名前に出すだけなので、長い物は切る
-_NAME_LIMIT = 40
-
-
-def _clean(value: object) -> str:
-    """名乗りの 1 欄を、窓と取り消しの名前に出せる形にする
-
-    名乗りは相手が好きに書ける 改行や制御の文字で窓の文を崩したり、取り消しの名前の
-    括弧を閉じて別の出し所に見せたりしないよう、文字の種類で落とす
-    """
-    if not isinstance(value, str):
-        return ""
-    kept = "".join(
-        " " if character.isspace() else character
-        for character in value
-        if unicodedata.category(character)[0] != "C" and character not in "〔〕（）()"
-    )
-    return " ".join(kept.split())[:_NAME_LIMIT]
 
 
 @dataclass(frozen=True, slots=True)
@@ -297,18 +351,24 @@ class Caller:
     pid: int | None = None
     #: 相手が切れたら立つ（パイプの受け口が立てる） 立ったら待つのをやめ、編集しない
     gone: threading.Event = field(default_factory=threading.Event)
+    #: 呼び出しを受けた時刻（``time.monotonic`` の値） 接続を許すかの窓（#561）で待った分も、
+    #: 待つ長さの中に数える 窓ごとに数え直すと、合わせて外の AI の時間切れを越える
+    started: float | None = None
 
     @classmethod
-    def from_params(cls, params: object, gone: threading.Event | None) -> Caller:
+    def from_params(
+        cls, params: object, gone: threading.Event | None, started: float | None = None
+    ) -> Caller:
         client = params.get("client") if isinstance(params, dict) else None
         if not isinstance(client, dict):
             client = {}
         pid = client.get("pid")
         return cls(
-            name=_clean(client.get("name")),
-            version=_clean(client.get("version")),
+            name=clean_name(client.get("name")),
+            version=clean_name(client.get("version")),
             pid=pid if isinstance(pid, int) and not isinstance(pid, bool) else None,
             gone=gone if gone is not None else threading.Event(),
+            started=started,
         )
 
     @property
@@ -519,7 +579,8 @@ class ExternalBridge(EditorBridge):
     def invoke(self, operation: Operation, arguments: dict[str, Any]) -> object:
         caller = _CALLER.get() or Caller()
         seconds = self.wait_seconds
-        state = _Call(caller, time.monotonic() + seconds, seconds)
+        start = caller.started if caller.started is not None else time.monotonic()
+        state = _Call(caller, start + seconds, seconds)
         token = _STATE.set(state)
         try:
             if operation.writes:
@@ -675,10 +736,13 @@ class RemoteService:
         self,
         invoke: Invoke,
         *,
+        clients: ClientBook,
         registry: Registry = REGISTRY,
         exposed: Callable[[Operation], bool] = EXPOSED,
     ) -> None:
         self._invoke = invoke
+        #: 接続の札と許し（#561） 札の無い・許していない接続からは道具を呼ばせない
+        self._clients = clients
         self._registry = registry
         self._exposed = exposed
 
@@ -688,8 +752,17 @@ class RemoteService:
         if not isinstance(params, dict):
             params = {}
         if method == "hello":
-            return reply_ok({"app": APP_NAME, "version": __version__})
+            session = self._clients.hello(params.get("client"))
+            if isinstance(session, Refusal):
+                return reply_error(session.kind, session.message)
+            return reply_ok({"app": APP_NAME, "version": __version__, "session": session.token})
+        if method == "attach":
+            # 接続の間ずっと答えない 子はこの 1 本が閉じたら、アプリの側から切られたと見る
+            closed = self._clients.attach(params.get("session"), connection_closed())
+            return reply_error(closed.kind, closed.message)
         if method == "tools/list":
+            # 一覧は許す前でも返す 道具の名前と説明だけで、作品の中身は入らない 外の AI は
+            # 起動の頭で一覧を読むので、ここで尋ねると起動の待ちが切れて繋がらない
             return reply_ok(
                 {"tools": [mcp_tool(spec) for spec in self._registry.specs(self._exposed)]}
             )
@@ -701,9 +774,25 @@ class RemoteService:
         name = params.get("name")
         if not isinstance(name, str):
             return reply_error("invalid", "道具の name を文字で送ってください")
+        started = time.monotonic()
+        gone = connection_closed()
+        refusal = self._clients.admit(
+            params.get("session"), gone, started + self._clients.wait_seconds
+        )
+        if refusal is not None:
+            if refusal.kind == "session":
+                # 子は名乗り直して 1 度だけ呼び直す
+                return reply_error(refusal.kind, refusal.message)
+            return reply_ok(
+                {
+                    "content": [{"type": "text", "text": refusal.message}],
+                    "isError": True,
+                    "status": str(Status.REFUSED),
+                }
+            )
         # 出し所（名乗りと、相手が切れた合図）を呼び出しの文脈に立てる ブリッジが窓と
         # 取り消しの名前に書き、切れたら待つのをやめる
-        token = _CALLER.set(Caller.from_params(params, connection_closed()))
+        token = _CALLER.set(Caller.from_params(params, gone, started))
         try:
             reply = self._registry.call(
                 name, params.get("arguments", {}), self._invoke, self._exposed

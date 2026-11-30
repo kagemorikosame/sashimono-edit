@@ -65,6 +65,7 @@ from sashimono.ai.operations import ASK_USER
 from sashimono.ai.outbound import SendAnswer, SendChoice, SendRequest
 from sashimono.ai.plan import RESUME_PROMPT, Stopped
 from sashimono.ai.remote import EditOrder, ExternalBridge, RemoteAccess, RemoteService
+from sashimono.ai.remote_clients import ClientBook, ConnectAnswer, ConnectRequest, time_text
 from sashimono.ai.send_log import SendLog, SendLogStore
 from sashimono.ai.session import (
     LIMIT_DETAIL,
@@ -83,6 +84,7 @@ from sashimono.core.material_library import file_id
 from sashimono.core.model import MediaItem
 from sashimono.ui.chat.direction_box import DirectionPlanBox
 from sashimono.ui.chat.external_approval import ask_external
+from sashimono.ui.chat.external_connect import ask_connect
 from sashimono.ui.chat.parts_updater import PartsUpdater
 from sashimono.ui.chat.plan_box import PlanBox, plan_progress
 from sashimono.ui.chat.send_consent import ask_send
@@ -279,6 +281,9 @@ class ChatPanel(QWidget):
     #: 送ってよいかの窓で「送る（次からは尋ねない）」と答えた 引数は送る物（:class:`Outbound` の値）
     #: 設定に覚えるのは受け取る側（設定の置き場を 1 か所にするため）
     send_allowed = Signal(str)
+    #: 外の AI の接続を「次からも」と許した 引数は名乗りと初めて繋いだ時刻（ISO の形 #561）
+    #: 設定に覚えるのは受け取る側（設定の置き場を 1 か所にするため）
+    external_client_remembered = Signal(str, str)
     #: 部品の自動の入れ替えが終わった（失敗も含む） 部品の更新を待っていたアプリの入れ替えを
     #: 進めるのに使う 持っておいた指示を会話へ渡した後に出すので、受け取る側が見る
     #: :attr:`responding` には、入れ替えの後に始まった会話が入っている
@@ -317,14 +322,30 @@ class ChatPanel(QWidget):
         self._external_bridge = self._new_external_bridge()
         #: 開けずにいた受け口を次に開き直す時刻（:meth:`_poll`）
         self._remote_retry_at = 0.0
+        #: 外の AI の接続の札と許し（#561） 初めて道具を呼んだ接続は窓で尋ね、「次からも」と
+        #: 許した名乗りは設定に覚える ブリッジを取り替えても同じ物を使う（覚えた許しを持つ）
+        self._clients = ClientBook()
         #: 設定「外の AI からの接続を受け付ける」で開け閉めする受け口 切の間はパイプが無い
         #: 答え方はブリッジに結ぶ 切るとブリッジを取り替え、次に開いてから受けた接続だけが
         #: 新しいブリッジへ渡る 前に受けた接続は古い（中断した）ブリッジのまま
-        self._remote = RemoteAccess(RemoteService(self._external_bridge.invoke).handle)
+        self._remote = RemoteAccess(
+            RemoteService(self._external_bridge.invoke, clients=self._clients).handle
+        )
         #: 設定で外の AI からの接続を入れているか 受け口が先に止まっていても、切るときに
         #: 受け付けた呼び出しを畳むため、受け口の様子ではなく設定で見る
         self._external_on = False
-        #: 外の AI の編集を許すかを尋ねる窓（#560） 試験はここを差し替えて答える
+        #: 外の AI の接続を許すかを尋ねる窓（#561） 試験はここを差し替えて答える
+        #: 許し方なら許す、偽なら断る（同じ接続からはもう尋ねない）、閉じた・時間切れなら ``None``
+        self.ask_connect: Callable[
+            [QWidget | None, ConnectRequest], ConnectAnswer | bool | None
+        ] = ask_connect
+        #: 状態の表示（ステータスバー）に置く「外の AI と接続中」 繋がっていない間は隠す
+        #: 置くのは主の窓 パネルを畳んでいても見えるように
+        self.external_indicator = QLabel()
+        self.external_indicator.setVisible(False)
+        self._clients_seen = (
+            -1
+        )  #: 外の AI の編集を許すかを尋ねる窓（#560） 試験はここを差し替えて答える
         #: 許可なら真、許可しないなら偽、閉じた・時間切れなら ``None``
         self.ask_external: Callable[[QWidget | None, Approval], bool | None] = ask_external
         self._session: AgentSession | None = None
@@ -1026,8 +1047,12 @@ class ChatPanel(QWidget):
         # アプリの中で任せた人の作品を、外から黙って変えられる
         external.auto_approve = preferences.ai_external_auto_approve
         external.wait_seconds = float(preferences.ai_external_wait_seconds)
-        if self._external_on and not preferences.ai_external_access:
-            # 受け付けた呼び出しと送る前の確かめを畳んでから閉じる 畳まないと、切った後に
+        self._clients.wait_seconds = float(preferences.ai_external_wait_seconds)
+        # 設定の一覧から消した名乗りは取り消し 繋がっている接続も切る（帳面が切る）
+        self._clients.set_remembered(preferences.ai_external_clients)
+        if (
+            self._external_on and not preferences.ai_external_access
+        ):  # 受け付けた呼び出しと送る前の確かめを畳んでから閉じる 畳まないと、切った後に
             # 画面のスレッドで動いて答えが外へ出たり、送ってよいかの窓が出たりする 積まれた仕事は
             # ここ（画面のスレッド）で中断として返す ブリッジは取り替え、古い物は中断したまま
             # 捨てる 同じ物の中断を解くと、中断を見た後で積む途中だった古い仕事が、入れ直した
@@ -1042,9 +1067,13 @@ class ChatPanel(QWidget):
             # 「アプリを閉じるまで」の答えは受け継ぐ（アプリの中の AI の答えとは混ぜない）
             fresh.carry_send_answers(external)
             self._external_bridge = fresh
-            self._remote.set_handle(RemoteService(fresh.invoke).handle)
+            self._remote.set_handle(RemoteService(fresh.invoke, clients=self._clients).handle)
         self._external_on = preferences.ai_external_access
         problem = self._remote.set_enabled(preferences.ai_external_access)
+        if not preferences.ai_external_access:
+            # 受け口を閉じると開けたままの 1 本も切れるが、帳面の接続と待っている問いもここで畳む
+            # 畳まないと、切った後も状態の表示に「接続中」が残り、許すかの窓が出る
+            self._clients.end_all()
         if problem:
             # 開けなかった訳を出す 黙ると、設定を入れたのに外の AI から繋がらない訳が分からない
             self.status_message.emit(problem)
@@ -1359,6 +1388,8 @@ class ChatPanel(QWidget):
         # 答えを待ち続ける
         self._external_bridge.pump()
         self._remote.close()
+        # 開けたままの 1 本（attach）は受け口を止めた合図で返る 帳面の接続と待っている問いも畳む
+        self._clients.end_all()
         self._updater.stop()
         self._setup.cancel()
         if self._session is not None:
@@ -1406,8 +1437,10 @@ class ChatPanel(QWidget):
         self._check_approval()
         self._check_question()
         self._check_send()
+        self._check_external_connect()
         self._check_send(external=True)
         self._check_external_approval()
+        self._refresh_external_indicator()
         self._check_budget()
         now = self._clock()
         if now - self._flushed_at >= USAGE_FLUSH_SECONDS:
@@ -1669,6 +1702,80 @@ class ChatPanel(QWidget):
         elif approval.deny():
             self._record.refused(f"{approval.tool}（許可しませんでした）")
         self._refresh_status()
+
+    # --- 外の AI の接続（#561） ---
+
+    @property
+    def external_clients(self) -> ClientBook:
+        """外の AI の接続の帳面 設定画面と試験が読む"""
+        return self._clients
+
+    def _check_external_connect(self) -> None:
+        """外の AI の接続を許すかの問いがあれば、窓を出して答える 「次からも」は設定へ覚える"""
+        for name, stamp in self._clients.take_remembered():
+            self.external_client_remembered.emit(name, stamp)
+        if self._asking_send:
+            return
+        request = self._clients.take_request()
+        if request is None:
+            return
+        source = request.label
+        if request.done.is_set():
+            # 画面が取り出す前に、切れたか時間切れで畳まれていた
+            self._note(f"外の AI（{source}）の接続を断りました（{request.reason}）")
+            return
+        self._note(f"外の AI（{source}）が、このアプリに繋いでよいかを尋ねています")
+        self._asking_send = True
+        try:
+            window = self.window()
+            if not window.isActiveWindow():
+                QApplication.alert(window)
+            self.status_message.emit(f"外の AI（{source}）からの接続の確かめを待っています")
+            answer = self.ask_connect(self, request)
+        finally:
+            self._asking_send = False
+        if isinstance(answer, ConnectAnswer):
+            if request.allow(answer):
+                how = "次からも" if answer is ConnectAnswer.ALWAYS else "この接続の間だけ"
+                self._note(f"外の AI（{source}）の接続を{how}許しました")
+                # 「次からも」は帳面が覚えた所で取り出せる 次の見張りの時計を待たずに設定へ書く
+                for name, stamp in self._clients.take_remembered():
+                    self.external_client_remembered.emit(name, stamp)
+                return
+        elif answer is False:
+            if request.refuse("", by_user=True):
+                self._note(f"外の AI（{source}）の接続を断りました")
+                return
+        elif request.refuse("窓を閉じました 次に呼んだときにもう 1 度尋ねます"):
+            self._note(f"外の AI（{source}）の接続を断りました（窓を閉じました）")
+            return
+        self._note(f"外の AI（{source}）の接続を断りました（{request.reason}）")
+
+    def _refresh_external_indicator(self) -> None:
+        """状態の表示の「外の AI と接続中（名乗り）」を、帳面が変わったときだけ書き直す"""
+        revision = self._clients.revision
+        if revision == self._clients_seen:
+            return
+        self._clients_seen = revision
+        sessions = self._clients.connected()
+        indicator = self.external_indicator
+        if not sessions:
+            indicator.setVisible(False)
+            indicator.clear()
+            return
+        names = [session.name or "名乗り無し" for session in sessions]
+        shown = "・".join(dict.fromkeys(names[:2]))
+        if len(sessions) > 2:
+            shown += f" ほか {len(sessions) - 2} つ"
+        indicator.setText(f"外の AI と接続中（{shown}）")
+        lines = [
+            f"{session.label} {time_text(session.started)} から {session.permission_text}"
+            for session in sessions
+        ]
+        lines.append("名乗りは外の AI が自分で書く名前で、確かな見分けにはなりません")
+        lines.append("切るときは 表示 → 設定… の「外の AI からの接続を受け付ける」を切る")
+        indicator.setToolTip("\n".join(lines))
+        indicator.setVisible(True)
 
     # --- 外の AI の編集の許可（#560） ---
 

@@ -831,6 +831,11 @@ class Preferences:
     #: 既定は Codex の既定の待ち（約 60 秒）に収まる 45 秒 長くすると窓に答える時間は増えるが、
     #: 外の AI の待ちより長いと答えた結果が届かない（外の AI の側の待ちも伸ばす）
     ai_external_wait_seconds: int = DEFAULT_EXTERNAL_WAIT
+    #: 外の AI の接続を「次からも」と許した名乗りと、初めて繋いだ時刻（ISO の形）の組（#561）
+    #: 並びは許した順 同じ名乗りの接続は尋ねずに通す 設定画面の一覧から取り消せる
+    #: 名乗りは外の AI が自分で書く物で確かな見分けにはならない（窓と手順書に書いた） 既定は空
+    #: （初めての接続は必ず尋ねる） 許すかは窓で本人が答えたときだけ足す
+    ai_external_clients: tuple[tuple[str, str], ...] = ()
     #: 削除して詰めたあと（Shift+Delete と右クリックの「削除して詰める」）、再生ヘッドを
     #: 消した所の頭（つなぎ目）へ動かす（Issue #299） 既定は入 詰めると後ろが前へ寄り、
     #: 元の位置はつなぎ目と関係の無い所を指す つなぎ目を確かめたい人が多い
@@ -1526,6 +1531,7 @@ class PreferenceStore:
             ai_external_auto_approve=_flag(
                 data.get("ai_external_auto_approve"), plain.ai_external_auto_approve
             ),
+            ai_external_clients=_external_clients(data.get("ai_external_clients")),
             ai_external_wait_seconds=_member(
                 data.get("ai_external_wait_seconds"),
                 EXTERNAL_WAIT_CHOICES,
@@ -1892,6 +1898,28 @@ def _depth(value: object, default: int) -> int:
     if not isinstance(value, int) or isinstance(value, bool):
         return default
     return value if 0 <= value <= MAX_PIPELINE_DEPTH else default
+
+
+#: 覚える外の AI の名乗りの数の上限 壊れた設定や、名乗りを替えて繋ぎ続けるプログラムで
+#: 一覧が際限なく伸びないように
+EXTERNAL_CLIENTS_LIMIT = 64
+
+
+def _external_clients(value: object) -> tuple[tuple[str, str], ...]:
+    """「次からも」と許した外の AI（名乗りと時刻の組の並び）
+
+    壊れた組は落とし、同じ名乗りは先の方を残す
+    """
+    if not isinstance(value, list):
+        return ()
+    found: dict[str, str] = {}
+    for entry in value:
+        if not isinstance(entry, list) or len(entry) != 2:
+            continue
+        name, stamp = entry
+        if isinstance(name, str) and isinstance(stamp, str) and name not in found:
+            found[name] = stamp
+    return tuple(found.items())[:EXTERNAL_CLIENTS_LIMIT]
 
 
 def _member(value: object, choices: tuple[int, ...], default: int) -> int:
