@@ -260,3 +260,47 @@ def test_late_work_for_the_old_bridge_never_runs(panel: tuple[ChatPanel, str]) -
     wait_until(done.is_set, "古い仕事を待つ側が諦める")
     assert ran == []
     before.cancel()
+
+
+def test_turning_it_off_folds_calls_even_after_the_listener_ended(
+    panel: tuple[ChatPanel, str],
+) -> None:
+    """受け付けのスレッドが先に終わっていても、切ったら受け付けた呼び出しを畳む 受け付けの様子で
+    見ると、残った呼び出しが切った後に画面のスレッドで動き、送ってよいかの窓が出る
+    """
+    widget, _ = panel
+    widget.apply_preferences(Preferences(ai_external_access=True))
+    before = widget._external_bridge
+    server = widget._remote._server
+    assert server is not None
+    server.stop()
+    assert not widget.external_listening
+    widget.apply_preferences(Preferences(ai_external_access=False))
+    assert widget._external_bridge is not before
+    operation = find_operation("get_project")
+    assert operation is not None
+    with pytest.raises(ToolError, match="中断"):
+        before.invoke(operation, {})
+
+
+def test_answers_until_close_survive_turning_it_off_and_on(panel: tuple[ChatPanel, str]) -> None:
+    """切って入れ直しただけで「アプリを閉じるまで」の答えが消えると、閉じていないのにまた尋ねる
+    アプリの中の AI の答えとは混ぜない
+    """
+    widget, name = panel
+    widget.apply_preferences(Preferences(ai_external_access=True))
+    asked: list[SendRequest] = []
+
+    def answer(_parent: object, request: SendRequest) -> SendAnswer:
+        asked.append(request)
+        return SendAnswer.UNTIL_CLOSE
+
+    widget.ask_send = answer
+    assert _read_project(widget, name)["result"]["isError"] is False
+    assert len(asked) == 1
+    widget.apply_preferences(Preferences(ai_external_access=False))
+    widget.apply_preferences(Preferences(ai_external_access=True))
+    assert _read_project(widget, name)["result"]["isError"] is False
+    assert len(asked) == 1
+    assert widget._external_bridge.may_send(Outbound.FILES) is True
+    assert widget._bridge.may_send(Outbound.FILES) is False

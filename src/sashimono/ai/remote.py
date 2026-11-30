@@ -130,6 +130,10 @@ class RemoteAccess:
         server = self._server
         return server is not None and server.running
 
+    def set_handle(self, handle: Callable[[dict[str, Any]], dict[str, Any]]) -> None:
+        """次に開くときから使う答え方 開いている間に受けた接続は、受けた時の物で答える"""
+        self._handle = handle
+
     def set_enabled(self, enabled: bool) -> str:
         """入切を当てる 開けなかったときは訳の文を返す（開けたか切ったなら空）"""
         if not enabled:
@@ -140,11 +144,11 @@ class RemoteAccess:
         if not supported():
             return "外の AI からの接続は、今は Windows だけで使えます"
         try:
-            # 受け口は作り直さず使い回す 前に切った時の接続が残っていれば、開き直す前に
-            # 終わりを待てる（別の物にすると、残った接続のせいで最初の 1 本を作れない）
+            # 受け口は作り直さず使い回す 前に切った時の接続が残っていても、自分の物と分かるので
+            # 最初の 1 本を作れる（別の物にすると、残った接続のせいで作れない）
             if self._server is None:
                 self._server = PipeServer(self._handle, name=self._name)
-            self._server.start()
+            self._server.start(self._handle)
         except PipeError as exc:
             return str(exc)
         return ""

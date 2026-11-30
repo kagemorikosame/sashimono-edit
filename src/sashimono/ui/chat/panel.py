@@ -311,13 +311,12 @@ class ChatPanel(QWidget):
         self._external_bridge = EditorBridge(host, send_log=send_log)
         self._send_log = send_log
         #: 設定「外の AI からの接続を受け付ける」で開け閉めする受け口 切の間はパイプが無い
-        # 呼ぶたびに今のブリッジを引く 切るとブリッジを取り替えるので、作った時の物を持つと
-        # 中断したままの古いブリッジへ渡し続ける
-        self._remote = RemoteAccess(
-            RemoteService(
-                lambda operation, arguments: self._external_bridge.invoke(operation, arguments)
-            ).handle
-        )
+        #: 答え方はブリッジに結ぶ 切るとブリッジを取り替え、次に開いてから受けた接続だけが
+        #: 新しいブリッジへ渡る 前に受けた接続は古い（中断した）ブリッジのまま
+        self._remote = RemoteAccess(RemoteService(self._external_bridge.invoke).handle)
+        #: 設定で外の AI からの接続を入れているか 受け口が先に止まっていても、切るときに
+        #: 受け付けた呼び出しを畳むため、受け口の様子ではなく設定で見る
+        self._external_on = False
         self._session: AgentSession | None = None
         #: 画面に出している「上限に達しました 続けますか」（#344）
         self._budget: BudgetRequest | None = None
@@ -1013,7 +1012,7 @@ class ChatPanel(QWidget):
         external = self._external_bridge
         external.set_send_choices(preferences.send_choices())
         external.ask_each_call = preferences.ai_send_ask_each_call
-        if not preferences.ai_external_access and self._remote.listening:
+        if self._external_on and not preferences.ai_external_access:
             # 受け付けた呼び出しと送る前の確かめを畳んでから閉じる 畳まないと、切った後に
             # 画面のスレッドで動いて答えが外へ出たり、送ってよいかの窓が出たりする 積まれた仕事は
             # ここ（画面のスレッド）で中断として返す ブリッジは取り替え、古い物は中断したまま
@@ -1024,7 +1023,11 @@ class ChatPanel(QWidget):
             fresh = EditorBridge(self._host, send_log=self._send_log)
             fresh.set_send_choices(preferences.send_choices())
             fresh.ask_each_call = preferences.ai_send_ask_each_call
+            # 「アプリを閉じるまで」の答えは受け継ぐ（アプリの中の AI の答えとは混ぜない）
+            fresh.carry_send_answers(external)
             self._external_bridge = fresh
+            self._remote.set_handle(RemoteService(fresh.invoke).handle)
+        self._external_on = preferences.ai_external_access
         problem = self._remote.set_enabled(preferences.ai_external_access)
         if problem:
             # 開けなかった訳を出す 黙ると、設定を入れたのに外の AI から繋がらない訳が分からない

@@ -8,7 +8,7 @@ from __future__ import annotations
 import io
 import json
 import threading
-from typing import Any
+from typing import IO, Any
 
 import pytest
 
@@ -24,6 +24,7 @@ from sashimono.external.mcp import (
     BackendError,
     McpServer,
 )
+from tests.waiting import wait_until
 
 TOOL = {"name": "get_project", "description": "作品", "inputSchema": {"type": "object"}}
 
@@ -63,6 +64,29 @@ def _serve(
         io.BytesIO(raw), out
     )
     return code, [json.loads(line) for line in out.getvalue().splitlines()]
+
+
+def _serve_apart(server: McpServer, raw: bytes, out: IO[bytes], *blocked: threading.Event) -> int:
+    """``serve`` を別のスレッドで走らせ、終わりの合図を待つ 止まったまま終わらなければ
+    スレッドの居場所を書いて落とす 道具を止めている合図（``blocked``）は最後に必ず放す
+    待つ作りが崩れて ``serve`` が道具を待ち続けても、試験は放す所まで進んで終われる
+    """
+    box: dict[str, int] = {}
+    done = threading.Event()
+
+    def run() -> None:
+        try:
+            box["code"] = server.serve(io.BytesIO(raw), out)
+        finally:
+            done.set()
+
+    threading.Thread(target=run, daemon=True).start()
+    try:
+        wait_until(done.is_set, "serve の終わり")
+    finally:
+        for event in blocked:
+            event.set()
+    return box["code"]
 
 
 def _request(request_id: int, method: str, params: dict[str, Any] | None = None) -> object:
@@ -257,10 +281,7 @@ def test_a_slow_call_does_not_hold_up_ping() -> None:
     lines = [INITIALIZE, _request(2, "tools/call", {"name": "get_project"}), _request(3, "ping")]
     raw = b"".join(json.dumps(line).encode() + b"\n" for line in lines)
     out = Stream()
-    try:
-        McpServer(SlowBackend(), name="s", version="0").serve(io.BytesIO(raw), out)
-    finally:
-        release.set()
+    _serve_apart(McpServer(SlowBackend(), name="s", version="0"), raw, out, release)
     assert answered.is_set()
     replies = [json.loads(line) for line in out.getvalue().splitlines()]
     # ping は待っている呼び出しより先に、成功で答えている（断りの答えでも合図は立つので中身も見る）
@@ -308,10 +329,7 @@ def test_waiting_calls_are_capped(monkeypatch: pytest.MonkeyPatch) -> None:
     ]
     raw = b"".join(json.dumps(line).encode() + b"\n" for line in lines)
     out = Stream()
-    try:
-        McpServer(SlowBackend(), name="s", version="0").serve(io.BytesIO(raw), out)
-    finally:
-        release.set()
+    _serve_apart(McpServer(SlowBackend(), name="s", version="0"), raw, out, release)
     answers = _by_id([json.loads(line) for line in out.getvalue().splitlines()])
     assert answers[4]["error"]["code"] == SERVER_BUSY
     assert "result" in answers[2] and "result" in answers[3]
@@ -332,8 +350,20 @@ def test_a_hung_app_does_not_keep_the_child_alive(monkeypatch: pytest.MonkeyPatc
     lines = [INITIALIZE, _request(2, "tools/call", {"name": "get_project"})]
     raw = b"".join(json.dumps(line).encode() + b"\n" for line in lines)
     out = io.BytesIO()
+    server = McpServer(HungBackend(), name="s", version="0")
+    box: dict[str, int] = {}
+    done = threading.Event()
+
+    def run() -> None:
+        try:
+            box["code"] = server.serve(io.BytesIO(raw), out)
+        finally:
+            done.set()
+
+    threading.Thread(target=run, daemon=True).start()
     try:
-        assert McpServer(HungBackend(), name="s", version="0").serve(io.BytesIO(raw), out) == 0
+        wait_until(done.is_set, "serve の終わり")
+        assert box["code"] == 0
         # 放す前に見る 放した後だと、止めていた呼び出しが答えを書きうる
         assert [json.loads(line)["id"] for line in out.getvalue().splitlines()] == [1]
     finally:
@@ -352,12 +382,8 @@ def test_a_hung_hello_does_not_keep_the_child_alive(monkeypatch: pytest.MonkeyPa
             never.wait()
 
     out = io.BytesIO()
-    try:
-        code = McpServer(HungBackend(), name="s", version="0").serve(
-            io.BytesIO(json.dumps(INITIALIZE).encode() + b"\n"), out
-        )
-        assert code == 1
-        (reply,) = map(json.loads, out.getvalue().splitlines())
-        assert reply["error"]["code"] == UNAVAILABLE
-    finally:
-        never.set()
+    raw = json.dumps(INITIALIZE).encode() + b"\n"
+    code = _serve_apart(McpServer(HungBackend(), name="s", version="0"), raw, out, never)
+    assert code == 1
+    (reply,) = map(json.loads, out.getvalue().splitlines())
+    assert reply["error"]["code"] == UNAVAILABLE

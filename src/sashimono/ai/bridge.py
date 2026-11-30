@@ -699,6 +699,17 @@ class EditorBridge:
                 if before.get(kind) != choices.get(kind):
                     self._session_sends.pop(kind, None)
 
+    def carry_send_answers(self, other: EditorBridge) -> None:
+        """``other`` の確かめの窓の答え（アプリを閉じるまで）を受け継ぐ
+
+        外の AI の受け口（#559）は、切るたびにブリッジを取り替える 答えを受け継がないと、
+        アプリを閉じていないのに、入れ直しただけで同じ物をまた尋ねる（送らない答えも消える）
+        """
+        with other._sends_lock:
+            answers = dict(other._session_sends)
+        with self._sends_lock:
+            self._session_sends.update(answers)
+
     def _agree_to_send(self, operation: Operation, arguments: dict[str, Any]) -> _Held | None:
         """道具の結果に入りうる物のうち、同意の要る物を確かめる 断られたら道具を動かさない
 
