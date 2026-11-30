@@ -241,12 +241,12 @@ def check_writable(
             " ほかの場所へは、人がファイルの窓で選んで保存してもらってください"
         )
     for original in protected:
-        if _same(resolved, original.resolve()) or _same_file(resolved, original):
+        if _same(resolved, _resolved_or_as_is(original)) or _same_file(resolved, original):
             # 元の素材は作品の外の物 上書きすると、取り消しても戻らない（#341）
             raise ToolError(f"元の素材のファイルには書けません: {resolved}")
-    if resolved.is_dir():
+    if _is_dir(resolved):
         raise ToolError(f"フォルダではなくファイルの場所を渡してください: {resolved}")
-    if not resolved.parent.is_dir():
+    if not _is_dir(resolved.parent):
         # フォルダは作らない 作れるようにすると、書ける場所の中へ AI が好きな形の
         # フォルダを増やせる 人が知らない置き場が残る
         raise ToolError(f"フォルダがありません: {resolved.parent}")
@@ -290,7 +290,7 @@ def check_readable(raw: object, *, project_path: Path | None, export_folder: Pat
     if not any(_inside(resolved, root) for root in allowed):
         places = " / ".join(str(root) for root in allowed)
         raise ToolError(f"{resolved} は調べられる場所の外です 調べられるのは {places} の中だけです")
-    if not resolved.is_file():
+    if not _is_file(resolved):
         raise ToolError(f"ファイルがありません: {resolved}")
     return resolved
 
@@ -330,7 +330,7 @@ def openable_project(host: EditorHost, raw: object) -> Path:
             f"{resolved} は開ける場所の外です 開けるのは {places} の中だけです"
             " ほかの作品は人が〔開く…〕の窓で開いてください"
         )
-    if not resolved.is_file():
+    if not _is_file(resolved):
         raise ToolError(f"ファイルがありません: {resolved}")
     return resolved
 
@@ -348,13 +348,42 @@ def _refuse_null(raw: str) -> None:
 def _resolve(candidate: Path) -> Path:
     """リンクを辿った場所 解決できない場所（長すぎるなど）は ToolError で断る
 
-    解決の失敗は版と OS によって OSError か ValueError で来る 素のまま漏らすと、AI の渡した
-    変な文字 1 つで、断りの文面が AI へ返らない（#515）
+    解決の失敗は版と OS によって OSError か ValueError で来る リンクが輪になっていると、
+    Python 3.12 は RuntimeError を出す（#563 の CodeRabbit と Sourcery の指摘） 素のまま漏らすと、
+    AI の渡した変な文字 1 つで、断りの文面が AI へ返らない（#515）
     """
     try:
         return candidate.resolve()
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RuntimeError) as exc:
         raise ToolError(f"場所として読めません: {candidate} ({exc})") from exc
+
+
+def _resolved_or_as_is(path: Path) -> Path:
+    """元の素材の場所を解決する 解決できなければそのまま（比べはファイルの ID でも行う）"""
+    try:
+        return path.resolve()
+    except (OSError, ValueError, RuntimeError):
+        return path
+
+
+def _is_dir(path: Path) -> bool:
+    """フォルダか 見られない場所（長すぎる名前など）は ToolError で断る
+
+    Linux の Python 3.12 は、解決が通った長すぎる名前でも ``is_dir`` が ENAMETOOLONG を出す
+    （#563 の CodeRabbit の指摘） 素のまま漏らすと、断りの文面が AI へ返らない
+    """
+    try:
+        return path.is_dir()
+    except (OSError, ValueError) as exc:
+        raise ToolError(f"場所として読めません: {path} ({exc})") from exc
+
+
+def _is_file(path: Path) -> bool:
+    """ファイルか 見られない場所は :func:`_is_dir` と同じく ToolError で断る"""
+    try:
+        return path.is_file()
+    except (OSError, ValueError) as exc:
+        raise ToolError(f"場所として読めません: {path} ({exc})") from exc
 
 
 def _key(path: Path) -> str:
@@ -386,8 +415,10 @@ def _same_file(path: Path, original: Path) -> bool:
     """
     try:
         return path.samefile(original)
-    # 途中に NUL を含む場所や Windows の長さの上限を超える場所は、OSError でなく ValueError で
-    # 来る 受けないと、AI が渡した変な文字 1 つで確かめが ToolError でない例外で止まる（#515）
-    # そういう場所はどのファイルも指さないので、同じではない
-    except (OSError, ValueError):
+    except OSError:
         return False
+    # Windows の長さの上限を超える場所は ValueError で来る（#515） 同じではないと見なして
+    # 通すと、確かめを抜けた後の書く所で素の例外になるので、読めない場所として断る
+    # （#563 の Sourcery の指摘）
+    except ValueError as exc:
+        raise ToolError(f"場所として読めません: {path} ({exc})") from exc

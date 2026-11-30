@@ -51,6 +51,16 @@ def test_broken_ymm4_items_map_without_an_error() -> None:
     assert leaks == [], f"{len(leaks)} 件漏れた 例: {sorted(set(leaks))[:5]}"
 
 
+def test_an_item_that_is_not_a_dict_is_recorded_and_skipped() -> None:
+    """辞書でない項目を黙って捨てると、互換の報告に残らず、置いたはずの物が無い理由が分からない
+    捨てるのはその 1 つだけで、同じテンプレートの正常なアイテムは置く（#563 の CodeRabbit の指摘）
+    """
+    report = CompatibilityReport()
+    mapped = map_template([None, text_item()], report=report)  # type: ignore[list-item]  # 崩れた列を渡す試験
+    assert len(mapped) == 1
+    assert any("1 番目 NoneType" in name for name in report.missing)
+
+
 def test_broken_exo_values_map_without_an_error() -> None:
     """.exo の値の欄に崩れた文字を入れても、オブジェクトを写す所で例外にならない"""
     lines = SAMPLE.splitlines()

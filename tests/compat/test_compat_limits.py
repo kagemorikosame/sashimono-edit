@@ -55,16 +55,18 @@ class TestTemplates:
         original = zipfile.ZipExtFile.read
 
         def counted(self: zipfile.ZipExtFile, n: int | None = -1) -> bytes:
-            data = original(self, n)
-            read.append(len(data))
-            return data
+            # 読めた量でなく求めた量を見る 見出しを偽ると CRC の断りで読みが途中で止まり、
+            # 読めた量だけを数えると、上限なしの read() でも空のまま通る（#563 の
+            # CodeRabbit の指摘）
+            read.append(-1 if n is None else n)
+            return original(self, n)
 
         monkeypatch.setattr(zipfile.ZipExtFile, "read", counted)
         with zipfile.ZipFile(path) as archive:
             archive.getinfo("catalog.json").file_size = 10
             with pytest.raises((OSError, zipfile.BadZipFile)):
                 limits.read_member(archive, "catalog.json")
-        assert sum(read) <= small_limit + 1
+        assert read and all(0 < n <= small_limit + 1 for n in read)
 
     def test_a_plain_json_over_the_limit_is_refused(self, tmp_path: Path, small_limit: int) -> None:
         # 古い書き方（ZIP でない JSON）にも同じ上限が掛からないと、そちらから同じ穴が開く

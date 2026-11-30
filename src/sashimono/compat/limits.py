@@ -18,6 +18,8 @@ import errno
 import zipfile
 from pathlib import Path
 
+from sashimono.core.io.bounded import read_bounded
+
 __all__ = ["FILE_LIMIT", "read_limited", "read_member"]
 
 #: 1 つのファイル（ZIP なら展開した中身 1 つ）の上限
@@ -36,7 +38,7 @@ def read_limited(path: Path, limit: int | None = None) -> bytes:
     """
     bound = FILE_LIMIT if limit is None else limit
     with Path(path).open("rb") as reader:
-        data = reader.read(bound + 1)
+        data = read_bounded(reader, bound)
     if len(data) > bound:
         raise _too_large(str(path), bound)
     return data
@@ -52,7 +54,7 @@ def read_member(archive: zipfile.ZipFile, name: str, limit: int | None = None) -
     if archive.getinfo(name).file_size > bound:
         raise _too_large(name, bound)
     with archive.open(name) as reader:
-        data = reader.read(bound + 1)
+        data = read_bounded(reader, bound)
     if len(data) > bound:
         raise _too_large(name, bound)
     return data

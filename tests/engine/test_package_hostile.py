@@ -28,7 +28,12 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
-from sashimono.core.io.serialize import PROJECT_SIZE_LIMIT, load_project, project_to_dict
+from sashimono.core.io.serialize import (
+    PROJECT_SIZE_LIMIT,
+    load_project,
+    project_to_dict,
+    save_project,
+)
 from sashimono.core.model import Project
 from sashimono.engine.package import archive
 from sashimono.engine.package.archive import (
@@ -51,7 +56,8 @@ _MEDIA = bytes(range(256)) * 16
 
 
 def _project_bytes(name: str = "細工の試験") -> bytes:
-    return json.dumps(project_to_dict(Project.create(name=name)), ensure_ascii=False).encode()
+    # 名前に対になっていないサロゲートを入れる試験があるので、ASCII へ逃がして書く
+    return json.dumps(project_to_dict(Project.create(name=name))).encode()
 
 
 def _listed(path: str, data: bytes) -> dict[str, Any]:
@@ -65,10 +71,12 @@ def _package(
     manifest: bytes | None = None,
     compression: int = zipfile.ZIP_STORED,
     name: str = "細工の試験",
+    members: dict[str, bytes] | None = None,
 ) -> bytes:
     """素材 1 つと空の作品を入れた、正しく開けるパッケージのバイト列
 
     ``change`` で目録を書き換え、``manifest`` で目録のバイト列そのものを差し替える
+    ``members`` は ZIP に足す中身（目録に細工した名前を、実際の中身としても入れる）
     """
     body = _project_bytes(name) if project is None else project
     listed = {
@@ -86,6 +94,8 @@ def _package(
         zipped.writestr("manifest.json", json.dumps(listed) if manifest is None else manifest)
         zipped.writestr(PROJECT_ENTRY, body)
         zipped.writestr("media/0001.mp4", _MEDIA)
+        for member, data in (members or {}).items():
+            zipped.writestr(member, data)
     return buffer.getvalue()
 
 
@@ -131,11 +141,22 @@ class _Place:
         if opened is None:
             assert added == set(), f"断ったのに残った: {sorted(added)}"
         else:
-            inside = str(opened.relative_to(self.base))
-            outside = [name for name in added if not name.startswith(inside)]
+            outside = [name for name in added if not _inside(self.base / name, opened)]
             assert outside == [], f"展開した先の外へ書いた: {outside}"
         # 書きかけの仮のフォルダを残さない 開き直すたびに置き場が増えていく
         assert not [path for path in self.root.iterdir() if path.name.endswith(".writing")]
+
+
+def _inside(path: Path, folder: Path) -> bool:
+    """``folder`` の中か 場所の要素で比べる（文字の頭で比べると「作品 (2)外」も中に見える）"""
+    return path.is_relative_to(folder) and path != folder
+
+
+def test_a_sibling_folder_is_not_inside(tmp_path: Path) -> None:
+    """文字の頭だけで比べると、展開した先の横の「細工の試験 (2)外」へ書く実装を見逃す"""
+    opened = tmp_path / "展開" / "細工の試験 (2)"
+    assert _inside(opened / "media" / "0001.mp4", opened)
+    assert not _inside(tmp_path / "展開" / "細工の試験 (2)外" / "漏れ.sme", opened)
 
 
 class _Sample(bytes):
@@ -247,12 +268,29 @@ class TestCraftedManifest:
             entry = _listed(path, _MEDIA)
             listed["entries"] = [*listed["entries"], entry] if extra else [entry]
 
-        place = _Place(tmp_path, _package(change=change))
+        # 細工した名前を実際の中身としても入れる 入れないと、展開の前の「中身が足りない」で
+        # 断られ、名前の照らしが外れても試験が通る（#563 の Sourcery の指摘） 既にある名前と
+        # 重なる物は入れない（ZIP に同じ名前が 2 つできる）
+        taken = {"manifest.json", PROJECT_ENTRY, "media/0001.mp4"}
+        members = {} if path in taken else {path: _MEDIA}
+        place = _Place(tmp_path, _package(change=change, members=members))
         place.check_untouched(place.open())
 
     @pytest.mark.parametrize(
         "name",
-        ["..", "../../外", "C:\\Windows", "\\\\server\\share", "CON", "nul.txt", "com1", " . ", ""],
+        [
+            "..",
+            "../../外",
+            "C:\\Windows",
+            "\\\\server\\share",
+            "CON",
+            "nul.txt",
+            "com1",
+            "LPT\u00b3",
+            " . ",
+            "",
+            "\ud800",
+        ],
     )
     def test_the_work_name_never_makes_an_odd_folder(self, tmp_path: Path, name: str) -> None:
         """作品の名前は展開したフォルダと作品のファイルの名前になる 細工した名前で展開先の外や
@@ -264,7 +302,9 @@ class TestCraftedManifest:
         place.check_untouched(opened)
         assert opened.parent == place.root
         stem = opened.name.split(".", 1)[0].rstrip(" ").casefold()
-        assert stem not in {"con", "prn", "aux", "nul", "com1", "lpt1"}
+        assert stem not in {"con", "prn", "aux", "nul", "com1", "lpt1", "lpt\u00b3"}
+        # 対になっていないサロゲートを名前に残すと、符号にできないファイルシステムで落ちる
+        assert not any("\ud800" <= character <= "\udfff" for character in opened.name)
 
 
 #: 圧縮した中身のうち、作品のファイルの中ほどの 1 バイトを壊す
@@ -352,6 +392,19 @@ def test_the_package_uses_the_same_project_limit() -> None:
     assert archive._PROJECT_LIMIT == PROJECT_SIZE_LIMIT
 
 
+def test_a_project_over_the_limit_is_refused(
+    tmp_path: Path, stored: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """上限を照らす所が外れると、巨大な作品をまるごと読んでメモリを使い切る 上限を見本の作品より
+    小さくして、展開せずに断り、書きかけも残さないことを見る（#563 の Sourcery の指摘）
+    """
+    monkeypatch.setattr(archive, "_PROJECT_LIMIT", 16)
+    place = _Place(tmp_path, stored)
+    with pytest.raises(PackageError, match="大きすぎます"):
+        open_package(place.package, place.root)
+    place.check_untouched(None)
+
+
 class TestEarlierWork:
     def test_opening_twice_keeps_the_first(self, tmp_path: Path, stored: bytes) -> None:
         """同じパッケージを 2 度開くと、前に展開して編集した作品を潰して、編集が消える"""
@@ -359,9 +412,12 @@ class TestEarlierWork:
         first = place.open()
         assert first is not None
         edited = first / "細工の試験.sme"
-        edited.write_text(edited.read_text(encoding="utf-8"), encoding="utf-8")
+        # 本当に編集する 読んだ物を書き戻すだけだと、2 度目の展開がパッケージの中身で
+        # 上書きしても同じバイト列になり、見逃す（#563 の CodeRabbit と Sourcery の指摘）
+        save_project(load_project(edited).renamed("編集した作品"), edited)
         kept = edited.read_bytes()
         second = place.open()
         assert second is not None and second != first
         assert edited.read_bytes() == kept
+        assert load_project(edited).name == "編集した作品"
         assert load_project(second / "細工の試験.sme").name == "細工の試験"

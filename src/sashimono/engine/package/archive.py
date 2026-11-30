@@ -35,6 +35,7 @@ from sashimono import __version__
 from sashimono.core.io.aliases import reserved_name
 from sashimono.core.io.archive_errors import ARCHIVE_ERRORS
 from sashimono.core.io.atomic import Expected, fill_atomic
+from sashimono.core.io.bounded import read_bounded
 from sashimono.core.io.serialize import (
     PROJECT_SIZE_LIMIT,
     SUFFIX,
@@ -800,7 +801,7 @@ def _bounded_read(zipped: zipfile.ZipFile, path: str, limit: int, label: str) ->
     if zipped.getinfo(path).file_size > limit:
         raise PackageError(f"パッケージの{label}が大きすぎます（{limit >> 20} MB まで）")
     with zipped.open(path) as reader:
-        data = reader.read(limit + 1)
+        data = read_bounded(reader, limit)
     if len(data) > limit:
         raise PackageError(f"パッケージの{label}が大きすぎます（{limit >> 20} MB まで）")
     return data
@@ -828,7 +829,11 @@ def _safe_folder_name(name: str) -> str:
     """作品の名前から、フォルダの名前に使える物を作る"""
     # 切り詰めた後にもう 1 度端を落とす 60 字目が点や空白だと、Windows が黙って落とし、
     # 作った名前と置いた名前が食い違う
-    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip(" .")[:60].strip(" .")
+    # 対になっていないサロゲート（目録の JSON の ``\ud800``）も落とす 残すと、名前を符号に
+    # できないファイルシステムで、場所を見るだけで UnicodeEncodeError が漏れる（#563 の
+    # Sourcery の指摘）
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f\ud800-\udfff]', "_", name)
+    cleaned = cleaned.strip(" .")[:60].strip(" .")
     if reserved_name(cleaned):
         # 目録の作品の名前は細工できる CON や NUL（``CON.sme`` も）は Windows 10 までは機器を
         # 指すので、展開した作品を書けずに断るか、機器へ書く（#515）

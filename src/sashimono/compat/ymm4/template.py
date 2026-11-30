@@ -322,6 +322,12 @@ def map_template(
     with reporting(log):
         # 読み込み（:func:`_template_of`）も辞書でない物を除くが、AI の道具や試験は列を直に
         # 渡す 除かずに渡すと、1 つの崩れた項目で同じテンプレートの全部が読めなくなる（#515）
+        # 除いた物は黙って捨てず、何番目の何を除いたかを記録に残す（#563 の CodeRabbit の指摘）
+        for number, item in enumerate(items, start=1):
+            if not isinstance(item, dict):
+                log.note_missing(
+                    f"YMM4 のアイテムとして読めない項目（{number} 番目 {type(item).__name__}）"
+                )
         return _map_items([item for item in items if isinstance(item, dict)], log)
 
 

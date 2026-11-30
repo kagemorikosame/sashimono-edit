@@ -17,12 +17,20 @@ import contextlib
 import json
 import uuid
 from pathlib import Path
+from typing import Any
 
 import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
-from sashimono.core.io import ProjectFileError, load_project, project_to_dict, serialize
+from sashimono.core.io import (
+    ProjectFileError,
+    bounded,
+    load_project,
+    project_to_dict,
+    save_project,
+    serialize,
+)
 from sashimono.core.model import Project
 
 _SETTINGS = settings(
@@ -127,3 +135,62 @@ class TestFoundHoles:
         # ちょうど上限なら開ける 上限の比べ方を 1 つ取り違えると、上限ちょうどの作品を断る
         monkeypatch.setattr(serialize, "PROJECT_SIZE_LIMIT", len(source))
         assert load_project(path).name
+
+    def test_a_huge_file_is_read_only_up_to_the_limit(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """上限を見る前にまるごと読むと、巨大なファイルを開くだけでメモリを使い切る 上限を 1 度の
+        read で求めても、小さな作品で上限の領域を取りに行き、メモリの少ない機械で落ちる
+        求めた量と読めた量を数え、どちらも上限の 1 つ先で止まることを見る（#563 の指摘）
+        """
+        path = tmp_path / "巨大.sme"
+        path.write_bytes(b" " * 100_000)
+        limit = 1000
+        monkeypatch.setattr(serialize, "PROJECT_SIZE_LIMIT", limit)
+        monkeypatch.setattr(bounded, "CHUNK", 64)
+        asked: list[int] = []
+        got: list[int] = []
+        original = Path.open
+
+        class Counted:
+            """開いたファイルの読みを数える包み"""
+
+            def __init__(self, handle: Any) -> None:
+                self._handle = handle
+
+            def __enter__(self) -> Counted:
+                return self
+
+            def __exit__(self, *_exc: object) -> None:
+                self._handle.close()
+
+            def read(self, size: int = -1) -> bytes:
+                asked.append(size)
+                data: bytes = self._handle.read(size)
+                got.append(len(data))
+                return data
+
+        def counted_open(self: Path, *args: Any, **kwargs: Any) -> Any:
+            handle = original(self, *args, **kwargs)
+            return Counted(handle) if self == path else handle
+
+        monkeypatch.setattr(Path, "open", counted_open)
+        with pytest.raises(ProjectFileError, match="大きすぎる"):
+            load_project(path)
+        assert asked and all(0 < size <= 64 for size in asked)
+        assert sum(got) == limit + 1
+
+    def test_a_project_over_the_limit_is_not_saved(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rich_project: Project
+    ) -> None:
+        """開くときの上限を超える作品を書くと、保存は通っても次に開けず、置き換えた前の版も残らない
+        書く前に断り、前のファイルには触らない（#563 の CodeRabbit の指摘）
+        """
+        path = tmp_path / "作品.sme"
+        save_project(rich_project, path)
+        before = path.read_bytes()
+        monkeypatch.setattr(serialize, "PROJECT_SIZE_LIMIT", len(before) // 2)
+        with pytest.raises(OSError, match="大きすぎる"):
+            save_project(rich_project.renamed("大きくした"), path)
+        assert path.read_bytes() == before
+        assert [item.name for item in tmp_path.iterdir()] == ["作品.sme"]

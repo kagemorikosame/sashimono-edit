@@ -67,6 +67,9 @@ _RESERVED_NAMES = frozenset(
     {"CON", "PRN", "AUX", "NUL"}
     | {f"COM{number}" for number in range(10)}
     | {f"LPT{number}" for number in range(10)}
+    # 上付きの数字（¹ ² ³）も Windows は機器の名前として取っておく（#563 の CodeRabbit と
+    # Sourcery の指摘） upper は上付きの数字を変えないので、そのまま並べる
+    | {f"{head}{digit}" for head in ("COM", "LPT") for digit in "¹²³"}
 )
 
 

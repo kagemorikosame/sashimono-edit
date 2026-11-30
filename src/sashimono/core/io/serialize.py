@@ -10,6 +10,7 @@ JSON にしているのは、外部ツールと AI エージェントから素�
 
 from __future__ import annotations
 
+import errno
 import json
 import math
 import os
@@ -22,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from sashimono.core.io.atomic import Expected, copy_atomic, write_atomic
+from sashimono.core.io.bounded import read_bounded
 from sashimono.core.model import (
     AnimatedValue,
     AudioStreamInfo,
@@ -1210,7 +1212,19 @@ def save_project(
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     base = (relative_to or path.parent).resolve() if relative else None
-    write_atomic(path, json_text(project_to_dict(project, base=base)), durable=True, expect=expect)
+    text = json_text(project_to_dict(project, base=base))
+    size = len(text.encode("utf-8", "surrogatepass"))
+    if size > PROJECT_SIZE_LIMIT:
+        # 開くときの上限を超える作品を書くと、保存は通っても次に開けない 置き換えるので前に
+        # 保存した版も残らず、作品を失う 書く前に断り、前のファイルには触らない（#563 の
+        # CodeRabbit の指摘） 書けないときの約束（OSError）に合わせる
+        raise OSError(
+            errno.EFBIG,
+            f"作品が大きすぎるので保存しません（{PROJECT_SIZE_LIMIT >> 20} MB まで"
+            f"、この作品は {size >> 20} MB） 開くときの上限を超えると、次に開けなくなります",
+            str(path),
+        )
+    write_atomic(path, text, durable=True, expect=expect)
 
 
 #: 形式を上げる前の写しに足す尻（``名前.sme.bak``）
@@ -1266,9 +1280,8 @@ def load_project(path: Path, *, relative_first: bool = False) -> Project:
     limit = PROJECT_SIZE_LIMIT
     try:
         with path.open("rb") as reader:
-            # 大きさは先に見ず、上限の 1 つ先までだけ読む 見てから読むまでの間に伸ばされても、
-            # それ以上は手元に置かない
-            raw = reader.read(limit + 1)
+            # 大きさは先に見ず、上限の 1 つ先までだけ読む（:mod:`.bounded`）
+            raw = read_bounded(reader, limit)
     except OSError as exc:
         raise ProjectFileError(f"プロジェクトファイルを開けない: {path}") from exc
     if len(raw) > limit:

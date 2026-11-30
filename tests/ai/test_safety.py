@@ -641,6 +641,48 @@ class TestHostilePlaces:
                 continue
             assert resolved.parent == folder.resolve()
 
+    @pytest.mark.parametrize(
+        ("method", "error"),
+        [
+            # Python 3.12 はリンクが輪になっていると resolve で RuntimeError を出す
+            pytest.param("resolve", RuntimeError("Symlink loop"), id="リンクの輪"),
+            # Linux の Python 3.12 は長すぎる名前で is_dir と is_file が ENAMETOOLONG を出す
+            pytest.param("is_dir", OSError(36, "File name too long"), id="is_dir の長すぎる名前"),
+            pytest.param("is_file", OSError(36, "File name too long"), id="is_file の長すぎる名前"),
+        ],
+    )
+    def test_errors_from_looking_at_the_place_are_tool_errors(
+        self,
+        places: tuple[FakeHost, Path, Path],
+        monkeypatch: pytest.MonkeyPatch,
+        method: str,
+        error: Exception,
+    ) -> None:
+        """版と OS によって場所を見る所が出す例外が違う 素のまま漏れると、断りの文面が AI へ
+        返らない（#563 の CodeRabbit と Sourcery の指摘） ここで起こせない OS と版の例外を、
+        場所を見る所に差し込んで確かめる
+        """
+        host, _original, _base = places
+        assert host.saved_at is not None
+        raw = str(host.saved_at.parent / "輪" / "a.sme")
+        original = getattr(Path, method)
+
+        def failing(self: Path, *args: Any, **kwargs: Any) -> Any:
+            if "輪" in self.parts:
+                raise error
+            return original(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, method, failing)
+        # フォルダかを見るのは書く確かめだけ ファイルかを見るのは調べる・開くの確かめだけ
+        checks = {
+            "resolve": (writable_path, readable_output, openable_project),
+            "is_dir": (writable_path,),
+            "is_file": (readable_output, openable_project),
+        }[method]
+        for check in checks:
+            with pytest.raises(ToolError, match="場所として読めません"):
+                check(host, raw)
+
     def test_reading_and_opening_stay_in_the_same_two_folders(
         self, places: tuple[FakeHost, Path, Path]
     ) -> None:
