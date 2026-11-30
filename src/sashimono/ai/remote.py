@@ -140,14 +140,16 @@ class RemoteAccess:
         if not supported():
             return "外の AI からの接続は、今は Windows だけで使えます"
         try:
-            server = PipeServer(self._handle, name=self._name)
-            server.start()
+            # 受け口は作り直さず使い回す 前に切った時の接続が残っていれば、開き直す前に
+            # 終わりを待てる（別の物にすると、残った接続のせいで最初の 1 本を作れない）
+            if self._server is None:
+                self._server = PipeServer(self._handle, name=self._name)
+            self._server.start()
         except PipeError as exc:
             return str(exc)
-        self._server = server
         return ""
 
     def close(self) -> None:
-        server, self._server = self._server, None
-        if server is not None:
-            server.stop()
+        """受け付けをやめる 画面のスレッドから呼ぶので、答えを作っている接続は待たない"""
+        if self._server is not None:
+            self._server.stop()

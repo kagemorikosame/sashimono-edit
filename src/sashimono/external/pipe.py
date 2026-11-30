@@ -28,6 +28,7 @@ Qt を読まない ``--mcp`` の子もここを使う（:mod:`sashimono.external
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import json
 import struct
@@ -70,6 +71,8 @@ WRITE_TIMEOUT = 60.0
 #: （ブリッジが編集画面のスレッドで順に動かす） 送る前の確かめを待つ呼び出しがあっても、
 #: ほかの道具の答えが返るよう少し多めに取る
 MAX_CLIENTS = 8
+#: 受け口を開き直すとき、前に止めた時の接続が終わるのを待つ上限（秒）
+LEFTOVER_TIMEOUT = 5.0
 #: アプリが別の呼び出しの答えを書いている間、``--mcp`` の側が空きを待つ上限（秒）
 CONNECT_TIMEOUT = 5.0
 
@@ -432,13 +435,26 @@ def server_is_same_user(handle: int) -> bool:
 
 
 def _encode(message: object, limit: int) -> bytes:
-    body = json.dumps(message, ensure_ascii=False).encode("utf-8")
+    body = dump_json(message)
     if len(body) > limit:
         raise PipeError(
             f"1 通が大きすぎます（{len(body)} バイト 上限 {limit} バイト）"
             " offset と limit、言葉や時刻で絞ってください"
         )
     return _HEADER.pack(len(body)) + body
+
+
+def dump_json(message: object) -> bytes:
+    """JSON の UTF-8 のバイト列 単独のサロゲートを含む文字も送れる形にする
+
+    効果の値には読めないバイトを持つ文字（surrogateescape）が入りうる そのまま UTF-8 にすると
+    投げて、1 通が届かずに接続が切れる その時だけ全部を ``\\uXXXX`` で書く（ふだんの日本語は
+    そのまま書く） 上限は書いた後のバイト数で見る
+    """
+    try:
+        return json.dumps(message, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError:
+        return json.dumps(message).encode("ascii")
 
 
 def _decode(body: bytes) -> dict[str, Any]:
@@ -490,6 +506,8 @@ class PipeServer:
         #: 作ったまま繋がるのを待っているパイプ 止めるときに閉じる
         self._listening: int | None = None
         self._clients: set[threading.Thread] = set()
+        #: 止めたか 止めた後に出来上がった答えは送らない（切る前の問いの結果が後から外へ出ない）
+        self._stopped = threading.Event()
         sid = current_user_sid()
         self._descriptor = _LPVOID()
         if not _ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -509,7 +527,11 @@ class PipeServer:
         """受け付けを始める 最初のパイプはここで作るので、名前が先にあればここで投げる"""
         if self.running:
             return
+        # 前に止めた時の接続が残っていると、最初の 1 本の印（FIRST_PIPE_INSTANCE）で作れない
+        # 止める前にブリッジを中断してあれば答えはすぐ返るので、少しだけ待つ
+        self.wait_clients(LEFTOVER_TIMEOUT)
         first = self._create(first=True)
+        self._stopped.clear()
         _ResetEvent(self._stop_event)
         self._listening = first
         self._thread = threading.Thread(
@@ -518,22 +540,30 @@ class PipeServer:
         self._thread.start()
 
     def stop(self, timeout: float = 5.0) -> None:
-        """受け付けをやめる 答えを待っている接続（送る前の確かめなど）は待たない
+        """受け付けをやめる 待つのは受け付けのスレッドだけで、答えを作っている接続は待たない
 
-        待っている呼び出しはブリッジの中で答えを待ち続けるが、答えはもう誰にも届かない
-        アプリを閉じるときはブリッジを中断させる（:meth:`~sashimono.ai.bridge.EditorBridge.cancel`）
+        画面のスレッドから呼ぶので、送る前の確かめを待つ接続を待つと画面が止まる 答えを
+        作っている接続は、出来上がっても答えを送らずに閉じる 呼ぶ側は先にブリッジを中断させる
+        （:meth:`~sashimono.ai.bridge.EditorBridge.cancel`） 残った接続の終わりを待つのは
+        :meth:`wait_clients`
         """
         thread = self._thread
         if thread is None:
             return
+        self._stopped.set()
         _SetEvent(self._stop_event)
         thread.join(timeout)
+        self._thread = None
+
+    def wait_clients(self, timeout: float) -> bool:
+        """答えを作っている接続が終わるまで待つ 上限までに終われば真"""
+        deadline = time.monotonic() + timeout
         with self._lock:
             clients = list(self._clients)
-        deadline = time.monotonic() + timeout
         for client in clients:
             client.join(max(0.0, deadline - time.monotonic()))
-        self._thread = None
+        with self._lock:
+            return not self._clients
 
     def __del__(self) -> None:
         descriptor = getattr(self, "_descriptor", None)
@@ -551,8 +581,9 @@ class PipeServer:
             self.name,
             open_mode,
             _PIPE_TYPE_BYTE | _PIPE_READMODE_BYTE | _PIPE_WAIT | _PIPE_REJECT_REMOTE_CLIENTS,
-            # 数を多めに許すのは、答えを待つ接続の分 受ける数は _slots で絞る
-            self._max_clients + 1,
+            # 答えを作る接続（_slots の数）と、満員を断る 1 本と、次を待つ 1 本 少ないと満員の時に
+            # 次を待つパイプを作れず、受け付けのスレッドが終わって以後誰も繋がれない
+            self._max_clients + 2,
             _BUFFER,
             _BUFFER,
             0,
@@ -576,7 +607,10 @@ class PipeServer:
                 except _StoppedError:
                     return
                 except PipeError:
-                    # 繋ぐ途中で相手が消えた 次のパイプで待ち直す
+                    # 繋ぐ途中で相手が消えた 次のパイプで待ち直す 閉じた物は持ち物から外してから
+                    # 作る 作るのに失敗したとき、終わりの片付けが閉じた番号をもう 1 度閉じない
+                    with self._lock:
+                        self._listening = None
                     _CloseHandle(listening)
                     listening = self._create(first=False)
                     with self._lock:
@@ -589,7 +623,13 @@ class PipeServer:
                 with self._lock:
                     self._listening = listening
                 if not self._slots.acquire(blocking=False):
-                    self._refuse_busy(connected)
+                    # 断りも別のスレッドで返す 相手が送り終えるのを待つ間、次の接続を塞がない
+                    threading.Thread(
+                        target=self._refuse_busy,
+                        args=(connected,),
+                        name="sashimono-mcp-busy",
+                        daemon=True,
+                    ).start()
                     continue
                 client = threading.Thread(
                     target=self._serve, args=(connected,), name="sashimono-mcp-client", daemon=True
@@ -604,14 +644,19 @@ class PipeServer:
                 _CloseHandle(handle)
 
     def _refuse_busy(self, handle: int) -> None:
+        """満員の断りを返す 中身は動かさないが、送り終えるまでは読む 読まずに閉じると、相手の
+        送る所が切れて、断りの答えを受け取れない（アプリが居ないように見える）
+        """
         try:
-            self._send(
+            with contextlib.suppress(PipeError):
+                self._receive(handle)
+            self._answer(
                 handle,
                 reply_error(
                     "busy", "Sashimono Edit が別の問いに答えています 少し待って呼び直してください"
                 ),
             )
-        except (PipeError, _StoppedError):
+        except _StoppedError:
             pass
         finally:
             _CloseHandle(handle)
@@ -628,6 +673,9 @@ class PipeServer:
                 return
             try:
                 answer = self._handle(message)
+                if self._stopped.is_set():
+                    # 答えを作る間に止めた（設定を切った） 切った後に作品の中身を外へ出さない
+                    return
             except Exception as exc:
                 # 作りの誤り 答えを返してから投げ直す（記録の係が拾う） 返さないと、
                 # 外の AI が答えの来ない問いで待ち続ける
@@ -660,21 +708,27 @@ class PipeServer:
         self._write_all(handle, data)
 
     def _receive(self, handle: int) -> dict[str, Any]:
-        header = self._read_exactly(handle, _HEADER.size)
+        # 頭と中身で 1 つの期限 読むたびに上限を数え直すと、少しずつ送る相手に受け口を
+        # いつまでも占められる
+        deadline = time.monotonic() + self._read_timeout
+        header = self._read_exactly(handle, _HEADER.size, deadline)
         (size,) = _HEADER.unpack(header)
         if size > self._max_bytes:
             raise PipeError(f"1 通が大きすぎます（{size} バイト 上限 {self._max_bytes} バイト）")
-        return _decode(self._read_exactly(handle, size))
+        return _decode(self._read_exactly(handle, size, deadline))
 
-    def _read_exactly(self, handle: int, size: int) -> bytes:
+    def _read_exactly(self, handle: int, size: int, deadline: float) -> bytes:
         chunks = bytearray()
         while len(chunks) < size:
             want = min(size - len(chunks), _BUFFER)
             buffer = ctypes.create_string_buffer(want)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise PipeError("相手が時間内に 1 通を送り終えませんでした")
             got = self._wait_io(
                 handle,
                 partial(_ReadFile, handle, buffer, want, None),
-                self._read_timeout,
+                remaining,
             )
             if got == 0:
                 raise PipeError("相手が 1 通の途中で切れました")

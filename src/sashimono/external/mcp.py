@@ -21,7 +21,6 @@ import sys
 import threading
 import traceback
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import IO, Any, Protocol
 
@@ -34,6 +33,7 @@ __all__ = [
     "METHOD_NOT_FOUND",
     "PARSE_ERROR",
     "PROTOCOL_VERSIONS",
+    "SERVER_BUSY",
     "UNAVAILABLE",
     "Backend",
     "BackendError",
@@ -42,7 +42,9 @@ __all__ = [
 
 #: 受ける版 新しい順 頼まれた版を持っていればそれで答え、無ければ一番新しい版で答える
 #: （仕様の版の取り決め 相手が受けなければ相手が切る）
-PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+#: 2025-03-26 は束ねた要求（バッチ）を受けることを求めるが、ここは束を断るので出さない
+#: 頼まれたら一番新しい版で答える 束の無い版だけを出す
+PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2024-11-05")
 
 PARSE_ERROR = -32700
 INVALID_REQUEST = -32600
@@ -51,9 +53,16 @@ INVALID_PARAMS = -32602
 INTERNAL_ERROR = -32603
 #: アプリへ届かない（起動していない・設定が切・別のユーザー） JSON-RPC のサーバの誤りの帯
 UNAVAILABLE = -32002
+#: 答えを作っている道具の呼び出しが上限に達した 少し待てば受けられる
+SERVER_BUSY = -32000
 
-#: 道具の答えを並べて作る数 送る前の確かめを待つ物があっても、ほかが止まらないように
-_WORKERS = 4
+#: 同時に答えを作る道具の呼び出しの数 送る前の確かめを待つ物があっても、ほかが止まらない
+#: ように並べるが、上限を置かないと、答えの来ない呼び出しの引数を持ったまま積み上がる
+#: アプリの受け口が同時に受ける数（``pipe.MAX_CLIENTS``）と同じにする
+MAX_PENDING = 8
+#: 相手が標準入力を閉じた後、答えを作っている呼び出しを待つ上限（秒） アプリが答えないまま
+#: でも子を終わらせる 待つのは並べて送った呼び出しの答えを書き終えるため
+EOF_GRACE = 30.0
 
 
 class BackendError(Exception):
@@ -106,19 +115,53 @@ class McpServer:
         self._writer: IO[bytes] | None = None
         #: 初期化で繋がらなかった 答えを返したら終わる
         self._closing = False
+        self._slots = threading.BoundedSemaphore(MAX_PENDING)
+        #: 答えを作っている呼び出しの数 読み終えた後に待つ
+        self._active = 0
+        self._idle = threading.Condition()
 
     def serve(self, reader: IO[bytes], writer: IO[bytes]) -> int:
-        """読み終えるまで答える 終わりの番号を返す（初期化でアプリへ届かなければ 1）"""
+        """読み終えるまで答える 終わりの番号を返す（初期化でアプリへ届かなければ 1）
+
+        呼び出しの答えは子のスレッドが作る スレッドは裏の物（daemon）にしてあり、相手が
+        標準入力を閉じたら :data:`EOF_GRACE` だけ待って戻る アプリが答えないままでも、子の
+        プロセスは終われる
+        """
         self._writer = writer
-        with ThreadPoolExecutor(_WORKERS, thread_name_prefix="sashimono-mcp") as pool:
-            while not self._closing:
-                line = self._read_line(reader)
-                if line is None:
-                    break
-                if not line.strip():
-                    continue
-                self._dispatch(line, pool.submit)
+        while not self._closing:
+            line = self._read_line(reader)
+            if line is None:
+                break
+            if not line.strip():
+                continue
+            self._dispatch(line, self._submit)
+        with self._idle:
+            self._idle.wait_for(lambda: self._active == 0, EOF_GRACE)
         return 1 if self._closing else 0
+
+    def _submit(self, request_id: str | int, work: Callable[[], dict[str, Any]]) -> None:
+        if not self._slots.acquire(blocking=False):
+            self._error(
+                request_id,
+                SERVER_BUSY,
+                f"答えを作っている呼び出しが {MAX_PENDING} 件あります"
+                " 答えが返ってから呼び直してください",
+            )
+            return
+        with self._idle:
+            self._active += 1
+        threading.Thread(
+            target=self._run, args=(request_id, work), name="sashimono-mcp-call", daemon=True
+        ).start()
+
+    def _run(self, request_id: str | int, work: Callable[[], dict[str, Any]]) -> None:
+        try:
+            self._guard(request_id, work)
+        finally:
+            self._slots.release()
+            with self._idle:
+                self._active -= 1
+                self._idle.notify_all()
 
     def _read_line(self, reader: IO[bytes]) -> bytes | None:
         """1 行を読む 上限を越えた行は行の終わりまで読み捨て、断りを返して次へ進む"""
@@ -178,9 +221,9 @@ class McpServer:
         elif method == "ping":
             self._result(request_id, {})
         elif method == "tools/list":
-            submit(self._guard, request_id, self._list_tools)
+            submit(request_id, self._list_tools)
         elif method == "tools/call":
-            submit(self._guard, request_id, lambda: self._call_tool(params))
+            submit(request_id, lambda: self._call_tool(params))
         else:
             self._error(request_id, METHOD_NOT_FOUND, f"知らない method です: {method}")
 
@@ -241,7 +284,12 @@ class McpServer:
         if writer is None:
             return
         # 1 行 1 通なので、文の中の改行は JSON の \n にする（ensure_ascii を切っても変わらない）
-        data = json.dumps(message, ensure_ascii=False).encode("utf-8") + b"\n"
+        # 単独のサロゲート（JSON の \udcff で届いた id や、効果の値の読めないバイト）は UTF-8 に
+        # できない その時だけ全部を \uXXXX で書く 投げると答えが返らず会話が止まる
+        try:
+            data = json.dumps(message, ensure_ascii=False).encode("utf-8") + b"\n"
+        except UnicodeEncodeError:
+            data = json.dumps(message).encode("ascii") + b"\n"
         with self._write_lock:
             writer.write(data)
             writer.flush()

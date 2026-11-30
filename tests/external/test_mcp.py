@@ -19,6 +19,7 @@ from sashimono.external.mcp import (
     METHOD_NOT_FOUND,
     PARSE_ERROR,
     PROTOCOL_VERSIONS,
+    SERVER_BUSY,
     UNAVAILABLE,
     BackendError,
     McpServer,
@@ -88,6 +89,15 @@ class TestHandshake:
         assert result["capabilities"] == {"tools": {"listChanged": False}}
         assert result["serverInfo"]["name"] == "sashimono"
 
+    def test_the_batch_version_is_not_offered(self) -> None:
+        """2025-03-26 は束を受けることを求める 束を断るのにその版で答えると、
+        束で送った相手は答えを受け取れない
+        """
+        message = _request(1, "initialize", {"protocolVersion": "2025-03-26"})
+        _, replies = _serve([message], FakeBackend())
+        assert replies[0]["result"]["protocolVersion"] == PROTOCOL_VERSIONS[0]
+        assert "2025-03-26" not in PROTOCOL_VERSIONS
+
     def test_an_unknown_version_gets_the_newest(self) -> None:
         """知らない版をそのまま返すと、受けていない形で話すことになる"""
         message = _request(1, "initialize", {"protocolVersion": "1999-01-01"})
@@ -136,7 +146,10 @@ class TestTools:
         assert answers[2]["result"] == {"tools": [TOOL]}
         assert answers[3]["result"]["content"][0]["text"] == "読んだ"
         # 引数を省いたら空の object で呼ぶ（仕様では省ける）
-        assert backend.calls == [("get_project", {"a": 1}), ("get_project", {})]
+        # 2 つは別のスレッドで動くので、届いた順は決まらない
+        assert sorted(backend.calls, key=repr) == sorted(
+            [("get_project", {"a": 1}), ("get_project", {})], key=repr
+        )
 
     def test_an_unknown_tool_is_an_invalid_params_error(self) -> None:
         """知らない道具を結果として返すと、名前の誤りが道具の失敗に見える"""
@@ -245,6 +258,75 @@ def test_a_slow_call_does_not_hold_up_ping() -> None:
     out = Stream()
     McpServer(SlowBackend(), name="s", version="0").serve(io.BytesIO(raw), out)
     assert answered.is_set()
-    ids = [json.loads(line)["id"] for line in out.getvalue().splitlines()]
-    # ping は待っている呼び出しより先に答えている
-    assert ids == [1, 3, 2]
+    replies = [json.loads(line) for line in out.getvalue().splitlines()]
+    # ping は待っている呼び出しより先に、成功で答えている（断りの答えでも合図は立つので中身も見る）
+    assert [reply["id"] for reply in replies] == [1, 3, 2]
+    assert replies[1]["result"] == {}
+    assert replies[2]["result"]["content"][0]["text"] == "読んだ"
+
+
+def test_a_lone_surrogate_in_an_id_is_still_answered() -> None:
+    """UTF-8 にできない id で書く所が投げると、答えが返らず会話が止まる"""
+    # JSON の文字の中では \udcff と書いて届く（読むと単独のサロゲートになる）
+    raw = '{"jsonrpc": "2.0", "id": "\\udcffあ", "method": "ping"}\n'.encode()
+    out = io.BytesIO()
+    McpServer(FakeBackend(), name="s", version="0").serve(io.BytesIO(raw), out)
+    (reply,) = map(json.loads, out.getvalue().splitlines())
+    assert reply["id"] == "\udcffあ"
+    assert reply["result"] == {}
+
+
+def test_waiting_calls_are_capped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """上限が無いと、答えの来ない呼び出しの引数を持ったまま積み上がる 空いたらまた受ける"""
+    from sashimono.external import mcp
+
+    monkeypatch.setattr(mcp, "MAX_PENDING", 2)
+    release = threading.Event()
+
+    class SlowBackend(FakeBackend):
+        def call_tool(self, name: str, arguments: object) -> dict[str, Any]:
+            if name == "slow":
+                assert release.wait(30)
+            return super().call_tool(name, arguments)
+
+    class Stream(io.BytesIO):
+        def write(self, data: Any) -> int:
+            written = super().write(data)
+            if b'"id": 4' in bytes(data):
+                release.set()
+            return written
+
+    lines = [
+        INITIALIZE,
+        _request(2, "tools/call", {"name": "slow"}),
+        _request(3, "tools/call", {"name": "slow"}),
+        _request(4, "tools/call", {"name": "get_project"}),
+    ]
+    raw = b"".join(json.dumps(line).encode() + b"\n" for line in lines)
+    out = Stream()
+    McpServer(SlowBackend(), name="s", version="0").serve(io.BytesIO(raw), out)
+    answers = _by_id([json.loads(line) for line in out.getvalue().splitlines()])
+    assert answers[4]["error"]["code"] == SERVER_BUSY
+    assert "result" in answers[2] and "result" in answers[3]
+
+
+def test_a_hung_app_does_not_keep_the_child_alive(monkeypatch: pytest.MonkeyPatch) -> None:
+    """相手が標準入力を閉じても答えを待ち続けると、外の AI を閉じた後も子が残る"""
+    from sashimono.external import mcp
+
+    monkeypatch.setattr(mcp, "EOF_GRACE", 0.2)
+    never = threading.Event()
+
+    class HungBackend(FakeBackend):
+        def call_tool(self, name: str, arguments: object) -> dict[str, Any]:
+            never.wait(30)
+            return super().call_tool(name, arguments)
+
+    lines = [INITIALIZE, _request(2, "tools/call", {"name": "get_project"})]
+    raw = b"".join(json.dumps(line).encode() + b"\n" for line in lines)
+    out = io.BytesIO()
+    try:
+        assert McpServer(HungBackend(), name="s", version="0").serve(io.BytesIO(raw), out) == 0
+    finally:
+        never.set()
+    assert [json.loads(line)["id"] for line in out.getvalue().splitlines()] == [1]

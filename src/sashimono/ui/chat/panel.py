@@ -1006,6 +1006,13 @@ class ChatPanel(QWidget):
         external = self._external_bridge
         external.set_send_choices(preferences.send_choices())
         external.ask_each_call = preferences.ai_send_ask_each_call
+        if preferences.ai_external_access:
+            # 前に切ったときの中断を解いてから開く 解かないと、外の呼び出しがすべて断られる
+            external.resume()
+        else:
+            # 受け付けた呼び出しと送る前の確かめを畳んでから閉じる 畳まないと、切った後に
+            # 画面のスレッドで動いて答えが外へ出たり、送ってよいかの窓が出たりする
+            external.cancel()
         problem = self._remote.set_enabled(preferences.ai_external_access)
         if problem:
             # 開けなかった訳を出す 黙ると、設定を入れたのに外の AI から繋がらない訳が分からない
@@ -1304,8 +1311,9 @@ class ChatPanel(QWidget):
         self._timer.stop()
         # 外の AI の受け口を閉じ、答えを待っている呼び出しを放す 窓が消えた後に、見張りの
         # 時計の止まったブリッジで外の呼び出しが待ち続けないように
-        self._remote.close()
+        # 先に中断する 確かめを待つ呼び出しに答えを返させてから受け口を閉じる
         self._external_bridge.cancel()
+        self._remote.close()
         self._updater.stop()
         self._setup.cancel()
         if self._session is not None:

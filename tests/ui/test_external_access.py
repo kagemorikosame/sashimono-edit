@@ -11,6 +11,8 @@ from pathlib import Path
 import pytest
 from PySide6.QtWidgets import QApplication
 
+from sashimono.ai.host import ToolError
+from sashimono.ai.operations import find_operation
 from sashimono.ai.outbound import Outbound, SendAnswer, SendChoice, SendRequest
 from sashimono.core.model import MediaItem, Transcript
 from sashimono.external import pipe
@@ -159,3 +161,49 @@ def test_the_send_settings_reach_the_outside_bridge(panel: tuple[ChatPanel, str]
     preferences = Preferences(ai_send_files=SendChoice.ALLOW.value)
     widget.apply_preferences(preferences)
     assert widget._external_bridge.send_choices == preferences.send_choices()
+
+
+def test_turning_it_off_folds_waiting_calls_and_on_again_works(
+    panel: tuple[ChatPanel, str],
+) -> None:
+    """切っても受け付けた呼び出しが残ると、切った後に作品を読んで答えたり、送ってよいかの窓が出たりする
+    入れ直したときに畳みを解かないと、以後の外の呼び出しがすべて断られる
+    """
+    widget, name = panel
+    widget.apply_preferences(Preferences(ai_external_access=True))
+    widget.apply_preferences(Preferences(ai_external_access=False))
+    asked: list[SendRequest] = []
+
+    def answer(_parent: object, request: SendRequest) -> SendAnswer:
+        asked.append(request)
+        return SendAnswer.UNTIL_CLOSE
+
+    widget.ask_send = answer
+    operation = find_operation("get_project")
+    assert operation is not None
+    with pytest.raises(ToolError, match="中断"):
+        widget._external_bridge.invoke(operation, {})
+    widget._poll()
+    assert asked == []
+
+    widget.apply_preferences(Preferences(ai_external_access=True, ai_send_files="allow"))
+    box: dict[str, object] = {}
+    done = threading.Event()
+
+    def call() -> None:
+        try:
+            box["answer"] = pipe.request(
+                {"method": "tools/call", "params": {"name": "get_project", "arguments": {}}},
+                name=name,
+            )
+        finally:
+            done.set()
+
+    threading.Thread(target=call, daemon=True).start()
+    deadline = time.monotonic() + 60
+    while not done.is_set() and time.monotonic() < deadline:
+        widget._poll()
+        time.sleep(0.01)
+    reply = box["answer"]
+    assert isinstance(reply, dict)
+    assert reply["result"]["isError"] is False, reply

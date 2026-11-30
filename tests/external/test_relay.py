@@ -184,7 +184,11 @@ def test_the_mcp_flag_relays_to_the_app(app_pipe: tuple[str, list[dict[str, Any]
     assert replies[1]["result"]["serverInfo"]["name"] == "sashimono"
     assert replies[2]["result"]["tools"][0]["name"] == "get_project"
     assert replies[3]["result"]["content"][0]["text"] == "作品"
-    assert [message["method"] for message in seen] == ["hello", "tools/list", "tools/call"]
+    # hello は初期化の 1 回で、ほかより先（初期化に答えるまで次の行を読まない） 残りの 2 つは
+    # 別のスレッドで送るので、届く順は決まらない
+    methods = [message["method"] for message in seen]
+    assert methods[0] == "hello"
+    assert sorted(methods[1:]) == ["tools/call", "tools/list"]
 
 
 @pytest.mark.skipif(not pipe.supported(), reason="名前付きパイプは Windows だけ")
