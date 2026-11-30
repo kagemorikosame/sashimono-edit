@@ -14,6 +14,11 @@ from typing import Any
 
 import pytest
 
+# jsonschema は型の情報を持たない 型だけのために types-jsonschema を dev に足すより、使うのが
+# check_schema 1 つなので、ここだけ型を見ない
+from jsonschema import Draft202012Validator  # type: ignore[import-untyped]
+from openapi_spec_validator import validate
+
 from sashimono.ai.bridge import Approval, EditorBridge
 from sashimono.ai.contract import (
     ArgumentError,
@@ -448,8 +453,9 @@ def _schema_objects(node: object, path: str) -> list[tuple[str, dict[str, Any]]]
 def _check_openapi_31(document: dict[str, Any]) -> None:
     """OpenAPI 3.1 の文書として要る物がそろっているかを見る
 
-    仕様書の検査の道具（openapi-spec-validator）は依存に入れていないので、3.1 の決まりの
-    うち、ここで組む形が外しうる所を自分で見る 入っていれば、その道具でも全体を確かめる
+    全体は仕様書の検査の道具（openapi-spec-validator dev の依存）で 3.1 として確かめる
+    無い環境で飛ばさない 飛ばすと、仕様書として読めない文書でも試験が通り、気付けない
+    その前に、ここで組む形が外しうる所を自分でも見る（道具の文より何が違うかが読みやすい）
     """
     assert re.fullmatch(r"3\.1\.\d+", document["openapi"])
     info = document["info"]
@@ -465,10 +471,6 @@ def _check_openapi_31(document: dict[str, Any]) -> None:
             assert isinstance(schema, dict), path
     # operationId は文書の中で 1 つずつ 重なると型を作る道具がメソッドを上書きする
     assert len(set(ids)) == len(ids)
-    try:
-        from openapi_spec_validator import validate  # type: ignore[import-not-found]
-    except ImportError:
-        return
     validate(document)
 
 
@@ -500,9 +502,8 @@ class TestOpenApi:
     def test_every_schema_is_valid_json_schema(self) -> None:
         # OpenAPI 3.1 の Schema Object は JSON Schema 2020-12 そのもの 通らない物があると、
         # FastAPI が仕様書を作る所か、要求を確かめる所で落ちる
-        jsonschema = pytest.importorskip("jsonschema", reason="AI 連携の部品と一緒に入る")
         for operation in OPERATIONS:
-            jsonschema.Draft202012Validator.check_schema(operation.schema)
+            Draft202012Validator.check_schema(operation.schema)
 
     def test_a_document_can_be_built_from_the_specs(self) -> None:
         """仕様書の 1 本は操作 1 つ スキーマをそのまま本文に入れて組めることを見る
