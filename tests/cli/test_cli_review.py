@@ -350,3 +350,64 @@ class TestALeftoverThatCannotBePutBack:
         outcome = cli("new", made, "--overwrite")
         assert outcome.status == "io_error"
         assert not made.exists()
+
+
+class _UnreadableEntry:
+    """並べられたが、中を調べると失敗する候補（権限・EIO） 消えたのではない"""
+
+    def __init__(self, path: Path) -> None:
+        self.path = str(path)
+        self.name = path.name
+
+    def is_symlink(self) -> bool:
+        return False
+
+    def is_file(self, *, follow_symlinks: bool = True) -> bool:
+        del follow_symlinks
+        raise OSError(5, "入出力の失敗（EIO）")
+
+    def stat(self, *, follow_symlinks: bool = True) -> object:
+        del follow_symlinks
+        raise OSError(5, "入出力の失敗（EIO）")
+
+
+class _Listing:
+    def __init__(self, entries: list[_UnreadableEntry]) -> None:
+        self.entries = entries
+
+    def __enter__(self) -> list[_UnreadableEntry]:
+        return self.entries
+
+    def __exit__(self, *_exc: object) -> None:
+        return None
+
+
+class TestACandidateThatCannotBeExamined:
+    """PR #565 の 4 回目の指摘 消えた以外の調べの失敗を「退けた物は無い」と読まない"""
+
+    def test_new_does_not_write_when_a_candidate_cannot_be_examined(
+        self, cli: Run, made: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """候補を調べられないのを飛ばすと、候補が 1 つのとき空の名前へ新しい作品を書く"""
+        aside = _aside(made)
+        monkeypatch.setattr(os, "scandir", lambda _folder: _Listing([_UnreadableEntry(aside)]))
+        outcome = cli("new", made, "--overwrite")
+        assert outcome.status == "io_error", outcome.message
+        assert str(aside) in outcome.message
+        assert not made.exists()
+
+    def test_a_name_that_cannot_be_examined_is_not_read_as_empty(
+        self, made: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # lexists は調べの失敗も「無い」と答える それで戻しに行くと、見えないだけの作品の前へ
+        # 古い物を戻そうとする
+        real = Path.lstat
+
+        def denied(self: Path) -> os.stat_result:
+            if self == made:
+                raise PermissionError("見る権限が無い")
+            return real(self)
+
+        monkeypatch.setattr(Path, "lstat", denied)
+        with pytest.raises(atomic.AsideRestoreError):
+            atomic.find_aside(made)

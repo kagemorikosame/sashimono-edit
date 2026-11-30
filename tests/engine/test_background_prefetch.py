@@ -171,31 +171,32 @@ class TestWhatItHandsOver:
         # 取り違えたら気付けるように、2 つのコマは別の絵であることも押さえる
         assert not np.array_equal(first, later)
 
-    def test_an_edit_hides_the_old_frames_at_once(
+    def test_an_edit_never_hands_over_an_old_frame(
         self, screen_context: OffscreenGLContext, screen: _Screen
     ) -> None:
-        """編集したその場で、古い絵は出さなくなる
+        """編集したその場から、出せる絵はどれも直した後の絵 古い絵は 1 枚も出さない
 
-        走り係が頼みを受け取るのを待ってから外すと、その間の描き直しで
-        直す前の絵が出る
+        走り係が頼みを受け取るのを待ってから外すと、その間の描き直しで直す前の絵が出る
+        貯めた絵が空かは見ない 走り係は直した後の絵をすぐ描いて載せるので、空かどうかは
+        走り係の進み具合で変わり、混んだ CI で揺れた（PR #565 の CodeRabbit の指摘）
         """
         background = _start(_gray_project(0.5), screen_context, 4)
         try:
             _wait_until(lambda: len(background.cached) == 4)
             edited = _gray_project(0.8)
+            expected = {frame: screen.direct(frame, edited) for frame in range(4)}
             background.set_project(edited, Invalidation.all())
-            assert background.cached == frozenset(), "編集の後も古い絵を出せるまま残っている"
-            # 走り係は直した後の絵をすぐ描き始めるので、混んでいない時はここで新しい絵がもう
-            # 出せることがある（並べて走らせた CI で 204 の灰色 直した後の絵が出て揺れた）
-            # 見たいのは古い絵を出さないことなので、出たなら直した後の絵であることを見る
-            early = screen.shown(background, 0)
-            assert early is None or np.array_equal(early, screen.direct(0, edited))
+            # 直した直後 出せる物があれば、どれも直した後の絵
+            for frame in range(4):
+                early = screen.shown(background, frame)
+                assert early is None or np.array_equal(early, expected[frame]), frame
             _wait_until(lambda: len(background.cached) == 4)
-            shown = screen.shown(background, 2)
+            # 貯め直した後 4 枚とも直した後の絵
+            later = {frame: screen.shown(background, frame) for frame in range(4)}
         finally:
             background.close()
-        assert shown is not None
-        assert np.array_equal(shown, screen.direct(2, edited))
+        for frame, shown in later.items():
+            assert shown is not None and np.array_equal(shown, expected[frame]), frame
 
     def test_a_frame_drawn_across_an_edit_is_not_handed_over(
         self,

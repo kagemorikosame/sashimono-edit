@@ -671,6 +671,18 @@ relay_pyz = PYZ(relay.pure)
 """
 
 
+#: spec の exe の版情報の 1 行
+_VERSION_LINE = re.compile(r"^    version=(.+),$", re.M)
+
+
+def _literal(text: str) -> object:
+    """Python の値の書き方を読む 読めなければ None"""
+    try:
+        return ast.literal_eval(text)
+    except (ValueError, SyntaxError):
+        return None
+
+
 def with_cli_executable(spec: str, cli_version: Path, relay: Path = RELAY_SCRIPT) -> str:
     """PyInstaller が作った spec に、端末用の exe（中継役）を足す
 
@@ -695,10 +707,12 @@ def with_cli_executable(spec: str, cli_version: Path, relay: Path = RELAY_SCRIPT
         if cli.count(old) != 1:
             raise ValueError(f"spec の exe の組み立てに {old!r} が 1 つだけ無い")
         cli = cli.replace(old, new)
-    version = re.search(r"version='([^']*)',", cli)
-    if version is None:
+    # 値は Python の文字の書き方（PyInstaller は %r で書く）で読む 引用符を決め打ちにすると、
+    # アポストロフィを含む場所（O'Connor）では二重引用符で書かれて見つけられない
+    version = _VERSION_LINE.search(cli)
+    if version is None or not isinstance(_literal(version.group(1)), str):
         raise ValueError("spec の exe の組み立てに版情報（version=）が無い")
-    cli = cli.replace(version.group(0), f"version={cli_version.as_posix()!r},")
+    cli = cli.replace(version.group(0), f"    version={cli_version.as_posix()!r},")
     collect = "coll = COLLECT(\n    exe,\n    a.binaries,\n    a.datas,\n"
     if spec.count(collect) != 1:
         raise ValueError("spec に exe を入れる COLLECT が無い")

@@ -283,8 +283,10 @@ def _start_editor(arguments: list[str]) -> int:
 
     # 段の数 作品を渡されたときだけ「作品を開いています」の段がある
     steps = 3 if len(arguments) > 1 else 2
+    #: 起動の引数の作品を開けなかった訳 窓のアプリは標準エラーを読めないので、窓が出た後に出す
+    problems: list[str] = []
     with showing_splash(application, choices, steps=steps) as splash:
-        window = _open_editor(application, arguments, splash, choices)
+        window = _open_editor(application, arguments, splash, choices, problems)
     # 窓が出たことを入れ替え係へ知らせる 知らせないと、入れたばかりの版が起動できなかった
     # ものとして前の版へ戻される（入れ替え係が起こしたときだけ書く）
     from sashimono.ui.updates import STARTUP_DELAY_MS
@@ -294,6 +296,9 @@ def _start_editor(arguments: list[str]) -> int:
     # 窓が描かれてから尋ねる 先に尋ねると、何のソフトの話かが分からない 起動画面はもう閉じて
     # いる（確かめの窓を起動画面が隠さない）
     QTimer.singleShot(0, window.offer_recovery)
+    for problem in problems:
+        # 起動画面を閉じた後に出す 先に出すと起動画面の後ろに隠れて、閉じるまで編集画面も出ない
+        QTimer.singleShot(0, lambda text=problem: window.warn_on_start(text))
     if window.project_path is not None:
         # 渡された作品の素材が見つからなければ知らせる（#447 〔開く…〕と同じ）
         QTimer.singleShot(0, lambda: window.show_missing_media(only_if_missing=True))
@@ -308,6 +313,7 @@ def _open_editor(
     arguments: list[str],
     splash: StartupSplash,
     choices: SplashChoices,
+    problems: list[str],
 ) -> MainWindow:
     """起動画面を出したまま編集画面の部品を読み、作品を開き、編集画面を出す
 
@@ -344,9 +350,13 @@ def _open_editor(
                 Path(arguments[1]), relative_first=preferences.media_relative_first
             )
             path = Path(arguments[1])
-        except (ProjectFileError, OSError) as exc:
-            # 退けた作品を戻せないとき（AsideRestoreError）も、空の作品で起こして理由を残す
+        except ProjectFileError as exc:
             print(f"プロジェクトを開けない: {exc}", file=sys.stderr)
+        except OSError as exc:
+            # 退けた作品を戻せない（AsideRestoreError）・調べられない 空の作品で起こし、
+            # 退けた場所の入った訳を窓でも出す 標準エラーだけだと、配る exe では誰も読めない
+            print(f"プロジェクトを開けない: {exc}", file=sys.stderr)
+            problems.append(f"{Path(arguments[1]).name} を開けませんでした\n{exc}")
 
     splash.step(STEP_WINDOW)
     window = MainWindow(project, path=path)

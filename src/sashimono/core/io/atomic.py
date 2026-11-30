@@ -557,7 +557,7 @@ def find_aside(path: Path) -> Path | None:
     無い物として書いてしまう フォルダが無いときだけは候補なし（新しいフォルダへ書く）
     """
     path = Path(path)
-    if os.path.lexists(path):
+    if _name_taken(path):
         return None
     head = f"{_scratch_head(path.name)}."
     newest: tuple[int, Path] | None = None
@@ -574,9 +574,15 @@ def find_aside(path: Path) -> Path | None:
                     if not (entry.is_symlink() or entry.is_file(follow_symlinks=False)):
                         continue
                     stamp = entry.stat(follow_symlinks=False).st_mtime_ns
-                except OSError:
+                except FileNotFoundError:
                     # 並べた後に別の手が戻した・消した 残りの候補で決める
                     continue
+                except OSError as exc:
+                    # 消えた以外の失敗（権限・EIO）を飛ばすと、候補が 1 つのとき「退けた物は無い」
+                    # と読み、空の名前へ新しい作品を書く（PR #565 の CodeRabbit の指摘）
+                    raise AsideRestoreError(
+                        f"前の保存の途中で退けた作品を確かめられませんでした: {entry.path}（{exc}）"
+                    ) from exc
                 if newest is None or stamp > newest[0]:
                     newest = (stamp, Path(entry.path))
     except FileNotFoundError:
@@ -586,6 +592,21 @@ def find_aside(path: Path) -> Path | None:
             f"前の保存の途中で退けた作品があるかを確かめられませんでした: {path.parent}（{exc}）"
         ) from exc
     return None if newest is None else newest[1]
+
+
+def _name_taken(path: Path) -> bool:
+    """元の名前に何かあるか（リンクは辿らない） 調べられないときは :class:`AsideRestoreError`
+
+    ``os.path.lexists`` は調べの失敗（権限・EIO）も「無い」と答える それで退けた物を戻しに行くと、
+    見えないだけで元の名前にある作品の前へ古い物を戻そうとし、読み書きの判断を誤る
+    """
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise AsideRestoreError(f"作品の名前を確かめられませんでした: {path}（{exc}）") from exc
+    return True
 
 
 def _is_leftover(name: str, target: str) -> bool:

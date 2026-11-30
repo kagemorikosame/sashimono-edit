@@ -2700,6 +2700,21 @@ class TestTheCliExecutable:
         # 書き足した spec は Python として読める（組み立てで初めて落ちない）
         compile(spec, "Sashimono.spec", "exec")
 
+    def test_a_version_path_with_an_apostrophe_is_read(self, builder: ModuleType) -> None:
+        """PyInstaller は場所を %r で書く アポストロフィを含む場所は二重引用符になる
+
+        引用符を決め打ちで探すと、O'Connor のような利用者の名前の場所で組めない
+        """
+        tail = _SPEC_TAIL.replace(
+            "version='C:/w/version_info.txt',", 'version="C:/Users/O\'Connor/w/version_info.txt",'
+        )
+        spec = builder.with_cli_executable(
+            tail, Path("C:/Users/O'Connor/w/version_info_cli.txt"), Path("C:/s/relay.py")
+        )
+        cli = spec.split("cli_exe = EXE(")[1]
+        assert 'version="C:/Users/O\'Connor/w/version_info_cli.txt",' in cli
+        compile(spec, "Sashimono.spec", "exec")
+
     def test_the_relay_is_the_shipped_script(self, builder: ModuleType) -> None:
         # 中継役の場所を書き違えると、組み立てが見つからない台本で止まるか、別の物を配る
         assert builder.RELAY_SCRIPT == ROOT / "src" / "sashimono" / "cli" / "relay.py"

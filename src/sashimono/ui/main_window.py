@@ -3843,6 +3843,10 @@ class MainWindow(QMainWindow):
                 )
         return _removal_note(f"容量の上限 {limit_mb}MB を超えたので片付けた", items, failed)
 
+    def warn_on_start(self, text: str) -> None:
+        """起動の引数で渡された作品を開けなかった訳を窓で出す（退けた作品の場所を含む PR #565）"""
+        QMessageBox.warning(self, "作品を開けない", text)
+
     def restore_recovery(self, entry: RecoveryEntry) -> bool:
         """退避を開く 保存はしないので、開いた直後は「変更あり」になる
 
