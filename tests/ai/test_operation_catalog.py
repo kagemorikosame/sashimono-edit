@@ -11,7 +11,9 @@
 わざと変えたときは、次で写しを書き直してから差分を読んで確かめる
 
 ```
-$env:SASHIMONO_WRITE_OPERATION_CATALOG = "1"; .venv\\Scripts\\python.exe -m pytest tests/ai/test_operation_catalog.py
+$env:SASHIMONO_WRITE_OPERATION_CATALOG = "1"
+.venv\\Scripts\\python.exe -m pytest tests/ai/test_operation_catalog.py
+Remove-Item Env:SASHIMONO_WRITE_OPERATION_CATALOG
 ```
 """
 

@@ -8,6 +8,10 @@
 ここは Qt も MCP も知らない 素の関数として書いてあるので、テストではホストを
 偽物に差し替えるだけで全部のツールを試せる MCP のツールに変換するのは
 :mod:`sashimono.ai.server` の仕事
+
+操作の型と、登録・検証・実行・承認の境目は :mod:`sashimono.ai.contract`（#503） 分野ごとに
+切り出した操作は :mod:`sashimono.ai.ops` にあり、ここで AI に見せる順に並べてまとめる
+（:data:`OPERATIONS` :data:`REGISTRY`）
 """
 
 from __future__ import annotations
@@ -48,6 +52,16 @@ from sashimono.ai.auto_fix import (
     raise_cap,
     redoable_limiters,
 )
+from sashimono.ai.contract import (
+    Choice,
+    Continue,
+    FirstAsk,
+    ImageResult,
+    Operation,
+    QuestionSpec,
+    Registry,
+    finish,
+)
 from sashimono.ai.direction_plan import (
     ProposalView,
     build_items,
@@ -78,12 +92,31 @@ from sashimono.ai.host import (
     ToolError,
 )
 from sashimono.ai.loudness_plan import LoudnessPlan, PlanJob, plan_loudness
+from sashimono.ai.ops import subtitles
+
+# 分野のモジュールへ移した補助を、前の名前のまま使う 呼ぶ所（千か所ほど）を書き換えると、
+# 移しただけの差分に読む人の目が埋もれる 分野のモジュールの側は新しい名前で書く
+from sashimono.ai.ops.common import STRUCTURE as _STRUCTURE
+from sashimono.ai.ops.common import WITH_TEXT as _WITH_TEXT
+from sashimono.ai.ops.common import audio_stream as _audio_stream
+from sashimono.ai.ops.common import boolean as _boolean
+from sashimono.ai.ops.common import flag_argument as _flag_argument
+from sashimono.ai.ops.common import integer as _integer
+from sashimono.ai.ops.common import integer_value as _integer_value
+from sashimono.ai.ops.common import no_explicit_null as _no_explicit_null
+from sashimono.ai.ops.common import number as _number
+from sashimono.ai.ops.common import project_of as _project
+from sashimono.ai.ops.common import require_media as _require_media
+from sashimono.ai.ops.common import schema as _schema
+from sashimono.ai.ops.common import string as _string
+from sashimono.ai.ops.common import string_items as _string_items
+from sashimono.ai.ops.common import whole_number as _whole_number
+from sashimono.ai.ops.common import whole_within as _whole_within
+from sashimono.ai.ops.subtitles import segment_target as _segment_target
+from sashimono.ai.ops.subtitles import transcript_of as _transcript_of
 from sashimono.ai.outbound import (
-    ASKED,
     UNKNOWN_FIELD_SENDS,
     Outbound,
-    Preview,
-    PreviewSource,
     field_sends,
     from_arguments,
     from_result,
@@ -104,7 +137,6 @@ from sashimono.ai.plan import (
 )
 from sashimono.ai.safety import (
     Consent,
-    Safety,
     openable_project,
     pinned_place,
     readable_output,
@@ -183,7 +215,6 @@ from sashimono.core.commands import (
     Command,
     FreezeFrame,
     GroupClips,
-    MergeWithNext,
     MoveClip,
     MoveClips,
     MoveEffect,
@@ -198,7 +229,6 @@ from sashimono.core.commands import (
     RemoveMarkers,
     RemoveMedia,
     RemoveScene,
-    RemoveSegment,
     RemoveStroke,
     RemoveTrack,
     RenameScene,
@@ -213,14 +243,11 @@ from sashimono.core.commands import (
     SetParam,
     SetResolution,
     SetSegmentSpeaker,
-    SetSegmentText,
     SetStrokeEnabled,
     SetTrackHeights,
     SetTrackState,
-    SetTranscript,
     SetWorkArea,
     SplitClips,
-    SplitSegment,
     SubtitleTemplate,
     TrimClip,
     UngroupClips,
@@ -365,7 +392,6 @@ from sashimono.core.projection import (
     heard_pieces,
     heard_timeline,
     project_timeline,
-    source_seconds_at,
     subtitle_stream,
     subtitle_voice,
 )
@@ -406,10 +432,7 @@ from sashimono.core.search import (
     search_media,
 )
 from sashimono.core.subtitle_timing import (
-    BURNED_NOTE,
-    OFFSET_MS_RANGE,
     SubtitleTiming,
-    burned_copies,
 )
 from sashimono.core.timebase import (
     FrameRate,
@@ -567,6 +590,7 @@ __all__ = [
     "MAX_WAIT_SECONDS",
     "NARRATION_MODEL",
     "OPERATIONS",
+    "REGISTRY",
     "Choice",
     "Continue",
     "ImageResult",
@@ -613,163 +637,6 @@ SHEET_SLICE_SECONDS = 0.1
 AUTO = "auto"
 
 
-@dataclass(frozen=True, slots=True)
-class ImageResult:
-    """画像を返すツールの戻り値"""
-
-    png: bytes
-    caption: str = ""
-
-
-@dataclass(frozen=True, slots=True)
-class Continue:
-    """長い道具の続き 道具はこれを返して、いったん編集画面へ手を返す
-
-    ブリッジは編集画面の次の回で ``step`` を呼ぶ（:meth:`EditorBridge.invoke`） 続きもまた
-    ``Continue`` を返してよく、最後に本当の結果を返す 1 回で全部を描くと、その間は
-    画面が描き直されず、中断の釦も効かない
-    """
-
-    step: Callable[[], object]
-
-
-def finish(result: object) -> object:
-    """``Continue`` を終わりまで辿って本当の結果を返す 編集画面へ手を返さない呼び方用"""
-    while isinstance(result, Continue):
-        result = result.step()
-    return result
-
-
-@dataclass(frozen=True, slots=True)
-class Operation:
-    """AI に見せるツール 1 つ"""
-
-    name: str
-    description: str
-    #: MCP へ渡す JSON Schema 省略可能な引数を表せるよう、素の辞書で持つ
-    schema: dict[str, Any]
-    handler: Callable[[EditorHost, dict[str, Any]], object]
-    #: プロジェクトを変えるか 確認ダイアログの要否がこれで決まる
-    writes: bool = False
-    #: 人に尋ねる道具か（#296） 編集画面では動かさず、ブリッジが答えを待つ
-    #: ``handler`` は引数を確かめて :class:`QuestionSpec` を返すだけ
-    asks: bool = False
-    #: 「元に戻す」で戻らない操作か（上書き保存・書き出し・ファイルを開く・外へ送るなど）
-    #: 真なら「変更を自動で承認」を入れていても毎回確かめる（2026-10-14 利用者の決定）
-    irreversible: bool = False
-    #: 取り消せない操作で、確かめの窓に出す「何をどこへ」を作る 編集画面のスレッドで呼ぶ
-    #: 書けない場所ならここで :class:`ToolError` を投げ、窓を出さずに断る
-    consent: Callable[[EditorHost, dict[str, Any]], Consent] | None = None
-    #: 取り消せない操作の本体 人が許した確かめの中身（:class:`Consent`）を受け取って動く
-    #: ブリッジは許した後にこれを呼ぶ 書く処理は確かめの中身の身元（``basis``）で照らす
-    #: 書く処理の中で身元を採り直すと、照らし合わせの後の変更を受け入れてしまう（#327）
-    #: 無ければ ``handler`` を呼ぶ（書く先の身元を持たない道具）
-    approved: Callable[[EditorHost, dict[str, Any], Consent], object] | None = None
-
-    #: 結果に入りうる物 結果はそのまま外（Anthropic）へ渡る（:mod:`sashimono.ai.outbound` #342）
-    #: 既定を置かない 置くと、絵や字幕を返す道具を足した人が書き忘れても黙って通り、
-    #: 同意を取らずに外へ送る 書き忘れたら道具を作る所で落ちる
-    sends: frozenset[Outbound] = field(kw_only=True)
-    #: ``sends`` のうち、許されていなければ尋ねも断りもせず、結果の中を伏せ字にして送る物
-    #: 今は取り消しと履歴の道具の字幕と文字だけ（操作の名前に文の頭が混ざるだけで、
-    #: 道具の役目は文を送ることではない 2026-10-15 利用者の決定）
-    hidden: frozenset[Outbound] = field(default=frozenset(), kw_only=True)
-    #: 結果が操作の名前（履歴と取り消し）か 名前の「動き: 対象」の対象には素材の名前や本文が
-    #: 入るが、消した素材の名前は今の作品に無いので、表
-    #: （:func:`~sashimono.ai.outbound.file_secrets`）では伏せられない
-    #: 名前と場所か字幕と文字を許していなければ、対象を形で伏せる
-    labels: bool = field(default=False, kw_only=True)
-    #: 結果のうち、作品や素材の名前そのものを返す欄の名前（``get_project`` の ``name`` など）
-    #: 名前と場所を許していなければ、表（:func:`~sashimono.ai.outbound.file_secrets`）に
-    #: 頼らず、長さに関係なく値ごと伏せる 表だけだと 1 文字の名前や、表に入る前の名前が漏れる
-    #: トラック・シーン・エフェクトの名前は作品の中身の名前で、ここには書かない
-    name_keys: frozenset[str] = field(default=frozenset(), kw_only=True)
-    #: 取り消せない操作のうち、作品も変える物（ナレーション #335 は WAV を書き、声を置く）
-    #: 検査の直しの回数の上限（#339）の後は、取り消せる編集と同じく断る 書かないと、保存や
-    #: 書き出しと同じ扱いで上限の後も通り、「これ以上は編集しません」の後に声が置かれる
-    edits: bool = field(default=False, kw_only=True)
-    #: 絵（``sends`` の :attr:`Outbound.FRAMES`）を AI への結果ではなくアプリの外（OS の
-    #: クリップボード）へ出す道具か（``copy_snapshot`` #349） 同意は絵と同じく取るが、AI には
-    #: 絵を返さないので、使う量の上限（#344）の送った絵には数えず、絵の上限でも止めない
-    #: 数えると、絵の上限に当たった人は貼るための写しまで AI に頼めなくなる
-    frames_elsewhere: bool = field(default=False, kw_only=True)
-    #: 動かす前に人へ尋ねる問い（#428） 最初の選択肢を選んだときだけ動かし、答えを操作の
-    #: 許可として扱う（もう 1 度「許可しますか」は出さない） 「変更を自動で承認」でも尋ねる
-    #: 人が付けた束を解くなど、取り消せても AI に任せたくない操作に付ける 許可の窓だけだと
-    #: 「グループを解除する」の重さが伝わらず、自動で承認なら確かめも出ない
-    #: 尋ねるかは本人の設定で切れる（:attr:`EditorBridge.ask_first`）
-    #: 問いは編集画面のスレッドで、今の作品から作る（:class:`FirstAsk`） 何に効くかを決めてから
-    #: 尋ね、許された後は決めた引数のまま、対象が変わっていないことを確かめてから動かす
-    #: 尋ねる前に対象を決めないと、clip_ids を省いた呼び出しで、答える間に選び直した別の
-    #: クリップのグループを解いてしまう（CodeRabbit の指摘 #435）
-    asks_first: Callable[[EditorHost, dict[str, Any]], FirstAsk] | None = field(
-        default=None, kw_only=True
-    )
-    #: 送る前の確かめの窓に出す下見の作り方（#425 :class:`~sashimono.ai.outbound.Preview`）
-    #: 同意の要る物（:data:`~sashimono.ai.outbound.ASKED`）を ``sends`` に書いた道具は省けない
-    #: 先に動かしてよい（読み取りだけで、外にも何も出さない）かは道具を書いた人にしか
-    #: 分からない 決め打ちにすると、クリップボードへ写す道具を断った後も写してしまう
-    preview: Preview | None = field(default=None, kw_only=True)
-
-    def __post_init__(self) -> None:
-        if not self.sends:
-            # 結果を返す以上、何かは送る 空にすると、何も送らない道具と見分けが付かない
-            raise ValueError(f"{self.name}: 結果に入りうる物（sends）を書いてください")
-        if self.asked_kinds and self.preview is None:
-            # 書き忘れると、確かめの窓に何も出ないまま送ってよいかを尋ねる
-            raise ValueError(f"{self.name}: 確かめの窓の下見の作り方（preview）を書いてください")
-        if (
-            self.preview is not None
-            and self.preview.source is PreviewSource.RESULT
-            and (self.writes or self.asks or self.frames_elsewhere)
-        ):
-            # 結果から作る下見は、確かめる前に道具を動かす 作品を変える・外へ出す道具を先に
-            # 動かすと、断っても変わった物が戻らない
-            raise ValueError(f"{self.name}: 結果から下見を作れるのは読み取りだけの道具です")
-        if self.asks_first is not None and (not self.writes or self.irreversible):
-            # 尋ねた答えを許可の代わりにするので、許可を求めない道具や、毎回別の確かめを出す
-            # 取り消せない操作に付けると、確かめが 2 つになるか、尋ねる意味が無い
-            raise ValueError(f"{self.name}: asks_first は取り消せる編集の道具だけです")
-        if self.frames_elsewhere and Outbound.FRAMES not in self.sends:
-            # 絵を外へ出さない道具に書いても意味が無い 書き違いで同意を取らずに絵を出さないよう断る
-            raise ValueError(f"{self.name}: frames_elsewhere は sends に絵を書いた道具だけです")
-        if not self.hidden <= self.sends & {Outbound.TEXT}:
-            # 伏せ方を持っているのは字幕と文字だけ（名前と場所は道具を問わず伏せる）
-            # 絵は伏せられないので、ここに書くと尋ねずに送ることになる
-            raise ValueError(f"{self.name}: 伏せて送れるのは sends に書いた字幕と文字だけです")
-        if not self.irreversible:
-            return
-        # 取り消せない操作は、何をどこへするかを見せずに確かめても判断できない
-        # 変えない道具・質問の道具を取り消せないと書くと、確かめの窓だけが出て中身が無い
-        if self.consent is None or not self.writes or self.asks:
-            raise ValueError(f"{self.name}: 取り消せない操作は writes と consent が要ります")
-
-    @property
-    def asked_kinds(self) -> tuple[Outbound, ...]:
-        """送る前に同意を取る物（:data:`ASKED` の順） 伏せて送る物（``hidden``）は尋ねない"""
-        return tuple(kind for kind in ASKED if kind in self.sends and kind not in self.hidden)
-
-    @property
-    def returns_frames(self) -> bool:
-        """AI への結果に絵を返しうる道具か 使う量の上限（#344）で、送る 1 枚を足して確かめる"""
-        return Outbound.FRAMES in self.sends and not self.frames_elsewhere
-
-    @property
-    def safety(self) -> Safety:
-        """道具の区分 確かめの要否がこれで決まる（:mod:`sashimono.ai.safety`）"""
-        if self.irreversible:
-            return Safety.IRREVERSIBLE
-        return Safety.UNDOABLE if self.writes else Safety.READ_ONLY
-
-    def start(self, host: EditorHost, arguments: dict[str, Any]) -> object:
-        """初めの 1 回だけ動かす 長い道具は :class:`Continue` を返す（ブリッジが続きを呼ぶ）"""
-        return self.handler(host, arguments)
-
-    def __call__(self, host: EditorHost, arguments: dict[str, Any]) -> object:
-        """終わりまで動かして結果を返す 編集画面のスレッドで、手を返さずに済む所から呼ぶ"""
-        return finish(self.handler(host, arguments))
-
-
 #: 質問の道具の名前 チャット欄が呼び出しの行を出し分けるのに使う
 ASK_USER = "ask_user"
 
@@ -781,37 +648,6 @@ CHOICES_RANGE = (2, 4)
 QUESTION_LIMIT = 200
 LABEL_LIMIT = 16
 DESCRIPTION_LIMIT = 60
-
-
-@dataclass(frozen=True, slots=True)
-class FirstAsk:
-    """動かす前の問い（:attr:`Operation.asks_first`）と、それで決めた対象"""
-
-    spec: QuestionSpec
-    #: 許されたら動かす引数 省いた対象（選択中など）を決めて入れた物
-    arguments: dict[str, Any]
-    #: 何に効くかの写し 許した後に作り直して比べ、違えば動かさない
-    basis: object
-
-
-@dataclass(frozen=True, slots=True)
-class Choice:
-    """質問の選択肢 1 つ"""
-
-    label: str
-    description: str = ""
-
-
-@dataclass(frozen=True, slots=True)
-class QuestionSpec:
-    """AI からの質問 1 つ（ask_user の引数を確かめた物）"""
-
-    text: str
-    choices: tuple[Choice, ...]
-    #: 複数を選べるか
-    multiple: bool = False
-    #: 選択肢に無い答えを書いてよいか
-    free_text: bool = True
 
 
 def question_spec(arguments: dict[str, Any]) -> QuestionSpec:
@@ -866,14 +702,6 @@ def _text_argument(arguments: dict[str, Any], key: str, name: str) -> str:
     return value.strip()
 
 
-def _flag_argument(arguments: dict[str, Any], key: str, default: bool) -> bool:
-    """真偽値の引数 省いたら ``default`` true / false 以外（"false" などの文字列）は断る"""
-    value = arguments.get(key, default)
-    if not isinstance(value, bool):
-        raise ToolError(f"{key} は true か false で渡してください（{value!r} が来ました）")
-    return value
-
-
 def _ask_user(host: EditorHost, arguments: dict[str, Any]) -> object:
     del host  # 編集画面には触らない 答えを待つのはブリッジ
     return question_spec(arguments)
@@ -899,36 +727,7 @@ def _get_plan(host: EditorHost, arguments: dict[str, Any]) -> object:
     return plan_for(host.document).read(show_text=sendable_now(Outbound.TEXT))
 
 
-def _schema(properties: dict[str, Any], required: list[str] | None = None) -> dict[str, Any]:
-    return {
-        "type": "object",
-        "properties": properties,
-        "required": required or [],
-        "additionalProperties": False,
-    }
-
-
-def _string(description: str) -> dict[str, Any]:
-    return {"type": "string", "description": description}
-
-
-def _integer(description: str) -> dict[str, Any]:
-    return {"type": "integer", "description": description}
-
-
-def _number(description: str) -> dict[str, Any]:
-    return {"type": "number", "description": description}
-
-
-def _boolean(description: str) -> dict[str, Any]:
-    return {"type": "boolean", "description": description}
-
-
 # --- 取り出しの補助 ---
-
-
-def _project(host: EditorHost) -> Project:
-    return host.project
 
 
 def _require_clip(project: Project, clip_id: str) -> tuple[Track, Clip]:
@@ -936,13 +735,6 @@ def _require_clip(project: Project, clip_id: str) -> tuple[Track, Clip]:
     if located is None:
         raise ToolError(f"クリップが見つかりません: {clip_id}（list_clips で一覧を取れます）")
     return located
-
-
-def _require_media(project: Project, media_id: str) -> MediaItem:
-    item = project.find_media(MediaId(media_id))
-    if item is None:
-        raise ToolError(f"素材が見つかりません: {media_id}（list_media で一覧を取れます）")
-    return item
 
 
 def _target_clip(host: EditorHost, arguments: dict[str, Any]) -> tuple[Track, Clip]:
@@ -958,17 +750,6 @@ def _target_clip(host: EditorHost, arguments: dict[str, Any]) -> tuple[Track, Cl
             raise ToolError("clip_id を指定してください（選択中のクリップもありません）")
         clip_id = str(selected)
     return _require_clip(_project(host), clip_id)
-
-
-def _no_explicit_null(arguments: dict[str, Any], key: str) -> None:
-    """配列の引数に null を明示したら断る 省いたときと同じに扱わない
-
-    省いたときの既定は「選択中のクリップすべて」「字幕すべて」「全体の 12 コマ」のように
-    広い 明示の null をそちらへ読み替えると、AI が渡したつもりの物とは別の、ずっと
-    広い相手に効く
-    """
-    if key in arguments and arguments[key] is None:
-        raise ToolError(f"{key} に null が来ました 省くか、配列で渡してください")
 
 
 def _target_clips(host: EditorHost, arguments: dict[str, Any]) -> tuple[ClipId, ...]:
@@ -1517,25 +1298,6 @@ def _describe_spec(spec: object) -> dict[str, Any]:
     return described
 
 
-def _audio_stream(media: MediaItem, arguments: dict[str, Any]) -> int | None:
-    """引数 ``audio``（1 から数えた音声の番号）を音声ストリームの番号へ 省けば ``None``（1 本目）
-
-    番号はタイムラインの札（音声 N）と同じく 1 から数える ffprobe の番号は映像を含み、
-    AI が素材ごとに数え直すことになる
-    """
-    if arguments.get("audio") is None:
-        return None
-    try:
-        number = int(arguments["audio"])
-    except (TypeError, ValueError) as exc:
-        raise ToolError("audio は 1 から数えた音声の番号です") from exc
-    if not 1 <= number <= len(media.audio_streams):
-        raise ToolError(
-            f"{media.name} の音声は {len(media.audio_streams)} 本です（audio は 1 から）"
-        )
-    return media.audio_streams[number - 1].index
-
-
 def _audio_number(media: MediaItem | None, stream: int | None) -> int:
     """音声ストリームの番号を 1 から数えた番号へ（:func:`_audio_stream` の逆）"""
     if media is None:
@@ -1674,120 +1436,6 @@ def _clip_text(row: dict[str, Any], text_offset: int | None) -> None:
         row["next_text_offset"] = text_offset + TEXT_CHUNK_CHARS
 
 
-def _replace_subtitle_text(host: EditorHost, arguments: dict[str, Any]) -> object:
-    """字幕の本文の「誤 → 正」をまとめて置き換える 字幕と、字幕から置いたテキストの両方
-
-    字幕から置いたテキスト（焼き込み）は、出どころの印（:class:`SubtitleOrigin`）が直した
-    字幕の行を指すクリップだけ 字幕だけを直すと、焼き込んだ文字に誤植が残る 本文の一致で
-    探すと、手で書いたタイトルがたまたま同じ本文だと書き換えてしまう 印の無い前の版の
-    焼き込みは直さず、数を返事に添える 1 回の取り消しで全部戻る
-    """
-    pairs_raw = arguments.get("pairs") or []
-    if not isinstance(pairs_raw, list) or not pairs_raw:
-        raise ToolError('pairs に [{"from": 誤, "to": 正}, …] を渡してください')
-    pairs: list[tuple[str, str]] = []
-    for index, entry in enumerate(pairs_raw):
-        if not isinstance(entry, dict) or not isinstance(entry.get("from"), str):
-            raise ToolError('pairs の各組は {"from": 誤, "to": 正} です（from は文字で渡します）')
-        if not entry["from"]:
-            raise ToolError('pairs の各組は {"from": 誤, "to": 正} です（from は空にできません）')
-        replacement = entry.get("to", "")
-        if not isinstance(replacement, str):
-            # null を空の文字と読むと、誤植の言葉を字幕から黙って消す 消したいときは
-            # to を省くか空の文字を渡してもらう
-            raise ToolError(
-                f"pairs の {index + 1} 組目の to は文字で渡してください"
-                f"（{type(replacement).__name__} が来ました 消すなら空の文字）"
-            )
-        pairs.append((entry["from"], replacement))
-
-    project = _project(host)
-    targets: list[tuple[MediaItem, int]] = []
-    if arguments.get("media_id"):
-        media = _require_media(project, str(arguments["media_id"]))
-        streams = (
-            [media.transcript_stream(_audio_stream(media, arguments))]
-            if arguments.get("audio") is not None
-            else [index for index, _ in media.transcripts]
-        )
-        targets = [(media, stream) for stream in streams]
-    else:
-        targets = [(item, index) for item in project.media for index, _ in item.transcripts]
-
-    counts = [0] * len(pairs)
-
-    def fixed(text: str, *, counted: bool = True) -> str:
-        for number, (before, after) in enumerate(pairs):
-            found = text.count(before)
-            if found:
-                if counted:
-                    counts[number] += found
-                text = text.replace(before, after)
-        return text
-
-    commands: list[Command] = []
-    # 直した字幕の行 ID から、その字幕の素材と音声へ
-    renamed: dict[SegmentId, tuple[MediaId, int]] = {}
-    old_texts: set[str] = set()
-    for media, stream in targets:
-        transcript = media.transcript_for(stream)
-        if transcript is None:
-            continue
-        segments = []
-        changed = False
-        for segment in transcript.segments:
-            text = fixed(segment.text)
-            if text != segment.text:
-                renamed[segment.id] = (media.id, stream)
-                old_texts.add(segment.text.strip())
-                segment = segment.with_text(text)
-                changed = True
-            segments.append(segment)
-        if changed:
-            updated = replace(transcript, segments=tuple(segments))
-            commands.append(SetTranscript(media.id, updated, stream=stream))
-    # 焼き込んだテキスト 印が直した字幕の行を指すクリップの本文へ、同じ置き換えを掛ける
-    # 焼き込んだ後に手で足した言葉も残る（字幕の新しい本文で丸ごと上書きしない）
-    burned = 0
-    unmarked = 0
-    for track in project.timeline.tracks:
-        for clip in track.clips:
-            if clip.source is None or clip.source.kind != "text":
-                continue
-            text = str(clip.source.params.get("text", ""))
-            origin = clip.subtitle_origin
-            if origin is None:
-                # 印の無い前の版の焼き込みかもしれない 手で書いた物と見分けられないので直さない
-                if text.strip() in old_texts:
-                    unmarked += 1
-                continue
-            owner = renamed.get(origin.segment_id)
-            if owner is None:
-                continue
-            if origin.media_id is not None and owner != (origin.media_id, origin.stream):
-                continue
-            new_text = fixed(text, counted=False)
-            if new_text != text:
-                commands.append(SetParam(ParamPath.of_source(clip.id, "text"), new_text))
-                burned += 1
-    if commands:
-        host.apply_commands(commands, "字幕の誤植を直す")
-    return {
-        "replaced": sum(counts),
-        "per_pair": [
-            {"from": before, "to": after, "count": count}
-            for (before, after), count in zip(pairs, counts, strict=True)
-        ],
-        "unmatched": [
-            before for (before, _), count in zip(pairs, counts, strict=True) if not count
-        ],
-        "burned_text_clips": burned,
-        # 本文は直した字幕と同じだが、出どころの印が無いので直さなかったテキスト
-        # 印を付ける前の版で焼き込んだ物か、手で書いた物 要るなら set_param で直す
-        "unmarked_text_clips": unmarked,
-    }
-
-
 def _preview_frame(host: EditorHost, arguments: dict[str, Any]) -> object:
     """指定フレームを合成して画像で返す
 
@@ -1828,41 +1476,6 @@ def _width_within_edge(width: int, frame_size: tuple[int, int], edge: int) -> in
     if max(width, tall) <= edge:
         return width
     return max(1, min(width, edge, int(edge * frame_width / frame_height)))
-
-
-def _whole_number(arguments: dict[str, Any], key: str, default: int) -> int:
-    """整数の引数 省けば ``default`` 小数や文字で来たら、直し方を書いて断る
-
-    ``int()`` で読むと 2.7 が黙って 2 になり、AI が頼んだのと違うコマを見て判断する
-    """
-    value = arguments.get(key)
-    if value is None:
-        return default
-    return _integer_value(value, key)
-
-
-def _integer_value(value: object, name: str) -> int:
-    """整数 1 つ 省いたときの既定は持たない（配列の中の null を既定へ読み替えないため）"""
-    if isinstance(value, bool) or not isinstance(value, int | float):
-        raise ToolError(f"{name} は整数で渡してください（{type(value).__name__} が来ました）")
-    if isinstance(value, float) and not value.is_integer():
-        raise ToolError(f"{name} は整数で渡してください（{value}）")
-    return int(value)
-
-
-def _string_items(raw: list[Any], name: str) -> list[str]:
-    """文字の配列の中身を 1 つずつ確かめる null や数は、何番目かを書いて断る
-
-    ``str()`` で読むと null が "None" という ID や名前になり、見当違いの「見つかりません」
-    が返るか、何にも当たらずに黙って減る
-    """
-    for index, entry in enumerate(raw):
-        if not isinstance(entry, str):
-            raise ToolError(
-                f"{name} の {index + 1} 個目は文字で渡してください"
-                f"（{type(entry).__name__} が来ました）"
-            )
-    return list(raw)
 
 
 def _within(arguments: dict[str, Any], key: str, default: int, low: int, high: int) -> int:
@@ -7265,43 +6878,6 @@ def _reframe_result(
     return result
 
 
-def _set_subtitle_text(host: EditorHost, arguments: dict[str, Any]) -> object:
-    project = _project(host)
-    media = _require_media(project, str(arguments.get("media_id", "")))
-    segment_id = str(arguments.get("segment_id", ""))
-    text = str(arguments.get("text", ""))
-    stream = _audio_stream(media, arguments)
-    host.apply_commands(
-        [SetSegmentText(media.id, SegmentId(segment_id), text, stream=stream)], "字幕を編集"
-    )
-    return {"segment_id": segment_id, "text": text}
-
-
-def _clean_subtitles(host: EditorHost, arguments: dict[str, Any]) -> object:
-    from sashimono.asr.cleanup import CleanupOptions, clean_transcript
-
-    project = _project(host)
-    media = _require_media(project, str(arguments.get("media_id", "")))
-    stream = _audio_stream(media, arguments)
-    transcript = media.transcript_for(stream)
-    if transcript is None:
-        raise ToolError(f"{media.name} にはまだ字幕がありません")
-
-    options = CleanupOptions(
-        max_line_chars=int(arguments.get("max_line_chars", 20)),
-        max_lines=int(arguments.get("max_lines", 2)),
-        punctuation=str(arguments.get("punctuation", "keep")),
-    )
-    cleaned = clean_transcript(transcript, options)
-    changed = sum(
-        1
-        for before, after in zip(transcript.segments, cleaned.segments, strict=False)
-        if before.text != after.text
-    )
-    host.apply_commands([SetTranscript(media.id, cleaned, stream=stream)], "字幕を整形")
-    return {"changed": changed, "remaining": len(cleaned)}
-
-
 def _place_subtitles(host: EditorHost, arguments: dict[str, Any]) -> object:
     """字幕をテキストのクリップとしてタイムラインへ置く（焼き込み） 話し手ごとに別のレイヤー
 
@@ -7552,20 +7128,6 @@ def _cut_fillers(host: EditorHost, arguments: dict[str, Any]) -> object:
 MAX_SEAMS = 2000
 #: 結果に並べる付けなかった所の上限 全部並べると会話が長くなるだけで、理由は数種類しかない
 _SKIPPED_SHOWN = 20
-
-
-def _whole_within(
-    arguments: dict[str, Any], key: str, default: int, bounds: tuple[int, int]
-) -> int:
-    """範囲のある整数の引数 省けば ``default`` 小数や範囲の外は、受け付ける範囲を書いて断る
-
-    丸めて受けると 100.5 ms が黙って 100 ms になり、頼んだのと違う長さで付く
-    """
-    value = _whole_number(arguments, key, default)
-    low, high = bounds
-    if not low <= value <= high:
-        raise ToolError(f"{key} は {low}〜{high} で渡してください（{value} が来ました）")
-    return value
 
 
 def _seam_style(host: EditorHost, arguments: dict[str, Any]) -> SeamStyle:
@@ -9638,142 +9200,6 @@ def _clear_keyframes(host: EditorHost, arguments: dict[str, Any]) -> object:
     return {"name": path.name, "fixed_at_frame": frame}
 
 
-# --- 字幕の分割・結合・削除（字幕パネルの右クリックと同じ #349） ---
-
-
-def _segment_target(
-    host: EditorHost, arguments: dict[str, Any]
-) -> tuple[MediaItem, SegmentId, int | None]:
-    """引数の素材・字幕・音声 字幕が無ければ断る 断る文に素材の名前を書かない
-
-    名前と場所を送らないと決めた人の所でも、断りの文で素材の名前が出ないように
-    """
-    media = _require_media(_project(host), str(arguments.get("media_id", "")))
-    stream = _audio_stream(media, arguments)
-    transcript = media.transcript_for(stream)
-    segment_id = str(arguments.get("segment_id") or "")
-    if transcript is None:
-        raise ToolError("この素材のこの音声には字幕がありません（get_subtitles で確かめる）")
-    if not any(str(segment.id) == segment_id for segment in transcript.segments):
-        raise ToolError(f"字幕が見つかりません: {segment_id}（get_subtitles で ID が分かる）")
-    return media, SegmentId(segment_id), stream
-
-
-def _split_subtitle(host: EditorHost, arguments: dict[str, Any]) -> object:
-    """字幕 1 枚を 2 枚に割る 位置は素材の秒（``at_seconds``）か、省けば再生ヘッド"""
-    media, segment_id, stream = _segment_target(host, arguments)
-    if arguments.get("at_seconds") is not None:
-        try:
-            at = Fraction(str(float(arguments["at_seconds"])))
-        except (TypeError, ValueError, OverflowError) as exc:
-            raise ToolError("at_seconds は素材の中の秒の数です") from exc
-    else:
-        found = source_seconds_at(_project(host), media, stream, host.playhead)
-        if found is None:
-            raise ToolError(
-                "再生ヘッドがこの素材のこの音声の上にありません（at_seconds で素材の秒を渡す）"
-            )
-        at = found
-    before = {s.id for s in _transcript_of(host, media.id, stream)}
-    try:
-        host.apply_commands([SplitSegment(media.id, segment_id, at, stream=stream)], "字幕を分割")
-    except ToolError as exc:
-        raise ToolError(f"{exc}（source_start_seconds と長さの内側の秒を渡す）") from exc
-    added = [str(s.id) for s in _transcript_of(host, media.id, stream) if s.id not in before]
-    return {"segment_ids": [str(segment_id), *added], "at_seconds": round(float(at), 3)}
-
-
-def _transcript_of(
-    host: EditorHost, media_id: MediaId, stream: int | None
-) -> tuple[TranscriptSegment, ...]:
-    media = _project(host).find_media(media_id)
-    transcript = media.transcript_for(stream) if media is not None else None
-    return transcript.segments if transcript is not None else ()
-
-
-def _merge_subtitles(host: EditorHost, arguments: dict[str, Any]) -> object:
-    """字幕を次の 1 枚と繋げる（〔次と結合〕） 繋いだ字幕は前の字幕の ID を引き継ぐ"""
-    media, segment_id, stream = _segment_target(host, arguments)
-    before = {str(s.id) for s in _transcript_of(host, media.id, stream)}
-    host.apply_commands([MergeWithNext(media.id, segment_id, stream=stream)], "字幕を結合")
-    after = {str(s.id) for s in _transcript_of(host, media.id, stream)}
-    return {"segment_id": str(segment_id), "merged": sorted(before - after)}
-
-
-def _delete_subtitle(host: EditorHost, arguments: dict[str, Any]) -> object:
-    """字幕 1 枚を消す（字幕パネルの〔削除〕） 素材に付いた字幕なので、どの置き場所からも消える"""
-    media, segment_id, stream = _segment_target(host, arguments)
-    host.apply_commands([RemoveSegment(media.id, segment_id, stream=stream)], "字幕を削除")
-    return {"deleted": str(segment_id)}
-
-
-def _retime_subtitles(host: EditorHost, arguments: dict[str, Any]) -> object:
-    """字幕の行の時刻を声に合わせ、ずらす（字幕パネルの〔時刻を合わせる…〕 #426）
-
-    文言・語の時刻・話者は変えない 寄せるのに解析済みの波形を使い、無ければ断る（寄せずに
-    ずらすだけで返すと、声に合わせたつもりの字幕がずれたまま残る）
-    """
-    from sashimono.engine.audio.voice_edges import loudness_of_waveform, retime_command
-
-    media = _require_media(_project(host), str(arguments.get("media_id", "")))
-    stream = _audio_stream(media, arguments)
-    transcript = media.transcript_for(stream)
-    if transcript is None or not transcript.segments:
-        raise ToolError("この素材のこの音声には字幕がありません（get_subtitles で確かめる）")
-    timing = SubtitleTiming(
-        fit_to_voice=_flag_argument(arguments, "fit_voice", True),
-        start_offset_ms=_whole_within(arguments, "start_offset_ms", 0, OFFSET_MS_RANGE),
-        end_offset_ms=_whole_within(arguments, "end_offset_ms", 0, OFFSET_MS_RANGE),
-    )
-    _no_explicit_null(arguments, "segment_ids")
-    raw = arguments.get("segment_ids")
-    if raw is not None and not isinstance(raw, list):
-        raise ToolError(
-            "segment_ids は字幕の ID（get_subtitles の segment_id）の配列で渡してください"
-        )
-    # 空の配列は「選んだ行が無い」 全部の行と読むと、頼まれていない行まで動く
-    only = {SegmentId(s) for s in _string_items(raw, "segment_ids")} if raw is not None else None
-    if only is not None:
-        known = {s.id for s in transcript.segments}
-        missing = sorted(str(s) for s in only - known)
-        if missing:
-            raise ToolError(
-                f"字幕が見つかりません: {', '.join(missing)}（get_subtitles で ID が分かる）"
-            )
-    loudness = None
-    if timing.fit_to_voice:
-        waveform = host.waveform(media, stream)
-        if waveform is None:
-            raise ToolError("この音声の波形の解析がまだ終わっていません 少し待ってください")
-        loudness = loudness_of_waveform(waveform)
-    command = retime_command(media.id, transcript, timing, loudness, stream=stream, only=only)
-    if command is None:
-        return {"moved": 0, "segments": []}
-    host.apply_commands([command], f"字幕の時刻を合わせる: {len(command.times)} 行")
-    before = {s.id: s for s in transcript.segments}
-    burned = burned_copies(
-        _project(host), media.id, media.transcript_stream(stream), [t[0] for t in command.times]
-    )
-    notes = {"burned_unchanged": burned, "note": BURNED_NOTE.format(count=burned)} if burned else {}
-    return {
-        **notes,
-        "moved": len(command.times),
-        # 返事の上限に収める 動いた量は先頭の数行で分かる
-        "segments": [
-            {
-                "segment_id": str(segment_id),
-                "start_delta_seconds": round(float(start - before[segment_id].start), 3),
-                "end_delta_seconds": round(float(end - before[segment_id].end), 3),
-            }
-            for segment_id, start, end in command.times[:MAX_RETIMED_ROWS]
-        ],
-    }
-
-
-#: :func:`_retime_subtitles` が返す行の数の上限 何百行も返すと会話の費用だけが増える
-MAX_RETIMED_ROWS = 20
-
-
 # --- 作品の設定・置き方の方式・配置のテンプレートなど（#349 2 回目） ---
 
 #: 置き方の方式を切り替えたときに返す、引き継げない物の数の上限 1 回の返事に収める
@@ -11829,14 +11255,10 @@ def _import_objects(host: EditorHost, arguments: dict[str, Any]) -> object:
     }
 
 
-#: 道具の結果に入りうる物の組（:attr:`Operation.sends`）
-#: 位置・長さ・ID・エフェクトの値だけを返す道具 素材の名前が混ざるのはエラーの文くらいで、
-#: そこは名前を送らないと決めた人には伏せ字にして送る（:func:`sashimono.ai.outbound.redact`）
-_STRUCTURE = frozenset({Outbound.PROJECT})
+#: 道具の結果に入りうる物の組（:attr:`Operation.sends`） 位置・長さ・ID だけを返す組と、
+#: 字幕の文を返す組は分野のモジュールと分け合うので :mod:`sashimono.ai.ops.common` にある
 #: 素材の名前か場所を返す道具
 _WITH_FILES = frozenset({Outbound.PROJECT, Outbound.FILES})
-#: 字幕の文かテキストの本文を返す道具（引数で受けた本文を結果で返す道具も 断られたら動かさない）
-_WITH_TEXT = frozenset({Outbound.PROJECT, Outbound.TEXT})
 #: 絵を返す道具 #320 のコンタクトシートと範囲のプレビューもこれにする
 #: 縮めたときと並べられないときは、本人の設定の長い辺の上限（#344）を説明と断りの文に載せる
 _WITH_FRAMES = frozenset({Outbound.PROJECT, Outbound.FRAMES, Outbound.APP_SETTINGS})
@@ -13798,105 +13220,10 @@ OPERATIONS: tuple[Operation, ...] = (
         sends=_STRUCTURE,
         writes=True,
     ),
-    Operation(
-        name="split_subtitle",
-        description=(
-            "字幕 1 枚を 2 枚に割る（字幕パネルの〔再生ヘッドで分割〕） 位置は素材の中の秒"
-            "（get_subtitles の source_start_seconds と同じ数え方） 省くと再生ヘッドの所"
-            " 本文は言葉の時刻があればその境目、無ければ長さの比で分ける 返す segment_ids は前と後"
-        ),
-        schema=_schema(
-            {
-                "media_id": _string("素材"),
-                "segment_id": _string("字幕（get_subtitles の segment_id）"),
-                "audio": _integer(
-                    "音声の番号（1 から タイムラインの「音声 N」と同じ） 省くと 1 本目"
-                    " 字幕は音声ごとに別"
-                ),
-                "at_seconds": _number("割る所（素材の中の秒）"),
-            },
-            ["media_id", "segment_id"],
-        ),
-        handler=_split_subtitle,
-        sends=_STRUCTURE,
-        writes=True,
-    ),
-    Operation(
-        name="merge_subtitles",
-        description=(
-            "字幕を次の 1 枚と繋げる（字幕パネルの〔次と結合〕） 本文は空白で繋ぐ"
-            " 繋いだ字幕は前の ID のまま 返す merged が消えた次の字幕"
-        ),
-        schema=_schema(
-            {
-                "media_id": _string("素材"),
-                "segment_id": _string("字幕（get_subtitles の segment_id）"),
-                "audio": _integer(
-                    "音声の番号（1 から タイムラインの「音声 N」と同じ） 省くと 1 本目"
-                    " 字幕は音声ごとに別"
-                ),
-            },
-            ["media_id", "segment_id"],
-        ),
-        handler=_merge_subtitles,
-        sends=_STRUCTURE,
-        writes=True,
-    ),
-    Operation(
-        name="delete_subtitle",
-        description=(
-            "字幕 1 枚を消す（字幕パネルの〔削除〕） 素材に付いた字幕なので、その素材を置いた"
-            "どの所からも消える 焼き込んだテキストは消えない 取り消し 1 回で戻る"
-        ),
-        schema=_schema(
-            {
-                "media_id": _string("素材"),
-                "segment_id": _string("字幕（get_subtitles の segment_id）"),
-                "audio": _integer(
-                    "音声の番号（1 から タイムラインの「音声 N」と同じ） 省くと 1 本目"
-                    " 字幕は音声ごとに別"
-                ),
-            },
-            ["media_id", "segment_id"],
-        ),
-        handler=_delete_subtitle,
-        sends=_STRUCTURE,
-        writes=True,
-    ),
-    Operation(
-        name="retime_subtitles",
-        description=(
-            "字幕の行の頭と終わりを声に合わせ、好みの分だけずらす（字幕パネルの〔時刻を合わせる…〕）"
-            " 文言・語の時刻・話者は変えない 字幕が声より早く出る・遅く消えるときに使う"
-            " 寄せるのは前後 0.5 秒の声の出だしと終わりまで ずらす量は今の時刻から数える"
-            "（2 回当てると 2 回ずれる） 次の行の頭は越えない 取り消し 1 回で戻る"
-            " 返す segments は動いた行の頭と終わりの差（秒 先頭の 20 行まで）"
-            " 焼き込んだテキストは付いてこない（burned_unchanged に数を返す 焼き込み直す）"
-        ),
-        schema=_schema(
-            {
-                "media_id": _string("素材"),
-                "audio": _integer(
-                    "音声の番号（1 から タイムラインの「音声 N」と同じ） 省くと 1 本目"
-                    " 字幕は音声ごとに別"
-                ),
-                "fit_voice": _boolean("声の出だしと終わりへ寄せる（既定 true 波形の解析が要る）"),
-                "start_offset_ms": _integer("頭をずらすミリ秒 負は早く出す（-1000〜2000 既定 0）"),
-                "end_offset_ms": _integer(
-                    "終わりをずらすミリ秒 正は遅く消す（-1000〜2000 既定 0）"
-                ),
-                "segment_ids": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "合わせる字幕の ID（get_subtitles の segment_id） 省けば全部",
-                },
-            },
-            ["media_id"],
-        ),
-        handler=_retime_subtitles,
-        sends=_STRUCTURE,
-        writes=True,
-    ),
+    subtitles.SPLIT_SUBTITLE,
+    subtitles.MERGE_SUBTITLES,
+    subtitles.DELETE_SUBTITLE,
+    subtitles.RETIME_SUBTITLES,
     Operation(
         name="switch_layer_mode",
         description=(
@@ -14404,75 +13731,9 @@ OPERATIONS: tuple[Operation, ...] = (
         writes=True,
         sends=_REFRAME,
     ),
-    Operation(
-        name="set_subtitle_text",
-        description="字幕 1 枚の本文を書き換える 素材に紐付くので全出現箇所に反映される",
-        schema=_schema(
-            {
-                "media_id": _string("素材"),
-                "segment_id": _string("字幕"),
-                "text": _string("新しい本文"),
-                "audio": _integer(
-                    "音声の番号（1 から タイムラインの「音声 N」と同じ） 省くと 1 本目"
-                    " 字幕は音声ごとに別"
-                ),
-            },
-            ["media_id", "segment_id", "text"],
-        ),
-        handler=_set_subtitle_text,
-        sends=_WITH_TEXT,
-        preview=from_arguments(),
-        writes=True,
-    ),
-    Operation(
-        name="replace_subtitle_text",
-        description=(
-            "字幕の本文の「誤 → 正」をまとめて置き換える 字幕と、字幕から置いたテキスト"
-            "（焼き込み）の両方を直し、1 回の取り消しで戻る 置き換えた数と、当たらなかった組を返す"
-            " 焼き込みは字幕から置いた印のあるテキストだけを直す 印の無い前の版の焼き込みは"
-            "直さず unmarked_text_clips に数える"
-        ),
-        schema=_schema(
-            {
-                "pairs": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "properties": {"from": {"type": "string"}, "to": {"type": "string"}},
-                        "required": ["from", "to"],
-                    },
-                    "description": "置き換える組 [{from: 誤, to: 正}, …] 前から順に当てる",
-                },
-                "media_id": _string("絞り込む素材（省けば全部）"),
-                "audio": _integer("絞り込む音声の番号（1 から media_id と一緒に）"),
-            },
-            ["pairs"],
-        ),
-        handler=_replace_subtitle_text,
-        sends=_WITH_TEXT,
-        preview=from_arguments("from", "to"),
-        writes=True,
-    ),
-    Operation(
-        name="clean_subtitles",
-        description="フィラー語を落とし、改行位置を整える",
-        schema=_schema(
-            {
-                "media_id": _string("素材"),
-                "max_line_chars": _integer("1 行の文字数（0 で折り返さない）"),
-                "max_lines": _integer("行数の上限"),
-                "punctuation": _string("keep / space / strip"),
-                "audio": _integer(
-                    "音声の番号（1 から タイムラインの「音声 N」と同じ） 省くと 1 本目"
-                    " 字幕は音声ごとに別"
-                ),
-            },
-            ["media_id"],
-        ),
-        handler=_clean_subtitles,
-        sends=_STRUCTURE,
-        writes=True,
-    ),
+    subtitles.SET_SUBTITLE_TEXT,
+    subtitles.REPLACE_SUBTITLE_TEXT,
+    subtitles.CLEAN_SUBTITLES,
     Operation(
         name="place_subtitles",
         description=(
@@ -15788,7 +15049,14 @@ OPERATIONS: tuple[Operation, ...] = (
 )
 
 
+#: 受け口（アプリの中の MCP・外の MCP #559・CLI #505・HTTP #507）が操作を引く登録
+#: 名前が重なれば、ここで読み込みが落ちる（:class:`~sashimono.ai.contract.Registry`）
+REGISTRY = Registry(OPERATIONS)
+
+
 def find_operation(name: str) -> Operation | None:
+    # 一覧を毎回辿る 試験が OPERATIONS を差し替えて道具を足すので、登録の写し（REGISTRY）から
+    # 引くと、足した道具が見つからない
     for operation in OPERATIONS:
         if operation.name == name:
             return operation

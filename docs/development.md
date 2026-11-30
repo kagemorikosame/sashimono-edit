@@ -443,6 +443,61 @@ AI の道具の結果は、そのまま Claude Code を通して Anthropic へ�
   起動の失敗の `CLOSED` を画面が拾う前に送られた指示は走らせない 画面がそれを始まらなかった指示として残す
 - 分かっている失敗の印は日本語の説明を前に付け、元の英語の文は問い合わせのために括弧で残す
 
+### 操作の共通の契約と、分野ごとのモジュール（#503）
+
+AI の道具はアプリの中の MCP のほかに、外の受け口（標準入出力の MCP と名前付きパイプ #559・
+CLI #505・HTTP の API #507）からも呼ぶ どの受け口も同じ操作を同じ道で呼べるよう、契約を
+`src/sashimono/ai/contract.py` の 1 か所に置く 契約は受け口の形（MCP のツール・CLI の引数・
+HTTP の要求）に寄せず、操作の名前・引数の JSON Schema・結果・承認の要否だけを持つ
+（2026-11-30 本人の決定）
+
+1 回の呼び出しは次の順に進む 受け口が書くのは 1 と 5 だけ
+
+| 段 | 受け持つ所 | すること |
+|---|---|---|
+| 1 読む | 受け口 | 要求を操作の名前と引数の辞書に直す |
+| 2 登録 | `Registry`（`operations.REGISTRY`） | 名前から `Operation` を引く 受け口が出す操作は `exposed` で絞る（#559 は `contract.read_only`） 出していない操作は名前を知っていても知らない名前と同じ文で断る |
+| 3 検証 | `check_arguments` | 引数が object か・`required` があるか・知らない引数が無いかをスキーマで見る 値の型と範囲は操作の handler が直し方を書いて断る |
+| 4 実行と承認 | `EditorBridge.invoke`（`Invoke` の形で渡す） | 確かめの窓・送る前の同意（#342）・取り消しの段・編集画面のスレッドの順番 受け口に同じ処理を書かない |
+| 5 返す | 受け口 | `Reply`（`status` `value` `message`）を自分の形へ直す |
+
+- 受け口が見せる一覧は `Registry.specs()` の `OperationSpec`（名前・説明・`input_schema`・
+  `safety`・`gate`・`asks_to_send`） 中身の関数は持たせない 持たせると受け口の層で handler を
+  直に呼べて、承認と取り消しの段を飛ばせる
+- `gate` は確かめの種類（`none`・`undoable`・`ask_first`・`every_time`・`question`） 確かめを
+  出すのはブリッジで、受け口は待つ間の見せ方を決めるのに使う
+- `Reply.status` の直し方の目安 `ok` は MCP の結果・CLI の終了コード 0・HTTP の 200
+  `refused` は MCP の `is_error`・CLI の非 0・HTTP の 409 か 422（受け口の Issue で決める）
+  `invalid` は HTTP の 422 `unknown` は HTTP の 404 どれも `message` をそのまま返す
+- 契約が包むのは `ToolError` と、編集のコマンドが弾いた `ValueError` `KeyError` だけ ほかの
+  例外は作りの誤りなので上げる
+- アプリの中の MCP（`ai/server.py`）も `contract.run` を通す 受け口ごとに道を分けると、
+  引数の確かめや断りの文が食い違う
+
+操作は分野ごとに `src/sashimono/ai/ops/` へ切り出す（1 つ目は字幕の本文と区切りと時刻
+`ops/subtitles.py`） 引数の読み方・スキーマの組み方・外へ送る物の組は `ops/common.py` で
+分け合う 一度に全部を移さない（#502 の決め） 移すときに守ること
+
+- 操作の名前・説明・スキーマ・安全の印・外へ送る物を変えない `tests/ai/operation_catalog.json`
+  に 157 個の写しがあり、`tests/ai/test_operation_catalog.py` が突き合わせる わざと変えたときは
+  試験の頭に書いた手順で写しを書き直し、差分を読む
+- AI に見せる順は `operations.OPERATIONS` の並びのまま 移した操作はそのモジュールの定数を
+  前と同じ位置に置く
+- 道具のソースを読む見張り（ファイルを書かない・消す命令を数える・真偽を `bool()` で読まない）は
+  `ops/` の下も読む 分野を足しても並べ直さずに済むよう、フォルダから集める
+
+`Operation.schema` は OpenAPI の Schema Object としてそのまま使える（#507 で確かめた）
+
+- 使っている語は `type` `description` `properties` `required` `additionalProperties` `items`
+  `enum` `minItems` `maxItems` `maxLength` だけで、OpenAPI 3.0 と 3.1 で意味が同じ
+  `type` の配列・`null`・`const`・`$ref` は使っていない（`tests/ai/test_contract.py` が見張る）
+- どの操作も引数の頂は `additionalProperties: false` の object で、JSON Schema 2020-12 として正しい
+- 名前は `[a-z][a-z0-9_]*` なので、そのまま `operationId` と TypeScript のメソッドの名前にできる
+- 型を書いていない欄が 2 つある（`set_param` と `set_clip_property` の `value` 数・文字・真偽・
+  色などを受ける） 仕様書では何でも受ける欄になり、TypeScript では `unknown` になる
+- FastAPI で出すときは、pydantic の型を書き直さず、この JSON Schema を要求の本文の仕様に
+  入れる（書き直すと AI の道具と HTTP の引数が食い違う）
+
 ### AI の道具と操作の台帳
 
 画面で人ができる操作は、AI アシスタントも全部できるようにする（#298） 抜けは場当たりで

@@ -33,17 +33,10 @@ from functools import partial
 from typing import Any
 
 from sashimono.ai.budget import LimitAction, Overrun, UsageMeter
+from sashimono.ai.contract import Continue, FirstAsk, ImageResult, Operation, QuestionSpec
 from sashimono.ai.fixes import PASSES_AFTER_LIMIT, refuse_after_limit
 from sashimono.ai.host import EditorHost, ToolError
-from sashimono.ai.operations import (
-    Continue,
-    FirstAsk,
-    ImageResult,
-    Operation,
-    Pending,
-    QuestionSpec,
-    find_operation,
-)
+from sashimono.ai.operations import Pending, find_operation
 from sashimono.ai.outbound import (
     ASKED,
     Outbound,
