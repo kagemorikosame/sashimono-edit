@@ -274,6 +274,9 @@ class SendConsentDialog(QDialog):
         request = self._request
         deadline = request.deadline
         if request.done.is_set() or (deadline is not None and time.monotonic() >= deadline):
+            # 締め切りを窓が先に見たときは、時間切れの訳を先に付けてから閉じる 付けないと、画面が
+            # 本人が閉じたと見て「送らずに窓を閉じました」と残す（PR #566 の CodeRabbit の指摘）
+            request.give_up("締め切りまでに送ってよいかの返事がありませんでした")
             self._timer.stop()
             self.reject()
             return

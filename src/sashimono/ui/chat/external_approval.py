@@ -120,6 +120,9 @@ class ExternalApprovalDialog(QDialog):
         now = self._clock()
         if approval.done.is_set() or (approval.deadline is not None and now >= approval.deadline):
             # ブリッジが切れた・時間切れ・中断で畳んだ 押しても届かないので閉じる
+            # 締め切りを窓が先に見たときは、時間切れの訳を先に付けてから閉じる 付けないと、画面が
+            # 本人が閉じたと見て「許可しませんでした」と外の AI へ返す（PR #566 の CodeRabbit）
+            approval.deny("締め切りまでに許可の返事がありませんでした")
             self._timer.stop()
             self.reject()
             return

@@ -201,6 +201,9 @@ class Approval:
     #: 返事を待つ締め切り（``time.monotonic`` の値） 過ぎたら断る ``None`` は締め切りを見せない
     #: 外の AI は自分の時間切れで諦めるので、窓に残りの秒を出して、それより前に断る
     deadline: float | None = None
+    #: 頼んだ相手が切れたら立つ合図（外の AI #560） 立っていれば許しても通さない
+    #: 待つ側が畳む前に押された許しを通すと、相手の居ない所で作品が変わる
+    gone: threading.Event | None = None
 
     @property
     def irreversible(self) -> bool:
@@ -223,6 +226,11 @@ class Approval:
                 # もう諦めている PR #566 の CodeRabbit の指摘）
                 self.allowed = False
                 self.reason = "締め切りを過ぎてから許可が押されました"
+                self.done.set()
+                return False
+            if self.gone is not None and self.gone.is_set():
+                self.allowed = False
+                self.reason = "外の AI との接続が切れました"
                 self.done.set()
                 return False
             if granted is not None:
@@ -639,9 +647,15 @@ class EditorBridge:
             if item.abandon():
                 # 積んだ仕事は拾われても動かない 断ったと返した後に作品が変わらないように
                 raise ToolError("編集画面が応答しません（重い処理の最中かもしれません）")
-            # 画面のスレッドがちょうど動かし始めていた 動いた結果を返す（断ったと返すと、
-            # 変わった作品と答えが食い違う）
-            item.done.wait()
+            # 画面のスレッドがちょうど動かし始めていた 終わりをもう 1 回分だけ待つ 終われば
+            # 動いた結果を返す（断ったと返すと、変わった作品と答えが食い違う）
+            # 期限なく待つと、素材の読み取りが止まったときに呼び出しが返らない（PR #566 の
+            # CodeRabbit の指摘） 待ち切れなければ、作品が変わりうることを書いて返す
+            if not item.done.wait(timeout):
+                raise ToolError(
+                    "編集画面が応答しません 頼んだ操作は動き始めていて、後で作品が変わるかも"
+                    "しれません 作品を読み直してから、頼み直すかを決めてください"
+                )
         if item.error is not None:
             raise item.error
         return item.result
@@ -858,6 +872,7 @@ class EditorBridge:
             each_call=self.ask_each_call,
             source=source,
             deadline=deadline,
+            gone=self._gone(),
         )
         self._send_requests.put(request)
         if self._cancel.is_set():
@@ -1128,6 +1143,13 @@ class EditorBridge:
     def _origin(self) -> tuple[str, float | None]:
         """確かめの窓に書く出し所と締め切り アプリの中の AI は空と無し（今までの文面のまま）"""
         return "", None
+
+    def _gone(self) -> threading.Event | None:
+        """頼んだ相手が切れたら立つ合図 アプリの中の AI には無い（外の AI のブリッジが置き換える）
+
+        立っていれば、窓の答えを受けない
+        """
+        return None
 
     def ask(self, spec: QuestionSpec, *, gate: str = "") -> dict[str, object]:
         """画面に質問を出し、答えを待つ 答えなければ失敗にする

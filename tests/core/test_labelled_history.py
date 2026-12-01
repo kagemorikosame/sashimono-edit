@@ -47,6 +47,22 @@ def test_discarding_undo_leaves_no_redo(project: Project) -> None:
     assert document.project.name == "本人"
 
 
+def test_discarding_drops_the_redo_that_depends_on_it(project: Project) -> None:
+    """捨てた手の後の形を持つ段の中のやり直しを残すと、やり直した所で捨てた手も一緒に戻る
+    （PR #566 の CodeRabbit の指摘）
+    """
+    document = Document(project)
+    with document.checkpoint("外", by=Author.EXTERNAL):
+        document.execute(RenameProject("A"))
+        document.execute(RenameProject("B"))
+        document.undo()
+        assert document.redo_label == RENAMED
+        with document.discarding():
+            document.undo()
+        assert not document.can_redo
+        assert document.project.name == project.name
+
+
 def test_renaming_needs_an_open_outer_step(project: Project) -> None:
     """段を開いていない時やまとめの途中で名前を替えると、関係の無い段の名前が変わる"""
     document = Document(project)

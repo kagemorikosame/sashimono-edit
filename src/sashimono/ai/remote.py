@@ -33,7 +33,7 @@ import time
 import unicodedata
 from collections.abc import Callable, Iterable
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path, PureWindowsPath
 from typing import Any, cast
@@ -412,11 +412,15 @@ def _readable(host: EditorHost, resolved: Path) -> bool:
 
 
 def _inside(path: Path, root: Path) -> bool:
-    child = os.path.normcase(str(path))
-    parent = os.path.normcase(str(root))
-    if child == parent:
-        return True
-    return child.startswith(parent if parent.endswith(os.sep) else parent + os.sep)
+    """``path`` が ``root`` の中か どちらも解いた（``resolve``）場所で渡す
+
+    区切りごとの名前を大文字と小文字まで同じかで比べる 解いた場所はファイルシステムの本当の
+    書き方になるので、大文字と小文字だけ違う書き方の同じフォルダはそろう 大文字と小文字を
+    区別するフォルダ（Windows のフォルダごとの設定）の中の ``Foo`` と ``foo`` は別の場所として
+    見分ける ``normcase`` でそろえると、別のフォルダを中と見誤る（PR #566 の CodeRabbit の指摘）
+    """
+    child, parent = path.parts, root.parts
+    return len(child) >= len(parent) and tuple(child[: len(parent)]) == tuple(parent)
 
 
 def outside_reason(host: EditorHost, raw: object) -> str:
@@ -645,6 +649,10 @@ class _Call:
     seconds: float
     #: 受けた時の作品の差し替えの回数（:attr:`Document.generation`） 編集だけが持つ
     generation: int | None = None
+    #: アプリの中の AI を待ち終えた時の作品と取り消しの履歴 許可と送ってよいかを待つ間に、
+    #: 別の編集（自動で承認にした別の外の頼みなど）が作品を変えたら、許した時と違う作品を
+    #: 編集することになるので断る 差し替えの回数は段を積んでも変わらない（PR #566 の CodeRabbit）
+    basis: tuple[object, tuple[str, ...]] | None = None
 
 
 _STATE: ContextVar[_Call | None] = ContextVar("external_call", default=None)
@@ -652,6 +660,10 @@ _STATE: ContextVar[_Call | None] = ContextVar("external_call", default=None)
 GONE_REFUSAL = "外の AI との接続が切れたので、編集していません"
 REOPENED_REFUSAL = (
     "待つ間に別の作品が開かれた（か新しい作品を作った）ので、編集していません"
+    " 今の作品を読み直してから頼み直してください"
+)
+CHANGED_REFUSAL = (
+    "待つ間に作品が変わった（別の編集か取り消しが入った）ので、編集していません"
     " 今の作品を読み直してから頼み直してください"
 )
 INSIDE_STARTED_REFUSAL = (
@@ -701,6 +713,12 @@ class ExternalBridge(EditorBridge):
                 state = _Call(caller, state.deadline, seconds, generation)
                 _STATE.set(state)
                 self._wait_inside(state)
+                # 待ち終えた所の作品と履歴を覚える アプリの中の AI を待つ前に覚えると、待った
+                # 結果（その AI の編集）で必ず断ることになる
+                basis = self.call(lambda: (document.project, document.history_labels))
+                assert isinstance(basis, tuple)
+                state = replace(state, basis=basis)
+                _STATE.set(state)
             return super().invoke(operation, arguments)
         finally:
             _STATE.reset(token)
@@ -723,6 +741,10 @@ class ExternalBridge(EditorBridge):
         if state is None:
             return "", None
         return state.caller.label, state.deadline
+
+    def _gone(self) -> threading.Event | None:
+        state = _STATE.get()
+        return state.caller.gone if state is not None else None
 
     def _await_answer(self, done: threading.Event, seconds: float, unanswered: str) -> str:
         state = _STATE.get()
@@ -762,6 +784,7 @@ class ExternalBridge(EditorBridge):
             arguments=arguments,
             source=caller.label,
             deadline=state.deadline if state is not None else None,
+            gone=caller.gone,
         )
         if self._wait_for(approval):
             return True
@@ -787,6 +810,11 @@ class ExternalBridge(EditorBridge):
             raise ToolError(GONE_REFUSAL)
         if state.generation is not None and document.generation != state.generation:
             raise ToolError(REOPENED_REFUSAL)
+        basis = state.basis
+        if basis is not None and (
+            document.project is not basis[0] or document.history_labels != basis[1]
+        ):
+            raise ToolError(CHANGED_REFUSAL)
         if document.in_checkpoint:
             # 待つ間にアプリの中の AI へ指示が送られたか、本人がドラッグなどで段を開いている
             # その段の中で動かすと、外の編集がその段の取り消しに混ざり、出し所の名前も付かない

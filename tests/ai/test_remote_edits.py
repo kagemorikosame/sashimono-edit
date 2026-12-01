@@ -25,6 +25,7 @@ from sashimono.ai.host import ToolError
 from sashimono.ai.operations import REGISTRY
 from sashimono.ai.outbound import ASKED, Outbound, SendAnswer, SendChoice, SendRequest
 from sashimono.ai.remote import (
+    CHANGED_REFUSAL,
     EDITS,
     EXPOSED,
     HELD_BACK,
@@ -393,6 +394,62 @@ def test_a_request_from_before_reopening_is_refused(outside: Outside, loaded: Pr
     assert outside.host.document.history_labels == ()
 
 
+def test_a_change_while_waiting_refuses_the_edit(outside: Outside) -> None:
+    """許可を待つ間に別の編集が入った作品へ、許した時の頼みを当てると、本人が見て許した物と違う
+    作品を変える 差し替えの回数は段を積んでも変わらないので、作品と履歴で見る（PR #566 の
+    CodeRabbit の指摘）
+    """
+    document = outside.host.document
+
+    def edit_then_allow(approval: Approval) -> bool:
+        # 窓を出している間に、別の編集（自動で承認にした別の外の頼みなど）が入った
+        document.execute(RenameProject("割り込み"), by=Author.PERSON)
+        return True
+
+    outside.screen.approve = edit_then_allow
+    result = outside.call("add_text", {"text": "前の作品へ", "at_frame": 0})
+    assert result["isError"] is True
+    assert _text(result) == CHANGED_REFUSAL
+    assert document.history_labels == (RenameProject("x").label,)
+
+
+def test_answers_after_the_caller_left_are_not_kept() -> None:
+    """切れた後に押された答えを受けると、画面が「アプリを閉じるまで送る」を覚え、次の外の接続へ
+    尋ねずに送る 許しも、相手の居ない所で作品を変える（PR #566 の CodeRabbit の指摘）
+    """
+    gone = threading.Event()
+    gone.set()
+    request = SendRequest(tool="add_text", kinds=(Outbound.TEXT,), gone=gone)
+    assert request.reply(SendAnswer.UNTIL_CLOSE) is False
+    assert request.answer is None and "切れました" in request.reason
+    approval = Approval(tool="add_text", summary="", arguments={}, gone=gone)
+    assert approval.allow() is False
+    assert "切れました" in approval.reason
+
+
+def test_a_stuck_screen_job_still_returns(host: FakeHost) -> None:
+    """画面が仕事を動かし始めた後に止まったら期限なく待つと、素材の読み取りが止まっただけで外の
+    呼び出しが返らない 待ち切れないときは、作品が変わりうると書いて返す（PR #566 の CodeRabbit）
+    """
+    bridge = ExternalBridge(host)
+    bridge.call_timeout = 0.2
+    release = threading.Event()
+    started = threading.Event()
+
+    def stuck() -> None:
+        started.set()
+        release.wait()
+
+    pumping = threading.Thread(target=lambda: wait_until(started.is_set, "仕事", step=bridge.pump))
+    pumping.start()
+    try:
+        with pytest.raises(ToolError, match="後で作品が変わるかもしれません"):
+            bridge.call(stuck)
+    finally:
+        release.set()
+        pumping.join(GUARD)
+
+
 def test_an_open_step_refuses_the_edit(outside: Outside) -> None:
     """アプリの中の AI の指示の段の中で動かすと、外の編集がその指示の取り消しに混ざる"""
     document = outside.host.document
@@ -425,17 +482,48 @@ def test_auto_approval_skips_the_window(outside: Outside) -> None:
 
 
 def test_the_edit_waits_for_the_app_ai_and_then_runs(outside: Outside) -> None:
-    """アプリの中の AI が応えている間に断ると、外の AI が何度も頼み直す 待ってから動かす"""
-    order = outside.bridge.order
+    """アプリの中の AI が応えている間に断ると、外の AI が何度も頼み直す 待たずに動かすと、
+    アプリの中の AI の指示の途中に外の編集が割り込む 待つ所に着いてから、作業が終わるまで
+    動かさず、終わったら 1 度だけ動かす（PR #566 の CodeRabbit の指摘で強めた）
+    """
+    reached = threading.Event()
+
+    class WatchedOrder(EditOrder):
+        def wait_idle(self, seconds: float) -> bool:
+            reached.set()
+            return super().wait_idle(seconds)
+
+    order = WatchedOrder()
     order.set_inside_working(True)
+    outside.bridge.order = order
     outside.bridge.auto_approve = True
-    timer = threading.Timer(0.3, order.set_inside_working, args=(False,))
-    timer.start()
-    try:
-        result = outside.call("add_text", {"text": "待った", "at_frame": 0})
-    finally:
-        timer.cancel()
-    assert result["isError"] is False, result
+    host = outside.host
+    applied: list[str] = []
+    original = host.apply_commands
+
+    def watched(commands: list[Any], label: str) -> None:
+        applied.append(label)
+        original(commands, label)
+
+    host.apply_commands = watched  # type: ignore[method-assign]
+    box: dict[str, Any] = {}
+    done = threading.Event()
+
+    def call() -> None:
+        try:
+            box["result"] = outside.call("add_text", {"text": "待った", "at_frame": 0})
+        finally:
+            done.set()
+
+    threading.Thread(target=call, daemon=True).start()
+    wait_until(reached.is_set, "アプリの中の AI を待つ所")
+    # 待つ所に着いた後も、作業中は動かない（待つ一区切りより長く見る）
+    assert not done.wait(0.5)
+    assert applied == []
+    order.set_inside_working(False)
+    wait_until(done.is_set, "外の編集の答え")
+    assert box["result"]["isError"] is False, box["result"]
+    assert len(applied) == 1
 
 
 def test_the_edit_gives_up_when_the_app_ai_keeps_working(outside: Outside) -> None:
@@ -688,6 +776,20 @@ def test_the_readable_places(host: FakeHost, tmp_path: Path) -> None:
     assert outside_reason(host, str(tmp_path / "作品" / "b.mp4")) == ""
     # 形の誤りは道具に断らせる
     assert outside_reason(host, 3) == ""
+
+
+def test_folders_that_differ_only_in_case_are_told_apart() -> None:
+    """大文字と小文字をそろえて比べると、大文字と小文字を区別するフォルダの中の別のフォルダ
+    （``Foo`` と ``foo``）を、登録したフォルダの中と見誤る（PR #566 の CodeRabbit の指摘）
+    解いた場所はファイルシステムの本当の書き方になるので、そろえずに比べてよい
+    """
+    from sashimono.ai.remote import _inside
+
+    root = Path("C:/Data/Foo")
+    assert _inside(Path("C:/Data/Foo/a.png"), root)
+    assert _inside(root, root)
+    assert not _inside(Path("C:/Data/foo/a.png"), root)
+    assert not _inside(Path("C:/Data/Foobar/a.png"), root)
 
 
 def test_a_folder_not_for_ai_inside_one_for_ai_stays_closed(host: FakeHost, tmp_path: Path) -> None:

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import re
 import threading
 import uuid
@@ -882,3 +883,39 @@ def test_stopping_tells_the_waiting_calls() -> None:
         server.stop()
     assert noticed.wait(30)
     caller.join(30)
+
+
+def test_a_request_that_cannot_be_watched_is_not_answered(monkeypatch: pytest.MonkeyPatch) -> None:
+    """切れたかを見張る合図を作れないまま答えを作ると、相手が切れても気付かず、許した編集が
+    相手の居ない所で動く 答えを作る前に断る（PR #566 の CodeRabbit の指摘）
+    """
+    server = PipeServer(Recorder(), name=_name())
+    called: list[dict[str, Any]] = []
+
+    def answer(message: dict[str, Any]) -> dict[str, Any]:
+        called.append(message)
+        return reply_ok({})
+
+    monkeypatch.setattr(pipe, "_CreateEventW", lambda *args: 0)
+    with pytest.raises(pipe.PipeError):
+        server._answer_watching(0, {"method": "x"}, answer)
+    assert called == []
+
+
+def test_a_failed_wait_is_not_taken_for_a_cancel(monkeypatch: pytest.MonkeyPatch) -> None:
+    """待つこと自体の失敗（WAIT_FAILED）を取り消しと見ると、本人が取り消していないのに、外の AI へ
+    取り消したと返す 訳を書いて返す（PR #566 の CodeRabbit の指摘）
+    """
+    monkeypatch.setattr(pipe, "_WaitForMultipleObjects", lambda *args: 0xFFFFFFFF)
+    monkeypatch.setattr(pipe, "_CancelIoEx", lambda *args: True)
+    monkeypatch.setattr(pipe, "_GetOverlappedResult", lambda *args: True)
+
+    def pending(_pointer: Any) -> int:
+        ctypes.set_last_error(pipe._ERROR_IO_PENDING)
+        return 0
+
+    stop = pipe.Cancel()
+    with pytest.raises(pipe.PipeError) as caught:
+        pipe._overlapped_io(0, pending, None, stop.event)
+    assert not isinstance(caught.value, pipe.CancelledError)
+    assert "待つの" in str(caught.value)

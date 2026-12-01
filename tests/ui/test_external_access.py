@@ -837,6 +837,35 @@ def test_the_app_ai_is_marked_working_before_outside_calls_run(
     widget._queued.clear()
 
 
+def test_a_window_that_runs_out_says_so(qt_application: QApplication) -> None:
+    """締め切りを窓が先に見て閉じたのに訳を付けないと、画面が本人が閉じたと見て、外の AI へ
+    「許可しませんでした」「送らずに窓を閉じました」と返す（PR #566 の CodeRabbit の指摘）
+    """
+    from sashimono.ui.chat.external_approval import ExternalApprovalDialog
+    from sashimono.ui.chat.send_consent import SendConsentDialog
+
+    del qt_application
+    now = [100.0]
+    approval = Approval(tool="add_text", summary="", arguments={}, deadline=110.0)
+    dialog = ExternalApprovalDialog(approval, clock=lambda: now[0])
+    request = SendRequest(
+        tool="get_project", kinds=(Outbound.FILES,), deadline=time.monotonic() + 30
+    )
+    consent = SendConsentDialog(request)
+    try:
+        now[0] = 111.0
+        dialog.tick()
+        assert approval.done.is_set() and not approval.allowed
+        assert "締め切り" in approval.reason
+        request.deadline = time.monotonic() - 1
+        consent.tick()
+        assert request.done.is_set() and request.answer is None
+        assert "締め切り" in request.reason
+    finally:
+        dialog.deleteLater()
+        consent.deleteLater()
+
+
 def test_the_outside_window_closes_itself_when_folded(qt_application: QApplication) -> None:
     """切れた・時間切れで畳まれた頼みの窓が残ると、押しても届かない許可のボタンが残る
     既定のボタンが許可だと、Enter を押しただけで作品が変わる

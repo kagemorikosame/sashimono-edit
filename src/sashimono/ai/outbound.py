@@ -505,6 +505,9 @@ class SendRequest:
     #: 返事を待つ締め切り（``time.monotonic`` の値） 過ぎたら送らずに畳む 窓は残りの秒を出し、
     #: 畳まれたら自分で閉じる ``None`` は締め切りを見せない（アプリの中の AI）
     deadline: float | None = None
+    #: 頼んだ相手が切れたら立つ合図（外の AI #560） 立っていれば答えを受けない 切れた後に押された
+    #: 「アプリを閉じるまで送る」を受けると、画面がそれを覚え、次の外の接続へ尋ねずに送る
+    gone: threading.Event | None = None
     done: threading.Event = field(default_factory=threading.Event)
     answer: SendAnswer | None = None
     #: 答えずに畳んだわけ
@@ -522,6 +525,12 @@ class SendRequest:
                 return False
             if self.deadline is not None and time.monotonic() >= self.deadline:
                 self.reason = "締め切りを過ぎてから答えが押されました"
+                self.done.set()
+                return False
+            if self.gone is not None and self.gone.is_set():
+                # 切れた後の答え 受けると answer_send が覚え、次の外の接続へ尋ねずに送る
+                # （PR #566 の CodeRabbit の指摘）
+                self.reason = "外の AI との接続が切れました"
                 self.done.set()
                 return False
             self.answer = answer

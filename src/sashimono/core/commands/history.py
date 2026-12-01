@@ -693,9 +693,12 @@ class Document:
                 entry = self._inner_undo.pop()
                 if self._discarding:
                     # 断った手を捨てる やり直しに積まない 積むと Ctrl+Y で断った物が確かめを
-                    # 通らずに戻る 戻し切って段の中が空なら、段の中で何も変えなかったことにする
-                    # （段の外のやり直しを本人が前に戻した物のまま残し、メニューもそれを出す）
-                    if not self._inner_undo and not self._inner_redo:
+                    # 通らずに戻る 段の中のやり直しも捨てる どれも捨てた手の後の形を持つので、
+                    # 残すとやり直した所で捨てた手も一緒に戻る（PR #566 の CodeRabbit の指摘）
+                    # 戻し切って段の中が空なら、段の中で何も変えなかったことにする（段の外の
+                    # やり直しを本人が前に戻した物のまま残し、メニューもそれを出す）
+                    self._inner_redo.clear()
+                    if not self._inner_undo:
                         self._inner_touched = False
                 else:
                     self._inner_redo.append(HistoryEntry(entry.label, self._project, entry.by))
