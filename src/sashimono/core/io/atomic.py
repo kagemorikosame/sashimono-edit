@@ -27,12 +27,15 @@ from sashimono.core.io.locks import try_hold
 __all__ = [
     "STALE_WRITING_SECONDS",
     "WRITING_SUFFIX",
+    "AsideRestoreError",
     "Expected",
     "TargetChangedError",
     "copy_atomic",
     "expect_now",
     "fill_atomic",
+    "find_aside",
     "held_for_update",
+    "restore_aside",
     "write_atomic",
     "write_atomic_bytes",
 ]
@@ -165,6 +168,14 @@ class PlacingError(OSError):
     """許した前のファイルを退けた後、新しいファイルを付けられなかった
 
     文には、前のファイルを元の名前へ戻せたか、戻せずに残した名前を入れる
+    """
+
+
+class AsideRestoreError(OSError):
+    """元の名前が空で退けた物が残っているのに、戻せなかった（または探せなかった）
+
+    戻せないまま進めると、元の名前が無い物として新しい作品を書き、退けた前の作品が名前の無いまま
+    残る（PR #565 の CodeRabbit の指摘） 呼ぶ側は書くのも読むのも止める 文には退けた物の場所を入れる
     """
 
 
@@ -501,6 +512,101 @@ def _scratch_head(name: str) -> str:
     while len(head.encode("utf-8")) > room:
         head = head[:-1]
     return head + digest
+
+
+def restore_aside(path: Path) -> Path | None:
+    """元の名前が無く、置き換えの途中で退けた物（``<名前>.<印>.replaced``）だけが残っていれば戻す
+
+    :func:`_replace_expected` は前のファイルを退けてから新しいファイルに名前を付ける その間に
+    プロセスごと止まる（強制終了・電源・端末用の exe の Ctrl+C で子を止めた）と、例外の後始末が
+    走らず、元の名前が空のまま残る 人からは作品が消えたように見える（PR #565 の CodeRabbit の指摘）
+    読む前と書く前にこれを呼び、退けた物を置き換えない改名で元の名前へ戻す 戻した物を返す
+
+    元の名前があれば何もしない（戻せずに残した物は人が決める :func:`_put_back`）
+    いくつも残っていれば一番新しい物を戻す 別の書き手が今まさに退けている所と重ならないよう、
+    呼ぶ側は作品の錠（別の窓が開いていないこと）を確かめてから呼ぶ
+    退けた物がリンク（作品へのリンクを保存した）でも、リンクのまま戻す 戻さないと元の名前が
+    空のまま残り、次の書き込みが無い物として上書きの断りを通り抜ける
+    """
+    path = Path(path)
+    # 別の手が同じ時に戻したら、次の候補で試し直す 試し直さないと、先に戻された候補の
+    # 改名の失敗を「戻せない」と読んで、残った候補を名前の無いまま残す
+    while (found := find_aside(path)) is not None:
+        try:
+            _rename_new(found, path)
+        except FileNotFoundError:
+            continue
+        except FileExistsError:
+            # 戻す間に元の名前が現れた（別の手が戻した・書いた） 名前は空でないので進めてよい
+            return None
+        except OSError as exc:
+            raise AsideRestoreError(
+                f"前の保存の途中で退けた作品を元の名前へ戻せませんでした: {found} → {path}"
+                f"（{exc}） 退けた作品は {found} に残っています"
+            ) from exc
+        return found
+    return None
+
+
+def find_aside(path: Path) -> Path | None:
+    """元の名前が無く、退けた物だけが残っていれば、戻す候補（一番新しい物）を返す 触らない
+
+    試すだけで何も変えない ``--dry-run`` は戻したときと同じ判断（上書きか・何を読むか）を
+    これで行う（PR #565 の CodeRabbit の指摘 試しでファイルの名前を変えない）
+    フォルダを読めないときは :class:`AsideRestoreError` 候補なしと読むと、退けた作品があるのに
+    無い物として書いてしまう フォルダが無いときだけは候補なし（新しいフォルダへ書く）
+    """
+    path = Path(path)
+    if _name_taken(path):
+        return None
+    head = f"{_scratch_head(path.name)}."
+    newest: tuple[int, Path] | None = None
+    try:
+        with os.scandir(path.parent) as entries:
+            for entry in entries:
+                if not (
+                    entry.name.startswith(head)
+                    and entry.name.endswith(ASIDE_SUFFIX)
+                    and _MARK.fullmatch(entry.name[len(head) : -len(ASIDE_SUFFIX)]) is not None
+                ):
+                    continue
+                try:
+                    if not (entry.is_symlink() or entry.is_file(follow_symlinks=False)):
+                        continue
+                    stamp = entry.stat(follow_symlinks=False).st_mtime_ns
+                except FileNotFoundError:
+                    # 並べた後に別の手が戻した・消した 残りの候補で決める
+                    continue
+                except OSError as exc:
+                    # 消えた以外の失敗（権限・EIO）を飛ばすと、候補が 1 つのとき「退けた物は無い」
+                    # と読み、空の名前へ新しい作品を書く（PR #565 の CodeRabbit の指摘）
+                    raise AsideRestoreError(
+                        f"前の保存の途中で退けた作品を確かめられませんでした: {entry.path}（{exc}）"
+                    ) from exc
+                if newest is None or stamp > newest[0]:
+                    newest = (stamp, Path(entry.path))
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise AsideRestoreError(
+            f"前の保存の途中で退けた作品があるかを確かめられませんでした: {path.parent}（{exc}）"
+        ) from exc
+    return None if newest is None else newest[1]
+
+
+def _name_taken(path: Path) -> bool:
+    """元の名前に何かあるか（リンクは辿らない） 調べられないときは :class:`AsideRestoreError`
+
+    ``os.path.lexists`` は調べの失敗（権限・EIO）も「無い」と答える それで退けた物を戻しに行くと、
+    見えないだけで元の名前にある作品の前へ古い物を戻そうとし、読み書きの判断を誤る
+    """
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise AsideRestoreError(f"作品の名前を確かめられませんでした: {path}（{exc}）") from exc
+    return True
 
 
 def _is_leftover(name: str, target: str) -> bool:

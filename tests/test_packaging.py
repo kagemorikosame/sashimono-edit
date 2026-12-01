@@ -1596,7 +1596,8 @@ class TestThePythonIsPatched:
         """--skip-build で前に古い Python で組んだ物を zip にしない 今の Python は見ない"""
         bundle = tmp_path / builder.APP_NAME
         (bundle / "_internal").mkdir(parents=True)
-        (bundle / f"{builder.APP_NAME}.exe").write_bytes(b"MZ")
+        for name in builder.EXECUTABLES:
+            (bundle / name).write_bytes(b"MZ")
         (bundle / "_internal" / "python314.dll").write_bytes(
             python_dll_bytes(just_below(minimum_python()))
         )
@@ -2128,6 +2129,14 @@ class TestTheAddOnsAreCheckedTheUsersWay:
             default_exe if not wait else variables[wait] if wait in variables else int(wait)
             for wait in exe_calls
         ]
+        # 端末用の exe（#505）は 1 回ずつ既定の秒まで待つ 呼ぶ所は 1 か所で、段の数だけ回る
+        default_cli = number(r"function Invoke-Cli\(.*\[int\]\$TimeoutSeconds = (\d+)\)")
+        assert (
+            len(re.findall(r"= Invoke-Cli \$step\.Name \$step\.Arguments\r?$", script, re.M)) == 1
+        )
+        cli_steps = len(re.findall(r"@\{ Name = 'cli-", script))
+        assert cli_steps == 3, cli_steps
+        exe_waits += [default_cli] * cli_steps
 
         probe = number(r"function Measure-PowerShell\(.*\[int\]\$TimeoutSeconds = (\d+)\)")
         probes = len(re.findall(r"^\s*Measure-PowerShell '", script, re.M))
@@ -2634,6 +2643,167 @@ class TestTheSoftwareGLIsLeftOut:
         積んでいても GPU の無い機械で描けないことは変わらない
         """
         assert "PySide6/opengl32sw.dll" in builder.UNUSED_QT_PARTS
+
+
+#: PyInstaller 6 が --onedir の引数から作る spec の終わり（exe と COLLECT） 書き足す相手の形
+_SPEC_TAIL = """exe = EXE(
+    pyz,
+    a.scripts,
+    [],
+    exclude_binaries=True,
+    name='Sashimono',
+    debug=False,
+    console=False,
+    version='C:/w/version_info.txt',
+    icon=['C:/s/sashimono.ico'],
+)
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.datas,
+    name='Sashimono',
+)
+"""
+
+
+class TestTheCliExecutable:
+    """配る zip に端末用の Sashimono-cli.exe を足す（#505）
+
+    窓のアプリの Sashimono.exe は、端末から打っても端末が終わりを待たず、標準出力も届かない
+    同じ部品を分け合うコンソールのアプリを隣に置き、端末とバッチから CLI を使えるようにする
+    """
+
+    def test_the_spec_gets_a_small_console_relay_in_the_same_collect(
+        self, builder: ModuleType
+    ) -> None:
+        """端末用の exe は標準の部品だけの組み立てで、本体と同じ COLLECT に入る
+
+        本体の組み立て（a と pyz）で作ると本体の書庫をまるごと抱えて zip が 15 MB 増え、
+        別に COLLECT すると _internal が 2 組になる
+        """
+        spec = builder.with_cli_executable(
+            _SPEC_TAIL, Path("C:/w/version_info_cli.txt"), Path("C:/s/relay.py")
+        )
+        main, cli = spec.split("cli_exe = EXE(")
+        assert "console=False," in main and "name='Sashimono'," in main
+        assert "relay = Analysis(\n    ['C:/s/relay.py']," in main
+        assert "relay_pyz = PYZ(relay.pure)" in main
+        # 外す物は本体と同じ 組む機械の .venv の部品を中継役にだけ積まない
+        relay_part = main[main.index("relay = Analysis(") :]
+        assert "'yaml'" in relay_part and "'pywintypes'" in relay_part
+        assert "    relay_pyz,\n    relay.scripts,\n" in cli and "a.scripts" not in cli
+        assert "console=True," in cli and "name='Sashimono-cli'," in cli
+        assert "version='C:/w/version_info_cli.txt'," in cli
+        assert "    exe,\n    cli_exe,\n    a.binaries,\n    a.datas,\n" in spec
+        assert "    relay.binaries,\n    relay.datas,\n" in spec
+        assert spec.count("COLLECT(") == 1
+        # 書き足した spec は Python として読める（組み立てで初めて落ちない）
+        compile(spec, "Sashimono.spec", "exec")
+
+    def test_a_version_path_with_an_apostrophe_is_read(self, builder: ModuleType) -> None:
+        """PyInstaller は場所を %r で書く アポストロフィを含む場所は二重引用符になる
+
+        引用符を決め打ちで探すと、O'Connor のような利用者の名前の場所で組めない
+        """
+        tail = _SPEC_TAIL.replace(
+            "version='C:/w/version_info.txt',", 'version="C:/Users/O\'Connor/w/version_info.txt",'
+        )
+        spec = builder.with_cli_executable(
+            tail, Path("C:/Users/O'Connor/w/version_info_cli.txt"), Path("C:/s/relay.py")
+        )
+        cli = spec.split("cli_exe = EXE(")[1]
+        assert 'version="C:/Users/O\'Connor/w/version_info_cli.txt",' in cli
+        compile(spec, "Sashimono.spec", "exec")
+
+    def test_the_relay_is_the_shipped_script(self, builder: ModuleType) -> None:
+        # 中継役の場所を書き違えると、組み立てが見つからない台本で止まるか、別の物を配る
+        assert builder.RELAY_SCRIPT == ROOT / "src" / "sashimono" / "cli" / "relay.py"
+        assert builder.RELAY_SCRIPT.is_file()
+
+    @pytest.mark.parametrize(
+        ("old", "new"),
+        [
+            ("exe = EXE(", "program = EXE("),
+            ("console=False,", "console=None,"),
+            ("coll = COLLECT(\n    exe,", "coll = COLLECT(\n    a.binaries,"),
+            ("    pyz,\n    a.scripts,", "    a.scripts,"),
+            ("    version='C:/w/version_info.txt',\n", ""),
+        ],
+    )
+    def test_a_spec_in_another_shape_stops_the_build(
+        self, builder: ModuleType, old: str, new: str
+    ) -> None:
+        # PyInstaller の spec の書き方が変わったとき、端末用の exe を黙って落として配らない
+        with pytest.raises(ValueError):
+            builder.with_cli_executable(_SPEC_TAIL.replace(old, new), Path("v.txt"))
+
+    def test_build_only_options_stay_out_of_the_spec(self, builder: ModuleType) -> None:
+        # spec を作る所へ組み立てだけの引数を渡すと断られ、spec を渡す組み立てへ spec を作る
+        # 引数を渡しても断られる 分け損ねると組み立てが始まらない
+        arguments = builder.pyinstaller_arguments(Path("w"), Path("d"))
+        made = builder.makespec_arguments(arguments)
+        assert not set(made) & set(builder.BUILD_OPTIONS)
+        assert "w" in made  # --specpath の値は残る
+        assert "--windowed" in made and "--version-file" in made
+        built = builder.build_arguments(Path("w/Sashimono.spec"), Path("w"), Path("d"))
+        assert built[-1] == str(Path("w/Sashimono.spec"))
+        assert {"--noconfirm", "--clean", "--workpath", "--distpath"} <= set(built)
+
+    def test_the_cli_exe_has_its_own_name_in_the_properties(
+        self, builder: ModuleType, tmp_path: Path
+    ) -> None:
+        """エクスプローラーと署名の表示で 2 つの exe を見分けられるよう、名前と説明だけを変える"""
+        versioninfo = pytest.importorskip("PyInstaller.utils.win32.versioninfo")
+        builder.write_version_file(tmp_path)
+        info = versioninfo.load_version_info_from_text_file(
+            str(tmp_path / builder.CLI_VERSION_FILE_NAME)
+        )
+        strings = {entry.name: entry.val for entry in info.kids[0].kids[0].kids}
+        assert strings["OriginalFilename"] == "Sashimono-cli.exe"
+        assert strings["InternalName"] == "Sashimono-cli"
+        assert strings["FileDescription"] == builder.CLI_FILE_DESCRIPTION
+        assert strings["ProductName"] == builder.PRODUCT_NAME
+
+    @staticmethod
+    def _pe(subsystem: int) -> bytes:
+        data = bytearray(512)
+        data[0:2] = b"MZ"
+        data[0x3C:0x40] = (0x80).to_bytes(4, "little")
+        data[0x80:0x84] = b"PE\0\0"
+        start = 0x80 + 24 + 68
+        data[start : start + 2] = subsystem.to_bytes(2, "little")
+        return bytes(data)
+
+    def test_the_subsystem_is_read_from_the_header(self, builder: ModuleType) -> None:
+        # 窓のアプリのまま組んだ端末用の exe は、端末が待たずに戻るので結果を受け取れない
+        assert builder.pe_subsystem(self._pe(builder.CONSOLE_SUBSYSTEM)) == 3
+        assert builder.pe_subsystem(self._pe(builder.GUI_SUBSYSTEM)) == 2
+        with pytest.raises(ValueError):
+            builder.pe_subsystem(b"MZ" + bytes(510))
+
+    def test_the_cli_exe_is_placed_beside_the_app(
+        self, builder: ModuleType, tmp_path: Path
+    ) -> None:
+        """記録の上で端末用の exe も直下に置く _internal の下と書くと部品の一覧が無い所を指す"""
+        record = tmp_path / "record"
+        record.mkdir()
+        entries = [
+            ("Sashimono.exe", str(record / "Sashimono.exe"), "EXECUTABLE"),
+            ("Sashimono-cli.exe", str(record / "Sashimono-cli.exe"), "EXECUTABLE"),
+        ]
+        (record / "COLLECT-00.toc").write_text(repr((entries,)), encoding="utf-8")
+        (record / "PYZ-00.toc").write_text(repr(("x", [])), encoding="utf-8")
+        bundle = tmp_path / "Sashimono"
+        bundle.mkdir()
+        for name in builder.EXECUTABLES:
+            (bundle / name).write_bytes(b"MZ")
+        data = builder.bundle_record(bundle, record, owners={})
+        assert data["files"] == {"Sashimono-cli.exe": "build", "Sashimono.exe": "build"}
+        assert builder.untracked_files(bundle, record) == []
+
+    def test_the_readme_names_the_cli_exe(self, builder: ModuleType) -> None:
+        # 配る zip の説明に無いと、端末から使う人が窓の Sashimono.exe を打って結果を受け取れない
+        assert "Sashimono-cli.exe" in builder.README_TEXT
 
 
 class TestTheMcpCheckOfTheZip:

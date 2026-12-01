@@ -54,6 +54,7 @@ from sashimono.engine.encode import (
     build_settings,
     chosen_range,
     export_target,
+    exporter,
     format_named,
     format_of,
     has_sound,
@@ -63,7 +64,7 @@ from sashimono.engine.encode import (
 # 試験が差し替える名前は前のまま（書き出しの偽物を ``run_export`` へ当てる）
 from sashimono.engine.encode.export_job import export_anywhere as run_export
 from sashimono.engine.encode.formats import VIDEO_WEB
-from sashimono.engine.encoders import PRIORITY_AUTO
+from sashimono.engine.encoders import PRIORITY_AUTO, retry_unsettled, unsettled
 from sashimono.engine.render import DEFAULT_DECODE_THREADS
 from sashimono.ui.system_clipboard import clipboard
 
@@ -159,13 +160,35 @@ class _ExportWorker(QObject):
 _BITRATE_SLOTS = threading.BoundedSemaphore(2)
 
 
+class _Courier(QObject):
+    """裏のスレッドで求めた物を窓のスレッドへ届ける 窓より長く生き、どの窓も 1 つを分け合う
+
+    窓の信号を裏のスレッドから出すと、出している途中に窓のスレッドが窓を消したとき、プロセスごと
+    落ちる（access violation 例外にならず RuntimeError でも拾えない CI の試験の worker が落ちた）
+    消えない物から出せば、消えた窓への繋ぎは外れているので何も届かないだけになる
+    届いた結果は窓が頼んだときの印で見分ける（ほかの窓の結果は捨てる）
+    """
+
+    #: 素材に合わせたビットレートが出た（頼んだ印、Mbps）
+    bitrate_found = Signal(object, int)
+    #: 確かめ終えたコーデックの候補（頼んだときの印, 候補）
+    codecs_found = Signal(object, object)
+
+
+_COURIERS: list[_Courier] = []
+
+
+def _courier() -> _Courier:
+    """届け役を 1 つ作って持ち続ける 作るのは窓を作る所（窓のスレッド）なので、届けた物は窓の
+    スレッドで受ける 裏のスレッドで作ると、届け先の窓と別のスレッドに住み、受ける所がずれる
+    """
+    if not _COURIERS:
+        _COURIERS.append(_Courier())
+    return _COURIERS[0]
+
+
 class ExportDialog(QDialog):
     """書き出しの設定と実行"""
-
-    #: 素材に合わせたビットレートが出た（頼んだ印、Mbps） 読むのはスレッドの外
-    _bitrate_found = Signal(object, int)
-    #: 裏で確かめ終えた候補を、窓のスレッドで並べる（頼んだときの印, 候補）
-    _codecs_found = Signal(object, object)
 
     def __init__(
         self,
@@ -261,7 +284,20 @@ class ExportDialog(QDialog):
         #: 最後に候補を頼んだ印（:meth:`_load_codecs`）
         self._codec_request: object = object()
         self._encoder_priority = encoder_priority
-        self._codecs_found.connect(self._on_codecs_found)
+        _courier().codecs_found.connect(self._on_codecs_found)
+        # 時間切れで分からないままのエンコーダがあれば言う（encoders.unsettled）
+        # 言わないと、使える GPU が候補に無い訳が分からず、混んでいただけなのに CPU で書き続ける
+        self._unsettled_note = QLabel(self)
+        self._unsettled_note.setWordWrap(True)
+        self._recheck = QPushButton("確かめ直す", self)
+        self._recheck.setToolTip("間に合わなかったエンコーダを、もう 1 度確かめる")
+        self._recheck.clicked.connect(self._recheck_unsettled)
+        self._unsettled_row = QWidget(self)
+        unsettled_layout = QHBoxLayout(self._unsettled_row)
+        unsettled_layout.setContentsMargins(0, 0, 0, 0)
+        unsettled_layout.addWidget(self._unsettled_note, 1)
+        unsettled_layout.addWidget(self._recheck)
+        self._unsettled_row.setVisible(False)
         self._load_codecs()
 
         #: 音声だけの形式の音質（MP3・M4A） 窓の中で選ぶ物で、本人の設定には覚えない
@@ -286,7 +322,7 @@ class ExportDialog(QDialog):
         self._set_bitrate(choice.mbps)
         self._bitrate.setSuffix(" Mbps")
         self._bitrate.valueChanged.connect(self._on_bitrate_edited)
-        self._bitrate_found.connect(self._on_bitrate_found)
+        _courier().bitrate_found.connect(self._on_bitrate_found)
         if choice.auto:
             # 決め打ちでない訳が分からないと、毎回違う初めの値を不具合と読む
             self._bitrate.setToolTip(
@@ -319,6 +355,7 @@ class ExportDialog(QDialog):
         form.addRow("形式", self._format)
         form.addRow("書き出す物", self._scene)
         form.addRow("コーデック", self._codec)
+        form.addRow("", self._unsettled_row)
         form.addRow("ビットレート", self._bitrate)
         form.addRow("音質", self._audio_quality)
         form.addRow("内容", self._summary)
@@ -451,6 +488,42 @@ class ExportDialog(QDialog):
             self._codec.addItem("利用できるコーデックが無い", None)
         self._codec.setEnabled(bool(codecs))
         self._codecs_ready = bool(codecs)
+        self._show_unsettled()
+
+    @property
+    def unsettled_shown(self) -> bool:
+        """時間切れで分からないままのエンコーダがあると窓に出しているか"""
+        return not self._unsettled_row.isHidden()
+
+    def _show_unsettled(self) -> None:
+        """時間切れで分からないままのエンコーダを、確かめ直す釦と一緒に出す 無ければ隠す"""
+        # 今の形式で確かめる候補に絞る 絞らないと、MP4 で間に合わなかった NVENC が WebM でも
+        # 出て、押しても WebM の候補だけを確かめるので印が消えない（PR #565 の CodeRabbit の指摘）
+        chosen = self._chosen_format
+        if chosen.audio_only:
+            names: list[str] = []
+        elif chosen.video == VIDEO_WEB:
+            names = unsettled(exporter.WEB_VIDEO_CODECS)
+        else:
+            names = unsettled(exporter.VIDEO_CODEC_PREFERENCE)
+        # 確かめている間は押せなくする 押すと同じ確かめを裏でもう 1 つ待つだけになる
+        self._recheck.setEnabled(not self.checking_codecs)
+        if names:
+            labels = "・".join(CODEC_LABELS.get(name, name) for name in names)
+            self._unsettled_note.setText(
+                f"確かめが間に合わなかったエンコーダがあります（{labels}） 混んでいただけなら、"
+                "確かめ直すと候補に出ます"
+            )
+        self._unsettled_row.setVisible(bool(names))
+
+    def _recheck_unsettled(self) -> None:
+        """〔確かめ直す〕 間に合わなかった物を裏で確かめ直し、終わったら候補を並べ直す"""
+        retry_unsettled()
+        self._load_codecs()
+        # 欄が「確かめています」になったので、書き出しを押せなくする 押せるままだと、押しても
+        # 設定を作れず何も起きない（PR #565 の CodeRabbit の指摘） 終わったら並べ直す所で戻す
+        self._recheck.setEnabled(not self.checking_codecs)
+        self._refresh_ok()
 
     def _wait_for_codecs(self, request: object, encoder_priority: str) -> None:
         """走っている確かめが終わるのを裏で待ち、終わったら候補を並べる
@@ -458,6 +531,7 @@ class ExportDialog(QDialog):
         ``request`` は頼んだときの印 待つ間に形式を替えたら、届いた候補を捨てる
         """
         video = self._chosen_format.video
+        courier = _courier()
 
         def work() -> None:
             try:
@@ -469,11 +543,7 @@ class ExportDialog(QDialog):
                 # 拾わないと「確かめています」のまま残り、書き出しを押せない理由が分からない
                 _log.exception("書き出しの窓でエンコーダを確かめられなかった")
                 codecs = []
-            try:
-                self._codecs_found.emit(request, codecs)
-            except RuntimeError:
-                # 先に窓を閉じた 届け先が無い
-                return
+            courier.codecs_found.emit(request, codecs)
 
         threading.Thread(target=work, name="sashimono-export-codecs", daemon=True).start()
 
@@ -540,6 +610,9 @@ class ExportDialog(QDialog):
         self._form.setRowVisible(self._bitrate, not chosen.audio_only)
         self._form.setRowVisible(self._audio_quality, chosen.audio_quality)
         self._chapters.setEnabled(chosen.chapters)
+        # 音声だけの形式では映像のコーデックを確かめないので、間に合わなかった印も隠す
+        # 出したままだと、押しても何も確かめない〔確かめ直す〕が残る（PR #565 の CodeRabbit の指摘）
+        self._show_unsettled()
 
     def _on_path_edited(self, text: str) -> None:
         """打った名前の拡張子が知っている形式なら、形式の欄をそれに合わせる"""
@@ -558,6 +631,7 @@ class ExportDialog(QDialog):
         token = object()
         self._bitrate_token = token
         choice = self._bitrate_choice
+        courier = _courier()
         # 求め終えるまでは上限を出す 前のシーンの低い値のまま押すと、そのまま低く書き出す
         self._set_bitrate(choice.mbps)
         if not _BITRATE_SLOTS.acquire(blocking=False):
@@ -576,11 +650,7 @@ class ExportDialog(QDialog):
                 return
             finally:
                 _BITRATE_SLOTS.release()
-            try:
-                self._bitrate_found.emit(token, value)
-            except RuntimeError:
-                # 先に窓を閉じた 届け先が無い
-                return
+            courier.bitrate_found.emit(token, value)
 
         threading.Thread(target=work, name="sashimono-export-bitrate", daemon=True).start()
 

@@ -179,3 +179,141 @@ class TestChoosingAScene:
             assert dialog._path.text() == "C:/out/mine.mp4"
         finally:
             dialog.deleteLater()
+
+
+def test_pinned_codecs_do_not_depend_on_what_the_machine_remembered(
+    probe_here: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """前の試験の確かめが libx264 まで使えないと覚えても、候補を決めた試験の窓は設定を読める
+
+    覚えた答えに頼ると、混んだ CI で時間切れになった確かめの後、コーデックと関係の無い値の
+    試験まで ``settings is not None`` で落ちる（#564 の CI） 覚えた答えは probe_here が後で忘れる
+    """
+    from tests.ui.export_codecs import pin_codecs, readable
+
+    encoders.remember(encoders.ProbeMemory(verdicts=(("libx264", False),)))
+    pin_codecs(monkeypatch)
+    dialog = readable(ExportDialog(Project.create(ProjectSettings())))
+    try:
+        assert dialog._settings() is not None
+    finally:
+        dialog.deleteLater()
+
+
+def test_an_unsettled_encoder_is_told_and_can_be_checked_again(
+    probe_here: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """時間切れで分からない物があると窓に出し、〔確かめ直す〕で確かめ直して候補へ足す
+
+    出さないと、混んでいただけで使える GPU が候補に無い訳が分からず、CPU で書き続ける
+    """
+    import time
+
+    from tests.ui.export_codecs import settled
+
+    monkeypatch.setattr(exporter, "VIDEO_CODEC_PREFERENCE", ("h264_nvenc", "libx264"))
+    monkeypatch.setattr(encoders, "probe_encoder", lambda _name: None)
+    encoders.remember(encoders.ProbeMemory(verdicts=(("libx264", True),)))
+    encoders._unsettled["h264_nvenc"] = (1, time.monotonic())
+    dialog = settled(ExportDialog(Project.create(ProjectSettings())))
+    try:
+        assert dialog.unsettled_shown
+        assert "確かめが間に合わなかった" in dialog._unsettled_note.text()
+        assert dialog._codec.findData("h264_nvenc") < 0
+        dialog._recheck.click()
+        settled(dialog)
+        assert not dialog.unsettled_shown
+        assert dialog._codec.findData("h264_nvenc") >= 0
+    finally:
+        dialog.deleteLater()
+
+
+def test_nothing_is_told_when_every_check_finished(
+    probe_here: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # いつも出すと、確かめが終わっている普通の機械でも注意が出て、何を直せばよいか迷う
+    monkeypatch.setattr(exporter, "VIDEO_CODEC_PREFERENCE", ("libx264",))
+    encoders.remember(encoders.ProbeMemory(verdicts=(("libx264", True),)))
+    dialog = settled(ExportDialog(Project.create(ProjectSettings())))
+    try:
+        assert not dialog.unsettled_shown
+    finally:
+        dialog.deleteLater()
+
+
+def test_an_audio_format_hides_the_unsettled_note(
+    probe_here: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 音声だけの形式では映像のコーデックを確かめないので、押しても何も起きない釦が残る
+    import time
+
+    from tests.ui.export_codecs import settled
+
+    monkeypatch.setattr(exporter, "VIDEO_CODEC_PREFERENCE", ("h264_nvenc", "libx264"))
+    encoders.remember(encoders.ProbeMemory(verdicts=(("libx264", True),)))
+    encoders._unsettled["h264_nvenc"] = (1, time.monotonic())
+    dialog = settled(ExportDialog(Project.create(ProjectSettings())))
+    try:
+        assert dialog.unsettled_shown
+        dialog.select_format("mp3")
+        assert not dialog.unsettled_shown
+        dialog.select_format("mp4")
+        assert dialog.unsettled_shown
+    finally:
+        dialog.deleteLater()
+
+
+def test_rechecking_blocks_export_until_the_list_is_back(
+    probe_here: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """確かめ直している間は書き出しを押せない 押せると、押しても設定を作れず何も起きない"""
+    import threading
+    import time
+
+    from tests.ui.export_codecs import settled
+
+    gate = threading.Event()
+
+    def slow(_name: str) -> None:
+        gate.wait(5)
+
+    monkeypatch.setattr(exporter, "VIDEO_CODEC_PREFERENCE", ("h264_nvenc", "libx264"))
+    monkeypatch.setattr(encoders, "probe_encoder", slow)
+    encoders.remember(encoders.ProbeMemory(verdicts=(("libx264", True),)))
+    encoders._unsettled["h264_nvenc"] = (1, time.monotonic())
+    dialog = settled(ExportDialog(_non_empty_project()))
+    ok = dialog._buttons.button(QDialogButtonBox.StandardButton.Ok)
+    try:
+        assert ok.isEnabled()
+        dialog._recheck.click()
+        assert dialog.checking_codecs
+        assert not ok.isEnabled()
+        assert not dialog._recheck.isEnabled()
+        gate.set()
+        settled(dialog)
+        assert ok.isEnabled()
+    finally:
+        gate.set()
+        dialog.deleteLater()
+
+
+def test_the_unsettled_note_follows_the_chosen_format(
+    probe_here: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # MP4 で間に合わなかった NVENC を WebM でも出すと、押しても WebM の候補だけを確かめ印が残る
+    import time
+
+    from tests.ui.export_codecs import settled
+
+    monkeypatch.setattr(exporter, "VIDEO_CODEC_PREFERENCE", ("h264_nvenc", "libx264"))
+    encoders.remember(encoders.ProbeMemory(verdicts=(("libx264", True),)))
+    encoders._unsettled["h264_nvenc"] = (1, time.monotonic())
+    dialog = settled(ExportDialog(Project.create(ProjectSettings())))
+    try:
+        assert dialog.unsettled_shown
+        monkeypatch.setattr(export_dialog, "available_web_codecs_now", lambda _p: ["libvpx-vp9"])
+        dialog.select_format("webm")
+        settled(dialog)
+        assert not dialog.unsettled_shown
+    finally:
+        dialog.deleteLater()

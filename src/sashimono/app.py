@@ -29,7 +29,15 @@ if TYPE_CHECKING:
     from sashimono.ui.main_window import MainWindow
     from sashimono.ui.splash import SplashChoices, StartupSplash
 
-__all__ = ["ADD_ON_CHECK_FLAG", "IMPORT_CHECK_FLAG", "MCP_FLAG", "SELF_CHECK_FLAG", "main"]
+__all__ = [
+    "ADD_ON_CHECK_FLAG",
+    "CLI_EXECUTABLE",
+    "CLI_FLAG",
+    "IMPORT_CHECK_FLAG",
+    "MCP_FLAG",
+    "SELF_CHECK_FLAG",
+    "main",
+]
 
 #: 画面を出さずに、同梱した部品が動くかだけを確かめる
 SELF_CHECK_FLAG = "--self-check"
@@ -39,6 +47,14 @@ IMPORT_CHECK_FLAG = "--import-check"
 #: 画面を出さずに、後から入れる部品を導入ボタンと同じ入れ方で渡した置き場へ入れ、読んでみる
 #: 配る zip の確かめが使う（:mod:`sashimono.addon_check`） ネットにつなぐ
 ADD_ON_CHECK_FLAG = "--add-on-check"
+#: 画面を出さずに作品を作り編集する（:mod:`sashimono.cli` #505） 後ろの引数は CLI のコマンド
+CLI_FLAG = "--cli"
+#: 配る zip に付ける端末用の exe の名前（拡張子なし） コンソールのアプリの小さな中継役で、隣の
+#: Sashimono.exe へ --cli を付けて渡す（:mod:`sashimono.cli.relay` tools/build_package.py）
+#: 端末から打つと終わりを待ち、標準出力と終了コードがそのまま届く 窓の Sashimono.exe は
+#: 端末が待たない
+CLI_EXECUTABLE = "Sashimono-cli"
+
 #: 画面を出さずに、標準入出力の MCP サーバとして起動中のアプリへ中継する（#559）
 #: 外の AI（Claude Code・Codex）が子として起こす（:mod:`sashimono.external.relay`）
 MCP_FLAG = "--mcp"
@@ -175,6 +191,15 @@ def main(argv: list[str] | None = None) -> int:
 
         return self_check()
 
+    # 画面を出さずに作品を作り編集する（#505） 編集画面の起動（置き場の引き継ぎ・更新の入れ替え・
+    # 起動画面）より前に分ける それらは画面の起動のためで、端末から打つたびに走らせない
+    # 端末用の Sashimono-cli.exe（中継役 cli/relay.py）もこの道へ渡す パイプや Start-Process で
+    # 窓の Sashimono.exe を直に呼ぶ外の道具も、同じくこの道を使える
+    if list(arguments[1:2]) == [CLI_FLAG]:
+        from sashimono.cli import main as cli
+
+        return cli(arguments[2:])
+
     return _start_editor(arguments)
 
 
@@ -258,8 +283,10 @@ def _start_editor(arguments: list[str]) -> int:
 
     # 段の数 作品を渡されたときだけ「作品を開いています」の段がある
     steps = 3 if len(arguments) > 1 else 2
+    #: 起動の引数の作品を開けなかった訳 窓のアプリは標準エラーを読めないので、窓が出た後に出す
+    problems: list[str] = []
     with showing_splash(application, choices, steps=steps) as splash:
-        window = _open_editor(application, arguments, splash, choices)
+        window = _open_editor(application, arguments, splash, choices, problems)
     # 窓が出たことを入れ替え係へ知らせる 知らせないと、入れたばかりの版が起動できなかった
     # ものとして前の版へ戻される（入れ替え係が起こしたときだけ書く）
     from sashimono.ui.updates import STARTUP_DELAY_MS
@@ -269,6 +296,9 @@ def _start_editor(arguments: list[str]) -> int:
     # 窓が描かれてから尋ねる 先に尋ねると、何のソフトの話かが分からない 起動画面はもう閉じて
     # いる（確かめの窓を起動画面が隠さない）
     QTimer.singleShot(0, window.offer_recovery)
+    for problem in problems:
+        # 起動画面を閉じた後に出す 先に出すと起動画面の後ろに隠れて、閉じるまで編集画面も出ない
+        QTimer.singleShot(0, lambda text=problem: window.warn_on_start(text))
     if window.project_path is not None:
         # 渡された作品の素材が見つからなければ知らせる（#447 〔開く…〕と同じ）
         QTimer.singleShot(0, lambda: window.show_missing_media(only_if_missing=True))
@@ -283,6 +313,7 @@ def _open_editor(
     arguments: list[str],
     splash: StartupSplash,
     choices: SplashChoices,
+    problems: list[str],
 ) -> MainWindow:
     """起動画面を出したまま編集画面の部品を読み、作品を開き、編集画面を出す
 
@@ -294,6 +325,7 @@ def _open_editor(
 
     splash.step(STEP_PARTS)
     from sashimono.core.io import ProjectFileError, load_project
+    from sashimono.core.io.recovery import restore_unplaced
     from sashimono.ui.main_window import MainWindow
     from sashimono.ui.translation import install_qt_translation
     from sashimono.ui.workspace import PreferenceStore
@@ -310,13 +342,22 @@ def _open_editor(
     path = None
     if len(arguments) > 1:
         splash.step(STEP_PROJECT)
+        # 保存の途中で止まって元の名前が空なら、退けた名前から戻してから開く（PR #565）
+        # 戻さないと「開けない」と出て、作品が消えたように見える
         try:
+            restore_unplaced(Path(arguments[1]))
             project = load_project(
                 Path(arguments[1]), relative_first=preferences.media_relative_first
             )
             path = Path(arguments[1])
-        except ProjectFileError as exc:
+        except (ProjectFileError, OSError) as exc:
+            # 読めない・壊れている（ProjectFileError）も、退けた作品を戻せない
+            # （AsideRestoreError）・調べられないも、空の作品で起こして訳を窓でも出す
+            # 標準エラーだけだと、配る exe（窓のアプリ）では誰も読めず、空の作品だけが開いて
+            # 作品が消えたように見える 別の窓が錠を持っていて戻さなかったときも、読み込みの
+            # 失敗としてここへ来る（PR #565 の指摘）
             print(f"プロジェクトを開けない: {exc}", file=sys.stderr)
+            problems.append(f"{Path(arguments[1]).name} を開けませんでした\n{exc}")
 
     splash.step(STEP_WINDOW)
     window = MainWindow(project, path=path)
