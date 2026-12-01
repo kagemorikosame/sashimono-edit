@@ -18,6 +18,7 @@ import ctypes
 import os
 import sys
 import threading
+from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 from typing import IO, Any
@@ -42,13 +43,18 @@ _INVALID_HANDLE = ctypes.c_void_p(-1).value
 
 #: MCP のサーバの名前（``serverInfo.name``） アプリの中の MCP と同じにする
 SERVER_NAME = "sashimono"
+#: 呼び出しの前に届いた取り消しを覚えておく数 並べて答える呼び出しの上限（``MAX_PENDING``）より
+#: 十分に多くし、答え終えた後に行き違って届いた物で溢れても、走っている物の取り消しを落とさない
+EARLY_CANCELS = 64
 
 #: 初期化で外の AI へ渡す説明 道具を選ぶ手掛かりになる
 INSTRUCTIONS = (
     "起動中の動画編集ソフト Sashimono Edit で開いている作品を読み、取り消せる編集をする道具です"
     " 保存していない編集も読めます まず get_project で作品の情報を、list_clips でクリップの一覧を"
-    "読んでください 作品を変える道具は、本人がアプリの窓で許可してから動きます 許可されなかった・"
-    "待つ長さを過ぎた・アプリの中の AI が作業中などで断られたら、作品は変わっていません"
+    "読んでください 作品を変える道具は、既定では本人がアプリの窓で許可してから動きます（本人が"
+    "「外の AI の変更を自動で承認する」を入れていれば窓を出さずに動きます） 許可されなかった・"
+    "待つ長さのうちに許可が無い・アプリの中の AI の作業が終わらないなどで断られたら、作品は"
+    "変わっていません アプリの中の AI が作業中なら、終わるまで待ってから動きます"
     " 断りの文を本人に伝え、同じ頼みを何度も繰り返さないでください 変えた物は本人がアプリの"
     "〔元に戻す〕で戻せます 保存・書き出し・ファイルを開くなどの取り消せない操作はできません"
     " 初めて道具を呼ぶと、この接続を許すか・送ってよいか・変えてよいかを本人がアプリの窓で"
@@ -77,6 +83,9 @@ class PipeBackend:
         #: 答えを待っている道具の呼び出しの、取り消しの合図（MCP の要求の id ごと #560）
         self._cancels: dict[str | int, Cancel] = {}
         self._cancels_lock = threading.Lock()
+        #: 合図を作る前に届いた取り消し 答え終えた後に届いた物も入りうるので、古い物から捨てる
+        #: （要求の id は 1 つの会話で使い回さない決まりなので、残っても別の呼び出しには効かない）
+        self._early: deque[str | int] = deque(maxlen=EARLY_CANCELS)
         #: 外の AI の名乗りとこの子のプロセスの番号 道具を呼ぶたびにアプリへ渡す（#560）
         #: アプリは許可の窓と取り消しの名前に、どの接続から来た編集かを書く 番号まで渡すのは、
         #: 同じ AI を 2 つ繋いだときにどちらの頼みかを窓で見分けられるようにするため
@@ -143,17 +152,32 @@ class PipeBackend:
     def cancel(self, call_id: str | int) -> None:
         with self._cancels_lock:
             stop = self._cancels.get(call_id)
-        if stop is not None:
-            stop.set()
+            if stop is None:
+                # 呼び出しのスレッドが合図を作る前に取り消しが届いた（読む側は呼び出しを走らせて
+                # すぐ次の行を読む） 覚えておき、合図を作る所で立てる 捨てると、取り消された
+                # 頼みがそのままアプリへ届き、許されて作品が変わる（PR #566 の Codex の指摘）
+                # 同じ id は 1 つだけ覚える 繰り返し積むと、別の id の取り消しを列から押し出す
+                if call_id not in self._early:
+                    self._early.append(call_id)
+                return
+        stop.set()
 
     def call_tool(
         self, name: str, arguments: object, *, call_id: str | int | None = None
     ) -> dict[str, Any]:
         stop: Cancel | None = None
         if call_id is not None:
-            stop = Cancel()
+            try:
+                stop = Cancel()
+            except PipeError as exc:
+                # アプリへ送る前の失敗 道具の失敗として返し、call_id の無い呼び出しと形をそろえる
+                # 投げると JSON-RPC の中の誤りになり、AI が訳を読めない（PR #566 の CodeRabbit）
+                return {"content": [{"type": "text", "text": str(exc)}], "isError": True}
             with self._cancels_lock:
                 self._cancels[call_id] = stop
+                if call_id in self._early:
+                    self._early.remove(call_id)
+                    stop.set()
         try:
             try:
                 result = self._ask("tools/call", self._call_params(name, arguments), stop)

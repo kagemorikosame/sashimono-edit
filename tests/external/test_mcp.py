@@ -585,6 +585,8 @@ def test_a_cancelled_call_is_stopped_and_not_answered() -> None:
         INITIALIZE,
         _request(2, "tools/call", {"name": "add_text"}),
         {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 2}},
+        # 同じ id の取り消しは 1 度だけ持ち主へ渡す（PR #566 の CodeRabbit の指摘）
+        {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 2}},
         # 知らない id と答え終えた id の取り消しは何もしない
         {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 99}},
         _request(3, "ping"),

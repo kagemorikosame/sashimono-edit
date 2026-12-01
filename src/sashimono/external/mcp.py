@@ -172,6 +172,10 @@ class McpServer:
             if call_id not in self._running:
                 # 答え終えた物か、知らない id 知らせは答えと行き違うことがある（仕様）
                 return
+            if call_id in self._cancelled:
+                # 同じ id の取り消しは 1 度だけ渡す 繰り返し渡すと、持ち主が呼び出しの前に届いた
+                # 取り消しを覚えておく列から、別の id の取り消しを押し出す（PR #566 の CodeRabbit）
+                return
             self._cancelled.add(call_id)
         self._backend.cancel(call_id)
 

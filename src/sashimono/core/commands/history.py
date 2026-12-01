@@ -133,6 +133,8 @@ class Document:
         self._label_prefix = ""
         #: 今積む段の印を、渡された印に関わらずこれにする（:meth:`labelled` の ``by``）
         self._author_override: Author | None = None
+        #: 取り消しで段の中の手を捨てるか（:meth:`discarding`）
+        self._discarding = False
         #: この文書が一度でも持った素材と作品の名前 :attr:`seen_media` を見る
         self._seen_media: set[SeenMedia] = set()
         self._seen_names: set[str] = set()
@@ -479,6 +481,22 @@ class Document:
         finally:
             self._label_prefix, self._author_override = before
 
+    @contextmanager
+    def discarding(self) -> Iterator[None]:
+        """この中の取り消しは、開いた段の中の手を捨てる（やり直しに積まない）
+
+        外の AI の編集（#560）を確かめで断ったとき、本人の〔元に戻す〕と同じ口（画面も今の形に
+        合わせる）で戻すのに使う ふつうの取り消しだと断った手がやり直しに積まれ、本人が
+        Ctrl+Y を押すと確かめを通らずに戻り、本人が前に戻した物のやり直しも消える
+        （PR #566 の Codex の指摘）
+        """
+        before = self._discarding
+        self._discarding = True
+        try:
+            yield
+        finally:
+            self._discarding = before
+
     def _labelled(self, label: str) -> str:
         prefix = self._label_prefix
         if not prefix or label.startswith(prefix):
@@ -673,7 +691,17 @@ class Document:
         if self._checkpoint_depth == 1:
             if self._inner_undo:
                 entry = self._inner_undo.pop()
-                self._inner_redo.append(HistoryEntry(entry.label, self._project, entry.by))
+                if self._discarding:
+                    # 断った手を捨てる やり直しに積まない 積むと Ctrl+Y で断った物が確かめを
+                    # 通らずに戻る 段の中のやり直しも捨てる どれも捨てた手の後の形を持つので、
+                    # 残すとやり直した所で捨てた手も一緒に戻る（PR #566 の CodeRabbit の指摘）
+                    # 戻し切って段の中が空なら、段の中で何も変えなかったことにする（段の外の
+                    # やり直しを本人が前に戻した物のまま残し、メニューもそれを出す）
+                    self._inner_redo.clear()
+                    if not self._inner_undo:
+                        self._inner_touched = False
+                else:
+                    self._inner_redo.append(HistoryEntry(entry.label, self._project, entry.by))
                 self._inner_anchor = None
                 self._set_project(entry.before)
                 return self._project

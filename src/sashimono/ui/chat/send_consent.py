@@ -199,9 +199,14 @@ class SendConsentDialog(QDialog):
         self.info.setWordWrap(True)
         self.info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self.info)
+        # 名乗り（外の AI が書ける #560）と下見の本文は平文で出す Qt が HTML として読むと、
+        # タグで見た目を変えて送り先の文を偽れる（PR #566 の CodeRabbit の指摘と同じ穴）
+        for label in (question, self.info):
+            label.setTextFormat(Qt.TextFormat.PlainText)
         self.headings: list[QLabel] = []
         for sample in request.samples:
             heading = QLabel(sample_heading(sample), body)
+            heading.setTextFormat(Qt.TextFormat.PlainText)
             heading.setWordWrap(True)
             heading.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             self.headings.append(heading)
@@ -269,6 +274,9 @@ class SendConsentDialog(QDialog):
         request = self._request
         deadline = request.deadline
         if request.done.is_set() or (deadline is not None and time.monotonic() >= deadline):
+            # 締め切りを窓が先に見たときは、時間切れの訳を先に付けてから閉じる 付けないと、画面が
+            # 本人が閉じたと見て「送らずに窓を閉じました」と残す（PR #566 の CodeRabbit の指摘）
+            request.give_up("締め切りまでに送ってよいかの返事がありませんでした")
             self._timer.stop()
             self.reject()
             return

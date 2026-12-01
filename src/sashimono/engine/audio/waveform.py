@@ -18,7 +18,7 @@ import numpy as np
 
 from sashimono.engine.decode import AudioDecoder
 
-__all__ = ["PeakLevel", "Waveform", "analyze_waveform"]
+__all__ = ["PeakLevel", "Waveform", "WaveformDecodeError", "analyze_waveform"]
 
 #: 最も細かい段階で、1 ピークにまとめるサンプル数
 #: 48kHz なら 1 ピーク約 5.3ms 編集で見る最大倍率でも十分細かい
@@ -29,6 +29,14 @@ LEVEL_RATIO = 8
 
 #: 一度に読むサンプル数 大きすぎるとメモリを、小さすぎると呼び出し回数を食う
 CHUNK_SAMPLES = 1 << 18
+
+
+class WaveformDecodeError(RuntimeError):
+    """素材の音を途中から読めなかった 読めなかった所から先は無音で埋まっているので、波形にしない
+
+    無音で埋めた波形を使うと、読めていない話し声が無音カットで切られる（PR #565 の CodeRabbit の
+    指摘） 控えにも残さない 残すと、読めるようになった後もその波形で切り続ける
+    """
 
 
 @dataclass(frozen=True, slots=True)
@@ -222,6 +230,11 @@ def analyze_waveform(
             consumed += len(chunk)
             if progress is not None and total > 0:
                 progress(min(1.0, consumed / total))
+        if decoder.decode_error is not None:
+            # 読めなかった所から先は無音で埋まっている（字幕起こしと素材の写しも同じく断る）
+            at = decoder.decode_error_at
+            where = f"{at / sample_rate:.1f} 秒あたりから" if at is not None else "途中から"
+            raise WaveformDecodeError(f"{where}音を読めなかった（{decoder.decode_error}）")
 
     peaks = np.concatenate(base, axis=0) if base else np.zeros((0, channels, 2), dtype=np.float32)
     levels = [PeakLevel(BASE_SAMPLES_PER_PEAK, peaks)]

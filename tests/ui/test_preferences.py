@@ -27,7 +27,7 @@ from sashimono.ui.preferences_dialog import (
     PreferencesDialog,
 )
 from sashimono.ui.workspace import AUTO_QUALITY_HEIGHT, Preferences, PreferenceStore
-from tests.ui.export_codecs import settled
+from tests.ui.export_codecs import pin_codecs, readable
 
 
 def _uhd_media() -> MediaItem:
@@ -640,14 +640,19 @@ class TestTheExportPipelineSetting:
         chosen = Preferences(export_pipeline_depth=0)
         assert PreferencesDialog(chosen).preferences() == chosen
 
-    def test_the_window_passes_the_depth_on(self, qt_application: QApplication) -> None:
+    def test_the_window_passes_the_depth_on(
+        self, qt_application: QApplication, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """選んだ深さが書き出しの設定まで届く 届かないと、切っても重ねたまま"""
         del qt_application
         window = MainWindow(Project.create(), confirm_unsaved=False)
         try:
             window._apply_preferences(Preferences(export_pipeline_depth=0))
             # 起動の後の確かめと重なると欄が「確かめています」のままで、設定を読めない
-            dialog = settled(
+            # 候補は機械の答えに頼らず決める 前の試験の確かめが時間切れになって libx264 まで
+            # 使えないと覚えると、コーデックと関係の無いこの値の試験まで落ちる（#564 の CI）
+            pin_codecs(monkeypatch)
+            dialog = readable(
                 ExportDialog(
                     window._document.project,
                     pipeline_depth=window._preferences.export_pipeline_depth,
@@ -831,14 +836,19 @@ class TestTheParallelDecodeSetting:
         chosen = Preferences(decode_threads=1)
         assert PreferencesDialog(chosen).preferences() == chosen
 
-    def test_the_window_passes_the_count_on(self, qt_application: QApplication) -> None:
+    def test_the_window_passes_the_count_on(
+        self, qt_application: QApplication, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """選んだ本数が書き出しの設定まで届く 届かないと、切っても並んだまま"""
         del qt_application
         window = MainWindow(Project.create(), confirm_unsaved=False)
         try:
             window._apply_preferences(Preferences(decode_threads=1))
             # 起動の後の確かめと重なると欄が「確かめています」のままで、設定を読めない
-            dialog = settled(
+            # 候補は機械の答えに頼らず決める 前の試験の確かめが時間切れになって libx264 まで
+            # 使えないと覚えると、コーデックと関係の無いこの値の試験まで落ちる（#564 の CI）
+            pin_codecs(monkeypatch)
+            dialog = readable(
                 ExportDialog(
                     window._document.project,
                     decode_threads=window._preferences.decode_threads,

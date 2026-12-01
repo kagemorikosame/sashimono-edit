@@ -1236,6 +1236,8 @@ class ChatPanel(QWidget):
         self._hide_handoff()
         self._say("あなた", prompt)
         self._queued.append(prompt)
+        # 受け付けたらすぐ外の編集を待たせる 見張りの時計の次の回まで待つと、その間に外の編集が動く
+        self._note_inside_working()
         if len(self._queued) == 1:
             # 応答待ちの指示が他に無いときだけ段を開く 残っているときは、前の
             # 指示が終わった所（_handle）で、この指示の段を開く
@@ -1425,7 +1427,20 @@ class ChatPanel(QWidget):
 
     # --- ワーカーの見張り ---
 
+    def _note_inside_working(self) -> None:
+        """アプリの中の AI が指示に応えているかを、外の AI の編集の順番（#560）へ当てる
+
+        指示を受け付けた所と、見張りの時計の頭と、AI の知らせを読んだ後に呼ぶ 時計の次の回まで
+        遅らせると、その間に来た外の編集が待たずに動くか、待たずに断られる
+        """
+        session = self._session
+        self._edit_order.set_inside_working(
+            bool(self._queued) or (session is not None and session.busy)
+        )
+
     def _poll(self) -> None:
+        # 外の AI の呼び出しより先に、アプリの中の AI が応えているかを当てる
+        self._note_inside_working()
         # まず AI からの依頼を実行する ここが UI スレッド
         self._bridge.pump()
         # 外の AI（#559）の呼び出しも同じ画面のスレッドで、アプリの中の AI の後に動かす
@@ -1455,10 +1470,7 @@ class ChatPanel(QWidget):
         # 部品の入れ替えは AI が応えていない間だけ 送り直しを待っている間は、前の会話は
         # 次の指示を始めずに止まっている（区切りを付け終えるのを待っている）ので暇と見る
         session = self._session
-        # 外の AI の編集（#560）は、アプリの中の AI が指示に応えている間は待たせる
-        self._edit_order.set_inside_working(
-            bool(self._queued) or (session is not None and session.busy)
-        )
+        self._note_inside_working()
         idle = self._retrying or session is None or not (self._queued or session.busy)
         # 導入の欄が入れている間も入れ替えない 同じ導入先へ同時に書くと新旧が混ざる
         # （導入先へ書く所は runtime.writing_runtime の錠でも並べてある）

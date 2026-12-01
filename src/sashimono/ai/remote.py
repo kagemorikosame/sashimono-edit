@@ -30,12 +30,13 @@ from __future__ import annotations
 import os
 import threading
 import time
+import unicodedata
 from collections.abc import Callable, Iterable
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
-from pathlib import Path
-from typing import Any
+from pathlib import Path, PureWindowsPath
+from typing import Any, cast
 
 from sashimono import __version__
 from sashimono.ai.bridge import WAIT_SLICE, Approval, EditorBridge, describe_call
@@ -53,6 +54,7 @@ from sashimono.ai.operations import QUIET_READS, REGISTRY, Pending
 from sashimono.ai.remote_clients import ClientBook, Refusal, clean_name
 from sashimono.ai.send_log import SendLog
 from sashimono.ai.server import result_content
+from sashimono.core.commands import Command, InScene
 from sashimono.core.commands.history import Author
 from sashimono.core.model import Project
 from sashimono.engine.package.plan import file_paths
@@ -81,6 +83,7 @@ __all__ = [
     "ExternalBridge",
     "RemoteAccess",
     "RemoteService",
+    "checked_place",
     "exposed",
     "history_label",
     "label_prefix",
@@ -88,6 +91,7 @@ __all__ = [
     "outside_reason",
     "tool_annotations",
     "undoable_edit",
+    "visible_text",
 ]
 
 #: アプリの名前 ``hello`` の答えに入れる（外の AI の記録で、どのアプリに繋がったかが分かる）
@@ -340,6 +344,31 @@ def mcp_tool(spec: OperationSpec) -> dict[str, Any]:
 # --- 呼び出しの出し所 ---
 
 
+def visible_text(text: str) -> str:
+    """窓に出す文字の、改行と制御の文字（向きを変える文字も）を ``\\n`` ``\\u202e`` の形にする
+
+    外の AI が書いた値をそのまま窓へ出すと、改行で偽の行を足したり、向きを変える文字で
+    見た目の並びを入れ替えたりして、許すかの判断を誤らせられる 消さずに見える形にするのは、
+    値に何が入っていたかを本人が読めるようにするため
+    """
+    out: list[str] = []
+    for character in text:
+        category = unicodedata.category(character)
+        # 行と段落の区切り（U+2028 U+2029）も、Qt は改行として出す 先頭が C の分類だけを
+        # 逃がすと、これで偽の行を作れる（PR #566 の CodeRabbit の指摘）
+        if category[0] != "C" and category not in ("Zl", "Zp"):
+            out.append(character)
+        elif character == "\n":
+            out.append("\\n")
+        elif character == "\t":
+            out.append("\\t")
+        elif character == "\r":
+            out.append("\\r")
+        else:
+            out.append(f"\\u{ord(character):04x}")
+    return "".join(out)
+
+
 @dataclass(frozen=True, slots=True)
 class Caller:
     """外の AI の呼び出し 1 回の出し所"""
@@ -411,28 +440,48 @@ def label_prefix(caller: Caller) -> str:
 # --- 読んでよい場所 ---
 
 
-def _readable_roots(host: EditorHost) -> list[Path]:
-    """外の AI が渡した場所で使ってよいフォルダ 作品のフォルダと、AI に使わせる分類の登録フォルダ"""
-    roots: list[Path] = []
+def _resolved(place: Path) -> Path | None:
+    try:
+        return place.resolve()
+    except (OSError, RuntimeError):
+        return None
+
+
+def _readable(host: EditorHost, resolved: Path) -> bool:
+    """解いた場所を外の AI が使ってよいか 作品のフォルダの中か、AI に使わせる分類の登録フォルダの中
+
+    登録フォルダは入れ子にできるので、いちばん深い登録の分類で決める AI に使わせる分類の
+    フォルダの中に、使わせない分類で登録したフォルダがあれば、その中は使わせない（AI の道具の
+    印で選ぶ道 ``find_for_ai`` と同じ決まり PR #566 の CodeRabbit の指摘） 作品のフォルダは
+    登録に関わらず使える（本人が作品を置いた所）
+    """
     project_path = host.project_path
     if project_path is not None:
-        roots.append(project_path.parent)
-    roots.extend(Path(folder.path) for folder in host.material_library.ai_folders)
-    resolved: list[Path] = []
-    for root in roots:
-        try:
-            resolved.append(root.resolve())
-        except OSError:
+        folder = _resolved(project_path.parent)
+        if folder is not None and _inside(resolved, folder):
+            return True
+    library = host.material_library
+    deepest: tuple[int, str] | None = None
+    for registered in library.folders:
+        root = _resolved(Path(registered.path))
+        if root is None or not _inside(resolved, root):
             continue
-    return resolved
+        depth = len(root.parts)
+        if deepest is None or depth > deepest[0]:
+            deepest = (depth, registered.category)
+    return deepest is not None and deepest[1] in library.ai_categories
 
 
 def _inside(path: Path, root: Path) -> bool:
-    child = os.path.normcase(str(path))
-    parent = os.path.normcase(str(root))
-    if child == parent:
-        return True
-    return child.startswith(parent if parent.endswith(os.sep) else parent + os.sep)
+    """``path`` が ``root`` の中か どちらも解いた（``resolve``）場所で渡す
+
+    区切りごとの名前を大文字と小文字まで同じかで比べる 解いた場所はファイルシステムの本当の
+    書き方になるので、大文字と小文字だけ違う書き方の同じフォルダはそろう 大文字と小文字を
+    区別するフォルダ（Windows のフォルダごとの設定）の中の ``Foo`` と ``foo`` は別の場所として
+    見分ける ``normcase`` でそろえると、別のフォルダを中と見誤る（PR #566 の CodeRabbit の指摘）
+    """
+    child, parent = path.parts, root.parts
+    return len(child) >= len(parent) and tuple(child[: len(parent)]) == tuple(parent)
 
 
 def outside_reason(host: EditorHost, raw: object) -> str:
@@ -443,41 +492,171 @@ def outside_reason(host: EditorHost, raw: object) -> str:
     自分では読めない（読ませないよう本人が絞った）ファイルを、アプリを通して読めてしまう
     リンクは辿った先で見る 途中の ``..`` も解いてから比べる ``:`` は代わりの流れ（ADS）を
     指せるので、ドライブの後ろにあれば断る
+    相対の場所は断る 道具は渡された文字をアプリのカレントディレクトリから開くので、作品の
+    フォルダから解いて確かめても、開くのは別のファイルになりうる（PR #566 の Codex の指摘）
     """
     if not isinstance(raw, str) or not raw.strip():
         # 形の誤りは道具が直し方を書いて断る
         return ""
+    try:
+        checked_place(host, raw)
+    except ToolError as exc:
+        return str(exc)
+    return ""
+
+
+def checked_place(host: EditorHost, raw: str) -> Path:
+    """外の AI が渡した場所を確かめ、解いた絶対の場所を返す 範囲の外なら :class:`ToolError`
+
+    道具へは返した場所を渡す 渡された文字のまま開かせると、確かめた後にリンクを差し替えられた
+    ときや、場所の書き方の解き方が道具と違うときに、確かめた物と別のファイルを開く
+    """
     text = raw.strip()
-    refusal = (
+    refusal = ToolError(
         "外の AI からは、作品のフォルダとエクスプローラーに登録したフォルダ（AI に使わせる分類）"
         f"の外のファイルは使えません: {text} 本人に、そのフォルダへ置くか登録してもらってください"
     )
     if ":" in text[2:] or text.startswith(("\\\\?\\", "\\\\.\\")):
-        return refusal
+        raise refusal
     path = Path(text)
     if not path.is_absolute():
-        project_path = host.project_path
-        if project_path is None:
-            return refusal
-        path = project_path.parent / path
+        raise ToolError(
+            f"外の AI からは、ファイルの場所をドライブから書いた絶対の場所で渡してください: {text}"
+        )
     try:
         resolved = path.resolve()
     except (OSError, RuntimeError):
-        return refusal
-    if any(_inside(resolved, root) for root in _readable_roots(host)):
-        return ""
-    return refusal
+        raise refusal from None
+    if _readable(host, resolved):
+        return resolved
+    raise refusal
 
 
-def _given_places(operation: Operation, arguments: dict[str, Any]) -> list[object]:
-    places: list[object] = []
+def _pinned_arguments(
+    host: EditorHost, operation: Operation, arguments: dict[str, Any]
+) -> dict[str, Any]:
+    """場所を受け取る引数を確かめ、解いた絶対の場所に置き換えた引数を返す 外なら断る
+
+    文字でない値（形の誤り）はそのまま渡し、道具に直し方を書いて断らせる
+    """
+    pinned = dict(arguments)
+    if operation.name == "relink_media":
+        # 外からは、残りの見つからない素材を自動で探して付け替えない（search_others を偽にする）
+        # 探す候補は付け替え先のフォルダから作った場所で、道具は開く口（probe）を通さずに直に開く
+        # 範囲の外の候補も開く前に止められない（PR #566 の Codex の指摘） 残りは 1 つずつ
+        # 場所を渡してもらえば、それぞれ範囲で確かめて付け替えられる
+        pinned["search_others"] = False
     for key in PATH_ARGUMENTS.get(operation.name, ()):
         value = arguments.get(key)
-        if isinstance(value, list):
-            places.extend(value)
-        elif value is not None:
-            places.append(value)
-    return places
+        if isinstance(value, str) and value.strip():
+            pinned[key] = str(checked_place(host, value))
+        elif isinstance(value, list):
+            pinned[key] = [
+                str(checked_place(host, item)) if isinstance(item, str) and item.strip() else item
+                for item in value
+            ]
+    return pinned
+
+
+class _OutsidePlace(Exception):  # noqa: N818  断りの文を運ぶだけ ToolError にすると道具に握られる
+    """外の編集の道具が、範囲の外のファイルを開こうとした
+
+    :class:`ToolError` を受け継がない 道具には開けない素材を飛ばして続ける物
+    （``_probe_quietly``）があり、ToolError だと握られて、範囲の外の場所を何度でも試せる
+    """
+
+
+class _GuardedHost:
+    """外の編集の道具に渡すホスト 素材を開く口（``probe``）だけ、開く前に範囲を見る
+
+    ほかは元のホストへそのまま渡す（:class:`EditorHost` は Protocol で、型で見分ける所は無い）
+    中に別のファイルの場所を持つ物（AviUtl の ``.exo``）は、道具が中の場所を自分の順で解いて
+    開くので、引数の確かめだけでは、開く物を前もって全部は見られない（PR #566 の Codex の指摘）
+    """
+
+    def __init__(self, host: EditorHost) -> None:
+        self._host = host
+
+    def probe(self, path: Path) -> object:
+        try:
+            # 開くのはこの場所そのもの 相対なら作業中のフォルダから開くので、そこから解いて見る
+            resolved = checked_place(self._host, str(Path(path).absolute()))
+        except ToolError as exc:
+            raise _OutsidePlace(str(exc)) from None
+        # 確かめて解いた場所を開く 渡された書き方のまま開くと、確かめた後にリンクを差し替え
+        # られたとき、確かめた物と別のファイルを開く（PR #566 の CodeRabbit の指摘）
+        return self._host.probe(resolved)
+
+    def apply_commands(self, commands: list[Command], label: str) -> None:
+        """当てる前に、試しに当てた作品が新しく指すファイルを範囲で見る 外なら当てない
+
+        当ててから見るのでは遅い 編集画面は当てた所で作品をプレビューの先読みへ渡し、先読みが
+        エフェクトの画像の欄（画像合成の ``image_file`` など）を読み始める 後で戻しても、始まった
+        読み取りは止められない（PR #566 の Codex の指摘） 道具が作る命令は作品を写して返すだけで
+        何も読まないので、試しに当てても何も開かない
+        試しに当てられない（命令が弾く）ときは見ずに渡す 本当に当てる所が同じ訳で断る
+        """
+        project = self._host.document.project
+        before = _references(project)
+        scene = self._host.active_scene
+        tried: Project | None = project
+        try:
+            for command in commands:
+                # 編集画面と同じく、開いているシーンの中で当てる（包まないと別の所へ当たる）
+                if scene is not None and not isinstance(command, InScene):
+                    command = InScene(scene, command)
+                project = command.apply(project)
+            tried = project
+        except (ValueError, KeyError):
+            tried = None
+        if tried is not None:
+            for place in sorted(_references(tried) - before):
+                reason = outside_reason(self._host, place)
+                if reason:
+                    raise _OutsidePlace(reason)
+        self._host.apply_commands(commands, label)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._host, name)
+
+
+def _check_inner_places(host: EditorHost, operation: Operation, arguments: dict[str, Any]) -> None:
+    """中に別のファイルの場所を持つ物を読ませる道具で、中の場所を読む前に確かめる 外なら断る
+
+    今は AviUtl のオブジェクト（``import_objects``） 書かれた素材の場所のうち、ドライブから書いた
+    物と、オブジェクトのフォルダから解いた物を範囲で見る 開く前の確かめで止めるので、範囲の外の
+    素材は在るかも調べない 解き方の残り（作業中のフォルダや名前だけで探す所）は、開く口
+    （:class:`_GuardedHost`）が開く直前に見る
+    テンプレート（``.ymmt``）は外へ場所を受け取る道具が無い（棚から id で選ぶ）ので、ここへは来ない
+    """
+    if operation.name != "import_objects":
+        return
+    raw = arguments.get("path")
+    if not isinstance(raw, str):
+        return
+    from sashimono.compat.aviutl.exo import ExoParseError, load_exo
+    from sashimono.compat.aviutl.mapping import media_paths
+
+    source = Path(raw)
+    try:
+        exo = load_exo(source)
+    except (ExoParseError, OSError, ValueError):
+        # 読めない物は道具が直し方を書いて断る
+        return
+    for written in media_paths(exo):
+        parts = PureWindowsPath(written)
+        place = (
+            str(Path(written))
+            if parts.drive or parts.root
+            else str(source.parent.joinpath(*parts.parts))
+        )
+        try:
+            checked_place(host, place)
+        except ToolError:
+            raise ToolError(
+                "オブジェクトのファイルが、作品のフォルダとエクスプローラーに登録したフォルダの外の"
+                f"素材を指しているので、読み込みません: {written}"
+            ) from None
 
 
 def _references(project: Project) -> set[str]:
@@ -533,6 +712,10 @@ class _Call:
     seconds: float
     #: 受けた時の作品の差し替えの回数（:attr:`Document.generation`） 編集だけが持つ
     generation: int | None = None
+    #: アプリの中の AI を待ち終えた時の作品と取り消しの履歴 許可と送ってよいかを待つ間に、
+    #: 別の編集（自動で承認にした別の外の頼みなど）が作品を変えたら、許した時と違う作品を
+    #: 編集することになるので断る 差し替えの回数は段を積んでも変わらない（PR #566 の CodeRabbit）
+    basis: tuple[object, tuple[str, ...], object] | None = None
 
 
 _STATE: ContextVar[_Call | None] = ContextVar("external_call", default=None)
@@ -541,6 +724,14 @@ GONE_REFUSAL = "外の AI との接続が切れたので、編集していませ
 REOPENED_REFUSAL = (
     "待つ間に別の作品が開かれた（か新しい作品を作った）ので、編集していません"
     " 今の作品を読み直してから頼み直してください"
+)
+CHANGED_REFUSAL = (
+    "待つ間に作品が変わった（別の編集か取り消しが入った）ので、編集していません"
+    " 今の作品を読み直してから頼み直してください"
+)
+SCENE_CHANGED_REFUSAL = (
+    "待つ間に開いているシーンが切り替わったので、編集していません"
+    " 今開いているシーンを読み直してから頼み直してください"
 )
 INSIDE_STARTED_REFUSAL = (
     "アプリの中で別の編集（アプリの中の AI アシスタントの指示か、本人の操作）の途中だったので、"
@@ -590,28 +781,51 @@ class ExternalBridge(EditorBridge):
                 state = _Call(caller, state.deadline, seconds, generation)
                 _STATE.set(state)
                 self._wait_inside(state)
+                # 待ち終えた所の作品と履歴を覚える アプリの中の AI を待つ前に覚えると、待った
+                # 結果（その AI の編集）で必ず断ることになる
+                # 開いているシーンも覚える 待つ間に切り替わると、許した所と別のシーンへ入る
+                basis = self.call(
+                    lambda: (document.project, document.history_labels, self._host.active_scene)
+                )
+                assert isinstance(basis, tuple)
+                state = replace(state, basis=basis)
+                _STATE.set(state)
             return super().invoke(operation, arguments)
         finally:
             _STATE.reset(token)
 
     def _wait_inside(self, state: _Call) -> None:
-        """アプリの中の AI が応え終えるのを待つ 待ち切れなければ断る（作品は変えない）"""
-        while not self.order.wait_idle(min(WAIT_SLICE, state.deadline - time.monotonic())):
+        """アプリの中の AI が応え終えるのを待つ 待ち切れなければ断る（作品は変えない）
+
+        締め切りは手が空いたかより先に見て、空いた後にももう 1 度見る 締め切りの後に空いた
+        頼みを通すと、自動で承認のときは窓も出ずに、外の AI が諦めた後に作品が変わる
+        （PR #566 の CodeRabbit の指摘）
+        """
+        while True:
             if state.caller.gone.is_set():
                 raise ToolError(GONE_REFUSAL)
             if self._cancel.is_set():
                 raise ToolError("中断されました")
-            if time.monotonic() >= state.deadline:
+            remaining = state.deadline - time.monotonic()
+            if remaining <= 0:
                 raise ToolError(
                     f"アプリの中の AI アシスタントが作業中です {_seconds(state.seconds)}待っても"
                     "終わらなかったので、編集していません 終わってから頼み直してください"
                 )
+            if self.order.wait_idle(min(WAIT_SLICE, remaining)) and (
+                time.monotonic() < state.deadline
+            ):
+                return
 
     def _origin(self) -> tuple[str, float | None]:
         state = _STATE.get()
         if state is None:
             return "", None
         return state.caller.label, state.deadline
+
+    def _gone(self) -> threading.Event | None:
+        state = _STATE.get()
+        return state.caller.gone if state is not None else None
 
     def _await_answer(self, done: threading.Event, seconds: float, unanswered: str) -> str:
         state = _STATE.get()
@@ -639,12 +853,19 @@ class ExternalBridge(EditorBridge):
         caller = state.caller if state is not None else Caller()
         document = self._host.document
         name = self.call(lambda: document.project.name)
+        # 窓に出す値は改行と制御の文字を見える形にする 外の AI が値に改行を入れると、本物の
+        # 引数の前後に偽の行（「作品: 別の作品」など）を作り、本人の判断を誤らせる（PR #566）
+        shown = {
+            key: visible_text(value) if isinstance(value, str) else value
+            for key, value in arguments.items()
+        }
         approval = Approval(
             tool=operation.name,
-            summary=f"作品: {name}\n{describe_call(operation, arguments)}",
+            summary=f"作品: {visible_text(str(name))}\n{describe_call(operation, shown)}",
             arguments=arguments,
             source=caller.label,
             deadline=state.deadline if state is not None else None,
+            gone=caller.gone,
         )
         if self._wait_for(approval):
             return True
@@ -670,14 +891,26 @@ class ExternalBridge(EditorBridge):
             raise ToolError(GONE_REFUSAL)
         if state.generation is not None and document.generation != state.generation:
             raise ToolError(REOPENED_REFUSAL)
+        basis = state.basis
+        if basis is not None and (
+            document.project is not basis[0] or document.history_labels != basis[1]
+        ):
+            raise ToolError(CHANGED_REFUSAL)
+        if basis is not None and host.active_scene != basis[2]:
+            # 許した時と別のシーンが開いている そのまま動かすと、許した所と別のシーンへ入る
+            # （PR #566 の CodeRabbit の指摘）
+            raise ToolError(SCENE_CHANGED_REFUSAL)
         if document.in_checkpoint:
             # 待つ間にアプリの中の AI へ指示が送られたか、本人がドラッグなどで段を開いている
             # その段の中で動かすと、外の編集がその段の取り消しに混ざり、出し所の名前も付かない
             raise ToolError(INSIDE_STARTED_REFUSAL)
-        for place in _given_places(operation, arguments):
-            reason = outside_reason(host, place)
-            if reason:
-                raise ToolError(reason)
+        # 確かめた場所を、そのまま道具へ渡す（文字のまま渡すと、道具は別の基準で開く）
+        arguments = _pinned_arguments(host, operation, arguments)
+        # 中に別のファイルの場所を持つ物（AviUtl のオブジェクト）は、中の場所も読む前に確かめる
+        _check_inner_places(host, operation, arguments)
+        # 道具が素材を開く口（probe）も範囲で見張る 中の場所の書き方を道具が解く順は確かめと
+        # 違いうるので、開く直前に開く場所そのもので見る 棚から置く物は見ない（本人が入れた物）
+        tool_host = host if operation.name in SHELF_EDITS else _GuardedHost(host)
         start = document.project
         before = _references(start)
         # 段の中の小さな段にも出し所を付ける 道具の途中で画面が読む取り消しのメニューは、
@@ -689,7 +922,15 @@ class ExternalBridge(EditorBridge):
             document.checkpoint(history_label(state.caller, ()), by=Author.EXTERNAL),
         ):
             try:
-                result = operation.start(host, arguments)
+                try:
+                    # 場所の確かめの間に切れていれば、編集を始めずに断る（段ごと戻す）
+                    if state.caller.gone.is_set():
+                        raise ToolError(GONE_REFUSAL)
+                    result = operation.start(cast(EditorHost, tool_host), arguments)
+                except _OutsidePlace as exc:
+                    # 開く前に止めた 段ごと戻して断る（素材を 1 つ落として続けると、外の AI は
+                    # 範囲の外の場所を何度でも試せる）
+                    raise ToolError(str(exc)) from None
                 if isinstance(result, Continue | Pending):
                     # 続きを待つ道具は 1 つの段に包めない 出す物から外してあるので、ここへ
                     # 来たら作りの誤り 段ごと戻して断る
@@ -712,10 +953,13 @@ class ExternalBridge(EditorBridge):
 
         段が断られると文書は始めの形へ戻るが、画面（タイムライン・メニューの名前）は文書の
         変わり目を自分では拾わない ホストの口で戻せば画面も今の形に合う
+        戻した手は捨てる（:meth:`Document.discarding`） やり直しに積むと、本人が Ctrl+Y を
+        押すだけで断った編集が確かめを通らずに戻り、メニューもその名前を出す
         """
         document = self._host.document
-        while document.project is not start and document.steps_in_checkpoint:
-            self._host.undo()
+        with document.discarding():
+            while document.project is not start and document.steps_in_checkpoint:
+                self._host.undo()
 
 
 def _seconds(value: float) -> str:

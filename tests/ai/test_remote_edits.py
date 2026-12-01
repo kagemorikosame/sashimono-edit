@@ -16,7 +16,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -25,11 +25,13 @@ from sashimono.ai.host import ToolError
 from sashimono.ai.operations import REGISTRY
 from sashimono.ai.outbound import ASKED, Outbound, SendAnswer, SendChoice, SendRequest
 from sashimono.ai.remote import (
+    CHANGED_REFUSAL,
     EDITS,
     EXPOSED,
     HELD_BACK,
     PATH_ARGUMENTS,
     REOPENED_REFUSAL,
+    SCENE_CHANGED_REFUSAL,
     SHELF_EDITS,
     Caller,
     EditOrder,
@@ -40,7 +42,9 @@ from sashimono.ai.remote import (
     history_label,
     outside_reason,
     undoable_edit,
+    visible_text,
 )
+from sashimono.core.commands import RenameProject
 from sashimono.core.commands.history import Author
 from sashimono.core.material_library import (
     CATEGORY_SOUND_EFFECT,
@@ -54,7 +58,9 @@ from sashimono.external.mcp import McpServer
 from sashimono.external.relay import PipeBackend
 from tests.ai.conftest import FakeHost
 from tests.ai.remote_clients_helpers import AllowingBook, session_token
+from tests.ai.test_look_tools import _EXO_IMAGE
 from tests.ai.test_remote import _call, _snapshot
+from tests.waiting import wait_until
 
 pytestmark = pytest.mark.skipif(not pipe.supported(), reason="名前付きパイプは Windows だけ")
 
@@ -300,13 +306,11 @@ def test_a_hung_up_caller_changes_nothing_even_if_allowed_later(outside: Outside
     handle = pipe._open(outside.name, 2.0)
     try:
         pipe._client_write(handle, pipe._encode(message, 1 << 20))
-        deadline = time.monotonic() + GUARD
-        while not outside.screen.approvals and time.monotonic() < deadline:
-            time.sleep(0.01)
+        wait_until(lambda: bool(outside.screen.approvals), "許可の頼み")
     finally:
         pipe._CloseHandle(handle)
     (approval,) = outside.screen.approvals
-    assert approval.done.wait(GUARD)
+    wait_until(approval.done.is_set, "許可の頼みが畳まれる")
     assert "切れました" in approval.reason
     assert approval.allow() is False
     assert _snapshot(outside.host) == before
@@ -322,9 +326,7 @@ class _CancelAfterAsking(io.BytesIO):
     def readline(self, size: int | None = -1) -> bytes:
         line = super().readline(size)
         if b"notifications/cancelled" in line:
-            deadline = time.monotonic() + GUARD
-            while not self._screen.approvals and time.monotonic() < deadline:
-                time.sleep(0.01)
+            wait_until(lambda: bool(self._screen.approvals), "許可の頼み")
         return line
 
 
@@ -347,7 +349,7 @@ def test_a_cancelled_call_folds_the_window_and_changes_nothing(outside: Outside)
     # 取り消した要求には答えない
     assert [reply["id"] for reply in replies] == [0]
     (approval,) = outside.screen.approvals
-    assert approval.done.wait(GUARD)
+    wait_until(approval.done.is_set, "許可の頼みが畳まれる")
     assert "切れました" in approval.reason
     # 窓に後から答えても通らない
     assert approval.allow() is False
@@ -398,6 +400,135 @@ def test_a_request_from_before_reopening_is_refused(outside: Outside, loaded: Pr
     assert outside.host.document.history_labels == ()
 
 
+def test_a_change_while_waiting_refuses_the_edit(outside: Outside) -> None:
+    """許可を待つ間に別の編集が入った作品へ、許した時の頼みを当てると、本人が見て許した物と違う
+    作品を変える 差し替えの回数は段を積んでも変わらないので、作品と履歴で見る（PR #566 の
+    CodeRabbit の指摘）
+    """
+    document = outside.host.document
+
+    def edit_then_allow(approval: Approval) -> bool:
+        # 窓を出している間に、別の編集（自動で承認にした別の外の頼みなど）が入った
+        document.execute(RenameProject("割り込み"), by=Author.PERSON)
+        return True
+
+    outside.screen.approve = edit_then_allow
+    result = outside.call("add_text", {"text": "前の作品へ", "at_frame": 0})
+    assert result["isError"] is True
+    assert _text(result) == CHANGED_REFUSAL
+    assert document.history_labels == (RenameProject("x").label,)
+
+
+def test_a_scene_switch_while_waiting_refuses_the_edit(outside: Outside) -> None:
+    """許可を待つ間に開いているシーンが切り替わったのに動かすと、本人が許した所と別のシーンへ
+    編集が入る（PR #566 の CodeRabbit の指摘）
+    """
+
+    def switch_then_allow(approval: Approval) -> bool:
+        # 窓を出している間に本人が別のシーンを開いた形
+        outside.host.scene = cast(Any, "別のシーン")
+        return True
+
+    outside.screen.approve = switch_then_allow
+    before = outside.host.document.history_labels
+    result = outside.call("add_text", {"text": "前のシーンへ", "at_frame": 0})
+    outside.host.scene = None
+    assert result["isError"] is True
+    assert _text(result) == SCENE_CHANGED_REFUSAL
+    assert outside.host.document.history_labels == before
+
+
+def test_an_app_ai_that_ends_after_the_deadline_still_refuses(outside: Outside) -> None:
+    """締め切りの後に手が空いた頼みを通すと、自動で承認のときは窓も出ずに、外の AI が諦めた後に
+    作品が変わる 締め切りを手が空いたかより先に見る（PR #566 の CodeRabbit の指摘）
+    """
+    seconds = 0.3
+
+    class LateOrder(EditOrder):
+        def wait_idle(self, timeout: float) -> bool:
+            # 締め切りを過ぎてから手が空いた形
+            time.sleep(seconds + 0.2)
+            return True
+
+    order = LateOrder()
+    order.set_inside_working(True)
+    outside.bridge.order = order
+    outside.bridge.wait_seconds = seconds
+    outside.bridge.auto_approve = True
+    before = _snapshot(outside.host)
+    result = outside.call("add_text", {"text": "遅れた", "at_frame": 0})
+    assert result["isError"] is True
+    assert "作業中です" in _text(result)
+    assert _snapshot(outside.host) == before
+
+
+def test_answers_after_the_caller_left_are_not_kept() -> None:
+    """切れた後に押された答えを受けると、画面が「アプリを閉じるまで送る」を覚え、次の外の接続へ
+    尋ねずに送る 許しも、相手の居ない所で作品を変える（PR #566 の CodeRabbit の指摘）
+    """
+    gone = threading.Event()
+    gone.set()
+    request = SendRequest(tool="add_text", kinds=(Outbound.TEXT,), gone=gone)
+    assert request.reply(SendAnswer.UNTIL_CLOSE) is False
+    assert request.answer is None and "切れました" in request.reason
+    approval = Approval(tool="add_text", summary="", arguments={}, gone=gone)
+    assert approval.allow() is False
+    assert "切れました" in approval.reason
+
+
+def test_a_stuck_screen_job_still_returns(host: FakeHost, monkeypatch: pytest.MonkeyPatch) -> None:
+    """画面が仕事を動かし始めた後に止まったら期限なく待つと、素材の読み取りが止まっただけで外の
+    呼び出しが返らない 待ち切れないときは、作品が変わりうると書いて返す（PR #566 の CodeRabbit）
+    """
+    from sashimono.ai import bridge as bridge_module
+
+    bridge = ExternalBridge(host)
+    release = threading.Event()
+    started = threading.Event()
+    claimed = threading.Event()
+
+    class Done(threading.Event):
+        """仕事の終わりの合図 1 回目の待ちは、画面が仕事を拾い終えてから時間切れにする
+
+        秒で区切ると、画面のスレッドが拾う前に 1 回目の待ちが切れ、拾う前の諦めの道を通る
+        （PR #566 の CodeRabbit の指摘） 順を合図で決める
+        """
+
+        waits = 0
+
+        def wait(self, timeout: float | None = None) -> bool:
+            self.waits += 1
+            if self.waits == 1:
+                wait_until(claimed.is_set, "画面が仕事を拾う")
+                return False
+            # 2 回目は、仕事が止まったまま時間切れにする
+            return False
+
+    class Work(bridge_module._Work):
+        def claim(self) -> bool:
+            taken = super().claim()
+            claimed.set()
+            return taken
+
+    def stuck() -> None:
+        started.set()
+        release.wait()
+
+    def make(run: Any) -> Any:
+        return Work(run=run, done=Done())
+
+    # 仕事の合図を差し替える
+    monkeypatch.setattr(bridge_module, "_Work", make)
+    pumping = threading.Thread(target=lambda: wait_until(started.is_set, "仕事", step=bridge.pump))
+    pumping.start()
+    try:
+        with pytest.raises(ToolError, match="後で作品が変わるかもしれません"):
+            bridge.call(stuck)
+    finally:
+        release.set()
+        pumping.join(GUARD)
+
+
 def test_an_open_step_refuses_the_edit(outside: Outside) -> None:
     """アプリの中の AI の指示の段の中で動かすと、外の編集がその指示の取り消しに混ざる"""
     document = outside.host.document
@@ -430,17 +561,48 @@ def test_auto_approval_skips_the_window(outside: Outside) -> None:
 
 
 def test_the_edit_waits_for_the_app_ai_and_then_runs(outside: Outside) -> None:
-    """アプリの中の AI が応えている間に断ると、外の AI が何度も頼み直す 待ってから動かす"""
-    order = outside.bridge.order
+    """アプリの中の AI が応えている間に断ると、外の AI が何度も頼み直す 待たずに動かすと、
+    アプリの中の AI の指示の途中に外の編集が割り込む 待つ所に着いてから、作業が終わるまで
+    動かさず、終わったら 1 度だけ動かす（PR #566 の CodeRabbit の指摘で強めた）
+    """
+    reached = threading.Event()
+
+    class WatchedOrder(EditOrder):
+        def wait_idle(self, seconds: float) -> bool:
+            reached.set()
+            return super().wait_idle(seconds)
+
+    order = WatchedOrder()
     order.set_inside_working(True)
+    outside.bridge.order = order
     outside.bridge.auto_approve = True
-    timer = threading.Timer(0.3, order.set_inside_working, args=(False,))
-    timer.start()
-    try:
-        result = outside.call("add_text", {"text": "待った", "at_frame": 0})
-    finally:
-        timer.cancel()
-    assert result["isError"] is False, result
+    host = outside.host
+    applied: list[str] = []
+    original = host.apply_commands
+
+    def watched(commands: list[Any], label: str) -> None:
+        applied.append(label)
+        original(commands, label)
+
+    host.apply_commands = watched  # type: ignore[method-assign]
+    box: dict[str, Any] = {}
+    done = threading.Event()
+
+    def call() -> None:
+        try:
+            box["result"] = outside.call("add_text", {"text": "待った", "at_frame": 0})
+        finally:
+            done.set()
+
+    threading.Thread(target=call, daemon=True).start()
+    wait_until(reached.is_set, "アプリの中の AI を待つ所")
+    # 待つ所に着いた後も、作業中は動かない（待つ一区切りより長く見る）
+    assert not done.wait(0.5)
+    assert applied == []
+    order.set_inside_working(False)
+    wait_until(done.is_set, "外の編集の答え")
+    assert box["result"]["isError"] is False, box["result"]
+    assert len(applied) == 1
 
 
 def test_the_edit_gives_up_when_the_app_ai_keeps_working(outside: Outside) -> None:
@@ -557,6 +719,114 @@ def test_a_new_reference_outside_is_taken_back(outside: Outside, tmp_path: Path)
     assert outside.host.document.history_labels == labels
 
 
+def test_an_outside_image_in_a_value_never_reaches_the_screen(
+    outside: Outside, tmp_path: Path
+) -> None:
+    """範囲の外の画像を値の欄（画像合成の image_file）へ入れる命令を当ててから確かめると、編集画面が
+    当てた所で作品をプレビューの先読みへ渡し、確かめて戻す前に画像を読み始める（PR #566 の
+    Codex の指摘 P1） 当てる前に、試しに当てた作品で確かめ、編集画面の口へ渡さない
+    """
+    from sashimono.ai.operations import find_operation
+
+    host = outside.host
+    host.saved_at = tmp_path / "作品.sme"
+    add_effect = find_operation("add_effect")
+    assert add_effect is not None
+    clip = next(clip for track in host.project.timeline.tracks for clip in track.clips)
+    added = add_effect(host, {"clip_id": str(clip.id), "kind": "image_blend"})
+    assert isinstance(added, dict)
+    secret = tmp_path.parent / "外の画像.png"
+    applied: list[str] = []
+    original = host.apply_commands
+
+    def watched(commands: list[Any], label: str) -> None:
+        applied.append(label)
+        original(commands, label)
+
+    host.apply_commands = watched  # type: ignore[method-assign]
+    outside.bridge.auto_approve = True
+    before = _snapshot(host)
+    result = outside.call(
+        "set_param",
+        {
+            "clip_id": str(clip.id),
+            "effect_id": str(added["effect_id"]),
+            "name": "image_file",
+            "value": str(secret),
+        },
+    )
+    assert result["isError"] is True, result
+    assert "外のファイルは使えません" in _text(result)
+    # 編集画面の口へは渡っていない（先読みにも届かない）
+    assert applied == []
+    assert _snapshot(host) == before
+
+
+def test_relinking_from_outside_does_not_search_for_the_others(
+    outside: Outside, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """付け替えで残りの見つからない素材を自動で探すと、候補（付け替え先のフォルダから作った場所）を
+    道具が開く口を通さずに直に開き、範囲の外のファイルを読む（PR #566 の Codex の指摘 P1）
+    """
+    from sashimono.ai import operations
+    from sashimono.engine.relink_check import plan_relink as original
+
+    searched: list[bool] = []
+
+    def watched(*args: Any, search: bool = True, **kwargs: Any) -> Any:
+        searched.append(search)
+        return original(*args, search=search, **kwargs)
+
+    monkeypatch.setattr(operations, "plan_relink", watched)
+    outside.bridge.auto_approve = True
+    outside.host.saved_at = tmp_path / "作品.sme"
+    chosen = tmp_path / "本編.mp4"
+    chosen.write_bytes(b"x")
+    media = outside.host.document.project.media[0]
+    for asked in (None, True):
+        arguments: dict[str, Any] = {"media_id": str(media.id), "path": str(chosen)}
+        if asked is not None:
+            arguments["search_others"] = asked
+        outside.call("relink_media", arguments)
+    assert searched == [False, False]
+
+
+@pytest.mark.parametrize("person_redo", [False, True])
+def test_a_taken_back_edit_leaves_no_redo(
+    outside: Outside, tmp_path: Path, person_redo: bool
+) -> None:
+    """断って戻した編集がやり直しの履歴に残ると、本人が Ctrl+Y を押しただけで、範囲の確かめを
+    通らずに範囲の外を指す編集が入る 本人が前に戻した物のやり直しも、断った編集で消える
+    （PR #566 の Codex の指摘）
+    """
+    document = outside.host.document
+    if person_redo:
+        document.execute(RenameProject("本人が戻した名前"), by=Author.PERSON)
+        document.undo()
+    redo_before = document.redo_label
+    outside.bridge.auto_approve = True
+    outside.host.saved_at = tmp_path / "作品.sme"
+    inside = tmp_path / "素材.mp4"
+    inside.write_bytes(b"x")
+    original = outside.host.probe
+
+    def elsewhere(path: Path) -> Any:
+        # 道具が範囲の外の場所を素材に入れた形（引数は範囲の中）
+        return replace(original(path), path=tmp_path.parent / "外の素材.mp4")
+
+    outside.host.probe = elsewhere  # type: ignore[method-assign]
+    before = _snapshot(outside.host)
+    result = outside.call("import_media", {"paths": [str(inside)], "pool_only": True})
+    assert result["isError"] is True
+    assert _snapshot(outside.host) == before
+    assert document.redo_label == redo_before
+    if person_redo:
+        document.redo()
+        assert document.project.name == "本人が戻した名前"
+    else:
+        assert not document.can_redo
+
+
 def test_the_readable_places(host: FakeHost, tmp_path: Path) -> None:
     """範囲を広く取ると外の AI が本人のどのファイルでも読み込め、狭すぎると登録したフォルダの
     効果音も使えない AI に使わせない分類の登録フォルダは、AI の道具と同じく見せない
@@ -574,13 +844,213 @@ def test_the_readable_places(host: FakeHost, tmp_path: Path) -> None:
     )
     assert outside_reason(host, str(sounds / "a.wav")) == ""
     assert outside_reason(host, str(private / "a.mp4"))
-    # 作品を保存していなければ、相対の場所は何を指すか決まらない
-    assert outside_reason(host, "a.mp4")
     host.saved_at = tmp_path / "作品" / "作品.sme"
-    assert outside_reason(host, "a.mp4") == ""
-    assert outside_reason(host, "..\\非公開\\a.mp4")
+    assert outside_reason(host, str(tmp_path / "作品" / "a.mp4")) == ""
+    assert outside_reason(host, str(tmp_path / "作品" / ".." / "非公開" / "a.mp4"))
+    # 相対の場所は、作品を保存していても断る（道具はカレントディレクトリから開くので、
+    # 作品のフォルダから解いて確かめても、開く物と食い違う PR #566 の Codex の指摘）
+    for relative in ("a.mp4", "..\\非公開\\a.mp4", "C:a.mp4", "\\a.mp4"):
+        assert "絶対の場所" in outside_reason(host, relative), relative
+    # 作品のフォルダは、登録の分類に関わらず使える
+    assert outside_reason(host, str(tmp_path / "作品" / "b.mp4")) == ""
     # 形の誤りは道具に断らせる
     assert outside_reason(host, 3) == ""
+
+
+def test_folders_that_differ_only_in_case_are_told_apart() -> None:
+    """大文字と小文字をそろえて比べると、大文字と小文字を区別するフォルダの中の別のフォルダ
+    （``Foo`` と ``foo``）を、登録したフォルダの中と見誤る（PR #566 の CodeRabbit の指摘）
+    解いた場所はファイルシステムの本当の書き方になるので、そろえずに比べてよい
+    """
+    from sashimono.ai.remote import _inside
+
+    root = Path("C:/Data/Foo")
+    assert _inside(Path("C:/Data/Foo/a.png"), root)
+    assert _inside(root, root)
+    assert not _inside(Path("C:/Data/foo/a.png"), root)
+    assert not _inside(Path("C:/Data/Foobar/a.png"), root)
+
+
+def test_a_folder_not_for_ai_inside_one_for_ai_stays_closed(host: FakeHost, tmp_path: Path) -> None:
+    """AI に使わせる分類の登録フォルダの中に、使わせない分類で登録したフォルダがあるとき、外側の
+    登録だけで通すと、本人が AI に使わせないと決めたファイルを外の AI が作品へ取り込める
+    （PR #566 の CodeRabbit の指摘） いちばん深い登録の分類で決める
+    """
+    media = tmp_path / "素材"
+    private = media / "非公開"
+    open_again = private / "公開"
+    open_again.mkdir(parents=True)
+    host.material = MaterialLibrary(
+        folders=(
+            LibraryFolder(str(media), CATEGORY_SOUND_EFFECT),
+            LibraryFolder(str(private), CATEGORY_VIDEO),
+            LibraryFolder(str(open_again), CATEGORY_SOUND_EFFECT),
+        ),
+        ai_categories=(CATEGORY_SOUND_EFFECT,),
+    )
+    assert outside_reason(host, str(media / "a.wav")) == ""
+    assert outside_reason(host, str(private / "a.mp4"))
+    assert outside_reason(host, str(open_again / "a.wav")) == ""
+
+
+def test_a_relative_place_cannot_reach_the_current_folder(
+    outside: Outside, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """相対の場所を作品のフォルダから解いて確かめ、道具には文字のまま渡すと、道具はアプリの
+    カレントディレクトリから開き、範囲の外のファイルを読める（PR #566 の Codex の指摘 P1）
+    """
+    outside.bridge.auto_approve = True
+    project_folder = tmp_path / "作品"
+    project_folder.mkdir()
+    (project_folder / "secret.mp4").write_bytes(b"x")
+    outside.host.saved_at = project_folder / "作品.sme"
+    elsewhere = tmp_path / "カレント"
+    elsewhere.mkdir()
+    (elsewhere / "secret.mp4").write_bytes(b"x")
+    monkeypatch.chdir(elsewhere)
+    before = _snapshot(outside.host)
+    for tool, arguments in (
+        ("import_media", {"paths": ["secret.mp4"]}),
+        ("relink_media", {"media_id": "m1", "path": "secret.mp4"}),
+        ("import_objects", {"path": "secret.exo"}),
+    ):
+        result = outside.call(tool, arguments)
+        assert result["isError"] is True, tool
+        assert "絶対の場所" in _text(result)
+    assert outside.host.probed == []
+    assert _snapshot(outside.host) == before
+
+
+def test_the_tool_opens_the_place_that_was_checked(outside: Outside, tmp_path: Path) -> None:
+    """確かめた場所と違う書き方のまま道具へ渡すと、道具の解き方次第で別のファイルを開く
+    確かめて解いた絶対の場所を、そのまま道具へ渡す
+    """
+    outside.bridge.auto_approve = True
+    outside.host.saved_at = tmp_path / "作品.sme"
+    (tmp_path / "素材").mkdir()
+    inside = tmp_path / "素材" / "a.mp4"
+    inside.write_bytes(b"x")
+    written = str(tmp_path / "素材" / ".." / "素材" / "a.mp4")
+    result = outside.call("import_media", {"paths": [written], "pool_only": True})
+    assert result["isError"] is False, result
+    assert outside.host.probed == [inside.resolve()]
+
+
+def _object_file(folder: Path, picture: str) -> Path:
+    """``picture`` を指す AviUtl のオブジェクトのファイルを ``folder`` に置く"""
+    source = folder / "素材つき.exo"
+    source.write_text(_EXO_IMAGE.format(path=picture), encoding="utf-8")
+    return source
+
+
+@pytest.mark.parametrize("written", ["absolute", "relative"])
+def test_an_object_file_pointing_outside_is_refused_before_opening(
+    outside: Outside, tmp_path: Path, written: str
+) -> None:
+    """範囲の中のオブジェクトのファイルが範囲の外の素材を指していると、動かした後の確かめより
+    先に道具がその素材を開き、外の AI が範囲の外のファイルを読める（PR #566 の Codex の指摘 P1）
+    """
+    outside.bridge.auto_approve = True
+    project_folder = tmp_path / "作品"
+    project_folder.mkdir()
+    outside.host.saved_at = project_folder / "作品.sme"
+    secret = tmp_path / "外" / "絵.png"
+    secret.parent.mkdir()
+    secret.write_bytes(b"")
+    picture = str(secret) if written == "absolute" else "..\\外\\絵.png"
+    source = _object_file(project_folder, picture)
+    before = _snapshot(outside.host)
+    result = outside.call("import_objects", {"path": str(source)})
+    assert result["isError"] is True
+    assert "外の素材を指している" in _text(result)
+    # 開かれたかは開く口（probe）の記録で数える
+    assert outside.host.probed == []
+    assert _snapshot(outside.host) == before
+
+
+def test_the_open_guard_catches_other_ways_of_finding_the_picture(
+    outside: Outside, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """中の場所の解き方が確かめと違う道（作業中のフォルダから探す）で範囲の外の素材に当たっても、
+    開く直前に止めて操作ごと断る 素材を 1 つ落として続けると、範囲の外を何度でも試せる
+    """
+    outside.bridge.auto_approve = True
+    project_folder = tmp_path / "作品"
+    project_folder.mkdir()
+    outside.host.saved_at = project_folder / "作品.sme"
+    current = tmp_path / "カレント"
+    current.mkdir()
+    (current / "絵2.png").write_bytes(b"")
+    monkeypatch.chdir(current)
+    source = _object_file(project_folder, "絵2.png")
+    before = _snapshot(outside.host)
+    result = outside.call("import_objects", {"path": str(source)})
+    assert result["isError"] is True
+    assert "外のファイルは使えません" in _text(result)
+    assert outside.host.probed == []
+    assert _snapshot(outside.host) == before
+
+
+def test_an_object_file_pointing_inside_is_read(outside: Outside, tmp_path: Path) -> None:
+    """中の場所の確かめが範囲の中の素材まで断ると、作品のフォルダに素材と一緒に置いたオブジェクトも
+    外の AI から読み込めない
+    """
+    outside.bridge.auto_approve = True
+    outside.host.saved_at = tmp_path / "作品.sme"
+    picture = tmp_path / "絵.png"
+    picture.write_bytes(b"")
+    source = _object_file(tmp_path, str(picture))
+    result = outside.call("import_objects", {"path": str(source)})
+    assert result["isError"] is False, result
+    assert [path.resolve() for path in outside.host.probed] == [picture.resolve()]
+
+
+def test_a_timed_out_screen_job_does_not_run_later(host: FakeHost) -> None:
+    """画面が答えない間に時間切れで断った仕事を、後で画面が動かすと、断ったと返した外の編集が
+    作品に入る（PR #566 の Codex の指摘）
+    """
+    bridge = ExternalBridge(host)
+    bridge.call_timeout = 0.05
+    ran: list[bool] = []
+    with pytest.raises(ToolError, match="応答しません"):
+        bridge.call(lambda: ran.append(True))
+    bridge.pump()
+    assert ran == []
+
+
+# --- 窓の文面と締め切り ---
+
+
+def test_the_window_shows_line_breaks_in_values(outside: Outside) -> None:
+    """引数の改行をそのまま窓へ出すと、外の AI が本物の引数の前後に偽の行（「作品: 別の作品」など）
+    を作り、本人の判断を誤らせる（PR #566 の CodeRabbit の指摘）
+    """
+    outside.screen.approve = lambda approval: False
+    outside.call("add_text", {"text": "字幕\n作品: 偽の作品‮", "at_frame": 0})
+    (approval,) = outside.screen.approvals
+    lines = approval.summary.splitlines()
+    assert not any(line.startswith("作品: 偽の作品") for line in lines)
+    assert "字幕\\n作品: 偽の作品\\u202e" in approval.summary
+    assert visible_text("a\tb\r\n") == "a\\tb\\r\\n"
+    # 行と段落の区切りも Qt は改行として出すので、見える形にする（PR #566 の CodeRabbit の指摘）
+    assert visible_text("字幕 作品: 偽 ") == "字幕\\u2028作品: 偽\\u2029"
+
+
+def test_answers_after_the_deadline_do_not_pass() -> None:
+    """締め切りの後、待っている側が畳む前に押された許しや送ると答えた物を通すと、外の AI が
+    諦めた後に作品が変わり、送る物が出ていく（PR #566 の CodeRabbit の指摘）
+    """
+    past = time.monotonic() - 1
+    approval = Approval(tool="add_text", summary="", arguments={}, deadline=past)
+    granted: list[bool] = []
+    assert approval.allow(lambda: granted.append(True)) is False
+    assert approval.done.is_set() and approval.allowed is False
+    assert granted == []
+    request = SendRequest(tool="add_text", kinds=(Outbound.TEXT,), deadline=past)
+    assert request.reply(SendAnswer.UNTIL_CLOSE) is False
+    assert request.answer is None and request.done.is_set()
+    # 締め切りの無い（アプリの中の AI の）確かめは今までどおり
+    assert Approval(tool="add_text", summary="", arguments={}).allow() is True
 
 
 # --- 名前 ---

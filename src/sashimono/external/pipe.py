@@ -106,6 +106,19 @@ class _StoppedError(Exception):
     """受け口を止めた 待っている読み書きをやめる"""
 
 
+class _WatchSetupError(PipeError):
+    """1 通の相手が切れたかの見張りを始められない 頼みは動かさずに断る
+
+    答えを作る所（``answer_with``）が投げた :class:`PipeError` と分ける 同じに受けると、
+    作りの誤りが見張れなかった訳として返り、記録の係へ届かない（PR #566 の CodeRabbit）
+    """
+
+
+#: 見張りが読みを出し終えるのを待つ上限（秒） 見張りのスレッドはすぐ読みを出すので、これを
+#: 越えるのは機械が止まりかけているとき 待ち続けると、受け口の 1 本を塞いだままになる
+WATCH_READY_TIMEOUT = 5.0
+
+
 #: いま答えている 1 通の相手が切れた合図 :class:`PipeServer` が ``handle`` を呼ぶ間だけ立てる
 #: 受け口の形（``handle`` の引数）を変えずに、待つ側（許可の窓 #560）へ渡すため
 _CONNECTION: ContextVar[threading.Event | None] = ContextVar("pipe_connection", default=None)
@@ -832,6 +845,11 @@ class PipeServer:
                 if self._stopped.is_set() or generation != self._generation:
                     # 答えを作る間に止めた（設定を切った） 切った後に作品の中身を外へ出さない
                     return
+            except _WatchSetupError as exc:
+                # 切れたかを見張れない（合図を作れない・見張りが始まらない） 動かさずに訳を返す
+                # 作りの誤りではない 答えを作る所が投げた物はここで受けず、下で答えてから記録へ回す
+                self._answer(handle, reply_error("internal", str(exc)))
+                return
             except Exception as exc:
                 # 作りの誤り 答えを返してから投げ直す（記録の係が拾う） 返さないと、
                 # 外の AI が答えの来ない問いで待ち続ける
@@ -861,32 +879,56 @@ class PipeServer:
         送らないので、1 バイトの読みを出しておけば、相手が閉じたときにだけ終わる
         """
         gone = threading.Event()
+        # 見張りに要る合図は、答えを作る前に全部そろえる 作れないまま答えると、相手が切れても
+        # 合図が立たず、許した編集が相手の居ない所で動く（PR #566 の CodeRabbit の指摘）
         finished = _CreateEventW(None, True, False, None)
-        watcher: threading.Thread | None = None
-        if finished:
-            watcher = threading.Thread(
-                target=self._watch,
-                args=(handle, gone, finished),
-                name="sashimono-mcp-watch",
-                daemon=True,
-            )
+        if not finished:
+            raise _WatchSetupError(str(_fail("切れたかを見張る合図を作るの")))
+        event = _CreateEventW(None, True, False, None)
+        if not event:
+            _CloseHandle(finished)
+            raise _WatchSetupError(str(_fail("切れたかを見張る合図を作るの")))
+        ready = threading.Event()
+        watcher = threading.Thread(
+            target=self._watch,
+            args=(handle, gone, finished, event, ready),
+            name="sashimono-mcp-watch",
+            daemon=True,
+        )
+        try:
             watcher.start()
+        except BaseException:
+            _CloseHandle(event)
+            _CloseHandle(finished)
+            raise
         token = _CONNECTION.set(gone)
         try:
+            # 見張りが読みを出し終えるのを待ってから答えを作る 待たずに作ると、送ってすぐ切った
+            # 相手の切れを見張りが拾う前に、自動で承認の編集が動く（PR #566 の CodeRabbit の指摘）
+            # 読みを出せずに終わった（すでに切れていた）なら、待ち終えた時には切れた合図も立っている
+            if not ready.wait(WATCH_READY_TIMEOUT):
+                raise _WatchSetupError("切れたかの見張りが始まらないので、頼みを動かしませんでした")
             return answer_with(message)
         finally:
             _CONNECTION.reset(token)
-            if finished:
-                _SetEvent(finished)
-                if watcher is not None:
-                    watcher.join()
-                _CloseHandle(finished)
+            _SetEvent(finished)
+            watcher.join()
+            _CloseHandle(finished)
 
-    def _watch(self, handle: int, gone: threading.Event, finished: int) -> None:
-        """相手が閉じるか、受け口を止めたら ``gone`` を立てる ``finished`` が立ったらやめる"""
-        event = _CreateEventW(None, True, False, None)
-        if not event:
-            return
+    def _watch(
+        self,
+        handle: int,
+        gone: threading.Event,
+        finished: int,
+        event: int,
+        ready: threading.Event,
+    ) -> None:
+        """相手が閉じるか、受け口を止めたら ``gone`` を立てる ``finished`` が立ったらやめる
+
+        読みを出し終えたら ``ready`` を立てる（すぐに切れが分かったときは ``gone`` を先に立てる）
+        見張れなくなったとき（相手が決まりの外で何かを送った・待つのに失敗した）も ``gone`` を
+        立てる 見張れないまま答えを作ると、相手が切れても気付けない
+        """
         overlapped = _Overlapped()
         overlapped.hEvent = event
         pointer = ctypes.pointer(overlapped)
@@ -894,11 +936,13 @@ class PipeServer:
         buffer = _scratch()
         try:
             if _ReadFile(handle, buffer, 1, None, pointer):
-                # 答えを待つ間に何かを送ってきた 決まりの外だが、切れたわけではない
+                # 答えを待つ間に何かを送ってきた 決まりの外で、この先は見張れないので切れたと見る
+                gone.set()
                 return
             if _last_error() != _ERROR_IO_PENDING:
                 gone.set()
                 return
+            ready.set()
             handles = (_HANDLE * 3)(event, finished, self._stop_event)
             waited = _WaitForMultipleObjects(3, handles, False, _INFINITE)
             if waited != _WAIT_OBJECT_0:
@@ -906,14 +950,21 @@ class PipeServer:
                 done = _DWORD()
                 # 取り消しが済むまで待つ 済む前に overlapped を捨てると、OS が後から書き込む
                 _GetOverlappedResult(handle, pointer, ctypes.byref(done), True)
-                if waited == _WAIT_OBJECT_0 + 2:
-                    # 受け口を止めた（設定を切った・アプリを閉じる） 答えはもう誰にも届かない
+                if waited != _WAIT_OBJECT_0 + 1:
+                    # 受け口を止めた（設定を切った・アプリを閉じる）か、待つのに失敗した どちらも
+                    # 答えはもう届けられないか、切れたかを見張れない
                     gone.set()
                 return
+            # 読みが終わった 相手が閉じた（失敗）か、答えを待つ間に何かを送った（決まりの外）の
+            # どちらも、この先は見張れないので切れたと見る 送ってきたときに見逃すと、見張りが
+            # 終わったまま、後の切断に気付けない（PR #566 の CodeRabbit の指摘 すぐ読めたときと
+            # 同じ扱い）
             done = _DWORD()
-            if not _GetOverlappedResult(handle, pointer, ctypes.byref(done), False):
-                gone.set()
+            _GetOverlappedResult(handle, pointer, ctypes.byref(done), False)
+            gone.set()
         finally:
+            # どの終わり方でも待つ側を放す（切れたと分かったときは gone を立てた後）
+            ready.set()
             _CloseHandle(event)
 
     def _answer(self, handle: int, answer: dict[str, Any]) -> None:
@@ -1015,12 +1066,17 @@ def _overlapped_io(
             milliseconds = _INFINITE if timeout is None else int(timeout * 1000)
             waited = _WaitForMultipleObjects(2, handles, False, milliseconds)
             if waited != _WAIT_OBJECT_0:
+                failure = _last_error() if waited not in (_WAIT_TIMEOUT, _WAIT_OBJECT_0 + 1) else 0
                 _CancelIoEx(handle, pointer)
                 done = _DWORD()
                 # 取り消しが済むまで待つ 済む前に overlapped を捨てると、OS が後から書き込む
                 _GetOverlappedResult(handle, pointer, ctypes.byref(done), True)
                 if waited == _WAIT_TIMEOUT:
                     raise PipeError("相手が時間内に何も送りませんでした")
+                if waited != _WAIT_OBJECT_0 + 1:
+                    # 待つこと自体に失敗した（WAIT_FAILED） 止める合図ではないので、取り消し
+                    # （:class:`_StoppedError`）と取り違えずに訳を返す（PR #566 の CodeRabbit）
+                    raise _fail("パイプの読み書きを待つの", failure)
                 raise _StoppedError
         done = _DWORD()
         if not _GetOverlappedResult(handle, pointer, ctypes.byref(done), False):
@@ -1095,6 +1151,10 @@ class Cancel:
 
     def __init__(self) -> None:
         self._event: int = _CreateEventW(None, True, False, None) if supported() else 0
+        if supported() and not self._event:
+            # 作れないまま待つと、無効な合図を待って失敗し、取り消していないのに取り消しと
+            # 見誤る 読み書きを始める前に訳を返す（PR #566 の CodeRabbit の指摘）
+            raise _fail("取り消しの合図を作るの")
         self._set = threading.Event()
 
     @property

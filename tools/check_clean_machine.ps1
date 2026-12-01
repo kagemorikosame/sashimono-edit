@@ -19,6 +19,8 @@ CI のまっさらな Windows（.github/workflows/package.yml の clean-machine�
   4. Sashimono.exe --self-check の結果を 1 項目ずつ見る GPU が無いので GL の 2 項目
      （描く・書き出す）は落ちてよいが、落ちた理由が GL であること（GLContextError）を確かめる
      それ以外の項目は全部通らなければならない
+     続けて端末用の Sashimono-cli.exe で作品を作って読み、上書きを断ることを見る（#505）
+     コンソールのアプリとして終了コードと UTF-8 の JSON を返し、外へは出ないこと
   5. exe の pip で、導入ボタンと同じ入れ方の見本の wheel を日本語のフォルダへ入れる
   6. 引数無しで起動して窓が出ること GL の無い機械で描けない理由を窓に出すこと
      閉じて終了コード 0 で終わること（#149 GL の無い機械で閉じた後に落ちた）を見る
@@ -113,6 +115,8 @@ Expand-Archive -LiteralPath $Zip -DestinationPath $Place
 $AppHome = Join-Path $Place 'Sashimono'
 $Exe = Join-Path $AppHome 'Sashimono.exe'
 if (-not (Test-Path -LiteralPath $Exe)) { throw "展開した zip に Sashimono.exe が無い: $Exe" }
+$CliExe = Join-Path $AppHome 'Sashimono-cli.exe'
+if (-not (Test-Path -LiteralPath $CliExe)) { throw "展開した zip に Sashimono-cli.exe が無い: $CliExe" }
 Note "展開した先: $Exe"
 
 # --- exe のプロパティ（版情報） ---
@@ -217,8 +221,8 @@ function Read-Output([byte[]]$Bytes) {
     }
 }
 
-function New-StartInfo([string[]]$Arguments, [bool]$Capture) {
-    $info = [System.Diagnostics.ProcessStartInfo]::new($Exe)
+function New-StartInfo([string[]]$Arguments, [bool]$Capture, [string]$Program = $Exe) {
+    $info = [System.Diagnostics.ProcessStartInfo]::new($Program)
     foreach ($argument in $Arguments) { $info.ArgumentList.Add($argument) }
     $info.WorkingDirectory = $Place
     $info.UseShellExecute = $false
@@ -232,7 +236,17 @@ function New-StartInfo([string[]]$Arguments, [bool]$Capture) {
 }
 
 function Invoke-Exe([string]$Name, [string[]]$Arguments, [int]$TimeoutSeconds = 900) {
-    $process = [System.Diagnostics.Process]::Start((New-StartInfo $Arguments $true))
+    return Invoke-Program $Exe $Name $Arguments $TimeoutSeconds
+}
+
+# 端末用の exe（Sashimono-cli.exe #505） 走らせ方と記録の残し方は Invoke-Exe と同じ
+# 待つのは 1 回 60 秒まで 作品を 1 つ作って読むだけで、CI でも数秒で返る
+function Invoke-Cli([string]$Name, [string[]]$Arguments, [int]$TimeoutSeconds = 60) {
+    return Invoke-Program $CliExe $Name $Arguments $TimeoutSeconds
+}
+
+function Invoke-Program([string]$Program, [string]$Name, [string[]]$Arguments, [int]$TimeoutSeconds) {
+    $process = [System.Diagnostics.Process]::Start((New-StartInfo $Arguments $true $Program))
     $out = [IO.MemoryStream]::new()
     $err = [IO.MemoryStream]::new()
     # 2 本を同時に読む 片方だけ読むと、もう片方の管が詰まった所で exe が止まる
@@ -249,7 +263,7 @@ function Invoke-Exe([string]$Name, [string[]]$Arguments, [int]$TimeoutSeconds = 
     Set-Content -LiteralPath $log -Encoding utf8 -Value @(
         "終了コード: $($process.ExitCode)", '--- 標準出力 ---', $stdout, '--- 標準エラー ---', $stderr
     )
-    return [pscustomobject]@{ ExitCode = $process.ExitCode; Out = $stdout; Err = $stderr; Id = $process.Id }
+    return [pscustomobject]@{ ExitCode = $process.ExitCode; Out = $stdout; Err = $stderr; Id = $process.Id; OutBytes = $out.ToArray() }
 }
 
 Add-Type -AssemblyName System.Drawing
@@ -377,7 +391,8 @@ try {
     # 効いていないと、自己診断が外へ出ても「止めた 0 件」で通ってしまう
     $curlCopy = Join-Path $Temp 'firewall-check.exe'
     Copy-Item -LiteralPath "$Windows\System32\curl.exe" -Destination $curlCopy
-    $script:Guarded = Enable-NetworkGuard @($Exe, $curlCopy)
+    # 端末用の exe（中継役）も止める 本体を子として起こすだけで、自分では外へ出ないはず
+    $script:Guarded = Enable-NetworkGuard @($Exe, $curlCopy, $CliExe)
     if (-not $script:Guarded) {
         Note 'CI の runner ではないので、ファイアウォールと監査の設定に触らず、外へ出ないことの確かめを飛ばした'
     } else {
@@ -469,6 +484,45 @@ try {
         $checkDrops | ForEach-Object { Write-Host $_.Message }
     }
 
+    # --- 端末用の exe（Sashimono-cli.exe #505） 作品を作って読み、上書きを断る 外へは出ない ---
+    # 窓のアプリのまま組まれると、端末から打っても待たずに戻り、結果も終了コードも受け取れない
+    # ここでは終了コードと標準出力の JSON（UTF-8）を見る 日本語と空白を含む場所に作る
+    $since = Get-Date
+    $cliProject = Join-Path $Place '端末 確かめ\作品.sme'
+    New-Item -ItemType Directory -Force (Split-Path -Parent $cliProject) | Out-Null
+    foreach ($step in @(
+            @{ Name = 'cli-new'; Arguments = @('new', $cliProject); Code = 0; Status = 'ok' },
+            @{ Name = 'cli-info'; Arguments = @('info', $cliProject); Code = 0; Status = 'ok' },
+            @{ Name = 'cli-overwrite'; Arguments = @('new', $cliProject); Code = 3; Status = 'refused' }
+        )) {
+        $ran = Invoke-Cli $step.Name $step.Arguments
+        $answer = $null
+        # CLI は UTF-8 で書く 読めなければ別の文字コードへ逃がさずに落とす 逃がすと、cp932 で
+        # 書いた JSON でも status さえ合えば通ってしまう（PR #565 の CodeRabbit の指摘）
+        try {
+            $strict = [System.Text.UTF8Encoding]::new($false, $true).GetString($ran.OutBytes)
+            $answer = $strict | ConvertFrom-Json
+        } catch {
+            Fail "端末用の exe の $($step.Name) の標準出力が UTF-8 の JSON として読めない: $_"
+        }
+        if ($ran.ExitCode -ne $step.Code -or $null -eq $answer -or $answer.status -ne $step.Status) {
+            Write-Host $ran.Out
+            Write-Host $ran.Err
+            Fail "端末用の exe の $($step.Name) が終了コード $($ran.ExitCode)（$($step.Code) と status $($step.Status) のはず）"
+        }
+    }
+    if (-not (Test-Path -LiteralPath $cliProject)) { Fail "端末用の exe の new が作品を書いていない: $cliProject" }
+    # 作品を扱うのは中継役が起こした Sashimono.exe --cli なので、両方の記録を数える
+    $cliDrops = @(Get-Blocked $since 'sashimono-cli.exe') + @(Get-Blocked $since 'sashimono.exe')
+    if ($cliDrops.Count -gt 0) {
+        Fail "端末用の exe が外へ出ようとした（止めた接続 $($cliDrops.Count) 件）"
+        $cliDrops | ForEach-Object { Write-Host $_.Message }
+    }
+    $cliVersion = (Get-Item -LiteralPath $CliExe).VersionInfo
+    if ($cliVersion.OriginalFilename -cne 'Sashimono-cli.exe' -or $cliVersion.ProductVersion -cne $BuildInfo.version) {
+        Fail "端末用の exe の版情報が違う（$($cliVersion.OriginalFilename) / $($cliVersion.ProductVersion)）"
+    }
+    Note "端末用の exe で作品を作って読み、上書きを断った: $CliExe"
     # --- 導入ボタンの pip 見本の wheel を日本語のフォルダへ入れる ---
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem

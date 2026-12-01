@@ -173,7 +173,7 @@ from sashimono.core.io import (
 from sashimono.core.io.atomic import Expected, expect_now, write_atomic_bytes
 from sashimono.core.io.library import Library
 from sashimono.core.io.media_memory import MediaMemory, fingerprint, with_remembered
-from sashimono.core.io.recovery import TrimItem
+from sashimono.core.io.recovery import TrimItem, restore_unplaced
 from sashimono.core.io.serialize import keep_pre_upgrade_copy
 from sashimono.core.material_library import (
     LibraryFolder,
@@ -3273,6 +3273,13 @@ class MainWindow(QMainWindow):
         )
         if not name:
             return
+        # 保存の途中で止まって元の名前が空なら、退けた名前から戻してから開く（PR #565）
+        # 戻さないと「開けない」と出て、作品が消えたように見える
+        try:
+            restore_unplaced(Path(name))
+        except OSError as exc:
+            QMessageBox.warning(self, "開けない", str(exc))
+            return
         try:
             project = load_project(
                 Path(name), relative_first=self._preferences.media_relative_first
@@ -3850,6 +3857,10 @@ class MainWindow(QMainWindow):
                     )
                 )
         return _removal_note(f"容量の上限 {limit_mb}MB を超えたので片付けた", items, failed)
+
+    def warn_on_start(self, text: str) -> None:
+        """起動の引数で渡された作品を開けなかった訳を窓で出す（退けた作品の場所を含む PR #565）"""
+        QMessageBox.warning(self, "作品を開けない", text)
 
     def restore_recovery(self, entry: RecoveryEntry) -> bool:
         """退避を開く 保存はしないので、開いた直後は「変更あり」になる
@@ -4563,6 +4574,12 @@ class MainWindow(QMainWindow):
         """
         if self.is_modified:
             raise ToolError(UNSAVED_REFUSAL)
+        # 保存の途中で止まって元の名前が空なら、退けた名前から戻してから開く（PR #565）
+        # 戻さないと「開けない」と出て、作品が消えたように見える
+        try:
+            restore_unplaced(path)
+        except OSError as exc:
+            raise ToolError(f"開けませんでした: {exc}") from exc
         try:
             project = load_project(path, relative_first=self._preferences.media_relative_first)
         except ProjectFileError as exc:
