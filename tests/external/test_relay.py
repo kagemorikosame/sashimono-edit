@@ -25,7 +25,7 @@ from sashimono.external.pipe import (
     reply_error,
     reply_ok,
 )
-from sashimono.external.relay import PipeBackend
+from sashimono.external.relay import EARLY_CANCELS, PipeBackend
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -118,6 +118,24 @@ class TestBackend:
         # 覚えた取り消しは 1 度だけ効く 別の id の呼び出しには効かない
         assert backend.call_tool("add_text", {}, call_id=6)["isError"] is False
         assert not stops[1].is_set()
+
+    def test_repeated_cancels_do_not_push_out_another(self) -> None:
+        """同じ id の取り消しを何度も覚えると、呼び出しの前に届いた別の id の取り消しが列から
+        押し出され、取り消された頼みがアプリへ届く（PR #566 の CodeRabbit の指摘）
+        """
+        stops: list[pipe.Cancel] = []
+
+        def send(message: dict[str, Any], *, cancel: pipe.Cancel | None = None) -> dict[str, Any]:
+            assert cancel is not None
+            stops.append(cancel)
+            return reply_ok({"content": [{"type": "text", "text": "x"}], "isError": False})
+
+        backend = PipeBackend(send)
+        backend.cancel("先")
+        for _ in range(EARLY_CANCELS * 2):
+            backend.cancel("後")
+        backend.call_tool("add_text", {}, call_id="先")
+        assert stops[0].is_set()
 
     def test_a_call_passes_the_name_and_arguments(self) -> None:
         """引数を詰め直すと、AI が書いた引数とアプリが受ける引数が食い違う"""

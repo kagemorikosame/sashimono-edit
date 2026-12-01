@@ -684,8 +684,32 @@ def test_the_readable_places(host: FakeHost, tmp_path: Path) -> None:
     # 作品のフォルダから解いて確かめても、開く物と食い違う PR #566 の Codex の指摘）
     for relative in ("a.mp4", "..\\非公開\\a.mp4", "C:a.mp4", "\\a.mp4"):
         assert "絶対の場所" in outside_reason(host, relative), relative
+    # 作品のフォルダは、登録の分類に関わらず使える
+    assert outside_reason(host, str(tmp_path / "作品" / "b.mp4")) == ""
     # 形の誤りは道具に断らせる
     assert outside_reason(host, 3) == ""
+
+
+def test_a_folder_not_for_ai_inside_one_for_ai_stays_closed(host: FakeHost, tmp_path: Path) -> None:
+    """AI に使わせる分類の登録フォルダの中に、使わせない分類で登録したフォルダがあるとき、外側の
+    登録だけで通すと、本人が AI に使わせないと決めたファイルを外の AI が作品へ取り込める
+    （PR #566 の CodeRabbit の指摘） いちばん深い登録の分類で決める
+    """
+    media = tmp_path / "素材"
+    private = media / "非公開"
+    open_again = private / "公開"
+    open_again.mkdir(parents=True)
+    host.material = MaterialLibrary(
+        folders=(
+            LibraryFolder(str(media), CATEGORY_SOUND_EFFECT),
+            LibraryFolder(str(private), CATEGORY_VIDEO),
+            LibraryFolder(str(open_again), CATEGORY_SOUND_EFFECT),
+        ),
+        ai_categories=(CATEGORY_SOUND_EFFECT,),
+    )
+    assert outside_reason(host, str(media / "a.wav")) == ""
+    assert outside_reason(host, str(private / "a.mp4"))
+    assert outside_reason(host, str(open_again / "a.wav")) == ""
 
 
 def test_a_relative_place_cannot_reach_the_current_folder(
@@ -827,6 +851,8 @@ def test_the_window_shows_line_breaks_in_values(outside: Outside) -> None:
     assert not any(line.startswith("作品: 偽の作品") for line in lines)
     assert "字幕\\n作品: 偽の作品\\u202e" in approval.summary
     assert visible_text("a\tb\r\n") == "a\\tb\\r\\n"
+    # 行と段落の区切りも Qt は改行として出すので、見える形にする（PR #566 の CodeRabbit の指摘）
+    assert visible_text("字幕 作品: 偽 ") == "字幕\\u2028作品: 偽\\u2029"
 
 
 def test_answers_after_the_deadline_do_not_pass() -> None:

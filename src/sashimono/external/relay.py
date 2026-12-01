@@ -102,7 +102,9 @@ class PipeBackend:
                 # 呼び出しのスレッドが合図を作る前に取り消しが届いた（読む側は呼び出しを走らせて
                 # すぐ次の行を読む） 覚えておき、合図を作る所で立てる 捨てると、取り消された
                 # 頼みがそのままアプリへ届き、許されて作品が変わる（PR #566 の Codex の指摘）
-                self._early.append(call_id)
+                # 同じ id は 1 つだけ覚える 繰り返し積むと、別の id の取り消しを列から押し出す
+                if call_id not in self._early:
+                    self._early.append(call_id)
                 return
         stop.set()
 

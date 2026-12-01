@@ -298,7 +298,10 @@ def visible_text(text: str) -> str:
     """
     out: list[str] = []
     for character in text:
-        if unicodedata.category(character)[0] != "C":
+        category = unicodedata.category(character)
+        # 行と段落の区切り（U+2028 U+2029）も、Qt は改行として出す 先頭が C の分類だけを
+        # 逃がすと、これで偽の行を作れる（PR #566 の CodeRabbit の指摘）
+        if category[0] != "C" and category not in ("Zl", "Zp"):
             out.append(character)
         elif character == "\n":
             out.append("\\n")
@@ -376,20 +379,36 @@ def label_prefix(caller: Caller) -> str:
 # --- 読んでよい場所 ---
 
 
-def _readable_roots(host: EditorHost) -> list[Path]:
-    """外の AI が渡した場所で使ってよいフォルダ 作品のフォルダと、AI に使わせる分類の登録フォルダ"""
-    roots: list[Path] = []
+def _resolved(place: Path) -> Path | None:
+    try:
+        return place.resolve()
+    except (OSError, RuntimeError):
+        return None
+
+
+def _readable(host: EditorHost, resolved: Path) -> bool:
+    """解いた場所を外の AI が使ってよいか 作品のフォルダの中か、AI に使わせる分類の登録フォルダの中
+
+    登録フォルダは入れ子にできるので、いちばん深い登録の分類で決める AI に使わせる分類の
+    フォルダの中に、使わせない分類で登録したフォルダがあれば、その中は使わせない（AI の道具の
+    印で選ぶ道 ``find_for_ai`` と同じ決まり PR #566 の CodeRabbit の指摘） 作品のフォルダは
+    登録に関わらず使える（本人が作品を置いた所）
+    """
     project_path = host.project_path
     if project_path is not None:
-        roots.append(project_path.parent)
-    roots.extend(Path(folder.path) for folder in host.material_library.ai_folders)
-    resolved: list[Path] = []
-    for root in roots:
-        try:
-            resolved.append(root.resolve())
-        except OSError:
+        folder = _resolved(project_path.parent)
+        if folder is not None and _inside(resolved, folder):
+            return True
+    library = host.material_library
+    deepest: tuple[int, str] | None = None
+    for registered in library.folders:
+        root = _resolved(Path(registered.path))
+        if root is None or not _inside(resolved, root):
             continue
-    return resolved
+        depth = len(root.parts)
+        if deepest is None or depth > deepest[0]:
+            deepest = (depth, registered.category)
+    return deepest is not None and deepest[1] in library.ai_categories
 
 
 def _inside(path: Path, root: Path) -> bool:
@@ -443,7 +462,7 @@ def checked_place(host: EditorHost, raw: str) -> Path:
         resolved = path.resolve()
     except (OSError, RuntimeError):
         raise refusal from None
-    if any(_inside(resolved, root) for root in _readable_roots(host)):
+    if _readable(host, resolved):
         return resolved
     raise refusal
 
