@@ -53,6 +53,7 @@ from sashimono.ai.host import EditorHost, ToolError
 from sashimono.ai.operations import QUIET_READS, REGISTRY, Pending
 from sashimono.ai.send_log import SendLog
 from sashimono.ai.server import result_content
+from sashimono.core.commands import Command, InScene
 from sashimono.core.commands.history import Author
 from sashimono.core.model import Project
 from sashimono.engine.package.plan import file_paths
@@ -499,6 +500,35 @@ class _GuardedHost:
         except ToolError as exc:
             raise _OutsidePlace(str(exc)) from None
         return self._host.probe(path)
+
+    def apply_commands(self, commands: list[Command], label: str) -> None:
+        """当てる前に、試しに当てた作品が新しく指すファイルを範囲で見る 外なら当てない
+
+        当ててから見るのでは遅い 編集画面は当てた所で作品をプレビューの先読みへ渡し、先読みが
+        エフェクトの画像の欄（画像合成の ``image_file`` など）を読み始める 後で戻しても、始まった
+        読み取りは止められない（PR #566 の Codex の指摘） 道具が作る命令は作品を写して返すだけで
+        何も読まないので、試しに当てても何も開かない
+        試しに当てられない（命令が弾く）ときは見ずに渡す 本当に当てる所が同じ訳で断る
+        """
+        project = self._host.document.project
+        before = _references(project)
+        scene = self._host.active_scene
+        tried: Project | None = project
+        try:
+            for command in commands:
+                # 編集画面と同じく、開いているシーンの中で当てる（包まないと別の所へ当たる）
+                if scene is not None and not isinstance(command, InScene):
+                    command = InScene(scene, command)
+                project = command.apply(project)
+            tried = project
+        except (ValueError, KeyError):
+            tried = None
+        if tried is not None:
+            for place in sorted(_references(tried) - before):
+                reason = outside_reason(self._host, place)
+                if reason:
+                    raise _OutsidePlace(reason)
+        self._host.apply_commands(commands, label)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._host, name)

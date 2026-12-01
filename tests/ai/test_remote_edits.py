@@ -552,6 +552,49 @@ def test_a_new_reference_outside_is_taken_back(outside: Outside, tmp_path: Path)
     assert outside.host.document.history_labels == labels
 
 
+def test_an_outside_image_in_a_value_never_reaches_the_screen(
+    outside: Outside, tmp_path: Path
+) -> None:
+    """範囲の外の画像を値の欄（画像合成の image_file）へ入れる命令を当ててから確かめると、編集画面が
+    当てた所で作品をプレビューの先読みへ渡し、確かめて戻す前に画像を読み始める（PR #566 の
+    Codex の指摘 P1） 当てる前に、試しに当てた作品で確かめ、編集画面の口へ渡さない
+    """
+    from sashimono.ai.operations import find_operation
+
+    host = outside.host
+    host.saved_at = tmp_path / "作品.sme"
+    add_effect = find_operation("add_effect")
+    assert add_effect is not None
+    clip = next(clip for track in host.project.timeline.tracks for clip in track.clips)
+    added = add_effect(host, {"clip_id": str(clip.id), "kind": "image_blend"})
+    assert isinstance(added, dict)
+    secret = tmp_path.parent / "外の画像.png"
+    applied: list[str] = []
+    original = host.apply_commands
+
+    def watched(commands: list[Any], label: str) -> None:
+        applied.append(label)
+        original(commands, label)
+
+    host.apply_commands = watched  # type: ignore[method-assign]
+    outside.bridge.auto_approve = True
+    before = _snapshot(host)
+    result = outside.call(
+        "set_param",
+        {
+            "clip_id": str(clip.id),
+            "effect_id": str(added["effect_id"]),
+            "name": "image_file",
+            "value": str(secret),
+        },
+    )
+    assert result["isError"] is True, result
+    assert "外のファイルは使えません" in _text(result)
+    # 編集画面の口へは渡っていない（先読みにも届かない）
+    assert applied == []
+    assert _snapshot(host) == before
+
+
 def test_relinking_from_outside_does_not_search_for_the_others(
     outside: Outside, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
