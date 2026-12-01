@@ -79,12 +79,14 @@ __all__ = [
     "ExternalBridge",
     "RemoteAccess",
     "RemoteService",
+    "checked_place",
     "exposed",
     "history_label",
     "label_prefix",
     "mcp_tool",
     "outside_reason",
     "undoable_edit",
+    "visible_text",
 ]
 
 #: アプリの名前 ``hello`` の答えに入れる（外の AI の記録で、どのアプリに繋がったかが分かる）
@@ -286,6 +288,28 @@ def _clean(value: object) -> str:
     return " ".join(kept.split())[:_NAME_LIMIT]
 
 
+def visible_text(text: str) -> str:
+    """窓に出す文字の、改行と制御の文字（向きを変える文字も）を ``\\n`` ``\\u202e`` の形にする
+
+    外の AI が書いた値をそのまま窓へ出すと、改行で偽の行を足したり、向きを変える文字で
+    見た目の並びを入れ替えたりして、許すかの判断を誤らせられる 消さずに見える形にするのは、
+    値に何が入っていたかを本人が読めるようにするため
+    """
+    out: list[str] = []
+    for character in text:
+        if unicodedata.category(character)[0] != "C":
+            out.append(character)
+        elif character == "\n":
+            out.append("\\n")
+        elif character == "\t":
+            out.append("\\t")
+        elif character == "\r":
+            out.append("\\r")
+        else:
+            out.append(f"\\u{ord(character):04x}")
+    return "".join(out)
+
+
 @dataclass(frozen=True, slots=True)
 class Caller:
     """外の AI の呼び出し 1 回の出し所"""
@@ -383,41 +407,64 @@ def outside_reason(host: EditorHost, raw: object) -> str:
     自分では読めない（読ませないよう本人が絞った）ファイルを、アプリを通して読めてしまう
     リンクは辿った先で見る 途中の ``..`` も解いてから比べる ``:`` は代わりの流れ（ADS）を
     指せるので、ドライブの後ろにあれば断る
+    相対の場所は断る 道具は渡された文字をアプリのカレントディレクトリから開くので、作品の
+    フォルダから解いて確かめても、開くのは別のファイルになりうる（PR #566 の Codex の指摘）
     """
     if not isinstance(raw, str) or not raw.strip():
         # 形の誤りは道具が直し方を書いて断る
         return ""
+    try:
+        checked_place(host, raw)
+    except ToolError as exc:
+        return str(exc)
+    return ""
+
+
+def checked_place(host: EditorHost, raw: str) -> Path:
+    """外の AI が渡した場所を確かめ、解いた絶対の場所を返す 範囲の外なら :class:`ToolError`
+
+    道具へは返した場所を渡す 渡された文字のまま開かせると、確かめた後にリンクを差し替えられた
+    ときや、場所の書き方の解き方が道具と違うときに、確かめた物と別のファイルを開く
+    """
     text = raw.strip()
-    refusal = (
+    refusal = ToolError(
         "外の AI からは、作品のフォルダとエクスプローラーに登録したフォルダ（AI に使わせる分類）"
         f"の外のファイルは使えません: {text} 本人に、そのフォルダへ置くか登録してもらってください"
     )
     if ":" in text[2:] or text.startswith(("\\\\?\\", "\\\\.\\")):
-        return refusal
+        raise refusal
     path = Path(text)
     if not path.is_absolute():
-        project_path = host.project_path
-        if project_path is None:
-            return refusal
-        path = project_path.parent / path
+        raise ToolError(
+            f"外の AI からは、ファイルの場所をドライブから書いた絶対の場所で渡してください: {text}"
+        )
     try:
         resolved = path.resolve()
     except (OSError, RuntimeError):
-        return refusal
+        raise refusal from None
     if any(_inside(resolved, root) for root in _readable_roots(host)):
-        return ""
-    return refusal
+        return resolved
+    raise refusal
 
 
-def _given_places(operation: Operation, arguments: dict[str, Any]) -> list[object]:
-    places: list[object] = []
+def _pinned_arguments(
+    host: EditorHost, operation: Operation, arguments: dict[str, Any]
+) -> dict[str, Any]:
+    """場所を受け取る引数を確かめ、解いた絶対の場所に置き換えた引数を返す 外なら断る
+
+    文字でない値（形の誤り）はそのまま渡し、道具に直し方を書いて断らせる
+    """
+    pinned = dict(arguments)
     for key in PATH_ARGUMENTS.get(operation.name, ()):
         value = arguments.get(key)
-        if isinstance(value, list):
-            places.extend(value)
-        elif value is not None:
-            places.append(value)
-    return places
+        if isinstance(value, str) and value.strip():
+            pinned[key] = str(checked_place(host, value))
+        elif isinstance(value, list):
+            pinned[key] = [
+                str(checked_place(host, item)) if isinstance(item, str) and item.strip() else item
+                for item in value
+            ]
+    return pinned
 
 
 def _references(project: Project) -> set[str]:
@@ -578,9 +625,15 @@ class ExternalBridge(EditorBridge):
         caller = state.caller if state is not None else Caller()
         document = self._host.document
         name = self.call(lambda: document.project.name)
+        # 窓に出す値は改行と制御の文字を見える形にする 外の AI が値に改行を入れると、本物の
+        # 引数の前後に偽の行（「作品: 別の作品」など）を作り、本人の判断を誤らせる（PR #566）
+        shown = {
+            key: visible_text(value) if isinstance(value, str) else value
+            for key, value in arguments.items()
+        }
         approval = Approval(
             tool=operation.name,
-            summary=f"作品: {name}\n{describe_call(operation, arguments)}",
+            summary=f"作品: {visible_text(str(name))}\n{describe_call(operation, shown)}",
             arguments=arguments,
             source=caller.label,
             deadline=state.deadline if state is not None else None,
@@ -613,10 +666,8 @@ class ExternalBridge(EditorBridge):
             # 待つ間にアプリの中の AI へ指示が送られたか、本人がドラッグなどで段を開いている
             # その段の中で動かすと、外の編集がその段の取り消しに混ざり、出し所の名前も付かない
             raise ToolError(INSIDE_STARTED_REFUSAL)
-        for place in _given_places(operation, arguments):
-            reason = outside_reason(host, place)
-            if reason:
-                raise ToolError(reason)
+        # 確かめた場所を、そのまま道具へ渡す（文字のまま渡すと、道具は別の基準で開く）
+        arguments = _pinned_arguments(host, operation, arguments)
         start = document.project
         before = _references(start)
         # 段の中の小さな段にも出し所を付ける 道具の途中で画面が読む取り消しのメニューは、

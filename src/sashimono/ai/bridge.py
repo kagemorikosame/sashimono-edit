@@ -197,6 +197,13 @@ class Approval:
         with self._lock:
             if self.done.is_set():
                 return False
+            if self.deadline is not None and time.monotonic() >= self.deadline:
+                # 締め切りを過ぎた後の許し 待っている側が畳む前に押されても通さない（外の AI は
+                # もう諦めている PR #566 の CodeRabbit の指摘）
+                self.allowed = False
+                self.reason = "締め切りを過ぎてから許可が押されました"
+                self.done.set()
+                return False
             if granted is not None:
                 granted()
             self.allowed = True

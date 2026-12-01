@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import re
 import threading
+import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -511,9 +512,17 @@ class SendRequest:
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     def reply(self, answer: SendAnswer) -> bool:
-        """答える すでに畳まれていたら何もせず偽を返す"""
+        """答える すでに畳まれていたら何もせず偽を返す
+
+        締め切り（外の AI #560）を過ぎた答えも通さず、送らずに畳む 待っている側が畳む前に
+        押されても、外の AI はもう諦めている（許可の窓と同じ PR #566 の CodeRabbit の指摘）
+        """
         with self._lock:
             if self.done.is_set():
+                return False
+            if self.deadline is not None and time.monotonic() >= self.deadline:
+                self.reason = "締め切りを過ぎてから答えが押されました"
+                self.done.set()
                 return False
             self.answer = answer
             self.done.set()

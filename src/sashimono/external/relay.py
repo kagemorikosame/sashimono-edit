@@ -18,6 +18,7 @@ import ctypes
 import os
 import sys
 import threading
+from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 from typing import IO, Any
@@ -42,6 +43,9 @@ _INVALID_HANDLE = ctypes.c_void_p(-1).value
 
 #: MCP のサーバの名前（``serverInfo.name``） アプリの中の MCP と同じにする
 SERVER_NAME = "sashimono"
+#: 呼び出しの前に届いた取り消しを覚えておく数 並べて答える呼び出しの上限（``MAX_PENDING``）より
+#: 十分に多くし、答え終えた後に行き違って届いた物で溢れても、走っている物の取り消しを落とさない
+EARLY_CANCELS = 64
 
 #: 初期化で外の AI へ渡す説明 道具を選ぶ手掛かりになる
 INSTRUCTIONS = (
@@ -72,6 +76,9 @@ class PipeBackend:
         #: 答えを待っている道具の呼び出しの、取り消しの合図（MCP の要求の id ごと #560）
         self._cancels: dict[str | int, Cancel] = {}
         self._cancels_lock = threading.Lock()
+        #: 合図を作る前に届いた取り消し 答え終えた後に届いた物も入りうるので、古い物から捨てる
+        #: （要求の id は 1 つの会話で使い回さない決まりなので、残っても別の呼び出しには効かない）
+        self._early: deque[str | int] = deque(maxlen=EARLY_CANCELS)
         #: 外の AI の名乗りとこの子のプロセスの番号 道具を呼ぶたびにアプリへ渡す（#560）
         #: アプリは許可の窓と取り消しの名前に、どの接続から来た編集かを書く 番号まで渡すのは、
         #: 同じ AI を 2 つ繋いだときにどちらの頼みかを窓で見分けられるようにするため
@@ -91,8 +98,13 @@ class PipeBackend:
     def cancel(self, call_id: str | int) -> None:
         with self._cancels_lock:
             stop = self._cancels.get(call_id)
-        if stop is not None:
-            stop.set()
+            if stop is None:
+                # 呼び出しのスレッドが合図を作る前に取り消しが届いた（読む側は呼び出しを走らせて
+                # すぐ次の行を読む） 覚えておき、合図を作る所で立てる 捨てると、取り消された
+                # 頼みがそのままアプリへ届き、許されて作品が変わる（PR #566 の Codex の指摘）
+                self._early.append(call_id)
+                return
+        stop.set()
 
     def call_tool(
         self, name: str, arguments: object, *, call_id: str | int | None = None
@@ -103,6 +115,9 @@ class PipeBackend:
             stop = Cancel()
             with self._cancels_lock:
                 self._cancels[call_id] = stop
+                if call_id in self._early:
+                    self._early.remove(call_id)
+                    stop.set()
         try:
             result = self._ask("tools/call", params, stop)
         except CancelledError as exc:

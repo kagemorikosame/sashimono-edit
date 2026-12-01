@@ -8,6 +8,9 @@
 - 締め切り（外の AI の時間切れより前）までの残りの秒を出し、過ぎたら自分で閉じる
   閉じずに残すと、押しても外の AI へは届かない（もう諦めている）許可のボタンが残る
 - 既定のボタンは「許可しない」 Enter を押しただけで作品が変わらないように ✕ と Esc も許さない
+- アプリを最小化しても、窓は閉じず頼みも断らない 本人は外の AI の画面や資料を見るために
+  最小化することが多く、そのたびに断ると頼み直しを強いる 待ちは締め切り（既定 45 秒）で必ず
+  終わり、出したときにタスクバーで知らせている
 """
 
 from __future__ import annotations
@@ -89,6 +92,10 @@ class ExternalApprovalDialog(QDialog):
         self.remaining.setWordWrap(True)
         self.remaining.setVisible(approval.deadline is not None)
         layout.addWidget(self.remaining)
+        # どの欄も平文で出す 名乗りと引数は外の AI が書けるので、Qt が HTML として読むと、
+        # タグで見た目を変えて文面を偽れる（PR #566 の CodeRabbit の指摘）
+        for label in (head, note, self.summary, self.remaining):
+            label.setTextFormat(Qt.TextFormat.PlainText)
         buttons = QHBoxLayout()
         buttons.addStretch(1)
         self.allow = QPushButton(ALLOW_TEXT, self)
@@ -120,6 +127,12 @@ class ExternalApprovalDialog(QDialog):
 
     def _choose(self, allowed: bool) -> None:
         self._timer.stop()
+        # 押した時に締め切りを見る 次の時計より前に押された許しも、締め切りの後なら通さない
+        # （許す所 :meth:`Approval.allow` でも断る）
+        deadline = self._approval.deadline
+        if allowed and deadline is not None and self._clock() >= deadline:
+            self.reject()
+            return
         self.allowed = allowed
         self.accept()
 

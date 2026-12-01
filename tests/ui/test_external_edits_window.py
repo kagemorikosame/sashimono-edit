@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import threading
-import time
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
@@ -22,6 +21,7 @@ from sashimono.core.commands import AddClip, AddTrack
 from sashimono.core.model import Clip, MediaItem, Project, ProjectSettings, Track, TrackKind
 from sashimono.core.timebase import FrameRate
 from sashimono.ui.main_window import MainWindow
+from tests.waiting import wait_until
 
 
 def _small_project() -> Project:
@@ -65,12 +65,13 @@ def _from_outside(window: MainWindow, tool: str, arguments: dict[str, Any]) -> d
             done.set()
 
     threading.Thread(target=call, daemon=True).start()
-    deadline = time.monotonic() + 60
-    while not done.is_set() and time.monotonic() < deadline:
+
+    def step() -> None:
+        # 画面のスレッドの代わり ブリッジの仕事と画面の出来事を拾う
         bridge.pump()
         QApplication.processEvents()
-        time.sleep(0.005)
-    assert done.is_set()
+
+    wait_until(done.is_set, "外の呼び出しの答え", step=step)
     answer: dict[str, Any] = box["answer"]
     return answer
 

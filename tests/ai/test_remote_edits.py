@@ -40,6 +40,7 @@ from sashimono.ai.remote import (
     history_label,
     outside_reason,
     undoable_edit,
+    visible_text,
 )
 from sashimono.core.commands.history import Author
 from sashimono.core.material_library import (
@@ -54,6 +55,7 @@ from sashimono.external.mcp import McpServer
 from sashimono.external.relay import PipeBackend
 from tests.ai.conftest import FakeHost
 from tests.ai.test_remote import _call, _snapshot
+from tests.waiting import wait_until
 
 pytestmark = pytest.mark.skipif(not pipe.supported(), reason="名前付きパイプは Windows だけ")
 
@@ -295,13 +297,11 @@ def test_a_hung_up_caller_changes_nothing_even_if_allowed_later(outside: Outside
     handle = pipe._open(outside.name, 2.0)
     try:
         pipe._client_write(handle, pipe._encode(message, 1 << 20))
-        deadline = time.monotonic() + GUARD
-        while not outside.screen.approvals and time.monotonic() < deadline:
-            time.sleep(0.01)
+        wait_until(lambda: bool(outside.screen.approvals), "許可の頼み")
     finally:
         pipe._CloseHandle(handle)
     (approval,) = outside.screen.approvals
-    assert approval.done.wait(GUARD)
+    wait_until(approval.done.is_set, "許可の頼みが畳まれる")
     assert "切れました" in approval.reason
     assert approval.allow() is False
     assert _snapshot(outside.host) == before
@@ -317,9 +317,7 @@ class _CancelAfterAsking(io.BytesIO):
     def readline(self, size: int | None = -1) -> bytes:
         line = super().readline(size)
         if b"notifications/cancelled" in line:
-            deadline = time.monotonic() + GUARD
-            while not self._screen.approvals and time.monotonic() < deadline:
-                time.sleep(0.01)
+            wait_until(lambda: bool(self._screen.approvals), "許可の頼み")
         return line
 
 
@@ -342,7 +340,7 @@ def test_a_cancelled_call_folds_the_window_and_changes_nothing(outside: Outside)
     # 取り消した要求には答えない
     assert [reply["id"] for reply in replies] == [0]
     (approval,) = outside.screen.approvals
-    assert approval.done.wait(GUARD)
+    wait_until(approval.done.is_set, "許可の頼みが畳まれる")
     assert "切れました" in approval.reason
     # 窓に後から答えても通らない
     assert approval.allow() is False
@@ -569,13 +567,91 @@ def test_the_readable_places(host: FakeHost, tmp_path: Path) -> None:
     )
     assert outside_reason(host, str(sounds / "a.wav")) == ""
     assert outside_reason(host, str(private / "a.mp4"))
-    # 作品を保存していなければ、相対の場所は何を指すか決まらない
-    assert outside_reason(host, "a.mp4")
     host.saved_at = tmp_path / "作品" / "作品.sme"
-    assert outside_reason(host, "a.mp4") == ""
-    assert outside_reason(host, "..\\非公開\\a.mp4")
+    assert outside_reason(host, str(tmp_path / "作品" / "a.mp4")) == ""
+    assert outside_reason(host, str(tmp_path / "作品" / ".." / "非公開" / "a.mp4"))
+    # 相対の場所は、作品を保存していても断る（道具はカレントディレクトリから開くので、
+    # 作品のフォルダから解いて確かめても、開く物と食い違う PR #566 の Codex の指摘）
+    for relative in ("a.mp4", "..\\非公開\\a.mp4", "C:a.mp4", "\\a.mp4"):
+        assert "絶対の場所" in outside_reason(host, relative), relative
     # 形の誤りは道具に断らせる
     assert outside_reason(host, 3) == ""
+
+
+def test_a_relative_place_cannot_reach_the_current_folder(
+    outside: Outside, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """相対の場所を作品のフォルダから解いて確かめ、道具には文字のまま渡すと、道具はアプリの
+    カレントディレクトリから開き、範囲の外のファイルを読める（PR #566 の Codex の指摘 P1）
+    """
+    outside.bridge.auto_approve = True
+    project_folder = tmp_path / "作品"
+    project_folder.mkdir()
+    (project_folder / "secret.mp4").write_bytes(b"x")
+    outside.host.saved_at = project_folder / "作品.sme"
+    elsewhere = tmp_path / "カレント"
+    elsewhere.mkdir()
+    (elsewhere / "secret.mp4").write_bytes(b"x")
+    monkeypatch.chdir(elsewhere)
+    before = _snapshot(outside.host)
+    for tool, arguments in (
+        ("import_media", {"paths": ["secret.mp4"]}),
+        ("relink_media", {"media_id": "m1", "path": "secret.mp4"}),
+        ("import_objects", {"path": "secret.exo"}),
+    ):
+        result = outside.call(tool, arguments)
+        assert result["isError"] is True, tool
+        assert "絶対の場所" in _text(result)
+    assert outside.host.probed == []
+    assert _snapshot(outside.host) == before
+
+
+def test_the_tool_opens_the_place_that_was_checked(outside: Outside, tmp_path: Path) -> None:
+    """確かめた場所と違う書き方のまま道具へ渡すと、道具の解き方次第で別のファイルを開く
+    確かめて解いた絶対の場所を、そのまま道具へ渡す
+    """
+    outside.bridge.auto_approve = True
+    outside.host.saved_at = tmp_path / "作品.sme"
+    (tmp_path / "素材").mkdir()
+    inside = tmp_path / "素材" / "a.mp4"
+    inside.write_bytes(b"x")
+    written = str(tmp_path / "素材" / ".." / "素材" / "a.mp4")
+    result = outside.call("import_media", {"paths": [written], "pool_only": True})
+    assert result["isError"] is False, result
+    assert outside.host.probed == [inside.resolve()]
+
+
+# --- 窓の文面と締め切り ---
+
+
+def test_the_window_shows_line_breaks_in_values(outside: Outside) -> None:
+    """引数の改行をそのまま窓へ出すと、外の AI が本物の引数の前後に偽の行（「作品: 別の作品」など）
+    を作り、本人の判断を誤らせる（PR #566 の CodeRabbit の指摘）
+    """
+    outside.screen.approve = lambda approval: False
+    outside.call("add_text", {"text": "字幕\n作品: 偽の作品‮", "at_frame": 0})
+    (approval,) = outside.screen.approvals
+    lines = approval.summary.splitlines()
+    assert not any(line.startswith("作品: 偽の作品") for line in lines)
+    assert "字幕\\n作品: 偽の作品\\u202e" in approval.summary
+    assert visible_text("a\tb\r\n") == "a\\tb\\r\\n"
+
+
+def test_answers_after_the_deadline_do_not_pass() -> None:
+    """締め切りの後、待っている側が畳む前に押された許しや送ると答えた物を通すと、外の AI が
+    諦めた後に作品が変わり、送る物が出ていく（PR #566 の CodeRabbit の指摘）
+    """
+    past = time.monotonic() - 1
+    approval = Approval(tool="add_text", summary="", arguments={}, deadline=past)
+    granted: list[bool] = []
+    assert approval.allow(lambda: granted.append(True)) is False
+    assert approval.done.is_set() and approval.allowed is False
+    assert granted == []
+    request = SendRequest(tool="add_text", kinds=(Outbound.TEXT,), deadline=past)
+    assert request.reply(SendAnswer.UNTIL_CLOSE) is False
+    assert request.answer is None and request.done.is_set()
+    # 締め切りの無い（アプリの中の AI の）確かめは今までどおり
+    assert Approval(tool="add_text", summary="", arguments={}).allow() is True
 
 
 # --- 名前 ---

@@ -686,11 +686,7 @@ def _call_from_outside(
             done.set()
 
     threading.Thread(target=call, daemon=True).start()
-    deadline = time.monotonic() + 60
-    while not done.is_set() and time.monotonic() < deadline:
-        widget._poll()
-        time.sleep(0.01)
-    assert done.is_set()
+    wait_until(done.is_set, "外の呼び出しの答え", step=widget._poll)
     answer = box["answer"]
     assert isinstance(answer, dict)
     return answer
@@ -779,6 +775,66 @@ def test_turning_it_off_while_the_window_is_open_changes_nothing(
     assert approval.allowed is False
     assert "中断" in approval.reason
     assert host.document.history_labels == labels
+
+
+def test_the_outside_windows_show_names_as_plain_text(qt_application: QApplication) -> None:
+    """名乗りや引数を Qt が HTML として読むと、外の AI がタグで見た目を変えて窓の文面を偽れる
+    締め切りの後に押した許しを窓が通すと、外の AI が諦めた後に作品が変わる（PR #566）
+    """
+    from PySide6.QtCore import Qt
+
+    from sashimono.ui.chat.external_approval import ExternalApprovalDialog
+    from sashimono.ui.chat.send_consent import SendConsentDialog
+
+    del qt_application
+    now = [100.0]
+    approval = Approval(
+        tool="add_text",
+        summary="text=<b>太字</b>",
+        arguments={},
+        source="<i>codex</i>",
+        deadline=110.0,
+    )
+    dialog = ExternalApprovalDialog(approval, clock=lambda: now[0])
+    request = SendRequest(
+        tool="get_project",
+        kinds=(Outbound.FILES,),
+        source="<i>codex</i>",
+        deadline=time.monotonic() + 30,
+    )
+    consent = SendConsentDialog(request)
+    try:
+        for window in (dialog, consent):
+            for label in window.findChildren(QLabel):
+                if "codex" in label.text() or "太字" in label.text():
+                    assert label.textFormat() is Qt.TextFormat.PlainText, label.text()
+        now[0] = 111.0
+        dialog.allow.click()
+        assert dialog.allowed is None
+    finally:
+        dialog.deleteLater()
+        consent.deleteLater()
+
+
+def test_the_app_ai_is_marked_working_before_outside_calls_run(
+    panel: tuple[ChatPanel, str],
+) -> None:
+    """見張りの時計の終わりで当てると、指示を受け付けた直後に来た外の編集が、待たずに動くか
+    待たずに断られる（PR #566 の CodeRabbit の指摘） 外の呼び出しを動かす前に当てる
+    """
+    widget, _ = panel
+    seen: list[bool] = []
+    original = widget._external_bridge.pump
+
+    def pump() -> None:
+        seen.append(widget._edit_order.inside_working)
+        original()
+
+    widget._external_bridge.pump = pump  # type: ignore[method-assign]
+    widget._queued.append("指示")
+    widget._poll()
+    assert seen == [True]
+    widget._queued.clear()
 
 
 def test_the_outside_window_closes_itself_when_folded(qt_application: QApplication) -> None:
