@@ -857,13 +857,10 @@ class PipeServer:
                     handle, reply_error("internal", f"Sashimono Edit の中で失敗しました: {exc}")
                 )
                 raise
-            if gone.is_set():
-                # 答えを作り終えた後に、相手が切れたか、アプリがこの接続を切った（外の AI の
-                # 許しを取り消した #561） 送る直前にもう 1 度見て、作った答えの代わりに断りを送る
-                # 作った後に取り消した接続へ作品の中身を送らない（PR #568 の CodeRabbit の指摘）
-                # 相手が切れていたなら、どのみち届かない
-                answer = reply_error("closed", CUT_MESSAGE)
-            self._answer(handle, answer)
+            # 答えを作った後に相手が切れたか、アプリがこの接続を切った（外の AI の許しを取り消した
+            # #561）なら、作った答えの代わりに断りを送る 確かめるのは書き込みを始める直前
+            # （:meth:`_answer` の ``cut``）
+            self._answer(handle, answer, cut=gone)
         finally:
             _CloseHandle(handle)
             self._slots.release()
@@ -973,9 +970,21 @@ class PipeServer:
             ready.set()
             _CloseHandle(event)
 
-    def _answer(self, handle: int, answer: dict[str, Any]) -> None:
+    def _before_write(self, cut: threading.Event | None) -> None:
+        """答えを符号化した後、書き込みを始める前 何もしない（試験がこの間で接続を切る）"""
+
+    def _answer(
+        self, handle: int, answer: dict[str, Any], cut: threading.Event | None = None
+    ) -> None:
+        """答えを送る ``cut`` が立っていたら、作った答えの代わりに断り（``closed``）を送る
+
+        確かめは符号化を済ませた後、最初の書き込みの直前に置く 前に置くと、符号化している間に
+        切った接続へ作品の中身を送る（PR #568 の CodeRabbit の指摘 2 回） 書き込みの途中で
+        切ったら残りを書かずに閉じる 書き始めた分は戻せないので、残る窓は最初の書き込みを
+        始めてから終わるまでの間だけ
+        """
         try:
-            self._send(handle, answer)
+            self._send(handle, answer, cut)
             # 相手が読み終えて閉じるまで待つ 先にこちらを閉じると、まだ読まれていない答えが
             # 捨てられうる
             # 受け皿は読み終えるまで持つ（partial が持つ） 先に捨てると OS が消えた所へ書く
@@ -983,12 +992,18 @@ class PipeServer:
         except (PipeError, _StoppedError):
             pass
 
-    def _send(self, handle: int, answer: dict[str, Any]) -> None:
+    def _send(
+        self, handle: int, answer: dict[str, Any], cut: threading.Event | None = None
+    ) -> None:
         try:
             data = _encode(answer, self._max_bytes)
         except PipeError as exc:
             data = _encode(reply_error("too_large", str(exc)), self._max_bytes)
-        self._write_all(handle, data)
+        self._before_write(cut)
+        if cut is not None and cut.is_set():
+            data = _encode(reply_error("closed", CUT_MESSAGE), self._max_bytes)
+            cut = None
+        self._write_all(handle, data, cut)
 
     def _receive(self, handle: int) -> dict[str, Any]:
         # 頭と中身で 1 つの期限 読むたびに上限を数え直すと、少しずつ送る相手に受け口を
@@ -1025,9 +1040,12 @@ class PipeServer:
             chunks += buffer.raw[:got]
         return bytes(chunks)
 
-    def _write_all(self, handle: int, data: bytes) -> None:
+    def _write_all(self, handle: int, data: bytes, cut: threading.Event | None = None) -> None:
         view = memoryview(data)
         while view:
+            if cut is not None and cut.is_set():
+                # 書いている途中で切った 残りを書かずに閉じる（相手は途中で切れた 1 通として断る）
+                raise PipeError("答えを書いている途中で接続を切りました")
             piece = bytes(view[:_BUFFER])
             buffer = ctypes.create_string_buffer(piece, len(piece))
             sent = self._wait_io(
