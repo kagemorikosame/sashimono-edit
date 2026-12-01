@@ -952,9 +952,13 @@ class PipeServer:
                     # 答えはもう届けられないか、切れたかを見張れない
                     gone.set()
                 return
+            # 読みが終わった 相手が閉じた（失敗）か、答えを待つ間に何かを送った（決まりの外）の
+            # どちらも、この先は見張れないので切れたと見る 送ってきたときに見逃すと、見張りが
+            # 終わったまま、後の切断に気付けない（PR #566 の CodeRabbit の指摘 すぐ読めたときと
+            # 同じ扱い）
             done = _DWORD()
-            if not _GetOverlappedResult(handle, pointer, ctypes.byref(done), False):
-                gone.set()
+            _GetOverlappedResult(handle, pointer, ctypes.byref(done), False)
+            gone.set()
         finally:
             # どの終わり方でも待つ側を放す（切れたと分かったときは gone を立てた後）
             ready.set()

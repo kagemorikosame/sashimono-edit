@@ -843,6 +843,26 @@ def test_a_hung_up_caller_is_noticed_while_answering() -> None:
     assert pipe.connection_closed() is None
 
 
+def test_a_caller_that_sends_more_while_waiting_is_taken_for_gone() -> None:
+    """答えを待つ間に相手が何かを送ると見張りの読みが終わる そこで切れたと見ないと、見張りが
+    終わったまま、後の切断に気付けない（PR #566 の CodeRabbit の指摘）
+    """
+    entered = threading.Event()
+    noticed = threading.Event()
+    server = PipeServer(_waiting_handler(entered, noticed), name=_name())
+    server.start()
+    handle = pipe._open(server.name, 2.0)
+    try:
+        pipe._client_write(handle, pipe._encode({"method": "tools/call"}, 4096))
+        assert entered.wait(30)
+        # 見張りが読みを出した後に、決まりの外の 1 バイトを送る
+        pipe._client_write(handle, b"x")
+        assert noticed.wait(30)
+    finally:
+        pipe._CloseHandle(handle)
+        server.stop()
+
+
 def test_a_caller_that_waits_is_not_taken_for_gone() -> None:
     """答えを待っているだけの相手を切れたと見ると、外の AI の編集がいつも断られる"""
     flags: list[bool] = []
