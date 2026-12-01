@@ -350,11 +350,12 @@ def _open_editor(
                 Path(arguments[1]), relative_first=preferences.media_relative_first
             )
             path = Path(arguments[1])
-        except ProjectFileError as exc:
-            print(f"プロジェクトを開けない: {exc}", file=sys.stderr)
-        except OSError as exc:
-            # 退けた作品を戻せない（AsideRestoreError）・調べられない 空の作品で起こし、
-            # 退けた場所の入った訳を窓でも出す 標準エラーだけだと、配る exe では誰も読めない
+        except (ProjectFileError, OSError) as exc:
+            # 読めない・壊れている（ProjectFileError）も、退けた作品を戻せない
+            # （AsideRestoreError）・調べられないも、空の作品で起こして訳を窓でも出す
+            # 標準エラーだけだと、配る exe（窓のアプリ）では誰も読めず、空の作品だけが開いて
+            # 作品が消えたように見える 別の窓が錠を持っていて戻さなかったときも、読み込みの
+            # 失敗としてここへ来る（PR #565 の指摘）
             print(f"プロジェクトを開けない: {exc}", file=sys.stderr)
             problems.append(f"{Path(arguments[1]).name} を開けませんでした\n{exc}")
 

@@ -245,6 +245,25 @@ class TestTheStart:
         assert window is not None
         window.deleteLater()
 
+    def test_a_broken_project_is_told_in_a_window(
+        self, qt_application: QApplication, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """読めない作品（壊れた・別の窓が錠を持っていて戻さず名前が空）も、訳を窓へ渡す
+
+        標準エラーにだけ書くと、配る exe（窓のアプリ）では空の作品だけが開いて訳が分からない
+        """
+        path = tmp_path / "壊れた.sme"
+        path.write_text("{壊れた", encoding="utf-8")
+        problems: list[str] = []
+        recorder, _splash, window = self._open(
+            qt_application, monkeypatch, ["sashimono", str(path)], problems=problems
+        )
+        ((project, opened_path),) = recorder.opened
+        assert project is None and opened_path is None
+        assert len(problems) == 1 and path.name in problems[0]
+        assert window is not None
+        window.deleteLater()
+
     def test_a_failed_start_does_not_leave_the_splash(
         self, qt_application: QApplication, monkeypatch: pytest.MonkeyPatch
     ) -> None:
