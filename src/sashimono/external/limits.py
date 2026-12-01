@@ -1,4 +1,4 @@
-"""受け口が受ける 1 通の大きさの上限
+"""受け口が受ける 1 通の大きさの上限と、外の AI からの頼みを待つ長さ
 
 アプリの中の MCP（:mod:`sashimono.ai.server`）と外の受け口（#559）で同じ値を使う
 外の受け口の ``--mcp`` の子は :mod:`sashimono.ai` を読まない（読むと Qt まで読む）ので、
@@ -8,7 +8,17 @@
 
 from __future__ import annotations
 
-__all__ = ["MAX_MESSAGE_BYTES", "MAX_SHEET_EDGE"]
+__all__ = ["DEFAULT_WAIT_SECONDS", "MAX_MESSAGE_BYTES", "MAX_SHEET_EDGE", "WAIT_CHOICES"]
+
+#: 外の AI からの頼みを待つ長さの選べる値（秒 設定「外の AI の頼みを待つ長さ」 #560）
+#: 許可の窓・送ってよいかの窓・アプリの中の AI の作業の終わりを待つ分の合計に効く
+#: Codex の道具の待ちは既定で約 60 秒 それより長く待つと、窓に答える前に外の AI が諦め、
+#: 答えた結果がどこにも届かない 長くするときは外の AI の待ち（Codex の tool_timeout_sec）も伸ばす
+#: 設定（:mod:`sashimono.ui.workspace`）も読むので、Qt と AI の部品を読まないここに置く
+WAIT_CHOICES = (30, 45, 90, 180, 600)
+#: 既定は Codex の既定の待ちに収まる長さ 知らない人の所で、窓に答えたのに外の AI へ届かない
+#: （外の AI は失敗と思って頼み直す）ことが起きないように
+DEFAULT_WAIT_SECONDS = 45
 
 #: 道具が返す 1 枚の絵の長い辺の上限（画素） 理由は :mod:`sashimono.ai.sheet` の説明
 MAX_SHEET_EDGE = 1568

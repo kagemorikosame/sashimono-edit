@@ -8457,6 +8457,25 @@ def _set_subtitle_speaker(host: EditorHost, arguments: dict[str, Any]) -> object
 #: 「動き: 対象」の形の文は伏せ字で後ろが消えるので、案内を先に書き、段の名前は最後に付ける
 PERSON_UNDO_REFUSAL = "人が後から手で変えた段があるので戻しません 戻すなら Ctrl+Z で"
 PERSON_REDO_REFUSAL = "人が手で変えた段なのでやり直しません やり直すなら Ctrl+Y で"
+#: 外の AI（#560）の段に当たったとき 本人が窓で許した、アプリの中の AI が頼まれていない編集
+EXTERNAL_UNDO_REFUSAL = (
+    "外の AI（MCP で繋いだ別の AI）が本人の許しを得て変えた段があるので戻しません"
+    " 戻すなら本人に Ctrl+Z を頼んでください"
+)
+EXTERNAL_REDO_REFUSAL = (
+    "外の AI（MCP で繋いだ別の AI）の段なのでやり直しません やり直すなら本人に Ctrl+Y を"
+    "頼んでください"
+)
+
+
+def _blocked_text(blocked: tuple[str, Author], *, forward: bool) -> tuple[str, str]:
+    """止めた段の（断りの文, 段の言い方）"""
+    label, by = blocked
+    if by is Author.EXTERNAL:
+        return (
+            EXTERNAL_REDO_REFUSAL if forward else EXTERNAL_UNDO_REFUSAL
+        ), f"外の AI の段 {label}"
+    return (PERSON_REDO_REFUSAL if forward else PERSON_UNDO_REFUSAL), f"人の段 {label}"
 
 
 def _undo(host: EditorHost, arguments: dict[str, Any]) -> object:
@@ -8480,11 +8499,12 @@ def _undo(host: EditorHost, arguments: dict[str, Any]) -> object:
     undone, blocked = _step_history(host, steps, forward=False)
     if not undone:
         if blocked is not None:
-            raise ToolError(f"{PERSON_UNDO_REFUSAL} 人の段 {blocked}")
+            refusal, which = _blocked_text(blocked, forward=False)
+            raise ToolError(f"{refusal} {which}")
         raise ToolError("戻せる操作がありません")
     result: dict[str, object] = {"undone": undone, "can_redo": document.can_redo}
     if blocked is not None:
-        result["stopped"] = f"{PERSON_UNDO_REFUSAL} ここで止めました"
+        result["stopped"] = f"{_blocked_text(blocked, forward=False)[0]} ここで止めました"
     return result
 
 
@@ -8534,20 +8554,25 @@ def _redo(host: EditorHost, arguments: dict[str, Any]) -> object:
     redone, blocked = _step_history(host, steps, forward=True)
     if not redone:
         if blocked is not None:
-            raise ToolError(f"{PERSON_REDO_REFUSAL} 人の段 {blocked}")
+            refusal, which = _blocked_text(blocked, forward=True)
+            raise ToolError(f"{refusal} {which}")
         raise ToolError(
             "やり直せる操作がありません 取り消した後に別の編集をすると、やり直しは消えます"
         )
     result: dict[str, object] = {"redone": redone, "can_redo": host.document.can_redo}
     if blocked is not None:
-        result["stopped"] = f"{PERSON_REDO_REFUSAL} ここで止めました"
+        result["stopped"] = f"{_blocked_text(blocked, forward=True)[0]} ここで止めました"
     return result
 
 
-def _step_history(host: EditorHost, steps: int, *, forward: bool) -> tuple[list[str], str | None]:
-    """履歴を ``steps`` 段だけ辿り、辿った段の名前と、止めた人の段の名前を返す
+def _step_history(
+    host: EditorHost, steps: int, *, forward: bool
+) -> tuple[list[str], tuple[str, Author] | None]:
+    """履歴を ``steps`` 段だけ辿り、辿った段の名前と、止めた段の（名前, 誰の段か）を返す
 
-    端に着いたら止める 人が手で変えた段に当たったら、そこで止めて名前を返す
+    端に着いたら止める AI の段でない段（人が手で変えた段・外の AI の段 #560）に当たったら、
+    そこで止める 外の AI の段も飛ばさずに止めるのは、飛ばして奥を戻すと履歴は 1 本なので外の
+    編集も一緒に戻り、本人が許した外の編集が、アプリの中の AI への頼みで消えるため
     ホストの口（人のメニューと同じ処理）を通す 文書を直に辿ると画面が前の形のまま残る
     """
     document = host.document
@@ -8557,8 +8582,8 @@ def _step_history(host: EditorHost, steps: int, *, forward: bool) -> tuple[list[
         if label is None:
             break
         by = document.redo_by if forward else document.undo_by
-        if by is Author.PERSON:
-            return moved, label
+        if by is not None and by is not Author.AI:
+            return moved, (label, by)
         if forward:
             host.redo()
         else:

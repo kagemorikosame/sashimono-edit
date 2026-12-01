@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import re
 import threading
 import uuid
@@ -764,12 +765,16 @@ def test_a_failed_wait_keeps_the_name_while_it_is_replaced() -> None:
     original_io = server._wait_io
     original_create = server._create
     failed_once = threading.Event()
+    waiting_again = threading.Event()
     others: list[str] = []
 
     def failing_io(handle: int, start: Any, timeout: float | None) -> int:
-        if getattr(start, "func", None) is pipe._ConnectNamedPipe and not failed_once.is_set():
-            failed_once.set()
-            raise pipe.PipeError("繋ぐ途中で相手が消えた")
+        if getattr(start, "func", None) is pipe._ConnectNamedPipe:
+            if not failed_once.is_set():
+                failed_once.set()
+                raise pipe.PipeError("繋ぐ途中で相手が消えた")
+            # 失敗した物を閉じ終え、作り直した物で待ち始めた
+            waiting_again.set()
         return original_io(handle, start, timeout)
 
     def watched_create(*, first: bool) -> int:
@@ -790,6 +795,147 @@ def test_a_failed_wait_keeps_the_name_while_it_is_replaced() -> None:
         wait_until(lambda: bool(others), "待ち受けを作り直す")
         assert others == ["取れない"]
         assert server.running
+        # 試験は待ち受けを始める前に失敗させるので、失敗した物も閉じるまでは繋がりうる
+        # 閉じ終えて作り直した物で待ち始めてから繋ぐ（繋いだ直後に閉じられて 30 回に 1 回落ちた）
+        wait_until(waiting_again.is_set, "作り直した待ち受け")
         assert request({"method": "hello"}, name=server.name)["ok"] is True
     finally:
         server.stop()
+
+
+def _send_and_hang_up(name: str, message: dict[str, Any]) -> None:
+    """1 通を送り、答えを読まずに切る（外の AI が待ち切れずに終わった形）"""
+    handle = pipe._open(name, 2.0)
+    try:
+        pipe._client_write(handle, pipe._encode(message, 4096))
+    finally:
+        pipe._CloseHandle(handle)
+
+
+def _waiting_handler(entered: threading.Event, noticed: threading.Event) -> Any:
+    """相手が切れた合図を待つ受け手 合図が無ければ印を残さない"""
+
+    def handle(message: dict[str, Any]) -> dict[str, Any]:
+        gone = pipe.connection_closed()
+        entered.set()
+        if gone is not None and gone.wait(30):
+            noticed.set()
+        return reply_ok({})
+
+    return handle
+
+
+def test_a_hung_up_caller_is_noticed_while_answering() -> None:
+    """答えを待つ間に相手が切れても気付かないと、許可の窓で許された外の編集が、頼んだ相手の
+    居ない所で作品を変える（#560）
+    """
+    entered = threading.Event()
+    noticed = threading.Event()
+    server = PipeServer(_waiting_handler(entered, noticed), name=_name())
+    server.start()
+    try:
+        _send_and_hang_up(server.name, {"method": "tools/call"})
+        assert entered.wait(30)
+        assert noticed.wait(30)
+    finally:
+        server.stop()
+    # 受け口の外から呼べば合図は無い（答えている 1 通の物だけを見せる）
+    assert pipe.connection_closed() is None
+
+
+def test_a_caller_that_sends_more_while_waiting_is_taken_for_gone() -> None:
+    """答えを待つ間に相手が何かを送ると見張りの読みが終わる そこで切れたと見ないと、見張りが
+    終わったまま、後の切断に気付けない（PR #566 の CodeRabbit の指摘）
+    """
+    entered = threading.Event()
+    noticed = threading.Event()
+    server = PipeServer(_waiting_handler(entered, noticed), name=_name())
+    server.start()
+    handle = pipe._open(server.name, 2.0)
+    try:
+        pipe._client_write(handle, pipe._encode({"method": "tools/call"}, 4096))
+        assert entered.wait(30)
+        # 見張りが読みを出した後に、決まりの外の 1 バイトを送る
+        pipe._client_write(handle, b"x")
+        assert noticed.wait(30)
+    finally:
+        pipe._CloseHandle(handle)
+        server.stop()
+
+
+def test_a_caller_that_waits_is_not_taken_for_gone() -> None:
+    """答えを待っているだけの相手を切れたと見ると、外の AI の編集がいつも断られる"""
+    flags: list[bool] = []
+
+    def handle(message: dict[str, Any]) -> dict[str, Any]:
+        gone = pipe.connection_closed()
+        assert gone is not None
+        # 少し待つ間に立たなければ、待っている相手を切れたと見ていない
+        flags.append(gone.wait(0.5))
+        return reply_ok({"waited": True})
+
+    server = PipeServer(handle, name=_name())
+    server.start()
+    try:
+        assert request({"method": "hello"}, name=server.name) == reply_ok({"waited": True})
+    finally:
+        server.stop()
+    assert flags == [False]
+
+
+def test_stopping_tells_the_waiting_calls() -> None:
+    """設定を切った・アプリを閉じた後も答えを待ち続けると、届かない答えのために窓が残る"""
+    entered = threading.Event()
+    noticed = threading.Event()
+    server = PipeServer(_waiting_handler(entered, noticed), name=_name())
+    server.start()
+
+    def call() -> None:
+        # 止めた後の答えは届かない 届かなかった訳は見ない
+        with contextlib.suppress(pipe.PipeError):
+            request({"method": "x"}, name=server.name)
+
+    caller = threading.Thread(target=call, daemon=True)
+    caller.start()
+    try:
+        assert entered.wait(30)
+    finally:
+        server.stop()
+    assert noticed.wait(30)
+    caller.join(30)
+
+
+def test_a_request_that_cannot_be_watched_is_not_answered(monkeypatch: pytest.MonkeyPatch) -> None:
+    """切れたかを見張る合図を作れないまま答えを作ると、相手が切れても気付かず、許した編集が
+    相手の居ない所で動く 答えを作る前に断る（PR #566 の CodeRabbit の指摘）
+    """
+    server = PipeServer(Recorder(), name=_name())
+    called: list[dict[str, Any]] = []
+
+    def answer(message: dict[str, Any]) -> dict[str, Any]:
+        called.append(message)
+        return reply_ok({})
+
+    monkeypatch.setattr(pipe, "_CreateEventW", lambda *args: 0)
+    with pytest.raises(pipe.PipeError):
+        server._answer_watching(0, {"method": "x"}, answer)
+    assert called == []
+
+
+def test_a_failed_wait_is_not_taken_for_a_cancel(monkeypatch: pytest.MonkeyPatch) -> None:
+    """待つこと自体の失敗（WAIT_FAILED）を取り消しと見ると、本人が取り消していないのに、外の AI へ
+    取り消したと返す 訳を書いて返す（PR #566 の CodeRabbit の指摘）
+    """
+    monkeypatch.setattr(pipe, "_WaitForMultipleObjects", lambda *args: 0xFFFFFFFF)
+    monkeypatch.setattr(pipe, "_CancelIoEx", lambda *args: True)
+    monkeypatch.setattr(pipe, "_GetOverlappedResult", lambda *args: True)
+
+    def pending(_pointer: Any) -> int:
+        ctypes.set_last_error(pipe._ERROR_IO_PENDING)
+        return 0
+
+    stop = pipe.Cancel()
+    with pytest.raises(pipe.PipeError) as caught:
+        pipe._overlapped_io(0, pending, None, stop.event)
+    assert not isinstance(caught.value, pipe.CancelledError)
+    assert "待つの" in str(caught.value)

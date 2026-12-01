@@ -13,13 +13,18 @@
 送る物の中身の下見（#425）は種類ごとの件数をいつも出し、行と絵は「詳細を見る」で開く
 字幕の多い作品で全部を開いて出すと、窓が画面に収まらず、出すのも重くなる 中身は開いた
 ときに初めて作る
+
+外の AI（#560 :attr:`SendRequest.source`）が尋ねるときは、送り先がアプリの中の Claude ではなく、
+本人が繋いだ AI の会社だと問いと説明に書き、締め切りまでの残りを出して、過ぎたら自分で閉じる
 """
 
 from __future__ import annotations
 
+import math
+import time
 from collections.abc import Iterable
 
-from PySide6.QtCore import QEvent, Qt
+from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QDialog,
@@ -71,6 +76,14 @@ SCREEN_SHARE = 0.85
 MINIMUM_WIDTH = 560
 #: 行の下見の高さ（行） これより長い分は欄の中で巻いて読む 窓が画面からはみ出さないように
 LINES_VISIBLE = 8
+
+
+def _remaining(deadline: float | None) -> str:
+    """締め切りまでの残りの言い方 締め切りが無ければ空"""
+    if deadline is None:
+        return ""
+    seconds = max(0, math.ceil(deadline - time.monotonic()))
+    return f"あと {seconds} 秒で、送らずに断ります（表示 → 設定… の「外の AI の頼みを待つ長さ」）"
 
 
 def sample_heading(sample: Sample) -> str:
@@ -169,7 +182,8 @@ class SendConsentDialog(QDialog):
         body = QWidget(self)
         layout = QVBoxLayout(body)
         layout.setContentsMargins(0, 0, 0, 0)
-        # 外の AI（#559）の確かめは、送り先がアプリの中の Claude ではないと問いの頭から分かるように
+        # 外の AI（#559 #560）の確かめは、送り先がアプリの中の Claude ではないと
+        # 問いの頭から分かるように
         asked = (
             f"外の AI（{request.source}）へ、次の物を送ってよいですか？"
             if request.source
@@ -185,9 +199,14 @@ class SendConsentDialog(QDialog):
         self.info.setWordWrap(True)
         self.info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self.info)
+        # 名乗り（外の AI が書ける #560）と下見の本文は平文で出す Qt が HTML として読むと、
+        # タグで見た目を変えて送り先の文を偽れる（PR #566 の CodeRabbit の指摘と同じ穴）
+        for label in (question, self.info):
+            label.setTextFormat(Qt.TextFormat.PlainText)
         self.headings: list[QLabel] = []
         for sample in request.samples:
             heading = QLabel(sample_heading(sample), body)
+            heading.setTextFormat(Qt.TextFormat.PlainText)
             heading.setWordWrap(True)
             heading.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             self.headings.append(heading)
@@ -200,6 +219,11 @@ class SendConsentDialog(QDialog):
         self.toggle.setVisible(bool(request.samples))
         self.toggle.toggled.connect(self._show_details)
         layout.addWidget(self.toggle)
+        #: 締め切りまでの残り（外の AI #560） 締め切りの無い確かめでは出さない
+        self.remaining = QLabel(_remaining(request.deadline), body)
+        self.remaining.setWordWrap(True)
+        self.remaining.setVisible(request.deadline is not None)
+        layout.addWidget(self.remaining)
         layout.addStretch(1)
         #: 開いたときに作る 開かない人の所で絵を読み込まない
         self.details: QWidget | None = None
@@ -237,6 +261,26 @@ class SendConsentDialog(QDialog):
         self._button_scroller.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         outer.addWidget(self._button_scroller)
         self._fit_to_screen()
+        if request.deadline is not None:
+            # 外の AI は自分の時間切れで諦める 締め切りを過ぎた・切れたなどで畳まれた確かめを
+            # 出したままにすると、押しても届かない答えのボタンが残る
+            self._timer = QTimer(self)
+            self._timer.setInterval(200)
+            self._timer.timeout.connect(self.tick)
+            self._timer.start()
+
+    def tick(self) -> None:
+        """締め切りまでの残りを書き直し、畳まれたか締め切りを過ぎたら閉じる（外の AI）"""
+        request = self._request
+        deadline = request.deadline
+        if request.done.is_set() or (deadline is not None and time.monotonic() >= deadline):
+            # 締め切りを窓が先に見たときは、時間切れの訳を先に付けてから閉じる 付けないと、画面が
+            # 本人が閉じたと見て「送らずに窓を閉じました」と残す（PR #566 の CodeRabbit の指摘）
+            request.give_up("締め切りまでに送ってよいかの返事がありませんでした")
+            self._timer.stop()
+            self.reject()
+            return
+        self.remaining.setText(_remaining(deadline))
 
     def changeEvent(self, event: QEvent) -> None:  # noqa: N802  Qt の名前に合わせる
         """字の大きさが変わったら測り直す ボタンの並びの高さは字の大きさで決まる"""

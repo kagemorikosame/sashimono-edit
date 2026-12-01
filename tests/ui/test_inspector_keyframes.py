@@ -533,7 +533,14 @@ class TestHoldingTheSlider:
         box.window().show()
         up = QPoint(box.width() - 4, 3)
         _mouse(box, QEvent.Type.MouseButtonPress, up)
-        QTest.qWait(900)
+        # 押している間の進みは、Qt の長押しの繰り返しと同じく stepBy で進める 送っただけの押下で
+        # Qt の時計に進ませると、Qt の版によって値が 1 段も進まずに落ちた（PySide6 6.12.1 を入れる
+        # 3.12 の CI だけで、#566 と関わらない main からの枝でも落ちた 6.11.2 と 6.12.0 では通る）
+        # 試験が見たいのは「押してから離すまでに何段進んでも 1 段だけ積む」ことで、Qt の時計ではない
+        direction = -1 if box.value() < 0.2 else 1
+        for _ in range(3):
+            box.stepBy(direction)
+            assert harness.labels == [], "押している間に積んだ"
         _mouse(box, QEvent.Type.MouseButtonRelease, up, Qt.MouseButton.NoButton)
         assert harness.labels == ["opacity を変更"]
         # 増えるか減るかはボタンの並べ方（見た目）次第 動いたことだけを見る

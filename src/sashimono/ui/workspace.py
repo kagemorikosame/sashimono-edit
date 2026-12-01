@@ -137,6 +137,8 @@ from sashimono.engine.encoders import ENCODER_PRIORITIES, PRIORITY_AUTO
 from sashimono.engine.render import DEFAULT_DECODE_THREADS, MAX_DECODE_THREADS
 from sashimono.engine.render.backdrop import FILL_BLACK, FILL_MODES, MARGIN_GRAY, MARGIN_MODES
 from sashimono.engine.vision.parts import OCR_ENGINES, OCR_WINDOWS
+from sashimono.external.limits import DEFAULT_WAIT_SECONDS as DEFAULT_EXTERNAL_WAIT
+from sashimono.external.limits import WAIT_CHOICES as EXTERNAL_WAIT_CHOICES
 from sashimono.ui.library_thumbnails import THUMBNAIL_MODES, THUMBNAILS_FULL
 from sashimono.ui.library_view import BACKDROP_CHECKER, BACKDROP_MODES, LibraryOptions
 from sashimono.ui.media_match import MATCH_ASK, MATCH_MODES
@@ -818,8 +820,17 @@ class Preferences:
     #: 外の AI（Claude Code・Codex が ``Sashimono.exe --mcp`` を子として起こす）から、
     #: 起動中のアプリの作品を読めるようにする（#559） 既定は切 入れると今のユーザーだけが開ける
     #: 名前付きパイプを開き、保存していない編集まで外の AI に読まれる 知らない人の作品を、
-    #: 頼んでいないプログラムに読ませない 切のときはパイプを開かない 今は読み取りの道具だけ
+    #: 頼んでいないプログラムに読ませない 切のときはパイプを開かない 取り消せる編集（#560）は
+    #: 許可の窓で本人が許したときだけ行う
     ai_external_access: bool = False
+    #: 外の AI からの取り消せる編集を、許可の窓を出さずに通す（#560） 既定は切
+    #: アプリの中の AI の「変更を自動で承認」とは別にする 知らない間に外から作品が変わらないように
+    #: 外の AI に任せて席を外す人は入れる 送ってよいかの確かめは、入れていても出る
+    ai_external_auto_approve: bool = False
+    #: 外の AI からの頼み 1 回で、許可・送ってよいか・アプリの中の AI の作業の終わりを待つ長さ（秒）
+    #: 既定は Codex の既定の待ち（約 60 秒）に収まる 45 秒 長くすると窓に答える時間は増えるが、
+    #: 外の AI の待ちより長いと答えた結果が届かない（外の AI の側の待ちも伸ばす）
+    ai_external_wait_seconds: int = DEFAULT_EXTERNAL_WAIT
     #: 削除して詰めたあと（Shift+Delete と右クリックの「削除して詰める」）、再生ヘッドを
     #: 消した所の頭（つなぎ目）へ動かす（Issue #299） 既定は入 詰めると後ろが前へ寄り、
     #: 元の位置はつなぎ目と関係の無い所を指す つなぎ目を確かめたい人が多い
@@ -1512,6 +1523,14 @@ class PreferenceStore:
             ),
             ai_auto_approve=_flag(data.get("ai_auto_approve"), plain.ai_auto_approve),
             ai_external_access=_flag(data.get("ai_external_access"), plain.ai_external_access),
+            ai_external_auto_approve=_flag(
+                data.get("ai_external_auto_approve"), plain.ai_external_auto_approve
+            ),
+            ai_external_wait_seconds=_member(
+                data.get("ai_external_wait_seconds"),
+                EXTERNAL_WAIT_CHOICES,
+                plain.ai_external_wait_seconds,
+            ),
             ripple_playhead=_flag(data.get("ripple_playhead"), plain.ripple_playhead),
             ripple_layers=_flag(data.get("ripple_layers"), plain.ripple_layers),
             check_loudness_target=_loudness_target(

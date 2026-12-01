@@ -4,19 +4,22 @@ from __future__ import annotations
 
 import contextlib
 import threading
+import time
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QLabel
 
+from sashimono.ai.bridge import Approval
 from sashimono.ai.host import ToolError
 from sashimono.ai.operations import find_operation
 from sashimono.ai.outbound import Outbound, SendAnswer, SendChoice, SendRequest
 from sashimono.core.model import MediaItem, Transcript
 from sashimono.external import pipe
+from sashimono.external.limits import WAIT_CHOICES
 from sashimono.ui.chat import ChatPanel
 from sashimono.ui.workspace import Preferences
 from tests.ai.conftest import FakeHost, make_loaded
@@ -547,7 +550,6 @@ def test_the_outside_question_names_the_outside_ai_not_anthropic(
     """
     from PySide6.QtWidgets import QLabel
 
-    from sashimono.ai.remote import EXTERNAL_SOURCE
     from sashimono.ui.chat.send_consent import SendConsentDialog
 
     widget, _ = panel
@@ -573,14 +575,15 @@ def test_the_outside_question_names_the_outside_ai_not_anthropic(
     try:
         wait_until(take, "送ってよいかの問い", step=bridge.pump)
         outside = taken[0]
-        assert outside.source == EXTERNAL_SOURCE
+        # 受け口を通さずに呼んだので名乗りは無い 名乗りの無い外の AI でも送り先を書き分ける
+        assert outside.source == "名乗り無し"
         text = outside.text()
         assert "Anthropic" not in text
-        assert f"外の AI（{EXTERNAL_SOURCE}）" in text
+        assert f"外の AI（{outside.source}）" in text
         dialog = SendConsentDialog(outside)
         try:
             labels = [label.text() for label in dialog.findChildren(QLabel)]
-            assert any(f"外の AI（{EXTERNAL_SOURCE}）へ" in label for label in labels)
+            assert any(f"外の AI（{outside.source}）へ" in label for label in labels)
             assert not any("Anthropic" in label for label in labels)
         finally:
             dialog.deleteLater()
@@ -590,4 +593,338 @@ def test_the_outside_question_names_the_outside_ai_not_anthropic(
         wait_until(done.is_set, "呼び出しの終わり", step=bridge.pump)
     inside = SendRequest(tool="get_project", kinds=(Outbound.FILES,))
     assert "Anthropic" in inside.text()
-    assert widget._bridge.send_source == ""
+    assert widget._bridge._origin() == ("", None)
+
+
+# --- 外の AI の編集（#560） ---
+
+
+def test_outside_auto_approval_is_off_and_the_wait_fits_codex() -> None:
+    """自動で承認が入のままだと、知らない間に外から作品が変わる 待つ長さが外の AI の待ち
+    （Codex の既定は約 60 秒）より長いと、窓に答えた結果が届かない
+    """
+    plain = Preferences()
+    assert plain.ai_external_auto_approve is False
+    assert plain.ai_external_wait_seconds < 60
+    assert plain.ai_external_wait_seconds in WAIT_CHOICES
+
+
+def test_the_outside_choices_survive_a_restart(tmp_path: Path) -> None:
+    """保存し忘れると、選んだ自動の承認と待つ長さが次の起動で戻る 知らない値は既定へ戻す"""
+    from sashimono.ui.workspace import PreferenceStore
+
+    store = PreferenceStore(tmp_path / "preferences.json")
+    store.save(Preferences(ai_external_auto_approve=True, ai_external_wait_seconds=180))
+    loaded = store.load()
+    assert loaded.ai_external_auto_approve is True
+    assert loaded.ai_external_wait_seconds == 180
+    store.save(Preferences(ai_external_wait_seconds=7))
+    assert store.load().ai_external_wait_seconds == Preferences().ai_external_wait_seconds
+
+
+@pytest.mark.parametrize(("approve", "wait"), [(True, 90), (False, 600)])
+def test_the_settings_dialog_keeps_the_outside_choices(
+    qt_application: QApplication, approve: bool, wait: int
+) -> None:
+    """設定の窓に出し忘れると、開いて OK を押しただけで既定に戻る"""
+    from sashimono.ui.preferences_dialog import PreferencesDialog
+
+    del qt_application
+    dialog = PreferencesDialog(
+        Preferences(ai_external_auto_approve=approve, ai_external_wait_seconds=wait)
+    )
+    try:
+        chosen = dialog.preferences()
+        assert chosen.ai_external_auto_approve is approve
+        assert chosen.ai_external_wait_seconds == wait
+    finally:
+        dialog.deleteLater()
+
+
+def test_outside_auto_approval_is_apart_from_the_app_ai(panel: tuple[ChatPanel, str]) -> None:
+    """同じ値にすると、アプリの中の AI に任せた人の作品を、外の AI が黙って変えられる"""
+    widget, _ = panel
+    widget.apply_preferences(Preferences(ai_auto_approve=True, ai_external_wait_seconds=90))
+    assert widget._external_bridge.auto_approve is False
+    assert widget._external_bridge.wait_seconds == 90
+    widget.apply_preferences(Preferences(ai_external_auto_approve=True))
+    assert widget._external_bridge.auto_approve is True
+
+
+def test_the_app_ai_working_holds_outside_edits(panel: tuple[ChatPanel, str]) -> None:
+    """応えている印を当てないと、アプリの中の AI の指示の途中に外の編集が割り込む"""
+    widget, _ = panel
+    widget._queued.append("指示")
+    widget._poll()
+    assert widget._edit_order.inside_working
+    widget._queued.clear()
+    widget._poll()
+    assert not widget._edit_order.inside_working
+
+
+def _call_from_outside(
+    widget: ChatPanel, name: str, tool: str, arguments: dict[str, object]
+) -> dict[str, object]:
+    """外の AI と同じ道で 1 つ呼び、見張りの時計の代わりに _poll を回して答えを待つ"""
+    box: dict[str, object] = {}
+    done = threading.Event()
+
+    def call() -> None:
+        try:
+            box["answer"] = pipe.request(
+                {
+                    "method": "tools/call",
+                    "params": {
+                        "name": tool,
+                        "arguments": arguments,
+                        "client": {"name": "codex-test", "version": "1", "pid": 5},
+                    },
+                },
+                name=name,
+            )
+        finally:
+            done.set()
+
+    threading.Thread(target=call, daemon=True).start()
+    wait_until(done.is_set, "外の呼び出しの答え", step=widget._poll)
+    answer = box["answer"]
+    assert isinstance(answer, dict)
+    return answer
+
+
+@pytest.mark.parametrize("answer", [True, False, None])
+def test_an_outside_edit_asks_in_a_window_of_its_own(
+    panel: tuple[ChatPanel, str], answer: bool | None
+) -> None:
+    """アプリの中の AI の箱で尋ねると、AI のパネルを畳んだ人には見えず、外の頼みに当たらない
+    「以降は確認しない」も出る 許さなかった・閉じたなら作品は変えない
+    """
+    widget, name = panel
+    widget.apply_preferences(
+        Preferences(ai_external_access=True, ai_send_text=SendChoice.ALLOW.value)
+    )
+    asked: list[Approval] = []
+
+    def ask(_parent: object, approval: Approval) -> bool | None:
+        asked.append(approval)
+        return answer
+
+    widget.ask_external = ask
+    host = widget._host
+    labels = host.document.history_labels
+    reply = _call_from_outside(widget, name, "add_text", {"text": "外から", "at_frame": 0})
+    result = reply["result"]
+    assert isinstance(result, dict)
+    (approval,) = asked
+    assert approval.source.startswith("codex-test")
+    assert widget._approval is None, "アプリの中の AI の箱に出した"
+    assert any("外の AI（codex-test" in text for _, text in widget._log)
+    if answer:
+        assert result["isError"] is False, result
+        assert host.document.history_labels[-1].startswith("〔外の AI codex-test〕")
+    else:
+        assert result["isError"] is True
+        assert host.document.history_labels == labels
+
+
+def test_turning_it_off_while_the_window_is_open_changes_nothing(
+    panel: tuple[ChatPanel, str],
+) -> None:
+    """窓を出している間に設定を切ってブリッジを取り替えても、古いブリッジの頼みを許して通すと、
+    切った後に外から作品が変わる 取り替えるときの中断で、窓の頼みは畳まれていること
+    """
+    widget, name = panel
+    widget.apply_preferences(
+        Preferences(ai_external_access=True, ai_send_text=SendChoice.ALLOW.value)
+    )
+    asked: list[Approval] = []
+
+    def turn_off_then_allow(_parent: object, approval: Approval) -> bool:
+        asked.append(approval)
+        old = widget._external_bridge
+        widget.apply_preferences(Preferences(ai_external_access=False))
+        assert widget._external_bridge is not old
+        # 窓の中から本人が押した形 中断で畳まれているので通らない
+        return True
+
+    widget.ask_external = turn_off_then_allow
+    host = widget._host
+    labels = host.document.history_labels
+    done = threading.Event()
+
+    def call() -> None:
+        # 切った後の答えは届かない（受け口が答えずに閉じる） 届かなかった訳は見ない
+        with contextlib.suppress(pipe.PipeError):
+            pipe.request(
+                {
+                    "method": "tools/call",
+                    "params": {
+                        "name": "add_text",
+                        "arguments": {"text": "切った後", "at_frame": 0},
+                        "client": {"name": "codex-test", "version": "1", "pid": 5},
+                    },
+                },
+                name=name,
+            )
+        done.set()
+
+    threading.Thread(target=call, daemon=True).start()
+    wait_until(done.is_set, "外の呼び出しの終わり", step=widget._poll)
+    (approval,) = asked
+    assert approval.done.is_set()
+    assert approval.allowed is False
+    assert "中断" in approval.reason
+    assert host.document.history_labels == labels
+
+
+def test_the_outside_windows_show_names_as_plain_text(qt_application: QApplication) -> None:
+    """名乗りや引数を Qt が HTML として読むと、外の AI がタグで見た目を変えて窓の文面を偽れる
+    締め切りの後に押した許しを窓が通すと、外の AI が諦めた後に作品が変わる（PR #566）
+    """
+    from PySide6.QtCore import Qt
+
+    from sashimono.ui.chat.external_approval import ExternalApprovalDialog
+    from sashimono.ui.chat.send_consent import SendConsentDialog
+
+    del qt_application
+    now = [100.0]
+    approval = Approval(
+        tool="add_text",
+        summary="text=<b>太字</b>",
+        arguments={},
+        source="<i>codex</i>",
+        deadline=110.0,
+    )
+    dialog = ExternalApprovalDialog(approval, clock=lambda: now[0])
+    request = SendRequest(
+        tool="get_project",
+        kinds=(Outbound.FILES,),
+        source="<i>codex</i>",
+        deadline=time.monotonic() + 30,
+    )
+    consent = SendConsentDialog(request)
+    try:
+        for window in (dialog, consent):
+            for label in window.findChildren(QLabel):
+                if "codex" in label.text() or "太字" in label.text():
+                    assert label.textFormat() is Qt.TextFormat.PlainText, label.text()
+        now[0] = 111.0
+        dialog.allow.click()
+        assert dialog.allowed is None
+    finally:
+        dialog.deleteLater()
+        consent.deleteLater()
+
+
+def test_the_app_ai_is_marked_working_before_outside_calls_run(
+    panel: tuple[ChatPanel, str],
+) -> None:
+    """見張りの時計の終わりで当てると、指示を受け付けた直後に来た外の編集が、待たずに動くか
+    待たずに断られる（PR #566 の CodeRabbit の指摘） 外の呼び出しを動かす前に当てる
+    """
+    widget, _ = panel
+    seen: list[bool] = []
+    original = widget._external_bridge.pump
+
+    def pump() -> None:
+        seen.append(widget._edit_order.inside_working)
+        original()
+
+    widget._external_bridge.pump = pump  # type: ignore[method-assign]
+    widget._queued.append("指示")
+    widget._poll()
+    assert seen == [True]
+    widget._queued.clear()
+
+
+def test_a_window_that_runs_out_says_so(qt_application: QApplication) -> None:
+    """締め切りを窓が先に見て閉じたのに訳を付けないと、画面が本人が閉じたと見て、外の AI へ
+    「許可しませんでした」「送らずに窓を閉じました」と返す（PR #566 の CodeRabbit の指摘）
+    """
+    from sashimono.ui.chat.external_approval import ExternalApprovalDialog
+    from sashimono.ui.chat.send_consent import SendConsentDialog
+
+    del qt_application
+    now = [100.0]
+    approval = Approval(tool="add_text", summary="", arguments={}, deadline=110.0)
+    dialog = ExternalApprovalDialog(approval, clock=lambda: now[0])
+    request = SendRequest(
+        tool="get_project", kinds=(Outbound.FILES,), deadline=time.monotonic() + 30
+    )
+    consent = SendConsentDialog(request)
+    try:
+        now[0] = 111.0
+        dialog.tick()
+        assert approval.done.is_set() and not approval.allowed
+        assert "締め切り" in approval.reason
+        # 次の時計より前に「許可する」が押されたときも、時間切れの訳を残す
+        late = Approval(tool="add_text", summary="", arguments={}, deadline=110.0)
+        pressed = ExternalApprovalDialog(late, clock=lambda: now[0])
+        try:
+            pressed.allow.click()
+            assert late.done.is_set() and not late.allowed
+            assert "締め切り" in late.reason
+        finally:
+            pressed.deleteLater()
+        request.deadline = time.monotonic() - 1
+        consent.tick()
+        assert request.done.is_set() and request.answer is None
+        assert "締め切り" in request.reason
+    finally:
+        dialog.deleteLater()
+        consent.deleteLater()
+
+
+def test_the_outside_window_closes_itself_when_folded(qt_application: QApplication) -> None:
+    """切れた・時間切れで畳まれた頼みの窓が残ると、押しても届かない許可のボタンが残る
+    既定のボタンが許可だと、Enter を押しただけで作品が変わる
+    """
+    from sashimono.ui.chat.external_approval import ExternalApprovalDialog
+
+    del qt_application
+    approval = Approval(
+        tool="add_text",
+        summary="作品: 例",
+        arguments={},
+        source="codex-test",
+        deadline=time.monotonic() + 30,
+    )
+    dialog = ExternalApprovalDialog(approval)
+    try:
+        assert dialog.deny.isDefault()
+        assert not dialog.allow.isDefault()
+        assert "秒で、許可せずに断ります" in dialog.remaining.text()
+        dialog.show()
+        approval.deny("外の AI との接続が切れました")
+        dialog.tick()
+        assert not dialog.isVisible()
+        assert dialog.allowed is None
+    finally:
+        dialog.deleteLater()
+
+
+def test_the_outside_send_window_says_where_it_goes(qt_application: QApplication) -> None:
+    """アプリの中の AI と同じ問いだと、Claude へ送るつもりで別の会社の AI へ送る
+    畳まれた後も窓が残ると、押しても届かない答えのボタンが残る
+    """
+    from sashimono.ui.chat.send_consent import SendConsentDialog
+
+    del qt_application
+    request = SendRequest(
+        tool="get_project",
+        kinds=(Outbound.FILES,),
+        source="codex-test",
+        deadline=time.monotonic() + 30,
+    )
+    dialog = SendConsentDialog(request)
+    try:
+        texts = [label.text() for label in dialog.findChildren(QLabel)]
+        assert any(text.startswith("外の AI（codex-test）へ") for text in texts)
+        assert dialog.remaining.isVisibleTo(dialog)
+        dialog.show()
+        request.give_up("外の AI との接続が切れました")
+        dialog.tick()
+        assert not dialog.isVisible()
+        assert dialog.answer is None
+    finally:
+        dialog.deleteLater()

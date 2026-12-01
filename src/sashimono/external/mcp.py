@@ -27,6 +27,7 @@ from typing import IO, Any, Protocol
 from sashimono.external.limits import MAX_MESSAGE_BYTES
 
 __all__ = [
+    "CLIENT_FIELD_LIMIT",
     "INTERNAL_ERROR",
     "INVALID_PARAMS",
     "INVALID_REQUEST",
@@ -80,16 +81,29 @@ class BackendError(Exception):
 class Backend(Protocol):
     """道具の持ち主 答えられないときは :class:`BackendError` を投げる"""
 
-    def hello(self) -> None:
-        """繋がるかを確かめる ``initialize`` で呼ぶ"""
+    def hello(self, client: dict[str, str]) -> None:
+        """繋がるかを確かめる ``initialize`` で呼ぶ
+
+        ``client`` は相手の名乗り（``clientInfo`` の ``name`` と ``version`` 無ければ空）
+        外の AI の編集（#560）を、どの接続から来たかが分かる形で窓と履歴に出すのに使う
+        """
 
     def list_tools(self) -> list[dict[str, Any]]:
         """MCP の ``tools`` の並び（``name``・``description``・``inputSchema``）"""
         ...
 
-    def call_tool(self, name: str, arguments: object) -> dict[str, Any]:
-        """MCP の道具の結果（``content`` と ``isError``）"""
+    def call_tool(
+        self, name: str, arguments: object, *, call_id: str | int | None = None
+    ) -> dict[str, Any]:
+        """MCP の道具の結果（``content`` と ``isError``） ``call_id`` は :meth:`cancel` で使う"""
         ...
+
+    def cancel(self, call_id: str | int) -> None:
+        """``call_id`` の呼び出しをやめる（外の AI の ``notifications/cancelled`` #560）
+
+        答えを待たずに終え、持ち主の側で待っている物（許可の窓など）を畳ませる 外の AI が
+        諦めた後に本人が許して、知らない間に作品が変わらないように
+        """
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,6 +130,11 @@ class McpServer:
         self._max_bytes = max_bytes
         self._write_lock = threading.Lock()
         self._writer: IO[bytes] | None = None
+        #: 答えている途中の道具の呼び出しと、外の AI が取り消した物 錠で並べる
+        #: 取り消した物の答えは書かない（仕様は取り消した要求に答えないよう求める）
+        self._calls_lock = threading.Lock()
+        self._running: set[str | int] = set()
+        self._cancelled: set[str | int] = set()
         #: 初期化で繋がらなかった 答えを返したら終わる
         self._closing = False
         self._slots = threading.BoundedSemaphore(MAX_PENDING)
@@ -138,12 +157,33 @@ class McpServer:
             if not line.strip():
                 continue
             self._dispatch(line, self._submit)
+        # 標準入力の終わりでは取り消さない 要求を流し込んで閉じる使い方（試験・手で流す）では、
+        # 答えを待つ途中で入力が終わる 待ち切れずに戻れば子は終わり、パイプが閉じるので、
+        # アプリはそれを相手が切れたと見て窓を畳む（#560）
         with self._idle:
             self._idle.wait_for(lambda: self._active == 0, EOF_GRACE)
         return 1 if self._closing else 0
 
+    def _cancel(self, call_id: object) -> None:
+        if not isinstance(call_id, (str, int)) or isinstance(call_id, bool):
+            return
+        with self._calls_lock:
+            if call_id not in self._running:
+                # 答え終えた物か、知らない id 知らせは答えと行き違うことがある（仕様）
+                return
+            if call_id in self._cancelled:
+                # 同じ id の取り消しは 1 度だけ渡す 繰り返し渡すと、持ち主が呼び出しの前に届いた
+                # 取り消しを覚えておく列から、別の id の取り消しを押し出す（PR #566 の CodeRabbit）
+                return
+            self._cancelled.add(call_id)
+        self._backend.cancel(call_id)
+
     def _submit(self, request_id: str | int, work: Callable[[], dict[str, Any]]) -> None:
         if not self._slots.acquire(blocking=False):
+            # 受けなかった呼び出しは走っている物に数えない 数えたままだと、同じ id の取り消しを
+            # 答えの来ない物として持ち続ける
+            with self._calls_lock:
+                self._running.discard(request_id)
             self._error(
                 request_id,
                 SERVER_BUSY,
@@ -208,7 +248,12 @@ class McpServer:
             return
         if "id" not in message:
             if isinstance(method, str):
-                # 知らせ（initialized・cancelled など） 何も返さない
+                # 知らせ（initialized・cancelled など） 答えは返さない 取り消し（#560）だけは
+                # その呼び出しを止める
+                if method == "notifications/cancelled":
+                    params = message.get("params")
+                    if isinstance(params, dict):
+                        self._cancel(params.get("requestId"))
                 return
             # method の無い・文字でない物は知らせではなく壊れた要求（JSON-RPC の決まり）
             self._error(None, INVALID_REQUEST, "method がありません")
@@ -232,13 +277,17 @@ class McpServer:
         elif method == "tools/list":
             submit(request_id, self._list_tools)
         elif method == "tools/call":
-            submit(request_id, lambda: self._call_tool(params))
+            # 走っている印は読む所で付ける 並べて答えるスレッドが始まる前に取り消しが届いても
+            # 拾えるように
+            with self._calls_lock:
+                self._running.add(request_id)
+            submit(request_id, lambda: self._call_tool(request_id, params))
         else:
             self._error(request_id, METHOD_NOT_FOUND, f"知らない method です: {method}")
 
     def _initialize(self, request_id: str | int, params: dict[str, Any]) -> None:
         try:
-            self._hello()
+            self._hello(_client_info(params.get("clientInfo")))
         except BackendError as exc:
             # 仕様どおり、繋げないことを返して終わる 繋がったふりをすると、道具の一覧が
             # 空のまま会話が進み、AI がアプリの在りかを探し回る
@@ -256,13 +305,13 @@ class McpServer:
             result["instructions"] = self._info.instructions
         self._result(request_id, result)
 
-    def _hello(self) -> None:
+    def _hello(self, client: dict[str, str]) -> None:
         """アプリへ繋がるかを、上限を決めて確かめる 確かめは裏のスレッドで行う"""
         box: dict[str, BaseException | None] = {}
 
         def run() -> None:
             try:
-                self._backend.hello()
+                self._backend.hello(client)
                 box["error"] = None
             except BaseException as exc:  # 投げた物はこのスレッドへ渡し直す
                 box["error"] = exc
@@ -283,26 +332,40 @@ class McpServer:
     def _list_tools(self) -> dict[str, Any]:
         return {"tools": self._backend.list_tools()}
 
-    def _call_tool(self, params: dict[str, Any]) -> dict[str, Any]:
+    def _call_tool(self, request_id: str | int, params: dict[str, Any]) -> dict[str, Any]:
         name = params.get("name")
         if not isinstance(name, str):
             raise BackendError(INVALID_PARAMS, "tools/call には道具の name を文字で送ってください")
         arguments = params.get("arguments", {})
-        return self._backend.call_tool(name, {} if arguments is None else arguments)
+        return self._backend.call_tool(
+            name, {} if arguments is None else arguments, call_id=request_id
+        )
 
     def _guard(self, request_id: str | int, work: Callable[[], dict[str, Any]]) -> None:
         try:
             result = work()
         except BackendError as exc:
-            self._error(request_id, exc.code, exc.message)
+            if not self._finish(request_id):
+                self._error(request_id, exc.code, exc.message)
             return
         except Exception as exc:
             # 作りの誤り 答えを返さないと、相手は答えの来ない問いで待ち続ける 並べて答える
             # スレッドで投げ直しても誰も拾わないので、跡は標準エラーへ書く（外の AI の記録に残る）
-            self._error(request_id, INTERNAL_ERROR, f"Sashimono Edit の中で失敗しました: {exc}")
+            if not self._finish(request_id):
+                self._error(request_id, INTERNAL_ERROR, f"Sashimono Edit の中で失敗しました: {exc}")
             traceback.print_exc(file=sys.stderr)
             return
-        self._result(request_id, result)
+        if not self._finish(request_id):
+            self._result(request_id, result)
+
+    def _finish(self, request_id: str | int) -> bool:
+        """答え終えた印を付ける 取り消されていた（答えを書かない）なら真"""
+        with self._calls_lock:
+            self._running.discard(request_id)
+            if request_id in self._cancelled:
+                self._cancelled.discard(request_id)
+                return True
+        return False
 
     def _result(self, request_id: str | int, result: dict[str, Any]) -> None:
         self._write({"jsonrpc": "2.0", "id": request_id, "result": result})
@@ -336,6 +399,24 @@ class McpServer:
 def _refuse_constant(name: str) -> object:
     """JSON に無い数（NaN・Infinity）を読まない Python の既定は読んでしまい、壊れた要求が通る"""
     raise ValueError(f"JSON に無い数です: {name}")
+
+
+#: 名乗りの 1 つの欄の上限（文字） 名乗りは窓と履歴の名前に出すだけなので、長い物は切る
+CLIENT_FIELD_LIMIT = 64
+
+
+def _client_info(value: object) -> dict[str, str]:
+    """相手の名乗りから、文字の ``name`` と ``version`` だけを取り出す 無い欄は空
+
+    中身を信じてよいわけではない（相手が好きに書ける） 見せる所で「外の AI」と必ず添える
+    """
+    found: dict[str, str] = {}
+    if not isinstance(value, dict):
+        return {"name": "", "version": ""}
+    for key in ("name", "version"):
+        field = value.get(key)
+        found[key] = field[:CLIENT_FIELD_LIMIT] if isinstance(field, str) else ""
+    return found
 
 
 def _id_of(message: object) -> object:
