@@ -44,11 +44,22 @@ def mcp_command(*, frozen: bool | None = None, executable: str | None = None) ->
     return [program, "-m", "sashimono", "--mcp"]
 
 
+#: 包まずに PowerShell と bash へ渡せる文字 これ以外を含む引数は単一引用符で包む
+_PLAIN = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.:\\/")
+
+
 def _quoted(argument: str) -> str:
-    """PowerShell とコマンドプロンプトの両方でそのまま通る書き方 空白のある場所は二重引用符で包む"""
-    if argument and not any(character in argument for character in ' \t"&()^|<>'):
+    """PowerShell（と bash）で文字どおりに 1 つの引数として届く書き方
+
+    単一引用符で包み、中の単一引用符は 2 つ重ねる 二重引用符で包むと ``$HOME`` のような所を
+    PowerShell が展開し、包まないと ``;`` で文が切れる（PR #568 の CodeRabbit の指摘
+    2026-12-01 に PowerShell 5.1 で、``;`` ``$`` ``'`` と空白を含む場所が exe と台本の両方へ
+    そのまま届くことを確かめた） コマンドプロンプトは単一引用符を解さないので、案内は
+    PowerShell に貼る形にする
+    """
+    if argument and all(character in _PLAIN for character in argument):
         return argument
-    return '"' + argument.replace('"', '\\"') + '"'
+    return "'" + argument.replace("'", "''") + "'"
 
 
 def claude_code_command(command: Sequence[str]) -> str:
@@ -58,13 +69,13 @@ def claude_code_command(command: Sequence[str]) -> str:
     その場のフォルダだけで、別のフォルダで起こすと道具が見えず、繋がらないと思われる
     ``--`` の後ろはそのまま子の起動になる（Claude Code の公式の書き方）
 
-    ``--`` は二重引用符で包む npm で入れた Claude Code の入口は PowerShell の台本
+    ``--`` は単一引用符で包む npm で入れた Claude Code の入口は PowerShell の台本
     （``claude.ps1``）で、PowerShell は台本へ渡す素の ``--`` を落とす 落ちると後ろの ``--mcp`` を
-    Claude Code が自分の引数として読み、登録に失敗する 包んだ物は PowerShell・コマンド
-    プロンプト・bash のどれでも ``--`` として届く（2026-11-30 に PowerShell 5.1 で確かめた）
+    Claude Code が自分の引数として読み、登録に失敗する 包んだ物は PowerShell と bash で ``--``
+    として届く（2026-11-30 と 12-01 に PowerShell 5.1 で確かめた）
     """
     program, *arguments = command
-    parts = ["claude", "mcp", "add", "--scope", "user", SERVER_KEY, '"--"', _quoted(program)]
+    parts = ["claude", "mcp", "add", "--scope", "user", SERVER_KEY, "'--'", _quoted(program)]
     parts.extend(_quoted(argument) for argument in arguments)
     return " ".join(parts)
 
@@ -78,11 +89,32 @@ def codex_tool_timeout(wait_seconds: int) -> int:
 
 
 def _toml_string(value: str) -> str:
-    """TOML の文字 Windows の場所の ``\\`` を書き直さずに済むよう、文字どおりの形（'…'）にする"""
-    if "'" not in value and "\n" not in value:
+    """TOML の文字 Windows の場所の ``\\`` を書き直さずに済むよう、文字どおりの形（'…'）にする
+
+    文字どおりの形に書けない物（``'`` と、TOML が許さない制御の文字 U+0000〜U+001F と U+007F
+    タブは除く）を含むときは、逃がした形（"…"）にする 制御の文字を逃がさずに書くと、貼った
+    設定のファイルを Codex が読めない（PR #568 の CodeRabbit の指摘 Windows のフォルダの名前には
+    U+007F を入れられる）
+    """
+    if "'" not in value and not any(_toml_control(character) for character in value):
         return f"'{value}'"
-    escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
-    return f'"{escaped}"'
+    out: list[str] = []
+    for character in value:
+        if character == "\\":
+            out.append("\\\\")
+        elif character == '"':
+            out.append('\\"')
+        elif _toml_control(character):
+            out.append(f"\\u{ord(character):04X}")
+        else:
+            out.append(character)
+    return '"' + "".join(out) + '"'
+
+
+def _toml_control(character: str) -> bool:
+    """TOML の文字の中にそのままは書けない制御の文字か（タブは書ける）"""
+    code = ord(character)
+    return (code < 0x20 and character != "\t") or code == 0x7F
 
 
 def codex_config(command: Sequence[str], wait_seconds: int) -> str:
@@ -97,6 +129,8 @@ def codex_config(command: Sequence[str], wait_seconds: int) -> str:
     return "\n".join(
         [
             r"# %USERPROFILE%\.codex\config.toml に足す",
+            "# すでにこの節があるなら、足さずに丸ごと置き換える",
+            "# （同じ節が 2 つあると TOML として読めず、ほかの MCP の設定も効かなくなる）",
             f"[mcp_servers.{SERVER_KEY}]",
             f"command = {_toml_string(program)}",
             f"args = [{listed}]",

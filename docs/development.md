@@ -797,6 +797,15 @@ Qt への頼り方
   一覧のツールチップ・状態の表示のツールチップ・手順書に書いた 覚えるのは本人が窓で答えたときだけ
 - 取り消し（設定画面の一覧で〔取り消す〕→ OK）は、その名乗りで繋がっている接続も切る（「この接続の間だけ」の物も
   名乗りでしか見分けられないので切る） 次の接続はもう 1 度尋ねる 断る一覧は持たない（断ったら次は尋ねるだけ）
+- 切った接続の、通した後に動いている呼び出しも止める（PR #568 の Codex P1 と CodeRabbit の指摘） `admit` が通した
+  呼び出しの「相手が切れた」合図（`Caller.gone`）を帳面が覚え（`Session.calls`）、接続を切ったらそれも立てる
+  ブリッジはその合図で、アプリの中の AI を待つ所・許可の窓・動かす直前のどれでも作品を変えずに断る 読み終えた
+  後に切ったときも、受け口は作品の中身を返さない（`CUT_REFUSAL`） ほかの接続の呼び出しは止めない
+- 答えた直後に切られた接続の許しは覚えない 並べて呼んだ呼び出しは 1 つの問いの答えを分け合い、問いを
+  作り直さない 覚える名乗りは設定が読む数（`EXTERNAL_CLIENTS_LIMIT` 64）まで 越えた「次からも」は
+  この接続の間だけ許して知らせる
+- 設定の窓の OK は、窓を開いた時の一覧から〔取り消す〕で外した名乗りだけを、OK の時の設定から外す
+  （`PreferencesDialog.kept_external_clients`） 窓を開いている間に「次からも」と許した名乗りを消さない
 - 設定「外の AI からの接続を受け付ける」を切ると、受け口を閉じ（開けたままの 1 本も切れる）、帳面の接続と待っている
   問いを畳む
 
@@ -807,7 +816,8 @@ MCP の道具の印（`remote.tool_annotations`）
 
 - 読み取りは `readOnlyHint` 真・`destructiveHint` 偽・`idempotentHint` 真 編集は `readOnlyHint` 偽 どれも
   `openWorldHint` 偽（触るのは起動中のアプリの作品だけ）
-- `destructiveHint` は、足すだけの編集（`remote.ADDITIVE_EDITS` 道具の説明を 1 つずつ読んで決めた）だけ偽 ほかは
+- `destructiveHint` は、足すだけの編集（`remote.ADDITIVE_EDITS` 道具の説明を 1 つずつ読んで決めた）だけ偽
+  `add_keyframe` は同じフレームの点を打ち直すと前の点を置き換えるので入れない（PR #568） ほかは
   取り消せても前からある物を動かす・消す・書き換えるので真 `idempotentHint` は値を決める編集
   （`remote.IDEMPOTENT_EDITS`）だけ真
 - Codex 0.162.0 の `codex exec`（承認の方式 never）で確かめた（2026-11-30） 読み取りと `add_text` は Codex の側で
@@ -819,10 +829,15 @@ MCP の道具の印（`remote.tool_annotations`）
 設定の文（`external/setup_text.py`）
 
 - 起動のコマンドは `mcp_command()` 配る版は `[Sashimono.exe, --mcp]` 開発の環境は `[python, -m, sashimono, --mcp]`
-- Claude Code は `claude mcp add --scope user sashimono "--" <exe> --mcp` `--` を二重引用符で包むのは、npm で入れた
-  Claude Code の入口が PowerShell の台本（`claude.ps1`）で、PowerShell は台本へ渡す素の `--` を落とすため
-  （PowerShell 5.1 で確かめた） 包んだ物はコマンドプロンプトと bash でも `--` として届く
+- Claude Code は `claude mcp add --scope user sashimono '--' '<exe>' --mcp`（PowerShell に貼る形） `--` を包むのは、
+  npm で入れた Claude Code の入口が PowerShell の台本（`claude.ps1`）で、PowerShell は台本へ渡す素の `--` を
+  落とすため 場所は単一引用符で包み、中の `'` は 2 つ重ねる 二重引用符だと `$` で始まる所が展開され、包まないと
+  `;` で文が切れる（PR #568 の指摘 PowerShell 5.1 で exe と台本の両方へそのまま届くことを確かめた）
+  コマンドプロンプトは単一引用符を解さないので、案内は PowerShell（と Git Bash）にする
 - Codex は `[mcp_servers.sashimono]` の節 場所は TOML の文字どおりの形（`'…'`）で `\` を書き直さない
+  `'` か TOML が許さない制御の文字（U+007F など）を含む場所だけ逃がした形（`"…"` `\u007F`）にする
+  すでに節があるなら足さずに置き換えるよう、節の頭の注釈と設定画面と手順書に書いた（同じ節が 2 つあると
+  TOML として読めない）
   `tool_timeout_sec` は待つ長さ + 15 秒（60 秒より短くしない）
 - 実機の確かめでは、設定画面と同じ関数で作った節を TOML として読み、`codex exec -c` の上書きにして渡した
   （本人の `config.toml` は書き換えない） PowerShell 5.1 は台本へ渡す引数の中の二重引用符も落とすので、`-c` の値も

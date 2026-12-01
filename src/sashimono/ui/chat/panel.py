@@ -93,7 +93,7 @@ from sashimono.ui.flow_layout import FlowLayout
 from sashimono.ui.setup import SetupSection
 from sashimono.ui.system_clipboard import clipboard
 from sashimono.ui.theme import Colors, theme_signals, themed_style
-from sashimono.ui.workspace import Preferences, config_root
+from sashimono.ui.workspace import EXTERNAL_CLIENTS_LIMIT, Preferences, config_root
 
 __all__ = ["ChatPanel"]
 
@@ -324,7 +324,7 @@ class ChatPanel(QWidget):
         self._remote_retry_at = 0.0
         #: 外の AI の接続の札と許し（#561） 初めて道具を呼んだ接続は窓で尋ね、「次からも」と
         #: 許した名乗りは設定に覚える ブリッジを取り替えても同じ物を使う（覚えた許しを持つ）
-        self._clients = ClientBook()
+        self._clients = ClientBook(remember_limit=EXTERNAL_CLIENTS_LIMIT)
         #: 設定「外の AI からの接続を受け付ける」で開け閉めする受け口 切の間はパイプが無い
         #: 答え方はブリッジに結ぶ 切るとブリッジを取り替え、次に開いてから受けた接続だけが
         #: 新しいブリッジへ渡る 前に受けた接続は古い（中断した）ブリッジのまま
@@ -1726,6 +1726,9 @@ class ChatPanel(QWidget):
         """外の AI の接続を許すかの問いがあれば、窓を出して答える 「次からも」は設定へ覚える"""
         for name, stamp in self._clients.take_remembered():
             self.external_client_remembered.emit(name, stamp)
+        for note in self._clients.take_notes():
+            self._note(note)
+            self.status_message.emit(note)
         if self._asking_send:
             return
         request = self._clients.take_request()

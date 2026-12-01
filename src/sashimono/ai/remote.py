@@ -262,7 +262,9 @@ EXPOSED: Callable[[Operation], bool] = exposed
 #: 作品に足すだけで、前からある物を書き換えも消しもしない編集（MCP の ``destructiveHint`` が偽）
 #: #561 足した物は〔元に戻す〕で消える 道具の説明を 1 つずつ読んで決めた ほかの編集は、
 #: 取り消せても前からある物を動かす・消す・置き換えるので、壊しうる印（真）を付ける
-#: 縁取りの層を足す ``add_stroke`` は前からの縁を 1 つ目の層へ直すので入れない
+#: 縁取りの層を足す ``add_stroke`` は前からの縁を 1 つ目の層へ直すので入れない ``add_keyframe`` も
+#: 同じフレームの点を打ち直すと前の点（と曲線）を置き換えるので入れない
+#: （PR #568 の CodeRabbit の指摘）
 ADDITIVE_EDITS = frozenset(
     {
         "add_markers",
@@ -280,7 +282,6 @@ ADDITIVE_EDITS = frozenset(
         "add_group_control",
         "add_custom_object",
         "add_effect",
-        "add_keyframe",
         "duplicate_clips",
     }
 )
@@ -1019,10 +1020,11 @@ class RemoteService:
         if not isinstance(name, str):
             return reply_error("invalid", "道具の name を文字で送ってください")
         started = time.monotonic()
-        gone = connection_closed()
-        refusal = self._clients.admit(
-            params.get("session"), gone, started + self._clients.wait_seconds
-        )
+        # 相手が切れた合図 パイプが無い（試験が直に呼ぶ）ときも作る 接続を切った（許しを取り消した・
+        # 設定を切った）ときは帳面もこれを立て、待っている編集を止める（PR #568 の指摘）
+        gone = connection_closed() or threading.Event()
+        session = params.get("session")
+        refusal = self._clients.admit(session, gone, started + self._clients.wait_seconds)
         if refusal is not None:
             if refusal.kind == "session":
                 # 子は名乗り直して 1 度だけ呼び直す
@@ -1043,6 +1045,17 @@ class RemoteService:
             )
         finally:
             _CALLER.reset(token)
+            self._clients.release(session, gone)
+        if gone.is_set() and reply.ok:
+            # 読み終えた後に接続を切られた（許しを取り消した・設定を切った） 切った接続へ作品の
+            # 中身を返さない 編集はブリッジが動かす前に同じ合図で断っている
+            return reply_ok(
+                {
+                    "content": [{"type": "text", "text": CUT_REFUSAL}],
+                    "isError": True,
+                    "status": str(Status.REFUSED),
+                }
+            )
         if reply.status is Status.UNKNOWN:
             return reply_error("unknown", reply.message)
         if not reply.ok:
@@ -1062,6 +1075,11 @@ class RemoteService:
                 "status": str(reply.status),
             }
         )
+
+
+CUT_REFUSAL = (
+    "Sashimono Edit がこの接続を切りました（許しを取り消したか、設定を切りました） 結果は返しません"
+)
 
 
 class RemoteAccess:

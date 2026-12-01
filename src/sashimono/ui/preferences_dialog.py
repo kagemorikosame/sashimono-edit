@@ -1736,6 +1736,18 @@ class PreferencesDialog(QDialog):
             self.external_clients.takeItem(self.external_clients.row(item))
         self.external_clients_empty.setVisible(self.external_clients.count() == 0)
 
+    def kept_external_clients(
+        self, current: tuple[tuple[str, str], ...]
+    ) -> tuple[tuple[str, str], ...]:
+        """OK を押した時点の「許した外の AI」から、窓で取り消した名乗りだけを外した物
+
+        窓の一覧をそのまま使うと、窓を開いている間に接続の窓で「次からも許す」と答えた名乗りが
+        OK で消え、その接続も切れる（PR #568 の指摘）
+        """
+        kept = {name for name, _stamp in self._external_clients_kept()}
+        revoked = {name for name, _stamp in self._given.ai_external_clients} - kept
+        return tuple(entry for entry in current if entry[0] not in revoked)
+
     def _external_clients_kept(self) -> tuple[tuple[str, str], ...]:
         kept: list[tuple[str, str]] = []
         for row in range(self.external_clients.count()):
@@ -1755,7 +1767,8 @@ class PreferencesDialog(QDialog):
         self.claude_setup.setReadOnly(True)
         self.claude_setup.setCursorPosition(0)
         self.claude_setup.setToolTip(
-            "Claude Code の端末（PowerShell など）にそのまま貼って実行する Claude Code を"
+            "PowerShell（Git Bash でも同じ コマンドプロンプトは不可）にそのまま貼って実行する"
+            " Claude Code を"
             "起動し直すと道具が見える 繋がるのはこのアプリを起動して、上の「外の AI からの"
             "接続を受け付ける」を入れている間だけ"
         )
@@ -1773,9 +1786,11 @@ class PreferencesDialog(QDialog):
         lines = self.codex_setup.fontMetrics().lineSpacing()
         self.codex_setup.setFixedHeight(lines * 10 + 2 * self.codex_setup.frameWidth() + 12)
         self.codex_setup.setToolTip(
-            "Codex の設定のファイル（%USERPROFILE%\\.codex\\config.toml）の終わりに足す 足したら"
-            "Codex を起動し直す tool_timeout_sec は上の「外の AI の頼みを待つ長さ」に合わせて"
-            "あるので、待つ長さを変えたら写し直す"
+            "Codex の設定のファイル（%USERPROFILE%\\.codex\\config.toml）の終わりに足す すでに"
+            "[mcp_servers.sashimono] の節があるなら、足さずにその節を丸ごと置き換える（同じ節が"
+            " 2 つあると読めず、ほかの MCP の設定も効かなくなる） 足したら Codex を起動し直す"
+            " tool_timeout_sec は上の「外の AI の頼みを待つ長さ」に合わせてあるので、待つ長さを"
+            "変えたら写し直す"
         )
 
         def refresh_codex() -> None:

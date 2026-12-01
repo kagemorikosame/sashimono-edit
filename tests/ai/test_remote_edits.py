@@ -119,6 +119,7 @@ class Outside:
     bridge: ExternalBridge
     screen: Screen
     name: str
+    clients: AllowingBook
 
     def mcp(self, *messages: dict[str, Any]) -> dict[object, dict[str, Any]]:
         """``--mcp`` の子と同じ道で問い、id ごとの答えを返す 名乗りは :data:`CLIENT`"""
@@ -155,12 +156,13 @@ def outside(host: FakeHost) -> Iterator[Outside]:
     bridge.set_send_choices(dict.fromkeys(ASKED, SendChoice.ALLOW))
     bridge.wait_seconds = GUARD
     name = f"{pipe.PIPE_PREFIX}test-{uuid.uuid4().hex}"
-    access = RemoteAccess(RemoteService(bridge.invoke, clients=AllowingBook()).handle, name=name)
+    clients = AllowingBook()
+    access = RemoteAccess(RemoteService(bridge.invoke, clients=clients).handle, name=name)
     assert access.set_enabled(True) == ""
     screen = Screen(bridge)
     screen.start()
     try:
-        yield Outside(host, bridge, screen, name)
+        yield Outside(host, bridge, screen, name, clients)
     finally:
         screen.close()
         access.close()
@@ -313,6 +315,88 @@ def test_a_hung_up_caller_changes_nothing_even_if_allowed_later(outside: Outside
     wait_until(approval.done.is_set, "許可の頼みが畳まれる")
     assert "切れました" in approval.reason
     assert approval.allow() is False
+    assert _snapshot(outside.host) == before
+
+
+def test_revoking_the_connection_stops_a_call_waiting_for_the_window(outside: Outside) -> None:
+    """許しを取り消しても待っている編集が残ると、取り消した後に本人が窓で許して（自動で承認なら
+    窓も出ずに）作品が変わる（PR #568 の Codex P1） 切った接続の呼び出しだけを止める
+    """
+    outside.screen.approve = lambda approval: None
+    before = _snapshot(outside.host)
+    token = session_token(outside.name, {**CLIENT, "pid": 1})
+    box: dict[str, Any] = {}
+
+    def call() -> None:
+        box["answer"] = pipe.request(
+            {
+                "method": "tools/call",
+                "params": {
+                    "name": "add_text",
+                    "arguments": {"text": "取り消した後", "at_frame": 0},
+                    "client": {**CLIENT, "pid": 1},
+                    "session": token,
+                },
+            },
+            name=outside.name,
+        )
+
+    worker = threading.Thread(target=call, daemon=True)
+    worker.start()
+    wait_until(lambda: bool(outside.screen.approvals), "許可の頼み")
+    # 設定の一覧から取り消したときと同じ道（帳面が接続を切る）
+    outside.clients.set_remembered([(CLIENT["name"], "2026-12-01T00:00:00")])
+    outside.clients.set_remembered([])
+    (approval,) = outside.screen.approvals
+    wait_until(approval.done.is_set, "許可の頼みが畳まれる")
+    # 待つ長さ（GUARD）を過ぎて畳まれたのではなく、切ったから畳まれた
+    assert "切れました" in approval.reason
+    assert approval.allow() is False
+    worker.join(GUARD)
+    result = box["answer"]["result"]
+    assert result["isError"] is True
+    assert _snapshot(outside.host) == before
+
+
+def test_revoking_stops_an_auto_approved_edit_waiting_for_the_app_ai(outside: Outside) -> None:
+    """自動で承認でも、アプリの中の AI の作業を待つ間に取り消した接続の編集は動かさない
+    待つ所が接続の切れを見ないと、取り消した後に確かめなしで作品が変わる（PR #568）
+    """
+    outside.bridge.auto_approve = True
+    outside.bridge.order.set_inside_working(True)
+    before = _snapshot(outside.host)
+    token = session_token(outside.name, {**CLIENT, "pid": 1})
+    box: dict[str, Any] = {}
+
+    def call() -> None:
+        box["answer"] = pipe.request(
+            {
+                "method": "tools/call",
+                "params": {
+                    "name": "add_text",
+                    "arguments": {"text": "取り消した後", "at_frame": 0},
+                    "client": {**CLIENT, "pid": 1},
+                    "session": token,
+                },
+            },
+            name=outside.name,
+        )
+
+    worker = threading.Thread(target=call, daemon=True)
+    worker.start()
+    try:
+        # 通して待ち始めたら（帳面が呼び出しを覚えたら）切る
+        wait_until(
+            lambda: any(session.calls for session in outside.clients._sessions.values()),
+            "通した呼び出し",
+        )
+        outside.clients.end_all()
+        worker.join(GUARD)
+    finally:
+        outside.bridge.order.set_inside_working(False)
+    assert box["answer"]["result"]["isError"] is True
+    # 待つ長さを過ぎた断り（作業中です）ではなく、切ったことの断り
+    assert "切れた" in _text(box["answer"]["result"])
     assert _snapshot(outside.host) == before
 
 

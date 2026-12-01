@@ -159,6 +159,11 @@ class Session:
     asking: ConnectRequest | None = None
     #: 名乗った時の ``time.monotonic`` の値 ``attach`` が来ないまま残った物を捨てるのに使う
     born: float = field(default_factory=time.monotonic)
+    #: 通した後に動いている呼び出しの、相手が切れた合図 接続を切ったら（許しを取り消した・設定を
+    #: 切った）これも立てる 立てないと、通した後に待っている編集が、取り消した後に動く
+    #: （PR #568 の Codex と CodeRabbit の指摘） 外の AI のブリッジは待つ間も動かす直前も
+    #: この合図を見て、作品を変えずに断る
+    calls: set[threading.Event] = field(default_factory=set)
 
     @property
     def label(self) -> str:
@@ -202,10 +207,16 @@ class ClientBook:
         *,
         now: Callable[[], datetime] = datetime.now,
         max_sessions: int = MAX_SESSIONS,
+        remember_limit: int | None = None,
     ) -> None:
         self._lock = threading.Lock()
         self._now = now
         self._max_sessions = max_sessions
+        #: 覚える名乗りの数の上限（設定が読み込む数と同じ） 越えた「次からも」は覚えず、この接続の
+        #: 間だけ許す 覚えたことにすると、設定には残らず次の起動で黙って忘れる
+        self._remember_limit = remember_limit
+        #: 画面へ出す知らせ（覚えられなかった訳など） 画面のスレッドが取り出す
+        self._notes: list[str] = []
         #: 「次からも」と許した名乗りと、初めて繋いだ時刻（ISO の形） 並びは許した順
         self._remembered: dict[str, str] = dict(remembered)
         self._sessions: dict[str, Session] = {}
@@ -241,7 +252,7 @@ class ClientBook:
             self._remembered = given
             for session in self._sessions.values():
                 if session.name in removed:
-                    session.ended.set()
+                    _end(session)
             if removed:
                 self._revision += 1
 
@@ -254,7 +265,8 @@ class ClientBook:
             self._requests.clear()
             self._revision += 1
         for session in sessions:
-            session.ended.set()
+            with self._lock:
+                _end(session)
             if session.asking is not None:
                 session.asking.refuse(CLOSED_MESSAGE)
         for request in requests:
@@ -266,6 +278,12 @@ class ClientBook:
             if not self._requests:
                 return None
             return self._requests.pop(0)
+
+    def take_notes(self) -> list[str]:
+        """画面へ出す知らせを取り出す"""
+        with self._lock:
+            taken, self._notes = self._notes, []
+            return taken
 
     def take_remembered(self) -> list[tuple[str, str]]:
         """「次からも」と許して、まだ設定へ書いていない物を取り出す"""
@@ -325,44 +343,85 @@ class ClientBook:
             with self._lock:
                 if self._sessions.get(session.token) is session:
                     del self._sessions[session.token]
-                session.ended.set()
+                _end(session)
                 self._revision += 1
             if session.asking is not None:
                 session.asking.refuse("外の AI との接続が切れました")
         return Refusal("closed", CLOSED_MESSAGE)
 
-    def admit(self, token: object, gone: threading.Event | None, deadline: float) -> Refusal | None:
-        """道具を呼んでよいか 初めてならアプリの窓で尋ね、答えを待つ 通すなら ``None``"""
+    def admit(self, token: object, gone: threading.Event, deadline: float) -> Refusal | None:
+        """道具を呼んでよいか 初めてならアプリの窓で尋ね、答えを待つ 通すなら ``None``
+
+        通すときは ``gone`` をその接続の呼び出しとして覚える（:meth:`release` で外す） 接続を
+        切ったら ``gone`` も立て、通した後に待っている呼び出しを止める
+        """
         session = self._session(token)
         if session is None:
             return Refusal("session", SESSION_MESSAGE)
         with self._lock:
             if session.denied:
                 return Refusal("denied", DENIED_MESSAGE)
-            if session.permission is not None:
-                return None
-            if session.name in self._remembered:
+            if session.permission is None and session.name in self._remembered:
                 # 前の接続で「次からも」と許した名乗り 尋ねない
                 session.permission = ConnectAnswer.ALWAYS
                 self._revision += 1
+            if session.permission is not None:
+                self._track(session, gone)
                 return None
         answer = self._ask(session, gone, deadline)
         if isinstance(answer, Refusal):
             return answer
         with self._lock:
-            session.permission = answer
+            if self._sessions.get(session.token) is not session or session.ended.is_set():
+                # 答えた直後に切られた（取り消し・設定を切った） 切った接続の許しは覚えない
+                # 覚えると、切った後の処理が次の接続を黙って通す記録を作る（PR #568 の指摘）
+                return Refusal("session", SESSION_MESSAGE)
             if answer is ConnectAnswer.ALWAYS and session.name not in self._remembered:
-                self._remembered[session.name] = session.started
-                self._to_remember.append((session.name, session.started))
+                limit = self._remember_limit
+                if limit is not None and len(self._remembered) >= limit:
+                    session.permission = ConnectAnswer.ONCE
+                    self._notes.append(
+                        f"許した外の AI が上限の {limit} に達したので、"
+                        f"{session.name or '名乗り無し'} はこの接続の間だけ許しました"
+                        " 表示 → 設定… の「許した外の AI」で"
+                        "使わない物を取り消すと、次からも許せます"
+                    )
+                else:
+                    self._remembered[session.name] = session.started
+                    self._to_remember.append((session.name, session.started))
             self._revision += 1
-        return None
+            self._track(session, gone)
+            return None
+
+    def release(self, token: object, gone: threading.Event) -> None:
+        """呼び出しが終わった ``admit`` で覚えた合図を外す"""
+        if not isinstance(token, str):
+            return
+        with self._lock:
+            session = self._sessions.get(token)
+            if session is not None:
+                session.calls.discard(gone)
+
+    def _track(self, session: Session, gone: threading.Event) -> None:
+        """通す呼び出しを覚える 錠の中で呼ぶ 切った後なら合図をすぐ立てる"""
+        session.calls.add(gone)
+        if session.ended.is_set():
+            gone.set()
 
     def _ask(
         self, session: Session, gone: threading.Event | None, deadline: float
     ) -> ConnectAnswer | Refusal:
         """窓へ問いを積み、答えを待つ 試験は差し替えて答える"""
         with self._lock:
+            if session.permission is not None:
+                # 並べて呼んだ別の呼び出しが、先に許しを受け取って決めた
+                return session.permission
             request = session.asking
+            if request is not None and request.done.is_set() and request.answer is not None:
+                # 答えは出たが、その呼び出しがまだ決めていない 同じ答えを使い、問いを作り直さない
+                # 作り直すと、許した直後の接続にもう 1 度尋ね、断ると拒んだ状態になる（PR #568）
+                session.permission = request.answer
+                return request.answer
             if request is None or request.done.is_set():
                 request = ConnectRequest(session.name, session.version, session.pid, deadline)
                 session.asking = request
@@ -377,9 +436,11 @@ class ClientBook:
                     "接続を許すかの返事がありませんでした（表示 → 設定… の「外の AI の頼みを"
                     "待つ長さ」） 次に呼んだときにもう 1 度尋ねます"
                 )
-        if request.answer is not None:
-            return request.answer
         with self._lock:
+            if request.answer is not None:
+                if session.permission is None:
+                    session.permission = request.answer
+                return session.permission
             if session.asking is request:
                 session.asking = None
             if request.denied:
@@ -410,7 +471,14 @@ class ClientBook:
             if not session.attached and now - session.born > _UNATTACHED_SECONDS
         ]
         for token in stale:
-            self._sessions.pop(token).ended.set()
+            _end(self._sessions.pop(token))
+
+
+def _end(session: Session) -> None:
+    """接続を切る 錠の中で呼ぶ ``attach`` の待ちと、通した後に動いている呼び出しの両方に知らせる"""
+    session.ended.set()
+    for call in session.calls:
+        call.set()
 
 
 #: 名乗りの欄の上限（文字） 窓と取り消しの名前に出すだけなので、長い物は切る

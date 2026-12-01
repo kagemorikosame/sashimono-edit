@@ -346,10 +346,13 @@ def test_the_dialog_shows_setup_text_for_this_install(qt_application: QApplicati
     del qt_application
     dialog = PreferencesDialog(Preferences(ai_external_wait_seconds=180))
     try:
-        assert sys.executable in dialog.claude_setup.text()
+        import tomllib
+
+        assert dialog.claude_setup.text() == claude_code_command(mcp_command())
         assert dialog.claude_setup.text().endswith("-m sashimono --mcp")
         codex = dialog.codex_setup.toPlainText()
-        assert f"command = '{sys.executable}'" in codex
+        # 書き方（'…' か "…"）は場所しだいなので、TOML として読んで比べる（PR #568 の指摘）
+        assert tomllib.loads(codex)["mcp_servers"]["sashimono"]["command"] == sys.executable
         assert "tool_timeout_sec = 195" in codex
         dialog._ai_external_wait.setCurrentIndex(dialog._ai_external_wait.findData(45))
         assert "tool_timeout_sec = 60" in dialog.codex_setup.toPlainText()
@@ -366,8 +369,8 @@ def test_the_setup_text_for_the_distributed_exe() -> None:
     command = mcp_command(frozen=True, executable=exe)
     assert command == [exe, "--mcp"]
     assert claude_code_command(command) == (
-        'claude mcp add --scope user sashimono "--" '
-        '"C:\\Program Files\\Sashimono Edit\\Sashimono.exe" --mcp'
+        "claude mcp add --scope user sashimono '--' "
+        "'C:\\Program Files\\Sashimono Edit\\Sashimono.exe' --mcp"
     )
     text = codex_config(command, 45)
     assert "[mcp_servers.sashimono]" in text
@@ -386,13 +389,43 @@ def test_the_codex_text_reads_as_toml() -> None:
     """
     import tomllib
 
-    for exe in (r"C:\Program Files\Sashimono Edit\Sashimono.exe", r"D:\it's\Sashimono.exe"):
+    for exe in (
+        r"C:\Program Files\Sashimono Edit\Sashimono.exe",
+        r"D:\it's\Sashimono.exe",
+        # TOML が許さない制御の文字 Windows のフォルダの名前には入れられる（PR #568 の指摘）
+        "D:\\del\x7fname\\Sashimono.exe",
+    ):
         parsed = tomllib.loads(codex_config([exe, "--mcp"], 90))
         server = parsed["mcp_servers"]["sashimono"]
         assert server["command"] == exe
         assert server["args"] == ["--mcp"]
         assert server["tool_timeout_sec"] == 105
         assert "default_tools_approval_mode" not in server
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="PowerShell の読み方を確かめる")
+def test_the_claude_line_reaches_claude_as_written_from_powershell() -> None:
+    """PowerShell で ; と $ と ' を含む場所が別の文や展開になると、Claude Code に違う場所が
+    登録される 素の -- を台本（claude.ps1）が落とすと --mcp を Claude Code が自分の引数と読む
+    （PR #568 の指摘） 台本と同じ受け方の関数で、届いた引数を確かめる
+    """
+    import subprocess
+
+    exe = "C:\\Edit;Portable $HOME\\it's\\Sashimono.exe"
+    line = claude_code_command([exe, "--mcp"])
+    script = "function claude { [Console]::Out.Write(($args -join '|')) }\n" + line + "\n"
+    completed = subprocess.run(
+        ["powershell", "-NoProfile", "-NonInteractive", "-Command", "-"],
+        input=script,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert completed.stdout.strip() == "|".join(
+        ["mcp", "add", "--scope", "user", "sashimono", "--", exe, "--mcp"]
+    ), completed.stderr
 
 
 def test_the_connect_window_defaults_to_refusing(qt_application: QApplication) -> None:
@@ -419,5 +452,26 @@ def test_the_connect_window_defaults_to_refusing(qt_application: QApplication) -
         dialog.tick()
         assert not dialog.isVisible()
         assert dialog.answer is None and not dialog.denied
+    finally:
+        dialog.deleteLater()
+
+
+def test_ok_keeps_clients_allowed_while_the_dialog_was_open(qt_application: QApplication) -> None:
+    """窓の一覧をそのまま結果にすると、窓を開いている間に「次からも許す」と答えた名乗りが OK で
+    消え、その接続も切れる 消すのは窓で〔取り消す〕を押した名乗りだけ（PR #568 の指摘）
+    """
+    from sashimono.ui.preferences_dialog import PreferencesDialog
+
+    del qt_application
+    opened = (("codex-mcp-client", "2026-11-30T10:00:00"), ("claude-code", "2026-11-30T10:05:00"))
+    dialog = PreferencesDialog(Preferences(ai_external_clients=opened))
+    try:
+        dialog.external_clients.setCurrentRow(0)
+        dialog.revoke_external.click()
+        later = (*opened, ("gemini", "2026-11-30T11:00:00"))
+        assert dialog.kept_external_clients(later) == (
+            ("claude-code", "2026-11-30T10:05:00"),
+            ("gemini", "2026-11-30T11:00:00"),
+        )
     finally:
         dialog.deleteLater()
