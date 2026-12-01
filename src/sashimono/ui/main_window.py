@@ -1347,6 +1347,8 @@ class MainWindow(QMainWindow):
         if answer != QDialog.DialogCode.Accepted:
             return
         chosen = dialog.preferences()
+        # 窓を開いている間に「次からも」と許した名乗りを、先に設定へ入れる（PR #568 の指摘）
+        self._chat.flush_external_clients()
         # 「許した外の AI」は窓で取り消した名乗りだけを外す 窓を開いている間に接続の窓で
         # 「次からも許す」と答えた名乗りは、窓の一覧に無くても残す（PR #568 の指摘）
         chosen = replace(

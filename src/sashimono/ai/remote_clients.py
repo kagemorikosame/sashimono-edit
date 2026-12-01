@@ -28,6 +28,7 @@ import secrets
 import threading
 import time
 import unicodedata
+import weakref
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -163,7 +164,9 @@ class Session:
     #: 切った）これも立てる 立てないと、通した後に待っている編集が、取り消した後に動く
     #: （PR #568 の Codex と CodeRabbit の指摘） 外の AI のブリッジは待つ間も動かす直前も
     #: この合図を見て、作品を変えずに断る
-    calls: set[threading.Event] = field(default_factory=set)
+    #: 弱い参照で持つ 呼び出しが答えを送り終えて合図を手放したら、ここからも消える 呼び出しの
+    #: 終わりで外すと、答えを作った後・送る前に取り消したときに知らせが届かない（PR #568 の指摘）
+    calls: weakref.WeakSet[threading.Event] = field(default_factory=weakref.WeakSet)
 
     @property
     def label(self) -> str:
@@ -248,6 +251,10 @@ class ClientBook:
         """
         given = dict(entries)
         with self._lock:
+            # まだ設定へ書いていない「次からも」（画面が取り出す前）は取り消しと見ない 見ると、
+            # 許した直後に設定の窓の OK を押しただけで、その名乗りを忘れて接続も切る（PR #568）
+            for name, stamp in self._to_remember:
+                given.setdefault(name, stamp)
             removed = set(self._remembered) - set(given)
             self._remembered = given
             for session in self._sessions.values():
@@ -352,8 +359,9 @@ class ClientBook:
     def admit(self, token: object, gone: threading.Event, deadline: float) -> Refusal | None:
         """道具を呼んでよいか 初めてならアプリの窓で尋ね、答えを待つ 通すなら ``None``
 
-        通すときは ``gone`` をその接続の呼び出しとして覚える（:meth:`release` で外す） 接続を
-        切ったら ``gone`` も立て、通した後に待っている呼び出しを止める
+        通すときは ``gone`` をその接続の呼び出しとして覚える（弱い参照 答えを送り終えて合図を
+        手放したら消える） 接続を切ったら ``gone`` も立て、通した後に待っている呼び出しと、
+        送る前の答えを止める
         """
         session = self._session(token)
         if session is None:
@@ -392,15 +400,6 @@ class ClientBook:
             self._revision += 1
             self._track(session, gone)
             return None
-
-    def release(self, token: object, gone: threading.Event) -> None:
-        """呼び出しが終わった ``admit`` で覚えた合図を外す"""
-        if not isinstance(token, str):
-            return
-        with self._lock:
-            session = self._sessions.get(token)
-            if session is not None:
-                session.calls.discard(gone)
 
     def _track(self, session: Session, gone: threading.Event) -> None:
         """通す呼び出しを覚える 錠の中で呼ぶ 切った後なら合図をすぐ立てる"""

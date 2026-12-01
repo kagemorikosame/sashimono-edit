@@ -1045,7 +1045,6 @@ class RemoteService:
             )
         finally:
             _CALLER.reset(token)
-            self._clients.release(session, gone)
         if gone.is_set() and reply.ok:
             # 読み終えた後に接続を切られた（許しを取り消した・設定を切った） 切った接続へ作品の
             # 中身を返さない 編集はブリッジが動かす前に同じ合図で断っている

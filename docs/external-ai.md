@@ -37,7 +37,7 @@ Sashimono Edit で開いている作品を読み、取り消せる編集をし�
 
 ## 2. Claude Code に繋ぐ
 
-設定の窓の「Claude Code に繋ぐ」の 1 行を、PowerShell に貼って実行する（Git Bash でも同じ コマンドプロンプトは単一引用符を解さないので使えない）
+設定の窓の「Claude Code に繋ぐ」の 1 行を、PowerShell に貼って実行する（場所の書き方は PowerShell の物なので、コマンドプロンプトと Git Bash では使えない）
 
 ```
 claude mcp add --scope user sashimono '--' 'C:\Program Files\Sashimono Edit\Sashimono.exe' --mcp

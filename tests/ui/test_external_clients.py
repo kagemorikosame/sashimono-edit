@@ -409,23 +409,29 @@ def test_the_claude_line_reaches_claude_as_written_from_powershell() -> None:
     登録される 素の -- を台本（claude.ps1）が落とすと --mcp を Claude Code が自分の引数と読む
     （PR #568 の指摘） 台本と同じ受け方の関数で、届いた引数を確かめる
     """
+    import base64
     import subprocess
 
-    exe = "C:\\Edit;Portable $HOME\\it's\\Sashimono.exe"
+    # ‘ ’ も PowerShell は単一引用符と読む（PR #568 の 2 回目の指摘） 文字の番号で受け取り、
+    # 端末の文字コードに左右されずに比べる
+    exe = "C:\\Edit;Portable $HOME\\it's O\u2019Brien\u2018\\Sashimono.exe"
     line = claude_code_command([exe, "--mcp"])
-    script = "function claude { [Console]::Out.Write(($args -join '|')) }\n" + line + "\n"
+    script = (
+        "function claude { [Console]::Out.Write((($args -join '|').ToCharArray() | "
+        "ForEach-Object { [int]$_ }) -join ',') }\n" + line + "\n"
+    )
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
     completed = subprocess.run(
-        ["powershell", "-NoProfile", "-NonInteractive", "-Command", "-"],
-        input=script,
+        ["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
         capture_output=True,
         text=True,
         timeout=120,
         check=False,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
-    assert completed.stdout.strip() == "|".join(
-        ["mcp", "add", "--scope", "user", "sashimono", "--", exe, "--mcp"]
-    ), completed.stderr
+    expected = "|".join(["mcp", "add", "--scope", "user", "sashimono", "--", exe, "--mcp"])
+    received = "".join(chr(int(code)) for code in completed.stdout.strip().split(",") if code)
+    assert received == expected, completed.stderr
 
 
 def test_the_connect_window_defaults_to_refusing(qt_application: QApplication) -> None:

@@ -44,22 +44,26 @@ def mcp_command(*, frozen: bool | None = None, executable: str | None = None) ->
     return [program, "-m", "sashimono", "--mcp"]
 
 
-#: 包まずに PowerShell と bash へ渡せる文字 これ以外を含む引数は単一引用符で包む
+#: 包まずに PowerShell へ渡せる文字 これ以外を含む引数は単一引用符で包む
 _PLAIN = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.:\\/")
+#: PowerShell が単一引用符として読む文字（ASCII の ' と ‘ ’ ‚ ‛） どれも 2 つ重ねて文字にする
+#: ASCII の物だけ重ねると、O’Brien のような場所で文字列がそこで終わる
+#: （PR #568 の CodeRabbit の指摘）
+_SINGLE_QUOTES = frozenset("'‘’‚‛")
 
 
 def _quoted(argument: str) -> str:
-    """PowerShell（と bash）で文字どおりに 1 つの引数として届く書き方
+    """PowerShell で文字どおりに 1 つの引数として届く書き方
 
-    単一引用符で包み、中の単一引用符は 2 つ重ねる 二重引用符で包むと ``$HOME`` のような所を
-    PowerShell が展開し、包まないと ``;`` で文が切れる（PR #568 の CodeRabbit の指摘
-    2026-12-01 に PowerShell 5.1 で、``;`` ``$`` ``'`` と空白を含む場所が exe と台本の両方へ
-    そのまま届くことを確かめた） コマンドプロンプトは単一引用符を解さないので、案内は
-    PowerShell に貼る形にする
+    単一引用符で包み、中の単一引用符（‘ ’ ‚ ‛ も）は 2 つ重ねる 二重引用符で包むと ``$HOME`` の
+    ような所を PowerShell が展開し、包まないと ``;`` で文が切れる（PR #568 の CodeRabbit の指摘
+    2026-12-01 に PowerShell 5.1 で、``;`` ``$`` ``'`` ``’`` と空白を含む場所が台本へそのまま届く
+    ことを確かめた） 重ねる書き方は PowerShell だけの物で、コマンドプロンプトと Git Bash では
+    違う文字が届くので、案内は PowerShell に貼る形に限る
     """
     if argument and all(character in _PLAIN for character in argument):
         return argument
-    return "'" + argument.replace("'", "''") + "'"
+    return "'" + "".join(c + c if c in _SINGLE_QUOTES else c for c in argument) + "'"
 
 
 def claude_code_command(command: Sequence[str]) -> str:
@@ -71,8 +75,8 @@ def claude_code_command(command: Sequence[str]) -> str:
 
     ``--`` は単一引用符で包む npm で入れた Claude Code の入口は PowerShell の台本
     （``claude.ps1``）で、PowerShell は台本へ渡す素の ``--`` を落とす 落ちると後ろの ``--mcp`` を
-    Claude Code が自分の引数として読み、登録に失敗する 包んだ物は PowerShell と bash で ``--``
-    として届く（2026-11-30 と 12-01 に PowerShell 5.1 で確かめた）
+    Claude Code が自分の引数として読み、登録に失敗する 包んだ物は PowerShell で ``--`` として
+    届く（2026-11-30 と 12-01 に PowerShell 5.1 で確かめた）
     """
     program, *arguments = command
     parts = ["claude", "mcp", "add", "--scope", "user", SERVER_KEY, "'--'", _quoted(program)]

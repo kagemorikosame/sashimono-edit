@@ -1722,10 +1722,18 @@ class ChatPanel(QWidget):
         """外の AI の接続の帳面 設定画面と試験が読む"""
         return self._clients
 
-    def _check_external_connect(self) -> None:
-        """外の AI の接続を許すかの問いがあれば、窓を出して答える 「次からも」は設定へ覚える"""
+    def flush_external_clients(self) -> None:
+        """「次からも」と許して、まだ設定へ書いていない名乗りを今すぐ知らせる
+
+        主の窓が設定の窓の OK を当てる前に呼ぶ 見張りの時計を待つと、その間に押した OK が
+        許したばかりの名乗りを知らないまま設定を書く
+        """
         for name, stamp in self._clients.take_remembered():
             self.external_client_remembered.emit(name, stamp)
+
+    def _check_external_connect(self) -> None:
+        """外の AI の接続を許すかの問いがあれば、窓を出して答える 「次からも」は設定へ覚える"""
+        self.flush_external_clients()
         for note in self._clients.take_notes():
             self._note(note)
             self.status_message.emit(note)

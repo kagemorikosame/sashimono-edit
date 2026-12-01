@@ -214,6 +214,17 @@ def test_cutting_a_connection_stops_only_its_admitted_calls() -> None:
     book.set_remembered([("claude", "t")])
     assert first_call.is_set()
     assert not second_call.is_set()
-    book.release(second.token, second_call)
-    book.end_all()
-    assert not second_call.is_set()
+
+
+def test_a_name_not_yet_written_to_the_settings_is_not_revoked() -> None:
+    """「次からも」と許して画面が設定へ書く前に設定の窓の OK が来ると、その名乗りを取り消しと
+    読んで忘れ、繋がっている接続も切る（PR #568 の 2 回目の指摘）
+    """
+    book = _AnsweringBook(ConnectAnswer.ALWAYS)
+    session = _session(book, "codex")
+    call = threading.Event()
+    assert book.admit(session.token, call, time.monotonic() + 5) is None
+    book.set_remembered([])
+    assert not call.is_set()
+    assert dict(book.remembered) == {"codex": session.started}
+    assert book.take_remembered() == [("codex", session.started)]

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import json
 import re
 import threading
 import uuid
@@ -939,3 +940,26 @@ def test_a_failed_wait_is_not_taken_for_a_cancel(monkeypatch: pytest.MonkeyPatch
         pipe._overlapped_io(0, pending, None, stop.event)
     assert not isinstance(caught.value, pipe.CancelledError)
     assert "待つの" in str(caught.value)
+
+
+def test_an_answer_is_not_sent_when_the_call_was_cut_after_it_was_made() -> None:
+    """答えを作った後・送る前に接続を切った（外の AI の許しを取り消した #561）のに送ると、取り消した
+    接続へ作品の中身が届く（PR #568 の CodeRabbit の指摘）
+    """
+
+    def answer(message: dict[str, Any]) -> dict[str, Any]:
+        gone = pipe.connection_closed()
+        assert gone is not None
+        made = reply_ok({"secret": "作品の中身"})
+        gone.set()  # 作った後に切られた
+        return made
+
+    server = PipeServer(answer, name=_name())
+    server.start()
+    try:
+        got = pipe.request({"method": "x"}, name=server.name)
+    finally:
+        server.stop()
+    # 中身の代わりに断りが届く（外の AI は訳を本人へ伝えられる）
+    assert "secret" not in json.dumps(got, ensure_ascii=False)
+    assert got["error"]["kind"] == "closed"

@@ -67,6 +67,9 @@ _ERROR_CODES = {
     "invalid": INVALID_PARAMS,
     "method": METHOD_NOT_FOUND,
     "busy": UNAVAILABLE,
+    # アプリが接続を切った（許しを取り消した #561） 道具の失敗として外の AI へ訳を返す 名乗り直して
+    # 呼び直すと、取り消した後に同じ編集をもう 1 度頼むことになる
+    "closed": UNAVAILABLE,
     "session": -32003,
 }
 
@@ -96,10 +99,23 @@ class PipeBackend:
         self._session: str | None = None
         self._attach_stop: Cancel | None = None
         self._session_lock = threading.Lock()
+        #: 名乗り直しを 1 つずつにする 並べて呼んだ道具がそれぞれ名乗り直すと、後の名乗り直しが
+        #: 先に張った 1 本を閉じ、先の呼び出しが使う新しい接続まで切る（PR #568 の Codex の指摘）
+        self._connect_lock = threading.Lock()
 
     def hello(self, client: dict[str, str]) -> None:
         self._client = {**client, "pid": os.getpid()}
-        self._connect()
+        with self._connect_lock:
+            self._connect()
+
+    def _reconnect(self, used: str | None) -> None:
+        """札が古いと断られた 名乗り直す ほかの呼び出しが先に名乗り直していれば、その札を使う"""
+        with self._connect_lock:
+            with self._session_lock:
+                current = self._session
+            if current is not None and current != used:
+                return
+            self._connect()
 
     def close(self) -> None:
         """開けたままのパイプを閉じる アプリはこの接続が終わったと見る"""
@@ -179,14 +195,15 @@ class PipeBackend:
                     self._early.remove(call_id)
                     stop.set()
         try:
+            params = self._call_params(name, arguments)
             try:
-                result = self._ask("tools/call", self._call_params(name, arguments), stop)
+                result = self._ask("tools/call", params, stop)
             except BackendError as exc:
                 if exc.code != _SESSION_LOST:
                     raise
                 # 札が古い（アプリを起動し直した・設定を切って入れ直した・許しを取り消した）
                 # 名乗り直して 1 度だけ呼び直す 許していなければ、アプリが窓で尋ね直す
-                self._connect()
+                self._reconnect(params.get("session"))
                 result = self._ask("tools/call", self._call_params(name, arguments), stop)
         except CancelledError as exc:
             # 外の AI が取り消した 答えは書かれない（McpServer が捨てる）が、形は道具の失敗にする

@@ -1767,7 +1767,7 @@ class PreferencesDialog(QDialog):
         self.claude_setup.setReadOnly(True)
         self.claude_setup.setCursorPosition(0)
         self.claude_setup.setToolTip(
-            "PowerShell（Git Bash でも同じ コマンドプロンプトは不可）にそのまま貼って実行する"
+            "PowerShell にそのまま貼って実行する（コマンドプロンプトと Git Bash では使えない）"
             " Claude Code を"
             "起動し直すと道具が見える 繋がるのはこのアプリを起動して、上の「外の AI からの"
             "接続を受け付ける」を入れている間だけ"

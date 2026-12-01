@@ -353,8 +353,8 @@ def test_revoking_the_connection_stops_a_call_waiting_for_the_window(outside: Ou
     assert "切れました" in approval.reason
     assert approval.allow() is False
     worker.join(GUARD)
-    result = box["answer"]["result"]
-    assert result["isError"] is True
+    # 作品の中身ではなく断りが届く（作った後に切ったので、受け口が断りに替える）
+    assert _refusal_text(box["answer"])
     assert _snapshot(outside.host) == before
 
 
@@ -394,10 +394,22 @@ def test_revoking_stops_an_auto_approved_edit_waiting_for_the_app_ai(outside: Ou
         worker.join(GUARD)
     finally:
         outside.bridge.order.set_inside_working(False)
-    assert box["answer"]["result"]["isError"] is True
     # 待つ長さを過ぎた断り（作業中です）ではなく、切ったことの断り
-    assert "切れた" in _text(box["answer"]["result"])
+    refusal = _refusal_text(box["answer"])
+    assert "切" in refusal
+    assert "作業中" not in refusal
     assert _snapshot(outside.host) == before
+
+
+def _refusal_text(answer: dict[str, Any]) -> str:
+    """パイプの答えが断りなら、その文 道具の失敗（isError）でも、受け口の断り（error）でもよい"""
+    if answer.get("ok") is True:
+        result = answer["result"]
+        assert result["isError"] is True, result
+        return _text(result)
+    error = answer["error"]
+    assert error["kind"] == "closed", error
+    return str(error["message"])
 
 
 class _CancelAfterAsking(io.BytesIO):

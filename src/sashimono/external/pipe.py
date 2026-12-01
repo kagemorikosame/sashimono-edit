@@ -841,7 +841,7 @@ class PipeServer:
             # この間で止めるための口
             self._after_check()
             try:
-                answer = self._answer_watching(handle, message, answer_with)
+                answer, gone = self._answer_watching(handle, message, answer_with)
                 if self._stopped.is_set() or generation != self._generation:
                     # 答えを作る間に止めた（設定を切った） 切った後に作品の中身を外へ出さない
                     return
@@ -857,6 +857,12 @@ class PipeServer:
                     handle, reply_error("internal", f"Sashimono Edit の中で失敗しました: {exc}")
                 )
                 raise
+            if gone.is_set():
+                # 答えを作り終えた後に、相手が切れたか、アプリがこの接続を切った（外の AI の
+                # 許しを取り消した #561） 送る直前にもう 1 度見て、作った答えの代わりに断りを送る
+                # 作った後に取り消した接続へ作品の中身を送らない（PR #568 の CodeRabbit の指摘）
+                # 相手が切れていたなら、どのみち届かない
+                answer = reply_error("closed", CUT_MESSAGE)
             self._answer(handle, answer)
         finally:
             _CloseHandle(handle)
@@ -869,9 +875,9 @@ class PipeServer:
         handle: int,
         message: dict[str, Any],
         answer_with: Callable[[dict[str, Any]], dict[str, Any]],
-    ) -> dict[str, Any]:
+    ) -> tuple[dict[str, Any], threading.Event]:
         """``answer_with`` を呼ぶ 呼んでいる間、相手が切れたら :func:`connection_closed` の
-        合図を立てる
+        合図を立てる 答えと、その合図を返す（送る直前にもう 1 度見る）
 
         外の AI の編集（#560）は、本人が許可の窓に答えるまで待つ その間に外の AI が終わったり
         時間切れで諦めたりしたら、許可されても編集してはいけない（頼んだ相手はもう結果を
@@ -908,7 +914,7 @@ class PipeServer:
             # 読みを出せずに終わった（すでに切れていた）なら、待ち終えた時には切れた合図も立っている
             if not ready.wait(WATCH_READY_TIMEOUT):
                 raise _WatchSetupError("切れたかの見張りが始まらないので、頼みを動かしませんでした")
-            return answer_with(message)
+            return answer_with(message), gone
         finally:
             _CONNECTION.reset(token)
             _SetEvent(finished)
@@ -1133,6 +1139,12 @@ def request(
     finally:
         _CloseHandle(handle)
 
+
+#: 答えを作った後にアプリが接続を切ったときに、作った答えの代わりに送る断り
+CUT_MESSAGE = (
+    "Sashimono Edit がこの接続を切りました（外の AI の許しを取り消したか、設定を切りました）"
+    " 結果は返しません"
+)
 
 CANCELLED_MESSAGE = "外の AI が問いを取り消したので、答えを待たずに接続を閉じました"
 
