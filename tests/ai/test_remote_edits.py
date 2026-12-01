@@ -16,7 +16,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -31,6 +31,7 @@ from sashimono.ai.remote import (
     HELD_BACK,
     PATH_ARGUMENTS,
     REOPENED_REFUSAL,
+    SCENE_CHANGED_REFUSAL,
     SHELF_EDITS,
     Caller,
     EditOrder,
@@ -413,6 +414,49 @@ def test_a_change_while_waiting_refuses_the_edit(outside: Outside) -> None:
     assert document.history_labels == (RenameProject("x").label,)
 
 
+def test_a_scene_switch_while_waiting_refuses_the_edit(outside: Outside) -> None:
+    """許可を待つ間に開いているシーンが切り替わったのに動かすと、本人が許した所と別のシーンへ
+    編集が入る（PR #566 の CodeRabbit の指摘）
+    """
+
+    def switch_then_allow(approval: Approval) -> bool:
+        # 窓を出している間に本人が別のシーンを開いた形
+        outside.host.scene = cast(Any, "別のシーン")
+        return True
+
+    outside.screen.approve = switch_then_allow
+    before = outside.host.document.history_labels
+    result = outside.call("add_text", {"text": "前のシーンへ", "at_frame": 0})
+    outside.host.scene = None
+    assert result["isError"] is True
+    assert _text(result) == SCENE_CHANGED_REFUSAL
+    assert outside.host.document.history_labels == before
+
+
+def test_an_app_ai_that_ends_after_the_deadline_still_refuses(outside: Outside) -> None:
+    """締め切りの後に手が空いた頼みを通すと、自動で承認のときは窓も出ずに、外の AI が諦めた後に
+    作品が変わる 締め切りを手が空いたかより先に見る（PR #566 の CodeRabbit の指摘）
+    """
+    seconds = 0.3
+
+    class LateOrder(EditOrder):
+        def wait_idle(self, timeout: float) -> bool:
+            # 締め切りを過ぎてから手が空いた形
+            time.sleep(seconds + 0.2)
+            return True
+
+    order = LateOrder()
+    order.set_inside_working(True)
+    outside.bridge.order = order
+    outside.bridge.wait_seconds = seconds
+    outside.bridge.auto_approve = True
+    before = _snapshot(outside.host)
+    result = outside.call("add_text", {"text": "遅れた", "at_frame": 0})
+    assert result["isError"] is True
+    assert "作業中です" in _text(result)
+    assert _snapshot(outside.host) == before
+
+
 def test_answers_after_the_caller_left_are_not_kept() -> None:
     """切れた後に押された答えを受けると、画面が「アプリを閉じるまで送る」を覚え、次の外の接続へ
     尋ねずに送る 許しも、相手の居ない所で作品を変える（PR #566 の CodeRabbit の指摘）
@@ -427,19 +471,49 @@ def test_answers_after_the_caller_left_are_not_kept() -> None:
     assert "切れました" in approval.reason
 
 
-def test_a_stuck_screen_job_still_returns(host: FakeHost) -> None:
+def test_a_stuck_screen_job_still_returns(host: FakeHost, monkeypatch: pytest.MonkeyPatch) -> None:
     """画面が仕事を動かし始めた後に止まったら期限なく待つと、素材の読み取りが止まっただけで外の
     呼び出しが返らない 待ち切れないときは、作品が変わりうると書いて返す（PR #566 の CodeRabbit）
     """
+    from sashimono.ai import bridge as bridge_module
+
     bridge = ExternalBridge(host)
-    bridge.call_timeout = 0.2
     release = threading.Event()
     started = threading.Event()
+    claimed = threading.Event()
+
+    class Done(threading.Event):
+        """仕事の終わりの合図 1 回目の待ちは、画面が仕事を拾い終えてから時間切れにする
+
+        秒で区切ると、画面のスレッドが拾う前に 1 回目の待ちが切れ、拾う前の諦めの道を通る
+        （PR #566 の CodeRabbit の指摘） 順を合図で決める
+        """
+
+        waits = 0
+
+        def wait(self, timeout: float | None = None) -> bool:
+            self.waits += 1
+            if self.waits == 1:
+                wait_until(claimed.is_set, "画面が仕事を拾う")
+                return False
+            # 2 回目は、仕事が止まったまま時間切れにする
+            return False
+
+    class Work(bridge_module._Work):
+        def claim(self) -> bool:
+            taken = super().claim()
+            claimed.set()
+            return taken
 
     def stuck() -> None:
         started.set()
         release.wait()
 
+    def make(run: Any) -> Any:
+        return Work(run=run, done=Done())
+
+    # 仕事の合図を差し替える
+    monkeypatch.setattr(bridge_module, "_Work", make)
     pumping = threading.Thread(target=lambda: wait_until(started.is_set, "仕事", step=bridge.pump))
     pumping.start()
     try:

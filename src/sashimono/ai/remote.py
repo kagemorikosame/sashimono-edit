@@ -519,10 +519,12 @@ class _GuardedHost:
     def probe(self, path: Path) -> object:
         try:
             # 開くのはこの場所そのもの 相対なら作業中のフォルダから開くので、そこから解いて見る
-            checked_place(self._host, str(Path(path).absolute()))
+            resolved = checked_place(self._host, str(Path(path).absolute()))
         except ToolError as exc:
             raise _OutsidePlace(str(exc)) from None
-        return self._host.probe(path)
+        # 確かめて解いた場所を開く 渡された書き方のまま開くと、確かめた後にリンクを差し替え
+        # られたとき、確かめた物と別のファイルを開く（PR #566 の CodeRabbit の指摘）
+        return self._host.probe(resolved)
 
     def apply_commands(self, commands: list[Command], label: str) -> None:
         """当てる前に、試しに当てた作品が新しく指すファイルを範囲で見る 外なら当てない
@@ -652,7 +654,7 @@ class _Call:
     #: アプリの中の AI を待ち終えた時の作品と取り消しの履歴 許可と送ってよいかを待つ間に、
     #: 別の編集（自動で承認にした別の外の頼みなど）が作品を変えたら、許した時と違う作品を
     #: 編集することになるので断る 差し替えの回数は段を積んでも変わらない（PR #566 の CodeRabbit）
-    basis: tuple[object, tuple[str, ...]] | None = None
+    basis: tuple[object, tuple[str, ...], object] | None = None
 
 
 _STATE: ContextVar[_Call | None] = ContextVar("external_call", default=None)
@@ -665,6 +667,10 @@ REOPENED_REFUSAL = (
 CHANGED_REFUSAL = (
     "待つ間に作品が変わった（別の編集か取り消しが入った）ので、編集していません"
     " 今の作品を読み直してから頼み直してください"
+)
+SCENE_CHANGED_REFUSAL = (
+    "待つ間に開いているシーンが切り替わったので、編集していません"
+    " 今開いているシーンを読み直してから頼み直してください"
 )
 INSIDE_STARTED_REFUSAL = (
     "アプリの中で別の編集（アプリの中の AI アシスタントの指示か、本人の操作）の途中だったので、"
@@ -715,7 +721,10 @@ class ExternalBridge(EditorBridge):
                 self._wait_inside(state)
                 # 待ち終えた所の作品と履歴を覚える アプリの中の AI を待つ前に覚えると、待った
                 # 結果（その AI の編集）で必ず断ることになる
-                basis = self.call(lambda: (document.project, document.history_labels))
+                # 開いているシーンも覚える 待つ間に切り替わると、許した所と別のシーンへ入る
+                basis = self.call(
+                    lambda: (document.project, document.history_labels, self._host.active_scene)
+                )
                 assert isinstance(basis, tuple)
                 state = replace(state, basis=basis)
                 _STATE.set(state)
@@ -724,17 +733,27 @@ class ExternalBridge(EditorBridge):
             _STATE.reset(token)
 
     def _wait_inside(self, state: _Call) -> None:
-        """アプリの中の AI が応え終えるのを待つ 待ち切れなければ断る（作品は変えない）"""
-        while not self.order.wait_idle(min(WAIT_SLICE, state.deadline - time.monotonic())):
+        """アプリの中の AI が応え終えるのを待つ 待ち切れなければ断る（作品は変えない）
+
+        締め切りは手が空いたかより先に見て、空いた後にももう 1 度見る 締め切りの後に空いた
+        頼みを通すと、自動で承認のときは窓も出ずに、外の AI が諦めた後に作品が変わる
+        （PR #566 の CodeRabbit の指摘）
+        """
+        while True:
             if state.caller.gone.is_set():
                 raise ToolError(GONE_REFUSAL)
             if self._cancel.is_set():
                 raise ToolError("中断されました")
-            if time.monotonic() >= state.deadline:
+            remaining = state.deadline - time.monotonic()
+            if remaining <= 0:
                 raise ToolError(
                     f"アプリの中の AI アシスタントが作業中です {_seconds(state.seconds)}待っても"
                     "終わらなかったので、編集していません 終わってから頼み直してください"
                 )
+            if self.order.wait_idle(min(WAIT_SLICE, remaining)) and (
+                time.monotonic() < state.deadline
+            ):
+                return
 
     def _origin(self) -> tuple[str, float | None]:
         state = _STATE.get()
@@ -815,6 +834,10 @@ class ExternalBridge(EditorBridge):
             document.project is not basis[0] or document.history_labels != basis[1]
         ):
             raise ToolError(CHANGED_REFUSAL)
+        if basis is not None and host.active_scene != basis[2]:
+            # 許した時と別のシーンが開いている そのまま動かすと、許した所と別のシーンへ入る
+            # （PR #566 の CodeRabbit の指摘）
+            raise ToolError(SCENE_CHANGED_REFUSAL)
         if document.in_checkpoint:
             # 待つ間にアプリの中の AI へ指示が送られたか、本人がドラッグなどで段を開いている
             # その段の中で動かすと、外の編集がその段の取り消しに混ざり、出し所の名前も付かない
@@ -838,6 +861,9 @@ class ExternalBridge(EditorBridge):
         ):
             try:
                 try:
+                    # 場所の確かめの間に切れていれば、編集を始めずに断る（段ごと戻す）
+                    if state.caller.gone.is_set():
+                        raise ToolError(GONE_REFUSAL)
                     result = operation.start(cast(EditorHost, tool_host), arguments)
                 except _OutsidePlace as exc:
                     # 開く前に止めた 段ごと戻して断る（素材を 1 つ落として続けると、外の AI は

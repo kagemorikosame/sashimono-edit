@@ -134,6 +134,9 @@ class ExternalApprovalDialog(QDialog):
         # （許す所 :meth:`Approval.allow` でも断る）
         deadline = self._approval.deadline
         if allowed and deadline is not None and self._clock() >= deadline:
+            # 時間切れの訳を先に付ける 付けずに閉じると、画面が「許可しませんでした」と外の AI へ
+            # 返す（PR #566 の CodeRabbit の指摘）
+            self._approval.deny("締め切りを過ぎてから許可が押されました")
             self.reject()
             return
         self.allowed = allowed

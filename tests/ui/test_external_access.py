@@ -857,6 +857,15 @@ def test_a_window_that_runs_out_says_so(qt_application: QApplication) -> None:
         dialog.tick()
         assert approval.done.is_set() and not approval.allowed
         assert "締め切り" in approval.reason
+        # 次の時計より前に「許可する」が押されたときも、時間切れの訳を残す
+        late = Approval(tool="add_text", summary="", arguments={}, deadline=110.0)
+        pressed = ExternalApprovalDialog(late, clock=lambda: now[0])
+        try:
+            pressed.allow.click()
+            assert late.done.is_set() and not late.allowed
+            assert "締め切り" in late.reason
+        finally:
+            pressed.deleteLater()
         request.deadline = time.monotonic() - 1
         consent.tick()
         assert request.done.is_set() and request.answer is None

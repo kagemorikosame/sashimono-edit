@@ -116,7 +116,12 @@ class PipeBackend:
         params = {"name": name, "arguments": arguments, "client": self._client}
         stop: Cancel | None = None
         if call_id is not None:
-            stop = Cancel()
+            try:
+                stop = Cancel()
+            except PipeError as exc:
+                # アプリへ送る前の失敗 道具の失敗として返し、call_id の無い呼び出しと形をそろえる
+                # 投げると JSON-RPC の中の誤りになり、AI が訳を読めない（PR #566 の CodeRabbit）
+                return {"content": [{"type": "text", "text": str(exc)}], "isError": True}
             with self._cancels_lock:
                 self._cancels[call_id] = stop
                 if call_id in self._early:

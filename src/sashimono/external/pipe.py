@@ -103,6 +103,19 @@ class _StoppedError(Exception):
     """受け口を止めた 待っている読み書きをやめる"""
 
 
+class _WatchSetupError(PipeError):
+    """1 通の相手が切れたかの見張りを始められない 頼みは動かさずに断る
+
+    答えを作る所（``answer_with``）が投げた :class:`PipeError` と分ける 同じに受けると、
+    作りの誤りが見張れなかった訳として返り、記録の係へ届かない（PR #566 の CodeRabbit）
+    """
+
+
+#: 見張りが読みを出し終えるのを待つ上限（秒） 見張りのスレッドはすぐ読みを出すので、これを
+#: 越えるのは機械が止まりかけているとき 待ち続けると、受け口の 1 本を塞いだままになる
+WATCH_READY_TIMEOUT = 5.0
+
+
 #: いま答えている 1 通の相手が切れた合図 :class:`PipeServer` が ``handle`` を呼ぶ間だけ立てる
 #: 受け口の形（``handle`` の引数）を変えずに、待つ側（許可の窓 #560）へ渡すため
 _CONNECTION: ContextVar[threading.Event | None] = ContextVar("pipe_connection", default=None)
@@ -829,8 +842,9 @@ class PipeServer:
                 if self._stopped.is_set() or generation != self._generation:
                     # 答えを作る間に止めた（設定を切った） 切った後に作品の中身を外へ出さない
                     return
-            except PipeError as exc:
-                # 切れたかを見張れない（合図を作れない） 動かさずに訳を返す 作りの誤りではない
+            except _WatchSetupError as exc:
+                # 切れたかを見張れない（合図を作れない・見張りが始まらない） 動かさずに訳を返す
+                # 作りの誤りではない 答えを作る所が投げた物はここで受けず、下で答えてから記録へ回す
                 self._answer(handle, reply_error("internal", str(exc)))
                 return
             except Exception as exc:
@@ -866,14 +880,15 @@ class PipeServer:
         # 合図が立たず、許した編集が相手の居ない所で動く（PR #566 の CodeRabbit の指摘）
         finished = _CreateEventW(None, True, False, None)
         if not finished:
-            raise _fail("切れたかを見張る合図を作るの")
+            raise _WatchSetupError(str(_fail("切れたかを見張る合図を作るの")))
         event = _CreateEventW(None, True, False, None)
         if not event:
             _CloseHandle(finished)
-            raise _fail("切れたかを見張る合図を作るの")
+            raise _WatchSetupError(str(_fail("切れたかを見張る合図を作るの")))
+        ready = threading.Event()
         watcher = threading.Thread(
             target=self._watch,
-            args=(handle, gone, finished, event),
+            args=(handle, gone, finished, event, ready),
             name="sashimono-mcp-watch",
             daemon=True,
         )
@@ -885,6 +900,11 @@ class PipeServer:
             raise
         token = _CONNECTION.set(gone)
         try:
+            # 見張りが読みを出し終えるのを待ってから答えを作る 待たずに作ると、送ってすぐ切った
+            # 相手の切れを見張りが拾う前に、自動で承認の編集が動く（PR #566 の CodeRabbit の指摘）
+            # 読みを出せずに終わった（すでに切れていた）なら、待ち終えた時には切れた合図も立っている
+            if not ready.wait(WATCH_READY_TIMEOUT):
+                raise _WatchSetupError("切れたかの見張りが始まらないので、頼みを動かしませんでした")
             return answer_with(message)
         finally:
             _CONNECTION.reset(token)
@@ -892,9 +912,17 @@ class PipeServer:
             watcher.join()
             _CloseHandle(finished)
 
-    def _watch(self, handle: int, gone: threading.Event, finished: int, event: int) -> None:
+    def _watch(
+        self,
+        handle: int,
+        gone: threading.Event,
+        finished: int,
+        event: int,
+        ready: threading.Event,
+    ) -> None:
         """相手が閉じるか、受け口を止めたら ``gone`` を立てる ``finished`` が立ったらやめる
 
+        読みを出し終えたら ``ready`` を立てる（すぐに切れが分かったときは ``gone`` を先に立てる）
         見張れなくなったとき（相手が決まりの外で何かを送った・待つのに失敗した）も ``gone`` を
         立てる 見張れないまま答えを作ると、相手が切れても気付けない
         """
@@ -911,6 +939,7 @@ class PipeServer:
             if _last_error() != _ERROR_IO_PENDING:
                 gone.set()
                 return
+            ready.set()
             handles = (_HANDLE * 3)(event, finished, self._stop_event)
             waited = _WaitForMultipleObjects(3, handles, False, _INFINITE)
             if waited != _WAIT_OBJECT_0:
@@ -927,6 +956,8 @@ class PipeServer:
             if not _GetOverlappedResult(handle, pointer, ctypes.byref(done), False):
                 gone.set()
         finally:
+            # どの終わり方でも待つ側を放す（切れたと分かったときは gone を立てた後）
+            ready.set()
             _CloseHandle(event)
 
     def _answer(self, handle: int, answer: dict[str, Any]) -> None:
