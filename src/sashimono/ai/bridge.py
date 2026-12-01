@@ -96,6 +96,27 @@ class _Work:
     done: threading.Event = field(default_factory=threading.Event)
     result: object = None
     error: BaseException | None = None
+    #: 画面のスレッドが拾ったか、待つ側が諦めたか 先に決まった方だけを残す
+    #: 待つ側が時間切れで断った仕事を後で画面が動かすと、断ったと返した編集が作品に入る
+    #: （PR #566 の Codex の指摘）
+    _state: str = ""
+    _lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def claim(self) -> bool:
+        """画面のスレッドが動かす 待つ側がもう諦めていれば偽"""
+        with self._lock:
+            if self._state:
+                return False
+            self._state = "running"
+            return True
+
+    def abandon(self) -> bool:
+        """待つ側が諦める 画面のスレッドがもう動かし始めていれば偽（終わりを待つ）"""
+        with self._lock:
+            if self._state:
+                return False
+            self._state = "abandoned"
+            return True
 
 
 @dataclass(frozen=True, slots=True)
@@ -615,7 +636,12 @@ class EditorBridge:
         self._work.put(item)
         timeout = CALL_TIMEOUT if self.call_timeout is None else self.call_timeout
         if not item.done.wait(timeout):
-            raise ToolError("編集画面が応答しません（重い処理の最中かもしれません）")
+            if item.abandon():
+                # 積んだ仕事は拾われても動かない 断ったと返した後に作品が変わらないように
+                raise ToolError("編集画面が応答しません（重い処理の最中かもしれません）")
+            # 画面のスレッドがちょうど動かし始めていた 動いた結果を返す（断ったと返すと、
+            # 変わった作品と答えが食い違う）
+            item.done.wait()
         if item.error is not None:
             raise item.error
         return item.result
@@ -1188,6 +1214,9 @@ class EditorBridge:
                 # 描きかけの続き（最後の 1 コマと PNG）が中断の後に描き上がり、AI へ返る
                 item.error = ToolError("中断されました")
                 item.done.set()
+                continue
+            if not item.claim():
+                # 待つ側が時間切れで諦めた仕事 動かさない
                 continue
             try:
                 item.result = item.run()

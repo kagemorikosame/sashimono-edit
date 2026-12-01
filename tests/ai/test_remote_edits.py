@@ -54,6 +54,7 @@ from sashimono.external import pipe
 from sashimono.external.mcp import McpServer
 from sashimono.external.relay import PipeBackend
 from tests.ai.conftest import FakeHost
+from tests.ai.test_look_tools import _EXO_IMAGE
 from tests.ai.test_remote import _call, _snapshot
 from tests.waiting import wait_until
 
@@ -619,6 +620,88 @@ def test_the_tool_opens_the_place_that_was_checked(outside: Outside, tmp_path: P
     result = outside.call("import_media", {"paths": [written], "pool_only": True})
     assert result["isError"] is False, result
     assert outside.host.probed == [inside.resolve()]
+
+
+def _object_file(folder: Path, picture: str) -> Path:
+    """``picture`` を指す AviUtl のオブジェクトのファイルを ``folder`` に置く"""
+    source = folder / "素材つき.exo"
+    source.write_text(_EXO_IMAGE.format(path=picture), encoding="utf-8")
+    return source
+
+
+@pytest.mark.parametrize("written", ["absolute", "relative"])
+def test_an_object_file_pointing_outside_is_refused_before_opening(
+    outside: Outside, tmp_path: Path, written: str
+) -> None:
+    """範囲の中のオブジェクトのファイルが範囲の外の素材を指していると、動かした後の確かめより
+    先に道具がその素材を開き、外の AI が範囲の外のファイルを読める（PR #566 の Codex の指摘 P1）
+    """
+    outside.bridge.auto_approve = True
+    project_folder = tmp_path / "作品"
+    project_folder.mkdir()
+    outside.host.saved_at = project_folder / "作品.sme"
+    secret = tmp_path / "外" / "絵.png"
+    secret.parent.mkdir()
+    secret.write_bytes(b"")
+    picture = str(secret) if written == "absolute" else "..\\外\\絵.png"
+    source = _object_file(project_folder, picture)
+    before = _snapshot(outside.host)
+    result = outside.call("import_objects", {"path": str(source)})
+    assert result["isError"] is True
+    assert "外の素材を指している" in _text(result)
+    # 開かれたかは開く口（probe）の記録で数える
+    assert outside.host.probed == []
+    assert _snapshot(outside.host) == before
+
+
+def test_the_open_guard_catches_other_ways_of_finding_the_picture(
+    outside: Outside, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """中の場所の解き方が確かめと違う道（作業中のフォルダから探す）で範囲の外の素材に当たっても、
+    開く直前に止めて操作ごと断る 素材を 1 つ落として続けると、範囲の外を何度でも試せる
+    """
+    outside.bridge.auto_approve = True
+    project_folder = tmp_path / "作品"
+    project_folder.mkdir()
+    outside.host.saved_at = project_folder / "作品.sme"
+    current = tmp_path / "カレント"
+    current.mkdir()
+    (current / "絵2.png").write_bytes(b"")
+    monkeypatch.chdir(current)
+    source = _object_file(project_folder, "絵2.png")
+    before = _snapshot(outside.host)
+    result = outside.call("import_objects", {"path": str(source)})
+    assert result["isError"] is True
+    assert "外のファイルは使えません" in _text(result)
+    assert outside.host.probed == []
+    assert _snapshot(outside.host) == before
+
+
+def test_an_object_file_pointing_inside_is_read(outside: Outside, tmp_path: Path) -> None:
+    """中の場所の確かめが範囲の中の素材まで断ると、作品のフォルダに素材と一緒に置いたオブジェクトも
+    外の AI から読み込めない
+    """
+    outside.bridge.auto_approve = True
+    outside.host.saved_at = tmp_path / "作品.sme"
+    picture = tmp_path / "絵.png"
+    picture.write_bytes(b"")
+    source = _object_file(tmp_path, str(picture))
+    result = outside.call("import_objects", {"path": str(source)})
+    assert result["isError"] is False, result
+    assert [path.resolve() for path in outside.host.probed] == [picture.resolve()]
+
+
+def test_a_timed_out_screen_job_does_not_run_later(host: FakeHost) -> None:
+    """画面が答えない間に時間切れで断った仕事を、後で画面が動かすと、断ったと返した外の編集が
+    作品に入る（PR #566 の Codex の指摘）
+    """
+    bridge = ExternalBridge(host)
+    bridge.call_timeout = 0.05
+    ran: list[bool] = []
+    with pytest.raises(ToolError, match="応答しません"):
+        bridge.call(lambda: ran.append(True))
+    bridge.pump()
+    assert ran == []
 
 
 # --- 窓の文面と締め切り ---

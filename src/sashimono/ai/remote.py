@@ -35,8 +35,8 @@ from collections.abc import Callable, Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import partial
-from pathlib import Path
-from typing import Any
+from pathlib import Path, PureWindowsPath
+from typing import Any, cast
 
 from sashimono import __version__
 from sashimono.ai.bridge import WAIT_SLICE, Approval, EditorBridge, describe_call
@@ -467,6 +467,76 @@ def _pinned_arguments(
     return pinned
 
 
+class _OutsidePlace(Exception):  # noqa: N818  断りの文を運ぶだけ ToolError にすると道具に握られる
+    """外の編集の道具が、範囲の外のファイルを開こうとした
+
+    :class:`ToolError` を受け継がない 道具には開けない素材を飛ばして続ける物
+    （``_probe_quietly``）があり、ToolError だと握られて、範囲の外の場所を何度でも試せる
+    """
+
+
+class _GuardedHost:
+    """外の編集の道具に渡すホスト 素材を開く口（``probe``）だけ、開く前に範囲を見る
+
+    ほかは元のホストへそのまま渡す（:class:`EditorHost` は Protocol で、型で見分ける所は無い）
+    中に別のファイルの場所を持つ物（AviUtl の ``.exo``）は、道具が中の場所を自分の順で解いて
+    開くので、引数の確かめだけでは、開く物を前もって全部は見られない（PR #566 の Codex の指摘）
+    """
+
+    def __init__(self, host: EditorHost) -> None:
+        self._host = host
+
+    def probe(self, path: Path) -> object:
+        try:
+            # 開くのはこの場所そのもの 相対なら作業中のフォルダから開くので、そこから解いて見る
+            checked_place(self._host, str(Path(path).absolute()))
+        except ToolError as exc:
+            raise _OutsidePlace(str(exc)) from None
+        return self._host.probe(path)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._host, name)
+
+
+def _check_inner_places(host: EditorHost, operation: Operation, arguments: dict[str, Any]) -> None:
+    """中に別のファイルの場所を持つ物を読ませる道具で、中の場所を読む前に確かめる 外なら断る
+
+    今は AviUtl のオブジェクト（``import_objects``） 書かれた素材の場所のうち、ドライブから書いた
+    物と、オブジェクトのフォルダから解いた物を範囲で見る 開く前の確かめで止めるので、範囲の外の
+    素材は在るかも調べない 解き方の残り（作業中のフォルダや名前だけで探す所）は、開く口
+    （:class:`_GuardedHost`）が開く直前に見る
+    テンプレート（``.ymmt``）は外へ場所を受け取る道具が無い（棚から id で選ぶ）ので、ここへは来ない
+    """
+    if operation.name != "import_objects":
+        return
+    raw = arguments.get("path")
+    if not isinstance(raw, str):
+        return
+    from sashimono.compat.aviutl.exo import ExoParseError, load_exo
+    from sashimono.compat.aviutl.mapping import media_paths
+
+    source = Path(raw)
+    try:
+        exo = load_exo(source)
+    except (ExoParseError, OSError, ValueError):
+        # 読めない物は道具が直し方を書いて断る
+        return
+    for written in media_paths(exo):
+        parts = PureWindowsPath(written)
+        place = (
+            str(Path(written))
+            if parts.drive or parts.root
+            else str(source.parent.joinpath(*parts.parts))
+        )
+        try:
+            checked_place(host, place)
+        except ToolError:
+            raise ToolError(
+                "オブジェクトのファイルが、作品のフォルダとエクスプローラーに登録したフォルダの外の"
+                f"素材を指しているので、読み込みません: {written}"
+            ) from None
+
+
 def _references(project: Project) -> set[str]:
     """作品が指すファイル（素材と、エフェクトが読む画像などの欄） 比べるための形"""
     found = {os.path.normcase(str(item.path)) for item in project.media}
@@ -668,6 +738,11 @@ class ExternalBridge(EditorBridge):
             raise ToolError(INSIDE_STARTED_REFUSAL)
         # 確かめた場所を、そのまま道具へ渡す（文字のまま渡すと、道具は別の基準で開く）
         arguments = _pinned_arguments(host, operation, arguments)
+        # 中に別のファイルの場所を持つ物（AviUtl のオブジェクト）は、中の場所も読む前に確かめる
+        _check_inner_places(host, operation, arguments)
+        # 道具が素材を開く口（probe）も範囲で見張る 中の場所の書き方を道具が解く順は確かめと
+        # 違いうるので、開く直前に開く場所そのもので見る 棚から置く物は見ない（本人が入れた物）
+        tool_host = host if operation.name in SHELF_EDITS else _GuardedHost(host)
         start = document.project
         before = _references(start)
         # 段の中の小さな段にも出し所を付ける 道具の途中で画面が読む取り消しのメニューは、
@@ -679,7 +754,12 @@ class ExternalBridge(EditorBridge):
             document.checkpoint(history_label(state.caller, ()), by=Author.EXTERNAL),
         ):
             try:
-                result = operation.start(host, arguments)
+                try:
+                    result = operation.start(cast(EditorHost, tool_host), arguments)
+                except _OutsidePlace as exc:
+                    # 開く前に止めた 段ごと戻して断る（素材を 1 つ落として続けると、外の AI は
+                    # 範囲の外の場所を何度でも試せる）
+                    raise ToolError(str(exc)) from None
                 if isinstance(result, Continue | Pending):
                     # 続きを待つ道具は 1 つの段に包めない 出す物から外してあるので、ここへ
                     # 来たら作りの誤り 段ごと戻して断る
