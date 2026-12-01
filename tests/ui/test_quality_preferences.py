@@ -182,3 +182,45 @@ def test_a_new_scene_starts_from_the_cap(
                     export_dialog._BITRATE_SLOTS.release()
     finally:
         dialog.deleteLater()
+
+
+def test_a_result_after_the_window_is_gone_does_not_crash(qt_application: QApplication) -> None:
+    """裏のスレッドが結果を届ける前に窓が消えても、プロセスは落ちない
+
+    窓の信号を裏のスレッドから出していたころは、出す途中に窓のスレッドが窓を消すとプロセスごと
+    落ちた（access violation CI の試験の worker が落ちた） 届け役は窓より長く生き、消えた窓には
+    何も届かない
+    """
+    import shiboken6
+    from PySide6.QtCore import QCoreApplication, QEvent
+
+    from sashimono.ui import export_dialog
+    from sashimono.ui.export_dialog import ExportDialog
+
+    project = Project.create(ProjectSettings())
+    dialog = ExportDialog(project, bitrate=BitrateChoice(auto=True, mbps=30))
+    courier = export_dialog._courier()
+    # 届け役は窓のスレッドに住む 裏のスレッドに住むと、届けた物を窓のスレッドで受けない
+    assert courier.thread() == qt_application.thread()
+    # 窓が待っている本物の印を送る 新しい印だと、窓が生きていても印の違いで捨てられ、
+    # 消えた窓へ届いたかを確かめられない（PR #565 の CodeRabbit の指摘）
+    token = object()
+    dialog._bitrate_token = token
+    request = dialog._codec_request
+    dialog.deleteLater()
+    # 同じ深さの deleteLater は、DeferredDelete を名指ししないとここでは消されない
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
+    assert not shiboken6.isValid(dialog), "窓が消えていない"
+    sent = threading.Event()
+
+    def late() -> None:
+        courier.bitrate_found.emit(token, 5)
+        courier.codecs_found.emit(request, ["libx264"])
+        sent.set()
+
+    worker = threading.Thread(target=late)
+    worker.start()
+    worker.join(timeout=10)
+    assert sent.is_set()
+    # 届いた物を窓のスレッドで配っても、消えた窓には届かず何も起きない
+    QCoreApplication.processEvents()

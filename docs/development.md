@@ -507,6 +507,91 @@ FastAPI が作る仕様書は 3.1 なので、そのまま入れてよい
 - FastAPI で出すときは、pydantic の型を書き直さず、この JSON Schema を要求の本文の仕様に
   入れる（書き直すと AI の道具と HTTP の引数が食い違う）
 
+### 画面を出さない CLI（#505）
+
+`src/sashimono/cli/` に閉じる アプリの入口（`app.py`）が持つのは `--cli` を見て渡す数行だけで、
+ほかの受け口（#559 の `--mcp`）と入口の引数がぶつからないようにしてある
+
+```
+.venv\Scripts\python.exe -m sashimono.cli info 作品.sme
+Sashimono-cli.exe run 作品.sme jet_cut --args-file 引数.json --overwrite
+```
+
+| コマンド | すること |
+|---|---|
+| `new 作品.sme` | 空の作品を作る（`--width` `--height` `--fps`） 中身は `new_project` の操作 |
+| `info 作品.sme` | `get_project` `list_media` `list_tracks` の答えと、見つからない素材の ID |
+| `import 作品.sme ファイル...` | `import_media`（`--pool-only`） |
+| `run 作品.sme 操作 --args JSON` | 操作を 1 つ（`--args-file` でファイルから） |
+| `save 作品.sme -o 先.sme` | 名前を付けて保存 |
+| `ops` | 操作の一覧と CLI で断るか（`--name` で 1 つのスキーマ） |
+
+結果は標準出力へ JSON の object を 1 つ（UTF-8 端末の cp932 に任せない） `--json-out` でファイルにも
+書く 形は `status` `command` `operation` `value` `message` `project`（`input` `output` `written`
+`kept` `changed`） `dry_run`
+
+| 終了コード | `status` | 意味 |
+|---|---|---|
+| 0 | `ok` | 動いた（書くコマンドは書き終えた） |
+| 1 | なし | 拾われなかった例外（作りの誤り 標準エラーに跡） 契約と同じく包まない |
+| 2 | `invalid` | 引数の誤り（コマンドの引数・JSON・スキーマ） |
+| 3 | `refused` | 断った（操作が断った・確かめの要る操作・上書き・画面で開いている・書く先が変わった） |
+| 4 | `unknown` | 知らない操作の名前 |
+| 5 | `io_error` | 作品を読めない・壊れている・書けない |
+
+決めたこと
+
+- 書く先が既にあれば `--overwrite` が無い限り断る `-o` を省けば読んだ作品へ書くので、その場で
+  直すにも `--overwrite` が要る 上書きしても前の作品は同じフォルダに `名前.before-<時刻>.sme` で
+  残す（AI の保存と同じ `Expected` の照らし合わせ #327） 読んでから書くまでに別のアプリが書いた
+  ら書かずに断る 画面で開いている作品（錠 `project_presence_dir`）にも書かない
+- `--dry-run` は操作を動かして答えを返すが書かない 上書きの断りは本番と同じに返す（試しと本番で
+  答えが違うと、試しで通ったコマンドが本番で断られる）
+- 打ったコマンドを取り消せる編集の許可として扱う 取り消せない操作・人に尋ねる操作（`ask_user`
+  `ungroup_clips` の問い）・アプリの外へ絵を出す操作は、確かめる窓が無いので既定で断る（#502 の決め
+  `cli.commands.refusal_for`） 保存と新規は `-o` と `new` が代わりの道 動画の書き出しは #506
+- 画面のブリッジは通さない ブリッジが持つのは AI の会話の決まり（送る前の同意 #342・量の上限 #344・
+  計画の区切り #340・直しの回数 #339）と画面のスレッドへの受け渡しで、CLI には相手がいない 結果は
+  打った人の標準出力へ返り Anthropic へは送らない
+- 送る前の同意（#342）は CLI では取らない アプリ自身は何も外へ送らず、手元の標準出力とファイルに
+  書くだけ 外の AI などが結果を読むのは、使う人が自分で選んだ道具の働き（#559 も同じ考え
+  通信の表は `docs/code-signing-policy.md`）
+- 本人の設定・保存したプリセット・登録したフォルダ・素材の既定の覚え（#524）は読まない 値は設定画面の
+  既定（`Preferences()`）と同じ式で読む 読むと同じコマンドが機械ごとに違う結果になる 画面の既定と
+  食い違わないことは `tests/cli/test_cli_gui.py` が見張る
+- 波形はその場で読み、画面と同じ控え（`engine/cache`）を使う 画面の裏の解析（場面・絵・検査・
+  字幕起こし）と描く窓口は持たず、呼ばれたら「CLI では使えません」で断る（偽の値を返すと
+  「少し待ってください」と答え、待っても終わらない）
+
+Qt への頼り方
+
+- コア（`core/` のモデル・コマンド・保存）は Qt を読まずに作成・保存・読み込みができる（試験で見張る）
+- 操作の一覧（`ai/operations.py`）を読むと QtCore と QtGui を読む（`engine/checks/job.py` の
+  `QThread`・`engine/render` など） 既定の設定を読む所（`ui/workspace.py`）は QtWidgets を読む
+  どれも部品を読むだけで、窓は作らない
+- 字の幅を測る所（`engine/glyphs.py` の `QFontMetricsF` `QRawFont`）は、`QGuiApplication` が無いと
+  例外ではなくプロセスごと落ちる（0xC0000409） CLI は操作を動かす前に `QGuiApplication` を 1 つ
+  作る（`gui_application` 種類は画面と同じ Windows の物 窓は出さない）
+配る zip での呼び方
+
+- **端末からは `Sashimono-cli.exe` を使う**（`Sashimono-cli.exe info 作品.sme`） 窓のアプリの
+  `Sashimono.exe` は、端末から打つと端末が終わりを待たず、標準出力も届かない（PyInstaller の
+  `--windowed`） `Sashimono-cli.exe` はコンソールのアプリで、PowerShell の `& exe` でも cmd の
+  素の呼び出しでも終わりを待ち、JSON と終了コードがそのまま届く
+- `Sashimono-cli.exe` は標準の部品だけの小さな中継役（`src/sashimono/cli/relay.py`） 隣の
+  `Sashimono.exe --cli <引数>` を起こして標準入出力を渡し、同じ終了コードで終わる Ctrl+C は子へ
+  届かない（子は端末に付いていない）ので、中継役が受けて子を止め 130 で終わる 本体を起こせなければ 1
+- 組み立ては同じ spec の中の 2 つ目の Analysis と EXE で、COLLECT（`_internal`）は 1 組
+  （`tools/build_package.py` の `with_cli_executable`） exe は自分の中に書庫（PYZ）を抱えるので、
+  本体と同じ組み立てで作ると本体の書庫をまるごと抱えて zip が 15 MB 増えた 中継役は 2 MB ほど
+  中継役は sashimono を読まない（読むと書庫が膨らむ 試験が見張る）
+- `Sashimono.exe --cli` は中継役の行き先で、パイプや `Start-Process -Wait -RedirectStandardOutput`
+  で直に呼ぶ外の道具もそのまま使える 窓の exe を直に使うときは `--json-out` でファイルにも書かせると確実
+- 自動更新はインストール先から動いている物をすべて待ってからフォルダを入れ替えるので、端末用の exe も
+  そのまま待たれる 配る zip の確かめ（`build_package.py` の `cli_failures`）と clean-machine
+  （`check_clean_machine.ps1`）が、端末用の exe がコンソールのアプリで、作品を作って読み、上書きを
+  断ることを見る
+
 ### 外の AI から起動中のアプリを読む（#559）
 
 外の AI（Claude Code・Codex）が `Sashimono.exe --mcp`（開発では `.venv\Scripts\python.exe -m sashimono --mcp`）を

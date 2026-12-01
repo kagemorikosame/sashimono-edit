@@ -44,7 +44,9 @@ __all__ = [
     "probe_troubles",
     "remember",
     "remembered",
+    "retry_unsettled",
     "trouble_notice",
+    "unsettled",
     "usable",
     "usable_encoders",
     "usable_encoders_now",
@@ -217,6 +219,24 @@ _verdicts: dict[str, bool] = {}
 _troubles: dict[str, str] = {}
 #: 確かめは 1 度に 1 組だけ 書き出しの窓と控えの係が同時に問うても、子を 2 つ起こさない
 _probe_lock = threading.Lock()
+#: 時間切れで書けるかが分からないままの物 名前 → (続けて時間切れになった回数, 最後の時刻)
+#: 使えない物とは覚えない 混んだ時（起動の直後など）に子の確かめが :data:`PROBE_TIMEOUT_S` を
+#: 超えただけで libx264 まで使えないと覚えると、アプリを閉じるまで書き出しの窓に候補が 1 つも
+#: 出ない（#564 の CI で揺れた試験から見つけた） 子が落ちた物は今までどおり使えないと覚える（#464）
+_unsettled: dict[str, tuple[int, float]] = {}
+#: :data:`_unsettled` だけの錠 書き出しの窓（画面のスレッド）が読み書きするのはこれだけ
+#: 確かめの錠（:data:`_probe_lock`）を待つと、走っている確かめが終わるまで（候補ごとに 15 秒）
+#: 画面が固まる（PR #565 の CodeRabbit の指摘） 取る順は確かめの錠が先 逆に取らない
+_unsettled_lock = threading.Lock()
+
+#: 時間切れの物を確かめ直すまでに置く長さ（秒） 窓を開くたびに確かめ直すと、本当に固まる
+#: 駆動の機械では開くたびに 15 秒待たせる 混んでいただけなら、少し置けば確かめが間に合う
+UNSETTLED_RETRY_AFTER_S = 30.0
+#: 続けてこの回数だけ時間切れになったら、固まる駆動として使えない物と覚える 限りが無いと、
+#: 固まる駆動の機械で書き出しと控えのたびに 15 秒ずつ待たせ続ける
+UNSETTLED_ATTEMPTS = 3
+#: 時間切れの理由 子が落ちた物と分けて覚える
+TIMED_OUT = f"{PROBE_TIMEOUT_S:g} 秒たっても確かめが終わらなかった"
 
 
 def usable(name: str) -> bool:
@@ -251,11 +271,76 @@ def usable_encoders_now(names: Iterable[str]) -> list[str] | None:
         return None
     try:
         wanted = list(dict.fromkeys(names))
-        if any(name not in _verdicts for name in wanted):
+        if _to_probe(wanted):
             return None
-        return [name for name in wanted if _verdicts[name]]
+        return [name for name in wanted if _verdicts.get(name, False)]
     finally:
         _probe_lock.release()
+
+
+def unsettled(names: Iterable[str] | None = None) -> list[str]:
+    """時間切れで書けるかが分からないままの物（``names`` の中だけ 省けば全部）
+
+    書き出しの窓はこれで「確かめが間に合わなかった物があります」を出す 出さないと、使える
+    GPU があるのに候補に無い訳が分からない
+    """
+    with _unsettled_lock:
+        found = list(_unsettled)
+    if names is None:
+        return found
+    wanted = set(names)
+    return [name for name in found if name in wanted]
+
+
+def retry_unsettled() -> None:
+    """時間切れの物を、次に問われたときにすぐ確かめ直す（書き出しの窓の〔確かめ直す〕）
+
+    続けて時間切れになった回数は残す 固まる駆動の機械で押し続けても、:data:`UNSETTLED_ATTEMPTS`
+    回で使えない物と覚えて、それ以上は待たせない 画面のスレッドから呼ぶので確かめの錠は待たない
+    確かめ直すのは、この後に裏で候補を問うたとき（:func:`usable_encoders`）
+    """
+    with _unsettled_lock:
+        for name, (count, _at) in list(_unsettled.items()):
+            _unsettled[name] = (count, float("-inf"))
+
+
+def _to_probe(wanted: list[str]) -> list[str]:
+    """錠を取った後 まだ確かめていない物と、時間切れから :data:`UNSETTLED_RETRY_AFTER_S` たった物"""
+    now = time.monotonic()
+    with _unsettled_lock:
+        waiting = dict(_unsettled)
+    return [
+        name
+        for name in wanted
+        if name not in _verdicts
+        and (name not in waiting or now - waiting[name][1] >= UNSETTLED_RETRY_AFTER_S)
+    ]
+
+
+def _note_timeout(name: str) -> None:
+    """錠を取った後 時間切れを数える :data:`UNSETTLED_ATTEMPTS` 回目で使えない物と覚える"""
+    with _unsettled_lock:
+        count = _unsettled.pop(name, (0, 0.0))[0] + 1
+        if count < UNSETTLED_ATTEMPTS:
+            _unsettled[name] = (count, time.monotonic())
+    if count >= UNSETTLED_ATTEMPTS:
+        _verdicts[name] = False
+        _troubles[name] = f"{TIMED_OUT}（{count} 回続けて）"
+        _log.warning("エンコーダ %s の確かめが %d 回続けて時間切れになった", name, count)
+        return
+    _troubles[name] = TIMED_OUT
+    _log.warning("エンコーダ %s の確かめが時間切れになった 後で確かめ直す", name)
+
+
+def _settle(found: dict[str, bool]) -> None:
+    """錠を取った後 確かめ終えた答えを覚える 時間切れの印と、書けた物の前の理由は消す"""
+    _verdicts.update(found)
+    with _unsettled_lock:
+        for name in found:
+            _unsettled.pop(name, None)
+    for name, ok in found.items():
+        if ok:
+            _troubles.pop(name, None)
 
 
 def probe_and_remember(names: Iterable[str]) -> ProbeMemory:
@@ -267,7 +352,7 @@ def probe_and_remember(names: Iterable[str]) -> ProbeMemory:
     """
     with _probe_lock:
         _usable_locked(list(dict.fromkeys(names)))
-        return ProbeMemory(tuple(_verdicts.items()), tuple(_troubles.items()))
+        return _memory_locked()
 
 
 def verdict(name: str) -> tuple[bool, str | None]:
@@ -289,20 +374,20 @@ def probe_in_children(names: Iterable[str]) -> None:
     :func:`usable_encoders`（子を起こせなければこの中で試す）を通るので、そちらに任せる
     """
     with _probe_lock:
-        unknown = [name for name in dict.fromkeys(names) if name not in _verdicts]
+        unknown = _to_probe(list(dict.fromkeys(names)))
         if not unknown:
             return
         try:
-            _verdicts.update(_probe_in_child(unknown, here=False))
+            _settle(_probe_in_child(unknown, here=False))
         except WorkerUnavailableError as exc:
             _log.warning("起動の後のエンコーダの確かめで別のプロセスを起こせなかった: %s", exc)
 
 
 def _usable_locked(wanted: list[str]) -> list[str]:
     """錠を取った後の :func:`usable_encoders` 知らない物を試して覚え、書ける物を返す"""
-    unknown = [name for name in wanted if name not in _verdicts]
+    unknown = _to_probe(wanted)
     if unknown:
-        _verdicts.update(_probe(unknown))
+        _settle(_probe(unknown))
     return [name for name in wanted if _verdicts.get(name, False)]
 
 
@@ -345,19 +430,37 @@ class ProbeMemory:
 
     verdicts: tuple[tuple[str, bool], ...] = ()
     troubles: tuple[tuple[str, str], ...] = ()
+    #: 時間切れで分からないままの物 書き出しの子は確かめ直さずに外す（子の中で 15 秒待たせない）
+    unsettled: tuple[str, ...] = ()
+
+
+def _memory_locked() -> ProbeMemory:
+    with _unsettled_lock:
+        waiting = tuple(_unsettled)
+    return ProbeMemory(tuple(_verdicts.items()), tuple(_troubles.items()), waiting)
 
 
 def remembered() -> ProbeMemory:
     """このプロセスで覚えている答えの写し"""
     with _probe_lock:
-        return ProbeMemory(tuple(_verdicts.items()), tuple(_troubles.items()))
+        return _memory_locked()
 
 
 def remember(memory: ProbeMemory) -> None:
-    """別のプロセスで覚えた答えを、このプロセスへ足す 知らない名前は次に問われたときに確かめる"""
+    """別のプロセスで覚えた答えを、このプロセスへ足す 知らない名前は次に問われたときに確かめる
+
+    分からないままの物は、このプロセスでは確かめ直さずに外す（:attr:`ProbeMemory.unsettled`）
+    受け取るのは書き出しの子で、子は孫を起こせないので、確かめ直すとこの中で時間の限りなく
+    開くことになる 駆動が固まっていると書き出しの子ごと止まる（PR #565 の CodeRabbit の指摘）
+    """
     with _probe_lock:
         _verdicts.update(memory.verdicts)
         _troubles.update(memory.troubles)
+        with _unsettled_lock:
+            for name in memory.unsettled:
+                if name not in _verdicts:
+                    count = _unsettled.get(name, (1, 0.0))[0]
+                    _unsettled[name] = (count, float("inf"))
 
 
 def forget_probes() -> None:
@@ -369,6 +472,8 @@ def forget_probes() -> None:
     with _probe_lock:
         _verdicts.clear()
         _troubles.clear()
+        with _unsettled_lock:
+            _unsettled.clear()
 
 
 def _probe(names: list[str]) -> dict[str, bool]:
@@ -395,10 +500,21 @@ def _probe_in_child(names: list[str], *, here: bool = True) -> dict[str, bool]:
     答えの無いまま返す（起動の後の確かめ :func:`probe_in_children` は子の中だけで試す）
     """
     verdicts: dict[str, bool] = {}
+    #: 時間切れで、この回は確かめ直さない物 外さないと、同じ物で時間切れの子を起こし続ける
+    skipped: set[str] = set()
     remaining = list(names)
     while remaining:
         trouble, culprits = _probe_batch(remaining, verdicts, here=here)
-        if trouble is not None:
+        if trouble == TIMED_OUT:
+            # 時間切れは使えないと決めない 混んでいただけのことがある（後で確かめ直す）
+            # 錠は呼んだ側が取っている
+            for culprit in culprits:
+                _note_timeout(culprit)
+                skipped.add(culprit)
+                if culprit in _verdicts:
+                    # 続けて時間切れになり、使えない物と覚えた
+                    verdicts[culprit] = False
+        elif trouble is not None:
             # 何を試していたか分からないまま落ちた（試す前・答えた直後）ときは、
             # 残りの先頭のせいにする そうしないと、同じ所で落ちる子を起こし続ける
             left = [name for name in remaining if name not in verdicts]
@@ -412,7 +528,7 @@ def _probe_in_child(names: list[str], *, here: bool = True) -> dict[str, bool]:
             # 子を起こし直せない 残りの CPU の物は ``here`` が偽なら答えの無いまま返す
             # 次に書き出しや控えで問われたときに確かめる
             break
-        remaining = [name for name in remaining if name not in verdicts]
+        remaining = [name for name in remaining if name not in verdicts and name not in skipped]
     return verdicts
 
 
@@ -467,8 +583,8 @@ def _probe_batch(
     except WorkerError as exc:
         return f"確かめの途中でプロセスごと落ちた（{exc}）", _named(current)
     if current is not None:
-        # やめさせて返った（:func:`overdue`） 試していた物が固まった
-        return f"{PROBE_TIMEOUT_S:g} 秒たっても確かめが終わらなかった", [current]
+        # やめさせて返った（:func:`overdue`） 試していた物が固まったか、混んでいて間に合わなかった
+        return TIMED_OUT, [current]
     return None, []
 
 

@@ -180,6 +180,7 @@ class TestTheStart:
         arguments: list[str],
         *,
         fail: bool = False,
+        problems: list[str] | None = None,
     ) -> tuple[_Recorder, StartupSplash | None, QWidget | None]:
         recorder = _Recorder()
         monkeypatch.setattr(main_window_module, "MainWindow", recorder.window_type(fail))
@@ -188,7 +189,9 @@ class TestTheStart:
         window: QWidget | None = None
         with showing_splash(application, choices) as splash:
             recorder.splash = kept = splash
-            window = app._open_editor(application, arguments, splash, choices)
+            window = app._open_editor(
+                application, arguments, splash, choices, problems if problems is not None else []
+            )
         return recorder, kept, window
 
     def test_the_splash_is_up_while_the_window_is_made_and_gone_after(
@@ -215,6 +218,52 @@ class TestTheStart:
         assert window is not None
         window.deleteLater()
 
+    def test_a_project_that_cannot_be_put_back_is_told_in_a_window(
+        self, qt_application: QApplication, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """前の保存が退けた作品を戻せないときは、空の作品で起こし、訳と退けた場所を窓へ渡す
+
+        標準エラーにだけ書くと、配る exe（窓のアプリ）では誰も読めず、作品が消えたように見える
+        """
+        from sashimono.core.io import recovery
+        from sashimono.core.io.atomic import AsideRestoreError
+
+        path = tmp_path / "作品.sme"
+        aside = tmp_path / "作品.sme.0123abcd.replaced"
+
+        def cannot(_path: Path) -> None:
+            raise AsideRestoreError(f"戻せませんでした 退けた作品は {aside} に残っています")
+
+        monkeypatch.setattr(recovery, "restore_unplaced", cannot)
+        problems: list[str] = []
+        recorder, _splash, window = self._open(
+            qt_application, monkeypatch, ["sashimono", str(path)], problems=problems
+        )
+        ((project, opened_path),) = recorder.opened
+        assert project is None and opened_path is None
+        assert len(problems) == 1 and str(aside) in problems[0]
+        assert window is not None
+        window.deleteLater()
+
+    def test_a_broken_project_is_told_in_a_window(
+        self, qt_application: QApplication, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """読めない作品（壊れた・別の窓が錠を持っていて戻さず名前が空）も、訳を窓へ渡す
+
+        標準エラーにだけ書くと、配る exe（窓のアプリ）では空の作品だけが開いて訳が分からない
+        """
+        path = tmp_path / "壊れた.sme"
+        path.write_text("{壊れた", encoding="utf-8")
+        problems: list[str] = []
+        recorder, _splash, window = self._open(
+            qt_application, monkeypatch, ["sashimono", str(path)], problems=problems
+        )
+        ((project, opened_path),) = recorder.opened
+        assert project is None and opened_path is None
+        assert len(problems) == 1 and path.name in problems[0]
+        assert window is not None
+        window.deleteLater()
+
     def test_a_failed_start_does_not_leave_the_splash(
         self, qt_application: QApplication, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -228,6 +277,6 @@ class TestTheStart:
             showing_splash(qt_application, choices) as splash,
         ):
             recorder.splash = kept = splash
-            app._open_editor(qt_application, ["sashimono"], splash, choices)
+            app._open_editor(qt_application, ["sashimono"], splash, choices, [])
         assert recorder.events == [("作る", True)]
         assert kept is not None and not kept.isVisible()
