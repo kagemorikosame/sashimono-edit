@@ -113,3 +113,8 @@ def test_a_refused_edit_inside_the_step_leaves_the_screen_matching(
     assert "外のファイルは使えません" in answer["result"]["content"][0]["text"]
     assert _clips(window) == before
     assert window.document.history_labels == ()
+    # 断った編集はやり直しにも残らない 残すと Ctrl+Y で確かめを通らずに戻り、メニューも
+    # その名前を出す（PR #566 の Codex の指摘）
+    assert not window.document.can_redo
+    assert not window._redo_action.isEnabled()
+    assert window._redo_action.text() == "やり直す"

@@ -455,6 +455,12 @@ def _pinned_arguments(
     文字でない値（形の誤り）はそのまま渡し、道具に直し方を書いて断らせる
     """
     pinned = dict(arguments)
+    if operation.name == "relink_media":
+        # 外からは、残りの見つからない素材を自動で探して付け替えない（search_others を偽にする）
+        # 探す候補は付け替え先のフォルダから作った場所で、道具は開く口（probe）を通さずに直に開く
+        # 範囲の外の候補も開く前に止められない（PR #566 の Codex の指摘） 残りは 1 つずつ
+        # 場所を渡してもらえば、それぞれ範囲で確かめて付け替えられる
+        pinned["search_others"] = False
     for key in PATH_ARGUMENTS.get(operation.name, ()):
         value = arguments.get(key)
         if isinstance(value, str) and value.strip():
@@ -782,10 +788,13 @@ class ExternalBridge(EditorBridge):
 
         段が断られると文書は始めの形へ戻るが、画面（タイムライン・メニューの名前）は文書の
         変わり目を自分では拾わない ホストの口で戻せば画面も今の形に合う
+        戻した手は捨てる（:meth:`Document.discarding`） やり直しに積むと、本人が Ctrl+Y を
+        押すだけで断った編集が確かめを通らずに戻り、メニューもその名前を出す
         """
         document = self._host.document
-        while document.project is not start and document.steps_in_checkpoint:
-            self._host.undo()
+        with document.discarding():
+            while document.project is not start and document.steps_in_checkpoint:
+                self._host.undo()
 
 
 def _seconds(value: float) -> str:

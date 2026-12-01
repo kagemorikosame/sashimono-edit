@@ -29,6 +29,24 @@ def test_steps_inside_get_the_prefix_once(project: Project) -> None:
     assert document.history_labels[-1] == RENAMED
 
 
+def test_discarding_undo_leaves_no_redo(project: Project) -> None:
+    """断った手を戻すときにやり直しへ積むと、Ctrl+Y で断った物が戻り、本人が前に戻した物の
+    やり直しも段を閉じる所で消える（PR #566 の Codex の指摘）
+    """
+    document = Document(project)
+    document.execute(RenameProject("本人"), by=Author.PERSON)
+    document.undo()
+    assert document.redo_label == RENAMED
+    with document.checkpoint("外", by=Author.EXTERNAL):
+        document.execute(RenameProject("断る"))
+        with document.discarding():
+            document.undo()
+        # 段の中が空に戻れば、段の外のやり直し（本人が戻した物）が見える
+        assert document.redo_label == RENAMED
+    document.redo()
+    assert document.project.name == "本人"
+
+
 def test_renaming_needs_an_open_outer_step(project: Project) -> None:
     """段を開いていない時やまとめの途中で名前を替えると、関係の無い段の名前が変わる"""
     document = Document(project)

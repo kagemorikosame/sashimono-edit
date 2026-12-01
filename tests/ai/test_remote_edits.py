@@ -42,6 +42,7 @@ from sashimono.ai.remote import (
     undoable_edit,
     visible_text,
 )
+from sashimono.core.commands import RenameProject
 from sashimono.core.commands.history import Author
 from sashimono.core.material_library import (
     CATEGORY_SOUND_EFFECT,
@@ -549,6 +550,71 @@ def test_a_new_reference_outside_is_taken_back(outside: Outside, tmp_path: Path)
     assert "外のファイルは使えません" in _text(result)
     assert _snapshot(outside.host) == before
     assert outside.host.document.history_labels == labels
+
+
+def test_relinking_from_outside_does_not_search_for_the_others(
+    outside: Outside, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """付け替えで残りの見つからない素材を自動で探すと、候補（付け替え先のフォルダから作った場所）を
+    道具が開く口を通さずに直に開き、範囲の外のファイルを読む（PR #566 の Codex の指摘 P1）
+    """
+    from sashimono.ai import operations
+    from sashimono.engine.relink_check import plan_relink as original
+
+    searched: list[bool] = []
+
+    def watched(*args: Any, search: bool = True, **kwargs: Any) -> Any:
+        searched.append(search)
+        return original(*args, search=search, **kwargs)
+
+    monkeypatch.setattr(operations, "plan_relink", watched)
+    outside.bridge.auto_approve = True
+    outside.host.saved_at = tmp_path / "作品.sme"
+    chosen = tmp_path / "本編.mp4"
+    chosen.write_bytes(b"x")
+    media = outside.host.document.project.media[0]
+    for asked in (None, True):
+        arguments: dict[str, Any] = {"media_id": str(media.id), "path": str(chosen)}
+        if asked is not None:
+            arguments["search_others"] = asked
+        outside.call("relink_media", arguments)
+    assert searched == [False, False]
+
+
+@pytest.mark.parametrize("person_redo", [False, True])
+def test_a_taken_back_edit_leaves_no_redo(
+    outside: Outside, tmp_path: Path, person_redo: bool
+) -> None:
+    """断って戻した編集がやり直しの履歴に残ると、本人が Ctrl+Y を押しただけで、範囲の確かめを
+    通らずに範囲の外を指す編集が入る 本人が前に戻した物のやり直しも、断った編集で消える
+    （PR #566 の Codex の指摘）
+    """
+    document = outside.host.document
+    if person_redo:
+        document.execute(RenameProject("本人が戻した名前"), by=Author.PERSON)
+        document.undo()
+    redo_before = document.redo_label
+    outside.bridge.auto_approve = True
+    outside.host.saved_at = tmp_path / "作品.sme"
+    inside = tmp_path / "素材.mp4"
+    inside.write_bytes(b"x")
+    original = outside.host.probe
+
+    def elsewhere(path: Path) -> Any:
+        # 道具が範囲の外の場所を素材に入れた形（引数は範囲の中）
+        return replace(original(path), path=tmp_path.parent / "外の素材.mp4")
+
+    outside.host.probe = elsewhere  # type: ignore[method-assign]
+    before = _snapshot(outside.host)
+    result = outside.call("import_media", {"paths": [str(inside)], "pool_only": True})
+    assert result["isError"] is True
+    assert _snapshot(outside.host) == before
+    assert document.redo_label == redo_before
+    if person_redo:
+        document.redo()
+        assert document.project.name == "本人が戻した名前"
+    else:
+        assert not document.can_redo
 
 
 def test_the_readable_places(host: FakeHost, tmp_path: Path) -> None:
