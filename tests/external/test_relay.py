@@ -294,3 +294,71 @@ def test_no_handles_means_no_streams(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "stdin", None)
     monkeypatch.setattr(sys, "stdout", None)
     assert standard_streams(get_handle=lambda _: None) is None
+
+
+def test_calls_side_by_side_share_one_reconnection() -> None:
+    """並べて呼んだ道具がそれぞれ名乗り直すと、後の名乗り直しが先に張った 1 本を閉じ、先の
+    呼び出しの新しい接続まで切る（PR #568 の Codex の指摘） 名乗り直しは 1 回で、札を分け合う
+    """
+    import threading
+
+    valid: set[str] = set()
+    hellos: list[str] = []
+    attaches: dict[str, Any] = {}
+    stale_calls = threading.Barrier(2, timeout=60)
+    lock = threading.Lock()
+
+    def send(message: dict[str, Any], cancel: Any = None) -> dict[str, Any]:
+        method = message["method"]
+        params = message["params"]
+        if method == "hello":
+            with lock:
+                token = f"t{len(hellos) + 1}"
+                hellos.append(token)
+                valid.add(token)
+            return reply_ok({"session": token})
+        if method == "attach":
+            attaches[params["session"]] = cancel
+            cancel_event = cancel
+            while not cancel_event.is_set():
+                threading.Event().wait(0.01)
+            raise pipe.CancelledError(pipe.CANCELLED_MESSAGE)
+        session = params.get("session")
+        if session not in valid:
+            # 2 つの呼び出しがそろって古い札で断られるようにする
+            stale_calls.wait()
+            return reply_error("session", "札が古い")
+        return reply_ok({"content": [{"type": "text", "text": session}], "isError": False})
+
+    backend = PipeBackend(send)
+    backend.hello({"name": "codex", "version": "1"})
+    valid.discard("t1")  # アプリを起動し直した
+    results: list[dict[str, Any]] = []
+
+    def call() -> None:
+        results.append(backend.call_tool("get_project", {}))
+
+    threads = [threading.Thread(target=call) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(60)
+    backend.close()
+    assert hellos == ["t1", "t2"]
+    assert [result["content"][0]["text"] for result in results] == ["t2", "t2"]
+
+
+def test_a_connection_cut_by_the_app_is_a_tool_failure_and_not_retried() -> None:
+    """アプリが接続を切った（許しを取り消した）断りで名乗り直して呼び直すと、取り消した後に同じ
+    編集をもう 1 度頼む 中の失敗として返すと、AI が本人に訳を伝えられない（PR #568）
+    """
+    sent: list[str] = []
+
+    def send(message: dict[str, Any]) -> dict[str, Any]:
+        sent.append(message["method"])
+        return reply_error("closed", pipe.CUT_MESSAGE)
+
+    result = PipeBackend(send).call_tool("add_text", {})
+    assert result["isError"] is True
+    assert "切りました" in result["content"][0]["text"]
+    assert sent == ["tools/call"]

@@ -333,6 +333,7 @@ from sashimono.ui.timeline.view import HEIGHT_STEP
 from sashimono.ui.transport import TransportBar
 from sashimono.ui.updates import UpdateController
 from sashimono.ui.workspace import (
+    EXTERNAL_CLIENTS_LIMIT,
     LAYOUT_VERSION,
     PROXY_UNUSED_ON_USE,
     SCENES_ALWAYS,
@@ -1345,7 +1346,16 @@ class MainWindow(QMainWindow):
         dialog.deleteLater()
         if answer != QDialog.DialogCode.Accepted:
             return
-        self._apply_preferences(dialog.preferences(), dialog.approved_trim)
+        chosen = dialog.preferences()
+        # 窓を開いている間に「次からも」と許した名乗りを、先に設定へ入れる（PR #568 の指摘）
+        self._chat.flush_external_clients()
+        # 「許した外の AI」は窓で取り消した名乗りだけを外す 窓を開いている間に接続の窓で
+        # 「次からも許す」と答えた名乗りは、窓の一覧に無くても残す（PR #568 の指摘）
+        chosen = replace(
+            chosen,
+            ai_external_clients=dialog.kept_external_clients(self._preferences.ai_external_clients),
+        )
+        self._apply_preferences(chosen, dialog.approved_trim)
 
     def _apply_preferences(
         self, preferences: Preferences, approved_trim: Sequence[TrimItem] = ()
@@ -1774,6 +1784,9 @@ class MainWindow(QMainWindow):
             )
         )
         self._chat.send_allowed.connect(self._remember_send_allowed)
+        self._chat.external_client_remembered.connect(self._remember_external_client)
+        # 外の AI と繋がっている間だけ出る（#561） パネルを畳んでいても見えるよう状態の表示に置く
+        self.statusBar().addPermanentWidget(self._chat.external_indicator)
 
         self._transport.play_toggled.connect(self._playback.toggle)
         self._transport.step_requested.connect(
@@ -2727,6 +2740,27 @@ class MainWindow(QMainWindow):
             PreferenceStore().save(self._preferences)
         except OSError as exc:
             self.statusBar().showMessage(f"設定を保存できなかった: {exc}", 5000)
+
+    def _remember_external_client(self, name: str, stamp: str) -> None:
+        """外の AI の接続の窓で「次からも許す」と答えた 設定の「許した外の AI」に覚える（#561）
+
+        覚えるのは人が窓で答えたときだけ 同じ名乗りがあれば先の時刻を残す
+        """
+        known = self._preferences.ai_external_clients
+        if any(entry[0] == name for entry in known):
+            return
+        if len(known) >= EXTERNAL_CLIENTS_LIMIT:
+            # 帳面も上限で止めるので通常は来ない 越えて書くと、次の起動で読み込みが先頭の分だけを
+            # 残し、許したはずの名乗りを黙って忘れる（PR #568 の指摘）
+            self.statusBar().showMessage(
+                f"許した外の AI が上限の {EXTERNAL_CLIENTS_LIMIT} に達したので、"
+                f"{name} は覚えません",
+                8000,
+            )
+            return
+        self._remember_preferences(
+            replace(self._preferences, ai_external_clients=(*known, (name, stamp)))
+        )
 
     def _remember_send_allowed(self, kind: str) -> None:
         """AI へ送る物の窓で「送る（次からは尋ねない）」と答えた 設定の「AI へ送る物」に覚える

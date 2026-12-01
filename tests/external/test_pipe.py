@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import json
 import re
 import threading
 import uuid
@@ -939,3 +940,50 @@ def test_a_failed_wait_is_not_taken_for_a_cancel(monkeypatch: pytest.MonkeyPatch
         pipe._overlapped_io(0, pending, None, stop.event)
     assert not isinstance(caught.value, pipe.CancelledError)
     assert "待つの" in str(caught.value)
+
+
+def test_an_answer_is_not_sent_when_the_call_was_cut_after_it_was_made() -> None:
+    """答えを作った後・送る前に接続を切った（外の AI の許しを取り消した #561）のに送ると、取り消した
+    接続へ作品の中身が届く（PR #568 の CodeRabbit の指摘）
+    """
+
+    def answer(message: dict[str, Any]) -> dict[str, Any]:
+        gone = pipe.connection_closed()
+        assert gone is not None
+        made = reply_ok({"secret": "作品の中身"})
+        gone.set()  # 作った後に切られた
+        return made
+
+    server = PipeServer(answer, name=_name())
+    server.start()
+    try:
+        got = pipe.request({"method": "x"}, name=server.name)
+    finally:
+        server.stop()
+    # 中身の代わりに断りが届く（外の AI は訳を本人へ伝えられる）
+    assert "secret" not in json.dumps(got, ensure_ascii=False)
+    assert got["error"]["kind"] == "closed"
+
+
+def test_a_cut_between_encoding_and_writing_sends_no_contents() -> None:
+    """答えを符号化した後・書き込みを始める前に接続を切ったのに書くと、取り消した接続へ作品の
+    中身が届く 確かめを書き込みの直前に置く（PR #568 の CodeRabbit の 2 回目の指摘）
+    """
+
+    def answer(message: dict[str, Any]) -> dict[str, Any]:
+        return reply_ok({"secret": "作品の中身"})
+
+    server = PipeServer(answer, name=_name())
+
+    def cut_now(cut: threading.Event | None) -> None:
+        assert cut is not None
+        cut.set()
+
+    server._before_write = cut_now  # type: ignore[method-assign]  # この間で切る口
+    server.start()
+    try:
+        got = pipe.request({"method": "x"}, name=server.name)
+    finally:
+        server.stop()
+    assert "secret" not in json.dumps(got, ensure_ascii=False)
+    assert got["error"]["kind"] == "closed"

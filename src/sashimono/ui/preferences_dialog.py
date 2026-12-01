@@ -7,9 +7,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import replace
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -20,7 +23,9 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QListWidget,
+    QListWidgetItem,
     QMessageBox,
+    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -35,6 +40,7 @@ from sashimono.ai.models import EFFORTS as AI_EFFORTS
 from sashimono.ai.models import MODELS as AI_MODELS
 from sashimono.ai.models import find_model
 from sashimono.ai.outbound import ASKED, DESTINATION, Outbound, SendChoice
+from sashimono.ai.remote_clients import time_text
 from sashimono.ai.send_log import KEEP_DAYS, SendLog
 from sashimono.asr.backend import MODELS as ASR_MODELS
 from sashimono.core.direction_recipes import GENRES, STRENGTHS
@@ -142,6 +148,7 @@ from sashimono.engine.vision.parts import (
 from sashimono.engine.vision.sampling import MEASURED_SCREEN_SAMPLE
 from sashimono.external.limits import DEFAULT_WAIT_SECONDS as DEFAULT_EXTERNAL_WAIT
 from sashimono.external.limits import WAIT_CHOICES as EXTERNAL_WAIT_CHOICES
+from sashimono.external.setup_text import claude_code_command, codex_config, mcp_command
 from sashimono.gc_policy import IDLE_S, MAX_DEFER_S
 from sashimono.stall_watch import DEFAULT_THRESHOLD_MS, default_log_path
 from sashimono.ui.backup_settings import BackupSection, confirm_backup_changes
@@ -337,6 +344,12 @@ PREFETCH_FRAMES_PER_GB = 1024 * 1024 * 1024 // FULL_HD_FRAME_BYTES
 PREFETCH_SECONDS_PER_GB = PREFETCH_FRAMES_PER_GB // 30
 
 
+def _copy_text(text: str) -> None:
+    """設定の文をクリップボードへ写す 外の AI の側の端末や設定のファイルへ貼る"""
+    clipboard = QApplication.clipboard()
+    clipboard.setText(text)
+
+
 def _tokens(box: QSpinBox, given: int) -> int:
     """万の単位の欄からトークンの数へ 欄を触っていなければ開いたときの値のまま返す
 
@@ -379,9 +392,18 @@ class PreferencesDialog(QDialog):
         parent: QWidget | None = None,
         *,
         send_log: SendLog | None = None,
+        external_command: Sequence[str] | None = None,
     ) -> None:
-        """今の設定から項目を並べる ``send_log`` があれば送った物を見るボタンを出す"""
+        """今の設定から項目を並べる ``send_log`` があれば送った物を見るボタンを出す
+
+        ``external_command`` は外の AI に貼る設定の文の起動のコマンド（#561） 省くと今の起動の
+        場所から組む 画面の写真（``tools/shots.py``）は見本の場所を渡す 渡さないと、撮った人の
+        python の場所（本人の名前を含みうる）が写真に写る
+        """
         super().__init__(parent)
+        self._external_command = (
+            list(external_command) if external_command is not None else mcp_command()
+        )
         #: 開いたときの設定 :meth:`preferences` はここから画面の項目だけを変える
         self._given = preferences
         #: AI へ送った物の記録（#425） 渡されなければ記録を見るボタンを出さない（AI の欄の無い所）
@@ -1312,7 +1334,8 @@ class PreferencesDialog(QDialog):
             "頼みは、許可の窓で許したときだけ行い、〔元に戻す〕で戻せる 保存・書き出しなど"
             "取り消せない操作は外からはできない"
             " 繋げるのはこの PC の今のユーザーのプログラムだけ AI へ送る物の確かめは、アプリの中の"
-            " AI と同じく出る 切のときは受け口を開かない"
+            " AI と同じく出る 初めて道具を呼んだ接続は、許すかを窓で尋ねる 切のときは受け口を"
+            "開かず、繋がっている接続も切る"
         )
         form.addRow(self._ai_external_access)
 
@@ -1343,6 +1366,8 @@ class PreferencesDialog(QDialog):
             " tool_timeout_sec）も伸ばす"
         )
         form.addRow("外の AI の頼みを待つ長さ", self._ai_external_wait)
+        self._add_external_clients(form, preferences)
+        self._add_external_setup(form)
         self._check_loudness = QComboBox(self)
         for target, name in LOUDNESS_TARGETS:
             self._check_loudness.addItem(name, target)
@@ -1671,6 +1696,123 @@ class PreferencesDialog(QDialog):
             index = box.findData(value)
         box.setCurrentIndex(index)
 
+    # --- 外の AI の接続（#561） ---
+
+    def _add_external_clients(self, form: QFormLayout, preferences: Preferences) -> None:
+        """「次からも」と許した外の AI の一覧と〔取り消す〕 取り消しは OK で効く"""
+        self.external_clients = QListWidget(self)
+        self.external_clients.setMaximumHeight(96)
+        for name, stamp in preferences.ai_external_clients:
+            item = QListWidgetItem(
+                f"{name or '名乗り無し'}（初めて繋いだ時刻 {time_text(stamp)}）",
+                self.external_clients,
+            )
+            item.setData(Qt.ItemDataRole.UserRole, (name, stamp))
+        self.external_clients.setToolTip(
+            "外の AI の接続を許すかの窓で「次からも許す」と答えた名乗り 同じ名乗りの接続は"
+            "尋ねずに通す 取り消すと、次からはもう 1 度尋ね、同じ名乗りで繋がっている接続も"
+            "切る 名乗りは外の AI が自分で書く名前で、確かな見分けにはならない（この PC の"
+            "今のユーザーのプログラムなら同じ名前を名乗れる）"
+        )
+        self.revoke_external = QPushButton("取り消す", self)
+        self.revoke_external.setToolTip("選んだ名乗りの許しを取り消す OK を押すと効く")
+        self.revoke_external.clicked.connect(self._revoke_external)
+        self.revoke_external.setEnabled(False)
+        self.external_clients.itemSelectionChanged.connect(
+            lambda: self.revoke_external.setEnabled(bool(self.external_clients.selectedItems()))
+        )
+        row = QHBoxLayout()
+        row.addWidget(self.external_clients, 1)
+        row.addWidget(self.revoke_external, 0, Qt.AlignmentFlag.AlignTop)
+        self.external_clients_empty = QLabel("まだありません", self)
+        self.external_clients_empty.setVisible(not preferences.ai_external_clients)
+        holder = QVBoxLayout()
+        holder.addLayout(row)
+        holder.addWidget(self.external_clients_empty)
+        form.addRow("許した外の AI", holder)
+
+    def _revoke_external(self) -> None:
+        for item in self.external_clients.selectedItems():
+            self.external_clients.takeItem(self.external_clients.row(item))
+        self.external_clients_empty.setVisible(self.external_clients.count() == 0)
+
+    def kept_external_clients(
+        self, current: tuple[tuple[str, str], ...]
+    ) -> tuple[tuple[str, str], ...]:
+        """OK を押した時点の「許した外の AI」から、窓で取り消した名乗りだけを外した物
+
+        窓の一覧をそのまま使うと、窓を開いている間に接続の窓で「次からも許す」と答えた名乗りが
+        OK で消え、その接続も切れる（PR #568 の指摘）
+        """
+        kept = {name for name, _stamp in self._external_clients_kept()}
+        revoked = {name for name, _stamp in self._given.ai_external_clients} - kept
+        return tuple(entry for entry in current if entry[0] not in revoked)
+
+    def _external_clients_kept(self) -> tuple[tuple[str, str], ...]:
+        kept: list[tuple[str, str]] = []
+        for row in range(self.external_clients.count()):
+            entry = self.external_clients.item(row).data(Qt.ItemDataRole.UserRole)
+            if isinstance(entry, tuple) and len(entry) == 2:
+                kept.append((str(entry[0]), str(entry[1])))
+        return tuple(kept)
+
+    def _add_external_setup(self, form: QFormLayout) -> None:
+        """Claude Code と Codex にそのまま貼れる設定の文と〔写す〕
+
+        文は今の起動の場所から組む（配る版は Sashimono.exe 開発の環境は python と -m sashimono）
+        Codex の待ちは「外の AI の頼みを待つ長さ」に合わせるので、選び直したら書き直す
+        """
+        command = self._external_command
+        self.claude_setup = QLineEdit(claude_code_command(command), self)
+        self.claude_setup.setReadOnly(True)
+        self.claude_setup.setCursorPosition(0)
+        self.claude_setup.setToolTip(
+            "PowerShell にそのまま貼って実行する（コマンドプロンプトと Git Bash では使えない）"
+            " Claude Code を"
+            "起動し直すと道具が見える 繋がるのはこのアプリを起動して、上の「外の AI からの"
+            "接続を受け付ける」を入れている間だけ"
+        )
+        copy_claude = self.copy_claude = QPushButton("写す", self)
+        copy_claude.clicked.connect(lambda: _copy_text(self.claude_setup.text()))
+        claude_row = QHBoxLayout()
+        claude_row.addWidget(self.claude_setup, 1)
+        claude_row.addWidget(copy_claude)
+        form.addRow("Claude Code に繋ぐ", claude_row)
+
+        self.codex_setup = QPlainTextEdit(self)
+        self.codex_setup.setReadOnly(True)
+        self.codex_setup.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        # 節の全部（10 行）が巻物にせずに見える高さ 切れると、写す前に最後の行が見えない
+        lines = self.codex_setup.fontMetrics().lineSpacing()
+        self.codex_setup.setFixedHeight(lines * 10 + 2 * self.codex_setup.frameWidth() + 12)
+        self.codex_setup.setToolTip(
+            "Codex の設定のファイル（%USERPROFILE%\\.codex\\config.toml）の終わりに足す すでに"
+            "[mcp_servers.sashimono] の節があるなら、足さずにその節を丸ごと置き換える（同じ節が"
+            " 2 つあると読めず、ほかの MCP の設定も効かなくなる） 足したら Codex を起動し直す"
+            " tool_timeout_sec は上の「外の AI の頼みを待つ長さ」に合わせてあるので、待つ長さを"
+            "変えたら写し直す"
+        )
+
+        def refresh_codex() -> None:
+            self.codex_setup.setPlainText(
+                codex_config(command, int(self._ai_external_wait.currentData()))
+            )
+
+        refresh_codex()
+        self._ai_external_wait.currentIndexChanged.connect(lambda _index: refresh_codex())
+        copy_codex = self.copy_codex = QPushButton("写す", self)
+        copy_codex.clicked.connect(lambda: _copy_text(self.codex_setup.toPlainText()))
+        codex_row = QHBoxLayout()
+        codex_row.addWidget(self.codex_setup, 1)
+        codex_row.addWidget(copy_codex, 0, Qt.AlignmentFlag.AlignTop)
+        form.addRow("Codex に繋ぐ", codex_row)
+        guide = self.external_guide = QLabel(
+            "繋ぎ方と、繋がらないときの直し方は、Wiki の「外の AI から操作する」に書いてあります",
+            self,
+        )
+        guide.setWordWrap(True)
+        form.addRow("", guide)
+
     def preferences(self) -> Preferences:
         """画面で選ばれた設定
 
@@ -1778,6 +1920,7 @@ class PreferencesDialog(QDialog):
             ai_external_access=self._ai_external_access.isChecked(),
             ai_external_auto_approve=self._ai_external_auto_approve.isChecked(),
             ai_external_wait_seconds=int(self._ai_external_wait.currentData()),
+            ai_external_clients=self._external_clients_kept(),
             ripple_playhead=self._ripple_playhead.isChecked(),
             ripple_layers=self._ripple_layers.isChecked(),
             ai_send_frames=self._send_value(Outbound.FRAMES),

@@ -28,6 +28,7 @@ from sashimono.external.limits import MAX_MESSAGE_BYTES
 from sashimono.external.mcp import INVALID_PARAMS, McpServer
 from sashimono.external.relay import PipeBackend
 from tests.ai.conftest import FakeHost
+from tests.ai.remote_clients_helpers import AllowingBook
 
 
 def _snapshot(host: FakeHost) -> str:
@@ -73,7 +74,10 @@ class Linked:
         raw = b"".join(json.dumps(line).encode("utf-8") + b"\n" for line in lines)
         out = io.BytesIO()
         backend = PipeBackend(partial(pipe.request, name=self.name))
-        McpServer(backend, name="sashimono", version="0").serve(io.BytesIO(raw), out)
+        try:
+            McpServer(backend, name="sashimono", version="0").serve(io.BytesIO(raw), out)
+        finally:
+            backend.close()
         return {reply["id"]: reply for reply in map(json.loads, out.getvalue().splitlines())}
 
 
@@ -98,7 +102,7 @@ def linked(host: FakeHost) -> Iterator[Linked]:
         return bridge.invoke(operation, arguments)
 
     name = f"{pipe.PIPE_PREFIX}test-{uuid.uuid4().hex}"
-    access = RemoteAccess(RemoteService(invoke).handle, name=name)
+    access = RemoteAccess(RemoteService(invoke, clients=AllowingBook()).handle, name=name)
     assert access.set_enabled(True) == ""
     pumping = Pumping(bridge)
     try:
@@ -127,7 +131,11 @@ def test_the_list_holds_reading_tools_and_undoable_edits(linked: Linked) -> None
         assert operation.safety in (Safety.READ_ONLY, Safety.UNDOABLE)
         # スキーマは書き換えずに渡す（契約の約束）
         assert tool["inputSchema"] == operation.schema
-        assert tool["annotations"] == {"readOnlyHint": operation.safety is Safety.READ_ONLY}
+        hints = tool["annotations"]
+        assert hints["readOnlyHint"] is (operation.safety is Safety.READ_ONLY)
+        # 外の AI の道具が触るのは起動中のアプリの作品だけ 真のままだと、Codex は読み取りでない
+        # 道具をネットに触れる物として確かめる（#561）
+        assert hints["openWorldHint"] is False
 
 
 def test_the_project_and_its_clips_can_be_read(linked: Linked) -> None:
@@ -216,7 +224,9 @@ def test_turned_off_means_no_pipe(host: FakeHost) -> None:
     if not pipe.supported():
         pytest.skip("名前付きパイプは Windows だけ")
     name = f"{pipe.PIPE_PREFIX}test-{uuid.uuid4().hex}"
-    access = RemoteAccess(RemoteService(EditorBridge(host).invoke).handle, name=name)
+    access = RemoteAccess(
+        RemoteService(EditorBridge(host).invoke, clients=AllowingBook()).handle, name=name
+    )
     assert access.set_enabled(False) == ""
     with pytest.raises(pipe.NotRunningError):
         pipe.request({"method": "hello"}, name=name)
@@ -234,8 +244,12 @@ def test_a_taken_name_is_reported(host: FakeHost) -> None:
     if not pipe.supported():
         pytest.skip("名前付きパイプは Windows だけ")
     name = f"{pipe.PIPE_PREFIX}test-{uuid.uuid4().hex}"
-    first = RemoteAccess(RemoteService(EditorBridge(host).invoke).handle, name=name)
-    second = RemoteAccess(RemoteService(EditorBridge(host).invoke).handle, name=name)
+    first = RemoteAccess(
+        RemoteService(EditorBridge(host).invoke, clients=AllowingBook()).handle, name=name
+    )
+    second = RemoteAccess(
+        RemoteService(EditorBridge(host).invoke, clients=AllowingBook()).handle, name=name
+    )
     try:
         assert first.set_enabled(True) == ""
         assert "先にあります" in second.set_enabled(True)

@@ -74,12 +74,15 @@ WRITE_TIMEOUT = 60.0
 #: 同時に受ける接続の数 Claude Code と Codex を両方つないでも、道具は 1 つずつ動く
 #: （ブリッジが編集画面のスレッドで順に動かす） 送る前の確かめを待つ呼び出しがあっても、
 #: ほかの道具の答えが返るよう少し多めに取る
-MAX_CLIENTS = 8
+#: 外の AI の接続はそれぞれ 1 本を開けたままにする（#561 ``attach`` 接続の数の上限は
+#: :data:`sashimono.ai.remote_clients.MAX_SESSIONS` の 8） その 8 本で埋まっても、道具の呼び出しの
+#: 分が残るよう 8 本を足す ここは答えを作る接続（``_slots``）の数で、満員で待つ接続と次を待つ
+#: 1 本は別に数える（:meth:`PipeServer._create`）
+MAX_CLIENTS = 16
 #: 満員のとき、席が空くのを待ってから断るまでの上限（秒） 答えを受け取った相手が閉じてから
 #: 席が返るまでには少し間があり、すぐ断ると、答えを受け取ってすぐ次を呼んだ外の AI が訳の
 #: 分からない満員で断られる（CI の遅い機械で起きた）
-SLOT_WAIT = 1.0
-#: アプリが別の呼び出しの答えを書いている間、``--mcp`` の側が空きを待つ上限（秒）
+SLOT_WAIT = 1.0  #: アプリが別の呼び出しの答えを書いている間、``--mcp`` の側が空きを待つ上限（秒）
 CONNECT_TIMEOUT = 5.0
 
 
@@ -838,7 +841,7 @@ class PipeServer:
             # この間で止めるための口
             self._after_check()
             try:
-                answer = self._answer_watching(handle, message, answer_with)
+                answer, gone = self._answer_watching(handle, message, answer_with)
                 if self._stopped.is_set() or generation != self._generation:
                     # 答えを作る間に止めた（設定を切った） 切った後に作品の中身を外へ出さない
                     return
@@ -854,7 +857,10 @@ class PipeServer:
                     handle, reply_error("internal", f"Sashimono Edit の中で失敗しました: {exc}")
                 )
                 raise
-            self._answer(handle, answer)
+            # 答えを作った後に相手が切れたか、アプリがこの接続を切った（外の AI の許しを取り消した
+            # #561）なら、作った答えの代わりに断りを送る 確かめるのは書き込みを始める直前
+            # （:meth:`_answer` の ``cut``）
+            self._answer(handle, answer, cut=gone)
         finally:
             _CloseHandle(handle)
             self._slots.release()
@@ -866,9 +872,9 @@ class PipeServer:
         handle: int,
         message: dict[str, Any],
         answer_with: Callable[[dict[str, Any]], dict[str, Any]],
-    ) -> dict[str, Any]:
+    ) -> tuple[dict[str, Any], threading.Event]:
         """``answer_with`` を呼ぶ 呼んでいる間、相手が切れたら :func:`connection_closed` の
-        合図を立てる
+        合図を立てる 答えと、その合図を返す（送る直前にもう 1 度見る）
 
         外の AI の編集（#560）は、本人が許可の窓に答えるまで待つ その間に外の AI が終わったり
         時間切れで諦めたりしたら、許可されても編集してはいけない（頼んだ相手はもう結果を
@@ -905,7 +911,7 @@ class PipeServer:
             # 読みを出せずに終わった（すでに切れていた）なら、待ち終えた時には切れた合図も立っている
             if not ready.wait(WATCH_READY_TIMEOUT):
                 raise _WatchSetupError("切れたかの見張りが始まらないので、頼みを動かしませんでした")
-            return answer_with(message)
+            return answer_with(message), gone
         finally:
             _CONNECTION.reset(token)
             _SetEvent(finished)
@@ -964,9 +970,21 @@ class PipeServer:
             ready.set()
             _CloseHandle(event)
 
-    def _answer(self, handle: int, answer: dict[str, Any]) -> None:
+    def _before_write(self, cut: threading.Event | None) -> None:
+        """答えを符号化した後、書き込みを始める前 何もしない（試験がこの間で接続を切る）"""
+
+    def _answer(
+        self, handle: int, answer: dict[str, Any], cut: threading.Event | None = None
+    ) -> None:
+        """答えを送る ``cut`` が立っていたら、作った答えの代わりに断り（``closed``）を送る
+
+        確かめは符号化を済ませた後、最初の書き込みの直前に置く 前に置くと、符号化している間に
+        切った接続へ作品の中身を送る（PR #568 の CodeRabbit の指摘 2 回） 書き込みの途中で
+        切ったら残りを書かずに閉じる 書き始めた分は戻せないので、残る窓は最初の書き込みを
+        始めてから終わるまでの間だけ
+        """
         try:
-            self._send(handle, answer)
+            self._send(handle, answer, cut)
             # 相手が読み終えて閉じるまで待つ 先にこちらを閉じると、まだ読まれていない答えが
             # 捨てられうる
             # 受け皿は読み終えるまで持つ（partial が持つ） 先に捨てると OS が消えた所へ書く
@@ -974,12 +992,18 @@ class PipeServer:
         except (PipeError, _StoppedError):
             pass
 
-    def _send(self, handle: int, answer: dict[str, Any]) -> None:
+    def _send(
+        self, handle: int, answer: dict[str, Any], cut: threading.Event | None = None
+    ) -> None:
         try:
             data = _encode(answer, self._max_bytes)
         except PipeError as exc:
             data = _encode(reply_error("too_large", str(exc)), self._max_bytes)
-        self._write_all(handle, data)
+        self._before_write(cut)
+        if cut is not None and cut.is_set():
+            data = _encode(reply_error("closed", CUT_MESSAGE), self._max_bytes)
+            cut = None
+        self._write_all(handle, data, cut)
 
     def _receive(self, handle: int) -> dict[str, Any]:
         # 頭と中身で 1 つの期限 読むたびに上限を数え直すと、少しずつ送る相手に受け口を
@@ -1016,9 +1040,12 @@ class PipeServer:
             chunks += buffer.raw[:got]
         return bytes(chunks)
 
-    def _write_all(self, handle: int, data: bytes) -> None:
+    def _write_all(self, handle: int, data: bytes, cut: threading.Event | None = None) -> None:
         view = memoryview(data)
         while view:
+            if cut is not None and cut.is_set():
+                # 書いている途中で切った 残りを書かずに閉じる（相手は途中で切れた 1 通として断る）
+                raise PipeError("答えを書いている途中で接続を切りました")
             piece = bytes(view[:_BUFFER])
             buffer = ctypes.create_string_buffer(piece, len(piece))
             sent = self._wait_io(
@@ -1130,6 +1157,12 @@ def request(
     finally:
         _CloseHandle(handle)
 
+
+#: 答えを作った後にアプリが接続を切ったときに、作った答えの代わりに送る断り
+CUT_MESSAGE = (
+    "Sashimono Edit がこの接続を切りました（外の AI の許しを取り消したか、設定を切りました）"
+    " 結果は返しません"
+)
 
 CANCELLED_MESSAGE = "外の AI が問いを取り消したので、答えを待たずに接続を閉じました"
 
