@@ -405,21 +405,24 @@ Claude Code や Codex など、この PC で動かしている AI（外の AI）
 端末やバッチから、画面を出さずに作品を作り、素材を読み、操作を 1 つ動かして保存できます（0.2.8）
 操作は AI アシスタントと同じ一覧（`ops` で出ます）を、同じ確かめを通して動かします
 
-PowerShell で `Sashimono` フォルダ（`Sashimono.exe` のある所）へ移ってから打つ例です PowerShell は今のフォルダの exe を名前だけでは
-起こさないので、頭に `.\` を付けます（別のフォルダからは `& 'C:\…\Sashimono\Sashimono-cli.exe' info 作品.sme` のように場所ごと書きます
-コマンドプロンプトなら `.\` は要りません）
+PowerShell で、素材を置いた自分のフォルダから打つ例です（`Sashimono` フォルダを `%LOCALAPPDATA%\Programs` に置いた場合）
+PowerShell は PATH に無い exe を名前だけでは起こさないので、場所ごと `& $cli` で呼びます
+`run` の操作の引数に要る素材の ID（`media_id`）は、`info` の答えの `value.media.media` から読みます
 
 ```
-cd "$env:LOCALAPPDATA\Programs\Sashimono"
-.\Sashimono-cli.exe new 作品.sme --width 1920 --height 1080 --fps 30
-.\Sashimono-cli.exe import 作品.sme 素材.mp4 --overwrite
-.\Sashimono-cli.exe run 作品.sme jet_cut --args-file 引数.json --overwrite
-.\Sashimono-cli.exe info 作品.sme
+$cli = "$env:LOCALAPPDATA\Programs\Sashimono\Sashimono-cli.exe"
+& $cli new 作品.sme --width 1920 --height 1080 --fps 30
+& $cli import 作品.sme 素材.mp4 --overwrite
+$info = & $cli info 作品.sme | Out-String | ConvertFrom-Json
+@{ media_id = $info.value.media.media[0].media_id } | ConvertTo-Json | Set-Content 引数.json -Encoding utf8
+& $cli run 作品.sme jet_cut --args-file 引数.json --overwrite
 ```
 
 配布版の zip では、`Sashimono.exe` の隣の **`Sashimono-cli.exe`** を、端末からもパイプで結果を受け取る道具からも使います
-`Sashimono.exe` は窓のアプリなので、端末から打つと終わりを待たず、出力も届きません `Sashimono.exe --cli <コマンド>` を直に使うときは、
-`--json-out 結果.json` で結果をファイルにも書かせてください（標準出力を渡さない呼び方では、結果はそのファイルにだけ残ります）
+`Sashimono.exe` は窓のアプリなので、端末から打つと終わりを待たず、出力も届きません `Sashimono.exe --cli` を直に使うときは、
+コマンドの前に `--json-out` を置いて結果をファイルにも書かせます（`Sashimono.exe --cli --json-out 結果1.json info 作品.sme`
+コマンドの後ろに置くと引数の誤りになります） 書き先がもうあると既定では断り、前の結果が残ったままになります 窓の exe は終わりを
+待たないので、前の結果を今回の物と取り違えないよう、呼ぶたびに新しい名前にするか `--json-overwrite` を付けて、終わってから読んでください
 開発の環境では `.venv\Scripts\python.exe -m sashimono.cli <コマンド>` です
 
 | コマンド | すること |
