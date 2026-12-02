@@ -359,6 +359,19 @@ class TestGenerate:
         del data["metadata"]["component"]["components"]
         assert "Sashimono.exe" in tool.hash_summary(archive, data)[1]
 
+    def test_the_cli_exe_is_hashed_at_the_head(self, tool: ModuleType, tmp_path: Path) -> None:
+        """端末用の exe（#505）も組み立てが作った物として一覧の頭にハッシュが載る
+        載らないと、中継役だけを差し替えられても一覧の比べで気付けない
+        """
+        extra = {"Sashimono/Sashimono-cli.exe": b"MZ cli"}
+        owners = {"Sashimono-cli.exe": "build"}
+        archive = _write(tmp_path, _zip(tool, extra=extra, owners=owners))
+        head = tool.generate(archive).data["metadata"]["component"]
+        assert isinstance(head, dict)
+        inner = head["components"]
+        assert isinstance(inner, list)
+        assert {str(item["name"]) for item in inner} == {"Sashimono.exe", "Sashimono-cli.exe"}
+
     def test_parts_bundled_with_python_get_their_own_versions(
         self, tool: ModuleType, tmp_path: Path
     ) -> None:
