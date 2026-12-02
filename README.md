@@ -409,16 +409,17 @@ PowerShell で、素材を置いた自分のフォルダから打つ例です（
 PowerShell は PATH に無い exe を名前だけでは起こさないので、場所ごと `& $cli` で呼びます
 `run` の操作の引数に要る素材の ID（`media_id`）は、`info` の答えの `value.media.media` から読みます
 PowerShell は外の exe が 0 以外で終わっても次の行へ進むので、例では `Invoke-Sashimono` で終了コードを見て、例全体を `& { … }` で 1 つにまとめて、どこかで失敗したら残りを打たずに止めます
-どの行も `-o` で新しい名前へ書き、`--overwrite` を付けないので、1 行ずつ打っても前からある作品は書き換えません（書く先が既にあれば断ります）
+どの行も `-o` で新しい名前へ書き、`--overwrite` を付けず、`引数.json` も `-NoClobber` で既にあれば断るので、1 行ずつ打っても前からある作品は書き換えません（書く先が既にあれば断ります）
 
 ```
 & {
+    $ErrorActionPreference = 'Stop'
     $cli = "$env:LOCALAPPDATA\Programs\Sashimono\Sashimono-cli.exe"
     function Invoke-Sashimono { & $cli @args; if ($LASTEXITCODE -ne 0) { throw "Sashimono-cli.exe が $LASTEXITCODE で終わりました" } }
     Invoke-Sashimono new 作品.sme --width 1920 --height 1080 --fps 30
     Invoke-Sashimono import 作品.sme 素材.mp4 -o 作品-素材.sme
     $info = Invoke-Sashimono info 作品-素材.sme | Out-String | ConvertFrom-Json
-    @{ media_id = $info.value.media.media[0].media_id } | ConvertTo-Json | Set-Content 引数.json -Encoding utf8
+    @{ media_id = $info.value.media.media[0].media_id } | ConvertTo-Json | Out-File 引数.json -Encoding utf8 -NoClobber
     Invoke-Sashimono run 作品-素材.sme jet_cut --args-file 引数.json -o 作品-詰めた.sme
 }
 ```
