@@ -370,7 +370,15 @@ class TestGenerate:
         assert isinstance(head, dict)
         inner = head["components"]
         assert isinstance(inner, list)
-        assert {str(item["name"]) for item in inner} == {"Sashimono.exe", "Sashimono-cli.exe"}
+        # 名前だけを見ると、ハッシュの欄が欠けても通ってしまう アルゴリズムと値まで照らす
+        hashes = {str(item["name"]): item.get("hashes") for item in inner}
+        assert set(hashes) == {"Sashimono.exe", "Sashimono-cli.exe"}
+        assert hashes["Sashimono-cli.exe"] == [
+            {"alg": "SHA-256", "content": hashlib.sha256(b"MZ cli").hexdigest()}
+        ]
+        assert hashes["Sashimono.exe"] == [
+            {"alg": "SHA-256", "content": hashlib.sha256(b"MZ").hexdigest()}
+        ]
 
     def test_parts_bundled_with_python_get_their_own_versions(
         self, tool: ModuleType, tmp_path: Path

@@ -392,7 +392,7 @@ Claude Code や Codex など、この PC で動かしている AI（外の AI）
 | 変えた物は〔元に戻す〕1 回で戻る（取り消しの名前の頭に〔外の AI 名乗り〕と出る） | 別の PC からの接続（この PC の今のユーザーのプログラムだけが Windows の名前付きパイプで繋げる） |
 
 - 作品を変える前に、アプリの画面で許可の窓が出ます（既定のボタンは「許可しない」） 席を外して任せるときは「外の AI の変更を自動で承認する」を入れます
-- 窓に答える時間は「外の AI の頼みを待つ長さ」（既定 45 秒）で、過ぎた頼みは作品を変えずに断ります アプリの中の AI が応えている間は、外の編集を待たせます
+- 窓に答える時間は「外の AI の頼みを待つ長さ」（既定 45 秒）で、過ぎたときにまだ始めていない頼みは作品を変えずに断ります 画面で動かし始めていた編集は、外の AI へ結果が返らなくても作品が変わることがあるので、頼み直す前に作品（〔元に戻す〕の名前）を確かめてください アプリの中の AI が応えている間は、外の編集を待たせます
 - 素材を読む場所は、作品のフォルダとエクスプローラーで AI に使わせる分類に登録したフォルダだけです
 - 繋がっている間は、状態の表示の右に「外の AI と接続中（名乗り）」が出ます 「次からも許す」で覚えた物は「許した外の AI」の〔取り消す〕で消せ、設定を切ると繋がっている接続も切れます
 - 名乗りは外の AI が自分で書く名前で、確かな見分けにはなりません 覚えのない接続は断ってください
@@ -405,15 +405,21 @@ Claude Code や Codex など、この PC で動かしている AI（外の AI）
 端末やバッチから、画面を出さずに作品を作り、素材を読み、操作を 1 つ動かして保存できます（0.2.8）
 操作は AI アシスタントと同じ一覧（`ops` で出ます）を、同じ確かめを通して動かします
 
+PowerShell で `Sashimono` フォルダ（`Sashimono.exe` のある所）へ移ってから打つ例です PowerShell は今のフォルダの exe を名前だけでは
+起こさないので、頭に `.\` を付けます（別のフォルダからは `& 'C:\…\Sashimono\Sashimono-cli.exe' info 作品.sme` のように場所ごと書きます
+コマンドプロンプトなら `.\` は要りません）
+
 ```
-Sashimono-cli.exe new 作品.sme --width 1920 --height 1080 --fps 30
-Sashimono-cli.exe import 作品.sme 素材.mp4 --overwrite
-Sashimono-cli.exe run 作品.sme jet_cut --args-file 引数.json --overwrite
-Sashimono-cli.exe info 作品.sme
+cd "$env:LOCALAPPDATA\Programs\Sashimono"
+.\Sashimono-cli.exe new 作品.sme --width 1920 --height 1080 --fps 30
+.\Sashimono-cli.exe import 作品.sme 素材.mp4 --overwrite
+.\Sashimono-cli.exe run 作品.sme jet_cut --args-file 引数.json --overwrite
+.\Sashimono-cli.exe info 作品.sme
 ```
 
-配布版の zip では、`Sashimono.exe` の隣の **`Sashimono-cli.exe`** を端末から使います `Sashimono.exe` は窓のアプリなので、
-端末から打つと終わりを待たず、出力も届きません（パイプや `--json-out` で受け取る道具からは `Sashimono.exe --cli <コマンド>` でも呼べます）
+配布版の zip では、`Sashimono.exe` の隣の **`Sashimono-cli.exe`** を、端末からもパイプで結果を受け取る道具からも使います
+`Sashimono.exe` は窓のアプリなので、端末から打つと終わりを待たず、出力も届きません `Sashimono.exe --cli <コマンド>` を直に使うときは、
+`--json-out 結果.json` で結果をファイルにも書かせてください（標準出力を渡さない呼び方では、結果はそのファイルにだけ残ります）
 開発の環境では `.venv\Scripts\python.exe -m sashimono.cli <コマンド>` です
 
 | コマンド | すること |
@@ -434,7 +440,7 @@ Sashimono-cli.exe info 作品.sme
 | 2 | 引数の誤り |
 | 3 | 断った（取り消せない操作・確かめの要る操作・上書き・画面で開いている作品 など） |
 | 4 | 知らない操作の名前 |
-| 5 | 作品を読めない・壊れている・書けない |
+| 5 | ファイルを読めない・書けない（作品が無い・壊れている・書けない、`--args-file` を読めない、`--json-out` の書き先を確かめられない・書けない など） |
 | 130 | Ctrl+C で止めた |
 
 - すでにある作品へ書くには `--overwrite` が要ります 上書きしても前の作品は `名前.before-<時刻>.sme` として隣に残し、画面で開いている作品には書きません `--dry-run` は動かして答えを返し、書きません
