@@ -408,14 +408,17 @@ Claude Code や Codex など、この PC で動かしている AI（外の AI）
 PowerShell で、素材を置いた自分のフォルダから打つ例です（`Sashimono` フォルダを `%LOCALAPPDATA%\Programs` に置いた場合）
 PowerShell は PATH に無い exe を名前だけでは起こさないので、場所ごと `& $cli` で呼びます
 `run` の操作の引数に要る素材の ID（`media_id`）は、`info` の答えの `value.media.media` から読みます
+PowerShell は外の exe が 0 以外で終わっても次の行へ進むので、例では `Invoke-Sashimono` で終了コードを見て止めます
+止めないと、`作品.sme` が既にあって `new` が断ったときに、次の `import --overwrite` が前からある作品へ素材を足して保存します
 
 ```
 $cli = "$env:LOCALAPPDATA\Programs\Sashimono\Sashimono-cli.exe"
-& $cli new 作品.sme --width 1920 --height 1080 --fps 30
-& $cli import 作品.sme 素材.mp4 --overwrite
-$info = & $cli info 作品.sme | Out-String | ConvertFrom-Json
+function Invoke-Sashimono { & $cli @args; if ($LASTEXITCODE -ne 0) { throw "Sashimono-cli.exe が $LASTEXITCODE で終わりました" } }
+Invoke-Sashimono new 作品.sme --width 1920 --height 1080 --fps 30
+Invoke-Sashimono import 作品.sme 素材.mp4 --overwrite
+$info = Invoke-Sashimono info 作品.sme | Out-String | ConvertFrom-Json
 @{ media_id = $info.value.media.media[0].media_id } | ConvertTo-Json | Set-Content 引数.json -Encoding utf8
-& $cli run 作品.sme jet_cut --args-file 引数.json --overwrite
+Invoke-Sashimono run 作品.sme jet_cut --args-file 引数.json --overwrite
 ```
 
 配布版の zip では、`Sashimono.exe` の隣の **`Sashimono-cli.exe`** を、端末からもパイプで結果を受け取る道具からも使います
