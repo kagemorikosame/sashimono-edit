@@ -3,7 +3,12 @@
 
 import { describe, expect, it, vi } from "vitest";
 
-import { SashimonoApiError, SashimonoClient, requestSignature } from "../src/index.ts";
+import {
+  SashimonoApiError,
+  SashimonoClient,
+  requestSignature,
+  responseSignature,
+} from "../src/index.ts";
 
 type Handler = (url: string, init: RequestInit) => Response | Promise<Response>;
 
@@ -25,6 +30,18 @@ function proved(url: string): Response | undefined {
   return json({ nonce: `nonce-for-tests-${String(nonceCount).padStart(8, "0")}` });
 }
 
+/** 本物の受け口と同じく、答えに乱数と本文の署名を付ける */
+async function signed(response: Response, init: RequestInit, token = TOKEN): Promise<Response> {
+  const nonce = (init.headers as Record<string, string> | undefined)?.["X-Sashimono-Nonce"];
+  if (nonce === undefined) {
+    return response;
+  }
+  const body = new Uint8Array(await response.arrayBuffer());
+  const headers = new Headers(response.headers);
+  headers.set("X-Sashimono-Response-Signature", responseSignature(token, nonce, response.status, body));
+  return new Response(body, { status: response.status, headers });
+}
+
 function client(
   handler: Handler,
   seen: Seen[] = [],
@@ -42,7 +59,7 @@ function client(
       return proof;
     }
     seen.push({ url, init });
-    return handler(url, init);
+    return signed(await handler(url, init), init);
   };
   return new SashimonoClient({
     token: TOKEN,
@@ -265,8 +282,61 @@ describe("合言葉の示し方", () => {
     const nonce = headers["X-Sashimono-Nonce"] ?? "";
     expect(nonce).toMatch(/^nonce-for-tests-/);
     expect(headers["X-Sashimono-Signature"]).toBe(
-      requestSignature(TOKEN, nonce, "POST", "/v1/operations/add_text", String(sent?.init.body)),
+      requestSignature(
+        TOKEN,
+        nonce,
+        "POST",
+        "127.0.0.1:50000",
+        "/v1/operations/add_text",
+        String(sent?.init.body),
+      ),
     );
+  });
+
+  it("前のポートを取った物が本物の乱数で中継しても、本物では通らず答えも使わない", async () => {
+    // アプリが同じ合言葉で別のポート（50001）へ移り、SDK が前のポート（50000）へ繋いだ形
+    // 前のポートを取った物は本物から乱数を取って SDK に渡し、署名した要求を本物へ中継する
+    // 本物へ届けるには Host を 50001 に書き換えるしかなく、署名は 50000 に結んであるので合わない
+    const relayed: { host: string; signature: string; nonce: string; body: string }[] = [];
+    const relay = async (input: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
+      const url = String(input);
+      if (url.endsWith("/v1/nonce")) {
+        return json({ nonce: "real-nonce-from-the-app-0001" });
+      }
+      const headers = init.headers as Record<string, string>;
+      relayed.push({
+        host: new URL(url).host,
+        signature: headers["X-Sashimono-Signature"] ?? "",
+        nonce: headers["X-Sashimono-Nonce"] ?? "",
+        body: String(init.body ?? ""),
+      });
+      // 中継した物は合言葉を知らないので、答えの署名を作れない（本物の答えをそのまま返しても、
+      // 本物は署名で断る 断りの答えを結果として使うことは無い）
+      return json(INFO);
+    };
+    const api = new SashimonoClient({ token: TOKEN, port: 50000, fetch: relay as typeof fetch });
+    const error = await caught(api.info());
+    expect(error.kind).toBe("untrusted");
+    const sent = relayed[0];
+    expect(sent?.host).toBe("127.0.0.1:50000");
+    // 本物（50001）が受けたときに比べる署名とは違う
+    const atTheApp = requestSignature(TOKEN, sent?.nonce ?? "", "GET", "127.0.0.1:50001", "/v1/info", "");
+    expect(sent?.signature).not.toBe(atTheApp);
+  });
+
+  it("合言葉の違う受け口の答えは使わない", async () => {
+    // 合言葉を作り直す前の受け口や、別の合言葉で動く物の答えを、本物の答えとして使わない
+    const other = async (input: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
+      const url = String(input);
+      const nonce = proved(url);
+      if (nonce !== undefined) {
+        return nonce;
+      }
+      return signed(json(INFO), init, "other-token");
+    };
+    const api = new SashimonoClient({ token: TOKEN, port: 50000, fetch: other as typeof fetch });
+    const error = await caught(api.info());
+    expect(error.kind).toBe("untrusted");
   });
 
   it("要求のたびに新しい乱数で署名する", async () => {

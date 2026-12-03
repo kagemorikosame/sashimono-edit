@@ -5,6 +5,7 @@ export {
   SashimonoClient,
   majorOf,
   requestSignature,
+  responseSignature,
 } from "./client.ts";
 export type {
   ApiInfo,

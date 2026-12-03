@@ -57,8 +57,10 @@ from sashimono.http_api.service import (
 )
 from sashimono.http_api.signing import (
     NONCE_HEADER,
+    RESPONSE_SIGNATURE_HEADER,
     SIGNATURE_HEADER,
     NonceBook,
+    response_signature,
     signature,
 )
 
@@ -260,6 +262,9 @@ class _Guard:
             headers.setdefault(bytes(key).lower(), []).append(bytes(value))
         refusal = self._refusal(scope, headers)
         if refusal is None and NONCE_HEADER.encode() in headers:
+            # 署名した要求の答えには、答えの署名も付ける（偽の受け口の答えを呼ぶ側に使わせない）
+            nonce = headers[NONCE_HEADER.encode()][0].decode("ascii", errors="replace")
+            send = self._signing_send(send, nonce)
             refusal, receive = await self._signed(scope, headers, receive)
         if refusal is not None:
             await refusal(scope, receive, send)
@@ -330,7 +335,9 @@ class _Guard:
         query = bytes(scope.get("query_string", b"")).decode("latin-1")
         if query:
             target += "?" + query
-        expected = signature(self._token, nonce, scope["method"], target, bytes(body))
+        # 繋ぐ先は受けた Host（:meth:`_refusal` が自分のポートと照らして通した物）
+        host = headers[b"host"][0].decode("latin-1")
+        expected = signature(self._token, nonce, scope["method"], host, target, bytes(body))
         given = signatures[0].decode("ascii", errors="replace").strip().lower()
         if not hmac.compare_digest(given, expected):
             return _unauthorized(), receive
@@ -344,6 +351,33 @@ class _Guard:
             return await receive()
 
         return None, replay
+
+    def _signing_send(self, send: Send, nonce: str) -> Send:
+        """答えを溜め、本文が揃ったら答えの署名の見出しを足して送る 答えは小さいので溜めてよい"""
+        start: Message | None = None
+        chunks: list[bytes] = []
+
+        async def signed(message: Message) -> None:
+            nonlocal start
+            if message["type"] == "http.response.start":
+                start = message
+                return
+            if message["type"] != "http.response.body" or start is None:
+                await send(message)
+                return
+            chunks.append(bytes(message.get("body", b"")))
+            if message.get("more_body", False):
+                return
+            body = b"".join(chunks)
+            value = response_signature(self._token, nonce, int(start["status"]), body)
+            headers = [
+                *start.get("headers", ()),
+                (RESPONSE_SIGNATURE_HEADER.encode(), value.encode()),
+            ]
+            await send({**start, "headers": headers})
+            await send({"type": "http.response.body", "body": body, "more_body": False})
+
+        return signed
 
 
 def _unauthorized() -> _Json:

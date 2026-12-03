@@ -58,7 +58,7 @@ $body = "{}"
 $nonce = (Invoke-RestMethod -Uri "$base/v1/nonce").nonce
 $sha = [System.Security.Cryptography.SHA256]::Create()
 $digest = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($body)) | ForEach-Object { $_.ToString("x2") })
-$message = "sashimono-http-api-request-v1`n$nonce`nPOST`n$path`n$digest"
+$message = "sashimono-http-api-request-v1`n$nonce`nPOST`n127.0.0.1:47823`n$path`n$digest"
 $hmac = [System.Security.Cryptography.HMACSHA256]::new([Text.Encoding]::UTF8.GetBytes($token))
 $signature = -join ($hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes($message)) | ForEach-Object { $_.ToString("x2") })
 Invoke-RestMethod -Uri "$base$path" -Method Post -ContentType "application/json" -Body $body `
@@ -98,13 +98,20 @@ Invoke-RestMethod -Uri "$base$path" -Method Post -ContentType "application/json"
 そこで合言葉そのものは送らずに、要求ごとに署名する
 
 1. `GET /v1/nonce` で受け口が出した乱数を受け取る（1 度使うか 60 秒経つと使えない）
-2. `sashimono-http-api-request-v1`・乱数・メソッド（大文字）・道（問いの部分を含む 送ったままの形）・
-   本文の SHA-256 の 16 進（本文が無ければ空のバイト列の物）を改行（`\n`）でつなぐ
+2. `sashimono-http-api-request-v1`・乱数・メソッド（大文字）・繋ぐ先（`Host` の見出し 例 `127.0.0.1:47823`
+   小文字）・道（問いの部分を含む 送ったままの形）・本文の SHA-256 の 16 進（本文が無ければ空のバイト列の物）を
+   改行（`\n`）でつなぐ
 3. それを合言葉を鍵にして HMAC-SHA256 し、16 進を `X-Sashimono-Signature` に、乱数を `X-Sashimono-Nonce` に入れて送る
+4. 答えには `X-Sashimono-Response-Signature` が付く `sashimono-http-api-response-v1`・乱数・状態の番号・
+   答えの本文の SHA-256 を同じくつないで HMAC した値で、合ってから答えを使う（偽の受け口の答えを使わない）
 
-別のプログラムに渡るのはその 1 回の要求の署名だけで、乱数は本物の受け口が出して 1 度で消すので、本物の受け口へ
-持ち込んでも通らない 本文や道を変えても通らない `Authorization: Bearer` も受けるが、上の危うさがあるので、
-アプリが起動していることを確かめながら手で打つときだけに使う
+別のプログラムに渡るのはその 1 回の要求の署名だけ 乱数は本物の受け口が出して 1 度で消し、署名は繋ぐ先・
+本文・道に結んであるので、ほかの要求には使えない アプリが同じ合言葉で別のポートへ移った後に、前のポートを
+取った物が本物から乱数を取って渡し、署名した要求を本物へ中継しても、本物へ届けるには `Host` を書き換える
+しかなく、署名が合わずに断られる（書き換えなければ `Host` の守りで断られる） 中継した物は合言葉を知らない
+ので答えの署名を作れず、呼ぶ側は偽の答えを使わない ただし、その 1 回の要求の中身（引数）は中継した物に見える
+`Authorization: Bearer` も受けるが、上の危うさがあるので、アプリが起動していることを確かめながら手で打つ
+ときだけに使う
 
 ## 3. TypeScript の SDK
 

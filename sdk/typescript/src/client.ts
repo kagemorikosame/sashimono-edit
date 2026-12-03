@@ -54,7 +54,9 @@ export type ErrorKind =
   /** 答えの形が契約と違う（別のプログラムが答えた・版が合わない） */
   | "invalid_response"
   /** アプリの契約の版がこの SDK と合わない */
-  | "version";
+  | "version"
+  /** 答えの署名が合わない（合言葉を知らない物が答えた アプリが移った後の前のポートなど） */
+  | "untrusted";
 
 export class SashimonoApiError extends Error {
   override readonly name = "SashimonoApiError";
@@ -134,23 +136,43 @@ const JOB_STATES: ReadonlySet<string> = new Set(Object.keys(JOB_STATE_NAMES));
 const SHORT_TIMEOUT_MS = 30_000;
 /** アプリの待つ長さに足す SDK の余り（秒） 受け口の答えが届き終える分 */
 const CALL_MARGIN_SECONDS = 10;
-/** 署名に混ぜる名前（受け口の ``signing.SIGNATURE_CONTEXT`` と同じ） */
+/** 署名に混ぜる名前（受け口の ``signing.SIGNATURE_CONTEXT`` ``RESPONSE_CONTEXT`` と同じ） */
 const SIGNATURE_CONTEXT = "sashimono-http-api-request-v1";
+const RESPONSE_CONTEXT = "sashimono-http-api-response-v1";
+
+function sha256(body: string | Uint8Array): string {
+  return createHash("sha256").update(body).digest("hex");
+}
+
+function hmacOf(token: string, parts: string[]): string {
+  return createHmac("sha256", token).update(parts.join("\n"), "utf-8").digest("hex");
+}
 
 /**
  * 1 つの要求の署名 受け口（``sashimono.http_api.signing.signature``）と同じ式
- * 乱数・メソッド・道（問いの部分を含む 送ったままの形）・本文の SHA-256 を改行でつなぎ、合言葉で HMAC する
+ * 乱数・メソッド・繋ぐ先（Host の見出し 小文字）・道（問いの部分を含む 送ったままの形）・
+ * 本文の SHA-256 を改行でつなぎ、合言葉で HMAC する 繋ぐ先を入れるので、別のポートへ中継しても通らない
  */
 export function requestSignature(
   token: string,
   nonce: string,
   method: string,
+  host: string,
   target: string,
   body: string,
 ): string {
-  const digest = createHash("sha256").update(body, "utf-8").digest("hex");
-  const message = [SIGNATURE_CONTEXT, nonce, method.toUpperCase(), target, digest].join("\n");
-  return createHmac("sha256", token).update(message, "utf-8").digest("hex");
+  const digest = sha256(Buffer.from(body, "utf-8"));
+  return hmacOf(token, [SIGNATURE_CONTEXT, nonce, method.toUpperCase(), host.toLowerCase(), target, digest]);
+}
+
+/** 答えの署名 受け口（``signing.response_signature``）と同じ式 */
+export function responseSignature(
+  token: string,
+  nonce: string,
+  status: number,
+  body: Uint8Array,
+): string {
+  return hmacOf(token, [RESPONSE_CONTEXT, nonce, String(status), sha256(body)]);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -401,7 +423,14 @@ export class SashimonoClient {
     }
     const headers: Record<string, string> = {
       "X-Sashimono-Nonce": nonce,
-      "X-Sashimono-Signature": requestSignature(this.#token, nonce, method, path, payload),
+      "X-Sashimono-Signature": requestSignature(
+        this.#token,
+        nonce,
+        method,
+        new URL(this.baseUrl).host,
+        path,
+        payload,
+      ),
     };
     if (this.#clientName) {
       // 見出しは ASCII しか運べない 日本語の名乗りをそのまま入れると fetch が送る前に落ちる
@@ -421,12 +450,28 @@ export class SashimonoClient {
     } catch (cause) {
       throw failure(cause, options.signal, timeout, timeoutMs);
     }
-    let text: string;
+    let bytes: Uint8Array;
     try {
-      text = await response.text();
+      bytes = new Uint8Array(await response.arrayBuffer());
     } catch (cause) {
       throw failure(cause, options.signal, timeout, timeoutMs);
     }
+    // 答えの署名を確かめてから使う 偽の受け口（アプリが移った後の前のポートを取った物など）が
+    // 作った答えを結果として使わない 断りの答えは受け口の守りが署名の前に返すこともあるので、
+    // 署名が無いことだけは許す（断りなので、偽でも結果として使われない）
+    const given = response.headers.get("x-sashimono-response-signature");
+    if (given !== null || response.ok) {
+      const expected = responseSignature(this.#token, nonce, response.status, bytes);
+      if (given === null || given.toLowerCase() !== expected) {
+        throw new SashimonoApiError(
+          "untrusted",
+          `${this.baseUrl} の答えの署名が合いません 合言葉を知らない物が答えています` +
+            " アプリが起動していて、ポートと合言葉が合っているかを確かめてください",
+          { status: response.status },
+        );
+      }
+    }
+    const text = new TextDecoder("utf-8").decode(bytes);
     let parsed: unknown;
     try {
       parsed = text === "" ? undefined : JSON.parse(text);

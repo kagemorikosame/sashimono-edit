@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import socket
+import threading
 import urllib.error
 import urllib.request
 from collections.abc import Iterator
@@ -238,5 +239,106 @@ def test_a_caller_that_hangs_up_is_marked_gone(access: HttpAccess) -> None:
         wait_until(finished.is_set, "切れた合図が立たない")
         assert seen[0].is_set()
     finally:
+        opened.close()
+        opened.join(GUARD_SECONDS)
+
+
+def _post_and_hang_up(port: int, body: bytes, *, read_answer: bool) -> bytes:
+    """署名せずに合言葉で 1 つ頼む ``read_answer`` が偽なら答えを待たずに切る"""
+    with socket.create_connection((HOST, port), timeout=GUARD_SECONDS) as sock:
+        sock.sendall(
+            (
+                "POST /v1/operations/add_text HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{port}\r\nAuthorization: Bearer {TOKEN}\r\n"
+                f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n"
+            ).encode("ascii")
+            + body
+        )
+        return sock.recv(65536) if read_answer else b""
+
+
+def test_a_hang_up_processed_before_the_edit_refuses_it(host: FakeHost) -> None:
+    """切れた知らせが画面のスレッドより先に処理されたら、編集は始めずに断る
+    断らないと、頼んだ相手の居ない所で作品が変わる 画面のスレッドは、呼び出しが終わるまで仕事を
+    拾わない（知らせの処理を編集の始まりより必ず先にする）
+    """
+    bridge = ExternalBridge(host)
+    bridge.auto_approve = True
+    bridge.set_send_choices(dict.fromkeys(ASKED, SendChoice.ALLOW))
+    called: list[str] = []
+
+    def invoke(operation: Operation, arguments: dict[str, Any], /) -> object:
+        called.append(operation.name)
+        return bridge.invoke(operation, arguments)
+
+    opened = HttpAccess(lambda: invoke, lambda: 30.0)
+    try:
+        assert opened.set_enabled(True, port=0, token=TOKEN) == ""
+        assert opened.wait_started(GUARD_SECONDS)
+        port = opened.port
+        assert port is not None
+        running = opened._running
+        assert running is not None
+        service = running.service
+        labels = host.document.history_labels
+        body = '{"text": "切った後", "at_frame": 0}'.encode()
+        with socket.create_connection((HOST, port), timeout=GUARD_SECONDS) as sock:
+            sock.sendall(
+                (
+                    "POST /v1/operations/add_text HTTP/1.1\r\n"
+                    f"Host: 127.0.0.1:{port}\r\nAuthorization: Bearer {TOKEN}\r\n"
+                    f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n"
+                ).encode("ascii")
+                + body
+            )
+            # 頼みがブリッジへ届き、画面の順番に並んでから切る（画面のスレッドはまだ拾わない）
+            wait_until(lambda: bool(called) and not bridge._work.empty(), "頼みが並ばない")
+        # 切れた知らせが処理され、呼び出しが断って終わるまで、画面のスレッドは仕事を拾わない
+        wait_until(lambda: not service._calling, "呼び出しが終わらない")
+        # その後に画面のスレッドが仕事を拾っても、編集は始まらない（積まれた仕事は捨てられている）
+        for _ in range(50):
+            bridge.pump()
+        assert host.document.history_labels == labels
+    finally:
+        opened.close()
+        opened.join(GUARD_SECONDS)
+
+
+def test_a_hang_up_after_the_edit_started_leaves_one_undoable_step(host: FakeHost) -> None:
+    """画面のスレッドが先に編集を始めた後に切れた知らせが届いたら、編集は入る（止められない）
+    そのときも 1 つの段に出し所の名前で積まれ、取り消し 1 回で戻る 戻せないと、本人が直せない
+    """
+    bridge = ExternalBridge(host)
+    bridge.auto_approve = True
+    bridge.set_send_choices(dict.fromkeys(ASKED, SendChoice.ALLOW))
+    opened = HttpAccess(lambda: bridge.invoke, lambda: 30.0)
+    stop = threading.Event()
+
+    def screen() -> None:
+        while not stop.wait(0.005):
+            bridge.pump()
+
+    pumping = threading.Thread(target=screen, daemon=True)
+    pumping.start()
+    try:
+        assert opened.set_enabled(True, port=0, token=TOKEN) == ""
+        assert opened.wait_started(GUARD_SECONDS)
+        port = opened.port
+        assert port is not None
+        before = host.document.project
+        labels = host.document.history_labels
+        # 答えを読んでから切る（編集が先に入り、切れた知らせは後で処理される）
+        answer = _post_and_hang_up(
+            port, '{"text": "先に入る", "at_frame": 0}'.encode(), read_answer=True
+        )
+        assert answer.startswith(b"HTTP/1.1 200")
+        after = host.document.history_labels
+        assert len(after) == len(labels) + 1
+        assert after[-1].startswith("〔外の AI HTTP〕")
+        host.document.undo()
+        assert host.document.project == before
+    finally:
+        stop.set()
+        pumping.join(GUARD_SECONDS)
         opened.close()
         opened.join(GUARD_SECONDS)

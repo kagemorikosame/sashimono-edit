@@ -379,13 +379,14 @@ def _signed(
     nonce: str | None = None,
     sign_path: str | None = None,
     sign_body: bytes | None = None,
+    sign_host: str = f"127.0.0.1:{PORT}",
 ) -> Any:
     """SDK と同じく、受け口の乱数と要求の中身に署名して送る 合言葉は送らない"""
     if nonce is None:
         nonce = client.get("/v1/nonce").json()["nonce"]
     assert nonce is not None
     value = signing.signature(
-        token, nonce, method, sign_path or path, body if sign_body is None else sign_body
+        token, nonce, method, sign_host, sign_path or path, body if sign_body is None else sign_body
     )
     headers = {"X-Sashimono-Nonce": nonce, "X-Sashimono-Signature": value}
     if body:
@@ -402,6 +403,40 @@ def test_a_signed_request_passes_without_the_token(client: TestClient) -> None:
     assert response.status_code == 200, response.json()
     assert response.json()["value"] == {"name": "add_text", "arguments": {"text": "x"}}
     assert _signed(client, "GET", "/v1/info").status_code == 200
+
+
+def test_answers_to_signed_requests_carry_a_signature(client: TestClient) -> None:
+    """答えに署名が無いと、前のポートを取った偽の受け口の答えを SDK が本物の答えとして使う"""
+    nonce = client.get("/v1/nonce").json()["nonce"]
+    response = _signed(client, "GET", "/v1/info", nonce=nonce)
+    given = response.headers["x-sashimono-response-signature"]
+    assert given == signing.response_signature(TOKEN, nonce, 200, response.content)
+    # 断りの答えにも付ける（偽の断りと見分けられる）
+    refused = _signed(client, "POST", "/v1/operations/save_project", b"{}")
+    assert refused.status_code == 404
+    assert "x-sashimono-response-signature" in refused.headers
+
+
+def test_a_request_relayed_from_an_old_port_is_refused() -> None:
+    """アプリが同じ合言葉で別のポートへ移った後、前のポートを取った物が本物の乱数を SDK へ渡し、
+    署名した要求を本物へ中継すると通ってしまう 署名を繋ぐ先（Host）に結び付けて断る
+    """
+    old_port = PORT - 1
+    with _client() as moved:
+        nonce = moved.get("/v1/nonce").json()["nonce"]
+        # SDK は前のポートへ繋いだので、署名は前のポートに結ばれている
+        value = signing.signature(TOKEN, nonce, "GET", f"127.0.0.1:{old_port}", "/v1/info", b"")
+        headers = {"X-Sashimono-Nonce": nonce, "X-Sashimono-Signature": value}
+        # Host をそのまま中継すると、Host の守りで断る
+        as_is = moved.get("/v1/info", headers={**headers, "Host": f"127.0.0.1:{old_port}"})
+        assert as_is.status_code == 403
+        # Host を本物のポートへ書き換えて中継すると、署名が合わない
+        nonce = moved.get("/v1/nonce").json()["nonce"]
+        value = signing.signature(TOKEN, nonce, "GET", f"127.0.0.1:{old_port}", "/v1/info", b"")
+        rewritten = moved.get(
+            "/v1/info", headers={"X-Sashimono-Nonce": nonce, "X-Sashimono-Signature": value}
+        )
+        assert rewritten.status_code == 401
 
 
 def test_a_nonce_works_only_once(client: TestClient) -> None:

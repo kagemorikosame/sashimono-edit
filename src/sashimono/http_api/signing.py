@@ -3,9 +3,18 @@
 合言葉そのものを線に乗せずに、合言葉を知っていることを示す SDK はこちらを使う
 
 1. 呼ぶ側は ``GET /v1/nonce`` で受け口の出した使い捨ての乱数（nonce）を受け取る
-2. 呼ぶ側は「乱数・メソッド・道（問いの部分を含む）・本文の SHA-256」を合言葉で HMAC-SHA256 し、
-   ``X-Sashimono-Nonce`` と ``X-Sashimono-Signature`` の見出しで送る
-3. 受け口は乱数を 1 度だけ使えるように消してから、同じ式で比べる
+2. 呼ぶ側は「乱数・メソッド・繋ぐ先（``Host`` の見出し）・道（問いの部分を含む）・本文の SHA-256」を
+   合言葉で HMAC-SHA256 し、``X-Sashimono-Nonce`` と ``X-Sashimono-Signature`` の見出しで送る
+3. 受け口は乱数を 1 度だけ使えるように消してから、同じ式で比べる 繋ぐ先は受け口が受けた ``Host``
+   （自分が結んだポートと照らして通した物）を使う
+4. 受け口は答えにも、乱数・状態の番号・答えの本文の SHA-256 を合言葉で HMAC した値を
+   ``X-Sashimono-Response-Signature`` で付ける 呼ぶ側は合ってから答えを使う
+
+繋ぐ先を署名に入れるのは、アプリが同じ合言葉で別のポートへ移った後に、前のポートを取った別のプログラムが
+本物から乱数を取って呼ぶ側へ渡し、署名した要求を本物へ中継する手口を断るため
+中継するには ``Host`` を
+本物のポートへ書き換えるしかなく、そうすると署名が合わない 答えの署名は、偽の受け口が作った答えを
+呼ぶ側に使わせないため
 
 合言葉を送る形（``Authorization: Bearer``）だと、確かめてから送るまでの間にアプリが閉じ、
 同じポートを別のプログラムが取ると、そのプログラムに合言葉が渡る
@@ -28,18 +37,23 @@ from collections.abc import Callable
 __all__ = [
     "NONCE_HEADER",
     "NONCE_SECONDS",
+    "RESPONSE_CONTEXT",
+    "RESPONSE_SIGNATURE_HEADER",
     "SIGNATURE_CONTEXT",
     "SIGNATURE_HEADER",
     "NonceBook",
     "body_digest",
+    "response_signature",
     "signature",
 ]
 
 #: 署名の見出し（小文字 ASGI の見出しの名前は小文字で届く）
 NONCE_HEADER = "x-sashimono-nonce"
 SIGNATURE_HEADER = "x-sashimono-signature"
+RESPONSE_SIGNATURE_HEADER = "x-sashimono-response-signature"
 #: 署名に混ぜる名前 ほかの用途の HMAC と取り違えないように
 SIGNATURE_CONTEXT = "sashimono-http-api-request-v1"
+RESPONSE_CONTEXT = "sashimono-http-api-response-v1"
 #: 乱数の使える長さ（秒） 長いと、出した乱数を持ち続けられる
 NONCE_SECONDS = 60.0
 #: 覚えておく乱数の数 越えたら古い物から捨てる 上限が無いと、乱数を取り続けるだけで記憶を使い切る
@@ -51,14 +65,23 @@ def body_digest(body: bytes) -> str:
     return hashlib.sha256(body).hexdigest()
 
 
-def signature(token: str, nonce: str, method: str, target: str, body: bytes) -> str:
-    """1 つの要求の署名 ``target`` は道と問いの部分（``/v1/jobs/abc?x=1``）を送ったままの形で
+def signature(token: str, nonce: str, method: str, host: str, target: str, body: bytes) -> str:
+    """1 つの要求の署名
 
-    行を改行でつなぐ 本文はハッシュにして入れる（本文を変えると署名が合わない）
+    ``host`` は ``Host`` の見出し（``127.0.0.1:47823`` 小文字で比べる） ``target`` は道と問いの部分
+    （``/v1/jobs/abc?x=1``）を送ったままの形で 行を改行でつなぐ 本文はハッシュにして入れる
     """
-    message = "\n".join(
-        (SIGNATURE_CONTEXT, nonce, method.upper(), target, body_digest(body))
-    ).encode("utf-8")
+    parts = (SIGNATURE_CONTEXT, nonce, method.upper(), host.lower(), target, body_digest(body))
+    return _hmac(token, parts)
+
+
+def response_signature(token: str, nonce: str, status: int, body: bytes) -> str:
+    """答えの署名 要求の乱数に結び付ける（ほかの要求の答えを使い回させない）"""
+    return _hmac(token, (RESPONSE_CONTEXT, nonce, str(status), body_digest(body)))
+
+
+def _hmac(token: str, parts: tuple[str, ...]) -> str:
+    message = "\n".join(parts).encode("utf-8")
     return hmac.new(token.encode("utf-8"), message, hashlib.sha256).hexdigest()
 
 
