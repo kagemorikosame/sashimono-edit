@@ -5702,6 +5702,9 @@ class MainWindow(QMainWindow):
             for dock in self.findChildren(QDockWidget)
         }
         preferences = asdict(self._preferences)
+        # HTTP の API の合言葉（#507）は載せない 写しは道具の結果として AI へ送られ、合言葉を
+        # 知る物は作品を読み、編集を頼める 入切とポートは秘密ではないので残す
+        del preferences["http_api_token"]
         # AI に使わせない分類の登録したフォルダは、名前と場所を送ると決めた人の所でも載せない
         # 本人が「AI に見せない」と選んだ物の場所まで外へ出さないため
         preferences["explorer_folders"] = [

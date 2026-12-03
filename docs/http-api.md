@@ -44,11 +44,22 @@ Sashimono Edit の作品を読み、取り消せる編集を行える 呼べる�
 | `DELETE /v1/jobs/<番号>` | ジョブの取り消しを頼む |
 | `GET /v1/openapi.json` | 仕様書（OpenAPI 3.1） |
 
+合言葉を送る前に、答えた相手が合言葉を知っているかを確かめる（下の「合言葉を送る前の確かめ」）
+確かめずに送ると、アプリを閉じている間に同じポートを取った別のプログラムへ合言葉が渡る
+
 ```powershell
 $token = "<設定画面の合言葉>"
-Invoke-RestMethod -Uri http://127.0.0.1:47823/v1/operations/get_project -Method Post `
+$base = "http://127.0.0.1:47823"
+$nonce = [Guid]::NewGuid().ToString("N")
+$hmac = [System.Security.Cryptography.HMACSHA256]::new([Text.Encoding]::UTF8.GetBytes($token))
+$expected = -join ($hmac.ComputeHash([Text.Encoding]::ASCII.GetBytes("sashimono-http-api-challenge:$nonce")) | ForEach-Object { $_.ToString("x2") })
+$proof = (Invoke-RestMethod -Uri "$base/v1/challenge?nonce=$nonce").proof
+if ($proof -ne $expected) { throw "答えたのは Sashimono Edit ではありません 合言葉は送っていません" }
+Invoke-RestMethod -Uri "$base/v1/operations/get_project" -Method Post `
   -Headers @{ Authorization = "Bearer $token" }
 ```
+
+確かめは合言葉を送る要求のたびに行う（前に確かめた後にアプリが閉じ、ポートが別のプログラムに替わりうる）
 
 答えの形
 
@@ -59,7 +70,7 @@ Invoke-RestMethod -Uri http://127.0.0.1:47823/v1/operations/get_project -Method 
 | 403 | `forbidden` | 127.0.0.1 以外・Host が違う・ブラウザのページ（`Origin` か `Sec-Fetch-Site` がある） |
 | 404 | `unknown` `not_found` | 知らない操作（出していない操作も同じ）・知らないジョブ |
 | 408 | `timeout` | 本文が 30 秒で届き終わらない |
-| 409 | `refused` | 操作が断った（本人が許さなかった・待つ長さを過ぎた・作品と合わない） 作品は変わっていない |
+| 409 | `refused` | 操作が断った（本人が許さなかった・待つ長さを過ぎた・作品と合わない） ふつうは作品は変わっていない ただし文に「動き始めていて、後で作品が変わるかもしれません」とあるときは、画面が編集を始めた後に待ち切れなかった形で、作品が変わりうる 頼み直す前に作品を読み直す |
 | 413 | `too_large` | 本文が大きすぎる（4 MiB まで） |
 | 415 | `unsupported_media_type` | 本文が JSON でない |
 | 422 | `invalid` | 引数の形がスキーマに合わない・JSON として読めない |

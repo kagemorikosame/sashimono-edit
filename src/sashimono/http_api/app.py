@@ -62,7 +62,6 @@ __all__ = [
     "BODY_SECONDS",
     "CHALLENGE_PATH",
     "CLIENT_HEADER",
-    "DISCONNECT_POLL_SECONDS",
     "MAX_BODY_BYTES",
     "TIMEOUT_GRACE_SECONDS",
     "challenge_proof",
@@ -75,8 +74,6 @@ __all__ = [
 ALLOWED_CLIENTS = frozenset({"127.0.0.1"})
 #: 呼んだプログラムの名乗りを書く見出し 許可の窓と取り消しの名前に「外の AI HTTP 名乗り」と出る
 CLIENT_HEADER = "x-sashimono-client"
-#: 相手が切れたかを見る間隔（秒） 切れたら切れた合図を立て、許可の窓を畳む
-DISCONNECT_POLL_SECONDS = 0.25
 #: その場で待つ呼び出しの、待つ長さ（設定「外の AI の頼みを待つ長さ」）に足す余り（秒）
 #: ブリッジは待つ長さで必ず断るので、ここで切るのは UI スレッドが詰まったときだけ
 #: 余りが無いと、ブリッジの断りの文（何を待っていたか）が届く前に時間切れの文で上書きする
@@ -337,10 +334,14 @@ async def _wait_reply(
         group.cancel_scope.cancel()
 
     async def watch() -> None:
-        while not caller.gone.is_set():
-            await anyio.sleep(DISCONNECT_POLL_SECONDS)
-            if await request.is_disconnected():
+        # 切れた知らせ（http.disconnect）を待ち受け、届いたその場で合図を立てる 間を置いて
+        # 調べると、切れてから次に調べるまでの間に UI スレッドが編集を始めうる
+        # 本文は読み終えているので、ここで受けるのは切れた知らせだけ
+        while True:
+            message = await request.receive()
+            if message.get("type") == "http.disconnect":
                 caller.gone.set()
+                return
 
     with anyio.move_on_after(limit):
         async with anyio.create_task_group() as group:

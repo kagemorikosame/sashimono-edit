@@ -227,3 +227,30 @@ def test_the_status_bar_shows_while_listening(panel: ChatPanel) -> None:
     assert str(port) in panel.http_indicator.text()
     panel.apply_preferences(replace(on, http_api_enabled=False))
     assert panel.http_indicator.isHidden()
+
+
+def test_the_token_is_not_in_the_settings_the_ai_reads(
+    qt_application: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """設定の写し（get_app_settings）は道具の結果として AI へ送られる 合言葉が載ると、AI の会話を
+    読める物が作品を読み、編集を頼める 入切とポートは秘密ではないので残す
+    """
+    from sashimono.core.model import Project
+    from sashimono.ui.main_window import MainWindow
+
+    del qt_application
+    monkeypatch.setattr(PreferenceStore, "save", lambda _self, _prefs: None)
+    window = MainWindow(Project.create(), confirm_unsaved=False)
+    try:
+        window._apply_preferences(
+            Preferences(http_api_enabled=False, http_api_port=50321, http_api_token="secret-x")
+        )
+        copied = window.app_settings()["preferences"]
+        assert isinstance(copied, dict)
+        assert "http_api_token" not in copied
+        assert "secret-x" not in json.dumps(window.app_settings(), ensure_ascii=False, default=str)
+        assert copied["http_api_port"] == 50321
+        assert copied["http_api_enabled"] is False
+    finally:
+        window.close()
+        window.deleteLater()

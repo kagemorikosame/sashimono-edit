@@ -1,7 +1,7 @@
 // クライアントの試験 受け口の代わりに差し替えた fetch で、断り・切断・時間切れ・取り消し・
 // 版の食い違い・形の違う答えを作る 本物の受け口との往復は roundtrip.test.ts
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { SashimonoApiError, SashimonoClient, challengeProof } from "../src/index.ts";
 
@@ -28,6 +28,10 @@ function client(
 ): SashimonoClient {
   const fake = async (input: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
     const url = String(input);
+    // 本物の fetch と同じく、取り消された合図で呼ばれたら答えずに断る
+    if (init.signal?.aborted) {
+      throw init.signal.reason;
+    }
     const proof = proved(url);
     if (proof !== undefined) {
       return proof;
@@ -256,8 +260,9 @@ describe("相手の確かめ", () => {
     expect(JSON.stringify(seen[0]?.init.headers ?? {})).not.toContain(TOKEN);
   });
 
-  it("確かめ終えたら合言葉を送り、2 度目からは確かめない", async () => {
-    // 呼ぶたびに確かめると要求が倍になる 確かめずに送ると上の守りが効かない
+  it("合言葉を送る要求のたびに確かめ直す", async () => {
+    // 1 度確かめた結果を使い回すと、アプリを閉じた後に同じポートを取った別のプログラムへ
+    // 次の要求で合言葉を渡す
     let challenges = 0;
     const fake = async (input: string | URL | Request): Promise<Response> => {
       const url = String(input);
@@ -271,7 +276,41 @@ describe("相手の確かめ", () => {
     const api = new SashimonoClient({ token: TOKEN, port: 50000, fetch: fake as typeof fetch });
     await api.info();
     await api.info();
-    expect(challenges).toBe(1);
+    expect(challenges).toBe(2);
+  });
+
+  it("確かめの途中で入れ替わった相手には合言葉を送らない", async () => {
+    // 1 回目は本物が答え、2 回目の前にアプリが閉じて別のプログラムがポートを取った形
+    let impostor = false;
+    const sent: string[] = [];
+    const fake = async (input: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
+      const url = String(input);
+      if (url.includes("/v1/challenge")) {
+        return impostor ? json({ proof: "0".repeat(64) }) : (proved(url) as Response);
+      }
+      sent.push(JSON.stringify(init.headers ?? {}));
+      return json(INFO);
+    };
+    const api = new SashimonoClient({ token: TOKEN, port: 50000, fetch: fake as typeof fetch });
+    await api.info();
+    impostor = true;
+    const error = await caught(api.info());
+    expect(error.kind).toBe("untrusted");
+    expect(sent).toHaveLength(1);
+  });
+
+  it("並べた呼び出しの片方を取り消しても、もう片方は確かめて通る", async () => {
+    // 確かめを分け合うと、取り消していない呼び出しまで巻き込んで失敗させる
+    const api = client((url) =>
+      url.endsWith("/v1/info") ? json(INFO) : json({ status: "ok", value: null, image: null }),
+    );
+    const controller = new AbortController();
+    const first = api.call("get_project", {}, { signal: controller.signal });
+    const second = api.call("list_tracks", {});
+    controller.abort();
+    const [cancelled, kept] = await Promise.allSettled([first, second]);
+    expect(cancelled.status).toBe("rejected");
+    expect(kept.status).toBe("fulfilled");
   });
 });
 
@@ -286,8 +325,17 @@ describe("待つ長さ", () => {
       seen,
       null,
     );
-    await api.call("get_project", {});
-    await api.call("list_tracks", {});
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    try {
+      await api.call("get_project", {});
+      await api.call("list_tracks", {});
+      // 操作の呼び出しに渡した待つ長さは、アプリの待つ長さ（600 + 15 秒）より長い
+      // 確かめと /v1/info の短い待ちも同じ口を通るので、いちばん長い物で見る
+      const longest = Math.max(...timeout.mock.calls.map(([ms]) => ms));
+      expect(longest).toBeGreaterThanOrEqual(615_000);
+    } finally {
+      timeout.mockRestore();
+    }
     expect(seen.map((item) => new URL(item.url).pathname)).toEqual([
       "/v1/info",
       "/v1/operations/get_project",

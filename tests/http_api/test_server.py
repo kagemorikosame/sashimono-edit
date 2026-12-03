@@ -198,3 +198,45 @@ def test_closing_answers_a_waiting_read_with_a_refusal(access: HttpAccess, host:
     finally:
         opened.close()
         opened.join(GUARD_SECONDS)
+
+
+def test_a_caller_that_hangs_up_is_marked_gone(access: HttpAccess) -> None:
+    """切れた相手を見逃すと、許可の窓が残り、許すと頼んだ相手の居ない所で作品が変わる
+    切れた知らせを待ち受けて、届いたその場で合図を立てる（間を置いて調べると、その間に編集が始まる）
+    """
+    import threading
+
+    from sashimono.ai.remote import _CALLER
+
+    seen: list[threading.Event] = []
+    finished = threading.Event()
+
+    def invoke(operation: Operation, arguments: dict[str, Any], /) -> object:
+        caller = _CALLER.get()
+        assert caller is not None
+        seen.append(caller.gone)
+        caller.gone.wait(GUARD_SECONDS)
+        finished.set()
+        return None
+
+    opened = HttpAccess(lambda: invoke, lambda: 30.0)
+    try:
+        assert opened.set_enabled(True, port=0, token=TOKEN) == ""
+        assert opened.wait_started(GUARD_SECONDS)
+        port = opened.port
+        assert port is not None
+        with socket.create_connection((HOST, port), timeout=GUARD_SECONDS) as sock:
+            sock.sendall(
+                (
+                    "POST /v1/operations/get_project HTTP/1.1\r\n"
+                    f"Host: 127.0.0.1:{port}\r\nAuthorization: Bearer {TOKEN}\r\n"
+                    "Content-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"
+                ).encode("ascii")
+            )
+            wait_until(lambda: bool(seen), "呼び出しが届かない")
+        # 切った後、合図が立ち、待っていた呼び出しが終わる
+        wait_until(finished.is_set, "切れた合図が立たない")
+        assert seen[0].is_set()
+    finally:
+        opened.close()
+        opened.join(GUARD_SECONDS)

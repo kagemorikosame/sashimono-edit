@@ -264,8 +264,6 @@ export class SashimonoClient {
   readonly #timeoutMs: number | undefined;
   readonly #verify: boolean;
   readonly #fetch: typeof fetch;
-  /** 相手を確かめ終えた印 1 つのクライアントで 1 度だけ確かめる（並べた呼び出しは分け合う） */
-  #verified: Promise<void> | undefined;
   /** アプリが待つ長さ（秒） /v1/info で読んだ物 読むまでは分からない */
   #appWaitSeconds: number | undefined;
 
@@ -378,20 +376,6 @@ export class SashimonoClient {
     }
   }
 
-  #verifyServer(signal: AbortSignal | undefined): Promise<void> {
-    if (this.#verified === undefined) {
-      const verifying = verifyOnce(this.#fetch, this.baseUrl, this.#token, signal);
-      this.#verified = verifying;
-      // 確かめに失敗したら次の呼び出しでもう 1 度確かめる（アプリを起動し直した後に繋がるように）
-      verifying.catch(() => {
-        if (this.#verified === verifying) {
-          this.#verified = undefined;
-        }
-      });
-    }
-    return this.#verified;
-  }
-
   async #request(
     method: "GET" | "POST" | "DELETE",
     path: string,
@@ -399,7 +383,10 @@ export class SashimonoClient {
     options: CallOptions,
   ): Promise<unknown> {
     if (this.#verify) {
-      await this.#verifyServer(options.signal);
+      // 合言葉を送る要求のたびに確かめ直す 1 度確かめた結果を使い回すと、アプリを閉じた後に
+      // 同じポートを取った別のプログラムへ次の要求で合言葉を渡す 確かめは呼び出しごとの合図で
+      // 行うので、並べた別の呼び出しの取り消しに巻き込まれない（同じ 127.0.0.1 の 1 往復で済む）
+      await verifyOnce(this.#fetch, this.baseUrl, this.#token, options.signal);
     }
     const timeoutMs = options.timeoutMs ?? this.#timeoutMs ?? SHORT_TIMEOUT_MS;
     const signals: AbortSignal[] = [];

@@ -279,15 +279,16 @@ def test_a_stuck_call_times_out_and_is_cut(monkeypatch: pytest.MonkeyPatch) -> N
     assert caller is not None and caller.gone.is_set()
 
 
-def test_a_disconnected_caller_is_marked_gone(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_disconnected_caller_is_marked_gone() -> None:
     """相手が切れても合図を立てないと、許可の窓が残り、許すと頼んだ相手の居ない所で作品が変わる"""
-    monkeypatch.setattr(app_module, "DISCONNECT_POLL_SECONDS", 0.01)
     caller = Caller(name="HTTP")
     finished = threading.Event()
 
     class Disconnected:
-        async def is_disconnected(self) -> bool:
-            return True
+        """本文を読み終えた後に、相手が切れた知らせだけが届く要求"""
+
+        async def receive(self) -> dict[str, str]:
+            return {"type": "http.disconnect"}
 
     def work() -> Any:
         # 本物のブリッジと同じく、切れた合図を見て断る
