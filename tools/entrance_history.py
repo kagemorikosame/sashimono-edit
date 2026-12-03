@@ -387,8 +387,17 @@ def _lock(fileno: int) -> None:
         msvcrt.locking(fileno, msvcrt.LK_LOCK, 1)
     else:
         import fcntl
+        import time
 
-        fcntl.flock(fileno, fcntl.LOCK_EX)
+        # Windows の LK_LOCK と同じく 10 秒で諦める 待つ長さに上限が無いと、書いている途中で
+        # 固まった record があるときに、後から打った record も黙って固まる
+        for _ in range(10):
+            try:
+                fcntl.flock(fileno, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return
+            except BlockingIOError:
+                time.sleep(1)
+        fcntl.flock(fileno, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
 def _unlock(fileno: int) -> None:
