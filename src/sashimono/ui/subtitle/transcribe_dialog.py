@@ -44,6 +44,7 @@ from sashimono.asr import (
     runtime_status,
 )
 from sashimono.asr.service import Job
+from sashimono.core.i18n import tr
 from sashimono.core.model import MediaItem, Transcript
 from sashimono.core.subtitle_timing import SubtitleTiming
 from sashimono.runtime import (
@@ -160,7 +161,7 @@ class TranscribeDialog(QDialog):
         self._words = QCheckBox("語ごとの時刻も取る（分割と AI の切る位置の精度が上がる）", self)
         self._words.setChecked(self._words_wanted)
         # 字幕の時刻（#426） 寄せ方が合わない素材と、出す早さの好みは人で違う 初めの値は設定
-        self._fit_voice = QCheckBox(FIT_VOICE_TEXT, self)
+        self._fit_voice = QCheckBox(tr(FIT_VOICE_TEXT), self)
         self._fit_voice.setChecked(self._timing_wanted.fit_to_voice)
         self._fit_voice.setToolTip(
             "起こした後で、行の頭と終わりを近く（前後 0.5 秒）の声の出だしと終わりへ寄せる"

@@ -38,6 +38,7 @@ from sashimono.core.emphasis import (
     ZOOM,
     EmphasisStyle,
 )
+from sashimono.core.i18n import tr
 
 __all__ = ["EmphasisChoice", "EmphasisDialog", "ask_emphasis"]
 
@@ -101,7 +102,7 @@ class EmphasisDialog(QDialog):
         form.addRow("動き切る長さ", self.ramp_box)
         self.easing_box = QComboBox(self)
         for easing in EMPHASIS_EASINGS:
-            self.easing_box.addItem(EMPHASIS_EASING_NAMES[easing], easing)
+            self.easing_box.addItem(tr(EMPHASIS_EASING_NAMES[easing]), easing)
         self.easing_box.setCurrentIndex(max(0, self.easing_box.findData(style.easing)))
         form.addRow("動き方", self.easing_box)
         buttons = QDialogButtonBox(

@@ -259,7 +259,10 @@ def _language_tables() -> str:
     from sashimono.core.i18n import bundled_root, scan
     from sashimono.ui.translation import find_qt_translation
 
-    shelf = scan(placed=Path(tempfile.gettempdir()) / "sashimono-no-language-packs")
+    # 置き場は毎回空の一時フォルダを作る 決まった名前のフォルダだと、前に何かが残っていれば
+    # それを読み、本体の表が正しくても確かめが落ちる
+    with tempfile.TemporaryDirectory(prefix="sashimono-no-language-packs-") as folder:
+        shelf = scan(placed=Path(folder))
     if shelf.skipped:
         raise RuntimeError(
             "読めない表: " + "、".join(f"{s.path.name} {s.reason}" for s in shelf.skipped)

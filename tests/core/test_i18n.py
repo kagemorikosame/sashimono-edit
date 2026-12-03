@@ -145,6 +145,21 @@ class TestReadPack:
         assert pack.messages == {"保存": "Save"}
         assert set(pack.dropped) == {"{count} 本", "{n} 件"}
 
+    def test_markup_the_source_lacks_is_dropped(self, tmp_path: Path) -> None:
+        # 壊れると、置いた言語パックの訳が補足の中で文字の飾りとして読まれ、
+        # <img src="//host/share/a.png"> で補足を出すたびに共有の場所の画像を読みに行ける
+        path = _write(
+            tmp_path / "en.json",
+            {
+                "保存": "Save",
+                "閉じる": '<img src="//host/share/a.png">Close',
+                "<b>{name}</b> を開く": "Open <b>{name}</b>",
+            },
+        )
+        pack = read_pack(path)
+        assert pack.messages == {"保存": "Save", "<b>{name}</b> を開く": "Open <b>{name}</b>"}
+        assert pack.dropped == ("閉じる",)
+
     def test_a_deeply_nested_spec_is_dropped_not_crashed(self, tmp_path: Path) -> None:
         # 壊れると、"{count:" を 2000 段重ねた訳 1 つで名前を集める再帰が尽き、RecursionError が
         # 読み込みの外へ漏れて、英語での起動や設定画面が落ちる（PR #584 の Codex の指摘）
@@ -364,10 +379,11 @@ class TestUseLanguage:
         finally:
             use_language("ja")
 
-    def test_english_from_the_bundled_table(self) -> None:
-        # 壊れると、英語を選んで再起動しても日本語のまま
+    def test_english_from_the_bundled_table(self, tmp_path: Path) -> None:
+        # 壊れると、英語を選んで再起動しても日本語のまま 置き場は空のフォルダへ向け、
+        # 走らせる機械に置いた言語パックに左右されないようにする
         try:
-            catalog = use_language("en")
+            catalog = use_language("en", scan(placed=tmp_path / "none"))
             assert catalog is not None
             assert i18n.active_language() == "en"
             assert tr("設定") == "Settings"

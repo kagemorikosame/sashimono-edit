@@ -392,7 +392,6 @@
     "名前の付いた目印（目盛りの旗）を、書き出す動画の章にする プレーヤーで章送りができる 効くのは mp4・mov・mkv だけ 書き出しの窓でも替えられ、替えた値はここに残る": "Use named markers (flags on the ruler) as chapters in the exported video, so players can skip by chapter. Only works for mp4, mov and mkv. You can also switch this in the export window, and the value you set is kept here.",
     "吸い付く距離": "Snap distance",
     "場面の切り替わりで素材を区切り、1 つの場面で何枚の絵を調べるか 多いほど場面の中の動き（歩く人・流れるテロップ）を拾うが、その分だけ待つ 1 枚に掛かるのは {sample_ms}（場面の数 x 枚数だけ掛かる） 変えると、次に調べる素材から効く": "How many frames to analyze per scene when splitting media at scene changes. More frames catch movement within a scene (walking people, scrolling captions) but take longer. One frame takes {sample_ms} (multiplied by scenes x frames). Changes apply to the next media analyzed.",
-    "場面を調べるときに、動画のデコードに使うスレッドの数 多いほど早く終わるが、その間は編集と再生に回る CPU が減る 4K 30fps の 154 秒の動画での実測は ": "Number of threads used to decode video when analyzing scenes. More finishes sooner but leaves less CPU for editing and playback. Measured on a 154-second 4K 30fps video: ",
     "場面を調べるのに使う CPU": "CPU for scene analysis",
     "声の一覧を読む": "Load Voice List",
     "声の規約": "Voice terms",
@@ -414,7 +413,7 @@
     "市松模様": "Checkerboard",
     "市松模様（既定）": "Checkerboard (default)",
     "強調の動き: ふくらむ量": "Emphasis motion: swell amount",
-    "強調の動き: パンの長さ": "Emphasis motion: pan duration",
+    "強調の動き: パンの長さ": "Emphasis motion: pan distance",
     "強調の動き: 動き切る長さ": "Emphasis motion: motion duration",
     "強調の動き: 動き方": "Emphasis motion: easing",
     "強調の動き: 寄る量": "Emphasis motion: zoom amount",
@@ -547,7 +546,7 @@
     "静止画をタイムラインへ置く長さ": "Still image duration on timeline",
     "音声のある動画を置いたとき 分けると、置いたレイヤーに映像、その次のレイヤーから音声を 1 本ずつ並べ（ゲームの録画のマイクの声のように音声が何本あっても）、足りなければレイヤーを足す どれも一緒に動く（映像と音声のトラックを分ける方式では音声トラックを音声ごとに使う） まとめると映像と音声を 1 本のクリップで持ち、音声が 2 本以上あれば 1 本目だけを置く": "When placing a video with audio. Separate places the video on the target layer and each audio stream on the following layers, one per stream (however many there are, such as mic audio in game recordings), adding layers as needed. They all move together (in layouts with separate video and audio tracks, each audio stream uses its own audio track). Combine keeps video and audio in a single clip, and if there are two or more audio streams, only the first is placed.",
     "音量をそろえるとき、届かなければ山をリミッターで抑える": "When normalizing loudness, use a limiter on peaks if the target can't be reached",
-    "音量をそろえるときに抑える山の上限": "Peak ceiling when normalizing loudness",
+    "音量をそろえるときに抑える山の上限": "Maximum peak reduction when normalizing loudness",
     "顔の位置も手がかりにする": "Also use face positions as a cue",
     "飾った文字の読み取りの部品…": "Decorated text recognition components…",
     "飾った文字も読む（遅い RapidOCR）": "Also read decorated text (slower RapidOCR)",
@@ -555,8 +554,6 @@
     "高さが {height} を超える素材があれば、プレビューの画質を下げる": "Lower preview quality if any media is taller than {height}",
     "黒": "Black",
     "黒（既定 書き出しと同じ）": "Black (default, same as export)",
-    "（既定）": " (default)",
-    "（論理 20 コアの機械） 次に調べる素材から効く": "(machine with 20 logical cores) Takes effect from the next media analyzed.",
     "全部の点を同じだけずらす": "Shift all points by the same amount",
     "再生ヘッドの所へ点を打つ（既定）": "Add a point at the playhead (default)",
     "分ける（映像トラックと音声トラック）": "Separate (video tracks and audio tracks)",
@@ -585,6 +582,10 @@
     "フォルダの中の .json が多すぎる（{count} 個 {limit} 個まで）": "Too many .json files in the folder ({count}; up to {limit})",
     "言語パックが大きすぎる（合わせて {size} KB）": "The language pack is too large ({size} KB in total)",
     "言語パックは {limit} 個までしか読まない（ほか {count} 個は読まなかった）": "Only {limit} language packs are read ({count} more were not read)",
-    "読まなかった言語パックがほかに {count} 個ある": "{count} more language packs were not read"
+    "読まなかった言語パックがほかに {count} 個ある": "{count} more language packs were not read",
+    "場面を調べるときに、動画のデコードに使うスレッドの数 多いほど早く終わるが、その間は編集と再生に回る CPU が減る 4K 30fps の 154 秒の動画での実測は {measured}（論理 20 コアの機械） 次に調べる素材から効く": "Number of threads used to decode video when analyzing scenes. More finishes sooner but leaves less CPU for editing and playback. Measured on a 154-second 4K 30fps video: {measured} (machine with 20 logical cores) Takes effect from the next media analyzed.",
+    "{minutes} 分（既定）": "{minutes} min (default)",
+    "{seconds} 秒（既定）": "{seconds} s (default)",
+    "{edge} 画素（既定）": "{edge} px (default)"
   }
 }

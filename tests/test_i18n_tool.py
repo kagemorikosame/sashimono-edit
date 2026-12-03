@@ -106,6 +106,15 @@ class TestCount:
         # 壊れると、tr に通した文言が英語の画面で日本語のまま出る（verify と CI も同じ所で落ちる）
         assert tool.check([], detail=False) == 0
 
+    def test_no_bundled_table_fails(
+        self, tool: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        # 壊れると、本体の言語の表（locales/en）を消しても検査と verify が通り、英語の画面が
+        # 黙って日本語に戻る
+        monkeypatch.setattr(tool, "bundled_packs", lambda: ([], []))
+        assert tool.check([], detail=False) != 0
+        assert "1 つも無い" in capsys.readouterr().out
+
     def test_a_placed_pack_is_counted_without_failing(
         self, tool: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
