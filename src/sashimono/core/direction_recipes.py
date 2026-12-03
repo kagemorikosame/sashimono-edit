@@ -20,6 +20,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from sashimono.core.direction import KINDS_BY_KEY, SHAKE, SOUND, ZOOM
+from sashimono.core.i18n import tr_later
 
 __all__ = [
     "ACTIONS",
@@ -60,14 +61,18 @@ CUES: tuple[str, ...] = (CUE_LAUGHTER, CUE_LOUD, CUE_MOTION)
 SUBTLE = "subtle"
 NORMAL = "normal"
 BOLD = "bold"
-STRENGTHS: Mapping[str, str] = {SUBTLE: "控えめ", NORMAL: "ふつう", BOLD: "派手"}
+STRENGTHS: Mapping[str, str] = {
+    SUBTLE: tr_later("控えめ"),
+    NORMAL: tr_later("ふつう"),
+    BOLD: tr_later("派手"),
+}
 #: 知らない人が困らない側 付けすぎた演出は 1 つずつ外す手間が要るが、足りない分は頼み直せば
 #: 足せる（2026-11-16 に本人が決めた）
 DEFAULT_STRENGTH = SUBTLE
 
 #: ジャンル 最初は実況だけ（2026-11-16 に本人が決めた） 足すときは :data:`RECIPE_SETS` へ
 LETS_PLAY = "lets_play"
-GENRES: Mapping[str, str] = {LETS_PLAY: "実況"}
+GENRES: Mapping[str, str] = {LETS_PLAY: tr_later("実況")}
 DEFAULT_GENRE = LETS_PLAY
 
 #: 付ける物 寄る・揺らすは強調の動き（core/emphasis.py の種類）、効果音は本人の素材を置く

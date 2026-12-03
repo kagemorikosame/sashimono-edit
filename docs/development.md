@@ -251,6 +251,63 @@ CI の機械は回ごとに速さが違う 「60 秒で終わるはず」と区�
 `src/sashimono/core/` は PySide6 を import しない CLI からもテストからも AI からも
 同じ API で動くことが、AI 連携とテスト容易性の前提になっている
 
+### 画面の文言は言語の表から引く（#570 #577 #578）
+
+画面に出る文言は `sashimono.core.i18n` の `tr` に通す 鍵は日本語の元の文そのもので、
+言語の表に無ければ日本語のまま出る コアにも置いてあるので、コア層・CLI からも同じ書き方で使う
+言語は起動の頭で 1 度だけ決め、変えたら再起動する（開いている窓を訳し直す作りは重く漏れやすい）
+
+```python
+from sashimono.core.i18n import tr, tr_later
+
+#: モジュールの頭の定数は印だけ（tr_later はそのまま返す）
+FILLS = ((FILL_BLACK, tr_later("黒（既定）")), (FILL_CHECKER, tr_later("市松模様")))
+
+def build(self) -> None:
+    self.setWindowTitle(tr("設定"))
+    for value, text in FILLS:
+        box.addItem(tr(text), value)  # 出す所で tr を通す
+    label.setText(tr("{count} 本のクリップ", count=len(clips)))
+```
+
+- **埋め込みは名前で渡す** `tr(f"{n} 本")` と書かない（埋めた後の文は表に無く、必ず日本語で出る）
+  `{}` や `{0}`、`{a.b}` は使わない 書式の指定（`{seconds:g}` `{size:.1f}`）は書いてよい
+  値を渡したときだけ埋める 渡さないときは波括弧も文字のまま出るので、`{{ }}` と書かない
+- **複数形は持たない** 日本語に無いので、元の文は 1 つ 英語の訳は `{count} clip(s)` や
+  `Clips: {count}` のように数に寄らない形にする
+- **モジュールの頭で `tr` を呼ばない** 言語を決める前に読まれたモジュールの文言が日本語で固まる
+  頭の定数は `tr_later` で印を付け、出す所で `tr(定数)` を通す 埋めて作る定数は、
+  埋める前の形を `tr_later` で持つ（`preferences_dialog.py` の `AUTO_QUALITY_TEMPLATE`）
+- 文を細切れにしない 英語では語順が変わる `tr("A") + name + tr("B")` ではなく
+  `tr("A{name}B", name=name)` にする 区切りの `・` `、` も `tr("・")` で英語の `, ` にできる
+- **訳さない物** 互換層で配布物の名前と照らす名前（AviUtl・YMM4 の効果や項目の名前）・
+  AI へ送る指示文と道具の説明・ログ・設定ファイルや台帳に書く値 表示名と値が同じ文字の所は、
+  値はそのまま持ち、出す所でだけ `tr` を通す
+- 言語の名前（設定の選択肢の「日本語」など）は訳さない 読めない言語を選んだ人が戻れなくなる
+
+本体の言語の表は `src/sashimono/locales/<言語>/*.json` 1 つの言語を画面のまとまりごとの
+ファイル（`settings.json` `menu.json` `timeline.json` など）に分けて置き、読むときに合わせる
+同時に別の画面を移す人が同じファイルを奪い合わないよう、まとまりごとに自分のファイルへ足す
+同じ文言が 2 つのファイルにあるときは、訳が同じなら構わない 違えば名前が先のファイルの訳を使い、
+道具（`tools\i18n.py check`）が食い違いとして落とす 形式は [言語パックの作り方](language-packs.md)
+
+```
+.venv\Scripts\python.exe tools\i18n.py check --list
+.venv\Scripts\python.exe tools\i18n.py template en --missing --files "ui/timeline*" --out .work\t.json
+```
+
+`check` は `verify.py` と CI にも入っている（段の名前は「言語の表」） `tr` に通した文言に、本体の
+どの言語も訳を持つかを数え、抜け・古い訳・食い違い・書き方の誤りがあれば落とす 数えるのは
+`tr` に通した文言だけなので、まだ移していない画面では落ちない CI の要約にも数を残す
+`template --missing` は訳の無い文言だけを雛形に書くので、訳を埋めてまとまりのファイルへ写す
+英語の画面に日本語が残っていないかは、`tests/ui/test_language_settings.py` のように
+窓の部品の文字を全部集めて見る
+
+置いた言語パックは `%APPDATA%\Sashimono\languages`（`core/i18n.py` の `pack_root`） 本体の同じ言語より
+先に引き、無い文言は本体の表で埋める Qt が自分で出す文言（確認のボタンなど）は `ui/translation.py` が
+同じ言語の `qtbase_<言語>` を読む 配る zip には `--collect-data sashimono.locales` で表を積み、
+自己診断の「言語の表」が表と Qt の訳を確かめる
+
 ### 変更は必ずコマンド経由
 
 UI の操作も AI の操作も同じ `Command` を発行し、同じ Undo スタックに載る
@@ -1786,6 +1843,7 @@ YMM4 との差が大きく縮み（83.7 → 66.6、13.2 → 2.6）、中を sRGB
 | 互換の写す段 | `map_object` `map_template` | 例外を出さない（読めない値は既定へ戻す） | `tests/compat/test_mapping_fuzz.py` |
 | プリセット・エイリアス | `PresetStore.load` `AliasStore.load` と `from_dict` | `ProjectFileError` | `tests/core/test_library_fuzz.py` |
 | AI の操作の場所 | `ai/safety.py` の `writable_path` `readable_output` `openable_project` | `ToolError` | `tests/ai/test_safety.py` の `TestHostilePlaces` |
+| 置いた言語パック | `core/i18n.py` の `read_pack`（`scan` は理由を付けて飛ばし、例外を出さない） | `PackError` | `tests/core/test_i18n.py` |
 
 - JSON を読む所は `ValueError` と `RecursionError` を受ける `JSONDecodeError` だけを受けると、
   UTF-8 でない並び・4300 桁を超える数・深すぎる入れ子が素の例外のまま漏れる
@@ -6247,6 +6305,7 @@ YUV と RGB の行き来は全部 PyAV（swscale）に任せ、自前の行列�
 | 設定・画面配置・ショートカット・新規作成の雛形 | `%APPDATA%\Sashimono`（`preferences.json` `workspace.ini` `shortcuts.json` `project_presets.json`） | `ui/workspace.py` `ui/project_presets.py` | 残る | 残る |
 | エフェクトのプリセット（`.smep`） | `%APPDATA%\Sashimono\presets` | `core/io/presets.py` | 残る | 残る |
 | エイリアス（右クリックの〔追加〕に並ぶ自分のクリップ `.smea`） | `%APPDATA%\Sashimono\aliases` | `core/io/aliases.py` | 残る | 残る |
+| 置いた言語パック（`.json` か、それを入れたフォルダ #578） | `%APPDATA%\Sashimono\languages` | `core/i18n.py` の `pack_root` | 残る | 残る |
 | 自分で足すテンプレート（`.exa` `.exa2` `.object` `.exo` `.exo2` `.ymmt`） | `%APPDATA%\Sashimono\templates` | `compat/catalog.py` の `default_template_roots` | 残る | 残る |
 | スクリプト | `%APPDATA%\Sashimono\scripts` | `compat/aviutl/catalog.py` の `default_script_roots` | 残る | 残る |
 | 退避・保存前のバックアップ | `%LOCALAPPDATA%\Sashimono\recovery` `backups`（設定で別の置き場も選べる 下の注） | `core/io/recovery.py` `ui/backup_settings.py` | 残る | 残る |

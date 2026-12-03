@@ -31,6 +31,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
+from sashimono.core.i18n import tr_later
 from sashimono.core.io.atomic import held_for_update, write_atomic
 
 __all__ = [
@@ -123,8 +124,8 @@ class LimitAction(Enum):
 
 
 _ACTION_LABELS = {
-    LimitAction.ASK: "止めて、続けるかを尋ねる",
-    LimitAction.STOP: "尋ねずに止めて知らせる",
+    LimitAction.ASK: tr_later("止めて、続けるかを尋ねる"),
+    LimitAction.STOP: tr_later("尋ねずに止めて知らせる"),
 }
 
 

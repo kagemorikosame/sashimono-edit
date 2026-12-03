@@ -78,6 +78,10 @@ class TestTheChoicesAreReadEarly:
             json.dumps({"theme": "light", "splash_motion": False}),
             json.dumps({"theme": "system"}),
             json.dumps({"theme": "紫", "splash_motion": "no"}),
+            json.dumps({"language": "en"}),
+            json.dumps({"language": "pt-BR"}),
+            json.dumps({"language": "英語"}),
+            json.dumps({"language": 3}),
             json.dumps([1, 2]),
             "{壊れた",
         ],
@@ -86,17 +90,23 @@ class TestTheChoicesAreReadEarly:
         self, tmp_path: Path, content: str | None
     ) -> None:
         # 壊れると、起動画面だけ別のテーマで描かれるか、設定で切った動きが起動画面で動く
+        # 言語が食い違うと、起動画面と編集画面とで別の言語の表を引く
         path = tmp_path / "preferences.json"
         if content is not None:
             path.write_text(content, encoding="utf-8")
         early = splash_choices(path)
         full = PreferenceStore(path).load()
-        assert (early.theme, early.motion) == (full.theme, full.splash_motion)
+        assert (early.theme, early.motion, early.language) == (
+            full.theme,
+            full.splash_motion,
+            full.language,
+        )
 
     def test_the_defaults_are_the_same_as_the_preferences(self) -> None:
         # 既定を 2 か所に持つと、片方だけ変えたときに食い違う
         assert Preferences().splash_motion is SPLASH_MOTION_DEFAULT is True
         assert SplashChoices().theme == Preferences().theme == THEME_DARK
+        assert SplashChoices().language == Preferences().language == "ja"
 
     def test_it_reads_the_file_the_preferences_are_saved_to(self) -> None:
         # 名前が違うと、何を選んでも起動画面は既定のまま

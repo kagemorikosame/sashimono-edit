@@ -280,6 +280,11 @@ def _start_editor(arguments: list[str]) -> int:
     # 部品は作った時点のテーマの色で組み立てられるので、窓を作る前に当てる必要もある
     choices = splash_choices()
     apply_theme(application, choices.theme)
+    # 表示の言語は起動画面より先に決める 1 度決めたらこの起動の間は変えない（変えるのは再起動）
+    # 使えない言語（言語パックを外した・壊れた）なら日本語のまま出す
+    from sashimono.core.i18n import use_language
+
+    use_language(choices.language)
 
     # 段の数 作品を渡されたときだけ「作品を開いています」の段がある
     steps = 3 if len(arguments) > 1 else 2
@@ -296,6 +301,8 @@ def _start_editor(arguments: list[str]) -> int:
     # 窓が描かれてから尋ねる 先に尋ねると、何のソフトの話かが分からない 起動画面はもう閉じて
     # いる（確かめの窓を起動画面が隠さない）
     QTimer.singleShot(0, window.offer_recovery)
+    # 初めての起動で OS の言語が日本語でなければ、画面の言語の切り替えを 1 度だけ勧める（#577）
+    QTimer.singleShot(0, window.offer_language)
     for problem in problems:
         # 起動画面を閉じた後に出す 先に出すと起動画面の後ろに隠れて、閉じるまで編集画面も出ない
         QTimer.singleShot(0, lambda text=problem: window.warn_on_start(text))
@@ -324,6 +331,7 @@ def _open_editor(
     from sashimono.ui.theme import apply_theme
 
     splash.step(STEP_PARTS)
+    from sashimono.core.i18n import active_language
     from sashimono.core.io import ProjectFileError, load_project
     from sashimono.core.io.recovery import restore_unplaced
     from sashimono.ui.main_window import MainWindow
@@ -336,7 +344,8 @@ def _open_editor(
     if preferences.theme != choices.theme:
         apply_theme(application, preferences.theme)
     # 窓を作る前に読む 後から読むと、先に作った部品の文言は英語のまま残る
-    install_qt_translation(application)
+    # 言語は起動画面の前に決めた物（表が無くて日本語に戻した物も含む）にそろえる
+    install_qt_translation(application, active_language())
 
     project = None
     path = None

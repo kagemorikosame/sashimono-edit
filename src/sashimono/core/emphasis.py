@@ -28,6 +28,7 @@ from sashimono.core.commands.fixed import (
     fixed_slot,
     takes_picture_items,
 )
+from sashimono.core.i18n import tr_later
 from sashimono.core.model import (
     AnimatedValue,
     Clip,
@@ -140,16 +141,16 @@ EMPHASIS_EASINGS: tuple[str, ...] = (
 )
 #: 設定画面に出す動き方の名前 曲線の英語名だけでは、知らない人が選べない
 EMPHASIS_EASING_NAMES: dict[str, str] = {
-    SMOOTH: "なめらか（ゆっくり動き出して止まる）",
-    LINEAR: "一定の速さ",
-    "sine": "ややなめらか（サイン）",
-    "quad": "なめらか・弱（2 次）",
-    "cubic": "なめらか・中（3 次）",
-    "expo": "鋭い（指数）",
-    "circ": "鋭い・円（円）",
-    "back": "少し行き過ぎて戻る（バック）",
-    "elastic": "ばねのように揺れて止まる（エラスティック）",
-    "bounce": "弾んで止まる（バウンス）",
+    SMOOTH: tr_later("なめらか（ゆっくり動き出して止まる）"),
+    LINEAR: tr_later("一定の速さ"),
+    "sine": tr_later("ややなめらか（サイン）"),
+    "quad": tr_later("なめらか・弱（2 次）"),
+    "cubic": tr_later("なめらか・中（3 次）"),
+    "expo": tr_later("鋭い（指数）"),
+    "circ": tr_later("鋭い・円（円）"),
+    "back": tr_later("少し行き過ぎて戻る（バック）"),
+    "elastic": tr_later("ばねのように揺れて止まる（エラスティック）"),
+    "bounce": tr_later("弾んで止まる（バウンス）"),
 }
 _OVERSHOOT = frozenset({"back", "elastic", "bounce"})
 DEFAULT_EMPHASIS_EASING = SMOOTH

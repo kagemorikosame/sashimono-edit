@@ -104,6 +104,9 @@ NOT_FOR_THE_CHILD = frozenset(
         "theme",
         # 起動画面（#526）の動き 子は起動画面を出さない
         "splash_motion",
+        # 表示の言語（#577） 子は画面を出さない 書き出す絵に文言は入らない
+        "language",
+        "language_offered",
         # 作品を開くときに素材を探す順 子は場所を決め終えた作品をそのまま受け取る
         "media_relative_first",
         # 素材を読み込むときと既定を覚えるときに見る（#524） 子は置き終えた作品を受け取る
@@ -225,6 +228,8 @@ NOT_FOR_THE_CHILD = frozenset(
 #: 画面の外（``ui`` の外）でモジュールの大域の値を書き換える所 → 子でどうするか
 #: ``global`` で書く所が増えたら、ここで決めるまで落ちる
 MODULE_GLOBALS = {
+    # 画面の言語の表（#577） 子は画面を出さず、書き出す絵に文言は入らない
+    ("core/i18n.py", "_active"): "要らない",
     # DLL を読むか・汎用プラグインを全部読むか :class:`AviUtlRuntime` で渡す
     ("compat/aviutl/native.py", "_enabled"): "渡す",
     ("compat/aviutl/plugin.py", "_scan_all"): "渡す",

@@ -80,6 +80,7 @@ def run_self_check() -> list[CheckResult]:
         ("版", _version, False),
         ("Qt", _qt, False),
         ("Qt の日本語訳", _qt_translation, False),
+        (LANGUAGE_CHECK_NAME, _language_tables, False),
         ("編集画面を組み立てる", _editor, False),
         (RENDER_CHECK_NAME, _render, False),
         (ENCODE_CHECK_NAME, _encode, False),
@@ -241,6 +242,34 @@ def _qt_translation() -> str:
     if label != JAPANESE_CANCEL:
         raise RuntimeError(f"{folder} の翻訳を読んだが、ボタンが日本語にならない（{label}）")
     return label
+
+
+#: 本体の言語の表の項目の名前（#577）
+LANGUAGE_CHECK_NAME = "言語の表"
+
+
+def _language_tables() -> str:
+    """本体に入れた言語の表と、その言語の Qt の訳を積んだか
+
+    表を積み忘れると英語を選んでも日本語のまま出る Qt の訳（``qtbase_en``）を積み忘れると、
+    英語の画面の確認のボタンだけが別の言語で出る どちらも起動はするので、ここで落とす
+    置いた言語パックは見ない（本人の置き場は確かめる間は空の一時フォルダ）
+    今の Qt の訳を入れ替えると後の項目が変わるので、ファイルが在るかだけを見る
+    """
+    from sashimono.core.i18n import bundled_root, scan
+    from sashimono.ui.translation import find_qt_translation
+
+    shelf = scan(placed=Path(tempfile.gettempdir()) / "sashimono-no-language-packs")
+    if shelf.skipped:
+        raise RuntimeError(
+            "読めない表: " + "、".join(f"{s.path.name} {s.reason}" for s in shelf.skipped)
+        )
+    if not shelf.bundled:
+        raise FileNotFoundError(f"{bundled_root()} に言語の表が無い")
+    missing = [code for code in shelf.bundled if find_qt_translation(code) is None]
+    if missing:
+        raise FileNotFoundError("Qt の訳が無い: " + "、".join(f"qtbase_{code}" for code in missing))
+    return "、".join(f"{code} {len(pack.messages)} 件" for code, pack in shelf.bundled.items())
 
 
 #: 編集画面が読み書きする、本人の置き場 確かめる間だけ一時フォルダへ向ける

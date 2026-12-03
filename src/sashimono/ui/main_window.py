@@ -1355,7 +1355,21 @@ class MainWindow(QMainWindow):
             chosen,
             ai_external_clients=dialog.kept_external_clients(self._preferences.ai_external_clients),
         )
+        language_before = self._preferences.language
         self._apply_preferences(chosen, dialog.approved_trim)
+        if chosen.language != language_before:
+            # 開いている窓をすべて訳し直す作りは重く漏れやすいので、言語は再起動で効かせる（#570）
+            from sashimono.ui.language_offer import tell_restart
+
+            tell_restart(self)
+
+    def offer_language(self) -> None:
+        """初めての起動で OS の言語が日本語でなければ、表示の言語の切り替えを 1 度だけ勧める"""
+        from sashimono.ui.language_offer import offer_language
+
+        chosen = offer_language(self, self._preferences)
+        if chosen is not None:
+            self._apply_preferences(chosen)
 
     def _apply_preferences(
         self, preferences: Preferences, approved_trim: Sequence[TrimItem] = ()

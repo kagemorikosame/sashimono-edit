@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from sashimono.core.i18n import tr
 from sashimono.core.io.atomic import write_atomic
 from sashimono.diagnostic_report import suggested_name
 from sashimono.ui import system_clipboard
@@ -65,11 +66,11 @@ class ReportFolderField(QWidget):
         self.line = QLineEdit(folder, self)
         # 空を「既定」と見せる 既定の場所を文字で入れると、利用者名の違う機械へ設定を
         # 写したときに、その場所を指したまま保存できなくなる（パッケージの置き場と同じ）
-        self.line.setPlaceholderText(f"既定（{default_report_folder()}）")
+        self.line.setPlaceholderText(tr("既定（{folder}）", folder=default_report_folder()))
         self.line.setReadOnly(True)
-        choose = QPushButton("選ぶ…", self)
+        choose = QPushButton(tr("選ぶ…"), self)
         choose.clicked.connect(self._choose)
-        reset = QPushButton("既定に戻す", self)
+        reset = QPushButton(tr("既定に戻す"), self)
         reset.clicked.connect(self.line.clear)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -83,7 +84,7 @@ class ReportFolderField(QWidget):
 
     def _choose(self) -> None:
         start = str(report_folder(self.line.text()))
-        chosen = QFileDialog.getExistingDirectory(self, "診断情報を保存する場所", start)
+        chosen = QFileDialog.getExistingDirectory(self, tr("診断情報を保存する場所"), start)
         if chosen:
             self.line.setText(str(Path(chosen)))
 

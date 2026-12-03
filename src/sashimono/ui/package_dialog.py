@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
 )
 
 from sashimono.compat.aviutl.catalog import script_catalog
+from sashimono.core.i18n import tr
 from sashimono.core.userdirs import state_root
 from sashimono.engine.package.archive import (
     PACKAGE_SUFFIX,
@@ -72,11 +73,11 @@ class PackageFolderField(QWidget):
         self.line = QLineEdit(folder, self)
         # 空を「既定」と見せる 既定の場所を文字で入れると、ユーザー名の違う機械へ設定を
         # 写したときに、その場所を指したまま書けなくなる
-        self.line.setPlaceholderText(f"既定（{state_root() / 'packages'}）")
+        self.line.setPlaceholderText(tr("既定（{folder}）", folder=state_root() / "packages"))
         self.line.setReadOnly(True)
-        choose = QPushButton("選ぶ…", self)
+        choose = QPushButton(tr("選ぶ…"), self)
         choose.clicked.connect(self._choose)
-        reset = QPushButton("既定に戻す", self)
+        reset = QPushButton(tr("既定に戻す"), self)
         reset.clicked.connect(self.line.clear)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -91,7 +92,7 @@ class PackageFolderField(QWidget):
     def _choose(self) -> None:
         """場所を選ぶ窓を出す"""
         start = self.line.text() or str(state_root())
-        chosen = QFileDialog.getExistingDirectory(self, "持ち出し用パッケージを開く場所", start)
+        chosen = QFileDialog.getExistingDirectory(self, tr("持ち出し用パッケージを開く場所"), start)
         if chosen:
             self.line.setText(str(Path(chosen)))
 
@@ -110,7 +111,7 @@ class PackageExportDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("持ち出し用に書き出す")
         self._path = QLineEdit(str(suggested), self)
-        choose = QPushButton("選ぶ…", self)
+        choose = QPushButton(tr("選ぶ…"), self)
         choose.clicked.connect(self._choose)
         place = QHBoxLayout()
         place.addWidget(self._path, 1)

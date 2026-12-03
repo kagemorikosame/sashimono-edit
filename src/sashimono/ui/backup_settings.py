@@ -43,6 +43,7 @@ from PySide6.QtWidgets import (
 )
 
 from sashimono.core import userdirs
+from sashimono.core.i18n import tr
 from sashimono.core.io import (
     default_state_root,
     folder_problem,
@@ -125,12 +126,15 @@ def describe_trim(items: list[TrimItem]) -> str:
     counts: dict[str, int] = {}
     for item in items:
         counts[item.label] = counts.get(item.label, 0) + 1
-    lines = [f"{label}（{count} 件）" for label, count in list(counts.items())[:_LISTED]]
+    lines = [
+        tr("{label}（{count} 件）", label=label, count=count)
+        for label, count in list(counts.items())[:_LISTED]
+    ]
     rest = len(counts) - _LISTED
     if rest > 0:
-        lines.append(f"ほか {rest} 種類")
+        lines.append(tr("ほか {rest} 種類", rest=rest))
     size = sum(item.size for item in items) / (1024 * 1024)
-    return f"{len(items)} 件 {size:.1f}MB\n" + "\n".join(lines)
+    return tr("{count} 件 {size:.1f}MB\n", count=len(items), size=size) + "\n".join(lines)
 
 
 def plan_trim_all(preferences: Preferences, already: Iterable[Path] = ()) -> list[TrimItem]:
@@ -164,27 +168,27 @@ def folder_refusal(folder: Path, install: Path | None = None) -> str | None:
     ``install`` は配布版の exe の置き場（試験では差し替える） 省けば今の起動の置き場を見る
     """
     if not folder.is_absolute():
-        return "フォルダは C:\\ のようにドライブから書いた場所で選んでください"
+        return tr("フォルダは C:\\ のようにドライブから書いた場所で選んでください")
     install = install if install is not None else app_dir()
     if install is not None and _inside(folder, install):
         # exe の隣は zip を展開し直すと丸ごと入れ替わる 更新で消えない置き場の決まり
         # （docs/development.md「更新で消えない置き場」）で、本人の物は置かない
-        return "Sashimono を置いたフォルダの中は、展開し直すと消えるので選べません"
+        return tr("Sashimono を置いたフォルダの中は、展開し直すと消えるので選べません")
     problem = folder_problem(folder)
     if problem is not None:
-        return f"このフォルダには書き込めません\n{problem}"
+        return tr("このフォルダには書き込めません\n{problem}", problem=problem)
     return None
 
 
 def folder_caution(folder: Path) -> str | None:
     """選べるが確かめたい理由 気になる所が無ければ ``None``"""
     if str(folder).startswith(("\\\\", "//")):
-        return (
+        return tr(
             "ネットワークの場所です 繋がっていないときは退避とバックアップを既定の置き場へ"
             "書くので、置き場が 2 か所に分かれます"
         )
     if in_synced_folder(folder):
-        return (
+        return tr(
             "OneDrive などの同期フォルダの中です 保存していない変更を数十秒おきに書くので、"
             "そのたびに同期されて回線と同期先の容量を使います"
         )
@@ -206,11 +210,11 @@ class StateFolderField(QWidget):
         self.line = QLineEdit(folder, self)
         # 空を「既定」と見せる 既定の場所を文字で入れると、ユーザー名の違う機械へ
         # 設定を写したときに、その場所を指したまま書けなくなる
-        self.line.setPlaceholderText(f"既定（{default_state_root()}）")
+        self.line.setPlaceholderText(tr("既定（{folder}）", folder=default_state_root()))
         self.line.setReadOnly(True)
-        choose = QPushButton("選ぶ…", self)
+        choose = QPushButton(tr("選ぶ…"), self)
         choose.clicked.connect(self._choose)
-        reset = QPushButton("既定に戻す", self)
+        reset = QPushButton(tr("既定に戻す"), self)
         reset.clicked.connect(self.line.clear)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -229,7 +233,7 @@ class StateFolderField(QWidget):
 
     def _choose(self) -> None:
         start = self.line.text() or str(default_state_root())
-        chosen = QFileDialog.getExistingDirectory(self, "退避とバックアップの置き場", start)
+        chosen = QFileDialog.getExistingDirectory(self, tr("退避とバックアップの置き場"), start)
         if chosen:
             self.line.setText(str(Path(chosen)))
 
@@ -246,85 +250,101 @@ class BackupSection:
 
     def __init__(self, preferences: Preferences, parent: QWidget) -> None:
         self.before = preferences
-        self.autosave = QCheckBox("保存していない変更を自動で退避する", parent)
+        self.autosave = QCheckBox(tr("保存していない変更を自動で退避する"), parent)
         self.autosave.setChecked(preferences.autosave)
         self.autosave.setToolTip(
-            "一定の間隔で、保存していない変更を退避の置き場へ書く 落ちたあとの次の起動で、"
-            "復元するかを尋ねる 切ると、落ちたときに最後に保存した所までしか戻らない"
+            tr(
+                "一定の間隔で、保存していない変更を退避の置き場へ書く 落ちたあとの次の起動で、"
+                "復元するかを尋ねる 切ると、落ちたときに最後に保存した所までしか戻らない"
+            )
         )
         self.autosave_seconds = QSpinBox(parent)
         self.autosave_seconds.setRange(*AUTOSAVE_SECONDS_RANGE)
-        self.autosave_seconds.setSuffix(" 秒")
+        self.autosave_seconds.setSuffix(tr(" 秒"))
         self.autosave_seconds.setValue(preferences.autosave_seconds)
         self.autosave_seconds.setToolTip(
-            "落ちたときに失うのは最大でこの長さの作業 短くするほど書き込みが増える"
-            " 変わっていなければ書かない OK を押すとその場で効く"
+            tr(
+                "落ちたときに失うのは最大でこの長さの作業 短くするほど書き込みが増える"
+                " 変わっていなければ書かない OK を押すとその場で効く"
+            )
         )
         self.autosave.toggled.connect(self.autosave_seconds.setEnabled)
         self.autosave_seconds.setEnabled(preferences.autosave)
 
-        self.backup = QCheckBox("上書き保存の前の中身をバックアップに残す", parent)
+        self.backup = QCheckBox(tr("上書き保存の前の中身をバックアップに残す"), parent)
         self.backup.setChecked(preferences.backup)
         self.backup.setToolTip(
-            "上書き保存で消える前の中身を、プロジェクトごとに残す 〔ファイル〕→"
-            "〔バックアップのフォルダを開く〕から開ける 切っても今あるバックアップは消さない"
+            tr(
+                "上書き保存で消える前の中身を、プロジェクトごとに残す 〔ファイル〕→"
+                "〔バックアップのフォルダを開く〕から開ける 切っても今あるバックアップは消さない"
+            )
         )
         self.backup_generations = QSpinBox(parent)
         self.backup_generations.setRange(*BACKUP_GENERATIONS_RANGE)
-        self.backup_generations.setSuffix(" 世代")
+        self.backup_generations.setSuffix(tr(" 世代"))
         self.backup_generations.setValue(preferences.backup_generations)
         self.backup_generations.setToolTip(
-            "1 つのプロジェクトについて残す数 上書き保存のたびに 1 本作って、超えた古い 1 本を消す"
-            " 減らしたとき・置き場を変えたときに超えている分は、OK を押す前に消える物を見せて"
-            "確かめ、その場で消す"
+            tr(
+                "1 つのプロジェクトについて残す数 上書き保存のたびに 1 本作って、"
+                "超えた古い 1 本を消す"
+                " 減らしたとき・置き場を変えたときに超えている分は、OK を押す前に消える物を見せて"
+                "確かめ、その場で消す"
+            )
         )
         self.backup.toggled.connect(self.backup_generations.setEnabled)
         self.backup_generations.setEnabled(preferences.backup)
 
         self.state_folder = StateFolderField(preferences.state_folder, parent)
         self.state_folder.setToolTip(
-            "退避とバックアップを書くフォルダ 空は既定の場所 選んだフォルダの下に Sashimono という"
-            "フォルダを作り、その中だけに書く（ほかの物には触らない）"
-            " 変えたときに新しい場所へ写すのは"
-            "開いている作業のこの起動の退避だけで、前の場所に前からある退避とバックアップは移さない"
-            " 書けないときは、その起動の間は既定の場所へ書いて知らせる"
-            " 落ちた作業は、選んだ場所と既定の場所の両方から探す"
+            tr(
+                "退避とバックアップを書くフォルダ 空は既定の場所 "
+                "選んだフォルダの下に Sashimono という"
+                "フォルダを作り、その中だけに書く（ほかの物には触らない）"
+                " 変えたときに新しい場所へ写すのは"
+                "開いている作業のこの起動の退避だけで、前の場所に前からある退避とバックアップは移さない"
+                " 書けないときは、その起動の間は既定の場所へ書いて知らせる"
+                " 落ちた作業は、選んだ場所と既定の場所の両方から探す"
+            )
         )
 
         self.recovery_keep_days = QSpinBox(parent)
         self.recovery_keep_days.setRange(*RECOVERY_KEEP_DAYS_RANGE)
-        self.recovery_keep_days.setSuffix(" 日")
-        self.recovery_keep_days.setSpecialValueText("片付けない（既定）")
+        self.recovery_keep_days.setSuffix(tr(" 日"))
+        self.recovery_keep_days.setSpecialValueText(tr("片付けない（既定）"))
         self.recovery_keep_days.setValue(preferences.recovery_keep_days)
         self.recovery_keep_days.setToolTip(
-            "起動したときに復元を尋ね、復元も破棄もしないまま残った落ちた作業を、退避してから"
-            "この日数がたったら片付ける 片付けるのは起動して復元を尋ねた後だけで、まだ一度も"
-            "尋ねていない物は古くても消さない 片付けた数はステータスバーで知らせる"
+            tr(
+                "起動したときに復元を尋ね、復元も破棄もしないまま残った落ちた作業を、退避してから"
+                "この日数がたったら片付ける 片付けるのは起動して復元を尋ねた後だけで、まだ一度も"
+                "尋ねていない物は古くても消さない 片付けた数はステータスバーで知らせる"
+            )
         )
 
         self.state_limit_mb = QSpinBox(parent)
         self.state_limit_mb.setRange(*STATE_LIMIT_MB_RANGE)
         self.state_limit_mb.setSingleStep(100)
         self.state_limit_mb.setSuffix(" MB")
-        self.state_limit_mb.setSpecialValueText("上限なし（既定）")
+        self.state_limit_mb.setSpecialValueText(tr("上限なし（既定）"))
         self.state_limit_mb.setValue(preferences.state_limit_mb)
         self.state_limit_mb.setToolTip(
-            "退避とバックアップが置き場で使う大きさの上限 選んだ置き場と既定の置き場の"
-            "それぞれに掛ける 超えたら古い物から片付け、何を消したかをステータスバーで知らせる"
-            " 残すバックアップの数とは別に効き、先に当たった方で消える"
-            " 開いている作業の退避・まだ復元を尋ねていない落ちた作業・各プロジェクトの"
-            "いちばん新しいバックアップは、超えていても消さない"
-            " 上限を入れる・下げるときは、消える物を見せて確かめる"
+            tr(
+                "退避とバックアップが置き場で使う大きさの上限 選んだ置き場と既定の置き場の"
+                "それぞれに掛ける 超えたら古い物から片付け、何を消したかをステータスバーで知らせる"
+                " 残すバックアップの数とは別に効き、先に当たった方で消える"
+                " 開いている作業の退避・まだ復元を尋ねていない落ちた作業・各プロジェクトの"
+                "いちばん新しいバックアップは、超えていても消さない"
+                " 上限を入れる・下げるときは、消える物を見せて確かめる"
+            )
         )
 
     def add_rows(self, form: QFormLayout) -> None:
         form.addRow(self.autosave)
-        form.addRow("退避の間隔", self.autosave_seconds)
+        form.addRow(tr("退避の間隔"), self.autosave_seconds)
         form.addRow(self.backup)
-        form.addRow("残すバックアップの数", self.backup_generations)
-        form.addRow("退避とバックアップの置き場", self.state_folder)
-        form.addRow("残った退避を片付ける", self.recovery_keep_days)
-        form.addRow("置き場の容量の上限", self.state_limit_mb)
+        form.addRow(tr("残すバックアップの数"), self.backup_generations)
+        form.addRow(tr("退避とバックアップの置き場"), self.state_folder)
+        form.addRow(tr("残った退避を片付ける"), self.recovery_keep_days)
+        form.addRow(tr("置き場の容量の上限"), self.state_limit_mb)
 
 
 def confirm_backup_changes(
@@ -347,14 +367,18 @@ def confirm_backup_changes(
         folder = state_root_for(after)
         refusal = folder_refusal(folder)
         if refusal is not None:
-            QMessageBox.warning(parent, "この置き場は使えません", f"{folder}\n\n{refusal}")
+            QMessageBox.warning(parent, tr("この置き場は使えません"), f"{folder}\n\n{refusal}")
             return False
         caution = folder_caution(folder) if after.state_folder else None
         if caution is not None:
             answer = QMessageBox.question(
                 parent,
-                "退避とバックアップの置き場",
-                f"{folder}\n\n{caution}\n\nこの置き場を使いますか",
+                tr("退避とバックアップの置き場"),
+                tr(
+                    "{folder}\n\n{caution}\n\nこの置き場を使いますか",
+                    folder=folder,
+                    caution=caution,
+                ),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             )
@@ -375,11 +399,19 @@ def confirm_backup_changes(
         if pruned:
             answer = QMessageBox.question(
                 parent,
-                "バックアップを減らす",
-                f"残す数を {after.backup_generations} 世代にすると、OK を押したときに"
-                f"今あるバックアップのうち {len(pruned)} 本を消します"
-                "（古い物から 消したバックアップは戻せません）\n\n"
-                f"{describe_trim(pruned)}\n\n減らしますか",
+                tr("バックアップを減らす"),
+                tr(
+                    "残す数を {backup_generations} 世代にすると、OK "
+                    "を押したときに今あるバックアップのうち {count} "
+                    "本を消します（古い物から 消したバックアップは戻せません）\n"
+                    "\n"
+                    "{items}\n"
+                    "\n"
+                    "減らしますか",
+                    backup_generations=after.backup_generations,
+                    count=len(pruned),
+                    items=describe_trim(pruned),
+                ),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             )
@@ -399,12 +431,20 @@ def confirm_backup_changes(
             # 入れただけのつもりで控えを失う
             answer = QMessageBox.question(
                 parent,
-                "容量の上限",
-                f"上限を {after.state_limit_mb}MB にすると、古い物から次を片付けます"
-                "（消した物は戻せません）\n\n"
-                f"{describe_trim(doomed_items)}\n\n"
-                "開いている作業の退避・まだ復元を尋ねていない落ちた作業・"
-                "各プロジェクトのいちばん新しいバックアップは消しません\n\n上限を入れますか",
+                tr("容量の上限"),
+                tr(
+                    "上限を {state_limit_mb}MB "
+                    "にすると、古い物から次を片付けます（消した物は戻せません）\n"
+                    "\n"
+                    "{items}\n"
+                    "\n"
+                    "開いている作業の退避・まだ復元を尋ねていない落ちた作業・各プロジェクトのいち"
+                    "ばん新しいバックアップは消しません\n"
+                    "\n"
+                    "上限を入れますか",
+                    state_limit_mb=after.state_limit_mb,
+                    items=describe_trim(doomed_items),
+                ),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             )
