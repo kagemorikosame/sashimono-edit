@@ -252,6 +252,95 @@ class TestScan:
         assert not shelf.skipped
 
 
+class TestHostilePacks:
+    """外から置いた言語パックの細工（PR レビューの指摘）"""
+
+    @pytest.mark.parametrize(
+        "translated",
+        ["{count:>9223372036854775807}", "{count:>300000000}", "{count:.5000f}", "{count:{count}}"],
+        ids=["huge-width", "large-width", "large-precision", "nested-width"],
+    )
+    def test_huge_format_specs_are_dropped(self, tmp_path: Path, translated: str) -> None:
+        # 壊れると、訳 1 つで設定画面を開くたびに MemoryError で落ちるか、数億字の文字列を作る
+        pack = read_pack(_write(tmp_path / "en.json", {"保存": "Save", "{count} 件": translated}))
+        assert pack.dropped == ("{count} 件",)
+
+    def test_small_format_specs_are_kept(self, tmp_path: Path) -> None:
+        # 壊れると、桁をそろえるふつうの訳まで日本語で出る
+        pack = read_pack(_write(tmp_path / "en.json", {"{count} 件": "{count:>3} items"}))
+        assert pack.messages == {"{count} 件": "{count:>3} items"}
+
+    def test_tr_survives_a_huge_width_from_an_unchecked_table(self) -> None:
+        # 壊れると、読む時を通らない表（本体の表など）の誤り 1 つで画面ごと落ちる
+        with using(_catalog({"{count} 件": "{count:>9223372036854775807}"})):
+            assert tr("{count} 件", count=3) == "3 件"
+
+    def test_doubled_braces_without_fields_are_dropped(self, tmp_path: Path) -> None:
+        # 壊れると、値を渡さない文言の訳に波括弧が 2 つずつ出る
+        pack = read_pack(_write(tmp_path / "en.json", {"保存": "Save", "形": "{{ }} shape"}))
+        assert pack.dropped == ("形",)
+
+    def test_too_many_files_in_a_folder(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、1 つのフォルダに数千のファイルを入れられて起動画面の前に全部読む
+        monkeypatch.setattr(i18n, "FOLDER_FILE_LIMIT", 2)
+        for index in range(3):
+            _write(tmp_path / "en" / f"{index}.json", {"保存": "Save"})
+        with pytest.raises(PackError, match="多すぎる"):
+            read_pack(tmp_path / "en")
+
+    def test_too_large_in_total(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        # 壊れると、上限近くのファイルを並べられて数百 MB を読む
+        monkeypatch.setattr(i18n, "PACK_SIZE_LIMIT", 100)
+        _write(tmp_path / "en" / "a.json", {"保存": "Save"})
+        _write(tmp_path / "en" / "b.json", {"開く": "Open"})
+        with pytest.raises(PackError, match="大きすぎる"):
+            read_pack(tmp_path / "en")
+
+    def test_an_untranslated_file_in_a_folder_does_not_skip_the_pack(self, tmp_path: Path) -> None:
+        # 壊れると、tools/i18n.py template --missing の雛形を置いただけで、訳した物まで飛ばされる
+        _write(tmp_path / "en" / "done.json", {"保存": "Save"})
+        _write(tmp_path / "en" / "todo.json", {"開く": ""})
+        assert read_pack(tmp_path / "en").messages == {"保存": "Save"}
+
+    def test_a_folder_with_no_translation_at_all_is_refused(self, tmp_path: Path) -> None:
+        # 壊れると、雛形だけの言語パックを選べてしまい、選んでも何も変わらない
+        _write(tmp_path / "en" / "todo.json", {"開く": ""})
+        with pytest.raises(PackError, match="1 つも無い"):
+            read_pack(tmp_path / "en")
+
+    def test_too_many_packs_are_summed_up(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、数百置いた人の設定画面が 1 つずつの理由で埋まる
+        monkeypatch.setattr(i18n, "PACK_LIMIT", 2)
+        for index, language in enumerate(("de", "en", "fr", "it")):
+            _write(tmp_path / "placed" / f"{index}.json", {"保存": "x"}, language=language)
+        shelf = scan(tmp_path / "placed", tmp_path / "none")
+        assert [code for code, _name in shelf.languages()] == ["de", "en"]
+        assert len(shelf.skipped) == 1
+        assert "ほか 2 個" in shelf.skipped[0].reason
+
+    def test_reasons_and_names_are_short_and_plain(self, tmp_path: Path) -> None:
+        # 壊れると、3 MB の鍵で設定画面の 1 行が 300 万字になり、名前の改行で行が崩れる
+        huge = "鍵" * 100_000
+        path = tmp_path / "x.json"
+        path.write_text('{"messages": {"' + huge + '": 1, "' + huge + '": 2}}', encoding="utf-8")
+        with pytest.raises(PackError) as caught:
+            read_pack(path)
+        assert len(str(caught.value)) < 200
+        pack = read_pack(_write(tmp_path / "en.json", {"保存": "Save"}, name="Eng\nlish\x07"))
+        assert pack.name == "Eng lish"
+
+    def test_a_long_language_name_is_refused(self, tmp_path: Path) -> None:
+        # 壊れると、Qt の訳の名前や設定に何千字もの言語の名前が入る
+        long = "en" + "-abcdefgh" * 5
+        assert language_value(long) == "ja"
+        with pytest.raises(PackError, match="language"):
+            read_pack(_write(tmp_path / "en.json", {"保存": "Save"}, language=long))
+
+
 class TestUseLanguage:
     def test_an_unknown_language_stays_japanese(self, tmp_path: Path) -> None:
         # 壊れると、言語パックを外した人の画面が起動しないか空白になる

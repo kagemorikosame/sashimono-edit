@@ -53,7 +53,6 @@
     "{file} に同じ鍵が 2 回ある: {key}": "{file} has the same key twice: {key}",
     "{file} に知らない項目がある（{keys}） 言語パックは文言だけを持つ": "{file} has unknown fields ({keys}). A language pack holds only text.",
     "{file} に訳した文言が 1 つも無い": "{file} has no translated text",
-    "{file} の format が {FORMAT} ではない（{version_of_format!r}）": "The format of {file} is not {FORMAT} ({version_of_format!r})",
     "{file} の language が言語の名前（en や pt-BR）ではない": "The language of {file} is not a language name (such as en or pt-BR)",
     "{file} の messages が {{ }} の形ではない": "The messages of {file} is not a {{ }} object",
     "{file} の name（設定画面に出す言語の名前）が無いか長すぎる": "The name of {file} (the language name shown in settings) is missing or too long",
@@ -66,7 +65,6 @@
     "フォルダの名前と、表の言語（{language}）が違う": "The folder name differs from the language in the file ({language})",
     "同じ言語（{language}）の言語パックが先にある: {name}": "A language pack for the same language ({language}) was loaded first: {name}",
     "日本語は元の文言なので、言語パックにできない": "Japanese is the source text, so it cannot be a language pack",
-    "言語パックは {limit} 個までしか読まない": "Only up to {limit} language packs are loaded",
     "その他": "Other",
     "効果音": "Sound effects",
     "動画": "Video",
@@ -581,6 +579,12 @@
     "720p で 1 枚約 1 秒": "about 1 s per 720p frame",
     "約 0.9 行": "about 0.9 lines",
     "約 1.0 行": "about 1.0 lines",
-    "1920x1080 で 0.1 秒・3840x2160 で 0.4 秒ほど（文字と顔の両方 手元の機械）": "about 0.1 s at 1920x1080 and 0.4 s at 3840x2160 (text and faces, on a local machine)"
+    "1920x1080 で 0.1 秒・3840x2160 で 0.4 秒ほど（文字と顔の両方 手元の機械）": "about 0.1 s at 1920x1080 and 0.4 s at 3840x2160 (text and faces, on a local machine)",
+    "{file} の format が {FORMAT} ではない（{version_of_format}）": "The format of {file} is not {FORMAT} ({version_of_format})",
+    "{head} ほか {count} 件": "{head} and {count} more",
+    "フォルダの中の .json が多すぎる（{count} 個 {limit} 個まで）": "Too many .json files in the folder ({count}; up to {limit})",
+    "言語パックが大きすぎる（合わせて {size} KB）": "The language pack is too large ({size} KB in total)",
+    "言語パックは {limit} 個までしか読まない（ほか {count} 個は読まなかった）": "Only {limit} language packs are read ({count} more were not read)",
+    "読まなかった言語パックがほかに {count} 個ある": "{count} more language packs were not read"
   }
 }

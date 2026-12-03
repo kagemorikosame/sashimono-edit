@@ -726,6 +726,8 @@ class Preferences:
     #: OS の言語が日本語でなければ切り替えを 1 度だけ勧める（``language_offered``）
     language: str = SOURCE_LANGUAGE
     #: 切り替えを勧めたか 勧めるのは 1 度だけ 断った人に起動のたびに尋ねない
+    #: 既定の偽は設定のファイルがまだ無い人（初めての起動）だけに効く 前の版の設定のファイルに
+    #: この欄が無ければ、勧めたものとして読む（``PreferenceStore._parse``）
     language_offered: bool = False
     #: 起動画面の進み具合の文字を段ごとに切り替える（#526） 既定は入 起動している途中だと
     #: 知らない人ほど、文字が変わるのを見て固まっていないと分かる 動く物を嫌う人と、遅い機械で
@@ -1498,7 +1500,10 @@ class PreferenceStore:
             ),
             theme=_choice(data.get("theme"), THEME_MODES, plain.theme),
             language=language_value(data.get("language"), plain.language),
-            language_offered=_flag(data.get("language_offered"), plain.language_offered),
+            # 欄の無い設定ファイルは、この欄を足す前の版から使っている人の物 勧めるのは
+            # 初めての起動だけにして、版を上げただけの人には尋ねない（日本語で使えている人に
+            # 窓を割り込ませない 変えたい人は設定の「表示の言語」で変えられる）
+            language_offered=_flag(data.get("language_offered"), True),
             splash_motion=_flag(data.get("splash_motion"), plain.splash_motion),
             update_check=_flag(data.get("update_check"), plain.update_check),
             update_beta=_flag(data.get("update_beta"), plain.update_beta),

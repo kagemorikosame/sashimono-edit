@@ -57,8 +57,21 @@ class TestExtract:
             ('def f():\n    tr("{count} 本")\n', "値を渡していない"),
             ('def f(n):\n    tr("{} 本", n=n)\n', "{名前} の形"),
             ("def f(x):\n    tr_later(x)\n", "そのまま書く"),
+            ('def f(text=tr("設定")):\n    return text\n', "モジュールの頭"),
+            ('@mark(tr("設定"))\ndef f():\n    pass\n', "モジュールの頭"),
+            ('class A:\n    def f(self, text=tr("設定")):\n        pass\n', "モジュールの頭"),
         ],
-        ids=["module-level", "f-string", "names", "no-values", "positional", "later-variable"],
+        ids=[
+            "module-level",
+            "f-string",
+            "names",
+            "no-values",
+            "positional",
+            "later-variable",
+            "default-argument",
+            "decorator",
+            "method-default",
+        ],
     )
     def test_mistakes_are_problems(
         self, tool: ModuleType, tmp_path: Path, code: str, found: str

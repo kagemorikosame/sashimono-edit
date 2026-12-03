@@ -111,17 +111,29 @@ class _Collector(ast.NodeVisitor):
         self.depth = 0
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._inside(node)
+        self._function(node, node.decorator_list, node.returns)
 
     def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self._inside(node)
+        self._function(node, node.decorator_list, node.returns)
 
     def visit_Lambda(self, node: ast.Lambda) -> None:
-        self._inside(node)
+        self._function(node, [], None)
 
-    def _inside(self, node: ast.AST) -> None:
+    def _function(
+        self,
+        node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda,
+        decorators: list[ast.expr],
+        returns: ast.expr | None,
+    ) -> None:
+        # 飾り・既定の引数・戻り値の注釈は、def を読んだ時（モジュールの頭）に評価される
+        # 中身と同じ深さで数えると、そこに書いた tr を「関数の中」と見逃す
+        for outer in (*decorators, *node.args.defaults, *node.args.kw_defaults, returns):
+            if outer is not None:
+                self.visit(outer)
         self.depth += 1
-        self.generic_visit(node)
+        body = node.body if isinstance(node.body, list) else [node.body]
+        for statement in body:
+            self.visit(statement)
         self.depth -= 1
 
     def visit_Call(self, node: ast.Call) -> None:

@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import replace
 
-from PySide6.QtCore import QLocale
+from PySide6.QtCore import QLocale, Qt
 from PySide6.QtWidgets import QMessageBox, QWidget
 
 from sashimono.core.i18n import Shelf, scan, suggested_language, tr
@@ -38,6 +38,8 @@ def offer_text(name: str) -> tuple[str, str, str, str]:
 def ask_switch(parent: QWidget | None, title: str, text: str, yes: str, no: str) -> bool:
     """勧める窓を出す 切り替えるなら真"""
     box = QMessageBox(QMessageBox.Icon.Question, title, text, QMessageBox.StandardButton.NoButton)
+    # 言語の名前は言語パックから来る 文字の飾り（<b> や <img>）として読ませない
+    box.setTextFormat(Qt.TextFormat.PlainText)
     if parent is not None:
         box.setParent(parent, box.windowFlags())
     switch = box.addButton(yes, QMessageBox.ButtonRole.AcceptRole)

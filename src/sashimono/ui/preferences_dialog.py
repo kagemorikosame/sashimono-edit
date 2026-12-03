@@ -54,7 +54,15 @@ from sashimono.core.emphasis import (
     EMPHASIS_SHAKE_PX_RANGE,
     EMPHASIS_ZOOM_PERCENT_RANGE,
 )
-from sashimono.core.i18n import SOURCE_LANGUAGE, SOURCE_NAME, Shelf, pack_root, tr, tr_later
+from sashimono.core.i18n import (
+    SOURCE_LANGUAGE,
+    SOURCE_NAME,
+    Shelf,
+    pack_root,
+    shorten,
+    tr,
+    tr_later,
+)
 from sashimono.core.i18n import scan as scan_languages
 from sashimono.core.io.recovery import TrimItem
 from sashimono.core.material_library import (
@@ -337,6 +345,9 @@ SCENE_THREADS: tuple[tuple[str, int], ...] = (
 
 
 #: AI の上限のトークンの欄の 1 目盛り（#344） 欄は万の単位で出す
+#: 設定画面に 1 行ずつ出す、読まなかった言語パックの数 残りは「ほかに N 個」にまとめる
+SKIPPED_SHOWN = 5
+
 TOKENS_PER_STEP = 10_000
 
 #: 目安を出すときの物差し **プロジェクトの解像度ではなく 1920x1080 で固定する**
@@ -1594,7 +1605,7 @@ class PreferencesDialog(QDialog):
             )
             if seconds == DEFAULT_EXTERNAL_WAIT:
                 name += tr("（既定）")
-            self._ai_external_wait.addItem(tr(name), seconds)
+            self._ai_external_wait.addItem(name, seconds)
         self._ai_external_wait.setCurrentIndex(
             max(0, self._ai_external_wait.findData(preferences.ai_external_wait_seconds))
         )
@@ -2382,22 +2393,36 @@ class PreferencesDialog(QDialog):
                         "置いた言語パックを使っています: {name}（{file}）"
                         " 無い文言は本体の訳で埋める",
                         name=pack.name,
-                        file=pack.origin.name,
+                        file=shorten(pack.origin.name),
                     )
                 )
             else:
                 notes.append(
-                    tr("置いた言語パック: {name}（{file}）", name=pack.name, file=pack.origin.name)
+                    tr(
+                        "置いた言語パック: {name}（{file}）",
+                        name=pack.name,
+                        file=shorten(pack.origin.name),
+                    )
                 )
-        for skipped in shelf.skipped:
+        # 飛ばした物が多いときはまとめる 1 つずつ並べると、数百置いた人の設定画面が理由で埋まる
+        for skipped in shelf.skipped[:SKIPPED_SHOWN]:
             notes.append(
                 tr(
                     "読まなかった言語パック: {file} {reason}",
-                    file=skipped.path.name,
+                    file=shorten(skipped.path.name),
                     reason=skipped.reason,
                 )
             )
+        if len(shelf.skipped) > SKIPPED_SHOWN:
+            notes.append(
+                tr(
+                    "読まなかった言語パックがほかに {count} 個ある",
+                    count=len(shelf.skipped) - SKIPPED_SHOWN,
+                )
+            )
         self._language_notes = QLabel("\n".join(notes), self)
+        # 言語パックの名前やファイルの名前は外から来る 文字の飾り（<b> や <img>）として読ませない
+        self._language_notes.setTextFormat(Qt.TextFormat.PlainText)
         self._language_notes.setWordWrap(True)
         self._language_notes.setVisible(bool(notes))
         form.addRow("", self._language_notes)
@@ -2766,7 +2791,7 @@ class PreferencesDialog(QDialog):
             (VIEW_LIST, tr("一覧（列のある表）")),
             (VIEW_ICONS, tr("アイコン（見本の絵）")),
         ):
-            self._explorer_view.addItem(tr(name), key)
+            self._explorer_view.addItem(name, key)
         self._explorer_view.setCurrentIndex(
             max(0, self._explorer_view.findData(preferences.explorer_view))
         )
@@ -2859,7 +2884,7 @@ class PreferencesDialog(QDialog):
         if preferences.narration_voice != AUTO_VOICE:
             # エンジンが動いていなくても、選んだ声を名前で見せる（OK で黙って最初の声へ戻さない）
             name = preferences.narration_voice_name or f"ID {preferences.narration_voice}"
-            self._narration_voice.addItem(tr(name), preferences.narration_voice)
+            self._narration_voice.addItem(name, preferences.narration_voice)
             self._narration_voice.setCurrentIndex(1)
         self._narration_voice.setToolTip(
             tr(

@@ -35,9 +35,12 @@ from sashimono.core.userdirs import config_root
 
 __all__ = [
     "FILE_LIMIT",
+    "FOLDER_FILE_LIMIT",
     "FORMAT",
+    "LANGUAGE_LENGTH_LIMIT",
     "PACK_FOLDER",
     "PACK_LIMIT",
+    "PACK_SIZE_LIMIT",
     "SOURCE_LANGUAGE",
     "SOURCE_NAME",
     "Catalog",
@@ -52,6 +55,7 @@ __all__ = [
     "pack_root",
     "read_pack",
     "scan",
+    "shorten",
     "suggested_language",
     "tr",
     "tr_later",
@@ -80,8 +84,28 @@ FILE_LIMIT = 4 * 1024 * 1024
 #: 起動を待たせない
 PACK_LIMIT = 64
 
+#: フォルダの言語パック 1 つの中で読む ``.json`` の数の上限 本体の英語の表を画面のまとまりごとに
+#: 分けても 20 に届かない見込みで、その 3 倍余り 置き場の直下の数（:data:`PACK_LIMIT`）だけを
+#: 数えると、1 つのフォルダに数千のファイルを入れられて起動画面の前に全部読む
+FOLDER_FILE_LIMIT = 64
+
+#: 言語パック 1 つ（フォルダなら中の合計）の大きさの上限 ファイル 1 つの上限の 4 倍
+PACK_SIZE_LIMIT = 16 * 1024 * 1024
+
+#: 言語の名前の長さの上限 BCP 47 で実際に使われる長さ（``zh-Hant-TW`` など）に十分足りる
+LANGUAGE_LENGTH_LIMIT = 35
+
 #: 名乗れる言語の名前 ``en`` ``pt-BR`` ``zh-Hant`` の形 Qt の訳の名前（``qtbase_pt_BR``）にも使う
 _LANGUAGE_PATTERN = re.compile(r"[a-z]{2,3}(-[A-Za-z0-9]{2,8})*")
+
+#: 訳の書式の指定（``{size:>9}``）の幅と精度の桁の上限 3 桁を超える幅は画面の文言に要らない
+#: 上限が無いと ``{name:>9223372036854775807}`` の訳 1 つで、埋めるたびに MemoryError で落ちるか
+#: 数億字の文字列を作る
+_SPEC_DIGITS = re.compile(r"\d{4,}")
+
+#: 飛ばした理由に入れる鍵や名前の長さの上限 3 MB の鍵をそのまま理由に入れると、設定画面の
+#: 1 行が 300 万字になる
+_REASON_PART_LIMIT = 40
 
 #: 言語パックに書ける項目 文言以外（字体・文字の大きさ）は持たせない 見た目は言語と分けて
 #: 設定画面で変える（#578 で決めた）
@@ -118,9 +142,28 @@ def tr(text: str, /, **values: object) -> str:
     if translated:
         try:
             return translated.format_map(values)
-        except (KeyError, IndexError, ValueError, AttributeError, TypeError):
+        # 書式の指定の上限は読む時に見ているが、本体の表のように読む時を通らない表もあるので、
+        # 大きすぎる幅の誤り（MemoryError・OverflowError）もここで受けて日本語へ戻す
+        except (
+            KeyError,
+            IndexError,
+            ValueError,
+            AttributeError,
+            TypeError,
+            MemoryError,
+            OverflowError,
+        ):
             pass
     return text.format_map(values)
+
+
+def shorten(text: str, limit: int = _REASON_PART_LIMIT) -> str:
+    """画面に出す、外から来た文字（鍵・名前・ファイルの名前）を短くし、制御文字を除く
+
+    除かないと、改行や制御文字の入った名前で設定画面の 1 行が崩れる
+    """
+    cleaned = "".join(char if char.isprintable() else " " for char in text)
+    return cleaned if len(cleaned) <= limit else cleaned[: limit - 1] + "…"
 
 
 def field_names(text: str) -> set[str] | None:
@@ -254,8 +297,32 @@ def read_pack(path: Path, *, bundled: bool = False) -> Pack:
         )
         if not files:
             raise PackError(tr("フォルダの中に .json が無い"))
+        if len(files) > FOLDER_FILE_LIMIT:
+            raise PackError(
+                tr(
+                    "フォルダの中の .json が多すぎる（{count} 個 {limit} 個まで）",
+                    count=len(files),
+                    limit=FOLDER_FILE_LIMIT,
+                )
+            )
     else:
         files = [path]
+    # 読む前に合計の大きさを見る 1 つずつの上限だけでは、上限近くのファイルを並べられると
+    # 起動画面の前に数百 MB を読む
+    total = 0
+    for item in files:
+        try:
+            total += item.stat().st_size
+        except OSError as exc:
+            raise PackError(
+                tr(
+                    "{file} を読めない: {reason}",
+                    file=shorten(item.name),
+                    reason=exc.strerror or exc,
+                )
+            ) from exc
+    if total > PACK_SIZE_LIMIT:
+        raise PackError(tr("言語パックが大きすぎる（合わせて {size} KB）", size=total // 1024))
     parts = [(item, _read_file(item)) for item in files]
     language, name, version, _messages, _dropped = parts[0][1]
     messages: dict[str, str] = {}
@@ -266,7 +333,7 @@ def read_pack(path: Path, *, bundled: bool = False) -> Pack:
             raise PackError(
                 tr(
                     "{name} が別の言語（{other}）を名乗っている（先の物は {language}）",
-                    name=item.name,
+                    name=shorten(item.name),
                     other=other,
                     language=language,
                 )
@@ -278,6 +345,10 @@ def read_pack(path: Path, *, bundled: bool = False) -> Pack:
                     conflicts.append(key)
                 continue
             messages[key] = value
+    # 訳が 1 つも無いかは言語パックの単位で見る フォルダの中に雛形をそのまま置いたファイルが
+    # 1 つあるだけで、訳したほかのファイルまで飛ばさない
+    if not messages:
+        raise PackError(tr("{file} に訳した文言が 1 つも無い", file=shorten(path.name)))
     return Pack(
         language=language,
         name=name,
@@ -306,16 +377,20 @@ def scan(placed: Path | None = None, bundled: Path | None = None) -> Shelf:
         )
     except OSError:
         entries = []
-    count = 0
-    for entry in entries:
-        if not (entry.is_dir() or entry.suffix.lower() == ".json"):
-            continue
-        count += 1
-        if count > PACK_LIMIT:
-            skipped.append(
-                SkippedPack(entry, tr("言語パックは {limit} 個までしか読まない", limit=PACK_LIMIT))
+    candidates = [entry for entry in entries if entry.is_dir() or entry.suffix.lower() == ".json"]
+    if len(candidates) > PACK_LIMIT:
+        # 上限を超えた分は 1 行にまとめる 1 つずつ並べると、数百置いた人の設定画面が理由で埋まる
+        skipped.append(
+            SkippedPack(
+                candidates[PACK_LIMIT],
+                tr(
+                    "言語パックは {limit} 個までしか読まない（ほか {count} 個は読まなかった）",
+                    limit=PACK_LIMIT,
+                    count=len(candidates) - PACK_LIMIT,
+                ),
             )
-            continue
+        )
+    for entry in candidates[:PACK_LIMIT]:
         try:
             pack = read_pack(entry)
         except PackError as exc:
@@ -332,7 +407,7 @@ def scan(placed: Path | None = None, bundled: Path | None = None) -> Shelf:
                     tr(
                         "同じ言語（{language}）の言語パックが先にある: {name}",
                         language=pack.language,
-                        name=first.origin.name,
+                        name=shorten(first.origin.name),
                     ),
                 )
             )
@@ -373,26 +448,26 @@ def _read_file(path: Path) -> tuple[str, str, str, dict[str, str], list[str]]:
         size = path.stat().st_size
         if size > FILE_LIMIT:
             raise PackError(
-                tr("{file} が大きすぎる（{size} KB）", file=path.name, size=size // 1024)
+                tr("{file} が大きすぎる（{size} KB）", file=shorten(path.name), size=size // 1024)
             )
         raw = path.read_bytes()
     except OSError as exc:
         raise PackError(
-            tr("{file} を読めない: {reason}", file=path.name, reason=exc.strerror or exc)
+            tr("{file} を読めない: {reason}", file=shorten(path.name), reason=exc.strerror or exc)
         ) from exc
     try:
         text = raw.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
-        raise PackError(tr("{file} が UTF-8 で書かれていない", file=path.name)) from exc
+        raise PackError(tr("{file} が UTF-8 で書かれていない", file=shorten(path.name))) from exc
     try:
         data = json.loads(text, object_pairs_hook=_unique_pairs)
     except _DuplicateKeyError as exc:
         raise PackError(
-            tr("{file} に同じ鍵が 2 回ある: {key}", file=path.name, key=exc.key)
+            tr("{file} に同じ鍵が 2 回ある: {key}", file=shorten(path.name), key=shorten(exc.key))
         ) from exc
     # 4300 桁を超える数・深すぎる入れ子は JSONDecodeError ではない形で来る
     except (ValueError, RecursionError) as exc:
-        raise PackError(tr("{file} が JSON として読めない", file=path.name)) from exc
+        raise PackError(tr("{file} が JSON として読めない", file=shorten(path.name))) from exc
     return _check_pack(path, data)
 
 
@@ -413,7 +488,7 @@ def _unique_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
 
 
 def _check_pack(path: Path, data: object) -> tuple[str, str, str, dict[str, str], list[str]]:
-    where = path.name
+    where = shorten(path.name)
     if not isinstance(data, dict):
         raise PackError(tr("{file} の一番外が {{ }} の形ではない", file=where))
     unknown = sorted(str(key) for key in data if key not in _PACK_KEYS)
@@ -422,24 +497,27 @@ def _check_pack(path: Path, data: object) -> tuple[str, str, str, dict[str, str]
             tr(
                 "{file} に知らない項目がある（{keys}） 言語パックは文言だけを持つ",
                 file=where,
-                keys=", ".join(unknown),
+                keys=_listed(unknown),
             )
         )
     version_of_format = data.get("format")
     if version_of_format != FORMAT or isinstance(version_of_format, bool):
         raise PackError(
             tr(
-                "{file} の format が {FORMAT} ではない（{version_of_format!r}）",
+                "{file} の format が {FORMAT} ではない（{version_of_format}）",
                 file=where,
                 FORMAT=FORMAT,
-                version_of_format=version_of_format,
+                version_of_format=shorten(repr(version_of_format)),
             )
         )
     language = data.get("language")
-    if not isinstance(language, str) or _LANGUAGE_PATTERN.fullmatch(language) is None:
+    if not isinstance(language, str) or not _is_language(language):
         raise PackError(tr("{file} の language が言語の名前（en や pt-BR）ではない", file=where))
     name = data.get("name")
-    if not isinstance(name, str) or not name.strip() or len(name) > _NAME_LIMIT:
+    # 制御文字（改行など）は空白にしてから確かめる 設定画面の選択肢と窓の 1 行を崩さない
+    if isinstance(name, str):
+        name = " ".join("".join(c if c.isprintable() else " " for c in name).split())
+    if not isinstance(name, str) or not name or len(name) > _NAME_LIMIT:
         raise PackError(
             tr("{file} の name（設定画面に出す言語の名前）が無いか長すぎる", file=where)
         )
@@ -453,7 +531,7 @@ def _check_pack(path: Path, data: object) -> tuple[str, str, str, dict[str, str]
     dropped: list[str] = []
     for key, value in messages.items():
         if not isinstance(value, str):
-            raise PackError(tr("{file} の訳が文字ではない: {key}", file=where, key=key))
+            raise PackError(tr("{file} の訳が文字ではない: {key}", file=where, key=shorten(key)))
         if not value:
             # 空の訳は「まだ訳していない」 雛形をそのまま置いた人の画面を空白だらけにしない
             continue
@@ -461,24 +539,56 @@ def _check_pack(path: Path, data: object) -> tuple[str, str, str, dict[str, str]
             dropped.append(key)
             continue
         table[key] = value
-    if not table:
-        raise PackError(tr("{file} に訳した文言が 1 つも無い", file=where))
-    return language, name.strip(), version, table, dropped
+    return language, name, version, table, dropped
 
 
 def _fits(source: str, translated: str) -> bool:
     """訳の埋め込みが元の文の埋め込みに収まるか
 
     元の文に無い名前を使う訳は、埋めるときに必ず落ちる 属性や添字を使う訳は、渡した値の中身を
-    画面へ出せてしまう どちらも読む時点で外す
+    画面へ出せてしまう 書式の指定の幅や精度が 4 桁以上の訳は、埋めるたびに巨大な文字列を作る
+    （``{name:>9223372036854775807}`` で MemoryError） どれも読む時点で外す
+
+    元の文に埋め込みが無いのに ``{{`` ``}}`` を書いた訳も外す 値を渡さない文言は埋めずに
+    そのまま出すので、波括弧が 2 つずつ画面に出る
     """
     wanted = field_names(source)
     used = field_names(translated)
-    if used is None:
+    if used is None or not _specs_are_small(source, translated):
         return False
-    if wanted is None:
+    if not wanted:
+        if ("{{" in translated or "}}" in translated) and "{{" not in source:
+            return False
         return not used
     return used <= wanted
+
+
+def _specs_are_small(source: str, translated: str) -> bool:
+    """訳の書式の指定が小さいか 元の文と同じ指定ならそのまま認める（本体が書いた物）"""
+    try:
+        theirs = [spec for _l, name, spec, _c in string.Formatter().parse(translated) if name]
+        ours = {spec for _l, name, spec, _c in string.Formatter().parse(source) if name}
+    except ValueError:
+        return False
+    for spec in theirs:
+        if not spec or spec in ours:
+            continue
+        # 書式の指定の中の埋め込み（``{value:{width}}``）は、元の文に同じ形が無ければ認めない
+        # 渡した値で幅を決められると、上限を見られない
+        if "{" in spec or _SPEC_DIGITS.search(spec):
+            return False
+    return True
+
+
+def _is_language(value: str) -> bool:
+    return len(value) <= LANGUAGE_LENGTH_LIMIT and _LANGUAGE_PATTERN.fullmatch(value) is not None
+
+
+def _listed(items: list[str], shown: int = 3) -> str:
+    """飛ばした理由に並べる名前 多ければ「ほか N 件」にまとめ、1 つずつ短く切る"""
+    head = ", ".join(shorten(item) for item in items[:shown])
+    rest = len(items) - shown
+    return head if rest <= 0 else tr("{head} ほか {count} 件", head=head, count=rest)
 
 
 # --- 今の言語 ------------------------------------------------------------------
@@ -521,9 +631,7 @@ def language_value(value: object, default: str = SOURCE_LANGUAGE) -> str:
     ここでは置き場に在るかを見ない 言語パックを一時だけ外した人の設定を、黙って日本語へ
     書き換えない（起動の頭で使えなければ日本語で出すだけ）
     """
-    if isinstance(value, str) and (
-        value == SOURCE_LANGUAGE or _LANGUAGE_PATTERN.fullmatch(value) is not None
-    ):
+    if isinstance(value, str) and (value == SOURCE_LANGUAGE or _is_language(value)):
         return value
     return default
 

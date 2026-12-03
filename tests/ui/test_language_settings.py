@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QAbstractButton,
     QAbstractSpinBox,
@@ -24,7 +25,7 @@ from sashimono.core.i18n import Shelf, scan, using
 from sashimono.ui.language_offer import offer_language, offer_text
 from sashimono.ui.preferences_dialog import PreferencesDialog
 from sashimono.ui.translation import install_qt_translation
-from sashimono.ui.workspace import Preferences
+from sashimono.ui.workspace import Preferences, PreferenceStore
 
 JAPANESE = re.compile(r"[぀-ヿ一-鿿]")
 
@@ -166,6 +167,45 @@ def test_the_self_check_sees_the_language_tables(qt_application: QApplication) -
     import sashimono.selfcheck as selfcheck
 
     assert "en" in selfcheck._language_tables()
+
+
+def test_many_skipped_packs_are_summed_up_as_plain_text(
+    qt_application: QApplication, tmp_path: Path
+) -> None:
+    """読まなかった言語パックが多くても設定画面のメモは数行で、文字の飾りとして読まない
+
+    壊れると、数百置いた人の設定画面が理由で埋まり、名前の <img> や <b> が描かれる
+    """
+    del qt_application
+    placed = tmp_path / "placed"
+    placed.mkdir()
+    for index in range(12):
+        (placed / f"b{index}.json").write_text("{", encoding="utf-8")
+    dialog = PreferencesDialog(Preferences(), languages=scan(placed=placed))
+    notes = dialog._language_notes
+    assert notes.textFormat() == Qt.TextFormat.PlainText
+    lines = notes.text().splitlines()
+    assert len(lines) == 6
+    assert "7" in lines[-1]
+    dialog.deleteLater()
+
+
+class TestOfferedOnlyOnTheFirstStart:
+    def test_no_file_means_a_first_start(self, tmp_path: Path) -> None:
+        # 壊れると、初めて起動した日本語の読めない人に、英語があると勧められない
+        assert PreferenceStore(tmp_path / "preferences.json").load().language_offered is False
+
+    def test_an_older_file_is_not_offered(self, tmp_path: Path) -> None:
+        # 壊れると、版を上げただけの今の利用者にまで、起動したときに言語の窓が割り込む
+        path = tmp_path / "preferences.json"
+        path.write_text(json.dumps({"theme": "dark"}), encoding="utf-8")
+        assert PreferenceStore(path).load().language_offered is True
+
+    def test_a_saved_answer_is_kept(self, tmp_path: Path) -> None:
+        # 壊れると、初めての起動で窓より先に設定を書いた人が、勧められないまま終わる
+        path = tmp_path / "preferences.json"
+        path.write_text(json.dumps({"language_offered": False}), encoding="utf-8")
+        assert PreferenceStore(path).load().language_offered is False
 
 
 class TestOffer:
