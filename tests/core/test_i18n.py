@@ -227,6 +227,7 @@ class TestFieldNames:
             ("{a} と {b:g}", {"a", "b"}),
             ("{{ }}", set()),
             ("{a:{width}}", {"a", "width"}),
+            ("{a:{b:{c}}}", None),
             ("{}", None),
             ("{0}", None),
             ("{a.__class__}", None),
@@ -282,6 +283,18 @@ class TestReadPack:
         pack = read_pack(path)
         assert pack.messages == {"保存": "Save"}
         assert set(pack.dropped) == {"{count} 本", "{n} 件"}
+
+    def test_a_deeply_nested_spec_is_dropped_not_crashed(self, tmp_path: Path) -> None:
+        # 壊れると、"{count:" を 2000 段重ねた訳 1 つで名前を集める再帰が尽き、RecursionError が
+        # 読み込みの外へ漏れて、英語での起動や設定画面が落ちる（PR #584 の Codex の指摘）
+        deep = "{count:" * 2000 + "}" * 2000
+        path = _write(tmp_path / "en.json", {"保存": "Save", "{count} 本": deep})
+        pack = read_pack(path)
+        assert pack.messages == {"保存": "Save"}
+        assert pack.dropped == ("{count} 本",)
+        assert field_names(deep) is None
+        shelf = scan(placed=tmp_path, bundled=tmp_path / "none")
+        assert shelf.catalog("en") is not None
 
     @pytest.mark.parametrize(
         ("content", "reason"),

@@ -46,6 +46,7 @@ __all__ = [
     "PACK_FOLDER",
     "PACK_LIMIT",
     "PACK_SIZE_LIMIT",
+    "SPEC_DEPTH_LIMIT",
     "SOURCE_LANGUAGE",
     "SOURCE_NAME",
     "Catalog",
@@ -77,6 +78,10 @@ SOURCE_LANGUAGE = "ja"
 
 #: 設定画面に出す元の言語の名前 どの言語で表示していても、その言語の人が読める名前で出す
 SOURCE_NAME = "日本語"
+
+#: 書式の指定の中に埋め込みを入れられる深さ Python の format が埋められるのは 1 段まで
+#: （``{value:{width}}``） それより深い文は埋めるときに必ず落ちる（Max string recursion exceeded）
+SPEC_DEPTH_LIMIT = 1
 
 #: 言語パックの形式の版 項目の意味を変えるときに上げ、知らない版は読まずに飛ばす
 FORMAT = 1
@@ -352,7 +357,16 @@ def field_names(text: str) -> set[str] | None:
 
     ``{name.attr}`` や ``{name[0]}`` の形、名前の無い ``{}`` も ``None`` にする 外から置いた
     言語パックがそれを使うと、渡した値の中身（属性）を画面へ出せてしまう
+    書式の指定の中の埋め込みが :data:`SPEC_DEPTH_LIMIT` より深い物も ``None`` 深さに上限が
+    無いと、``"{count:" * 2000`` のような訳で再帰が尽き、RecursionError が読み込みの外へ漏れて
+    起動や設定画面が落ちる（PR #584 の Codex の指摘）
     """
+    return _field_names(text, 0)
+
+
+def _field_names(text: str, depth: int) -> set[str] | None:
+    if depth > SPEC_DEPTH_LIMIT:
+        return None
     try:
         parsed = list(string.Formatter().parse(text))
     except ValueError:
@@ -366,7 +380,7 @@ def field_names(text: str) -> set[str] | None:
         names.add(name)
         # 書式の指定の中の埋め込み（``{value:{width}}``）も名前に数える
         if spec and "{" in spec:
-            inner = field_names(spec)
+            inner = _field_names(spec, depth + 1)
             if inner is None:
                 return None
             names |= inner
@@ -733,8 +747,13 @@ def _fits(source: str, translated: str) -> bool:
     元の文に埋め込みが無いのに ``{{`` ``}}`` を書いた訳も外す 値を渡さない文言は埋めずに
     そのまま出すので、波括弧が 2 つずつ画面に出る
     """
-    wanted = field_names(source)
-    used = field_names(translated)
+    try:
+        wanted = field_names(source)
+        used = field_names(translated)
+    # 深さの上限で止めているが、念のため再帰の尽きも不正な訳として外す 漏れると言語パック
+    # 1 つで起動が落ちる
+    except RecursionError:
+        return False
     if used is None or not _specs_are_small(source, translated):
         return False
     if not wanted:
