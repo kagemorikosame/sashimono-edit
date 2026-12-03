@@ -301,9 +301,8 @@ def _start_editor(arguments: list[str]) -> int:
     # 窓が描かれてから尋ねる 先に尋ねると、何のソフトの話かが分からない 起動画面はもう閉じて
     # いる（確かめの窓を起動画面が隠さない）
     # 初めての起動で OS の言語が日本語でなければ、画面の言語の切り替えを 1 度だけ勧める（#577）
-    # 復元を尋ね終えてから勧める 別のタイマーにすると、復元の窓の exec() の入れ子のループの
-    # 中で動き、モーダルの窓が 2 枚重なる
-    QTimer.singleShot(0, lambda: _offer_after_recovery(window))
+    # 勧めるのは start_updates の後（起動の段を済ませてから 塞がない窓で）
+    QTimer.singleShot(0, window.offer_recovery)
     for problem in problems:
         # 起動画面を閉じた後に出す 先に出すと起動画面の後ろに隠れて、閉じるまで編集画面も出ない
         QTimer.singleShot(0, lambda text=problem: window.warn_on_start(text))
@@ -314,12 +313,6 @@ def _start_editor(arguments: list[str]) -> int:
     QTimer.singleShot(STARTUP_DELAY_MS, window.start_updates)
     QTimer.singleShot(STARTUP_DELAY_MS, _probe_encoders_in_background)
     return application.exec()
-
-
-def _offer_after_recovery(window: MainWindow) -> None:
-    """落ちた作業の復元を尋ね終えてから、表示の言語の切り替えを勧める"""
-    window.offer_recovery()
-    window.offer_language()
 
 
 def _open_editor(

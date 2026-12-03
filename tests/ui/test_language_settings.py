@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -22,7 +23,9 @@ from PySide6.QtWidgets import (
 )
 
 from sashimono.core.i18n import Shelf, scan, using
+from sashimono.core.model import Project
 from sashimono.ui.language_offer import offer_language, offer_text
+from sashimono.ui.main_window import MainWindow
 from sashimono.ui.preferences_dialog import PreferencesDialog
 from sashimono.ui.translation import install_qt_translation
 from sashimono.ui.workspace import Preferences, PreferenceStore
@@ -253,3 +256,54 @@ class TestOffer:
         assert "Display language" in title
         assert "Switch" in text and "画面" in text
         assert "Use English" in yes and "Keep Japanese" in no
+
+
+class TestOfferDoesNotBlock:
+    """勧める窓が出ていても編集画面を閉じられ、起動の段が止まらない（PR #584 の clean-machine）"""
+
+    @pytest.fixture
+    def window(self, qt_application: QApplication) -> Iterator[MainWindow]:
+        del qt_application
+        made = MainWindow(Project.create(), confirm_unsaved=False)
+        made._preferences = replace(made._preferences, language_offered=False)
+        made.show()
+        try:
+            yield made
+        finally:
+            made.close()
+
+    def test_the_offer_does_not_block_closing(self, window: MainWindow) -> None:
+        # 壊れると、英語の Windows で初めて起動した人が、勧める窓に答えるまで編集画面を閉じられず、
+        # OS の終了や台本の閉じる知らせ（WM_CLOSE）でも終われない
+        box = window.offer_language(system="en_US")
+        assert box is not None and box.isVisible()
+        assert box.windowModality() == Qt.WindowModality.NonModal
+        assert QApplication.activeModalWidget() is None
+        assert window.isEnabled()
+        assert window.close()
+        # 答えずに閉じたら覚えない 次の起動でもう 1 度勧める
+        assert window._preferences.language_offered is False
+
+    def test_an_answer_is_kept(self, window: MainWindow) -> None:
+        # 壊れると、塞がない窓に変えたことで、答えても設定に入らない
+        box = window.offer_language(system="en_US")
+        assert isinstance(box, QMessageBox)
+        switch = next(b for b in box.buttons() if "Use English" in b.text())
+        switch.click()
+        assert (window._preferences.language, window._preferences.language_offered) == ("en", True)
+        assert window.offer_language(system="en_US") is None
+
+    def test_only_one_offer_at_a_time(self, window: MainWindow) -> None:
+        # 壊れると、起動の段が重なったときに勧める窓が 2 枚出る
+        assert window.offer_language(system="en_US") is not None
+        assert window.offer_language(system="en_US") is None
+
+    def test_the_startup_steps_run_before_the_offer(
+        self, window: MainWindow, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、勧める窓に答えるまで exe の隣のスクリプトの移し替えなどの段が始まらない
+        steps: list[str] = []
+        monkeypatch.setattr(window._updates, "start", lambda: steps.append("updates"))
+        monkeypatch.setattr(window, "offer_language", lambda **_: steps.append("offer"))
+        window.start_updates()
+        assert steps == ["updates", "offer"]
