@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from sashimono.core.i18n import tr, tr_later
 from sashimono.core.model import MediaId, MediaItem, Project
 from sashimono.core.timebase import FrameRate, format_timecode, seconds_to_frame
 from sashimono.ui.flow_layout import FlowLayout
@@ -97,8 +98,8 @@ class _MediaList(QListWidget):
         super().startDrag(Qt.DropAction.CopyAction)
 
 
-#: 読み込みダイアログのフィルタ
-MEDIA_FILTER = (
+#: 読み込みダイアログのフィルタ 括弧の中の拡張子は Qt が読むので、訳でも変えない
+MEDIA_FILTER = tr_later(
     "メディア (*.mp4 *.mov *.mkv *.avi *.webm *.m4v *.wav *.mp3 *.aac *.flac *.m4a "
     "*.png *.jpg *.jpeg *.bmp *.webp);;すべてのファイル (*)"
 )
@@ -146,9 +147,9 @@ class MediaPoolWidget(QWidget):
         self._list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._list.customContextMenuRequested.connect(self._show_menu)
 
-        import_button = QPushButton("読み込み…", self)
+        import_button = QPushButton(tr("読み込み…"), self)
         import_button.clicked.connect(self._choose_files)
-        self._insert_button = QPushButton("タイムラインへ", self)
+        self._insert_button = QPushButton(tr("タイムラインへ"), self)
         self._insert_button.clicked.connect(self._insert_selected)
         self._insert_button.setEnabled(False)
         self._list.itemSelectionChanged.connect(
@@ -156,8 +157,8 @@ class MediaPoolWidget(QWidget):
         )
         # 素材の意味検索（#326）の人の入口 AI の search_media と同じ引き方で、置いていない
         # 素材の字幕と、AI が覚えた場面の説明まで引く 窓は編集画面が開く（作品と説明の控えを持つ）
-        search_button = QPushButton("探す…", self)
-        search_button.setToolTip("素材の字幕と場面の説明から、言葉を含む所を探す")
+        search_button = QPushButton(tr("探す…"), self)
+        search_button.setToolTip(tr("素材の字幕と場面の説明から、言葉を含む所を探す"))
         search_button.clicked.connect(lambda _checked=False: self.search_requested.emit())
 
         self._view_buttons = QButtonGroup(self)
@@ -169,8 +170,8 @@ class MediaPoolWidget(QWidget):
         buttons.addWidget(self._insert_button)
         buttons.addWidget(search_button)
         for mode, text, tip in (
-            (VIEW_LIST, "一覧", "名前・長さ・大きさを 1 行ずつ並べる"),
-            (VIEW_ICONS, "アイコン", "サムネイルを大きく並べる"),
+            (VIEW_LIST, tr("一覧"), tr("名前・長さ・大きさを 1 行ずつ並べる")),
+            (VIEW_ICONS, tr("アイコン"), tr("サムネイルを大きく並べる")),
         ):
             button = QToolButton(self)
             button.setText(text)
@@ -331,7 +332,7 @@ class MediaPoolWidget(QWidget):
             # 置いた素材がなぜ初めから位置や音量の違う形で置かれるのか分からない
             marks = [
                 mark
-                for mark in (media.color_outside_sdr, "既定あり" if media.defaults else "")
+                for mark in (media.color_outside_sdr, tr("既定あり") if media.defaults else "")
                 if mark
             ]
             item.setData(
@@ -377,7 +378,7 @@ class MediaPoolWidget(QWidget):
             text = f"{base}   [{note}]" if note else base
             tooltip = str(media.path)
         if media.color_outside_sdr:
-            tooltip = f"{tooltip}\n{media.color_outside_sdr}: {HDR_NOTE}"
+            tooltip = f"{tooltip}\n{media.color_outside_sdr}: {tr(HDR_NOTE)}"
         if reason:
             tooltip = f"{tooltip}\n{reason}"
         if item.text() != text:
@@ -421,7 +422,7 @@ class MediaPoolWidget(QWidget):
             event.acceptProposedAction()  # type: ignore[attr-defined]
 
     def _choose_files(self) -> None:
-        names, _ = QFileDialog.getOpenFileNames(self, "素材を読み込む", "", MEDIA_FILTER)
+        names, _ = QFileDialog.getOpenFileNames(self, tr("素材を読み込む"), "", tr(MEDIA_FILTER))
         if names:
             self.import_requested.emit([Path(name) for name in names])
 
@@ -450,24 +451,24 @@ class MediaPoolWidget(QWidget):
         menu = QMenu(self)
         # triggered は押されたかどうか（bool）を渡してくる PySide6 は受け取れない
         # 引数を捨てて呼ぶが、タイムライン側と同じく明示的に受けて捨てる形にそろえる
-        place = menu.addAction("タイムラインへ置く")
+        place = menu.addAction(tr("タイムラインへ置く"))
         place.triggered.connect(lambda _checked=False: self.insert_requested.emit(str(media_id)))
-        transcribe = menu.addAction("字幕を起こす…")
+        transcribe = menu.addAction(tr("字幕を起こす…"))
         transcribe.triggered.connect(
             lambda _checked=False: self.transcribe_requested.emit(str(media_id))
         )
         media = self._project.find_media(media_id)
         transcribe.setEnabled(media is not None and media.has_audio)
-        reveal = menu.addAction("ファイルの場所を開く")
+        reveal = menu.addAction(tr("ファイルの場所を開く"))
         reveal.triggered.connect(lambda _checked=False: self._reveal(media_id))
         # 覚えていない素材でも灰色で出す 隠すと、既定を覚えられることに気付けない
-        forget = menu.addAction("素材の既定を消す")
+        forget = menu.addAction(tr("素材の既定を消す"))
         forget.triggered.connect(
             lambda _checked=False: self.defaults_clear_requested.emit(str(media_id))
         )
         forget.setEnabled(media is not None and media.defaults is not None)
         menu.addSeparator()
-        remove = menu.addAction("プールから外す")
+        remove = menu.addAction(tr("プールから外す"))
         remove.triggered.connect(lambda _checked=False: self.remove_requested.emit(str(media_id)))
         return menu
 
@@ -481,7 +482,7 @@ def _describe(media: MediaItem, rate: FrameRate) -> str:
     """一覧に出す 1 行 長さと中身の種類が一目で分かるようにする"""
     parts = [media.name]
     if media.is_still:
-        parts.append("静止画")
+        parts.append(tr("静止画"))
     elif media.duration > 0:
         parts.append(format_timecode(seconds_to_frame(media.duration, rate), rate))
 
@@ -496,11 +497,11 @@ def _describe(media: MediaItem, rate: FrameRate) -> str:
             kinds.append(media.color_outside_sdr)
     if media.has_audio:
         count = len(media.audio_streams)
-        kinds.append(f"音声{count}本" if count > 1 else "音声")
+        kinds.append(tr("音声{count}本", count=count) if count > 1 else tr("音声"))
     # 置き方の既定（#524）を覚えた素材は、置くと初めから位置や音量が変わっている
     # 一覧で見分けられないと、なぜ変わって置かれたのかが分からない
     if media.defaults is not None:
-        kinds.append("既定あり")
+        kinds.append(tr("既定あり"))
     if kinds:
         parts.append(" / ".join(kinds))
 

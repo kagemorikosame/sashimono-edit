@@ -14,15 +14,16 @@ from PySide6.QtGui import QPainter, QPen
 from PySide6.QtWidgets import QMenu
 
 from sashimono.core.commands import Command, SetWorkArea
+from sashimono.core.i18n import tr, tr_later
 from sashimono.ui.theme import Colors, Metrics
 from sashimono.ui.timeline.layout import TimelineLayout
 
 __all__ = ["CLEAR_TEXT", "HINT_TEXT", "WorkAreaEditor"]
 
 #: 右クリックに出す名前 目盛りや帯の上で出すので「書き出し」は付けない テストもこの名前で探す
-CLEAR_TEXT = "範囲を解除"
+CLEAR_TEXT = tr_later("範囲を解除")
 #: 範囲が無いときに目盛りの右クリックへ出す案内 Shift+ドラッグは見ただけでは分からない
-HINT_TEXT = "目盛りを Shift+ドラッグで書き出し範囲を指定"
+HINT_TEXT = tr_later("目盛りを Shift+ドラッグで書き出し範囲を指定")
 
 #: 目盛りの上の帯の高さ（画素） 目盛りの字に被せると時刻が読めなくなるので、下の端に細く敷く
 _BAND_HEIGHT = 6
@@ -151,10 +152,10 @@ class WorkAreaEditor:
             return
         menu.addSeparator()
         if existing is None:
-            hint = menu.addAction(HINT_TEXT)
+            hint = menu.addAction(tr(HINT_TEXT))
             hint.setEnabled(False)
             return
-        clear = menu.addAction(CLEAR_TEXT)
+        clear = menu.addAction(tr(CLEAR_TEXT))
         clear.triggered.connect(lambda _checked=False: self.clear(existing))
 
 

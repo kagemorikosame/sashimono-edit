@@ -73,6 +73,7 @@ from sashimono.core.commands.edit import (
 from sashimono.core.commands.layers import places_mixed
 from sashimono.core.commands.speed import can_change_speed
 from sashimono.core.emphasis import can_emphasize
+from sashimono.core.i18n import tr, tr_later
 from sashimono.core.model import (
     Clip,
     ClipId,
@@ -189,7 +190,12 @@ MARQUEE_THRESHOLD = 4
 _GLANCE_CACHE_LIMIT = 50_000
 
 #: ヘッダのボタン（TRACK_BUTTONS）の説明は長いので、メニュー用の短い名前を別に持つ
-_TRACK_TOGGLES = (("muted", "ミュート"), ("solo", "ソロ"), ("locked", "ロック"))
+#: トラックの名前まで含めた文で持つ 動詞だけを訳して名前に繋ぐと、英語で語順を変えられない
+_TRACK_TOGGLES = (
+    ("muted", tr_later("{name} をミュート")),
+    ("solo", tr_later("{name} をソロ")),
+    ("locked", tr_later("{name} をロック")),
+)
 
 
 class DragKind(Enum):
@@ -346,8 +352,8 @@ class TimelineView(QWidget):
         self._vbar = ZoomScrollBar(Qt.Orientation.Vertical, self, overscan=True)
         self._hbar.hide()
         self._vbar.hide()
-        self._hbar.setAccessibleName("タイムラインの横スクロール")
-        self._vbar.setAccessibleName("タイムラインの縦スクロール")
+        self._hbar.setAccessibleName(tr("タイムラインの横スクロール"))
+        self._vbar.setAccessibleName(tr("タイムラインの縦スクロール"))
         self._hbar.valueChanged.connect(self._on_hbar)
         self._vbar.valueChanged.connect(self._on_vbar)
         self._syncing_bars = False
@@ -437,9 +443,9 @@ class TimelineView(QWidget):
         # 狭い窓でも巻物で全部のトラックへ届く 広い窓では今までどおり伸びる
         self.setMinimumHeight(Metrics.RULER_HEIGHT + Metrics.DEFAULT_TRACK_HEIGHT)
         # 中身は自前で描いているので、読み上げソフトにはこの名前しか伝わらない
-        self.setAccessibleName("タイムライン")
+        self.setAccessibleName(tr("タイムライン"))
         self.setAccessibleDescription(
-            "選んだクリップのトラックは Shift+M でミュート、Shift+S でソロ、Shift+L でロック"
+            tr("選んだクリップのトラックは Shift+M でミュート、Shift+S でソロ、Shift+L でロック")
         )
 
     # --- 外から差し替えるもの ---
@@ -803,7 +809,7 @@ class TimelineView(QWidget):
         """全トラックのクリップを選ぶ ロックしたトラックも含める（見るだけなら困らない）"""
         self.set_selection(c.id for t in self._project.timeline.tracks for c in t.clips)
         if len(self._selection) > 1:
-            self.status_message.emit(f"{len(self._selection)} 本を選択")
+            self.status_message.emit(tr("{count} 本を選択", count=len(self._selection)))
 
     def zoom(self, factor: float) -> None:
         """ウィジェットの中央を基準に拡大・縮小する メニューやボタンから"""
@@ -1090,7 +1096,7 @@ class TimelineView(QWidget):
                     scenes = {scene.id: scene.name for scene in reversed(self._project.scenes)}
                 scene_name = scenes.get(clip.scene_id)
                 if scene_name is None and clip.scene_id:
-                    scene_name = "（消えたシーン）"
+                    scene_name = tr("（消えたシーン）")
             entries.append(
                 (
                     clip,
@@ -1443,7 +1449,7 @@ class TimelineView(QWidget):
         media = self._project.find_media(clip.media_id) if clip.media_id is not None else None
         scene = self._project.find_scene(clip.scene_id) if clip.scene_id is not None else None
         scene_name = (
-            scene.name if scene is not None else ("（消えたシーン）" if clip.scene_id else None)
+            scene.name if scene is not None else (tr("（消えたシーン）") if clip.scene_id else None)
         )
         return clip_summary(clip, media, self._project.rate, scene_name)
 
@@ -1527,7 +1533,9 @@ class TimelineView(QWidget):
     def _drag_clip_to(self, position: QPoint) -> None:
         """クリップの移動とトリムを ``position`` まで進める 途中は枠を描くだけ"""
         # 押しただけ（選ぶだけ）では断らない 動かし始めた所で断り、ドラッグをやめる
-        if not self._drag.moved and self._refuse_locked_group(self._selection, "動かす・伸び縮み"):
+        if not self._drag.moved and self._refuse_locked_group(
+            self._selection, tr_later("動かす・伸び縮み")
+        ):
             self._drag = DragState()
             return
         self._drag.moved = True
@@ -1555,7 +1563,10 @@ class TimelineView(QWidget):
                 # リンクの相手まで全部ロックしていると TrimClip は黙って何もしない 枠だけ
                 # 動いて見え、離すと履歴に空の 1 手が積まれるので、動かし始めた所で断る
                 self.status_message.emit(
-                    "ロックしたトラックのクリップなので伸び縮みできません ロックを外してください"
+                    tr(
+                        "ロックしたトラックのクリップなので伸び縮みできません"
+                        " ロックを外してください"
+                    )
                 )
                 self._drag = DragState()
                 self.update()
@@ -1572,7 +1583,11 @@ class TimelineView(QWidget):
                     # 枠が止まっただけでは、なぜ止まったのか（素材が無いのか前が詰まって
                     # いるのか）が分からない 理由を下の帯に出す
                     self.status_message.emit(
-                        f"{room.reason}で止まる 前へ伸ばせるのは {room.frames} フレームまで"
+                        tr(
+                            "{reason}で止まる 前へ伸ばせるのは {frames} フレームまで",
+                            reason=room.reason,
+                            frames=room.frames,
+                        )
                     )
                 self._drag.preview_head_delta = max(
                     -room.frames, min(frame - clip.timeline_start, clip.duration - 1)
@@ -1585,7 +1600,11 @@ class TimelineView(QWidget):
                 ahead = tail_room(self._project, trimmed)
                 if ahead is not None and wanted > ahead.frames:
                     self.status_message.emit(
-                        f"{ahead.reason}で止まる 後ろへ伸ばせるのは {ahead.frames} フレームまで"
+                        tr(
+                            "{reason}で止まる 後ろへ伸ばせるのは {frames} フレームまで",
+                            reason=ahead.reason,
+                            frames=ahead.frames,
+                        )
                     )
                     wanted = ahead.frames
                 self._drag.preview_tail_delta = wanted
@@ -1731,7 +1750,7 @@ class TimelineView(QWidget):
             # 選択は動かしている間に決まっている 設定パネルなどへ知らせて枠を消す
             self.announce_selection()
             if len(self._selection) > 1:
-                self.status_message.emit(f"{len(self._selection)} 本を選択")
+                self.status_message.emit(tr("{count} 本を選択", count=len(self._selection)))
             self.update()
             return
         if drag.kind in (DragKind.NONE, DragKind.PLAYHEAD) or not drag.moved:
@@ -1882,25 +1901,29 @@ class TimelineView(QWidget):
                 # 左クリックと同じくグループは仲間ごと 1 本だけだと、削除や切り取りで束が裂ける
                 self._select_with_group(hit[1].id)
             if len(self._selection) > 1:
-                count = f"（{len(self._selection)} 本）"
-            _action(menu, "再生ヘッドで分割", self.split_at_playhead)
+                count = tr("（{count} 本）", count=len(self._selection))
+            _action(menu, tr("再生ヘッドで分割"), self.split_at_playhead)
             menu.addSeparator()
-            _action(menu, f"コピー{count}", self.copy_selected)
-            _action(menu, f"切り取り{count}", self.cut_selected)
+            _action(menu, tr("コピー{count}", count=count), self.copy_selected)
+            _action(menu, tr("切り取り{count}", count=count), self.cut_selected)
         else:
             self._add_empty_items(menu, position)
-        paste = _action(menu, "貼り付け（再生ヘッドの位置）", self.paste_at_playhead)
+        paste = _action(menu, tr("貼り付け（再生ヘッドの位置）"), self.paste_at_playhead)
         paste.setEnabled(self._clipboard is not None)
-        insert = _action(menu, "挿入して貼り付け", self.insert_paste_at_playhead)
+        insert = _action(menu, tr("挿入して貼り付け"), self.insert_paste_at_playhead)
         insert.setEnabled(self._clipboard is not None)
         if hit is not None:
             menu.addSeparator()
-            _action(menu, f"削除{count}", self.delete_selected)
-            _action(menu, f"削除して詰める{count}", lambda: self.delete_selected(ripple=True))
+            _action(menu, tr("削除{count}", count=count), self.delete_selected)
+            _action(
+                menu,
+                tr("削除して詰める{count}", count=count),
+                lambda: self.delete_selected(ripple=True),
+            )
             menu.addSeparator()
-            group = _action(menu, "グループ化", self.group_selected)
+            group = _action(menu, tr("グループ化"), self.group_selected)
             group.setEnabled(len(self._selection) > 1)
-            ungroup = _action(menu, "グループ解除", self.ungroup_selected)
+            ungroup = _action(menu, tr("グループ解除"), self.ungroup_selected)
             ungroup.setEnabled(self._selection_has_group())
             menu.addSeparator()
             # 音量とミックス（#329） 音を鳴らすクリップを選んでいなければ灰色で出す
@@ -1908,13 +1931,13 @@ class TimelineView(QWidget):
             sounds = [str(clip_id) for clip_id in self._editable_sounds()]
             duck = _action(
                 menu,
-                f"BGM を声に合わせて下げる…{count}",
+                tr("BGM を声に合わせて下げる…{count}", count=count),
                 functools.partial(self.duck_requested.emit, sounds),
             )
             duck.setEnabled(bool(sounds))
             level = _action(
                 menu,
-                f"音量を基準にそろえる…{count}",
+                tr("音量を基準にそろえる…{count}", count=count),
                 functools.partial(self.loudness_requested.emit, sounds),
             )
             level.setEnabled(bool(sounds))
@@ -1922,7 +1945,7 @@ class TimelineView(QWidget):
             pictures = [str(clip_id) for clip_id in self._editable_pictures()]
             emphasis = _action(
                 menu,
-                f"強調の動きを付ける…{count}",
+                tr("強調の動きを付ける…{count}", count=count),
                 functools.partial(self.emphasis_requested.emit, pictures),
             )
             emphasis.setEnabled(bool(pictures))
@@ -1930,13 +1953,13 @@ class TimelineView(QWidget):
             timed = [str(clip_id) for clip_id in self._editable_timed()]
             speed = _action(
                 menu,
-                f"速度を変える…{count}",
+                tr("速度を変える…{count}", count=count),
                 functools.partial(self.speed_requested.emit, timed),
             )
             speed.setEnabled(bool(timed))
             seams = _action(
                 menu,
-                f"つなぎ目を目立たなくする…{count}",
+                tr("つなぎ目を目立たなくする…{count}", count=count),
                 functools.partial(self.seams_requested.emit, timed),
             )
             seams.setEnabled(bool(timed))
@@ -1945,13 +1968,13 @@ class TimelineView(QWidget):
             colorable = [str(clip_id) for clip_id in self._editable_colorable()]
             color = _action(
                 menu,
-                f"色を自動で整える…{count}",
+                tr("色を自動で整える…{count}", count=count),
                 functools.partial(self.color_requested.emit, colorable),
             )
             color.setEnabled(bool(colorable))
             noise = _action(
                 menu,
-                f"ノイズを自動で減らす…{count}",
+                tr("ノイズを自動で減らす…{count}", count=count),
                 functools.partial(self.noise_requested.emit, sounds),
             )
             noise.setEnabled(bool(sounds))
@@ -1959,7 +1982,7 @@ class TimelineView(QWidget):
                 # 素材を置いたクリップだけ テキストや図形は素材を持たず、覚える先が無い
                 _action(
                     menu,
-                    "この設定を素材の既定にする",
+                    tr("この設定を素材の既定にする"),
                     functools.partial(self.media_defaults_requested.emit, str(hit[1].id)),
                 )
             # 動画の絵を描くクリップだけ 再生ヘッドが外にあるときは灰色で出す（隠すと在ることに
@@ -1977,7 +2000,7 @@ class TimelineView(QWidget):
             ):
                 freeze = _action(
                     menu,
-                    "このコマで止める",
+                    tr("このコマで止める"),
                     functools.partial(self.freeze_requested.emit, str(hit[1].id)),
                 )
                 freeze.setEnabled(hit[1].timeline_start <= self._playhead < hit[1].timeline_end)
@@ -1985,7 +2008,7 @@ class TimelineView(QWidget):
                 scene_id = hit[1].scene_id
                 _action(
                     menu,
-                    "シーンを開く",
+                    tr("シーンを開く"),
                     functools.partial(self.scene_open_requested.emit, str(scene_id)),
                 )
             menu.addSeparator()
@@ -2004,15 +2027,23 @@ class TimelineView(QWidget):
         if band is not None:
             menu.addSeparator()
             track = band.track
-            name = track.name or "トラック"
+            name = track.name or tr("トラック")
             for attribute, label in _TRACK_TOGGLES:
                 toggle = _action(
-                    menu, f"{name} を{label}", functools.partial(self._flip, track.id, attribute)
+                    menu, tr(label, name=name), functools.partial(self._flip, track.id, attribute)
                 )
                 toggle.setCheckable(True)
                 toggle.setChecked(bool(getattr(track, attribute)))
-            _action(menu, f"{name} の高さを戻す", functools.partial(self._reset_height, track.id))
-            _action(menu, f"{name} の名前を変更…", functools.partial(self.begin_rename, track.id))
+            _action(
+                menu,
+                tr("{name} の高さを戻す", name=name),
+                functools.partial(self._reset_height, track.id),
+            )
+            _action(
+                menu,
+                tr("{name} の名前を変更…", name=name),
+                functools.partial(self.begin_rename, track.id),
+            )
         self._markers.add_menu_actions(menu, self._layout, position, self._project.timeline)
         self._work_area.add_menu_actions(
             menu, self._layout, position, self._project.timeline.work_area
@@ -2087,7 +2118,7 @@ class TimelineView(QWidget):
     def group_selected(self) -> bool:
         """選んでいるクリップを束ねる 2 本以上要る"""
         if len(self._selection) < 2:
-            self.status_message.emit("グループ化するには 2 本以上選んでください")
+            self.status_message.emit(tr("グループ化するには 2 本以上選んでください"))
             return False
         command = GroupClips(self._selection)
         self._request([command], command.label)
@@ -2100,7 +2131,7 @@ class TimelineView(QWidget):
         ほしい（利用者の要望） リンクだけ残すと、グループ解除を押しても映像と音が離れない
         """
         if not self._selection_has_group():
-            self.status_message.emit("グループかリンクに入っているクリップを選んでください")
+            self.status_message.emit(tr("グループかリンクに入っているクリップを選んでください"))
             return False
         command = UngroupClips(self._selection)
         self._request([command], command.label)
@@ -2260,9 +2291,9 @@ class TimelineView(QWidget):
             # 黙って何もしないと、キーが効いていないのか選び方が違うのか分からない
             # ロックが理由なのに「位置にない」と出すと、再生ヘッドを動かし直すだけで終わる
             self.status_message.emit(
-                "選んだクリップのトラックはロックされています"
+                tr("選んだクリップのトラックはロックされています")
                 if locked_hit
-                else "選んだクリップは再生ヘッドの位置にありません"
+                else tr("選んだクリップは再生ヘッドの位置にありません")
             )
             return
         # ロックで断るかは、リンクとグループをたどって一緒に割る単位（split_targets）で決める
@@ -2274,7 +2305,9 @@ class TimelineView(QWidget):
                 timeline, split_targets(timeline, (c.id for c in targets), frame)
             )
             if refusal is not None:
-                self.status_message.emit(f"{refusal} ロックを外してから分割してください")
+                self.status_message.emit(
+                    tr("{reason} ロックを外してから分割してください", reason=refusal)
+                )
                 return
         else:
             # 何も選ばずに切るときは、ほかのクリップは切る 断った組だけを知らせる
@@ -2287,7 +2320,9 @@ class TimelineView(QWidget):
                 else:
                     refusals.append(refusal)
             if refusals:
-                self.status_message.emit(f"{refusals[0]} その組は分割しませんでした")
+                self.status_message.emit(
+                    tr("{reason} その組は分割しませんでした", reason=refusals[0])
+                )
             targets = kept
         if not targets:
             # 空の命令を積むと、何も変わらない 1 段が履歴に載り、やり直しの履歴も消える
@@ -2305,7 +2340,7 @@ class TimelineView(QWidget):
         """
         if not self._selection:
             return
-        if self._refuse_locked_group(self._selection, "削除"):
+        if self._refuse_locked_group(self._selection, tr_later("削除")):
             return
         removed = self._selection
         # 頭は消す前に求める 消した後のプロジェクトには、もう消したクリップが無い
@@ -2396,12 +2431,12 @@ class TimelineView(QWidget):
         if not content.clips:
             return False
         self._clipboard = content
-        self.status_message.emit(f"{len(content.clips)} 本をコピーした")
+        self.status_message.emit(tr("{count} 本をコピーした", count=len(content.clips)))
         return True
 
     def cut_selected(self) -> bool:
         """コピーしてから消す 隙間は詰めない（詰めたければ「削除して詰める」）"""
-        if self._refuse_locked_group(self._selection, "切り取り"):
+        if self._refuse_locked_group(self._selection, tr_later("切り取り")):
             return False
         if not self.copy_selected() or self._clipboard is None:
             return False
@@ -2426,7 +2461,7 @@ class TimelineView(QWidget):
 
     def _paste(self, *, insert: bool) -> bool:
         if self._clipboard is None:
-            self.status_message.emit("コピーしたクリップがありません")
+            self.status_message.emit(tr("コピーしたクリップがありません"))
             return False
         try:
             if insert:
@@ -2488,7 +2523,7 @@ class TimelineView(QWidget):
         """書き出し範囲を解除する 編集メニューから 範囲が無ければ知らせて偽を返す"""
         if self._work_area.clear(self._project.timeline.work_area):
             return True
-        self.status_message.emit("書き出し範囲は指定されていません")
+        self.status_message.emit(tr("書き出し範囲は指定されていません"))
         return False
 
     def _request(self, commands: list[Command], label: str) -> None:
@@ -2583,12 +2618,18 @@ class TimelineView(QWidget):
         return locked_groups(self._project.timeline, clip_ids)
 
     def _refuse_locked_group(self, clip_ids: Iterable[ClipId], action: str) -> bool:
-        """ロックしたクリップを含むグループがあれば、理由を出して真を返す（何もしない）"""
+        """ロックしたクリップを含むグループがあれば、理由を出して真を返す（何もしない）
+
+        ``action`` は ``tr_later`` で印を付けた操作の名前 文に埋める所で訳す
+        """
         if not self._locked_groups(clip_ids):
             return False
         self.status_message.emit(
-            f"グループの中にロックしたレイヤーのクリップがあるので{action}できません"
-            " ロックを外すか、グループを解除してください"
+            tr(
+                "グループの中にロックしたレイヤーのクリップがあるので{action}できません"
+                " ロックを外すか、グループを解除してください",
+                action=tr(action),
+            )
         )
         return True
 
@@ -2917,9 +2958,13 @@ class TimelineView(QWidget):
         hovered = rect is not None and rect.contains(position)
         if hovered:
             kinds = (
-                "レイヤーを 1 本足す" if places_mixed(self._project) else "映像・音声・エフェクト"
+                tr("レイヤーを 1 本足す")
+                if places_mixed(self._project)
+                else tr("映像・音声・エフェクト")
             )
-            self.setToolTip(f"{ADD_TRACK_BUTTON_TEXT}（{kinds}）")
+            self.setToolTip(
+                tr("{button}（{kinds}）", button=tr(ADD_TRACK_BUTTON_TEXT), kinds=kinds)
+            )
         if hovered != self._add_button_hovered:
             self._add_button_hovered = hovered
             self.update()
