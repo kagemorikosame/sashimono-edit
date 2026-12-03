@@ -77,7 +77,7 @@ class EncoderRecheck(QObject):
             except Exception:
                 # 拾わないと「確かめています」のまま窓に残り、押し直しても始まらない
                 _LOG.exception("エンコーダの確かめ直しで思っていない失敗が起きた")
-                self._result = "エンコーダの確かめ直しで思っていない失敗が起きました"
+                self._result = tr("エンコーダの確かめ直しで思っていない失敗が起きました")
             finally:
                 self._finished.set()
 

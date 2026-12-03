@@ -12,6 +12,7 @@ import math
 
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QPushButton, QWidget
 
+from sashimono.core.i18n import tr, tr_later
 from sashimono.core.model import MediaId
 from sashimono.engine.cache.progress import ProgressSnapshot
 
@@ -76,10 +77,14 @@ class ProgressIndicator(QWidget):
 
 def describe_import(done: int, total: int, waiting: int) -> str:
     """読み込みの進み具合 ``waiting`` はこの後に控えている読み込みの回数"""
-    text = f"素材を調べている {done}/{total} 本"
     if waiting:
-        text += f"（ほかに {waiting} 回分が待っている）"
-    return text
+        return tr(
+            "素材を調べている {done}/{total} 本（ほかに {waiting} 回分が待っている）",
+            done=done,
+            total=total,
+            waiting=waiting,
+        )
+    return tr("素材を調べている {done}/{total} 本", done=done, total=total)
 
 
 def overall_fraction(proxy: ProgressSnapshot, analysis: ProgressSnapshot) -> float:
@@ -98,12 +103,33 @@ def overall_fraction(proxy: ProgressSnapshot, analysis: ProgressSnapshot) -> flo
 def rough_duration(seconds: float) -> str:
     """残り時間のおよその言い方 秒までは出さない（見込みは数割ずれるので、細かく出すと嘘になる）"""
     if seconds < 60:
-        return "1 分足らず"
+        return tr("1 分足らず")
     minutes = math.ceil(seconds / 60)
     if minutes < 60:
-        return f"{minutes} 分"
+        return tr("{minutes} 分", minutes=minutes)
     hours, rest = divmod(minutes, 60)
-    return f"{hours} 時間 {rest} 分" if rest else f"{hours} 時間"
+    if rest:
+        return tr("{hours} 時間 {minutes} 分", hours=hours, minutes=rest)
+    return tr("{hours} 時間", hours=hours)
+
+
+def _proxy_left(proxy: ProgressSnapshot) -> str:
+    """控えの残りの本数とおよその時間 どちらも無ければ空
+
+    組み合わせごとに 1 つの文にする 語を並べて繋ぐと、英語で語順と区切りを変えられない
+    """
+    # 残りが 1 本なら本数は書かない 「0/1 本」の隣に「残り 1 本」と並べても何も足さない
+    count = proxy.remaining if proxy.remaining > 1 else None
+    seconds = proxy.remaining_seconds
+    if count is not None and seconds is not None:
+        return tr(
+            "残り {count} 本 およそ {duration}", count=count, duration=rough_duration(seconds)
+        )
+    if count is not None:
+        return tr("残り {count} 本", count=count)
+    if seconds is not None:
+        return tr("およそ {duration}", duration=rough_duration(seconds))
+    return ""
 
 
 def describe_background(proxy: ProgressSnapshot, analysis: ProgressSnapshot) -> str:
@@ -116,22 +142,29 @@ def describe_background(proxy: ProgressSnapshot, analysis: ProgressSnapshot) -> 
     if proxy.busy:
         # 残りの本数とおよその時間も添える（#441） 1 本ごとの割合だけでは、長い録画の控えを
         # 何本・いつまで待つのかが分からなかった
-        # 残りが 1 本なら本数は書かない 「0/1 本」の隣に「残り 1 本」と並べても何も足さない
-        left = [f"残り {proxy.remaining} 本"] if proxy.remaining > 1 else []
-        if proxy.remaining_seconds is not None:
-            left.append(f"およそ {rough_duration(proxy.remaining_seconds)}")
-        text = f"控え {proxy.finished}/{proxy.total} 本 {round(proxy.fraction * 100)}%"
-        parts.append(f"{text}（{' '.join(left)}）" if left else text)
+        text = tr(
+            "控え {done}/{total} 本 {percent}%",
+            done=proxy.finished,
+            total=proxy.total,
+            percent=round(proxy.fraction * 100),
+        )
+        left = _proxy_left(proxy)
+        parts.append(tr("{text}（{detail}）", text=text, detail=left) if left else text)
     if analysis.busy:
         # 解析は波形・サムネイル・場面の一覧（#321）を合わせて数える 前は「波形とサムネイル」と
         # 書いていたが、場面を調べている間もそう出ると、何に CPU を使っているのかを取り違える
         parts.append(
-            f"解析 {analysis.finished}/{analysis.total} 件 {round(analysis.fraction * 100)}%"
+            tr(
+                "解析 {done}/{total} 件 {percent}%",
+                done=analysis.finished,
+                total=analysis.total,
+                percent=round(analysis.fraction * 100),
+            )
         )
     failed = proxy.failed + analysis.failed
-    text = "・".join(parts)
+    text = tr("・").join(parts)
     if failed:
-        text += f" 失敗 {failed} 件"
+        text = tr("{text} 失敗 {count} 件", text=text, count=failed)
     return text
 
 
@@ -144,10 +177,11 @@ def finished_message(proxy: ProgressSnapshot, analysis: ProgressSnapshot) -> str
     """
     failed = proxy.failed + analysis.failed
     if not failed:
-        return "控えと解析が終わった"
+        return tr("控えと解析が終わった")
     reasons = [*proxy.recent_failures, *analysis.recent_failures]
-    head = f"控えと解析が終わった 失敗 {failed} 件"
-    return f"{head}: {reasons[0]}" if reasons else head
+    if reasons:
+        return tr("控えと解析が終わった 失敗 {count} 件: {reason}", count=failed, reason=reasons[0])
+    return tr("控えと解析が終わった 失敗 {count} 件", count=failed)
 
 
 def row_notes(
@@ -162,24 +196,31 @@ def row_notes(
     for media_id in {*proxy.running, *analysis.running, *proxy.failures, *analysis.failures}:
         words: list[str] = []
         reasons: list[str] = []
-        _add(words, reasons, "控え", proxy, media_id)
-        _add(words, reasons, "解析", analysis, media_id)
+        _add(words, reasons, proxy, media_id, *_PROXY_WORDS)
+        _add(words, reasons, analysis, media_id, *_ANALYSIS_WORDS)
         if words:
-            notes[media_id] = ("・".join(words), "\n".join(reasons))
+            notes[media_id] = (tr("・").join(words), "\n".join(reasons))
     return notes
+
+
+#: 行の注記の言い方（走っている間・失敗したとき） 仕事ごとに文を丸ごと持つ
+#: 「控え」「解析」の語に「を作れなかった」を繋ぐと、英語で語順を変えられない
+_PROXY_WORDS = (tr_later("控え {percent}%"), tr_later("控えを作れなかった"))
+_ANALYSIS_WORDS = (tr_later("解析 {percent}%"), tr_later("解析できなかった"))
 
 
 def _add(
     words: list[str],
     reasons: list[str],
-    name: str,
     snapshot: ProgressSnapshot,
     media_id: MediaId,
+    running_text: str,
+    failed_text: str,
 ) -> None:
     failure = snapshot.failures.get(media_id)
     running = snapshot.running.get(media_id)
     if running is not None:
-        words.append(f"{name} {round(running * 100)}%")
+        words.append(tr(running_text, percent=round(running * 100)))
     elif failure is not None:
-        words.append(f"{name}できなかった" if name == "解析" else f"{name}を作れなかった")
+        words.append(tr(failed_text))
         reasons.append(failure)

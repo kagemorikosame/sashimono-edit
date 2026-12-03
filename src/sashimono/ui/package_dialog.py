@@ -34,7 +34,7 @@ from PySide6.QtWidgets import (
 )
 
 from sashimono.compat.aviutl.catalog import script_catalog
-from sashimono.core.i18n import tr
+from sashimono.core.i18n import tr, tr_later
 from sashimono.core.userdirs import state_root
 from sashimono.engine.package.archive import (
     PACKAGE_SUFFIX,
@@ -43,8 +43,8 @@ from sashimono.engine.package.archive import (
     PackOptions,
     PackResult,
 )
-from sashimono.engine.package.plan import REENCODE_NOTE
-from sashimono.engine.package.remux import Reencoded
+from sashimono.engine.package.plan import REENCODE_NOTE_TEMPLATE
+from sashimono.engine.package.remux import REENCODE_CRF, REENCODE_LEAST_PSNR, Reencoded
 from sashimono.ui.workspace import PACKAGE_MARGINS, Preferences
 
 __all__ = [
@@ -109,7 +109,7 @@ class PackageExportDialog(QDialog):
         editing: tuple[str, ...] = (),
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("持ち出し用に書き出す")
+        self.setWindowTitle(tr("持ち出し用に書き出す"))
         self._path = QLineEdit(str(suggested), self)
         choose = QPushButton(tr("選ぶ…"), self)
         choose.clicked.connect(self._choose)
@@ -118,30 +118,36 @@ class PackageExportDialog(QDialog):
         place.addWidget(choose)
 
         self._used = QRadioButton(
-            "使っている範囲だけ（小さい 範囲の外へはトリムを伸ばせない）", self
+            tr("使っている範囲だけ（小さい 範囲の外へはトリムを伸ばせない）"), self
         )
-        self._whole = QRadioButton("素材の全体（大きい 範囲の外へもトリムを伸ばせる）", self)
+        self._whole = QRadioButton(tr("素材の全体（大きい 範囲の外へもトリムを伸ばせる）"), self)
         (self._whole if preferences.package_whole else self._used).setChecked(True)
         self._margin = QSpinBox(self)
         self._margin.setRange(*PACKAGE_MARGINS)
-        self._margin.setSuffix(" 秒")
+        self._margin.setSuffix(tr(" 秒"))
         self._margin.setValue(preferences.package_margin_seconds)
         self._margin.setToolTip(
-            "使っている範囲の前後に足す長さ 動画はキーフレームでしか切れないので、"
-            "実際はその手前のキーフレームから入る"
+            tr(
+                "使っている範囲の前後に足す長さ 動画はキーフレームでしか切れないので、"
+                "実際はその手前のキーフレームから入る"
+            )
         )
         self._used.toggled.connect(self._margin.setEnabled)
         self._margin.setEnabled(self._used.isChecked())
-        self._keep = QCheckBox("撮った場所・機器の名前などの付け足しの情報を残す", self)
+        self._keep = QCheckBox(tr("撮った場所・機器の名前などの付け足しの情報を残す"), self)
         self._keep.setChecked(preferences.package_keep_metadata)
         self._keep.setToolTip(
-            "切っていると取り除く（人へ渡すときに場所が分からないように） "
-            "回転と色の情報は切っていても残る 画質と音質はどちらでも元のまま"
+            tr(
+                "切っていると取り除く（人へ渡すときに場所が分からないように） "
+                "回転と色の情報は切っていても残る 画質と音質はどちらでも元のまま"
+            )
         )
 
         self._reencode = QCheckBox(
-            "編集用の大きな形式（ProRes・DNxHR・無圧縮など）を H.264 にし直して小さくする"
-            "（画質がわずかに変わる）",
+            tr(
+                "編集用の大きな形式（ProRes・DNxHR・無圧縮など）を H.264 にし直して小さくする"
+                "（画質がわずかに変わる）"
+            ),
             self,
         )
         # 覚えない（モジュールの説明） いつも切った状態から始める
@@ -149,32 +155,33 @@ class PackageExportDialog(QDialog):
         self._reencode.setEnabled(bool(editing))
         self._reencode_note = QLabel(
             (
-                "対象: "
-                + "、".join(editing[:10])
-                + (f" ほか {len(editing) - 10}" if len(editing) > 10 else "")
+                tr("対象: {names}", names=_names(editing, 10))
                 if editing
-                else "この作品には編集用の大きな形式の素材がありません"
+                else tr("この作品には編集用の大きな形式の素材がありません")
             )
             + "\n"
-            + REENCODE_NOTE,
+            + _reencode_note(),
             self,
         )
         self._reencode_note.setWordWrap(True)
         self._reencode_note.setEnabled(bool(editing))
 
         form = QFormLayout()
-        form.addRow("書き出し先", place)
-        form.addRow("入れる素材", self._used)
+        form.addRow(tr("書き出し先"), place)
+        form.addRow(tr("入れる素材"), self._used)
         form.addRow("", self._whole)
-        form.addRow("前後の余裕", self._margin)
+        form.addRow(tr("前後の余裕"), self._margin)
         form.addRow(self._keep)
         form.addRow(self._reencode)
         form.addRow(self._reencode_note)
         note = QLabel(
-            "上の選択を切っていれば、画質と音質は元のまま（再エンコードしない） "
-            "書体と AviUtl のスクリプトは入れない"
-            "（配る許しが物ごとに違うため） 使っている物の一覧を書き出した後に知らせる\n"
-            + RIGHTS_NOTE,
+            tr(
+                "上の選択を切っていれば、画質と音質は元のまま（再エンコードしない） "
+                "書体と AviUtl のスクリプトは入れない"
+                "（配る許しが物ごとに違うため） 使っている物の一覧を書き出した後に知らせる"
+            )
+            + "\n"
+            + tr(RIGHTS_NOTE),
             self,
         )
         note.setWordWrap(True)
@@ -221,9 +228,9 @@ class PackageExportDialog(QDialog):
         """場所を選ぶ窓を出す"""
         chosen, _ = QFileDialog.getSaveFileName(
             self,
-            "持ち出し用パッケージの書き出し先",
+            tr("持ち出し用パッケージの書き出し先"),
             self._path.text(),
-            f"Sashimono Edit 持ち出し用パッケージ (*{PACKAGE_SUFFIX})",
+            tr("Sashimono Edit 持ち出し用パッケージ (*{suffix})", suffix=PACKAGE_SUFFIX),
         )
         if chosen:
             self._path.setText(str(Path(chosen)))
@@ -232,14 +239,21 @@ class PackageExportDialog(QDialog):
         """書き出し先を確かめてから閉じる"""
         text = self._path.text().strip()
         if not text or not Path(text).is_absolute():
-            QMessageBox.warning(self, "書き出せない", "書き出し先を選んでください")
+            QMessageBox.warning(self, tr("書き出せない"), tr("書き出し先を選んでください"))
             return
         if not self.target().parent.is_dir():
             QMessageBox.warning(
-                self, "書き出せない", f"フォルダがありません: {self.target().parent}"
+                self,
+                tr("書き出せない"),
+                tr("フォルダがありません: {folder}", folder=self.target().parent),
             )
             return
         self.accept()
+
+
+def _reencode_note() -> str:
+    """符号にし直すと何が変わるか 埋める前の形を訳してから数を埋める"""
+    return tr(REENCODE_NOTE_TEMPLATE, crf=REENCODE_CRF, psnr=REENCODE_LEAST_PSNR)
 
 
 def missing_fonts(fonts: tuple[str, ...]) -> list[str]:
@@ -254,31 +268,48 @@ def missing_scripts(scripts: tuple[str, ...]) -> list[str]:
     return [place for place in scripts if not any((root / place).is_file() for root in roots)]
 
 
+def _names(names: list[str] | tuple[str, ...], limit: int) -> str:
+    """名前を ``limit`` 個まで並べ、残りは数だけ言う"""
+    shown = tr("、").join(names[:limit])
+    if len(names) > limit:
+        return tr("{names} ほか {count}", names=shown, count=len(names) - limit)
+    return shown
+
+
 def _listed(title: str, names: list[str] | tuple[str, ...]) -> str:
-    """名前の一覧を知らせの文の 1 段にする 空なら空"""
+    """名前の一覧を知らせの文の 1 段にする 空なら空 ``title`` は訳す前の見出し"""
     if not names:
         return ""
-    shown = "、".join(names[:20])
-    more = f" ほか {len(names) - 20}" if len(names) > 20 else ""
-    return f"\n{title}: {shown}{more}"
+    return "\n" + tr("{title}: {names}", title=tr(title), names=_names(names, 20))
 
 
 def packed_summary(result: PackResult) -> str:
     """書き出した後の知らせ 入れなかった物を並べる"""
     size = result.size / (1 << 20)
-    text = f"書き出しました: {result.path}（{size:.1f} MB 素材 {result.media_count} 本）"
-    text += _listed("入れていない書体（相手の PC に無ければ別の書体になる）", result.fonts)
-    text += _listed("入れていない AviUtl のスクリプト", result.scripts)
-    text += _listed("範囲だけを切り出せず、全体を入れた素材", result.whole_instead)
-    text += _listed("付け足しの情報を取り除けずに入れた物", result.metadata_kept)
-    text += _listed("見つからなかったファイル（設定が指していた物）", result.missing_files)
-    text += _listed("使っていないので入れなかった素材（素材一覧には残る）", result.unused_media)
+    text = tr(
+        "書き出しました: {path}（{size:.1f} MB 素材 {count} 本）",
+        path=result.path,
+        size=size,
+        count=result.media_count,
+    )
     text += _listed(
-        "H.264 にし直して入れた素材（元との差 PSNR・大きさ）",
+        tr_later("入れていない書体（相手の PC に無ければ別の書体になる）"), result.fonts
+    )
+    text += _listed(tr_later("入れていない AviUtl のスクリプト"), result.scripts)
+    text += _listed(tr_later("範囲だけを切り出せず、全体を入れた素材"), result.whole_instead)
+    text += _listed(tr_later("付け足しの情報を取り除けずに入れた物"), result.metadata_kept)
+    text += _listed(
+        tr_later("見つからなかったファイル（設定が指していた物）"), result.missing_files
+    )
+    text += _listed(
+        tr_later("使っていないので入れなかった素材（素材一覧には残る）"), result.unused_media
+    )
+    text += _listed(
+        tr_later("H.264 にし直して入れた素材（元との差 PSNR・大きさ）"),
         [_reencoded_text(name, report) for name, report in result.reencoded],
     )
     text += _listed(
-        "し直せず（差が大きい・小さくならない・形が合わない）元のまま入れた素材",
+        tr_later("し直せず（差が大きい・小さくならない・形が合わない）元のまま入れた素材"),
         result.not_reencoded,
     )
     return text
@@ -286,16 +317,24 @@ def packed_summary(result: PackResult) -> str:
 
 def _reencoded_text(name: str, report: Reencoded) -> str:
     """符号にし直した素材 1 つの知らせ"""
-    shrink = f" {report.after / report.before:.0%} の大きさ" if report.before else ""
-    difference = f"{report.psnr:.1f} dB" if math.isfinite(report.psnr) else "元と同じ絵"
-    return f"{name}（{difference}{shrink}）"
+    difference = f"{report.psnr:.1f} dB" if math.isfinite(report.psnr) else tr("元と同じ絵")
+    if report.before:
+        return tr(
+            "{name}（{difference} {ratio:.0%} の大きさ）",
+            name=name,
+            difference=difference,
+            ratio=report.after / report.before,
+        )
+    return tr("{name}（{difference}）", name=name, difference=difference)
 
 
 def opened_summary(opened: OpenedPackage) -> str:
     """開いた後の知らせ この PC に足りない書体とスクリプトを並べる 足りなければ空"""
-    text = _listed("この PC に無い書体（別の書体で描かれる）", missing_fonts(opened.fonts))
+    text = _listed(
+        tr_later("この PC に無い書体（別の書体で描かれる）"), missing_fonts(opened.fonts)
+    )
     text += _listed(
-        "この PC に無い AviUtl のスクリプト（そのエフェクトは描かれない）",
+        tr_later("この PC に無い AviUtl のスクリプト（そのエフェクトは描かれない）"),
         missing_scripts(opened.scripts),
     )
     return text.strip()

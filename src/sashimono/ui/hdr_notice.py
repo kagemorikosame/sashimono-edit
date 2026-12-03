@@ -18,7 +18,7 @@ from sashimono.core.model import MediaItem
 
 __all__ = ["HDR_NOTE", "ask_hdr_notice", "describe_outside_sdr", "outside_sdr"]
 
-#: 素材一覧の行に添える説明 窓の文と同じことを短く言う
+#: 素材一覧の行に添える説明 窓の文と同じことを短く言う 出す所で ``tr`` を通す
 HDR_NOTE = tr_later("SDR（Rec.709）として扱うので、白っぽく表示・書き出しされます")
 
 #: 窓に名前を並べる上限 何十本もまとめて読み込んだときに、窓が画面より縦に長くならないように
@@ -38,7 +38,7 @@ def describe_outside_sdr(media: Sequence[MediaItem]) -> str:
     ]
     if len(media) > LISTED:
         lines.append(tr("ほか {count} 本", count=len(media) - LISTED))
-    # 並べた名前は埋め込みで渡す 前後の文を別々に訳すと、英語で語順を変えられない
+    # 素材の名前の並びを挟んで 1 つの文にする 前後を別々に訳すと、英語で文の切れ目を変えられない
     return tr(
         "次の素材は HDR または広い色域（BT.2020）です\n\n{names}\n\n"
         "Sashimono は SDR（Rec.709）として扱うので、白っぽく褪せた色で"

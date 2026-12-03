@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from sashimono.core.commands import export_range
+from sashimono.core.i18n import tr, tr_later
 from sashimono.core.model import Project, Scene, SceneId
 from sashimono.core.timebase import format_timecode
 from sashimono.engine.encode import (
@@ -80,7 +81,10 @@ __all__ = [
 
 
 #: 作った声の表記（#335）を知らせる文 書き出しの窓と、書き終えた知らせで同じ文を使う
-CREDIT_NOTE = "この作品は音声合成の声を使っています 動画の概要欄などに次の表記を入れてください"
+#: 出す所で ``tr`` を通す 表記そのもの（声の規約が求める文字）は訳さない
+CREDIT_NOTE = tr_later(
+    "この作品は音声合成の声を使っています 動画の概要欄などに次の表記を入れてください"
+)
 
 
 def credit_text(credits: tuple[str, ...], separator: str = "、") -> str:
@@ -107,10 +111,12 @@ CODEC_LABELS = {
 AUTO_CODEC = ""
 
 #: ほかの確かめが走っている間、「コーデック」の欄に出す文（#464）
-CHECKING_CODECS = "使えるエンコーダを確かめています…"
+CHECKING_CODECS = tr_later("使えるエンコーダを確かめています…")
 
 #: 音声だけの形式で鳴る物が無いときに出す断り（#527） 押せるままだと、押してから断られる
-NO_SOUND = "鳴る物が無いので、音声だけの形式では書き出せない 音のクリップを置くか、映像の形式を選ぶ"
+NO_SOUND = tr_later(
+    "鳴る物が無いので、音声だけの形式では書き出せない 音のクリップを置くか、映像の形式を選ぶ"
+)
 
 _log = logging.getLogger(__name__)
 
@@ -150,7 +156,7 @@ class _ExportWorker(QObject):
         except ExportError as exc:
             self.failed.emit(str(exc))
         except Exception as exc:
-            self.failed.emit(f"書き出しに失敗した: {exc}")
+            self.failed.emit(tr("書き出しに失敗した: {error}", error=exc))
         else:
             self.finished.emit(str(path))
 
@@ -226,7 +232,7 @@ class ExportDialog(QDialog):
         どのシーンでも書き出せる
         """
         super().__init__(parent)
-        self.setWindowTitle("書き出し")
+        self.setWindowTitle(tr("書き出し"))
         self.setModal(True)
         self.resize(480, 260)
 
@@ -261,10 +267,10 @@ class ExportDialog(QDialog):
         #: 形式の欄 窓に出す順は形式の表のまま（映像を先に、音声だけを後ろに）
         self._format = QComboBox(self)
         for item in FORMATS:
-            self._format.addItem(item.label, item.key)
+            self._format.addItem(tr(item.label), item.key)
         self._format.setCurrentIndex(self._format.findData(chosen.key))
         self._format.setToolTip(
-            "書き出す入れ物 音声だけの形式は映像を描かずに音だけを書くので、映像付きより速い"
+            tr("書き出す入れ物 音声だけの形式は映像を描かずに音だけを書くので、映像付きより速い")
         )
 
         default_name = f"{project.name}{chosen.suffix}"
@@ -273,7 +279,7 @@ class ExportDialog(QDialog):
         # 名前を打ち替えて拡張子を変えたら形式も合わせる 窓の形式のまま書き出すと、
         # 打った拡張子が黙って付け替わる setText（窓の側の書き換え）では動かない
         self._path.textEdited.connect(self._on_path_edited)
-        browse = QPushButton("参照…", self)
+        browse = QPushButton(tr("参照…"), self)
         browse.clicked.connect(self._choose_path)
         path_row = QHBoxLayout()
         path_row.addWidget(self._path)
@@ -289,8 +295,8 @@ class ExportDialog(QDialog):
         # 言わないと、使える GPU が候補に無い訳が分からず、混んでいただけなのに CPU で書き続ける
         self._unsettled_note = QLabel(self)
         self._unsettled_note.setWordWrap(True)
-        self._recheck = QPushButton("確かめ直す", self)
-        self._recheck.setToolTip("間に合わなかったエンコーダを、もう 1 度確かめる")
+        self._recheck = QPushButton(tr("確かめ直す"), self)
+        self._recheck.setToolTip(tr("間に合わなかったエンコーダを、もう 1 度確かめる"))
         self._recheck.clicked.connect(self._recheck_unsettled)
         self._unsettled_row = QWidget(self)
         unsettled_layout = QHBoxLayout(self._unsettled_row)
@@ -306,7 +312,7 @@ class ExportDialog(QDialog):
         for kbps in AUDIO_KBPS_CHOICES:
             self._audio_quality.addItem(f"{kbps} kbps", kbps)
         self._audio_quality.setCurrentIndex(self._audio_quality.findData(DEFAULT_AUDIO_KBPS))
-        self._audio_quality.setToolTip("高いほど音が細かく、ファイルが大きい 迷ったら 192 kbps")
+        self._audio_quality.setToolTip(tr("高いほど音が細かく、ファイルが大きい 迷ったら 192 kbps"))
 
         self._bitrate = QSpinBox(self)
         self._bitrate.setRange(*BITRATE_RANGE_MBPS)
@@ -326,47 +332,53 @@ class ExportDialog(QDialog):
         if choice.auto:
             # 決め打ちでない訳が分からないと、毎回違う初めの値を不具合と読む
             self._bitrate.setToolTip(
-                f"置いた素材に合わせた値（上限 {choice.mbps} Mbps） 表示 → 設定… で決め打ちにできる"
+                tr(
+                    "置いた素材に合わせた値（上限 {mbps} Mbps） 表示 → 設定… で決め打ちにできる",
+                    mbps=choice.mbps,
+                )
             )
 
         self._scene = QComboBox(self)
-        self._scene.addItem("メイン", None)
+        self._scene.addItem(tr("メイン"), None)
         for scene in project.scenes:
-            self._scene.addItem(f"シーン「{scene.name}」", scene.id)
+            self._scene.addItem(tr("シーン「{name}」", name=scene.name), scene.id)
         if not project.scenes:
-            self._scene.setToolTip("シーンを作ると、ここでシーンだけを書き出せる")
+            self._scene.setToolTip(tr("シーンを作ると、ここでシーンだけを書き出せる"))
 
         # 既定は本人の設定（#330 既定は入） 窓で替えた値は呼んだ側が設定へ覚える
-        self._chapters = QCheckBox("マーカーをチャプターとして埋める", self)
+        self._chapters = QCheckBox(tr("マーカーをチャプターとして埋める"), self)
         self._chapters.setChecked(chapters)
         self._chapters.setToolTip(
-            "名前の付いた目印（目盛りの旗）を動画の章にする 効くのは mp4・mov・mkv だけ"
+            tr("名前の付いた目印（目盛りの旗）を動画の章にする 効くのは mp4・mov・mkv だけ")
         )
 
         self._summary = QLabel(self)
         self._range = QComboBox(self)
-        self._empty = QLabel("タイムラインが空なので書き出せない", self)
-        self._silent = QLabel(NO_SOUND, self)
+        self._empty = QLabel(tr("タイムラインが空なので書き出せない"), self)
+        self._silent = QLabel(tr(NO_SOUND), self)
         self._silent.setWordWrap(True)
 
         form = QFormLayout()
         self._form = form
-        form.addRow("出力先", path_row)
-        form.addRow("形式", self._format)
-        form.addRow("書き出す物", self._scene)
-        form.addRow("コーデック", self._codec)
+        form.addRow(tr("出力先"), path_row)
+        form.addRow(tr("形式"), self._format)
+        form.addRow(tr("書き出す物"), self._scene)
+        form.addRow(tr("コーデック"), self._codec)
         form.addRow("", self._unsettled_row)
-        form.addRow("ビットレート", self._bitrate)
-        form.addRow("音質", self._audio_quality)
-        form.addRow("内容", self._summary)
-        form.addRow("書き出す範囲", self._range)
+        form.addRow(tr("ビットレート"), self._bitrate)
+        form.addRow(tr("音質"), self._audio_quality)
+        form.addRow(tr("内容"), self._summary)
+        form.addRow(tr("書き出す範囲"), self._range)
         form.addRow("", self._chapters)
         if scene_name is not None:
             # タイムラインに見えているのはシーンの範囲 既定で書き出すのはメインなので、
             # 見えている帯と違う所が出ても驚かないように、ここで言う
             note = QLabel(
-                f"シーン「{scene_name}」を編集中 既定で書き出すのはメインのタイムライン"
-                " シーンを書き出すときは「書き出す物」で選ぶ",
+                tr(
+                    "シーン「{name}」を編集中 既定で書き出すのはメインのタイムライン"
+                    " シーンを書き出すときは「書き出す物」で選ぶ",
+                    name=scene_name,
+                ),
                 self,
             )
             note.setWordWrap(True)
@@ -375,16 +387,16 @@ class ExportDialog(QDialog):
         #: 忘れて規約に反するのは本人なので、知らせる所まではアプリが受け持つ
         self._credits = project.credits
         if self._credits:
-            credit_note = QLabel(f"{CREDIT_NOTE}\n{credit_text(self._credits, chr(10))}", self)
+            credit_note = QLabel(f"{tr(CREDIT_NOTE)}\n{credit_text(self._credits, chr(10))}", self)
             credit_note.setWordWrap(True)
             credit_note.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            copy = QPushButton("表記を写す", self)
-            copy.setToolTip("表記をクリップボードへ写す 概要欄にそのまま貼れる")
+            copy = QPushButton(tr("表記を写す"), self)
+            copy.setToolTip(tr("表記をクリップボードへ写す 概要欄にそのまま貼れる"))
             copy.clicked.connect(self._copy_credits)
             credit_row = QHBoxLayout()
             credit_row.addWidget(credit_note, 1)
             credit_row.addWidget(copy)
-            form.addRow("表記", credit_row)
+            form.addRow(tr("表記"), credit_row)
         form.addRow("", self._empty)
         form.addRow("", self._silent)
 
@@ -397,8 +409,8 @@ class ExportDialog(QDialog):
             Qt.Orientation.Horizontal,
             self,
         )
-        self._buttons.button(QDialogButtonBox.StandardButton.Ok).setText("書き出し")
-        self._buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("閉じる")
+        self._buttons.button(QDialogButtonBox.StandardButton.Ok).setText(tr("書き出し"))
+        self._buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(tr("閉じる"))
         self._buttons.accepted.connect(self._start)
         self._buttons.rejected.connect(self._cancel_or_close)
 
@@ -435,7 +447,7 @@ class ExportDialog(QDialog):
     @property
     def checking_codecs(self) -> bool:
         """使えるエンコーダを裏で確かめていて、「コーデック」の欄がまだ埋まっていない"""
-        return self._codec.count() == 1 and self._codec.itemText(0) == CHECKING_CODECS
+        return self._codec.count() == 1 and self._codec.itemText(0) == tr(CHECKING_CODECS)
 
     def _load_codecs(self) -> None:
         """今の形式で選べる候補を「コーデック」の欄へ並べる 確かめが要れば裏で待つ
@@ -459,7 +471,7 @@ class ExportDialog(QDialog):
             codecs = available_video_codecs_now(self._encoder_priority)
         if codecs is None:
             self._codec.clear()
-            self._codec.addItem(CHECKING_CODECS, None)
+            self._codec.addItem(tr(CHECKING_CODECS), None)
             self._codec.setEnabled(False)
             self._codecs_ready = False
             self._wait_for_codecs(self._codec_request, self._encoder_priority)
@@ -481,11 +493,13 @@ class ExportDialog(QDialog):
             # 既定は名指しせず書き出し側に選ばせる 先頭を名指しで渡すと、試しには開けても
             # 作品の大きさで断られたとき（NVENC は幅 4096 まで）に次の候補へ落ちられない
             first = CODEC_LABELS.get(automatic[0], automatic[0])
-            self._codec.addItem(f"自動（{first}、使えなければ次の候補）", AUTO_CODEC)
+            self._codec.addItem(
+                tr("自動（{codec}、使えなければ次の候補）", codec=first), AUTO_CODEC
+            )
         for name in codecs:
             self._codec.addItem(CODEC_LABELS.get(name, name), name)
         if not codecs:
-            self._codec.addItem("利用できるコーデックが無い", None)
+            self._codec.addItem(tr("利用できるコーデックが無い"), None)
         self._codec.setEnabled(bool(codecs))
         self._codecs_ready = bool(codecs)
         self._show_unsettled()
@@ -509,10 +523,13 @@ class ExportDialog(QDialog):
         # 確かめている間は押せなくする 押すと同じ確かめを裏でもう 1 つ待つだけになる
         self._recheck.setEnabled(not self.checking_codecs)
         if names:
-            labels = "・".join(CODEC_LABELS.get(name, name) for name in names)
+            labels = tr("・").join(CODEC_LABELS.get(name, name) for name in names)
             self._unsettled_note.setText(
-                f"確かめが間に合わなかったエンコーダがあります（{labels}） 混んでいただけなら、"
-                "確かめ直すと候補に出ます"
+                tr(
+                    "確かめが間に合わなかったエンコーダがあります（{codecs}） 混んでいただけなら、"
+                    "確かめ直すと候補に出ます",
+                    codecs=labels,
+                )
             )
         self._unsettled_row.setVisible(bool(names))
 
@@ -694,7 +711,13 @@ class ExportDialog(QDialog):
         project = self._project
         width, height = project.settings.resolution
         self._summary.setText(
-            f"{width}x{height} / {project.settings.frame_rate} fps / {project.duration} フレーム"
+            tr(
+                "{width}x{height} / {rate} fps / {frames} フレーム",
+                width=width,
+                height=height,
+                rate=project.settings.frame_rate,
+                frames=project.duration,
+            )
         )
         self._fill_range(project)
         self._match_bitrate(project)
@@ -728,26 +751,30 @@ class ExportDialog(QDialog):
         choice = self._range
         choice.clear()
         choice.setToolTip("")
-        choice.addItem(f"全体（{project.duration} フレーム）", RANGE_ALL)
+        choice.addItem(tr("全体（{frames} フレーム）", frames=project.duration), RANGE_ALL)
         area = export_range(project.timeline)
         if area is not None:
             start, end = area
             choice.addItem(
-                f"指定した範囲（{format_timecode(start, rate)} 〜 {format_timecode(end, rate)}、"
-                f"{end - start} フレーム）",
+                tr(
+                    "指定した範囲（{start} 〜 {end}、{frames} フレーム）",
+                    start=format_timecode(start, rate),
+                    end=format_timecode(end, rate),
+                    frames=end - start,
+                ),
                 RANGE_WORK_AREA,
             )
             choice.setCurrentIndex(1)
         elif project.timeline.work_area is not None:
             # 範囲が丸ごとタイムラインの終わりより後ろにある 選べる形で出すと、
             # 何も映らない所を書き出すことになるので、理由だけ見せて選ばせない
-            choice.addItem("指定した範囲（タイムラインの終わりより後ろなので使えない）", None)
+            choice.addItem(tr("指定した範囲（タイムラインの終わりより後ろなので使えない）"), None)
             model = choice.model()
             item = model.item(1) if isinstance(model, QStandardItemModel) else None
             if item is not None:
                 item.setEnabled(False)
         else:
-            choice.setToolTip("タイムラインの目盛りを Shift+ドラッグすると範囲を指定できる")
+            choice.setToolTip(tr("タイムラインの目盛りを Shift+ドラッグすると範囲を指定できる"))
 
     def _frame_range(self) -> tuple[int, int] | None:
         """選んだ範囲 全体なら ``None``（書き出し側がタイムラインの長さを使う）"""
@@ -765,7 +792,10 @@ class ExportDialog(QDialog):
         others = [item for item in FORMATS if item is not chosen]
         filters = ";;".join(_filter(item) for item in [chosen, *others])
         name, _ = QFileDialog.getSaveFileName(
-            self, "書き出し先", self._path.text(), f"{filters};;すべてのファイル (*)"
+            self,
+            tr("書き出し先"),
+            self._path.text(),
+            tr("{filters};;すべてのファイル (*)", filters=filters),
         )
         if name:
             found = format_of(Path(name))
@@ -809,7 +839,7 @@ class ExportDialog(QDialog):
             settings = self._settings()
         except ValueError as exc:
             # 名前が空・範囲が消えたなど 押しても黙って何も起きないより、理由を出す
-            QMessageBox.warning(self, "書き出し", str(exc))
+            QMessageBox.warning(self, tr("書き出し"), str(exc))
             return
         if settings is None:
             return
@@ -820,7 +850,7 @@ class ExportDialog(QDialog):
         self._progress.setVisible(True)
         self._progress.setValue(0)
         self._buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(False)
-        self._buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("中止")
+        self._buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(tr("中止"))
 
         self._worker = _ExportWorker(
             self._project, settings, separate_process=self._separate_process
@@ -858,11 +888,11 @@ class ExportDialog(QDialog):
             return
         # 次の候補のエンコーダで書き直したときは、何で書いたかを添える 黙っていると、
         # GPU で書いたつもりの人が遅さや画の違いの理由を探せない
-        text = "\n".join([f"書き出しました\n{path}", *notes])
+        text = "\n".join([tr("書き出しました\n{path}", path=path), *notes])
         if self._credits:
             # 作った声の表記（#335） 書き終えたときにも知らせる
-            text += f"\n\n{CREDIT_NOTE}\n{credit_text(self._credits, chr(10))}"
-        QMessageBox.information(self, "書き出し", text)
+            text += f"\n\n{tr(CREDIT_NOTE)}\n{credit_text(self._credits, chr(10))}"
+        QMessageBox.information(self, tr("書き出し"), text)
         self.accept()
 
     def _copy_credits(self) -> None:
@@ -874,7 +904,7 @@ class ExportDialog(QDialog):
             # 止めた知らせ（中止）が届いた もうスレッドは走っていないので閉じてよい
             super().reject()
             return
-        QMessageBox.warning(self, "書き出し", message)
+        QMessageBox.warning(self, tr("書き出し"), message)
 
     def _teardown(self) -> None:
         if self._thread is not None:
@@ -887,7 +917,7 @@ class ExportDialog(QDialog):
         self._worker = None
         self._progress.setVisible(False)
         self._refresh_ok()
-        self._buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("閉じる")
+        self._buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(tr("閉じる"))
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - Qt の命名規約
         # 書き出し中に閉じられたら、止めるよう頼むだけで今は閉じない 止まった知らせが
@@ -921,10 +951,10 @@ class ExportDialog(QDialog):
         self._closing = True
         self._worker.cancel()
         cancel = self._buttons.button(QDialogButtonBox.StandardButton.Cancel)
-        cancel.setText("止めています…")
+        cancel.setText(tr("止めています…"))
         cancel.setEnabled(False)
 
 
 def _filter(item: ExportFormat) -> str:
     """ファイルの窓の絞り込みの 1 つ"""
-    return f"{item.label} (*{item.suffix})"
+    return f"{tr(item.label)} (*{item.suffix})"
