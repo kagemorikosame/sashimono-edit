@@ -1,0 +1,97 @@
+<img src="docs/logo.png" width="96" align="left" alt="Sashimono Edit">
+
+# Sashimono Edit
+
+[日本語](README.md) | English
+
+[![CI](https://github.com/kagemorikosame/sashimono-edit/actions/workflows/ci.yml/badge.svg)](https://github.com/kagemorikosame/sashimono-edit/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+<br clear="left">
+
+**A free video editor for Windows (beta), written in Python.**<br>
+It loads AviUtl scripts and YMM4 templates as they are, and keeps subtitles attached to the source media so they stay in sync through cuts.<br>
+Ask the built-in AI assistant, or an external agent such as Claude Code or Codex over MCP, to edit your project, then review and approve each change on the timeline.
+
+[![Download the latest release](https://img.shields.io/github/v/release/kagemorikosame/sashimono-edit?label=Download&style=for-the-badge&logo=windows)](https://github.com/kagemorikosame/sashimono-edit/releases/latest)
+
+Get `SashimonoEdit-<version>-windows-x64.zip` from the Assets (Windows 10 / 11, 64-bit; no installer, just unzip).<br>
+[Install](#install) · [Connect an AI agent](#control-it-from-an-ai-agent-mcp) · [Questions and ideas (Discussions)](https://github.com/kagemorikosame/sashimono-edit/discussions)
+
+> [!NOTE]
+> **The user interface is in Japanese only for now.** Menu names below are given in Japanese with an English gloss.
+> The manual ([Wiki](https://github.com/kagemorikosame/sashimono-edit/wiki)) is also Japanese. Questions in English are welcome in Discussions.
+
+![The editor](docs/screenshot.png)
+
+<!-- Place for the demo GIF (#573). Show nothing until it is recorded.
+     Once recorded, put it at docs/demo-external-ai.gif and add it in one line above the screenshot,
+     with the alt text "From an instruction in Claude Code to approval in Sashimono". -->
+
+## What it does
+
+- **Editing**: multi-track cutting (split, ripple delete, trim), keyframes with a graph editor, nested scenes and groups, markers and chapters.
+  GPU-composited preview; heavy media such as 4K or screen recordings gets lightweight proxies in the background.
+- **Look**: over 100 effects, 26 blend modes, transitions, text and shapes, presets and aliases picked from a thumbnail list.
+- **Subtitles**: transcription (faster-whisper, installed on demand), cleanup, speaker separation, silence cutting, burn-in, SRT / VTT export.
+  Subtitles belong to the source media, so cutting or retiming never knocks them out of sync.
+- **AI**: the built-in assistant (Claude) edits for real and checks its own result from rendered frames and measurements.
+  External agents (Claude Code, Codex) can read the open project over MCP and make undoable edits that you approve in the app.
+- **Compatibility**: runs AviUtl scripts (Lua 5.1) and reads `.exo` / `.exa` / `.object`, AviUtl2 aliases and YMM4 item templates.
+  Templates can be placed on the timeline or applied only as a look to existing subtitles.
+- **Export and hand-off**: GPU (NVENC, AMF, QSV) or CPU export to MP4, MOV, MKV, WebM and audio-only formats;
+  a portable package (`.smex`) bundling a project with its media; a headless CLI (`Sashimono-cli.exe`).
+
+## Install
+
+1. Open the [latest release](https://github.com/kagemorikosame/sashimono-edit/releases/latest) and download `SashimonoEdit-<version>-windows-x64.zip` from Assets.
+2. Extract the `Sashimono` folder **as a whole folder**. `%LOCALAPPDATA%\Programs` is recommended: you can write there without admin rights, so automatic updates work.
+3. Run `Sashimono.exe` inside the folder. For a desktop icon, create a **shortcut**; do not copy `Sashimono.exe` out on its own.
+
+Requirements: Windows 10 / 11 (64-bit) and a GPU with OpenGL 4.3 or later.
+The executable is not code-signed yet, so Windows SmartScreen may show "Windows protected your PC" on first launch; choose "More info", then "Run anyway".
+
+If it does not start, `Sashimono.exe` was probably separated from the `_internal` folder next to it, or the zip was only partly extracted.
+Run `Sashimono.exe --self-check | more` in that folder to see which component is failing.
+
+## Control it from an AI agent (MCP)
+
+Since 0.2.8, an AI agent running on the same PC (Claude Code, Codex, or another MCP client) can read the project open in Sashimono Edit, including unsaved edits, and make undoable edits.
+This is separate from the built-in assistant; the agent's plan and usage are with its own provider.
+
+1. In 表示 → 設定… (View → Settings), turn on 外の AI からの接続を受け付ける (Accept connections from external AI) and press OK. It is off by default.
+2. Open 表示 → 設定… again and copy the line under Claude Code に繋ぐ (Connect to Claude Code), or the section under Codex に繋ぐ (Connect to Codex), with 〔写す〕 (Copy).
+   For Claude Code it is a PowerShell command like the one below, with the path of your own `Sashimono.exe`:
+
+   ```
+   claude mcp add --scope user sashimono '--' 'C:\path\to\Sashimono\Sashimono.exe' --mcp
+   ```
+
+3. Restart the agent. The first time it calls a tool, Sashimono asks whether to allow the connection: for this session only, or from now on.
+
+Before every change to the project, the app asks for your approval (the default button is "deny"), and each change can be undone in one step.
+Saving, exporting, and opening files are not available to the agent. Only programs of the current Windows user on this PC can connect, through a named pipe.
+
+| Can | Cannot |
+|---|---|
+| Read the project, clips, subtitles, media, and markers | Save, export, open, or create projects (anything Undo cannot revert) |
+| Make undoable edits: add text, move, split or delete clips, fix subtitles, change volume, and more | Undo / Redo, use the clipboard, or wait on background analysis |
+| Every change is undone with one Undo, labelled with the agent's name | Connect from another PC |
+
+The full guide, including Codex approval settings and troubleshooting, is [docs/external-ai.md](docs/external-ai.md) (Japanese).
+
+## Questions, ideas, and bug reports
+
+Please use [Discussions](https://github.com/kagemorikosame/sashimono-edit/discussions) rather than Issues: [Q&A](https://github.com/kagemorikosame/sashimono-edit/discussions/new?category=q-a), [Ideas](https://github.com/kagemorikosame/sashimono-edit/discussions/new?category=ideas), [Bug reports](https://github.com/kagemorikosame/sashimono-edit/discussions/new?category=bug-reports), [Compatibility](https://github.com/kagemorikosame/sashimono-edit/discussions/new?category=compatibility).
+Issues track work the developers have confirmed.
+To contribute, start with [CONTRIBUTING.md](CONTRIBUTING.md) (Japanese).
+
+## License
+
+The source code is MIT ([LICENSE](LICENSE)).
+The distributed zip as a whole is offered under the GPL, because it bundles GPL components (libx264 and libx265 inside FFmpeg).
+See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for every bundled component.
+
+## Other documents
+
+Everything else, including the full feature list, the subtitle and AI assistant details, AviUtl / YMM4 compatibility, and the CLI, is in the Japanese [README](README.md) and [Wiki](https://github.com/kagemorikosame/sashimono-edit/wiki).
+The English text here covers only the first steps; when the two differ, the Japanese README is current.
