@@ -144,7 +144,7 @@ from sashimono.core.emphasis import (
     EmphasisStyle,
     can_emphasize,
 )
-from sashimono.core.i18n import fill_later, tr, tr_filled, tr_later
+from sashimono.core.i18n import fill_later, tr, tr_error, tr_filled, tr_later
 from sashimono.core.io import (
     LEGACY_SUFFIXES,
     SUFFIX,
@@ -1955,7 +1955,7 @@ class MainWindow(QMainWindow):
         try:
             self._document.execute(self._in_active_scene(command), by=Author.PERSON)
         except (ValueError, KeyError) as exc:
-            self.statusBar().showMessage(str(exc), 4000)
+            self.statusBar().showMessage(tr_error(exc), 4000)
             return False
         self._on_project_changed()
         return True
@@ -1979,7 +1979,7 @@ class MainWindow(QMainWindow):
                     self._document.execute(self._in_active_scene(command))
         except (ValueError, KeyError) as exc:
             # 断りの文は core が日本語で持つ 訳す印の付いた物だけ今の言語になり、残りは日本語で出る
-            self.statusBar().showMessage(tr_filled(str(exc)), 4000)
+            self.statusBar().showMessage(tr_error(exc), 4000)
             self._on_project_changed()
             return False
         self._on_project_changed()
@@ -2036,7 +2036,7 @@ class MainWindow(QMainWindow):
         try:
             self._document.execute(AddScene(scene), by=Author.PERSON)
         except (ValueError, KeyError) as exc:
-            self.statusBar().showMessage(str(exc), 4000)
+            self.statusBar().showMessage(tr_error(exc), 4000)
             return None
         self._on_project_changed()
         self.open_scene(scene.id)
@@ -2055,7 +2055,7 @@ class MainWindow(QMainWindow):
         try:
             self._document.execute(RemoveScene(target), by=Author.PERSON)
         except (ValueError, KeyError) as exc:
-            self.statusBar().showMessage(str(exc), 5000)
+            self.statusBar().showMessage(tr_error(exc), 5000)
             return
         self._active_scene = None
         self._on_project_changed()
@@ -2065,7 +2065,7 @@ class MainWindow(QMainWindow):
         try:
             commands = insert_scene(self.view_project, scene_id, at_frame=self._timeline.playhead)
         except KeyError as exc:
-            self.statusBar().showMessage(str(exc), 4000)
+            self.statusBar().showMessage(tr_error(exc), 4000)
             return
         scene = self._document.project.require_scene(scene_id)
         self.execute_all(commands, fill_later("シーンを置く: {name}", name=scene.name))
@@ -2378,7 +2378,7 @@ class MainWindow(QMainWindow):
         try:
             media_id, defaults = defaults_from_clip(self.view_project, clip_id)
         except (ValueError, KeyError) as exc:
-            self.statusBar().showMessage(str(exc), 4000)
+            self.statusBar().showMessage(tr_error(exc), 4000)
             return
         if not self.execute(SetMediaDefaults(media_id, defaults)):
             return
@@ -2766,7 +2766,7 @@ class MainWindow(QMainWindow):
                 for command in commands:
                     self._document.execute(command)
         except (ValueError, KeyError) as exc:
-            self.statusBar().showMessage(str(exc), 4000)
+            self.statusBar().showMessage(tr_error(exc), 4000)
             self._on_project_changed()
             return False
         self._on_project_changed()
@@ -2991,7 +2991,7 @@ class MainWindow(QMainWindow):
                 for command in commands:
                     self._document.execute(command)
         except (ValueError, KeyError) as exc:
-            self.statusBar().showMessage(str(exc), 4000)
+            self.statusBar().showMessage(tr_error(exc), 4000)
         self._on_project_changed()
 
     def _on_analysis_ready(self, media_id: MediaId) -> None:
@@ -3813,7 +3813,7 @@ class MainWindow(QMainWindow):
                 for command in commands:
                     self._document.execute(command)
         except (ValueError, KeyError) as exc:
-            self.statusBar().showMessage(str(exc), 4000)
+            self.statusBar().showMessage(tr_error(exc), 4000)
             self._on_project_changed()
             return False
         self._on_project_changed()
@@ -3883,7 +3883,7 @@ class MainWindow(QMainWindow):
                 for command in plan.commands:
                     self._document.execute(command)
         except (ReframeError, ValueError, KeyError) as exc:
-            self.statusBar().showMessage(str(exc), 8000)
+            self.statusBar().showMessage(tr_error(exc), 8000)
             self._on_project_changed()
             return False
         self._on_project_changed()
@@ -5565,7 +5565,7 @@ class MainWindow(QMainWindow):
             fix = plan_color_fix(self, project, targets, choice)
         except ToolError as exc:
             self.statusBar().showMessage(
-                tr("色を整えられません: {error}", error=tr_filled(str(exc))), 8000
+                tr("色を整えられません: {error}", error=tr_error(exc)), 8000
             )
             return False
         if not fix.commands:
@@ -5596,7 +5596,7 @@ class MainWindow(QMainWindow):
             fix = plan_noise_fix(self, self.view_project, targets, choice)
         except ToolError as exc:
             self.statusBar().showMessage(
-                tr("ノイズを減らせません: {error}", error=tr_filled(str(exc))), 8000
+                tr("ノイズを減らせません: {error}", error=tr_error(exc)), 8000
             )
             return False
         reasons = tr("、").join(dict.fromkeys(row["reason"] for row in fix.skipped))
@@ -5818,7 +5818,7 @@ class MainWindow(QMainWindow):
         except Exception as error:
             _log.exception("抑えた後の音量を見積もれなかった")
             self.statusBar().showMessage(
-                tr("音量をそろえられなかった: {reason}", reason=tr_filled(str(error))), 8000
+                tr("音量をそろえられなかった: {reason}", reason=tr_error(error)), 8000
             )
             return
         assert plan is not None
@@ -5898,7 +5898,7 @@ class MainWindow(QMainWindow):
                 commands += limiter_commands(left, pending.ceiling)
         except ToolError as error:
             self.statusBar().showMessage(
-                tr("音量をそろえられなかった: {reason}", reason=tr_filled(str(error))), 8000
+                tr("音量をそろえられなかった: {reason}", reason=tr_error(error)), 8000
             )
             return
         if not self.execute_all(
@@ -6240,7 +6240,7 @@ class MainWindow(QMainWindow):
             consent = narration_consent(self, arguments, person=True)
             job = NarrationJob(plan)
         except ToolError as exc:
-            QMessageBox.warning(self, tr("ナレーションを作る"), tr_filled(str(exc)))
+            QMessageBox.warning(self, tr("ナレーションを作る"), tr_error(exc))
             return
         self._narration_job = (job, consent)
         self.statusBar().showMessage(tr("ナレーションの声を作っています…"))
@@ -6263,7 +6263,7 @@ class MainWindow(QMainWindow):
             )
         except ToolError as exc:
             self.statusBar().clearMessage()
-            QMessageBox.warning(self, tr("ナレーションを作る"), tr_filled(str(exc)))
+            QMessageBox.warning(self, tr("ナレーションを作る"), tr_error(exc))
             return
         self.statusBar().showMessage(
             tr(

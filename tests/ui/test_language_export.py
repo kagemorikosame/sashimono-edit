@@ -52,6 +52,16 @@ from tests.ui.test_language_settings import JAPANESE, _texts
 #: 長いので、折り返さない欄や釦が画面の外へ切れる
 WIDTH_LIMIT = 1100
 
+#: 上限を決めた時の字の平均の幅（Windows の Yu Gothic UI 9pt） 画面の部品が違う所
+#: （QT_QPA_PLATFORM=offscreen は字が倍ほど広い既定の書体になる）では、字の幅の比で上限を
+#: 広げる 広げないと、同じ窓が試験を走らせる環境しだいで落ちる
+REFERENCE_CHAR_WIDTH = 6
+
+
+def _fits(dialog: QWidget) -> bool:
+    scale = max(1.0, dialog.fontMetrics().averageCharWidth() / REFERENCE_CHAR_WIDTH)
+    return dialog.sizeHint().width() <= WIDTH_LIMIT * scale
+
 
 @pytest.fixture
 def english(qt_application: QApplication, tmp_path: Path) -> Iterator[Shelf]:
@@ -95,7 +105,7 @@ class TestExportDialog:
             # 音声だけの形式へ替えると出る欄と断りも英語
             dialog.select_format("mp3")
             assert _left(dialog) == []
-            assert dialog.sizeHint().width() <= WIDTH_LIMIT
+            assert _fits(dialog)
         finally:
             dialog.deleteLater()
 
@@ -121,7 +131,7 @@ class TestOtherDialogs:
             dialog = PackageExportDialog(Preferences(), tmp_path / "a.smex", editing=editing)
             try:
                 assert _left(dialog) == []
-                assert dialog.sizeHint().width() <= WIDTH_LIMIT
+                assert _fits(dialog)
             finally:
                 dialog.deleteLater()
 
@@ -141,7 +151,7 @@ class TestOtherDialogs:
                 assert "Saved: Mine (1280×720, 60 fps, Linear)" in [
                     dialog._preset.itemText(i) for i in range(dialog._preset.count())
                 ]
-                assert dialog.sizeHint().width() <= WIDTH_LIMIT
+                assert _fits(dialog)
             finally:
                 dialog.deleteLater()
 

@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from sashimono.core.commands import export_range
-from sashimono.core.i18n import tr, tr_filled, tr_later
+from sashimono.core.i18n import tr, tr_error, tr_later
 from sashimono.core.model import Project, Scene, SceneId
 from sashimono.core.timebase import format_timecode
 from sashimono.engine.encode import (
@@ -154,7 +154,7 @@ class _ExportWorker(QObject):
                 notice=self.notes.append,
             )
         except ExportError as exc:
-            self.failed.emit(tr_filled(str(exc)))
+            self.failed.emit(tr_error(exc))
         except Exception as exc:
             self.failed.emit(tr("書き出しに失敗した: {error}", error=exc))
         else:

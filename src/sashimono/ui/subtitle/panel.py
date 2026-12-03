@@ -151,7 +151,9 @@ class SubtitlePanel(QWidget):
     """素材ごとの字幕の一覧と編集"""
 
     #: 編集操作 引数はコマンドの一覧と、履歴に出す操作名
-    commands_requested = Signal(list, str)
+    #: 名前は object で渡す str で宣言すると Qt が文字だけに写し、fill_later の形（Filled）が落ちて
+    #: 英語の画面の〔元に戻す〕に日本語が出る
+    commands_requested = Signal(list, object)
     #: 字幕をクリックしたときの移動先（フレーム）
     seek_requested = Signal(int)
     #: ステータスバーへ出す文言

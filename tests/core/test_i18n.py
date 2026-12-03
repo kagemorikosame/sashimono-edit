@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import json
 import os
+import pickle
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -17,6 +19,7 @@ from sashimono.core import i18n
 from sashimono.core.i18n import (
     FILE_LIMIT,
     Catalog,
+    Filled,
     PackError,
     field_names,
     fill_later,
@@ -25,6 +28,7 @@ from sashimono.core.i18n import (
     scan,
     suggested_language,
     tr,
+    tr_error,
     tr_filled,
     tr_later,
     use_language,
@@ -89,7 +93,9 @@ class TestFilled:
         # 壊れると、英語を選んだ人の取り消しの名前が英語で積まれ、AI へ送る履歴の名前が
         # 日本語の人と食い違う（AI の読みと人の画面が合わなくなる）
         with using(_catalog({"{count} 本を移動": "Move {count} clip(s)"})):
-            assert fill_later("{count} 本を移動", count=3) == "3 本を移動"
+            label = fill_later("{count} 本を移動", count=3)
+        assert label == "3 本を移動"
+        assert json.loads(json.dumps({"label": label})) == {"label": "3 本を移動"}
 
     def test_a_filled_text_is_translated_where_it_is_shown(self) -> None:
         # 壊れると、英語の画面の〔元に戻す: …〕に日本語の名前が出る
@@ -99,6 +105,20 @@ class TestFilled:
         with using(None):
             assert tr_filled(label) == "2 本をトリム"
 
+    def test_the_form_travels_with_the_text(self) -> None:
+        # 壊れると、取り消しの履歴を写した・別のプロセスへ送った名前が訳されなくなる
+        label = fill_later("{count} 本をトリム", count=2)
+        copied = pickle.loads(pickle.dumps(label))
+        assert isinstance(copied, Filled) and copied == label
+        with using(_catalog({"{count} 本をトリム": "Trim {count} clip(s)"})):
+            assert tr_filled(copied) == "Trim 2 clip(s)"
+
+    def test_a_format_spec_is_kept_in_the_translation(self) -> None:
+        # 壊れると、速度の 150% が英語の画面だけ 150.0% と出る
+        label = fill_later("再生速度を変更: {percent:g}%", percent=150.0)
+        with using(_catalog({"再生速度を変更: {percent:g}%": "Change speed: {percent:g}%"})):
+            assert tr_filled(label) == "Change speed: 150%"
+
     def test_a_marked_text_is_looked_up_directly(self) -> None:
         # 壊れると、埋め込みの無い取り消しの名前（「クリップを分割」など）が訳されない
         with using(_catalog({"クリップを分割": "Split clip"})):
@@ -106,7 +126,7 @@ class TestFilled:
 
     def test_a_nested_label_is_translated_but_names_are_not(self) -> None:
         # 壊れると、「ぼかしを追加」の「ぼかし」が日本語で残る あるいは本人が付けた
-        # 名前（トラックの名前）まで表で訳され、名前が勝手に変わって見える
+        # 名前（トラックの名前・AviUtl のスクリプトの名前）まで表で訳され、名前が勝手に変わる
         added = fill_later("{label}を追加", label=tr_later("ぼかし"))
         named = fill_later("トラックを追加: {name}", name="ぼかし")
         catalog = _catalog(
@@ -120,25 +140,31 @@ class TestFilled:
             assert tr_filled(added) == "Add Blur"
             assert tr_filled(named) == "Add track: ぼかし"
 
-    def test_the_longer_form_wins(self) -> None:
-        # 壊れると、短い形が長い形を飲み込み、「クリップの」が値の側に入ったまま出る
-        short = fill_later("{name} を変更", name="x")
-        long = fill_later("クリップの {name} を変更", name="opacity")
-        catalog = _catalog(
-            {"{name} を変更": "Change {name}", "クリップの {name} を変更": "Change clip {name}"}
-        )
+    def test_an_unmarked_name_is_never_reshaped(self) -> None:
+        # 壊れると、印の無い名前（「プレビューで位置を変更」）が、形を 1 度使った後だけ
+        # 「Change プレビューで位置」のように崩れ、セッションの途中から表示が変わる（PR #584）
+        catalog = _catalog({"{label}を変更": "Change {label}", "{name} を変更": "Change {name}"})
         with using(catalog):
-            assert tr_filled(short) == "Change x"
-            assert tr_filled(long) == "Change clip opacity"
+            before = tr_filled("なにかの位置を変更")
+            fill_later("{label}を変更", label="不透明度")
+            fill_later("{name} を変更", name="opacity")
+            after = tr_filled("なにかの位置を変更")
+            ai_label = tr_filled("クリップのopacity を変更")
+        assert before == after == "なにかの位置を変更"
+        assert ai_label == "クリップのopacity を変更"
 
-    def test_untranslated_or_unknown_texts_come_back_as_they_are(self) -> None:
-        # 壊れると、訳の無い名前や、印を付けていない名前（AI の指示の頭など）が崩れる
+    def test_untranslated_or_broken_translations_come_back_as_they_are(self) -> None:
+        # 壊れると、訳の無い名前や、訳の形の書き損じで画面に例外や崩れた文が出る
         label = fill_later("{count} 行を消す", count=4)
         with using(_catalog({"{count} 行を消す": "Delete {count} {missing}"})):
             assert tr_filled(label) == "4 行を消す"
         with using(_catalog({})):
             assert tr_filled(label) == "4 行を消す"
             assert tr_filled("AI: 字幕を整えて") == "AI: 字幕を整えて"
+
+
+class TestForms:
+    """値を渡さずに覚えた形 別のプロセスから文字だけで届く文を照らす"""
 
     def test_a_form_can_be_learned_without_filling(self) -> None:
         # 壊れると、子のプロセスで作った書き出しの失敗の文が、親の窓で訳されない
@@ -147,6 +173,50 @@ class TestFilled:
         text = form.format(path="a.mp4", error="denied")
         with using(_catalog({form: "Cannot open {path} ({error})"})):
             assert tr_filled(text) == "Cannot open a.mp4 (denied)"
+
+    def test_the_narrower_form_wins_whatever_the_order(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、名前の長い埋め込みを持つ広い形が先に当たり、「場面: 3 本」のような名前の
+        # 中に別の形を読み込んで崩す 覚えた順でも結果が変わる
+        wide = "{label}: {count} 件目"
+        narrow = "シーンを置く: {name}"
+        catalog = _catalog({wide: "{label}: item {count}", narrow: "Place scene: {name}", "x": "x"})
+        results = []
+        for order in ((wide, narrow), (narrow, wide)):
+            monkeypatch.setattr(i18n, "_FORMS", [])
+            for form in order:
+                fill_later(form)
+            with using(catalog):
+                results.append(tr_filled("シーンを置く: 場面: 3 件目"))
+        assert results == ["Place scene: 場面: 3 件目"] * 2
+
+    def test_a_nested_label_that_cannot_be_translated_is_not_a_match(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、照らし違いで名前と取り違えた日本語の切れ端が、英語の文の中に残る
+        monkeypatch.setattr(i18n, "_FORMS", [])
+        fill_later("{label}を追加")
+        with using(_catalog({"{label}を追加": "Add {label}", "ぼかし": "Blur"})):
+            assert tr_filled("ぼかしを追加") == "Add Blur"
+            assert tr_filled("BGMを追加") == "BGMを追加"
+
+    def test_a_huge_text_is_not_matched(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # 壊れると、長い出力の混ざった例外の文を出すたびに、照らす式の後戻りで画面が止まる
+        monkeypatch.setattr(i18n, "_FORMS", [])
+        fill_later("{a}: {b}: {c}")
+        text = ": " * 30000
+        with using(_catalog({"{a}: {b}: {c}": "{a} {b} {c}"})):
+            started = time.perf_counter()
+            assert tr_filled(text) == text
+            assert time.perf_counter() - started < 0.5
+
+    def test_an_error_keeps_its_form(self) -> None:
+        # 壊れると、投げた例外の理由が str(exc) で文字だけになり、英語の画面に日本語で出る
+        reason = fill_later("トラック {name} はロックされている", name="'V1'")
+        with using(_catalog({"トラック {name} はロックされている": "Track {name} is locked"})):
+            assert tr_error(ValueError(reason)) == "Track 'V1' is locked"
+            assert tr_error(KeyError(reason)) == "Track 'V1' is locked"
 
 
 class TestFieldNames:

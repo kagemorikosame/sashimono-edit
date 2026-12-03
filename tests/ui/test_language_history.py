@@ -15,8 +15,15 @@ from pathlib import Path
 import pytest
 from PySide6.QtWidgets import QApplication, QTableWidget
 
-from sashimono.core.commands import AddMarkers, AddTrack, Command, RemoveClips, SplitClips
-from sashimono.core.i18n import Shelf, scan, tr_later, using
+from sashimono.core.commands import (
+    AddMarkers,
+    AddTrack,
+    Command,
+    InsertGap,
+    RemoveClips,
+    SplitClips,
+)
+from sashimono.core.i18n import Shelf, fill_later, scan, tr_later, using
 from sashimono.core.model import Clip, Marker, Project, Track, TrackKind
 from sashimono.effects.sources import TEXT
 from sashimono.ui.main_window import MainWindow
@@ -114,6 +121,36 @@ class TestEnglishHistory:
         view.select_all()
         view._add_menus.add_effect("blur")
         assert _undo_text(made) == "Undo: Add Blur"
+
+    def test_unmarked_names_do_not_change_during_the_session(
+        self, english: Shelf, window: tuple[MainWindow, Clip]
+    ) -> None:
+        # 壊れると、値の線を 1 度動かした（「{label}を変更」の形を使った）後だけ、プレビューの
+        # ドラッグの名前が「Undo: Change プレビューで位置」に崩れる（PR #584 のレビュー）
+        del english
+        made, _clip = window
+        fill_later("{label}を変更", label=tr_later("不透明度"))
+        marker = AddMarkers((Marker(5),))
+        assert made.execute_all([marker], tr_later("プレビューで位置を変更"))
+        assert _undo_text(made) == "Undo: Move in preview"
+        other = AddMarkers((Marker(7),))
+        assert made.execute_all([other], "まだ印の無い所を変更")
+        assert _undo_text(made) == "Undo: まだ印の無い所を変更"
+
+    def test_a_refusal_through_execute_is_english(self, english: Shelf) -> None:
+        # 壊れると、execute の道（素材の追加・シーン・挿入）で断られた理由が日本語のまま出る
+        # execute_all の道だけ訳していた（PR #584 のレビュー）
+        del english
+        project, _clip = _project()
+        track = replace(project.timeline.tracks[0], locked=True)
+        project = project.with_timeline(replace(project.timeline, tracks=(track,)))
+        made = MainWindow(project, confirm_unsaved=False)
+        try:
+            assert not made.execute(InsertGap(0, 10, None))
+            message = made.statusBar().currentMessage()
+            assert message == "Track 'V1' is locked, so the clips after it cannot be shifted"
+        finally:
+            made.close()
 
 
 class TestJapaneseHistory:

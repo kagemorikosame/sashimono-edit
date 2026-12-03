@@ -73,7 +73,7 @@ from sashimono.core.commands.edit import (
 from sashimono.core.commands.layers import places_mixed
 from sashimono.core.commands.speed import can_change_speed
 from sashimono.core.emphasis import can_emphasize
-from sashimono.core.i18n import tr, tr_filled, tr_later
+from sashimono.core.i18n import tr, tr_error, tr_filled, tr_later
 from sashimono.core.model import (
     Clip,
     ClipId,
@@ -261,10 +261,14 @@ class TimelineView(QWidget):
     #:
     #: 常に一覧で渡す 1 回の操作が複数のコマンドになることがあり（分割など）、
     #: それを 1 回の取り消しで戻せるようにするため
-    commands_requested = Signal(list, str)
+    #: 名前は object で渡す str で宣言すると Qt が文字だけに写し、fill_later の形（Filled）が落ちて
+    #: 英語の画面の〔元に戻す〕に日本語が出る
+    commands_requested = Signal(list, object)
     #: :attr:`commands_requested` と同じだが、直前の同じ操作の続き 取り消しの段を
     #: 増やさずに直前の段へまとめてもらう（ホイールで高さを変え続けるときなど）
-    commands_continued = Signal(list, str)
+    #: 名前は object で渡す str で宣言すると Qt が文字だけに写し、fill_later の形（Filled）が落ちて
+    #: 英語の画面の〔元に戻す〕に日本語が出る
+    commands_continued = Signal(list, object)
     #: シーンを置いたクリップをダブルクリックした 引数はシーンの ID
     #: 中を開くのは窓の仕事（どのシーンを編集中かは窓が持つ）
     scene_open_requested = Signal(str)
@@ -2476,7 +2480,7 @@ class TimelineView(QWidget):
             else:
                 commands = paste_commands(self._project, self._clipboard, self._playhead)
         except ValueError as exc:
-            self.status_message.emit(tr_filled(str(exc)))
+            self.status_message.emit(tr_error(exc))
             return False
         self._request(commands, tr_later("貼り付け（挿入）") if insert else tr_later("貼り付け"))
         # 実行は受け取った側で済んでいる 貼ったものを全部選んでおくと、そのまま

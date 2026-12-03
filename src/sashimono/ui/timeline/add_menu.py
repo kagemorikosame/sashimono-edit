@@ -367,7 +367,9 @@ class TimelineAddMenus:
         clip = custom_object_clip(definition.create(), duration=DEFAULT_GENERATED_FRAMES)
         self._view.place(
             insert_clip(self._project, clip, at_frame=frame, track_id=track_id),
-            fill_later("{label}を追加", label=entry.label),
+            # スクリプトの名前は配布物の名前なので訳さない 本体のエフェクトと同じ名前（ぼかし）でも
+            # 訳の表に当てると、別の物の名前（Blur）が出る
+            fill_later("{name}を追加", name=entry.label),
         )
 
     def place_alias(self, alias: Alias, frame: int, track_id: TrackId | None) -> None:

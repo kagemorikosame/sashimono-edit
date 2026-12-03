@@ -250,10 +250,14 @@ class InspectorPanel(QWidget):
     """選択中のクリップの設定"""
 
     #: 編集操作 引数はコマンドの一覧と、履歴に出す操作名
-    commands_requested = Signal(list, str)
+    #: 名前は object で渡す str で宣言すると Qt が文字だけに写し、fill_later の形（Filled）が落ちて
+    #: 英語の画面の〔元に戻す〕に日本語が出る
+    commands_requested = Signal(list, object)
     #: 直前の操作の続き（文字の欄で続けて打った分） 直前の段がまだ一番上に残っていれば、
     #: 同じ段へまとめてよい 1 文字ごとに段を積むと、打った言葉を戻すのに文字の数だけ取り消す
-    commands_continued = Signal(list, str)
+    #: 名前は object で渡す str で宣言すると Qt が文字だけに写し、fill_later の形（Filled）が落ちて
+    #: 英語の画面の〔元に戻す〕に日本語が出る
+    commands_continued = Signal(list, object)
     #: ドラッグ中の途中経過 履歴に残さずプレビューだけ更新する
     preview_requested = Signal(object)
     #: グラフエディタで開くパラメータが選ばれた
