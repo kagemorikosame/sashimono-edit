@@ -253,6 +253,27 @@ def zip_total(snapshot: dict[str, Any]) -> int:
     return sum(sum(assets.values()) for assets in snapshot.get("downloads", {}).values())
 
 
+def zip_growth(before: dict[str, Any], after: dict[str, Any]) -> int | None:
+    """2 回の取りの間に増えた配る zip のダウンロード数 比べられなければ None
+
+    前にあった zip が消えた・数が減った（消して上げ直すと数は 0 から数え直す）ときは比べない
+    合計の差を出すと、消えた zip の数を減りとして数え、ほかの zip の増えまで隠す
+    """
+    grown = 0
+    later: dict[str, dict[str, int]] = after.get("downloads", {})
+    for tag, assets in before.get("downloads", {}).items():
+        for name, count in assets.items():
+            now = later.get(tag, {}).get(name)
+            if now is None or now < count:
+                return None
+            grown += now - count
+    for tag, assets in later.items():
+        for name, count in assets.items():
+            if name not in before.get("downloads", {}).get(tag, {}):
+                grown += count
+    return grown
+
+
 def _monday(day: datetime.date) -> datetime.date:
     return day - datetime.timedelta(days=day.weekday())
 
@@ -291,7 +312,9 @@ def weekly_rows(history: dict[str, Any], weeks: int) -> list[dict[str, str]]:
         within = [shot for day, shot in ordered if start <= datetime.date.fromisoformat(day) <= end]
         grown = "—"
         if before and within:
-            grown = str(zip_total(within[-1]) - zip_total(before[-1]))
+            growth = zip_growth(before[-1], within[-1])
+            # 比べられない週は「—」 消えた zip の分を減りとして出さない
+            grown = "—" if growth is None else str(growth)
         # 合計も出す 取り始めの週は増えが出せないが、そこからの起点として後で比べられる
         held = str(zip_total(within[-1])) if within else "—"
         referrers = "—"
@@ -346,6 +369,14 @@ def record(
     # traffic の日付は UTC で区切られている 取った日も UTC にそろえ、日をまたいだ所で
     # 同じ日のまとめを 2 つに割らない
     day = taken.astimezone(datetime.UTC).date().isoformat()
+    try:
+        # 書く直前に読み直して足す 取っている間に別の record が書いた日を、読んだ時の記録で
+        # 上書きして消さない（取りに行く間の数秒が重なりうる 鍵は持たない 止まった実行が鍵を
+        # 残すと、次の週に打てなくなる）
+        history = read_history(path, name)
+    except HistoryError as exc:
+        print(f"[止めた] {exc}")
+        return 1
     added, replaced = merge(history, fetched, day)
     folder.mkdir(parents=True, exist_ok=True)
     write_atomic(path, json.dumps(history, ensure_ascii=False, indent=2) + "\n")

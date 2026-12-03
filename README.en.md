@@ -50,8 +50,9 @@ Get `SashimonoEdit-<version>-windows-x64.zip` from the Assets (Windows 10 / 11, 
 Requirements: Windows 10 / 11 (64-bit) and a GPU with OpenGL 4.3 or later.
 The executable is not code-signed yet, so Windows SmartScreen may show "Windows protected your PC" on first launch; choose "More info", then "Run anyway".
 
-If it does not start, `Sashimono.exe` was probably separated from the `_internal` folder next to it, or the zip was only partly extracted.
-Run `Sashimono.exe --self-check | more` in that folder to see which component is failing.
+If it fails right away with "Failed to load Python DLL", the app cannot start at all, so check the folder first:
+`Sashimono.exe` must sit next to its `_internal` folder, `_internal` must contain `python314.dll` (or it was cut short by extraction or quarantined by antivirus), and the folder should not be inside OneDrive.
+If it starts but something does not work, open PowerShell in the `Sashimono` folder and run `.\Sashimono.exe --self-check | more` to see which component is failing.
 
 ## Control it from an AI agent (MCP)
 
@@ -59,14 +60,18 @@ Since 0.2.8, an AI agent running on the same PC (Claude Code, Codex, or another 
 This is separate from the built-in assistant; the agent's plan and usage are with its own provider.
 
 1. In 表示 → 設定… (View → Settings), turn on 外の AI からの接続を受け付ける (Accept connections from external AI) and press OK. It is off by default.
-2. Open 表示 → 設定… again and copy the line under Claude Code に繋ぐ (Connect to Claude Code), or the section under Codex に繋ぐ (Connect to Codex), with 〔写す〕 (Copy).
-   For Claude Code it is a PowerShell command like the one below, with the path of your own `Sashimono.exe`:
+2. Open 表示 → 設定… again and copy the text under Claude Code に繋ぐ (Connect to Claude Code) or Codex に繋ぐ (Connect to Codex) with 〔写す〕 (Copy), then register it:
+   - **Claude Code**: paste the copied line into PowerShell and run it. It looks like this, with the path of your own `Sashimono.exe`
+     (it is written for PowerShell; Command Prompt and Git Bash will not accept it):
 
-   ```
-   claude mcp add --scope user sashimono '--' 'C:\path\to\Sashimono\Sashimono.exe' --mcp
-   ```
+     ```
+     claude mcp add --scope user sashimono '--' 'C:\path\to\Sashimono\Sashimono.exe' --mcp
+     ```
 
-3. Restart the agent. The first time it calls a tool, Sashimono asks whether to allow the connection: for this session only, or from now on.
+   - **Codex**: add the copied section to the end of `%USERPROFILE%\.codex\config.toml`.
+     If the file already has a `[mcp_servers.sashimono]` section, replace that whole section instead; two sections with the same name break the file.
+
+3. Restart the agent (in Claude Code, `/mcp` shows whether `sashimono` is connected). The first time it calls a tool, Sashimono asks whether to allow the connection: for this session only, or from now on.
 
 Before every change to the project, the app asks for your approval (the default button is "deny"), and each change can be undone in one step.
 If you turn on 外の AI の変更を自動で承認する (Approve external AI changes automatically) in Settings, it no longer asks; changes still go through Undo.

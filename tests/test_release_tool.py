@@ -145,6 +145,8 @@ class FakeGitHub:
     sources_draft: bool | None = True
     #: ソースのリリースの下書きが指す commit（``--target``） 空ならタグの commit
     sources_target: str = ""
+    #: origin に残っている ``sources-<版>`` のタグが指す commit None なら無い（注釈付きで返す）
+    sources_remote_tag: str | None = None
     #: ``gh release view`` が落ちたときの標準エラー 空なら「release not found」
     view_error: str = ""
     #: ソースのリリースを見るのを断る回数（通信が一時的に落ちた形）
@@ -200,6 +202,13 @@ class FakeGitHub:
                 return self.dirty, 0
             case ["git", "rev-parse", "HEAD"]:
                 return self.head + "\n", 0
+            case ["git", "ls-remote", "origin", ref, *_] if ref == f"refs/tags/{SOURCES_TAG}":
+                if self.sources_remote_tag is None:
+                    return "", 0
+                return (
+                    f"{'e' * 40}\t{ref}\n{self.sources_remote_tag}\t{ref}^{{}}\n",
+                    0,
+                )
             case ["git", "ls-remote", *_]:
                 lines = [f"{self.remote_main}\trefs/heads/main"]
                 if self.remote_tag:
@@ -992,6 +1001,69 @@ class TestAStaleSourcesRelease:
             for a in world.github.writes
             if a[:4] == ["gh", "release", "delete-asset", SOURCES_TAG]
         ] == ["qtbase-everywhere-src-6.11.2.tar.xz"]
+
+    def test_a_leftover_sources_tag_on_another_commit_stops(
+        self, tool: ModuleType, world: World, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """公開したソースのリリースを消してもタグは残る タグがあると GitHub は --target を使わない
+
+        作ってしまうと、配った zip と違う commit にソースのタグが付いたまま公開する
+        集める前に止める（100 MB ほど落としてから止めない）
+        """
+        world.github.sources_draft = None
+        world.github.sources_files = {}
+        world.github.sources_remote_tag = OLD
+        world.answers = ["y", "y"]
+        assert world.main(tool) == 1
+        out = capsys.readouterr().out
+        assert f"タグ {SOURCES_TAG} が出す commit（{HEAD[:7]}）でなく {OLD[:7]} に残っている" in out
+        assert f"git push origin :refs/tags/{SOURCES_TAG}" in out
+        assert not any(a[:3] == ["gh", "release", "create"] for a in world.github.writes)
+        assert world.collected == [] and not world.published
+
+    def test_a_leftover_sources_tag_on_the_released_commit_is_kept(
+        self, tool: ModuleType, world: World
+    ) -> None:
+        # 同じ commit を指すタグで止めると、消す必要の無いタグを消させる
+        world.github.sources_draft = None
+        world.github.sources_files = {}
+        world.github.sources_remote_tag = HEAD
+        world.answers = ["y", "n"]
+        assert world.main(tool) == 0
+        assert any(a[:4] == ["gh", "release", "create", SOURCES_TAG] for a in world.github.writes)
+
+    def test_stale_assets_left_by_a_failed_removal_are_removed_again(
+        self, tool: ModuleType, world: World, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """前に外す途中で落ちた 索引に載った物だけを見て揃ったと見ると、前の版の tarball を
+        残して公開する
+
+        集め直しはしない 外すだけで済む
+        """
+        old_qt = "qtbase-everywhere-src-6.10.0.tar.xz"
+        world.github.sources_files[old_qt] = b"old qt"
+        world.answers = ["y", "n"]
+        assert world.main(tool) == 0
+        assert old_qt not in world.github.sources_files
+        assert [
+            a[4]
+            for a in world.github.writes
+            if a[:4] == ["gh", "release", "delete-asset", SOURCES_TAG]
+        ] == [old_qt]
+        assert world.collected == [] and _uploads(world, SOURCES_TAG) == []
+        assert f"今の zip の部品でないソースを外した: {old_qt}" in capsys.readouterr().out
+
+    def test_a_dry_run_names_stale_assets_without_removing(
+        self, tool: ModuleType, world: World, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        # 試しに見ただけで外すと、--dry-run が下書きを書き換える
+        old_qt = "qtbase-everywhere-src-6.10.0.tar.xz"
+        world.github.sources_files[old_qt] = b"old qt"
+        assert world.main(tool, "--dry-run") == 0
+        assert f"[残] {SOURCES_TAG} から今の zip の部品でないソースを外す: {old_qt}" in (
+            capsys.readouterr().out
+        )
+        assert world.github.writes == []
 
     def test_a_dropped_connection_is_not_taken_as_missing(
         self, tool: ModuleType, world: World, capsys: pytest.CaptureFixture[str]

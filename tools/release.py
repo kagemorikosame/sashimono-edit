@@ -460,6 +460,8 @@ class Release:
     release: dict[str, Any] = field(default_factory=dict)
     #: ソースのリリース（``sources-<版>``）の様子 まだ無ければ空
     sources_release: dict[str, Any] = field(default_factory=dict)
+    #: ソースのリリースの索引に載った名前 読めていなければ空
+    sources_listed: set[str] = field(default_factory=set)
     zip_sha256: str = ""
     signer: int | None = None
     #: 確かめた目録の場所（署名はその隣） ベータの置き場へ上げ直すときに同じ物を使う
@@ -1021,6 +1023,59 @@ class Release:
             "（5 が今の commit で作り直す）"
         )
 
+    def check_sources_tag(self) -> None:
+        """ソースのリリースを作る前に、``sources-<版>`` のタグだけが残っていないか
+
+        公開したソースのリリースを消しても、タグは残る（``gh release delete`` は ``--cleanup-tag``
+        が無いとタグを消さない） タグがあると GitHub は ``--target`` を使わず、そのタグの commit に
+        リリースを作る 出す commit と違えば、配った zip と違う commit にソースのタグが付いたまま
+        公開する
+        注釈付きのタグは ``^{}`` で commit まで辿って照らす
+        """
+        ref = f"refs/tags/{self.sources_tag}"
+        out = self.call(
+            "git", "ls-remote", "origin", ref, f"{ref}^{{}}", what="ソースのタグの確かめ"
+        )
+        refs = {
+            name.strip(): sha.strip()
+            for sha, _, name in (line.partition("\t") for line in out.splitlines())
+            if name
+        }
+        found = refs.get(f"{ref}^{{}}") or refs.get(ref)
+        if not found or not self.commit or found == self.commit:
+            return
+        self.problem(
+            f"ソースのリリースは無いのに、タグ {self.sources_tag} が"
+            f"出す commit（{self.commit[:7]}）でなく {found[:7]} に残っている"
+            " このまま作ると、ソースのリリースがそのタグの commit に付く"
+            f" git push origin :{ref} でタグを消してから、もう一度打つ"
+        )
+
+    def stale_sources(self) -> list[str]:
+        """ソースのリリースにある、索引にも索引そのものにも無い資産（前の組み立ての版の tarball）
+
+        外す途中で落ちると残る 索引に載った物だけを見て揃ったと見ると、次に打っても外さずに公開する
+        """
+        if not self.sources_listed:
+            return []
+        kept = self.sources_listed | {collect_sources.MANIFEST_NAME, collect_sources.SUMS_NAME}
+        return sorted(set(self.source_assets()) - kept)
+
+    def remove_stale_sources(self, stale: Sequence[str]) -> None:
+        for name in stale:
+            self.call(
+                "gh",
+                "release",
+                "delete-asset",
+                self.sources_tag,
+                name,
+                "-y",
+                what="今の zip の部品でないソースを外すの",
+            )
+        if stale:
+            print(f"今の zip の部品でないソースを外した: {'、'.join(stale)}")
+            self.load_sources_release()
+
     def source_assets(self) -> dict[str, dict[str, Any]]:
         return {str(asset["name"]): asset for asset in self.sources_release.get("assets", [])}
 
@@ -1077,7 +1132,17 @@ class Release:
         if exists:
             self.check_sources_target()
         missing = self.missing_sources() if exists else [f"リリース {self.sources_tag}"]
+        if not exists:
+            # 集める前に見る タグの残りで止まるなら、100 MB ほど落とす前に止める
+            self.check_sources_tag()
         if not missing:
+            stale = self.stale_sources()
+            if stale and self.dry_run:
+                self.todo(
+                    f"{self.sources_tag} から今の zip の部品でないソースを外す: {'、'.join(stale)}"
+                )
+            elif stale:
+                self.remove_stale_sources(stale)
             index = collect_sources.MANIFEST_NAME
             self.done(f"{self.sources_tag} に索引（{index}）の載せたソースが全部ある")
             return
@@ -1128,20 +1193,7 @@ class Release:
         # 今の索引に載らない物（前の組み立ての版の tarball）を外す 残すと、配った zip と
         # 違う版のソースが同じリリースに並び、どれが対応するソースかが分からない
         kept = {path.name for path in folder.iterdir() if path.is_file()}
-        stale = sorted(set(self.source_assets()) - kept)
-        for name in stale:
-            self.call(
-                "gh",
-                "release",
-                "delete-asset",
-                self.sources_tag,
-                name,
-                "-y",
-                what="今の zip の部品でないソースを外すの",
-            )
-        if stale:
-            print(f"今の zip の部品でないソースを外した: {'、'.join(stale)}")
-            self.load_sources_release()
+        self.remove_stale_sources(sorted(set(self.source_assets()) - kept))
         left = self.missing_sources()
         if left:
             raise StopError(f"上げた後もソースが欠けている: {'、'.join(left)}（もう一度打つ）")
@@ -1177,6 +1229,7 @@ class Release:
             return [f"{collect_sources.MANIFEST_NAME}（読めない: {exc}）"]
         if not listed:
             return [f"{collect_sources.MANIFEST_NAME}（空）"]
+        self.sources_listed = {name for name, _size, _sha256 in listed}
         # 索引が今の zip の部品と合うかを見る 揃っていても、前に組み立てた zip（Qt や FFmpeg の
         # 版が違う）の索引なら、配る zip と違う版のソースを渡すことになる 名前に版が入るので、
         # 名前の組で照らせば版の違いも分かる 展開していない（--dry-run）ときは照らせない

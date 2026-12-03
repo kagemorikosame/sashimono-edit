@@ -165,6 +165,32 @@ class TestRecord:
         assert list(data["snapshots"]) == ["2026-11-22"]
         assert data["snapshots"]["2026-11-22"]["taken_at"].startswith("2026-11-22T23")
 
+    def test_a_day_written_by_another_run_while_fetching_is_kept(
+        self, tool: ModuleType, tmp_path: Path
+    ) -> None:
+        """取っている間に別の record が別の日を書いた
+
+        読んだ時の記録で書き戻すと、その日のまとめが消える
+        """
+        api = FakeApi()
+        other = FakeApi()
+        original = api.__call__
+
+        def fetch_while_another_run_writes(arguments: Sequence[str]) -> Any:
+            if list(arguments)[-1].endswith("traffic/views"):
+                # 先に読んだ後、取る途中で別の実行が前の日を書き終える
+                assert _record(tool, tmp_path, other, "2026-11-21") == 0
+            return original(arguments)
+
+        code = tool.record(
+            tmp_path,
+            run=fetch_while_another_run_writes,
+            now=lambda: _at("2026-11-22"),
+            repository=REPO,
+        )
+        assert code == 0
+        assert list(_history(tool, tmp_path)["snapshots"]) == ["2026-11-21", "2026-11-22"]
+
     def test_days_older_than_the_window_are_kept(self, tool: ModuleType, tmp_path: Path) -> None:
         """GitHub は 14 日より前を返さない 返らない日を消すと、直す前の値が手元からも消える"""
         api = FakeApi()
@@ -297,6 +323,38 @@ class TestWeekly:
         assert [row["週"] for row in rows] == ["2026-11-16〜11-22", "2026-11-23〜11-29"]
         assert rows[0]["zip の増え"] == "—" and rows[0]["zip の合計"] == "100"
         assert rows[1]["zip の増え"] == "30" and rows[1]["zip の合計"] == "130"
+
+    def test_a_removed_zip_is_not_shown_as_a_drop(self, tool: ModuleType) -> None:
+        """前の週にあった zip が消えた週は増えを出さない
+
+        合計の差を出すと、A（100）が消えて B が 50 から 80 になった週を -70 と出し、B の 30 の
+        増えも隠れる
+        """
+        history: dict[str, Any] = tool.empty_history(REPO)
+        a, b = "SashimonoEdit-0.2.7-windows-x64.zip", "SashimonoEdit-0.2.8-windows-x64.zip"
+        history["snapshots"] = {
+            "2026-11-18": {"downloads": {"v0.2.7": {a: 100}, "v0.2.8": {b: 50}}},
+            "2026-11-25": {"downloads": {"v0.2.8": {b: 80}}},
+        }
+        rows = tool.weekly_rows(history, 12)
+        assert rows[1]["zip の増え"] == "—" and rows[1]["zip の合計"] == "80"
+
+    def test_a_reuploaded_zip_whose_count_fell_is_not_compared(self, tool: ModuleType) -> None:
+        # 消して上げ直すと数は 0 から数え直す 差を出すと減りに見える
+        before = {"downloads": {"v0.2.8": {"SashimonoEdit-0.2.8-windows-x64.zip": 50}}}
+        after = {"downloads": {"v0.2.8": {"SashimonoEdit-0.2.8-windows-x64.zip": 3}}}
+        assert tool.zip_growth(before, after) is None
+
+    def test_a_new_version_counts_from_zero(self, tool: ModuleType) -> None:
+        # 新しく出た版の zip は前の週に無い 0 から増えたと数えないと、出した週の増えが消える
+        before = {"downloads": {"v0.2.8": {"SashimonoEdit-0.2.8-windows-x64.zip": 50}}}
+        after = {
+            "downloads": {
+                "v0.2.8": {"SashimonoEdit-0.2.8-windows-x64.zip": 55},
+                "v0.2.9": {"SashimonoEdit-0.2.9-windows-x64.zip": 20},
+            }
+        }
+        assert tool.zip_growth(before, after) == 25
 
     def test_days_are_summed_within_the_week(self, tool: ModuleType) -> None:
         # 週をまたいで足すと、直した週と直す前の週の差が出ない
