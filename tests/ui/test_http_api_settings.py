@@ -83,6 +83,25 @@ def test_the_dialog_makes_a_token_and_keeps_the_choices(qt_application: QApplica
         dialog.deleteLater()
 
 
+def test_the_token_is_made_when_turned_on_not_when_opened(qt_application: QApplication) -> None:
+    """開いただけで作ると、開いて OK を押しただけで設定が書き換わる 入れても作らないと開けない"""
+    from sashimono.ui.preferences_dialog import PreferencesDialog
+
+    del qt_application
+    dialog = PreferencesDialog(Preferences())
+    try:
+        assert dialog.preferences() == Preferences()
+        dialog.http_api_enabled.setChecked(True)
+        token = dialog.preferences().http_api_token
+        assert len(token) >= 32
+        # 切って入れ直しても作り直さない（写した合言葉が黙って変わらないように）
+        dialog.http_api_enabled.setChecked(False)
+        dialog.http_api_enabled.setChecked(True)
+        assert dialog.preferences().http_api_token == token
+    finally:
+        dialog.deleteLater()
+
+
 def test_renewing_the_token_changes_it_and_copy_takes_it(
     qt_application: QApplication, fake_clipboard: FakeClipboard
 ) -> None:

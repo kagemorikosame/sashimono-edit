@@ -986,8 +986,19 @@ class TestTheNotices:
             "sounddevice",
             "pip",
             "pyinstaller",
+            # HTTP の API（#507）の部品 載せ忘れると、依存に足しただけで組み立てが止まる
+            "fastapi",
+            "starlette",
+            "uvicorn",
+            "pydantic",
+            "pydantic_core",
+            "anyio",
         ):
             assert f"`{name.lower()}`" in listed, name
+        # mcp（後から入れる AI 連携）も使う部品は下まで積む 本体の受け口が読む分だけだと、
+        # mcp が読む部品が欠けて AI 連携の import が落ちる
+        for shared in ("pydantic", "pydantic_core", "starlette", "uvicorn", "anyio"):
+            assert shared in builder.SHARED_WITH_ADD_ONS, shared
 
     def test_the_record_includes_the_archive(self, builder: ModuleType, tmp_path: Path) -> None:
         """exe の中の書庫（PYZ）に入った純 Python の包みも数える

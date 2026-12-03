@@ -1822,7 +1822,7 @@ class PreferencesDialog(QDialog):
     def _add_http_api(self, form: QFormLayout, preferences: Preferences) -> None:
         """HTTP の API（#507）の入切・ポート・合言葉（作り直す・写す）
 
-        合言葉が空なら、ここで作る 空のまま入れると受け口を開けず、入れたのに繋がらない
+        入れたときに合言葉が空なら作る 空のまま入れると受け口を開けず、入れたのに繋がらない
         合言葉は伏せて見せる 設定画面を画面の共有や録画に映したときに漏れないように
         """
         self.http_api_enabled = QCheckBox("HTTP の API を受け付ける", self)
@@ -1846,8 +1846,18 @@ class PreferencesDialog(QDialog):
         )
         form.addRow("HTTP の API のポート", self.http_api_port)
 
-        self.http_api_token = QLineEdit(preferences.http_api_token or new_api_token(), self)
+        self.http_api_token = QLineEdit(preferences.http_api_token, self)
+        self.http_api_token.setPlaceholderText("入れると作ります")
         self.http_api_token.setReadOnly(True)
+
+        def make_token(enabled: bool) -> None:
+            # 開いただけでは作らない 開いて OK を押しただけで設定が変わると、触っていない項目まで
+            # 書き換わったように見える 入れたときに無ければ作る
+            if enabled and not self.http_api_token.text():
+                self.http_api_token.setText(new_api_token())
+
+        self.http_api_enabled.toggled.connect(make_token)
+        make_token(preferences.http_api_enabled)
         self.http_api_token.setEchoMode(QLineEdit.EchoMode.Password)
         self.http_api_token.setToolTip(
             "呼ぶプログラムが Authorization: Bearer <合言葉> で送る 〔写す〕で写せる"
