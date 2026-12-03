@@ -69,6 +69,7 @@ This is separate from the built-in assistant; the agent's plan and usage are wit
 3. Restart the agent. The first time it calls a tool, Sashimono asks whether to allow the connection: for this session only, or from now on.
 
 Before every change to the project, the app asks for your approval (the default button is "deny"), and each change can be undone in one step.
+If you turn on 外の AI の変更を自動で承認する (Approve external AI changes automatically) in Settings, it no longer asks; changes still go through Undo.
 Saving, exporting, and opening files are not available to the agent. Only programs of the current Windows user on this PC can connect, through a named pipe.
 
 | Can | Cannot |
@@ -93,5 +94,6 @@ See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for every bundled component
 
 ## Other documents
 
-Everything else, including the full feature list, the subtitle and AI assistant details, AviUtl / YMM4 compatibility, and the CLI, is in the Japanese [README](README.md) and [Wiki](https://github.com/kagemorikosame/sashimono-edit/wiki).
+The full feature list is [docs/features.md](docs/features.md) (Japanese).
+Everything else, including the subtitle and AI assistant details, AviUtl / YMM4 compatibility, and the CLI, is in the Japanese [README](README.md); step-by-step guides are in the [Wiki](https://github.com/kagemorikosame/sashimono-edit/wiki) (Japanese).
 The English text here covers only the first steps; when the two differ, the Japanese README is current.

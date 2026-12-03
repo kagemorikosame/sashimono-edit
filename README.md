@@ -36,7 +36,7 @@ Assets の `SashimonoEdit-<版>-windows-x64.zip` を落とします Windows 10 /
 ## できること
 
 素材の読み込みからカット編集、エフェクト、字幕、AI への指示、AviUtl スクリプトの実行、配布テンプレートの適用、書き出しまでが一本通ります
-細かい機能の一覧は Wiki の [機能の一覧](https://github.com/kagemorikosame/sashimono-edit/wiki/機能の一覧) にあります
+細かい機能の一覧は [docs/features.md](docs/features.md) にあります
 
 - **編集** マルチトラックのカット編集（分割・詰めて削除・トリム）、キーフレームとグラフエディタ、シーンの入れ子とグループ、目印と目次
   GPU 合成のプレビュー 4K や録画などの重い素材は裏で軽い控えを作って滑らかに動かします
@@ -812,7 +812,7 @@ ruff・mypy・pytest をまとめて走らせます **CI もこれと同じも�
 | 不具合・要望・質問 | [Discussions](../../discussions/new/choose) |
 | 開発の作業 | [Issue](../../issues)（報告を確かめたあと開発者が起こす） |
 
-PR は**フェーズ単位**で、CodeRabbit・Copilot・Sourcery・Codex の 4 つの AI にレビューを頼みます（頼み方は [docs/development.md](docs/development.md)）
+PR は**フェーズ単位**です AI のレビューは CodeRabbit の指摘を直して承認を取ってから、最後に Codex に 1 回だけ頼みます（頼み方は [docs/development.md](docs/development.md)）
 
 ## ライセンス
 
@@ -831,8 +831,9 @@ PR は**フェーズ単位**で、CodeRabbit・Copilot・Sourcery・Codex の 4 
 同梱している部品ごとの使用許諾とソースの入手先は
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) にまとめてあります zip の中では
 `THIRD_PARTY_NOTICES.txt` と `licenses` フォルダ（GNU の使用許諾の全文と、部品ごとの写し）に
-入っています GPL と LGPL の部品（FFmpeg・x264・x265・Qt など）の対応するソースは、zip と
-同じ [Release](../../releases) に添付します
+入っています GPL と LGPL の部品（FFmpeg・x264・x265・Qt など）の対応するソースは、版ごとのソースの
+Release（[Releases](../../releases) の `sources-<版>` 例えば 0.2.9 なら `sources-0.2.9`）に添付します
+版の Release のノートの「ソース」からも辿れます 0.2.8 までの版は、zip と同じ版の Release（`v<版>`）に添付してあります
 
 ## コード署名と個人情報の扱い
 
