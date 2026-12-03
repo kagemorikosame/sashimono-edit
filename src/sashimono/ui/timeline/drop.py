@@ -16,6 +16,7 @@ from PySide6.QtCore import QMimeData, QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen
 
 from sashimono.core.commands import AddClip, AddTrack, Command, place_media
+from sashimono.core.i18n import tr
 from sashimono.core.model import MediaId, Project, Timeline, TrackId
 from sashimono.core.timebase import format_timecode
 from sashimono.ui.media_pool import media_ids_in
@@ -180,7 +181,7 @@ def paint_drop_guide(
         painter.drawText(
             QRectF(8, band.top, Metrics.TRACK_HEADER_WIDTH - 8, band.height - 4),
             Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignLeft,
-            "新しく作る",
+            tr("新しく作る"),
         )
 
     painter.setPen(QPen(Colors.ACCENT, 2, Qt.PenStyle.DashLine))

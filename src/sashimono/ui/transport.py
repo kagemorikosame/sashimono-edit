@@ -8,6 +8,7 @@ from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap, QPolygonF, QResizeEvent
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPushButton, QWidget
 
+from sashimono.core.i18n import tr, tr_later
 from sashimono.core.timebase import FrameRate, format_timecode
 from sashimono.engine.render import RenderQuality
 from sashimono.ui.theme import Colors, theme_signals, themed_style
@@ -16,9 +17,9 @@ __all__ = ["TransportBar", "transport_icon"]
 
 #: 再生品質の選択肢 分母が大きいほど軽くなる
 QUALITY_CHOICES: tuple[tuple[str, int], ...] = (
-    ("フル画質", 1),
-    ("1/2 画質", 2),
-    ("1/4 画質", 4),
+    (tr_later("フル画質"), 1),
+    (tr_later("1/2 画質"), 2),
+    (tr_later("1/4 画質"), 4),
 )
 
 
@@ -36,11 +37,11 @@ class TransportBar(QWidget):
         self._frame = 0
         self._duration = 0
 
-        self._to_start = _tool_button("to_start", "先頭へ (Home)", "先頭へ")
-        self._back = _tool_button("back", "1 フレーム戻る (←)", "1 フレーム戻る")
-        self._play = _tool_button("play", "再生 / 停止 (Space)", "再生")
-        self._forward = _tool_button("forward", "1 フレーム進む (→)", "1 フレーム進む")
-        self._to_end = _tool_button("to_end", "末尾へ (End)", "末尾へ")
+        self._to_start = _tool_button("to_start", tr("先頭へ (Home)"), tr("先頭へ"))
+        self._back = _tool_button("back", tr("1 フレーム戻る (←)"), tr("1 フレーム戻る"))
+        self._play = _tool_button("play", tr("再生 / 停止 (Space)"), tr("再生"))
+        self._forward = _tool_button("forward", tr("1 フレーム進む (→)"), tr("1 フレーム進む"))
+        self._to_end = _tool_button("to_end", tr("末尾へ (End)"), tr("末尾へ"))
         self._play_icon = transport_icon("play")
         self._pause_icon = transport_icon("pause")
         self._playing = False
@@ -67,13 +68,13 @@ class TransportBar(QWidget):
 
         self._quality = QComboBox(self)
         for label, divisor in QUALITY_CHOICES:
-            self._quality.addItem(label, divisor)
+            self._quality.addItem(tr(label), divisor)
         self._quality.currentIndexChanged.connect(self._on_quality_changed)
 
         self._slash = QLabel("/", self)
-        self._quality_label = QLabel("再生品質", self)
-        self._quality.setToolTip("再生品質 下げるとプレビューだけ軽くなる 書き出しは変わらない")
-        self._quality.setAccessibleName("再生品質")
+        self._quality_label = QLabel(tr("再生品質"), self)
+        self._quality.setToolTip(tr("再生品質 下げるとプレビューだけ軽くなる 書き出しは変わらない"))
+        self._quality.setAccessibleName(tr("再生品質"))
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(8, 4, 8, 4)
@@ -148,7 +149,7 @@ class TransportBar(QWidget):
     def set_playing(self, playing: bool) -> None:
         self._playing = playing
         self._play.setIcon(self._pause_icon if playing else self._play_icon)
-        self._play.setAccessibleName("一時停止" if playing else "再生")
+        self._play.setAccessibleName(tr("一時停止") if playing else tr("再生"))
 
     def _redraw_icons(self) -> None:
         self._play_icon = transport_icon("play")

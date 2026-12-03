@@ -49,6 +49,7 @@ from sashimono.core.commands import (
 )
 from sashimono.core.commands.insert import DEFAULT_GENERATED_FRAMES, is_effect_track, new_track
 from sashimono.core.commands.layers import places_mixed
+from sashimono.core.i18n import tr, tr_later
 from sashimono.core.io.aliases import Alias, AliasStore, alias_refusal
 from sashimono.core.io.library import ALIAS, Library, LibraryEntry, LibraryKind
 from sashimono.core.io.presets import Preset, PresetStore
@@ -83,19 +84,21 @@ __all__ = [
 
 #: 「＋ トラック追加」の選択肢（表示、種類、エフェクトトラックか）
 TRACK_CHOICES: tuple[tuple[str, TrackKind, bool], ...] = (
-    ("映像トラック", TrackKind.VIDEO, False),
-    ("音声トラック", TrackKind.AUDIO, False),
-    ("エフェクトトラック（フィルタ用）", TrackKind.VIDEO, True),
+    (tr_later("映像トラック"), TrackKind.VIDEO, False),
+    (tr_later("音声トラック"), TrackKind.AUDIO, False),
+    (tr_later("エフェクトトラック（フィルタ用）"), TrackKind.VIDEO, True),
 )
 
 #: 混合の方式（:attr:`~sashimono.core.model.LayerMode.MIXED`）での選択肢 映像と音声を
 #: 分けて足せると、方式を混合にしたのに分けたトラックが増えていく
 #: エフェクト用のレイヤーも出さない（利用者の要望 分けない方式では普通のレイヤーに何でも
 #: 置く） フィルタは普通のレイヤーへ置け、置き先も普通のレイヤーから選ばれる
-LAYER_CHOICES: tuple[tuple[str, TrackKind, bool], ...] = (("レイヤー", TrackKind.MIXED, False),)
+LAYER_CHOICES: tuple[tuple[str, TrackKind, bool], ...] = (
+    (tr_later("レイヤー"), TrackKind.MIXED, False),
+)
 
-#: 混合の方式の右クリックで、レイヤーを 1 本足す項目
-LAYER_ADD_TEXT = "レイヤーを追加"
+#: 混合の方式の右クリックで、レイヤーを 1 本足す項目 出す所で tr を通す
+LAYER_ADD_TEXT = tr_later("レイヤーを追加")
 
 
 def _custom_objects() -> Sequence[ScriptEntry]:
@@ -149,7 +152,7 @@ class TimelineAddMenus:
         menu = QMenu(title, parent)
         choices = LAYER_CHOICES if places_mixed(self._project) else TRACK_CHOICES
         for label, kind, effect in choices:
-            _action(menu, label, functools.partial(self.add_track, kind, effect=effect))
+            _action(menu, tr(label), functools.partial(self.add_track, kind, effect=effect))
         return menu
 
     def add_empty_items(self, menu: QMenu, frame: int, track: Track | None) -> None:
@@ -158,51 +161,55 @@ class TimelineAddMenus:
         if track is not None and is_effect_track(track):
             # フィルタを置くために足した映像トラック 一番使う物をサブメニューの外へ出す
             # レイヤーは名前が FX でも出さない（混合の方式では名前で振る舞いを変えない）
-            _action(menu, "フィルタを置く", functools.partial(self.place_filter, frame, track_id))
+            _action(
+                menu, tr("フィルタを置く"), functools.partial(self.place_filter, frame, track_id)
+            )
             menu.addSeparator()
-        add = menu.addMenu("追加")
+        add = menu.addMenu(tr("追加"))
         _action(
             add,
-            "テキスト",
+            tr("テキスト"),
             functools.partial(self.place_source, TEXT.create(), "テキストを追加", frame, track_id),
         )
         _action(
             add,
-            "図形",
+            tr("図形"),
             functools.partial(self.place_source, SHAPE.create(), "図形を追加", frame, track_id),
         )
         _action(
             add,
-            "場面切り替え",
+            tr("場面切り替え"),
             functools.partial(
                 self.place_source, TRANSITION.create(), "場面切り替えを追加", frame, track_id
             ),
         )
-        _action(add, "フィルタ", functools.partial(self.place_filter, frame, track_id))
+        _action(add, tr("フィルタ"), functools.partial(self.place_filter, frame, track_id))
         _action(
             add,
-            "グループ制御",
+            tr("グループ制御"),
             functools.partial(
                 self.place_source, GROUP.create(), "グループ制御を追加", frame, track_id
             ),
         )
         add.addSeparator()
-        custom = add.addMenu("カスタムオブジェクト")
+        custom = add.addMenu(tr("カスタムオブジェクト"))
         _lazily(custom, functools.partial(self._fill_custom_objects, custom, frame, track_id))
-        aliases = add.addMenu("エイリアス")
+        aliases = add.addMenu(tr("エイリアス"))
         _lazily(aliases, functools.partial(self._fill_aliases, aliases, frame, track_id))
-        scenes = add.addMenu("シーン")
+        scenes = add.addMenu(tr("シーン"))
         self._fill_scenes(scenes, frame, track_id)
 
     def add_clip_items(self, menu: QMenu, track: Track, clip: Clip) -> None:
         """クリップの上の右クリック エフェクトを掛けるのと、エイリアスとして保存"""
-        effects = menu.addMenu("エフェクトを追加")
+        effects = menu.addMenu(tr("エフェクトを追加"))
         self._fill_effects(effects, effects_for_clip(self._project, track, clip))
-        save = _action(menu, "エイリアスとして保存…", functools.partial(self.save_alias, clip.id))
+        save = _action(
+            menu, tr("エイリアスとして保存…"), functools.partial(self.save_alias, clip.id)
+        )
         reason = alias_refusal(clip)
         save.setEnabled(reason is None)
         if reason is not None:
-            save.setToolTip(reason)
+            save.setToolTip(tr(reason))
         menu.setToolTipsVisible(True)
 
     def add_track_items(self, menu: QMenu, track: Track | None) -> None:
@@ -213,34 +220,36 @@ class TimelineAddMenus:
         """
         menu.addSeparator()
         if places_mixed(self._project):
-            _action(menu, LAYER_ADD_TEXT, functools.partial(self.add_track, TrackKind.MIXED))
+            _action(menu, tr(LAYER_ADD_TEXT), functools.partial(self.add_track, TrackKind.MIXED))
         else:
-            menu.addMenu(self.track_add_menu(menu, title="トラックを追加"))
+            menu.addMenu(self.track_add_menu(menu, title=tr("トラックを追加")))
         if track is None:
             return
-        name = track.name or "トラック"
+        name = track.name or tr("トラック")
         remove = _action(
-            menu, f"トラックを削除（{name}）", functools.partial(self.remove_track, track.id)
+            menu,
+            tr("トラックを削除（{name}）", name=name),
+            functools.partial(self.remove_track, track.id),
         )
         # クリップごと消すと、見えていない所のクリップまで黙って消える 空のときだけにする
         remove.setEnabled(not track.clips)
 
     def _fill_effects(self, menu: QMenu, definitions: tuple[EffectDefinition, ...]) -> None:
         if not definitions:
-            _placeholder(menu, "（掛けられるエフェクトがありません）")
+            _placeholder(menu, tr("（掛けられるエフェクトがありません）"))
             return
         submenus: dict[str, QMenu] = {}
         for definition in definitions:
             submenu = submenus.get(definition.category)
             if submenu is None:
-                submenu = menu.addMenu(definition.category or "その他")
+                submenu = menu.addMenu(definition.category or tr("その他"))
                 submenus[definition.category] = submenu
             _action(submenu, definition.label, functools.partial(self.add_effect, definition.kind))
 
     def _fill_custom_objects(self, menu: QMenu, frame: int, track_id: TrackId | None) -> None:
         entries = self._view.add_sources.custom_objects()
         if not entries:
-            _placeholder(menu, "（読み込めたカスタムオブジェクトがありません）")
+            _placeholder(menu, tr("（読み込めたカスタムオブジェクトがありません）"))
             return
         for entry in entries:
             _action(
@@ -254,10 +263,10 @@ class TimelineAddMenus:
         saved = sources.aliases.all()
         _action(
             menu,
-            "管理…（見本で選ぶ・名前や分類を変える・消す）",
+            tr("管理…（見本で選ぶ・名前や分類を変える・消す）"),
             functools.partial(self.manage_aliases, frame, track_id),
         )
-        mine = menu.addMenu("保存したもの")
+        mine = menu.addMenu(tr("保存したもの"))
         if saved:
             # 分類が 1 つだけなら段を作らない（前と同じ並び） 開く手間が増えるだけになる
             categories = {alias.category for alias in saved}
@@ -271,7 +280,9 @@ class TimelineAddMenus:
                     target, alias.name, functools.partial(self.place_alias, alias, frame, track_id)
                 )
         else:
-            _placeholder(mine, "（まだありません 右クリックの〔エイリアスとして保存…〕で作れます）")
+            _placeholder(
+                mine, tr("（まだありません 右クリックの〔エイリアスとして保存…〕で作れます）")
+            )
 
         shelf = sources.templates()
         if not shelf:
@@ -281,7 +292,7 @@ class TimelineAddMenus:
         for entry in shelf:
             folder = folders.get(entry.folder)
             if folder is None:
-                folder = menu.addMenu(entry.folder or "テンプレート")
+                folder = menu.addMenu(entry.folder or tr("テンプレート"))
                 folders[entry.folder] = folder
             action = _action(
                 folder,
@@ -298,12 +309,12 @@ class TimelineAddMenus:
         # 開いているシーン自身は置けない（入れ子が自分へ戻る）
         scenes = [s for s in self._project.scenes if s.id != self._view.open_scene]
         if not scenes:
-            _placeholder(menu, "（置けるシーンがありません）")
+            _placeholder(menu, tr("（置けるシーンがありません）"))
             return
         for scene in scenes:
             _action(
                 menu,
-                scene.name or "無題のシーン",
+                scene.name or tr("無題のシーン"),
                 functools.partial(self.place_scene, scene.id, frame, track_id),
             )
 
@@ -319,7 +330,7 @@ class TimelineAddMenus:
             return
         if track.clips:
             self._view.status_message.emit(
-                "クリップのあるトラックは消せません（先に空にしてください）"
+                tr("クリップのあるトラックは消せません（先に空にしてください）")
             )
             return
         command = RemoveTrack(track_id)
@@ -410,7 +421,7 @@ class TimelineAddMenus:
         clip = located[1]
         reason = alias_refusal(clip)
         if reason is not None:
-            self._view.status_message.emit(reason)
+            self._view.status_message.emit(tr(reason))
             return False
         sources = self._view.add_sources
         # 名前・分類・上書きの指定は保存の窓で決める（#276 の追記） 既定の名前はテキストの頭から
@@ -427,7 +438,7 @@ class TimelineAddMenus:
         )
         if saved is None:
             return False
-        self._view.status_message.emit(f"エイリアス「{saved.name}」を保存した")
+        self._view.status_message.emit(tr("エイリアス「{name}」を保存した", name=saved.name))
         return True
 
     def capture_selected(
@@ -449,7 +460,8 @@ def _suggested_name(clip: Clip) -> str:
     """名前の既定 テキストなら中身の頭 並んだときに見分けが付く"""
     source = clip.source
     if source is None:
-        return "エイリアス"
+        # 保存の窓に出す名前の候補 本人が直してから保存するので、画面の言語に合わせる
+        return tr("エイリアス")
     script = custom_object_script(clip)
     if script is not None:
         return f"{CUSTOM_OBJECT_LABEL} {script_label(script.kind)}"

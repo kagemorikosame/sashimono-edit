@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from sashimono.core import userdirs
+from sashimono.core.i18n import tr_later
 from sashimono.core.io.atomic import write_atomic
 from sashimono.core.io.serialize import (
     BROKEN_VALUE_ERRORS,
@@ -83,13 +84,16 @@ def reserved_name(name: str) -> bool:
 
 
 def alias_refusal(clip: Clip) -> str | None:
-    """このクリップをエイリアスにできない理由 できるなら ``None``"""
+    """このクリップをエイリアスにできない理由 できるなら ``None``
+
+    日本語のまま返す（AI の道具の誤りにも使う） 画面に出す所で ``tr`` を通す
+    """
     if clip.media_id is not None:
-        return "素材を使うクリップはエイリアスにできません（テキストや図形などだけ）"
+        return tr_later("素材を使うクリップはエイリアスにできません（テキストや図形などだけ）")
     if clip.scene_id is not None:
-        return "シーンのクリップはエイリアスにできません"
+        return tr_later("シーンのクリップはエイリアスにできません")
     if clip.source is None:
-        return "中身の無いクリップはエイリアスにできません"
+        return tr_later("中身の無いクリップはエイリアスにできません")
     return None
 
 
