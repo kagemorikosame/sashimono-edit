@@ -31,6 +31,7 @@ from PySide6.QtWidgets import QApplication, QMainWindow, QMessageBox, QPushButto
 
 from sashimono import __version__
 from sashimono.core import userdirs
+from sashimono.core.i18n import tr, tr_later
 from sashimono.core.io.locks import try_hold
 from sashimono.links import RELEASES_URL
 from sashimono.runtime import FeaturePack, python_abi, runtime_target_dir
@@ -63,6 +64,9 @@ from sashimono.update.state import STAGE_LOCK, UpdateStateStore, busy_with, lock
 from sashimono.update.swap import Launched, SwapPlan, launch, wait_started
 
 __all__ = ["STARTUP_DELAY_MS", "UpdateController"]
+
+#: exe の隣のスクリプトを移すときの知らせの題 出す所で訳す（モジュールの頭で訳すと日本語で固まる）
+SCRIPTS_TITLE = tr_later("スクリプトの置き場")
 
 #: 起動してから確かめ始めるまで 窓が出て、最初の描画と退避の確認が済んでから
 STARTUP_DELAY_MS = 3000
@@ -244,7 +248,7 @@ class UpdateController(QObject):
             # 知らせにする 起動して黙って出る窓が編集画面を塞ぐと閉じられない
             with contextlib.suppress(OSError):
                 self._store.save(replace(stopped, pending_notice=""))
-            self._notify("入れ替えを止めました", stopped.pending_notice)
+            self._notify(tr("入れ替えを止めました"), stopped.pending_notice)
         self._refresh_button()
         # 確かめるのを切っている人にも勧める 手で入れ替える人ほど消える側にいる
         self.offer_script_move()
@@ -260,19 +264,22 @@ class UpdateController(QObject):
     def check_now(self) -> None:
         """ヘルプの〔更新を確かめる…〕 間隔を気にせず確かめ、結果を必ず見せる"""
         if self._busy:
-            self._say("新しい版を確かめています…", 5000)
+            self._say(tr("新しい版を確かめています…"), 5000)
             return
         if not self.configured:
             self._inform(
-                "更新を確かめられません",
-                "この版には更新を確かめる鍵が入っていないので、自動では確かめません\n"
-                f"新しい版は配布のページで確かめられます\n{RELEASES_URL}",
+                tr("更新を確かめられません"),
+                tr(
+                    "この版には更新を確かめる鍵が入っていないので、自動では確かめません\n"
+                    "新しい版は配布のページで確かめられます\n{url}",
+                    url=RELEASES_URL,
+                ),
             )
             return
         if self.ready_version() is not None:
             self.offer()
             return
-        self._say("新しい版を確かめています…", 0)
+        self._say(tr("新しい版を確かめています…"), 0)
         self._run(manual=True)
 
     # --- exe の隣のスクリプト ---
@@ -290,12 +297,13 @@ class UpdateController(QObject):
         if self._layout is None:
             if manual:
                 self._inform(
-                    "移す物はありません", "開発の環境では exe の隣のスクリプト置き場を使いません"
+                    tr("移す物はありません"),
+                    tr("開発の環境では exe の隣のスクリプト置き場を使いません"),
                 )
             return False
         if self._moving:
             if manual:
-                self._inform("スクリプトの置き場", "今 exe の隣のスクリプトを移しています")
+                self._inform(tr(SCRIPTS_TITLE), tr("今 exe の隣のスクリプトを移しています"))
             return False
         mode = SCRIPTS_MOVE_ASK if manual else self._preferences().scripts_move
         if mode == SCRIPTS_MOVE_OFF:
@@ -320,8 +328,11 @@ class UpdateController(QObject):
         if manual and not mine:
             self._moving = False
             self._inform(
-                "移す物はありません",
-                f"{install / PORTABLE_SCRIPTS_DIR} に、自分で置いた物はありません",
+                tr("移す物はありません"),
+                tr(
+                    "{folder} に、自分で置いた物はありません",
+                    folder=install / PORTABLE_SCRIPTS_DIR,
+                ),
             )
             return
         if not mine:
@@ -344,7 +355,7 @@ class UpdateController(QObject):
                 # 同期フォルダの中では自動で移さない 元を消すと、ほかの機械の exe の隣からも消え、
                 # その機械の %APPDATA% には写っていない 1 度だけ知らせ、移すのは本人に任せる
                 self._moving = False
-                self._notify("スクリプトの置き場", synced_scripts_text(len(mine)))
+                self._notify(tr(SCRIPTS_TITLE), synced_scripts_text(len(mine)))
                 return
         text = portable_scripts_text(len(mine))
         if synced:
@@ -352,7 +363,7 @@ class UpdateController(QObject):
         if mode == SCRIPTS_MOVE_ASK and not self._ask_move(text):
             self._moving = False
             if not manual:
-                self._say("後からでも〔互換〕→〔exe の隣のスクリプトを移す…〕で移せます", 15000)
+                self._say(tr("後からでも〔互換〕→〔exe の隣のスクリプトを移す…〕で移せます"), 15000)
             return
         target = userdirs.config_root() / PORTABLE_SCRIPTS_DIR
         loud = manual or mode == SCRIPTS_MOVE_ASK
@@ -421,7 +432,7 @@ class UpdateController(QObject):
     def _moved_failure(self, exc: Exception) -> None:
         self._moving = False
         failure = ScriptMove(failed=((Path(), f"{type(exc).__name__}: {exc}"),))
-        self._notify("スクリプトの置き場", move_summary(failure, Path()))
+        self._notify(tr(SCRIPTS_TITLE), move_summary(failure, Path()))
 
     def _poll_moves(self) -> None:
         try:
@@ -443,22 +454,22 @@ class UpdateController(QObject):
             # ほかの Sashimono が移している 何もしていないので、起動のときは黙って次へ回す
             if loud:
                 self._inform(
-                    "スクリプトの置き場",
-                    "ほかの Sashimono の窓が移しています 終わってからもう一度選んでください",
+                    tr(SCRIPTS_TITLE),
+                    tr("ほかの Sashimono の窓が移しています 終わってからもう一度選んでください"),
                 )
             return
         if result.linked:
             # exe の隣の scripts そのものがリンク 何も移していない 1 度だけ知らせる
-            text = (
+            text = tr(
                 "Sashimono.exe の隣の scripts フォルダは、別の場所を指すリンク（ジャンクション・"
                 "シンボリックリンク）なので、自動では移しません（リンクの先は AviUtl と分け合う"
                 "フォルダや同期先のことがあり、移すと先の物を消してしまうため） リンクの先の物は"
                 "これまでどおり読み込みます 自動更新でもリンクとして引き継ぎます"
             )
             if loud:
-                self._inform("スクリプトの置き場", text)
+                self._inform(tr(SCRIPTS_TITLE), text)
             elif fresh:
-                self._notify("スクリプトの置き場", text)
+                self._notify(tr(SCRIPTS_TITLE), text)
             return
         if (result.moved or result.left) and self._rescan_scripts is not None:
             self._rescan_scripts()
@@ -469,9 +480,9 @@ class UpdateController(QObject):
             for path in (*result.kept, *result.held, *(p for p, _r in result.failed))
         }
         if loud:
-            self._inform("スクリプトの置き場", move_summary(result, target))
+            self._inform(tr(SCRIPTS_TITLE), move_summary(result, target))
         elif result.moved or result.left or stayed & fresh:
-            self._notify("スクリプトの置き場", move_summary(result, target))
+            self._notify(tr(SCRIPTS_TITLE), move_summary(result, target))
 
     def _notify(self, title: str, text: str) -> None:
         """尋ねずに済ませたことを知らせる 試験では差し替える
@@ -487,10 +498,10 @@ class UpdateController(QObject):
     def _ask_move(self, text: str) -> bool:
         """移すかを尋ねる 試験では差し替える 既定の答えは移さない側（Enter で移さない）"""
         box = QMessageBox(self._window)
-        box.setWindowTitle("スクリプトの置き場")
+        box.setWindowTitle(tr(SCRIPTS_TITLE))
         box.setText(text)
-        move = box.addButton("移す", QMessageBox.ButtonRole.AcceptRole)
-        later = box.addButton("今はしない", QMessageBox.ButtonRole.RejectRole)
+        move = box.addButton(tr("移す"), QMessageBox.ButtonRole.AcceptRole)
+        later = box.addButton(tr("今はしない"), QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(later)
         box.exec()
         return box.clickedButton() is move
@@ -556,7 +567,9 @@ class UpdateController(QObject):
             self._store.save(reconcile(self._store.load(), choices_of(preferences)))
         except UpdateBusyError as exc:
             # ほかの窓が落としている・入れ替えている 待てば済むので起動時は黙る
-            return _Finished(manual, result, error=f"ほかの窓で更新を進めています（{exc}）")
+            return _Finished(
+                manual, result, error=tr("ほかの窓で更新を進めています（{reason}）", reason=exc)
+            )
         except (FetchError, PackageError, OSError) as exc:
             return _Finished(manual, result, error=str(exc))
         except Exception as exc:  # 裏のスレッドで落ちると、確かめている印が立ったまま残る
@@ -584,37 +597,59 @@ class UpdateController(QObject):
                     if finished.manual:
                         self.offer()
                     else:
-                        self._say(f"新しい版 {manifest.version} を入れる準備ができました", 15000)
+                        self._say(
+                            tr(
+                                "新しい版 {version} を入れる準備ができました",
+                                version=manifest.version,
+                            ),
+                            15000,
+                        )
                 else:
-                    self._say(f"次の起動で {manifest.version} に更新します", 15000)
+                    self._say(
+                        tr("次の起動で {version} に更新します", version=manifest.version), 15000
+                    )
                 return
             if finished.not_replaceable or self._layout is None:
                 text = (
-                    f"新しい版 {manifest.version} があります この場所に置いた Sashimono は"
-                    " 自動では入れ替えられないので、配布のページから入れてください"
+                    tr(
+                        "新しい版 {version} があります この場所に置いた Sashimono は"
+                        " 自動では入れ替えられないので、配布のページから入れてください",
+                        version=manifest.version,
+                    )
                     if self._layout is not None
-                    else f"新しい版 {manifest.version} があります（開発の環境では入れ替えません）"
+                    else tr(
+                        "新しい版 {version} があります（開発の環境では入れ替えません）",
+                        version=manifest.version,
+                    )
                 )
                 self._tell_by_hand(finished.manual, text, manifest.notes_url, manifest.python_abi)
                 return
             if finished.manual:
-                self._inform("新しい版を落とせませんでした", finished.error or "理由が分からない")
+                self._inform(
+                    tr("新しい版を落とせませんでした"), finished.error or tr("理由が分からない")
+                )
             return
         if result.outcome is Outcome.MANUAL and manifest is not None:
-            text = (
-                f"新しい版 {manifest.version} があります この版からは自動では入れられないので、"
-                "配布のページから入れ直してください"
+            text = tr(
+                "新しい版 {version} があります この版からは自動では入れられないので、"
+                "配布のページから入れ直してください",
+                version=manifest.version,
             )
             self._tell_by_hand(finished.manual, text, manifest.notes_url, manifest.python_abi)
             return
         if not finished.manual:
             return  # 最新・繋がらない・署名が通らない 起動時は黙る
         if result.outcome is Outcome.UP_TO_DATE:
-            self._inform("更新を確かめた", f"今の版 {__version__} が最新です")
+            self._inform(
+                tr("更新を確かめた"), tr("今の版 {version} が最新です", version=__version__)
+            )
         elif result.outcome is Outcome.FAILED:
             self._inform(
-                "更新を確かめられませんでした",
-                f"{result.reason}\n繋がっていれば、しばらくしてからもう一度試してください",
+                tr("更新を確かめられませんでした"),
+                tr(
+                    "{reason}\n繋がっていれば、しばらくしてからもう一度試してください",
+                    reason=result.reason,
+                ),
             )
 
     # --- 入れる ---
@@ -658,24 +693,42 @@ class UpdateController(QObject):
             self._refresh_button()
             return  # 見積もっている間に片付いた（ほかの窓が入れた・ベータを切った）
         state = self._store.load()
-        lines = [f"新しい版 {escape(version)} を入れる準備ができました（今は {__version__}）"]
+        # 窓は書式付きの文字で出すので、訳した文も escape してから並べる 言語パックの訳に
+        # 山括弧があっても、窓の中で要素として読まれない
+        lines = [
+            escape(
+                tr(
+                    "新しい版 {version} を入れる準備ができました（今は {current}）",
+                    version=version,
+                    current=__version__,
+                )
+            )
+        ]
         if state.ready_notes_url:
             url = escape(state.ready_notes_url, quote=True)
-            lines.append(f'変わった所: <a href="{url}">{url}</a>')
+            # 訳した文を escape してから、印の所へリンクを差し込む 埋めてから escape すると
+            # リンクの要素まで文字になって押せなくなる
+            lines.append(
+                escape(tr("変わった所: {link}", link="{link}")).replace(
+                    "{link}", f'<a href="{url}">{url}</a>'
+                )
+            )
         if note:
             lines.extend(escape(part) for part in note.split("\n"))
-        lines.append("入れるには再起動が要ります 保存していない変更があれば、閉じる前に尋ねます")
+        lines.append(
+            escape(tr("入れるには再起動が要ります 保存していない変更があれば、閉じる前に尋ねます"))
+        )
         # 尋ねる前に、前に待っていた分をやめる 窓が出ている間（exec の中）にも部品の更新の
         # 終わりは届くので、残すと本人が答える前に再起動へ進み、〔後で〕を選んでも効かない
         # 〔今すぐ〕なら _restart が今の様子を見て待ち直す
         self._stop_waiting()
-        answer = self._choose("新しい版", "<br>".join(lines))
+        answer = self._choose(tr("新しい版"), "<br>".join(lines))
         if answer == ANSWER_NOW:
             self.restart_now(version)
         elif answer == ANSWER_NEXT_START:
             # 本人が選んだ予約 後で〔入れる前に尋ねる〕を入れても外さない（もう答えてある）
             self._store.save(replace(self._store.load(), apply_on_start=True, apply_chosen=True))
-            self._say(f"次の起動で {version} に更新します", 10000)
+            self._say(tr("次の起動で {version} に更新します", version=version), 10000)
         elif answer == ANSWER_SKIP:
             self._store.save(
                 replace(
@@ -704,19 +757,25 @@ class UpdateController(QObject):
     def roll_back(self) -> bool:
         """ヘルプの〔前の版に戻す…〕"""
         if self._layout is None or not self._layout.has_previous():
-            self._inform("前の版に戻せません", "戻せる前の版が残っていません")
+            self._inform(tr("前の版に戻せません"), tr("戻せる前の版が残っていません"))
             return False
         from sashimono.update.package import read_build_info
 
         info = read_build_info(self._layout.previous)
-        previous = info.version if info is not None else "前の版"
+        previous = info.version if info is not None else tr("前の版")
         # 新しい版への入れ替えを待っていても、ここでやめる（理由は _offer_with と同じ）
         self._stop_waiting()
         answer = self._choose(
-            "前の版に戻す",
-            escape(f"今の版 {__version__} をよけて、{previous} に戻します 再起動が要ります")
+            tr("前の版に戻す"),
+            escape(
+                tr(
+                    "今の版 {current} をよけて、{previous} に戻します 再起動が要ります",
+                    current=__version__,
+                    previous=previous,
+                )
+            )
             + "<br>"
-            + escape("戻した後は、この版を自動では入れません（手で確かめれば入れられます）"),
+            + escape(tr("戻した後は、この版を自動では入れません（手で確かめれば入れられます）")),
             confirm_only=True,
         )
         if answer != ANSWER_NOW:
@@ -799,13 +858,16 @@ class UpdateController(QObject):
         if self._moving:
             # exe の隣のスクリプトを移している最中に入れ替えると、写す側（carry_user_files）と
             # 移す側が同じファイルを同時に触る 入れ替え係もフォルダを付け替えられない
-            blockers.append("exe の隣のスクリプトを %APPDATA% へ移しています")
+            blockers.append(tr("exe の隣のスクリプトを %APPDATA% へ移しています"))
         waits = self._waits()
         if blockers:
             # 待てる作業も並べる 断る理由を言うなら、動いている物をすべて見せる
             self._inform(
-                "今は再起動できません",
-                "次の作業が終わってからもう一度選んでください\n" + "\n".join([*blockers, *waits]),
+                tr("今は再起動できません"),
+                tr(
+                    "次の作業が終わってからもう一度選んでください\n{tasks}",
+                    tasks="\n".join([*blockers, *waits]),
+                ),
             )
             return False
         if waits:
@@ -826,7 +888,10 @@ class UpdateController(QObject):
             stage_lock = try_hold(lock_path(STAGE_LOCK, self._store.path.parent))
         except OSError as exc:
             # 更新の置き場に錠を作れない 書けない所で入れ替えると、結果も残せずに止まる
-            self._inform("入れ替えを始められません", f"更新の置き場に書き込めません（{exc}）")
+            self._inform(
+                tr("入れ替えを始められません"),
+                tr("更新の置き場に書き込めません（{reason}）", reason=exc),
+            )
             return False
         if stage_lock is None:
             self._inform_staging_elsewhere()
@@ -851,10 +916,17 @@ class UpdateController(QObject):
             # 確認の間に置き場が別の版へ変わった（ほかの窓が落とし終えた・ベータを切った）
             # このまま進むと、本人が選んでいない版へ入れ替える 止めて選び直してもらう
             self._refresh_button()
-            again = "〔新しい版を入れる…〕" if mode == "apply" else "〔ヘルプ〕→〔前の版に戻す…〕"
             self._inform(
-                "入れ替えを止めました",
-                f"選んでいる間に、入れ替える版が変わりました {again}からもう一度選んでください",
+                tr("入れ替えを止めました"),
+                tr(
+                    "選んでいる間に、入れ替える版が変わりました"
+                    " 〔新しい版を入れる…〕からもう一度選んでください"
+                )
+                if mode == "apply"
+                else tr(
+                    "選んでいる間に、入れ替える版が変わりました"
+                    " 〔ヘルプ〕→〔前の版に戻す…〕からもう一度選んでください"
+                ),
             )
             return False
         # 写すのはこの場で行う（裏へ出さない） 保存の確認はもう済んでいて、裏へ出すと写している
@@ -888,7 +960,7 @@ class UpdateController(QObject):
         if stopped is not None:
             # 写せないまま入れ替えると、本人の物は次の更新で消える版にだけ残る 入れ替え係を
             # 起こさずに止める 窓はまだ閉じていないので、今の版のまま続けられる
-            self._inform("入れ替えを止めました", stopped.explain())
+            self._inform(tr("入れ替えを止めました"), stopped.explain())
             return False
         if self._launch_swap(mode):
             if mode == "rollback":
@@ -910,15 +982,23 @@ class UpdateController(QObject):
         ステータスバーにも残し、待っている間に見返せるようにする
         """
         self._waiting = (mode, version)
-        target = "新しい版へ入れ替え" if mode == "apply" else "前の版へ戻し"
         # 待った後にもう一度尋ねる設定なら、そう言っておく 「入れ替えます」とだけ言って尋ねると
         # 言ったことと違い、尋ねずに入れ替えると言わずに画面が消える
-        then = (
-            f"終わったら、再起動して{target}てよいかを尋ねます"
-            if self._preferences().update_confirm
-            else f"終わったら再起動して{target}ます"
-        )
-        self._notify("終わったら入れ替えます", "\n".join([*waits, then]))
+        # 文は 4 通りを丸ごと持つ 動詞を差し込む形にすると、英語では語順が合わない
+        ask = self._preferences().update_confirm
+        if mode == "apply":
+            then = (
+                tr("終わったら、再起動して新しい版へ入れ替えてよいかを尋ねます")
+                if ask
+                else tr("終わったら再起動して新しい版へ入れ替えます")
+            )
+        else:
+            then = (
+                tr("終わったら、再起動して前の版へ戻してよいかを尋ねます")
+                if ask
+                else tr("終わったら再起動して前の版へ戻します")
+            )
+        self._notify(tr("終わったら入れ替えます"), "\n".join([*waits, then]))
         self._say(" ".join([*waits, then]), 0)
         self._refresh_button()
 
@@ -938,7 +1018,7 @@ class UpdateController(QObject):
         try:
             launched = self._launcher(plan)
         except OSError as exc:
-            self._inform("入れ替えを始められません", str(exc))
+            self._inform(tr("入れ替えを始められません"), str(exc))
             return False
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
@@ -951,9 +1031,13 @@ class UpdateController(QObject):
             return False
         if not started:
             self._inform(
-                "入れ替えを始められません",
-                "入れ替えを受け持つ PowerShell が動きませんでした（会社の機械などで止められている"
-                f"ことがあります） 配布のページから入れ直してください\n{RELEASES_URL}",
+                tr("入れ替えを始められません"),
+                tr(
+                    "入れ替えを受け持つ PowerShell が動きませんでした"
+                    "（会社の機械などで止められていることがあります）"
+                    " 配布のページから入れ直してください\n{url}",
+                    url=RELEASES_URL,
+                ),
             )
             return False
         # 保存の確認はもう済んでいるので、閉じるときにもう一度は尋ねない
@@ -982,15 +1066,19 @@ class UpdateController(QObject):
 
     def _inform_staging_elsewhere(self) -> None:
         self._inform(
-            "今は入れられません",
-            "ほかの Sashimono の窓が新しい版を落としています 終わってからもう一度選んでください",
+            tr("今は入れられません"),
+            tr(
+                "ほかの Sashimono の窓が新しい版を落としています 終わってからもう一度選んでください"
+            ),
         )
 
     def _inform_other_swap(self) -> None:
         self._inform(
-            "ほかの窓で入れ替えを始めています",
-            "ほかの Sashimono の窓が新しい版への入れ替えを始めています"
-            " この窓を閉じると入れ替わり、新しい版が開きます",
+            tr("ほかの窓で入れ替えを始めています"),
+            tr(
+                "ほかの Sashimono の窓が新しい版への入れ替えを始めています"
+                " この窓を閉じると入れ替わり、新しい版が開きます"
+            ),
         )
 
     # --- 見せ方 ---
@@ -1004,14 +1092,20 @@ class UpdateController(QObject):
         waiting = self._waiting
         version = self.ready_version()
         if waiting is not None:
-            target = f"新しい版 {version}" if waiting[0] == "apply" else "前の版"
-            self.button.setText(f"{target}へ入れ替えるのを待っています（AI の部品の更新中）…")
+            self.button.setText(
+                tr(
+                    "新しい版 {version} へ入れ替えるのを待っています（AI の部品の更新中）…",
+                    version=version,
+                )
+                if waiting[0] == "apply"
+                else tr("前の版へ入れ替えるのを待っています（AI の部品の更新中）…")
+            )
             self.button.show()
             return
         if version is None:
             self.button.hide()
             return
-        self.button.setText(f"新しい版 {version} を入れる…")
+        self.button.setText(tr("新しい版 {version} を入れる…", version=version))
         self.button.show()
 
     def _on_button(self) -> None:
@@ -1030,7 +1124,7 @@ class UpdateController(QObject):
         ``details`` は窓のときだけ添える ステータスバーに何行も並べても読めない
         """
         if manual:
-            self._inform("新しい版", "\n".join(part for part in (text, url, details) if part))
+            self._inform(tr("新しい版"), "\n".join(part for part in (text, url, details) if part))
         else:
             self._say(text, 20000)
 
@@ -1044,7 +1138,10 @@ class UpdateController(QObject):
             if mine:
                 notes.append(
                     portable_scripts_text(len(mine))
-                    + "\n手で入れ替える前に〔互換〕→〔exe の隣のスクリプトを移す…〕で移してください"
+                    + "\n"
+                    + tr(
+                        "手で入れ替える前に〔互換〕→〔exe の隣のスクリプトを移す…〕で移してください"
+                    )
                 )
         note = runtime_note(new_abi)
         if note:
@@ -1060,12 +1157,15 @@ class UpdateController(QObject):
 
         既定の答えは〔やめる〕 編集の手を動かしている最中に Enter が当たっても閉じない
         """
-        goal = "新しい版を入れます" if mode == "apply" else "前の版に戻します"
         box = QMessageBox(self._window)
-        box.setWindowTitle("再起動して入れ替える")
-        box.setText(f"AI の部品の更新が終わりました\n再起動して{goal}")
-        now = box.addButton("今すぐ再起動する", QMessageBox.ButtonRole.AcceptRole)
-        later = box.addButton("やめる", QMessageBox.ButtonRole.RejectRole)
+        box.setWindowTitle(tr("再起動して入れ替える"))
+        box.setText(
+            tr("AI の部品の更新が終わりました\n再起動して新しい版を入れます")
+            if mode == "apply"
+            else tr("AI の部品の更新が終わりました\n再起動して前の版に戻します")
+        )
+        now = box.addButton(tr("今すぐ再起動する"), QMessageBox.ButtonRole.AcceptRole)
+        later = box.addButton(tr("やめる"), QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(later)
         box.exec()
         return box.clickedButton() is now
@@ -1080,21 +1180,21 @@ class UpdateController(QObject):
         box.setText(html)
         answers: dict[object, str] = {}
         if confirm_only:
-            answers[box.addButton("戻して再起動する", QMessageBox.ButtonRole.AcceptRole)] = (
+            answers[box.addButton(tr("戻して再起動する"), QMessageBox.ButtonRole.AcceptRole)] = (
                 ANSWER_NOW
             )
-            later = box.addButton("やめる", QMessageBox.ButtonRole.RejectRole)
+            later = box.addButton(tr("やめる"), QMessageBox.ButtonRole.RejectRole)
         else:
-            answers[box.addButton("今すぐ再起動して入れる", QMessageBox.ButtonRole.AcceptRole)] = (
-                ANSWER_NOW
-            )
-            answers[box.addButton("次の起動で入れる", QMessageBox.ButtonRole.ActionRole)] = (
+            answers[
+                box.addButton(tr("今すぐ再起動して入れる"), QMessageBox.ButtonRole.AcceptRole)
+            ] = ANSWER_NOW
+            answers[box.addButton(tr("次の起動で入れる"), QMessageBox.ButtonRole.ActionRole)] = (
                 ANSWER_NEXT_START
             )
-            answers[box.addButton("この版を飛ばす", QMessageBox.ButtonRole.DestructiveRole)] = (
+            answers[box.addButton(tr("この版を飛ばす"), QMessageBox.ButtonRole.DestructiveRole)] = (
                 ANSWER_SKIP
             )
-            later = box.addButton("後で", QMessageBox.ButtonRole.RejectRole)
+            later = box.addButton(tr("後で"), QMessageBox.ButtonRole.RejectRole)
         answers[later] = ANSWER_LATER
         box.setDefaultButton(later)
         box.exec()
@@ -1126,10 +1226,12 @@ def runtime_note(new_abi: str, packs: Sequence[FeaturePack] | None = None) -> st
         installed = False
     if not installed:
         return ""
-    lead = (
-        f"この版では Python が変わる（{python_abi()} → {new_abi}）ので、入れてある字幕起こし・"
+    lead = tr(
+        "この版では Python が変わる（{current} → {new}）ので、入れてある字幕起こし・"
         "AI 連携・画面の解析の環境は入れ直しが要ります（消しはしません 入れ直すまでその機能は"
-        "使えません）"
+        "使えません）",
+        current=python_abi(),
+        new=new_abi,
     )
     found = estimate(target, packs if packs is not None else _feature_packs())
     return lead if found is None else f"{lead}\n{describe(found)}"
@@ -1153,53 +1255,70 @@ _LISTED = 10
 def move_summary(result: ScriptMove, target: Path) -> str:
     """移した結果 残した物・消せなかった物・写せなかった物は数と、どう読まれるかを言う"""
     lines = [
-        (
-            f"Sashimono.exe の隣の scripts から、{len(result.moved)} 個を {target} へ移しました"
-            "（zip を手で展開し直しても消えない置き場です 読み込みはこれまでどおり）"
+        tr(
+            "Sashimono.exe の隣の scripts から、{count} 個を {target} へ移しました"
+            "（zip を手で展開し直しても消えない置き場です 読み込みはこれまでどおり）",
+            count=len(result.moved),
+            target=target,
         )
         if result.moved
-        else "移した物はありません"
+        else tr("移した物はありません")
     ]
     lines.extend(f"  {path.as_posix()}" for path in result.moved[:_LISTED])
     if len(result.moved) > _LISTED:
-        lines.append(f"  ほか {len(result.moved) - _LISTED} 個")
+        lines.append(tr("  ほか {count} 個", count=len(result.moved) - _LISTED))
     if result.kept:
         lines.append(
-            f"移し先に同じ名前で中身の違う物があった {len(result.kept)} 個は、上書きせずに"
-            " exe の隣へ残しました 同じ名前では、前から移し先の物が読まれています（これまでと同じ）"
-            " 見比べて、要らない方を消してください"
+            tr(
+                "移し先に同じ名前で中身の違う物があった {count} 個は、上書きせずに"
+                " exe の隣へ残しました 同じ名前では、前から移し先の物が読まれています"
+                "（これまでと同じ）"
+                " 見比べて、要らない方を消してください",
+                count=len(result.kept),
+            )
         )
         lines.extend(f"  {path.as_posix()}" for path in result.kept[:_LISTED])
     if result.held:
         lines.append(
-            f"{len(result.held)} 個は、同じフォルダ（一式）に移せない物がある、または同じ名前の"
-            "モジュールが移し先にあるので、一式のまま exe の隣へ残しました"
-            "（一部だけ移すと、移した先で別のモジュールが読まれて描画が変わるため）"
+            tr(
+                "{count} 個は、同じフォルダ（一式）に移せない物がある、または同じ名前の"
+                "モジュールが移し先にあるので、一式のまま exe の隣へ残しました"
+                "（一部だけ移すと、移した先で別のモジュールが読まれて描画が変わるため）",
+                count=len(result.held),
+            )
         )
         lines.extend(f"  {path.as_posix()}" for path in result.held[:_LISTED])
     if result.left:
         lines.append(
-            f"{len(result.left)} 個は写せましたが、元を消せませんでした"
-            "（両方に在ります 読み込むのは移した方です）"
+            tr(
+                "{count} 個は写せましたが、元を消せませんでした"
+                "（両方に在ります 読み込むのは移した方です）",
+                count=len(result.left),
+            )
         )
     if result.failed:
         first, reason = result.failed[0]
         lines.append(
-            f"{len(result.failed)} 個は写せませんでした 元のまま残っています"
-            f"（{first.as_posix()}: {reason}）"
+            tr(
+                "{count} 個は写せませんでした 元のまま残っています（{path}: {reason}）",
+                count=len(result.failed),
+                path=first.as_posix(),
+                reason=reason,
+            )
         )
     return "\n".join(lines)
 
 
 def synced_scripts_text(count: int) -> str:
     """exe の隣が OneDrive などの同期フォルダの中にあるときの案内 自動では移さない理由"""
-    return (
-        f"Sashimono.exe の隣の scripts フォルダに、自分で置いた物が {count} 個あります\n"
+    return tr(
+        "Sashimono.exe の隣の scripts フォルダに、自分で置いた物が {count} 個あります\n"
         "このフォルダは OneDrive などの同期フォルダの中なので、自動では移しません"
         "（元を消すと、同期しているほかの機械からも消えます"
         " ほかの機械の %APPDATA% には写っていません）\n"
         "移すときは、それぞれの機械で〔互換〕→〔スクリプトフォルダを開く〕で開く所へ写してから、"
-        "exe の隣の物を消してください"
+        "exe の隣の物を消してください",
+        count=count,
     )
 
 
@@ -1207,9 +1326,11 @@ def portable_scripts_text(count: int) -> str:
     """exe の隣の ``scripts`` に本人の物があるときの案内 移すかを尋ねる文面と、手で入れ替える
     案内（配布のページへ送るとき）で同じ言い方にする
     """
-    return (
-        f"Sashimono.exe の隣の scripts フォルダに、自分で置いた物が {count} 個あります\n"
+    return tr(
+        "Sashimono.exe の隣の scripts フォルダに、自分で置いた物が {count} 個あります\n"
         "自動更新では新しい版へ写しますが、zip を手で展開し直してフォルダごと入れ替えると消えます\n"
-        f"{userdirs.config_root() / 'scripts'} へ移すと、どちらの更新でも消えません"
-        "（同じ名前の物があれば上書きせずに残します 移した後もこれまでどおり読み込みます）"
+        "{folder} へ移すと、どちらの更新でも消えません"
+        "（同じ名前の物があれば上書きせずに残します 移した後もこれまでどおり読み込みます）",
+        count=count,
+        folder=userdirs.config_root() / "scripts",
     )

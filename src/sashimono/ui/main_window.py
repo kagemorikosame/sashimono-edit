@@ -144,6 +144,7 @@ from sashimono.core.emphasis import (
     EmphasisStyle,
     can_emphasize,
 )
+from sashimono.core.i18n import tr, tr_later
 from sashimono.core.io import (
     LEGACY_SUFFIXES,
     SUFFIX,
@@ -371,6 +372,9 @@ PROXY_ORDER_INTERVAL_S = 1.0
 
 _PORTABLE = QKeySequence.SequenceFormat.PortableText
 
+#: メニューに持たせる、訳す前の名前の印（:meth:`MainWindow._menu`）
+_MENU_SOURCE = "sashimonoSourceTitle"
+
 #: 素材一覧のサムネイルに使う時刻（秒） 頭の 1 コマではなく少し先を使う
 #: 頭は黒からのフェードや、カメラを向ける前の揺れで、中身の分からない絵が多い
 #: 短い素材では最後の 1 枚に止まる（:meth:`Filmstrip.at`）
@@ -382,7 +386,7 @@ EXPLORER_MEASURES = "explorer_measures.json"
 EXPLORER_THUMBS = "explorer_thumbs"
 
 #: AviUtl のオブジェクトファイル
-EXO_FILTER = "AviUtl オブジェクト (*.exo *.exa *.exo2 *.exa2);;すべてのファイル (*)"
+EXO_FILTER = tr_later("AviUtl オブジェクト (*.exo *.exa *.exo2 *.exa2);;すべてのファイル (*)")
 
 _log = logging.getLogger(__name__)
 
@@ -421,20 +425,20 @@ def about_text(state_folder: str = "") -> str:
     default = userdirs.state_root()
     # 選んだフォルダの下の Sashimono 専用のフォルダ（:func:`state_root_for` と同じ決まり）
     chosen = Path(state_folder) / STATE_SUBFOLDER if state_folder else default
-    state_line = f"退避・バックアップ: {chosen}"
+    state_line = tr("退避・バックアップ: {place}", place=chosen)
     if chosen != default:
-        state_line += f"（書けないときは {default}）"
+        state_line += tr("（書けないときは {place}）", place=default)
     return "\n".join(
         (
             f"Sashimono Edit {__version__}",
             f"Python {platform.python_version()} / Qt {qVersion()} / {platform.platform()}",
             "",
-            f"設定・スクリプト・テンプレート: {userdirs.config_root()}",
+            tr("設定・スクリプト・テンプレート: {place}", place=userdirs.config_root()),
             state_line,
-            f"キャッシュ: {userdirs.cache_root()}",
+            tr("キャッシュ: {place}", place=userdirs.cache_root()),
             "",
-            f"使い方: {MANUAL_URL}",
-            f"不具合・要望: {REPORT_URL}",
+            tr("使い方: {url}", url=MANUAL_URL),
+            tr("不具合・要望: {url}", url=REPORT_URL),
         )
     )
 
@@ -463,8 +467,8 @@ def _removal_note(head: str, done: list[TrimItem], failed: list[TrimItem]) -> st
     if done:
         parts.append(f"{head}: " + describe_trim(done).replace("\n", " "))
     if failed:
-        parts.append(f"{len(failed)} 件は消せなかったので残した")
-    return " ／ ".join(parts)
+        parts.append(tr("{count} 件は消せなかったので残した", count=len(failed)))
+    return tr(" ／ ").join(parts)
 
 
 @dataclass(frozen=True, slots=True)
@@ -867,8 +871,10 @@ class MainWindow(QMainWindow):
             self._preview.setParent(None)
             self._preview.hide()
             notice = QLabel(
-                "OpenGL 4.3 を使えないため、プレビューを出せません\n"
-                "GPU のドライバを確かめてください 編集と保存はできます",
+                tr(
+                    "OpenGL 4.3 を使えないため、プレビューを出せません\n"
+                    "GPU のドライバを確かめてください 編集と保存はできます"
+                ),
                 viewer,
             )
             notice.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -879,7 +885,7 @@ class MainWindow(QMainWindow):
         themed_style(viewer, lambda: f"background-color: {Colors.VIEWER_BACKGROUND.name()};")
         self.setCentralWidget(viewer)
 
-        pool_dock = self._dock("メディア", "media")
+        pool_dock = self._dock(tr("メディア"), "media")
         pool_dock.setWidget(self._media_pool)
         pool_dock.setAllowedAreas(
             Qt.DockWidgetArea.LeftDockWidgetArea | Qt.DockWidgetArea.RightDockWidgetArea
@@ -887,7 +893,7 @@ class MainWindow(QMainWindow):
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, pool_dock)
         self._pool_dock = pool_dock
 
-        inspector_dock = self._dock("オブジェクト設定", "inspector")
+        inspector_dock = self._dock(tr("オブジェクト設定"), "inspector")
         inspector_dock.setWidget(self._inspector)
         inspector_dock.setAllowedAreas(
             Qt.DockWidgetArea.LeftDockWidgetArea | Qt.DockWidgetArea.RightDockWidgetArea
@@ -895,7 +901,7 @@ class MainWindow(QMainWindow):
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, inspector_dock)
         self.resizeDocks([pool_dock, inspector_dock], list(DOCK_WIDTHS), Qt.Orientation.Horizontal)
 
-        graph_dock = self._dock("グラフエディタ", "graph")
+        graph_dock = self._dock(tr("グラフエディタ"), "graph")
         graph_dock.setWidget(self._graph)
         graph_dock.setAllowedAreas(
             Qt.DockWidgetArea.RightDockWidgetArea | Qt.DockWidgetArea.BottomDockWidgetArea
@@ -906,7 +912,7 @@ class MainWindow(QMainWindow):
         graph_dock.hide()
         self._graph_dock = graph_dock
 
-        subtitle_dock = self._dock("字幕", "subtitles")
+        subtitle_dock = self._dock(tr("字幕"), "subtitles")
         subtitle_dock.setWidget(self._subtitles)
         subtitle_dock.setAllowedAreas(
             Qt.DockWidgetArea.LeftDockWidgetArea | Qt.DockWidgetArea.RightDockWidgetArea
@@ -921,7 +927,7 @@ class MainWindow(QMainWindow):
         self._subtitle_dock = subtitle_dock
 
         # エクスプローラー（#521）も素材を選ぶパネルなので、素材一覧と同じ所にタブで重ねる
-        explorer_dock = self._dock("エクスプローラー", "explorer")
+        explorer_dock = self._dock(tr("エクスプローラー"), "explorer")
         explorer_dock.setWidget(self._explorer)
         explorer_dock.setAllowedAreas(
             Qt.DockWidgetArea.LeftDockWidgetArea | Qt.DockWidgetArea.RightDockWidgetArea
@@ -934,7 +940,7 @@ class MainWindow(QMainWindow):
         # 初めて見せたときに中身を読み始める（:meth:`ExplorerPanel.set_active`）
         explorer_dock.visibilityChanged.connect(self._on_explorer_visible)
 
-        chat_dock = self._dock("AI アシスタント", "chat")
+        chat_dock = self._dock(tr("AI アシスタント"), "chat")
         chat_dock.setWidget(self._chat)
         chat_dock.setAllowedAreas(
             Qt.DockWidgetArea.LeftDockWidgetArea | Qt.DockWidgetArea.RightDockWidgetArea
@@ -944,7 +950,7 @@ class MainWindow(QMainWindow):
         inspector_dock.raise_()
         self._chat_dock = chat_dock
 
-        timeline_dock = self._dock("タイムライン", "timeline")
+        timeline_dock = self._dock(tr("タイムライン"), "timeline")
         self._scene_bar = SceneBar()
         self._scene_bar.set_snap(self._preferences.timeline_snap)
         self._scene_bar.snap_toggled.connect(self._set_snap)
@@ -961,7 +967,7 @@ class MainWindow(QMainWindow):
         self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, timeline_dock)
         self.resizeDocks([timeline_dock], [320], Qt.Orientation.Vertical)
 
-        self.statusBar().showMessage("素材を読み込んでください")
+        self.statusBar().showMessage(tr("素材を読み込んでください"))
         # 進み具合は右端に常駐させる 左の一時的な文言に出すと、ほかの操作の
         # 知らせに上書きされて消える
         self._background_indicator = ProgressIndicator(self)
@@ -969,7 +975,7 @@ class MainWindow(QMainWindow):
         self._small_told: str | None = None
         #: その知らせに解析の失敗を添えて、いま出している文
         self._small_shown: str | None = None
-        self._import_indicator = ProgressIndicator(self, cancel_text="取り消す")
+        self._import_indicator = ProgressIndicator(self, cancel_text=tr("取り消す"))
         cancel = self._import_indicator.cancel_button
         if cancel is not None:
             cancel.clicked.connect(self.cancel_import)
@@ -986,7 +992,7 @@ class MainWindow(QMainWindow):
         #: 人が開いている書き出しの窓 開いている間だけ持つ AI が人の書き出しの進み具合を
         #: 読むため（#352） 窓は閉じたら捨てるので、閉じた後まで持つと消えた窓を読む
         self._person_export: ExportDialog | None = None
-        self._assistant_export_indicator = ProgressIndicator(self, cancel_text="中止")
+        self._assistant_export_indicator = ProgressIndicator(self, cancel_text=tr("中止"))
         stop = self._assistant_export_indicator.cancel_button
         if stop is not None:
             stop.clicked.connect(self._assistant_export.cancel)
@@ -999,7 +1005,7 @@ class MainWindow(QMainWindow):
         self._missing_dialog: MissingMediaDialog | None = None
         #: 展開を始めたときの作品の世代（:attr:`Document.generation`）
         self._package_from = 0
-        self._package_indicator = ProgressIndicator(self, cancel_text="止める")
+        self._package_indicator = ProgressIndicator(self, cancel_text=tr("止める"))
         stop = self._package_indicator.cancel_button
         if stop is not None:
             stop.clicked.connect(self._package.cancel)
@@ -1009,7 +1015,7 @@ class MainWindow(QMainWindow):
         # AI の完成物の検査（#337）は長い作品で数分かかる 裏で走っていると分かるように出し、
         # 人がその場で止められるようにする
         self._checks = CheckJob(self)
-        self._check_indicator = ProgressIndicator(self, cancel_text="止める")
+        self._check_indicator = ProgressIndicator(self, cancel_text=tr("止める"))
         stop = self._check_indicator.cancel_button
         if stop is not None:
             stop.clicked.connect(self._checks.stop)
@@ -1051,67 +1057,108 @@ class MainWindow(QMainWindow):
         return dock
 
     def _build_menus(self) -> None:
-        file_menu = self._menu("ファイル")
-        self._add(file_menu, "新規", QKeySequence.StandardKey.New, self.new_project)
-        self._add(file_menu, "開く…", QKeySequence.StandardKey.Open, self.open_project)
-        self._add(file_menu, "持ち出し用パッケージを開く…", QKeySequence(), self.open_package)
-        self._add(file_menu, "見つからない素材を探し直す…", QKeySequence(), self.show_missing_media)
-        self._add(file_menu, "保存", QKeySequence.StandardKey.Save, self.save_project)
-        self._add(file_menu, "名前を付けて保存…", QKeySequence("Ctrl+Shift+S"), self.save_as)
+        file_menu = self._menu(tr_later("ファイル"))
+        self._add(file_menu, tr_later("新規"), QKeySequence.StandardKey.New, self.new_project)
+        self._add(file_menu, tr_later("開く…"), QKeySequence.StandardKey.Open, self.open_project)
         self._add(
-            file_menu, "バックアップのフォルダを開く", QKeySequence(), self.open_backup_folder
+            file_menu, tr_later("持ち出し用パッケージを開く…"), QKeySequence(), self.open_package
+        )
+        self._add(
+            file_menu,
+            tr_later("見つからない素材を探し直す…"),
+            QKeySequence(),
+            self.show_missing_media,
+        )
+        self._add(file_menu, tr_later("保存"), QKeySequence.StandardKey.Save, self.save_project)
+        self._add(
+            file_menu, tr_later("名前を付けて保存…"), QKeySequence("Ctrl+Shift+S"), self.save_as
+        )
+        self._add(
+            file_menu,
+            tr_later("バックアップのフォルダを開く"),
+            QKeySequence(),
+            self.open_backup_folder,
         )
         file_menu.addSeparator()
-        self._add(file_menu, "プロジェクト設定…", QKeySequence("Ctrl+Shift+P"), self.edit_settings)
-        self._add(file_menu, "置き方の方式を切り替える…", QKeySequence(), self.switch_layer_mode)
-        self._add(file_menu, "縦の作品に作り替える…", QKeySequence(), self.reframe_project)
+        self._add(
+            file_menu,
+            tr_later("プロジェクト設定…"),
+            QKeySequence("Ctrl+Shift+P"),
+            self.edit_settings,
+        )
+        self._add(
+            file_menu, tr_later("置き方の方式を切り替える…"), QKeySequence(), self.switch_layer_mode
+        )
+        self._add(
+            file_menu, tr_later("縦の作品に作り替える…"), QKeySequence(), self.reframe_project
+        )
         file_menu.addSeparator()
-        self._add(file_menu, "素材を読み込む…", QKeySequence("Ctrl+I"), self._import_dialog)
-        self._add(file_menu, "書き出し…", QKeySequence("Ctrl+E"), self.export)
-        self._add(file_menu, "持ち出し用に書き出す…", QKeySequence(), self.export_package)
+        self._add(
+            file_menu, tr_later("素材を読み込む…"), QKeySequence("Ctrl+I"), self._import_dialog
+        )
+        self._add(file_menu, tr_later("書き出し…"), QKeySequence("Ctrl+E"), self.export)
+        self._add(file_menu, tr_later("持ち出し用に書き出す…"), QKeySequence(), self.export_package)
         self._snapshot_save_action = self._add(
             # triggered の checked（偽）が保存先として渡らないよう、引数なしで呼ぶ
             file_menu,
-            "静止画を保存…",
+            tr_later("静止画を保存…"),
             QKeySequence("Ctrl+Alt+S"),
             lambda: self.save_snapshot(),
         )
         file_menu.addSeparator()
-        self._add(file_menu, "終了", QKeySequence.StandardKey.Quit, self.close)
+        self._add(file_menu, tr_later("終了"), QKeySequence.StandardKey.Quit, self.close)
 
-        edit_menu = self._menu("編集")
+        edit_menu = self._menu(tr_later("編集"))
         self._undo_action = self._add(
-            edit_menu, "元に戻す", QKeySequence.StandardKey.Undo, self.undo
+            edit_menu, tr_later("元に戻す"), QKeySequence.StandardKey.Undo, self.undo
         )
         self._redo_action = self._add(
-            edit_menu, "やり直す", QKeySequence.StandardKey.Redo, self.redo
+            edit_menu, tr_later("やり直す"), QKeySequence.StandardKey.Redo, self.redo
         )
         edit_menu.addSeparator()
         self._add(
-            edit_menu, "再生ヘッドで分割", QKeySequence("S"), self._timeline.split_at_playhead
+            edit_menu,
+            tr_later("再生ヘッドで分割"),
+            QKeySequence("S"),
+            self._timeline.split_at_playhead,
         )
-        self._add(edit_menu, "削除", QKeySequence("Del"), lambda: self._timeline.delete_selected())
         self._add(
             edit_menu,
-            "削除して詰める",
+            tr_later("削除"),
+            QKeySequence("Del"),
+            lambda: self._timeline.delete_selected(),
+        )
+        self._add(
+            edit_menu,
+            tr_later("削除して詰める"),
             QKeySequence("Shift+Del"),
             lambda: self._timeline.delete_selected(ripple=True),
         )
         edit_menu.addSeparator()
         # 字幕パネルの表の中で文字を編集しているあいだは、Qt が入力欄のほうへ
         # Ctrl+C を渡す（入力欄が標準のキーを先に取る） 文字のコピーと取り合わない
-        self._add(edit_menu, "コピー", QKeySequence.StandardKey.Copy, self._timeline.copy_selected)
-        self._add(edit_menu, "切り取り", QKeySequence.StandardKey.Cut, self._timeline.cut_selected)
         self._add(
             edit_menu,
-            "貼り付け（再生ヘッドの位置）",
+            tr_later("コピー"),
+            QKeySequence.StandardKey.Copy,
+            self._timeline.copy_selected,
+        )
+        self._add(
+            edit_menu,
+            tr_later("切り取り"),
+            QKeySequence.StandardKey.Cut,
+            self._timeline.cut_selected,
+        )
+        self._add(
+            edit_menu,
+            tr_later("貼り付け（再生ヘッドの位置）"),
             QKeySequence.StandardKey.Paste,
             self._timeline.paste_at_playhead,
         )
         # Premiere Pro と同じ割り当て 再生ヘッドから後ろを押し出して間に入れる
         insert_paste = self._add(
             edit_menu,
-            "貼り付け（挿入）",
+            tr_later("貼り付け（挿入）"),
             QKeySequence("Ctrl+Shift+V"),
             self._timeline.insert_paste_at_playhead,
         )
@@ -1121,33 +1168,44 @@ class MainWindow(QMainWindow):
         insert_paste.changed.connect(lambda: self._hold_insert_keys(insert_paste))
         self._hold_insert_keys(insert_paste)
         self._add(
-            edit_menu, "すべて選択", QKeySequence.StandardKey.SelectAll, self._timeline.select_all
+            edit_menu,
+            tr_later("すべて選択"),
+            QKeySequence.StandardKey.SelectAll,
+            self._timeline.select_all,
         )
         # Ctrl+C はクリップのコピーが使っている 絵のコピーは Alt を足して分ける
         self._snapshot_copy_action = self._add(
-            edit_menu, "静止画をコピー", QKeySequence("Ctrl+Alt+C"), self.copy_snapshot
+            edit_menu, tr_later("静止画をコピー"), QKeySequence("Ctrl+Alt+C"), self.copy_snapshot
         )
         # 書き出さずに編集の中で使う静止画（#525） 書く先は作品のフォルダの stills
         self._still_media_action = self._add(
-            edit_menu, "静止画を素材にする", QKeySequence(), lambda: self.still_to_media()
+            edit_menu, tr_later("静止画を素材にする"), QKeySequence(), lambda: self.still_to_media()
         )
         self._still_place_action = self._add(
             edit_menu,
-            "静止画をタイムラインへ置く",
+            tr_later("静止画をタイムラインへ置く"),
             QKeySequence(),
             lambda: self.still_to_media(place=True),
         )
         # 範囲を決めるのは目盛りの Shift+ドラッグ 解除は右クリックのほかにここにも置く
         # 範囲が横へスクロールして見えていなくても、書き出す前に消せるようにするため
-        self._add(edit_menu, "書き出し範囲を解除", QKeySequence(), self._timeline.clear_work_area)
+        self._add(
+            edit_menu,
+            tr_later("書き出し範囲を解除"),
+            QKeySequence(),
+            self._timeline.clear_work_area,
+        )
         edit_menu.addSeparator()
         # Ctrl+G はグラフエディタが先に使っている 今ある割り当ては変えない
         self._add(
-            edit_menu, "グループ化", QKeySequence("Ctrl+Alt+G"), self._timeline.group_selected
+            edit_menu,
+            tr_later("グループ化"),
+            QKeySequence("Ctrl+Alt+G"),
+            self._timeline.group_selected,
         )
         self._add(
             edit_menu,
-            "グループ解除",
+            tr_later("グループ解除"),
             QKeySequence("Ctrl+Alt+Shift+G"),
             self._timeline.ungroup_selected,
         )
@@ -1155,9 +1213,9 @@ class MainWindow(QMainWindow):
         # ヘッダのボタンと同じ切り替えをメニューにも置く キーボードだけで操作する人の
         # 入口で、ショートカットの設定にも載る
         for text, key, attribute in (
-            ("トラックをミュート", "Shift+M", "muted"),
-            ("トラックをソロ", "Shift+S", "solo"),
-            ("トラックをロック", "Shift+L", "locked"),
+            (tr_later("トラックをミュート"), "Shift+M", "muted"),
+            (tr_later("トラックをソロ"), "Shift+S", "solo"),
+            (tr_later("トラックをロック"), "Shift+L", "locked"),
         ):
             self._add(
                 edit_menu,
@@ -1166,122 +1224,161 @@ class MainWindow(QMainWindow):
                 functools.partial(self._toggle_track, attribute),
             )
 
-        object_menu = self._menu("オブジェクト")
-        self._add(object_menu, "テキストを追加", QKeySequence("Ctrl+T"), self.add_text)
-        self._add(object_menu, "図形を追加", QKeySequence("Ctrl+Shift+T"), self.add_shape)
-        self._add(object_menu, "場面切り替えを追加", QKeySequence(), self.add_transition)
-        self._add(object_menu, "フィルタを追加", QKeySequence(), self.add_filter)
+        object_menu = self._menu(tr_later("オブジェクト"))
+        self._add(object_menu, tr_later("テキストを追加"), QKeySequence("Ctrl+T"), self.add_text)
+        self._add(object_menu, tr_later("図形を追加"), QKeySequence("Ctrl+Shift+T"), self.add_shape)
+        self._add(object_menu, tr_later("場面切り替えを追加"), QKeySequence(), self.add_transition)
+        self._add(object_menu, tr_later("フィルタを追加"), QKeySequence(), self.add_filter)
         object_menu.addSeparator()
         # クリップを選んでいなくても整理できる入口 設定パネルの〔プリセット…〕はクリップを
         # 選ばないと出ず、〔追加〕→〔エイリアス〕は空いた所の右クリックにしか無い
-        self._add(object_menu, "プリセットとエイリアス…", QKeySequence(), self.show_library)
-
-        scene_menu = self._menu("シーン")
-        self._add(scene_menu, "新しいシーン…", QKeySequence("Ctrl+Alt+N"), self._ask_new_scene)
-        self._add(scene_menu, "シーンを置く…", QKeySequence("Ctrl+Alt+P"), self._ask_place_scene)
-        scene_menu.addSeparator()
-        self._add(scene_menu, "シーンの名前を変更…", QKeySequence(), self._ask_rename_scene)
-        self._add(scene_menu, "シーンを削除", QKeySequence(), self.remove_active_scene)
-        scene_menu.addSeparator()
         self._add(
-            scene_menu, "メインに戻る", QKeySequence("Ctrl+Alt+M"), lambda: self.open_scene(None)
+            object_menu, tr_later("プリセットとエイリアス…"), QKeySequence(), self.show_library
         )
 
-        subtitle_menu = self._menu("字幕")
-        self._add(subtitle_menu, "字幕パネル", QKeySequence("Ctrl+Shift+U"), self.show_subtitles)
+        scene_menu = self._menu(tr_later("シーン"))
+        self._add(
+            scene_menu, tr_later("新しいシーン…"), QKeySequence("Ctrl+Alt+N"), self._ask_new_scene
+        )
+        self._add(
+            scene_menu, tr_later("シーンを置く…"), QKeySequence("Ctrl+Alt+P"), self._ask_place_scene
+        )
+        scene_menu.addSeparator()
+        self._add(
+            scene_menu, tr_later("シーンの名前を変更…"), QKeySequence(), self._ask_rename_scene
+        )
+        self._add(scene_menu, tr_later("シーンを削除"), QKeySequence(), self.remove_active_scene)
+        scene_menu.addSeparator()
+        self._add(
+            scene_menu,
+            tr_later("メインに戻る"),
+            QKeySequence("Ctrl+Alt+M"),
+            lambda: self.open_scene(None),
+        )
+
+        subtitle_menu = self._menu(tr_later("字幕"))
+        self._add(
+            subtitle_menu, tr_later("字幕パネル"), QKeySequence("Ctrl+Shift+U"), self.show_subtitles
+        )
         subtitle_menu.addSeparator()
-        self._add(subtitle_menu, "起こす…", QKeySequence("Ctrl+U"), self.transcribe)
-        self._add(subtitle_menu, "整形…", QKeySequence("Ctrl+Shift+F"), self._subtitles.clean)
+        self._add(subtitle_menu, tr_later("起こす…"), QKeySequence("Ctrl+U"), self.transcribe)
+        self._add(
+            subtitle_menu, tr_later("整形…"), QKeySequence("Ctrl+Shift+F"), self._subtitles.clean
+        )
         self._add(
             subtitle_menu,
-            "無音カット…",
+            tr_later("無音カット…"),
             QKeySequence("Ctrl+Shift+J"),
             self._subtitles.jet_cut,
         )
         # ナレーション（#335） 台本から声と字幕を作って置く 2026-10-20 利用者の決定で人の入口を
         # 足した AI の generate_narration と同じ処理を通す
-        self._add(subtitle_menu, "ナレーションを作る…", QKeySequence(), self.create_narration)
+        self._add(
+            subtitle_menu, tr_later("ナレーションを作る…"), QKeySequence(), self.create_narration
+        )
         subtitle_menu.addSeparator()
-        self._add(subtitle_menu, "焼き込み", QKeySequence(), self._subtitles.burn)
-        self._add(subtitle_menu, "書き出し…", QKeySequence(), self._subtitles.export_file)
+        self._add(subtitle_menu, tr_later("焼き込み"), QKeySequence(), self._subtitles.burn)
+        self._add(subtitle_menu, tr_later("書き出し…"), QKeySequence(), self._subtitles.export_file)
 
-        compat_menu = self._menu("互換")
+        compat_menu = self._menu(tr_later("互換"))
         self._add(
             compat_menu,
-            "オブジェクトを読み込む…",
+            tr_later("オブジェクトを読み込む…"),
             QKeySequence("Ctrl+Shift+O"),
             self.import_exo,
         )
         self._add(
             compat_menu,
-            "テンプレート…",
+            tr_later("テンプレート…"),
             QKeySequence("Ctrl+Shift+D"),
             self.show_templates,
         )
         compat_menu.addSeparator()
-        self._add(compat_menu, "スクリプトを読み直す", QKeySequence(), self.rescan_scripts)
-        self._add(compat_menu, "スクリプトフォルダを開く", QKeySequence(), self.open_script_folder)
+        self._add(
+            compat_menu, tr_later("スクリプトを読み直す"), QKeySequence(), self.rescan_scripts
+        )
         self._add(
             compat_menu,
-            "exe の隣のスクリプトを移す…",
+            tr_later("スクリプトフォルダを開く"),
+            QKeySequence(),
+            self.open_script_folder,
+        )
+        self._add(
+            compat_menu,
+            tr_later("exe の隣のスクリプトを移す…"),
             QKeySequence(),
             lambda: self._updates.offer_script_move(manual=True),
         )
-        self._add(compat_menu, "互換性レポート…", QKeySequence(), self.show_compatibility)
+        self._add(compat_menu, tr_later("互換性レポート…"), QKeySequence(), self.show_compatibility)
 
         ai_menu = self._menu("AI")
-        self._add(ai_menu, "アシスタント", QKeySequence("Ctrl+Shift+A"), self.show_chat)
+        self._add(ai_menu, tr_later("アシスタント"), QKeySequence("Ctrl+Shift+A"), self.show_chat)
 
-        view_menu = self._menu("表示")
-        self._add(
-            view_menu, "拡大", QKeySequence.StandardKey.ZoomIn, lambda: self._timeline.zoom(1.25)
-        )
-        self._add(
-            view_menu, "縮小", QKeySequence.StandardKey.ZoomOut, lambda: self._timeline.zoom(0.8)
-        )
-        self._add(view_menu, "全体を表示", QKeySequence("Shift+Z"), self._timeline.zoom_to_fit)
+        view_menu = self._menu(tr_later("表示"))
         self._add(
             view_menu,
-            "グラフエディタ",
+            tr_later("拡大"),
+            QKeySequence.StandardKey.ZoomIn,
+            lambda: self._timeline.zoom(1.25),
+        )
+        self._add(
+            view_menu,
+            tr_later("縮小"),
+            QKeySequence.StandardKey.ZoomOut,
+            lambda: self._timeline.zoom(0.8),
+        )
+        self._add(
+            view_menu, tr_later("全体を表示"), QKeySequence("Shift+Z"), self._timeline.zoom_to_fit
+        )
+        self._add(
+            view_menu,
+            tr_later("グラフエディタ"),
             QKeySequence("Ctrl+G"),
             lambda: self._graph_dock.setVisible(not self._graph_dock.isVisible()),
         )
-        self._add(view_menu, "エクスプローラー", QKeySequence(), self.show_explorer)
+        self._add(view_menu, tr_later("エクスプローラー"), QKeySequence(), self.show_explorer)
         view_menu.addSeparator()
         self._add(
             view_menu,
-            "トラックを高く",
+            tr_later("トラックを高く"),
             QKeySequence("Ctrl+Shift+Up"),
             lambda: self._timeline.adjust_track_heights(HEIGHT_STEP),
         )
         self._add(
             view_menu,
-            "トラックを低く",
+            tr_later("トラックを低く"),
             QKeySequence("Ctrl+Shift+Down"),
             lambda: self._timeline.adjust_track_heights(-HEIGHT_STEP),
         )
         self._add(
-            view_menu, "トラックの高さを戻す", QKeySequence(), self._timeline.reset_track_heights
+            view_menu,
+            tr_later("トラックの高さを戻す"),
+            QKeySequence(),
+            self._timeline.reset_track_heights,
         )
         view_menu.addSeparator()
-        self._add(view_menu, "画面配置を初期に戻す", QKeySequence(), self.reset_layout)
-        self._add(view_menu, "ショートカットの設定…", QKeySequence(), self.customize_shortcuts)
-        self._add(view_menu, "設定…", QKeySequence(), self.edit_preferences)
+        self._add(view_menu, tr_later("画面配置を初期に戻す"), QKeySequence(), self.reset_layout)
+        self._add(
+            view_menu, tr_later("ショートカットの設定…"), QKeySequence(), self.customize_shortcuts
+        )
+        self._add(view_menu, tr_later("設定…"), QKeySequence(), self.edit_preferences)
 
-        playback_menu = self._menu("再生")
-        self._add(playback_menu, "再生 / 停止", QKeySequence("Space"), self._playback.toggle)
+        playback_menu = self._menu(tr_later("再生"))
+        self._add(
+            playback_menu, tr_later("再生 / 停止"), QKeySequence("Space"), self._playback.toggle
+        )
 
         # ソフトの中から受け口へ辿れるようにする 辿れないと、困った人は検索で
         # 別の場所（古い配布先や無関係の掲示板）に書き、こちらには届かない
-        help_menu = self._menu("ヘルプ")
-        self._add(help_menu, "使い方", QKeySequence("F1"), self.open_manual)
-        self._add(help_menu, "不具合・要望を送る", QKeySequence(), self.open_report_page)
-        self._add(help_menu, "診断情報を作る…", QKeySequence(), self.create_diagnostics)
+        help_menu = self._menu(tr_later("ヘルプ"))
+        self._add(help_menu, tr_later("使い方"), QKeySequence("F1"), self.open_manual)
+        self._add(help_menu, tr_later("不具合・要望を送る"), QKeySequence(), self.open_report_page)
+        self._add(help_menu, tr_later("診断情報を作る…"), QKeySequence(), self.create_diagnostics)
         help_menu.addSeparator()
-        self._add(help_menu, "更新を確かめる…", QKeySequence(), self._updates.check_now)
-        self._add(help_menu, "前の版に戻す…", QKeySequence(), self._updates.roll_back)
+        self._add(help_menu, tr_later("更新を確かめる…"), QKeySequence(), self._updates.check_now)
+        self._add(help_menu, tr_later("前の版に戻す…"), QKeySequence(), self._updates.roll_back)
         help_menu.addSeparator()
-        self._add(help_menu, "バージョン情報…", QKeySequence(), self.show_about)
+        self._add(help_menu, tr_later("バージョン情報…"), QKeySequence(), self.show_about)
 
         self._update_history_actions()
 
@@ -1292,13 +1389,17 @@ class MainWindow(QMainWindow):
         shortcut: QKeySequence | QKeySequence.StandardKey,
         slot: Callable[[], object],
     ) -> QAction:
-        action = QAction(text, self)
+        """``text`` は日本語の元の文 表示だけを今の言語にする"""
+        action = QAction(tr(text), self)
         action.setShortcut(shortcut)
         action.triggered.connect(slot)
         menu.addAction(action)
         # 名前は作った時点の表示で決める 「元に戻す: 分割」のように表示が
         # あとから変わる項目があり、そちらで引くと保存した割り当てが外れる
-        self._actions[f"{menu.title()}/{text}"] = (action, action.shortcut().toString(_PORTABLE))
+        # 名前は訳す前の日本語で持つ 表示の言語で名前が変わると、言語を切り替えただけで保存した
+        # 割り当てが外れ、操作の台帳（ai/ledger.py）とも照らせなくなる
+        title = str(menu.property(_MENU_SOURCE) or menu.title())
+        self._actions[f"{title}/{text}"] = (action, action.shortcut().toString(_PORTABLE))
         return action
 
     def _hold_insert_keys(self, action: QAction) -> None:
@@ -1333,7 +1434,9 @@ class MainWindow(QMainWindow):
         try:
             ShortcutStore().save(overrides)
         except OSError as exc:
-            self.statusBar().showMessage(f"ショートカットを保存できなかった: {exc}", 5000)
+            self.statusBar().showMessage(
+                tr("ショートカットを保存できなかった: {error}", error=exc), 5000
+            )
 
     def edit_preferences(self) -> None:
         """本人の好みの設定を変える"""
@@ -1403,7 +1506,7 @@ class MainWindow(QMainWindow):
         try:
             PreferenceStore().save(preferences)
         except OSError as exc:
-            self.statusBar().showMessage(f"設定を保存できなかった: {exc}", 5000)
+            self.statusBar().showMessage(tr("設定を保存できなかった: {error}", error=exc), 5000)
         # 更新の 3 つの設定のどれを、どちらの向きに切り替えても、待っている版と次の起動の
         # 予約を今の好みにそろえる 決まりは起動の頭と同じ（update.flow.reconcile）
         self._updates.apply_preferences(preferences)
@@ -1501,7 +1604,7 @@ class MainWindow(QMainWindow):
             # 上限に収まりきらない分は、次の上書き保存のときの片付け（消した物を知らせる）に任せる
             failed: list[TrimItem] = []
             done = discard_items(approved_trim, failed=failed)
-            note = _removal_note("確かめた物を片付けた", done, failed)
+            note = _removal_note(tr("確かめた物を片付けた"), done, failed)
             if note:
                 self.statusBar().showMessage(note, 15000)
 
@@ -1572,9 +1675,11 @@ class MainWindow(QMainWindow):
         try:
             return RecoverySession(default)
         except (OSError, RuntimeError) as exc:
-            self._state_fallback_message = (
-                f"退避の置き場 {default} にも書けないので、この起動では退避できません（{exc}）"
-                " こまめに保存してください"
+            self._state_fallback_message = tr(
+                "退避の置き場 {place} にも書けないので、この起動では退避できません（{error}）"
+                " こまめに保存してください",
+                place=default,
+                error=exc,
             )
             self.statusBar().showMessage(self._state_fallback_message, 30000)
             return UnavailableRecovery(str(exc))
@@ -1599,8 +1704,11 @@ class MainWindow(QMainWindow):
         何もしていないのに窓が割り込むと何の話か分からないため 置き場の設定はそのまま残し、
         次の起動でまた選んだ置き場を試す（ドライブを挿し直せば戻る）
         """
-        self._state_fallback_message = (
-            f"退避とバックアップの置き場 {root} に書けないので、{used} を使います（{exc}）"
+        self._state_fallback_message = tr(
+            "退避とバックアップの置き場 {place} に書けないので、{used} を使います（{error}）",
+            place=root,
+            used=used,
+            error=exc,
         )
         self.statusBar().showMessage(self._state_fallback_message, 15000)
 
@@ -1636,8 +1744,11 @@ class MainWindow(QMainWindow):
             # あるので、残った退避は次の起動で復元を勧められる 例外を上げると設定の反映が
             # 途中で止まり、後の片付けと知らせが走らない 黙らずに知らせる
             self.statusBar().showMessage(
-                f"前の置き場 {previous_root} の退避を消せなかった"
-                f"（次の起動で復元を勧めます）: {exc}",
+                tr(
+                    "前の置き場 {place} の退避を消せなかった（次の起動で復元を勧めます）: {error}",
+                    place=previous_root,
+                    error=exc,
+                ),
                 15000,
             )
 
@@ -1670,9 +1781,11 @@ class MainWindow(QMainWindow):
 
     def _menu(self, title: str) -> QMenu:
         """メニューを 1 つ作る ``addMenu`` は None を返しうるので、ここで確定させる"""
-        menu = self.menuBar().addMenu(title)
+        menu = self.menuBar().addMenu(tr(title))
         if menu is None:  # pragma: no cover - Qt が None を返すのは異常系のみ
             raise RuntimeError(f"メニューを作れない: {title}")
+        # 訳す前の名前を持たせる ショートカットの名前は日本語の元の文で引く（:meth:`_add`）
+        menu.setProperty(_MENU_SOURCE, title)
         return menu
 
     def _connect(self) -> None:
@@ -1901,7 +2014,7 @@ class MainWindow(QMainWindow):
     def open_scene(self, scene_id: SceneId | None) -> None:
         """編集するシーンを切り替える ``None`` ならメイン"""
         if scene_id is not None and self._document.project.find_scene(scene_id) is None:
-            self.statusBar().showMessage("そのシーンは見つかりません", 4000)
+            self.statusBar().showMessage(tr("そのシーンは見つかりません"), 4000)
             return
         if scene_id == self._active_scene:
             return
@@ -1936,7 +2049,7 @@ class MainWindow(QMainWindow):
         """開いているシーンを消してメインへ戻る どこかに置かれていれば断られる"""
         target = self._active_scene
         if target is None:
-            self.statusBar().showMessage("メインは消せません", 4000)
+            self.statusBar().showMessage(tr("メインは消せません"), 4000)
             return
         try:
             self._document.execute(RemoveScene(target), by=Author.PERSON)
@@ -1959,17 +2072,19 @@ class MainWindow(QMainWindow):
     def _ask_new_scene(self) -> None:
         count = len(self._document.project.scenes) + 1
         name, accepted = QInputDialog.getText(
-            self, "新しいシーン", "シーンの名前", text=f"シーン {count}"
+            self, tr("新しいシーン"), tr("シーンの名前"), text=tr("シーン {count}", count=count)
         )
         if accepted:
             self.create_scene(name)
 
     def _ask_rename_scene(self) -> None:
         if self._active_scene is None:
-            self.statusBar().showMessage("メインの名前は変えられません", 4000)
+            self.statusBar().showMessage(tr("メインの名前は変えられません"), 4000)
             return
         scene = self._document.project.require_scene(self._active_scene)
-        name, accepted = QInputDialog.getText(self, "シーンの名前", "新しい名前", text=scene.name)
+        name, accepted = QInputDialog.getText(
+            self, tr("シーンの名前"), tr("新しい名前"), text=scene.name
+        )
         if accepted:
             self.rename_active_scene(name)
 
@@ -1978,13 +2093,15 @@ class MainWindow(QMainWindow):
         choices = [s for s in self._document.project.scenes if s.id != self._active_scene]
         if not choices:
             self.statusBar().showMessage(
-                "置けるシーンがありません（先にシーンを作ってください）", 5000
+                tr("置けるシーンがありません（先にシーンを作ってください）"), 5000
             )
             return
         # 同じ名前のシーンがあると、名前から引き直したときに先頭のものを選んでしまう
         # 番号を付けて、選んだ行の位置でシーンを決める
         names = [f"{index}. {scene.name}" for index, scene in enumerate(choices, start=1)]
-        name, accepted = QInputDialog.getItem(self, "シーンを置く", "置くシーン", names, 0, False)
+        name, accepted = QInputDialog.getItem(
+            self, tr("シーンを置く"), tr("置くシーン"), names, 0, False
+        )
         if accepted and name in names:
             self.place_scene(choices[names.index(name)].id)
 
@@ -2061,9 +2178,13 @@ class MainWindow(QMainWindow):
         self._undo_action.setEnabled(self._document.can_undo)
         self._redo_action.setEnabled(self._document.can_redo)
         undo_label = self._document.undo_label
-        self._undo_action.setText(f"元に戻す: {undo_label}" if undo_label else "元に戻す")
+        self._undo_action.setText(
+            tr("元に戻す: {label}", label=undo_label) if undo_label else tr("元に戻す")
+        )
         redo_label = self._document.redo_label
-        self._redo_action.setText(f"やり直す: {redo_label}" if redo_label else "やり直す")
+        self._redo_action.setText(
+            tr("やり直す: {label}", label=redo_label) if redo_label else tr("やり直す")
+        )
 
     @property
     def is_modified(self) -> bool:
@@ -2074,7 +2195,9 @@ class MainWindow(QMainWindow):
 
     def _toggle_track(self, attribute: str) -> None:
         if not self._timeline.toggle_selected_track(attribute):
-            self.statusBar().showMessage("先にクリップを選んでください（そのトラックが対象）", 4000)
+            self.statusBar().showMessage(
+                tr("先にクリップを選んでください（そのトラックが対象）"), 4000
+            )
 
     def _update_title(self) -> None:
         name = self._path.name if self._path is not None else self._document.project.name
@@ -2086,7 +2209,7 @@ class MainWindow(QMainWindow):
     def _import_dialog(self) -> None:
         from sashimono.ui.media_pool import MEDIA_FILTER
 
-        names, _ = QFileDialog.getOpenFileNames(self, "素材を読み込む", "", MEDIA_FILTER)
+        names, _ = QFileDialog.getOpenFileNames(self, tr("素材を読み込む"), "", MEDIA_FILTER)
         if names:
             self.import_media([Path(name) for name in names])
 
@@ -2129,7 +2252,7 @@ class MainWindow(QMainWindow):
         どこまで入ったのかを一覧で確かめ直すことになるため
         """
         if self._drop_imports():
-            self.statusBar().showMessage("素材の読み込みを取り消した", 4000)
+            self.statusBar().showMessage(tr("素材の読み込みを取り消した"), 4000)
 
     def _drop_imports(self) -> bool:
         """走っている読み込みと待っている読み込みを捨てる 捨てた物があれば真
@@ -2162,7 +2285,7 @@ class MainWindow(QMainWindow):
             self._left_paths.add(str(self._path))
         if self._drop_imports():
             self.statusBar().showMessage(
-                "プロジェクトを切り替えたので、素材の読み込みを取り消した", 5000
+                tr("プロジェクトを切り替えたので、素材の読み込みを取り消した"), 5000
             )
         if self._media_search is not None:
             # 探す窓は閉じても使い回す 前の作品の答えを捨てないと、新しい作品の画面に前の
@@ -2259,7 +2382,9 @@ class MainWindow(QMainWindow):
             return
         media = self._document.project.require_media(media_id)
         note = self._remember_outside(media, defaults)
-        self.statusBar().showMessage(f"{media.name} の置き方を素材の既定にした{note}", 6000)
+        self.statusBar().showMessage(
+            tr("{name} の置き方を素材の既定にした{note}", name=media.name, note=note), 6000
+        )
 
     def clear_media_defaults(self, media_id: MediaId) -> None:
         """素材の既定を消す（#524 素材一覧の右クリック） 設定が入っていれば本人の置き場からも"""
@@ -2269,7 +2394,9 @@ class MainWindow(QMainWindow):
         if media.defaults is not None and not self.execute(SetMediaDefaults(media_id, None)):
             return
         note = self._remember_outside(media, None)
-        self.statusBar().showMessage(f"{media.name} の既定を消した{note}", 6000)
+        self.statusBar().showMessage(
+            tr("{name} の既定を消した{note}", name=media.name, note=note), 6000
+        )
 
     def _remember_outside(self, media: MediaItem, defaults: MediaDefaults | None) -> str:
         """本人の置き場（作品の外）に既定を覚えるか忘れる ステータスバーに添える文を返す
@@ -2280,12 +2407,16 @@ class MainWindow(QMainWindow):
             return ""
         key = fingerprint(media.path)
         if key is None:
-            return "（素材のファイルを読めないので、ほかの作品には覚えていない）"
+            return tr("（素材のファイルを読めないので、ほかの作品には覚えていない）")
         try:
             self._media_memory.remember(key, media.name, defaults)
         except OSError as exc:
-            return f"（ほかの作品の分は覚えられなかった: {exc}）"
-        return "（ほかの作品でも使う）" if defaults is not None else "（ほかの作品の分も消した）"
+            return tr("（ほかの作品の分は覚えられなかった: {error}）", error=exc)
+        return (
+            tr("（ほかの作品でも使う）")
+            if defaults is not None
+            else tr("（ほかの作品の分も消した）")
+        )
 
     def _show_import_progress(self) -> None:
         batch = self._import
@@ -2384,18 +2515,22 @@ class MainWindow(QMainWindow):
             # 1 つの知らせにまとめる 続けて出すと、件数か失敗の訳が合わせ方を上書きする
             # 失敗の訳は後ろへ置く パスと理由が長く、前に置くと合わせ方が画面の外へ押し出される
             self._show_small(
-                f"{small} {failures[0]}" if failures else f"{batch.total} 件を読み込んだ {small}"
+                f"{small} {failures[0]}"
+                if failures
+                else tr("{count} 件を読み込んだ {note}", count=batch.total, note=small)
             )
         elif failures:
             self.statusBar().showMessage(failures[0], 5000)
         elif pool_only and commands:
-            self.statusBar().showMessage(f"{batch.total} 件を素材一覧へ読み込んだ", 3000)
+            self.statusBar().showMessage(
+                tr("{count} 件を素材一覧へ読み込んだ", count=batch.total), 3000
+            )
         elif lost and commands:
             self.statusBar().showMessage(
-                "落とした先のシーンが無くなったので、素材を一覧へ入れるだけにした", 5000
+                tr("落とした先のシーンが無くなったので、素材を一覧へ入れるだけにした"), 5000
             )
         elif commands:
-            self.statusBar().showMessage(f"{batch.total} 件を読み込んだ", 3000)
+            self.statusBar().showMessage(tr("{count} 件を読み込んだ", count=batch.total), 3000)
         self._notice_hdr(loaded)
 
     def _notice_hdr(self, loaded: list[MediaItem]) -> None:
@@ -2753,7 +2888,7 @@ class MainWindow(QMainWindow):
         try:
             PreferenceStore().save(self._preferences)
         except OSError as exc:
-            self.statusBar().showMessage(f"設定を保存できなかった: {exc}", 5000)
+            self.statusBar().showMessage(tr("設定を保存できなかった: {error}", error=exc), 5000)
 
     def _remember_external_client(self, name: str, stamp: str) -> None:
         """外の AI の接続の窓で「次からも許す」と答えた 設定の「許した外の AI」に覚える（#561）
@@ -2767,8 +2902,11 @@ class MainWindow(QMainWindow):
             # 帳面も上限で止めるので通常は来ない 越えて書くと、次の起動で読み込みが先頭の分だけを
             # 残し、許したはずの名乗りを黙って忘れる（PR #568 の指摘）
             self.statusBar().showMessage(
-                f"許した外の AI が上限の {EXTERNAL_CLIENTS_LIMIT} に達したので、"
-                f"{name} は覚えません",
+                tr(
+                    "許した外の AI が上限の {limit} に達したので、{name} は覚えません",
+                    limit=EXTERNAL_CLIENTS_LIMIT,
+                    name=name,
+                ),
                 8000,
             )
             return
@@ -2817,9 +2955,9 @@ class MainWindow(QMainWindow):
                 continue
             share = placed_small(self.view_project, command.clip)
             if share is not None:
-                return (
-                    f"{small_note(share)} 画面いっぱいにするには、クリップを選んで"
-                    "設定パネルの〔画面に合わせる〕"
+                return tr(
+                    "{note} 画面いっぱいにするには、クリップを選んで設定パネルの〔画面に合わせる〕",
+                    note=small_note(share),
                 )
         return None
 
@@ -3160,7 +3298,7 @@ class MainWindow(QMainWindow):
         """
         if not self._preview.align_selected(anchor):
             self.statusBar().showMessage(
-                "再生位置にこのクリップが映っていないので揃えられません", 4000
+                tr("再生位置にこのクリップが映っていないので揃えられません"), 4000
             )
 
     def _show_curve(self, path: ParamPath) -> None:
@@ -3285,8 +3423,8 @@ class MainWindow(QMainWindow):
             return True
         answer = QMessageBox.question(
             self,
-            "保存していない変更",
-            "変更を保存しますか",
+            tr("保存していない変更"),
+            tr("変更を保存しますか"),
             QMessageBox.StandardButton.Save
             | QMessageBox.StandardButton.Discard
             | QMessageBox.StandardButton.Cancel,
@@ -3302,7 +3440,10 @@ class MainWindow(QMainWindow):
         # 改名前の版で保存したもの（旧い拡張子）も開けるようにしておく
         patterns = " ".join(f"*{s}" for s in (SUFFIX, *LEGACY_SUFFIXES))
         name, _ = QFileDialog.getOpenFileName(
-            self, "プロジェクトを開く", "", f"Sashimono Edit プロジェクト ({patterns})"
+            self,
+            tr("プロジェクトを開く"),
+            "",
+            tr("Sashimono Edit プロジェクト ({patterns})", patterns=patterns),
         )
         if not name:
             return
@@ -3311,14 +3452,14 @@ class MainWindow(QMainWindow):
         try:
             restore_unplaced(Path(name))
         except OSError as exc:
-            QMessageBox.warning(self, "開けない", str(exc))
+            QMessageBox.warning(self, tr("開けない"), str(exc))
             return
         try:
             project = load_project(
                 Path(name), relative_first=self._preferences.media_relative_first
             )
         except ProjectFileError as exc:
-            QMessageBox.warning(self, "開けない", str(exc))
+            QMessageBox.warning(self, tr("開けない"), str(exc))
             return
         if not self._claim(Path(name)):
             return
@@ -3364,7 +3505,7 @@ class MainWindow(QMainWindow):
                 self._missing_dialog.hide()
             if not only_if_missing:
                 QMessageBox.information(
-                    self, "見つからない素材", "素材のファイルはどれも見つかっています"
+                    self, tr("見つからない素材"), tr("素材のファイルはどれも見つかっています")
                 )
             return
         if self._missing_dialog is None:
@@ -3380,22 +3521,29 @@ class MainWindow(QMainWindow):
         plan = plan_relink(self._document.project, media_id, chosen)
         if not plan.readable:
             # 読めないファイルは尋ねずに断る 付け替えても絵も音も出ない
-            return f"付け替えませんでした {plan.concern}"
+            return tr("付け替えませんでした {reason}", reason=plan.concern)
         if plan.concern is not None:
             answer = QMessageBox.question(
                 self._missing_dialog or self,
-                "見つからない素材",
-                f"選んだファイルは作品の覚えている素材と違うようです\n{plan.concern}\n\n"
-                "それでも付け替えますか（クリップの時刻が別の絵を指すことがあります）",
+                tr("見つからない素材"),
+                tr(
+                    "選んだファイルは作品の覚えている素材と違うようです\n{reason}\n\n"
+                    "それでも付け替えますか（クリップの時刻が別の絵を指すことがあります）",
+                    reason=plan.concern,
+                ),
             )
             if answer != QMessageBox.StandardButton.Yes:
-                return "付け替えませんでした"
+                return tr("付け替えませんでした")
         if not self.execute(RelinkMedia(plan.changes)):
-            return "付け替えられませんでした"
-        text = f"{len(plan.changes)} 本を付け替えました"
+            return tr("付け替えられませんでした")
+        text = tr("{count} 本を付け替えました", count=len(plan.changes))
         if plan.skipped:
-            text += "\n同じ名前でも違う素材に見えたので付け替えなかった物: " + "、".join(
-                f"{name}（{reason}）" for name, reason in plan.skipped
+            text += tr(
+                "\n同じ名前でも違う素材に見えたので付け替えなかった物: {names}",
+                names=tr("、").join(
+                    tr("{name}（{reason}）", name=name, reason=reason)
+                    for name, reason in plan.skipped
+                ),
             )
         return text
 
@@ -3424,9 +3572,11 @@ class MainWindow(QMainWindow):
         try:
             note = self._write_project_file(self._path)
         except OSError as exc:
-            QMessageBox.warning(self, "保存できない", f"{self._path}\n{exc}")
+            QMessageBox.warning(self, tr("保存できない"), f"{self._path}\n{exc}")
             return False
-        self.statusBar().showMessage(f"保存した: {self._path}{note}", 5000 if note else 3000)
+        self.statusBar().showMessage(
+            tr("保存した: {path}{note}", path=self._path, note=note), 5000 if note else 3000
+        )
         return True
 
     def _write_project_file(self, path: Path, *, expect: Expected | None = None) -> str:
@@ -3448,7 +3598,9 @@ class MainWindow(QMainWindow):
             save_project(self._document.project, path, expect=approved)
             note = self._back_up_before(path, approved.kept[-1]) if approved.kept else ""
             if approved.kept:
-                note += f"（置き換える前の作品は {approved.kept[-1].name} として残した）"
+                note += tr(
+                    "（置き換える前の作品は {name} として残した）", name=approved.kept[-1].name
+                )
         self._mark_saved()
         self._update_title()
         return note
@@ -3463,7 +3615,7 @@ class MainWindow(QMainWindow):
         except OSError as exc:
             # 控えが取れなくても保存は止めない 止めると、控えのために
             # いまの作業のほうを失う
-            return f"（バックアップは作れなかった: {exc}）"
+            return tr("（バックアップは作れなかった: {error}）", error=exc)
 
     def _back_up(self, target: Path, source: Path | None = None) -> str:
         """上書きする前の中身を、設定の置き場と世代数で控える 知らせる言葉を返す（無ければ空）
@@ -3489,9 +3641,14 @@ class MainWindow(QMainWindow):
             if root == default:
                 raise
             backup_before_save(target, default, keep=keep, most=1, failed=stuck, source=source)
-            note = f"（{root} に書けないので、バックアップは既定の置き場 {default} へ: {exc}）"
+            note = tr(
+                "（{place} に書けないので、バックアップは既定の置き場 {default} へ: {error}）",
+                place=root,
+                default=default,
+                error=exc,
+            )
         if stuck:
-            note += f"（古いバックアップ {len(stuck)} 本は消せなかったので残した）"
+            note += tr("（古いバックアップ {count} 本は消せなかったので残した）", count=len(stuck))
         # 控えを足したぶん上限を超えうる 超えたら古い物から片付けて、何を消したかを添える
         trimmed = self._trim_state()
         return f"{note}（{trimmed}）" if trimmed else note
@@ -3499,7 +3656,10 @@ class MainWindow(QMainWindow):
     def save_as(self) -> bool:
         suggested = self._path or Path(f"{self._document.project.name}{SUFFIX}")
         name, _ = QFileDialog.getSaveFileName(
-            self, "名前を付けて保存", str(suggested), f"Sashimono Edit プロジェクト (*{SUFFIX})"
+            self,
+            tr("名前を付けて保存"),
+            str(suggested),
+            tr("Sashimono Edit プロジェクト ({patterns})", patterns=f"*{SUFFIX}"),
         )
         if not name:
             return False
@@ -3538,9 +3698,12 @@ class MainWindow(QMainWindow):
         if others_holding(folder) and self._confirm_unsaved:
             answer = QMessageBox.warning(
                 self,
-                "別の窓で開いています",
-                f"{path.name} は別の Sashimono の窓で開かれています\n"
-                "両方で保存すると、あとから保存した方の内容だけが残ります",
+                tr("別の窓で開いています"),
+                tr(
+                    "{name} は別の Sashimono の窓で開かれています\n"
+                    "両方で保存すると、あとから保存した方の内容だけが残ります",
+                    name=path.name,
+                ),
                 QMessageBox.StandardButton.Open | QMessageBox.StandardButton.Cancel,
                 QMessageBox.StandardButton.Cancel,
             )
@@ -3560,7 +3723,9 @@ class MainWindow(QMainWindow):
     def open_backup_folder(self) -> None:
         """控えは %LOCALAPPDATA% の奥にあり、場所を知らないと辿り着けない"""
         if self._path is None:
-            self.statusBar().showMessage("まだ保存していないので、バックアップはありません", 5000)
+            self.statusBar().showMessage(
+                tr("まだ保存していないので、バックアップはありません"), 5000
+            )
             return
         # 設定の置き場・既定の置き場・前に使った置き場（覚えた置き場）のうち、使える控えの
         # いちばん新しい方を開く 設定の置き場へ書けなかった保存の控えは既定の側にあり、
@@ -3571,7 +3736,7 @@ class MainWindow(QMainWindow):
         if folder is not None:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
             return
-        self.statusBar().showMessage("バックアップは上書き保存したときに作られます", 5000)
+        self.statusBar().showMessage(tr("バックアップは上書き保存したときに作られます"), 5000)
 
     def edit_settings(self) -> None:
         """プロジェクト設定を開く 解像度と重ね合わせの方法と編集の方針（#343）を変えられる"""
@@ -3664,7 +3829,9 @@ class MainWindow(QMainWindow):
         project = self._document.project
         width, height = choice.resolution
         if (width, height) == project.settings.resolution:
-            self.statusBar().showMessage(f"作品はもう {width}x{height} です", 4000)
+            self.statusBar().showMessage(
+                tr("作品はもう {width}x{height} です", width=width, height=height), 4000
+            )
             return False
         media = [] if choice.follow == CENTER else tracked_media(project)
         for item in media:
@@ -3677,9 +3844,12 @@ class MainWindow(QMainWindow):
         gathered = gather_signals(media, self._analyzer.scene_state)
         if gathered.waiting:
             self.statusBar().showMessage(
-                f"被写体を見積もる解析が終わっていない素材が {len(gathered.waiting)} 本あります"
-                " 解析が終わってからもう一度作り替えてください（枠の動かし方を「追わずに真ん中を"
-                "切り出す」にすると待たずに作れます）",
+                tr(
+                    "被写体を見積もる解析が終わっていない素材が {count} 本あります"
+                    " 解析が終わってからもう一度作り替えてください"
+                    "（枠の動かし方を「追わずに真ん中を切り出す」にすると待たずに作れます）",
+                    count=len(gathered.waiting),
+                ),
                 8000,
             )
             return False
@@ -3724,14 +3894,19 @@ class MainWindow(QMainWindow):
             # 素材が 1 本あるだけで作品ごと作り替えられない 黙ると人は追えていないことに気付かない
             # （AI の道具は返事の untracked_media で同じことを知らせる）
             notes.append(
-                f"場面の解析ができなかった素材 {len(gathered.untracked)} 本は、被写体を追わずに"
-                "真ん中を切り出しました"
+                tr(
+                    "場面の解析ができなかった素材 {count} 本は、被写体を追わずに"
+                    "真ん中を切り出しました",
+                    count=len(gathered.untracked),
+                )
             )
         if plan.skipped:
             notes.append(
-                f"作り替えられなかったクリップが {len(plan.skipped)} 本あります（"
-                + " / ".join(reason for _clip, reason in plan.skipped[:3])
-                + "）"
+                tr(
+                    "作り替えられなかったクリップが {count} 本あります（{reasons}）",
+                    count=len(plan.skipped),
+                    reasons=" / ".join(reason for _clip, reason in plan.skipped[:3]),
+                )
             )
         if notes:
             self.statusBar().showMessage(" ".join(notes), 8000)
@@ -3752,7 +3927,7 @@ class MainWindow(QMainWindow):
             self._write_recovery(project)
         except OSError as exc:
             if not self._fall_back_recovery(exc, project):
-                self.statusBar().showMessage(f"自動退避に失敗した: {exc}", 5000)
+                self.statusBar().showMessage(tr("自動退避に失敗した: {error}", error=exc), 5000)
                 return
         self._autosaved = project
         # 前に覚えられなかった置き場を覚え直す 退避を書けた今なら、落ちたときに探す所に要る
@@ -3839,7 +4014,9 @@ class MainWindow(QMainWindow):
                     discard(entry)
                 except OSError as exc:
                     # 消せない物を残したまま窓を出し直すと、同じ 1 件を何度も尋ねる
-                    self.statusBar().showMessage(f"退避を捨てられなかった: {exc}", 15000)
+                    self.statusBar().showMessage(
+                        tr("退避を捨てられなかった: {error}", error=exc), 15000
+                    )
                     return
                 continue
             self.restore_recovery(entry)
@@ -3858,16 +4035,19 @@ class MainWindow(QMainWindow):
         notes = []
         if tidied:
             notes.append(
-                f"{self._preferences.recovery_keep_days} 日より前に落ちた作業の退避を "
-                f"{len(tidied)} 件片付けた"
+                tr(
+                    "{days} 日より前に落ちた作業の退避を {count} 件片付けた",
+                    days=self._preferences.recovery_keep_days,
+                    count=len(tidied),
+                )
             )
         if left:
-            notes.append(f"落ちた作業の退避 {len(left)} 件は消せなかったので残した")
+            notes.append(tr("落ちた作業の退避 {count} 件は消せなかったので残した", count=len(left)))
         trimmed = self._trim_state()
         if trimmed:
             notes.append(trimmed)
         if notes:
-            self.statusBar().showMessage(" ／ ".join(notes), 15000)
+            self.statusBar().showMessage(tr(" ／ ").join(notes), 15000)
 
     def _trim_state(self) -> str:
         """容量の上限を超えていれば古い物から片付ける 知らせる言葉を返す（無ければ空）
@@ -3889,11 +4069,13 @@ class MainWindow(QMainWindow):
                         limit_mb * 1024 * 1024, root, failed=failed, spare=self._first_offered
                     )
                 )
-        return _removal_note(f"容量の上限 {limit_mb}MB を超えたので片付けた", items, failed)
+        return _removal_note(
+            tr("容量の上限 {limit}MB を超えたので片付けた", limit=limit_mb), items, failed
+        )
 
     def warn_on_start(self, text: str) -> None:
         """起動の引数で渡された作品を開けなかった訳を窓で出す（退けた作品の場所を含む PR #565）"""
-        QMessageBox.warning(self, "作品を開けない", text)
+        QMessageBox.warning(self, tr("作品を開けない"), text)
 
     def restore_recovery(self, entry: RecoveryEntry) -> bool:
         """退避を開く 保存はしないので、開いた直後は「変更あり」になる
@@ -3904,7 +4086,7 @@ class MainWindow(QMainWindow):
         try:
             project = load_project(entry.path)
         except ProjectFileError as exc:
-            QMessageBox.warning(self, "復元できない", str(exc))
+            QMessageBox.warning(self, tr("復元できない"), str(exc))
             return False
         # load_project は「無題」をファイル名で置き換える 退避のファイル名は
         # 意味の無い英数字なので、退避したときの名前へ戻す
@@ -3933,8 +4115,10 @@ class MainWindow(QMainWindow):
                 discard(entry)
             except OSError:
                 # 写した後の元を消せなかった 次の起動でもう 1 度勧められるだけで、作業は失わない
-                note = "（元の退避は消せなかったので、次の起動でもう 1 度尋ねます）"
-        self.statusBar().showMessage(f"前回の作業を復元した まだ保存していません{note}", 6000)
+                note = tr("（元の退避は消せなかったので、次の起動でもう 1 度尋ねます）")
+        self.statusBar().showMessage(
+            tr("前回の作業を復元した まだ保存していません{note}", note=note), 6000
+        )
         return True
 
     def export(self) -> None:
@@ -3990,8 +4174,8 @@ class MainWindow(QMainWindow):
         if self._package.running:
             QMessageBox.information(
                 self,
-                "持ち出し用に書き出す",
-                "持ち出し用パッケージの書き出しか展開がもう走っています",
+                tr("持ち出し用に書き出す"),
+                tr("持ち出し用パッケージの書き出しか展開がもう走っています"),
             )
             return
         self._playback.stop()
@@ -3999,7 +4183,7 @@ class MainWindow(QMainWindow):
         folder = (
             self._path.parent if self._path is not None else (self.export_folder or Path.home())
         )
-        stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", project.name).strip(" .") or "作品"
+        stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", project.name).strip(" .") or tr("作品")
         dialog = PackageExportDialog(
             self._preferences,
             folder / f"{stem}{PACKAGE_SUFFIX}",
@@ -4021,8 +4205,11 @@ class MainWindow(QMainWindow):
         if approved.identity is not None:
             answer = QMessageBox.question(
                 self,
-                "持ち出し用に書き出す",
-                f"{target} はもうあります 置き換えますか（書き終えるまで前のファイルは残ります）",
+                tr("持ち出し用に書き出す"),
+                tr(
+                    "{path} はもうあります 置き換えますか（書き終えるまで前のファイルは残ります）",
+                    path=target,
+                ),
             )
             if answer != QMessageBox.StandardButton.Yes:
                 return
@@ -4039,17 +4226,17 @@ class MainWindow(QMainWindow):
         if self._package.running:
             QMessageBox.information(
                 self,
-                "持ち出し用パッケージを開く",
-                "持ち出し用パッケージの書き出しか展開がもう走っています",
+                tr("持ち出し用パッケージを開く"),
+                tr("持ち出し用パッケージの書き出しか展開がもう走っています"),
             )
             return
         if not self._confirm_discard():
             return
         name, _ = QFileDialog.getOpenFileName(
             self,
-            "持ち出し用パッケージを開く",
+            tr("持ち出し用パッケージを開く"),
             "",
-            f"Sashimono Edit 持ち出し用パッケージ (*{PACKAGE_SUFFIX})",
+            tr("Sashimono Edit 持ち出し用パッケージ ({patterns})", patterns=f"*{PACKAGE_SUFFIX}"),
         )
         if name:
             self._start_package_open(Path(name), by_assistant=False)
@@ -4115,7 +4302,9 @@ class MainWindow(QMainWindow):
         status = job.status()
         if result is None:
             if status.get("state") == "failed" and not job.by_assistant:
-                QMessageBox.warning(self, "持ち出し用パッケージ", str(status.get("message", "")))
+                QMessageBox.warning(
+                    self, tr("持ち出し用パッケージ"), str(status.get("message", ""))
+                )
             return
         if kind == "export" and isinstance(result, PackResult):
             summary = packed_summary(result)
@@ -4131,7 +4320,7 @@ class MainWindow(QMainWindow):
             )
             job.note(summary)
             if not job.by_assistant:
-                QMessageBox.information(self, "持ち出し用に書き出しました", summary)
+                QMessageBox.information(self, tr("持ち出し用に書き出しました"), summary)
             return
         if kind != "open" or not isinstance(result, OpenedPackage):
             return
@@ -4142,25 +4331,38 @@ class MainWindow(QMainWindow):
             # 展開している間に別の作品を開いた 黙って差し替えると、その作品から離れてしまう
             # （#449 の CodeRabbit の指摘）
             job.note(
-                f"展開しました（{opened.folder}）が、その間に別の作品を開いたので開いていません"
-                " 開くなら〔開く…〕で展開した作品を選んでください"
+                tr(
+                    "展開しました（{folder}）が、その間に別の作品を開いたので開いていません"
+                    " 開くなら〔開く…〕で展開した作品を選んでください",
+                    folder=opened.folder,
+                )
             )
             return
         # 展開している間に編集した物を黙って捨てない 人には尋ね、AI の展開なら開かずに知らせる
         if self.is_modified and (job.by_assistant or not self._confirm_discard()):
             job.note(
-                f"展開しました（{opened.folder}）が、保存していない変更があるので開いていません"
-                " 開くなら〔開く…〕で展開した作品を選んでください"
+                tr(
+                    "展開しました（{folder}）が、保存していない変更があるので開いていません"
+                    " 開くなら〔開く…〕で展開した作品を選んでください",
+                    folder=opened.folder,
+                )
             )
             return
         if not self._claim(opened.project_path, ask=not job.by_assistant):
-            job.note(f"展開しました（{opened.folder}）が、別の窓で開いているので開いていません")
+            job.note(
+                tr(
+                    "展開しました（{folder}）が、別の窓で開いているので開いていません",
+                    folder=opened.folder,
+                )
+            )
             return
         self._adopt_opened(opened.project, opened.project_path, notice=False)
         lacking = opened_summary(opened)
-        job.note(f"開きました: {opened.project_path}" + (f"\n{lacking}" if lacking else ""))
+        job.note(
+            tr("開きました: {path}", path=opened.project_path) + (f"\n{lacking}" if lacking else "")
+        )
         if lacking and not job.by_assistant:
-            QMessageBox.information(self, "持ち出し用パッケージを開きました", lacking)
+            QMessageBox.information(self, tr("持ち出し用パッケージを開きました"), lacking)
 
     def _show_package(self) -> None:
         """パッケージの進み具合をステータスバーへ出す 終わったら知らせて隠す"""
@@ -4196,7 +4398,7 @@ class MainWindow(QMainWindow):
         from sashimono.compat.looks import exo_commands
 
         name, _ = QFileDialog.getOpenFileName(
-            self, "AviUtl のオブジェクトを読み込む", "", EXO_FILTER
+            self, tr("AviUtl のオブジェクトを読み込む"), "", tr(EXO_FILTER)
         )
         if not name:
             return
@@ -4205,14 +4407,14 @@ class MainWindow(QMainWindow):
         try:
             exo = load_exo(source)
         except ExoParseError as exc:
-            QMessageBox.warning(self, "読み込めない", str(exc))
+            QMessageBox.warning(self, tr("読み込めない"), str(exc))
             return
 
         # 素材の開き方は _probe_or_none（このモジュールの probe_media を引く 試験が差し替える）
         # 素材の登録と配置は 1 回の Undo にまとめてある（AI の道具 import_objects と同じ手順）
         found, commands = exo_commands(exo, source, self.view_project, _probe_or_none)
         if not commands:
-            self.statusBar().showMessage("読み込めるオブジェクトがありませんでした", 5000)
+            self.statusBar().showMessage(tr("読み込めるオブジェクトがありませんでした"), 5000)
             return
 
         if not self.execute_all(commands, f"AviUtl から読み込み: {source.name}"):
@@ -4222,9 +4424,9 @@ class MainWindow(QMainWindow):
         for media in found.items:
             self._request_analysis(media)
             self._request_proxy(media)
-        note = f"{source.name} から {len(exo.objects)} 個を読み込んだ"
+        note = tr("{name} から {count} 個を読み込んだ", name=source.name, count=len(exo.objects))
         if found.missing:
-            note += f"（素材 {len(found.missing)} 件が見つかりません）"
+            note += tr("（素材 {count} 件が見つかりません）", count=len(found.missing))
         self.statusBar().showMessage(note, 6000)
 
     def show_library(self) -> None:
@@ -4267,7 +4469,7 @@ class MainWindow(QMainWindow):
                 self.view_project.timeline.locate_clip(clip_id) if clip_id is not None else None
             )
             if located is None:
-                self.statusBar().showMessage("先にテキストのクリップを選んでください", 5000)
+                self.statusBar().showMessage(tr("先にテキストのクリップを選んでください"), 5000)
                 return
             commands = restyle(objects, located[1], keep_wrap=self._preferences.restyle_keep_wrap)
             if not commands:
@@ -4278,7 +4480,7 @@ class MainWindow(QMainWindow):
             if not self.execute_all(commands, "テンプレートを適用"):
                 # 断られた理由は execute_all がステータスバーに出している 上書きしない
                 return
-            self.statusBar().showMessage("テンプレートを適用した（文字と長さはそのまま）", 5000)
+            self.statusBar().showMessage(tr("テンプレートを適用した（文字と長さはそのまま）"), 5000)
             return
 
         self._place_template(objects, dialog.origin, self._timeline.playhead)
@@ -4297,7 +4499,9 @@ class MainWindow(QMainWindow):
         try:
             objects = entry.load()
         except (*TemplateError, OSError) as exc:
-            self.statusBar().showMessage(f"{entry.label} を読み込めません: {exc}", 6000)
+            self.statusBar().showMessage(
+                tr("{name} を読み込めません: {error}", name=entry.label, error=exc), 6000
+            )
             return False
         return self._place_template(
             objects, entry.path.parent, frame, TrackId(track_id) if track_id else None
@@ -4320,7 +4524,7 @@ class MainWindow(QMainWindow):
         plan = placement.plan
         commands = list(placement.commands)
         if not commands:
-            self.statusBar().showMessage("置けるオブジェクトがありませんでした", 5000)
+            self.statusBar().showMessage(tr("置けるオブジェクトがありませんでした"), 5000)
             return False
         # 素材の登録と配置を 1 回の Undo にまとめてある 分けると、戻したときに
         # 使われていない素材だけが一覧に残る
@@ -4335,17 +4539,17 @@ class MainWindow(QMainWindow):
         for media in plan.added:
             self._request_analysis(media)
             self._request_proxy(media)
-        note = f"{len(placement.placed)} 個を置いた"
+        note = tr("{count} 個を置いた", count=len(placement.placed))
         if plan.missing:
             # 見つからないものと、見つかっても開けなかったものの両方を数えている
-            note += f"（素材 {len(plan.missing)} 件が見つからないか開けません）"
+            note += tr("（素材 {count} 件が見つからないか開けません）", count=len(plan.missing))
         self.statusBar().showMessage(note, 6000)
         return True
 
     def rescan_scripts(self) -> None:
         """スクリプトのフォルダを読み直す"""
         count = self.reload_scripts()
-        self.statusBar().showMessage(f"スクリプトを {count} 本読み込んだ", 4000)
+        self.statusBar().showMessage(tr("スクリプトを {count} 本読み込んだ", count=count), 4000)
 
     def reload_scripts(self) -> int:
         """置き場の AviUtl スクリプトを読み直し、読み込んだ本数を返す
@@ -4382,7 +4586,9 @@ class MainWindow(QMainWindow):
         try:
             target.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
-            self.statusBar().showMessage(f"スクリプトフォルダを作れなかった: {exc}", 5000)
+            self.statusBar().showMessage(
+                tr("スクリプトフォルダを作れなかった: {error}", error=exc), 5000
+            )
             return
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(target)))
 
@@ -4454,10 +4660,11 @@ class MainWindow(QMainWindow):
         try:
             text = self.diagnostic_text()
         except Exception as exc:  # 作れない理由は様々 どれでも作れなかったことと型を見せる
-            text = (
+            text = tr(
                 "診断情報を作れませんでした\n"
-                f"理由: {type(exc).__name__}\n"
-                "この文と、作ろうとしたときに何をしていたかを報告に書いてください\n"
+                "理由: {reason}\n"
+                "この文と、作ろうとしたときに何をしていたかを報告に書いてください\n",
+                reason=type(exc).__name__,
             )
         dialog = DiagnosticDialog(
             text,
@@ -4477,12 +4684,14 @@ class MainWindow(QMainWindow):
         # 残り、後で別の設定を保存したときに、ほかの窓が書いた置き場をこの窓の古い置き場で
         # 書き戻す（PR #550 の指摘が 3 回） 比べずに毎回書けば、ファイル・画面の中・見分ける元の
         # 3 つがいつも保存した所にそろう
-        message = f"診断情報を保存しました: {saved}"
+        message = tr("診断情報を保存しました: {path}", path=saved)
         changed = replace(self._preferences, report_folder=str(saved.parent))
         try:
             PreferenceStore().save(changed, always={"report_folder"})
         except OSError as exc:
-            message += f"（保存した場所は設定に書けなかったので覚えていません: {exc}）"
+            message += tr(
+                "（保存した場所は設定に書けなかったので覚えていません: {error}）", error=exc
+            )
         else:
             self._preferences = changed
         self.statusBar().showMessage(message, 10000)
@@ -4491,7 +4700,7 @@ class MainWindow(QMainWindow):
         # 既定のブラウザが決まっていない機械では開けない 黙ると押しても何も
         # 起きないように見えるので、打ち込めるように URL を出しておく
         if not QDesktopServices.openUrl(QUrl(url)):
-            self.statusBar().showMessage(f"ブラウザを開けませんでした: {url}", 10000)
+            self.statusBar().showMessage(tr("ブラウザを開けませんでした: {url}", url=url), 10000)
 
     # --- 自動更新（ui/updates.py） ---
 
@@ -4516,21 +4725,21 @@ class MainWindow(QMainWindow):
             # 書き出しの窓は手を塞ぐので、本人が選んでここへ来ることはない ただ部品の更新を
             # 待っていた入れ替えは、窓の exec の中で終わりの知らせを受けて進みうる（#528）
             # 通すと、走っている書き出しを残したまま窓を閉じ、書き出しが途中で切れる
-            found.append("動画を書き出しています")
+            found.append(tr("動画を書き出しています"))
         if self._chat.responding:
-            found.append("AI アシスタントが作業しています")
+            found.append(tr("AI アシスタントが作業しています"))
         if self._chat.setting_up:
-            found.append("AI 連携の環境を入れています")
+            found.append(tr("AI 連携の環境を入れています"))
         if self._subtitles.transcribing:
-            found.append("字幕を起こしています")
+            found.append(tr("字幕を起こしています"))
         if self._assistant_export.running:
-            found.append("AI アシスタントが書き出しています")
+            found.append(tr("AI アシスタントが書き出しています"))
         if self._package.running:
             # 再起動すると書きかけ・展開しかけを捨てる（前のファイルは残るが、やり直しになる）
-            found.append("持ち出し用パッケージを書き出しているか展開しています")
+            found.append(tr("持ち出し用パッケージを書き出しているか展開しています"))
         if self._narration_job is not None:
             # 人の窓〔ナレーションを作る…〕で声を作っている途中（#335） 再起動すると作った声を捨てる
-            found.append("ナレーションの声を作っています")
+            found.append(tr("ナレーションの声を作っています"))
         return found
 
     def update_waits(self) -> list[str]:
@@ -4541,7 +4750,7 @@ class MainWindow(QMainWindow):
         ``ChatPanel.parts_settled`` が出て、入れ替えの続きへ進む
         """
         if self._chat.updating_parts:
-            return ["AI の部品を裏で新しくしています（数十秒で終わります）"]
+            return [tr("AI の部品を裏で新しくしています（数十秒で終わります）")]
         return []
 
     def _close_for_update(self) -> bool:
@@ -4559,7 +4768,7 @@ class MainWindow(QMainWindow):
 
     def show_about(self) -> None:
         """版と置き場を出す 不具合の報告で最初に聞くことを 1 か所で見られるようにする"""
-        QMessageBox.about(self, "バージョン情報", about_text(self._preferences.state_folder))
+        QMessageBox.about(self, tr("バージョン情報"), about_text(self._preferences.state_folder))
 
     # --- AI 連携（EditorHost の実装）---
     #
@@ -4832,7 +5041,7 @@ class MainWindow(QMainWindow):
             name = snapshot_name(replace(project, name=self._document.project.name), frame)
             folder = self._path.parent if self._path is not None else Path.home()
             chosen, _ = QFileDialog.getSaveFileName(
-                self, "静止画を保存", str(folder / name), SNAPSHOT_FILTER
+                self, tr("静止画を保存"), str(folder / name), SNAPSHOT_FILTER
             )
             if not chosen:
                 return None
@@ -4840,9 +5049,9 @@ class MainWindow(QMainWindow):
             if path.suffix.lower() != ".png":
                 path = path.with_name(path.name + ".png")
         if not write_png(self.snapshot_image(frame), path):
-            QMessageBox.warning(self, "静止画を保存", f"保存できなかった: {path}")
+            QMessageBox.warning(self, tr("静止画を保存"), tr("保存できなかった: {path}", path=path))
             return None
-        self.statusBar().showMessage(f"静止画を保存した: {path}", 5000)
+        self.statusBar().showMessage(tr("静止画を保存した: {path}", path=path), 5000)
         return path
 
     def copy_snapshot(self) -> None:
@@ -4858,7 +5067,12 @@ class MainWindow(QMainWindow):
         image = self.snapshot_image(frame)
         copy_to_clipboard(image)
         self.statusBar().showMessage(
-            f"静止画をクリップボードへコピーした（{image.width()}x{image.height()}）", 5000
+            tr(
+                "静止画をクリップボードへコピーした（{width}x{height}）",
+                width=image.width(),
+                height=image.height(),
+            ),
+            5000,
         )
         return image
 
@@ -4928,7 +5142,7 @@ class MainWindow(QMainWindow):
         project = self.view_project
         media = project.find_media(MediaId(media_id))
         if media is None:
-            self.statusBar().showMessage("その素材はもう作品にありません", 5000)
+            self.statusBar().showMessage(tr("その素材はもう作品にありません"), 5000)
             return
         # 字幕の当たり（stream）は、その音を鳴らすクリップを行き先にする 照らさないと、
         # 同じ素材の別の言語の音のクリップへ行き、探した言葉が聞こえない所で止まる
@@ -4938,7 +5152,8 @@ class MainWindow(QMainWindow):
             self._seek(frame)
             self._timeline.select(clip.id)
             self.statusBar().showMessage(
-                f"見つけた所へ移動した（{format_timecode(frame, project.rate)}）", 5000
+                tr("見つけた所へ移動した（{time}）", time=format_timecode(frame, project.rate)),
+                5000,
             )
             return
         if self._media_pool.select_media(media.id):
@@ -4947,7 +5162,10 @@ class MainWindow(QMainWindow):
             self._pool_dock.show()
             self._pool_dock.raise_()
         self.statusBar().showMessage(
-            "この所は開いているタイムラインに置いていません 素材一覧の〔タイムラインへ〕で置けます",
+            tr(
+                "この所は開いているタイムラインに置いていません"
+                " 素材一覧の〔タイムラインへ〕で置けます"
+            ),
             8000,
         )
 
@@ -5170,12 +5388,23 @@ class MainWindow(QMainWindow):
             if located is not None and can_emphasize(project, *located):
                 targets.append(located[1])
         if not targets:
-            self.statusBar().showMessage("絵を描くクリップを選んでください（ロックは外す）", 5000)
+            self.statusBar().showMessage(
+                tr("絵を描くクリップを選んでください（ロックは外す）"), 5000
+            )
             return False
         start, end = self.emphasis_span()
         rate = project.rate
-        note = "書き出し範囲" if project.timeline.work_area is not None else "再生ヘッドから 1 秒"
-        span = f"{note}（{format_timecode(start, rate)}〜{format_timecode(end, rate)}）"
+        note = (
+            tr("書き出し範囲")
+            if project.timeline.work_area is not None
+            else tr("再生ヘッドから 1 秒")
+        )
+        span = tr(
+            "{where}（{start}〜{end}）",
+            where=note,
+            start=format_timecode(start, rate),
+            end=format_timecode(end, rate),
+        )
         choice = ask_emphasis(self, self._preferences.emphasis_style, span)
         if choice is None:
             return False
@@ -5200,11 +5429,15 @@ class MainWindow(QMainWindow):
             try:
                 planned, _shape = emphasis_commands(clip, request, rate)
             except EmphasisError as exc:
-                self.statusBar().showMessage(f"強調の動きを付けられません: {exc}", 8000)
+                self.statusBar().showMessage(
+                    tr("強調の動きを付けられません: {error}", error=exc), 8000
+                )
                 return False
             commands.extend(planned)
         if not commands:
-            self.statusBar().showMessage(f"選んだクリップが{span}と重なっていません", 5000)
+            self.statusBar().showMessage(
+                tr("選んだクリップが{span}と重なっていません", span=span), 5000
+            )
             return False
         return self.execute_all(commands, emphasis_label(choice.kind))
 
@@ -5224,7 +5457,7 @@ class MainWindow(QMainWindow):
                 targets.append(located[1])
         if not targets:
             self.statusBar().showMessage(
-                "動画・音声・シーンのクリップを選んでください（ロックは外す）", 5000
+                tr("動画・音声・シーンのクリップを選んでください（ロックは外す）"), 5000
             )
             return False
         # 窓の最初の速度は選んだ最後のクリップの今の速度 100% から始めると、今の速度を
@@ -5248,14 +5481,16 @@ class MainWindow(QMainWindow):
         frames = seams_touching(project, tuple(clip_ids))
         if not frames:
             self.statusBar().showMessage(
-                "選んだクリップの端に、同じ素材を飛び飛びにつないだ所がありません", 5000
+                tr("選んだクリップの端に、同じ素材を飛び飛びにつないだ所がありません"), 5000
             )
             return False
-        style = ask_seams(self, self._preferences.seam_style, f"つなぎ目 {len(frames)} か所に")
+        style = ask_seams(
+            self, self._preferences.seam_style, tr("つなぎ目 {count} か所に", count=len(frames))
+        )
         if style is None:
             return False
         if style.video == SEAM_NONE and style.audio_fade_ms == 0:
-            self.statusBar().showMessage("映像も音も処理しない設定です", 5000)
+            self.statusBar().showMessage(tr("映像も音も処理しない設定です"), 5000)
             return False
         plan = plan_smoothing(
             project,
@@ -5265,11 +5500,13 @@ class MainWindow(QMainWindow):
             touching_scope(project, tuple(clip_ids)),
         )
         if not plan.commands:
-            reasons = "、".join(dict.fromkeys(reason for _, reason in plan.skipped))
+            reasons = tr("、").join(dict.fromkeys(reason for _, reason in plan.skipped))
             # 理由はつなぎ目ごとに plan_smoothing が残す 空なら前後のクリップが接していない
             # （AI の smooth_cuts と同じ文） 空の括弧を出すと、何を変えればよいか分からない
-            detail = reasons or "前後のクリップが接している所がありません"
-            self.statusBar().showMessage(f"つなぎ目に付けられませんでした（{detail}）", 8000)
+            detail = reasons or tr("前後のクリップが接している所がありません")
+            self.statusBar().showMessage(
+                tr("つなぎ目に付けられませんでした（{reason}）", reason=detail), 8000
+            )
             return False
         return self.execute_all(
             list(plan.commands), f"つなぎ目を目立たなくする: {len(plan.handled)} か所"
@@ -5293,7 +5530,7 @@ class MainWindow(QMainWindow):
                 targets.append(located[1])
         if not targets:
             self.statusBar().showMessage(
-                "動画か画像のクリップを選んでください（ロックは外す）", 5000
+                tr("動画か画像のクリップを選んでください（ロックは外す）"), 5000
             )
             return False
         chosen = {clip.id for clip in targets}
@@ -5310,10 +5547,10 @@ class MainWindow(QMainWindow):
         try:
             fix = plan_color_fix(self, project, targets, choice)
         except ToolError as exc:
-            self.statusBar().showMessage(f"色を整えられません: {exc}", 8000)
+            self.statusBar().showMessage(tr("色を整えられません: {error}", error=exc), 8000)
             return False
         if not fix.commands:
-            self.statusBar().showMessage("どのクリップもすでに整っています", 5000)
+            self.statusBar().showMessage(tr("どのクリップもすでに整っています"), 5000)
             return False
         label = "色を合わせる" if choice.match is not None else "色を自動で整える"
         return self.execute_all(list(fix.commands), f"{label}: {len(fix.rows)} 本")
@@ -5327,7 +5564,7 @@ class MainWindow(QMainWindow):
         """
         targets = self._sound_targets(clip_ids)
         if not targets:
-            self.statusBar().showMessage("音を鳴らすクリップを選んでください", 5000)
+            self.statusBar().showMessage(tr("音を鳴らすクリップを選んでください"), 5000)
             return False
         choice = ask_noise(self, self._preferences.denoise_reduction_db)
         if choice is None:
@@ -5335,17 +5572,24 @@ class MainWindow(QMainWindow):
         try:
             fix = plan_noise_fix(self, self.view_project, targets, choice)
         except ToolError as exc:
-            self.statusBar().showMessage(f"ノイズを減らせません: {exc}", 8000)
+            self.statusBar().showMessage(tr("ノイズを減らせません: {error}", error=exc), 8000)
             return False
-        reasons = "、".join(dict.fromkeys(row["reason"] for row in fix.skipped))
+        reasons = tr("、").join(dict.fromkeys(row["reason"] for row in fix.skipped))
         if not fix.commands:
-            self.statusBar().showMessage(f"どのクリップにも掛けませんでした（{reasons}）", 8000)
+            self.statusBar().showMessage(
+                tr("どのクリップにも掛けませんでした（{reasons}）", reasons=reasons), 8000
+            )
             return False
         if not self.execute_all(list(fix.commands), f"ノイズを減らす: {len(fix.rows)} 本"):
             return False
         if reasons:
             self.statusBar().showMessage(
-                f"{len(fix.rows)} 本に掛け、{len(fix.skipped)} 本は掛けませんでした（{reasons}）",
+                tr(
+                    "{done} 本に掛け、{skipped} 本は掛けませんでした（{reasons}）",
+                    done=len(fix.rows),
+                    skipped=len(fix.skipped),
+                    reasons=reasons,
+                ),
                 8000,
             )
         return True
@@ -5359,7 +5603,7 @@ class MainWindow(QMainWindow):
         project = self.view_project
         targets = self._sound_targets(clip_ids)
         if not targets:
-            self.statusBar().showMessage("音を鳴らすクリップを選んでください", 5000)
+            self.statusBar().showMessage(tr("音を鳴らすクリップを選んでください"), 5000)
             return False
         chosen = {clip.id for _, clip in targets}
         # 声のトラックの候補は、下げるクリップ以外の音を持つトラック 自分の声で自分を下げると、
@@ -5374,7 +5618,7 @@ class MainWindow(QMainWindow):
             )
         ]
         if not voices:
-            self.statusBar().showMessage("声のクリップを置いたトラックがありません", 5000)
+            self.statusBar().showMessage(tr("声のクリップを置いたトラックがありません"), 5000)
             return False
         choice = ask_duck(self, voices, self._preferences.duck_shape)
         if choice is None:
@@ -5402,12 +5646,18 @@ class MainWindow(QMainWindow):
             [clip for _, clip in targets], speech, shape=choice.shape, rate=project.rate
         )
         if not plan.commands:
-            self.statusBar().showMessage("下げるクリップの範囲に、話している所がありません", 5000)
+            self.statusBar().showMessage(
+                tr("下げるクリップの範囲に、話している所がありません"), 5000
+            )
             return False
         if not self.execute_all(list(plan.commands), "BGM を声に合わせて下げる"):
             return False
         self.statusBar().showMessage(
-            f"BGM を {len(plan.commands)} 本、話している間だけ {choice.shape.depth_db:g} dB 下げた",
+            tr(
+                "BGM を {count} 本、話している間だけ {depth:g} dB 下げた",
+                count=len(plan.commands),
+                depth=choice.shape.depth_db,
+            ),
             5000,
         )
         return True
@@ -5421,7 +5671,7 @@ class MainWindow(QMainWindow):
         project = self.view_project
         targets = self._sound_targets(clip_ids)
         if not targets:
-            self.statusBar().showMessage("音を鳴らすクリップを選んでください", 5000)
+            self.statusBar().showMessage(tr("音を鳴らすクリップを選んでください"), 5000)
             return False
         choice = ask_loudness(
             self,
@@ -5435,7 +5685,7 @@ class MainWindow(QMainWindow):
         enabled = [(track, clip) for track, clip in targets if clip.enabled]
         clips = [clip for _, clip in enabled]
         if not clips:
-            self.statusBar().showMessage("選んだクリップはどれも無効です", 5000)
+            self.statusBar().showMessage(tr("選んだクリップはどれも無効です"), 5000)
             return False
         redo = redoable_limiters(enabled, choice.ceiling) if choice.limiter else frozenset()
         # 人の整えたリミッターは抑えた後の音を測るので、もう 1 度抑えると上限を越えて重なる
@@ -5473,7 +5723,9 @@ class MainWindow(QMainWindow):
         if state.request != pending.request:
             # AI が別の検査を始めると、こちらの測りは止まる 黙って待ち続けない
             self._pending_loudness = None
-            self.statusBar().showMessage("別の検査に替わったので、音量をそろえるのをやめた", 8000)
+            self.statusBar().showMessage(
+                tr("別の検査に替わったので、音量をそろえるのをやめた"), 8000
+            )
             return
         if state.running:
             return
@@ -5481,16 +5733,19 @@ class MainWindow(QMainWindow):
         report = state.report
         if state.failure is not None or state.stopped or report is None or report.loudness is None:
             reason = (
-                "止めた"
+                tr("止めた")
                 if state.stopped
-                else (state.failure or "静かすぎるか 0.4 秒より短い音で、測れなかった")
+                else (state.failure or tr("静かすぎるか 0.4 秒より短い音で、測れなかった"))
             )
-            self.statusBar().showMessage(f"音量をそろえられなかった: {reason}", 8000)
+            self.statusBar().showMessage(
+                tr("音量をそろえられなかった: {reason}", reason=reason), 8000
+            )
             return
         if self.view_project != pending.project:
             # 測った後に足した音まで同じだけ上げると、測った音量と合わなくなる
             self.statusBar().showMessage(
-                "測るあいだに作品が変わったので、音量を変えなかった もう 1 度選んでください", 8000
+                tr("測るあいだに作品が変わったので、音量を変えなかった もう 1 度選んでください"),
+                8000,
             )
             return
         # 抑えた後の見積もりは長い作品で数秒かかる（3 時間分で 1.6 秒、重なると 3.6 秒）
@@ -5511,7 +5766,7 @@ class MainWindow(QMainWindow):
             done=functools.partial(self._tell_planned, planning),
         )
         self._planning = planning
-        self.statusBar().showMessage("抑えた後の音量を見積もっています…")
+        self.statusBar().showMessage(tr("抑えた後の音量を見積もっています…"))
 
     def _scene_name(self) -> str | None:
         """検査の頼み（:attr:`CheckRequest.scene`）と同じ形の、今の場面"""
@@ -5535,13 +5790,17 @@ class MainWindow(QMainWindow):
             plan = planning.job.take()
         except Exception as error:
             _log.exception("抑えた後の音量を見積もれなかった")
-            self.statusBar().showMessage(f"音量をそろえられなかった: {error}", 8000)
+            self.statusBar().showMessage(
+                tr("音量をそろえられなかった: {reason}", reason=error), 8000
+            )
             return
         assert plan is not None
         if self._checks.state().request != planning.pending.request:
             # 見積もる間に別の検査が始まった 測り終えたときだけ見ると、見積もりの数秒が抜ける
             # （PR #498 の Sourcery の指摘）
-            self.statusBar().showMessage("別の検査に替わったので、音量をそろえるのをやめた", 8000)
+            self.statusBar().showMessage(
+                tr("別の検査に替わったので、音量をそろえるのをやめた"), 8000
+            )
             return
         if (
             self.view_project != planning.pending.project
@@ -5550,8 +5809,10 @@ class MainWindow(QMainWindow):
             # 見積もる間に足した音まで同じだけ上げると、測った音量と合わなくなる 同じ中身の
             # 別の場面へ切り替えたときは作品の比べでは分からず、測っていない場面を変える
             self.statusBar().showMessage(
-                "見積もるあいだに作品か場面が変わったので、音量を変えなかった"
-                " もう 1 度選んでください",
+                tr(
+                    "見積もるあいだに作品か場面が変わったので、音量を変えなかった"
+                    " もう 1 度選んでください"
+                ),
                 8000,
             )
             return
@@ -5582,18 +5843,23 @@ class MainWindow(QMainWindow):
             if ((settled and after is None) or unsure) and not decided.limited_by:
                 # 測ったのは抑える前の音 基準に合っていると言い切らない
                 self.statusBar().showMessage(
-                    "そろえたときのままなので変えなかった 重なって鳴る音は抑えた後の音量を"
-                    "見積もれないので、仕上がりの検査で確かめてください",
+                    tr(
+                        "そろえたときのままなので変えなかった 重なって鳴る音は抑えた後の音量を"
+                        "見積もれないので、仕上がりの検査で確かめてください"
+                    ),
                     8000,
                 )
             elif abs(short) < 0.05 or not decided.limited_by:
-                self.statusBar().showMessage("すでに基準の音量です", 5000)
+                self.statusBar().showMessage(tr("すでに基準の音量です"), 5000)
             else:
                 # 上限で 1 dB も上げられなかったのを「基準の音量」と言うと、足りないまま進める
                 self.statusBar().showMessage(
-                    f"音量を変えなかった 基準まで {short:.1f} LU 足りないが、音の山か前に積んだ"
-                    "リミッターの上限、または音量の欄の上限でこれ以上上がらない"
-                    " リミッターの上限か、山の出るクリップの音量を見直してください",
+                    tr(
+                        "音量を変えなかった 基準まで {short:.1f} LU 足りないが、音の山か前に積んだ"
+                        "リミッターの上限、または音量の欄の上限でこれ以上上がらない"
+                        " リミッターの上限か、山の出るクリップの音量を見直してください",
+                        short=short,
+                    ),
                     10000,
                 )
             return
@@ -5604,39 +5870,53 @@ class MainWindow(QMainWindow):
             elif left:
                 commands += limiter_commands(left, pending.ceiling)
         except ToolError as error:
-            self.statusBar().showMessage(f"音量をそろえられなかった: {error}", 8000)
+            self.statusBar().showMessage(
+                tr("音量をそろえられなかった: {reason}", reason=error), 8000
+            )
             return
         if not self.execute_all(commands, f"音量を {target:g} LUFS へそろえる"):
             return
-        stopped = " 音の山か音量の上限で、基準の手前で止めた" if decided.limited_by else ""
+        # 添える文はどれも頭に区切りの空白を持つ 1 文ずつ訳し、英語でも文の切れ目で並ぶ
+        stopped = tr(" 音の山か音量の上限で、基準の手前で止めた") if decided.limited_by else ""
         if squeezed:
-            stopped += f" 山はリミッターで {decided.squeeze_db:.1f} dB 抑えた" + (
-                "（その分、音量は少し下がる）"
+            stopped += tr(" 山はリミッターで {amount:.1f} dB 抑えた", amount=decided.squeeze_db) + (
+                tr("（その分、音量は少し下がる）")
                 if decided.limited_lufs is None
-                else f"（抑えた後は約 {decided.limited_lufs:.1f} LUFS）"
+                else tr("（抑えた後は約 {lufs:.1f} LUFS）", lufs=decided.limited_lufs)
             )
             held = limited_peak(pending.targets, pending.ceiling)
             if held > pending.ceiling + 0.05:
-                stopped += f" トラックの音量で、山は {held:g} dBFS まで上がる"
+                stopped += tr(" トラックの音量で、山は {peak:g} dBFS まで上がる", peak=held)
             if plan.lowered > 0:
-                stopped += f" 重なって鳴る分、上限は {plan.lowered:.1f} dB 低く置いた"
+                stopped += tr(
+                    " 重なって鳴る分、上限は {amount:.1f} dB 低く置いた", amount=plan.lowered
+                )
             if plan.held_db is not None and plan.held_db > pending.ceiling + 0.05:
-                stopped += f" 重なって鳴る所の山は {plan.held_db:g} dBFS までに収めた"
+                stopped += tr(" 重なって鳴る所の山は {peak:g} dBFS までに収めた", peak=plan.held_db)
             if clips_overlap(clips) and plan.held_db is None:
                 # リミッターはクリップごと 重なって鳴る音の和は上限を越えうる
-                stopped += (
+                stopped += tr(
                     " 重なって鳴る所は音が割れることがある AI アシスタントの check_output で"
                     "音割れを確かめてください"
                 )
         elif left:
-            stopped += " 前に下げたリミッターの上限は、もう要らないので戻した"
+            stopped += tr(" 前に下げたリミッターの上限は、もう要らないので戻した")
             if unsure:
-                stopped += " 重なって鳴る音なので、仕上がりの検査で音量を確かめてください"
+                stopped += tr(" 重なって鳴る音なので、仕上がりの検査で音量を確かめてください")
         elif unsure or (moved and not pending.redo and any(has_limiter(c) for c in clips)):
-            stopped += " 前に積んだリミッターを通る音なので、音量は変えた量どおりには動かない"
-        changed = f"音量を {decided.gain_db:+.1f} dB 変えた" if moved else "音量は変えていない"
+            stopped += tr(" 前に積んだリミッターを通る音なので、音量は変えた量どおりには動かない")
+        changed = (
+            tr("音量を {amount:+.1f} dB 変えた", amount=decided.gain_db)
+            if moved
+            else tr("音量は変えていない")
+        )
         self.statusBar().showMessage(
-            f"{changed}（測った音量 {report.loudness:.1f} LUFS）{stopped}",
+            tr(
+                "{changed}（測った音量 {lufs:.1f} LUFS）{notes}",
+                changed=changed,
+                lufs=report.loudness,
+                notes=stopped,
+            ),
             8000,
         )
 
@@ -5647,9 +5927,9 @@ class MainWindow(QMainWindow):
             self._check_indicator.hide()
             return
         self._check_indicator.show_progress(
-            f"仕上がりを調べている {round(state.progress * 100)}%",
+            tr("仕上がりを調べている {percent}%", percent=round(state.progress * 100)),
             state.progress,
-            tooltip="AI アシスタントが黒いコマ・無音・音割れ・音量・字幕のはみ出しを調べている",
+            tooltip=tr("AI アシスタントが黒いコマ・無音・音割れ・音量・字幕のはみ出しを調べている"),
         )
 
     @property
@@ -5841,7 +6121,9 @@ class MainWindow(QMainWindow):
         if previous_lock is not None and self._project_lock is not previous_lock:
             previous_lock.release()
         self._remember_written(path, expect)
-        self.statusBar().showMessage(f"AI アシスタントが保存した: {path}{note}", 5000)
+        self.statusBar().showMessage(
+            tr("AI アシスタントが保存した: {path}{note}", path=path, note=note), 5000
+        )
         return note
 
     def _remember_written(self, path: Path, expect: Expected) -> None:
@@ -5870,7 +6152,9 @@ class MainWindow(QMainWindow):
         except OSError as exc:
             raise ToolError(f"字幕を書き出せませんでした: {path} ({exc})") from exc
         self._remember_written(path, expect)
-        self.statusBar().showMessage(f"AI アシスタントが字幕を書き出した: {written}", 5000)
+        self.statusBar().showMessage(
+            tr("AI アシスタントが字幕を書き出した: {path}", path=written), 5000
+        )
         return written
 
     def write_snapshot(self, path: Path, frame: int, *, expect: Expected) -> int:
@@ -5890,7 +6174,9 @@ class MainWindow(QMainWindow):
             path, data, expect=replace(expect, keep=self._preferences.backup_generations)
         )
         self._remember_written(path, expect)
-        self.statusBar().showMessage(f"AI アシスタントが静止画を保存した: {path}", 5000)
+        self.statusBar().showMessage(
+            tr("AI アシスタントが静止画を保存した: {path}", path=path), 5000
+        )
         return drawn
 
     def create_narration(self) -> None:
@@ -5901,14 +6187,16 @@ class MainWindow(QMainWindow):
         置いた物は人の段（``Author.PERSON``）として積み、取り消し 1 回で戻る
         """
         if self._narration_job is not None:
-            self.statusBar().showMessage("ナレーションの声を作っている途中です", 4000)
+            self.statusBar().showMessage(tr("ナレーションの声を作っている途中です"), 4000)
             return
         if self._path is None:
             QMessageBox.information(
                 self,
-                "ナレーションを作る",
-                "作品をまだ保存していません WAV は作品のフォルダの narration へ書くので、"
-                "先に〔名前を付けて保存〕で保存してください",
+                tr("ナレーションを作る"),
+                tr(
+                    "作品をまだ保存していません WAV は作品のフォルダの narration へ書くので、"
+                    "先に〔名前を付けて保存〕で保存してください"
+                ),
             )
             return
         self._playback.stop()
@@ -5923,10 +6211,10 @@ class MainWindow(QMainWindow):
             consent = narration_consent(self, arguments, person=True)
             job = NarrationJob(plan)
         except ToolError as exc:
-            QMessageBox.warning(self, "ナレーションを作る", str(exc))
+            QMessageBox.warning(self, tr("ナレーションを作る"), str(exc))
             return
         self._narration_job = (job, consent)
-        self.statusBar().showMessage("ナレーションの声を作っています…")
+        self.statusBar().showMessage(tr("ナレーションの声を作っています…"))
         self._narration_timer.start()
 
     def _check_narration(self) -> None:
@@ -5946,11 +6234,14 @@ class MainWindow(QMainWindow):
             )
         except ToolError as exc:
             self.statusBar().clearMessage()
-            QMessageBox.warning(self, "ナレーションを作る", str(exc))
+            QMessageBox.warning(self, tr("ナレーションを作る"), str(exc))
             return
         self.statusBar().showMessage(
-            f"ナレーションを置いた: {Path(str(result['file'])).name} 表記: {result['credit']}"
-            "（書き出しのときにも知らせます）",
+            tr(
+                "ナレーションを置いた: {name} 表記: {credit}（書き出しのときにも知らせます）",
+                name=Path(str(result["file"])).name,
+                credit=result["credit"],
+            ),
             8000,
         )
 
@@ -5983,9 +6274,12 @@ class MainWindow(QMainWindow):
         if self._path is None:
             QMessageBox.information(
                 self,
-                "静止画を素材にする",
-                f"作品をまだ保存していません 静止画は作品のフォルダの {STILLS_FOLDER} へ書くので、"
-                "先に〔名前を付けて保存〕で保存してください",
+                tr("静止画を素材にする"),
+                tr(
+                    "作品をまだ保存していません 静止画は作品のフォルダの {folder} へ書くので、"
+                    "先に〔名前を付けて保存〕で保存してください",
+                    folder=STILLS_FOLDER,
+                ),
             )
             return
         # 再生を止めてから再生ヘッドを 1 度だけ読む（〔静止画を保存…〕と同じ）
@@ -5995,11 +6289,15 @@ class MainWindow(QMainWindow):
             consent = still_consent(self, arguments)
             result = write_and_import_still(self, plan, consent, self._apply_as_person)
         except ToolError as exc:
-            QMessageBox.warning(self, "静止画を素材にする", str(exc))
+            QMessageBox.warning(self, tr("静止画を素材にする"), str(exc))
             return
         name = Path(str(result["file"])).name
-        done = "タイムラインへ置いた" if place else "素材にした"
-        self.statusBar().showMessage(f"静止画を{done}: {name}", 5000)
+        done = (
+            tr("静止画をタイムラインへ置いた: {name}", name=name)
+            if place
+            else tr("静止画を素材にした: {name}", name=name)
+        )
+        self.statusBar().showMessage(done, 5000)
 
     def freeze_at_playhead(self, clip_id: ClipId) -> None:
         """右クリック〔このコマで止める〕（#525） 再生ヘッドで割り、後ろをそのコマで止める"""
@@ -6055,7 +6353,9 @@ class MainWindow(QMainWindow):
         except OSError as exc:
             raise ToolError(f"ナレーションの WAV を書けませんでした: {path} ({exc})") from exc
         self._remember_written(path, expect)
-        self.statusBar().showMessage(f"AI アシスタントがナレーションを書いた: {path}", 5000)
+        self.statusBar().showMessage(
+            tr("AI アシスタントがナレーションを書いた: {path}", path=path), 5000
+        )
 
     def start_export(self, request: ExportRequest) -> None:
         """AI の書き出し 画面の書き出しの窓と同じ作り方の設定で、同じ書き出しの処理を裏で回す"""
@@ -6162,10 +6462,13 @@ class MainWindow(QMainWindow):
         if job.running:
             progress = status.get("progress")
             fraction = float(progress) if isinstance(progress, float | int) else 0.0
-            state = "置いています" if status.get("state") == "placing" else "書き出し中"
-            indicator.show_progress(
-                f"AI の{state} {round(fraction * 100)}%", fraction, tooltip=str(status.get("path"))
+            percent = round(fraction * 100)
+            text = (
+                tr("AI が置いています {percent}%", percent=percent)
+                if status.get("state") == "placing"
+                else tr("AI の書き出し中 {percent}%", percent=percent)
             )
+            indicator.show_progress(text, fraction, tooltip=str(status.get("path")))
             cancel = indicator.cancel_button
             if cancel is not None:
                 cancel.setEnabled(status.get("state") == "rendering")
@@ -6179,7 +6482,9 @@ class MainWindow(QMainWindow):
             if status.get("state") == "done" and credits:
                 # 作った声の表記（#335） AI が書き出したときも人へ知らせる AI の返事だけに
                 # 載せると、読み飛ばした人が表記を入れ忘れる（規約に反するのは本人）
-                message += f" 概要欄などに表記を入れてください: {credit_text(credits)}"
+                message += tr(
+                    " 概要欄などに表記を入れてください: {credit}", credit=credit_text(credits)
+                )
             self.statusBar().showMessage(message, 15000 if credits else 8000)
 
     def show_chat(self) -> None:

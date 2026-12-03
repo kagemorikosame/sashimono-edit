@@ -313,6 +313,22 @@ class TestOffering:
         assert not ready.layout.staged.exists()
         assert ready.controller.button.isHidden()
 
+    def test_the_notes_stay_a_link(self, ready: _Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+        # 訳した文を escape してから URL を差し込む（#579） 壊れると、変わった所の URL が
+        # 押せない文字になるか、山括弧がそのまま文に出る
+        url = "https://example.com/notes?a=1&b=2"
+        ready.store.save(replace(ready.store.load(), ready_notes_url=url))
+        shown: list[str] = []
+
+        def choose(_title: str, html: str, **_kwargs: object) -> str:
+            shown.append(html)
+            return ANSWER_SKIP
+
+        monkeypatch.setattr(ready.controller, "_choose", choose)
+        ready.controller.offer()
+        link = "https://example.com/notes?a=1&amp;b=2"
+        assert f'<a href="{link}">{link}</a>' in shown[0]
+
 
 class TestSwitchingSettings:
     """設定を切り替えたとき、待っている版と予約を今の好みにそろえる（表は docs）"""
