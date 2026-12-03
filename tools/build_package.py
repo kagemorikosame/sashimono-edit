@@ -251,6 +251,12 @@ EXCLUDED_MODULES = (
     # どれも受け口は使わない 組む機械に何が入っているかで中身が変わらないよう外す
     # （dotenv は後から入れる AI 連携が自分の置き場に入れる）
     "_pytest",
+    # starlette の testclient が読む httpx2 は開発用の依存（試験で受け口を立てずに要求を送る）
+    # CI の組み立ての環境にも入るので、starlette を丸ごと積むと httpx2 とその依存まで積まれ、
+    # 部品の一覧に無い物として組み立てが止まった 配る zip は testclient を使わない
+    "httpx2",
+    "httpcore2",
+    "truststore",
     "anyio.pytest_plugin",
     "pluggy",
     "iniconfig",
