@@ -32,6 +32,8 @@ ROOT = Path(__file__).resolve().parent.parent
 
 VERSION = "1.2.3"
 TAG = f"v{VERSION}"
+#: ソースを置く別のリリース（#571 tools/collect_sources.py の release_tag）
+SOURCES_TAG = f"sources-{VERSION}"
 ZIP = f"SashimonoEdit-{VERSION}-windows-x64.zip"
 HEAD = "a" * 40
 OLD = "b" * 40
@@ -139,6 +141,9 @@ class FakeGitHub:
     prerelease: bool = False
     beta_release: bool = False
     files: dict[str, bytes] = field(default_factory=dict)
+    #: ソースのリリース（``sources-<版>``）が下書きか None なら無い
+    sources_draft: bool | None = True
+    sources_files: dict[str, bytes] = field(default_factory=dict)
     calls: list[list[str]] = field(default_factory=list)
     writes: list[list[str]] = field(default_factory=list)
     #: workflow ごとに、何回目の ``gh run list`` までは run が無い・走っている途中か（待つ試験）
@@ -248,10 +253,26 @@ class FakeGitHub:
                     "url": "https://example.invalid/release",
                 }
                 return json.dumps(info), 0
-            case ["gh", "release", "download", _, "--pattern", name, "--output", "-"]:
-                if name not in self.assets_now():
+            case ["gh", "release", "view", tag, *_] if tag == SOURCES_TAG:
+                if self.sources_draft is None:
                     return "", 1
-                return self.assets_now()[name].decode("utf-8"), 0
+                info = {
+                    "isDraft": self.sources_draft,
+                    "isPrerelease": True,
+                    "assets": [_asset(name, data) for name, data in self.sources_files.items()],
+                    "url": "https://example.invalid/sources",
+                }
+                return json.dumps(info), 0
+            case ["gh", "release", "create", tag, *_] if tag == SOURCES_TAG:
+                self.writes.append(args)
+                self.sources_draft = True
+                self.sources_files = {}
+                return "", 0
+            case ["gh", "release", "download", tag, "--pattern", name, "--output", "-"]:
+                held = self.sources_files if tag == SOURCES_TAG else self.assets_now()
+                if name not in held:
+                    return "", 1
+                return held[name].decode("utf-8"), 0
             case ["gh", "release", "download", _, "--pattern", name, "--dir", folder, *_]:
                 if name in self.fail_downloads:
                     return "", 1
@@ -264,10 +285,15 @@ class FakeGitHub:
                     Path(path).name in self.fail_uploads for path in paths
                 ):
                     return "", 1
-                if tag == TAG:
+                target = {TAG: self.files, SOURCES_TAG: self.sources_files}.get(tag)
+                if target is not None:
                     for path in paths:
                         if not path.startswith("--"):
-                            self.files[Path(path).name] = Path(path).read_bytes()
+                            target[Path(path).name] = Path(path).read_bytes()
+                return "", 0
+            case ["gh", "release", "edit", tag, *_] if tag == SOURCES_TAG:
+                self.writes.append(args)
+                self.sources_draft = False
                 return "", 0
             case ["gh", "release", "edit", *_]:
                 self.writes.append(args)
@@ -399,12 +425,13 @@ class World:
 
     @property
     def published(self) -> bool:
-        return any(args[:3] == ["gh", "release", "edit"] for args in self.github.writes)
+        # 版のリリースの公開だけを数える ソースのリリースは版の前に公開する
+        return any(args[:4] == ["gh", "release", "edit", TAG] for args in self.github.writes)
 
 
 @pytest.fixture
 def world(tool: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
-    """0.1.0 と同じ形 タグと下書き（zip とソース）はあり、目録と署名はまだ"""
+    """タグと下書き（zip）と、下書きのソースのリリース（ソース一式）はあり、目録と署名はまだ"""
     root = tmp_path / "木"
     (root / "src" / "sashimono").mkdir(parents=True)
     (root / "src" / "sashimono" / "__init__.py").write_text(
@@ -418,8 +445,14 @@ def world(tool: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     spare = public_key_text(Ed25519PrivateKey.generate().public_key())
     monkeypatch.setattr(tool, "TRUSTED_PUBLIC_KEYS", (public, spare))
     monkeypatch.setattr(tool.update_sign, "trusted_keys", lambda: (secret.public_key(),))
-    files = {ZIP: _zip_bytes(), **SOURCES}
-    github = FakeGitHub(head=HEAD, remote_main=HEAD, remote_tag=HEAD, ancestors=set(), files=files)
+    github = FakeGitHub(
+        head=HEAD,
+        remote_main=HEAD,
+        remote_tag=HEAD,
+        ancestors=set(),
+        files={ZIP: _zip_bytes()},
+        sources_files=dict(SOURCES),
+    )
     yield World(root=root, github=github, key=key, public=public)
 
 
@@ -455,7 +488,14 @@ class TestTheWholeRun:
         assert world.smoked and world.launched
         assert len(world.secrets) == 1
         assert "TRUSTED_PUBLIC_KEYS の 1 本目" in out
-        assert "資産      8 個" in out
+        # 版のリリースは zip・部品の一覧・目録・署名の 4 つだけ ソースは別のリリース（#571）
+        assert "資産      4 個" in out
+        assert f"ソース    {SOURCES_TAG}（4 個 下書き この版の前に公開する）" in out
+        edits = [args for args in writes if args[:3] == ["gh", "release", "edit"]]
+        assert edits == [
+            ["gh", "release", "edit", SOURCES_TAG, "--draft=false", "--prerelease"],
+            ["gh", "release", "edit", TAG, "--draft=false", "--latest"],
+        ]
         # 1 回目は公開の前に、前の版から Python が変わるかを見る 2 回目は公開した後の確かめ
         assert world.fetched == [tool.STABLE_MANIFEST_URL, tool.STABLE_MANIFEST_URL]
         assert "Python が変わる" not in out
@@ -758,30 +798,75 @@ class TestTheDraft:
     def test_missing_sources_are_collected_and_uploaded(
         self, tool: ModuleType, world: World
     ) -> None:
-        """本体を上げ終えてから、別の呼び出しで索引を上げる"""
-        for name in SOURCES:
-            del world.github.files[name]
+        """本体を上げ終えてから、別の呼び出しで索引を上げる 上げる先はソースのリリースだけ"""
+        world.github.sources_files.clear()
         world.answers = ["y", "n"]
         assert world.main(tool) == 0
         assert len(world.collected) == 1
-        uploads = _uploads(world)
+        uploads = _uploads(world, SOURCES_TAG)
         assert sorted(uploads[0]) == sorted(BODIES)
         assert sorted(uploads[1]) == sorted(INDEXES)
+        # 版のリリースへソースを上げると、配る zip の隣に tarball が並んで初めて来た人が迷う（#571）
+        assert not any(name in world.github.files for name in SOURCES)
+
+    def test_a_missing_sources_release_is_made_as_a_draft_prerelease(
+        self, tool: ModuleType, world: World, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """ソースのリリースが無ければ、集め終えてから下書きのプレリリースで作って上げる
+
+        公開した物で作ると版より先にソースだけが一覧に出る プレリリースでないと latest に
+        選ばれ、自動更新の固定の URL がソースのリリースを指して全員の更新が止まる
+        出す commit を指さないと、タグが main の先の別の commit に打たれ、配った zip と
+        ソースの組み合わせが崩れる
+        """
+        world.github.sources_draft = None
+        world.github.sources_files = {}
+        world.answers = ["y", "n"]
+        assert world.main(tool) == 0
+        creates = [a for a in world.github.writes if a[:3] == ["gh", "release", "create"]]
+        assert len(creates) == 1
+        create = creates[0]
+        assert create[3] == SOURCES_TAG
+        assert "--draft" in create and "--prerelease" in create
+        assert create[create.index("--target") + 1] == HEAD
+        notes = create[create.index("--notes") + 1]
+        # 迷って来た人がここから配る zip へ戻れる
+        assert f"releases/tag/{TAG}" in notes and ZIP in notes
+        # 作るのは集め終えた後、上げるのは作った後
+        assert world.github.writes.index(create) < world.github.writes.index(
+            next(
+                a for a in world.github.writes if a[:4] == ["gh", "release", "upload", SOURCES_TAG]
+            )
+        )
+        assert sorted(world.github.sources_files) == sorted(SOURCES)
+        assert f"ソースのリリース {SOURCES_TAG} を下書きで作った" in capsys.readouterr().out
+
+    def test_no_empty_sources_release_is_left_when_collecting_fails(
+        self, tool: ModuleType, world: World, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        # 集める前に作ると、上流が消えて止まったときに空のソースのリリースが残る
+        world.github.sources_draft = None
+        world.github.sources_files = {}
+        world.answers = ["y", "y"]
+        assert world.main(tool, collect=lambda _dist: 1) == 1
+        assert "ソースを集められなかった" in capsys.readouterr().out
+        assert not any(a[:3] == ["gh", "release", "create"] for a in world.github.writes)
+        assert not world.published
 
     def test_indexes_without_a_body_are_not_taken_as_done(
         self, tool: ModuleType, world: World, capsys: pytest.CaptureFixture[str]
     ) -> None:
         """前に上げる途中で落ちて索引だけがある 揃ったと見ると GPL のソースが欠けたまま出る"""
-        del world.github.files["qtbase-everywhere-src-6.11.2.tar.xz"]
+        del world.github.sources_files["qtbase-everywhere-src-6.11.2.tar.xz"]
         world.answers = ["y", "n"]
         assert world.main(tool) == 0
         assert "足りない物: qtbase-everywhere-src-6.11.2.tar.xz" in capsys.readouterr().out
-        uploads = _uploads(world)
+        uploads = _uploads(world, SOURCES_TAG)
         # 上げ直すのは足りない分だけ その後で索引
         assert uploads[0] == ["qtbase-everywhere-src-6.11.2.tar.xz"]
         assert sorted(uploads[1]) == sorted(INDEXES)
         assert (
-            world.github.files["qtbase-everywhere-src-6.11.2.tar.xz"]
+            world.github.sources_files["qtbase-everywhere-src-6.11.2.tar.xz"]
             == SOURCES["qtbase-everywhere-src-6.11.2.tar.xz"]
         )
 
@@ -789,35 +874,106 @@ class TestTheDraft:
         self, tool: ModuleType, world: World
     ) -> None:
         # 大きさの違うソースを揃ったと見ると、途中で切れた ffmpeg のソースのまま GPL の部品を配る
-        world.github.files["ffmpeg-8.1.2.tar.xz"] = b"half"
+        world.github.sources_files["ffmpeg-8.1.2.tar.xz"] = b"half"
         world.answers = ["y", "n"]
         assert world.main(tool) == 0
-        assert _uploads(world)[0] == ["ffmpeg-8.1.2.tar.xz"]
+        assert _uploads(world, SOURCES_TAG)[0] == ["ffmpeg-8.1.2.tar.xz"]
 
     def test_indexes_are_not_uploaded_when_the_bodies_fail(
         self, tool: ModuleType, world: World, capsys: pytest.CaptureFixture[str]
     ) -> None:
         """本体が上がらなかったのに索引を上げると、次に打ったとき揃ったと見る"""
-        for name in SOURCES:
-            del world.github.files[name]
+        world.github.sources_files.clear()
         world.github.fail_uploads = {"ffmpeg-8.1.2.tar.xz"}
         world.answers = ["y", "y"]
         assert world.main(tool) == 1
         assert "公開はしていない" in capsys.readouterr().out
-        assert not any(name in world.github.files for name in INDEXES)
-        assert len(_uploads(world)) == 1 and not world.published
+        assert not any(name in world.github.sources_files for name in INDEXES)
+        assert len(_uploads(world, SOURCES_TAG)) == 1 and not world.published
 
     def test_dry_run_names_the_missing_sources_without_writing(
         self, tool: ModuleType, world: World, capsys: pytest.CaptureFixture[str]
     ) -> None:
         # --dry-run で集めたり上げたりすると、試しに見ただけで下書きと dist が書き換わる
         # 足りない物を名指さないと、本番で何を落として上げるのかが前もって分からない
-        del world.github.files["ffmpeg-8.1.2.tar.xz"]
+        del world.github.sources_files["ffmpeg-8.1.2.tar.xz"]
         assert world.main(tool, "--dry-run") == 0
         out = capsys.readouterr().out
-        assert "[残] ソースを集めて下書きへ上げる（足りない物: ffmpeg-8.1.2.tar.xz）" in out
+        assert (
+            f"[残] ソースを集めて {SOURCES_TAG} へ上げる（足りない物: ffmpeg-8.1.2.tar.xz）" in out
+        )
         assert world.github.writes == [] and world.collected == []
         assert not (world.root / "dist").exists()
+
+    def test_dry_run_names_a_missing_sources_release_without_making_it(
+        self, tool: ModuleType, world: World, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        # 試しに見ただけでリリースを作ると、版を出す前に空のソースのリリースが残る
+        world.github.sources_draft = None
+        world.github.sources_files = {}
+        assert world.main(tool, "--dry-run") == 0
+        out = capsys.readouterr().out
+        assert f"足りない物: リリース {SOURCES_TAG}" in out
+        assert world.github.writes == []
+
+
+class TestOnlyTheZipOnTheReleasePage:
+    """版のリリースの Assets は配る zip と、自動更新と確かめに要る物だけ（#571）"""
+
+    def test_other_assets_stop_before_asking(
+        self, tool: ModuleType, world: World, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """前の作り方の下書き（版のリリースにソースを並べた物）のまま公開すると、tarball が
+        11 個並んだページが残り、公開した後は Assets を書き換えないので直せない
+        """
+        world.github.files["ffmpeg-8.1.2.tar.xz"] = BODIES["ffmpeg-8.1.2.tar.xz"]
+        world.answers = ["y", "y"]
+        assert world.main(tool) == 1
+        out = capsys.readouterr().out
+        assert f"{TAG} に配る物でない資産がある: ffmpeg-8.1.2.tar.xz" in out
+        assert f"gh release delete-asset {TAG} <名前> -y" in out
+        # 尋ねる前に止める 尋ねた答えは使われない
+        assert world.answers == ["y"]
+        assert not world.published
+        assert not any(a[:4] == ["gh", "release", "edit", SOURCES_TAG] for a in world.github.writes)
+
+    def test_the_kept_assets_are_the_ones_updates_need(self, tool: ModuleType) -> None:
+        # 署名か目録か部品の一覧を外すと、配った版の自動更新か、部品の照合が止まる
+        assert set(tool.distributed_names(VERSION)) == {
+            ZIP,
+            BOM,
+            "update.json",
+            "update.json.sig",
+        }
+
+    def test_a_failed_sources_publish_keeps_the_version_a_draft(
+        self, tool: ModuleType, world: World, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """ソースを公開できないまま版を公開すると、ノートのソースへのリンクが 404 になる"""
+        original = world.github.answer
+
+        def refuse(args: list[str]) -> tuple[str, int]:
+            if args[:4] == ["gh", "release", "edit", SOURCES_TAG]:
+                return "", 1
+            return original(args)
+
+        world.github.answer = refuse  # type: ignore[method-assign]
+        world.answers = ["y", "y"]
+        assert world.main(tool) == 1
+        assert "公開はしていない" in capsys.readouterr().out
+        assert not world.published
+
+    def test_a_published_sources_release_is_not_edited_again(
+        self, tool: ModuleType, world: World, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        # 前の打ち直しで公開済みのソースのリリースを編集し直すと、プレリリースの印などを
+        # 人が直していたときに戻してしまう
+        world.github.sources_draft = False
+        world.answers = ["y", "y"]
+        assert world.main(tool) == 0
+        assert f"ソース    {SOURCES_TAG}（4 個 公開済み）" in capsys.readouterr().out
+        assert not any(a[:4] == ["gh", "release", "edit", SOURCES_TAG] for a in world.github.writes)
+        assert world.published
 
 
 class TestAfterPublishing:
@@ -1434,7 +1590,7 @@ class TestDryRun:
         assert not (world.root / "dist").exists()
         assert f"[済] {TAG} は push 済み" in out
         assert "[済] Release（v1.2.3） が success" in out
-        assert "[済] 下書きに索引（sources-manifest.json）の載せたソースが全部ある" in out
+        assert f"[済] {SOURCES_TAG} に索引（sources-manifest.json）の載せたソースが全部ある" in out
         assert "[残] zip を落とす" in out
         assert "[残] 目録を作り" in out
         assert "[残] 要約を出して" in out
@@ -1447,7 +1603,7 @@ class TestDryRun:
         world.github.branch = "phase/x"
         assert world.main(tool, "--dry-run") == 1
         out = capsys.readouterr().out
-        assert "[NG] 手元が main でない" in out and "[済] 下書きに索引" in out
+        assert "[NG] 手元が main でない" in out and f"[済] {SOURCES_TAG} に索引" in out
         assert world.github.writes == []
 
     def test_without_a_tag_it_says_the_tag_would_be_made(

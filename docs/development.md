@@ -5735,21 +5735,40 @@ CPU での書き出しは libx264 を使う **zip は全体として GPL の条�
 
 GPL と LGPL の部品（FFmpeg・x264・x265・LAME・libiconv・Qt・PySide6）は、配る側が
 対応するソースを渡せる状態を保たなければならない 上流の置き場は消えたり移ったりするので、
-**zip と同じ GitHub Release に、積んだのと同じ版のソースを添付する**
+**版ごとのソースのリリース `sources-<版>`（例 `sources-0.2.9`）に、積んだのと同じ版のソースを添付する**
+
+0.2.8 までは zip と同じ版のリリース（`v<版>`）に並べていた 配る zip 1 つに tarball が 11 個並び、
+初めて来た人がどれを落とせばよいか分からず帰ってしまう恐れがあった（#571 0.2.4 以降、tarball の
+ダウンロードはどれも 0 回） 0.2.9 からは分ける
+
+- 版のリリースの Assets は、配る zip・部品の一覧（`.cdx.json`）・目録（`update.json`）・署名
+  （`update.json.sig`）だけ（`release.py` の `distributed_names`） ほかの物があれば 8 の段で、公開を
+  尋ねる前に止まる 公開した後の Assets は書き換えないので、下書きのうちに外す
+- ソースのリリースはプレリリースにする `latest` に選ばれず（自動更新の固定の URL は版のリリースを
+  指したまま）、一覧でも配る版より目立たない 名前に版を入れるので、配った zip とソースの組み合わせは
+  名前で分かる 本文には版のリリースと配る zip へ戻るリンクを書く
+- 版のリリースノートの雛形（`release.yml`）の「ソース」の節から 1 回のクリックで辿れる 名前は
+  `collect_sources.release_tag` と同じ（揃っているかは `tests/test_release_workflow.py` が見る）
+- **0.2.8 までの版のページは書き換えない** 公開済みの物の Assets を消すと、前の版のソースを探す人が困る
+  前の版のソースは、その版のリリース（`v<版>`）に残る
 
 リリースでは `tools/release.py`（下の「自動更新のリリース」）が、下書きから落とした zip を
-展開した物を数えてここを走らせ、下書きへ上げる 飛ばすのは、下書きの `sources-manifest.json` に
-載ったファイルが全部、同じ大きさと sha256 で下書きにあり、`sources-SHA256SUMS.txt` もあるときだけ
-欠けていれば足りない分だけ上げ直す 上げるときは本体を上げ終えてから、別の呼び出しで索引
-（`sources-manifest.json` と `sources-SHA256SUMS.txt`）を上げる 1 回で並べて上げると、途中で落ちた
-ときに索引だけが上がり、次に打ったときに揃ったと見て、ソースが欠けたまま公開まで進む
-手で行うときも、本体 → 索引の順に上げる
+展開した物を数えてここを走らせ、`sources-<版>` へ上げる リリースが無ければ、集め終えてから
+下書きのプレリリースで作る（出す commit を `--target` にし、タグは公開したときに GitHub が打つ）
+飛ばすのは、`sources-<版>` の `sources-manifest.json` に載ったファイルが全部、同じ大きさと sha256 で
+そこにあり、`sources-SHA256SUMS.txt` もあるときだけ 欠けていれば足りない分だけ上げ直す 上げるときは
+本体を上げ終えてから、別の呼び出しで索引（`sources-manifest.json` と `sources-SHA256SUMS.txt`）を上げる
+1 回で並べて上げると、途中で落ちたときに索引だけが上がり、次に打ったときに揃ったと見て、ソースが
+欠けたまま公開まで進む 公開は 8 の段で、版より先にソースのリリースを公開する（版のノートのリンクが
+公開した時から辿れる） 手で行うときも、本体 → 索引の順に上げ、ソース → 版の順に公開する
 
 ```
 .venv\Scripts\python.exe tools\collect_sources.py --check
 .venv\Scripts\python.exe tools\collect_sources.py
-gh release upload <タグ> dist\sources\*.tar.* --clobber
-gh release upload <タグ> dist\sources\sources-SHA256SUMS.txt dist\sources\sources-manifest.json --clobber
+gh release create sources-<版> --draft --prerelease --target <出す commit> --title "Sashimono Edit <版> のソース" --notes "<版のリリースへのリンク>"
+gh release upload sources-<版> dist\sources\*.tar.* --clobber
+gh release upload sources-<版> dist\sources\sources-SHA256SUMS.txt dist\sources\sources-manifest.json --clobber
+gh release edit sources-<版> --draft=false --prerelease
 ```
 
 - `--check` は入手先に届くかだけを見る（中身は落とさない） 落とすと 100 MB ほど
@@ -5757,8 +5776,11 @@ gh release upload <タグ> dist\sources\sources-SHA256SUMS.txt dist\sources\sour
   タグとリリースが上流から消え、5 の段で 404 で止まった（タグを打ち、組み立てを待った後）
   - `release.py` は 2 の段でタグを打つ直前に、Qt のモジュール以外の入手先に届くかを見る dry-run でも出る
     Qt はどのモジュールを積むかが組み立てるまで分からず、公式の置き場が古い版も残すので見ない
-  - 消えた物は、前のリリースに添付した写し（`_OWN_RELEASES`）から落とす 写しの sha256 は、
-    その版の `sources-SHA256SUMS.txt` と照らしてから一覧を直す 中身が同じなので、渡すソースは変わらない
+  - 消えた物は、前のリリースに添付した写しから落とす URL は `collect_sources.attached_url(<版>, <名前>)`
+    で書く 0.2.8 までの版の写しは版のリリース（`v<版>`）、0.2.9 からの版の写しは `sources-<版>` にある
+    （境は `SEPARATE_SOURCES_SINCE`） 写しの sha256 は、その版の `sources-SHA256SUMS.txt` と照らして
+    から一覧を直す（`recorded_sha256`） 中身が同じなので、渡すソースは変わらない 今は pyav-ffmpeg を
+    0.2.3 の写し（`v0.2.3`）から落とす
   - 一時的に応えない置き場もある（ffmpeg.org は手元の確かめで 1 度だけ届かなかった） 打ち直して
     通れば直さない
 - Qt のソースは、組み立てたフォルダ（`dist\Sashimono`）に積んだ Qt のファイルが属する
@@ -5841,6 +5863,35 @@ gh release upload <タグ> dist\sources\sources-SHA256SUMS.txt dist\sources\sour
   `build_package.NATIVE_LICENSES` を直し、版を上げて出す
 - 「版が同じで中身が違う」は、上流が同じ版の名前で組み直したか、組み立てで別の物を拾った印
   公開する前に、その部品の出どころを確かめる
+
+### 入口の記録（#576）
+
+リポジトリを見に来た人の参照元とダウンロードを手元に積み、入口の改善（Releases のページ・README・
+Wiki）がどれだけ効いたかを比べる GitHub の traffic は持ち主にしか見えず、14 日で消えるので、直す前の
+値を今から取っておかないと後で比べられない
+
+```
+.venv\Scripts\python.exe tools\entrance_history.py record          （今の値を取って足す）
+.venv\Scripts\python.exe tools\entrance_history.py weekly          （週ごとの表を Markdown で出す）
+.venv\Scripts\python.exe tools\entrance_history.py weekly --weeks 8
+```
+
+- 取るのは traffic の 4 種（views・clones・参照元・人気のページ）と、版ごとの配る zip のダウンロード数
+  `gh api` で読むだけで何も書き換えない ダウンロード数は下書きと配る zip でない物（SBOM・目録・ソース）を
+  数えない 自動更新が落とす分も入るので、新しく来た人の数そのものではなく、増え方を比べるのに使う
+- **打つのは手で週 1 回と、入口の子を 1 つ終えるたび** 定期実行にすると、持ち主の権限の鍵を
+  置く所が要る
+- 記録は本人の退避の置き場（`userdirs.state_root()` の下の `entrance-history\history.json`
+  Windows では `%LOCALAPPDATA%\Sashimono\entrance-history` 環境変数 `SASHIMONO_ENTRANCE_HISTORY`
+  で変えられる） 参照元には他のサイトの名前が入るので、リポジトリに入れない・公開しない 消えると
+  14 日より前の値は取り直せないので、キャッシュの下には置かない
+- 同じ日に 2 回取っても重ならない 日ごとの値は日付で 1 つにまとめて大きい方を残し（今日の値は
+  取るたびに増え、窓の端の日は途中までしか数えられていないことがある）、取った日のまとめ（参照元・
+  人気のページ・ダウンロード数）は同じ日の物を置き換える 日付は traffic と同じ UTC で区切る
+- 権限の無い鍵（push できない人・fine-grained で Administration の読み取りが無い）で打つと、
+  どの鍵に何を足せばよいかを出して止まり、記録は書かない 記録が読めないときも書き直さずに止まる
+- 週の表の「見た人」は日ごとの人数の和（同じ人が 2 日来れば 2） 「zip の増え」は、その週の最後に
+  取った合計と、前の週までの最後に取った合計の差 取った日の間の増えは後で取った日の週に数える
 
 ### 報告の受け口
 
@@ -6489,6 +6540,19 @@ YUV と RGB の行き来は全部 PyAV（swscale）に任せ、自前の行列�
 雛形には「更新のしかた」（自動更新と手で入れ替えるときの違い、exe の隣の `scripts` が手で入れ替えると
 消えること）が毎回同じ言い方で入る 消さない
 
+頭には「ダウンロード」の節が入る（#571） 初めて来た人が Assets の並びから選ばずに済むようにするため
+消さない
+
+- 配る zip への直リンク（`releases/download/<タグ>/<上げた zip の名前>`）
+- 入れ方の Wiki（`links.INSTALL_URL` と同じページ Wiki のページの名前を変えたら両方を直す 揃って
+  いるかは `tests/test_release_workflow.py` が見る）と、Assets のほかの物は入れるのに要らないこと
+- 画面の写真（`docs/screenshot.png` をタグの物で指す main の物を指すと、写真を差し替えたときに
+  前の版のノートまで今の画面に変わる）
+
+終わりには「ソース」の節が入り、その版の `sources-<版>`（上の「リリースにソースを添付する」）へ
+リンクする 変数を広げる所（`cat <<EOF`）には逆引用符を書かない bash がコマンドとして走らせ、
+本文から消える（試験が見る） Python が変わる版の注意（下）は「ダウンロード」の節より前に入る
+
 #### Python が上がる版を出すとき
 
 `python_abi`（配布版の Python の上 2 桁 `cp314` など）が前の正式版から変わる版は、字幕起こしと AI 連携を
@@ -6561,10 +6625,10 @@ YUV と RGB の行き来は全部 PyAV（swscale）に任せ、自前の行列�
 | 2. タグ | `v<版>` を注釈付きで打って push する 打つ前に、添付するソースの入手先（Qt のモジュール以外）に届くかを見る 届かなければ打たずに止まる | push 済みのタグが main の歴史の中で同じ版の commit を指せば飛ばす それ以外なら止まる |
 | 3. 組み立て | Actions の Release（`release.yml`）がそのタグで終わるのを待つ | success なら飛ばす 落ちていれば止まる |
 | 4. 下書き | リリースが下書きか確かめ、zip を `dist\release` へ落として GitHub の digest と照らし、zip に入った Python が下限より古くないかを見て（上の「組み立てる Python の版」）、展開する 部品の一覧を zip から作り直して下書きの物と照らす（上の「部品の一覧（SBOM）を添付する」） | 落とした zip が同じなら落とし直さない 公開済みなら下の「公開済みに打ち直したとき」 |
-| 5. ソース | 足りない物を `collect_sources.py` で集め、本体を上げ終えてから別の呼び出しで索引を上げる | 下書きの `sources-manifest.json` に載ったファイルが全部、同じ大きさと sha256 で下書きにあり、`sources-SHA256SUMS.txt` もあれば飛ばす 欠けていれば足りない分だけ上げ直す |
+| 5. ソース | 足りない物を `collect_sources.py` で集め、ソースのリリース `sources-<版>` へ、本体を上げ終えてから別の呼び出しで索引を上げる リリースが無ければ集め終えてから下書きのプレリリースで作る | `sources-<版>` の `sources-manifest.json` に載ったファイルが全部、同じ大きさと sha256 でそこにあり、`sources-SHA256SUMS.txt` もあれば飛ばす 欠けていれば足りない分だけ上げ直す |
 | 6. 自己診断 | 展開した zip を `build_package.py` と同じ確かめ（`--self-check` ほか）に掛け、アプリを起こして「GL で描けていたか y/N」と尋ねる（`--skip-launch` で起こさない） Defender に誤検出されたら、普通の失敗と分けて組み直しを尋ねる（下の「6 で Defender に誤検出されたら」） | 同じ zip で通した印（`dist\release\release-checked.json`）があれば飛ばす |
 | 7. 目録と署名 | `update_sign.py` の manifest → sign（合言葉を尋ねる）→ verify → 下書きへ上げる | 下書きにあれば落として verify し、今の引数（`--minimum` など）と zip で作り直した目録と全部の項目が同じなら飛ばす 違えば止まり、消して打ち直すか前と同じ引数で打ち直すかを出す（道具は消さない） 手元に上げ損ねた署名済みの目録があれば同じく比べ、同じなら上げるだけ 違えば作り直して署名し直す |
-| 8. 公開 | 版・zip の大きさと sha256・資産の数・署名した鍵・前に公開した版からの部品の違いを出し、**y と答えたときだけ**公開する 公開した後、固定の URL がこの版を指すかを見る | ─ |
+| 8. 公開 | 版のリリースに配る物（zip・部品の一覧・目録・署名）でない資産があれば尋ねる前に止まる 版・zip の大きさと sha256・資産の数・ソースのリリースの様子・署名した鍵・前に公開した版からの部品の違いを出し、**y と答えたときだけ**、ソースのリリース（下書きなら）→ 版の順に公開する 公開した後、固定の URL がこの版を指すかを見る | ソースのリリースが公開済みなら、版だけを公開する |
 
 - 6 で起こしたアプリでは、GL で描けたかに加えてプレビューに映ったコマも数える 作った 1080p60 の
   素材を置いて再生し、`tools/count_shown_frames.py screen` でプレビューの枠を撮って、同じ枠の
@@ -6630,7 +6694,8 @@ YUV と RGB の行き来は全部 PyAV（swscale）に任せ、自前の行列�
     （https://www.microsoft.com/wdsi/filesubmission 送るのは人）
   - 「組み直しますか y/N」と尋ね、y なら下書きが未公開で `update.json` と `.sig` が無いことを
     確かめてから、下書きの zip を外して、そのタグの Release の run を `gh run rerun` で走らせ直す
-    （`release.yml` は目録の無い下書きの zip を `--clobber` で上げ直す ソースは版が同じなので残す）
+    （`release.yml` は目録の無い下書きの zip を `--clobber` で上げ直す ソースは別のリリース
+    `sources-<版>` にあり、版が同じなので触らない）
     試みの番号が進んで終わるのを待ち、4（落として照らす）から続ける 署名済み・公開済みの下書きは
     組み直さない（zip の SHA-256 が変わり署名と食い違う `release.yml` の守りと同じ）
   - N なら公開せずに止まる 普通の失敗（自己診断の `[NG]`）では組み直しを勧めない
@@ -6647,8 +6712,9 @@ YUV と RGB の行き来は全部 PyAV（swscale）に任せ、自前の行列�
 5. 署名する      .venv\Scripts\python.exe tools\update_sign.py sign update.json --key <鍵のファイル>
 6. 確かめる      .venv\Scripts\python.exe tools\update_sign.py verify update.json
 7. 上げる        gh release upload v<版> update.json update.json.sig
-                 （ソースの添付は上の「リリースにソースを添付する」）
+                 （ソースの添付は上の「リリースにソースを添付する」 版のリリースには上げない）
 8. 下書きを公開する（ここで初めて releases/latest/download/… が新しい版を指す）
+                 gh release edit sources-<版> --draft=false --prerelease   （ソースを先に）
                  gh release edit v<版> --draft=false --latest
 ```
 
