@@ -29,6 +29,7 @@ from __future__ import annotations
 import copy
 import hmac
 import json
+import re
 import time
 from collections.abc import Awaitable, Callable, Iterable
 from typing import Any, Literal
@@ -60,6 +61,7 @@ from sashimono.http_api.signing import (
     RESPONSE_SIGNATURE_HEADER,
     SIGNATURE_HEADER,
     NonceBook,
+    nonce_proof,
     response_signature,
     signature,
 )
@@ -92,6 +94,8 @@ MAX_BODY_BYTES = 4 * 1024 * 1024
 BODY_SECONDS = 30.0
 #: 署名に使う乱数を出す道 合言葉を求めない（モジュールの説明の 4）
 NONCE_PATH = "/v1/nonce"
+#: 呼ぶ側の乱数の形 短すぎると前の証しを使い回され、長すぎると無駄に計算させられる
+_CLIENT_NONCE = re.compile(r"[A-Za-z0-9_-]{16,128}")
 
 ErrorStatus = Literal[
     "refused",
@@ -121,9 +125,15 @@ class ApiInfo(BaseModel):
 
 
 class NonceBody(BaseModel):
-    """署名に使う使い捨ての乱数 1 度使うか 60 秒経つと使えない"""
+    """署名に使う使い捨ての乱数 1 度使うか 60 秒経つと使えない
+
+    ``proof`` は合言葉を知っている証し
+    （呼ぶ側の乱数・この乱数・Host を合言葉で HMAC-SHA256 した 16 進）
+    呼ぶ側は合ってから本文を送る
+    """
 
     nonce: str
+    proof: str
 
 
 class OperationInfo(BaseModel):
@@ -431,8 +441,12 @@ async def _wait_reply(
 ) -> Reply | None:
     """``work`` を受け口のスレッドの外で動かし、答えを待つ 時間切れなら ``None``
 
-    待つ間に相手が切れたら、切れた合図を立てる ブリッジは許可の窓を畳み、作品を変えずに断る
-    （答えは届かないが、切った後に許した編集が入らないように）
+    待つ間に相手が切れたら、切れた合図を立てる ブリッジは合図を見た所から先
+    （許可の窓・動かす直前）で、作品を変えずに断る（答えは届かないが、切った後に許した
+    編集が入らないように）
+    ただし、切れた知らせを受け口が処理する前に画面のスレッドが編集を始めていたら、その編集は残る
+    （相手はいつでも切れるので無くせない） そのときも 1 つの段に出し所の名前で積まれ、
+    取り消し 1 回で戻る
     時間切れのときも合図を立てる 立てないと、断ったと返した後に UI スレッドで編集が動く
     """
     answer: list[Reply] = []
@@ -551,9 +565,19 @@ def create_app(
         # 署名の前に取る道なので、仕様書の上でも合言葉を求めない
         openapi_extra={"security": []},
     )
-    async def issue_nonce() -> Response:
-        """署名に使う使い捨ての乱数を出す 合言葉を知らない物が取っても、署名は作れない"""
-        return _Json({"nonce": nonces.issue()})
+    async def issue_nonce(request: Request, client_nonce: str) -> Response:
+        """署名に使う使い捨ての乱数を出し、合言葉を知っている証しを付ける
+
+        合言葉を知らない物が取っても署名は作れない 証しは呼ぶ側の乱数に結ぶので、偽の受け口が
+        前に見た証しを使い回して本物を装えない Host は守りが自分のポートと照らして通した物
+        """
+        if not _CLIENT_NONCE.fullmatch(client_nonce):
+            return _error(
+                422, "invalid", "client_nonce は英数字と - _ の 16〜128 文字で送ってください"
+            )
+        nonce = nonces.issue()
+        host = request.headers.get("host", "")
+        return _Json({"nonce": nonce, "proof": nonce_proof(token, client_nonce, nonce, host)})
 
     @app.get(
         "/v1/operations",

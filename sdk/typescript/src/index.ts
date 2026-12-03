@@ -4,6 +4,7 @@ export {
   SashimonoApiError,
   SashimonoClient,
   majorOf,
+  nonceProof,
   requestSignature,
   responseSignature,
 } from "./client.ts";

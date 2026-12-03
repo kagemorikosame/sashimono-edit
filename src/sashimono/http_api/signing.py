@@ -2,7 +2,10 @@
 
 合言葉そのものを線に乗せずに、合言葉を知っていることを示す SDK はこちらを使う
 
-1. 呼ぶ側は ``GET /v1/nonce`` で受け口の出した使い捨ての乱数（nonce）を受け取る
+1. 呼ぶ側は自分の乱数（client nonce）を付けて ``GET /v1/nonce`` を頼み、受け口の出した
+   使い捨ての乱数（nonce）と、合言葉を知っている証し（``proof`` 呼ぶ側の乱数・受け口の乱数・
+   ``Host`` を合言葉で HMAC した値）を受け取る 呼ぶ側は証しが合ってから本文を送る
+   （偽の受け口へ本文を渡さない）
 2. 呼ぶ側は「乱数・メソッド・繋ぐ先（``Host`` の見出し）・道（問いの部分を含む）・本文の SHA-256」を
    合言葉で HMAC-SHA256 し、``X-Sashimono-Nonce`` と ``X-Sashimono-Signature`` の見出しで送る
 3. 受け口は乱数を 1 度だけ使えるように消してから、同じ式で比べる 繋ぐ先は受け口が受けた ``Host``
@@ -35,6 +38,7 @@ from collections import OrderedDict
 from collections.abc import Callable
 
 __all__ = [
+    "NONCE_CONTEXT",
     "NONCE_HEADER",
     "NONCE_SECONDS",
     "RESPONSE_CONTEXT",
@@ -43,6 +47,7 @@ __all__ = [
     "SIGNATURE_HEADER",
     "NonceBook",
     "body_digest",
+    "nonce_proof",
     "response_signature",
     "signature",
 ]
@@ -54,6 +59,7 @@ RESPONSE_SIGNATURE_HEADER = "x-sashimono-response-signature"
 #: 署名に混ぜる名前 ほかの用途の HMAC と取り違えないように
 SIGNATURE_CONTEXT = "sashimono-http-api-request-v1"
 RESPONSE_CONTEXT = "sashimono-http-api-response-v1"
+NONCE_CONTEXT = "sashimono-http-api-nonce-v1"
 #: 乱数の使える長さ（秒） 長いと、出した乱数を持ち続けられる
 NONCE_SECONDS = 60.0
 #: 覚えておく乱数の数 越えたら古い物から捨てる 上限が無いと、乱数を取り続けるだけで記憶を使い切る
@@ -73,6 +79,11 @@ def signature(token: str, nonce: str, method: str, host: str, target: str, body:
     """
     parts = (SIGNATURE_CONTEXT, nonce, method.upper(), host.lower(), target, body_digest(body))
     return _hmac(token, parts)
+
+
+def nonce_proof(token: str, client_nonce: str, nonce: str, host: str) -> str:
+    """乱数を出すときの、合言葉を知っている証し 呼ぶ側の乱数に結ぶので使い回せない"""
+    return _hmac(token, (NONCE_CONTEXT, client_nonce, nonce, host.lower()))
 
 
 def response_signature(token: str, nonce: str, status: int, body: bytes) -> str:

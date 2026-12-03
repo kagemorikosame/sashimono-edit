@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   SashimonoApiError,
   SashimonoClient,
+  nonceProof,
   requestSignature,
   responseSignature,
 } from "../src/index.ts";
@@ -22,12 +23,15 @@ const TOKEN = "secret-token";
 let nonceCount = 0;
 
 /** 本物の受け口と同じく、署名の乱数（/v1/nonce）を毎回違う値で出す */
-function proved(url: string): Response | undefined {
-  if (!url.endsWith("/v1/nonce")) {
+function proved(url: string, token = TOKEN): Response | undefined {
+  const asked = new URL(url);
+  if (asked.pathname !== "/v1/nonce") {
     return undefined;
   }
   nonceCount += 1;
-  return json({ nonce: `nonce-for-tests-${String(nonceCount).padStart(8, "0")}` });
+  const nonce = `nonce-for-tests-${String(nonceCount).padStart(8, "0")}`;
+  const clientNonce = asked.searchParams.get("client_nonce") ?? "";
+  return json({ nonce, proof: nonceProof(token, clientNonce, nonce, asked.host) });
 }
 
 /** 本物の受け口と同じく、答えに乱数と本文の署名を付ける */
@@ -300,8 +304,12 @@ describe("合言葉の示し方", () => {
     const relayed: { host: string; signature: string; nonce: string; body: string }[] = [];
     const relay = async (input: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
       const url = String(input);
-      if (url.endsWith("/v1/nonce")) {
-        return json({ nonce: "real-nonce-from-the-app-0001" });
+      const asked = new URL(url);
+      if (asked.pathname === "/v1/nonce") {
+        // 本物（50001）へ乱数を頼み直して返す 本物は受けた Host（50001）で証しを作る
+        const clientNonce = asked.searchParams.get("client_nonce") ?? "";
+        const nonce = "real-nonce-from-the-app-0001";
+        return json({ nonce, proof: nonceProof(TOKEN, clientNonce, nonce, "127.0.0.1:50001") });
       }
       const headers = init.headers as Record<string, string>;
       relayed.push({
@@ -317,11 +325,56 @@ describe("合言葉の示し方", () => {
     const api = new SashimonoClient({ token: TOKEN, port: 50000, fetch: relay as typeof fetch });
     const error = await caught(api.info());
     expect(error.kind).toBe("untrusted");
-    const sent = relayed[0];
-    expect(sent?.host).toBe("127.0.0.1:50000");
-    // 本物（50001）が受けたときに比べる署名とは違う
-    const atTheApp = requestSignature(TOKEN, sent?.nonce ?? "", "GET", "127.0.0.1:50001", "/v1/info", "");
-    expect(sent?.signature).not.toBe(atTheApp);
+    // 本物の証しは本物が受けた Host（50001）に結ばれ、SDK が繋いだ先（50000）と合わない
+    // 証しが合わないので、署名した要求そのものを送らない（中継する物は何も受け取らない）
+    expect(relayed).toEqual([]);
+    // 仮に送っていても、本物（50001）が比べる署名とは違う（繋ぐ先を署名に入れているため）
+    const asIfSent = requestSignature(TOKEN, "n", "GET", "127.0.0.1:50000", "/v1/info", "");
+    expect(asIfSent).not.toBe(requestSignature(TOKEN, "n", "GET", "127.0.0.1:50001", "/v1/info", ""));
+  });
+
+  it("偽の受け口が形の合う乱数を返しても本文を送らない", async () => {
+    // 乱数を確かめずに本文を送ると、前にポートを取った物が submitJob の引数（字幕など）を読める
+    const sent: { url: string; body: string }[] = [];
+    const fake = async (input: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
+      const url = String(input);
+      sent.push({ url, body: String(init.body ?? "") });
+      if (new URL(url).pathname === "/v1/nonce") {
+        return json({ nonce: "looks-like-a-real-nonce-01", proof: "0".repeat(64) });
+      }
+      return json({ status: "ok", value: null, image: null });
+    };
+    const api = new SashimonoClient({
+      token: TOKEN,
+      port: 50000,
+      timeoutMs: 5_000,
+      fetch: fake as typeof fetch,
+    });
+    const error = await caught(api.submitJob("add_text", { text: "秘密の字幕" }));
+    expect(error.kind).toBe("untrusted");
+    expect(sent).toHaveLength(1);
+    expect(JSON.stringify(sent)).not.toContain("秘密の字幕");
+  });
+
+  it("確かめの後に送り先が入れ替わったら、その答えは使わない", async () => {
+    // 乱数は本物が出した（証しが合う）が、本文を送る直前にアプリが閉じて別の物がポートを取った形
+    // 本文はその物に見えうる（確かめから送るまでのごく短い間だけ） 答えは署名で見分けて使わない
+    const fake = async (input: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
+      const url = String(input);
+      const nonce = proved(url);
+      if (nonce !== undefined) {
+        return nonce;
+      }
+      return signed(json({ status: "ok", value: { forged: true }, image: null }), init, "other-token");
+    };
+    const api = new SashimonoClient({
+      token: TOKEN,
+      port: 50000,
+      timeoutMs: 5_000,
+      fetch: fake as typeof fetch,
+    });
+    const error = await caught(api.call("get_project", {}));
+    expect(error.kind).toBe("untrusted");
   });
 
   it("合言葉の違う受け口の答えは使わない", async () => {
@@ -359,7 +412,8 @@ describe("合言葉の示し方", () => {
     const api = new SashimonoClient({ token: TOKEN, port: 50000, fetch: fake as typeof fetch });
     const error = await caught(api.info());
     expect(error.kind).toBe("invalid_response");
-    expect(sent).toEqual(["http://127.0.0.1:50000/v1/nonce"]);
+    expect(sent).toHaveLength(1);
+    expect(new URL(sent[0] ?? "").pathname).toBe("/v1/nonce");
   });
 
   it("並べた呼び出しの片方を取り消しても、もう片方は通る", async () => {

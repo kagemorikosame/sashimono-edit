@@ -5,7 +5,7 @@
 // 受け取った本文は型を信じずに形を確かめる（実行時の不正データ） 古い版のアプリや、同じポートで
 // 別のプログラムが答えたときに、型の上では正しい値として扱うと誤った値で先へ進む
 
-import { createHash, createHmac } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 
 import type { components, operations } from "./schema.ts";
 
@@ -139,6 +139,7 @@ const CALL_MARGIN_SECONDS = 10;
 /** 署名に混ぜる名前（受け口の ``signing.SIGNATURE_CONTEXT`` ``RESPONSE_CONTEXT`` と同じ） */
 const SIGNATURE_CONTEXT = "sashimono-http-api-request-v1";
 const RESPONSE_CONTEXT = "sashimono-http-api-response-v1";
+const NONCE_CONTEXT = "sashimono-http-api-nonce-v1";
 
 function sha256(body: string | Uint8Array): string {
   return createHash("sha256").update(body).digest("hex");
@@ -163,6 +164,11 @@ export function requestSignature(
 ): string {
   const digest = sha256(Buffer.from(body, "utf-8"));
   return hmacOf(token, [SIGNATURE_CONTEXT, nonce, method.toUpperCase(), host.toLowerCase(), target, digest]);
+}
+
+/** 乱数を出すときの、合言葉を知っている証し 受け口（``signing.nonce_proof``）と同じ式 */
+export function nonceProof(token: string, clientNonce: string, nonce: string, host: string): string {
+  return hmacOf(token, [NONCE_CONTEXT, clientNonce, nonce, host.toLowerCase()]);
 }
 
 /** 答えの署名 受け口（``signing.response_signature``）と同じ式 */
@@ -410,7 +416,10 @@ export class SashimonoClient {
     // 合言葉を送ると、アプリが閉じた後に同じポートを取った別のプログラムへ渡りうる（確かめてから
     // 送るまでの間にも入れ替わりうる） 署名なら渡るのはこの 1 回の要求の署名だけで、乱数は本物の
     // 受け口が 1 度で消すので使い回せない 乱数は呼び出しごとに、呼び出しの取り消しの合図で取る
-    const nonce = await fetchNonce(this.#fetch, this.baseUrl, options.signal);
+    // 本文を送る前に、乱数を出した相手が合言葉を知っているかを確かめる（合わなければ本文を送らない）
+    // 確かめた直後に 1 回だけ送る 確かめと送るの間に入れ替わりうるのは、アプリが閉じて別の物が
+    // ポートを取るまでのごく短い間だけで、そのときは答えの署名で断る
+    const nonce = await fetchNonce(this.#fetch, this.baseUrl, this.#token, options.signal);
     const payload = body === undefined ? "" : JSON.stringify(body);
     const timeoutMs = options.timeoutMs ?? this.#timeoutMs ?? SHORT_TIMEOUT_MS;
     const signals: AbortSignal[] = [];
@@ -504,13 +513,15 @@ export class SashimonoClient {
 async function fetchNonce(
   fetcher: typeof fetch,
   baseUrl: string,
+  token: string,
   signal: AbortSignal | undefined,
 ): Promise<string> {
+  const clientNonce = randomBytes(24).toString("base64url");
   const timeout = AbortSignal.timeout(SHORT_TIMEOUT_MS);
   let response: Response;
   let text: string;
   try {
-    response = await fetcher(`${baseUrl}/v1/nonce`, {
+    response = await fetcher(`${baseUrl}/v1/nonce?client_nonce=${clientNonce}`, {
       method: "GET",
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
@@ -518,17 +529,28 @@ async function fetchNonce(
   } catch (cause) {
     throw failure(cause, signal, timeout, SHORT_TIMEOUT_MS);
   }
-  let nonce: unknown;
+  let parsed: { nonce?: unknown; proof?: unknown } = {};
   try {
-    nonce = (JSON.parse(text) as { nonce?: unknown }).nonce;
+    parsed = JSON.parse(text) as { nonce?: unknown; proof?: unknown };
   } catch {
-    nonce = undefined;
+    parsed = {};
   }
+  const { nonce, proof } = parsed;
   if (!response.ok || typeof nonce !== "string" || !/^[A-Za-z0-9_-]{16,128}$/.test(nonce)) {
     throw new SashimonoApiError(
       "invalid_response",
       `${baseUrl} から署名の乱数を受け取れません（状態 ${response.status}） Sashimono Edit が` +
         "答えていないか、版が合いません",
+      { status: response.status },
+    );
+  }
+  const expected = Buffer.from(nonceProof(token, clientNonce, nonce, new URL(baseUrl).host), "utf-8");
+  const given = Buffer.from(typeof proof === "string" ? proof.toLowerCase() : "", "utf-8");
+  if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
+    throw new SashimonoApiError(
+      "untrusted",
+      `${baseUrl} で乱数を出した相手は合言葉を知りません 本文は送っていません` +
+        " アプリが起動していて、ポートと合言葉が合っているかを確かめてください",
       { status: response.status },
     );
   }

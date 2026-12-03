@@ -77,8 +77,19 @@
     "/v1/nonce": {
       "get": {
         "summary": "Issue Nonce",
-        "description": "署名に使う使い捨ての乱数を出す 合言葉を知らない物が取っても、署名は作れない",
+        "description": "署名に使う使い捨ての乱数を出し、合言葉を知っている証しを付ける\n\n合言葉を知らない物が取っても署名は作れない 証しは呼ぶ側の乱数に結ぶので、偽の受け口が\n前に見た証しを使い回して本物を装えない Host は守りが自分のポートと照らして通した物",
         "operationId": "issue_nonce",
+        "parameters": [
+          {
+            "name": "client_nonce",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Client Nonce"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -96,6 +107,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -13992,14 +14013,19 @@
           "nonce": {
             "type": "string",
             "title": "Nonce"
+          },
+          "proof": {
+            "type": "string",
+            "title": "Proof"
           }
         },
         "type": "object",
         "required": [
-          "nonce"
+          "nonce",
+          "proof"
         ],
         "title": "NonceBody",
-        "description": "署名に使う使い捨ての乱数 1 度使うか 60 秒経つと使えない"
+        "description": "署名に使う使い捨ての乱数 1 度使うか 60 秒経つと使えない\n\n``proof`` は合言葉を知っている証し\n（呼ぶ側の乱数・この乱数・Host を合言葉で HMAC-SHA256 した 16 進）\n呼ぶ側は合ってから本文を送る"
       },
       "OperationInfo": {
         "properties": {

@@ -26,6 +26,8 @@ from tests.waiting import GUARD_SECONDS
 PORT = 47999
 TOKEN = "secret-token-for-tests"
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
+#: 呼ぶ側の乱数（SDK は毎回作る 試験は決まった値）
+CLIENT_NONCE = "client-nonce-for-tests-0001"
 
 Invoke = Callable[[Operation, dict[str, Any]], object]
 
@@ -383,7 +385,7 @@ def _signed(
 ) -> Any:
     """SDK と同じく、受け口の乱数と要求の中身に署名して送る 合言葉は送らない"""
     if nonce is None:
-        nonce = client.get("/v1/nonce").json()["nonce"]
+        nonce = client.get(f"/v1/nonce?client_nonce={CLIENT_NONCE}").json()["nonce"]
     assert nonce is not None
     value = signing.signature(
         token, nonce, method, sign_host, sign_path or path, body if sign_body is None else sign_body
@@ -407,7 +409,7 @@ def test_a_signed_request_passes_without_the_token(client: TestClient) -> None:
 
 def test_answers_to_signed_requests_carry_a_signature(client: TestClient) -> None:
     """答えに署名が無いと、前のポートを取った偽の受け口の答えを SDK が本物の答えとして使う"""
-    nonce = client.get("/v1/nonce").json()["nonce"]
+    nonce = client.get(f"/v1/nonce?client_nonce={CLIENT_NONCE}").json()["nonce"]
     response = _signed(client, "GET", "/v1/info", nonce=nonce)
     given = response.headers["x-sashimono-response-signature"]
     assert given == signing.response_signature(TOKEN, nonce, 200, response.content)
@@ -423,7 +425,7 @@ def test_a_request_relayed_from_an_old_port_is_refused() -> None:
     """
     old_port = PORT - 1
     with _client() as moved:
-        nonce = moved.get("/v1/nonce").json()["nonce"]
+        nonce = moved.get(f"/v1/nonce?client_nonce={CLIENT_NONCE}").json()["nonce"]
         # SDK は前のポートへ繋いだので、署名は前のポートに結ばれている
         value = signing.signature(TOKEN, nonce, "GET", f"127.0.0.1:{old_port}", "/v1/info", b"")
         headers = {"X-Sashimono-Nonce": nonce, "X-Sashimono-Signature": value}
@@ -431,7 +433,7 @@ def test_a_request_relayed_from_an_old_port_is_refused() -> None:
         as_is = moved.get("/v1/info", headers={**headers, "Host": f"127.0.0.1:{old_port}"})
         assert as_is.status_code == 403
         # Host を本物のポートへ書き換えて中継すると、署名が合わない
-        nonce = moved.get("/v1/nonce").json()["nonce"]
+        nonce = moved.get(f"/v1/nonce?client_nonce={CLIENT_NONCE}").json()["nonce"]
         value = signing.signature(TOKEN, nonce, "GET", f"127.0.0.1:{old_port}", "/v1/info", b"")
         rewritten = moved.get(
             "/v1/info", headers={"X-Sashimono-Nonce": nonce, "X-Sashimono-Signature": value}
@@ -441,7 +443,7 @@ def test_a_request_relayed_from_an_old_port_is_refused() -> None:
 
 def test_a_nonce_works_only_once(client: TestClient) -> None:
     """乱数を使い回せると、1 度見た署名を何度でも送り直せる"""
-    nonce = client.get("/v1/nonce").json()["nonce"]
+    nonce = client.get(f"/v1/nonce?client_nonce={CLIENT_NONCE}").json()["nonce"]
     assert _signed(client, "GET", "/v1/info", nonce=nonce).status_code == 200
     again = _signed(client, "GET", "/v1/info", nonce=nonce)
     assert again.status_code == 401
@@ -469,11 +471,30 @@ def test_the_nonce_needs_no_token_but_keeps_the_other_guards(client: TestClient)
     """乱数に合言葉を求めると、署名の前に合言葉を渡すことになる ほかの守りまで外すと、ブラウザの
     ページから乱数を集められる
     """
-    first = client.get("/v1/nonce")
-    second = client.get("/v1/nonce")
+    first = client.get(f"/v1/nonce?client_nonce={CLIENT_NONCE}")
+    second = client.get(f"/v1/nonce?client_nonce={CLIENT_NONCE}")
     assert first.status_code == second.status_code == 200
     assert first.json()["nonce"] != second.json()["nonce"]
-    assert client.get("/v1/nonce", headers={"Origin": "https://x.example"}).status_code == 403
+    assert (
+        client.get(
+            f"/v1/nonce?client_nonce={CLIENT_NONCE}", headers={"Origin": "https://x.example"}
+        ).status_code
+        == 403
+    )
+
+
+def test_the_nonce_comes_with_a_proof_of_the_token(client: TestClient) -> None:
+    """乱数に証しが無いと、前にポートを取った偽の受け口が形の合う乱数を返すだけで、SDK が本文
+    （字幕などの引数）を送ってしまう 証しは呼ぶ側の乱数と Host に結ぶので使い回せない
+    """
+    body = client.get(f"/v1/nonce?client_nonce={CLIENT_NONCE}").json()
+    expected = signing.nonce_proof(TOKEN, CLIENT_NONCE, body["nonce"], f"127.0.0.1:{PORT}")
+    assert body["proof"] == expected
+    assert body["proof"] != signing.nonce_proof(
+        "other-token", CLIENT_NONCE, body["nonce"], f"127.0.0.1:{PORT}"
+    )
+    assert client.get("/v1/nonce?client_nonce=short").status_code == 422
+    assert client.get("/v1/nonce").status_code == 422
 
 
 def test_old_nonces_expire_and_the_book_stays_small() -> None:

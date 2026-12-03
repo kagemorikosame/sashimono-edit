@@ -39,7 +39,7 @@ Sashimono Edit の作品を読み、取り消せる編集を行える 呼べる�
 
 | 道 | すること |
 |---|---|
-| `GET /v1/nonce` | 署名に使う使い捨ての乱数 合言葉は要らない（下の「合言葉の示し方」） |
+| `GET /v1/nonce?client_nonce=<乱数>` | 署名に使う使い捨ての乱数と、合言葉を知っている証し 合言葉は要らない（下の「合言葉の示し方」） |
 | `GET /v1/info` | アプリの名前と版、契約の版（`api_version`）、待つ長さ（`wait_seconds` `grace_seconds`） |
 | `GET /v1/operations` | 呼べる操作の一覧（名前・説明・引数の JSON Schema・確かめの種類） |
 | `POST /v1/operations/<操作>` | 1 つ呼び、答えが出るまで待つ 本文は引数 |
@@ -55,12 +55,17 @@ $token = "<設定画面の合言葉>"
 $base = "http://127.0.0.1:47823"
 $path = "/v1/operations/get_project"
 $body = "{}"
-$nonce = (Invoke-RestMethod -Uri "$base/v1/nonce").nonce
-$sha = [System.Security.Cryptography.SHA256]::Create()
-$digest = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($body)) | ForEach-Object { $_.ToString("x2") })
-$message = "sashimono-http-api-request-v1`n$nonce`nPOST`n127.0.0.1:47823`n$path`n$digest"
 $hmac = [System.Security.Cryptography.HMACSHA256]::new([Text.Encoding]::UTF8.GetBytes($token))
-$signature = -join ($hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes($message)) | ForEach-Object { $_.ToString("x2") })
+function Get-Hex([byte[]]$bytes) { -join ($bytes | ForEach-Object { $_.ToString("x2") }) }
+$mine = [Guid]::NewGuid().ToString("N")
+$issued = Invoke-RestMethod -Uri "$base/v1/nonce?client_nonce=$mine"
+$nonce = $issued.nonce
+$proof = Get-Hex $hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes("sashimono-http-api-nonce-v1`n$mine`n$nonce`n127.0.0.1:47823"))
+if ($issued.proof -ne $proof) { throw "乱数を出したのは Sashimono Edit ではありません 本文は送っていません" }
+$sha = [System.Security.Cryptography.SHA256]::Create()
+$digest = Get-Hex $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($body))
+$message = "sashimono-http-api-request-v1`n$nonce`nPOST`n127.0.0.1:47823`n$path`n$digest"
+$signature = Get-Hex $hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes($message))
 Invoke-RestMethod -Uri "$base$path" -Method Post -ContentType "application/json" -Body $body `
   -Headers @{ "X-Sashimono-Nonce" = $nonce; "X-Sashimono-Signature" = $signature }
 ```
@@ -97,7 +102,10 @@ Invoke-RestMethod -Uri "$base$path" -Method Post -ContentType "application/json"
 合言葉が渡る 先に相手を確かめても、確かめてから送るまでの間にアプリが閉じて入れ替わりうる
 そこで合言葉そのものは送らずに、要求ごとに署名する
 
-1. `GET /v1/nonce` で受け口が出した乱数を受け取る（1 度使うか 60 秒経つと使えない）
+1. 自分の乱数（英数字と `-` `_` の 16〜128 文字）を付けて `GET /v1/nonce?client_nonce=<乱数>` を頼み、受け口が
+   出した乱数（1 度使うか 60 秒経つと使えない）と証し（`proof`）を受け取る 証しは
+   `sashimono-http-api-nonce-v1`・自分の乱数・受け口の乱数・繋ぐ先を改行でつないで合言葉で HMAC-SHA256 した
+   16 進 合わなければ本文を送らない（形の合う乱数を返すだけの偽の受け口へ、字幕などの引数を渡さない）
 2. `sashimono-http-api-request-v1`・乱数・メソッド（大文字）・繋ぐ先（`Host` の見出し 例 `127.0.0.1:47823`
    小文字）・道（問いの部分を含む 送ったままの形）・本文の SHA-256 の 16 進（本文が無ければ空のバイト列の物）を
    改行（`\n`）でつなぐ
@@ -112,6 +120,13 @@ Invoke-RestMethod -Uri "$base$path" -Method Post -ContentType "application/json"
 ので答えの署名を作れず、呼ぶ側は偽の答えを使わない ただし、その 1 回の要求の中身（引数）は中継した物に見える
 `Authorization: Bearer` も受けるが、上の危うさがあるので、アプリが起動していることを確かめながら手で打つ
 ときだけに使う
+
+残る隙間と、TLS を使わない訳
+
+- 証しを確かめてから本文を送るまでのごく短い間（ミリ秒）に、アプリが閉じて別のプログラムがポートを取ると、
+  その 1 回の本文はそのプログラムに見えうる 合言葉は渡らず、答えは署名で見分けて使わない
+- 受け口と呼ぶ側の間を TLS（公開鍵を固定した物）にすれば塞げるが、使っていない 自己署名の証明書の作りと
+  固定・配る zip・PowerShell の例が重くなる割に、相手は同じ PC で先にポートを取った物に限られるため
 
 ## 3. TypeScript の SDK
 

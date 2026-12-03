@@ -30,7 +30,10 @@ export interface paths {
         };
         /**
          * Issue Nonce
-         * @description 署名に使う使い捨ての乱数を出す 合言葉を知らない物が取っても、署名は作れない
+         * @description 署名に使う使い捨ての乱数を出し、合言葉を知っている証しを付ける
+         *
+         *     合言葉を知らない物が取っても署名は作れない 証しは呼ぶ側の乱数に結ぶので、偽の受け口が
+         *     前に見た証しを使い回して本物を装えない Host は守りが自分のポートと照らして通した物
          */
         get: operations["issue_nonce"];
         put?: never;
@@ -1968,10 +1971,16 @@ export interface components {
         /**
          * NonceBody
          * @description 署名に使う使い捨ての乱数 1 度使うか 60 秒経つと使えない
+         *
+         *     ``proof`` は合言葉を知っている証し
+         *     （呼ぶ側の乱数・この乱数・Host を合言葉で HMAC-SHA256 した 16 進）
+         *     呼ぶ側は合ってから本文を送る
          */
         NonceBody: {
             /** Nonce */
             nonce: string;
+            /** Proof */
+            proof: string;
         };
         /**
          * OperationInfo
@@ -2114,7 +2123,9 @@ export interface operations {
     };
     issue_nonce: {
         parameters: {
-            query?: never;
+            query: {
+                client_nonce: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -2137,6 +2148,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
