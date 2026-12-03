@@ -393,14 +393,40 @@ export class SashimonoClient {
   /** ジョブが終わるまで待つ ``signal`` で待つのをやめてもジョブは取り消さない（``cancelJob``） */
   async waitForJob(id: string, options: WaitOptions = {}): Promise<Job> {
     const interval = options.intervalMs ?? 500;
-    const deadline = options.timeoutMs === undefined ? undefined : Date.now() + options.timeoutMs;
+    // timeoutMs を省くか 0 なら、全体の締め切りは置かない（様子を読む 1 回ずつは既定の長さで切る）
+    const limit = options.timeoutMs ?? 0;
+    const deadline = limit > 0 ? Date.now() + limit : undefined;
+    const expired = (): SashimonoApiError =>
+      new SashimonoApiError("timeout", `ジョブ ${id} が ${limit} ミリ秒で終わりませんでした`);
     for (;;) {
-      const job = await this.getJob(id, { ...(options.signal ? { signal: options.signal } : {}) });
+      // 残りの時間を様子を読む要求にも渡す 渡さないと、答えが止まったときに締め切りを過ぎても
+      // 要求の既定の長さ（30 秒）まで待ち続ける
+      const remaining = deadline === undefined ? undefined : deadline - Date.now();
+      if (remaining !== undefined && remaining <= 0) {
+        throw expired();
+      }
+      let job: Job;
+      try {
+        job = await this.getJob(id, {
+          ...(options.signal ? { signal: options.signal } : {}),
+          ...(remaining === undefined ? {} : { timeoutMs: remaining }),
+        });
+      } catch (error) {
+        if (error instanceof SashimonoApiError && error.kind === "timeout" && deadline !== undefined) {
+          throw expired();
+        }
+        throw error;
+      }
+      // 締め切りの後に届いた様子は使わない 締め切りで諦めると決めた呼ぶ側に、後から成功を返すと
+      // 呼ぶ側の時計と食い違う
+      if (deadline !== undefined && Date.now() > deadline) {
+        throw expired();
+      }
       if (job.state !== "running") {
         return job;
       }
       if (deadline !== undefined && Date.now() + interval > deadline) {
-        throw new SashimonoApiError("timeout", `ジョブ ${id} が ${options.timeoutMs} ミリ秒で終わりませんでした`);
+        throw expired();
       }
       await sleep(interval, options.signal);
     }
@@ -419,7 +445,18 @@ export class SashimonoClient {
     // 本文を送る前に、乱数を出した相手が合言葉を知っているかを確かめる（合わなければ本文を送らない）
     // 確かめた直後に 1 回だけ送る 確かめと送るの間に入れ替わりうるのは、アプリが閉じて別の物が
     // ポートを取るまでのごく短い間だけで、そのときは答えの署名で断る
-    const nonce = await fetchNonce(this.#fetch, this.baseUrl, this.#token, options.signal);
+    // 乱数を取る要求も、この呼び出しの待つ長さに収める（短くした呼ぶ側を 30 秒待たせない）
+    const nonceTimeoutMs = Math.min(
+      SHORT_TIMEOUT_MS,
+      options.timeoutMs !== undefined && options.timeoutMs > 0 ? options.timeoutMs : SHORT_TIMEOUT_MS,
+    );
+    const nonce = await fetchNonce(
+      this.#fetch,
+      this.baseUrl,
+      this.#token,
+      options.signal,
+      nonceTimeoutMs,
+    );
     const payload = body === undefined ? "" : JSON.stringify(body);
     const timeoutMs = options.timeoutMs ?? this.#timeoutMs ?? SHORT_TIMEOUT_MS;
     const signals: AbortSignal[] = [];
@@ -515,9 +552,10 @@ async function fetchNonce(
   baseUrl: string,
   token: string,
   signal: AbortSignal | undefined,
+  timeoutMs: number,
 ): Promise<string> {
   const clientNonce = randomBytes(24).toString("base64url");
-  const timeout = AbortSignal.timeout(SHORT_TIMEOUT_MS);
+  const timeout = AbortSignal.timeout(timeoutMs);
   let response: Response;
   let text: string;
   try {
@@ -527,7 +565,7 @@ async function fetchNonce(
     });
     text = await response.text();
   } catch (cause) {
-    throw failure(cause, signal, timeout, SHORT_TIMEOUT_MS);
+    throw failure(cause, signal, timeout, timeoutMs);
   }
   let parsed: { nonce?: unknown; proof?: unknown } = {};
   try {

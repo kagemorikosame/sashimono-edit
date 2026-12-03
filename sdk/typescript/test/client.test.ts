@@ -261,6 +261,41 @@ describe("切断・時間切れ・取り消し", () => {
     expect(reads).toBe(3);
   });
 
+  it("ジョブの様子を読む答えが止まっても、待つ長さで切る", async () => {
+    // 残りの時間を様子を読む要求に渡さないと、答えが止まったときに締め切りを過ぎても既定の
+    // 30 秒まで待ち、timeoutMs を短くした呼ぶ側が止まり続ける
+    const api = client(hanging);
+    const started = Date.now();
+    const error = await caught(api.waitForJob("j", { intervalMs: 1, timeoutMs: 50 }));
+    expect(error.kind).toBe("timeout");
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+
+  it("締め切りの後に届いた完了は成功として返さない", async () => {
+    // 100 ミリ秒遅れて届いた完了を、上限 5 ミリ秒の待ちで成功として返すと、呼ぶ側の締め切りと食い違う
+    const api = client(
+      () =>
+        new Promise<Response>((resolve) =>
+          setTimeout(
+            () =>
+              resolve(
+                json({
+                  id: "j",
+                  operation: "add_text",
+                  state: "succeeded",
+                  cancel_requested: false,
+                  result: { status: "ok", value: null, image: null },
+                  error: null,
+                }),
+              ),
+            100,
+          ),
+        ),
+    );
+    const error = await caught(api.waitForJob("j", { intervalMs: 1, timeoutMs: 5 }));
+    expect(error.kind).toBe("timeout");
+  });
+
   it("ジョブを待つ長さを過ぎたら timeout", async () => {
     // 終わらないジョブを待ち続けると、呼ぶ側の道具が止まったまま戻らない
     const api = client(() =>
