@@ -1032,6 +1032,39 @@ class TestAStaleSourcesRelease:
         assert world.main(tool) == 0
         assert any(a[:4] == ["gh", "release", "create", SOURCES_TAG] for a in world.github.writes)
 
+    def test_a_draft_with_a_tag_on_another_commit_stops(
+        self, tool: ModuleType, world: World, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """下書きの後から別の commit にタグが打たれた 下書きの --target は合っていても、
+        公開すると GitHub はタグの commit を使う
+
+        消す順は下書きが先 タグを先に消しても、下書きを公開すればまたタグが打たれる
+        """
+        world.github.sources_remote_tag = OLD
+        world.answers = ["y", "y"]
+        assert world.main(tool) == 1
+        out = capsys.readouterr().out
+        assert f"ソースのリリース {SOURCES_TAG} は下書きなのに" in out
+        assert "ソースのリリースは無いのに" not in out
+        assert out.index(f"gh release delete {SOURCES_TAG} -y") < out.index(
+            f"git push origin :refs/tags/{SOURCES_TAG}"
+        )
+        assert not world.published
+        assert not any(a[:4] == ["gh", "release", "edit", SOURCES_TAG] for a in world.github.writes)
+
+    def test_a_published_sources_release_does_not_look_at_the_tag(
+        self, tool: ModuleType, world: World
+    ) -> None:
+        # 公開済みならタグはもう打たれている 見て止めると、出し終えたソースのまま版を出せない
+        world.github.sources_draft = False
+        world.github.sources_remote_tag = OLD
+        world.answers = ["y", "y"]
+        assert world.main(tool) == 0
+        assert not any(
+            a[:3] == ["git", "ls-remote", "origin"] and a[3] == f"refs/tags/{SOURCES_TAG}"
+            for a in world.github.calls
+        )
+
     def test_stale_assets_left_by_a_failed_removal_are_removed_again(
         self, tool: ModuleType, world: World, capsys: pytest.CaptureFixture[str]
     ) -> None:

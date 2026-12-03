@@ -226,6 +226,16 @@ def read_history(path: Path, repository: str) -> dict[str, Any]:
     return data
 
 
+def _taken(snapshot: dict[str, Any]) -> datetime.datetime:
+    """まとめを取った時刻 読めなければいちばん古い時刻（新しく取った方を残す側に倒す）"""
+    try:
+        moment = datetime.datetime.fromisoformat(str(snapshot.get("taken_at", "")))
+    except ValueError:
+        return datetime.datetime.min.replace(tzinfo=datetime.UTC)
+    # 時差の無い時刻は UTC と見る 時差のある時刻と比べると TypeError になる
+    return moment if moment.tzinfo else moment.replace(tzinfo=datetime.UTC)
+
+
 def merge(history: dict[str, Any], fetched: dict[str, Any], day: str) -> tuple[int, bool]:
     """取った値を記録へ足す 戻り値は（新しく足した日の数, 同じ日のまとめを置き換えたか）
 
@@ -244,8 +254,14 @@ def merge(history: dict[str, Any], fetched: dict[str, Any], day: str) -> tuple[i
             entry[key] = max(int(entry.get(key, 0)), int(value))
     history["daily"] = dict(sorted(daily.items()))
     snapshots: dict[str, Any] = history["snapshots"]
-    replaced = day in snapshots
-    snapshots[day] = fetched["snapshot"]
+    held = snapshots.get(day)
+    replaced = held is not None
+    # 同じ日に先に取った値が後から書かれることがある（取るのは鍵の外） 後で取った方を残す
+    # 古い方で置き換えると、ダウンロードの合計が減り、次の週の増えが実際より大きく出る
+    if held is not None and _taken(held) > _taken(fetched["snapshot"]):
+        replaced = False
+    else:
+        snapshots[day] = fetched["snapshot"]
     history["snapshots"] = dict(sorted(snapshots.items()))
     return added, replaced
 
@@ -439,7 +455,11 @@ def record(
         with held(folder):
             history = read_history(path, name)
             added, replaced = merge(history, fetched, day)
-            write_atomic(path, json.dumps(history, ensure_ascii=False, indent=2) + "\n")
+            # 取り直せない 14 日より前の値を持つので、電源が落ちても中身の無いファイルに
+            # 置き換わらないよう、ディスクへ書き終えてから置き換える
+            write_atomic(
+                path, json.dumps(history, ensure_ascii=False, indent=2) + "\n", durable=True
+            )
     except HistoryError as exc:
         print(f"[止めた] {exc}")
         return 1

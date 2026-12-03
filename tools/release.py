@@ -1024,12 +1024,12 @@ class Release:
         )
 
     def check_sources_tag(self) -> None:
-        """ソースのリリースを作る前に、``sources-<版>`` のタグだけが残っていないか
+        """ソースのリリースが無いか下書きのときに、``sources-<版>`` のタグが別の commit に無いか
 
         公開したソースのリリースを消しても、タグは残る（``gh release delete`` は ``--cleanup-tag``
-        が無いとタグを消さない） タグがあると GitHub は ``--target`` を使わず、そのタグの commit に
-        リリースを作る 出す commit と違えば、配った zip と違う commit にソースのタグが付いたまま
-        公開する
+        が無いとタグを消さない） 下書きの後から手でタグを打つこともある タグがあると GitHub は
+        ``--target`` を使わず、そのタグの commit にリリースを作り・公開する 出す commit と違えば、
+        配った zip と違う commit にソースのタグが付いたまま公開する
         注釈付きのタグは ``^{}`` で commit まで辿って照らす
         """
         ref = f"refs/tags/{self.sources_tag}"
@@ -1043,6 +1043,15 @@ class Release:
         }
         found = refs.get(f"{ref}^{{}}") or refs.get(ref)
         if not found or not self.commit or found == self.commit:
+            return
+        if self.sources_release.get("isDraft"):
+            self.problem(
+                f"ソースのリリース {self.sources_tag} は下書きなのに、タグ {self.sources_tag} が"
+                f"出す commit（{self.commit[:7]}）でなく {found[:7]} にある"
+                " このまま公開すると、ソースのリリースがそのタグの commit に付く"
+                f" gh release delete {self.sources_tag} -y で下書きを消し、"
+                f"git push origin :{ref} でタグを消してから、もう一度打つ"
+            )
             return
         self.problem(
             f"ソースのリリースは無いのに、タグ {self.sources_tag} が"
@@ -1131,10 +1140,11 @@ class Release:
         exists = self.load_sources_release() is not None
         if exists:
             self.check_sources_target()
-        missing = self.missing_sources() if exists else [f"リリース {self.sources_tag}"]
-        if not exists:
+        if not exists or self.sources_release.get("isDraft"):
             # 集める前に見る タグの残りで止まるなら、100 MB ほど落とす前に止める
+            # 公開済みならタグはもう打たれている（check_sources_target と同じく見ない）
             self.check_sources_tag()
+        missing = self.missing_sources() if exists else [f"リリース {self.sources_tag}"]
         if not missing:
             stale = self.stale_sources()
             if stale and self.dry_run:

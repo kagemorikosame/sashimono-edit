@@ -10,6 +10,7 @@ from __future__ import annotations
 import datetime
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -190,6 +191,51 @@ class TestRecord:
         )
         assert code == 0
         assert list(_history(tool, tmp_path)["snapshots"]) == ["2026-11-21", "2026-11-22"]
+
+    def test_an_older_fetch_written_later_keeps_the_newer_snapshot(self, tool: ModuleType) -> None:
+        """同じ日に 12 時に取った値が、13 時に取った値の後に書かれた
+
+        取るのは鍵の外なので起こる 古い方で置き換えると zip の合計が減り、次の週の増えが大きく出る
+        日ごとの値は大きい方を残すまま、新しい日はいつもどおり足す
+        """
+        history: dict[str, Any] = tool.empty_history(REPO)
+        newer = {"taken_at": "2026-11-22T13:00:00+00:00", "downloads": {"v0.2.8": {"z": 120}}}
+        history["snapshots"] = {"2026-11-22": newer}
+        history["daily"] = {"2026-11-22": {"views": 5}}
+        older = {
+            "daily": {"2026-11-22": {"views": 9}, "2026-11-23": {"views": 1}},
+            "snapshot": {
+                "taken_at": "2026-11-22T12:00:00+00:00",
+                "downloads": {"v0.2.8": {"z": 100}},
+            },
+        }
+        added, replaced = tool.merge(history, older, "2026-11-22")
+        assert history["snapshots"]["2026-11-22"] is newer and replaced is False
+        assert history["daily"]["2026-11-22"]["views"] == 9
+        assert added == 1 and "2026-11-23" in history["daily"]
+
+    def test_a_newer_fetch_replaces_the_snapshot(self, tool: ModuleType) -> None:
+        # 置き換えなくすると、同じ日に打ち直しても朝の値のまま残る
+        history: dict[str, Any] = tool.empty_history(REPO)
+        history["snapshots"] = {"2026-11-22": {"taken_at": "2026-11-22T01:00:00+00:00"}}
+        newer = {"taken_at": "2026-11-22T23:00:00+00:00"}
+        _added, replaced = tool.merge(history, {"daily": {}, "snapshot": newer}, "2026-11-22")
+        assert history["snapshots"]["2026-11-22"] is newer and replaced is True
+
+    def test_the_history_is_written_durably(
+        self, tool: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 14 日より前の値は取り直せない 電源が落ちて中身の無いファイルに置き換わると戻せない
+        seen: list[bool] = []
+        original = tool.write_atomic
+
+        def spy(path: Path, text: str, **options: Any) -> None:
+            seen.append(bool(options.get("durable")))
+            original(path, text, **options)
+
+        monkeypatch.setattr(tool, "write_atomic", spy)
+        assert _record(tool, tmp_path, FakeApi(), "2026-11-22") == 0
+        assert seen == [True]
 
     def test_days_older_than_the_window_are_kept(self, tool: ModuleType, tmp_path: Path) -> None:
         """GitHub は 14 日より前を返さない 返らない日を消すと、直す前の値が手元からも消える"""
@@ -422,6 +468,31 @@ class TestWhereItLives:
         assert tool.repository_name().count("/") == 1
 
 
+def _try_lock(path: Path) -> bool:
+    """別の開き口から、待たずに鍵を取りに行く 取れたらすぐ外して真を返す"""
+    with path.open("a+b") as handle:
+        fileno = handle.fileno()
+        if sys.platform == "win32":
+            import msvcrt
+
+            os.lseek(fileno, 0, os.SEEK_SET)
+            try:
+                msvcrt.locking(fileno, msvcrt.LK_NBLCK, 1)
+            except OSError:
+                return False
+            os.lseek(fileno, 0, os.SEEK_SET)
+            msvcrt.locking(fileno, msvcrt.LK_UNLCK, 1)
+            return True
+        import fcntl
+
+        try:
+            fcntl.flock(fileno, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        fcntl.flock(fileno, fcntl.LOCK_UN)
+        return True
+
+
 class TestHeld:
     def test_a_second_writer_waits_until_the_first_lets_go(
         self, tool: ModuleType, tmp_path: Path
@@ -429,26 +500,12 @@ class TestHeld:
         """読み直しから書き終わりまで、別の record は待たされる
 
         待たせないと、2 つの record が同じ古い記録を読み直し、後に書いた方が先の日を消す
+        待つ時間で順番を見ると、試験の機械が遅いときに鍵が無くても通るので、持っている間に
+        別の開き口から待たずに取りに行き、取れないことを確かめる
         """
-        import threading
-        import time
-
-        order: list[str] = []
-        entered = threading.Event()
-
-        def second() -> None:
-            entered.wait(5)
-            with tool.held(tmp_path):
-                order.append("second")
-
-        thread = threading.Thread(target=second)
-        thread.start()
         with tool.held(tmp_path):
-            entered.set()
-            time.sleep(0.3)
-            order.append("first")
-        thread.join(15)
-        assert order == ["first", "second"]
+            assert not _try_lock(tmp_path / tool.LOCK_NAME)
+        assert _try_lock(tmp_path / tool.LOCK_NAME)
 
     def test_the_lock_is_free_again_after_use(self, tool: ModuleType, tmp_path: Path) -> None:
         """使い終えた鍵は外れていて、次の record がすぐ取れる
