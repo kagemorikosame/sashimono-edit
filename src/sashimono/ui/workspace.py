@@ -849,6 +849,10 @@ class Preferences:
     #: HTTP の API の合言葉 設定画面が初めて開いたときに作る（空のままでは受け口を開かない）
     #: 漏れたと思ったら設定画面で作り直す 作り直すと古い合言葉の受け口は閉じる
     http_api_token: str = ""
+    #: HTTP の API からの取り消せる編集を、許可の窓を出さずに通す（#507） 既定は切
+    #: 外の AI の「自動で承認する」とは別にする 外の AI に任せた人が HTTP を入れただけで、
+    #: 合言葉を持つどのプログラムも窓無しで作品を変えられるようにならないように
+    http_api_auto_approve: bool = False
     #: 削除して詰めたあと（Shift+Delete と右クリックの「削除して詰める」）、再生ヘッドを
     #: 消した所の頭（つなぎ目）へ動かす（Issue #299） 既定は入 詰めると後ろが前へ寄り、
     #: 元の位置はつなぎ目と関係の無い所を指す つなぎ目を確かめたい人が多い
@@ -1555,6 +1559,9 @@ class PreferenceStore:
                 data.get("http_api_port"), HTTP_API_PORT_RANGE, plain.http_api_port
             ),
             http_api_token=_text(data.get("http_api_token"), plain.http_api_token),
+            http_api_auto_approve=_flag(
+                data.get("http_api_auto_approve"), plain.http_api_auto_approve
+            ),
             ripple_playhead=_flag(data.get("ripple_playhead"), plain.ripple_playhead),
             ripple_layers=_flag(data.get("ripple_layers"), plain.ripple_layers),
             check_loudness_target=_loudness_target(

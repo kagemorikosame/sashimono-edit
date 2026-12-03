@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import secrets
 import threading
 import time
@@ -44,6 +45,8 @@ __all__ = [
     "error_body",
     "result_body",
 ]
+
+_log = logging.getLogger(__name__)
 
 #: 契約の版 頭の数（major）が変わったら、古い SDK は呼ぶ前に断る（TypeScript の ``checkVersion``）
 #: 足すだけ（操作・欄を増やす）なら後ろの数を上げる 名前を変える・欄を消す・意味を変えるなら
@@ -253,10 +256,13 @@ class ApiService:
         try:
             reply = self.call(job.operation, arguments, job.caller)
         except Exception as exc:
-            # 契約が包まない例外は作りの誤り 帳面には失敗として残し、スレッドの外へも上げる
-            # （残さないと、頼んだ側は走り続けるジョブを読み続ける）
-            job.finish(Reply(Status.REFUSED, message=f"内部の誤りで止まりました: {exc}"))
-            raise
+            # 契約が包まない例外は作りの誤り 帳面には失敗として残し（残さないと、頼んだ側は
+            # 走り続けるジョブを読み続ける）、跡は記録へ書く 投げ直すとスレッドの外の
+            # excepthook へ回り、落ちたように見える書き出しが標準エラーに出るだけで誰も読まない
+            _log.exception(
+                "HTTP の API のジョブ %s（%s）が内部の誤りで止まりました", job.id, job.operation
+            )
+            reply = Reply(Status.REFUSED, message=f"内部の誤りで止まりました: {exc}")
         job.finish(reply)
 
     def job(self, job_id: str) -> Job | None:

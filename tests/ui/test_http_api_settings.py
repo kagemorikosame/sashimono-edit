@@ -186,3 +186,44 @@ def test_a_busy_port_is_shown(panel: ChatPanel) -> None:
             Preferences(http_api_enabled=True, http_api_port=port, http_api_token="panel-token")
         )
     assert any(str(port) in message for message in shown)
+
+
+def test_http_has_its_own_bridge_and_approval(panel: ChatPanel) -> None:
+    """外の AI と同じブリッジだと、外の AI の接続を切ったときの中断で HTTP の頼みまで断られる
+    自動の承認を外の AI と分けないと、外の AI に任せた人が HTTP を入れただけで、合言葉を持つ
+    どのプログラムも窓無しで作品を変えられる
+    """
+    port = _free_port()
+    both = Preferences(
+        ai_external_access=True,
+        ai_external_auto_approve=True,
+        http_api_enabled=True,
+        http_api_port=port,
+        http_api_token="panel-token",
+    )
+    panel.apply_preferences(both)
+    http = panel._http_bridge
+    assert http is not panel._external_bridge
+    assert http.auto_approve is False
+    assert panel._external_bridge.auto_approve is True
+    panel.apply_preferences(replace(both, ai_external_access=False))
+    # 外の AI を切っても HTTP のブリッジは中断されず、取り替わらない
+    assert panel._http_bridge is http
+    assert not http._cancel.is_set()
+    panel.apply_preferences(replace(both, http_api_auto_approve=True))
+    assert panel._http_bridge.auto_approve is True
+
+
+def test_the_status_bar_shows_while_listening(panel: ChatPanel) -> None:
+    """受け口が開いていることが見えないと、入れたまま忘れて、合言葉を知るプログラムに読まれ続ける"""
+    port = _free_port()
+    on = Preferences(http_api_enabled=True, http_api_port=port, http_api_token="panel-token")
+    panel.apply_preferences(on)
+    wait_until(
+        lambda: not panel.http_indicator.isHidden(),
+        "受付中の表示が出ない",
+        step=panel._refresh_http_indicator,
+    )
+    assert str(port) in panel.http_indicator.text()
+    panel.apply_preferences(replace(on, http_api_enabled=False))
+    assert panel.http_indicator.isHidden()

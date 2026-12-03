@@ -860,23 +860,37 @@ AI 以外のプログラムから同じ PC の中で操作できるよう、Fast
 | 呼び出しとジョブの帳面 | `http_api/service.py`（FastAPI を読まない） | `remote.call_as` で契約の名前のまま呼ぶ ジョブの番号・様子・取り消し・上限 |
 | 受け口 | `http_api/app.py`（FastAPI） | 守り・本文を読む・`Reply` を状態の番号へ直す 編集の処理は書かない |
 | 開け閉め | `http_api/server.py` | uvicorn を UI スレッドと別のスレッドで動かす ポートを先に結んでから渡す |
-| 画面 | `ui/chat/panel.py` | 設定で開け閉めする ブリッジは外の AI と同じ物（`_external_bridge`） |
+| 画面 | `ui/chat/panel.py` | 設定で開け閉めする ブリッジは HTTP 用に分けた `ExternalBridge`（`_http_bridge`） |
 
-- 出す操作・承認・取り消し・送る前の同意・待つ長さは、名前付きパイプの外の AI と同じ（`remote.EXPOSED` と
-  `ExternalBridge`） 受け口ごとに分けると、どの道から何ができるかを本人が追えない 出し所の名乗りは
+- 出す操作・取り消し・送る前の同意・待つ長さは、名前付きパイプの外の AI と同じ（`remote.EXPOSED` と
+  `ExternalBridge` の作り） ブリッジの物は分ける（`_http_bridge`） 同じ物だと、外の AI の接続を切った
+  ときの中断で HTTP の待っている呼び出しとジョブまで断られる 自動の承認も別の設定
+  （`Preferences.http_api_auto_approve` 既定は切） 外の AI に任せた人が HTTP を入れただけで、合言葉を
+  持つどのプログラムも窓無しで編集できるようにしない 許可と送ってよいかの窓は外の AI と同じ窓で出す
+  受け付けている間は状態の表示に「HTTP の API 受付中」（`ChatPanel.http_indicator`） 出し所の名乗りは
   「HTTP <`X-Sashimono-Client` の値>」で、窓と取り消しの名前に「外の AI HTTP …」と出る 見出しは ASCII しか
   運べないので、SDK は名乗りを URL の形で逃がし、受け口が戻す
 - 接続の許し（#561 の `ClientBook`）は通さない 合言葉を写して渡したことが許しに当たる 1 往復ごとに切れる
   HTTP には「繋がっている間」が無く、窓で尋ねる区切りが無い
 - 守りは要求ごとに、相手が 127.0.0.1 か → Host が `127.0.0.1:<ポート>` か `localhost:<ポート>` か → `Origin` と
   `Sec-Fetch-Site` が無いか → 合言葉（`hmac.compare_digest`）の順 外れたら本文を読まずに断る 本文は
-  `application/json` だけ（ブラウザのフォームが送れる種類を読まない） 大きさは名前付きパイプの 1 通と同じ上限
+  `application/json` だけ（ブラウザのフォームが送れる種類を読まない） 大きさは 4 MiB まで、30 秒で
+  届き終わらなければ 408 入れ子が深すぎて読めない本文（`RecursionError`）は 422
+- 合言葉を送る前の確かめ（`/v1/challenge` 合言葉を求めない 1〜3 の守りは通す） アプリが起動していない間に
+  同じポートを別のプログラムが取ると、SDK が合言葉を渡してしまう SDK は乱数を送り、受け口が合言葉を鍵にした
+  HMAC-SHA256 を返し（`app.challenge_proof` 中身の頭に `sashimono-http-api-challenge:`）、合ってから合言葉を
+  送る 合わなければ送らずに `untrusted` で断る 1 つのクライアントで 1 度だけ確かめる
+- 同時に受ける数は 32（`limit_concurrency` 越えた分は 503） 繋いでから 10 秒で最初の見出しを送り終えない
+  接続は切る（`server._guarded_protocol` uvicorn は繋いだ後の見出しを期限なく待つ）
 - ポートは `socket` で 127.0.0.1 へ結んでから uvicorn へ渡す（`SO_EXCLUSIVEADDRUSE` を付ける） uvicorn に結ばせる
   と、塞がったポートで作業のスレッドの中で `sys.exit` して黙って終わり、ほかのプログラムが同じポートへ重ねて結べる
 - 閉じるとき（設定を切る・合言葉かポートを変える・アプリを閉じる）は、待っている呼び出しとジョブの切れた合図を
-  先に立て、uvicorn には `force_exit` を立てるだけで終わりを待たない UI スレッドで待つと、ブリッジの仕事を
-  拾う者がいなくなり、待っている呼び出しが待つ長さいっぱいまで止まる 閉じ終えていない間に開き直す頼みは
-  `waiting_to_open` で覚え、見張りの時計が 1 秒おきに開き直す（`RemoteAccess` と同じ）
+  先に立て、uvicorn には `should_exit` を立てるだけで終わりを UI スレッドで待たない 待つと、ブリッジの仕事を
+  拾う者がいなくなり、待っている呼び出しが待つ長さいっぱいまで止まる ブリッジの `call` は画面の順番を待つ間も
+  0.2 秒ごとに切れた合図を見て断るので、uvicorn は 2 秒（`CLOSE_GRACE_SECONDS`）待つ間にその断り（409）を
+  返し終える 素の誤り（500）にしない 閉じ終えていない間に開き直す頼みは `waiting_to_open` で覚え、見張りの
+  時計が 1 秒おきに開き直す（`RemoteAccess` と同じ） 閉じ終えていないだけなら訳は出さない（合言葉の作り直しの
+  たびに「開けませんでした」と出さない） 開けなかった訳は変わったときだけ出す
 - その場で待つ呼び出しは、作業のスレッドで動かしながら 0.25 秒おきに相手が切れたかを見て、切れたら切れた
   合図を立てる 待つ長さ + 15 秒を過ぎたら 504 を返し、合図も立てる（UI スレッドが詰まったときだけ当たる）
 - ジョブは 1 つずつスレッドを持つ 走っているのは 8 つまで（越えたら 429） 終えた物は 10 分か 64 個まで残す
@@ -891,6 +905,10 @@ AI 以外のプログラムから同じ PC の中で操作できるよう、Fast
 - 仕様書は FastAPI が作る物が正（`app.openapi_document`） 操作の本文の仕様は契約のスキーマの写しをそのまま
   入れる（上の #503 の節） 契約の版は `service.API_VERSION`（`info.version`） 足すだけなら後ろ、名前を変える・
   欄を消す・意味を変えるなら頭の数を上げる SDK は頭の数が違うアプリを呼ぶ前に断る（`checkVersion`）
+- SDK の `call` は、アプリの待つ長さ（`/v1/info` の `wait_seconds` + `grace_seconds`）に 10 秒足して待つ
+  既定の短い長さで切ると、待つ長さを延ばした人が許可の窓に答えている最中に切れ、窓が畳まれる
+- SDK の中の import は `.ts` の名前で書き、`rewriteRelativeImportExtensions` で組むときに `.js` へ直す
+  `.js` の名前だと、Node.js がそのまま動かす見本（`node examples/add-caption.ts`）が `ERR_MODULE_NOT_FOUND` で落ちる
 - 写しは `sdk/typescript/openapi.json`（`tools\http_api_openapi.py` が書く `--check` で見るだけ） 型は
   `npm run generate`（openapi-typescript）で `src/schema.ts` へ作る 写しが古いと `tests/http_api/test_openapi.py`
   が、型が古いと Vitest の契約試験が、起動した受け口と写しが違うと往復の試験が落ちる
@@ -909,8 +927,11 @@ AI 以外のプログラムから同じ PC の中で操作できるよう、Fast
 - FastAPI・uvicorn・pydantic とその下の部品は zip に入る 後から入れる AI 連携（mcp）も pydantic・starlette・
   uvicorn・anyio を使うので、`SHARED_WITH_ADD_ONS` で下の部品まで積む（本体が読む分だけだと、mcp が読む部品が
   欠ける） uvicorn は受け口の作りを文字の名前で読むので、これで辿れない分も積む
-- 増え方の見積もり（2026-12-04 手元の .venv の包みのフォルダを数えた 組み立ては走らせていない）は展開して
-  約 10 MB（多くは pydantic_core の拡張 5.5 MB）、zip で約 3 MB 使用許諾はどれも MIT・BSD・Apache で、ソースの
+- anyio を丸ごと積むと pytest の差し込み（`anyio.pytest_plugin`）から pytest と pygments が、uvicorn からは
+  python-dotenv が辿られて積まれ、一覧に無い包みとして組み立てが止まった（2026-12-04 手元の組み立て）
+  `EXCLUDED_MODULES` で外した
+- 増え方の見積もり（2026-12-04 手元の .venv の包みのフォルダを数えた）は展開して約 10 MB（多くは
+  pydantic_core の拡張 5.5 MB）、zip で約 3 MB 使用許諾はどれも MIT・BSD・Apache で、ソースの
   添付（`collect_sources.py`）は要らない 一覧（`THIRD_PARTY_NOTICES.md`）に 15 の包みを足した
 
 ### AI の道具と操作の台帳

@@ -643,7 +643,18 @@ class EditorBridge:
         item = _Work(run=partial(_under, _current(), work))
         self._work.put(item)
         timeout = CALL_TIMEOUT if self.call_timeout is None else self.call_timeout
-        if not item.done.wait(timeout):
+        # 待ちは区切って、頼んだ相手が切れたか（外の受け口 #507）も見る 1 回で待ち切ると、
+        # HTTP の受け口を閉じるときに、画面の順番を待つ読み取りが終わりまで戻らず、受け口の
+        # 閉じ方が待ち切れずに素の誤り（500）で切ることになる
+        gone = self._gone()
+        deadline = time.monotonic() + timeout
+        while not item.done.wait(min(WAIT_SLICE, max(0.0, deadline - time.monotonic()))):
+            if gone is not None and gone.is_set() and item.abandon():
+                # 積んだ仕事は拾われても動かない 相手の居ない所で作品を読まない・変えない
+                raise ToolError("頼んだ相手との接続が切れたので、動かしていません")
+            if time.monotonic() >= deadline:
+                break
+        if not item.done.is_set():
             if item.abandon():
                 # 積んだ仕事は拾われても動かない 断ったと返した後に作品が変わらないように
                 raise ToolError("編集画面が応答しません（重い処理の最中かもしれません）")

@@ -3,8 +3,9 @@ export {
   SUPPORTED_API_MAJOR,
   SashimonoApiError,
   SashimonoClient,
+  challengeProof,
   majorOf,
-} from "./client.js";
+} from "./client.ts";
 export type {
   ApiInfo,
   CallOptions,
@@ -19,5 +20,5 @@ export type {
   OperationName,
   OperationResult,
   WaitOptions,
-} from "./client.js";
-export type { components, operations, paths } from "./schema.js";
+} from "./client.ts";
+export type { components, operations, paths } from "./schema.ts";

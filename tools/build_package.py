@@ -245,6 +245,17 @@ EXCLUDED_MODULES = (
     "winerror",
     # 開発の道具 動かすのに要らない
     "pytest",
+    # 下の部品を丸ごと積む anyio（SHARED_WITH_ADD_ONS #507）は pytest の差し込み
+    # （anyio.pytest_plugin）を持ち、そこから pytest の中身と pygments まで辿られて積まれた
+    # uvicorn は env_file のために python-dotenv を読む所があり、入っていれば積まれる
+    # どれも受け口は使わない 組む機械に何が入っているかで中身が変わらないよう外す
+    # （dotenv は後から入れる AI 連携が自分の置き場に入れる）
+    "_pytest",
+    "anyio.pytest_plugin",
+    "pluggy",
+    "iniconfig",
+    "pygments",
+    "dotenv",
     "hypothesis",
     "mypy",
     "PyInstaller",

@@ -51,6 +51,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -62,6 +72,57 @@
             }
           }
         }
+      }
+    },
+    "/v1/challenge": {
+      "get": {
+        "summary": "Challenge",
+        "description": "本物の受け口かを確かめる 送った乱数に、合言葉を鍵にした HMAC-SHA256 を付けて返す\n\n合言葉を知らない物は答えを作れない SDK は答えが合ってから合言葉を送る",
+        "operationId": "challenge",
+        "parameters": [
+          {
+            "name": "nonce",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Nonce"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChallengeProof"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "127.0.0.1 以外・Host か Origin が違う",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "乱数の形が違う",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": []
       }
     },
     "/v1/operations": {
@@ -105,6 +166,16 @@
           },
           "413": {
             "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
             "content": {
               "application/json": {
                 "schema": {
@@ -180,6 +251,16 @@
           },
           "413": {
             "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
             "content": {
               "application/json": {
                 "schema": {
@@ -321,6 +402,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -442,6 +533,16 @@
           },
           "413": {
             "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
             "content": {
               "application/json": {
                 "schema": {
@@ -589,6 +690,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -709,6 +820,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -819,6 +940,16 @@
           },
           "413": {
             "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
             "content": {
               "application/json": {
                 "schema": {
@@ -986,6 +1117,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -1119,6 +1260,16 @@
           },
           "413": {
             "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
             "content": {
               "application/json": {
                 "schema": {
@@ -1294,6 +1445,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -1415,6 +1576,16 @@
           },
           "413": {
             "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
             "content": {
               "application/json": {
                 "schema": {
@@ -1573,6 +1744,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -1704,6 +1885,16 @@
           },
           "413": {
             "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
             "content": {
               "application/json": {
                 "schema": {
@@ -1844,6 +2035,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -1971,6 +2172,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -2083,6 +2294,16 @@
           },
           "413": {
             "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
             "content": {
               "application/json": {
                 "schema": {
@@ -2228,6 +2449,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -2360,6 +2591,16 @@
           },
           "413": {
             "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
             "content": {
               "application/json": {
                 "schema": {
@@ -2523,6 +2764,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -2648,6 +2899,16 @@
           },
           "413": {
             "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
             "content": {
               "application/json": {
                 "schema": {
@@ -2793,6 +3054,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -2915,6 +3186,16 @@
           },
           "413": {
             "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
             "content": {
               "application/json": {
                 "schema": {
@@ -3064,6 +3345,16 @@
           },
           "413": {
             "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
             "content": {
               "application/json": {
                 "schema": {
@@ -3237,6 +3528,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -3376,6 +3677,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -3495,6 +3806,16 @@
           },
           "413": {
             "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
             "content": {
               "application/json": {
                 "schema": {
@@ -3626,6 +3947,16 @@
           },
           "413": {
             "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
             "content": {
               "application/json": {
                 "schema": {
@@ -3767,6 +4098,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -3886,6 +4227,16 @@
           },
           "413": {
             "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
             "content": {
               "application/json": {
                 "schema": {
@@ -4015,6 +4366,16 @@
           },
           "413": {
             "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
             "content": {
               "application/json": {
                 "schema": {
@@ -4156,6 +4517,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -4274,6 +4645,16 @@
           },
           "413": {
             "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
             "content": {
               "application/json": {
                 "schema": {
@@ -4414,6 +4795,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -4536,6 +4927,16 @@
           },
           "413": {
             "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
             "content": {
               "application/json": {
                 "schema": {
@@ -4674,6 +5075,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -4804,6 +5215,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -4921,6 +5342,16 @@
           },
           "413": {
             "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
             "content": {
               "application/json": {
                 "schema": {
@@ -5059,6 +5490,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -5181,6 +5622,16 @@
           },
           "413": {
             "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
             "content": {
               "application/json": {
                 "schema": {
@@ -5318,6 +5769,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -5433,6 +5894,16 @@
           },
           "413": {
             "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
             "content": {
               "application/json": {
                 "schema": {
@@ -5558,6 +6029,16 @@
           },
           "413": {
             "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
             "content": {
               "application/json": {
                 "schema": {
@@ -5697,6 +6178,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -5820,6 +6311,16 @@
           },
           "413": {
             "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
             "content": {
               "application/json": {
                 "schema": {
@@ -5959,6 +6460,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -6082,6 +6593,16 @@
           },
           "413": {
             "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
             "content": {
               "application/json": {
                 "schema": {
@@ -6219,6 +6740,16 @@
           },
           "413": {
             "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
             "content": {
               "application/json": {
                 "schema": {
@@ -6369,6 +6900,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -6509,6 +7050,16 @@
           },
           "413": {
             "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
             "content": {
               "application/json": {
                 "schema": {
@@ -6666,6 +7217,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -6815,6 +7376,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -6945,6 +7516,16 @@
           },
           "413": {
             "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
             "content": {
               "application/json": {
                 "schema": {
@@ -7087,6 +7668,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -7213,6 +7804,16 @@
           },
           "413": {
             "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
             "content": {
               "application/json": {
                 "schema": {
@@ -7369,6 +7970,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -7486,6 +8097,16 @@
           },
           "413": {
             "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
             "content": {
               "application/json": {
                 "schema": {
@@ -7625,6 +8246,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -7756,6 +8387,16 @@
           },
           "413": {
             "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
             "content": {
               "application/json": {
                 "schema": {
@@ -7904,6 +8545,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -8022,6 +8673,16 @@
           },
           "413": {
             "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
             "content": {
               "application/json": {
                 "schema": {
@@ -8159,6 +8820,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -8284,6 +8955,16 @@
           },
           "413": {
             "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
             "content": {
               "application/json": {
                 "schema": {
@@ -8428,6 +9109,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -8561,6 +9252,16 @@
           },
           "413": {
             "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
             "content": {
               "application/json": {
                 "schema": {
@@ -8716,6 +9417,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -8837,6 +9548,16 @@
           },
           "413": {
             "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
             "content": {
               "application/json": {
                 "schema": {
@@ -8979,6 +9700,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -9105,6 +9836,16 @@
           },
           "413": {
             "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
             "content": {
               "application/json": {
                 "schema": {
@@ -9269,6 +10010,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -9421,6 +10172,16 @@
           },
           "413": {
             "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
             "content": {
               "application/json": {
                 "schema": {
@@ -9634,6 +10395,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -9765,6 +10536,16 @@
           },
           "413": {
             "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
             "content": {
               "application/json": {
                 "schema": {
@@ -9923,6 +10704,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -10058,6 +10849,16 @@
           },
           "413": {
             "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
             "content": {
               "application/json": {
                 "schema": {
@@ -10220,6 +11021,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -10350,6 +11161,16 @@
           },
           "413": {
             "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
             "content": {
               "application/json": {
                 "schema": {
@@ -10491,6 +11312,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -10616,6 +11447,16 @@
           },
           "413": {
             "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
             "content": {
               "application/json": {
                 "schema": {
@@ -10755,6 +11596,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -10874,6 +11725,16 @@
           },
           "413": {
             "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
             "content": {
               "application/json": {
                 "schema": {
@@ -11049,6 +11910,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -11183,6 +12054,16 @@
           },
           "413": {
             "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
             "content": {
               "application/json": {
                 "schema": {
@@ -11347,6 +12228,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -11477,6 +12368,16 @@
           },
           "413": {
             "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
             "content": {
               "application/json": {
                 "schema": {
@@ -11655,6 +12556,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -11799,6 +12710,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -11935,6 +12856,16 @@
           },
           "413": {
             "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
             "content": {
               "application/json": {
                 "schema": {
@@ -12100,6 +13031,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -12233,6 +13174,16 @@
           },
           "413": {
             "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
             "content": {
               "application/json": {
                 "schema": {
@@ -12385,6 +13336,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -12514,6 +13475,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -12625,6 +13596,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -12724,6 +13705,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -12811,6 +13802,16 @@
               }
             }
           },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "本文が JSON でない",
             "content": {
@@ -12860,16 +13861,40 @@
           "api_version": {
             "type": "string",
             "title": "Api Version"
+          },
+          "wait_seconds": {
+            "type": "number",
+            "title": "Wait Seconds"
+          },
+          "grace_seconds": {
+            "type": "number",
+            "title": "Grace Seconds"
           }
         },
         "type": "object",
         "required": [
           "app",
           "version",
-          "api_version"
+          "api_version",
+          "wait_seconds",
+          "grace_seconds"
         ],
         "title": "ApiInfo",
         "description": "受け口の名前と版 SDK は ``api_version`` の頭の数で、呼べる版かを決める"
+      },
+      "ChallengeProof": {
+        "properties": {
+          "proof": {
+            "type": "string",
+            "title": "Proof"
+          }
+        },
+        "type": "object",
+        "required": [
+          "proof"
+        ],
+        "title": "ChallengeProof",
+        "description": "本物の受け口かの答え ``proof`` は HMAC-SHA256（鍵は合言葉）の 16 進"
       },
       "ErrorBody": {
         "properties": {

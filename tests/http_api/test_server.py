@@ -15,7 +15,11 @@ from typing import Any
 import pytest
 
 from sashimono.ai.contract import Operation
+from sashimono.ai.outbound import ASKED, SendChoice
+from sashimono.ai.remote import ExternalBridge
+from sashimono.http_api import server as server_module
 from sashimono.http_api.server import HOST, HttpAccess
+from tests.ai.conftest import FakeHost
 from tests.waiting import GUARD_SECONDS, wait_until
 
 TOKEN = "server-test-token"
@@ -104,7 +108,7 @@ def test_a_new_token_replaces_the_old_one(access: HttpAccess) -> None:
     assert access.set_enabled(True, port=port, token=TOKEN) == ""
     assert access.wait_started(GUARD_SECONDS)
     access.set_enabled(True, port=port, token="new-token")
-    wait_until(lambda: access.retry() or access.listening, "開き直せない")
+    wait_until(lambda: access.listening or access.retry() == "", "開き直せない")
     assert access.wait_started(GUARD_SECONDS)
     assert _get(port, "/v1/info", token=TOKEN)[0] == 401
     assert _get(port, "/v1/info", token="new-token")[0] == 200
@@ -121,7 +125,7 @@ def test_a_busy_port_is_explained(access: HttpAccess) -> None:
     assert "ポート" in problem
     assert access.waiting_to_open
     # 塞いでいた物が居なくなれば、開き直せる
-    wait_until(access.retry, "開き直せない")
+    wait_until(lambda: access.retry() == "", "開き直せない")
     assert access.wait_started(GUARD_SECONDS)
 
 
@@ -131,3 +135,66 @@ def test_an_empty_token_does_not_open(access: HttpAccess) -> None:
     problem = access.set_enabled(True, port=port, token="")
     assert "合言葉" in problem
     assert not _connects(port)
+
+
+def test_changing_the_token_does_not_report_a_problem(access: HttpAccess) -> None:
+    """作り直すたびに「開けませんでした」と出すと、本人は壊れたと思う（前の受け口を閉じる途中なだけ）"""
+    port = _free_port()
+    assert access.set_enabled(True, port=port, token=TOKEN) == ""
+    assert access.wait_started(GUARD_SECONDS)
+    assert access.set_enabled(True, port=port, token="renewed") == ""
+
+
+def test_a_half_sent_header_is_cut(access: HttpAccess, monkeypatch: pytest.MonkeyPatch) -> None:
+    """見出しを途中まで送って止めた接続を残し続けると、繋ぐだけで受け口の枠と記憶を使い切る"""
+    monkeypatch.setattr(server_module, "HEADER_SECONDS", 0.3)
+    assert access.set_enabled(True, port=0, token=TOKEN) == ""
+    assert access.wait_started(GUARD_SECONDS)
+    port = access.port
+    assert port is not None
+    with socket.create_connection((HOST, port), timeout=GUARD_SECONDS) as half:
+        half.sendall(b"GET /v1/info HTTP/1.1\r\nHost: 127.0.0.1")
+        # 受け口が切れば、読みは空で戻る（締め切りが無ければ GUARD_SECONDS まで待って落ちる）
+        assert half.recv(1024) == b""
+
+
+def test_closing_answers_a_waiting_read_with_a_refusal(access: HttpAccess, host: FakeHost) -> None:
+    """閉じるときに、画面の順番を待つ読み取りが素の誤り（500）で切れると、呼ぶ側は何が起きたか
+    分からない 切れた合図で決めた断りの形（409）を返してから閉じる
+    """
+    bridge = ExternalBridge(host)
+    bridge.set_send_choices(dict.fromkeys(ASKED, SendChoice.ALLOW))
+    opened = HttpAccess(lambda: bridge.invoke, lambda: 30.0)
+    try:
+        assert opened.set_enabled(True, port=0, token=TOKEN) == ""
+        assert opened.wait_started(GUARD_SECONDS)
+        port = opened.port
+        assert port is not None
+        answers: list[tuple[int, dict[str, Any]]] = []
+
+        def read() -> None:
+            request = urllib.request.Request(
+                f"http://{HOST}:{port}/v1/operations/get_project",
+                data=b"{}",
+                headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"},
+            )
+            try:
+                with urllib.request.urlopen(request, timeout=GUARD_SECONDS) as response:
+                    answers.append((response.status, json.loads(response.read())))
+            except urllib.error.HTTPError as error:
+                answers.append((error.code, json.loads(error.read())))
+
+        import threading
+
+        thread = threading.Thread(target=read)
+        thread.start()
+        # 画面のスレッドは仕事を拾わない（ブリッジを回さない） 読み取りは順番を待ち続ける
+        wait_until(lambda: not bridge._work.empty(), "読み取りが画面の順番に並ばない")
+        opened.close()
+        thread.join(GUARD_SECONDS)
+        ((status, body),) = answers
+        assert status == 409
+        assert body["status"] == "refused"
+    finally:
+        opened.close()
+        opened.join(GUARD_SECONDS)

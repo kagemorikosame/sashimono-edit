@@ -12,7 +12,7 @@ import {
   majorOf,
   type OperationArgs,
   type OperationName,
-} from "../src/index.js";
+} from "../src/index.ts";
 
 const specUrl = new URL("../openapi.json", import.meta.url);
 const schemaUrl = new URL("../src/schema.ts", import.meta.url);

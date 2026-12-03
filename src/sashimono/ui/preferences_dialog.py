@@ -1832,10 +1832,18 @@ class PreferencesDialog(QDialog):
             "起動中のこのアプリの作品を読み、取り消せる編集をできるようにする 受けるのは"
             " 127.0.0.1 だけで、下の合言葉を知るプログラムだけが呼べる 保存していない編集も"
             "読まれる 作品を変える頼みは、外の AI と同じく許可の窓で許したときだけ行う（上の"
-            "「外の AI の変更を自動で承認する」と「外の AI の頼みを待つ長さ」に従う） 切のときは"
-            "ポートを開かない"
+            "「外の AI の頼みを待つ長さ」に従う） 切のときはポートを開かない"
         )
         form.addRow(self.http_api_enabled)
+
+        self.http_api_auto_approve = QCheckBox("HTTP の API の変更を自動で承認する", self)
+        self.http_api_auto_approve.setChecked(preferences.http_api_auto_approve)
+        self.http_api_auto_approve.setToolTip(
+            "HTTP の API からの取り消せる編集を、許可の窓を出さずに行う 外の AI の自動の承認とは"
+            "別の設定 入れると、合言葉を知るどのプログラムも窓無しで作品を変えられる"
+            "（〔元に戻す〕で戻せる） AI へ送る物の確かめは入れていても出る"
+        )
+        form.addRow(self.http_api_auto_approve)
 
         self.http_api_port = QSpinBox(self)
         self.http_api_port.setRange(*HTTP_API_PORT_RANGE)
@@ -1984,6 +1992,7 @@ class PreferencesDialog(QDialog):
             http_api_enabled=self.http_api_enabled.isChecked(),
             http_api_port=self.http_api_port.value(),
             http_api_token=self.http_api_token.text(),
+            http_api_auto_approve=self.http_api_auto_approve.isChecked(),
             ripple_playhead=self._ripple_playhead.isChecked(),
             ripple_layers=self._ripple_layers.isChecked(),
             ai_send_frames=self._send_value(Outbound.FRAMES),

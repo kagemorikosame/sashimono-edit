@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { SashimonoApiError, SashimonoClient } from "../src/index.js";
+import { SashimonoApiError, SashimonoClient } from "../src/index.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repository = resolve(here, "..", "..", "..");

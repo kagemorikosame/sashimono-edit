@@ -16,6 +16,7 @@ UI スレッドで uvicorn を回すと、待っている要求が画面を止�
 
 from __future__ import annotations
 
+import asyncio
 import socket
 import threading
 import time
@@ -53,6 +54,40 @@ class _Running:
     server: uvicorn.Server
     service: ApiService
     thread: threading.Thread
+
+
+#: 同時に受ける数（uvicorn の ``limit_concurrency``）
+MAX_CONNECTIONS = 32
+#: 繋いでから最初の要求の見出しを読み終えるまでの締め切り（秒） 見出しを途中まで送って
+#: 止めた接続を残し続けないため
+HEADER_SECONDS = 10.0
+#: 閉じるときに、断りの答えを返し終えるのを待つ長さ（秒）
+CLOSE_GRACE_SECONDS = 2
+
+
+def _guarded_protocol() -> type[asyncio.Protocol]:
+    """見出しの締め切りを足した h11 の受け口 uvicorn は繋いだ後の見出しを期限なく待つ"""
+    from uvicorn.protocols.http.h11_impl import H11Protocol
+
+    class GuardedH11(H11Protocol):
+        _header_timer: asyncio.TimerHandle | None = None
+
+        # uvicorn の基底と同じく、asyncio の基底より狭い型（Transport）で受ける
+        def connection_made(self, transport: asyncio.Transport) -> None:  # type: ignore[override]
+            super().connection_made(transport)
+            self._header_timer = self.loop.call_later(HEADER_SECONDS, self._header_deadline)
+
+        def _header_deadline(self) -> None:
+            # 最初の要求が始まっていなければ切る（始まった後の待ちは uvicorn の決まりに任せる）
+            if self.cycle is None and not self.transport.is_closing():
+                self.transport.close()
+
+        def connection_lost(self, exc: Exception | None) -> None:
+            if self._header_timer is not None:
+                self._header_timer.cancel()
+            super().connection_lost(exc)
+
+    return GuardedH11
 
 
 def _bind(port: int) -> socket.socket:
@@ -109,10 +144,15 @@ class HttpAccess:
         running = self._running
         return self._wanted is not None and (running is None or running.server.should_exit)
 
-    def retry(self) -> bool:
-        """開けずにいた受け口をもう 1 度開いてみる 開けたら真"""
+    def retry(self) -> str | None:
+        """開けずにいた受け口をもう 1 度開いてみる
+
+        開けたら空、まだ前の受け口が閉じ終えていなければ ``None``、開けなかったら訳の文
+        """
         wanted = self._wanted
-        return wanted is not None and self._open(wanted) == ""
+        if wanted is None:
+            return None
+        return self._open(wanted)
 
     def set_enabled(self, enabled: bool, *, port: int, token: str) -> str:
         """入切を当てる 開けなかったときは訳の文を返す（開けたか切ったなら空）
@@ -139,12 +179,15 @@ class HttpAccess:
             return ""
         self.close()
         self._wanted = wanted
-        return self._open(wanted)
+        # 前の受け口が閉じ終えていないだけなら訳を出さない 合言葉の作り直しやポートの変更の
+        # たびに「開けませんでした」と出すと、本人は壊れたと思う 閉じ終えたら見張りの時計が開く
+        return self._open(wanted) or ""
 
-    def _open(self, wanted: _Wanted) -> str:
+    def _open(self, wanted: _Wanted) -> str | None:
+        """開く 開けたら空、前の受け口が閉じ終えていなければ ``None``、開けなかったら訳の文"""
         previous = self._running
         if previous is not None and previous.thread.is_alive():
-            return "前の HTTP の受け口を閉じている途中です 閉じ終えたら開きます"
+            return None
         # 読むのは開くときだけ 切（既定）の人の起動で FastAPI と uvicorn を読まない
         import uvicorn
 
@@ -167,11 +210,16 @@ class HttpAccess:
             log_config=None,
             access_log=False,
             lifespan="off",
-            http="h11",
+            http=_guarded_protocol(),
+            # 同時に受ける数の上限 越えた分は 503 で断る 上限が無いと、繋いだまま止めた相手が
+            # 作業の枠と記憶を使い切る
+            limit_concurrency=MAX_CONNECTIONS,
             loop="asyncio",
             ws="none",
             server_header=False,
-            timeout_graceful_shutdown=1,
+            # 閉じるときは、切れた合図で断った答えを返し終えるのを少しだけ待つ ブリッジは
+            # 合図を区切り（0.2 秒）ごとに見るので、これより短いと断りの答えが素の誤りに変わる
+            timeout_graceful_shutdown=CLOSE_GRACE_SECONDS,
         )
         server = uvicorn.Server(config)
         thread = threading.Thread(
@@ -206,9 +254,9 @@ class HttpAccess:
         if running is None:
             return
         running.service.close()
+        # 終わりは待たない（作業のスレッドが閉じる） 待っている要求は切れた合図で断りになり、
+        # uvicorn は :data:`CLOSE_GRACE_SECONDS` だけその答えを返し終えるのを待つ
         running.server.should_exit = True
-        # 繋がっている相手が答えを待っていても待たない（答えは切れた合図で断りになる）
-        running.server.force_exit = True
 
     def join(self, seconds: float) -> bool:
         """閉じ終えるまで待つ（試験と道具用） 閉じ終えたら真"""

@@ -20,8 +20,10 @@ Sashimono Edit の作品を読み、取り消せる編集を行える 呼べる�
 2. 「HTTP の API のポート」は既定の 47823 のままでよい ほかのプログラムが使っていて開けないときだけ変える
 3. 「HTTP の API の合言葉」の〔写す〕で合言葉を写し、呼ぶプログラムに渡す 漏れたと思ったら〔作り直す〕→ OK
    作り直すと前の合言葉では呼べなくなる
-4. 編集の許可は外の AI と同じ設定に従う 窓を出さずに通したいときは「外の AI の変更を自動で承認する」、
-   窓に答える時間を延ばしたいときは「外の AI の頼みを待つ長さ」を変える
+4. 編集は許可の窓で本人が許したときだけ行う 窓を出さずに通したいときは「HTTP の API の変更を自動で承認する」
+   を入れる（外の AI の「自動で承認する」とは別 既定は切） 窓に答える時間を延ばしたいときは
+   「外の AI の頼みを待つ長さ」を変える（HTTP も同じ長さを待つ）
+5. 受け付けている間は、編集画面の下の状態の表示に「HTTP の API 受付中（127.0.0.1:<ポート>）」と出る
 
 許可の窓と取り消しの名前には「外の AI HTTP <名乗り>」と出る 名乗りは呼ぶプログラムが
 `X-Sashimono-Client` の見出しで送る物（相手が好きに書けるので、確かな見分けにはならない）
@@ -33,7 +35,8 @@ Sashimono Edit の作品を読み、取り消せる編集を行える 呼べる�
 
 | 道 | すること |
 |---|---|
-| `GET /v1/info` | アプリの名前と版、契約の版（`api_version`） |
+| `GET /v1/challenge?nonce=<乱数>` | 本物の受け口かの確かめ 合言葉は要らない（下の「合言葉を送る前の確かめ」） |
+| `GET /v1/info` | アプリの名前と版、契約の版（`api_version`）、待つ長さ（`wait_seconds` `grace_seconds`） |
 | `GET /v1/operations` | 呼べる操作の一覧（名前・説明・引数の JSON Schema・確かめの種類） |
 | `POST /v1/operations/<操作>` | 1 つ呼び、答えが出るまで待つ 本文は引数 |
 | `POST /v1/jobs` | `{"operation": "<操作>", "arguments": {...}}` でジョブを始める すぐ番号が返る（202） |
@@ -55,8 +58,9 @@ Invoke-RestMethod -Uri http://127.0.0.1:47823/v1/operations/get_project -Method 
 | 401 | `unauthorized` | 合言葉が無いか違う |
 | 403 | `forbidden` | 127.0.0.1 以外・Host が違う・ブラウザのページ（`Origin` か `Sec-Fetch-Site` がある） |
 | 404 | `unknown` `not_found` | 知らない操作（出していない操作も同じ）・知らないジョブ |
+| 408 | `timeout` | 本文が 30 秒で届き終わらない |
 | 409 | `refused` | 操作が断った（本人が許さなかった・待つ長さを過ぎた・作品と合わない） 作品は変わっていない |
-| 413 | `too_large` | 本文が大きすぎる |
+| 413 | `too_large` | 本文が大きすぎる（4 MiB まで） |
 | 415 | `unsupported_media_type` | 本文が JSON でない |
 | 422 | `invalid` | 引数の形がスキーマに合わない・JSON として読めない |
 | 429 | `busy` | 走っているジョブが多すぎる（8 つまで） 終わるのを待って頼み直す |
@@ -69,6 +73,16 @@ Invoke-RestMethod -Uri http://127.0.0.1:47823/v1/operations/get_project -Method 
 - ジョブは許可を待つ編集向け 取り消し（`DELETE`）は、アプリの画面で動き始めた編集は止められない
   終わった様子が `cancelled` なら作品は変わっていない `succeeded` なら間に合わなかった
 - 終えたジョブは 10 分か 64 個まで残る その後は 404
+- 同時に繋げるのは 32 まで（越えた分は 503） 繋いでから 10 秒で見出しを送り終えない接続は切る
+- 設定を切る・合言葉を作り直す・ポートを変える・アプリを閉じると、待っている呼び出しは 409 の断りで返る
+
+### 合言葉を送る前の確かめ
+
+アプリが起動していない間は、別のプログラムが同じポートを取れる そこへ合言葉を送ると、そのプログラムに
+合言葉が渡る 呼ぶ側は合言葉を送る前に、乱数（英数字と `-` `_` の 16〜128 文字）を `/v1/challenge` へ送り、
+返った `proof` が HMAC-SHA256（鍵は合言葉、中身は `sashimono-http-api-challenge:` + 乱数）の 16 進と同じかを
+確かめる 合言葉を知らない物は正しい答えを作れない TypeScript の SDK は最初の呼び出しの前に自分で確かめ、
+合わなければ合言葉を送らずに `untrusted` の誤りを投げる（`verifyServer: false` で省ける）
 
 ## 3. TypeScript の SDK
 
@@ -87,14 +101,16 @@ const done = await api.waitForJob(job.id, { timeoutMs: 120_000 });
 - 操作の名前と引数は型が付く（`api.call("add_text", { text: 1 })` は型検査で落ちる） 型は仕様書から作った物
 - 誤りは `SashimonoApiError` の `kind` で見分ける `http`（受け口が断った `code` に断りの種類）・`network`
   （アプリが起動していない・設定が切・ポートが違う）・`timeout`・`aborted`（`signal` で取り消した）・
-  `invalid_response`（答えの形が契約と違う 同じポートで別のプログラムが答えたなど）・`version`
+  `invalid_response`（答えの形が契約と違う）・`version`・`untrusted`（答えた相手が合言葉を知らない）
+- `call` は既定で、アプリの待つ長さ（`/v1/info` の `wait_seconds` + `grace_seconds`）に 10 秒足して待つ
+  本人が許可の窓に答えている最中に SDK が切ると、切れた合図で窓が畳まれるため ほかの道は 30 秒
 - 見本は `sdk/typescript/examples/add-caption.ts`
 
 ```powershell
 cd sdk\typescript
 npm ci
 $env:SASHIMONO_TOKEN = "<設定画面の合言葉>"
-node --experimental-strip-types examples/add-caption.ts "こんにちは"
+node examples/add-caption.ts "こんにちは"
 ```
 
 ## 4. 繋がらないとき

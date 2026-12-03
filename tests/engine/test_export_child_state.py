@@ -210,6 +210,7 @@ NOT_FOR_THE_CHILD = frozenset(
         "http_api_enabled",
         "http_api_port",
         "http_api_token",
+        "http_api_auto_approve",
         "ai_fix_rounds",
         "ai_send_frames",
         "ai_send_text",

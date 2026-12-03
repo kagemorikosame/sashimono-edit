@@ -125,18 +125,23 @@ def test_browser_pages_are_refused(client: TestClient, headers: dict[str, str]) 
     assert response.status_code == 403
 
 
-def test_the_guard_runs_before_the_body_is_read() -> None:
+def test_the_guard_runs_before_the_body_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
     """守りの前に本文を読むと、合言葉の無い相手にも大きな本文を読まされる"""
-    called: list[str] = []
+    read: list[str] = []
+    real = app_module._read_json
 
-    def invoke(operation: Operation, arguments: dict[str, Any], /) -> object:
-        called.append(operation.name)
-        return None
+    async def marked(request: Any) -> object:
+        read.append(request.url.path)
+        return await real(request)
 
-    with _client(invoke) as test_client:
-        response = test_client.post("/v1/operations/add_text", json={"text": "x"})
-    assert response.status_code == 401
-    assert called == []
+    monkeypatch.setattr(app_module, "_read_json", marked)
+    with _client() as test_client:
+        refused = test_client.post("/v1/operations/add_text", json={"text": "x"})
+        allowed = test_client.post("/v1/operations/add_text", headers=AUTH, json={"text": "x"})
+    assert refused.status_code == 401
+    assert allowed.status_code == 200
+    # 本文を読んだのは合言葉の合った 1 回だけ（印が効いていることも、通った方で確かめる）
+    assert read == ["/v1/operations/add_text"]
 
 
 # --- 本文 ---
@@ -174,7 +179,7 @@ def test_a_body_over_the_limit_is_refused(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """上限が無いと、外のプログラムが送り続けるだけで記憶を使い切る"""
-    monkeypatch.setattr(app_module, "MAX_MESSAGE_BYTES", 16)
+    monkeypatch.setattr(app_module, "MAX_BODY_BYTES", 16)
     response = client.post(
         "/v1/operations/add_text", headers=AUTH, json={"text": "とても長い本文です" * 4}
     )
@@ -331,3 +336,47 @@ def test_busy_jobs_answer_429(monkeypatch: pytest.MonkeyPatch) -> None:
     with _client() as test_client:
         response = test_client.post("/v1/jobs", headers=AUTH, json={"operation": "get_project"})
     assert (response.status_code, response.json()["status"]) == (429, "busy")
+
+
+def test_the_document_and_docs_need_the_token_and_docs_are_off(client: TestClient) -> None:
+    """仕様書を合言葉無しで返すと、受け口があることと呼べる操作を誰にでも教える 説明の画面は
+    外の置き場から台本を読むので出さない
+    """
+    assert client.get("/v1/openapi.json").status_code == 401
+    assert client.get("/v1/openapi.json", headers=AUTH).status_code == 200
+    assert client.get("/docs", headers=AUTH).status_code == 404
+    assert client.get("/redoc", headers=AUTH).status_code == 404
+
+
+def test_deeply_nested_bodies_are_invalid_not_a_crash(client: TestClient) -> None:
+    """読む所が再帰の上限で落ちて素の 500 と跡を返すと、呼ぶ側は直し方が分からない"""
+    response = client.post(
+        "/v1/operations/add_text",
+        headers={**AUTH, "Content-Type": "application/json"},
+        content=b"[" * 100_000 + b"]" * 100_000,
+    )
+    assert response.status_code == 422
+    assert response.json()["status"] == "invalid"
+
+
+def test_the_info_tells_how_long_the_app_waits() -> None:
+    """待つ長さを知らせないと、SDK は自分の既定で先に切り、本人が答えている最中に窓が畳まれる"""
+    with _client(wait_seconds=600.0) as test_client:
+        body = test_client.get("/v1/info", headers=AUTH).json()
+    assert body["wait_seconds"] == 600.0
+    assert body["grace_seconds"] == app_module.TIMEOUT_GRACE_SECONDS
+
+
+def test_the_challenge_proves_the_token_without_asking_for_it(client: TestClient) -> None:
+    """確かめに合言葉を求めると、確かめる前に合言葉を渡すことになる 答えが合言葉に依らないと、
+    同じポートを取った別のプログラムでも答えられる
+    """
+    nonce = "n" * 24
+    response = client.get(f"/v1/challenge?nonce={nonce}")
+    assert response.status_code == 200
+    assert response.json()["proof"] == app_module.challenge_proof(TOKEN, nonce)
+    assert response.json()["proof"] != app_module.challenge_proof("other-token", nonce)
+    assert client.get("/v1/challenge?nonce=short").status_code == 422
+    # 確かめの道も 1〜3 の守りは通す（ブラウザのページからは答えない）
+    browser = client.get(f"/v1/challenge?nonce={nonce}", headers={"Origin": "https://x.example"})
+    assert browser.status_code == 403

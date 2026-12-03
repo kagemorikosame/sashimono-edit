@@ -1787,6 +1787,8 @@ class MainWindow(QMainWindow):
         self._chat.external_client_remembered.connect(self._remember_external_client)
         # 外の AI と繋がっている間だけ出る（#561） パネルを畳んでいても見えるよう状態の表示に置く
         self.statusBar().addPermanentWidget(self._chat.external_indicator)
+        # HTTP の API（#507）を受け付けている間の表示 外の AI の接続中の隣に置く
+        self.statusBar().addPermanentWidget(self._chat.http_indicator)
 
         self._transport.play_toggled.connect(self._playback.toggle)
         self._transport.step_requested.connect(

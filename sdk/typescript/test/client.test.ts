@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 
-import { SashimonoApiError, SashimonoClient } from "../src/index.js";
+import { SashimonoApiError, SashimonoClient, challengeProof } from "../src/index.ts";
 
 type Handler = (url: string, init: RequestInit) => Response | Promise<Response>;
 
@@ -12,20 +12,45 @@ interface Seen {
   init: RequestInit;
 }
 
-function client(handler: Handler, seen: Seen[] = [], timeoutMs?: number): SashimonoClient {
+const TOKEN = "secret-token";
+
+/** 本物の受け口と同じく、確かめ（/v1/challenge）に合言葉の HMAC で答える */
+function proved(url: string): Response | undefined {
+  const found = /\/v1\/challenge\?nonce=([^&]+)/.exec(url);
+  return found?.[1] === undefined ? undefined : json({ proof: challengeProof(TOKEN, found[1]) });
+}
+
+function client(
+  handler: Handler,
+  seen: Seen[] = [],
+  // null は待つ長さを渡さない（SDK の既定に任せる） undefined だと引数の既定が効いてしまう
+  timeoutMs: number | null = 5_000,
+): SashimonoClient {
   const fake = async (input: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
     const url = String(input);
+    const proof = proved(url);
+    if (proof !== undefined) {
+      return proof;
+    }
     seen.push({ url, init });
     return handler(url, init);
   };
   return new SashimonoClient({
-    token: "secret-token",
+    token: TOKEN,
     port: 50000,
     clientName: "試験",
     fetch: fake as typeof fetch,
-    ...(timeoutMs === undefined ? {} : { timeoutMs }),
+    ...(timeoutMs === null ? {} : { timeoutMs }),
   });
 }
+
+const INFO = {
+  app: "Sashimono Edit",
+  version: "0.2.9",
+  api_version: "1.0",
+  wait_seconds: 600,
+  grace_seconds: 15,
+};
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -47,6 +72,11 @@ async function caught(promise: Promise<unknown>): Promise<SashimonoApiError> {
 /** 取り消されるまで答えない fetch（受け口が許可の窓を待っている形） */
 const hanging: Handler = (_url, init) =>
   new Promise<Response>((_resolve, reject) => {
+    // 本物の fetch と同じく、もう取り消された合図なら待たずに断る
+    if (init.signal?.aborted) {
+      reject(init.signal.reason);
+      return;
+    }
     init.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
   });
 
@@ -120,14 +150,14 @@ describe("実行時の不正データ", () => {
 describe("版の食い違い", () => {
   it("契約の頭の数が違うアプリは呼ぶ前に断る", async () => {
     // 古い（新しい）アプリへ型の上では正しい要求を送ると、欄の意味が違って断られるか誤って動く
-    const api = client(() => json({ app: "Sashimono Edit", version: "9.0.0", api_version: "2.0" }));
+    const api = client(() => json({ ...INFO, version: "9.0.0", api_version: "2.0" }));
     const error = await caught(api.checkVersion());
     expect(error.kind).toBe("version");
   });
 
   it("同じ頭の数なら後ろの数が違っても通す", async () => {
     // 足しただけの版（1.1）まで断ると、アプリを上げるたびに SDK も上げ直させる
-    const api = client(() => json({ app: "Sashimono Edit", version: "0.2.9", api_version: "1.7" }));
+    const api = client(() => json({ ...INFO, api_version: "1.7" }));
     await expect(api.checkVersion()).resolves.toMatchObject({ api_version: "1.7" });
   });
 });
@@ -208,5 +238,67 @@ describe("切断・時間切れ・取り消し", () => {
     );
     const error = await caught(api.waitForJob("j", { intervalMs: 5, timeoutMs: 20 }));
     expect(error.kind).toBe("timeout");
+  });
+});
+
+describe("相手の確かめ", () => {
+  it("合言葉を知らない相手には合言葉を送らない", async () => {
+    // アプリが起動していない間に同じポートを取った別のプログラムへ、合言葉を渡さないように
+    const seen: Seen[] = [];
+    const fake = async (input: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
+      seen.push({ url: String(input), init });
+      return String(input).includes("/v1/challenge") ? json({ proof: "0".repeat(64) }) : json(INFO);
+    };
+    const api = new SashimonoClient({ token: TOKEN, port: 50000, fetch: fake as typeof fetch });
+    const error = await caught(api.info());
+    expect(error.kind).toBe("untrusted");
+    expect(seen).toHaveLength(1);
+    expect(JSON.stringify(seen[0]?.init.headers ?? {})).not.toContain(TOKEN);
+  });
+
+  it("確かめ終えたら合言葉を送り、2 度目からは確かめない", async () => {
+    // 呼ぶたびに確かめると要求が倍になる 確かめずに送ると上の守りが効かない
+    let challenges = 0;
+    const fake = async (input: string | URL | Request): Promise<Response> => {
+      const url = String(input);
+      const proof = proved(url);
+      if (proof !== undefined) {
+        challenges += 1;
+        return proof;
+      }
+      return json(INFO);
+    };
+    const api = new SashimonoClient({ token: TOKEN, port: 50000, fetch: fake as typeof fetch });
+    await api.info();
+    await api.info();
+    expect(challenges).toBe(1);
+  });
+});
+
+describe("待つ長さ", () => {
+  it("操作の呼び出しはアプリの待つ長さを先に読んで、それに余りを足して待つ", async () => {
+    // SDK が既定の短い長さで先に切ると、本人が許可の窓に答えている最中に窓が畳まれる
+    // （待つ長さ 600 秒の人） 先に待つ長さを読み、2 度目の呼び出しでは読み直さない
+    const seen: Seen[] = [];
+    const api = client(
+      (url) =>
+        url.endsWith("/v1/info") ? json(INFO) : json({ status: "ok", value: null, image: null }),
+      seen,
+      null,
+    );
+    await api.call("get_project", {});
+    await api.call("list_tracks", {});
+    expect(seen.map((item) => new URL(item.url).pathname)).toEqual([
+      "/v1/info",
+      "/v1/operations/get_project",
+      "/v1/operations/list_tracks",
+    ]);
+  });
+
+  it("受け口の版の答えに待つ長さが無ければ形の違う答えとして断る", async () => {
+    // 待つ長さを読めないまま既定で切ると、上の窓の畳み方が起きる
+    const api = client(() => json({ app: "Sashimono Edit", version: "0.2.9", api_version: "1.0" }));
+    const error = await caught(api.info());
+    expect(error.kind).toBe("invalid_response");
   });
 });

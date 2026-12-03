@@ -13,6 +13,10 @@
    ページからの呼び出しは、合言葉を盗めなくても投げること自体を断る
 4. 合言葉（``Authorization: Bearer <合言葉>``）が合うか 同じ PC の別のユーザーやプログラムが
    勝手に作品を読まないように 比べるのは時間の揃う比べ方（:func:`hmac.compare_digest`）
+   合言葉を送る前に本物の受け口かを確かめる道（``/v1/challenge``）だけは合言葉を求めない
+   （1〜3 は通す） アプリが起動していない間に同じポートを別のプログラムが取っていると、
+   SDK が合言葉をそのプログラムへ渡してしまうため 受け口は相手の乱数に合言葉で HMAC を付けて
+   返し、SDK はそれが合ってから合言葉を送る
 
 仕様書（OpenAPI 3.1）は FastAPI が作る物を正にする 操作の引数は契約の JSON Schema
 （:attr:`~sashimono.ai.contract.OperationSpec.input_schema`）をそのまま本文の仕様に入れる
@@ -22,8 +26,10 @@ pydantic の型に書き直すと、AI の道具と HTTP の引数が食い違�
 from __future__ import annotations
 
 import copy
+import hashlib
 import hmac
 import json
+import re
 import time
 from collections.abc import Awaitable, Callable, Iterable
 from typing import Any, Literal
@@ -41,7 +47,6 @@ from sashimono import __version__
 from sashimono.ai.contract import OperationSpec, Reply, Status
 from sashimono.ai.remote import APP_NAME, Caller
 from sashimono.core.io.serialize import json_text
-from sashimono.external.limits import MAX_MESSAGE_BYTES
 from sashimono.http_api.service import (
     API_VERSION,
     ApiService,
@@ -54,9 +59,13 @@ from sashimono.http_api.service import (
 
 __all__ = [
     "ALLOWED_CLIENTS",
+    "BODY_SECONDS",
+    "CHALLENGE_PATH",
     "CLIENT_HEADER",
     "DISCONNECT_POLL_SECONDS",
+    "MAX_BODY_BYTES",
     "TIMEOUT_GRACE_SECONDS",
+    "challenge_proof",
     "create_app",
     "openapi_document",
     "openapi_text",
@@ -72,6 +81,18 @@ DISCONNECT_POLL_SECONDS = 0.25
 #: ブリッジは待つ長さで必ず断るので、ここで切るのは UI スレッドが詰まったときだけ
 #: 余りが無いと、ブリッジの断りの文（何を待っていたか）が届く前に時間切れの文で上書きする
 TIMEOUT_GRACE_SECONDS = 15.0
+#: 1 回の要求の本文の上限 操作の引数は名前と数と短い文が主で、名前付きパイプの 1 通の上限
+#: （絵の結果を見込んだ 27 MB）は要らない 大きいと、受けている間に記憶を多く持たされる
+MAX_BODY_BYTES = 4 * 1024 * 1024
+#: 本文を読み終えるまでの締め切り（秒） 本文を少しずつ送って止めた相手に、受け口の作業の
+#: 枠を持たせ続けないため
+BODY_SECONDS = 30.0
+#: 本物の受け口かを確かめる道 合言葉を求めない（モジュールの説明の 4）
+CHALLENGE_PATH = "/v1/challenge"
+#: 確かめの HMAC に混ぜる名前 ほかの用途の HMAC と取り違えないように
+CHALLENGE_CONTEXT = b"sashimono-http-api-challenge:"
+#: 相手が送る乱数の形 短すぎると前の答えを使い回され、長すぎると無駄に計算させられる
+_NONCE = re.compile(r"[A-Za-z0-9_-]{16,128}")
 
 ErrorStatus = Literal[
     "refused",
@@ -93,6 +114,17 @@ class ApiInfo(BaseModel):
     app: str
     version: str
     api_version: str
+    #: アプリの「外の AI の頼みを待つ長さ」（秒） 許可の窓に本人が答えるまで受け口が待つ長さ
+    #: SDK はこれに余りを足して待つ 短く切ると、本人が答えている最中に切れて窓が畳まれる
+    wait_seconds: float
+    #: 受け口が待つ長さに足す余り（秒） 待つ長さを過ぎても答えが出ないとき、受け口はここまで待つ
+    grace_seconds: float
+
+
+class ChallengeProof(BaseModel):
+    """本物の受け口かの答え ``proof`` は HMAC-SHA256（鍵は合言葉）の 16 進"""
+
+    proof: str
 
 
 class OperationInfo(BaseModel):
@@ -172,6 +204,7 @@ _ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
     401: {"model": ErrorBody, "description": "合言葉が無いか違う"},
     403: {"model": ErrorBody, "description": "127.0.0.1 以外・Host か Origin が違う"},
     413: {"model": ErrorBody, "description": "本文が大きすぎる"},
+    408: {"model": ErrorBody, "description": "本文が締め切りまでに届き終わらない"},
     415: {"model": ErrorBody, "description": "本文が JSON でない"},
 }
 
@@ -236,6 +269,9 @@ class _Guard:
             # ブラウザのページからの呼び出し 合言葉が無くても投げられる（送るだけなら CORS は
             # 止めない）ので、中身を読む前に断る
             return _error(403, "forbidden", "ブラウザのページからの呼び出しは受け付けません")
+        if scope.get("path") == CHALLENGE_PATH:
+            # 合言葉を送る前の確かめ 合言葉を求めると、確かめる前に渡すことになる
+            return None
         given = headers.get(b"authorization", [])
         scheme, _, secret = given[0].partition(b" ") if len(given) == 1 else (b"", b"", b"")
         if scheme.lower() != b"bearer" or not hmac.compare_digest(secret.strip(), self._token):
@@ -250,21 +286,23 @@ class _Guard:
 
 
 async def _read_json(request: Request) -> object | _Json:
-    """本文を JSON として読む 大きすぎる・JSON でない物は読む途中で断る
+    """本文を JSON として読む 大きすぎる・遅すぎる・JSON でない物は読む途中で断る
 
-    上限は名前付きパイプの 1 通と同じ（:data:`MAX_MESSAGE_BYTES`） 上限が無いと、
-    外のプログラムが送り続けるだけで記憶を使い切る
+    上限（:data:`MAX_BODY_BYTES`）が無いと、外のプログラムが送り続けるだけで記憶を使い切る
+    締め切り（:data:`BODY_SECONDS`）が無いと、少しずつ送って止めた相手が作業の枠を持ち続ける
     """
+    too_large = f"本文が大きすぎます（上限 {MAX_BODY_BYTES} バイト）"
     declared = request.headers.get("content-length")
-    if declared is not None and declared.isdigit() and int(declared) > MAX_MESSAGE_BYTES:
-        return _error(413, "too_large", f"本文が大きすぎます（上限 {MAX_MESSAGE_BYTES} バイト）")
+    if declared is not None and declared.isdigit() and int(declared) > MAX_BODY_BYTES:
+        return _error(413, "too_large", too_large)
     body = bytearray()
-    async for chunk in request.stream():
-        body += chunk
-        if len(body) > MAX_MESSAGE_BYTES:
-            return _error(
-                413, "too_large", f"本文が大きすぎます（上限 {MAX_MESSAGE_BYTES} バイト）"
-            )
+    with anyio.move_on_after(BODY_SECONDS) as reading:
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > MAX_BODY_BYTES:
+                return _error(413, "too_large", too_large)
+    if reading.cancelled_caught:
+        return _error(408, "timeout", f"本文が {BODY_SECONDS:g} 秒で届き終わりませんでした")
     if not body:
         # 引数の無い操作は空の本文でも呼べるようにする（{} を書かせない）
         return {}
@@ -277,6 +315,9 @@ async def _read_json(request: Request) -> object | _Json:
         parsed: object = json.loads(body.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         return _error(422, "invalid", f"本文を JSON として読めません: {exc}")
+    except RecursionError:
+        # 入れ子の深い配列（[[[[…）は読む所が再帰の上限で落ちる 素の 500 にせず、形の誤りとして返す
+        return _error(422, "invalid", "本文の入れ子が深すぎます")
     return parsed
 
 
@@ -378,7 +419,35 @@ def create_app(
         "/v1/info", operation_id="api_info", response_model=ApiInfo, responses=_ERROR_RESPONSES
     )
     async def info() -> Response:
-        return _Json({"app": APP_NAME, "version": __version__, "api_version": API_VERSION})
+        return _Json(
+            {
+                "app": APP_NAME,
+                "version": __version__,
+                "api_version": API_VERSION,
+                "wait_seconds": wait_seconds(),
+                "grace_seconds": TIMEOUT_GRACE_SECONDS,
+            }
+        )
+
+    @app.get(
+        CHALLENGE_PATH,
+        operation_id="challenge",
+        response_model=ChallengeProof,
+        responses={
+            403: {"model": ErrorBody, "description": "127.0.0.1 以外・Host か Origin が違う"},
+            422: {"model": ErrorBody, "description": "乱数の形が違う"},
+        },
+        # 合言葉を送る前に呼ぶ道なので、仕様書の上でも合言葉を求めない
+        openapi_extra={"security": []},
+    )
+    async def challenge(nonce: str) -> Response:
+        """本物の受け口かを確かめる 送った乱数に、合言葉を鍵にした HMAC-SHA256 を付けて返す
+
+        合言葉を知らない物は答えを作れない SDK は答えが合ってから合言葉を送る
+        """
+        if not _NONCE.fullmatch(nonce):
+            return _error(422, "invalid", "nonce は英数字と - _ の 16〜128 文字で送ってください")
+        return _Json({"proof": challenge_proof(token, nonce)})
 
     @app.get(
         "/v1/operations",
@@ -536,6 +605,12 @@ def _document(app: FastAPI) -> dict[str, Any]:
     }
     document["security"] = [{"bearer": []}]
     return document
+
+
+def challenge_proof(token: str, nonce: str) -> str:
+    """確かめの答え SDK（``sdk/typescript/src/client.ts``）も同じ式で作って比べる"""
+    message = CHALLENGE_CONTEXT + nonce.encode("ascii")
+    return hmac.new(token.encode("utf-8"), message, hashlib.sha256).hexdigest()
 
 
 def openapi_document(service: ApiService | None = None) -> dict[str, Any]:

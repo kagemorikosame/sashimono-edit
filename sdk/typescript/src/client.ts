@@ -5,7 +5,9 @@
 // 受け取った本文は型を信じずに形を確かめる（実行時の不正データ） 古い版のアプリや、同じポートで
 // 別のプログラムが答えたときに、型の上では正しい値として扱うと誤った値で先へ進む
 
-import type { components, operations } from "./schema.js";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+
+import type { components, operations } from "./schema.ts";
 
 export type ApiInfo = components["schemas"]["ApiInfo"];
 export type OperationInfo = components["schemas"]["OperationInfo"];
@@ -16,7 +18,13 @@ export type Job = components["schemas"]["JobBody"];
 export type JobState = Job["state"];
 
 /** 受け口そのものの道（操作ではない物） 操作の名前の一覧から外す */
-type ServiceOperation = "api_info" | "list_operations" | "submit_job" | "get_job" | "cancel_job";
+type ServiceOperation =
+  | "api_info"
+  | "challenge"
+  | "list_operations"
+  | "submit_job"
+  | "get_job"
+  | "cancel_job";
 
 /** 呼べる操作の名前 アプリの契約の操作の名前と同じ */
 export type OperationName = Exclude<keyof operations, ServiceOperation>;
@@ -46,7 +54,9 @@ export type ErrorKind =
   /** 答えの形が契約と違う（別のプログラムが答えた・版が合わない） */
   | "invalid_response"
   /** アプリの契約の版がこの SDK と合わない */
-  | "version";
+  | "version"
+  /** 答えた相手が合言葉を知らない（アプリが起動していない間に、別のプログラムがポートを取っている） */
+  | "untrusted";
 
 export class SashimonoApiError extends Error {
   override readonly name = "SashimonoApiError";
@@ -77,8 +87,18 @@ export interface ClientOptions {
   baseUrl?: string;
   /** 許可の窓と取り消しの名前に出る名乗り（「外の AI HTTP <名乗り>」） */
   clientName?: string;
-  /** 1 回の呼び出しを待つ長さ（ミリ秒） 既定は 2 分 0 で切らない */
+  /**
+   * 1 回の呼び出しを待つ長さ（ミリ秒） 0 で切らない
+   * 省くと、操作の呼び出し（call）はアプリの「外の AI の頼みを待つ長さ」に余りを足した長さ
+   * （/v1/info で読む）、ほかの道は 30 秒 本人が許可の窓に答えている最中に SDK が切ると、
+   * 切れた合図で窓が畳まれ、答えが無駄になる
+   */
   timeoutMs?: number;
+  /**
+   * 合言葉を送る前に、相手が本物の受け口か（合言葉を知っているか）を確かめる 既定は確かめる
+   * 切ると、アプリが起動していない間に同じポートを取った別のプログラムへ合言葉を渡しうる
+   */
+  verifyServer?: boolean;
   /** 差し替える fetch 試験用 */
   fetch?: typeof fetch;
 }
@@ -94,24 +114,40 @@ export interface WaitOptions extends CallOptions {
   intervalMs?: number;
 }
 
-const ERROR_STATUSES: ReadonlySet<string> = new Set<ErrorStatus>([
-  "refused",
-  "invalid",
-  "unknown",
-  "unauthorized",
-  "forbidden",
-  "not_found",
-  "too_large",
-  "unsupported_media_type",
-  "busy",
-  "timeout",
-]);
-const JOB_STATES: ReadonlySet<string> = new Set<JobState>([
-  "running",
-  "succeeded",
-  "failed",
-  "cancelled",
-]);
+// 契約の種類を 1 つ残らず並べる satisfies で、契約に種類が足されたのに書き足し忘れると型検査で落ちる
+// （足し忘れると、新しい断りの種類が「形の違う答え」に化ける）
+const ERROR_STATUS_NAMES = {
+  refused: true,
+  invalid: true,
+  unknown: true,
+  unauthorized: true,
+  forbidden: true,
+  not_found: true,
+  too_large: true,
+  unsupported_media_type: true,
+  busy: true,
+  timeout: true,
+} as const satisfies Record<ErrorStatus, true>;
+const JOB_STATE_NAMES = {
+  running: true,
+  succeeded: true,
+  failed: true,
+  cancelled: true,
+} as const satisfies Record<JobState, true>;
+const ERROR_STATUSES: ReadonlySet<string> = new Set(Object.keys(ERROR_STATUS_NAMES));
+const JOB_STATES: ReadonlySet<string> = new Set(Object.keys(JOB_STATE_NAMES));
+
+/** 操作の呼び出し以外の道を待つ既定の長さ（ミリ秒） */
+const SHORT_TIMEOUT_MS = 30_000;
+/** アプリの待つ長さに足す SDK の余り（秒） 受け口の答えが届き終える分 */
+const CALL_MARGIN_SECONDS = 10;
+/** 確かめの HMAC に混ぜる名前（受け口の ``CHALLENGE_CONTEXT`` と同じ） */
+const CHALLENGE_CONTEXT = "sashimono-http-api-challenge:";
+
+/** 確かめの答え 受け口（``app.challenge_proof``）と同じ式 */
+export function challengeProof(token: string, nonce: string): string {
+  return createHmac("sha256", token).update(CHALLENGE_CONTEXT + nonce, "ascii").digest("hex");
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -161,9 +197,17 @@ function asInfo(value: unknown): ApiInfo {
     isRecord(value) &&
     typeof value["app"] === "string" &&
     typeof value["version"] === "string" &&
-    typeof value["api_version"] === "string"
+    typeof value["api_version"] === "string" &&
+    typeof value["wait_seconds"] === "number" &&
+    typeof value["grace_seconds"] === "number"
   ) {
-    return { app: value["app"], version: value["version"], api_version: value["api_version"] };
+    return {
+      app: value["app"],
+      version: value["version"],
+      api_version: value["api_version"],
+      wait_seconds: value["wait_seconds"],
+      grace_seconds: value["grace_seconds"],
+    };
   }
   throw invalid("受け口の版", value);
 }
@@ -217,8 +261,13 @@ export class SashimonoClient {
   readonly baseUrl: string;
   readonly #token: string;
   readonly #clientName: string | undefined;
-  readonly #timeoutMs: number;
+  readonly #timeoutMs: number | undefined;
+  readonly #verify: boolean;
   readonly #fetch: typeof fetch;
+  /** 相手を確かめ終えた印 1 つのクライアントで 1 度だけ確かめる（並べた呼び出しは分け合う） */
+  #verified: Promise<void> | undefined;
+  /** アプリが待つ長さ（秒） /v1/info で読んだ物 読むまでは分からない */
+  #appWaitSeconds: number | undefined;
 
   constructor(options: ClientOptions) {
     if (!options.token) {
@@ -231,13 +280,16 @@ export class SashimonoClient {
     );
     this.#token = options.token;
     this.#clientName = options.clientName;
-    this.#timeoutMs = options.timeoutMs ?? 120_000;
+    this.#timeoutMs = options.timeoutMs;
+    this.#verify = options.verifyServer ?? true;
     this.#fetch = options.fetch ?? globalThis.fetch.bind(globalThis);
   }
 
   /** 受け口の名前と版 */
   async info(options: CallOptions = {}): Promise<ApiInfo> {
-    return asInfo(await this.#request("GET", "/v1/info", undefined, options));
+    const info = asInfo(await this.#request("GET", "/v1/info", undefined, options));
+    this.#appWaitSeconds = info.wait_seconds + info.grace_seconds;
+    return info;
   }
 
   /**
@@ -272,6 +324,14 @@ export class SashimonoClient {
     args: OperationArgs<N>,
     options: CallOptions = {},
   ): Promise<OperationResult> {
+    if (options.timeoutMs === undefined && this.#timeoutMs === undefined) {
+      // 待つ長さはアプリの設定で決まる 読んでいなければ先に読む（本人の答えを待つ途中で切らない）
+      if (this.#appWaitSeconds === undefined) {
+        await this.info(options.signal ? { signal: options.signal } : {});
+      }
+      const seconds = (this.#appWaitSeconds ?? 0) + CALL_MARGIN_SECONDS;
+      options = { ...options, timeoutMs: seconds * 1000 };
+    }
     return asResult(
       await this.#request("POST", `/v1/operations/${encodeURIComponent(name)}`, args, options),
     );
@@ -318,13 +378,30 @@ export class SashimonoClient {
     }
   }
 
+  #verifyServer(signal: AbortSignal | undefined): Promise<void> {
+    if (this.#verified === undefined) {
+      const verifying = verifyOnce(this.#fetch, this.baseUrl, this.#token, signal);
+      this.#verified = verifying;
+      // 確かめに失敗したら次の呼び出しでもう 1 度確かめる（アプリを起動し直した後に繋がるように）
+      verifying.catch(() => {
+        if (this.#verified === verifying) {
+          this.#verified = undefined;
+        }
+      });
+    }
+    return this.#verified;
+  }
+
   async #request(
     method: "GET" | "POST" | "DELETE",
     path: string,
     body: unknown,
     options: CallOptions,
   ): Promise<unknown> {
-    const timeoutMs = options.timeoutMs ?? this.#timeoutMs;
+    if (this.#verify) {
+      await this.#verifyServer(options.signal);
+    }
+    const timeoutMs = options.timeoutMs ?? this.#timeoutMs ?? SHORT_TIMEOUT_MS;
     const signals: AbortSignal[] = [];
     if (options.signal) {
       signals.push(options.signal);
@@ -383,6 +460,45 @@ export class SashimonoClient {
       });
     }
     return parsed;
+  }
+}
+
+/** 合言葉を送る前に、相手が合言葉を知っているかを確かめる（受け口の ``/v1/challenge``） */
+async function verifyOnce(
+  fetcher: typeof fetch,
+  baseUrl: string,
+  token: string,
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  const nonce = randomBytes(24).toString("base64url");
+  const timeout = AbortSignal.timeout(SHORT_TIMEOUT_MS);
+  let response: Response;
+  let text: string;
+  try {
+    response = await fetcher(`${baseUrl}/v1/challenge?nonce=${nonce}`, {
+      method: "GET",
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
+    text = await response.text();
+  } catch (cause) {
+    throw failure(cause, signal, timeout, SHORT_TIMEOUT_MS);
+  }
+  let proof: unknown;
+  try {
+    proof = (JSON.parse(text) as { proof?: unknown }).proof;
+  } catch {
+    proof = undefined;
+  }
+  const expected = Buffer.from(challengeProof(token, nonce), "utf-8");
+  const given = Buffer.from(typeof proof === "string" ? proof : "", "utf-8");
+  if (!response.ok || given.length !== expected.length || !timingSafeEqual(given, expected)) {
+    throw new SashimonoApiError(
+      "untrusted",
+      `${baseUrl} で答えたのは Sashimono Edit ではないか、合言葉が違います 合言葉は送っていません` +
+        " アプリが起動していて「HTTP の API を受け付ける」が入っているか、ポートと合言葉が合っているかを" +
+        "確かめてください",
+      { status: response.status },
+    );
   }
 }
 

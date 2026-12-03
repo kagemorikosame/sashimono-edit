@@ -21,6 +21,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/challenge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Challenge
+         * @description 本物の受け口かを確かめる 送った乱数に、合言葉を鍵にした HMAC-SHA256 を付けて返す
+         *
+         *     合言葉を知らない物は答えを作れない SDK は答えが合ってから合言葉を送る
+         */
+        get: operations["challenge"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/operations": {
         parameters: {
             query?: never;
@@ -1888,6 +1910,18 @@ export interface components {
             version: string;
             /** Api Version */
             api_version: string;
+            /** Wait Seconds */
+            wait_seconds: number;
+            /** Grace Seconds */
+            grace_seconds: number;
+        };
+        /**
+         * ChallengeProof
+         * @description 本物の受け口かの答え ``proof`` は HMAC-SHA256（鍵は合言葉）の 16 進
+         */
+        ChallengeProof: {
+            /** Proof */
+            proof: string;
         };
         /**
          * ErrorBody
@@ -2051,6 +2085,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 本文が大きすぎる */
             413: {
                 headers: {
@@ -2062,6 +2105,46 @@ export interface operations {
             };
             /** @description 本文が JSON でない */
             415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    challenge: {
+        parameters: {
+            query: {
+                nonce: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChallengeProof"];
+                };
+            };
+            /** @description 127.0.0.1 以外・Host か Origin が違う */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 乱数の形が違う */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2100,6 +2183,15 @@ export interface operations {
             };
             /** @description 127.0.0.1 以外・Host か Origin が違う */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2169,6 +2261,15 @@ export interface operations {
             };
             /** @description 知らない操作 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2279,6 +2380,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -2373,6 +2483,15 @@ export interface operations {
             };
             /** @description 知らない操作 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2487,6 +2606,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -2583,6 +2711,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -2672,6 +2809,15 @@ export interface operations {
             };
             /** @description 知らない操作 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2796,6 +2942,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -2896,6 +3051,15 @@ export interface operations {
             };
             /** @description 知らない操作 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3024,6 +3188,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -3118,6 +3291,15 @@ export interface operations {
             };
             /** @description 知らない操作 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3231,6 +3413,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -3329,6 +3520,15 @@ export interface operations {
             };
             /** @description 知らない操作 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3437,6 +3637,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -3538,6 +3747,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -3627,6 +3845,15 @@ export interface operations {
             };
             /** @description 知らない操作 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3737,6 +3964,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -3835,6 +4071,15 @@ export interface operations {
             };
             /** @description 知らない操作 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3952,6 +4197,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -4048,6 +4302,15 @@ export interface operations {
             };
             /** @description 知らない操作 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4160,6 +4423,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -4254,6 +4526,15 @@ export interface operations {
             };
             /** @description 知らない操作 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4365,6 +4646,15 @@ export interface operations {
             };
             /** @description 知らない操作 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4491,6 +4781,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -4598,6 +4897,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -4692,6 +5000,15 @@ export interface operations {
             };
             /** @description 知らない操作 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4802,6 +5119,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -4898,6 +5224,15 @@ export interface operations {
             };
             /** @description 知らない操作 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5006,6 +5341,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -5100,6 +5444,15 @@ export interface operations {
             };
             /** @description 知らない操作 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5210,6 +5563,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -5302,6 +5664,15 @@ export interface operations {
             };
             /** @description 知らない操作 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5410,6 +5781,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -5504,6 +5884,15 @@ export interface operations {
             };
             /** @description 知らない操作 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5612,6 +6001,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -5713,6 +6111,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -5805,6 +6212,15 @@ export interface operations {
             };
             /** @description 知らない操作 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5913,6 +6329,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -6007,6 +6432,15 @@ export interface operations {
             };
             /** @description 知らない操作 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6115,6 +6549,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -6214,6 +6657,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -6306,6 +6758,15 @@ export interface operations {
             };
             /** @description 知らない操作 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6416,6 +6877,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -6512,6 +6982,15 @@ export interface operations {
             };
             /** @description 知らない操作 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6622,6 +7101,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -6718,6 +7206,15 @@ export interface operations {
             };
             /** @description 知らない操作 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6823,6 +7320,15 @@ export interface operations {
             };
             /** @description 知らない操作 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6937,6 +7443,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -7039,6 +7554,15 @@ export interface operations {
             };
             /** @description 知らない操作 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7157,6 +7681,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -7261,6 +7794,15 @@ export interface operations {
             };
             /** @description 知らない操作 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7373,6 +7915,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -7476,6 +8027,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -7572,6 +8132,15 @@ export interface operations {
             };
             /** @description 知らない操作 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7688,6 +8257,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -7780,6 +8358,15 @@ export interface operations {
             };
             /** @description 知らない操作 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7883,6 +8470,15 @@ export interface operations {
             };
             /** @description 知らない操作 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7997,6 +8593,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -8094,6 +8699,15 @@ export interface operations {
             };
             /** @description 知らない操作 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8200,6 +8814,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -8294,6 +8917,15 @@ export interface operations {
             };
             /** @description 知らない操作 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8404,6 +9036,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -8500,6 +9141,15 @@ export interface operations {
             };
             /** @description 知らない操作 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8607,6 +9257,15 @@ export interface operations {
             };
             /** @description 知らない操作 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8725,6 +9384,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -8819,6 +9487,15 @@ export interface operations {
             };
             /** @description 知らない操作 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8929,6 +9606,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -9025,6 +9711,15 @@ export interface operations {
             };
             /** @description 知らない操作 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9145,6 +9840,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -9253,6 +9957,15 @@ export interface operations {
             };
             /** @description 知らない操作 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9396,6 +10109,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -9494,6 +10216,15 @@ export interface operations {
             };
             /** @description 知らない操作 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9607,6 +10338,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -9707,6 +10447,15 @@ export interface operations {
             };
             /** @description 知らない操作 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9827,6 +10576,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -9923,6 +10681,15 @@ export interface operations {
             };
             /** @description 知らない操作 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10033,6 +10800,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -10129,6 +10905,15 @@ export interface operations {
             };
             /** @description 知らない操作 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10237,6 +11022,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -10329,6 +11123,15 @@ export interface operations {
             };
             /** @description 知らない操作 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10455,6 +11258,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -10553,6 +11365,15 @@ export interface operations {
             };
             /** @description 知らない操作 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10673,6 +11494,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -10771,6 +11601,15 @@ export interface operations {
             };
             /** @description 知らない操作 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10898,6 +11737,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -11005,6 +11853,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -11105,6 +11962,15 @@ export interface operations {
             };
             /** @description 知らない操作 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11227,6 +12093,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -11325,6 +12200,15 @@ export interface operations {
             };
             /** @description 知らない操作 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11437,6 +12321,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 操作が断った（本人が許さなかった・作品と合わない） */
             409: {
                 headers: {
@@ -11531,6 +12424,15 @@ export interface operations {
             };
             /** @description 知らない操作 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11634,6 +12536,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 本文が大きすぎる */
             413: {
                 headers: {
@@ -11719,6 +12630,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description 本文が大きすぎる */
             413: {
                 headers: {
@@ -11788,6 +12708,15 @@ export interface operations {
             };
             /** @description 知らないジョブ（終えてから時間が経って消えた物も） */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };

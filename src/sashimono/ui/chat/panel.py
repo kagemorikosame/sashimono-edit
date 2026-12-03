@@ -332,14 +332,22 @@ class ChatPanel(QWidget):
         self._remote = RemoteAccess(
             RemoteService(self._external_bridge.invoke, clients=self._clients).handle
         )
-        #: 設定「HTTP の API を受け付ける」で開け閉めする HTTP の受け口（#507） 切の間はポートが無い
-        #: 操作は外の AI と同じブリッジへ渡す（承認・待つ長さ・送る前の同意の設定を分けない）
-        #: ブリッジは取り替わるので、呼ぶたびに今の物を読む
+        #: HTTP の API（#507）の呼び出しを運ぶブリッジ 名前付きパイプの外の AI とは分ける
+        #: 同じ物だと、外の AI の接続を切ったときの中断で HTTP の待っている呼び出しとジョブまで
+        #: 断られる 自動の承認も別の設定（「HTTP の API の変更を自動で承認する」） 外の AI に
+        #: 任せた人が HTTP を入れただけで、合言葉を持つどのプログラムも窓無しで編集できないように
+        self._http_bridge = self._new_external_bridge()
+        #: 設定「HTTP の API を受け付ける」で開け閉めする HTTP の受け口 切の間はポートが無い
+        #: ブリッジは切るたびに取り替わるので、呼ぶたびに今の物を読む
         self._http = HttpAccess(
-            lambda: self._external_bridge.invoke, lambda: self._external_bridge.wait_seconds
+            lambda: self._http_bridge.invoke, lambda: self._http_bridge.wait_seconds
         )
         #: 開けずにいた HTTP の受け口を次に開き直す時刻（:meth:`_poll`）
         self._http_retry_at = 0.0
+        #: 設定で HTTP の API を入れているか 切ったときに待っている呼び出しを畳むために覚える
+        self._http_on = False
+        #: 最後に出した HTTP の受け口を開けなかった訳 開き直すたびに同じ訳を出さない
+        self._http_problem = ""
         #: 設定で外の AI からの接続を入れているか 受け口が先に止まっていても、切るときに
         #: 受け付けた呼び出しを畳むため、受け口の様子ではなく設定で見る
         self._external_on = False
@@ -352,6 +360,9 @@ class ChatPanel(QWidget):
         #: 置くのは主の窓 パネルを畳んでいても見えるように
         self.external_indicator = QLabel()
         self.external_indicator.setVisible(False)
+        #: 状態の表示に置く「HTTP の API 受付中」（#507） 受け口が閉じている間は隠す
+        self.http_indicator = QLabel()
+        self.http_indicator.setVisible(False)
         self._clients_seen = (
             -1
         )  #: 外の AI の編集を許すかを尋ねる窓（#560） 試験はここを差し替えて答える
@@ -1086,14 +1097,49 @@ class ChatPanel(QWidget):
         if problem:
             # 開けなかった訳を出す 黙ると、設定を入れたのに外の AI から繋がらない訳が分からない
             self.status_message.emit(problem)
-        http_problem = self._http.set_enabled(
+        self._apply_http(preferences)
+        self._refresh_status()
+
+    def _apply_http(self, preferences: Preferences) -> None:
+        """HTTP の API（#507）の設定を当てる 送る物と待つ長さは外の AI と同じ、自動の承認は別"""
+        http = self._http_bridge
+        if self._http_on and not preferences.http_api_enabled:
+            # 外の AI と同じく、待っている呼び出しと確かめを畳んでからブリッジを取り替える
+            http.cancel()
+            http.pump()
+            fresh = self._new_external_bridge()
+            fresh.carry_send_answers(http)
+            self._http_bridge = http = fresh
+        http.set_send_choices(preferences.send_choices())
+        http.ask_each_call = preferences.ai_send_ask_each_call
+        http.auto_approve = preferences.http_api_auto_approve
+        http.wait_seconds = float(preferences.ai_external_wait_seconds)
+        self._http_on = preferences.http_api_enabled
+        problem = self._http.set_enabled(
             preferences.http_api_enabled,
             port=preferences.http_api_port,
             token=preferences.http_api_token,
         )
-        if http_problem:
-            self.status_message.emit(http_problem)
-        self._refresh_status()
+        self._http_problem = problem
+        if problem:
+            self.status_message.emit(problem)
+        self._refresh_http_indicator()
+
+    def _refresh_http_indicator(self) -> None:
+        """状態の表示の「HTTP の API 受付中」 受け口が開いていることを設定を開かずに分かるように"""
+        port = self._http.port if self._http.listening else None
+        indicator = self.http_indicator
+        if port is None:
+            indicator.setVisible(False)
+            return
+        text = f"HTTP の API 受付中（127.0.0.1:{port}）"
+        if indicator.text() != text:
+            indicator.setText(text)
+            indicator.setToolTip(
+                "同じ PC の中の、合言葉を知るプログラムが作品を読み、許可の窓で許した編集を行える"
+                " 止めるときは 表示 → 設定… の「HTTP の API を受け付ける」を切る"
+            )
+        indicator.setVisible(True)
 
     @property
     def http_listening(self) -> bool:
@@ -1412,6 +1458,8 @@ class ChatPanel(QWidget):
         self._external_bridge.pump()
         self._remote.close()
         # HTTP の受け口も閉じる 待っている要求は切れた合図で断りになる（閉じ終えるのは待たない）
+        self._http_bridge.cancel()
+        self._http_bridge.pump()
         self._http.set_enabled(False, port=0, token="")
         # 開けたままの 1 本（attach）は受け口を止めた合図で返る 帳面の接続と待っている問いも畳む
         self._clients.end_all()
@@ -1472,15 +1520,24 @@ class ChatPanel(QWidget):
             # 前の接続が残っていて開けずにいた 1 秒おきに開き直してみる
             self._remote_retry_at = time.monotonic() + 1.0
             self._remote.retry()
+        self._http_bridge.pump()
         if self._http.waiting_to_open and time.monotonic() >= self._http_retry_at:
             # 前の HTTP の受け口が閉じ終えていないか、ポートが塞がっていた 1 秒おきに開き直す
             self._http_retry_at = time.monotonic() + 1.0
-            self._http.retry()
+            problem = self._http.retry()
+            if problem and problem != self._http_problem:
+                # 開けなかった訳が変わったときだけ出す 1 秒ごとに同じ訳を出さない
+                self.status_message.emit(problem)
+            if problem is not None:
+                self._http_problem = problem
+        self._refresh_http_indicator()
         self._check_approval()
         self._check_question()
         self._check_send()
         self._check_external_connect()
         self._check_send(external=True)
+        self._check_send(external=True, outside=self._http_bridge)
+        self._check_external_approval(self._http_bridge)
         self._check_external_approval()
         self._refresh_external_indicator()
         self._check_budget()
@@ -1829,7 +1886,7 @@ class ChatPanel(QWidget):
 
     # --- 外の AI の編集の許可（#560） ---
 
-    def _check_external_approval(self) -> None:
+    def _check_external_approval(self, outside: ExternalBridge | None = None) -> None:
         """外の AI の許可の頼みがあれば、窓を出して答える
 
         アプリの中の AI の箱（AI のパネルの中）は使わない パネルを畳んでいる人には見えず、
@@ -1838,7 +1895,8 @@ class ChatPanel(QWidget):
         """
         if self._asking_send:
             return
-        approval = self._external_bridge.take_approval()
+        # 名前付きパイプの外の AI と HTTP の API（#507）でブリッジが別 どちらも同じ窓で尋ねる
+        approval = (outside or self._external_bridge).take_approval()
         if approval is None:
             return
         source = approval.source or "名乗り無し"
@@ -1874,7 +1932,7 @@ class ChatPanel(QWidget):
 
     # --- 外へ送ってよいか（#342） ---
 
-    def _check_send(self, *, external: bool = False) -> None:
+    def _check_send(self, *, external: bool = False, outside: ExternalBridge | None = None) -> None:
         """送ってよいかの確かめがあれば、窓を出して答える
 
         窓は閉じるまで待つ（モーダル） 待つ間も見張りの時計は回るので、2 つ目を出さない
@@ -1884,7 +1942,8 @@ class ChatPanel(QWidget):
         """
         if self._asking_send:
             return
-        bridge = self._external_bridge if external else self._bridge
+        # ``outside`` は HTTP の API（#507）のブリッジ 外の AI と同じ窓で尋ねる
+        bridge = outside or (self._external_bridge if external else self._bridge)
         request = bridge.take_send_request()
         if request is None:
             return
@@ -1944,6 +2003,7 @@ class ChatPanel(QWidget):
             # いるので、片方だけ変えると次に設定を開くまで食い違う
             self._bridge.set_send_choices(choices)
             self._external_bridge.set_send_choices(choices)
+            self._http_bridge.set_send_choices(choices)
             self._note(f"{names} を送ります（次からは尋ねません 表示 → 設定… で変えられます）")
         elif answer is SendAnswer.UNTIL_CLOSE and request.each_call:
             self._note(f"{names} を今回は送ります（次に使うときにまた尋ねます）")
