@@ -1,0 +1,36 @@
+{
+  "name": "sashimono-edit",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Sashimono Edit の HTTP の API（127.0.0.1 だけで受ける）を TypeScript から型付きで呼ぶ SDK",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "openapi.json",
+    "README.md"
+  ],
+  "scripts": {
+    "generate": "openapi-typescript openapi.json --output src/schema.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "build": "tsc -p tsconfig.build.json",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "openapi-typescript": "7.13.0",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
+  }
+}

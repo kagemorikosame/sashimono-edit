@@ -46,6 +46,7 @@ from sashimono.ai.contract import (
     Operation,
     OperationSpec,
     Registry,
+    Reply,
     Status,
     read_only,
 )
@@ -419,6 +420,28 @@ class Caller:
 
 #: いま受けている外の呼び出しの出し所 :class:`RemoteService` が立て、ブリッジが読む
 _CALLER: ContextVar[Caller | None] = ContextVar("external_caller", default=None)
+
+
+def call_as(
+    caller: Caller,
+    name: str,
+    arguments: object,
+    invoke: Invoke,
+    *,
+    registry: Registry = REGISTRY,
+    exposed: Callable[[Operation], bool] = EXPOSED,
+) -> Reply:
+    """外の受け口からの 1 回の呼び出しを、出し所を立てて契約どおりに呼ぶ
+
+    名前付きパイプ（:class:`RemoteService`）と HTTP の API（#507 :mod:`sashimono.http_api`）が
+    同じ道を通る 出し所を立てずに呼ぶと、ブリッジは名乗りと締め切りと切れた合図を読めず、
+    許可の窓に出し所が出ないまま、相手が諦めた後も待ち続ける
+    """
+    token = _CALLER.set(caller)
+    try:
+        return registry.call(name, arguments, invoke, exposed)
+    finally:
+        _CALLER.reset(token)
 
 
 def history_label(caller: Caller, steps: Iterable[str]) -> str:
@@ -1038,13 +1061,14 @@ class RemoteService:
             )
         # 出し所（名乗りと、相手が切れた合図）を呼び出しの文脈に立てる ブリッジが窓と
         # 取り消しの名前に書き、切れたら待つのをやめる
-        token = _CALLER.set(Caller.from_params(params, gone, started))
-        try:
-            reply = self._registry.call(
-                name, params.get("arguments", {}), self._invoke, self._exposed
-            )
-        finally:
-            _CALLER.reset(token)
+        reply = call_as(
+            Caller.from_params(params, gone, started),
+            name,
+            params.get("arguments", {}),
+            self._invoke,
+            registry=self._registry,
+            exposed=self._exposed,
+        )
         if gone.is_set() and reply.ok:
             # 読み終えた後に接続を切られた（許しを取り消した・設定を切った） 切った接続へ作品の
             # 中身を返さない 編集はブリッジが動かす前に同じ合図で断っている

@@ -1,0 +1,169 @@
+"""設定「HTTP の API を受け付ける」とポートと合言葉（#507 ``Preferences.http_api_*``）"""
+
+from __future__ import annotations
+
+import json
+import socket
+import urllib.error
+import urllib.request
+from collections.abc import Iterator
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+from PySide6.QtWidgets import QApplication
+
+from sashimono.core.model import MediaItem, Transcript
+from sashimono.external.limits import HTTP_API_DEFAULT_PORT
+from sashimono.http_api.server import HOST
+from sashimono.ui.chat import ChatPanel
+from sashimono.ui.workspace import Preferences, PreferenceStore
+from tests.ai.conftest import FakeHost, make_loaded
+from tests.fake_clipboard import FakeClipboard
+from tests.ui.test_chat_panel import _ready
+from tests.waiting import GUARD_SECONDS, wait_until
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind((HOST, 0))
+        return int(probe.getsockname()[1])
+
+
+def _connects(port: int) -> bool:
+    try:
+        with socket.create_connection((HOST, port), timeout=1.0):
+            return True
+    except OSError:
+        return False
+
+
+def test_it_is_off_from_the_start() -> None:
+    """既定が入だと、知らない人の PC でポートが開き、合言葉を知るプログラムに作品を読まれる"""
+    plain = Preferences()
+    assert plain.http_api_enabled is False
+    assert plain.http_api_port == HTTP_API_DEFAULT_PORT
+    assert plain.http_api_token == ""
+
+
+def test_the_choices_survive_a_restart(tmp_path: Path) -> None:
+    """保存し忘れると、入れたはずの受け口が次の起動で開かず、合言葉も変わって呼ぶ側が繋がらない"""
+    store = PreferenceStore(tmp_path / "preferences.json")
+    store.save(Preferences(http_api_enabled=True, http_api_port=50123, http_api_token="abc"))
+    loaded = store.load()
+    assert (loaded.http_api_enabled, loaded.http_api_port, loaded.http_api_token) == (
+        True,
+        50123,
+        "abc",
+    )
+
+
+@pytest.mark.parametrize("port", [80, 70000, "47823", True])
+def test_a_broken_port_falls_back(tmp_path: Path, port: object) -> None:
+    """手で書き換えた範囲の外のポートで開こうとすると、起動のたびに開けない訳が出続ける"""
+    path = tmp_path / "preferences.json"
+    path.write_text(json.dumps({"http_api_port": port}), encoding="utf-8")
+    assert PreferenceStore(path).load().http_api_port == HTTP_API_DEFAULT_PORT
+
+
+def test_the_dialog_makes_a_token_and_keeps_the_choices(qt_application: QApplication) -> None:
+    """合言葉を作らないと、入れても受け口を開けない 出し忘れた欄は OK を押しただけで既定に戻る"""
+    from sashimono.ui.preferences_dialog import PreferencesDialog
+
+    del qt_application
+    dialog = PreferencesDialog(Preferences(http_api_enabled=True, http_api_port=50555))
+    try:
+        chosen = dialog.preferences()
+        assert chosen.http_api_enabled is True
+        assert chosen.http_api_port == 50555
+        assert len(chosen.http_api_token) >= 32
+        # 合言葉は伏せて見せる（画面の共有や録画で漏れないように）
+        assert dialog.http_api_token.echoMode() == dialog.http_api_token.EchoMode.Password
+    finally:
+        dialog.deleteLater()
+
+
+def test_renewing_the_token_changes_it_and_copy_takes_it(
+    qt_application: QApplication, fake_clipboard: FakeClipboard
+) -> None:
+    """作り直しが効かないと、漏れた合言葉を止められない 写せないと、呼ぶ側へ渡す道が無い"""
+    from sashimono.ui.preferences_dialog import PreferencesDialog
+
+    dialog = PreferencesDialog(Preferences(http_api_token="old-token"))
+    try:
+        assert dialog.preferences().http_api_token == "old-token"
+        dialog.renew_http_token.click()
+        renewed = dialog.preferences().http_api_token
+        assert renewed != "old-token" and renewed
+        dialog.copy_http_token.click()
+        assert fake_clipboard.text() == renewed
+    finally:
+        dialog.deleteLater()
+
+
+@pytest.fixture
+def panel(
+    qt_application: QApplication,
+    monkeypatch: pytest.MonkeyPatch,
+    video_media: MediaItem,
+    transcript: Transcript,
+) -> Iterator[ChatPanel]:
+    del qt_application
+    _ready(monkeypatch)
+    widget = ChatPanel(FakeHost(make_loaded(video_media, transcript)))
+    try:
+        yield widget
+    finally:
+        widget.close_session()
+        widget.deleteLater()
+
+
+def _info(port: int, token: str) -> int:
+    request = urllib.request.Request(
+        f"http://{HOST}:{port}/v1/info", headers={"Authorization": f"Bearer {token}"}
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=GUARD_SECONDS) as response:
+            return int(response.status)
+    except urllib.error.HTTPError as error:
+        return int(error.code)
+
+
+def test_the_panel_opens_and_closes_the_port(panel: ChatPanel) -> None:
+    """切っても受け口が残ると、断ったつもりの人の作品が外から読める 入れても開かないと繋がらない"""
+    port = _free_port()
+    on = Preferences(http_api_enabled=True, http_api_port=port, http_api_token="panel-token")
+    panel.apply_preferences(replace(on, http_api_enabled=False))
+    assert not panel.http_listening
+    assert not _connects(port)
+    panel.apply_preferences(on)
+    wait_until(lambda: panel.http_listening, "受け口が開かない")
+    assert _info(port, "panel-token") == 200
+    panel.apply_preferences(replace(on, http_api_enabled=False))
+    assert not panel.http_listening
+    wait_until(lambda: not _connects(port), "ポートが閉じない")
+
+
+def test_closing_the_panel_closes_the_port(panel: ChatPanel) -> None:
+    """窓を閉じてもポートが残ると、閉じたアプリへの呼び出しが答えを待ち続ける"""
+    port = _free_port()
+    panel.apply_preferences(
+        Preferences(http_api_enabled=True, http_api_port=port, http_api_token="panel-token")
+    )
+    wait_until(lambda: panel.http_listening, "受け口が開かない")
+    panel.close_session()
+    wait_until(lambda: not _connects(port), "ポートが閉じない")
+
+
+def test_a_busy_port_is_shown(panel: ChatPanel) -> None:
+    """開けなかった訳を出さないと、設定を入れたのに繋がらない訳が分からない"""
+    shown: list[str] = []
+    panel.status_message.connect(shown.append)
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as other:
+        other.bind((HOST, 0))
+        other.listen(1)
+        port = int(other.getsockname()[1])
+        panel.apply_preferences(
+            Preferences(http_api_enabled=True, http_api_port=port, http_api_token="panel-token")
+        )
+    assert any(str(port) in message for message in shown)

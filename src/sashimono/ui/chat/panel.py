@@ -82,6 +82,7 @@ from sashimono.ai.session import (
 from sashimono.core.commands import Author
 from sashimono.core.material_library import file_id
 from sashimono.core.model import MediaItem
+from sashimono.http_api.server import HttpAccess
 from sashimono.ui.chat.direction_box import DirectionPlanBox
 from sashimono.ui.chat.external_approval import ask_external
 from sashimono.ui.chat.external_connect import ask_connect
@@ -331,6 +332,14 @@ class ChatPanel(QWidget):
         self._remote = RemoteAccess(
             RemoteService(self._external_bridge.invoke, clients=self._clients).handle
         )
+        #: 設定「HTTP の API を受け付ける」で開け閉めする HTTP の受け口（#507） 切の間はポートが無い
+        #: 操作は外の AI と同じブリッジへ渡す（承認・待つ長さ・送る前の同意の設定を分けない）
+        #: ブリッジは取り替わるので、呼ぶたびに今の物を読む
+        self._http = HttpAccess(
+            lambda: self._external_bridge.invoke, lambda: self._external_bridge.wait_seconds
+        )
+        #: 開けずにいた HTTP の受け口を次に開き直す時刻（:meth:`_poll`）
+        self._http_retry_at = 0.0
         #: 設定で外の AI からの接続を入れているか 受け口が先に止まっていても、切るときに
         #: 受け付けた呼び出しを畳むため、受け口の様子ではなく設定で見る
         self._external_on = False
@@ -1077,7 +1086,19 @@ class ChatPanel(QWidget):
         if problem:
             # 開けなかった訳を出す 黙ると、設定を入れたのに外の AI から繋がらない訳が分からない
             self.status_message.emit(problem)
+        http_problem = self._http.set_enabled(
+            preferences.http_api_enabled,
+            port=preferences.http_api_port,
+            token=preferences.http_api_token,
+        )
+        if http_problem:
+            self.status_message.emit(http_problem)
         self._refresh_status()
+
+    @property
+    def http_listening(self) -> bool:
+        """HTTP の API を受け付けているか（#507）"""
+        return self._http.listening
 
     def _new_external_bridge(self) -> ExternalBridge:
         """外の AI のブリッジを作る 切るたびに取り替えるので、作り方を 1 か所にする
@@ -1390,6 +1411,8 @@ class ChatPanel(QWidget):
         # 答えを待ち続ける
         self._external_bridge.pump()
         self._remote.close()
+        # HTTP の受け口も閉じる 待っている要求は切れた合図で断りになる（閉じ終えるのは待たない）
+        self._http.set_enabled(False, port=0, token="")
         # 開けたままの 1 本（attach）は受け口を止めた合図で返る 帳面の接続と待っている問いも畳む
         self._clients.end_all()
         self._updater.stop()
@@ -1449,6 +1472,10 @@ class ChatPanel(QWidget):
             # 前の接続が残っていて開けずにいた 1 秒おきに開き直してみる
             self._remote_retry_at = time.monotonic() + 1.0
             self._remote.retry()
+        if self._http.waiting_to_open and time.monotonic() >= self._http_retry_at:
+            # 前の HTTP の受け口が閉じ終えていないか、ポートが塞がっていた 1 秒おきに開き直す
+            self._http_retry_at = time.monotonic() + 1.0
+            self._http.retry()
         self._check_approval()
         self._check_question()
         self._check_send()

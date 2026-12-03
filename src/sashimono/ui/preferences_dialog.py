@@ -12,7 +12,6 @@ from dataclasses import replace
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -147,10 +146,13 @@ from sashimono.engine.vision.parts import (
 )
 from sashimono.engine.vision.sampling import MEASURED_SCREEN_SAMPLE
 from sashimono.external.limits import DEFAULT_WAIT_SECONDS as DEFAULT_EXTERNAL_WAIT
+from sashimono.external.limits import HTTP_API_DEFAULT_PORT, HTTP_API_PORT_RANGE
 from sashimono.external.limits import WAIT_CHOICES as EXTERNAL_WAIT_CHOICES
 from sashimono.external.setup_text import claude_code_command, codex_config, mcp_command
 from sashimono.gc_policy import IDLE_S, MAX_DEFER_S
+from sashimono.http_api import new_api_token
 from sashimono.stall_watch import DEFAULT_THRESHOLD_MS, default_log_path
+from sashimono.ui import system_clipboard
 from sashimono.ui.backup_settings import BackupSection, confirm_backup_changes
 from sashimono.ui.diagnostic_dialog import ReportFolderField
 from sashimono.ui.encoder_recheck import EncoderRecheck
@@ -345,9 +347,12 @@ PREFETCH_SECONDS_PER_GB = PREFETCH_FRAMES_PER_GB // 30
 
 
 def _copy_text(text: str) -> None:
-    """設定の文をクリップボードへ写す 外の AI の側の端末や設定のファイルへ貼る"""
-    clipboard = QApplication.clipboard()
-    clipboard.setText(text)
+    """設定の文をクリップボードへ写す 外の AI の側の端末や設定のファイルへ貼る
+
+    アプリのクリップボードの口（:mod:`sashimono.ui.system_clipboard`）を通す Qt の物を直に
+    使うと、試験が偽物へ差し替えられず、走らせるたびに本人がコピーしていた物を消す
+    """
+    system_clipboard.copy_text(text)
 
 
 def _tokens(box: QSpinBox, given: int) -> int:
@@ -1368,6 +1373,7 @@ class PreferencesDialog(QDialog):
         form.addRow("外の AI の頼みを待つ長さ", self._ai_external_wait)
         self._add_external_clients(form, preferences)
         self._add_external_setup(form)
+        self._add_http_api(form, preferences)
         self._check_loudness = QComboBox(self)
         for target, name in LOUDNESS_TARGETS:
             self._check_loudness.addItem(name, target)
@@ -1813,6 +1819,50 @@ class PreferencesDialog(QDialog):
         guide.setWordWrap(True)
         form.addRow("", guide)
 
+    def _add_http_api(self, form: QFormLayout, preferences: Preferences) -> None:
+        """HTTP の API（#507）の入切・ポート・合言葉（作り直す・写す）
+
+        合言葉が空なら、ここで作る 空のまま入れると受け口を開けず、入れたのに繋がらない
+        合言葉は伏せて見せる 設定画面を画面の共有や録画に映したときに漏れないように
+        """
+        self.http_api_enabled = QCheckBox("HTTP の API を受け付ける", self)
+        self.http_api_enabled.setChecked(preferences.http_api_enabled)
+        self.http_api_enabled.setToolTip(
+            "同じ PC の中のプログラム（自作の道具・Node.js や TypeScript など）から、HTTP で"
+            "起動中のこのアプリの作品を読み、取り消せる編集をできるようにする 受けるのは"
+            " 127.0.0.1 だけで、下の合言葉を知るプログラムだけが呼べる 保存していない編集も"
+            "読まれる 作品を変える頼みは、外の AI と同じく許可の窓で許したときだけ行う（上の"
+            "「外の AI の変更を自動で承認する」と「外の AI の頼みを待つ長さ」に従う） 切のときは"
+            "ポートを開かない"
+        )
+        form.addRow(self.http_api_enabled)
+
+        self.http_api_port = QSpinBox(self)
+        self.http_api_port.setRange(*HTTP_API_PORT_RANGE)
+        self.http_api_port.setValue(preferences.http_api_port)
+        self.http_api_port.setToolTip(
+            f"受け口のポート（既定 {HTTP_API_DEFAULT_PORT}） ほかのプログラムが使っていて"
+            "開けないときに変える 変えたら、呼ぶ側のポートも合わせる"
+        )
+        form.addRow("HTTP の API のポート", self.http_api_port)
+
+        self.http_api_token = QLineEdit(preferences.http_api_token or new_api_token(), self)
+        self.http_api_token.setReadOnly(True)
+        self.http_api_token.setEchoMode(QLineEdit.EchoMode.Password)
+        self.http_api_token.setToolTip(
+            "呼ぶプログラムが Authorization: Bearer <合言葉> で送る 〔写す〕で写せる"
+            " 漏れたと思ったら〔作り直す〕 作り直して OK を押すと、前の合言葉では呼べなくなる"
+        )
+        renew = self.renew_http_token = QPushButton("作り直す", self)
+        renew.clicked.connect(lambda: self.http_api_token.setText(new_api_token()))
+        copy_token = self.copy_http_token = QPushButton("写す", self)
+        copy_token.clicked.connect(lambda: _copy_text(self.http_api_token.text()))
+        token_row = QHBoxLayout()
+        token_row.addWidget(self.http_api_token, 1)
+        token_row.addWidget(renew)
+        token_row.addWidget(copy_token)
+        form.addRow("HTTP の API の合言葉", token_row)
+
     def preferences(self) -> Preferences:
         """画面で選ばれた設定
 
@@ -1921,6 +1971,9 @@ class PreferencesDialog(QDialog):
             ai_external_auto_approve=self._ai_external_auto_approve.isChecked(),
             ai_external_wait_seconds=int(self._ai_external_wait.currentData()),
             ai_external_clients=self._external_clients_kept(),
+            http_api_enabled=self.http_api_enabled.isChecked(),
+            http_api_port=self.http_api_port.value(),
+            http_api_token=self.http_api_token.text(),
             ripple_playhead=self._ripple_playhead.isChecked(),
             ripple_layers=self._ripple_layers.isChecked(),
             ai_send_frames=self._send_value(Outbound.FRAMES),

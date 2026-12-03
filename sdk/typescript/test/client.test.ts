@@ -1,0 +1,212 @@
+// クライアントの試験 受け口の代わりに差し替えた fetch で、断り・切断・時間切れ・取り消し・
+// 版の食い違い・形の違う答えを作る 本物の受け口との往復は roundtrip.test.ts
+
+import { describe, expect, it } from "vitest";
+
+import { SashimonoApiError, SashimonoClient } from "../src/index.js";
+
+type Handler = (url: string, init: RequestInit) => Response | Promise<Response>;
+
+interface Seen {
+  url: string;
+  init: RequestInit;
+}
+
+function client(handler: Handler, seen: Seen[] = [], timeoutMs?: number): SashimonoClient {
+  const fake = async (input: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
+    const url = String(input);
+    seen.push({ url, init });
+    return handler(url, init);
+  };
+  return new SashimonoClient({
+    token: "secret-token",
+    port: 50000,
+    clientName: "試験",
+    fetch: fake as typeof fetch,
+    ...(timeoutMs === undefined ? {} : { timeoutMs }),
+  });
+}
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+async function caught(promise: Promise<unknown>): Promise<SashimonoApiError> {
+  try {
+    await promise;
+  } catch (error) {
+    expect(error).toBeInstanceOf(SashimonoApiError);
+    return error as SashimonoApiError;
+  }
+  throw new Error("断られるはずが通りました");
+}
+
+/** 取り消されるまで答えない fetch（受け口が許可の窓を待っている形） */
+const hanging: Handler = (_url, init) =>
+  new Promise<Response>((_resolve, reject) => {
+    init.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+  });
+
+describe("要求の組み方", () => {
+  it("合言葉と名乗りと JSON の本文を送る", async () => {
+    // 合言葉を送らないと 401、名乗りを送らないと許可の窓に誰の頼みかが出ない
+    const seen: Seen[] = [];
+    const api = client(() => json({ status: "ok", value: { id: "c1" }, image: null }), seen);
+    const result = await api.call("add_text", { text: "こんにちは", duration: 30 });
+    expect(result.value).toEqual({ id: "c1" });
+    const sent = seen[0];
+    expect(sent?.url).toBe("http://127.0.0.1:50000/v1/operations/add_text");
+    expect(sent?.init.method).toBe("POST");
+    const headers = sent?.init.headers as Record<string, string>;
+    expect(headers["Authorization"]).toBe("Bearer secret-token");
+    expect(decodeURIComponent(headers["X-Sashimono-Client"] ?? "")).toBe("試験");
+    expect(headers["X-Sashimono-Client"]).toMatch(/^[!-~]+$/);
+    expect(headers["Content-Type"]).toBe("application/json");
+    expect(JSON.parse(String(sent?.init.body))).toEqual({ text: "こんにちは", duration: 30 });
+  });
+
+  it("空の合言葉では作らない", () => {
+    // 空のまま送ると全部の要求が 401 になり、何が悪いのかが呼ぶまで分からない
+    expect(() => new SashimonoClient({ token: "" })).toThrow(SashimonoApiError);
+  });
+});
+
+describe("断り", () => {
+  it.each([
+    [401, "unauthorized"],
+    [403, "forbidden"],
+    [404, "unknown"],
+    [409, "refused"],
+    [422, "invalid"],
+    [504, "timeout"],
+  ] as const)("状態 %i の断りは種類と文を持つ", async (status, code) => {
+    // 断りの種類が取れないと、呼ぶ側は合言葉の誤りと本人が許さなかったのを見分けられない
+    const api = client(() => json({ status: code, message: "直し方の文" }, status));
+    const error = await caught(api.call("get_project", {}));
+    expect(error.kind).toBe("http");
+    expect(error.status).toBe(status);
+    expect(error.code).toBe(code);
+    expect(error.message).toBe("直し方の文");
+  });
+});
+
+describe("実行時の不正データ", () => {
+  it.each([
+    ["JSON でない", () => new Response("<html>別のサーバ</html>", { status: 200 })],
+    ["結果の形が違う", () => json({ ok: true })],
+    ["状態が ok でない", () => json({ status: "done", value: 1 })],
+    ["絵の欄が壊れている", () => json({ status: "ok", value: null, image: { data_base64: 1 } })],
+    ["断りの形が違う", () => json({ detail: "Not Found" }, 404)],
+  ])("%s 答えは invalid_response で断る", async (_name, make) => {
+    // 型を信じて受け取ると、同じポートで答えた別のプログラムの値を結果として先へ渡す
+    const api = client(make);
+    const error = await caught(api.call("get_project", {}));
+    expect(error.kind).toBe("invalid_response");
+  });
+
+  it("ジョブの様子が知らない値なら断る", async () => {
+    // 知らない様子を running でないと見ると、終わっていないジョブを終わったと扱う
+    const api = client(() =>
+      json({ id: "j", operation: "x", state: "paused", cancel_requested: false, result: null, error: null }),
+    );
+    const error = await caught(api.getJob("j"));
+    expect(error.kind).toBe("invalid_response");
+  });
+});
+
+describe("版の食い違い", () => {
+  it("契約の頭の数が違うアプリは呼ぶ前に断る", async () => {
+    // 古い（新しい）アプリへ型の上では正しい要求を送ると、欄の意味が違って断られるか誤って動く
+    const api = client(() => json({ app: "Sashimono Edit", version: "9.0.0", api_version: "2.0" }));
+    const error = await caught(api.checkVersion());
+    expect(error.kind).toBe("version");
+  });
+
+  it("同じ頭の数なら後ろの数が違っても通す", async () => {
+    // 足しただけの版（1.1）まで断ると、アプリを上げるたびに SDK も上げ直させる
+    const api = client(() => json({ app: "Sashimono Edit", version: "0.2.9", api_version: "1.7" }));
+    await expect(api.checkVersion()).resolves.toMatchObject({ api_version: "1.7" });
+  });
+});
+
+describe("切断・時間切れ・取り消し", () => {
+  it("繋がらないときは network", async () => {
+    // アプリが起動していない・設定が切のときに、何を確かめればよいかを文で伝える
+    const api = client(() => {
+      throw new TypeError("fetch failed");
+    });
+    const error = await caught(api.info());
+    expect(error.kind).toBe("network");
+    expect(error.message).toContain("HTTP の API を受け付ける");
+  });
+
+  it("本文を読む途中で切れたら network", async () => {
+    // 答えの途中で切れた物を空の結果として扱うと、動いたかどうかを取り違える
+    const broken = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.error(new TypeError("terminated"));
+      },
+    });
+    const api = client(() => new Response(broken, { status: 200 }));
+    const error = await caught(api.info());
+    expect(error.kind).toBe("network");
+  });
+
+  it("待つ長さを過ぎたら timeout", async () => {
+    // 許可の窓に誰も答えないまま、呼ぶ側が止まり続けないように
+    const api = client(hanging, [], 20);
+    const error = await caught(api.call("get_project", {}));
+    expect(error.kind).toBe("timeout");
+  });
+
+  it("呼ぶ側が取り消したら aborted", async () => {
+    // 取り消しを timeout と混ぜると、呼ぶ側の止め方が分からない
+    const api = client(hanging);
+    const controller = new AbortController();
+    const pending = api.call("get_project", {}, { signal: controller.signal });
+    controller.abort();
+    const error = await caught(pending);
+    expect(error.kind).toBe("aborted");
+  });
+
+  it("ジョブを待つのは終わるまで 取り消しも様子で分かる", async () => {
+    // 待つのをやめる前に終わった様子を読まないと、取り消しが間に合ったかが分からない
+    let reads = 0;
+    const api = client((url, init) => {
+      if (init.method === "DELETE") {
+        return json({ id: "j", operation: "add_text", state: "running", cancel_requested: true, result: null, error: null });
+      }
+      reads += 1;
+      if (reads < 3) {
+        return json({ id: "j", operation: "add_text", state: "running", cancel_requested: true, result: null, error: null });
+      }
+      expect(url).toContain("/v1/jobs/j");
+      return json({
+        id: "j",
+        operation: "add_text",
+        state: "cancelled",
+        cancel_requested: true,
+        result: null,
+        error: { status: "refused", message: "取り消されました" },
+      });
+    });
+    const cancelled = await api.cancelJob("j");
+    expect(cancelled.cancel_requested).toBe(true);
+    const job = await api.waitForJob("j", { intervalMs: 1 });
+    expect(job.state).toBe("cancelled");
+    expect(job.error?.status).toBe("refused");
+    expect(reads).toBe(3);
+  });
+
+  it("ジョブを待つ長さを過ぎたら timeout", async () => {
+    // 終わらないジョブを待ち続けると、呼ぶ側の道具が止まったまま戻らない
+    const api = client(() =>
+      json({ id: "j", operation: "add_text", state: "running", cancel_requested: false, result: null, error: null }),
+    );
+    const error = await caught(api.waitForJob("j", { intervalMs: 5, timeoutMs: 20 }));
+    expect(error.kind).toBe("timeout");
+  });
+});

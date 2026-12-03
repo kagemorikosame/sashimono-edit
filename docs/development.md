@@ -850,6 +850,69 @@ MCP の道具の印（`remote.tool_annotations`）
   （本人の `config.toml` は書き換えない） PowerShell 5.1 は台本へ渡す引数の中の二重引用符も落とすので、`-c` の値も
   文字どおりの形で渡す worktree から試したので、子の `PYTHONPATH` だけ足した（本人の環境では要らない）
 
+### HTTP の API と TypeScript の SDK（#507）
+
+AI 以外のプログラムから同じ PC の中で操作できるよう、FastAPI で HTTP の受け口を作った（本人の決定 2026-11-30）
+使い方は `docs/http-api.md` SDK は `sdk/typescript/`
+
+| 層 | 置き場 | すること |
+|---|---|---|
+| 呼び出しとジョブの帳面 | `http_api/service.py`（FastAPI を読まない） | `remote.call_as` で契約の名前のまま呼ぶ ジョブの番号・様子・取り消し・上限 |
+| 受け口 | `http_api/app.py`（FastAPI） | 守り・本文を読む・`Reply` を状態の番号へ直す 編集の処理は書かない |
+| 開け閉め | `http_api/server.py` | uvicorn を UI スレッドと別のスレッドで動かす ポートを先に結んでから渡す |
+| 画面 | `ui/chat/panel.py` | 設定で開け閉めする ブリッジは外の AI と同じ物（`_external_bridge`） |
+
+- 出す操作・承認・取り消し・送る前の同意・待つ長さは、名前付きパイプの外の AI と同じ（`remote.EXPOSED` と
+  `ExternalBridge`） 受け口ごとに分けると、どの道から何ができるかを本人が追えない 出し所の名乗りは
+  「HTTP <`X-Sashimono-Client` の値>」で、窓と取り消しの名前に「外の AI HTTP …」と出る 見出しは ASCII しか
+  運べないので、SDK は名乗りを URL の形で逃がし、受け口が戻す
+- 接続の許し（#561 の `ClientBook`）は通さない 合言葉を写して渡したことが許しに当たる 1 往復ごとに切れる
+  HTTP には「繋がっている間」が無く、窓で尋ねる区切りが無い
+- 守りは要求ごとに、相手が 127.0.0.1 か → Host が `127.0.0.1:<ポート>` か `localhost:<ポート>` か → `Origin` と
+  `Sec-Fetch-Site` が無いか → 合言葉（`hmac.compare_digest`）の順 外れたら本文を読まずに断る 本文は
+  `application/json` だけ（ブラウザのフォームが送れる種類を読まない） 大きさは名前付きパイプの 1 通と同じ上限
+- ポートは `socket` で 127.0.0.1 へ結んでから uvicorn へ渡す（`SO_EXCLUSIVEADDRUSE` を付ける） uvicorn に結ばせる
+  と、塞がったポートで作業のスレッドの中で `sys.exit` して黙って終わり、ほかのプログラムが同じポートへ重ねて結べる
+- 閉じるとき（設定を切る・合言葉かポートを変える・アプリを閉じる）は、待っている呼び出しとジョブの切れた合図を
+  先に立て、uvicorn には `force_exit` を立てるだけで終わりを待たない UI スレッドで待つと、ブリッジの仕事を
+  拾う者がいなくなり、待っている呼び出しが待つ長さいっぱいまで止まる 閉じ終えていない間に開き直す頼みは
+  `waiting_to_open` で覚え、見張りの時計が 1 秒おきに開き直す（`RemoteAccess` と同じ）
+- その場で待つ呼び出しは、作業のスレッドで動かしながら 0.25 秒おきに相手が切れたかを見て、切れたら切れた
+  合図を立てる 待つ長さ + 15 秒を過ぎたら 504 を返し、合図も立てる（UI スレッドが詰まったときだけ当たる）
+- ジョブは 1 つずつスレッドを持つ 走っているのは 8 つまで（越えたら 429） 終えた物は 10 分か 64 個まで残す
+  番号は推し量れない乱数 取り消しは切れた合図を立てるだけで、動き始めた編集は止めない 終わりの様子で
+  間に合ったか（`cancelled`）間に合わなかったか（`succeeded`）を返す
+- FastAPI・uvicorn は受け口を開くときに初めて読む 切（既定）の人の起動を重くしない
+- 結果は `json_text` で書く（読めないバイトを持つ文字を逃がす） 素の JSON の返し方は効果の値で落ちる
+- 説明の画面（`/docs`）は出さない CDN から台本を読むので、手元で閉じた受け口にならない
+
+仕様書と型
+
+- 仕様書は FastAPI が作る物が正（`app.openapi_document`） 操作の本文の仕様は契約のスキーマの写しをそのまま
+  入れる（上の #503 の節） 契約の版は `service.API_VERSION`（`info.version`） 足すだけなら後ろ、名前を変える・
+  欄を消す・意味を変えるなら頭の数を上げる SDK は頭の数が違うアプリを呼ぶ前に断る（`checkVersion`）
+- 写しは `sdk/typescript/openapi.json`（`tools\http_api_openapi.py` が書く `--check` で見るだけ） 型は
+  `npm run generate`（openapi-typescript）で `src/schema.ts` へ作る 写しが古いと `tests/http_api/test_openapi.py`
+  が、型が古いと Vitest の契約試験が、起動した受け口と写しが違うと往復の試験が落ちる
+- openapi-typescript は TypeScript の JS の口を使うので、TypeScript は 5 系に留める（7 系は口が無い）
+
+試すこと
+
+- Python は `tests/http_api/` 守り（合言葉が無い・違う・127.0.0.1 以外・Host・Origin）・切のときポートが開いて
+  いない・塞がったポート・合言葉の作り直し・状態の番号・本物のブリッジを通した許可と断りとジョブの取り消し
+- TypeScript は `sdk/typescript` で `npm run typecheck` と `npm test`（Vitest） 往復の試験は
+  `tools/http_api_fixture.py`（画面を出さない作品と本物の `ExternalBridge` 自動で承認）を子として起こして叩く
+  CI は 3.14 の列で、依存を配る版で入れた Python を `SASHIMONO_PYTHON` で渡す
+
+配る zip
+
+- FastAPI・uvicorn・pydantic とその下の部品は zip に入る 後から入れる AI 連携（mcp）も pydantic・starlette・
+  uvicorn・anyio を使うので、`SHARED_WITH_ADD_ONS` で下の部品まで積む（本体が読む分だけだと、mcp が読む部品が
+  欠ける） uvicorn は受け口の作りを文字の名前で読むので、これで辿れない分も積む
+- 増え方の見積もり（2026-12-04 手元の .venv の包みのフォルダを数えた 組み立ては走らせていない）は展開して
+  約 10 MB（多くは pydantic_core の拡張 5.5 MB）、zip で約 3 MB 使用許諾はどれも MIT・BSD・Apache で、ソースの
+  添付（`collect_sources.py`）は要らない 一覧（`THIRD_PARTY_NOTICES.md`）に 15 の包みを足した
+
 ### AI の道具と操作の台帳
 
 画面で人ができる操作は、AI アシスタントも全部できるようにする（#298） 抜けは場当たりで

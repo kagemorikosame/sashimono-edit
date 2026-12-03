@@ -7,6 +7,9 @@ Claude Code や Codex などの、この PC で動かしている AI（ここで
 Sashimono Edit で開いている作品を読み、取り消せる編集をしてもらえる アプリの中の AI アシスタント
 （Claude）とは別の物で、外の AI の契約と使う量はその AI の会社のもの
 
+AI ではない自作の道具や Node.js・TypeScript のプログラムから同じ操作を呼ぶときは、HTTP の API を使う
+（[HTTP の API と TypeScript の SDK](http-api.md)） 許可の窓と待つ長さはこの手順書の設定に従う
+
 ## できること・できないこと
 
 | できる | できない |

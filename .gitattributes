@@ -12,3 +12,8 @@
 *.ico binary
 *.ymmt binary
 *.npz binary
+
+# 道具が書き出し、書き出した物と 1 文字ずつ比べるもの（#507） 取り出したときに CRLF になると、
+# 中身が同じでも「写しが古い」と試験が落ちる
+sdk/typescript/openapi.json text eol=lf
+sdk/typescript/src/schema.ts text eol=lf

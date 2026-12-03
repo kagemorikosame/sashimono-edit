@@ -278,7 +278,25 @@ RUNTIME_PACKAGES = (
 #: 読み込み方が探す道より前に立つ） 本体が使う部品だけを積むと、mcp が読む
 #: ``cryptography.hazmat.primitives.ciphers.aead`` が無く、zoneinfo を足した次にそこで
 #: 落ちた（組み立ての確かめの exe の中での import で分かった）
-SHARED_WITH_ADD_ONS = ("cryptography", "attr", "attrs")
+#: HTTP の API（#507）の FastAPI の下の部品（pydantic・starlette・uvicorn・anyio ほか）も、AI 連携の
+#: mcp が使う 本体の受け口が読む分だけを積むと、mcp が読む部品が欠けて同じ形で落ちる uvicorn は
+#: 受け口の作り（``uvicorn.protocols.http.h11_impl`` など）を文字の名前で読むので、辿れない分も積む
+SHARED_WITH_ADD_ONS = (
+    "cryptography",
+    "attr",
+    "attrs",
+    "pydantic",
+    "pydantic_core",
+    "starlette",
+    "uvicorn",
+    "anyio",
+    "h11",
+    "click",
+    "sniffio",
+    "idna",
+    "annotated_types",
+    "typing_inspection",
+)
 
 #: 本体の numpy の中で、本体は読まないが後から入れる部品が読む物 OpenCV（RapidOCR が読む
 #: ``cv2`` #324）は numpy 1 の時代の入口 ``numpy.core.multiarray`` を読む numpy 2 では互換の

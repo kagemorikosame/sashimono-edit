@@ -1,0 +1,562 @@
+"""HTTP の API の受け口（#507 FastAPI）
+
+ここが受け持つのは契約の 1 と 5（要求を名前と引数に直す・:class:`Reply` を状態の番号へ直す）と、
+受け口の守りだけ 編集の処理・承認・取り消しは書かない（:mod:`sashimono.http_api.service` から
+ブリッジへ渡す）
+
+守り（どれも要求ごとに見る 1 つ目で外れたら中身を読まずに断る）
+
+1. 相手が 127.0.0.1 か（受け口も 127.0.0.1 だけで開く 二重にしておく）
+2. ``Host`` が ``127.0.0.1:<ポート>`` か ``localhost:<ポート>`` か よその名前を自分へ向ける
+   手口（DNS の付け替え）で、ブラウザに外のページから呼ばせないため
+3. ``Origin`` と ``Sec-Fetch-Site`` が無いか（自分の PC 以外の画面が出した印） ブラウザの
+   ページからの呼び出しは、合言葉を盗めなくても投げること自体を断る
+4. 合言葉（``Authorization: Bearer <合言葉>``）が合うか 同じ PC の別のユーザーやプログラムが
+   勝手に作品を読まないように 比べるのは時間の揃う比べ方（:func:`hmac.compare_digest`）
+
+仕様書（OpenAPI 3.1）は FastAPI が作る物を正にする 操作の引数は契約の JSON Schema
+（:attr:`~sashimono.ai.contract.OperationSpec.input_schema`）をそのまま本文の仕様に入れる
+pydantic の型に書き直すと、AI の道具と HTTP の引数が食い違う
+"""
+
+from __future__ import annotations
+
+import copy
+import hmac
+import json
+import time
+from collections.abc import Awaitable, Callable, Iterable
+from typing import Any, Literal
+from urllib.parse import unquote
+
+import anyio
+from fastapi import FastAPI, Request
+from fastapi.openapi.utils import get_openapi
+from fastapi.responses import Response
+from pydantic import BaseModel, Field
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+from sashimono import __version__
+from sashimono.ai.contract import OperationSpec, Reply, Status
+from sashimono.ai.remote import APP_NAME, Caller
+from sashimono.core.io.serialize import json_text
+from sashimono.external.limits import MAX_MESSAGE_BYTES
+from sashimono.http_api.service import (
+    API_VERSION,
+    ApiService,
+    Busy,
+    Job,
+    caller_for,
+    error_body,
+    result_body,
+)
+
+__all__ = [
+    "ALLOWED_CLIENTS",
+    "CLIENT_HEADER",
+    "DISCONNECT_POLL_SECONDS",
+    "TIMEOUT_GRACE_SECONDS",
+    "create_app",
+    "openapi_document",
+    "openapi_text",
+]
+
+#: 受ける相手 受け口は 127.0.0.1 だけで開く ``::1`` は開いていないので通さない
+ALLOWED_CLIENTS = frozenset({"127.0.0.1"})
+#: 呼んだプログラムの名乗りを書く見出し 許可の窓と取り消しの名前に「外の AI HTTP 名乗り」と出る
+CLIENT_HEADER = "x-sashimono-client"
+#: 相手が切れたかを見る間隔（秒） 切れたら切れた合図を立て、許可の窓を畳む
+DISCONNECT_POLL_SECONDS = 0.25
+#: その場で待つ呼び出しの、待つ長さ（設定「外の AI の頼みを待つ長さ」）に足す余り（秒）
+#: ブリッジは待つ長さで必ず断るので、ここで切るのは UI スレッドが詰まったときだけ
+#: 余りが無いと、ブリッジの断りの文（何を待っていたか）が届く前に時間切れの文で上書きする
+TIMEOUT_GRACE_SECONDS = 15.0
+
+ErrorStatus = Literal[
+    "refused",
+    "invalid",
+    "unknown",
+    "unauthorized",
+    "forbidden",
+    "not_found",
+    "too_large",
+    "unsupported_media_type",
+    "busy",
+    "timeout",
+]
+
+
+class ApiInfo(BaseModel):
+    """受け口の名前と版 SDK は ``api_version`` の頭の数で、呼べる版かを決める"""
+
+    app: str
+    version: str
+    api_version: str
+
+
+class OperationInfo(BaseModel):
+    """呼べる操作 1 つ（契約の :class:`OperationSpec`）"""
+
+    name: str
+    description: str
+    input_schema: dict[str, Any]
+    safety: Literal["read_only", "undoable", "irreversible"]
+    gate: Literal["none", "undoable", "ask_first", "every_time", "question"]
+    asks_to_send: list[str]
+
+
+class ImageBody(BaseModel):
+    """絵を返す操作の結果 PNG を base64 で持つ"""
+
+    mime_type: Literal["image/png"]
+    data_base64: str
+    caption: str
+
+
+class OperationResult(BaseModel):
+    """動いた結果 ``value`` の形は操作ごとに違う（契約は結果の型を持たない）"""
+
+    status: Literal["ok"]
+    value: Any = None
+    image: ImageBody | None = None
+
+
+class ErrorBody(BaseModel):
+    """断ったときの本文 ``message`` は直し方を書いた文で、そのまま人に見せてよい"""
+
+    status: ErrorStatus
+    message: str
+
+
+class JobRequest(BaseModel):
+    """ジョブの頼み 引数の形は ``operation`` の ``input_schema`` に従う"""
+
+    operation: str
+    arguments: dict[str, Any] = Field(default_factory=dict)
+
+
+class JobBody(BaseModel):
+    """ジョブの様子 ``running`` の間は ``result`` も ``error`` も空"""
+
+    id: str
+    operation: str
+    state: Literal["running", "succeeded", "failed", "cancelled"]
+    cancel_requested: bool
+    result: OperationResult | None
+    error: ErrorBody | None
+
+
+class _Json(Response):
+    """日本語を読めるまま返す 読めないバイトを持つ文字は ``\\uXXXX`` へ逃がす
+
+    素の JSON の返し方（UTF-8 へ書く）は、効果の値の読めないバイトで落ちる
+    """
+
+    media_type = "application/json"
+
+    def render(self, content: Any) -> bytes:
+        return json_text(content, indent=None, default=str).encode("utf-8")
+
+
+#: 契約の終わり方と状態の番号（docs/development.md の #503 の目安） 断りは 409（作品の様子と
+#: 合わない・本人が許さなかった）、形の誤りは 422、知らない名前は 404
+_STATUS_CODES = {
+    Status.OK: 200,
+    Status.REFUSED: 409,
+    Status.INVALID: 422,
+    Status.UNKNOWN: 404,
+}
+
+_ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
+    401: {"model": ErrorBody, "description": "合言葉が無いか違う"},
+    403: {"model": ErrorBody, "description": "127.0.0.1 以外・Host か Origin が違う"},
+    413: {"model": ErrorBody, "description": "本文が大きすぎる"},
+    415: {"model": ErrorBody, "description": "本文が JSON でない"},
+}
+
+
+def _client_name(request: Request) -> str | None:
+    """呼んだプログラムの名乗り 見出しは ASCII しか運べないので、URL の形で逃がした値を戻す
+
+    SDK は名乗りを ``encodeURIComponent`` で送る 戻さないと、日本語の名乗りが %E3… のまま窓に出る
+    """
+    value = request.headers.get(CLIENT_HEADER)
+    return unquote(value, errors="replace") if value else None
+
+
+def _reply_response(reply: Reply) -> _Json:
+    if reply.ok:
+        return _Json(result_body(reply.value), status_code=200)
+    return _Json(
+        error_body(str(reply.status), reply.message), status_code=_STATUS_CODES[reply.status]
+    )
+
+
+def _error(code: int, status: str, message: str, **headers: str) -> _Json:
+    return _Json(error_body(status, message), status_code=code, headers=headers or None)
+
+
+class _Guard:
+    """要求ごとの守り（モジュールの説明の 1〜4） 外れたら中身を読まずに断る"""
+
+    def __init__(self, app: ASGIApp, *, token: str, port: int, clients: Iterable[str]) -> None:
+        self._app = app
+        self._token = token.encode("utf-8")
+        self._hosts = frozenset({f"127.0.0.1:{port}".encode(), f"localhost:{port}".encode()})
+        self._clients = frozenset(clients)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            # websocket は開いていない（uvicorn に ws="none"） 寿命の知らせはそのまま通す
+            await self._app(scope, receive, send)
+            return
+        refusal = self._refusal(scope)
+        if refusal is not None:
+            await refusal(scope, receive, send)
+            return
+        await self._app(scope, receive, send)
+
+    def _refusal(self, scope: Scope) -> _Json | None:
+        client = scope.get("client")
+        if client is None or client[0] not in self._clients:
+            return _error(403, "forbidden", "この PC の中（127.0.0.1）からだけ受け付けます")
+        headers: dict[bytes, list[bytes]] = {}
+        for key, value in scope.get("headers", ()):
+            headers.setdefault(bytes(key).lower(), []).append(bytes(value))
+        hosts = headers.get(b"host", [])
+        if len(hosts) != 1 or hosts[0].lower() not in self._hosts:
+            return _error(
+                403,
+                "forbidden",
+                "Host が違います http://127.0.0.1:<ポート> か"
+                " http://localhost:<ポート> で呼んでください",
+            )
+        if b"origin" in headers or headers.get(b"sec-fetch-site", [b"none"]) != [b"none"]:
+            # ブラウザのページからの呼び出し 合言葉が無くても投げられる（送るだけなら CORS は
+            # 止めない）ので、中身を読む前に断る
+            return _error(403, "forbidden", "ブラウザのページからの呼び出しは受け付けません")
+        given = headers.get(b"authorization", [])
+        scheme, _, secret = given[0].partition(b" ") if len(given) == 1 else (b"", b"", b"")
+        if scheme.lower() != b"bearer" or not hmac.compare_digest(secret.strip(), self._token):
+            return _error(
+                401,
+                "unauthorized",
+                "合言葉が無いか違います 設定画面の「HTTP の API」の合言葉を"
+                " Authorization: Bearer <合言葉> で送ってください",
+                **{"WWW-Authenticate": "Bearer"},
+            )
+        return None
+
+
+async def _read_json(request: Request) -> object | _Json:
+    """本文を JSON として読む 大きすぎる・JSON でない物は読む途中で断る
+
+    上限は名前付きパイプの 1 通と同じ（:data:`MAX_MESSAGE_BYTES`） 上限が無いと、
+    外のプログラムが送り続けるだけで記憶を使い切る
+    """
+    declared = request.headers.get("content-length")
+    if declared is not None and declared.isdigit() and int(declared) > MAX_MESSAGE_BYTES:
+        return _error(413, "too_large", f"本文が大きすぎます（上限 {MAX_MESSAGE_BYTES} バイト）")
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > MAX_MESSAGE_BYTES:
+            return _error(
+                413, "too_large", f"本文が大きすぎます（上限 {MAX_MESSAGE_BYTES} バイト）"
+            )
+    if not body:
+        # 引数の無い操作は空の本文でも呼べるようにする（{} を書かせない）
+        return {}
+    kind = request.headers.get("content-type", "").split(";")[0].strip().lower()
+    if kind != "application/json":
+        # 本文の種類を見る ブラウザのフォームが送れる種類（form や text/plain）を JSON として
+        # 読まないため（Origin の守りの二重目）
+        return _error(415, "unsupported_media_type", "本文は application/json で送ってください")
+    try:
+        parsed: object = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        return _error(422, "invalid", f"本文を JSON として読めません: {exc}")
+    return parsed
+
+
+async def _wait_reply(
+    request: Request, caller: Caller, work: Callable[[], Reply], limit: float
+) -> Reply | None:
+    """``work`` を受け口のスレッドの外で動かし、答えを待つ 時間切れなら ``None``
+
+    待つ間に相手が切れたら、切れた合図を立てる ブリッジは許可の窓を畳み、作品を変えずに断る
+    （答えは届かないが、切った後に許した編集が入らないように）
+    時間切れのときも合図を立てる 立てないと、断ったと返した後に UI スレッドで編集が動く
+    """
+    answer: list[Reply] = []
+
+    async def run(group: anyio.abc.TaskGroup) -> None:
+        answer.append(await anyio.to_thread.run_sync(work, abandon_on_cancel=True))
+        group.cancel_scope.cancel()
+
+    async def watch() -> None:
+        while not caller.gone.is_set():
+            await anyio.sleep(DISCONNECT_POLL_SECONDS)
+            if await request.is_disconnected():
+                caller.gone.set()
+
+    with anyio.move_on_after(limit):
+        async with anyio.create_task_group() as group:
+            group.start_soon(run, group)
+            group.start_soon(watch)
+    if not answer:
+        caller.gone.set()
+        return None
+    return answer[0]
+
+
+def _operation_route(
+    service: ApiService, wait_seconds: Callable[[], float], name: str
+) -> Callable[[Request], Awaitable[Response]]:
+    async def endpoint(request: Request) -> Response:
+        arguments = await _read_json(request)
+        if isinstance(arguments, Response):
+            return arguments
+        caller = caller_for(_client_name(request), started=time.monotonic())
+        limit = wait_seconds() + TIMEOUT_GRACE_SECONDS
+        reply = await _wait_reply(
+            request, caller, lambda: service.call(name, arguments, caller), limit
+        )
+        if reply is None:
+            return _error(
+                504,
+                "timeout",
+                f"{round(limit)} 秒待っても答えが出ませんでした 頼んだ操作は動き始めていて、"
+                "後で作品が変わるかもしれません 作品を読み直してから頼み直してください",
+            )
+        return _reply_response(reply)
+
+    endpoint.__name__ = f"call_{name}"
+    return endpoint
+
+
+def _job_response(job: Job, status_code: int = 200) -> _Json:
+    return _Json(job.as_json(), status_code=status_code)
+
+
+def create_app(
+    service: ApiService,
+    *,
+    token: str,
+    port: int,
+    wait_seconds: Callable[[], float],
+    clients: Iterable[str] = ALLOWED_CLIENTS,
+) -> FastAPI:
+    """受け口を作る ``port`` は開いたポート（Host を確かめるのに使う）"""
+    if not token:
+        # 空の合言葉で開くと、誰でも呼べる受け口になる 設定画面は必ず作るので、ここへは来ない
+        raise ValueError("合言葉が空です")
+    app = FastAPI(
+        title=f"{APP_NAME} HTTP API",
+        version=API_VERSION,
+        description=(
+            "同じ PC の中のプログラムから、起動中の Sashimono Edit の作品を読み、"
+            "取り消せる編集を行う 編集は本人がアプリの画面で許したときだけ行う"
+            "（設定「外の AI の変更を自動で承認する」で省ける）"
+        ),
+        openapi_url="/v1/openapi.json",
+        # 説明の画面は外の置き場（CDN）から台本を読むので出さない 手元で閉じた受け口にする
+        docs_url=None,
+        redoc_url=None,
+    )
+
+    async def not_found(request: Request, exc: Exception) -> Response:
+        del request
+        assert isinstance(exc, StarletteHTTPException)
+        status = "not_found" if exc.status_code == 404 else "invalid"
+        return _error(exc.status_code, status, f"その道はありません（{exc.detail}）")
+
+    app.add_exception_handler(StarletteHTTPException, not_found)
+
+    @app.get(
+        "/v1/info", operation_id="api_info", response_model=ApiInfo, responses=_ERROR_RESPONSES
+    )
+    async def info() -> Response:
+        return _Json({"app": APP_NAME, "version": __version__, "api_version": API_VERSION})
+
+    @app.get(
+        "/v1/operations",
+        operation_id="list_operations",
+        response_model=list[OperationInfo],
+        responses=_ERROR_RESPONSES,
+    )
+    async def operations() -> Response:
+        return _Json([spec.as_json() for spec in service.registry.specs(service.exposed)])
+
+    for spec in service.registry.specs(service.exposed):
+        _add_operation(app, service, wait_seconds, spec)
+
+    @app.post("/v1/operations/{name}", include_in_schema=False)
+    async def unknown(request: Request, name: str) -> Response:
+        # 出していない名前も契約に渡し、知らない名前と同じ文で断らせる（名前を探り当てられない）
+        del request
+        return _reply_response(service.registry.call(name, {}, _never, service.exposed))
+
+    @app.post(
+        "/v1/jobs",
+        operation_id="submit_job",
+        status_code=202,
+        response_model=JobBody,
+        responses={
+            **_ERROR_RESPONSES,
+            404: {"model": ErrorBody, "description": "知らない操作"},
+            422: {"model": ErrorBody, "description": "頼みの形が違う"},
+            429: {"model": ErrorBody, "description": "走っているジョブが多すぎる"},
+        },
+        openapi_extra={
+            "requestBody": {
+                "required": True,
+                "content": {
+                    "application/json": {"schema": {"$ref": "#/components/schemas/JobRequest"}}
+                },
+            }
+        },
+    )
+    async def submit(request: Request) -> Response:
+        parsed = await _read_json(request)
+        if isinstance(parsed, Response):
+            return parsed
+        try:
+            asked = JobRequest.model_validate(parsed)
+        except ValueError as exc:
+            return _error(422, "invalid", f"頼みの形が違います: {exc}")
+        caller = caller_for(_client_name(request), started=time.monotonic())
+        try:
+            job = service.submit(asked.operation, asked.arguments, caller)
+        except Busy as exc:
+            return _error(429, "busy", str(exc))
+        if isinstance(job, Reply):
+            return _reply_response(job)
+        return _job_response(job, 202)
+
+    job_errors: dict[int | str, dict[str, Any]] = {
+        **_ERROR_RESPONSES,
+        404: {
+            "model": ErrorBody,
+            "description": "知らないジョブ（終えてから時間が経って消えた物も）",
+        },
+    }
+
+    @app.get(
+        "/v1/jobs/{job_id}", operation_id="get_job", response_model=JobBody, responses=job_errors
+    )
+    async def read_job(job_id: str) -> Response:
+        job = service.job(job_id)
+        if job is None:
+            return _error(404, "not_found", f"そんなジョブはありません: {job_id}")
+        return _job_response(job)
+
+    @app.delete(
+        "/v1/jobs/{job_id}", operation_id="cancel_job", response_model=JobBody, responses=job_errors
+    )
+    async def cancel_job(job_id: str) -> Response:
+        job = service.cancel(job_id)
+        if job is None:
+            return _error(404, "not_found", f"そんなジョブはありません: {job_id}")
+        return _job_response(job)
+
+    def document() -> dict[str, Any]:
+        if app.openapi_schema is None:
+            app.openapi_schema = _document(app)
+        return app.openapi_schema
+
+    # FastAPI の書き方どおりに差し替える（仕様書に合言葉の書き方とジョブの頼みの型を足す）
+    app.openapi = document  # type: ignore[method-assign]
+    app.add_middleware(_Guard, token=token, port=port, clients=tuple(clients))
+    return app
+
+
+def _never(operation: object, arguments: dict[str, Any], /) -> object:
+    """知らない名前の呼び出しにだけ渡す口 契約は知らない名前では口を呼ばない"""
+    del arguments
+    raise AssertionError(f"知らない名前のはずの操作が呼ばれました: {operation}")
+
+
+def _add_operation(
+    app: FastAPI, service: ApiService, wait_seconds: Callable[[], float], spec: OperationSpec
+) -> None:
+    errors: dict[int | str, dict[str, Any]] = {
+        **_ERROR_RESPONSES,
+        404: {"model": ErrorBody, "description": "知らない操作"},
+        409: {
+            "model": ErrorBody,
+            "description": "操作が断った（本人が許さなかった・作品と合わない）",
+        },
+        422: {"model": ErrorBody, "description": "引数の形がスキーマに合わない"},
+        504: {"model": ErrorBody, "description": "待つ長さを過ぎた"},
+    }
+    app.add_api_route(
+        f"/v1/operations/{spec.name}",
+        _operation_route(service, wait_seconds, spec.name),
+        methods=["POST"],
+        operation_id=spec.name,
+        summary=spec.name,
+        description=spec.description,
+        tags=["読み取り" if not spec.writes else "編集"],
+        response_model=OperationResult,
+        responses=errors,
+        openapi_extra={
+            # 写しを渡す 仕様書を組む所が辞書を書き換えても、AI の道具のスキーマは変わらない
+            "requestBody": {
+                "required": True,
+                "content": {"application/json": {"schema": copy.deepcopy(spec.input_schema)}},
+            },
+            "x-sashimono-safety": str(spec.safety),
+            "x-sashimono-gate": str(spec.gate),
+            "x-sashimono-asks-to-send": [str(kind) for kind in spec.asks_to_send],
+        },
+    )
+
+
+def _document(app: FastAPI) -> dict[str, Any]:
+    """FastAPI の仕様書に、合言葉の書き方とジョブの頼みの型を足す"""
+    document = get_openapi(
+        title=app.title,
+        version=app.version,
+        openapi_version=app.openapi_version,
+        description=app.description,
+        routes=app.routes,
+    )
+    components = document.setdefault("components", {})
+    schemas = components.setdefault("schemas", {})
+    request_schema = JobRequest.model_json_schema(ref_template="#/components/schemas/{model}")
+    schemas["JobRequest"] = request_schema
+    components["securitySchemes"] = {
+        "bearer": {
+            "type": "http",
+            "scheme": "bearer",
+            "description": "設定画面の「HTTP の API」の合言葉",
+        }
+    }
+    document["security"] = [{"bearer": []}]
+    return document
+
+
+def openapi_document(service: ApiService | None = None) -> dict[str, Any]:
+    """仕様書を作る（受け口を開かずに） TypeScript の型の元（``sdk/typescript/openapi.json``）
+
+    ``service`` を省けば、本物の操作の一覧から作る 合言葉とポートは仕様書に出ないので仮の値
+    """
+    if service is None:
+        service = ApiService(_never)
+    app = create_app(service, token="-", port=0, wait_seconds=lambda: 0.0)
+    return app.openapi()
+
+
+def openapi_text(document: dict[str, Any] | None = None) -> str:
+    """仕様書を書き出す形 日本語を読めるまま、差分を読めるよう字下げし、最後は改行で閉じる
+
+    書き出す道具（``tools/http_api_openapi.py``）と、写しが最新かを見る試験が同じ形を使う
+    """
+    return (
+        json.dumps(
+            openapi_document() if document is None else document, ensure_ascii=False, indent=2
+        )
+        + "\n"
+    )
