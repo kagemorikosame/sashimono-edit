@@ -30,12 +30,16 @@ Sashimono Edit の作品を読み、取り消せる編集を行える 呼べる�
 
 ## 2. 呼び方（HTTP）
 
-すべての要求に `Authorization: Bearer <合言葉>` を付け、`http://127.0.0.1:47823` へ送る
-本文は `application/json` 引数の無い操作は本文を省いてよい
+`http://127.0.0.1:47823` へ送る 本文は `application/json` 引数の無い操作は本文を省いてよい
+`/v1/nonce` 以外の要求は、合言葉を知っていることを次のどちらかで示す（下の「合言葉の示し方」）
+
+- 署名（TypeScript の SDK はこちら 合言葉は送らない）
+- `Authorization: Bearer <合言葉>`（手で打つとき アプリが閉じている間に同じポートを別のプログラムが
+  取っていると、そのプログラムに合言葉が渡る）
 
 | 道 | すること |
 |---|---|
-| `GET /v1/challenge?nonce=<乱数>` | 本物の受け口かの確かめ 合言葉は要らない（下の「合言葉を送る前の確かめ」） |
+| `GET /v1/nonce` | 署名に使う使い捨ての乱数 合言葉は要らない（下の「合言葉の示し方」） |
 | `GET /v1/info` | アプリの名前と版、契約の版（`api_version`）、待つ長さ（`wait_seconds` `grace_seconds`） |
 | `GET /v1/operations` | 呼べる操作の一覧（名前・説明・引数の JSON Schema・確かめの種類） |
 | `POST /v1/operations/<操作>` | 1 つ呼び、答えが出るまで待つ 本文は引数 |
@@ -44,22 +48,22 @@ Sashimono Edit の作品を読み、取り消せる編集を行える 呼べる�
 | `DELETE /v1/jobs/<番号>` | ジョブの取り消しを頼む |
 | `GET /v1/openapi.json` | 仕様書（OpenAPI 3.1） |
 
-合言葉を送る前に、答えた相手が合言葉を知っているかを確かめる（下の「合言葉を送る前の確かめ」）
-確かめずに送ると、アプリを閉じている間に同じポートを取った別のプログラムへ合言葉が渡る
+PowerShell から署名して呼ぶ例（合言葉は線に乗らない）
 
 ```powershell
 $token = "<設定画面の合言葉>"
 $base = "http://127.0.0.1:47823"
-$nonce = [Guid]::NewGuid().ToString("N")
+$path = "/v1/operations/get_project"
+$body = "{}"
+$nonce = (Invoke-RestMethod -Uri "$base/v1/nonce").nonce
+$sha = [System.Security.Cryptography.SHA256]::Create()
+$digest = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($body)) | ForEach-Object { $_.ToString("x2") })
+$message = "sashimono-http-api-request-v1`n$nonce`nPOST`n$path`n$digest"
 $hmac = [System.Security.Cryptography.HMACSHA256]::new([Text.Encoding]::UTF8.GetBytes($token))
-$expected = -join ($hmac.ComputeHash([Text.Encoding]::ASCII.GetBytes("sashimono-http-api-challenge:$nonce")) | ForEach-Object { $_.ToString("x2") })
-$proof = (Invoke-RestMethod -Uri "$base/v1/challenge?nonce=$nonce").proof
-if ($proof -ne $expected) { throw "答えたのは Sashimono Edit ではありません 合言葉は送っていません" }
-Invoke-RestMethod -Uri "$base/v1/operations/get_project" -Method Post `
-  -Headers @{ Authorization = "Bearer $token" }
+$signature = -join ($hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes($message)) | ForEach-Object { $_.ToString("x2") })
+Invoke-RestMethod -Uri "$base$path" -Method Post -ContentType "application/json" -Body $body `
+  -Headers @{ "X-Sashimono-Nonce" = $nonce; "X-Sashimono-Signature" = $signature }
 ```
-
-確かめは合言葉を送る要求のたびに行う（前に確かめた後にアプリが閉じ、ポートが別のプログラムに替わりうる）
 
 答えの形
 
@@ -87,13 +91,20 @@ Invoke-RestMethod -Uri "$base/v1/operations/get_project" -Method Post `
 - 同時に繋げるのは 32 まで（越えた分は 503） 繋いでから 10 秒で見出しを送り終えない接続は切る
 - 設定を切る・合言葉を作り直す・ポートを変える・アプリを閉じると、待っている呼び出しは 409 の断りで返る
 
-### 合言葉を送る前の確かめ
+### 合言葉の示し方
 
 アプリが起動していない間は、別のプログラムが同じポートを取れる そこへ合言葉を送ると、そのプログラムに
-合言葉が渡る 呼ぶ側は合言葉を送る前に、乱数（英数字と `-` `_` の 16〜128 文字）を `/v1/challenge` へ送り、
-返った `proof` が HMAC-SHA256（鍵は合言葉、中身は `sashimono-http-api-challenge:` + 乱数）の 16 進と同じかを
-確かめる 合言葉を知らない物は正しい答えを作れない TypeScript の SDK は最初の呼び出しの前に自分で確かめ、
-合わなければ合言葉を送らずに `untrusted` の誤りを投げる（`verifyServer: false` で省ける）
+合言葉が渡る 先に相手を確かめても、確かめてから送るまでの間にアプリが閉じて入れ替わりうる
+そこで合言葉そのものは送らずに、要求ごとに署名する
+
+1. `GET /v1/nonce` で受け口が出した乱数を受け取る（1 度使うか 60 秒経つと使えない）
+2. `sashimono-http-api-request-v1`・乱数・メソッド（大文字）・道（問いの部分を含む 送ったままの形）・
+   本文の SHA-256 の 16 進（本文が無ければ空のバイト列の物）を改行（`\n`）でつなぐ
+3. それを合言葉を鍵にして HMAC-SHA256 し、16 進を `X-Sashimono-Signature` に、乱数を `X-Sashimono-Nonce` に入れて送る
+
+別のプログラムに渡るのはその 1 回の要求の署名だけで、乱数は本物の受け口が出して 1 度で消すので、本物の受け口へ
+持ち込んでも通らない 本文や道を変えても通らない `Authorization: Bearer` も受けるが、上の危うさがあるので、
+アプリが起動していることを確かめながら手で打つときだけに使う
 
 ## 3. TypeScript の SDK
 
@@ -109,10 +120,11 @@ const job = await api.submitJob("add_text", { text: "こんにちは", duration:
 const done = await api.waitForJob(job.id, { timeoutMs: 120_000 });
 ```
 
+- 合言葉は送らず、要求ごとに署名する（上の「合言葉の示し方」）
 - 操作の名前と引数は型が付く（`api.call("add_text", { text: 1 })` は型検査で落ちる） 型は仕様書から作った物
 - 誤りは `SashimonoApiError` の `kind` で見分ける `http`（受け口が断った `code` に断りの種類）・`network`
   （アプリが起動していない・設定が切・ポートが違う）・`timeout`・`aborted`（`signal` で取り消した）・
-  `invalid_response`（答えの形が契約と違う）・`version`・`untrusted`（答えた相手が合言葉を知らない）
+  `invalid_response`（答えの形が契約と違う 署名の乱数を出さない相手も）・`version`
 - `call` は既定で、アプリの待つ長さ（`/v1/info` の `wait_seconds` + `grace_seconds`）に 10 秒足して待つ
   本人が許可の窓に答えている最中に SDK が切ると、切れた合図で窓が畳まれるため ほかの道は 30 秒
 - 見本は `sdk/typescript/examples/add-caption.ts`

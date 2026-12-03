@@ -11,12 +11,13 @@
    手口（DNS の付け替え）で、ブラウザに外のページから呼ばせないため
 3. ``Origin`` と ``Sec-Fetch-Site`` が無いか（自分の PC 以外の画面が出した印） ブラウザの
    ページからの呼び出しは、合言葉を盗めなくても投げること自体を断る
-4. 合言葉（``Authorization: Bearer <合言葉>``）が合うか 同じ PC の別のユーザーやプログラムが
-   勝手に作品を読まないように 比べるのは時間の揃う比べ方（:func:`hmac.compare_digest`）
-   合言葉を送る前に本物の受け口かを確かめる道（``/v1/challenge``）だけは合言葉を求めない
-   （1〜3 は通す） アプリが起動していない間に同じポートを別のプログラムが取っていると、
-   SDK が合言葉をそのプログラムへ渡してしまうため 受け口は相手の乱数に合言葉で HMAC を付けて
-   返し、SDK はそれが合ってから合言葉を送る
+4. 合言葉を知っているか 同じ PC の別のユーザーやプログラムが勝手に作品を読まないように
+   示し方は 2 つ 比べるのは時間の揃う比べ方（:func:`hmac.compare_digest`）
+   - 署名（:mod:`sashimono.http_api.signing` SDK はこちら） 受け口が出した使い捨ての乱数と
+     要求の中身を合言葉で HMAC した値を送る 合言葉は線に乗らない 乱数を出す道（``/v1/nonce``）
+     だけは合言葉を求めない（1〜3 は通す）
+   - ``Authorization: Bearer <合言葉>``（手で打つ道具のため） アプリが閉じている間に同じポートを
+     別のプログラムが取っていると、そのプログラムに合言葉が渡る（手順書に書いた）
 
 仕様書（OpenAPI 3.1）は FastAPI が作る物を正にする 操作の引数は契約の JSON Schema
 （:attr:`~sashimono.ai.contract.OperationSpec.input_schema`）をそのまま本文の仕様に入れる
@@ -26,10 +27,8 @@ pydantic の型に書き直すと、AI の道具と HTTP の引数が食い違�
 from __future__ import annotations
 
 import copy
-import hashlib
 import hmac
 import json
-import re
 import time
 from collections.abc import Awaitable, Callable, Iterable
 from typing import Any, Literal
@@ -41,7 +40,7 @@ from fastapi.openapi.utils import get_openapi
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from sashimono import __version__
 from sashimono.ai.contract import OperationSpec, Reply, Status
@@ -56,15 +55,20 @@ from sashimono.http_api.service import (
     error_body,
     result_body,
 )
+from sashimono.http_api.signing import (
+    NONCE_HEADER,
+    SIGNATURE_HEADER,
+    NonceBook,
+    signature,
+)
 
 __all__ = [
     "ALLOWED_CLIENTS",
     "BODY_SECONDS",
-    "CHALLENGE_PATH",
     "CLIENT_HEADER",
     "MAX_BODY_BYTES",
+    "NONCE_PATH",
     "TIMEOUT_GRACE_SECONDS",
-    "challenge_proof",
     "create_app",
     "openapi_document",
     "openapi_text",
@@ -84,12 +88,8 @@ MAX_BODY_BYTES = 4 * 1024 * 1024
 #: 本文を読み終えるまでの締め切り（秒） 本文を少しずつ送って止めた相手に、受け口の作業の
 #: 枠を持たせ続けないため
 BODY_SECONDS = 30.0
-#: 本物の受け口かを確かめる道 合言葉を求めない（モジュールの説明の 4）
-CHALLENGE_PATH = "/v1/challenge"
-#: 確かめの HMAC に混ぜる名前 ほかの用途の HMAC と取り違えないように
-CHALLENGE_CONTEXT = b"sashimono-http-api-challenge:"
-#: 相手が送る乱数の形 短すぎると前の答えを使い回され、長すぎると無駄に計算させられる
-_NONCE = re.compile(r"[A-Za-z0-9_-]{16,128}")
+#: 署名に使う乱数を出す道 合言葉を求めない（モジュールの説明の 4）
+NONCE_PATH = "/v1/nonce"
 
 ErrorStatus = Literal[
     "refused",
@@ -118,10 +118,10 @@ class ApiInfo(BaseModel):
     grace_seconds: float
 
 
-class ChallengeProof(BaseModel):
-    """本物の受け口かの答え ``proof`` は HMAC-SHA256（鍵は合言葉）の 16 進"""
+class NonceBody(BaseModel):
+    """署名に使う使い捨ての乱数 1 度使うか 60 秒経つと使えない"""
 
-    proof: str
+    nonce: str
 
 
 class OperationInfo(BaseModel):
@@ -228,32 +228,48 @@ def _error(code: int, status: str, message: str, **headers: str) -> _Json:
 
 
 class _Guard:
-    """要求ごとの守り（モジュールの説明の 1〜4） 外れたら中身を読まずに断る"""
+    """要求ごとの守り（モジュールの説明の 1〜4） 外れたら中身を読まずに断る
 
-    def __init__(self, app: ASGIApp, *, token: str, port: int, clients: Iterable[str]) -> None:
+    署名の要求だけは、乱数を確かめて消してから本文を読み（本文のハッシュが署名に入る）、読んだ本文を
+    そのまま中の受け口へ渡し直す
+    """
+
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        token: str,
+        port: int,
+        clients: Iterable[str],
+        nonces: NonceBook,
+    ) -> None:
         self._app = app
-        self._token = token.encode("utf-8")
+        self._token = token
+        self._secret = token.encode("utf-8")
         self._hosts = frozenset({f"127.0.0.1:{port}".encode(), f"localhost:{port}".encode()})
         self._clients = frozenset(clients)
+        self._nonces = nonces
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             # websocket は開いていない（uvicorn に ws="none"） 寿命の知らせはそのまま通す
             await self._app(scope, receive, send)
             return
-        refusal = self._refusal(scope)
+        headers: dict[bytes, list[bytes]] = {}
+        for key, value in scope.get("headers", ()):
+            headers.setdefault(bytes(key).lower(), []).append(bytes(value))
+        refusal = self._refusal(scope, headers)
+        if refusal is None and NONCE_HEADER.encode() in headers:
+            refusal, receive = await self._signed(scope, headers, receive)
         if refusal is not None:
             await refusal(scope, receive, send)
             return
         await self._app(scope, receive, send)
 
-    def _refusal(self, scope: Scope) -> _Json | None:
+    def _refusal(self, scope: Scope, headers: dict[bytes, list[bytes]]) -> _Json | None:
         client = scope.get("client")
         if client is None or client[0] not in self._clients:
             return _error(403, "forbidden", "この PC の中（127.0.0.1）からだけ受け付けます")
-        headers: dict[bytes, list[bytes]] = {}
-        for key, value in scope.get("headers", ()):
-            headers.setdefault(bytes(key).lower(), []).append(bytes(value))
         hosts = headers.get(b"host", [])
         if len(hosts) != 1 or hosts[0].lower() not in self._hosts:
             return _error(
@@ -266,20 +282,78 @@ class _Guard:
             # ブラウザのページからの呼び出し 合言葉が無くても投げられる（送るだけなら CORS は
             # 止めない）ので、中身を読む前に断る
             return _error(403, "forbidden", "ブラウザのページからの呼び出しは受け付けません")
-        if scope.get("path") == CHALLENGE_PATH:
-            # 合言葉を送る前の確かめ 合言葉を求めると、確かめる前に渡すことになる
+        if scope.get("path") == NONCE_PATH:
+            # 署名に使う乱数を出す道 合言葉を求めると、署名の前に合言葉を渡すことになる
+            return None
+        if NONCE_HEADER.encode() in headers:
+            # 署名は本文を読んでから確かめる（:meth:`_signed`）
             return None
         given = headers.get(b"authorization", [])
         scheme, _, secret = given[0].partition(b" ") if len(given) == 1 else (b"", b"", b"")
-        if scheme.lower() != b"bearer" or not hmac.compare_digest(secret.strip(), self._token):
+        if scheme.lower() != b"bearer" or not hmac.compare_digest(secret.strip(), self._secret):
+            return _unauthorized()
+        return None
+
+    async def _signed(
+        self, scope: Scope, headers: dict[bytes, list[bytes]], receive: Receive
+    ) -> tuple[_Json | None, Receive]:
+        """署名を確かめる 合えば、読んだ本文を渡し直す口を返す"""
+        nonces = headers.get(NONCE_HEADER.encode(), [])
+        signatures = headers.get(SIGNATURE_HEADER.encode(), [])
+        if len(nonces) != 1 or len(signatures) != 1:
+            return _unauthorized(), receive
+        nonce = nonces[0].decode("ascii", errors="replace")
+        # 乱数は本文を読む前に消す 読む前に断る相手にも、同じ乱数をもう 1 度使わせない
+        if not self._nonces.consume(nonce):
             return _error(
                 401,
                 "unauthorized",
-                "合言葉が無いか違います 設定画面の「HTTP の API」の合言葉を"
-                " Authorization: Bearer <合言葉> で送ってください",
-                **{"WWW-Authenticate": "Bearer"},
-            )
-        return None
+                "署名の乱数が古いか、もう使われています /v1/nonce で取り直してください",
+            ), receive
+        body = bytearray()
+        too_large = f"本文が大きすぎます（上限 {MAX_BODY_BYTES} バイト）"
+        with anyio.move_on_after(BODY_SECONDS) as reading:
+            while True:
+                message = await receive()
+                if message["type"] == "http.disconnect":
+                    return _error(400, "invalid", "本文の途中で切れました"), receive
+                body += message.get("body", b"")
+                if len(body) > MAX_BODY_BYTES:
+                    return _error(413, "too_large", too_large), receive
+                if not message.get("more_body", False):
+                    break
+        if reading.cancelled_caught:
+            return _error(
+                408, "timeout", f"本文が {BODY_SECONDS:g} 秒で届き終わりませんでした"
+            ), receive
+        target = bytes(scope.get("raw_path") or scope["path"].encode("utf-8")).decode("latin-1")
+        query = bytes(scope.get("query_string", b"")).decode("latin-1")
+        if query:
+            target += "?" + query
+        expected = signature(self._token, nonce, scope["method"], target, bytes(body))
+        given = signatures[0].decode("ascii", errors="replace").strip().lower()
+        if not hmac.compare_digest(given, expected):
+            return _unauthorized(), receive
+        replayed = False
+
+        async def replay() -> Message:
+            nonlocal replayed
+            if not replayed:
+                replayed = True
+                return {"type": "http.request", "body": bytes(body), "more_body": False}
+            return await receive()
+
+        return None, replay
+
+
+def _unauthorized() -> _Json:
+    return _error(
+        401,
+        "unauthorized",
+        "合言葉を確かめられません 設定画面の「HTTP の API」の合言葉で署名するか"
+        "（TypeScript の SDK が行う）、Authorization: Bearer <合言葉> で送ってください",
+        **{"WWW-Authenticate": "Bearer"},
+    )
 
 
 async def _read_json(request: Request) -> object | _Json:
@@ -394,6 +468,9 @@ def create_app(
     if not token:
         # 空の合言葉で開くと、誰でも呼べる受け口になる 設定画面は必ず作るので、ここへは来ない
         raise ValueError("合言葉が空です")
+    #: 署名に使う乱数（:mod:`sashimono.http_api.signing`） 受け口ごとに持つ
+    #: 開き直すと前の乱数は使えない
+    nonces = NonceBook()
     app = FastAPI(
         title=f"{APP_NAME} HTTP API",
         version=API_VERSION,
@@ -431,24 +508,18 @@ def create_app(
         )
 
     @app.get(
-        CHALLENGE_PATH,
-        operation_id="challenge",
-        response_model=ChallengeProof,
+        NONCE_PATH,
+        operation_id="issue_nonce",
+        response_model=NonceBody,
         responses={
-            403: {"model": ErrorBody, "description": "127.0.0.1 以外・Host か Origin が違う"},
-            422: {"model": ErrorBody, "description": "乱数の形が違う"},
+            403: {"model": ErrorBody, "description": "127.0.0.1 以外・Host か Origin が違う"}
         },
-        # 合言葉を送る前に呼ぶ道なので、仕様書の上でも合言葉を求めない
+        # 署名の前に取る道なので、仕様書の上でも合言葉を求めない
         openapi_extra={"security": []},
     )
-    async def challenge(nonce: str) -> Response:
-        """本物の受け口かを確かめる 送った乱数に、合言葉を鍵にした HMAC-SHA256 を付けて返す
-
-        合言葉を知らない物は答えを作れない SDK は答えが合ってから合言葉を送る
-        """
-        if not _NONCE.fullmatch(nonce):
-            return _error(422, "invalid", "nonce は英数字と - _ の 16〜128 文字で送ってください")
-        return _Json({"proof": challenge_proof(token, nonce)})
+    async def issue_nonce() -> Response:
+        """署名に使う使い捨ての乱数を出す 合言葉を知らない物が取っても、署名は作れない"""
+        return _Json({"nonce": nonces.issue()})
 
     @app.get(
         "/v1/operations",
@@ -538,7 +609,7 @@ def create_app(
 
     # FastAPI の書き方どおりに差し替える（仕様書に合言葉の書き方とジョブの頼みの型を足す）
     app.openapi = document  # type: ignore[method-assign]
-    app.add_middleware(_Guard, token=token, port=port, clients=tuple(clients))
+    app.add_middleware(_Guard, token=token, port=port, clients=tuple(clients), nonces=nonces)
     return app
 
 
@@ -598,20 +669,28 @@ def _document(app: FastAPI) -> dict[str, Any]:
     request_schema = JobRequest.model_json_schema(ref_template="#/components/schemas/{model}")
     schemas["JobRequest"] = request_schema
     components["securitySchemes"] = {
+        "signature": {
+            "type": "apiKey",
+            "in": "header",
+            "name": "X-Sashimono-Signature",
+            "description": (
+                "/v1/nonce で取った乱数を X-Sashimono-Nonce に入れ、乱数・メソッド・道・"
+                "本文の SHA-256 を合言葉で HMAC-SHA256 した 16 進を入れる"
+                "（sashimono.http_api.signing） 合言葉は送らない"
+            ),
+        },
         "bearer": {
             "type": "http",
             "scheme": "bearer",
-            "description": "設定画面の「HTTP の API」の合言葉",
-        }
+            "description": (
+                "設定画面の「HTTP の API」の合言葉 手で打つ道具のため"
+                " アプリが閉じている間に同じポートを"
+                "別のプログラムが取っていると、合言葉が渡る"
+            ),
+        },
     }
-    document["security"] = [{"bearer": []}]
+    document["security"] = [{"signature": []}, {"bearer": []}]
     return document
-
-
-def challenge_proof(token: str, nonce: str) -> str:
-    """確かめの答え SDK（``sdk/typescript/src/client.ts``）も同じ式で作って比べる"""
-    message = CHALLENGE_CONTEXT + nonce.encode("ascii")
-    return hmac.new(token.encode("utf-8"), message, hashlib.sha256).hexdigest()
 
 
 def openapi_document(service: ApiService | None = None) -> dict[str, Any]:

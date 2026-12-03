@@ -3,7 +3,7 @@
 
 import { describe, expect, it, vi } from "vitest";
 
-import { SashimonoApiError, SashimonoClient, challengeProof } from "../src/index.ts";
+import { SashimonoApiError, SashimonoClient, requestSignature } from "../src/index.ts";
 
 type Handler = (url: string, init: RequestInit) => Response | Promise<Response>;
 
@@ -14,10 +14,15 @@ interface Seen {
 
 const TOKEN = "secret-token";
 
-/** 本物の受け口と同じく、確かめ（/v1/challenge）に合言葉の HMAC で答える */
+let nonceCount = 0;
+
+/** 本物の受け口と同じく、署名の乱数（/v1/nonce）を毎回違う値で出す */
 function proved(url: string): Response | undefined {
-  const found = /\/v1\/challenge\?nonce=([^&]+)/.exec(url);
-  return found?.[1] === undefined ? undefined : json({ proof: challengeProof(TOKEN, found[1]) });
+  if (!url.endsWith("/v1/nonce")) {
+    return undefined;
+  }
+  nonceCount += 1;
+  return json({ nonce: `nonce-for-tests-${String(nonceCount).padStart(8, "0")}` });
 }
 
 function client(
@@ -85,8 +90,8 @@ const hanging: Handler = (_url, init) =>
   });
 
 describe("要求の組み方", () => {
-  it("合言葉と名乗りと JSON の本文を送る", async () => {
-    // 合言葉を送らないと 401、名乗りを送らないと許可の窓に誰の頼みかが出ない
+  it("署名と名乗りと JSON の本文を送る", async () => {
+    // 署名が無いと 401、名乗りを送らないと許可の窓に誰の頼みかが出ない
     const seen: Seen[] = [];
     const api = client(() => json({ status: "ok", value: { id: "c1" }, image: null }), seen);
     const result = await api.call("add_text", { text: "こんにちは", duration: 30 });
@@ -95,7 +100,7 @@ describe("要求の組み方", () => {
     expect(sent?.url).toBe("http://127.0.0.1:50000/v1/operations/add_text");
     expect(sent?.init.method).toBe("POST");
     const headers = sent?.init.headers as Record<string, string>;
-    expect(headers["Authorization"]).toBe("Bearer secret-token");
+    expect(headers["X-Sashimono-Signature"]).toMatch(/^[0-9a-f]{64}$/);
     expect(decodeURIComponent(headers["X-Sashimono-Client"] ?? "")).toBe("試験");
     expect(headers["X-Sashimono-Client"]).toMatch(/^[!-~]+$/);
     expect(headers["Content-Type"]).toBe("application/json");
@@ -245,62 +250,50 @@ describe("切断・時間切れ・取り消し", () => {
   });
 });
 
-describe("相手の確かめ", () => {
-  it("合言葉を知らない相手には合言葉を送らない", async () => {
-    // アプリが起動していない間に同じポートを取った別のプログラムへ、合言葉を渡さないように
+describe("合言葉の示し方", () => {
+  it("合言葉そのものは送らず、乱数と要求の中身の署名を送る", async () => {
+    // 合言葉を送ると、アプリが閉じた後に同じポートを取った別のプログラムへ渡る（確かめてから
+    // 送るまでの間に入れ替わっても渡る） 署名なら渡るのはその 1 回の要求の署名だけ
     const seen: Seen[] = [];
-    const fake = async (input: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
-      seen.push({ url: String(input), init });
-      return String(input).includes("/v1/challenge") ? json({ proof: "0".repeat(64) }) : json(INFO);
-    };
-    const api = new SashimonoClient({ token: TOKEN, port: 50000, fetch: fake as typeof fetch });
-    const error = await caught(api.info());
-    expect(error.kind).toBe("untrusted");
-    expect(seen).toHaveLength(1);
-    expect(JSON.stringify(seen[0]?.init.headers ?? {})).not.toContain(TOKEN);
+    const api = client(() => json({ status: "ok", value: null, image: null }), seen);
+    await api.call("add_text", { text: "署名" });
+    const sent = seen[0];
+    const headers = (sent?.init.headers ?? {}) as Record<string, string>;
+    const everything = JSON.stringify(seen.map((item) => [item.url, item.init.headers, item.init.body]));
+    expect(everything).not.toContain(TOKEN);
+    expect(headers["Authorization"]).toBeUndefined();
+    const nonce = headers["X-Sashimono-Nonce"] ?? "";
+    expect(nonce).toMatch(/^nonce-for-tests-/);
+    expect(headers["X-Sashimono-Signature"]).toBe(
+      requestSignature(TOKEN, nonce, "POST", "/v1/operations/add_text", String(sent?.init.body)),
+    );
   });
 
-  it("合言葉を送る要求のたびに確かめ直す", async () => {
-    // 1 度確かめた結果を使い回すと、アプリを閉じた後に同じポートを取った別のプログラムへ
-    // 次の要求で合言葉を渡す
-    let challenges = 0;
-    const fake = async (input: string | URL | Request): Promise<Response> => {
-      const url = String(input);
-      const proof = proved(url);
-      if (proof !== undefined) {
-        challenges += 1;
-        return proof;
-      }
-      return json(INFO);
-    };
-    const api = new SashimonoClient({ token: TOKEN, port: 50000, fetch: fake as typeof fetch });
+  it("要求のたびに新しい乱数で署名する", async () => {
+    // 乱数を使い回すと、受け口は 2 度目を断る（使い回された署名を通さないため）
+    const seen: Seen[] = [];
+    const api = client(() => json(INFO), seen);
     await api.info();
     await api.info();
-    expect(challenges).toBe(2);
+    const nonces = seen.map((item) => (item.init.headers as Record<string, string>)["X-Sashimono-Nonce"]);
+    expect(new Set(nonces).size).toBe(2);
   });
 
-  it("確かめの途中で入れ替わった相手には合言葉を送らない", async () => {
-    // 1 回目は本物が答え、2 回目の前にアプリが閉じて別のプログラムがポートを取った形
-    let impostor = false;
+  it("乱数を出さない相手には何も送らない", async () => {
+    // 署名の乱数を出さないのは Sashimono Edit ではない 中身の要求を送らずに断る
     const sent: string[] = [];
-    const fake = async (input: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
-      const url = String(input);
-      if (url.includes("/v1/challenge")) {
-        return impostor ? json({ proof: "0".repeat(64) }) : (proved(url) as Response);
-      }
-      sent.push(JSON.stringify(init.headers ?? {}));
-      return json(INFO);
+    const fake = async (input: string | URL | Request): Promise<Response> => {
+      sent.push(String(input));
+      return json({ detail: "別のサーバ" });
     };
     const api = new SashimonoClient({ token: TOKEN, port: 50000, fetch: fake as typeof fetch });
-    await api.info();
-    impostor = true;
     const error = await caught(api.info());
-    expect(error.kind).toBe("untrusted");
-    expect(sent).toHaveLength(1);
+    expect(error.kind).toBe("invalid_response");
+    expect(sent).toEqual(["http://127.0.0.1:50000/v1/nonce"]);
   });
 
-  it("並べた呼び出しの片方を取り消しても、もう片方は確かめて通る", async () => {
-    // 確かめを分け合うと、取り消していない呼び出しまで巻き込んで失敗させる
+  it("並べた呼び出しの片方を取り消しても、もう片方は通る", async () => {
+    // 乱数を分け合うと、取り消していない呼び出しまで巻き込んで失敗させる
     const api = client((url) =>
       url.endsWith("/v1/info") ? json(INFO) : json({ status: "ok", value: null, image: null }),
     );

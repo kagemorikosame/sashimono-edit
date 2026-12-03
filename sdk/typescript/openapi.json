@@ -74,45 +74,24 @@
         }
       }
     },
-    "/v1/challenge": {
+    "/v1/nonce": {
       "get": {
-        "summary": "Challenge",
-        "description": "本物の受け口かを確かめる 送った乱数に、合言葉を鍵にした HMAC-SHA256 を付けて返す\n\n合言葉を知らない物は答えを作れない SDK は答えが合ってから合言葉を送る",
-        "operationId": "challenge",
-        "parameters": [
-          {
-            "name": "nonce",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Nonce"
-            }
-          }
-        ],
+        "summary": "Issue Nonce",
+        "description": "署名に使う使い捨ての乱数を出す 合言葉を知らない物が取っても、署名は作れない",
+        "operationId": "issue_nonce",
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ChallengeProof"
+                  "$ref": "#/components/schemas/NonceBody"
                 }
               }
             }
           },
           "403": {
             "description": "127.0.0.1 以外・Host か Origin が違う",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "乱数の形が違う",
             "content": {
               "application/json": {
                 "schema": {
@@ -13882,20 +13861,6 @@
         "title": "ApiInfo",
         "description": "受け口の名前と版 SDK は ``api_version`` の頭の数で、呼べる版かを決める"
       },
-      "ChallengeProof": {
-        "properties": {
-          "proof": {
-            "type": "string",
-            "title": "Proof"
-          }
-        },
-        "type": "object",
-        "required": [
-          "proof"
-        ],
-        "title": "ChallengeProof",
-        "description": "本物の受け口かの答え ``proof`` は HMAC-SHA256（鍵は合言葉）の 16 進"
-      },
       "ErrorBody": {
         "properties": {
           "status": {
@@ -14021,6 +13986,20 @@
         ],
         "title": "JobBody",
         "description": "ジョブの様子 ``running`` の間は ``result`` も ``error`` も空"
+      },
+      "NonceBody": {
+        "properties": {
+          "nonce": {
+            "type": "string",
+            "title": "Nonce"
+          }
+        },
+        "type": "object",
+        "required": [
+          "nonce"
+        ],
+        "title": "NonceBody",
+        "description": "署名に使う使い捨ての乱数 1 度使うか 60 秒経つと使えない"
       },
       "OperationInfo": {
         "properties": {
@@ -14166,14 +14145,23 @@
       }
     },
     "securitySchemes": {
+      "signature": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Sashimono-Signature",
+        "description": "/v1/nonce で取った乱数を X-Sashimono-Nonce に入れ、乱数・メソッド・道・本文の SHA-256 を合言葉で HMAC-SHA256 した 16 進を入れる（sashimono.http_api.signing） 合言葉は送らない"
+      },
       "bearer": {
         "type": "http",
         "scheme": "bearer",
-        "description": "設定画面の「HTTP の API」の合言葉"
+        "description": "設定画面の「HTTP の API」の合言葉 手で打つ道具のため アプリが閉じている間に同じポートを別のプログラムが取っていると、合言葉が渡る"
       }
     }
   },
   "security": [
+    {
+      "signature": []
+    },
     {
       "bearer": []
     }

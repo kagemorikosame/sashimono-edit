@@ -90,8 +90,10 @@ def test_operation_ids_are_unique_and_do_not_shadow_operations() -> None:
 def test_the_document_says_how_to_send_the_token() -> None:
     """合言葉の書き方が仕様書に無いと、型を作った道具や人が送り方を推し量るしかない"""
     document = _document()
-    assert document["security"] == [{"bearer": []}]
-    assert document["components"]["securitySchemes"]["bearer"]["scheme"] == "bearer"
+    assert document["security"] == [{"signature": []}, {"bearer": []}]
+    schemes = document["components"]["securitySchemes"]
+    assert schemes["signature"]["name"] == "X-Sashimono-Signature"
+    assert schemes["bearer"]["scheme"] == "bearer"
     assert "JobRequest" in document["components"]["schemas"]
 
 

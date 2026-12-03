@@ -21,7 +21,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/challenge": {
+    "/v1/nonce": {
         parameters: {
             query?: never;
             header?: never;
@@ -29,12 +29,10 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Challenge
-         * @description 本物の受け口かを確かめる 送った乱数に、合言葉を鍵にした HMAC-SHA256 を付けて返す
-         *
-         *     合言葉を知らない物は答えを作れない SDK は答えが合ってから合言葉を送る
+         * Issue Nonce
+         * @description 署名に使う使い捨ての乱数を出す 合言葉を知らない物が取っても、署名は作れない
          */
-        get: operations["challenge"];
+        get: operations["issue_nonce"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1916,14 +1914,6 @@ export interface components {
             grace_seconds: number;
         };
         /**
-         * ChallengeProof
-         * @description 本物の受け口かの答え ``proof`` は HMAC-SHA256（鍵は合言葉）の 16 進
-         */
-        ChallengeProof: {
-            /** Proof */
-            proof: string;
-        };
-        /**
          * ErrorBody
          * @description 断ったときの本文 ``message`` は直し方を書いた文で、そのまま人に見せてよい
          */
@@ -1974,6 +1964,14 @@ export interface components {
             cancel_requested: boolean;
             result: components["schemas"]["OperationResult"] | null;
             error: components["schemas"]["ErrorBody"] | null;
+        };
+        /**
+         * NonceBody
+         * @description 署名に使う使い捨ての乱数 1 度使うか 60 秒経つと使えない
+         */
+        NonceBody: {
+            /** Nonce */
+            nonce: string;
         };
         /**
          * OperationInfo
@@ -2114,11 +2112,9 @@ export interface operations {
             };
         };
     };
-    challenge: {
+    issue_nonce: {
         parameters: {
-            query: {
-                nonce: string;
-            };
+            query?: never;
             header?: never;
             path?: never;
             cookie?: never;
@@ -2131,20 +2127,11 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ChallengeProof"];
+                    "application/json": components["schemas"]["NonceBody"];
                 };
             };
             /** @description 127.0.0.1 以外・Host か Origin が違う */
             403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description 乱数の形が違う */
-            422: {
                 headers: {
                     [name: string]: unknown;
                 };

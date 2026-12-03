@@ -5,7 +5,7 @@
 // 受け取った本文は型を信じずに形を確かめる（実行時の不正データ） 古い版のアプリや、同じポートで
 // 別のプログラムが答えたときに、型の上では正しい値として扱うと誤った値で先へ進む
 
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 
 import type { components, operations } from "./schema.ts";
 
@@ -20,7 +20,7 @@ export type JobState = Job["state"];
 /** 受け口そのものの道（操作ではない物） 操作の名前の一覧から外す */
 type ServiceOperation =
   | "api_info"
-  | "challenge"
+  | "issue_nonce"
   | "list_operations"
   | "submit_job"
   | "get_job"
@@ -54,9 +54,7 @@ export type ErrorKind =
   /** 答えの形が契約と違う（別のプログラムが答えた・版が合わない） */
   | "invalid_response"
   /** アプリの契約の版がこの SDK と合わない */
-  | "version"
-  /** 答えた相手が合言葉を知らない（アプリが起動していない間に、別のプログラムがポートを取っている） */
-  | "untrusted";
+  | "version";
 
 export class SashimonoApiError extends Error {
   override readonly name = "SashimonoApiError";
@@ -94,11 +92,6 @@ export interface ClientOptions {
    * 切れた合図で窓が畳まれ、答えが無駄になる
    */
   timeoutMs?: number;
-  /**
-   * 合言葉を送る前に、相手が本物の受け口か（合言葉を知っているか）を確かめる 既定は確かめる
-   * 切ると、アプリが起動していない間に同じポートを取った別のプログラムへ合言葉を渡しうる
-   */
-  verifyServer?: boolean;
   /** 差し替える fetch 試験用 */
   fetch?: typeof fetch;
 }
@@ -141,12 +134,23 @@ const JOB_STATES: ReadonlySet<string> = new Set(Object.keys(JOB_STATE_NAMES));
 const SHORT_TIMEOUT_MS = 30_000;
 /** アプリの待つ長さに足す SDK の余り（秒） 受け口の答えが届き終える分 */
 const CALL_MARGIN_SECONDS = 10;
-/** 確かめの HMAC に混ぜる名前（受け口の ``CHALLENGE_CONTEXT`` と同じ） */
-const CHALLENGE_CONTEXT = "sashimono-http-api-challenge:";
+/** 署名に混ぜる名前（受け口の ``signing.SIGNATURE_CONTEXT`` と同じ） */
+const SIGNATURE_CONTEXT = "sashimono-http-api-request-v1";
 
-/** 確かめの答え 受け口（``app.challenge_proof``）と同じ式 */
-export function challengeProof(token: string, nonce: string): string {
-  return createHmac("sha256", token).update(CHALLENGE_CONTEXT + nonce, "ascii").digest("hex");
+/**
+ * 1 つの要求の署名 受け口（``sashimono.http_api.signing.signature``）と同じ式
+ * 乱数・メソッド・道（問いの部分を含む 送ったままの形）・本文の SHA-256 を改行でつなぎ、合言葉で HMAC する
+ */
+export function requestSignature(
+  token: string,
+  nonce: string,
+  method: string,
+  target: string,
+  body: string,
+): string {
+  const digest = createHash("sha256").update(body, "utf-8").digest("hex");
+  const message = [SIGNATURE_CONTEXT, nonce, method.toUpperCase(), target, digest].join("\n");
+  return createHmac("sha256", token).update(message, "utf-8").digest("hex");
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -262,7 +266,6 @@ export class SashimonoClient {
   readonly #token: string;
   readonly #clientName: string | undefined;
   readonly #timeoutMs: number | undefined;
-  readonly #verify: boolean;
   readonly #fetch: typeof fetch;
   /** アプリが待つ長さ（秒） /v1/info で読んだ物 読むまでは分からない */
   #appWaitSeconds: number | undefined;
@@ -279,7 +282,6 @@ export class SashimonoClient {
     this.#token = options.token;
     this.#clientName = options.clientName;
     this.#timeoutMs = options.timeoutMs;
-    this.#verify = options.verifyServer ?? true;
     this.#fetch = options.fetch ?? globalThis.fetch.bind(globalThis);
   }
 
@@ -382,12 +384,12 @@ export class SashimonoClient {
     body: unknown,
     options: CallOptions,
   ): Promise<unknown> {
-    if (this.#verify) {
-      // 合言葉を送る要求のたびに確かめ直す 1 度確かめた結果を使い回すと、アプリを閉じた後に
-      // 同じポートを取った別のプログラムへ次の要求で合言葉を渡す 確かめは呼び出しごとの合図で
-      // 行うので、並べた別の呼び出しの取り消しに巻き込まれない（同じ 127.0.0.1 の 1 往復で済む）
-      await verifyOnce(this.#fetch, this.baseUrl, this.#token, options.signal);
-    }
+    // 合言葉そのものは送らず、受け口が出した使い捨ての乱数と要求の中身に署名して送る
+    // 合言葉を送ると、アプリが閉じた後に同じポートを取った別のプログラムへ渡りうる（確かめてから
+    // 送るまでの間にも入れ替わりうる） 署名なら渡るのはこの 1 回の要求の署名だけで、乱数は本物の
+    // 受け口が 1 度で消すので使い回せない 乱数は呼び出しごとに、呼び出しの取り消しの合図で取る
+    const nonce = await fetchNonce(this.#fetch, this.baseUrl, options.signal);
+    const payload = body === undefined ? "" : JSON.stringify(body);
     const timeoutMs = options.timeoutMs ?? this.#timeoutMs ?? SHORT_TIMEOUT_MS;
     const signals: AbortSignal[] = [];
     if (options.signal) {
@@ -397,7 +399,10 @@ export class SashimonoClient {
     if (timeout) {
       signals.push(timeout);
     }
-    const headers: Record<string, string> = { Authorization: `Bearer ${this.#token}` };
+    const headers: Record<string, string> = {
+      "X-Sashimono-Nonce": nonce,
+      "X-Sashimono-Signature": requestSignature(this.#token, nonce, method, path, payload),
+    };
     if (this.#clientName) {
       // 見出しは ASCII しか運べない 日本語の名乗りをそのまま入れると fetch が送る前に落ちる
       headers["X-Sashimono-Client"] = encodeURIComponent(this.#clientName);
@@ -410,7 +415,7 @@ export class SashimonoClient {
       response = await this.#fetch(`${this.baseUrl}${path}`, {
         method,
         headers,
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        ...(body === undefined ? {} : { body: payload }),
         ...(signals.length > 0 ? { signal: AbortSignal.any(signals) } : {}),
       });
     } catch (cause) {
@@ -450,19 +455,17 @@ export class SashimonoClient {
   }
 }
 
-/** 合言葉を送る前に、相手が合言葉を知っているかを確かめる（受け口の ``/v1/challenge``） */
-async function verifyOnce(
+/** 署名に使う使い捨ての乱数を受け口から取る（``GET /v1/nonce`` 合言葉は要らない） */
+async function fetchNonce(
   fetcher: typeof fetch,
   baseUrl: string,
-  token: string,
   signal: AbortSignal | undefined,
-): Promise<void> {
-  const nonce = randomBytes(24).toString("base64url");
+): Promise<string> {
   const timeout = AbortSignal.timeout(SHORT_TIMEOUT_MS);
   let response: Response;
   let text: string;
   try {
-    response = await fetcher(`${baseUrl}/v1/challenge?nonce=${nonce}`, {
+    response = await fetcher(`${baseUrl}/v1/nonce`, {
       method: "GET",
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
@@ -470,23 +473,21 @@ async function verifyOnce(
   } catch (cause) {
     throw failure(cause, signal, timeout, SHORT_TIMEOUT_MS);
   }
-  let proof: unknown;
+  let nonce: unknown;
   try {
-    proof = (JSON.parse(text) as { proof?: unknown }).proof;
+    nonce = (JSON.parse(text) as { nonce?: unknown }).nonce;
   } catch {
-    proof = undefined;
+    nonce = undefined;
   }
-  const expected = Buffer.from(challengeProof(token, nonce), "utf-8");
-  const given = Buffer.from(typeof proof === "string" ? proof : "", "utf-8");
-  if (!response.ok || given.length !== expected.length || !timingSafeEqual(given, expected)) {
+  if (!response.ok || typeof nonce !== "string" || !/^[A-Za-z0-9_-]{16,128}$/.test(nonce)) {
     throw new SashimonoApiError(
-      "untrusted",
-      `${baseUrl} で答えたのは Sashimono Edit ではないか、合言葉が違います 合言葉は送っていません` +
-        " アプリが起動していて「HTTP の API を受け付ける」が入っているか、ポートと合言葉が合っているかを" +
-        "確かめてください",
+      "invalid_response",
+      `${baseUrl} から署名の乱数を受け取れません（状態 ${response.status}） Sashimono Edit が` +
+        "答えていないか、版が合いません",
       { status: response.status },
     );
   }
+  return nonce;
 }
 
 function failure(

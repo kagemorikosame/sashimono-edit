@@ -18,6 +18,7 @@ from sashimono.ai.contract import ImageResult, Operation
 from sashimono.ai.host import ToolError
 from sashimono.ai.remote import _CALLER, Caller
 from sashimono.http_api import app as app_module
+from sashimono.http_api import signing
 from sashimono.http_api.app import create_app
 from sashimono.http_api.service import ApiService
 from tests.waiting import GUARD_SECONDS
@@ -368,16 +369,85 @@ def test_the_info_tells_how_long_the_app_waits() -> None:
     assert body["grace_seconds"] == app_module.TIMEOUT_GRACE_SECONDS
 
 
-def test_the_challenge_proves_the_token_without_asking_for_it(client: TestClient) -> None:
-    """確かめに合言葉を求めると、確かめる前に合言葉を渡すことになる 答えが合言葉に依らないと、
-    同じポートを取った別のプログラムでも答えられる
+def _signed(
+    client: TestClient,
+    method: str,
+    path: str,
+    body: bytes = b"",
+    *,
+    token: str = TOKEN,
+    nonce: str | None = None,
+    sign_path: str | None = None,
+    sign_body: bytes | None = None,
+) -> Any:
+    """SDK と同じく、受け口の乱数と要求の中身に署名して送る 合言葉は送らない"""
+    if nonce is None:
+        nonce = client.get("/v1/nonce").json()["nonce"]
+    assert nonce is not None
+    value = signing.signature(
+        token, nonce, method, sign_path or path, body if sign_body is None else sign_body
+    )
+    headers = {"X-Sashimono-Nonce": nonce, "X-Sashimono-Signature": value}
+    if body:
+        headers["Content-Type"] = "application/json"
+    return client.request(method, path, headers=headers, content=body)
+
+
+def test_a_signed_request_passes_without_the_token(client: TestClient) -> None:
+    """合言葉を送る形だけだと、アプリが閉じている間に同じポートを取った別のプログラムへ合言葉が渡る
+    署名なら合言葉は線に乗らない
     """
-    nonce = "n" * 24
-    response = client.get(f"/v1/challenge?nonce={nonce}")
-    assert response.status_code == 200
-    assert response.json()["proof"] == app_module.challenge_proof(TOKEN, nonce)
-    assert response.json()["proof"] != app_module.challenge_proof("other-token", nonce)
-    assert client.get("/v1/challenge?nonce=short").status_code == 422
-    # 確かめの道も 1〜3 の守りは通す（ブラウザのページからは答えない）
-    browser = client.get(f"/v1/challenge?nonce={nonce}", headers={"Origin": "https://x.example"})
-    assert browser.status_code == 403
+    body = b'{"text": "x"}'
+    response = _signed(client, "POST", "/v1/operations/add_text", body)
+    assert response.status_code == 200, response.json()
+    assert response.json()["value"] == {"name": "add_text", "arguments": {"text": "x"}}
+    assert _signed(client, "GET", "/v1/info").status_code == 200
+
+
+def test_a_nonce_works_only_once(client: TestClient) -> None:
+    """乱数を使い回せると、1 度見た署名を何度でも送り直せる"""
+    nonce = client.get("/v1/nonce").json()["nonce"]
+    assert _signed(client, "GET", "/v1/info", nonce=nonce).status_code == 200
+    again = _signed(client, "GET", "/v1/info", nonce=nonce)
+    assert again.status_code == 401
+    # 受け口が出していない乱数も通さない（別のプログラムが集めた署名を持ち込めない）
+    assert _signed(client, "GET", "/v1/info", nonce="made-up-nonce-0000000000").status_code == 401
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"sign_body": b'{"text": "y"}'},
+        {"sign_path": "/v1/operations/delete_clip"},
+        {"token": "other-token"},
+    ],
+)
+def test_a_signature_for_other_contents_is_refused(
+    client: TestClient, change: dict[str, Any]
+) -> None:
+    """署名が中身に結び付いていないと、見た署名で別の操作や別の本文を通せる"""
+    response = _signed(client, "POST", "/v1/operations/add_text", b'{"text": "x"}', **change)
+    assert response.status_code == 401
+
+
+def test_the_nonce_needs_no_token_but_keeps_the_other_guards(client: TestClient) -> None:
+    """乱数に合言葉を求めると、署名の前に合言葉を渡すことになる ほかの守りまで外すと、ブラウザの
+    ページから乱数を集められる
+    """
+    first = client.get("/v1/nonce")
+    second = client.get("/v1/nonce")
+    assert first.status_code == second.status_code == 200
+    assert first.json()["nonce"] != second.json()["nonce"]
+    assert client.get("/v1/nonce", headers={"Origin": "https://x.example"}).status_code == 403
+
+
+def test_old_nonces_expire_and_the_book_stays_small() -> None:
+    """乱数を期限なく覚えると、取り続けるだけで記憶を使い切り、古い署名も通る"""
+    now = [0.0]
+    book = signing.NonceBook(clock=lambda: now[0])
+    old = book.issue()
+    now[0] = signing.NONCE_SECONDS + 1
+    assert book.consume(old) is False
+    kept = [book.issue() for _ in range(signing.MAX_NONCES + 5)]
+    assert book.consume(kept[0]) is False
+    assert book.consume(kept[-1]) is True

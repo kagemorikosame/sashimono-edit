@@ -3,8 +3,8 @@ export {
   SUPPORTED_API_MAJOR,
   SashimonoApiError,
   SashimonoClient,
-  challengeProof,
   majorOf,
+  requestSignature,
 } from "./client.ts";
 export type {
   ApiInfo,
