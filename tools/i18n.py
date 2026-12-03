@@ -309,6 +309,9 @@ def check(paths: Sequence[Path], *, detail: bool) -> int:
     else:
         packs, broken = bundled_packs()
         strict = True
+        if not packs and not broken:
+            # 本体の表が 1 つも無いと、下の「全部きれいか」が空で真になり、表を消しても通る
+            broken.append(f"{LOCALES}: 本体の言語の表が 1 つも無い")
     counts = [count(pack, source) for pack in packs]
     lines = report(counts, source, detail=detail)
     print("\n".join(lines))

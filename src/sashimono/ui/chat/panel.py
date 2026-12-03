@@ -80,6 +80,7 @@ from sashimono.ai.session import (
     system_prompt,
 )
 from sashimono.core.commands import Author
+from sashimono.core.i18n import tr
 from sashimono.core.material_library import file_id
 from sashimono.core.model import MediaItem
 from sashimono.ui.chat.direction_box import DirectionPlanBox
@@ -464,11 +465,11 @@ class ChatPanel(QWidget):
         # 今どのモデルで話しているかが、いつも見えるように欄の一番上へ置く
         self._model = QComboBox(self)
         for model in MODELS:
-            self._model.addItem(model.label, model.id)
+            self._model.addItem(tr(model.label), model.id)
         self._model.setToolTip("「既定」は Claude Code がアカウントに合わせて選ぶモデル")
         self._effort = QComboBox(self)
         for effort in EFFORTS:
-            self._effort.addItem(effort.label, effort.value)
+            self._effort.addItem(tr(effort.label), effort.value)
         self._effort.setToolTip(
             "考える深さ 高くするほどよく考えてから答える代わりに、遅く、使う量も増える"
         )

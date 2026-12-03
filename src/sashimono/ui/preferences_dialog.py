@@ -1421,9 +1421,9 @@ class PreferencesDialog(QDialog):
 
         self._scripts_move = QComboBox(self)
         for value, text in (
-            (SCRIPTS_MOVE_AUTO, tr("起動したときに自動で移す")),
-            (SCRIPTS_MOVE_ASK, tr("移すかを尋ねる（同じ物は 1 度だけ）")),
-            (SCRIPTS_MOVE_OFF, tr("何もしない")),
+            (SCRIPTS_MOVE_AUTO, tr_later("起動したときに自動で移す")),
+            (SCRIPTS_MOVE_ASK, tr_later("移すかを尋ねる（同じ物は 1 度だけ）")),
+            (SCRIPTS_MOVE_OFF, tr_later("何もしない")),
         ):
             self._scripts_move.addItem(tr(text), value)
         self._scripts_move.setCurrentIndex(
@@ -1598,13 +1598,21 @@ class PreferencesDialog(QDialog):
 
         self._ai_external_wait = QComboBox(self)
         for seconds in EXTERNAL_WAIT_CHOICES:
-            name = (
-                tr("{minutes} 分", minutes=seconds // 60)
-                if seconds >= 60 and seconds % 60 == 0
-                else tr("{seconds} 秒", seconds=seconds)
-            )
-            if seconds == DEFAULT_EXTERNAL_WAIT:
-                name += tr("（既定）")
+            # 既定の印は文ごと分ける 後ろに足すと、語順の違う言語で印の位置を直せない
+            default = seconds == DEFAULT_EXTERNAL_WAIT
+            if seconds >= 60 and seconds % 60 == 0:
+                minutes = seconds // 60
+                name = (
+                    tr("{minutes} 分（既定）", minutes=minutes)
+                    if default
+                    else tr("{minutes} 分", minutes=minutes)
+                )
+            else:
+                name = (
+                    tr("{seconds} 秒（既定）", seconds=seconds)
+                    if default
+                    else tr("{seconds} 秒", seconds=seconds)
+                )
             self._ai_external_wait.addItem(name, seconds)
         self._ai_external_wait.setCurrentIndex(
             max(0, self._ai_external_wait.findData(preferences.ai_external_wait_seconds))
@@ -1859,19 +1867,20 @@ class PreferencesDialog(QDialog):
             self._scene_threads.addItem(tr(label), threads)
         self._select(self._scene_threads, preferences.scene_threads)
         self._scene_threads.setToolTip(
+            # 測った値の並びだけを埋める 文を前後に分けると、語順の違う言語で直せない
             tr(
                 "場面を調べるときに、動画のデコードに使うスレッドの数 多いほど早く終わるが、"
                 "その間は編集と再生に回る CPU が減る 4K 30fps の 154 秒の動画での実測は "
+                "{measured}（論理 20 コアの機械） 次に調べる素材から効く",
+                measured=" ／ ".join(
+                    tr(
+                        "{label} {seconds:g} 秒",
+                        label=tr(label).split("（")[0].split(" (")[0],
+                        seconds=MEASURED_SCENE_SECONDS[threads],
+                    )
+                    for label, threads in SCENE_THREADS
+                ),
             )
-            + " ／ ".join(
-                tr(
-                    "{label} {seconds:g} 秒",
-                    label=tr(label).split("（")[0].split(" (")[0],
-                    seconds=MEASURED_SCENE_SECONDS[threads],
-                )
-                for label, threads in SCENE_THREADS
-            )
-            + tr("（論理 20 コアの機械） 次に調べる素材から効く")
         )
         form.addRow(tr("場面を調べるのに使う CPU"), self._scene_threads)
         self._add_screen_rows(form, preferences)
@@ -2682,9 +2691,9 @@ class PreferencesDialog(QDialog):
         fill()
         buttons = QHBoxLayout()
         for text, slot in (
-            (tr("フォルダを登録…"), register),
-            (tr("外す"), remove),
-            (tr("分類を変える…"), recategorize),
+            (tr_later("フォルダを登録…"), register),
+            (tr_later("外す"), remove),
+            (tr_later("分類を変える…"), recategorize),
         ):
             button = QPushButton(tr(text), self)
             button.clicked.connect(slot)
@@ -3289,10 +3298,12 @@ class PreferencesDialog(QDialog):
         form.addRow(tr("AI の上限に当たったとき"), self._limit_action)
         self._image_edge = QComboBox(self)
         for edge in IMAGE_EDGES:
-            label = tr("{edge} 画素", edge=edge) + (
-                tr("（既定）") if edge == max(IMAGE_EDGES) else ""
+            label = (
+                tr("{edge} 画素（既定）", edge=edge)
+                if edge == max(IMAGE_EDGES)
+                else tr("{edge} 画素", edge=edge)
             )
-            self._image_edge.addItem(tr(label), edge)
+            self._image_edge.addItem(label, edge)
         self._select(self._image_edge, preferences.ai_image_edge)
         self._image_edge.setToolTip(
             tr(

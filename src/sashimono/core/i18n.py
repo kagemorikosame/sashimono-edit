@@ -746,6 +746,10 @@ def _fits(source: str, translated: str) -> bool:
 
     元の文に埋め込みが無いのに ``{{`` ``}}`` を書いた訳も外す 値を渡さない文言は埋めずに
     そのまま出すので、波括弧が 2 つずつ画面に出る
+
+    元の文に無い ``<`` を書いた訳も外す 補足（setToolTip）などは文字の飾り（HTML）として読まれ、
+    ``<img src="//host/share/a.png">`` のような訳で、補足を出すたびに共有の場所の画像を
+    読みに行ける 元の文に ``<`` がある文言（本体が飾りを使う所）は本体の訳と同じに扱う
     """
     try:
         wanted = field_names(source)
@@ -755,6 +759,8 @@ def _fits(source: str, translated: str) -> bool:
     except RecursionError:
         return False
     if used is None or not _specs_are_small(source, translated):
+        return False
+    if "<" in translated and "<" not in source:
         return False
     if not wanted:
         if ("{{" in translated or "}}" in translated) and "{{" not in source:
