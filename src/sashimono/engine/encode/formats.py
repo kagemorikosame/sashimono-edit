@@ -14,6 +14,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from sashimono.core.i18n import tr_later
+
 __all__ = [
     "AUDIO_KBPS_CHOICES",
     "CHAPTER_SUFFIXES",
@@ -52,7 +54,7 @@ class ExportFormat:
 
     #: 設定と AI に渡す名前（拡張子から点を除いた物）
     key: str
-    #: 窓に出す名前
+    #: 窓に出す名前 日本語を含む物は ``tr_later`` で印を付け、窓が出すときに ``tr`` を通す
     label: str
     #: 名前の終わり 入れ物はこれで FFmpeg が選ぶ
     suffix: str
@@ -82,10 +84,10 @@ FORMATS = (
     ExportFormat("mov", "MOV", ".mov", VIDEO_STANDARD, "aac"),
     ExportFormat("mkv", "MKV", ".mkv", VIDEO_STANDARD, "aac"),
     ExportFormat("webm", "WebM", ".webm", VIDEO_WEB, "libopus"),
-    ExportFormat("wav", "WAV（音声だけ）", ".wav", "", "pcm_s16le"),
-    ExportFormat("mp3", "MP3（音声だけ）", ".mp3", "", "libmp3lame", audio_quality=True),
-    ExportFormat("m4a", "M4A（音声だけ）", ".m4a", "", "aac", audio_quality=True),
-    ExportFormat("flac", "FLAC（音声だけ）", ".flac", "", "flac"),
+    ExportFormat("wav", tr_later("WAV（音声だけ）"), ".wav", "", "pcm_s16le"),
+    ExportFormat("mp3", tr_later("MP3（音声だけ）"), ".mp3", "", "libmp3lame", audio_quality=True),
+    ExportFormat("m4a", tr_later("M4A（音声だけ）"), ".m4a", "", "aac", audio_quality=True),
+    ExportFormat("flac", tr_later("FLAC（音声だけ）"), ".flac", "", "flac"),
 )
 
 #: 形式の名前の一覧 設定の値と AI の引数を確かめる

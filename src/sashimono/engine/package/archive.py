@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import IO, Any, BinaryIO
 
 from sashimono import __version__
+from sashimono.core.i18n import tr_later
 from sashimono.core.io.aliases import reserved_name
 from sashimono.core.io.archive_errors import ARCHIVE_ERRORS
 from sashimono.core.io.atomic import Expected, fill_atomic
@@ -95,8 +96,8 @@ PACKAGE_FORMAT = "sashimono-package"
 PACKAGE_VERSION = 2
 #: 読むのに要る版の下限（今の形を読むのに要るのは 1）
 PACKAGE_MINIMUM = 1
-#: 素材の権利の断り 書き出しの窓と AI の確かめの箱の両方に出す
-RIGHTS_NOTE = (
+#: 素材の権利の断り 書き出しの窓と AI の確かめの箱の両方に出す 窓は出す所で ``tr`` を通す
+RIGHTS_NOTE = tr_later(
     "素材をそのまま入れます 渡す相手に素材を使わせてよいか（権利）は、持ち出す人が確かめてください"
 )
 #: 目録の名前

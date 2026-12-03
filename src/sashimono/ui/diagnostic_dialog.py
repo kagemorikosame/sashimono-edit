@@ -26,15 +26,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from sashimono.core.i18n import tr
+from sashimono.core.i18n import tr, tr_later
 from sashimono.core.io.atomic import write_atomic
 from sashimono.diagnostic_report import suggested_name
 from sashimono.ui import system_clipboard
 
 __all__ = ["DiagnosticDialog", "ReportFolderField", "default_report_folder", "report_folder"]
 
-#: 窓の頭に出す説明
-EXPLANATION = (
+#: 窓の頭に出す説明 出す所で ``tr`` を通す
+EXPLANATION = tr_later(
     "不具合を調べるための情報です 自動では送りません\n"
     "開いている作品の素材の名前と字幕・ファイルの場所・利用者名・API の鍵などは伏せてあります"
     " 読んで、ほかにも出したくない所があれば消してから保存してください\n"
@@ -105,7 +105,7 @@ class DiagnosticDialog(QDialog):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("診断情報")
+        self.setWindowTitle(tr("診断情報"))
         self.setObjectName("diagnosticDialog")
         self._folder = folder
         self._open_report = open_report
@@ -113,7 +113,7 @@ class DiagnosticDialog(QDialog):
         self.saved_path: Path | None = None
 
         layout = QVBoxLayout(self)
-        note = QLabel(EXPLANATION, self)
+        note = QLabel(tr(EXPLANATION), self)
         note.setWordWrap(True)
         layout.addWidget(note)
         self.text = QPlainTextEdit(text, self)
@@ -123,16 +123,16 @@ class DiagnosticDialog(QDialog):
         layout.addWidget(self.text, 1)
 
         buttons = QHBoxLayout()
-        save = QPushButton("ファイルに保存…", self)
+        save = QPushButton(tr("ファイルに保存…"), self)
         save.setDefault(True)
         save.clicked.connect(self._choose_and_save)
-        copy = QPushButton("写す", self)
-        copy.setToolTip("報告の書き込みへ直に貼るときに使う 写すのはこの窓の今の中身")
+        copy = QPushButton(tr("写す"), self)
+        copy.setToolTip(tr("報告の書き込みへ直に貼るときに使う 写すのはこの窓の今の中身"))
         copy.clicked.connect(self._copy)
-        page = QPushButton("報告の窓口を開く", self)
+        page = QPushButton(tr("報告の窓口を開く"), self)
         page.setEnabled(open_report is not None)
         page.clicked.connect(self._open)
-        close = QPushButton("閉じる（保存しない）", self)
+        close = QPushButton(tr("閉じる（保存しない）"), self)
         close.clicked.connect(self.reject)
         for button in (save, copy, page):
             buttons.addWidget(button)
@@ -153,7 +153,9 @@ class DiagnosticDialog(QDialog):
         try:
             write_atomic(path, self.current_text())
         except (OSError, UnicodeError) as exc:
-            QMessageBox.warning(self, "診断情報", f"保存できませんでした\n{exc}")
+            QMessageBox.warning(
+                self, tr("診断情報"), tr("保存できませんでした\n{error}", error=exc)
+            )
             return False
         self.saved_path = path
         return True
@@ -161,7 +163,7 @@ class DiagnosticDialog(QDialog):
     def _choose_and_save(self) -> None:
         start = report_folder(self._folder) / suggested_name()
         chosen, _filter = QFileDialog.getSaveFileName(
-            self, "診断情報を保存", str(start), "テキスト (*.txt)"
+            self, tr("診断情報を保存"), str(start), tr("テキスト (*.txt)")
         )
         if chosen and self.save_to(Path(chosen)):
             self.accept()
