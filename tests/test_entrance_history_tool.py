@@ -420,3 +420,43 @@ class TestWhereItLives:
 
         assert REPOSITORY_URL.endswith("/" + tool.repository_name())
         assert tool.repository_name().count("/") == 1
+
+
+class TestHeld:
+    def test_a_second_writer_waits_until_the_first_lets_go(
+        self, tool: ModuleType, tmp_path: Path
+    ) -> None:
+        """読み直しから書き終わりまで、別の record は待たされる
+
+        待たせないと、2 つの record が同じ古い記録を読み直し、後に書いた方が先の日を消す
+        """
+        import threading
+        import time
+
+        order: list[str] = []
+        entered = threading.Event()
+
+        def second() -> None:
+            entered.wait(5)
+            with tool.held(tmp_path):
+                order.append("second")
+
+        thread = threading.Thread(target=second)
+        thread.start()
+        with tool.held(tmp_path):
+            entered.set()
+            time.sleep(0.3)
+            order.append("first")
+        thread.join(15)
+        assert order == ["first", "second"]
+
+    def test_the_lock_is_free_again_after_use(self, tool: ModuleType, tmp_path: Path) -> None:
+        """使い終えた鍵は外れていて、次の record がすぐ取れる
+
+        外し忘れると、次の週に打った record が 10 秒待って止まる
+        """
+        with tool.held(tmp_path):
+            pass
+        with tool.held(tmp_path):
+            pass
+        assert (tmp_path / tool.LOCK_NAME).exists()

@@ -33,7 +33,8 @@ import os
 import re
 import subprocess
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -349,6 +350,59 @@ def table(rows: list[dict[str, str]]) -> str:
     return "\n".join(lines)
 
 
+#: 書く間だけ持つ鍵のファイル 記録の隣に置く
+LOCK_NAME = "history.lock"
+
+
+@contextmanager
+def held(folder: Path) -> Iterator[None]:
+    """記録を読み直して書く間だけ、ほかの record を待たせる
+
+    鍵は OS のファイルの鍵で持つ 止まった実行の鍵はプロセスが終わると OS が外すので、
+    ファイルの有無で鍵を表す作りと違い、鍵が残って次の週に打てなくなることが無い
+    待っても取れなければ（別の record が 10 秒より長く書いている）HistoryError で止める
+    """
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / LOCK_NAME).open("a+b") as handle:
+        try:
+            _lock(handle.fileno())
+        except OSError as exc:
+            raise HistoryError(
+                f"ほかの record が記録を書いている途中で、待っても終わらなかった（{exc}）"
+                " 少し待ってから打ち直す"
+            ) from exc
+        try:
+            yield
+        finally:
+            _unlock(handle.fileno())
+
+
+def _lock(fileno: int) -> None:
+    if sys.platform == "win32":
+        import msvcrt
+
+        # 頭の 1 バイトに鍵を掛ける LK_LOCK は取れるまで 1 秒おきに 10 回試し、
+        # 取れなければ OSError を投げる
+        os.lseek(fileno, 0, os.SEEK_SET)
+        msvcrt.locking(fileno, msvcrt.LK_LOCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(fileno, fcntl.LOCK_EX)
+
+
+def _unlock(fileno: int) -> None:
+    if sys.platform == "win32":
+        import msvcrt
+
+        os.lseek(fileno, 0, os.SEEK_SET)
+        msvcrt.locking(fileno, msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(fileno, fcntl.LOCK_UN)
+
+
 def record(
     folder: Path,
     *,
@@ -370,16 +424,16 @@ def record(
     # 同じ日のまとめを 2 つに割らない
     day = taken.astimezone(datetime.UTC).date().isoformat()
     try:
-        # 書く直前に読み直して足す 取っている間に別の record が書いた日を、読んだ時の記録で
-        # 上書きして消さない（取りに行く間の数秒が重なりうる 鍵は持たない 止まった実行が鍵を
-        # 残すと、次の週に打てなくなる）
-        history = read_history(path, name)
+        # 書く直前に鍵を取って読み直し、足して書き終わるまで離さない 取っている間に別の
+        # record が書いた日を、読んだ時の記録で上書きして消さない 鍵は取りに行く間（数秒）は
+        # 持たず、読み直しから書き終わりまでの短い間だけ持つ
+        with held(folder):
+            history = read_history(path, name)
+            added, replaced = merge(history, fetched, day)
+            write_atomic(path, json.dumps(history, ensure_ascii=False, indent=2) + "\n")
     except HistoryError as exc:
         print(f"[止めた] {exc}")
         return 1
-    added, replaced = merge(history, fetched, day)
-    folder.mkdir(parents=True, exist_ok=True)
-    write_atomic(path, json.dumps(history, ensure_ascii=False, indent=2) + "\n")
     snapshot = fetched["snapshot"]
     note = "（同じ日のまとめを置き換えた）" if replaced else ""
     print(f"{day} の値を足した{note}: 新しい日 {added} 日 記録は {len(history['daily'])} 日分")
