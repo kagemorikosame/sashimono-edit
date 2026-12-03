@@ -12,7 +12,6 @@
     "再生ヘッドの吸い付き（目盛りで動かすとき 掴んだ後に Shift で一時的に外す）: {state} 押すと切り替わる\n入のときは、目盛りで再生ヘッドを動かすと、近くのクリップの端・キーフレーム・書き出し範囲の端へ吸い付く（吸い付く先は〔表示〕→〔設定…〕で選ぶ）\nShift を押してから目盛りを押すと、書き出し範囲の指定になる\n〔磁石〕とは別に入り切りする": "Playhead snapping (when dragging on the ruler; hold Shift after grabbing to turn it off temporarily): {state}. Click to toggle.\nWhen on, dragging the playhead on the ruler snaps it to nearby clip edges, keyframes and export range edges (choose the targets in [View] → [Settings…]).\nPressing Shift before clicking the ruler sets the export range instead.\nToggled separately from [Snapping].",
     "切": "Off",
     "削除": "Delete",
-    "名前": "Rename",
     "新規": "New",
     "磁石（吸着）": "Snapping",
     "磁石（吸着）: {state} 押すと切り替わる\n入のときは、クリップを動かす・伸び縮みさせる・置くときに、ほかのクリップの端・再生位置・キーフレーム・書き出し範囲の端へ吸い付く\n動かしている途中で Shift を押している間は一時的に吸い付かない\n目盛りで再生ヘッドを動かすときは、隣の再生ヘッドの吸い付きのボタンに従う": "Snapping: {state}. Click to toggle.\nWhen on, moving, trimming or placing clips snaps to other clips' edges, the playhead, keyframes and export range edges.\nSnapping is off while you hold Shift during a drag.\nDragging the playhead on the ruler follows the playhead snapping button next to this one.",
@@ -103,7 +102,7 @@
     "ノイズを自動で減らす…{count}": "Reduce noise automatically…{count}",
     "レイヤーを 1 本足す": "add one layer",
     "ロックしたトラックのクリップなので伸び縮みできません ロックを外してください": "This clip is on a locked track and can't be trimmed. Unlock the track.",
-    "再生ヘッドで分割": "Split at playhead",
+    "再生ヘッドで分割": "Split at Playhead",
     "切り取り": "Cut",
     "切り取り{count}": "Cut{count}",
     "削除{count}": "Delete{count}",
@@ -114,7 +113,7 @@
     "映像・音声・エフェクト": "video, audio or effect",
     "書き出し範囲は指定されていません": "No export range is set",
     "色を自動で整える…{count}": "Auto color correct…{count}",
-    "貼り付け（再生ヘッドの位置）": "Paste (at playhead)",
+    "貼り付け（再生ヘッドの位置）": "Paste at Playhead",
     "速度を変える…{count}": "Change speed…{count}",
     "選んだクリップのトラックは Shift+M でミュート、Shift+S でソロ、Shift+L でロック": "Press Shift+M to mute, Shift+S to solo, or Shift+L to lock the selected clip's track",
     "選んだクリップのトラックはロックされています": "The selected clip's track is locked",
@@ -134,11 +133,12 @@
     "一時停止": "Pause",
     "先頭へ": "Go to start",
     "先頭へ (Home)": "Go to start (Home)",
-    "再生": "Play",
     "再生 / 停止 (Space)": "Play / Stop (Space)",
     "再生品質": "Playback quality",
     "再生品質 下げるとプレビューだけ軽くなる 書き出しは変わらない": "Playback quality. Lowering it lightens only the preview; export is not affected.",
     "末尾へ": "Go to end",
-    "末尾へ (End)": "Go to end (End)"
+    "末尾へ (End)": "Go to end (End)",
+    "再生を始める": "Play",
+    "名前…": "Rename…"
   }
 }

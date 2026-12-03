@@ -96,7 +96,7 @@ class SceneBar(QWidget):
             tr("新規"), tr("空のシーンを作って開く"), self.add_requested
         )
         self._rename_button = self._button(
-            tr("名前"), tr("開いているシーンの名前を変える"), self.rename_requested
+            tr("名前…"), tr("開いているシーンの名前を変える"), self.rename_requested
         )
         self._remove_button = self._button(
             tr("削除"),

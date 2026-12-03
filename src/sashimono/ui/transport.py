@@ -39,7 +39,9 @@ class TransportBar(QWidget):
 
         self._to_start = _tool_button("to_start", tr("先頭へ (Home)"), tr("先頭へ"))
         self._back = _tool_button("back", tr("1 フレーム戻る (←)"), tr("1 フレーム戻る"))
-        self._play = _tool_button("play", tr("再生 / 停止 (Space)"), tr("再生"))
+        # 読み上げの名前は「再生」にしない 同じ鍵がメニューの〔再生〕（英語で Playback）と当たり、
+        # 釦の名前に動詞の Play を付けられなくなる 画面には出ないので日本語の言い回しを変えた
+        self._play = _tool_button("play", tr("再生 / 停止 (Space)"), tr("再生を始める"))
         self._forward = _tool_button("forward", tr("1 フレーム進む (→)"), tr("1 フレーム進む"))
         self._to_end = _tool_button("to_end", tr("末尾へ (End)"), tr("末尾へ"))
         self._play_icon = transport_icon("play")
@@ -149,7 +151,7 @@ class TransportBar(QWidget):
     def set_playing(self, playing: bool) -> None:
         self._playing = playing
         self._play.setIcon(self._pause_icon if playing else self._play_icon)
-        self._play.setAccessibleName(tr("一時停止") if playing else tr("再生"))
+        self._play.setAccessibleName(tr("一時停止") if playing else tr("再生を始める"))
 
     def _redraw_icons(self) -> None:
         self._play_icon = transport_icon("play")
