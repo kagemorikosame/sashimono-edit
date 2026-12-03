@@ -143,6 +143,12 @@ class FakeGitHub:
     files: dict[str, bytes] = field(default_factory=dict)
     #: ソースのリリース（``sources-<版>``）が下書きか None なら無い
     sources_draft: bool | None = True
+    #: ソースのリリースの下書きが指す commit（``--target``） 空ならタグの commit
+    sources_target: str = ""
+    #: ``gh release view`` が落ちたときの標準エラー 空なら「release not found」
+    view_error: str = ""
+    #: ソースのリリースを見るのを断る回数（通信が一時的に落ちた形）
+    sources_view_failures: int = 0
     sources_files: dict[str, bytes] = field(default_factory=dict)
     calls: list[list[str]] = field(default_factory=list)
     writes: list[list[str]] = field(default_factory=list)
@@ -178,7 +184,11 @@ class FakeGitHub:
         args = list(arguments)
         self.calls.append(args)
         out, code = self.answer(args)
-        return subprocess.CompletedProcess(args, code, out, "" if code == 0 else "偽物の失敗")
+        error = "" if code == 0 else "偽物の失敗"
+        if code != 0 and args[:3] == ["gh", "release", "view"]:
+            # 本物の gh は無いリリースにこう返す 道具はこれだけを「無い」と見る
+            error = self.view_error or "release not found"
+        return subprocess.CompletedProcess(args, code, out, error)
 
     def answer(self, args: list[str]) -> tuple[str, int]:
         match args:
@@ -236,9 +246,9 @@ class FakeGitHub:
                     "url": "https://example.invalid/rerun",
                 }
                 return json.dumps(view), 0
-            case ["gh", "release", "delete-asset", _, name, "-y"]:
+            case ["gh", "release", "delete-asset", tag, name, "-y"]:
                 self.writes.append(args)
-                self.files.pop(name, None)
+                (self.sources_files if tag == SOURCES_TAG else self.files).pop(name, None)
                 return "", 0
             case ["gh", "release", "view", "beta"]:
                 return "", 0 if self.beta_release else 1
@@ -254,10 +264,16 @@ class FakeGitHub:
                 }
                 return json.dumps(info), 0
             case ["gh", "release", "view", tag, *_] if tag == SOURCES_TAG:
+                if self.sources_view_failures > 0:
+                    self.sources_view_failures -= 1
+                    self.view_error = "Get https://api.github.com/...: connection reset"
+                    return "", 1
+                self.view_error = ""
                 if self.sources_draft is None:
                     return "", 1
                 info = {
                     "isDraft": self.sources_draft,
+                    "targetCommitish": self.sources_target or self.remote_tag or self.head,
                     "isPrerelease": True,
                     "assets": [_asset(name, data) for name, data in self.sources_files.items()],
                     "url": "https://example.invalid/sources",
@@ -267,6 +283,7 @@ class FakeGitHub:
                 self.writes.append(args)
                 self.sources_draft = True
                 self.sources_files = {}
+                self.sources_target = args[args.index("--target") + 1]
                 return "", 0
             case ["gh", "release", "download", tag, "--pattern", name, "--output", "-"]:
                 held = self.sources_files if tag == SOURCES_TAG else self.assets_now()
@@ -345,6 +362,10 @@ class World:
     detect: list[bool] = field(default_factory=list)
     #: 前に公開した版の部品の一覧 None なら読めない（初めて一覧を添付する版）
     previous: bytes | None = None
+    #: 展開した zip の部品から決まる、添付するはずのソースの名前
+    expected: list[str] = field(default_factory=lambda: list(BODIES))
+    #: collect_sources.py が集める物（本体・一覧・索引）
+    gathered: dict[str, bytes] = field(default_factory=lambda: dict(SOURCES))
 
     def ask(self, prompt: str) -> str:
         return self.answers.pop(0) if self.answers else ""
@@ -381,7 +402,7 @@ class World:
         self.collected.append(dist)
         folder = dist / "sources"
         folder.mkdir(parents=True, exist_ok=True)
-        for name, data in SOURCES.items():
+        for name, data in self.gathered.items():
             (folder / name).write_bytes(data)
         return 0
 
@@ -419,6 +440,8 @@ class World:
             "bill": lambda archive: _bill(archive.read_bytes()),
             # 本物の公開版の一覧は読みに行かない
             "previous_bill": self.previous_bill,
+            # 展開した偽の zip は本物の部品を持たない 偽のソース一式と同じ名前を返す
+            "expected_sources": lambda _extracted: list(self.expected),
         }
         code: int = tool.main(argv, **{**parts, **overrides})
         return code
@@ -917,6 +940,114 @@ class TestTheDraft:
         assert world.github.writes == []
 
 
+class TestAStaleSourcesRelease:
+    """版のリリースを作り直したときに残る、前の commit・前の部品のソースのリリース"""
+
+    def test_a_draft_for_another_commit_stops(
+        self, tool: ModuleType, world: World, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """タグを直した commit に打ち直すと、前の commit を指す下書きがソースの揃ったまま残る
+
+        飛ばして公開すると sources-<版> のタグが出していない commit に打たれる
+        """
+        world.github.sources_target = OLD
+        world.answers = ["y", "y"]
+        assert world.main(tool) == 1
+        out = capsys.readouterr().out
+        assert f"でなく {OLD[:7]} を指す" in out
+        assert f"gh release delete {SOURCES_TAG} -y" in out
+        assert not world.published and world.smoked == []
+        assert not any(a[:4] == ["gh", "release", "edit", SOURCES_TAG] for a in world.github.writes)
+
+    def test_a_dry_run_reports_the_other_commit(
+        self, tool: ModuleType, world: World, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        # dry-run で黙ると、本番を打つまで前の下書きの残りに気付けない
+        world.github.sources_target = OLD
+        assert world.main(tool, "--dry-run") == 1
+        assert f"[NG] ソースのリリース {SOURCES_TAG} の下書きが" in capsys.readouterr().out
+        assert world.github.writes == []
+
+    def test_sources_of_other_parts_are_gathered_again(
+        self, tool: ModuleType, world: World, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """前の zip（Qt の版が違う）の索引が揃っていても、今の zip の部品と合わなければ集め直す
+
+        「全部ある」で飛ばすと、配る zip と違う版の Qt のソースを公開する 前の版の tarball も
+        外す 残すと、どれが対応するソースかが分からない
+        """
+        new_qt = "qtbase-everywhere-src-6.12.0.tar.xz"
+        bodies = {"ffmpeg-8.1.2.tar.xz": BODIES["ffmpeg-8.1.2.tar.xz"], new_qt: b"new qt " * 10}
+        world.expected = list(bodies)
+        world.gathered = _sources(bodies)
+        world.answers = ["y", "n"]
+        assert world.main(tool) == 0
+        out = capsys.readouterr().out
+        assert f"今の zip の部品と合わない 足りない {new_qt}" in out
+        assert len(world.collected) == 1
+        assert sorted(world.github.sources_files) == sorted(_sources(bodies))
+        assert "qtbase-everywhere-src-6.11.2.tar.xz" not in world.github.sources_files
+        assert [
+            a[4]
+            for a in world.github.writes
+            if a[:4] == ["gh", "release", "delete-asset", SOURCES_TAG]
+        ] == ["qtbase-everywhere-src-6.11.2.tar.xz"]
+
+    def test_a_dropped_connection_is_not_taken_as_missing(
+        self, tool: ModuleType, world: World, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """通信が一時的に落ちたのを「無い」と見ると、同じ名前の下書きをもう 1 つ作る"""
+        world.github.sources_view_failures = 1
+        world.answers = ["y", "y"]
+        assert world.main(tool) == 1
+        out = capsys.readouterr().out
+        assert f"ソースのリリース {SOURCES_TAG} の様子を読めない" in out
+        assert "connection reset" in out
+        assert not any(a[:3] == ["gh", "release", "create"] for a in world.github.writes)
+        assert world.collected == []
+
+    def test_the_bundled_parts_decide_the_expected_sources(
+        self, tool: ModuleType, tmp_path: Path
+    ) -> None:
+        # collect_sources.py と別の決め方をすると、集めた物と照らす物が食い違って毎回集め直す
+        # 展開していない（--dry-run）ときに照らすと、無い部品を「足りない」と言う
+        assert tool.expected_source_files(tmp_path) is None
+        pyside = tmp_path / "Sashimono" / "_internal" / "PySide6"
+        pyside.mkdir(parents=True)
+        (pyside / "Qt6Core.dll").write_bytes(b"dll")
+        names = tool.expected_source_files(tmp_path)
+        assert names is not None
+        assert f"qtbase-everywhere-src-{tool.collect_sources.QT_VERSION}.tar.xz" in names
+        assert not any("qtsvg" in name for name in names)
+        assert "pyav-ffmpeg-8.1.2-1.tar.gz" in names
+
+    @pytest.mark.parametrize(
+        ("change", "where"),
+        [({"remote_tag": STRANGER}, "main に無い commit"), ({}, "zip からの確かめが通らない")],
+    )
+    def test_redo_hints_mention_the_sources_draft(
+        self,
+        tool: ModuleType,
+        world: World,
+        capsys: pytest.CaptureFixture[str],
+        change: dict[str, Any],
+        where: str,
+    ) -> None:
+        # 版の下書きとタグだけを消して打ち直すと、前の commit のソースの下書きが残って 5 で止まる
+        for name, value in change.items():
+            setattr(world.github, name, value)
+        if change:
+            # タグの commit で CI と組み立てが通った形 通っていないと 1 で先に止まる
+            world.github.runs = {n: [_run(STRANGER, n)] for n in ("CI", "Package", "release.yml")}
+        else:
+            world.smoke_result = 1
+        world.answers = ["y", "y"]
+        assert world.main(tool) == 1
+        out = capsys.readouterr().out
+        assert where in out
+        assert f"ソースのリリース {SOURCES_TAG} の下書きも消す" in out
+
+
 class TestOnlyTheZipOnTheReleasePage:
     """版のリリースの Assets は配る zip と、自動更新と確かめに要る物だけ（#571）"""
 
@@ -936,6 +1067,16 @@ class TestOnlyTheZipOnTheReleasePage:
         assert world.answers == ["y"]
         assert not world.published
         assert not any(a[:4] == ["gh", "release", "edit", SOURCES_TAG] for a in world.github.writes)
+
+    def test_a_dry_run_names_other_assets(
+        self, tool: ModuleType, world: World, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        # dry-run で出ないと、本番の 8 で止まるまで気付けず、署名の後に打ち直すことになる
+        world.github.files["ffmpeg-8.1.2.tar.xz"] = BODIES["ffmpeg-8.1.2.tar.xz"]
+        assert world.main(tool, "--dry-run") == 1
+        out = capsys.readouterr().out
+        assert f"[NG] {TAG} に配る物でない資産がある: ffmpeg-8.1.2.tar.xz" in out
+        assert world.github.writes == []
 
     def test_the_kept_assets_are_the_ones_updates_need(self, tool: ModuleType) -> None:
         # 署名か目録か部品の一覧を外すと、配った版の自動更新か、部品の照合が止まる

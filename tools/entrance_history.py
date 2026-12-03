@@ -102,7 +102,15 @@ def _api_text(run: Runner, path: str, *extra: str) -> str:
     if result.returncode == 0:
         return result.stdout
     detail = (result.stderr or result.stdout).strip()
-    if "HTTP 403" in detail or "HTTP 404" in detail or "push access" in detail:
+    if "HTTP 404" in detail:
+        # 公開のリポジトリで 404 なのは名前の違い 鍵の権限を探し回らせない
+        raise HistoryError(
+            f"リポジトリ {path.split('/')[1]}/{path.split('/')[2]} が見つからない"
+            "（名前の打ち間違いか、src/sashimono/links.py の REPOSITORY_URL が移る前の名前のまま"
+            " 非公開なら鍵に読む権限が要る） 記録は書いていない"
+            f"\n  {path}: {detail}"
+        )
+    if "HTTP 403" in detail or "push access" in detail:
         # 公開のリポジトリでも、traffic は権限が無いと 403 を返す 鍵の権限が足りない
         raise HistoryError(f"{NO_ACCESS}\n  {path}: {detail}")
     if "gh auth login" in detail:

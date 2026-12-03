@@ -391,6 +391,19 @@ def distributed_names(version: str) -> tuple[str, ...]:
     return (zip_name(version), sbom.BOM_NAME, MANIFEST_NAME, SIGNATURE_NAME)
 
 
+def expected_source_files(extracted: Path) -> list[str] | None:
+    """展開した zip に積んだ部品の、添付するはずのソースのファイルの名前 展開していなければ None
+
+    ``collect_sources.py`` が落とす物と同じ決め方（積んだ Qt のモジュールの分だけ）にする
+    別に決めると、集めた物と照らす物が食い違い、毎回「合わない」で集め直す
+    """
+    pyside = extracted / collect_sources.BUNDLE_NAME / "_internal" / "PySide6"
+    if not pyside.is_dir():
+        return None
+    modules, _unknown = collect_sources.bundled_qt_modules(pyside)
+    return [source.filename for source in collect_sources.sources_for(modules)]
+
+
 def zip_name(version: str) -> str:
     return f"{build_package.ARCHIVE_PREFIX}-{version}-windows-x64.zip"
 
@@ -435,6 +448,11 @@ class Release:
     )
     #: 前に公開した版の一覧を読む（比べるだけ 読めなくても止めない） 試験では差し替える
     previous_bill: Callable[[], bytes] = field(default=lambda: fetch_url(PREVIOUS_BOM_URL))
+    #: 展開した zip の部品から、添付するはずのソースのファイルの名前を出す 展開していなければ
+    #: None 試験では差し替える
+    expected_sources: Callable[[Path], list[str] | None] = field(
+        default=lambda extracted: expected_source_files(extracted)
+    )
     #: 試しに見た（--dry-run）ときの、済んでいない前提
     problems: list[str] = field(default_factory=list)
     #: 出す commit（タグが指す物 タグが無ければ手元の HEAD）
@@ -705,7 +723,7 @@ class Release:
             raise StopError(
                 f"タグ {self.tag} が main に無い commit（{commit[:7]}）を指す"
                 "（打ち間違い 公開していないなら、下書きとタグを消して打ち直す"
-                " 消せないなら版を上げる）"
+                f" ソースのリリース {self.sources_tag} の下書きも消す 消せないなら版を上げる）"
             )
         shown = self.run(["git", "show", f"{commit}:src/sashimono/__init__.py"])
         if shown.returncode != 0 or _version_in(shown.stdout) != self.version:
@@ -955,16 +973,53 @@ class Release:
     # --- 5. ソース -----------------------------------------------------------------
 
     def load_sources_release(self) -> dict[str, Any] | None:
-        """ソースのリリース（``sources-<版>``）の様子 まだ無ければ None"""
+        """ソースのリリース（``sources-<版>``）の様子 まだ無ければ None
+
+        「無い」と見るのは GitHub が release not found と返したときだけ 通信が一時的に落ちた
+        のを「無い」と取ると、同じ名前の下書きをもう 1 つ作り、どちらに上げたかが分からなくなる
+        """
         result = self.run(
-            ["gh", "release", "view", self.sources_tag, "--json", "isDraft,isPrerelease,assets,url"]
+            [
+                "gh",
+                "release",
+                "view",
+                self.sources_tag,
+                "--json",
+                "isDraft,isPrerelease,assets,url,targetCommitish",
+            ]
         )
         if result.returncode != 0:
+            detail = (result.stderr or result.stdout).strip()
+            if "release not found" not in detail.lower():
+                raise StopError(
+                    f"ソースのリリース {self.sources_tag} の様子を読めない（もう一度打つ）"
+                    f"\n{detail}"
+                )
             self.sources_release = {}
             return None
         data: dict[str, Any] = json.loads(result.stdout)
         self.sources_release = data
         return data
+
+    def check_sources_target(self) -> None:
+        """下書きのソースのリリースが、出す commit を指しているか
+
+        版のリリースを作り直す（タグを直した commit に打ち直す）と、前の commit を指す下書きが
+        ソースの揃ったまま残る そのまま進むと 5 が「全部ある」で飛ばし、公開したときに
+        ``sources-<版>`` のタグが出していない commit に打たれる 部品の版が変わっていれば、
+        配った zip と違う版のソースを渡すことになる 公開済みなら、タグはもう打たれているので見ない
+        """
+        target = str(self.sources_release.get("targetCommitish") or "")
+        if not self.sources_release.get("isDraft") or not target or not self.commit:
+            return
+        if target == self.commit:
+            return
+        self.problem(
+            f"ソースのリリース {self.sources_tag} の下書きが、出す commit（{self.commit[:7]}）"
+            f"でなく {target[:7]} を指す（前に打ったタグの残り）"
+            f" gh release delete {self.sources_tag} -y で下書きを消してから、もう一度打つ"
+            "（5 が今の commit で作り直す）"
+        )
 
     def source_assets(self) -> dict[str, dict[str, Any]]:
         return {str(asset["name"]): asset for asset in self.sources_release.get("assets", [])}
@@ -1019,6 +1074,8 @@ class Release:
     def ensure_sources(self) -> None:
         print("== 5. ソース ==")
         exists = self.load_sources_release() is not None
+        if exists:
+            self.check_sources_target()
         missing = self.missing_sources() if exists else [f"リリース {self.sources_tag}"]
         if not missing:
             index = collect_sources.MANIFEST_NAME
@@ -1068,6 +1125,23 @@ class Release:
             what="ソースの索引を上げるの",
         )
         self.load_sources_release()
+        # 今の索引に載らない物（前の組み立ての版の tarball）を外す 残すと、配った zip と
+        # 違う版のソースが同じリリースに並び、どれが対応するソースかが分からない
+        kept = {path.name for path in folder.iterdir() if path.is_file()}
+        stale = sorted(set(self.source_assets()) - kept)
+        for name in stale:
+            self.call(
+                "gh",
+                "release",
+                "delete-asset",
+                self.sources_tag,
+                name,
+                "-y",
+                what="今の zip の部品でないソースを外すの",
+            )
+        if stale:
+            print(f"今の zip の部品でないソースを外した: {'、'.join(stale)}")
+            self.load_sources_release()
         left = self.missing_sources()
         if left:
             raise StopError(f"上げた後もソースが欠けている: {'、'.join(left)}（もう一度打つ）")
@@ -1103,6 +1177,18 @@ class Release:
             return [f"{collect_sources.MANIFEST_NAME}（読めない: {exc}）"]
         if not listed:
             return [f"{collect_sources.MANIFEST_NAME}（空）"]
+        # 索引が今の zip の部品と合うかを見る 揃っていても、前に組み立てた zip（Qt や FFmpeg の
+        # 版が違う）の索引なら、配る zip と違う版のソースを渡すことになる 名前に版が入るので、
+        # 名前の組で照らせば版の違いも分かる 展開していない（--dry-run）ときは照らせない
+        expected = self.expected_sources(self.extracted)
+        names = {name for name, _size, _sha256 in listed}
+        if expected is not None and names != set(expected):
+            lacking = sorted(set(expected) - names)
+            extra = sorted(names - set(expected))
+            missing.append(
+                f"{collect_sources.MANIFEST_NAME}（今の zip の部品と合わない"
+                f" 足りない {'、'.join(lacking) or 'なし'} 余分 {'、'.join(extra) or 'なし'}）"
+            )
         for name, size, sha256 in listed:
             asset = assets.get(name)
             digest = str((asset or {}).get("digest") or "")
@@ -1136,7 +1222,8 @@ class Release:
         if code != 0:
             raise StopError(
                 "zip からの確かめが通らない（上の [NG] を見る この zip は出せない"
-                " 直して版を上げるか、下書きとタグを消して打ち直す）"
+                " 直して版を上げるか、下書きとタグを消して打ち直す"
+                f" 打ち直すならソースのリリース {self.sources_tag} の下書きも消す）"
             )
         gl = "飛ばした"
         if not self.skip_launch:
@@ -1487,15 +1574,7 @@ class Release:
                 f"ベータの目録を置くリリース {BETA_TAG} が無い（docs/development.md の「ベータ」"
                 " プレリリースで 1 つ作ってから）"
             )
-        extras = sorted(set(self.assets()) - set(distributed_names(self.version)))
-        if extras:
-            # 公開した後の Assets は書き換えない 尋ねる前に止めないと、初めて来た人が迷う
-            # 並びのまま公開する（0.2.8 までの版のソースの tarball がそうだった #571）
-            raise StopError(
-                f"{self.tag} に配る物でない資産がある: {'、'.join(extras)}"
-                f"（ソースは {self.sources_tag} に置く 下書きのうちに"
-                f" gh release delete-asset {self.tag} <名前> -y で外してから、もう一度打つ）"
-            )
+        self.check_distributed()
         if self.load_sources_release() is None:
             raise StopError(f"ソースのリリース {self.sources_tag} が無い（5 で作る もう一度打つ）")
         has_beta = self.beta or self.run(["gh", "release", "view", BETA_TAG]).returncode == 0
@@ -1557,6 +1636,20 @@ class Release:
         self.published = True
         print(f"公開した: {self.tag}")
         return self.after_publish()
+
+    def check_distributed(self) -> None:
+        """版のリリースに、配る物（:func:`distributed_names`）でない資産が無いか
+
+        公開した後の Assets は書き換えない 尋ねる前に止めないと、初めて来た人が迷う並びの
+        まま公開する（0.2.8 までの版のソースの tarball がそうだった #571） --dry-run でも出す
+        """
+        extras = sorted(set(self.assets()) - set(distributed_names(self.version)))
+        if extras:
+            self.problem(
+                f"{self.tag} に配る物でない資産がある: {'、'.join(extras)}"
+                f"（ソースは {self.sources_tag} に置く 下書きのうちに"
+                f" gh release delete-asset {self.tag} <名前> -y で外してから、もう一度打つ）"
+            )
 
     def python_change(self) -> str:
         """前に公開した版から Python（目録の ``python_abi``）が変わるなら、目立つ注意 無ければ空
@@ -1802,6 +1895,7 @@ class Release:
             break
         self.ensure_signature()
         if self.dry_run:
+            self.check_distributed()
             self.todo("要約を出して「公開しますか y/N」と尋ねる")
             return 1 if self.problems else 0
         return self.publish()

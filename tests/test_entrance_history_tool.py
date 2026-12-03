@@ -227,6 +227,18 @@ class TestNoAccess:
         assert detail in out
         assert not (tmp_path / tool.HISTORY_NAME).exists()
 
+    def test_a_wrong_repository_name_is_not_called_a_key_problem(
+        self, tool: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """名前の打ち間違いで 404 が返ったのに鍵の権限の話をすると、権限を足しても直らない"""
+        api = FakeApi(refuse="gh: Not Found (HTTP 404)")
+        assert _record(tool, tmp_path, api, "2026-11-22") == 1
+        out = capsys.readouterr().out
+        assert f"リポジトリ {REPO} が見つからない" in out
+        assert "REPOSITORY_URL" in out
+        assert "push できる人の鍵" not in out
+        assert not (tmp_path / tool.HISTORY_NAME).exists()
+
     def test_the_old_history_is_left_as_it_was(self, tool: ModuleType, tmp_path: Path) -> None:
         # 取れなかった回に書き直すと、前に積んだ値が消えるか崩れる
         assert _record(tool, tmp_path, FakeApi(), "2026-11-22") == 0
