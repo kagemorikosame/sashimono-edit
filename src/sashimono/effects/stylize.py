@@ -9,6 +9,7 @@ YMM4 の配布テンプレートに出てくるものを、同じ効き方にな
 
 from __future__ import annotations
 
+from sashimono.core.i18n import tr_later
 from sashimono.effects.blending import BLEND_FUNCTIONS, BLEND_MODES
 from sashimono.effects.builtin import PRELUDE
 from sashimono.effects.definition import EffectDefinition, registry
@@ -828,8 +829,8 @@ def register_stylize_effects() -> None:
     definitions = (
         EffectDefinition(
             kind="morphology",
-            label="膨張・収縮",
-            category="形",
+            label=tr_later("膨張・収縮"),
+            category=tr_later("形"),
             parameters=(
                 SelectSpec("mode", "方法", (("dilate", "膨張"), ("erode", "収縮")), "dilate"),
                 TrackSpec("width", "横", 0, 64, 2, step=1, unit="px"),
@@ -840,8 +841,8 @@ def register_stylize_effects() -> None:
         ),
         EffectDefinition(
             kind="crop_angle",
-            label="角度で切り抜き",
-            category="形",
+            label=tr_later("角度で切り抜き"),
+            category=tr_later("形"),
             parameters=(
                 TrackSpec("center_x", "中心 X", -4000, 4000, 0, step=1, unit="px"),
                 TrackSpec("center_y", "中心 Y", -4000, 4000, 0, step=1, unit="px"),
@@ -879,8 +880,8 @@ def register_stylize_effects() -> None:
         ),
         EffectDefinition(
             kind="crop_slant",
-            label="斜めクリッピング",
-            category="形",
+            label=tr_later("斜めクリッピング"),
+            category=tr_later("形"),
             parameters=(
                 TrackSpec("center_x", "中心 X", -4000, 4000, 0, step=1, unit="px"),
                 TrackSpec("center_y", "中心 Y", -4000, 4000, 0, step=1, unit="px"),
@@ -892,8 +893,8 @@ def register_stylize_effects() -> None:
         ),
         EffectDefinition(
             kind="round_corner",
-            label="角丸",
-            category="形",
+            label=tr_later("角丸"),
+            category=tr_later("形"),
             parameters=(
                 TrackSpec("radius", "半径", 0, 4000, 20, step=1, unit="px"),
                 TrackSpec("blur", "ぼかし", 0, 100, 1, unit="px"),
@@ -902,23 +903,23 @@ def register_stylize_effects() -> None:
         ),
         EffectDefinition(
             kind="edge_trim",
-            label="輪郭を削る",
-            category="形",
+            label=tr_later("輪郭を削る"),
+            category=tr_later("形"),
             parameters=(TrackSpec("thickness", "太さ", 0, 32, 2, step=1, unit="px"),),
             fragment_shader=_EDGE_TRIM,
         ),
         EffectDefinition(
             kind="exposure",
-            label="露出",
-            category="色",
+            label=tr_later("露出"),
+            category=tr_later("色"),
             keeps_content=True,
             parameters=(TrackSpec("amount", "露出", 0, 1000, 100, unit="%"),),
             fragment_shader=_EXPOSURE,
         ),
         EffectDefinition(
             kind="halftone_border",
-            label="網点の輪郭ぼかし",
-            category="形",
+            label=tr_later("網点の輪郭ぼかし"),
+            category=tr_later("形"),
             parameters=(
                 TrackSpec("blur", "ぼかし", 0, 400, 20, unit="px"),
                 SelectSpec("grid", "並び", (("rhombus", "菱形"), ("square", "正方形")), "rhombus"),
@@ -930,8 +931,8 @@ def register_stylize_effects() -> None:
         ),
         EffectDefinition(
             kind="stripe_glitch",
-            label="横ずれグリッチ",
-            category="装飾",
+            label=tr_later("横ずれグリッチ"),
+            category=tr_later("装飾"),
             parameters=(
                 TrackSpec("count", "本数", 0, 64, 10, step=1),
                 TrackSpec("max_width", "帯の最大幅", 0, 100, 10, unit="%"),
@@ -947,8 +948,8 @@ def register_stylize_effects() -> None:
         ),
         EffectDefinition(
             kind="long_shadow",
-            label="長い影",
-            category="装飾",
+            label=tr_later("長い影"),
+            category=tr_later("装飾"),
             parameters=(
                 TrackSpec("angle", "角度", -360, 360, -45, unit="度"),
                 TrackSpec("length_", "長さ", 0, 512, 50, step=1, unit="px"),
@@ -967,8 +968,8 @@ def register_stylize_effects() -> None:
         ),
         EffectDefinition(
             kind="highlights_shadows",
-            label="ハイライトとシャドウ",
-            category="色",
+            label=tr_later("ハイライトとシャドウ"),
+            category=tr_later("色"),
             keeps_content=True,
             parameters=(
                 TrackSpec("highlights", "ハイライト", -100, 100, 0, unit="%"),
@@ -978,8 +979,8 @@ def register_stylize_effects() -> None:
         ),
         EffectDefinition(
             kind="color_shift",
-            label="色ずれ",
-            category="装飾",
+            label=tr_later("色ずれ"),
+            category=tr_later("装飾"),
             parameters=(
                 TrackSpec("shift", "ずれ", 0, 400, 10, step=1, unit="px"),
                 TrackSpec("angle", "角度", -360, 360, 0, unit="度"),
@@ -995,8 +996,8 @@ def register_stylize_effects() -> None:
         ),
         EffectDefinition(
             kind="radial_blur",
-            label="放射ぼかし",
-            category="ぼかし",
+            label=tr_later("放射ぼかし"),
+            category=tr_later("ぼかし"),
             parameters=(
                 TrackSpec("amount", "強さ", 0, 100, 20, unit="%"),
                 TrackSpec("center_x", "中心 X", -4000, 4000, 0, step=1, unit="px"),
@@ -1007,8 +1008,8 @@ def register_stylize_effects() -> None:
         ),
         EffectDefinition(
             kind="circular_blur",
-            label="回転ぼかし",
-            category="ぼかし",
+            label=tr_later("回転ぼかし"),
+            category=tr_later("ぼかし"),
             parameters=(
                 TrackSpec("angle", "角度", 0, 360, 10, unit="度"),
                 TrackSpec("center_x", "中心 X", -4000, 4000, 0, step=1, unit="px"),
@@ -1019,23 +1020,23 @@ def register_stylize_effects() -> None:
         ),
         EffectDefinition(
             kind="invert",
-            label="色の反転",
-            category="色",
+            label=tr_later("色の反転"),
+            category=tr_later("色"),
             keeps_content=True,
             fragment_shader=_INVERT,
         ),
         EffectDefinition(
             kind="tint",
-            label="色付け",
-            category="色",
+            label=tr_later("色付け"),
+            category=tr_later("色"),
             keeps_content=True,
             parameters=(ColorSpec("color", "色", (1.0, 0.9, 0.7, 1.0)),),
             fragment_shader=_TINT,
         ),
         EffectDefinition(
             kind="inner_shadow",
-            label="内側の影",
-            category="装飾",
+            label=tr_later("内側の影"),
+            category=tr_later("装飾"),
             parameters=(
                 TrackSpec("offset_x", "X", -2000, 2000, 6, step=1, unit="px"),
                 TrackSpec("offset_y", "Y", -2000, 2000, -6, step=1, unit="px"),
@@ -1049,8 +1050,8 @@ def register_stylize_effects() -> None:
         ),
         EffectDefinition(
             kind="inner_halftone",
-            label="網点の内側の影",
-            category="装飾",
+            label=tr_later("網点の内側の影"),
+            category=tr_later("装飾"),
             parameters=(
                 TrackSpec("offset_x", "X", -2000, 2000, 6, step=1, unit="px"),
                 TrackSpec("offset_y", "Y", -2000, 2000, -6, step=1, unit="px"),
@@ -1068,8 +1069,8 @@ def register_stylize_effects() -> None:
         ),
         EffectDefinition(
             kind="inner_outline",
-            label="内側の縁取り",
-            category="装飾",
+            label=tr_later("内側の縁取り"),
+            category=tr_later("装飾"),
             parameters=(
                 TrackSpec("thickness", "太さ", 0, 256, 4, step=1, unit="px"),
                 TrackSpec("blur", "ぼかし", 0, 96, 0, unit="px"),
@@ -1084,8 +1085,8 @@ def register_stylize_effects() -> None:
         ),
         EffectDefinition(
             kind="shape_mask",
-            label="図形で切り抜く",
-            category="形",
+            label=tr_later("図形で切り抜く"),
+            category=tr_later("形"),
             parameters=(
                 SelectSpec(
                     "shape",
@@ -1115,8 +1116,8 @@ def register_stylize_effects() -> None:
         ),
         EffectDefinition(
             kind="copy_reverse",
-            label="反転コピー",
-            category="形",
+            label=tr_later("反転コピー"),
+            category=tr_later("形"),
             parameters=(
                 SelectSpec(
                     "position",
@@ -1133,8 +1134,8 @@ def register_stylize_effects() -> None:
         ),
         EffectDefinition(
             kind="fill_background",
-            label="背景を塗る",
-            category="装飾",
+            label=tr_later("背景を塗る"),
+            category=tr_later("装飾"),
             parameters=(
                 ColorSpec("color", "色", (1.0, 1.0, 1.0, 1.0)),
                 TrackSpec("opacity", "濃さ", 0, 100, 100, unit="%"),
@@ -1149,8 +1150,8 @@ def register_stylize_effects() -> None:
         ),
         EffectDefinition(
             kind="binarize",
-            label="2 値化",
-            category="色",
+            label=tr_later("2 値化"),
+            category=tr_later("色"),
             keeps_content=True,
             parameters=(
                 TrackSpec("threshold", "しきい値", 0, 100, 50, unit="%"),
@@ -1161,8 +1162,8 @@ def register_stylize_effects() -> None:
         ),
         EffectDefinition(
             kind="color_key",
-            label="色で抜く",
-            category="合成",
+            label=tr_later("色で抜く"),
+            category=tr_later("合成"),
             parameters=(
                 ColorSpec("key_color", "抜く色", (0.0, 0.0, 0.0, 1.0)),
                 TrackSpec("tolerance", "許容範囲", 0, 100, 10, unit="%"),
@@ -1173,8 +1174,8 @@ def register_stylize_effects() -> None:
         ),
         EffectDefinition(
             kind="linear_transfer",
-            label="色の直線変換",
-            category="色",
+            label=tr_later("色の直線変換"),
+            category=tr_later("色"),
             # 中身の範囲を保つ印は付けない 不透明度の切片が正なら透明な所にも α を置くので、
             # 付けると後ろの粒や欠片が、新しく見えた所を探さずに切れる
             parameters=(
@@ -1191,8 +1192,8 @@ def register_stylize_effects() -> None:
         ),
         EffectDefinition(
             kind="border_blur",
-            label="縁のぼかし",
-            category="ぼかし",
+            label=tr_later("縁のぼかし"),
+            category=tr_later("ぼかし"),
             keeps_content=True,
             parameters=(TrackSpec("blur", "ぼかし", 0, 96, 10, unit="px"),),
             fragment_shader=_BORDER_BLUR,
@@ -1200,8 +1201,8 @@ def register_stylize_effects() -> None:
         ),
         EffectDefinition(
             kind="edge_detect",
-            label="輪郭抽出",
-            category="装飾",
+            label=tr_later("輪郭抽出"),
+            category=tr_later("装飾"),
             parameters=(
                 TrackSpec("strength", "強さ", 0, 400, 50, unit="%"),
                 TrackSpec("radius", "太さ", 1, 16, 1, step=1, unit="px"),
@@ -1217,8 +1218,8 @@ def register_stylize_effects() -> None:
         # 中の凹凸は出ない
         EffectDefinition(
             kind="emboss",
-            label="エンボス",
-            category="装飾",
+            label=tr_later("エンボス"),
+            category=tr_later("装飾"),
             # α は触らず、透明な所に色を置かない 印が無いと後ろの粒を探す範囲が広がる
             keeps_content=True,
             parameters=(

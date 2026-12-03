@@ -25,6 +25,7 @@ from pathlib import Path
 from sashimono.compat.aviutl import native, plugin
 from sashimono.compat.aviutl.catalog import script_catalog
 from sashimono.compat.aviutl.report import NO_RECORDS, ReportRecords, global_report
+from sashimono.core.i18n import fill_later
 from sashimono.core.model import Project
 from sashimono.engine.encode import exporter
 from sashimono.engine.encode.exporter import (
@@ -269,7 +270,9 @@ def export_anywhere(
             _log.warning("子のプロセスで GL を作れないので、スレッドで書き出す: %s", reason)
         except WorkerCrashedError as exc:
             _discard(scratch)
-            raise ExportError(f"書き出しの途中で別のプロセスが落ちた: {exc}") from exc
+            raise ExportError(
+                fill_later("書き出しの途中で別のプロセスが落ちた: {error}", error=exc)
+            ) from exc
         except BaseException:
             _discard(scratch)
             raise

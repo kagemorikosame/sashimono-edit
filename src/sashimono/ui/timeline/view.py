@@ -73,7 +73,7 @@ from sashimono.core.commands.edit import (
 from sashimono.core.commands.layers import places_mixed
 from sashimono.core.commands.speed import can_change_speed
 from sashimono.core.emphasis import can_emphasize
-from sashimono.core.i18n import tr, tr_later
+from sashimono.core.i18n import tr, tr_filled, tr_later
 from sashimono.core.model import (
     Clip,
     ClipId,
@@ -1585,7 +1585,7 @@ class TimelineView(QWidget):
                     self.status_message.emit(
                         tr(
                             "{reason}で止まる 前へ伸ばせるのは {frames} フレームまで",
-                            reason=room.reason,
+                            reason=tr_filled(room.reason),
                             frames=room.frames,
                         )
                     )
@@ -1602,7 +1602,7 @@ class TimelineView(QWidget):
                     self.status_message.emit(
                         tr(
                             "{reason}で止まる 後ろへ伸ばせるのは {frames} フレームまで",
-                            reason=ahead.reason,
+                            reason=tr_filled(ahead.reason),
                             frames=ahead.frames,
                         )
                     )
@@ -2306,7 +2306,7 @@ class TimelineView(QWidget):
             )
             if refusal is not None:
                 self.status_message.emit(
-                    tr("{reason} ロックを外してから分割してください", reason=refusal)
+                    tr("{reason} ロックを外してから分割してください", reason=tr_filled(refusal))
                 )
                 return
         else:
@@ -2321,7 +2321,7 @@ class TimelineView(QWidget):
                     refusals.append(refusal)
             if refusals:
                 self.status_message.emit(
-                    tr("{reason} その組は分割しませんでした", reason=refusals[0])
+                    tr("{reason} その組は分割しませんでした", reason=tr_filled(refusals[0]))
                 )
             targets = kept
         if not targets:
@@ -2330,7 +2330,9 @@ class TimelineView(QWidget):
             return
         # 後ろの片割れのグループの分け方は SplitClips が決める（AI の split_clip と同じ入口
         # #427） ここで数えて渡していた頃は、1 本だけ割ったときに後ろが元のグループに残った
-        self._request([SplitClips(tuple(clip.id for clip in targets), frame)], "再生ヘッドで分割")
+        self._request(
+            [SplitClips(tuple(clip.id for clip in targets), frame)], tr_later("再生ヘッドで分割")
+        )
 
     def delete_selected(self, *, ripple: bool = False) -> None:
         """選んでいるクリップを消す ``ripple`` なら後ろを詰め、再生ヘッドをつなぎ目へ動かす
@@ -2440,7 +2442,7 @@ class TimelineView(QWidget):
             return False
         if not self.copy_selected() or self._clipboard is None:
             return False
-        self._request(cut_commands(self._project, self._clipboard), "切り取り")
+        self._request(cut_commands(self._project, self._clipboard), tr_later("切り取り"))
         return True
 
     def set_insert_all_tracks(self, all_tracks: bool) -> None:
@@ -2474,9 +2476,9 @@ class TimelineView(QWidget):
             else:
                 commands = paste_commands(self._project, self._clipboard, self._playhead)
         except ValueError as exc:
-            self.status_message.emit(str(exc))
+            self.status_message.emit(tr_filled(str(exc)))
             return False
-        self._request(commands, "貼り付け（挿入）" if insert else "貼り付け")
+        self._request(commands, tr_later("貼り付け（挿入）") if insert else tr_later("貼り付け"))
         # 実行は受け取った側で済んでいる 貼ったものを全部選んでおくと、そのまま
         # まとめて動かせる 1 本だけ選ぶと、残りを探して選び直すことになる
         pasted = [c.clip.id for c in commands if isinstance(c, AddClip)]

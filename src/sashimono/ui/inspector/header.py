@@ -20,6 +20,7 @@ from sashimono.compat.aviutl.custom_object import (
     custom_object_script,
     script_label,
 )
+from sashimono.core.i18n import tr
 from sashimono.core.model import (
     Clip,
     ClipId,
@@ -116,9 +117,10 @@ def _generated(clip: Clip, source: GeneratedSource) -> tuple[str, str]:
     script = custom_object_script(clip)
     if script is not None:
         # 土台は空のテキスト 「テキスト」と出すと、下に並ぶ書体の欄を触ればよいと読める
-        return CUSTOM_OBJECT_LABEL, script_label(script.kind)
+        return tr(CUSTOM_OBJECT_LABEL), script_label(script.kind)
+    # 種類の名前は日本語のまま持つ（AI に渡す一覧と同じ値） 出す所でだけ訳す
     definition = source_registry.get(source.kind)
-    kind = definition.label if definition is not None else source.kind
+    kind = tr(definition.label) if definition is not None else source.kind
     if clip.is_filter:
         # フィルタは中身がエフェクトだけ 何を掛けているかが名前の代わりになる
         labels = [_effect_label(effect.kind) for effect in clip.effects]
@@ -131,7 +133,7 @@ def _generated(clip: Clip, source: GeneratedSource) -> tuple[str, str]:
 
 def _effect_label(kind: str) -> str:
     definition = registry.get(kind)
-    return definition.label if definition is not None else kind
+    return tr(definition.label) if definition is not None else kind
 
 
 def _linked_to(project: Project, clip: Clip, kind: TrackKind) -> bool:

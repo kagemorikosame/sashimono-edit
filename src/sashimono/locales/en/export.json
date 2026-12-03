@@ -43,9 +43,9 @@
     "確かめが間に合わなかったエンコーダがあります（{codecs}） 混んでいただけなら、確かめ直すと候補に出ます": "Some encoders could not be checked in time ({codecs}). If the system was just busy, they will appear after a recheck.",
     "{width}x{height} / {rate} fps / {frames} フレーム": "{width}x{height} / {rate} fps / {frames} frames",
     "全体（{frames} フレーム）": "Entire timeline ({frames} frames)",
-    "指定した範囲（{start} 〜 {end}、{frames} フレーム）": "Work area ({start} – {end}, {frames} frames)",
-    "指定した範囲（タイムラインの終わりより後ろなので使えない）": "Work area (unavailable: it is after the end of the timeline)",
-    "タイムラインの目盛りを Shift+ドラッグすると範囲を指定できる": "Shift+drag on the timeline ruler to set a work area",
+    "指定した範囲（{start} 〜 {end}、{frames} フレーム）": "Export range ({start} – {end}, {frames} frames)",
+    "指定した範囲（タイムラインの終わりより後ろなので使えない）": "Export range (unavailable: it is after the end of the timeline)",
+    "タイムラインの目盛りを Shift+ドラッグすると範囲を指定できる": "Shift+drag on the timeline ruler to set an export range",
     "書き出し先": "Export to",
     "{filters};;すべてのファイル (*)": "{filters};;All files (*)",
     "書き出しに失敗した: {error}": "Export failed: {error}",
@@ -122,6 +122,13 @@
     "閉じる（保存しない）": "Close (Don't Save)",
     "保存できませんでした\n{error}": "Could not save\n{error}",
     "診断情報を保存": "Save Diagnostic Info",
-    "テキスト (*.txt)": "Text (*.txt)"
+    "テキスト (*.txt)": "Text (*.txt)",
+    "書き出しの途中で別のプロセスが落ちた: {error}": "Another process crashed during export: {error}",
+    "使える映像コーデックが見つからない": "No usable video codec was found",
+    "出力ファイルを開けない: {path} ({error})": "Cannot open the output file: {path} ({error})",
+    "書き出したファイルを置き換えられない: {target} ({error})": "Cannot replace the exported file: {target} ({error})",
+    "書き出す範囲が空": "The export range is empty",
+    "書き出せない拡張子です: {name}": "This file extension cannot be exported: {name}",
+    "音声のエンコーダ {codec} を使えない ({error})": "Cannot use the audio encoder {codec} ({error})"
   }
 }

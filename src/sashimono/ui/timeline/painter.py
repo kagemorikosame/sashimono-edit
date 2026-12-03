@@ -1424,10 +1424,11 @@ def _clip_name(clip: Clip, media: MediaItem | None) -> str:
     script = custom_object_script(clip)
     if script is not None:
         # 土台は空のテキスト 種類のまま出すと「テキスト」になり、何を置いたのか分からない
-        return f"{CUSTOM_OBJECT_LABEL}: {script_label(script.kind)}"
+        return f"{tr(CUSTOM_OBJECT_LABEL)}: {script_label(script.kind)}"
 
+    # 種類の名前は日本語のまま持つ（AI に渡す一覧と同じ値） 描く所でだけ訳す
     definition = source_registry.get(clip.source.kind)
-    label = definition.label if definition is not None else clip.source.kind
+    label = tr(definition.label) if definition is not None else clip.source.kind
     text = clip.source.params.get("text")
     if isinstance(text, str) and text.strip():
         return f"{label}: {text.splitlines()[0][:16]}"

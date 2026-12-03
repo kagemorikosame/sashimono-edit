@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from sashimono.core.i18n import tr, tr_later
+from sashimono.core.i18n import tr, tr_filled, tr_later
 from sashimono.core.model import MediaId, MediaItem, Project
 from sashimono.core.timebase import FrameRate, format_timecode, seconds_to_frame
 from sashimono.ui.flow_layout import FlowLayout
@@ -332,7 +332,10 @@ class MediaPoolWidget(QWidget):
             # 置いた素材がなぜ初めから位置や音量の違う形で置かれるのか分からない
             marks = [
                 mark
-                for mark in (media.color_outside_sdr, tr("既定あり") if media.defaults else "")
+                for mark in (
+                    tr_filled(media.color_outside_sdr),
+                    tr("既定あり") if media.defaults else "",
+                )
                 if mark
             ]
             item.setData(
@@ -378,7 +381,7 @@ class MediaPoolWidget(QWidget):
             text = f"{base}   [{note}]" if note else base
             tooltip = str(media.path)
         if media.color_outside_sdr:
-            tooltip = f"{tooltip}\n{media.color_outside_sdr}: {tr(HDR_NOTE)}"
+            tooltip = f"{tooltip}\n{tr_filled(media.color_outside_sdr)}: {tr(HDR_NOTE)}"
         if reason:
             tooltip = f"{tooltip}\n{reason}"
         if item.text() != text:
@@ -494,7 +497,7 @@ def _describe(media: MediaItem, rate: FrameRate) -> str:
         # HDR と広色域は SDR として褪せて出る 読み込んだときの窓を閉じた後も、どの素材が
         # そうなのかを一覧で見分けられるようにする
         if media.color_outside_sdr:
-            kinds.append(media.color_outside_sdr)
+            kinds.append(tr_filled(media.color_outside_sdr))
     if media.has_audio:
         count = len(media.audio_streams)
         kinds.append(tr("音声{count}本", count=count) if count > 1 else tr("音声"))

@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+from sashimono.core.i18n import tr_later
 from sashimono.effects.builtin import PRELUDE
 from sashimono.effects.definition import EffectDefinition, registry
 from sashimono.effects.spec import CheckSpec, SelectSpec, TrackSpec
@@ -278,8 +279,8 @@ def register_warp_effects() -> None:
     definitions = (
         EffectDefinition(
             kind="expand_area",
-            label="領域拡張",
-            category="変形",
+            label=tr_later("領域拡張"),
+            category=tr_later("変形"),
             parameters=(
                 TrackSpec("top", "上", 0, 4000, 0, step=1, unit="px"),
                 TrackSpec("bottom", "下", 0, 4000, 0, step=1, unit="px"),
@@ -292,8 +293,8 @@ def register_warp_effects() -> None:
         ),
         EffectDefinition(
             kind="mirror",
-            label="ミラー",
-            category="変形",
+            label=tr_later("ミラー"),
+            category=tr_later("変形"),
             parameters=(
                 SelectSpec("side", "映す向き", _SIDES, "bottom"),
                 TrackSpec("opacity", "透明度", 0, 100, 0, unit="%"),
@@ -304,8 +305,8 @@ def register_warp_effects() -> None:
         ),
         EffectDefinition(
             kind="displacement_map",
-            label="ディスプレイスメントマップ",
-            category="変形",
+            label=tr_later("ディスプレイスメントマップ"),
+            category=tr_later("変形"),
             parameters=(
                 TrackSpec("size", "サイズ", 1, 8000, 200, step=1, unit="px"),
                 TrackSpec("move_x", "変形 X", -4000, 4000, 0, step=1, unit="px"),
@@ -317,8 +318,8 @@ def register_warp_effects() -> None:
         ),
         EffectDefinition(
             kind="kaleidoscope",
-            label="万華鏡",
-            category="変形",
+            label=tr_later("万華鏡"),
+            category=tr_later("変形"),
             parameters=(
                 TrackSpec("center_x", "中心 X", -4000, 4000, 0, step=1, unit="px"),
                 TrackSpec("center_y", "中心 Y", -4000, 4000, 0, step=1, unit="px"),

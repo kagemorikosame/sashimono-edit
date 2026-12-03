@@ -8,6 +8,9 @@ r"""画面の文言を言語の表から引く（#570 #577 #578）
 - :func:`tr_later` は訳す文言の印だけを付け、そのまま返す モジュールの頭の定数（選択肢の表など）
   に使い、出す所で ``tr(text)`` を通す モジュールの頭で :func:`tr` を呼ぶと、言語を決める前に
   読まれたモジュールの文言が日本語のまま固まる
+- :func:`fill_later` は埋め込みを済ませた日本語を返し、埋める前の形を覚える 取り消しの名前の
+  ように、日本語のまま持って AI にも渡す値を作る所に使い、出す所で :func:`tr_filled` を通す
+  埋めた後の文は表の鍵に当たらないので、覚えた形と照らして埋めた値を取り出し、訳の形へ埋め直す
 - 言語は起動の頭で 1 度だけ決める（:func:`use_language`） 変えたら再起動する 開いている窓を
   すべて訳し直す作りは重く、漏れやすい（#570 で決めた）
 
@@ -51,6 +54,7 @@ __all__ = [
     "active_language",
     "bundled_root",
     "field_names",
+    "fill_later",
     "language_value",
     "pack_root",
     "read_pack",
@@ -58,6 +62,7 @@ __all__ = [
     "shorten",
     "suggested_language",
     "tr",
+    "tr_filled",
     "tr_later",
     "use_language",
     "using",
@@ -155,6 +160,93 @@ def tr(text: str, /, **values: object) -> str:
         ):
             pass
     return text.format_map(values)
+
+
+#: :func:`fill_later` が覚えた埋める前の形と、埋めた後の文を照らす式
+#: 覚えるのはコードに書いた形だけなので、数はコードの中の呼び出しの数で止まる
+_FILLED: dict[str, re.Pattern[str]] = {}
+
+#: 埋めた値も訳す名前 取り消しの名前の中に別の取り消しの名前を埋める所（「{label}を初期値に戻す」
+#: など）で使う 利用者が付けた名前（クリップやトラックの名前）は訳さないので、名前で分ける
+_NESTED_FIELDS = frozenset({"label"})
+
+
+def fill_later(template: str, /, **values: object) -> str:
+    """``template`` に ``values`` を埋めた日本語を返し、出す所で訳せるよう埋める前の形を覚える
+
+    取り消しの名前のように、値そのものは日本語のまま持つ（AI へ送る操作の履歴と同じ値で、
+    言語で変わると AI の読みと人の画面が食い違う）が、画面には今の言語で出したい文に使う
+    出す所では :func:`tr_filled` を通す ``template`` は :func:`tr` と同じく文字をそのまま書く
+
+    ``values`` を渡さないときは埋めずに ``template`` をそのまま返し、形だけを覚える 別の
+    プロセスで作った文（子のプロセスの書き出しの失敗など）は、こちらで一度も埋めていないと
+    照らせないので、モジュールの頭で形を覚えさせ、投げる所で ``.format`` で埋める
+    """
+    if template not in _FILLED:
+        pattern = _filled_pattern(template)
+        if pattern is not None:
+            _FILLED[template] = pattern
+    return template.format_map(values) if values else template
+
+
+def tr_filled(text: str) -> str:
+    """:func:`fill_later` で作った文か、:func:`tr_later` の印を付けた文を今の言語で返す
+
+    表にそのまま当たればその訳 当たらなければ、覚えた形のどれかと照らし、埋めた値を訳の
+    形へ埋め直す どれにも当たらない・訳が無い・訳の形が壊れているときは ``text`` のまま返す
+    """
+    catalog = _active
+    if catalog is None:
+        return text
+    direct = catalog.messages.get(text)
+    if direct:
+        return direct
+    # 長い形から照らす 「{name} を変更」と「クリップの {name} を変更」のように、短い形が長い形を
+    # 飲み込んで、値の側に「クリップの」が入るのを防ぐ
+    for template, pattern in sorted(_FILLED.items(), key=lambda pair: -len(pair[0])):
+        found = pattern.fullmatch(text)
+        if found is None:
+            continue
+        translated = catalog.messages.get(template)
+        if not translated:
+            return text
+        return _refill(translated, found.groupdict()) or text
+    return text
+
+
+def _filled_pattern(template: str) -> re.Pattern[str] | None:
+    """埋める前の形から、埋めた後の文を照らす式を作る 読めない形なら ``None``"""
+    parts: list[str] = []
+    seen: set[str] = set()
+    try:
+        for literal, name, _spec, _conversion in string.Formatter().parse(template):
+            parts.append(re.escape(literal))
+            if name is None:
+                continue
+            if not name.isidentifier():
+                return None
+            parts.append(f"(?P={name})" if name in seen else f"(?P<{name}>.+?)")
+            seen.add(name)
+    except ValueError:
+        return None
+    return re.compile("".join(parts), re.DOTALL)
+
+
+def _refill(translated: str, values: Mapping[str, str]) -> str | None:
+    """訳の形へ、照らして取り出した値を埋める 書式の指定は日本語の側で済んでいるので使わない"""
+    pieces: list[str] = []
+    try:
+        for literal, name, _spec, _conversion in string.Formatter().parse(translated):
+            pieces.append(literal)
+            if name is None:
+                continue
+            if name not in values:
+                return None
+            value = values[name]
+            pieces.append(tr_filled(value) if name in _NESTED_FIELDS else value)
+    except ValueError:
+        return None
+    return "".join(pieces)
 
 
 def shorten(text: str, limit: int = _REASON_PART_LIMIT) -> str:

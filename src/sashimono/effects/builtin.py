@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+from sashimono.core.i18n import tr_later
 from sashimono.core.model import ParamValue
 from sashimono.effects.blending import BLEND_FUNCTIONS, BLEND_MODES
 from sashimono.effects.definition import EffectDefinition, registry
@@ -1249,8 +1250,8 @@ def register_builtin_effects() -> None:
     registry.register(
         EffectDefinition(
             kind="color",
-            label="色調補正",
-            category="色",
+            label=tr_later("色調補正"),
+            category=tr_later("色"),
             keeps_content=True,
             parameters=(
                 TrackSpec("brightness", "明るさ", -100, 100, 0, unit="%"),
@@ -1267,8 +1268,8 @@ def register_builtin_effects() -> None:
     registry.register(
         EffectDefinition(
             kind="blur",
-            label="ぼかし",
-            category="ぼかし",
+            label=tr_later("ぼかし"),
+            category=tr_later("ぼかし"),
             parameters=(
                 TrackSpec("radius", "範囲", 0, 96, 8, unit="px"),
                 CheckSpec("fixed_size", "大きさを変えない", False),
@@ -1281,8 +1282,8 @@ def register_builtin_effects() -> None:
     registry.register(
         EffectDefinition(
             kind="glow",
-            label="グロー",
-            category="ぼかし",
+            label=tr_later("グロー"),
+            category=tr_later("ぼかし"),
             parameters=(
                 TrackSpec("threshold", "しきい値", 0, 1, 0.6, step=0.01),
                 TrackSpec("intensity", "強さ", 0, 400, 100, unit="%"),
@@ -1298,8 +1299,8 @@ def register_builtin_effects() -> None:
     registry.register(
         EffectDefinition(
             kind="chroma_key",
-            label="クロマキー",
-            category="合成",
+            label=tr_later("クロマキー"),
+            category=tr_later("合成"),
             parameters=(
                 ColorSpec("key_color", "キー色", (0.0, 1.0, 0.0, 1.0), with_alpha=False),
                 TrackSpec("similarity", "類似度", 0, 100, 20, unit="%"),
@@ -1313,8 +1314,8 @@ def register_builtin_effects() -> None:
     registry.register(
         EffectDefinition(
             kind="transform",
-            label="変形",
-            category="変形",
+            label=tr_later("変形"),
+            category=tr_later("変形"),
             parameters=(
                 TrackSpec("pos_x", "X", -4000, 4000, 0, step=1, unit="px"),
                 TrackSpec("pos_y", "Y", -4000, 4000, 0, step=1, unit="px"),
@@ -1376,8 +1377,8 @@ def register_builtin_effects() -> None:
     registry.register(
         EffectDefinition(
             kind="crop",
-            label="クリッピング",
-            category="変形",
+            label=tr_later("クリッピング"),
+            category=tr_later("変形"),
             parameters=(
                 TrackSpec("top", "上", 0, 4000, 0, step=1, unit="px"),
                 TrackSpec("bottom", "下", 0, 4000, 0, step=1, unit="px"),
@@ -1394,8 +1395,8 @@ def register_builtin_effects() -> None:
     registry.register(
         EffectDefinition(
             kind="border",
-            label="縁取り",
-            category="装飾",
+            label=tr_later("縁取り"),
+            category=tr_later("装飾"),
             parameters=(
                 TrackSpec("width", "太さ", 0, 32, 4, unit="px"),
                 ColorSpec("color", "色", (1.0, 1.0, 1.0, 1.0)),
@@ -1413,8 +1414,8 @@ def register_builtin_effects() -> None:
     registry.register(
         EffectDefinition(
             kind="gradient",
-            label="グラデーション",
-            category="装飾",
+            label=tr_later("グラデーション"),
+            category=tr_later("装飾"),
             parameters=(
                 TrackSpec("strength", "強さ", 0, 100, 100, unit="%"),
                 _START_COLOR,
@@ -1440,8 +1441,8 @@ def register_builtin_effects() -> None:
     registry.register(
         EffectDefinition(
             kind="shadow",
-            label="影",
-            category="装飾",
+            label=tr_later("影"),
+            category=tr_later("装飾"),
             parameters=(
                 TrackSpec("offset_x", "X", -200, 200, 6, step=1, unit="px"),
                 TrackSpec("offset_y", "Y", -200, 200, -6, step=1, unit="px"),
@@ -1459,8 +1460,8 @@ def register_builtin_effects() -> None:
     registry.register(
         EffectDefinition(
             kind="color_correct",
-            label="色調補正（AviUtl）",
-            category="色",
+            label=tr_later("色調補正（AviUtl）"),
+            category=tr_later("色"),
             parameters=(
                 TrackSpec("brightness", "明るさ", 0, 200, 100, unit="%"),
                 TrackSpec("contrast", "コントラスト", 0, 200, 100, unit="%"),
@@ -1474,8 +1475,8 @@ def register_builtin_effects() -> None:
     registry.register(
         EffectDefinition(
             kind="fill",
-            label="単色塗り",
-            category="色",
+            label=tr_later("単色塗り"),
+            category=tr_later("色"),
             keeps_content=True,
             parameters=(
                 ColorSpec("color", "色", (1.0, 1.0, 1.0, 1.0)),
@@ -1489,8 +1490,8 @@ def register_builtin_effects() -> None:
     registry.register(
         EffectDefinition(
             kind="opacity",
-            label="不透明度",
-            category="合成",
+            label=tr_later("不透明度"),
+            category=tr_later("合成"),
             # α を掛けるだけで外に色を置かない 印が無いと後ろの粒を探す範囲がバッファ全体へ広がる
             keeps_content=True,
             parameters=(TrackSpec("amount", "不透明度", 0, 100, 100, unit="%"),),
@@ -1501,8 +1502,8 @@ def register_builtin_effects() -> None:
     registry.register(
         EffectDefinition(
             kind="directional_blur",
-            label="方向ぼかし",
-            category="ぼかし",
+            label=tr_later("方向ぼかし"),
+            category=tr_later("ぼかし"),
             parameters=(
                 TrackSpec("radius", "範囲", 0, 96, 16, unit="px"),
                 TrackSpec("angle", "角度", -360, 360, 0, unit="度"),
@@ -1514,8 +1515,8 @@ def register_builtin_effects() -> None:
     registry.register(
         EffectDefinition(
             kind="luminance_key",
-            label="輝度キー",
-            category="合成",
+            label=tr_later("輝度キー"),
+            category=tr_later("合成"),
             parameters=(
                 TrackSpec("threshold", "しきい値", 0, 100, 50, unit="%"),
                 TrackSpec("smoothness", "境界のぼかし", 0, 100, 10, unit="%"),
@@ -1528,8 +1529,8 @@ def register_builtin_effects() -> None:
     registry.register(
         EffectDefinition(
             kind="sharpen",
-            label="シャープ",
-            category="ぼかし",
+            label=tr_later("シャープ"),
+            category=tr_later("ぼかし"),
             parameters=(TrackSpec("strength", "強さ", 0, 400, 100, unit="%"),),
             fragment_shader=_SHARPEN,
         )
@@ -1538,8 +1539,8 @@ def register_builtin_effects() -> None:
     registry.register(
         EffectDefinition(
             kind="noise",
-            label="ノイズ",
-            category="装飾",
+            label=tr_later("ノイズ"),
+            category=tr_later("装飾"),
             parameters=(
                 TrackSpec("strength", "強さ", 0, 100, 20, unit="%"),
                 CheckSpec("monochrome", "白黒", True),
@@ -1553,8 +1554,8 @@ def register_builtin_effects() -> None:
     registry.register(
         EffectDefinition(
             kind="mosaic",
-            label="モザイク",
-            category="装飾",
+            label=tr_later("モザイク"),
+            category=tr_later("装飾"),
             parameters=(TrackSpec("size", "大きさ", 1, 200, 16, step=1, unit="px"),),
             fragment_shader=_MOSAIC,
         )
@@ -1563,8 +1564,8 @@ def register_builtin_effects() -> None:
     registry.register(
         EffectDefinition(
             kind="mask",
-            label="マスク",
-            category="合成",
+            label=tr_later("マスク"),
+            category=tr_later("合成"),
             parameters=(
                 SelectSpec("shape", "形", (("rect", "矩形"), ("ellipse", "楕円")), "ellipse"),
                 TrackSpec("center_x", "中心 X", -4000, 4000, 0, step=1, unit="px"),
@@ -1581,8 +1582,8 @@ def register_builtin_effects() -> None:
     registry.register(
         EffectDefinition(
             kind="image_blend",
-            label="画像合成",
-            category="合成",
+            label=tr_later("画像合成"),
+            category=tr_later("合成"),
             parameters=(
                 FileSpec("image_file", "画像", filter=IMAGE_FILTER, texture=True),
                 TrackSpec("offset_x", "X", -4000, 4000, 0, step=1, unit="px"),

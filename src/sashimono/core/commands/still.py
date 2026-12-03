@@ -19,6 +19,7 @@ from dataclasses import dataclass, replace
 
 from sashimono.core.commands.base import Command
 from sashimono.core.commands.edit import SplitClips
+from sashimono.core.i18n import tr_later
 from sashimono.core.model import ClipId, Project
 from sashimono.core.timebase import FrameRate, format_timecode
 
@@ -72,7 +73,7 @@ class FreezeFrame(Command):
 
     @property
     def label(self) -> str:
-        return "このコマで止める"
+        return tr_later("このコマで止める")
 
     def apply(self, project: Project) -> Project:
         located = project.timeline.locate_clip(self.clip_id)

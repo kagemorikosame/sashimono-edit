@@ -48,6 +48,26 @@ class TestExtract:
         assert source.messages["設定"] == {"screen.py"}
         assert source.problems == []
 
+    def test_fill_later_texts_are_collected(self, tool: ModuleType, tmp_path: Path) -> None:
+        # 壊れると、取り消しの名前の形が元の表から漏れ、英語の〔元に戻す: …〕に日本語が出る
+        # 値を渡さない形（モジュールの頭で形だけ覚える書き方）は誤りとして数えない
+        source = _source(
+            tool,
+            tmp_path,
+            'FORM = fill_later("{path} を開けない")\n'
+            "def label(n):\n"
+            '    return fill_later("{count} 本を移動", count=n)\n',
+        )
+        assert set(source.messages) == {"{path} を開けない", "{count} 本を移動"}
+        assert source.problems == []
+
+    def test_fill_later_with_wrong_names_is_a_problem(
+        self, tool: ModuleType, tmp_path: Path
+    ) -> None:
+        # 壊れると、埋める名前を書き損じた取り消しの名前が、出す所で照らせず日本語で残る
+        source = _source(tool, tmp_path, 'def f(n):\n    fill_later("{count} 本", total=n)\n')
+        assert any("合わない" in problem.text for problem in source.problems), source.problems
+
     @pytest.mark.parametrize(
         ("code", "found"),
         [

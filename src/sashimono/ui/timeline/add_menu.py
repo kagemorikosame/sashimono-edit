@@ -49,7 +49,7 @@ from sashimono.core.commands import (
 )
 from sashimono.core.commands.insert import DEFAULT_GENERATED_FRAMES, is_effect_track, new_track
 from sashimono.core.commands.layers import places_mixed
-from sashimono.core.i18n import tr, tr_later
+from sashimono.core.i18n import fill_later, tr, tr_later
 from sashimono.core.io.aliases import Alias, AliasStore, alias_refusal
 from sashimono.core.io.library import ALIAS, Library, LibraryEntry, LibraryKind
 from sashimono.core.io.presets import Preset, PresetStore
@@ -242,9 +242,14 @@ class TimelineAddMenus:
         for definition in definitions:
             submenu = submenus.get(definition.category)
             if submenu is None:
-                submenu = menu.addMenu(definition.category or tr("その他"))
+                # 分類と名前は日本語のまま持つ（AI に渡す一覧・保存する値と同じ） 出す所でだけ訳す
+                submenu = menu.addMenu(
+                    tr(definition.category) if definition.category else tr("その他")
+                )
                 submenus[definition.category] = submenu
-            _action(submenu, definition.label, functools.partial(self.add_effect, definition.kind))
+            _action(
+                submenu, tr(definition.label), functools.partial(self.add_effect, definition.kind)
+            )
 
     def _fill_custom_objects(self, menu: QMenu, frame: int, track_id: TrackId | None) -> None:
         entries = self._view.add_sources.custom_objects()
@@ -334,7 +339,9 @@ class TimelineAddMenus:
             )
             return
         command = RemoveTrack(track_id)
-        self._view.request([command], f"トラックを削除: {track.name or track.kind.value}")
+        self._view.request(
+            [command], fill_later("トラックを削除: {name}", name=track.name or track.kind.value)
+        )
 
     def place_source(
         self, source: GeneratedSource, label: str, frame: int, track_id: TrackId | None
@@ -346,7 +353,8 @@ class TimelineAddMenus:
     def place_filter(self, frame: int, track_id: TrackId | None) -> None:
         """フィルタを置く エフェクトは積まない（何を掛けたいかは設定パネルで選ぶ）"""
         self._view.place(
-            insert_filter(self._project, at_frame=frame, track_id=track_id), "フィルタを追加"
+            insert_filter(self._project, at_frame=frame, track_id=track_id),
+            tr_later("フィルタを追加"),
         )
 
     def place_custom_object(self, entry: ScriptEntry, frame: int, track_id: TrackId | None) -> None:
@@ -359,13 +367,13 @@ class TimelineAddMenus:
         clip = custom_object_clip(definition.create(), duration=DEFAULT_GENERATED_FRAMES)
         self._view.place(
             insert_clip(self._project, clip, at_frame=frame, track_id=track_id),
-            f"{entry.label}を追加",
+            fill_later("{label}を追加", label=entry.label),
         )
 
     def place_alias(self, alias: Alias, frame: int, track_id: TrackId | None) -> None:
         self._view.place(
             insert_clip(self._project, alias.instantiate(), at_frame=frame, track_id=track_id),
-            f"エイリアスを置く: {alias.name}",
+            fill_later("エイリアスを置く: {name}", name=alias.name),
         )
 
     def manage_aliases(self, frame: int, track_id: TrackId | None) -> None:
@@ -384,7 +392,7 @@ class TimelineAddMenus:
             return
         self._view.place(
             insert_scene(self._project, scene_id, at_frame=frame, track_id=track_id),
-            f"シーンを置く: {scene.name}",
+            fill_later("シーンを置く: {name}", name=scene.name),
         )
 
     def add_effect(self, kind: str) -> None:
@@ -408,9 +416,12 @@ class TimelineAddMenus:
             if sound if audio else picture:
                 targets.append(clip_id)
         commands: list[Command] = [AddEffect(c, definition.create()) for c in targets]
-        label = f"{definition.label}を追加"
-        if len(commands) > 1:
-            label = f"{label}（{len(commands)} 本）"
+        # 本数を後ろに足さず文ごと分ける 足すと、出す所で訳すときに足した側が日本語で残る
+        label = (
+            fill_later("{label}を追加（{count} 本）", label=definition.label, count=len(commands))
+            if len(commands) > 1
+            else fill_later("{label}を追加", label=definition.label)
+        )
         self._view.request(commands, label)
 
     def save_alias(self, clip_id: ClipId) -> bool:
@@ -464,9 +475,9 @@ def _suggested_name(clip: Clip) -> str:
         return tr("エイリアス")
     script = custom_object_script(clip)
     if script is not None:
-        return f"{CUSTOM_OBJECT_LABEL} {script_label(script.kind)}"
+        return f"{tr(CUSTOM_OBJECT_LABEL)} {script_label(script.kind)}"
     definition = source_registry.get(source.kind)
-    label = definition.label if definition is not None else source.kind
+    label = tr(definition.label) if definition is not None else source.kind
     text = source.params.get("text")
     if isinstance(text, str) and text.strip():
         return f"{label} {text.strip().splitlines()[0][:16]}"

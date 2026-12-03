@@ -287,6 +287,14 @@
     "（素材 {count} 件が見つからないか開けません）": " ({count} media file(s) missing or could not be opened)",
     "（素材 {count} 件が見つかりません）": " ({count} media file(s) not found)",
     "（素材のファイルを読めないので、ほかの作品には覚えていない）": " (not remembered for other projects because the media file cannot be read)",
-    "（置き換える前の作品は {name} として残した）": " (the project before replacement was kept as {name})"
+    "（置き換える前の作品は {name} として残した）": " (the project before replacement was kept as {name})",
+    "すべて既定に戻す": "Reset All to Defaults",
+    "キー": "Key",
+    "キーが重なっています": "Conflicting Shortcuts",
+    "ショートカットの設定": "Keyboard Shortcuts",
+    "同じキーに複数の操作があると、どれも動きません": "When several actions share the same key, none of them work.",
+    "操作": "Action",
+    "既定: {key}": "Default: {key}",
+    "欄を選んでキーを押すと割り当てます 空にすると割り当てなし": "Select a field and press a key to assign it. Leave it empty for no shortcut."
   }
 }

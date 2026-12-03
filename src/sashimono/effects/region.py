@@ -19,6 +19,7 @@ Y を上が正にするのは、ほかの座標（テキスト・変形・マス
 
 from __future__ import annotations
 
+from sashimono.core.i18n import tr_later
 from sashimono.effects.builtin import PRELUDE
 from sashimono.effects.definition import EffectDefinition, registry
 from sashimono.effects.spec import CheckSpec, ParameterSpec, SelectSpec, TrackSpec
@@ -169,8 +170,8 @@ def register_region_effects() -> None:
     registry.register(
         EffectDefinition(
             kind=REGION_BLUR,
-            label="部分モザイク・ぼかし",
-            category="ぼかし",
+            label=tr_later("部分モザイク・ぼかし"),
+            category=tr_later("ぼかし"),
             parameters=(
                 SelectSpec(
                     "mode", "掛け方", (("mosaic", "モザイク"), ("blur", "ぼかし")), "mosaic"
@@ -186,8 +187,8 @@ def register_region_effects() -> None:
     registry.register(
         EffectDefinition(
             kind=PARTIAL_FILTER,
-            label="部分フィルタ（後ろのエフェクトを範囲だけに掛ける）",
-            category="合成",
+            label=tr_later("部分フィルタ（後ろのエフェクトを範囲だけに掛ける）"),
+            category=tr_later("合成"),
             parameters=_REGION_PARAMETERS,
             fragment_shader=_PARTIAL_FILTER,
             scopes_following=True,

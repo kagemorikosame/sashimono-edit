@@ -205,15 +205,15 @@ def snap_offset(
 
 #: 配置のテンプレート 名前と、画面の横・縦のどこへ寄せるか（0 が左・上、1 が右・下）
 ALIGNMENTS: tuple[tuple[str, str, float, float], ...] = (
-    ("top_left", "左上", 0.0, 0.0),
-    ("top", "上の中央", 0.5, 0.0),
-    ("top_right", "右上", 1.0, 0.0),
-    ("left", "左の中央", 0.0, 0.5),
-    ("center", "中央", 0.5, 0.5),
-    ("right", "右の中央", 1.0, 0.5),
-    ("bottom_left", "左下", 0.0, 1.0),
-    ("bottom", "下の中央", 0.5, 1.0),
-    ("bottom_right", "右下", 1.0, 1.0),
+    ("top_left", tr_later("左上"), 0.0, 0.0),
+    ("top", tr_later("上の中央"), 0.5, 0.0),
+    ("top_right", tr_later("右上"), 1.0, 0.0),
+    ("left", tr_later("左の中央"), 0.0, 0.5),
+    ("center", tr_later("中央"), 0.5, 0.5),
+    ("right", tr_later("右の中央"), 1.0, 0.5),
+    ("bottom_left", tr_later("左下"), 0.0, 1.0),
+    ("bottom", tr_later("下の中央"), 0.5, 1.0),
+    ("bottom_right", tr_later("右下"), 1.0, 1.0),
 )
 
 

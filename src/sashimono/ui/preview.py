@@ -16,6 +16,7 @@ from PySide6.QtGui import QColor, QKeyEvent, QMouseEvent, QOpenGLContext, QPaint
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 
 from sashimono.core.commands import Command
+from sashimono.core.i18n import fill_later
 from sashimono.core.model import (
     Clip,
     ClipId,
@@ -750,7 +751,7 @@ class PreviewWidget(QOpenGLWidget):
             return False
         if commands:
             label = next(a[1] for a in ALIGNMENTS if a[0] == anchor)
-            self.commands_requested.emit(commands, f"配置を{label}へ")
+            self.commands_requested.emit(commands, fill_later("配置を{label}へ", label=label))
         return True
 
     def alignment_commands(self, clip_id: ClipId, anchor: str) -> list[Command] | None:

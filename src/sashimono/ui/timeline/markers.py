@@ -128,10 +128,10 @@ class MarkerEditor:
         delete.triggered.connect(lambda _checked=False: self.delete(marker))
 
     def place(self, frame: int) -> None:
-        self._request([AddMarkers((Marker(frame),))], "マーカーを置く")
+        self._request([AddMarkers((Marker(frame),))], tr_later("マーカーを置く"))
 
     def delete(self, marker: Marker) -> None:
-        self._request([RemoveMarkers((marker.frame,))], "マーカーを削除")
+        self._request([RemoveMarkers((marker.frame,))], tr_later("マーカーを削除"))
 
     def ask_rename(self, marker: Marker) -> None:
         name, accepted = QInputDialog.getText(
@@ -142,5 +142,6 @@ class MarkerEditor:
         )
         if accepted and name.strip() != marker.label:
             self._request(
-                [UpdateMarker(marker.frame, replace(marker, label=name))], "マーカーの名前を変更"
+                [UpdateMarker(marker.frame, replace(marker, label=name))],
+                tr_later("マーカーの名前を変更"),
             )

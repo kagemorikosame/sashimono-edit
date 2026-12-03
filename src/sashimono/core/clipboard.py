@@ -15,6 +15,7 @@ from dataclasses import dataclass, replace
 
 from sashimono.core.commands import AddClip, AddTrack, Command, InsertGap, RemoveClip
 from sashimono.core.commands.layers import shows_picture_on_layer, solo_for_new_track
+from sashimono.core.i18n import tr_later
 from sashimono.core.model import (
     Clip,
     ClipId,
@@ -135,7 +136,10 @@ def paste_commands(project: Project, content: ClipboardContent, at_frame: int) -
     for copied in content.clips:
         clip = copied.clip
         if clip.media_id is not None and project.find_media(clip.media_id) is None:
-            raise ValueError("コピーした素材がプロジェクトから外されているので貼り付けられない")
+            # 理由は日本語のまま持つ（AI へも同じ文で返す） 画面に出す所で tr_filled を通す
+            raise ValueError(
+                tr_later("コピーした素材がプロジェクトから外されているので貼り付けられない")
+            )
         start = clip.timeline_start + offset
         end = start + clip.duration
         track = _landing_track(project, copied, start, end, taken, commands)

@@ -31,6 +31,7 @@ from sashimono.core.model import (
     Timeline,
     Track,
     TrackKind,
+    VideoStreamInfo,
 )
 from sashimono.core.timebase import FrameRate
 from sashimono.engine.cache import MediaAnalyzer
@@ -93,7 +94,8 @@ def _project() -> Project:
 def _menu_texts(menu: QMenu) -> Iterator[str]:
     """メニューの項目と補足を、サブメニューの中まで集める 開いたときに作る段も作らせる
 
-    〔エフェクトを追加〕の中はエフェクトの登録の名前（効果の定義の側で持つ）なので見ない
+    〔エフェクトを追加〕の中（エフェクトの名前と分類）も見る 名前は定義の側で日本語のまま持ち、
+    メニューに出す所で訳す（#579）
     """
     menu.aboutToShow.emit()
     yield menu.title()
@@ -101,10 +103,8 @@ def _menu_texts(menu: QMenu) -> Iterator[str]:
         yield action.text()
         yield action.toolTip()
         sub = action.menu()
-        if isinstance(sub, QMenu) and sub.title() != tr("エフェクトを追加"):
+        if isinstance(sub, QMenu):
             yield from _menu_texts(sub)
-        elif isinstance(sub, QMenu):
-            yield sub.title()
 
 
 def _left(texts: Iterator[str]) -> list[str]:
@@ -139,7 +139,11 @@ class TestEnglishTimeline:
         del english
         view.select_all()
         menu = view.build_context_menu(_track_point(view, 1, 10))
-        assert _left(_menu_texts(menu)) == []
+        texts = set(_menu_texts(menu))
+        assert _left(iter(texts)) == []
+        # 〔エフェクトを追加〕の中が出ていないと、日本語の検査が空のまま通るので確かめる
+        # 音のクリップなので、音の分類と音のエフェクトが並ぶ
+        assert {"Add effect", "Audio", "Volume", "Reverb"} <= texts, sorted(texts)
         assert tr("{name} をミュート", name="A1") == "Mute A1"
         menu.deleteLater()
 
@@ -233,6 +237,29 @@ class TestEnglishBars:
         text = describe_outside_sdr([hdr] * 10)
         assert not JAPANESE.search(text), text
         assert "and 2 more" in text
+
+    def test_the_hdr_kind_of_the_media_is_english(self, english: Shelf) -> None:
+        # 壊れると、素材の一覧と HDR の知らせに「HDR（PQ）」「広色域（BT.2020）」が日本語で出る
+        # 呼び名は素材の型が日本語のまま持つ（AI へ渡す素材の情報と同じ） 出す所でだけ訳す
+        del english
+        rate = FrameRate(30, 1)
+        kinds = [
+            VideoStreamInfo(
+                0, 1920, 1080, rate, Fraction(1, 30), "hevc", color_transfer="smpte2084"
+            ),
+            VideoStreamInfo(0, 1920, 1080, rate, Fraction(1, 30), "hevc", color_primaries="bt2020"),
+        ]
+        assert [kind.color_outside_sdr for kind in kinds] == ["HDR（PQ）", "広色域（BT.2020）"]
+        media = [
+            cast(
+                MediaItem,
+                SimpleNamespace(name="clip.mp4", color_outside_sdr=kind.color_outside_sdr),
+            )
+            for kind in kinds
+        ]
+        text = describe_outside_sdr(media)
+        assert "HDR (PQ)" in text and "Wide gamut (BT.2020)" in text, text
+        assert not JAPANESE.search(text), text
 
 
 class TestJapaneseStaysTheSame:

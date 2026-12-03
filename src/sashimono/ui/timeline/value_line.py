@@ -32,7 +32,7 @@ from sashimono.core.commands import (
     SetParam,
 )
 from sashimono.core.commands.volume import clip_volume, fixed_volume, volume_command
-from sashimono.core.i18n import tr, tr_later
+from sashimono.core.i18n import fill_later, tr, tr_later
 from sashimono.core.model import (
     AnimatedValue,
     Clip,
@@ -593,7 +593,10 @@ class ValueLineEditor:
         # 打つと形が変わる 左の点の出方まで直した値を丸ごと入れる
         added = value.with_keyframe_at(frame)
         if added != value:
-            self._request([_set_value(clip, kind, added)], f"{kind.title}にキーフレーム")
+            self._request(
+                [_set_value(clip, kind, added)],
+                fill_later("{label}にキーフレーム", label=kind.title),
+            )
 
     def move(self, layout: TimelineLayout, position: QPoint) -> None:
         drag = self._drag
@@ -657,8 +660,14 @@ class ValueLineEditor:
         # 当てると、動かした量が 2 重に掛かる
         self._show(drag.base)
         if drag.command is not None:
-            done = "のキーフレームを移動" if drag.key is not None else "を変更"
-            self._request([drag.command], f"{drag.kind.title}{done}")
+            # 後ろに付ける文字を埋めずに文ごと分ける 埋めると、出す所で訳すときに付けた側が
+            # 日本語で残る
+            label = (
+                fill_later("{label}のキーフレームを移動", label=drag.kind.title)
+                if drag.key is not None
+                else fill_later("{label}を変更", label=drag.kind.title)
+            )
+            self._request([drag.command], label)
 
     def remove_at(
         self, project: Project, layout: TimelineLayout, width: int, clip: Clip, position: QPoint
@@ -670,7 +679,10 @@ class ValueLineEditor:
         path = _path(clip, found[1])
         if path is None:
             return False
-        self._request([RemoveKeyframe(path, found[3])], f"{found[1].title}のキーフレームを削除")
+        self._request(
+            [RemoveKeyframe(path, found[3])],
+            fill_later("{label}のキーフレームを削除", label=found[1].title),
+        )
         return True
 
 

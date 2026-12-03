@@ -19,11 +19,13 @@ from sashimono.core.i18n import (
     Catalog,
     PackError,
     field_names,
+    fill_later,
     language_value,
     read_pack,
     scan,
     suggested_language,
     tr,
+    tr_filled,
     tr_later,
     use_language,
     using,
@@ -78,6 +80,73 @@ class TestTr:
         with using(_catalog({"黒": "Black"})):
             assert tr_later("黒") == "黒"
             assert tr(tr_later("黒")) == "Black"
+
+
+class TestFilled:
+    """埋め込んで作った日本語を、出す所で訳す（取り消しの名前など #579）"""
+
+    def test_the_value_stays_japanese_in_every_language(self) -> None:
+        # 壊れると、英語を選んだ人の取り消しの名前が英語で積まれ、AI へ送る履歴の名前が
+        # 日本語の人と食い違う（AI の読みと人の画面が合わなくなる）
+        with using(_catalog({"{count} 本を移動": "Move {count} clip(s)"})):
+            assert fill_later("{count} 本を移動", count=3) == "3 本を移動"
+
+    def test_a_filled_text_is_translated_where_it_is_shown(self) -> None:
+        # 壊れると、英語の画面の〔元に戻す: …〕に日本語の名前が出る
+        label = fill_later("{count} 本をトリム", count=2)
+        with using(_catalog({"{count} 本をトリム": "Trim {count} clip(s)"})):
+            assert tr_filled(label) == "Trim 2 clip(s)"
+        with using(None):
+            assert tr_filled(label) == "2 本をトリム"
+
+    def test_a_marked_text_is_looked_up_directly(self) -> None:
+        # 壊れると、埋め込みの無い取り消しの名前（「クリップを分割」など）が訳されない
+        with using(_catalog({"クリップを分割": "Split clip"})):
+            assert tr_filled(tr_later("クリップを分割")) == "Split clip"
+
+    def test_a_nested_label_is_translated_but_names_are_not(self) -> None:
+        # 壊れると、「ぼかしを追加」の「ぼかし」が日本語で残る あるいは本人が付けた
+        # 名前（トラックの名前）まで表で訳され、名前が勝手に変わって見える
+        added = fill_later("{label}を追加", label=tr_later("ぼかし"))
+        named = fill_later("トラックを追加: {name}", name="ぼかし")
+        catalog = _catalog(
+            {
+                "{label}を追加": "Add {label}",
+                "ぼかし": "Blur",
+                "トラックを追加: {name}": "Add track: {name}",
+            }
+        )
+        with using(catalog):
+            assert tr_filled(added) == "Add Blur"
+            assert tr_filled(named) == "Add track: ぼかし"
+
+    def test_the_longer_form_wins(self) -> None:
+        # 壊れると、短い形が長い形を飲み込み、「クリップの」が値の側に入ったまま出る
+        short = fill_later("{name} を変更", name="x")
+        long = fill_later("クリップの {name} を変更", name="opacity")
+        catalog = _catalog(
+            {"{name} を変更": "Change {name}", "クリップの {name} を変更": "Change clip {name}"}
+        )
+        with using(catalog):
+            assert tr_filled(short) == "Change x"
+            assert tr_filled(long) == "Change clip opacity"
+
+    def test_untranslated_or_unknown_texts_come_back_as_they_are(self) -> None:
+        # 壊れると、訳の無い名前や、印を付けていない名前（AI の指示の頭など）が崩れる
+        label = fill_later("{count} 行を消す", count=4)
+        with using(_catalog({"{count} 行を消す": "Delete {count} {missing}"})):
+            assert tr_filled(label) == "4 行を消す"
+        with using(_catalog({})):
+            assert tr_filled(label) == "4 行を消す"
+            assert tr_filled("AI: 字幕を整えて") == "AI: 字幕を整えて"
+
+    def test_a_form_can_be_learned_without_filling(self) -> None:
+        # 壊れると、子のプロセスで作った書き出しの失敗の文が、親の窓で訳されない
+        form = fill_later("出力 {path} を開けない（{error}）")
+        assert form == "出力 {path} を開けない（{error}）"
+        text = form.format(path="a.mp4", error="denied")
+        with using(_catalog({form: "Cannot open {path} ({error})"})):
+            assert tr_filled(text) == "Cannot open a.mp4 (denied)"
 
 
 class TestFieldNames:

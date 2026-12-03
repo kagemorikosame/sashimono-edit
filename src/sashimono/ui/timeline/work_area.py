@@ -76,7 +76,7 @@ class WorkAreaEditor:
         area = self.preview()
         self._anchor = None
         if area is not None and area != existing:
-            self._request([SetWorkArea(area)], "書き出し範囲を指定")
+            self._request([SetWorkArea(area)], tr_later("書き出し範囲を指定"))
 
     def preview(self) -> Area | None:
         """ドラッグ中の範囲 幅が 0 なら ``None``"""
@@ -93,7 +93,7 @@ class WorkAreaEditor:
         """範囲を解除する 無ければ何もせず偽を返す"""
         if existing is None:
             return False
-        self._request([SetWorkArea(None)], "書き出し範囲を解除")
+        self._request([SetWorkArea(None)], tr_later("書き出し範囲を解除"))
         return True
 
     # --- 描画 ---

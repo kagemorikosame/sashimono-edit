@@ -68,6 +68,7 @@ from sashimono.core.commands import (
 )
 from sashimono.core.commands.edit import casualty_notice, ripple_casualties
 from sashimono.core.commands.fixed import with_fixed_items
+from sashimono.core.i18n import fill_later, tr_later
 from sashimono.core.io import SUBTITLE_FILTER, save_subtitles
 from sashimono.core.io.library import Library
 from sashimono.core.jetcut import cut_targets, plan_cuts
@@ -690,12 +691,12 @@ class SubtitlePanel(QWidget):
                         self._media_id, (segment_id,), item.text() or None, stream=self._stream
                     )
                 ],
-                "話者を変更",
+                tr_later("話者を変更"),
             )
             return
         self.commands_requested.emit(
             [SetSegmentText(self._media_id, segment_id, item.text(), stream=self._stream)],
-            "字幕を編集",
+            tr_later("字幕を編集"),
         )
 
     def _show_menu(self, position: QPoint) -> None:
@@ -737,11 +738,13 @@ class SubtitlePanel(QWidget):
                 copy_text(item.text())
         elif chosen is remove:
             self.commands_requested.emit(
-                [RemoveSegment(self._media_id, segment_id, stream=self._stream)], "字幕を削除"
+                [RemoveSegment(self._media_id, segment_id, stream=self._stream)],
+                tr_later("字幕を削除"),
             )
         elif chosen is merge:
             self.commands_requested.emit(
-                [MergeWithNext(self._media_id, segment_id, stream=self._stream)], "字幕を結合"
+                [MergeWithNext(self._media_id, segment_id, stream=self._stream)],
+                tr_later("字幕を結合"),
             )
         elif chosen is split:
             self._split_at_playhead(segment_id)
@@ -756,7 +759,8 @@ class SubtitlePanel(QWidget):
             self.status_message.emit("再生ヘッドがこの素材の上にありません")
             return
         self.commands_requested.emit(
-            [SplitSegment(self._media_id, segment_id, at, stream=self._stream)], "字幕を分割"
+            [SplitSegment(self._media_id, segment_id, at, stream=self._stream)],
+            tr_later("字幕を分割"),
         )
 
     def _speaker_of(self, segment_id: SegmentId) -> str | None:
@@ -771,7 +775,7 @@ class SubtitlePanel(QWidget):
             return
         self.commands_requested.emit(
             [RenameSpeaker(self._media_id, old, new.strip(), stream=self._stream)],
-            "話者の名前を変更",
+            tr_later("話者の名前を変更"),
         )
 
     def _ask_speaker_name(self, old: str) -> str | None:
@@ -817,7 +821,7 @@ class SubtitlePanel(QWidget):
         if answer and dialog.transcript is not None:
             self.commands_requested.emit(
                 [SetTranscript(media.id, dialog.transcript, stream=dialog.chosen_stream)],
-                f"字幕を起こす: {media.name}",
+                fill_later("字幕を起こす: {name}", name=media.name),
             )
             # 起こした音の字幕を見せる
             self.select_stream(dialog.chosen_stream)
@@ -935,13 +939,13 @@ class SubtitlePanel(QWidget):
                         merged = attach_words(existing, event.transcript)
                         self.commands_requested.emit(
                             [SetTranscript(job.media_id, merged, stream=job.stream)],
-                            f"語の時刻を足す: {name}",
+                            fill_later("語の時刻を足す: {name}", name=name),
                         )
                     else:
                         # 頼んだ素材と音へ取り込む 表で見ている素材や音には依らない
                         self.commands_requested.emit(
                             [SetTranscript(job.media_id, event.transcript, stream=job.stream)],
-                            f"字幕を起こす: {name}",
+                            fill_later("字幕を起こす: {name}", name=name),
                         )
                         self._continue_with_speakers(job.media_id, job.stream)
                 elif event.kind is JobKind.DONE and event.speakers is not None:
@@ -1058,7 +1062,8 @@ class SubtitlePanel(QWidget):
             # 人が付け替えた名前が消える 窓・AI・起こしの続きのどれもここを通るので、ここで止める
             return "話している人を見分けられませんでした（字幕は変えていません）"
         self.commands_requested.emit(
-            [SetTranscript(media.id, updated, stream=stream)], f"話者を分ける: {media.name}"
+            [SetTranscript(media.id, updated, stream=stream)],
+            fill_later("話者を分ける: {name}", name=media.name),
         )
         return f"{len(people)} 人に分けました（{'・'.join(people)}）"
 
@@ -1092,7 +1097,7 @@ class SubtitlePanel(QWidget):
         if answer:
             self.commands_requested.emit(
                 [SetTranscript(media.id, dialog.result_transcript(), stream=self._stream)],
-                "字幕を整形",
+                tr_later("字幕を整形"),
             )
 
     def retime(self) -> None:
@@ -1134,7 +1139,9 @@ class SubtitlePanel(QWidget):
             self.status_message.emit("動かす字幕はありませんでした（もう声に合っています）")
             return
         before = self._segments()
-        self.commands_requested.emit([command], f"字幕の時刻を合わせる: {len(command.times)} 行")
+        self.commands_requested.emit(
+            [command], fill_later("字幕の時刻を合わせる: {count} 行", count=len(command.times))
+        )
         if self._segments() == before:
             # 断られた 焼き込みの注意で断りの知らせを上書きしない 作品が同じものかでは決めない
             # シーンを開いていると、断られても組み直した作品が渡ってくる
@@ -1203,7 +1210,9 @@ class SubtitlePanel(QWidget):
                 )
             )
         before = self._project
-        self.commands_requested.emit(commands, f"無音カット: {len(ranges)} か所")
+        self.commands_requested.emit(
+            commands, fill_later("無音カット: {count} か所", count=len(ranges))
+        )
         # 無音の所に重ねた字幕や音は範囲と一緒に消える 切った素材の欠片は頼んだ物なので数えない
         # 断られたら作品は変わらないので何も数えない
         asked = cut_targets(before, media.id, silences, stream=voice)
@@ -1339,7 +1348,7 @@ class SubtitlePanel(QWidget):
         if not commands:
             self.status_message.emit("焼き込む字幕がありません")
             return
-        self.commands_requested.emit(commands, "字幕を焼き込み")
+        self.commands_requested.emit(commands, tr_later("字幕を焼き込み"))
         self.look_used.emit(answer.look.key)
 
     def _ask_burn(self, request: BurnRequest) -> BurnAnswer | None:
@@ -1465,7 +1474,9 @@ class SubtitlePanel(QWidget):
         if not commands:
             self.status_message.emit("選んだ行はタイムラインに出ていません")
             return
-        self.commands_requested.emit(commands, f"字幕を置く: {len(segments)} 行")
+        self.commands_requested.emit(
+            commands, fill_later("字幕を置く: {count} 行", count=len(segments))
+        )
         self.look_used.emit(answer.look.key)
 
     def export_file(self) -> None:

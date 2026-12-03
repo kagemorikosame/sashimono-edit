@@ -14,6 +14,7 @@ from fractions import Fraction
 
 from sashimono.core.commands.base import Command
 from sashimono.core.commands.edit import MAX_RESOLUTION, MIN_RESOLUTION, SetResolution
+from sashimono.core.i18n import fill_later
 from sashimono.core.model import MediaItem, Project, Timeline
 from sashimono.core.timebase import FrameRate, Rounding, frame_to_seconds, seconds_to_frame
 
@@ -181,7 +182,7 @@ class SetFrameRate(Command):
 
     @property
     def label(self) -> str:
-        return f"フレームレートを変更: {self.rate} fps"
+        return fill_later("フレームレートを変更: {rate} fps", rate=self.rate)
 
     def apply(self, project: Project) -> Project:
         if not is_blank(project):

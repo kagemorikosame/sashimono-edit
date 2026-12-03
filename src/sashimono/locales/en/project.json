@@ -34,7 +34,7 @@
     "解像度": "Resolution",
     "フレームレート": "Frame rate",
     "重ね合わせ": "Blending",
-    "置き方の方式": "Layer mode",
+    "置き方の方式": "Track layout",
     "編集の方針": "Editing guidelines",
     "書体・色・字幕の見た目・テンポ・使ってよい効果など、この作品で AI アシスタントが従う決まり\n新しい作品の初めの方針は 表示 → 設定… の「新しい作品の編集の方針」": "Rules the AI assistant follows in this project, such as fonts, colors, subtitle look, pacing, and allowed effects\nThe initial guidelines for new projects are under \"Editing guidelines for new projects\" in View → Settings…",
     "組み合わせを保存": "Save Preset",

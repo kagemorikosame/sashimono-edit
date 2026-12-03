@@ -19,6 +19,7 @@ from sashimono.core.commands.base import Command
 from sashimono.core.commands.edit import AddClip, AddTrack
 from sashimono.core.commands.fixed import with_fixed_items
 from sashimono.core.commands.layers import new_layer, places_mixed
+from sashimono.core.i18n import tr_later
 from sashimono.core.model import (
     Clip,
     GeneratedSource,
@@ -96,7 +97,7 @@ class SetSegmentText(Command):
 
     @property
     def label(self) -> str:
-        return "字幕を編集"
+        return tr_later("字幕を編集")
 
     def apply(self, project: Project) -> Project:
         transcript, segment = _locate(project, self.media_id, self.segment_id, self.stream)
@@ -118,7 +119,7 @@ class SetSegmentSpeaker(Command):
 
     @property
     def label(self) -> str:
-        return "話者を変更"
+        return tr_later("話者を変更")
 
     def apply(self, project: Project) -> Project:
         name = _speaker_value(self.speaker)
@@ -149,7 +150,7 @@ class RenameSpeaker(Command):
 
     @property
     def label(self) -> str:
-        return "話者の名前を変更"
+        return tr_later("話者の名前を変更")
 
     def apply(self, project: Project) -> Project:
         name = _speaker_value(self.new)
@@ -187,7 +188,7 @@ class RemoveSegment(Command):
 
     @property
     def label(self) -> str:
-        return "字幕を削除"
+        return tr_later("字幕を削除")
 
     def apply(self, project: Project) -> Project:
         transcript, segment = _locate(project, self.media_id, self.segment_id, self.stream)
@@ -211,7 +212,7 @@ class SplitSegment(Command):
 
     @property
     def label(self) -> str:
-        return "字幕を分割"
+        return tr_later("字幕を分割")
 
     def apply(self, project: Project) -> Project:
         transcript, segment = _locate(project, self.media_id, self.segment_id, self.stream)
@@ -250,7 +251,7 @@ class MergeWithNext(Command):
 
     @property
     def label(self) -> str:
-        return "字幕を結合"
+        return tr_later("字幕を結合")
 
     def apply(self, project: Project) -> Project:
         transcript, segment = _locate(project, self.media_id, self.segment_id, self.stream)
@@ -291,7 +292,7 @@ class RetimeSegments(Command):
 
     @property
     def label(self) -> str:
-        return "字幕の時刻を合わせる"
+        return tr_later("字幕の時刻を合わせる")
 
     def apply(self, project: Project) -> Project:
         if not self.times:

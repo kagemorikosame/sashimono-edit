@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+from sashimono.core.i18n import tr_later
 from sashimono.effects.builtin import PRELUDE
 from sashimono.effects.definition import EffectDefinition, registry
 from sashimono.effects.spec import CheckSpec, TrackSpec
@@ -145,8 +146,8 @@ def register_spawn_effects() -> None:
     definitions = (
         EffectDefinition(
             kind="scatter",
-            label="ランダム配置",
-            category="変形",
+            label=tr_later("ランダム配置"),
+            category=tr_later("変形"),
             parameters=(
                 TrackSpec("count", "数", 1, 256, 8, step=1),
                 TrackSpec("span", "範囲", 0, 8000, 400, step=1, unit="px"),
@@ -158,8 +159,8 @@ def register_spawn_effects() -> None:
         ),
         EffectDefinition(
             kind="split_pieces",
-            label="分割して並べ直す",
-            category="変形",
+            label=tr_later("分割して並べ直す"),
+            category=tr_later("変形"),
             parameters=(
                 TrackSpec("columns", "横分割数", 1, 64, 1, step=1),
                 TrackSpec("rows", "縦分割数", 1, 64, 1, step=1),

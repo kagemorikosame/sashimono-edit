@@ -29,6 +29,7 @@ from sashimono.core.commands import (
     SetKeyframe,
     resolve_param,
 )
+from sashimono.core.i18n import tr, tr_later
 from sashimono.core.model import AnimatedValue, Clip, ClipId, Interpolation, Keyframe, Project
 from sashimono.effects import ParameterSpec, TrackSpec, registry
 from sashimono.effects.sources import source_registry
@@ -99,7 +100,7 @@ def curve_choices(clip: Clip) -> list[tuple[str, ParamPath, bool]]:
             definition = registry.get(effect.kind)
             if definition is None:
                 continue
-            owner = f"{definition.label}（後の場面）" if after else definition.label
+            owner = f"{tr(definition.label)}（後の場面）" if after else tr(definition.label)
             for spec in definition.parameters:
                 if isinstance(spec, TrackSpec):
                     choices.append(
@@ -423,7 +424,7 @@ class GraphEditor(QWidget):
                     control_points=(0.42, 0.0, 0.58, 1.0) if kind is Interpolation.BEZIER else None,
                 )
             ],
-            "補間方法を変更",
+            tr_later("補間方法を変更"),
         )
 
 

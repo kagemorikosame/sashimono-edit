@@ -144,7 +144,7 @@ from sashimono.core.emphasis import (
     EmphasisStyle,
     can_emphasize,
 )
-from sashimono.core.i18n import tr, tr_later
+from sashimono.core.i18n import fill_later, tr, tr_filled, tr_later
 from sashimono.core.io import (
     LEGACY_SUFFIXES,
     SUFFIX,
@@ -1978,7 +1978,8 @@ class MainWindow(QMainWindow):
                 for command in commands:
                     self._document.execute(self._in_active_scene(command))
         except (ValueError, KeyError) as exc:
-            self.statusBar().showMessage(str(exc), 4000)
+            # 断りの文は core が日本語で持つ 訳す印の付いた物だけ今の言語になり、残りは日本語で出る
+            self.statusBar().showMessage(tr_filled(str(exc)), 4000)
             self._on_project_changed()
             return False
         self._on_project_changed()
@@ -2067,7 +2068,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(str(exc), 4000)
             return
         scene = self._document.project.require_scene(scene_id)
-        self.execute_all(commands, f"シーンを置く: {scene.name}")
+        self.execute_all(commands, fill_later("シーンを置く: {name}", name=scene.name))
 
     def _ask_new_scene(self) -> None:
         count = len(self._document.project.scenes) + 1
@@ -2177,13 +2178,14 @@ class MainWindow(QMainWindow):
     def _update_history_actions(self) -> None:
         self._undo_action.setEnabled(self._document.can_undo)
         self._redo_action.setEnabled(self._document.can_redo)
+        # 段の名前は日本語のまま持つ（AI へ送る履歴と同じ値） 出す所でだけ今の言語にする
         undo_label = self._document.undo_label
         self._undo_action.setText(
-            tr("元に戻す: {label}", label=undo_label) if undo_label else tr("元に戻す")
+            tr("元に戻す: {label}", label=tr_filled(undo_label)) if undo_label else tr("元に戻す")
         )
         redo_label = self._document.redo_label
         self._redo_action.setText(
-            tr("やり直す: {label}", label=redo_label) if redo_label else tr("やり直す")
+            tr("やり直す: {label}", label=tr_filled(redo_label)) if redo_label else tr("やり直す")
         )
 
     @property
@@ -2501,7 +2503,7 @@ class MainWindow(QMainWindow):
             loaded.append(outcome)
 
         if commands and not self._execute_in_scene(
-            commands, f"素材を読み込み: {batch.total} 件", scene
+            commands, fill_later("素材を読み込み: {total} 件", total=batch.total), scene
         ):
             # 断られるとまとめて戻る 一覧に無い素材の解析と控えを頼まないために、
             # 頼むのは通ってからにする 理由は execute_all が出しているので上書きしない
@@ -2553,14 +2555,14 @@ class MainWindow(QMainWindow):
 
     def add_text(self) -> None:
         """再生ヘッドの位置にテキストを置く"""
-        self._insert_generated(TEXT.create(), "テキストを追加")
+        self._insert_generated(TEXT.create(), tr_later("テキストを追加"))
 
     def add_shape(self) -> None:
-        self._insert_generated(SHAPE.create(), "図形を追加")
+        self._insert_generated(SHAPE.create(), tr_later("図形を追加"))
 
     def add_transition(self) -> None:
         """再生ヘッドの位置に場面切り替えを置く 下のトラックの切れ目に重ねて使う"""
-        self._insert_generated(TRANSITION.create(), "場面切り替えを追加")
+        self._insert_generated(TRANSITION.create(), tr_later("場面切り替えを追加"))
 
     def add_filter(self) -> None:
         """再生ヘッドの位置に、下のトラックの絵全体へ掛かるフィルタを置く
@@ -2568,7 +2570,8 @@ class MainWindow(QMainWindow):
         エフェクトは積まずに置く 何を掛けたいかは人によるので、選んだ後に設定パネルで足す
         """
         self._place_generated(
-            insert_filter(self.view_project, at_frame=self._timeline.playhead), "フィルタを追加"
+            insert_filter(self.view_project, at_frame=self._timeline.playhead),
+            tr_later("フィルタを追加"),
         )
 
     def _insert_generated(self, source: GeneratedSource, label: str) -> None:
@@ -2720,7 +2723,11 @@ class MainWindow(QMainWindow):
             track_id=TrackId(track_id) if track_id else None,
             split_audio=self._preferences.splits_media,
         )
-        label = f"配置: {media[0].name}" if len(media) == 1 else f"配置: {len(media)} 件"
+        label = (
+            fill_later("配置: {name}", name=media[0].name)
+            if len(media) == 1
+            else fill_later("配置: {count} 件", count=len(media))
+        )
         if self.execute_all(commands, label):
             self._tell_small(commands)
 
@@ -2935,7 +2942,7 @@ class MainWindow(QMainWindow):
         commands = insert_media(
             self.view_project, placed, split_audio=self._preferences.splits_media
         )
-        if self.execute_all(commands, f"配置: {media.name}"):
+        if self.execute_all(commands, fill_later("配置: {name}", name=media.name)):
             self._tell_small(commands)
 
     def _tell_small(self, commands: Sequence[Command]) -> None:
@@ -2978,7 +2985,9 @@ class MainWindow(QMainWindow):
         if not commands:
             return
         try:
-            with self._document.checkpoint("プロジェクトを動画に合わせる", by=Author.PERSON):
+            with self._document.checkpoint(
+                tr_later("プロジェクトを動画に合わせる"), by=Author.PERSON
+            ):
                 for command in commands:
                     self._document.execute(command)
         except (ValueError, KeyError) as exc:
@@ -3761,7 +3770,7 @@ class MainWindow(QMainWindow):
             commands.append(SetStyleGuide(dialog.style_guide()))
         # 1 回の OK で変えたものは 1 回の取り消しで戻す 分けると、取り消しの途中で
         # 解像度だけ戻った、見たことのない組み合わせを通る
-        self.execute_all(commands, "プロジェクト設定を変更")
+        self.execute_all(commands, tr_later("プロジェクト設定を変更"))
 
     def switch_layer_mode(self) -> bool:
         """置き方の方式を、今と逆の方式へ切り替える 置いてあるトラックも変換するかを毎回尋ねる
@@ -3794,7 +3803,11 @@ class MainWindow(QMainWindow):
         commands = switch_layer_mode(
             project, target, convert=dialog.convert, sound_kinds=sound_kinds
         )
-        label = "置き方の方式を切り替えて変換" if dialog.convert else "置き方の方式を切り替え"
+        label = (
+            tr_later("置き方の方式を切り替えて変換")
+            if dialog.convert
+            else tr_later("置き方の方式を切り替え")
+        )
         try:
             with self._document.checkpoint(label, by=Author.PERSON):
                 for command in commands:
@@ -3864,7 +3877,8 @@ class MainWindow(QMainWindow):
                 project, request, gathered.signals, None if found is None else found.reports
             )
             with self._document.checkpoint(
-                f"縦の作品に作り替え: {width}x{height}", by=Author.PERSON
+                fill_later("縦の作品に作り替え: {width}x{height}", width=width, height=height),
+                by=Author.PERSON,
             ):
                 for command in plan.commands:
                     self._document.execute(command)
@@ -4417,7 +4431,9 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(tr("読み込めるオブジェクトがありませんでした"), 5000)
             return
 
-        if not self.execute_all(commands, f"AviUtl から読み込み: {source.name}"):
+        if not self.execute_all(
+            commands, fill_later("AviUtl から読み込み: {name}", name=source.name)
+        ):
             # 断られた理由は execute_all がステータスバーに出している 上書きしない
             return
         # 解析と控えは取り消しても止まらない 入ったことを確かめてから頼む
@@ -4477,7 +4493,7 @@ class MainWindow(QMainWindow):
                 # 「テキストにしか」と出すと、テキストを選び直しても直らない
                 self.statusBar().showMessage(restyle_refusal(objects, located[1]), 5000)
                 return
-            if not self.execute_all(commands, "テンプレートを適用"):
+            if not self.execute_all(commands, tr_later("テンプレートを適用")):
                 # 断られた理由は execute_all がステータスバーに出している 上書きしない
                 return
             self.statusBar().showMessage(tr("テンプレートを適用した（文字と長さはそのまま）"), 5000)
@@ -4528,7 +4544,7 @@ class MainWindow(QMainWindow):
             return False
         # 素材の登録と配置を 1 回の Undo にまとめてある 分けると、戻したときに
         # 使われていない素材だけが一覧に残る
-        if not self.execute_all(commands, "テンプレートを配置"):
+        if not self.execute_all(commands, tr_later("テンプレートを配置")):
             return False
         # 置いた物を選ぶ 右クリックのほかの〔追加〕と同じく、設定パネルがすぐ開く
         landed = [
@@ -5509,7 +5525,8 @@ class MainWindow(QMainWindow):
             )
             return False
         return self.execute_all(
-            list(plan.commands), f"つなぎ目を目立たなくする: {len(plan.handled)} か所"
+            list(plan.commands),
+            fill_later("つなぎ目を目立たなくする: {count} か所", count=len(plan.handled)),
         )
 
     # --- 色と雑音の自動補正（#336 タイムラインの右クリック） ---
@@ -5547,13 +5564,19 @@ class MainWindow(QMainWindow):
         try:
             fix = plan_color_fix(self, project, targets, choice)
         except ToolError as exc:
-            self.statusBar().showMessage(tr("色を整えられません: {error}", error=exc), 8000)
+            self.statusBar().showMessage(
+                tr("色を整えられません: {error}", error=tr_filled(str(exc))), 8000
+            )
             return False
         if not fix.commands:
             self.statusBar().showMessage(tr("どのクリップもすでに整っています"), 5000)
             return False
-        label = "色を合わせる" if choice.match is not None else "色を自動で整える"
-        return self.execute_all(list(fix.commands), f"{label}: {len(fix.rows)} 本")
+        label = (
+            tr_later("色を合わせる") if choice.match is not None else tr_later("色を自動で整える")
+        )
+        return self.execute_all(
+            list(fix.commands), fill_later("{label}: {count} 本", label=label, count=len(fix.rows))
+        )
 
     def reduce_noise_clips(self, clip_ids: list[ClipId]) -> bool:
         """〔ノイズを自動で減らす…〕 量を尋ね、AI の ``reduce_noise`` と同じ計算
@@ -5572,7 +5595,9 @@ class MainWindow(QMainWindow):
         try:
             fix = plan_noise_fix(self, self.view_project, targets, choice)
         except ToolError as exc:
-            self.statusBar().showMessage(tr("ノイズを減らせません: {error}", error=exc), 8000)
+            self.statusBar().showMessage(
+                tr("ノイズを減らせません: {error}", error=tr_filled(str(exc))), 8000
+            )
             return False
         reasons = tr("、").join(dict.fromkeys(row["reason"] for row in fix.skipped))
         if not fix.commands:
@@ -5580,7 +5605,9 @@ class MainWindow(QMainWindow):
                 tr("どのクリップにも掛けませんでした（{reasons}）", reasons=reasons), 8000
             )
             return False
-        if not self.execute_all(list(fix.commands), f"ノイズを減らす: {len(fix.rows)} 本"):
+        if not self.execute_all(
+            list(fix.commands), fill_later("ノイズを減らす: {count} 本", count=len(fix.rows))
+        ):
             return False
         if reasons:
             self.statusBar().showMessage(
@@ -5650,7 +5677,7 @@ class MainWindow(QMainWindow):
                 tr("下げるクリップの範囲に、話している所がありません"), 5000
             )
             return False
-        if not self.execute_all(list(plan.commands), "BGM を声に合わせて下げる"):
+        if not self.execute_all(list(plan.commands), tr_later("BGM を声に合わせて下げる")):
             return False
         self.statusBar().showMessage(
             tr(
@@ -5791,7 +5818,7 @@ class MainWindow(QMainWindow):
         except Exception as error:
             _log.exception("抑えた後の音量を見積もれなかった")
             self.statusBar().showMessage(
-                tr("音量をそろえられなかった: {reason}", reason=error), 8000
+                tr("音量をそろえられなかった: {reason}", reason=tr_filled(str(error))), 8000
             )
             return
         assert plan is not None
@@ -5871,10 +5898,12 @@ class MainWindow(QMainWindow):
                 commands += limiter_commands(left, pending.ceiling)
         except ToolError as error:
             self.statusBar().showMessage(
-                tr("音量をそろえられなかった: {reason}", reason=error), 8000
+                tr("音量をそろえられなかった: {reason}", reason=tr_filled(str(error))), 8000
             )
             return
-        if not self.execute_all(commands, f"音量を {target:g} LUFS へそろえる"):
+        if not self.execute_all(
+            commands, fill_later("音量を {target:g} LUFS へそろえる", target=target)
+        ):
             return
         # 添える文はどれも頭に区切りの空白を持つ 1 文ずつ訳し、英語でも文の切れ目で並ぶ
         stopped = tr(" 音の山か音量の上限で、基準の手前で止めた") if decided.limited_by else ""
@@ -6211,7 +6240,7 @@ class MainWindow(QMainWindow):
             consent = narration_consent(self, arguments, person=True)
             job = NarrationJob(plan)
         except ToolError as exc:
-            QMessageBox.warning(self, tr("ナレーションを作る"), str(exc))
+            QMessageBox.warning(self, tr("ナレーションを作る"), tr_filled(str(exc)))
             return
         self._narration_job = (job, consent)
         self.statusBar().showMessage(tr("ナレーションの声を作っています…"))
@@ -6234,7 +6263,7 @@ class MainWindow(QMainWindow):
             )
         except ToolError as exc:
             self.statusBar().clearMessage()
-            QMessageBox.warning(self, tr("ナレーションを作る"), str(exc))
+            QMessageBox.warning(self, tr("ナレーションを作る"), tr_filled(str(exc)))
             return
         self.statusBar().showMessage(
             tr(

@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 
 from sashimono.core.commands.base import Command
+from sashimono.core.i18n import tr_later
 from sashimono.core.model import Project
 
 __all__ = ["CREDIT_LIMIT", "AddCredits"]
@@ -26,7 +27,7 @@ class AddCredits(Command):
 
     @property
     def label(self) -> str:
-        return "表記を追加"
+        return tr_later("表記を追加")
 
     def apply(self, project: Project) -> Project:
         added = [

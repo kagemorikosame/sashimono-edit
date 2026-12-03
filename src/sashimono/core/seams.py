@@ -27,7 +27,7 @@ from sashimono.core.commands.effects import AddEffect, ParamPath, SetParam
 from sashimono.core.commands.fixed import FADE_EFFECT_KIND, fixed_effect, fixed_slot
 from sashimono.core.commands.insert import insert_clip
 from sashimono.core.emphasis import can_emphasize, fixed_transform, transform_commands
-from sashimono.core.i18n import tr_later
+from sashimono.core.i18n import fill_later, tr_later
 from sashimono.core.model import (
     TRANSITION_KIND,
     AnimatedValue,
@@ -474,7 +474,7 @@ class SmoothCuts(Command):
 
     @property
     def label(self) -> str:
-        return f"つなぎ目を目立たなくする: {len(self.frames)} か所"
+        return fill_later("つなぎ目を目立たなくする: {count} か所", count=len(self.frames))
 
     def apply(self, project: Project) -> Project:
         return plan_smoothing(project, self.frames, self.style, self.transition, self.scope).project

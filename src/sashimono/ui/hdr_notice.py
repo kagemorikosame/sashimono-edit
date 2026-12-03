@@ -13,7 +13,7 @@ from collections.abc import Sequence
 
 from PySide6.QtWidgets import QCheckBox, QMessageBox, QWidget
 
-from sashimono.core.i18n import tr, tr_later
+from sashimono.core.i18n import tr, tr_filled, tr_later
 from sashimono.core.model import MediaItem
 
 __all__ = ["HDR_NOTE", "ask_hdr_notice", "describe_outside_sdr", "outside_sdr"]
@@ -33,7 +33,7 @@ def outside_sdr(media: Sequence[MediaItem]) -> list[MediaItem]:
 def describe_outside_sdr(media: Sequence[MediaItem]) -> str:
     """窓に出す文 素材の名前と、HDR か広色域か"""
     lines = [
-        tr("・{name}（{kind}）", name=item.name, kind=item.color_outside_sdr)
+        tr("・{name}（{kind}）", name=item.name, kind=tr_filled(item.color_outside_sdr))
         for item in media[:LISTED]
     ]
     if len(media) > LISTED:

@@ -82,6 +82,7 @@ from sashimono.core.commands.fixed import (
 from sashimono.core.commands.preset import (
     PresetOptions,
 )
+from sashimono.core.i18n import fill_later, tr, tr_later
 from sashimono.core.io import Preset, PresetStore
 from sashimono.core.io.aliases import Alias, AliasStore
 from sashimono.core.io.library import PRESET, Library, LibraryKind
@@ -1113,7 +1114,7 @@ class InspectorPanel(QWidget):
     def _describe(self, clip: Clip) -> str:
         if clip.source is not None:
             definition = source_registry.get(clip.source.kind)
-            return definition.label if definition is not None else clip.source.kind
+            return tr(definition.label) if definition is not None else clip.source.kind
         if self._project is not None and clip.media_id is not None:
             media = self._project.find_media(clip.media_id)
             if media is not None:
@@ -1428,7 +1429,9 @@ class InspectorPanel(QWidget):
         speed.setObjectName("clip_speed")
         speed.set_value(AnimatedValue(float(clip.speed * 100)))
         speed.value_changed.connect(
-            lambda value: self._set_linked(clip, "speed", _fraction(value, 100), "再生速度を変更")
+            lambda value: self._set_linked(
+                clip, "speed", _fraction(value, 100), tr_later("再生速度を変更")
+            )
         )
         speed.reset_requested.connect(lambda: self._reset_linked(clip, "speed", Fraction(1)))
         section.add_row(
@@ -1451,7 +1454,7 @@ class InspectorPanel(QWidget):
         start.set_value(AnimatedValue(float(clip.source_in)))
         start.value_changed.connect(
             lambda value: self._set_linked(
-                clip, "source_in", _fraction(value, 1), "再生開始位置を変更"
+                clip, "source_in", _fraction(value, 1), tr_later("再生開始位置を変更")
             )
         )
         start.reset_requested.connect(lambda: self._reset_linked(clip, "source_in", Fraction(0)))
@@ -1486,8 +1489,8 @@ class InspectorPanel(QWidget):
         current = self._clip() if self._clip_id == clip.id else None
         if not self._double_click_reset or getattr(current or clip, name) == value:
             return
-        label = "再生速度" if name == "speed" else "再生開始位置"
-        self._set_linked(clip, name, value, f"{label}を初期値に戻す")
+        label = tr_later("再生速度") if name == "speed" else tr_later("再生開始位置")
+        self._set_linked(clip, name, value, fill_later("{label}を初期値に戻す", label=label))
 
     def _set_linked(self, clip: Clip, name: str, value: Fraction, label: str) -> None:
         """クリップ自身の値を、選んだほかのクリップとリンクした相手にも入れる"""
@@ -1522,7 +1525,7 @@ class InspectorPanel(QWidget):
         if definition is None:
             return None
 
-        section = _Section(definition.label)
+        section = _Section(tr(definition.label))
         if clip.is_group:
             # 自分では描かないので、何を動かすのかをここで言う
             section.add_note(
@@ -1676,7 +1679,7 @@ class InspectorPanel(QWidget):
     ) -> QWidget:
         """足したエフェクトの組 ``stroke`` なら縁取りの層に掛けたエフェクト（#273）"""
         definition = registry.get(effect.kind)
-        label = definition.label if definition is not None else f"{effect.kind}（未知）"
+        label = tr(definition.label) if definition is not None else f"{effect.kind}（未知）"
         if after:
             label = f"{label}（後の場面）"
         if stroke is not None:
@@ -1808,7 +1811,7 @@ class InspectorPanel(QWidget):
         clip = self._clip()
         if clip is None or clip.id != clip_id or clip.source is None:
             return
-        self._emit(AddStroke(clip.id, next_stroke(clip.source)), "縁取りを追加")
+        self._emit(AddStroke(clip.id, next_stroke(clip.source)), tr_later("縁取りを追加"))
 
     def _build_stroke_section(
         self, clip: Clip, stroke: Stroke, index: int, strokes: Sequence[Stroke]
@@ -1873,9 +1876,9 @@ class InspectorPanel(QWidget):
         for definition in stroke_effect_definitions():
             submenu = submenus.get(definition.category)
             if submenu is None:
-                submenu = menu.addMenu(definition.category)
+                submenu = menu.addMenu(tr(definition.category))
                 submenus[definition.category] = submenu
-            action = submenu.addAction(definition.label)
+            action = submenu.addAction(tr(definition.label))
             action.setData((str(clip_id), str(stroke_id), definition.kind))
         menu.addSeparator()
         note = menu.addAction("時間で動く物や、下の絵・位置を使う物は掛けられません")
@@ -1899,7 +1902,7 @@ class InspectorPanel(QWidget):
         definition = registry.require(str(kind))
         self._emit(
             AddEffect(ClipId(clip_id), definition.create(), stroke_id=StrokeId(stroke_id)),
-            f"{definition.label}を縁取りに追加",
+            fill_later("{label}を縁取りに追加", label=definition.label),
         )
 
     def _stroke_value(self, clip: Clip, stroke_id: StrokeId, name: str) -> ParamValue | None:
@@ -2033,10 +2036,10 @@ class InspectorPanel(QWidget):
         animated = self._animated_of(path, base)
         if any(k.frame == local for k in animated.keyframes):
             command: Command = RemoveKeyframe(path, local)
-            label = "キーフレームを削除"
+            label = tr_later("キーフレームを削除")
         else:
             command = SetKeyframe(path, local, animated.at(local))
-            label = "キーフレームを打つ"
+            label = tr_later("キーフレームを打つ")
         # 出す前に今のクリップの在りかにしておく 出した命令で欄を作り直すと入れ替えが
         # 消え、後から戻すと元のクリップの在りかをグラフエディタへ渡す
         focused = self._swap.apply(path)
@@ -2132,7 +2135,9 @@ class InspectorPanel(QWidget):
         current = self._clip() if self._clip_id == clip.id else None
         if not self._double_click_reset or getattr(current or clip, name) == value:
             return
-        self._emit(SetClipProperty(clip.id, name, value), f"{label}を初期値に戻す")
+        self._emit(
+            SetClipProperty(clip.id, name, value), fill_later("{label}を初期値に戻す", label=label)
+        )
 
     def _show_effect_menu(self) -> None:
         menu = self.effect_menu()
@@ -2168,9 +2173,9 @@ class InspectorPanel(QWidget):
             for definition in definitions:
                 submenu = submenus.get((after, definition.category))
                 if submenu is None:
-                    submenu = root.addMenu(definition.category)
+                    submenu = root.addMenu(tr(definition.category))
                     submenus[(after, definition.category)] = submenu
-                action = submenu.addAction(definition.label)
+                action = submenu.addAction(tr(definition.label))
                 action.setData((definition.kind, after))
         return menu
 
@@ -2180,11 +2185,13 @@ class InspectorPanel(QWidget):
             return
         kind, after = chosen.data()
         definition = registry.require(str(kind))
-        where = "（後の場面）" if after else ""
-        self._emit(
-            AddEffect(clip.id, definition.create(), after=bool(after)),
-            f"{definition.label}を追加{where}",
+        # 後ろに付ける文字を埋めずに文ごと分ける 埋めると、出す所で訳すときに付けた側が日本語で残る
+        label = (
+            fill_later("{label}を追加（後の場面）", label=definition.label)
+            if after
+            else fill_later("{label}を追加", label=definition.label)
         )
+        self._emit(AddEffect(clip.id, definition.create(), after=bool(after)), label)
 
     def set_preset_options(self, options: PresetOptions) -> None:
         """プリセットの当て方（文字・位置を当てるか、エフェクトを残すか） 設定から"""

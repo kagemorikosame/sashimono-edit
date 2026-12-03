@@ -12,6 +12,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 
+from sashimono.core.i18n import tr_later
 from sashimono.core.model import (
     FILTER_KIND,
     GROUP_AS_ONE,
@@ -306,7 +307,7 @@ def _text_locked(params: Mapping[str, ParamValue]) -> Mapping[str, str]:
 
 TEXT = SourceDefinition(
     kind="text",
-    label="テキスト",
+    label=tr_later("テキスト"),
     unused=_text_unused,
     parameters=(
         TextSpec("text", "文字", "テキスト"),
@@ -489,7 +490,7 @@ def _shape_placed_after() -> dict[str, str]:
 
 SHAPE = SourceDefinition(
     kind="shape",
-    label="図形",
+    label=tr_later("図形"),
     unused=_shape_unused,
     parameters=(
         SelectSpec(
@@ -638,7 +639,7 @@ SHAPE = SourceDefinition(
 #: YMM4 と同じく不透明な黒として写す（#143 反転で周りが白くなる）
 FRAMEBUFFER = SourceDefinition(
     kind="framebuffer",
-    label="フレームバッファ",
+    label=tr_later("フレームバッファ"),
     parameters=(CheckSpec("transparent", "何も無い所を透明のまま写す", False),),
 )
 
@@ -648,7 +649,7 @@ FRAMEBUFFER = SourceDefinition(
 #: 透明な所は透明のまま残る（入れ子のシーンの中で使っても、外の絵を黒で隠さない）
 #: 不透明度は掛ける前と後の混ぜ具合 合成方法は使わない（AviUtl のフィルタオブジェクトにも無い）
 #: 絵はレンダラが GPU の中で作る（:mod:`sashimono.engine.render.renderer`）
-FILTER = SourceDefinition(kind=FILTER_KIND, label="フィルタ")
+FILTER = SourceDefinition(kind=FILTER_KIND, label=tr_later("フィルタ"))
 
 
 #: 手前のレイヤーのオブジェクトを、1 本ずつ自分の配置と不透明度とエフェクトで動かす
@@ -656,7 +657,7 @@ FILTER = SourceDefinition(kind=FILTER_KIND, label="フィルタ")
 #: :mod:`sashimono.engine.render.groups` 対象レイヤー数の既定は AviUtl と同じ 1
 GROUP = SourceDefinition(
     kind=GROUP_KIND,
-    label="グループ制御",
+    label=tr_later("グループ制御"),
     parameters=(
         ValueSpec(GROUP_LAYERS, "対象レイヤー数（0 で手前の全部）", 1, minimum=0, maximum=1000),
         CheckSpec(GROUP_AS_ONE, "1 枚の絵として扱う（重なりが透けない）", False),
@@ -669,7 +670,7 @@ GROUP = SourceDefinition(
 #: 不透明度・合成方法は写さない 置く位置・大きさは自分の描画の欄で決める
 #: AviUtl2 に描かせて、下の位置は足されず、下に掛けた単色化は写ることを確かめた（#195）
 #: 絵はレンダラが GPU の中で作る（:mod:`sashimono.engine.render.renderer`）
-PREVIOUS_OBJECT = SourceDefinition(kind="previous_object", label="直前オブジェクト")
+PREVIOUS_OBJECT = SourceDefinition(kind="previous_object", label=tr_later("直前オブジェクト"))
 
 
 def _transition_unused(params: Mapping[str, ParamValue]) -> frozenset[str]:
@@ -694,7 +695,7 @@ def _transition_unused(params: Mapping[str, ParamValue]) -> frozenset[str]:
 #: 絵はレンダラが GPU の中で作る（:mod:`sashimono.engine.render.renderer`）
 TRANSITION = SourceDefinition(
     kind="transition",
-    label="場面切り替え",
+    label=tr_later("場面切り替え"),
     unused=_transition_unused,
     parameters=(
         SelectSpec(
