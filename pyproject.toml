@@ -56,6 +56,9 @@ dev = [
     # HTTP の API（#507）の仕様書の元なので、CI のどの版でも必ず走らせる 本体は読まないので配る
     # zip には入らない
     "openapi-spec-validator>=0.7",
+    # HTTP の API（#507）の試験で受け口を立てずに要求を送る starlette.testclient が読む
+    # 本体の依存（fastapi）には入らないので、ここに書かないと CI の環境で試験を集める所で落ちる
+    "httpx2>=2.16",
     "ruff>=0.14",
     "mypy>=1.14",
     # 配る zip を作る（tools/build_package.py） 使う人の機械には入らない
