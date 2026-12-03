@@ -15,8 +15,9 @@ r"""リリースを 1 コマンドで終える（タグ → 下書きの確か�
    部品の一覧（SBOM ``sbom.BOM_NAME``）を zip から作り直し、下書きの物と同じかを照らす
    違えば止める（誤った一覧を公開しない） 下書きに無ければ手元で作って上げる
    公開済みなら差し替えず、目録が下書きのときと同じことを確かめて、公開した後の残りだけ続ける
-5. ソース 索引（``sources-manifest.json``）に載った物が全部下書きにあるか照らし、足りなければ
-   ``collect_sources.py`` で集めて、本体 → 索引の順に上げる
+5. ソース 版のリリースとは別の ``sources-<版>`` のリリース（下書きのプレリリース）に、索引
+   （``sources-manifest.json``）に載った物が全部あるか照らし、足りなければ ``collect_sources.py``
+   で集めて、本体 → 索引の順に上げる リリースが無ければ作る（#571）
 6. 自己診断 展開した zip を ``build_package.py`` と同じ確かめに掛け、アプリを起こして
    GL で描けているかを人に尋ねる（``--skip-launch`` で起こさない）
    この機械の Windows Defender に誤検出されたら（起こせない・exe が消えた・検出の記録が増えた）、
@@ -27,6 +28,8 @@ r"""リリースを 1 コマンドで終える（タグ → 下書きの確か�
    上げてあれば落として確かめ、通れば飛ばす
 8. 要約を出し、人が y と答えたときだけ公開する 公開した後、固定の URL が新しい版を指すかを見る
    要約には、前に公開した版の一覧と比べて足した・外した・版が変わった部品を出す（読めなくても止めない）
+   版のリリースに配る物（zip・部品の一覧・目録・署名）でない資産があれば、尋ねる前に止める
+   ソースのリリースを先に公開してから版を公開する（版のノートのリンクが公開した時から辿れる）
 
 公開は必ず人が y と答える 確かめを全部飛ばす旗は作らない（取り返しが付かないのは公開だけで、
 そこを機械に任せると、署名の通らない版や描けない版を配って全員の自動更新を止める）
@@ -379,6 +382,15 @@ def previous_manifest_urls(beta: bool) -> tuple[str, ...]:
     return (BETA_MANIFEST_URL, STABLE_MANIFEST_URL) if beta else (STABLE_MANIFEST_URL,)
 
 
+def distributed_names(version: str) -> tuple[str, ...]:
+    """版のリリースに置いてよい資産 配る zip と、自動更新と確かめに要る物だけ（#571）
+
+    ほかの物（ソースの tarball など）を並べると、初めて来た人がどれを落とせばよいか迷う
+    ソースは :func:`collect_sources.release_tag` の別のリリースに置く
+    """
+    return (zip_name(version), sbom.BOM_NAME, MANIFEST_NAME, SIGNATURE_NAME)
+
+
 def zip_name(version: str) -> str:
     return f"{build_package.ARCHIVE_PREFIX}-{version}-windows-x64.zip"
 
@@ -428,6 +440,8 @@ class Release:
     #: 出す commit（タグが指す物 タグが無ければ手元の HEAD）
     commit: str = ""
     release: dict[str, Any] = field(default_factory=dict)
+    #: ソースのリリース（``sources-<版>``）の様子 まだ無ければ空
+    sources_release: dict[str, Any] = field(default_factory=dict)
     zip_sha256: str = ""
     signer: int | None = None
     #: 確かめた目録の場所（署名はその隣） ベータの置き場へ上げ直すときに同じ物を使う
@@ -451,6 +465,10 @@ class Release:
     @property
     def tag(self) -> str:
         return f"v{self.version}"
+
+    @property
+    def sources_tag(self) -> str:
+        return collect_sources.release_tag(self.version)
 
     @property
     def folder(self) -> Path:
@@ -936,24 +954,91 @@ class Release:
 
     # --- 5. ソース -----------------------------------------------------------------
 
+    def load_sources_release(self) -> dict[str, Any] | None:
+        """ソースのリリース（``sources-<版>``）の様子 まだ無ければ None"""
+        result = self.run(
+            ["gh", "release", "view", self.sources_tag, "--json", "isDraft,isPrerelease,assets,url"]
+        )
+        if result.returncode != 0:
+            self.sources_release = {}
+            return None
+        data: dict[str, Any] = json.loads(result.stdout)
+        self.sources_release = data
+        return data
+
+    def source_assets(self) -> dict[str, dict[str, Any]]:
+        return {str(asset["name"]): asset for asset in self.sources_release.get("assets", [])}
+
+    def sources_notes(self) -> str:
+        """ソースのリリースの本文 版のリリースへ戻る道と、使う人には要らない物であることを書く
+
+        ソースのリリースは一覧に版のリリースと並ぶ 迷って来た人が、ここから配る zip へ戻れるように
+        する
+        """
+        version_url = f"{REPOSITORY_URL}/releases/tag/{self.tag}"
+        return "\n".join(
+            (
+                f"Sashimono Edit {self.version}（[{self.tag}]({version_url})）の配る zip に積んだ"
+                " GPL・LGPL の部品の、対応するソースです",
+                "",
+                "**アプリを使うのに落とす必要はありません**"
+                f" アプリは [{self.tag}]({version_url}) の"
+                f" `{zip_name(self.version)}` から入れてください",
+                "",
+                f"部品ごとの取得元・版・sha256 は `{collect_sources.MANIFEST_NAME}`、"
+                f"sha256 の一覧は `{collect_sources.SUMS_NAME}` にあります",
+            )
+        )
+
+    def create_sources_release(self) -> None:
+        """ソースのリリースを下書きのプレリリースで作る 公開は 8 で版と一緒に行う
+
+        下書きにするのは、版を公開する前にソースだけが一覧に出ないようにするため
+        プレリリースにするのは、``latest`` に選ばれず、一覧でも配る版より目立たないようにするため
+        タグは公開したときに、出す commit（``--target``）へ GitHub が打つ
+        """
+        self.call(
+            "gh",
+            "release",
+            "create",
+            self.sources_tag,
+            "--draft",
+            "--prerelease",
+            "--target",
+            self.commit,
+            "--title",
+            f"Sashimono Edit {self.version} のソース",
+            "--notes",
+            self.sources_notes(),
+            what="ソースのリリースを作るの",
+        )
+        if self.load_sources_release() is None:
+            raise StopError(f"作ったはずの {self.sources_tag} が見えない（もう一度打つ）")
+        self.done(f"ソースのリリース {self.sources_tag} を下書きで作った")
+
     def ensure_sources(self) -> None:
         print("== 5. ソース ==")
-        missing = self.missing_sources()
+        exists = self.load_sources_release() is not None
+        missing = self.missing_sources() if exists else [f"リリース {self.sources_tag}"]
         if not missing:
-            self.done(f"下書きに索引（{collect_sources.MANIFEST_NAME}）の載せたソースが全部ある")
+            index = collect_sources.MANIFEST_NAME
+            self.done(f"{self.sources_tag} に索引（{index}）の載せたソースが全部ある")
             return
         if self.dry_run:
             self.todo(
-                f"ソースを集めて下書きへ上げる（足りない物: {'、'.join(missing)}）"
+                f"ソースを集めて {self.sources_tag} へ上げる（足りない物: {'、'.join(missing)}）"
                 "（collect_sources.py 落とすのは足りない分だけ 全部なら 100 MB ほど）"
             )
             return
         print(f"足りない物: {'、'.join(missing)}")
         if self.collect(self.extracted) != 0:
             raise StopError("ソースを集められなかった（上の [NG] を直してから、もう一度打つ）")
+        # 集め終えてから作る 集められずに止まったとき、空のソースのリリースを残さない
+        if not exists:
+            self.create_sources_release()
         folder = self.extracted / "sources"
         indexes = (collect_sources.MANIFEST_NAME, collect_sources.SUMS_NAME)
-        assets = self.assets()
+        assets = self.source_assets()
         bodies = [
             path
             for path in sorted(folder.iterdir())
@@ -968,7 +1053,7 @@ class Release:
                 "gh",
                 "release",
                 "upload",
-                self.tag,
+                self.sources_tag,
                 *(str(path) for path in bodies),
                 "--clobber",
                 what="ソースを上げるの",
@@ -977,24 +1062,24 @@ class Release:
             "gh",
             "release",
             "upload",
-            self.tag,
+            self.sources_tag,
             *(str(folder / name) for name in indexes),
             "--clobber",
             what="ソースの索引を上げるの",
         )
-        self.load_release()
+        self.load_sources_release()
         left = self.missing_sources()
         if left:
             raise StopError(f"上げた後もソースが欠けている: {'、'.join(left)}（もう一度打つ）")
-        self.done(f"ソース {len(bodies)} 個と索引を上げた")
+        self.done(f"ソース {len(bodies)} 個と索引を {self.sources_tag} へ上げた")
 
     def missing_sources(self) -> list[str]:
-        """下書きに無い・中身の違うソース 索引に載った物を、名前と大きさと sha256 で照らす
+        """ソースのリリースに無い・中身の違うソース 索引に載った物を、名前と大きさと sha256 で照らす
 
         索引が 2 つあるだけでは揃ったと見ない 前に上げる途中で落ちていると、索引だけが
         あって本体が欠けている
         """
-        assets = self.assets()
+        assets = self.source_assets()
         indexes = (collect_sources.MANIFEST_NAME, collect_sources.SUMS_NAME)
         missing = [name for name in indexes if name not in assets]
         if collect_sources.MANIFEST_NAME in missing:
@@ -1004,7 +1089,7 @@ class Release:
             "gh",
             "release",
             "download",
-            self.tag,
+            self.sources_tag,
             "--pattern",
             collect_sources.MANIFEST_NAME,
             "--output",
@@ -1402,6 +1487,17 @@ class Release:
                 f"ベータの目録を置くリリース {BETA_TAG} が無い（docs/development.md の「ベータ」"
                 " プレリリースで 1 つ作ってから）"
             )
+        extras = sorted(set(self.assets()) - set(distributed_names(self.version)))
+        if extras:
+            # 公開した後の Assets は書き換えない 尋ねる前に止めないと、初めて来た人が迷う
+            # 並びのまま公開する（0.2.8 までの版のソースの tarball がそうだった #571）
+            raise StopError(
+                f"{self.tag} に配る物でない資産がある: {'、'.join(extras)}"
+                f"（ソースは {self.sources_tag} に置く 下書きのうちに"
+                f" gh release delete-asset {self.tag} <名前> -y で外してから、もう一度打つ）"
+            )
+        if self.load_sources_release() is None:
+            raise StopError(f"ソースのリリース {self.sources_tag} が無い（5 で作る もう一度打つ）")
         has_beta = self.beta or self.run(["gh", "release", "view", BETA_TAG]).returncode == 0
         size = self.archive.stat().st_size
         print()
@@ -1412,6 +1508,10 @@ class Release:
         print(f"  資産      {len(self.assets())} 個")
         print(f"  署名      {key_label(self.signer)}")
         print(f"  公開先    {self.release.get('url', '')}")
+        sources_state = (
+            "下書き この版の前に公開する" if self.sources_release.get("isDraft") else "公開済み"
+        )
+        print(f"  ソース    {self.sources_tag}（{len(self.source_assets())} 個 {sources_state}）")
         for line in self.bill_change():
             print(f"  部品      {line}")
         if self.beta:
@@ -1430,6 +1530,20 @@ class Release:
             print("公開しなかった 下書きのまま（もう一度打てば、ここから尋ねる）")
             return 0
         self.has_beta = has_beta
+        if self.sources_release.get("isDraft"):
+            # 版より先に公開する 版のリリースノート（release.yml の雛形）からソースのリリースへ
+            # リンクを張るので、版だけが先に出ると、その間はリンクが 404 になる ここで落ちても版は
+            # まだ下書きなので、打ち直せばここから続く
+            self.call(
+                "gh",
+                "release",
+                "edit",
+                self.sources_tag,
+                "--draft=false",
+                "--prerelease",
+                what="ソースのリリースの公開",
+            )
+            print(f"ソースのリリースを公開した: {self.sources_tag}")
         flag = "--prerelease" if self.beta else "--latest"
         try:
             self.call("gh", "release", "edit", self.tag, "--draft=false", flag, what="公開")

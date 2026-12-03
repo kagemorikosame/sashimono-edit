@@ -105,6 +105,18 @@ jobs:
               if [ -n "$before" ] && [ "$before" != "null" ]; then break; fi
               before=""
             done
+            # 頭に置く案内（#571） 初めて来た人が Assets の並びから選ばずに済むよう、配る zip へ直に
+            # 飛ぶリンク・入れ方の手順書・画面の写真を先に出す 写真はタグの物を指す（main の物を指すと、
+            # 後で写真を差し替えたときに前の版のノートまで今の画面に変わる）
+            # ソースは版ごとの sources-<版> のリリースに置く（名前は tools/collect_sources.py の
+            # release_tag 手順書の名前は src/sashimono/links.py の INSTALL_URL 揃っているかは
+            # tests/test_release_workflow.py が見る）
+            version="${TAG#v}"
+            name=$(basename "$zip")
+            download="https://github.com/$GH_REPO/releases/download/$TAG/$name"
+            install="https://github.com/$GH_REPO/wiki/手順書-ダウンロードして入れる"
+            screenshot="https://github.com/$GH_REPO/raw/$TAG/docs/screenshot.png"
+            sources="https://github.com/$GH_REPO/releases/tag/sources-$version"
             notes=$(mktemp)
             {
               if [ -n "$before" ] && [ "$before" != "$abi" ]; then
@@ -118,6 +130,18 @@ jobs:
 
           EOF
               fi
+              # 変数を広げる本文 逆引用符を書くとコマンドとして走るので、ここでは使わない
+              cat <<EOF
+          ## ダウンロード
+
+          **[$name をダウンロード]($download)**（Windows 64 ビット）
+
+          落とした zip を展開し、中の Sashimono.exe を起動します 入れ方は Wiki の [ダウンロードして入れる]($install) に画像つきで載っています
+          下の Assets にある .cdx.json・update.json・update.json.sig は自動更新と確かめに使う物で、入れるのには要りません
+
+          ![Sashimono Edit の編集画面]($screenshot)
+
+          EOF
               cat <<'EOF'
           <!-- 署名と目録はこれから上げる 公開する前に「変わった所」を書く 手順は docs/development.md の「リリースノート」 -->
           ## 変わった所
@@ -128,6 +152,12 @@ jobs:
 
           - **自動更新**（〔ヘルプ〕→〔更新を確かめる…〕 起動したときにも確かめます） 設定・スクリプト・テンプレート・入れた字幕起こしや AI 連携はそのまま残ります `Sashimono.exe` の隣の `scripts` に置いた物も、新しい版へ写します
           - **手で入れ替えるとき**（zip を落として展開し直す） `Sashimono.exe` の隣の `scripts` に自分で置いた物は、フォルダごと入れ替えると消えます 入れ替える前に、〔互換〕→〔スクリプトフォルダを開く〕で開く `%APPDATA%\Sashimono\scripts` へ移してください（〔互換〕→〔exe の隣のスクリプトを移す…〕がある版なら、それで移せます） zip を元のフォルダへ上書きで展開するだけなら消えません `%APPDATA%\Sashimono` と `%LOCALAPPDATA%\Sashimono` にある物（設定・テンプレート・エイリアス・退避・入れた実行環境）は、どちらの入れ替えでも消えません
+          EOF
+              cat <<EOF
+
+          ## ソース
+
+          この版の zip に積んだ GPL・LGPL の部品のソースは [sources-$version]($sources) にまとめてあります（使うのには要りません）
           EOF
             } > "$notes"
             gh release create "$TAG" --draft --verify-tag --title "Sashimono Edit $TAG" \
