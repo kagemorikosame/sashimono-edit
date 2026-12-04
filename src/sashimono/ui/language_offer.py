@@ -104,12 +104,15 @@ def answered(preferences: Preferences, language: str, *, switch: bool) -> Prefer
 def show_offer(
     parent: QWidget,
     preferences: Preferences,
-    on_answer: Callable[[Preferences], None],
+    on_answer: Callable[[str | None], None],
     *,
     system: str | None = None,
     shelf: Shelf | None = None,
 ) -> QMessageBox | None:
-    """勧める窓を、編集画面を塞がずに出す 答えたら ``on_answer`` へ答えを入れた設定を渡す
+    """勧める窓を、編集画面を塞がずに出す 答えたら ``on_answer`` へ切り替える言語を渡す
+
+    断ったときは ``None`` を渡す 設定そのものを渡すと、窓が出ている間に設定画面で変えた
+    言語を、出した時点の古い設定で消してしまう（受け手が今の設定へ答えだけを入れる）
 
     塞ぐ窓（exec）にすると、出ている間は編集画面が使えない扱いになり、OS やほかのアプリ
     から閉じる知らせ（WM_CLOSE）を送っても閉じられない まっさらな英語の Windows で起動を
@@ -132,7 +135,7 @@ def show_offer(
     box.setEscapeButton(refuse)
 
     def chosen(button: object) -> None:
-        on_answer(answered(preferences, language, switch=button is switch))
+        on_answer(language if button is switch else None)
 
     box.buttonClicked.connect(chosen)
     box.show()

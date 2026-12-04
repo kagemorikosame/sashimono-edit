@@ -1380,14 +1380,15 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(500, lambda: self.offer_language(system=system))
             return None
 
-        def chosen(preferences: Preferences) -> None:
-            # 答えた時点の設定へ入れる 窓が出ている間に設定画面で変えた物を古い設定で消さない
+        def chosen(language: str | None) -> None:
+            # 答えた時点の設定へ入れる 断ったときに言語まで入れると、窓が出ている間に設定画面で
+            # 変えた言語を、出した時点の古い値へ戻してしまう
             self._language_offer = None
             self._apply_preferences(
                 replace(
                     self._preferences,
-                    language_offered=preferences.language_offered,
-                    language=preferences.language,
+                    language_offered=True,
+                    language=self._preferences.language if language is None else language,
                 )
             )
 
