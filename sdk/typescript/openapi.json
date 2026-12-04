@@ -2374,7 +2374,7 @@
           "編集"
         ],
         "summary": "import_media",
-        "description": "ファイルを読み込んでタイムラインの末尾へ置く library_file_ids（search_library の file_id）で登録したフォルダの素材も読み込める pool_only を true にすると素材一覧へ入れるだけで置かない 取り消し 1 回で戻る",
+        "description": "ファイルを読み込んでタイムラインの末尾へ置く library_file_ids（登録したフォルダの素材の番号 HTTP からは探せない）で登録したフォルダの素材も読み込める pool_only を true にすると素材一覧へ入れるだけで置かない 取り消し 1 回で戻る",
         "operationId": "import_media",
         "requestBody": {
           "content": {
@@ -2673,7 +2673,7 @@
           "編集"
         ],
         "summary": "place_media",
-        "description": "読み込み済みの素材をタイムラインへ置く ranges を渡すと素材の一部だけを、渡した順に隙間なく並べて置く 長い素材から何か所か取るときは全体を置いて分割せず ranges を使う library_file_id（search_library の file_id）を渡すと、登録したフォルダの素材を取り込んで置く 取り消し 1 回で全部戻る",
+        "description": "読み込み済みの素材をタイムラインへ置く ranges を渡すと素材の一部だけを、渡した順に隙間なく並べて置く 長い素材から何か所か取るときは全体を置いて分割せず ranges を使う library_file_id（登録したフォルダの素材の番号 HTTP からは探せない）を渡すと、登録したフォルダの素材を取り込んで置く 取り消し 1 回で全部戻る",
         "operationId": "place_media",
         "requestBody": {
           "content": {
@@ -8177,7 +8177,7 @@
           "編集"
         ],
         "summary": "set_project_settings",
-        "description": "プロジェクト設定の窓で変えられる物（解像度・半透明の重ね合わせ blending）を変える 1 回の取り消しで戻る フレームレートは作った後に変えられない 編集の方針は変えない（本人の決まり get_style_guide で読む）",
+        "description": "プロジェクト設定の窓で変えられる物（解像度・半透明の重ね合わせ blending）を変える 1 回の取り消しで戻る フレームレートは作った後に変えられない 編集の方針は変えない（本人の決まり アプリの画面で確かめる）",
         "operationId": "set_project_settings",
         "requestBody": {
           "content": {
@@ -8318,7 +8318,7 @@
           "編集"
         ],
         "summary": "add_custom_object",
-        "description": "カスタムオブジェクト（AviUtl の .obj）を置く（右クリックの〔追加〕と同じ） 鍵と名前は list_custom_objects で分かる 同じ名前が並ぶときは key で選ぶ 値は set_param で変える 置いた物が選ばれる",
+        "description": "カスタムオブジェクト（AviUtl の .obj）を置く（右クリックの〔追加〕と同じ） 鍵と名前はアプリの〔追加〕の一覧で分かる 同じ名前が並ぶときは key で選ぶ 値は set_param で変える 置いた物が選ばれる",
         "operationId": "add_custom_object",
         "requestBody": {
           "content": {
@@ -10930,7 +10930,7 @@
           "編集"
         ],
         "summary": "place_subtitles",
-        "description": "字幕をテキストオブジェクトとしてタイムラインへ置く（焼き込み） 話し手（素材と音声と、separate_speakers で付けた話者）ごとに別のレイヤーへ入れる 省けば出ている字幕を全部 見た目はひな形のテキストのクリップを写すか、保存したエイリアス・プリセット・テンプレートの棚から選んで着せる（本文と長さは字幕のまま 動きは字幕の長さに合わせる） どちらも省けば下寄せ・縁取りの既定 選べる物は list_looks で読める",
+        "description": "字幕をテキストオブジェクトとしてタイムラインへ置く（焼き込み） 話し手（素材と音声と、アプリの画面で付けた話者）ごとに別のレイヤーへ入れる 省けば出ている字幕を全部 見た目はひな形のテキストのクリップを写すか、保存したエイリアス・プリセット・テンプレートの棚から選んで着せる（本文と長さは字幕のまま 動きは字幕の長さに合わせる） どちらも省けば下寄せ・縁取りの既定 選べる物はアプリの棚で確かめる",
         "operationId": "place_subtitles",
         "requestBody": {
           "content": {
@@ -11808,7 +11808,7 @@
           "編集"
         ],
         "summary": "jet_cut",
-        "description": "無音区間をタイムラインからまとめて削って詰める threshold_db は当てずっぽうで振らず、先に analyze_audio の jet_cut が勧める値と切れる見込みを読む",
+        "description": "無音区間をタイムラインからまとめて削って詰める threshold_db は当てずっぽうで振らず、アプリの画面の無音カットで勧める値と切れる見込みを確かめてから渡す",
         "operationId": "jet_cut",
         "requestBody": {
           "content": {
@@ -11985,7 +11985,7 @@
           "編集"
         ],
         "summary": "cut_fillers",
-        "description": "言いよどみ（えーと・えっと・あのー・えー・あー・うーん など）の音を、字幕の語の時刻から探してタイムラインから削って詰める（#414 無音カットと同じ詰め方） 字幕の文言は変えない（文言は clean_subtitles） 語の時刻が要る（無ければ transcribe の words_only） 字幕起こしは言いよどみを書かないことが多く、書かなかった物は探せない 驚きの「えっ」と、意味を持ちうる「まあ」「なんか」は既定では切らない（words で足せる） 切った後は check_output の word_cut で言葉の途中になっていないかを確かめる ロックしたトラックは切らず、答えの tracks_left に書く 取り消し 1 回で戻る",
+        "description": "言いよどみ（えーと・えっと・あのー・えー・あー・うーん など）の音を、字幕の語の時刻から探してタイムラインから削って詰める（#414 無音カットと同じ詰め方） 字幕の文言は変えない（文言は clean_subtitles） 語の時刻が要る（無ければアプリの画面で字幕を起こす） 字幕起こしは言いよどみを書かないことが多く、書かなかった物は探せない 驚きの「えっ」と、意味を持ちうる「まあ」「なんか」は既定では切らない（words で足せる） 切った後はアプリの画面で言葉の途中になっていないかを確かめる ロックしたトラックは切らず、答えの tracks_left に書く 取り消し 1 回で戻る",
         "operationId": "cut_fillers",
         "requestBody": {
           "content": {
@@ -12939,7 +12939,7 @@
           "編集"
         ],
         "summary": "place_sound",
-        "description": "BGM や効果音（音だけの素材）をタイムラインへ置く 音声トラック（混合の作品では空いたレイヤー）の空いた所へ置く until_frame を渡すと、そこまで素材を繰り返して敷き詰め（loop が true のとき）、最後の 1 本を until_frame で切る 音量とフェードは置いたクリップの音量・フェードの欄に入る 動画の素材は place_media で置く library_file_id（search_library の file_id）を渡すと、登録したフォルダの音を作品の素材へ取り込んで置く（取り込みも同じ取り消しの段） BGM を敷いたら duck_audio で声と重なる所を下げる 取り消し 1 回で戻る",
+        "description": "BGM や効果音（音だけの素材）をタイムラインへ置く 音声トラック（混合の作品では空いたレイヤー）の空いた所へ置く until_frame を渡すと、そこまで素材を繰り返して敷き詰め（loop が true のとき）、最後の 1 本を until_frame で切る 音量とフェードは置いたクリップの音量・フェードの欄に入る 動画の素材は place_media で置く library_file_id（登録したフォルダの素材の番号 HTTP からは探せない）を渡すと、登録したフォルダの音を作品の素材へ取り込んで置く（取り込みも同じ取り消しの段） BGM を敷いたら duck_audio で声と重なる所を下げる 取り消し 1 回で戻る",
         "operationId": "place_sound",
         "requestBody": {
           "content": {
@@ -13411,7 +13411,7 @@
           "編集"
         ],
         "summary": "freeze_frame",
-        "description": "映像のクリップを frame（省くと再生ヘッド）で割り、後ろ側をそのコマの絵で止める（クリップの右クリック〔このコマで止める〕） ファイルは作らない クリップの頭なら割らずに全体を止める リンクした音は一緒に割るが止めない 止めるのはそのクリップの絵だけで、重ねた絵ごと止めるなら snapshot_to_media 取り消し 1 回で戻る",
+        "description": "映像のクリップを frame（省くと再生ヘッド）で割り、後ろ側をそのコマの絵で止める（クリップの右クリック〔このコマで止める〕） ファイルは作らない クリップの頭なら割らずに全体を止める リンクした音は一緒に割るが止めない 止めるのはそのクリップの絵だけで、重ねた絵ごと止めるのはアプリの画面で行う 取り消し 1 回で戻る",
         "operationId": "freeze_frame",
         "requestBody": {
           "content": {

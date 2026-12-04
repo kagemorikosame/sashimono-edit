@@ -697,20 +697,80 @@ def _never(operation: object, arguments: dict[str, Any], /) -> object:
     raise AssertionError(f"知らない名前のはずの操作が呼ばれました: {operation}")
 
 
-#: HTTP の仕様書でだけ説明を言い換える所（操作の名前 → 元の言い方と HTTP での言い方）
-#: 契約の説明は外の AI と共通で、HTTP から呼べない操作（preview_frame など）へ案内する所がある
-#: そのまま載せると、SDK の使い手が呼べない操作を探す 元の言い方が無くなったら試験で分かる
-HTTP_DESCRIPTION_CHANGES: dict[str, tuple[str, str]] = {
-    "auto_color": ("掛けた後は preview_frame で確かめる", "掛けた後はアプリの画面で確かめる"),
+#: HTTP の仕様書でだけ説明を言い換える所（操作の名前 → 元の言い方と HTTP での言い方の組）
+#: 契約の説明は外の AI と共通で、HTTP から呼べない操作（preview_frame・search_library など）へ
+#: 案内する所がある そのまま載せると、SDK の使い手が呼べない操作を探す 言い換え先は HTTP で
+#: 呼べる操作かアプリの画面 元の言い方が無くなったり、呼べない操作の名前が新しく入ったりしたら
+#: 試験（tests/http_api/test_openapi.py）で分かる
+HTTP_DESCRIPTION_CHANGES: dict[str, tuple[tuple[str, str], ...]] = {
+    "auto_color": (("掛けた後は preview_frame で確かめる", "掛けた後はアプリの画面で確かめる"),),
+    "add_custom_object": (
+        ("鍵と名前は list_custom_objects で分かる", "鍵と名前はアプリの〔追加〕の一覧で分かる"),
+    ),
+    "cut_fillers": (
+        (
+            "語の時刻が要る（無ければ transcribe の words_only）",
+            "語の時刻が要る（無ければアプリの画面で字幕を起こす）",
+        ),
+        (
+            "切った後は check_output の word_cut で言葉の途中になっていないかを確かめる",
+            "切った後はアプリの画面で言葉の途中になっていないかを確かめる",
+        ),
+    ),
+    "freeze_frame": (
+        (
+            "重ねた絵ごと止めるなら snapshot_to_media",
+            "重ねた絵ごと止めるのはアプリの画面で行う",
+        ),
+    ),
+    "import_media": (
+        (
+            "library_file_ids（search_library の file_id）で登録したフォルダの素材も読み込める",
+            "library_file_ids（登録したフォルダの素材の番号 HTTP からは探せない）で"
+            "登録したフォルダの素材も読み込める",
+        ),
+    ),
+    "jet_cut": (
+        (
+            "threshold_db は当てずっぽうで振らず、先に analyze_audio の jet_cut が勧める値と"
+            "切れる見込みを読む",
+            "threshold_db は当てずっぽうで振らず、アプリの画面の無音カットで勧める値と"
+            "切れる見込みを確かめてから渡す",
+        ),
+    ),
+    "place_media": (
+        (
+            "library_file_id（search_library の file_id）を渡すと",
+            "library_file_id（登録したフォルダの素材の番号 HTTP からは探せない）を渡すと",
+        ),
+    ),
+    "place_sound": (
+        (
+            "library_file_id（search_library の file_id）を渡すと",
+            "library_file_id（登録したフォルダの素材の番号 HTTP からは探せない）を渡すと",
+        ),
+    ),
+    "place_subtitles": (
+        (
+            "（素材と音声と、separate_speakers で付けた話者）",
+            "（素材と音声と、アプリの画面で付けた話者）",
+        ),
+        ("選べる物は list_looks で読める", "選べる物はアプリの棚で確かめる"),
+    ),
+    "set_project_settings": (
+        (
+            "編集の方針は変えない（本人の決まり get_style_guide で読む）",
+            "編集の方針は変えない（本人の決まり アプリの画面で確かめる）",
+        ),
+    ),
 }
 
 
 def _http_description(spec: OperationSpec) -> str:
-    change = HTTP_DESCRIPTION_CHANGES.get(spec.name)
-    if change is None:
-        return spec.description
-    before, after = change
-    return spec.description.replace(before, after)
+    description = spec.description
+    for before, after in HTTP_DESCRIPTION_CHANGES.get(spec.name, ()):
+        description = description.replace(before, after)
+    return description
 
 
 def _add_operation(

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -104,20 +105,39 @@ def test_the_copy_is_plain_utf8_json() -> None:
     json.loads(text)
 
 
-def test_the_http_descriptions_do_not_send_callers_to_the_preview() -> None:
-    """HTTP から呼べない preview_frame で確かめるよう案内すると、SDK の使い手が無い操作を探す
+def test_the_http_descriptions_name_only_operations_http_can_call() -> None:
+    """HTTP から呼べない操作（preview_frame・search_library など）へ案内すると、SDK の使い手が
+    無い操作を探す 契約の説明に新しく呼べない操作の名前が入ったら、ここで落ちるので
+    app.HTTP_DESCRIPTION_CHANGES で HTTP の説明だけを言い換える
     言い換えの元の文が契約から消えたら、言い換えが黙って効かなくなるので知らせる
     """
     document = _document()
     exposed = {spec.name for spec in REGISTRY.specs(EXPOSED)}
-    assert "preview_frame" not in exposed
+    hidden = {operation.name for operation in REGISTRY} - exposed
+    named: dict[str, set[str]] = {}
     for name in exposed:
         description = document["paths"][f"/v1/operations/{name}"]["post"]["description"]
-        assert "preview_frame" not in description, name
-    for name, (before, after) in HTTP_DESCRIPTION_CHANGES.items():
+        words = set(re.findall(r"[A-Za-z0-9_]+", description))
+        if words & hidden:
+            named[name] = words & hidden
+    assert named == {}
+    for name, changes in HTTP_DESCRIPTION_CHANGES.items():
         spec = REGISTRY.find(name)
-        assert spec is not None and before in spec.description, name
-        assert after in document["paths"][f"/v1/operations/{name}"]["post"]["description"]
+        assert spec is not None, name
+        described = document["paths"][f"/v1/operations/{name}"]["post"]["description"]
+        for before, after in changes:
+            assert before in spec.description, (name, before)
+            assert after in described, (name, after)
+
+
+def test_the_shared_descriptions_are_unchanged() -> None:
+    """HTTP 向けの言い換えが契約の説明まで書き換えると、外の AI（MCP）に見せる説明も変わる"""
+    _document()
+    for name, changes in HTTP_DESCRIPTION_CHANGES.items():
+        spec = REGISTRY.find(name)
+        assert spec is not None
+        for before, _after in changes:
+            assert before in spec.description, (name, before)
 
 
 def test_the_effect_params_accept_any_keys() -> None:
