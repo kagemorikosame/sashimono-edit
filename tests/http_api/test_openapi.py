@@ -7,7 +7,6 @@ TypeScript の SDK の型は ``sdk/typescript/openapi.json`` から作る ここ
 from __future__ import annotations
 
 import copy
-import inspect
 import json
 import re
 from pathlib import Path
@@ -15,7 +14,6 @@ from typing import Any
 
 from openapi_spec_validator import validate
 
-from sashimono.ai import bridge
 from sashimono.ai.operations import REGISTRY
 from sashimono.ai.remote import EXPOSED
 from sashimono.http_api.app import HTTP_DESCRIPTION_CHANGES, openapi_document, openapi_text
@@ -155,11 +153,11 @@ def test_the_effect_params_accept_any_keys() -> None:
 def test_the_refusal_says_when_the_project_may_still_change() -> None:
     """編集を始めた後に待ち切れなかった断り（409）でも作品は変わりうる 仕様書に書かないと、
     呼ぶ側は作品が変わっていないと見て同じ編集を頼み直し、2 回入る
-    書いた言い回しがブリッジの断りの文から消えたら、手掛かりが合わなくなるのでここで知らせる
+    断りの文そのものに言い回しがあるかは、本物のブリッジを通す
+    tests/http_api/test_bridge_flow.py が 409 の本文で確かめる
     """
     document = _document()
     phrase = "頼んだ操作は動き始めていて"
     for name in {spec.name for spec in REGISTRY.specs(EXPOSED)}:
         responses = document["paths"][f"/v1/operations/{name}"]["post"]["responses"]
         assert phrase in responses["409"]["description"], name
-    assert phrase in inspect.getsource(bridge)

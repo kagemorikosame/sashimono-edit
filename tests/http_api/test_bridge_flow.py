@@ -6,9 +6,11 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -139,3 +141,41 @@ def test_closing_the_api_refuses_a_waiting_edit(http: Http) -> None:
     assert time.monotonic() - started < GUARD_SECONDS
     assert job.state == "cancelled"
     assert http.host.document.history_labels == labels
+
+
+def test_an_edit_that_started_but_did_not_finish_says_the_project_may_change(
+    http: Http, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """画面が編集を始めた後に待ち切れなかった断り（409）の文に、作品が後で変わりうると書かないと、
+    呼ぶ側は作品が変わっていないと見て同じ編集を頼み直し、2 回入る 仕様書の 409 の説明は
+    この文の言い回しを手掛かりに案内している（tests/http_api/test_openapi.py）
+    """
+    release = threading.Event()
+    started = threading.Event()
+    apply = http.host.apply_commands
+
+    def slow_apply(commands: list[Any], label: str) -> None:
+        # 画面のスレッドが編集を始めた所で止める（重い処理の最中の形）
+        started.set()
+        release.wait(GUARD_SECONDS)
+        apply(commands, label)
+
+    monkeypatch.setattr(http.host, "apply_commands", slow_apply)
+    http.bridge.call_timeout = 0.2
+    labels = http.host.document.history_labels
+    try:
+        response = http.client.post(
+            "/v1/operations/add_text", headers=AUTH, json={"text": "遅い", "at_frame": 0}
+        )
+    finally:
+        release.set()
+    assert started.is_set()
+    assert response.status_code == 409
+    body = response.json()
+    assert body["status"] == "refused"
+    assert "頼んだ操作は動き始めていて" in body["message"]
+    # 断った後に、始めていた編集は作品に入る（だから読み直しを案内する）
+    wait_until(
+        lambda: len(http.host.document.history_labels) == len(labels) + 1,
+        "始めていた編集が入らない",
+    )

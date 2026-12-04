@@ -6124,15 +6124,26 @@ def _effect_overrides(definition: EffectDefinition, raw: dict[Any, Any]) -> dict
     for key, value in raw.items():
         name = str(key)
         if isinstance(definition.spec(name), ColorSpec):
+            # 直せない値は断る 欄の定義へ渡すと黙って既定の白になり、呼んだ側は頼んだ色で
+            # 積まれたと思う
             if isinstance(value, list):
+                shape = (
+                    f"{name} の色は数 3 つか 4 つの並び [R, G, B] か [R, G, B, A] で渡してください"
+                )
+                if len(value) not in (3, 4):
+                    raise ToolError(shape)
                 try:
                     value = tuple(float(entry) for entry in value)
-                except (TypeError, ValueError) as exc:
-                    raise ToolError(f"{name} の色は数の並び [R, G, B, A] で渡してください") from exc
+                except (TypeError, ValueError, OverflowError) as exc:
+                    # OverflowError は float へ直せないほど大きな整数（JSON は桁を限らない）
+                    raise ToolError(shape) from exc
             elif isinstance(value, str):
                 parsed = _parse_color(value)
-                if parsed is not None:
-                    value = parsed
+                if parsed is None:
+                    raise ToolError(
+                        f"{name} の色は #RRGGBB か #RRGGBBAA か [R, G, B, A] で渡してください"
+                    )
+                value = parsed
         overrides[name] = value
     return overrides
 

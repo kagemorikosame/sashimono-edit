@@ -445,6 +445,12 @@ describe("切断・時間切れ・取り消し", () => {
       const error = await outcome;
       expect(error).toBeInstanceOf(SashimonoApiError);
       expect((error as SashimonoApiError).kind).toBe("timeout");
+      // 最後に読んだ様子の後で終えたかもしれない 「終わらなかった」と言い切ると、呼ぶ側は終えた
+      // 編集を頼み直す 確かめられなかったことと、同じ番号で読み直す道を伝える
+      const message = (error as SashimonoApiError).message;
+      expect(message).toContain("確かめられませんでした");
+      expect(message).toContain('getJob("j")');
+      expect(message).not.toContain("終わりませんでした");
       expect(reads).toBe(2);
     } finally {
       vi.useRealTimers();
@@ -452,7 +458,7 @@ describe("切断・時間切れ・取り消し", () => {
   });
 
   it("ジョブの締め切りの前に乱数の取得が切れたら、ジョブの時間切れとは言わない", async () => {
-    // 乱数の 30 秒切れを「ジョブが 120000 ミリ秒で終わりませんでした」と返すと、様子を 1 度も
+    // 乱数の 30 秒切れを「ジョブの終わりを確かめられませんでした」と返すと、様子を 1 度も
     // 読めていないのに、ジョブが遅いと取り違えて取り消しや頼み直しを選ぶ
     const timeout = vi
       .spyOn(AbortSignal, "timeout")
@@ -466,7 +472,7 @@ describe("切断・時間切れ・取り消し", () => {
       const error = await caught(api.waitForJob("j", { timeoutMs: 120_000 }));
       expect(error.kind).toBe("timeout");
       expect(error.message).toContain("署名の乱数");
-      expect(error.message).not.toContain("終わりませんでした");
+      expect(error.message).not.toContain("確かめられませんでした");
     } finally {
       timeout.mockRestore();
     }
@@ -688,6 +694,33 @@ describe("待つ長さ", () => {
       "/v1/info",
       "/v1/operations/list_tracks",
     ]);
+  });
+
+  it("既定の長さの call は、乱数を取る時間で許可の窓に答える時間を削らない", async () => {
+    // アプリは本文を読んだ後に待ち始める 乱数を取る時間まで同じ長さに数えると、その分だけ SDK が
+    // 先に切り、本人が許可の窓に答えている最中に窓が畳まれる
+    const fake = async (input: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
+      const url = String(input);
+      const proof = proved(url);
+      if (proof !== undefined) {
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        return proof;
+      }
+      const response = url.endsWith("/v1/info") ? json(INFO) : json({ status: "ok", value: null, image: null });
+      return signed(response, init);
+    };
+    const api = new SashimonoClient({ token: TOKEN, port: 50000, fetch: fake as typeof fetch });
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    try {
+      await api.call("get_project", {});
+      const calls = timeout.mock.calls.map(([ms]) => ms);
+      // 乱数・/v1/info・乱数・本文 本文の待ちは乱数の後から数えるので、600 + 15 + 10 秒を丸ごと持つ
+      expect(calls).toHaveLength(4);
+      expect(calls[2]).toBe(30_000);
+      expect(calls[3]).toBe(625_000);
+    } finally {
+      timeout.mockRestore();
+    }
   });
 
   it("乱数を取る時間も呼び出しの待つ長さに数える", async () => {

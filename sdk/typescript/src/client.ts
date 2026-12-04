@@ -399,7 +399,17 @@ export class SashimonoClient {
       // 呼び出しの片方が後から届いた古い長さで上書きし、もう片方まで短い長さで切る
       const info = await this.info(options.signal ? { signal: options.signal } : {});
       const seconds = info.wait_seconds + info.grace_seconds + CALL_MARGIN_SECONDS;
-      options = { ...options, timeoutMs: seconds * 1000 };
+      // 本文の待ちは乱数を取った後から数える アプリは本文を読んだ後に待ち始めるので、乱数を取る
+      // 時間まで同じ長さに数えると、その分だけ許可の窓に答える時間を SDK が先に切る
+      return asResult(
+        await this.#request(
+          "POST",
+          `/v1/operations/${encodeURIComponent(name)}`,
+          args,
+          { ...options, timeoutMs: seconds * 1000 },
+          true,
+        ),
+      );
     }
     return asResult(
       await this.#request("POST", `/v1/operations/${encodeURIComponent(name)}`, args, options),
@@ -439,8 +449,15 @@ export class SashimonoClient {
     // 時刻は performance.now()（戻らない時計）で測る Date.now() は PC の時計合わせで飛び、
     // 締め切りが急に来たり延びたりする
     const deadline = limit > 0 ? performance.now() + limit : undefined;
+    // 最後に読んだ様子が走っていても、その後で締め切りまでに終えたかもしれない 「終わらなかった」と
+    // 言い切ると、呼ぶ側は終えた編集を頼み直し、2 回入る 確かめられなかったことだけを伝え、
+    // 頼み直す前に同じ番号で様子を読むよう案内する
     const expired = (): SashimonoApiError =>
-      new SashimonoApiError("timeout", `ジョブ ${id} が ${limit} ミリ秒で終わりませんでした`);
+      new SashimonoApiError(
+        "timeout",
+        `ジョブ ${id} が終わったことを ${limit} ミリ秒のうちに確かめられませんでした` +
+          ` 終わっているかもしれないので、頼み直す前に getJob("${id}") で様子を読んでください`,
+      );
     let lastPoll = false;
     for (;;) {
       // 残りの時間を様子を読む要求にも渡す 渡さないと、答えが止まったときに締め切りを過ぎても
@@ -456,7 +473,7 @@ export class SashimonoClient {
           ...(remaining === undefined ? {} : { timeoutMs: remaining }),
         });
       } catch (error) {
-        // ジョブ全体の締め切りに着いたときだけ「終わりませんでした」に直す 締め切りの前に 1 回の
+        // ジョブ全体の締め切りに着いたときだけ「終わったことを確かめられませんでした」に直す 締め切りの前に 1 回の
         // 読み取り（乱数の 30 秒など）が切れただけなら、その訳のまま返す 直すと、様子を 1 度も
         // 読めていないのに、ジョブが遅いと取り違える（1 ミリ秒の余りはタイマーの丸めの分）
         if (
@@ -504,6 +521,8 @@ export class SashimonoClient {
     path: string,
     body: unknown,
     options: CallOptions,
+    /** 真なら ``timeoutMs`` は本文の要求だけの長さ（乱数は既定の短い長さで別に切る） */
+    afterNonce = false,
   ): Promise<unknown> {
     // 合言葉そのものは送らず、受け口が出した使い捨ての乱数と要求の中身に署名して送る
     // 合言葉を送ると、アプリが閉じた後に同じポートを取った別のプログラムへ渡りうる（確かめてから
@@ -515,8 +534,9 @@ export class SashimonoClient {
     // 乱数を取る要求と本文の要求は、この呼び出しの待つ長さ 1 つを分け合う（締め切りは始めに 1 度だけ
     // 決める） 別々に数えると、乱数に手間取った分だけ呼ぶ側の決めた長さを越えて待つ
     // 0 は切らない（乱数だけは既定の短い長さで切る 乱数を出さない相手に止まり続けない）
+    // afterNonce（call の既定の長さ）だけは、本文の締め切りを乱数を取った後に決める
     const timeoutMs = options.timeoutMs ?? this.#timeoutMs ?? SHORT_TIMEOUT_MS;
-    const deadline = timeoutMs > 0 ? performance.now() + timeoutMs : undefined;
+    let deadline = timeoutMs > 0 && !afterNonce ? performance.now() + timeoutMs : undefined;
     const timedOut = (): SashimonoApiError =>
       new SashimonoApiError("timeout", `${timeoutMs} ミリ秒待っても答えがありませんでした`);
     const nonce = await fetchNonce(
@@ -524,8 +544,13 @@ export class SashimonoClient {
       this.baseUrl,
       this.#token,
       options.signal,
-      timeoutMs > 0 ? Math.min(SHORT_TIMEOUT_MS, Math.ceil(timeoutMs)) : SHORT_TIMEOUT_MS,
+      timeoutMs > 0 && !afterNonce
+        ? Math.min(SHORT_TIMEOUT_MS, Math.ceil(timeoutMs))
+        : SHORT_TIMEOUT_MS,
     );
+    if (afterNonce && timeoutMs > 0) {
+      deadline = performance.now() + timeoutMs;
+    }
     const payload = body === undefined ? "" : JSON.stringify(body);
     const signals: AbortSignal[] = [];
     if (options.signal) {

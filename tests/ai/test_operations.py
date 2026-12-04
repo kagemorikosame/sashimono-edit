@@ -237,11 +237,26 @@ class TestEffects:
         effect = host.document.project.timeline.tracks[0].clips[0].effects[0]
         assert effect.params["color"] == (1.0, 0.0, 0.0, 1.0)
 
-    def test_an_effect_color_that_is_not_numbers_is_refused(self, host: FakeHost) -> None:
-        # 数でない並びを白で通すと、渡し間違いに気付けない
+    @pytest.mark.parametrize(
+        "color", [["赤", 0, 0], [1, 0], [1, 0, 0, 1, 0], [10**400, 0, 0], "#FF00GG", "赤"]
+    )
+    def test_an_effect_color_that_cannot_be_read_is_refused(
+        self, host: FakeHost, color: object
+    ) -> None:
+        # 読めない色（数でない・成分が足りない・多すぎる・float に直せない大きさ・16 進でない）を
+        # 白で通すと、頼んだ色で積まれたと思い、渡し間違いに気付けない 大きすぎる整数で内部の
+        # 誤りにすると、HTTP のジョブが直し方の無い失敗になる
         clip = str(_clip_id(host.document.project))
-        with pytest.raises(ToolError, match="R, G, B, A"):
-            run(host, "add_effect", clip_id=clip, kind="fill", params={"color": ["赤"]})
+        with pytest.raises(ToolError, match="R, G, B"):
+            run(host, "add_effect", clip_id=clip, kind="fill", params={"color": color})
+        assert host.document.project.timeline.tracks[0].clips[0].effects == ()
+
+    def test_an_effect_color_with_three_parts_is_kept(self, host: FakeHost) -> None:
+        # [R, G, B] を断ると、透明度を省いた素直な書き方が通らない
+        clip = str(_clip_id(host.document.project))
+        run(host, "add_effect", clip_id=clip, kind="fill", params={"color": [0, 1, 0]})
+        effect = host.document.project.timeline.tracks[0].clips[0].effects[0]
+        assert effect.params["color"] == (0.0, 1.0, 0.0, 1.0)
 
     def test_emboss_can_be_found_and_animated(self, host: FakeHost) -> None:
         # AI は日本語の名前から探して足す 見つからないと「浮き彫りにして」に応えられない
