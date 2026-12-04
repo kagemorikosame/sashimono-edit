@@ -57,6 +57,7 @@ if isinstance(sys.stdout, io.TextIOWrapper):
 TOOLS = Path(__file__).resolve().parent
 ROOT = TOOLS.parent
 sys.path.insert(0, str(TOOLS))
+sys.path.insert(0, str(ROOT / "src"))
 
 from bench_results import (  # noqa: E402
     FAILED,
@@ -67,6 +68,8 @@ from bench_results import (  # noqa: E402
     machine,
     read_record,
 )
+
+from sashimono.core.userdirs import state_root  # noqa: E402
 
 #: 版ごとの記録の形 中身の意味を変えたら数を上げる
 SCHEMA = "sashimono-bench-history/1"
@@ -116,12 +119,14 @@ ENV_HISTORY = "SASHIMONO_BENCH_HISTORY"
 
 
 def default_history() -> Path:
-    """記録の置き場 環境変数が無ければ本人の LOCALAPPDATA の下（機械ごとの物なので）"""
+    """記録の置き場 環境変数が無ければ本人の退避の置き場（LOCALAPPDATA）の下（機械ごとの物なので）
+
+    置き場の名前は userdirs から取る ここで組み立てると、置き場の名前を変えたときに食い違う
+    """
     configured = os.environ.get(ENV_HISTORY)
     if configured:
         return Path(configured)
-    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-    return Path(base) / "Sashimono" / "bench-history"
+    return state_root() / "bench-history"
 
 
 def source_version() -> str:
