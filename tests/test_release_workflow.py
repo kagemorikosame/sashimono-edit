@@ -640,3 +640,90 @@ def test_an_unreadable_previous_release_is_not_softened(tmp_path: Path) -> None:
     )
     assert completed.returncode == 0, completed.stderr
     assert completed.stdout.strip() == "False True True False True 0.2.1 threw"
+
+
+def _notes_script() -> str:
+    """publish のジョブの、リリースノートの雛形を書く所（``notes=$(mktemp)`` から書き出しまで）"""
+    publish = _jobs(RELEASE)["publish"]
+    start = publish.index("notes=$(mktemp)")
+    return publish[start : publish.index('} > "$notes"', start)]
+
+
+def _assigned(name: str) -> str:
+    """publish のジョブで ``name="…"`` と書いた値"""
+    found = re.search(rf'^\s*{name}="([^"]+)"$', _jobs(RELEASE)["publish"], flags=re.M)
+    assert found is not None, name
+    return found.group(1)
+
+
+def test_the_notes_open_with_a_direct_link_to_the_zip() -> None:
+    """初めて来た人が Assets の並びから選ばずに済むよう、配る zip への直リンクを先に置く（#571）
+
+    「変わった所」より後ろにあると、長いノートの下まで読まないと落とす所が分からない
+    """
+    notes = _notes_script()
+    assert notes.index("## ダウンロード") < notes.index("## 変わった所")
+    assert "[$name をダウンロード]($download)" in notes
+    assert _assigned("download") == "https://github.com/$GH_REPO/releases/download/$TAG/$name"
+    # 上げる zip そのものの名前を使う 名前を組み立て直すと、名前の作りを変えたときにリンクが切れる
+    assert re.search(r'^\s*name=\$\(basename "\$zip"\)$', _jobs(RELEASE)["publish"], flags=re.M)
+
+
+def test_the_install_guide_is_the_one_the_app_points_to() -> None:
+    # Wiki のページの名前を変えたときにここだけ古いと、ノートの手順書へのリンクが Wiki の
+    # 「ページを作る」画面に飛ぶ アプリと zip の説明書きは links.INSTALL_URL を使う
+    from sashimono.links import INSTALL_URL, REPOSITORY_URL
+
+    install = _assigned("install")
+    assert install.replace("https://github.com/$GH_REPO", REPOSITORY_URL) == INSTALL_URL
+    assert "[ダウンロードして入れる]($install)" in _notes_script()
+
+
+def test_the_screenshot_is_taken_from_the_tag() -> None:
+    # main の写真を指すと、後で写真を差し替えたときに前の版のノートまで今の画面に変わる
+    # 写真の置き場を動かしてここだけ古いと、ノートの画像が壊れる
+    found = re.fullmatch(r"https://github\.com/\$GH_REPO/raw/\$TAG/(.+)", _assigned("screenshot"))
+    assert found is not None
+    assert (ROOT / found.group(1)).is_file()
+    assert "]($screenshot)" in _notes_script()
+
+
+def test_the_sources_link_uses_the_name_the_release_tool_makes() -> None:
+    """ソースは版ごとの別のリリースに置く ノートの名前と release.py が作る名前がずれると、
+    1 回のクリックで辿れるはずのリンクが 404 になる
+    """
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "collect_sources_for_workflow", ROOT / "tools" / "collect_sources.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    # dataclass は型の注釈を読むのに sys.modules から自分のモジュールを引く 載せないと落ちる
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    assert _assigned("version") == "${TAG#v}"
+    tag = module.release_tag("$version")
+    assert _assigned("sources") == f"https://github.com/$GH_REPO/releases/tag/{tag}"
+    assert f"[{tag}]($sources)" in _notes_script()
+
+
+def test_expanded_note_parts_run_no_commands() -> None:
+    """変数を広げる本文（``cat <<EOF``）に逆引用符や ``$(`` を書くと、bash がコマンドとして走らせる
+
+    Markdown のつもりで `Sashimono.exe` と書くと、その名前のコマンドを探して本文から消える
+    """
+    opened = False
+    checked = 0
+    for line in _notes_script().splitlines():
+        stripped = line.strip()
+        if stripped == "cat <<EOF":
+            opened = True
+            checked += 1
+            continue
+        if opened and stripped == "EOF":
+            opened = False
+            continue
+        if opened:
+            assert "`" not in line and "$(" not in line, line
+    assert checked >= 2
