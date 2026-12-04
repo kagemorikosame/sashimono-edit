@@ -167,6 +167,53 @@ describe("実行時の不正データ", () => {
     expect(error.kind).toBe("invalid_response");
   });
 
+  it.each([
+    ["結果", { result: { status: "ok", value: 1, image: null }, error: null }],
+    ["断り", { result: null, error: { status: "refused", message: "x" } }],
+  ])("走っているジョブに%sが入っていたら断る", async (_name, filled) => {
+    // 走っている間は結果も断りも空（契約） 入っている答えを受けると、呼ぶ側は終わっていない
+    // ジョブの結果を使ってよいかを取り違える
+    const api = client(() => json({ id: "j", operation: "x", state: "running", cancel_requested: false, ...filled }));
+    const error = await caught(api.getJob("j"));
+    expect(error.kind).toBe("invalid_response");
+  });
+
+  it.each([
+    ["説明が無い", { description: undefined }],
+    ["確かめの種類が知らない値", { safety: "maybe" }],
+    ["許可の窓の種類が無い", { gate: undefined }],
+    ["送る物が配列でない", { asks_to_send: "subtitles" }],
+  ])("操作の一覧の要素で%sなら断る", async (_name, change) => {
+    // 名前と引数の形だけを見て返すと、確かめの種類が欠けた答えを読み、許可の窓が出るかを取り違える
+    const good = {
+      name: "add_text",
+      description: "テキストを置く",
+      input_schema: { type: "object" },
+      safety: "undoable",
+      gate: "undoable",
+      asks_to_send: [],
+    };
+    const api = client(() => json([good, { ...good, ...change }]));
+    const error = await caught(api.listOperations());
+    expect(error.kind).toBe("invalid_response");
+    // 契約どおりの要素だけなら通る
+    const fine = client(() => json([good]));
+    await expect(fine.listOperations()).resolves.toEqual([good]);
+  });
+
+  it.each([
+    ["null", "null"],
+    ["配列", "[1, 2]"],
+    ["数", "7"],
+  ])("乱数の答えが%sなら形の違う答えとして断る", async (_name, body) => {
+    // 欄を取り出す所で TypeError を投げると、呼ぶ側は SashimonoApiError で見分けられない
+    const fake = async (): Promise<Response> =>
+      new Response(body, { status: 200, headers: { "Content-Type": "application/json" } });
+    const api = new SashimonoClient({ token: TOKEN, port: 50000, fetch: fake as typeof fetch });
+    const error = await caught(api.info());
+    expect(error.kind).toBe("invalid_response");
+  });
+
   it("ジョブの様子が知らない値なら断る", async () => {
     // 知らない様子を running でないと見ると、終わっていないジョブを終わったと扱う
     const api = client(() =>
@@ -205,14 +252,42 @@ describe("切断・時間切れ・取り消し", () => {
 
   it("本文を読む途中で切れたら network", async () => {
     // 答えの途中で切れた物を空の結果として扱うと、動いたかどうかを取り違える
-    const broken = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.error(new TypeError("terminated"));
-      },
-    });
-    const api = client(() => new Response(broken, { status: 200 }));
+    // fetch 自体は答えを返し、SDK が本文を読む所で初めて切れる形にする（フェイクの中で本文を
+    // 読むと fetch の失敗になり、本文を読む所の扱いを確かめられない）
+    const fake = async (input: string | URL | Request): Promise<Response> => {
+      const url = String(input);
+      const proof = proved(url);
+      if (proof !== undefined) {
+        return proof;
+      }
+      const broken = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.error(new TypeError("terminated"));
+        },
+      });
+      return new Response(broken, { status: 200 });
+    };
+    const api = new SashimonoClient({ token: TOKEN, port: 50000, timeoutMs: 5_000, fetch: fake as typeof fetch });
     const error = await caught(api.info());
     expect(error.kind).toBe("network");
+  });
+
+  it("同時に繋げる数の上限で断られたら、待てば通ると分かる busy で返す", async () => {
+    // 受け口の手前が返す 503 は JSON でも署名付きでもない 形の違う答えとして返すと、
+    // 少し待って頼み直せば通ることが呼ぶ側に伝わらない
+    const api = client(() => new Response("Service Unavailable", { status: 503 }));
+    const error = await caught(api.info());
+    expect(error.kind).toBe("http");
+    expect(error.status).toBe(503);
+    expect(error.code).toBe("busy");
+  });
+
+  it("乱数を取る所で 503 でも busy で返す", async () => {
+    // 乱数の道も同じ上限を通る ここだけ「乱数を受け取れない」と返すと、版の違いと取り違える
+    const fake = async (): Promise<Response> => new Response("Service Unavailable", { status: 503 });
+    const api = new SashimonoClient({ token: TOKEN, port: 50000, fetch: fake as typeof fetch });
+    const error = await caught(api.info());
+    expect(error.code).toBe("busy");
   });
 
   it("待つ長さを過ぎたら timeout", async () => {
@@ -303,6 +378,56 @@ describe("切断・時間切れ・取り消し", () => {
     );
     const error = await caught(api.waitForJob("j", { intervalMs: 5, timeoutMs: 20 }));
     expect(error.kind).toBe("timeout");
+  });
+
+  it("間隔が締め切りより長くても、締め切りの前に最後の様子を読む", async () => {
+    // 次の間隔が締め切りを越えた所で諦めると、締め切りの前に終えたジョブを時間切れと返し、
+    // 呼ぶ側は終わった編集を頼み直す
+    let reads = 0;
+    const api = client(() => {
+      reads += 1;
+      return json({
+        id: "j",
+        operation: "add_text",
+        state: reads < 2 ? "running" : "succeeded",
+        cancel_requested: false,
+        result: reads < 2 ? null : { status: "ok", value: null, image: null },
+        error: null,
+      });
+    });
+    const job = await api.waitForJob("j", { intervalMs: 60_000, timeoutMs: 1_000 });
+    expect(job.state).toBe("succeeded");
+    expect(reads).toBe(2);
+  });
+
+  it("最後の様子でも走っていれば、それ以上は読まずに timeout", async () => {
+    // 最後の 1 回の後も読み続けると、間隔を詰めた読み取りを締め切りまで何度も繰り返す
+    let reads = 0;
+    const api = client(() => {
+      reads += 1;
+      return json({ id: "j", operation: "add_text", state: "running", cancel_requested: false, result: null, error: null });
+    });
+    const error = await caught(api.waitForJob("j", { intervalMs: 60_000, timeoutMs: 200 }));
+    expect(error.kind).toBe("timeout");
+    expect(reads).toBe(2);
+  });
+});
+
+describe("転送", () => {
+  it("乱数の要求も本文の要求も転送に付いて行かない", async () => {
+    // 付いて行くと、署名した要求と本文（字幕などの引数）を転送先の知らない所へ送り直す
+    const redirects: (RequestRedirect | undefined)[] = [];
+    const fake = async (input: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
+      redirects.push(init.redirect);
+      const proof = proved(String(input));
+      if (proof !== undefined) {
+        return proof;
+      }
+      return signed(json(INFO), init);
+    };
+    const api = new SashimonoClient({ token: TOKEN, port: 50000, fetch: fake as typeof fetch });
+    await api.info();
+    expect(redirects).toEqual(["error", "error"]);
   });
 });
 
@@ -469,30 +594,97 @@ describe("合言葉の示し方", () => {
 describe("待つ長さ", () => {
   it("操作の呼び出しはアプリの待つ長さを先に読んで、それに余りを足して待つ", async () => {
     // SDK が既定の短い長さで先に切ると、本人が許可の窓に答えている最中に窓が畳まれる
-    // （待つ長さ 600 秒の人） 先に待つ長さを読み、2 度目の呼び出しでは読み直さない
+    // （待つ長さ 600 秒の人） 呼ぶたびに待つ長さを読み直す（本人が途中で延ばしても効く）
     const seen: Seen[] = [];
+    let waitSeconds = 600;
     const api = client(
       (url) =>
-        url.endsWith("/v1/info") ? json(INFO) : json({ status: "ok", value: null, image: null }),
+        url.endsWith("/v1/info")
+          ? json({ ...INFO, wait_seconds: waitSeconds })
+          : json({ status: "ok", value: null, image: null }),
       seen,
       null,
     );
     const timeout = vi.spyOn(AbortSignal, "timeout");
     try {
       await api.call("get_project", {});
+      // 本人が設定で待つ長さを延ばした
+      waitSeconds = 900;
       await api.call("list_tracks", {});
-      // 操作の呼び出しに渡した待つ長さは、アプリの待つ長さ（600 + 15 秒）より長い
-      // 確かめと /v1/info の短い待ちも同じ口を通るので、いちばん長い物で見る
-      const longest = Math.max(...timeout.mock.calls.map(([ms]) => ms));
-      expect(longest).toBeGreaterThanOrEqual(615_000);
+      // 乱数と /v1/info の待ちは既定の短い長さ（30 秒以下）なので除き、操作の要求の分だけを見る
+      // 1 回ずつ、その時のアプリの待つ長さ + 受け口の余り（15 秒）+ SDK の余り（10 秒）を使う
+      const long = timeout.mock.calls.map(([ms]) => ms).filter((ms) => ms > 30_000);
+      expect(long).toHaveLength(2);
+      expect(long[0]).toBeGreaterThan(615_000);
+      expect(long[0]).toBeLessThanOrEqual(625_000);
+      expect(long[1]).toBeGreaterThan(915_000);
+      expect(long[1]).toBeLessThanOrEqual(925_000);
     } finally {
       timeout.mockRestore();
     }
     expect(seen.map((item) => new URL(item.url).pathname)).toEqual([
       "/v1/info",
       "/v1/operations/get_project",
+      "/v1/info",
       "/v1/operations/list_tracks",
     ]);
+  });
+
+  it("乱数を取る時間も呼び出しの待つ長さに数える", async () => {
+    // 乱数と本文の要求を別々に数えると、乱数に手間取った分だけ、呼ぶ側の決めた長さを越えて待つ
+    const fake = async (input: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
+      const url = String(input);
+      const proof = proved(url);
+      if (proof !== undefined) {
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        return proof;
+      }
+      return signed(json(INFO), init);
+    };
+    const api = new SashimonoClient({ token: TOKEN, port: 50000, fetch: fake as typeof fetch });
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    try {
+      await api.info({ timeoutMs: 1_000 });
+      const [nonceMs, requestMs] = timeout.mock.calls.map(([ms]) => ms);
+      expect(nonceMs).toBe(1_000);
+      // 本文の要求に渡すのは残り（乱数に使った 150 ミリ秒ほどを引いた分）
+      expect(requestMs).toBeLessThanOrEqual(1_000 - 100);
+      expect(requestMs).toBeGreaterThan(0);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it("乱数を取る間に待つ長さを使い切ったら、本文を送らずに timeout", async () => {
+    // 使い切った後に送ると、受け口は動き始めるのに SDK はすぐ切って答えを捨てる
+    const sent: string[] = [];
+    const fake = async (input: string | URL | Request): Promise<Response> => {
+      const url = String(input);
+      sent.push(new URL(url).pathname);
+      const proof = proved(url);
+      if (proof !== undefined) {
+        // 乱数の要求に渡した合図は無視して、待つ長さを過ぎてから答える
+        await new Promise((resolve) => setTimeout(resolve, 80));
+        return proof;
+      }
+      return json({ status: "ok", value: null, image: null });
+    };
+    const api = new SashimonoClient({ token: TOKEN, port: 50000, fetch: fake as typeof fetch });
+    const error = await caught(api.call("get_project", {}, { timeoutMs: 30 }));
+    expect(error.kind).toBe("timeout");
+    expect(sent).toEqual(["/v1/nonce"]);
+  });
+
+  it("待つ長さ 0 は切らない（乱数だけは既定の短い長さで切る）", async () => {
+    // 0 を「すぐ切る」と読むと、長く待ちたい呼ぶ側の要求が必ず時間切れになる
+    const api = client(() => json(INFO), [], 0);
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    try {
+      await api.info();
+      expect(timeout.mock.calls.map(([ms]) => ms)).toEqual([30_000]);
+    } finally {
+      timeout.mockRestore();
+    }
   });
 
   it("受け口の版の答えに待つ長さが無ければ形の違う答えとして断る", async () => {

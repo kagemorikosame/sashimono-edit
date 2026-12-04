@@ -37,6 +37,7 @@ from urllib.parse import unquote
 
 import anyio
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
@@ -70,6 +71,7 @@ __all__ = [
     "ALLOWED_CLIENTS",
     "BODY_SECONDS",
     "CLIENT_HEADER",
+    "HTTP_DESCRIPTION_CHANGES",
     "MAX_BODY_BYTES",
     "NONCE_PATH",
     "TIMEOUT_GRACE_SECONDS",
@@ -348,8 +350,10 @@ class _Guard:
         # 繋ぐ先は受けた Host（:meth:`_refusal` が自分のポートと照らして通した物）
         host = headers[b"host"][0].decode("latin-1")
         expected = signature(self._token, nonce, scope["method"], host, target, bytes(body))
-        given = signatures[0].decode("ascii", errors="replace").strip().lower()
-        if not hmac.compare_digest(given, expected):
+        # バイトのまま比べる 文字に直すと、ASCII でない値（読めない文字に置き換わる）で
+        # compare_digest が型の誤りを投げ、断り（401）ではなく素の 500 になる
+        given = signatures[0].strip().lower()
+        if not hmac.compare_digest(given, expected.encode("ascii")):
             return _unauthorized(), receive
         replayed = False
 
@@ -428,7 +432,10 @@ async def _read_json(request: Request) -> object | _Json:
         return _error(415, "unsupported_media_type", "本文は application/json で送ってください")
     try:
         parsed: object = json.loads(body.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except ValueError as exc:
+        # 読めないバイト（UnicodeDecodeError）・JSON の誤り（JSONDecodeError）に加えて、桁の多すぎる
+        # 整数（Python の整数へ直す桁の上限）もここへ来る どれも ValueError の仲間 捕まえないと
+        # 素の 500 になり、呼ぶ側は直し方が分からない
         return _error(422, "invalid", f"本文を JSON として読めません: {exc}")
     except RecursionError:
         # 入れ子の深い配列（[[[[…）は読む所が再帰の上限で落ちる 素の 500 にせず、形の誤りとして返す
@@ -491,8 +498,8 @@ def _operation_route(
             return _error(
                 504,
                 "timeout",
-                f"{round(limit)} 秒待っても答えが出ませんでした 頼んだ操作は動き始めていて、"
-                "後で作品が変わるかもしれません 作品を読み直してから頼み直してください",
+                f"{round(limit)} 秒待っても答えが出ませんでした すでに操作を始めていた場合は"
+                "作品が変わることがあります 作品を読み直してから頼み直してください",
             )
         return _reply_response(reply)
 
@@ -525,7 +532,8 @@ def create_app(
         description=(
             "同じ PC の中のプログラムから、起動中の Sashimono Edit の作品を読み、"
             "取り消せる編集を行う 編集は本人がアプリの画面で許したときだけ行う"
-            "（設定「外の AI の変更を自動で承認する」で省ける）"
+            "（HTTP の API だけの設定「HTTP の API の変更を自動で承認する」で省ける"
+            " 外の AI の「外の AI の変更を自動で承認する」とは別の設定）"
         ),
         openapi_url="/v1/openapi.json",
         # 説明の画面は外の置き場（CDN）から台本を読むので出さない 手元で閉じた受け口にする
@@ -539,7 +547,18 @@ def create_app(
         status = "not_found" if exc.status_code == 404 else "invalid"
         return _error(exc.status_code, status, f"その道はありません（{exc.detail}）")
 
+    async def invalid_request(request: Request, exc: Exception) -> Response:
+        # 問いの部分（client_nonce）の欠けを FastAPI の既定の形（detail）で返すと、形の違い
+        # （短すぎる値）は ErrorBody で返すのと食い違い、SDK と仕様書が 2 つの形を持つことになる
+        del request
+        assert isinstance(exc, RequestValidationError)
+        where = "、".join(
+            ".".join(str(part) for part in error.get("loc", ())) for error in exc.errors()
+        )
+        return _error(422, "invalid", f"頼みの形が違います（{where}）")
+
     app.add_exception_handler(StarletteHTTPException, not_found)
+    app.add_exception_handler(RequestValidationError, invalid_request)
 
     @app.get(
         "/v1/info", operation_id="api_info", response_model=ApiInfo, responses=_ERROR_RESPONSES
@@ -560,7 +579,8 @@ def create_app(
         operation_id="issue_nonce",
         response_model=NonceBody,
         responses={
-            403: {"model": ErrorBody, "description": "127.0.0.1 以外・Host か Origin が違う"}
+            403: {"model": ErrorBody, "description": "127.0.0.1 以外・Host か Origin が違う"},
+            422: {"model": ErrorBody, "description": "client_nonce が無いか形が違う"},
         },
         # 署名の前に取る道なので、仕様書の上でも合言葉を求めない
         openapi_extra={"security": []},
@@ -677,6 +697,22 @@ def _never(operation: object, arguments: dict[str, Any], /) -> object:
     raise AssertionError(f"知らない名前のはずの操作が呼ばれました: {operation}")
 
 
+#: HTTP の仕様書でだけ説明を言い換える所（操作の名前 → 元の言い方と HTTP での言い方）
+#: 契約の説明は外の AI と共通で、HTTP から呼べない操作（preview_frame など）へ案内する所がある
+#: そのまま載せると、SDK の使い手が呼べない操作を探す 元の言い方が無くなったら試験で分かる
+HTTP_DESCRIPTION_CHANGES: dict[str, tuple[str, str]] = {
+    "auto_color": ("掛けた後は preview_frame で確かめる", "掛けた後はアプリの画面で確かめる"),
+}
+
+
+def _http_description(spec: OperationSpec) -> str:
+    change = HTTP_DESCRIPTION_CHANGES.get(spec.name)
+    if change is None:
+        return spec.description
+    before, after = change
+    return spec.description.replace(before, after)
+
+
 def _add_operation(
     app: FastAPI, service: ApiService, wait_seconds: Callable[[], float], spec: OperationSpec
 ) -> None:
@@ -696,7 +732,7 @@ def _add_operation(
         methods=["POST"],
         operation_id=spec.name,
         summary=spec.name,
-        description=spec.description,
+        description=_http_description(spec),
         tags=["読み取り" if not spec.writes else "編集"],
         response_model=OperationResult,
         responses=errors,
@@ -732,9 +768,14 @@ def _document(app: FastAPI) -> dict[str, Any]:
             "in": "header",
             "name": "X-Sashimono-Signature",
             "description": (
-                "/v1/nonce で取った乱数を X-Sashimono-Nonce に入れ、乱数・メソッド・道・"
-                "本文の SHA-256 を合言葉で HMAC-SHA256 した 16 進を入れる"
-                "（sashimono.http_api.signing） 合言葉は送らない"
+                "/v1/nonce で取った乱数を X-Sashimono-Nonce に入れる"
+                " 署名は次の 6 行を改行（\\n）でつなぎ、合言葉を鍵に HMAC-SHA256 した 16 進"
+                "（全体の手順は sashimono.http_api.signing）"
+                " 1 sashimono-http-api-request-v1（署名の種類の名前）"
+                " 2 乱数 3 メソッド（大文字） 4 繋ぐ先（Host の見出し 小文字 例 127.0.0.1:47823）"
+                " 5 道（問いの部分を含む 送ったままの形） 6 本文の SHA-256 の 16 進"
+                "（本文が無ければ空のバイト列の物） 合言葉は送らない"
+                " 答えの X-Sashimono-Response-Signature も確かめる"
             ),
         },
         "bearer": {

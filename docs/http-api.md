@@ -66,9 +66,18 @@ $sha = [System.Security.Cryptography.SHA256]::Create()
 $digest = Get-Hex $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($body))
 $message = "sashimono-http-api-request-v1`n$nonce`nPOST`n127.0.0.1:47823`n$path`n$digest"
 $signature = Get-Hex $hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes($message))
-Invoke-RestMethod -Uri "$base$path" -Method Post -ContentType "application/json" -Body $body `
-  -Headers @{ "X-Sashimono-Nonce" = $nonce; "X-Sashimono-Signature" = $signature }
+$answer = Invoke-WebRequest -UseBasicParsing -Uri "$base$path" -Method Post -ContentType "application/json" `
+  -Body $body -Headers @{ "X-Sashimono-Nonce" = $nonce; "X-Sashimono-Signature" = $signature }
+# 答えを使う前に答えの署名を確かめる（生の本文のバイトと状態の番号で） 合わなければ偽の受け口の答え
+$raw = $answer.RawContentStream.ToArray()
+$expected = Get-Hex $hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes(
+  "sashimono-http-api-response-v1`n$nonce`n$([int]$answer.StatusCode)`n$(Get-Hex $sha.ComputeHash($raw))"))
+if ($answer.Headers["X-Sashimono-Response-Signature"] -ne $expected) { throw "答えの署名が合いません 合言葉を知らない物が答えています" }
+[Text.Encoding]::UTF8.GetString($raw) | ConvertFrom-Json
 ```
+
+Windows PowerShell 5.1 の `Invoke-WebRequest` は、断りの答え（4xx 5xx）を例外にする 断りは結果として使わない
+答えの確かめまで済ませたいときは、TypeScript の SDK（下の 3）を使う SDK は乱数の証しと答えの署名を必ず確かめる
 
 答えの形
 
@@ -79,21 +88,25 @@ Invoke-RestMethod -Uri "$base$path" -Method Post -ContentType "application/json"
 | 403 | `forbidden` | 127.0.0.1 以外・Host が違う・ブラウザのページ（`Origin` か `Sec-Fetch-Site` がある） |
 | 404 | `unknown` `not_found` | 知らない操作（出していない操作も同じ）・知らないジョブ |
 | 408 | `timeout` | 本文が 30 秒で届き終わらない |
-| 409 | `refused` | 操作が断った（本人が許さなかった・待つ長さを過ぎた・作品と合わない） ふつうは作品は変わっていない ただし文に「動き始めていて、後で作品が変わるかもしれません」とあるときは、画面が編集を始めた後に待ち切れなかった形で、作品が変わりうる 頼み直す前に作品を読み直す |
+| 409 | `refused` | 操作が断った（本人が許さなかった・待つ長さを過ぎた・作品と合わない） ふつうは作品は変わっていない 待ち切れなかった形（504）と、呼ぶ側が先に切った形（下）は作品が変わりうるので、頼み直す前に作品を読み直す |
 | 413 | `too_large` | 本文が大きすぎる（4 MiB まで） |
 | 415 | `unsupported_media_type` | 本文が JSON でない |
 | 422 | `invalid` | 引数の形がスキーマに合わない・JSON として読めない |
 | 429 | `busy` | 走っているジョブが多すぎる（8 つまで） 終わるのを待って頼み直す |
-| 504 | `timeout` | 待つ長さを過ぎても答えが出ない 頼んだ操作が後で動くかもしれないので、作品を読み直す |
+| 503 | （本文は JSON でない） | 同時に繋げる数の上限で受け付けなかった 動かしていないので、少し待って頼み直す（SDK は `http` の `busy`） |
+| 504 | `timeout` | 待つ長さを過ぎても答えが出ない すでに操作を始めていた場合は作品が変わることがあるので、頼み直す前に作品を読み直す |
 
 断ったときの本文は `{"status": "...", "message": "..."}` `message` は直し方を書いた文で、そのまま人に見せてよい
 
 - その場で待つ呼び出しは、許可の窓に本人が答えるまで要求を開けておく（「外の AI の頼みを待つ長さ」まで）
-  呼ぶ側が先に切ると、アプリは切れたと見て許可の窓を畳み、作品を変えない
+  呼ぶ側が先に切ると、アプリは切れた知らせを受けた所で許可の窓を畳み、まだ始めていない編集は断る
+  ただし、知らせを受け取る前にアプリの画面が編集を始めていたら、その編集は残る（取り消し 1 回で戻る）
+  答えは届かないので、頼み直す前に作品を読み直す（同じ編集を 2 回入れない）
 - ジョブは許可を待つ編集向け 取り消し（`DELETE`）は、アプリの画面で動き始めた編集は止められない
   終わった様子が `cancelled` なら作品は変わっていない `succeeded` なら間に合わなかった
 - 終えたジョブは 10 分か 64 個まで残る その後は 404
-- 同時に繋げるのは 32 まで（越えた分は 503） 繋いでから 10 秒で見出しを送り終えない接続は切る
+- 同時に繋げるのは 32 まで（越えた分は 503） 要求の見出しを 10 秒で送り終えない接続は切る（繋いだ直後も、
+  同じ接続で前の答えを受けた後の次の要求も）
 - 設定を切る・合言葉を作り直す・ポートを変える・アプリを閉じると、待っている呼び出しは 409 の断りで返る
 
 ### 合言葉の示し方
@@ -146,9 +159,14 @@ const done = await api.waitForJob(job.id, { timeoutMs: 120_000 });
 - 操作の名前と引数は型が付く（`api.call("add_text", { text: 1 })` は型検査で落ちる） 型は仕様書から作った物
 - 誤りは `SashimonoApiError` の `kind` で見分ける `http`（受け口が断った `code` に断りの種類）・`network`
   （アプリが起動していない・設定が切・ポートが違う）・`timeout`・`aborted`（`signal` で取り消した）・
-  `invalid_response`（答えの形が契約と違う 署名の乱数を出さない相手も）・`version`
+  `invalid_response`（答えの形が契約と違う 署名の乱数を出さない相手も）・`version`・`untrusted`（証しか答えの署名が合わない）
+  同時に繋げる数の上限で断られたとき（503）は `http` で `code` が `busy` 少し待って頼み直す
 - `call` は既定で、アプリの待つ長さ（`/v1/info` の `wait_seconds` + `grace_seconds`）に 10 秒足して待つ
-  本人が許可の窓に答えている最中に SDK が切ると、切れた合図で窓が畳まれるため ほかの道は 30 秒
+  本人が許可の窓に答えている最中に SDK が切ると、切れた合図で窓が畳まれるため 待つ長さは呼ぶたびに読み直す
+  （本人が設定で延ばしても効く） ほかの道は 30 秒 乱数を取る時間も同じ待つ長さに数える
+- 転送（3xx）には付いて行かない 署名した要求と本文を、転送先の知らない所へ送り直さないため
+- `submitJob` の後は、待つ前にジョブの番号を控える `waitForJob` が途中で切れても、ジョブはアプリで
+  走り続ける 番号で `getJob` を呼べば様子を読め、`cancelJob` で取り消せる
 - 見本は `sdk/typescript/examples/add-caption.ts`
 
 ```powershell

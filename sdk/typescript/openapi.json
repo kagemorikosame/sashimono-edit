@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Sashimono Edit HTTP API",
-    "description": "同じ PC の中のプログラムから、起動中の Sashimono Edit の作品を読み、取り消せる編集を行う 編集は本人がアプリの画面で許したときだけ行う（設定「外の AI の変更を自動で承認する」で省ける）",
+    "description": "同じ PC の中のプログラムから、起動中の Sashimono Edit の作品を読み、取り消せる編集を行う 編集は本人がアプリの画面で許したときだけ行う（HTTP の API だけの設定「HTTP の API の変更を自動で承認する」で省ける 外の AI の「外の AI の変更を自動で承認する」とは別の設定）",
     "version": "1.0"
   },
   "paths": {
@@ -112,11 +112,11 @@
             }
           },
           "422": {
-            "description": "Validation Error",
+            "description": "client_nonce が無いか形が違う",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -9197,6 +9197,7 @@
                     "description": "エフェクトの種類"
                   },
                   "params": {
+                    "additionalProperties": true,
                     "type": "object",
                     "description": "初期値"
                   },
@@ -12630,7 +12631,7 @@
           "編集"
         ],
         "summary": "auto_color",
-        "description": "クリップの色を自動で整える 素材の絵（サムネイル）を測り、暗い端を黒へ・明るい端を白へ広げ（露出とコントラスト）、白や灰色の物の色かぶりを取る（白のつり合い） match_clip_id を渡すと、そのクリップの明るさと色合い・彩度に寄せる（クリップ同士の色合わせ） 値は拡張色調補正としてクリップの頭に積む（前に積んだ物があれば値を置き換え 人が設定パネルで直せる） 強さを省くと本人の設定 取り消し 1 回で戻る 掛けた後は preview_frame で確かめる",
+        "description": "クリップの色を自動で整える 素材の絵（サムネイル）を測り、暗い端を黒へ・明るい端を白へ広げ（露出とコントラスト）、白や灰色の物の色かぶりを取る（白のつり合い） match_clip_id を渡すと、そのクリップの明るさと色合い・彩度に寄せる（クリップ同士の色合わせ） 値は拡張色調補正としてクリップの頭に積む（前に積んだ物があれば値を置き換え 人が設定パネルで直せる） 強さを省くと本人の設定 取り消し 1 回で戻る 掛けた後はアプリの画面で確かめる",
         "operationId": "auto_color",
         "requestBody": {
           "content": {
@@ -14175,7 +14176,7 @@
         "type": "apiKey",
         "in": "header",
         "name": "X-Sashimono-Signature",
-        "description": "/v1/nonce で取った乱数を X-Sashimono-Nonce に入れ、乱数・メソッド・道・本文の SHA-256 を合言葉で HMAC-SHA256 した 16 進を入れる（sashimono.http_api.signing） 合言葉は送らない"
+        "description": "/v1/nonce で取った乱数を X-Sashimono-Nonce に入れる 署名は次の 6 行を改行（\\n）でつなぎ、合言葉を鍵に HMAC-SHA256 した 16 進（全体の手順は sashimono.http_api.signing） 1 sashimono-http-api-request-v1（署名の種類の名前） 2 乱数 3 メソッド（大文字） 4 繋ぐ先（Host の見出し 小文字 例 127.0.0.1:47823） 5 道（問いの部分を含む 送ったままの形） 6 本文の SHA-256 の 16 進（本文が無ければ空のバイト列の物） 合言葉は送らない 答えの X-Sashimono-Response-Signature も確かめる"
       },
       "bearer": {
         "type": "http",

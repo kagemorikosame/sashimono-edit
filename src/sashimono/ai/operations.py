@@ -13489,7 +13489,14 @@ OPERATIONS: tuple[Operation, ...] = (
             {
                 "clip_id": _string("対象"),
                 "kind": _string("エフェクトの種類"),
-                "params": {"type": "object", "description": "初期値"},
+                # 項目は kind ごとに違うので並べない additionalProperties を書かないと、
+                # 仕様書から作る TypeScript の型が空の辞書（Record<string, never>）になり、
+                # SDK から初期値を 1 つも渡せない
+                "params": {
+                    "type": "object",
+                    "description": "初期値",
+                    "additionalProperties": True,
+                },
                 "stroke_id": _string("縁取りの層（list_clips の strokes）"),
                 "after": _boolean(
                     "場面切り替えの後の場面へ積む（設定パネルの〔後の場面へ〕） 省くと前の場面"

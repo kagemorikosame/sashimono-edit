@@ -4736,6 +4736,7 @@
      "type": "string"
     },
     "params": {
+     "additionalProperties": true,
      "description": "初期値",
      "type": "object"
     },

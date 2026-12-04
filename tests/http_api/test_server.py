@@ -159,6 +159,111 @@ def test_a_half_sent_header_is_cut(access: HttpAccess, monkeypatch: pytest.Monke
         assert half.recv(1024) == b""
 
 
+def _read_answer(sock: socket.socket) -> bytes:
+    """答えを 1 つ読み切る（見出しの Content-Length の分まで） 接続は開けたまま"""
+    data = b""
+    while b"\r\n\r\n" not in data:
+        chunk = sock.recv(4096)
+        assert chunk, "答えの途中で切れた"
+        data += chunk
+    head, _, body = data.partition(b"\r\n\r\n")
+    length = 0
+    for line in head.split(b"\r\n")[1:]:
+        name, _, value = line.partition(b":")
+        if name.strip().lower() == b"content-length":
+            length = int(value.strip())
+    while len(body) < length:
+        chunk = sock.recv(4096)
+        assert chunk, "答えの本文の途中で切れた"
+        body += chunk
+    return head
+
+
+def test_a_half_sent_header_on_a_reused_connection_is_cut(
+    access: HttpAccess, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """1 つ目の要求を通した後の接続で、次の見出しを途中で止めた相手を切らないと、繋いだまま
+    受け口の枠（同時に 32）を使い切られ、SDK の新しい呼び出しが 503 で断られる
+    """
+    monkeypatch.setattr(server_module, "HEADER_SECONDS", 1.0)
+    assert access.set_enabled(True, port=0, token=TOKEN) == ""
+    assert access.wait_started(GUARD_SECONDS)
+    port = access.port
+    assert port is not None
+    with socket.create_connection((HOST, port), timeout=GUARD_SECONDS) as reused:
+        reused.sendall(
+            f"GET /v1/info HTTP/1.1\r\nHost: {HOST}:{port}\r\n"
+            f"Authorization: Bearer {TOKEN}\r\n\r\n".encode()
+        )
+        assert _read_answer(reused).startswith(b"HTTP/1.1 200")
+        reused.sendall(b"GET /v1/info HTTP/1.1\r\nHost: 127.0.0.1")
+        # 締め切りが要求ごとでなければ、GUARD_SECONDS まで待って socket.timeout で落ちる
+        assert reused.recv(1024) == b""
+
+
+def test_a_start_that_failed_can_be_retried(
+    access: HttpAccess, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """uvicorn が起動の途中で落ちた受け口を開いていると見ると、同じ設定を当て直しても
+    見張りの時計が開き直しても開かず、設定は入なのにいつまでも繋がらない
+    落ちたときにポートを放さないと、開き直しても「ポートを開けません」になる
+    """
+    import uvicorn
+
+    original = uvicorn.Server.startup
+    failures = [1]
+
+    async def startup(self: uvicorn.Server, sockets: list[socket.socket] | None = None) -> None:
+        if failures:
+            failures.pop()
+            # uvicorn は起動に失敗すると作業のスレッドの中で sys.exit する（ここでは同じ形で落とす）
+            raise SystemExit(3)
+        await original(self, sockets=sockets)
+
+    monkeypatch.setattr(uvicorn.Server, "startup", startup)
+    port = _free_port()
+    assert access.set_enabled(True, port=port, token=TOKEN) == ""
+    assert not access.wait_started(GUARD_SECONDS)
+    running = access._running
+    assert running is not None
+    running.thread.join(GUARD_SECONDS)
+    assert not access.listening
+    assert access.port is None
+    assert access.waiting_to_open
+    # 同じ設定を当て直すと開き直す（同じポートで開けるのは、落ちた方がポートを放したから）
+    assert access.set_enabled(True, port=port, token=TOKEN) == ""
+    assert access.wait_started(GUARD_SECONDS)
+    assert access.port == port
+    assert _get(port, "/v1/info")[0] == 200
+
+
+def test_a_start_that_failed_is_reopened_by_retry(
+    access: HttpAccess, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """設定画面を開き直さなくても、見張りの時計（retry）が落ちた受け口を開き直す"""
+    import uvicorn
+
+    original = uvicorn.Server.startup
+    failures = [1]
+
+    async def startup(self: uvicorn.Server, sockets: list[socket.socket] | None = None) -> None:
+        if failures:
+            failures.pop()
+            raise SystemExit(3)
+        await original(self, sockets=sockets)
+
+    monkeypatch.setattr(uvicorn.Server, "startup", startup)
+    port = _free_port()
+    assert access.set_enabled(True, port=port, token=TOKEN) == ""
+    running = access._running
+    assert running is not None
+    running.thread.join(GUARD_SECONDS)
+    assert access.waiting_to_open
+    assert access.retry() == ""
+    assert access.wait_started(GUARD_SECONDS)
+    assert _get(port, "/v1/info")[0] == 200
+
+
 def test_closing_answers_a_waiting_read_with_a_refusal(access: HttpAccess, host: FakeHost) -> None:
     """閉じるときに、画面の順番を待つ読み取りが素の誤り（500）で切れると、呼ぶ側は何が起きたか
     分からない 切れた合図で決めた断りの形（409）を返してから閉じる

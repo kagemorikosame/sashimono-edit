@@ -244,16 +244,52 @@ function asInfo(value: unknown): ApiInfo {
   throw invalid("受け口の版", value);
 }
 
+// 操作の確かめの種類 契約に種類が足されたのに書き足し忘れると型検査で落ちる（上と同じ）
+const SAFETY_NAMES = {
+  read_only: true,
+  undoable: true,
+  irreversible: true,
+} as const satisfies Record<OperationInfo["safety"], true>;
+const GATE_NAMES = {
+  none: true,
+  undoable: true,
+  ask_first: true,
+  every_time: true,
+  question: true,
+} as const satisfies Record<OperationInfo["gate"], true>;
+const SAFETIES: ReadonlySet<string> = new Set(Object.keys(SAFETY_NAMES));
+const GATES: ReadonlySet<string> = new Set(Object.keys(GATE_NAMES));
+
 function asOperations(value: unknown): OperationInfo[] {
   if (!Array.isArray(value)) {
     throw invalid("操作の一覧", value);
   }
-  for (const item of value) {
-    if (!isRecord(item) || typeof item["name"] !== "string" || !isRecord(item["input_schema"])) {
+  // 欄を 1 つずつ確かめる 名前と引数の形だけを見て返すと、確かめの種類（safety gate）が欠けた
+  // 答えを呼ぶ側が読み、許可の窓が出るかを取り違える
+  return value.map((item: unknown): OperationInfo => {
+    if (
+      !isRecord(item) ||
+      typeof item["name"] !== "string" ||
+      typeof item["description"] !== "string" ||
+      !isRecord(item["input_schema"]) ||
+      typeof item["safety"] !== "string" ||
+      !SAFETIES.has(item["safety"]) ||
+      typeof item["gate"] !== "string" ||
+      !GATES.has(item["gate"]) ||
+      !Array.isArray(item["asks_to_send"]) ||
+      !item["asks_to_send"].every((kind: unknown) => typeof kind === "string")
+    ) {
       throw invalid("操作", item);
     }
-  }
-  return value as OperationInfo[];
+    return {
+      name: item["name"],
+      description: item["description"],
+      input_schema: item["input_schema"],
+      safety: item["safety"] as OperationInfo["safety"],
+      gate: item["gate"] as OperationInfo["gate"],
+      asks_to_send: item["asks_to_send"] as string[],
+    };
+  });
 }
 
 function asJob(value: unknown): Job {
@@ -266,6 +302,11 @@ function asJob(value: unknown): Job {
     typeof value["cancel_requested"] !== "boolean"
   ) {
     throw invalid("ジョブ", value);
+  }
+  if (value["state"] === "running" && (value["result"] != null || value["error"] != null)) {
+    // 走っている間は結果も断りも空（契約） 片方でも入っていれば、終わったのか走っているのかが
+    // 決まらない答え 受け取ると、呼ぶ側が結果を使ってよいかを取り違える
+    throw invalid("走っているジョブ", value);
   }
   const result = value["result"] == null ? null : asResult(value["result"]);
   const rawError = value["error"] ?? null;
@@ -353,10 +394,10 @@ export class SashimonoClient {
     options: CallOptions = {},
   ): Promise<OperationResult> {
     if (options.timeoutMs === undefined && this.#timeoutMs === undefined) {
-      // 待つ長さはアプリの設定で決まる 読んでいなければ先に読む（本人の答えを待つ途中で切らない）
-      if (this.#appWaitSeconds === undefined) {
-        await this.info(options.signal ? { signal: options.signal } : {});
-      }
+      // 待つ長さはアプリの設定で決まるので、呼ぶたびに読み直す（本人の答えを待つ途中で切らない）
+      // 前に読んだ値を使い続けると、本人が設定で待つ長さを延ばした後も古い短い長さで切り、
+      // 許可の窓が畳まれる 読むのは同じ PC の中の短い往復 1 回
+      await this.info(options.signal ? { signal: options.signal } : {});
       const seconds = (this.#appWaitSeconds ?? 0) + CALL_MARGIN_SECONDS;
       options = { ...options, timeoutMs: seconds * 1000 };
     }
@@ -395,13 +436,16 @@ export class SashimonoClient {
     const interval = options.intervalMs ?? 500;
     // timeoutMs を省くか 0 なら、全体の締め切りは置かない（様子を読む 1 回ずつは既定の長さで切る）
     const limit = options.timeoutMs ?? 0;
-    const deadline = limit > 0 ? Date.now() + limit : undefined;
+    // 時刻は performance.now()（戻らない時計）で測る Date.now() は PC の時計合わせで飛び、
+    // 締め切りが急に来たり延びたりする
+    const deadline = limit > 0 ? performance.now() + limit : undefined;
     const expired = (): SashimonoApiError =>
       new SashimonoApiError("timeout", `ジョブ ${id} が ${limit} ミリ秒で終わりませんでした`);
+    let lastPoll = false;
     for (;;) {
       // 残りの時間を様子を読む要求にも渡す 渡さないと、答えが止まったときに締め切りを過ぎても
       // 要求の既定の長さ（30 秒）まで待ち続ける
-      const remaining = deadline === undefined ? undefined : deadline - Date.now();
+      const remaining = deadline === undefined ? undefined : deadline - performance.now();
       if (remaining !== undefined && remaining <= 0) {
         throw expired();
       }
@@ -419,14 +463,25 @@ export class SashimonoClient {
       }
       // 締め切りの後に届いた様子は使わない 締め切りで諦めると決めた呼ぶ側に、後から成功を返すと
       // 呼ぶ側の時計と食い違う
-      if (deadline !== undefined && Date.now() > deadline) {
+      if (deadline !== undefined && performance.now() > deadline) {
         throw expired();
       }
       if (job.state !== "running") {
         return job;
       }
-      if (deadline !== undefined && Date.now() + interval > deadline) {
-        throw expired();
+      if (deadline !== undefined) {
+        const left = deadline - performance.now();
+        if (lastPoll || left <= 0) {
+          throw expired();
+        }
+        if (interval >= left) {
+          // 次の間隔が締め切りを越えるときも、そこで諦めずに最後に 1 度だけ様子を読む 諦めると、
+          // 締め切りの前に終えたジョブを時間切れと返す 待つのは残りの半分で、残りの半分を
+          // 最後の様子を読む要求に充てる（締め切りの後に届いた様子は上で使わない）
+          lastPoll = true;
+          await sleep(left / 2, options.signal);
+          continue;
+        }
       }
       await sleep(interval, options.signal);
     }
@@ -445,26 +500,34 @@ export class SashimonoClient {
     // 本文を送る前に、乱数を出した相手が合言葉を知っているかを確かめる（合わなければ本文を送らない）
     // 確かめた直後に 1 回だけ送る 確かめと送るの間に入れ替わりうるのは、アプリが閉じて別の物が
     // ポートを取るまでのごく短い間だけで、そのときは答えの署名で断る
-    // 乱数を取る要求も、この呼び出しの待つ長さに収める（短くした呼ぶ側を 30 秒待たせない）
-    const nonceTimeoutMs = Math.min(
-      SHORT_TIMEOUT_MS,
-      options.timeoutMs !== undefined && options.timeoutMs > 0 ? options.timeoutMs : SHORT_TIMEOUT_MS,
-    );
+    // 乱数を取る要求と本文の要求は、この呼び出しの待つ長さ 1 つを分け合う（締め切りは始めに 1 度だけ
+    // 決める） 別々に数えると、乱数に手間取った分だけ呼ぶ側の決めた長さを越えて待つ
+    // 0 は切らない（乱数だけは既定の短い長さで切る 乱数を出さない相手に止まり続けない）
+    const timeoutMs = options.timeoutMs ?? this.#timeoutMs ?? SHORT_TIMEOUT_MS;
+    const deadline = timeoutMs > 0 ? performance.now() + timeoutMs : undefined;
+    const timedOut = (): SashimonoApiError =>
+      new SashimonoApiError("timeout", `${timeoutMs} ミリ秒待っても答えがありませんでした`);
     const nonce = await fetchNonce(
       this.#fetch,
       this.baseUrl,
       this.#token,
       options.signal,
-      nonceTimeoutMs,
+      timeoutMs > 0 ? Math.min(SHORT_TIMEOUT_MS, Math.ceil(timeoutMs)) : SHORT_TIMEOUT_MS,
     );
     const payload = body === undefined ? "" : JSON.stringify(body);
-    const timeoutMs = options.timeoutMs ?? this.#timeoutMs ?? SHORT_TIMEOUT_MS;
     const signals: AbortSignal[] = [];
     if (options.signal) {
       signals.push(options.signal);
     }
-    const timeout = timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : undefined;
-    if (timeout) {
+    let timeout: AbortSignal | undefined;
+    if (deadline !== undefined) {
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) {
+        // 乱数を取る間に使い切った 送ってから切ると、受け口は動き始めるのに答えを捨てることになる
+        throw timedOut();
+      }
+      // AbortSignal.timeout は整数のミリ秒しか受けない
+      timeout = AbortSignal.timeout(Math.ceil(remaining));
       signals.push(timeout);
     }
     const headers: Record<string, string> = {
@@ -490,6 +553,9 @@ export class SashimonoClient {
       response = await this.#fetch(`${this.baseUrl}${path}`, {
         method,
         headers,
+        // 行き先を変えさせない 受け口は転送を返さないので、転送は別の物の答え 付いて行くと、
+        // 署名した要求（と本文）を転送先の知らない所へ送り直す
+        redirect: "error",
         ...(body === undefined ? {} : { body: payload }),
         ...(signals.length > 0 ? { signal: AbortSignal.any(signals) } : {}),
       });
@@ -516,6 +582,11 @@ export class SashimonoClient {
           { status: response.status },
         );
       }
+    }
+    if (response.status === 503) {
+      // 同時に繋げる数の上限で、受け口の手前（uvicorn）が断った 本文は JSON でも署名付きでもない
+      // ので、読む前に見分ける 読んでから断ると「形の違う答え」になり、待てば通ることが伝わらない
+      throw overloaded(response.status);
     }
     const text = new TextDecoder("utf-8").decode(bytes);
     let parsed: unknown;
@@ -561,19 +632,27 @@ async function fetchNonce(
   try {
     response = await fetcher(`${baseUrl}/v1/nonce?client_nonce=${clientNonce}`, {
       method: "GET",
+      // 本文の要求と同じく転送に付いて行かない（転送先の物の乱数で署名を作らない）
+      redirect: "error",
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
     text = await response.text();
   } catch (cause) {
     throw failure(cause, signal, timeout, timeoutMs);
   }
-  let parsed: { nonce?: unknown; proof?: unknown } = {};
-  try {
-    parsed = JSON.parse(text) as { nonce?: unknown; proof?: unknown };
-  } catch {
-    parsed = {};
+  if (response.status === 503) {
+    throw overloaded(response.status);
   }
-  const { nonce, proof } = parsed;
+  // 形を信じずに受ける null や配列や数が返ったときに、欄を取り出す所で TypeError を投げず、
+  // 「乱数を受け取れない」として断る
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    parsed = undefined;
+  }
+  const nonce = isRecord(parsed) ? parsed["nonce"] : undefined;
+  const proof = isRecord(parsed) ? parsed["proof"] : undefined;
   if (!response.ok || typeof nonce !== "string" || !/^[A-Za-z0-9_-]{16,128}$/.test(nonce)) {
     throw new SashimonoApiError(
       "invalid_response",
@@ -593,6 +672,15 @@ async function fetchNonce(
     );
   }
   return nonce;
+}
+
+function overloaded(status: number): SashimonoApiError {
+  return new SashimonoApiError(
+    "http",
+    "Sashimono Edit が混んでいて（同時に繋げる数の上限）、この要求を受け付けませんでした" +
+      " 動かしていないので、少し待ってから頼み直してください",
+    { status, code: "busy" },
+  );
 }
 
 function failure(

@@ -15,14 +15,14 @@ from openapi_spec_validator import validate
 
 from sashimono.ai.operations import REGISTRY
 from sashimono.ai.remote import EXPOSED
-from sashimono.http_api.app import openapi_document, openapi_text
+from sashimono.http_api.app import HTTP_DESCRIPTION_CHANGES, openapi_document, openapi_text
 from sashimono.http_api.service import API_VERSION
 
 ROOT = Path(__file__).resolve().parents[2]
 #: SDK が型を作る元の写し（tools/http_api_openapi.py が書く）
 TARGET = ROOT / "sdk" / "typescript" / "openapi.json"
 #: 受け口そのものの道（操作ではない物）の operationId
-SERVICE_IDS = {"api_info", "list_operations", "submit_job", "get_job", "cancel_job"}
+SERVICE_IDS = {"api_info", "issue_nonce", "list_operations", "submit_job", "get_job", "cancel_job"}
 
 
 def _document() -> dict[str, Any]:
@@ -102,3 +102,29 @@ def test_the_copy_is_plain_utf8_json() -> None:
     text = TARGET.read_text(encoding="utf-8")
     assert "\\u3" not in text
     json.loads(text)
+
+
+def test_the_http_descriptions_do_not_send_callers_to_the_preview() -> None:
+    """HTTP から呼べない preview_frame で確かめるよう案内すると、SDK の使い手が無い操作を探す
+    言い換えの元の文が契約から消えたら、言い換えが黙って効かなくなるので知らせる
+    """
+    document = _document()
+    exposed = {spec.name for spec in REGISTRY.specs(EXPOSED)}
+    assert "preview_frame" not in exposed
+    for name in exposed:
+        description = document["paths"][f"/v1/operations/{name}"]["post"]["description"]
+        assert "preview_frame" not in description, name
+    for name, (before, after) in HTTP_DESCRIPTION_CHANGES.items():
+        spec = REGISTRY.find(name)
+        assert spec is not None and before in spec.description, name
+        assert after in document["paths"][f"/v1/operations/{name}"]["post"]["description"]
+
+
+def test_the_effect_params_accept_any_keys() -> None:
+    """params に任意の項目を許すと書かないと、仕様書から作る TypeScript の型が空の辞書になり、
+    SDK から add_effect の初期値を 1 つも渡せない
+    """
+    document = _document()
+    body = document["paths"]["/v1/operations/add_effect"]["post"]["requestBody"]
+    params = body["content"]["application/json"]["schema"]["properties"]["params"]
+    assert params["additionalProperties"] is True

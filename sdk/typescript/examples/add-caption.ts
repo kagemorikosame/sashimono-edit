@@ -6,7 +6,8 @@
 // Node.js 26 以上は .ts をそのまま動かす 型を消すだけで確かめない（npm run typecheck で確かめる）
 //
 // 先にアプリの 表示 → 設定… で「HTTP の API を受け付ける」を入れておく 置く前にアプリの画面に
-// 許可の窓が出る（設定「外の AI の変更を自動で承認する」を入れていなければ）
+// 許可の窓が出る 窓を省くのは HTTP だけの設定「HTTP の API の変更を自動で承認する」
+// 外の AI の「外の AI の変更を自動で承認する」とは別の設定で、そちらだけを入れても窓は出る
 
 import { SashimonoApiError, SashimonoClient } from "../src/index.ts";
 
@@ -26,7 +27,19 @@ async function main(): Promise<number> {
     console.log("作品:", JSON.stringify(project.value));
     // 許可の窓に本人が答えるまで待つので、ジョブで頼んで終わりを待つ
     const job = await api.submitJob("add_text", { text, duration: 90 });
-    const done = await api.waitForJob(job.id, { timeoutMs: 120_000 });
+    // 待つ前に番号を出す 待つ途中で切れても、ジョブはアプリで走り続けるので、番号があれば
+    // 後から様子を読める（getJob）・取り消せる（cancelJob）
+    console.log(`ジョブ ${job.id} を頼みました アプリの画面の許可の窓に答えてください`);
+    let done;
+    try {
+      done = await api.waitForJob(job.id, { timeoutMs: 120_000 });
+    } catch (error) {
+      console.error(
+        `ジョブ ${job.id} の終わりを確かめられませんでした 置けたかはまだ分かりません` +
+          " この番号で getJob を呼べば様子を読め、cancelJob で取り消せます",
+      );
+      throw error;
+    }
     if (done.state === "succeeded") {
       console.log("置きました:", JSON.stringify(done.result?.value));
       return 0;

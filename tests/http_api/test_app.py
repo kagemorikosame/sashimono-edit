@@ -21,7 +21,7 @@ from sashimono.http_api import app as app_module
 from sashimono.http_api import signing
 from sashimono.http_api.app import create_app
 from sashimono.http_api.service import ApiService
-from tests.waiting import GUARD_SECONDS
+from tests.waiting import GUARD_SECONDS, wait_until
 
 PORT = 47999
 TOKEN = "secret-token-for-tests"
@@ -171,6 +171,22 @@ def test_broken_json_is_invalid(client: TestClient) -> None:
     assert response.json()["status"] == "invalid"
 
 
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("/v1/operations/add_text", b'{"text": "x", "duration": ' + b"9" * 5000 + b"}"),
+        ("/v1/jobs", b'{"operation": "add_text", "arguments": {"duration": ' + b"9" * 5000 + b"}}"),
+    ],
+)
+def test_huge_integers_are_invalid_not_a_crash(client: TestClient, path: str, body: bytes) -> None:
+    """桁の多すぎる整数（Python が整数へ直す桁の上限を越える物）で素の 500 を返すと、
+    呼ぶ側は何を直せばよいか分からない その場で待つ呼び出しもジョブも同じ断りにする
+    """
+    response = client.post(path, headers={**AUTH, "Content-Type": "application/json"}, content=body)
+    assert response.status_code == 422
+    assert response.json()["status"] == "invalid"
+
+
 def test_an_empty_body_means_no_arguments(client: TestClient) -> None:
     """引数の無い操作に {} を書かせると、curl などの手打ちで毎回つまずく"""
     response = client.post("/v1/operations/get_project", headers=AUTH)
@@ -311,19 +327,43 @@ def test_a_disconnected_caller_is_marked_gone() -> None:
 # --- ジョブ ---
 
 
-def test_jobs_can_be_submitted_read_and_cancelled(client: TestClient) -> None:
-    """ジョブの番号を返しても読めない・取り消せないと、許可を待つ編集を頼んだ側が止められない"""
-    submitted = client.post(
-        "/v1/jobs", headers=AUTH, json={"operation": "add_text", "arguments": {"text": "x"}}
-    )
-    assert submitted.status_code == 202
-    job_id = submitted.json()["id"]
-    read = client.get(f"/v1/jobs/{job_id}", headers=AUTH)
-    assert read.status_code == 200
-    assert read.json()["operation"] == "add_text"
-    cancelled = client.delete(f"/v1/jobs/{job_id}", headers=AUTH)
-    assert cancelled.status_code == 200
-    assert client.get("/v1/jobs/nothing", headers=AUTH).status_code == 404
+def test_jobs_can_be_submitted_read_and_cancelled() -> None:
+    """ジョブの番号を返しても読めない・取り消せないと、許可を待つ編集を頼んだ側が止められない
+    取り消しが走っているジョブへ届かないと、頼んだ側が諦めた後に許可の窓が残り、許すと作品が変わる
+    """
+    started = threading.Event()
+
+    def invoke(operation: Operation, arguments: dict[str, Any], /) -> object:
+        # 本物のブリッジと同じく、許可の窓を待つ間に切れた合図を見て、作品を変えずに断る
+        caller = _CALLER.get()
+        assert caller is not None
+        started.set()
+        caller.gone.wait(GUARD_SECONDS)
+        raise ToolError("取り消されたので動かしていません")
+
+    with _client(invoke) as test_client:
+        submitted = test_client.post(
+            "/v1/jobs", headers=AUTH, json={"operation": "add_text", "arguments": {"text": "x"}}
+        )
+        assert submitted.status_code == 202
+        job_id = submitted.json()["id"]
+        assert started.wait(GUARD_SECONDS)
+        read = test_client.get(f"/v1/jobs/{job_id}", headers=AUTH)
+        assert read.status_code == 200
+        assert (read.json()["operation"], read.json()["state"]) == ("add_text", "running")
+        cancelled = test_client.delete(f"/v1/jobs/{job_id}", headers=AUTH)
+        assert cancelled.status_code == 200
+        assert cancelled.json()["cancel_requested"] is True
+        wait_until(
+            lambda: (
+                test_client.get(f"/v1/jobs/{job_id}", headers=AUTH).json()["state"] != "running"
+            ),
+            "取り消したジョブが終わらない",
+        )
+        final = test_client.get(f"/v1/jobs/{job_id}", headers=AUTH).json()
+        assert (final["state"], final["cancel_requested"]) == ("cancelled", True)
+        assert final["result"] is None and final["error"]["status"] == "refused"
+        assert test_client.get("/v1/jobs/nothing", headers=AUTH).status_code == 404
 
 
 def test_bad_job_requests_are_refused(client: TestClient) -> None:
@@ -441,6 +481,19 @@ def test_a_request_relayed_from_an_old_port_is_refused() -> None:
         assert rewritten.status_code == 401
 
 
+@pytest.mark.parametrize("value", ["\u3042".encode(), b"\xff" * 64, b"caf\xe9"])
+def test_a_signature_that_is_not_ascii_is_refused_not_a_crash(
+    client: TestClient, value: bytes
+) -> None:
+    """ASCII でない署名で素の 500 を返すと、合言葉の誤り（401）と受け口の故障を見分けられない"""
+    nonce = client.get(f"/v1/nonce?client_nonce={CLIENT_NONCE}").json()["nonce"]
+    response = client.get(
+        "/v1/info", headers={"X-Sashimono-Nonce": nonce, "X-Sashimono-Signature": value}
+    )
+    assert response.status_code == 401
+    assert response.json()["status"] == "unauthorized"
+
+
 def test_a_nonce_works_only_once(client: TestClient) -> None:
     """乱数を使い回せると、1 度見た署名を何度でも送り直せる"""
     nonce = client.get(f"/v1/nonce?client_nonce={CLIENT_NONCE}").json()["nonce"]
@@ -493,8 +546,13 @@ def test_the_nonce_comes_with_a_proof_of_the_token(client: TestClient) -> None:
     assert body["proof"] != signing.nonce_proof(
         "other-token", CLIENT_NONCE, body["nonce"], f"127.0.0.1:{PORT}"
     )
-    assert client.get("/v1/nonce?client_nonce=short").status_code == 422
-    assert client.get("/v1/nonce").status_code == 422
+    # 形の違いも欠けも同じ断りの形（ErrorBody）で返す 欠けだけ FastAPI の既定の形にすると、
+    # SDK と仕様書が断りの形を 2 つ持つことになり、片方を読み損ねる
+    for asked in ("/v1/nonce?client_nonce=short", "/v1/nonce"):
+        refused = client.get(asked)
+        assert refused.status_code == 422
+        assert refused.json()["status"] == "invalid"
+        assert isinstance(refused.json()["message"], str)
 
 
 def test_old_nonces_expire_and_the_book_stays_small() -> None:

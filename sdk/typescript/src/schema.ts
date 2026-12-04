@@ -1752,7 +1752,7 @@ export interface paths {
         put?: never;
         /**
          * auto_color
-         * @description クリップの色を自動で整える 素材の絵（サムネイル）を測り、暗い端を黒へ・明るい端を白へ広げ（露出とコントラスト）、白や灰色の物の色かぶりを取る（白のつり合い） match_clip_id を渡すと、そのクリップの明るさと色合い・彩度に寄せる（クリップ同士の色合わせ） 値は拡張色調補正としてクリップの頭に積む（前に積んだ物があれば値を置き換え 人が設定パネルで直せる） 強さを省くと本人の設定 取り消し 1 回で戻る 掛けた後は preview_frame で確かめる
+         * @description クリップの色を自動で整える 素材の絵（サムネイル）を測り、暗い端を黒へ・明るい端を白へ広げ（露出とコントラスト）、白や灰色の物の色かぶりを取る（白のつり合い） match_clip_id を渡すと、そのクリップの明るさと色合い・彩度に寄せる（クリップ同士の色合わせ） 値は拡張色調補正としてクリップの頭に積む（前に積んだ物があれば値を置き換え 人が設定パネルで直せる） 強さを省くと本人の設定 取り消し 1 回で戻る 掛けた後はアプリの画面で確かめる
          */
         post: operations["auto_color"];
         delete?: never;
@@ -2150,13 +2150,13 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Validation Error */
+            /** @description client_nonce が無いか形が違う */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -9226,7 +9226,9 @@ export interface operations {
                     /** @description エフェクトの種類 */
                     kind: string;
                     /** @description 初期値 */
-                    params?: Record<string, never>;
+                    params?: {
+                        [key: string]: unknown;
+                    };
                     /** @description 縁取りの層（list_clips の strokes） */
                     stroke_id?: string;
                     /** @description 場面切り替えの後の場面へ積む（設定パネルの〔後の場面へ〕） 省くと前の場面 */
