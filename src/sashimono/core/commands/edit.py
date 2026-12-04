@@ -1378,9 +1378,14 @@ class SetTrackState(Command):
             )
             if value is not None
         ]
-        # 2 つ以上を一度に変えたときは「、」でつなぐ 出す所で訳せるのは 1 つだけの時
-        # （ほとんどの操作はこちら）
-        return "、".join(names) or tr_later("トラックの状態を変更")
+        if not names:
+            return tr_later("トラックの状態を変更")
+        # 2 つ以上を一度に変えたときは「、」でつなぐ 文字でつなぐと印が落ちて英語の画面に
+        # 日本語が残るので、つなぐ形ごと印を付け、前と後ろの名前を出す所で訳す
+        label = names[-1]
+        for name in reversed(names[:-1]):
+            label = fill_later("{label}、{more}", label=name, more=label)
+        return label
 
     def apply(self, project: Project) -> Project:
         track = _require_track(project, self.track_id)

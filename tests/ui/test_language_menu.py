@@ -11,6 +11,7 @@ import re
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import datetime
+from fractions import Fraction
 from pathlib import Path
 
 import pytest
@@ -26,7 +27,7 @@ from PySide6.QtWidgets import (
 
 from sashimono.core.i18n import Shelf, scan, using
 from sashimono.core.io import RecoveryEntry
-from sashimono.core.model import Project
+from sashimono.core.model import PackedSpan, Project
 from sashimono.engine.decode import probe_media
 from sashimono.ui import updates
 from sashimono.ui.main_window import MainWindow, about_text
@@ -183,6 +184,22 @@ class TestEnglishDialogs:
         project = Project.create(media=(lost,))
         dialog = MissingMediaDialog(lambda: project, lambda _id, _path: "")
         try:
+            assert _left(_texts(dialog)) == []
+        finally:
+            dialog.deleteLater()
+
+    def test_the_packed_range_is_english(
+        self, english: Shelf, qt_application: QApplication, sample_av: SampleMedia
+    ) -> None:
+        # 壊れると、パッケージから開いた作品の範囲が「0.0〜2.0 秒」と日本語の単位で残る
+        del english, qt_application
+        packed = replace(
+            probe_media(Path(sample_av.path)),
+            packed=(PackedSpan(Fraction(0), Fraction(2)), PackedSpan(Fraction(3), Fraction(4))),
+        )
+        dialog = MissingMediaDialog(lambda: Project.create(media=(packed,)), lambda _id, _path: "")
+        try:
+            assert "Contains only a range (0.0–2.0 s, 3.0–4.0 s)" in dialog._list.item(0).text()
             assert _left(_texts(dialog)) == []
         finally:
             dialog.deleteLater()

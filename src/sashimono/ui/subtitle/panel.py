@@ -941,13 +941,13 @@ class SubtitlePanel(QWidget):
                         merged = attach_words(existing, event.transcript)
                         self.commands_requested.emit(
                             [SetTranscript(job.media_id, merged, stream=job.stream)],
-                            fill_later("語の時刻を足す: {name}", name=name),
+                            self._job_label(job, words=True),
                         )
                     else:
                         # 頼んだ素材と音へ取り込む 表で見ている素材や音には依らない
                         self.commands_requested.emit(
                             [SetTranscript(job.media_id, event.transcript, stream=job.stream)],
-                            fill_later("字幕を起こす: {name}", name=name),
+                            self._job_label(job, words=False),
                         )
                         self._continue_with_speakers(job.media_id, job.stream)
                 elif event.kind is JobKind.DONE and event.speakers is not None:
@@ -1075,16 +1075,36 @@ class SubtitlePanel(QWidget):
 
     def _describe_job(self, job: Job) -> str:
         """起こしの依頼の名前 音声が何本もある素材は何本目の音かも添える"""
+        name, number = self._job_source(job)
+        return name if number is None else f"{name} 音声 {number}"
+
+    def _job_label(self, job: Job, *, words: bool) -> str:
+        """起こしを取り込む取り消しの名前
+
+        素材の名前は利用者が付けた物なので訳さず、「音声 N」だけを出す所で訳す 名前ごと
+        1 つの文字にして埋めると、英語の画面でも「音声 2」が日本語のまま残る
+        """
+        name, number = self._job_source(job)
+        if number is None:
+            if words:
+                return fill_later("語の時刻を足す: {name}", name=name)
+            return fill_later("字幕を起こす: {name}", name=name)
+        if words:
+            return fill_later("語の時刻を足す: {name} 音声 {number}", name=name, number=number)
+        return fill_later("字幕を起こす: {name} 音声 {number}", name=name, number=number)
+
+    def _job_source(self, job: Job) -> tuple[str, int | None]:
+        """起こしの依頼の素材の名前と、音声が何本もある素材なら何本目の音か（1 から）"""
         media = self._project.find_media(job.media_id)
         if media is None:
-            return str(job.media_id)
+            return str(job.media_id), None
         # 名前を書く所はここだけ 書く前に覚える（覚えずに書くと、開き直した後に伏せられない）
         self._named.update((media.name, str(media.path)))
         if len(media.audio_streams) < 2:
-            return media.name
+            return media.name, None
         known = [s.index for s in media.audio_streams]
         key = media.transcript_stream(job.stream)
-        return f"{media.name} 音声 {known.index(key) + 1}"
+        return media.name, known.index(key) + 1
 
     def clean(self) -> None:
         media = self._current_media()

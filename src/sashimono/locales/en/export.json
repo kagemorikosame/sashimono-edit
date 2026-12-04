@@ -115,7 +115,7 @@
     "終わりました": "Finished",
     "止めました 書き出し先と開いている作品は前のままです": "Stopped. The export destination and the open project are unchanged.",
     "診断情報": "Diagnostic Info",
-    "不具合を調べるための情報です 自動では送りません\n開いている作品の素材の名前と字幕・ファイルの場所・利用者名・API の鍵などは伏せてあります 読んで、ほかにも出したくない所があれば消してから保存してください\n保存したファイルは、報告の窓口（不具合・要望を送る）の書き込みに添えてください": "Information for investigating problems. It is never sent automatically.\nMedia names and subtitles of the open project, file locations, user names, API keys, and so on are masked. Read it through, and delete anything else you don't want to share before saving.\nAttach the saved file to your post in the report forum (Report a Problem / Request).",
+    "不具合を調べるための情報です 自動では送りません\n開いている作品の素材の名前と字幕・ファイルの場所・利用者名・API の鍵などは伏せてあります 読んで、ほかにも出したくない所があれば消してから保存してください\n保存したファイルは、報告の窓口（不具合・要望を送る）の書き込みに添えてください": "Information for investigating problems. It is never sent automatically.\nMedia names and subtitles of the open project, file locations, user names, API keys, and so on are masked. Read it through, and delete anything else you don't want to share before saving.\nAttach the saved file to your post in the report forum (Report a Bug or Request).",
     "ファイルに保存…": "Save to File…",
     "報告の書き込みへ直に貼るときに使う 写すのはこの窓の今の中身": "Use this to paste directly into a report. Copies the current contents of this window.",
     "報告の窓口を開く": "Open Report Forum",

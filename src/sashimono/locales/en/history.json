@@ -159,6 +159,9 @@
     "加速": "Ease in",
     "減速": "Ease out",
     "加減速": "Ease in and out",
-    "曲線": "Bezier"
+    "曲線": "Bezier",
+    "{label}、{more}": "{label}, {more}",
+    "字幕を起こす: {name} 音声 {number}": "Transcribe: {name} Audio {number}",
+    "語の時刻を足す: {name} 音声 {number}": "Add word timings: {name} Audio {number}"
   }
 }

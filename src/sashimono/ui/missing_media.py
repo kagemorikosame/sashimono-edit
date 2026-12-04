@@ -27,7 +27,6 @@ from PySide6.QtWidgets import (
 
 from sashimono.core.i18n import tr
 from sashimono.core.model import MediaId, MediaItem, Project
-from sashimono.core.packed import packed_text
 from sashimono.core.relink import missing_media
 
 __all__ = ["MissingMediaDialog", "nearest_folder"]
@@ -39,6 +38,19 @@ def nearest_folder(path: Path) -> Path:
     while not probe.is_dir() and probe != probe.parent:
         probe = probe.parent
     return probe if probe.is_dir() else Path.home()
+
+
+def _packed_ranges(item: MediaItem) -> str:
+    """入っている範囲を今の言語で並べる
+
+    :func:`~sashimono.core.packed.packed_text` の日本語は断りの文（AI へも返す値）にも使うので
+    変えず、この画面でだけ数と単位を分けて訳す 出来上がった文字を埋めると、英語の画面に
+    「秒」が残る
+    """
+    return tr("、").join(
+        tr("{start}〜{end} 秒", start=f"{float(span.start):.1f}", end=f"{float(span.end):.1f}")
+        for span in item.packed
+    )
 
 
 class MissingMediaDialog(QDialog):
@@ -96,7 +108,7 @@ class MissingMediaDialog(QDialog):
         packed = self.targets()[len(items) :]
         for item in (*items, *packed):
             note = (
-                tr("範囲だけ入っています（{range}）", range=packed_text(item.packed))
+                tr("範囲だけ入っています（{range}）", range=_packed_ranges(item))
                 if item in packed
                 else tr("元の場所: {path}", path=item.path)
             )

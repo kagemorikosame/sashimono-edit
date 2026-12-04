@@ -2238,7 +2238,7 @@ class MainWindow(QMainWindow):
     def _import_dialog(self) -> None:
         from sashimono.ui.media_pool import MEDIA_FILTER
 
-        names, _ = QFileDialog.getOpenFileNames(self, tr("素材を読み込む"), "", MEDIA_FILTER)
+        names, _ = QFileDialog.getOpenFileNames(self, tr("素材を読み込む"), "", tr(MEDIA_FILTER))
         if names:
             self.import_media([Path(name) for name in names])
 

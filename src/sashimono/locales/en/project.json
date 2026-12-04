@@ -30,7 +30,7 @@
     "{rate} fps（保存したテンプレート）": "{rate} fps (saved template)",
     "{rate} fps（作成後は変えられません）": "{rate} fps (cannot be changed after creation)",
     "半透明の絵を重ねるときに、どの値で混ぜるか\nAviUtl や YMM4 の素材を使うなら sRGB（同じ明るさになる）\nリニアは物理的に正しい混ぜ方で、半透明の所やフェードの途中が明るく出る\nこの設定ができる前に保存したプロジェクトはリニアで開く": "Which values to mix when compositing semi-transparent images\nUse sRGB with AviUtl or YMM4 assets (same brightness)\nLinear is physically correct mixing; semi-transparent areas and mid-fades look brighter\nProjects saved before this setting existed open as Linear",
-    "混合は YMM4・AviUtl と同じく、1 本のレイヤーに動画・音声・テキストを何でも置く\n音付きの動画は 1 本のクリップになり、番号が大きい（下の）レイヤーほど手前に描く\n分けるは映像トラックと音声トラックを別に並べ、動画は絵と音の 2 本を結んで置く\n初めの値は 表示 → 設定… の「新しいプロジェクトの置き方」で変えられる\n作ったあとは ファイル → 置き方の方式を切り替える… で変える（置いてあるトラックも変換できる）": "Mixed, like YMM4 and AviUtl, puts video, audio, and text on any layer\nA video with sound becomes one clip, and layers with larger numbers (lower) are drawn in front\nSeparated lays out video tracks and audio tracks apart, and places a video as linked picture and sound clips\nThe default can be changed under \"Layout for new projects\" in View → Settings…\nAfter creation, change it with File → Switch Layer Mode… (existing tracks can be converted too)",
+    "混合は YMM4・AviUtl と同じく、1 本のレイヤーに動画・音声・テキストを何でも置く\n音付きの動画は 1 本のクリップになり、番号が大きい（下の）レイヤーほど手前に描く\n分けるは映像トラックと音声トラックを別に並べ、動画は絵と音の 2 本を結んで置く\n初めの値は 表示 → 設定… の「新しいプロジェクトの置き方」で変えられる\n作ったあとは ファイル → 置き方の方式を切り替える… で変える（置いてあるトラックも変換できる）": "Mixed, like YMM4 and AviUtl, puts video, audio, and text on any layer\nA video with sound becomes one clip, and layers with larger numbers (lower) are drawn in front\nSeparated lays out video tracks and audio tracks apart, and places a video as linked picture and sound clips\nThe default can be changed under \"Layout for new projects\" in View → Settings…\nAfter creation, change it with File → Switch Track Layout… (existing tracks can be converted too)",
     "解像度": "Resolution",
     "フレームレート": "Frame rate",
     "重ね合わせ": "Blending",
@@ -46,6 +46,7 @@
     "保存した「{name}」を一覧から消しますか": "Remove the saved \"{name}\" from the list?",
     "縦横とも偶数にしてください（奇数だと書き出せません）": "Use even numbers for both width and height (odd sizes cannot be exported)",
     "フレームレートは作成後は変えられないので、{rate} fps は使いません": "The frame rate cannot be changed after creation, so {rate} fps is not used",
-    "{prefix}{name}（{width}×{height}・{rate} fps・{blending}）": "{prefix}{name} ({width}×{height}, {rate} fps, {blending})"
+    "{prefix}{name}（{width}×{height}・{rate} fps・{blending}）": "{prefix}{name} ({width}×{height}, {rate} fps, {blending})",
+    "{start}〜{end} 秒": "{start}–{end} s"
   }
 }

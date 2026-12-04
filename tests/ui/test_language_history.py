@@ -21,13 +21,15 @@ from sashimono.core.commands import (
     Command,
     InsertGap,
     RemoveClips,
+    SetTrackState,
     SplitClips,
 )
-from sashimono.core.i18n import Shelf, fill_later, scan, tr_later, using
-from sashimono.core.model import Clip, Marker, Project, Track, TrackKind
+from sashimono.core.i18n import Shelf, fill_later, scan, tr_filled, tr_later, using
+from sashimono.core.model import Clip, Marker, Project, Track, TrackId, TrackKind
 from sashimono.effects.sources import TEXT
 from sashimono.ui.main_window import MainWindow
 from sashimono.ui.shortcut_dialog import ShortcutDialog, ShortcutRow, shown_name
+from sashimono.ui.subtitle.panel import SubtitlePanel
 from sashimono.ui.translation import install_qt_translation
 from tests.ui.test_language_settings import JAPANESE, _texts
 
@@ -121,6 +123,27 @@ class TestEnglishHistory:
         view.select_all()
         view._add_menus.add_effect("blur")
         assert _undo_text(made) == "Undo: Add Blur"
+
+    def test_several_track_states_at_once_are_english(self, english: Shelf) -> None:
+        # 壊れると、AI がミュートとソロを一度に変えた取り消しの名前が「ミュート、ソロ」のまま出る
+        del english
+        command = SetTrackState(TrackId("t"), muted=True, solo=True, locked=False)
+        assert command.label == "ミュート、ソロ、ロックを解除"
+        assert tr_filled(command.label) == "Mute, Solo, Unlock"
+
+    def test_the_transcription_stream_is_english(self, english: Shelf) -> None:
+        # 壊れると、音声が何本もある素材の起こしの取り消しの名前に「音声 2」が日本語で残る
+        # 素材の名前は利用者が付けた物なので訳さない
+        del english
+
+        class _Source:
+            def _job_source(self, job: object) -> tuple[str, int | None]:
+                del job
+                return "ミュート", 2
+
+        label = SubtitlePanel._job_label(_Source(), object(), words=False)  # type: ignore[arg-type]
+        assert label == "字幕を起こす: ミュート 音声 2"
+        assert tr_filled(label) == "Transcribe: ミュート Audio 2"
 
     def test_unmarked_names_do_not_change_during_the_session(
         self, english: Shelf, window: tuple[MainWindow, Clip]
