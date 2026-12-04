@@ -1133,12 +1133,15 @@ class ChatPanel(QWidget):
         if port is None:
             indicator.setVisible(False)
             return
-        text = f"HTTP の API 受付中（127.0.0.1:{port}）"
+        text = tr("HTTP の API 受付中（127.0.0.1:{port}）", port=port)
         if indicator.text() != text:
             indicator.setText(text)
             indicator.setToolTip(
-                "同じ PC の中の、合言葉を知るプログラムが作品を読み、許可の窓で許した編集を行える"
-                " 止めるときは 表示 → 設定… の「HTTP の API を受け付ける」を切る"
+                tr(
+                    "同じ PC の中の、合言葉を知るプログラムが作品を読み、"
+                    "許可の窓で許した編集を行える 止めるときは 表示 → 設定… の"
+                    "「HTTP の API を受け付ける」を切る"
+                )
             )
         indicator.setVisible(True)
 

@@ -6,7 +6,7 @@
   "license": "MIT",
   "type": "module",
   "engines": {
-    "node": ">=22.12"
+    "node": ">=26"
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

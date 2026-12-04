@@ -3,7 +3,7 @@
 //   $env:SASHIMONO_TOKEN = "<設定画面の合言葉>"
 //   node examples/add-caption.ts "こんにちは"
 //
-// Node.js 22.18 以上（26 は既定）は .ts をそのまま動かす 型を消すだけで確かめない（npm run typecheck で確かめる）
+// Node.js 26 以上は .ts をそのまま動かす 型を消すだけで確かめない（npm run typecheck で確かめる）
 //
 // 先にアプリの 表示 → 設定… で「HTTP の API を受け付ける」を入れておく 置く前にアプリの画面に
 // 許可の窓が出る（設定「外の AI の変更を自動で承認する」を入れていなければ）

@@ -2195,23 +2195,28 @@ class PreferencesDialog(QDialog):
         入れたときに合言葉が空なら作る 空のまま入れると受け口を開けず、入れたのに繋がらない
         合言葉は伏せて見せる 設定画面を画面の共有や録画に映したときに漏れないように
         """
-        self.http_api_enabled = QCheckBox("HTTP の API を受け付ける", self)
+        self.http_api_enabled = QCheckBox(tr("HTTP の API を受け付ける"), self)
         self.http_api_enabled.setChecked(preferences.http_api_enabled)
         self.http_api_enabled.setToolTip(
-            "同じ PC の中のプログラム（自作の道具・Node.js や TypeScript など）から、HTTP で"
-            "起動中のこのアプリの作品を読み、取り消せる編集をできるようにする 受けるのは"
-            " 127.0.0.1 だけで、下の合言葉を知るプログラムだけが呼べる 保存していない編集も"
-            "読まれる 作品を変える頼みは、外の AI と同じく許可の窓で許したときだけ行う（上の"
-            "「外の AI の頼みを待つ長さ」に従う） 切のときはポートを開かない"
+            tr(
+                "同じ PC の中のプログラム（自作の道具・Node.js や TypeScript など）から、HTTP で"
+                "起動中のこのアプリの作品を読み、取り消せる編集をできるようにする 受けるのは"
+                " 127.0.0.1 だけで、下の合言葉を知るプログラムだけが呼べる 保存していない編集も"
+                "読まれる 作品を変える頼みは、外の AI と同じく許可の窓で許したときだけ行う（上の"
+                "「外の AI の頼みを待つ長さ」に従う） 切のときはポートを開かない"
+            )
         )
         form.addRow(self.http_api_enabled)
 
-        self.http_api_auto_approve = QCheckBox("HTTP の API の変更を自動で承認する", self)
+        self.http_api_auto_approve = QCheckBox(tr("HTTP の API の変更を自動で承認する"), self)
         self.http_api_auto_approve.setChecked(preferences.http_api_auto_approve)
         self.http_api_auto_approve.setToolTip(
-            "HTTP の API からの取り消せる編集を、許可の窓を出さずに行う 外の AI の自動の承認とは"
-            "別の設定 入れると、合言葉を知るどのプログラムも窓無しで作品を変えられる"
-            "（〔元に戻す〕で戻せる） AI へ送る物の確かめは入れていても出る"
+            tr(
+                "HTTP の API からの取り消せる編集を、許可の窓を出さずに行う "
+                "外の AI の自動の承認とは別の設定 入れると、合言葉を知るどのプログラムも"
+                "窓無しで作品を変えられる"
+                "（〔元に戻す〕で戻せる） AI へ送る物の確かめは入れていても出る"
+            )
         )
         form.addRow(self.http_api_auto_approve)
 
@@ -2219,13 +2224,16 @@ class PreferencesDialog(QDialog):
         self.http_api_port.setRange(*HTTP_API_PORT_RANGE)
         self.http_api_port.setValue(preferences.http_api_port)
         self.http_api_port.setToolTip(
-            f"受け口のポート（既定 {HTTP_API_DEFAULT_PORT}） ほかのプログラムが使っていて"
-            "開けないときに変える 変えたら、呼ぶ側のポートも合わせる"
+            tr(
+                "受け口のポート（既定 {port}） ほかのプログラムが使っていて"
+                "開けないときに変える 変えたら、呼ぶ側のポートも合わせる",
+                port=HTTP_API_DEFAULT_PORT,
+            )
         )
-        form.addRow("HTTP の API のポート", self.http_api_port)
+        form.addRow(tr("HTTP の API のポート"), self.http_api_port)
 
         self.http_api_token = QLineEdit(preferences.http_api_token, self)
-        self.http_api_token.setPlaceholderText("入れると作ります")
+        self.http_api_token.setPlaceholderText(tr("入れると作ります"))
         self.http_api_token.setReadOnly(True)
 
         def make_token(enabled: bool) -> None:
@@ -2238,18 +2246,20 @@ class PreferencesDialog(QDialog):
         make_token(preferences.http_api_enabled)
         self.http_api_token.setEchoMode(QLineEdit.EchoMode.Password)
         self.http_api_token.setToolTip(
-            "呼ぶプログラムが Authorization: Bearer <合言葉> で送る 〔写す〕で写せる"
-            " 漏れたと思ったら〔作り直す〕 作り直して OK を押すと、前の合言葉では呼べなくなる"
+            tr(
+                "呼ぶプログラムが Authorization: Bearer <合言葉> で送る 〔写す〕で写せる"
+                " 漏れたと思ったら〔作り直す〕 作り直して OK を押すと、前の合言葉では呼べなくなる"
+            )
         )
-        renew = self.renew_http_token = QPushButton("作り直す", self)
+        renew = self.renew_http_token = QPushButton(tr("作り直す"), self)
         renew.clicked.connect(lambda: self.http_api_token.setText(new_api_token()))
-        copy_token = self.copy_http_token = QPushButton("写す", self)
+        copy_token = self.copy_http_token = QPushButton(tr("写す"), self)
         copy_token.clicked.connect(lambda: _copy_text(self.http_api_token.text()))
         token_row = QHBoxLayout()
         token_row.addWidget(self.http_api_token, 1)
         token_row.addWidget(renew)
         token_row.addWidget(copy_token)
-        form.addRow("HTTP の API の合言葉", token_row)
+        form.addRow(tr("HTTP の API の合言葉"), token_row)
 
     def preferences(self) -> Preferences:
         """画面で選ばれた設定

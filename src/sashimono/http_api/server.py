@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from sashimono.ai.contract import Invoke, Operation
+from sashimono.core.i18n import tr
 from sashimono.external.limits import HTTP_API_DEFAULT_PORT, HTTP_API_PORT_RANGE
 
 if TYPE_CHECKING:
@@ -197,9 +198,12 @@ class HttpAccess:
         try:
             sock = _bind(wanted.port)
         except OSError as exc:
-            return (
-                f"HTTP の API のポート {wanted.port} を開けませんでした（{exc.strerror or exc}）"
-                " ほかのプログラムが使っていないかを確かめるか、設定でポートを変えてください"
+            # 状態の表示へ出す文なので訳す OS の理由（strerror）は OS の言語のまま埋める
+            return tr(
+                "HTTP の API のポート {port} を開けませんでした（{reason}）"
+                " ほかのプログラムが使っていないかを確かめるか、設定でポートを変えてください",
+                port=wanted.port,
+                reason=exc.strerror or exc,
             )
         port = int(sock.getsockname()[1])
         service = ApiService(self._call_bridge)

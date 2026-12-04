@@ -35,6 +35,6 @@ CI（環境変数 `CI` がある）では見つからなければ落とす
 |---|---|---|
 | 配布名 | `sashimono-edit`（2026-12-03 に npm で空いていることを確かめた） | 組織の名前空間（`@sashimono-edit/sdk`）は npm の組織を作る手間が要る 後から組織へ移すと名前が変わる |
 | 使用許諾 | MIT | 本体のソースと同じ SDK は配る zip（GPL）を含まず、呼ぶ側のプログラムに GPL を求めない |
-| 対応する Node.js | 22.12 以上（`engines`） | `fetch`・`AbortSignal.any`・`AbortSignal.timeout` を使う Vitest 5 の下限とそろえた |
+| 対応する Node.js | 26 以上（`engines`） | 今の推奨の版（LTS）にそろえた CI も 26 で試す 古い版は試していないので下限にしない 使う機能（`fetch`・`AbortSignal.any`・`AbortSignal.timeout`・.ts をそのまま動かす）はどれも 26 にある |
 | 版 | SDK は `0.x` で始め、契約の頭の数（`api_version` の `1`）と合う版を README の表に書く | 契約の頭の数が変わったら SDK の頭の数も上げる |
 | 載せる物 | `dist`（`npm run build`）・`openapi.json`・README | 型の元の仕様書も載せ、版ごとの違いを読めるようにする |
