@@ -238,18 +238,73 @@ class TestEffects:
         assert effect.params["color"] == (1.0, 0.0, 0.0, 1.0)
 
     @pytest.mark.parametrize(
-        "color", [["赤", 0, 0], [1, 0], [1, 0, 0, 1, 0], [10**400, 0, 0], "#FF00GG", "赤"]
+        "color",
+        [
+            ["赤", 0, 0],
+            [1, 0],
+            [1, 0, 0, 1, 0],
+            [10**400, 0, 0],
+            "#FF00GG",
+            "赤",
+            [float("nan"), 0, 0],
+            ["NaN", 0, 0],
+            [float("inf"), 0, 0],
+            [0, float("-inf"), 0],
+            True,
+            1,
+            None,
+            {"r": 1},
+        ],
     )
     def test_an_effect_color_that_cannot_be_read_is_refused(
         self, host: FakeHost, color: object
     ) -> None:
         # 読めない色（数でない・成分が足りない・多すぎる・float に直せない大きさ・16 進でない）を
         # 白で通すと、頼んだ色で積まれたと思い、渡し間違いに気付けない 大きすぎる整数で内部の
-        # 誤りにすると、HTTP のジョブが直し方の無い失敗になる
+        # 誤りにすると、HTTP のジョブが直し方の無い失敗になる NaN は範囲の切り詰めをすり抜けて
+        # エフェクトに残り、真偽値・数・null・オブジェクトは黙って既定の白になる
         clip = str(_clip_id(host.document.project))
         with pytest.raises(ToolError, match="R, G, B"):
             run(host, "add_effect", clip_id=clip, kind="fill", params={"color": color})
         assert host.document.project.timeline.tracks[0].clips[0].effects == ()
+
+    @pytest.mark.parametrize(
+        ("kind", "params", "message"),
+        [
+            ("blur", {"radius": "大きく"}, "有限の数"),
+            ("blur", {"radius": float("nan")}, "有限の数"),
+            ("blur", {"radius": True}, "有限の数"),
+            ("blur", {"radiuss": 12}, "項目はありません"),
+            ("fill", {"keep_luma": "maybe"}, "true か false"),
+            ("emboss", {"basis": "nothing"}, "どれか"),
+            ("gradient", {"gradient": [0, 1, 0, 0]}, "位置, R, G, B, A"),
+            ("gradient", {"gradient": [0, 1, 0, 0, 1, 1, 0, 0, 1, float("nan")]}, "位置"),
+            ("mesh_deform", {"grid": [2, 2, 0, 0]}, "横の点数"),
+        ],
+    )
+    def test_effect_params_that_would_fall_back_to_the_default_are_refused(
+        self, host: FakeHost, kind: str, params: dict[str, Any], message: str
+    ) -> None:
+        # 欄の寄せ方は合わない値を黙って既定へ戻し、知らない項目名は捨てる そのまま「足しました」と
+        # 返すと、呼んだ側は頼んだ値で積まれたと思い、渡し間違いに気付けない
+        clip = str(_clip_id(host.document.project))
+        with pytest.raises(ToolError, match=message):
+            run(host, "add_effect", clip_id=clip, kind=kind, params=params)
+        assert host.document.project.timeline.tracks[0].clips[0].effects == ()
+
+    def test_effect_params_from_json_reach_the_effect(self, host: FakeHost) -> None:
+        # JSON の配列（グラデーション）や数の文字・0 と 1 のチェックを既定へ戻すと、AI や HTTP から
+        # 頼んだ値が効かない
+        clip = str(_clip_id(host.document.project))
+        stops = [0, 1, 0, 0, 1, 1, 0, 0, 1, 1]
+        run(host, "add_effect", clip_id=clip, kind="gradient", params={"gradient": stops})
+        run(host, "add_effect", clip_id=clip, kind="blur", params={"radius": "12"})
+        run(host, "add_effect", clip_id=clip, kind="fill", params={"keep_luma": 1})
+        gradient, blur, fill = host.document.project.timeline.tracks[0].clips[0].effects
+        assert gradient.params["gradient"] == tuple(float(number) for number in stops)
+        radius = blur.params["radius"]
+        assert isinstance(radius, AnimatedValue) and radius.static == 12.0
+        assert fill.params["keep_luma"] is True
 
     def test_an_effect_color_with_three_parts_is_kept(self, host: FakeHost) -> None:
         # [R, G, B] を断ると、透明度を省いた素直な書き方が通らない

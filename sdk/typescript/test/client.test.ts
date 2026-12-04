@@ -710,16 +710,24 @@ describe("待つ長さ", () => {
       return signed(response, init);
     };
     const api = new SashimonoClient({ token: TOKEN, port: 50000, fetch: fake as typeof fetch });
+    // performance.now() と乱数の遅れ（setTimeout）を同じ試験の時計で進める 本物の時計だと、乱数の
+    // 後に締め切りを決めてから残りを読むまでに CI が止まると 624998 のようにずれ、正しい SDK でも落ちる
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     const timeout = vi.spyOn(AbortSignal, "timeout");
     try {
-      await api.call("get_project", {});
+      const pending = api.call("get_project", {});
+      // 乱数 2 回分（/v1/info の前と本文の前）それぞれ 150 ミリ秒かかる
+      await vi.advanceTimersByTimeAsync(300);
+      await pending;
       const calls = timeout.mock.calls.map(([ms]) => ms);
       // 乱数・/v1/info・乱数・本文 本文の待ちは乱数の後から数えるので、600 + 15 + 10 秒を丸ごと持つ
+      // 乱数の 150 ミリ秒を引く誤りなら 624850 になる
       expect(calls).toHaveLength(4);
       expect(calls[2]).toBe(30_000);
       expect(calls[3]).toBe(625_000);
     } finally {
       timeout.mockRestore();
+      vi.useRealTimers();
     }
   });
 
