@@ -18,6 +18,7 @@ import re
 from dataclasses import dataclass, replace
 
 from sashimono.core.commands.base import Command
+from sashimono.core.i18n import tr_later
 from sashimono.core.model import Marker, Project, Timeline
 
 __all__ = [
@@ -94,7 +95,7 @@ class AddMarkers(Command):
 
     @property
     def label(self) -> str:
-        return "マーカーを置く"
+        return tr_later("マーカーを置く")
 
     def apply(self, project: Project) -> Project:
         if not self.markers:
@@ -119,7 +120,7 @@ class UpdateMarker(Command):
 
     @property
     def label(self) -> str:
-        return "マーカーを変更"
+        return tr_later("マーカーを変更")
 
     def apply(self, project: Project) -> Project:
         timeline = project.timeline
@@ -153,7 +154,7 @@ class RemoveMarkers(Command):
 
     @property
     def label(self) -> str:
-        return "マーカーを削除"
+        return tr_later("マーカーを削除")
 
     def apply(self, project: Project) -> Project:
         if not self.frames:

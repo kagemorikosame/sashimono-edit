@@ -30,6 +30,7 @@ from sashimono.compat.aviutl.control import ScriptHeader, ScriptSection, split_s
 from sashimono.compat.aviutl.encoding import read_text
 from sashimono.compat.aviutl.report import CompatibilityReport, global_report
 from sashimono.core import userdirs
+from sashimono.core.i18n import tr_later
 from sashimono.effects.definition import EffectDefinition, registry
 from sashimono.runtime import app_dir
 
@@ -62,12 +63,13 @@ SCRIPT_SUFFIXES: dict[str, str] = {
     ".tra2": "tra",
 }
 
+#: 値は分類の名前として照らす（:mod:`sashimono.compat.looks`）ので日本語のまま持ち、出す所で訳す
 KIND_LABELS: dict[str, str] = {
-    "anm": "アニメーション効果",
-    "obj": "カスタムオブジェクト",
-    "scn": "シーンチェンジ",
-    "cam": "カメラ効果",
-    "tra": "トラックバー変化",
+    "anm": tr_later("アニメーション効果"),
+    "obj": tr_later("カスタムオブジェクト"),
+    "scn": tr_later("シーンチェンジ"),
+    "cam": tr_later("カメラ効果"),
+    "tra": tr_later("トラックバー変化"),
 }
 
 #: エフェクト種別の接頭辞 プロジェクトファイルにそのまま出るので変えない

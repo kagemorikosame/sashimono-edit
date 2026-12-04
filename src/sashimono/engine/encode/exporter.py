@@ -33,6 +33,7 @@ import numpy as np
 from OpenGL.error import Error as GLLibraryError
 
 from sashimono.core.chapters import chapters_of
+from sashimono.core.i18n import fill_later, tr_later
 from sashimono.core.model import Project, SceneId, Timeline, TrackKind
 from sashimono.engine.audio import AudioMixer
 from sashimono.engine.audio.mixer import MAX_SCENE_DEPTH
@@ -173,6 +174,14 @@ class ExportError(RuntimeError):
     """書き出しを開始できない、または途中で失敗した"""
 
 
+# 書き出しの失敗の文は日本語のまま持ち（ログと AI へ返す文と同じ）、窓に出す所で tr_filled を通す
+# 子のプロセスで作った文も親で照らせるよう、埋め込みのある形は読み込んだ時に覚えさせる
+_UNKNOWN_SUFFIX = fill_later("書き出せない拡張子です: {name}")
+_REPLACE_FAILED = fill_later("書き出したファイルを置き換えられない: {target} ({error})")
+_OPEN_FAILED = fill_later("出力ファイルを開けない: {path} ({error})")
+_AUDIO_CODEC_FAILED = fill_later("音声のエンコーダ {codec} を使えない ({error})")
+
+
 @dataclass(frozen=True, slots=True)
 class ExportSettings:
     """書き出しの設定"""
@@ -230,7 +239,7 @@ def _format(settings: ExportSettings) -> ExportFormat:
     """
     found = format_of(settings.path)
     if found is None:
-        raise ExportError(f"書き出せない拡張子です: {settings.path.name}")
+        raise ExportError(_UNKNOWN_SUFFIX.format(name=settings.path.name))
     return found
 
 
@@ -581,7 +590,7 @@ def place_export(scratch: Path, target: Path, should_cancel: Callable[[], bool] 
     try:
         scratch.replace(target)
     except OSError as exc:
-        raise ExportError(f"書き出したファイルを置き換えられない: {target} ({exc})") from exc
+        raise ExportError(_REPLACE_FAILED.format(target=target, error=exc)) from exc
 
 
 def write_export(
@@ -607,7 +616,7 @@ def write_export(
     start, end = settings.frame_range or (0, project.duration)
     total = end - start
     if total <= 0:
-        raise ExportError("書き出す範囲が空")
+        raise ExportError(tr_later("書き出す範囲が空"))
     chosen = _format(settings)
     if chosen.audio_only:
         # 映像を描かない GL も描く係も作らないので、長い作品でも音を混ぜる時間だけで済む
@@ -622,7 +631,7 @@ def write_export(
         # 知らない優先を黙って自動にすると、選んだ物が効かない理由が分からない
         raise ExportError(str(exc)) from exc
     if not codecs:
-        raise ExportError("使える映像コーデックが見つからない")
+        raise ExportError(tr_later("使える映像コーデックが見つからない"))
 
     # 色のタグは options で上書きできてしまう（コーデックを開くときに options が後から効く）
     # 画素は必ず BT.709 / limited で変換するので、別のタグを通すと中身と食い違う
@@ -755,7 +764,7 @@ def _encode(
     try:
         container = av.open(str(settings.path), mode="w")
     except (av.error.FFmpegError, OSError) as exc:
-        raise ExportError(f"出力ファイルを開けない: {settings.path} ({exc})") from exc
+        raise ExportError(_OPEN_FAILED.format(path=settings.path, error=exc)) from exc
 
     with container:
         # 入っていない名前やコンテナが受けないコーデックは、開く前のここで断られる
@@ -1242,7 +1251,7 @@ def _add_audio(
             container.add_stream(codec, rate=_audio_rate(codec, mixer.sample_rate)),
         )
     except (av.error.FFmpegError, ValueError) as exc:
-        raise ExportError(f"音声のエンコーダ {codec} を使えない ({exc})") from exc
+        raise ExportError(_AUDIO_CODEC_FAILED.format(codec=codec, error=exc)) from exc
     if codec not in _LOSSLESS_AUDIO:
         stream.bit_rate = settings.audio_bitrate
     return stream
@@ -1270,8 +1279,10 @@ def _export_audio(
     """
     if not has_sound(project):
         raise ExportError(
-            "鳴る物が無いので、音声だけの形式では書き出せない"
-            " 音のクリップを置くか、映像の形式を選ぶ"
+            tr_later(
+                "鳴る物が無いので、音声だけの形式では書き出せない"
+                " 音のクリップを置くか、映像の形式を選ぶ"
+            )
         )
     codec = _audio_codec(settings, chosen)
     total = end - start
@@ -1283,7 +1294,7 @@ def _export_audio(
         try:
             container = av.open(str(settings.path), mode="w")
         except (av.error.FFmpegError, OSError) as exc:
-            raise ExportError(f"出力ファイルを開けない: {settings.path} ({exc})") from exc
+            raise ExportError(_OPEN_FAILED.format(path=settings.path, error=exc)) from exc
         with container:
             audio = _add_audio(container, codec, settings, mixer)
             fifo = av.audio.fifo.AudioFifo()

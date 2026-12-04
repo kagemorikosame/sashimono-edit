@@ -12,6 +12,7 @@ from fractions import Fraction
 from pathlib import Path
 
 from sashimono.compat.aviutl.catalog import PREFIX as SCRIPT_PREFIX
+from sashimono.core.i18n import tr_later
 from sashimono.core.model import (
     Clip,
     Effect,
@@ -43,6 +44,7 @@ from sashimono.engine.package.remux import (
 __all__ = [
     "EDITING_NAMES",
     "REENCODE_NOTE",
+    "REENCODE_NOTE_TEMPLATE",
     "Usage",
     "editing_media",
     "file_fields",
@@ -183,14 +185,16 @@ EDITING_NAMES = {
 
 #: 符号にし直すと何が変わるか（窓と AI の確かめの箱に出す #446）
 #: 大きさと差は、ffmpeg で作った 1080p の試験の素材（3 秒）で測った値（PR に記す）
-REENCODE_NOTE = (
-    f"映像だけを H.264（CRF {REENCODE_CRF}）にし直します 色の深さと色差の間引き（10bit 4:2:2 など）"
+#: 窓は埋める前の形を ``tr`` に通して訳す 埋めた後の文は言語の表の鍵にならない
+REENCODE_NOTE_TEMPLATE = tr_later(
+    "映像だけを H.264（CRF {crf}）にし直します 色の深さと色差の間引き（10bit 4:2:2 など）"
     "と時刻は元のまま、音は元のまま入れます\n"
     "画質は元と完全には同じになりません 元との差は PSNR 50〜55 dB ほど（目では見分けにくい程度）"
-    f"で、{REENCODE_LEAST_PSNR:.0f} dB に届かない素材と、小さくならない素材は元のまま入れます\n"
+    "で、{psnr:.0f} dB に届かない素材と、小さくならない素材は元のまま入れます\n"
     "大きさの目安は ProRes 422 HQ・DNxHR HQ で元の 1.5〜4 割、無圧縮で数 % です"
     "（絵の細かさで大きく変わります） 符号にし直す分、書き出しに時間が掛かります"
 )
+REENCODE_NOTE = REENCODE_NOTE_TEMPLATE.format(crf=REENCODE_CRF, psnr=REENCODE_LEAST_PSNR)
 
 
 def editing_media(project: Project) -> tuple[str, ...]:

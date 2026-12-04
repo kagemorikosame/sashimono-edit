@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 
 from sashimono.core.commands.base import Command
+from sashimono.core.i18n import fill_later, tr_later
 from sashimono.core.model import ClipId, GroupId, Project, new_group_id
 
 __all__ = ["GroupClips", "UngroupClips"]
@@ -47,7 +48,7 @@ class GroupClips(Command):
 
     @property
     def label(self) -> str:
-        return f"{len(self.clip_ids)} 本をグループ化"
+        return fill_later("{count} 本をグループ化", count=len(self.clip_ids))
 
     def apply(self, project: Project) -> Project:
         if len(set(self.clip_ids)) < 2:
@@ -72,7 +73,7 @@ class UngroupClips(Command):
 
     @property
     def label(self) -> str:
-        return "グループ解除"
+        return tr_later("グループ解除")
 
     def apply(self, project: Project) -> Project:
         timeline = project.timeline

@@ -8,6 +8,10 @@ r"""画面の文言を言語の表から引く（#570 #577 #578）
 - :func:`tr_later` は訳す文言の印だけを付け、そのまま返す モジュールの頭の定数（選択肢の表など）
   に使い、出す所で ``tr(text)`` を通す モジュールの頭で :func:`tr` を呼ぶと、言語を決める前に
   読まれたモジュールの文言が日本語のまま固まる
+- :func:`fill_later` は埋め込みを済ませた日本語を返す 取り消しの名前のように、日本語のまま
+  持って AI にも渡す値を作る所に使い、出す所で :func:`tr_filled` を通す 返すのは形と値を運ぶ
+  :class:`Filled` なので、出す所でその形の訳へ埋め直す 文字だけで届く文（別のプロセスの
+  例外）だけは、値を渡さずに覚えた形と照らす
 - 言語は起動の頭で 1 度だけ決める（:func:`use_language`） 変えたら再起動する 開いている窓を
   すべて訳し直す作りは重く、漏れやすい（#570 で決めた）
 
@@ -38,6 +42,7 @@ __all__ = [
     "FOLDER_FILE_LIMIT",
     "FORMAT",
     "LANGUAGE_LENGTH_LIMIT",
+    "MATCH_LIMIT",
     "PACK_FOLDER",
     "PACK_LIMIT",
     "PACK_SIZE_LIMIT",
@@ -45,6 +50,7 @@ __all__ = [
     "SOURCE_NAME",
     "SPEC_DEPTH_LIMIT",
     "Catalog",
+    "Filled",
     "Pack",
     "PackError",
     "Shelf",
@@ -52,6 +58,7 @@ __all__ = [
     "active_language",
     "bundled_root",
     "field_names",
+    "fill_later",
     "language_value",
     "pack_root",
     "read_pack",
@@ -59,6 +66,8 @@ __all__ = [
     "shorten",
     "suggested_language",
     "tr",
+    "tr_error",
+    "tr_filled",
     "tr_later",
     "use_language",
     "using",
@@ -160,6 +169,179 @@ def tr(text: str, /, **values: object) -> str:
         ):
             pass
     return text.format_map(values)
+
+
+#: 埋めた値も訳す名前 取り消しの名前の中に別の取り消しの名前を埋める所（「{label}を初期値に戻す」
+#: など）で使う 利用者が付けた名前（クリップやトラックの名前・AviUtl のスクリプトの名前）は
+#: ``{name}`` で埋めて訳さない 名前で分ける ``{more}`` は取り消しの名前を並べてつなぐ所
+#: （トラックのミュートとソロを一度に変えた時など）で、後ろに続く名前を埋める
+_NESTED_FIELDS = frozenset({"label", "more"})
+
+#: 照らす文の長さの上限 これより長い文は照らさずにそのまま出す 例外の文に長い出力が混ざると、
+#: 照らす式の後戻りで画面が止まる（6 万字で 2.6 秒掛かった）
+MATCH_LIMIT = 2000
+
+
+class Filled(str):
+    """:func:`fill_later` で埋めた日本語 埋める前の形と値を一緒に運ぶ
+
+    ``str`` なので、比べる・覚える・JSON に書く・AI へ渡すのは日本語の文のまま 出す所で
+    :func:`tr_filled` がこの形と値で訳す 文字列から逆に照らすと、末尾だけの形
+    （「{label}を変更」）が印の無い名前にまで当たり、覚えた形の数でセッションの途中から
+    表示が変わった（PR #584 のレビュー） 形を運べば、照らす必要が無い
+    """
+
+    template: str
+    values: Mapping[str, object]
+
+    def __new__(cls, template: str, values: Mapping[str, object]) -> Filled:
+        made = super().__new__(cls, template.format_map(values))
+        made.template = template
+        made.values = dict(values)
+        return made
+
+    def __reduce__(self) -> tuple[object, ...]:
+        # 別のプロセスへ送ったり写したりしても、形と値を失わない
+        return (Filled, (self.template, self.values))
+
+
+@dataclass(frozen=True, slots=True)
+class _Form:
+    """値を渡さない :func:`fill_later` で覚えた形 別のプロセスから来る文だけを照らす"""
+
+    template: str
+    pattern: re.Pattern[str]
+    names: frozenset[str]
+
+
+#: 覚えた形 照らす順（埋め込みを除いた文字の多い順 同じなら形の文字列の順）に並べて持つ
+#: 覚えるのはモジュールの頭で書いた形だけなので、読み込んだ時点で出そろう
+_FORMS: list[_Form] = []
+
+
+def fill_later(template: str, /, **values: object) -> str:
+    """``template`` に ``values`` を埋めた日本語を返す 出す所で :func:`tr_filled` を通すと訳す
+
+    取り消しの名前のように、値そのものは日本語のまま持つ（AI へ送る操作の履歴と同じ値で、
+    言語で変わると AI の読みと人の画面が食い違う）が、画面には今の言語で出したい文に使う
+    返すのは :class:`Filled`（``str``） 形と値を運ぶので、出す所でその形のまま訳せる
+    ``template`` は :func:`tr` と同じく文字をそのまま書く
+
+    ``values`` を渡さないときは ``template`` をそのまま返し、照らす形として覚える 別の
+    プロセスで作って文字だけで届く文（子のプロセスの書き出しの失敗など）に使う モジュールの
+    頭で形を覚えさせ、投げる所で ``.format`` で埋める
+    """
+    if values:
+        return Filled(template, values)
+    _remember(template)
+    return template
+
+
+def tr_filled(text: str) -> str:
+    """:func:`fill_later` で作った文か、:func:`tr_later` の印を付けた文を今の言語で返す
+
+    :class:`Filled` なら運んできた形の訳へ値を埋める 文字だけの文は、表にそのまま当たれば
+    その訳、当たらなければ値を渡さずに覚えた形とだけ照らす どれにも当たらない・訳が無い・
+    訳の形が壊れているときは ``text`` のまま返す
+    """
+    catalog = _active
+    if catalog is None:
+        return str(text)
+    if isinstance(text, Filled):
+        return _filled_text(catalog, text) or str(text)
+    direct = catalog.messages.get(text)
+    if direct:
+        return direct
+    if len(text) > MATCH_LIMIT:
+        return text
+    for form in _FORMS:
+        found = form.pattern.fullmatch(text)
+        if found is None:
+            continue
+        translated = catalog.messages.get(form.template)
+        refilled = _refill(translated, found.groupdict()) if translated else None
+        # 当たった形で訳せないなら、ほかの形にも頼らず元の文を出す 中途半端に訳すと、
+        # 値の側に日本語の切れ端が残った英語の文になる
+        return refilled if refilled is not None else text
+    return text
+
+
+def tr_error(error: BaseException) -> str:
+    """例外の理由を今の言語で返す 投げた所で :func:`fill_later` か :func:`tr_later` で作った文を訳す
+
+    ``str(error)`` は :class:`Filled` を文字だけにする（``KeyError`` なら引用符も付く）ので、
+    理由 1 つで投げた例外は 1 つ目の引数から訳す
+    """
+    if len(error.args) == 1 and isinstance(error.args[0], str):
+        return tr_filled(error.args[0])
+    return tr_filled(str(error))
+
+
+def _filled_text(catalog: Catalog, text: Filled) -> str | None:
+    translated = catalog.messages.get(text.template)
+    if not translated:
+        return None
+    values = {
+        name: tr_filled(value) if name in _NESTED_FIELDS and isinstance(value, str) else value
+        for name, value in text.values.items()
+    }
+    try:
+        return translated.format_map(values)
+    # 訳の形の誤り（知らない名前・合わない書式の指定）では、日本語のまま出す
+    except (KeyError, IndexError, ValueError, AttributeError, TypeError, OverflowError):
+        return None
+
+
+def _remember(template: str) -> None:
+    if any(form.template == template for form in _FORMS):
+        return
+    parts: list[str] = []
+    names: set[str] = set()
+    try:
+        for literal, name, _spec, _conversion in string.Formatter().parse(template):
+            parts.append(re.escape(literal))
+            if name is None:
+                continue
+            if not name.isidentifier():
+                return
+            parts.append(f"(?P={name})" if name in names else f"(?P<{name}>.+?)")
+            names.add(name)
+    except ValueError:
+        return
+    _FORMS.append(_Form(template, re.compile("".join(parts), re.DOTALL), frozenset(names)))
+    # 並べるのは覚えた時の 1 度だけ 埋め込みを除いた文字が多い形ほど狭いので先に照らす
+    # 生の文字数で並べると、名前の長い埋め込みを持つ広い形が先に当たった
+    _FORMS.sort(key=lambda form: (-_literal_length(form.template), form.template))
+
+
+def _literal_length(template: str) -> int:
+    return sum(len(literal) for literal, *_ in string.Formatter().parse(template))
+
+
+def _refill(translated: str, values: Mapping[str, str]) -> str | None:
+    """訳の形へ、照らして取り出した値を埋める 書式の指定は日本語の側で済んでいるので使わない
+
+    入れ子の名前（``{label}``）の値が訳せないときは ``None`` 照らし違いで、別の文の一部を
+    名前と取り違えている見込みが高い
+    """
+    pieces: list[str] = []
+    try:
+        for literal, name, _spec, _conversion in string.Formatter().parse(translated):
+            pieces.append(literal)
+            if name is None:
+                continue
+            if name not in values:
+                return None
+            value = values[name]
+            if name in _NESTED_FIELDS:
+                nested = tr_filled(value)
+                if nested == value:
+                    return None
+                value = nested
+            pieces.append(value)
+    except ValueError:
+        return None
+    return "".join(pieces)
 
 
 def shorten(text: str, limit: int = _REASON_PART_LIMIT) -> str:

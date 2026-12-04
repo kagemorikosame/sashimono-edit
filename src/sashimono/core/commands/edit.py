@@ -15,6 +15,7 @@ from fractions import Fraction
 from itertools import accumulate
 
 from sashimono.core.commands.base import Command
+from sashimono.core.i18n import fill_later, tr_later
 from sashimono.core.model import (
     TRANSITION_KIND,
     AnimatedValue,
@@ -93,7 +94,7 @@ class AddMedia(Command):
 
     @property
     def label(self) -> str:
-        return f"素材を追加: {self.item.name}"
+        return fill_later("素材を追加: {name}", name=self.item.name)
 
     def apply(self, project: Project) -> Project:
         if project.find_media(self.item.id) is not None:
@@ -113,7 +114,7 @@ class RemoveMedia(Command):
 
     @property
     def label(self) -> str:
-        return "素材を削除"
+        return tr_later("素材を削除")
 
     def apply(self, project: Project) -> Project:
         item = project.require_media(self.media_id)
@@ -148,7 +149,7 @@ class SetTranscript(Command):
 
     @property
     def label(self) -> str:
-        return "字幕を更新" if self.transcript is not None else "字幕を削除"
+        return tr_later("字幕を更新") if self.transcript is not None else tr_later("字幕を削除")
 
     def apply(self, project: Project) -> Project:
         item = project.require_media(self.media_id)
@@ -164,7 +165,7 @@ class AddTrack(Command):
 
     @property
     def label(self) -> str:
-        return f"トラックを追加: {self.track.name or self.track.kind.value}"
+        return fill_later("トラックを追加: {name}", name=self.track.name or self.track.kind.value)
 
     def apply(self, project: Project) -> Project:
         timeline = project.timeline
@@ -183,7 +184,7 @@ class RemoveTrack(Command):
 
     @property
     def label(self) -> str:
-        return "トラックを削除"
+        return tr_later("トラックを削除")
 
     def apply(self, project: Project) -> Project:
         timeline = project.timeline
@@ -202,7 +203,7 @@ class AddClip(Command):
 
     @property
     def label(self) -> str:
-        return "クリップを追加"
+        return tr_later("クリップを追加")
 
     def apply(self, project: Project) -> Project:
         timeline = project.timeline
@@ -233,7 +234,7 @@ class RemoveClip(Command):
 
     @property
     def label(self) -> str:
-        return "クリップを削除（詰める）" if self.ripple else "クリップを削除"
+        return tr_later("クリップを削除（詰める）") if self.ripple else tr_later("クリップを削除")
 
     def apply(self, project: Project) -> Project:
         located = project.timeline.locate_clip(self.clip_id)
@@ -604,7 +605,7 @@ class MoveClip(Command):
 
     @property
     def label(self) -> str:
-        return "クリップを移動"
+        return tr_later("クリップを移動")
 
     def apply(self, project: Project) -> Project:
         located = project.timeline.locate_clip(self.clip_id)
@@ -670,7 +671,7 @@ class MoveClips(Command):
 
     @property
     def label(self) -> str:
-        return f"{len(self.clip_ids)} 本を移動"
+        return fill_later("{count} 本を移動", count=len(self.clip_ids))
 
     def apply(self, project: Project) -> Project:
         timeline = project.timeline
@@ -750,7 +751,7 @@ class TrimClips(Command):
 
     @property
     def label(self) -> str:
-        return f"{len(self.clip_ids)} 本をトリム"
+        return fill_later("{count} 本をトリム", count=len(self.clip_ids))
 
     def apply(self, project: Project) -> Project:
         if self.head_delta == 0 and self.tail_delta == 0:
@@ -789,8 +790,9 @@ class RemoveClips(Command):
 
     @property
     def label(self) -> str:
-        suffix = "（詰める）" if self.ripple else ""
-        return f"{len(self.clip_ids)} 本を削除{suffix}"
+        if self.ripple:
+            return fill_later("{count} 本を削除（詰める）", count=len(self.clip_ids))
+        return fill_later("{count} 本を削除", count=len(self.clip_ids))
 
     def apply(self, project: Project) -> Project:
         known = {clip.id: clip for track in project.timeline.tracks for clip in track.clips}
@@ -835,7 +837,7 @@ class SplitClips(Command):
 
     @property
     def label(self) -> str:
-        return "クリップを分割"
+        return tr_later("クリップを分割")
 
     def apply(self, project: Project) -> Project:
         timeline = project.timeline
@@ -952,18 +954,22 @@ def split_refusal(timeline: Timeline, targets: Iterable[ClipId]) -> str | None:
         for track in timeline.tracks
         for clip in track.clips
     ):
-        return (
+        # AI へ返す理由にも使うので日本語のまま返す 画面に出す所で tr_filled を通す
+        return tr_later(
             "グループの中にロックしたレイヤーのクリップがあるので分割できません"
             "（一部だけ割ると、束ねた物の長さが食い違います）"
         )
     if locked is not None and len(wanted) == 1:
         # 相手のいない 1 本なら、相手の話を出すと、人はありもしない組を探すことになる
         # （CodeRabbit の指摘 #435）
-        return f"レイヤー {locked.name!r} はロックされているので分割できません"
+        return fill_later(
+            "レイヤー {name} はロックされているので分割できません", name=repr(locked.name)
+        )
     if locked is not None:
-        return (
-            f"レイヤー {locked.name!r} はロックされているので、そこにある相手と一緒に"
-            "分割できません（片方だけ割ると、映像と音声の組が食い違います）"
+        return fill_later(
+            "レイヤー {name} はロックされているので、そこにある相手と一緒に"
+            "分割できません（片方だけ割ると、映像と音声の組が食い違います）",
+            name=repr(locked.name),
         )
     return None
 
@@ -1070,7 +1076,7 @@ class InsertGap(Command):
 
     @property
     def label(self) -> str:
-        return "間を空ける"
+        return tr_later("間を空ける")
 
     def apply(self, project: Project) -> Project:
         if self.frame < 0:
@@ -1083,8 +1089,12 @@ class InsertGap(Command):
         moving = [t for t in timeline.tracks if t.id in shifted]
         for track in moving:
             if track.locked and any(clip.timeline_end > frame for clip in track.clips):
+                # 理由は日本語のまま持つ（AI へも同じ文で返す） 画面に出す所で tr_filled を通す
                 raise ValueError(
-                    f"トラック {track.name!r} はロックされているので、後ろをずらせない"
+                    fill_later(
+                        "トラック {name} はロックされているので、後ろをずらせない",
+                        name=repr(track.name),
+                    )
                 )
 
         # 割った後ろ半分と、丸ごと後ろにいる仲間を、新しいリンクとグループへまとめる
@@ -1324,7 +1334,7 @@ class TrimClip(Command):
 
     @property
     def label(self) -> str:
-        return "クリップをトリム"
+        return tr_later("クリップをトリム")
 
     def apply(self, project: Project) -> Project:
         located = project.timeline.locate_clip(self.clip_id)
@@ -1362,13 +1372,20 @@ class SetTrackState(Command):
         names = [
             (on if value else off)
             for value, on, off in (
-                (self.muted, "ミュート", "ミュートを解除"),
-                (self.solo, "ソロ", "ソロを解除"),
-                (self.locked, "ロック", "ロックを解除"),
+                (self.muted, tr_later("ミュート"), tr_later("ミュートを解除")),
+                (self.solo, tr_later("ソロ"), tr_later("ソロを解除")),
+                (self.locked, tr_later("ロック"), tr_later("ロックを解除")),
             )
             if value is not None
         ]
-        return "、".join(names) or "トラックの状態を変更"
+        if not names:
+            return tr_later("トラックの状態を変更")
+        # 2 つ以上を一度に変えたときは「、」でつなぐ 文字でつなぐと印が落ちて英語の画面に
+        # 日本語が残るので、つなぐ形ごと印を付け、前と後ろの名前を出す所で訳す
+        label = names[-1]
+        for name in reversed(names[:-1]):
+            label = fill_later("{label}、{more}", label=name, more=label)
+        return label
 
     def apply(self, project: Project) -> Project:
         track = _require_track(project, self.track_id)
@@ -1399,7 +1416,7 @@ class RenameTrack(Command):
 
     @property
     def label(self) -> str:
-        return "トラックの名前を変更"
+        return tr_later("トラックの名前を変更")
 
     def apply(self, project: Project) -> Project:
         track = _require_track(project, self.track_id)
@@ -1433,7 +1450,7 @@ class SetTrackHeights(Command):
 
     @property
     def label(self) -> str:
-        return "トラックの高さを変更"
+        return tr_later("トラックの高さを変更")
 
     def apply(self, project: Project) -> Project:
         timeline = project.timeline
@@ -1468,7 +1485,7 @@ class SetResolution(Command):
 
     @property
     def label(self) -> str:
-        return f"解像度を変更: {self.width}x{self.height}"
+        return fill_later("解像度を変更: {width}x{height}", width=self.width, height=self.height)
 
     def apply(self, project: Project) -> Project:
         for name, value in (("横", self.width), ("縦", self.height)):
@@ -1494,8 +1511,10 @@ class SetBlending(Command):
 
     @property
     def label(self) -> str:
-        name = "sRGB" if self.blending == Blending.SRGB else "リニア"
-        return f"重ね合わせを変更: {name}"
+        # 名前を埋めずに文ごと分ける 埋めると、出す所で訳すときに名前の側が日本語で残る
+        if self.blending == Blending.SRGB:
+            return tr_later("重ね合わせを変更: sRGB")
+        return tr_later("重ね合わせを変更: リニア")
 
     def apply(self, project: Project) -> Project:
         if self.blending not in Blending.ALL:
@@ -1518,8 +1537,10 @@ class SetLayerMode(Command):
 
     @property
     def label(self) -> str:
-        name = "混合" if self.layer_mode == LayerMode.MIXED else "映像と音声に分ける"
-        return f"トラックの方式を変更: {name}"
+        # 名前を埋めずに文ごと分ける 埋めると、出す所で訳すときに名前の側が日本語で残る
+        if self.layer_mode == LayerMode.MIXED:
+            return tr_later("トラックの方式を変更: 混合")
+        return tr_later("トラックの方式を変更: 映像と音声に分ける")
 
     def apply(self, project: Project) -> Project:
         if self.layer_mode not in LayerMode.ALL:
@@ -1536,7 +1557,7 @@ class RenameProject(Command):
 
     @property
     def label(self) -> str:
-        return "プロジェクト名を変更"
+        return tr_later("プロジェクト名を変更")
 
     def apply(self, project: Project) -> Project:
         return project.renamed(self.name)
@@ -1591,13 +1612,14 @@ def _consumed(project: Project, clip: Clip, seconds: Fraction) -> Fraction:
 
 
 #: 端を伸ばしたときに止まる所の呼び名 文言の「〜より前へ（後ろへ）は伸ばせない」へそのまま入る
-STOP_SOURCE = "素材の先頭"
-STOP_SCENE = "シーンの先頭"
-STOP_PREVIOUS = "前のクリップの終わり"
-STOP_TIMELINE = "タイムラインの先頭"
-STOP_NEXT = "後ろのクリップの頭"
+#: AI へ返す理由にも入るので日本語のまま持ち、画面に出す所で訳す
+STOP_SOURCE = tr_later("素材の先頭")
+STOP_SCENE = tr_later("シーンの先頭")
+STOP_PREVIOUS = tr_later("前のクリップの終わり")
+STOP_TIMELINE = tr_later("タイムラインの先頭")
+STOP_NEXT = tr_later("後ろのクリップの頭")
 #: リンクの相手まで全部がロックしたトラックにあって、どの端も動かせない
-STOP_LOCKED = "ロックしたトラック"
+STOP_LOCKED = tr_later("ロックしたトラック")
 
 
 @dataclass(frozen=True, slots=True)
@@ -1858,7 +1880,7 @@ class RippleCut(Command):
 
     @property
     def label(self) -> str:
-        return f"無音をカット: {len(self.ranges)} か所"
+        return fill_later("無音をカット: {count} か所", count=len(self.ranges))
 
     def apply(self, project: Project) -> Project:
         return _cut_ranges(project, _normalized(self.ranges), keep_area=self.keep_area)

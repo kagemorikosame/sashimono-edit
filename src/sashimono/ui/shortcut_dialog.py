@@ -20,11 +20,26 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from sashimono.core.i18n import tr
 from sashimono.ui.workspace import find_conflicts
 
-__all__ = ["ShortcutDialog", "ShortcutRow"]
+__all__ = ["ShortcutDialog", "ShortcutRow", "shown_name"]
 
 _PORTABLE = QKeySequence.SequenceFormat.PortableText
+
+
+def shown_name(action: str) -> str:
+    """「メニュー/項目」の名前を、今の言語の「メニュー › 項目」にして返す
+
+    名前そのものは日本語の元の文のまま持つ（保存した割り当てと ai/ledger.py が引く鍵で、
+    言語で変えると、言語を切り替えただけで割り当てが外れる） メニューの名前と項目の名前は
+    どちらも訳す印が付いているので、区切ってから 1 つずつ訳す 項目の名前に「/」が入る
+    ことがある（「再生 / 停止」など）ので、区切るのは最初の 1 つだけ
+    """
+    menu, separator, item = action.partition("/")
+    if not separator:
+        return tr(action)
+    return f"{tr(menu)} › {tr(item)}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,21 +56,21 @@ class ShortcutDialog(QDialog):
 
     def __init__(self, rows: list[ShortcutRow], parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("ショートカットの設定")
+        self.setWindowTitle(tr("ショートカットの設定"))
         self.resize(520, 560)
         self._rows = rows
         self._editors: list[QKeySequenceEdit] = []
 
         table = QTableWidget(len(rows), 2, self)
-        table.setHorizontalHeaderLabels(["操作", "キー"])
+        table.setHorizontalHeaderLabels([tr("操作"), tr("キー")])
         table.verticalHeader().setVisible(False)
         table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
         table.setColumnWidth(1, 180)
         for index, row in enumerate(rows):
-            label = QTableWidgetItem(row.action.replace("/", " › "))
-            label.setToolTip(f"既定: {row.default or 'なし'}")
+            label = QTableWidgetItem(shown_name(row.action))
+            label.setToolTip(tr("既定: {key}", key=row.default or tr("なし")))
             table.setItem(index, 0, label)
             editor = QKeySequenceEdit(QKeySequence(row.current, _PORTABLE), table)
             # 2 打鍵の組み合わせは受け付けない 押し始めたまま次の入力を待つ
@@ -65,10 +80,10 @@ class ShortcutDialog(QDialog):
             table.setCellWidget(index, 1, editor)
             self._editors.append(editor)
 
-        note = QLabel("欄を選んでキーを押すと割り当てます 空にすると割り当てなし", self)
+        note = QLabel(tr("欄を選んでキーを押すと割り当てます 空にすると割り当てなし"), self)
         note.setWordWrap(True)
 
-        reset = QPushButton("すべて既定に戻す", self)
+        reset = QPushButton(tr("すべて既定に戻す"), self)
         reset.clicked.connect(self._reset)
 
         buttons = QDialogButtonBox(
@@ -94,13 +109,13 @@ class ShortcutDialog(QDialog):
         conflicts = find_conflicts(self.bindings())
         if conflicts:
             lines = [
-                f"{key}: {'、'.join(action.replace('/', ' › ') for action in actions)}"
+                f"{key}: {tr('、').join(shown_name(action) for action in actions)}"
                 for key, actions in conflicts.items()
             ]
             QMessageBox.warning(
                 self,
-                "キーが重なっています",
-                "同じキーに複数の操作があると、どれも動きません\n\n" + "\n".join(lines),
+                tr("キーが重なっています"),
+                tr("同じキーに複数の操作があると、どれも動きません") + "\n\n" + "\n".join(lines),
             )
             return
         super().accept()

@@ -29,6 +29,7 @@ from sashimono.core.commands import (
     SetKeyframe,
     resolve_param,
 )
+from sashimono.core.i18n import tr, tr_later
 from sashimono.core.model import AnimatedValue, Clip, ClipId, Interpolation, Keyframe, Project
 from sashimono.effects import ParameterSpec, TrackSpec, registry
 from sashimono.effects.sources import source_registry
@@ -89,7 +90,7 @@ def curve_choices(clip: Clip) -> list[tuple[str, ParamPath, bool]]:
                 if isinstance(spec, TrackSpec):
                     choices.append(
                         (
-                            f"{definition.label}（縁取り {number}）: {spec.label}",
+                            f"{tr(definition.label)}（縁取り {number}）: {spec.label}",
                             ParamPath.of_stroke_effect(clip.id, stroke.id, effect.id, spec.name),
                             animated(effect.params.get(spec.name)),
                         )
@@ -99,7 +100,7 @@ def curve_choices(clip: Clip) -> list[tuple[str, ParamPath, bool]]:
             definition = registry.get(effect.kind)
             if definition is None:
                 continue
-            owner = f"{definition.label}（後の場面）" if after else definition.label
+            owner = f"{tr(definition.label)}（後の場面）" if after else tr(definition.label)
             for spec in definition.parameters:
                 if isinstance(spec, TrackSpec):
                     choices.append(
@@ -114,12 +115,12 @@ def curve_choices(clip: Clip) -> list[tuple[str, ParamPath, bool]]:
 
 #: 補間方法の表示名
 INTERPOLATION_LABELS: dict[Interpolation, str] = {
-    Interpolation.HOLD: "瞬間移動",
-    Interpolation.LINEAR: "直線",
-    Interpolation.EASE_IN: "加速",
-    Interpolation.EASE_OUT: "減速",
-    Interpolation.EASE_IN_OUT: "加減速",
-    Interpolation.BEZIER: "曲線",
+    Interpolation.HOLD: tr_later("瞬間移動"),
+    Interpolation.LINEAR: tr_later("直線"),
+    Interpolation.EASE_IN: tr_later("加速"),
+    Interpolation.EASE_OUT: tr_later("減速"),
+    Interpolation.EASE_IN_OUT: tr_later("加減速"),
+    Interpolation.BEZIER: tr_later("曲線"),
 }
 
 #: 点をつかめる距離（ピクセル）
@@ -165,7 +166,9 @@ class _Plot:
 class GraphEditor(QWidget):
     """1 つのパラメータの時間変化を編集する"""
 
-    commands_requested = Signal(list, str)
+    #: 名前は object で渡す str で宣言すると Qt が文字だけに写し、fill_later の形（Filled）が落ちて
+    #: 英語の画面の〔元に戻す〕に日本語が出る
+    commands_requested = Signal(list, object)
     #: 再生ヘッドを動かしたい グラフ上をクリックしたとき
     seek_requested = Signal(int)
 
@@ -190,7 +193,7 @@ class GraphEditor(QWidget):
 
         self._interpolation = QComboBox(self)
         for kind, label in INTERPOLATION_LABELS.items():
-            self._interpolation.addItem(label, kind)
+            self._interpolation.addItem(tr(label), kind)
         self._interpolation.setEnabled(False)
         self._interpolation.currentIndexChanged.connect(self._on_interpolation)
 
@@ -272,7 +275,7 @@ class GraphEditor(QWidget):
         try:
             self._params.clear()
             self._choice_paths = [None]
-            self._params.addItem("値を選ぶ" if choices else "クリップを選んでください")
+            self._params.addItem(tr("値を選ぶ") if choices else tr("クリップを選んでください"))
             for label, path, animated in choices:
                 self._params.addItem(f"◆ {label}" if animated else label)
                 self._choice_paths.append(path)
@@ -423,7 +426,7 @@ class GraphEditor(QWidget):
                     control_points=(0.42, 0.0, 0.58, 1.0) if kind is Interpolation.BEZIER else None,
                 )
             ],
-            "補間方法を変更",
+            tr_later("補間方法を変更"),
         )
 
 

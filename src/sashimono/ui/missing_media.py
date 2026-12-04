@@ -25,8 +25,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from sashimono.core.i18n import tr
 from sashimono.core.model import MediaId, MediaItem, Project
-from sashimono.core.packed import packed_text
 from sashimono.core.relink import missing_media
 
 __all__ = ["MissingMediaDialog", "nearest_folder"]
@@ -38,6 +38,19 @@ def nearest_folder(path: Path) -> Path:
     while not probe.is_dir() and probe != probe.parent:
         probe = probe.parent
     return probe if probe.is_dir() else Path.home()
+
+
+def _packed_ranges(item: MediaItem) -> str:
+    """入っている範囲を今の言語で並べる
+
+    :func:`~sashimono.core.packed.packed_text` の日本語は断りの文（AI へも返す値）にも使うので
+    変えず、この画面でだけ数と単位を分けて訳す 出来上がった文字を埋めると、英語の画面に
+    「秒」が残る
+    """
+    return tr("、").join(
+        tr("{start}〜{end} 秒", start=f"{float(span.start):.1f}", end=f"{float(span.end):.1f}")
+        for span in item.packed
+    )
 
 
 class MissingMediaDialog(QDialog):
@@ -54,7 +67,7 @@ class MissingMediaDialog(QDialog):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("見つからない素材")
+        self.setWindowTitle(tr("見つからない素材"))
         self._project = project
         self._relink = relink
         self._summary = QLabel(self)
@@ -63,7 +76,7 @@ class MissingMediaDialog(QDialog):
         self._list.itemDoubleClicked.connect(lambda _item: self._search())
         self._result = QLabel(self)
         self._result.setWordWrap(True)
-        search = QPushButton("探し直す…", self)
+        search = QPushButton(tr("探し直す…"), self)
         search.clicked.connect(self._search)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, self)
         buttons.addButton(search, QDialogButtonBox.ButtonRole.ActionRole)
@@ -95,9 +108,9 @@ class MissingMediaDialog(QDialog):
         packed = self.targets()[len(items) :]
         for item in (*items, *packed):
             note = (
-                f"範囲だけ入っています（{packed_text(item.packed)}）"
+                tr("範囲だけ入っています（{range}）", range=_packed_ranges(item))
                 if item in packed
-                else f"元の場所: {item.path}"
+                else tr("元の場所: {path}", path=item.path)
             )
             row = QListWidgetItem(f"{item.name}\n    {note}")
             row.setData(Qt.ItemDataRole.UserRole, str(item.id))
@@ -109,16 +122,22 @@ class MissingMediaDialog(QDialog):
         lines = []
         if items:
             lines.append(
-                f"素材のファイルが {len(items)} 本見つかりません 絵は映らず、音は鳴りません\n"
-                "〔探し直す…〕で 1 本を選ぶと、同じフォルダか同じ並びのフォルダにある残りも"
-                "名前で見つけて付け替えます（取り消しで戻せます）"
+                tr(
+                    "素材のファイルが {count} 本見つかりません 絵は映らず、音は鳴りません\n"
+                    "〔探し直す…〕で 1 本を選ぶと、同じフォルダか同じ並びのフォルダにある残りも"
+                    "名前で見つけて付け替えます（取り消しで戻せます）",
+                    count=len(items),
+                )
             )
         if packed:
             lines.append(
-                f"持ち出し用パッケージの範囲だけが入った素材が {len(packed)} 本あります"
-                " 範囲の外も使うには、元の素材を選んで付け替えてください"
+                tr(
+                    "持ち出し用パッケージの範囲だけが入った素材が {count} 本あります"
+                    " 範囲の外も使うには、元の素材を選んで付け替えてください",
+                    count=len(packed),
+                )
             )
-        self._summary.setText("\n".join(lines) or "見つからない素材はありません")
+        self._summary.setText("\n".join(lines) or tr("見つからない素材はありません"))
 
     def _search(self) -> None:
         """選んだ行の素材を探す窓を出し、選んだファイルへ付け替える"""
@@ -132,9 +151,11 @@ class MissingMediaDialog(QDialog):
         suffix = Path(item.path).suffix
         name, _ = QFileDialog.getOpenFileName(
             self,
-            f"「{item.name}」を探す",
+            tr("「{name}」を探す", name=item.name),
             str(nearest_folder(Path(item.path)) / Path(item.path).name),
-            f"元と同じ種類 (*{suffix});;すべてのファイル (*)" if suffix else "すべてのファイル (*)",
+            tr("元と同じ種類 (*{suffix});;すべてのファイル (*)", suffix=suffix)
+            if suffix
+            else tr("すべてのファイル (*)"),
         )
         if not name:
             return

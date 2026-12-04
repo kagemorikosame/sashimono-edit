@@ -12,6 +12,7 @@ YMM4 の配布テンプレートに出てくるものを、同じ効き方にな
 
 from __future__ import annotations
 
+from sashimono.core.i18n import tr_later
 from sashimono.effects.builtin import PIECE_PRELUDE, PRELUDE
 from sashimono.effects.definition import EffectDefinition, Pieces, registry
 from sashimono.effects.easing import EASING_KINDS, EASING_MODES
@@ -1058,8 +1059,8 @@ def register_motion_effects() -> None:
     definitions = (
         EffectDefinition(
             kind="inout_random_direction",
-            label="ランダム方向から登場",
-            category="登場・退場",
+            label=tr_later("ランダム方向から登場"),
+            category=tr_later("登場・退場"),
             parameters=(
                 *_in_out_specs(),
                 TrackSpec("spin", "回転", -100, 100, 0, unit="周"),
@@ -1070,8 +1071,8 @@ def register_motion_effects() -> None:
         ),
         EffectDefinition(
             kind="inout_fall",
-            label="ランダム間隔で落ちながら登場",
-            category="登場・退場",
+            label=tr_later("ランダム間隔で落ちながら登場"),
+            category=tr_later("登場・退場"),
             parameters=(
                 *_in_out_specs(),
                 TrackSpec("distance_", "距離", -8000, 8000, 400, step=1, unit="px"),
@@ -1082,8 +1083,8 @@ def register_motion_effects() -> None:
         ),
         EffectDefinition(
             kind="inout_blink",
-            label="点滅して登場",
-            category="登場・退場",
+            label=tr_later("点滅して登場"),
+            category=tr_later("登場・退場"),
             parameters=(
                 *_in_out_specs(),
                 TrackSpec("interval", "点滅間隔", 1, 240, 1, step=1, unit="フレーム"),
@@ -1093,8 +1094,8 @@ def register_motion_effects() -> None:
         ),
         EffectDefinition(
             kind="random_move",
-            label="ランダム移動",
-            category="動き",
+            label=tr_later("ランダム移動"),
+            category=tr_later("動き"),
             parameters=(
                 TrackSpec("range_x", "X の幅", 0, 4000, 10, step=1, unit="px"),
                 TrackSpec("range_y", "Y の幅", 0, 4000, 10, step=1, unit="px"),
@@ -1106,8 +1107,8 @@ def register_motion_effects() -> None:
         ),
         EffectDefinition(
             kind="random_zoom",
-            label="ランダム拡大",
-            category="動き",
+            label=tr_later("ランダム拡大"),
+            category=tr_later("動き"),
             parameters=(
                 TrackSpec("zoom", "拡大率", 0, 1000, 120, unit="%"),
                 TrackSpec("zoom_x", "横の倍率", 0, 1000, 100, unit="%"),
@@ -1120,8 +1121,8 @@ def register_motion_effects() -> None:
         ),
         EffectDefinition(
             kind="random_rotate",
-            label="ランダム回転",
-            category="動き",
+            label=tr_later("ランダム回転"),
+            category=tr_later("動き"),
             parameters=(
                 TrackSpec("angle_x", "X 軸の幅", 0, 360, 0, unit="度"),
                 TrackSpec("angle_y", "Y 軸の幅", 0, 360, 0, unit="度"),
@@ -1135,8 +1136,8 @@ def register_motion_effects() -> None:
         ),
         EffectDefinition(
             kind="repeat_move",
-            label="反復移動",
-            category="動き",
+            label=tr_later("反復移動"),
+            category=tr_later("動き"),
             parameters=(
                 TrackSpec("move_x", "X", -4000, 4000, 0, step=1, unit="px"),
                 TrackSpec("move_y", "Y", -4000, 4000, 100, step=1, unit="px"),
@@ -1149,8 +1150,8 @@ def register_motion_effects() -> None:
         ),
         EffectDefinition(
             kind="repeat_rotate",
-            label="反復回転",
-            category="動き",
+            label=tr_later("反復回転"),
+            category=tr_later("動き"),
             parameters=(
                 TrackSpec("angle_x", "X 軸", -3600, 3600, 0, unit="度"),
                 TrackSpec("angle_y", "Y 軸", -3600, 3600, 0, unit="度"),
@@ -1165,8 +1166,8 @@ def register_motion_effects() -> None:
         ),
         EffectDefinition(
             kind="repeat_opacity",
-            label="反復透明度",
-            category="動き",
+            label=tr_later("反復透明度"),
+            category=tr_later("動き"),
             parameters=(
                 TrackSpec("opacity", "不透明度", 0, 100, 0, unit="%"),
                 TrackSpec("interval", "周期", 0.01, 60, 1, step=0.01, unit="秒"),
@@ -1176,8 +1177,8 @@ def register_motion_effects() -> None:
         ),
         EffectDefinition(
             kind="inout_move",
-            label="画面外から登場",
-            category="登場・退場",
+            label=tr_later("画面外から登場"),
+            category=tr_later("登場・退場"),
             parameters=(
                 SelectSpec(
                     "direction",
@@ -1191,8 +1192,8 @@ def register_motion_effects() -> None:
         ),
         EffectDefinition(
             kind="inout_zoom",
-            label="拡大して登場",
-            category="登場・退場",
+            label=tr_later("拡大して登場"),
+            category=tr_later("登場・退場"),
             parameters=(
                 TrackSpec("zoom", "隠れたときの拡大率", 0, 1000, 0, unit="%"),
                 TrackSpec("zoom_x", "横の割合", 0, 1000, 100, unit="%"),
@@ -1204,8 +1205,8 @@ def register_motion_effects() -> None:
         ),
         EffectDefinition(
             kind="inout_jump",
-            label="跳ねて登場",
-            category="登場・退場",
+            label=tr_later("跳ねて登場"),
+            category=tr_later("登場・退場"),
             parameters=(
                 CheckSpec("effect_in", "登場", True),
                 CheckSpec("reverse_in", "登場を逆向きに", False),
@@ -1224,8 +1225,8 @@ def register_motion_effects() -> None:
         ),
         EffectDefinition(
             kind="inout_getup",
-            label="起き上がって登場",
-            category="登場・退場",
+            label=tr_later("起き上がって登場"),
+            category=tr_later("登場・退場"),
             parameters=(
                 SelectSpec(
                     "base",
@@ -1241,8 +1242,8 @@ def register_motion_effects() -> None:
         ),
         EffectDefinition(
             kind="inout_fade",
-            label="フェードで登場",
-            category="登場・退場",
+            label=tr_later("フェードで登場"),
+            category=tr_later("登場・退場"),
             parameters=(
                 TrackSpec("opacity", "隠れたときの不透明度", 0, 100, 0, unit="%"),
                 *_in_out_specs(),
@@ -1251,8 +1252,8 @@ def register_motion_effects() -> None:
         ),
         EffectDefinition(
             kind="inout_rotate",
-            label="回って登場",
-            category="登場・退場",
+            label=tr_later("回って登場"),
+            category=tr_later("登場・退場"),
             parameters=(
                 TrackSpec("angle_x", "X 軸", -3600, 3600, 0, unit="度"),
                 TrackSpec("angle_y", "Y 軸", -3600, 3600, 0, unit="度"),
@@ -1265,8 +1266,8 @@ def register_motion_effects() -> None:
         ),
         EffectDefinition(
             kind="inout_offset",
-            label="ずれた所から登場",
-            category="登場・退場",
+            label=tr_later("ずれた所から登場"),
+            category=tr_later("登場・退場"),
             parameters=(
                 TrackSpec("offset_x", "X", -4000, 4000, 100, step=1, unit="px"),
                 TrackSpec("offset_y", "Y", -4000, 4000, 0, step=1, unit="px"),
@@ -1277,8 +1278,8 @@ def register_motion_effects() -> None:
         ),
         EffectDefinition(
             kind="inout_skew",
-            label="傾いて登場",
-            category="登場・退場",
+            label=tr_later("傾いて登場"),
+            category=tr_later("登場・退場"),
             parameters=(
                 TrackSpec("angle_x", "横の傾き", -89, 89, 30, unit="度"),
                 TrackSpec("angle_y", "縦の傾き", -89, 89, 0, unit="度"),
@@ -1288,8 +1289,8 @@ def register_motion_effects() -> None:
         ),
         EffectDefinition(
             kind="inout_blur",
-            label="ぼけて登場",
-            category="登場・退場",
+            label=tr_later("ぼけて登場"),
+            category=tr_later("登場・退場"),
             parameters=(
                 TrackSpec("radius", "範囲", 0, 96, 20, unit="px"),
                 *_in_out_specs(),
@@ -1299,8 +1300,8 @@ def register_motion_effects() -> None:
         ),
         EffectDefinition(
             kind="skew",
-            label="斜め変形",
-            category="変形",
+            label=tr_later("斜め変形"),
+            category=tr_later("変形"),
             parameters=(
                 TrackSpec("angle_x", "横の傾き", -89, 89, 0, unit="度"),
                 TrackSpec("angle_y", "縦の傾き", -89, 89, 0, unit="度"),
@@ -1311,8 +1312,8 @@ def register_motion_effects() -> None:
         ),
         EffectDefinition(
             kind="spiral",
-            label="渦巻き",
-            category="変形",
+            label=tr_later("渦巻き"),
+            category=tr_later("変形"),
             parameters=(
                 TrackSpec("angle", "角度", -3600, 3600, 90, unit="度"),
                 CheckSpec("outer", "外側ほど回す", False),
@@ -1323,8 +1324,8 @@ def register_motion_effects() -> None:
         ),
         EffectDefinition(
             kind="wave",
-            label="波",
-            category="変形",
+            label=tr_later("波"),
+            category=tr_later("変形"),
             parameters=(
                 TrackSpec("angle", "進む向き", -360, 360, 0, unit="度"),
                 TrackSpec("direction", "揺れる向き", -360, 360, 90, unit="度"),
@@ -1336,8 +1337,8 @@ def register_motion_effects() -> None:
         ),
         EffectDefinition(
             kind="mesh_deform",
-            label="四隅の変形",
-            category="変形",
+            label=tr_later("四隅の変形"),
+            category=tr_later("変形"),
             parameters=(
                 *(
                     TrackSpec(
@@ -1355,8 +1356,8 @@ def register_motion_effects() -> None:
         ),
         EffectDefinition(
             kind="circular_duplicate",
-            label="円形に複製",
-            category="変形",
+            label=tr_later("円形に複製"),
+            category=tr_later("変形"),
             parameters=(
                 ValueSpec("count", "個数", 8, 1, 64),
                 TrackSpec("radius", "半径", 0, 4000, 100, step=1, unit="px"),
@@ -1367,8 +1368,8 @@ def register_motion_effects() -> None:
         ),
         EffectDefinition(
             kind="crash",
-            label="破片になって崩れる",
-            category="登場・退場",
+            label=tr_later("破片になって崩れる"),
+            category=tr_later("登場・退場"),
             parameters=(
                 TrackSpec("start", "開始", 0, 3600, 0, step=0.01, unit="秒"),
                 TrackSpec("speed", "再生速度", 0, 1000, 100, unit="%"),
@@ -1385,8 +1386,8 @@ def register_motion_effects() -> None:
         ),
         EffectDefinition(
             kind="noise_displacement",
-            label="ノイズで歪める",
-            category="変形",
+            label=tr_later("ノイズで歪める"),
+            category=tr_later("変形"),
             parameters=(
                 TrackSpec("amount_x", "X のずれ", -4000, 4000, 20, step=1, unit="px"),
                 TrackSpec("amount_y", "Y のずれ", -4000, 4000, 20, step=1, unit="px"),

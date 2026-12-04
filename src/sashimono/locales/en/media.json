@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "language": "en",
+  "name": "English",
+  "version": "0.2.9",
+  "messages": {
+    "HDR の素材": "HDR Media",
+    "SDR（Rec.709）として扱うので、白っぽく表示・書き出しされます": "Treated as SDR (Rec.709), so it looks washed out in the preview and export",
+    "ほか {count} 本": "and {count} more",
+    "・{name}（{kind}）": "• {name} ({kind})",
+    "次から知らせない（表示 → 設定… で戻せます）": "Don't show again (you can turn it back on in View → Settings…)",
+    "次の素材は HDR または広い色域（BT.2020）です\n\n{names}\n\nSashimono は SDR（Rec.709）として扱うので、白っぽく褪せた色で表示・書き出しされます 元の色のまま使いたいときは、ほかのソフトで SDR に変換（トーンマッピング）してから読み込んでください": "The following media is HDR or wide color gamut (BT.2020).\n\n{names}\n\nSashimono treats it as SDR (Rec.709), so colors look washed out in the preview and export. To keep the original colors, convert it to SDR (tone mapping) in another application before importing.",
+    "アイコン": "Icons",
+    "サムネイルを大きく並べる": "Show large thumbnails",
+    "タイムラインへ": "To timeline",
+    "ファイルの場所を開く": "Open file location",
+    "プールから外す": "Remove from pool",
+    "メディア (*.mp4 *.mov *.mkv *.avi *.webm *.m4v *.wav *.mp3 *.aac *.flac *.m4a *.png *.jpg *.jpeg *.bmp *.webp);;すべてのファイル (*)": "Media (*.mp4 *.mov *.mkv *.avi *.webm *.m4v *.wav *.mp3 *.aac *.flac *.m4a *.png *.jpg *.jpeg *.bmp *.webp);;All files (*)",
+    "一覧": "List",
+    "名前・長さ・大きさを 1 行ずつ並べる": "Show name, duration and size one per row",
+    "字幕を起こす…": "Transcribe subtitles…",
+    "探す…": "Search…",
+    "既定あり": "Has defaults",
+    "素材の字幕と場面の説明から、言葉を含む所を探す": "Search media subtitles and scene descriptions for words",
+    "素材の既定を消す": "Clear media defaults",
+    "素材を読み込む": "Import Media",
+    "読み込み…": "Import…",
+    "静止画": "Still image",
+    "音声": "Audio",
+    "音声{count}本": "Audio ×{count}"
+  }
+}

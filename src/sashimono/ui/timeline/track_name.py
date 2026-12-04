@@ -13,6 +13,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QFocusEvent, QKeyEvent
 from PySide6.QtWidgets import QLineEdit, QWidget
 
+from sashimono.core.i18n import tr
 from sashimono.core.model import TrackId
 
 __all__ = ["TrackNameEditor"]
@@ -30,7 +31,7 @@ class TrackNameEditor(QLineEdit):
         #: 決めたか取りやめたか Enter で決めた後に消えるときも editingFinished が
         #: もう 1 度来る 見ないと、同じ名前の変更が 2 段積まれる
         self._done = False
-        self.setToolTip("Enter で決める Esc で取りやめる 空にすると既定の名前に戻る")
+        self.setToolTip(tr("Enter で決める Esc で取りやめる 空にすると既定の名前に戻る"))
         self.editingFinished.connect(self.commit)
 
     @property

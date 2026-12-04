@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 
 from sashimono.core.commands.base import Command
+from sashimono.core.i18n import tr_later
 from sashimono.core.model import Project, Timeline
 
 __all__ = ["SetWorkArea", "export_range"]
@@ -27,7 +28,11 @@ class SetWorkArea(Command):
 
     @property
     def label(self) -> str:
-        return "書き出し範囲を解除" if self.work_area is None else "書き出し範囲を指定"
+        return (
+            tr_later("書き出し範囲を解除")
+            if self.work_area is None
+            else tr_later("書き出し範囲を指定")
+        )
 
     def apply(self, project: Project) -> Project:
         if self.work_area is not None:

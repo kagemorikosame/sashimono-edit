@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+from sashimono.core.i18n import tr_later
 from sashimono.core.model import AnimatedValue, ParamValue
 from sashimono.effects.blending import BLEND_FUNCTIONS, BLEND_MODES
 from sashimono.effects.builtin import PRELUDE
@@ -524,8 +525,8 @@ def register_paint_effects() -> None:
     registry.register(
         EffectDefinition(
             kind="brush_fill",
-            label="模様で塗る",
-            category="色",
+            label=tr_later("模様で塗る"),
+            category=tr_later("色"),
             keeps_content=True,
             parameters=(
                 SelectSpec("pattern", "模様", PATTERNS, "linear"),

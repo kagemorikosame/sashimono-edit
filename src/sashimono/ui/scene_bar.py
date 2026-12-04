@@ -14,6 +14,7 @@ from PySide6.QtCore import QSize, Signal, SignalInstance
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPushButton, QWidget
 
+from sashimono.core.i18n import tr, tr_later
 from sashimono.core.model import Project, SceneId
 from sashimono.resources import path_to
 from sashimono.ui.theme import (
@@ -27,16 +28,17 @@ from sashimono.ui.theme import (
 __all__ = ["MAIN_SCENE_LABEL", "SceneBar"]
 
 #: メインのタイムラインの表示名 シーンと同じ並びで選べるようにする
-MAIN_SCENE_LABEL = "メイン"
+MAIN_SCENE_LABEL = tr_later("メイン")
 
 
 def _snap_tip(state: str) -> str:
-    return (
-        f"磁石（吸着）: {state} 押すと切り替わる\n"
+    return tr(
+        "磁石（吸着）: {state} 押すと切り替わる\n"
         "入のときは、クリップを動かす・伸び縮みさせる・置くときに、ほかのクリップの端・"
         "再生位置・キーフレーム・書き出し範囲の端へ吸い付く\n"
         "動かしている途中で Shift を押している間は一時的に吸い付かない\n"
-        "目盛りで再生ヘッドを動かすときは、隣の再生ヘッドの吸い付きのボタンに従う"
+        "目盛りで再生ヘッドを動かすときは、隣の再生ヘッドの吸い付きのボタンに従う",
+        state=state,
     )
 
 
@@ -44,13 +46,14 @@ def _playhead_snap_tip(state: str) -> str:
     # 名前の後ろの括弧に、いつ効くかと外し方を書く ボタンが〔磁石〕の隣に並ぶので、
     # 名前だけでは磁石と何が違うのか分からない Shift の押す順も書く 押してから目盛りを
     # 押すと書き出し範囲の指定になり、吸い付かせたつもりで範囲が変わる
-    return (
+    return tr(
         "再生ヘッドの吸い付き（目盛りで動かすとき 掴んだ後に Shift で一時的に外す）: "
-        f"{state} 押すと切り替わる\n"
+        "{state} 押すと切り替わる\n"
         "入のときは、目盛りで再生ヘッドを動かすと、近くのクリップの端・キーフレーム・"
         "書き出し範囲の端へ吸い付く（吸い付く先は〔表示〕→〔設定…〕で選ぶ）\n"
         "Shift を押してから目盛りを押すと、書き出し範囲の指定になる\n"
-        "〔磁石〕とは別に入り切りする"
+        "〔磁石〕とは別に入り切りする",
+        state=state,
     )
 
 
@@ -81,26 +84,28 @@ class SceneBar(QWidget):
         self._updating = False
         layout = QHBoxLayout(self)
         layout.setContentsMargins(6, 2, 6, 2)
-        layout.addWidget(QLabel("シーン", self))
+        layout.addWidget(QLabel(tr("シーン"), self))
 
         self._combo = QComboBox(self)
         self._combo.setMinimumWidth(160)
-        self._combo.setAccessibleName("編集するシーン")
+        self._combo.setAccessibleName(tr("編集するシーン"))
         self._combo.currentIndexChanged.connect(self._on_index_changed)
         layout.addWidget(self._combo)
 
-        self._add_button = self._button("新規", "空のシーンを作って開く", self.add_requested)
+        self._add_button = self._button(
+            tr("新規"), tr("空のシーンを作って開く"), self.add_requested
+        )
         self._rename_button = self._button(
-            "名前", "開いているシーンの名前を変える", self.rename_requested
+            tr("名前…"), tr("開いているシーンの名前を変える"), self.rename_requested
         )
         self._remove_button = self._button(
-            "削除",
-            "開いているシーンを消す（どこにも置かれていないときだけ）",
+            tr("削除"),
+            tr("開いているシーンを消す（どこにも置かれていないときだけ）"),
             self.remove_requested,
         )
         self._place_button = self._button(
-            "置く",
-            "ほかのシーンを、再生ヘッドの位置へ 1 本のクリップとして置く",
+            tr("置く"),
+            tr("ほかのシーンを、再生ヘッドの位置へ 1 本のクリップとして置く"),
             self.place_requested,
         )
         for button in (
@@ -116,11 +121,11 @@ class SceneBar(QWidget):
         # 入は押し込まれた地とアクセント色の縁、切は薄い灰色にする
         # 再生ヘッドの吸い付き（#313）は〔磁石〕の隣に同じ見た目で並べ、印の形だけを変える
         self._snap = self._toggle(
-            "snap_button", "磁石（吸着）", magnet_icons, _snap_tip, self.snap_toggled
+            "snap_button", tr("磁石（吸着）"), magnet_icons, _snap_tip, self.snap_toggled
         )
         self._playhead_snap = self._toggle(
             "playhead_snap_button",
-            "再生ヘッドの吸い付き",
+            tr("再生ヘッドの吸い付き"),
             playhead_snap_icons,
             _playhead_snap_tip,
             self.playhead_snap_toggled,
@@ -172,7 +177,7 @@ class SceneBar(QWidget):
         self._updating = True
         try:
             self._combo.clear()
-            self._combo.addItem(MAIN_SCENE_LABEL, "")
+            self._combo.addItem(tr(MAIN_SCENE_LABEL), "")
             for scene in project.scenes:
                 self._combo.addItem(scene.name, str(scene.id))
             index = self._combo.findData(str(active) if active is not None else "")
@@ -224,7 +229,7 @@ class SceneBar(QWidget):
         enabled = toggle.button.isChecked()
         on, off = toggle.icons()
         toggle.button.setIcon(QIcon(str(path_to(on if enabled else off))))
-        toggle.button.setToolTip(toggle.tip("入" if enabled else "切"))
+        toggle.button.setToolTip(toggle.tip(tr("入") if enabled else tr("切")))
 
     def _on_index_changed(self, index: int) -> None:
         if self._updating or index < 0:

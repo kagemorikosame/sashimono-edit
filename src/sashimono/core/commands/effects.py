@@ -19,6 +19,7 @@ from typing import cast
 
 from sashimono.core.commands.base import Command
 from sashimono.core.commands.fixed import LAST_KINDS, fixed_slot, loose_slot
+from sashimono.core.i18n import fill_later, tr_later
 from sashimono.core.model import (
     AnimatedValue,
     Clip,
@@ -183,7 +184,7 @@ class SetParam(Command):
 
     @property
     def label(self) -> str:
-        return f"{self.path.name} を変更"
+        return fill_later("{name} を変更", name=self.path.name)
 
     def apply(self, project: Project) -> Project:
         return _update_param(project, self.path, lambda _: self.value)
@@ -208,7 +209,7 @@ class SetKeyframe(Command):
 
     @property
     def label(self) -> str:
-        return f"{self.path.name} にキーフレーム"
+        return fill_later("{name} にキーフレーム", name=self.path.name)
 
     def _keyframe(self, existing: Keyframe | None) -> Keyframe:
         if self.interpolation is None:
@@ -250,7 +251,7 @@ class RemoveKeyframe(Command):
 
     @property
     def label(self) -> str:
-        return f"{self.path.name} のキーフレームを削除"
+        return fill_later("{name} のキーフレームを削除", name=self.path.name)
 
     def apply(self, project: Project) -> Project:
         def update(current: ParamValue | None) -> ParamValue:
@@ -278,7 +279,7 @@ class MoveKeyframe(Command):
 
     @property
     def label(self) -> str:
-        return f"{self.path.name} のキーフレームを移動"
+        return fill_later("{name} のキーフレームを移動", name=self.path.name)
 
     def apply(self, project: Project) -> Project:
         def update(current: ParamValue | None) -> ParamValue:
@@ -308,7 +309,7 @@ class ClearKeyframes(Command):
 
     @property
     def label(self) -> str:
-        return f"{self.path.name} のアニメーションを解除"
+        return fill_later("{name} のアニメーションを解除", name=self.path.name)
 
     def apply(self, project: Project) -> Project:
         def update(current: ParamValue | None) -> ParamValue:
@@ -343,7 +344,7 @@ class AddEffect(Command):
 
     @property
     def label(self) -> str:
-        return "エフェクトを追加"
+        return tr_later("エフェクトを追加")
 
     def apply(self, project: Project) -> Project:
         """縁取りの層には固定の項目を積めない（層の列は固定の欄を持たない）
@@ -391,7 +392,7 @@ class RemoveEffect(Command):
 
     @property
     def label(self) -> str:
-        return "エフェクトを削除"
+        return tr_later("エフェクトを削除")
 
     def apply(self, project: Project) -> Project:
         def update(clip: Clip) -> Clip:
@@ -429,7 +430,7 @@ class MoveEffect(Command):
 
     @property
     def label(self) -> str:
-        return "エフェクトの順番を変更"
+        return tr_later("エフェクトの順番を変更")
 
     def apply(self, project: Project) -> Project:
         def update(clip: Clip) -> Clip:
@@ -468,7 +469,7 @@ class SetEffectEnabled(Command):
 
     @property
     def label(self) -> str:
-        return "エフェクトを有効化" if self.enabled else "エフェクトを無効化"
+        return tr_later("エフェクトを有効化") if self.enabled else tr_later("エフェクトを無効化")
 
     def apply(self, project: Project) -> Project:
         def update(clip: Clip) -> Clip:
@@ -490,7 +491,7 @@ class SetSource(Command):
 
     @property
     def label(self) -> str:
-        return "内容を変更"
+        return tr_later("内容を変更")
 
     def apply(self, project: Project) -> Project:
         return _update_clip(project, self.clip_id, lambda clip: replace(clip, source=self.source))
@@ -523,7 +524,7 @@ class SetClipProperty(Command):
 
     @property
     def label(self) -> str:
-        return f"クリップの {self.name} を変更"
+        return fill_later("クリップの {name} を変更", name=self.name)
 
     def apply(self, project: Project) -> Project:
         if self.name not in self.ALLOWED:

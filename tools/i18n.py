@@ -7,7 +7,8 @@ r"""言語の表の道具 文言の取り出しと、訳の抜けと古さの検
     .venv\Scripts\python.exe tools\i18n.py template fr --name Français --out fr.json
     .venv\Scripts\python.exe tools\i18n.py template en --missing --files "ui/timeline*" --out t.json
 
-文言の元はコードの ``tr("...")`` と ``tr_later("...")`` の 1 つ目の引数（日本語の元の文）
+文言の元はコードの ``tr("...")``・``tr_later("...")``・``fill_later("...")`` の
+1 つ目の引数（日本語の元の文）
 コードを読んで集めるので、元の表をリポジトリに置かない 置くと、画面のまとまりごとに同時に
 文言を足す人が同じファイルを奪い合い、合わせるたびに食い違う
 
@@ -64,6 +65,9 @@ LOCALES = PACKAGE / "locales"
 #: 訳す文言を受け取る関数の名前
 TRANSLATE = "tr"
 MARK = "tr_later"
+#: 埋め込みを済ませた日本語を返し、出す所で訳す（取り消しの名前など） 埋め込みの名前は tr と
+#: 同じく渡した名前と合わせて見る モジュールの頭で呼んでも訳さないので、頭で呼んでもよい
+FILL = "fill_later"
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,7 +142,7 @@ class _Collector(ast.NodeVisitor):
 
     def visit_Call(self, node: ast.Call) -> None:
         name = node.func.id if isinstance(node.func, ast.Name) else None
-        if name in (TRANSLATE, MARK):
+        if name in (TRANSLATE, MARK, FILL):
             self._call(node, name)
         self.generic_visit(node)
 
@@ -160,8 +164,8 @@ class _Collector(ast.NodeVisitor):
             self._problem(node, f"{name} に f 文字列を渡している 埋め込みは名前で渡す")
             return
         if not (isinstance(first, ast.Constant) and isinstance(first.value, str)):
-            if name == MARK:
-                self._problem(node, "tr_later には文字をそのまま書く（道具が読めない）")
+            if name in (MARK, FILL):
+                self._problem(node, f"{name} には文字をそのまま書く（道具が読めない）")
             # tr(変数) は、tr_later で印を付けた定数を出す所 文言は印の側で集める
             return
         text = first.value
@@ -184,7 +188,8 @@ class _Collector(ast.NodeVisitor):
                 f"埋め込み {sorted(wanted)} と渡した名前"
                 f" {sorted(str(g) for g in given)} が合わない",
             )
-        elif not node.keywords and wanted:
+        elif not node.keywords and wanted and name != FILL:
+            # fill_later は値を渡さないと形だけを覚える（モジュールの頭で使う） 誤りではない
             self._problem(
                 node,
                 f"埋め込み {sorted(wanted)} があるのに値を渡していない"

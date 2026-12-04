@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable, Mapping
 
+from sashimono.core.i18n import tr_later
 from sashimono.core.model import (
     LEGACY_BORDER_COLOR,
     LEGACY_BORDER_WIDTH,
@@ -73,7 +74,7 @@ def _stroke_placed_after() -> dict[str, str]:
 #: 項目は末尾に足す（前の版の層の値の並びを動かさない） 項目を持たない層は単色で描く
 STROKE = SourceDefinition(
     kind="stroke",
-    label="縁取り",
+    label=tr_later("縁取り"),
     parameters=(
         TrackSpec("width", "太さ", 0, 256, 4, step=1, unit="px"),
         ColorSpec("color", "色", (0.0, 0.0, 0.0, 1.0)),

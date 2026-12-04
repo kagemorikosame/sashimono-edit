@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+from sashimono.core.i18n import tr_later
 from sashimono.effects.builtin import PRELUDE
 from sashimono.effects.definition import EffectDefinition, registry
 from sashimono.effects.spec import IMAGE_FILTER, CheckSpec, ColorSpec, FileSpec, TrackSpec
@@ -319,8 +320,8 @@ def register_grading_effects() -> None:
     definitions = (
         EffectDefinition(
             kind="color_grade",
-            label="拡張色調補正",
-            category="色",
+            label=tr_later("拡張色調補正"),
+            category=tr_later("色"),
             keeps_content=True,
             parameters=(
                 TrackSpec("luma_gain", "明るさのゲイン", -100, 100, 0, unit="%"),
@@ -350,8 +351,8 @@ def register_grading_effects() -> None:
         ),
         EffectDefinition(
             kind="gradient_map",
-            label="グラデーションマップ",
-            category="色",
+            label=tr_later("グラデーションマップ"),
+            category=tr_later("色"),
             keeps_content=True,
             parameters=(
                 TrackSpec("strength", "強さ", 0, 100, 100, unit="%"),
@@ -365,8 +366,8 @@ def register_grading_effects() -> None:
         ),
         EffectDefinition(
             kind="color_range_shift",
-            label="特定色域変換",
-            category="色",
+            label=tr_later("特定色域変換"),
+            category=tr_later("色"),
             keeps_content=True,
             parameters=(
                 # 透明度は持たない 色の近さを測るのにも塗り替えるのにも使わないので、
@@ -381,8 +382,8 @@ def register_grading_effects() -> None:
         ),
         EffectDefinition(
             kind="flash",
-            label="閃光",
-            category="装飾",
+            label=tr_later("閃光"),
+            category=tr_later("装飾"),
             parameters=(
                 TrackSpec("strength", "強さ", 0, 400, 100, unit="%"),
                 # AviUtl の X と Y は置いていない 光が動くのではなく画面いっぱいの

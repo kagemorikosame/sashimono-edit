@@ -33,6 +33,7 @@ from dataclasses import dataclass, field, replace
 from sashimono.core.commands.base import Command
 from sashimono.core.commands.edit import SetLayerMode
 from sashimono.core.commands.fixed import VOLUME_EFFECT_KIND, fixed_slot, loose_slot
+from sashimono.core.i18n import tr_later
 from sashimono.core.model import (
     AnimatedValue,
     Clip,
@@ -90,8 +91,10 @@ class ConvertLayers(Command):
 
     @property
     def label(self) -> str:
-        name = "混合" if self.layer_mode == LayerMode.MIXED else "映像と音声に分ける"
-        return f"トラックを変換: {name}"
+        # 方式の名前を埋めずに文ごと分ける 埋めると、出す所で訳すときに名前の側が日本語で残る
+        if self.layer_mode == LayerMode.MIXED:
+            return tr_later("トラックを変換: 混合")
+        return tr_later("トラックを変換: 映像と音声に分ける")
 
     def apply(self, project: Project) -> Project:
         return convert_layers(project, self.layer_mode, self.sound_kinds).project

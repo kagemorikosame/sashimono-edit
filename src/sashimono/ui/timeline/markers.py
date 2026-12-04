@@ -17,16 +17,18 @@ from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, Q
 from PySide6.QtWidgets import QInputDialog, QMenu, QWidget
 
 from sashimono.core.commands import AddMarkers, Command, RemoveMarkers, UpdateMarker
+from sashimono.core.i18n import tr, tr_later
 from sashimono.core.model import Marker, Timeline
 from sashimono.ui.theme import Colors, Metrics
 from sashimono.ui.timeline.layout import TimelineLayout
 
 __all__ = ["DELETE_TEXT", "PLACE_TEXT", "RENAME_TEXT", "MarkerEditor"]
 
-#: 右クリックに出す名前 テストもこの名前で探す
-PLACE_TEXT = "ここにマーカーを置く"
-RENAME_TEXT = "マーカーの名前を変更…"
-DELETE_TEXT = "マーカーを削除"
+#: 右クリックに出す名前 テストもこの名前で探す 出す所で tr を通すので、英語の画面の
+#: テストは tr(PLACE_TEXT) で探す
+PLACE_TEXT = tr_later("ここにマーカーを置く")
+RENAME_TEXT = tr_later("マーカーの名前を変更…")
+DELETE_TEXT = tr_later("マーカーを削除")
 
 #: 旗（下向きの三角）の幅の半分と高さ（画素） 目盛りの字の上の余白に収まる大きさ
 _FLAG_HALF = 5
@@ -117,25 +119,29 @@ class MarkerEditor:
         marker = self.marker_near(layout, timeline, position.x())
         if marker is None:
             frame = max(0, round(layout.x_to_frame(position.x())))
-            place = menu.addAction(PLACE_TEXT)
+            place = menu.addAction(tr(PLACE_TEXT))
             place.triggered.connect(lambda _checked=False: self.place(frame))
             return
-        rename = menu.addAction(RENAME_TEXT)
+        rename = menu.addAction(tr(RENAME_TEXT))
         rename.triggered.connect(lambda _checked=False: self.ask_rename(marker))
-        delete = menu.addAction(DELETE_TEXT)
+        delete = menu.addAction(tr(DELETE_TEXT))
         delete.triggered.connect(lambda _checked=False: self.delete(marker))
 
     def place(self, frame: int) -> None:
-        self._request([AddMarkers((Marker(frame),))], "マーカーを置く")
+        self._request([AddMarkers((Marker(frame),))], tr_later("マーカーを置く"))
 
     def delete(self, marker: Marker) -> None:
-        self._request([RemoveMarkers((marker.frame,))], "マーカーを削除")
+        self._request([RemoveMarkers((marker.frame,))], tr_later("マーカーを削除"))
 
     def ask_rename(self, marker: Marker) -> None:
         name, accepted = QInputDialog.getText(
-            self._parent, "マーカーの名前", "名前（チャプターの見出しになる）", text=marker.label
+            self._parent,
+            tr("マーカーの名前"),
+            tr("名前（チャプターの見出しになる）"),
+            text=marker.label,
         )
         if accepted and name.strip() != marker.label:
             self._request(
-                [UpdateMarker(marker.frame, replace(marker, label=name))], "マーカーの名前を変更"
+                [UpdateMarker(marker.frame, replace(marker, label=name))],
+                tr_later("マーカーの名前を変更"),
             )

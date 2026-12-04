@@ -32,6 +32,7 @@ from sashimono.core.commands import (
     SetParam,
 )
 from sashimono.core.commands.volume import clip_volume, fixed_volume, volume_command
+from sashimono.core.i18n import fill_later, tr, tr_later
 from sashimono.core.model import (
     AnimatedValue,
     Clip,
@@ -80,9 +81,9 @@ _BOTTOM_GAP = 2 * KEYFRAME_SIZE + 5
 #: 線の種類を貯めるクリップの数の上限 超えたら全部捨てて貯め直す
 _SHAPES_LIMIT = 8192
 
-#: 右クリックに出す名前 試験もこの名前で探す
-SHOW_OPACITY_TEXT = "線に不透明度を出す"
-SHOW_VOLUME_TEXT = "線に音量を出す"
+#: 右クリックに出す名前 試験もこの名前で探す 出す所で tr を通す
+SHOW_OPACITY_TEXT = tr_later("線に不透明度を出す")
+SHOW_VOLUME_TEXT = tr_later("線に音量を出す")
 
 
 class ValueKind(Enum):
@@ -93,7 +94,8 @@ class ValueKind(Enum):
 
     @property
     def title(self) -> str:
-        return "不透明度" if self is ValueKind.OPACITY else "音量"
+        # 取り消しの名前にも使うので日本語のまま返し、画面の札に出す所でだけ tr を通す
+        return tr_later("不透明度") if self is ValueKind.OPACITY else tr_later("音量")
 
     @property
     def maximum(self) -> float:
@@ -310,7 +312,7 @@ class ValueLineEditor:
             (ValueKind.OPACITY, SHOW_OPACITY_TEXT),
             (ValueKind.VOLUME, SHOW_VOLUME_TEXT),
         ):
-            action = menu.addAction(text)
+            action = menu.addAction(tr(text))
             if action is None:  # pragma: no cover - Qt が None を返すのは異常系のみ
                 continue
             action.setCheckable(True)
@@ -384,7 +386,7 @@ class ValueLineEditor:
             painter.drawEllipse(centre, radius, radius)
         drag = self._drag
         if drag is not None and drag.clip_id == clip.id and drag.at is not None:
-            _draw_tag(painter, rect, drag.at, f"{kind.title} {kind.percent(drag.shown):.0f}%")
+            _draw_tag(painter, rect, drag.at, f"{tr(kind.title)} {kind.percent(drag.shown):.0f}%")
         painter.restore()
 
     def paint_many(
@@ -591,7 +593,10 @@ class ValueLineEditor:
         # 打つと形が変わる 左の点の出方まで直した値を丸ごと入れる
         added = value.with_keyframe_at(frame)
         if added != value:
-            self._request([_set_value(clip, kind, added)], f"{kind.title}にキーフレーム")
+            self._request(
+                [_set_value(clip, kind, added)],
+                fill_later("{label}にキーフレーム", label=kind.title),
+            )
 
     def move(self, layout: TimelineLayout, position: QPoint) -> None:
         drag = self._drag
@@ -655,8 +660,14 @@ class ValueLineEditor:
         # 当てると、動かした量が 2 重に掛かる
         self._show(drag.base)
         if drag.command is not None:
-            done = "のキーフレームを移動" if drag.key is not None else "を変更"
-            self._request([drag.command], f"{drag.kind.title}{done}")
+            # 後ろに付ける文字を埋めずに文ごと分ける 埋めると、出す所で訳すときに付けた側が
+            # 日本語で残る
+            label = (
+                fill_later("{label}のキーフレームを移動", label=drag.kind.title)
+                if drag.key is not None
+                else fill_later("{label}を変更", label=drag.kind.title)
+            )
+            self._request([drag.command], label)
 
     def remove_at(
         self, project: Project, layout: TimelineLayout, width: int, clip: Clip, position: QPoint
@@ -668,7 +679,10 @@ class ValueLineEditor:
         path = _path(clip, found[1])
         if path is None:
             return False
-        self._request([RemoveKeyframe(path, found[3])], f"{found[1].title}のキーフレームを削除")
+        self._request(
+            [RemoveKeyframe(path, found[3])],
+            fill_later("{label}のキーフレームを削除", label=found[1].title),
+        )
         return True
 
 
