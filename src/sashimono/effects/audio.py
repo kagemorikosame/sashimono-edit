@@ -21,6 +21,7 @@ from functools import lru_cache
 import numpy as np
 
 from sashimono.core.commands.fixed import LIMITER_EFFECT_KIND
+from sashimono.core.i18n import tr_later
 from sashimono.effects.definition import EffectDefinition, registry
 from sashimono.effects.denoise import (
     DEFAULT_REDUCTION_DB,
@@ -319,8 +320,8 @@ def register_audio_effects() -> None:
     definitions = (
         EffectDefinition(
             kind="audio_volume",
-            label="音量調整",
-            category="音",
+            label=tr_later("音量調整"),
+            category=tr_later("音"),
             parameters=(
                 TrackSpec("volume", "音量", 0, 400, 100, unit="%"),
                 TrackSpec("pan", "左右", -100, 100, 0, unit="%"),
@@ -329,8 +330,8 @@ def register_audio_effects() -> None:
         ),
         EffectDefinition(
             kind="audio_fade",
-            label="音量フェード",
-            category="音",
+            label=tr_later("音量フェード"),
+            category=tr_later("音"),
             parameters=(
                 TrackSpec("fade_in", "イン", 0, 60, 0, unit="秒"),
                 TrackSpec("fade_out", "アウト", 0, 60, 0, unit="秒"),
@@ -339,16 +340,16 @@ def register_audio_effects() -> None:
         ),
         EffectDefinition(
             kind="audio_monaural",
-            label="モノラル化",
-            category="音",
+            label=tr_later("モノラル化"),
+            category=tr_later("音"),
             parameters=(TrackSpec("ratio", "比率", 0, 100, 0, unit="%"),),
             audio_process=_monaural,
         ),
         # ここから下は AviUtl2 に無い物（利用者の要望） 値は塊の頭の値で 1 塊ぶん掛ける
         EffectDefinition(
             kind="audio_reverb",
-            label="リバーブ",
-            category="音",
+            label=tr_later("リバーブ"),
+            category=tr_later("音"),
             parameters=(
                 TrackSpec("decay", "残響の長さ", 0.1, 5, 1.5, step=0.1, unit="秒"),
                 TrackSpec("mix", "残響の量", 0, 100, 30, unit="%"),
@@ -358,8 +359,8 @@ def register_audio_effects() -> None:
         ),
         EffectDefinition(
             kind="audio_delay",
-            label="ディレイ",
-            category="音",
+            label=tr_later("ディレイ"),
+            category=tr_later("音"),
             parameters=(
                 TrackSpec("time", "間隔", 1, 2000, 250, step=1, unit="ミリ秒"),
                 TrackSpec("feedback", "繰り返し", 0, 90, 40, unit="%"),
@@ -370,8 +371,8 @@ def register_audio_effects() -> None:
         ),
         EffectDefinition(
             kind="audio_pitch",
-            label="音程の調整",
-            category="音",
+            label=tr_later("音程の調整"),
+            category=tr_later("音"),
             parameters=(TrackSpec("semitones", "音程", -24, 24, 0, step=0.1, unit="半音"),),
             audio_process=_pitch,
             audio_history=lambda _values: PITCH_WINDOW_SECONDS,
@@ -379,8 +380,8 @@ def register_audio_effects() -> None:
         # #336 一定に鳴り続ける雑音を下げる AI の reduce_noise もこれを積む
         EffectDefinition(
             kind=DENOISE_KIND,
-            label="ノイズ除去",
-            category="音",
+            label=tr_later("ノイズ除去"),
+            category=tr_later("音"),
             parameters=(
                 TrackSpec(
                     "reduction",
@@ -405,8 +406,8 @@ def register_audio_effects() -> None:
         # #414 音の山を上限で抑える 音量と音量フェードの後（一番最後）に積む（AddEffect が決める）
         EffectDefinition(
             kind=LIMITER_KIND,
-            label="リミッター",
-            category="音",
+            label=tr_later("リミッター"),
+            category=tr_later("音"),
             parameters=(
                 TrackSpec(
                     "ceiling", "上限", *CEILING_DB_RANGE, DEFAULT_CEILING_DB, step=0.1, unit="dB"

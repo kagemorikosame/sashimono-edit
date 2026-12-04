@@ -36,6 +36,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Protocol
 
+from sashimono.core.i18n import tr_later
 from sashimono.core.model import Effect, MediaId, Project
 from sashimono.effects import registry
 from sashimono.effects.sources import source_registry
@@ -83,7 +84,7 @@ __all__ = [
 ]
 
 #: 送り先 確かめの窓と設定画面に出す
-DESTINATION = "Anthropic（Claude Code を通して Claude のモデルへ）"
+DESTINATION = tr_later("Anthropic（Claude Code を通して Claude のモデルへ）")
 
 
 class Outbound(StrEnum):
@@ -120,35 +121,45 @@ class Outbound(StrEnum):
 
 
 _LABELS: dict[Outbound, str] = {
-    Outbound.CONVERSATION: "指示と答え",
-    Outbound.PROJECT: "編集の構成",
-    Outbound.APP_SETTINGS: "アプリの設定",
-    Outbound.FILES: "素材の名前と場所",
-    Outbound.TEXT: "字幕と文字",
-    Outbound.FRAMES: "映像の絵",
+    Outbound.CONVERSATION: tr_later("指示と答え"),
+    Outbound.PROJECT: tr_later("編集の構成"),
+    Outbound.APP_SETTINGS: tr_later("アプリの設定"),
+    Outbound.FILES: tr_later("素材の名前と場所"),
+    Outbound.TEXT: tr_later("字幕と文字"),
+    Outbound.FRAMES: tr_later("映像の絵"),
 }
 
 _DETAILS: dict[Outbound, str] = {
-    Outbound.CONVERSATION: "AI の欄に書いた指示と、AI の質問への答え",
+    Outbound.CONVERSATION: tr_later("AI の欄に書いた指示と、AI の質問への答え"),
     Outbound.PROJECT: (
-        "解像度・長さ・トラック・クリップの位置と長さ・エフェクトの種類と値・シーン・操作の履歴・"
-        "画面の表示（見えている範囲・再生・選んでいる物・進み具合）"
+        tr_later(
+            "解像度・長さ・トラック・クリップの位置と長さ・エフェクトの種類と値・シーン・操作の履歴・"
+            "画面の表示（見えている範囲・再生・選んでいる物・進み具合）"
+        )
     ),
     Outbound.APP_SETTINGS: (
-        "本人の好み・ショートカット・画面配置・版・更新の様子・保存したプリセットとエイリアスと"
-        "テンプレートの棚の名前・互換性レポートの記録"
+        tr_later(
+            "本人の好み・ショートカット・画面配置・版・更新の様子・保存したプリセットとエイリアスと"
+            "テンプレートの棚の名前・互換性レポートの記録"
+        )
     ),
     Outbound.FILES: (
-        "素材のファイル名と置き場のパス（ユーザー名を含むことがある）、作品と書き出しの場所、"
-        "テンプレートの棚のフォルダの名前、エフェクトが読む画像とスクリプトの置き場の場所"
-        " 断ると伏せ字にして送る"
+        tr_later(
+            "素材のファイル名と置き場のパス（ユーザー名を含むことがある）、作品と書き出しの場所、"
+            "テンプレートの棚のフォルダの名前、エフェクトが読む画像とスクリプトの置き場の場所"
+            " 断ると伏せ字にして送る"
+        )
     ),
     Outbound.TEXT: (
-        "字幕起こしの結果の文と、テキストのクリップの文、目印の名前、作品の編集の方針の文、"
-        "画面の中から読み取った文字（テロップ・看板・資料 手元の OCR で読み、絵は送らない）"
-        " 取り消しと操作の履歴とクリップの値では、入った文を伏せ字にして送る"
+        tr_later(
+            "字幕起こしの結果の文と、テキストのクリップの文、目印の名前、作品の編集の方針の文、"
+            "画面の中から読み取った文字（テロップ・看板・資料 手元の OCR で読み、絵は送らない）"
+            " 取り消しと操作の履歴とクリップの値では、入った文を伏せ字にして送る"
+        )
     ),
-    Outbound.FRAMES: "プレビューを描いた画像（指定したコマの絵 映っている人や画面もそのまま）",
+    Outbound.FRAMES: tr_later(
+        "プレビューを描いた画像（指定したコマの絵 映っている人や画面もそのまま）"
+    ),
 }
 
 #: 送る前に同意を取る物 確かめの窓と設定画面はこの順に並べる
@@ -169,10 +180,10 @@ class SendChoice(StrEnum):
     @property
     def label(self) -> str:
         if self is SendChoice.ASK:
-            return "送る前に尋ねる"
+            return tr_later("送る前に尋ねる")
         if self is SendChoice.ALLOW:
-            return "尋ねずに送る"
-        return "送らない"
+            return tr_later("尋ねずに送る")
+        return tr_later("送らない")
 
 
 class SendAnswer(StrEnum):

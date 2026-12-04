@@ -15,6 +15,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QThread, Signal
 
 from sashimono.ai.host import ToolError
+from sashimono.core.i18n import tr
 from sashimono.engine.package.archive import Cancelled, PackageError
 
 __all__ = ["PACKAGE_RUNNING", "PackageJob", "Work"]
@@ -55,7 +56,7 @@ class _Worker(QObject):
             return
         except Exception as exc:
             # 素材の中の思わぬ形で落ちても、窓ごと落とさず人と AI へ伝える
-            self.failed.emit(f"パッケージの処理に失敗しました: {exc}")
+            self.failed.emit(tr("パッケージの処理に失敗しました: {error}", error=exc))
             return
         self.finished.emit(result)
 
@@ -142,7 +143,7 @@ class PackageJob(QObject):
         if self._worker is None or not self.running:
             return False
         self._worker.cancel()
-        self._message = "止めています"
+        self._message = tr("止めています")
         self.changed.emit()
         return True
 
@@ -160,8 +161,9 @@ class PackageJob(QObject):
 
     def progress_text(self) -> tuple[str, float]:
         """ステータスバーへ出す文と進み具合"""
-        verb = "持ち出し用に書き出し中" if self._kind == "export" else "パッケージを展開中"
-        return f"{verb}: {self._text}" if self._text else verb, self._progress
+        verb = tr("持ち出し用に書き出し中") if self._kind == "export" else tr("パッケージを展開中")
+        text = tr("{action}: {step}", action=verb, step=self._text) if self._text else verb
+        return text, self._progress
 
     def remember(self, *names: str) -> None:
         """様子（:meth:`status` の message）に載せる名前を覚える 作品を開き直しても消さない"""
@@ -202,7 +204,7 @@ class PackageJob(QObject):
     def _on_finished(self, result: object) -> None:
         """書き終えた・開き終えた"""
         self.result = result
-        self._finish("done", "終わりました", result)
+        self._finish("done", tr("終わりました"), result)
 
     def _on_failed(self, message: str) -> None:
         """失敗した"""
@@ -210,7 +212,7 @@ class PackageJob(QObject):
 
     def _on_cancelled(self) -> None:
         """止めた"""
-        self._finish("cancelled", "止めました 書き出し先と開いている作品は前のままです", None)
+        self._finish("cancelled", tr("止めました 書き出し先と開いている作品は前のままです"), None)
 
     def _finish(self, state: str, message: str, result: object) -> None:
         """終わりの扱いをまとめる"""

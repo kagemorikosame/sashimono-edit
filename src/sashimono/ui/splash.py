@@ -29,6 +29,7 @@ from PySide6.QtWidgets import QApplication, QSplashScreen
 
 from sashimono import __version__
 from sashimono.core import userdirs
+from sashimono.core.i18n import SOURCE_LANGUAGE, language_value, tr, tr_later
 from sashimono.resources import LOGO_FILE, path_to
 from sashimono.ui.theme import THEME_DARK, THEME_MODES, Colors
 
@@ -50,11 +51,12 @@ __all__ = [
 SPLASH_MOTION_DEFAULT = True
 
 #: 動きを切ったときと、最初の段に入る前に出す文字
-STILL_MESSAGE = "起動しています"
+#: 印だけを付け、出す所で訳す 起動の頭で読まれるので、ここで訳すと言語を決める前の日本語で固まる
+STILL_MESSAGE = tr_later("起動しています")
 #: 段ごとの文字 動きが入のときだけ切り替える
-STEP_PARTS = "編集画面の部品を読んでいます"
-STEP_PROJECT = "作品を開いています"
-STEP_WINDOW = "編集画面を組み立てています"
+STEP_PARTS = tr_later("編集画面の部品を読んでいます")
+STEP_PROJECT = tr_later("作品を開いています")
+STEP_WINDOW = tr_later("編集画面を組み立てています")
 
 #: 起動画面の大きさ（論理の画素） 1280x720 の画面でも邪魔にならず、版の文字が読める大きさ
 _SIZE = QSize(440, 260)
@@ -68,10 +70,12 @@ class SplashChoices:
 
     theme: str = THEME_DARK
     motion: bool = SPLASH_MOTION_DEFAULT
+    #: 表示の言語（#577） 起動画面の文言から訳せるよう、設定の読み手より先に読む
+    language: str = SOURCE_LANGUAGE
 
 
 def splash_choices(path: Path | None = None) -> SplashChoices:
-    """設定のファイルからテーマと「起動画面の動き」だけを直に読む
+    """設定のファイルからテーマと「起動画面の動き」と表示の言語だけを直に読む
 
     設定の読み手（``ui.workspace.PreferenceStore``）は編集画面の部品を読むので、起動画面より
     前には使えない 先にテーマだけ読んで明暗を合わせる 暗い地の起動画面から明るい編集画面へ
@@ -94,6 +98,7 @@ def splash_choices(path: Path | None = None) -> SplashChoices:
     return SplashChoices(
         theme=theme if isinstance(theme, str) and theme in THEME_MODES else plain.theme,
         motion=motion if isinstance(motion, bool) else plain.motion,
+        language=language_value(data.get("language"), plain.language),
     )
 
 
@@ -142,7 +147,9 @@ def splash_picture(ratio: float = 1.0) -> QPixmap:
         painter.setFont(small)
         painter.setPen(Colors.TEXT_MUTED)
         painter.drawText(
-            QRectF(0, 180, _SIZE.width(), 20), Qt.AlignmentFlag.AlignCenter, f"版 {__version__}"
+            QRectF(0, 180, _SIZE.width(), 20),
+            Qt.AlignmentFlag.AlignCenter,
+            tr("版 {version}", version=__version__),
         )
     finally:
         painter.end()
@@ -164,7 +171,7 @@ class StartupSplash(QSplashScreen):
         self.motion = motion
         self._steps = max(1, steps)
         self._done = 0
-        self._say(STILL_MESSAGE)
+        self._say(tr(STILL_MESSAGE))
 
     def step(self, message: str) -> None:
         """次の段へ進んだことを出す 動きが切なら何も変えない
@@ -175,7 +182,14 @@ class StartupSplash(QSplashScreen):
         if not self.motion:
             return
         self._done = min(self._done + 1, self._steps)
-        self._say(f"{message}（{self._done}/{self._steps}）")
+        self._say(
+            tr(
+                "{message}（{done}/{steps}）",
+                message=tr(message),
+                done=self._done,
+                steps=self._steps,
+            )
+        )
         QApplication.processEvents()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802 - Qt の命名規約

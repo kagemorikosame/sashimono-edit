@@ -3,6 +3,11 @@
 Wiki の手順書「外の AI から操作する」の下書き（#561） 版を出すときに Wiki へ写す
 写真は `tools/shots.py --only external-connect external-settings external-status` で撮り直せる（見本の場所と名乗りで撮る）
 
+<!-- 動く様子の GIF の置き場（#573） 撮るまでは何も出さない（壊れた絵や空の枠を見せない）
+     撮ったら README と同じ docs/demo-external-ai.gif を、この注釈の代わりに 1 行で載せる
+     代わりの文は「Claude Code から指示して、Sashimono の画面で承認するまで」
+     Wiki へ写すときは raw.githubusercontent.com の main の場所に書き換える -->
+
 Claude Code や Codex などの、この PC で動かしている AI（ここでは「外の AI」と呼ぶ）から、起動中の
 Sashimono Edit で開いている作品を読み、取り消せる編集をしてもらえる アプリの中の AI アシスタント
 （Claude）とは別の物で、外の AI の契約と使う量はその AI の会社のもの

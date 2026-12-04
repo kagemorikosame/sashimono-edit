@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from sashimono.core.i18n import tr
 from sashimono.core.io import RecoveryEntry
 
 __all__ = ["RecoveryDialog"]
@@ -30,30 +31,40 @@ class RecoveryDialog(QDialog):
 
     def __init__(self, entries: list[RecoveryEntry], parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("作業の復元")
+        self.setWindowTitle(tr("作業の復元"))
         self.resize(560, 300)
         self._entries = entries
         self.choice: tuple[Literal["restore", "discard"], RecoveryEntry] | None = None
 
         message = QLabel(
-            "前回、保存しないまま終了した作業があります 復元すると、最後に自動退避した"
-            "時点まで戻ります",
+            tr(
+                "前回、保存しないまま終了した作業があります 復元すると、最後に自動退避した"
+                "時点まで戻ります"
+            ),
             self,
         )
         message.setWordWrap(True)
 
         self._list = QListWidget(self)
         for entry in entries:
-            where = str(entry.source) if entry.source is not None else "一度も保存していない"
-            self._list.addItem(f"{entry.name}　{entry.saved_at:%m/%d %H:%M} 退避\n　{where}")
+            where = str(entry.source) if entry.source is not None else tr("一度も保存していない")
+            # 日時の書式の指定も表に載せる 月と日の並びは言語で違うので、訳す側で並べ替えられる
+            self._list.addItem(
+                tr(
+                    "{name}　{saved:%m/%d %H:%M} 退避\n　{where}",
+                    name=entry.name,
+                    saved=entry.saved_at,
+                    where=where,
+                )
+            )
         self._list.setCurrentRow(0)
 
-        restore = QPushButton("復元する", self)
+        restore = QPushButton(tr("復元する"), self)
         restore.setDefault(True)
         restore.clicked.connect(lambda: self._choose("restore"))
-        drop = QPushButton("破棄する…", self)
+        drop = QPushButton(tr("破棄する…"), self)
         drop.clicked.connect(lambda: self._choose("discard"))
-        later = QPushButton("あとで決める", self)
+        later = QPushButton(tr("あとで決める"), self)
         later.clicked.connect(self.reject)
 
         buttons = QHBoxLayout()
@@ -75,8 +86,8 @@ class RecoveryDialog(QDialog):
         if action == "discard":
             answer = QMessageBox.question(
                 self,
-                "破棄の確認",
-                f"「{entry.name}」の退避を捨てます 元に戻せません",
+                tr("破棄の確認"),
+                tr("「{name}」の退避を捨てます 元に戻せません", name=entry.name),
                 QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
                 QMessageBox.StandardButton.Cancel,
             )

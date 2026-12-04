@@ -15,6 +15,7 @@ from dataclasses import dataclass, replace
 
 from sashimono.core.commands.base import Command
 from sashimono.core.commands.effects import _update_clip, stroke_of, with_stroke
+from sashimono.core.i18n import tr_later
 from sashimono.core.model import (
     LEGACY_BORDER_WIDTH,
     MAX_STROKES,
@@ -76,7 +77,7 @@ class AdoptLegacyStroke(Command):
 
     @property
     def label(self) -> str:
-        return "縁取りを層にする"
+        return tr_later("縁取りを層にする")
 
     def apply(self, project: Project) -> Project:
         def update(clip: Clip) -> Clip:
@@ -99,7 +100,7 @@ class AddStroke(Command):
 
     @property
     def label(self) -> str:
-        return "縁取りを追加"
+        return tr_later("縁取りを追加")
 
     def apply(self, project: Project) -> Project:
         def update(clip: Clip) -> Clip:
@@ -127,7 +128,7 @@ class RemoveStroke(Command):
 
     @property
     def label(self) -> str:
-        return "縁取りを削除"
+        return tr_later("縁取りを削除")
 
     def apply(self, project: Project) -> Project:
         def update(clip: Clip) -> Clip:
@@ -149,7 +150,7 @@ class MoveStroke(Command):
 
     @property
     def label(self) -> str:
-        return "縁取りの順番を変更"
+        return tr_later("縁取りの順番を変更")
 
     def apply(self, project: Project) -> Project:
         def update(clip: Clip) -> Clip:
@@ -172,7 +173,7 @@ class SetStrokeEnabled(Command):
 
     @property
     def label(self) -> str:
-        return "縁取りを有効化" if self.enabled else "縁取りを無効化"
+        return tr_later("縁取りを有効化") if self.enabled else tr_later("縁取りを無効化")
 
     def apply(self, project: Project) -> Project:
         def update(clip: Clip) -> Clip:

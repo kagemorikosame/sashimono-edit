@@ -117,9 +117,11 @@ pip の後に次の所から落とし、決めた sha256 と大きさで照ら�
 
 ## ソースの入手先
 
-**GPL と LGPL の部品の対応するソースは、zip と同じ GitHub Release に添付します**
-（https://github.com/kagemorikosame/sashimono-edit/releases の、同じ版の Release に添付したソースと
-`sources-manifest.json`） 上流の置き場が消えても、配った版のソースを渡せるようにするためです
+**GPL と LGPL の部品の対応するソースは、版ごとのソースの GitHub Release に添付します**
+（https://github.com/kagemorikosame/sashimono-edit/releases の `sources-<版>` の Release 例えば 0.2.9 の
+zip なら https://github.com/kagemorikosame/sashimono-edit/releases/tag/sources-0.2.9 に添付したソースと
+`sources-manifest.json` 版の Release のノートの「ソース」からも辿れます） 0.2.8 までの版は、zip と同じ
+版の Release（`v<版>`）に添付してあります 上流の置き場が消えても、配った版のソースを渡せるようにするためです
 
 添付するのは次の物で、`tools/collect_sources.py` がリリースのたびに積んだのと同じ版を落とし、
 `sources-SHA256SUMS.txt` と `sources-manifest.json`（取得元・版・sha256）を一緒に書きます

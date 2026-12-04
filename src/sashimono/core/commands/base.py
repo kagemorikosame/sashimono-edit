@@ -21,7 +21,12 @@ class Command(ABC):
     @property
     @abstractmethod
     def label(self) -> str:
-        """履歴パネルに出す操作名"""
+        """履歴パネルに出す操作名
+
+        どの言語でも日本語で返す AI へ送る操作の履歴（get_history）と同じ値で、言語で変わると
+        AI の読みと人の画面が食い違う 画面に出す所で ``tr_filled`` を通して今の言語にするので、
+        埋め込みの無い名前は ``tr_later``、埋めて作る名前は ``fill_later`` で印を付ける（#579）
+        """
 
     @abstractmethod
     def apply(self, project: Project) -> Project:

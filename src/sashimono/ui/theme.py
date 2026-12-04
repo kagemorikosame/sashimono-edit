@@ -26,6 +26,7 @@ from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtWidgets import QApplication, QWidget
 
 from sashimono.core.commands.edit import DEFAULT_TRACK_HEIGHT, MAX_TRACK_HEIGHT, MIN_TRACK_HEIGHT
+from sashimono.core.i18n import tr_later
 from sashimono.resources import (
     MAGNET_ICONS,
     MAGNET_ICONS_LIGHT,
@@ -66,9 +67,9 @@ THEME_MODES = (THEME_DARK, THEME_LIGHT, THEME_SYSTEM)
 
 #: 設定画面に出す言葉 既定を先頭に置く
 THEME_CHOICES: tuple[tuple[str, str], ...] = (
-    (THEME_DARK, "暗い（既定）"),
-    (THEME_LIGHT, "明るい"),
-    (THEME_SYSTEM, "Windows の設定に合わせる"),
+    (THEME_DARK, tr_later("暗い（既定）")),
+    (THEME_LIGHT, tr_later("明るい")),
+    (THEME_SYSTEM, tr_later("Windows の設定に合わせる")),
 )
 
 

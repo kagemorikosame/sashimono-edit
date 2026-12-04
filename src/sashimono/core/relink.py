@@ -14,6 +14,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from sashimono.core.commands.base import Command
+from sashimono.core.i18n import fill_later, tr_later
 from sashimono.core.model import MediaId, MediaItem, Project
 
 __all__ = ["RelinkMedia", "missing_media", "moved_media", "siblings"]
@@ -131,9 +132,9 @@ class RelinkMedia(Command):
     @property
     def label(self) -> str:
         return (
-            "素材を付け替える"
+            tr_later("素材を付け替える")
             if len(self.changes) == 1
-            else f"素材を {len(self.changes)} 本付け替える"
+            else fill_later("素材を {count} 本付け替える", count=len(self.changes))
         )
 
     def apply(self, project: Project) -> Project:

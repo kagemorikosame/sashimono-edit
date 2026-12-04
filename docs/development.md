@@ -251,6 +251,76 @@ CI の機械は回ごとに速さが違う 「60 秒で終わるはず」と区�
 `src/sashimono/core/` は PySide6 を import しない CLI からもテストからも AI からも
 同じ API で動くことが、AI 連携とテスト容易性の前提になっている
 
+### 画面の文言は言語の表から引く（#570 #577 #578）
+
+画面に出る文言は `sashimono.core.i18n` の `tr` に通す 鍵は日本語の元の文そのもので、
+言語の表に無ければ日本語のまま出る コアにも置いてあるので、コア層・CLI からも同じ書き方で使う
+言語は起動の頭で 1 度だけ決め、変えたら再起動する（開いている窓を訳し直す作りは重く漏れやすい）
+
+```python
+from sashimono.core.i18n import tr, tr_later
+
+#: モジュールの頭の定数は印だけ（tr_later はそのまま返す）
+FILLS = ((FILL_BLACK, tr_later("黒（既定）")), (FILL_CHECKER, tr_later("市松模様")))
+
+def build(self) -> None:
+    self.setWindowTitle(tr("設定"))
+    for value, text in FILLS:
+        box.addItem(tr(text), value)  # 出す所で tr を通す
+    label.setText(tr("{count} 本のクリップ", count=len(clips)))
+```
+
+- **埋め込みは名前で渡す** `tr(f"{n} 本")` と書かない（埋めた後の文は表に無く、必ず日本語で出る）
+  `{}` や `{0}`、`{a.b}` は使わない 書式の指定（`{seconds:g}` `{size:.1f}`）は書いてよい
+  値を渡したときだけ埋める 渡さないときは波括弧も文字のまま出るので、`{{ }}` と書かない
+- **複数形は持たない** 日本語に無いので、元の文は 1 つ 英語の訳は `{count} clip(s)` や
+  `Clips: {count}` のように数に寄らない形にする
+- **モジュールの頭で `tr` を呼ばない** 言語を決める前に読まれたモジュールの文言が日本語で固まる
+  頭の定数は `tr_later` で印を付け、出す所で `tr(定数)` を通す 埋めて作る定数は、
+  埋める前の形を `tr_later` で持つ（`preferences_dialog.py` の `AUTO_QUALITY_TEMPLATE`）
+- 文を細切れにしない 英語では語順が変わる `tr("A") + name + tr("B")` ではなく
+  `tr("A{name}B", name=name)` にする 区切りの `・` `、` も `tr("・")` で英語の `, ` にできる
+- **訳さない物** 互換層で配布物の名前と照らす名前（AviUtl・YMM4 の効果や項目の名前）・
+  AI へ送る指示文と道具の説明・ログ・設定ファイルや台帳に書く値 表示名と値が同じ文字の所は、
+  値はそのまま持ち、出す所でだけ `tr` を通す
+- 言語の名前（設定の選択肢の「日本語」など）は訳さない 読めない言語を選んだ人が戻れなくなる
+- **値は日本語のまま持ち、出す所で訳す物**（取り消しの名前・AI へも返す断りの理由・素材の
+  HDR の呼び名・エフェクトの名前と分類など） 作る所で印を付け、出す所で `tr_filled` を通す
+  埋め込みの無い物は `tr_later("クリップを分割")`、埋めて作る物は
+  `fill_later("{count} 本を移動", count=n)`（埋めた日本語を返し、埋める前の形を覚える）
+  `fill_later` が返すのは形と値を運ぶ `Filled`（`str` の派生） `tr_filled` はその形の訳へ
+  値を埋める 埋めた値のうち `{label}` の名前の物はさらに訳す（「{label}を追加」に
+  エフェクトの名前を埋める所など） 本人が付けた名前（AviUtl のスクリプト名も）は `{name}` で埋め、訳さない
+  Qt の Signal で名前を渡すときは `Signal(list, object)` にする `str` で宣言すると文字だけに写されて形が落ちる
+  例外の理由は `tr_error(exc)` で出す（`str(exc)` も形を落とす）
+  文字から形を逆に照らすのは、別のプロセスから文字だけで届く文（書き出しの失敗など）だけ
+  モジュールの頭で `fill_later("…")`（値を渡さない形）で形を覚えさせ、投げる所で `.format` で埋める
+  付け足しの文字（「（詰める）」など）を後ろに足して作らない 足した側が訳されずに残るので、
+  文ごと分けて印を付ける
+
+本体の言語の表は `src/sashimono/locales/<言語>/*.json` 1 つの言語を画面のまとまりごとの
+ファイル（`settings.json` `menu.json` `timeline.json` など）に分けて置き、読むときに合わせる
+同時に別の画面を移す人が同じファイルを奪い合わないよう、まとまりごとに自分のファイルへ足す
+同じ文言が 2 つのファイルにあるときは、訳が同じなら構わない 違えば名前が先のファイルの訳を使い、
+道具（`tools\i18n.py check`）が食い違いとして落とす 形式は [言語パックの作り方](language-packs.md)
+
+```
+.venv\Scripts\python.exe tools\i18n.py check --list
+.venv\Scripts\python.exe tools\i18n.py template en --missing --files "ui/timeline*" --out .work\t.json
+```
+
+`check` は `verify.py` と CI にも入っている（段の名前は「言語の表」） `tr` に通した文言に、本体の
+どの言語も訳を持つかを数え、抜け・古い訳・食い違い・書き方の誤りがあれば落とす 数えるのは
+`tr` に通した文言だけなので、まだ移していない画面では落ちない CI の要約にも数を残す
+`template --missing` は訳の無い文言だけを雛形に書くので、訳を埋めてまとまりのファイルへ写す
+英語の画面に日本語が残っていないかは、`tests/ui/test_language_settings.py` のように
+窓の部品の文字を全部集めて見る
+
+置いた言語パックは `%APPDATA%\Sashimono\languages`（`core/i18n.py` の `pack_root`） 本体の同じ言語より
+先に引き、無い文言は本体の表で埋める Qt が自分で出す文言（確認のボタンなど）は `ui/translation.py` が
+同じ言語の `qtbase_<言語>` を読む 配る zip には `--collect-data sashimono.locales` で表を積み、
+自己診断の「言語の表」が表と Qt の訳を確かめる
+
 ### 変更は必ずコマンド経由
 
 UI の操作も AI の操作も同じ `Command` を発行し、同じ Undo スタックに載る
@@ -1886,6 +1956,7 @@ YMM4 との差が大きく縮み（83.7 → 66.6、13.2 → 2.6）、中を sRGB
 | 互換の写す段 | `map_object` `map_template` | 例外を出さない（読めない値は既定へ戻す） | `tests/compat/test_mapping_fuzz.py` |
 | プリセット・エイリアス | `PresetStore.load` `AliasStore.load` と `from_dict` | `ProjectFileError` | `tests/core/test_library_fuzz.py` |
 | AI の操作の場所 | `ai/safety.py` の `writable_path` `readable_output` `openable_project` | `ToolError` | `tests/ai/test_safety.py` の `TestHostilePlaces` |
+| 置いた言語パック | `core/i18n.py` の `read_pack`（`scan` は理由を付けて飛ばし、例外を出さない） | `PackError` | `tests/core/test_i18n.py` |
 
 - JSON を読む所は `ValueError` と `RecursionError` を受ける `JSONDecodeError` だけを受けると、
   UTF-8 でない並び・4300 桁を超える数・深すぎる入れ子が素の例外のまま漏れる
@@ -5835,21 +5906,59 @@ CPU での書き出しは libx264 を使う **zip は全体として GPL の条�
 
 GPL と LGPL の部品（FFmpeg・x264・x265・LAME・libiconv・Qt・PySide6）は、配る側が
 対応するソースを渡せる状態を保たなければならない 上流の置き場は消えたり移ったりするので、
-**zip と同じ GitHub Release に、積んだのと同じ版のソースを添付する**
+**版ごとのソースのリリース `sources-<版>`（例 `sources-0.2.9`）に、積んだのと同じ版のソースを添付する**
+
+0.2.8 までは zip と同じ版のリリース（`v<版>`）に並べていた 配る zip 1 つに tarball が 11 個並び、
+初めて来た人がどれを落とせばよいか分からず帰ってしまう恐れがあった（#571 0.2.4 以降、tarball の
+ダウンロードはどれも 0 回） 0.2.9 からは分ける
+
+- 版のリリースの Assets は、配る zip・部品の一覧（`.cdx.json`）・目録（`update.json`）・署名
+  （`update.json.sig`）だけ（`release.py` の `distributed_names`） ほかの物があれば 8 の段で、公開を
+  尋ねる前に止まる 公開した後の Assets は書き換えないので、下書きのうちに外す
+- ソースのリリースはプレリリースにする `latest` に選ばれず（自動更新の固定の URL は版のリリースを
+  指したまま）、一覧でも配る版より目立たない 名前に版を入れるので、配った zip とソースの組み合わせは
+  名前で分かる 本文には版のリリースと配る zip へ戻るリンクを書く
+- 版のリリースノートの雛形（`release.yml`）の「ソース」の節から 1 回のクリックで辿れる 名前は
+  `collect_sources.release_tag` と同じ（揃っているかは `tests/test_release_workflow.py` が見る）
+- **0.2.8 までの版のページは書き換えない** 公開済みの物の Assets を消すと、前の版のソースを探す人が困る
+  前の版のソースは、その版のリリース（`v<版>`）に残る
 
 リリースでは `tools/release.py`（下の「自動更新のリリース」）が、下書きから落とした zip を
-展開した物を数えてここを走らせ、下書きへ上げる 飛ばすのは、下書きの `sources-manifest.json` に
-載ったファイルが全部、同じ大きさと sha256 で下書きにあり、`sources-SHA256SUMS.txt` もあるときだけ
-欠けていれば足りない分だけ上げ直す 上げるときは本体を上げ終えてから、別の呼び出しで索引
-（`sources-manifest.json` と `sources-SHA256SUMS.txt`）を上げる 1 回で並べて上げると、途中で落ちた
-ときに索引だけが上がり、次に打ったときに揃ったと見て、ソースが欠けたまま公開まで進む
-手で行うときも、本体 → 索引の順に上げる
+展開した物を数えてここを走らせ、`sources-<版>` へ上げる リリースが無ければ、集め終えてから
+下書きのプレリリースで作る（出す commit を `--target` にし、タグは公開したときに GitHub が打つ）
+飛ばすのは、`sources-<版>` の `sources-manifest.json` に載ったファイルが全部、同じ大きさと sha256 で
+そこにあり、`sources-SHA256SUMS.txt` もあるときだけ 欠けていれば足りない分だけ上げ直す 上げるときは
+本体を上げ終えてから、別の呼び出しで索引（`sources-manifest.json` と `sources-SHA256SUMS.txt`）を上げる
+1 回で並べて上げると、途中で落ちたときに索引だけが上がり、次に打ったときに揃ったと見て、ソースが
+欠けたまま公開まで進む 公開は 8 の段で、版より先にソースのリリースを公開する（版のノートのリンクが
+公開した時から辿れる） 手で行うときも、本体 → 索引の順に上げ、ソース → 版の順に公開する
+
+- 索引に載った物が揃っていても、名前の組が展開した zip の部品から決まる物（`collect_sources.sources_for`
+  積んだ Qt のモジュールの分）と違えば集め直す 前に組み立てた zip（Qt や FFmpeg の版が違う）の索引の
+  まま飛ばすと、配る zip と違う版のソースを公開する 今の索引に載らない物は上げた後に外す
+  外す途中で落ちて残った物は、索引の物が揃っていても次に打ったときに外す（集め直しはしない）
+- ソースのリリースが無いか下書きのときに、`sources-<版>` のタグが origin にあって出す commit と違う所を
+  指していれば、集める前に止まる（`gh release delete` は `--cleanup-tag` が無いとタグを残す 下書きの後から
+  手で打つこともある タグがあると GitHub は `--target` を使わず、そのタグの commit にリリースを作り・公開する）
+  下書きがあれば `gh release delete sources-<版> -y` で先に消し、`git push origin :refs/tags/sources-<版>` で
+  タグを消してから打ち直す 公開済みならタグは打ち終わっているので見ない
+- ソースを使い回す（索引の名前が揃っていて集めない）かを決める前に、展開した zip に積んだ部品（FFmpeg・Qt・
+  PySide6）の版を `collect_sources.bundled_mismatches` で一覧の版と照らし、食い違えば止まる 名前は一覧の
+  固定の版から作るので、zip の Qt だけが上がっていても名前は揃い、照らさないと違う版のソースのまま公開する
+- 下書きの `sources-<版>` が出す commit でない所（`targetCommitish`）を指していれば止まる タグを
+  直した commit に打ち直すと、前の commit の下書きがソースの揃ったまま残り、公開したときに
+  `sources-<版>` のタグが出していない commit に打たれる `gh release delete sources-<版> -y` で消して
+  から打ち直す 版の下書きとタグを消して打ち直すときは、`sources-<版>` の下書きも一緒に消す
+- 「無い」と見るのは gh が `release not found` と返したときだけ ほかの失敗（通信が一時的に落ちた）で
+  「無い」と見ると、同じ名前の下書きをもう 1 つ作る
 
 ```
 .venv\Scripts\python.exe tools\collect_sources.py --check
 .venv\Scripts\python.exe tools\collect_sources.py
-gh release upload <タグ> dist\sources\*.tar.* --clobber
-gh release upload <タグ> dist\sources\sources-SHA256SUMS.txt dist\sources\sources-manifest.json --clobber
+gh release create sources-<版> --draft --prerelease --target <出す commit> --title "Sashimono Edit <版> のソース" --notes "<版のリリースへのリンク>"
+gh release upload sources-<版> dist\sources\*.tar.* --clobber
+gh release upload sources-<版> dist\sources\sources-SHA256SUMS.txt dist\sources\sources-manifest.json --clobber
+gh release edit sources-<版> --draft=false --prerelease
 ```
 
 - `--check` は入手先に届くかだけを見る（中身は落とさない） 落とすと 100 MB ほど
@@ -5857,8 +5966,11 @@ gh release upload <タグ> dist\sources\sources-SHA256SUMS.txt dist\sources\sour
   タグとリリースが上流から消え、5 の段で 404 で止まった（タグを打ち、組み立てを待った後）
   - `release.py` は 2 の段でタグを打つ直前に、Qt のモジュール以外の入手先に届くかを見る dry-run でも出る
     Qt はどのモジュールを積むかが組み立てるまで分からず、公式の置き場が古い版も残すので見ない
-  - 消えた物は、前のリリースに添付した写し（`_OWN_RELEASES`）から落とす 写しの sha256 は、
-    その版の `sources-SHA256SUMS.txt` と照らしてから一覧を直す 中身が同じなので、渡すソースは変わらない
+  - 消えた物は、前のリリースに添付した写しから落とす URL は `collect_sources.attached_url(<版>, <名前>)`
+    で書く 0.2.8 までの版の写しは版のリリース（`v<版>`）、0.2.9 からの版の写しは `sources-<版>` にある
+    （境は `SEPARATE_SOURCES_SINCE`） 写しの sha256 は、その版の `sources-SHA256SUMS.txt` と照らして
+    から一覧を直す（`recorded_sha256`） 中身が同じなので、渡すソースは変わらない 今は pyav-ffmpeg を
+    0.2.3 の写し（`v0.2.3`）から落とす
   - 一時的に応えない置き場もある（ffmpeg.org は手元の確かめで 1 度だけ届かなかった） 打ち直して
     通れば直さない
 - Qt のソースは、組み立てたフォルダ（`dist\Sashimono`）に積んだ Qt のファイルが属する
@@ -5941,6 +6053,49 @@ gh release upload <タグ> dist\sources\sources-SHA256SUMS.txt dist\sources\sour
   `build_package.NATIVE_LICENSES` を直し、版を上げて出す
 - 「版が同じで中身が違う」は、上流が同じ版の名前で組み直したか、組み立てで別の物を拾った印
   公開する前に、その部品の出どころを確かめる
+
+### 入口の記録（#576）
+
+リポジトリを見に来た人の参照元とダウンロードを手元に積み、入口の改善（Releases のページ・README・
+Wiki）がどれだけ効いたかを比べる GitHub の traffic は持ち主にしか見えず、14 日で消えるので、直す前の
+値を今から取っておかないと後で比べられない
+
+```
+.venv\Scripts\python.exe tools\entrance_history.py record          （今の値を取って足す）
+.venv\Scripts\python.exe tools\entrance_history.py weekly          （週ごとの表を Markdown で出す）
+.venv\Scripts\python.exe tools\entrance_history.py weekly --weeks 8
+```
+
+- 取るのは traffic の 4 種（views・clones・参照元・人気のページ）と、版ごとの配る zip のダウンロード数
+  `gh api` で読むだけで何も書き換えない ダウンロード数は下書きと配る zip でない物（SBOM・目録・ソース）を
+  数えない 自動更新が落とす分も入るので、新しく来た人の数そのものではなく、増え方を比べるのに使う
+- **打つのは手で週 1 回と、入口の子を 1 つ終えるたび** 定期実行にすると、持ち主の権限の鍵を
+  置く所が要る
+- 記録は本人の退避の置き場（`userdirs.state_root()` の下の `entrance-history\history.json`
+  Windows では `%LOCALAPPDATA%\Sashimono\entrance-history` 環境変数 `SASHIMONO_ENTRANCE_HISTORY`
+  で変えられる） 参照元には他のサイトの名前が入るので、リポジトリに入れない・公開しない 消えると
+  14 日より前の値は取り直せないので、キャッシュの下には置かない
+- 同じ日に 2 回取っても重ならない 日ごとの値は日付で 1 つにまとめて大きい方を残し（今日の値は
+  取るたびに増え、窓の端の日は途中までしか数えられていないことがある）、取った日のまとめ（参照元・
+  人気のページ・ダウンロード数）は同じ日の物を置き換える 日付は traffic と同じ UTC で区切る
+  ただし今ある方が後で取った物（`taken_at` が新しい）なら置き換えない 取るのは鍵の外なので、先に
+  取った値が後から書かれることがあり、古い値で置き換えると zip の合計が減って次の週の増えが大きく出る
+  `taken_at` は秒で切らず小数部まで書く（同じ秒に始まった 2 つの前後を見分ける 前の秒までの記録も読める）
+  終わりに出す数は、取った値でなく記録に書いた方のまとめから出す
+- 権限の無い鍵（push できない人・fine-grained で Administration の読み取りが無い）で打つと、
+  どの鍵に何を足せばよいかを出して止まり、記録は書かない 404（リポジトリの名前の違い）は権限の話と分けて案内する
+  記録が読めないときも書き直さずに止まる
+- 週の表の「見た人」は日ごとの人数の和（同じ人が 2 日来れば 2） 「zip の増え」は、その週の最後に
+  取った合計と、前の週までの最後に取った合計の差 取った日の間の増えは後で取った日の週に数える
+  zip ごとに照らし、前にあった zip が消えた・数が減った（消して上げ直した）週は「—」にする 合計の差だと
+  消えた zip の数を減りとして出し、ほかの zip の増えも隠す 新しく出た版の zip は 0 から増えたと数える
+- 書く直前に記録を読み直して足す 取っている間に別の record が書いた日を、読んだ時の記録で上書きして
+  消さないため 読み直しから書き終わりまでは、記録の隣の `history.lock` に OS のファイルの鍵
+  （Windows は `msvcrt.locking`）を掛けて、ほかの record を待たせる 鍵をファイルの有無で表すと、
+  止まった実行が鍵を残して次の週に打てなくなるが、OS の鍵はプロセスが終われば OS が外す
+  10 秒待っても取れなければ記録を書かずに止まる
+- 記録は `write_atomic(..., durable=True)` で書く 14 日より前の値は取り直せないので、電源が落ちても
+  中身の無いファイルに置き換わらないようにする
 
 ### 報告の受け口
 
@@ -6347,6 +6502,7 @@ YUV と RGB の行き来は全部 PyAV（swscale）に任せ、自前の行列�
 | 設定・画面配置・ショートカット・新規作成の雛形 | `%APPDATA%\Sashimono`（`preferences.json` `workspace.ini` `shortcuts.json` `project_presets.json`） | `ui/workspace.py` `ui/project_presets.py` | 残る | 残る |
 | エフェクトのプリセット（`.smep`） | `%APPDATA%\Sashimono\presets` | `core/io/presets.py` | 残る | 残る |
 | エイリアス（右クリックの〔追加〕に並ぶ自分のクリップ `.smea`） | `%APPDATA%\Sashimono\aliases` | `core/io/aliases.py` | 残る | 残る |
+| 置いた言語パック（`.json` か、それを入れたフォルダ #578） | `%APPDATA%\Sashimono\languages` | `core/i18n.py` の `pack_root` | 残る | 残る |
 | 自分で足すテンプレート（`.exa` `.exa2` `.object` `.exo` `.exo2` `.ymmt`） | `%APPDATA%\Sashimono\templates` | `compat/catalog.py` の `default_template_roots` | 残る | 残る |
 | スクリプト | `%APPDATA%\Sashimono\scripts` | `compat/aviutl/catalog.py` の `default_script_roots` | 残る | 残る |
 | 退避・保存前のバックアップ | `%LOCALAPPDATA%\Sashimono\recovery` `backups`（設定で別の置き場も選べる 下の注） | `core/io/recovery.py` `ui/backup_settings.py` | 残る | 残る |
@@ -6589,6 +6745,19 @@ YUV と RGB の行き来は全部 PyAV（swscale）に任せ、自前の行列�
 雛形には「更新のしかた」（自動更新と手で入れ替えるときの違い、exe の隣の `scripts` が手で入れ替えると
 消えること）が毎回同じ言い方で入る 消さない
 
+頭には「ダウンロード」の節が入る（#571） 初めて来た人が Assets の並びから選ばずに済むようにするため
+消さない
+
+- 配る zip への直リンク（`releases/download/<タグ>/<上げた zip の名前>`）
+- 入れ方の Wiki（`links.INSTALL_URL` と同じページ Wiki のページの名前を変えたら両方を直す 揃って
+  いるかは `tests/test_release_workflow.py` が見る）と、Assets のほかの物は入れるのに要らないこと
+- 画面の写真（`docs/screenshot.png` をタグの物で指す main の物を指すと、写真を差し替えたときに
+  前の版のノートまで今の画面に変わる）
+
+終わりには「ソース」の節が入り、その版の `sources-<版>`（上の「リリースにソースを添付する」）へ
+リンクする 変数を広げる所（`cat <<EOF`）には逆引用符を書かない bash がコマンドとして走らせ、
+本文から消える（試験が見る） Python が変わる版の注意（下）は「ダウンロード」の節より前に入る
+
 #### Python が上がる版を出すとき
 
 `python_abi`（配布版の Python の上 2 桁 `cp314` など）が前の正式版から変わる版は、字幕起こしと AI 連携を
@@ -6661,10 +6830,10 @@ YUV と RGB の行き来は全部 PyAV（swscale）に任せ、自前の行列�
 | 2. タグ | `v<版>` を注釈付きで打って push する 打つ前に、添付するソースの入手先（Qt のモジュール以外）に届くかを見る 届かなければ打たずに止まる | push 済みのタグが main の歴史の中で同じ版の commit を指せば飛ばす それ以外なら止まる |
 | 3. 組み立て | Actions の Release（`release.yml`）がそのタグで終わるのを待つ | success なら飛ばす 落ちていれば止まる |
 | 4. 下書き | リリースが下書きか確かめ、zip を `dist\release` へ落として GitHub の digest と照らし、zip に入った Python が下限より古くないかを見て（上の「組み立てる Python の版」）、展開する 部品の一覧を zip から作り直して下書きの物と照らす（上の「部品の一覧（SBOM）を添付する」） | 落とした zip が同じなら落とし直さない 公開済みなら下の「公開済みに打ち直したとき」 |
-| 5. ソース | 足りない物を `collect_sources.py` で集め、本体を上げ終えてから別の呼び出しで索引を上げる | 下書きの `sources-manifest.json` に載ったファイルが全部、同じ大きさと sha256 で下書きにあり、`sources-SHA256SUMS.txt` もあれば飛ばす 欠けていれば足りない分だけ上げ直す |
+| 5. ソース | 足りない物を `collect_sources.py` で集め、ソースのリリース `sources-<版>` へ、本体を上げ終えてから別の呼び出しで索引を上げる リリースが無ければ集め終えてから下書きのプレリリースで作る | `sources-<版>` の `sources-manifest.json` に載ったファイルが全部、同じ大きさと sha256 でそこにあり、`sources-SHA256SUMS.txt` もあれば飛ばす（索引に無い資産が残っていれば外すだけする） 欠けていれば足りない分だけ上げ直す |
 | 6. 自己診断 | 展開した zip を `build_package.py` と同じ確かめ（`--self-check` ほか）に掛け、アプリを起こして「GL で描けていたか y/N」と尋ねる（`--skip-launch` で起こさない） Defender に誤検出されたら、普通の失敗と分けて組み直しを尋ねる（下の「6 で Defender に誤検出されたら」） | 同じ zip で通した印（`dist\release\release-checked.json`）があれば飛ばす |
 | 7. 目録と署名 | `update_sign.py` の manifest → sign（合言葉を尋ねる）→ verify → 下書きへ上げる | 下書きにあれば落として verify し、今の引数（`--minimum` など）と zip で作り直した目録と全部の項目が同じなら飛ばす 違えば止まり、消して打ち直すか前と同じ引数で打ち直すかを出す（道具は消さない） 手元に上げ損ねた署名済みの目録があれば同じく比べ、同じなら上げるだけ 違えば作り直して署名し直す |
-| 8. 公開 | 版・zip の大きさと sha256・資産の数・署名した鍵・前に公開した版からの部品の違いを出し、**y と答えたときだけ**公開する 公開した後、固定の URL がこの版を指すかを見る | ─ |
+| 8. 公開 | 版のリリースに配る物（zip・部品の一覧・目録・署名）でない資産があれば尋ねる前に止まる（--dry-run でも [NG] で出す） 版・zip の大きさと sha256・資産の数・ソースのリリースの様子・署名した鍵・前に公開した版からの部品の違いを出し、**y と答えたときだけ**、ソースのリリース（下書きなら）→ 版の順に公開する 公開した後、固定の URL がこの版を指すかを見る | ソースのリリースが公開済みなら、版だけを公開する |
 
 - 6 で起こしたアプリでは、GL で描けたかに加えてプレビューに映ったコマも数える 作った 1080p60 の
   素材を置いて再生し、`tools/count_shown_frames.py screen` でプレビューの枠を撮って、同じ枠の
@@ -6730,7 +6899,8 @@ YUV と RGB の行き来は全部 PyAV（swscale）に任せ、自前の行列�
     （https://www.microsoft.com/wdsi/filesubmission 送るのは人）
   - 「組み直しますか y/N」と尋ね、y なら下書きが未公開で `update.json` と `.sig` が無いことを
     確かめてから、下書きの zip を外して、そのタグの Release の run を `gh run rerun` で走らせ直す
-    （`release.yml` は目録の無い下書きの zip を `--clobber` で上げ直す ソースは版が同じなので残す）
+    （`release.yml` は目録の無い下書きの zip を `--clobber` で上げ直す ソースは別のリリース
+    `sources-<版>` にあり、版が同じなので触らない）
     試みの番号が進んで終わるのを待ち、4（落として照らす）から続ける 署名済み・公開済みの下書きは
     組み直さない（zip の SHA-256 が変わり署名と食い違う `release.yml` の守りと同じ）
   - N なら公開せずに止まる 普通の失敗（自己診断の `[NG]`）では組み直しを勧めない
@@ -6747,8 +6917,9 @@ YUV と RGB の行き来は全部 PyAV（swscale）に任せ、自前の行列�
 5. 署名する      .venv\Scripts\python.exe tools\update_sign.py sign update.json --key <鍵のファイル>
 6. 確かめる      .venv\Scripts\python.exe tools\update_sign.py verify update.json
 7. 上げる        gh release upload v<版> update.json update.json.sig
-                 （ソースの添付は上の「リリースにソースを添付する」）
+                 （ソースの添付は上の「リリースにソースを添付する」 版のリリースには上げない）
 8. 下書きを公開する（ここで初めて releases/latest/download/… が新しい版を指す）
+                 gh release edit sources-<版> --draft=false --prerelease   （ソースを先に）
                  gh release edit v<版> --draft=false --latest
 ```
 

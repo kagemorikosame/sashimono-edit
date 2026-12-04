@@ -17,6 +17,7 @@ from enum import Enum
 
 from sashimono.core.commands import AddEffect, Command, ParamPath, SetKeyframe, SetParam
 from sashimono.core.commands.fixed import TRANSFORM_EFFECT_KIND, fixed_effect
+from sashimono.core.i18n import tr_later
 from sashimono.core.model import AnimatedValue, Clip, ClipId, Effect, Project
 from sashimono.effects import registry
 from sashimono.effects.spec import TrackSpec
@@ -52,8 +53,8 @@ KEYFRAME_DRAG_SHIFT_ALL = "shift"
 KEYFRAME_DRAG_MODES = (KEYFRAME_DRAG_AT_PLAYHEAD, KEYFRAME_DRAG_SHIFT_ALL)
 #: 設定の画面に出す言葉
 KEYFRAME_DRAG_CHOICES: tuple[tuple[str, str], ...] = (
-    (KEYFRAME_DRAG_AT_PLAYHEAD, "再生ヘッドの所へ点を打つ（既定）"),
-    (KEYFRAME_DRAG_SHIFT_ALL, "全部の点を同じだけずらす"),
+    (KEYFRAME_DRAG_AT_PLAYHEAD, tr_later("再生ヘッドの所へ点を打つ（既定）")),
+    (KEYFRAME_DRAG_SHIFT_ALL, tr_later("全部の点を同じだけずらす")),
 )
 
 #: Shift を押して回すときの刻み（度）
@@ -204,15 +205,15 @@ def snap_offset(
 
 #: 配置のテンプレート 名前と、画面の横・縦のどこへ寄せるか（0 が左・上、1 が右・下）
 ALIGNMENTS: tuple[tuple[str, str, float, float], ...] = (
-    ("top_left", "左上", 0.0, 0.0),
-    ("top", "上の中央", 0.5, 0.0),
-    ("top_right", "右上", 1.0, 0.0),
-    ("left", "左の中央", 0.0, 0.5),
-    ("center", "中央", 0.5, 0.5),
-    ("right", "右の中央", 1.0, 0.5),
-    ("bottom_left", "左下", 0.0, 1.0),
-    ("bottom", "下の中央", 0.5, 1.0),
-    ("bottom_right", "右下", 1.0, 1.0),
+    ("top_left", tr_later("左上"), 0.0, 0.0),
+    ("top", tr_later("上の中央"), 0.5, 0.0),
+    ("top_right", tr_later("右上"), 1.0, 0.0),
+    ("left", tr_later("左の中央"), 0.0, 0.5),
+    ("center", tr_later("中央"), 0.5, 0.5),
+    ("right", tr_later("右の中央"), 1.0, 0.5),
+    ("bottom_left", tr_later("左下"), 0.0, 1.0),
+    ("bottom", tr_later("下の中央"), 0.5, 1.0),
+    ("bottom_right", tr_later("右下"), 1.0, 1.0),
 )
 
 

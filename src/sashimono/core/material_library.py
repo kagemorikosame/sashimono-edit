@@ -28,6 +28,7 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from sashimono.core.i18n import tr_later
 from sashimono.core.io.atomic import write_atomic
 
 __all__ = [
@@ -84,11 +85,11 @@ CATEGORY_OTHER = "other"
 
 #: 分類と表示名 並びは画面の選択肢の並び（よく使う音を先に）
 CATEGORIES: dict[str, str] = {
-    CATEGORY_SOUND_EFFECT: "効果音",
+    CATEGORY_SOUND_EFFECT: tr_later("効果音"),
     CATEGORY_MUSIC: "BGM",
-    CATEGORY_VIDEO: "動画",
-    CATEGORY_IMAGE: "画像",
-    CATEGORY_OTHER: "その他",
+    CATEGORY_VIDEO: tr_later("動画"),
+    CATEGORY_IMAGE: tr_later("画像"),
+    CATEGORY_OTHER: tr_later("その他"),
 }
 
 #: AI が使ってよい分類の既定 効果音と BGM だけ（2026-11-24 本人の決定） 動画と画像は

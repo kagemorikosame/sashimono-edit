@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "language": "en",
+  "name": "English",
+  "version": "0.2.9",
+  "messages": {
+    "{message}（{done}/{steps}）": "{message} ({done}/{steps})",
+    "作品を開いています": "Opening the project",
+    "版 {version}": "Version {version}",
+    "編集画面の部品を読んでいます": "Loading editor components",
+    "編集画面を組み立てています": "Building the editor",
+    "起動しています": "Starting up",
+    "{name}　{saved:%m/%d %H:%M} 退避\n　{where}": "{name}  autosaved {saved:%m/%d %H:%M}\n  {where}",
+    "「{name}」の退避を捨てます 元に戻せません": "The autosave of \"{name}\" will be discarded. This cannot be undone.",
+    "あとで決める": "Decide Later",
+    "一度も保存していない": "Never saved",
+    "作業の復元": "Restore Work",
+    "前回、保存しないまま終了した作業があります 復元すると、最後に自動退避した時点まで戻ります": "Some work from last time ended without being saved. Restoring brings it back to the last autosave.",
+    "復元する": "Restore",
+    "破棄する…": "Discard…",
+    "破棄の確認": "Confirm Discard",
+    "「{name}」を探す": "Locate \"{name}\"",
+    "すべてのファイル (*)": "All files (*)",
+    "元と同じ種類 (*{suffix});;すべてのファイル (*)": "Same type as the original (*{suffix});;All files (*)",
+    "元の場所: {path}": "Original location: {path}",
+    "持ち出し用パッケージの範囲だけが入った素材が {count} 本あります 範囲の外も使うには、元の素材を選んで付け替えてください": "{count} media file(s) contain only the range included in a portable package. To use parts outside the range, choose the original media and relink.",
+    "探し直す…": "Locate…",
+    "範囲だけ入っています（{range}）": "Contains only a range ({range})",
+    "素材のファイルが {count} 本見つかりません 絵は映らず、音は鳴りません\n〔探し直す…〕で 1 本を選ぶと、同じフォルダか同じ並びのフォルダにある残りも名前で見つけて付け替えます（取り消しで戻せます）": "{count} media file(s) could not be found. Their video will not show and their audio will not play.\nChoose one with [Locate…] and the rest in the same folder, or in folders with the same layout, are found by name and relinked too (you can undo this).",
+    "見つからない素材はありません": "There is no missing media"
+  }
+}

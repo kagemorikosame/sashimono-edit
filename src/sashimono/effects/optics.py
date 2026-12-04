@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+from sashimono.core.i18n import tr_later
 from sashimono.effects.blending import BLEND_FUNCTIONS, BLEND_MODES
 from sashimono.effects.builtin import PRELUDE
 from sashimono.effects.definition import EffectDefinition, registry
@@ -990,8 +991,8 @@ def register_optics_effects() -> None:
     definitions = (
         EffectDefinition(
             kind="bevel_light",
-            label="縁の反射",
-            category="装飾",
+            label=tr_later("縁の反射"),
+            category=tr_later("装飾"),
             parameters=(
                 SelectSpec(
                     "lighting",
@@ -1031,8 +1032,8 @@ def register_optics_effects() -> None:
         ),
         EffectDefinition(
             kind="lens_blur",
-            label="レンズぼかし",
-            category="ぼかし",
+            label=tr_later("レンズぼかし"),
+            category=tr_later("ぼかし"),
             parameters=(
                 TrackSpec("radius", "範囲", 0, 200, 10, unit="px"),
                 TrackSpec("brightness", "明るさ", 0, 1000, 100, unit="%"),
@@ -1043,8 +1044,8 @@ def register_optics_effects() -> None:
         ),
         EffectDefinition(
             kind="fish_eye",
-            label="魚眼",
-            category="変形",
+            label=tr_later("魚眼"),
+            category=tr_later("変形"),
             parameters=(
                 SelectSpec(
                     "projection",
@@ -1064,8 +1065,8 @@ def register_optics_effects() -> None:
         ),
         EffectDefinition(
             kind="ripple",
-            label="波紋",
-            category="変形",
+            label=tr_later("波紋"),
+            category=tr_later("変形"),
             parameters=(
                 TrackSpec("center_x", "中心 X", -4000, 4000, 0, step=1, unit="px"),
                 TrackSpec("center_y", "中心 Y", -4000, 4000, 0, step=1, unit="px"),
@@ -1077,8 +1078,8 @@ def register_optics_effects() -> None:
         ),
         EffectDefinition(
             kind="polar",
-            label="極座標",
-            category="変形",
+            label=tr_later("極座標"),
+            category=tr_later("変形"),
             parameters=(
                 TrackSpec("core", "中心の穴", 0, 4000, 0, step=1, unit="px"),
                 TrackSpec("twist", "ねじれ", -3600, 3600, 0, unit="度"),
@@ -1087,8 +1088,8 @@ def register_optics_effects() -> None:
         ),
         EffectDefinition(
             kind="stretch",
-            label="引き伸ばし",
-            category="変形",
+            label=tr_later("引き伸ばし"),
+            category=tr_later("変形"),
             parameters=(
                 TrackSpec("center_x", "中心 X", -4000, 4000, 0, step=1, unit="px"),
                 TrackSpec("center_y", "中心 Y", -4000, 4000, 0, step=1, unit="px"),
@@ -1101,8 +1102,8 @@ def register_optics_effects() -> None:
         ),
         EffectDefinition(
             kind="reel_spin",
-            label="リール回転",
-            category="動き",
+            label=tr_later("リール回転"),
+            category=tr_later("動き"),
             parameters=(
                 TrackSpec("rotation", "回転", -10000, 10000, 0, unit="%"),
                 TrackSpec("direction", "向き", -360, 360, 0, unit="度"),
@@ -1111,8 +1112,8 @@ def register_optics_effects() -> None:
         ),
         EffectDefinition(
             kind="tile",
-            label="タイル",
-            category="変形",
+            label=tr_later("タイル"),
+            category=tr_later("変形"),
             parameters=(
                 TrackSpec("count_x", "横の数", 1, 100, 2, step=1),
                 TrackSpec("count_y", "縦の数", 1, 100, 2, step=1),
@@ -1121,8 +1122,8 @@ def register_optics_effects() -> None:
         ),
         EffectDefinition(
             kind="inout_wipe",
-            label="ワイプで登場",
-            category="登場・退場",
+            label=tr_later("ワイプで登場"),
+            category=tr_later("登場・退場"),
             parameters=(
                 SelectSpec(
                     "pattern",
@@ -1147,8 +1148,8 @@ def register_optics_effects() -> None:
         ),
         EffectDefinition(
             kind="directional_key",
-            label="2 色の間で抜く",
-            category="色",
+            label=tr_later("2 色の間で抜く"),
+            category=tr_later("色"),
             keeps_content=True,
             parameters=(
                 ColorSpec("background", "抜く色", (0.02, 0.02, 0.02, 1.0)),
@@ -1161,8 +1162,8 @@ def register_optics_effects() -> None:
         ),
         EffectDefinition(
             kind="repeat_zoom",
-            label="反復拡大",
-            category="動き",
+            label=tr_later("反復拡大"),
+            category=tr_later("動き"),
             parameters=(
                 TrackSpec("zoom", "拡大率", 0, 1000, 150, unit="%"),
                 TrackSpec("zoom_x", "横の割合", 0, 1000, 100, unit="%"),
@@ -1175,8 +1176,8 @@ def register_optics_effects() -> None:
         ),
         EffectDefinition(
             kind="jump",
-            label="跳ねる",
-            category="動き",
+            label=tr_later("跳ねる"),
+            category=tr_later("動き"),
             parameters=(
                 TrackSpec("height", "高さ", 0, 4000, 50, step=1, unit="px"),
                 TrackSpec("stretch", "伸び縮み", 0, 100, 0, step=0.01),
@@ -1188,8 +1189,8 @@ def register_optics_effects() -> None:
         ),
         EffectDefinition(
             kind="particles",
-            label="パーティクル",
-            category="動き",
+            label=tr_later("パーティクル"),
+            category=tr_later("動き"),
             parameters=(
                 TrackSpec("rate", "1 秒の数", 0, 2000, 50, step=0.1),
                 TrackSpec("lifetime", "寿命", 0.01, 120, 2, step=0.01, unit="秒"),
@@ -1216,8 +1217,8 @@ def register_optics_effects() -> None:
         ),
         EffectDefinition(
             kind="flip",
-            label="反転",
-            category="変形",
+            label=tr_later("反転"),
+            category=tr_later("変形"),
             parameters=(
                 CheckSpec("horizontal", "左右", True),
                 CheckSpec("vertical", "上下", False),
@@ -1232,8 +1233,8 @@ def register_optics_effects() -> None:
         ),
         EffectDefinition(
             kind="after_image",
-            label="残像",
-            category="動き",
+            label=tr_later("残像"),
+            category=tr_later("動き"),
             parameters=(
                 TrackSpec("strength", "残る強さ", 0, 99, 50, unit="%"),
                 SelectSpec("mode", "重ね方", (("front", "手前"), ("back", "奥")), "front"),

@@ -15,6 +15,7 @@ from fractions import Fraction
 
 from sashimono.core.commands.base import Command
 from sashimono.core.commands.edit import STOP_NEXT, _linked_group, _reads_source_time
+from sashimono.core.i18n import fill_later
 from sashimono.core.model import (
     AnimatedValue,
     Clip,
@@ -98,7 +99,7 @@ class ChangeSpeed(Command):
 
     @property
     def label(self) -> str:
-        return f"再生速度を変更: {float(self.speed * 100):g}%"
+        return fill_later("再生速度を変更: {percent:g}%", percent=float(self.speed * 100))
 
     def apply(self, project: Project) -> Project:
         if self.speed <= 0:

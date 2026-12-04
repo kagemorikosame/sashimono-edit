@@ -22,6 +22,7 @@ from sashimono.core.commands.fixed import (
     fixed_effect,
     fixed_slot,
 )
+from sashimono.core.i18n import tr_later
 from sashimono.core.model import (
     AnimatedValue,
     Clip,
@@ -203,7 +204,11 @@ class SetMediaDefaults(Command):
 
     @property
     def label(self) -> str:
-        return "素材の既定を消す" if self.defaults is None else "素材の既定を覚える"
+        return (
+            tr_later("素材の既定を消す")
+            if self.defaults is None
+            else tr_later("素材の既定を覚える")
+        )
 
     def apply(self, project: Project) -> Project:
         item = project.require_media(self.media_id)

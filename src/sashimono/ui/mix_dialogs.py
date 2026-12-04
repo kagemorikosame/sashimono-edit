@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from sashimono.core.i18n import tr
 from sashimono.core.mixing import (
     DEFAULT_PEAK_CEILING_DB,
     DUCK_ATTACK_MS_RANGE,
@@ -147,7 +148,7 @@ class LoudnessDialog(QDialog):
         form.addRow(note)
         self.target_box = QComboBox(self)
         for value, name in LOUDNESS_TARGETS:
-            self.target_box.addItem(name, value)
+            self.target_box.addItem(tr(name), value)
         self.target_box.setCurrentIndex(max(0, self.target_box.findData(round(target))))
         form.addRow("基準", self.target_box)
         self.ceiling_box = QDoubleSpinBox(self)

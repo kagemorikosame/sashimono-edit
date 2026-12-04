@@ -20,6 +20,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 
 from sashimono.core.commands.base import Command
+from sashimono.core.i18n import tr_later
 from sashimono.core.model import Project, Timeline, Track, TrackId
 
 __all__ = ["MoveTrack", "reorder_group"]
@@ -52,7 +53,7 @@ class MoveTrack(Command):
 
     @property
     def label(self) -> str:
-        return "トラックの順序を変更"
+        return tr_later("トラックの順序を変更")
 
     def apply(self, project: Project) -> Project:
         timeline = project.timeline

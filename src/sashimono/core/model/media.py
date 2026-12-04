@@ -10,6 +10,7 @@ from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from pathlib import Path
 
+from sashimono.core.i18n import fill_later, tr_later
 from sashimono.core.model.effect import Effect
 from sashimono.core.model.ids import MediaId, new_media_id
 from sashimono.core.model.transcript import Transcript
@@ -31,7 +32,7 @@ HDR_TRANSFERS = {"smpte2084": "PQ", "arib-std-b67": "HLG"}
 
 #: SDR より広い色域の原色（FFmpeg の名前） → 呼び名 HDR の印が無くても、BT.2020 の原色の
 #: まま Rec.709 として出すと、色が淡く褪せる
-WIDE_GAMUT_PRIMARIES = {"bt2020": "広色域（BT.2020）"}
+WIDE_GAMUT_PRIMARIES = {"bt2020": tr_later("広色域（BT.2020）")}
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,7 +79,8 @@ class VideoStreamInfo:
         """
         transfer = HDR_TRANSFERS.get(self.color_transfer)
         if transfer is not None:
-            return f"HDR（{transfer}）"
+            # 呼び名は日本語のまま持ち、出す所で tr_filled を通す（AI へ渡す素材の情報と同じ値）
+            return fill_later("HDR（{transfer}）", transfer=transfer)
         return WIDE_GAMUT_PRIMARIES.get(self.color_primaries, "")
 
     @property

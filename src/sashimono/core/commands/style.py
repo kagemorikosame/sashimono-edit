@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 
 from sashimono.core.commands.base import Command
+from sashimono.core.i18n import tr_later
 from sashimono.core.model import Project, StyleGuide
 
 __all__ = ["SetStyleGuide"]
@@ -26,7 +27,7 @@ class SetStyleGuide(Command):
 
     @property
     def label(self) -> str:
-        return "編集の方針を変更"
+        return tr_later("編集の方針を変更")
 
     def apply(self, project: Project) -> Project:
         guide = self.guide.cleaned()

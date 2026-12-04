@@ -36,6 +36,7 @@ from sashimono.compat.aviutl.custom_object import (
     custom_object_script,
     script_label,
 )
+from sashimono.core.i18n import tr, tr_later
 from sashimono.core.model import (
     Clip,
     ClipId,
@@ -177,15 +178,24 @@ def draw_track_background(painter: QPainter, band: TrackBand, width: int) -> Non
 #: ヘッダの切り替えボタン（属性名、表示、説明、押している間の色）
 #: 描画と当たり判定の両方がこの並びを使う
 TRACK_BUTTONS: tuple[tuple[str, str, str, QColor], ...] = (
-    ("muted", "M", "ミュート", Colors.TRACK_MUTE),
+    ("muted", "M", tr_later("ミュート"), Colors.TRACK_MUTE),
     # ソロは絵と音の役割の中で効く（Timeline の決まり） レイヤーのソロは映像トラックの絵と
     # 音声トラックの音の両方を止めるので、「同じ種類」とは書かない
-    ("solo", "S", "ソロ（絵・音のそれぞれで、ほかのトラックを止める）", Colors.TRACK_SOLO),
-    ("locked", "L", "ロック（クリップを動かせなくする）", Colors.TRACK_LOCK),
+    (
+        "solo",
+        "S",
+        tr_later("ソロ（絵・音のそれぞれで、ほかのトラックを止める）"),
+        Colors.TRACK_SOLO,
+    ),
+    ("locked", "L", tr_later("ロック（クリップを動かせなくする）"), Colors.TRACK_LOCK),
 )
 
 #: 名前の無いトラックに出す種類の言葉 2 択で書くと、名前の無いレイヤーが「音声」と出る
-_KIND_NAMES = {TrackKind.VIDEO: "映像", TrackKind.AUDIO: "音声", TrackKind.MIXED: "レイヤー"}
+_KIND_NAMES = {
+    TrackKind.VIDEO: tr_later("映像"),
+    TrackKind.AUDIO: tr_later("音声"),
+    TrackKind.MIXED: tr_later("レイヤー"),
+}
 
 _BUTTON_WIDTH = 18
 _BUTTON_HEIGHT = 16
@@ -203,7 +213,7 @@ def track_button_rects(band: TrackBand) -> list[tuple[str, str, QRect]]:
     return [
         (
             attribute,
-            tip,
+            tr(tip),
             QRect(
                 left + index * (_BUTTON_WIDTH + _BUTTON_GAP),
                 band.top + 5,
@@ -228,7 +238,7 @@ def shown_track_name(track: Track, metrics: QFontMetrics) -> str:
     収まらない名前は真ん中を詰める 末尾を詰めると「レイヤー 1」から「レイヤー 4」までが
     どれも「レイヤ…」になり、何番のレイヤーなのかが読めない（番号は名前の末尾にある）
     """
-    name = track.name or _KIND_NAMES[track.kind]
+    name = track.name or tr(_KIND_NAMES[track.kind])
     width = track_name_rect(TrackBand(track, 0, 0)).width()
     return metrics.elidedText(name, Qt.TextElideMode.ElideMiddle, width)
 
@@ -282,7 +292,7 @@ _ADD_TRACK_BUTTON_GAP = 6
 ADD_TRACK_BUTTON_SPACE = _ADD_TRACK_BUTTON_GAP + ADD_TRACK_BUTTON_HEIGHT + _ADD_TRACK_BUTTON_GAP
 
 #: ボタンに出す文字 上に乗せたときの説明にも使う
-ADD_TRACK_BUTTON_TEXT = "＋ トラック追加"
+ADD_TRACK_BUTTON_TEXT = tr_later("＋ トラック追加")
 
 
 def track_add_button_rect(layout: TimelineLayout, timeline: Timeline) -> QRect | None:
@@ -313,7 +323,7 @@ def draw_track_add_button(painter: QPainter, rect: QRect, *, hovered: bool = Fal
     painter.setPen(QPen(Colors.SELECTION if hovered else Colors.BORDER, 1))
     painter.drawRect(rect.adjusted(0, 0, -1, -1))
     painter.setPen(QPen(Colors.TEXT if hovered else Colors.TEXT_MUTED, 1))
-    painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, ADD_TRACK_BUTTON_TEXT)
+    painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, tr(ADD_TRACK_BUTTON_TEXT))
     painter.restore()
 
 
@@ -1203,9 +1213,18 @@ def clip_summary(
     長さは秒と、タイムラインの目盛りと同じタイムコードの両方で出す（短いクリップは
     秒の方が分かりやすく、目盛りと見比べるならタイムコードの方が早い）
     """
-    name = f"シーン: {scene_name}" if clip.scene_id is not None else _clip_name(clip, media)
+    name = (
+        tr("シーン: {name}", name=scene_name)
+        if clip.scene_id is not None
+        else _clip_name(clip, media)
+    )
     seconds = float(clip.duration * rate.frame_duration)
-    return f"{name}\n長さ {seconds:.2f} 秒（{format_timecode(clip.duration, rate)}）"
+    return tr(
+        "{name}\n長さ {seconds:.2f} 秒（{timecode}）",
+        name=name,
+        seconds=seconds,
+        timecode=format_timecode(clip.duration, rate),
+    )
 
 
 def _is_hex(text: str) -> bool:
@@ -1242,7 +1261,11 @@ def _compose_name(
     clip: Clip, media: MediaItem | None, scene_name: str | None, voice: str | None
 ) -> str:
     """名前の帯に書く字 シーンの名前か素材の名前に、音声の番号と速さを添える"""
-    name = f"シーン: {scene_name}" if clip.scene_id is not None else _clip_name(clip, media)
+    name = (
+        tr("シーン: {name}", name=scene_name)
+        if clip.scene_id is not None
+        else _clip_name(clip, media)
+    )
     if voice is not None:
         name = f"{name}  {voice}"
     if clip.speed != 1:
@@ -1385,7 +1408,7 @@ def voice_label(track: Track, clip: Clip, media: MediaItem | None) -> str | None
     numbers = [s.index for s in media.audio_streams]
     # 素材に無い番号は、デコーダと同じく 1 本目として数える
     number = numbers.index(stream) + 1 if stream in numbers else 1
-    return f"音声 {number}"
+    return tr("音声 {number}", number=number)
 
 
 def _clip_name(clip: Clip, media: MediaItem | None) -> str:
@@ -1397,14 +1420,15 @@ def _clip_name(clip: Clip, media: MediaItem | None) -> str:
     if media is not None:
         return media.name
     if clip.source is None:
-        return "（空）"
+        return tr("（空）")
     script = custom_object_script(clip)
     if script is not None:
         # 土台は空のテキスト 種類のまま出すと「テキスト」になり、何を置いたのか分からない
-        return f"{CUSTOM_OBJECT_LABEL}: {script_label(script.kind)}"
+        return f"{tr(CUSTOM_OBJECT_LABEL)}: {script_label(script.kind)}"
 
+    # 種類の名前は日本語のまま持つ（AI に渡す一覧と同じ値） 描く所でだけ訳す
     definition = source_registry.get(clip.source.kind)
-    label = definition.label if definition is not None else clip.source.kind
+    label = tr(definition.label) if definition is not None else clip.source.kind
     text = clip.source.params.get("text")
     if isinstance(text, str) and text.strip():
         return f"{label}: {text.splitlines()[0][:16]}"

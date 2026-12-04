@@ -12,6 +12,7 @@ from dataclasses import dataclass, replace
 
 from sashimono.core.commands.base import Command
 from sashimono.core.commands.insert import insert_clip
+from sashimono.core.i18n import fill_later, tr_later
 from sashimono.core.model import Clip, MediaId, Project, Scene, SceneId, Timeline, TrackId
 
 __all__ = [
@@ -39,7 +40,7 @@ class AddScene(Command):
 
     @property
     def label(self) -> str:
-        return f"シーンを追加: {self.scene.name}"
+        return fill_later("シーンを追加: {name}", name=self.scene.name)
 
     def apply(self, project: Project) -> Project:
         if project.find_scene(self.scene.id) is not None:
@@ -58,7 +59,7 @@ class RemoveScene(Command):
 
     @property
     def label(self) -> str:
-        return "シーンを削除"
+        return tr_later("シーンを削除")
 
     def apply(self, project: Project) -> Project:
         scene = project.require_scene(self.scene_id)
@@ -81,7 +82,7 @@ class RenameScene(Command):
 
     @property
     def label(self) -> str:
-        return "シーンの名前を変更"
+        return tr_later("シーンの名前を変更")
 
     def apply(self, project: Project) -> Project:
         name = self.name.strip()

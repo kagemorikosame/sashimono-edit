@@ -17,6 +17,7 @@ from collections.abc import Iterable
 from PySide6.QtWidgets import QMessageBox, QWidget
 
 from sashimono.core.commands import Command, VideoFormat, format_to_match, match_commands
+from sashimono.core.i18n import tr_later
 from sashimono.core.model import MediaItem, Project, ProjectSettings
 
 __all__ = [
@@ -36,9 +37,9 @@ MATCH_MODES = (MATCH_ASK, MATCH_ALWAYS, MATCH_NEVER)
 
 #: 設定画面に並べる表示名
 MATCH_CHOICES: tuple[tuple[str, str], ...] = (
-    (MATCH_ASK, "尋ねる"),
-    (MATCH_ALWAYS, "常に動画に合わせる"),
-    (MATCH_NEVER, "合わせない（プロジェクトの設定のまま）"),
+    (MATCH_ASK, tr_later("尋ねる")),
+    (MATCH_ALWAYS, tr_later("常に動画に合わせる")),
+    (MATCH_NEVER, tr_later("合わせない（プロジェクトの設定のまま）")),
 )
 
 

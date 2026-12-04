@@ -1697,6 +1697,20 @@ def test_the_bundled_pictures_are_collected(builder: ModuleType) -> None:
     assert arguments[index + 1] == "sashimono.resources"
 
 
+def test_the_bundled_language_tables_are_collected(builder: ModuleType) -> None:
+    """本体の言語の表（#577）を積む引数が組み立てに入っている
+
+    抜けると、配る版で英語を選んでも日本語のまま出る 積んだかは自己診断（言語の表）も見る
+    """
+    arguments = builder.pyinstaller_arguments(Path("work"), Path("dist"))
+    collected = [
+        arguments[index + 1]
+        for index, argument in enumerate(arguments)
+        if argument == "--collect-data"
+    ]
+    assert "sashimono.locales" in collected
+
+
 class TestTheExeCarriesItsVersion:
     """exe のプロパティ（版情報）に製品名と版が入る
 

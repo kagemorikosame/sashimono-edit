@@ -16,6 +16,7 @@ from PySide6.QtGui import QColor, QKeyEvent, QMouseEvent, QOpenGLContext, QPaint
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 
 from sashimono.core.commands import Command
+from sashimono.core.i18n import fill_later, tr_later
 from sashimono.core.model import (
     Clip,
     ClipId,
@@ -106,9 +107,9 @@ KNOB_LENGTH = 22.0
 
 #: 1 回のドラッグを取り消しの一覧に出すときの名前
 _LABELS = {
-    Grip.MOVE: "プレビューで位置を変更",
-    Grip.SCALE: "プレビューで拡大率を変更",
-    Grip.ROTATE: "プレビューで回転を変更",
+    Grip.MOVE: tr_later("プレビューで位置を変更"),
+    Grip.SCALE: tr_later("プレビューで拡大率を変更"),
+    Grip.ROTATE: tr_later("プレビューで回転を変更"),
 }
 
 
@@ -145,10 +146,10 @@ _REGION_COLOR = QColor(255, 170, 60)
 
 #: 範囲を掴んだドラッグを取り消しの一覧に出すときの名前
 _REGION_LABELS = {
-    Grip.MOVE: "プレビューで範囲を移動",
-    Grip.SCALE: "プレビューで範囲の大きさを変更",
-    Grip.EDGE: "プレビューで範囲の大きさを変更",
-    Grip.ROTATE: "プレビューで範囲を回転",
+    Grip.MOVE: tr_later("プレビューで範囲を移動"),
+    Grip.SCALE: tr_later("プレビューで範囲の大きさを変更"),
+    Grip.EDGE: tr_later("プレビューで範囲の大きさを変更"),
+    Grip.ROTATE: tr_later("プレビューで範囲を回転"),
 }
 
 
@@ -189,7 +190,9 @@ class PreviewWidget(QOpenGLWidget):
     #: プレビューを押してクリップを選んだ 引数はクリップの ID タイムラインの選択を合わせる
     clip_picked = Signal(str)
     #: 掴んで動かし終えた 命令の一覧と取り消しの名前 1 段にまとめて流してもらう
-    commands_requested = Signal(list, str)
+    #: 名前は object で渡す str で宣言すると Qt が文字だけに写し、fill_later の形（Filled）が落ちて
+    #: 英語の画面の〔元に戻す〕に日本語が出る
+    commands_requested = Signal(list, object)
     #: 掴んでいる途中 命令の一覧を履歴に積まずに見せてもらう 空なら元へ戻す
     preview_requested = Signal(list)
 
@@ -750,7 +753,7 @@ class PreviewWidget(QOpenGLWidget):
             return False
         if commands:
             label = next(a[1] for a in ALIGNMENTS if a[0] == anchor)
-            self.commands_requested.emit(commands, f"配置を{label}へ")
+            self.commands_requested.emit(commands, fill_later("配置を{label}へ", label=label))
         return True
 
     def alignment_commands(self, clip_id: ClipId, anchor: str) -> list[Command] | None:

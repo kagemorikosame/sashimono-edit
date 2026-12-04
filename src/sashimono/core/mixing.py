@@ -20,6 +20,7 @@ from itertools import pairwise
 
 from sashimono.core.commands.base import Command
 from sashimono.core.commands.volume import clip_volume, volume_command
+from sashimono.core.i18n import tr_later
 from sashimono.core.jetcut import FrameRange, SourceRange
 from sashimono.core.model import (
     AnimatedValue,
@@ -307,9 +308,9 @@ DEFAULT_PEAK_CEILING_DB = -1.0
 MAX_LIMITER_DB = 12.0
 #: 設定画面の選び 立ち上がりを残したい人は浅くする
 LIMITER_DEPTHS: tuple[tuple[int, str], ...] = (
-    (6, "浅め 6 dB（立ち上がりを残す 基準に届かないことがある）"),
-    (9, "中くらい 9 dB"),
-    (12, "深め 12 dB（話し声の配信でも基準に届く）"),
+    (6, tr_later("浅め 6 dB（立ち上がりを残す 基準に届かないことがある）")),
+    (9, tr_later("中くらい 9 dB")),
+    (12, tr_later("深め 12 dB（話し声の配信でも基準に届く）")),
 )
 
 

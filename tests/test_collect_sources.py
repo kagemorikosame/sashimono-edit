@@ -180,6 +180,15 @@ class TestCollect:
             "a3bd63dba5336ec47766f8e59ba065d16342002d922c2f96cfed9d1a9b6da6d8"
         )
 
+    def test_the_pyav_ffmpeg_copy_stays_on_the_0_2_3_release(self, tool: ModuleType) -> None:
+        # 0.2.3 の写しは版のリリース（v0.2.3）に添付してあり、公開済みの Assets は書き換えない
+        # 新しい置き場（sources-0.2.3）を指すと、無いリリースを探して 5 の段が 404 で止まる
+        (pyav,) = [source for source in tool.SOURCES if source.name == "pyav-ffmpeg"]
+        assert pyav.url == (
+            "https://github.com/kagemorikosame/sashimono-edit/releases/download"
+            "/v0.2.3/pyav-ffmpeg-8.1.2-1.tar.gz"
+        )
+
     def test_a_bot_page_is_not_taken_for_the_source(
         self, tool: ModuleType, server: str, tmp_path: Path
     ) -> None:
@@ -347,6 +356,41 @@ class TestOnlyWhatIsBundled:
     def test_every_module_has_a_source(self, tool: ModuleType) -> None:
         # 表に書いたモジュールのどれにも、落とす先がある
         assert set(tool.QT_FILE_MODULES.values()) | {"qttranslations"} <= set(tool.QT_MODULES)
+
+
+class TestWhereCopiesLive:
+    """ソースの写しの置き場（#571） 0.2.8 までは版のリリース、0.2.9 からは sources-<版>"""
+
+    def test_the_sources_release_is_named_after_the_version(self, tool: ModuleType) -> None:
+        # 名前に版が無いと、配った zip とソースの組み合わせを目録まで開かないと辿れない
+        assert tool.release_tag("0.2.9") == "sources-0.2.9"
+        assert tool.release_tag("1.3.0b1") == "sources-1.3.0b1"
+
+    @pytest.mark.parametrize(
+        ("version", "tag"),
+        [
+            ("0.2.3", "v0.2.3"),
+            ("0.2.8", "v0.2.8"),
+            ("0.2.9", "sources-0.2.9"),
+            ("0.3.0", "sources-0.3.0"),
+            ("0.10.0", "sources-0.10.0"),
+            ("1.0.0b1", "sources-1.0.0b1"),
+        ],
+    )
+    def test_copies_are_looked_up_where_that_version_put_them(
+        self, tool: ModuleType, version: str, tag: str
+    ) -> None:
+        # 境を取り違えると、上流から消えた物を写しの無いリリースへ探しに行き 404 で止まる
+        # 版を文字で比べると 0.10.0 が 0.2.9 より前と見なされる
+        url = tool.attached_url(version, "a.tar.gz")
+        assert url == (
+            f"https://github.com/kagemorikosame/sashimono-edit/releases/download/{tag}/a.tar.gz"
+        )
+
+    def test_a_version_without_numbers_is_refused(self, tool: ModuleType) -> None:
+        # 黙って v<版> とすると、打ち間違えた版の写しを探して分かりにくい 404 で止まる
+        with pytest.raises(ValueError, match="版の形でない"):
+            tool.attached_url("latest", "a.tar.gz")
 
 
 class TestTheList:

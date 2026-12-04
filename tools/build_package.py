@@ -631,6 +631,10 @@ def pyinstaller_arguments(work: Path, dist: Path) -> list[str]:
         # データとして積まないと窓のアイコンが出ない
         "--collect-data",
         "sashimono.resources",
+        # 本体に入れた言語の表（#577） 読むのは exe の中の置き場なので、積まないと英語を選んでも
+        # 日本語のまま出る 積んだかは自己診断の「言語の表」が見る
+        "--collect-data",
+        "sashimono.locales",
     ]
     for package in COLLECTED_PACKAGES:
         arguments += ["--collect-all", package]
