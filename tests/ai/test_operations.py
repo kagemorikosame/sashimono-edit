@@ -280,6 +280,8 @@ class TestEffects:
             ("gradient", {"gradient": [0, 1, 0, 0]}, "位置, R, G, B, A"),
             ("gradient", {"gradient": [0, 1, 0, 0, 1, 1, 0, 0, 1, float("nan")]}, "位置"),
             ("mesh_deform", {"grid": [2, 2, 0, 0]}, "横の点数"),
+            # 有限でも GPU の float32 で無限大になる点は、絵が崩れる
+            ("mesh_deform", {"grid": [2, 2, 1e308, 0, 0, 0, 0, 0, 0, 0]}, "大きさ"),
         ],
     )
     def test_effect_params_that_would_fall_back_to_the_default_are_refused(
@@ -291,6 +293,23 @@ class TestEffects:
         with pytest.raises(ToolError, match=message):
             run(host, "add_effect", clip_id=clip, kind=kind, params=params)
         assert host.document.project.timeline.tracks[0].clips[0].effects == ()
+
+    @pytest.mark.parametrize("params", [[], [1], 0, "", "radius=12", False])
+    def test_effect_params_that_are_not_an_object_are_refused(
+        self, host: FakeHost, params: object
+    ) -> None:
+        # 空の配列や 0 を「省いた」と読むと、既定のエフェクトが積まれて渡し間違いに気付けない
+        clip = str(_clip_id(host.document.project))
+        with pytest.raises(ToolError, match="オブジェクト"):
+            run(host, "add_effect", clip_id=clip, kind="blur", params=params)
+        assert host.document.project.timeline.tracks[0].clips[0].effects == ()
+
+    def test_effect_params_left_out_or_null_mean_the_defaults(self, host: FakeHost) -> None:
+        # 省いたときと null は既定のまま積む（これまでどおり）
+        clip = str(_clip_id(host.document.project))
+        run(host, "add_effect", clip_id=clip, kind="blur")
+        run(host, "add_effect", clip_id=clip, kind="blur", params=None)
+        assert len(host.document.project.timeline.tracks[0].clips[0].effects) == 2
 
     def test_effect_params_from_json_reach_the_effect(self, host: FakeHost) -> None:
         # JSON の配列（グラデーション）や数の文字・0 と 1 のチェックを既定へ戻すと、AI や HTTP から

@@ -28,6 +28,7 @@ from sashimono.core.model import AnimatedValue, ParamValue
 type ParamInput = ParamValue | float | None
 
 __all__ = [
+    "GPU_FLOAT_LIMIT",
     "GRADIENT_MIXINGS",
     "GRADIENT_STOP_SIZE",
     "IMAGE_FILTER",
@@ -58,6 +59,12 @@ __all__ = [
 #: 画面の画素で数える長さを表す単位 :attr:`TrackSpec.pixels` を省いたとき、これで決める
 #: 画素の値に単位を添えておけば、設定の画面にも「px」が出て、画質の分だけ縮める印にもなる
 PIXEL_UNITS = frozenset({"px", "px/フレーム"})
+
+#: シェーダへ渡す数の大きさの上限 GPU へは float32（上限およそ 3.4e38）で渡し、越えた値は例外を
+#: 出さずに無限大になる 無限大がシェーダに届くと、その数を使う画素が崩れるか描かれない
+#: float32 の上限そのものではなく十分小さくしてあるのは、プレビューの画質の係数や画素の大きさを
+#: 掛けた後でも上限を越えないため（画素の数としては 1e30 でも十分すぎる）
+GPU_FLOAT_LIMIT = 1e30
 
 
 class ParameterKind(Enum):
@@ -132,11 +139,16 @@ class TrackSpec:
 
         壊れた数（NaN や無限大）は既定へ戻す 範囲では切らない 読み込んだテンプレートは
         表示の範囲を超える値を正しく使っていることがある
+        ただし :data:`GPU_FLOAT_LIMIT` を越える大きさは壊れた数と同じに扱う 有限でも GPU の
+        float32 へ直す所で無限大になり、上と同じく画素が崩れる（画質の係数を掛けた後で見る）
         """
         number = value.at(frame)
         if not math.isfinite(number):
             number = self.default
-        return number * scale if self.in_pixels else number
+        scaled = number * scale if self.in_pixels else number
+        if abs(scaled) > GPU_FLOAT_LIMIT:
+            return self.default * scale if self.in_pixels else self.default
+        return scaled
 
     def default_value(self) -> AnimatedValue:
         return AnimatedValue(static=self.default)
@@ -394,12 +406,13 @@ class ValueSpec:
         return self.default
 
 
-def _finite_floats(value: tuple[object, ...]) -> list[float] | None:
+def _finite_floats(value: tuple[object, ...], limit: float = math.inf) -> list[float] | None:
     """並びを全部 ``float`` にする 1 つでも数でなければ ``None``
 
     ``float("x")`` は例外を投げる 整える役目の関数から例外が出ると、
     「辻褄が合わなければ格子なしへ戻す」はずが、プロジェクトを開く所で落ちる
     NaN と無限大も弾く シェーダへ渡すと、その画素の行き先が決まらない
+    ``limit`` を越える大きさも弾く（範囲で切らずにシェーダへ渡す並び 格子の点）
     """
     numbers: list[float] = []
     for item in value:
@@ -411,7 +424,7 @@ def _finite_floats(value: tuple[object, ...]) -> list[float] | None:
             # Python の整数には桁の上限が無い 10**1000 のような値が保存ファイルに
             # 入っていると、float へ直す所で落ちて設定画面も描画も開けなくなる
             return None
-        if not math.isfinite(number):
+        if not math.isfinite(number) or abs(number) > limit:
             return None
         numbers.append(number)
     return numbers
@@ -470,7 +483,10 @@ class GridSpec:
         """
         if not isinstance(value, tuple) or len(value) < 2:
             return ()
-        numbers = _finite_floats(value)
+        # 点は範囲で切らずに画質の係数を掛けてシェーダへ渡すので、大きさの上限も見る 有限でも
+        # float32 で無限大になる点（1e308 など）を通すと、その格子の絵が崩れる 保存した値も
+        # AI から来た値も同じ条件で「格子なし」へ戻す
+        numbers = _finite_floats(value, GPU_FLOAT_LIMIT)
         if numbers is None:
             return ()
         # 点数は先に丸めない 2.9 を int() で 2 にすると、点の数の検査を

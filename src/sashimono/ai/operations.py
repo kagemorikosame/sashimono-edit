@@ -466,6 +466,7 @@ from sashimono.effects.sources import (
     source_registry,
 )
 from sashimono.effects.spec import (
+    GPU_FLOAT_LIMIT,
     GRADIENT_STOP_SIZE,
     MAX_GRADIENT_STOPS,
     MIN_GRADIENT_STOPS,
@@ -6255,6 +6256,9 @@ def _effect_grid(name: str, spec: GridSpec, value: object) -> tuple[float, ...]:
     numbers = _finite_numbers(value)
     if numbers is None or len(numbers) < 2:
         raise ToolError(shape)
+    if any(abs(number) > GPU_FLOAT_LIMIT for number in numbers):
+        # 有限でも GPU の float32 で無限大になり、絵が崩れる（欄の寄せ方は格子なしへ戻す）
+        raise ToolError(f"{name} の点は大きさ {GPU_FLOAT_LIMIT:g} までの数で渡してください")
     columns, rows = numbers[0], numbers[1]
     if columns != int(columns) or rows != int(rows):
         raise ToolError(shape)
@@ -6293,7 +6297,11 @@ def _add_effect(host: EditorHost, arguments: dict[str, Any]) -> object:
         available = "、".join(d.kind for d in registry.all())
         raise ToolError(f"そのエフェクトはありません: {kind}（使えるのは {available}）")
 
-    raw = arguments.get("params") or {}
+    # 省いたときと null だけを既定とする ``or {}`` で読むと、空の配列や 0 や空の文字まで既定の
+    # エフェクトとして通り、渡し間違いに気付けない
+    raw = arguments.get("params")
+    if raw is None:
+        raw = {}
     if not isinstance(raw, dict):
         raise ToolError("params はオブジェクトで渡してください")
     effect = definition.create(**_effect_overrides(definition, raw))
