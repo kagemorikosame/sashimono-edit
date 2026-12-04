@@ -293,6 +293,17 @@ class TestOfferDoesNotBlock:
         assert (window._preferences.language, window._preferences.language_offered) == ("en", True)
         assert window.offer_language(system="en_US") is None
 
+    def test_refusing_keeps_a_language_chosen_meanwhile(self, window: MainWindow) -> None:
+        # 壊れると、勧める窓を出したまま設定画面で言語を変えてから断ると、変えた言語が
+        # 窓を出した時点の値へ戻る
+        box = window.offer_language(system="en_US")
+        assert isinstance(box, QMessageBox)
+        window._apply_preferences(replace(window._preferences, language="en"))
+        refuse = box.escapeButton()
+        assert refuse is not None
+        refuse.click()
+        assert (window._preferences.language, window._preferences.language_offered) == ("en", True)
+
     def test_only_one_offer_at_a_time(self, window: MainWindow) -> None:
         # 壊れると、起動の段が重なったときに勧める窓が 2 枚出る
         assert window.offer_language(system="en_US") is not None
