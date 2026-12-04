@@ -2284,7 +2284,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -2320,7 +2320,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -2396,7 +2396,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -2432,7 +2432,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -2506,7 +2506,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -2542,7 +2542,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -2622,7 +2622,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -2658,7 +2658,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -2727,7 +2727,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -2763,7 +2763,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -2832,7 +2832,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -2868,7 +2868,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -2958,7 +2958,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -2994,7 +2994,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -3074,7 +3074,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -3110,7 +3110,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -3204,7 +3204,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -3240,7 +3240,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -3314,7 +3314,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -3350,7 +3350,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -3429,7 +3429,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -3465,7 +3465,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -3543,7 +3543,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -3579,7 +3579,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -3653,7 +3653,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -3689,7 +3689,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -3763,7 +3763,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -3799,7 +3799,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -3868,7 +3868,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -3904,7 +3904,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -3980,7 +3980,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -4016,7 +4016,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -4094,7 +4094,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -4130,7 +4130,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -4213,7 +4213,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -4249,7 +4249,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -4325,7 +4325,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -4361,7 +4361,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -4439,7 +4439,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -4475,7 +4475,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -4549,7 +4549,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -4585,7 +4585,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -4669,7 +4669,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -4705,7 +4705,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -4797,7 +4797,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -4833,7 +4833,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -4913,7 +4913,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -4949,7 +4949,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -5023,7 +5023,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -5059,7 +5059,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -5135,7 +5135,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -5171,7 +5171,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -5247,7 +5247,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -5283,7 +5283,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -5357,7 +5357,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -5393,7 +5393,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -5467,7 +5467,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -5503,7 +5503,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -5579,7 +5579,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -5615,7 +5615,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -5687,7 +5687,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -5723,7 +5723,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -5797,7 +5797,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -5833,7 +5833,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -5907,7 +5907,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -5943,7 +5943,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -6017,7 +6017,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -6053,7 +6053,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -6127,7 +6127,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -6163,7 +6163,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -6235,7 +6235,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -6271,7 +6271,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -6345,7 +6345,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -6381,7 +6381,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -6455,7 +6455,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -6491,7 +6491,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -6565,7 +6565,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -6601,7 +6601,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -6673,7 +6673,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -6709,7 +6709,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -6781,7 +6781,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -6817,7 +6817,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -6893,7 +6893,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -6929,7 +6929,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -7005,7 +7005,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -7041,7 +7041,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -7117,7 +7117,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -7153,7 +7153,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -7229,7 +7229,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -7265,7 +7265,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -7343,7 +7343,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -7379,7 +7379,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -7459,7 +7459,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -7495,7 +7495,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -7577,7 +7577,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -7613,7 +7613,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -7697,7 +7697,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -7733,7 +7733,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -7817,7 +7817,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -7853,7 +7853,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -7931,7 +7931,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -7967,7 +7967,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -8043,7 +8043,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -8079,7 +8079,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -8155,7 +8155,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -8191,7 +8191,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -8273,7 +8273,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -8309,7 +8309,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -8381,7 +8381,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -8417,7 +8417,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -8493,7 +8493,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -8529,7 +8529,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -8609,7 +8609,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -8645,7 +8645,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -8722,7 +8722,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -8758,7 +8758,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -8830,7 +8830,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -8866,7 +8866,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -8940,7 +8940,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -8976,7 +8976,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -9052,7 +9052,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -9088,7 +9088,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -9164,7 +9164,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -9200,7 +9200,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -9282,7 +9282,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -9318,7 +9318,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -9402,7 +9402,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -9438,7 +9438,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -9512,7 +9512,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -9548,7 +9548,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -9624,7 +9624,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -9660,7 +9660,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -9736,7 +9736,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -9772,7 +9772,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -9858,7 +9858,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -9894,7 +9894,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -9982,7 +9982,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -10018,7 +10018,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -10127,7 +10127,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -10163,7 +10163,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -10241,7 +10241,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -10277,7 +10277,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -10356,7 +10356,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -10392,7 +10392,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -10472,7 +10472,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -10508,7 +10508,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -10594,7 +10594,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -10630,7 +10630,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -10706,7 +10706,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -10742,7 +10742,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -10818,7 +10818,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -10854,7 +10854,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -10930,7 +10930,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -10966,7 +10966,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -11040,7 +11040,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -11076,7 +11076,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -11148,7 +11148,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -11184,7 +11184,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -11276,7 +11276,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -11312,7 +11312,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -11390,7 +11390,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -11426,7 +11426,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -11512,7 +11512,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -11548,7 +11548,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -11626,7 +11626,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -11662,7 +11662,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -11755,7 +11755,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -11791,7 +11791,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -11871,7 +11871,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -11907,7 +11907,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -11987,7 +11987,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -12023,7 +12023,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -12111,7 +12111,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -12147,7 +12147,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -12225,7 +12225,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -12261,7 +12261,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -12339,7 +12339,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -12375,7 +12375,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -12449,7 +12449,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 操作が断った（本人が許さなかった・作品と合わない） */
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -12485,7 +12485,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description 待つ長さを過ぎた */
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
             504: {
                 headers: {
                     [name: string]: unknown;

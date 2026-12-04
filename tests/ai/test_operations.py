@@ -228,6 +228,21 @@ class TestEffects:
         effects = host.document.project.timeline.tracks[0].clips[0].effects
         assert str(effects[0].id) == result["effect_id"]
 
+    @pytest.mark.parametrize("color", [[1, 0, 0, 1], "#FF0000"])
+    def test_an_effect_color_given_as_json_is_kept(self, host: FakeHost, color: object) -> None:
+        # list_effects が書く [R, G, B, A] や 16 進をそのまま色の欄へ渡すと、黙って既定の白になり、
+        # 赤を頼んだのに白で塗られる
+        clip = str(_clip_id(host.document.project))
+        run(host, "add_effect", clip_id=clip, kind="fill", params={"color": color})
+        effect = host.document.project.timeline.tracks[0].clips[0].effects[0]
+        assert effect.params["color"] == (1.0, 0.0, 0.0, 1.0)
+
+    def test_an_effect_color_that_is_not_numbers_is_refused(self, host: FakeHost) -> None:
+        # 数でない並びを白で通すと、渡し間違いに気付けない
+        clip = str(_clip_id(host.document.project))
+        with pytest.raises(ToolError, match="R, G, B, A"):
+            run(host, "add_effect", clip_id=clip, kind="fill", params={"color": ["赤"]})
+
     def test_emboss_can_be_found_and_animated(self, host: FakeHost) -> None:
         # AI は日本語の名前から探して足す 見つからないと「浮き彫りにして」に応えられない
         # 光の方向は動かせる値なので、キーフレームで光を回せる

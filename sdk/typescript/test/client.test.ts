@@ -275,7 +275,11 @@ describe("切断・時間切れ・取り消し", () => {
   it("同時に繋げる数の上限で断られたら、待てば通ると分かる busy で返す", async () => {
     // 受け口の手前が返す 503 は JSON でも署名付きでもない 形の違う答えとして返すと、
     // 少し待って頼み直せば通ることが呼ぶ側に伝わらない
-    const api = client(() => new Response("Service Unavailable", { status: 503 }));
+    // client() は答えに署名を付けるので使わない 乱数には正しい証しを返し、本文の要求には本物と
+    // 同じく署名の無い平文の 503 を返す（署名の無い 503 を untrusted で断る誤りもここで分かる）
+    const fake = async (input: string | URL | Request): Promise<Response> =>
+      proved(String(input)) ?? new Response("Service Unavailable", { status: 503 });
+    const api = new SashimonoClient({ token: TOKEN, port: 50000, timeoutMs: 5_000, fetch: fake as typeof fetch });
     const error = await caught(api.info());
     expect(error.kind).toBe("http");
     expect(error.status).toBe(503);
@@ -383,33 +387,89 @@ describe("切断・時間切れ・取り消し", () => {
   it("間隔が締め切りより長くても、締め切りの前に最後の様子を読む", async () => {
     // 次の間隔が締め切りを越えた所で諦めると、締め切りの前に終えたジョブを時間切れと返し、
     // 呼ぶ側は終わった編集を頼み直す
-    let reads = 0;
-    const api = client(() => {
-      reads += 1;
-      return json({
-        id: "j",
-        operation: "add_text",
-        state: reads < 2 ? "running" : "succeeded",
-        cancel_requested: false,
-        result: reads < 2 ? null : { status: "ok", value: null, image: null },
-        error: null,
+    // 時計は試験の時計（performance.now() と setTimeout を同じに進める） 本物の時計だと、CI が
+    // 止まってタイマーが遅れたときに読み取りの回数が変わり、正しい SDK でも落ちる
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      let reads = 0;
+      const api = client(() => {
+        reads += 1;
+        return json({
+          id: "j",
+          operation: "add_text",
+          state: reads < 2 ? "running" : "succeeded",
+          cancel_requested: false,
+          result: reads < 2 ? null : { status: "ok", value: null, image: null },
+          error: null,
+        });
       });
-    });
-    const job = await api.waitForJob("j", { intervalMs: 60_000, timeoutMs: 1_000 });
-    expect(job.state).toBe("succeeded");
-    expect(reads).toBe(2);
+      const outcome = api.waitForJob("j", { intervalMs: 60_000, timeoutMs: 1_000 });
+      // 1 回目（走っている）の後は、締め切りの 100 ミリ秒前まで待ってから最後を読む
+      await vi.advanceTimersByTimeAsync(899);
+      expect(reads).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      const job = await outcome;
+      expect(job.state).toBe("succeeded");
+      expect(reads).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
-  it("最後の様子でも走っていれば、それ以上は読まずに timeout", async () => {
-    // 最後の 1 回の後も読み続けると、間隔を詰めた読み取りを締め切りまで何度も繰り返す
-    let reads = 0;
-    const api = client(() => {
-      reads += 1;
-      return json({ id: "j", operation: "add_text", state: "running", cancel_requested: false, result: null, error: null });
-    });
-    const error = await caught(api.waitForJob("j", { intervalMs: 60_000, timeoutMs: 200 }));
-    expect(error.kind).toBe("timeout");
-    expect(reads).toBe(2);
+  it("最後の様子でも走っていれば、締め切りまで待ってから timeout 3 回目は読まない", async () => {
+    // 締め切りの前に時間切れと返すと、呼ぶ側の決めた長さより早く諦める 最後の 1 回の後も読み
+    // 続けると、間隔を詰めた読み取りを締め切りまで何度も繰り返す
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      let reads = 0;
+      const api = client(() => {
+        reads += 1;
+        return json({ id: "j", operation: "add_text", state: "running", cancel_requested: false, result: null, error: null });
+      });
+      let settled = false;
+      const outcome = api.waitForJob("j", { intervalMs: 60_000, timeoutMs: 1_000 }).then(
+        () => {
+          settled = true;
+          return undefined;
+        },
+        (error: unknown) => {
+          settled = true;
+          return error;
+        },
+      );
+      await vi.advanceTimersByTimeAsync(900);
+      expect(reads).toBe(2);
+      await vi.advanceTimersByTimeAsync(99);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      const error = await outcome;
+      expect(error).toBeInstanceOf(SashimonoApiError);
+      expect((error as SashimonoApiError).kind).toBe("timeout");
+      expect(reads).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ジョブの締め切りの前に乱数の取得が切れたら、ジョブの時間切れとは言わない", async () => {
+    // 乱数の 30 秒切れを「ジョブが 120000 ミリ秒で終わりませんでした」と返すと、様子を 1 度も
+    // 読めていないのに、ジョブが遅いと取り違えて取り消しや頼み直しを選ぶ
+    const timeout = vi
+      .spyOn(AbortSignal, "timeout")
+      .mockImplementation((ms: number) =>
+        ms === 30_000
+          ? AbortSignal.abort(new DOMException("乱数が切れた", "TimeoutError"))
+          : new AbortController().signal,
+      );
+    try {
+      const api = client(() => json({ id: "j", operation: "x", state: "running", cancel_requested: false, result: null, error: null }));
+      const error = await caught(api.waitForJob("j", { timeoutMs: 120_000 }));
+      expect(error.kind).toBe("timeout");
+      expect(error.message).toContain("署名の乱数");
+      expect(error.message).not.toContain("終わりませんでした");
+    } finally {
+      timeout.mockRestore();
+    }
   });
 });
 

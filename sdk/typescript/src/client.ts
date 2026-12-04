@@ -134,6 +134,8 @@ const JOB_STATES: ReadonlySet<string> = new Set(Object.keys(JOB_STATE_NAMES));
 
 /** 操作の呼び出し以外の道を待つ既定の長さ（ミリ秒） */
 const SHORT_TIMEOUT_MS = 30_000;
+/** waitForJob の最後の様子を読み始める、締め切りの前の長さ（ミリ秒） 同じ PC の中の往復の分 */
+const LAST_POLL_LEAD_MS = 100;
 /** アプリの待つ長さに足す SDK の余り（秒） 受け口の答えが届き終える分 */
 const CALL_MARGIN_SECONDS = 10;
 /** 署名に混ぜる名前（受け口の ``signing.SIGNATURE_CONTEXT`` ``RESPONSE_CONTEXT`` と同じ） */
@@ -336,8 +338,6 @@ export class SashimonoClient {
   readonly #clientName: string | undefined;
   readonly #timeoutMs: number | undefined;
   readonly #fetch: typeof fetch;
-  /** アプリが待つ長さ（秒） /v1/info で読んだ物 読むまでは分からない */
-  #appWaitSeconds: number | undefined;
 
   constructor(options: ClientOptions) {
     if (!options.token) {
@@ -356,9 +356,7 @@ export class SashimonoClient {
 
   /** 受け口の名前と版 */
   async info(options: CallOptions = {}): Promise<ApiInfo> {
-    const info = asInfo(await this.#request("GET", "/v1/info", undefined, options));
-    this.#appWaitSeconds = info.wait_seconds + info.grace_seconds;
-    return info;
+    return asInfo(await this.#request("GET", "/v1/info", undefined, options));
   }
 
   /**
@@ -397,8 +395,10 @@ export class SashimonoClient {
       // 待つ長さはアプリの設定で決まるので、呼ぶたびに読み直す（本人の答えを待つ途中で切らない）
       // 前に読んだ値を使い続けると、本人が設定で待つ長さを延ばした後も古い短い長さで切り、
       // 許可の窓が畳まれる 読むのは同じ PC の中の短い往復 1 回
-      await this.info(options.signal ? { signal: options.signal } : {});
-      const seconds = (this.#appWaitSeconds ?? 0) + CALL_MARGIN_SECONDS;
+      // 長さはこの呼び出しが読んだ答えから出す（クライアントに覚えさせない） 覚えさせると、並べた
+      // 呼び出しの片方が後から届いた古い長さで上書きし、もう片方まで短い長さで切る
+      const info = await this.info(options.signal ? { signal: options.signal } : {});
+      const seconds = info.wait_seconds + info.grace_seconds + CALL_MARGIN_SECONDS;
       options = { ...options, timeoutMs: seconds * 1000 };
     }
     return asResult(
@@ -456,7 +456,15 @@ export class SashimonoClient {
           ...(remaining === undefined ? {} : { timeoutMs: remaining }),
         });
       } catch (error) {
-        if (error instanceof SashimonoApiError && error.kind === "timeout" && deadline !== undefined) {
+        // ジョブ全体の締め切りに着いたときだけ「終わりませんでした」に直す 締め切りの前に 1 回の
+        // 読み取り（乱数の 30 秒など）が切れただけなら、その訳のまま返す 直すと、様子を 1 度も
+        // 読めていないのに、ジョブが遅いと取り違える（1 ミリ秒の余りはタイマーの丸めの分）
+        if (
+          error instanceof SashimonoApiError &&
+          error.kind === "timeout" &&
+          deadline !== undefined &&
+          performance.now() >= deadline - 1
+        ) {
           throw expired();
         }
         throw error;
@@ -472,14 +480,18 @@ export class SashimonoClient {
       if (deadline !== undefined) {
         const left = deadline - performance.now();
         if (lastPoll || left <= 0) {
+          // 最後の様子も走っていた 締め切りまでは待ってから時間切れにする（締め切りの前に
+          // 時間切れと返すと、呼ぶ側の決めた長さより早く諦めたことになる）
+          await sleep(Math.max(0, left), options.signal);
           throw expired();
         }
         if (interval >= left) {
-          // 次の間隔が締め切りを越えるときも、そこで諦めずに最後に 1 度だけ様子を読む 諦めると、
-          // 締め切りの前に終えたジョブを時間切れと返す 待つのは残りの半分で、残りの半分を
-          // 最後の様子を読む要求に充てる（締め切りの後に届いた様子は上で使わない）
+          // 次の間隔が締め切りを越えるときも、そこで諦めずに締め切りの間際に 1 度だけ様子を読む
+          // 諦めると、締め切りの前に終えたジョブを時間切れと返す 読み始めは締め切りの
+          // LAST_POLL_LEAD_MS 前（残りが短ければ残りの半分）で、その分を読み取りの往復に充てる
+          // （締め切りの後に届いた様子は上で使わない）
           lastPoll = true;
-          await sleep(left / 2, options.signal);
+          await sleep(left - Math.min(LAST_POLL_LEAD_MS, left / 2), options.signal);
           continue;
         }
       }
@@ -638,7 +650,9 @@ async function fetchNonce(
     });
     text = await response.text();
   } catch (cause) {
-    throw failure(cause, signal, timeout, timeoutMs);
+    // 時間切れの文に「署名の乱数」と書く 本文の要求の時間切れと分かれていないと、ジョブを
+    // 待つ呼ぶ側が、乱数を取れなかったのかジョブが遅いのかを見分けられない
+    throw failure(cause, signal, timeout, timeoutMs, "署名の乱数の答え");
   }
   if (response.status === 503) {
     throw overloaded(response.status);
@@ -688,12 +702,13 @@ function failure(
   signal: AbortSignal | undefined,
   timeout: AbortSignal | undefined,
   timeoutMs: number,
+  what = "答え",
 ): SashimonoApiError {
   if (signal?.aborted) {
     return new SashimonoApiError("aborted", "取り消しました", { cause });
   }
   if (timeout?.aborted) {
-    return new SashimonoApiError("timeout", `${timeoutMs} ミリ秒待っても答えがありませんでした`, {
+    return new SashimonoApiError("timeout", `${timeoutMs} ミリ秒待っても${what}がありませんでした`, {
       cause,
     });
   }

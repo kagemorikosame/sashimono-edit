@@ -449,6 +449,7 @@ from sashimono.core.words import (
     untimed_sounds,
 )
 from sashimono.effects import registry
+from sashimono.effects.definition import EffectDefinition
 from sashimono.effects.denoise import (
     AUTO_REDUCTION_DB_RANGE,
     DEFAULT_SENSITIVITY_DB,
@@ -6112,6 +6113,30 @@ def _hold_at(value: object, name: str = "hold_at") -> Fraction | None:
     return seconds
 
 
+def _effect_overrides(definition: EffectDefinition, raw: dict[Any, Any]) -> dict[str, Any]:
+    """add_effect の初期値を、欄の定義が受け取れる形へ直す
+
+    色の欄はタプルしか受けず、JSON の配列（list_effects が書く [R, G, B, A]）や 16 進の文字を
+    そのまま渡すと黙って既定の白になる 呼んだ側は赤を頼んだつもりで白が積まれる
+    （_add_stroke と同じ直し方）
+    """
+    overrides: dict[str, Any] = {}
+    for key, value in raw.items():
+        name = str(key)
+        if isinstance(definition.spec(name), ColorSpec):
+            if isinstance(value, list):
+                try:
+                    value = tuple(float(entry) for entry in value)
+                except (TypeError, ValueError) as exc:
+                    raise ToolError(f"{name} の色は数の並び [R, G, B, A] で渡してください") from exc
+            elif isinstance(value, str):
+                parsed = _parse_color(value)
+                if parsed is not None:
+                    value = parsed
+        overrides[name] = value
+    return overrides
+
+
 def _add_effect(host: EditorHost, arguments: dict[str, Any]) -> object:
     _, clip = _target_clip(host, arguments)
     kind = str(arguments.get("kind", ""))
@@ -6123,7 +6148,7 @@ def _add_effect(host: EditorHost, arguments: dict[str, Any]) -> object:
     raw = arguments.get("params") or {}
     if not isinstance(raw, dict):
         raise ToolError("params はオブジェクトで渡してください")
-    effect = definition.create(**{str(k): v for k, v in raw.items()})
+    effect = definition.create(**_effect_overrides(definition, raw))
     stroke_id = str(arguments.get("stroke_id") or "")
     after = _after_scene(clip, arguments)
     if after and stroke_id:

@@ -781,10 +781,19 @@ def _add_operation(
         404: {"model": ErrorBody, "description": "知らない操作"},
         409: {
             "model": ErrorBody,
-            "description": "操作が断った（本人が許さなかった・作品と合わない）",
+            # 断りでも作品が変わりうる形がある（ブリッジが画面の編集を始めた後に待ち切れなかった）
+            # 書かないと、呼ぶ側は作品が変わっていないと見て同じ編集を頼み直し、2 回入る
+            "description": (
+                "操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった）"
+                " ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」と"
+                "あるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す"
+            ),
         },
         422: {"model": ErrorBody, "description": "引数の形がスキーマに合わない"},
-        504: {"model": ErrorBody, "description": "待つ長さを過ぎた"},
+        504: {
+            "model": ErrorBody,
+            "description": "待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる",
+        },
     }
     app.add_api_route(
         f"/v1/operations/{spec.name}",
