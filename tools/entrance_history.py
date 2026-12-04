@@ -189,7 +189,9 @@ def fetch(run: Runner, repository: str, taken: datetime.datetime) -> dict[str, A
         if zips:
             downloads[str(release["tag_name"])] = zips
     snapshot = {
-        "taken_at": taken.isoformat(timespec="seconds"),
+        # 秒で切らない 同じ秒に始まった 2 つの record の前後が分からなくなり、同じ日のまとめを
+        # 先に取った方で置き換える 前の秒までの記録も fromisoformat でそのまま読める
+        "taken_at": taken.isoformat(timespec="microseconds"),
         "views_14d": totals["views"],
         "clones_14d": totals["clones"],
         "referrers": referrers,
@@ -463,7 +465,8 @@ def record(
     except HistoryError as exc:
         print(f"[止めた] {exc}")
         return 1
-    snapshot = fetched["snapshot"]
+    # 書いた方を出す merge が古い取得を採らなかったとき、取った値を出すと記録と違う数を見せる
+    snapshot = history["snapshots"][day]
     note = "（同じ日のまとめを置き換えた）" if replaced else ""
     print(f"{day} の値を足した{note}: 新しい日 {added} 日 記録は {len(history['daily'])} 日分")
     views, clones = snapshot["views_14d"], snapshot["clones_14d"]

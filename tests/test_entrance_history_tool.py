@@ -140,7 +140,7 @@ class TestRecord:
         }
         assert data["daily"]["2026-11-20"]["clones"] == 10
         shot = data["snapshots"]["2026-11-22"]
-        assert shot["taken_at"] == "2026-11-22T12:00:00+00:00"
+        assert shot["taken_at"] == "2026-11-22T12:00:00.000000+00:00"
         assert [item["referrer"] for item in shot["referrers"]] == ["github.com", "Google"]
         assert shot["paths"][0]["path"] == "/owner/repo"
         assert shot["views_14d"] == {"count": 6, "uniques": 3}
@@ -213,6 +213,34 @@ class TestRecord:
         assert history["snapshots"]["2026-11-22"] is newer and replaced is False
         assert history["daily"]["2026-11-22"]["views"] == 9
         assert added == 1 and "2026-11-23" in history["daily"]
+
+    def test_two_fetches_in_the_same_second_keep_their_order(
+        self, tool: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """12:00:00.900 の 120 回を先に書き、12:00:00.100 の 100 回が後から書かれた
+
+        秒で切ると 2 つの時刻が等しくなり、後から書いた古い 100 回で置き換える
+        出す数も書いた方にする
+        """
+        newer = FakeApi(pages=[[_release("v0.2.8", 120)]])
+        older = FakeApi(pages=[[_release("v0.2.8", 100)]])
+        late = datetime.datetime.fromisoformat("2026-11-22T12:00:00.900000+00:00")
+        early = datetime.datetime.fromisoformat("2026-11-22T12:00:00.100000+00:00")
+        assert tool.record(tmp_path, run=newer, now=lambda: late, repository=REPO) == 0
+        capsys.readouterr()
+        assert tool.record(tmp_path, run=older, now=lambda: early, repository=REPO) == 0
+        shot = _history(tool, tmp_path)["snapshots"]["2026-11-22"]
+        assert tool.zip_total(shot) == 120
+        out = capsys.readouterr().out
+        assert "配る zip のダウンロードの合計 120" in out and "置き換えた" not in out
+
+    def test_a_history_kept_in_whole_seconds_still_reads(self, tool: ModuleType) -> None:
+        # 前の版は秒までしか書いていない 読めなくなると、前に取ったまとめと比べられない
+        history: dict[str, Any] = tool.empty_history(REPO)
+        history["snapshots"] = {"2026-11-22": {"taken_at": "2026-11-22T12:00:00+00:00"}}
+        later = {"taken_at": "2026-11-22T12:00:00.500000+00:00"}
+        _added, replaced = tool.merge(history, {"daily": {}, "snapshot": later}, "2026-11-22")
+        assert history["snapshots"]["2026-11-22"] is later and replaced is True
 
     def test_a_newer_fetch_replaces_the_snapshot(self, tool: ModuleType) -> None:
         # 置き換えなくすると、同じ日に打ち直しても朝の値のまま残る

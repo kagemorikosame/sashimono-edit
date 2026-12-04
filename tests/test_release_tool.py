@@ -373,6 +373,8 @@ class World:
     previous: bytes | None = None
     #: 展開した zip の部品から決まる、添付するはずのソースの名前
     expected: list[str] = field(default_factory=lambda: list(BODIES))
+    #: 展開した zip の部品と一覧の版の食い違い（偽の zip は本物の部品を持たないので差し替える）
+    mismatches: list[str] = field(default_factory=list)
     #: collect_sources.py が集める物（本体・一覧・索引）
     gathered: dict[str, bytes] = field(default_factory=lambda: dict(SOURCES))
 
@@ -451,6 +453,7 @@ class World:
             "previous_bill": self.previous_bill,
             # 展開した偽の zip は本物の部品を持たない 偽のソース一式と同じ名前を返す
             "expected_sources": lambda _extracted: list(self.expected),
+            "version_mismatches": lambda _extracted: list(self.mismatches),
         }
         code: int = tool.main(argv, **{**parts, **overrides})
         return code
@@ -1031,6 +1034,29 @@ class TestAStaleSourcesRelease:
         world.answers = ["y", "n"]
         assert world.main(tool) == 0
         assert any(a[:4] == ["gh", "release", "create", SOURCES_TAG] for a in world.github.writes)
+
+    def test_reused_sources_are_checked_against_the_bundled_versions(
+        self, tool: ModuleType, world: World, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """zip の Qt だけが上がり、一覧と索引は前の版のまま 名前は揃うので集めずに使い回す
+
+        そのとき collect_sources の版の照らしは掛からない 照らさないと、違う版の Qt の
+        ソースのまま公開する
+        """
+        world.mismatches = ["Qt: 一覧は 6.11.2 積んだのは 6.12.0"]
+        world.answers = ["y", "y"]
+        assert world.main(tool) == 1
+        out = capsys.readouterr().out
+        assert "版が合わない: Qt: 一覧は 6.11.2 積んだのは 6.12.0" in out
+        assert world.collected == [] and not world.published
+        assert not any(a[:4] == ["gh", "release", "edit", SOURCES_TAG] for a in world.github.writes)
+
+    def test_bundled_versions_are_compared_on_the_extracted_zip(
+        self, tool: ModuleType, tmp_path: Path
+    ) -> None:
+        # 展開していない（--dry-run）なら照らせないので None
+        # 空の一覧と取り違えると、照らしたことになる
+        assert tool.bundled_version_mismatches(tmp_path) is None
 
     def test_a_draft_with_a_tag_on_another_commit_stops(
         self, tool: ModuleType, world: World, capsys: pytest.CaptureFixture[str]

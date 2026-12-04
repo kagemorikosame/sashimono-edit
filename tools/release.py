@@ -404,6 +404,19 @@ def expected_source_files(extracted: Path) -> list[str] | None:
     return [source.filename for source in collect_sources.sources_for(modules)]
 
 
+def bundled_version_mismatches(extracted: Path) -> list[str] | None:
+    """展開した zip に積んだ部品（FFmpeg・Qt・PySide6）の版と、ソースの一覧の版の食い違い
+
+    展開していなければ None ``collect_sources.main`` も同じ照らしを掛けるが、ソースを使い回すと
+    集めないので掛からない 名前は一覧の固定の版から作るので、zip の Qt だけが上がっていても
+    名前は揃い、違う版のソースのまま公開する
+    """
+    internal = extracted / collect_sources.BUNDLE_NAME / "_internal"
+    if not internal.is_dir():
+        return None
+    return collect_sources.bundled_mismatches(internal)
+
+
 def zip_name(version: str) -> str:
     return f"{build_package.ARCHIVE_PREFIX}-{version}-windows-x64.zip"
 
@@ -452,6 +465,11 @@ class Release:
     #: None 試験では差し替える
     expected_sources: Callable[[Path], list[str] | None] = field(
         default=lambda extracted: expected_source_files(extracted)
+    )
+    #: 展開した zip の部品の版と、ソースの一覧の版の食い違い 展開していなければ None
+    #: 試験では差し替える
+    version_mismatches: Callable[[Path], list[str] | None] = field(
+        default=lambda extracted: bundled_version_mismatches(extracted)
     )
     #: 試しに見た（--dry-run）ときの、済んでいない前提
     problems: list[str] = field(default_factory=list)
@@ -1145,6 +1163,14 @@ class Release:
             # 公開済みならタグはもう打たれている（check_sources_target と同じく見ない）
             self.check_sources_tag()
         missing = self.missing_sources() if exists else [f"リリース {self.sources_tag}"]
+        # 使い回すかを決める前に照らす 揃っていると集めない（collect_sources の照らしが掛からない）
+        mismatches = self.version_mismatches(self.extracted)
+        if mismatches:
+            self.problem(
+                "zip に積んだ部品とソースの一覧（tools/collect_sources.py の SOURCES）の"
+                "版が合わない: " + "、".join(mismatches) + " 一覧を直してから、もう一度打つ"
+            )
+            return
         if not missing:
             stale = self.stale_sources()
             if stale and self.dry_run:
