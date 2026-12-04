@@ -19,6 +19,31 @@ Sashimono はまだ **β 版**です 作りが大きく変わることがあり�
 
 ---
 
+## 0. 最初の一歩
+
+- 初めての人に向く小さな作業には `good first issue` のラベルを付けます
+  （[一覧](../../issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)）
+  各 Issue の「着手するときの最初の一歩」から始められます
+  一覧が空のときや、合う物が無いときは、Discussions の「質問」で「手伝えそうな作業はありますか」と
+  尋ねてください 得意なこと（Python・Qt・AviUtl や YMM4 の配布物・文書など）を書いてもらえると、
+  合う作業を切り出して Issue にします
+- 取り掛かる前に、その Issue に一言書いてください 同じ作業が重なるのを防ぎます
+- 分からないことは Discussions の「質問」で聞いてください 英語でも構いません
+- コードでなくても手伝えます 手元の AviUtl / YMM4 の配布物が読めない・違って見えたら
+  「互換（AviUtl／YMM4）の報告」へ 互換層は実物で数えて多い順に埋めるので、報告がそのまま次の作業になります
+
+覚えておくこと（詳しくは下の各章と [docs/development.md](docs/development.md)）
+
+| | |
+|---|---|
+| Python | 素の `python` ではなく `.venv\Scripts\python.exe` |
+| 出す前 | `tools\verify.py`（ruff → mypy strict → pytest）が全部通る |
+| 文章 | 句点（まる）を使わない `tools\punctuation.py --fix` で直せる |
+| コメント | 日本語で「なぜ」を書く |
+| 変更の作り | モデルは `Command` を通して変える コア層（`src/sashimono/core/`）は PySide6 を import しない |
+
+---
+
 ## 1. 環境を作る
 
 Windows 専用です Python 3.12 以上（開発は 3.14）と

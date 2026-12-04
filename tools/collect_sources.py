@@ -5,7 +5,9 @@ r"""配る zip に積んだ GPL / LGPL の部品の、対応するソースを�
 
 zip は GPL の条件で配る（THIRD_PARTY_NOTICES.md） GPL と LGPL は、バイナリを配る側が
 対応するソースを渡せる状態を保つことを求める 上流の置き場は消えたり移ったりするので、
-リリースのたびに**積んだのと同じ版**のソースを落とし、同じ GitHub Release へ添付する
+リリースのたびに**積んだのと同じ版**のソースを落とし、版ごとのソースのリリース
+（``sources-<版>`` :func:`release_tag`）へ添付する 0.2.8 までは版のリリース（``v<版>``）に
+並べていたが、配る zip 1 つに tarball が 11 個並び、初めて来た人がどれを落とすか迷った（#571）
 
 落とした物は ``dist\sources`` に置き、sha256 の一覧と manifest（取得元・版・sha256）を書く
 上流が sha256 を公開している物（pyav-ffmpeg の組み立て設定に書かれている物）は照合し、
@@ -58,9 +60,40 @@ _SHIBOKEN_VERSION = re.compile(rb"__version_info__\0+(\d+\.\d+\.\d+)\0")
 #: Qt の置き場は major.minor のフォルダの下にある 版から作り、上げたときの直し忘れを防ぐ
 _QT_SERIES = ".".join(QT_VERSION.split(".")[:2])
 #: 前のリリースに添付した写しの置き場 上流から消えた物はここから落とす
+#: 版のどのリリースに置いたかは :func:`attached_url` が決める
 _OWN_RELEASES = "https://github.com/kagemorikosame/sashimono-edit/releases/download"
+#: ソースを版のリリースから分け、``sources-<版>`` のリリースへ置き始めた版（#571）
+#: これより前の版の写しは版のリリース（``v<版>``）にある 公開済みのリリースの Assets は
+#: 書き換えないので、前の版のソースは前の置き場のまま残る
+SEPARATE_SOURCES_SINCE = (0, 2, 9)
+_VERSION_HEAD = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 
 _QT = f"https://download.qt.io/official_releases/qt/{_QT_SERIES}/{QT_VERSION}/submodules"
+
+
+def release_tag(version: str) -> str:
+    """版 ``version`` のソースを置くリリースのタグ（``sources-0.2.9``）
+
+    版のリリースとは別に作り、プレリリースにして一覧で目立たなくする 名前に版を入れるのは、
+    配った zip とソースの組み合わせを名前だけで辿れるようにするため 版のリリースノートの
+    雛形（``release.yml``）も同じ名前でリンクを張る（揃っているかは試験が見る）
+    """
+    return f"sources-{version}"
+
+
+def attached_url(version: str, filename: str) -> str:
+    """版 ``version`` のリリースのときに添付したソースの写しの URL
+
+    0.2.8 までは版のリリース（``v<版>``）、0.2.9 からはソースのリリース（:func:`release_tag`）
+    上流から消えた物をどの版の写しから落とすかを書くときに使う 置き場を決め打ちで書くと、
+    分けた後の版の写しを、ソースの無い版のリリースから探して 404 で止まる
+    """
+    found = _VERSION_HEAD.match(version)
+    if found is None:
+        raise ValueError(f"版の形でない: {version}")
+    numbers = tuple(int(part) for part in found.groups())
+    tag = f"v{version}" if numbers < SEPARATE_SOURCES_SINCE else release_tag(version)
+    return f"{_OWN_RELEASES}/{tag}/{filename}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,7 +193,7 @@ SOURCES: tuple[Source, ...] = (
         # 上流（github.com/PyAV-Org/pyav-ffmpeg）は 2026-11 に 8.1.2-1 のタグとリリースを消した
         # 0.2.3 のリリースに添付した写しから落とす 中身は 0.2.3 のときに上流から落とした物と
         # 同じ（sha256 は 0.2.3 の sources-SHA256SUMS.txt の値と照らした）
-        f"{_OWN_RELEASES}/v0.2.3/pyav-ffmpeg-8.1.2-1.tar.gz",
+        attached_url("0.2.3", "pyav-ffmpeg-8.1.2-1.tar.gz"),
         # 組み立ての手順と FFmpeg・LAME・libvpx へ当てた差分 ソースと一緒に渡さないと、
         # 積んだ DLL と同じ物を組み立て直せない
         None,
@@ -227,8 +260,9 @@ SOURCES: tuple[Source, ...] = (
     ),
 )
 
-#: sha256 の一覧と manifest の名前 Release には zip と並べて添付するので、ソースの物と分かる
-#: 名前にする `SHA256SUMS` だけだと zip の物と取り違える
+#: sha256 の一覧と manifest の名前 ソースの物と分かる名前にする 0.2.8 までは zip と同じ
+#: リリースに並べており、`SHA256SUMS` だけだと zip の物と取り違えた 名前を変えると、
+#: 前の版の写しを照らす所（``recorded_sha256`` の出どころ）と言い方がずれるので変えない
 SUMS_NAME = "sources-SHA256SUMS.txt"
 MANIFEST_NAME = "sources-manifest.json"
 
@@ -538,7 +572,7 @@ def main(argv: list[str] | None = None, *, dist: Path | None = None) -> int:
         return 1 if problems else 0
 
     manifest = collect(sources, dist / "sources")
-    print(f"できた: {manifest.parent}（GitHub Release に zip と一緒に添付する）")
+    print(f"できた: {manifest.parent}（GitHub の sources-<版> のリリースへ添付する）")
     return 0
 
 
