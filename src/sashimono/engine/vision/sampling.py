@@ -15,6 +15,8 @@ import itertools
 import math
 from collections.abc import Sequence
 
+from sashimono.core.i18n import tr_later
+
 __all__ = [
     "EDGE_SECONDS",
     "FALLBACK_STEP",
@@ -45,7 +47,9 @@ FALLBACK_STEP = 2.0
 #: キーフレームの H.264 で 40 枚の平均） 絵の取り出しと文字と顔の両方を合わせた物
 #: 1920x1080 は取り出し 10 ms・文字 36 ms・顔 50 ms、3840x2160 は 31 ms・223 ms・127 ms
 #: 設定画面の説明に出す（どの枚数を選ぶと、どれだけ待つかを見て選べるように）
-MEASURED_SCREEN_SAMPLE = "1920x1080 で 0.1 秒・3840x2160 で 0.4 秒ほど（文字と顔の両方 手元の機械）"
+MEASURED_SCREEN_SAMPLE = tr_later(
+    "1920x1080 で 0.1 秒・3840x2160 で 0.4 秒ほど（文字と顔の両方 手元の機械）"
+)
 
 
 def scene_bounds(cuts: Sequence[float], duration: float) -> list[tuple[float, float]]:

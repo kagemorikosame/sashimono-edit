@@ -29,6 +29,7 @@ from PySide6.QtWidgets import QApplication, QSplashScreen
 
 from sashimono import __version__
 from sashimono.core import userdirs
+from sashimono.core.i18n import SOURCE_LANGUAGE, language_value
 from sashimono.resources import LOGO_FILE, path_to
 from sashimono.ui.theme import THEME_DARK, THEME_MODES, Colors
 
@@ -68,10 +69,12 @@ class SplashChoices:
 
     theme: str = THEME_DARK
     motion: bool = SPLASH_MOTION_DEFAULT
+    #: 表示の言語（#577） 起動画面の文言から訳せるよう、設定の読み手より先に読む
+    language: str = SOURCE_LANGUAGE
 
 
 def splash_choices(path: Path | None = None) -> SplashChoices:
-    """設定のファイルからテーマと「起動画面の動き」だけを直に読む
+    """設定のファイルからテーマと「起動画面の動き」と表示の言語だけを直に読む
 
     設定の読み手（``ui.workspace.PreferenceStore``）は編集画面の部品を読むので、起動画面より
     前には使えない 先にテーマだけ読んで明暗を合わせる 暗い地の起動画面から明るい編集画面へ
@@ -94,6 +97,7 @@ def splash_choices(path: Path | None = None) -> SplashChoices:
     return SplashChoices(
         theme=theme if isinstance(theme, str) and theme in THEME_MODES else plain.theme,
         motion=motion if isinstance(motion, bool) else plain.motion,
+        language=language_value(data.get("language"), plain.language),
     )
 
 

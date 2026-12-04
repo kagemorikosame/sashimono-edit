@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 from sashimono.core.commands.edit import MAX_RESOLUTION, MIN_RESOLUTION
+from sashimono.core.i18n import tr, tr_later
 from sashimono.core.model import Blending, LayerMode, ProjectSettings, StyleGuide
 from sashimono.core.timebase import FrameRate
 from sashimono.ui.project_presets import PresetStoreError, ProjectPreset, ProjectPresetStore
@@ -48,8 +49,8 @@ BLENDING_CHOICES: tuple[tuple[str, str], ...] = (
 
 #: レイヤーの方式 新規作成の窓と、設定（新しいプロジェクトの初期値）の両方に並べる
 LAYER_MODE_CHOICES: tuple[tuple[str, str], ...] = (
-    (LayerMode.MIXED, "混合（YMM4・AviUtl と同じ 1 本のレイヤーに何でも置く）"),
-    (LayerMode.SEPARATED, "分ける（映像トラックと音声トラック）"),
+    (LayerMode.MIXED, tr_later("混合（YMM4・AviUtl と同じ 1 本のレイヤーに何でも置く）")),
+    (LayerMode.SEPARATED, tr_later("分ける（映像トラックと音声トラック）")),
 )
 
 #: 選べるフレームレート 分数のものは分数のまま持つ 29.97 を小数で持つと、
@@ -183,7 +184,7 @@ class ProjectSettingsDialog(QDialog):
         if new:
             self._layers = QComboBox(self)
             for value, label in LAYER_MODE_CHOICES:
-                self._layers.addItem(label, value)
+                self._layers.addItem(tr(label), value)
             self._layers.setCurrentIndex(max(0, self._layers.findData(settings.layer_mode)))
             self._layers.setToolTip(
                 "混合は YMM4・AviUtl と同じく、1 本のレイヤーに動画・音声・テキストを何でも置く\n"

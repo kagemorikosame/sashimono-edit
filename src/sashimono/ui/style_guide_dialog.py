@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 )
 
 from sashimono.ai.style_draft import draft_guide, read_habits
+from sashimono.core.i18n import tr
 from sashimono.core.io.serialize import ProjectFileError
 from sashimono.core.model import StyleGuide
 from sashimono.core.model.style import STYLE_EFFECTS_LIMIT
@@ -56,22 +57,22 @@ def effect_choices() -> list[tuple[str, str]]:
 def guide_summary(guide: StyleGuide) -> str:
     """設定の窓の 1 行に出す要約 中身を開かずに、何を決めてあるかが分かるように"""
     if guide.empty:
-        return "決めていない（AI は好きに選ぶ）"
+        return tr("決めていない（AI は好きに選ぶ）")
     parts: list[str] = []
     if guide.fonts:
-        parts.append(f"書体 {len(guide.fonts)}")
+        parts.append(tr("書体 {count}", count=len(guide.fonts)))
     if guide.colors:
-        parts.append(f"色 {len(guide.colors)}")
+        parts.append(tr("色 {count}", count=len(guide.colors)))
     if guide.effects:
-        parts.append(f"効果 {len(guide.effects)}")
+        parts.append(tr("効果 {count}", count=len(guide.effects)))
     for label, text in (
-        ("字幕の見た目", guide.subtitles),
-        ("テンポ", guide.tempo),
-        ("そのほか", guide.notes),
+        (tr("字幕の見た目"), guide.subtitles),
+        (tr("テンポ"), guide.tempo),
+        (tr("そのほか"), guide.notes),
     ):
         if text:
             parts.append(label)
-    return "・".join(parts)
+    return tr("・").join(parts)
 
 
 def _lines(edit: QPlainTextEdit) -> tuple[str, ...]:
@@ -342,7 +343,7 @@ class StyleGuideRow(QWidget):
         self._title = title
         self._summary = QLabel(self)
         self._summary.setWordWrap(True)
-        self._edit = QPushButton("編集…", self)
+        self._edit = QPushButton(tr("編集…"), self)
         self._edit.clicked.connect(self.edit)
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)

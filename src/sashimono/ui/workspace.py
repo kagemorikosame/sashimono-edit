@@ -64,6 +64,7 @@ from sashimono.core.emphasis import (
     EMPHASIS_ZOOM_PERCENT_RANGE,
     EmphasisStyle,
 )
+from sashimono.core.i18n import SOURCE_LANGUAGE, language_value
 from sashimono.core.io.atomic import held_for_update, write_atomic
 from sashimono.core.io.serialize import ProjectFileError, style_guide_from_json
 from sashimono.core.material_library import (
@@ -719,6 +720,15 @@ class Preferences:
     #: 「合わせる」を既定にしないのは、Windows を明るくしている人の画面が、版を上げた
     #: だけで黙って明るくなるため
     theme: str = THEME_DARK
+    #: 画面の言語（#570 #577） 既定は日本語 本体に入れた表か、置いた言語パックの言語を選ぶ
+    #: 変えたら再起動で効く（開いている窓を訳し直す作りは重く、漏れやすい） OS の言語に黙って
+    #: 合わせないのは、版を上げただけで今の利用者の画面が変わるため 代わりに初めて起動したとき、
+    #: OS の言語が日本語でなければ切り替えを 1 度だけ勧める（``language_offered``）
+    language: str = SOURCE_LANGUAGE
+    #: 切り替えを勧めたか 勧めるのは 1 度だけ 断った人に起動のたびに尋ねない
+    #: 既定の偽は設定のファイルがまだ無い人（初めての起動）だけに効く 前の版の設定のファイルに
+    #: この欄が無ければ、勧めたものとして読む（``PreferenceStore._parse``）
+    language_offered: bool = False
     #: 起動画面の進み具合の文字を段ごとに切り替える（#526） 既定は入 起動している途中だと
     #: 知らない人ほど、文字が変わるのを見て固まっていないと分かる 動く物を嫌う人と、遅い機械で
     #: 描き直す分も惜しい人は切る 切っても起動画面そのものは出る（出さないと起動しているかが
@@ -1489,6 +1499,11 @@ class PreferenceStore:
                 _LEGACY_MULTI_AUDIO.get(str(data.get("multi_audio")), plain.media_split),
             ),
             theme=_choice(data.get("theme"), THEME_MODES, plain.theme),
+            language=language_value(data.get("language"), plain.language),
+            # 欄の無い設定ファイルは、この欄を足す前の版から使っている人の物 勧めるのは
+            # 初めての起動だけにして、版を上げただけの人には尋ねない（日本語で使えている人に
+            # 窓を割り込ませない 変えたい人は設定の「表示の言語」で変えられる）
+            language_offered=_flag(data.get("language_offered"), True),
             splash_motion=_flag(data.get("splash_motion"), plain.splash_motion),
             update_check=_flag(data.get("update_check"), plain.update_check),
             update_beta=_flag(data.get("update_beta"), plain.update_beta),

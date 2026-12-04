@@ -27,6 +27,7 @@ from sashimono.core.commands.effects import AddEffect, ParamPath, SetParam
 from sashimono.core.commands.fixed import FADE_EFFECT_KIND, fixed_effect, fixed_slot
 from sashimono.core.commands.insert import insert_clip
 from sashimono.core.emphasis import can_emphasize, fixed_transform, transform_commands
+from sashimono.core.i18n import tr_later
 from sashimono.core.model import (
     TRANSITION_KIND,
     AnimatedValue,
@@ -75,9 +76,9 @@ SEAM_ZOOM = "zoom"
 SEAM_VIDEOS = (SEAM_NONE, SEAM_CROSSFADE, SEAM_ZOOM)
 #: 設定画面に出す名前
 SEAM_VIDEO_NAMES: dict[str, str] = {
-    SEAM_NONE: "何もしない（音だけ）",
-    SEAM_CROSSFADE: "短いクロスフェード",
-    SEAM_ZOOM: "1 本おきに少し寄る（パンチイン）",
+    SEAM_NONE: tr_later("何もしない（音だけ）"),
+    SEAM_CROSSFADE: tr_later("短いクロスフェード"),
+    SEAM_ZOOM: tr_later("1 本おきに少し寄る（パンチイン）"),
 }
 #: 既定は短いクロスフェード 寄りは画面の端（焼き込んだ字幕・頭の上）が欠けることがあり、
 #: 知らない人が気付かないまま書き出すと困る 溶かすだけなら絵の中身は欠けない

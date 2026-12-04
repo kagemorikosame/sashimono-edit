@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from sashimono.core.i18n import tr_later
 from sashimono.engine.checks.loudness import Dynamics
 from sashimono.engine.checks.profile import SoundProfile, SoundProfiler
 
@@ -88,10 +89,10 @@ BLACK_RATIO = 0.98
 #: - -23 EBU R 128（欧州の放送 許される幅は ±0.5 LU）
 #: - -24 ARIB TR-B32（日本のテレビ放送）と米国の ATSC A/85
 LOUDNESS_TARGETS: tuple[tuple[int, str], ...] = (
-    (-14, "配信（YouTube・Spotify など） -14 LUFS"),
-    (-16, "Apple Music・ポッドキャスト -16 LUFS"),
-    (-23, "欧州の放送（EBU R 128） -23 LUFS"),
-    (-24, "日本の放送（ARIB TR-B32） -24 LUFS"),
+    (-14, tr_later("配信（YouTube・Spotify など） -14 LUFS")),
+    (-16, tr_later("Apple Music・ポッドキャスト -16 LUFS")),
+    (-23, tr_later("欧州の放送（EBU R 128） -23 LUFS")),
+    (-24, tr_later("日本の放送（ARIB TR-B32） -24 LUFS")),
 )
 
 #: 無音を測る区切り（秒） 1 サンプルずつ見ると、静かな部屋の雑音の山 1 つで無音が切れる

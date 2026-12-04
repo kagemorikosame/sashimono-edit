@@ -17,6 +17,7 @@ from collections.abc import Callable
 
 from PySide6.QtCore import QObject, QTimer
 
+from sashimono.core.i18n import tr
 from sashimono.engine.encode import available_video_codecs
 from sashimono.engine.encoders import forget_probes, probe_troubles
 
@@ -33,10 +34,16 @@ def recheck_text() -> str:
     forget_probes()
     codecs = available_video_codecs()
     troubles = probe_troubles()
-    parts = [f"使えるエンコーダ: {'、'.join(codecs) if codecs else 'なし'}"]
+    parts = [
+        tr("使えるエンコーダ: {codecs}", codecs=tr("、").join(codecs) if codecs else tr("なし"))
+    ]
     if troubles:
-        reasons = " / ".join(f"{name} は{reason}" for name, reason in troubles.items())
-        parts.append(f"使えなかった物: {reasons} PC を再起動すると直ることがある")
+        reasons = " / ".join(
+            tr("{name} は{reason}", name=name, reason=reason) for name, reason in troubles.items()
+        )
+        parts.append(
+            tr("使えなかった物: {reasons} PC を再起動すると直ることがある", reasons=reasons)
+        )
     return " ".join(parts)
 
 

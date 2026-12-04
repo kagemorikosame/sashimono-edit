@@ -16,6 +16,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Protocol
 
+from sashimono.core.i18n import tr, tr_later
 from sashimono.core.model import Transcript
 from sashimono.core.subtitle_timing import SubtitleTiming
 
@@ -58,19 +59,21 @@ class ModelInfo:
     def describe(self) -> str:
         size = f"{self.size_mb / 1000:.1f} GB" if self.size_mb >= 1000 else f"{self.size_mb} MB"
         return (
-            f"{self.label}（{size}）" if not self.note else f"{self.label}（{size}・{self.note}）"
+            tr("{label}（{size}）", label=self.label, size=size)
+            if not self.note
+            else tr("{label}（{size}・{note}）", label=self.label, size=size, note=tr(self.note))
         )
 
 
 #: 既定で選べるモデル 日本語は large 系でないと実用にならないので、既定は
 #: large-v3 にしてある turbo は速度重視で、下書き用
 MODELS: tuple[ModelInfo, ...] = (
-    ModelInfo("large-v3", "large-v3", 3100, "精度重視"),
-    ModelInfo("large-v3-turbo", "large-v3-turbo", 1600, "速度重視"),
+    ModelInfo("large-v3", "large-v3", 3100, tr_later("精度重視")),
+    ModelInfo("large-v3-turbo", "large-v3-turbo", 1600, tr_later("速度重視")),
     ModelInfo("medium", "medium", 1500),
     ModelInfo("small", "small", 480),
-    ModelInfo("base", "base", 150, "確認用"),
-    ModelInfo("tiny", "tiny", 75, "確認用"),
+    ModelInfo("base", "base", 150, tr_later("確認用")),
+    ModelInfo("tiny", "tiny", 75, tr_later("確認用")),
 )
 
 DEFAULT_MODEL = MODELS[0].name

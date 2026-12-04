@@ -18,13 +18,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from sashimono.core.i18n import tr, tr_later
 from sashimono.core.subtitle_timing import OFFSET_MS_RANGE, SubtitleTiming
 from sashimono.ui.theme import Colors, themed_style
 
 __all__ = ["FIT_VOICE_TEXT", "RetimeDialog", "offset_box"]
 
 #: 声に寄せる印の文言 設定画面と窓でそろえる
-FIT_VOICE_TEXT = "行の頭と終わりを声に合わせる"
+FIT_VOICE_TEXT = tr_later("行の頭と終わりを声に合わせる")
 
 
 def offset_box(parent: QWidget | None, value: int) -> QSpinBox:
@@ -50,7 +51,7 @@ class RetimeDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("字幕の時刻を合わせる")
 
-        self._fit = QCheckBox(FIT_VOICE_TEXT, self)
+        self._fit = QCheckBox(tr(FIT_VOICE_TEXT), self)
         self._fit.setChecked(timing.fit_to_voice)
         self._fit.setToolTip("近く（前後 0.5 秒）の声の出だしと終わりへ寄せる 波形の解析が要る")
         self._start = offset_box(self, timing.start_offset_ms)

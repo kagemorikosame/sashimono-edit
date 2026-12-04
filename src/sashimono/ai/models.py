@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from sashimono.core.i18n import tr_later
+
 __all__ = [
     "DEFAULT_EFFORT",
     "DEFAULT_MODEL",
@@ -44,7 +46,7 @@ class EffortChoice:
 
 
 MODELS: tuple[ModelChoice, ...] = (
-    ModelChoice("", "既定（Claude Code に任せる）"),
+    ModelChoice("", tr_later("既定（Claude Code に任せる）")),
     ModelChoice("claude-opus-5-5", "Claude Opus 5.5"),
     ModelChoice("claude-sonnet-5", "Claude Sonnet 5"),
     ModelChoice("claude-haiku-4-5-20251001", "Claude Haiku 4.5", effort=False),
@@ -54,12 +56,12 @@ MODELS: tuple[ModelChoice, ...] = (
 #: 値は claude-agent-sdk 0.2.152 の ``EffortLevel`` と同じ 5 段
 #: SDK はこれを ``claude --effort`` へそのまま渡す
 EFFORTS: tuple[EffortChoice, ...] = (
-    EffortChoice("", "既定"),
-    EffortChoice("low", "低（速い・安い）"),
-    EffortChoice("medium", "中"),
-    EffortChoice("high", "高"),
-    EffortChoice("xhigh", "とても高い"),
-    EffortChoice("max", "最大（遅い・高い）"),
+    EffortChoice("", tr_later("既定")),
+    EffortChoice("low", tr_later("低（速い・安い）")),
+    EffortChoice("medium", tr_later("中")),
+    EffortChoice("high", tr_later("高")),
+    EffortChoice("xhigh", tr_later("とても高い")),
+    EffortChoice("max", tr_later("最大（遅い・高い）")),
 )
 
 DEFAULT_MODEL = MODELS[0].id

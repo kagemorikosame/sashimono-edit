@@ -88,6 +88,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from sashimono.core.i18n import tr_later
 from sashimono.core.io.atomic import write_atomic_bytes
 from sashimono.core.material_library import (
     CATEGORIES,
@@ -161,8 +162,8 @@ ICON_SIZE_RANGE = (64, 256)
 DOUBLE_CLICK_PREVIEW = "preview"
 DOUBLE_CLICK_TIMELINE = "timeline"
 DOUBLE_CLICK_ACTIONS = {
-    DOUBLE_CLICK_PREVIEW: "下見で再生する",
-    DOUBLE_CLICK_TIMELINE: "タイムラインへ置く",
+    DOUBLE_CLICK_PREVIEW: tr_later("下見で再生する"),
+    DOUBLE_CLICK_TIMELINE: tr_later("タイムラインへ置く"),
 }
 
 #: 一覧の列 測っていない値は空で出し、裏で測れたら埋める

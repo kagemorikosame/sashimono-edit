@@ -30,6 +30,7 @@ import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 
+from sashimono.core.i18n import tr_later
 from sashimono.core.model import AnimatedValue, Interpolation, Keyframe, ParamValue
 
 __all__ = [
@@ -69,10 +70,10 @@ __all__ = [
 #: 720x1280 は書き出しを軽くしたい人向け
 REFRAME_SIZES: tuple[str, ...] = ("1080x1920", "1080x1350", "1080x1080", "720x1280")
 REFRAME_SIZE_NAMES: dict[str, str] = {
-    "1080x1920": "縦 9:16（1080x1920 ショート動画）",
-    "1080x1350": "縦 4:5（1080x1350 フィードの縦長）",
-    "1080x1080": "正方形 1:1（1080x1080）",
-    "720x1280": "縦 9:16・軽め（720x1280）",
+    "1080x1920": tr_later("縦 9:16（1080x1920 ショート動画）"),
+    "1080x1350": tr_later("縦 4:5（1080x1350 フィードの縦長）"),
+    "1080x1080": tr_later("正方形 1:1（1080x1080）"),
+    "720x1280": tr_later("縦 9:16・軽め（720x1280）"),
 }
 DEFAULT_REFRAME_SIZE = "1080x1920"
 
@@ -87,10 +88,10 @@ FOLLOW = "follow"
 CENTER = "center"
 REFRAME_FOLLOWS: tuple[str, ...] = (AUTO, STEADY, FOLLOW, CENTER)
 REFRAME_FOLLOW_NAMES: dict[str, str] = {
-    AUTO: "おまかせ（収まる場面は止め、外れる場面は追う）",
-    STEADY: "場面ごとに止める",
-    FOLLOW: "被写体を追ってなめらかに動く",
-    CENTER: "追わずに真ん中を切り出す",
+    AUTO: tr_later("おまかせ（収まる場面は止め、外れる場面は追う）"),
+    STEADY: tr_later("場面ごとに止める"),
+    FOLLOW: tr_later("被写体を追ってなめらかに動く"),
+    CENTER: tr_later("追わずに真ん中を切り出す"),
 }
 #: 既定は止めるのを先にする 動き続ける枠は、知らない人が見ると酔いやすい
 DEFAULT_REFRAME_FOLLOW = AUTO

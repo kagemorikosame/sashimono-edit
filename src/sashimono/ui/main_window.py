@@ -828,6 +828,8 @@ class MainWindow(QMainWindow):
         self._inspector.set_preset_options(self._preferences.preset_options)
         # 一覧の窓（プリセットとエイリアス）の見せ方 窓は開くたびに作るので、ここで渡しておく
         set_library_options(self._preferences.library_options)
+        #: 出している言語を勧める窓 答えるか閉じるまで持つ（2 枚出さない）
+        self._language_offer: QWidget | None = None
         # プリセットやエイリアスを上書きして保存した直後に、ステータスバーへ〔元に戻す〕を出す
         self._undo_notice = UndoNotice(self)
         self.statusBar().addPermanentWidget(self._undo_notice)
@@ -1355,7 +1357,46 @@ class MainWindow(QMainWindow):
             chosen,
             ai_external_clients=dialog.kept_external_clients(self._preferences.ai_external_clients),
         )
+        language_before = self._preferences.language
         self._apply_preferences(chosen, dialog.approved_trim)
+        if chosen.language != language_before:
+            # 開いている窓をすべて訳し直す作りは重く漏れやすいので、言語は再起動で効かせる（#570）
+            from sashimono.ui.language_offer import tell_restart
+
+            tell_restart(self)
+
+    def offer_language(self, *, system: str | None = None) -> QWidget | None:
+        """初めての起動で OS の言語が日本語でなければ、表示の言語の切り替えを 1 度だけ勧める
+
+        勧める窓は編集画面を塞がない（:func:`~sashimono.ui.language_offer.show_offer`） 出ている
+        間も閉じる知らせで終われる 復元の窓などの塞ぐ窓が出ている間は、閉じてから勧める
+        重なると、どちらに答えればよいか分からない 出した窓を返す（勧めなければ ``None``）
+        """
+        from sashimono.ui.language_offer import show_offer
+
+        if self._language_offer is not None:
+            return None
+        if QApplication.activeModalWidget() is not None:
+            QTimer.singleShot(500, lambda: self.offer_language(system=system))
+            return None
+
+        def chosen(language: str | None) -> None:
+            # 答えた時点の設定へ入れる 断ったときに言語まで入れると、窓が出ている間に設定画面で
+            # 変えた言語を、出した時点の古い値へ戻してしまう
+            self._language_offer = None
+            self._apply_preferences(
+                replace(
+                    self._preferences,
+                    language_offered=True,
+                    language=self._preferences.language if language is None else language,
+                )
+            )
+
+        box = show_offer(self, self._preferences, chosen, system=system)
+        if box is not None:
+            box.destroyed.connect(lambda: setattr(self, "_language_offer", None))
+        self._language_offer = box
+        return box
 
     def _apply_preferences(
         self, preferences: Preferences, approved_trim: Sequence[TrimItem] = ()
@@ -4490,6 +4531,9 @@ class MainWindow(QMainWindow):
         新しい版を確かめる 起動の後に 1 度呼ぶ
         """
         self._updates.start()
+        # 言語を勧めるのは起動の段（入れ替えの知らせ・exe の隣のスクリプトの移し替え）を
+        # 始めた後 勧める窓に答えるのを待たずに段を済ませる
+        self.offer_language()
 
     def update_blockers(self) -> list[str]:
         """更新のために再起動してはいけない作業"""
