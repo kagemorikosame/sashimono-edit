@@ -610,3 +610,13 @@ class TestHiddenSound:
         audio = [t for t in project.timeline.tracks if t.kind is TrackKind.AUDIO and t.clips]
         assert len(audio) == 2
         assert [t.muted for t in audio] == [False, True]
+
+
+class TestEmptyLayer:
+    def test_settings_of_an_empty_layer_stay_on_its_track(self, tmp_path: Path) -> None:
+        # 何も置かないレイヤーの名前とロックは、その番号の空のトラックへ写す 外すと黙って落ちる
+        # （PR #590 の CodeRabbit の指摘）
+        text = HEAD + "[layer.0]\nlayer=0\nname=控え\nlock=1\n" + text_object(0, layer=1)
+        project = place(text, project_with(), tmp_path)
+        first = project.timeline.tracks[0]
+        assert (first.name, first.locked, first.clips) == ("控え", True, ())

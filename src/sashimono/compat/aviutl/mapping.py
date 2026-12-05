@@ -896,7 +896,9 @@ def _copy_layer_settings(
     drawn = None if pictures is None else set(pictures)
     for setting in settings:
         track = tracks.get(setting.layer)
-        if drawn is not None and setting.layer not in drawn:
+        if drawn is not None and setting.layer not in drawn and setting.layer in sound_only:
+            # 音だけのレイヤーの名前を、番号の間を埋めた空の映像トラックへ付けない 何も置かない
+            # レイヤーは、その番号のトラックへ今までどおり写す（黙って落とさない）
             track = None
         if track is None:
             if setting.layer in sound_only:
