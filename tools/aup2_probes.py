@@ -399,7 +399,8 @@ def keep_settings(saved: Sequence[SavedSetting], folder: Path) -> Path:
     控えを取った置き場も ``restore-to.txt`` に書く（PR #590 の CodeRabbit の指摘）
     """
     folder.mkdir(parents=True, exist_ok=True)
-    places = {item.path.parent for item in saved}
+    # 丸ごとの道で書く 相対のままだと、別のフォルダから走らせた回の案内が別の所を指す
+    places = {item.path.parent.resolve() for item in saved}
     (folder / RESTORE_TO).write_text("\n".join(str(place) for place in places), encoding="utf-8")
     for item in saved:
         if item.content is None:
@@ -413,7 +414,8 @@ def restore_steps(folder: Path) -> list[str]:
     """残った控えから設定を戻す手順 戻す先は控えに書いた置き場で、分からなければそう言う"""
     record = folder / RESTORE_TO
     target = record.read_text(encoding="utf-8").strip() if record.is_file() else ""
-    if not target:
+    if not target or not Path(target).is_absolute():
+        # 書かれていない・相対で書かれた記録は、今の作業中のフォルダ次第で別の所を指す
         return [
             f"控えを取った置き場が {folder} に書かれていません",
             "今回の AviUtl2 の置き場とは限らない どこの控えかを確かめてから戻してください",

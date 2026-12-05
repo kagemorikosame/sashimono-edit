@@ -124,6 +124,24 @@ def test_settings_are_kept_on_disk(tool: ModuleType, tmp_path: Path) -> None:
     assert "restore-to" not in steps
 
 
+def test_the_place_is_recorded_whole(
+    tool: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 相対で書くと、別のフォルダから走らせた回の案内が別の所を指す（PR #590 の CodeRabbit の指摘）
+    from aviutl2_export import SavedSetting
+
+    (tmp_path / "data").mkdir()
+    monkeypatch.chdir(tmp_path)
+    folder = tool.keep_settings(
+        [SavedSetting(Path("data") / "aviutl2.ini", b"x")], tmp_path / "控え"
+    )
+    monkeypatch.chdir(tmp_path / "控え")
+    steps = "\n".join(tool.restore_steps(folder))
+    assert f"→ {tmp_path / 'data'}" in steps
+    (folder / "restore-to.txt").write_text("data", encoding="utf-8")
+    assert "書かれていません" in tool.restore_steps(folder)[0]
+
+
 def test_steps_do_not_guess_the_place_without_a_record(tool: ModuleType, tmp_path: Path) -> None:
     # 控えを取った置き場が分からないのに今回の置き場へ戻すよう案内すると、別の設定を上書きする
     folder = tmp_path / "控え"
