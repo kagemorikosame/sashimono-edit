@@ -17,11 +17,9 @@ AviUtl のスクリプトと YMM4 のテンプレートをそのまま読み込�
 Assets の `SashimonoEdit-<版>-windows-x64.zip` を落とします Windows 10 / 11（64 ビット）用で、インストーラは無く展開して使います<br>
 [入れ方](#配布版の入れ方) ・ [使い方（Wiki）](https://github.com/kagemorikosame/sashimono-edit/wiki) ・ [質問・要望・不具合の報告（Discussions）](https://github.com/kagemorikosame/sashimono-edit/discussions)
 
-![編集画面](docs/screenshot.png)
+![Claude Code から指示して、Sashimono の画面で承認するまで](docs/demo-external-ai.gif)
 
-<!-- 動く様子の GIF の置き場（#573） 撮るまでは何も出さない
-     撮ったら docs/demo-external-ai.gif に置き、この注釈の代わりに画面の写真の上へ 1 行で載せる
-     代わりの文は「Claude Code から指示して、Sashimono の画面で承認するまで」 -->
+![編集画面](docs/screenshot.png)
 
 ## 目次
 
