@@ -21,11 +21,9 @@ Get `SashimonoEdit-<version>-windows-x64.zip` from the Assets (Windows 10 / 11, 
 > **The user interface is in Japanese only for now.** Menu names below are given in Japanese with an English gloss.
 > The manual ([Wiki](https://github.com/kagemorikosame/sashimono-edit/wiki)) is also Japanese. Questions in English are welcome in Discussions.
 
-![The editor](docs/screenshot.png)
+![From an instruction in Claude Code to approval in Sashimono](docs/demo-external-ai.gif)
 
-<!-- Place for the demo GIF (#573). Show nothing until it is recorded.
-     Once recorded, put it at docs/demo-external-ai.gif and add it in one line above the screenshot,
-     with the alt text "From an instruction in Claude Code to approval in Sashimono". -->
+![The editor](docs/screenshot.png)
 
 ## What it does
 
