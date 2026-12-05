@@ -44,6 +44,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from sashimono.compat.aviutl import is_script_effect
 from sashimono.compat.looks import (
     apply_preset_commands,
     capture_preset,
@@ -82,7 +83,7 @@ from sashimono.core.commands.fixed import (
 from sashimono.core.commands.preset import (
     PresetOptions,
 )
-from sashimono.core.i18n import fill_later, tr, tr_later
+from sashimono.core.i18n import fill_later, tr, tr_filled, tr_later
 from sashimono.core.io import Preset, PresetStore
 from sashimono.core.io.aliases import Alias, AliasStore
 from sashimono.core.io.library import PRESET, Library, LibraryKind
@@ -146,6 +147,7 @@ from sashimono.ui.inspector.widgets import (
     TrackEditor,
     create_editor,
 )
+from sashimono.ui.inspector.widgets import shown as shown_label
 from sashimono.ui.preview_handles import ALIGNMENTS
 from sashimono.ui.theme import Colors, theme_signals, themed_style
 from sashimono.ui.wheel_guard import WheelGuard
@@ -161,15 +163,16 @@ __all__ = [
 ]
 
 #: 合成方法の表示名
+#: 値は日本語のまま持つ（AviUtl の名前と同じ） 出す所で tr を通す
 BLEND_LABELS = {
-    BlendMode.NORMAL: "通常",
-    BlendMode.ADD: "加算",
-    BlendMode.MULTIPLY: "乗算",
-    BlendMode.SCREEN: "スクリーン",
-    BlendMode.SUBTRACT: "減算",
-    BlendMode.OVERLAY: "オーバーレイ",
-    BlendMode.LIGHTEN: "比較(明)",
-    BlendMode.DARKEN: "比較(暗)",
+    BlendMode.NORMAL: tr_later("通常"),
+    BlendMode.ADD: tr_later("加算"),
+    BlendMode.MULTIPLY: tr_later("乗算"),
+    BlendMode.SCREEN: tr_later("スクリーン"),
+    BlendMode.SUBTRACT: tr_later("減算"),
+    BlendMode.OVERLAY: tr_later("オーバーレイ"),
+    BlendMode.LIGHTEN: tr_later("比較(明)"),
+    BlendMode.DARKEN: tr_later("比較(暗)"),
     **{mode: label for mode, label in BLEND_MODES if mode in BlendMode.EXTENDED},
 }
 
@@ -368,16 +371,18 @@ class InspectorPanel(QWidget):
         #: 焦点の無い欄へのホイールを送りへ回す（設定 :attr:`Preferences.wheel_unfocused`）
         self._wheel_guard = WheelGuard(scroll, self)
 
-        self._add_button = QPushButton("エフェクトを追加…", self)
+        self._add_button = QPushButton(tr("エフェクトを追加…"), self)
         self._add_button.clicked.connect(self._show_effect_menu)
         self._add_button.setEnabled(False)
 
-        self._preset_button = QPushButton("プリセット…", self)
+        self._preset_button = QPushButton(tr("プリセット…"), self)
         self._preset_button.clicked.connect(self._show_preset_menu)
         self._preset_button.setEnabled(False)
         self._preset_button.setToolTip(
-            "選んでいるクリップの見た目を保存し、ほかのクリップへ当てる\n"
-            "クリップごと置き直すのはエイリアス（タイムラインの右クリックの追加）"
+            tr(
+                "選んでいるクリップの見た目を保存し、ほかのクリップへ当てる\n"
+                "クリップごと置き直すのはエイリアス（タイムラインの右クリックの追加）"
+            )
         )
 
         buttons = QHBoxLayout()
@@ -1063,9 +1068,9 @@ class InspectorPanel(QWidget):
         elif sound:
             self._body_layout.addWidget(self._build_sound_group(clip, shown))
 
-        heading = "映像エフェクト" if picture else "音声エフェクト"
+        heading = tr("映像エフェクト") if picture else tr("音声エフェクト")
         if picture and sound:
-            heading = "映像・音声エフェクト"
+            heading = tr("映像・音声エフェクト")
         self._body_layout.addWidget(_heading(heading))
         for index, effect in enumerate(clip.effects):
             if effect.id in shown:
@@ -1118,17 +1123,21 @@ class InspectorPanel(QWidget):
     def _describe(self, clip: Clip) -> str:
         if clip.source is not None:
             definition = source_registry.get(clip.source.kind)
-            return tr(definition.label) if definition is not None else clip.source.kind
+            return (
+                _shown(definition.label, definition.kind)
+                if definition is not None
+                else clip.source.kind
+            )
         if self._project is not None and clip.media_id is not None:
             media = self._project.find_media(clip.media_id)
             if media is not None:
                 return media.name
-        return "クリップ"
+        return tr("クリップ")
 
     def _blend_editor(self, parent: QWidget, clip: Clip) -> QComboBox:
         blend = QComboBox(parent)
         for mode in BlendMode.ALL:
-            blend.addItem(BLEND_LABELS.get(mode, mode), mode)
+            blend.addItem(tr(BLEND_LABELS.get(mode, mode)), mode)
         blend.setCurrentIndex(max(0, blend.findData(clip.blend_mode)))
         blend.currentIndexChanged.connect(
             lambda index: self._emit(
@@ -1169,7 +1178,7 @@ class InspectorPanel(QWidget):
         if spec is None:  # pragma: no cover - 固定の項目の定義は必ずある
             return
         path = ParamPath.of_effect(clip.id, effect.id, name)
-        self._param_row(section, label, spec, path, effect.params.get(name))
+        self._param_row(section, tr(label), spec, path, effect.params.get(name))
 
     def _param_row(
         self,
@@ -1181,23 +1190,28 @@ class InspectorPanel(QWidget):
         locked: str | None = None,
         *,
         note: bool = True,
+        translate: bool = True,
     ) -> None:
         """パラメータ 1 つの行 名前（ダブルクリックで初期値）・入力欄・キーフレームの ◀ ◆ ▶
 
         ``locked`` は今の設定では効かない理由 欄を灰色にして、理由を吹き出しと欄の下に出す
         触れるままにすると、動かしても絵が変わらず壊れたように見える
         ``note`` が偽なら欄の下の添え書きは出さない（続く欄が同じ理由で、そちらに出すとき）
+        ``label`` は出す名前（訳した後） ``translate`` は欄の中の選択肢と単位、初期値へ戻す
+        取り消しの名前を訳すか（:func:`_translated`）
         """
-        editor = self._make_editor(spec, path, value)
+        editor = self._make_editor(spec, path, value, translate=translate)
         controls = self._keyframe_controls(spec, path, value)
         if locked is not None:
             editor.setEnabled(False)
-            editor.setToolTip(locked)
+            editor.setToolTip(tr_filled(locked))
             if controls is not None:
                 controls.setEnabled(False)
-        section.add_row(label, editor, controls, reset=self._resetter(spec, path))
+        section.add_row(
+            label, editor, controls, reset=self._resetter(spec, path, translate=translate)
+        )
         if locked is not None and note:
-            section.add_note(locked)
+            section.add_note(tr_filled(locked))
 
     def _fixed_header(self, section: _Section, clip: Clip, effects: Sequence[Effect]) -> None:
         """組の見出しに、欄をまとめて切る切り替えと鍵の印を出す
@@ -1210,8 +1224,8 @@ class InspectorPanel(QWidget):
         toggle.setObjectName("fixed_toggle")
         toggle.setCheckable(True)
         toggle.setChecked(enabled)
-        toggle.setText("有効" if enabled else "無効")
-        toggle.setToolTip("この組の欄を掛けるかどうか 無効にすると既定の置き方・鳴り方に戻る")
+        toggle.setText(tr("有効") if enabled else tr("無効"))
+        toggle.setToolTip(tr("この組の欄を掛けるかどうか 無効にすると既定の置き方・鳴り方に戻る"))
         toggle.setAutoRaise(True)
         toggle.toggled.connect(
             lambda state: self._send(
@@ -1221,7 +1235,7 @@ class InspectorPanel(QWidget):
                     for base in (SetEffectEnabled(clip.id, effect.id, bool(state)),)
                     for command in (base, *self._also_for_others(base))
                 ],
-                "欄を有効化" if state else "欄を無効化",
+                tr_later("欄を有効化") if state else tr_later("欄を無効化"),
             )
         )
         section.add_header_widget(toggle)
@@ -1240,7 +1254,7 @@ class InspectorPanel(QWidget):
     def _build_picture_group(self, clip: Clip, shown: set[EffectId]) -> QWidget:
         """描画の組 YMM4 の並び（X・Y・不透明度・拡大率・回転角・合成モード・左右反転・
         クリッピング）のうち、今あるものだけを出す"""
-        section = _Section("描画")
+        section = _Section(tr("描画"))
         placed = takes_picture_items(clip)
         transform = flip = None
         if placed:
@@ -1253,26 +1267,33 @@ class InspectorPanel(QWidget):
 
         opacity_spec = TrackSpec("opacity", "不透明度", 0, 1, 1, step=0.01)
         opacity_path = ParamPath.of_clip(clip.id, "opacity")
-        self._param_row(section, "不透明度", opacity_spec, opacity_path, clip.opacity)
+        self._param_row(section, tr("不透明度"), opacity_spec, opacity_path, clip.opacity)
         if transform is not None:
-            self._effect_row(section, clip, transform, "scale", "拡大率")
-            self._effect_row(section, clip, transform, "rotation", "回転角")
-            section.add_row("揃える", self._alignment_grid(section))
+            self._effect_row(section, clip, transform, "scale", tr_later("拡大率"))
+            self._effect_row(section, clip, transform, "rotation", tr_later("回転角"))
+            section.add_row(tr("揃える"), self._alignment_grid(section))
         # フィルタは下の絵を置き換えるだけで、合成方法も切り抜きも使わない 出しておくと、
         # 選んでも何も変わらない欄を触らせることになる グループ制御も自分の絵を持たない
         if not (clip.is_filter or clip.is_group):
             section.add_row(
-                "合成モード",
+                tr("合成モード"),
                 self._blend_editor(section, clip),
                 reset=self._if_resettable(
-                    lambda: self._reset_clip(clip, "blend_mode", BlendMode.NORMAL, "合成モード")
+                    lambda: self._reset_clip(
+                        clip, "blend_mode", BlendMode.NORMAL, tr_later("合成モード")
+                    )
                 ),
             )
         if flip is not None:
-            self._effect_row(section, clip, flip, "horizontal", "左右反転")
+            self._effect_row(section, clip, flip, "horizontal", tr_later("左右反転"))
         if not (clip.is_filter or clip.is_group):
             self._clip_check(
-                section, clip, "clip_to_below", "クリッピング", clip.clip_to_below, resettable=True
+                section,
+                clip,
+                "clip_to_below",
+                tr_later("クリッピング"),
+                clip.clip_to_below,
+                resettable=True,
             )
         if self._native_capable(clip):
             # 前の版で置いた物は画面に収めて描いている 見た目を変えずに開くため、勝手には
@@ -1282,9 +1303,9 @@ class InspectorPanel(QWidget):
                 section,
                 clip,
                 "native_size",
-                "画素で置く",
+                tr_later("画素で置く"),
                 clip.native_size,
-                tooltip="拡大率 100% を素材の画素の大きさにします 外すと画面に収めます",
+                tooltip=tr("拡大率 100% を素材の画素の大きさにします 外すと画面に収めます"),
             )
             self._small_note(section, clip)
         return section
@@ -1297,21 +1318,23 @@ class InspectorPanel(QWidget):
         share = None if self._project is None else placed_small(self._project, clip)
         if share is None:
             return
-        button = QPushButton("画面に合わせる")
+        button = QPushButton(tr("画面に合わせる"))
         button.setObjectName("fit_to_screen")
         button.setToolTip(
-            "画素で置くのをやめ、拡大率を 100% に戻して画面に収めます（取り消しで戻せます）\n"
-            "素材の細部は増えないので、拡大した分だけ甘く見えます"
+            tr(
+                "画素で置くのをやめ、拡大率を 100% に戻して画面に収めます（取り消しで戻せます）\n"
+                "素材の細部は増えないので、拡大した分だけ甘く見えます"
+            )
         )
 
         def fit() -> None:
             # 押した時のクリップで作る 欄は値が動いても作り直さないので、作った時の物は古い
             located = self._located()
             if located is not None:
-                self._send(fit_commands(located[1]), "画面に合わせる")
+                self._send(fit_commands(located[1]), tr_later("画面に合わせる"))
 
         button.clicked.connect(fit)
-        section.add_note(small_note(share), button)
+        section.add_note(tr_filled(small_note(share)), button)
 
     def _alignment_grid(self, parent: QWidget) -> QWidget:
         """配置のテンプレート 画面の 9 か所（四隅・辺の中央・中央）へ見えている範囲ごと寄せる
@@ -1328,7 +1351,9 @@ class InspectorPanel(QWidget):
             button = QToolButton(grid)
             button.setObjectName(f"align_{name}")
             button.setText(_ALIGN_MARKS[index])
-            button.setToolTip(f"{label}へ揃える（見えている範囲の端を画面の端へ付ける）")
+            button.setToolTip(
+                tr("{label}へ揃える（見えている範囲の端を画面の端へ付ける）", label=tr(label))
+            )
             button.setFixedSize(22, 22)
             button.clicked.connect(lambda _checked=False, n=name: self.align_requested.emit(n))
             layout.addWidget(button, index // 3, index % 3)
@@ -1359,7 +1384,7 @@ class InspectorPanel(QWidget):
             lambda state: self._emit(SetClipProperty(clip.id, name, bool(state)))
         )
         reset = (lambda: self._reset_clip(clip, name, False, label)) if resettable else None
-        section.add_row(label, editor, reset=self._if_resettable(reset) if reset else None)
+        section.add_row(tr(label), editor, reset=self._if_resettable(reset) if reset else None)
         self._refreshers.append(lambda current: editor.set_value(bool(getattr(current, name))))
         self._focus_owners[("clip", name)] = editor
 
@@ -1383,43 +1408,45 @@ class InspectorPanel(QWidget):
         音量とパンは ``sound``（混合トラックで音も鳴らすクリップ）のときだけ出す 分ける方式の
         映像のクリップは鳴らないので、出すと動かしても音が変わらない
         """
-        section = _Section("動画")
+        section = _Section(tr("動画"))
         fade: Effect | None = None
         if sound:
             volume = self._fixed_of(clip, VOLUME_EFFECT_KIND)
             fade = self._fixed_of(clip, FADE_EFFECT_KIND)
             shown.update((volume.id, fade.id))
             self._fixed_header(section, clip, (volume, fade))
-            self._effect_row(section, clip, volume, "volume", "音量")
-            self._effect_row(section, clip, volume, "pan", "パン")
+            self._effect_row(section, clip, volume, "volume", tr_later("音量"))
+            self._effect_row(section, clip, volume, "pan", tr_later("パン"))
         self._playback_rows(section, clip)
         if fade is not None:
-            self._effect_row(section, clip, fade, "fade_in", "フェードイン")
-            self._effect_row(section, clip, fade, "fade_out", "フェードアウト")
+            self._effect_row(section, clip, fade, "fade_in", tr_later("フェードイン"))
+            self._effect_row(section, clip, fade, "fade_out", tr_later("フェードアウト"))
         if clip.hold_at is not None:
             # 止めた絵は読み込み（YMM4 の素材より長い動画・再生速度 0）で付く 見えないままだと、
             # 絵が動かない理由がどこにも出ず、素材の不具合と取り違える 外す道も置く
-            held = QLabel(f"素材の {float(clip.hold_at):.3f} 秒の絵で止める", section)
+            held = QLabel(
+                tr("素材の {seconds:.3f} 秒の絵で止める", seconds=float(clip.hold_at)), section
+            )
             held.setStyleSheet("border: none;")
-            release = QPushButton("解除", section)
+            release = QPushButton(tr("解除"), section)
             release.clicked.connect(lambda: self._emit(SetClipProperty(clip.id, "hold_at", None)))
-            section.add_row("絵を止める", held, release)
+            section.add_row(tr("絵を止める"), held, release)
         return section
 
     def _build_sound_group(self, clip: Clip, shown: set[EffectId]) -> QWidget:
         """音声の組 YMM4 の並び（音量・パン・再生速度・再生開始位置・フェードイン・
         フェードアウト）"""
-        section = _Section("音声")
+        section = _Section(tr("音声"))
         volume = self._fixed_of(clip, VOLUME_EFFECT_KIND)
         fade = self._fixed_of(clip, FADE_EFFECT_KIND)
         shown.update((volume.id, fade.id))
         self._fixed_header(section, clip, (volume, fade))
-        self._effect_row(section, clip, volume, "volume", "音量")
-        self._effect_row(section, clip, volume, "pan", "パン")
+        self._effect_row(section, clip, volume, "volume", tr_later("音量"))
+        self._effect_row(section, clip, volume, "pan", tr_later("パン"))
         if clip.media_id is not None and clip.source is None:
             self._playback_rows(section, clip)
-        self._effect_row(section, clip, fade, "fade_in", "フェードイン")
-        self._effect_row(section, clip, fade, "fade_out", "フェードアウト")
+        self._effect_row(section, clip, fade, "fade_in", tr_later("フェードイン"))
+        self._effect_row(section, clip, fade, "fade_out", tr_later("フェードアウト"))
         return section
 
     def _playback_rows(self, section: _Section, clip: Clip) -> None:
@@ -1439,7 +1466,7 @@ class InspectorPanel(QWidget):
         )
         speed.reset_requested.connect(lambda: self._reset_linked(clip, "speed", Fraction(1)))
         section.add_row(
-            "再生速度",
+            tr("再生速度"),
             speed,
             reset=self._if_resettable(lambda: self._reset_linked(clip, "speed", Fraction(1))),
         )
@@ -1463,7 +1490,7 @@ class InspectorPanel(QWidget):
         )
         start.reset_requested.connect(lambda: self._reset_linked(clip, "source_in", Fraction(0)))
         section.add_row(
-            "再生開始位置",
+            tr("再生開始位置"),
             start,
             reset=self._if_resettable(lambda: self._reset_linked(clip, "source_in", Fraction(0))),
         )
@@ -1529,24 +1556,29 @@ class InspectorPanel(QWidget):
         if definition is None:
             return None
 
-        section = _Section(tr(definition.label))
+        translate = _translated(definition.kind)
+        section = _Section(_shown(definition.label, definition.kind))
         if clip.is_group:
             # 自分では描かないので、何を動かすのかをここで言う
             section.add_note(
-                "手前に描くレイヤー（混合の方式では番号の大きい側）の対象レイヤー数ぶんの、"
-                "同じ時間にある物を"
-                " 1 つずつ、上の描画の X・Y・拡大率・回転角・不透明度で動かし、"
-                "下に積んだエフェクトを掛けます 位置と拡大と回転は画面の中央（X・Y の所）を"
-                "中心に掛かります 「1 枚の絵として扱う」を入れると、重ねて 1 枚にしてから"
-                "掛けます（重なった半透明の物どうしが透けません）"
+                tr(
+                    "手前に描くレイヤー（混合の方式では番号の大きい側）の対象レイヤー数ぶんの、"
+                    "同じ時間にある物を"
+                    " 1 つずつ、上の描画の X・Y・拡大率・回転角・不透明度で動かし、"
+                    "下に積んだエフェクトを掛けます 位置と拡大と回転は画面の中央（X・Y の所）を"
+                    "中心に掛かります 「1 枚の絵として扱う」を入れると、重ねて 1 枚にしてから"
+                    "掛けます（重なった半透明の物どうしが透けません）"
+                )
             )
         if clip.is_filter:
             # 設定の項目を持たないので、何もしない箱に見える 何に効くのかをここで言う
             section.add_note(
-                "このトラックより下を重ねた絵に、下に積んだエフェクトを掛けます"
-                " 不透明度は掛ける前と後の混ぜ具合です"
-                " 部分モザイク・ぼかしと部分フィルタの範囲は、画面の中央から数えます"
-                "（右と上が正）"
+                tr(
+                    "このトラックより下を重ねた絵に、下に積んだエフェクトを掛けます"
+                    " 不透明度は掛ける前と後の混ぜ具合です"
+                    " 部分モザイク・ぼかしと部分フィルタの範囲は、画面の中央から数えます"
+                    "（右と上が正）"
+                )
             )
         absent = missing_glyphs(clip.source)
         if absent:
@@ -1576,12 +1608,21 @@ class InspectorPanel(QWidget):
             note = reason is not None and locked.get(following or "") != reason
             unlock = definition.unlock_for(reason) if reason is not None else None
             self._param_row(
-                section, spec.label, spec, path, value, reason, note=note and unlock is None
+                section,
+                shown_label(spec.label, translate),
+                spec,
+                path,
+                value,
+                reason,
+                note=note and unlock is None,
+                translate=translate,
             )
             editor = self._editors[_editor_key(path)]
             if unlock is not None and reason is not None:
                 if isinstance(editor, FontStyleEditor):
-                    editor.set_unavailable(f"（{unlock.cause}では選べません）")
+                    editor.set_unavailable(
+                        tr("（{cause}では選べません）", cause=tr_filled(unlock.cause))
+                    )
                 if note:
                     self._unlock_note(section, definition, reason, unlock, spec.label, buttons)
             family = definition.spec(spec.font) if isinstance(spec, FontStyleSpec) else None
@@ -1605,14 +1646,20 @@ class InspectorPanel(QWidget):
         """
         first = buttons.get(unlock)
         if first is not None:
-            section.add_note(f"{reason} 切り替えのボタンは「{first}」の欄の下にあります")
+            section.add_note(
+                tr(
+                    "{reason} 切り替えのボタンは「{first}」の欄の下にあります",
+                    reason=tr_filled(reason),
+                    first=first,
+                )
+            )
             return
         buttons[unlock] = label
-        button = QPushButton(unlock.button)
+        button = QPushButton(tr_filled(unlock.button))
         button.setObjectName("unlock_button")
-        button.setToolTip(unlock.detail)
+        button.setToolTip(tr_filled(unlock.detail))
         button.clicked.connect(lambda: self._apply_unlock(definition, unlock))
-        section.add_note(reason, button)
+        section.add_note(tr_filled(reason), button)
 
     def _apply_unlock(self, definition: SourceDefinition, unlock: Unlock) -> None:
         """選んでいるクリップのうち、同じ切り替えで灰色が解ける物すべてを切り替える
@@ -1638,7 +1685,11 @@ class InspectorPanel(QWidget):
         commands, switched = unlock_commands(targets, definition, unlock)
         if not commands:
             return
-        label = unlock.button if switched == 1 else f"{unlock.button}（{switched} 本）"
+        label = (
+            unlock.button
+            if switched == 1
+            else fill_later("{label}（{count} 本）", label=unlock.button, count=switched)
+        )
         self._send(commands, label)
 
     def _follow_family(self, editor: FontStyleEditor, family: FontSpec, clip: Clip) -> None:
@@ -1662,14 +1713,14 @@ class InspectorPanel(QWidget):
         入り切りは欄の中に言葉を添える 前は「1 枚の絵として扱う」の名前が切れて四角だけが並び、
         設定パネルにあるのに見つけられなかった（利用者の報告）"""
         editor = self._make_editor(spec, path, value)
-        editor.setToolTip(spec.label)
+        editor.setToolTip(tr_filled(spec.label))
         if isinstance(spec, CheckSpec):
             box = editor.findChild(QCheckBox)
             if box is not None:
-                box.setText(spec.label)
-            section.add_row("重ね方", editor, reset=self._resetter(spec, path))
+                box.setText(tr_filled(spec.label))
+            section.add_row(tr("重ね方"), editor, reset=self._resetter(spec, path))
             return
-        section.add_row("対象レイヤー数", editor, reset=self._resetter(spec, path))
+        section.add_row(tr("対象レイヤー数"), editor, reset=self._resetter(spec, path))
 
     def _build_effect_section(
         self,
@@ -1683,11 +1734,17 @@ class InspectorPanel(QWidget):
     ) -> QWidget:
         """足したエフェクトの組 ``stroke`` なら縁取りの層に掛けたエフェクト（#273）"""
         definition = registry.get(effect.kind)
-        label = tr(definition.label) if definition is not None else f"{effect.kind}（未知）"
+        translate = definition is None or _translated(definition.kind)
+        label = (
+            _shown(definition.label, definition.kind)
+            if definition is not None
+            else tr("{kind}（未知）", kind=effect.kind)
+        )
+        # 付け足しを文字で足さない 足した側が訳されずに日本語で残る
         if after:
-            label = f"{label}（後の場面）"
+            label = tr("{label}（後の場面）", label=label)
         if stroke is not None:
-            label = f"{label}（縁取り {stroke_number}）"
+            label = tr("{label}（縁取り {number}）", label=label, number=stroke_number)
         if stroke is not None:
             stack = stroke.effects
         else:
@@ -1722,12 +1779,14 @@ class InspectorPanel(QWidget):
         if definition is None:
             # 定義の無いエフェクトは触らせない 値の意味が分からないまま
             # 書き換えると、対応する版で開いたときに壊れて見える
-            section.add_note("このエフェクトの定義が見つかりません 設定は保持されます")
+            section.add_note(tr("このエフェクトの定義が見つかりません 設定は保持されます"))
             return section
         if stroke is not None and not takes_stroke_effect(effect.kind):
             # 手で書いたファイルなどで、層に掛けられないエフェクトが入っている 描く所は
             # 掛けずに飛ばすので、そのことを言う 黙っていると、値を動かしても絵が変わらない
-            section.add_note("このエフェクトは縁取りの層には掛かりません " + STROKE_EFFECT_NOTE)
+            section.add_note(
+                tr("このエフェクトは縁取りの層には掛かりません {note}", note=tr(STROKE_EFFECT_NOTE))
+            )
 
         unused = definition.unused_names(effect.params)
         for spec in definition.parameters:
@@ -1737,7 +1796,14 @@ class InspectorPanel(QWidget):
                 path = ParamPath.of_stroke_effect(clip.id, stroke_id, effect.id, spec.name)
             else:
                 path = ParamPath.of_effect(clip.id, effect.id, spec.name, after=after)
-            self._param_row(section, spec.label, spec, path, _effect_value(effect, spec.name))
+            self._param_row(
+                section,
+                shown_label(spec.label, translate),
+                spec,
+                path,
+                _effect_value(effect, spec.name),
+                translate=translate,
+            )
             editor = self._editors[_editor_key(path)]
             if isinstance(spec, GradientSpec) and isinstance(editor, GradientEditor):
                 self._follow_mixing(editor, spec, effect.id, stroke_id)
@@ -1799,14 +1865,16 @@ class InspectorPanel(QWidget):
                         clip, effect, position, stroke=stroke, stroke_number=index + 1
                     )
                 )
-        add = QPushButton("＋ 縁取りを追加", self._content)
+        add = QPushButton(tr("＋ 縁取りを追加"), self._content)
         add.setObjectName("add_stroke")
         full = len(strokes) >= MAX_STROKES
         add.setEnabled(not full)
         add.setToolTip(
-            f"縁取りは {MAX_STROKES} つまでです"
+            tr("縁取りは {count} つまでです", count=MAX_STROKES)
             if full
-            else "今の縁の外側に縁取りを足します 上の層ほど手前に描き、太さは字の輪郭から数えます"
+            else tr(
+                "今の縁の外側に縁取りを足します 上の層ほど手前に描き、太さは字の輪郭から数えます"
+            )
         )
         add.clicked.connect(lambda: self._add_stroke(clip.id))
         self._body_layout.addWidget(add)
@@ -1821,23 +1889,25 @@ class InspectorPanel(QWidget):
         self, clip: Clip, stroke: Stroke, index: int, strokes: Sequence[Stroke]
     ) -> QWidget:
         """縁取りの層 1 つの組 見出しに入り切り・並べ替え・エフェクト・外すを並べる"""
-        section = _Section(f"縁取り {index + 1}")
+        section = _Section(tr("縁取り {number}", number=index + 1))
         section.setToolTip(
-            "上の層ほど手前に描きます 太さは字の輪郭から数えます"
-            " 外側の層は字の下に、中央と内側の層は字の上に描きます"
+            tr(
+                "上の層ほど手前に描きます 太さは字の輪郭から数えます"
+                " 外側の層は字の下に、中央と内側の層は字の上に描きます"
+            )
         )
         toggle = QToolButton()
         toggle.setCheckable(True)
         toggle.setAutoRaise(True)
-        toggle.setToolTip("この縁取りを描くかどうか 消さずに隠して見比べる")
+        toggle.setToolTip(tr("この縁取りを描くかどうか 消さずに隠して見比べる"))
         _show_toggle(toggle, stroke.enabled)
         toggle.toggled.connect(
             lambda state: self._emit(SetStrokeEnabled(clip.id, stroke.id, bool(state)))
         )
         section.add_header_widget(toggle)
         for text, target, enabled, tip in (
-            ("▲", index - 1, index > 0, "上へ（手前に描く）"),
-            ("▼", index + 1, index < len(strokes) - 1, "下へ（奥に描く）"),
+            ("▲", index - 1, index > 0, tr("上へ（手前に描く）")),
+            ("▼", index + 1, index < len(strokes) - 1, tr("下へ（奥に描く）")),
         ):
             move = QToolButton()
             move.setText(text)
@@ -1849,15 +1919,15 @@ class InspectorPanel(QWidget):
             )
             section.add_header_widget(move)
         effects = QToolButton()
-        effects.setText("効果")
+        effects.setText(tr("効果"))
         effects.setAutoRaise(True)
-        effects.setToolTip("この縁取りだけにエフェクトを掛ける（ぼかし・グロー・色など）")
+        effects.setToolTip(tr("この縁取りだけにエフェクトを掛ける（ぼかし・グロー・色など）"))
         effects.clicked.connect(lambda: self._show_stroke_effect_menu(clip.id, stroke.id, effects))
         section.add_header_widget(effects)
         remove = QToolButton()
         remove.setText("✕")
         remove.setAutoRaise(True)
-        remove.setToolTip("この縁取りを外す 掛けたエフェクトも一緒に外れる")
+        remove.setToolTip(tr("この縁取りを外す 掛けたエフェクトも一緒に外れる"))
         remove.clicked.connect(lambda: self._emit(RemoveStroke(clip.id, stroke.id)))
         section.add_header_widget(remove)
 
@@ -1870,7 +1940,9 @@ class InspectorPanel(QWidget):
         unused = STROKE.unused_names(stroke.params)
         for spec in STROKE.display_order([s for s in STROKE.parameters if s.name not in unused]):
             path = ParamPath.of_stroke(clip.id, stroke.id, spec.name)
-            self._param_row(section, spec.label, spec, path, stroke.params.get(spec.name))
+            self._param_row(
+                section, tr_filled(spec.label), spec, path, stroke.params.get(spec.name)
+            )
         return section
 
     def stroke_effect_menu(self, clip_id: ClipId, stroke_id: StrokeId) -> QMenu:
@@ -1882,12 +1954,12 @@ class InspectorPanel(QWidget):
             if submenu is None:
                 submenu = menu.addMenu(tr(definition.category))
                 submenus[definition.category] = submenu
-            action = submenu.addAction(tr(definition.label))
+            action = submenu.addAction(_shown(definition.label, definition.kind))
             action.setData((str(clip_id), str(stroke_id), definition.kind))
         menu.addSeparator()
-        note = menu.addAction("時間で動く物や、下の絵・位置を使う物は掛けられません")
+        note = menu.addAction(tr("時間で動く物や、下の絵・位置を使う物は掛けられません"))
         note.setEnabled(False)
-        note.setToolTip(STROKE_EFFECT_NOTE)
+        note.setToolTip(tr(STROKE_EFFECT_NOTE))
         return menu
 
     def _show_stroke_effect_menu(
@@ -1906,7 +1978,9 @@ class InspectorPanel(QWidget):
         definition = registry.require(str(kind))
         self._emit(
             AddEffect(ClipId(clip_id), definition.create(), stroke_id=StrokeId(stroke_id)),
-            fill_later("{label}を縁取りに追加", label=definition.label),
+            fill_later("{label}を縁取りに追加", label=definition.label)
+            if _translated(definition.kind)
+            else fill_later("{name}を縁取りに追加", name=definition.label),
         )
 
     def _stroke_value(self, clip: Clip, stroke_id: StrokeId, name: str) -> ParamValue | None:
@@ -1921,16 +1995,21 @@ class InspectorPanel(QWidget):
         return None
 
     def _make_editor(
-        self, spec: ParameterSpec, path: ParamPath, value: ParamValue | None
+        self,
+        spec: ParameterSpec,
+        path: ParamPath,
+        value: ParamValue | None,
+        *,
+        translate: bool = True,
     ) -> ParameterEditor:
-        editor = create_editor(spec)
+        editor = create_editor(spec, translate=translate)
         editor.set_value(value)
         editor.value_changed.connect(lambda new: self._on_value_changed(path, new))
         editor.value_continued.connect(
             lambda new: self._on_value_changed(path, new, continued=True)
         )
         editor.value_previewed.connect(lambda new: self._on_value_previewed(path, new))
-        editor.reset_requested.connect(lambda: self._reset(spec, path))
+        editor.reset_requested.connect(lambda: self._reset(spec, path, translate=translate))
         editor.interaction_finished.connect(self._after_interaction)
         self._editors[_editor_key(path)] = editor
         self._focus_owners[_editor_key(path)] = editor
@@ -2071,8 +2150,8 @@ class InspectorPanel(QWidget):
         animated = self._animated_of(path, base)
         clip = self._clip()
         menu = QMenu(self)
-        curve = menu.addAction("グラフエディタで開く")
-        clear = menu.addAction("アニメーションを解除")
+        curve = menu.addAction(tr("グラフエディタで開く"))
+        clear = menu.addAction(tr("アニメーションを解除"))
         clear.setEnabled(animated.is_animated)
 
         chosen = menu.exec(self.cursor().pos())
@@ -2087,7 +2166,9 @@ class InspectorPanel(QWidget):
 
     # --- 初期値へ戻す ---
 
-    def _resetter(self, spec: ParameterSpec, path: ParamPath) -> Callable[[], None] | None:
+    def _resetter(
+        self, spec: ParameterSpec, path: ParamPath, *, translate: bool = True
+    ) -> Callable[[], None] | None:
         """名前のダブルクリックで初期値へ戻す手 戻せない項目（文字・ファイル・格子）は ``None``
 
         文字やファイルの場所は、戻すと打った中身や選んだ素材が消える ダブルクリックは
@@ -2096,9 +2177,9 @@ class InspectorPanel(QWidget):
         # グラデーションも戻さない 止まりを並べ直した手間が、うっかりのダブルクリックで消える
         if isinstance(spec, TextSpec | FileSpec | GridSpec | GradientSpec):
             return None
-        return self._if_resettable(lambda: self._reset(spec, path))
+        return self._if_resettable(lambda: self._reset(spec, path, translate=translate))
 
-    def _reset(self, spec: ParameterSpec, path: ParamPath) -> None:
+    def _reset(self, spec: ParameterSpec, path: ParamPath, *, translate: bool = True) -> None:
         """パラメータを初期値へ戻す（取り消せる）
 
         キーフレームのある数の値は、再生位置のキーの値だけを初期値にする（そこにキーが
@@ -2109,7 +2190,12 @@ class InspectorPanel(QWidget):
             return
         current = self._current_value(path)
         clip = self._clip()
-        label = f"{spec.label}を初期値に戻す"
+        # AviUtl のスクリプトの項目の名前は {name} で埋めて訳さない（:func:`_translated`）
+        label = (
+            fill_later("{label}を初期値に戻す", label=spec.label)
+            if translate
+            else fill_later("{name}を初期値に戻す", name=spec.label)
+        )
         if (
             isinstance(spec, TrackSpec)
             and isinstance(current, AnimatedValue)
@@ -2171,7 +2257,7 @@ class InspectorPanel(QWidget):
         transition = clip.source is not None and clip.source.kind == "transition"
         roots: dict[bool, QMenu] = {False: menu}
         if transition:
-            roots = {False: menu.addMenu("前の場面へ"), True: menu.addMenu("後の場面へ")}
+            roots = {False: menu.addMenu(tr("前の場面へ")), True: menu.addMenu(tr("後の場面へ"))}
         submenus: dict[tuple[bool, str], QMenu] = {}
         for after, root in roots.items():
             for definition in definitions:
@@ -2179,7 +2265,7 @@ class InspectorPanel(QWidget):
                 if submenu is None:
                     submenu = root.addMenu(tr(definition.category))
                     submenus[(after, definition.category)] = submenu
-                action = submenu.addAction(tr(definition.label))
+                action = submenu.addAction(_shown(definition.label, definition.kind))
                 action.setData((definition.kind, after))
         return menu
 
@@ -2190,11 +2276,17 @@ class InspectorPanel(QWidget):
         kind, after = chosen.data()
         definition = registry.require(str(kind))
         # 後ろに付ける文字を埋めずに文ごと分ける 埋めると、出す所で訳すときに付けた側が日本語で残る
-        label = (
-            fill_later("{label}を追加（後の場面）", label=definition.label)
-            if after
-            else fill_later("{label}を追加", label=definition.label)
-        )
+        # AviUtl のスクリプトの名前は {name} で埋め、取り消しの名前の中でも訳さない
+        if not _translated(definition.kind):
+            label = (
+                fill_later("{name}を追加（後の場面）", name=definition.label)
+                if after
+                else fill_later("{name}を追加", name=definition.label)
+            )
+        elif after:
+            label = fill_later("{label}を追加（後の場面）", label=definition.label)
+        else:
+            label = fill_later("{label}を追加", label=definition.label)
         self._emit(AddEffect(clip.id, definition.create(), after=bool(after)), label)
 
     def set_preset_options(self, options: PresetOptions) -> None:
@@ -2233,25 +2325,25 @@ class InspectorPanel(QWidget):
 
         menu = QMenu(self)
         menu.setToolTipsVisible(True)
-        save = menu.addAction("この見た目を保存…")
+        save = menu.addAction(tr("この見た目を保存…"))
         save.setData(_SAVE_PRESET)
         if capture_preset("", self._project, *located).has_look:
             save.setToolTip(
-                "文字の見た目・足したエフェクト・描画と音声の欄・不透明度・合成モードを保存する"
+                tr("文字の見た目・足したエフェクト・描画と音声の欄・不透明度・合成モードを保存する")
             )
         else:
             # 押せない理由を出す 灰色の項目だけでは、何をすれば押せるのか分からない
-            save.setText("この見た目を保存…（保存できる設定がありません）")
+            save.setText(tr("この見た目を保存…（保存できる設定がありません）"))
             save.setEnabled(False)
-            save.setToolTip("足したエフェクトも、描画・音声の欄も、テキストや図形の中身も無い")
-        manage = menu.addAction("管理…（見本で選ぶ・名前や分類を変える・消す）")
+            save.setToolTip(tr("足したエフェクトも、描画・音声の欄も、テキストや図形の中身も無い"))
+        manage = menu.addAction(tr("管理…（見本で選ぶ・名前や分類を変える・消す）"))
         manage.setData(_MANAGE_PRESETS)
-        manage.setToolTip("保存したプリセットを見本の絵つきの一覧で整理し、選んで当てる")
+        manage.setToolTip(tr("保存したプリセットを見本の絵つきの一覧で整理し、選んで当てる"))
         menu.addSeparator()
 
         presets = self._presets.all()
         if not presets:
-            placeholder = menu.addAction("（保存されたプリセットはありません）")
+            placeholder = menu.addAction(tr("（保存されたプリセットはありません）"))
             placeholder.setEnabled(False)
         else:
             submenus: dict[str, QMenu] = {}
@@ -2264,16 +2356,18 @@ class InspectorPanel(QWidget):
                 action = submenu.addAction(preset.name)
                 action.setData(preset)
                 if preset.span is None:
-                    action.setToolTip("前の版で保存したプリセット 足したエフェクトだけを足す")
+                    action.setToolTip(tr("前の版で保存したプリセット 足したエフェクトだけを足す"))
 
         menu.addSeparator()
         # エイリアスとの住み分けと、当て方の置き場を書いておく 当てて文字が変わらないのを
         # 不具合と思われないように、変え方まで添える
-        hint = menu.addAction("いまのクリップに見た目を当てる（文字・位置の当て方は 設定 で）")
+        hint = menu.addAction(tr("いまのクリップに見た目を当てる（文字・位置の当て方は 設定 で）"))
         hint.setEnabled(False)
         hint.setToolTip(
-            "クリップごと置き直すのはエイリアス（右クリックの追加）\n"
-            "文字や位置も当てるか、足してあるエフェクトを残すかは 表示 → 設定… で変える"
+            tr(
+                "クリップごと置き直すのはエイリアス（右クリックの追加）\n"
+                "文字や位置も当てるか、足してあるエフェクトを残すかは 表示 → 設定… で変える"
+            )
         )
         return menu
 
@@ -2354,21 +2448,24 @@ class InspectorPanel(QWidget):
         if not commands:
             QMessageBox.information(
                 self,
-                "プリセット",
-                f"「{preset.name}」を当てても変わる所がなかった"
-                "（中身の種類が違うか、もう同じ見た目になっている）",
+                tr("プリセット"),
+                tr(
+                    "「{name}」を当てても変わる所がなかった"
+                    "（中身の種類が違うか、もう同じ見た目になっている）",
+                    name=preset.name,
+                ),
             )
             return
-        label = f"プリセット: {preset.name}"
+        label = fill_later("プリセット: {name}", name=preset.name)
         if touched > 1:
-            label = f"{label}（{touched} 本）"
+            label = fill_later("{label}（{count} 本）", label=label, count=touched)
         self.commands_requested.emit(commands, label)
 
     def _emit(self, command: Command, label: str | None = None, *, continued: bool = False) -> None:
         commands = [command, *self._also_for_others(command)]
         text = label or command.label
         if len(commands) > 1:
-            text = f"{text}（{len(commands)} 本）"
+            text = fill_later("{label}（{count} 本）", label=text, count=len(commands))
         self._send(commands, text, continued=continued)
 
     def _send(self, commands: list[Command], label: str, *, continued: bool = False) -> None:
@@ -2602,6 +2699,21 @@ def _new_content() -> tuple[QWidget, QVBoxLayout]:
     return body, layout
 
 
+def _translated(kind: str) -> bool:
+    """``kind`` のエフェクトの名前と項目の名前を言語の表で訳すか
+
+    AviUtl のスクリプトは作者が付けた名前をそのまま出す 本体の名前とたまたま同じ日本語
+    （「ぼかし」など）でも訳すと、作者の書いた名前で探せなくなり、同じ名前の本体の
+    エフェクトとも見分けが付かなくなる
+    """
+    return not is_script_effect(kind)
+
+
+def _shown(label: str, kind: str) -> str:
+    """エフェクトか素材の名前を出す形にする（:func:`_translated`）"""
+    return shown_label(label, _translated(kind))
+
+
 def _heading(text: str) -> QLabel:
     """足したエフェクトの一覧の見出し（YMM4 の「映像エフェクト」「音声エフェクト」）"""
     label = QLabel(text)
@@ -2628,10 +2740,12 @@ class _LockLabel(QLabel):
 def _lock_label() -> QLabel:
     lock = _LockLabel()
     lock.setObjectName("fixed_lock")
-    lock.setAccessibleName("固定の項目")
+    lock.setAccessibleName(tr("固定の項目"))
     lock.setToolTip(
-        "クリップが最初から持つ項目です 外すことと並べ替えはできません"
-        " 無効にはできます 重ねて掛けたいときは同じエフェクトを追加してください"
+        tr(
+            "クリップが最初から持つ項目です 外すことと並べ替えはできません"
+            " 無効にはできます 重ねて掛けたいときは同じエフェクトを追加してください"
+        )
     )
     lock.setStyleSheet("border: none;")
     return lock
@@ -2799,8 +2913,8 @@ class _Section(QFrame):
         button = QToolButton()
         button.setCheckable(True)
         button.setChecked(effect.enabled)
-        button.setText("有効" if effect.enabled else "無効")
-        button.setToolTip("掛ける前と後を見比べる")
+        button.setText(tr("有効") if effect.enabled else tr("無効"))
+        button.setToolTip(tr("掛ける前と後を見比べる"))
         button.setAutoRaise(True)
         button.toggled.connect(
             lambda state: self.action_requested.emit(
@@ -2821,7 +2935,7 @@ class _Section(QFrame):
     ) -> QToolButton:
         button = QToolButton()
         button.setText(text)
-        button.setToolTip("順番を変える 掛ける順で結果が変わる")
+        button.setToolTip(tr("順番を変える 掛ける順で結果が変わる"))
         button.setAutoRaise(True)
         button.setEnabled(enabled)
         button.clicked.connect(
@@ -2838,7 +2952,7 @@ class _Section(QFrame):
     def _remove(self, effect: Effect, clip_id: ClipId) -> QToolButton:
         button = QToolButton()
         button.setText("✕")
-        button.setToolTip("このエフェクトを外す")
+        button.setToolTip(tr("このエフェクトを外す"))
         button.setAutoRaise(True)
         button.clicked.connect(
             lambda: self.action_requested.emit(
@@ -2854,7 +2968,7 @@ def _show_toggle(button: QAbstractButton, enabled: bool) -> None:
     blocked = button.blockSignals(True)
     button.setChecked(enabled)
     button.blockSignals(blocked)
-    button.setText("有効" if enabled else "無効")
+    button.setText(tr("有効") if enabled else tr("無効"))
 
 
 #: 選択を比べる形 主のクリップと、まとめて当てるほかのクリップの集まり（選んだ順は問わない）
@@ -2924,7 +3038,9 @@ class _RowLabel(QLabel):
         super().__init__(text)
         self._reset = reset
         # 名前の列は狭く、長い名前は頭しか見えない 補足で全部を読めるようにする
-        self.setToolTip(f"{text}（ダブルクリックで初期値に戻す）" if reset is not None else text)
+        self.setToolTip(
+            tr("{label}（ダブルクリックで初期値に戻す）", label=text) if reset is not None else text
+        )
 
     @property
     def resettable(self) -> bool:
@@ -2967,9 +3083,9 @@ class KeyframeControls(QWidget):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        self.previous = self._button("◀", "前のキーへ再生位置を動かす")
+        self.previous = self._button("◀", tr("前のキーへ再生位置を動かす"))
         self.toggle = self._button("◇", "")
-        self.next = self._button("▶", "次のキーへ再生位置を動かす")
+        self.next = self._button("▶", tr("次のキーへ再生位置を動かす"))
         self.previous.clicked.connect(lambda: self.stepped.emit(-1))
         self.next.clicked.connect(lambda: self.stepped.emit(1))
         self.toggle.clicked.connect(self.toggled.emit)
@@ -2999,13 +3115,13 @@ class KeyframeControls(QWidget):
         themed_style(self.toggle, lambda: _key_style(colour))
         self.toggle.setEnabled(inside)
         if not inside:
-            tip = "再生位置がクリップの外なので打てません"
+            tip = tr("再生位置がクリップの外なので打てません")
         elif here:
-            tip = "再生位置のキーを消す（右クリックでグラフエディタ・解除）"
+            tip = tr("再生位置のキーを消す（右クリックでグラフエディタ・解除）")
         elif frames:
-            tip = "再生位置にキーを打つ（右クリックでグラフエディタ・解除）"
+            tip = tr("再生位置にキーを打つ（右クリックでグラフエディタ・解除）")
         else:
-            tip = "再生位置にキーを打つ 打つとこの値が時間で動くようになる"
+            tip = tr("再生位置にキーを打つ 打つとこの値が時間で動くようになる")
         self.toggle.setToolTip(tip)
         for button in (self.previous, self.next):
             themed_style(button, lambda: _key_style(Colors.TEXT))
@@ -3032,7 +3148,10 @@ _ABSENT_SHOWN = 12
 def _absent_note(source: GeneratedSource, absent: str) -> str:
     """書体に無い字の添え書き（#494）"""
     shown = absent[:_ABSENT_SHOWN] + ("…" if len(absent) > _ABSENT_SHOWN else "")
-    note = f"この書体に無い字「{shown}」は、代わりの書体で出ます"
     if source.params.get("layout") == "aviutl" or source.params.get("match_fallback", False):
-        return note
-    return f"{note} 細く浮くときは「無い字の太さをそろえる」を入れてください"
+        return tr("この書体に無い字「{glyphs}」は、代わりの書体で出ます", glyphs=shown)
+    return tr(
+        "この書体に無い字「{glyphs}」は、代わりの書体で出ます"
+        " 細く浮くときは「無い字の太さをそろえる」を入れてください",
+        glyphs=shown,
+    )

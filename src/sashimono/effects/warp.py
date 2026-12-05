@@ -155,7 +155,12 @@ void main() {
 
 
 #: ミラーの向き AviUtl2 は名前で書く（``ミラーの方向=下側``）
-_SIDES = (("bottom", "下側"), ("top", "上側"), ("left", "左側"), ("right", "右側"))
+_SIDES = (
+    ("bottom", tr_later("下側")),
+    ("top", tr_later("上側")),
+    ("left", tr_later("左側")),
+    ("right", tr_later("右側")),
+)
 
 #: ディスプレイスメントマップの形 AviUtl2 の ``マップの種類``
 #:
@@ -163,7 +168,12 @@ _SIDES = (("bottom", "下側"), ("top", "上側"), ("left", "左側"), ("right",
 #: 比べたところ、**3 つとも 1 画素も違わず**、円との差も縁の 576 画素だけだった
 #: （この見本では形の違いが絵に出ない）
 #: そのため 四角・横・縦 の形はこちらの読み方で、実物の写しではない
-_MAP_KINDS = (("circle", "円"), ("rect", "四角"), ("horizontal", "横"), ("vertical", "縦"))
+_MAP_KINDS = (
+    ("circle", tr_later("円")),
+    ("rect", tr_later("四角")),
+    ("horizontal", tr_later("横")),
+    ("vertical", tr_later("縦")),
+)
 
 
 _KALEIDOSCOPE = _shader("""
@@ -282,11 +292,11 @@ def register_warp_effects() -> None:
             label=tr_later("領域拡張"),
             category=tr_later("変形"),
             parameters=(
-                TrackSpec("top", "上", 0, 4000, 0, step=1, unit="px"),
-                TrackSpec("bottom", "下", 0, 4000, 0, step=1, unit="px"),
-                TrackSpec("left", "左", 0, 4000, 0, step=1, unit="px"),
-                TrackSpec("right", "右", 0, 4000, 0, step=1, unit="px"),
-                CheckSpec("fill", "塗りつぶし", False),
+                TrackSpec("top", tr_later("上"), 0, 4000, 0, step=1, unit="px"),
+                TrackSpec("bottom", tr_later("下"), 0, 4000, 0, step=1, unit="px"),
+                TrackSpec("left", tr_later("左"), 0, 4000, 0, step=1, unit="px"),
+                TrackSpec("right", tr_later("右"), 0, 4000, 0, step=1, unit="px"),
+                CheckSpec("fill", tr_later("塗りつぶし"), False),
             ),
             fragment_shader=_EXPAND,
             expands_object=("top", "bottom", "left", "right"),
@@ -296,10 +306,10 @@ def register_warp_effects() -> None:
             label=tr_later("ミラー"),
             category=tr_later("変形"),
             parameters=(
-                SelectSpec("side", "映す向き", _SIDES, "bottom"),
-                TrackSpec("opacity", "透明度", 0, 100, 0, unit="%"),
-                TrackSpec("falloff", "減衰", 0, 100, 0, unit="%"),
-                TrackSpec("gap", "境目調整", -2000, 2000, 0, step=1, unit="px"),
+                SelectSpec("side", tr_later("映す向き"), _SIDES, "bottom"),
+                TrackSpec("opacity", tr_later("透明度"), 0, 100, 0, unit="%"),
+                TrackSpec("falloff", tr_later("減衰"), 0, 100, 0, unit="%"),
+                TrackSpec("gap", tr_later("境目調整"), -2000, 2000, 0, step=1, unit="px"),
             ),
             fragment_shader=_MIRROR,
         ),
@@ -308,11 +318,11 @@ def register_warp_effects() -> None:
             label=tr_later("ディスプレイスメントマップ"),
             category=tr_later("変形"),
             parameters=(
-                TrackSpec("size", "サイズ", 1, 8000, 200, step=1, unit="px"),
-                TrackSpec("move_x", "変形 X", -4000, 4000, 0, step=1, unit="px"),
-                TrackSpec("move_y", "変形 Y", -4000, 4000, 0, step=1, unit="px"),
-                TrackSpec("blur", "ぼかし", 0, 500, 5, step=1, unit="px"),
-                SelectSpec("map_kind", "マップの種類", _MAP_KINDS, "circle"),
+                TrackSpec("size", tr_later("サイズ"), 1, 8000, 200, step=1, unit="px"),
+                TrackSpec("move_x", tr_later("変形 X"), -4000, 4000, 0, step=1, unit="px"),
+                TrackSpec("move_y", tr_later("変形 Y"), -4000, 4000, 0, step=1, unit="px"),
+                TrackSpec("blur", tr_later("ぼかし"), 0, 500, 5, step=1, unit="px"),
+                SelectSpec("map_kind", tr_later("マップの種類"), _MAP_KINDS, "circle"),
             ),
             fragment_shader=_DISPLACEMENT,
         ),
@@ -321,16 +331,16 @@ def register_warp_effects() -> None:
             label=tr_later("万華鏡"),
             category=tr_later("変形"),
             parameters=(
-                TrackSpec("center_x", "中心 X", -4000, 4000, 0, step=1, unit="px"),
-                TrackSpec("center_y", "中心 Y", -4000, 4000, 0, step=1, unit="px"),
-                TrackSpec("span", "長さ", 1, 4000, 100, step=1, unit="px"),
-                TrackSpec("angle", "回転", -3600, 3600, 0, unit="度"),
-                TrackSpec("corners", "角数", 4, 64, 6, step=2),
-                TrackSpec("repeats", "繰り返し回数", 1, 32, 1, step=1),
-                TrackSpec("fixed_size", "固定サイズ", 0, 8000, 0, step=1, unit="px"),
-                CheckSpec("circle_mask", "円形マスク", False),
-                CheckSpec("spin_pattern", "回転同期", False),
-                CheckSpec("clip_outside", "領域外を透過", False),
+                TrackSpec("center_x", tr_later("中心 X"), -4000, 4000, 0, step=1, unit="px"),
+                TrackSpec("center_y", tr_later("中心 Y"), -4000, 4000, 0, step=1, unit="px"),
+                TrackSpec("span", tr_later("長さ"), 1, 4000, 100, step=1, unit="px"),
+                TrackSpec("angle", tr_later("回転"), -3600, 3600, 0, unit=tr_later("度")),
+                TrackSpec("corners", tr_later("角数"), 4, 64, 6, step=2),
+                TrackSpec("repeats", tr_later("繰り返し回数"), 1, 32, 1, step=1),
+                TrackSpec("fixed_size", tr_later("固定サイズ"), 0, 8000, 0, step=1, unit="px"),
+                CheckSpec("circle_mask", tr_later("円形マスク"), False),
+                CheckSpec("spin_pattern", tr_later("回転同期"), False),
+                CheckSpec("clip_outside", tr_later("領域外を透過"), False),
             ),
             fragment_shader=_KALEIDOSCOPE,
         ),

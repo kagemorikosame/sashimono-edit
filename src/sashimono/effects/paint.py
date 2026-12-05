@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from sashimono.core.i18n import tr_later
+from sashimono.core.i18n import fill_later, tr_later
 from sashimono.core.model import AnimatedValue, ParamValue
 from sashimono.effects.blending import BLEND_FUNCTIONS, BLEND_MODES
 from sashimono.effects.builtin import PRELUDE
@@ -39,32 +39,40 @@ MAX_STOPS = MAX_GRADIENT_STOPS
 
 #: 模様の種類 シェーダの番号と同じ並び
 PATTERNS = (
-    ("solid", "単色"),
-    ("linear", "線形グラデーション"),
-    ("radial", "円形グラデーション"),
-    ("convex", "山形グラデーション"),
-    ("stripe", "ストライプ"),
-    ("dot", "水玉"),
-    ("grid", "格子"),
-    ("noise", "ノイズ"),
+    ("solid", tr_later("単色")),
+    ("linear", tr_later("線形グラデーション")),
+    ("radial", tr_later("円形グラデーション")),
+    ("convex", tr_later("山形グラデーション")),
+    ("stripe", tr_later("ストライプ")),
+    ("dot", tr_later("水玉")),
+    ("grid", tr_later("格子")),
+    ("noise", tr_later("ノイズ")),
 )
 
 #: ノイズの種類 シェーダの番号と同じ並び
 NOISE_KINDS = (
-    ("perlin", "なめらか"),
-    ("random", "砂嵐"),
-    ("fractal", "粗いなめらか"),
-    ("curl", "うねり"),
-    ("voronoi", "ボロノイ（面ごとの色）"),
-    ("cellular", "セル（点からの距離）"),
-    ("block", "ブロック"),
+    ("perlin", tr_later("なめらか")),
+    ("random", tr_later("砂嵐")),
+    ("fractal", tr_later("粗いなめらか")),
+    ("curl", tr_later("うねり")),
+    ("voronoi", tr_later("ボロノイ（面ごとの色）")),
+    ("cellular", tr_later("セル（点からの距離）")),
+    ("block", tr_later("ブロック")),
 )
 
 
 #: ノイズで薄める先 塗らずに不透明度か色を 1 - 値 倍にする（YMM4 の NoiseEffect の IsAlpha）
-_NOISE_MASKS = (("off", "使わない"), ("alpha", "不透明度"), ("color", "色"))
+_NOISE_MASKS = (
+    ("off", tr_later("使わない")),
+    ("alpha", tr_later("不透明度")),
+    ("color", tr_later("色")),
+)
 
-_EXTEND = (("clamp", "端の色"), ("wrap", "繰り返し"), ("mirror", "折り返し"))
+_EXTEND = (
+    ("clamp", tr_later("端の色")),
+    ("wrap", tr_later("繰り返し")),
+    ("mirror", tr_later("折り返し")),
+)
 
 _STOP_UNIFORMS = "\n".join(
     f"uniform vec4 color{index};\nuniform float offset{index};" for index in range(MAX_STOPS)
@@ -450,15 +458,24 @@ def _stop_parameters() -> tuple[ColorSpec | TrackSpec, ...]:
     defaults = ((1.0, 1.0, 1.0, 1.0), (0.0, 0.0, 0.0, 1.0))
     for index in range(MAX_STOPS):
         colour = defaults[min(index, 1)]
-        specs.append(ColorSpec(f"color{index}", f"色 {index + 1}", colour))
         specs.append(
-            TrackSpec(f"offset{index}", f"位置 {index + 1}", 0, 1, min(index, 1), step=0.001)
+            ColorSpec(f"color{index}", fill_later("色 {number}", number=index + 1), colour)
+        )
+        specs.append(
+            TrackSpec(
+                f"offset{index}",
+                fill_later("位置 {number}", number=index + 1),
+                0,
+                1,
+                min(index, 1),
+                step=0.001,
+            )
         )
     return tuple(specs)
 
 
 #: 前からの色の数・色・位置の欄（YMM4 の読み込みが書く形）
-_STOP_COUNT = ValueSpec("stops", "色の数", 2, minimum=1, maximum=MAX_STOPS)
+_STOP_COUNT = ValueSpec("stops", tr_later("色の数"), 2, minimum=1, maximum=MAX_STOPS)
 _STOP_FIELDS = _stop_parameters()
 _STOP_COLOURS = tuple(spec for spec in _STOP_FIELDS if isinstance(spec, ColorSpec))
 _STOP_OFFSETS = tuple(spec for spec in _STOP_FIELDS if isinstance(spec, TrackSpec))
@@ -518,7 +535,7 @@ def _paint_unused(params: Mapping[str, ParamValue]) -> frozenset[str]:
 
 #: 色のバーで並べる止まり（#364） 空の間は前からの「色 1」「位置 1」… で塗る（YMM4 の
 #: 読み込みと前の版の作品はどれもこの形で、値も絵も前のまま） バーで触った時から並びで塗る
-_STOPS = GradientSpec("gradient", "色", default=(), legacy=_legacy_stops)
+_STOPS = GradientSpec("gradient", tr_later("色"), default=(), legacy=_legacy_stops)
 
 
 def register_paint_effects() -> None:
@@ -529,60 +546,90 @@ def register_paint_effects() -> None:
             category=tr_later("色"),
             keeps_content=True,
             parameters=(
-                SelectSpec("pattern", "模様", PATTERNS, "linear"),
-                SelectSpec("blend", "合成", BLEND_MODES, "normal"),
-                TrackSpec("opacity", "濃さ", 0, 100, 100, unit="%"),
-                CheckSpec("pattern_only", "模様だけで塗る", False),
-                CheckSpec("key_only", "目印の色の所だけ塗る", False),
-                ColorSpec("key_color", "目印の色", (1.0, 0.0, 1.0, 1.0)),
+                SelectSpec("pattern", tr_later("模様"), PATTERNS, "linear"),
+                SelectSpec("blend", tr_later("合成"), BLEND_MODES, "normal"),
+                TrackSpec("opacity", tr_later("濃さ"), 0, 100, 100, unit="%"),
+                CheckSpec("pattern_only", tr_later("模様だけで塗る"), False),
+                CheckSpec("key_only", tr_later("目印の色の所だけ塗る"), False),
+                ColorSpec("key_color", tr_later("目印の色"), (1.0, 0.0, 1.0, 1.0)),
                 # 不透明度 0 は「渡していない」印 前の版の保存は線の色を持たないので、
                 # 目印からの近さで塗りの所を決める
-                ColorSpec("keep_color", "目印と一緒に描いた線の色", (0.0, 0.0, 0.0, 0.0)),
+                ColorSpec("keep_color", tr_later("目印と一緒に描いた線の色"), (0.0, 0.0, 0.0, 0.0)),
                 # 模様を塗らずにノイズの値で薄める（YMM4 の NoiseEffect）
-                SelectSpec("noise_mask", "ノイズで薄める", _NOISE_MASKS, "off"),
+                SelectSpec("noise_mask", tr_later("ノイズで薄める"), _NOISE_MASKS, "off"),
                 _STOPS,
                 _STOP_COUNT,
                 *_STOP_FIELDS,
-                SelectSpec("extend", "端の扱い", _EXTEND, "clamp"),
-                TrackSpec("center_x", "中心 X", -8000, 8000, 0, step=1, unit="px"),
-                TrackSpec("center_y", "中心 Y（下が正）", -8000, 8000, 0, step=1, unit="px"),
-                TrackSpec("angle", "角度", -3600, 3600, 0, unit="度"),
-                TrackSpec("size", "長さ", 1, 20000, 400, step=1, unit="px"),
-                TrackSpec("offset", "ずらし", -20000, 20000, 0, step=1, unit="px"),
-                TrackSpec("radius_x", "半径 X", 1, 20000, 300, step=1, unit="px"),
-                TrackSpec("radius_y", "半径 Y", 1, 20000, 300, step=1, unit="px"),
-                TrackSpec("width_a", "帯の幅 1", 0, 4000, 40, step=1, unit="px"),
-                TrackSpec("width_b", "帯の幅 2", 0, 4000, 40, step=1, unit="px"),
-                TrackSpec("dot_radius", "水玉の半径", 0, 2000, 10, step=1, unit="px"),
-                TrackSpec("span", "水玉の間隔", 1, 4000, 40, step=1, unit="px"),
-                TrackSpec("aspect", "縦横比", -100, 100, 0, unit="%"),
-                TrackSpec("thickness", "線の太さ", 0, 2000, 2, step=1, unit="px"),
-                TrackSpec("cell_width", "格子の幅", 1, 4000, 40, step=1, unit="px"),
-                TrackSpec("cell_height", "格子の高さ", 1, 4000, 40, step=1, unit="px"),
-                TrackSpec("zoom", "拡大率", 1, 10000, 100, unit="%"),
-                CheckSpec("inverted", "反転", False),
-                CheckSpec("relative", "長さを絵の幅の割合で決める", False),
-                SelectSpec("noise_kind", "ノイズの種類", NOISE_KINDS, "perlin"),
-                TrackSpec("noise_strength", "ノイズの強さ", 0, 1000, 100, unit="%"),
-                TrackSpec("noise_threshold", "ノイズのしきい値", 0, 100, 0, unit="%"),
-                TrackSpec("noise_levels", "ノイズの段階", 2, 256, 256, step=1),
-                ValueSpec("noise_octaves", "ノイズの重ね数", 5, minimum=1, maximum=8),
-                CheckSpec("turbulence", "乱流", False),
-                CheckSpec("colorful", "ノイズを色ごとに変える", False),
-                TrackSpec("noise_scale_x", "ノイズの横の大きさ", 1, 100000, 100, unit="%"),
-                TrackSpec("noise_scale_y", "ノイズの縦の大きさ", 1, 100000, 100, unit="%"),
-                TrackSpec("noise_x", "ノイズの位置 X", -100000, 100000, 0, step=1, unit="px"),
-                TrackSpec("noise_y", "ノイズの位置 Y", -100000, 100000, 0, step=1, unit="px"),
-                TrackSpec("noise_z", "ノイズの奥行き", -100000, 100000, 0, step=0.01),
+                SelectSpec("extend", tr_later("端の扱い"), _EXTEND, "clamp"),
+                TrackSpec("center_x", tr_later("中心 X"), -8000, 8000, 0, step=1, unit="px"),
+                TrackSpec(
+                    "center_y", tr_later("中心 Y（下が正）"), -8000, 8000, 0, step=1, unit="px"
+                ),
+                TrackSpec("angle", tr_later("角度"), -3600, 3600, 0, unit=tr_later("度")),
+                TrackSpec("size", tr_later("長さ"), 1, 20000, 400, step=1, unit="px"),
+                TrackSpec("offset", tr_later("ずらし"), -20000, 20000, 0, step=1, unit="px"),
+                TrackSpec("radius_x", tr_later("半径 X"), 1, 20000, 300, step=1, unit="px"),
+                TrackSpec("radius_y", tr_later("半径 Y"), 1, 20000, 300, step=1, unit="px"),
+                TrackSpec("width_a", tr_later("帯の幅 1"), 0, 4000, 40, step=1, unit="px"),
+                TrackSpec("width_b", tr_later("帯の幅 2"), 0, 4000, 40, step=1, unit="px"),
+                TrackSpec("dot_radius", tr_later("水玉の半径"), 0, 2000, 10, step=1, unit="px"),
+                TrackSpec("span", tr_later("水玉の間隔"), 1, 4000, 40, step=1, unit="px"),
+                TrackSpec("aspect", tr_later("縦横比"), -100, 100, 0, unit="%"),
+                TrackSpec("thickness", tr_later("線の太さ"), 0, 2000, 2, step=1, unit="px"),
+                TrackSpec("cell_width", tr_later("格子の幅"), 1, 4000, 40, step=1, unit="px"),
+                TrackSpec("cell_height", tr_later("格子の高さ"), 1, 4000, 40, step=1, unit="px"),
+                TrackSpec("zoom", tr_later("拡大率"), 1, 10000, 100, unit="%"),
+                CheckSpec("inverted", tr_later("反転"), False),
+                CheckSpec("relative", tr_later("長さを絵の幅の割合で決める"), False),
+                SelectSpec("noise_kind", tr_later("ノイズの種類"), NOISE_KINDS, "perlin"),
+                TrackSpec("noise_strength", tr_later("ノイズの強さ"), 0, 1000, 100, unit="%"),
+                TrackSpec("noise_threshold", tr_later("ノイズのしきい値"), 0, 100, 0, unit="%"),
+                TrackSpec("noise_levels", tr_later("ノイズの段階"), 2, 256, 256, step=1),
+                ValueSpec("noise_octaves", tr_later("ノイズの重ね数"), 5, minimum=1, maximum=8),
+                CheckSpec("turbulence", tr_later("乱流"), False),
+                CheckSpec("colorful", tr_later("ノイズを色ごとに変える"), False),
+                TrackSpec(
+                    "noise_scale_x", tr_later("ノイズの横の大きさ"), 1, 100000, 100, unit="%"
+                ),
+                TrackSpec(
+                    "noise_scale_y", tr_later("ノイズの縦の大きさ"), 1, 100000, 100, unit="%"
+                ),
+                TrackSpec(
+                    "noise_x", tr_later("ノイズの位置 X"), -100000, 100000, 0, step=1, unit="px"
+                ),
+                TrackSpec(
+                    "noise_y", tr_later("ノイズの位置 Y"), -100000, 100000, 0, step=1, unit="px"
+                ),
+                TrackSpec("noise_z", tr_later("ノイズの奥行き"), -100000, 100000, 0, step=0.01),
                 # 速さは 1 秒あたりの画面の画素 単位の表示が px/秒 なので画素の長さだと明に書く
                 # 書かないと下書きでノイズの流れだけが 2〜4 倍に速く見える
                 TrackSpec(
-                    "speed_x", "ノイズの速さ X", -100000, 100000, 0, unit="px/秒", pixels=True
+                    "speed_x",
+                    tr_later("ノイズの速さ X"),
+                    -100000,
+                    100000,
+                    0,
+                    unit=tr_later("px/秒"),
+                    pixels=True,
                 ),
                 TrackSpec(
-                    "speed_y", "ノイズの速さ Y", -100000, 100000, 0, unit="px/秒", pixels=True
+                    "speed_y",
+                    tr_later("ノイズの速さ Y"),
+                    -100000,
+                    100000,
+                    0,
+                    unit=tr_later("px/秒"),
+                    pixels=True,
                 ),
-                TrackSpec("speed_z", "奥行きの速さ", -1000, 1000, 0, step=0.01, unit="/秒"),
+                TrackSpec(
+                    "speed_z",
+                    tr_later("奥行きの速さ"),
+                    -1000,
+                    1000,
+                    0,
+                    step=0.01,
+                    unit=tr_later("/秒"),
+                ),
             ),
             fragment_shader=_PAINT,
             unused=_paint_unused,

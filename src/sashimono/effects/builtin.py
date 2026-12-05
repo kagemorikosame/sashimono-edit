@@ -1109,8 +1109,8 @@ void main() {
 )
 
 
-_START_COLOR = ColorSpec("start_color", "開始色", (1.0, 1.0, 1.0, 1.0))
-_END_COLOR = ColorSpec("end_color", "終了色", (0.0, 0.0, 0.0, 1.0))
+_START_COLOR = ColorSpec("start_color", tr_later("開始色"), (1.0, 1.0, 1.0, 1.0))
+_END_COLOR = ColorSpec("end_color", tr_later("終了色"), (0.0, 0.0, 0.0, 1.0))
 
 
 def _two_colours(params: Mapping[str, ParamValue]) -> tuple[float, ...]:
@@ -1254,12 +1254,14 @@ def register_builtin_effects() -> None:
             category=tr_later("色"),
             keeps_content=True,
             parameters=(
-                TrackSpec("brightness", "明るさ", -100, 100, 0, unit="%"),
-                TrackSpec("contrast", "コントラスト", -100, 300, 0, unit="%"),
-                TrackSpec("saturation", "彩度", -100, 300, 0, unit="%"),
-                TrackSpec("hue", "色相", -180, 180, 0, unit="度"),
-                TrackSpec("gain", "輝度（sRGB の値に掛ける）", 0, 400, 100, unit="%"),
-                TrackSpec("offset", "明るさを足す（sRGB の値に足す）", -100, 100, 0, unit="%"),
+                TrackSpec("brightness", tr_later("明るさ"), -100, 100, 0, unit="%"),
+                TrackSpec("contrast", tr_later("コントラスト"), -100, 300, 0, unit="%"),
+                TrackSpec("saturation", tr_later("彩度"), -100, 300, 0, unit="%"),
+                TrackSpec("hue", tr_later("色相"), -180, 180, 0, unit=tr_later("度")),
+                TrackSpec("gain", tr_later("輝度（sRGB の値に掛ける）"), 0, 400, 100, unit="%"),
+                TrackSpec(
+                    "offset", tr_later("明るさを足す（sRGB の値に足す）"), -100, 100, 0, unit="%"
+                ),
             ),
             fragment_shader=_COLOR,
         )
@@ -1271,8 +1273,8 @@ def register_builtin_effects() -> None:
             label=tr_later("ぼかし"),
             category=tr_later("ぼかし"),
             parameters=(
-                TrackSpec("radius", "範囲", 0, 96, 8, unit="px"),
-                CheckSpec("fixed_size", "大きさを変えない", False),
+                TrackSpec("radius", tr_later("範囲"), 0, 96, 8, unit="px"),
+                CheckSpec("fixed_size", tr_later("大きさを変えない"), False),
             ),
             fragment_shader=_BLUR,
             passes=2,
@@ -1285,11 +1287,11 @@ def register_builtin_effects() -> None:
             label=tr_later("グロー"),
             category=tr_later("ぼかし"),
             parameters=(
-                TrackSpec("threshold", "しきい値", 0, 1, 0.6, step=0.01),
-                TrackSpec("intensity", "強さ", 0, 400, 100, unit="%"),
-                TrackSpec("radius", "範囲", 0, 96, 24, unit="px"),
-                CheckSpec("tinted", "光に色を付ける", False),
-                ColorSpec("tint", "光の色", (1.0, 1.0, 1.0, 1.0)),
+                TrackSpec("threshold", tr_later("しきい値"), 0, 1, 0.6, step=0.01),
+                TrackSpec("intensity", tr_later("強さ"), 0, 400, 100, unit="%"),
+                TrackSpec("radius", tr_later("範囲"), 0, 96, 24, unit="px"),
+                CheckSpec("tinted", tr_later("光に色を付ける"), False),
+                ColorSpec("tint", tr_later("光の色"), (1.0, 1.0, 1.0, 1.0)),
             ),
             fragment_shader=_GLOW,
             passes=2,
@@ -1302,10 +1304,10 @@ def register_builtin_effects() -> None:
             label=tr_later("クロマキー"),
             category=tr_later("合成"),
             parameters=(
-                ColorSpec("key_color", "キー色", (0.0, 1.0, 0.0, 1.0), with_alpha=False),
-                TrackSpec("similarity", "類似度", 0, 100, 20, unit="%"),
-                TrackSpec("smoothness", "境界のぼかし", 0, 100, 10, unit="%"),
-                TrackSpec("spill", "色かぶり除去", 0, 100, 50, unit="%"),
+                ColorSpec("key_color", tr_later("キー色"), (0.0, 1.0, 0.0, 1.0), with_alpha=False),
+                TrackSpec("similarity", tr_later("類似度"), 0, 100, 20, unit="%"),
+                TrackSpec("smoothness", tr_later("境界のぼかし"), 0, 100, 10, unit="%"),
+                TrackSpec("spill", tr_later("色かぶり除去"), 0, 100, 50, unit="%"),
             ),
             fragment_shader=_CHROMA_KEY,
         )
@@ -1319,42 +1321,42 @@ def register_builtin_effects() -> None:
             parameters=(
                 TrackSpec("pos_x", "X", -4000, 4000, 0, step=1, unit="px"),
                 TrackSpec("pos_y", "Y", -4000, 4000, 0, step=1, unit="px"),
-                TrackSpec("scale", "拡大率", 1, 800, 100, unit="%"),
-                TrackSpec("scale_y", "縦の拡大率", 1, 800, 100, unit="%"),
+                TrackSpec("scale", tr_later("拡大率"), 1, 800, 100, unit="%"),
+                TrackSpec("scale_y", tr_later("縦の拡大率"), 1, 800, 100, unit="%"),
                 # 横だけに掛かる比 縦の比（scale_y）は横と縦の比なので、横と縦が別々に動く
                 # 拡大（YMM4 の拡大率の ZoomX と ZoomY お辞儀(120F) は横 100 → 105 → 100 と
                 # 縦 100 → 98 → 100 を同時に動かす）を 1 本では表せない #205
-                TrackSpec("scale_x", "横の拡大率", 1, 800, 100, unit="%"),
-                TrackSpec("rotation", "回転", -3600, 3600, 0, unit="度"),
-                TrackSpec("rotation_x", "X 軸回転", -3600, 3600, 0, unit="度"),
-                TrackSpec("rotation_y", "Y 軸回転", -3600, 3600, 0, unit="度"),
-                TrackSpec("anchor_x", "中心 X", -4000, 4000, 0, step=1, unit="px"),
-                TrackSpec("anchor_y", "中心 Y", -4000, 4000, 0, step=1, unit="px"),
+                TrackSpec("scale_x", tr_later("横の拡大率"), 1, 800, 100, unit="%"),
+                TrackSpec("rotation", tr_later("回転"), -3600, 3600, 0, unit=tr_later("度")),
+                TrackSpec("rotation_x", tr_later("X 軸回転"), -3600, 3600, 0, unit=tr_later("度")),
+                TrackSpec("rotation_y", tr_later("Y 軸回転"), -3600, 3600, 0, unit=tr_later("度")),
+                TrackSpec("anchor_x", tr_later("中心 X"), -4000, 4000, 0, step=1, unit="px"),
+                TrackSpec("anchor_y", tr_later("中心 Y"), -4000, 4000, 0, step=1, unit="px"),
                 SelectSpec(
                     "pivot_h",
-                    "中心の横",
+                    tr_later("中心の横"),
                     (
-                        ("screen", "画面の中央"),
-                        ("left", "絵の左端"),
-                        ("right", "絵の右端"),
-                        ("center", "絵の中央"),
-                        ("origin", "絵の原点"),
+                        ("screen", tr_later("画面の中央")),
+                        ("left", tr_later("絵の左端")),
+                        ("right", tr_later("絵の右端")),
+                        ("center", tr_later("絵の中央")),
+                        ("origin", tr_later("絵の原点")),
                     ),
                     "screen",
                 ),
                 SelectSpec(
                     "pivot_v",
-                    "中心の縦",
+                    tr_later("中心の縦"),
                     (
-                        ("screen", "画面の中央"),
-                        ("top", "絵の上端"),
-                        ("bottom", "絵の下端"),
-                        ("middle", "絵の中央"),
-                        ("origin", "絵の原点"),
+                        ("screen", tr_later("画面の中央")),
+                        ("top", tr_later("絵の上端")),
+                        ("bottom", tr_later("絵の下端")),
+                        ("middle", tr_later("絵の中央")),
+                        ("origin", tr_later("絵の原点")),
                     ),
                     "screen",
                 ),
-                CheckSpec("move_to_pivot", "中心を絵の中央の位置へ寄せる", False),
+                CheckSpec("move_to_pivot", tr_later("中心を絵の中央の位置へ寄せる"), False),
             ),
             fragment_shader=_TRANSFORM,
             moves_edges=transformed_edges,
@@ -1380,11 +1382,11 @@ def register_builtin_effects() -> None:
             label=tr_later("クリッピング"),
             category=tr_later("変形"),
             parameters=(
-                TrackSpec("top", "上", 0, 4000, 0, step=1, unit="px"),
-                TrackSpec("bottom", "下", 0, 4000, 0, step=1, unit="px"),
-                TrackSpec("left", "左", 0, 4000, 0, step=1, unit="px"),
-                TrackSpec("right", "右", 0, 4000, 0, step=1, unit="px"),
-                TrackSpec("feather", "ぼかし", 0, 200, 0, unit="px"),
+                TrackSpec("top", tr_later("上"), 0, 4000, 0, step=1, unit="px"),
+                TrackSpec("bottom", tr_later("下"), 0, 4000, 0, step=1, unit="px"),
+                TrackSpec("left", tr_later("左"), 0, 4000, 0, step=1, unit="px"),
+                TrackSpec("right", tr_later("右"), 0, 4000, 0, step=1, unit="px"),
+                TrackSpec("feather", tr_later("ぼかし"), 0, 200, 0, unit="px"),
             ),
             fragment_shader=_CROP,
             moves_edges=cropped_edges,
@@ -1398,14 +1400,14 @@ def register_builtin_effects() -> None:
             label=tr_later("縁取り"),
             category=tr_later("装飾"),
             parameters=(
-                TrackSpec("width", "太さ", 0, 32, 4, unit="px"),
-                ColorSpec("color", "色", (1.0, 1.0, 1.0, 1.0)),
-                FileSpec("pattern", "模様の画像", filter=IMAGE_FILTER, texture=True),
-                CheckSpec("outline_only", "縁だけ", False),
-                TrackSpec("opacity", "不透明度", 0, 100, 100, unit="%"),
-                TrackSpec("blur", "ぼかし", 0, 64, 0, unit="px"),
-                TrackSpec("offset_x", "ずらす X", -4000, 4000, 0, step=1, unit="px"),
-                TrackSpec("offset_y", "ずらす Y", -4000, 4000, 0, step=1, unit="px"),
+                TrackSpec("width", tr_later("太さ"), 0, 32, 4, unit="px"),
+                ColorSpec("color", tr_later("色"), (1.0, 1.0, 1.0, 1.0)),
+                FileSpec("pattern", tr_later("模様の画像"), filter=IMAGE_FILTER, texture=True),
+                CheckSpec("outline_only", tr_later("縁だけ"), False),
+                TrackSpec("opacity", tr_later("不透明度"), 0, 100, 100, unit="%"),
+                TrackSpec("blur", tr_later("ぼかし"), 0, 64, 0, unit="px"),
+                TrackSpec("offset_x", tr_later("ずらす X"), -4000, 4000, 0, step=1, unit="px"),
+                TrackSpec("offset_y", tr_later("ずらす Y"), -4000, 4000, 0, step=1, unit="px"),
             ),
             fragment_shader=_BORDER,
         )
@@ -1417,21 +1419,28 @@ def register_builtin_effects() -> None:
             label=tr_later("グラデーション"),
             category=tr_later("装飾"),
             parameters=(
-                TrackSpec("strength", "強さ", 0, 100, 100, unit="%"),
+                TrackSpec("strength", tr_later("強さ"), 0, 100, 100, unit="%"),
                 _START_COLOR,
                 _END_COLOR,
                 # 何色でも置ける色の止まり（#364） 空の間は開始色と終了色で塗る（前の版の作品・
                 # AviUtl2 の読み込みはどれもこの形） バーには開始色と終了色を並べて見せる
-                GradientSpec("gradient", "色", default=(), mixing="mixing", legacy=_two_colours),
+                GradientSpec(
+                    "gradient", tr_later("色"), default=(), mixing="mixing", legacy=_two_colours
+                ),
                 # 止まりの間の混ぜ方（#364 利用者の決定） 既定は S 字で、項目を持たない前の版の
                 # 作品と AviUtl2 の読み込みは S 字のまま 決めの欄なのでキーフレームは打てない
-                SelectSpec("mixing", "色の混ぜ方", GRADIENT_MIXINGS, MIXING_SMOOTH),
-                SelectSpec("shape", "形状", (("linear", "線形"), ("radial", "円形")), "linear"),
-                TrackSpec("angle", "角度", -360, 360, 90, unit="度"),
-                TrackSpec("span", "幅", 1, 4000, 100, step=1, unit="px"),
-                TrackSpec("center_x", "中心 X", -4000, 4000, 0, step=1, unit="px"),
-                TrackSpec("center_y", "中心 Y", -4000, 4000, 0, step=1, unit="px"),
-                SelectSpec("blend", "合成", BLEND_MODES, "normal"),
+                SelectSpec("mixing", tr_later("色の混ぜ方"), GRADIENT_MIXINGS, MIXING_SMOOTH),
+                SelectSpec(
+                    "shape",
+                    tr_later("形状"),
+                    (("linear", tr_later("線形")), ("radial", tr_later("円形"))),
+                    "linear",
+                ),
+                TrackSpec("angle", tr_later("角度"), -360, 360, 90, unit=tr_later("度")),
+                TrackSpec("span", tr_later("幅"), 1, 4000, 100, step=1, unit="px"),
+                TrackSpec("center_x", tr_later("中心 X"), -4000, 4000, 0, step=1, unit="px"),
+                TrackSpec("center_y", tr_later("中心 Y"), -4000, 4000, 0, step=1, unit="px"),
+                SelectSpec("blend", tr_later("合成"), BLEND_MODES, "normal"),
             ),
             fragment_shader=_GRADIENT,
             unused=_gradient_unused,
@@ -1446,11 +1455,11 @@ def register_builtin_effects() -> None:
             parameters=(
                 TrackSpec("offset_x", "X", -200, 200, 6, step=1, unit="px"),
                 TrackSpec("offset_y", "Y", -200, 200, -6, step=1, unit="px"),
-                TrackSpec("blur", "ぼかし", 0, 96, 6, unit="px"),
-                TrackSpec("opacity", "濃さ", 0, 100, 70, unit="%"),
-                ColorSpec("color", "色", (0.0, 0.0, 0.0, 1.0)),
-                TrackSpec("zoom", "拡大率", 0, 1000, 100, unit="%"),
-                TrackSpec("angle", "回転", -3600, 3600, 0, unit="度"),
+                TrackSpec("blur", tr_later("ぼかし"), 0, 96, 6, unit="px"),
+                TrackSpec("opacity", tr_later("濃さ"), 0, 100, 70, unit="%"),
+                ColorSpec("color", tr_later("色"), (0.0, 0.0, 0.0, 1.0)),
+                TrackSpec("zoom", tr_later("拡大率"), 0, 1000, 100, unit="%"),
+                TrackSpec("angle", tr_later("回転"), -3600, 3600, 0, unit=tr_later("度")),
             ),
             fragment_shader=_SHADOW,
             passes=2,
@@ -1463,11 +1472,11 @@ def register_builtin_effects() -> None:
             label=tr_later("色調補正（AviUtl）"),
             category=tr_later("色"),
             parameters=(
-                TrackSpec("brightness", "明るさ", 0, 200, 100, unit="%"),
-                TrackSpec("contrast", "コントラスト", 0, 200, 100, unit="%"),
-                TrackSpec("hue", "色相", -360, 360, 0, unit="度"),
-                TrackSpec("luma", "輝度", 0, 200, 100, unit="%"),
-                TrackSpec("saturation", "彩度", 0, 200, 100, unit="%"),
+                TrackSpec("brightness", tr_later("明るさ"), 0, 200, 100, unit="%"),
+                TrackSpec("contrast", tr_later("コントラスト"), 0, 200, 100, unit="%"),
+                TrackSpec("hue", tr_later("色相"), -360, 360, 0, unit=tr_later("度")),
+                TrackSpec("luma", tr_later("輝度"), 0, 200, 100, unit="%"),
+                TrackSpec("saturation", tr_later("彩度"), 0, 200, 100, unit="%"),
             ),
             fragment_shader=_COLOR_CORRECT,
         )
@@ -1479,9 +1488,9 @@ def register_builtin_effects() -> None:
             category=tr_later("色"),
             keeps_content=True,
             parameters=(
-                ColorSpec("color", "色", (1.0, 1.0, 1.0, 1.0)),
-                TrackSpec("amount", "強さ", 0, 100, 100, unit="%"),
-                CheckSpec("keep_luma", "明るさを保つ", False),
+                ColorSpec("color", tr_later("色"), (1.0, 1.0, 1.0, 1.0)),
+                TrackSpec("amount", tr_later("強さ"), 0, 100, 100, unit="%"),
+                CheckSpec("keep_luma", tr_later("明るさを保つ"), False),
             ),
             fragment_shader=_FILL,
         )
@@ -1494,7 +1503,7 @@ def register_builtin_effects() -> None:
             category=tr_later("合成"),
             # α を掛けるだけで外に色を置かない 印が無いと後ろの粒を探す範囲がバッファ全体へ広がる
             keeps_content=True,
-            parameters=(TrackSpec("amount", "不透明度", 0, 100, 100, unit="%"),),
+            parameters=(TrackSpec("amount", tr_later("不透明度"), 0, 100, 100, unit="%"),),
             fragment_shader=_OPACITY,
         )
     )
@@ -1505,8 +1514,8 @@ def register_builtin_effects() -> None:
             label=tr_later("方向ぼかし"),
             category=tr_later("ぼかし"),
             parameters=(
-                TrackSpec("radius", "範囲", 0, 96, 16, unit="px"),
-                TrackSpec("angle", "角度", -360, 360, 0, unit="度"),
+                TrackSpec("radius", tr_later("範囲"), 0, 96, 16, unit="px"),
+                TrackSpec("angle", tr_later("角度"), -360, 360, 0, unit=tr_later("度")),
             ),
             fragment_shader=_DIRECTIONAL_BLUR,
         )
@@ -1518,9 +1527,9 @@ def register_builtin_effects() -> None:
             label=tr_later("輝度キー"),
             category=tr_later("合成"),
             parameters=(
-                TrackSpec("threshold", "しきい値", 0, 100, 50, unit="%"),
-                TrackSpec("smoothness", "境界のぼかし", 0, 100, 10, unit="%"),
-                CheckSpec("invert", "暗いところを残す", False),
+                TrackSpec("threshold", tr_later("しきい値"), 0, 100, 50, unit="%"),
+                TrackSpec("smoothness", tr_later("境界のぼかし"), 0, 100, 10, unit="%"),
+                CheckSpec("invert", tr_later("暗いところを残す"), False),
             ),
             fragment_shader=_LUMINANCE_KEY,
         )
@@ -1531,7 +1540,7 @@ def register_builtin_effects() -> None:
             kind="sharpen",
             label=tr_later("シャープ"),
             category=tr_later("ぼかし"),
-            parameters=(TrackSpec("strength", "強さ", 0, 400, 100, unit="%"),),
+            parameters=(TrackSpec("strength", tr_later("強さ"), 0, 400, 100, unit="%"),),
             fragment_shader=_SHARPEN,
         )
     )
@@ -1542,10 +1551,10 @@ def register_builtin_effects() -> None:
             label=tr_later("ノイズ"),
             category=tr_later("装飾"),
             parameters=(
-                TrackSpec("strength", "強さ", 0, 100, 20, unit="%"),
-                CheckSpec("monochrome", "白黒", True),
-                CheckSpec("animate", "時間で変化", True),
-                ValueSpec("seed", "シード", 0, 0, 9999),
+                TrackSpec("strength", tr_later("強さ"), 0, 100, 20, unit="%"),
+                CheckSpec("monochrome", tr_later("白黒"), True),
+                CheckSpec("animate", tr_later("時間で変化"), True),
+                ValueSpec("seed", tr_later("シード"), 0, 0, 9999),
             ),
             fragment_shader=_NOISE,
         )
@@ -1556,7 +1565,7 @@ def register_builtin_effects() -> None:
             kind="mosaic",
             label=tr_later("モザイク"),
             category=tr_later("装飾"),
-            parameters=(TrackSpec("size", "大きさ", 1, 200, 16, step=1, unit="px"),),
+            parameters=(TrackSpec("size", tr_later("大きさ"), 1, 200, 16, step=1, unit="px"),),
             fragment_shader=_MOSAIC,
         )
     )
@@ -1567,13 +1576,18 @@ def register_builtin_effects() -> None:
             label=tr_later("マスク"),
             category=tr_later("合成"),
             parameters=(
-                SelectSpec("shape", "形", (("rect", "矩形"), ("ellipse", "楕円")), "ellipse"),
-                TrackSpec("center_x", "中心 X", -4000, 4000, 0, step=1, unit="px"),
-                TrackSpec("center_y", "中心 Y", -4000, 4000, 0, step=1, unit="px"),
-                TrackSpec("mask_width", "幅", 0, 8000, 640, step=1, unit="px"),
-                TrackSpec("mask_height", "高さ", 0, 8000, 360, step=1, unit="px"),
-                TrackSpec("feather", "ぼかし", 0, 400, 0, unit="px"),
-                CheckSpec("invert", "反転", False),
+                SelectSpec(
+                    "shape",
+                    tr_later("形"),
+                    (("rect", tr_later("矩形")), ("ellipse", tr_later("楕円"))),
+                    "ellipse",
+                ),
+                TrackSpec("center_x", tr_later("中心 X"), -4000, 4000, 0, step=1, unit="px"),
+                TrackSpec("center_y", tr_later("中心 Y"), -4000, 4000, 0, step=1, unit="px"),
+                TrackSpec("mask_width", tr_later("幅"), 0, 8000, 640, step=1, unit="px"),
+                TrackSpec("mask_height", tr_later("高さ"), 0, 8000, 360, step=1, unit="px"),
+                TrackSpec("feather", tr_later("ぼかし"), 0, 400, 0, unit="px"),
+                CheckSpec("invert", tr_later("反転"), False),
             ),
             fragment_shader=_MASK,
         )
@@ -1585,24 +1599,24 @@ def register_builtin_effects() -> None:
             label=tr_later("画像合成"),
             category=tr_later("合成"),
             parameters=(
-                FileSpec("image_file", "画像", filter=IMAGE_FILTER, texture=True),
+                FileSpec("image_file", tr_later("画像"), filter=IMAGE_FILTER, texture=True),
                 TrackSpec("offset_x", "X", -4000, 4000, 0, step=1, unit="px"),
                 TrackSpec("offset_y", "Y", -4000, 4000, 0, step=1, unit="px"),
-                TrackSpec("zoom", "拡大率", 0, 1000, 100, unit="%"),
+                TrackSpec("zoom", tr_later("拡大率"), 0, 1000, 100, unit="%"),
                 # 並びは AviUtl2 v2.1.6a の一覧と同じ シェーダはこの番号で分ける
                 SelectSpec(
                     "blend",
-                    "合成",
+                    tr_later("合成"),
                     (
-                        ("front", "前方から合成"),
-                        ("back", "後方から合成"),
-                        ("overwrite", "色情報を上書き"),
-                        ("luma_alpha", "輝度をアルファ値として上書き"),
-                        ("luma_multiply", "輝度をアルファ値として乗算"),
+                        ("front", tr_later("前方から合成")),
+                        ("back", tr_later("後方から合成")),
+                        ("overwrite", tr_later("色情報を上書き")),
+                        ("luma_alpha", tr_later("輝度をアルファ値として上書き")),
+                        ("luma_multiply", tr_later("輝度をアルファ値として乗算")),
                     ),
                     "overwrite",
                 ),
-                CheckSpec("loop", "画像を敷き詰める", True),
+                CheckSpec("loop", tr_later("画像を敷き詰める"), True),
             ),
             fragment_shader=_IMAGE_BLEND,
         )

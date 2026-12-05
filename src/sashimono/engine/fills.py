@@ -18,12 +18,13 @@ from dataclasses import dataclass
 from PySide6.QtCore import QPointF, QRectF
 from PySide6.QtGui import QBrush, QColor, QGradient, QLinearGradient, QRadialGradient
 
+from sashimono.core.i18n import tr_later
 from sashimono.effects.spec import GradientSpec
 
 __all__ = ["Paint", "gradient_brush", "paint_of"]
 
 #: 止まりの並びを整える仕様 名前は使わない（整え方だけを借りる）
-_STOPS = GradientSpec("gradient", "グラデーション")
+_STOPS = GradientSpec("gradient", tr_later("グラデーション"))
 
 
 @dataclass(frozen=True, slots=True)

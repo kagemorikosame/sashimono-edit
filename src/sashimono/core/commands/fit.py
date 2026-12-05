@@ -10,6 +10,7 @@ from __future__ import annotations
 from sashimono.core.commands.base import Command
 from sashimono.core.commands.effects import ParamPath, SetClipProperty, SetParam
 from sashimono.core.commands.fixed import TRANSFORM_EFFECT_KIND
+from sashimono.core.i18n import fill_later
 from sashimono.core.model import AnimatedValue, Clip, Effect, MediaItem, Project, ProjectSettings
 
 __all__ = ["fit_commands", "placed_small", "small_note", "small_share"]
@@ -72,5 +73,7 @@ def fit_commands(clip: Clip) -> list[Command]:
 
 
 def small_note(share: float) -> str:
-    """小さく入った知らせの文の頭"""
-    return f"動画が画面の {share * 100:.0f}% の大きさで入っています（画素で置く）"
+    """小さく入った知らせの文の頭 AI にも同じ日本語で渡し、画面へは出す所で訳す"""
+    return fill_later(
+        "動画が画面の {percent:.0f}% の大きさで入っています（画素で置く）", percent=share * 100
+    )
