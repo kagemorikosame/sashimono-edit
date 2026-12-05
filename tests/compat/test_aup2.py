@@ -440,3 +440,43 @@ class TestEntrance:
         (place_written,) = aviutl_file_media(aup2)
         assert "%Figure%" not in place_written
         assert place_written.endswith(r"Figure\星.png")
+
+
+class TestHiddenSound:
+    def test_sound_of_a_hidden_layer_goes_on_its_own_muted_track(self, tmp_path: Path) -> None:
+        """分ける方式でも、非表示のレイヤーの音は鳴らさない（PR #590 の Codex の指摘）
+
+        音声トラックは空きで選ぶので、同じ決め方で置くと表示中のレイヤーの音と同じトラックに
+        並び、隠していた音が書き出しで鳴る 表示中の音のトラックまでミュートしてもいけない
+        """
+        sound = tmp_path / "効果音.wav"
+        sound.write_bytes(b"")
+        item = MediaItem(
+            path=sound,
+            duration=Fraction(4),
+            audio_streams=(
+                AudioStreamInfo(
+                    index=0,
+                    sample_rate=48000,
+                    channels=2,
+                    time_base=Fraction(1, 48000),
+                    codec="pcm",
+                ),
+            ),
+        )
+
+        def sound_object(index: int, layer: int, start: int) -> str:
+            return (
+                f"[{index}]\nlayer={layer}\nframe={start},{start + 29}\n[{index}.0]\n"
+                f"effect.name=音声ファイル\n再生位置=0.000,0.000,再生範囲,0\n再生速度=100.00\n"
+                f"ファイル={sound}\nトラック=0\nループ再生=0\n"
+                f"[{index}.1]\neffect.name=音声再生\n音量=100.00\n左右=0.00\n"
+            )
+
+        text = (
+            HEAD + "[layer.0]\nlayer=1\nhide=1\n" + sound_object(0, 0, 0) + sound_object(1, 1, 60)
+        )
+        project = place(text, project_with(), tmp_path, probe=lambda _path: item)
+        audio = [t for t in project.timeline.tracks if t.kind is TrackKind.AUDIO and t.clips]
+        assert len(audio) == 2
+        assert [t.muted for t in audio] == [False, True]

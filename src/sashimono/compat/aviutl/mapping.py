@@ -34,7 +34,7 @@ from sashimono.compat.aviutl.text_fill import text_gradient_fill
 from sashimono.compat.decoration import decoration_params, find_decoration
 from sashimono.compat.layers import heard_stream, layer_tracks
 from sashimono.compat.mapped import MappedObject
-from sashimono.core.commands import AddClip, Command, RenameTrack, SetTrackState
+from sashimono.core.commands import AddClip, AddTrack, Command, RenameTrack, SetTrackState
 from sashimono.core.commands.fixed import fixed_rank, takes_picture_items, with_fixed_items
 from sashimono.core.commands.layers import places_mixed
 from sashimono.core.model import (
@@ -48,6 +48,7 @@ from sashimono.core.model import (
     Project,
     SceneId,
     Track,
+    TrackKind,
 )
 from sashimono.core.timebase import FrameRate
 from sashimono.effects.definition import EffectDefinition, registry
@@ -676,7 +677,7 @@ def map_exo(
     ``AddClip`` に断られて読み込み全体が失敗し、動画を指すものは動画がもう 1 枚描かれる
     """
     # catalog はこのモジュールを読み込むので、頭で読むと輪になる
-    from sashimono.compat.catalog import _layer_clip, _sound_tracks_for, _split_sound, _tracks_for
+    from sashimono.compat.catalog import _layer_clip, _split_sound, _tracks_for
 
     log = report if report is not None else global_report
     written = [
@@ -774,12 +775,14 @@ def map_exo(
 
     # 分ける方式の音声トラックは重なりを見て空いている所を探す 映像と同じくレイヤー番号を
     # そのまま番号にすると、10 段目の効果音のために音声トラックを 10 本作ることになる
+    settings = tuple(layer_settings)
     heard = (
         {}
         if mixed
-        else _sound_tracks_for(
+        else _sound_tracks(
             project,
             [(item, clip) for item, clip in placements if _heard(item)] + split_sounds,
+            frozenset(setting.layer for setting in settings if setting.hidden),
             commands,
         )
     )
@@ -788,8 +791,51 @@ def map_exo(
         commands.append(AddClip(track.id, clip))
     for _item, clip in split_sounds:
         commands.append(AddClip(heard[id(clip)].id, clip))
-    _copy_layer_settings(project, tracks, layer_settings, commands, log)
+    _copy_layer_settings(project, tracks, settings, commands, log)
     return commands
+
+
+def _sound_tracks(
+    project: Project,
+    sounds: list[tuple[MappedObject, Clip]],
+    hidden: frozenset[int],
+    commands: list[Command],
+) -> dict[int, Track]:
+    """分ける方式の音のクリップを置く音声トラック 非表示のレイヤーの音はミュートした別のトラックへ
+
+    音声トラックはレイヤーの番号ではなく空きで選ぶので、非表示のレイヤーの音を同じ決め方で
+    置くと、表示しているレイヤーの音と同じトラックに並び、ミュートできずに鳴る（PR #590 の
+    Codex の指摘） 先に表示している物を置き、非表示の物は今あるトラックとさっき足した
+    トラックを使わずに新しいトラックへ置いて、そのトラックだけをミュートする
+    """
+    # catalog はこのモジュールを読み込むので、頭で読むと輪になる
+    from sashimono.compat.catalog import _sound_tracks_for
+
+    shown = [pair for pair in sounds if pair[0].layer not in hidden]
+    quiet = [pair for pair in sounds if pair[0].layer in hidden]
+    chosen = _sound_tracks_for(project, shown, commands)
+    if not quiet:
+        return chosen
+    added = [
+        command.track
+        for command in commands
+        if isinstance(command, AddTrack) and command.track.kind is TrackKind.AUDIO
+    ]
+    # 今あるトラックと足したトラックをロックした写しで選ばせる ロックした物は選ばないので
+    # 必ず新しいトラックになり、名前の番号も足した物の続きになる
+    view = project.with_timeline(
+        replace(
+            project.timeline,
+            tracks=tuple(
+                replace(track, locked=True) if track.kind is TrackKind.AUDIO else track
+                for track in (*project.timeline.tracks, *added)
+            ),
+        )
+    )
+    muted = _sound_tracks_for(view, quiet, commands)
+    for track in {track.id: track for track in muted.values()}.values():
+        commands.append(SetTrackState(track.id, muted=True))
+    return {**chosen, **muted}
 
 
 def _bind_scene(
