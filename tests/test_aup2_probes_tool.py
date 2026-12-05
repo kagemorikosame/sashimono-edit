@@ -1,0 +1,110 @@
+"""``tools/aup2_probes.py`` の一覧の読み方・見本の並べ方・数え方（#460）
+
+AviUtl2 は起動しない ps1 が書く一覧の形と、書いたプロジェクトを Sashimono で読み直した物だけを見る
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+from types import ModuleType
+
+import pytest
+
+from sashimono.compat.aviutl.aup2 import load_aup2
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = ROOT / "tools" / "aviutl2_project.ps1"
+
+
+@pytest.fixture(scope="module")
+def tool() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("aup2_probes", ROOT / "tools" / "aup2_probes.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+#: ps1 が書く一覧の形 入れ子はタブ 子を持つ行は分類
+DUMP = (
+    "\ufeff### media\nテキスト\n図形\nカスタムオブジェクト\n\t集中線\n\t誰かの部品\n"
+    "### filter\nぼかし\n\tぼかし\n\tレンズブラー\nオフスクリーン描画\n### filter_object\n"
+)
+
+
+def test_the_dump_keeps_leaves_with_their_category(tool: ModuleType) -> None:
+    # 分類を置ける物として読むと、AviUtl2 に無い名前の見本を並べてしまう
+    lists = tool.parse_menu_dump(DUMP)
+    assert lists["media"] == [
+        ("", "テキスト"),
+        ("", "図形"),
+        ("カスタムオブジェクト", "集中線"),
+        ("カスタムオブジェクト", "誰かの部品"),
+    ]
+    assert lists["filter"] == [
+        ("ぼかし", "ぼかし"),
+        ("ぼかし", "レンズブラー"),
+        ("", "オフスクリーン描画"),
+    ]
+    assert lists["filter_object"] == []
+
+
+def test_only_builtin_names_become_probes(tool: ModuleType) -> None:
+    # 利用者が足したスクリプトやエイリアスは本体の物ではない 混ぜると本体の穴の数が狂う
+    menus = {
+        "media": [("", "テキスト"), ("カスタムオブジェクト", "誰かの部品")],
+        "filters": {"図形": [("ぼかし", "ぼかし")]},
+        "filter_object": [("ぼかし", "ぼかし")],
+    }
+    probes, skipped = tool.probes_from(menus, {"テキスト", "ぼかし"})
+    assert [probe.entries for probe in probes] == [
+        (("テキスト", {}),),
+        (("図形", {}), ("ぼかし", {})),
+    ]
+    assert skipped == ["誰かの部品"]
+
+
+def test_builtin_names_are_read_at_either_alignment(tool: ModuleType, tmp_path: Path) -> None:
+    # 本体の文字列は偶数と奇数のどちらの番地からも始まる 片方だけ読むと本体の名前を取りこぼす
+    exe = tmp_path / "aviutl2.exe"
+    exe.write_bytes(
+        b"\x00"
+        + "ぼかし".encode("utf-16-le")
+        + b"\x00\x00"
+        + "縁取り".encode("utf-16-le")
+        + b"\x00\x00"
+    )
+    (tmp_path / "script.anm2").write_text("@震える\n--track0:x,0,1,0\n", encoding="utf-8")
+    names = tool.builtin_names(exe)
+    assert {"ぼかし", "縁取り", "震える"} <= names
+
+
+def test_written_probes_keep_their_scene(tool: ModuleType, tmp_path: Path) -> None:
+    # 持ち主のシーンを scene= で書かないと、AviUtl2 はルートへ置く
+    target = tmp_path / "probes.aup2"
+    probes = [*tool.scene_probes(), *tool.movement_probes(["直線移動"])]
+    tool.write_probes(probes, target)
+    document = load_aup2(target)
+    child = document.scene(1)
+    assert child is not None
+    assert len(child.objects) == 1
+    assert len(document.root.objects) == 2
+    moved = document.root.objects[1].entries[1]
+    assert moved.params["X"] == "0.00,100.00,直線移動,0"
+
+
+def test_dropped_names_are_found(tool: ModuleType, tmp_path: Path) -> None:
+    # AviUtl2 は知らない名前のオブジェクトを保存で捨てた 数えないと捨てられた物に気付けない
+    written = tmp_path / "probes.aup2"
+    saved = tmp_path / "saved.aup2"
+    written.write_text("effect.name=ぼかし\neffect.name=無い物\n", encoding="utf-8")
+    saved.write_text("effect.name=ぼかし\n", encoding="utf-8")
+    assert tool.entry_names(written) - tool.entry_names(saved) == {"無い物": 1}
+
+
+def test_the_script_is_utf8_with_a_bom() -> None:
+    # BOM が無いと Windows PowerShell 5.1 は Shift_JIS として読み、メニューの名前が全部化ける
+    assert SCRIPT.read_bytes().startswith(b"\xef\xbb\xbf")

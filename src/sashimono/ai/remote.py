@@ -658,16 +658,17 @@ def _check_inner_places(host: EditorHost, operation: Operation, arguments: dict[
     raw = arguments.get("path")
     if not isinstance(raw, str):
         return
-    from sashimono.compat.aviutl.exo import ExoParseError, load_exo
-    from sashimono.compat.aviutl.mapping import media_paths
+    from sashimono.compat.aviutl.exo import ExoParseError
+    from sashimono.compat.looks import aviutl_file_media
 
     source = Path(raw)
     try:
-        exo = load_exo(source)
+        # .aup2 は場所の変数を解いた後の場所を見る 解く前の %Figure% のままでは範囲を見られない
+        written_places = aviutl_file_media(source)
     except (ExoParseError, OSError, ValueError):
         # 読めない物は道具が直し方を書いて断る
         return
-    for written in media_paths(exo):
+    for written in written_places:
         parts = PureWindowsPath(written)
         place = (
             str(Path(written))

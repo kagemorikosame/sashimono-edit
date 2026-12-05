@@ -5,7 +5,8 @@
 * プリセット（設定パネルの〔プリセット…〕） いまあるクリップに見た目を当てる
 * 自作のエイリアス（タイムラインの〔追加〕→〔エイリアス〕） クリップを置き直す
 * テンプレートの棚（AviUtl のエイリアス・YMM4 のアイテムテンプレート） 置くか、テキストに着せる
-* AviUtl のオブジェクトのファイル（``.exo`` ``.exa`` 互換の〔オブジェクトを読み込む…〕）
+* AviUtl のオブジェクトのファイル（``.exo`` ``.exa`` 互換の〔オブジェクトを読み込む…〕）と、
+  同じ入口から読む AviUtl2 のプロジェクト（``.aup2`` #460）
 
 画面の操作と AI の道具の両方がここを通る 画面の側（Qt）に書くと、Qt を知らない作りの
 AI の道具からは使えず、同じ決まりを 2 か所に書くと、片方だけ直したときに頼み方で当たり方や
@@ -17,13 +18,23 @@ AI の道具からは使えず、同じ決まりを 2 か所に書くと、片�
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from fractions import Fraction
 from pathlib import Path, PureWindowsPath
 
+from sashimono.compat.aviutl.aup2 import (
+    AUP2_SUFFIX,
+    Aup2Project,
+    Aup2Scene,
+    aviutl2_folders,
+    load_aup2,
+    resolve_variables,
+)
 from sashimono.compat.aviutl.catalog import KIND_LABELS
 from sashimono.compat.aviutl.custom_object import custom_object_script
-from sashimono.compat.aviutl.exo import ExoFile
+from sashimono.compat.aviutl.exo import ExoFile, ExoObject, load_exo
 from sashimono.compat.aviutl.mapping import map_exo, media_paths
+from sashimono.compat.aviutl.report import CompatibilityReport, global_report
 from sashimono.compat.catalog import MediaPlan, Probe, gather_media, place
 
 # 同じファイルの見分け方は棚の素材の段取りと 1 つにする 別に書くと、大文字と小文字の違いを
@@ -38,6 +49,7 @@ from sashimono.core.commands.preset import (
     PresetOptions,
     preset_commands,
 )
+from sashimono.core.commands.scene import AddScene, InScene, new_scene
 from sashimono.core.io.presets import Preset
 from sashimono.core.model import (
     Clip,
@@ -46,12 +58,15 @@ from sashimono.core.model import (
     MediaItem,
     ParamValue,
     Project,
+    Scene,
+    SceneId,
     Track,
     TrackId,
     TrackKind,
     draws_picture,
     plays_sound,
 )
+from sashimono.core.timebase import FrameRate
 from sashimono.effects.definition import EffectDefinition, registry
 from sashimono.effects.sources import source_registry
 
@@ -60,6 +75,9 @@ __all__ = [
     "PresetMaker",
     "TemplatePlacement",
     "apply_preset_commands",
+    "aup2_commands",
+    "aviutl_file_commands",
+    "aviutl_file_media",
     "capture_preset",
     "clip_roles",
     "effect_side",
@@ -403,3 +421,147 @@ def exo_commands(
     if not commands:
         return found, []
     return found, [*found.commands, *commands]
+
+
+def aup2_commands(
+    document: Aup2Project,
+    source: Path,
+    project: Project,
+    probe: Probe,
+    *,
+    report: CompatibilityReport | None = None,
+) -> tuple[ExoMedia, list[Command]]:
+    """AviUtl2 のプロジェクトを今の作品へ置くコマンドと、読んだ素材 置ける物が無ければ空
+
+    ルートのシーンはメインのタイムラインへ ``.exo`` と同じ置き方で置く（元のレイヤーの並びの
+    まま頭から） ほかのシーンは中身を持つか ``シーン`` オブジェクトに引かれている物だけを
+    こちらのシーンにして中へ置き、``シーン`` オブジェクトはそのシーンのクリップにする
+    素材の登録・シーンの追加・配置は 1 回の取り消しで戻るよう、1 つの列にまとめて返す
+
+    場所の変数（``%Figure%`` など）は AviUtl2 の設定の置き場で解く（:func:`resolve_variables`）
+    フレームレートが作品と違うシーンは、秒が同じになるようにフレームを数え直す AviUtl2 は
+    シーンごとにレートを持てるが、こちらのシーンは作品のレートに揃える決まり
+    """
+    log = report if report is not None else global_report
+    resolved = resolve_variables(document, aviutl2_folders(), log)
+    scenes = tuple(_retimed(scene, project.rate, log) for scene in resolved.scenes)
+    everything = ExoFile(
+        objects=tuple(obj for scene in scenes for obj in scene.objects), generation=2
+    )
+    found = exo_media(everything, source, probe, project)
+
+    referenced = {
+        obj.content.integer("シーン", 0)
+        for scene in scenes
+        for obj in scene.objects
+        if obj.content is not None and obj.content.name == "シーン"
+    }
+    made: dict[int, SceneId] = {}
+    added: list[Command] = []
+    inner: list[tuple[Aup2Scene, Scene]] = []
+    for scene in scenes:
+        if scene.is_root or not (scene.objects or scene.number in referenced):
+            continue
+        created = new_scene(project, scene.name.strip() or f"シーン{scene.number}")
+        made[scene.number] = created.id
+        added.append(AddScene(created))
+        inner.append((scene, created))
+
+    placed: list[Command] = []
+    for scene, created in inner:
+        # シーンの中のコマンドは中のタイムラインを相手に作る 素材と設定は作品のまま
+        view = replace(project, timeline=created.timeline)
+        commands = map_exo(
+            scene.as_exo(),
+            view,
+            media=found.ids,
+            items=found.items,
+            report=log,
+            scenes=made,
+            layer_settings=scene.layers,
+        )
+        placed += [InScene(created.id, command) for command in commands]
+    root = next((scene for scene in scenes if scene.is_root), None)
+    if root is not None:
+        placed += map_exo(
+            root.as_exo(),
+            project,
+            media=found.ids,
+            items=found.items,
+            report=log,
+            scenes=made,
+            layer_settings=root.layers,
+        )
+    if not any(isinstance(_inner_command(command), AddClip) for command in placed):
+        return found, []
+    return found, [*found.commands, *added, *placed]
+
+
+def _inner_command(command: Command) -> Command:
+    return command.command if isinstance(command, InScene) else command
+
+
+def _retimed(scene: Aup2Scene, rate: FrameRate, log: CompatibilityReport) -> Aup2Scene:
+    """シーンのフレームを作品のレートで数え直す 同じレートならそのまま返す"""
+    numerator = _whole(scene.settings.get("video.rate"), 0)
+    denominator = _whole(scene.settings.get("video.scale"), 1)
+    if numerator <= 0 or denominator <= 0:
+        if scene.objects:
+            log.note_missing("AviUtl2 のシーンのフレームレートが読めない（作品のレートで置いた）")
+        return scene
+    ratio = rate.fps / Fraction(numerator, denominator)
+    if ratio == 1:
+        return scene
+
+    def frame(value: int) -> int:
+        return round(value * ratio)
+
+    def moved(obj: ExoObject) -> ExoObject:
+        # 終わりは含む側なので、次のフレームの頭を数え直してから 1 引く こうすると長さが
+        # 秒で揃い、隣り合っていたオブジェクトの間に隙間も重なりもできない
+        points = tuple(frame(point) for point in obj.points)
+        start = frame(obj.start)
+        end = max(start, frame(obj.end + 1) - 1)
+        inner = points[1:-1] if len(points) > 2 else ()
+        return replace(obj, start=start, end=end, points=(start, *inner, end))
+
+    return replace(scene, objects=tuple(moved(obj) for obj in scene.objects))
+
+
+def _whole(value: str | None, default: int) -> int:
+    try:
+        return int(float(value)) if value is not None else default
+    except (ValueError, OverflowError):
+        return default
+
+
+def aviutl_file_commands(
+    source: Path, project: Project, probe: Probe
+) -> tuple[ExoMedia, list[Command], int]:
+    """AviUtl のファイルを読み、置くコマンドと読んだ素材とオブジェクトの数を返す
+
+    〔互換〕→〔オブジェクトを読み込む…〕と AI の道具 ``import_objects`` の入口 拡張子で
+    .aup2（プロジェクト）と .exo の仲間（オブジェクトのファイル）を分ける 中身で見分けずに
+    拡張子で分けるのは、AviUtl2 のエイリアス（.object）も ``[Object]`` の節を持つ INI で、
+    中身の頭だけでは取り違えるため 読めなければ ``ExoParseError``
+    """
+    if source.suffix.lower() == AUP2_SUFFIX:
+        document = load_aup2(source)
+        found, commands = aup2_commands(document, source, project, probe)
+        return found, commands, document.object_count
+    exo = load_exo(source)
+    found, commands = exo_commands(exo, source, project, probe)
+    return found, commands, len(exo.objects)
+
+
+def aviutl_file_media(source: Path) -> tuple[str, ...]:
+    """AviUtl のファイルが指す素材の場所 読み込む前に範囲を確かめる所（外の AI の道具）が使う
+
+    .aup2 は全部のシーンの物を、場所の変数を解いてから返す 置くとき（:func:`aup2_commands`）と
+    同じ解き方にしないと、確かめた場所と開く場所が食い違う 読めなければ ``ExoParseError``
+    """
+    if source.suffix.lower() == AUP2_SUFFIX:
+        resolved = resolve_variables(load_aup2(source), aviutl2_folders())
+        objects = tuple(obj for scene in resolved.scenes for obj in scene.objects)
+        return media_paths(ExoFile(objects=objects, generation=2))
+    return media_paths(load_exo(source))

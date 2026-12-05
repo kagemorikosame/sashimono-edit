@@ -47,6 +47,7 @@ __all__ = [
     "ExoFile",
     "ExoObject",
     "ExoParseError",
+    "build_objects",
     "load_exo",
     "parse_exo",
 ]
@@ -290,7 +291,7 @@ def parse_exo(text: str, *, encoding: str = "utf-8") -> ExoFile:
             current[name.strip()] = value.strip()
 
     generation = _generation_of(sections)
-    objects = _build_objects(sections, order, generation)
+    objects = build_objects(sections, order, generation)
     if not objects and not settings:
         raise ExoParseError("オブジェクトも設定も見つからない")
     return ExoFile(settings=settings, objects=objects, encoding=encoding, generation=generation)
@@ -342,11 +343,14 @@ def _generation_of(sections: dict[tuple[int, int | None], dict[str, str]]) -> in
     return 1
 
 
-def _build_objects(
+def build_objects(
     sections: dict[tuple[int, int | None], dict[str, str]],
     order: list[tuple[int, int | None]],
     generation: int = 1,
 ) -> tuple[ExoObject, ...]:
+    """節の値をオブジェクトへ AviUtl2 のプロジェクト（:mod:`~sashimono.compat.aviutl.aup2`）も
+    オブジェクトの節は同じ書き方なので、ここを使い回す 2 か所に書くと区間や中間点の読み方が割れる
+    """
     indices = sorted({index for index, part in order if part is None})
     if not indices:
         # 要素だけがある形（壊れたエイリアス） オブジェクト 0 として扱う
