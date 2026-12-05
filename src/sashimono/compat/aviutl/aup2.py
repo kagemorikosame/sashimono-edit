@@ -24,12 +24,21 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from sashimono.compat.aviutl.encoding import read_text
-from sashimono.compat.aviutl.exo import ExoEntry, ExoFile, ExoObject, ExoParseError, build_objects
+from sashimono.compat.aviutl.exo import (
+    LAYER_LIMIT,
+    ExoEntry,
+    ExoFile,
+    ExoObject,
+    ExoParseError,
+    build_objects,
+    section_number,
+)
 from sashimono.compat.aviutl.report import CompatibilityReport
 
 __all__ = [
@@ -39,6 +48,7 @@ __all__ = [
     "Aup2Project",
     "Aup2Scene",
     "aviutl2_folders",
+    "installed_aviutl2",
     "load_aup2",
     "parse_aup2",
     "resolve_variables",
@@ -69,7 +79,7 @@ VARIABLE_FOLDERS = (
 _VARIABLE = re.compile(r"^%([A-Za-z]+)%")
 
 #: 節の名前 ``[scene.0]`` と ``[layer.0]``
-_NAMED_SECTION = re.compile(r"^(scene|layer)\.(\d+)$")
+_NAMED_SECTION = re.compile(r"^(scene|layer)\.([0-9]+)$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -203,6 +213,49 @@ def load_aup2(path: Path) -> Aup2Project:
         raise ExoParseError(f"{target.name}: {exc}") from exc
 
 
+#: AviUtl2 の本体の場所を教える環境変数 道具（tools/aviutl2_export.py）と同じ名前
+ENVIRONMENT_KEY = "AVIUTL2_EXE"
+
+
+def installed_aviutl2(environ: Mapping[str, str] | None = None) -> Path | None:
+    """AviUtl2 の本体のフォルダ 分からなければ ``None``
+
+    環境変数 ``AVIUTL2_EXE`` → ``.aup2`` の関連付けの順に見る 本体の隣に ``data`` を置いた
+    使い方では設定の置き場が本体の隣になり、本体の場所が分からないと ``%Figure%`` を
+    ``%PROGRAMDATA%`` の側へ解いてしまう（PR #590 の Sourcery の指摘） AviUtl2 は zip を
+    好きな所へ展開して使うので、決まった置き場を当て推量では探さない
+    """
+    env = os.environ if environ is None else environ
+    named = env.get(ENVIRONMENT_KEY)
+    if named:
+        named_exe = Path(named)
+        return named_exe.parent if named_exe.is_file() else None
+    associated = _associated_exe()
+    return associated.parent if associated is not None and associated.is_file() else None
+
+
+def _associated_exe() -> Path | None:
+    """``.aup2`` を開く命令から exe を取り出す 関連付けが無ければ ``None``"""
+    if sys.platform != "win32":
+        return None
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, AUP2_SUFFIX) as key:
+            kind = str(winreg.QueryValue(key, None))
+        with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, rf"{kind}\shell\open\command") as key:
+            command = str(winreg.QueryValue(key, None)).strip()
+    except OSError:
+        return None
+    # ``"J:\…viutl2.exe" "%1"`` の頭 引用符が無ければ最初の空白まで
+    if command.startswith('"'):
+        end = command.find('"', 1)
+        head = command[1:end] if end > 0 else ""
+    else:
+        head = command.split(" ", 1)[0]
+    return Path(head) if head.lower().endswith(".exe") else None
+
+
 def aviutl2_folders(
     environ: Mapping[str, str] | None = None, install: Path | None = None
 ) -> dict[str, Path]:
@@ -283,15 +336,21 @@ def _open_section(
         return project
     named = _NAMED_SECTION.match(name)
     if named is not None:
+        number = section_number(named.group(2))
+        if number is None:
+            # 桁の多すぎる番号 int へ渡すと ValueError が読み込みの外へ漏れる
+            return None
         if named.group(1) == "scene":
-            return scene_settings.setdefault(int(named.group(2)), {})
+            return scene_settings.setdefault(number, {})
         values: dict[str, str] = {}
         layer_settings.append(values)
         return values
     head, separator, tail = name.partition(".")
-    if not head.isdigit() or (separator and not tail.isdigit()):
+    index = section_number(head)
+    part = section_number(tail) if separator else None
+    if index is None or (separator and part is None):
         return None
-    key = (int(head), int(tail) if separator else None)
+    key = (index, part)
     if key not in sections:
         sections[key] = {}
         order.append(key)
@@ -299,8 +358,12 @@ def _open_section(
 
 
 def _layer(values: dict[str, str]) -> Aup2Layer:
+    layer = _as_int(values.get("layer"), 0) + 1
+    if layer > LAYER_LIMIT:
+        # オブジェクトの番号と同じ上限（exo.LAYER_LIMIT） 置く側がこの番号のトラックを探す
+        raise ExoParseError(f"レイヤーの番号 {layer} が大きすぎる（{LAYER_LIMIT} まで）")
     return Aup2Layer(
-        layer=_as_int(values.get("layer"), 0) + 1,
+        layer=layer,
         scene=_as_int(values.get("scene"), 0),
         name=values.get("name", ""),
         hidden=values.get("hide", "0").strip() not in ("", "0"),

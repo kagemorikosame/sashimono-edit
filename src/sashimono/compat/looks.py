@@ -27,6 +27,7 @@ from sashimono.compat.aviutl.aup2 import (
     Aup2Project,
     Aup2Scene,
     aviutl2_folders,
+    installed_aviutl2,
     load_aup2,
     resolve_variables,
 )
@@ -443,7 +444,12 @@ def aup2_commands(
     シーンごとにレートを持てるが、こちらのシーンは作品のレートに揃える決まり
     """
     log = report if report is not None else global_report
-    resolved = resolve_variables(document, aviutl2_folders(), log)
+    resolved = resolve_variables(document, aviutl2_folders(install=installed_aviutl2()), log)
+    for scene in resolved.scenes:
+        if not scene.is_root and scene.objects and _other_size(scene, project):
+            # こちらのシーンは作品の大きさで描く 違う大きさのシーンは枠の取り方が変わる
+            # （PR #590 の Sourcery の指摘） 黙って描くと寄りや余白の違いに気付けない
+            log.note_missing("AviUtl2 のシーンの大きさが作品と違う（作品の大きさで描く）")
     scenes = tuple(_retimed(scene, project.rate, log) for scene in resolved.scenes)
     everything = ExoFile(
         objects=tuple(obj for scene in scenes for obj in scene.objects), generation=2
@@ -528,6 +534,12 @@ def _retimed(scene: Aup2Scene, rate: FrameRate, log: CompatibilityReport) -> Aup
     return replace(scene, objects=tuple(moved(obj) for obj in scene.objects))
 
 
+def _other_size(scene: Aup2Scene, project: Project) -> bool:
+    width = _whole(scene.settings.get("video.width"), project.settings.width)
+    height = _whole(scene.settings.get("video.height"), project.settings.height)
+    return (width, height) != (project.settings.width, project.settings.height)
+
+
 def _whole(value: str | None, default: int) -> int:
     try:
         return int(float(value)) if value is not None else default
@@ -561,7 +573,8 @@ def aviutl_file_media(source: Path) -> tuple[str, ...]:
     同じ解き方にしないと、確かめた場所と開く場所が食い違う 読めなければ ``ExoParseError``
     """
     if source.suffix.lower() == AUP2_SUFFIX:
-        resolved = resolve_variables(load_aup2(source), aviutl2_folders())
+        folders = aviutl2_folders(install=installed_aviutl2())
+        resolved = resolve_variables(load_aup2(source), folders)
         objects = tuple(obj for scene in resolved.scenes for obj in scene.objects)
         return media_paths(ExoFile(objects=objects, generation=2))
     return media_paths(load_exo(source))

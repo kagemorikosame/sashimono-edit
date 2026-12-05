@@ -613,6 +613,26 @@ class TestImportObjects:
         run(host, "undo")
         assert host.document.project == before
 
+    def test_clips_inside_an_aup2_scene_are_reported(self, tmp_path: Path) -> None:
+        """.aup2 のほかのシーンへ置いたクリップも id を返す（PR #590 の Sourcery の指摘）
+
+        包み（InScene）の中を数えないと、シーンの中のクリップを AI が id で指せない
+        """
+        host = _empty_host()
+        source = tmp_path / "作品.aup2"
+        source.write_text(
+            "[project]\nversion=2010601\n[scene.0]\nscene=0\nname=Root\nvideo.rate=30\n"
+            "video.scale=1\n[scene.1]\nscene=1\nname=子\nvideo.rate=30\nvideo.scale=1\n"
+            "[0]\nlayer=0\nframe=0,29\n[0.0]\neffect.name=シーン\nシーン=1\n"
+            "[1]\nlayer=0\nscene=1\nframe=0,29\n[1.0]\neffect.name=テキスト\nテキスト=中\n",
+            encoding="utf-8",
+        )
+        result = run(host, "import_objects", path=str(source))
+        assert result["placed"] == 2
+        (scene,) = host.document.project.scenes
+        inner = {str(c.id) for t in scene.timeline.tracks for c in t.clips}
+        assert inner <= set(result["clip_ids"])
+
     @pytest.mark.parametrize("name", ["メモ.txt", "作品.sme", "鍵"])
     def test_only_object_files_are_read(self, host: FakeHost, tmp_path: Path, name: str) -> None:
         # 壊れると、AI が AviUtl のファイルでない物（本人のメモや設定など）まで開いて読もうとする

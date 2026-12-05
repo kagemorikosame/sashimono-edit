@@ -296,6 +296,7 @@ from sashimono.core.commands.insert import (
     with_known_video_end,
 )
 from sashimono.core.commands.layers import places_mixed
+from sashimono.core.commands.scene import InScene
 from sashimono.core.commands.speed import SPEED_PERCENT_RANGE, ChangeSpeed, speed_members
 from sashimono.core.commands.volume import clip_volume, volume_commands
 from sashimono.core.direction import DirectionEvent, KindDensity, measure_direction
@@ -11456,7 +11457,13 @@ def _import_objects(host: EditorHost, arguments: dict[str, Any]) -> object:
     host.apply_commands(commands, f"AviUtl から読み込み: {source.name}")
     for media in found.items:
         host.analyze(media)
-    placed = [c.clip.id for c in commands if isinstance(c, AddClip)]
+    # .aup2 のほかのシーンへ置いたクリップは InScene に包まれている 包みの中も数えないと、
+    # シーンの中のクリップを AI が id で指せない（PR #590 の Sourcery の指摘）
+    placed = [
+        inner.clip.id
+        for c in commands
+        if isinstance(inner := c.command if isinstance(c, InScene) else c, AddClip)
+    ]
     return {
         "placed": len(placed),
         "clip_ids": [str(clip_id) for clip_id in placed],

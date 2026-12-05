@@ -36,6 +36,7 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -293,8 +294,32 @@ def _scene(number: int, name: str) -> list[str]:
 # --- AviUtl2 を動かす ----------------------------------------------------------------------
 
 
+#: 同じ機械で 2 つ走らせないための錠 置き場は一時のフォルダ（AviUtl2 の設定の置き場には
+#: 何も足さない）
+LOCK = Path(tempfile.gettempdir()) / "sashimono-aup2-probes.lock"
+
+
 def run_aviutl2(aviutl2: Path, project: Path, mode: str, out: Path | None = None) -> int:
-    """ps1 を 1 回走らせる 設定の控えを取り、閉じたあとに戻して確かめる"""
+    """ps1 を 1 回走らせる 設定の控えを取り、閉じたあとに戻して確かめる
+
+    控えを取ってから戻すまでを錠で囲む 前の回の AviUtl2 が閉じてから設定を戻すまでの間に
+    次の回が控えを取ると、AviUtl2 が書き直した設定を控えにして戻し、本人の設定が元へ
+    戻らない（PR #590 の Sourcery の指摘）
+    """
+    try:
+        handle = os.open(LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        print(f"ほかの回が走っています 終わってから走らせてください（錠 {LOCK}）")
+        print("走っている回が無いのに出るときは、前の回が途中で止まった残りです 消してください")
+        return 1
+    try:
+        os.close(handle)
+        return _run_locked(aviutl2, project, mode, out)
+    finally:
+        LOCK.unlink(missing_ok=True)
+
+
+def _run_locked(aviutl2: Path, project: Path, mode: str, out: Path | None) -> int:
     if ymm4_running(EXE_NAME):
         print(f"{EXE_NAME} が開いています 作業中の物を壊さないように止めました")
         return 1

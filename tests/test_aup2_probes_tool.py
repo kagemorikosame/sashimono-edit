@@ -108,3 +108,27 @@ def test_dropped_names_are_found(tool: ModuleType, tmp_path: Path) -> None:
 def test_the_script_is_utf8_with_a_bom() -> None:
     # BOM が無いと Windows PowerShell 5.1 は Shift_JIS として読み、メニューの名前が全部化ける
     assert SCRIPT.read_bytes().startswith(b"\xef\xbb\xbf")
+
+
+def test_a_second_run_is_refused_while_one_holds_the_lock(
+    tool: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 控えを取ってから戻すまでを錠で囲まないと、2 つの回が互いの控えを書き戻して、
+    # 本人の AviUtl2 の設定が AviUtl2 の書き直した物のまま残る（PR #590 の Sourcery の指摘）
+    lock = tmp_path / "錠"
+    lock.write_bytes(b"")
+    monkeypatch.setattr(tool, "LOCK", lock)
+    called: list[object] = []
+
+    def fake_run(*args: object) -> int:
+        called.append(args)
+        return 0
+
+    monkeypatch.setattr(tool, "_run_locked", fake_run)
+    assert tool.run_aviutl2(Path("a.exe"), Path("a.aup2"), "Save") == 1
+    assert called == []
+    assert lock.exists()
+    lock.unlink()
+    assert tool.run_aviutl2(Path("a.exe"), Path("a.aup2"), "Save") == 0
+    assert len(called) == 1
+    assert not lock.exists()

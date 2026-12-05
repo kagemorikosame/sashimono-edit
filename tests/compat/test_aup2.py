@@ -15,6 +15,7 @@ import pytest
 from sashimono.compat.aviutl.aup2 import (
     Aup2Project,
     aviutl2_folders,
+    installed_aviutl2,
     load_aup2,
     parse_aup2,
     resolve_variables,
@@ -23,13 +24,14 @@ from sashimono.compat.aviutl.exo import ExoParseError
 from sashimono.compat.aviutl.mapping import map_object
 from sashimono.compat.aviutl.report import CompatibilityReport
 from sashimono.compat.looks import aup2_commands, aviutl_file_commands, aviutl_file_media
-from sashimono.core.commands import Command
+from sashimono.core.commands import AddTrack, Command
 from sashimono.core.model import (
     AudioStreamInfo,
     LayerMode,
     MediaItem,
     Project,
     ProjectSettings,
+    Track,
     TrackKind,
     VideoStreamInfo,
 )
@@ -202,6 +204,19 @@ class TestParse:
         with pytest.raises(ExoParseError):
             parse_aup2("[0]\nlayer=1\nframe=0,9\n[0.0]\neffect.name=テキスト\n")
 
+    def test_odd_section_numbers_are_skipped(self) -> None:
+        # int へそのまま渡すと、² や 4300 桁を越える番号で ValueError が読み込みの外へ漏れ、
+        # 画面の「読み込めない」の窓を通らずに落ちる（PR #590 の Sourcery の指摘）
+        text = HEAD + "[²]\nlayer=0\n[" + "9" * 5000 + "]\nlayer=0\n" + text_object(0)
+        assert len(parse_aup2(text).root.objects) == 1
+
+    def test_a_huge_layer_number_is_refused(self) -> None:
+        # 置く側はその番号までトラックを作る 断らないと 1 行で読み込みが止まる
+        with pytest.raises(ExoParseError, match="レイヤーの番号"):
+            parse_aup2(HEAD + text_object(0, layer=1_000_000))
+        with pytest.raises(ExoParseError, match="レイヤーの番号"):
+            parse_aup2(HEAD + "[layer.0]\nlayer=1000000\nhide=1\n")
+
     def test_load_names_the_file_in_the_error(self, tmp_path: Path) -> None:
         # 名前が無いと、どの .aup2 が読めなかったのかを窓の文から追えない
         broken = tmp_path / "壊れた.aup2"
@@ -255,6 +270,13 @@ class TestVariables:
         with_install = aviutl2_folders({}, install=tmp_path)
         resolved = resolve_variables(self._image(r"%AppInstall%\a.png"), with_install)
         assert Path(self._file_of(resolved)) == tmp_path / "a.png"
+
+    def test_the_install_is_found_from_the_environment(self, tmp_path: Path) -> None:
+        # 本体の隣に data を置く使い方では、本体の場所が分からないと置き場を取り違える
+        exe = tmp_path / "aviutl2.exe"
+        exe.write_bytes(b"")
+        assert installed_aviutl2({"AVIUTL2_EXE": str(exe)}) == tmp_path
+        assert installed_aviutl2({"AVIUTL2_EXE": str(tmp_path / "無い.exe")}) is None
 
     def test_a_data_folder_beside_the_install_wins(self, tmp_path: Path) -> None:
         # 本体の隣の data があれば、そこが設定の置き場（AviUtl2 の決まり）
@@ -325,6 +347,7 @@ class TestPlaybackDraw:
         )
         (clip,) = [c for t in project.timeline.tracks for c in t.clips]
         assert clip.audio_stream == 1
+        assert clip.show_picture
 
 
 class TestScenes:
@@ -367,7 +390,25 @@ class TestScenes:
         assert (inner.timeline_start, inner.duration) == (30, 30)
 
 
+NOT_COPIED = "（今あるトラックへ置いたので写さない）"
+
+
 class TestLayers:
+    def test_settings_for_an_existing_track_are_counted(self, tmp_path: Path) -> None:
+        # 本人のトラックの状態は変えないが、写さなかった名前やロックは数える 黙って落とさない
+        project = apply(project_with(), [AddTrack(Track(TrackKind.VIDEO, "V1"))])
+        source = tmp_path / "試し.aup2"
+        layer = "[layer.0]\nlayer=0\nname=下書き\nlock=1\n"
+        source.write_text(HEAD + layer + text_object(0), encoding="utf-8")
+        report = CompatibilityReport()
+        _found, commands = aup2_commands(
+            load_aup2(source), source, project, lambda _p: None, report=report
+        )
+        placed = apply(project, commands)
+        assert placed.timeline.tracks[0].name == "V1"
+        assert report.missing[f"AviUtl2 のレイヤーの名前{NOT_COPIED}"] == 1
+        assert report.missing[f"AviUtl2 のレイヤーのロック{NOT_COPIED}"] == 1
+
     def test_a_hidden_layer_is_muted(self, tmp_path: Path) -> None:
         # 作者が隠していた下書きが表へ出ないよう、作ったトラックをミュートにする
         text = HEAD + "[layer.0]\nlayer=1\nname=下書き\nhide=1\n" + text_object(0, layer=1)
@@ -423,9 +464,11 @@ class TestEntrance:
         # 〔オブジェクトを読み込む…〕と AI の道具は拡張子で分ける どちらも同じ形で返す
         aup2 = tmp_path / "作品.aup2"
         aup2.write_text(HEAD + text_object(0) + text_object(1, layer=1), encoding="utf-8")
-        _found, commands, count = aviutl_file_commands(aup2, project_with(), lambda _p: None)
+        project = project_with()
+        _found, commands, count = aviutl_file_commands(aup2, project, lambda _p: None)
         assert count == 2
-        assert commands
+        placed = apply(project, commands)
+        assert len([c for t in placed.timeline.tracks for c in t.clips]) == 2
 
     def test_media_places_are_resolved_before_checking(self, tmp_path: Path) -> None:
         # 範囲の確かめは解いた後の場所で見る %Figure% のままでは作品の外の素材を通してしまう

@@ -875,8 +875,17 @@ def _copy_layer_settings(
         if track is None:
             continue
         if track.id in existing:
-            if setting.hidden:
-                log.note_missing("AviUtl2 の非表示のレイヤー（今あるトラックへ置いたので写さない）")
+            # 本人のトラックの状態は変えない 写さなかった物は 1 つずつ数える（PR #590 の
+            # Sourcery の指摘 名前とロックも黙って落とさない）
+            for wanted, what in (
+                (setting.hidden, "非表示"),
+                (setting.locked, "ロック"),
+                (bool(setting.name), "名前"),
+            ):
+                if wanted:
+                    log.note_missing(
+                        f"AviUtl2 のレイヤーの{what}（今あるトラックへ置いたので写さない）"
+                    )
             continue
         if setting.name:
             commands.append(RenameTrack(track.id, setting.name))

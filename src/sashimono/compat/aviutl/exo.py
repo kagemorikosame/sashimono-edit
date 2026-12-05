@@ -43,6 +43,7 @@ from sashimono.compat.aviutl.motion import Motion, from_aviutl1, parse_motion
 
 __all__ = [
     "ALIAS_SUFFIXES",
+    "LAYER_LIMIT",
     "ExoEntry",
     "ExoFile",
     "ExoObject",
@@ -50,6 +51,7 @@ __all__ = [
     "build_objects",
     "load_exo",
     "parse_exo",
+    "section_number",
 ]
 
 #: エイリアスとして読む拡張子 ``.object`` は AviUtl2 世代のエイリアス
@@ -97,6 +99,30 @@ _ENGLISH_KEYS: dict[str, dict[str, str]] = {
     },
     "標準再生": {"Volume": "音量", "Left-Right": "左右"},
 }
+
+
+#: レイヤーの番号の上限 越える物は読まずに断る
+#:
+#: 置く側はレイヤーの番号までトラックを作る（間が空いていても埋める） ``layer=1000000000`` の
+#: 1 行で 10 億本のトラックを作りに行き、読み込みが止まる（PR #590 の Sourcery の指摘）
+#: 手元の実物（本人の .aup2 22 本・AviUtl2 のエイリアス）は多くて 6 本目で、この値は人の作る
+#: 物では届かない
+LAYER_LIMIT = 10_000
+
+#: 節の番号として読む桁の上限 Python の int は 4300 桁を越える文字を断り、ValueError が
+#: 読み込みの外へ漏れる（PR #590 の Sourcery の指摘）
+_SECTION_DIGITS = 9
+
+
+def section_number(text: str) -> int | None:
+    """節の名前の番号を読む 番号でなければ ``None``
+
+    ``str.isdigit`` は ``²`` のような ASCII の外の数字も真にし、``int`` はそれを断る
+    ASCII の 0〜9 だけを、桁の上限まで受ける
+    """
+    if not text or len(text) > _SECTION_DIGITS or not (text.isascii() and text.isdigit()):
+        return None
+    return int(text)
 
 
 class ExoParseError(ValueError):
@@ -321,12 +347,13 @@ def _section_key(name: str) -> tuple[int, int | None] | None:
     lowered = head.strip().lower()
     index = 0 if lowered == _ALIAS_SECTION or lowered in _ALIAS1_SECTIONS else None
     if index is None:
-        if not head.isdigit():
+        index = section_number(head)
+        if index is None:
             return None
-        index = int(head)
     if not separator:
         return index, None
-    return (index, int(tail)) if tail.isdigit() else None
+    part = section_number(tail)
+    return (index, part) if part is not None else None
 
 
 def _generation_of(sections: dict[tuple[int, int | None], dict[str, str]]) -> int:
@@ -356,19 +383,29 @@ def build_objects(
         # 要素だけがある形（壊れたエイリアス） オブジェクト 0 として扱う
         indices = sorted({index for index, _ in order})
 
+    # 要素の節を先にオブジェクトごとに分けておく オブジェクトごとに全部の節を見に行くと、
+    # 数の 2 乗の手間になり、節の多いファイルで読み込みが止まる（PR #590 の Sourcery の指摘）
+    owned: dict[int, list[int]] = {}
+    for owner, part in sections:
+        if part is not None:
+            owned.setdefault(owner, []).append(part)
+
     built = []
     for index in indices:
         header = sections.get((index, None), {})
-        parts = sorted(part for owner, part in sections if owner == index and part is not None)
+        parts = sorted(owned.get(index, ()))
         entries = tuple(_build_entry(sections[(index, part)], generation) for part in parts)
         points = _span(header, generation)
+        layer = _as_int(header.get("layer"), 1)
+        if layer > LAYER_LIMIT:
+            raise ExoParseError(f"レイヤーの番号 {layer} が大きすぎる（{LAYER_LIMIT} まで）")
         built.append(
             ExoObject(
                 index=index,
                 start=points[0],
                 end=points[-1],
                 points=points,
-                layer=_as_int(header.get("layer"), 1),
+                layer=layer,
                 group=_as_int(header.get("group"), 0),
                 overlay=_as_int(header.get("overlay"), 1),
                 camera=_as_int(header.get("camera"), 0),
