@@ -6,36 +6,38 @@
 
 from __future__ import annotations
 
+from sashimono.core.i18n import tr_later
+
 __all__ = ["BLEND_FUNCTIONS", "BLEND_MODES", "blend_index"]
 
 #: 合成モード シェーダの番号と同じ並び 名前は YMM4 の表記に寄せた
 BLEND_MODES = (
-    ("normal", "通常"),
-    ("add", "加算"),
-    ("subtract", "減算"),
-    ("multiply", "乗算"),
-    ("screen", "スクリーン"),
-    ("overlay", "オーバーレイ"),
-    ("soft_light", "ソフトライト"),
-    ("hard_light", "ハードライト"),
-    ("color_dodge", "覆い焼きカラー"),
-    ("color_burn", "焼き込みカラー"),
-    ("lighten", "比較(明)"),
-    ("darken", "比較(暗)"),
-    ("lighter_color", "カラー比較(明)"),
-    ("darker_color", "カラー比較(暗)"),
-    ("difference", "差の絶対値"),
-    ("exclusion", "除外"),
-    ("linear_burn", "焼き込みリニア"),
-    ("linear_light", "リニアライト"),
-    ("vivid_light", "ビビッドライト"),
-    ("pin_light", "ピンライト"),
-    ("hard_mix", "ハードミックス"),
-    ("division", "除算"),
-    ("hue", "色相"),
-    ("saturation", "彩度"),
-    ("color", "カラー"),
-    ("luminosity", "輝度"),
+    ("normal", tr_later("通常")),
+    ("add", tr_later("加算")),
+    ("subtract", tr_later("減算")),
+    ("multiply", tr_later("乗算")),
+    ("screen", tr_later("スクリーン")),
+    ("overlay", tr_later("オーバーレイ")),
+    ("soft_light", tr_later("ソフトライト")),
+    ("hard_light", tr_later("ハードライト")),
+    ("color_dodge", tr_later("覆い焼きカラー")),
+    ("color_burn", tr_later("焼き込みカラー")),
+    ("lighten", tr_later("比較(明)")),
+    ("darken", tr_later("比較(暗)")),
+    ("lighter_color", tr_later("カラー比較(明)")),
+    ("darker_color", tr_later("カラー比較(暗)")),
+    ("difference", tr_later("差の絶対値")),
+    ("exclusion", tr_later("除外")),
+    ("linear_burn", tr_later("焼き込みリニア")),
+    ("linear_light", tr_later("リニアライト")),
+    ("vivid_light", tr_later("ビビッドライト")),
+    ("pin_light", tr_later("ピンライト")),
+    ("hard_mix", tr_later("ハードミックス")),
+    ("division", tr_later("除算")),
+    ("hue", tr_later("色相")),
+    ("saturation", tr_later("彩度")),
+    ("color", tr_later("カラー")),
+    ("luminosity", tr_later("輝度")),
 )
 
 

@@ -323,8 +323,8 @@ def register_audio_effects() -> None:
             label=tr_later("音量調整"),
             category=tr_later("音"),
             parameters=(
-                TrackSpec("volume", "音量", 0, 400, 100, unit="%"),
-                TrackSpec("pan", "左右", -100, 100, 0, unit="%"),
+                TrackSpec("volume", tr_later("音量"), 0, 400, 100, unit="%"),
+                TrackSpec("pan", tr_later("左右"), -100, 100, 0, unit="%"),
             ),
             audio_process=_volume,
         ),
@@ -333,8 +333,8 @@ def register_audio_effects() -> None:
             label=tr_later("音量フェード"),
             category=tr_later("音"),
             parameters=(
-                TrackSpec("fade_in", "イン", 0, 60, 0, unit="秒"),
-                TrackSpec("fade_out", "アウト", 0, 60, 0, unit="秒"),
+                TrackSpec("fade_in", tr_later("イン"), 0, 60, 0, unit=tr_later("秒")),
+                TrackSpec("fade_out", tr_later("アウト"), 0, 60, 0, unit=tr_later("秒")),
             ),
             audio_process=_fade,
         ),
@@ -342,7 +342,7 @@ def register_audio_effects() -> None:
             kind="audio_monaural",
             label=tr_later("モノラル化"),
             category=tr_later("音"),
-            parameters=(TrackSpec("ratio", "比率", 0, 100, 0, unit="%"),),
+            parameters=(TrackSpec("ratio", tr_later("比率"), 0, 100, 0, unit="%"),),
             audio_process=_monaural,
         ),
         # ここから下は AviUtl2 に無い物（利用者の要望） 値は塊の頭の値で 1 塊ぶん掛ける
@@ -351,8 +351,10 @@ def register_audio_effects() -> None:
             label=tr_later("リバーブ"),
             category=tr_later("音"),
             parameters=(
-                TrackSpec("decay", "残響の長さ", 0.1, 5, 1.5, step=0.1, unit="秒"),
-                TrackSpec("mix", "残響の量", 0, 100, 30, unit="%"),
+                TrackSpec(
+                    "decay", tr_later("残響の長さ"), 0.1, 5, 1.5, step=0.1, unit=tr_later("秒")
+                ),
+                TrackSpec("mix", tr_later("残響の量"), 0, 100, 30, unit="%"),
             ),
             audio_process=_reverb,
             audio_history=_reverb_length,
@@ -362,9 +364,9 @@ def register_audio_effects() -> None:
             label=tr_later("ディレイ"),
             category=tr_later("音"),
             parameters=(
-                TrackSpec("time", "間隔", 1, 2000, 250, step=1, unit="ミリ秒"),
-                TrackSpec("feedback", "繰り返し", 0, 90, 40, unit="%"),
-                TrackSpec("mix", "やまびこの量", 0, 100, 50, unit="%"),
+                TrackSpec("time", tr_later("間隔"), 1, 2000, 250, step=1, unit=tr_later("ミリ秒")),
+                TrackSpec("feedback", tr_later("繰り返し"), 0, 90, 40, unit="%"),
+                TrackSpec("mix", tr_later("やまびこの量"), 0, 100, 50, unit="%"),
             ),
             audio_process=_delay,
             audio_history=_delay_history,
@@ -373,7 +375,11 @@ def register_audio_effects() -> None:
             kind="audio_pitch",
             label=tr_later("音程の調整"),
             category=tr_later("音"),
-            parameters=(TrackSpec("semitones", "音程", -24, 24, 0, step=0.1, unit="半音"),),
+            parameters=(
+                TrackSpec(
+                    "semitones", tr_later("音程"), -24, 24, 0, step=0.1, unit=tr_later("半音")
+                ),
+            ),
             audio_process=_pitch,
             audio_history=lambda _values: PITCH_WINDOW_SECONDS,
         ),
@@ -385,7 +391,7 @@ def register_audio_effects() -> None:
             parameters=(
                 TrackSpec(
                     "reduction",
-                    "下げる量",
+                    tr_later("下げる量"),
                     *REDUCTION_DB_RANGE,
                     DEFAULT_REDUCTION_DB,
                     step=1,
@@ -393,7 +399,7 @@ def register_audio_effects() -> None:
                 ),
                 TrackSpec(
                     "sensitivity",
-                    "雑音とみなす幅",
+                    tr_later("雑音とみなす幅"),
                     *SENSITIVITY_DB_RANGE,
                     DEFAULT_SENSITIVITY_DB,
                     step=0.5,
@@ -410,15 +416,20 @@ def register_audio_effects() -> None:
             category=tr_later("音"),
             parameters=(
                 TrackSpec(
-                    "ceiling", "上限", *CEILING_DB_RANGE, DEFAULT_CEILING_DB, step=0.1, unit="dB"
+                    "ceiling",
+                    tr_later("上限"),
+                    *CEILING_DB_RANGE,
+                    DEFAULT_CEILING_DB,
+                    step=0.1,
+                    unit="dB",
                 ),
                 TrackSpec(
                     "release",
-                    "戻る速さ",
+                    tr_later("戻る速さ"),
                     *RELEASE_MS_RANGE,
                     DEFAULT_RELEASE_MS,
                     step=1,
-                    unit="ミリ秒",
+                    unit=tr_later("ミリ秒"),
                 ),
             ),
             audio_process=limit,

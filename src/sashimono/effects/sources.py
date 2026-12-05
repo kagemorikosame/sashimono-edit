@@ -233,12 +233,12 @@ def _text_placed_after() -> dict[str, str]:
 
 
 #: AviUtl2 の組み方で折り返しの欄を使えない理由 設定パネルの欄に添える
-AVIUTL_NO_WRAP = (
+AVIUTL_NO_WRAP = tr_later(
     "AviUtl2 の組み方は折り返しません AviUtl2 のテキストに自動で折り返す項目が無いため"
     "（標準の組み方にすると使えます）"
 )
 #: AviUtl2 の組み方でスタイルの欄を使えない理由
-AVIUTL_NO_STYLE = (
+AVIUTL_NO_STYLE = tr_later(
     "AviUtl2 の組み方はスタイルを使いません AviUtl2 はファミリ名と太字・斜体だけで字を選ぶため"
     "（標準の組み方にすると使えます）"
 )
@@ -262,9 +262,9 @@ def _native_layout(params: Mapping[str, ParamValue]) -> Mapping[str, ParamValue]
 #: ルイカ、大きさは 34・60・100 1 行と 2〜3 行、行揃え 3 通り、太字、字間 10 を 2 つの組み方で
 #: 描き、字の外形の上下左右の端がいちばん動いた量 ルイカは行の高さの持ち方が違い、行の間が動く
 TO_NATIVE_LAYOUT = Unlock(
-    cause="AviUtl2 の組み方",
-    button="組み方を「標準」にする",
-    detail=(
+    cause=tr_later("AviUtl2 の組み方"),
+    button=tr_later("組み方を「標準」にする"),
+    detail=tr_later(
         "組み方を「標準」に変えて、この欄を使えるようにします（取り消しで戻せます）\n"
         "AviUtl2 の組み方は、字の送りと位置を AviUtl2 に合わせた組み方です"
         " 標準にすると、字の位置や幅が次のくらい変わることがあります"
@@ -279,7 +279,9 @@ TO_NATIVE_LAYOUT = Unlock(
     switch=_native_layout,
 )
 #: スタイルを選んでいる間、太字と斜体を使えない理由
-STYLE_DECIDES_WEIGHT = "スタイルを選んでいる間は使いません（太さと傾きはスタイルが決めます）"
+STYLE_DECIDES_WEIGHT = tr_later(
+    "スタイルを選んでいる間は使いません（太さと傾きはスタイルが決めます）"
+)
 
 
 def _text_locked(params: Mapping[str, ParamValue]) -> Mapping[str, str]:
@@ -310,20 +312,20 @@ TEXT = SourceDefinition(
     label=tr_later("テキスト"),
     unused=_text_unused,
     parameters=(
-        TextSpec("text", "文字", "テキスト"),
-        FontSpec("font", "フォント"),
-        TrackSpec("size", "サイズ", 4, 512, 64, step=1, unit="px"),
-        ColorSpec("color", "色", (1.0, 1.0, 1.0, 1.0)),
-        CheckSpec("bold", "太字", False),
-        CheckSpec("italic", "斜体", False),
+        TextSpec("text", tr_later("文字"), "テキスト"),
+        FontSpec("font", tr_later("フォント")),
+        TrackSpec("size", tr_later("サイズ"), 4, 512, 64, step=1, unit="px"),
+        ColorSpec("color", tr_later("色"), (1.0, 1.0, 1.0, 1.0)),
+        CheckSpec("bold", tr_later("太字"), False),
+        CheckSpec("italic", tr_later("斜体"), False),
         # 書体に無い字は代わりの書体の標準の太さで出る（#494） 入れると足りない分だけ太らせる
         # 既定は切 既にある作品と、代わりの細い字で測って合わせた互換の見た目を変えない
         # 使う所では設定パネルと検査（missing_glyph）がこの欄を勧める
-        CheckSpec("match_fallback", "無い字の太さをそろえる", False),
+        CheckSpec("match_fallback", tr_later("無い字の太さをそろえる"), False),
         SelectSpec(
             "align",
-            "行揃え",
-            (("left", "左"), ("center", "中央"), ("right", "右")),
+            tr_later("行揃え"),
+            (("left", tr_later("左")), ("center", tr_later("中央")), ("right", tr_later("右"))),
             "center",
         ),
         # AviUtl の「文字揃え」は横と縦の 2 つを 1 つにまとめた呼び方をする
@@ -331,8 +333,8 @@ TEXT = SourceDefinition(
         # 変えたいときに全部の組み合わせを並べることになる
         SelectSpec(
             "valign",
-            "縦の基準",
-            (("top", "上"), ("middle", "中"), ("bottom", "下")),
+            tr_later("縦の基準"),
+            (("top", tr_later("上")), ("middle", tr_later("中")), ("bottom", tr_later("下"))),
             "middle",
         ),
         # 横の基準 行揃えは行どうしの揃え方で、文字の塊は位置を真ん中にして置く
@@ -341,29 +343,37 @@ TEXT = SourceDefinition(
         # 既定の ``center`` は今までの置き方のまま 既にある作品の見た目を変えない
         SelectSpec(
             "anchor",
-            "横の基準",
-            (("left", "左"), ("center", "中"), ("right", "右")),
+            tr_later("横の基準"),
+            (("left", tr_later("左")), ("center", tr_later("中")), ("right", tr_later("右"))),
             "center",
         ),
-        TrackSpec("line_spacing", "行間", -50, 200, 0, step=1, unit="px"),
-        TrackSpec("letter_spacing", "字間", -20, 100, 0, step=1, unit="px"),
-        TrackSpec("border_width", "縁取りの太さ", 0, 64, 0, step=1, unit="px"),
-        ColorSpec("border_color", "縁取りの色", (0.0, 0.0, 0.0, 1.0)),
+        TrackSpec("line_spacing", tr_later("行間"), -50, 200, 0, step=1, unit="px"),
+        TrackSpec("letter_spacing", tr_later("字間"), -20, 100, 0, step=1, unit="px"),
+        TrackSpec("border_width", tr_later("縁取りの太さ"), 0, 64, 0, step=1, unit="px"),
+        ColorSpec("border_color", tr_later("縁取りの色"), (0.0, 0.0, 0.0, 1.0)),
         # 影は「文字の飾り」として文字と一緒に描く クリップ全体に掛ける
         # 影エフェクトとは別物で、こちらは 1 文字ずつの輪郭に付く
-        TrackSpec("shadow_x", "影の X", -200, 200, 0, step=1, unit="px"),
-        TrackSpec("shadow_y", "影の Y", -200, 200, 0, step=1, unit="px"),
-        TrackSpec("shadow_blur", "影のぼかし", 0, 64, 0, step=1, unit="px"),
-        ColorSpec("shadow_color", "影の色", (0.0, 0.0, 0.0, 1.0)),
-        CheckSpec("vertical", "縦書き", False),
-        TrackSpec("reveal", "文字送り", 0, 100, 100, step=1, unit="%"),
+        TrackSpec("shadow_x", tr_later("影の X"), -200, 200, 0, step=1, unit="px"),
+        TrackSpec("shadow_y", tr_later("影の Y"), -200, 200, 0, step=1, unit="px"),
+        TrackSpec("shadow_blur", tr_later("影のぼかし"), 0, 64, 0, step=1, unit="px"),
+        ColorSpec("shadow_color", tr_later("影の色"), (0.0, 0.0, 0.0, 1.0)),
+        CheckSpec("vertical", tr_later("縦書き"), False),
+        TrackSpec("reveal", tr_later("文字送り"), 0, 100, 100, step=1, unit="%"),
         # タイマー 書式が空でなければ、文字の代わりに時間を出す（YMM4 のタイマーの図形）
         # 書式は .NET の時間の書式（h m s f、\\ で文字をそのまま出す）
-        TextSpec("timer_format", "タイマーの書式", "", multiline=False),
-        TrackSpec("timer_start", "タイマーの初めの値", -360000, 360000, 0, step=0.01, unit="秒"),
-        TrackSpec("timer_rate", "タイマーの速さ", -10000, 10000, 100, unit="%"),
-        CheckSpec("timer_countdown", "数え下げる", False),
-        ValueSpec("timer_length", "数え下げる長さ", 0, minimum=0, maximum=10**9),
+        TextSpec("timer_format", tr_later("タイマーの書式"), "", multiline=False),
+        TrackSpec(
+            "timer_start",
+            tr_later("タイマーの初めの値"),
+            -360000,
+            360000,
+            0,
+            step=0.01,
+            unit=tr_later("秒"),
+        ),
+        TrackSpec("timer_rate", tr_later("タイマーの速さ"), -10000, 10000, 100, unit="%"),
+        CheckSpec("timer_countdown", tr_later("数え下げる"), False),
+        ValueSpec("timer_length", tr_later("数え下げる長さ"), 0, minimum=0, maximum=10**9),
         TrackSpec("pos_x", "X", -4000, 4000, 0, step=1, unit="px"),
         TrackSpec("pos_y", "Y", -4000, 4000, 0, step=1, unit="px"),
         # 組み方 AviUtl2 から読んだテキストだけが ``aviutl`` を持つ
@@ -373,22 +383,22 @@ TEXT = SourceDefinition(
         # 既定の ``native`` は今までの組み方のまま 既にある作品の見た目を変えない
         SelectSpec(
             "layout",
-            "組み方",
-            (("native", "標準"), ("aviutl", "AviUtl2 と同じ")),
+            tr_later("組み方"),
+            (("native", tr_later("標準")), ("aviutl", tr_later("AviUtl2 と同じ"))),
             "native",
         ),
         # 折り返しの幅（画面の画素 #249） 行がこの幅に届く前に、禁則と英単語の切れ目を守って
         # 折り返す 縦書きは列の高さで折り返す 0 は折り返さない（既定） 既にある作品と、
         # 手で改行したテキストの見た目を変えない YMM4 の MaxWidth と WordWrap に当たる
-        TrackSpec("wrap_width", "折り返しの幅", 0, 8000, 0, step=1, unit="px"),
+        TrackSpec("wrap_width", tr_later("折り返しの幅"), 0, 8000, 0, step=1, unit="px"),
         # フォントのファミリの中のスタイル（#248） 設定パネルはフォントの欄のすぐ下に出す
         # 並びの末尾に置いたのは、保存した値の並びと既存の項目の位置を動かさないため
-        FontStyleSpec("font_style", "スタイル"),
+        FontStyleSpec("font_style", tr_later("スタイル")),
         # 塗りと影の塗りの種類とグラデーション（#312） 既定は単色で、前の版の作品は項目を
         # 持たないので前からの色で塗る（1 画素も変わらない） 設定パネルでは色の欄の
         # すぐ上に出す（:func:`_text_placed_after`）
         *fill_specs(TEXT_FILL),
-        *fill_specs(SHADOW_FILL, "影"),
+        *fill_specs(SHADOW_FILL, tr_later("影")),
     ),
     locked=_text_locked,
     unlocks={AVIUTL_NO_WRAP: TO_NATIVE_LAYOUT, AVIUTL_NO_STYLE: TO_NATIVE_LAYOUT},
@@ -399,12 +409,12 @@ TEXT = SourceDefinition(
 #: 移動軌跡の先端と星空の粒に使える形 AviUtl の図形（``obj.load("figure")``）に当たる
 #: 三角形は円に内接する形 AviUtl2 の先端を測ると、大きさ 48 で高さ 36・底辺 41 だった
 _FIGURE_CHOICES = (
-    ("ellipse", "円"),
-    ("rect", "四角形"),
-    ("inscribed_triangle", "三角形"),
-    ("pentagon", "五角形"),
-    ("hexagon", "六角形"),
-    ("star", "星型"),
+    ("ellipse", tr_later("円")),
+    ("rect", tr_later("四角形")),
+    ("inscribed_triangle", tr_later("三角形")),
+    ("pentagon", tr_later("五角形")),
+    ("hexagon", tr_later("六角形")),
+    ("star", tr_later("星型")),
 )
 
 
@@ -495,34 +505,34 @@ SHAPE = SourceDefinition(
     parameters=(
         SelectSpec(
             "shape",
-            "種類",
+            tr_later("種類"),
             (
-                ("rect", "矩形"),
-                ("rounded", "角丸矩形"),
-                ("ellipse", "楕円"),
-                ("triangle", "三角形"),
-                ("pentagon", "五角形"),
-                ("hexagon", "六角形"),
-                ("star", "星"),
-                ("background", "背景"),
-                ("inscribed_triangle", "三角形（円に内接）"),
-                ("fan", "扇"),
-                ("arrow", "矢印"),
-                ("superformula", "スーパーフォーミュラ"),
-                ("polyline", "線"),
-                ("concentration", "集中線"),
-                ("motion_trail", "移動軌跡"),
-                ("starfield", "星空"),
-                ("waveform", "音声波形"),
+                ("rect", tr_later("矩形")),
+                ("rounded", tr_later("角丸矩形")),
+                ("ellipse", tr_later("楕円")),
+                ("triangle", tr_later("三角形")),
+                ("pentagon", tr_later("五角形")),
+                ("hexagon", tr_later("六角形")),
+                ("star", tr_later("星")),
+                ("background", tr_later("背景")),
+                ("inscribed_triangle", tr_later("三角形（円に内接）")),
+                ("fan", tr_later("扇")),
+                ("arrow", tr_later("矢印")),
+                ("superformula", tr_later("スーパーフォーミュラ")),
+                ("polyline", tr_later("線")),
+                ("concentration", tr_later("集中線")),
+                ("motion_trail", tr_later("移動軌跡")),
+                ("starfield", tr_later("星空")),
+                ("waveform", tr_later("音声波形")),
             ),
             "rect",
         ),
-        TrackSpec("width", "幅", 1, 8000, 400, step=1, unit="px"),
-        TrackSpec("height", "高さ", 1, 8000, 400, step=1, unit="px"),
-        ColorSpec("color", "色", (1.0, 1.0, 1.0, 1.0)),
-        TrackSpec("corner_radius", "角の丸み", 0, 500, 24, step=1, unit="px"),
-        TrackSpec("line_width", "線の太さ", 0, 200, 0, step=1, unit="px"),
-        CheckSpec("outline_only", "線のみ", False),
+        TrackSpec("width", tr_later("幅"), 1, 8000, 400, step=1, unit="px"),
+        TrackSpec("height", tr_later("高さ"), 1, 8000, 400, step=1, unit="px"),
+        ColorSpec("color", tr_later("色"), (1.0, 1.0, 1.0, 1.0)),
+        TrackSpec("corner_radius", tr_later("角の丸み"), 0, 500, 24, step=1, unit="px"),
+        TrackSpec("line_width", tr_later("線の太さ"), 0, 200, 0, step=1, unit="px"),
+        CheckSpec("outline_only", tr_later("線のみ"), False),
         # 線をどこへ引くか 既定は AviUtl2 と同じ**内側**
         # 内側なら「幅」がそのまま外形になる 中央に引くと線の太さの半分
         # （太さ 20 で約 10 画素）外へはみ出し、幅 400 の図形が 420 に見える（#87）
@@ -532,88 +542,119 @@ SHAPE = SourceDefinition(
         # `compat/ymm4/template.py` は ``center`` を明に渡す（二重に細るのを防ぐ）
         SelectSpec(
             "line_align",
-            "線の位置",
-            (("inside", "図形の内側"), ("center", "輪郭の中央")),
+            tr_later("線の位置"),
+            (("inside", tr_later("図形の内側")), ("center", tr_later("輪郭の中央"))),
             "inside",
         ),
-        TrackSpec("span", "扇の角度", 0, 360, 360, unit="度"),
-        TrackSpec("bar_length", "矢印の軸の長さ", 0, 1000, 50, unit="%"),
-        TrackSpec("bar_thickness", "矢印の軸の太さ", 0, 1000, 50, unit="%"),
-        TrackSpec("formula_m", "スーパーフォーミュラ M", 0, 100, 4, step=0.1),
-        TrackSpec("formula_n", "スーパーフォーミュラ N", 0.05, 100, 1, step=0.05),
-        TextSpec("points", "線の点（x,y;x,y 中心から）", "", multiline=False),
+        TrackSpec("span", tr_later("扇の角度"), 0, 360, 360, unit=tr_later("度")),
+        TrackSpec("bar_length", tr_later("矢印の軸の長さ"), 0, 1000, 50, unit="%"),
+        TrackSpec("bar_thickness", tr_later("矢印の軸の太さ"), 0, 1000, 50, unit="%"),
+        TrackSpec("formula_m", tr_later("スーパーフォーミュラ M"), 0, 100, 4, step=0.1),
+        TrackSpec("formula_n", tr_later("スーパーフォーミュラ N"), 0.05, 100, 1, step=0.05),
+        TextSpec("points", tr_later("線の点（x,y;x,y 中心から）"), "", multiline=False),
         # 点の数え方 YMM4 のペンは画面の左上から数える（下が正） 画面の大きさは描くときに引く
         SelectSpec(
             "points_from",
-            "線の点の基準",
-            (("center", "中心から（上が正）"), ("corner", "画面の左上から（下が正）")),
+            tr_later("線の点の基準"),
+            (
+                ("center", tr_later("中心から（上が正）")),
+                ("corner", tr_later("画面の左上から（下が正）")),
+            ),
             "center",
         ),
         SelectSpec(
-            "line_type", "線の種類", (("straight", "直線"), ("quadratic", "2 次ベジェ")), "straight"
+            "line_type",
+            tr_later("線の種類"),
+            (("straight", tr_later("直線")), ("quadratic", tr_later("2 次ベジェ"))),
+            "straight",
         ),
-        CheckSpec("closed", "線を閉じる", False),
-        ColorSpec("fill_color", "線の中の色", (1.0, 1.0, 1.0, 0.0)),
-        TextSpec("dash", "破線（線の太さに対する長さ、カンマ区切り）", "", multiline=False),
-        TrackSpec("trim_start", "線を描き始める位置", 0, 100, 0, unit="%"),
-        TrackSpec("trim_end", "線を描き終える位置", 0, 100, 100, unit="%"),
-        TrackSpec("density", "集中線の本数", 1, 1000, 80, step=1),
+        CheckSpec("closed", tr_later("線を閉じる"), False),
+        ColorSpec("fill_color", tr_later("線の中の色"), (1.0, 1.0, 1.0, 0.0)),
+        TextSpec(
+            "dash", tr_later("破線（線の太さに対する長さ、カンマ区切り）"), "", multiline=False
+        ),
+        TrackSpec("trim_start", tr_later("線を描き始める位置"), 0, 100, 0, unit="%"),
+        TrackSpec("trim_end", tr_later("線を描き終える位置"), 0, 100, 100, unit="%"),
+        TrackSpec("density", tr_later("集中線の本数"), 1, 1000, 80, step=1),
         # 100% で線が隙間なく並ぶ それより上は重なる（AviUtl の濃い集中線がここを使う）
-        TrackSpec("line_thickness", "集中線の太さ", 0, 400, 50, unit="%"),
-        TrackSpec("line_length", "集中線の長さ", 0, 100, 70, unit="%"),
-        TrackSpec("softness", "集中線のぼかし", 0, 100, 50, unit="%"),
-        TrackSpec("center_gap", "集中線の真ん中の空き", 0, 4000, 0, step=1, unit="px"),
+        TrackSpec("line_thickness", tr_later("集中線の太さ"), 0, 400, 50, unit="%"),
+        TrackSpec("line_length", tr_later("集中線の長さ"), 0, 100, 70, unit="%"),
+        TrackSpec("softness", tr_later("集中線のぼかし"), 0, 100, 50, unit="%"),
+        TrackSpec("center_gap", tr_later("集中線の真ん中の空き"), 0, 4000, 0, step=1, unit="px"),
         # AviUtl の集中線は画面いっぱい YMM4 のものは「幅」の円に収まる
         # 空きの有無で分けると、空きを 0 にした AviUtl の集中線が
         # 小さな円に縮んでしまうので、届く先は別の項目で持つ
-        CheckSpec("fill_frame", "集中線を画面いっぱいに", False),
-        TrackSpec("flicker", "集中線の切り替え", 0, 240, 5, unit="回/秒"),
+        CheckSpec("fill_frame", tr_later("集中線を画面いっぱいに"), False),
+        TrackSpec("flicker", tr_later("集中線の切り替え"), 0, 240, 5, unit=tr_later("回/秒")),
         # 移動軌跡（AviUtl2 の ``ライン(移動軌跡)``） X と Y の動きをたどって線を引く
         # 線は ``線の太さ`` の円を一定の間隔で押して作る 間隔を広げると点線になる
-        TrackSpec("trail_interval", "軌跡の点の間隔", 0, 1000, 10, unit="%"),
-        TrackSpec("trail_min_step", "軌跡の点の最小間隔", 0, 1000, 2, step=1, unit="px"),
-        TrackSpec("trail_core", "軌跡の点の大きさ", 0, 100, 100, unit="%"),
-        TrackSpec("trail_band", "軌跡の点をつなぐ帯の太さ", 0, 100, 0, unit="%"),
+        TrackSpec("trail_interval", tr_later("軌跡の点の間隔"), 0, 1000, 10, unit="%"),
+        TrackSpec("trail_min_step", tr_later("軌跡の点の最小間隔"), 0, 1000, 2, step=1, unit="px"),
+        TrackSpec("trail_core", tr_later("軌跡の点の大きさ"), 0, 100, 100, unit="%"),
+        TrackSpec("trail_band", tr_later("軌跡の点をつなぐ帯の太さ"), 0, 100, 0, unit="%"),
         # 0 なら動きの時刻どおり 正の値なら、1 フレームにその画素ずつ道をたどって伸びる
         TrackSpec(
-            "trail_speed", "軌跡の伸びる速さ（0 で動きどおり）", 0, 100, 0, unit="px/フレーム"
+            "trail_speed",
+            tr_later("軌跡の伸びる速さ（0 で動きどおり）"),
+            0,
+            100,
+            0,
+            unit=tr_later("px/フレーム"),
         ),
-        TrackSpec("trail_head_size", "軌跡の先端の大きさ", 0, 500, 48, step=1, unit="px"),
-        TrackSpec("trail_head_angle", "軌跡の先端の角度", 0, 360, 0, unit="度"),
+        TrackSpec("trail_head_size", tr_later("軌跡の先端の大きさ"), 0, 500, 48, step=1, unit="px"),
+        TrackSpec("trail_head_angle", tr_later("軌跡の先端の角度"), 0, 360, 0, unit=tr_later("度")),
         # 50% で図形の中心が今の位置に来る 大きいほど進む向きへ出る
-        TrackSpec("trail_head_offset", "軌跡の先端の位置", -500, 500, 70, unit="%"),
-        SelectSpec("trail_head_shape", "軌跡の先端の形", _FIGURE_CHOICES, "inscribed_triangle"),
+        TrackSpec("trail_head_offset", tr_later("軌跡の先端の位置"), -500, 500, 70, unit="%"),
+        SelectSpec(
+            "trail_head_shape", tr_later("軌跡の先端の形"), _FIGURE_CHOICES, "inscribed_triangle"
+        ),
         # 星空（AviUtl2 の ``星``） 粒が奥から手前へ流れてくる
-        TrackSpec("star_count", "星の数", 1, 5000, 1500, step=1),
+        TrackSpec("star_count", tr_later("星の数"), 1, 5000, 1500, step=1),
         # 負にすると手前から奥へ流れる
-        TrackSpec("star_speed", "星の速さ", -50, 50, 6, step=0.1),
-        TrackSpec("star_spread", "星の広がり", 0, 50, 12, step=0.1),
-        TrackSpec("star_depth", "星の奥行き", 0, 50, 20, step=0.1),
-        TrackSpec("star_size", "星の大きさ", 1, 100, 30, step=1, unit="px"),
-        SelectSpec("star_shape", "星の形", _FIGURE_CHOICES, "ellipse"),
-        TrackSpec("star_fade_in", "星のフェードイン", 0, 10, 0.15, step=0.01, unit="秒"),
-        TrackSpec("star_fade_out", "星のフェードアウト", 0, 10, 0.15, step=0.01, unit="秒"),
+        TrackSpec("star_speed", tr_later("星の速さ"), -50, 50, 6, step=0.1),
+        TrackSpec("star_spread", tr_later("星の広がり"), 0, 50, 12, step=0.1),
+        TrackSpec("star_depth", tr_later("星の奥行き"), 0, 50, 20, step=0.1),
+        TrackSpec("star_size", tr_later("星の大きさ"), 1, 100, 30, step=1, unit="px"),
+        SelectSpec("star_shape", tr_later("星の形"), _FIGURE_CHOICES, "ellipse"),
+        TrackSpec(
+            "star_fade_in",
+            tr_later("星のフェードイン"),
+            0,
+            10,
+            0.15,
+            step=0.01,
+            unit=tr_later("秒"),
+        ),
+        TrackSpec(
+            "star_fade_out",
+            tr_later("星のフェードアウト"),
+            0,
+            10,
+            0.15,
+            step=0.01,
+            unit=tr_later("秒"),
+        ),
         # 音声波形（AviUtl2 の ``音声波形表示``） 素材の音を今の時刻から 1 画素 1 サンプルで描く
         # クリップが素材を持てばそちらを使い、無ければこの道の音を読む
         # ファイルの場所なので場所の欄（FileSpec） 文字の欄にしていたので、AI へ送る物の決まり
         # （名前と場所を断った人には伏せる #391）で字幕と文字に数えられ、場所が伏せずに出た
         # 値は前と同じ文字なので、保存した作品・互換の読み込み・描き方は変わらない
-        FileSpec("audio_path", "音声波形の音声ファイル"),
-        TrackSpec("wave_volume", "音声波形の音量", 0, 500, 100, unit="%"),
+        FileSpec("audio_path", tr_later("音声波形の音声ファイル")),
+        TrackSpec("wave_volume", tr_later("音声波形の音量"), 0, 500, 100, unit="%"),
         # 周波数ごとの大きさを下から塗る（AviUtl2 の スペクトラム表示）
-        CheckSpec("wave_spectrum", "音声波形をスペクトラムにする", False),
+        CheckSpec("wave_spectrum", tr_later("音声波形をスペクトラムにする"), False),
         # スペクトラムの棒を上下の真ん中に置く（AviUtl2 の ミラー表示） 線には効かない
-        CheckSpec("wave_mirror", "音声波形のスペクトラムを上下の真ん中に置く", False),
+        CheckSpec("wave_mirror", tr_later("音声波形のスペクトラムを上下の真ん中に置く"), False),
         # 0 なら 1 画素ずつ 数を決めると、その升目の数の絵に描いてから引き伸ばす
-        TrackSpec("wave_columns", "音声波形の横の升目", 0, 4000, 0, step=1),
-        TrackSpec("wave_rows", "音声波形の縦の升目", 0, 4000, 0, step=1),
-        TrackSpec("wave_gap_x", "音声波形の升目の横のすき間", 0, 100, 0, unit="%"),
-        TrackSpec("wave_gap_y", "音声波形の升目の縦のすき間", 0, 100, 0, unit="%"),
+        TrackSpec("wave_columns", tr_later("音声波形の横の升目"), 0, 4000, 0, step=1),
+        TrackSpec("wave_rows", tr_later("音声波形の縦の升目"), 0, 4000, 0, step=1),
+        TrackSpec("wave_gap_x", tr_later("音声波形の升目の横のすき間"), 0, 100, 0, unit="%"),
+        TrackSpec("wave_gap_y", tr_later("音声波形の升目の縦のすき間"), 0, 100, 0, unit="%"),
         # 素材のこのミリ秒より先は描かない（AviUtl の 再生範囲 の終わり） 負なら素材の終わりまで
         # 整数しか持てない項目なのでミリ秒 秒で持つと 80.448 秒が 80 秒に切れる
         ValueSpec(
             "audio_end_ms",
-            "音声波形を読む終わり（ミリ秒 負で最後まで）",
+            tr_later("音声波形を読む終わり（ミリ秒 負で最後まで）"),
             -1,
             minimum=-1,
             # 上限は設定画面の整数の欄が持てる所まで それでも 24 日を超える 10**10 に
@@ -622,7 +663,7 @@ SHAPE = SourceDefinition(
         ),
         TrackSpec("pos_x", "X", -4000, 4000, 0, step=1, unit="px"),
         TrackSpec("pos_y", "Y", -4000, 4000, 0, step=1, unit="px"),
-        TrackSpec("rotation", "回転", -3600, 3600, 0, unit="度"),
+        TrackSpec("rotation", tr_later("回転"), -3600, 3600, 0, unit=tr_later("度")),
         # 塗りの種類とグラデーション（#364 テキストの #312 と同じ組） 基準は図形の枠全体で、
         # 塗りと線（縁）の両方をこれで塗る 既定は単色で、前の版の作品は項目を持たないので
         # 前からの色で塗る（1 画素も変わらない） 設定パネルでは色の欄のすぐ上に出す
@@ -640,7 +681,7 @@ SHAPE = SourceDefinition(
 FRAMEBUFFER = SourceDefinition(
     kind="framebuffer",
     label=tr_later("フレームバッファ"),
-    parameters=(CheckSpec("transparent", "何も無い所を透明のまま写す", False),),
+    parameters=(CheckSpec("transparent", tr_later("何も無い所を透明のまま写す"), False),),
 )
 
 
@@ -659,8 +700,10 @@ GROUP = SourceDefinition(
     kind=GROUP_KIND,
     label=tr_later("グループ制御"),
     parameters=(
-        ValueSpec(GROUP_LAYERS, "対象レイヤー数（0 で手前の全部）", 1, minimum=0, maximum=1000),
-        CheckSpec(GROUP_AS_ONE, "1 枚の絵として扱う（重なりが透けない）", False),
+        ValueSpec(
+            GROUP_LAYERS, tr_later("対象レイヤー数（0 で手前の全部）"), 1, minimum=0, maximum=1000
+        ),
+        CheckSpec(GROUP_AS_ONE, tr_later("1 枚の絵として扱う（重なりが透けない）"), False),
     ),
 )
 
@@ -700,22 +743,25 @@ TRANSITION = SourceDefinition(
     parameters=(
         SelectSpec(
             "style",
-            "切り替え方",
+            tr_later("切り替え方"),
             (
-                ("switch", "切り替え"),
-                ("fade", "クロスフェード"),
-                ("push", "押し出し"),
-                ("slide", "スライド"),
-                ("overlay", "重ねる"),
+                ("switch", tr_later("切り替え")),
+                ("fade", tr_later("クロスフェード")),
+                ("push", tr_later("押し出し")),
+                ("slide", tr_later("スライド")),
+                ("overlay", tr_later("重ねる")),
             ),
             "fade",
         ),
-        TrackSpec("angle", "向き", -360, 360, 0, unit="度"),
+        TrackSpec("angle", tr_later("向き"), -360, 360, 0, unit=tr_later("度")),
         SelectSpec(
-            "target", "動かす・手前にする場面", (("before", "前"), ("after", "後")), "after"
+            "target",
+            tr_later("動かす・手前にする場面"),
+            (("before", tr_later("前")), ("after", tr_later("後"))),
+            "after",
         ),
-        SelectSpec("easing", "イージング", EASING_KINDS, "linear"),
-        SelectSpec("easing_mode", "イージングの向き", EASING_MODES, "in"),
+        SelectSpec("easing", tr_later("イージング"), EASING_KINDS, "linear"),
+        SelectSpec("easing_mode", tr_later("イージングの向き"), EASING_MODES, "in"),
     ),
 )
 

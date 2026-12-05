@@ -22,6 +22,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+from sashimono.core.i18n import fill_later, tr_later
 from sashimono.core.model import ParamValue
 from sashimono.effects.spec import GradientSpec, ParameterSpec, SelectSpec, TrackSpec
 
@@ -37,17 +38,29 @@ __all__ = [
 ]
 
 #: 塗りの種類 単色は前からの色の項目（``color`` など）で塗る
-FILL_KINDS = (("solid", "単色"), ("linear", "線形グラデーション"), ("radial", "円形グラデーション"))
+FILL_KINDS = (
+    ("solid", tr_later("単色")),
+    ("linear", tr_later("線形グラデーション")),
+    ("radial", tr_later("円形グラデーション")),
+)
 
 #: 線形のグラデーションの長さの基準
 #: 枠の向きの長さは、字の枠を角度の向きに測った長さ（100% で枠の端から端まで Premiere と同じ）
 #: 枠の幅は角度に関わらず字の枠の横の幅（YMM4 のブラシの割合の指定と同じ 読み込みで使う）
 #: 画素は長さとずらしを画面の画素で数える（AviUtl2 の「グラデーション」の幅と同じ 読み込みで使う）
-FILL_SPANS = (("extent", "枠の向きの長さ"), ("width", "枠の幅"), ("pixels", "画素"))
+FILL_SPANS = (
+    ("extent", tr_later("枠の向きの長さ")),
+    ("width", tr_later("枠の幅")),
+    ("pixels", tr_later("画素")),
+)
 
 #: グラデーションを掛け直す単位 字の枠全体は Premiere と同じ 1 行ごと・1 文字ごとは日本語の
 #: テロップで使う（行ごとに上から下へ明るくする、字ごとに同じ光り方をさせる）
-FILL_BASES = (("box", "字の枠全体"), ("line", "1 行ごと"), ("char", "1 文字ごと"))
+FILL_BASES = (
+    ("box", tr_later("字の枠全体")),
+    ("line", tr_later("1 行ごと")),
+    ("char", tr_later("1 文字ごと")),
+)
 
 #: 頭の後ろに付ける項目の名前 並びは設定パネルに出す順
 #: 基準（``basis``）は後から足したので末尾に置く（前に保存した値の並びを動かさない）
@@ -74,37 +87,81 @@ def fill_names(prefix: str) -> tuple[str, ...]:
     return tuple(f"{prefix}_{suffix}" for suffix in GRADIENT_SUFFIXES)
 
 
+def _owned(owner: str, label: str) -> str:
+    """塗りの項目の表示名に持ち主の名前を頭に付ける
+
+    「影の」と文字を足して作ると、足した側が訳の表に当たらず、英語の画面で日本語の頭が残る
+    埋め込みの名前を ``label`` と ``more`` にして、どちらも出す所で訳させる
+    """
+    return fill_later("{label}の{more}", label=owner, more=label) if owner else label
+
+
 def fill_specs(prefix: str, owner: str = "") -> tuple[ParameterSpec, ...]:
     """``prefix`` の塗りの項目 ``owner`` は表示名の頭（「影」なら「影の塗り」）
 
     範囲はどれも字の枠に対する割合 画素で持つと、字の大きさを変えるたびに作り直すことになる
     角度は ±360 度 「グラデーション」エフェクトと同じ範囲にして、写すときに切れないようにする
     """
-    head = f"{owner}の" if owner else ""
     return (
-        SelectSpec(f"{prefix}_type", f"{head}塗り", FILL_KINDS, "solid"),
-        GradientSpec(f"{prefix}_gradient", f"{head}グラデーション"),
-        TrackSpec(f"{prefix}_angle", f"{head}グラデーションの角度", -360, 360, 0, unit="度"),
+        SelectSpec(f"{prefix}_type", _owned(owner, tr_later("塗り")), FILL_KINDS, "solid"),
+        GradientSpec(f"{prefix}_gradient", _owned(owner, tr_later("グラデーション"))),
+        TrackSpec(
+            f"{prefix}_angle",
+            _owned(owner, tr_later("グラデーションの角度")),
+            -360,
+            360,
+            0,
+            unit=tr_later("度"),
+        ),
         # 長さとずらしは基準が画素なら画素の数 AviUtl2 の幅（4000 まで）を切らずに写せる範囲にする
         # 画質を落としたプレビューでも描く座標ごと縮むので、画素の印（px）は付けない
         TrackSpec(
-            f"{prefix}_length", f"{head}グラデーションの長さ", 1, 10000, 100, unit="%", pixels=False
+            f"{prefix}_length",
+            _owned(owner, tr_later("グラデーションの長さ")),
+            1,
+            10000,
+            100,
+            unit="%",
+            pixels=False,
         ),
         TrackSpec(
             f"{prefix}_shift",
-            f"{head}グラデーションのずらし",
+            _owned(owner, tr_later("グラデーションのずらし")),
             -10000,
             10000,
             0,
             unit="%",
             pixels=False,
         ),
-        SelectSpec(f"{prefix}_span", f"{head}長さの基準", FILL_SPANS, "extent"),
+        SelectSpec(f"{prefix}_span", _owned(owner, tr_later("長さの基準")), FILL_SPANS, "extent"),
         # 中心の Y は上が正（テキストの位置と同じ）
-        TrackSpec(f"{prefix}_center_x", f"{head}グラデーションの中心 X", -500, 500, 0, unit="%"),
-        TrackSpec(f"{prefix}_center_y", f"{head}グラデーションの中心 Y", -500, 500, 0, unit="%"),
-        TrackSpec(f"{prefix}_radius", f"{head}グラデーションの半径", 1, 1000, 100, unit="%"),
-        SelectSpec(f"{prefix}_basis", f"{head}グラデーションの基準", FILL_BASES, "box"),
+        TrackSpec(
+            f"{prefix}_center_x",
+            _owned(owner, tr_later("グラデーションの中心 X")),
+            -500,
+            500,
+            0,
+            unit="%",
+        ),
+        TrackSpec(
+            f"{prefix}_center_y",
+            _owned(owner, tr_later("グラデーションの中心 Y")),
+            -500,
+            500,
+            0,
+            unit="%",
+        ),
+        TrackSpec(
+            f"{prefix}_radius",
+            _owned(owner, tr_later("グラデーションの半径")),
+            1,
+            1000,
+            100,
+            unit="%",
+        ),
+        SelectSpec(
+            f"{prefix}_basis", _owned(owner, tr_later("グラデーションの基準")), FILL_BASES, "box"
+        ),
     )
 
 
