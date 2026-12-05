@@ -4452,6 +4452,16 @@ class MainWindow(QMainWindow):
             return
 
         source = Path(name)
+        if source.suffix.lower() == ".aup2" and self._active_scene is not None:
+            # .aup2 はルートをメインへ、ほかのシーンをシーンとして足す 開いているシーンで当てると
+            # 全部がそのシーンの中へ包まれ、ルートの物がシーンの中へ入る（PR #590 の CodeRabbit の
+            # 指摘） .exo は今までどおり開いているタイムラインへ置く
+            QMessageBox.information(
+                self,
+                tr("読み込めない"),
+                tr("AviUtl2 のプロジェクトはメインを開いてから読み込んでください"),
+            )
+            return
         # 素材の開き方は _probe_or_none（このモジュールの probe_media を引く 試験が差し替える）
         # 素材の登録と配置は 1 回の Undo にまとめてある（AI の道具 import_objects と同じ手順）
         # .aup2 はルートのシーンをメインへ、ほかのシーンはシーンとして足す（:func:`aup2_commands`）

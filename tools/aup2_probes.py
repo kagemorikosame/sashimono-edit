@@ -49,6 +49,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from aviutl2_export import (  # noqa: E402
     EXE_NAME,
     RESTORE_FAILED,
+    SavedSetting,
     data_folder,
     digest,
     find_aviutl2,
@@ -58,7 +59,9 @@ from aviutl2_export import (  # noqa: E402
 from ymm4_export import run_script, ymm4_running  # noqa: E402
 
 from sashimono.compat.aviutl.aup2 import (  # noqa: E402
+    Aup2Project,
     aviutl2_folders,
+    installed_aviutl2,
     load_aup2,
     resolve_variables,
 )
@@ -116,6 +119,12 @@ def parse_arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     count.add_argument("--top", type=int, default=80, help="多い順に何件まで出すか")
     count.add_argument(
         "--project", type=Path, default=None, help="数える .aup2（既定は作業フォルダの saved.aup2）"
+    )
+    count.add_argument(
+        "--aviutl2",
+        type=Path,
+        default=None,
+        help="場所の変数を解く aviutl2.exe（既定は AVIUTL2_EXE と .aup2 の関連付け）",
     )
     return parser.parse_args(argv)
 
@@ -330,6 +339,9 @@ def _run_locked(aviutl2: Path, project: Path, mode: str, out: Path | None) -> in
     saved = save_settings(folder)
     for item in saved:
         print(f"設定の控え {item.path.name} {digest(item.content)}")
+    # 控えはディスクにも置く 戻せずに終わったとき、手元に中身が無いと元へ戻す手が無い
+    # （PR #590 の CodeRabbit の指摘） 戻せたら消す
+    kept = keep_settings(saved, project.parent / "settings-backup")
     command = [
         "powershell.exe",
         "-NoProfile",
@@ -350,15 +362,29 @@ def _run_locked(aviutl2: Path, project: Path, mode: str, out: Path | None) -> in
     code, expired = run_script(command, RUN_SECONDS)
     if expired or ymm4_running(EXE_NAME):
         print("!!! AviUtl2 が閉じていないので、設定を戻していません")
-        print("!!! 閉じてから控えの中身へ戻してください")
+        print(f"!!! 閉じてから {kept} の中身を {folder} へ写して戻してください")
+        print("!!! 控えに無い名前（.absent で終わる物）は、AviUtl2 が作った物なので消してください")
         return RESTORE_FAILED
     problems = restore_settings(saved)
     if problems:
         for problem in problems:
             print(f"!!! {problem}")
+        print(f"!!! 元の中身は {kept} にあります")
         return RESTORE_FAILED
+    shutil.rmtree(kept, ignore_errors=True)
     print("設定を戻しました")
     return code
+
+
+def keep_settings(saved: Sequence[SavedSetting], folder: Path) -> Path:
+    """設定の控えをフォルダへ書く 起動前に無かったファイルは ``<名前>.absent`` で印を残す"""
+    folder.mkdir(parents=True, exist_ok=True)
+    for item in saved:
+        if item.content is None:
+            (folder / f"{item.path.name}.absent").write_bytes(b"")
+        else:
+            (folder / item.path.name).write_bytes(item.content)
+    return folder
 
 
 def _aviutl2(explicit: Path | None) -> Path | None:
@@ -474,10 +500,17 @@ def entry_names(path: Path) -> Counter[str]:
     return Counter(re.findall(r"^effect\.name=(.*)$", text, flags=re.MULTILINE))
 
 
-def count_project(path: Path, top: int) -> int:
+def count_project(path: Path, top: int, install: Path | None = None) -> int:
+    """読み込みと同じ解き方で数える 本体の場所は読み込み（:func:`installed_aviutl2`）と同じ順で探す
+
+    本体の隣に data を置く使い方で本体を渡さないと、場所の変数を別の置き場へ解き、ある画像を
+    「見つからない」と数える（PR #590 の CodeRabbit の指摘）
+    """
     project = load_aup2(path)
     report = CompatibilityReport()
-    project = resolve_variables(project, aviutl2_folders(), report)
+    folders = aviutl2_folders(install=install or installed_aviutl2())
+    project = resolve_variables(project, folders, report)
+    note_unbound_scenes(project, report)
     objects = 0
     for scene in project.scenes:
         rate = FrameRate(int(scene.settings.get("video.rate", "30") or 30))
@@ -495,7 +528,25 @@ def count_project(path: Path, top: int) -> int:
     return 0
 
 
-def command_count(work: Path, project: Path | None, top: int) -> int:
+def note_unbound_scenes(project: Aup2Project, report: CompatibilityReport) -> None:
+    """映すシーンの無い ``シーン`` オブジェクトを数える 読み込み（``aup2_commands``）と同じ決まり
+
+    読み込みは中身があるか引かれているルート以外のシーンだけを作り、作れなかった番号を引く物を
+    置かずに数える ``map_object`` だけを通すと、ここを数え落とす（PR #590 の CodeRabbit の指摘）
+    """
+    present = {scene.number for scene in project.scenes if not scene.is_root}
+    for scene in project.scenes:
+        for obj in scene.objects:
+            content = obj.content
+            if (
+                content is not None
+                and content.name == "シーン"
+                and content.integer("シーン", 0) not in present
+            ):
+                report.note_missing("未対応の中身: シーン")
+
+
+def command_count(work: Path, project: Path | None, top: int, install: Path | None = None) -> int:
     target = project or work / "saved.aup2"
     if not target.is_file():
         print(f"{target} がありません 先に save を走らせてください")
@@ -507,7 +558,7 @@ def command_count(work: Path, project: Path | None, top: int) -> int:
             print(f"AviUtl2 が保存で落とした物 {sum(dropped.values())} 個")
             for name, times in dropped.most_common():
                 print(f"  {times:4d}  {name}")
-    return count_project(target, top)
+    return count_project(target, top, install.parent if install is not None else None)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -522,7 +573,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return command_build(work, arguments.aviutl2)
     if arguments.command == "save":
         return command_save(work, arguments.aviutl2)
-    return command_count(work, arguments.project, arguments.top)
+    return command_count(work, arguments.project, arguments.top, arguments.aviutl2)
 
 
 if __name__ == "__main__":

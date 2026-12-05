@@ -791,7 +791,9 @@ def map_exo(
         commands.append(AddClip(track.id, clip))
     for _item, clip in split_sounds:
         commands.append(AddClip(heard[id(clip)].id, clip))
-    _copy_layer_settings(project, tracks, settings, commands, log)
+    heard_layers = {item.layer for item, _clip in placements if not mixed and _heard(item)}
+    heard_layers |= {item.layer for item, _clip in split_sounds}
+    _copy_layer_settings(project, tracks, settings, commands, log, heard_layers=heard_layers)
     return commands
 
 
@@ -862,17 +864,30 @@ def _copy_layer_settings(
     settings: Iterable[Aup2Layer],
     commands: list[Command],
     log: CompatibilityReport,
+    *,
+    heard_layers: Iterable[int] = (),
 ) -> None:
     """.aup2 のレイヤーの名前・非表示・ロックを、この読み込みで作ったトラックへ写す
+
+    分ける方式で音だけを置いたレイヤー（``heard_layers``）は、音声トラックを空きで選んでほかの
+    レイヤーの音と分け合うので、名前とロックは写さずに数える（非表示はミュートしたトラックへ
+    分けてある :func:`_sound_tracks`）
 
     非表示はミュートにする こちらはミュートしたトラックを描かず鳴らさない（AviUtl2 の非表示も
     そのレイヤーを描かない） 写さないと、作者が隠していた下書きや控えのオブジェクトが表に出る
     本人が元から持っていたトラックへ置いたときは、本人のトラックの状態を変えずに数える
     """
     existing = {track.id for track in project.timeline.tracks}
+    sound_only = set(heard_layers)
     for setting in settings:
         track = tracks.get(setting.layer)
         if track is None:
+            if setting.layer in sound_only:
+                for wanted, what in ((setting.locked, "ロック"), (bool(setting.name), "名前")):
+                    if wanted:
+                        log.note_missing(
+                            f"AviUtl2 のレイヤーの{what}（音声トラックは分け合うので写さない）"
+                        )
             continue
         if track.id in existing:
             # 本人のトラックの状態は変えない 写さなかった物は 1 つずつ数える（PR #590 の

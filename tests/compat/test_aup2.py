@@ -8,10 +8,11 @@
 from __future__ import annotations
 
 from fractions import Fraction
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
+from sashimono.compat.aviutl import aup2 as aup2_module
 from sashimono.compat.aviutl.aup2 import (
     Aup2Project,
     aviutl2_folders,
@@ -251,7 +252,8 @@ class TestVariables:
         # 解かないと %Figure% のまま素材を探し、置き場にある絵が見つからない扱いになる
         folders = aviutl2_folders({"PROGRAMDATA": r"C:\ProgramData"})
         resolved = resolve_variables(self._image(written), folders)
-        assert Path(self._file_of(resolved)) == Path(expected)
+        # 書かれた場所は Windows の形 ホストの区切りで比べると、Windows 以外で \\ を区切りと見ない
+        assert PureWindowsPath(self._file_of(resolved)) == PureWindowsPath(expected)
 
     def test_names_are_case_sensitive(self) -> None:
         # AviUtl2 は %figure% を解かずに残した 同じに読むと、元で見つからない物を結んでしまう
@@ -375,6 +377,30 @@ class TestScenes:
         project = place(HEAD + scene_head(1) + text_object(0), project_with(), tmp_path)
         assert project.scenes == ()
 
+    def test_an_object_shorter_than_a_frame_after_retiming_is_left_out(
+        self, tmp_path: Path
+    ) -> None:
+        # 60fps の 1 フレームは 30fps で 1 フレームに満たない 広げると隣と重なり、置くときに
+        # 断られて読み込みごと失敗する（PR #590 の CodeRabbit の指摘）
+        def one_frame(index: int, frame: int) -> str:
+            return (
+                f"[{index}]\nlayer=0\nscene=1\nframe={frame},{frame}\n"
+                f"[{index}.0]\n{TEXT.format(text='中')}[{index}.1]\n{DRAW.format(x='0.00')}"
+            )
+
+        text = (
+            HEAD
+            + scene_head(1, rate=60)
+            + "[0]\nlayer=0\nframe=0,29\n[0.0]\neffect.name=シーン\nシーン=1\n"
+            + one_frame(1, 0)
+            + one_frame(2, 1)
+            + one_frame(3, 2)
+            + one_frame(4, 3)
+        )
+        project = place(text, project_with(), tmp_path)
+        inner = sorted(c.timeline_start for t in project.scenes[0].timeline.tracks for c in t.clips)
+        assert inner == [0, 1]
+
     def test_a_scene_at_another_rate_keeps_its_seconds(self, tmp_path: Path) -> None:
         # こちらのシーンは作品のレートに揃える 数え直さないと 60fps のシーンが倍の長さになる
         text = (
@@ -470,8 +496,14 @@ class TestEntrance:
         placed = apply(project, commands)
         assert len([c for t in placed.timeline.tracks for c in t.clips]) == 2
 
-    def test_media_places_are_resolved_before_checking(self, tmp_path: Path) -> None:
+    def test_media_places_are_resolved_before_checking(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         # 範囲の確かめは解いた後の場所で見る %Figure% のままでは作品の外の素材を通してしまう
+        # 置き場は試験の中で決める 走らせる機械の環境変数や関連付けに頼らない
+        monkeypatch.setenv("PROGRAMDATA", str(tmp_path / "共有"))
+        monkeypatch.delenv("AVIUTL2_EXE", raising=False)
+        monkeypatch.setattr(aup2_module, "_associated_exe", lambda: None)
         aup2 = tmp_path / "作品.aup2"
         aup2.write_text(
             HEAD
@@ -481,8 +513,8 @@ class TestEntrance:
             encoding="utf-8",
         )
         (place_written,) = aviutl_file_media(aup2)
-        assert "%Figure%" not in place_written
-        assert place_written.endswith(r"Figure\星.png")
+        expected = tmp_path / "共有" / "aviutl2" / "Figure" / "星.png"
+        assert PureWindowsPath(place_written) == PureWindowsPath(expected)
 
 
 class TestHiddenSound:

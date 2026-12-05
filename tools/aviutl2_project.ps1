@@ -171,8 +171,9 @@ function Read-List($Main, [string[]]$Path) {
         Start-Sleep -Milliseconds 300
         $popup = Find-Popup
     }
-    # 選んでいるオブジェクトが無いと〔フィルタ効果を追加〕は何も出さない 空として返す
-    if ($popup -eq [System.IntPtr]::Zero) { return @() }
+    # 入口は必ずオブジェクトを選んだプロジェクトを渡す 出ないのは失敗で、空の一覧として
+    # 返すと、その種類の物を 1 つも並べない見本が「できた」ことになる（PR #590 の CodeRabbit の指摘）
+    if ($popup -eq [System.IntPtr]::Zero) { throw "〔$($Path[-1])〕の一覧が 6 秒待っても出ない" }
     $menu = $NativeApi::Send($popup, $MN_GETHMENU, [System.IntPtr]::Zero, [System.IntPtr]::Zero)
     $lines = @(Read-Menu $menu 0)
     # 何も選ばずに閉じる 選ぶと、その物がプロジェクトへ足される

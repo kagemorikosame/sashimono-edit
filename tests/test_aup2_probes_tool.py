@@ -105,6 +105,36 @@ def test_dropped_names_are_found(tool: ModuleType, tmp_path: Path) -> None:
     assert tool.entry_names(written) - tool.entry_names(saved) == {"無い物": 1}
 
 
+def test_settings_are_kept_on_disk(tool: ModuleType, tmp_path: Path) -> None:
+    # 戻せずに終わったとき、控えが手元に無いと本人の設定を元へ戻せない
+    # （PR #590 の CodeRabbit の指摘）
+    from aviutl2_export import SavedSetting
+
+    saved = [
+        SavedSetting(tmp_path / "aviutl2.ini", b"[a]\n"),
+        SavedSetting(tmp_path / "explorer.ini", None),
+    ]
+    folder = tool.keep_settings(saved, tmp_path / "控え")
+    assert (folder / "aviutl2.ini").read_bytes() == b"[a]\n"
+    assert (folder / "explorer.ini.absent").exists()
+
+
+def test_a_scene_object_without_its_scene_is_counted(tool: ModuleType) -> None:
+    # 読み込みは映すシーンの無い シーン オブジェクトを置かずに数える 数える道具も同じに数える
+    from sashimono.compat.aviutl.aup2 import parse_aup2
+    from sashimono.compat.aviutl.report import CompatibilityReport
+
+    text = (
+        "[project]\nversion=2010601\n[scene.0]\nscene=0\nname=Root\n"
+        "[scene.1]\nscene=1\nname=子\n"
+        "[0]\nlayer=0\nframe=0,9\n[0.0]\neffect.name=シーン\nシーン=99\n"
+        "[1]\nlayer=1\nframe=0,9\n[1.0]\neffect.name=シーン\nシーン=1\n"
+    )
+    report = CompatibilityReport()
+    tool.note_unbound_scenes(parse_aup2(text), report)
+    assert report.missing["未対応の中身: シーン"] == 1
+
+
 def test_the_script_is_utf8_with_a_bom() -> None:
     # BOM が無いと Windows PowerShell 5.1 は Shift_JIS として読み、メニューの名前が全部化ける
     assert SCRIPT.read_bytes().startswith(b"\xef\xbb\xbf")

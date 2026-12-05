@@ -243,6 +243,7 @@
     "診断情報を作れませんでした\n理由: {reason}\nこの文と、作ろうとしたときに何をしていたかを報告に書いてください\n": "Could not create the diagnostic report.\nReason: {reason}\nPlease include this text and what you were doing when you tried to create it in your report.\n",
     "診断情報を保存しました: {path}": "Saved the diagnostic report: {path}",
     "読み込めない": "Cannot Import",
+    "AviUtl2 のプロジェクトはメインを開いてから読み込んでください": "Open the main timeline before importing an AviUtl2 project",
     "読み込めるオブジェクトがありませんでした": "There were no objects that could be imported",
     "貼り付け（再生ヘッドの位置）": "Paste at Playhead",
     "貼り付け（挿入）": "Paste Insert",

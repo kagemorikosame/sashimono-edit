@@ -20,6 +20,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from fractions import Fraction
+from itertools import pairwise
 from pathlib import Path, PureWindowsPath
 
 from sashimono.compat.aviutl.aup2 import (
@@ -522,16 +523,28 @@ def _retimed(scene: Aup2Scene, rate: FrameRate, log: CompatibilityReport) -> Aup
     def frame(value: int) -> int:
         return round(value * ratio)
 
-    def moved(obj: ExoObject) -> ExoObject:
+    def moved(obj: ExoObject) -> ExoObject | None:
         # 終わりは含む側なので、次のフレームの頭を数え直してから 1 引く こうすると長さが
         # 秒で揃い、隣り合っていたオブジェクトの間に隙間も重なりもできない
-        points = tuple(frame(point) for point in obj.points)
         start = frame(obj.start)
-        end = max(start, frame(obj.end + 1) - 1)
-        inner = points[1:-1] if len(points) > 2 else ()
-        return replace(obj, start=start, end=end, points=(start, *inner, end))
+        end = frame(obj.end + 1) - 1
+        if end < start:
+            # 1 フレームに満たなくなった物 1 フレームへ広げると隣のオブジェクトと重なり、
+            # 置くときに断られて読み込みごと失敗する（PR #590 の CodeRabbit の指摘）
+            log.note_missing(
+                "AviUtl2 のオブジェクトがレートの換算で 1 フレームに満たない（置かない）"
+            )
+            return None
+        inner = tuple(frame(point) for point in obj.points[1:-1])
+        points = (start, *inner, end)
+        if any(later <= earlier for earlier, later in pairwise(points)):
+            # 中間点が同じフレームへ丸められた トラックバーの値は中間点の数だけ並ぶので、
+            # 点だけを詰めると値と食い違う 写す側は重なった点を断って先頭の値で止める
+            log.note_missing("AviUtl2 の中間点がレートの換算で重なった（動きを先頭の値で止める）")
+        return replace(obj, start=start, end=end, points=points)
 
-    return replace(scene, objects=tuple(moved(obj) for obj in scene.objects))
+    kept = tuple(item for item in (moved(obj) for obj in scene.objects) if item is not None)
+    return replace(scene, objects=kept)
 
 
 def _other_size(scene: Aup2Scene, project: Project) -> bool:

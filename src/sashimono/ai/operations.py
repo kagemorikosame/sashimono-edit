@@ -11448,6 +11448,10 @@ def _import_objects(host: EditorHost, arguments: dict[str, Any]) -> object:
     source = Path(raw)
     if not source.is_file():
         raise ToolError(f"ファイルがありません: {source}")
+    if source.suffix.lower() == ".aup2" and host.active_scene is not None:
+        # .aup2 はルートをメインへ、ほかのシーンをシーンとして足す 開いているシーンへ包んで
+        # 当てると、ルートの物がそのシーンの中へ入る（PR #590 の CodeRabbit の指摘）
+        raise ToolError("AviUtl2 のプロジェクトはメインを開いてから読み込んでください")
     try:
         found, commands, _count = aviutl_file_commands(source, _project(host), _probe_quietly(host))
     except ExoParseError as exc:
