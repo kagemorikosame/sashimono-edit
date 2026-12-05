@@ -586,6 +586,19 @@
     "場面を調べるときに、動画のデコードに使うスレッドの数 多いほど早く終わるが、その間は編集と再生に回る CPU が減る 4K 30fps の 154 秒の動画での実測は {measured}（論理 20 コアの機械） 次に調べる素材から効く": "Number of threads used to decode video when analyzing scenes. More finishes sooner but leaves less CPU for editing and playback. Measured on a 154-second 4K 30fps video: {measured} (machine with 20 logical cores) Takes effect from the next media analyzed.",
     "{minutes} 分（既定）": "{minutes} min (default)",
     "{seconds} 秒（既定）": "{seconds} s (default)",
-    "{edge} 画素（既定）": "{edge} px (default)"
+    "{edge} 画素（既定）": "{edge} px (default)",
+    "HTTP の API を受け付ける": "Accept the HTTP API",
+    "同じ PC の中のプログラム（自作の道具・Node.js や TypeScript など）から、HTTP で起動中のこのアプリの作品を読み、取り消せる編集をできるようにする 受けるのは 127.0.0.1 だけで、下の合言葉を知るプログラムだけが呼べる 保存していない編集も読まれる 作品を変える頼みは、外の AI と同じく許可の窓で許したときだけ行う（上の「外の AI の頼みを待つ長さ」に従う） 切のときはポートを開かない": "Lets programs on this PC (your own tools, Node.js, TypeScript, and so on) read the project open in this app over HTTP and make undoable edits. Only 127.0.0.1 is accepted, and only programs that know the passphrase below can call it. Unsaved edits can be read too. Requests that change the project run only when you allow them in the approval window, as with external AI (following \"How long to wait for external AI requests\" above). When off, no port is opened",
+    "HTTP の API の変更を自動で承認する": "Automatically approve changes from the HTTP API",
+    "HTTP の API からの取り消せる編集を、許可の窓を出さずに行う 外の AI の自動の承認とは別の設定 入れると、合言葉を知るどのプログラムも窓無しで作品を変えられる（〔元に戻す〕で戻せる） AI へ送る物の確かめは入れていても出る": "Makes undoable edits from the HTTP API without showing the approval window. This is separate from automatic approval for external AI. When on, any program that knows the passphrase can change the project without a window (you can revert with [Undo]). The check of what is sent to AI still appears even when this is on",
+    "受け口のポート（既定 {port}） ほかのプログラムが使っていて開けないときに変える 変えたら、呼ぶ側のポートも合わせる": "The port to listen on (default {port}). Change it when another program is using it and it can't be opened. If you change it, change the port on the calling side too",
+    "HTTP の API のポート": "HTTP API port",
+    "入れると作ります": "Created when turned on",
+    "呼ぶプログラムが Authorization: Bearer <合言葉> で送る 〔写す〕で写せる 漏れたと思ったら〔作り直す〕 作り直して OK を押すと、前の合言葉では呼べなくなる": "Calling programs send it as Authorization: Bearer <passphrase>. Copy it with [Copy]. If you think it has leaked, use [Regenerate]. After regenerating and pressing OK, the old passphrase no longer works",
+    "作り直す": "Regenerate",
+    "HTTP の API の合言葉": "HTTP API passphrase",
+    "HTTP の API 受付中（127.0.0.1:{port}）": "HTTP API listening (127.0.0.1:{port})",
+    "同じ PC の中の、合言葉を知るプログラムが作品を読み、許可の窓で許した編集を行える 止めるときは 表示 → 設定… の「HTTP の API を受け付ける」を切る": "Programs on this PC that know the passphrase can read the project and make edits you allow in the approval window. To stop, turn off \"Accept the HTTP API\" in View → Settings…",
+    "HTTP の API のポート {port} を開けませんでした（{reason}） ほかのプログラムが使っていないかを確かめるか、設定でポートを変えてください": "Could not open HTTP API port {port} ({reason}). Check that no other program is using it, or change the port in Settings"
   }
 }

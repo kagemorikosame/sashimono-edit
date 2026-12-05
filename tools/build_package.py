@@ -245,6 +245,23 @@ EXCLUDED_MODULES = (
     "winerror",
     # 開発の道具 動かすのに要らない
     "pytest",
+    # 下の部品を丸ごと積む anyio（SHARED_WITH_ADD_ONS #507）は pytest の差し込み
+    # （anyio.pytest_plugin）を持ち、そこから pytest の中身と pygments まで辿られて積まれた
+    # uvicorn は env_file のために python-dotenv を読む所があり、入っていれば積まれる
+    # どれも受け口は使わない 組む機械に何が入っているかで中身が変わらないよう外す
+    # （dotenv は後から入れる AI 連携が自分の置き場に入れる）
+    "_pytest",
+    # starlette の testclient が読む httpx2 は開発用の依存（試験で受け口を立てずに要求を送る）
+    # CI の組み立ての環境にも入るので、starlette を丸ごと積むと httpx2 とその依存まで積まれ、
+    # 部品の一覧に無い物として組み立てが止まった 配る zip は testclient を使わない
+    "httpx2",
+    "httpcore2",
+    "truststore",
+    "anyio.pytest_plugin",
+    "pluggy",
+    "iniconfig",
+    "pygments",
+    "dotenv",
     "hypothesis",
     "mypy",
     "PyInstaller",
@@ -278,7 +295,25 @@ RUNTIME_PACKAGES = (
 #: 読み込み方が探す道より前に立つ） 本体が使う部品だけを積むと、mcp が読む
 #: ``cryptography.hazmat.primitives.ciphers.aead`` が無く、zoneinfo を足した次にそこで
 #: 落ちた（組み立ての確かめの exe の中での import で分かった）
-SHARED_WITH_ADD_ONS = ("cryptography", "attr", "attrs")
+#: HTTP の API（#507）の FastAPI の下の部品（pydantic・starlette・uvicorn・anyio ほか）も、AI 連携の
+#: mcp が使う 本体の受け口が読む分だけを積むと、mcp が読む部品が欠けて同じ形で落ちる uvicorn は
+#: 受け口の作り（``uvicorn.protocols.http.h11_impl`` など）を文字の名前で読むので、辿れない分も積む
+SHARED_WITH_ADD_ONS = (
+    "cryptography",
+    "attr",
+    "attrs",
+    "pydantic",
+    "pydantic_core",
+    "starlette",
+    "uvicorn",
+    "anyio",
+    "h11",
+    "click",
+    "sniffio",
+    "idna",
+    "annotated_types",
+    "typing_inspection",
+)
 
 #: 本体の numpy の中で、本体は読まないが後から入れる部品が読む物 OpenCV（RapidOCR が読む
 #: ``cv2`` #324）は numpy 1 の時代の入口 ``numpy.core.multiarray`` を読む numpy 2 では互換の

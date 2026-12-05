@@ -209,6 +209,11 @@ NOT_FOR_THE_CHILD = frozenset(
         "ai_external_auto_approve",
         "ai_external_clients",
         "ai_external_wait_seconds",
+        # HTTP の API（#507）は編集画面の受け口 書き出しの子は受け口を開かない
+        "http_api_enabled",
+        "http_api_port",
+        "http_api_token",
+        "http_api_auto_approve",
         "ai_fix_rounds",
         "ai_send_frames",
         "ai_send_text",

@@ -97,3 +97,24 @@ jobs:
           # 並べる以外に縮める手が無い 並列を疑うときは 0 にすれば直列へ戻る
           SASHIMONO_TEST_WORKERS: "4"
         run: python tools/verify.py
+
+      - uses: actions/setup-node@v6
+        # TypeScript の SDK（#507 sdk/typescript）は 3.14 の列だけで試す 往復の試験が Python の
+        # 受け口を子として起こすので、依存を配る版で入れた列の Python を渡す
+        if: matrix.python == '3.14'
+        with:
+          node-version: "26"
+          cache: npm
+          cache-dependency-path: sdk/typescript/package-lock.json
+
+      - name: SDK の型検査と Vitest（3.14 だけ）
+        # 型検査（TypeScript strict）・契約試験（openapi.json と型が食い違えば落ちる）・
+        # 受け口との往復（tools/http_api_fixture.py）をまとめて走らせる
+        if: matrix.python == '3.14'
+        working-directory: sdk/typescript
+        env:
+          SASHIMONO_PYTHON: ${{ steps.python.outputs.python-path }}
+        run: |
+          npm ci
+          npm run typecheck
+          npm test

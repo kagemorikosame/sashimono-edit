@@ -45,6 +45,21 @@ GPL の条件で配ります** Sashimono 本体の MIT は GPL と両立する�
 | `packaging` | 26.3 | Apache-2.0 OR BSD-2-Clause | https://github.com/pypa/packaging |
 | `trove-classifiers` | 2026.6.1.19 | Apache Software License | https://github.com/pypa/trove-classifiers |
 | `typing_extensions` | 4.16.0 | PSF-2.0 | https://github.com/python/typing_extensions |
+| `fastapi` | 0.165.1 | MIT | https://github.com/fastapi/fastapi |
+| `starlette` | 1.10.0 | BSD-3-Clause | https://github.com/Kludex/starlette |
+| `uvicorn` | 0.54.0 | BSD-3-Clause | https://github.com/Kludex/uvicorn |
+| `pydantic` | 2.14.1 | MIT | https://github.com/pydantic/pydantic |
+| `pydantic_core` | 2.50.1 | MIT | https://github.com/pydantic/pydantic-core |
+| `annotated-types` | 0.8.0 | MIT | https://github.com/annotated-types/annotated-types |
+| `annotated-doc` | 0.0.7 | MIT | https://github.com/fastapi/annotated-doc |
+| `typing-inspection` | 0.4.4 | MIT | https://github.com/pydantic/typing-inspection |
+| `anyio` | 4.15.1 | MIT | https://github.com/agronholm/anyio |
+| `sniffio` | 1.3.1 | MIT OR Apache-2.0 | https://github.com/python-trio/sniffio |
+| `idna` | 3.20 | BSD-3-Clause | https://github.com/kjd/idna |
+| `h11` | 0.16.0 | MIT | https://github.com/python-hyper/h11 |
+| `click` | 8.5.0 | BSD-3-Clause | https://github.com/pallets/click |
+| `colorama` | 0.4.6 | BSD-3-Clause | https://github.com/tartley/colorama |
+| `opentelemetry-api` | 1.45.1 | Apache-2.0 | https://github.com/open-telemetry/opentelemetry-python |
 | `pyinstaller` | 6.22.3 | GPL-2.0 に配布物への例外付き（`Sashimono.exe` の起動部と実行時の差し込み） | https://github.com/pyinstaller/pyinstaller |
 
 版は開発機の組み立てで数えた物です 組み立てる機械の包みが変わると版も変わり、

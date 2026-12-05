@@ -449,6 +449,7 @@ from sashimono.core.words import (
     untimed_sounds,
 )
 from sashimono.effects import registry
+from sashimono.effects.definition import EffectDefinition
 from sashimono.effects.denoise import (
     AUTO_REDUCTION_DB_RANGE,
     DEFAULT_SENSITIVITY_DB,
@@ -465,15 +466,23 @@ from sashimono.effects.sources import (
     source_registry,
 )
 from sashimono.effects.spec import (
+    GPU_FLOAT_LIMIT,
+    GRADIENT_STOP_SIZE,
     MAX_GRADIENT_STOPS,
     MIN_GRADIENT_STOPS,
     CheckSpec,
     ColorSpec,
+    FileSpec,
+    FontSpec,
+    FontStyleSpec,
     GradientSpec,
+    GridSpec,
     ParameterSpec,
     ParamInput,
     SelectSpec,
+    TextSpec,
     TrackSpec,
+    ValueSpec,
 )
 from sashimono.effects.strokes import (
     STROKE,
@@ -6112,6 +6121,174 @@ def _hold_at(value: object, name: str = "hold_at") -> Fraction | None:
     return seconds
 
 
+def _effect_overrides(definition: EffectDefinition, raw: dict[Any, Any]) -> dict[str, Any]:
+    """add_effect の初期値を、欄の定義が受け取れる形へ直す 直せない値は断る
+
+    欄の定義の寄せ方（``coerce``）はファイルから読んだ値のためにあり、合わない値を黙って既定へ
+    戻す AI や HTTP から来た値をそのまま渡すと、赤を頼んだのに白・知らない項目名は捨てられる
+    などのまま「足しました」と返り、呼んだ側は頼んだ値で積まれたと思う ここで欄の種類ごとに形を
+    確かめ、合わなければ直し方を書いて断る（set_param の確かめと同じ考え）
+    JSON の配列は欄が受け取れるタプルへ直す（色・格子・グラデーション）
+    """
+    overrides: dict[str, Any] = {}
+    for key, value in raw.items():
+        name = str(key)
+        spec = definition.spec(name)
+        if spec is None:
+            names = "、".join(item.name for item in definition.parameters)
+            raise ToolError(
+                f"{definition.kind} に {name} という項目はありません（使えるのは {names}）"
+            )
+        overrides[name] = _effect_param(name, spec, value)
+    return overrides
+
+
+def _finite_numbers(value: list[Any]) -> tuple[float, ...] | None:
+    """並びを全部有限の数にする 1 つでも数でない・NaN・無限大・float に直せない大きさなら ``None``
+
+    真偽値は数として受けない（JSON の true を 1 と読むと、渡し間違いに気付けない）
+    """
+    numbers: list[float] = []
+    for entry in value:
+        if isinstance(entry, bool) or not isinstance(entry, int | float):
+            return None
+        try:
+            number = float(entry)
+        except OverflowError:
+            # Python の整数には桁の上限が無い（JSON も桁を限らない）
+            return None
+        if not math.isfinite(number):
+            return None
+        numbers.append(number)
+    return tuple(numbers)
+
+
+def _finite_number(value: object) -> float | None:
+    """1 つの数 数の文字（"12"）も受ける 数でない・有限でなければ ``None``"""
+    if isinstance(value, bool):
+        return None
+    try:
+        if isinstance(value, int | float):
+            number = float(value)
+        elif isinstance(value, str):
+            number = float(value.strip())
+        else:
+            return None
+    except (ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+#: チェックの欄が受ける文字 これ以外の文字を偽と読むと、"maybe" のような誤りが黙って切になる
+_CHECK_WORDS = {"1": True, "true": True, "yes": True, "on": True}
+_CHECK_WORDS |= {"0": False, "false": False, "no": False, "off": False}
+
+
+def _effect_param(name: str, spec: ParameterSpec, value: object) -> ParamInput:
+    """1 つの欄の値を確かめて、欄の定義が受け取れる形にする 合わなければ断る"""
+    if isinstance(spec, ColorSpec):
+        return _effect_color(name, value)
+    if isinstance(spec, TrackSpec | ValueSpec):
+        number = _finite_number(value)
+        if number is None:
+            # ValueSpec の寄せ方は NaN や無限大で int() が例外を投げる 既定へ戻る前に断る
+            raise ToolError(f"{name} は有限の数で渡してください")
+        return number
+    if isinstance(spec, CheckSpec):
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, int | float) and value in (0, 1):
+            return bool(value)
+        if isinstance(value, str) and value.strip().lower() in _CHECK_WORDS:
+            return _CHECK_WORDS[value.strip().lower()]
+        raise ToolError(f"{name} は true か false で渡してください")
+    if isinstance(spec, SelectSpec):
+        choices = dict(spec.choices)
+        if not isinstance(value, str) or value not in choices:
+            raise ToolError(f"{name} は {'・'.join(choices)} のどれかで渡してください")
+        return value
+    if isinstance(spec, FontSpec):
+        if not isinstance(value, str) or not value:
+            raise ToolError(f"{name} はフォントの名前（空でない文字）で渡してください")
+        return value
+    if isinstance(spec, TextSpec | FileSpec | FontStyleSpec):
+        if not isinstance(value, str):
+            raise ToolError(f"{name} は文字で渡してください")
+        return value
+    if isinstance(spec, GridSpec):
+        return _effect_grid(name, spec, value)
+    if isinstance(spec, GradientSpec):
+        return _effect_gradient(name, spec, value)
+    # 新しい種類の欄を足したら、ここに確かめを足す 確かめずに通すと、寄せ方が黙って既定へ戻す
+    raise ToolError(f"{name} は add_effect では渡せません 足した後に set_param で変えてください")
+
+
+def _effect_color(name: str, value: object) -> tuple[float, ...]:
+    shape = (
+        f"{name} の色は #RRGGBB か #RRGGBBAA か、"
+        "数 3 つか 4 つの並び [R, G, B] か [R, G, B, A] で渡してください"
+    )
+    if isinstance(value, str):
+        parsed = _parse_color(value)
+        if parsed is None:
+            raise ToolError(shape)
+        return parsed
+    if not isinstance(value, list) or len(value) not in (3, 4):
+        # 真偽値・数・null・オブジェクトは色にならない 寄せ方へ渡すと既定の白になる
+        raise ToolError(shape)
+    numbers = _finite_numbers(value)
+    if numbers is None:
+        # NaN は範囲の切り詰め（min と max）をすり抜けて、そのままエフェクトに残る
+        raise ToolError(f"{shape}（成分は有限の数）")
+    return numbers
+
+
+def _effect_grid(name: str, spec: GridSpec, value: object) -> tuple[float, ...]:
+    """格子 寄せ方の確かめ（:meth:`GridSpec.coerce`）と同じ条件で、合わなければ断る"""
+    shape = (
+        f"{name} は [横の点数, 縦の点数, x0, y0, x1, y1, ...] の数の並びで渡してください"
+        f"（点数は {spec.minimum}〜{spec.maximum}、点は横 x 縦 個）"
+    )
+    if not isinstance(value, list):
+        raise ToolError(shape)
+    if not value:
+        return ()
+    numbers = _finite_numbers(value)
+    if numbers is None or len(numbers) < 2:
+        raise ToolError(shape)
+    if any(abs(number) > GPU_FLOAT_LIMIT for number in numbers):
+        # 有限でも GPU の float32 で無限大になり、絵が崩れる（欄の寄せ方は格子なしへ戻す）
+        raise ToolError(f"{name} の点は大きさ {GPU_FLOAT_LIMIT:g} までの数で渡してください")
+    columns, rows = numbers[0], numbers[1]
+    if columns != int(columns) or rows != int(rows):
+        raise ToolError(shape)
+    if not (spec.minimum <= columns <= spec.maximum and spec.minimum <= rows <= spec.maximum):
+        raise ToolError(shape)
+    if len(numbers) != 2 + int(columns) * int(rows) * 2:
+        raise ToolError(shape)
+    return numbers
+
+
+def _effect_gradient(name: str, spec: GradientSpec, value: object) -> tuple[float, ...]:
+    """グラデーション 寄せ方の確かめ（:meth:`GradientSpec.coerce`）と同じ条件で、合わなければ断る"""
+    shape = (
+        f"{name} は [位置, R, G, B, A, 位置, R, G, B, A, ...] の数の並びで渡してください"
+        f"（止まりは {MIN_GRADIENT_STOPS}〜{MAX_GRADIENT_STOPS} 個）"
+    )
+    if value == [] and spec.default == ():
+        # 既定が空の欄（前からの色の項目で描く「グラデーション」など）は、空の並びを既定として受ける
+        return ()
+    if not isinstance(value, list) or len(value) % GRADIENT_STOP_SIZE:
+        raise ToolError(shape)
+    count = len(value) // GRADIENT_STOP_SIZE
+    if not MIN_GRADIENT_STOPS <= count <= MAX_GRADIENT_STOPS:
+        raise ToolError(shape)
+    numbers = _finite_numbers(value)
+    if numbers is None:
+        raise ToolError(shape)
+    return numbers
+
+
 def _add_effect(host: EditorHost, arguments: dict[str, Any]) -> object:
     _, clip = _target_clip(host, arguments)
     kind = str(arguments.get("kind", ""))
@@ -6120,10 +6297,14 @@ def _add_effect(host: EditorHost, arguments: dict[str, Any]) -> object:
         available = "、".join(d.kind for d in registry.all())
         raise ToolError(f"そのエフェクトはありません: {kind}（使えるのは {available}）")
 
-    raw = arguments.get("params") or {}
+    # 省いたときと null だけを既定とする ``or {}`` で読むと、空の配列や 0 や空の文字まで既定の
+    # エフェクトとして通り、渡し間違いに気付けない
+    raw = arguments.get("params")
+    if raw is None:
+        raw = {}
     if not isinstance(raw, dict):
         raise ToolError("params はオブジェクトで渡してください")
-    effect = definition.create(**{str(k): v for k, v in raw.items()})
+    effect = definition.create(**_effect_overrides(definition, raw))
     stroke_id = str(arguments.get("stroke_id") or "")
     after = _after_scene(clip, arguments)
     if after and stroke_id:
@@ -13489,7 +13670,14 @@ OPERATIONS: tuple[Operation, ...] = (
             {
                 "clip_id": _string("対象"),
                 "kind": _string("エフェクトの種類"),
-                "params": {"type": "object", "description": "初期値"},
+                # 項目は kind ごとに違うので並べない additionalProperties を書かないと、
+                # 仕様書から作る TypeScript の型が空の辞書（Record<string, never>）になり、
+                # SDK から初期値を 1 つも渡せない
+                "params": {
+                    "type": "object",
+                    "description": "初期値",
+                    "additionalProperties": True,
+                },
                 "stroke_id": _string("縁取りの層（list_clips の strokes）"),
                 "after": _boolean(
                     "場面切り替えの後の場面へ積む（設定パネルの〔後の場面へ〕） 省くと前の場面"

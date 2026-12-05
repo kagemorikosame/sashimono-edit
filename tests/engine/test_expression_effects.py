@@ -13,10 +13,10 @@ from typing import Any
 import numpy as np
 import pytest
 
-from sashimono.core.model import Effect
+from sashimono.core.model import AnimatedValue, Effect
 from sashimono.effects.definition import registry
 from sashimono.effects.motion import register_motion_effects
-from sashimono.effects.spec import GridSpec
+from sashimono.effects.spec import GPU_FLOAT_LIMIT, GridSpec, TrackSpec
 from sashimono.effects.stylize import register_stylize_effects
 from sashimono.engine.gpu import (
     Compositor,
@@ -415,6 +415,27 @@ class TestMeshGrid:
         # 設定画面も描画も開けなくなる
         huge: Any = (10**1000,) * 8
         assert spec.coerce((2.0, 2.0, *huge)) == ()
+
+    def test_a_grid_point_too_large_for_the_gpu_is_dropped(self) -> None:
+        """有限でも GPU の float32 で無限大になる点（1e308 など）を通すと、その格子の絵が崩れるか
+        描かれない 保存した値も「辻褄が合わなければ格子なし」と同じに扱う
+        """
+        spec = registry.require("mesh_deform").spec("grid")
+        assert isinstance(spec, GridSpec)
+        assert spec.coerce((2.0, 2.0, 1e308, *([0.0] * 7))) == ()
+        assert spec.coerce((2.0, 2.0, -(GPU_FLOAT_LIMIT * 2), *([0.0] * 7))) == ()
+        # 上限ちょうどまでは通す
+        kept = (2.0, 2.0, GPU_FLOAT_LIMIT, *([0.0] * 7))
+        assert spec.coerce(kept) == kept
+
+    def test_a_slider_value_too_large_for_the_gpu_falls_back(self) -> None:
+        """範囲で切らない数の欄（読み込んだテンプレートの値）も、float32 で無限大になる大きさを
+        シェーダへ渡すと画素が崩れる 画質の係数を掛けた後で上限を越えたら既定へ戻す
+        """
+        spec = TrackSpec("offset", "ずれ", -100.0, 100.0, 5.0, unit="px")
+        assert spec.scaled_at(AnimatedValue(1e308), 0, 1.0) == 5.0
+        assert spec.scaled_at(AnimatedValue(GPU_FLOAT_LIMIT), 0, 2.0) == 10.0
+        assert spec.scaled_at(AnimatedValue(250.0), 0, 2.0) == 500.0
 
     def test_a_flat_grid_leaves_the_picture_alone(
         self, gl_context: OffscreenGLContext, processor: EffectProcessor

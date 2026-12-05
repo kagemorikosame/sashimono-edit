@@ -8,7 +8,14 @@
 
 from __future__ import annotations
 
-__all__ = ["DEFAULT_WAIT_SECONDS", "MAX_MESSAGE_BYTES", "MAX_SHEET_EDGE", "WAIT_CHOICES"]
+__all__ = [
+    "DEFAULT_WAIT_SECONDS",
+    "HTTP_API_DEFAULT_PORT",
+    "HTTP_API_PORT_RANGE",
+    "MAX_MESSAGE_BYTES",
+    "MAX_SHEET_EDGE",
+    "WAIT_CHOICES",
+]
 
 #: 外の AI からの頼みを待つ長さの選べる値（秒 設定「外の AI の頼みを待つ長さ」 #560）
 #: 許可の窓・送ってよいかの窓・アプリの中の AI の作業の終わりを待つ分の合計に効く
@@ -37,3 +44,10 @@ _LARGEST_IMAGE_BYTES = MAX_SHEET_EDGE * MAX_SHEET_EDGE * 4
 #: 外の受け口（#559）も、標準入出力の 1 行と名前付きパイプの 1 通をこれで断る 結果の 1 通には
 #: 絵が 1 回しか入らないので、収まる
 MAX_MESSAGE_BYTES = (_LARGEST_IMAGE_BYTES * 4 // 3 + 4) * 2 + 1024 * 1024
+
+#: HTTP の API（#507）の既定のポート
+#: よく使われる開発用のポート（3000・5000・8000・8080 など）を避けた
+#: 設定（:mod:`sashimono.ui.workspace`）も読むので、FastAPI と AI の部品を読まないここに置く
+HTTP_API_DEFAULT_PORT = 47823
+#: 設定で選べるポートの範囲 1024 より下は Windows では開けても、ほかの決まったサービスとぶつかる
+HTTP_API_PORT_RANGE = (1024, 65535)

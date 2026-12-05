@@ -139,6 +139,7 @@ from sashimono.engine.render import DEFAULT_DECODE_THREADS, MAX_DECODE_THREADS
 from sashimono.engine.render.backdrop import FILL_BLACK, FILL_MODES, MARGIN_GRAY, MARGIN_MODES
 from sashimono.engine.vision.parts import OCR_ENGINES, OCR_WINDOWS
 from sashimono.external.limits import DEFAULT_WAIT_SECONDS as DEFAULT_EXTERNAL_WAIT
+from sashimono.external.limits import HTTP_API_DEFAULT_PORT, HTTP_API_PORT_RANGE
 from sashimono.external.limits import WAIT_CHOICES as EXTERNAL_WAIT_CHOICES
 from sashimono.ui.library_thumbnails import THUMBNAIL_MODES, THUMBNAILS_FULL
 from sashimono.ui.library_view import BACKDROP_CHECKER, BACKDROP_MODES, LibraryOptions
@@ -846,6 +847,23 @@ class Preferences:
     #: 名乗りは外の AI が自分で書く物で確かな見分けにはならない（窓と手順書に書いた） 既定は空
     #: （初めての接続は必ず尋ねる） 許すかは窓で本人が答えたときだけ足す
     ai_external_clients: tuple[tuple[str, str], ...] = ()
+    #: 同じ PC の中のプログラムから HTTP の API で作品を読み、取り消せる編集を
+    #: 行えるようにする（#507）
+    #: 既定は切 入れると 127.0.0.1 のポートを開き、合言葉を知るプログラムが保存していない編集まで
+    #: 読める 知らない人の PC で、頼んでいないプログラムに読ませない 切のときはポートを開かない
+    #: 編集の許可の窓と待つ長さは外の AI と同じ 窓を省く設定だけは HTTP の物
+    #: （:attr:`http_api_auto_approve`）に従う
+    http_api_enabled: bool = False
+    #: HTTP の API のポート 既定はよく使われる開発用のポートを避けた番号 ほかのプログラムと
+    #: ぶつかったときに変えられるようにする
+    http_api_port: int = HTTP_API_DEFAULT_PORT
+    #: HTTP の API の合言葉 設定画面が初めて開いたときに作る（空のままでは受け口を開かない）
+    #: 漏れたと思ったら設定画面で作り直す 作り直すと古い合言葉の受け口は閉じる
+    http_api_token: str = ""
+    #: HTTP の API からの取り消せる編集を、許可の窓を出さずに通す（#507） 既定は切
+    #: 外の AI の「自動で承認する」とは別にする 外の AI に任せた人が HTTP を入れただけで、
+    #: 合言葉を持つどのプログラムも窓無しで作品を変えられるようにならないように
+    http_api_auto_approve: bool = False
     #: 削除して詰めたあと（Shift+Delete と右クリックの「削除して詰める」）、再生ヘッドを
     #: 消した所の頭（つなぎ目）へ動かす（Issue #299） 既定は入 詰めると後ろが前へ寄り、
     #: 元の位置はつなぎ目と関係の無い所を指す つなぎ目を確かめたい人が多い
@@ -1551,6 +1569,14 @@ class PreferenceStore:
                 data.get("ai_external_wait_seconds"),
                 EXTERNAL_WAIT_CHOICES,
                 plain.ai_external_wait_seconds,
+            ),
+            http_api_enabled=_flag(data.get("http_api_enabled"), plain.http_api_enabled),
+            http_api_port=_within(
+                data.get("http_api_port"), HTTP_API_PORT_RANGE, plain.http_api_port
+            ),
+            http_api_token=_text(data.get("http_api_token"), plain.http_api_token),
+            http_api_auto_approve=_flag(
+                data.get("http_api_auto_approve"), plain.http_api_auto_approve
             ),
             ripple_playhead=_flag(data.get("ripple_playhead"), plain.ripple_playhead),
             ripple_layers=_flag(data.get("ripple_layers"), plain.ripple_layers),
