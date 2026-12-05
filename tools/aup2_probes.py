@@ -336,12 +336,19 @@ def _run_locked(aviutl2: Path, project: Path, mode: str, out: Path | None) -> in
     if folder is None or not folder.is_dir():
         print("AviUtl2 の設定の置き場が分からないので、閉じたあとに設定を戻せません 止めました")
         return 1
+    kept_folder = project.parent / "settings-backup"
+    if kept_folder.exists():
+        # 前の回が戻せずに残した控え 上書きすると、本人の元の設定の唯一の写しが消える
+        # （PR #590 の CodeRabbit の指摘） 本人が戻して消すまで走らない
+        print(f"前の回が戻せなかった設定の控えが {kept_folder} に残っています")
+        print(f"中身を {folder} へ写して戻し、控えのフォルダを消してから走らせてください")
+        return 1
     saved = save_settings(folder)
     for item in saved:
         print(f"設定の控え {item.path.name} {digest(item.content)}")
     # 控えはディスクにも置く 戻せずに終わったとき、手元に中身が無いと元へ戻す手が無い
     # （PR #590 の CodeRabbit の指摘） 戻せたら消す
-    kept = keep_settings(saved, project.parent / "settings-backup")
+    kept = keep_settings(saved, kept_folder)
     command = [
         "powershell.exe",
         "-NoProfile",

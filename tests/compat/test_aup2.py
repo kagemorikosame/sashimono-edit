@@ -271,7 +271,7 @@ class TestVariables:
         assert report.missing["AviUtl2 の場所の変数: %AppInstall%"] == 1
         with_install = aviutl2_folders({}, install=tmp_path)
         resolved = resolve_variables(self._image(r"%AppInstall%\a.png"), with_install)
-        assert Path(self._file_of(resolved)) == tmp_path / "a.png"
+        assert PureWindowsPath(self._file_of(resolved)) == PureWindowsPath(tmp_path / "a.png")
 
     def test_the_install_is_found_from_the_environment(self, tmp_path: Path) -> None:
         # 本体の隣に data を置く使い方では、本体の場所が分からないと置き場を取り違える
@@ -400,6 +400,24 @@ class TestScenes:
         project = place(text, project_with(), tmp_path)
         inner = sorted(c.timeline_start for t in project.scenes[0].timeline.tracks for c in t.clips)
         assert inner == [0, 1]
+
+    def test_midpoints_that_meet_after_retiming_are_moved_apart(self, tmp_path: Path) -> None:
+        # 中間点が頭と同じフレームへ丸まると、写す側が点を断って動きを先頭の値で止め、終わりの
+        # 100 まで消える 1 フレームずらして全部の値を残す（PR #590 の CodeRabbit の指摘）
+        text = (
+            HEAD
+            + scene_head(1, rate=60)
+            + "[0]\nlayer=0\nframe=0,29\n[0.0]\neffect.name=シーン\nシーン=1\n"
+            + "[1]\nlayer=0\nscene=1\nframe=0,1,59\n"
+            + f"[1.0]\n{TEXT.format(text='中')}"
+            + "[1.1]\neffect.name=標準描画\nX=0.00,50.00,100.00,直線移動,0\nY=0.00\n"
+        )
+        project = place(text, project_with(), tmp_path)
+        (inner,) = [c for t in project.scenes[0].timeline.tracks for c in t.clips]
+        (transform,) = [e for e in inner.effects if e.kind == "transform"]
+        moving = transform.params["pos_x"]
+        assert float(moving.at(0)) == 0.0  # type: ignore[union-attr]
+        assert float(moving.at(29)) == 100.0  # type: ignore[union-attr]
 
     def test_a_scene_at_another_rate_keeps_its_seconds(self, tmp_path: Path) -> None:
         # こちらのシーンは作品のレートに揃える 数え直さないと 60fps のシーンが倍の長さになる

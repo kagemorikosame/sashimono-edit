@@ -119,6 +119,34 @@ def test_settings_are_kept_on_disk(tool: ModuleType, tmp_path: Path) -> None:
     assert (folder / "explorer.ini.absent").exists()
 
 
+def test_a_left_backup_stops_the_next_run(
+    tool: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 前の回が戻せずに残した控えを次の回が上書きすると、本人の元の設定の写しが消える
+    # （PR #590 の CodeRabbit の指摘）
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "aviutl2.ini").write_bytes(
+        b"AviUtl2 \xe3\x81\x8c\xe6\x9b\xb8\xe3\x81\x8d\xe7\x9b\xb4\xe3\x81\x97\xe3\x81\x9f"
+    )
+    left = tmp_path / "work" / "settings-backup"
+    left.mkdir(parents=True)
+    (left / "aviutl2.ini").write_bytes(b"original")
+    monkeypatch.setattr(tool, "ymm4_running", lambda _name: False)
+    monkeypatch.setattr(tool, "data_folder", lambda _exe, _env: data)
+    ran: list[object] = []
+
+    def fake_script(*args: object) -> tuple[int, bool]:
+        ran.append(args)
+        return 0, False
+
+    monkeypatch.setattr(tool, "run_script", fake_script)
+    code = tool._run_locked(Path("a.exe"), tmp_path / "work" / "p.aup2", "Save", None)
+    assert code == 1
+    assert ran == []
+    assert (left / "aviutl2.ini").read_bytes() == b"original"
+
+
 def test_a_scene_object_without_its_scene_is_counted(tool: ModuleType) -> None:
     # 読み込みは映すシーンの無い シーン オブジェクトを置かずに数える 数える道具も同じに数える
     from sashimono.compat.aviutl.aup2 import parse_aup2

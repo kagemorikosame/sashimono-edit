@@ -535,12 +535,13 @@ def _retimed(scene: Aup2Scene, rate: FrameRate, log: CompatibilityReport) -> Aup
                 "AviUtl2 のオブジェクトがレートの換算で 1 フレームに満たない（置かない）"
             )
             return None
-        inner = tuple(frame(point) for point in obj.points[1:-1])
-        points = (start, *inner, end)
+        points = _spread((start, *(frame(point) for point in obj.points[1:-1]), end))
         if any(later <= earlier for earlier, later in pairwise(points)):
-            # 中間点が同じフレームへ丸められた トラックバーの値は中間点の数だけ並ぶので、
-            # 点だけを詰めると値と食い違う 写す側は重なった点を断って先頭の値で止める
-            log.note_missing("AviUtl2 の中間点がレートの換算で重なった（動きを先頭の値で止める）")
+            # 中間点の数より区間のフレームが少ない ずらしても入らない 写す側は重なった点を
+            # 断って先頭の値で止める
+            log.note_missing(
+                "AviUtl2 の中間点がレートの換算で入りきらない（動きを先頭の値で止める）"
+            )
         return replace(obj, start=start, end=end, points=points)
 
     kept = tuple(item for item in (moved(obj) for obj in scene.objects) if item is not None)
@@ -551,6 +552,21 @@ def _other_size(scene: Aup2Scene, project: Project) -> bool:
     width = _whole(scene.settings.get("video.width"), project.settings.width)
     height = _whole(scene.settings.get("video.height"), project.settings.height)
     return (width, height) != (project.settings.width, project.settings.height)
+
+
+def _spread(points: tuple[int, ...]) -> tuple[int, ...]:
+    """同じフレームへ丸められた中間点を、前後へ 1 フレームずつずらして離す 頭と終わりは動かさない
+
+    トラックバーの値は中間点の数だけ並ぶので、点を詰めると値と食い違う 点を落とさずに 1 フレーム
+    ずらせば、どの値も残り、時刻の違いは換算の丸めと同じ 1 フレーム以内で済む
+    （PR #590 の CodeRabbit の指摘 60fps の ``frame=0,1,59`` を 30fps にすると中間点が頭と重なる）
+    """
+    moved = list(points)
+    for index in range(1, len(moved) - 1):
+        moved[index] = max(moved[index], moved[index - 1] + 1)
+    for index in range(len(moved) - 2, 0, -1):
+        moved[index] = min(moved[index], moved[index + 1] - 1)
+    return tuple(moved)
 
 
 def _whole(value: str | None, default: int) -> int:
