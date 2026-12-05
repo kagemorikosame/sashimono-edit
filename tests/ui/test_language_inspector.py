@@ -132,6 +132,19 @@ class TestEnglishInspector:
         left = sorted({t for t in _shown(panel, project, clip) if JAPANESE.search(t)})
         assert left == []
 
+    def test_the_unlock_notes_name_the_rows_in_english(
+        self, english: Shelf, panel: InspectorPanel
+    ) -> None:
+        # 壊れると、AviUtl2 の組み方の灰色の欄の案内が「The switch button is under "折り返しの幅"」
+        # のように、行に出した英語の名前と違う日本語の名前を指す（PR #591 のレビュー）
+        del english
+        clip = Clip(timeline_start=0, duration=60, source=TEXT.create(text=TYPED, layout="aviutl"))
+        project = Project.create()
+        timeline = replace(project.timeline, tracks=(Track(TrackKind.VIDEO, "V1", (clip,)),))
+        texts = _shown(panel, project.with_timeline(timeline), clip)
+        assert any("The switch button is under" in text for text in texts)
+        assert sorted({text for text in texts if JAPANESE.search(text)}) == []
+
     def test_the_kept_names_stay_japanese(self, english: Shelf, panel: InspectorPanel) -> None:
         # 壊れると、英語の人だけ項目の名前の値が英語になり、AviUtl・YMM4 の名前と照らせず、
         # AI へ渡す説明も日本語の人と食い違う（#583 の目標 3）

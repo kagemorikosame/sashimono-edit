@@ -1624,7 +1624,15 @@ class InspectorPanel(QWidget):
                         tr("（{cause}では選べません）", cause=tr_filled(unlock.cause))
                     )
                 if note:
-                    self._unlock_note(section, definition, reason, unlock, spec.label, buttons)
+                    # 案内に埋める欄の名前は、行に出した名前（訳した後）と合わせる
+                    self._unlock_note(
+                        section,
+                        definition,
+                        reason,
+                        unlock,
+                        shown_label(spec.label, translate),
+                        buttons,
+                    )
             family = definition.spec(spec.font) if isinstance(spec, FontStyleSpec) else None
             if isinstance(family, FontSpec) and isinstance(editor, FontStyleEditor):
                 self._follow_family(editor, family, clip)
