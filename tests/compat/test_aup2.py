@@ -453,6 +453,43 @@ class TestLayers:
         assert report.missing[f"AviUtl2 のレイヤーの名前{NOT_COPIED}"] == 1
         assert report.missing[f"AviUtl2 のレイヤーのロック{NOT_COPIED}"] == 1
 
+    def test_a_sound_only_layer_does_not_name_an_empty_video_track(self, tmp_path: Path) -> None:
+        # 映像トラックは番号の間も埋めて作る 音だけのレイヤーの名前を空の映像トラックへ付けると、
+        # 音の側で落とした設定に気付けない（PR #590 の CodeRabbit の指摘）
+        sound = tmp_path / "声.wav"
+        sound.write_bytes(b"")
+        item = MediaItem(
+            path=sound,
+            duration=Fraction(4),
+            audio_streams=(
+                AudioStreamInfo(
+                    index=0,
+                    sample_rate=48000,
+                    channels=2,
+                    time_base=Fraction(1, 48000),
+                    codec="pcm",
+                ),
+            ),
+        )
+        text = (
+            HEAD
+            + "[layer.0]\nlayer=0\nname=声\nlock=1\n"
+            + "[0]\nlayer=0\nframe=0,29\n[0.0]\neffect.name=音声ファイル\n"
+            + f"ファイル={sound}\n[0.1]\neffect.name=音声再生\n音量=100.00\n"
+            + text_object(1, layer=1)
+        )
+        source = tmp_path / "試し.aup2"
+        source.write_text(text, encoding="utf-8")
+        report = CompatibilityReport()
+        project = project_with()
+        _found, commands = aup2_commands(
+            load_aup2(source), source, project, lambda _p: item, report=report
+        )
+        placed = apply(project, commands)
+        videos = [t for t in placed.timeline.tracks if t.kind is TrackKind.VIDEO]
+        assert all(t.name != "声" and not t.locked for t in videos)
+        assert report.missing["AviUtl2 のレイヤーの名前（音声トラックは分け合うので写さない）"] == 1
+
     def test_a_hidden_layer_is_muted(self, tmp_path: Path) -> None:
         # 作者が隠していた下書きが表へ出ないよう、作ったトラックをミュートにする
         text = HEAD + "[layer.0]\nlayer=1\nname=下書き\nhide=1\n" + text_object(0, layer=1)

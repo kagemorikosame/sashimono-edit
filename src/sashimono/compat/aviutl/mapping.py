@@ -793,7 +793,15 @@ def map_exo(
         commands.append(AddClip(heard[id(clip)].id, clip))
     heard_layers = {item.layer for item, _clip in placements if not mixed and _heard(item)}
     heard_layers |= {item.layer for item, _clip in split_sounds}
-    _copy_layer_settings(project, tracks, settings, commands, log, heard_layers=heard_layers)
+    _copy_layer_settings(
+        project,
+        tracks,
+        settings,
+        commands,
+        log,
+        heard_layers=heard_layers,
+        pictures=None if mixed else drawn,
+    )
     return commands
 
 
@@ -866,6 +874,7 @@ def _copy_layer_settings(
     log: CompatibilityReport,
     *,
     heard_layers: Iterable[int] = (),
+    pictures: Iterable[int] | None = None,
 ) -> None:
     """.aup2 のレイヤーの名前・非表示・ロックを、この読み込みで作ったトラックへ写す
 
@@ -873,14 +882,22 @@ def _copy_layer_settings(
     レイヤーの音と分け合うので、名前とロックは写さずに数える（非表示はミュートしたトラックへ
     分けてある :func:`_sound_tracks`）
 
+    ``pictures`` は分ける方式で絵を置いたレイヤー 映像トラックは番号の間も埋めて作るので、
+    絵を置かなかったレイヤーにも空のトラックが当たる そこへ名前やロックを付けると、音の側で
+    落とした設定に気付けない（PR #590 の CodeRabbit の指摘） 混合の方式では ``None``
+    （レイヤーのトラックが絵も音も持つ）
+
     非表示はミュートにする こちらはミュートしたトラックを描かず鳴らさない（AviUtl2 の非表示も
     そのレイヤーを描かない） 写さないと、作者が隠していた下書きや控えのオブジェクトが表に出る
     本人が元から持っていたトラックへ置いたときは、本人のトラックの状態を変えずに数える
     """
     existing = {track.id for track in project.timeline.tracks}
     sound_only = set(heard_layers)
+    drawn = None if pictures is None else set(pictures)
     for setting in settings:
         track = tracks.get(setting.layer)
+        if drawn is not None and setting.layer not in drawn:
+            track = None
         if track is None:
             if setting.layer in sound_only:
                 for wanted, what in ((setting.locked, "ロック"), (bool(setting.name), "名前")):

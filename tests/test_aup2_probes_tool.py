@@ -117,6 +117,19 @@ def test_settings_are_kept_on_disk(tool: ModuleType, tmp_path: Path) -> None:
     folder = tool.keep_settings(saved, tmp_path / "控え")
     assert (folder / "aviutl2.ini").read_bytes() == b"[a]\n"
     assert (folder / "explorer.ini.absent").exists()
+    # 戻す手順は控えを取った置き場へ写し、起動前に無かった物を消す（PR #590 の CodeRabbit の指摘）
+    steps = "\n".join(tool.restore_steps(folder))
+    assert f"写す {folder / 'aviutl2.ini'} → {tmp_path}" in steps
+    assert "explorer.ini（起動前には無かった物）" in steps
+    assert "restore-to" not in steps
+
+
+def test_steps_do_not_guess_the_place_without_a_record(tool: ModuleType, tmp_path: Path) -> None:
+    # 控えを取った置き場が分からないのに今回の置き場へ戻すよう案内すると、別の設定を上書きする
+    folder = tmp_path / "控え"
+    folder.mkdir()
+    (folder / "aviutl2.ini").write_bytes(b"x")
+    assert "書かれていません" in tool.restore_steps(folder)[0]
 
 
 def test_a_left_backup_stops_the_next_run(

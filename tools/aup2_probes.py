@@ -339,9 +339,11 @@ def _run_locked(aviutl2: Path, project: Path, mode: str, out: Path | None) -> in
     kept_folder = project.parent / "settings-backup"
     if kept_folder.exists():
         # 前の回が戻せずに残した控え 上書きすると、本人の元の設定の唯一の写しが消える
-        # （PR #590 の CodeRabbit の指摘） 本人が戻して消すまで走らない
+        # （PR #590 の CodeRabbit の指摘） 本人が戻して消すまで走らない 戻す先は今回の
+        # AviUtl2 からではなく、控えに書いた控えを取った先から引く
         print(f"前の回が戻せなかった設定の控えが {kept_folder} に残っています")
-        print(f"中身を {folder} へ写して戻し、控えのフォルダを消してから走らせてください")
+        for line in restore_steps(kept_folder):
+            print(line)
         return 1
     saved = save_settings(folder)
     for item in saved:
@@ -369,29 +371,66 @@ def _run_locked(aviutl2: Path, project: Path, mode: str, out: Path | None) -> in
     code, expired = run_script(command, RUN_SECONDS)
     if expired or ymm4_running(EXE_NAME):
         print("!!! AviUtl2 が閉じていないので、設定を戻していません")
-        print(f"!!! 閉じてから {kept} の中身を {folder} へ写して戻してください")
-        print("!!! 控えに無い名前（.absent で終わる物）は、AviUtl2 が作った物なので消してください")
+        for line in restore_steps(kept):
+            print(f"!!! {line}")
         return RESTORE_FAILED
     problems = restore_settings(saved)
     if problems:
         for problem in problems:
             print(f"!!! {problem}")
-        print(f"!!! 元の中身は {kept} にあります")
+        for line in restore_steps(kept):
+            print(f"!!! {line}")
         return RESTORE_FAILED
     shutil.rmtree(kept, ignore_errors=True)
     print("設定を戻しました")
     return code
 
 
+#: 控えのフォルダに書く、控えを取った設定の置き場 本体を別の所から起こした次の回が、
+#: 別の置き場へ戻すよう案内しないため
+RESTORE_TO = "restore-to.txt"
+#: 起動前に無かったファイルの印の終わり
+ABSENT = ".absent"
+
+
 def keep_settings(saved: Sequence[SavedSetting], folder: Path) -> Path:
-    """設定の控えをフォルダへ書く 起動前に無かったファイルは ``<名前>.absent`` で印を残す"""
+    """設定の控えをフォルダへ書く 起動前に無かったファイルは ``<名前>.absent`` で印を残す
+
+    控えを取った置き場も ``restore-to.txt`` に書く（PR #590 の CodeRabbit の指摘）
+    """
     folder.mkdir(parents=True, exist_ok=True)
+    places = {item.path.parent for item in saved}
+    (folder / RESTORE_TO).write_text("\n".join(str(place) for place in places), encoding="utf-8")
     for item in saved:
         if item.content is None:
-            (folder / f"{item.path.name}.absent").write_bytes(b"")
+            (folder / f"{item.path.name}{ABSENT}").write_bytes(b"")
         else:
             (folder / item.path.name).write_bytes(item.content)
     return folder
+
+
+def restore_steps(folder: Path) -> list[str]:
+    """残った控えから設定を戻す手順 戻す先は控えに書いた置き場で、分からなければそう言う"""
+    record = folder / RESTORE_TO
+    target = record.read_text(encoding="utf-8").strip() if record.is_file() else ""
+    if not target:
+        return [
+            f"控えを取った置き場が {folder} に書かれていません",
+            "今回の AviUtl2 の置き場とは限らない どこの控えかを確かめてから戻してください",
+        ]
+    copied = sorted(
+        path.name
+        for path in folder.iterdir()
+        if path.name != RESTORE_TO and not path.name.endswith(ABSENT)
+    )
+    removed = sorted(
+        path.name.removesuffix(ABSENT) for path in folder.iterdir() if path.name.endswith(ABSENT)
+    )
+    steps = [f"AviUtl2 を閉じてから、次のとおり {target} へ戻してください"]
+    steps += [f"  写す {folder / name} → {target}" for name in copied]
+    steps += [f"  消す {target}\\{name}（起動前には無かった物）" for name in removed]
+    steps.append(f"戻ったことを確かめてから {folder} を消してください")
+    return steps
 
 
 def _aviutl2(explicit: Path | None) -> Path | None:
