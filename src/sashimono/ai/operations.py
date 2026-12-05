@@ -174,11 +174,11 @@ from sashimono.ai.style_check import FONT as STYLE_FONT
 from sashimono.asr.backend import MODELS as ASR_MODELS
 from sashimono.compat.aviutl.catalog import ScriptEntry
 from sashimono.compat.aviutl.custom_object import custom_object_clip
-from sashimono.compat.aviutl.exo import ExoParseError, load_exo
+from sashimono.compat.aviutl.exo import ExoParseError
 from sashimono.compat.aviutl.report import is_known_record
 from sashimono.compat.catalog import TemplateEntry, TemplateError, restyle
 from sashimono.compat.looks import (
-    exo_commands,
+    aviutl_file_commands,
     preset_commands_for,
     restyle_refusal,
     template_placement,
@@ -296,6 +296,7 @@ from sashimono.core.commands.insert import (
     with_known_video_end,
 )
 from sashimono.core.commands.layers import places_mixed
+from sashimono.core.commands.scene import InScene
 from sashimono.core.commands.speed import SPEED_PERCENT_RANGE, ChangeSpeed, speed_members
 from sashimono.core.commands.volume import clip_volume, volume_commands
 from sashimono.core.direction import DirectionEvent, KindDensity, measure_direction
@@ -11430,7 +11431,7 @@ def _apply_template(host: EditorHost, arguments: dict[str, Any]) -> object:
 
 #: import_objects が読む拡張子 互換の〔オブジェクトを読み込む…〕の窓の種類と、棚が読む AviUtl2 の
 #: ``.object``
-_OBJECT_SUFFIXES = (".exo", ".exa", ".exo2", ".exa2", ".object")
+_OBJECT_SUFFIXES = (".exo", ".exa", ".exo2", ".exa2", ".object", ".aup2")
 
 
 def _import_objects(host: EditorHost, arguments: dict[str, Any]) -> object:
@@ -11440,24 +11441,33 @@ def _import_objects(host: EditorHost, arguments: dict[str, Any]) -> object:
     """
     raw = str(arguments.get("path") or "")
     if not raw:
-        raise ToolError("path を指定してください（.exo .exa .exo2 .exa2 .object）")
+        raise ToolError("path を指定してください（.exo .exa .exo2 .exa2 .object .aup2）")
     # 読むのは AviUtl のオブジェクトのファイルだけ 人は窓の「すべてのファイル」で自分で選べるが、
     # AI には選ぶ人がいない 拡張子を見ないと、本人のメモや設定まで開いて読もうとする
     _require_suffix(raw, _OBJECT_SUFFIXES, "読み込むオブジェクトのファイル")
     source = Path(raw)
     if not source.is_file():
         raise ToolError(f"ファイルがありません: {source}")
+    if source.suffix.lower() == ".aup2" and host.active_scene is not None:
+        # .aup2 はルートをメインへ、ほかのシーンをシーンとして足す 開いているシーンへ包んで
+        # 当てると、ルートの物がそのシーンの中へ入る（PR #590 の CodeRabbit の指摘）
+        raise ToolError("AviUtl2 のプロジェクトはメインを開いてから読み込んでください")
     try:
-        exo = load_exo(source)
+        found, commands, _count = aviutl_file_commands(source, _project(host), _probe_quietly(host))
     except ExoParseError as exc:
         raise ToolError(f"読み込めません: {exc}") from exc
-    found, commands = exo_commands(exo, source, _project(host), _probe_quietly(host))
     if not commands:
         raise ToolError("読み込めるオブジェクトがありませんでした")
     host.apply_commands(commands, f"AviUtl から読み込み: {source.name}")
     for media in found.items:
         host.analyze(media)
-    placed = [c.clip.id for c in commands if isinstance(c, AddClip)]
+    # .aup2 のほかのシーンへ置いたクリップは InScene に包まれている 包みの中も数えないと、
+    # シーンの中のクリップを AI が id で指せない（PR #590 の Sourcery の指摘）
+    placed = [
+        inner.clip.id
+        for c in commands
+        if isinstance(inner := c.command if isinstance(c, InScene) else c, AddClip)
+    ]
     return {
         "placed": len(placed),
         "clip_ids": [str(clip_id) for clip_id in placed],
@@ -14094,8 +14104,10 @@ OPERATIONS: tuple[Operation, ...] = (
     Operation(
         name="import_objects",
         description=(
-            "AviUtl のオブジェクトのファイル（.exo .exa .exo2 .exa2 .object）を読み込んで置く"
-            " 互換の〔オブジェクトを読み込む…〕と同じ 元のレイヤーの並びのまま頭から置き、"
+            "AviUtl のオブジェクトのファイル（.exo .exa .exo2 .exa2 .object）と AviUtl2 の"
+            "プロジェクト（.aup2）を読み込んで置く 互換の〔オブジェクトを読み込む…〕と同じ "
+            ".aup2 はルートのシーンをメインへ置き、ほかのシーンはシーンとして足す "
+            "元のレイヤーの並びのまま頭から置き、"
             "指している素材も登録する 元のレイヤーの所が埋まっていれば、全部を一番手前の新しい"
             "トラックへ上下の並びのまま置く 取り消し 1 回で素材ごと戻る"
         ),

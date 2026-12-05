@@ -386,7 +386,12 @@ EXPLORER_MEASURES = "explorer_measures.json"
 EXPLORER_THUMBS = "explorer_thumbs"
 
 #: AviUtl のオブジェクトファイル
-EXO_FILTER = tr_later("AviUtl オブジェクト (*.exo *.exa *.exo2 *.exa2);;すべてのファイル (*)")
+#: AviUtl2 のプロジェクト（.aup2 #460）も同じ入口から読む 別の窓にすると、AviUtl の物を
+#: 持ってくる人が 2 つの項目のどちらを選ぶか迷う
+EXO_FILTER = tr_later(
+    "AviUtl のオブジェクトとプロジェクト (*.exo *.exa *.exo2 *.exa2 *.object *.aup2)"
+    ";;AviUtl2 プロジェクト (*.aup2);;すべてのファイル (*)"
+)
 
 _log = logging.getLogger(__name__)
 
@@ -4432,13 +4437,13 @@ class MainWindow(QMainWindow):
     # --- AviUtl 互換 ---
 
     def import_exo(self) -> None:
-        """``.exo`` / ``.exa`` をタイムラインへ読み込む
+        """``.exo`` / ``.exa`` と AviUtl2 の ``.aup2`` をタイムラインへ読み込む
 
         参照している素材は先に読み込んでから対応付ける 素材が見つからなくても
         止めない テキストや図形だけでも入る方が使い出がある
         """
-        from sashimono.compat.aviutl.exo import ExoParseError, load_exo
-        from sashimono.compat.looks import exo_commands
+        from sashimono.compat.aviutl.exo import ExoParseError
+        from sashimono.compat.looks import aviutl_file_commands
 
         name, _ = QFileDialog.getOpenFileName(
             self, tr("AviUtl のオブジェクトを読み込む"), "", tr(EXO_FILTER)
@@ -4447,15 +4452,24 @@ class MainWindow(QMainWindow):
             return
 
         source = Path(name)
+        if source.suffix.lower() == ".aup2" and self._active_scene is not None:
+            # .aup2 はルートをメインへ、ほかのシーンをシーンとして足す 開いているシーンで当てると
+            # 全部がそのシーンの中へ包まれ、ルートの物がシーンの中へ入る（PR #590 の CodeRabbit の
+            # 指摘） .exo は今までどおり開いているタイムラインへ置く
+            QMessageBox.information(
+                self,
+                tr("読み込めない"),
+                tr("AviUtl2 のプロジェクトはメインを開いてから読み込んでください"),
+            )
+            return
+        # 素材の開き方は _probe_or_none（このモジュールの probe_media を引く 試験が差し替える）
+        # 素材の登録と配置は 1 回の Undo にまとめてある（AI の道具 import_objects と同じ手順）
+        # .aup2 はルートのシーンをメインへ、ほかのシーンはシーンとして足す（:func:`aup2_commands`）
         try:
-            exo = load_exo(source)
+            found, commands, count = aviutl_file_commands(source, self.view_project, _probe_or_none)
         except ExoParseError as exc:
             QMessageBox.warning(self, tr("読み込めない"), str(exc))
             return
-
-        # 素材の開き方は _probe_or_none（このモジュールの probe_media を引く 試験が差し替える）
-        # 素材の登録と配置は 1 回の Undo にまとめてある（AI の道具 import_objects と同じ手順）
-        found, commands = exo_commands(exo, source, self.view_project, _probe_or_none)
         if not commands:
             self.statusBar().showMessage(tr("読み込めるオブジェクトがありませんでした"), 5000)
             return
@@ -4469,7 +4483,7 @@ class MainWindow(QMainWindow):
         for media in found.items:
             self._request_analysis(media)
             self._request_proxy(media)
-        note = tr("{name} から {count} 個を読み込んだ", name=source.name, count=len(exo.objects))
+        note = tr("{name} から {count} 個を読み込んだ", name=source.name, count=count)
         if found.missing:
             note += tr("（素材 {count} 件が見つかりません）", count=len(found.missing))
         self.statusBar().showMessage(note, 6000)

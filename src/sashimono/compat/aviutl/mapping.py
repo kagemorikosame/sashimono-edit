@@ -11,11 +11,12 @@ AviUtl のオブジェクトは「中身 1 つ + フィルタの列」ででき�
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from pathlib import Path
 
+from sashimono.compat.aviutl.aup2 import Aup2Layer
 from sashimono.compat.aviutl.catalog import ScriptEntry
 from sashimono.compat.aviutl.control import lua_string, split_dialog
 from sashimono.compat.aviutl.custom_object import empty_object
@@ -33,7 +34,7 @@ from sashimono.compat.aviutl.text_fill import text_gradient_fill
 from sashimono.compat.decoration import decoration_params, find_decoration
 from sashimono.compat.layers import heard_stream, layer_tracks
 from sashimono.compat.mapped import MappedObject
-from sashimono.core.commands import AddClip, Command
+from sashimono.core.commands import AddClip, AddTrack, Command, RenameTrack, SetTrackState
 from sashimono.core.commands.fixed import fixed_rank, takes_picture_items, with_fixed_items
 from sashimono.core.commands.layers import places_mixed
 from sashimono.core.model import (
@@ -45,6 +46,9 @@ from sashimono.core.model import (
     MediaItem,
     ParamValue,
     Project,
+    SceneId,
+    Track,
+    TrackKind,
 )
 from sashimono.core.timebase import FrameRate
 from sashimono.effects.definition import EffectDefinition, registry
@@ -116,6 +120,23 @@ _IGNORED: dict[str, frozenset[str]] = {
     "拡張色調補正": frozenset({"色空間"}),
 }
 
+#: 選ぶ項目のうち、こちらの描き方と同じになる選択肢 この値なら写せたことにする
+#:
+#: どれも AviUtl2 v2.1.6a が保存するときに書く既定の値で（#460 で名前だけ書いた効果を
+#: 保存させて確かめた）、こちらの写し方はこれまでこの値のまま AviUtl2 に描かせて合わせてきた
+#: 本人の .aup2 22 本では、どの項目もこの値しか出なかった（色補間 42・変形方法 15・
+#: 閃光 の 合成モード 9） 値を見ずに記録すると、写せている物が穴の一覧の上位を埋めてしまう
+#: 既定でない値（色補間 の HSV など）は今までどおり記録に残る
+_SAME_CHOICES: dict[str, dict[str, frozenset[str]]] = {
+    # 開始色から終了色へ RGB のまま混ぜる こちらのグラデーションも RGB で混ぜる
+    "グラデーション": {"色補間": frozenset({"RGB"})},
+    "グラデーションマップ": {"色補間": frozenset({"RGB"})},
+    # 変形X 変形Y で絵をずらす こちらの displacement_map が写すのはこの変形だけ
+    "ディスプレイスメントマップ": {"変形方法": frozenset({"移動変形"})},
+    # 光を絵の前へ重ねる こちらの flash の重ね方 X Y を写さない訳は上の _PARAMS の 閃光
+    "閃光": {"合成モード": frozenset({"前方に合成"})},
+}
+
 #: 中身として扱う要素の名前 これ以外はフィルタ
 _CONTENT_NAMES = frozenset(
     {
@@ -136,7 +157,13 @@ _CONTENT_NAMES = frozenset(
 )
 
 #: 位置と大きさを決める要素 エフェクトではなくクリップの配置として扱う
-_DRAW_NAMES = frozenset({"標準描画", "拡張描画"})
+#:
+#: ``映像再生`` は AviUtl2 の 動画ファイル の置き方で、標準描画 と同じ項目（X〜合成モード）に
+#: ``音量`` と ``左右`` が足されている（v2.1.6a に保存させた既定の値で確かめた #460）
+#: 絵の側はここで、音の側は :func:`_playback_sound` が読む 手元の本人の .aup2 22 本で
+#: 104 回出ていて、読まないと動画ファイルの位置と大きさがどれも既定へ戻っていた
+_PLAYBACK_DRAW = "映像再生"
+_DRAW_NAMES = frozenset({"標準描画", "拡張描画", _PLAYBACK_DRAW})
 
 #: 先頭に来ても中身ではなく効果として読む要素
 #: AviUtl1 の効果のエイリアス（sigma_aviutl_scripts の ``exa/anm`` の 30 本）は
@@ -153,6 +180,9 @@ _CUSTOM_OBJECT = "カスタムオブジェクト"
 
 #: 場面切り替え（生成オブジェクト ``transition``）として置く中身（#196）
 _SCENE_CHANGE = "シーンチェンジ"
+
+#: 別のシーンを 1 枚の絵と音として映す中身（AviUtl2 ``シーン=番号``）
+_SCENE = "シーン"
 
 #: 下のオブジェクトの絵を自分の位置へ写す中身（生成オブジェクト ``previous_object`` #195）
 #: AviUtl2 v2.1.6a の本体の名前 AviUtl2 に書き出させて確かめたのはこの名前だけ
@@ -621,8 +651,15 @@ def map_exo(
     media: dict[str, MediaId] | None = None,
     items: Iterable[MediaItem] = (),
     report: CompatibilityReport | None = None,
+    scenes: Mapping[int, SceneId] | None = None,
+    layer_settings: Iterable[Aup2Layer] = (),
 ) -> list[Command]:
     """ファイル全体を、タイムラインへ置くコマンドの列にする
+
+    ``scenes`` は AviUtl2 のシーンの番号から、読み込んで作ったこちらのシーンへの対応
+    ``シーン`` オブジェクトはそのシーンのクリップになる（.aup2 の読み込み
+    :func:`~sashimono.compat.looks.aup2_commands`） 結べない物は数えて置かない
+    ``layer_settings`` は .aup2 のレイヤーの設定 新しく作ったトラックへ名前・非表示・ロックを写す
 
     レイヤーはそのままトラックに対応させる AviUtl のレイヤー 1 が一番奥なので、
     こちらの映像トラックの並び（先頭が一番奥）と同じ向きになる
@@ -640,10 +677,13 @@ def map_exo(
     ``AddClip`` に断られて読み込み全体が失敗し、動画を指すものは動画がもう 1 枚描かれる
     """
     # catalog はこのモジュールを読み込むので、頭で読むと輪になる
-    from sashimono.compat.catalog import _sound_tracks_for, _tracks_for
+    from sashimono.compat.catalog import _layer_clip, _split_sound, _tracks_for
 
     log = report if report is not None else global_report
-    written = [map_object(obj, project.rate, report=log) for obj in exo.objects]
+    written = [
+        _bind_scene(map_object(obj, project.rate, report=log), scenes or {}, log)
+        for obj in exo.objects
+    ]
     known = media or {}
     mixed = places_mixed(project)
     library = {item.id: item for item in (*project.media, *items)}
@@ -671,6 +711,8 @@ def map_exo(
     drawn = {item.layer for item in mapped if not _heard(item)}
 
     placements: list[tuple[MappedObject, Clip]] = []
+    # 分ける方式で、音声付きの 動画ファイル から分けた音のクリップ 音声トラックへ置く
+    split_sounds: list[tuple[MappedObject, Clip]] = []
     for item in mapped:
         linked = content(item)
         placed = Clip(
@@ -684,10 +726,25 @@ def map_exo(
             opacity=item.clip.opacity,
             blend_mode=item.clip.blend_mode,
             native_size=item.clip.native_size,
+            scene_id=item.clip.scene_id,
         )
         # 素材を置いたときと同じ欄を持たせる 標準描画 と 音声再生 から写した物は印が
         # 付いているので、既定のままで写さなかった欄だけが足される
         # 中身の無いエイリアス（効果だけ）は置いても何も映らないので、欄も持たせない
+        if item.with_sound and linked is not None and linked.has_video and linked.has_audio:
+            # 音声付きの 動画ファイル（AviUtl2） 素材を置いたときと同じく絵と音に分けて置く
+            # 組み立ては棚の配置（:func:`~sashimono.compat.catalog.place`）と同じ物を使う
+            # 混合の方式では 1 本のクリップで絵と音を持ち、分ける方式ではリンクした 2 本にする
+            if mixed:
+                placed = _layer_clip(project, item, placed, linked, {item.media_path: linked}, log)
+            else:
+                placed, heard_part = _split_sound(placed, item, linked)
+                if takes_picture_items(placed):
+                    placed = with_fixed_items(placed, picture=True)
+                if heard_part is not None:
+                    split_sounds.append((item, with_fixed_items(heard_part, sound=True)))
+            placements.append((item, placed))
+            continue
         sound = _heard(item)
         picture = not sound and item.kind != "effects" and takes_picture_items(placed)
         placed = with_fixed_items(placed, picture=picture, sound=sound)
@@ -718,17 +775,162 @@ def map_exo(
 
     # 分ける方式の音声トラックは重なりを見て空いている所を探す 映像と同じくレイヤー番号を
     # そのまま番号にすると、10 段目の効果音のために音声トラックを 10 本作ることになる
+    settings = tuple(layer_settings)
     heard = (
         {}
         if mixed
-        else _sound_tracks_for(
-            project, [(item, clip) for item, clip in placements if _heard(item)], commands
+        else _sound_tracks(
+            project,
+            [(item, clip) for item, clip in placements if _heard(item)] + split_sounds,
+            frozenset(setting.layer for setting in settings if setting.hidden),
+            commands,
         )
     )
     for item, clip in placements:
         track = heard[id(clip)] if not mixed and _heard(item) else tracks[item.layer]
         commands.append(AddClip(track.id, clip))
+    for _item, clip in split_sounds:
+        commands.append(AddClip(heard[id(clip)].id, clip))
+    heard_layers = {item.layer for item, _clip in placements if not mixed and _heard(item)}
+    heard_layers |= {item.layer for item, _clip in split_sounds}
+    _copy_layer_settings(
+        project,
+        tracks,
+        settings,
+        commands,
+        log,
+        heard_layers=heard_layers,
+        pictures=None if mixed else drawn,
+    )
     return commands
+
+
+def _sound_tracks(
+    project: Project,
+    sounds: list[tuple[MappedObject, Clip]],
+    hidden: frozenset[int],
+    commands: list[Command],
+) -> dict[int, Track]:
+    """分ける方式の音のクリップを置く音声トラック 非表示のレイヤーの音はミュートした別のトラックへ
+
+    音声トラックはレイヤーの番号ではなく空きで選ぶので、非表示のレイヤーの音を同じ決め方で
+    置くと、表示しているレイヤーの音と同じトラックに並び、ミュートできずに鳴る（PR #590 の
+    Codex の指摘） 先に表示している物を置き、非表示の物は今あるトラックとさっき足した
+    トラックを使わずに新しいトラックへ置いて、そのトラックだけをミュートする
+    """
+    # catalog はこのモジュールを読み込むので、頭で読むと輪になる
+    from sashimono.compat.catalog import _sound_tracks_for
+
+    shown = [pair for pair in sounds if pair[0].layer not in hidden]
+    quiet = [pair for pair in sounds if pair[0].layer in hidden]
+    chosen = _sound_tracks_for(project, shown, commands)
+    if not quiet:
+        return chosen
+    added = [
+        command.track
+        for command in commands
+        if isinstance(command, AddTrack) and command.track.kind is TrackKind.AUDIO
+    ]
+    # 今あるトラックと足したトラックをロックした写しで選ばせる ロックした物は選ばないので
+    # 必ず新しいトラックになり、名前の番号も足した物の続きになる
+    view = project.with_timeline(
+        replace(
+            project.timeline,
+            tracks=tuple(
+                replace(track, locked=True) if track.kind is TrackKind.AUDIO else track
+                for track in (*project.timeline.tracks, *added)
+            ),
+        )
+    )
+    muted = _sound_tracks_for(view, quiet, commands)
+    for track in {track.id: track for track in muted.values()}.values():
+        commands.append(SetTrackState(track.id, muted=True))
+    return {**chosen, **muted}
+
+
+def _bind_scene(
+    item: MappedObject | None, scenes: Mapping[int, SceneId], log: CompatibilityReport
+) -> MappedObject | None:
+    """``シーン`` オブジェクトを、読み込んだシーンのクリップにする 結べなければ置かない
+
+    映すシーンが無いクリップは何も映さず、中身の無い枠だけが残る 置かずに数える
+    """
+    if item is None or item.scene_number is None:
+        return item
+    scene_id = scenes.get(item.scene_number)
+    if scene_id is None:
+        log.note_missing("未対応の中身: シーン")
+        return None
+    # シーンの中の時刻は秒で持つ（棚の配置のまとめたシーンと同じ決まり） 再生位置 は
+    # 素材と同じく秒で書かれているので、写した切り出し位置をそのまま使う
+    return replace(item, clip=replace(item.clip, scene_id=scene_id, native_size=False))
+
+
+def _copy_layer_settings(
+    project: Project,
+    tracks: Mapping[int, Track],
+    settings: Iterable[Aup2Layer],
+    commands: list[Command],
+    log: CompatibilityReport,
+    *,
+    heard_layers: Iterable[int] = (),
+    pictures: Iterable[int] | None = None,
+) -> None:
+    """.aup2 のレイヤーの名前・非表示・ロックを、この読み込みで作ったトラックへ写す
+
+    分ける方式で音だけを置いたレイヤー（``heard_layers``）は、音声トラックを空きで選んでほかの
+    レイヤーの音と分け合うので、名前とロックは写さずに数える（非表示はミュートしたトラックへ
+    分けてある :func:`_sound_tracks`）
+
+    ``pictures`` は分ける方式で絵を置いたレイヤー 映像トラックは番号の間も埋めて作るので、
+    絵を置かなかったレイヤーにも空のトラックが当たる そこへ名前やロックを付けると、音の側で
+    落とした設定に気付けない（PR #590 の CodeRabbit の指摘） 混合の方式では ``None``
+    （レイヤーのトラックが絵も音も持つ）
+
+    非表示はミュートにする こちらはミュートしたトラックを描かず鳴らさない（AviUtl2 の非表示も
+    そのレイヤーを描かない） 写さないと、作者が隠していた下書きや控えのオブジェクトが表に出る
+    本人が元から持っていたトラックへ置いたときは、本人のトラックの状態を変えずに数える
+    """
+    existing = {track.id for track in project.timeline.tracks}
+    sound_only = set(heard_layers)
+    drawn = None if pictures is None else set(pictures)
+    for setting in settings:
+        track = tracks.get(setting.layer)
+        if drawn is not None and setting.layer not in drawn and setting.layer in sound_only:
+            # 音だけのレイヤーの名前を、番号の間を埋めた空の映像トラックへ付けない 何も置かない
+            # レイヤーは、その番号のトラックへ今までどおり写す（黙って落とさない）
+            track = None
+        if track is None:
+            if setting.layer in sound_only:
+                for wanted, what in ((setting.locked, "ロック"), (bool(setting.name), "名前")):
+                    if wanted:
+                        log.note_missing(
+                            f"AviUtl2 のレイヤーの{what}（音声トラックは分け合うので写さない）"
+                        )
+            continue
+        if track.id in existing:
+            # 本人のトラックの状態は変えない 写さなかった物は 1 つずつ数える（PR #590 の
+            # Sourcery の指摘 名前とロックも黙って落とさない）
+            for wanted, what in (
+                (setting.hidden, "非表示"),
+                (setting.locked, "ロック"),
+                (bool(setting.name), "名前"),
+            ):
+                if wanted:
+                    log.note_missing(
+                        f"AviUtl2 のレイヤーの{what}（今あるトラックへ置いたので写さない）"
+                    )
+            continue
+        if setting.name:
+            commands.append(RenameTrack(track.id, setting.name))
+        if setting.hidden or setting.locked:
+            commands.append(
+                SetTrackState(
+                    track.id,
+                    muted=True if setting.hidden else None,
+                    locked=True if setting.locked else None,
+                )
+            )
 
 
 def _heard(item: MappedObject) -> bool:
@@ -761,7 +963,7 @@ def map_object(
         script = _script_values(found, content, obj.relative_points(), log) if found else None
         if script is not None:
             effects.append(script)
-    scene_name = content.params.get("name", "").strip()
+    scene_name = _scene_change_name(content)
     if kind == _SCENE_CHANGE and scene_name and scene_name not in _BUILT_IN_SCENE_CHANGES:
         # 切り替えを描くスクリプトは場面切り替えの効果の列に積む 描く側は種類（.scn）で
         # 見分け、前の場面へ掛ける効果とは別に走らせる 見つからない物は :func:`_scene_change`
@@ -783,6 +985,9 @@ def map_object(
     #: グラデーション 1 つだけ（#312） 読めないフィルタ・オブジェクト分割・写した塗りの
     #: 後ろの物は、前の物が変えた絵に掛かるので写さない
     at_head = True
+    #: 音として鳴らすときに掛けるエフェクト 音声付きの 動画ファイル の 映像再生 の音量と左右
+    heard_effects: list[Effect] = []
+    with_sound = _with_sound(content)
 
     for entry in stacked:
         if entry.name == _SPLIT:
@@ -799,6 +1004,8 @@ def map_object(
                 convert=lambda value: 1.0 - value / 100.0,
             )
             blend = _blend_of(entry, log)
+            if entry.name == _PLAYBACK_DRAW and with_sound:
+                heard_effects.extend(_playback_sound(entry, points, log))
             continue
 
         effect = _filter(entry, points, log)
@@ -875,7 +1082,40 @@ def map_object(
         media_path=media_path,
         kind=kind,
         has_span=obj.span_given,
+        with_sound=with_sound,
+        audio_effects=tuple(heard_effects),
+        scene_number=content.integer(_SCENE, 0) if kind == _SCENE else None,
     )
+
+
+def _with_sound(content: ExoEntry) -> bool:
+    """動画ファイル が自分の音も鳴らすか（AviUtl2 の ``音声付き=1``）
+
+    AviUtl2 は 動画ファイル を ``音声付き=1`` にすると、別の 音声ファイル を置かずに動画の
+    音を鳴らす 本人の .aup2 22 本では 104 本の動画ファイルがどれも音声付きで、同じ動画を指す
+    音声ファイル は無かった 持たせないと、録画を並べた作品の音が全部消える
+    AviUtl1 の .exo は同じ動画の音を 音声ファイル として別に書くので、この項目は無く偽のまま
+    """
+    if content.name != "動画ファイル":
+        return False
+    return content.params.get("音声付き", "0").strip() not in ("", "0")
+
+
+def _playback_sound(
+    entry: ExoEntry, points: tuple[int, ...], log: CompatibilityReport
+) -> list[Effect]:
+    """映像再生 の 音量 と 左右 を、音のクリップの音量の欄へ
+
+    項目は 音声再生 と同じ名前と単位なので、同じ写し方（``audio_volume``）を通す 欄として
+    最初から持つ物なので固定の印を付ける（:data:`_SOUND_PLACEMENT` と同じ扱い）
+    """
+    sound = ExoEntry(
+        name="音声再生",
+        params={key: entry.params[key] for key in ("音量", "左右") if key in entry.params},
+        generation=entry.generation,
+    )
+    effect = _filter(sound, points, log)
+    return [] if effect is None else [replace(effect, fixed=True)]
 
 
 def _split_grid(
@@ -1231,14 +1471,9 @@ def _spec_value(
 def _note_sound_choice(entry: ExoEntry, log: CompatibilityReport) -> None:
     """素材オブジェクトの、まだ写していない音と道の選び方を数えて残す
 
-    AviUtl2 の 動画ファイル は ``音声付き=1`` で自分の音も鳴らせる こちらは動画ファイルに
-    音を持たせない（同じ動画の音は 音声ファイル として別に書かれる前提 実物の配布物
-    270 本には音声付きの動画ファイルが無かった） 黙って落とすと、音声付きで作った
-    エイリアスの音が消えても互換性レポートに出ない
+    AviUtl2 の 動画ファイル の ``音声付き`` は :func:`_with_sound` が読む（#460）
     ``トラック`` は素材の中のどの道を読むか 0（1 本目）以外は選び直していない
     """
-    if entry.name == "動画ファイル" and entry.params.get("音声付き", "0").strip() not in ("", "0"):
-        log.note_missing("AviUtl の動画ファイルの音声付き")
     if entry.params.get("トラック", "0").strip() not in ("", "0"):
         log.note_missing(f"AviUtl の{entry.name}のトラックの選択")
 
@@ -1266,6 +1501,11 @@ def _content(
     if entry.name == "音声波形表示":
         path = _media_file(entry)
         return _waveform(entry, path, points, log), path, "shape"
+    if entry.name == _SCENE:
+        # 映すシーンは置く側が結ぶ（:func:`map_exo` の ``scenes``） 結べなければそこで数える
+        if entry.params.get("ループ再生", "0").strip() not in ("", "0"):
+            log.note_missing("AviUtl2 のシーンのループ再生")
+        return None, "", _SCENE
     if entry.name in _MEDIA_NAMES:
         _note_sound_choice(entry, log)
         return None, _media_file(entry), entry.name
@@ -1273,8 +1513,8 @@ def _content(
         # 手元にあるスクリプトは、右クリックの〔追加〕と同じ形（空のテキスト）で置く
         # スクリプトは :func:`map_object` が最初のエフェクトとして積む
         return empty_object(), "", entry.name
-    if entry.name == _SCENE_CHANGE:
-        return _scene_change(entry, log), "", entry.name
+    if entry.name == _SCENE_CHANGE or _is_scene_change_item(entry.name):
+        return _scene_change(entry, log), "", _SCENE_CHANGE
     if entry.name == "フレームバッファ":
         # それまでに重ねた画面を素材にする（YMM4 の FrameBufferItem と同じ写し先）
         # AviUtl2 に下のレイヤーの白い四角を拡大率 50 で写させると、元の四角の上に半分の
@@ -1322,7 +1562,7 @@ def _scene_change(entry: ExoEntry, log: CompatibilityReport) -> GeneratedSource:
     名前の無い物は組み込みを ``type`` の番号で指していると思われるが、番号と種類の対応は
     確かめていないので番号のまま数える 前後の場面の取り方も実物の AviUtl で測っていない
     """
-    name = entry.params.get("name", "").strip()
+    name = _scene_change_name(entry)
     if entry.params.get("反転", "0").strip() not in ("", "0"):
         # 前後を入れ替えるのか進み方を逆にするのかを確かめていない 配布物 4 本はどれも 0
         log.note_missing("シーンチェンジの反転")
@@ -1340,6 +1580,31 @@ def _scene_change(entry: ExoEntry, log: CompatibilityReport) -> GeneratedSource:
         elif _find_script(name, "scn") is None:
             log.note_missing(f"シーンチェンジ: {name}")
     return TRANSITION.create(style=style)
+
+
+#: AviUtl2 本体のシーンチェンジのスクリプトの名前の終わり 本体の ``script.scn2`` の 10 本は
+#: どれも ``発光(シーンチェンジ)`` のようにこれで終わり、.aup2 には中身の名前としてそのまま
+#: 書かれる（#460 で AviUtl2 に保存させた） 本体の場所はこちらから分からないので、スクリプトが
+#: 見つからなくても名前で見分ける 見分けないと「知らないオブジェクト」として捨てられ、
+#: 場面の切り替わりそのものが無くなる
+_SCENE_CHANGE_SUFFIX = "(シーンチェンジ)"
+
+
+def _is_scene_change_item(name: str) -> bool:
+    """AviUtl2 のシーンチェンジのスクリプトを中身の名前に書いた物か"""
+    return name.endswith(_SCENE_CHANGE_SUFFIX) or _find_script(name, "scn") is not None
+
+
+def _scene_change_name(entry: ExoEntry) -> str:
+    """切り替え方の名前
+
+    AviUtl1 は ``シーンチェンジ`` の ``name`` にスクリプトの名前を書く AviUtl2 は組み込みの
+    切り替え方を ``シーンチェンジ`` の ``種類``（``種類=クロスフェード``）に書き、スクリプトの
+    物は中身の名前そのものにする（どちらも v2.1.6a に保存させて確かめた #460）
+    """
+    if entry.name != _SCENE_CHANGE:
+        return entry.name
+    return entry.value("name", "種類").strip()
 
 
 def _adjust_as_track0(entry: ExoEntry) -> ExoEntry:
@@ -2178,6 +2443,11 @@ def _filter(
     colours = _COLOR_PARAMS.get(entry.name, {})
     choices = _SELECT_PARAMS.get(entry.name, {})
     handled: set[str] = set(_IGNORED.get(entry.name, ())) | set(handled_extra)
+    handled |= {
+        key
+        for key, same in _SAME_CHOICES.get(entry.name, {}).items()
+        if entry.params.get(key, "").strip() in same
+    }
     for source_name, value in entry.params.items():
         target = names.get(source_name)
         if target is not None:
