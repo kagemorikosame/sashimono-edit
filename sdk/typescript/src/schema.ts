@@ -1632,7 +1632,7 @@ export interface paths {
         put?: never;
         /**
          * import_objects
-         * @description AviUtl のオブジェクトのファイル（.exo .exa .exo2 .exa2 .object）を読み込んで置く 互換の〔オブジェクトを読み込む…〕と同じ 元のレイヤーの並びのまま頭から置き、指している素材も登録する 元のレイヤーの所が埋まっていれば、全部を一番手前の新しいトラックへ上下の並びのまま置く 取り消し 1 回で素材ごと戻る
+         * @description AviUtl のオブジェクトのファイル（.exo .exa .exo2 .exa2 .object）と AviUtl2 のプロジェクト（.aup2）を読み込んで置く 互換の〔オブジェクトを読み込む…〕と同じ .aup2 はルートのシーンをメインへ置き、ほかのシーンはシーンとして足す 元のレイヤーの並びのまま頭から置き、指している素材も登録する 元のレイヤーの所が埋まっていれば、全部を一番手前の新しいトラックへ上下の並びのまま置く 取り消し 1 回で素材ごと戻る
          */
         post: operations["import_objects"];
         delete?: never;

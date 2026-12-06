@@ -64,6 +64,10 @@ class MappedObject:
     #: 音の道だけを数えた順番で持つ 素材の中の番号（映像も含めて数える）は素材を読む
     #: まで分からないので、置く側が素材と結んだときに直す
     audio_track: int = 0
+    #: AviUtl2 の ``シーン`` オブジェクトが映すシーンの番号（.aup2 の ``[scene.N]`` の N）
+    #: 番号をこちらのシーンへ結ぶのは置く側（:func:`~sashimono.compat.aviutl.mapping.map_exo`）
+    #: 写す段ではプロジェクトのどのシーンになるかが分からない
+    scene_number: int | None = None
 
     @property
     def has_picture(self) -> bool:
