@@ -12,7 +12,7 @@ import pytest
 
 from sashimono.compat.aviutl.exo import parse_exo
 from sashimono.compat.aviutl.mapping import _spec_value, map_object
-from sashimono.compat.aviutl.motion import Motion, animated_value, parse_motion
+from sashimono.compat.aviutl.motion import Motion, animated_value, parse_motion, retimed_line
 from sashimono.compat.aviutl.report import CompatibilityReport
 from sashimono.compat.mapped import MappedObject
 from sashimono.core.model import AnimatedValue, Interpolation
@@ -225,6 +225,31 @@ class TestMeasuredScriptMoves:
         params, report = _transform("X=10,100,300,反復移動,0|15", frame="0,20,59")
         assert _animated(params["pos_x"]) == AnimatedValue(10.0)
         assert any("中間点つき" in line for line in report.lines())
+
+    def test_a_tiny_period_is_recorded_without_filling_memory(self) -> None:
+        # 周期がごく短いと折り返し点が数千万になり、読み込みがメモリを使い切って止まる
+        # （PR #590 の CodeRabbit の指摘） 写さずに数えて先頭の値で止める
+        params, report = _transform("X=-300,300,反復移動,0|0.000001")
+        assert _animated(params["pos_x"]) == AnimatedValue(-300.0)
+        assert any("細かすぎる" in line for line in report.lines())
+
+    def test_a_long_move_keeps_moving_to_the_end(self) -> None:
+        # 長い物は区切りの点だけを打つ 周期の途中で終わる最後の区間に点が無いと、最後の
+        # 区切りの値で止まって残りが動かない（PR #590 の CodeRabbit の指摘）
+        params, _ = _transform("X=-300,300,反復移動,0|3000", frame="0,4000")
+        moving = _animated(params["pos_x"])
+        # 3000 フレームで 300 に着き、3999 フレームは戻る途中（余弦で 150 ほど）
+        assert float(moving.at(3000)) == pytest.approx(300.0)
+        assert float(moving.at(3999)) == pytest.approx(150.0, abs=5.0)
+
+    def test_retiming_keeps_the_period_and_the_speed_in_seconds(self) -> None:
+        # 30fps のシーンを 60fps の作品へ置くと、15 フレームの周期は 30 フレーム、
+        # 1 フレームに 300 の移動量は 150 になる そのままだと往復と進む速さが 2 倍になる
+        assert retimed_line("-300,300,反復移動,0|15", 2.0) == "-300,300,反復移動,0|30"
+        assert retimed_line("-300,300,ランダム移動,0", 2.0) == "-300,300,ランダム移動,0|30"
+        assert retimed_line("-300,300,移動量指定,0", 2.0) == "-300,150,移動量指定,0"
+        # ほかの行は区間の換算だけで合う
+        assert retimed_line("0,300,直線移動,0", 2.0) == "0,300,直線移動,0"
 
 
 class TestTheObjectSpan:

@@ -36,6 +36,7 @@ from sashimono.compat.aviutl.catalog import KIND_LABELS
 from sashimono.compat.aviutl.custom_object import custom_object_script
 from sashimono.compat.aviutl.exo import ExoFile, ExoObject, load_exo
 from sashimono.compat.aviutl.mapping import map_exo, media_paths
+from sashimono.compat.aviutl.motion import retimed_line
 from sashimono.compat.aviutl.report import CompatibilityReport, global_report
 from sashimono.compat.catalog import MediaPlan, Probe, gather_media, place
 
@@ -542,7 +543,14 @@ def _retimed(scene: Aup2Scene, rate: FrameRate, log: CompatibilityReport) -> Aup
             log.note_missing(
                 "AviUtl2 の中間点がレートの換算で入りきらない（動きを先頭の値で止める）"
             )
-        return replace(obj, start=start, end=end, points=points)
+        entries = tuple(
+            replace(
+                entry,
+                params={key: retimed_line(raw, float(ratio)) for key, raw in entry.params.items()},
+            )
+            for entry in obj.entries
+        )
+        return replace(obj, start=start, end=end, points=points, entries=entries)
 
     kept = tuple(item for item in (moved(obj) for obj in scene.objects) if item is not None)
     return replace(scene, objects=kept)

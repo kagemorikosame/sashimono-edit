@@ -92,6 +92,12 @@ _SCRIPT_PERIOD = 15.0
 #: （余弦の形と 3 次ベジェのイージングの差は振れ幅の 2% ほど 近似として記録する）
 _BAKE_LIMIT = 3600
 
+#: 折り返し点の数の上限 60fps で 15 フレームごとなら 7 時間ほど これを越える細かさは写さずに数える
+_TURN_LIMIT = 100_000
+
+#: 長い物の、周期の途中で終わる最後の区間に打つ点の数
+_TAIL_SAMPLES = 32
+
 #: 時間制御の曲線を持つもの 値の並びは読めるが、時間の伸縮は写せない
 _TIME_CONTROLLED = frozenset({"直線移動(時間制御)", "補間移動(時間制御)"})
 
@@ -309,13 +315,19 @@ def _scripted(
     if period is None or period <= 0:
         log.note_missing(f"AviUtl の移動方法の設定値: {motion.method} {motion.extra}")
         return None
+    count = length / period
+    if not math.isfinite(count) or count > _TURN_LIMIT:
+        # 周期がごく短いと折り返し点が何千万にもなり、読み込みがメモリを使い切って止まる
+        # （PR #590 の CodeRabbit の指摘 ``|0.000001`` の 60 フレームで約 5900 万個）
+        log.note_missing(f"AviUtl の移動方法の設定値が細かすぎる: {motion.method} {motion.extra}")
+        return None
     if motion.method == "反復移動":
-        turns = [start + (stop - start) * (k % 2) for k in range(int(length / period) + 2)]
+        turns = [start + (stop - start) * (k % 2) for k in range(int(count) + 2)]
     else:
         # 種は書かれた値から決める 同じ行は何度読んでも同じ動きになる
         chooser = random.Random(zlib.crc32(f"{label}|{motion.values}|{period}".encode()))
         low, high = min(start, stop), max(start, stop)
-        turns = [chooser.uniform(low, high) for _ in range(int(length / period) + 2)]
+        turns = [chooser.uniform(low, high) for _ in range(int(count) + 2)]
 
     def at(frame: float) -> float:
         step = int(frame // period)
@@ -323,11 +335,57 @@ def _scripted(
         weight = (1.0 - math.cos(math.pi * part)) / 2.0
         return turns[step] + (turns[step + 1] - turns[step]) * weight
 
-    if length > _BAKE_LIMIT:
-        log.note_missing(f"AviUtl の{motion.method}（長いのでイージングで代用した近似）")
-        steps = [round(k * period) for k in range(int(length / period) + 1)]
-        return [(frame, at(frame), Interpolation.EASE_IN_OUT) for frame in dict.fromkeys(steps)]
-    return [(frame, at(frame), Interpolation.LINEAR) for frame in range(length + 1)]
+    if length <= _BAKE_LIMIT:
+        return [(frame, at(frame), Interpolation.LINEAR) for frame in range(length + 1)]
+    log.note_missing(f"AviUtl の{motion.method}（長いのでイージングで代用した近似）")
+    steps = list(dict.fromkeys(round(k * period) for k in range(int(count) + 1)))
+    keys = [(frame, at(frame), Interpolation.EASE_IN_OUT) for frame in steps]
+    if steps[-1] < length:
+        # 周期の途中で終わる最後の区間 区切りの点だけだと最後の点の値で止まり、残りが
+        # 動かない（PR #590 の CodeRabbit の指摘） 余弦の途中の形なので点を打って直線で結ぶ
+        last = steps[-1]
+        keys[-1] = (last, keys[-1][1], Interpolation.LINEAR)
+        samples = min(length - last, _TAIL_SAMPLES)
+        tail = dict.fromkeys(
+            last + round((length - last) * k / samples) for k in range(1, samples + 1)
+        )
+        keys.extend((frame, at(frame), Interpolation.LINEAR) for frame in tail)
+    return keys
+
+
+def retimed_line(raw: str, ratio: float) -> str:
+    """フレームの数で効くスクリプトの移動方法の行を、レートを ``ratio`` 倍に数え直した行へ
+
+    反復移動とランダム移動の設定値と、移動量指定の 1 フレームの移動量は、AviUtl2 でそのシーンの
+    フレームで効く（30fps のシーンの ``|15`` は 0.5 秒） 作品のレートへ置き直すシーンでそのまま
+    読むと、往復の速さと進む速さが変わる（PR #590 の CodeRabbit の指摘） ほかの行は区間の換算で
+    合うので、そのまま返す
+    """
+    motion = parse_motion(raw)
+    if motion is None or motion.method not in _SCRIPTED or len(motion.values) != 2:
+        return raw
+    values = list(motion.values)
+    extra = motion.extra
+    if motion.method == "移動量指定":
+        values[1] = values[1] / ratio
+    else:
+        period = _script_setting(extra, _SCRIPT_PERIOD)
+        if period is None:
+            return raw
+        rest = extra.split(",", 1)[1:] if extra.strip() else []
+        extra = ",".join([_plain(period * ratio), *rest])
+    text = ",".join(_plain(value) for value in values)
+    return (
+        f"{text},{motion.method},{motion.flags}|{extra}"
+        if extra
+        else (f"{text},{motion.method},{motion.flags}")
+    )
+
+
+def _plain(value: float) -> str:
+    """行の正規表現が読める形の数 指数の付く書き方（``1e-07``）は読めない"""
+    text = f"{value:.6f}".rstrip("0").rstrip(".")
+    return "0" if text in ("", "-0") else text
 
 
 def _script_setting(extra: str, default: float) -> float | None:

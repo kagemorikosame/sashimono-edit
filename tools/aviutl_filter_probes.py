@@ -1074,11 +1074,21 @@ def command_measure(work: Path) -> int:
         for case in cases
         if str(case["name"]).startswith(TRACKED_PROBES)
     }
-    wanted = set(frames.values()) | {frame for span in tracked.values() for frame in span}
-    references = aviutl_compare.reference_frames(work, wanted)
+    references = aviutl_compare.reference_frames(work, set(frames.values()))
     if references is None:
         print(f"{work / aviutl_compare.PNG_FOLDER} に書き出しがありません 先に書き出してください")
         return 1
+    # 追う見本の絵は見本ごとに読んで数へ直し、すぐ手放す まとめて持つと 1920x1080 の絵が
+    # 1000 枚を越え、8GB 近く使う（PR #590 の CodeRabbit の指摘） 欠けたフレームも描く前に分かる
+    tracks: dict[str, list[object]] = {}
+    for name, span in tracked.items():
+        loaded = aviutl_compare.reference_frames(work, set(span)) or {}
+        missing = sorted(set(span) - set(loaded))
+        if missing:
+            print(f"{name}: 書き出しにフレーム {missing[0]} がありません（欠け {len(missing)} 枚）")
+            return 1
+        tracks[name] = [trace(np.asarray(loaded[moment])[..., :3]) for moment in span]
+        del loaded
     settings = ProjectSettings(
         width=aviutl_compare.WIDTH,
         height=aviutl_compare.HEIGHT,
@@ -1117,13 +1127,10 @@ def command_measure(work: Path) -> int:
                 "diff": round(float(np.abs(theirs.astype(int) - ours.astype(int)).mean()), 3),
             }
             if name in tracked:
-                path_a: list[object] = []
-                path_s: list[object] = []
-                for moment in tracked[name]:
-                    path_a.append(trace(np.asarray(references[moment])[..., :3]))
-                    path_s.append(trace(np.asarray(renderer.render(moment))[..., :3]))
-                row["track_aviutl"] = path_a
-                row["track_sashimono"] = path_s
+                row["track_aviutl"] = tracks[name]
+                row["track_sashimono"] = [
+                    trace(np.asarray(renderer.render(moment))[..., :3]) for moment in tracked[name]
+                ]
             rows.append(row)
             print(name)
             print(f"  AviUtl2   {row['aviutl']}")
