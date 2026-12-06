@@ -282,3 +282,21 @@ def test_a_refused_insert_does_not_select_something_else(
 
     window.add_text()
     assert window.selected_clip is None
+
+
+def test_an_aup2_is_read_from_the_same_entrance(
+    window: MainWindow, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # AviUtl2 のプロジェクトも〔オブジェクトを読み込む…〕から読む（#460） .exo の読み手で
+    # 読むと、0 始まりのレイヤーが 1 つずれ、ほかのシーンの物までメインへ並ぶ
+    source = _write_exo(
+        tmp_path / "作品.aup2",
+        "[project]\nversion=2010601\n[scene.0]\nscene=0\nname=Root\nvideo.rate=30\n"
+        "video.scale=1\n[0]\nlayer=0\nframe=0,29\n[0.0]\neffect.name=テキスト\n"
+        "テキスト=見出し\n[0.1]\neffect.name=標準描画\n",
+    )
+    _chosen_file(monkeypatch, source)
+    window.import_exo()
+    clips = [clip for track in window.document.project.timeline.tracks for clip in track.clips]
+    assert len(clips) == 1
+    assert "作品.aup2 から 1 個を読み込んだ" in window.statusBar().currentMessage()

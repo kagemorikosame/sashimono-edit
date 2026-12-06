@@ -64,6 +64,8 @@ from sashimono.compat.catalog import place  # noqa: E402
 from sashimono.compat.mapped import MappedObject  # noqa: E402
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from sashimono.core.model import MediaItem, Project, ProjectSettings
 
 WIDTH, HEIGHT, FPS = 1920, 1080, 60
@@ -625,21 +627,26 @@ def _save_png(image: np.ndarray, target: Path) -> bool:
 
 
 def _video_frames(video: Path, wanted: set[int]) -> dict[int, np.ndarray]:
+    return dict(_each_video_frame(video, wanted))
+
+
+def _each_video_frame(video: Path, wanted: set[int]) -> Iterator[tuple[int, np.ndarray]]:
+    """動画の欲しいフレームを、頭から 1 回だけ復号して順に渡す"""
     import av
 
-    found: dict[int, np.ndarray] = {}
+    left = set(wanted)
     with av.open(str(video)) as container:
         stream = container.streams.video[0]
         rate = float(stream.average_rate or FPS)
         for frame in container.decode(stream):
+            if not left:
+                break
             if frame.pts is None or frame.time_base is None:
                 continue
             index = round(float(frame.pts * frame.time_base) * rate)
-            if index in wanted:
-                found[index] = frame.to_ndarray(format="rgb24")
-            if len(found) == len(wanted):
-                break
-    return found
+            if index in left:
+                left.discard(index)
+                yield index, frame.to_ndarray(format="rgb24")
 
 
 #: 連番の PNG を置くフォルダの名前（作業フォルダの中） ``tools/aviutl2_export.py`` の出力先
@@ -655,9 +662,12 @@ def png_frames(folder: Path, wanted: set[int]) -> dict[int, np.ndarray]:
     透明色ありで書き出すと、何も無い所は透明になる 黒の上に重ねないと、同じ絵でも
     Sashimono 側（黒の背景）との差が出てしまう
     """
+    return dict(_each_png_frame(folder, wanted))
+
+
+def _each_png_frame(folder: Path, wanted: set[int]) -> Iterator[tuple[int, np.ndarray]]:
     from PySide6.QtGui import QImage
 
-    found: dict[int, np.ndarray] = {}
     for path in folder.iterdir():
         match = _PNG_NUMBER.search(path.name)
         if match is None or int(match.group(1)) not in wanted:
@@ -667,18 +677,27 @@ def png_frames(folder: Path, wanted: set[int]) -> dict[int, np.ndarray]:
             continue
         rgba = np.frombuffer(image.constBits(), np.uint8).reshape(image.height(), image.width(), 4)
         alpha = rgba[..., 3:4].astype(np.float32) / 255.0
-        found[int(match.group(1))] = np.rint(rgba[..., :3] * alpha).astype(np.uint8)
-    return found
+        yield int(match.group(1)), np.rint(rgba[..., :3] * alpha).astype(np.uint8)
 
 
 def reference_frames(work: Path, wanted: set[int]) -> dict[int, np.ndarray] | None:
     """AviUtl2 の絵 連番の PNG があればそれを、無ければ動画を読む どちらも無ければ ``None``"""
+    found = each_reference_frame(work, wanted)
+    return None if found is None else dict(found)
+
+
+def each_reference_frame(work: Path, wanted: set[int]) -> Iterator[tuple[int, np.ndarray]] | None:
+    """:func:`reference_frames` と同じ絵を、まとめて持たずに 1 枚ずつ渡す 無ければ ``None``
+
+    たくさんのフレームを数へ直すときに使う 動画は頭から 1 回だけ復号する 呼ぶたびに読み直すと、
+    後ろのフレームほど前の区間を何度も復号する（PR #590 の CodeRabbit の指摘）
+    """
     folder = work / PNG_FOLDER
     if folder.is_dir() and any(folder.glob("*.png")):
-        return png_frames(folder, wanted)
+        return _each_png_frame(folder, wanted)
     video = work / "aviutl.mp4"
     if video.exists():
-        return _video_frames(video, wanted)
+        return _each_video_frame(video, wanted)
     return None
 
 
