@@ -608,6 +608,231 @@ def probes_fourth(folder: Path) -> tuple[Probe, ...]:
     return tuple(found)
 
 
+#: 5 回目（#460）で時間を追って測る見本の名前の頭 1 フレームずつ外形の真ん中と面積を読む
+TRACKED_PROBES = ("f5mv", "f5an")
+#: 5 回目の時間で変わる見本の長さ
+FIFTH_LENGTH = 60
+
+
+def _with(block: list[str], **changes: str) -> list[str]:
+    """AviUtl2 が書いた既定の並びのまま、項目を差し替えた写し"""
+    out = list(block)
+    for key, value in changes.items():
+        for index, line in enumerate(out):
+            if line.split("=", 1)[0] == key:
+                out[index] = f"{key}={value}"
+                break
+        else:
+            out.append(f"{key}={value}")
+    return out
+
+
+#: AviUtl2 v2.1.6a に名前だけ書いて保存させたときの既定の並び（#460 の全部入りの .aup2 から写した）
+FIFTH_DEFAULTS: dict[str, list[str]] = {
+    "色調補正": filter_block(
+        "色調補正",
+        明るさ="100.00",
+        コントラスト="100.00",
+        ガンマ="0.00",
+        色相="0.00",
+        輝度="100.00",
+        彩度="100.00",
+        飽和する="1",
+        色空間="YUV",
+    ),
+    "マスク": filter_block(
+        "マスク",
+        X="0.0",
+        Y="0.0",
+        Group="1",
+        回転="0.00",
+        サイズ="100",
+        縦横比="0.00",
+        ぼかし="0",
+        マスクの種類="円",
+        シーンの長さを合わせる="0",
+        マスクの反転="0",
+        元のサイズに合わせる="0",
+    ),
+    "レンズブラー": filter_block(
+        "レンズブラー", 範囲="5", 光の強さ="32.0", 形状="円", サイズ固定="0"
+    ),
+    "モーションブラー": filter_block("モーションブラー", 間隔="1.00", 分解能="10", 残像="0"),
+    "グロー": filter_block(
+        "グロー",
+        強さ="40.00",
+        拡散="50",
+        角度="25.00",
+        しきい値="80.0",
+        比率="100.0",
+        ぼかし="1",
+        形状="クロス(4本)",
+        光色="",
+        光成分のみ="0",
+        サイズ固定="0",
+    ),
+    "発光": filter_block(
+        "発光", 強さ="100.0", 拡散="250", しきい値="80.0", 拡散速度="0", 光色="", サイズ固定="0"
+    ),
+    "色ずれ": filter_block("色ずれ", ずれ幅="5.0", 角度="90.00", 強さ="100", 色ずれの種類="赤緑A"),
+    "カラーキー": filter_block(
+        "カラーキー", 輝度範囲="400", 色差範囲="400", 境界補正="1", 基準色="c86432"
+    ),
+    "エッジ抽出": filter_block(
+        "エッジ抽出",
+        強さ="100.0",
+        しきい値="0.00",
+        色="ffffff",
+        輝度エッジを抽出="1",
+        透明度エッジを抽出="0",
+    ),
+    "極座標変換": filter_block(
+        "極座標変換", 中心幅="0", 拡大率="100.00", 回転="0.00", 渦巻="0.000"
+    ),
+    "ノイズ": filter_block(
+        "ノイズ",
+        強さ="100.0",
+        速度X="0.0",
+        速度Y="0.0",
+        変化速度="0.0",
+        周期X="1.00",
+        周期Y="1.00",
+        しきい値="0.0",
+        シード="0",
+        合成モード="アルファ値と乗算",
+        ノイズの種類="Type1",
+    ),
+    "振動": filter_block(
+        "振動", X="10", Y="10", Z="0", 周期="1", ランダムに強さを変える="1", 複雑に振動="0"
+    ),
+    "震える": filter_block("震える", 振幅="5.0", 角度="10.0", 間隔="0.0"),
+    "砕け散る": filter_block(
+        "砕け散る",
+        開始時間="0.00",
+        再生速度="1.00",
+        中心X="0.0",
+        中心Y="0.0",
+        中心Z="0.0",
+        破片サイズ="50.0",
+        速度="100.0",
+        重力="100.0",
+        時間差="100.0",
+        距離影響="100.0",
+        ランダム回転="100.0",
+        ランダム方向="100.0",
+    ),
+    "点滅": filter_block("点滅", 速さ="1.00", 点滅割合="50.0", 点灯速度="100.0", 消灯速度="75.0"),
+    "リール回転": filter_block("リール回転", 回転数="1", ブラー="100.0", 横回転="0"),
+    "粒子化": filter_block(
+        "粒子化",
+        開始時間="0.00",
+        再生速度="1.00",
+        起点X="0.0",
+        起点Y="0.0",
+        速度="20.0",
+        角度="0.0",
+        粒子速度="1.00",
+        拡大速度="1.00",
+        ゆらぎ="100",
+        ゆがみ="100",
+        ぼかし="10",
+    ),
+}
+
+#: 移動方法の見本 白い四角 60 の X を -300 から 300 へ（3 つの値は中間点つき）
+FIFTH_MOVEMENTS: tuple[tuple[str, str, str], ...] = (
+    ("f5mv01_linear", "-300.00,300.00,直線移動,0", "0,59"),
+    ("f5mv02_hokan2", "-300.00,300.00,補間移動,0", "0,59"),
+    ("f5mv03_hokan3", "-300.00,300.00,-300.00,補間移動,0", "0,20,59"),
+    ("f5mv04_linear3", "-300.00,300.00,-300.00,直線移動,0", "0,20,59"),
+    ("f5mv05_random", "-300.00,300.00,ランダム移動,0", "0,59"),
+    ("f5mv06_repeat", "-300.00,300.00,反復移動,0", "0,59"),
+    ("f5mv07_rotate", "-300.00,300.00,回転,0", "0,59"),
+    ("f5mv08_amount", "-300.00,300.00,移動量指定,0", "0,59"),
+    ("f5mv09_line_rot", "-300.00,300.00,直線移動(回転),0", "0,59"),
+    ("f5mv10_line_time", "-300.00,300.00,直線移動(時間制御),0", "0,59"),
+    ("f5mv11_hokan_rot", "-300.00,300.00,補間移動(回転),0", "0,59"),
+    ("f5mv12_hokan_time", "-300.00,300.00,補間移動(時間制御),0", "0,59"),
+)
+
+
+def probes_fifth(folder: Path) -> tuple[Probe, ...]:
+    """5 回目（#460） 写したフィルタの既定の項目と、移動方法
+
+    項目はどれも AviUtl2 が名前だけの効果を保存したときに埋める既定の値（全部入りの .aup2）
+    既定のまま Sashimono と絵が合うかと、値を変えたときに AviUtl2 で何が変わるかを並べる
+    """
+    patches = (folder / "patches.png").resolve()
+    dots = (folder / "dots.png").resolve()
+    dot = (folder / "dot.png").resolve()
+    d = FIFTH_DEFAULTS
+    white = square(300)
+    found: list[Probe] = []
+
+    def add(name: str, subject: list[str], block: list[str], length: int = LENGTH) -> None:
+        found.append(Probe(name, single(subject, block, draw()), length))
+
+    add("f5cc01_default", image(patches), d["色調補正"])
+    add("f5cc02_bright_sat", image(patches), _with(d["色調補正"], 明るさ="180.00"))
+    add("f5cc03_bright_nosat", image(patches), _with(d["色調補正"], 明るさ="180.00", 飽和する="0"))
+    add("f5cc04_chroma_yuv", image(patches), _with(d["色調補正"], 彩度="50.00"))
+    add("f5cc05_chroma_rgb", image(patches), _with(d["色調補正"], 彩度="50.00", 色空間="RGB"))
+    add("f5mk01_default", white, d["マスク"])
+    add("f5mk02_size200", white, _with(d["マスク"], サイズ="200"))
+    add("f5lb01_default", image(dot), _with(d["レンズブラー"], 範囲="20"))
+    moving = draw()
+    moving[1] = "X=-400.00,400.00,直線移動,0"
+    found.append(
+        Probe("f5mb01_default", single(square(100), d["モーションブラー"], moving), FIFTH_LENGTH)
+    )
+    found.append(
+        Probe(
+            "f5mb02_interval3",
+            single(square(100), _with(d["モーションブラー"], 間隔="3.00"), moving),
+            FIFTH_LENGTH,
+        )
+    )
+    add("f5gl01_default", image(dots), d["グロー"])
+    add("f5gl02_ratio50", image(dots), _with(d["グロー"], 比率="50.0"))
+    add("f5gl03_angle0", image(dots), _with(d["グロー"], 角度="0.00"))
+    add("f5gl04_blur10", image(dots), _with(d["グロー"], ぼかし="10"))
+    add("f5hk01_default", image(dots), d["発光"])
+    add("f5hk02_spread50", image(dots), _with(d["発光"], 拡散="50"))
+    add("f5cs01_default", white, d["色ずれ"])
+    add("f5ck01_default", image(patches), d["カラーキー"])
+    add("f5ck02_luma0", image(patches), _with(d["カラーキー"], 輝度範囲="0"))
+    add("f5ed01_default", white, d["エッジ抽出"])
+    add("f5ed02_noluma", white, _with(d["エッジ抽出"], 輝度エッジを抽出="0"))
+    add("f5ed03_alpha", white, _with(d["エッジ抽出"], 輝度エッジを抽出="0", 透明度エッジを抽出="1"))
+    add("f5pc01_default", image(patches), d["極座標変換"])
+    add("f5pc02_zoom200", image(patches), _with(d["極座標変換"], 拡大率="200.00"))
+    add("f5nz01_default", white, d["ノイズ"])
+    add("f5nz02_period3", white, _with(d["ノイズ"], 周期X="3.00", 周期Y="3.00"))
+    for key, name in (
+        ("振動", "f5an01_shake"),
+        ("震える", "f5an02_tremble"),
+        ("砕け散る", "f5an03_crash"),
+        ("点滅", "f5an04_blink"),
+        ("リール回転", "f5an05_reel"),
+        ("粒子化", "f5an06_particles"),
+    ):
+        add(name, square(100), d[key], FIFTH_LENGTH)
+    add(
+        "f5an07_blink_fast",
+        square(100),
+        _with(d["点滅"], 点灯速度="0.0", 消灯速度="0.0"),
+        FIFTH_LENGTH,
+    )
+    add("f5an08_reel_noblur", square(100), _with(d["リール回転"], ブラー="0.0"), FIFTH_LENGTH)
+    for name, values, frames in FIFTH_MOVEMENTS:
+        moved = draw()
+        moved[1] = f"X={values}"
+        found.append(
+            Probe(name, ([[HEADER, f"#frames={frames}"], square(60), moved],), FIFTH_LENGTH)
+        )
+    return tuple(found)
+
+
 def greys_png(levels: tuple[int, ...] = (0, 32, 64, 128, 192, 224, 255), size: int = 60) -> bytes:
     """一様な灰の升を横に並べた絵 レンズブラーで升の真ん中が変わらなければ一様な所は保たれる"""
     row = b"".join(bytes((value, value, value)) * size for value in levels)
@@ -697,11 +922,20 @@ def write_project(work: Path, chosen: tuple[Probe, ...]) -> dict[str, object]:
                 continue
             out.append(f"[{number}]")
             out.append(f"layer={layer}")
-            out.append(f"frame={cursor},{end}")
             body = list(blocks)
+            header: list[str] = []
             if body[0] and body[0][0] == HEADER:
-                out.extend(body[0][1:])
+                header = list(body[0][1:])
                 body = body[1:]
+            frames = next((line for line in header if line.startswith("#frames=")), None)
+            if frames is not None:
+                # 中間点つき 見本の中の相対のフレームを、並べた位置へずらして書く
+                header.remove(frames)
+                points = [cursor + int(part) for part in frames.removeprefix("#frames=").split(",")]
+                out.append("frame=" + ",".join(str(point) for point in points))
+            else:
+                out.append(f"frame={cursor},{end}")
+            out.extend(header)
             for index, block in enumerate(body):
                 out.append(f"[{number}.{index}]")
                 out.extend(block)
@@ -738,9 +972,10 @@ def command_build(
     *,
     third: bool = False,
     fourth: bool = False,
+    fifth: bool = False,
     crashing: bool = False,
 ) -> int:
-    if third and fourth:
+    if sum((third, fourth, fifth)) > 1:
         # 片方だけを黙って選ぶと、頼んだ見本の一部が無いプロジェクトを出して正常に終わる
         raise ValueError("--third と --fourth は同時に選べない")
     folder = work / "probes"
@@ -751,7 +986,9 @@ def command_build(
     (folder / "greys.png").write_bytes(greys_png())
     (folder / "dot.png").write_bytes(dots_png(200, 200, 200, 6))
     (folder / "grey_dot.png").write_bytes(dots_png(200, 200, 200, 6, value=128))
-    builder = probes_fourth if fourth else probes_third if third else probes
+    builder = (
+        probes_fifth if fifth else probes_fourth if fourth else probes_third if third else probes
+    )
     source = builder(folder)
     picked = chosen(source, only, crashing=crashing)
     if not picked:
@@ -773,9 +1010,13 @@ def command_build(
 
 def object_text(blocks: Blocks, length: int = LENGTH) -> str:
     """1 レイヤーの見本を Sashimono の読み込みへ渡す ``.object`` の形 長さは見本の長さ"""
-    lines = ["[Object]", f"frame=0,{length - 1}"]
+    frames = f"0,{length - 1}"
     if blocks and blocks[0] and blocks[0][0] == HEADER:
+        marked = [line for line in blocks[0][1:] if line.startswith("#frames=")]
+        if marked:
+            frames = marked[0].removeprefix("#frames=")
         blocks = blocks[1:]
+    lines = ["[Object]", f"frame={frames}"]
     for index, block in enumerate(blocks):
         lines.append(f"[Object.{index}]")
         lines.extend(block)
@@ -828,7 +1069,13 @@ def command_measure(work: Path) -> int:
     frames = {
         case["name"]: int(case["start"]) + int(case.get("length", LENGTH)) // 2 for case in cases
     }
-    references = aviutl_compare.reference_frames(work, set(frames.values()))
+    tracked = {
+        str(case["name"]): range(int(case["start"]), int(case["start"]) + int(case["length"]))
+        for case in cases
+        if str(case["name"]).startswith(TRACKED_PROBES)
+    }
+    wanted = set(frames.values()) | {frame for span in tracked.values() for frame in span}
+    references = aviutl_compare.reference_frames(work, wanted)
     if references is None:
         print(f"{work / aviutl_compare.PNG_FOLDER} に書き出しがありません 先に書き出してください")
         return 1
@@ -866,7 +1113,17 @@ def command_measure(work: Path) -> int:
                 "name": name,
                 "aviutl": describe(theirs),
                 "sashimono": describe(ours),
+                # 縮めずに平均した差 既定の値で絵が合うかを見る数
+                "diff": round(float(np.abs(theirs.astype(int) - ours.astype(int)).mean()), 3),
             }
+            if name in tracked:
+                path_a: list[object] = []
+                path_s: list[object] = []
+                for moment in tracked[name]:
+                    path_a.append(trace(np.asarray(references[moment])[..., :3]))
+                    path_s.append(trace(np.asarray(renderer.render(moment))[..., :3]))
+                row["track_aviutl"] = path_a
+                row["track_sashimono"] = path_s
             rows.append(row)
             print(name)
             print(f"  AviUtl2   {row['aviutl']}")
@@ -882,6 +1139,21 @@ def command_measure(work: Path) -> int:
     for line in report.lines():
         print(f"  記録: {line}")
     return 0
+
+
+def trace(image: np.ndarray) -> list[float]:
+    """明るい所の真ん中（X は右が正 Y は上が正 画面の真ん中が 0）と面積と明るさの合計"""
+    lit = image.max(axis=2) >= 64
+    height, width = image.shape[:2]
+    if not lit.any():
+        return [0.0, 0.0, 0.0, 0.0]
+    ys, xs = np.nonzero(lit)
+    return [
+        round(float(xs.mean()) - width / 2, 1),
+        round(height / 2 - float(ys.mean()), 1),
+        float(lit.sum()),
+        round(float(image.astype(float).sum() / 255.0), 1),
+    ]
 
 
 def _box(mask: np.ndarray) -> list[int] | None:
@@ -928,6 +1200,11 @@ def main(argv: list[str] | None = None) -> int:
         help="3 回目の見本（レンズブラーの光の強さ・シーン・時間制御・直前オブジェクト）を並べる",
     )
     rounds.add_argument(
+        "--fifth",
+        action="store_true",
+        help="5 回目の見本（写したフィルタの既定の項目と移動方法 #460）を並べる",
+    )
+    rounds.add_argument(
         "--fourth",
         action="store_true",
         help="4 回目の見本（レンズブラーの光の強さ・直前オブジェクトの残り・シーン）",
@@ -947,6 +1224,7 @@ def main(argv: list[str] | None = None) -> int:
             arguments.only,
             third=arguments.third,
             fourth=arguments.fourth,
+            fifth=arguments.fifth,
             crashing=arguments.crashing,
         )
     return command_measure(work)

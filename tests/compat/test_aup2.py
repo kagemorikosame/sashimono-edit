@@ -517,6 +517,38 @@ class TestChoices:
         assert gradient("HSV").missing["グラデーションの項目: 色補間"] == 1
 
 
+class TestMeasuredItems:
+    """AviUtl2 v2.1.6a に描かせて測った項目（#460 の 5 回目 ``aviutl_filter_probes.py --fifth``）"""
+
+    def _report(self, content: str, block: str) -> tuple[object, CompatibilityReport]:
+        report = CompatibilityReport()
+        text = HEAD + f"[0]\nlayer=0\nframe=0,29\n[0.0]\n{content}[0.1]\n{block}"
+        mapped = map_object(parse_aup2(text).root.objects[0], RATE, report=report)
+        assert mapped is not None
+        return mapped, report
+
+    def test_the_colour_correction_switches_change_nothing(self) -> None:
+        # 飽和する と 色空間 は値を変えても AviUtl2 の絵が 1 画素も変わらなかった 数えると、
+        # 写せている色調補正が穴の一覧に並ぶ
+        _, report = self._report(
+            TEXT.format(text="字"),
+            "effect.name=色調補正\n明るさ=180.00\n飽和する=0\n色空間=RGB\n",
+        )
+        assert not report.missing
+
+    def test_a_mask_keeps_its_size_as_the_circle(self) -> None:
+        # マスクの サイズ は円の直径（100 で直径 98） 読まないとマスクが掛からず四角のまま出る
+        mapped, report = self._report(
+            TEXT.format(text="字"),
+            "effect.name=マスク\nX=0.0\nY=0.0\nサイズ=200\n縦横比=0.00\nマスクの種類=円\n",
+        )
+        (mask,) = [e for e in mapped.clip.effects if e.kind == "mask"]  # type: ignore[attr-defined]
+        assert mask.params["shape"] == "ellipse"
+        assert float(mask.params["mask_width"].at(0)) == 200.0
+        assert float(mask.params["mask_height"].at(0)) == 200.0
+        assert not report.missing
+
+
 class TestSceneChanges:
     def _mapped(self, body: str) -> tuple[str | None, CompatibilityReport]:
         report = CompatibilityReport()
