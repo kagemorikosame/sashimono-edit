@@ -1074,21 +1074,29 @@ def command_measure(work: Path) -> int:
         for case in cases
         if str(case["name"]).startswith(TRACKED_PROBES)
     }
-    references = aviutl_compare.reference_frames(work, set(frames.values()))
-    if references is None:
+    centres = set(frames.values())
+    moments = {frame for span in tracked.values() for frame in span}
+    # 書き出しは 1 回だけ頭から読む 比べて保存する真ん中のフレームだけ絵のまま持ち、追う見本の
+    # フレームは読んだ所で数へ直して手放す まとめて持つと 1920x1080 の絵が 1000 枚を越えて
+    # 8GB 近く使い、見本ごとに読み直すと動画を何度も頭から復号する（PR #590 の CodeRabbit の指摘）
+    stream = aviutl_compare.each_reference_frame(work, centres | moments)
+    if stream is None:
         print(f"{work / aviutl_compare.PNG_FOLDER} に書き出しがありません 先に書き出してください")
         return 1
-    # 追う見本の絵は見本ごとに読んで数へ直し、すぐ手放す まとめて持つと 1920x1080 の絵が
-    # 1000 枚を越え、8GB 近く使う（PR #590 の CodeRabbit の指摘） 欠けたフレームも描く前に分かる
-    tracks: dict[str, list[object]] = {}
+    references: dict[int, np.ndarray] = {}
+    traced: dict[int, list[float]] = {}
+    for index, image in stream:
+        if index in centres:
+            references[index] = image
+        if index in moments:
+            traced[index] = trace(np.asarray(image)[..., :3])
+    # 欠けたフレームは描く前に知らせる 描いてから気付くと結果を保存せずに落ちる
     for name, span in tracked.items():
-        loaded = aviutl_compare.reference_frames(work, set(span)) or {}
-        missing = sorted(set(span) - set(loaded))
+        missing = sorted(set(span) - set(traced))
         if missing:
             print(f"{name}: 書き出しにフレーム {missing[0]} がありません（欠け {len(missing)} 枚）")
             return 1
-        tracks[name] = [trace(np.asarray(loaded[moment])[..., :3]) for moment in span]
-        del loaded
+    tracks = {name: [traced[moment] for moment in span] for name, span in tracked.items()}
     settings = ProjectSettings(
         width=aviutl_compare.WIDTH,
         height=aviutl_compare.HEIGHT,

@@ -433,6 +433,27 @@ class TestScenes:
         (inner,) = [c for t in project.scenes[0].timeline.tracks for c in t.clips]
         assert (inner.timeline_start, inner.duration) == (30, 30)
 
+    def test_retiming_converts_the_move_but_keeps_the_words(self, tmp_path: Path) -> None:
+        # 60fps のシーンの反復移動 ``|30`` は 0.5 秒で端へ着く 30fps の作品では 15 フレーム
+        # 本文が同じ形でも字幕は書き換えない（PR #590 の CodeRabbit の指摘）
+        line = "-300,300,反復移動,0|30"
+        text = (
+            HEAD
+            + scene_head(1, rate=60)
+            + "[0]\nlayer=0\nframe=0,29\n[0.0]\neffect.name=シーン\nシーン=1\n"
+            + f"[0.1]\n{DRAW.format(x='0.00')}"
+            + "[1]\nlayer=0\nscene=1\nframe=0,119\n"
+            + f"[1.0]\n{TEXT.format(text=line)}[1.1]\n{DRAW.format(x=line)}"
+        )
+        project = place(text, project_with(), tmp_path)
+        (inner,) = [c for t in project.scenes[0].timeline.tracks for c in t.clips]
+        assert inner.source is not None
+        assert inner.source.params["text"] == line
+        (transform,) = [e for e in inner.effects if e.kind == "transform"]
+        moving = transform.params["pos_x"]
+        assert float(moving.at(15)) == pytest.approx(300.0)  # type: ignore[union-attr]
+        assert float(moving.at(30)) == pytest.approx(-300.0)  # type: ignore[union-attr]
+
 
 NOT_COPIED = "（今あるトラックへ置いたので写さない）"
 

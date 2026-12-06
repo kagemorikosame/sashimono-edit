@@ -509,6 +509,13 @@ def _inner_command(command: Command) -> Command:
     return command.command if isinstance(command, InScene) else command
 
 
+#: 書いた文がそのまま字幕になる項目（AviUtl2 は ``テキスト`` AviUtl1 は ``text``） 文が
+#: ``-300,300,反復移動,0|15`` のように動きの行と同じ形でも、レートの換算で書き換えると字幕が
+#: 変わる（PR #590 の CodeRabbit の指摘） ほかの項目は数のトラックバーか、動きの行の形に
+#: ならない名前（ファイルの場所・フォント）なので、動きの行として読めた物だけを換算する
+_FREE_TEXT_KEYS = frozenset({"テキスト", "text"})
+
+
 def _retimed(scene: Aup2Scene, rate: FrameRate, log: CompatibilityReport) -> Aup2Scene:
     """シーンのフレームを作品のレートで数え直す 同じレートならそのまま返す"""
     numerator = _whole(scene.settings.get("video.rate"), 0)
@@ -546,7 +553,10 @@ def _retimed(scene: Aup2Scene, rate: FrameRate, log: CompatibilityReport) -> Aup
         entries = tuple(
             replace(
                 entry,
-                params={key: retimed_line(raw, float(ratio)) for key, raw in entry.params.items()},
+                params={
+                    key: raw if key in _FREE_TEXT_KEYS else retimed_line(raw, float(ratio))
+                    for key, raw in entry.params.items()
+                },
             )
             for entry in obj.entries
         )
