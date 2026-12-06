@@ -291,6 +291,10 @@ def build(self) -> None:
   `fill_later` が返すのは形と値を運ぶ `Filled`（`str` の派生） `tr_filled` はその形の訳へ
   値を埋める 埋めた値のうち `{label}` の名前の物はさらに訳す（「{label}を追加」に
   エフェクトの名前を埋める所など） 本人が付けた名前（AviUtl のスクリプト名も）は `{name}` で埋め、訳さない
+  エフェクトの項目の名前・選択肢・単位（`TrackSpec("radius", tr_later("範囲"), ...)`）も同じで、
+  値は AviUtl・YMM4 と照らす日本語のまま持ち、設定パネルが出す所で訳す（#583） AviUtl の
+  スクリプトのエフェクトは、名前も項目も作者の書いたまま出す 本体の名前とたまたま同じ
+  日本語でも訳さない（`ui/inspector/panel.py` の `_translated` と `create_editor(translate=)`）
   Qt の Signal で名前を渡すときは `Signal(list, object)` にする `str` で宣言すると文字だけに写されて形が落ちる
   例外の理由は `tr_error(exc)` で出す（`str(exc)` も形を落とす）
   文字から形を逆に照らすのは、別のプロセスから文字だけで届く文（書き出しの失敗など）だけ

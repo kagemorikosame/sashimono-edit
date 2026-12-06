@@ -42,6 +42,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from sashimono.core.i18n import tr
 from sashimono.core.model import ParamValue
 from sashimono.effects.spec import (
     MAX_GRADIENT_STOPS,
@@ -108,11 +109,13 @@ class GradientBar(QWidget):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMinimumHeight(_BAR_HEIGHT + _HANDLE_HEIGHT + 6)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.setAccessibleName("グラデーションのバー")
+        self.setAccessibleName(tr("グラデーションのバー"))
         self.setToolTip(
-            "クリックで色の止まりを足す ドラッグで動かし、下へ引き出して離すと消す\n"
-            "←→ で動かす（Shift で大きく） Ctrl+←→ で選ぶ止まりを替える\n"
-            "Insert で足す Delete で消す Enter で色を選ぶ"
+            tr(
+                "クリックで色の止まりを足す ドラッグで動かし、下へ引き出して離すと消す\n"
+                "←→ で動かす（Shift で大きく） Ctrl+←→ で選ぶ止まりを替える\n"
+                "Insert で足す Delete で消す Enter で色を選ぶ"
+            )
         )
         self._stops: list[GradientStop] = []
         self._current = 0
@@ -409,15 +412,15 @@ class GradientEditor(ParameterEditor):
 
         self._colour = QPushButton(self)
         self._colour.setFixedHeight(24)
-        self._colour.setToolTip("選んだ止まりの色")
-        self._colour.setAccessibleName("止まりの色")
+        self._colour.setToolTip(tr("選んだ止まりの色"))
+        self._colour.setAccessibleName(tr("止まりの色"))
         self._colour.clicked.connect(self._choose_colour)
         self._opacity = QSpinBox(self)
         self._opacity.setRange(0, 100)
         self._opacity.setSuffix(" %")
         self._opacity.setKeyboardTracking(False)
-        self._opacity.setToolTip("選んだ止まりの不透明度")
-        self._opacity.setAccessibleName("止まりの不透明度")
+        self._opacity.setToolTip(tr("選んだ止まりの不透明度"))
+        self._opacity.setAccessibleName(tr("止まりの不透明度"))
         self._opacity.valueChanged.connect(self._on_opacity)
         self._position = QDoubleSpinBox(self)
         self._position.setRange(0.0, 100.0)
@@ -425,23 +428,25 @@ class GradientEditor(ParameterEditor):
         self._position.setSingleStep(1.0)
         self._position.setSuffix(" %")
         self._position.setKeyboardTracking(False)
-        self._position.setToolTip("選んだ止まりの位置")
-        self._position.setAccessibleName("止まりの位置")
+        self._position.setToolTip(tr("選んだ止まりの位置"))
+        self._position.setAccessibleName(tr("止まりの位置"))
         self._position.valueChanged.connect(self._on_position)
         self._add = QToolButton(self)
         self._add.setText("＋")
-        self._add.setToolTip("選んだ止まりの隣に止まりを足す")
+        self._add.setToolTip(tr("選んだ止まりの隣に止まりを足す"))
         self._add.clicked.connect(self._bar.add_after_current)
         self._remove = QToolButton(self)
         self._remove.setText("−")
-        self._remove.setToolTip(f"選んだ止まりを消す（{MIN_GRADIENT_STOPS} つより減らせない）")
+        self._remove.setToolTip(
+            tr("選んだ止まりを消す（{count} つより減らせない）", count=MIN_GRADIENT_STOPS)
+        )
         self._remove.clicked.connect(self._bar.remove_current)
 
         controls = QWidget(self)
         # 狭いパネルでは折り返す 横 1 列に並べると、色と 2 つの数の欄でパネルの最小の幅が広がる
         flow = FlowLayout(controls)
         flow.addWidget(self._colour)
-        for label, box in (("不透明度", self._opacity), ("位置", self._position)):
+        for label, box in ((tr("不透明度"), self._opacity), (tr("位置"), self._position)):
             pair = QWidget(controls)
             row = QHBoxLayout(pair)
             row.setContentsMargins(0, 0, 0, 0)
@@ -537,7 +542,7 @@ class GradientEditor(ParameterEditor):
         chosen = QColorDialog.getColor(
             QColor(round(red * 255), round(green * 255), round(blue * 255), round(alpha * 255)),
             self,
-            "止まりの色を選ぶ",
+            tr("止まりの色を選ぶ"),
             QColorDialog.ColorDialogOption.ShowAlphaChannel,
         )
         if not chosen.isValid():

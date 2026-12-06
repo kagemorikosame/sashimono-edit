@@ -15,12 +15,13 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
+from sashimono.compat.aviutl import is_script_effect
 from sashimono.compat.aviutl.custom_object import (
     CUSTOM_OBJECT_LABEL,
     custom_object_script,
     script_label,
 )
-from sashimono.core.i18n import tr
+from sashimono.core.i18n import tr, tr_filled
 from sashimono.core.model import (
     Clip,
     ClipId,
@@ -56,7 +57,7 @@ class ClipIdentity:
 
     @property
     def title(self) -> str:
-        return f"{self.kind}（{self.name}）" if self.name else self.kind
+        return tr("{kind}（{name}）", kind=self.kind, name=self.name) if self.name else self.kind
 
     def summary(self) -> str:
         """1 行にまとめた形 読み上げと試験が使う"""
@@ -76,23 +77,23 @@ def identify_clip(project: Project, clip_id: ClipId) -> ClipIdentity | None:
 def _kind_and_name(project: Project, track: Track, clip: Clip) -> tuple[str, str]:
     if clip.scene_id is not None:
         scene = project.find_scene(clip.scene_id)
-        return "シーン", scene.name if scene is not None else ""
+        return tr("シーン"), scene.name if scene is not None else ""
     if clip.source is not None:
         return _generated(clip, clip.source)
     media = project.find_media(clip.media_id) if clip.media_id is not None else None
     if track.kind is TrackKind.MIXED:
         return _on_layer(project, track, clip, media)
     if media is None:
-        return ("映像" if track.kind is TrackKind.VIDEO else "音声"), ""
+        return (tr("映像") if track.kind is TrackKind.VIDEO else tr("音声")), ""
     if track.kind is TrackKind.AUDIO:
         # 映像の方と結ばれていれば、同じ素材の音だと言う 素材の名前だけでは、
         # 映像のクリップの設定と見分けが付かない
         linked = _linked_to(project, clip, TrackKind.VIDEO)
-        return "音声", f"{media.name} の音" if linked else media.name
+        return tr("音声"), tr("{name} の音", name=media.name) if linked else media.name
     if media.is_still:
-        return "画像", media.name
+        return tr("画像"), media.name
     linked = _linked_to(project, clip, TrackKind.AUDIO)
-    return "映像", f"{media.name} の絵" if linked else media.name
+    return tr("映像"), tr("{name} の絵", name=media.name) if linked else media.name
 
 
 def _on_layer(
@@ -107,10 +108,10 @@ def _on_layer(
     picture = project.draws_picture(track, clip)
     sound = project.plays_sound(track, clip)
     if picture and media is not None and media.is_still:
-        return "画像", name
+        return tr("画像"), name
     if picture:
-        return ("映像（音付き）" if sound else "映像"), name
-    return "音声", name
+        return (tr("映像（音付き）") if sound else tr("映像")), name
+    return tr("音声"), name
 
 
 def _generated(clip: Clip, source: GeneratedSource) -> tuple[str, str]:
@@ -120,11 +121,11 @@ def _generated(clip: Clip, source: GeneratedSource) -> tuple[str, str]:
         return tr(CUSTOM_OBJECT_LABEL), script_label(script.kind)
     # 種類の名前は日本語のまま持つ（AI に渡す一覧と同じ値） 出す所でだけ訳す
     definition = source_registry.get(source.kind)
-    kind = tr(definition.label) if definition is not None else source.kind
+    kind = _named(definition.label, source.kind) if definition is not None else source.kind
     if clip.is_filter:
         # フィルタは中身がエフェクトだけ 何を掛けているかが名前の代わりになる
         labels = [_effect_label(effect.kind) for effect in clip.effects]
-        return kind, "、".join(labels) if labels else "エフェクトなし"
+        return kind, tr("、").join(labels) if labels else tr("エフェクトなし")
     text = source.params.get("text")
     if isinstance(text, str) and text.strip():
         return kind, text.strip().splitlines()[0][:_TEXT_PREVIEW]
@@ -133,7 +134,16 @@ def _generated(clip: Clip, source: GeneratedSource) -> tuple[str, str]:
 
 def _effect_label(kind: str) -> str:
     definition = registry.get(kind)
-    return tr(definition.label) if definition is not None else kind
+    return _named(definition.label, kind) if definition is not None else kind
+
+
+def _named(label: str, kind: str) -> str:
+    """本体の名前は訳し、AviUtl のスクリプトの名前は書かれたまま出す
+
+    スクリプトの名前がたまたま本体の名前と同じ日本語（「ぼかし」など）でも訳さない
+    訳すと作者の付けた名前で探せず、本体の同じ名前のエフェクトと見分けが付かない
+    """
+    return label if is_script_effect(kind) else tr_filled(label)
 
 
 def _linked_to(project: Project, clip: Clip, kind: TrackKind) -> bool:
@@ -156,8 +166,10 @@ def _track_name(project: Project, track: Track) -> str:
     number = next((i for i, t in enumerate(same, start=1) if t is track), 0)
     if track.kind is TrackKind.MIXED:
         # タイムラインの並び（レイヤー 1 が上）と同じ番号で呼ぶ
-        return f"レイヤー {number}"
-    return f"{'映像' if track.kind is TrackKind.VIDEO else '音声'}トラック {number}"
+        return tr("レイヤー {number}", number=number)
+    if track.kind is TrackKind.VIDEO:
+        return tr("映像トラック {number}", number=number)
+    return tr("音声トラック {number}", number=number)
 
 
 def _band_color(project: Project, track: Track, clip: Clip) -> QColor:
@@ -226,10 +238,10 @@ class ClipHeader(QWidget):
         self._identity = identity
         if identity is None:
             themed_style(self._band, lambda: "background: transparent;")
-            self._title.setText("クリップを選んでください")
+            self._title.setText(tr("クリップを選んでください"))
             themed_style(self._title, lambda: f"color: {Colors.TEXT_MUTED.name()};")
             self._detail.hide()
-            self.setAccessibleName("クリップを選んでいない")
+            self.setAccessibleName(tr("クリップを選んでいない"))
             # 前のクリップの名前が補足に残ると、選んでいないのに何かを開いているように見える
             self.setToolTip("")
             return
@@ -239,11 +251,15 @@ class ClipHeader(QWidget):
         themed_style(self._band, lambda: f"background-color: {band.name()};")
         themed_style(self._title, lambda: f"color: {Colors.CLIP_LABEL.name()}; font-weight: bold;")
         self._title.setText(identity.title)
-        detail = f"トラック {identity.track}"
+        detail = tr("トラック {track}", track=identity.track)
         if others:
             # 「当てる」と言い切らない 当たるのは同じ設定を持つクリップの値だけで、
             # エフェクトの追加や並べ替えは主のクリップにしか入らない（``_for_clip``）
-            detail += f"  ほか {others} 本も選択中（同じ設定の値だけ一緒に変わる）"
+            detail = tr(
+                "トラック {track}  ほか {count} 本も選択中（同じ設定の値だけ一緒に変わる）",
+                track=identity.track,
+                count=others,
+            )
         self._detail.setText(detail)
         self._detail.show()
         self.setAccessibleName(identity.summary())
@@ -282,23 +298,27 @@ class MediaDefaultsBar(QWidget):
         super().__init__(parent)
         self._clip_id: ClipId | None = None
         self._media: MediaItem | None = None
-        self._remember = QPushButton("この設定を素材の既定にする", self)
+        self._remember = QPushButton(tr("この設定を素材の既定にする"), self)
         self._remember.setToolTip(
-            "このクリップの位置・大きさ・音量・頭のずれを素材に覚え、次にこの素材を置くときの"
-            "初めの値にする（タイムラインの右クリックと同じ） 取り消しで戻る"
+            tr(
+                "このクリップの位置・大きさ・音量・頭のずれを素材に覚え、次にこの素材を置くときの"
+                "初めの値にする（タイムラインの右クリックと同じ） 取り消しで戻る"
+            )
         )
         self._remember.clicked.connect(self._on_remember)
-        self._clear = QPushButton("素材の既定を消す", self)
+        self._clear = QPushButton(tr("素材の既定を消す"), self)
         # 補足は変えない 灰色の訳も同じ文に入れる（押せない訳が分からないと壊れていると思われる）
         # 素材ごとに文を変えると、AI の台帳（ai/ledger.py）が画面の操作を文で見分けられない
         self._clear.setToolTip(
-            "この素材の置き方の既定を消す（素材一覧の右クリックと同じ） 取り消しで戻る"
-            " まだ覚えていない素材では押せない"
+            tr(
+                "この素材の置き方の既定を消す（素材一覧の右クリックと同じ） 取り消しで戻る"
+                " まだ覚えていない素材では押せない"
+            )
         )
         self._clear.clicked.connect(self._on_clear)
-        self._mark = QLabel("既定あり", self)
+        self._mark = QLabel(tr("既定あり"), self)
         themed_style(self._mark, lambda: f"color: {Colors.ACCENT.name()}; font-weight: bold;")
-        self._mark.setToolTip("この素材は置き方の既定を覚えている 置くたびにその値で置く")
+        self._mark.setToolTip(tr("この素材は置き方の既定を覚えている 置くたびにその値で置く"))
 
         # 折り返す 2 つのボタンを横 1 列に並べると、その幅が設定パネルの最小の幅になり、
         # 狭い画面で窓が収まらない（:mod:`sashimono.ui.flow_layout`）

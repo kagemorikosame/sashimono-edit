@@ -44,10 +44,14 @@ __all__ = [
 
 #: 線を引く所 外側は前からの縁取りと同じ（字の輪郭から外へ太さぶん）
 #: 内側は字の塗りの内側だけ、中央は輪郭をまたいで半分ずつ（Photoshop の境界線と同じ 3 つ）
-POSITIONS = (("outside", "外側"), ("center", "中央"), ("inside", "内側"))
+POSITIONS = (
+    ("outside", tr_later("外側")),
+    ("center", tr_later("中央")),
+    ("inside", tr_later("内側")),
+)
 
 #: 線の角 丸は前からの縁取りと同じ 角は尖らせ、面取りは角を斜めに落とす
-JOINS = (("round", "丸"), ("miter", "角"), ("bevel", "面取り"))
+JOINS = (("round", tr_later("丸")), ("miter", tr_later("角")), ("bevel", tr_later("面取り")))
 
 #: 層の塗りの項目の頭（:func:`sashimono.effects.fills.fill_specs`）
 STROKE_FILL = "fill"
@@ -76,11 +80,11 @@ STROKE = SourceDefinition(
     kind="stroke",
     label=tr_later("縁取り"),
     parameters=(
-        TrackSpec("width", "太さ", 0, 256, 4, step=1, unit="px"),
-        ColorSpec("color", "色", (0.0, 0.0, 0.0, 1.0)),
-        SelectSpec("position", "位置", POSITIONS, "outside"),
-        TrackSpec("opacity", "不透明度", 0, 100, 100, step=1, unit="%"),
-        SelectSpec("join", "角", JOINS, "round"),
+        TrackSpec("width", tr_later("太さ"), 0, 256, 4, step=1, unit="px"),
+        ColorSpec("color", tr_later("色"), (0.0, 0.0, 0.0, 1.0)),
+        SelectSpec("position", tr_later("位置"), POSITIONS, "outside"),
+        TrackSpec("opacity", tr_later("不透明度"), 0, 100, 100, step=1, unit="%"),
+        SelectSpec("join", tr_later("角"), JOINS, "round"),
         *fill_specs(STROKE_FILL),
     ),
     unused=_stroke_unused,
@@ -121,7 +125,7 @@ STROKE_EFFECT_KINDS: tuple[str, ...] = (
 )
 
 #: 層に掛けられない物があることの断り 設定パネルのメニューと AI の道具の答えに出す
-STROKE_EFFECT_NOTE = (
+STROKE_EFFECT_NOTE = tr_later(
     "縁取りの層には、層の絵だけで決まり時間で変わらないエフェクト（ぼかし・グロー・色・"
     "グラデーションなど）を掛けられます 時間で動く物や、下の絵・クリップの位置を使う物は、"
     "クリップのエフェクトとして足してください"
