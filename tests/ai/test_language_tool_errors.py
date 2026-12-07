@@ -156,6 +156,28 @@ class TestShownFailure:
             shown_failure(tr_later("書き出しがもう走っています")) == "An export is already running"
         )
 
+    def test_a_short_detail_ending_with_dots_is_not_a_cut_one(self, english: Catalog) -> None:
+        # 壊れると、短い文の末尾の「…」を切られた印と見て、届いていない値（別の ID）を持つ
+        # 控えを訳して出す（PR #615 のレビュー）
+        del english
+        remember_failure(fill_later("クリップが見つかりません: {clip_id}", clip_id="c1"))
+        assert shown_failure("クリップが見つかりません: …") == "クリップが見つかりません: …"
+
+    def test_app_words_inside_a_refusal_are_english(self, english: Catalog) -> None:
+        # 壊れると、誤植の組の例（誤・正）や「steps の各項目」のようなアプリが付けた言葉が、
+        # 英語の断りの中に日本語で残る（PR #615 のレビュー） AI へ返す文は変わらない
+        del english
+        from sashimono.ai.ops.subtitles import _PAIR_SHAPE
+        from sashimono.ai.plan import _step_title
+
+        assert str(_PAIR_SHAPE) == '{"from": 誤, "to": 正}'
+        shape = fill_later("pairs に [{pair}, …] を渡してください", pair=_PAIR_SHAPE)
+        assert tr_filled(shape) == 'Pass pairs as [{"from": wrong, "to": right}, …]'
+        with pytest.raises(ToolError) as caught:
+            _step_title(42)
+        assert str(caught.value) == "steps の各項目 は文字列で渡してください（int が来ました）"
+        assert tr_error(caught.value) == "Pass each item of steps as a string (got int)"
+
     def test_reason_of_keeps_the_form_but_not_for_key_errors(self) -> None:
         # 壊れると、包み直した断りが形を落として訳せないか、KeyError の文（引用符付き）が
         # AI へ返す文として変わる

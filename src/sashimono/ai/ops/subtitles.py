@@ -76,7 +76,9 @@ MAX_RETIMED_ROWS = 20
 
 
 #: 誤植の組の形 断りの文に埋める 波括弧を訳す文に直に書くと、書式の埋め込みと読まれて訳せない
-_PAIR_SHAPE = '{"from": 誤, "to": 正}'
+_PAIR_SHAPE = fill_later(
+    '{{"from": {label}, "to": {more}}}', label=tr_later("誤"), more=tr_later("正")
+)
 
 
 def _audio() -> dict[str, Any]:

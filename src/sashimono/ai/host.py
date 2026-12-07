@@ -232,14 +232,16 @@ def shown_failure(detail: str) -> str:
     """
     with _FAILURES_LOCK:
         saved = list(_FAILURES)
-    cut = detail.endswith("…")
+    # 切られたと見るのは、畳む所の上限の長さで「…」で終わる文だけ 短い文の末尾の「…」まで
+    # 切られた印と見ると、届いていない値（別の ID）を持つ控えを選ぶ（PR #615 のレビュー）
+    cut = len(detail) == FAILURE_LIMIT and detail.endswith("…")
     found: str | None = None
     for message in reversed(saved):
         flat = " ".join(str(message).split())
         if detail == flat:
             found = message
             break
-        if cut and flat.startswith(detail[:-1]):
+        if cut and len(flat) > FAILURE_LIMIT and flat[: FAILURE_LIMIT - 1] == detail[:-1]:
             if found is not None and str(found) != str(message):
                 return detail
             found = message

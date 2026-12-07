@@ -26,7 +26,7 @@ from sashimono.ai.handoff import GET_HANDOFF, StopReason
 from sashimono.ai.host import ToolError
 from sashimono.ai.outbound import SentText
 from sashimono.core.commands import Document
-from sashimono.core.i18n import fill_later, tr_later
+from sashimono.core.i18n import Filled, fill_later, tr_later
 
 __all__ = [
     "GET_PLAN",
@@ -576,7 +576,9 @@ def _text(value: object, name: str, limit: int) -> str:
 
 
 def _step_title(value: object) -> str:
-    title = _text(value, "steps の各項目", STEP_LIMIT)
+    # 欄の名前はアプリが付けた説明なので、出す所で訳す形（Filled）で渡す 文字で渡すと
+    # {name} は本人の名前と同じ扱いで訳されず、英語の画面に日本語で残る（PR #615 のレビュー）
+    title = _text(value, Filled(tr_later("steps の各項目"), {}), STEP_LIMIT)
     if not title:
         raise ToolError(
             tr_later("steps に空の手順があります 手順ごとに何をするかを短く書いてください")

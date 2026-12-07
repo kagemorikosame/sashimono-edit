@@ -161,6 +161,10 @@
     "書き出し先へ置いています": "Placing at the export target",
     "書き出し先へ置けませんでした（書き出し先は前のままです）: {exc}": "Couldn't place at the export target (it is unchanged): {exc}",
     "ユーザーが「{label_text}」を選ばなかったので、動かしていません この操作をせずに進めるか、どうするかをユーザーに確かめてください": "The user didn't choose \"{label_text}\", so nothing was run. Continue without this operation, or ask the user what to do",
-    "ユーザーが「{label_text}」を選ばなかったので、動かしていません（ユーザーの答え: {answer}） この操作をせずに進めるか、どうするかをユーザーに確かめてください": "The user didn't choose \"{label_text}\", so nothing was run (the user's answer: {answer}). Continue without this operation, or ask the user what to do"
+    "ユーザーが「{label_text}」を選ばなかったので、動かしていません（ユーザーの答え: {answer}） この操作をせずに進めるか、どうするかをユーザーに確かめてください": "The user didn't choose \"{label_text}\", so nothing was run (the user's answer: {answer}). Continue without this operation, or ask the user what to do",
+    "{{\"from\": {label}, \"to\": {more}}}": "{{\"from\": {label}, \"to\": {more}}}",
+    "正": "right",
+    "誤": "wrong",
+    "steps の各項目": "each item of steps"
   }
 }
