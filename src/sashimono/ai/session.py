@@ -39,6 +39,7 @@ from sashimono.ai.server import (
     SERVER_NAME,
     build_server,
 )
+from sashimono.core.i18n import fill_later, tr_later
 from sashimono.core.model import LayerMode
 
 __all__ = [
@@ -858,7 +859,7 @@ _OUTDATED_CLI = re.compile(
 )
 
 #: 古い部品を入れ替えるボタンの名前 案内の文と画面のボタンで同じ言葉を使う
-UPDATE_PARTS_LABEL = "AI の部品を更新"
+UPDATE_PARTS_LABEL = tr_later("AI の部品を更新")
 
 
 @dataclass(frozen=True, slots=True)
@@ -873,15 +874,22 @@ class OutdatedClaudeCode:
         """利用者へ出す文 Claude Code の英語の文面は「claude update を打て」と言うが、
         同梱の物はそれでは上がらない（SDK ごと入れ替える）ので、ソフトの中の手順を言う
         """
-        versions = []
-        if self.current:
-            versions.append(f"入っている版 {self.current}")
-        if self.required:
-            versions.append(f"必要な版 {self.required} 以上")
-        detail = f"（{' '.join(versions)}）" if versions else ""
-        return (
+        # 日本語で持ち、出す所（AI の窓）で訳す 文字でつながず入れ子の形で組む（#583）
+        current = fill_later("入っている版 {version}", version=self.current) if self.current else ""
+        required = (
+            fill_later("必要な版 {version} 以上", version=self.required) if self.required else ""
+        )
+        if current and required:
+            detail = fill_later("（{label} {more}）", label=current, more=required)
+        elif current or required:
+            detail = fill_later("（{label}）", label=current or required)
+        else:
+            detail = ""
+        return fill_later(
             "AI の部品（Claude Agent SDK に同梱の Claude Code）が古く、選んだモデルに対応して"
-            f"いません{detail} 〔{UPDATE_PARTS_LABEL}〕で新しくしてください"
+            "いません{label} 〔{more}〕で新しくしてください",
+            label=detail,
+            more=UPDATE_PARTS_LABEL,
         )
 
 

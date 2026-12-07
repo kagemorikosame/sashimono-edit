@@ -81,7 +81,7 @@ from sashimono.ai.session import (
     system_prompt,
 )
 from sashimono.core.commands import Author
-from sashimono.core.i18n import tr
+from sashimono.core.i18n import fill_later, tr, tr_filled, tr_later
 from sashimono.core.material_library import file_id
 from sashimono.core.model import MediaItem
 from sashimono.http_api.server import HttpAccess
@@ -106,8 +106,8 @@ USAGE_FILE = "ai_usage.json"
 SEND_LOG_FILE = "ai_sends.json"
 
 #: 上限に当たったときの箱の頭と、ボタンの文言
-BUDGET_HEAD = "AI が使う量の上限に達しました 続けますか？"
-BUDGET_STOP_TEXT = "ここで止める"
+BUDGET_HEAD = tr_later("AI が使う量の上限に達しました 続けますか？")
+BUDGET_STOP_TEXT = tr_later("ここで止める")
 
 #: 太字と等幅だけを拾う Claude の返事は素の Markdown で来るので、
 #: そのまま出すと ** が本文に混ざる 見出しや表まで組む必要は無い
@@ -115,24 +115,24 @@ _BOLD = re.compile(r"\*\*(.+?)\*\*", re.DOTALL)
 _CODE = re.compile(r"`([^`]+)`")
 
 #: ログインがまだに見える人への案内
-_LOGIN_NOT_YET = (
+_LOGIN_NOT_YET = tr_later(
     "Claude へのログインがまだのようです 「ログイン…」で Claude Code を開き、"
     "案内に従ってログインしてください 済んだらそのまま指示を送れます"
     "（API キーを使う場合は環境変数 ANTHROPIC_API_KEY を設定し、ソフトを再起動します）"
 )
 #: ログインの失敗で止まった訳 直し方はエラーの文と案内の箱にあるので、引き継ぎには書かない
-_LOGIN_STOPPED = "Claude へのログインが必要だったため、応えられませんでした"
+_LOGIN_STOPPED = tr_later("Claude へのログインが必要だったため、応えられませんでした")
 #: AI が応えた印 これが来たらログインは通っている
 _ANSWERS = frozenset({EventKind.TEXT, EventKind.THINKING, EventKind.TOOL_USE})
 
 #: 確かめの許すボタンの文言
-ALLOW_TEXT = "許可"
+ALLOW_TEXT = tr_later("許可")
 #: 指示 1 回分をまとめて許すボタンの文（#414）
-TURN_TEXT = "この指示の間は許可"
+TURN_TEXT = tr_later("この指示の間は許可")
 #: 取り消せない操作（#350）の確かめの頭と、許すボタンの文言 ふだんの確かめと見分けが付き、
 #: 押すと戻せないことが押す前に読めるようにする
-IRREVERSIBLE_HEAD = "取り消せない操作です 「元に戻す」では戻りません 実行しますか？"
-IRREVERSIBLE_ALLOW_TEXT = "実行する"
+IRREVERSIBLE_HEAD = tr_later("取り消せない操作です 「元に戻す」では戻りません 実行しますか？")
+IRREVERSIBLE_ALLOW_TEXT = tr_later("実行する")
 
 #: ワーカーからの知らせを拾う間隔（ミリ秒）
 #: ここを長くすると、AI の操作が画面へ反映されるまでの間が空く
@@ -146,7 +146,7 @@ USAGE_FLUSH_SECONDS = 10.0
 RUNNING_MARK = "● "
 
 #: 止まった指示の引き継ぎ（#346）を会話の欄に出すときの、言った人の代わりの名前
-HANDOFF_WHO = "引き継ぎ"
+HANDOFF_WHO = tr_later("引き継ぎ")
 
 #: 会話の欄の区切りの行（1 回の応答の終わり）を表す、言った人の代わりの印
 #: 本人や Claude の発言と取り違えないよう、名前に使わない制御文字で始める
@@ -170,7 +170,7 @@ class _BusyMark(QWidget):
         self.setFixedSize(side, side)
         self._angle = 0
         # 読み上げでは色も動きも伝わらないので、名前で状態を言う
-        self.setAccessibleName("実行中")
+        self.setAccessibleName(tr("実行中"))
 
     def advance(self) -> None:
         self._angle = (self._angle + self.STEP) % 360
@@ -487,12 +487,12 @@ class ChatPanel(QWidget):
         self._model = QComboBox(self)
         for model in MODELS:
             self._model.addItem(tr(model.label), model.id)
-        self._model.setToolTip("「既定」は Claude Code がアカウントに合わせて選ぶモデル")
+        self._model.setToolTip(tr("「既定」は Claude Code がアカウントに合わせて選ぶモデル"))
         self._effort = QComboBox(self)
         for effort in EFFORTS:
             self._effort.addItem(tr(effort.label), effort.value)
         self._effort.setToolTip(
-            "考える深さ 高くするほどよく考えてから答える代わりに、遅く、使う量も増える"
+            tr("考える深さ 高くするほどよく考えてから答える代わりに、遅く、使う量も増える")
         )
         self._model.currentIndexChanged.connect(self._on_choice_changed)
         self._effort.currentIndexChanged.connect(self._on_choice_changed)
@@ -506,7 +506,7 @@ class ChatPanel(QWidget):
         self._choices = QWidget(self)
         choices = FlowLayout(self._choices)
         choices.setContentsMargins(0, 0, 0, 0)
-        for text, box in (("モデル", self._model), ("考える深さ", self._effort)):
+        for text, box in ((tr("モデル"), self._model), (tr("考える深さ"), self._effort)):
             pair = QWidget(self)
             pair_layout = QHBoxLayout(pair)
             pair_layout.setContentsMargins(0, 0, 0, 0)
@@ -517,7 +517,7 @@ class ChatPanel(QWidget):
         # 組と同じく折り返すので、狭い窓でもパネルの最小の幅は広がらない
         # 開け閉めのボタンだと分かる見た目にする（押し込まれた見た目・▸ ▾ の印）
         self._parts_button = DisclosureButton(
-            "AI の部品", "AI の部品の版と更新を開く / 閉じる", self
+            tr("AI の部品"), tr("AI の部品の版と更新を開く / 閉じる"), self
         )
         self._parts_button.toggled.connect(self._on_parts_toggled)
         choices.addWidget(self._parts_button)
@@ -533,14 +533,14 @@ class ChatPanel(QWidget):
                 " border-radius: 3px; }"
             ),
         )
-        parts_title = QLabel("AI の部品", self._parts_box)
+        parts_title = QLabel(tr("AI の部品"), self._parts_box)
         title_font = parts_title.font()
         title_font.setBold(True)
         parts_title.setFont(title_font)
         self._parts_close = QToolButton(self._parts_box)
-        self._parts_close.setText("×")
-        self._parts_close.setToolTip("閉じる")
-        self._parts_close.setAccessibleName("AI の部品を閉じる")
+        self._parts_close.setText(tr("×"))
+        self._parts_close.setToolTip(tr("閉じる"))
+        self._parts_close.setAccessibleName(tr("AI の部品を閉じる"))
         self._parts_close.setAutoRaise(True)
         self._parts_close.clicked.connect(lambda: self._show_parts(False))
         parts_header = QHBoxLayout()
@@ -568,10 +568,10 @@ class ChatPanel(QWidget):
         # ログインは Claude Code 自身の画面で済ませてもらう 鍵やパスワードを
         # このソフトの入力欄で受け取らない
         self._login_box = QFrame(self)
-        self._login_text = QLabel(_LOGIN_NOT_YET, self._login_box)
+        self._login_text = QLabel(tr(_LOGIN_NOT_YET), self._login_box)
         self._login_text.setWordWrap(True)
         themed_style(self._login_text, lambda: f"color: {Colors.TEXT_MUTED.name()};")
-        self._login_button = QPushButton("ログイン…", self._login_box)
+        self._login_button = QPushButton(tr("ログイン…"), self._login_box)
         self._login_button.clicked.connect(self.open_login)
         login_layout = QHBoxLayout(self._login_box)
         login_layout.setContentsMargins(0, 0, 0, 0)
@@ -594,19 +594,21 @@ class ChatPanel(QWidget):
         self._approval_text = QLabel(self._approval_box)
         self._approval_text.setWordWrap(True)
 
-        self._approval_allow = QPushButton(ALLOW_TEXT, self._approval_box)
+        self._approval_allow = QPushButton(tr(ALLOW_TEXT), self._approval_box)
         self._approval_allow.clicked.connect(lambda: self._answer(True))
-        self._approval_always = QPushButton("以降は確認しない", self._approval_box)
+        self._approval_always = QPushButton(tr("以降は確認しない"), self._approval_box)
         self._approval_always.clicked.connect(lambda: self._answer(True, always=True))
         # 1 本の編集で確かめが 41〜75 回出た（#414） 道具ごとの「以降は確認しない」では
         # 道具の種類の数だけ押すことになるので、指示 1 回分をまとめて許す口も置く
-        self._approval_turn = QPushButton(TURN_TEXT, self._approval_box)
+        self._approval_turn = QPushButton(tr(TURN_TEXT), self._approval_box)
         self._approval_turn.setToolTip(
-            "この指示が終わるまで、取り消せる編集を確かめずに進める 保存・書き出しなど"
-            "取り消せない操作と、AI へ送る物の確かめは出る 次の指示ではまた確かめる"
+            tr(
+                "この指示が終わるまで、取り消せる編集を確かめずに進める 保存・書き出しなど"
+                "取り消せない操作と、AI へ送る物の確かめは出る 次の指示ではまた確かめる"
+            )
         )
         self._approval_turn.clicked.connect(lambda: self._answer(True, turn=True))
-        deny = QPushButton("拒否", self._approval_box)
+        deny = QPushButton(tr("拒否"), self._approval_box)
         deny.clicked.connect(lambda: self._answer(False))
 
         approval_buttons = QHBoxLayout()
@@ -631,7 +633,7 @@ class ChatPanel(QWidget):
         self._budget_text.setWordWrap(True)
         self._budget_go = QPushButton(self._budget_box)
         self._budget_go.clicked.connect(lambda: self._reply_budget(True))
-        self._budget_stop = QPushButton(BUDGET_STOP_TEXT, self._budget_box)
+        self._budget_stop = QPushButton(tr(BUDGET_STOP_TEXT), self._budget_box)
         self._budget_stop.clicked.connect(lambda: self._reply_budget(False))
         budget_buttons = QHBoxLayout()
         budget_buttons.setContentsMargins(0, 0, 0, 0)
@@ -665,7 +667,7 @@ class ChatPanel(QWidget):
         self._update_box.setVisible(False)
         self._update_text = QLabel(self._update_box)
         self._update_text.setWordWrap(True)
-        self._update_button = QPushButton(UPDATE_PARTS_LABEL, self._update_box)
+        self._update_button = QPushButton(tr(UPDATE_PARTS_LABEL), self._update_box)
         self._update_button.clicked.connect(self.update_parts)
         update_layout = QHBoxLayout(self._update_box)
         update_layout.setContentsMargins(8, 6, 8, 6)
@@ -712,17 +714,19 @@ class ChatPanel(QWidget):
         self._usage_text.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         themed_style(self._usage_text, lambda: f"color: {Colors.TEXT_MUTED.name()};")
 
-        self._auto = QCheckBox("変更を自動で承認", self)
+        self._auto = QCheckBox(tr("変更を自動で承認"), self)
         # 入れても止まる所があると先に分かるようにする 知らないと、任せて席を外した後に
         # 確かめの窓が出たまま待っていたことに、戻ってから気付く
         self._auto.setToolTip(
-            "取り消せる編集を確かめずに進めます 保存・書き出しなど取り消せない操作は、"
-            "入れていても毎回確かめます"
+            tr(
+                "取り消せる編集を確かめずに進めます 保存・書き出しなど取り消せない操作は、"
+                "入れていても毎回確かめます"
+            )
         )
         self._auto.toggled.connect(self._set_auto_approve)
-        self._send_button = QPushButton("送信", self)
+        self._send_button = QPushButton(tr("送信"), self)
         self._send_button.clicked.connect(self.send)
-        self._stop_button = QPushButton("中断", self)
+        self._stop_button = QPushButton(tr("中断"), self)
         self._stop_button.clicked.connect(self.interrupt)
         self._stop_button.setEnabled(False)
 
@@ -789,10 +793,10 @@ class ChatPanel(QWidget):
         self._question_note.setWordWrap(True)
         themed_style(self._question_note, lambda: f"color: {Colors.TEXT_MUTED.name()};")
 
-        self._question_other = QPushButton("その他（入力欄に書く）", inner)
-        self._question_other.setToolTip("選択肢に無い答えを、下の入力欄に書いて送る")
+        self._question_other = QPushButton(tr("その他（入力欄に書く）"), inner)
+        self._question_other.setToolTip(tr("選択肢に無い答えを、下の入力欄に書いて送る"))
         self._question_other.clicked.connect(lambda: self._input.setFocus())
-        self._question_send = QPushButton("選んだ物で答える", inner)
+        self._question_send = QPushButton(tr("選んだ物で答える"), inner)
         self._question_send.clicked.connect(self._reply_checked)
         # 狭いパネルでも 2 つのボタンが欠けないように折り返す
         buttons = QWidget(inner)
@@ -823,9 +827,9 @@ class ChatPanel(QWidget):
         self._handoff_text = QLabel(self._handoff_box)
         self._handoff_text.setWordWrap(True)
         self._handoff_close = QToolButton(self._handoff_box)
-        self._handoff_close.setText("×")
-        self._handoff_close.setToolTip("閉じる（要約は会話の欄に残ります）")
-        self._handoff_close.setAccessibleName("引き継ぎを閉じる")
+        self._handoff_close.setText(tr("×"))
+        self._handoff_close.setToolTip(tr("閉じる（要約は会話の欄に残ります）"))
+        self._handoff_close.setAccessibleName(tr("引き継ぎを閉じる"))
         self._handoff_close.setAutoRaise(True)
         self._handoff_close.clicked.connect(self._hide_handoff)
         header = QHBoxLayout()
@@ -833,12 +837,12 @@ class ChatPanel(QWidget):
         header.addWidget(self._handoff_text, 1)
         header.addWidget(self._handoff_close, 0, Qt.AlignmentFlag.AlignTop)
 
-        self._handoff_copy = QPushButton("要約をコピー", self._handoff_box)
-        self._handoff_copy.setToolTip("何をやって・どこで止まったかの要約を、全文コピーする")
+        self._handoff_copy = QPushButton(tr("要約をコピー"), self._handoff_box)
+        self._handoff_copy.setToolTip(tr("何をやって・どこで止まったかの要約を、全文コピーする"))
         self._handoff_copy.clicked.connect(self.copy_handoff)
-        self._handoff_continue = QPushButton("続きを頼む", self._handoff_box)
+        self._handoff_continue = QPushButton(tr("続きを頼む"), self._handoff_box)
         self._handoff_continue.setToolTip(
-            "要約を読んで続けるよう頼む指示を入力欄に入れる（送るのは〔送信〕で）"
+            tr("要約を読んで続けるよう頼む指示を入力欄に入れる（送るのは〔送信〕で）")
         )
         self._handoff_continue.clicked.connect(self.continue_from_handoff)
         # 狭いパネルでも 2 つのボタンが欠けないように折り返す
@@ -917,7 +921,7 @@ class ChatPanel(QWidget):
         # 入っていない間はログインの話をしない 導入の案内と重なって読みにくい
         self._refresh_login()
         if not ready:
-            self._say("案内", status.summary())
+            self._say(tr_later("案内"), tr_filled(status.summary()))
 
     def _on_setup_finished(self, succeeded: bool) -> None:
         self._refresh_availability()
@@ -927,15 +931,17 @@ class ChatPanel(QWidget):
         elif self._setup.note:
             # 使える状態になると導入欄ごと隠れるので、再起動の要る・要らないの
             # 案内は会話の欄へ写す 写さないと、読めないまま消える
-            self._say("案内", self._setup.note)
+            self._say(tr_later("案内"), tr_filled(self._setup.note))
         if self._setup.status.ready:
             # 入れている間に送って持っておいた指示を、入れ終えた部品の会話へ渡す
             self._pass_held()
         elif self._queued:
             # 入れ直しに失敗して使えなくなった 持っておいた指示は渡せないので、送れなかったと
             # 言って終える 持ったままだと、状態の行が実行中のまま待ち続ける
-            self._note("AI 連携の環境が使えないため、待っていた指示は送りませんでした")
-            self._record.stop(StopReason.ERROR, "AI 連携の環境を入れ直せず、使えなくなりました")
+            self._note(tr("AI 連携の環境が使えないため、待っていた指示は送りませんでした"))
+            self._record.stop(
+                StopReason.ERROR, tr_later("AI 連携の環境を入れ直せず、使えなくなりました")
+            )
             self._record_dropped(list(self._queued)[1:])
             self._finish_turn()
             self._close_checkpoint()
@@ -980,16 +986,18 @@ class ChatPanel(QWidget):
         """Claude Code を別の窓で開き、そこでログインしてもらう"""
         cli = claude_cli()
         if cli is None:
-            self.status_message.emit("Claude Code が見つかりません 先に環境を導入してください")
+            self.status_message.emit(tr("Claude Code が見つかりません 先に環境を導入してください"))
             return
         try:
             open_login_window(cli)
         except OSError as exc:
-            self._say("エラー", f"Claude Code を開けませんでした: {exc}")
+            self._say(tr_later("エラー"), tr("Claude Code を開けませんでした: {exc}", exc=exc))
             return
         self._note(
-            "Claude Code を別の窓で開きました 案内に従ってログインしてください"
-            " ログインが切れている場合は、開いた窓で /login と打ちます"
+            tr(
+                "Claude Code を別の窓で開きました 案内に従ってログインしてください"
+                " ログインが切れている場合は、開いた窓で /login と打ちます"
+            )
         )
         # 窓でログインし直せば、止まった指示の続きを頼める 済んだかはこちらから確かめられない
         # ので、押した所で戻す 押さないうちは、頼んでも同じ失敗を繰り返すだけなので出さない
@@ -1015,7 +1023,7 @@ class ChatPanel(QWidget):
         """
         self._login_failed = bool(guide)
         self._login_waiting = bool(guide)
-        self._login_text.setText(guide or _LOGIN_NOT_YET)
+        self._login_text.setText(tr_filled(guide) if guide else tr(_LOGIN_NOT_YET))
         self._refresh_login()
 
     # --- モデルと考える深さ ---
@@ -1202,22 +1210,28 @@ class ChatPanel(QWidget):
             # 作るときにしか渡せないので、繋ぎ直して今の方式の説明を当てる 古い説明の
             # ままだと、混合にした作品で AI が無いはずの組の片方を探し回る
             self._restart_session(
-                "置き方の方式が変わったので、次の指示から新しい会話を始めます"
-                "（それまでのやり取りは引き継ぎません）"
+                tr(
+                    "置き方の方式が変わったので、次の指示から新しい会話を始めます"
+                    "（それまでのやり取りは引き継ぎません）"
+                )
             )
         elif session.ask != self._ask_questions:
             # 聞き返す基準と質問の道具も、会話を作るときにしか渡せない 繋ぎ直さないと、
             # 切った人がまだ質問され、入れた人は聞き返されない
             self._restart_session(
-                "AI が質問するかの設定が変わったので、次の指示から新しい会話を始めます"
-                "（それまでのやり取りは引き継ぎません）"
+                tr(
+                    "AI が質問するかの設定が変わったので、次の指示から新しい会話を始めます"
+                    "（それまでのやり取りは引き継ぎません）"
+                )
             )
         elif session.plan != self._plan_first:
             # 計画の決まりと道具も同じ（#340） 繋ぎ直さないと、切った人の会話でまだ計画を書く
             # 計画そのものは作品に付けて持つので、繋ぎ直しても〔続ける〕で続きから頼める
             self._restart_session(
-                "AI が計画を示すかの設定が変わったので、次の指示から新しい会話を始めます"
-                "（それまでのやり取りは引き継ぎません）"
+                tr(
+                    "AI が計画を示すかの設定が変わったので、次の指示から新しい会話を始めます"
+                    "（それまでのやり取りは引き継ぎません）"
+                )
             )
 
     def _settings_changed(self, session: AgentSession) -> bool:
@@ -1240,7 +1254,11 @@ class ChatPanel(QWidget):
         label = self._model.currentText()
         self._note(
             note
-            or f"次の指示から {label} で新しい会話を始めます（それまでのやり取りは引き継ぎません）"
+            or tr(
+                "次の指示から {label_text} "
+                "で新しい会話を始めます（それまでのやり取りは引き継ぎません）",
+                label_text=label,
+            )
         )
 
     def _carry_over_queue(self) -> None:
@@ -1256,14 +1274,22 @@ class ChatPanel(QWidget):
         self._session = None
         session.close(wait=False)
         self._note(
-            "AI の進め方の設定（質問・計画）が変わったので、残りの指示は新しい会話で始めます"
-            "（それまでのやり取りは引き継ぎません）"
+            tr(
+                "AI の進め方の設定（質問・計画）が変わったので、残りの指示は新しい会話で始めます"
+                "（それまでのやり取りは引き継ぎません）"
+            )
         )
         self._pass_held()
 
     def _describe_send_key(self) -> None:
-        key = "Enter で送信 Shift+Enter で改行" if self._input.enter_sends else "Ctrl+Enter で送信"
-        self._input.set_placeholder(f"編集の指示を書いて {key}（例: 冒頭 10 秒を切って）")
+        key = (
+            tr("Enter で送信 Shift+Enter で改行")
+            if self._input.enter_sends
+            else tr("Ctrl+Enter で送信")
+        )
+        self._input.set_placeholder(
+            tr("編集の指示を書いて {key}（例: 冒頭 10 秒を切って）", key=key)
+        )
 
     def _set_auto_approve(self, enabled: bool) -> None:
         self._bridge.auto_approve = enabled
@@ -1284,13 +1310,13 @@ class ChatPanel(QWidget):
             if not self._question.spec.free_text:
                 # 選択肢に無い答えを断った質問 渡すと、AI が決めた答えの形の外の文が届く
                 # 書いた文は消さずに残す 答えた後に新しい指示として送れるように
-                self._note("この質問には選択肢から答えてください（入力欄の文は送っていません）")
+                self._note(tr("この質問には選択肢から答えてください（入力欄の文は送っていません）"))
                 return
             self._input.clear()
             self._reply_question(self._checked_labels(), prompt)
             return
         if not self._setup.status.ready:
-            self.status_message.emit("AI 連携の環境が入っていません")
+            self.status_message.emit(tr("AI 連携の環境が入っていません"))
             return
         self._input.clear()
         self._submit(prompt)
@@ -1306,7 +1332,7 @@ class ChatPanel(QWidget):
         # 読める 出したままだと、新しい指示も止まったように見える 続けて送ってあった指示が
         # 始まるだけのときは下ろさない（止まった指示の要約をコピーできなくなる）
         self._hide_handoff()
-        self._say("あなた", prompt)
+        self._say(tr_later("あなた"), prompt)
         self._queued.append(prompt)
         # 受け付けたらすぐ外の編集を待たせる 見張りの時計の次の回まで待つと、その間に外の編集が動く
         self._note_inside_working()
@@ -1393,10 +1419,12 @@ class ChatPanel(QWidget):
         # 入れ替えた部品で使えるかが変わる 覚えた値を合わせないと計画の欄の〔続ける〕が古いまま
         self._ready = self._setup.status.ready
         if succeeded and installed:
-            self.status_message.emit(f"AI の部品を新しくしました（{installed}）")
+            self.status_message.emit(
+                tr("AI の部品を新しくしました（{installed}）", installed=installed)
+            )
         if retrying:
             if succeeded:
-                self._note("AI の部品を更新して送り直しました")
+                self._note(tr("AI の部品を更新して送り直しました"))
                 # 送り直しの応答で、もう一度断られたかどうかを見分けられるように
                 # 断られた分の「失敗」も持ち越さない 送り直しが通れば「完了」と出す
                 self._outdated = None
@@ -1415,14 +1443,15 @@ class ChatPanel(QWidget):
 
     def _show_outdated(self, found: OutdatedClaudeCode) -> None:
         message = found.message()
-        self._say("エラー", message)
-        self._update_text.setText(message)
+        # 文は日本語で持ち（引き継ぎにも書く）、会話の欄と窓に出す所でだけ訳す
+        self._say(tr_later("エラー"), tr_filled(message))
+        self._update_text.setText(tr_filled(message))
         self._update_box.setVisible(True)
 
     def interrupt(self) -> None:
         if self._session is not None:
             self._session.interrupt()
-            self._note("中断しています…")
+            self._note(tr("中断しています…"))
             if self._queued:
                 self._stopping = True
                 self._refresh_status()
@@ -1487,7 +1516,7 @@ class ChatPanel(QWidget):
             return
         label = prompt.strip().splitlines()[0]
         if len(label) > 24:
-            label = label[:23] + "…"
+            label = label[:23] + tr("…")
         self._checkpoint_label = f"AI: {label}"
         self._host.document.begin_checkpoint(self._checkpoint_label, by=Author.AI)
         self._checkpoint_open = True
@@ -1600,7 +1629,7 @@ class ChatPanel(QWidget):
                 # 訳は短く書く 直し方の案内（found.message）はエラーと更新の箱で出すので、
                 # 引き継ぎにも全文を写すと同じ案内が会話の欄に 2 度並ぶ
                 self._record.stop(
-                    StopReason.ERROR, "Claude Code が古く、選んだモデルを使えませんでした"
+                    StopReason.ERROR, tr_later("Claude Code が古く、選んだモデルを使えませんでした")
                 )
                 if self._outdated is None and not self._can_retry():
                     self._show_outdated(found)
@@ -1620,11 +1649,11 @@ class ChatPanel(QWidget):
             if event.tool != ASK_USER:
                 # 質問は箱と会話の欄の「質問」で見せる 引数の 1 行（choices=[{...}]）を
                 # 並べても読めず、同じ質問が 2 回出るように見える
-                self._note(f"▸ {event.tool} {event.detail}")
+                self._note(tr("▸ {tool} {detail}", tool=event.tool, detail=event.detail))
         elif event.kind is EventKind.TOOL_RESULT:
             if event.text == "失敗":
                 self._turn_failures += 1
-                self._note(f"　× {shown_failure(event.detail)}")
+                self._note(tr("　× {shown_failure}", shown_failure=shown_failure(event.detail)))
                 self._record.failed(event.detail)
         elif event.kind is EventKind.ERROR:
             self._turn_error = True
@@ -1637,7 +1666,7 @@ class ChatPanel(QWidget):
             # ログインの案内は長い エラーの文に全文があるので、引き継ぎには訳だけを書く
             detail = _LOGIN_STOPPED if login else event.text
             self._record.stop(StopReason.LIMIT if limited else StopReason.ERROR, detail)
-            self._say("エラー", event.text)
+            self._say(tr_later("エラー"), tr_filled(event.text))
             if REINSTALL_HINT in event.text:
                 # 入れ直す所（環境の導入の欄）は、導入済みのときは隠している 出さないと、
                 # 案内された「環境を更新」がどこにも無い
@@ -1648,7 +1677,8 @@ class ChatPanel(QWidget):
                 # 応えている途中で会話が閉じた 続けて送ってあった指示も、もう返ってこない
                 self._turn_error = True
                 self._record.stop(
-                    StopReason.DISCONNECTED, "応えている途中で Claude Code との会話が閉じました"
+                    StopReason.DISCONNECTED,
+                    tr_later("応えている途中で Claude Code との会話が閉じました"),
                 )
                 self._record_dropped(list(self._queued)[1:])
             self._close_checkpoint()
@@ -1691,10 +1721,10 @@ class ChatPanel(QWidget):
         同じく、応え終わるのを待ってもらう
         """
         if self._updater.installing:
-            return "AI の部品を入れ替えています 終わると押せます"
+            return tr("AI の部品を入れ替えています 終わると押せます")
         session = self._session
         if self._queued or (session is not None and session.busy):
-            return "AI が応えている間は更新できません 応え終わると押せます"
+            return tr("AI が応えている間は更新できません 応え終わると押せます")
         return ""
 
     def _can_retry(self) -> bool:
@@ -1757,25 +1787,29 @@ class ChatPanel(QWidget):
                 self._approval_box.setVisible(False)
                 if not showing.allowed:
                     # 時間切れか中断で、人が答える前に断られた 許さなかった物として引き継ぐ
-                    self._record.refused(f"{showing.tool}（{showing.reason}）")
+                    self._record.refused(
+                        fill_later("{tool}（{reason}）", tool=showing.tool, reason=showing.reason)
+                    )
             return
         approval = self._bridge.take_approval()
         if approval is None:
             return
         self._approval = approval
         irreversible = approval.irreversible
-        head = IRREVERSIBLE_HEAD if irreversible else "この操作を許可しますか？"
+        head = tr(IRREVERSIBLE_HEAD) if irreversible else tr("この操作を許可しますか？")
         self._approval_text.setText(f"{head}\n{approval.summary}")
         # 取り消せない操作は毎回確かめる（2026-10-14 利用者の決定） 「以降は確認しない」を
         # 出すと、押しても効かないボタンになる 許すボタンも、何が起きるかの言葉にする
         self._approval_always.setVisible(not irreversible)
         self._approval_turn.setVisible(not irreversible)
-        self._approval_allow.setText(IRREVERSIBLE_ALLOW_TEXT if irreversible else ALLOW_TEXT)
+        self._approval_allow.setText(tr(IRREVERSIBLE_ALLOW_TEXT if irreversible else ALLOW_TEXT))
         self._approval_box.setVisible(True)
         if irreversible:
             # 「変更を自動で承認」に任せて別の窓にいる人は、ここで止まっていることに
             # 気付かない ステータスバーとタスクバーで知らせる
-            self.status_message.emit("取り消せない操作の確かめを待っています（AI アシスタント）")
+            self.status_message.emit(
+                tr("取り消せない操作の確かめを待っています（AI アシスタント）")
+            )
             window = self.window()
             if not window.isActiveWindow():
                 QApplication.alert(window)
@@ -1801,7 +1835,7 @@ class ChatPanel(QWidget):
 
             approval.allow(granted)
         elif approval.deny():
-            self._record.refused(f"{approval.tool}（許可しませんでした）")
+            self._record.refused(fill_later("{tool}（許可しませんでした）", tool=approval.tool))
         self._refresh_status()
 
     # --- 外の AI の接続（#561） ---
@@ -1831,37 +1865,53 @@ class ChatPanel(QWidget):
         request = self._clients.take_request()
         if request is None:
             return
-        source = request.label
+        source = _client_label(request.name, request.version, request.pid)
         if request.done.is_set():
             # 画面が取り出す前に、切れたか時間切れで畳まれていた
-            self._note(f"外の AI（{source}）の接続を断りました（{request.reason}）")
+            self._note(
+                tr(
+                    "外の AI（{source}）の接続を断りました（{reason}）",
+                    source=source,
+                    reason=tr_filled(request.reason),
+                )
+            )
             return
-        self._note(f"外の AI（{source}）が、このアプリに繋いでよいかを尋ねています")
+        self._note(
+            tr("外の AI（{source}）が、このアプリに繋いでよいかを尋ねています", source=source)
+        )
         self._asking_send = True
         try:
             window = self.window()
             if not window.isActiveWindow():
                 QApplication.alert(window)
-            self.status_message.emit(f"外の AI（{source}）からの接続の確かめを待っています")
+            self.status_message.emit(
+                tr("外の AI（{source}）からの接続の確かめを待っています", source=source)
+            )
             answer = self.ask_connect(self, request)
         finally:
             self._asking_send = False
         if isinstance(answer, ConnectAnswer):
             if request.allow(answer):
-                how = "次からも" if answer is ConnectAnswer.ALWAYS else "この接続の間だけ"
-                self._note(f"外の AI（{source}）の接続を{how}許しました")
+                how = tr("次からも") if answer is ConnectAnswer.ALWAYS else tr("この接続の間だけ")
+                self._note(tr("外の AI（{source}）の接続を{how}許しました", source=source, how=how))
                 # 「次からも」は帳面が覚えた所で取り出せる 次の見張りの時計を待たずに設定へ書く
                 for name, stamp in self._clients.take_remembered():
                     self.external_client_remembered.emit(name, stamp)
                 return
         elif answer is False:
             if request.refuse("", by_user=True):
-                self._note(f"外の AI（{source}）の接続を断りました")
+                self._note(tr("外の AI（{source}）の接続を断りました", source=source))
                 return
-        elif request.refuse("窓を閉じました 次に呼んだときにもう 1 度尋ねます"):
-            self._note(f"外の AI（{source}）の接続を断りました（窓を閉じました）")
+        elif request.refuse(tr_later("窓を閉じました 次に呼んだときにもう 1 度尋ねます")):
+            self._note(tr("外の AI（{source}）の接続を断りました（窓を閉じました）", source=source))
             return
-        self._note(f"外の AI（{source}）の接続を断りました（{request.reason}）")
+        self._note(
+            tr(
+                "外の AI（{source}）の接続を断りました（{reason}）",
+                source=source,
+                reason=tr_filled(request.reason),
+            )
+        )
 
     def _refresh_external_indicator(self) -> None:
         """状態の表示の「外の AI と接続中（名乗り）」を、帳面が変わったときだけ書き直す"""
@@ -1875,17 +1925,22 @@ class ChatPanel(QWidget):
             indicator.setVisible(False)
             indicator.clear()
             return
-        names = [session.name or "名乗り無し" for session in sessions]
-        shown = "・".join(dict.fromkeys(names[:2]))
+        names = [session.name or tr("名乗り無し") for session in sessions]
+        shown = tr("・").join(dict.fromkeys(names[:2]))
         if len(sessions) > 2:
-            shown += f" ほか {len(sessions) - 2} つ"
-        indicator.setText(f"外の AI と接続中（{shown}）")
+            shown += tr(" ほか {value} つ", value=len(sessions) - 2)
+        indicator.setText(tr("外の AI と接続中（{shown}）", shown=shown))
         lines = [
-            f"{session.label} {time_text(session.started)} から {session.permission_text}"
+            tr(
+                "{label_text} {time_text} から {permission_text}",
+                label_text=_client_label(session.name, session.version, session.pid),
+                time_text=time_text(session.started),
+                permission_text=tr(session.permission_text),
+            )
             for session in sessions
         ]
-        lines.append("名乗りは外の AI が自分で書く名前で、確かな見分けにはなりません")
-        lines.append("切るときは 表示 → 設定… の「外の AI からの接続を受け付ける」を切る")
+        lines.append(tr("名乗りは外の AI が自分で書く名前で、確かな見分けにはなりません"))
+        lines.append(tr("切るときは 表示 → 設定… の「外の AI からの接続を受け付ける」を切る"))
         indicator.setToolTip("\n".join(lines))
         indicator.setVisible(True)
 
@@ -1904,36 +1959,67 @@ class ChatPanel(QWidget):
         approval = (outside or self._external_bridge).take_approval()
         if approval is None:
             return
-        source = approval.source or "名乗り無し"
+        source = approval.source or tr("名乗り無し")
         if approval.done.is_set():
             # 画面が取り出す前に、切れたか時間切れで畳まれていた 出すと押しても届かない窓が残る
-            self._note(f"外の AI（{source}）の {approval.tool} を断りました（{approval.reason}）")
+            self._note(
+                tr(
+                    "外の AI（{source}）の {tool} を断りました（{reason}）",
+                    source=source,
+                    tool=approval.tool,
+                    reason=tr_filled(approval.reason),
+                )
+            )
             return
-        self._note(f"外の AI（{source}）が {approval.tool} で作品を変えてよいかを尋ねています")
+        self._note(
+            tr(
+                "外の AI（{source}）が {tool} で作品を変えてよいかを尋ねています",
+                source=source,
+                tool=approval.tool,
+            )
+        )
         self._asking_send = True
         try:
             window = self.window()
             if not window.isActiveWindow():
                 # 外の AI に頼んで別の窓にいる人は、アプリが止まって待っていることに気付かない
                 QApplication.alert(window)
-            self.status_message.emit(f"外の AI（{source}）からの変更の確かめを待っています")
+            self.status_message.emit(
+                tr("外の AI（{source}）からの変更の確かめを待っています", source=source)
+            )
             allowed = self.ask_external(self, approval)
         finally:
             self._asking_send = False
         if allowed is True and approval.allow():
-            self._note(f"外の AI（{source}）の {approval.tool} を許可しました")
+            self._note(
+                tr("外の AI（{source}）の {tool} を許可しました", source=source, tool=approval.tool)
+            )
             return
         if allowed is None:
-            reason = "窓を閉じました"
+            reason = tr("窓を閉じました")
         elif allowed:
             reason = ""
         else:
-            reason = "許可しませんでした"
-        if reason and approval.deny("ユーザーが許可しませんでした"):
-            self._note(f"外の AI（{source}）の {approval.tool} を断りました（{reason}）")
+            reason = tr("許可しませんでした")
+        if reason and approval.deny(tr_later("ユーザーが許可しませんでした")):
+            self._note(
+                tr(
+                    "外の AI（{source}）の {tool} を断りました（{reason}）",
+                    source=source,
+                    tool=approval.tool,
+                    reason=reason,
+                )
+            )
             return
         # 窓を出している間に、切れたか時間切れで畳まれた 答えは届かない
-        self._note(f"外の AI（{source}）の {approval.tool} を断りました（{approval.reason}）")
+        self._note(
+            tr(
+                "外の AI（{source}）の {tool} を断りました（{reason}）",
+                source=source,
+                tool=approval.tool,
+                reason=tr_filled(approval.reason),
+            )
+        )
 
     # --- 外へ送ってよいか（#342） ---
 
@@ -1968,7 +2054,13 @@ class ChatPanel(QWidget):
                 return
             # 窓だけでは、アプリの中の AI が尋ねているのと見分けが付かない
             source = request.source or "MCP"
-            self._note(f"外の AI（{source}）が {request.tool} で送ってよいかを尋ねています")
+            self._note(
+                tr(
+                    "外の AI（{source}）が {tool} で送ってよいかを尋ねています",
+                    source=source,
+                    tool=request.tool,
+                )
+            )
         self._asking_send = True
         try:
             window = self.window()
@@ -1978,17 +2070,34 @@ class ChatPanel(QWidget):
             answer = self.ask_send(self, request)
         finally:
             self._asking_send = False
-        names = "・".join(kind.label for kind in request.kinds)
+        # 会話の欄に出す名前は訳し、引き継ぎの記録（AI へも返す）は日本語で持つ
+        names = tr("・").join(tr(kind.label) for kind in request.kinds)
+        kinds = "・".join(kind.label for kind in request.kinds)
         if answer is None and external and request.done.is_set():
             # 外の AI の窓は、切れた・時間切れで畳まれると自分で閉じる（#560） 閉じた訳は本人の
             # 操作ではないので、「窓を閉じました」と書かない
-            self._note(f"{names} を送りませんでした（{request.reason}）")
+            self._note(
+                tr(
+                    "{names} を送りませんでした（{reason}）",
+                    names=names,
+                    reason=tr_filled(request.reason),
+                )
+            )
             return
         if answer is None:
-            request.give_up("ユーザーが送らずに窓を閉じました")
-            self._note(f"{names} を送りませんでした（窓を閉じました 次に送るときにまた尋ねます）")
+            request.give_up(tr_later("ユーザーが送らずに窓を閉じました"))
+            self._note(
+                tr(
+                    "{names} を送りませんでした（窓を閉じました 次に送るときにまた尋ねます）",
+                    names=names,
+                )
+            )
             if not external:
-                self._record.refused(f"{request.tool}（{names} を送るかの窓を閉じました）")
+                self._record.refused(
+                    fill_later(
+                        "{tool}（{names} を送るかの窓を閉じました）", tool=request.tool, names=kinds
+                    )
+                )
             return
         # 外の AI の答えは画面が覚え、覚え終えてから待っている呼び出しを放す（answer_send）
         # 放してから覚えると、呼び出しが前の答えを読んで、今断った物を送りうる 答えた直後に
@@ -2009,15 +2118,29 @@ class ChatPanel(QWidget):
             self._bridge.set_send_choices(choices)
             self._external_bridge.set_send_choices(choices)
             self._http_bridge.set_send_choices(choices)
-            self._note(f"{names} を送ります（次からは尋ねません 表示 → 設定… で変えられます）")
+            self._note(
+                tr(
+                    "{names} を送ります（次からは尋ねません 表示 → 設定… で変えられます）",
+                    names=names,
+                )
+            )
         elif answer is SendAnswer.UNTIL_CLOSE and request.each_call:
-            self._note(f"{names} を今回は送ります（次に使うときにまた尋ねます）")
+            self._note(tr("{names} を今回は送ります（次に使うときにまた尋ねます）", names=names))
         elif answer is SendAnswer.UNTIL_CLOSE:
-            self._note(f"{names} をアプリを閉じるまで送ります")
+            self._note(tr("{names} をアプリを閉じるまで送ります", names=names))
         else:
-            self._note(f"{names} を送りません（アプリを閉じるまで 表示 → 設定… で変えられます）")
+            self._note(
+                tr(
+                    "{names} を送りません（アプリを閉じるまで 表示 → 設定… で変えられます）",
+                    names=names,
+                )
+            )
             if not external:
-                self._record.refused(f"{request.tool}（{names} を送らないと答えました）")
+                self._record.refused(
+                    fill_later(
+                        "{tool}（{names} を送らないと答えました）", tool=request.tool, names=kinds
+                    )
+                )
 
     # --- 使う量の上限（#344） ---
 
@@ -2026,12 +2149,19 @@ class ChatPanel(QWidget):
         notice = self._bridge.take_budget_notice()
         if notice is not None:
             # 設定が「尋ねずに止める」 止めた訳を残さないと、AI が途中で投げ出したように見える
-            self._say("上限", f"{notice.text()} ここで止めました {_CHANGE_LIMITS}")
+            self._say(
+                tr_later("上限"),
+                tr(
+                    "{text} ここで止めました {CHANGE_LIMITS}",
+                    text=tr_filled(notice.text()),
+                    CHANGE_LIMITS=tr(_CHANGE_LIMITS),
+                ),
+            )
             self._alert_when_away()
         if self._bridge.wants_halt and not self._halted and self._session is not None:
             # 断った訳を返しても道具を呼び続けている 呼ぶたびに API を使うので、会話ごと止める
             self._halted = True
-            self._note("上限で止めた後も道具を呼び続けたので、会話を止めました")
+            self._note(tr("上限で止めた後も道具を呼び続けたので、会話を止めました"))
             self.interrupt()
         showing = self._budget
         if showing is not None:
@@ -2039,7 +2169,9 @@ class ChatPanel(QWidget):
                 # 時間切れか中断でブリッジ側が畳んだ 画面からも下げ、止めたことを残す
                 self._hide_budget()
                 if showing.reason:
-                    self._note(f"上限の確かめを閉じました（{showing.reason}）")
+                    self._note(
+                        tr("上限の確かめを閉じました（{reason}）", reason=tr_filled(showing.reason))
+                    )
             return
         request = self._bridge.take_budget_request()
         if request is None:
@@ -2049,8 +2181,10 @@ class ChatPanel(QWidget):
             return
         self._budget = request
         overrun = request.overrun
-        self._budget_text.setText(f"{BUDGET_HEAD}\n{overrun.text()}")
-        self._budget_go.setText(f"続ける（{overrun.extended()} まで）")
+        self._budget_text.setText(f"{tr(BUDGET_HEAD)}\n{tr_filled(overrun.text())}")
+        self._budget_go.setText(
+            tr("続ける（{extended} まで）", extended=tr_filled(overrun.extended()))
+        )
         self._budget_box.setVisible(True)
         self._alert_when_away()
 
@@ -2071,10 +2205,21 @@ class ChatPanel(QWidget):
         overrun = request.overrun
         if proceed:
             self._note(
-                f"続けます（{overrun.kind.label}の上限を {overrun.extended()} まで広げました）"
+                tr(
+                    "続けます（{label_text}の上限を {extended} まで広げました）",
+                    label_text=tr(overrun.kind.label),
+                    extended=tr_filled(overrun.extended()),
+                )
             )
         else:
-            self._say("上限", f"{overrun.text()} ここで止めました {_CHANGE_LIMITS}")
+            self._say(
+                tr_later("上限"),
+                tr(
+                    "{text} ここで止めました {CHANGE_LIMITS}",
+                    text=tr_filled(overrun.text()),
+                    CHANGE_LIMITS=tr(_CHANGE_LIMITS),
+                ),
+            )
         self._refresh_status()
 
     def _hide_budget(self) -> None:
@@ -2092,15 +2237,25 @@ class ChatPanel(QWidget):
         turn = meter.turn_usage()
         today = _usage_text(meter.day_usage(), limits, daily=True)
         if turn is None:
-            return f"今日: {today}", f"今日 AI が使った量: {today}"
+            return tr("今日: {today}", today=today), tr("今日 AI が使った量: {today}", today=today)
         now = _usage_text(turn, limits, daily=False)
-        return f"この指示: {now}", f"この指示: {now}\n今日: {today}"
+        return tr("この指示: {now}", now=now), tr(
+            "この指示: {now}\n今日: {today}", now=now, today=today
+        )
 
     def _refuse_folded_send(self, request: SendRequest) -> None:
         """答えずに畳まれた送ってよいかの確かめを、引き継ぎの許されなかった物に書く"""
+        # 引き継ぎの記録は AI へも返すので日本語で持つ
         names = "・".join(kind.label for kind in request.kinds)
-        reason = request.reason or "答えずに閉じました"
-        self._record.refused(f"{request.tool}（{names} を送るか: {reason}）")
+        reason = request.reason or tr_later("答えずに閉じました")
+        self._record.refused(
+            fill_later(
+                "{tool}（{names} を送るか: {reason}）",
+                tool=request.tool,
+                names=names,
+                reason=reason,
+            )
+        )
 
     # --- AI からの質問（#296） ---
 
@@ -2125,9 +2280,16 @@ class ChatPanel(QWidget):
 
     def _note_folded(self, question: Question) -> None:
         """答えずに畳まれた質問の訳を、会話の欄に残す"""
-        reason = question.reason.split(" ")[0] or "答えずに終わりました"
-        self._note(f"質問を閉じました（{reason}）")
-        self._record.refused(f"質問「{question.spec.text}」に答えていません（{reason}）")
+        reason = question.reason.split(" ")[0] or tr_later("答えずに終わりました")
+        # 欄には訳を全文で出す 空白で切った頭だけでは、印の付いた形が崩れて訳せない
+        # （引き継ぎの記録には今までどおり短い頭を書く AI へ返す文は変えない）
+        shown = tr_filled(question.reason) if question.reason else tr(reason)
+        self._note(tr("質問を閉じました（{reason}）", reason=shown))
+        self._record.refused(
+            fill_later(
+                "質問「{text}」に答えていません（{reason}）", text=question.spec.text, reason=reason
+            )
+        )
 
     def _show_question(self, question: Question) -> None:
         self._question = question
@@ -2166,22 +2328,23 @@ class ChatPanel(QWidget):
         # 扱うと、前の指示が終わるまで待たされ、その前の指示は返事を待ったまま止まる
         # 選択肢だけで答える質問では、入力欄の文を答えにしない（send で断る）
         if spec.free_text:
-            note = (
+            note = tr(
                 "選択肢に無い答えは、下の入力欄に書いて送ってください"
                 " 質問が出ている間に入力欄から送った文は、この質問への答えになります"
             )
         else:
-            note = "選択肢から選んでください この質問には入力欄からは答えられません"
+            note = tr("選択肢から選んでください この質問には入力欄からは答えられません")
         self._question_note.setText(note)
         self._question_other.setVisible(spec.free_text)
         self._question_send.setVisible(spec.multiple)
         self._refresh_question_send()
         self._question_box.setVisible(True)
         lines = [spec.text] + [
-            f"・{choice.label}" + (f": {choice.description}" if choice.description else "")
+            tr("・{label_text}", label_text=choice.label)
+            + (f": {choice.description}" if choice.description else "")
             for choice in spec.choices
         ]
-        self._say("質問", "\n".join(lines))
+        self._say(tr_later("質問"), "\n".join(lines))
         self._refresh_status()
 
     def _refresh_question_send(self, _checked: bool = False) -> None:
@@ -2204,19 +2367,23 @@ class ChatPanel(QWidget):
         self._hide_question()
         if not question.reply(selected, free_text):
             # 押すのと同時に時間切れか中断で畳まれた AI にはもう届かない
-            self._note("質問はもう閉じていたので、答えは届きませんでした")
+            self._note(tr("質問はもう閉じていたので、答えは届きませんでした"))
             self._refresh_status()
             return
         parts = list(question.selected)
         if question.free_text:
             parts.append(question.free_text)
-        self._say("答え", "\n".join(parts))
+        self._say(tr_later("答え"), "\n".join(parts))
         go = question.spec.choices[0].label
         if question.gate and go not in question.selected:
             # 動かす前の問いを断ったのは許可を断ったのと同じ 失敗にだけ数えると、止まった後の
             # 引き継ぎに残らず、続きを頼まれた AI が同じ操作をまた試す（CodeRabbit の指摘 #435）
-            answer = "・".join(parts) or "答えなし"
-            self._record.refused(f"{question.gate}（{go} を選ばず: {answer}）")
+            answer = tr("・").join(parts) or tr("答えなし")
+            self._record.refused(
+                fill_later(
+                    "{gate}（{go} を選ばず: {answer}）", gate=question.gate, go=go, answer=answer
+                )
+            )
         self._refresh_status()
 
     def _hide_question(self) -> None:
@@ -2229,7 +2396,7 @@ class ChatPanel(QWidget):
         """計画の欄を今の計画に合わせる 別の作品を開いていたら、前の作品の計画を閉じる"""
         if self._plan.follow(self._host.document.generation):
             # 前の作品の計画を次の作品で続けると、別の作品のクリップを手順どおりに変えかねない
-            self._note("別の作品を開いたので、前の作品の計画を閉じました")
+            self._note(tr("別の作品を開いたので、前の作品の計画を閉じました"))
         self._plan_box.show_plan(
             self._plan.view(),
             working=bool(self._queued),
@@ -2278,9 +2445,12 @@ class ChatPanel(QWidget):
             if media.id not in before:
                 self._host.analyze(media)
         if result is not None:
-            note = f"演出を {len(result.applied)} 個付けました（取り消し 1 回で全部戻ります）"
+            note = tr(
+                "演出を {count} 個付けました（取り消し 1 回で全部戻ります）",
+                count=len(result.applied),
+            )
             if result.skipped:
-                note += f" 付けられなかった物 {len(result.skipped)} 個"
+                note += tr(" 付けられなかった物 {count} 個", count=len(result.skipped))
             self._note(note)
         self._refresh_plan()
 
@@ -2299,8 +2469,10 @@ class ChatPanel(QWidget):
         if not self._queued or not self._plan.request_pause():
             return
         self._note(
-            "今の手順を終えた所で止めます（すぐに止めるなら〔中断〕 止めた後は〔続ける〕で"
-            "続きを頼めます）"
+            tr(
+                "今の手順を終えた所で止めます（すぐに止めるなら〔中断〕 止めた後は〔続ける〕で"
+                "続きを頼めます）"
+            )
         )
         self._refresh_status()
 
@@ -2364,11 +2536,11 @@ class ChatPanel(QWidget):
             return
         self._turn_started = None
         if self._stopping:
-            outcome = "中断"
+            outcome = tr_later("中断")
         elif self._turn_error:
-            outcome = "失敗"
+            outcome = tr_later("失敗")
         else:
-            outcome = "完了"
+            outcome = tr_later("完了")
         self._bridge.end_turn()
         # 渡す前に終わった指示は数え始めていない 残すと、続けて持っておいた次の指示を渡す所
         # （_pass_held）で、終わった指示の数えを始めてしまう
@@ -2378,7 +2550,7 @@ class ChatPanel(QWidget):
         if stopped is not None:
             # 上限で止めた指示を「完了」と書くと、頼んだことが全部済んだと読める
             # 止めた後も道具を呼び続けて会話ごと止めた（中断）ときも、止めた訳は上限
-            outcome = "上限で停止"
+            outcome = tr_later("上限で停止")
             # 引き継ぎ（#346）にも上限の訳で渡す AI は止めた訳を聞いて言葉で締めるだけなので、
             # ここで書かないと「完了」扱いになり、何をやり残したかの要約が人に届かない
             self._record.stop(StopReason.LIMIT, stopped.text())
@@ -2388,18 +2560,28 @@ class ChatPanel(QWidget):
         if outcome == "完了" and self._record.reason is StopReason.LIMIT:
             # 検査の後に直す回数の上限で止めた（#339 写したときに訳を書く） AI は言葉で締めて
             # 終わるので、そのままだと直せる問題を残したまま「完了」と読める
-            outcome = "上限で停止"
-        counts = f"操作 {self._turn_tools} 件"
+            outcome = tr_later("上限で停止")
+        counts = tr("操作 {turn_tools} 件", turn_tools=self._turn_tools)
         if self._turn_failures:
-            counts += f"・失敗 {self._turn_failures} 件"
+            counts += tr("・失敗 {turn_failures} 件", turn_failures=self._turn_failures)
         elapsed = _duration(self._clock() - started)
         # 使った量も残す（#344） 終わった後に、どの指示が重かったかを見返せる
         # 知らせが来なかった物（繋がる前に落ちた指示など）は 0 と書かない 使わなかったと読める
         if used.tokens:
-            counts += f"・{format_tokens(used.tokens)} トークン"
+            counts += tr(
+                "・{format_tokens} トークン", format_tokens=tr_filled(format_tokens(used.tokens))
+            )
         if used.images:
-            counts += f"・絵 {used.images} 枚"
-        self._append(_DIVIDER, f"{outcome}（{elapsed}・{counts}）")
+            counts += tr("・絵 {images} 枚", images=used.images)
+        self._append(
+            _DIVIDER,
+            tr(
+                "{outcome}（{elapsed}・{counts}）",
+                outcome=tr(outcome),
+                elapsed=elapsed,
+                counts=counts,
+            ),
+        )
         # 止まった訳は引き継ぎ（#346）の記録で 1 つに決め、同じ訳を計画（#340）へ渡してから
         # 要約を作る
         self._settle_record()
@@ -2412,7 +2594,7 @@ class ChatPanel(QWidget):
         if self._stopping and not self._halted:
             # 上限で止めた後も道具を呼び続けたのでアプリが会話を止めた（#344）ときは、人の中断と
             # 書かない 中断は訳の中で一番強く、上限の訳を隠して人が止めたように読める
-            self._record.stop(StopReason.INTERRUPTED, "人が〔中断〕を押しました")
+            self._record.stop(StopReason.INTERRUPTED, tr_later("人が〔中断〕を押しました"))
         if self._checkpoint_open:
             # 段がまだ開いていれば（区切りの行を先に足す道）、変えた手と直しの回数の上限を写す
             self._record.capture(self._host.document)
@@ -2440,25 +2622,29 @@ class ChatPanel(QWidget):
         if view.stopped is Stopped.PAUSED:
             # 欄だけだと、区切りで止まったのか自分で終えたのかが会話の欄から読めない
             # 人が止めたので引き継ぎは作らない（続きは計画の欄の〔続ける〕から頼める）
-            self._note(f"計画を区切りで止めました（{plan_progress(view)}）")
+            self._note(
+                tr("計画を区切りで止めました（{plan_progress}）", plan_progress=plan_progress(view))
+            )
             return
         if view.stopped is Stopped.FIX_LIMIT and self._record.reason is None:
             # 直せる問題が残った・編集を断ったときは、段を写したときに引き継ぎが詳しい訳を
             # 書いている 訳が無いのは、直し切ったが手順が残ったときだけ
             self._record.stop(
                 StopReason.LIMIT,
-                "検査の後に直す回数の上限（本人の設定）に達し、計画の手順が残りました",
+                tr_later("検査の後に直す回数の上限（本人の設定）に達し、計画の手順が残りました"),
             )
         left = len(view.steps) - view.done
         # 手順の文は写さない 計画は get_plan で読め、写すと同じ文が引き継ぎと計画の 2 か所に出る
-        self._record.remain(f"計画の手順が {left} 個残っています（get_plan で読めます）")
+        self._record.remain(
+            fill_later("計画の手順が {left} 個残っています（get_plan で読めます）", left=left)
+        )
 
     # --- 止まった指示の引き継ぎ（#346） ---
 
     def _record_dropped(self, prompts: list[str]) -> None:
         """続けて送ってあったのに始まらずに捨てる指示を、引き継ぎの残りに書く"""
         for prompt in prompts:
-            self._record.remain(f"始まらなかった指示: {prompt}")
+            self._record.remain(fill_later("始まらなかった指示: {prompt}", prompt=prompt))
 
     def _hand_off(self) -> None:
         """止まった指示なら引き継ぎを作り、棚に置いて欄に出す 止まらずに終えたなら何もしない
@@ -2479,7 +2665,7 @@ class ChatPanel(QWidget):
             return
         self._handoff = handoff
         self._say(HANDOFF_WHO, handoff.text(self._host.document))
-        self._handoff_text.setText(f"引き継ぎ: {handoff.headline()}")
+        self._handoff_text.setText(tr("引き継ぎ: {headline}", headline=handoff.shown_headline()))
         # ログインが切れたままでは続きを頼んでも同じ失敗になる 先に〔ログイン…〕へ向かわせる
         self._handoff_continue.setVisible(not self._login_waiting)
         self._handoff_box.setVisible(True)
@@ -2495,7 +2681,7 @@ class ChatPanel(QWidget):
             return
         # アプリのクリップボードの口を通す 試験で偽物へ差し替えられ、本人のコピーを消さない
         clipboard().setText(handoff.text(self._host.document))
-        self.status_message.emit("引き継ぎの要約をコピーしました")
+        self.status_message.emit(tr("引き継ぎの要約をコピーしました"))
 
     def continue_from_handoff(self) -> None:
         """〔続きを頼む〕 引き継ぎを読んで続けるよう頼む指示を、入力欄に入れる（送らない）
@@ -2520,49 +2706,57 @@ class ChatPanel(QWidget):
         """状態の行の文 色だけに頼らず、文字で今の状態を言う"""
         if self._updating:
             # 送った指示は入れ替えが終わってから渡す 待たされている理由をここで言う
-            line = "AI の部品を更新しています…"
+            line = tr("AI の部品を更新しています…")
             if self._queued:
-                line += f"・待ち {len(self._queued)} 件"
+                line += tr("・待ち {count} 件", count=len(self._queued))
             return line
         approval = self._approval
         question = self._question
         if not self._queued and approval is None and question is None and self._budget is None:
             if self._updater.struggling:
                 # 1 回ごとには言わない（たまたま繋がらなかっただけの人を驚かせない）
-                return (
+                return tr(
                     "待機中（AI の部品の自動の更新がうまくいっていません"
                     " 〔AI の部品…〕から手で更新できます）"
                 )
-            return "待機中"
+            return tr("待機中")
         session = self._session
         if self._stopping:
-            head = "中断しています…"
+            head = tr("中断しています…")
         elif question is not None:
             # 答えるまで AI は先へ進まない 「実行中」のままだと、待たされているのが
             # こちらの返事だと気付かない
-            head = "質問待ち"
+            head = tr("質問待ち")
         elif self._budget is not None:
             # 上限で止まっている 「実行中」のままだと、まだ動いていると思って待ち続ける
-            head = "上限の確かめ待ち"
+            head = tr("上限の確かめ待ち")
         elif approval is not None:
-            head = f"許可待ち: {approval.tool}"
+            head = tr("許可待ち: {tool}", tool=approval.tool)
         elif not self._connected and not (session is not None and session.busy):
-            head = "接続しています…"
+            head = tr("接続しています…")
         elif self._tool:
-            head = f"実行中: {self._tool}"
+            head = tr("実行中: {tool}", tool=self._tool)
         else:
-            head = "実行中"
+            head = tr("実行中")
         started = self._turn_started
-        line = head if started is None else f"{head}（{_duration(self._clock() - started)}）"
+        line = (
+            head
+            if started is None
+            else tr(
+                "{head_text}（{duration}）",
+                head_text=head,
+                duration=_duration(self._clock() - started),
+            )
+        )
         plan = self._plan.view()
         if plan is not None and not plan.finished:
             # 長い作業のどこにいるかを、欄を巻き戻さなくても読めるようにする（#340）
-            line += f"・{plan_progress(plan)}"
+            line += tr("・{plan_progress}", plan_progress=plan_progress(plan))
             if plan.pause_requested:
-                line += "・区切りで止めます"
+                line += tr("・区切りで止めます")
         waiting = len(self._queued) - 1
         if waiting > 0:
-            line += f"・待ち {waiting} 件"
+            line += tr("・待ち {waiting} 件", waiting=waiting)
         return line
 
     def _refresh_status(self) -> None:
@@ -2587,10 +2781,10 @@ class ChatPanel(QWidget):
             self._busy_mark.setVisible(show_mark)
         # 前の指示が終わるまで待たされることを、押す前に分かるようにする
         # 質問が出ている間は、送った文が答えになることもボタンで言う
-        label = "追加で送る" if working else "送信"
+        label = tr("追加で送る") if working else tr("送信")
         if self._question is not None:
             # 選択肢だけで答える質問では、押しても送らない それをボタンの名前でも言う
-            label = "答えを送る" if self._question.spec.free_text else "選択肢から答える"
+            label = tr("答えを送る") if self._question.spec.free_text else tr("選択肢から答える")
         if self._send_button.text() != label:
             self._send_button.setText(label)
         self._mark_dock(working)
@@ -2668,7 +2862,8 @@ def _message_html(who: str | None, text: str) -> str:
         HANDOFF_WHO: Colors.TEXT.name(),
     }.get(who, Colors.TEXT_MUTED.name())
     body = _to_html(text) if who == "Claude" else html.escape(text).replace("\n", "<br>")
-    return f'<b style="color:{color}">{html.escape(who)}</b><br>{body}<br>'
+    # 言った人の名前は色を引く鍵なので日本語で持ち、描く所でだけ訳す
+    return f'<b style="color:{color}">{html.escape(tr(who))}</b><br>{body}<br>'
 
 
 def _button_text(label: str) -> str:
@@ -2684,7 +2879,7 @@ def _nothing() -> None:
 
 
 #: 上限で止めたときに、続け方と変え方を添える文
-_CHANGE_LIMITS = (
+_CHANGE_LIMITS = tr_later(
     "続けるなら、もう 1 度指示を送ってください（上限は 表示 → 設定… の「AI の上限」で変えられます）"
 )
 
@@ -2696,13 +2891,22 @@ def _usage_text(usage: Usage, limits: Limits, *, daily: bool) -> str:
     """
     tokens_limit = limits.day_tokens if daily else limits.turn_tokens
     images_limit = limits.day_images if daily else limits.turn_images
-    tokens = _with_limit(format_tokens(usage.tokens), tokens_limit, format_tokens(tokens_limit))
+    # 量の書き方（「万」や「分」）は日本語で持つ値なので、ここで今の言語にする
+    tokens = _with_limit(
+        tr_filled(format_tokens(usage.tokens)), tokens_limit, tr_filled(format_tokens(tokens_limit))
+    )
     images = _with_limit(str(usage.images), images_limit, str(images_limit))
-    parts = [f"{tokens} トークン", f"絵 {images} 枚"]
+    parts = [tr("{tokens} トークン", tokens=tokens), tr("絵 {images} 枚", images=images)]
     if not daily:
         seconds = limits.turn_seconds
-        parts.append(_with_limit(format_minutes(usage.seconds), seconds, format_minutes(seconds)))
-    return "・".join(parts)
+        parts.append(
+            _with_limit(
+                tr_filled(format_minutes(usage.seconds)),
+                seconds,
+                tr_filled(format_minutes(seconds)),
+            )
+        )
+    return tr("・").join(parts)
 
 
 def _with_limit(used: str, limit: int, shown: str) -> str:
@@ -2713,7 +2917,11 @@ def _duration(seconds: float) -> str:
     """経過した時間を読みやすく 1 分を超えたら分も出す（125 秒より 2 分 5 秒の方が掴みやすい）"""
     whole = max(0, int(seconds))
     minutes, rest = divmod(whole, 60)
-    return f"{minutes} 分 {rest} 秒" if minutes else f"{rest} 秒"
+    return (
+        tr("{minutes} 分 {rest} 秒", minutes=minutes, rest=rest)
+        if minutes
+        else tr("{rest} 秒", rest=rest)
+    )
 
 
 def _to_html(text: str) -> str:
@@ -2727,3 +2935,17 @@ def _to_html(text: str) -> str:
     code = rf'<code style="color:{Colors.WAVEFORM.name()}">\1</code>'
     escaped = _CODE.sub(code, escaped)
     return escaped.replace("\n", "<br>")
+
+
+def _client_label(name: str, version: str, pid: int | None) -> str:
+    """外の AI の出し所を会話の欄に書く形 名乗りと版は外の AI が書いた物なので訳さず、
+    アプリが足す言葉（「プロセス n」「名乗り無し」）だけを訳す
+
+    接続の ``label`` は日本語のまま覚えて記録にも書く値なので、出す所で組み直す
+    """
+    parts = [name or tr("名乗り無し")]
+    if version:
+        parts.append(version)
+    if pid is not None:
+        parts.append(tr("プロセス {pid}", pid=pid))
+    return " ".join(parts)

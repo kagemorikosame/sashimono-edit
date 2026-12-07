@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from sashimono.core.i18n import tr, tr_filled
 from sashimono.model_files import missing_files
 from sashimono.package_index import Latest, latest_release
 from sashimono.runtime import (
@@ -96,18 +97,22 @@ class SetupSection(QWidget):
         self._status.setWordWrap(True)
         themed_style(self._status, lambda: f"color: {Colors.TEXT_MUTED.name()};")
 
-        self._extra = QCheckBox(pack.extra_label or "追加分も入れる", self)
+        self._extra = QCheckBox(
+            tr(pack.extra_label) if pack.extra_label else tr("追加分も入れる"), self
+        )
         self._extra.setChecked(True)
         self._extra.setVisible(bool(pack.extra))
         self._extra.toggled.connect(self.refresh)
 
-        self._button = QPushButton("環境を導入", self)
+        self._button = QPushButton(tr("環境を導入"), self)
         # clicked は押した状態（bool）を渡してくるので、そのまま start へ繋がない
         self._button.clicked.connect(lambda: self.start())
 
         # 尋ねるのは押したときだけ 開くたびに尋ねると、繋がっていない機械で待たされる
-        self._check_button = QPushButton("更新を確かめる", self)
-        self._check_button.setToolTip("PyPI に新しい版があるかを尋ねる（押したときだけ通信する）")
+        self._check_button = QPushButton(tr("更新を確かめる"), self)
+        self._check_button.setToolTip(
+            tr("PyPI に新しい版があるかを尋ねる（押したときだけ通信する）")
+        )
         self._check_button.clicked.connect(self.check_updates)
 
         self._progress = QProgressBar(self)
@@ -162,7 +167,7 @@ class SetupSection(QWidget):
     def refresh(self) -> None:
         """導入状況を見直して表示を作り直す"""
         status = self.status
-        self._button.setText("環境を更新" if status.installed else "環境を導入")
+        self._button.setText(tr("環境を更新") if status.installed else tr("環境を導入"))
         companion = self._pack.extra_pack
         # 追加分の包みが入っていても、その機能の落とす物（モデル）が無ければまだ選べる
         # 選べないまま印が付いていると、本人が選ばずに落とし始める（PR #451 の CodeRabbit の指摘）
@@ -176,29 +181,39 @@ class SetupSection(QWidget):
         )
         self._extra.setEnabled((not status.extra_installed or bool(extra_files)) and not self.busy)
 
-        lines = [status.summary()]
+        lines = [tr_filled(status.summary())]
         if not status.installed:
-            packages = "、".join(status.missing(extra=self.extra))
-            lines.append(f"入れるもの: {packages}")
+            packages = tr("、").join(status.missing(extra=self.extra))
+            lines.append(tr("入れるもの: {packages}", packages=packages))
             size = status.download_mb(extra=self.extra)
             if size:
-                lines.append(f"ダウンロードは {_readable(size)} ほどです")
+                lines.append(tr("ダウンロードは {readable} ほどです", readable=_readable(size)))
         if status.missing_files:
             # pip の外で落とす物は、取得元まで見せる 何がどこから来るのか分からないまま
             # 落とし始めるのは不安が大きい（コマンドを先に見せるのと同じ理由）
             for file in status.missing_files:
                 host = urlsplit(file.url).hostname or file.url
                 lines.append(
-                    f"pip の後に落とすもの: {file.label or file.name}"
-                    f"（{max(1, file.size // 1024)} KB {host} から 中身を sha256 で確かめる）"
+                    tr(
+                        "pip の後に落とすもの: {value}（{max} KB {host} から 中身を "
+                        "sha256 で確かめる）",
+                        value=tr(file.label) if file.label else file.name,
+                        max=max(1, file.size // 1024),
+                        host=host,
+                    )
                 )
         if self.extra:
             # 一緒に入れる機能の落とす物も、落とす前に取得元と大きさを見せる
             for file in extra_files:
                 host = urlsplit(file.url).hostname or file.url
                 lines.append(
-                    f"pip の後に落とすもの: {file.label or file.name}"
-                    f"（{max(1, file.size // 1024)} KB {host} から 中身を sha256 で確かめる）"
+                    tr(
+                        "pip の後に落とすもの: {value}（{max} KB {host} から 中身を "
+                        "sha256 で確かめる）",
+                        value=tr(file.label) if file.label else file.name,
+                        max=max(1, file.size // 1024),
+                        host=host,
+                    )
                 )
         if self._update_note:
             lines.append(self._update_note)
@@ -219,8 +234,9 @@ class SetupSection(QWidget):
             return False
         self._button.setEnabled(False)
         self._extra.setEnabled(False)
-        if LEFT_RUNNING_NOTE not in self._status.text():
-            self._status.setText(f"{self._status.text()}\n{LEFT_RUNNING_NOTE}".strip())
+        left = tr(LEFT_RUNNING_NOTE)
+        if left not in self._status.text():
+            self._status.setText(f"{self._status.text()}\n{left}".strip())
         self._leftover_timer.start()
         return True
 
@@ -251,7 +267,7 @@ class SetupSection(QWidget):
         self._checking = done
         self._latest = found
         self._check_button.setEnabled(False)
-        self._update_note = "新しい版を確かめています…"
+        self._update_note = tr("新しい版を確かめています…")
         self.refresh()
 
         def run() -> None:
@@ -317,7 +333,7 @@ class SetupSection(QWidget):
         self._button.setEnabled(False)
         self._check_button.setEnabled(False)
         self._extra.setEnabled(False)
-        self._status.setText("導入しています 数分かかることがあります")
+        self._status.setText(tr("導入しています 数分かかることがあります"))
 
         # 中断の頼みと、終わった知らせを分ける 同じ旗にすると、中断した瞬間に
         # 「終わった」と読まれ、pip が走っている最中に成功の案内が出る
@@ -344,10 +360,16 @@ class SetupSection(QWidget):
                     should_cancel=cancel.is_set,
                 )
             except Exception as exc:  # 失敗として出す 画面のスレッドへは出さない
-                self._log_queue.put(f"導入の途中で落ちました: {type(exc).__name__}: {exc}")
+                self._log_queue.put(
+                    tr(
+                        "導入の途中で落ちました: {type_name}: {exc}",
+                        type_name=type(exc).__name__,
+                        exc=exc,
+                    )
+                )
             finally:
                 self._code = code
-                self._log_queue.put(install_result_text(code))
+                self._log_queue.put(tr_filled(install_result_text(code)))
                 done.set()
 
         threading.Thread(
@@ -400,7 +422,7 @@ class SetupSection(QWidget):
             # 入ったが外部コマンドが足りないときは「使えます」と言わない
             # 足りない物は refresh が出した summary に書いてある
             if self.note:
-                self._status.setText(f"{self._status.text()}\n{self.note}")
+                self._status.setText(f"{self._status.text()}\n{tr_filled(self.note)}")
         self.finished.emit(succeeded)
 
     def _command(self) -> list[str]:
@@ -438,22 +460,34 @@ def describe_updates(
         name = Requirement(package.name).name
         installed = package.version
         if installed is None or is_newer_version(latest.allowed, installed):
-            newer.append(f"{name} {installed or '未導入'} → {latest.allowed}")
+            newer.append(
+                tr(
+                    "{name} {value} → {allowed}",
+                    name=name,
+                    value=installed or tr("未導入"),
+                    allowed=latest.allowed,
+                )
+            )
         else:
             current.append(f"{name} {installed}")
         if latest.newest is not None and is_newer_version(latest.newest, latest.allowed):
             outside.append(f"{name} {latest.newest}")
     parts: list[str] = []
     if newer:
-        parts.append(f"更新があります（{'、'.join(newer)}） 〔環境を更新〕で入れ替えます")
+        parts.append(
+            tr("更新があります（{names}） 〔環境を更新〕で入れ替えます", names=tr("、").join(newer))
+        )
     elif unknown:
-        parts.append("新しい版を確かめられませんでした（繋がっていないかもしれません）")
+        parts.append(tr("新しい版を確かめられませんでした（繋がっていないかもしれません）"))
     else:
-        parts.append(f"いちばん新しい版です（{'、'.join(current)}）")
+        parts.append(tr("いちばん新しい版です（{names}）", names=tr("、").join(current)))
     if outside:
         parts.append(
-            f"さらに新しい版（{'、'.join(outside)}）もありますが、このソフトの版では試していない"
-            "ため入れません ソフトの更新で入るようになります"
+            tr(
+                "さらに新しい版（{names}）もありますが、このソフトの版では試していないた"
+                "め入れません ソフトの更新で入るようになります",
+                names=tr("、").join(outside),
+            )
         )
     return "\n".join(parts), bool(newer)
 

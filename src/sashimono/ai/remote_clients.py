@@ -34,6 +34,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 
+from sashimono.core.i18n import tr_later
+
 __all__ = [
     "CLOSED_MESSAGE",
     "DENIED_MESSAGE",
@@ -179,13 +181,14 @@ class Session:
 
     @property
     def permission_text(self) -> str:
+        # 印を付けた日本語で返す 出す所（AI の窓の印の補足）で訳す（#583）
         if self.denied:
-            return "断った"
+            return tr_later("断った")
         if self.permission is ConnectAnswer.ALWAYS:
-            return "次からも許した"
+            return tr_later("次からも許した")
         if self.permission is ConnectAnswer.ONCE:
-            return "この接続の間だけ許した"
-        return "まだ許していない"
+            return tr_later("この接続の間だけ許した")
+        return tr_later("まだ許していない")
 
 
 @dataclass(frozen=True, slots=True)
