@@ -25,13 +25,14 @@ from PySide6.QtWidgets import (
 )
 
 from sashimono.ai.direction_plan import DirectionItem, ProposalState, ProposalView
+from sashimono.core.i18n import tr, tr_later
 from sashimono.ui.flow_layout import FlowLayout
 from sashimono.ui.theme import Colors, themed_style
 
 __all__ = ["APPLY_TEXT", "CANCEL_TEXT", "DirectionPlanBox", "item_text"]
 
-APPLY_TEXT = "付ける"
-CANCEL_TEXT = "やめる"
+APPLY_TEXT = tr_later("付ける")
+CANCEL_TEXT = tr_later("やめる")
 
 
 def item_text(item: DirectionItem) -> str:
@@ -43,7 +44,7 @@ def item_text(item: DirectionItem) -> str:
     if item.sound_name:
         # どの音を付けるかを〔付ける〕の前に見せる 登録したフォルダから AI が選んだ音（#522）は、
         # 人がまだ聞いていないことがある
-        text += f"（{item.sound_name}）"
+        text += tr("（{sound_name}）", sound_name=item.sound_name)
     return text
 
 
@@ -84,9 +85,9 @@ class DirectionPlanBox(QScrollArea):
         self._title.setTextFormat(Qt.TextFormat.PlainText)
         self._title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self._close = QToolButton(inner)
-        self._close.setText("×")
-        self._close.setToolTip("演出の計画を閉じる")
-        self._close.setAccessibleName("演出の計画を閉じる")
+        self._close.setText(tr("×"))
+        self._close.setToolTip(tr("演出の計画を閉じる"))
+        self._close.setAccessibleName(tr("演出の計画を閉じる"))
         self._close.setAutoRaise(True)
         self._close.clicked.connect(self.close_requested)
         header = QHBoxLayout()
@@ -103,11 +104,11 @@ class DirectionPlanBox(QScrollArea):
         self._status.setTextFormat(Qt.TextFormat.PlainText)
         themed_style(self._status, lambda: f"color: {Colors.TEXT_MUTED.name()};")
 
-        self._apply = QPushButton(APPLY_TEXT, inner)
-        self._apply.setToolTip("印の付いた演出を付ける 取り消し 1 回で全部戻る")
+        self._apply = QPushButton(tr(APPLY_TEXT), inner)
+        self._apply.setToolTip(tr("印の付いた演出を付ける 取り消し 1 回で全部戻る"))
         self._apply.clicked.connect(self.apply_requested)
-        self._cancel = QPushButton(CANCEL_TEXT, inner)
-        self._cancel.setToolTip("何も付けずに計画を閉じる")
+        self._cancel = QPushButton(tr(CANCEL_TEXT), inner)
+        self._cancel.setToolTip(tr("何も付けずに計画を閉じる"))
         self._cancel.clicked.connect(self.cancel_requested)
         buttons = QWidget(inner)
         buttons_layout = FlowLayout(buttons)
@@ -171,7 +172,12 @@ class DirectionPlanBox(QScrollArea):
             box.setEnabled(proposed)
         chosen = len(view.chosen)
         self._title.setText(
-            f"演出の計画（{view.strength_name} {chosen}/{len(view.items)} 個を付ける）"
+            tr(
+                "演出の計画（{strength_name} {chosen}/{count} 個を付ける）",
+                strength_name=tr(view.strength_name),
+                chosen=chosen,
+                count=len(view.items),
+            )
         )
         self._status.setText(_status(view))
         self._apply.setVisible(proposed)
@@ -203,15 +209,19 @@ def _status(view: ProposalView) -> str:
     """欄の下の一言 外した物の数と、付けた後の結果"""
     lines: list[str] = []
     if view.state is ProposalState.PROPOSED:
-        lines.append("要らない項目の印を外して〔付ける〕 取り消し 1 回で全部戻ります")
+        lines.append(tr("要らない項目の印を外して〔付ける〕 取り消し 1 回で全部戻ります"))
     elif view.state is ProposalState.CANCELLED:
-        lines.append("やめました 何も付けていません")
+        lines.append(tr("やめました 何も付けていません"))
     elif view.result is not None:
-        lines.append(f"{len(view.result.applied)} 個を付けました 取り消し 1 回で全部戻ります")
+        lines.append(
+            tr("{count} 個を付けました 取り消し 1 回で全部戻ります", count=len(view.result.applied))
+        )
         if view.result.skipped:
-            lines.append(f"付けられなかった物 {len(view.result.skipped)} 個")
+            lines.append(tr("付けられなかった物 {count} 個", count=len(view.result.skipped)))
     if not view.items:
-        lines.append("付けられる演出がありません")
+        lines.append(tr("付けられる演出がありません"))
     if view.dropped:
-        lines.append(f"計画に入れなかった物 {len(view.dropped)} 個（AI に訳を尋ねられます）")
+        lines.append(
+            tr("計画に入れなかった物 {count} 個（AI に訳を尋ねられます）", count=len(view.dropped))
+        )
     return "\n".join(lines)

@@ -36,7 +36,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Protocol
 
-from sashimono.core.i18n import tr_later
+from sashimono.core.i18n import fill_later, tr, tr_filled, tr_later
 from sashimono.core.model import Effect, MediaId, Project
 from sashimono.effects import registry
 from sashimono.effects.sources import source_registry
@@ -271,11 +271,12 @@ class Sample:
     @property
     def amount(self) -> str:
         """件数の短い文 記録と窓の見出しに出す"""
+        # 記録にも書く値なので日本語で持ち、出す所で訳す（#583）
         if self.kind is Outbound.TEXT:
-            return f"{self.count} 行 {self.chars} 文字"
+            return fill_later("{count} 行 {chars} 文字", count=self.count, chars=self.chars)
         if self.kind is Outbound.FRAMES:
-            return f"{self.count} 枚"
-        return f"{self.count} 件"
+            return fill_later("{count} 枚", count=self.count)
+        return fill_later("{count} 件", count=self.count)
 
     @property
     def omitted(self) -> int:
@@ -449,7 +450,11 @@ def file_sample(
     walk(None, value)
     user = _user_name()
     with_user = sum(1 for before, _after in found if len(user) >= 2 and user in before)
-    note = f"ユーザー名「{user}」を含む物が {with_user} 件あります" if with_user else ""
+    note = (
+        fill_later("ユーザー名「{user}」を含む物が {count} 件あります", user=user, count=with_user)
+        if with_user
+        else ""
+    )
     return Sample(
         Outbound.FILES,
         count=len(found),
@@ -480,14 +485,20 @@ def build_samples(
             continue
         if preview.source is PreviewSource.ARGUMENTS:
             # 結果はまだ無い 引数に無い物（道具が読んで返す名前など）も送りうると添える
-            extra = "道具の引数から作った下見です 結果に入る物はここに出ません"
+            extra = tr_later("道具の引数から作った下見です 結果に入る物はここに出ません")
+            # 文字でつながず入れ子にする 出す所で両方を訳す
+            note = (
+                fill_later("{label} {more}", label=sample.note, more=extra)
+                if sample.note
+                else extra
+            )
             sample = Sample(
                 sample.kind,
                 count=sample.count,
                 chars=sample.chars,
                 lines=sample.lines,
                 images=sample.images,
-                note=f"{sample.note} {extra}".strip(),
+                note=note,
             )
         samples.append(sample)
     return tuple(samples)
@@ -563,33 +574,51 @@ class SendRequest:
         外の AI（:attr:`source`）が尋ねているときは、送り先がアプリの中の Claude ではないと書く
         同じ文面のままだと、Anthropic へ送ると思って答えた物が、本人が繋いだ別の会社の AI へ渡る
         """
+        # 人だけが読む文なので、今の言語で組む（AI へは送らない）
         if self.source:
             lines = [
-                f"外の AI（{self.source}）が、次の物を受け取ろうとしています",
-                "送り先はアプリの中の AI アシスタント（Claude）ではなく、この PC であなたが繋いだ"
-                "外の AI と、その AI を提供する会社です",
+                tr("外の AI（{source}）が、次の物を受け取ろうとしています", source=self.source),
+                tr(
+                    "送り先はアプリの中の AI アシスタント（Claude）ではなく、この PC "
+                    "であなたが繋いだ"
+                    "外の AI と、その AI を提供する会社です"
+                ),
             ]
         else:
-            lines = [f"AI アシスタントが、次の物を {DESTINATION} へ送ろうとしています"]
+            lines = [
+                tr(
+                    "AI アシスタントが、次の物を {destination} へ送ろうとしています",
+                    destination=tr(DESTINATION),
+                )
+            ]
         amounts = {sample.kind: sample.amount for sample in self.samples}
         for kind in self.kinds:
             amount = amounts.get(kind)
             lines.append(
-                f"・{kind.label}（{amount}）: {kind.detail}"
+                tr(
+                    "・{label}（{amount}）: {detail}",
+                    label=tr(kind.label),
+                    amount=tr_filled(amount),
+                    detail=tr(kind.detail),
+                )
                 if amount
-                else f"・{kind.label}: {kind.detail}"
+                else tr("・{label}: {detail}", label=tr(kind.label), detail=tr(kind.detail))
             )
-        lines.append(f"使う道具: {self.tool}")
+        lines.append(tr("使う道具: {tool}", tool=self.tool))
         if self.source:
             lines.append(
-                "送った物の扱いは、繋いだ AI を提供する会社の規約と個人情報の方針によります"
-                " Sashimono Edit からは取り消せません 選んだ答えは 表示 → 設定… の"
-                "「AI へ送る物」でいつでも変えられます（アプリの中の AI と同じ設定です）"
+                tr(
+                    "送った物の扱いは、繋いだ AI を提供する会社の規約と個人情報の方針によります"
+                    " Sashimono Edit からは取り消せません 選んだ答えは 表示 → 設定… の"
+                    "「AI へ送る物」でいつでも変えられます（アプリの中の AI と同じ設定です）"
+                )
             )
         else:
             lines.append(
-                "送った物の扱いは Anthropic の規約と個人情報の方針によります"
-                " 選んだ答えは 表示 → 設定… の「AI へ送る物」でいつでも変えられます"
+                tr(
+                    "送った物の扱いは Anthropic の規約と個人情報の方針によります"
+                    " 選んだ答えは 表示 → 設定… の「AI へ送る物」でいつでも変えられます"
+                )
             )
         return "\n".join(lines)
 

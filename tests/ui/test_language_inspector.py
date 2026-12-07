@@ -194,3 +194,25 @@ class TestJapaneseInspector:
         project, clip = _text_clip("blur")
         _shown(panel, project, clip)
         assert _row_names(_section(panel, "ぼかし"))[0] == "範囲"
+
+
+class TestTimelineScriptNames:
+    def test_the_timeline_adds_a_script_without_translating_its_name(
+        self, english: Shelf, script: EffectDefinition
+    ) -> None:
+        # 壊れると、タイムラインの〔エフェクトを追加〕から「ぼかし」という名前のスクリプトを
+        # 足した取り消しの名前が「Add Blur」になり、本体のぼかしと見分けが付かない（#583）
+        del english
+        from sashimono.ui.main_window import MainWindow
+
+        project, clip = _text_clip()
+        made = MainWindow(project, confirm_unsaved=False)
+        try:
+            del clip
+            made._timeline.select_all()
+            made._timeline._add_menus.add_effect(script.kind)
+            assert made._undo_action.text() == "Undo: Add ぼかし"
+            made._timeline._add_menus.add_effect("blur")
+            assert made._undo_action.text() == "Undo: Add Blur"
+        finally:
+            made.close()

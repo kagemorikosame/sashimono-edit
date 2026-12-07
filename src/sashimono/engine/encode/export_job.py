@@ -29,6 +29,7 @@ from sashimono.core.i18n import fill_later
 from sashimono.core.model import Project
 from sashimono.engine.encode import exporter
 from sashimono.engine.encode.exporter import (
+    CANCELLED_MESSAGE,
     ExportError,
     ExportSettings,
     export_project,
@@ -284,7 +285,7 @@ def export_anywhere(
                 _discard(scratch)
                 # 取り消した 同じプロセスで書いたときと同じ文で返す（呼ぶ側は中止の印で見分ける）
                 # None は猶予を過ぎて子を止めたとき（記録の写しは返ってこない）
-                raise ExportError("書き出しを中止した")
+                raise ExportError(CANCELLED_MESSAGE)
             if outcome.error is not None:
                 _discard(scratch)
                 raise ExportError(outcome.error)

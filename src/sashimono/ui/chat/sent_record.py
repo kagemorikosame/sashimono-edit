@@ -21,11 +21,12 @@ from PySide6.QtWidgets import (
 )
 
 from sashimono.ai.send_log import KEEP_DAYS, SendLog
+from sashimono.core.i18n import tr, tr_later
 from sashimono.ui.chat.send_consent import SampleView
 
 __all__ = ["CLEAR_TEXT", "SentRecordDialog"]
 
-CLEAR_TEXT = "記録を消す"
+CLEAR_TEXT = tr_later("記録を消す")
 #: 記録の一覧に出す件数 これより古い物はファイルに残るが、窓には出さない
 #: 何千行を並べると開くのが重くなる 見直したいのは最近の物
 SHOWN_ENTRIES = 500
@@ -38,9 +39,9 @@ class SentRecordDialog(QDialog):
         """最後に送った物と、記録の一覧を並べる"""
         super().__init__(parent)
         self._log = log
-        self.setWindowTitle("AI へ送った物")
+        self.setWindowTitle(tr("AI へ送った物"))
         layout = QVBoxLayout(self)
-        heading = QLabel("最後に送った物（アプリを閉じると忘れます）", self)
+        heading = QLabel(tr("最後に送った物（アプリを閉じると忘れます）"), self)
         layout.addWidget(heading)
         body = QWidget(self)
         column = QVBoxLayout(body)
@@ -53,7 +54,7 @@ class SentRecordDialog(QDialog):
             self.last_views += [when, view]
             column.addWidget(view)
         if not last:
-            column.addWidget(QLabel("まだ何も送っていません", body))
+            column.addWidget(QLabel(tr("まだ何も送っていません"), body))
         column.addStretch(1)
         scroll = QScrollArea(self)
         scroll.setWidget(body)
@@ -61,11 +62,15 @@ class SentRecordDialog(QDialog):
         scroll.setMinimumHeight(min(body.sizeHint().height() + 8, 320))
         layout.addWidget(scroll)
 
-        keep = "残しています" if log.keep else "残さない設定です（前に残した分だけ出ます）"
+        keep = tr("残しています") if log.keep else tr("残さない設定です（前に残した分だけ出ます）")
         layout.addWidget(
             QLabel(
-                f"送った物の記録（日時・道具・種類・件数 中身は残しません {KEEP_DAYS} 日まで）"
-                f" 今は{keep}",
+                tr(
+                    "送った物の記録（日時・道具・種類・件数 中身は残しません {KEEP_DAYS} "
+                    "日まで） 今は{keep}",
+                    KEEP_DAYS=KEEP_DAYS,
+                    keep=keep,
+                ),
                 self,
             )
         )
@@ -76,8 +81,8 @@ class SentRecordDialog(QDialog):
         self._fill()
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, self)
-        self.clear = QPushButton(CLEAR_TEXT, self)
-        self.clear.setToolTip("送った物の記録と、最後に送った物の下見を消す 元には戻せません")
+        self.clear = QPushButton(tr(CLEAR_TEXT), self)
+        self.clear.setToolTip(tr("送った物の記録と、最後に送った物の下見を消す 元には戻せません"))
         buttons.addButton(self.clear, QDialogButtonBox.ButtonRole.ResetRole)
         self.clear.clicked.connect(self._clear)
         buttons.rejected.connect(self.reject)
@@ -89,22 +94,24 @@ class SentRecordDialog(QDialog):
         entries = self._log.entries()
         lines = [entry.text() for entry in entries[:SHOWN_ENTRIES]]
         if len(entries) > SHOWN_ENTRIES:
-            lines.append(f"…ほか {len(entries) - SHOWN_ENTRIES} 件（古い物）")
-        self.entries.setPlainText("\n".join(lines) if lines else "記録はありません")
+            lines.append(tr("…ほか {value} 件（古い物）", value=len(entries) - SHOWN_ENTRIES))
+        self.entries.setPlainText("\n".join(lines) if lines else tr("記録はありません"))
 
     def _clear(self) -> None:
         """確かめてから、記録と最後に送った物を消す"""
         answer = QMessageBox.question(
             self,
-            CLEAR_TEXT,
-            "送った物の記録と、最後に送った物の下見を消します 元には戻せません よろしいですか？",
+            tr(CLEAR_TEXT),
+            tr(
+                "送った物の記録と、最後に送った物の下見を消します 元には戻せません よろしいですか？"
+            ),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
         if not self._log.clear():
-            QMessageBox.warning(self, CLEAR_TEXT, "記録のファイルを消せませんでした")
+            QMessageBox.warning(self, tr(CLEAR_TEXT), tr("記録のファイルを消せませんでした"))
         for view in self.last_views:
             view.setVisible(False)
         self._fill()

@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QMenu, QWidget
 
+from sashimono.compat.aviutl import is_script_effect
 from sashimono.compat.aviutl.catalog import ScriptEntry, script_catalog
 from sashimono.compat.aviutl.custom_object import (
     CUSTOM_OBJECT_LABEL,
@@ -247,9 +248,10 @@ class TimelineAddMenus:
                     tr(definition.category) if definition.category else tr("その他")
                 )
                 submenus[definition.category] = submenu
-            _action(
-                submenu, tr(definition.label), functools.partial(self.add_effect, definition.kind)
-            )
+            # AviUtl のスクリプトの名前は作者の書いたまま出す 本体の名前とたまたま同じ日本語
+            # （「ぼかし」など）でも訳すと、本体の同じ名前のエフェクトと見分けが付かない
+            shown = definition.label if is_script_effect(definition.kind) else tr(definition.label)
+            _action(submenu, shown, functools.partial(self.add_effect, definition.kind))
 
     def _fill_custom_objects(self, menu: QMenu, frame: int, track_id: TrackId | None) -> None:
         entries = self._view.add_sources.custom_objects()
@@ -419,11 +421,21 @@ class TimelineAddMenus:
                 targets.append(clip_id)
         commands: list[Command] = [AddEffect(c, definition.create()) for c in targets]
         # 本数を後ろに足さず文ごと分ける 足すと、出す所で訳すときに足した側が日本語で残る
-        label = (
-            fill_later("{label}を追加（{count} 本）", label=definition.label, count=len(commands))
-            if len(commands) > 1
-            else fill_later("{label}を追加", label=definition.label)
-        )
+        # スクリプトの名前は {name} で埋め、取り消しの名前の中でも訳さない
+        if is_script_effect(definition.kind):
+            label = (
+                fill_later("{name}を追加（{count} 本）", name=definition.label, count=len(commands))
+                if len(commands) > 1
+                else fill_later("{name}を追加", name=definition.label)
+            )
+        else:
+            label = (
+                fill_later(
+                    "{label}を追加（{count} 本）", label=definition.label, count=len(commands)
+                )
+                if len(commands) > 1
+                else fill_later("{label}を追加", label=definition.label)
+            )
         self._view.request(commands, label)
 
     def save_alias(self, clip_id: ClipId) -> bool:

@@ -162,6 +162,7 @@
     "曲線": "Bezier",
     "{label}、{more}": "{label}, {more}",
     "字幕を起こす: {name} 音声 {number}": "Transcribe: {name} Audio {number}",
-    "語の時刻を足す: {name} 音声 {number}": "Add word timings: {name} Audio {number}"
+    "語の時刻を足す: {name} 音声 {number}": "Add word timings: {name} Audio {number}",
+    "{name}を追加（{count} 本）": "Add {name} ({count} clips)"
   }
 }

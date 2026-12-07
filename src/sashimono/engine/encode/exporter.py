@@ -80,6 +80,7 @@ if TYPE_CHECKING:
     from av.container.core import Chapter
 
 __all__ = [
+    "CANCELLED_MESSAGE",
     "CHAPTER_SUFFIXES",
     "COLOR_OPTIONS",
     "DEFAULT_PIPELINE_DEPTH",
@@ -180,6 +181,13 @@ _UNKNOWN_SUFFIX = fill_later("書き出せない拡張子です: {name}")
 _REPLACE_FAILED = fill_later("書き出したファイルを置き換えられない: {target} ({error})")
 _OPEN_FAILED = fill_later("出力ファイルを開けない: {path} ({error})")
 _AUDIO_CODEC_FAILED = fill_later("音声のエンコーダ {codec} を使えない ({error})")
+_COLOR_TAGS_FIXED = fill_later(
+    "色のタグは BT.709 に固定している オプションでは変えられない: {names}"
+)
+_DEPTH_RANGE = fill_later("先読みの深さは 0 から {limit} までの整数: {value}")
+_THREADS_RANGE = fill_later("デコードの並列数は 1 から {limit} までの整数: {value}")
+#: 書き出しを止めたときの文 呼ぶ側はこの文で中止を見分ける 訳すのは出す所だけ
+CANCELLED_MESSAGE = tr_later("書き出しを中止した")
 
 
 @dataclass(frozen=True, slots=True)
@@ -523,7 +531,9 @@ def _color_options_in(options: dict[str, str]) -> list[str]:
         for item in options[name].replace(",", ":").split(":"):
             key = item.split("=", 1)[0].strip().lower()
             if key in _ENCODER_COLOR_PARAMS:
-                found.append(f"{name} の {key}")
+                # 言語に寄らない書き方にする 「の」でつなぐと、子のプロセスから文字で届く
+                # 断りを英語にしても名前の所に日本語が残る（PR #617 のレビュー）
+                found.append(f"{name}:{key}")
     return found
 
 
@@ -586,7 +596,7 @@ def place_export(scratch: Path, target: Path, should_cancel: Callable[[], bool] 
     中止や付け替えられないときは :class:`ExportError` 仮のファイルを消すのは呼んだ側
     """
     if should_cancel is not None and should_cancel():
-        raise ExportError("書き出しを中止した")
+        raise ExportError(CANCELLED_MESSAGE)
     try:
         scratch.replace(target)
     except OSError as exc:
@@ -629,7 +639,7 @@ def write_export(
         codecs = export_candidates(settings)
     except ValueError as exc:
         # 知らない優先を黙って自動にすると、選んだ物が効かない理由が分からない
-        raise ExportError(str(exc)) from exc
+        raise ExportError(exc.args[0] if len(exc.args) == 1 else str(exc)) from exc
     if not codecs:
         raise ExportError(tr_later("使える映像コーデックが見つからない"))
 
@@ -638,9 +648,7 @@ def write_export(
     # 黙って捨てると頼んだ指定が効かない理由が分からないので、始める前に断る
     conflicting = _color_options_in(settings.options)
     if conflicting:
-        raise ExportError(
-            f"色のタグは BT.709 に固定している オプションでは変えられない: {', '.join(conflicting)}"
-        )
+        raise ExportError(_COLOR_TAGS_FIXED.format(names=", ".join(conflicting)))
 
     # 深さは合成済みの絵を何枚抱えるかで、4K なら 1 枚 33MB 大きい値をそのまま通すと
     # 長い書き出しの途中でメモリを使い切る 設定画面の側は範囲を見ているので、
@@ -653,7 +661,7 @@ def write_export(
         or isinstance(depth, bool)
         or not 0 <= depth <= MAX_PIPELINE_DEPTH
     ):
-        raise ExportError(f"先読みの深さは 0 から {MAX_PIPELINE_DEPTH} までの整数: {depth!r}")
+        raise ExportError(_DEPTH_RANGE.format(limit=MAX_PIPELINE_DEPTH, value=repr(depth)))
 
     # デコードのスレッド数も同じ理由で見る 0 や負の数を素通しにすると、スレッドを
     # 1 本も作らない走り係になり、最初の先読みで書き出しが止まったまま返らない
@@ -663,7 +671,7 @@ def write_export(
         or isinstance(threads, bool)
         or not 1 <= threads <= MAX_DECODE_THREADS
     ):
-        raise ExportError(f"デコードの並列数は 1 から {MAX_DECODE_THREADS} までの整数: {threads!r}")
+        raise ExportError(_THREADS_RANGE.format(limit=MAX_DECODE_THREADS, value=repr(threads)))
 
     settings.path.parent.mkdir(parents=True, exist_ok=True)
     context = OffscreenGLContext()
@@ -834,7 +842,7 @@ def _encode(
             with _WritePipeline(writer.write, settings.pipeline_depth) as pipeline:
                 for index, frame_number in enumerate(range(start, end)):
                     if should_cancel is not None and should_cancel():
-                        raise ExportError("書き出しを中止した")
+                        raise ExportError(CANCELLED_MESSAGE)
                     # 書き込み側が落ちていたら、そこで合成をやめる 続けても捨てられるだけで、
                     # 本当の失敗（閉じるときに投げ直す）が後ろへ遠ざかる
                     if pipeline.failed:
@@ -867,7 +875,7 @@ def _encode(
         # 最後の 1 枚を渡した後、書き込みが終わるまでの間に押された中止もここで拾う
         # 見ないと、中止したのに「書き出しました」と出てファイルも残る
         if should_cancel is not None and should_cancel():
-            raise ExportError("書き出しを中止した")
+            raise ExportError(CANCELLED_MESSAGE)
 
         # エンコーダに溜まっている分を吐き出す これを忘れると末尾が欠ける
         # ここへ来るのは書き込みスレッドが終わった後だけ（`with` が待って join する）
@@ -1301,13 +1309,13 @@ def _export_audio(
             cursor = 0
             for first in range(start, end, step):
                 if should_cancel is not None and should_cancel():
-                    raise ExportError("書き出しを中止した")
+                    raise ExportError(CANCELLED_MESSAGE)
                 count = min(step, end - first)
                 cursor = _write_audio(container, audio, fifo, mixer, first, cursor, count)
                 if progress is not None:
                     progress((first + count - start) / total)
             if should_cancel is not None and should_cancel():
-                raise ExportError("書き出しを中止した")
+                raise ExportError(CANCELLED_MESSAGE)
             _flush_audio(container, audio, fifo)
     except BaseException:
         # 例外でもキャンセルでも、書きかけを残さない

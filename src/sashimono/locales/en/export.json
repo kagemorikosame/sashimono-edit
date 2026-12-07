@@ -129,6 +129,10 @@
     "書き出したファイルを置き換えられない: {target} ({error})": "Cannot replace the exported file: {target} ({error})",
     "書き出す範囲が空": "The export range is empty",
     "書き出せない拡張子です: {name}": "This file extension cannot be exported: {name}",
-    "音声のエンコーダ {codec} を使えない ({error})": "Cannot use the audio encoder {codec} ({error})"
+    "音声のエンコーダ {codec} を使えない ({error})": "Cannot use the audio encoder {codec} ({error})",
+    "デコードの並列数は 1 から {limit} までの整数: {value}": "Decode threads must be an integer from 1 to {limit}: {value}",
+    "先読みの深さは 0 から {limit} までの整数: {value}": "Prefetch depth must be an integer from 0 to {limit}: {value}",
+    "書き出しを中止した": "Export was cancelled",
+    "色のタグは BT.709 に固定している オプションでは変えられない: {names}": "Color tags are fixed to BT.709 and can't be changed with options: {names}"
   }
 }
