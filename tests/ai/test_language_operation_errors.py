@@ -129,3 +129,37 @@ def test_a_screen_kind_inside_a_refusal_is_english(english: Catalog) -> None:
         )
         assert str(message) == f"a.mp4 の{kind.label}を調べられませんでした: x"
         assert tr_filled(message) == f"Couldn't check {shown} of a.mp4: x"
+
+
+@pytest.mark.parametrize(
+    ("tool", "kind", "ai", "person"),
+    [
+        ("detect_text", "TEXT", "画面の文字", "On-screen text"),
+        ("detect_faces", "FACES", "顔の位置", "Face positions"),
+    ],
+)
+def test_a_screen_analysis_failure_is_english_for_the_person(
+    english: Catalog, project: Project, tool: str, kind: str, ai: str, person: str
+) -> None:
+    # 壊れると、画面解析の道具が失敗したときの断りに「画面の文字」「顔の位置」が日本語で残る
+    # （PR #616 のレビュー） AI へ返す文は今までと同じ日本語
+    del english
+    from sashimono.engine.cache import ScreenState
+    from sashimono.engine.vision import ScreenKind
+
+    host = FakeHost(project)
+    host.vision_ready = True
+    media = project.media[0]
+    host.screen_states[(media.id, ScreenKind[kind])] = ScreenState(
+        None, running=False, failure="broken"
+    )
+    operation = find_operation(tool)
+    assert operation is not None
+
+    def invoke(called: Any, checked: dict[str, Any]) -> object:
+        return called(host, checked)
+
+    reply = run(operation, {"media_id": str(media.id)}, invoke)
+    assert reply.status is Status.REFUSED, reply
+    assert reply.message == f"{media.name} の{ai}を調べられませんでした: broken"
+    assert _shown(reply.message) == f"Couldn't check {person} of {media.name}: broken"
