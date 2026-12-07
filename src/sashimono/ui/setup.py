@@ -234,8 +234,9 @@ class SetupSection(QWidget):
             return False
         self._button.setEnabled(False)
         self._extra.setEnabled(False)
-        if LEFT_RUNNING_NOTE not in self._status.text():
-            self._status.setText(f"{self._status.text()}\n{LEFT_RUNNING_NOTE}".strip())
+        left = tr(LEFT_RUNNING_NOTE)
+        if left not in self._status.text():
+            self._status.setText(f"{self._status.text()}\n{left}".strip())
         self._leftover_timer.start()
         return True
 
@@ -368,7 +369,7 @@ class SetupSection(QWidget):
                 )
             finally:
                 self._code = code
-                self._log_queue.put(install_result_text(code))
+                self._log_queue.put(tr_filled(install_result_text(code)))
                 done.set()
 
         threading.Thread(
@@ -421,7 +422,7 @@ class SetupSection(QWidget):
             # 入ったが外部コマンドが足りないときは「使えます」と言わない
             # 足りない物は refresh が出した summary に書いてある
             if self.note:
-                self._status.setText(f"{self._status.text()}\n{self.note}")
+                self._status.setText(f"{self._status.text()}\n{tr_filled(self.note)}")
         self.finished.emit(succeeded)
 
     def _command(self) -> list[str]:

@@ -235,7 +235,12 @@ class PackStatus:
         return total
 
     def summary(self) -> str:
-        """画面に 1 行で出す説明 日本語で持ち、出す所で tr_filled を通す（#583）"""
+        """画面に 1 行で出す説明
+
+        値は ``fill_later`` / ``tr_later`` の印を付けた日本語で返す 出す所で ``tr_filled`` を通す
+        ここで訳すと、いくつもの窓（AI の部品・字幕起こし・話者分け）のうち出す所で訳さない窓が
+        英語の文と日本語の文を混ぜて組み、文の形が崩れる（#583）
+        """
         if self.stale_abi is not None:
             # 「未導入」と出すと、2 GB が消えたように見える 消してはいない 入れ直す理由を言う
             return fill_later(
@@ -262,7 +267,10 @@ class PackStatus:
         if self.missing_files:
             # 包みだけ入って取りに行けなかった（繋がらなかった・中身が合わなかった）
             # 「導入済み」とだけ出すと、使う所で初めて落ちる
-            files = tr("、").join(file.label or file.name for file in self.missing_files)
+            # 部品の名前（tr_later の印付き）は訳してからつなぐ つないだ後では訳せない
+            files = tr("、").join(
+                tr(file.label) if file.label else file.name for file in self.missing_files
+            )
             return fill_later(
                 "導入済み ただし {names} がありません 〔環境を更新〕で落とし直せます", names=files
             )
@@ -639,17 +647,25 @@ def restart_note(loaded: Sequence[str], *, visible: bool = True) -> str:
     ``visible`` が偽なら、pip は通ったのに入れたものが見つからなかった
     黙って押せないボタンを残すより、次にできることを書く
     """
+    # 日本語で持ち、出す所で tr_filled を通す（#583）
     if not visible:
-        return (
+        return tr_later(
             "導入は終わりましたが、入れたものを読み込めませんでした"
             " ソフトを再起動してからもう一度開いてください"
         )
     if not loaded:
-        return "導入が終わりました 再起動しなくてもそのまま使えます"
-    names = "、".join(loaded[:5]) + (" ほか" if len(loaded) > 5 else "")
-    return (
-        "導入が終わりました そのまま使えますが、同梱の部品（"
-        f"{names}）を入れ直したので、うまく動かないときはソフトを再起動してください"
+        return tr_later("導入が終わりました 再起動しなくてもそのまま使えます")
+    names = "、".join(loaded[:5])
+    if len(loaded) > 5:
+        return fill_later(
+            "導入が終わりました そのまま使えますが、同梱の部品（{names} ほか）を入れ直したので、"
+            "うまく動かないときはソフトを再起動してください",
+            names=names,
+        )
+    return fill_later(
+        "導入が終わりました そのまま使えますが、同梱の部品（{names}）を入れ直したので、"
+        "うまく動かないときはソフトを再起動してください",
+        names=names,
     )
 
 
@@ -1529,7 +1545,9 @@ PIP_LEFT_RUNNING = -2
 
 #: pip が残っている間に出す案内 残った pip は標準出力・logging・警告を pip の物のまま持ち、
 #: 錠も握っているので、同じ起動の中では入れ直せない
-LEFT_RUNNING_NOTE = "pip が止まらずに残っています アプリを再起動してから導入し直してください"
+LEFT_RUNNING_NOTE = tr_later(
+    "pip が止まらずに残っています アプリを再起動してから導入し直してください"
+)
 
 #: 戻らずに残した pip の作業スレッド 戻れば（標準出力などを戻して錠を返せば）消える
 _LEFTOVERS: list[threading.Thread] = []
@@ -1549,10 +1567,10 @@ def pip_left_running() -> bool:
 def install_result_text(code: int) -> str:
     """導入の終わりに導入のログへ出す 1 行"""
     if code == 0:
-        return "導入が完了しました"
+        return tr_later("導入が完了しました")
     if code == PIP_LEFT_RUNNING:
         return LEFT_RUNNING_NOTE
-    return f"導入に失敗しました（コード {code}）"
+    return fill_later("導入に失敗しました（コード {code}）", code=code)
 
 
 def run_pip_in_worker(

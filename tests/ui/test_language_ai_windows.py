@@ -148,7 +148,10 @@ class TestEnglishChatPanel:
 
         widget = ChatPanel(FakeHost(loaded))
         try:
+            # 会話の欄（QTextBrowser）の中身は _texts が読まないので足す 足さないと、欄に出た
+            # 環境や状態の知らせに日本語が残っても通る（PR #618 のレビュー）
             texts = [text for text in _texts(widget) if text]
+            texts += widget._view.toPlainText().splitlines()
             # 本人が付けた作品・素材の名前は訳さないので除く
             names = {media.name for media in loaded.media} | {loaded.name}
             left = sorted(
@@ -178,3 +181,22 @@ class TestEnglishChatPanel:
         finally:
             widget.close_session()
             widget.deleteLater()
+
+
+def test_app_words_in_the_ai_panel_are_english_but_kept_japanese(english: Shelf) -> None:
+    # 壊れると、外の AI の出し所の「プロセス」「名乗り無し」、許した様子、引き継ぎの見出し、
+    # 導入の結果と再起動の案内が英語の画面に日本語で残る（PR #618 のレビュー）
+    # 値（記録や AI へ返す文）は日本語のまま
+    del english
+    from sashimono.ai.handoff import StopReason
+    from sashimono.core.i18n import tr, tr_filled
+    from sashimono.runtime import install_result_text, restart_note
+    from sashimono.ui.chat.panel import _client_label
+
+    assert _client_label("codex", "1.0", 42) == "codex 1.0 process 42"
+    assert _client_label("", "", None) == "Unnamed"
+    assert tr(StopReason.INTERRUPTED.label) == "Interrupted"
+    assert install_result_text(0) == "導入が完了しました"
+    assert tr_filled(install_result_text(0)) == "Installation completed"
+    assert tr_filled(install_result_text(3)) == "Installation failed (code 3)"
+    assert tr_filled(restart_note(())) == "Installed. You can use it right away without restarting"

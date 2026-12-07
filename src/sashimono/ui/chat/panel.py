@@ -1865,7 +1865,7 @@ class ChatPanel(QWidget):
         request = self._clients.take_request()
         if request is None:
             return
-        source = request.label
+        source = _client_label(request.name, request.version, request.pid)
         if request.done.is_set():
             # 画面が取り出す前に、切れたか時間切れで畳まれていた
             self._note(
@@ -1933,9 +1933,9 @@ class ChatPanel(QWidget):
         lines = [
             tr(
                 "{label_text} {time_text} から {permission_text}",
-                label_text=session.label,
+                label_text=_client_label(session.name, session.version, session.pid),
                 time_text=time_text(session.started),
-                permission_text=session.permission_text,
+                permission_text=tr(session.permission_text),
             )
             for session in sessions
         ]
@@ -2281,7 +2281,10 @@ class ChatPanel(QWidget):
     def _note_folded(self, question: Question) -> None:
         """答えずに畳まれた質問の訳を、会話の欄に残す"""
         reason = question.reason.split(" ")[0] or tr_later("答えずに終わりました")
-        self._note(tr("質問を閉じました（{reason}）", reason=tr_filled(reason)))
+        # 欄には訳を全文で出す 空白で切った頭だけでは、印の付いた形が崩れて訳せない
+        # （引き継ぎの記録には今までどおり短い頭を書く AI へ返す文は変えない）
+        shown = tr_filled(question.reason) if question.reason else tr(reason)
+        self._note(tr("質問を閉じました（{reason}）", reason=shown))
         self._record.refused(
             fill_later(
                 "質問「{text}」に答えていません（{reason}）", text=question.spec.text, reason=reason
@@ -2662,7 +2665,7 @@ class ChatPanel(QWidget):
             return
         self._handoff = handoff
         self._say(HANDOFF_WHO, handoff.text(self._host.document))
-        self._handoff_text.setText(tr("引き継ぎ: {headline}", headline=handoff.headline()))
+        self._handoff_text.setText(tr("引き継ぎ: {headline}", headline=handoff.shown_headline()))
         # ログインが切れたままでは続きを頼んでも同じ失敗になる 先に〔ログイン…〕へ向かわせる
         self._handoff_continue.setVisible(not self._login_waiting)
         self._handoff_box.setVisible(True)
@@ -2932,3 +2935,17 @@ def _to_html(text: str) -> str:
     code = rf'<code style="color:{Colors.WAVEFORM.name()}">\1</code>'
     escaped = _CODE.sub(code, escaped)
     return escaped.replace("\n", "<br>")
+
+
+def _client_label(name: str, version: str, pid: int | None) -> str:
+    """外の AI の出し所を会話の欄に書く形 名乗りと版は外の AI が書いた物なので訳さず、
+    アプリが足す言葉（「プロセス n」「名乗り無し」）だけを訳す
+
+    接続の ``label`` は日本語のまま覚えて記録にも書く値なので、出す所で組み直す
+    """
+    parts = [name or tr("名乗り無し")]
+    if version:
+        parts.append(version)
+    if pid is not None:
+        parts.append(tr("プロセス {pid}", pid=pid))
+    return " ".join(parts)

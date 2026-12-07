@@ -195,6 +195,22 @@
     "必要な版 {version} 以上": "requires {version} or later",
     "（{label} {more}）": " ({label}, {more})",
     "（{label}）": " ({label})",
-    "顔の検出のモデル（YuNet MIT）": "Face detection model (YuNet, MIT)"
+    "顔の検出のモデル（YuNet MIT）": "Face detection model (YuNet, MIT)",
+    "{reason}・{what}（{checkpoint}）": "{reason}, {what} ({checkpoint})",
+    "上限で止まりました": "Stopped at a limit",
+    "作品は変えていません": "the project wasn't changed",
+    "変えた手 {count} 件": "{count} change(s)",
+    "許されなかった操作があります": "Some operations weren't allowed",
+    "この接続の間だけ許した": "allowed for this connection",
+    "まだ許していない": "not allowed yet",
+    "断った": "refused",
+    "次からも許した": "allowed from now on",
+    "pip が止まらずに残っています アプリを再起動してから導入し直してください": "pip is still running. Restart the app and install again",
+    "導入が完了しました": "Installation completed",
+    "導入が終わりました そのまま使えますが、同梱の部品（{names} ほか）を入れ直したので、うまく動かないときはソフトを再起動してください": "Installed. You can use it right away, but bundled components ({names} and others) were reinstalled, so restart the app if something doesn't work",
+    "導入が終わりました そのまま使えますが、同梱の部品（{names}）を入れ直したので、うまく動かないときはソフトを再起動してください": "Installed. You can use it right away, but bundled components ({names}) were reinstalled, so restart the app if something doesn't work",
+    "導入が終わりました 再起動しなくてもそのまま使えます": "Installed. You can use it right away without restarting",
+    "導入に失敗しました（コード {code}）": "Installation failed (code {code})",
+    "導入は終わりましたが、入れたものを読み込めませんでした ソフトを再起動してからもう一度開いてください": "Installed, but the installed components couldn't be loaded. Restart the app and open it again"
   }
 }

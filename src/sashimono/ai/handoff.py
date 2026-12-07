@@ -30,6 +30,7 @@ from typing import Any
 
 from sashimono.ai.fixes import fix_label, fix_stop
 from sashimono.core.commands import Author, Document
+from sashimono.core.i18n import tr, tr_later
 
 __all__ = [
     "AI_WORDS_LIMIT",
@@ -93,11 +94,11 @@ class StopReason(Enum):
 
 
 _LABELS = {
-    StopReason.INTERRUPTED: "中断しました",
-    StopReason.LIMIT: "上限で止まりました",
-    StopReason.DISCONNECTED: "接続が切れて止まりました",
-    StopReason.ERROR: "エラーで止まりました",
-    StopReason.DENIED: "許されなかった操作があります",
+    StopReason.INTERRUPTED: tr_later("中断しました"),
+    StopReason.LIMIT: tr_later("上限で止まりました"),
+    StopReason.DISCONNECTED: tr_later("接続が切れて止まりました"),
+    StopReason.ERROR: tr_later("エラーで止まりました"),
+    StopReason.DENIED: tr_later("許されなかった操作があります"),
 }
 _ORDER = (
     StopReason.INTERRUPTED,
@@ -228,6 +229,24 @@ class Handoff:
         what = f"変えた手 {len(self.changes)} 件" if self.changed else "作品は変えていません"
         # どの指示の要約かも書く 続けて送った指示が走っている間も欄は残るので、取り違えないように
         return f"{self.reason.label}・{what}（{self.checkpoint}）"
+
+    def shown_headline(self) -> str:
+        """欄の頭に出す 1 行を今の言語で 中身は :meth:`headline` と同じ
+
+        :meth:`headline` は日本語のまま持つ値 欄はこちらを出す 指示の段の名前は本人の
+        指示から作るので訳さない（#583）
+        """
+        what = (
+            tr("変えた手 {count} 件", count=len(self.changes))
+            if self.changed
+            else tr("作品は変えていません")
+        )
+        return tr(
+            "{reason}・{what}（{checkpoint}）",
+            reason=tr(self.reason.label),
+            what=what,
+            checkpoint=self.checkpoint,
+        )
 
     def text(self, document: Document) -> str:
         """人が読み、コピーする全文"""
