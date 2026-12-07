@@ -121,7 +121,8 @@ _STATE_LABELS = {
     StepState.FAILED: tr_later("できなかった"),
 }
 _STATE_MARKS = {
-    StepState.PENDING: "・",
+    # 言語に寄らない中黒（U+00B7）にする 日本語の「・」は英語の画面に日本語の記号として残る
+    StepState.PENDING: "·",
     StepState.RUNNING: "▸",
     StepState.DONE: "✓",
     StepState.SKIPPED: "－",

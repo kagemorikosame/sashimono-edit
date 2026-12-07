@@ -174,7 +174,7 @@ class DirectionPlanBox(QScrollArea):
         self._title.setText(
             tr(
                 "演出の計画（{strength_name} {chosen}/{count} 個を付ける）",
-                strength_name=view.strength_name,
+                strength_name=tr(view.strength_name),
                 chosen=chosen,
                 count=len(view.items),
             )

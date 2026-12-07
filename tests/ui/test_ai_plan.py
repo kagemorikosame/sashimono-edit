@@ -137,7 +137,7 @@ class TestPlanBox:
         assert box.steps_text().splitlines() == [
             "✓ 1. 無音を探す（済み）",
             "▸ 2. 詰める（取りかかり中）",
-            "・ 3. 書き出す",
+            "· 3. 書き出す",
         ]
         # 状態の行でも、欄を巻き戻さずに今どこかが読める
         assert "手順 2/3" in widget._status_text.text()

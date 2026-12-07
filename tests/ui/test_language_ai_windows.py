@@ -16,11 +16,12 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 from sashimono.ai.bridge import Approval
 from sashimono.ai.outbound import Outbound, SendRequest
-from sashimono.ai.plan import StepState, Stopped
+from sashimono.ai.plan import PlanStep, PlanView, StepState, Stopped
 from sashimono.ai.remote_clients import ConnectRequest
-from sashimono.core.i18n import Shelf, scan, tr, using
+from sashimono.core.i18n import Shelf, scan, using
 from sashimono.ui.chat.external_approval import ExternalApprovalDialog
 from sashimono.ui.chat.external_connect import ExternalConnectDialog
+from sashimono.ui.chat.plan_box import PlanBox
 from sashimono.ui.chat.send_consent import SendConsentDialog
 from sashimono.ui.translation import install_qt_translation
 from tests.ui.test_language_settings import JAPANESE, _texts
@@ -37,12 +38,22 @@ def english(qt_application: QApplication, tmp_path: Path) -> Iterator[Shelf]:
         install_qt_translation(qt_application, "ja")
 
 
-def _left(window: QWidget) -> list[str]:
+def _shown(window: QWidget) -> list[str]:
+    """窓に出た文字 見終えたら窓を閉じる"""
     try:
-        return sorted({text for text in _texts(window) if JAPANESE.search(text)})
+        return [text for text in _texts(window) if text]
     finally:
         window.close()
         shiboken6.delete(window)
+
+
+def _check(window: QWidget, *expected: str) -> None:
+    """日本語が残らず、代表の英語の文言が出ていること 文字を消しただけの窓でも通らないよう、
+    出るはずの英語も見る（PR #617 のレビュー）"""
+    texts = _shown(window)
+    assert sorted({text for text in texts if JAPANESE.search(text)}) == []
+    for wanted in expected:
+        assert any(wanted in text for text in texts), wanted
 
 
 class TestEnglishAiWindows:
@@ -56,13 +67,23 @@ class TestEnglishAiWindows:
             source="codex",
             deadline=time.monotonic() + 30,
         )
-        assert _left(ExternalApprovalDialog(approval)) == []
+        _check(
+            ExternalApprovalDialog(approval),
+            "Confirm a change from an external AI",
+            "Allow (change the project)",
+            "Don't allow",
+        )
 
     def test_the_external_connect_is_english(self, english: Shelf) -> None:
         # 壊れると、外の AI の接続の確かめが日本語で出る
         del english
         request = ConnectRequest("codex-mcp-client", "0.162.0", 42, time.monotonic() + 30)
-        assert _left(ExternalConnectDialog(request)) == []
+        _check(
+            ExternalConnectDialog(request),
+            "Confirm a connection from an external AI",
+            "codex-mcp-client 0.162.0 process 42",
+            "Allow from now on",
+        )
 
     def test_the_send_consent_is_english(self, english: Shelf) -> None:
         # 壊れると、AI へ送る物の確かめが日本語で出る
@@ -73,12 +94,30 @@ class TestEnglishAiWindows:
             source="codex",
             deadline=time.monotonic() + 30,
         )
-        assert _left(SendConsentDialog(request)) == []
+        _check(
+            SendConsentDialog(request),
+            "Confirm what is sent to AI",
+            "An external AI (codex) wants to receive the following",
+            "Send until the app closes",
+        )
 
     def test_the_plan_words_are_english_but_kept_japanese(self, english: Shelf) -> None:
         # 壊れると、計画の欄の止まった訳と手順の様子が日本語で出るか、AI へ返す計画（get_plan）
         # の値まで英語になる
         del english
         assert Stopped.PAUSED.value == "区切りで止めました"
-        assert tr(Stopped.PAUSED.value) == "Paused at a checkpoint"
-        assert tr(StepState.DONE.label) == "done"
+        box = PlanBox()
+        view = PlanView(
+            goal="Make a video",
+            steps=(PlanStep("Cut", StepState.DONE), PlanStep("Export")),
+            pause_requested=False,
+            stopped=Stopped.PAUSED,
+            version=1,
+        )
+        box.show_plan(view, working=False, ready=True)
+        _check(
+            box,
+            "Plan (1/2 done): Make a video",
+            "✓ 1. Cut (done)",
+            "Paused at a checkpoint. Use Continue to ask to resume from where it stopped",
+        )
