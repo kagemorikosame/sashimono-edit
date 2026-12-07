@@ -1158,13 +1158,22 @@ class EditorBridge:
         if isinstance(selected, list) and spec.choices[0].label in selected:
             return
         written = answer.get("free_text")
-        reason = f"（ユーザーの答え: {written}）" if written else ""
+        # 答えの本文は本人の文なので {answer} で埋めて訳さない 添える説明は文ごと分けて訳す
+        if written:
+            raise ToolError(
+                fill_later(
+                    "ユーザーが「{label_text}」を選ばなかったので、動かしていません"
+                    "（ユーザーの答え: {answer}） "
+                    "この操作をせずに進めるか、どうするかをユーザーに確かめてください",
+                    label_text=spec.choices[0].label,
+                    answer=written,
+                )
+            )
         raise ToolError(
             fill_later(
-                "ユーザーが「{label_text}」を選ばなかったので、動かしていません{reason} "
+                "ユーザーが「{label_text}」を選ばなかったので、動かしていません "
                 "この操作をせずに進めるか、どうするかをユーザーに確かめてください",
                 label_text=spec.choices[0].label,
-                reason=reason,
             )
         )
 
@@ -1369,18 +1378,25 @@ def _hidden_reason(error: BaseException, secrets: list[tuple[str, str]]) -> str:
     hidden = str(redact(str(error), secrets))
     if hidden == str(error):
         return reason
-    if isinstance(reason, Filled):
-        values = {
-            name: str(redact(str(value), secrets)) if isinstance(value, str | Path) else value
-            for name, value in reason.values.items()
-        }
+    again = _hidden_form(reason, secrets)
+    return again if isinstance(again, str) and str(again) == hidden else hidden
+
+
+def _hidden_form(value: object, secrets: list[tuple[str, str]]) -> object:
+    """``value`` の名前と場所を伏せる 入れ子の Filled は形のまま 1 つずつ伏せて組み直す
+
+    中の Filled を文字にすると、外の形は訳せても中の文（変わった理由など）が日本語に残る
+    組み直せない形は文字のまま伏せる（呼ぶ側が文全体と照らして、合わなければ文字で返す）
+    """
+    if isinstance(value, Filled):
+        values = {name: _hidden_form(inner, secrets) for name, inner in value.values.items()}
         try:
-            again = Filled(reason.template, values)
-        except (KeyError, IndexError, ValueError):
-            return hidden
-        if str(again) == hidden:
-            return again
-    return hidden
+            return Filled(value.template, values)
+        except (KeyError, IndexError, ValueError, TypeError):
+            return str(redact(str(value), secrets))
+    if isinstance(value, str | Path):
+        return str(redact(str(value), secrets))
+    return value
 
 
 def _stop_message(overrun: Overrun) -> str:

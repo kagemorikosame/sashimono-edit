@@ -27,7 +27,6 @@
     "{name} は送る物の下見を作れないので実行しません": "{name} can't preview what it sends, so it isn't run",
     "{name}: {label}": "{name}: {label}",
     "この指示では、検査の後に直す回数の上限（本人の設定）に達しました これ以上は編集しません 直した所と、残った問題（何が・どこに・なぜ直せなかったか）をユーザーに伝えて終えてください 続けるかはユーザーが次の指示で決めます": "This instruction reached the limit on fix rounds after checks (the user's setting). No more edits will be made. Tell the user what was fixed and what problems remain (what, where and why they couldn't be fixed), then finish. The user decides in the next instruction whether to continue",
-    "ユーザーが「{label_text}」を選ばなかったので、動かしていません{reason} この操作をせずに進めるか、どうするかをユーザーに確かめてください": "The user didn't choose \"{label_text}\", so nothing was run{reason}. Continue without this operation, or ask the user what to do",
     "ユーザーがこの操作を許可しませんでした": "The user didn't allow this operation",
     "ユーザーがこの操作を許可しませんでした（取り消せない操作は毎回確かめます）": "The user didn't allow this operation (operations that can't be undone are confirmed every time)",
     "中断されました": "Interrupted",
@@ -160,6 +159,8 @@
     "書き出しの仮のファイルを作れませんでした: {exc}": "Couldn't create the temporary export file: {exc}",
     "書き出しを止めました 書き出し先は前のままです": "Export stopped. The export target is unchanged",
     "書き出し先へ置いています": "Placing at the export target",
-    "書き出し先へ置けませんでした（書き出し先は前のままです）: {exc}": "Couldn't place at the export target (it is unchanged): {exc}"
+    "書き出し先へ置けませんでした（書き出し先は前のままです）: {exc}": "Couldn't place at the export target (it is unchanged): {exc}",
+    "ユーザーが「{label_text}」を選ばなかったので、動かしていません この操作をせずに進めるか、どうするかをユーザーに確かめてください": "The user didn't choose \"{label_text}\", so nothing was run. Continue without this operation, or ask the user what to do",
+    "ユーザーが「{label_text}」を選ばなかったので、動かしていません（ユーザーの答え: {answer}） この操作をせずに進めるか、どうするかをユーザーに確かめてください": "The user didn't choose \"{label_text}\", so nothing was run (the user's answer: {answer}). Continue without this operation, or ask the user what to do"
   }
 }

@@ -198,6 +198,30 @@ class TestNestedForms:
         assert hidden == "ファイルがありません: 〔素材 1〕"
         assert tr_filled(hidden) == "File not found: 〔素材 1〕"
 
+    def test_a_hidden_reason_keeps_its_nested_form(self, english: Catalog) -> None:
+        # 壊れると、確かめの後に書き込み先が変わった断りを伏せたときに中の理由が文字になり、
+        # 外の文だけ英語で、変わった理由が日本語のまま出る（PR #615 のレビュー）
+        del english
+        secrets = [("秘密.sme", "〔作品 1〕")]
+        what = fill_later(
+            "書き込み先が変わりました（許した場所: {before} 今の場所: {after}）",
+            before="C:/秘密.sme",
+            after="D:/x.sme",
+        )
+        error = ToolError(
+            fill_later(
+                "確かめた後に{label} 何も書いていません 今の中身でもう 1 度頼み直してください",
+                label=what,
+            )
+        )
+        hidden = _hidden_reason(error, secrets)
+        assert "秘密" not in hidden
+        shown = tr_filled(hidden)
+        # 場所は形でも伏せる（〔ファイルの場所 n〕） 伏せた後も外と中の両方が英語になる
+        assert shown.startswith("After the confirmation, the write target changed (allowed: ")
+        assert shown.endswith("). Nothing was written. Ask again with the current contents")
+        assert "秘密" not in shown and "許した" not in shown
+
     def test_a_direct_match_is_cut_to_one_line(self, english: Catalog) -> None:
         # 壊れると、控えから押し出された長い断りの英訳が 1 行の長さを超えて出る
         del english
