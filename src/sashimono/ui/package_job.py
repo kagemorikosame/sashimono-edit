@@ -15,7 +15,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QThread, Signal
 
 from sashimono.ai.host import ToolError
-from sashimono.core.i18n import tr
+from sashimono.core.i18n import tr, tr_later
 from sashimono.engine.package.archive import Cancelled, PackageError
 
 __all__ = ["PACKAGE_RUNNING", "PackageJob", "Work"]
@@ -115,7 +115,7 @@ class PackageJob(QObject):
     def start(self, kind: str, path: Path, work: Work, *, by_assistant: bool = False) -> None:
         """仕事を裏で始める 走っていれば断る"""
         if self.running:
-            raise ToolError("持ち出し用パッケージの書き出しか展開がもう走っています")
+            raise ToolError(tr_later("持ち出し用パッケージの書き出しか展開がもう走っています"))
         self._state = PACKAGE_RUNNING
         self._idle.clear()
         self._kind = kind

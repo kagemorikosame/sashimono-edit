@@ -60,6 +60,7 @@ from sashimono.ai.direction_plan import proposal_for
 from sashimono.ai.environment import claude_cli, credentials_found, open_login_window
 from sashimono.ai.fixes import fixes_closed
 from sashimono.ai.handoff import CONTINUE_PROMPT, Handoff, StopReason, TurnRecord, shelf_for
+from sashimono.ai.host import shown_failure
 from sashimono.ai.models import EFFORTS, MODELS, effort_for, find_model
 from sashimono.ai.operations import ASK_USER
 from sashimono.ai.outbound import SendAnswer, SendChoice, SendRequest
@@ -1623,7 +1624,7 @@ class ChatPanel(QWidget):
         elif event.kind is EventKind.TOOL_RESULT:
             if event.text == "失敗":
                 self._turn_failures += 1
-                self._note(f"　× {event.detail}")
+                self._note(f"　× {shown_failure(event.detail)}")
                 self._record.failed(event.detail)
         elif event.kind is EventKind.ERROR:
             self._turn_error = True

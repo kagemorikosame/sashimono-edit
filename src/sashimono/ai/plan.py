@@ -26,6 +26,7 @@ from sashimono.ai.handoff import GET_HANDOFF, StopReason
 from sashimono.ai.host import ToolError
 from sashimono.ai.outbound import SentText
 from sashimono.core.commands import Document
+from sashimono.core.i18n import fill_later, tr_later
 
 __all__ = [
     "GET_PLAN",
@@ -82,7 +83,7 @@ RESUME_PROMPT = "計画の続きから進めてください（get_plan で済ん
 PLAN_TEXT_HIDDEN = "〔字幕と文字を送らない設定なので伏せています〕"
 
 #: 区切りで止めた後に、道具を断るときの文 AI が次に何をすればよいかを書く
-PAUSED_MESSAGE = (
+PAUSED_MESSAGE = tr_later(
     "ユーザーが計画を区切りで止めました これ以上道具を使わず、済んだ手順と残りの手順を"
     "短く伝えて終えてください 続きはユーザーが〔続ける〕で頼みます"
 )
@@ -248,12 +249,18 @@ class WorkPlan:
         """計画を作る 前の計画は捨てる 止めた後は作らせない（作り直しで止めを外せないように）"""
         text = _text(goal, "goal", GOAL_LIMIT)
         if not text:
-            raise ToolError("goal（目標）が空です 何を仕上げる計画かを 1 文で書いてください")
+            raise ToolError(
+                tr_later("goal（目標）が空です 何を仕上げる計画かを 1 文で書いてください")
+            )
         low, high = STEPS_RANGE
         if not isinstance(titles, list) or not low <= len(titles) <= high:
             raise ToolError(
-                f"steps（手順）は {low}〜{high} 個の文字列の配列にしてください"
-                " 多すぎるときは手順をまとめます"
+                fill_later(
+                    "steps（手順）は {low}〜{high} 個の文字列の配列にしてください "
+                    "多すぎるときは手順をまとめます",
+                    low=low,
+                    high=high,
+                )
             )
         steps = [PlanStep(_step_title(title)) for title in titles]
         with self._lock:
@@ -281,18 +288,32 @@ class WorkPlan:
     def mark(self, number: object, state: object, note: object = "") -> dict[str, Any]:
         """手順の進み具合を書く 区切りで止めると頼まれていれば、ここで止める"""
         if isinstance(number, bool) or not isinstance(number, int):
-            raise ToolError("step は手順の番号（1 から数える整数）で渡してください")
+            raise ToolError(tr_later("step は手順の番号（1 から数える整数）で渡してください"))
         try:
             wanted = StepState(state)
         except ValueError:
             names = " / ".join(item.value for item in StepState)
-            raise ToolError(f"state は {names} のどれかにしてください（{state!r}）") from None
+            raise ToolError(
+                fill_later(
+                    "state は {names} のどれかにしてください（{state}）",
+                    names=names,
+                    state=repr(state),
+                )
+            ) from None
         remark = _text(note, "note", NOTE_LIMIT)
         with self._lock:
             if not self._steps:
-                raise ToolError("計画がありません 先に set_plan で目標と手順を書いてください")
+                raise ToolError(
+                    tr_later("計画がありません 先に set_plan で目標と手順を書いてください")
+                )
             if not 1 <= number <= len(self._steps):
-                raise ToolError(f"step は 1〜{len(self._steps)} にしてください（{number}）")
+                raise ToolError(
+                    fill_later(
+                        "step は 1〜{count} にしてください（{number}）",
+                        count=len(self._steps),
+                        number=number,
+                    )
+                )
             if self._pause_requested and not self._paused:
                 # 区切りに来た 取りかかる前（running）なら手順を始めずに止める 終えた印は
                 # 書いてから止める（書かずに止めると、済んだ手順を続きでやり直す）
@@ -534,15 +555,30 @@ def _text(value: object, name: str, limit: int) -> str:
     if value is None:
         return ""
     if not isinstance(value, str):
-        raise ToolError(f"{name} は文字列で渡してください（{type(value).__name__} が来ました）")
+        raise ToolError(
+            fill_later(
+                "{name} は文字列で渡してください（{type_name} が来ました）",
+                name=name,
+                type_name=type(value).__name__,
+            )
+        )
     text = value.strip()
     if len(text) > limit:
-        raise ToolError(f"{name} は {limit} 文字までにしてください（{len(text)} 文字）")
+        raise ToolError(
+            fill_later(
+                "{name} は {limit} 文字までにしてください（{count} 文字）",
+                name=name,
+                limit=limit,
+                count=len(text),
+            )
+        )
     return text
 
 
 def _step_title(value: object) -> str:
     title = _text(value, "steps の各項目", STEP_LIMIT)
     if not title:
-        raise ToolError("steps に空の手順があります 手順ごとに何をするかを短く書いてください")
+        raise ToolError(
+            tr_later("steps に空の手順があります 手順ごとに何をするかを短く書いてください")
+        )
     return title

@@ -10,6 +10,7 @@ from typing import Any
 
 from sashimono.ai.host import EditorHost, ToolError
 from sashimono.ai.outbound import Outbound
+from sashimono.core.i18n import fill_later, tr_later
 from sashimono.core.model import MediaId, MediaItem, Project
 
 __all__ = [
@@ -77,7 +78,11 @@ def project_of(host: EditorHost) -> Project:
 def require_media(project: Project, media_id: str) -> MediaItem:
     item = project.find_media(MediaId(media_id))
     if item is None:
-        raise ToolError(f"素材が見つかりません: {media_id}（list_media で一覧を取れます）")
+        raise ToolError(
+            fill_later(
+                "素材が見つかりません: {media_id}（list_media で一覧を取れます）", media_id=media_id
+            )
+        )
     return item
 
 
@@ -92,10 +97,14 @@ def audio_stream(media: MediaItem, arguments: dict[str, Any]) -> int | None:
     try:
         number = int(arguments["audio"])
     except (TypeError, ValueError) as exc:
-        raise ToolError("audio は 1 から数えた音声の番号です") from exc
+        raise ToolError(tr_later("audio は 1 から数えた音声の番号です")) from exc
     if not 1 <= number <= len(media.audio_streams):
         raise ToolError(
-            f"{media.name} の音声は {len(media.audio_streams)} 本です（audio は 1 から）"
+            fill_later(
+                "{name} の音声は {count} 本です（audio は 1 から）",
+                name=media.name,
+                count=len(media.audio_streams),
+            )
         )
     return media.audio_streams[number - 1].index
 
@@ -107,7 +116,13 @@ def flag_argument(arguments: dict[str, Any], key: str, default: bool) -> bool:
     """真偽値の引数 省いたら ``default`` true / false 以外（"false" などの文字列）は断る"""
     value = arguments.get(key, default)
     if not isinstance(value, bool):
-        raise ToolError(f"{key} は true か false で渡してください（{value!r} が来ました）")
+        raise ToolError(
+            fill_later(
+                "{key} は true か false で渡してください（{value} が来ました）",
+                key=key,
+                value=repr(value),
+            )
+        )
     return value
 
 
@@ -119,7 +134,9 @@ def no_explicit_null(arguments: dict[str, Any], key: str) -> None:
     広い相手に効く
     """
     if key in arguments and arguments[key] is None:
-        raise ToolError(f"{key} に null が来ました 省くか、配列で渡してください")
+        raise ToolError(
+            fill_later("{key} に null が来ました 省くか、配列で渡してください", key=key)
+        )
 
 
 def whole_number(arguments: dict[str, Any], key: str, default: int) -> int:
@@ -136,9 +153,17 @@ def whole_number(arguments: dict[str, Any], key: str, default: int) -> int:
 def integer_value(value: object, name: str) -> int:
     """整数 1 つ 省いたときの既定は持たない（配列の中の null を既定へ読み替えないため）"""
     if isinstance(value, bool) or not isinstance(value, int | float):
-        raise ToolError(f"{name} は整数で渡してください（{type(value).__name__} が来ました）")
+        raise ToolError(
+            fill_later(
+                "{name} は整数で渡してください（{type_name} が来ました）",
+                name=name,
+                type_name=type(value).__name__,
+            )
+        )
     if isinstance(value, float) and not value.is_integer():
-        raise ToolError(f"{name} は整数で渡してください（{value}）")
+        raise ToolError(
+            fill_later("{name} は整数で渡してください（{value}）", name=name, value=value)
+        )
     return int(value)
 
 
@@ -150,7 +175,15 @@ def whole_within(arguments: dict[str, Any], key: str, default: int, bounds: tupl
     value = whole_number(arguments, key, default)
     low, high = bounds
     if not low <= value <= high:
-        raise ToolError(f"{key} は {low}〜{high} で渡してください（{value} が来ました）")
+        raise ToolError(
+            fill_later(
+                "{key} は {low}〜{high} で渡してください（{value} が来ました）",
+                key=key,
+                low=low,
+                high=high,
+                value=value,
+            )
+        )
     return value
 
 
@@ -163,7 +196,11 @@ def string_items(raw: list[Any], name: str) -> list[str]:
     for index, entry in enumerate(raw):
         if not isinstance(entry, str):
             raise ToolError(
-                f"{name} の {index + 1} 個目は文字で渡してください"
-                f"（{type(entry).__name__} が来ました）"
+                fill_later(
+                    "{name} の {value} 個目は文字で渡してください（{type_name} が来ました）",
+                    name=name,
+                    value=index + 1,
+                    type_name=type(entry).__name__,
+                )
             )
     return list(raw)

@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Protocol
 
-from sashimono.ai.host import EditorHost, ToolError
+from sashimono.ai.host import EditorHost, ToolError, reason_of, remember_failure
 from sashimono.ai.outbound import ASKED, Outbound, Preview, PreviewSource
 from sashimono.ai.safety import Consent, Safety
 
@@ -448,8 +448,11 @@ def run(operation: Operation, arguments: object, invoke: Invoke) -> Reply:
     try:
         value = invoke(operation, checked)
     except ToolError as exc:
+        # AI の窓が人に出すときに訳せるよう、印の付いた形を控える（#583）
+        remember_failure(reason_of(exc))
         return Reply(Status.REFUSED, message=str(exc))
     except (ValueError, KeyError) as exc:
+        remember_failure(reason_of(exc))
         return Reply(Status.REFUSED, message=str(exc))
     return Reply(Status.OK, value=value)
 

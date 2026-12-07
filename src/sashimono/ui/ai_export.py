@@ -29,6 +29,7 @@ from PySide6.QtCore import QObject, QThread, Signal
 
 from sashimono.ai.host import EXPORT_RUNNING, ToolError
 from sashimono.ai.safety import pinned
+from sashimono.core.i18n import fill_later, tr_later
 from sashimono.core.io.atomic import Expected, copy_atomic
 from sashimono.core.model import Project
 from sashimono.core.userdirs import cache_root
@@ -210,7 +211,13 @@ class _Worker(QObject):
         expected = self._settings.path
         with pinned(self._check) as path:
             if os.path.normcase(str(path)) != os.path.normcase(str(expected)):
-                raise ToolError(f"書き出し先が確かめた時と変わりました: {expected} → {path}")
+                raise ToolError(
+                    fill_later(
+                        "書き出し先が確かめた時と変わりました: {expected} → {path}",
+                        expected=expected,
+                        path=path,
+                    )
+                )
             # 許したときの書き出し先のままかを、名前を付ける所で照らす 描く数分の間に名前が
             # 現れたり中身が変わったりしていれば、置かずに断る（前のファイルは残る）
             written = copy_atomic(scratch, path, durable=True, expect=self._expect)
@@ -218,7 +225,9 @@ class _Worker(QObject):
             # 差し替えられている 書いたと伝えると、AI も人も別の物を完成品だと思う
             now = path.stat(follow_symlinks=False)
             if (now.st_dev, now.st_ino) != (written.st_dev, written.st_ino):
-                raise ToolError(f"置いた後に書き出し先が別の物に変わっていました: {path}")
+                raise ToolError(
+                    fill_later("置いた後に書き出し先が別の物に変わっていました: {path}", path=path)
+                )
         return path
 
 
@@ -269,7 +278,7 @@ class AssistantExport(QObject):
         （本人の設定 ``export_process`` #453）
         """
         if self.running:
-            raise ToolError("書き出しがもう走っています")
+            raise ToolError(tr_later("書き出しがもう走っています"))
         self._state = "rendering"
         self._idle.clear()
         self._progress = 0.0

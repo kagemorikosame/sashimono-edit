@@ -14,6 +14,7 @@ from PySide6.QtGui import QColor, QImage, QImageWriter, QPainter
 
 from sashimono.ai.host import ToolError
 from sashimono.ai.sheet import LABEL_HEIGHT, SheetLayout
+from sashimono.core.i18n import tr_later
 
 __all__ = ["AiSheet"]
 
@@ -77,5 +78,5 @@ class AiSheet:
         # QImage.save の書式引数は str しか受け取らない（型情報は bytes） render_png と同じく
         # QImageWriter を使う
         if not QImageWriter(buffer, b"PNG").write(self._image):
-            raise ToolError("コマを並べた画像を作れませんでした")
+            raise ToolError(tr_later("コマを並べた画像を作れませんでした"))
         return bytes(buffer.data().data())

@@ -14,7 +14,7 @@ from enum import Enum
 from pathlib import Path
 
 from sashimono.core.commands.base import Command
-from sashimono.core.i18n import fill_later
+from sashimono.core.i18n import fill_later, tr_later
 from sashimono.core.model import MediaId, Project
 from sashimono.core.packed import HistoryReader, packed_refusal
 
@@ -22,7 +22,9 @@ __all__ = ["REPLACED_REFUSAL", "Author", "Document", "HistoryEntry", "SeenMedia"
 
 #: 指示の中で作品を開き直した後の AI の編集を断る文（#349 2026-10-20 利用者の決定）
 #: 差し替えた作品を同じ指示のまま編集すると、指示の取り消し（#333）が前の作品の段を指す
-REPLACED_REFUSAL = "この指示の中で作品を開き直したので、編集はしません 次の指示で頼んでください"
+REPLACED_REFUSAL = tr_later(
+    "この指示の中で作品を開き直したので、編集はしません 次の指示で頼んでください"
+)
 
 #: 保持する履歴の上限 これを超えた分は古い方から捨てる
 DEFAULT_HISTORY_LIMIT = 200

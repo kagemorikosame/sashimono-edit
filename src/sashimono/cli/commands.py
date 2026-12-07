@@ -51,6 +51,7 @@ from sashimono.ai.contract import (
 from sashimono.ai.host import ToolError
 from sashimono.ai.operations import REGISTRY, Pending
 from sashimono.cli.host import HeadlessHost, blank_project
+from sashimono.core.i18n import fill_later
 from sashimono.core.io.atomic import (
     KEPT_GENERATIONS,
     Expected,
@@ -189,7 +190,7 @@ class HeadlessInvoke:
         # 書けない場所ならそこで断らせる 本体には作った中身を渡す（#327 の照らし合わせ）
         describe = operation.consent
         if describe is None:
-            raise ToolError(f"{operation.name}: 確かめの中身を作れません")
+            raise ToolError(fill_later("{name}: 確かめの中身を作れません", name=operation.name))
         consent = describe(self._host, arguments)
         if operation.approved is not None:
             return finish(operation.approved(self._host, arguments, consent))

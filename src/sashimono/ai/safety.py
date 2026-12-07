@@ -29,6 +29,7 @@ from enum import StrEnum
 from pathlib import Path
 
 from sashimono.ai.host import EditorHost, ToolError
+from sashimono.core.i18n import fill_later, tr_later
 from sashimono.core.io.atomic import Expected
 from sashimono.core.io.folder_pin import FolderSwappedError, pin_folder
 
@@ -161,12 +162,20 @@ def pinned(check: Callable[[], Path]) -> Iterator[Path]:
             # 解決した先が変わるか、持ったフォルダの本当の場所が食い違う
             again = check()
             if _key(again) != _key(path):
-                raise ToolError(f"書く場所が確かめた後に変わりました: {path} → {again}")
+                raise ToolError(
+                    fill_later(
+                        "書く場所が確かめた後に変わりました: {path} → {again}",
+                        path=path,
+                        again=again,
+                    )
+                )
             folder.verify()
             yield path
             folder.verify()
     except FolderSwappedError as exc:
-        raise ToolError(f"書く場所のフォルダが差し替えられたので断りました: {exc}") from exc
+        raise ToolError(
+            fill_later("書く場所のフォルダが差し替えられたので断りました: {exc}", exc=exc)
+        ) from exc
 
 
 def refuse_where_the_folder_cannot_be_held() -> None:
@@ -182,8 +191,10 @@ def refuse_where_the_folder_cannot_be_held() -> None:
     """
     if not pin_holds_the_folder():
         raise ToolError(
-            "この OS では、書き終えるまで書く先のフォルダを差し替えさせない守りが効かないので、"
-            "AI はファイルを書きません 保存や書き出しは、人が画面から行ってください"
+            tr_later(
+                "この OS では、書き終えるまで書く先のフォルダを差し替えさせない守りが効かないので、"
+                "AI はファイルを書きません 保存や書き出しは、人が画面から行ってください"
+            )
         )
 
 
@@ -207,27 +218,36 @@ def check_writable(
     断る理由の文面はそのまま AI へ返る 書ける場所を添えて、人に選んでもらう道を示す
     """
     if not isinstance(raw, str) or not raw.strip():
-        raise ToolError("path（書く場所）を文字で渡してください")
+        raise ToolError(tr_later("path（書く場所）を文字で渡してください"))
     _refuse_null(raw)
     roots = write_roots(project_path, export_folder)
     if not roots:
         raise ToolError(
-            "AI が書ける場所がありません 作品を一度保存するか、書き出しの窓で書き出し先を"
-            "選んでもらうと、そのフォルダへ書けます それ以外の場所は人がファイルの窓で選びます"
+            tr_later(
+                "AI が書ける場所がありません 作品を一度保存するか、書き出しの窓で書き出し先を"
+                "選んでもらうと、そのフォルダへ書けます それ以外の場所は人がファイルの窓で選びます"
+            )
         )
     candidate = Path(raw.strip())
     if any(":" in part for part in candidate.parts[1 if candidate.anchor else 0 :]):
         # NTFS の代替データストリーム（名前:流れ） 見た目のファイルは変わらないまま、
         # 書ける場所の中のフォルダやファイルへ別の中身を足せてしまう
-        raise ToolError(f"名前に「:」を含む場所には書けません: {raw}")
+        raise ToolError(fill_later("名前に「:」を含む場所には書けません: {raw}", raw=raw))
     if ".." in candidate.parts:
         # 解決すれば中へ戻る道でも断る 意図の読めない道を通すと、確かめの窓に出した
         # 場所と、AI が思っている場所が食い違う
-        raise ToolError(f"「..」を含む場所には書けません 書く場所をそのまま渡してください: {raw}")
+        raise ToolError(
+            fill_later(
+                "「..」を含む場所には書けません 書く場所をそのまま渡してください: {raw}", raw=raw
+            )
+        )
     if not candidate.is_absolute():
         if project_path is None:
             raise ToolError(
-                "作品をまだ保存していないので、相対の場所は使えません 絶対の場所を渡してください"
+                tr_later(
+                    "作品をまだ保存していないので、相対の場所は使えません "
+                    "絶対の場所を渡してください"
+                )
             )
         candidate = project_path.parent / candidate
     # リンク（シンボリックリンク・ジャンクション）を辿った先で判定する 辿らずに見ると、
@@ -239,19 +259,29 @@ def check_writable(
     if not any(_inside(resolved, root) for root in allowed):
         places = " / ".join(str(root) for root in allowed)
         raise ToolError(
-            f"{resolved} は AI が書ける場所の外です 書けるのは {places} の中だけです"
-            " ほかの場所へは、人がファイルの窓で選んで保存してもらってください"
+            fill_later(
+                "{resolved} は AI が書ける場所の外です 書けるのは {places} の中だけです "
+                "ほかの場所へは、人がファイルの窓で選んで保存してもらってください",
+                resolved=resolved,
+                places=places,
+            )
         )
     for original in protected:
         if _same(resolved, _resolved_or_as_is(original)) or _same_file(resolved, original):
             # 元の素材は作品の外の物 上書きすると、取り消しても戻らない（#341）
-            raise ToolError(f"元の素材のファイルには書けません: {resolved}")
+            raise ToolError(
+                fill_later("元の素材のファイルには書けません: {resolved}", resolved=resolved)
+            )
     if _is_dir(resolved):
-        raise ToolError(f"フォルダではなくファイルの場所を渡してください: {resolved}")
+        raise ToolError(
+            fill_later(
+                "フォルダではなくファイルの場所を渡してください: {resolved}", resolved=resolved
+            )
+        )
     if not _is_dir(resolved.parent):
         # フォルダは作らない 作れるようにすると、書ける場所の中へ AI が好きな形の
         # フォルダを増やせる 人が知らない置き場が残る
-        raise ToolError(f"フォルダがありません: {resolved.parent}")
+        raise ToolError(fill_later("フォルダがありません: {parent}", parent=resolved.parent))
     return resolved
 
 
@@ -268,23 +298,30 @@ def readable_output(host: EditorHost, raw: object) -> Path:
 def check_readable(raw: object, *, project_path: Path | None, export_folder: Path | None) -> Path:
     """:func:`readable_output` の中身 ホストを持たない試験からも呼べるように分けてある"""
     if not isinstance(raw, str) or not raw.strip():
-        raise ToolError("path（調べる動画の場所）を文字で渡してください")
+        raise ToolError(tr_later("path（調べる動画の場所）を文字で渡してください"))
     _refuse_null(raw)
     roots = write_roots(project_path, export_folder)
     if not roots:
         raise ToolError(
-            "調べられる場所がありません 書き出した動画を調べられるのは、作品のフォルダと"
-            "書き出しの窓で選んだフォルダの中だけです path を省くと今のタイムラインを調べます"
+            tr_later(
+                "調べられる場所がありません 書き出した動画を調べられるのは、作品のフォルダと"
+                "書き出しの窓で選んだフォルダの中だけです path を省くと今のタイムラインを調べます"
+            )
         )
     candidate = Path(raw.strip())
     if any(":" in part for part in candidate.parts[1 if candidate.anchor else 0 :]):
-        raise ToolError(f"名前に「:」を含む場所は読めません: {raw}")
+        raise ToolError(fill_later("名前に「:」を含む場所は読めません: {raw}", raw=raw))
     if ".." in candidate.parts:
-        raise ToolError(f"「..」を含む場所は読めません 場所をそのまま渡してください: {raw}")
+        raise ToolError(
+            fill_later("「..」を含む場所は読めません 場所をそのまま渡してください: {raw}", raw=raw)
+        )
     if not candidate.is_absolute():
         if project_path is None:
             raise ToolError(
-                "作品をまだ保存していないので、相対の場所は使えません 絶対の場所を渡してください"
+                tr_later(
+                    "作品をまだ保存していないので、相対の場所は使えません "
+                    "絶対の場所を渡してください"
+                )
             )
         candidate = project_path.parent / candidate
     resolved = _resolve(candidate)
@@ -293,9 +330,15 @@ def check_readable(raw: object, *, project_path: Path | None, export_folder: Pat
     allowed = [_resolve(root) for root in roots]
     if not any(_inside(resolved, root) for root in allowed):
         places = " / ".join(str(root) for root in allowed)
-        raise ToolError(f"{resolved} は調べられる場所の外です 調べられるのは {places} の中だけです")
+        raise ToolError(
+            fill_later(
+                "{resolved} は調べられる場所の外です 調べられるのは {places} の中だけです",
+                resolved=resolved,
+                places=places,
+            )
+        )
     if not _is_file(resolved):
-        raise ToolError(f"ファイルがありません: {resolved}")
+        raise ToolError(fill_later("ファイルがありません: {resolved}", resolved=resolved))
     return resolved
 
 
@@ -307,23 +350,30 @@ def openable_project(host: EditorHost, raw: object) -> Path:
     つもりの無い作品の中身（字幕・素材の名前）まで読み込んで外へ送る
     """
     if not isinstance(raw, str) or not raw.strip():
-        raise ToolError("path（開く作品の場所）を文字で渡してください")
+        raise ToolError(tr_later("path（開く作品の場所）を文字で渡してください"))
     _refuse_null(raw)
     roots = write_roots(host.project_path, host.export_folder)
     if not roots:
         raise ToolError(
-            "開ける場所がありません AI が開けるのは、作品のフォルダと書き出しの窓で選んだ"
-            "フォルダの中の作品だけです ほかの作品は人が〔開く…〕の窓で開いてください"
+            tr_later(
+                "開ける場所がありません AI が開けるのは、作品のフォルダと書き出しの窓で選んだ"
+                "フォルダの中の作品だけです ほかの作品は人が〔開く…〕の窓で開いてください"
+            )
         )
     candidate = Path(raw.strip())
     if any(":" in part for part in candidate.parts[1 if candidate.anchor else 0 :]):
-        raise ToolError(f"名前に「:」を含む場所は開けません: {raw}")
+        raise ToolError(fill_later("名前に「:」を含む場所は開けません: {raw}", raw=raw))
     if ".." in candidate.parts:
-        raise ToolError(f"「..」を含む場所は開けません 場所をそのまま渡してください: {raw}")
+        raise ToolError(
+            fill_later("「..」を含む場所は開けません 場所をそのまま渡してください: {raw}", raw=raw)
+        )
     if not candidate.is_absolute():
         if host.project_path is None:
             raise ToolError(
-                "作品をまだ保存していないので、相対の場所は使えません 絶対の場所を渡してください"
+                tr_later(
+                    "作品をまだ保存していないので、相対の場所は使えません "
+                    "絶対の場所を渡してください"
+                )
             )
         candidate = host.project_path.parent / candidate
     resolved = _resolve(candidate)
@@ -333,11 +383,15 @@ def openable_project(host: EditorHost, raw: object) -> Path:
     if not any(_inside(resolved, root) for root in allowed):
         places = " / ".join(str(root) for root in allowed)
         raise ToolError(
-            f"{resolved} は開ける場所の外です 開けるのは {places} の中だけです"
-            " ほかの作品は人が〔開く…〕の窓で開いてください"
+            fill_later(
+                "{resolved} は開ける場所の外です 開けるのは {places} の中だけです "
+                "ほかの作品は人が〔開く…〕の窓で開いてください",
+                resolved=resolved,
+                places=places,
+            )
         )
     if not _is_file(resolved):
-        raise ToolError(f"ファイルがありません: {resolved}")
+        raise ToolError(fill_later("ファイルがありません: {resolved}", resolved=resolved))
     return resolved
 
 
@@ -348,7 +402,7 @@ def _refuse_null(raw: str) -> None:
     含んだまま返す 含んだまま通すと、確かめを抜けた後の書く所で素の例外になる（#515）
     """
     if "\x00" in raw:
-        raise ToolError("場所に NUL の文字は使えません 場所をそのまま渡してください")
+        raise ToolError(tr_later("場所に NUL の文字は使えません 場所をそのまま渡してください"))
 
 
 def _resolve(candidate: Path) -> Path:
@@ -361,7 +415,9 @@ def _resolve(candidate: Path) -> Path:
     try:
         return candidate.resolve()
     except (OSError, ValueError, RuntimeError) as exc:
-        raise ToolError(f"場所として読めません: {candidate} ({exc})") from exc
+        raise ToolError(
+            fill_later("場所として読めません: {candidate} ({exc})", candidate=candidate, exc=exc)
+        ) from exc
 
 
 def _resolved_or_as_is(path: Path) -> Path:
@@ -381,7 +437,9 @@ def _is_dir(path: Path) -> bool:
     try:
         return path.is_dir()
     except (OSError, ValueError) as exc:
-        raise ToolError(f"場所として読めません: {path} ({exc})") from exc
+        raise ToolError(
+            fill_later("場所として読めません: {path} ({exc})", path=path, exc=exc)
+        ) from exc
 
 
 def _is_file(path: Path) -> bool:
@@ -389,7 +447,9 @@ def _is_file(path: Path) -> bool:
     try:
         return path.is_file()
     except (OSError, ValueError) as exc:
-        raise ToolError(f"場所として読めません: {path} ({exc})") from exc
+        raise ToolError(
+            fill_later("場所として読めません: {path} ({exc})", path=path, exc=exc)
+        ) from exc
 
 
 def _key(path: Path) -> str:
@@ -427,4 +487,6 @@ def _same_file(path: Path, original: Path) -> bool:
     # 通すと、確かめを抜けた後の書く所で素の例外になるので、読めない場所として断る
     # （#563 の Sourcery の指摘）
     except ValueError as exc:
-        raise ToolError(f"場所として読めません: {path} ({exc})") from exc
+        raise ToolError(
+            fill_later("場所として読めません: {path} ({exc})", path=path, exc=exc)
+        ) from exc

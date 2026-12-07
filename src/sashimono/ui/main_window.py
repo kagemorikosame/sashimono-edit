@@ -83,6 +83,7 @@ from sashimono.ai.host import (
     PackageRequest,
     ToolError,
     ViewState,
+    reason_of,
 )
 from sashimono.ai.loudness_plan import LoudnessPlan, PlanJob, plan_loudness
 from sashimono.ai.operations import (
@@ -4323,7 +4324,13 @@ class MainWindow(QMainWindow):
                 return write(target)
             with pinned(check) as path:
                 if os.path.normcase(str(path)) != os.path.normcase(str(target)):
-                    raise ToolError(f"書き出し先が確かめた時と変わりました: {target} → {path}")
+                    raise ToolError(
+                        fill_later(
+                            "書き出し先が確かめた時と変わりました: {target} → {path}",
+                            target=target,
+                            path=path,
+                        )
+                    )
                 return write(path)
 
         self._package.start("export", target, work, by_assistant=by_assistant)
@@ -4883,15 +4890,18 @@ class MainWindow(QMainWindow):
         try:
             restore_unplaced(path)
         except OSError as exc:
-            raise ToolError(f"開けませんでした: {exc}") from exc
+            raise ToolError(fill_later("開けませんでした: {exc}", exc=exc)) from exc
         try:
             project = load_project(path, relative_first=self._preferences.media_relative_first)
         except ProjectFileError as exc:
-            raise ToolError(f"開けませんでした: {exc}") from exc
+            raise ToolError(fill_later("開けませんでした: {exc}", exc=exc)) from exc
         if not self._claim(path, ask=False):
             raise ToolError(
-                "この作品は別の Sashimono の窓で開いています 両方で保存すると後の方だけが残るので、"
-                "開くなら人が〔開く…〕の窓で決めてください"
+                tr_later(
+                    "この作品は別の Sashimono の窓で開いています "
+                    "両方で保存すると後の方だけが残るので、"
+                    "開くなら人が〔開く…〕の窓で決めてください"
+                )
             )
         self._adopt_opened(project, path, notice=False)
 
@@ -4933,7 +4943,7 @@ class MainWindow(QMainWindow):
                 for command in commands:
                     self._document.execute(self._in_active_scene(command))
         except (ValueError, KeyError) as exc:
-            raise ToolError(str(exc)) from exc
+            raise ToolError(reason_of(exc)) from exc
         finally:
             self._on_project_changed()
         # AI が素材一覧から外した素材も、人の〔プールから外す〕と同じく解析を捨てる
@@ -5004,7 +5014,7 @@ class MainWindow(QMainWindow):
         # QImage.save の書式引数は、この PySide6 では str しか受け取らない
         # （型情報は bytes だと言う） 食い違いを避けるため QImageWriter を使う
         if not QImageWriter(buffer, b"PNG").write(picture):
-            raise ToolError("プレビュー画像を作れませんでした")
+            raise ToolError(tr_later("プレビュー画像を作れませんでした"))
         return bytes(buffer.data().data())
 
     def start_sheet(self, layout: SheetLayout) -> AiSheet:
@@ -5238,7 +5248,7 @@ class MainWindow(QMainWindow):
             # アプリの設定は変えない
             return self._import_probe()(path)
         except ProbeError as exc:
-            raise ToolError(str(exc)) from exc
+            raise ToolError(reason_of(exc)) from exc
 
     def analyze(self, media: MediaItem) -> None:
         self._request_analysis(media)
@@ -6179,8 +6189,12 @@ class MainWindow(QMainWindow):
                 # 画面の〔名前を付けて保存〕は尋ねるが、AI には尋ねさせない 両方で保存すると
                 # 後から保存した方だけが残る 人が決めることなので断る
                 raise ToolError(
-                    f"{path.name} は別の Sashimono の窓で開かれています 別の名前にするか、"
-                    "人に〔名前を付けて保存〕で選んでもらってください"
+                    fill_later(
+                        "{name} は別の Sashimono の窓で開かれています "
+                        "別の名前にするか、人に〔名前を付けて保存〕で選んでもらってくださ"
+                        "い",
+                        name=path.name,
+                    )
                 )
             self._project_lock = hold_new(folder)
             self._path = path
@@ -6195,7 +6209,9 @@ class MainWindow(QMainWindow):
                 self._project_lock = previous_lock
                 self._path = previous
                 self._update_title()
-            raise ToolError(f"保存できませんでした: {path} ({exc})") from exc
+            raise ToolError(
+                fill_later("保存できませんでした: {path} ({exc})", path=path, exc=exc)
+            ) from exc
         if previous_lock is not None and self._project_lock is not previous_lock:
             previous_lock.release()
         self._remember_written(path, expect)
@@ -6228,7 +6244,9 @@ class MainWindow(QMainWindow):
                 expect=replace(expect, keep=self._preferences.backup_generations),
             )
         except OSError as exc:
-            raise ToolError(f"字幕を書き出せませんでした: {path} ({exc})") from exc
+            raise ToolError(
+                fill_later("字幕を書き出せませんでした: {path} ({exc})", path=path, exc=exc)
+            ) from exc
         self._remember_written(path, expect)
         self.statusBar().showMessage(
             tr("AI アシスタントが字幕を書き出した: {path}", path=written), 5000
@@ -6245,7 +6263,7 @@ class MainWindow(QMainWindow):
         drawn = snapshot_frame(project, frame)
         data = encode_png(self.snapshot_image(drawn))
         if data is None:
-            raise ToolError(f"静止画を PNG にできませんでした: {path}")
+            raise ToolError(fill_later("静止画を PNG にできませんでした: {path}", path=path))
         # 画面の保存（QSaveFile）と同じ PNG を、書いてから置き換える書き方で置く 描いている間に
         # 同じ名前が現れたり中身が変わったりしていれば、置かずに断る（#327）
         write_atomic_bytes(
@@ -6338,7 +6356,7 @@ class MainWindow(QMainWindow):
                 for command in commands:
                     self._document.execute(self._in_active_scene(command))
         except (ValueError, KeyError) as exc:
-            raise ToolError(str(exc)) from exc
+            raise ToolError(reason_of(exc)) from exc
         finally:
             self._on_project_changed()
 
@@ -6385,15 +6403,23 @@ class MainWindow(QMainWindow):
     def make_still_folder(self) -> Path:
         """静止画を素材にする（#525）ときに書くフォルダ 作品のフォルダの下の stills だけを作る"""
         if self._path is None:
-            raise ToolError("作品をまだ保存していないので、静止画を書く場所がありません")
+            raise ToolError(tr_later("作品をまだ保存していないので、静止画を書く場所がありません"))
         folder = self._path.parent / STILLS_FOLDER
         try:
             # 上のフォルダは作らない 作品のフォルダが消えていたら、そこへは書かない
             folder.mkdir(exist_ok=True)
         except OSError as exc:
-            raise ToolError(f"静止画を書くフォルダを作れませんでした: {folder} ({exc})") from exc
+            raise ToolError(
+                fill_later(
+                    "静止画を書くフォルダを作れませんでした: {folder} ({exc})",
+                    folder=folder,
+                    exc=exc,
+                )
+            ) from exc
         if not folder.is_dir():
-            raise ToolError(f"{folder} はフォルダではないので、静止画を書けません")
+            raise ToolError(
+                fill_later("{folder} はフォルダではないので、静止画を書けません", folder=folder)
+            )
         return folder
 
     @property
@@ -6405,17 +6431,27 @@ class MainWindow(QMainWindow):
     def make_narration_folder(self) -> Path:
         """AI のナレーション（#335）を書くフォルダ 作品のフォルダの下の narration だけを作る"""
         if self._path is None:
-            raise ToolError("作品をまだ保存していないので、ナレーションを書く場所がありません")
+            raise ToolError(
+                tr_later("作品をまだ保存していないので、ナレーションを書く場所がありません")
+            )
         folder = self._path.parent / NARRATION_FOLDER
         try:
             # 上のフォルダは作らない 作品のフォルダが消えていたら、そこへは書かない
             folder.mkdir(exist_ok=True)
         except OSError as exc:
             raise ToolError(
-                f"ナレーションを書くフォルダを作れませんでした: {folder} ({exc})"
+                fill_later(
+                    "ナレーションを書くフォルダを作れませんでした: {folder} ({exc})",
+                    folder=folder,
+                    exc=exc,
+                )
             ) from exc
         if not folder.is_dir():
-            raise ToolError(f"{folder} はフォルダではないので、ナレーションを書けません")
+            raise ToolError(
+                fill_later(
+                    "{folder} はフォルダではないので、ナレーションを書けません", folder=folder
+                )
+            )
         return folder
 
     def write_narration(self, path: Path, data: bytes, *, expect: Expected) -> None:
@@ -6429,7 +6465,11 @@ class MainWindow(QMainWindow):
                 path, data, expect=replace(expect, keep=self._preferences.backup_generations)
             )
         except OSError as exc:
-            raise ToolError(f"ナレーションの WAV を書けませんでした: {path} ({exc})") from exc
+            raise ToolError(
+                fill_later(
+                    "ナレーションの WAV を書けませんでした: {path} ({exc})", path=path, exc=exc
+                )
+            ) from exc
         self._remember_written(path, expect)
         self.statusBar().showMessage(
             tr("AI アシスタントがナレーションを書いた: {path}", path=path), 5000
@@ -6438,7 +6478,7 @@ class MainWindow(QMainWindow):
     def start_export(self, request: ExportRequest) -> None:
         """AI の書き出し 画面の書き出しの窓と同じ作り方の設定で、同じ書き出しの処理を裏で回す"""
         if self._assistant_export.running:
-            raise ToolError("書き出しがもう走っています")
+            raise ToolError(tr_later("書き出しがもう走っています"))
         try:
             target = export_target(self._document.project, request.scene_id)
             settings = build_settings(
@@ -6455,7 +6495,7 @@ class MainWindow(QMainWindow):
                 audio_kbps=request.audio_kbps,
             )
         except (KeyError, ValueError) as exc:
-            raise ToolError(str(exc)) from exc
+            raise ToolError(reason_of(exc)) from exc
         # 書き終えたときの確かめは、始めた時の作品の場所と素材で行う 書いている数分の間に
         # 作品を別の場所へ保存し直しても、人が許した書き出し先はこの場所のまま
         project_path, export_folder = self._path, self.export_folder
@@ -6482,7 +6522,7 @@ class MainWindow(QMainWindow):
         書き出し先は、始めた時の作品の場所と素材で確かめ直す（:meth:`start_export` と同じ訳）
         """
         if self._package.running:
-            raise ToolError("持ち出し用パッケージの書き出しか展開がもう走っています")
+            raise ToolError(tr_later("持ち出し用パッケージの書き出しか展開がもう走っています"))
         project_path, export_folder = self._path, self.export_folder
         protected = tuple(media.path for media in self._document.project.media)
         raw = str(request.path)
@@ -6511,7 +6551,7 @@ class MainWindow(QMainWindow):
         if self.is_modified:
             raise ToolError(UNSAVED_REFUSAL)
         if self._package.running:
-            raise ToolError("持ち出し用パッケージの書き出しか展開がもう走っています")
+            raise ToolError(tr_later("持ち出し用パッケージの書き出しか展開がもう走っています"))
         self._playback.stop()
         self._start_package_open(path, by_assistant=True)
 

@@ -10,6 +10,7 @@ AI の操作は最終的に UI と同じ :class:`~sashimono.core.commands.Docume
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from fractions import Fraction
@@ -26,6 +27,7 @@ from sashimono.core.clipboard import ClipboardContent
 from sashimono.core.commands import Command, Document, ParamPath
 from sashimono.core.direction_recipes import DirectionTaste
 from sashimono.core.emphasis import EmphasisStyle
+from sashimono.core.i18n import tr_filled, tr_later
 from sashimono.core.io.atomic import Expected
 from sashimono.core.material_library import MaterialLibrary
 from sashimono.core.mixing import DuckShape
@@ -46,6 +48,7 @@ from sashimono.engine.vision import ScreenKind
 __all__ = [
     "EXPORT_RUNNING",
     "EXPORT_STATES",
+    "FAILURE_LIMIT",
     "UNSAVED_REFUSAL",
     "CompatReport",
     "EditorHost",
@@ -54,11 +57,14 @@ __all__ = [
     "SheetCanvas",
     "ToolError",
     "ViewState",
+    "reason_of",
+    "remember_failure",
+    "shown_failure",
 ]
 
 #: 保存していない変更があるのに作品を閉じようとした AI の開く・新規を断る文（#349）
 #: 2026-10-20 利用者の決定 黙って捨てず、保存するか人が窓で決めるかを案内する
-UNSAVED_REFUSAL = (
+UNSAVED_REFUSAL = tr_later(
     "保存していない変更があるので、今の作品を閉じません 先に save_project で保存するか、"
     "人が〔開く…〕〔新規〕の窓で決めてください"
 )
@@ -176,7 +182,55 @@ class ToolError(RuntimeError):
 
     この例外の文面はそのまま Claude へ返る 「どうすれば直るか」が分かる書き方を
     すること Claude は次の手をこの文面だけで決める
+
+    文面は ``tr_later`` か ``fill_later`` の印を付けて日本語のまま渡す AI へは日本語で返し、
+    人の画面に出す所（:func:`shown_failure` と ``tr_error``）でだけ訳す（#583）
     """
+
+
+def reason_of(error: BaseException) -> str:
+    """例外の理由を、印の付いた形のまま取り出す 包み直す ToolError へ渡す
+
+    ``str(error)`` は ``fill_later`` の形を落とし、文字だけにする ``KeyError`` は今までどおり
+    ``str`` の形（引用符付き）で返す AI へ返す文を変えない
+    """
+    if not isinstance(error, KeyError) and len(error.args) == 1 and isinstance(error.args[0], str):
+        return error.args[0]
+    return str(error)
+
+
+#: 道具が断った文の控え 新しい物を後ろに持つ AI の窓は、AI が受け取った結果の文（Claude Code
+#: から文字だけで届く）を、ここに残した印の付いた形と照らして訳す 数が要るのは、1 つの指示の
+#: 中で道具が並んで断ることがあるため 上限が無いと、長い会話で断った文が溜まり続ける
+_FAILURES: deque[str] = deque(maxlen=128)
+
+#: AI の窓に出す断りの文の長さの上限 AI の結果を 1 行に畳む所（``ai/session.py`` の
+#: ``_summarize``）と同じ 訳すと英語の方が長くなるので、訳した後でもう一度切る
+FAILURE_LIMIT = 160
+
+
+def remember_failure(message: str) -> None:
+    """道具が断った文を控える（:func:`shown_failure` が照らす） どのスレッドからでも呼べる"""
+    if message:
+        _FAILURES.append(message)
+
+
+def shown_failure(detail: str) -> str:
+    """AI の窓に出す、道具が断った文 控えた文と照らして今の言語で返す
+
+    ``detail`` は AI の結果を 1 行に畳み、長ければ「…」で切った文 控えた文を同じように畳んで
+    比べる 当たらなければ表にそのまま当たるか見て、無ければ ``detail`` のまま
+    """
+    for message in reversed(_FAILURES):
+        flat = " ".join(str(message).split())
+        cut = detail.endswith("…") and flat.startswith(detail[:-1])
+        if detail != flat and not cut:
+            continue
+        shown = " ".join(tr_filled(message).split())
+        if shown == flat:
+            return detail
+        return shown if len(shown) <= FAILURE_LIMIT else shown[: FAILURE_LIMIT - 1] + "…"
+    return tr_filled(detail)
 
 
 class SheetCanvas(Protocol):

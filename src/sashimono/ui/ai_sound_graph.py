@@ -21,6 +21,7 @@ from sashimono.ai.sound_graph import (
     TOP_LUFS,
     SoundGraph,
 )
+from sashimono.core.i18n import tr_later
 from sashimono.engine.checks.profile import (
     MUSIC,
     NOISE,
@@ -85,7 +86,7 @@ def draw_sound_graph(graph: SoundGraph) -> bytes:
     # QImage.save の書式引数は str しか受け取らない（型情報は bytes） コマを並べる 1 枚と同じく
     # QImageWriter を使う
     if not QImageWriter(buffer, b"PNG").write(image):
-        raise ToolError("音量のグラフを作れませんでした")
+        raise ToolError(tr_later("音量のグラフを作れませんでした"))
     return bytes(buffer.data().data())
 
 
