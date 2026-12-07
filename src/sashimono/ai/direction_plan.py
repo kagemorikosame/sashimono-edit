@@ -38,7 +38,7 @@ from sashimono.core.direction_recipes import (
     ACTIONS,
     PlannedDirection,
 )
-from sashimono.core.i18n import tr_later
+from sashimono.core.i18n import fill_later, tr_later
 from sashimono.core.material_library import same_place
 from sashimono.core.model import (
     Clip,
@@ -272,14 +272,16 @@ def sound_problem(media: MediaItem) -> str | None:
     付けた後に数えても効果音に入らず、計画と数が食い違う
     """
     if media.has_video:
-        return "映像のある素材は効果音に使えません 音だけの素材を選んでください"
+        return tr_later("映像のある素材は効果音に使えません 音だけの素材を選んでください")
     if not media.has_audio:
-        return "音の無い素材は効果音に使えません"
+        return tr_later("音の無い素材は効果音に使えません")
     if media.duration > SOUND_EFFECT_MAX_SECONDS:
-        return f"効果音に使えるのは {SOUND_EFFECT_MAX_SECONDS} 秒以下の音です"
+        return fill_later(
+            "効果音に使えるのは {seconds} 秒以下の音です", seconds=SOUND_EFFECT_MAX_SECONDS
+        )
     if media.path.parent.name == NARRATION_FOLDER:
         # 段 1 はナレーションの録音を効果音に数えない 置けても数えられず、計画と数が食い違う
-        return "ナレーションの録音は効果音に使えません 効果音の素材を選んでください"
+        return tr_later("ナレーションの録音は効果音に使えません 効果音の素材を選んでください")
     return None
 
 
