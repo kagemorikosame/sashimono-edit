@@ -399,3 +399,22 @@ def test_png_frames_are_read_by_their_number_over_black(
     assert int(found[7][0, 0, 0]) == pytest.approx(128, abs=1)
     assert found[7].shape == (2, 2, 3)
     assert isinstance(found[7], np.ndarray)
+
+
+def test_reference_frames_can_be_read_one_at_a_time(compare: ModuleType, tmp_path: Path) -> None:
+    """書き出しの絵は 1 枚ずつ受け取れる まとめて持つと追う見本の 1000 枚で 8GB 近く使う
+
+    書き出しが無ければ ``None`` 頭から 1 回読むだけで欲しい番号がそろう
+    """
+    from PySide6.QtGui import QColor, QImage
+
+    assert compare.each_reference_frame(tmp_path, {1}) is None
+    folder = tmp_path / compare.PNG_FOLDER
+    folder.mkdir()
+    for number in (1, 2, 3):
+        image = QImage(2, 2, QImage.Format.Format_RGBA8888)
+        image.fill(QColor(255, 255, 255, 255))
+        image.save(str(folder / f"frame{number:03d}.png"))
+    stream = compare.each_reference_frame(tmp_path, {1, 3})
+    assert stream is not None
+    assert sorted(index for index, _image in stream) == [1, 3]

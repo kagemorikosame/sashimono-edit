@@ -12,7 +12,7 @@ YMM4 の配布テンプレートに出てくるものを、同じ効き方にな
 
 from __future__ import annotations
 
-from sashimono.core.i18n import tr_later
+from sashimono.core.i18n import fill_later, tr_later
 from sashimono.effects.builtin import PIECE_PRELUDE, PRELUDE
 from sashimono.effects.definition import EffectDefinition, Pieces, registry
 from sashimono.effects.easing import EASING_KINDS, EASING_MODES
@@ -27,17 +27,17 @@ def _shader(body: str) -> str:
 
 def _easing() -> tuple[SelectSpec, SelectSpec]:
     return (
-        SelectSpec("easing", "イージング", EASING_KINDS, "linear"),
-        SelectSpec("easing_mode", "イージングの向き", EASING_MODES, "in"),
+        SelectSpec("easing", tr_later("イージング"), EASING_KINDS, "linear"),
+        SelectSpec("easing_mode", tr_later("イージングの向き"), EASING_MODES, "in"),
     )
 
 
 def _interval() -> TrackSpec:
-    return TrackSpec("interval", "間隔", 0, 60, 0, step=0.01, unit="秒")
+    return TrackSpec("interval", tr_later("間隔"), 0, 60, 0, step=0.01, unit=tr_later("秒"))
 
 
 def _seed() -> ValueSpec:
-    return ValueSpec("seed", "シード", 0, 0, 9999)
+    return ValueSpec("seed", tr_later("シード"), 0, 0, 9999)
 
 
 #: 登場・退場の進み具合 1 で隠れきった状態、0 で元の位置
@@ -161,29 +161,29 @@ bool pivot_chosen() {
 
 def _pivot_specs() -> tuple[TrackSpec | SelectSpec, ...]:
     return (
-        TrackSpec("anchor_x", "中心 X", -4000, 4000, 0, step=1, unit="px"),
-        TrackSpec("anchor_y", "中心 Y", -4000, 4000, 0, step=1, unit="px"),
+        TrackSpec("anchor_x", tr_later("中心 X"), -4000, 4000, 0, step=1, unit="px"),
+        TrackSpec("anchor_y", tr_later("中心 Y"), -4000, 4000, 0, step=1, unit="px"),
         SelectSpec(
             "pivot_h",
-            "中心の横",
+            tr_later("中心の横"),
             (
-                ("screen", "画面の中央"),
-                ("left", "絵の左端"),
-                ("right", "絵の右端"),
-                ("center", "絵の中央"),
-                ("origin", "絵の原点"),
+                ("screen", tr_later("画面の中央")),
+                ("left", tr_later("絵の左端")),
+                ("right", tr_later("絵の右端")),
+                ("center", tr_later("絵の中央")),
+                ("origin", tr_later("絵の原点")),
             ),
             "center",
         ),
         SelectSpec(
             "pivot_v",
-            "中心の縦",
+            tr_later("中心の縦"),
             (
-                ("screen", "画面の中央"),
-                ("top", "絵の上端"),
-                ("bottom", "絵の下端"),
-                ("middle", "絵の中央"),
-                ("origin", "絵の原点"),
+                ("screen", tr_later("画面の中央")),
+                ("top", tr_later("絵の上端")),
+                ("bottom", tr_later("絵の下端")),
+                ("middle", tr_later("絵の中央")),
+                ("origin", tr_later("絵の原点")),
             ),
             "middle",
         ),
@@ -918,9 +918,9 @@ void main() {
 
 def _in_out_specs() -> tuple[CheckSpec | TrackSpec | SelectSpec, ...]:
     return (
-        CheckSpec("effect_in", "登場", True),
-        CheckSpec("effect_out", "退場", False),
-        TrackSpec("effect_time", "時間", 0, 60, 0.5, step=0.01, unit="秒"),
+        CheckSpec("effect_in", tr_later("登場"), True),
+        CheckSpec("effect_out", tr_later("退場"), False),
+        TrackSpec("effect_time", tr_later("時間"), 0, 60, 0.5, step=0.01, unit=tr_later("秒")),
         *_easing(),
     )
 
@@ -1063,8 +1063,8 @@ def register_motion_effects() -> None:
             category=tr_later("登場・退場"),
             parameters=(
                 *_in_out_specs(),
-                TrackSpec("spin", "回転", -100, 100, 0, unit="周"),
-                TrackSpec("light", "ライト", -100, 100, 0, unit="%"),
+                TrackSpec("spin", tr_later("回転"), -100, 100, 0, unit=tr_later("周")),
+                TrackSpec("light", tr_later("ライト"), -100, 100, 0, unit="%"),
                 _seed(),
             ),
             fragment_shader=_INOUT_RANDOM_DIRECTION,
@@ -1075,8 +1075,8 @@ def register_motion_effects() -> None:
             category=tr_later("登場・退場"),
             parameters=(
                 *_in_out_specs(),
-                TrackSpec("distance_", "距離", -8000, 8000, 400, step=1, unit="px"),
-                TrackSpec("interval", "間隔", 0, 60, 0, unit="秒"),
+                TrackSpec("distance_", tr_later("距離"), -8000, 8000, 400, step=1, unit="px"),
+                TrackSpec("interval", tr_later("間隔"), 0, 60, 0, unit=tr_later("秒")),
                 _seed(),
             ),
             fragment_shader=_INOUT_FALL,
@@ -1087,8 +1087,10 @@ def register_motion_effects() -> None:
             category=tr_later("登場・退場"),
             parameters=(
                 *_in_out_specs(),
-                TrackSpec("interval", "点滅間隔", 1, 240, 1, step=1, unit="フレーム"),
-                CheckSpec("even", "点滅間隔を一定にする", False),
+                TrackSpec(
+                    "interval", tr_later("点滅間隔"), 1, 240, 1, step=1, unit=tr_later("フレーム")
+                ),
+                CheckSpec("even", tr_later("点滅間隔を一定にする"), False),
             ),
             fragment_shader=_INOUT_BLINK,
         ),
@@ -1097,9 +1099,9 @@ def register_motion_effects() -> None:
             label=tr_later("ランダム移動"),
             category=tr_later("動き"),
             parameters=(
-                TrackSpec("range_x", "X の幅", 0, 4000, 10, step=1, unit="px"),
-                TrackSpec("range_y", "Y の幅", 0, 4000, 10, step=1, unit="px"),
-                TrackSpec("range_z", "Z の幅", 0, 4000, 0, step=1, unit="px"),
+                TrackSpec("range_x", tr_later("X の幅"), 0, 4000, 10, step=1, unit="px"),
+                TrackSpec("range_y", tr_later("Y の幅"), 0, 4000, 10, step=1, unit="px"),
+                TrackSpec("range_z", tr_later("Z の幅"), 0, 4000, 0, step=1, unit="px"),
                 _interval(),
                 _seed(),
             ),
@@ -1110,9 +1112,9 @@ def register_motion_effects() -> None:
             label=tr_later("ランダム拡大"),
             category=tr_later("動き"),
             parameters=(
-                TrackSpec("zoom", "拡大率", 0, 1000, 120, unit="%"),
-                TrackSpec("zoom_x", "横の倍率", 0, 1000, 100, unit="%"),
-                TrackSpec("zoom_y", "縦の倍率", 0, 1000, 100, unit="%"),
+                TrackSpec("zoom", tr_later("拡大率"), 0, 1000, 120, unit="%"),
+                TrackSpec("zoom_x", tr_later("横の倍率"), 0, 1000, 100, unit="%"),
+                TrackSpec("zoom_y", tr_later("縦の倍率"), 0, 1000, 100, unit="%"),
                 _interval(),
                 _seed(),
                 *_pivot_specs(),
@@ -1124,10 +1126,10 @@ def register_motion_effects() -> None:
             label=tr_later("ランダム回転"),
             category=tr_later("動き"),
             parameters=(
-                TrackSpec("angle_x", "X 軸の幅", 0, 360, 0, unit="度"),
-                TrackSpec("angle_y", "Y 軸の幅", 0, 360, 0, unit="度"),
-                TrackSpec("angle_z", "回転の幅", 0, 360, 10, unit="度"),
-                CheckSpec("three_d", "立体", False),
+                TrackSpec("angle_x", tr_later("X 軸の幅"), 0, 360, 0, unit=tr_later("度")),
+                TrackSpec("angle_y", tr_later("Y 軸の幅"), 0, 360, 0, unit=tr_later("度")),
+                TrackSpec("angle_z", tr_later("回転の幅"), 0, 360, 10, unit=tr_later("度")),
+                CheckSpec("three_d", tr_later("立体"), False),
                 _interval(),
                 _seed(),
                 *_pivot_specs(),
@@ -1142,8 +1144,10 @@ def register_motion_effects() -> None:
                 TrackSpec("move_x", "X", -4000, 4000, 0, step=1, unit="px"),
                 TrackSpec("move_y", "Y", -4000, 4000, 100, step=1, unit="px"),
                 TrackSpec("move_z", "Z", -4000, 4000, 0, step=1, unit="px"),
-                TrackSpec("interval", "周期", 0.01, 60, 1, step=0.01, unit="秒"),
-                CheckSpec("centering", "元の位置を挟んで往復", True),
+                TrackSpec(
+                    "interval", tr_later("周期"), 0.01, 60, 1, step=0.01, unit=tr_later("秒")
+                ),
+                CheckSpec("centering", tr_later("元の位置を挟んで往復"), True),
                 *_easing(),
             ),
             fragment_shader=_REPEAT_MOVE,
@@ -1153,12 +1157,14 @@ def register_motion_effects() -> None:
             label=tr_later("反復回転"),
             category=tr_later("動き"),
             parameters=(
-                TrackSpec("angle_x", "X 軸", -3600, 3600, 0, unit="度"),
-                TrackSpec("angle_y", "Y 軸", -3600, 3600, 0, unit="度"),
-                TrackSpec("angle_z", "回転", -3600, 3600, 30, unit="度"),
-                CheckSpec("three_d", "立体", False),
-                TrackSpec("interval", "周期", 0.01, 60, 1, step=0.01, unit="秒"),
-                CheckSpec("centering", "元の角度を挟んで往復", True),
+                TrackSpec("angle_x", tr_later("X 軸"), -3600, 3600, 0, unit=tr_later("度")),
+                TrackSpec("angle_y", tr_later("Y 軸"), -3600, 3600, 0, unit=tr_later("度")),
+                TrackSpec("angle_z", tr_later("回転"), -3600, 3600, 30, unit=tr_later("度")),
+                CheckSpec("three_d", tr_later("立体"), False),
+                TrackSpec(
+                    "interval", tr_later("周期"), 0.01, 60, 1, step=0.01, unit=tr_later("秒")
+                ),
+                CheckSpec("centering", tr_later("元の角度を挟んで往復"), True),
                 *_easing(),
                 *_pivot_specs(),
             ),
@@ -1169,8 +1175,10 @@ def register_motion_effects() -> None:
             label=tr_later("反復透明度"),
             category=tr_later("動き"),
             parameters=(
-                TrackSpec("opacity", "不透明度", 0, 100, 0, unit="%"),
-                TrackSpec("interval", "周期", 0.01, 60, 1, step=0.01, unit="秒"),
+                TrackSpec("opacity", tr_later("不透明度"), 0, 100, 0, unit="%"),
+                TrackSpec(
+                    "interval", tr_later("周期"), 0.01, 60, 1, step=0.01, unit=tr_later("秒")
+                ),
                 *_easing(),
             ),
             fragment_shader=_REPEAT_OPACITY,
@@ -1182,8 +1190,13 @@ def register_motion_effects() -> None:
             parameters=(
                 SelectSpec(
                     "direction",
-                    "方向",
-                    (("top", "上"), ("bottom", "下"), ("left", "左"), ("right", "右")),
+                    tr_later("方向"),
+                    (
+                        ("top", tr_later("上")),
+                        ("bottom", tr_later("下")),
+                        ("left", tr_later("左")),
+                        ("right", tr_later("右")),
+                    ),
                     "top",
                 ),
                 *_in_out_specs(),
@@ -1195,9 +1208,9 @@ def register_motion_effects() -> None:
             label=tr_later("拡大して登場"),
             category=tr_later("登場・退場"),
             parameters=(
-                TrackSpec("zoom", "隠れたときの拡大率", 0, 1000, 0, unit="%"),
-                TrackSpec("zoom_x", "横の割合", 0, 1000, 100, unit="%"),
-                TrackSpec("zoom_y", "縦の割合", 0, 1000, 100, unit="%"),
+                TrackSpec("zoom", tr_later("隠れたときの拡大率"), 0, 1000, 0, unit="%"),
+                TrackSpec("zoom_x", tr_later("横の割合"), 0, 1000, 100, unit="%"),
+                TrackSpec("zoom_y", tr_later("縦の割合"), 0, 1000, 100, unit="%"),
                 *_pivot_specs(),
                 *_in_out_specs(),
             ),
@@ -1208,18 +1221,22 @@ def register_motion_effects() -> None:
             label=tr_later("跳ねて登場"),
             category=tr_later("登場・退場"),
             parameters=(
-                CheckSpec("effect_in", "登場", True),
-                CheckSpec("reverse_in", "登場を逆向きに", False),
-                CheckSpec("effect_out", "退場", False),
-                CheckSpec("reverse_out", "退場を逆向きに", False),
-                TrackSpec("effect_time", "時間", 0, 36000, 2, step=0.01, unit="秒"),
-                TrackSpec("height", "高さ", 0, 4000, 150, step=1, unit="px"),
-                TrackSpec("stretch", "伸び縮み", 0, 100, 0, unit="%"),
-                TrackSpec("period", "1 回の長さ", 0.01, 60, 0.5, step=0.01, unit="秒"),
-                TrackSpec("distortion", "歪み", 0, 100, 0, unit="%"),
-                TrackSpec("interval", "間隔", 0, 60, 0, step=0.01, unit="秒"),
-                TrackSpec("offset_x", "開始 X", -4000, 4000, 0, step=1, unit="px"),
-                TrackSpec("offset_y", "開始 Y", -4000, 4000, 0, step=1, unit="px"),
+                CheckSpec("effect_in", tr_later("登場"), True),
+                CheckSpec("reverse_in", tr_later("登場を逆向きに"), False),
+                CheckSpec("effect_out", tr_later("退場"), False),
+                CheckSpec("reverse_out", tr_later("退場を逆向きに"), False),
+                TrackSpec(
+                    "effect_time", tr_later("時間"), 0, 36000, 2, step=0.01, unit=tr_later("秒")
+                ),
+                TrackSpec("height", tr_later("高さ"), 0, 4000, 150, step=1, unit="px"),
+                TrackSpec("stretch", tr_later("伸び縮み"), 0, 100, 0, unit="%"),
+                TrackSpec(
+                    "period", tr_later("1 回の長さ"), 0.01, 60, 0.5, step=0.01, unit=tr_later("秒")
+                ),
+                TrackSpec("distortion", tr_later("歪み"), 0, 100, 0, unit="%"),
+                TrackSpec("interval", tr_later("間隔"), 0, 60, 0, step=0.01, unit=tr_later("秒")),
+                TrackSpec("offset_x", tr_later("開始 X"), -4000, 4000, 0, step=1, unit="px"),
+                TrackSpec("offset_y", tr_later("開始 Y"), -4000, 4000, 0, step=1, unit="px"),
             ),
             fragment_shader=_INOUT_JUMP,
         ),
@@ -1230,11 +1247,16 @@ def register_motion_effects() -> None:
             parameters=(
                 SelectSpec(
                     "base",
-                    "基準の辺",
-                    (("bottom", "下"), ("top", "上"), ("left", "左"), ("right", "右")),
+                    tr_later("基準の辺"),
+                    (
+                        ("bottom", tr_later("下")),
+                        ("top", tr_later("上")),
+                        ("left", tr_later("左")),
+                        ("right", tr_later("右")),
+                    ),
                     "bottom",
                 ),
-                CheckSpec("three_d", "立体", True),
+                CheckSpec("three_d", tr_later("立体"), True),
                 *_in_out_specs(),
                 *_pivot_specs(),
             ),
@@ -1245,7 +1267,7 @@ def register_motion_effects() -> None:
             label=tr_later("フェードで登場"),
             category=tr_later("登場・退場"),
             parameters=(
-                TrackSpec("opacity", "隠れたときの不透明度", 0, 100, 0, unit="%"),
+                TrackSpec("opacity", tr_later("隠れたときの不透明度"), 0, 100, 0, unit="%"),
                 *_in_out_specs(),
             ),
             fragment_shader=_INOUT_FADE,
@@ -1255,10 +1277,10 @@ def register_motion_effects() -> None:
             label=tr_later("回って登場"),
             category=tr_later("登場・退場"),
             parameters=(
-                TrackSpec("angle_x", "X 軸", -3600, 3600, 0, unit="度"),
-                TrackSpec("angle_y", "Y 軸", -3600, 3600, 0, unit="度"),
-                TrackSpec("angle_z", "回転", -3600, 3600, 360, unit="度"),
-                CheckSpec("three_d", "立体", False),
+                TrackSpec("angle_x", tr_later("X 軸"), -3600, 3600, 0, unit=tr_later("度")),
+                TrackSpec("angle_y", tr_later("Y 軸"), -3600, 3600, 0, unit=tr_later("度")),
+                TrackSpec("angle_z", tr_later("回転"), -3600, 3600, 360, unit=tr_later("度")),
+                CheckSpec("three_d", tr_later("立体"), False),
                 *_pivot_specs(),
                 *_in_out_specs(),
             ),
@@ -1271,7 +1293,7 @@ def register_motion_effects() -> None:
             parameters=(
                 TrackSpec("offset_x", "X", -4000, 4000, 100, step=1, unit="px"),
                 TrackSpec("offset_y", "Y", -4000, 4000, 0, step=1, unit="px"),
-                TrackSpec("offset_z", "手前へ", -4000, 4000, 0, step=1, unit="px"),
+                TrackSpec("offset_z", tr_later("手前へ"), -4000, 4000, 0, step=1, unit="px"),
                 *_in_out_specs(),
             ),
             fragment_shader=_INOUT_OFFSET,
@@ -1281,8 +1303,8 @@ def register_motion_effects() -> None:
             label=tr_later("傾いて登場"),
             category=tr_later("登場・退場"),
             parameters=(
-                TrackSpec("angle_x", "横の傾き", -89, 89, 30, unit="度"),
-                TrackSpec("angle_y", "縦の傾き", -89, 89, 0, unit="度"),
+                TrackSpec("angle_x", tr_later("横の傾き"), -89, 89, 30, unit=tr_later("度")),
+                TrackSpec("angle_y", tr_later("縦の傾き"), -89, 89, 0, unit=tr_later("度")),
                 *_in_out_specs(),
             ),
             fragment_shader=_INOUT_SKEW,
@@ -1292,7 +1314,7 @@ def register_motion_effects() -> None:
             label=tr_later("ぼけて登場"),
             category=tr_later("登場・退場"),
             parameters=(
-                TrackSpec("radius", "範囲", 0, 96, 20, unit="px"),
+                TrackSpec("radius", tr_later("範囲"), 0, 96, 20, unit="px"),
                 *_in_out_specs(),
             ),
             fragment_shader=_INOUT_BLUR,
@@ -1303,10 +1325,10 @@ def register_motion_effects() -> None:
             label=tr_later("斜め変形"),
             category=tr_later("変形"),
             parameters=(
-                TrackSpec("angle_x", "横の傾き", -89, 89, 0, unit="度"),
-                TrackSpec("angle_y", "縦の傾き", -89, 89, 0, unit="度"),
-                TrackSpec("center_x", "中心 X", -4000, 4000, 0, step=1, unit="px"),
-                TrackSpec("center_y", "中心 Y", -4000, 4000, 0, step=1, unit="px"),
+                TrackSpec("angle_x", tr_later("横の傾き"), -89, 89, 0, unit=tr_later("度")),
+                TrackSpec("angle_y", tr_later("縦の傾き"), -89, 89, 0, unit=tr_later("度")),
+                TrackSpec("center_x", tr_later("中心 X"), -4000, 4000, 0, step=1, unit="px"),
+                TrackSpec("center_y", tr_later("中心 Y"), -4000, 4000, 0, step=1, unit="px"),
             ),
             fragment_shader=_SKEW,
         ),
@@ -1315,8 +1337,8 @@ def register_motion_effects() -> None:
             label=tr_later("渦巻き"),
             category=tr_later("変形"),
             parameters=(
-                TrackSpec("angle", "角度", -3600, 3600, 90, unit="度"),
-                CheckSpec("outer", "外側ほど回す", False),
+                TrackSpec("angle", tr_later("角度"), -3600, 3600, 90, unit=tr_later("度")),
+                CheckSpec("outer", tr_later("外側ほど回す"), False),
                 *_pivot_specs(),
             ),
             fragment_shader=_SPIRAL,
@@ -1327,11 +1349,11 @@ def register_motion_effects() -> None:
             label=tr_later("波"),
             category=tr_later("変形"),
             parameters=(
-                TrackSpec("angle", "進む向き", -360, 360, 0, unit="度"),
-                TrackSpec("direction", "揺れる向き", -360, 360, 90, unit="度"),
-                TrackSpec("amplitude", "振幅", 0, 2000, 20, step=1, unit="px"),
-                TrackSpec("wavelength", "波長", 1, 4000, 100, step=1, unit="px"),
-                TrackSpec("period", "周期", 0, 60, 1, step=0.01, unit="秒"),
+                TrackSpec("angle", tr_later("進む向き"), -360, 360, 0, unit=tr_later("度")),
+                TrackSpec("direction", tr_later("揺れる向き"), -360, 360, 90, unit=tr_later("度")),
+                TrackSpec("amplitude", tr_later("振幅"), 0, 2000, 20, step=1, unit="px"),
+                TrackSpec("wavelength", tr_later("波長"), 1, 4000, 100, step=1, unit="px"),
+                TrackSpec("period", tr_later("周期"), 0, 60, 1, step=0.01, unit=tr_later("秒")),
             ),
             fragment_shader=_WAVE_DISTORT,
         ),
@@ -1342,15 +1364,23 @@ def register_motion_effects() -> None:
             parameters=(
                 *(
                     TrackSpec(
-                        f"point{index}_{axis}", f"{corner} {axis.upper()}", -4000, 4000, 0, 1, "px"
+                        f"point{index}_{axis}",
+                        fill_later("{label} {axis}", label=corner, axis=axis.upper()),
+                        -4000,
+                        4000,
+                        0,
+                        1,
+                        "px",
                     )
-                    for index, corner in enumerate(("左上", "右上", "右下", "左下"))
+                    for index, corner in enumerate(
+                        (tr_later("左上"), tr_later("右上"), tr_later("右下"), tr_later("左下"))
+                    )
                     for axis in ("x", "y")
                 ),
                 # 四隅より細かい格子 互換層が入れる 入っていなければ上の四隅で動く
                 # 点は四隅のスライダと同じく画面の画素のずれ 縮めずに渡すと、画質を
                 # 落としたプレビューでだけ格子の歪みが 2 倍・4 倍に出る
-                GridSpec("grid", "格子", maximum=MESH_MAX_POINTS, pixels=True),
+                GridSpec("grid", tr_later("格子"), maximum=MESH_MAX_POINTS, pixels=True),
             ),
             fragment_shader=_MESH,
         ),
@@ -1359,10 +1389,10 @@ def register_motion_effects() -> None:
             label=tr_later("円形に複製"),
             category=tr_later("変形"),
             parameters=(
-                ValueSpec("count", "個数", 8, 1, 64),
-                TrackSpec("radius", "半径", 0, 4000, 100, step=1, unit="px"),
-                TrackSpec("circumference", "円周の割合", 0, 100, 100, unit="%"),
-                CheckSpec("synced", "向きを揃えて回す", True),
+                ValueSpec("count", tr_later("個数"), 8, 1, 64),
+                TrackSpec("radius", tr_later("半径"), 0, 4000, 100, step=1, unit="px"),
+                TrackSpec("circumference", tr_later("円周の割合"), 0, 100, 100, unit="%"),
+                CheckSpec("synced", tr_later("向きを揃えて回す"), True),
             ),
             fragment_shader=_CIRCULAR_DUPLICATE,
         ),
@@ -1371,15 +1401,15 @@ def register_motion_effects() -> None:
             label=tr_later("破片になって崩れる"),
             category=tr_later("登場・退場"),
             parameters=(
-                TrackSpec("start", "開始", 0, 3600, 0, step=0.01, unit="秒"),
-                TrackSpec("speed", "再生速度", 0, 1000, 100, unit="%"),
-                TrackSpec("size", "欠片の大きさ", 4, 400, 50, step=1, unit="px"),
-                TrackSpec("fly", "飛ぶ速さ", 0, 1000, 100, unit="%"),
-                TrackSpec("fall", "落ちる速さ", 0, 1000, 100, unit="%"),
-                TrackSpec("delay", "ばらつき", 0, 1000, 100, unit="%"),
-                TrackSpec("impact", "衝撃", 0, 1000, 100, unit="%"),
-                TrackSpec("spread", "散らばり", 0, 1000, 100, unit="%"),
-                TrackSpec("spin", "欠片の回転", 0, 1000, 0, unit="%"),
+                TrackSpec("start", tr_later("開始"), 0, 3600, 0, step=0.01, unit=tr_later("秒")),
+                TrackSpec("speed", tr_later("再生速度"), 0, 1000, 100, unit="%"),
+                TrackSpec("size", tr_later("欠片の大きさ"), 4, 400, 50, step=1, unit="px"),
+                TrackSpec("fly", tr_later("飛ぶ速さ"), 0, 1000, 100, unit="%"),
+                TrackSpec("fall", tr_later("落ちる速さ"), 0, 1000, 100, unit="%"),
+                TrackSpec("delay", tr_later("ばらつき"), 0, 1000, 100, unit="%"),
+                TrackSpec("impact", tr_later("衝撃"), 0, 1000, 100, unit="%"),
+                TrackSpec("spread", tr_later("散らばり"), 0, 1000, 100, unit="%"),
+                TrackSpec("spin", tr_later("欠片の回転"), 0, 1000, 0, unit="%"),
             ),
             fragment_shader=_CRASH,
             pieces=Pieces(size="size", minimum=4.0, vertex_shader=_CRASH_PIECE),
@@ -1389,35 +1419,53 @@ def register_motion_effects() -> None:
             label=tr_later("ノイズで歪める"),
             category=tr_later("変形"),
             parameters=(
-                TrackSpec("amount_x", "X のずれ", -4000, 4000, 20, step=1, unit="px"),
-                TrackSpec("amount_y", "Y のずれ", -4000, 4000, 20, step=1, unit="px"),
+                TrackSpec("amount_x", tr_later("X のずれ"), -4000, 4000, 20, step=1, unit="px"),
+                TrackSpec("amount_y", tr_later("Y のずれ"), -4000, 4000, 20, step=1, unit="px"),
                 SelectSpec(
                     "noise",
-                    "ノイズ",
+                    tr_later("ノイズ"),
                     (
-                        ("block", "ブロック"),
-                        ("perlin", "パーリン"),
-                        ("random", "ランダム"),
-                        ("voronoi", "ボロノイ"),
-                        ("cellular", "セル"),
+                        ("block", tr_later("ブロック")),
+                        ("perlin", tr_later("パーリン")),
+                        ("random", tr_later("ランダム")),
+                        ("voronoi", tr_later("ボロノイ")),
+                        ("cellular", tr_later("セル")),
                     ),
                     "perlin",
                 ),
-                TrackSpec("strength", "強さ", 0, 400, 100, unit="%"),
-                TrackSpec("threshold", "しきい値", 0, 100, 0, unit="%"),
-                TrackSpec("levels", "階調", 2, 256, 256, step=1),
-                ValueSpec("octaves", "重ねる数", 5, 1, 8),
-                TrackSpec("offset_x", "位置 X", -10000, 10000, 0, step=1, unit="px"),
-                TrackSpec("offset_y", "位置 Y", -10000, 10000, 0, step=1, unit="px"),
-                TrackSpec("offset_z", "位置 Z", -10000, 10000, 0, step=1),
+                TrackSpec("strength", tr_later("強さ"), 0, 400, 100, unit="%"),
+                TrackSpec("threshold", tr_later("しきい値"), 0, 100, 0, unit="%"),
+                TrackSpec("levels", tr_later("階調"), 2, 256, 256, step=1),
+                ValueSpec("octaves", tr_later("重ねる数"), 5, 1, 8),
+                TrackSpec("offset_x", tr_later("位置 X"), -10000, 10000, 0, step=1, unit="px"),
+                TrackSpec("offset_y", tr_later("位置 Y"), -10000, 10000, 0, step=1, unit="px"),
+                TrackSpec("offset_z", tr_later("位置 Z"), -10000, 10000, 0, step=1),
                 # 1 秒に進む画面の画素 単位の px/秒 は PIXEL_UNITS に無いので明に書く
                 # 縮めないと、画質を落としたプレビューでだけ模様が速く流れる
-                TrackSpec("speed_x", "速さ X", -10000, 10000, 0, step=1, unit="px/秒", pixels=True),
-                TrackSpec("speed_y", "速さ Y", -10000, 10000, 0, step=1, unit="px/秒", pixels=True),
-                TrackSpec("speed_z", "速さ Z", -10000, 10000, 0, step=1),
-                TrackSpec("scale_x", "大きさ X", 1, 10000, 100, unit="%"),
-                TrackSpec("scale_y", "大きさ Y", 1, 10000, 100, unit="%"),
-                TrackSpec("scale_z", "大きさ Z", 1, 10000, 100, unit="%"),
+                TrackSpec(
+                    "speed_x",
+                    tr_later("速さ X"),
+                    -10000,
+                    10000,
+                    0,
+                    step=1,
+                    unit=tr_later("px/秒"),
+                    pixels=True,
+                ),
+                TrackSpec(
+                    "speed_y",
+                    tr_later("速さ Y"),
+                    -10000,
+                    10000,
+                    0,
+                    step=1,
+                    unit=tr_later("px/秒"),
+                    pixels=True,
+                ),
+                TrackSpec("speed_z", tr_later("速さ Z"), -10000, 10000, 0, step=1),
+                TrackSpec("scale_x", tr_later("大きさ X"), 1, 10000, 100, unit="%"),
+                TrackSpec("scale_y", tr_later("大きさ Y"), 1, 10000, 100, unit="%"),
+                TrackSpec("scale_z", tr_later("大きさ Z"), 1, 10000, 100, unit="%"),
             ),
             fragment_shader=_NOISE_DISPLACEMENT,
         ),

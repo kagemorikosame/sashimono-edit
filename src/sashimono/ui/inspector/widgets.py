@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from sashimono.core.i18n import tr, tr_filled, tr_later
 from sashimono.core.model import AnimatedValue, ParamValue
 from sashimono.effects import (
     CheckSpec,
@@ -59,6 +60,7 @@ __all__ = [
     "TextEditor",
     "TrackEditor",
     "create_editor",
+    "shown",
 ]
 
 #: 数値欄の幅の下限（画素） 中身がこれより狭くても、行ごとに欄の幅が揺れないようにそろえる
@@ -169,7 +171,9 @@ class TrackEditor(ParameterEditor):
     両方を出して同期させる
     """
 
-    def __init__(self, spec: TrackSpec, parent: QWidget | None = None) -> None:
+    def __init__(
+        self, spec: TrackSpec, parent: QWidget | None = None, *, translate: bool = True
+    ) -> None:
         super().__init__(spec, parent)
         self._spec = spec
 
@@ -229,7 +233,7 @@ class TrackEditor(ParameterEditor):
         self._number.setDecimals(_decimals_for(spec))
         self._number.setRange(spec.minimum, spec.maximum)
         self._number.setSingleStep(spec.step)
-        self._number.setSuffix(f" {spec.unit}" if spec.unit else "")
+        self._number.setSuffix(f" {shown(spec.unit, translate)}" if spec.unit else "")
         self._number.setFixedWidth(self.number_width())
         self._number.setKeyboardTracking(False)
         self._number.valueChanged.connect(self._on_number)
@@ -513,7 +517,9 @@ class ColorEditor(ParameterEditor):
             if self._spec.with_alpha
             else QColorDialog.ColorDialogOption(0)
         )
-        chosen = QColorDialog.getColor(QColor(red, green, blue, alpha), self, "色を選ぶ", options)
+        chosen = QColorDialog.getColor(
+            QColor(red, green, blue, alpha), self, tr("色を選ぶ"), options
+        )
         if not chosen.isValid():
             return
         value = (
@@ -527,12 +533,15 @@ class ColorEditor(ParameterEditor):
 
 
 class SelectEditor(ParameterEditor):
-    def __init__(self, spec: SelectSpec, parent: QWidget | None = None) -> None:
+    def __init__(
+        self, spec: SelectSpec, parent: QWidget | None = None, *, translate: bool = True
+    ) -> None:
         super().__init__(spec, parent)
         self._spec = spec
         self._box = QComboBox(self)
+        # 値（identifier）は訳さない 保存と AI へ渡すのは値で、出す名前だけを今の言語にする
         for identifier, label in spec.choices:
-            self._box.addItem(label, identifier)
+            self._box.addItem(shown(label, translate), identifier)
         self._box.currentIndexChanged.connect(
             lambda index: self._emit(str(self._box.itemData(index)))
         )
@@ -683,9 +692,9 @@ class FontEditor(ParameterEditor):
 
 
 #: スタイルの欄の先頭 空文字（ファミリ名だけで選ぶ今までの描き方）に当たる
-FONT_STYLE_DEFAULT_LABEL = "既定"
+FONT_STYLE_DEFAULT_LABEL = tr_later("既定")
 #: 選んでいるスタイルが今のファミリに無いときに名前へ添える
-_MISSING_STYLE_SUFFIX = "（このフォントに無い）"
+_MISSING_STYLE = tr_later("{style}（このフォントに無い）")
 
 
 class FontStyleEditor(ParameterEditor):
@@ -754,21 +763,24 @@ class FontStyleEditor(ParameterEditor):
         self._updating = True
         try:
             self._box.clear()
-            self._box.addItem(FONT_STYLE_DEFAULT_LABEL, "")
+            self._box.addItem(tr(FONT_STYLE_DEFAULT_LABEL), "")
             for style in styles:
                 self._box.addItem(style, style)
             if self._value and self._value not in styles:
                 # 消すと、開いただけで選んでいたスタイルが分からなくなる 描く所は既定で描く
-                self._box.addItem(self._value + _MISSING_STYLE_SUFFIX, self._value)
+                self._box.addItem(tr(_MISSING_STYLE, style=self._value), self._value)
             self._box.setCurrentIndex(max(0, self._box.findData(self._value)))
         finally:
             self._updating = False
 
 
 class FileEditor(ParameterEditor):
-    def __init__(self, spec: FileSpec, parent: QWidget | None = None) -> None:
+    def __init__(
+        self, spec: FileSpec, parent: QWidget | None = None, *, translate: bool = True
+    ) -> None:
         super().__init__(spec, parent)
         self._spec = spec
+        self._title = shown(spec.label, translate)
         self._line = QLineEdit(self)
         self._line.editingFinished.connect(lambda: self._emit(self._line.text()))
 
@@ -795,10 +807,10 @@ class FileEditor(ParameterEditor):
 
     def _choose(self) -> None:
         if self._spec.directory:
-            chosen = QFileDialog.getExistingDirectory(self, self._spec.label, self._line.text())
+            chosen = QFileDialog.getExistingDirectory(self, self._title, self._line.text())
         else:
             chosen, _ = QFileDialog.getOpenFileName(
-                self, self._spec.label, self._line.text(), self._spec.filter
+                self, self._title, self._line.text(), self._spec.filter
             )
         if chosen:
             self.set_value(chosen)
@@ -851,21 +863,33 @@ class GridEditor(ParameterEditor):
     def set_value(self, value: ParamValue | None) -> None:
         columns, rows = self._spec.size(self._spec.coerce(value))
         if columns < 2 or rows < 2:
-            self._label.setText("なし（四隅で変形）")
+            self._label.setText(tr("なし（四隅で変形）"))
             return
-        self._label.setText(f"{columns}x{rows} の格子")
+        self._label.setText(tr("{columns}x{rows} の格子", columns=columns, rows=rows))
 
 
-def create_editor(spec: ParameterSpec, parent: QWidget | None = None) -> ParameterEditor:
-    """仕様に合う入力欄を作る"""
+def shown(text: str, translate: bool = True) -> str:
+    """項目の名前・選択肢・単位を画面に出す文にする ``translate`` が偽なら書かれたまま
+
+    本体のエフェクトの名前は値を日本語のまま持ち（AviUtl・YMM4 と照らす名前でもある）、
+    出す所でだけ訳す AviUtl のスクリプトが付けた名前は訳さない たまたま本体の名前と同じ
+    日本語（「ぼかし」など）だと、スクリプトの作者が書いた名前が英語に化けて見つけにくくなる
+    """
+    return tr_filled(text) if translate else str(text)
+
+
+def create_editor(
+    spec: ParameterSpec, parent: QWidget | None = None, *, translate: bool = True
+) -> ParameterEditor:
+    """仕様に合う入力欄を作る ``translate`` は :func:`shown` と同じ"""
     if isinstance(spec, TrackSpec):
-        return TrackEditor(spec, parent)
+        return TrackEditor(spec, parent, translate=translate)
     if isinstance(spec, CheckSpec):
         return CheckEditor(spec, parent)
     if isinstance(spec, ColorSpec):
         return ColorEditor(spec, parent)
     if isinstance(spec, SelectSpec):
-        return SelectEditor(spec, parent)
+        return SelectEditor(spec, parent, translate=translate)
     if isinstance(spec, TextSpec):
         return TextEditor(spec, parent)
     if isinstance(spec, FontSpec):
@@ -873,7 +897,7 @@ def create_editor(spec: ParameterSpec, parent: QWidget | None = None) -> Paramet
     if isinstance(spec, FontStyleSpec):
         return FontStyleEditor(spec, parent)
     if isinstance(spec, FileSpec):
-        return FileEditor(spec, parent)
+        return FileEditor(spec, parent, translate=translate)
     if isinstance(spec, GridSpec):
         return GridEditor(spec, parent)
     if isinstance(spec, GradientSpec):

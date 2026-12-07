@@ -33,14 +33,19 @@ REGION_BLUR = "region_blur"
 #: 範囲の項目 2 つのエフェクトで同じ並び・同じ名前にする
 #: 名前がそろっていれば、片方で決めた範囲をもう片方へ写すときに読み替えが要らない
 _REGION_PARAMETERS: tuple[ParameterSpec, ...] = (
-    SelectSpec("shape", "形", (("rect", "四角"), ("ellipse", "円（楕円）")), "rect"),
-    TrackSpec("center_x", "中心 X（中央から 右が正）", -8000, 8000, 0, step=1, unit="px"),
-    TrackSpec("center_y", "中心 Y（中央から 上が正）", -8000, 8000, 0, step=1, unit="px"),
-    TrackSpec("region_width", "幅", 0, 16000, 400, step=1, unit="px"),
-    TrackSpec("region_height", "高さ", 0, 16000, 300, step=1, unit="px"),
-    TrackSpec("rotation", "回転", -3600, 3600, 0, unit="度"),
-    TrackSpec("feather", "境目のぼかし", 0, 1000, 0, step=1, unit="px"),
-    CheckSpec("invert", "範囲の外側に掛ける", False),
+    SelectSpec(
+        "shape",
+        tr_later("形"),
+        (("rect", tr_later("四角")), ("ellipse", tr_later("円（楕円）"))),
+        "rect",
+    ),
+    TrackSpec("center_x", tr_later("中心 X（中央から 右が正）"), -8000, 8000, 0, step=1, unit="px"),
+    TrackSpec("center_y", tr_later("中心 Y（中央から 上が正）"), -8000, 8000, 0, step=1, unit="px"),
+    TrackSpec("region_width", tr_later("幅"), 0, 16000, 400, step=1, unit="px"),
+    TrackSpec("region_height", tr_later("高さ"), 0, 16000, 300, step=1, unit="px"),
+    TrackSpec("rotation", tr_later("回転"), -3600, 3600, 0, unit=tr_later("度")),
+    TrackSpec("feather", tr_later("境目のぼかし"), 0, 1000, 0, step=1, unit="px"),
+    CheckSpec("invert", tr_later("範囲の外側に掛ける"), False),
 )
 
 #: 範囲の式 ``region_coverage`` は画素（Y は上が正）が範囲にどれだけ入るかを 0..1 で返す
@@ -174,10 +179,15 @@ def register_region_effects() -> None:
             category=tr_later("ぼかし"),
             parameters=(
                 SelectSpec(
-                    "mode", "掛け方", (("mosaic", "モザイク"), ("blur", "ぼかし")), "mosaic"
+                    "mode",
+                    tr_later("掛け方"),
+                    (("mosaic", tr_later("モザイク")), ("blur", tr_later("ぼかし"))),
+                    "mosaic",
                 ),
-                TrackSpec("mosaic_size", "モザイクの粒の大きさ", 1, 400, 24, step=1, unit="px"),
-                TrackSpec("blur_radius", "ぼかしの強さ", 0, 96, 24, unit="px"),
+                TrackSpec(
+                    "mosaic_size", tr_later("モザイクの粒の大きさ"), 1, 400, 24, step=1, unit="px"
+                ),
+                TrackSpec("blur_radius", tr_later("ぼかしの強さ"), 0, 96, 24, unit="px"),
                 *_REGION_PARAMETERS,
             ),
             fragment_shader=_REGION_BLUR,

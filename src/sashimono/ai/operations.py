@@ -172,13 +172,14 @@ from sashimono.ai.style_check import COLOR_TOLERANCE, checked_guide, style_probl
 from sashimono.ai.style_check import EFFECT as STYLE_EFFECT
 from sashimono.ai.style_check import FONT as STYLE_FONT
 from sashimono.asr.backend import MODELS as ASR_MODELS
+from sashimono.compat.aviutl import is_script_effect
 from sashimono.compat.aviutl.catalog import ScriptEntry
 from sashimono.compat.aviutl.custom_object import custom_object_clip
-from sashimono.compat.aviutl.exo import ExoParseError, load_exo
+from sashimono.compat.aviutl.exo import ExoParseError
 from sashimono.compat.aviutl.report import is_known_record
 from sashimono.compat.catalog import TemplateEntry, TemplateError, restyle
 from sashimono.compat.looks import (
-    exo_commands,
+    aviutl_file_commands,
     preset_commands_for,
     restyle_refusal,
     template_placement,
@@ -296,6 +297,7 @@ from sashimono.core.commands.insert import (
     with_known_video_end,
 )
 from sashimono.core.commands.layers import places_mixed
+from sashimono.core.commands.scene import InScene
 from sashimono.core.commands.speed import SPEED_PERCENT_RANGE, ChangeSpeed, speed_members
 from sashimono.core.commands.volume import clip_volume, volume_commands
 from sashimono.core.direction import DirectionEvent, KindDensity, measure_direction
@@ -324,6 +326,7 @@ from sashimono.core.emphasis import (
     EmphasisError,
     can_emphasize,
 )
+from sashimono.core.i18n import fill_later, tr_later
 from sashimono.core.io.aliases import Alias
 from sashimono.core.io.atomic import Expected, expect_now
 from sashimono.core.io.presets import Preset
@@ -2712,7 +2715,7 @@ def _add_markers(host: EditorHost, arguments: dict[str, Any]) -> object:
         color = _marker_color(item["color"]) if "color" in item else Marker(frame).color
         label = _marker_label(item["label"]) if "label" in item else ""
         markers.append(Marker(frame, label, color))
-    host.apply_commands([AddMarkers(tuple(markers))], "マーカーを置く")
+    host.apply_commands([AddMarkers(tuple(markers))], tr_later("マーカーを置く"))
     project = _project(host)
     added = {marker.frame for marker in markers}
     return {
@@ -2739,7 +2742,7 @@ def _update_marker(host: EditorHost, arguments: dict[str, Any]) -> object:
         label=_marker_label(arguments["label"]) if "label" in arguments else current.label,
         color=_marker_color(arguments["color"]) if "color" in arguments else current.color,
     )
-    host.apply_commands([UpdateMarker(frame, changed)], "マーカーを変更")
+    host.apply_commands([UpdateMarker(frame, changed)], tr_later("マーカーを変更"))
     return {"marker": _marker_row(changed, _project(host).rate)}
 
 
@@ -2765,7 +2768,7 @@ def _delete_markers(host: EditorHost, arguments: dict[str, Any]) -> object:
         frames = tuple(dict.fromkeys(_marker_frame(value, "frames") for value in given))
         for frame in frames:
             _require_marker(host, frame)
-    host.apply_commands([RemoveMarkers(frames)], "マーカーを削除")
+    host.apply_commands([RemoveMarkers(frames)], tr_later("マーカーを削除"))
     return {"deleted": len(frames), "marker_count": len(_project(host).timeline.markers)}
 
 
@@ -5275,8 +5278,10 @@ def _import_media(host: EditorHost, arguments: dict[str, Any]) -> object:
         added.append(f"{media.name} ({media.id})")
 
     if commands:
-        label = "素材一覧へ読み込み" if pool_only else "素材を読み込み"
-        host.apply_commands(commands, f"{label}: {len(sources)} 件")
+        label = tr_later("素材一覧へ読み込み") if pool_only else tr_later("素材を読み込み")
+        host.apply_commands(
+            commands, fill_later("{label}: {count} 件", label=label, count=len(sources))
+        )
     for media, fresh in sources:
         if fresh:
             host.analyze(media)
@@ -5332,7 +5337,9 @@ def _relink_media(host: EditorHost, arguments: dict[str, Any]) -> object:
             "それでもよければ force を true にして頼み直してください"
         )
     by_id = {media.id: media for media in project.media}
-    host.apply_commands([RelinkMedia(plan.changes)], f"素材を付け替える: {item.name}")
+    host.apply_commands(
+        [RelinkMedia(plan.changes)], fill_later("素材を付け替える: {name}", name=item.name)
+    )
     return {
         "relinked": [
             {"media_id": str(media_id), "name": by_id[media_id].name, "path": str(place)}
@@ -5362,7 +5369,7 @@ def _add_track(host: EditorHost, arguments: dict[str, Any]) -> object:
         raise ToolError(str(exc)) from exc
     if arguments.get("name"):
         track = replace(track, name=str(arguments["name"]))
-    host.apply_commands([AddTrack(track)], f"トラックを追加: {track.name}")
+    host.apply_commands([AddTrack(track)], fill_later("トラックを追加: {name}", name=track.name))
     return {"track_id": str(track.id), "name": track.name}
 
 
@@ -5470,7 +5477,7 @@ def _place_media(host: EditorHost, arguments: dict[str, Any]) -> object:
     )
     if not commands:
         raise ToolError(f"{media.name} は長さが無いので置けません")
-    host.apply_commands(commands, f"配置: {media.name}")
+    host.apply_commands(commands, fill_later("配置: {name}", name=media.name))
     if fresh_import:
         # 取り込んだ素材は読み込みと同じく解析を頼む 頼まないと波形も絵の並びも出ない
         host.analyze(fresh)
@@ -5508,7 +5515,9 @@ def _place_spans(
     if not parts:
         # 積む前に断る 素材の登録だけが履歴に残らないように
         raise ToolError(f"{media.name} には置ける絵も音もありません")
-    host.apply_commands(commands, f"配置: {media.name}（{len(spans)} か所）")
+    host.apply_commands(
+        commands, fill_later("配置: {name}（{count} か所）", name=media.name, count=len(spans))
+    )
     return {
         "placed": media.name,
         "clips": list(parts.values()),
@@ -5546,7 +5555,7 @@ def _add_text(host: EditorHost, arguments: dict[str, Any]) -> object:
         at_frame=int(at_frame) if at_frame is not None else host.playhead,
         duration=duration,
     )
-    host.apply_commands(commands, f"テキストを追加: {text[:12]}")
+    host.apply_commands(commands, fill_later("テキストを追加: {name}", name=text[:12]))
     # 本文に印を付けて返す 欄の名前が text でないので、印が無いと送った本文が
     # 送った物の記録と「最後に送った物」から抜ける（CodeRabbit の指摘 #450）
     return {"added": masked_value(text, _TEXT_ONLY)}
@@ -5582,7 +5591,7 @@ def _add_shape(host: EditorHost, arguments: dict[str, Any]) -> object:
         at_frame=int(at_frame) if at_frame is not None else host.playhead,
         duration=duration,
     )
-    host.apply_commands(commands, f"図形を追加: {kind}")
+    host.apply_commands(commands, fill_later("図形を追加: {name}", name=kind))
     return {"added": kind}
 
 
@@ -5615,7 +5624,7 @@ def _add_transition(host: EditorHost, arguments: dict[str, Any]) -> object:
         at_frame=int(at_frame) if at_frame is not None else host.playhead,
         duration=duration,
     )
-    host.apply_commands(commands, f"場面切り替えを追加: {style}")
+    host.apply_commands(commands, fill_later("場面切り替えを追加: {name}", name=style))
     return {"added": style, "duration": duration}
 
 
@@ -5642,7 +5651,7 @@ def _split_clip(host: EditorHost, arguments: dict[str, Any]) -> object:
             # 相手のいない 1 本なら解く束が無い 束の話を足すと、AI が無い束を探しに行く
             raise ToolError(f"{refusal} ロックを外してよいかをユーザーに確かめてください")
     before = {c.id for track in project.timeline.tracks for c in track.clips}
-    host.apply_commands([SplitClips((clip.id,), frame)], "クリップを分割")
+    host.apply_commands([SplitClips((clip.id,), frame)], tr_later("クリップを分割"))
     # 仲間も割れたことと後ろの ID を返す 返さないと、AI は割った本数を知らずに list_clips を
     # 読み直すか、仲間を同じ位置でもう 1 度割ろうとして失敗する
     backs = [
@@ -5711,7 +5720,7 @@ def _trim_clip(host: EditorHost, arguments: dict[str, Any]) -> object:
         result["note"] = " ".join(notes)
     if head or tail:
         host.apply_commands(
-            [TrimClip(clip.id, head_delta=head, tail_delta=tail)], "クリップをトリム"
+            [TrimClip(clip.id, head_delta=head, tail_delta=tail)], tr_later("クリップをトリム")
         )
     return {"head_delta": head, "tail_delta": tail, **result}
 
@@ -5734,7 +5743,8 @@ def _move_clip(host: EditorHost, arguments: dict[str, Any]) -> object:
         host.apply_commands([command], command.label)
         return {"timeline_start": start, "moved": [str(clip_id) for clip_id in members]}
     host.apply_commands(
-        [MoveClip(clip.id, start, TrackId(track_id) if track_id else None)], "クリップを移動"
+        [MoveClip(clip.id, start, TrackId(track_id) if track_id else None)],
+        tr_later("クリップを移動"),
     )
     return {"timeline_start": start}
 
@@ -5831,7 +5841,7 @@ def _removal(host: EditorHost, clip_ids: tuple[ClipId, ...], ripple: bool) -> di
         host.apply_commands([command], command.label)
     else:
         host.apply_commands(
-            [RemoveClip(clip_ids[0], ripple=ripple, layers=layers)], "クリップを削除"
+            [RemoveClip(clip_ids[0], ripple=ripple, layers=layers)], tr_later("クリップを削除")
         )
     return _ripple_answer(host, before, clip_ids) if ripple else {}
 
@@ -5883,7 +5893,9 @@ def _cut_range(host: EditorHost, arguments: dict[str, Any]) -> object:
     if all(track.locked for track in project.timeline.tracks):
         # 何も切れないのに切ったと答えない
         raise ToolError("どのトラックもロックしているので切れません ロックを外してください")
-    host.apply_commands([RippleCut(((start, end),), keep_area=True)], "範囲を切って詰める")
+    host.apply_commands(
+        [RippleCut(((start, end),), keep_area=True)], tr_later("範囲を切って詰める")
+    )
     length = end - start
     result: dict[str, object] = {
         "removed_frames": length,
@@ -5927,7 +5939,7 @@ def _duplicate_clips(host: EditorHost, arguments: dict[str, Any]) -> object:
         commands = paste_commands(project, content, at_frame)
     except ValueError as exc:
         raise ToolError(str(exc)) from exc
-    host.apply_commands(commands, f"複製: {len(content.clips)} 本")
+    host.apply_commands(commands, fill_later("複製: {count} 本", count=len(content.clips)))
     pasted = [c.clip.id for c in commands if isinstance(c, AddClip)]
     host.select_clips(pasted)
     return {"pasted": [str(clip_id) for clip_id in pasted], "at_frame": max(0, at_frame)}
@@ -5975,7 +5987,9 @@ def _set_clip_property(host: EditorHost, arguments: dict[str, Any]) -> object:
             raise ToolError("source_in は 0 以上の秒で渡してください")
     elif name in ("clip_to_below", "native_size"):
         value = bool(value)
-    host.apply_commands([SetClipProperty(clip.id, name, value)], f"クリップの{name}を変更")
+    host.apply_commands(
+        [SetClipProperty(clip.id, name, value)], fill_later("クリップの{name}を変更", name=name)
+    )
     return {"name": name, "value": str(value)}
 
 
@@ -6289,6 +6303,21 @@ def _effect_gradient(name: str, spec: GradientSpec, value: object) -> tuple[floa
     return numbers
 
 
+def _effect_step(definition: EffectDefinition, *, stroke: bool) -> str:
+    """エフェクトを足した取り消しの名前 値は日本語で持ち、画面に出す所で訳す
+
+    AviUtl のスクリプトの名前は {name} で埋めて訳さない 本体の名前とたまたま同じ日本語
+    （「ぼかし」など）でも、作者の付けた名前のまま履歴に出す（設定パネルと同じ）
+    """
+    if is_script_effect(definition.kind):
+        if stroke:
+            return fill_later("エフェクトを縁取りに追加: {name}", name=definition.label)
+        return fill_later("エフェクトを追加: {name}", name=definition.label)
+    if stroke:
+        return fill_later("エフェクトを縁取りに追加: {label}", label=definition.label)
+    return fill_later("エフェクトを追加: {label}", label=definition.label)
+
+
 def _add_effect(host: EditorHost, arguments: dict[str, Any]) -> object:
     _, clip = _target_clip(host, arguments)
     kind = str(arguments.get("kind", ""))
@@ -6317,11 +6346,11 @@ def _add_effect(host: EditorHost, arguments: dict[str, Any]) -> object:
             raise ToolError(f"{kind} は縁取りの層に掛けられません（使えるのは {allowed}）")
         host.apply_commands(
             [AddEffect(clip.id, effect, stroke_id=StrokeId(stroke_id))],
-            f"エフェクトを縁取りに追加: {definition.label}",
+            _effect_step(definition, stroke=True),
         )
         return {"effect_id": str(effect.id), "kind": kind, "stroke_id": stroke_id}
     host.apply_commands(
-        [AddEffect(clip.id, effect, after=after)], f"エフェクトを追加: {definition.label}"
+        [AddEffect(clip.id, effect, after=after)], _effect_step(definition, stroke=False)
     )
     return {"effect_id": str(effect.id), "kind": kind, "after": after}
 
@@ -6358,7 +6387,7 @@ def _add_stroke(host: EditorHost, arguments: dict[str, Any]) -> object:
     try:
         host.apply_commands(
             [AddStroke(clip.id, stroke, int(index) if index is not None else None)],
-            "縁取りを追加",
+            tr_later("縁取りを追加"),
         )
     except ValueError as exc:
         raise ToolError(str(exc)) from exc
@@ -6368,7 +6397,7 @@ def _add_stroke(host: EditorHost, arguments: dict[str, Any]) -> object:
 def _remove_stroke(host: EditorHost, arguments: dict[str, Any]) -> object:
     _, clip = _target_clip(host, arguments)
     stroke = _require_stroke(clip, str(arguments.get("stroke_id") or ""))
-    host.apply_commands([RemoveStroke(clip.id, stroke.id)], "縁取りを削除")
+    host.apply_commands([RemoveStroke(clip.id, stroke.id)], tr_later("縁取りを削除"))
     return {"removed": str(stroke.id)}
 
 
@@ -6379,7 +6408,7 @@ def _move_stroke(host: EditorHost, arguments: dict[str, Any]) -> object:
         index = int(arguments["index"])
     except (KeyError, TypeError, ValueError) as exc:
         raise ToolError("index に整数が要ります（0 が一番上）") from exc
-    host.apply_commands([MoveStroke(clip.id, stroke.id, index)], "縁取りの順番を変更")
+    host.apply_commands([MoveStroke(clip.id, stroke.id, index)], tr_later("縁取りの順番を変更"))
     return {"stroke_id": str(stroke.id), "index": index}
 
 
@@ -6387,7 +6416,9 @@ def _set_stroke_enabled(host: EditorHost, arguments: dict[str, Any]) -> object:
     _, clip = _target_clip(host, arguments)
     stroke = _require_stroke(clip, str(arguments.get("stroke_id") or ""))
     enabled = _flag_argument(arguments, "enabled", True)
-    host.apply_commands([SetStrokeEnabled(clip.id, stroke.id, enabled)], "縁取りの入り切り")
+    host.apply_commands(
+        [SetStrokeEnabled(clip.id, stroke.id, enabled)], tr_later("縁取りの入り切り")
+    )
     return {"stroke_id": str(stroke.id), "enabled": enabled}
 
 
@@ -6515,7 +6546,7 @@ def _set_param(host: EditorHost, arguments: dict[str, Any]) -> object:
     project = _project(host)
     command = _param_command(project, path, value)
     needs = _param_sends(project, path)
-    host.apply_commands([command], f"{path.name} を変更")
+    host.apply_commands([command], fill_later("{name} を変更", name=path.name))
     return {"name": path.name, "value": masked_value(str(value), needs)}
 
 
@@ -6542,7 +6573,9 @@ def _set_param_on_many(host: EditorHost, arguments: dict[str, Any]) -> object:
         except (KeyError, ValueError) as exc:
             raise ToolError(f"{clip_id} に {path.name} を渡せません: {exc}") from exc
         commands.append(command)
-    host.apply_commands(commands, f"{commands[0].label}（{len(commands)} 本）")
+    host.apply_commands(
+        commands, fill_later("{label}（{count} 本）", label=commands[0].label, count=len(commands))
+    )
     return {
         "name": str(arguments.get("name", "")),
         "value": masked_value(str(value), needs),
@@ -6668,7 +6701,8 @@ def _add_keyframe(host: EditorHost, arguments: dict[str, Any]) -> object:
         )
 
     host.apply_commands(
-        [SetKeyframe(path, frame, value, interpolation)], f"{path.name} にキーフレーム"
+        [SetKeyframe(path, frame, value, interpolation)],
+        fill_later("{name} にキーフレーム", name=path.name),
     )
     return {"name": path.name, "frame": frame, "value": value}
 
@@ -6966,7 +7000,12 @@ def _reframe_now(host: EditorHost, request: ReframeRequest, *, faces: bool = Tru
     except ReframeError as exc:
         raise ToolError(str(exc)) from exc
     before = project.settings.resolution
-    host.apply_commands(plan.commands, f"縦の作品に作り替え: {request.width}x{request.height}")
+    host.apply_commands(
+        plan.commands,
+        fill_later(
+            "縦の作品に作り替え: {width}x{height}", width=request.width, height=request.height
+        ),
+    )
     summary = face_summary(
         plan,
         follow=request.follow,
@@ -7134,7 +7173,7 @@ def _place_subtitles(host: EditorHost, arguments: dict[str, Any]) -> object:
     commands = burn_subtitles(project, template, voices=voices, segments=segments)
     if not commands:
         raise ToolError("置ける字幕がありません（タイムラインに出ている字幕が無い）")
-    host.apply_commands(commands, "字幕を焼き込み")
+    host.apply_commands(commands, tr_later("字幕を焼き込み"))
     placed = sum(1 for c in commands if isinstance(c, AddClip))
     tracks = [c.track.name for c in commands if isinstance(c, AddTrack)]
     return {"placed": placed, "tracks": tracks}
@@ -7190,7 +7229,7 @@ def _jet_cut(host: EditorHost, arguments: dict[str, Any]) -> object:
         plan = plan_smoothing(cut.apply(project), frames, style, transition, jumps)
         commands.append(SmoothCuts(frames, style, transition, jumps))
         result["smoothing"] = _seam_result(plan, style, clip_ids=False)
-    host.apply_commands(commands, f"無音カット: {len(ranges)} か所")
+    host.apply_commands(commands, fill_later("無音カット: {count} か所", count=len(ranges)))
     # 無音の所に重ねた字幕や音は範囲と一緒に消える 切った素材の欠片は頼んだ物なので数えない
     asked = cut_targets(project, media.id, silences, stream=media.transcript_stream(stream))
     notes = _lost_clips(project, _project(host), asked, result)
@@ -7271,7 +7310,9 @@ def _cut_fillers(host: EditorHost, arguments: dict[str, Any]) -> object:
             f"言いよどみが {len(spans)} か所ありましたが、どれもタイムラインに置いた範囲の外です"
         )
     removed = sum(end - start for start, end in ranges)
-    host.apply_commands([RippleCut(ranges)], f"言いよどみを詰める: {len(ranges)} か所")
+    host.apply_commands(
+        [RippleCut(ranges)], fill_later("言いよどみを詰める: {count} か所", count=len(ranges))
+    )
     rate = project.rate
     result: dict[str, object] = {
         "found": len(spans),
@@ -7438,7 +7479,10 @@ def _smooth_cuts(host: EditorHost, arguments: dict[str, Any]) -> object:
             "どのつなぎ目にも付けられませんでした"
             + (f"（{reasons}）" if reasons else "（前後のクリップが接している所がありません）")
         )
-    host.apply_commands(list(plan.commands), f"つなぎ目を目立たなくする: {len(plan.handled)} か所")
+    host.apply_commands(
+        list(plan.commands),
+        fill_later("つなぎ目を目立たなくする: {count} か所", count=len(plan.handled)),
+    )
     result = {"seams": len(frames), **_seam_result(plan, style)}
     if plan.missing:
         result["not_seams"] = list(plan.missing[:_SKIPPED_SHOWN])
@@ -7571,7 +7615,7 @@ def _set_volume(host: EditorHost, arguments: dict[str, Any]) -> object:
                 **({"pan_percent": pan.static} if pan is not None else {}),
             }
         )
-    host.apply_commands(commands, f"音量を変更: {len(targets)} 本")
+    host.apply_commands(commands, fill_later("音量を変更: {count} 本", count=len(targets)))
     result: dict[str, Any] = {"clips": rows}
     if stopped:
         result["note"] = (
@@ -7646,7 +7690,9 @@ def _duck_audio(host: EditorHost, arguments: dict[str, Any]) -> object:
     untouched = [str(clip.id) for clip in plan.untouched]
     if not commands:
         raise ToolError("下げるクリップの範囲に、話している所がありません")
-    host.apply_commands(commands, f"BGM を声に合わせて下げる: {len(commands)} 本")
+    host.apply_commands(
+        commands, fill_later("BGM を声に合わせて下げる: {count} 本", count=len(commands))
+    )
     result: dict[str, Any] = {
         "clips": rows,
         "depth_db": shape.depth_db,
@@ -7902,7 +7948,10 @@ def _settle_loudness(
         commands += limiter_commands(targets, ceiling, plan.lowered)
     elif left:
         commands += limiter_commands(left, ceiling)
-    host.apply_commands(commands, f"音量を {request.limits.loudness_target:g} LUFS へそろえる")
+    host.apply_commands(
+        commands,
+        fill_later("音量を {target:g} LUFS へそろえる", target=request.limits.loudness_target),
+    )
     result |= {
         "gain_db": round(gain, 2) if moved else 0.0,
         "expected_lufs": round(measured + (gain if moved else 0.0), 1),
@@ -8113,7 +8162,7 @@ def _place_sound(host: EditorHost, arguments: dict[str, Any]) -> object:
             if index == len(pieces) - 1 and fade_out > 0:
                 clip = _fixed_param(clip, FADE_EFFECT_KIND, "fade_out", fade_out)
             commands.append(AddClip(command.track_id, clip))
-    host.apply_commands(commands, f"音を置く: {media.name}")
+    host.apply_commands(commands, fill_later("音を置く: {name}", name=media.name))
     if fresh_import:
         host.analyze(media)
     added = [command for command in commands if isinstance(command, AddClip)]
@@ -8157,7 +8206,9 @@ def _auto_color(host: EditorHost, arguments: dict[str, Any]) -> object:
         result["note"] = "どのクリップもすでに整っています 何も変えていません"
         return result
     label = "色を合わせる" if request.match is not None else "色を自動で整える"
-    host.apply_commands(list(fix.commands), f"{label}: {len(fix.rows)} 本")
+    host.apply_commands(
+        list(fix.commands), fill_later("{label}: {count} 本", label=label, count=len(fix.rows))
+    )
     result["note"] = (
         "クリップの頭に拡張色調補正を積みました（前に自動で積んだ物があれば値を置き換え）"
         " 人は設定パネルの「拡張色調補正」で直せます 取り消し 1 回で元に戻ります"
@@ -8192,7 +8243,9 @@ def _reduce_noise(host: EditorHost, arguments: dict[str, Any]) -> object:
             "どのクリップにも掛けませんでした（skipped の理由） 掛けるなら force を true にします"
         )
         return result
-    host.apply_commands(list(fix.commands), f"ノイズを減らす: {len(fix.rows)} 本")
+    host.apply_commands(
+        list(fix.commands), fill_later("ノイズを減らす: {count} 本", count=len(fix.rows))
+    )
     result["note"] = (
         "音のエフェクト「ノイズ除去」を足しました（前からあれば値を置き換え）"
         " 一定に鳴り続ける雑音（空調・機械の音・マイクのサー）を下げ、咳や物音のような"
@@ -8609,7 +8662,7 @@ def _rename_speaker(host: EditorHost, arguments: dict[str, Any]) -> object:
         command.apply(project)
     except (KeyError, ValueError) as exc:
         raise ToolError(f"{exc} get_subtitles の speaker で今の名前を読めます") from exc
-    host.apply_commands([command], "話者の名前を変更")
+    host.apply_commands([command], tr_later("話者の名前を変更"))
     return {"from": old, "to": new}
 
 
@@ -8630,7 +8683,7 @@ def _set_subtitle_speaker(host: EditorHost, arguments: dict[str, Any]) -> object
         command.apply(project)
     except (KeyError, ValueError) as exc:
         raise ToolError(str(exc)) from exc
-    host.apply_commands([command], "話者を変更")
+    host.apply_commands([command], tr_later("話者を変更"))
     return {"changed": len(segment_ids), "speaker": speaker}
 
 
@@ -8804,7 +8857,7 @@ def _add_scene(host: EditorHost, arguments: dict[str, Any]) -> object:
     open_it = _flag_argument(arguments, "open", True)
     scene = new_scene(_project(host), name)
     # シーンの追加はどのタイムラインを開いていても同じ プロジェクトそのものへ足す
-    host.apply_commands([AddScene(scene)], f"シーンを追加: {name}")
+    host.apply_commands([AddScene(scene)], fill_later("シーンを追加: {name}", name=name))
     if open_it:
         host.set_active_scene(scene.id)
     return {"scene_id": str(scene.id), "name": name, "opened": host.active_scene == scene.id}
@@ -8834,7 +8887,7 @@ def _place_scene(host: EditorHost, arguments: dict[str, Any]) -> object:
         # 0 を既定の長さと読み替えると、AI が頼んだ長さと違うまま黙って置かれる
         raise ToolError("duration は 1 フレーム以上にしてください（省くとシーンの長さ）")
     commands = insert_scene(project, scene.id, at_frame=at_frame, duration=length)
-    host.apply_commands(commands, f"シーンを置く: {scene.name}")
+    host.apply_commands(commands, fill_later("シーンを置く: {name}", name=scene.name))
     placed = next((c.clip for c in commands if isinstance(c, AddClip)), None)
     return {
         "placed": scene.name,
@@ -8985,7 +9038,7 @@ def _cut_clips(host: EditorHost, arguments: dict[str, Any]) -> object:
     content = copy_clips(project, clip_ids)
     if not content.clips:
         raise ToolError("切り取れるクリップがありません")
-    host.apply_commands(cut_commands(project, content), "切り取り")
+    host.apply_commands(cut_commands(project, content), tr_later("切り取り"))
     # 消せた後に置く 断られたのに置き場だけ変わると、人が前にコピーした物が黙って消える
     host.set_clipboard(content)
     return {
@@ -9013,7 +9066,7 @@ def _paste_clips(host: EditorHost, arguments: dict[str, Any]) -> object:
             commands = paste_commands(project, content, at_frame)
     except ValueError as exc:
         raise ToolError(str(exc)) from exc
-    host.apply_commands(commands, "貼り付け（挿入）" if insert else "貼り付け")
+    host.apply_commands(commands, tr_later("貼り付け（挿入）") if insert else tr_later("貼り付け"))
     # 貼った物を選ぶ（画面と同じ） 続けて動かす・消す道具へ省いて渡せる
     landed = [
         command.clip.id
@@ -9053,7 +9106,8 @@ def _remove_track(host: EditorHost, arguments: dict[str, Any]) -> object:
             " 先に delete_clips で空にしてください"
         )
     host.apply_commands(
-        [RemoveTrack(track.id)], f"トラックを削除: {track.name or track.kind.value}"
+        [RemoveTrack(track.id)],
+        fill_later("トラックを削除: {name}", name=track.name or track.kind.value),
     )
     return {"removed": str(track.id)}
 
@@ -9100,7 +9154,7 @@ def _rename_scene(host: EditorHost, arguments: dict[str, Any]) -> object:
     name = str(arguments.get("name") or "").strip()
     if not name:
         raise ToolError("name にシーンの新しい名前を指定してください")
-    host.apply_commands([RenameScene(scene.id, name)], "シーンの名前を変更")
+    host.apply_commands([RenameScene(scene.id, name)], tr_later("シーンの名前を変更"))
     return {"scene_id": str(scene.id), "name": name}
 
 
@@ -9120,7 +9174,7 @@ def _remove_scene(host: EditorHost, arguments: dict[str, Any]) -> object:
         raise ToolError(str(exc)) from exc
     if host.active_scene == scene.id:
         host.set_active_scene(None)
-    host.apply_commands([command], f"シーンを削除: {scene.name}")
+    host.apply_commands([command], fill_later("シーンを削除: {name}", name=scene.name))
     return {
         "removed": str(scene.id),
         "active_scene": str(host.active_scene) if host.active_scene is not None else None,
@@ -9147,7 +9201,7 @@ def _remove_media(host: EditorHost, arguments: dict[str, Any]) -> object:
             f"この素材はタイムラインで {used} か所使われているので外せません"
             "（先にそのクリップを消してください）"
         )
-    host.apply_commands([RemoveMedia(media.id)], "素材を削除")
+    host.apply_commands([RemoveMedia(media.id)], tr_later("素材を削除"))
     return {"removed": str(media.id)}
 
 
@@ -9164,7 +9218,7 @@ def _set_media_defaults(host: EditorHost, arguments: dict[str, Any]) -> object:
         media = _require_media(_project(host), str(arguments.get("media_id", "")))
         if media.defaults is None:
             raise ToolError("この素材は既定を覚えていません")
-        host.apply_commands([SetMediaDefaults(media.id, None)], "素材の既定を消す")
+        host.apply_commands([SetMediaDefaults(media.id, None)], tr_later("素材の既定を消す"))
         return {"media_id": str(media.id), "defaults": None}
     if arguments.get("media_id"):
         raise ToolError("覚えるときは clip_id を渡してください（media_id は消すときだけ）")
@@ -9173,7 +9227,7 @@ def _set_media_defaults(host: EditorHost, arguments: dict[str, Any]) -> object:
         media_id, defaults = defaults_from_clip(_project(host), clip.id)
     except ValueError as exc:
         raise ToolError(str(exc)) from exc
-    host.apply_commands([SetMediaDefaults(media_id, defaults)], "素材の既定を覚える")
+    host.apply_commands([SetMediaDefaults(media_id, defaults)], tr_later("素材の既定を覚える"))
     return {
         "media_id": str(media_id),
         "defaults": {
@@ -9199,14 +9253,14 @@ def _set_work_area(host: EditorHost, arguments: dict[str, Any]) -> object:
             raise ToolError("clear と start_frame・end_frame は一緒に渡せません")
         if _project(host).timeline.work_area is None:
             raise ToolError("書き出し範囲は指定されていません")
-        host.apply_commands([SetWorkArea(None)], "書き出し範囲を解除")
+        host.apply_commands([SetWorkArea(None)], tr_later("書き出し範囲を解除"))
         return {"work_area": None}
     try:
         start = int(arguments["start_frame"])
         end = int(arguments["end_frame"])
     except (KeyError, TypeError, ValueError) as exc:
         raise ToolError("start_frame と end_frame に整数が要ります（解くなら clear）") from exc
-    host.apply_commands([SetWorkArea((start, end))], "書き出し範囲を指定")
+    host.apply_commands([SetWorkArea((start, end))], tr_later("書き出し範囲を指定"))
     return {"work_area": [start, end]}
 
 
@@ -9240,7 +9294,7 @@ def _add_filter(host: EditorHost, arguments: dict[str, Any]) -> object:
     commands = insert_filter(
         _project(host), at_frame=at_frame, duration=duration, track_id=track_id
     )
-    host.apply_commands(commands, "フィルタを追加")
+    host.apply_commands(commands, tr_later("フィルタを追加"))
     placed = _placed_clip(host, commands)
     if placed is not None:
         host.select_clip(placed)
@@ -9253,7 +9307,7 @@ def _add_group_control(host: EditorHost, arguments: dict[str, Any]) -> object:
     commands = insert_generated(
         _project(host), GROUP.create(), at_frame=at_frame, duration=duration, track_id=track_id
     )
-    host.apply_commands(commands, "グループ制御を追加")
+    host.apply_commands(commands, tr_later("グループ制御を追加"))
     placed = _placed_clip(host, commands)
     if placed is not None:
         host.select_clip(placed)
@@ -9344,7 +9398,9 @@ def _set_effect_enabled(host: EditorHost, arguments: dict[str, Any]) -> object:
         SetEffectEnabled(clip.id, effect_id, enabled, after=after, stroke_id=stroke_id)
         for effect_id in chosen
     ]
-    host.apply_commands(commands, "エフェクトを有効化" if enabled else "エフェクトを無効化")
+    host.apply_commands(
+        commands, tr_later("エフェクトを有効化") if enabled else tr_later("エフェクトを無効化")
+    )
     return {"effect_ids": [str(effect_id) for effect_id in chosen], "enabled": enabled}
 
 
@@ -9394,7 +9450,7 @@ def _remove_keyframe(host: EditorHost, arguments: dict[str, Any]) -> object:
             f"{path.name} の {frame} フレーム目にキーフレームがありません（ある所: {keys}）"
         )
     command = RemoveKeyframe(path, frame)
-    host.apply_commands([command], "キーフレームを削除")
+    host.apply_commands([command], tr_later("キーフレームを削除"))
     return {"name": path.name, "frame": frame, "left": [k for k in keys if k != frame]}
 
 
@@ -9442,7 +9498,9 @@ def _switch_layer_mode(host: EditorHost, arguments: dict[str, Any]) -> object:
     sound_kinds = registry.sound_kinds()
     notices = convert_layers(project, target, sound_kinds).notices if convert else ()
     commands = switch_layer_mode(project, target, convert=convert, sound_kinds=sound_kinds)
-    label = "置き方の方式を切り替えて変換" if convert else "置き方の方式を切り替え"
+    label = (
+        tr_later("置き方の方式を切り替えて変換") if convert else tr_later("置き方の方式を切り替え")
+    )
     host.apply_commands(commands, label)
     return {
         "layer_mode": target,
@@ -9476,7 +9534,7 @@ def _set_project_settings(host: EditorHost, arguments: dict[str, Any]) -> object
             commands.append(SetBlending(blending))
     if not commands:
         raise ToolError("変わる所がありません（width・height・blending のどれかを今と違う値で）")
-    host.apply_commands(commands, "プロジェクト設定を変更")
+    host.apply_commands(commands, tr_later("プロジェクト設定を変更"))
     after = host.document.project.settings
     return {"resolution": f"{after.width}x{after.height}", "blending": after.blending}
 
@@ -9544,7 +9602,7 @@ def _add_custom_object(host: EditorHost, arguments: dict[str, Any]) -> object:
     definition = registry.get(entry.identifier) or entry.definition()
     clip = custom_object_clip(definition.create(), duration=duration)
     commands = insert_clip(_project(host), clip, at_frame=at_frame, track_id=track_id)
-    host.apply_commands(commands, f"{entry.label}を追加")
+    host.apply_commands(commands, fill_later("{name}を追加", name=entry.label))
     placed = _placed_clip(host, commands)
     if placed is not None:
         host.select_clip(placed)
@@ -9609,7 +9667,7 @@ def _align_clip(host: EditorHost, arguments: dict[str, Any]) -> object:
         )
     if not commands:
         return {"clip_id": str(clip.id), "anchor": anchor, "moved": False}
-    host.apply_commands(commands, f"配置を揃える: {anchor}")
+    host.apply_commands(commands, fill_later("配置を揃える: {name}", name=anchor))
     return {"clip_id": str(clip.id), "anchor": anchor, "moved": True}
 
 
@@ -9624,7 +9682,12 @@ def _use_standard_layout(host: EditorHost, arguments: dict[str, Any]) -> object:
     if not commands:
         raise ToolError("AviUtl2 の組み方で灰色になっているテキストがありません")
     label = TO_NATIVE_LAYOUT.button
-    host.apply_commands(commands, label if switched == 1 else f"{label}（{switched} 本）")
+    host.apply_commands(
+        commands,
+        label
+        if switched == 1
+        else fill_later("{label}（{count} 本）", label=label, count=switched),
+    )
     return {"switched": switched}
 
 
@@ -10380,7 +10443,7 @@ def _freeze_frame(host: EditorHost, arguments: dict[str, Any]) -> object:
         raise ToolError(str(exc)) from exc
     track = _project(host).timeline.locate_clip(clip.id)
     track_id = track[0].id if track is not None else None
-    host.apply_commands([command], "このコマで止める")
+    host.apply_commands([command], tr_later("このコマで止める"))
     # 当てた後の作品から取り直す 止めた後ろの片割れは同じトラックの frame から始まる
     held = next(
         (
@@ -11294,9 +11357,9 @@ def _apply_preset(host: EditorHost, arguments: dict[str, Any]) -> object:
             f"「{preset.name}」を当てても変わる所がありません"
             "（中身の種類が違うか、もう同じ見た目になっている）"
         )
-    label = f"プリセット: {preset.name}"
+    label = fill_later("プリセット: {name}", name=preset.name)
     if len(changed) > 1:
-        label = f"{label}（{len(changed)} 本）"
+        label = fill_later("{label}（{count} 本）", label=label, count=len(changed))
     host.apply_commands(commands, label)
     return {
         "applied": preset.name,
@@ -11334,7 +11397,7 @@ def _place_alias(host: EditorHost, arguments: dict[str, Any]) -> object:
         at_frame=frame,
         track_id=_look_track(host, arguments),
     )
-    host.apply_commands(commands, f"エイリアスを置く: {alias.name}")
+    host.apply_commands(commands, fill_later("エイリアスを置く: {name}", name=alias.name))
     placed = next(c for c in commands if isinstance(c, AddClip))
     return {
         "placed": alias.name,
@@ -11400,7 +11463,7 @@ def _place_template(host: EditorHost, arguments: dict[str, Any]) -> object:
         )
     # 元のレイヤーの所が埋まっていれば、置く段取りが一番手前の新しいトラックへ並べ替えてある
     # （2026-10-17 本人の決定 :mod:`sashimono.compat.layers`） 重なって断られることは無い
-    host.apply_commands(list(placement.commands), "テンプレートを配置")
+    host.apply_commands(list(placement.commands), tr_later("テンプレートを配置"))
     # 解析と控えは取り消しても止まらない 入ったことを確かめてから頼む（画面と同じ）
     for media in placement.plan.added:
         host.analyze(media)
@@ -11424,13 +11487,13 @@ def _apply_template(host: EditorHost, arguments: dict[str, Any]) -> object:
     commands = restyle(objects, clip, keep_wrap=host.look_rules.keep_wrap)
     if not commands:
         raise ToolError(f"{entry.label}: {restyle_refusal(objects, clip)}")
-    host.apply_commands(commands, "テンプレートを適用")
+    host.apply_commands(commands, tr_later("テンプレートを適用"))
     return {"applied": entry.label, "clip_id": str(clip.id)}
 
 
 #: import_objects が読む拡張子 互換の〔オブジェクトを読み込む…〕の窓の種類と、棚が読む AviUtl2 の
 #: ``.object``
-_OBJECT_SUFFIXES = (".exo", ".exa", ".exo2", ".exa2", ".object")
+_OBJECT_SUFFIXES = (".exo", ".exa", ".exo2", ".exa2", ".object", ".aup2")
 
 
 def _import_objects(host: EditorHost, arguments: dict[str, Any]) -> object:
@@ -11440,24 +11503,33 @@ def _import_objects(host: EditorHost, arguments: dict[str, Any]) -> object:
     """
     raw = str(arguments.get("path") or "")
     if not raw:
-        raise ToolError("path を指定してください（.exo .exa .exo2 .exa2 .object）")
+        raise ToolError("path を指定してください（.exo .exa .exo2 .exa2 .object .aup2）")
     # 読むのは AviUtl のオブジェクトのファイルだけ 人は窓の「すべてのファイル」で自分で選べるが、
     # AI には選ぶ人がいない 拡張子を見ないと、本人のメモや設定まで開いて読もうとする
     _require_suffix(raw, _OBJECT_SUFFIXES, "読み込むオブジェクトのファイル")
     source = Path(raw)
     if not source.is_file():
         raise ToolError(f"ファイルがありません: {source}")
+    if source.suffix.lower() == ".aup2" and host.active_scene is not None:
+        # .aup2 はルートをメインへ、ほかのシーンをシーンとして足す 開いているシーンへ包んで
+        # 当てると、ルートの物がそのシーンの中へ入る（PR #590 の CodeRabbit の指摘）
+        raise ToolError("AviUtl2 のプロジェクトはメインを開いてから読み込んでください")
     try:
-        exo = load_exo(source)
+        found, commands, _count = aviutl_file_commands(source, _project(host), _probe_quietly(host))
     except ExoParseError as exc:
         raise ToolError(f"読み込めません: {exc}") from exc
-    found, commands = exo_commands(exo, source, _project(host), _probe_quietly(host))
     if not commands:
         raise ToolError("読み込めるオブジェクトがありませんでした")
-    host.apply_commands(commands, f"AviUtl から読み込み: {source.name}")
+    host.apply_commands(commands, fill_later("AviUtl から読み込み: {name}", name=source.name))
     for media in found.items:
         host.analyze(media)
-    placed = [c.clip.id for c in commands if isinstance(c, AddClip)]
+    # .aup2 のほかのシーンへ置いたクリップは InScene に包まれている 包みの中も数えないと、
+    # シーンの中のクリップを AI が id で指せない（PR #590 の Sourcery の指摘）
+    placed = [
+        inner.clip.id
+        for c in commands
+        if isinstance(inner := c.command if isinstance(c, InScene) else c, AddClip)
+    ]
     return {
         "placed": len(placed),
         "clip_ids": [str(clip_id) for clip_id in placed],
@@ -14094,8 +14166,10 @@ OPERATIONS: tuple[Operation, ...] = (
     Operation(
         name="import_objects",
         description=(
-            "AviUtl のオブジェクトのファイル（.exo .exa .exo2 .exa2 .object）を読み込んで置く"
-            " 互換の〔オブジェクトを読み込む…〕と同じ 元のレイヤーの並びのまま頭から置き、"
+            "AviUtl のオブジェクトのファイル（.exo .exa .exo2 .exa2 .object）と AviUtl2 の"
+            "プロジェクト（.aup2）を読み込んで置く 互換の〔オブジェクトを読み込む…〕と同じ "
+            ".aup2 はルートのシーンをメインへ置き、ほかのシーンはシーンとして足す "
+            "元のレイヤーの並びのまま頭から置き、"
             "指している素材も登録する 元のレイヤーの所が埋まっていれば、全部を一番手前の新しい"
             "トラックへ上下の並びのまま置く 取り消し 1 回で素材ごと戻る"
         ),

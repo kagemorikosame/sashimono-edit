@@ -324,28 +324,30 @@ def register_grading_effects() -> None:
             category=tr_later("色"),
             keeps_content=True,
             parameters=(
-                TrackSpec("luma_gain", "明るさのゲイン", -100, 100, 0, unit="%"),
-                TrackSpec("luma_gamma", "明るさのガンマ", -100, 100, 0, unit="%"),
-                TrackSpec("luma_lift", "明るさのリフト", -100, 100, 0, unit="%"),
-                TrackSpec("luma_offset", "明るさのオフセット", -100, 100, 0, unit="%"),
-                TrackSpec("sat_gain", "彩度のゲイン", -100, 100, 0, unit="%"),
-                TrackSpec("sat_gamma", "彩度のガンマ", -100, 100, 0, unit="%"),
-                TrackSpec("sat_lift", "彩度のリフト", -100, 100, 0, unit="%"),
-                TrackSpec("sat_offset", "彩度のオフセット", -100, 100, 0, unit="%"),
-                TrackSpec("hue_offset", "色相のずらし", -360, 360, 0, unit="度"),
-                TrackSpec("red_gain", "赤のゲイン", -100, 100, 0, unit="%"),
-                TrackSpec("red_gamma", "赤のガンマ", -100, 100, 0, unit="%"),
-                TrackSpec("red_lift", "赤のリフト", -100, 100, 0, unit="%"),
-                TrackSpec("red_offset", "赤のオフセット", -100, 100, 0, unit="%"),
-                TrackSpec("green_gain", "緑のゲイン", -100, 100, 0, unit="%"),
-                TrackSpec("green_gamma", "緑のガンマ", -100, 100, 0, unit="%"),
-                TrackSpec("green_lift", "緑のリフト", -100, 100, 0, unit="%"),
-                TrackSpec("green_offset", "緑のオフセット", -100, 100, 0, unit="%"),
-                TrackSpec("blue_gain", "青のゲイン", -100, 100, 0, unit="%"),
-                TrackSpec("blue_gamma", "青のガンマ", -100, 100, 0, unit="%"),
-                TrackSpec("blue_lift", "青のリフト", -100, 100, 0, unit="%"),
-                TrackSpec("blue_offset", "青のオフセット", -100, 100, 0, unit="%"),
-                CheckSpec("clamped", "飽和する", True),
+                TrackSpec("luma_gain", tr_later("明るさのゲイン"), -100, 100, 0, unit="%"),
+                TrackSpec("luma_gamma", tr_later("明るさのガンマ"), -100, 100, 0, unit="%"),
+                TrackSpec("luma_lift", tr_later("明るさのリフト"), -100, 100, 0, unit="%"),
+                TrackSpec("luma_offset", tr_later("明るさのオフセット"), -100, 100, 0, unit="%"),
+                TrackSpec("sat_gain", tr_later("彩度のゲイン"), -100, 100, 0, unit="%"),
+                TrackSpec("sat_gamma", tr_later("彩度のガンマ"), -100, 100, 0, unit="%"),
+                TrackSpec("sat_lift", tr_later("彩度のリフト"), -100, 100, 0, unit="%"),
+                TrackSpec("sat_offset", tr_later("彩度のオフセット"), -100, 100, 0, unit="%"),
+                TrackSpec(
+                    "hue_offset", tr_later("色相のずらし"), -360, 360, 0, unit=tr_later("度")
+                ),
+                TrackSpec("red_gain", tr_later("赤のゲイン"), -100, 100, 0, unit="%"),
+                TrackSpec("red_gamma", tr_later("赤のガンマ"), -100, 100, 0, unit="%"),
+                TrackSpec("red_lift", tr_later("赤のリフト"), -100, 100, 0, unit="%"),
+                TrackSpec("red_offset", tr_later("赤のオフセット"), -100, 100, 0, unit="%"),
+                TrackSpec("green_gain", tr_later("緑のゲイン"), -100, 100, 0, unit="%"),
+                TrackSpec("green_gamma", tr_later("緑のガンマ"), -100, 100, 0, unit="%"),
+                TrackSpec("green_lift", tr_later("緑のリフト"), -100, 100, 0, unit="%"),
+                TrackSpec("green_offset", tr_later("緑のオフセット"), -100, 100, 0, unit="%"),
+                TrackSpec("blue_gain", tr_later("青のゲイン"), -100, 100, 0, unit="%"),
+                TrackSpec("blue_gamma", tr_later("青のガンマ"), -100, 100, 0, unit="%"),
+                TrackSpec("blue_lift", tr_later("青のリフト"), -100, 100, 0, unit="%"),
+                TrackSpec("blue_offset", tr_later("青のオフセット"), -100, 100, 0, unit="%"),
+                CheckSpec("clamped", tr_later("飽和する"), True),
             ),
             fragment_shader=_COLOR_GRADE,
         ),
@@ -355,12 +357,14 @@ def register_grading_effects() -> None:
             category=tr_later("色"),
             keeps_content=True,
             parameters=(
-                TrackSpec("strength", "強さ", 0, 100, 100, unit="%"),
+                TrackSpec("strength", tr_later("強さ"), 0, 100, 100, unit="%"),
                 # 透明度は持たない AviUtl の 暗部色 明部色 も色だけで、
                 # ここに透明度を置いても描くときに使い道が無い
-                ColorSpec("dark_color", "暗部色", (0.0, 0.0, 0.0, 1.0), with_alpha=False),
-                ColorSpec("light_color", "明部色", (1.0, 1.0, 1.0, 1.0), with_alpha=False),
-                FileSpec("pattern", "模様の画像", filter=IMAGE_FILTER, texture=True),
+                ColorSpec("dark_color", tr_later("暗部色"), (0.0, 0.0, 0.0, 1.0), with_alpha=False),
+                ColorSpec(
+                    "light_color", tr_later("明部色"), (1.0, 1.0, 1.0, 1.0), with_alpha=False
+                ),
+                FileSpec("pattern", tr_later("模様の画像"), filter=IMAGE_FILTER, texture=True),
             ),
             fragment_shader=_GRADIENT_MAP,
         ),
@@ -372,11 +376,15 @@ def register_grading_effects() -> None:
             parameters=(
                 # 透明度は持たない 色の近さを測るのにも塗り替えるのにも使わないので、
                 # 置くと触っても何も起きないつまみになる（AviUtl の側も色だけ）
-                ColorSpec("key_color", "変換前の色", (1.0, 0.0, 0.0, 1.0), with_alpha=False),
-                ColorSpec("to_color", "変換後の色", (1.0, 1.0, 1.0, 1.0), with_alpha=False),
-                TrackSpec("hue_range", "色相の範囲", 0, 180, 22, unit="度"),
-                TrackSpec("saturation_range", "彩度の範囲", 0, 100, 38, unit="%"),
-                TrackSpec("feather", "境界の柔らかさ", 0, 100, 1, unit="度"),
+                ColorSpec(
+                    "key_color", tr_later("変換前の色"), (1.0, 0.0, 0.0, 1.0), with_alpha=False
+                ),
+                ColorSpec(
+                    "to_color", tr_later("変換後の色"), (1.0, 1.0, 1.0, 1.0), with_alpha=False
+                ),
+                TrackSpec("hue_range", tr_later("色相の範囲"), 0, 180, 22, unit=tr_later("度")),
+                TrackSpec("saturation_range", tr_later("彩度の範囲"), 0, 100, 38, unit="%"),
+                TrackSpec("feather", tr_later("境界の柔らかさ"), 0, 100, 1, unit=tr_later("度")),
             ),
             fragment_shader=_COLOR_RANGE_SHIFT,
         ),
@@ -385,12 +393,12 @@ def register_grading_effects() -> None:
             label=tr_later("閃光"),
             category=tr_later("装飾"),
             parameters=(
-                TrackSpec("strength", "強さ", 0, 400, 100, unit="%"),
+                TrackSpec("strength", tr_later("強さ"), 0, 400, 100, unit="%"),
                 # AviUtl の X と Y は置いていない 光が動くのではなく画面いっぱいの
                 # 薄い靄になる動きで、写すと差がかえって開いた（6.9 → 9.9）
                 # 写せていないことは :func:`_note_dropped` が記録に残す
-                ColorSpec("light_color", "光色", (1.0, 1.0, 1.0, 1.0)),
-                CheckSpec("fixed_size", "サイズ固定", False),
+                ColorSpec("light_color", tr_later("光色"), (1.0, 1.0, 1.0, 1.0)),
+                CheckSpec("fixed_size", tr_later("サイズ固定"), False),
             ),
             fragment_shader=_FLASH,
             passes=2,

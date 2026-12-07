@@ -20,17 +20,20 @@ AviUtl は動きの付いた数値項目を 1 行で書く 値を並べ、最後
   ``8`` が参照式 ``|`` の後ろに設定値か式が入る
 - 移動方法が書かれていなければ、ただの 1 つの値
 
-**ここで写せるのは、値の並びと中間点までの補間**
-時間制御の曲線・スクリプトの動き（ランダム移動・反復移動・回転・移動量指定）・
-参照式は再現できないので、先頭の値だけ使って未対応として記録する
-黙って直線で動かすと、実物と違う動きが出たまま気付けない
+**ここで写せるのは、値の並びと中間点までの補間と、AviUtl2 に描かせて決まりを測った
+スクリプトの動き（反復移動・ランダム移動・移動量指定 #460）**
+回転・中間点の 3 つ以上ある補間移動・参照式は再現できないので、先頭の値（補間移動は
+イージングの近似）で写して未対応として記録する 黙って直線で動かすと、実物と違う動きが
+出たまま気付けない
 """
 
 from __future__ import annotations
 
 import itertools
 import math
+import random
 import re
+import zlib
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -74,7 +77,26 @@ _INTERPOLATIONS: dict[str, Interpolation] = {
 _STILL = frozenset({"", "移動無し"})
 
 #: 中身を写せない移動方法 先頭の値で止めて記録に残す
-_UNSUPPORTED = frozenset({"ランダム移動", "反復移動", "回転", "移動量指定"})
+#: 回転 は値の並びが位置ではなく回転として効き（-300 から 300 の X が画面の外まで回った）、
+#: 決まりを突き止めていない（#460 の 5 回目 f5mv07）
+_UNSUPPORTED = frozenset({"回転"})
+
+#: AviUtl2 に描かせて決まりを測ったスクリプトの移動方法（#460 の 5 回目 f5mv05 06 08）
+#: 1 フレームずつの値をキーフレームに焼いて写す
+_SCRIPTED = frozenset({"ランダム移動", "反復移動", "移動量指定"})
+
+#: 反復移動とランダム移動の設定値の既定 AviUtl2 v2.1.6a は名前だけ書いた行を ``|15`` で保存した
+_SCRIPT_PERIOD = 15.0
+
+#: 1 フレームずつ焼くフレームの上限 越える長さは区切りの点だけをイージングで結ぶ
+#: （余弦の形と 3 次ベジェのイージングの差は振れ幅の 2% ほど 近似として記録する）
+_BAKE_LIMIT = 3600
+
+#: 折り返し点の数の上限 60fps で 15 フレームごとなら 7 時間ほど これを越える細かさは写さずに数える
+_TURN_LIMIT = 100_000
+
+#: 長い物の、周期の途中で終わる最後の区間に打つ点の数
+_TAIL_SAMPLES = 32
 
 #: 時間制御の曲線を持つもの 値の並びは読めるが、時間の伸縮は写せない
 _TIME_CONTROLLED = frozenset({"直線移動(時間制御)", "補間移動(時間制御)"})
@@ -190,12 +212,15 @@ def _note(motion: Motion, log: CompatibilityReport, label: str) -> bool:
     if motion.method not in _INTERPOLATIONS and motion.method not in _STILL:
         log.note_missing(f"AviUtl の移動方法: {motion.method}")
         return False
-    if motion.method in _TIME_CONTROLLED:
-        # 時間制御の曲線はトラックバーの行に出ない 値の並びだけ写して記録に残す
+    if motion.method in _TIME_CONTROLLED and motion.extra:
+        # 時間制御の曲線は ``|`` の後ろに来うる 既定の曲線（何も書かれていない行）は、
+        # AviUtl2 に描かせると直線移動と 1 画素も違わなかった（#460 の 5 回目 f5mv10 f5mv12）
         log.note_missing("AviUtl の時間制御（時間の伸縮は写せない）")
     if motion.method in _ROTATED:
         log.note_missing("AviUtl の移動方法の回転（中心の位置が書かれていない）")
     if motion.method.startswith("補間移動"):
+        # 値が 2 つでも AviUtl2 の動きは直線から最大 5 画素（600 動く中で）ずれ、中間点のある物は
+        # 3 次の当てはめでも 11 画素ずれて決まりが分からない（#460 の 5 回目 f5mv02 f5mv03）
         log.note_missing("AviUtl の補間移動（イージングで代用した近似）")
     return True
 
@@ -227,6 +252,16 @@ def animated_value(
         # 項目そのものが無い行 既定値にも変換を掛ける（透明度 0 は不透明 1）
         return AnimatedValue(scale(default))
 
+    if motion.method in _SCRIPTED and not motion.flags & FLAG_EXPRESSION:
+        scripted = _scripted(motion, points, log, label)
+        if scripted is not None:
+            keyframes = tuple(
+                Keyframe(frame=frame, value=scale(value), interpolation=interpolation)
+                for frame, value, interpolation in scripted
+            )
+            return AnimatedValue(keyframes[0].value, keyframes)
+        return AnimatedValue(scale(motion.first))
+
     # 写せるかどうかは先に見る 値が動かなくても、参照式やスクリプトなら
     # 時間で変わりうる 記録に残さないと、静止したことに気付けない
     usable = _note(motion, log, label)
@@ -248,6 +283,121 @@ def animated_value(
         for frame, value in zip(frames, motion.values, strict=True)
     )
     return AnimatedValue(scale(motion.first), keyframes)
+
+
+def _scripted(
+    motion: Motion, points: tuple[int, ...], log: CompatibilityReport, label: str
+) -> list[tuple[int, float, Interpolation]] | None:
+    """測った決まりで動くスクリプトの移動方法をキーフレームの並びに 写せなければ数えて ``None``
+
+    どれも AviUtl2 v2.1.6a に 60fps で白い四角の X を -300 から 300 へ動かさせて測った（#460 の
+    5 回目） 設定値は 30fps のプロジェクトでも同じフレーム数で効いた
+    （``docs/development.md`` の「写したフィルタの項目と移動方法を AviUtl2 で測る」）
+
+    - 反復移動 始めと終わりの値の間を余弦の形で往復する 設定値は片道のフレーム数
+      （``|15`` で 15 フレームごとに端へ着いた）
+    - ランダム移動 始めと終わりの値の範囲の中を、設定値のフレームごとに選び直した点へ
+      余弦の形で寄っていく 乱数の作り方は公開されていないので、同じ範囲と間隔で統計を合わせる
+      （``docs/development.md`` の「乱数ものは画素ではなく統計で合わせる」）
+    - 移動量指定 始めの値から、1 フレームごとに終わりの値ずつ進む（-300 から 3 フレームで 600）
+    """
+    if len(motion.values) != 2 or len(points) < 2:
+        log.note_missing(f"AviUtl の移動方法: {motion.method}（中間点つき）")
+        return None
+    start, stop = motion.values
+    length = max(1, points[-1] - points[0])
+    if motion.method == "移動量指定":
+        return [
+            (0, start, Interpolation.LINEAR),
+            (length, start + stop * length, Interpolation.LINEAR),
+        ]
+    period = _script_setting(motion.extra, _SCRIPT_PERIOD)
+    if period is None or period <= 0:
+        log.note_missing(f"AviUtl の移動方法の設定値: {motion.method} {motion.extra}")
+        return None
+    count = length / period
+    if not math.isfinite(count) or count > _TURN_LIMIT:
+        # 周期がごく短いと折り返し点が何千万にもなり、読み込みがメモリを使い切って止まる
+        # （PR #590 の CodeRabbit の指摘 ``|0.000001`` の 60 フレームで約 5900 万個）
+        log.note_missing(f"AviUtl の移動方法の設定値が細かすぎる: {motion.method} {motion.extra}")
+        return None
+    if motion.method == "反復移動":
+        turns = [start + (stop - start) * (k % 2) for k in range(int(count) + 2)]
+    else:
+        # 種は書かれた値から決める 同じ行は何度読んでも同じ動きになる
+        chooser = random.Random(zlib.crc32(f"{label}|{motion.values}|{period}".encode()))
+        low, high = min(start, stop), max(start, stop)
+        turns = [chooser.uniform(low, high) for _ in range(int(count) + 2)]
+
+    def at(frame: float) -> float:
+        step = int(frame // period)
+        part = (frame - step * period) / period
+        weight = (1.0 - math.cos(math.pi * part)) / 2.0
+        return turns[step] + (turns[step + 1] - turns[step]) * weight
+
+    if length <= _BAKE_LIMIT:
+        return [(frame, at(frame), Interpolation.LINEAR) for frame in range(length + 1)]
+    log.note_missing(f"AviUtl の{motion.method}（長いのでイージングで代用した近似）")
+    steps = list(dict.fromkeys(round(k * period) for k in range(int(count) + 1)))
+    keys = [(frame, at(frame), Interpolation.EASE_IN_OUT) for frame in steps]
+    if steps[-1] < length:
+        # 周期の途中で終わる最後の区間 区切りの点だけだと最後の点の値で止まり、残りが
+        # 動かない（PR #590 の CodeRabbit の指摘） 余弦の途中の形なので点を打って直線で結ぶ
+        last = steps[-1]
+        keys[-1] = (last, keys[-1][1], Interpolation.LINEAR)
+        samples = min(length - last, _TAIL_SAMPLES)
+        tail = dict.fromkeys(
+            last + round((length - last) * k / samples) for k in range(1, samples + 1)
+        )
+        keys.extend((frame, at(frame), Interpolation.LINEAR) for frame in tail)
+    return keys
+
+
+def retimed_line(raw: str, ratio: float) -> str:
+    """フレームの数で効くスクリプトの移動方法の行を、レートを ``ratio`` 倍に数え直した行へ
+
+    反復移動とランダム移動の設定値と、移動量指定の 1 フレームの移動量は、AviUtl2 でそのシーンの
+    フレームで効く（30fps のシーンの ``|15`` は 0.5 秒） 作品のレートへ置き直すシーンでそのまま
+    読むと、往復の速さと進む速さが変わる（PR #590 の CodeRabbit の指摘） ほかの行は区間の換算で
+    合うので、そのまま返す
+    """
+    motion = parse_motion(raw)
+    if motion is None or motion.method not in _SCRIPTED or len(motion.values) != 2:
+        return raw
+    values = list(motion.values)
+    extra = motion.extra
+    if motion.method == "移動量指定":
+        values[1] = values[1] / ratio
+    else:
+        period = _script_setting(extra, _SCRIPT_PERIOD)
+        if period is None:
+            return raw
+        rest = extra.split(",", 1)[1:] if extra.strip() else []
+        extra = ",".join([_plain(period * ratio), *rest])
+    text = ",".join(_plain(value) for value in values)
+    return (
+        f"{text},{motion.method},{motion.flags}|{extra}"
+        if extra
+        else (f"{text},{motion.method},{motion.flags}")
+    )
+
+
+def _plain(value: float) -> str:
+    """行の正規表現が読める形の数 指数の付く書き方（``1e-07``）は読めない"""
+    text = f"{value:.6f}".rstrip("0").rstrip(".")
+    return "0" if text in ("", "-0") else text
+
+
+def _script_setting(extra: str, default: float) -> float | None:
+    """``|`` の後ろの設定値 無ければ既定 数でなければ ``None``"""
+    text = extra.strip()
+    if not text:
+        return default
+    try:
+        value = float(text.split(",")[0])
+    except ValueError:
+        return None
+    return value if math.isfinite(value) else None
 
 
 def _frames_for(motion: Motion, points: tuple[int, ...]) -> tuple[int, ...] | None:

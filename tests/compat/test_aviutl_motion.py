@@ -12,7 +12,7 @@ import pytest
 
 from sashimono.compat.aviutl.exo import parse_exo
 from sashimono.compat.aviutl.mapping import _spec_value, map_object
-from sashimono.compat.aviutl.motion import Motion, animated_value, parse_motion
+from sashimono.compat.aviutl.motion import Motion, animated_value, parse_motion, retimed_line
 from sashimono.compat.aviutl.report import CompatibilityReport
 from sashimono.compat.mapped import MappedObject
 from sashimono.core.model import AnimatedValue, Interpolation
@@ -146,11 +146,12 @@ class TestAcceleration:
 
 
 class TestWhatCannotBeCopied:
-    def test_a_script_move_is_recorded_and_frozen(self) -> None:
-        # ランダム移動は乱数で動く 直線で動かすと実物と違う動きが出たまま気付けない
-        params, report = _transform("X=10,300,ランダム移動,4|15")
+    def test_a_rotating_move_is_recorded_and_frozen(self) -> None:
+        # 回転 は値の並びが回転として効き、決まりを突き止めていない 直線で動かすと実物と違う
+        # 動きが出たまま気付けない
+        params, report = _transform("X=10,300,回転,0|360")
         assert _animated(params["pos_x"]) == AnimatedValue(10.0)
-        assert any("ランダム移動" in line for line in report.lines())
+        assert any("回転" in line for line in report.lines())
 
     def test_an_expression_is_recorded_and_frozen(self) -> None:
         # 参照式を値の並びのまま動かすと、AviUtl と違う動きが出たまま
@@ -159,12 +160,18 @@ class TestWhatCannotBeCopied:
         assert _animated(params["scale"]) == AnimatedValue(150.0)
         assert any("参照式" in line for line in report.lines())
 
-    def test_time_control_keeps_the_values_and_is_recorded(self) -> None:
-        # 時間制御付きの動きが止まるか、時間の伸縮を写せていないことが
-        # 互換性レポートに出ず、速さの違いに気付けない
-        params, report = _transform("X=0,300,直線移動(時間制御),0")
+    def test_time_control_with_a_curve_is_recorded(self) -> None:
+        # 曲線の書かれた時間制御は伸縮を写せない 互換性レポートに出ないと速さの違いに気付けない
+        params, report = _transform("X=0,300,直線移動(時間制御),0|1")
         assert _animated(params["pos_x"]).is_animated
         assert any("時間制御" in line for line in report.lines())
+
+    def test_time_control_without_a_curve_is_a_straight_move(self) -> None:
+        # 曲線の無い時間制御は AviUtl2 で直線移動と 0.5 画素も違わなかった（#460 の 5 回目）
+        # 数えると、写せている物が穴の一覧に並ぶ
+        params, report = _transform("X=0,300,直線移動(時間制御),0")
+        assert _animated(params["pos_x"]).is_animated
+        assert not any("時間制御" in line for line in report.lines())
 
     def test_an_unknown_method_is_recorded(self) -> None:
         # 知らない移動方法を直線で動かすと AviUtl と違う動きが出て、
@@ -177,6 +184,72 @@ class TestWhatCannotBeCopied:
         # 補間移動をイージングで近似していることが互換性レポートに出ず、曲線の違いに気付けない
         _, report = _transform("X=0,300,補間移動,3")
         assert any("補間移動" in line for line in report.lines())
+
+
+class TestMeasuredScriptMoves:
+    """AviUtl2 v2.1.6a に描かせて決まりを測ったスクリプトの移動方法（#460 の 5 回目 f5mv）"""
+
+    def test_a_repeating_move_swings_on_a_cosine(self) -> None:
+        # 反復移動は始めと終わりの間を余弦の形で往復し、設定値（15）のフレームで端へ着く
+        # 60fps でも 30fps でも同じフレーム数だった 止めると往復する字幕や飾りが動かない
+        params, report = _transform("X=-300,300,反復移動,0|15")
+        moving = _animated(params["pos_x"])
+        assert float(moving.at(0)) == -300.0
+        assert float(moving.at(15)) == pytest.approx(300.0)
+        assert float(moving.at(30)) == pytest.approx(-300.0)
+        # 3 フレーム目は AviUtl2 で -243.5（余弦の形）
+        assert float(moving.at(3)) == pytest.approx(-242.7, abs=1.0)
+        assert not report.missing
+
+    def test_a_move_by_amount_adds_the_last_value_each_frame(self) -> None:
+        # 移動量指定は 1 フレームごとに終わりの値ずつ進む（-300 から 3 フレームで 600）
+        params, report = _transform("X=-300,300,移動量指定,0")
+        moving = _animated(params["pos_x"])
+        assert float(moving.at(3)) == pytest.approx(600.0)
+        assert not report.missing
+
+    def test_a_random_move_stays_in_its_range_and_repeats(self) -> None:
+        # ランダム移動は範囲の中をさまよう 乱数の作り方は公開されていないので統計で合わせる
+        # 同じ行は何度読んでも同じ動きにしないと、プレビューと書き出しで絵が変わる
+        first, report = _transform("X=-300,300,ランダム移動,0|15")
+        second, _ = _transform("X=-300,300,ランダム移動,0|15")
+        moving = _animated(first["pos_x"])
+        values = [float(moving.at(frame)) for frame in range(60)]
+        assert all(-300.0 <= value <= 300.0 for value in values)
+        assert max(values) - min(values) > 100.0
+        assert values == [float(_animated(second["pos_x"]).at(frame)) for frame in range(60)]
+        assert not report.missing
+
+    def test_a_script_move_with_midpoints_is_recorded(self) -> None:
+        # 中間点つきの書き方は測っていない 写さずに数える
+        params, report = _transform("X=10,100,300,反復移動,0|15", frame="0,20,59")
+        assert _animated(params["pos_x"]) == AnimatedValue(10.0)
+        assert any("中間点つき" in line for line in report.lines())
+
+    def test_a_tiny_period_is_recorded_without_filling_memory(self) -> None:
+        # 周期がごく短いと折り返し点が数千万になり、読み込みがメモリを使い切って止まる
+        # （PR #590 の CodeRabbit の指摘） 写さずに数えて先頭の値で止める
+        params, report = _transform("X=-300,300,反復移動,0|0.000001")
+        assert _animated(params["pos_x"]) == AnimatedValue(-300.0)
+        assert any("細かすぎる" in line for line in report.lines())
+
+    def test_a_long_move_keeps_moving_to_the_end(self) -> None:
+        # 長い物は区切りの点だけを打つ 周期の途中で終わる最後の区間に点が無いと、最後の
+        # 区切りの値で止まって残りが動かない（PR #590 の CodeRabbit の指摘）
+        params, _ = _transform("X=-300,300,反復移動,0|3000", frame="0,4000")
+        moving = _animated(params["pos_x"])
+        # 3000 フレームで 300 に着き、3999 フレームは戻る途中（余弦で 150 ほど）
+        assert float(moving.at(3000)) == pytest.approx(300.0)
+        assert float(moving.at(3999)) == pytest.approx(150.0, abs=5.0)
+
+    def test_retiming_keeps_the_period_and_the_speed_in_seconds(self) -> None:
+        # 30fps のシーンを 60fps の作品へ置くと、15 フレームの周期は 30 フレーム、
+        # 1 フレームに 300 の移動量は 150 になる そのままだと往復と進む速さが 2 倍になる
+        assert retimed_line("-300,300,反復移動,0|15", 2.0) == "-300,300,反復移動,0|30"
+        assert retimed_line("-300,300,ランダム移動,0", 2.0) == "-300,300,ランダム移動,0|30"
+        assert retimed_line("-300,300,移動量指定,0", 2.0) == "-300,150,移動量指定,0"
+        # ほかの行は区間の換算だけで合う
+        assert retimed_line("0,300,直線移動,0", 2.0) == "0,300,直線移動,0"
 
 
 class TestTheObjectSpan:

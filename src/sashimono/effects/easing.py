@@ -5,6 +5,8 @@ YMM4 の ``EasingType`` と ``EasingMode`` の並びに合わせてある 番号
 
 from __future__ import annotations
 
+from sashimono.core.i18n import tr_later
+
 # 式はコア層に置いた キーフレームの曲線（YMM4 の移動方法）も同じ式で動かすため
 from sashimono.core.model.easing import ease
 
@@ -12,7 +14,7 @@ __all__ = ["EASING_KINDS", "EASING_MODES", "ease"]
 
 #: イージングの種類 シェーダの ``ease`` の番号と同じ順
 EASING_KINDS: tuple[tuple[str, str], ...] = (
-    ("linear", "直線"),
+    ("linear", tr_later("直線")),
     ("sine", "Sine"),
     ("quad", "Quad"),
     ("cubic", "Cubic"),

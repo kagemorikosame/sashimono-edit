@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from itertools import pairwise
 
+from sashimono.core.i18n import tr_later
 from sashimono.core.model import AnimatedValue, ParamValue
 
 #: まだ整えていない入力 モデルに入る前の値はここまで緩い
@@ -516,8 +517,8 @@ GRADIENT_STOP_SIZE = 5
 MIXING_SMOOTH = "smooth"
 MIXING_LINEAR = "linear"
 GRADIENT_MIXINGS = (
-    (MIXING_SMOOTH, "S 字（AviUtl2 と同じ）"),
-    (MIXING_LINEAR, "直線（Premiere Pro・テキストの塗りと同じ）"),
+    (MIXING_SMOOTH, tr_later("S 字（AviUtl2 と同じ）")),
+    (MIXING_LINEAR, tr_later("直線（Premiere Pro・テキストの塗りと同じ）")),
 )
 
 #: 色の止まり 1 つ 位置（0..1）と sRGB の色（0..1 の R, G, B, A）

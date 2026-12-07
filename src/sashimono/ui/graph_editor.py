@@ -20,6 +20,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QKeyEvent, QMouseEvent, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
+from sashimono.compat.aviutl import is_script_effect
 from sashimono.core.commands import (
     Command,
     MoveKeyframe,
@@ -29,7 +30,7 @@ from sashimono.core.commands import (
     SetKeyframe,
     resolve_param,
 )
-from sashimono.core.i18n import tr, tr_later
+from sashimono.core.i18n import tr, tr_filled, tr_later
 from sashimono.core.model import AnimatedValue, Clip, ClipId, Interpolation, Keyframe, Project
 from sashimono.effects import ParameterSpec, TrackSpec, registry
 from sashimono.effects.sources import source_registry
@@ -39,7 +40,7 @@ from sashimono.ui.theme import Colors, themed_style
 __all__ = ["GraphEditor", "curve_choices"]
 
 #: クリップ自身の値で、グラフにできる物（不透明度だけ）
-_OPACITY = TrackSpec("opacity", "不透明度", 0, 1, 1, step=0.01)
+_OPACITY = TrackSpec("opacity", tr_later("不透明度"), 0, 1, 1, step=0.01)
 
 
 def curve_choices(clip: Clip) -> list[tuple[str, ParamPath, bool]]:
@@ -54,7 +55,7 @@ def curve_choices(clip: Clip) -> list[tuple[str, ParamPath, bool]]:
 
     choices: list[tuple[str, ParamPath, bool]] = [
         (
-            f"クリップ: {_OPACITY.label}",
+            tr("クリップ: {item}", item=tr(_OPACITY.label)),
             ParamPath.of_clip(clip.id, "opacity"),
             animated(clip.opacity),
         )
@@ -65,7 +66,7 @@ def curve_choices(clip: Clip) -> list[tuple[str, ParamPath, bool]]:
             if isinstance(spec, TrackSpec):
                 choices.append(
                     (
-                        f"{source.label}: {spec.label}",
+                        _item(_named(source.label, source.kind), spec.label, source.kind),
                         ParamPath.of_source(clip.id, spec.name),
                         animated(clip.source.params.get(spec.name)),
                     )
@@ -77,7 +78,7 @@ def curve_choices(clip: Clip) -> list[tuple[str, ParamPath, bool]]:
             if isinstance(spec, TrackSpec):
                 choices.append(
                     (
-                        f"縁取り {number}: {spec.label}",
+                        tr("縁取り {number}: {item}", number=number, item=tr_filled(spec.label)),
                         ParamPath.of_stroke(clip.id, stroke.id, spec.name),
                         animated(stroke.params.get(spec.name)),
                     )
@@ -90,7 +91,15 @@ def curve_choices(clip: Clip) -> list[tuple[str, ParamPath, bool]]:
                 if isinstance(spec, TrackSpec):
                     choices.append(
                         (
-                            f"{tr(definition.label)}（縁取り {number}）: {spec.label}",
+                            _item(
+                                tr(
+                                    "{label}（縁取り {number}）",
+                                    label=_named(definition.label, definition.kind),
+                                    number=number,
+                                ),
+                                spec.label,
+                                definition.kind,
+                            ),
                             ParamPath.of_stroke_effect(clip.id, stroke.id, effect.id, spec.name),
                             animated(effect.params.get(spec.name)),
                         )
@@ -100,17 +109,29 @@ def curve_choices(clip: Clip) -> list[tuple[str, ParamPath, bool]]:
             definition = registry.get(effect.kind)
             if definition is None:
                 continue
-            owner = f"{tr(definition.label)}（後の場面）" if after else tr(definition.label)
+            owner = _named(definition.label, definition.kind)
+            if after:
+                owner = tr("{label}（後の場面）", label=owner)
             for spec in definition.parameters:
                 if isinstance(spec, TrackSpec):
                     choices.append(
                         (
-                            f"{owner}: {spec.label}",
+                            _item(owner, spec.label, definition.kind),
                             ParamPath.of_effect(clip.id, effect.id, spec.name, after=after),
                             animated(effect.params.get(spec.name)),
                         )
                     )
     return choices
+
+
+def _named(label: str, kind: str) -> str:
+    """エフェクトの名前を出す形にする AviUtl のスクリプトの名前は書かれたまま（設定パネルと同じ）"""
+    return label if is_script_effect(kind) else tr_filled(label)
+
+
+def _item(owner: str, label: str, kind: str) -> str:
+    """一覧の 1 行 ``owner`` は出す形にした持ち主の名前、``label`` は項目の名前（値のまま）"""
+    return tr("{owner}: {item}", owner=owner, item=_named(label, kind))
 
 
 #: 補間方法の表示名

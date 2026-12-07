@@ -461,13 +461,29 @@ class TestAviUtl:
         assert not heard.show_picture
         assert heard.audio_stream == media.audio_streams[0].index
 
-    def test_a_movie_with_its_own_sound_is_counted(self, files: dict[str, Path]) -> None:
-        # 音声付きの動画ファイルは音を写していない 黙って落とすと、消えた音に気付けない
-        text = aviutl_pair(files["movie"]).replace("音声付き=0", "音声付き=1")
+    def test_a_movie_with_its_own_sound_plays_it(self, files: dict[str, Path]) -> None:
+        """音声付きの動画ファイル（AviUtl2）は 1 本のクリップで自分の音も鳴らす（#460）
+
+        AviUtl2 は 音声付き=1 の動画に 音声ファイル を添えない 音を持たせないと録画の音が消える
+        """
+        path = files["movie"]
+        media = movie(path)
+        movie_part = AVIUTL_MOVIE.replace("{path}", str(path)).replace("音声付き=0", "音声付き=1")
         report = CompatibilityReport()
-        for obj in parse_exo(text).objects:
-            map_object(obj, RATE, report=report)
-        assert any("音声付き" in line for line in report.lines())
+        project = project_of(LayerMode.MIXED)
+        commands = map_exo(
+            parse_exo(f"[0]\nlayer=1\nframe=0,59\n[0.0]\n{movie_part}"),
+            project,
+            media={str(path): media.id},
+            items=(media,),
+            report=report,
+        )
+        project = apply(project, [AddMedia(media), *commands])
+        (first,) = layers(project)
+        clip = only_clip(first)
+        assert clip.show_picture
+        assert clip.audio_stream == media.audio_streams[0].index
+        assert not any("音声付き" in line for line in report.lines())
 
 
 def test_a_clip_is_never_split_on_layers(files: dict[str, Path]) -> None:

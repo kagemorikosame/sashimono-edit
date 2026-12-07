@@ -14,6 +14,7 @@ from enum import Enum
 from pathlib import Path
 
 from sashimono.core.commands.base import Command
+from sashimono.core.i18n import fill_later
 from sashimono.core.model import MediaId, Project
 from sashimono.core.packed import HistoryReader, packed_refusal
 
@@ -501,7 +502,8 @@ class Document:
         prefix = self._label_prefix
         if not prefix or label.startswith(prefix):
             return label
-        return prefix + label
+        # 文字でつながない 頭と名前の形が落ちて、英語の画面で両方とも日本語のまま出る
+        return fill_later("{head}{label}", head=prefix, label=label)
 
     def rename_checkpoint(self, label: str) -> bool:
         """開いている一番外の段の名前を替える 替えたら真 段を開いていない・まとめの途中なら偽
