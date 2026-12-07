@@ -208,3 +208,14 @@ class TestNestedForms:
         shown = shown_failure(message)
         assert shown.startswith("There is nowhere to open from.")
         assert len(shown) <= FAILURE_LIMIT
+
+    def test_an_export_failure_in_the_status_is_shown_in_english(self, english: Catalog) -> None:
+        # 壊れると、AI が始めた書き出しやパッケージの失敗の知らせが、状態の文を文字にした所で
+        # 形を落とし、英語の画面のステータスバーに日本語で出る（PR #615 のレビュー）
+        del english
+        from sashimono.ui.main_window import _shown_message
+
+        failure = fill_later("書き出しに失敗しました: {exc}", exc=OSError("disk full"))
+        assert str(failure) == "書き出しに失敗しました: disk full"
+        assert _shown_message(failure) == "Export failed: disk full"
+        assert _shown_message(None) == "None"

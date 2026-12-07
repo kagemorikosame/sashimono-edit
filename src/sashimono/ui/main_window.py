@@ -4431,7 +4431,8 @@ class MainWindow(QMainWindow):
             return
         if not indicator.isHidden():
             indicator.hide()
-            message = str(job.status().get("message", "")).split("\n", 1)[0]
+            # 状態の文は AI へも返すので日本語で持つ 人の画面に出す所でだけ訳す（#583）
+            message = _shown_message(job.status().get("message", "")).split("\n", 1)[0]
             self.statusBar().showMessage(message, 8000)
 
     def _active_scene_name(self) -> str | None:
@@ -6385,7 +6386,7 @@ class MainWindow(QMainWindow):
             consent = still_consent(self, arguments)
             result = write_and_import_still(self, plan, consent, self._apply_as_person)
         except ToolError as exc:
-            QMessageBox.warning(self, tr("静止画を素材にする"), str(exc))
+            QMessageBox.warning(self, tr("静止画を素材にする"), tr_error(exc))
             return
         name = Path(str(result["file"])).name
         done = (
@@ -6595,7 +6596,7 @@ class MainWindow(QMainWindow):
         # 終わったのに次に窓を出したとき進み具合が出たまま残る
         if not indicator.isHidden():
             indicator.hide()
-            message = str(status.get("message", ""))
+            message = _shown_message(status.get("message", ""))
             credits = self._document.project.credits
             if status.get("state") == "done" and credits:
                 # 作った声の表記（#335） AI が書き出したときも人へ知らせる AI の返事だけに
@@ -6695,3 +6696,11 @@ class _PlanningLoudness:
     report: CheckReport
     #: 裏の見積もり 作ってから入れる（終わりの知らせがこの頼みを指すため）
     job: PlanJob | None = field(default=None)
+
+
+def _shown_message(value: object) -> str:
+    """AI の書き出しとパッケージの状態の文を、人の画面に出す形にする
+
+    状態の文は AI へも返すので日本語のまま持つ 文字なら訳し、印の付いた形ならその形で訳す
+    """
+    return tr_filled(value) if isinstance(value, str) else str(value)

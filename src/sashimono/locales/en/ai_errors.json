@@ -155,6 +155,11 @@
     "{label}が上限（{limit}）に達しました（今 {used}）": "{label} reached the limit ({limit}) (now {used})",
     "{man:.0f} 万": "{man:.0f}×10k",
     "{man:.1f} 万": "{man:.1f}×10k",
-    "{minutes} 分 {seconds} 秒": "{minutes} min {seconds} s"
+    "{minutes} 分 {seconds} 秒": "{minutes} min {seconds} s",
+    "書き出しに失敗しました: {exc}": "Export failed: {exc}",
+    "書き出しの仮のファイルを作れませんでした: {exc}": "Couldn't create the temporary export file: {exc}",
+    "書き出しを止めました 書き出し先は前のままです": "Export stopped. The export target is unchanged",
+    "書き出し先へ置いています": "Placing at the export target",
+    "書き出し先へ置けませんでした（書き出し先は前のままです）: {exc}": "Couldn't place at the export target (it is unchanged): {exc}"
   }
 }
