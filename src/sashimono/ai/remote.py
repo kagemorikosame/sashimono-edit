@@ -459,8 +459,14 @@ def history_label(caller: Caller, steps: Iterable[str]) -> str:
 
 
 def label_prefix(caller: Caller) -> str:
-    """外から行った編集の取り消しの名前の頭 名乗りは本人や外の AI が付けた名前なので訳さない"""
-    return fill_later("〔外の AI {name}〕", name=caller.short)
+    """外から行った編集の取り消しの名前の頭 名乗りは本人や外の AI が付けた名前なので訳さない
+
+    名乗りの無い接続はアプリが付けた「名乗り無し」なので、頭ごと訳す 名乗りと同じく
+    {name} で埋めると、英語の画面で頭だけ英語になり、名乗りの所に日本語が残る（PR #614 のレビュー）
+    """
+    if not caller.name:
+        return tr_later("〔外の AI 名乗り無し〕")
+    return fill_later("〔外の AI {name}〕", name=caller.name)
 
 
 def _without_head(step: str, prefix: str) -> str:

@@ -20,7 +20,7 @@ from sashimono.ai.operations import find_operation
 from sashimono.ai.remote import Caller, history_label, label_prefix
 from sashimono.compat.aviutl.catalog import PREFIX
 from sashimono.core.commands import Author, Document, RenameProject
-from sashimono.core.i18n import Catalog, scan, tr_filled, using
+from sashimono.core.i18n import Catalog, Filled, scan, tr_filled, using
 from sashimono.core.model import Clip, Project, Track, TrackKind
 from sashimono.effects import EffectDefinition, TrackSpec, registry
 from sashimono.effects.emphasis import emphasis_label
@@ -127,6 +127,14 @@ class TestExternalLabels:
         assert tr_filled(label) == "[External AI codex] Add marker"
         assert tr_filled(history_label(caller, [])) == "[External AI codex] Edit"
 
+    def test_an_unnamed_caller_is_english(self, english: Catalog) -> None:
+        # 壊れると、名乗りの無い外の AI の編集が「[External AI 名乗り無し] Edit」のように、
+        # アプリが付けた名乗りの所だけ日本語で出る（PR #614 のレビュー）
+        del english
+        label = history_label(Caller(), [])
+        assert label == "〔外の AI 名乗り無し〕編集"
+        assert tr_filled(label) == "[External AI unnamed] Edit"
+
     def test_steps_inside_keep_their_translatable_form(
         self, english: Catalog, project: Project
     ) -> None:
@@ -140,8 +148,13 @@ class TestExternalLabels:
             document.execute(RenameProject("2"))
             steps = document.steps_in_checkpoint
             assert steps[0] == "〔外の AI codex〕" + RenameProject("1").label
+            # 文字で見るだけでは、頭と名前を文字でつないで形を落としても通る（PR #614 のレビュー）
+            assert isinstance(steps[0], Filled)
+            assert steps[0].template == "{head}{label}"
+            assert steps[0].values["label"] == RenameProject("1").label
             renamed = tr_filled(RenameProject("1").label)
             assert renamed != RenameProject("1").label
             label = history_label(caller, steps)
         assert label == "〔外の AI codex〕{0}・{0}".format(RenameProject("1").label)
+        assert isinstance(label, Filled)
         assert tr_filled(label) == f"[External AI codex] {renamed} / {renamed}"
