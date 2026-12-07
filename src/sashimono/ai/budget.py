@@ -31,7 +31,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
-from sashimono.core.i18n import tr_later
+from sashimono.core.i18n import fill_later, tr_later
 from sashimono.core.io.atomic import held_for_update, write_atomic
 
 __all__ = [
@@ -102,11 +102,11 @@ class LimitKind(Enum):
 
 
 _KIND_LABELS = {
-    LimitKind.TURN_TOKENS: "1 回の指示のトークン",
-    LimitKind.TURN_IMAGES: "1 回の指示で送る絵",
-    LimitKind.TURN_SECONDS: "1 回の指示の時間",
-    LimitKind.DAY_TOKENS: "1 日のトークン",
-    LimitKind.DAY_IMAGES: "1 日に送る絵",
+    LimitKind.TURN_TOKENS: tr_later("1 回の指示のトークン"),
+    LimitKind.TURN_IMAGES: tr_later("1 回の指示で送る絵"),
+    LimitKind.TURN_SECONDS: tr_later("1 回の指示の時間"),
+    LimitKind.DAY_TOKENS: tr_later("1 日のトークン"),
+    LimitKind.DAY_IMAGES: tr_later("1 日に送る絵"),
 }
 
 
@@ -189,10 +189,12 @@ class Overrun:
     step: int
 
     def text(self) -> str:
-        """人と AI に見せる 1 文"""
-        return (
-            f"{self.kind.label}が上限（{_amount(self.kind, self.limit)}）に達しました"
-            f"（今 {_amount(self.kind, self.used)}）"
+        """人と AI に見せる 1 文 AI へは日本語で渡し、人の画面に出す所で訳す（#583）"""
+        return fill_later(
+            "{label}が上限（{limit}）に達しました（今 {used}）",
+            label=self.kind.label,
+            limit=_amount(self.kind, self.limit),
+            used=_amount(self.kind, self.used),
         )
 
     def extended(self) -> str:
@@ -202,10 +204,10 @@ class Overrun:
 
 def _amount(kind: LimitKind, value: float) -> str:
     if kind in (LimitKind.TURN_TOKENS, LimitKind.DAY_TOKENS):
-        return f"{format_tokens(int(value))} トークン"
+        return fill_later("{amount} トークン", amount=format_tokens(int(value)))
     if kind is LimitKind.TURN_SECONDS:
         return format_minutes(value)
-    return f"{int(value)} 枚"
+    return fill_later("{count} 枚", count=int(value))
 
 
 def format_tokens(tokens: int) -> str:
@@ -213,7 +215,10 @@ def format_tokens(tokens: int) -> str:
     if tokens < 10_000:
         return f"{tokens:,}"
     man = tokens / 10_000
-    return f"{man:.0f} 万" if man >= 100 else f"{man:.1f} 万"
+    # 数は日本語の「万」で持ち、出す所で訳す（英語は 10k の倍数で出す）
+    if man >= 100:
+        return fill_later("{man:.0f} 万", man=man)
+    return fill_later("{man:.1f} 万", man=man)
 
 
 def format_minutes(seconds: float) -> str:
@@ -221,8 +226,10 @@ def format_minutes(seconds: float) -> str:
     whole = max(0, int(seconds))
     minutes, rest = divmod(whole, 60)
     if not minutes:
-        return f"{rest} 秒"
-    return f"{minutes} 分" if not rest else f"{minutes} 分 {rest} 秒"
+        return fill_later("{seconds} 秒", seconds=rest)
+    if not rest:
+        return fill_later("{minutes} 分", minutes=minutes)
+    return fill_later("{minutes} 分 {seconds} 秒", minutes=minutes, seconds=rest)
 
 
 #: 数えるトークンの欄 キャッシュの読み込み（``cache_read_input_tokens``）は数えない

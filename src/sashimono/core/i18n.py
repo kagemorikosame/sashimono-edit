@@ -282,12 +282,13 @@ def _filled_text(catalog: Catalog, text: Filled) -> str | None:
     translated = catalog.messages.get(text.template)
     if not translated:
         return None
-    # 埋めた例外も訳す 断りの文に捕まえた例外の理由を埋める所（「{exc}（…）」）で、理由だけ
-    # 日本語に残る（PR #615 のレビュー）
+    # 埋めた例外と、fill_later で作った値（Filled）も名前に関わらず訳す 断りの文に捕まえた例外の
+    # 理由や、別の所で作った文（上限の量「30 枚」など）を埋める所で、そこだけ日本語に残る
+    # （PR #615 のレビュー） 本人が付けた名前は Filled ではないので訳されない
     values = {
-        name: tr_filled(value)
-        if name in _NESTED_FIELDS and isinstance(value, str)
-        else (tr_error(value) if isinstance(value, BaseException) else value)
+        name: _nested(value)
+        if name in _NESTED_FIELDS or isinstance(value, Filled | BaseException)
+        else value
         for name, value in text.values.items()
     }
     try:
@@ -295,6 +296,15 @@ def _filled_text(catalog: Catalog, text: Filled) -> str | None:
     # 訳の形の誤り（知らない名前・合わない書式の指定）では、日本語のまま出す
     except (KeyError, IndexError, ValueError, AttributeError, TypeError, OverflowError):
         return None
+
+
+def _nested(value: object) -> object:
+    """埋めた値のうち訳す物を訳す 文字と例外だけ 数などはそのまま"""
+    if isinstance(value, BaseException):
+        return tr_error(value)
+    if isinstance(value, str):
+        return tr_filled(value)
+    return value
 
 
 def _remember(template: str) -> None:

@@ -14,6 +14,8 @@ from typing import Any
 
 import pytest
 
+from sashimono.ai.bridge import _hidden_reason
+from sashimono.ai.budget import LimitKind, Overrun
 from sashimono.ai.contract import Status, run
 from sashimono.ai.host import (
     FAILURE_LIMIT,
@@ -159,3 +161,50 @@ class TestShownFailure:
         filled = fill_later("クリップが見つかりません: {clip_id}", clip_id="c1")
         assert reason_of(ValueError(filled)) is filled
         assert reason_of(KeyError("x")) == "'x'"
+
+
+class TestNestedForms:
+    def test_a_limit_notice_is_english(self, english: Catalog) -> None:
+        # 壊れると、上限で止めた知らせが「1 回の指示で送る絵が上限（30 枚）に達しました」のまま
+        # 英語の文頭に残る（PR #615 のレビュー） AI へ返す文と上限の数は変わらない
+        del english
+        overrun = Overrun(LimitKind.TURN_IMAGES, used=31, limit=30, step=30)
+        assert overrun.text() == "1 回の指示で送る絵が上限（30 枚）に達しました（今 31 枚）"
+        assert tr_filled(overrun.text()) == (
+            "Images sent per instruction reached the limit (30 image(s)) (now 31 image(s))"
+        )
+        tokens = Overrun(LimitKind.DAY_TOKENS, used=1_234_567, limit=1_000_000, step=1)
+        assert tr_filled(tokens.text()) == (
+            "Tokens per day reached the limit (100×10k tokens) (now 123×10k tokens)"
+        )
+
+    def test_a_filled_value_is_translated_but_a_plain_name_is_not(self, english: Catalog) -> None:
+        # 壊れると、別の所で作った文を埋めた所だけ日本語に残るか、本人が付けた名前
+        # （たまたま表の文と同じ「中断されました」）まで訳される
+        del english
+        inner = fill_later("{count} 枚", count=3)
+        named = fill_later("素材を付け替える: {name}", name="中断されました")
+        assert tr_filled(named) == "Relink media: 中断されました"
+        filled = fill_later("クリップが見つかりません: {clip_id}", clip_id=inner)
+        assert tr_filled(filled) == "Clip not found: 3 image(s)"
+
+    def test_a_hidden_reason_keeps_its_form(self, english: Catalog) -> None:
+        # 壊れると、名前と場所を送らない人の断りが伏せた後に形を落とし、英語の画面に日本語で
+        # 出る あるいは伏せる前の名前が訳から戻る（PR #615 のレビュー）
+        del english
+        secrets = [("秘密の動画.mp4", "〔素材 1〕")]
+        error = ToolError(fill_later("ファイルがありません: {resolved}", resolved="秘密の動画.mp4"))
+        hidden = _hidden_reason(error, secrets)
+        assert hidden == "ファイルがありません: 〔素材 1〕"
+        assert tr_filled(hidden) == "File not found: 〔素材 1〕"
+
+    def test_a_direct_match_is_cut_to_one_line(self, english: Catalog) -> None:
+        # 壊れると、控えから押し出された長い断りの英訳が 1 行の長さを超えて出る
+        del english
+        message = tr_later(
+            "開ける場所がありません AI が開けるのは、作品のフォルダと書き出しの窓で選んだ"
+            "フォルダの中の作品だけです ほかの作品は人が〔開く…〕の窓で開いてください"
+        )
+        shown = shown_failure(message)
+        assert shown.startswith("There is nowhere to open from.")
+        assert len(shown) <= FAILURE_LIMIT

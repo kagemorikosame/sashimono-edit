@@ -30,6 +30,7 @@ from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import partial
+from pathlib import Path
 from typing import Any
 
 from sashimono.ai.budget import LimitAction, Overrun, UsageMeter
@@ -58,7 +59,7 @@ from sashimono.ai.plan import WorkPlan, plan_for
 from sashimono.ai.safety import Consent
 from sashimono.ai.send_log import SendLog
 from sashimono.core.commands.history import REPLACED_REFUSAL
-from sashimono.core.i18n import fill_later, tr_later
+from sashimono.core.i18n import Filled, fill_later, tr_later
 
 __all__ = ["Approval", "BudgetRequest", "EditorBridge", "Question"]
 
@@ -626,21 +627,26 @@ class EditorBridge:
             again = describe(self._host, arguments)
             if again != consent:
                 if isinstance(again, Consent) and again.target != consent.target:
-                    what = (
-                        f"書き込み先が変わりました（許した場所: {consent.target} "
-                        f"今の場所: {again.target}）"
+                    what = fill_later(
+                        "書き込み先が変わりました（許した場所: {before} 今の場所: {after}）",
+                        before=consent.target,
+                        after=again.target,
                     )
                 elif isinstance(again, Consent):
                     # この文は AI へ返る 箱にだけ出す本人の文（Consent.private ナレーションの
                     # 台本 #335）は載せない 載せると、字幕と文字を送らない人の文まで送る
-                    what = f"中身が変わりました（許した時: {consent.detail} 今: {again.detail}）"
+                    what = fill_later(
+                        "中身が変わりました（許した時: {before} 今: {after}）",
+                        before=consent.detail,
+                        after=again.detail,
+                    )
                 else:
-                    what = "中身が変わりました"
+                    what = tr_later("中身が変わりました")
                 raise ToolError(
                     fill_later(
-                        "確かめた後に{what} 何も書いていません 今の中身でもう 1 "
+                        "確かめた後に{label} 何も書いていません 今の中身でもう 1 "
                         "度頼み直してください",
-                        what=what,
+                        label=what,
                     )
                 )
             # 書く処理には人が許した確かめの中身を渡す 書く先の身元はそこから取り、採り直さない
@@ -716,9 +722,9 @@ class EditorBridge:
             self._budget_requests.put(request)
             if self._cancel.is_set():
                 # 積んだ後に確かめる（:meth:`ask` と同じ） 積む前の中断を見落とすと 10 分待つ
-                request.give_up("中断されました")
+                request.give_up(tr_later("中断されました"))
             if not request.done.wait(BUDGET_TIMEOUT):
-                request.give_up("続けるかの返事がありませんでした")
+                request.give_up(tr_later("続けるかの返事がありませんでした"))
             if not request.proceed:
                 self._stop(overrun)
                 stop = _stop_message(overrun)
@@ -916,9 +922,9 @@ class EditorBridge:
         self._send_requests.put(request)
         if self._cancel.is_set():
             # 積んだ後に確かめる（:meth:`ask` と同じ） 積む前の中断を見落とすと 10 分待つ
-            request.give_up("中断されました")
+            request.give_up(tr_later("中断されました"))
         unanswered = self._await_answer(
-            request.done, SEND_TIMEOUT, "送ってよいかの返事がありませんでした"
+            request.done, SEND_TIMEOUT, tr_later("送ってよいかの返事がありませんでした")
         )
         if unanswered:
             request.give_up(unanswered)
@@ -927,8 +933,8 @@ class EditorBridge:
             # 答えていないので覚えない 次に送るときにまた尋ねる
             raise ToolError(
                 fill_later(
-                    "{reason} 送っていません 推測で進めず、ここで作業を止めてください",
-                    reason=request.reason,
+                    "{label} 送っていません 推測で進めず、ここで作業を止めてください",
+                    label=request.reason,
                 )
             )
         allowed = request.answer is not SendAnswer.DENY
@@ -1087,8 +1093,7 @@ class EditorBridge:
                 raise
             # 型をそろえる 文面を伏せた後は、元の型で投げ直しても中身は同じ扱いになる
             # （サーバはどれも同じく AI へのエラーとして返す）
-            hidden = str(redact(str(exc), self._file_secrets()))
-            raise ToolError(reason_of(exc) if hidden == str(exc) else hidden) from None
+            raise ToolError(_hidden_reason(exc, self._file_secrets())) from None
         if isinstance(result, ImageResult):
             if Outbound.FRAMES not in operation.sends:
                 # 絵は伏せられない 宣言せずに絵を返す道具は、同意を取らずに送ることになる
@@ -1221,12 +1226,15 @@ class EditorBridge:
         if self._cancel.is_set():
             # 積んだ後に確かめる 積む前に確かめると、確かめてから積むまでの間に中断された
             # とき、中断の側は積む前のキューを畳み終えていて、誰も畳まずに 10 分待つ
-            question.give_up("中断されました")
+            question.give_up(tr_later("中断されました"))
         if not question.done.wait(QUESTION_TIMEOUT):
             minutes = round(QUESTION_TIMEOUT / 60)
             question.give_up(
-                f"質問への返事がありませんでした（{minutes} 分待ちました）"
-                " 推測で進めず、ここで作業を止めて、返事が無かったことを伝えてください"
+                fill_later(
+                    "質問への返事がありませんでした（{minutes} 分待ちました）"
+                    " 推測で進めず、ここで作業を止めて、返事が無かったことを伝えてください",
+                    minutes=minutes,
+                )
             )
         if not question.answered:
             raise ToolError(question.reason)
@@ -1250,31 +1258,31 @@ class EditorBridge:
         # 質問も同じ 畳まないと、中断したのに AI のスレッドが返事を 10 分待ち続ける
         asked = self._asked
         if asked is not None:
-            asked.give_up("中断されました")
+            asked.give_up(tr_later("中断されました"))
         self._asked = None
         while True:
             try:
-                self._questions.get_nowait().give_up("中断されました")
+                self._questions.get_nowait().give_up(tr_later("中断されました"))
             except queue.Empty:
                 break
         # 送ってよいかの確かめも同じ 畳まないと、AI のスレッドが返事を 10 分待ち続ける
         sending = self._sending
         if sending is not None:
-            sending.give_up("中断されました")
+            sending.give_up(tr_later("中断されました"))
         self._sending = None
         while True:
             try:
-                self._send_requests.get_nowait().give_up("中断されました")
+                self._send_requests.get_nowait().give_up(tr_later("中断されました"))
             except queue.Empty:
                 break
         # 上限の「続けますか」も同じ 畳まないと、AI のスレッドが返事を 10 分待ち続ける
         asking = self._budget_asking
         if asking is not None:
-            asking.give_up("中断されました")
+            asking.give_up(tr_later("中断されました"))
         self._budget_asking = None
         while True:
             try:
-                self._budget_requests.get_nowait().give_up("中断されました")
+                self._budget_requests.get_nowait().give_up(tr_later("中断されました"))
             except queue.Empty:
                 break
 
@@ -1348,6 +1356,31 @@ class EditorBridge:
         取り消せない操作・外へ送る物・グループを解く前の問いは、これまでどおり尋ねる
         """
         self._turn_allowed = True
+
+
+def _hidden_reason(error: BaseException, secrets: list[tuple[str, str]]) -> str:
+    """断りの理由の名前と場所を伏せる 伏せた後も、訳せる形（Filled）をできるだけ保つ
+
+    形の値を 1 つずつ伏せて組み直し、文全体を伏せた物と同じになれば形のまま返す 値の外
+    （形の文の中）に名前が混ざっていれば、伏せた文字だけを返す 伏せる前の値を形に残すと、
+    人の画面へ出す訳から伏せた名前が戻る（PR #615 のレビュー）
+    """
+    reason = reason_of(error)
+    hidden = str(redact(str(error), secrets))
+    if hidden == str(error):
+        return reason
+    if isinstance(reason, Filled):
+        values = {
+            name: str(redact(str(value), secrets)) if isinstance(value, str | Path) else value
+            for name, value in reason.values.items()
+        }
+        try:
+            again = Filled(reason.template, values)
+        except (KeyError, IndexError, ValueError):
+            return hidden
+        if str(again) == hidden:
+            return again
+    return hidden
 
 
 def _stop_message(overrun: Overrun) -> str:

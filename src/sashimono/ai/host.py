@@ -244,7 +244,11 @@ def shown_failure(detail: str) -> str:
                 return detail
             found = message
     if found is None:
-        return tr_filled(detail)
+        # 控えから押し出された断りも、表にそのまま当たれば訳す 訳した文も 1 行の長さに収める
+        direct = " ".join(tr_filled(detail).split())
+        if direct == detail:
+            return detail
+        return direct if len(direct) <= FAILURE_LIMIT else direct[: FAILURE_LIMIT - 1] + "…"
     shown = " ".join(tr_filled(found).split())
     if shown == " ".join(str(found).split()):
         return detail
