@@ -531,7 +531,9 @@ def _color_options_in(options: dict[str, str]) -> list[str]:
         for item in options[name].replace(",", ":").split(":"):
             key = item.split("=", 1)[0].strip().lower()
             if key in _ENCODER_COLOR_PARAMS:
-                found.append(f"{name} の {key}")
+                # 言語に寄らない書き方にする 「の」でつなぐと、子のプロセスから文字で届く
+                # 断りを英語にしても名前の所に日本語が残る（PR #617 のレビュー）
+                found.append(f"{name}:{key}")
     return found
 
 

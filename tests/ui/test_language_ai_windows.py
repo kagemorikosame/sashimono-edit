@@ -121,3 +121,18 @@ class TestEnglishAiWindows:
             "✓ 1. Cut (done)",
             "Paused at a checkpoint. Use Continue to ask to resume from where it stopped",
         )
+
+
+def test_a_color_tag_refusal_is_english_without_japanese_names(english: Shelf) -> None:
+    # 壊れると、書き出しの色のタグの断りを子のプロセスから文字で受けて訳したときに、
+    # 名前の所（「x264-params の colorprim」）に日本語が残る（PR #617 のレビュー）
+    del english
+    from sashimono.core.i18n import tr_filled
+    from sashimono.engine.encode.exporter import _COLOR_TAGS_FIXED, _color_options_in
+
+    names = _color_options_in({"x264-params": "keyint=60:colorprim=bt470bg"})
+    assert names == ["x264-params:colorprim"]
+    message = _COLOR_TAGS_FIXED.format(names=", ".join(names))
+    assert tr_filled(message) == (
+        "Color tags are fixed to BT.709 and can't be changed with options: x264-params:colorprim"
+    )
