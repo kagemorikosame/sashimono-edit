@@ -28,7 +28,7 @@ from sashimono.core.clipboard import ClipboardContent
 from sashimono.core.commands import Command, Document, ParamPath
 from sashimono.core.direction_recipes import DirectionTaste
 from sashimono.core.emphasis import EmphasisStyle
-from sashimono.core.i18n import tr_filled, tr_later
+from sashimono.core.i18n import Filled, tr_filled, tr_later
 from sashimono.core.io.atomic import Expected
 from sashimono.core.material_library import MaterialLibrary
 from sashimono.core.mixing import DuckShape
@@ -58,6 +58,7 @@ __all__ = [
     "SheetCanvas",
     "ToolError",
     "ViewState",
+    "hidden_reason",
     "reason_of",
     "remember_failure",
     "shown_failure",
@@ -198,6 +199,39 @@ def reason_of(error: BaseException) -> str:
     if not isinstance(error, KeyError) and len(error.args) == 1 and isinstance(error.args[0], str):
         return error.args[0]
     return str(error)
+
+
+def hidden_reason(error: BaseException, hide: Callable[[str], str]) -> str:
+    """断りの理由の名前と場所を伏せる 伏せた後も、訳せる形（Filled）をできるだけ保つ
+
+    形の値を 1 つずつ伏せて組み直し、文全体を伏せた物と同じになれば形のまま返す 値の外
+    （形の文の中）に名前が混ざっていれば、伏せた文字だけを返す 伏せる前の値を形に残すと、
+    人の画面へ出す訳から伏せた名前が戻る（PR #615 のレビュー）
+    ``hide`` は文字を伏せる手（名前と場所の表で伏せる・字幕の文を伏せる）
+    """
+    reason = reason_of(error)
+    hidden = hide(str(error))
+    if hidden == str(error):
+        return reason
+    again = _hidden_form(reason, hide)
+    return again if isinstance(again, str) and str(again) == hidden else hidden
+
+
+def _hidden_form(value: object, hide: Callable[[str], str]) -> object:
+    """``value`` の名前と場所を伏せる 入れ子の Filled は形のまま 1 つずつ伏せて組み直す
+
+    中の Filled を文字にすると、外の形は訳せても中の文（変わった理由など）が日本語に残る
+    組み直せない形は文字のまま伏せる（呼ぶ側が文全体と照らして、合わなければ文字で返す）
+    """
+    if isinstance(value, Filled):
+        values = {name: _hidden_form(inner, hide) for name, inner in value.values.items()}
+        try:
+            return Filled(value.template, values)
+        except (KeyError, IndexError, ValueError, TypeError):
+            return hide(str(value))
+    if isinstance(value, str | Path):
+        return hide(str(value))
+    return value
 
 
 #: 道具が断った文の控え 新しい物を後ろに持つ AI の窓は、AI が受け取った結果の文（Claude Code

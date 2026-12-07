@@ -90,6 +90,7 @@ from sashimono.ai.host import (
     PackageRequest,
     SheetCanvas,
     ToolError,
+    hidden_reason,
     reason_of,
 )
 from sashimono.ai.loudness_plan import LoudnessPlan, PlanJob, plan_loudness
@@ -3674,10 +3675,15 @@ def _hiding_library_names(
             if not isinstance(raw, str) or not raw:
                 raise
             file = host.material_library.find_for_ai(raw, scan=False)
-            text = str(exc)
-            if file is not None:
-                text = text.replace(file.name, f"〔{raw}〕").replace(file.path.stem, f"〔{raw}〕")
-            raise ToolError(text) from None
+            if file is None:
+                raise
+            name, stem, mark = file.name, file.path.stem, f"〔{raw}〕"
+
+            def hide(text: str) -> str:
+                return text.replace(name, mark).replace(stem, mark)
+
+            # 伏せた後も訳せる形を保つ 文字にすると人の画面で訳せない（PR #616 のレビュー）
+            raise ToolError(hidden_reason(exc, hide)) from None
 
     return guarded
 
@@ -3895,7 +3901,7 @@ def _scene_sheet(
 
 def _scene_note(media: MediaItem, entry: object, index: int) -> SceneNote:
     """覚える場面 1 つを確かめる 断る文に説明の文は書かない（字幕と文字を送ると宣言していない）"""
-    where = f"scenes の {index + 1} 個目"
+    where = fill_later("scenes の {number} 個目", number=index + 1)
     if not isinstance(entry, dict):
         raise ToolError(
             fill_later(
@@ -4403,9 +4409,9 @@ def _detect_screen(host: EditorHost, arguments: dict[str, Any], kind: ScreenKind
     if not media.has_video:
         raise ToolError(
             fill_later(
-                "{name} には映像がありません（{label_text}は映像の絵から調べます）",
+                "{name} には映像がありません（{label}は映像の絵から調べます）",
                 name=media.name,
-                label_text=kind.label,
+                label=kind.label,
             )
         )
     query = _screen_query(arguments, kind)
@@ -6699,9 +6705,10 @@ def _effect_param(name: str, spec: ParameterSpec, value: object) -> ParamInput:
 
 
 def _effect_color(name: str, value: object) -> tuple[float, ...]:
-    shape = (
-        f"{name} の色は #RRGGBB か #RRGGBBAA か、"
-        "数 3 つか 4 つの並び [R, G, B] か [R, G, B, A] で渡してください"
+    shape = fill_later(
+        "{name} の色は #RRGGBB か #RRGGBBAA か、"
+        "数 3 つか 4 つの並び [R, G, B] か [R, G, B, A] で渡してください",
+        name=name,
     )
     if isinstance(value, str):
         parsed = _parse_color(value)
@@ -6755,9 +6762,12 @@ def _effect_grid(name: str, spec: GridSpec, value: object) -> tuple[float, ...]:
 
 def _effect_gradient(name: str, spec: GradientSpec, value: object) -> tuple[float, ...]:
     """グラデーション 寄せ方の確かめ（:meth:`GradientSpec.coerce`）と同じ条件で、合わなければ断る"""
-    shape = (
-        f"{name} は [位置, R, G, B, A, 位置, R, G, B, A, ...] の数の並びで渡してください"
-        f"（止まりは {MIN_GRADIENT_STOPS}〜{MAX_GRADIENT_STOPS} 個）"
+    shape = fill_later(
+        "{name} は [位置, R, G, B, A, 位置, R, G, B, A, ...] の数の並びで渡してください"
+        "（止まりは {low}〜{high} 個）",
+        name=name,
+        low=MIN_GRADIENT_STOPS,
+        high=MAX_GRADIENT_STOPS,
     )
     if value == [] and spec.default == ():
         # 既定が空の欄（前からの色の項目で描く「グラデーション」など）は、空の並びを既定として受ける
@@ -6997,7 +7007,7 @@ def _param_command(project: Project, path: ParamPath, value: object) -> SetParam
     欄の定義の寄せ方はファイルから読んだ値のためにあり、合わない値を黙って既定へ戻す そのまま
     通すと、AI は変えたつもりの欄が既定に戻ったことに気付かない
     """
-    where = f"{path.clip_id} の {path.name}"
+    where = fill_later("{clip_id} の {name}", clip_id=path.clip_id, name=path.name)
     if value is None:
         raise ToolError(fill_later("{where} に渡す value がありません", where=where))
     spec = _spec_for(project, path)
@@ -9211,7 +9221,7 @@ def _word_target(
         piece = _word_piece(project, at, wanted)
         media = None if piece is None else project.find_media(piece.media_id)
         if piece is None or media is None:
-            named = f"クリップ {wanted} の" if wanted else ""
+            named = fill_later("クリップ {wanted} の", wanted=wanted) if wanted else ""
             raise ToolError(
                 fill_later(
                     "フレーム {at} で鳴っている{named}素材の音がありません", at=at, named=named
@@ -10379,13 +10389,9 @@ def _seek_keyframe(host: EditorHost, arguments: dict[str, Any]) -> object:
     else:
         target = min((f for f in frames if f > local), default=None)
     if target is None:
-        raise ToolError(
-            fill_later(
-                "{name} の{value}にキーがありません",
-                name=path.name,
-                value="前" if direction == "previous" else "次",
-            )
-        )
+        if direction == "previous":
+            raise ToolError(fill_later("{name} の前にキーがありません", name=path.name))
+        raise ToolError(fill_later("{name} の次にキーがありません", name=path.name))
     host.seek(clip.timeline_start + target)
     return {"playhead": host.playhead, "key_frame": target}
 
@@ -10627,6 +10633,7 @@ def _refuse_elsewhere() -> None:
 
 
 def _require_suffix(raw: object, suffixes: tuple[str, ...], what: str) -> None:
+    # ``what`` はアプリが付けた書く物の名前（tr_later の印付き） 出す所で訳す
     """拡張子を確かめる 違う種類のファイルの名前で書かせない
 
     作品の保存で動画の名前を、書き出しで作品（.sme）の名前を渡されると、作品や素材を
@@ -10637,8 +10644,8 @@ def _require_suffix(raw: object, suffixes: tuple[str, ...], what: str) -> None:
         allowed = " / ".join(suffixes)
         raise ToolError(
             fill_later(
-                "{what}の名前は {allowed} で終えてください: {raw}",
-                what=what,
+                "{label}の名前は {allowed} で終えてください: {raw}",
+                label=what,
                 allowed=allowed,
                 raw=raw,
             )
@@ -10740,7 +10747,7 @@ def _save_project(host: EditorHost, arguments: dict[str, Any], consent: Consent)
 
 def _save_as_consent(host: EditorHost, arguments: dict[str, Any]) -> Consent:
     raw = arguments.get("path")
-    _require_suffix(raw, (SUFFIX,), "作品")
+    _require_suffix(raw, (SUFFIX,), tr_later("作品"))
     path = _write_target(host, raw)
     detail = " ".join(
         part
@@ -10758,7 +10765,7 @@ def _save_as_consent(host: EditorHost, arguments: dict[str, Any]) -> Consent:
 
 def _save_project_as(host: EditorHost, arguments: dict[str, Any], consent: Consent) -> object:
     raw = arguments.get("path")
-    _require_suffix(raw, (SUFFIX,), "作品")
+    _require_suffix(raw, (SUFFIX,), tr_later("作品"))
     try:
         with pinned_place(host, raw) as path:
             note = host.write_project(path, adopt=True, expect=_basis(consent))
@@ -10789,7 +10796,7 @@ def _refuse_unsaved(host: EditorHost) -> None:
 
 def _open_consent(host: EditorHost, arguments: dict[str, Any]) -> Consent:
     raw = arguments.get("path")
-    _require_suffix(raw, (SUFFIX,), "作品")
+    _require_suffix(raw, (SUFFIX,), tr_later("作品"))
     _refuse_unsaved(host)
     path = openable_project(host, raw)
     status = path.stat()
@@ -10865,7 +10872,7 @@ class _PackagePlan:
 def _package_plan(host: EditorHost, arguments: dict[str, Any]) -> _PackagePlan:
     """書き出しの引数を画面の窓と同じ選び方で確かめる（確かめと実行の 2 度呼ぶ）"""
     raw = arguments.get("path")
-    _require_suffix(raw, (PACKAGE_SUFFIX,), "持ち出し用パッケージ")
+    _require_suffix(raw, (PACKAGE_SUFFIX,), tr_later("持ち出し用パッケージ"))
     _wait_seconds(arguments)
     whole = _package_flag(arguments, "whole")
     keep = _package_flag(arguments, "keep_metadata")
@@ -10937,7 +10944,7 @@ def _export_package(host: EditorHost, arguments: dict[str, Any], consent: Consen
 
 def _package_open_consent(host: EditorHost, arguments: dict[str, Any]) -> Consent:
     raw = arguments.get("path")
-    _require_suffix(raw, (PACKAGE_SUFFIX,), "持ち出し用パッケージ")
+    _require_suffix(raw, (PACKAGE_SUFFIX,), tr_later("持ち出し用パッケージ"))
     _wait_seconds(arguments)
     _refuse_unsaved(host)
     _refuse_running_package(host)
@@ -11025,7 +11032,7 @@ def _subtitle_plan(
     決めてあれば範囲、無ければ全体） 返すのは書く場所・範囲・確かめに出す中身
     """
     raw = arguments.get("path")
-    _require_suffix(raw, SUBTITLE_SUFFIXES, "字幕のファイル")
+    _require_suffix(raw, SUBTITLE_SUFFIXES, tr_later("字幕のファイル"))
     path = _write_target(host, raw)
     project = _project(host)
     default_range = RANGE_WORK_AREA if export_range(project.timeline) is not None else RANGE_ALL
@@ -11088,7 +11095,7 @@ def _export_subtitles(host: EditorHost, arguments: dict[str, Any], consent: Cons
 def _snapshot_plan(host: EditorHost, arguments: dict[str, Any]) -> tuple[Path, int, str]:
     """静止画の引数を確かめる 描くのは画面の〔静止画を保存…〕と同じく開いているタイムライン"""
     raw = arguments.get("path")
-    _require_suffix(raw, (".png",), "静止画")
+    _require_suffix(raw, (".png",), tr_later("静止画"))
     path = _write_target(host, raw)
     project = _project(host)
     if project.duration <= 0:
@@ -11432,7 +11439,7 @@ class _Job[T]:
         if not self._done.is_set():
             self._abandoned.set()
             raise ToolError(
-                fill_later("{what}が時間内に終わりませんでした 何も書いていません", what=what)
+                fill_later("{label}が時間内に終わりませんでした 何も書いていません", label=what)
             )
         if self._error is not None:
             raise ToolError(str(self._error))
@@ -11481,7 +11488,7 @@ def _list_voices(host: EditorHost, arguments: dict[str, Any]) -> object:
     job = _Job(work, VOICE_LIST_WAIT)
 
     def then() -> object:
-        catalog, policy = job.take("エンジンの声の一覧を読むの")
+        catalog, policy = job.take(tr_later("エンジンの声の一覧を読むの"))
         remember_voice_catalog(catalog)
         return _voices_result(settings, catalog, policy, terms_for, arguments)
 
@@ -11799,7 +11806,7 @@ class NarrationJob:
 
     def take(self) -> Spoken:
         """作った声 終わっていなければ止めて断り、エンジンの失敗は理由を書いて断る"""
-        return self._job.take("声を作るの")
+        return self._job.take(tr_later("声を作るの"))
 
 
 def _generate_narration(host: EditorHost, arguments: dict[str, Any], consent: Consent) -> object:
@@ -11971,7 +11978,7 @@ def _export_plan(host: EditorHost, arguments: dict[str, Any]) -> _ExportPlan:
     実行の時点の作品で確かめ直す
     """
     raw = arguments.get("path")
-    _require_suffix(raw, CONTAINER_SUFFIXES, "書き出すファイル")
+    _require_suffix(raw, CONTAINER_SUFFIXES, tr_later("書き出すファイル"))
     # 形式（#527）は名前の拡張子で決まる 画面の窓の「形式」と同じ表（engine/encode/formats.py）
     chosen = format_of(Path(str(raw).strip()))
     if chosen is None:  # 上の拡張子の確かめを通った名前は、どれかの形式に当たる
@@ -12490,7 +12497,7 @@ def _import_objects(host: EditorHost, arguments: dict[str, Any]) -> object:
         raise ToolError(tr_later("path を指定してください（.exo .exa .exo2 .exa2 .object .aup2）"))
     # 読むのは AviUtl のオブジェクトのファイルだけ 人は窓の「すべてのファイル」で自分で選べるが、
     # AI には選ぶ人がいない 拡張子を見ないと、本人のメモや設定まで開いて読もうとする
-    _require_suffix(raw, _OBJECT_SUFFIXES, "読み込むオブジェクトのファイル")
+    _require_suffix(raw, _OBJECT_SUFFIXES, tr_later("読み込むオブジェクトのファイル"))
     source = Path(raw)
     if not source.is_file():
         raise ToolError(fill_later("ファイルがありません: {source}", source=source))

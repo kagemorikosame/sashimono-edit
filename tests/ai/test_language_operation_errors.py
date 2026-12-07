@@ -93,3 +93,22 @@ def test_a_tool_refusal_is_japanese_for_the_ai_and_english_for_the_person(
     shown = _shown(message)
     assert shown == person
     assert not JAPANESE.search(shown)
+
+
+def test_app_fragments_inside_a_refusal_are_english(english: Catalog) -> None:
+    # 壊れると、断りの中にアプリが埋めた切れ端（「作品」「scenes の 1 個目」「前」）だけが
+    # 英語の文の中に日本語で残る（PR #616 のレビュー） AI へ返す文は変わらない
+    del english
+    from sashimono.ai.host import ToolError
+    from sashimono.ai.operations import _require_suffix, _scene_note
+    from sashimono.core.i18n import tr_error, tr_later
+
+    with pytest.raises(ToolError) as caught:
+        _require_suffix("bad.txt", (".sme",), tr_later("作品"))
+    assert str(caught.value) == "作品の名前は .sme で終えてください: bad.txt"
+    assert tr_error(caught.value) == "Project names must end with .sme: bad.txt"
+    with pytest.raises(ToolError) as scene:
+        _scene_note(None, None, 0)  # type: ignore[arg-type]
+    assert tr_error(scene.value) == (
+        "Pass item 1 of scenes as an object with from_seconds, to_seconds and text"
+    )

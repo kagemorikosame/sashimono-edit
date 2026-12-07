@@ -30,13 +30,12 @@ from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import partial
-from pathlib import Path
 from typing import Any
 
 from sashimono.ai.budget import LimitAction, Overrun, UsageMeter
 from sashimono.ai.contract import Continue, FirstAsk, ImageResult, Operation, QuestionSpec
 from sashimono.ai.fixes import PASSES_AFTER_LIMIT, refuse_after_limit
-from sashimono.ai.host import EditorHost, ToolError, reason_of
+from sashimono.ai.host import EditorHost, ToolError, hidden_reason
 from sashimono.ai.operations import Pending, find_operation
 from sashimono.ai.outbound import (
     ASKED,
@@ -59,7 +58,7 @@ from sashimono.ai.plan import WorkPlan, plan_for
 from sashimono.ai.safety import Consent
 from sashimono.ai.send_log import SendLog
 from sashimono.core.commands.history import REPLACED_REFUSAL
-from sashimono.core.i18n import Filled, fill_later, tr_later
+from sashimono.core.i18n import fill_later, tr_later
 
 __all__ = ["Approval", "BudgetRequest", "EditorBridge", "Question"]
 
@@ -1072,7 +1071,7 @@ class EditorBridge:
                 return str(self._hide_text(text, words, hide_body, operation.labels))
 
             # 伏せた後も訳せる形を保つ 文字にすると人の画面で訳せない（PR #615 のレビュー）
-            raise ToolError(_hidden_reason(exc, hide_words)) from None
+            raise ToolError(hidden_reason(exc, hide_words)) from None
         if texts is None:
             return result
         return self._hide_text(result, texts, hide_body, operation.labels)
@@ -1098,7 +1097,7 @@ class EditorBridge:
             # 型をそろえる 文面を伏せた後は、元の型で投げ直しても中身は同じ扱いになる
             # （サーバはどれも同じく AI へのエラーとして返す）
             secrets = self._file_secrets()
-            raise ToolError(_hidden_reason(exc, lambda text: str(redact(text, secrets)))) from None
+            raise ToolError(hidden_reason(exc, lambda text: str(redact(text, secrets)))) from None
         if isinstance(result, ImageResult):
             if Outbound.FRAMES not in operation.sends:
                 # 絵は伏せられない 宣言せずに絵を返す道具は、同意を取らずに送ることになる
@@ -1370,39 +1369,6 @@ class EditorBridge:
         取り消せない操作・外へ送る物・グループを解く前の問いは、これまでどおり尋ねる
         """
         self._turn_allowed = True
-
-
-def _hidden_reason(error: BaseException, hide: Callable[[str], str]) -> str:
-    """断りの理由の名前と場所を伏せる 伏せた後も、訳せる形（Filled）をできるだけ保つ
-
-    形の値を 1 つずつ伏せて組み直し、文全体を伏せた物と同じになれば形のまま返す 値の外
-    （形の文の中）に名前が混ざっていれば、伏せた文字だけを返す 伏せる前の値を形に残すと、
-    人の画面へ出す訳から伏せた名前が戻る（PR #615 のレビュー）
-    ``hide`` は文字を伏せる手（名前と場所の表で伏せる・字幕の文を伏せる）
-    """
-    reason = reason_of(error)
-    hidden = hide(str(error))
-    if hidden == str(error):
-        return reason
-    again = _hidden_form(reason, hide)
-    return again if isinstance(again, str) and str(again) == hidden else hidden
-
-
-def _hidden_form(value: object, hide: Callable[[str], str]) -> object:
-    """``value`` の名前と場所を伏せる 入れ子の Filled は形のまま 1 つずつ伏せて組み直す
-
-    中の Filled を文字にすると、外の形は訳せても中の文（変わった理由など）が日本語に残る
-    組み直せない形は文字のまま伏せる（呼ぶ側が文全体と照らして、合わなければ文字で返す）
-    """
-    if isinstance(value, Filled):
-        values = {name: _hidden_form(inner, hide) for name, inner in value.values.items()}
-        try:
-            return Filled(value.template, values)
-        except (KeyError, IndexError, ValueError, TypeError):
-            return hide(str(value))
-    if isinstance(value, str | Path):
-        return hide(str(value))
-    return value
 
 
 def _stop_message(overrun: Overrun) -> str:
