@@ -86,7 +86,7 @@ class EmphasisDialog(QDialog):
         form.addRow(note)
         self.kind_box = QComboBox(self)
         for kind in EMPHASIS_KINDS:
-            self.kind_box.addItem(EMPHASIS_KIND_NAMES[kind], kind)
+            self.kind_box.addItem(tr(EMPHASIS_KIND_NAMES[kind]), kind)
         form.addRow("動き", self.kind_box)
         self.strength_box = QSpinBox(self)
         form.addRow("強さ", self.strength_box)

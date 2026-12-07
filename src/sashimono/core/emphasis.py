@@ -87,10 +87,10 @@ POP = "pop"
 EMPHASIS_KINDS = (ZOOM, PAN, SHAKE, POP)
 #: 画面と取り消しの段の名前に出す種類の名前
 EMPHASIS_KIND_NAMES: dict[str, str] = {
-    ZOOM: "寄る（ズーム）",
-    PAN: "ずらす（パン）",
-    SHAKE: "揺らす",
-    POP: "一瞬ふくらむ（ポップ）",
+    ZOOM: tr_later("寄る（ズーム）"),
+    PAN: tr_later("ずらす（パン）"),
+    SHAKE: tr_later("揺らす"),
+    POP: tr_later("一瞬ふくらむ（ポップ）"),
 }
 #: パンの向き（Y は上が正 配置の pos_y と同じ）
 PAN_DIRECTIONS: dict[str, tuple[float, float]] = {

@@ -38,6 +38,7 @@ from sashimono.core.direction_recipes import (
     ACTIONS,
     PlannedDirection,
 )
+from sashimono.core.i18n import tr_later
 from sashimono.core.material_library import same_place
 from sashimono.core.model import (
     Clip,
@@ -67,7 +68,7 @@ __all__ = [
 ]
 
 #: 取り消しの段の名前 1 回で全部戻ることが履歴の名前から分かるようにする
-APPLY_LABEL = "演出の計画を付ける"
+APPLY_LABEL = tr_later("演出の計画を付ける")
 #: 効果音を置くトラックの名前 本人の音声トラックへ混ぜると、BGM やナレーションと重なる
 SOUND_TRACK_NAME = "効果音"
 #: 一覧に出す項目の上限 多すぎると欄で外す手間が 1 つずつ確かめるのと変わらない
