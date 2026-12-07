@@ -25,6 +25,7 @@ from sashimono.ai.host import (
     shown_failure,
 )
 from sashimono.ai.operations import find_operation
+from sashimono.ai.outbound import redact
 from sashimono.ai.session import _summarize
 from sashimono.core.i18n import Catalog, fill_later, scan, tr_error, tr_filled, tr_later, using
 from tests.ui.test_language_settings import JAPANESE
@@ -194,9 +195,23 @@ class TestNestedForms:
         del english
         secrets = [("秘密の動画.mp4", "〔素材 1〕")]
         error = ToolError(fill_later("ファイルがありません: {resolved}", resolved="秘密の動画.mp4"))
-        hidden = _hidden_reason(error, secrets)
+        hidden = _hidden_reason(error, lambda text: str(redact(text, secrets)))
         assert hidden == "ファイルがありません: 〔素材 1〕"
         assert tr_filled(hidden) == "File not found: 〔素材 1〕"
+
+    def test_a_reason_with_hidden_subtitle_words_keeps_its_form(self, english: Catalog) -> None:
+        # 壊れると、字幕の文だけを送らない人の断りが、字幕と同じ文字を伏せた所で形を落とし、
+        # 英語の画面に日本語で出る（PR #615 のレビュー）
+        del english
+        error = ToolError(
+            fill_later(
+                "素材が見つかりません: {media_id}（list_media で一覧を取れます）",
+                media_id="missing-media",
+            )
+        )
+        hidden = _hidden_reason(error, lambda text: text.replace("missing-media", "〔字幕 1〕"))
+        assert hidden == "素材が見つかりません: 〔字幕 1〕（list_media で一覧を取れます）"
+        assert tr_filled(hidden) == "Media not found: 〔字幕 1〕 (list_media lists them)"
 
     def test_a_hidden_reason_keeps_its_nested_form(self, english: Catalog) -> None:
         # 壊れると、確かめの後に書き込み先が変わった断りを伏せたときに中の理由が文字になり、
@@ -214,7 +229,7 @@ class TestNestedForms:
                 label=what,
             )
         )
-        hidden = _hidden_reason(error, secrets)
+        hidden = _hidden_reason(error, lambda text: str(redact(text, secrets)))
         assert "秘密" not in hidden
         shown = tr_filled(hidden)
         # 場所は形でも伏せる（〔ファイルの場所 n〕） 伏せた後も外と中の両方が英語になる
