@@ -43,6 +43,7 @@ from typing import TextIO, cast
 from packaging.version import InvalidVersion, Version
 
 from sashimono.core import userdirs
+from sashimono.core.i18n import fill_later, tr, tr_later
 from sashimono.model_files import RemoteFile, fetch_files, missing_files
 
 __all__ = [
@@ -234,30 +235,40 @@ class PackStatus:
         return total
 
     def summary(self) -> str:
-        """画面に 1 行で出す説明"""
+        """画面に 1 行で出す説明 日本語で持ち、出す所で tr_filled を通す（#583）"""
         if self.stale_abi is not None:
             # 「未導入」と出すと、2 GB が消えたように見える 消してはいない 入れ直す理由を言う
-            return (
-                f"入っている環境は前の Python（{self.stale_abi}）向けで、この版では読み込めません"
-                " ここから入れ直してください"
+            return fill_later(
+                "入っている環境は前の Python（{abi}）向けで、この版では読み込めません"
+                " ここから入れ直してください",
+                abi=self.stale_abi,
             )
         if any(p.outdated for p in self.packages):
-            old = "、".join(f"{_name_of(p.name)} {p.version}" for p in self.packages if p.outdated)
-            return f"古い版が入っています（{old}） ここから入れ直せます"
+            old = tr("、").join(
+                f"{_name_of(p.name)} {p.version}" for p in self.packages if p.outdated
+            )
+            return fill_later("古い版が入っています（{names}） ここから入れ直せます", names=old)
         if not self.installed:
-            return "未導入 ここから環境を用意できます"
+            return tr_later("未導入 ここから環境を用意できます")
         if self.missing_commands:
-            missing = "、".join(self.missing_commands)
-            hint = f" {self.pack.command_hint}" if self.pack.command_hint else ""
-            return f"導入済み ただし {missing} が見つかりません {hint}"
+            missing = tr("、").join(self.missing_commands)
+            if self.pack.command_hint:
+                return fill_later(
+                    "導入済み ただし {names} が見つかりません {label}",
+                    names=missing,
+                    label=self.pack.command_hint,
+                )
+            return fill_later("導入済み ただし {names} が見つかりません", names=missing)
         if self.missing_files:
             # 包みだけ入って取りに行けなかった（繋がらなかった・中身が合わなかった）
             # 「導入済み」とだけ出すと、使う所で初めて落ちる
-            files = "、".join(file.label or file.name for file in self.missing_files)
-            return f"導入済み ただし {files} がありません 〔環境を更新〕で落とし直せます"
+            files = tr("、").join(file.label or file.name for file in self.missing_files)
+            return fill_later(
+                "導入済み ただし {names} がありません 〔環境を更新〕で落とし直せます", names=files
+            )
         if self.extras and not self.extra_installed:
-            return f"導入済み {self.pack.extra_label}は入っていません"
-        return "導入済み"
+            return fill_later("導入済み {label}は入っていません", label=self.pack.extra_label)
+        return tr_later("導入済み")
 
 
 def _name_of(requirement: str) -> str:

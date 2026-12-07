@@ -17,6 +17,7 @@ from typing import Any
 
 import numpy as np
 
+from sashimono.core.i18n import tr_later
 from sashimono.model_files import RemoteFile
 
 from .report import Box, Face
@@ -45,7 +46,7 @@ YUNET = RemoteFile(
     ),
     sha256="ebafce4e3c118d6554634be5c27ab333b4c047a9a8c3faf1d7cf93101c22f0f0",
     size=229738,
-    label="顔の検出のモデル（YuNet MIT）",
+    label=tr_later("顔の検出のモデル（YuNet MIT）"),
 )
 
 #: 結果と控えに書く部品の名前 モデルを替えたら変える（控えの鍵に入るので読み直す）

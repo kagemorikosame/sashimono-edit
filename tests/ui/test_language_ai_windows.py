@@ -18,7 +18,8 @@ from sashimono.ai.bridge import Approval
 from sashimono.ai.outbound import Outbound, SendRequest
 from sashimono.ai.plan import PlanStep, PlanView, StepState, Stopped
 from sashimono.ai.remote_clients import ConnectRequest
-from sashimono.core.i18n import Shelf, scan, using
+from sashimono.core.i18n import Shelf, scan, tr_later, using
+from sashimono.core.model import Project
 from sashimono.ui.chat.external_approval import ExternalApprovalDialog
 from sashimono.ui.chat.external_connect import ExternalConnectDialog
 from sashimono.ui.chat.plan_box import PlanBox
@@ -136,3 +137,44 @@ def test_a_color_tag_refusal_is_english_without_japanese_names(english: Shelf) -
     assert tr_filled(message) == (
         "Color tags are fixed to BT.709 and can't be changed with options: x264-params:colorprim"
     )
+
+
+class TestEnglishChatPanel:
+    def test_the_ai_panel_is_english(self, english: Shelf, loaded: Project) -> None:
+        # 壊れると、英語を選んだ人の AI の窓のボタン・欄・状態の文が日本語で並ぶ（#583 の 3 段目）
+        del english
+        from sashimono.ui.chat.panel import ChatPanel
+        from tests.ai.conftest import FakeHost
+
+        widget = ChatPanel(FakeHost(loaded))
+        try:
+            texts = [text for text in _texts(widget) if text]
+            # 本人が付けた作品・素材の名前は訳さないので除く
+            names = {media.name for media in loaded.media} | {loaded.name}
+            left = sorted(
+                {t for t in texts if JAPANESE.search(t) and not any(n and n in t for n in names)}
+            )
+            assert left == []
+            assert any(text == "Send" for text in texts)
+        finally:
+            widget.close_session()
+            widget.deleteLater()
+
+    def test_the_conversation_keeps_speaker_keys_but_shows_english(
+        self, english: Shelf, loaded: Project
+    ) -> None:
+        # 壊れると、言った人の名前（あなた・エラー）が英語の画面で日本語のまま出るか、名前を
+        # 訳して持ったせいで色が付かなくなる
+        del english
+        from sashimono.ui.chat.panel import ChatPanel
+        from tests.ai.conftest import FakeHost
+
+        widget = ChatPanel(FakeHost(loaded))
+        try:
+            widget._say(tr_later("あなた"), "Hi")
+            assert widget._log[-1][0] == "あなた"
+            assert "You" in widget._view.toPlainText()
+            assert "あなた" not in widget._view.toPlainText()
+        finally:
+            widget.close_session()
+            widget.deleteLater()
