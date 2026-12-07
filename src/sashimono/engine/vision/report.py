@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
+from sashimono.core.i18n import tr_later
+
 __all__ = [
     "Box",
     "Face",
@@ -34,7 +36,7 @@ class ScreenKind(StrEnum):
     @property
     def label(self) -> str:
         """画面と断りの文に出す名前"""
-        return "画面の文字" if self is ScreenKind.TEXT else "顔の位置"
+        return tr_later("画面の文字") if self is ScreenKind.TEXT else tr_later("顔の位置")
 
 
 @dataclass(frozen=True, slots=True)

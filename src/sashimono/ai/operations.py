@@ -90,6 +90,8 @@ from sashimono.ai.host import (
     PackageRequest,
     SheetCanvas,
     ToolError,
+    hidden_reason,
+    reason_of,
 )
 from sashimono.ai.loudness_plan import LoudnessPlan, PlanJob, plan_loudness
 from sashimono.ai.ops import subtitles
@@ -672,33 +674,55 @@ def question_spec(arguments: dict[str, Any]) -> QuestionSpec:
     """
     text = _text_argument(arguments, "question", "question")
     if not text:
-        raise ToolError("question（質問の文）が空です")
+        raise ToolError(tr_later("question（質問の文）が空です"))
     if len(text) > QUESTION_LIMIT:
-        raise ToolError(f"question は {QUESTION_LIMIT} 文字までにしてください（{len(text)} 文字）")
+        raise ToolError(
+            fill_later(
+                "question は {QUESTION_LIMIT} 文字までにしてください（{count} 文字）",
+                QUESTION_LIMIT=QUESTION_LIMIT,
+                count=len(text),
+            )
+        )
     raw = arguments.get("choices")
     low, high = CHOICES_RANGE
     if not isinstance(raw, list) or not low <= len(raw) <= high:
-        raise ToolError(f"choices（選択肢）は {low}〜{high} 個にしてください")
+        raise ToolError(
+            fill_later("choices（選択肢）は {low}〜{high} 個にしてください", low=low, high=high)
+        )
     choices: list[Choice] = []
     for entry in raw:
         if not isinstance(entry, dict):
-            raise ToolError("choices の各項目は label と description を持つ辞書にしてください")
+            raise ToolError(
+                tr_later("choices の各項目は label と description を持つ辞書にしてください")
+            )
         label = _text_argument(entry, "label", "choices の label")
         description = _text_argument(entry, "description", "choices の description")
         if not label:
-            raise ToolError("choices の label（選択肢の名前）が空です")
+            raise ToolError(tr_later("choices の label（選択肢の名前）が空です"))
         if len(label) > LABEL_LIMIT:
             raise ToolError(
-                f"label は {LABEL_LIMIT} 文字までにしてください 違いは description に書きます"
-                f"（{label}）"
+                fill_later(
+                    "label は {LABEL_LIMIT} 文字までにしてください 違いは description "
+                    "に書きます（{label_text}）",
+                    LABEL_LIMIT=LABEL_LIMIT,
+                    label_text=label,
+                )
             )
         if len(description) > DESCRIPTION_LIMIT:
-            raise ToolError(f"description は {DESCRIPTION_LIMIT} 文字までにしてください（{label}）")
+            raise ToolError(
+                fill_later(
+                    "description は {DESCRIPTION_LIMIT} 文字までにしてください（{label_text}）",
+                    DESCRIPTION_LIMIT=DESCRIPTION_LIMIT,
+                    label_text=label,
+                )
+            )
         choices.append(Choice(label, description))
     labels = [choice.label for choice in choices]
     if len(set(labels)) != len(labels):
         # 同じ名前が並ぶと、どちらを選んだのか答えから見分けられない
-        raise ToolError("choices の label が重なっています 選択肢ごとに違う名前にしてください")
+        raise ToolError(
+            tr_later("choices の label が重なっています 選択肢ごとに違う名前にしてください")
+        )
     return QuestionSpec(
         text=text,
         choices=tuple(choices),
@@ -711,7 +735,13 @@ def _text_argument(arguments: dict[str, Any], key: str, name: str) -> str:
     """文字列の引数 省いたら空 文字列でなければ断る"""
     value = arguments.get(key, "")
     if not isinstance(value, str):
-        raise ToolError(f"{name} は文字列で渡してください（{type(value).__name__} が来ました）")
+        raise ToolError(
+            fill_later(
+                "{name} は文字列で渡してください（{type_name} が来ました）",
+                name=name,
+                type_name=type(value).__name__,
+            )
+        )
     return value.strip()
 
 
@@ -746,7 +776,12 @@ def _get_plan(host: EditorHost, arguments: dict[str, Any]) -> object:
 def _require_clip(project: Project, clip_id: str) -> tuple[Track, Clip]:
     located = project.timeline.locate_clip(ClipId(clip_id))
     if located is None:
-        raise ToolError(f"クリップが見つかりません: {clip_id}（list_clips で一覧を取れます）")
+        raise ToolError(
+            fill_later(
+                "クリップが見つかりません: {clip_id}（list_clips で一覧を取れます）",
+                clip_id=clip_id,
+            )
+        )
     return located
 
 
@@ -760,7 +795,7 @@ def _target_clip(host: EditorHost, arguments: dict[str, Any]) -> tuple[Track, Cl
     if not clip_id:
         selected = host.selected_clip
         if selected is None:
-            raise ToolError("clip_id を指定してください（選択中のクリップもありません）")
+            raise ToolError(tr_later("clip_id を指定してください（選択中のクリップもありません）"))
         clip_id = str(selected)
     return _require_clip(_project(host), clip_id)
 
@@ -775,13 +810,15 @@ def _target_clips(host: EditorHost, arguments: dict[str, Any]) -> tuple[ClipId, 
     _no_explicit_null(arguments, "clip_ids")
     if arguments.get("clip_ids") is None:
         if not host.selected_clips:
-            raise ToolError("clip_ids を指定してください（選択中のクリップもありません）")
+            raise ToolError(tr_later("clip_ids を指定してください（選択中のクリップもありません）"))
         return host.selected_clips
     # 空の一覧は「選択を使う」ではない 省略と同じに扱うと、何も指していない
     # つもりの呼び出しが、選んでいる全部を消したり動かしたりする
     clip_ids = _clip_id_list(host, arguments)
     if not clip_ids:
-        raise ToolError("clip_ids が空です 選択中のクリップを対象にするなら省いてください")
+        raise ToolError(
+            tr_later("clip_ids が空です 選択中のクリップを対象にするなら省いてください")
+        )
     return clip_ids
 
 
@@ -817,7 +854,7 @@ def _clip_id_list(
     if isinstance(raw, str):
         raw = [raw]
     if not isinstance(raw, list):
-        raise ToolError(f"{key} はクリップ ID の配列で渡してください")
+        raise ToolError(fill_later("{key} はクリップ ID の配列で渡してください", key=key))
     names = _string_items(raw, key)
     project = _project(host)
     for clip_id in names:
@@ -896,7 +933,7 @@ def _paged(
         offset = max(0, int(arguments.get("offset", 0) or 0))
         limit = int(arguments.get("limit", DEFAULT_PAGE) or DEFAULT_PAGE)
     except (TypeError, ValueError) as exc:
-        raise ToolError("offset と limit は整数で渡してください") from exc
+        raise ToolError(tr_later("offset と limit は整数で渡してください")) from exc
     limit = min(max(limit, 1), MAX_PAGE)
     chosen = rows[offset : offset + limit]
     while len(chosen) > 1 and len(json_text(chosen)) > MAX_RESULT_CHARS - _ENVELOPE_CHARS:
@@ -1215,7 +1252,7 @@ def _frame_window(project: Project, arguments: dict[str, Any]) -> tuple[int, int
         start = math.floor(Fraction(str(float(low))) * fps) if low is not None else 0
         end = math.ceil(Fraction(str(float(high))) * fps) if high is not None else None
     except (TypeError, ValueError, OverflowError) as exc:
-        raise ToolError("from_seconds と to_seconds は秒の数で渡してください") from exc
+        raise ToolError(tr_later("from_seconds と to_seconds は秒の数で渡してください")) from exc
     return max(0, start), end
 
 
@@ -1339,7 +1376,7 @@ def _get_subtitles(host: EditorHost, arguments: dict[str, Any]) -> object:
     try:
         text_offset = max(0, int(arguments.get("text_offset", 0) or 0))
     except (TypeError, ValueError) as exc:
-        raise ToolError("text_offset は整数で渡してください") from exc
+        raise ToolError(tr_later("text_offset は整数で渡してください")) from exc
     all_heard = _flag_argument(arguments, "heard", False)
     low, high = _frame_window(project, arguments)
     rows = []
@@ -1501,7 +1538,15 @@ def _within(arguments: dict[str, Any], key: str, default: int, low: int, high: i
     """
     value = _whole_number(arguments, key, default)
     if not low <= value <= high:
-        raise ToolError(f"{key} は {low}〜{high} にしてください（{value}）")
+        raise ToolError(
+            fill_later(
+                "{key} は {low}〜{high} にしてください（{value}）",
+                key=key,
+                low=low,
+                high=high,
+                value=value,
+            )
+        )
     return value
 
 
@@ -1513,13 +1558,16 @@ def _sheet_frames_from_range(project: Project, arguments: dict[str, Any]) -> lis
     """
     last = project.duration
     if last <= 0:
-        raise ToolError("タイムラインが空です 描くコマがありません")
+        raise ToolError(tr_later("タイムラインが空です 描くコマがありません"))
     start = _whole_number(arguments, "from_frame", 0)
     end = _whole_number(arguments, "to_frame", last)
     start, end = max(0, start), min(end, last)
     if end <= start:
         raise ToolError(
-            f"from_frame〜to_frame に描けるコマがありません（タイムラインは 0〜{last - 1}）"
+            fill_later(
+                "from_frame〜to_frame に描けるコマがありません（タイムラインは 0〜{value}）",
+                value=last - 1,
+            )
         )
     count = _within(arguments, "count", SHEET_DEFAULT_COUNT, 1, SHEET_MAX_COUNT)
     span = end - start
@@ -1531,11 +1579,15 @@ def _sheet_frames_from_range(project: Project, arguments: dict[str, Any]) -> lis
 def _sheet_frames_from_list(project: Project, raw: object) -> list[int]:
     """AI が選んだコマ（場面の切り替わりの一覧など）をそのまま並べる"""
     if not isinstance(raw, list) or not raw:
-        raise ToolError("frames はフレーム番号の並び（1 つ以上）で渡してください")
+        raise ToolError(tr_later("frames はフレーム番号の並び（1 つ以上）で渡してください"))
     if len(raw) > SHEET_MAX_COUNT:
         raise ToolError(
-            f"frames は {SHEET_MAX_COUNT} 個までにしてください（{len(raw)} 個）"
-            " 多いときは何回かに分けるか、from_frame と to_frame で区切ってください"
+            fill_later(
+                "frames は {SHEET_MAX_COUNT} 個までにしてください（{count} 個） "
+                "多いときは何回かに分けるか、from_frame と to_frame で区切ってください",
+                SHEET_MAX_COUNT=SHEET_MAX_COUNT,
+                count=len(raw),
+            )
         )
     last = project.duration - 1
     frames: list[int] = []
@@ -1544,7 +1596,12 @@ def _sheet_frames_from_list(project: Project, raw: object) -> list[int]:
         frame = _integer_value(value, f"frames の {index + 1} 個目")
         if not 0 <= frame <= last:
             raise ToolError(
-                f"frames の {index + 1} 個目（{frame}）はタイムラインの外です（0〜{last}）"
+                fill_later(
+                    "frames の {value} 個目（{frame}）はタイムラインの外です（0〜{last}）",
+                    value=index + 1,
+                    frame=frame,
+                    last=last,
+                )
             )
         frames.append(frame)
     return frames
@@ -1558,7 +1615,7 @@ def _contact_sheet(host: EditorHost, arguments: dict[str, Any]) -> object:
     if "frames" in arguments:
         if any(arguments.get(key) is not None for key in ("from_frame", "to_frame", "count")):
             # どちらを優先したかを AI が知らないまま読むと、見たいコマと違う 1 枚を信じる
-            raise ToolError("frames と from_frame・to_frame・count は一緒に使えません")
+            raise ToolError(tr_later("frames と from_frame・to_frame・count は一緒に使えません"))
         frames = _sheet_frames_from_list(project, arguments["frames"])
     else:
         frames = _sheet_frames_from_range(project, arguments)
@@ -1571,10 +1628,14 @@ def _preview_range(host: EditorHost, arguments: dict[str, Any]) -> object:
     project = _project(host)
     last = project.duration - 1
     if last < 0:
-        raise ToolError("タイムラインが空です 描くコマがありません")
+        raise ToolError(tr_later("タイムラインが空です 描くコマがありません"))
     start = _whole_number(arguments, "start_frame", host.playhead)
     if not 0 <= start <= last:
-        raise ToolError(f"start_frame（{start}）はタイムラインの外です（0〜{last}）")
+        raise ToolError(
+            fill_later(
+                "start_frame（{start}）はタイムラインの外です（0〜{last}）", start=start, last=last
+            )
+        )
     count = _within(arguments, "count", RANGE_DEFAULT_COUNT, 2, RANGE_MAX_COUNT)
     step = _within(arguments, "step", 1, 1, max(1, project.duration))
     # 終わりを越えた分は描かない 越えた所は黒いだけで、動きの確かめにならない
@@ -1582,9 +1643,16 @@ def _preview_range(host: EditorHost, arguments: dict[str, Any]) -> object:
     if len(frames) < 2:
         # 1 コマだけの 1 枚は動きを示さない 返すと AI は止まった絵だと読み違える
         raise ToolError(
-            f"start_frame {start} から step {step} おきでは、終わり（{last}）までに描けるのが"
-            f" {len(frames)} コマです 動きを見るには 2 コマ以上要ります start_frame を前へ"
-            " 戻すか、step を小さくしてください"
+            fill_later(
+                "start_frame {start} から step {step} "
+                "おきでは、終わり（{last}）までに描けるのが {count} コマです "
+                "動きを見るには 2 コマ以上要ります start_frame を前へ 戻すか、step "
+                "を小さくしてください",
+                start=start,
+                step=step,
+                last=last,
+                count=len(frames),
+            )
         )
     cell = _within(arguments, "cell_width", RANGE_DEFAULT_CELL, MIN_CELL_WIDTH, MAX_CELL_WIDTH)
     # 終わりで足りなくなった分は黙って減らさず、返事に書く 書かないと、AI は頼んだ枚数を
@@ -1630,7 +1698,7 @@ def _draw_sheet(
         )
     except SheetError as exc:
         # 並べ方の文面は直し方まで書いてある そのまま AI へ返す
-        raise ToolError(str(exc)) from exc
+        raise ToolError(reason_of(exc)) from exc
     labels = [f"{format_timecode(frame, project.rate)} {frame}" for frame in frames]
     # 再生しながら別のコマを描くと GL の資源を取り合う（preview_frame と同じ）
     host.stop_playback()
@@ -1888,10 +1956,16 @@ def _curve_samples(arguments: dict[str, Any]) -> int:
     if raw is None or raw == 0:
         return 0
     if isinstance(raw, bool) or not isinstance(raw, int):
-        raise ToolError("samples は整数で渡してください（0 で曲線を引かない）")
+        raise ToolError(tr_later("samples は整数で渡してください（0 で曲線を引かない）"))
     if not 2 <= raw <= MAX_CURVE_SAMPLES:
         # 端へ寄せない 1 点では形にならず、多すぎる頼みは返事が上限を越えて一覧が欠ける
-        raise ToolError(f"samples は 2〜{MAX_CURVE_SAMPLES} にしてください（{raw} が来ました）")
+        raise ToolError(
+            fill_later(
+                "samples は 2〜{MAX_CURVE_SAMPLES} にしてください（{raw} が来ました）",
+                MAX_CURVE_SAMPLES=MAX_CURVE_SAMPLES,
+                raw=raw,
+            )
+        )
     return raw
 
 
@@ -1901,8 +1975,11 @@ def _one_value(clip: Clip, path: ParamPath) -> ParamValue:
     if path.target is ParamTarget.CLIP:
         if path.name != "opacity":
             raise ToolError(
-                f"クリップ自身の欄でキーフレームを持てるのは opacity だけです（{path.name}）"
-                " ほかの欄は get_clip を name なしで読みます"
+                fill_later(
+                    "クリップ自身の欄でキーフレームを持てるのは opacity "
+                    "だけです（{name}） ほかの欄は get_clip を name なしで読みます",
+                    name=path.name,
+                )
             )
         return clip.opacity
     source = clip.source
@@ -1915,7 +1992,9 @@ def _one_value(clip: Clip, path: ParamPath) -> ParamValue:
             made = source_registry.get(source.kind)
             params, specs = source.params, made.parameters if made is not None else None
         else:
-            raise ToolError("このクリップは中身（テキストや図形）を持ちません effect_id を渡します")
+            raise ToolError(
+                tr_later("このクリップは中身（テキストや図形）を持ちません effect_id を渡します")
+            )
     else:
         if stroke is not None:
             stack = stroke.effects
@@ -1923,13 +2002,17 @@ def _one_value(clip: Clip, path: ParamPath) -> ParamValue:
             stack = clip.after_effects if path.after else clip.effects
         effect = next((e for e in stack if e.id == path.effect_id), None)
         if effect is None:
-            raise ToolError(f"エフェクトが見つかりません: {path.effect_id}")
+            raise ToolError(
+                fill_later("エフェクトが見つかりません: {effect_id}", effect_id=path.effect_id)
+            )
         definition = registry.get(effect.kind)
         params, specs = effect.params, definition.parameters if definition is not None else None
     merged = _merged(params, specs)
     if path.name not in merged:
         known = "、".join(merged) or "（欄が無い）"
-        raise ToolError(f"{path.name} という欄は無いです 欄の名前: {known}")
+        raise ToolError(
+            fill_later("{name} という欄は無いです 欄の名前: {known}", name=path.name, known=known)
+        )
     value, needs = merged[path.name]
     return _shown(value, needs)
 
@@ -2230,13 +2313,24 @@ def _min_gaps_argument(arguments: dict[str, Any]) -> dict[str, float]:
     if raw is None:
         return {}
     if not isinstance(raw, dict):
-        raise ToolError('min_gaps は型の名前から秒への対応で渡してください（例 {"zoom": 6}）')
+        raise ToolError(
+            fill_later(
+                "min_gaps は型の名前から秒への対応で渡してください（例 {example}）",
+                example='{"zoom": 6}',
+            )
+        )
     gaps: dict[str, float] = {}
     for key, value in raw.items():
         # NaN と無限大も断る 通すと limit_seconds に入り、厳密な JSON として読めない返事になる
         valid = isinstance(value, (int, float)) and not isinstance(value, bool)
         if not valid or not math.isfinite(value) or value < 0:
-            raise ToolError(f"min_gaps の {key} は 0 以上の有限の秒です（{value!r} が来ました）")
+            raise ToolError(
+                fill_later(
+                    "min_gaps の {key} は 0 以上の有限の秒です（{value} が来ました）",
+                    key=key,
+                    value=repr(value),
+                )
+            )
         gaps[str(key)] = float(value)
     return gaps
 
@@ -2295,7 +2389,12 @@ def _measure_direction(host: EditorHost, arguments: dict[str, Any]) -> object:
     if raw_scene:
         scene = project.find_scene(SceneId(raw_scene))
         if scene is None:
-            raise ToolError(f"シーンが見つかりません: {raw_scene}（list_scenes で一覧を取れます）")
+            raise ToolError(
+                fill_later(
+                    "シーンが見つかりません: {raw_scene}（list_scenes で一覧を取れます）",
+                    raw_scene=raw_scene,
+                )
+            )
         timeline = scene.timeline
     colors = frozenset(d.kind for d in registry.all() if d.category == _COLOR_CATEGORY)
     start = arguments.get("start_frame")
@@ -2310,7 +2409,7 @@ def _measure_direction(host: EditorHost, arguments: dict[str, Any]) -> object:
             min_gaps=_min_gaps_argument(arguments),
         )
     except ValueError as exc:
-        raise ToolError(str(exc)) from exc
+        raise ToolError(reason_of(exc)) from exc
     head: dict[str, Any] = {
         "scene_id": raw_scene or None,
         "start_frame": report.start_frame,
@@ -2352,9 +2451,13 @@ def _direction_taste(host: EditorHost, arguments: dict[str, Any]) -> DirectionTa
     genre = str(arguments.get("genre") or taste.genre)
     strength = str(arguments.get("strength") or taste.strength)
     if genre not in DIRECTION_GENRES:
-        raise ToolError(f"genre は {'・'.join(DIRECTION_GENRES)} のどれかです")
+        raise ToolError(
+            fill_later("genre は {names} のどれかです", names="・".join(DIRECTION_GENRES))
+        )
     if strength not in DIRECTION_STRENGTHS:
-        raise ToolError(f"strength は {'・'.join(DIRECTION_STRENGTHS)} のどれかです")
+        raise ToolError(
+            fill_later("strength は {names} のどれかです", names="・".join(DIRECTION_STRENGTHS))
+        )
     return DirectionTaste(genre=genre, strength=strength)
 
 
@@ -2414,27 +2517,45 @@ def _direction_cues(project: Project, arguments: dict[str, Any]) -> list[Cue]:
     """手がかりの引数（タイムラインのフレーム）を秒の手がかりにする"""
     raw = arguments.get("cues")
     if not isinstance(raw, list) or not raw:
-        raise ToolError("cues は find_highlights の区間を並べた配列です（1 つ以上）")
+        raise ToolError(tr_later("cues は find_highlights の区間を並べた配列です（1 つ以上）"))
     if len(raw) > DIRECTION_CUES_LIMIT:
-        raise ToolError(f"cues は {DIRECTION_CUES_LIMIT} 個までです")
+        raise ToolError(
+            fill_later(
+                "cues は {DIRECTION_CUES_LIMIT} 個までです",
+                DIRECTION_CUES_LIMIT=DIRECTION_CUES_LIMIT,
+            )
+        )
     rate = project.timeline.rate
     cues: list[Cue] = []
     for number, item in enumerate(raw, start=1):
         if not isinstance(item, dict):
-            raise ToolError(f"cues の {number} 番目がオブジェクトではありません")
+            raise ToolError(
+                fill_later("cues の {number} 番目がオブジェクトではありません", number=number)
+            )
         signal = item.get("signal")
         if signal not in DIRECTION_CUES:
             raise ToolError(
-                f"cues の {number} 番目の signal は {'・'.join(DIRECTION_CUES)} のどれかです"
+                fill_later(
+                    "cues の {number} 番目の signal は {names} のどれかです",
+                    number=number,
+                    names="・".join(DIRECTION_CUES),
+                )
             )
         start, end = item.get("start_frame"), item.get("end_frame")
         score = item.get("score", 0.5)
         if not (isinstance(start, int) and isinstance(end, int)) or not (
             _is_int(start) and _is_int(end) and 0 <= start < end
         ):
-            raise ToolError(f"cues の {number} 番目の start_frame・end_frame が正しくありません")
+            raise ToolError(
+                fill_later(
+                    "cues の {number} 番目の start_frame・end_frame が正しくありません",
+                    number=number,
+                )
+            )
         if isinstance(score, bool) or not isinstance(score, int | float) or not 0 <= score <= 1:
-            raise ToolError(f"cues の {number} 番目の score は 0〜1 の数です")
+            raise ToolError(
+                fill_later("cues の {number} 番目の score は 0〜1 の数です", number=number)
+            )
         clip = item.get("clip_id")
         cues.append(
             Cue(
@@ -2458,8 +2579,10 @@ def _propose_direction(host: EditorHost, arguments: dict[str, Any]) -> object:
         # 開いたシーンの時刻とクリップで計画しても、計画と〔付ける〕はメインへ当たる
         # シーンのクリップが見つからず、同じ時刻に映るメインの素材へ寄ってしまう
         raise ToolError(
-            "シーンを開いたままでは演出の計画を立てられません"
-            " set_active_scene でメインに戻してから頼んでください"
+            tr_later(
+                "シーンを開いたままでは演出の計画を立てられません"
+                " set_active_scene でメインに戻してから頼んでください"
+            )
         )
     project = host.document.project
     taste = _direction_taste(host, arguments)
@@ -2468,13 +2591,15 @@ def _propose_direction(host: EditorHost, arguments: dict[str, Any]) -> object:
     start = _frame_argument(arguments, "start_frame", 0)
     end = _frame_argument(arguments, "end_frame", project.timeline.duration)
     if end <= start:
-        raise ToolError("範囲（start_frame〜end_frame）が空です")
+        raise ToolError(tr_later("範囲（start_frame〜end_frame）が空です"))
     sound = None
     version: tuple[int, int] | None = None
     raw_sound = arguments.get("sound_media_id")
     raw_file = arguments.get("sound_file_id")
     if raw_sound and raw_file:
-        raise ToolError("sound_media_id と sound_file_id はどちらか 1 つだけ渡してください")
+        raise ToolError(
+            tr_later("sound_media_id と sound_file_id はどちらか 1 つだけ渡してください")
+        )
     if raw_sound:
         sound = _require_media(project, str(raw_sound))
     elif raw_file:
@@ -2649,7 +2774,13 @@ def _marker_frame(value: object, name: str) -> int:
     置かれる（2.5 秒のつもりが 2 フレーム目）
     """
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        raise ToolError(f"{name} は 0 以上の整数（フレーム）で渡してください: {value!r}")
+        raise ToolError(
+            fill_later(
+                "{name} は 0 以上の整数（フレーム）で渡してください: {value}",
+                name=name,
+                value=repr(value),
+            )
+        )
     return value
 
 
@@ -2657,22 +2788,37 @@ def _marker_color(value: object) -> str:
     # 呼ぶ側はスキーマを確かめずに渡してくる 文字にしてから見ると、形の違う値の理由が
     # 「色の形」だけになり、何を渡し間違えたかが AI に伝わらない
     if not isinstance(value, str) or not valid_marker_color(value):
-        raise ToolError(f"色は #RRGGBB の文字列で渡してください: {value!r}")
+        raise ToolError(
+            fill_later("色は #RRGGBB の文字列で渡してください: {value}", value=repr(value))
+        )
     return value
 
 
 def _marker_label(value: object) -> str:
     # 文字にして受けると、数や null が "123" "None" という名前で目次に入る
     if not isinstance(value, str):
-        raise ToolError(f"名前は文字列で渡してください（{type(value).__name__} が来ました）")
+        raise ToolError(
+            fill_later(
+                "名前は文字列で渡してください（{type_name} が来ました）",
+                type_name=type(value).__name__,
+            )
+        )
     label = value.strip()
     if len(label) > MARKER_LABEL_LIMIT:
-        raise ToolError(f"名前は {MARKER_LABEL_LIMIT} 文字までです（{len(label)} 文字）")
+        raise ToolError(
+            fill_later(
+                "名前は {MARKER_LABEL_LIMIT} 文字までです（{count} 文字）",
+                MARKER_LABEL_LIMIT=MARKER_LABEL_LIMIT,
+                count=len(label),
+            )
+        )
     # コマンドでも断るが、ここで先に断って直し方を添える 空白に直して通すと、本人の文が
     # 黙って変わる（人の右クリックも同じく断る）
     if has_line_break(label):
         raise ToolError(
-            "名前に改行は入れられません 1 行の見出しにしてください（目次の 1 行が割れます）"
+            tr_later(
+                "名前に改行は入れられません 1 行の見出しにしてください（目次の 1 行が割れます）"
+            )
         )
     return label
 
@@ -2681,7 +2827,10 @@ def _require_marker(host: EditorHost, frame: int) -> Marker:
     marker = marker_at(_project(host).timeline, frame)
     if marker is None:
         raise ToolError(
-            f"{frame} フレームに目印がありません（list_markers で位置を確かめてください）"
+            fill_later(
+                "{frame} フレームに目印がありません（list_markers で位置を確かめてください）",
+                frame=frame,
+            )
         )
     return marker
 
@@ -2696,19 +2845,32 @@ def _list_markers(host: EditorHost, arguments: dict[str, Any]) -> object:
 def _add_markers(host: EditorHost, arguments: dict[str, Any]) -> object:
     items = arguments.get("markers")
     if not isinstance(items, list) or not items:
-        raise ToolError("markers に置く目印を 1 つ以上渡してください")
+        raise ToolError(tr_later("markers に置く目印を 1 つ以上渡してください"))
     if len(items) > MAX_MARKERS_PER_CALL:
-        raise ToolError(f"1 回に置ける目印は {MAX_MARKERS_PER_CALL} 個までです（{len(items)} 個）")
+        raise ToolError(
+            fill_later(
+                "1 回に置ける目印は {MAX_MARKERS_PER_CALL} 個までです（{count} 個）",
+                MAX_MARKERS_PER_CALL=MAX_MARKERS_PER_CALL,
+                count=len(items),
+            )
+        )
     timeline = _project(host).timeline
     markers: list[Marker] = []
     for item in items:
         if not isinstance(item, dict):
-            raise ToolError("markers の要素は {frame, label, color} の形で渡してください")
+            raise ToolError(
+                fill_later(
+                    "markers の要素は {shape} の形で渡してください", shape="{frame, label, color}"
+                )
+            )
         frame = _marker_frame(item.get("frame"), "frame")
         if marker_at(timeline, frame) is not None:
             raise ToolError(
-                f"{frame} フレームにはもう目印があります 名前や色を変えるなら update_marker を"
-                "使ってください"
+                fill_later(
+                    "{frame} フレームにはもう目印があります 名前や色を変えるなら "
+                    "update_marker を使ってください",
+                    frame=frame,
+                )
             )
         # 既定へ回すのは省いたときだけ 値の真偽で分けると、渡し間違えた 0 や空の色が
         # 確かめられずに黄色の目印になる
@@ -2732,7 +2894,7 @@ def _update_marker(host: EditorHost, arguments: dict[str, Any]) -> object:
     frame = _marker_frame(arguments.get("frame"), "frame")
     current = _require_marker(host, frame)
     if not any(key in arguments for key in ("to_frame", "label", "color")):
-        raise ToolError("to_frame・label・color のどれかを指定してください")
+        raise ToolError(tr_later("to_frame・label・color のどれかを指定してください"))
     changed = Marker(
         frame=(
             _marker_frame(arguments["to_frame"], "to_frame")
@@ -2751,18 +2913,20 @@ def _delete_markers(host: EditorHost, arguments: dict[str, Any]) -> object:
     everything = _flag_argument(arguments, "all", False)
     # 両方来たら断る all を先に見ると、位置を指したつもりの頼みで本人の目印が全部消える
     if everything and arguments.get("frames") is not None:
-        raise ToolError("frames と all は一緒に渡せません どちらか 1 つにしてください")
+        raise ToolError(tr_later("frames と all は一緒に渡せません どちらか 1 つにしてください"))
     if everything:
         # 目印の数だけ位置を並べる コマンドは位置 1 つで先頭の 1 つだけを消すので、位置の
         # 重なりをまとめると、手で書いた作品の同じ位置の 2 つ目が残る
         frames = tuple(marker.frame for marker in timeline.markers)
         if not frames:
-            raise ToolError("消す目印がありません")
+            raise ToolError(tr_later("消す目印がありません"))
     else:
         # 省いたら断る 空の引数で全部消えると、指定し忘れただけで本人の目印が丸ごと消える
         given = arguments.get("frames")
         if not isinstance(given, list) or not given:
-            raise ToolError("frames に消す目印の位置を渡してください（全部なら all を真に）")
+            raise ToolError(
+                tr_later("frames に消す目印の位置を渡してください（全部なら all を真に）")
+            )
         # 同じ位置を 2 度書いた頼みは 1 つにまとめる 一覧の位置を重ねて渡しただけで、
         # 同じ位置に目印が 2 つ無いと断られるのは AI に分かりにくい
         frames = tuple(dict.fromkeys(_marker_frame(value, "frames") for value in given))
@@ -2876,10 +3040,22 @@ def _optional_number(
     if value is None:
         return None
     if isinstance(value, bool) or not isinstance(value, int | float):
-        raise ToolError(f"{key} は数で渡してください（{value!r} が来ました）")
+        raise ToolError(
+            fill_later(
+                "{key} は数で渡してください（{value} が来ました）", key=key, value=repr(value)
+            )
+        )
     number = float(value)
     if not math.isfinite(number) or not low <= number <= high:
-        raise ToolError(f"{key} は {low:g}〜{high:g} で渡してください（{value!r} が来ました）")
+        raise ToolError(
+            fill_later(
+                "{key} は {low:g}〜{high:g} で渡してください（{value} が来ました）",
+                key=key,
+                low=low,
+                high=high,
+                value=repr(value),
+            )
+        )
     return number
 
 
@@ -2900,7 +3076,7 @@ def _scene_query(arguments: dict[str, Any]) -> _SceneQuery:
     end = _optional_number(arguments, "to_seconds", 0.0)
     wait = _number_or(arguments, "wait_seconds", DEFAULT_SCENE_WAIT, 0.0, MAX_SCENE_WAIT)
     if start is not None and end is not None and end <= start:
-        raise ToolError("to_seconds は from_seconds より後にしてください")
+        raise ToolError(tr_later("to_seconds は from_seconds より後にしてください"))
     return _SceneQuery(threshold, min_scene, start, end, wait)
 
 
@@ -2909,7 +3085,11 @@ def _detect_scenes(host: EditorHost, arguments: dict[str, Any]) -> object:
     project = _project(host)
     media = _require_media(project, str(arguments.get("media_id", "")))
     if not media.has_video:
-        raise ToolError(f"{media.name} には映像がありません（場面は映像の切り替わりから探します）")
+        raise ToolError(
+            fill_later(
+                "{name} には映像がありません（場面は映像の切り替わりから探します）", name=media.name
+            )
+        )
     query = _scene_query(arguments)
     # 頼むのは呼ばれた最初だけ 失敗した素材も、もう 1 度呼ばれたら頼み直す（直した素材のため）
     host.request_scenes(media)
@@ -2935,7 +3115,13 @@ def _scene_result(
     arguments: dict[str, Any],
 ) -> object:
     if state.signal is None and state.failure is not None:
-        raise ToolError(f"{media.name} の場面を調べられませんでした: {state.failure}")
+        raise ToolError(
+            fill_later(
+                "{name} の場面を調べられませんでした: {failure}",
+                name=media.name,
+                failure=state.failure,
+            )
+        )
     signal = state.signal if state.signal is not None else SceneSignal.empty(complete=False)
     project = _project(host)
     stream = _video_stream(media, signal.stream)
@@ -3075,16 +3261,26 @@ def _search_words(arguments: dict[str, Any]) -> list[str]:
     raw = arguments.get("queries")
     if not isinstance(raw, list) or not raw:
         raise ToolError(
-            "queries は引く語の並び（1 つ以上）で渡してください 言い換えも並べて渡せます"
+            tr_later("queries は引く語の並び（1 つ以上）で渡してください 言い換えも並べて渡せます")
         )
     if len(raw) > MAX_SEARCH_WORDS:
-        raise ToolError(f"queries は {MAX_SEARCH_WORDS} 語までにしてください（{len(raw)} 語）")
+        raise ToolError(
+            fill_later(
+                "queries は {MAX_SEARCH_WORDS} 語までにしてください（{count} 語）",
+                MAX_SEARCH_WORDS=MAX_SEARCH_WORDS,
+                count=len(raw),
+            )
+        )
     words = _string_items(raw, "queries")
     for index, word in enumerate(words):
         if len(word) > MAX_SEARCH_WORD_CHARS:
             raise ToolError(
-                f"queries の {index + 1} 個目が長すぎます（{MAX_SEARCH_WORD_CHARS} 文字まで）"
-                " 文ではなく、含まれていそうな語に分けて渡してください"
+                fill_later(
+                    "queries の {value} 個目が長すぎます（{MAX_SEARCH_WORD_CHARS} "
+                    "文字まで） 文ではなく、含まれていそうな語に分けて渡してください",
+                    value=index + 1,
+                    MAX_SEARCH_WORD_CHARS=MAX_SEARCH_WORD_CHARS,
+                )
             )
     return words
 
@@ -3094,12 +3290,20 @@ def _search_kinds(arguments: dict[str, Any]) -> tuple[str, ...]:
     if raw is None:
         return SEARCH_KINDS
     if not isinstance(raw, list) or not raw:
-        raise ToolError(f"kinds は {'・'.join(SEARCH_KINDS)} の並びで渡してください")
+        raise ToolError(
+            fill_later("kinds は {names} の並びで渡してください", names="・".join(SEARCH_KINDS))
+        )
     kinds = _string_items(raw, "kinds")
     unknown = [kind for kind in kinds if kind not in SEARCH_KINDS]
     if unknown:
         # 黙って捨てると、綴りを間違えた種類を引かずに「無い」と答える
-        raise ToolError(f"kinds は {'・'.join(SEARCH_KINDS)} です（{'・'.join(unknown)} は無い）")
+        raise ToolError(
+            fill_later(
+                "kinds は {names} です（{names2} は無い）",
+                names="・".join(SEARCH_KINDS),
+                names2="・".join(unknown),
+            )
+        )
     return tuple(kinds)
 
 
@@ -3119,7 +3323,7 @@ def _search_media(host: EditorHost, arguments: dict[str, Any]) -> object:
             kinds=kinds,
         )
     except ValueError as exc:
-        raise ToolError(f"{exc} queries の語を見直してください") from exc
+        raise ToolError(fill_later("{exc} queries の語を見直してください", exc=exc)) from exc
     searched = [media for media in project.media if only is None or media.id == only.id]
     head: dict[str, Any] = {
         "media_searched": len(searched),
@@ -3159,12 +3363,17 @@ def _library_category(library: MaterialLibrary, arguments: dict[str, Any]) -> st
         return None
     # 文字か確かめてから表で引く 配列や辞書を渡されると、表で引く所で型の例外になり道具ごと落ちる
     if not isinstance(raw, str) or raw not in LIBRARY_CATEGORIES:
-        raise ToolError(f"category は {'・'.join(LIBRARY_CATEGORIES)} のどれかです")
+        raise ToolError(
+            fill_later("category は {names} のどれかです", names="・".join(LIBRARY_CATEGORIES))
+        )
     if raw not in library.ai_categories:
         raise ToolError(
-            f"{LIBRARY_CATEGORIES[str(raw)]}の分類は、本人が AI に使わせない設定にしています"
-            " 使わずに、そう伝えます（選ぶのは本人 表示 → 設定… の"
-            "「エクスプローラー: AI に使わせる分類」）"
+            fill_later(
+                "{LIBRARY_CATEGORIES}の分類は、本人が AI に使わせない設定にしています "
+                "使わずに、そう伝えます（選ぶのは本人 表示 → 設定… の「エクスプローラー: "
+                "AI に使わせる分類」）",
+                LIBRARY_CATEGORIES=LIBRARY_CATEGORIES[str(raw)],
+            )
         )
     return str(raw)
 
@@ -3207,7 +3416,7 @@ def _search_library(host: EditorHost, arguments: dict[str, Any]) -> object:
     category = _library_category(library, arguments)
     query = arguments.get("query", "")
     if not isinstance(query, str):
-        raise ToolError("query は文字で渡してください")
+        raise ToolError(tr_later("query は文字で渡してください"))
     shortest = _optional_number(arguments, "min_seconds", 0.0)
     longest = _optional_number(arguments, "max_seconds", 0.0)
     # 本人がお気に入りに入れた物だけ（いつもの効果音） 使ってよい分類の外の物は、
@@ -3388,14 +3597,20 @@ def _library_media(host: EditorHost, raw: object) -> tuple[MediaItem, bool]:
     素材一覧に 2 つ並び、取り消しの後も片方だけが残る
     """
     if not isinstance(raw, str) or not raw:
-        raise ToolError("library_file_id は search_library の file_id を文字で渡してください")
+        raise ToolError(
+            tr_later("library_file_id は search_library の file_id を文字で渡してください")
+        )
     # 覚えていない印は見て回らずに断る 道具は画面のスレッドで動くので、ここで登録したフォルダを
     # 全部見て回ると大きな登録先で画面が止まる（search_library は裏で見て回り、印を覚える）
     file = host.material_library.find_for_ai(raw, scan=False)
     if file is None:
         raise ToolError(
-            f"library_file_id のファイルが見つかりません: {raw}（本人が AI に使わせる分類の"
-            "フォルダの物だけを指せます search_library で探し直してください）"
+            fill_later(
+                "library_file_id のファイルが見つかりません: {raw}（本人が AI "
+                "に使わせる分類のフォルダの物だけを指せます search_library "
+                "で探し直してください）",
+                raw=raw,
+            )
         )
     key = os.path.normcase(str(file.path))
     for media in host.document.project.media:
@@ -3407,8 +3622,11 @@ def _library_media(host: EditorHost, raw: object) -> tuple[MediaItem, bool]:
         # 開けない訳の文には場所が入る 名前と場所を送ると宣言していない道具（propose_direction）
         # からも呼ぶので、場所を出さずに断る
         raise ToolError(
-            f"登録したフォルダのファイルを開けません（{raw}） 壊れているか、読めない形式です"
-            " 別の file_id を選んでください"
+            fill_later(
+                "登録したフォルダのファイルを開けません（{raw}） "
+                "壊れているか、読めない形式です 別の file_id を選んでください",
+                raw=raw,
+            )
         ) from None
 
 
@@ -3431,8 +3649,11 @@ def _library_media_versioned(
     after = file_version(media.path)
     if before is None or before != after:
         raise ToolError(
-            f"登録したフォルダのファイルが調べている間に変わりました（{raw}）"
-            " もう一度呼んでください"
+            fill_later(
+                "登録したフォルダのファイルが調べている間に変わりました（{raw}） "
+                "もう一度呼んでください",
+                raw=raw,
+            )
         )
     return media, after
 
@@ -3454,10 +3675,15 @@ def _hiding_library_names(
             if not isinstance(raw, str) or not raw:
                 raise
             file = host.material_library.find_for_ai(raw, scan=False)
-            text = str(exc)
-            if file is not None:
-                text = text.replace(file.name, f"〔{raw}〕").replace(file.path.stem, f"〔{raw}〕")
-            raise ToolError(text) from None
+            if file is None:
+                raise
+            name, stem, mark = file.name, file.path.stem, f"〔{raw}〕"
+
+            def hide(text: str) -> str:
+                return text.replace(name, mark).replace(stem, mark)
+
+            # 伏せた後も訳せる形を保つ 文字にすると人の画面で訳せない（PR #616 のレビュー）
+            raise ToolError(hidden_reason(exc, hide)) from None
 
     return guarded
 
@@ -3468,8 +3694,10 @@ def _media_or_library(host: EditorHost, arguments: dict[str, Any]) -> tuple[Medi
     has_file = arguments.get("library_file_id") not in (None, "")
     if has_media == has_file:
         raise ToolError(
-            "media_id（作品の素材）か library_file_id（search_library の file_id）の"
-            "どちらか 1 つを渡してください"
+            tr_later(
+                "media_id（作品の素材）か library_file_id（search_library の file_id）の"
+                "どちらか 1 つを渡してください"
+            )
         )
     if has_file:
         return _library_media(host, arguments["library_file_id"])
@@ -3530,7 +3758,7 @@ def _sheet_query(arguments: dict[str, Any]) -> _SheetQuery:
     """引数を先に全部確かめる 解析を待った後で断ると、待った時間が無駄になる"""
     offset = _whole_number(arguments, "offset", 0)
     if offset < 0:
-        raise ToolError(f"offset は 0 以上にしてください（{offset}）")
+        raise ToolError(fill_later("offset は 0 以上にしてください（{offset}）", offset=offset))
     return _SheetQuery(
         offset=offset,
         count=_within(arguments, "count", SHEET_DEFAULT_COUNT, 1, SHEET_MAX_COUNT),
@@ -3551,8 +3779,11 @@ def _media_scene_sheet(host: EditorHost, arguments: dict[str, Any]) -> object:
     if not media.has_video:
         # 名前は書かない この道具は名前と場所を送ると宣言していない（ID で伝わる）
         raise ToolError(
-            f"素材 {media.id} には映像がありません 場面の絵は映像から描きます"
-            " 字幕は search_media で引けます"
+            fill_later(
+                "素材 {id} には映像がありません 場面の絵は映像から描きます 字幕は "
+                "search_media で引けます",
+                id=media.id,
+            )
         )
     query = _sheet_query(arguments)
     host.request_scenes(media)
@@ -3586,11 +3817,16 @@ def _scene_sheet(
         if state.failure is not None:
             # 失敗の文には素材の場所が入りうる 理由は名前と場所を送ると宣言した detect_scenes で読む
             raise ToolError(
-                f"素材 {media.id} の場面を調べられませんでした 理由は detect_scenes で読めます"
+                fill_later(
+                    "素材 {id} の場面を調べられませんでした 理由は detect_scenes で読めます",
+                    id=media.id,
+                )
             )
         raise ToolError(
-            "場面の解析がまだ始まったばかりです wait_seconds を延ばすか、しばらくしてから"
-            " 同じ引数で呼び直してください"
+            tr_later(
+                "場面の解析がまだ始まったばかりです wait_seconds を延ばすか、しばらくしてから"
+                " 同じ引数で呼び直してください"
+            )
         )
     signal = state.signal
     duration = float(media.duration)
@@ -3599,10 +3835,16 @@ def _scene_sheet(
     spans = scene_spans(cuts, end, query.longest)
     if not spans:
         raise ToolError(
-            "描ける場面がありません（解析できた長さが 0 秒） 少し待って呼び直してください"
+            tr_later("描ける場面がありません（解析できた長さが 0 秒） 少し待って呼び直してください")
         )
     if query.offset >= len(spans):
-        raise ToolError(f"offset は 0〜{len(spans) - 1} にしてください（場面は {len(spans)} 個）")
+        raise ToolError(
+            fill_later(
+                "offset は 0〜{value} にしてください（場面は {count} 個）",
+                value=len(spans) - 1,
+                count=len(spans),
+            )
+        )
     chosen = spans[query.offset : query.offset + query.count]
     rate = _project(host).rate
     middles = [(head + tail) / 2 for head, tail in chosen]
@@ -3618,7 +3860,7 @@ def _scene_sheet(
             max_edge=host.image_edge,
         )
     except SheetError as exc:
-        raise ToolError(str(exc)) from exc
+        raise ToolError(reason_of(exc)) from exc
     # 説明ありと書くのは、両端が同じ場面（remember と同じ _span_key）の説明があるときだけ
     # 真ん中が古い説明の中にあるかで見ると、解析の途中で書いた仮の末尾の場面（解析できた所で
     # 切った物）の説明が、解析を終えてのびた場面まで覆って見え、AI が見直さずにのびた分が
@@ -3659,29 +3901,47 @@ def _scene_sheet(
 
 def _scene_note(media: MediaItem, entry: object, index: int) -> SceneNote:
     """覚える場面 1 つを確かめる 断る文に説明の文は書かない（字幕と文字を送ると宣言していない）"""
-    where = f"scenes の {index + 1} 個目"
+    where = fill_later("scenes の {number} 個目", number=index + 1)
     if not isinstance(entry, dict):
-        raise ToolError(f"{where} は from_seconds・to_seconds・text を持つ物で渡してください")
+        raise ToolError(
+            fill_later(
+                "{where} は from_seconds・to_seconds・text を持つ物で渡してください", where=where
+            )
+        )
     times: list[float] = []
     for key in ("from_seconds", "to_seconds"):
         value = entry.get(key)
         if isinstance(value, bool) or not isinstance(value, int | float):
-            raise ToolError(f"{where} の {key} は秒の数で渡してください")
+            raise ToolError(
+                fill_later("{where} の {key} は秒の数で渡してください", where=where, key=key)
+            )
         times.append(float(value))
     start, end = times
     duration = float(media.duration)
     # 終わりは 1 フレームほどはみ出してよい 場面の区切りは 3 桁に丸めて返している
     if duration > 0 and end > duration + 0.05:
-        raise ToolError(f"{where} の to_seconds が素材の長さ（{round(duration, 3)} 秒）を越えます")
+        raise ToolError(
+            fill_later(
+                "{where} の to_seconds が素材の長さ（{duration} 秒）を越えます",
+                where=where,
+                duration=round(duration, 3),
+            )
+        )
     text = entry.get("text")
     if not isinstance(text, str) or not text.strip():
-        raise ToolError(f"{where} の text（場面の説明）を書いてください")
+        raise ToolError(fill_later("{where} の text（場面の説明）を書いてください", where=where))
     if len(text.strip()) > NOTE_TEXT_LIMIT:
-        raise ToolError(f"{where} の text は {NOTE_TEXT_LIMIT} 文字までにしてください")
+        raise ToolError(
+            fill_later(
+                "{where} の text は {NOTE_TEXT_LIMIT} 文字までにしてください",
+                where=where,
+                NOTE_TEXT_LIMIT=NOTE_TEXT_LIMIT,
+            )
+        )
     try:
         return SceneNote(start=start, end=end, text=text.strip())
     except ValueError as exc:
-        raise ToolError(f"{where}: {exc}") from exc
+        raise ToolError(fill_later("{where}: {exc}", where=where, exc=exc)) from exc
 
 
 def _span_key(note: SceneNote) -> tuple[float, float]:
@@ -3698,13 +3958,20 @@ def _remember_scene_descriptions(host: EditorHost, arguments: dict[str, Any]) ->
     if raw is None:
         raw = []
     if not isinstance(raw, list):
-        raise ToolError("scenes は覚える場面の並びで渡してください")
+        raise ToolError(tr_later("scenes は覚える場面の並びで渡してください"))
     if not raw and not clear:
         raise ToolError(
-            "scenes に覚える場面を 1 つ以上渡してください（全部忘れるときは clear を true に）"
+            tr_later(
+                "scenes に覚える場面を 1 つ以上渡してください（全部忘れるときは clear を true に）"
+            )
         )
     if len(raw) > MAX_NOTES_PER_CALL:
-        raise ToolError(f"scenes は 1 回に {MAX_NOTES_PER_CALL} 個までにしてください")
+        raise ToolError(
+            fill_later(
+                "scenes は 1 回に {MAX_NOTES_PER_CALL} 個までにしてください",
+                MAX_NOTES_PER_CALL=MAX_NOTES_PER_CALL,
+            )
+        )
     fresh: dict[tuple[float, float], SceneNote] = {}
     for index, entry in enumerate(raw):
         note = _scene_note(media, entry, index)
@@ -3714,8 +3981,11 @@ def _remember_scene_descriptions(host: EditorHost, arguments: dict[str, Any]) ->
     merged = sorted([*kept, *fresh.values()], key=lambda note: (note.start, note.end))
     if len(merged) > MAX_NOTES_PER_MEDIA:
         raise ToolError(
-            f"素材 1 本に覚えられる説明は {MAX_NOTES_PER_MEDIA} 個までです"
-            " 場面の区切り（media_scene_sheet の max_scene_seconds）を長くしてください"
+            fill_later(
+                "素材 1 本に覚えられる説明は {MAX_NOTES_PER_MEDIA} 個までです "
+                "場面の区切り（media_scene_sheet の max_scene_seconds）を長くしてください",
+                MAX_NOTES_PER_MEDIA=MAX_NOTES_PER_MEDIA,
+            )
         )
     try:
         host.remember_scene_notes(media, tuple(merged))
@@ -3724,8 +3994,10 @@ def _remember_scene_descriptions(host: EditorHost, arguments: dict[str, Any]) ->
         # 伏せ字に通すのは ToolError だけなので、そのまま投げると名前を送らないと決めた人の
         # ユーザー名入りの場所が AI へ渡る 場所は書かずに、どうすればよいかだけを返す
         raise ToolError(
-            "場面の説明を控えに書けませんでした 置き場の空きと権限を確かめてから、"
-            "もう 1 度呼んでください"
+            tr_later(
+                "場面の説明を控えに書けませんでした 置き場の空きと権限を確かめてから、"
+                "もう 1 度呼んでください"
+            )
         ) from exc
     return {
         "media_id": str(media.id),
@@ -3766,21 +4038,30 @@ def _highlight_query(media: MediaItem, arguments: dict[str, Any]) -> _HighlightQ
         signals = HIGHLIGHT_SIGNALS
     else:
         if not isinstance(given, list) or not given:
-            raise ToolError(f"signals は {'・'.join(HIGHLIGHT_SIGNALS)} から選んだ並びです")
+            raise ToolError(
+                fill_later(
+                    "signals は {names} から選んだ並びです", names="・".join(HIGHLIGHT_SIGNALS)
+                )
+            )
         unknown = [str(name) for name in given if name not in HIGHLIGHT_SIGNALS]
         if unknown:
             raise ToolError(
-                f"signals に知らない手がかりがあります: {', '.join(unknown)}"
-                f"（{'・'.join(HIGHLIGHT_SIGNALS)} から選ぶ）"
+                fill_later(
+                    "signals に知らない手がかりがあります: {names}（{names2} から選ぶ）",
+                    names=", ".join(unknown),
+                    names2="・".join(HIGHLIGHT_SIGNALS),
+                )
             )
         signals = tuple(name for name in HIGHLIGHT_SIGNALS if name in given)
     order = str(arguments.get("order") or "score")
     if order not in HIGHLIGHT_ORDERS:
-        raise ToolError(f"order は {'・'.join(HIGHLIGHT_ORDERS)} のどれかです")
+        raise ToolError(
+            fill_later("order は {names} のどれかです", names="・".join(HIGHLIGHT_ORDERS))
+        )
     start = _optional_number(arguments, "from_seconds", 0.0)
     end = _optional_number(arguments, "to_seconds", 0.0)
     if start is not None and end is not None and end <= start:
-        raise ToolError("to_seconds は from_seconds より後にしてください")
+        raise ToolError(tr_later("to_seconds は from_seconds より後にしてください"))
     return _HighlightQuery(
         signals=signals,
         threshold=_number_or(
@@ -3807,8 +4088,12 @@ def _find_highlights(host: EditorHost, arguments: dict[str, Any]) -> object:
     if not (hears and media.has_audio) and not (sees and media.has_video):
         # 調べられる手がかりが 1 つも無い 空の一覧を返すと「盛り上がりは無い」と読まれる
         raise ToolError(
-            f"{media.name} では頼んだ手がかり（{'・'.join(query.signals)}）を調べられません"
-            " 笑い声と音量は音声から、動きは映像から見ます"
+            fill_later(
+                "{name} では頼んだ手がかり（{names}）を調べられません "
+                "笑い声と音量は音声から、動きは映像から見ます",
+                name=media.name,
+                names="・".join(query.signals),
+            )
         )
     if not sees or not media.has_video:
         return _highlight_result(host, media, query, None, arguments)
@@ -4102,7 +4387,7 @@ def _screen_query(arguments: dict[str, Any], kind: ScreenKind) -> _ScreenQuery:
     start = _optional_number(arguments, "from_seconds", 0.0)
     end = _optional_number(arguments, "to_seconds", 0.0)
     if start is not None and end is not None and end <= start:
-        raise ToolError("to_seconds は from_seconds より後にしてください")
+        raise ToolError(tr_later("to_seconds は from_seconds より後にしてください"))
     wait = _number_or(arguments, "wait_seconds", DEFAULT_SCENE_WAIT, 0.0, MAX_SCENE_WAIT)
     score = _number_or(arguments, "min_score", DEFAULT_FACE_SCORE, *FACE_SCORE_RANGE)
     return _ScreenQuery(kind, start, end, wait, score)
@@ -4122,7 +4407,13 @@ def _detect_screen(host: EditorHost, arguments: dict[str, Any], kind: ScreenKind
     project = _project(host)
     media = _require_media(project, str(arguments.get("media_id", "")))
     if not media.has_video:
-        raise ToolError(f"{media.name} には映像がありません（{kind.label}は映像の絵から調べます）")
+        raise ToolError(
+            fill_later(
+                "{name} には映像がありません（{label}は映像の絵から調べます）",
+                name=media.name,
+                label=kind.label,
+            )
+        )
     query = _screen_query(arguments, kind)
     # 頼むのは呼ばれた最初だけ 失敗した素材（部品が無かった）も、呼ばれたら頼み直す
     # 部品を入れた後に AI が呼び直せば、そのまま調べ始める
@@ -4174,7 +4465,14 @@ def _screen_result(
 ) -> object:
     kind = query.kind
     if state.report is None and state.failure is not None:
-        raise ToolError(f"{media.name} の{kind.label}を調べられませんでした: {state.failure}")
+        raise ToolError(
+            fill_later(
+                "{name} の{label}を調べられませんでした: {failure}",
+                name=media.name,
+                label=kind.label,
+                failure=state.failure,
+            )
+        )
     project = _project(host)
     report = state.report
     name = "samples"
@@ -4261,10 +4559,22 @@ def _limit_number(
     if value is None:
         return default
     if isinstance(value, bool) or not isinstance(value, int | float):
-        raise ToolError(f"{key} は数で渡してください（{value!r} が来ました）")
+        raise ToolError(
+            fill_later(
+                "{key} は数で渡してください（{value} が来ました）", key=key, value=repr(value)
+            )
+        )
     number = float(value)
     if not math.isfinite(number) or not low <= number <= high:
-        raise ToolError(f"{key} は {low:g}〜{high:g} で渡してください（{value!r} が来ました）")
+        raise ToolError(
+            fill_later(
+                "{key} は {low:g}〜{high:g} で渡してください（{value} が来ました）",
+                key=key,
+                low=low,
+                high=high,
+                value=repr(value),
+            )
+        )
     return number
 
 
@@ -4275,11 +4585,19 @@ def _check_kinds(arguments: dict[str, Any]) -> frozenset[str]:
     if isinstance(raw, str):
         raw = [raw]
     if not isinstance(raw, list) or not raw:
-        raise ToolError(f"checks は {', '.join(CHECK_KINDS)} から選んだ配列で渡してください")
+        raise ToolError(
+            fill_later(
+                "checks は {names} から選んだ配列で渡してください", names=", ".join(CHECK_KINDS)
+            )
+        )
     unknown = [str(kind) for kind in raw if kind not in CHECK_KINDS]
     if unknown:
         raise ToolError(
-            f"知らない種類です: {', '.join(unknown)}（選べるのは {', '.join(CHECK_KINDS)}）"
+            fill_later(
+                "知らない種類です: {names}（選べるのは {names2}）",
+                names=", ".join(unknown),
+                names2=", ".join(CHECK_KINDS),
+            )
         )
     return frozenset(str(kind) for kind in raw)
 
@@ -4289,9 +4607,19 @@ def _check_limits(host: EditorHost, arguments: dict[str, Any]) -> CheckLimits:
     expected = arguments.get("expected_seconds")
     clip_samples = arguments.get("clip_samples", plain.clip_samples)
     if isinstance(clip_samples, bool) or not isinstance(clip_samples, int):
-        raise ToolError(f"clip_samples は整数で渡してください（{clip_samples!r} が来ました）")
+        raise ToolError(
+            fill_later(
+                "clip_samples は整数で渡してください（{clip_samples} が来ました）",
+                clip_samples=repr(clip_samples),
+            )
+        )
     if not 1 <= clip_samples <= 1000:
-        raise ToolError(f"clip_samples は 1〜1000 で渡してください（{clip_samples!r} が来ました）")
+        raise ToolError(
+            fill_later(
+                "clip_samples は 1〜1000 で渡してください（{clip_samples} が来ました）",
+                clip_samples=repr(clip_samples),
+            )
+        )
     return CheckLimits(
         black_level=_limit_number(arguments, "black_level", plain.black_level, 0.0, 0.5),
         min_black_seconds=_limit_number(
@@ -4331,7 +4659,13 @@ def _frame_argument(arguments: dict[str, Any], key: str, default: int) -> int:
     if value is None:
         return default
     if isinstance(value, bool) or not isinstance(value, int):
-        raise ToolError(f"{key} は整数のフレームで渡してください（{value!r} が来ました）")
+        raise ToolError(
+            fill_later(
+                "{key} は整数のフレームで渡してください（{value} が来ました）",
+                key=key,
+                value=repr(value),
+            )
+        )
     return value
 
 
@@ -4340,19 +4674,27 @@ def _check_request(host: EditorHost, arguments: dict[str, Any]) -> CheckRequest:
     raw_path = arguments.get("path")
     if raw_path is not None:
         if arguments.get("from_frame") is not None or arguments.get("to_frame") is not None:
-            raise ToolError("from_frame と to_frame はタイムラインを調べるときだけ使えます")
+            raise ToolError(
+                tr_later("from_frame と to_frame はタイムラインを調べるときだけ使えます")
+            )
         path = readable_output(host, raw_path)
         stat = path.stat()
         return CheckRequest(limits, path=path, stamp=(stat.st_size, stat.st_mtime_ns))
     project = _project(host)
     if project.duration <= 0:
-        raise ToolError("タイムラインが空です クリップを置いてから調べてください")
+        raise ToolError(tr_later("タイムラインが空です クリップを置いてから調べてください"))
     start = _frame_argument(arguments, "from_frame", 0)
     end = _frame_argument(arguments, "to_frame", project.duration)
     if not 0 <= start < end <= project.duration:
         raise ToolError(
-            f"範囲は 0 ≦ from_frame < to_frame ≦ {project.duration}（タイムラインの長さ）で"
-            f"渡してください（{start}〜{end} が来ました）"
+            fill_later(
+                "範囲は 0 ≦ from_frame < to_frame ≦ "
+                "{duration}（タイムラインの長さ）で渡してください（{start}〜{end} "
+                "が来ました）",
+                duration=project.duration,
+                start=start,
+                end=end,
+            )
         )
     scene = str(host.active_scene) if host.active_scene is not None else None
     return CheckRequest(limits, project=project, start=start, end=end, scene=scene)
@@ -4420,12 +4762,12 @@ def _check_result(
     # 数えを確定するのは、結果を使えたとき（頼みが一致し、失敗せず、結果があり、終わっていて、
     # 待つ間に作品が変わっていない）だけ ここより前で断る道はどれも数えを動かさない
     if state.request != request:
-        raise ToolError("調べている間に別の検査に替わりました もう 1 度呼んでください")
+        raise ToolError(tr_later("調べている間に別の検査に替わりました もう 1 度呼んでください"))
     report = state.report
     if state.failure is not None:
-        raise ToolError(f"調べられませんでした: {state.failure}")
+        raise ToolError(fill_later("調べられませんでした: {failure}", failure=state.failure))
     if report is None:
-        raise ToolError("検査の結果がまだありません もう 1 度呼んでください")
+        raise ToolError(tr_later("検査の結果がまだありません もう 1 度呼んでください"))
     report = _with_words(host, request, report)
     timeline = request.project is not None
     # 待つ間に作品が変わったか 見比べ方は下の注意書きと音の道具（_heard）と同じく値の比べ
@@ -4718,21 +5060,25 @@ class _Heard:
 
 def _heard(host: EditorHost, request: CheckRequest, state: CheckState) -> _Heard:
     if state.request != request:
-        raise ToolError("調べている間に別の検査に替わりました もう 1 度呼んでください")
+        raise ToolError(tr_later("調べている間に別の検査に替わりました もう 1 度呼んでください"))
     if state.failure is not None:
-        raise ToolError(f"音を読めませんでした: {state.failure}")
+        raise ToolError(fill_later("音を読めませんでした: {failure}", failure=state.failure))
     report = state.report
     profile = report.sound if report is not None else None
     if report is None or profile is None or profile.ticks == 0:
         if state.running:
             raise ToolError(
-                "音を読み始めたところです 少し待ってからもう 1 度呼んでください"
-                "（wait_seconds を長くすると、そのまま待てます）"
+                tr_later(
+                    "音を読み始めたところです 少し待ってからもう 1 度呼んでください"
+                    "（wait_seconds を長くすると、そのまま待てます）"
+                )
             )
         if state.stopped:
-            raise ToolError("音の解析は途中で止められました もう 1 度呼ぶと最初から調べ直します")
+            raise ToolError(
+                tr_later("音の解析は途中で止められました もう 1 度呼ぶと最初から調べ直します")
+            )
         reason = " ".join(report.notes) if report is not None and report.notes else "音がありません"
-        raise ToolError(f"音の推移を出せませんでした（{reason}）")
+        raise ToolError(fill_later("音の推移を出せませんでした（{reason}）", reason=reason))
     notes: list[str] = []
     if state.running:
         notes.append(
@@ -4828,7 +5174,13 @@ def _analyze_audio(host: EditorHost, arguments: dict[str, Any]) -> object:
     silence_db, min_silence = _sound_arguments(arguments)
     listing = str(arguments.get("list") or SOUND_LISTS[0])
     if listing not in SOUND_LISTS:
-        raise ToolError(f"list は {' か '.join(SOUND_LISTS)} で渡してください（{listing!r}）")
+        raise ToolError(
+            fill_later(
+                "list は {names} で渡してください（{listing}）",
+                names=" か ".join(SOUND_LISTS),
+                listing=repr(listing),
+            )
+        )
     wait = _sound_wait(arguments)
     request = _start_sound(host, _sound_target(host, arguments))
 
@@ -5073,14 +5425,25 @@ def _graph_marks(arguments: dict[str, Any], low: int, high: int) -> list[int]:
     if raw is None:
         return []
     if not isinstance(raw, list):
-        raise ToolError("marks はフレームの配列で渡してください")
+        raise ToolError(tr_later("marks はフレームの配列で渡してください"))
     if len(raw) > MAX_MARKS:
-        raise ToolError(f"marks は {MAX_MARKS} 個までにしてください（{len(raw)} 個）")
+        raise ToolError(
+            fill_later(
+                "marks は {MAX_MARKS} 個までにしてください（{count} 個）",
+                MAX_MARKS=MAX_MARKS,
+                count=len(raw),
+            )
+        )
     frames = [_integer_value(value, "marks") for value in raw]
     outside = [frame for frame in frames if not low <= frame < high]
     if outside:
         raise ToolError(
-            f"marks の {', '.join(map(str, outside))} はグラフの範囲（{low}〜{high - 1}）の外です"
+            fill_later(
+                "marks の {names} はグラフの範囲（{low}〜{value}）の外です",
+                names=", ".join(map(str, outside)),
+                low=low,
+                value=high - 1,
+            )
         )
     return frames
 
@@ -5235,14 +5598,16 @@ def _import_media(host: EditorHost, arguments: dict[str, Any]) -> object:
     if isinstance(raw, str):
         raw = [raw]
     if not isinstance(raw, list):
-        raise ToolError("paths はファイルパスの配列で渡してください")
+        raise ToolError(tr_later("paths はファイルパスの配列で渡してください"))
     paths = [Path(entry) for entry in _string_items(raw, "paths")]
     raw_ids = arguments.get("library_file_ids") or []
     if not isinstance(raw_ids, list):
-        raise ToolError("library_file_ids は search_library の file_id の配列で渡してください")
+        raise ToolError(
+            tr_later("library_file_ids は search_library の file_id の配列で渡してください")
+        )
     ids = _string_items(raw_ids, "library_file_ids")
     if not paths and not ids:
-        raise ToolError("paths か library_file_ids のどちらかに 1 つ以上渡してください")
+        raise ToolError(tr_later("paths か library_file_ids のどちらかに 1 つ以上渡してください"))
     # 素材一覧へ入れるだけ（エクスプローラーの〔素材一覧へ読み込む〕と同じ #521）
     pool_only = _flag_argument(arguments, "pool_only", False)
 
@@ -5250,7 +5615,7 @@ def _import_media(host: EditorHost, arguments: dict[str, Any]) -> object:
     held = {os.path.normcase(Path(media.path).absolute()): media for media in _project(host).media}
     for path in paths:
         if not path.exists():
-            raise ToolError(f"ファイルがありません: {path}")
+            raise ToolError(fill_later("ファイルがありません: {path}", path=path))
         # 前に読み込んだ同じファイルはその素材を使う 開き直すと別の ID になり、素材一覧に増える
         existing = held.get(os.path.normcase(path.absolute()))
         sources.append((existing, False) if existing is not None else (host.probe(path), True))
@@ -5316,25 +5681,31 @@ def _relink_media(host: EditorHost, arguments: dict[str, Any]) -> object:
     item = _require_media(project, str(arguments.get("media_id", "")))
     raw = arguments.get("path")
     if not isinstance(raw, str) or not raw.strip():
-        raise ToolError("path に付け替える先のファイルの場所を渡してください")
+        raise ToolError(tr_later("path に付け替える先のファイルの場所を渡してください"))
     chosen = Path(raw)
     if not chosen.is_file():
-        raise ToolError(f"ファイルがありません: {chosen}")
+        raise ToolError(fill_later("ファイルがありません: {chosen}", chosen=chosen))
     force = _package_flag(arguments, "force")
     search = arguments.get("search_others", True)
     if not isinstance(search, bool):
-        raise ToolError("search_others は true か false で渡してください")
+        raise ToolError(tr_later("search_others は true か false で渡してください"))
     plan = plan_relink(project, item.id, chosen, search=search)
     if not plan.readable:
         # 読めないファイルは force でも付け替えない 付け替えても絵も音も出ず、映らない理由が
         # 「見つからない」から「読めない」へ変わるだけで、人は何が起きたか分からない
-        raise ToolError(f"選んだファイルは付け替えられません: {plan.concern}")
+        raise ToolError(
+            fill_later("選んだファイルは付け替えられません: {concern}", concern=plan.concern)
+        )
     if plan.concern is not None and not force:
         # 画面の窓は人に尋ねる所 AI は黙って付け替えず、訳を返して人に確かめさせる
         raise ToolError(
-            f"選んだファイルは作品の覚えている素材と違うようです: {plan.concern}"
-            " クリップの時刻が別の絵を指すことがあるので付け替えていません ユーザーに確かめて、"
-            "それでもよければ force を true にして頼み直してください"
+            fill_later(
+                "選んだファイルは作品の覚えている素材と違うようです: {concern} "
+                "クリップの時刻が別の絵を指すことがあるので付け替えていません "
+                "ユーザーに確かめて、それでもよければ force を true "
+                "にして頼み直してください",
+                concern=plan.concern,
+            )
         )
     by_id = {media.id: media for media in project.media}
     host.apply_commands(
@@ -5359,14 +5730,14 @@ def _add_track(host: EditorHost, arguments: dict[str, Any]) -> object:
     try:
         track_kind = TrackKind(kind)
     except ValueError:
-        raise ToolError("kind は video・audio・mixed のどれかです") from None
+        raise ToolError(tr_later("kind は video・audio・mixed のどれかです")) from None
     # 画面の「トラックを追加」と同じ所で作る 名前とソロの引き継ぎを 1 か所で決めるため
     try:
         track = new_track(
             project, track_kind, effect=_flag_argument(arguments, "effect", False)
         ).track
     except ValueError as exc:
-        raise ToolError(str(exc)) from exc
+        raise ToolError(reason_of(exc)) from exc
     if arguments.get("name"):
         track = replace(track, name=str(arguments["name"]))
     host.apply_commands([AddTrack(track)], fill_later("トラックを追加: {name}", name=track.name))
@@ -5377,14 +5748,19 @@ def _set_track_state(host: EditorHost, arguments: dict[str, Any]) -> object:
     track_id = str(arguments.get("track_id", ""))
     track = next((t for t in _project(host).timeline.tracks if str(t.id) == track_id), None)
     if track is None:
-        raise ToolError(f"トラックが見つかりません: {track_id}（list_tracks で確かめてください）")
+        raise ToolError(
+            fill_later(
+                "トラックが見つかりません: {track_id}（list_tracks で確かめてください）",
+                track_id=track_id,
+            )
+        )
     changes: dict[str, bool] = {
         name: _flag_argument(arguments, name, False)
         for name in ("muted", "solo", "locked")
         if name in arguments
     }
     if not changes:
-        raise ToolError("muted・solo・locked のどれかを指定してください")
+        raise ToolError(tr_later("muted・solo・locked のどれかを指定してください"))
     command = SetTrackState(
         track.id,
         muted=changes.get("muted"),
@@ -5414,7 +5790,9 @@ def _placed_frame(arguments: dict[str, Any]) -> int | None:
         return None
     frame = _integer_value(raw, "at_frame")
     if frame < 0:
-        raise ToolError(f"at_frame は 0 以上で渡してください（{frame} が来ました）")
+        raise ToolError(
+            fill_later("at_frame は 0 以上で渡してください（{frame} が来ました）", frame=frame)
+        )
     return frame
 
 
@@ -5428,22 +5806,39 @@ def _media_spans(
     _no_explicit_null(arguments, "ranges")
     raw = arguments["ranges"]
     if not isinstance(raw, list) or not raw:
-        raise ToolError("ranges は start_seconds と end_seconds の組の配列で渡してください")
+        raise ToolError(
+            tr_later("ranges は start_seconds と end_seconds の組の配列で渡してください")
+        )
     if len(raw) > MAX_PLACE_RANGES:
-        raise ToolError(f"ranges は {MAX_PLACE_RANGES} 個までです（{len(raw)} 個来ました）")
+        raise ToolError(
+            fill_later(
+                "ranges は {MAX_PLACE_RANGES} 個までです（{count} 個来ました）",
+                MAX_PLACE_RANGES=MAX_PLACE_RANGES,
+                count=len(raw),
+            )
+        )
     if media.is_still or media.duration <= 0:
-        raise ToolError(f"{media.name} は静止画か長さの無い素材なので、一部だけは置けません")
+        raise ToolError(
+            fill_later(
+                "{name} は静止画か長さの無い素材なので、一部だけは置けません", name=media.name
+            )
+        )
     whole = Fraction(media.duration)
     limit = float(whole)
     spans: list[tuple[Fraction, Fraction]] = []
     for index, entry in enumerate(raw):
         if not isinstance(entry, dict):
-            raise ToolError(f"ranges の {index + 1} 個目は組で渡してください")
+            raise ToolError(
+                fill_later("ranges の {value} 個目は組で渡してください", value=index + 1)
+            )
         start = _optional_number(entry, "start_seconds", 0.0, limit)
         end = _optional_number(entry, "end_seconds", 0.0, limit)
         if start is None or end is None:
             raise ToolError(
-                f"ranges の {index + 1} 個目は start_seconds と end_seconds の両方が要ります"
+                fill_later(
+                    "ranges の {value} 個目は start_seconds と end_seconds の両方が要ります",
+                    value=index + 1,
+                )
             )
         # ミリ秒で区切る 浮動小数のまま分数にすると分母が膨らみ、保存した作品が読みにくくなる
         # 丸めると素材の終わりをわずかに越えうるので、素材の長さで抑える
@@ -5451,8 +5846,11 @@ def _media_spans(
         # 確かめは丸めた後の長さで見る 1 フレームに届かない区間は、置くと 1 フレームへ膨らむ
         if seconds_to_frame(span[1] - span[0], project.rate, Rounding.NEAREST) < 1:
             raise ToolError(
-                f"ranges の {index + 1} 個目は start_seconds より 1 フレーム以上後の"
-                " end_seconds が要ります"
+                fill_later(
+                    "ranges の {value} 個目は start_seconds より 1 フレーム以上後の "
+                    "end_seconds が要ります",
+                    value=index + 1,
+                )
             )
         spans.append(span)
     return spans
@@ -5476,7 +5874,7 @@ def _place_media(host: EditorHost, arguments: dict[str, Any]) -> object:
         split_audio=host.splits_media,
     )
     if not commands:
-        raise ToolError(f"{media.name} は長さが無いので置けません")
+        raise ToolError(fill_later("{name} は長さが無いので置けません", name=media.name))
     host.apply_commands(commands, fill_later("配置: {name}", name=media.name))
     if fresh_import:
         # 取り込んだ素材は読み込みと同じく解析を頼む 頼まないと波形も絵の並びも出ない
@@ -5514,7 +5912,7 @@ def _place_spans(
             part["clip_ids"].append(str(clip.id))
     if not parts:
         # 積む前に断る 素材の登録だけが履歴に残らないように
-        raise ToolError(f"{media.name} には置ける絵も音もありません")
+        raise ToolError(fill_later("{name} には置ける絵も音もありません", name=media.name))
     host.apply_commands(
         commands, fill_later("配置: {name}（{count} か所）", name=media.name, count=len(spans))
     )
@@ -5538,7 +5936,7 @@ def _with_known_video_end(host: EditorHost, media: MediaItem) -> MediaItem:
 def _add_text(host: EditorHost, arguments: dict[str, Any]) -> object:
     text = str(arguments.get("text", "")).strip()
     if not text:
-        raise ToolError("text が空です")
+        raise ToolError(tr_later("text が空です"))
     overrides: dict[str, float | str] = {"text": text}
     for name in ("size", "pos_x", "pos_y", "border_width"):
         if name in arguments:
@@ -5548,7 +5946,7 @@ def _add_text(host: EditorHost, arguments: dict[str, Any]) -> object:
     at_frame = arguments.get("at_frame")
     duration = int(arguments.get("duration", 150))
     if duration < 1:
-        raise ToolError("duration は 1 フレーム以上です")
+        raise ToolError(tr_later("duration は 1 フレーム以上です"))
     commands = insert_generated(
         project,
         TEXT.create(**overrides),
@@ -5570,7 +5968,9 @@ def _add_shape(host: EditorHost, arguments: dict[str, Any]) -> object:
     spec = SHAPE.spec("shape")
     choices = [value for value, _ in getattr(spec, "choices", ())]
     if kind not in choices:
-        raise ToolError(f"shape は {'、'.join(choices)} のどれかです: {kind}")
+        raise ToolError(
+            fill_later("shape は {names} のどれかです: {kind}", names="、".join(choices), kind=kind)
+        )
     overrides: dict[str, ParamInput] = {"shape": kind}
     for name in ("width", "height", "pos_x", "pos_y", "rotation", "line_width", "corner_radius"):
         if name in arguments:
@@ -5578,12 +5978,17 @@ def _add_shape(host: EditorHost, arguments: dict[str, Any]) -> object:
     if "color" in arguments:
         color = _parse_color(str(arguments["color"]))
         if color is None:
-            raise ToolError(f"color は #RRGGBB か #RRGGBBAA で渡してください: {arguments['color']}")
+            raise ToolError(
+                fill_later(
+                    "color は #RRGGBB か #RRGGBBAA で渡してください: {arguments}",
+                    arguments=arguments["color"],
+                )
+            )
         overrides["color"] = color
 
     duration = int(arguments.get("duration", 150))
     if duration < 1:
-        raise ToolError("duration は 1 フレーム以上です")
+        raise ToolError(tr_later("duration は 1 フレーム以上です"))
     at_frame = arguments.get("at_frame")
     commands = insert_generated(
         _project(host),
@@ -5603,17 +6008,23 @@ def _add_transition(host: EditorHost, arguments: dict[str, Any]) -> object:
     """下のトラックの切れ目に重ねる場面切り替えを置く"""
     style = str(arguments.get("style", "fade"))
     if style not in _TRANSITION_STYLES:
-        raise ToolError(f"style は {'、'.join(_TRANSITION_STYLES)} のどれかです: {style}")
+        raise ToolError(
+            fill_later(
+                "style は {names} のどれかです: {style}",
+                names="、".join(_TRANSITION_STYLES),
+                style=style,
+            )
+        )
     duration = int(arguments.get("duration", 30))
     if duration < 1:
-        raise ToolError("duration は 1 フレーム以上です")
+        raise ToolError(tr_later("duration は 1 フレーム以上です"))
     overrides: dict[str, float | str] = {"style": style}
     if "angle" in arguments:
         overrides["angle"] = float(arguments["angle"])
     if "target" in arguments:
         target = str(arguments["target"])
         if target not in ("before", "after"):
-            raise ToolError(f"target は before か after です: {target}")
+            raise ToolError(fill_later("target は before か after です: {target}", target=target))
         overrides["target"] = target
 
     project = _project(host)
@@ -5645,11 +6056,19 @@ def _split_clip(host: EditorHost, arguments: dict[str, Any]) -> object:
         if refusal is not None and len(targets) > 1:
             # グループを解けば割れることがあるが、人が付けた束を AI が黙って解くことになる（#428）
             raise ToolError(
-                f"{refusal} グループは解かずに、ロックを外してよいかをユーザーに確かめてください"
+                fill_later(
+                    "{refusal} グループは解かずに、ロックを外してよいかをユーザーに確かめ"
+                    "てください",
+                    refusal=refusal,
+                )
             )
         if refusal is not None:
             # 相手のいない 1 本なら解く束が無い 束の話を足すと、AI が無い束を探しに行く
-            raise ToolError(f"{refusal} ロックを外してよいかをユーザーに確かめてください")
+            raise ToolError(
+                fill_later(
+                    "{refusal} ロックを外してよいかをユーザーに確かめてください", refusal=refusal
+                )
+            )
     before = {c.id for track in project.timeline.tracks for c in track.clips}
     host.apply_commands([SplitClips((clip.id,), frame)], tr_later("クリップを分割"))
     # 仲間も割れたことと後ろの ID を返す 返さないと、AI は割った本数を知らずに list_clips を
@@ -5673,7 +6092,7 @@ def _trim_clip(host: EditorHost, arguments: dict[str, Any]) -> object:
     head = int(arguments.get("head_delta", 0))
     tail = int(arguments.get("tail_delta", 0))
     if head == 0 and tail == 0:
-        raise ToolError("head_delta か tail_delta のどちらかを指定してください")
+        raise ToolError(tr_later("head_delta か tail_delta のどちらかを指定してください"))
     project = _project(host)
     if not trimmable(project, (clip.id,)):
         # リンクの相手まで全部ロックしていると、TrimClip は全部を黙って飛ばす 命令を
@@ -5735,9 +6154,11 @@ def _move_clip(host: EditorHost, arguments: dict[str, Any]) -> object:
         # トラックを移すと仲間の行き先が決まらないので断る 今のトラックの指定は移動ではない
         if track_id and track_id != str(track.id):
             raise ToolError(
-                "グループに入ったクリップはトラックを移せません 時刻だけなら move_clips で"
-                "仲間ごと動かせます トラックを移すなら、グループを解いてよいかを"
-                "先にユーザーに確かめてください"
+                tr_later(
+                    "グループに入ったクリップはトラックを移せません 時刻だけなら move_clips で"
+                    "仲間ごと動かせます トラックを移すなら、グループを解いてよいかを"
+                    "先にユーザーに確かめてください"
+                )
             )
         command = MoveClips(members, start - clip.timeline_start)
         host.apply_commands([command], command.label)
@@ -5861,7 +6282,7 @@ def _move_clips(host: EditorHost, arguments: dict[str, Any]) -> object:
     clip_ids = _with_groups(host, _target_clips(host, arguments))
     delta = int(arguments.get("delta", 0))
     if delta == 0:
-        raise ToolError("delta に動かすフレーム数を指定してください（負で前へ）")
+        raise ToolError(tr_later("delta に動かすフレーム数を指定してください（負で前へ）"))
     command = MoveClips(clip_ids, delta)
     host.apply_commands([command], command.label)
     return {"moved": [str(clip_id) for clip_id in clip_ids], "delta": delta}
@@ -5887,12 +6308,20 @@ def _cut_range(host: EditorHost, arguments: dict[str, Any]) -> object:
     end = _integer_value(arguments.get("end_frame"), "end_frame")
     if not 0 <= start < end <= project.duration:
         raise ToolError(
-            f"範囲は 0 ≦ start_frame < end_frame ≦ {project.duration}（タイムラインの長さ）で"
-            f"渡してください（{start}〜{end} が来ました）"
+            fill_later(
+                "範囲は 0 ≦ start_frame < end_frame ≦ "
+                "{duration}（タイムラインの長さ）で渡してください（{start}〜{end} "
+                "が来ました）",
+                duration=project.duration,
+                start=start,
+                end=end,
+            )
         )
     if all(track.locked for track in project.timeline.tracks):
         # 何も切れないのに切ったと答えない
-        raise ToolError("どのトラックもロックしているので切れません ロックを外してください")
+        raise ToolError(
+            tr_later("どのトラックもロックしているので切れません ロックを外してください")
+        )
     host.apply_commands(
         [RippleCut(((start, end),), keep_area=True)], tr_later("範囲を切って詰める")
     )
@@ -5938,7 +6367,7 @@ def _duplicate_clips(host: EditorHost, arguments: dict[str, Any]) -> object:
     try:
         commands = paste_commands(project, content, at_frame)
     except ValueError as exc:
-        raise ToolError(str(exc)) from exc
+        raise ToolError(reason_of(exc)) from exc
     host.apply_commands(commands, fill_later("複製: {count} 本", count=len(content.clips)))
     pasted = [c.clip.id for c in commands if isinstance(c, AddClip)]
     host.select_clips(pasted)
@@ -5952,7 +6381,10 @@ def _set_track_height(host: EditorHost, arguments: dict[str, Any]) -> object:
         chosen = [t for t in tracks if str(t.id) == track_id]
         if not chosen:
             raise ToolError(
-                f"トラックが見つかりません: {track_id}（list_tracks で確かめてください）"
+                fill_later(
+                    "トラックが見つかりません: {track_id}（list_tracks で確かめてください）",
+                    track_id=track_id,
+                )
             )
     else:
         chosen = list(tracks)
@@ -5969,7 +6401,9 @@ def _set_clip_property(host: EditorHost, arguments: dict[str, Any]) -> object:
     _, clip = _target_clip(host, arguments)
     name = str(arguments.get("name", ""))
     if name not in SetClipProperty.ALLOWED:
-        raise ToolError(f"変えられるのは {'、'.join(SetClipProperty.ALLOWED)} です")
+        raise ToolError(
+            fill_later("変えられるのは {names} です", names="、".join(SetClipProperty.ALLOWED))
+        )
     value: object = arguments.get("value")
     if name == "speed":
         value = Fraction(str(value)).limit_denominator(1000)
@@ -5984,7 +6418,7 @@ def _set_clip_property(host: EditorHost, arguments: dict[str, Any]) -> object:
         # 誤りの文面には項目名を出す hold_at の名前で返すと、AI が別の項目を直しに行く
         value = _hold_at(value, name)
         if value is None:
-            raise ToolError("source_in は 0 以上の秒で渡してください")
+            raise ToolError(tr_later("source_in は 0 以上の秒で渡してください"))
     elif name in ("clip_to_below", "native_size"):
         value = bool(value)
     host.apply_commands(
@@ -6019,11 +6453,19 @@ def _source_end(project: Project, clip: Clip) -> tuple[str, Fraction] | None:
 def _set_speed(host: EditorHost, arguments: dict[str, Any]) -> object:
     """クリップの再生速度を変える（#332 B6） リンクした絵と音は一緒に変わる"""
     if arguments.get("speed_percent") is None:
-        raise ToolError("speed_percent に速度（%）を渡してください（100 で等倍、200 で 2 倍速）")
+        raise ToolError(
+            tr_later("speed_percent に速度（%）を渡してください（100 で等倍、200 で 2 倍速）")
+        )
     percent = _limit_number(arguments, "speed_percent", 100.0, *SPEED_PERCENT_RANGE)
     keep = arguments.get("keep", "content")
     if keep not in _SPEED_KEEPS:
-        raise ToolError(f"keep は {'・'.join(_SPEED_KEEPS)} のどれかです（{keep!r} が来ました）")
+        raise ToolError(
+            fill_later(
+                "keep は {names} のどれかです（{keep} が来ました）",
+                names="・".join(_SPEED_KEEPS),
+                keep=repr(keep),
+            )
+        )
     clip_ids = _target_clips(host, arguments)
     project = _project(host)
     # 百分率の小数は 1000 分の 1 まで 分母を大きくすると保存の分数が長くなるだけで聞き分けられない
@@ -6125,13 +6567,21 @@ def _hold_at(value: object, name: str = "hold_at") -> Fraction | None:
     if value is None:
         return None
     if isinstance(value, bool) or not isinstance(value, int | float | str):
-        raise ToolError(f"{name} は秒の数か null で渡してください: {value!r}")
+        raise ToolError(
+            fill_later(
+                "{name} は秒の数か null で渡してください: {value}", name=name, value=repr(value)
+            )
+        )
     try:
         seconds = Fraction(str(value)).limit_denominator(1000000)
     except (ValueError, ZeroDivisionError) as exc:
-        raise ToolError(f"{name} を秒として読めません: {value!r}") from exc
+        raise ToolError(
+            fill_later("{name} を秒として読めません: {value}", name=name, value=repr(value))
+        ) from exc
     if seconds < 0:
-        raise ToolError(f"{name} は 0 以上の秒です: {value!r}")
+        raise ToolError(
+            fill_later("{name} は 0 以上の秒です: {value}", name=name, value=repr(value))
+        )
     return seconds
 
 
@@ -6151,7 +6601,12 @@ def _effect_overrides(definition: EffectDefinition, raw: dict[Any, Any]) -> dict
         if spec is None:
             names = "、".join(item.name for item in definition.parameters)
             raise ToolError(
-                f"{definition.kind} に {name} という項目はありません（使えるのは {names}）"
+                fill_later(
+                    "{kind} に {name} という項目はありません（使えるのは {names}）",
+                    kind=definition.kind,
+                    name=name,
+                    names=names,
+                )
             )
         overrides[name] = _effect_param(name, spec, value)
     return overrides
@@ -6206,7 +6661,7 @@ def _effect_param(name: str, spec: ParameterSpec, value: object) -> ParamInput:
         number = _finite_number(value)
         if number is None:
             # ValueSpec の寄せ方は NaN や無限大で int() が例外を投げる 既定へ戻る前に断る
-            raise ToolError(f"{name} は有限の数で渡してください")
+            raise ToolError(fill_later("{name} は有限の数で渡してください", name=name))
         return number
     if isinstance(spec, CheckSpec):
         if isinstance(value, bool):
@@ -6215,32 +6670,45 @@ def _effect_param(name: str, spec: ParameterSpec, value: object) -> ParamInput:
             return bool(value)
         if isinstance(value, str) and value.strip().lower() in _CHECK_WORDS:
             return _CHECK_WORDS[value.strip().lower()]
-        raise ToolError(f"{name} は true か false で渡してください")
+        raise ToolError(fill_later("{name} は true か false で渡してください", name=name))
     if isinstance(spec, SelectSpec):
         choices = dict(spec.choices)
         if not isinstance(value, str) or value not in choices:
-            raise ToolError(f"{name} は {'・'.join(choices)} のどれかで渡してください")
+            raise ToolError(
+                fill_later(
+                    "{name} は {names} のどれかで渡してください",
+                    name=name,
+                    names="・".join(choices),
+                )
+            )
         return value
     if isinstance(spec, FontSpec):
         if not isinstance(value, str) or not value:
-            raise ToolError(f"{name} はフォントの名前（空でない文字）で渡してください")
+            raise ToolError(
+                fill_later("{name} はフォントの名前（空でない文字）で渡してください", name=name)
+            )
         return value
     if isinstance(spec, TextSpec | FileSpec | FontStyleSpec):
         if not isinstance(value, str):
-            raise ToolError(f"{name} は文字で渡してください")
+            raise ToolError(fill_later("{name} は文字で渡してください", name=name))
         return value
     if isinstance(spec, GridSpec):
         return _effect_grid(name, spec, value)
     if isinstance(spec, GradientSpec):
         return _effect_gradient(name, spec, value)
     # 新しい種類の欄を足したら、ここに確かめを足す 確かめずに通すと、寄せ方が黙って既定へ戻す
-    raise ToolError(f"{name} は add_effect では渡せません 足した後に set_param で変えてください")
+    raise ToolError(
+        fill_later(
+            "{name} は add_effect では渡せません 足した後に set_param で変えてください", name=name
+        )
+    )
 
 
 def _effect_color(name: str, value: object) -> tuple[float, ...]:
-    shape = (
-        f"{name} の色は #RRGGBB か #RRGGBBAA か、"
-        "数 3 つか 4 つの並び [R, G, B] か [R, G, B, A] で渡してください"
+    shape = fill_later(
+        "{name} の色は #RRGGBB か #RRGGBBAA か、"
+        "数 3 つか 4 つの並び [R, G, B] か [R, G, B, A] で渡してください",
+        name=name,
     )
     if isinstance(value, str):
         parsed = _parse_color(value)
@@ -6253,15 +6721,18 @@ def _effect_color(name: str, value: object) -> tuple[float, ...]:
     numbers = _finite_numbers(value)
     if numbers is None:
         # NaN は範囲の切り詰め（min と max）をすり抜けて、そのままエフェクトに残る
-        raise ToolError(f"{shape}（成分は有限の数）")
+        raise ToolError(fill_later("{shape}（成分は有限の数）", shape=shape))
     return numbers
 
 
 def _effect_grid(name: str, spec: GridSpec, value: object) -> tuple[float, ...]:
     """格子 寄せ方の確かめ（:meth:`GridSpec.coerce`）と同じ条件で、合わなければ断る"""
-    shape = (
-        f"{name} は [横の点数, 縦の点数, x0, y0, x1, y1, ...] の数の並びで渡してください"
-        f"（点数は {spec.minimum}〜{spec.maximum}、点は横 x 縦 個）"
+    shape = fill_later(
+        "{name} は [横の点数, 縦の点数, x0, y0, x1, y1, ...] の数の並びで渡してください"
+        "（点数は {low}〜{high}、点は横 x 縦 個）",
+        name=name,
+        low=spec.minimum,
+        high=spec.maximum,
     )
     if not isinstance(value, list):
         raise ToolError(shape)
@@ -6272,7 +6743,13 @@ def _effect_grid(name: str, spec: GridSpec, value: object) -> tuple[float, ...]:
         raise ToolError(shape)
     if any(abs(number) > GPU_FLOAT_LIMIT for number in numbers):
         # 有限でも GPU の float32 で無限大になり、絵が崩れる（欄の寄せ方は格子なしへ戻す）
-        raise ToolError(f"{name} の点は大きさ {GPU_FLOAT_LIMIT:g} までの数で渡してください")
+        raise ToolError(
+            fill_later(
+                "{name} の点は大きさ {GPU_FLOAT_LIMIT:g} までの数で渡してください",
+                name=name,
+                GPU_FLOAT_LIMIT=GPU_FLOAT_LIMIT,
+            )
+        )
     columns, rows = numbers[0], numbers[1]
     if columns != int(columns) or rows != int(rows):
         raise ToolError(shape)
@@ -6285,9 +6762,12 @@ def _effect_grid(name: str, spec: GridSpec, value: object) -> tuple[float, ...]:
 
 def _effect_gradient(name: str, spec: GradientSpec, value: object) -> tuple[float, ...]:
     """グラデーション 寄せ方の確かめ（:meth:`GradientSpec.coerce`）と同じ条件で、合わなければ断る"""
-    shape = (
-        f"{name} は [位置, R, G, B, A, 位置, R, G, B, A, ...] の数の並びで渡してください"
-        f"（止まりは {MIN_GRADIENT_STOPS}〜{MAX_GRADIENT_STOPS} 個）"
+    shape = fill_later(
+        "{name} は [位置, R, G, B, A, 位置, R, G, B, A, ...] の数の並びで渡してください"
+        "（止まりは {low}〜{high} 個）",
+        name=name,
+        low=MIN_GRADIENT_STOPS,
+        high=MAX_GRADIENT_STOPS,
     )
     if value == [] and spec.default == ():
         # 既定が空の欄（前からの色の項目で描く「グラデーション」など）は、空の並びを既定として受ける
@@ -6324,7 +6804,13 @@ def _add_effect(host: EditorHost, arguments: dict[str, Any]) -> object:
     definition = registry.get(kind)
     if definition is None:
         available = "、".join(d.kind for d in registry.all())
-        raise ToolError(f"そのエフェクトはありません: {kind}（使えるのは {available}）")
+        raise ToolError(
+            fill_later(
+                "そのエフェクトはありません: {kind}（使えるのは {available}）",
+                kind=kind,
+                available=available,
+            )
+        )
 
     # 省いたときと null だけを既定とする ``or {}`` で読むと、空の配列や 0 や空の文字まで既定の
     # エフェクトとして通り、渡し間違いに気付けない
@@ -6332,18 +6818,26 @@ def _add_effect(host: EditorHost, arguments: dict[str, Any]) -> object:
     if raw is None:
         raw = {}
     if not isinstance(raw, dict):
-        raise ToolError("params はオブジェクトで渡してください")
+        raise ToolError(tr_later("params はオブジェクトで渡してください"))
     effect = definition.create(**_effect_overrides(definition, raw))
     stroke_id = str(arguments.get("stroke_id") or "")
     after = _after_scene(clip, arguments)
     if after and stroke_id:
-        raise ToolError("after と stroke_id は一緒に渡せません（縁取りの層は文字にだけある）")
+        raise ToolError(
+            tr_later("after と stroke_id は一緒に渡せません（縁取りの層は文字にだけある）")
+        )
     if stroke_id:
         # 縁取りの層に掛ける（#273） 掛けられる種類は設定パネルのメニューと同じ
         _require_stroke(clip, stroke_id)
         if not takes_stroke_effect(kind):
             allowed = "、".join(STROKE_EFFECT_KINDS)
-            raise ToolError(f"{kind} は縁取りの層に掛けられません（使えるのは {allowed}）")
+            raise ToolError(
+                fill_later(
+                    "{kind} は縁取りの層に掛けられません（使えるのは {allowed}）",
+                    kind=kind,
+                    allowed=allowed,
+                )
+            )
         host.apply_commands(
             [AddEffect(clip.id, effect, stroke_id=StrokeId(stroke_id))],
             _effect_step(definition, stroke=True),
@@ -6359,7 +6853,10 @@ def _require_stroke(clip: Clip, stroke_id: str) -> Stroke:
     found = clip.source.find_stroke(StrokeId(stroke_id)) if clip.source is not None else None
     if found is None:
         raise ToolError(
-            f"縁取りの層が見つかりません: {stroke_id}（list_clips の strokes で ID が分かる）"
+            fill_later(
+                "縁取りの層が見つかりません: {stroke_id}（list_clips の strokes で ID が分かる）",
+                stroke_id=stroke_id,
+            )
         )
     return found
 
@@ -6368,7 +6865,7 @@ def _add_stroke(host: EditorHost, arguments: dict[str, Any]) -> object:
     """テキストに縁取りの層を足す 省いた項目は今の縁の外側に見える太さと色にする"""
     _, clip = _target_clip(host, arguments)
     if clip.source is None or clip.source.kind != "text":
-        raise ToolError("縁取りの層を足せるのはテキストのクリップだけです")
+        raise ToolError(tr_later("縁取りの層を足せるのはテキストのクリップだけです"))
     stroke = next_stroke(clip.source)
     params = dict(stroke.params)
     for name in ("width", "color", "position", "opacity", "join"):
@@ -6390,7 +6887,7 @@ def _add_stroke(host: EditorHost, arguments: dict[str, Any]) -> object:
             tr_later("縁取りを追加"),
         )
     except ValueError as exc:
-        raise ToolError(str(exc)) from exc
+        raise ToolError(reason_of(exc)) from exc
     return {"stroke_id": str(stroke.id)}
 
 
@@ -6407,7 +6904,7 @@ def _move_stroke(host: EditorHost, arguments: dict[str, Any]) -> object:
     try:
         index = int(arguments["index"])
     except (KeyError, TypeError, ValueError) as exc:
-        raise ToolError("index に整数が要ります（0 が一番上）") from exc
+        raise ToolError(tr_later("index に整数が要ります（0 が一番上）")) from exc
     host.apply_commands([MoveStroke(clip.id, stroke.id, index)], tr_later("縁取りの順番を変更"))
     return {"stroke_id": str(stroke.id), "index": index}
 
@@ -6456,14 +6953,14 @@ def _after_scene(clip: Clip, arguments: dict[str, Any]) -> bool:
     """
     after = _flag_argument(arguments, "after", False)
     if after and (clip.source is None or clip.source.kind != TRANSITION.kind):
-        raise ToolError("after は場面切り替えのクリップにだけ使えます（後の場面へ積む）")
+        raise ToolError(tr_later("after は場面切り替えのクリップにだけ使えます（後の場面へ積む）"))
     return after
 
 
 def _param_path(clip_id: ClipId, arguments: dict[str, Any]) -> ParamPath:
     name = str(arguments.get("name", ""))
     if not name:
-        raise ToolError("name が空です")
+        raise ToolError(tr_later("name が空です"))
     effect_id = str(arguments.get("effect_id") or "")
     stroke_id = str(arguments.get("stroke_id") or "")
     after = _flag_argument(arguments, "after", False)
@@ -6471,7 +6968,9 @@ def _param_path(clip_id: ClipId, arguments: dict[str, Any]) -> ParamPath:
         # 場面切り替えの後の場面に積んだエフェクト get_clip が after を付けて返した引数を、
         # そのまま書く道具へ渡せるようにする 渡せないと前の場面を探して見つからない（#391）
         if not effect_id or stroke_id:
-            raise ToolError("after は場面切り替えの後の場面のエフェクト（effect_id）にだけ付けます")
+            raise ToolError(
+                tr_later("after は場面切り替えの後の場面のエフェクト（effect_id）にだけ付けます")
+            )
         return ParamPath.of_effect(clip_id, EffectId(effect_id), name, after=True)
     if stroke_id:
         # テキストの縁取りの層の項目か、層に掛けたエフェクトの項目
@@ -6508,24 +7007,34 @@ def _param_command(project: Project, path: ParamPath, value: object) -> SetParam
     欄の定義の寄せ方はファイルから読んだ値のためにあり、合わない値を黙って既定へ戻す そのまま
     通すと、AI は変えたつもりの欄が既定に戻ったことに気付かない
     """
-    where = f"{path.clip_id} の {path.name}"
+    where = fill_later("{clip_id} の {name}", clip_id=path.clip_id, name=path.name)
     if value is None:
-        raise ToolError(f"{where} に渡す value がありません")
+        raise ToolError(fill_later("{where} に渡す value がありません", where=where))
     spec = _spec_for(project, path)
     if isinstance(spec, TrackSpec) and not _is_number(value):
-        raise ToolError(f"{where} は数の欄です 数で渡してください")
+        raise ToolError(fill_later("{where} は数の欄です 数で渡してください", where=where))
     if isinstance(spec, SelectSpec) and str(value) not in dict(spec.choices):
-        raise ToolError(f"{where} は {'・'.join(dict(spec.choices))} のどれかです")
+        raise ToolError(
+            fill_later(
+                "{where} は {names} のどれかです", where=where, names="・".join(dict(spec.choices))
+            )
+        )
     if (
         isinstance(spec, ColorSpec)
         and not isinstance(value, list)
         and _parse_color(str(value)) is None
     ):
-        raise ToolError(f"{where} は #RRGGBB か #RRGGBBAA か [R, G, B, A] で渡してください")
+        raise ToolError(
+            fill_later(
+                "{where} は #RRGGBB か #RRGGBBAA か [R, G, B, A] で渡してください", where=where
+            )
+        )
     try:
         return SetParam(path, _coerce_param(project, path, value))
     except (TypeError, ValueError) as exc:
-        raise ToolError(f"{where} に渡せない値です: {exc}") from exc
+        raise ToolError(
+            fill_later("{where} に渡せない値です: {exc}", where=where, exc=exc)
+        ) from exc
 
 
 def _is_number(value: object) -> bool:
@@ -6556,7 +7065,7 @@ def _set_param_on_many(host: EditorHost, arguments: dict[str, Any]) -> object:
     位置を揃えるのに本数ぶん呼ぶと手数が増える（通しの確かめで 6 回呼んだ #413）
     """
     if arguments.get("clip_id"):
-        raise ToolError("clip_id と clip_ids はどちらか一方で渡してください")
+        raise ToolError(tr_later("clip_id と clip_ids はどちらか一方で渡してください"))
     clip_ids = _target_clips(host, arguments)
     project = _project(host)
     value = arguments.get("value")
@@ -6571,7 +7080,14 @@ def _set_param_on_many(host: EditorHost, arguments: dict[str, Any]) -> object:
             # 先に手元で当ててみる 途中のクリップで断られたとき、前のクリップだけが変わらない
             trial = command.apply(trial)
         except (KeyError, ValueError) as exc:
-            raise ToolError(f"{clip_id} に {path.name} を渡せません: {exc}") from exc
+            raise ToolError(
+                fill_later(
+                    "{clip_id} に {name} を渡せません: {exc}",
+                    clip_id=clip_id,
+                    name=path.name,
+                    exc=exc,
+                )
+            ) from exc
         commands.append(command)
     host.apply_commands(
         commands, fill_later("{label}（{count} 本）", label=commands[0].label, count=len(commands))
@@ -6686,18 +7202,25 @@ def _add_keyframe(host: EditorHost, arguments: dict[str, Any]) -> object:
     try:
         value = float(arguments["value"])
     except (KeyError, TypeError, ValueError) as exc:
-        raise ToolError("value に数値が要ります") from exc
+        raise ToolError(tr_later("value に数値が要ります")) from exc
 
     name = str(arguments.get("interpolation", "linear")).lower()
     try:
         interpolation = Interpolation(name)
     except ValueError as exc:
-        raise ToolError(f"補間は {_KEY_INTERPOLATIONS} のどれかです") from exc
+        raise ToolError(
+            fill_later(
+                "補間は {KEY_INTERPOLATIONS} のどれかです", KEY_INTERPOLATIONS=_KEY_INTERPOLATIONS
+            )
+        ) from exc
     if interpolation is Interpolation.BEZIER:
         # 曲線は制御点が要るが、この道具では渡せない 渡さずに作ると点を作る所で落ち、AI には
         # 何を直せばよいかの分からない失敗が返る
         raise ToolError(
-            f"bezier は制御点が要るので打てません {_KEY_INTERPOLATIONS} から選んでください"
+            fill_later(
+                "bezier は制御点が要るので打てません {KEY_INTERPOLATIONS} から選んでください",
+                KEY_INTERPOLATIONS=_KEY_INTERPOLATIONS,
+            )
         )
 
     host.apply_commands(
@@ -6716,13 +7239,20 @@ def _emphasis_target(host: EditorHost, arguments: dict[str, Any]) -> tuple[Track
     track, clip = _target_clip(host, arguments)
     if track.locked:
         raise ToolError(
-            f"{clip.id} のトラック {track.name} はロックされています"
-            " 変えるなら set_track_state でロックを解いてから"
+            fill_later(
+                "{id} のトラック {name} はロックされています 変えるなら set_track_state "
+                "でロックを解いてから",
+                id=clip.id,
+                name=track.name,
+            )
         )
     if not can_emphasize(_project(host), track, clip):
         raise ToolError(
-            f"{clip.id} は絵を描かないクリップです（音・場面切り替え・フィルタ）"
-            " 動画・画像・テキスト・図形のクリップを指してください"
+            fill_later(
+                "{id} は絵を描かないクリップです（音・場面切り替え・フィルタ） "
+                "動画・画像・テキスト・図形のクリップを指してください",
+                id=clip.id,
+            )
         )
     return track, clip
 
@@ -6738,23 +7268,36 @@ def _emphasis_range(
     if keep:
         if arguments.get("end_frame") is not None:
             raise ToolError(
-                "keep を入れたら end_frame は渡さないでください（クリップの終わりまで残す）"
+                tr_later(
+                    "keep を入れたら end_frame は渡さないでください（クリップの終わりまで残す）"
+                )
             )
         end = clip.timeline_end
     else:
         if arguments.get("end_frame") is None:
-            raise ToolError("end_frame（動きを終える位置 タイムラインのフレーム）を渡してください")
+            raise ToolError(
+                tr_later("end_frame（動きを終える位置 タイムラインのフレーム）を渡してください")
+            )
         end = _frame_argument(arguments, "end_frame", 0)
     if not clip.timeline_start <= start < end <= clip.timeline_end:
         raise ToolError(
-            f"範囲はクリップの中（{clip.timeline_start}〜{clip.timeline_end} フレーム）で、"
-            f"start_frame < end_frame にしてください（{start}〜{end} が来ました）"
+            fill_later(
+                "範囲はクリップの中（{timeline_start}〜{timeline_end} "
+                "フレーム）で、start_frame < end_frame にしてください（{start}〜{end} "
+                "が来ました）",
+                timeline_start=clip.timeline_start,
+                timeline_end=clip.timeline_end,
+                start=start,
+                end=end,
+            )
         )
     if keep and start >= clip.timeline_end - 1:
         # 最後のフレームから残しても、動き切るフレームがクリップの外になり何も動かない
         raise ToolError(
-            f"keep の start_frame はクリップの最後のフレーム（{clip.timeline_end - 1}）より前に"
-            "してください"
+            fill_later(
+                "keep の start_frame はクリップの最後のフレーム（{value}）より前にしてください",
+                value=clip.timeline_end - 1,
+            )
         )
     return start - clip.timeline_start, end - clip.timeline_start
 
@@ -6765,7 +7308,11 @@ def _emphasis_style(host: EditorHost, arguments: dict[str, Any]) -> tuple[int, s
     easing = arguments.get("easing", plain.easing)
     if not isinstance(easing, str) or easing not in EMPHASIS_EASINGS:
         raise ToolError(
-            f"easing は {'・'.join(EMPHASIS_EASINGS)} のどれかです（{easing!r} が来ました）"
+            fill_later(
+                "easing は {names} のどれかです（{easing} が来ました）",
+                names="・".join(EMPHASIS_EASINGS),
+                easing=repr(easing),
+            )
         )
     return ramp_ms, easing
 
@@ -6774,17 +7321,21 @@ def _pan_offset(host: EditorHost, arguments: dict[str, Any]) -> tuple[float, flo
     has_offset = arguments.get("offset_x") is not None or arguments.get("offset_y") is not None
     direction = arguments.get("direction")
     if has_offset == (direction is not None):
-        raise ToolError("パンは offset_x・offset_y か direction のどちらか一方を渡してください")
+        raise ToolError(
+            tr_later("パンは offset_x・offset_y か direction のどちらか一方を渡してください")
+        )
     if has_offset:
         offset = (
             _limit_number(arguments, "offset_x", 0.0, -4000.0, 4000.0),
             _limit_number(arguments, "offset_y", 0.0, -4000.0, 4000.0),
         )
         if offset == (0.0, 0.0):
-            raise ToolError("offset_x と offset_y がどちらも 0 です")
+            raise ToolError(tr_later("offset_x と offset_y がどちらも 0 です"))
         return offset
     if direction not in PAN_DIRECTIONS:
-        raise ToolError(f"direction は {'・'.join(PAN_DIRECTIONS)} のどれかです")
+        raise ToolError(
+            fill_later("direction は {names} のどれかです", names="・".join(PAN_DIRECTIONS))
+        )
     distance = _limit_number(
         arguments, "distance_px", float(host.emphasis_style.pan_px), *EMPHASIS_PAN_PX_RANGE
     )
@@ -6805,11 +7356,17 @@ def _focus(arguments: dict[str, Any]) -> tuple[float, float] | None:
 def _emphasize(host: EditorHost, arguments: dict[str, Any]) -> object:
     kind = arguments.get("kind")
     if not isinstance(kind, str) or kind not in EMPHASIS_KINDS:
-        raise ToolError(f"kind は {'・'.join(EMPHASIS_KINDS)} のどれかです（{kind!r} が来ました）")
+        raise ToolError(
+            fill_later(
+                "kind は {names} のどれかです（{kind} が来ました）",
+                names="・".join(EMPHASIS_KINDS),
+                kind=repr(kind),
+            )
+        )
     _track, clip = _emphasis_target(host, arguments)
     keep = _flag_argument(arguments, "keep", False)
     if keep and kind not in (ZOOM, PAN):
-        raise ToolError("戻さずに残せる（keep）のは zoom と pan だけです")
+        raise ToolError(tr_later("戻さずに残せる（keep）のは zoom と pan だけです"))
     start, end = _emphasis_range(host, arguments, clip, keep=keep)
     ramp_ms, easing = _emphasis_style(host, arguments)
     style = host.emphasis_style
@@ -6840,7 +7397,7 @@ def _emphasize(host: EditorHost, arguments: dict[str, Any]) -> object:
     try:
         commands, shape = emphasis_commands(clip, request, _project(host).rate)
     except EmphasisError as exc:
-        raise ToolError(str(exc)) from exc
+        raise ToolError(reason_of(exc)) from exc
     host.apply_commands(commands, emphasis_label(kind))
     offset_frames = clip.timeline_start
     result.update(
@@ -6871,7 +7428,7 @@ def _reframe_size(host: EditorHost, arguments: dict[str, Any]) -> tuple[int, int
     width, height = arguments.get("width"), arguments.get("height")
     if (width is None) != (height is None):
         raise ToolError(
-            "width と height は両方渡すか、両方省いてください（省くと本人の設定の大きさ）"
+            tr_later("width と height は両方渡すか、両方省いてください（省くと本人の設定の大きさ）")
         )
     if width is None or height is None:
         return host.reframe_style.resolution
@@ -6888,8 +7445,15 @@ def _picture_size(width: object, height: object) -> tuple[int, int]:
     for name, value in zip(("width", "height"), size, strict=True):
         if not MIN_RESOLUTION <= value <= MAX_RESOLUTION or value % 2:
             raise ToolError(
-                f"{name} は {MIN_RESOLUTION}〜{MAX_RESOLUTION} の偶数にしてください（{value}）"
-                " 書き出しの色の持ち方（yuv420p）は奇数の大きさを断る"
+                fill_later(
+                    "{name} は {MIN_RESOLUTION}〜{MAX_RESOLUTION} "
+                    "の偶数にしてください（{value}） "
+                    "書き出しの色の持ち方（yuv420p）は奇数の大きさを断る",
+                    name=name,
+                    MIN_RESOLUTION=MIN_RESOLUTION,
+                    MAX_RESOLUTION=MAX_RESOLUTION,
+                    value=value,
+                )
             )
     return size
 
@@ -6900,13 +7464,24 @@ def _reframe_request(host: EditorHost, arguments: dict[str, Any]) -> ReframeRequ
     follow = arguments.get("follow", style.follow)
     if not isinstance(follow, str) or follow not in REFRAME_FOLLOWS:
         raise ToolError(
-            f"follow は {'・'.join(REFRAME_FOLLOWS)} のどれかです（{follow!r} が来ました）"
+            fill_later(
+                "follow は {names} のどれかです（{follow} が来ました）",
+                names="・".join(REFRAME_FOLLOWS),
+                follow=repr(follow),
+            )
         )
     smooth = arguments.get("smooth_ms", style.smooth_ms)
     smooth_ms = _integer_value(smooth, "smooth_ms")
     low, high = REFRAME_SMOOTH_MS_RANGE
     if not low <= smooth_ms <= high:
-        raise ToolError(f"smooth_ms は {low}〜{high} にしてください（{smooth_ms}）")
+        raise ToolError(
+            fill_later(
+                "smooth_ms は {low}〜{high} にしてください（{smooth_ms}）",
+                low=low,
+                high=high,
+                smooth_ms=smooth_ms,
+            )
+        )
     return ReframeRequest(width, height, follow, smooth_ms, host.subtitle_wrap_share)
 
 
@@ -6915,16 +7490,22 @@ def _reframe(host: EditorHost, arguments: dict[str, Any]) -> object:
         # 解像度は作品で 1 つ 開いたシーンだけを作り替えると、メインとほかのシーンが
         # 縦の画面に横の配置のまま残る 道具はメインとすべてのシーンをまとめて変える
         raise ToolError(
-            "シーンを開いたままでは作り替えられません（解像度は作品全体で 1 つなので、"
-            "メインとすべてのシーンをまとめて作り替えます） set_active_scene でメインに"
-            "戻してから呼んでください"
+            tr_later(
+                "シーンを開いたままでは作り替えられません（解像度は作品全体で 1 つなので、"
+                "メインとすべてのシーンをまとめて作り替えます） set_active_scene でメインに"
+                "戻してから呼んでください"
+            )
         )
     request = _reframe_request(host, arguments)
     faces = _flag_argument(arguments, "faces", host.reframe_style.faces)
     wait = _number_or(arguments, "wait_seconds", DEFAULT_SCENE_WAIT, 0.0, MAX_SCENE_WAIT)
     project = _project(host)
     if (request.width, request.height) == project.settings.resolution:
-        raise ToolError(f"作品はもう {request.width}x{request.height} です")
+        raise ToolError(
+            fill_later(
+                "作品はもう {width}x{height} です", width=request.width, height=request.height
+            )
+        )
     media = [] if request.follow == CENTER else tracked_media(project)
     for item in media:
         # 取り込み時の解析を切った人のところでも、被写体の並びが無ければここで頼む
@@ -6967,12 +7548,18 @@ def _reframe_now(host: EditorHost, request: ReframeRequest, *, faces: bool = Tru
         # 待つ間（最長 2 分）に人がシーンを開くと、読む作品のメインがシーンのタイムラインに
         # 替わり、命令も開いたシーンへ包まれる メインとすべてのシーンの作り替えが別の所へ当たる
         raise ToolError(
-            "解析を待っている間にシーンが開かれたので、何も変えていません"
-            " set_active_scene でメインに戻してから呼び直してください"
+            tr_later(
+                "解析を待っている間にシーンが開かれたので、何も変えていません"
+                " set_active_scene でメインに戻してから呼び直してください"
+            )
         )
     project = _project(host)
     if (request.width, request.height) == project.settings.resolution:
-        raise ToolError(f"作品はもう {request.width}x{request.height} です")
+        raise ToolError(
+            fill_later(
+                "作品はもう {width}x{height} です", width=request.width, height=request.height
+            )
+        )
     media = [] if request.follow == CENTER else tracked_media(project)
     gathered = gather_signals(media, host.scene_state)
     untracked = [str(media_id) for media_id in gathered.untracked]
@@ -6998,7 +7585,7 @@ def _reframe_now(host: EditorHost, request: ReframeRequest, *, faces: bool = Tru
             project, request, gathered.signals, None if found is None else found.reports
         )
     except ReframeError as exc:
-        raise ToolError(str(exc)) from exc
+        raise ToolError(reason_of(exc)) from exc
     before = project.settings.resolution
     host.apply_commands(
         plan.commands,
@@ -7123,14 +7710,17 @@ def _place_subtitles(host: EditorHost, arguments: dict[str, Any]) -> object:
         voices = [v for v in chosen if v.speaker == speaker]
         if not voices:
             raise ToolError(
-                f"話者「{speaker}」の字幕がタイムラインにありません get_subtitles の speaker で"
-                "名前を読めます"
+                fill_later(
+                    "話者「{speaker}」の字幕がタイムラインにありません get_subtitles の "
+                    "speaker で名前を読めます",
+                    speaker=speaker,
+                )
             )
     _no_explicit_null(arguments, "segment_ids")
     raw_segments = arguments.get("segment_ids")
     if raw_segments is not None and not isinstance(raw_segments, list):
         raise ToolError(
-            "segment_ids は字幕の ID（get_subtitles の segment_id）の配列で渡してください"
+            tr_later("segment_ids は字幕の ID（get_subtitles の segment_id）の配列で渡してください")
         )
     segments = (
         {SegmentId(s) for s in _string_items(raw_segments, "segment_ids")} if raw_segments else None
@@ -7143,7 +7733,9 @@ def _place_subtitles(host: EditorHost, arguments: dict[str, Any]) -> object:
     template: SubtitleTemplate = base
     look_name = str(arguments.get("look_name", "") or "")
     if look_name and arguments.get("template_clip_id"):
-        raise ToolError("見た目は look_name か template_clip_id のどちらか 1 つで選んでください")
+        raise ToolError(
+            tr_later("見た目は look_name か template_clip_id のどちらか 1 つで選んでください")
+        )
     if look_name:
         # 画面の〔焼き込み〕の一覧で選ぶのと同じ決まりで着せる（#308）
         look_kind = str(arguments.get("look_kind", "alias") or "alias")
@@ -7161,18 +7753,23 @@ def _place_subtitles(host: EditorHost, arguments: dict[str, Any]) -> object:
                 )
             template = subtitle_look(choice, base, host.look_rules)
         except LookError as exc:
-            raise ToolError(str(exc)) from exc
+            raise ToolError(reason_of(exc)) from exc
     elif arguments.get("template_clip_id"):
         located = project.timeline.locate_clip(ClipId(str(arguments["template_clip_id"])))
         if located is None:
-            raise ToolError(f"ひな形のクリップが見つかりません: {arguments['template_clip_id']}")
+            raise ToolError(
+                fill_later(
+                    "ひな形のクリップが見つかりません: {arguments}",
+                    arguments=arguments["template_clip_id"],
+                )
+            )
         clip = located[1]
         if clip.source is None or clip.source.kind != "text":
-            raise ToolError("ひな形にできるのはテキストのクリップだけです")
+            raise ToolError(tr_later("ひな形にできるのはテキストのクリップだけです"))
         template = clip
     commands = burn_subtitles(project, template, voices=voices, segments=segments)
     if not commands:
-        raise ToolError("置ける字幕がありません（タイムラインに出ている字幕が無い）")
+        raise ToolError(tr_later("置ける字幕がありません（タイムラインに出ている字幕が無い）"))
     host.apply_commands(commands, tr_later("字幕を焼き込み"))
     placed = sum(1 for c in commands if isinstance(c, AddClip))
     tracks = [c.track.name for c in commands if isinstance(c, AddTrack)]
@@ -7187,7 +7784,11 @@ def _jet_cut(host: EditorHost, arguments: dict[str, Any]) -> object:
     stream = _audio_stream(media, arguments)
     waveform = host.waveform(media, stream)
     if waveform is None:
-        raise ToolError(f"{media.name} の波形解析がまだ終わっていません 少し待ってください")
+        raise ToolError(
+            fill_later(
+                "{name} の波形解析がまだ終わっていません 少し待ってください", name=media.name
+            )
+        )
 
     options = SilenceOptions(
         threshold_db=float(arguments.get("threshold_db", -40.0)),
@@ -7204,8 +7805,10 @@ def _jet_cut(host: EditorHost, arguments: dict[str, Any]) -> object:
     ranges = plan_cuts(project, media.id, silences, stream=media.transcript_stream(stream))
     if not ranges:
         raise ToolError(
-            "切れる無音が見つかりません threshold_db を上げてみてください"
-            "（analyze_audio の jet_cut が勧める値を返します）"
+            tr_later(
+                "切れる無音が見つかりません threshold_db を上げてみてください"
+                "（analyze_audio の jet_cut が勧める値を返します）"
+            )
         )
 
     removed = sum(end - start for start, end in ranges)
@@ -7255,29 +7858,39 @@ def _cut_fillers(host: EditorHost, arguments: dict[str, Any]) -> object:
     transcript = media.transcript_for(stream)
     if transcript is None or not transcript.segments:
         raise ToolError(
-            f"{media.name} のこの音声には字幕がありません transcribe で起こしてください"
+            fill_later(
+                "{name} のこの音声には字幕がありません transcribe で起こしてください",
+                name=media.name,
+            )
         )
     if not any(segment.words for segment in transcript.segments):
         raise ToolError(
-            "字幕に語の時刻がありません transcribe の words_only で今の字幕に語の時刻を"
-            "足すと探せます"
+            tr_later(
+                "字幕に語の時刻がありません transcribe の words_only で今の字幕に語の時刻を"
+                "足すと探せます"
+            )
         )
     _no_explicit_null(arguments, "words")
     raw = arguments.get("words")
     if raw is not None and not isinstance(raw, list):
-        raise ToolError("words は言いよどみの語（えーと など）の配列で渡してください")
+        raise ToolError(tr_later("words は言いよどみの語（えーと など）の配列で渡してください"))
     extra = _string_items(raw, "words") if raw is not None else []
     if _flag_argument(arguments, "only_words", False):
         if not extra:
-            raise ToolError("only_words が true なら words に 1 つ以上の語を渡してください")
+            raise ToolError(
+                tr_later("only_words が true なら words に 1 つ以上の語を渡してください")
+            )
         wanted: tuple[str, ...] = tuple(extra)
     else:
         wanted = (*AUDIO_FILLERS, *extra)
     spans = filler_spans(transcript, wanted)
     if not spans:
         raise ToolError(
-            "字幕の語に言いよどみが見つかりません 字幕起こしは言いよどみを書かずに返すことが多く、"
-            "書かなかった言いよどみは探せません 間の長い所は jet_cut で詰められます"
+            tr_later(
+                "字幕の語に言いよどみが見つかりません "
+                "字幕起こしは言いよどみを書かずに返すことが多く、"
+                "書かなかった言いよどみは探せません 間の長い所は jet_cut で詰められます"
+            )
         )
     voice = media.transcript_stream(stream)
     # plan_cuts はこの音声を鳴らすクリップが無いと素材の全クリップへ戻す（無音カットが映像だけの
@@ -7294,20 +7907,29 @@ def _cut_fillers(host: EditorHost, arguments: dict[str, Any]) -> object:
     ]
     if not hearing:
         raise ToolError(
-            f"{media.name} のこの音声を鳴らすクリップがタイムラインにありません 別の音声の話を"
-            "切らないよう止めました audio で鳴らしている音声を選んでください"
+            fill_later(
+                "{name} のこの音声を鳴らすクリップがタイムラインにありません "
+                "別の音声の話を切らないよう止めました audio "
+                "で鳴らしている音声を選んでください",
+                name=media.name,
+            )
         )
     if all(track.locked for track in hearing):
         # RippleCut はロックしたトラックを切らないが、ほかのトラックと目印は同じ幅で詰める 声は
         # 残ったまま映像と字幕だけがずれ、切った量も実際より大きく返すことになる
         raise ToolError(
-            "言いよどみの音を鳴らすクリップがどれもロックしたトラックにあります ロックを"
-            "外してから頼んでください"
+            tr_later(
+                "言いよどみの音を鳴らすクリップがどれもロックしたトラックにあります ロックを"
+                "外してから頼んでください"
+            )
         )
     ranges = plan_cuts(project, media.id, [(span.start, span.end) for span in spans], stream=voice)
     if not ranges:
         raise ToolError(
-            f"言いよどみが {len(spans)} か所ありましたが、どれもタイムラインに置いた範囲の外です"
+            fill_later(
+                "言いよどみが {count} か所ありましたが、どれもタイムラインに置いた範囲の外です",
+                count=len(spans),
+            )
         )
     removed = sum(end - start for start, end in ranges)
     host.apply_commands(
@@ -7361,7 +7983,13 @@ def _seam_style(host: EditorHost, arguments: dict[str, Any]) -> SeamStyle:
     base = host.seam_style
     video = arguments.get("video", base.video)
     if video not in SEAM_VIDEOS:
-        raise ToolError(f"video は {'・'.join(SEAM_VIDEOS)} のどれかです（{video!r} が来ました）")
+        raise ToolError(
+            fill_later(
+                "video は {names} のどれかです（{video} が来ました）",
+                names="・".join(SEAM_VIDEOS),
+                video=repr(video),
+            )
+        )
     style = SeamStyle(
         video=str(video),
         crossfade_ms=_whole_within(
@@ -7375,7 +8003,9 @@ def _seam_style(host: EditorHost, arguments: dict[str, Any]) -> SeamStyle:
         ),
     )
     if style.video == SEAM_NONE and style.audio_fade_ms == 0:
-        raise ToolError("video が none で audio_fade_ms が 0 なので、付ける物がありません")
+        raise ToolError(
+            tr_later("video が none で audio_fade_ms が 0 なので、付ける物がありません")
+        )
     return style
 
 
@@ -7437,37 +8067,50 @@ def _smooth_cuts(host: EditorHost, arguments: dict[str, Any]) -> object:
     if track_id is not None:
         if project.timeline.find_track(TrackId(str(track_id))) is None:
             raise ToolError(
-                f"トラックが見つかりません: {track_id}（list_tracks で確かめてください）"
+                fill_later(
+                    "トラックが見つかりません: {track_id}（list_tracks で確かめてください）",
+                    track_id=track_id,
+                )
             )
         tracks = (TrackId(str(track_id)),)
     if raw is not None:
         if not isinstance(raw, list) or not raw:
-            raise ToolError("frames はつなぎ目のフレームの配列で渡してください（省くと探します）")
+            raise ToolError(
+                tr_later("frames はつなぎ目のフレームの配列で渡してください（省くと探します）")
+            )
         frames = tuple(sorted({_integer_value(value, "frames") for value in raw}))
         if frames[0] < 1:
-            raise ToolError("frames は 1 以上です（0 フレームの前にクリップは無い）")
+            raise ToolError(tr_later("frames は 1 以上です（0 フレームの前にクリップは無い）"))
     else:
         # 範囲は整数のフレームで受ける 小数を切り捨てて探すと、頼んだのと違う範囲を黙って見る
         start = _frame_argument(arguments, "start_frame", 0)
         if start < 0:
-            raise ToolError(f"start_frame は 0 以上です（{start} が来ました）")
+            raise ToolError(
+                fill_later("start_frame は 0 以上です（{start} が来ました）", start=start)
+            )
         end = (
             None
             if arguments.get("end_frame") is None
             else _frame_argument(arguments, "end_frame", 0)
         )
         if end is not None and end <= start:
-            raise ToolError("end_frame は start_frame より後にしてください")
+            raise ToolError(tr_later("end_frame は start_frame より後にしてください"))
         frames = find_seams(project, start=start, end=end, track_ids=tracks)
         if not frames:
             raise ToolError(
-                "ジャンプカットのつなぎ目（同じ素材を飛び飛びにつないだ所）が見つかりません"
-                " 別の素材へ切り替えた所なら frames に位置を渡してください"
+                tr_later(
+                    "ジャンプカットのつなぎ目（同じ素材を飛び飛びにつないだ所）が見つかりません"
+                    " 別の素材へ切り替えた所なら frames に位置を渡してください"
+                )
             )
     if len(frames) > MAX_SEAMS:
         raise ToolError(
-            f"つなぎ目が {len(frames)} か所あります 1 回に {MAX_SEAMS} か所までなので、"
-            "start_frame と end_frame で分けて呼んでください"
+            fill_later(
+                "つなぎ目が {count} か所あります 1 回に {MAX_SEAMS} "
+                "か所までなので、start_frame と end_frame で分けて呼んでください",
+                count=len(frames),
+                MAX_SEAMS=MAX_SEAMS,
+            )
         )
     style = _seam_style(host, arguments)
     plan = plan_smoothing(
@@ -7475,9 +8118,14 @@ def _smooth_cuts(host: EditorHost, arguments: dict[str, Any]) -> object:
     )
     if not plan.commands:
         reasons = "、".join(dict.fromkeys(reason for _, reason in plan.skipped))
+        if reasons:
+            raise ToolError(
+                fill_later("どのつなぎ目にも付けられませんでした（{names}）", names=reasons)
+            )
         raise ToolError(
-            "どのつなぎ目にも付けられませんでした"
-            + (f"（{reasons}）" if reasons else "（前後のクリップが接している所がありません）")
+            tr_later(
+                "どのつなぎ目にも付けられませんでした（前後のクリップが接している所がありません）"
+            )
         )
     host.apply_commands(
         list(plan.commands),
@@ -7511,13 +8159,20 @@ def _sound_clip(project: Project, clip_id: object, *, editing: bool = True) -> t
     track, clip = _require_clip(project, str(clip_id))
     if not project.plays_sound(track, clip):
         raise ToolError(
-            f"{clip_id} は音を鳴らさないクリップです（映像トラックの絵など）"
-            " 音声のクリップを指してください（list_clips の track_kind）"
+            fill_later(
+                "{clip_id} は音を鳴らさないクリップです（映像トラックの絵など） "
+                "音声のクリップを指してください（list_clips の track_kind）",
+                clip_id=clip_id,
+            )
         )
     if editing and track.locked:
         raise ToolError(
-            f"{clip_id} のトラック {track.name} はロックされています"
-            " 変えるなら set_track_state でロックを解いてから"
+            fill_later(
+                "{clip_id} のトラック {name} はロックされています 変えるなら "
+                "set_track_state でロックを解いてから",
+                clip_id=clip_id,
+                name=track.name,
+            )
         )
     return track, clip
 
@@ -7528,14 +8183,21 @@ def _track_sound_clips(
     """トラックの音を鳴らすクリップすべて"""
     track = next((t for t in project.timeline.tracks if str(t.id) == str(track_id)), None)
     if track is None:
-        raise ToolError(f"トラックが見つかりません: {track_id}（list_tracks で確かめてください）")
+        raise ToolError(
+            fill_later(
+                "トラックが見つかりません: {track_id}（list_tracks で確かめてください）",
+                track_id=track_id,
+            )
+        )
     clips = [
         _sound_clip(project, clip.id, editing=editing)
         for clip in track.clips
         if project.plays_sound(track, clip)
     ]
     if not clips:
-        raise ToolError(f"トラック {track.name} に音を鳴らすクリップがありません")
+        raise ToolError(
+            fill_later("トラック {name} に音を鳴らすクリップがありません", name=track.name)
+        )
     return clips
 
 
@@ -7554,12 +8216,18 @@ def _picked_sound_clips(
     has_ids = arguments.get(ids_key) is not None
     has_track = arguments.get(track_key) is not None
     if has_ids == has_track:
-        raise ToolError(f"{ids_key} か {track_key} のどちらか 1 つを渡してください")
+        raise ToolError(
+            fill_later(
+                "{ids_key} か {track_key} のどちらか 1 つを渡してください",
+                ids_key=ids_key,
+                track_key=track_key,
+            )
+        )
     if has_track:
         return _track_sound_clips(project, arguments[track_key], editing=editing)
     clip_ids = _clip_id_list(host, arguments, ids_key)
     if not clip_ids:
-        raise ToolError(f"{ids_key} が空です")
+        raise ToolError(fill_later("{ids_key} が空です", ids_key=ids_key))
     return [_sound_clip(project, clip_id, editing=editing) for clip_id in clip_ids]
 
 
@@ -7583,9 +8251,9 @@ def _set_volume(host: EditorHost, arguments: dict[str, Any]) -> object:
     has_gain = arguments.get("gain_db") is not None
     has_pan = arguments.get("pan_percent") is not None
     if has_percent and has_gain:
-        raise ToolError("volume_percent と gain_db はどちらか 1 つにしてください")
+        raise ToolError(tr_later("volume_percent と gain_db はどちらか 1 つにしてください"))
     if not (has_percent or has_gain or has_pan):
-        raise ToolError("volume_percent・gain_db・pan_percent のどれかを渡してください")
+        raise ToolError(tr_later("volume_percent・gain_db・pan_percent のどれかを渡してください"))
     percent = _limit_number(arguments, "volume_percent", 100.0, 0.0, VOLUME_LIMIT)
     gain = _limit_number(arguments, "gain_db", 0.0, -60.0, 24.0)
     pan = (
@@ -7637,13 +8305,19 @@ def _duck_audio(host: EditorHost, arguments: dict[str, Any]) -> object:
     voices = [(track, clip) for track, clip in voices if speaks(project, clip)]
     if not voices:
         raise ToolError(
-            "話している所を拾える声のクリップがありません 置いたシーンは使えず、"
-            "書き出しで鳴らない声（ミュート・ソロで外れたトラックか、無効のクリップ）も使えません"
+            tr_later(
+                "話している所を拾える声のクリップがありません 置いたシーンは使えず、"
+                "書き出しで鳴らない声（ミュート・ソロで外れたトラックか、無効のクリップ）も使えません"
+            )
         )
     both = {clip.id for _, clip in ducked} & {clip.id for _, clip in voices}
     if both:
         # 自分の声で自分を下げると、話している所だけ声が小さくなる
-        raise ToolError(f"下げるクリップと声のクリップが重なっています: {', '.join(both)}")
+        raise ToolError(
+            fill_later(
+                "下げるクリップと声のクリップが重なっています: {names}", names=", ".join(both)
+            )
+        )
     plain = host.duck_shape
     shape = DuckShape(
         depth_db=_limit_number(arguments, "depth_db", plain.depth_db, *DUCK_DEPTH_DB_RANGE),
@@ -7656,7 +8330,9 @@ def _duck_audio(host: EditorHost, arguments: dict[str, Any]) -> object:
     )
     source = str(arguments.get("speech_from") or "auto")
     if source not in SPEECH_SOURCES:
-        raise ToolError(f"speech_from は {'・'.join(SPEECH_SOURCES)} のどれかです")
+        raise ToolError(
+            fill_later("speech_from は {names} のどれかです", names="・".join(SPEECH_SOURCES))
+        )
     threshold = _limit_number(arguments, "threshold_db", -40.0, -90.0, -10.0)
 
     def waveform_of(media: MediaItem, stream: int) -> Waveform | None:
@@ -7666,13 +8342,17 @@ def _duck_audio(host: EditorHost, arguments: dict[str, Any]) -> object:
         speech = voice_speech(project, voices, waveform_of, source=source, threshold_db=threshold)
     except WaveformPendingError as exc:
         host.analyze(exc.media)
-        raise ToolError(str(exc)) from exc
+        raise ToolError(reason_of(exc)) from exc
     except SpeechError as exc:
-        raise ToolError(f"{exc}（speech_from を waveform にすると波形から拾います）") from exc
+        raise ToolError(
+            fill_later("{exc}（speech_from を waveform にすると波形から拾います）", exc=exc)
+        ) from exc
     if not speech:
         raise ToolError(
-            "声のクリップに話している所が見つかりません threshold_db を下げるか、"
-            "字幕を起こしてから呼んでください"
+            tr_later(
+                "声のクリップに話している所が見つかりません threshold_db を下げるか、"
+                "字幕を起こしてから呼んでください"
+            )
         )
 
     base = arguments.get("base_volume_percent")
@@ -7689,7 +8369,7 @@ def _duck_audio(host: EditorHost, arguments: dict[str, Any]) -> object:
     rows = [_volume_row(clip.id, curve) for clip, curve in plan.curves]
     untouched = [str(clip.id) for clip in plan.untouched]
     if not commands:
-        raise ToolError("下げるクリップの範囲に、話している所がありません")
+        raise ToolError(tr_later("下げるクリップの範囲に、話している所がありません"))
     host.apply_commands(
         commands, fill_later("BGM を声に合わせて下げる: {count} 本", count=len(commands))
     )
@@ -7725,17 +8405,17 @@ def _normalize_loudness(host: EditorHost, arguments: dict[str, Any]) -> object:
         # トラックの音まで入れると、測るときにソロを外すので、鳴らない音まで混ぜて測る
         targets = [_sound_clip(project, clip.id) for _, clip in audible_clips(project)]
         if not targets:
-            raise ToolError("タイムラインに鳴っている音のクリップがありません")
+            raise ToolError(tr_later("タイムラインに鳴っている音のクリップがありません"))
     else:
         clip_ids = _clip_id_list(host, arguments)
         if not clip_ids:
-            raise ToolError("clip_ids が空です 作品全体をそろえるなら省いてください")
+            raise ToolError(tr_later("clip_ids が空です 作品全体をそろえるなら省いてください"))
         targets = [_sound_clip(project, clip_id) for clip_id in clip_ids]
         # 無効にしたクリップはミキサが鳴らさないので測りに入らない 入らない物に同じ dB を
         # 掛けると、有効に戻したときにそろえていない音量で鳴る 上限 400% の計算からも外す
         targets = [(track, clip) for track, clip in targets if clip.enabled]
         if not targets:
-            raise ToolError("どのクリップも無効です 有効にしてから呼んでください")
+            raise ToolError(tr_later("どのクリップも無効です 有効にしてから呼んでください"))
     target = _limit_number(arguments, "target_lufs", float(host.loudness_target), -40.0, -5.0)
     ceiling = _limit_number(arguments, "peak_ceiling_db", DEFAULT_PEAK_CEILING_DB, -20.0, 0.0)
     # 山を抑えるかは本人の設定（#414） 測る前に読む 測り終えてから断ると測り直しになる
@@ -7796,9 +8476,9 @@ def _apply_loudness(
     """
     state = host.check_state()
     if state.request != request:
-        raise ToolError("測っている間に別の検査に替わりました もう 1 度呼んでください")
+        raise ToolError(tr_later("測っている間に別の検査に替わりました もう 1 度呼んでください"))
     if state.failure is not None:
-        raise ToolError(f"音量を測れませんでした: {state.failure}")
+        raise ToolError(fill_later("音量を測れませんでした: {failure}", failure=state.failure))
     if state.running:
         report = state.report
         done = 0.0 if report is None else (report.analyzed - report.start) / report.fps
@@ -7811,16 +8491,20 @@ def _apply_loudness(
             ),
         }
     if state.stopped:
-        raise ToolError("音量を測るのが止められました もう 1 度呼ぶと測り直します")
+        raise ToolError(tr_later("音量を測るのが止められました もう 1 度呼ぶと測り直します"))
     report = state.report
     if report is None or report.loudness is None:
         raise ToolError(
-            "音量を測れませんでした 静かすぎるか、0.4 秒より短い音です（積分ラウドネスは"
-            " -70 LUFS より静かな所を数えない）"
+            tr_later(
+                "音量を測れませんでした 静かすぎるか、0.4 秒より短い音です（積分ラウドネスは"
+                " -70 LUFS より静かな所を数えない）"
+            )
         )
     if _project(host) != project:
         raise ToolError(
-            "測っている間に作品が変わりました 何も変えていません もう 1 度呼ぶと測り直します"
+            tr_later(
+                "測っている間に作品が変わりました 何も変えていません もう 1 度呼ぶと測り直します"
+            )
         )
     # 抑えた後の見積もりは長い作品で数秒かかる（3 時間分で 1.6 秒、重なると 3.6 秒） 道具は画面の
     # スレッドで動くので、ここで数えるとその間は描き直しも中断も効かない 裏で数え、待つのは
@@ -7843,27 +8527,35 @@ def _apply_loudness(
         if plan is None:
             job.abandon()
             raise ToolError(
-                "抑えた後の音量の見積もりが時間内に終わりませんでした 何も変えていません"
-                " もう 1 度呼んでください"
+                tr_later(
+                    "抑えた後の音量の見積もりが時間内に終わりませんでした 何も変えていません"
+                    " もう 1 度呼んでください"
+                )
             )
         if host.check_state().request != request:
             # 見積もる間に別の検査が始まった 測り終えたときだけ見ると、見積もりの数秒が抜ける
             # （PR #498 の Sourcery の指摘）
             raise ToolError(
-                "見積もっている間に別の検査に替わりました 何も変えていません"
-                " もう 1 度呼んでください"
+                tr_later(
+                    "見積もっている間に別の検査に替わりました 何も変えていません"
+                    " もう 1 度呼んでください"
+                )
             )
         if _scene(host) != request.scene:
             # 同じ中身の別の場面へ切り替わると作品の比べでは分からず、測っていない場面を変える
             raise ToolError(
-                "見積もっている間に場面が切り替わりました 何も変えていません"
-                " 測った場面に戻してから呼び直してください"
+                tr_later(
+                    "見積もっている間に場面が切り替わりました 何も変えていません"
+                    " 測った場面に戻してから呼び直してください"
+                )
             )
         if _project(host) != project:
             # 見積もる間に足した音まで同じだけ上げると、測った音量と合わなくなる
             raise ToolError(
-                "見積もっている間に作品が変わりました 何も変えていません"
-                " もう 1 度呼ぶと測り直します"
+                tr_later(
+                    "見積もっている間に作品が変わりました 何も変えていません"
+                    " もう 1 度呼ぶと測り直します"
+                )
             )
         return _settle_loudness(host, request, targets, ceiling, squeeze, redo, report, plan)
 
@@ -8089,27 +8781,32 @@ def _place_sound(host: EditorHost, arguments: dict[str, Any]) -> object:
     project = _project(host)
     media, fresh_import = _media_or_library(host, arguments)
     if not media.has_audio:
-        raise ToolError(f"{media.name} に音がありません")
+        raise ToolError(fill_later("{name} に音がありません", name=media.name))
     if media.has_video or media.is_still:
         raise ToolError(
-            f"{media.name} は動画か画像です 音だけの素材を指すか、place_media で置いてください"
+            fill_later(
+                "{name} は動画か画像です 音だけの素材を指すか、place_media で置いてください",
+                name=media.name,
+            )
         )
     at = _frame_argument(arguments, "at_frame", host.playhead)
     if at < 0:
-        raise ToolError("at_frame は 0 以上です")
+        raise ToolError(tr_later("at_frame は 0 以上です"))
     preferred: TrackId | None = None
     if arguments.get("track_id") is not None:
         track = next(
             (t for t in project.timeline.tracks if str(t.id) == str(arguments["track_id"])), None
         )
         if track is None or track.kind is TrackKind.VIDEO:
-            raise ToolError("track_id は音声トラックか混合トラックを指してください（list_tracks）")
+            raise ToolError(
+                tr_later("track_id は音声トラックか混合トラックを指してください（list_tracks）")
+            )
         preferred = track.id
     until = arguments.get("until_frame")
     if until is not None:
         until = _frame_argument(arguments, "until_frame", 0)
         if until <= at:
-            raise ToolError("until_frame は at_frame より後ろにしてください")
+            raise ToolError(tr_later("until_frame は at_frame より後ろにしてください"))
     loop = _flag_argument(arguments, "loop", True)
     volume = arguments.get("volume_percent")
     level = _limit_number(arguments, "volume_percent", 100.0, 0.0, VOLUME_LIMIT)
@@ -8125,7 +8822,7 @@ def _place_sound(host: EditorHost, arguments: dict[str, Any]) -> object:
         )
         adds = [command for command in placed if isinstance(command, AddClip)]
         if not adds:
-            raise ToolError(f"{media.name} は長さが無いので置けません")
+            raise ToolError(fill_later("{name} は長さが無いので置けません", name=media.name))
         end = max(command.clip.timeline_end for command in adds)
         if until is not None and end > until:
             # 最後の 1 本は範囲の終わりで切る 画面で右端を詰めたのと同じ長さになる
@@ -8145,7 +8842,11 @@ def _place_sound(host: EditorHost, arguments: dict[str, Any]) -> object:
             break
         if len(pieces) >= MAX_LOOP_PIECES:
             raise ToolError(
-                f"{MAX_LOOP_PIECES} 本を超えて並べることになります until_frame を確かめてください"
+                fill_later(
+                    "{MAX_LOOP_PIECES} 本を超えて並べることになります until_frame "
+                    "を確かめてください",
+                    MAX_LOOP_PIECES=MAX_LOOP_PIECES,
+                )
             )
 
     commands: list[Command] = []
@@ -8282,7 +8983,13 @@ def _transcribe_method(
     else:
         # 知らない名前をそのまま渡すと、裏で起こし始めてから読み込みに失敗し、AI には
         # 「始めました」しか返らない 窓で選べるのと同じ一覧に絞る
-        raise ToolError(f"model は {'・'.join(names)} のどれかです（{asked_model!r} が来ました）")
+        raise ToolError(
+            fill_later(
+                "model は {names} のどれかです（{asked_model} が来ました）",
+                names="・".join(names),
+                asked_model=repr(asked_model),
+            )
+        )
     words_given = arguments.get("word_timestamps") is not None
     # 語の時刻だけを足す頼みは、設定で語の時刻を切っていても語の時刻を取る頼みそのもの
     word_timestamps = (
@@ -8293,7 +9000,10 @@ def _transcribe_method(
     if words_only and not word_timestamps:
         # 語の時刻だけを足す頼みで語の時刻を取らないと、何もしない起こしが数分走る
         raise ToolError(
-            "words_only は語の時刻を足す頼みなので、word_timestamps の false とは一緒に使えません"
+            tr_later(
+                "words_only は語の時刻を足す頼みなので、word_timestamps の false "
+                "とは一緒に使えません"
+            )
         )
     timing = host.subtitle_timing
     fit_given = arguments.get("fit_to_voice") is not None
@@ -8302,8 +9012,10 @@ def _transcribe_method(
         if words_only and fit:
             # 語の時刻だけを足す頼みは行の時刻を変えない 寄せたと思わせない
             raise ToolError(
-                "words_only は今の行の時刻を変えないので、fit_to_voice の true とは一緒に"
-                "使えません 起こした行を声へ寄せ直すときは retime_subtitles を使ってください"
+                tr_later(
+                    "words_only は今の行の時刻を変えないので、fit_to_voice の true とは一緒に"
+                    "使えません 起こした行を声へ寄せ直すときは retime_subtitles を使ってください"
+                )
             )
         # ずらす量は本人の好みなので残し、寄せるかだけをこの呼び出しで替える
         timing = replace(timing, fit_to_voice=fit)
@@ -8330,18 +9042,24 @@ def _transcribe(host: EditorHost, arguments: dict[str, Any]) -> object:
     project = _project(host)
     media = _require_media(project, str(arguments.get("media_id", "")))
     if not media.has_audio:
-        raise ToolError(f"{media.name} に音声がありません")
+        raise ToolError(fill_later("{name} に音声がありません", name=media.name))
     stream = _audio_stream(media, arguments)
     words_only = _flag_argument(arguments, "words_only", False)
     replacing = _flag_argument(arguments, "replace", False)
     if words_only and replacing:
-        raise ToolError("words_only は今の字幕を残す頼みなので、replace とは一緒に使えません")
+        raise ToolError(
+            tr_later("words_only は今の字幕を残す頼みなので、replace とは一緒に使えません")
+        )
     if media.transcript_for(stream) is not None and not (replacing or words_only):
         # 黙って置き換えると、人が直した字幕まで消える 置き換えるかは頼む側が決める
         raise ToolError(
-            f"{media.name} の音声 {_audio_number(media, stream)} には字幕があります"
-            " 置き換えるときは replace を true にしてください 語の時刻だけを足すときは"
-            " words_only を true にしてください（文言と話者は変わりません）"
+            fill_later(
+                "{name} の音声 {audio_number} には字幕があります 置き換えるときは "
+                "replace を true にしてください 語の時刻だけを足すときは words_only を "
+                "true にしてください（文言と話者は変わりません）",
+                name=media.name,
+                audio_number=_audio_number(media, stream),
+            )
         )
     model, word_timestamps, timing, method = _transcribe_method(host, arguments, words_only)
     try:
@@ -8354,7 +9072,7 @@ def _transcribe(host: EditorHost, arguments: dict[str, Any]) -> object:
             timing=timing,
         )
     except RuntimeError as exc:
-        raise ToolError(str(exc)) from exc
+        raise ToolError(reason_of(exc)) from exc
     result = {
         "started": message,
         # どの方式で起こしたかを AI が人へ答えられるように返す（#469） 返さないと、後で
@@ -8402,15 +9120,24 @@ def _separate_speakers(host: EditorHost, arguments: dict[str, Any]) -> object:
     transcript = media.transcript_for(stream)
     if transcript is None:
         raise ToolError(
-            f"{media.name} の音声 {_audio_number(media, stream)} にはまだ字幕がありません"
-            " 先に transcribe で起こしてください"
+            fill_later(
+                "{name} の音声 {audio_number} にはまだ字幕がありません 先に transcribe "
+                "で起こしてください",
+                name=media.name,
+                audio_number=_audio_number(media, stream),
+            )
         )
     # bool() で読むと文字の "false" が真になり、断るはずの分け直しで付け替えた名前を消す
     if transcript_speakers(transcript) and not _flag_argument(arguments, "replace", False):
         # 分け直すと人が付け替えた名前と直しが消える 分け直すかは頼む側が決める
         raise ToolError(
-            f"{media.name} の音声 {_audio_number(media, stream)} の字幕には話者が付いています"
-            " 分け直すときは replace を true にしてください（付け替えた名前も消えます）"
+            fill_later(
+                "{name} の音声 {audio_number} の字幕には話者が付いています "
+                "分け直すときは replace を true "
+                "にしてください（付け替えた名前も消えます）",
+                name=media.name,
+                audio_number=_audio_number(media, stream),
+            )
         )
     count: int | None = None
     if arguments.get("speakers") is not None:
@@ -8420,7 +9147,7 @@ def _separate_speakers(host: EditorHost, arguments: dict[str, Any]) -> object:
     try:
         message = host.start_speaker_separation(media.id, audio_stream=stream, speakers=count)
     except RuntimeError as exc:
-        raise ToolError(str(exc)) from exc
+        raise ToolError(reason_of(exc)) from exc
     return {
         "started": message,
         "next": "しばらく待ってから transcription_status を見てください"
@@ -8472,8 +9199,13 @@ def _word_piece(project: Project, at: int, wanted: str) -> HeardPiece | None:
         ids = {str(p.clip_id) for p in chosen} | {str(p.inner_clip_id) for p in chosen}
         narrower = sorted(ids - {wanted, "None"})
         raise ToolError(
-            f"クリップ {wanted} のフレーム {at} では音が重なっています 次のどれかを"
-            f" clip_id に渡してください: {', '.join(narrower[:_SKIPPED_SHOWN])}"
+            fill_later(
+                "クリップ {wanted} のフレーム {at} では音が重なっています 次のどれかを "
+                "clip_id に渡してください: {names}",
+                wanted=wanted,
+                at=at,
+                names=", ".join(narrower[:_SKIPPED_SHOWN]),
+            )
         )
     return chosen[0] if chosen else None
 
@@ -8489,11 +9221,15 @@ def _word_target(
         piece = _word_piece(project, at, wanted)
         media = None if piece is None else project.find_media(piece.media_id)
         if piece is None or media is None:
-            named = f"クリップ {wanted} の" if wanted else ""
-            raise ToolError(f"フレーム {at} で鳴っている{named}素材の音がありません")
+            named = fill_later("クリップ {wanted} の", wanted=wanted) if wanted else ""
+            raise ToolError(
+                fill_later(
+                    "フレーム {at} で鳴っている{named}素材の音がありません", at=at, named=named
+                )
+            )
         return media, piece.stream, piece.seconds_at(at, project.rate), piece
     if arguments.get("seconds") is None:
-        raise ToolError("frame か、media_id と seconds（素材の秒）を渡してください")
+        raise ToolError(tr_later("frame か、media_id と seconds（素材の秒）を渡してください"))
     media = _require_media(project, str(arguments.get("media_id", "")))
     stream = media.transcript_stream(_audio_stream(media, arguments))
     seconds = _limit_number(arguments, "seconds", 0.0, 0.0, 864000.0)
@@ -8508,8 +9244,12 @@ def _word_boundaries(host: EditorHost, arguments: dict[str, Any]) -> object:
     transcript = media.transcript_for(stream)
     if transcript is None:
         raise ToolError(
-            f"{media.name} の音声 {_audio_number(media, stream)} にはまだ字幕がありません"
-            " 先に transcribe で起こしてください"
+            fill_later(
+                "{name} の音声 {audio_number} にはまだ字幕がありません 先に transcribe "
+                "で起こしてください",
+                name=media.name,
+                audio_number=_audio_number(media, stream),
+            )
         )
     spoken = WordMap(transcript)
     waveform = host.waveform(media, stream)
@@ -8581,7 +9321,13 @@ def _heard_words(host: EditorHost, arguments: dict[str, Any]) -> object:
     start = _frame_argument(arguments, "from_frame", 0)
     end = _frame_argument(arguments, "to_frame", project.duration)
     if not 0 <= start < end:
-        raise ToolError(f"範囲は 0 ≦ from_frame < to_frame で渡してください（{start}〜{end}）")
+        raise ToolError(
+            fill_later(
+                "範囲は 0 ≦ from_frame < to_frame で渡してください（{start}〜{end}）",
+                start=start,
+                end=end,
+            )
+        )
     rows: list[dict[str, object]] = []
     last: tuple[object, ...] | None = None
     for item in heard_words(project, start, end):
@@ -8645,7 +9391,13 @@ def _subtitle_transcript(
     media = _require_media(project, str(arguments.get("media_id", "")))
     stream = _audio_stream(media, arguments)
     if media.transcript_for(stream) is None:
-        raise ToolError(f"{media.name} の音声 {_audio_number(media, stream)} には字幕がありません")
+        raise ToolError(
+            fill_later(
+                "{name} の音声 {audio_number} には字幕がありません",
+                name=media.name,
+                audio_number=_audio_number(media, stream),
+            )
+        )
     return media, stream
 
 
@@ -8656,12 +9408,14 @@ def _rename_speaker(host: EditorHost, arguments: dict[str, Any]) -> object:
     old = str(arguments.get("from", "") or "")
     new = str(arguments.get("to", "") or "").strip()
     if not old or not new:
-        raise ToolError("from（今の名前）と to（新しい名前）を渡してください")
+        raise ToolError(tr_later("from（今の名前）と to（新しい名前）を渡してください"))
     command = RenameSpeaker(media.id, old, new, stream=stream)
     try:
         command.apply(project)
     except (KeyError, ValueError) as exc:
-        raise ToolError(f"{exc} get_subtitles の speaker で今の名前を読めます") from exc
+        raise ToolError(
+            fill_later("{exc} get_subtitles の speaker で今の名前を読めます", exc=exc)
+        ) from exc
     host.apply_commands([command], tr_later("話者の名前を変更"))
     return {"from": old, "to": new}
 
@@ -8674,7 +9428,7 @@ def _set_subtitle_speaker(host: EditorHost, arguments: dict[str, Any]) -> object
     raw = arguments.get("segment_ids")
     if not isinstance(raw, list) or not raw:
         raise ToolError(
-            "segment_ids に字幕の ID（get_subtitles の segment_id）の配列を渡してください"
+            tr_later("segment_ids に字幕の ID（get_subtitles の segment_id）の配列を渡してください")
         )
     segment_ids = tuple(SegmentId(s) for s in _string_items(raw, "segment_ids"))
     speaker = str(arguments.get("speaker", "") or "").strip() or None
@@ -8682,21 +9436,21 @@ def _set_subtitle_speaker(host: EditorHost, arguments: dict[str, Any]) -> object
     try:
         command.apply(project)
     except (KeyError, ValueError) as exc:
-        raise ToolError(str(exc)) from exc
+        raise ToolError(reason_of(exc)) from exc
     host.apply_commands([command], tr_later("話者を変更"))
     return {"changed": len(segment_ids), "speaker": speaker}
 
 
 #: 人が手で変えた段を AI が戻さないときの断り（2026-10-18 利用者の決定 #333）
 #: 「動き: 対象」の形の文は伏せ字で後ろが消えるので、案内を先に書き、段の名前は最後に付ける
-PERSON_UNDO_REFUSAL = "人が後から手で変えた段があるので戻しません 戻すなら Ctrl+Z で"
-PERSON_REDO_REFUSAL = "人が手で変えた段なのでやり直しません やり直すなら Ctrl+Y で"
+PERSON_UNDO_REFUSAL = tr_later("人が後から手で変えた段があるので戻しません 戻すなら Ctrl+Z で")
+PERSON_REDO_REFUSAL = tr_later("人が手で変えた段なのでやり直しません やり直すなら Ctrl+Y で")
 #: 外の AI（#560）の段に当たったとき 本人が窓で許した、アプリの中の AI が頼まれていない編集
-EXTERNAL_UNDO_REFUSAL = (
+EXTERNAL_UNDO_REFUSAL = tr_later(
     "外の AI（MCP で繋いだ別の AI）が本人の許しを得て変えた段があるので戻しません"
     " 戻すなら本人に Ctrl+Z を頼んでください"
 )
-EXTERNAL_REDO_REFUSAL = (
+EXTERNAL_REDO_REFUSAL = tr_later(
     "外の AI（MCP で繋いだ別の AI）の段なのでやり直しません やり直すなら本人に Ctrl+Y を"
     "頼んでください"
 )
@@ -8706,10 +9460,12 @@ def _blocked_text(blocked: tuple[str, Author], *, forward: bool) -> tuple[str, s
     """止めた段の（断りの文, 段の言い方）"""
     label, by = blocked
     if by is Author.EXTERNAL:
-        return (
-            EXTERNAL_REDO_REFUSAL if forward else EXTERNAL_UNDO_REFUSAL
-        ), f"外の AI の段 {label}"
-    return (PERSON_REDO_REFUSAL if forward else PERSON_UNDO_REFUSAL), f"人の段 {label}"
+        return (EXTERNAL_REDO_REFUSAL if forward else EXTERNAL_UNDO_REFUSAL), fill_later(
+            "外の AI の段 {label}", label=label
+        )
+    return (PERSON_REDO_REFUSAL if forward else PERSON_UNDO_REFUSAL), fill_later(
+        "人の段 {label}", label=label
+    )
 
 
 def _undo(host: EditorHost, arguments: dict[str, Any]) -> object:
@@ -8726,7 +9482,7 @@ def _undo(host: EditorHost, arguments: dict[str, Any]) -> object:
         if "steps" in arguments:
             # 両方を受けると、どちらを守ったのか AI に分からない 片方だけ当てて黙らない
             raise ToolError(
-                "steps と this_instruction は一緒に使えません どちらか一方にしてください"
+                tr_later("steps と this_instruction は一緒に使えません どちらか一方にしてください")
             )
         return _undo_this_instruction(host)
     steps = max(1, int(arguments.get("steps", 1)))
@@ -8734,8 +9490,8 @@ def _undo(host: EditorHost, arguments: dict[str, Any]) -> object:
     if not undone:
         if blocked is not None:
             refusal, which = _blocked_text(blocked, forward=False)
-            raise ToolError(f"{refusal} {which}")
-        raise ToolError("戻せる操作がありません")
+            raise ToolError(fill_later("{label} {more}", label=refusal, more=which))
+        raise ToolError(tr_later("戻せる操作がありません"))
     result: dict[str, object] = {"undone": undone, "can_redo": document.can_redo}
     if blocked is not None:
         result["stopped"] = f"{_blocked_text(blocked, forward=False)[0]} ここで止めました"
@@ -8768,10 +9524,18 @@ def _undo_this_instruction(host: EditorHost) -> object:
     left = document.parts_left_in_checkpoint
     if not undone:
         if left:
-            raise ToolError(f"{PERSON_UNDO_REFUSAL} 人の段 {document.undo_label}")
+            raise ToolError(
+                fill_later(
+                    "{label} {more}",
+                    label=PERSON_UNDO_REFUSAL,
+                    more=fill_later("人の段 {label}", label=document.undo_label),
+                )
+            )
         raise ToolError(
-            "この指示ではまだ何も変えていません 前の指示を戻すなら、"
-            "this_instruction を付けずに undo を呼んでください"
+            tr_later(
+                "この指示ではまだ何も変えていません 前の指示を戻すなら、"
+                "this_instruction を付けずに undo を呼んでください"
+            )
         )
     result: dict[str, object] = {"undone": undone, "can_redo": document.can_redo}
     if left:
@@ -8789,9 +9553,11 @@ def _redo(host: EditorHost, arguments: dict[str, Any]) -> object:
     if not redone:
         if blocked is not None:
             refusal, which = _blocked_text(blocked, forward=True)
-            raise ToolError(f"{refusal} {which}")
+            raise ToolError(fill_later("{label} {more}", label=refusal, more=which))
         raise ToolError(
-            "やり直せる操作がありません 取り消した後に別の編集をすると、やり直しは消えます"
+            tr_later(
+                "やり直せる操作がありません 取り消した後に別の編集をすると、やり直しは消えます"
+            )
         )
     result: dict[str, object] = {"redone": redone, "can_redo": host.document.can_redo}
     if blocked is not None:
@@ -8852,7 +9618,7 @@ def _list_scenes(host: EditorHost, arguments: dict[str, Any]) -> object:
 def _add_scene(host: EditorHost, arguments: dict[str, Any]) -> object:
     name = str(arguments.get("name") or "").strip()
     if not name:
-        raise ToolError("name にシーンの名前を指定してください")
+        raise ToolError(tr_later("name にシーンの名前を指定してください"))
     # 足す前に読む 足した後に断ると、断ったのにシーンだけが増える
     open_it = _flag_argument(arguments, "open", True)
     scene = new_scene(_project(host), name)
@@ -8869,7 +9635,9 @@ def _set_active_scene(host: EditorHost, arguments: dict[str, Any]) -> object:
         host.set_active_scene(None)
         return {"active_scene": None}
     if _project(host).find_scene(SceneId(raw)) is None:
-        raise ToolError(f"シーンが見つかりません: {raw}（list_scenes で一覧を取れます）")
+        raise ToolError(
+            fill_later("シーンが見つかりません: {raw}（list_scenes で一覧を取れます）", raw=raw)
+        )
     host.set_active_scene(SceneId(raw))
     return {"active_scene": raw}
 
@@ -8879,13 +9647,15 @@ def _place_scene(host: EditorHost, arguments: dict[str, Any]) -> object:
     project = _project(host)
     scene = project.find_scene(SceneId(raw)) if raw else None
     if scene is None:
-        raise ToolError(f"シーンが見つかりません: {raw}（list_scenes で一覧を取れます）")
+        raise ToolError(
+            fill_later("シーンが見つかりません: {raw}（list_scenes で一覧を取れます）", raw=raw)
+        )
     at_frame = int(arguments.get("at_frame", host.playhead))
     duration = arguments.get("duration")
     length = int(duration) if duration is not None else None
     if length is not None and length < 1:
         # 0 を既定の長さと読み替えると、AI が頼んだ長さと違うまま黙って置かれる
-        raise ToolError("duration は 1 フレーム以上にしてください（省くとシーンの長さ）")
+        raise ToolError(tr_later("duration は 1 フレーム以上にしてください（省くとシーンの長さ）"))
     commands = insert_scene(project, scene.id, at_frame=at_frame, duration=length)
     host.apply_commands(commands, fill_later("シーンを置く: {name}", name=scene.name))
     placed = next((c.clip for c in commands if isinstance(c, AddClip)), None)
@@ -8926,7 +9696,12 @@ def _ungroup_question(host: EditorHost, arguments: dict[str, Any]) -> FirstAsk:
     for clip_id in clip_ids:
         located = timeline.locate_clip(clip_id)
         if located is None:
-            raise ToolError(f"クリップが見つかりません: {clip_id}（list_clips で確かめてください）")
+            raise ToolError(
+                fill_later(
+                    "クリップが見つかりません: {clip_id}（list_clips で確かめてください）",
+                    clip_id=clip_id,
+                )
+            )
         if located[1].group_id is not None:
             groups.add(located[1].group_id)
         if located[1].link_group is not None:
@@ -8934,7 +9709,9 @@ def _ungroup_question(host: EditorHost, arguments: dict[str, Any]) -> FirstAsk:
     if not groups and not links:
         # 解く物が無いのに尋ねると、人は何かが解けると思って答え、その答えが無駄になる
         raise ToolError(
-            "指定したクリップはグループにもリンクにも入っていないので、解除する対象がありません"
+            tr_later(
+                "指定したクリップはグループにもリンクにも入っていないので、解除する対象がありません"
+            )
         )
     # 写しには ID だけでなく所属も入れる 答える間に別のクリップが束へ足されたり、
     # 束の中の 1 本が別の束へ移ったりしても、ID の集まりだけでは気付けない（CodeRabbit の指摘 #435）
@@ -8970,7 +9747,7 @@ def _select_clips(host: EditorHost, arguments: dict[str, Any]) -> object:
     # 省いたら断る 空の引数で呼ばれただけで選択が消えると、人が選んでいたものを
     # 失う 解きたいときは空の配列を明示してもらう
     if arguments.get("clip_ids") is None:
-        raise ToolError("clip_ids を指定してください（選択を解くなら空の配列）")
+        raise ToolError(tr_later("clip_ids を指定してください（選択を解くなら空の配列）"))
     host.select_clips(list(_clip_id_list(host, arguments)))
     return {"selected": [str(clip_id) for clip_id in host.selected_clips]}
 
@@ -9018,7 +9795,7 @@ def _copy_clips(host: EditorHost, arguments: dict[str, Any]) -> object:
     clip_ids = _with_groups(host, _target_clips(host, arguments))
     content = copy_clips(_project(host), clip_ids)
     if not content.clips:
-        raise ToolError("コピーできるクリップがありません")
+        raise ToolError(tr_later("コピーできるクリップがありません"))
     host.set_clipboard(content)
     return {
         "copied": [str(copied.clip.id) for copied in content.clips],
@@ -9032,12 +9809,14 @@ def _cut_clips(host: EditorHost, arguments: dict[str, Any]) -> object:
     project = _project(host)
     if _locked_groups(project, clip_ids):
         raise ToolError(
-            "グループの中にロックしたレイヤーのクリップがあるので切り取れません"
-            " グループは解かずに、ロックを外してよいかをユーザーに確かめてください"
+            tr_later(
+                "グループの中にロックしたレイヤーのクリップがあるので切り取れません"
+                " グループは解かずに、ロックを外してよいかをユーザーに確かめてください"
+            )
         )
     content = copy_clips(project, clip_ids)
     if not content.clips:
-        raise ToolError("切り取れるクリップがありません")
+        raise ToolError(tr_later("切り取れるクリップがありません"))
     host.apply_commands(cut_commands(project, content), tr_later("切り取り"))
     # 消せた後に置く 断られたのに置き場だけ変わると、人が前にコピーした物が黙って消える
     host.set_clipboard(content)
@@ -9051,8 +9830,10 @@ def _paste_clips(host: EditorHost, arguments: dict[str, Any]) -> object:
     content = host.clipboard
     if content is None or not content.clips:
         raise ToolError(
-            "コピーしたクリップがありません"
-            "（copy_clips か cut_clips で写すか、duplicate_clips を使う）"
+            tr_later(
+                "コピーしたクリップがありません"
+                "（copy_clips か cut_clips で写すか、duplicate_clips を使う）"
+            )
         )
     project = _project(host)
     at_frame = int(arguments.get("at_frame", host.playhead))
@@ -9065,7 +9846,7 @@ def _paste_clips(host: EditorHost, arguments: dict[str, Any]) -> object:
         else:
             commands = paste_commands(project, content, at_frame)
     except ValueError as exc:
-        raise ToolError(str(exc)) from exc
+        raise ToolError(reason_of(exc)) from exc
     host.apply_commands(commands, tr_later("貼り付け（挿入）") if insert else tr_later("貼り付け"))
     # 貼った物を選ぶ（画面と同じ） 続けて動かす・消す道具へ省いて渡せる
     landed = [
@@ -9089,7 +9870,12 @@ def _require_track(host: EditorHost, arguments: dict[str, Any]) -> Track:
     track_id = str(arguments.get("track_id") or "")
     track = _project(host).timeline.find_track(TrackId(track_id)) if track_id else None
     if track is None:
-        raise ToolError(f"トラックが見つかりません: {track_id}（list_tracks で確かめてください）")
+        raise ToolError(
+            fill_later(
+                "トラックが見つかりません: {track_id}（list_tracks で確かめてください）",
+                track_id=track_id,
+            )
+        )
     return track
 
 
@@ -9102,8 +9888,11 @@ def _remove_track(host: EditorHost, arguments: dict[str, Any]) -> object:
     track = _require_track(host, arguments)
     if track.clips:
         raise ToolError(
-            f"クリップのあるトラックは消せません（{len(track.clips)} 本）"
-            " 先に delete_clips で空にしてください"
+            fill_later(
+                "クリップのあるトラックは消せません（{count} 本） 先に delete_clips "
+                "で空にしてください",
+                count=len(track.clips),
+            )
         )
     host.apply_commands(
         [RemoveTrack(track.id)],
@@ -9127,7 +9916,9 @@ def _move_track(host: EditorHost, arguments: dict[str, Any]) -> object:
     try:
         index = int(arguments["index"])
     except (KeyError, TypeError, ValueError) as exc:
-        raise ToolError("index に整数が要ります（同じ種類のトラックの中で 0 から）") from exc
+        raise ToolError(
+            tr_later("index に整数が要ります（同じ種類のトラックの中で 0 から）")
+        ) from exc
     command = MoveTrack(track.id, index)
     host.apply_commands([command], command.label)
     timeline = _project(host).timeline
@@ -9141,11 +9932,15 @@ def _scene_argument(host: EditorHost, arguments: dict[str, Any]) -> Scene:
     raw = str(arguments.get("scene_id") or "")
     if not raw:
         if host.active_scene is None:
-            raise ToolError("scene_id を指定してください（メインを開いています メインは対象外）")
+            raise ToolError(
+                tr_later("scene_id を指定してください（メインを開いています メインは対象外）")
+            )
         raw = str(host.active_scene)
     scene = host.document.project.find_scene(SceneId(raw))
     if scene is None:
-        raise ToolError(f"シーンが見つかりません: {raw}（list_scenes で一覧を取れます）")
+        raise ToolError(
+            fill_later("シーンが見つかりません: {raw}（list_scenes で一覧を取れます）", raw=raw)
+        )
     return scene
 
 
@@ -9153,7 +9948,7 @@ def _rename_scene(host: EditorHost, arguments: dict[str, Any]) -> object:
     scene = _scene_argument(host, arguments)
     name = str(arguments.get("name") or "").strip()
     if not name:
-        raise ToolError("name にシーンの新しい名前を指定してください")
+        raise ToolError(tr_later("name にシーンの新しい名前を指定してください"))
     host.apply_commands([RenameScene(scene.id, name)], tr_later("シーンの名前を変更"))
     return {"scene_id": str(scene.id), "name": name}
 
@@ -9171,7 +9966,7 @@ def _remove_scene(host: EditorHost, arguments: dict[str, Any]) -> object:
     try:
         command.apply(host.document.project)
     except (ValueError, KeyError) as exc:
-        raise ToolError(str(exc)) from exc
+        raise ToolError(reason_of(exc)) from exc
     if host.active_scene == scene.id:
         host.set_active_scene(None)
     host.apply_commands([command], fill_later("シーンを削除: {name}", name=scene.name))
@@ -9198,8 +9993,11 @@ def _remove_media(host: EditorHost, arguments: dict[str, Any]) -> object:
     )
     if used:
         raise ToolError(
-            f"この素材はタイムラインで {used} か所使われているので外せません"
-            "（先にそのクリップを消してください）"
+            fill_later(
+                "この素材はタイムラインで {used} "
+                "か所使われているので外せません（先にそのクリップを消してください）",
+                used=used,
+            )
         )
     host.apply_commands([RemoveMedia(media.id)], tr_later("素材を削除"))
     return {"removed": str(media.id)}
@@ -9214,19 +10012,21 @@ def _set_media_defaults(host: EditorHost, arguments: dict[str, Any]) -> object:
     """
     if _flag_argument(arguments, "clear", False):
         if arguments.get("clip_id"):
-            raise ToolError("clear と clip_id は一緒に渡せません（消すのは media_id）")
+            raise ToolError(tr_later("clear と clip_id は一緒に渡せません（消すのは media_id）"))
         media = _require_media(_project(host), str(arguments.get("media_id", "")))
         if media.defaults is None:
-            raise ToolError("この素材は既定を覚えていません")
+            raise ToolError(tr_later("この素材は既定を覚えていません"))
         host.apply_commands([SetMediaDefaults(media.id, None)], tr_later("素材の既定を消す"))
         return {"media_id": str(media.id), "defaults": None}
     if arguments.get("media_id"):
-        raise ToolError("覚えるときは clip_id を渡してください（media_id は消すときだけ）")
+        raise ToolError(
+            tr_later("覚えるときは clip_id を渡してください（media_id は消すときだけ）")
+        )
     _, clip = _target_clip(host, arguments)
     try:
         media_id, defaults = defaults_from_clip(_project(host), clip.id)
     except ValueError as exc:
-        raise ToolError(str(exc)) from exc
+        raise ToolError(reason_of(exc)) from exc
     host.apply_commands([SetMediaDefaults(media_id, defaults)], tr_later("素材の既定を覚える"))
     return {
         "media_id": str(media_id),
@@ -9250,16 +10050,18 @@ def _set_work_area(host: EditorHost, arguments: dict[str, Any]) -> object:
     """
     if _flag_argument(arguments, "clear", False):
         if "start_frame" in arguments or "end_frame" in arguments:
-            raise ToolError("clear と start_frame・end_frame は一緒に渡せません")
+            raise ToolError(tr_later("clear と start_frame・end_frame は一緒に渡せません"))
         if _project(host).timeline.work_area is None:
-            raise ToolError("書き出し範囲は指定されていません")
+            raise ToolError(tr_later("書き出し範囲は指定されていません"))
         host.apply_commands([SetWorkArea(None)], tr_later("書き出し範囲を解除"))
         return {"work_area": None}
     try:
         start = int(arguments["start_frame"])
         end = int(arguments["end_frame"])
     except (KeyError, TypeError, ValueError) as exc:
-        raise ToolError("start_frame と end_frame に整数が要ります（解くなら clear）") from exc
+        raise ToolError(
+            tr_later("start_frame と end_frame に整数が要ります（解くなら clear）")
+        ) from exc
     host.apply_commands([SetWorkArea((start, end))], tr_later("書き出し範囲を指定"))
     return {"work_area": [start, end]}
 
@@ -9278,7 +10080,7 @@ def _place_spot(host: EditorHost, arguments: dict[str, Any]) -> tuple[int, int, 
     at_frame = int(arguments.get("at_frame", host.playhead))
     duration = int(arguments.get("duration", DEFAULT_GENERATED_FRAMES))
     if duration < 1:
-        raise ToolError("duration は 1 フレーム以上です")
+        raise ToolError(tr_later("duration は 1 フレーム以上です"))
     track_id = str(arguments.get("track_id") or "")
     if track_id:
         _require_track(host, arguments)
@@ -9326,7 +10128,9 @@ def _stack_target(
     stroke_id = str(arguments.get("stroke_id") or "")
     if stroke_id:
         if after:
-            raise ToolError("after と stroke_id は一緒に渡せません（縁取りの層は文字にだけある）")
+            raise ToolError(
+                tr_later("after と stroke_id は一緒に渡せません（縁取りの層は文字にだけある）")
+            )
         stroke = _require_stroke(clip, stroke_id)
         return clip, False, stroke.id, stroke.effects
     return clip, after, None, clip.after_effects if after else clip.effects
@@ -9337,7 +10141,10 @@ def _require_effect(effects: tuple[Effect, ...], raw: object) -> Effect:
     found = next((e for e in effects if str(e.id) == effect_id), None)
     if found is None:
         raise ToolError(
-            f"エフェクトが見つかりません: {effect_id}（list_clips の effects で ID が分かる）"
+            fill_later(
+                "エフェクトが見つかりません: {effect_id}（list_clips の effects で ID が分かる）",
+                effect_id=effect_id,
+            )
         )
     return found
 
@@ -9347,8 +10154,11 @@ def _remove_effect(host: EditorHost, arguments: dict[str, Any]) -> object:
     effect = _require_effect(effects, arguments.get("effect_id"))
     if effect.fixed:
         raise ToolError(
-            f"{effect.kind} はクリップが最初から持つ欄なので外せません"
-            "（set_effect_enabled で無効にはできる）"
+            fill_later(
+                "{kind} はクリップが最初から持つ欄なので外せません（set_effect_enabled "
+                "で無効にはできる）",
+                kind=effect.kind,
+            )
         )
     command = RemoveEffect(clip.id, effect.id, after=after, stroke_id=stroke_id)
     host.apply_commands([command], command.label)
@@ -9361,7 +10171,7 @@ def _move_effect(host: EditorHost, arguments: dict[str, Any]) -> object:
     try:
         index = int(arguments["index"])
     except (KeyError, TypeError, ValueError) as exc:
-        raise ToolError("index に整数が要ります（0 が一番先に掛かる）") from exc
+        raise ToolError(tr_later("index に整数が要ります（0 が一番先に掛かる）")) from exc
     command = MoveEffect(clip.id, effect.id, index, after=after, stroke_id=stroke_id)
     host.apply_commands([command], command.label)
     _, moved = _require_clip(_project(host), str(clip.id))
@@ -9390,7 +10200,7 @@ def _set_effect_enabled(host: EditorHost, arguments: dict[str, Any]) -> object:
     if isinstance(raw, str):
         raw = [raw]
     if not isinstance(raw, list) or not raw:
-        raise ToolError("effect_ids にエフェクトの ID の配列を渡してください")
+        raise ToolError(tr_later("effect_ids にエフェクトの ID の配列を渡してください"))
     # 重なった ID は 1 つにする 同じ欄を 2 度切り替えても結果は同じだが、返す数が食い違う
     chosen = list(dict.fromkeys(_require_effect(effects, entry).id for entry in raw))
     enabled = _flag_argument(arguments, "enabled", True)
@@ -9422,7 +10232,7 @@ def _local_frame(
         try:
             return int(arguments["frame"])
         except (TypeError, ValueError) as exc:
-            raise ToolError("frame はクリップの頭から数えたフレームの整数です") from exc
+            raise ToolError(tr_later("frame はクリップの頭から数えたフレームの整数です")) from exc
     local = host.playhead - clip.timeline_start
     if clamp:
         return min(max(local, 0), max(clip.duration - 1, 0))
@@ -9433,9 +10243,11 @@ def _animated(project: Project, path: ParamPath) -> AnimatedValue:
     try:
         value = resolve_param(project, path)
     except (KeyError, ValueError) as exc:
-        raise ToolError(str(exc)) from exc
+        raise ToolError(reason_of(exc)) from exc
     if not isinstance(value, AnimatedValue):
-        raise ToolError(f"{path.name} は数の欄ではないのでキーフレームを持ちません")
+        raise ToolError(
+            fill_later("{name} は数の欄ではないのでキーフレームを持ちません", name=path.name)
+        )
     return value
 
 
@@ -9447,7 +10259,12 @@ def _remove_keyframe(host: EditorHost, arguments: dict[str, Any]) -> object:
     keys = [key.frame for key in animated.keyframes]
     if frame not in keys:
         raise ToolError(
-            f"{path.name} の {frame} フレーム目にキーフレームがありません（ある所: {keys}）"
+            fill_later(
+                "{name} の {frame} フレーム目にキーフレームがありません（ある所: {keys}）",
+                name=path.name,
+                frame=frame,
+                keys=keys,
+            )
         )
     command = RemoveKeyframe(path, frame)
     host.apply_commands([command], tr_later("キーフレームを削除"))
@@ -9460,7 +10277,7 @@ def _clear_keyframes(host: EditorHost, arguments: dict[str, Any]) -> object:
     path = _param_path(clip.id, arguments)
     frame = _local_frame(host, clip, arguments)
     if not _animated(_project(host), path).is_animated:
-        raise ToolError(f"{path.name} にはキーフレームがありません")
+        raise ToolError(fill_later("{name} にはキーフレームがありません", name=path.name))
     command = ClearKeyframes(path, frame)
     host.apply_commands([command], command.label)
     return {"name": path.name, "fixed_at_frame": frame}
@@ -9481,14 +10298,18 @@ def _switch_layer_mode(host: EditorHost, arguments: dict[str, Any]) -> object:
     """
     if host.active_scene is not None:
         raise ToolError(
-            "シーンを開いたままでは切り替えません"
-            " set_active_scene でメインへ戻ってから頼んでください"
-            "（メインとすべてのシーンが変わる）"
+            tr_later(
+                "シーンを開いたままでは切り替えません"
+                " set_active_scene でメインへ戻ってから頼んでください"
+                "（メインとすべてのシーンが変わる）"
+            )
         )
     if "convert" not in arguments:
         raise ToolError(
-            "convert を渡してください 真なら置いてあるトラックも新しい方式へ変換し、偽なら"
-            "これから置く物だけが新しい方式になる（画面は毎回尋ねる）"
+            tr_later(
+                "convert を渡してください 真なら置いてあるトラックも新しい方式へ変換し、偽なら"
+                "これから置く物だけが新しい方式になる（画面は毎回尋ねる）"
+            )
         )
     convert = _flag_argument(arguments, "convert", False)
     project = host.document.project
@@ -9523,17 +10344,25 @@ def _set_project_settings(host: EditorHost, arguments: dict[str, Any]) -> object
             width = int(arguments.get("width", settings.width))
             height = int(arguments.get("height", settings.height))
         except (TypeError, ValueError) as exc:
-            raise ToolError("width と height は整数で渡してください") from exc
+            raise ToolError(tr_later("width と height は整数で渡してください")) from exc
         if (width, height) != settings.resolution:
             commands.append(SetResolution(width, height))
     if arguments.get("blending") is not None:
         blending = str(arguments["blending"])
         if blending not in Blending.ALL:
-            raise ToolError(f"blending は {'、'.join(Blending.ALL)} のどれかです: {blending}")
+            raise ToolError(
+                fill_later(
+                    "blending は {names} のどれかです: {blending}",
+                    names="、".join(Blending.ALL),
+                    blending=blending,
+                )
+            )
         if blending != settings.blending:
             commands.append(SetBlending(blending))
     if not commands:
-        raise ToolError("変わる所がありません（width・height・blending のどれかを今と違う値で）")
+        raise ToolError(
+            tr_later("変わる所がありません（width・height・blending のどれかを今と違う値で）")
+        )
     host.apply_commands(commands, tr_later("プロジェクト設定を変更"))
     after = host.document.project.settings
     return {"resolution": f"{after.width}x{after.height}", "blending": after.blending}
@@ -9551,7 +10380,7 @@ def _seek_keyframe(host: EditorHost, arguments: dict[str, Any]) -> object:
     path = _param_path(clip.id, arguments)
     direction = str(arguments.get("direction") or "next")
     if direction not in _KEY_DIRECTIONS:
-        raise ToolError("direction は previous か next です")
+        raise ToolError(tr_later("direction は previous か next です"))
     animated = _animated(_project(host), path)
     local = host.playhead - clip.timeline_start
     frames = [k.frame for k in animated.keyframes if 0 <= k.frame < clip.duration]
@@ -9560,9 +10389,9 @@ def _seek_keyframe(host: EditorHost, arguments: dict[str, Any]) -> object:
     else:
         target = min((f for f in frames if f > local), default=None)
     if target is None:
-        raise ToolError(
-            f"{path.name} の{'前' if direction == 'previous' else '次'}にキーがありません"
-        )
+        if direction == "previous":
+            raise ToolError(fill_later("{name} の前にキーがありません", name=path.name))
+        raise ToolError(fill_later("{name} の次にキーがありません", name=path.name))
     host.seek(clip.timeline_start + target)
     return {"playhead": host.playhead, "key_frame": target}
 
@@ -9616,8 +10445,11 @@ def _chosen_custom_object(host: EditorHost, arguments: dict[str, Any]) -> Script
         by_key = [e for e in host.custom_objects if custom_object_key(e) == key]
         if not by_key:
             raise ToolError(
-                f"その鍵のカスタムオブジェクトはありません: {key}"
-                "（list_custom_objects の key で確かめてください）"
+                fill_later(
+                    "その鍵のカスタムオブジェクトはありません: "
+                    "{key}（list_custom_objects の key で確かめてください）",
+                    key=key,
+                )
             )
         return by_key[0]
     name = str(arguments.get("name") or "")
@@ -9625,15 +10457,24 @@ def _chosen_custom_object(host: EditorHost, arguments: dict[str, Any]) -> Script
     if not found:
         names = "、".join(row["name"] for row in _custom_object_rows(host)[:30])
         raise ToolError(
-            f"そのカスタムオブジェクトはありません: {name}（置けるのは {names or 'ありません'}"
-            " list_custom_objects で一覧を取れます）"
+            fill_later(
+                "そのカスタムオブジェクトはありません: {name}（置けるのは {value} "
+                "list_custom_objects で一覧を取れます）",
+                name=name,
+                value=names or "ありません",
+            )
         )
     if len(found) > 1:
         # 候補の鍵を並べて断る 黙ってどれかを置くと、本人が思っていない方が置かれる
         keys = "、".join(custom_object_key(entry) for entry in found)
         raise ToolError(
-            f"同じ名前のカスタムオブジェクトが {len(found)} 本あります: {name}"
-            f" key に {keys} のどれかを渡して選んでください"
+            fill_later(
+                "同じ名前のカスタムオブジェクトが {count} 本あります: {name} key に "
+                "{keys} のどれかを渡して選んでください",
+                count=len(found),
+                name=name,
+                keys=keys,
+            )
         )
     return found[0]
 
@@ -9658,12 +10499,20 @@ def _align_clip(host: EditorHost, arguments: dict[str, Any]) -> object:
     _, clip = _target_clip(host, arguments)
     anchor = str(arguments.get("anchor") or "")
     if anchor not in ALIGN_ANCHORS:
-        raise ToolError(f"anchor は {'、'.join(ALIGN_ANCHORS)} のどれかです: {anchor}")
+        raise ToolError(
+            fill_later(
+                "anchor は {names} のどれかです: {anchor}",
+                names="、".join(ALIGN_ANCHORS),
+                anchor=anchor,
+            )
+        )
     commands = host.alignment_commands(clip.id, anchor)
     if commands is None:
         raise ToolError(
-            "再生位置にこのクリップが映っていないか、ロックしているので揃えられません"
-            "（seek でクリップの上へ動かしてから）"
+            tr_later(
+                "再生位置にこのクリップが映っていないか、ロックしているので揃えられません"
+                "（seek でクリップの上へ動かしてから）"
+            )
         )
     if not commands:
         return {"clip_id": str(clip.id), "anchor": anchor, "moved": False}
@@ -9680,7 +10529,7 @@ def _use_standard_layout(host: EditorHost, arguments: dict[str, Any]) -> object:
     clips = [_require_clip(project, str(clip_id))[1] for clip_id in _target_clips(host, arguments)]
     commands, switched = unlock_commands(clips, TEXT, TO_NATIVE_LAYOUT)
     if not commands:
-        raise ToolError("AviUtl2 の組み方で灰色になっているテキストがありません")
+        raise ToolError(tr_later("AviUtl2 の組み方で灰色になっているテキストがありません"))
     label = TO_NATIVE_LAYOUT.button
     host.apply_commands(
         commands,
@@ -9701,10 +10550,12 @@ def _snapshot_frame_of(host: EditorHost, arguments: dict[str, Any]) -> int:
     """copy_snapshot の引数のフレーム 写す道具と下見で同じ確かめ方にする"""
     project = _project(host)
     if project.duration <= 0:
-        raise ToolError("タイムラインが空なので静止画にできません")
+        raise ToolError(tr_later("タイムラインが空なので静止画にできません"))
     raw = arguments.get("frame", host.playhead)
     if isinstance(raw, bool) or not isinstance(raw, int):
-        raise ToolError("frame はフレーム番号（整数）で渡してください 省くと再生ヘッドの位置")
+        raise ToolError(
+            tr_later("frame はフレーム番号（整数）で渡してください 省くと再生ヘッドの位置")
+        )
     return raw
 
 
@@ -9782,6 +10633,7 @@ def _refuse_elsewhere() -> None:
 
 
 def _require_suffix(raw: object, suffixes: tuple[str, ...], what: str) -> None:
+    # ``what`` はアプリが付けた書く物の名前（tr_later の印付き） 出す所で訳す
     """拡張子を確かめる 違う種類のファイルの名前で書かせない
 
     作品の保存で動画の名前を、書き出しで作品（.sme）の名前を渡されると、作品や素材を
@@ -9790,15 +10642,24 @@ def _require_suffix(raw: object, suffixes: tuple[str, ...], what: str) -> None:
     suffix = Path(str(raw).strip()).suffix.lower() if isinstance(raw, str) else ""
     if suffix not in suffixes:
         allowed = " / ".join(suffixes)
-        raise ToolError(f"{what}の名前は {allowed} で終えてください: {raw}")
+        raise ToolError(
+            fill_later(
+                "{label}の名前は {allowed} で終えてください: {raw}",
+                label=what,
+                allowed=allowed,
+                raw=raw,
+            )
+        )
 
 
 def _current_project_file(host: EditorHost) -> Path:
     current = host.project_path
     if current is None:
         raise ToolError(
-            "作品はまだ一度も保存されていません save_project_as で保存先（作品のフォルダか"
-            "書き出しのフォルダの中）を渡すか、人に〔名前を付けて保存〕で選んでもらってください"
+            tr_later(
+                "作品はまだ一度も保存されていません save_project_as で保存先（作品のフォルダか"
+                "書き出しのフォルダの中）を渡すか、人に〔名前を付けて保存〕で選んでもらってください"
+            )
         )
     return current
 
@@ -9839,7 +10700,7 @@ def _basis(consent: Consent) -> Expected:
     書き換えられた中身を、新しい基準として受け入れてしまう
     """
     if consent.basis is None:
-        raise ToolError("許したときの書く先の様子が分からないので、書きません")
+        raise ToolError(tr_later("許したときの書く先の様子が分からないので、書きません"))
     return consent.basis
 
 
@@ -9880,13 +10741,13 @@ def _save_project(host: EditorHost, arguments: dict[str, Any], consent: Consent)
         with pinned_place(host, str(_current_project_file(host))) as path:
             note = host.write_project(path, adopt=False, expect=_basis(consent))
     except OSError as exc:
-        raise ToolError(f"保存できませんでした: {exc}") from exc
+        raise ToolError(fill_later("保存できませんでした: {exc}", exc=exc)) from exc
     return {"saved": str(path), "note": note, **_kept(consent)}
 
 
 def _save_as_consent(host: EditorHost, arguments: dict[str, Any]) -> Consent:
     raw = arguments.get("path")
-    _require_suffix(raw, (SUFFIX,), "作品")
+    _require_suffix(raw, (SUFFIX,), tr_later("作品"))
     path = _write_target(host, raw)
     detail = " ".join(
         part
@@ -9904,12 +10765,12 @@ def _save_as_consent(host: EditorHost, arguments: dict[str, Any]) -> Consent:
 
 def _save_project_as(host: EditorHost, arguments: dict[str, Any], consent: Consent) -> object:
     raw = arguments.get("path")
-    _require_suffix(raw, (SUFFIX,), "作品")
+    _require_suffix(raw, (SUFFIX,), tr_later("作品"))
     try:
         with pinned_place(host, raw) as path:
             note = host.write_project(path, adopt=True, expect=_basis(consent))
     except OSError as exc:
-        raise ToolError(f"保存できませんでした: {exc}") from exc
+        raise ToolError(fill_later("保存できませんでした: {exc}", exc=exc)) from exc
     return {
         "saved": str(path),
         "project_path": str(host.project_path),
@@ -9935,7 +10796,7 @@ def _refuse_unsaved(host: EditorHost) -> None:
 
 def _open_consent(host: EditorHost, arguments: dict[str, Any]) -> Consent:
     raw = arguments.get("path")
-    _require_suffix(raw, (SUFFIX,), "作品")
+    _require_suffix(raw, (SUFFIX,), tr_later("作品"))
     _refuse_unsaved(host)
     path = openable_project(host, raw)
     status = path.stat()
@@ -9988,15 +10849,17 @@ _PACKAGE_MARGIN_DEFAULT = 1
 def _package_flag(arguments: dict[str, Any], name: str) -> bool:
     raw = arguments.get(name, False)
     if not isinstance(raw, bool):
-        raise ToolError(f"{name} は true か false で渡してください")
+        raise ToolError(fill_later("{name} は true か false で渡してください", name=name))
     return raw
 
 
 def _refuse_running_package(host: EditorHost) -> None:
     if host.package_status().get("state") == "working":
         raise ToolError(
-            "持ち出し用パッケージの書き出しか展開がもう走っています package_status で"
-            "終わるのを待ってから始めてください"
+            tr_later(
+                "持ち出し用パッケージの書き出しか展開がもう走っています package_status で"
+                "終わるのを待ってから始めてください"
+            )
         )
 
 
@@ -10009,7 +10872,7 @@ class _PackagePlan:
 def _package_plan(host: EditorHost, arguments: dict[str, Any]) -> _PackagePlan:
     """書き出しの引数を画面の窓と同じ選び方で確かめる（確かめと実行の 2 度呼ぶ）"""
     raw = arguments.get("path")
-    _require_suffix(raw, (PACKAGE_SUFFIX,), "持ち出し用パッケージ")
+    _require_suffix(raw, (PACKAGE_SUFFIX,), tr_later("持ち出し用パッケージ"))
     _wait_seconds(arguments)
     whole = _package_flag(arguments, "whole")
     keep = _package_flag(arguments, "keep_metadata")
@@ -10017,7 +10880,9 @@ def _package_plan(host: EditorHost, arguments: dict[str, Any]) -> _PackagePlan:
     margin = arguments.get("margin_seconds", _PACKAGE_MARGIN_DEFAULT)
     low, high = _PACKAGE_MARGIN_RANGE
     if isinstance(margin, bool) or not isinstance(margin, int) or not low <= margin <= high:
-        raise ToolError(f"margin_seconds は {low}〜{high} の整数で渡してください")
+        raise ToolError(
+            fill_later("margin_seconds は {low}〜{high} の整数で渡してください", low=low, high=high)
+        )
     _refuse_running_package(host)
     path = _write_target(host, raw)
     media = len(host.document.project.media)
@@ -10079,7 +10944,7 @@ def _export_package(host: EditorHost, arguments: dict[str, Any], consent: Consen
 
 def _package_open_consent(host: EditorHost, arguments: dict[str, Any]) -> Consent:
     raw = arguments.get("path")
-    _require_suffix(raw, (PACKAGE_SUFFIX,), "持ち出し用パッケージ")
+    _require_suffix(raw, (PACKAGE_SUFFIX,), tr_later("持ち出し用パッケージ"))
     _wait_seconds(arguments)
     _refuse_unsaved(host)
     _refuse_running_package(host)
@@ -10122,14 +10987,14 @@ def _new_settings(arguments: dict[str, Any]) -> tuple[tuple[int, int] | None, Fr
     resolution: tuple[int, int] | None = None
     if "width" in arguments or "height" in arguments:
         if "width" not in arguments or "height" not in arguments:
-            raise ToolError("width と height は一緒に整数で渡してください")
+            raise ToolError(tr_later("width と height は一緒に整数で渡してください"))
         resolution = _picture_size(arguments["width"], arguments["height"])
     rate: FrameRate | None = None
     if arguments.get("frame_rate") is not None:
         try:
             rate = FrameRate.from_decimal(Fraction(str(arguments["frame_rate"])))
         except (TypeError, ValueError, ZeroDivisionError) as exc:
-            raise ToolError("frame_rate は 30 や 29.97 のような正の数です") from exc
+            raise ToolError(tr_later("frame_rate は 30 や 29.97 のような正の数です")) from exc
     return resolution, rate
 
 
@@ -10167,14 +11032,14 @@ def _subtitle_plan(
     決めてあれば範囲、無ければ全体） 返すのは書く場所・範囲・確かめに出す中身
     """
     raw = arguments.get("path")
-    _require_suffix(raw, SUBTITLE_SUFFIXES, "字幕のファイル")
+    _require_suffix(raw, SUBTITLE_SUFFIXES, tr_later("字幕のファイル"))
     path = _write_target(host, raw)
     project = _project(host)
     default_range = RANGE_WORK_AREA if export_range(project.timeline) is not None else RANGE_ALL
     try:
         frame_range = chosen_range(project, str(arguments.get("range") or default_range))
     except ValueError as exc:
-        raise ToolError(str(exc)) from exc
+        raise ToolError(reason_of(exc)) from exc
     subtitles = [
         subtitle
         for subtitle in (
@@ -10187,7 +11052,7 @@ def _subtitle_plan(
     if not subtitles:
         # 空のファイルを書くために取り消せない確かめを出しても、人が判断する物が無い
         raise ToolError(
-            "書き出す字幕がありません（タイムラインに字幕のクリップが無いか、範囲の外）"
+            tr_later("書き出す字幕がありません（タイムラインに字幕のクリップが無いか、範囲の外）")
         )
     rate = project.rate
     if frame_range is None:
@@ -10219,7 +11084,7 @@ def _export_subtitles(host: EditorHost, arguments: dict[str, Any], consent: Cons
         with pinned_place(host, arguments.get("path")) as path:
             written = host.write_subtitles(path, frame_range=frame_range, expect=_basis(consent))
     except OSError as exc:
-        raise ToolError(f"字幕を書き出せませんでした: {exc}") from exc
+        raise ToolError(fill_later("字幕を書き出せませんでした: {exc}", exc=exc)) from exc
     return {
         "written": str(written),
         "range": None if frame_range is None else list(frame_range),
@@ -10230,14 +11095,16 @@ def _export_subtitles(host: EditorHost, arguments: dict[str, Any], consent: Cons
 def _snapshot_plan(host: EditorHost, arguments: dict[str, Any]) -> tuple[Path, int, str]:
     """静止画の引数を確かめる 描くのは画面の〔静止画を保存…〕と同じく開いているタイムライン"""
     raw = arguments.get("path")
-    _require_suffix(raw, (".png",), "静止画")
+    _require_suffix(raw, (".png",), tr_later("静止画"))
     path = _write_target(host, raw)
     project = _project(host)
     if project.duration <= 0:
-        raise ToolError("タイムラインが空なので静止画にできません")
+        raise ToolError(tr_later("タイムラインが空なので静止画にできません"))
     raw_frame = arguments.get("frame", host.playhead)
     if isinstance(raw_frame, bool) or not isinstance(raw_frame, int):
-        raise ToolError("frame はフレーム番号（整数）で渡してください 省くと再生ヘッドの位置")
+        raise ToolError(
+            tr_later("frame はフレーム番号（整数）で渡してください 省くと再生ヘッドの位置")
+        )
     # 画面と同じく、終わり（最後のフレームの 1 つ後ろ）を指していれば最後のフレームを描く
     frame = max(0, min(raw_frame, project.duration - 1))
     width, height = project.settings.resolution
@@ -10262,7 +11129,7 @@ def _save_snapshot(host: EditorHost, arguments: dict[str, Any], consent: Consent
         with pinned_place(host, arguments.get("path")) as path:
             drawn = host.write_snapshot(path, frame, expect=_basis(consent))
     except OSError as exc:
-        raise ToolError(f"静止画を保存できませんでした: {exc}") from exc
+        raise ToolError(fill_later("静止画を保存できませんでした: {exc}", exc=exc)) from exc
     return {"saved": str(path), "frame": drawn, **_kept(consent)}
 
 
@@ -10292,24 +11159,34 @@ def still_plan(host: EditorHost, arguments: dict[str, Any]) -> StillPlan:
     project_path = host.project_path
     if project_path is None:
         raise ToolError(
-            "作品をまだ保存していないので、静止画を書く場所（作品のフォルダの"
-            f" {STILLS_FOLDER}）がありません save_project_as で保存するか、人に"
-            "〔名前を付けて保存〕で保存してもらってから、もう 1 度頼んでください"
+            fill_later(
+                "作品をまだ保存していないので、静止画を書く場所（作品のフォルダの "
+                "{STILLS_FOLDER}）がありません save_project_as "
+                "で保存するか、人に〔名前を付けて保存〕で保存してもらってから、もう 1 "
+                "度頼んでください",
+                STILLS_FOLDER=STILLS_FOLDER,
+            )
         )
     project = _project(host)
     if project.duration <= 0:
-        raise ToolError("タイムラインが空なので静止画にできません")
+        raise ToolError(tr_later("タイムラインが空なので静止画にできません"))
     raw_frame = arguments.get("frame", host.playhead)
     if isinstance(raw_frame, bool) or not isinstance(raw_frame, int):
-        raise ToolError("frame はフレーム番号（整数）で渡してください 省くと再生ヘッドの位置")
+        raise ToolError(
+            tr_later("frame はフレーム番号（整数）で渡してください 省くと再生ヘッドの位置")
+        )
     # 画面と同じく、終わり（最後のフレームの 1 つ後ろ）を指していれば最後のフレームを描く
     frame = max(0, min(raw_frame, project.duration - 1))
     place = _flag_argument(arguments, "place", False)
     folder = project_path.parent / STILLS_FOLDER
     if folder.exists() and not folder.is_dir():
         raise ToolError(
-            f"作品のフォルダに {STILLS_FOLDER} という名前のファイルがあるので、"
-            "静止画を書くフォルダを作れません 名前を変えるか動かしてもらってください"
+            fill_later(
+                "作品のフォルダに {STILLS_FOLDER} "
+                "という名前のファイルがあるので、静止画を書くフォルダを作れません "
+                "名前を変えるか動かしてもらってください",
+                STILLS_FOLDER=STILLS_FOLDER,
+            )
         )
     making = not folder.exists()
     try:
@@ -10317,7 +11194,7 @@ def still_plan(host: EditorHost, arguments: dict[str, Any]) -> StillPlan:
             host.document.project.name, frame, project.rate, lambda n: (folder / n).exists()
         )
     except ValueError as exc:
-        raise ToolError(str(exc)) from exc
+        raise ToolError(reason_of(exc)) from exc
     # フォルダがまだ無ければ、フォルダの場所そのものを書ける場所の決まりに通す（ナレーションと同じ）
     path = (
         _write_target(host, str(folder)) / name
@@ -10369,22 +11246,29 @@ def write_and_import_still(
     target = Path(consent.target)
     document = host.document
     if document.replaced_in_checkpoint:
-        raise ToolError(f"snapshot_to_media: {REPLACED_REFUSAL}")
+        raise ToolError(
+            fill_later("{name}: {label}", name="snapshot_to_media", label=REPLACED_REFUSAL)
+        )
     if document.generation != plan.generation or host.active_scene != plan.scene:
         raise ToolError(
-            "確かめている間に作品か開いているシーンが変わったので、PNG を書いていません"
-            " もう 1 度頼んでください"
+            tr_later(
+                "確かめている間に作品か開いているシーンが変わったので、PNG を書いていません"
+                " もう 1 度頼んでください"
+            )
         )
     folder = host.make_still_folder()
     if os.path.normcase(str(folder.resolve())) != os.path.normcase(str(target.parent)):
         raise ToolError(
-            "確かめている間に作品の場所が変わったので、PNG を書いていません もう 1 度頼んでください"
+            tr_later(
+                "確かめている間に作品の場所が変わったので、PNG を書いていません もう 1 "
+                "度頼んでください"
+            )
         )
     try:
         with pinned_place(host, str(target)) as path:
             drawn = host.write_snapshot(path, plan.frame, expect=_basis(consent))
     except OSError as exc:
-        raise ToolError(f"静止画を書けませんでした: {exc}") from exc
+        raise ToolError(fill_later("静止画を書けませんでした: {exc}", exc=exc)) from exc
     media = host.probe(path)
     project = _project(host)
     commands: list[Command] = (
@@ -10440,7 +11324,7 @@ def _freeze_frame(host: EditorHost, arguments: dict[str, Any]) -> object:
     try:
         command.apply(_project(host))
     except (ValueError, KeyError) as exc:
-        raise ToolError(str(exc)) from exc
+        raise ToolError(reason_of(exc)) from exc
     track = _project(host).timeline.locate_clip(clip.id)
     track_id = track[0].id if track is not None else None
     host.apply_commands([command], tr_later("このコマで止める"))
@@ -10554,7 +11438,9 @@ class _Job[T]:
         """終わっていれば結果を返す 終わっていなければ止めて断る"""
         if not self._done.is_set():
             self._abandoned.set()
-            raise ToolError(f"{what}が時間内に終わりませんでした 何も書いていません")
+            raise ToolError(
+                fill_later("{label}が時間内に終わりませんでした 何も書いていません", label=what)
+            )
         if self._error is not None:
             raise ToolError(str(self._error))
         assert self._result is not None
@@ -10565,7 +11451,9 @@ def _voice_engine(settings: NarrationSettings) -> VoiceEngine:
     try:
         return VoiceEngine(settings.url)
     except EngineError as exc:
-        raise ToolError(f"{exc}（表示 → 設定… の「ナレーション: エンジンの場所」）") from exc
+        raise ToolError(
+            fill_later("{exc}（表示 → 設定… の「ナレーション: エンジンの場所」）", exc=exc)
+        ) from exc
 
 
 def _voice_label(speaker: Speaker, style: Style) -> str:
@@ -10581,7 +11469,7 @@ def _list_voices(host: EditorHost, arguments: dict[str, Any]) -> object:
     engine = _voice_engine(settings)
     wanted = arguments.get("voice_id")
     if wanted is not None and (isinstance(wanted, bool) or not isinstance(wanted, int)):
-        raise ToolError("voice_id は声の ID（整数）で渡してください")
+        raise ToolError(tr_later("voice_id は声の ID（整数）で渡してください"))
     terms_for = settings.voice if wanted is None else wanted
 
     def work(stopped: Callable[[], bool]) -> tuple[Catalog, str]:
@@ -10600,7 +11488,7 @@ def _list_voices(host: EditorHost, arguments: dict[str, Any]) -> object:
     job = _Job(work, VOICE_LIST_WAIT)
 
     def then() -> object:
-        catalog, policy = job.take("エンジンの声の一覧を読むの")
+        catalog, policy = job.take(tr_later("エンジンの声の一覧を読むの"))
         remember_voice_catalog(catalog)
         return _voices_result(settings, catalog, policy, terms_for, arguments)
 
@@ -10685,16 +11573,20 @@ class NarrationPlan:
 def _narration_text(arguments: dict[str, Any]) -> str:
     raw = arguments.get("text")
     if not isinstance(raw, str) or not raw.strip():
-        raise ToolError("text（読ませる台本の文）を渡してください")
+        raise ToolError(tr_later("text（読ませる台本の文）を渡してください"))
     text = raw.strip()
     if len(text) > TEXT_LIMIT:
         # 文の中身は断りの文に入れない（外へ返るので、本人の文を送ることになる）
         raise ToolError(
-            f"text が長すぎます（{len(text)} 文字 1 回に {TEXT_LIMIT} 文字まで）"
-            " 場面ごとに分けて、何回かに分けて頼んでください"
+            fill_later(
+                "text が長すぎます（{count} 文字 1 回に {TEXT_LIMIT} 文字まで） "
+                "場面ごとに分けて、何回かに分けて頼んでください",
+                count=len(text),
+                TEXT_LIMIT=TEXT_LIMIT,
+            )
         )
     if not split_script(text):
-        raise ToolError("text に読める文がありません")
+        raise ToolError(tr_later("text に読める文がありません"))
     return text
 
 
@@ -10705,25 +11597,33 @@ def _narration_voice(
     raw = arguments.get("voice_id")
     if raw is not None and (isinstance(raw, bool) or not isinstance(raw, int) or raw < 0):
         raise ToolError(
-            "voice_id は声の ID（0 以上の整数 list_voices の voice_id）で渡してください"
+            tr_later("voice_id は声の ID（0 以上の整数 list_voices の voice_id）で渡してください")
         )
     default = catalog.find(settings.voice)
     chosen_elsewhere = raw is not None and (default is None or raw != default[1].id)
     if chosen_elsewhere and not person and not settings.ai_picks_voice:
         raise ToolError(
-            "本人の設定で、AI は既定の声だけを使います voice_id を省いてください"
-            "（声を変えるなら、本人に 表示 → 設定… で既定の声を選んでもらいます）"
+            tr_later(
+                "本人の設定で、AI は既定の声だけを使います voice_id を省いてください"
+                "（声を変えるなら、本人に 表示 → 設定… で既定の声を選んでもらいます）"
+            )
         )
     found = catalog.find(raw) if raw is not None else default
     if found is None:
         if raw is None:
             raise ToolError(
-                f"本人の設定の既定の声（ID {settings.voice}）がエンジンの一覧にありません"
-                " list_voices の voice_id を渡すか、本人に 表示 → 設定… で"
-                "選び直してもらってください"
+                fill_later(
+                    "本人の設定の既定の声（ID {voice}）がエンジンの一覧にありません "
+                    "list_voices の voice_id を渡すか、本人に 表示 → 設定… "
+                    "で選び直してもらってください",
+                    voice=settings.voice,
+                )
             )
         raise ToolError(
-            f"voice_id {raw} はエンジンの一覧にありません（list_voices で確かめてください）"
+            fill_later(
+                "voice_id {raw} はエンジンの一覧にありません（list_voices で確かめてください）",
+                raw=raw,
+            )
         )
     return found
 
@@ -10734,7 +11634,9 @@ def _narration_track(project: Project, arguments: dict[str, Any]) -> TrackId | N
         return None
     track = next((t for t in project.timeline.tracks if str(t.id) == str(raw)), None)
     if track is None or track.kind is TrackKind.VIDEO:
-        raise ToolError("track_id は音声トラックか混合トラックを指してください（list_tracks）")
+        raise ToolError(
+            tr_later("track_id は音声トラックか混合トラックを指してください（list_tracks）")
+        )
     return track.id
 
 
@@ -10748,8 +11650,12 @@ def _narration_file(host: EditorHost, project_path: Path) -> tuple[Path, bool]:
     folder = project_path.parent / NARRATION_FOLDER
     if folder.exists() and not folder.is_dir():
         raise ToolError(
-            f"作品のフォルダに {NARRATION_FOLDER} という名前のファイルがあるので、"
-            "ナレーションを書くフォルダを作れません 名前を変えるか動かしてもらってください"
+            fill_later(
+                "作品のフォルダに {NARRATION_FOLDER} "
+                "という名前のファイルがあるので、ナレーションを書くフォルダを作れません "
+                "名前を変えるか動かしてもらってください",
+                NARRATION_FOLDER=NARRATION_FOLDER,
+            )
         )
     making = not folder.exists()
     if making:
@@ -10760,8 +11666,12 @@ def _narration_file(host: EditorHost, project_path: Path) -> tuple[Path, bool]:
         if not candidate.exists():
             return _write_target(host, str(candidate)), False
     raise ToolError(
-        f"{folder} に WAV が {MAX_NARRATION_FILES} 本あり、新しい名前を付けられません"
-        " 使わない物を片付けてもらってください"
+        fill_later(
+            "{folder} に WAV が {MAX_NARRATION_FILES} 本あり、新しい名前を付けられません "
+            "使わない物を片付けてもらってください",
+            folder=folder,
+            MAX_NARRATION_FILES=MAX_NARRATION_FILES,
+        )
     )
 
 
@@ -10778,17 +11688,24 @@ def narration_plan(
     project_path = host.project_path
     if project_path is None:
         raise ToolError(
-            "作品をまだ保存していないので、ナレーションの WAV を書く場所（作品のフォルダの"
-            f" {NARRATION_FOLDER}）がありません save_project_as で保存するか、人に"
-            "〔名前を付けて保存〕で保存してもらってから、もう 1 度頼んでください"
+            fill_later(
+                "作品をまだ保存していないので、ナレーションの WAV "
+                "を書く場所（作品のフォルダの {NARRATION_FOLDER}）がありません "
+                "save_project_as "
+                "で保存するか、人に〔名前を付けて保存〕で保存してもらってから、もう 1 "
+                "度頼んでください",
+                NARRATION_FOLDER=NARRATION_FOLDER,
+            )
         )
     settings = host.narration_settings
     engine = _voice_engine(settings)
     catalog = _known_catalog(engine.url)
     if catalog is None:
         raise ToolError(
-            "先に list_voices を呼んで、エンジンが動いていることと声の一覧・規約を確かめて"
-            "ください（声の名前と表記を確かめの窓に出すのに使います）"
+            tr_later(
+                "先に list_voices を呼んで、エンジンが動いていることと声の一覧・規約を確かめて"
+                "ください（声の名前と表記を確かめの窓に出すのに使います）"
+            )
         )
     speaker, style = _narration_voice(arguments, settings, catalog, person=person)
     tuning = Tuning(
@@ -10809,7 +11726,7 @@ def narration_plan(
     project = _project(host)
     at = _frame_argument(arguments, "at_frame", host.playhead)
     if at < 0:
-        raise ToolError("at_frame は 0 以上です")
+        raise ToolError(tr_later("at_frame は 0 以上です"))
     track = _narration_track(project, arguments)
     path, making = _narration_file(host, project_path)
     credit = catalog.credit(speaker)
@@ -10889,13 +11806,15 @@ class NarrationJob:
 
     def take(self) -> Spoken:
         """作った声 終わっていなければ止めて断り、エンジンの失敗は理由を書いて断る"""
-        return self._job.take("声を作るの")
+        return self._job.take(tr_later("声を作るの"))
 
 
 def _generate_narration(host: EditorHost, arguments: dict[str, Any], consent: Consent) -> object:
     if host.document.replaced_in_checkpoint:
         # 確かめの窓が出ている間に作品を開き直した 声を作る前に断る（作ってから断ると無駄に待つ）
-        raise ToolError(f"generate_narration: {REPLACED_REFUSAL}")
+        raise ToolError(
+            fill_later("{name}: {label}", name="generate_narration", label=REPLACED_REFUSAL)
+        )
     plan = narration_plan(host, arguments)
     job = NarrationJob(plan)
 
@@ -10927,30 +11846,41 @@ def write_and_place_narration(
     # 置く所で断られれば WAV だけが残る 別のシーンなら、頼んだ位置を別のタイムラインへ置く
     document = host.document
     if document.replaced_in_checkpoint:
-        raise ToolError(f"generate_narration: {REPLACED_REFUSAL}")
+        raise ToolError(
+            fill_later("{name}: {label}", name="generate_narration", label=REPLACED_REFUSAL)
+        )
     if document.generation != plan.generation:
         raise ToolError(
-            "声を作っている間に作品を開き直したので、WAV を書いていません もう 1 度頼んでください"
+            tr_later(
+                "声を作っている間に作品を開き直したので、WAV を書いていません もう 1 "
+                "度頼んでください"
+            )
         )
     if host.active_scene != plan.scene:
         raise ToolError(
-            "声を作っている間に開いているシーンが変わったので、WAV を書いていません"
-            " 置きたいタイムラインを開いてから、もう 1 度頼んでください"
+            tr_later(
+                "声を作っている間に開いているシーンが変わったので、WAV を書いていません"
+                " 置きたいタイムラインを開いてから、もう 1 度頼んでください"
+            )
         )
     folder = host.make_narration_folder()
     if os.path.normcase(str(folder.resolve())) != os.path.normcase(str(target.parent)):
         raise ToolError(
-            "声を作っている間に作品の場所が変わったので、WAV を書いていません"
-            " もう 1 度頼んでください"
+            tr_later(
+                "声を作っている間に作品の場所が変わったので、WAV を書いていません"
+                " もう 1 度頼んでください"
+            )
         )
     try:
         with pinned_place(host, str(target)) as path:
             host.write_narration(path, spoken.wav, expect=_basis(consent))
     except OSError as exc:
-        raise ToolError(f"ナレーションの WAV を書けませんでした: {exc}") from exc
+        raise ToolError(
+            fill_later("ナレーションの WAV を書けませんでした: {exc}", exc=exc)
+        ) from exc
     media = host.probe(path)
     if not media.has_audio:
-        raise ToolError(f"書いた WAV に音がありません: {path}")
+        raise ToolError(fill_later("書いた WAV に音がありません: {path}", path=path))
     if plan.subtitles:
         media = media.with_transcript(_script_transcript(spoken, plan.speaker.name))
     project = _project(host)
@@ -10969,7 +11899,11 @@ def write_and_place_narration(
     ]
     added = [command for command in commands if isinstance(command, AddClip)]
     if not added:
-        raise ToolError(f"作った声の長さが無いので置けません（WAV は残っています: {path}）")
+        raise ToolError(
+            fill_later(
+                "作った声の長さが無いので置けません（WAV は残っています: {path}）", path=path
+            )
+        )
     commands.append(AddCredits((plan.credit,)))
     apply(commands, f"ナレーション: {path.name}")
     host.analyze(media)
@@ -11026,7 +11960,7 @@ MAX_WAIT_SECONDS = 300
 def _wait_seconds(arguments: dict[str, Any]) -> float:
     raw = arguments.get("wait_seconds", 0)
     if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(raw):
-        raise ToolError("wait_seconds は秒の数で渡してください（0 なら待たずに戻る）")
+        raise ToolError(tr_later("wait_seconds は秒の数で渡してください（0 なら待たずに戻る）"))
     return max(0.0, min(float(raw), float(MAX_WAIT_SECONDS)))
 
 
@@ -11044,15 +11978,17 @@ def _export_plan(host: EditorHost, arguments: dict[str, Any]) -> _ExportPlan:
     実行の時点の作品で確かめ直す
     """
     raw = arguments.get("path")
-    _require_suffix(raw, CONTAINER_SUFFIXES, "書き出すファイル")
+    _require_suffix(raw, CONTAINER_SUFFIXES, tr_later("書き出すファイル"))
     # 形式（#527）は名前の拡張子で決まる 画面の窓の「形式」と同じ表（engine/encode/formats.py）
     chosen = format_of(Path(str(raw).strip()))
     if chosen is None:  # 上の拡張子の確かめを通った名前は、どれかの形式に当たる
-        raise ToolError(f"書き出す形式が分かりません: {raw}")
+        raise ToolError(fill_later("書き出す形式が分かりません: {raw}", raw=raw))
     raw_kbps = arguments.get("audio_kbps")
     if raw_kbps is not None and not chosen.audio_quality:
         # 黙って捨てると、選んだ音質が効いたと思わせる
-        raise ToolError("audio_kbps を選べるのは .mp3 と .m4a（音声だけ）の書き出しだけです")
+        raise ToolError(
+            tr_later("audio_kbps を選べるのは .mp3 と .m4a（音声だけ）の書き出しだけです")
+        )
     if raw_kbps is None:
         raw_kbps = DEFAULT_AUDIO_KBPS
     if (
@@ -11061,16 +11997,21 @@ def _export_plan(host: EditorHost, arguments: dict[str, Any]) -> _ExportPlan:
         or raw_kbps not in AUDIO_KBPS_CHOICES
     ):
         raise ToolError(
-            f"audio_kbps は {' / '.join(str(kbps) for kbps in AUDIO_KBPS_CHOICES)} のどれかです:"
-            f" {raw_kbps}"
+            fill_later(
+                "audio_kbps は {names} のどれかです: {raw_kbps}",
+                names=" / ".join(str(kbps) for kbps in AUDIO_KBPS_CHOICES),
+                raw_kbps=raw_kbps,
+            )
         )
     # 待つ秒数も確かめの前に見る 確かめの後で断ると、人が許したのに書き出しが始まらない
     _wait_seconds(arguments)
     if host.export_status().get("state") in EXPORT_RUNNING:
         raise ToolError(
-            "書き出しがもう走っています export_status で終わるのを待つか、"
-            "cancel_export で止めてから"
-            "始めてください"
+            tr_later(
+                "書き出しがもう走っています export_status で終わるのを待つか、"
+                "cancel_export で止めてから"
+                "始めてください"
+            )
         )
     path = _write_target(host, raw)
     # 書く先はリンクを辿った後の場所 形式も辿った後の名前で決まる（書き出しの係はそちらで書く）
@@ -11079,8 +12020,12 @@ def _export_plan(host: EditorHost, arguments: dict[str, Any]) -> _ExportPlan:
     resolved = format_of(path)
     if resolved is None or resolved.key != chosen.key:
         raise ToolError(
-            f"書き出す名前（{Path(str(raw).strip()).suffix}）とリンク先（{path.suffix}）で"
-            "形式が違います リンクではない名前を渡してください"
+            fill_later(
+                "書き出す名前（{suffix}）とリンク先（{suffix2}）で形式が違います "
+                "リンクではない名前を渡してください",
+                suffix=Path(str(raw).strip()).suffix,
+                suffix2=path.suffix,
+            )
         )
     whole = host.document.project
     raw_scene = arguments.get("scene_id")
@@ -11089,17 +12034,20 @@ def _export_plan(host: EditorHost, arguments: dict[str, Any]) -> _ExportPlan:
         target = export_target(whole, scene_id)
     except KeyError as exc:
         raise ToolError(
-            f"シーンが見つかりません: {raw_scene}（list_scenes で一覧を取れます）"
+            fill_later(
+                "シーンが見つかりません: {raw_scene}（list_scenes で一覧を取れます）",
+                raw_scene=raw_scene,
+            )
         ) from exc
     if target.duration <= 0:
-        raise ToolError("タイムラインが空なので書き出せません")
+        raise ToolError(tr_later("タイムラインが空なので書き出せません"))
     # 範囲の既定は画面の書き出しの窓と同じ 範囲を決めてあればその範囲、無ければ全体
     default_range = RANGE_WORK_AREA if export_range(target.timeline) is not None else RANGE_ALL
     choice = str(arguments.get("range") or default_range)
     try:
         frame_range = chosen_range(target, choice)
     except ValueError as exc:
-        raise ToolError(str(exc)) from exc
+        raise ToolError(reason_of(exc)) from exc
     raw_codec = str(arguments.get("codec") or AUTO)
     raw_bitrate = arguments.get("bitrate_mbps")
     if chosen.audio_only:
@@ -11107,13 +12055,18 @@ def _export_plan(host: EditorHost, arguments: dict[str, Any]) -> _ExportPlan:
         # 値ではなく渡したかで見る codec="auto" も渡した物なので断る（PR #547 の指摘）
         if "codec" in arguments or "bitrate_mbps" in arguments:
             raise ToolError(
-                f"{path.suffix} は音声だけの書き出しです codec と bitrate_mbps は渡さないでください"
-                "（音質は audio_kbps）"
+                fill_later(
+                    "{suffix} は音声だけの書き出しです codec と bitrate_mbps "
+                    "は渡さないでください（音質は audio_kbps）",
+                    suffix=path.suffix,
+                )
             )
         if not has_sound(target):
             raise ToolError(
-                "鳴る物が無いので、音声だけの形式では書き出せません 音のクリップを置くか、"
-                "映像の形式（.mp4 など）で書き出してください"
+                tr_later(
+                    "鳴る物が無いので、音声だけの形式では書き出せません 音のクリップを置くか、"
+                    "映像の形式（.mp4 など）で書き出してください"
+                )
             )
         codec = None
     else:
@@ -11121,12 +12074,19 @@ def _export_plan(host: EditorHost, arguments: dict[str, Any]) -> _ExportPlan:
         codecs = available_web_codecs() if chosen.video == VIDEO_WEB else available_video_codecs()
         if not codecs:
             raise ToolError(
-                f"この機械には {path.suffix} で使える映像コーデックがありません 書き出せません"
+                fill_later(
+                    "この機械には {suffix} で使える映像コーデックがありません 書き出せません",
+                    suffix=path.suffix,
+                )
             )
         if raw_codec != AUTO and raw_codec not in codecs:
             raise ToolError(
-                f"codec は {AUTO} か、{path.suffix} で使える物（{', '.join(codecs)}）から"
-                "選んでください"
+                fill_later(
+                    "codec は {AUTO} か、{suffix} で使える物（{names}）から選んでください",
+                    AUTO=AUTO,
+                    suffix=path.suffix,
+                    names=", ".join(codecs),
+                )
             )
         if (
             raw_codec == AUTO
@@ -11135,8 +12095,10 @@ def _export_plan(host: EditorHost, arguments: dict[str, Any]) -> _ExportPlan:
         ):
             # WebM の自動は VP9 だけ（AV1 へは落とさない） 使えないのに許すと書き出しで失敗する
             raise ToolError(
-                f"この機械では VP9 を使えません .webm の codec は {', '.join(codecs)} から"
-                "選んでください"
+                fill_later(
+                    "この機械では VP9 を使えません .webm の codec は {names} から選んでください",
+                    names=", ".join(codecs),
+                )
             )
         codec = None if raw_codec == AUTO else raw_codec
     # 省いたら画面の書き出しの窓の初めの値と同じ（素材に合わせるかは本人の設定 #414）
@@ -11147,9 +12109,18 @@ def _export_plan(host: EditorHost, arguments: dict[str, Any]) -> _ExportPlan:
         raw_bitrate = host.export_bitrate.mbps
     low, high = BITRATE_RANGE_MBPS
     if isinstance(raw_bitrate, bool) or not isinstance(raw_bitrate, int):
-        raise ToolError(f"bitrate_mbps は {low}〜{high} の整数で渡してください")
+        raise ToolError(
+            fill_later("bitrate_mbps は {low}〜{high} の整数で渡してください", low=low, high=high)
+        )
     if not low <= raw_bitrate <= high:
-        raise ToolError(f"bitrate_mbps は {low}〜{high} です: {raw_bitrate}")
+        raise ToolError(
+            fill_later(
+                "bitrate_mbps は {low}〜{high} です: {raw_bitrate}",
+                low=low,
+                high=high,
+                raw_bitrate=raw_bitrate,
+            )
+        )
 
     start, end = frame_range or (0, target.duration)
     rate = target.rate
@@ -11258,10 +12229,12 @@ def _cancel_export(host: EditorHost, arguments: dict[str, Any]) -> object:
             # 置き始めた後は止めない 止めると答えて置き換えが終わると、前のファイルが消えた
             # ことを AI も人も知らないまま進む
             raise ToolError(
-                "書き出しはもう書き出し先へ置き始めているので止めません 書き出し先のファイルは"
-                "置き換わります export_status で終わるのを待ってください"
+                tr_later(
+                    "書き出しはもう書き出し先へ置き始めているので止めません 書き出し先のファイルは"
+                    "置き換わります export_status で終わるのを待ってください"
+                )
             )
-        raise ToolError("走っている書き出しはありません")
+        raise ToolError(tr_later("走っている書き出しはありません"))
     return {"cancelling": True, "status": host.export_status()}
 
 
@@ -11280,7 +12253,11 @@ def _list_looks(host: EditorHost, arguments: dict[str, Any]) -> object:
     """
     kind = str(arguments.get("kind") or "")
     if kind and kind not in _LOOK_KINDS:
-        raise ToolError(f"kind は {'・'.join(_LOOK_KINDS)} のどれかです: {kind}")
+        raise ToolError(
+            fill_later(
+                "kind は {names} のどれかです: {kind}", names="・".join(_LOOK_KINDS), kind=kind
+            )
+        )
     wanted = str(arguments.get("contains") or "")
     rows: list[dict[str, Any]] = []
     saved = host.saved_looks
@@ -11330,11 +12307,11 @@ def _list_looks(host: EditorHost, arguments: dict[str, Any]) -> object:
 def _find_look(host: EditorHost, kind: str, name: str, category: str = "") -> Preset | Alias:
     """保存したプリセットかエイリアスを名前で探す 字幕の見た目を選ぶのと同じ探し方（#308）"""
     if not name:
-        raise ToolError("name を指定してください（list_looks で名前を確かめられます）")
+        raise ToolError(tr_later("name を指定してください（list_looks で名前を確かめられます）"))
     try:
         item = find_choice(host.saved_looks, kind, name, category).item
     except LookError as exc:
-        raise ToolError(str(exc)) from exc
+        raise ToolError(reason_of(exc)) from exc
     assert isinstance(item, Preset | Alias)  # find_choice は preset と alias だけを返す
     return item
 
@@ -11354,8 +12331,10 @@ def _apply_preset(host: EditorHost, arguments: dict[str, Any]) -> object:
     )
     if not commands:
         raise ToolError(
-            f"「{preset.name}」を当てても変わる所がありません"
-            "（中身の種類が違うか、もう同じ見た目になっている）"
+            fill_later(
+                "「{name}」を当てても変わる所がありません（中身の種類が違うか、もう同じ見た目になっている）",
+                name=preset.name,
+            )
         )
     label = fill_later("プリセット: {name}", name=preset.name)
     if len(changed) > 1:
@@ -11375,7 +12354,9 @@ def _look_track(host: EditorHost, arguments: dict[str, Any]) -> TrackId | None:
         return None
     track = _project(host).timeline.find_track(TrackId(raw))
     if track is None:
-        raise ToolError(f"トラックが見つかりません: {raw}（list_tracks で確かめてください）")
+        raise ToolError(
+            fill_later("トラックが見つかりません: {raw}（list_tracks で確かめてください）", raw=raw)
+        )
     return track.id
 
 
@@ -11415,8 +12396,11 @@ def _shelf_entry(host: EditorHost, arguments: dict[str, Any]) -> TemplateEntry:
     )
     if entry is None:
         raise ToolError(
-            f"棚にそのテンプレートがありません: {wanted}"
-            "（list_looks の kind=template で template_id を確かめてください）"
+            fill_later(
+                "棚にそのテンプレートがありません: {wanted}（list_looks の kind=template "
+                "で template_id を確かめてください）",
+                wanted=wanted,
+            )
         )
     return entry
 
@@ -11426,7 +12410,9 @@ def _shelf_objects(entry: TemplateEntry) -> list[MappedObject]:
     try:
         return entry.load()
     except (*TemplateError, OSError) as exc:
-        raise ToolError(f"{entry.label} を読み込めません: {exc}") from exc
+        raise ToolError(
+            fill_later("{label_text} を読み込めません: {exc}", label_text=entry.label, exc=exc)
+        ) from exc
 
 
 def _probe_quietly(host: EditorHost) -> Callable[[Path], MediaItem | None]:
@@ -11458,8 +12444,11 @@ def _place_template(host: EditorHost, arguments: dict[str, Any]) -> object:
     )
     if not placement.commands:
         raise ToolError(
-            f"{entry.label} に置けるオブジェクトがありません"
-            "（エフェクトだけのテンプレートは apply_template でテキストに着せる）"
+            fill_later(
+                "{label_text} に置けるオブジェクトがありません（エフェクトだけのテンプレ"
+                "ートは apply_template でテキストに着せる）",
+                label_text=entry.label,
+            )
         )
     # 元のレイヤーの所が埋まっていれば、置く段取りが一番手前の新しいトラックへ並べ替えてある
     # （2026-10-17 本人の決定 :mod:`sashimono.compat.layers`） 重なって断られることは無い
@@ -11486,7 +12475,9 @@ def _apply_template(host: EditorHost, arguments: dict[str, Any]) -> object:
     # 先にテキストかを見て断ると、画面の棚ではできる着せ方が AI だけできない
     commands = restyle(objects, clip, keep_wrap=host.look_rules.keep_wrap)
     if not commands:
-        raise ToolError(f"{entry.label}: {restyle_refusal(objects, clip)}")
+        raise ToolError(
+            fill_later("{name}: {label}", name=entry.label, label=restyle_refusal(objects, clip))
+        )
     host.apply_commands(commands, tr_later("テンプレートを適用"))
     return {"applied": entry.label, "clip_id": str(clip.id)}
 
@@ -11503,23 +12494,23 @@ def _import_objects(host: EditorHost, arguments: dict[str, Any]) -> object:
     """
     raw = str(arguments.get("path") or "")
     if not raw:
-        raise ToolError("path を指定してください（.exo .exa .exo2 .exa2 .object .aup2）")
+        raise ToolError(tr_later("path を指定してください（.exo .exa .exo2 .exa2 .object .aup2）"))
     # 読むのは AviUtl のオブジェクトのファイルだけ 人は窓の「すべてのファイル」で自分で選べるが、
     # AI には選ぶ人がいない 拡張子を見ないと、本人のメモや設定まで開いて読もうとする
-    _require_suffix(raw, _OBJECT_SUFFIXES, "読み込むオブジェクトのファイル")
+    _require_suffix(raw, _OBJECT_SUFFIXES, tr_later("読み込むオブジェクトのファイル"))
     source = Path(raw)
     if not source.is_file():
-        raise ToolError(f"ファイルがありません: {source}")
+        raise ToolError(fill_later("ファイルがありません: {source}", source=source))
     if source.suffix.lower() == ".aup2" and host.active_scene is not None:
         # .aup2 はルートをメインへ、ほかのシーンをシーンとして足す 開いているシーンへ包んで
         # 当てると、ルートの物がそのシーンの中へ入る（PR #590 の CodeRabbit の指摘）
-        raise ToolError("AviUtl2 のプロジェクトはメインを開いてから読み込んでください")
+        raise ToolError(tr_later("AviUtl2 のプロジェクトはメインを開いてから読み込んでください"))
     try:
         found, commands, _count = aviutl_file_commands(source, _project(host), _probe_quietly(host))
     except ExoParseError as exc:
-        raise ToolError(f"読み込めません: {exc}") from exc
+        raise ToolError(fill_later("読み込めません: {exc}", exc=exc)) from exc
     if not commands:
-        raise ToolError("読み込めるオブジェクトがありませんでした")
+        raise ToolError(tr_later("読み込めるオブジェクトがありませんでした"))
     host.apply_commands(commands, fill_later("AviUtl から読み込み: {name}", name=source.name))
     for media in found.items:
         host.analyze(media)

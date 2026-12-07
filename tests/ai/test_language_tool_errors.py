@@ -14,7 +14,6 @@ from typing import Any
 
 import pytest
 
-from sashimono.ai.bridge import _hidden_reason
 from sashimono.ai.budget import LimitKind, Overrun
 from sashimono.ai.contract import Status, run
 from sashimono.ai.host import (
@@ -24,6 +23,7 @@ from sashimono.ai.host import (
     remember_failure,
     shown_failure,
 )
+from sashimono.ai.host import hidden_reason as _hidden_reason
 from sashimono.ai.operations import find_operation
 from sashimono.ai.outbound import redact
 from sashimono.ai.session import _summarize

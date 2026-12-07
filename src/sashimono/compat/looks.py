@@ -53,6 +53,7 @@ from sashimono.core.commands.preset import (
     preset_commands,
 )
 from sashimono.core.commands.scene import AddScene, InScene, new_scene
+from sashimono.core.i18n import tr_later
 from sashimono.core.io.presets import Preset
 from sashimono.core.model import (
     Clip,
@@ -330,13 +331,13 @@ def restyle_refusal(objects: list[MappedObject], clip: Clip) -> str:
     クリップにしか適用できません」と出て、テキストを選び直しても直らない
     """
     if not any(item.has_picture for item in objects):
-        return (
+        return tr_later(
             "効果だけのテンプレートで、読めた効果がありません"
             "（AviUtl のスクリプトが置き場に無いなど 互換性レポートに出ます）"
         )
     if clip.source is None or clip.source.kind != "text":
-        return "テキストのクリップにしか適用できません"
-    return "文字を持たないテンプレートなので着せられません（置くことはできます）"
+        return tr_later("テキストのクリップにしか適用できません")
+    return tr_later("文字を持たないテンプレートなので着せられません（置くことはできます）")
 
 
 # --- AviUtl のオブジェクトのファイル ---
