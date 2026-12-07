@@ -57,6 +57,7 @@ from sashimono.ai.send_log import SendLog
 from sashimono.ai.server import result_content
 from sashimono.core.commands import Command, InScene
 from sashimono.core.commands.history import Author
+from sashimono.core.i18n import Filled, fill_later, tr_later
 from sashimono.core.model import Project
 from sashimono.engine.package.plan import file_paths
 from sashimono.external.limits import DEFAULT_WAIT_SECONDS, WAIT_CHOICES
@@ -451,14 +452,36 @@ def history_label(caller: Caller, steps: Iterable[str]) -> str:
     段の中の小さな段の名前に付いた頭（:meth:`Document.labelled`）は外してから並べる
     """
     prefix = label_prefix(caller)
-    named = [step.removeprefix(prefix) for step in steps if step]
-    body = named[0] if len(named) == 1 else "・".join(named) or "編集"
-    return prefix + body
+    named = [_without_head(step, prefix) for step in steps if step]
+    body = _joined(named) if named else tr_later("編集")
+    # 名前は日本語のまま持ち、出す所で頭と名前の両方を訳す（#583） 文字でつなぐと形が落ちる
+    return fill_later("{head}{label}", head=prefix, label=body)
 
 
 def label_prefix(caller: Caller) -> str:
-    """外から行った編集の取り消しの名前の頭"""
-    return f"〔外の AI {caller.short}〕"
+    """外から行った編集の取り消しの名前の頭 名乗りは本人や外の AI が付けた名前なので訳さない"""
+    return fill_later("〔外の AI {name}〕", name=caller.short)
+
+
+def _without_head(step: str, prefix: str) -> str:
+    """小さな段の名前から :meth:`Document.labelled` の付けた頭を外す 訳せる形は保つ"""
+    if (
+        isinstance(step, Filled)
+        and step.template == "{head}{label}"
+        and step.values.get("head") == prefix
+    ):
+        inner = step.values.get("label")
+        if isinstance(inner, str):
+            return inner
+    return step.removeprefix(prefix)
+
+
+def _joined(names: list[str]) -> str:
+    """名前を「・」でつなぐ 1 つずつ訳せるよう、文字ではなく入れ子の形でつなぐ"""
+    body = names[-1]
+    for name in reversed(names[:-1]):
+        body = fill_later("{label}・{more}", label=name, more=body)
+    return body
 
 
 # --- 読んでよい場所 ---

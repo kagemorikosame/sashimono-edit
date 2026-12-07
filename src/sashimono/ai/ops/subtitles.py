@@ -47,6 +47,7 @@ from sashimono.core.commands import (
     SetTranscript,
     SplitSegment,
 )
+from sashimono.core.i18n import fill_later, tr_later
 from sashimono.core.model import MediaId, MediaItem, SegmentId, TranscriptSegment
 from sashimono.core.projection import source_seconds_at
 from sashimono.core.subtitle_timing import (
@@ -95,7 +96,8 @@ def _set_subtitle_text(host: EditorHost, arguments: dict[str, Any]) -> object:
     text = str(arguments.get("text", ""))
     stream = audio_stream(media, arguments)
     host.apply_commands(
-        [SetSegmentText(media.id, SegmentId(segment_id), text, stream=stream)], "字幕を編集"
+        [SetSegmentText(media.id, SegmentId(segment_id), text, stream=stream)],
+        tr_later("字幕を編集"),
     )
     return {"segment_id": segment_id, "text": text}
 
@@ -197,7 +199,7 @@ def _replace_subtitle_text(host: EditorHost, arguments: dict[str, Any]) -> objec
                 commands.append(SetParam(ParamPath.of_source(clip.id, "text"), new_text))
                 burned += 1
     if commands:
-        host.apply_commands(commands, "字幕の誤植を直す")
+        host.apply_commands(commands, tr_later("字幕の誤植を直す"))
     return {
         "replaced": sum(counts),
         "per_pair": [
@@ -237,7 +239,7 @@ def _clean_subtitles(host: EditorHost, arguments: dict[str, Any]) -> object:
         for before, after in zip(transcript.segments, cleaned.segments, strict=False)
         if before.text != after.text
     )
-    host.apply_commands([SetTranscript(media.id, cleaned, stream=stream)], "字幕を整形")
+    host.apply_commands([SetTranscript(media.id, cleaned, stream=stream)], tr_later("字幕を整形"))
     return {"changed": changed, "remaining": len(cleaned)}
 
 
@@ -287,7 +289,9 @@ def _split_subtitle(host: EditorHost, arguments: dict[str, Any]) -> object:
         at = found
     before = {s.id for s in transcript_of(host, media.id, stream)}
     try:
-        host.apply_commands([SplitSegment(media.id, segment_id, at, stream=stream)], "字幕を分割")
+        host.apply_commands(
+            [SplitSegment(media.id, segment_id, at, stream=stream)], tr_later("字幕を分割")
+        )
     except ToolError as exc:
         raise ToolError(f"{exc}（source_start_seconds と長さの内側の秒を渡す）") from exc
     added = [str(s.id) for s in transcript_of(host, media.id, stream) if s.id not in before]
@@ -298,7 +302,9 @@ def _merge_subtitles(host: EditorHost, arguments: dict[str, Any]) -> object:
     """字幕を次の 1 枚と繋げる（〔次と結合〕） 繋いだ字幕は前の字幕の ID を引き継ぐ"""
     media, segment_id, stream = segment_target(host, arguments)
     before = {str(s.id) for s in transcript_of(host, media.id, stream)}
-    host.apply_commands([MergeWithNext(media.id, segment_id, stream=stream)], "字幕を結合")
+    host.apply_commands(
+        [MergeWithNext(media.id, segment_id, stream=stream)], tr_later("字幕を結合")
+    )
     after = {str(s.id) for s in transcript_of(host, media.id, stream)}
     return {"segment_id": str(segment_id), "merged": sorted(before - after)}
 
@@ -306,7 +312,9 @@ def _merge_subtitles(host: EditorHost, arguments: dict[str, Any]) -> object:
 def _delete_subtitle(host: EditorHost, arguments: dict[str, Any]) -> object:
     """字幕 1 枚を消す（字幕パネルの〔削除〕） 素材に付いた字幕なので、どの置き場所からも消える"""
     media, segment_id, stream = segment_target(host, arguments)
-    host.apply_commands([RemoveSegment(media.id, segment_id, stream=stream)], "字幕を削除")
+    host.apply_commands(
+        [RemoveSegment(media.id, segment_id, stream=stream)], tr_later("字幕を削除")
+    )
     return {"deleted": str(segment_id)}
 
 
@@ -355,7 +363,9 @@ def _retime_subtitles(host: EditorHost, arguments: dict[str, Any]) -> object:
     command = retime_command(media.id, transcript, timing, loudness, stream=stream, only=only)
     if command is None:
         return {"moved": 0, "segments": []}
-    host.apply_commands([command], f"字幕の時刻を合わせる: {len(command.times)} 行")
+    host.apply_commands(
+        [command], fill_later("字幕の時刻を合わせる: {count} 行", count=len(command.times))
+    )
     before = {s.id: s for s in transcript.segments}
     burned = burned_copies(
         project_of(host), media.id, media.transcript_stream(stream), [t[0] for t in command.times]

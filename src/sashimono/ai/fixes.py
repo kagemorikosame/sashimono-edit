@@ -27,6 +27,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from sashimono.core.commands import Author, Document
+from sashimono.core.i18n import fill_later
 from sashimono.core.mixing import DEFAULT_PEAK_CEILING_DB
 from sashimono.engine.checks.report import HIGH, LOW, MEDIUM
 from sashimono.engine.checks.scan import (
@@ -382,7 +383,7 @@ def fix_for(
 
 def fix_label(round_number: int) -> str:
     """直す回の段の名前 人が履歴と〔元に戻す〕の名前で、どの回の直しかを見分ける"""
-    return f"AI: 検査の直し（{round_number} 回目）"
+    return fill_later("AI: 検査の直し（{number} 回目）", number=round_number)
 
 
 @dataclass(frozen=True, slots=True)

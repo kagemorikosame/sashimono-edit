@@ -27,6 +27,7 @@ from sashimono.core.emphasis import (
     transform_commands,
     zoom_curves,
 )
+from sashimono.core.i18n import fill_later
 from sashimono.core.model import AnimatedValue, Clip
 from sashimono.core.timebase import FrameRate
 from sashimono.effects.definition import registry
@@ -61,7 +62,7 @@ class EmphasisRequest:
 
 def emphasis_label(kind: str) -> str:
     """取り消しの段の名前 AI と右クリックで同じにする（履歴で見分けが付かなくならないよう）"""
-    return f"強調の動き: {EMPHASIS_KIND_NAMES.get(kind, kind)}"
+    return fill_later("強調の動き: {label}", label=EMPHASIS_KIND_NAMES.get(kind, kind))
 
 
 def emphasis_commands(
