@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -14,10 +15,16 @@ from typing import Any
 import pytest
 
 from sashimono.ai.contract import Status, run
-from sashimono.ai.host import FAILURE_LIMIT, ToolError, reason_of, shown_failure
+from sashimono.ai.host import (
+    FAILURE_LIMIT,
+    ToolError,
+    reason_of,
+    remember_failure,
+    shown_failure,
+)
 from sashimono.ai.operations import find_operation
 from sashimono.ai.session import _summarize
-from sashimono.core.i18n import Catalog, fill_later, scan, tr_error, tr_later, using
+from sashimono.core.i18n import Catalog, fill_later, scan, tr_error, tr_filled, tr_later, using
 from tests.ui.test_language_settings import JAPANESE
 
 
@@ -60,13 +67,12 @@ class TestShownFailure:
         assert message == "字幕が見つかりません: s1（get_subtitles で ID が分かる）"
         assert JAPANESE.search(message)
         shown = shown_failure(_summarize([{"type": "text", "text": message}]))
-        assert not JAPANESE.search(shown), shown
+        # 空や一部だけの文でも日本語が無いと通ってしまうので、全文で見る（PR #615 のレビュー）
+        assert shown == "Subtitle not found: s1 (get_subtitles shows the IDs)"
 
     def test_the_same_detail_follows_the_language(self, english: Catalog) -> None:
         # 壊れると、言語を日本語に戻しても英語の断りが残るか、日本語の人の窓まで英語になる
         error = ToolError(fill_later("クリップが見つかりません: {clip_id}", clip_id="c1"))
-        from sashimono.ai.host import remember_failure
-
         remember_failure(reason_of(error))
         assert shown_failure(str(error)) == "Clip not found: c1"
         with using(None):
@@ -78,8 +84,6 @@ class TestShownFailure:
         # 壊れると、長い断りが 160 字で切られて届いたときに照らせず日本語のまま出るか、
         # 英語にした後の文が窓の 1 行より長くなる
         del english
-        from sashimono.ai.host import remember_failure
-
         long = fill_later(
             "{resolved} は AI が書ける場所の外です 書けるのは {places} の中だけです"
             " ほかの場所へは、人がファイルの窓で選んで保存してもらってください",
@@ -90,8 +94,56 @@ class TestShownFailure:
         detail = _summarize([{"type": "text", "text": str(long)}])
         assert detail.endswith("…")
         shown = shown_failure(detail)
-        assert shown.startswith("C:/aaa") and "outside where the AI can write" in shown
-        assert len(shown) <= FAILURE_LIMIT
+        whole = (
+            f"C:/{'a' * 80} is outside where the AI can write. Writing is allowed only inside "
+            f"D:/{'b' * 40}. For other places, have a person choose and save in a file window"
+        )
+        assert shown == whole[: FAILURE_LIMIT - 1] + "…"
+
+    def test_a_cut_detail_matching_two_refusals_is_not_translated(self, english: Catalog) -> None:
+        # 壊れると、頭の 159 字が同じ別の断り（別の場所の名前を含む）を訳して出してしまう
+        # （PR #615 のレビュー）
+        del english
+        template = (
+            "{resolved} は AI が書ける場所の外です 書けるのは {places} の中だけです"
+            " ほかの場所へは、人がファイルの窓で選んで保存してもらってください"
+        )
+        first = fill_later(template, resolved="C:/" + "a" * 200, places="D:/one")
+        second = fill_later(template, resolved="C:/" + "a" * 200, places="D:/two")
+        remember_failure(first)
+        remember_failure(second)
+        detail = _summarize([{"type": "text", "text": str(first)}])
+        assert shown_failure(detail) == detail
+
+    def test_failures_can_be_remembered_while_the_window_reads_them(self, english: Catalog) -> None:
+        # 壊れると、道具が別のスレッドで断るのと窓が控えを走査するのが重なったとき、
+        # 「deque mutated during iteration」で窓の知らせの処理が止まる（PR #615 の Codex の指摘）
+        del english
+        stop = threading.Event()
+
+        def keep_failing() -> None:
+            while not stop.is_set():
+                remember_failure(tr_later("書き出しがもう走っています"))
+
+        worker = threading.Thread(target=keep_failing)
+        worker.start()
+        try:
+            for _ in range(2000):
+                shown_failure("Error: tool timed out")
+        finally:
+            stop.set()
+            worker.join()
+
+    def test_an_exception_inside_a_refusal_is_translated(self, english: Catalog) -> None:
+        # 壊れると、捕まえた例外の理由を埋めた断りで、説明は英語なのに理由だけ日本語で出る
+        # （PR #615 のレビュー）
+        del english
+        inner = ValueError(tr_later("中断されました"))
+        outer = fill_later("{exc}（source_start_seconds と長さの内側の秒を渡す）", exc=inner)
+        assert (
+            tr_filled(outer)
+            == "Interrupted (pass seconds within source_start_seconds and the length)"
+        )
 
     def test_an_unknown_detail_stays_as_it_came(self, english: Catalog) -> None:
         # 壊れると、Claude Code が自分で出した失敗（道具の外の文）が消えるか崩れる

@@ -282,8 +282,12 @@ def _filled_text(catalog: Catalog, text: Filled) -> str | None:
     translated = catalog.messages.get(text.template)
     if not translated:
         return None
+    # 埋めた例外も訳す 断りの文に捕まえた例外の理由を埋める所（「{exc}（…）」）で、理由だけ
+    # 日本語に残る（PR #615 のレビュー）
     values = {
-        name: tr_filled(value) if name in _NESTED_FIELDS and isinstance(value, str) else value
+        name: tr_filled(value)
+        if name in _NESTED_FIELDS and isinstance(value, str)
+        else (tr_error(value) if isinstance(value, BaseException) else value)
         for name, value in text.values.items()
     }
     try:

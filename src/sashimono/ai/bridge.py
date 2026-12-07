@@ -35,7 +35,7 @@ from typing import Any
 from sashimono.ai.budget import LimitAction, Overrun, UsageMeter
 from sashimono.ai.contract import Continue, FirstAsk, ImageResult, Operation, QuestionSpec
 from sashimono.ai.fixes import PASSES_AFTER_LIMIT, refuse_after_limit
-from sashimono.ai.host import EditorHost, ToolError
+from sashimono.ai.host import EditorHost, ToolError, reason_of
 from sashimono.ai.operations import Pending, find_operation
 from sashimono.ai.outbound import (
     ASKED,
@@ -980,14 +980,17 @@ class EditorBridge:
             if kind is not Outbound.FILES and kind not in waiting and not self.may_send(kind)
         ]
         if refused:
-            names = "・".join(kind.label for kind in refused)
+            # 名前は入れ子の形でつなぐ 文字でつなぐと、英語の画面で名前だけ日本語に残る
+            names = refused[-1].label
+            for kind in reversed(refused[:-1]):
+                names = fill_later("{label}・{more}", label=kind.label, more=names)
             raise ToolError(
                 fill_later(
-                    "ユーザーは「{names}」を外へ送ることを許していないので、{name} "
+                    "ユーザーは「{label}」を外へ送ることを許していないので、{name} "
                     "は使えません この道具を使わずに進めるか、要るならユーザーに 表示 → "
                     "設定… の「AI へ送る物」で変えてもらうよう伝えてください "
                     "同じ道具を何度も呼ばないでください",
-                    names=names,
+                    label=names,
                     name=operation.name,
                 )
             )
@@ -1057,9 +1060,9 @@ class EditorBridge:
         except ToolError as exc:
             if texts is None:
                 raise
-            raise ToolError(
-                str(self._hide_text(str(exc), texts, hide_body, operation.labels))
-            ) from None
+            hidden = str(self._hide_text(str(exc), texts, hide_body, operation.labels))
+            # 伏せる所が無ければ印の付いた形のまま投げ直す 文字にすると人の画面で訳せない
+            raise ToolError(reason_of(exc) if hidden == str(exc) else hidden) from None
         if texts is None:
             return result
         return self._hide_text(result, texts, hide_body, operation.labels)
@@ -1084,7 +1087,8 @@ class EditorBridge:
                 raise
             # 型をそろえる 文面を伏せた後は、元の型で投げ直しても中身は同じ扱いになる
             # （サーバはどれも同じく AI へのエラーとして返す）
-            raise ToolError(str(redact(str(exc), self._file_secrets()))) from None
+            hidden = str(redact(str(exc), self._file_secrets()))
+            raise ToolError(reason_of(exc) if hidden == str(exc) else hidden) from None
         if isinstance(result, ImageResult):
             if Outbound.FRAMES not in operation.sends:
                 # 絵は伏せられない 宣言せずに絵を返す道具は、同意を取らずに送ることになる

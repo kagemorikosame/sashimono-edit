@@ -10,6 +10,7 @@ AI の操作は最終的に UI と同じ :class:`~sashimono.core.commands.Docume
 
 from __future__ import annotations
 
+import threading
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -202,7 +203,11 @@ def reason_of(error: BaseException) -> str:
 #: 道具が断った文の控え 新しい物を後ろに持つ AI の窓は、AI が受け取った結果の文（Claude Code
 #: から文字だけで届く）を、ここに残した印の付いた形と照らして訳す 数が要るのは、1 つの指示の
 #: 中で道具が並んで断ることがあるため 上限が無いと、長い会話で断った文が溜まり続ける
-_FAILURES: deque[str] = deque(maxlen=128)
+#: 窓が結果を出すのは断った直後なので、上限を超えて追い出されるのは、窓が 512 件より遅れたときだけ
+_FAILURES: deque[str] = deque(maxlen=512)
+#: 控えの出し入れの鍵 道具は別のスレッドで並んで断るので、窓が走査している間に足されると
+#: 走査が RuntimeError で止まる（PR #615 の Codex の指摘）
+_FAILURES_LOCK = threading.Lock()
 
 #: AI の窓に出す断りの文の長さの上限 AI の結果を 1 行に畳む所（``ai/session.py`` の
 #: ``_summarize``）と同じ 訳すと英語の方が長くなるので、訳した後でもう一度切る
@@ -212,7 +217,8 @@ FAILURE_LIMIT = 160
 def remember_failure(message: str) -> None:
     """道具が断った文を控える（:func:`shown_failure` が照らす） どのスレッドからでも呼べる"""
     if message:
-        _FAILURES.append(message)
+        with _FAILURES_LOCK:
+            _FAILURES.append(message)
 
 
 def shown_failure(detail: str) -> str:
@@ -220,17 +226,29 @@ def shown_failure(detail: str) -> str:
 
     ``detail`` は AI の結果を 1 行に畳み、長ければ「…」で切った文 控えた文を同じように畳んで
     比べる 当たらなければ表にそのまま当たるか見て、無ければ ``detail`` のまま
+
+    切られた文の頭に当たる控えが中身の違う 2 つ以上あれば訳さない どちらの断りか分からず、
+    別の断りの文（別の場所の名前を含む）を出してしまう（PR #615 のレビュー）
     """
-    for message in reversed(_FAILURES):
+    with _FAILURES_LOCK:
+        saved = list(_FAILURES)
+    cut = detail.endswith("…")
+    found: str | None = None
+    for message in reversed(saved):
         flat = " ".join(str(message).split())
-        cut = detail.endswith("…") and flat.startswith(detail[:-1])
-        if detail != flat and not cut:
-            continue
-        shown = " ".join(tr_filled(message).split())
-        if shown == flat:
-            return detail
-        return shown if len(shown) <= FAILURE_LIMIT else shown[: FAILURE_LIMIT - 1] + "…"
-    return tr_filled(detail)
+        if detail == flat:
+            found = message
+            break
+        if cut and flat.startswith(detail[:-1]):
+            if found is not None and str(found) != str(message):
+                return detail
+            found = message
+    if found is None:
+        return tr_filled(detail)
+    shown = " ".join(tr_filled(found).split())
+    if shown == " ".join(str(found).split()):
+        return detail
+    return shown if len(shown) <= FAILURE_LIMIT else shown[: FAILURE_LIMIT - 1] + "…"
 
 
 class SheetCanvas(Protocol):

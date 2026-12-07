@@ -31,7 +31,6 @@
     "ユーザーが「{label_text}」を選ばなかったので、動かしていません{reason} この操作をせずに進めるか、どうするかをユーザーに確かめてください": "The user didn't choose \"{label_text}\", so nothing was run{reason}. Continue without this operation, or ask the user what to do",
     "ユーザーがこの操作を許可しませんでした": "The user didn't allow this operation",
     "ユーザーがこの操作を許可しませんでした（取り消せない操作は毎回確かめます）": "The user didn't allow this operation (operations that can't be undone are confirmed every time)",
-    "ユーザーは「{names}」を外へ送ることを許していないので、{name} は使えません この道具を使わずに進めるか、要るならユーザーに 表示 → 設定… の「AI へ送る物」で変えてもらうよう伝えてください 同じ道具を何度も呼ばないでください": "The user hasn't allowed sending \"{names}\", so {name} can't be used. Continue without this tool, or if needed ask the user to change it in View → Settings… under \"What is sent to AI\". Don't call the same tool repeatedly",
     "中断されました": "Interrupted",
     "確かめた後に{what} 何も書いていません 今の中身でもう 1 度頼み直してください": "After the confirmation, {what}. Nothing was written. Ask again with the current contents",
     "答える間に対象のグループが変わったので、動かしていません もう 1 度確かめてから呼び直してください": "The target group changed while answering, so nothing was run. Check again and call again",
@@ -134,6 +133,11 @@
     "書き出し先が確かめた時と変わりました: {target} → {path}": "The export target changed since it was checked: {target} → {path}",
     "開けませんでした: {exc}": "Couldn't open: {exc}",
     "静止画を PNG にできませんでした: {path}": "Couldn't save the still image as PNG: {path}",
-    "静止画を書くフォルダを作れませんでした: {folder} ({exc})": "Couldn't create the folder for the still image: {folder} ({exc})"
+    "静止画を書くフォルダを作れませんでした: {folder} ({exc})": "Couldn't create the folder for the still image: {folder} ({exc})",
+    "ユーザーは「{label}」を外へ送ることを許していないので、{name} は使えません この道具を使わずに進めるか、要るならユーザーに 表示 → 設定… の「AI へ送る物」で変えてもらうよう伝えてください 同じ道具を何度も呼ばないでください": "The user hasn't allowed sending \"{label}\", so {name} can't be used. Continue without this tool, or if needed ask the user to change it in View → Settings… under \"What is sent to AI\". Don't call the same tool repeatedly",
+    "{name}: 引数は名前と値の組（JSON の object）で渡してください（{kind} が来ました）": "{name}: Pass arguments as name-value pairs (a JSON object) (got {kind})",
+    "{name}: 知らない引数があります: {names}（使える引数: {known}）": "{name}: Unknown arguments: {names} (available: {known})",
+    "{name}: 知らない引数があります: {names}（使える引数: なし）": "{name}: Unknown arguments: {names} (available: none)",
+    "{name}: 足りない引数があります: {names}": "{name}: Missing arguments: {names}"
   }
 }
