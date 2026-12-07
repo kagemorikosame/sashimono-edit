@@ -212,7 +212,6 @@
     "{name} に音がありません": "{name} has no audio",
     "{name} に音声がありません": "{name} has no audio stream",
     "{name} の {frame} フレーム目にキーフレームがありません（ある所: {keys}）": "{name} has no keyframe at frame {frame} (keyframes at: {keys})",
-    "{name} の{label_text}を調べられませんでした: {failure}": "Couldn't check {label_text} of {name}: {failure}",
     "{name} のこの音声には字幕がありません transcribe で起こしてください": "This audio of {name} has no subtitles. Transcribe it with transcribe",
     "{name} のこの音声を鳴らすクリップがタイムラインにありません 別の音声の話を切らないよう止めました audio で鳴らしている音声を選んでください": "No clip on the timeline plays this audio of {name}. Stopped to avoid cutting speech from another audio stream. Choose the playing audio with audio",
     "{name} の場面を調べられませんでした: {failure}": "Couldn't check the scenes of {name}: {failure}",
@@ -418,6 +417,7 @@
     "書き出すファイル": "Export file",
     "読み込むオブジェクトのファイル": "Object file to load",
     "画面の文字": "On-screen text",
-    "顔の位置": "Face positions"
+    "顔の位置": "Face positions",
+    "{name} の{label}を調べられませんでした: {failure}": "Couldn't check {label} of {name}: {failure}"
   }
 }

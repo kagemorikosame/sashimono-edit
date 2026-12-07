@@ -4467,9 +4467,9 @@ def _screen_result(
     if state.report is None and state.failure is not None:
         raise ToolError(
             fill_later(
-                "{name} の{label_text}を調べられませんでした: {failure}",
+                "{name} の{label}を調べられませんでした: {failure}",
                 name=media.name,
-                label_text=kind.label,
+                label=kind.label,
                 failure=state.failure,
             )
         )

@@ -112,3 +112,20 @@ def test_app_fragments_inside_a_refusal_are_english(english: Catalog) -> None:
     assert tr_error(scene.value) == (
         "Pass item 1 of scenes as an object with from_seconds, to_seconds and text"
     )
+
+
+def test_a_screen_kind_inside_a_refusal_is_english(english: Catalog) -> None:
+    # 壊れると、画面解析の失敗の断りに「画面の文字」「顔の位置」が日本語で残る（PR #616 のレビュー）
+    del english
+    from sashimono.core.i18n import fill_later, tr_filled
+    from sashimono.engine.vision import ScreenKind
+
+    for kind, shown in ((ScreenKind.TEXT, "On-screen text"), (ScreenKind.FACES, "Face positions")):
+        message = fill_later(
+            "{name} の{label}を調べられませんでした: {failure}",
+            name="a.mp4",
+            label=kind.label,
+            failure="x",
+        )
+        assert str(message) == f"a.mp4 の{kind.label}を調べられませんでした: x"
+        assert tr_filled(message) == f"Couldn't check {shown} of a.mp4: x"
