@@ -14,8 +14,8 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QThread, Signal
 
-from sashimono.ai.host import ToolError
-from sashimono.core.i18n import tr
+from sashimono.ai.host import ToolError, reason_of
+from sashimono.core.i18n import tr, tr_later
 from sashimono.engine.package.archive import Cancelled, PackageError
 
 __all__ = ["PACKAGE_RUNNING", "PackageJob", "Work"]
@@ -32,7 +32,8 @@ class _Worker(QObject):
 
     progressed = Signal(float, str)
     finished = Signal(object)
-    failed = Signal(str)
+    #: 失敗の理由 印の付いた形（Filled）を運ぶので object で渡す
+    failed = Signal(object)
     cancelled = Signal()
 
     def __init__(self, work: Work) -> None:
@@ -52,7 +53,7 @@ class _Worker(QObject):
             self.cancelled.emit()
             return
         except (PackageError, ToolError, OSError) as exc:
-            self.failed.emit(str(exc))
+            self.failed.emit(reason_of(exc))
             return
         except Exception as exc:
             # 素材の中の思わぬ形で落ちても、窓ごと落とさず人と AI へ伝える
@@ -115,7 +116,7 @@ class PackageJob(QObject):
     def start(self, kind: str, path: Path, work: Work, *, by_assistant: bool = False) -> None:
         """仕事を裏で始める 走っていれば断る"""
         if self.running:
-            raise ToolError("持ち出し用パッケージの書き出しか展開がもう走っています")
+            raise ToolError(tr_later("持ち出し用パッケージの書き出しか展開がもう走っています"))
         self._state = PACKAGE_RUNNING
         self._idle.clear()
         self._kind = kind

@@ -27,6 +27,7 @@ from sashimono.core.commands import (
     SetEffectEnabled,
     SetParam,
 )
+from sashimono.core.i18n import fill_later, tr_later
 from sashimono.core.mixing import track_gain_db
 from sashimono.core.model import (
     AnimatedValue,
@@ -321,8 +322,12 @@ def limiter_commands(
         if isinstance(value, AnimatedValue) and value.is_animated:
             # 人が付けた動きを 1 つの値で黙って消さない（ノイズ除去の掛け直しと同じ）
             raise ToolError(
-                f"{clip.id} のリミッターは上限をキーフレームで動かしています 置き換えると動きが"
-                "消えるので触りません limiter を false にして呼び直すか、設定パネルで直してください"
+                fill_later(
+                    "{id} のリミッターは上限をキーフレームで動かしています "
+                    "置き換えると動きが消えるので触りません limiter を false "
+                    "にして呼び直すか、設定パネルで直してください",
+                    id=clip.id,
+                )
             )
         if found is not clip.effects[-1]:
             # 読み込んだファイルでは、無効のリミッターが音量の欄やほかの音のエフェクトより前に
@@ -427,7 +432,7 @@ def picture_clip(project: Project, clip_id: object, *, editing: bool = True) -> 
     """
     located = project.timeline.locate_clip(ClipId(str(clip_id)))
     if located is None:
-        raise ToolError(f"クリップが見つかりません: {clip_id}")
+        raise ToolError(fill_later("クリップが見つかりません: {clip_id}", clip_id=clip_id))
     _check_picture(project, *located, str(clip_id), editing=editing)
     return located
 
@@ -436,13 +441,21 @@ def _check_picture(project: Project, track: Track, clip: Clip, name: str, *, edi
     media = project.find_media(clip.media_id) if clip.media_id is not None else None
     if media is None or not project.draws_picture(track, clip) or not media.has_video:
         raise ToolError(
-            f"{name} は素材の絵を描くクリップではありません（テキスト・図形・置いたシーン・"
-            "音だけのクリップは色を測れない） 動画か画像のクリップを指してください"
+            fill_later(
+                "{name} は素材の絵を描くクリップではありません（テキスト・図形・置いたシ"
+                "ーン・音だけのクリップは色を測れない） "
+                "動画か画像のクリップを指してください",
+                name=name,
+            )
         )
     if editing and track.locked:
         raise ToolError(
-            f"{name} のトラック {track.name} はロックされています"
-            " 変えるなら set_track_state でロックを解いてから"
+            fill_later(
+                "{name} のトラック {name2} はロックされています 変えるなら "
+                "set_track_state でロックを解いてから",
+                name=name,
+                name2=track.name,
+            )
         )
 
 
@@ -451,12 +464,14 @@ def plan_color_fix(
 ) -> ColorFix:
     """クリップの絵を測り、拡張色調補正を積む（もうあれば置き換える）命令を作る"""
     if not request.exposure and not request.white_balance:
-        raise ToolError("exposure と white_balance の両方を false にすると何も直しません")
+        raise ToolError(tr_later("exposure と white_balance の両方を false にすると何も直しません"))
     model: Clip | None = None
     if request.match is not None:
         _, model = picture_clip(project, request.match, editing=False)
         if any(clip.id == model.id for clip in targets):
-            raise ToolError("合わせる相手（match_clip_id）を直すクリップに入れないでください")
+            raise ToolError(
+                tr_later("合わせる相手（match_clip_id）を直すクリップに入れないでください")
+            )
     _require_strips(source, project, [*targets, *([model] if model is not None else [])])
     reference: Any = None
     if model is not None:
@@ -522,8 +537,11 @@ def _require_strips(source: FixSource, project: Project, clips: list[Clip]) -> N
         source.analyze(media)
     names = "、".join(media.name for media in waiting.values())
     raise ToolError(
-        f"{names} のサムネイルがまだできていません（取り込みの後に裏で作る） 何も変えていません"
-        " 少し待ってからもう 1 度呼んでください"
+        fill_later(
+            "{names} のサムネイルがまだできていません（取り込みの後に裏で作る） "
+            "何も変えていません 少し待ってからもう 1 度呼んでください",
+            names=names,
+        )
     )
 
 
@@ -537,15 +555,18 @@ def _clip_tiles(source: FixSource, project: Project, clip: Clip) -> list[tuple[i
     """
     media = project.find_media(clip.media_id) if clip.media_id is not None else None
     if media is None:
-        raise ToolError(f"{clip.id} の素材が見つかりません")
+        raise ToolError(fill_later("{id} の素材が見つかりません", id=clip.id))
     # 映すのはクリップの映像の流れ（映像と混合のトラックのどちらも stream_index が絵の流れ）
     # 1 本目で測ると、2 本目を映すクリップの色を別のカメラの絵で決めてしまう
     strip = source.filmstrip(media, clip.stream_index)
     if strip is None or strip.count == 0:
         source.analyze(media)
         raise ToolError(
-            f"{media.name} のサムネイルがまだできていません（取り込みの後に裏で作る）"
-            " 少し待ってからもう 1 度呼んでください"
+            fill_later(
+                "{name} のサムネイルがまだできていません（取り込みの後に裏で作る） "
+                "少し待ってからもう 1 度呼んでください",
+                name=media.name,
+            )
         )
     picks = COLOR_SAMPLE_TILES
     frames: dict[int, int] = {}
@@ -600,7 +621,7 @@ def _clip_pixels(source: FixSource, project: Project, clip: Clip, *, graded_head
         parts = [part for part in parts if len(part)]
         pixels = thinned(np.concatenate(parts)) if parts else np.zeros((0, 3))
     if len(pixels) == 0:
-        raise ToolError(f"{clip.id} の絵がすべて透けていて色を測れません")
+        raise ToolError(fill_later("{id} の絵がすべて透けていて色を測れません", id=clip.id))
     return pixels
 
 
@@ -633,8 +654,13 @@ def _grade_commands(clip: Clip, params: dict[str, float]) -> tuple[list[Command]
     ]
     if moving:
         raise ToolError(
-            f"{clip.id} の頭の拡張色調補正は {', '.join(moving)} をキーフレームで動かしています"
-            " 置き換えると動きが消えるので触りません 外すか、別のクリップで試してください"
+            fill_later(
+                "{id} の頭の拡張色調補正は {names} をキーフレームで動かしています "
+                "置き換えると動きが消えるので触りません "
+                "外すか、別のクリップで試してください",
+                id=clip.id,
+                names=", ".join(moving),
+            )
         )
     commands: list[Command] = [
         SetParam(
@@ -679,8 +705,11 @@ def plan_noise_fix(
     if waiting:
         names = "、".join(dict.fromkeys(media.name for media in waiting))
         raise ToolError(
-            f"{names} の波形解析がまだ終わっていません 何も変えていません"
-            " 少し待ってから呼んでください"
+            fill_later(
+                "{names} の波形解析がまだ終わっていません 何も変えていません "
+                "少し待ってから呼んでください",
+                names=names,
+            )
         )
     rows: list[dict[str, Any]] = []
     skipped: list[dict[str, str]] = []
@@ -743,8 +772,12 @@ def _denoise_commands(
     if moving:
         # 拡張色調補正と同じく、人が付けた動きを 1 つの値で黙って消さない（#387 の Codex の指摘）
         raise ToolError(
-            f"{clip.id} のノイズ除去は {', '.join(moving)} をキーフレームで動かしています"
-            " 置き換えると動きが消えるので触りません 設定パネルで直してください"
+            fill_later(
+                "{id} のノイズ除去は {names} をキーフレームで動かしています "
+                "置き換えると動きが消えるので触りません 設定パネルで直してください",
+                id=clip.id,
+                names=", ".join(moving),
+            )
         )
     commands: list[Command] = [
         SetParam(ParamPath.of_effect(clip.id, found.id, name), AnimatedValue(static=value))

@@ -75,6 +75,12 @@ __all__ = [
 MAX_RETIMED_ROWS = 20
 
 
+#: 誤植の組の形 断りの文に埋める 波括弧を訳す文に直に書くと、書式の埋め込みと読まれて訳せない
+_PAIR_SHAPE = fill_later(
+    '{{"from": {label}, "to": {more}}}', label=tr_later("誤"), more=tr_later("正")
+)
+
+
 def _audio() -> dict[str, Any]:
     """音声の番号の引数 字幕は音声ごとに別なので、どの操作も同じ説明で受ける
 
@@ -112,20 +118,28 @@ def _replace_subtitle_text(host: EditorHost, arguments: dict[str, Any]) -> objec
     """
     pairs_raw = arguments.get("pairs") or []
     if not isinstance(pairs_raw, list) or not pairs_raw:
-        raise ToolError('pairs に [{"from": 誤, "to": 正}, …] を渡してください')
+        raise ToolError(fill_later("pairs に [{pair}, …] を渡してください", pair=_PAIR_SHAPE))
     pairs: list[tuple[str, str]] = []
     for index, entry in enumerate(pairs_raw):
         if not isinstance(entry, dict) or not isinstance(entry.get("from"), str):
-            raise ToolError('pairs の各組は {"from": 誤, "to": 正} です（from は文字で渡します）')
+            raise ToolError(
+                fill_later("pairs の各組は {pair} です（from は文字で渡します）", pair=_PAIR_SHAPE)
+            )
         if not entry["from"]:
-            raise ToolError('pairs の各組は {"from": 誤, "to": 正} です（from は空にできません）')
+            raise ToolError(
+                fill_later("pairs の各組は {pair} です（from は空にできません）", pair=_PAIR_SHAPE)
+            )
         replacement = entry.get("to", "")
         if not isinstance(replacement, str):
             # null を空の文字と読むと、誤植の言葉を字幕から黙って消す 消したいときは
             # to を省くか空の文字を渡してもらう
             raise ToolError(
-                f"pairs の {index + 1} 組目の to は文字で渡してください"
-                f"（{type(replacement).__name__} が来ました 消すなら空の文字）"
+                fill_later(
+                    "pairs の {value} 組目の to は文字で渡してください（{type_name} "
+                    "が来ました 消すなら空の文字）",
+                    value=index + 1,
+                    type_name=type(replacement).__name__,
+                )
             )
         pairs.append((entry["from"], replacement))
 
@@ -224,7 +238,7 @@ def _clean_subtitles(host: EditorHost, arguments: dict[str, Any]) -> object:
     stream = audio_stream(media, arguments)
     transcript = media.transcript_for(stream)
     if transcript is None:
-        raise ToolError(f"{media.name} にはまだ字幕がありません")
+        raise ToolError(fill_later("{name} にはまだ字幕がありません", name=media.name))
 
     options = CleanupOptions(
         # 整数で確かめる int() で読むと、配列・辞書・null が素の TypeError で漏れ、2.7 は
@@ -258,9 +272,16 @@ def segment_target(
     transcript = media.transcript_for(stream)
     segment_id = str(arguments.get("segment_id") or "")
     if transcript is None:
-        raise ToolError("この素材のこの音声には字幕がありません（get_subtitles で確かめる）")
+        raise ToolError(
+            tr_later("この素材のこの音声には字幕がありません（get_subtitles で確かめる）")
+        )
     if not any(str(segment.id) == segment_id for segment in transcript.segments):
-        raise ToolError(f"字幕が見つかりません: {segment_id}（get_subtitles で ID が分かる）")
+        raise ToolError(
+            fill_later(
+                "字幕が見つかりません: {segment_id}（get_subtitles で ID が分かる）",
+                segment_id=segment_id,
+            )
+        )
     return media, SegmentId(segment_id), stream
 
 
@@ -279,12 +300,14 @@ def _split_subtitle(host: EditorHost, arguments: dict[str, Any]) -> object:
         try:
             at = Fraction(str(float(arguments["at_seconds"])))
         except (TypeError, ValueError, OverflowError) as exc:
-            raise ToolError("at_seconds は素材の中の秒の数です") from exc
+            raise ToolError(tr_later("at_seconds は素材の中の秒の数です")) from exc
     else:
         found = source_seconds_at(project_of(host), media, stream, host.playhead)
         if found is None:
             raise ToolError(
-                "再生ヘッドがこの素材のこの音声の上にありません（at_seconds で素材の秒を渡す）"
+                tr_later(
+                    "再生ヘッドがこの素材のこの音声の上にありません（at_seconds で素材の秒を渡す）"
+                )
             )
         at = found
     before = {s.id for s in transcript_of(host, media.id, stream)}
@@ -293,7 +316,9 @@ def _split_subtitle(host: EditorHost, arguments: dict[str, Any]) -> object:
             [SplitSegment(media.id, segment_id, at, stream=stream)], tr_later("字幕を分割")
         )
     except ToolError as exc:
-        raise ToolError(f"{exc}（source_start_seconds と長さの内側の秒を渡す）") from exc
+        raise ToolError(
+            fill_later("{exc}（source_start_seconds と長さの内側の秒を渡す）", exc=exc)
+        ) from exc
     added = [str(s.id) for s in transcript_of(host, media.id, stream) if s.id not in before]
     return {"segment_ids": [str(segment_id), *added], "at_seconds": round(float(at), 3)}
 
@@ -333,7 +358,9 @@ def _retime_subtitles(host: EditorHost, arguments: dict[str, Any]) -> object:
     stream = audio_stream(media, arguments)
     transcript = media.transcript_for(stream)
     if transcript is None or not transcript.segments:
-        raise ToolError("この素材のこの音声には字幕がありません（get_subtitles で確かめる）")
+        raise ToolError(
+            tr_later("この素材のこの音声には字幕がありません（get_subtitles で確かめる）")
+        )
     timing = SubtitleTiming(
         fit_to_voice=flag_argument(arguments, "fit_voice", True),
         start_offset_ms=whole_within(arguments, "start_offset_ms", 0, OFFSET_MS_RANGE),
@@ -343,7 +370,7 @@ def _retime_subtitles(host: EditorHost, arguments: dict[str, Any]) -> object:
     raw = arguments.get("segment_ids")
     if raw is not None and not isinstance(raw, list):
         raise ToolError(
-            "segment_ids は字幕の ID（get_subtitles の segment_id）の配列で渡してください"
+            tr_later("segment_ids は字幕の ID（get_subtitles の segment_id）の配列で渡してください")
         )
     # 空の配列は「選んだ行が無い」 全部の行と読むと、頼まれていない行まで動く
     only = {SegmentId(s) for s in string_items(raw, "segment_ids")} if raw is not None else None
@@ -352,13 +379,18 @@ def _retime_subtitles(host: EditorHost, arguments: dict[str, Any]) -> object:
         missing = sorted(str(s) for s in only - known)
         if missing:
             raise ToolError(
-                f"字幕が見つかりません: {', '.join(missing)}（get_subtitles で ID が分かる）"
+                fill_later(
+                    "字幕が見つかりません: {names}（get_subtitles で ID が分かる）",
+                    names=", ".join(missing),
+                )
             )
     loudness = None
     if timing.fit_to_voice:
         waveform = host.waveform(media, stream)
         if waveform is None:
-            raise ToolError("この音声の波形の解析がまだ終わっていません 少し待ってください")
+            raise ToolError(
+                tr_later("この音声の波形の解析がまだ終わっていません 少し待ってください")
+            )
         loudness = loudness_of_waveform(waveform)
     command = retime_command(media.id, transcript, timing, loudness, stream=stream, only=only)
     if command is None:

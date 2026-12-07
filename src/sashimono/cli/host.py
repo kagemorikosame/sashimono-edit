@@ -22,7 +22,7 @@ from typing import NoReturn
 
 import av
 
-from sashimono.ai.host import CompatReport, ToolError, ViewState
+from sashimono.ai.host import CompatReport, ToolError, ViewState, reason_of
 from sashimono.ai.sheet import SheetLayout
 from sashimono.ai.sound_graph import SoundGraph
 from sashimono.compat.aviutl.catalog import ScriptEntry
@@ -33,6 +33,7 @@ from sashimono.core.clipboard import ClipboardContent
 from sashimono.core.commands import Author, Command, Document, InScene
 from sashimono.core.direction_recipes import DirectionTaste
 from sashimono.core.emphasis import EmphasisStyle
+from sashimono.core.i18n import fill_later, tr_later
 from sashimono.core.io.atomic import Expected
 from sashimono.core.material_library import MaterialLibrary
 from sashimono.core.mixing import DuckShape
@@ -66,7 +67,7 @@ from sashimono.ui.workspace import Preferences
 __all__ = ["HEADLESS_REFUSAL", "HeadlessHost", "blank_project"]
 
 #: 画面が要る窓口を呼ばれたときの断りの文の頭 試験と受け口はこの頭で見分ける
-HEADLESS_REFUSAL = "CLI では使えません（画面が要ります）"
+HEADLESS_REFUSAL = tr_later("CLI では使えません（画面が要ります）")
 
 
 def blank_project(preferences: Preferences) -> Project:
@@ -80,7 +81,7 @@ def blank_project(preferences: Preferences) -> Project:
 
 
 def _headless(what: str) -> NoReturn:
-    raise ToolError(f"{HEADLESS_REFUSAL}: {what}")
+    raise ToolError(fill_later("{label}: {name}", label=HEADLESS_REFUSAL, name=what))
 
 
 class HeadlessHost:
@@ -158,7 +159,7 @@ class HeadlessHost:
                         command = InScene(self._scene, command)
                     self._document.execute(command)
         except (ValueError, KeyError) as exc:
-            raise ToolError(str(exc)) from exc
+            raise ToolError(reason_of(exc)) from exc
 
     def undo(self) -> None:
         self._document.undo()
@@ -231,7 +232,7 @@ class HeadlessHost:
         try:
             return probe_media(path)
         except ProbeError as exc:
-            raise ToolError(str(exc)) from exc
+            raise ToolError(reason_of(exc)) from exc
 
     def analyze(self, media: MediaItem) -> None:
         """裏の解析は立てない 要る物は :meth:`waveform` が呼ばれたときにその場で読む"""
@@ -248,9 +249,9 @@ class HeadlessHost:
         if held is not None:
             return held
         if not media.has_audio:
-            raise ToolError(f"{media.name} には音がありません")
+            raise ToolError(fill_later("{name} には音がありません", name=media.name))
         if not Path(media.path).is_file():
-            raise ToolError(f"素材のファイルが見つかりません: {media.path}")
+            raise ToolError(fill_later("素材のファイルが見つかりません: {path}", path=media.path))
         settings = self._document.project.settings
         key = waveform_key(media.path, settings.sample_rate, settings.channels, stream=key_stream)
         waveform = load_waveform(self._cache, key)
@@ -266,9 +267,11 @@ class HeadlessHost:
                 # 開けない（ProbeError 取り込んだ後に壊れた・差し替わった）と、途中から読めない
                 # （WaveformDecodeError 読めない所を無音として切らない）も断りで返す
                 # 拾わないと終了コード 1（不具合）で落ち、壊れた波形は控えにも残る
-                raise ToolError(f"{media.name} の音を読めません: {exc}") from exc
+                raise ToolError(
+                    fill_later("{name} の音を読めません: {exc}", name=media.name, exc=exc)
+                ) from exc
             if waveform is None:
-                raise ToolError(f"{media.name} の音を読めません")
+                raise ToolError(fill_later("{name} の音を読めません", name=media.name))
             # 控えは無くても結果は同じ 控えが書けないだけで編集を止めない
             with contextlib.suppress(OSError):
                 save_waveform(self._cache, key, waveform)

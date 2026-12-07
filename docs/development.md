@@ -300,6 +300,10 @@ def build(self) -> None:
   日本語でも訳さない（`ui/inspector/panel.py` の `_translated` と `create_editor(translate=)`）
   Qt の Signal で名前を渡すときは `Signal(list, object)` にする `str` で宣言すると文字だけに写されて形が落ちる
   例外の理由は `tr_error(exc)` で出す（`str(exc)` も形を落とす）
+  AI の道具の断り（`raise ToolError(...)`）も同じく印を付けて日本語のまま投げる AI へは日本語で返し、
+  人の画面に出す所でだけ訳す 包み直すときは `ToolError(reason_of(exc))` にする（`str(exc)` は形を落とす）
+  AI の窓へは Claude Code から文字だけで届くので、`contract.run` が断りの形を控え、
+  窓が `shown_failure` で照らして訳す（#583） 波括弧を文に直に書かない（埋め込みと読まれて訳せない）
   文字から形を逆に照らすのは、別のプロセスから文字だけで届く文（書き出しの失敗など）だけ
   モジュールの頭で `fill_later("…")`（値を渡さない形）で形を覚えさせ、投げる所で `.format` で埋める
   付け足しの文字（「（詰める）」など）を後ろに足して作らない 足した側が訳されずに残るので、

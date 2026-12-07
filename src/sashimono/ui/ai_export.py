@@ -27,8 +27,9 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QThread, Signal
 
-from sashimono.ai.host import EXPORT_RUNNING, ToolError
+from sashimono.ai.host import EXPORT_RUNNING, ToolError, reason_of
 from sashimono.ai.safety import pinned
+from sashimono.core.i18n import fill_later, tr_later
 from sashimono.core.io.atomic import Expected, copy_atomic
 from sashimono.core.model import Project
 from sashimono.core.userdirs import cache_root
@@ -61,7 +62,8 @@ class _Worker(QObject):
     progressed = Signal(float)
     placing = Signal()
     finished = Signal(str)
-    failed = Signal(str)
+    #: 失敗の理由 印の付いた形（Filled）を運ぶので object で渡す str だと文字だけに写される
+    failed = Signal(object)
     cancelled = Signal()
 
     def __init__(
@@ -114,7 +116,7 @@ class _Worker(QObject):
             # 自分で新しく作ってから書き出しに渡す 名前が先にあれば、その中身へは書かない
             scratch.open("xb").close()
         except OSError as exc:
-            self.failed.emit(f"書き出しの仮のファイルを作れませんでした: {exc}")
+            self.failed.emit(fill_later("書き出しの仮のファイルを作れませんでした: {exc}", exc=exc))
             return
         try:
             self._export(scratch)
@@ -183,10 +185,10 @@ class _Worker(QObject):
             if self._cancel.is_set():
                 self.cancelled.emit()
             else:
-                self.failed.emit(str(exc))
+                self.failed.emit(reason_of(exc))
             return
         except Exception as exc:
-            self.failed.emit(f"書き出しに失敗しました: {exc}")
+            self.failed.emit(fill_later("書き出しに失敗しました: {exc}", exc=exc))
             return
         if not self._begin_placing():
             self.cancelled.emit()
@@ -195,7 +197,11 @@ class _Worker(QObject):
         try:
             placed = self._place(scratch)
         except (ToolError, OSError) as exc:
-            self.failed.emit(f"書き出し先へ置けませんでした（書き出し先は前のままです）: {exc}")
+            self.failed.emit(
+                fill_later(
+                    "書き出し先へ置けませんでした（書き出し先は前のままです）: {exc}", exc=exc
+                )
+            )
             return
         note = ""
         if self._expect is not None and self._expect.kept:
@@ -210,7 +216,13 @@ class _Worker(QObject):
         expected = self._settings.path
         with pinned(self._check) as path:
             if os.path.normcase(str(path)) != os.path.normcase(str(expected)):
-                raise ToolError(f"書き出し先が確かめた時と変わりました: {expected} → {path}")
+                raise ToolError(
+                    fill_later(
+                        "書き出し先が確かめた時と変わりました: {expected} → {path}",
+                        expected=expected,
+                        path=path,
+                    )
+                )
             # 許したときの書き出し先のままかを、名前を付ける所で照らす 描く数分の間に名前が
             # 現れたり中身が変わったりしていれば、置かずに断る（前のファイルは残る）
             written = copy_atomic(scratch, path, durable=True, expect=self._expect)
@@ -218,7 +230,9 @@ class _Worker(QObject):
             # 差し替えられている 書いたと伝えると、AI も人も別の物を完成品だと思う
             now = path.stat(follow_symlinks=False)
             if (now.st_dev, now.st_ino) != (written.st_dev, written.st_ino):
-                raise ToolError(f"置いた後に書き出し先が別の物に変わっていました: {path}")
+                raise ToolError(
+                    fill_later("置いた後に書き出し先が別の物に変わっていました: {path}", path=path)
+                )
         return path
 
 
@@ -269,7 +283,7 @@ class AssistantExport(QObject):
         （本人の設定 ``export_process`` #453）
         """
         if self.running:
-            raise ToolError("書き出しがもう走っています")
+            raise ToolError(tr_later("書き出しがもう走っています"))
         self._state = "rendering"
         self._idle.clear()
         self._progress = 0.0
@@ -302,7 +316,7 @@ class AssistantExport(QObject):
             return False
         if not self._worker.cancel():
             return False
-        self._message = "止めています"
+        self._message = tr_later("止めています")
         self.changed.emit()
         return True
 
@@ -349,7 +363,7 @@ class AssistantExport(QObject):
     def _on_placing(self) -> None:
         self._state = "placing"
         self._progress = 1.0
-        self._message = "書き出し先へ置いています"
+        self._message = tr_later("書き出し先へ置いています")
         self.changed.emit()
 
     def _on_finished(self, path: str) -> None:
@@ -359,7 +373,7 @@ class AssistantExport(QObject):
         self._finish("failed", message)
 
     def _on_cancelled(self) -> None:
-        self._finish("cancelled", "書き出しを止めました 書き出し先は前のままです")
+        self._finish("cancelled", tr_later("書き出しを止めました 書き出し先は前のままです"))
 
     def _finish(self, state: str, message: str) -> None:
         self._state = state

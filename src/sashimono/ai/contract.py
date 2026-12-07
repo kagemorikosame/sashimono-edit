@@ -36,9 +36,10 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Protocol
 
-from sashimono.ai.host import EditorHost, ToolError
+from sashimono.ai.host import EditorHost, ToolError, reason_of, remember_failure
 from sashimono.ai.outbound import ASKED, Outbound, Preview, PreviewSource
 from sashimono.ai.safety import Consent, Safety
+from sashimono.core.i18n import fill_later
 
 __all__ = [
     "ArgumentError",
@@ -361,21 +362,41 @@ def check_arguments(operation: Operation, arguments: object) -> dict[str, Any]:
     """
     if not isinstance(arguments, dict):
         raise ArgumentError(
-            f"{operation.name}: 引数は名前と値の組（JSON の object）で渡してください"
-            f"（{_json_type(arguments)} が来ました）"
+            fill_later(
+                "{name}: 引数は名前と値の組（JSON の object）で渡してください（{kind} が来ました）",
+                name=operation.name,
+                kind=_json_type(arguments),
+            )
         )
     schema = operation.schema
     properties = schema.get("properties", {})
     missing = [key for key in schema.get("required", ()) if key not in arguments]
     if missing:
-        raise ArgumentError(f"{operation.name}: 足りない引数があります: {', '.join(missing)}")
+        raise ArgumentError(
+            fill_later(
+                "{name}: 足りない引数があります: {names}",
+                name=operation.name,
+                names=", ".join(missing),
+            )
+        )
     if schema.get("additionalProperties") is False:
         unknown = sorted(str(key) for key in arguments if key not in properties)
         if unknown:
-            known = ", ".join(properties) or "なし"
+            if not properties:
+                raise ArgumentError(
+                    fill_later(
+                        "{name}: 知らない引数があります: {names}（使える引数: なし）",
+                        name=operation.name,
+                        names=", ".join(unknown),
+                    )
+                )
             raise ArgumentError(
-                f"{operation.name}: 知らない引数があります: {', '.join(unknown)}"
-                f"（使える引数: {known}）"
+                fill_later(
+                    "{name}: 知らない引数があります: {names}（使える引数: {known}）",
+                    name=operation.name,
+                    names=", ".join(unknown),
+                    known=", ".join(properties),
+                )
             )
     return dict(arguments)
 
@@ -444,12 +465,16 @@ def run(operation: Operation, arguments: object, invoke: Invoke) -> Reply:
     try:
         checked = check_arguments(operation, arguments)
     except ArgumentError as exc:
+        remember_failure(reason_of(exc))
         return Reply(Status.INVALID, message=str(exc))
     try:
         value = invoke(operation, checked)
     except ToolError as exc:
+        # AI の窓が人に出すときに訳せるよう、印の付いた形を控える（#583）
+        remember_failure(reason_of(exc))
         return Reply(Status.REFUSED, message=str(exc))
     except (ValueError, KeyError) as exc:
+        remember_failure(reason_of(exc))
         return Reply(Status.REFUSED, message=str(exc))
     return Reply(Status.OK, value=value)
 

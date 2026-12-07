@@ -50,7 +50,7 @@ from sashimono.ai.contract import (
     Status,
     read_only,
 )
-from sashimono.ai.host import EditorHost, ToolError
+from sashimono.ai.host import EditorHost, ToolError, reason_of
 from sashimono.ai.operations import QUIET_READS, REGISTRY, Pending
 from sashimono.ai.remote_clients import ClientBook, Refusal, clean_name
 from sashimono.ai.send_log import SendLog
@@ -574,7 +574,11 @@ def checked_place(host: EditorHost, raw: str) -> Path:
     path = Path(text)
     if not path.is_absolute():
         raise ToolError(
-            f"外の AI からは、ファイルの場所をドライブから書いた絶対の場所で渡してください: {text}"
+            fill_later(
+                "外の AI からは、ファイルの場所をドライブから書いた絶対の場所で渡してくだ"
+                "さい: {text}",
+                text=text,
+            )
         )
     try:
         resolved = path.resolve()
@@ -708,8 +712,11 @@ def _check_inner_places(host: EditorHost, operation: Operation, arguments: dict[
             checked_place(host, place)
         except ToolError:
             raise ToolError(
-                "オブジェクトのファイルが、作品のフォルダとエクスプローラーに登録したフォルダの外の"
-                f"素材を指しているので、読み込みません: {written}"
+                fill_later(
+                    "オブジェクトのファイルが、作品のフォルダとエクスプローラーに登録した"
+                    "フォルダの外の素材を指しているので、読み込みません: {written}",
+                    written=written,
+                )
             ) from None
 
 
@@ -774,20 +781,20 @@ class _Call:
 
 _STATE: ContextVar[_Call | None] = ContextVar("external_call", default=None)
 
-GONE_REFUSAL = "外の AI との接続が切れたので、編集していません"
-REOPENED_REFUSAL = (
+GONE_REFUSAL = tr_later("外の AI との接続が切れたので、編集していません")
+REOPENED_REFUSAL = tr_later(
     "待つ間に別の作品が開かれた（か新しい作品を作った）ので、編集していません"
     " 今の作品を読み直してから頼み直してください"
 )
-CHANGED_REFUSAL = (
+CHANGED_REFUSAL = tr_later(
     "待つ間に作品が変わった（別の編集か取り消しが入った）ので、編集していません"
     " 今の作品を読み直してから頼み直してください"
 )
-SCENE_CHANGED_REFUSAL = (
+SCENE_CHANGED_REFUSAL = tr_later(
     "待つ間に開いているシーンが切り替わったので、編集していません"
     " 今開いているシーンを読み直してから頼み直してください"
 )
-INSIDE_STARTED_REFUSAL = (
+INSIDE_STARTED_REFUSAL = tr_later(
     "アプリの中で別の編集（アプリの中の AI アシスタントの指示か、本人の操作）の途中だったので、"
     "編集していません 終わってから頼み直してください"
 )
@@ -859,12 +866,16 @@ class ExternalBridge(EditorBridge):
             if state.caller.gone.is_set():
                 raise ToolError(GONE_REFUSAL)
             if self._cancel.is_set():
-                raise ToolError("中断されました")
+                raise ToolError(tr_later("中断されました"))
             remaining = state.deadline - time.monotonic()
             if remaining <= 0:
                 raise ToolError(
-                    f"アプリの中の AI アシスタントが作業中です {_seconds(state.seconds)}待っても"
-                    "終わらなかったので、編集していません 終わってから頼み直してください"
+                    fill_later(
+                        "アプリの中の AI アシスタントが作業中です "
+                        "{seconds}待っても終わらなかったので、編集していません "
+                        "終わってから頼み直してください",
+                        seconds=_seconds(state.seconds),
+                    )
                 )
             if self.order.wait_idle(min(WAIT_SLICE, remaining)) and (
                 time.monotonic() < state.deadline
@@ -924,7 +935,7 @@ class ExternalBridge(EditorBridge):
         if self._wait_for(approval):
             return True
         reason = approval.reason or "ユーザーが許可しませんでした"
-        raise ToolError(f"{reason} 作品は変えていません")
+        raise ToolError(fill_later("{reason} 作品は変えていません", reason=reason))
 
     def _execute(
         self,
@@ -984,11 +995,15 @@ class ExternalBridge(EditorBridge):
                 except _OutsidePlace as exc:
                     # 開く前に止めた 段ごと戻して断る（素材を 1 つ落として続けると、外の AI は
                     # 範囲の外の場所を何度でも試せる）
-                    raise ToolError(str(exc)) from None
+                    raise ToolError(reason_of(exc)) from None
                 if isinstance(result, Continue | Pending):
                     # 続きを待つ道具は 1 つの段に包めない 出す物から外してあるので、ここへ
                     # 来たら作りの誤り 段ごと戻して断る
-                    raise ToolError(f"{operation.name} は続きを待つ道具なので、外からは使えません")
+                    raise ToolError(
+                        fill_later(
+                            "{name} は続きを待つ道具なので、外からは使えません", name=operation.name
+                        )
+                    )
                 if operation.name not in SHELF_EDITS:
                     for place in sorted(_references(document.project) - before):
                         reason = outside_reason(host, place)

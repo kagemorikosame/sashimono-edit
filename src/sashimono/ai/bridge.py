@@ -30,12 +30,13 @@ from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import partial
+from pathlib import Path
 from typing import Any
 
 from sashimono.ai.budget import LimitAction, Overrun, UsageMeter
 from sashimono.ai.contract import Continue, FirstAsk, ImageResult, Operation, QuestionSpec
 from sashimono.ai.fixes import PASSES_AFTER_LIMIT, refuse_after_limit
-from sashimono.ai.host import EditorHost, ToolError
+from sashimono.ai.host import EditorHost, ToolError, reason_of
 from sashimono.ai.operations import Pending, find_operation
 from sashimono.ai.outbound import (
     ASKED,
@@ -58,6 +59,7 @@ from sashimono.ai.plan import WorkPlan, plan_for
 from sashimono.ai.safety import Consent
 from sashimono.ai.send_log import SendLog
 from sashimono.core.commands.history import REPLACED_REFUSAL
+from sashimono.core.i18n import Filled, fill_later, tr_later
 
 __all__ = ["Approval", "BudgetRequest", "EditorBridge", "Question"]
 
@@ -458,14 +460,16 @@ class EditorBridge:
             # 下見で見せた物と別の物（間に変わった字幕・描き直した絵）を送りうる
             # 答えた後に中断が来ていたら返さない 止めた人の所へ結果が届き、送った記録にも載る
             if self._cancel.is_set():
-                raise ToolError("中断されました")
+                raise ToolError(tr_later("中断されました"))
             return held.release(self.usage)
         if operation.asks:
             # 質問は編集を変えないので許可は挟まない 「変更を自動で承認」でも聞く
             # （承認は操作の許可で、質問はどの操作をするかを決める物 別物として扱う）
             spec = operation(self._host, arguments)
             if not isinstance(spec, QuestionSpec):
-                raise ToolError(f"{operation.name} が質問の形を返しませんでした")
+                raise ToolError(
+                    fill_later("{name} が質問の形を返しませんでした", name=operation.name)
+                )
             return self.ask(spec)
         if operation.irreversible:
             return self._run_irreversible(operation, arguments)
@@ -474,7 +478,9 @@ class EditorBridge:
             first = operation.asks_first
             asked = self.call(partial(first, self._host, arguments))
             if not isinstance(asked, FirstAsk):
-                raise ToolError(f"{operation.name} が問いの形を返しませんでした")
+                raise ToolError(
+                    fill_later("{name} が問いの形を返しませんでした", name=operation.name)
+                )
             self._agree_first(operation.name, asked.spec)
 
             def pinned() -> object:
@@ -483,14 +489,16 @@ class EditorBridge:
                 again = first(self._host, asked.arguments)
                 if again.basis != asked.basis:
                     raise ToolError(
-                        "答える間に対象のグループが変わったので、動かしていません"
-                        " もう 1 度確かめてから呼び直してください"
+                        tr_later(
+                            "答える間に対象のグループが変わったので、動かしていません"
+                            " もう 1 度確かめてから呼び直してください"
+                        )
                     )
                 return operation.start(self._host, asked.arguments)
 
             return self._execute(operation, asked.arguments, body=pinned)
         if operation.writes and not self._approved(operation, arguments):
-            raise ToolError("ユーザーがこの操作を許可しませんでした")
+            raise ToolError(tr_later("ユーザーがこの操作を許可しませんでした"))
         return self._execute(operation, arguments)
 
     def _execute(
@@ -542,9 +550,11 @@ class EditorBridge:
             return
         if self.call(lambda: refuse_after_limit(self._host.document)):
             raise ToolError(
-                "この指示では、検査の後に直す回数の上限（本人の設定）に達しました これ以上は"
-                "編集しません 直した所と、残った問題（何が・どこに・なぜ直せなかったか）を"
-                "ユーザーに伝えて終えてください 続けるかはユーザーが次の指示で決めます"
+                tr_later(
+                    "この指示では、検査の後に直す回数の上限（本人の設定）に達しました これ以上は"
+                    "編集しません 直した所と、残った問題（何が・どこに・なぜ直せなかったか）を"
+                    "ユーザーに伝えて終えてください 続けるかはユーザーが次の指示で決めます"
+                )
             )
 
     def _refuse_after_reopen(self, operation: Operation) -> None:
@@ -555,7 +565,9 @@ class EditorBridge:
         置く所で断られると、開き直した作品のフォルダに誰も置かない WAV が残る 窓を出す前に断る
         """
         if self.call(lambda: self._host.document.replaced_in_checkpoint):
-            raise ToolError(f"{operation.name}: {REPLACED_REFUSAL}")
+            raise ToolError(
+                fill_later("{name}: {label}", name=operation.name, label=REPLACED_REFUSAL)
+            )
 
     def _wait(self, pending: Pending) -> None:
         """用意できるか、上限の秒が過ぎるか、中断されるまで待つ
@@ -582,10 +594,14 @@ class EditorBridge:
         describe = operation.consent
         if describe is None:
             # Operation の作りで弾いてある ここへ来たら、確かめずに走らせるより止める
-            raise ToolError(f"{operation.name} は何をするかを示せないので実行しません")
+            raise ToolError(
+                fill_later("{name} は何をするかを示せないので実行しません", name=operation.name)
+            )
         consent = self.call(lambda: describe(self._host, arguments))
         if not isinstance(consent, Consent):
-            raise ToolError(f"{operation.name} が確かめの中身を返しませんでした")
+            raise ToolError(
+                fill_later("{name} が確かめの中身を返しませんでした", name=operation.name)
+            )
         approval = Approval(
             tool=operation.name,
             summary=f"{consent.text()}\n{describe_call(operation, arguments)}",
@@ -594,7 +610,9 @@ class EditorBridge:
         )
         if not self._wait_for(approval):
             raise ToolError(
-                "ユーザーがこの操作を許可しませんでした（取り消せない操作は毎回確かめます）"
+                tr_later(
+                    "ユーザーがこの操作を許可しませんでした（取り消せない操作は毎回確かめます）"
+                )
             )
 
         def run_where_approved() -> object:
@@ -609,18 +627,27 @@ class EditorBridge:
             again = describe(self._host, arguments)
             if again != consent:
                 if isinstance(again, Consent) and again.target != consent.target:
-                    what = (
-                        f"書き込み先が変わりました（許した場所: {consent.target} "
-                        f"今の場所: {again.target}）"
+                    what = fill_later(
+                        "書き込み先が変わりました（許した場所: {before} 今の場所: {after}）",
+                        before=consent.target,
+                        after=again.target,
                     )
                 elif isinstance(again, Consent):
                     # この文は AI へ返る 箱にだけ出す本人の文（Consent.private ナレーションの
                     # 台本 #335）は載せない 載せると、字幕と文字を送らない人の文まで送る
-                    what = f"中身が変わりました（許した時: {consent.detail} 今: {again.detail}）"
+                    what = fill_later(
+                        "中身が変わりました（許した時: {before} 今: {after}）",
+                        before=consent.detail,
+                        after=again.detail,
+                    )
                 else:
-                    what = "中身が変わりました"
+                    what = tr_later("中身が変わりました")
                 raise ToolError(
-                    f"確かめた後に{what} 何も書いていません 今の中身でもう 1 度頼み直してください"
+                    fill_later(
+                        "確かめた後に{label} 何も書いていません 今の中身でもう 1 "
+                        "度頼み直してください",
+                        label=what,
+                    )
                 )
             # 書く処理には人が許した確かめの中身を渡す 書く先の身元はそこから取り、採り直さない
             # 採り直すと、上の照らし合わせの後に書き換えられた中身を新しい基準として受け入れる
@@ -635,7 +662,7 @@ class EditorBridge:
     def call(self, work: Callable[[], object]) -> object:
         """UI スレッドで実行して、結果を返す"""
         if self._cancel.is_set():
-            raise ToolError("中断されました")
+            raise ToolError(tr_later("中断されました"))
 
         # この呼び出しの許し（:data:`_CALL`）を画面のスレッドへ持ち込む 画面のスレッドの文脈は
         # 呼び出しをまたいで 1 つなので、持ち込まないと許しが見えず、持ち込んだまま残すと次の
@@ -651,21 +678,23 @@ class EditorBridge:
         while not item.done.wait(min(WAIT_SLICE, max(0.0, deadline - time.monotonic()))):
             if gone is not None and gone.is_set() and item.abandon():
                 # 積んだ仕事は拾われても動かない 相手の居ない所で作品を読まない・変えない
-                raise ToolError("頼んだ相手との接続が切れたので、動かしていません")
+                raise ToolError(tr_later("頼んだ相手との接続が切れたので、動かしていません"))
             if time.monotonic() >= deadline:
                 break
         if not item.done.is_set():
             if item.abandon():
                 # 積んだ仕事は拾われても動かない 断ったと返した後に作品が変わらないように
-                raise ToolError("編集画面が応答しません（重い処理の最中かもしれません）")
+                raise ToolError(tr_later("編集画面が応答しません（重い処理の最中かもしれません）"))
             # 画面のスレッドがちょうど動かし始めていた 終わりをもう 1 回分だけ待つ 終われば
             # 動いた結果を返す（断ったと返すと、変わった作品と答えが食い違う）
             # 期限なく待つと、素材の読み取りが止まったときに呼び出しが返らない（PR #566 の
             # CodeRabbit の指摘） 待ち切れなければ、作品が変わりうることを書いて返す
             if not item.done.wait(timeout):
                 raise ToolError(
-                    "編集画面が応答しません 頼んだ操作は動き始めていて、後で作品が変わるかも"
-                    "しれません 作品を読み直してから、頼み直すかを決めてください"
+                    tr_later(
+                        "編集画面が応答しません 頼んだ操作は動き始めていて、後で作品が変わるかも"
+                        "しれません 作品を読み直してから、頼み直すかを決めてください"
+                    )
                 )
         if item.error is not None:
             raise item.error
@@ -693,13 +722,16 @@ class EditorBridge:
             self._budget_requests.put(request)
             if self._cancel.is_set():
                 # 積んだ後に確かめる（:meth:`ask` と同じ） 積む前の中断を見落とすと 10 分待つ
-                request.give_up("中断されました")
+                request.give_up(tr_later("中断されました"))
             if not request.done.wait(BUDGET_TIMEOUT):
-                request.give_up("続けるかの返事がありませんでした")
+                request.give_up(tr_later("続けるかの返事がありませんでした"))
             if not request.proceed:
                 self._stop(overrun)
-                reason = f"{request.reason} " if request.reason else ""
-                raise ToolError(reason + _stop_message(overrun))
+                stop = _stop_message(overrun)
+                if request.reason:
+                    # 文字でつながない 断りの理由と止めた文の両方の形が落ちる
+                    stop = fill_later("{label} {more}", label=request.reason, more=stop)
+                raise ToolError(stop)
             self.usage.extend(overrun.kind)
 
     def _stop(self, overrun: Overrun) -> None:
@@ -852,7 +884,9 @@ class EditorBridge:
         preview = operation.preview
         if preview is None:
             # Operation の作りで弾いてある ここへ来たら、下見を出さずに尋ねるより止める
-            raise ToolError(f"{operation.name} は送る物の下見を作れないので実行しません")
+            raise ToolError(
+                fill_later("{name} は送る物の下見を作れないので実行しません", name=operation.name)
+            )
         held: _Held | None = None
         if preview.source is PreviewSource.RESULT:
             held = self._hold(operation, arguments, frozenset(pending))
@@ -888,9 +922,9 @@ class EditorBridge:
         self._send_requests.put(request)
         if self._cancel.is_set():
             # 積んだ後に確かめる（:meth:`ask` と同じ） 積む前の中断を見落とすと 10 分待つ
-            request.give_up("中断されました")
+            request.give_up(tr_later("中断されました"))
         unanswered = self._await_answer(
-            request.done, SEND_TIMEOUT, "送ってよいかの返事がありませんでした"
+            request.done, SEND_TIMEOUT, tr_later("送ってよいかの返事がありませんでした")
         )
         if unanswered:
             request.give_up(unanswered)
@@ -898,7 +932,10 @@ class EditorBridge:
             _grant(frozenset())
             # 答えていないので覚えない 次に送るときにまた尋ねる
             raise ToolError(
-                f"{request.reason} 送っていません 推測で進めず、ここで作業を止めてください"
+                fill_later(
+                    "{label} 送っていません 推測で進めず、ここで作業を止めてください",
+                    label=request.reason,
+                )
             )
         allowed = request.answer is not SendAnswer.DENY
         # 下見のために立てた許しは、答えで置き換える 送らないと答えた物を、この呼び出しの
@@ -949,11 +986,19 @@ class EditorBridge:
             if kind is not Outbound.FILES and kind not in waiting and not self.may_send(kind)
         ]
         if refused:
-            names = "・".join(kind.label for kind in refused)
+            # 名前は入れ子の形でつなぐ 文字でつなぐと、英語の画面で名前だけ日本語に残る
+            names = refused[-1].label
+            for kind in reversed(refused[:-1]):
+                names = fill_later("{label}・{more}", label=kind.label, more=names)
             raise ToolError(
-                f"ユーザーは「{names}」を外へ送ることを許していないので、{operation.name} は"
-                "使えません この道具を使わずに進めるか、要るならユーザーに 表示 → 設定… の"
-                "「AI へ送る物」で変えてもらうよう伝えてください 同じ道具を何度も呼ばないでください"
+                fill_later(
+                    "ユーザーは「{label}」を外へ送ることを許していないので、{name} "
+                    "は使えません この道具を使わずに進めるか、要るならユーザーに 表示 → "
+                    "設定… の「AI へ送る物」で変えてもらうよう伝えてください "
+                    "同じ道具を何度も呼ばないでください",
+                    label=names,
+                    name=operation.name,
+                )
             )
 
     def _hold(
@@ -1021,9 +1066,13 @@ class EditorBridge:
         except ToolError as exc:
             if texts is None:
                 raise
-            raise ToolError(
-                str(self._hide_text(str(exc), texts, hide_body, operation.labels))
-            ) from None
+            words = texts
+
+            def hide_words(text: str) -> str:
+                return str(self._hide_text(text, words, hide_body, operation.labels))
+
+            # 伏せた後も訳せる形を保つ 文字にすると人の画面で訳せない（PR #615 のレビュー）
+            raise ToolError(_hidden_reason(exc, hide_words)) from None
         if texts is None:
             return result
         return self._hide_text(result, texts, hide_body, operation.labels)
@@ -1048,11 +1097,16 @@ class EditorBridge:
                 raise
             # 型をそろえる 文面を伏せた後は、元の型で投げ直しても中身は同じ扱いになる
             # （サーバはどれも同じく AI へのエラーとして返す）
-            raise ToolError(str(redact(str(exc), self._file_secrets()))) from None
+            secrets = self._file_secrets()
+            raise ToolError(_hidden_reason(exc, lambda text: str(redact(text, secrets)))) from None
         if isinstance(result, ImageResult):
             if Outbound.FRAMES not in operation.sends:
                 # 絵は伏せられない 宣言せずに絵を返す道具は、同意を取らずに送ることになる
-                raise ToolError(f"{operation.name} は絵を返すと書いていないので、送りません")
+                raise ToolError(
+                    fill_later(
+                        "{name} は絵を返すと書いていないので、送りません", name=operation.name
+                    )
+                )
             # 送る絵として数える（#344） 描けなかった・断った絵は送らないので数えない
             # 下見のために先に描いた絵は、送ると答えたときに数える（:meth:`_Held.release`）
             if not _current().previewing:
@@ -1109,10 +1163,23 @@ class EditorBridge:
         if isinstance(selected, list) and spec.choices[0].label in selected:
             return
         written = answer.get("free_text")
-        reason = f"（ユーザーの答え: {written}）" if written else ""
+        # 答えの本文は本人の文なので {answer} で埋めて訳さない 添える説明は文ごと分けて訳す
+        if written:
+            raise ToolError(
+                fill_later(
+                    "ユーザーが「{label_text}」を選ばなかったので、動かしていません"
+                    "（ユーザーの答え: {answer}） "
+                    "この操作をせずに進めるか、どうするかをユーザーに確かめてください",
+                    label_text=spec.choices[0].label,
+                    answer=written,
+                )
+            )
         raise ToolError(
-            f"ユーザーが「{spec.choices[0].label}」を選ばなかったので、動かしていません{reason}"
-            " この操作をせずに進めるか、どうするかをユーザーに確かめてください"
+            fill_later(
+                "ユーザーが「{label_text}」を選ばなかったので、動かしていません "
+                "この操作をせずに進めるか、どうするかをユーザーに確かめてください",
+                label_text=spec.choices[0].label,
+            )
         )
 
     def _approved(self, operation: Operation, arguments: dict[str, Any]) -> bool:
@@ -1173,12 +1240,15 @@ class EditorBridge:
         if self._cancel.is_set():
             # 積んだ後に確かめる 積む前に確かめると、確かめてから積むまでの間に中断された
             # とき、中断の側は積む前のキューを畳み終えていて、誰も畳まずに 10 分待つ
-            question.give_up("中断されました")
+            question.give_up(tr_later("中断されました"))
         if not question.done.wait(QUESTION_TIMEOUT):
             minutes = round(QUESTION_TIMEOUT / 60)
             question.give_up(
-                f"質問への返事がありませんでした（{minutes} 分待ちました）"
-                " 推測で進めず、ここで作業を止めて、返事が無かったことを伝えてください"
+                fill_later(
+                    "質問への返事がありませんでした（{minutes} 分待ちました）"
+                    " 推測で進めず、ここで作業を止めて、返事が無かったことを伝えてください",
+                    minutes=minutes,
+                )
             )
         if not question.answered:
             raise ToolError(question.reason)
@@ -1202,31 +1272,31 @@ class EditorBridge:
         # 質問も同じ 畳まないと、中断したのに AI のスレッドが返事を 10 分待ち続ける
         asked = self._asked
         if asked is not None:
-            asked.give_up("中断されました")
+            asked.give_up(tr_later("中断されました"))
         self._asked = None
         while True:
             try:
-                self._questions.get_nowait().give_up("中断されました")
+                self._questions.get_nowait().give_up(tr_later("中断されました"))
             except queue.Empty:
                 break
         # 送ってよいかの確かめも同じ 畳まないと、AI のスレッドが返事を 10 分待ち続ける
         sending = self._sending
         if sending is not None:
-            sending.give_up("中断されました")
+            sending.give_up(tr_later("中断されました"))
         self._sending = None
         while True:
             try:
-                self._send_requests.get_nowait().give_up("中断されました")
+                self._send_requests.get_nowait().give_up(tr_later("中断されました"))
             except queue.Empty:
                 break
         # 上限の「続けますか」も同じ 畳まないと、AI のスレッドが返事を 10 分待ち続ける
         asking = self._budget_asking
         if asking is not None:
-            asking.give_up("中断されました")
+            asking.give_up(tr_later("中断されました"))
         self._budget_asking = None
         while True:
             try:
-                self._budget_requests.get_nowait().give_up("中断されました")
+                self._budget_requests.get_nowait().give_up(tr_later("中断されました"))
             except queue.Empty:
                 break
 
@@ -1302,12 +1372,46 @@ class EditorBridge:
         self._turn_allowed = True
 
 
+def _hidden_reason(error: BaseException, hide: Callable[[str], str]) -> str:
+    """断りの理由の名前と場所を伏せる 伏せた後も、訳せる形（Filled）をできるだけ保つ
+
+    形の値を 1 つずつ伏せて組み直し、文全体を伏せた物と同じになれば形のまま返す 値の外
+    （形の文の中）に名前が混ざっていれば、伏せた文字だけを返す 伏せる前の値を形に残すと、
+    人の画面へ出す訳から伏せた名前が戻る（PR #615 のレビュー）
+    ``hide`` は文字を伏せる手（名前と場所の表で伏せる・字幕の文を伏せる）
+    """
+    reason = reason_of(error)
+    hidden = hide(str(error))
+    if hidden == str(error):
+        return reason
+    again = _hidden_form(reason, hide)
+    return again if isinstance(again, str) and str(again) == hidden else hidden
+
+
+def _hidden_form(value: object, hide: Callable[[str], str]) -> object:
+    """``value`` の名前と場所を伏せる 入れ子の Filled は形のまま 1 つずつ伏せて組み直す
+
+    中の Filled を文字にすると、外の形は訳せても中の文（変わった理由など）が日本語に残る
+    組み直せない形は文字のまま伏せる（呼ぶ側が文全体と照らして、合わなければ文字で返す）
+    """
+    if isinstance(value, Filled):
+        values = {name: _hidden_form(inner, hide) for name, inner in value.values.items()}
+        try:
+            return Filled(value.template, values)
+        except (KeyError, IndexError, ValueError, TypeError):
+            return hide(str(value))
+    if isinstance(value, str | Path):
+        return hide(str(value))
+    return value
+
+
 def _stop_message(overrun: Overrun) -> str:
     """上限で止めたときに AI へ返す文 まとめて終えるよう頼む（道具を呼び直させない）"""
-    return (
-        f"{overrun.text()} ユーザーが設定した上限なので、ここで作業を止めます"
+    return fill_later(
+        "{label} ユーザーが設定した上限なので、ここで作業を止めます"
         " これ以上道具を使わず、ここまでにしたことと残っていることを短く伝えて終えてください"
-        "（続けるかはユーザーが決めます 上限は 表示 → 設定… の「AI の上限」で変えられます）"
+        "（続けるかはユーザーが決めます 上限は 表示 → 設定… の「AI の上限」で変えられます）",
+        label=overrun.text(),
     )
 
 
