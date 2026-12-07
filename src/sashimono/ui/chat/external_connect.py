@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from sashimono.ai.remote_clients import ConnectAnswer, ConnectRequest
+from sashimono.core.i18n import tr, tr_later
 
 __all__ = [
     "ALWAYS_TEXT",
@@ -36,11 +37,11 @@ __all__ = [
     "ask_connect",
 ]
 
-ONCE_TEXT = "この接続の間だけ許す"
-ALWAYS_TEXT = "次からも許す"
-DENY_TEXT = "断る"
+ONCE_TEXT = tr_later("この接続の間だけ許す")
+ALWAYS_TEXT = tr_later("次からも許す")
+DENY_TEXT = tr_later("断る")
 #: 名乗りが確かな見分けにならないことの説明 窓と設定画面で同じ文を使う
-IDENTITY_NOTE = (
+IDENTITY_NOTE = tr_later(
     "名乗りは外の AI が自分で書く名前で、確かな見分けにはなりません この PC の今のユーザーの"
     "プログラムなら、同じ名前を名乗れます 「次からも許す」はこの名乗りで覚え、表示 → 設定… の"
     "「許した外の AI」から取り消せます"
@@ -51,7 +52,10 @@ _TICK_MS = 200
 
 def remaining_text(deadline: float, now: float) -> str:
     seconds = max(0, math.ceil(deadline - now))
-    return f"あと {seconds} 秒で、許さずに断ります（表示 → 設定… の「外の AI の頼みを待つ長さ」）"
+    return tr(
+        "あと {seconds} 秒で、許さずに断ります（表示 → 設定… の「外の AI の頼みを待つ長さ」）",
+        seconds=seconds,
+    )
 
 
 class ExternalConnectDialog(QDialog):
@@ -70,25 +74,34 @@ class ExternalConnectDialog(QDialog):
         self.answer: ConnectAnswer | None = None
         #: 本人がボタンで断った（閉じた・時間切れとは分ける 同じ接続からはもう尋ねない）
         self.denied = False
-        self.setWindowTitle("外の AI からの接続の確かめ")
+        self.setWindowTitle(tr("外の AI からの接続の確かめ"))
         layout = QVBoxLayout(self)
-        head = QLabel(f"外の AI（{request.label}）が、このアプリに繋ごうとしています", self)
+        head = QLabel(
+            tr(
+                "外の AI（{label_text}）が、このアプリに繋ごうとしています",
+                label_text=_shown_label(request),
+            ),
+            self,
+        )
         font = head.font()
         font.setBold(True)
         head.setFont(font)
         head.setWordWrap(True)
         layout.addWidget(head)
         note = QLabel(
-            "アプリの中の AI アシスタント（Claude）ではなく、この PC で動いている外の AI"
-            "（Claude Code・Codex など）からの接続です 許すと、開いている作品（保存していない"
-            "編集も含む）を読めるようになります 作品を変えるときと外へ送る物は、設定（「外の AI の"
-            "変更を自動で承認する」と「AI へ送る物」）に従い、確かめる設定なら別の窓で尋ねます"
-            " 覚えのない接続なら断ってください",
+            tr(
+                "アプリの中の AI アシスタント（Claude）ではなく、この PC で動いている外の AI"
+                "（Claude Code・Codex など）からの接続です 許すと、開いている作品（保存していない"
+                "編集も含む）を読めるようになります "
+                "作品を変えるときと外へ送る物は、設定（「外の AI の"
+                "変更を自動で承認する」と「AI へ送る物」）に従い、確かめる設定なら別の窓で尋ねます"
+                " 覚えのない接続なら断ってください"
+            ),
             self,
         )
         note.setWordWrap(True)
         layout.addWidget(note)
-        identity = QLabel(IDENTITY_NOTE, self)
+        identity = QLabel(tr(IDENTITY_NOTE), self)
         identity.setWordWrap(True)
         layout.addWidget(identity)
         self.remaining = QLabel(remaining_text(request.deadline, clock()), self)
@@ -96,9 +109,9 @@ class ExternalConnectDialog(QDialog):
         layout.addWidget(self.remaining)
         buttons = QHBoxLayout()
         buttons.addStretch(1)
-        self.once = QPushButton(ONCE_TEXT, self)
-        self.always = QPushButton(ALWAYS_TEXT, self)
-        self.deny = QPushButton(DENY_TEXT, self)
+        self.once = QPushButton(tr(ONCE_TEXT), self)
+        self.always = QPushButton(tr(ALWAYS_TEXT), self)
+        self.deny = QPushButton(tr(DENY_TEXT), self)
         for button in (self.once, self.always, self.deny):
             button.setAutoDefault(False)
             buttons.addWidget(button)
@@ -141,3 +154,16 @@ def ask_connect(parent: QWidget | None, request: ConnectRequest) -> ConnectAnswe
         answer = False
     dialog.deleteLater()
     return answer
+
+
+def _shown_label(request: ConnectRequest) -> str:
+    """窓に書く出し所 名乗りと版は外の AI が書いた物なので訳さず、アプリが足す言葉だけを訳す
+
+    :attr:`ConnectRequest.label` は日本語のまま覚えて記録にも書く値なので、窓では組み直す
+    """
+    parts = [request.name or tr("名乗り無し")]
+    if request.version:
+        parts.append(request.version)
+    if request.pid is not None:
+        parts.append(tr("プロセス {pid}", pid=request.pid))
+    return " ".join(parts)

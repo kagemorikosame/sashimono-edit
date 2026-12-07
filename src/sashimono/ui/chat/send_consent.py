@@ -46,6 +46,7 @@ from sashimono.ai.outbound import (
     SendRequest,
     clip_line,
 )
+from sashimono.core.i18n import tr, tr_filled, tr_later
 from sashimono.ui.flow_layout import FlowLayout
 
 __all__ = [
@@ -59,13 +60,13 @@ __all__ = [
     "ask_send",
 ]
 
-SEND_ALWAYS_TEXT = "送る（次からは尋ねない）"
-SEND_ONCE_TEXT = "アプリを閉じるまで送る"
-SEND_THIS_TIME_TEXT = "今回は送る"
-SEND_DENY_TEXT = "送らない"
+SEND_ALWAYS_TEXT = tr_later("送る（次からは尋ねない）")
+SEND_ONCE_TEXT = tr_later("アプリを閉じるまで送る")
+SEND_THIS_TIME_TEXT = tr_later("今回は送る")
+SEND_DENY_TEXT = tr_later("送らない")
 #: 詳細を開くボタンの文
-SHOW_DETAILS_TEXT = "詳細を見る"
-HIDE_DETAILS_TEXT = "詳細を閉じる"
+SHOW_DETAILS_TEXT = tr_later("詳細を見る")
+HIDE_DETAILS_TEXT = tr_later("詳細を閉じる")
 
 #: 絵の下見の大きさ（画素） 何枚並んでも窓の幅に収まり、映っている物は見分けられる大きさ
 THUMBNAIL_WIDTH = 240
@@ -83,21 +84,24 @@ def _remaining(deadline: float | None) -> str:
     if deadline is None:
         return ""
     seconds = max(0, math.ceil(deadline - time.monotonic()))
-    return f"あと {seconds} 秒で、送らずに断ります（表示 → 設定… の「外の AI の頼みを待つ長さ」）"
+    return tr(
+        "あと {seconds} 秒で、送らずに断ります（表示 → 設定… の「外の AI の頼みを待つ長さ」）",
+        seconds=seconds,
+    )
 
 
 def sample_heading(sample: Sample) -> str:
     """種類 1 つの見出し 件数と、詳細を開かずに見せる頭の数行"""
-    heading = f"{sample.kind.label}: {sample.amount}"
+    heading = tr("{label}: {amount}", label=tr(sample.kind.label), amount=tr_filled(sample.amount))
     # 絵の説明はコマの位置だけなので、頭の行には出さず詳細で絵と並べる
     head = list(sample.lines[:SAMPLE_HEAD]) if sample.kind is not Outbound.FRAMES else []
     if head:
         more = len(sample.lines) - len(head) + sample.omitted
         heading += "\n" + "\n".join(f"  {clip_line(line)}" for line in head)
         if more > 0:
-            heading += f"\n  …ほか {more} 件"
+            heading += tr("\n  …ほか {more_text} 件", more_text=more)
     if sample.note:
-        heading += f"\n  {sample.note}"
+        heading += "\n  " + tr_filled(sample.note)
     return heading
 
 
@@ -109,13 +113,16 @@ class SampleView(QWidget):
         super().__init__(parent)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        title = QLabel(f"{sample.kind.label}: {sample.amount}", self)
+        title = QLabel(
+            tr("{label}: {amount}", label=tr(sample.kind.label), amount=tr_filled(sample.amount)),
+            self,
+        )
         font = title.font()
         font.setBold(True)
         title.setFont(font)
         layout.addWidget(title)
         if sample.note:
-            note = QLabel(sample.note, self)
+            note = QLabel(tr_filled(sample.note), self)
             note.setWordWrap(True)
             layout.addWidget(note)
         if sample.images:
@@ -123,7 +130,11 @@ class SampleView(QWidget):
         lines = list(sample.lines)
         if sample.omitted:
             lines.append(
-                f"…ほか {sample.omitted} 件（下見に出すのは先頭の {len(sample.lines)} 件）"
+                tr(
+                    "…ほか {omitted} 件（下見に出すのは先頭の {count} 件）",
+                    omitted=sample.omitted,
+                    count=len(sample.lines),
+                )
             )
         if lines:
             text = QPlainTextEdit(self)
@@ -134,7 +145,7 @@ class SampleView(QWidget):
             text.setFixedHeight(height)
             layout.addWidget(text)
         if not lines and not sample.images:
-            layout.addWidget(QLabel("中身はありません", self))
+            layout.addWidget(QLabel(tr("中身はありません"), self))
 
 
 def _thumbnails(images: Iterable[bytes], parent: QWidget) -> QWidget:
@@ -155,7 +166,7 @@ def _thumbnails(images: Iterable[bytes], parent: QWidget) -> QWidget:
                 )
             )
         else:
-            label.setText("（絵を読めませんでした）")
+            label.setText(tr("（絵を読めませんでした）"))
         layout.addWidget(label)
     layout.addStretch(1)
     scroll = QScrollArea(parent)
@@ -174,7 +185,7 @@ class SendConsentDialog(QDialog):
         super().__init__(parent)
         self._request = request
         self.answer: SendAnswer | None = None
-        self.setWindowTitle("AI へ送る物の確かめ")
+        self.setWindowTitle(tr("AI へ送る物の確かめ"))
         outer = QVBoxLayout(self)
         self._outer = outer
         # ボタンのほかは全部を 1 つの巻物に入れる 大きな字や長い見出し、開いた詳細で中身が
@@ -185,9 +196,9 @@ class SendConsentDialog(QDialog):
         # 外の AI（#559 #560）の確かめは、送り先がアプリの中の Claude ではないと
         # 問いの頭から分かるように
         asked = (
-            f"外の AI（{request.source}）へ、次の物を送ってよいですか？"
+            tr("外の AI（{source}）へ、次の物を送ってよいですか？", source=request.source)
             if request.source
-            else "AI アシスタントへ、次の物を送ってよいですか？"
+            else tr("AI アシスタントへ、次の物を送ってよいですか？")
         )
         question = QLabel(asked, body)
         question.setWordWrap(True)
@@ -212,7 +223,7 @@ class SendConsentDialog(QDialog):
             self.headings.append(heading)
             layout.addWidget(heading)
         self.toggle = QToolButton(body)
-        self.toggle.setText(SHOW_DETAILS_TEXT)
+        self.toggle.setText(tr(SHOW_DETAILS_TEXT))
         self.toggle.setCheckable(True)
         self.toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.toggle.setArrowType(Qt.ArrowType.RightArrow)
@@ -237,9 +248,11 @@ class SendConsentDialog(QDialog):
         # 狭い画面ではボタンを折り返す 横に並べたままだと、窓が画面より広くなり端のボタンを押せない
         self._buttons = QWidget(self)
         buttons = FlowLayout(self._buttons)
-        self.always = QPushButton(SEND_ALWAYS_TEXT, self)
-        self.once = QPushButton(SEND_THIS_TIME_TEXT if request.each_call else SEND_ONCE_TEXT, self)
-        self.deny = QPushButton(SEND_DENY_TEXT, self)
+        self.always = QPushButton(tr(SEND_ALWAYS_TEXT), self)
+        self.once = QPushButton(
+            tr(SEND_THIS_TIME_TEXT) if request.each_call else tr(SEND_ONCE_TEXT), self
+        )
+        self.deny = QPushButton(tr(SEND_DENY_TEXT), self)
         for button, answer in (
             (self.always, SendAnswer.ALWAYS),
             (self.once, SendAnswer.UNTIL_CLOSE),
@@ -276,7 +289,7 @@ class SendConsentDialog(QDialog):
         if request.done.is_set() or (deadline is not None and time.monotonic() >= deadline):
             # 締め切りを窓が先に見たときは、時間切れの訳を先に付けてから閉じる 付けないと、画面が
             # 本人が閉じたと見て「送らずに窓を閉じました」と残す（PR #566 の CodeRabbit の指摘）
-            request.give_up("締め切りまでに送ってよいかの返事がありませんでした")
+            request.give_up(tr_later("締め切りまでに送ってよいかの返事がありませんでした"))
             self._timer.stop()
             self.reject()
             return
@@ -295,7 +308,7 @@ class SendConsentDialog(QDialog):
 
     def _show_details(self, shown: bool) -> None:
         """詳細を開け閉めする 初めて開いたときに中身を作る"""
-        self.toggle.setText(HIDE_DETAILS_TEXT if shown else SHOW_DETAILS_TEXT)
+        self.toggle.setText(tr(HIDE_DETAILS_TEXT) if shown else tr(SHOW_DETAILS_TEXT))
         self.toggle.setArrowType(Qt.ArrowType.DownArrow if shown else Qt.ArrowType.RightArrow)
         if self.details is None and shown:
             self.details = self._build_details()

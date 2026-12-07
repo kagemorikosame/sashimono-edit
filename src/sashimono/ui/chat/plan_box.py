@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 from sashimono.ai.plan import PlanView, StepState, Stopped
+from sashimono.core.i18n import tr, tr_later
 from sashimono.ui.flow_layout import FlowLayout
 from sashimono.ui.theme import Colors, themed_style
 
@@ -36,51 +37,64 @@ __all__ = [
     "plan_progress",
 ]
 
-PAUSE_TEXT = "区切りで止める"
+PAUSE_TEXT = tr_later("区切りで止める")
 #: 押した後 区切りに来るまでは今の手順が続くので、止まったと見えないようにする
-PAUSING_TEXT = "区切りで止めます…"
-RESUME_TEXT = "続ける"
+PAUSING_TEXT = tr_later("区切りで止めます…")
+RESUME_TEXT = tr_later("続ける")
 #: 設定で計画を切っている間の案内 計画の道具を渡さない会話へ「計画の続きから」と頼んでも、
 #: AI は get_plan を呼べず、元の指示も済んだ手順も読めない 押せない訳と戻し方を書く
-PLAN_OFF_TEXT = (
+PLAN_OFF_TEXT = tr_later(
     "〔続ける〕は 表示 → 設定… の「長い作業は、AI が先に計画を示す」を入れると押せます"
     " 切っている間は AI が計画を読めません"
 )
 
 #: 止まった訳ごとに、次に何をすればよいかを添える 訳だけだと、続けてよいのかが分からない
 _STOPPED_HINTS = {
-    Stopped.PAUSED: "〔続ける〕で止めた所から続きを頼めます",
+    Stopped.PAUSED: tr_later("〔続ける〕で止めた所から続きを頼めます"),
     Stopped.INTERRUPTED: (
-        "手順の途中で止まったかもしれません 〔続ける〕で、AI が作品を確かめてから続けます"
+        tr_later("手順の途中で止まったかもしれません 〔続ける〕で、AI が作品を確かめてから続けます")
     ),
     Stopped.LIMIT: (
-        "手順の途中で止まったかもしれません 上限は 表示 → 設定… の「AI の上限」で変えられます"
-        " 〔続ける〕で、AI が作品を確かめてから続けます"
+        tr_later(
+            "手順の途中で止まったかもしれません 上限は 表示 → 設定… の「AI の上限」で変えられます"
+            " 〔続ける〕で、AI が作品を確かめてから続けます"
+        )
     ),
     # 〔続ける〕は新しい指示なので、直しの回数はそこから数え直す
     Stopped.FIX_LIMIT: (
-        "手順の途中で止まったかもしれません 回数は 表示 → 設定… の「AI が仕上がりを直す回数」で"
-        "変えられます 〔続ける〕で、AI が作品を確かめてから続けます"
+        tr_later(
+            "手順の途中で止まったかもしれません 回数は 表示 → 設定… の「AI が仕上がりを直す回数」で"
+            "変えられます 〔続ける〕で、AI が作品を確かめてから続けます"
+        )
     ),
     # Claude Code の上限は設定の「AI の上限」では変わらない 送り直せば数え直す
     Stopped.AGENT_LIMIT: (
-        "手順の途中で止まったかもしれません Claude Code の 1 回の指示の上限（手数・費用）です"
-        " 〔続ける〕で、AI が作品を確かめてから続けます"
+        tr_later(
+            "手順の途中で止まったかもしれません Claude Code の 1 回の指示の上限（手数・費用）です"
+            " 〔続ける〕で、AI が作品を確かめてから続けます"
+        )
     ),
     Stopped.DISCONNECTED: (
-        "手順の途中で止まったかもしれません 〔続ける〕で会話をつなぎ直し、AI が作品を確かめてから"
-        "続けます"
+        tr_later(
+            "手順の途中で止まったかもしれません 〔続ける〕で会話をつなぎ直し、AI "
+            "が作品を確かめてから"
+            "続けます"
+        )
     ),
     Stopped.ERROR: (
-        "手順の途中で止まったかもしれません 会話の欄のエラーを確かめてから〔続ける〕を押すと、"
-        "AI が作品を確かめてから続けます"
+        tr_later(
+            "手順の途中で止まったかもしれません 会話の欄のエラーを確かめてから〔続ける〕を押すと、"
+            "AI が作品を確かめてから続けます"
+        )
     ),
     # 続けると、許さなかった操作をまた頼まれることがある 先に何を許さなかったかを見せる
     Stopped.DENIED: (
-        "許さなかった物は会話の欄の引き継ぎに残っています 別のやり方を指示するか、〔続ける〕で"
-        "残りを頼めます"
+        tr_later(
+            "許さなかった物は会話の欄の引き継ぎに残っています 別のやり方を指示するか、〔続ける〕で"
+            "残りを頼めます"
+        )
     ),
-    Stopped.ENDED: "〔続ける〕で残りの手順を頼めます",
+    Stopped.ENDED: tr_later("〔続ける〕で残りの手順を頼めます"),
 }
 
 
@@ -88,8 +102,8 @@ def plan_progress(view: PlanView) -> str:
     """状態の行と欄の見出しに添える進み具合（「手順 3/5」など）"""
     running = view.running
     if running is not None:
-        return f"手順 {running}/{len(view.steps)}"
-    return f"{view.done}/{len(view.steps)} 済み"
+        return tr("手順 {running}/{count}", running=running, count=len(view.steps))
+    return tr("{done}/{count} 済み", done=view.done, count=len(view.steps))
 
 
 class PlanBox(QScrollArea):
@@ -132,9 +146,9 @@ class PlanBox(QScrollArea):
         self._title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self._title.setTextFormat(Qt.TextFormat.PlainText)
         self._close = QToolButton(inner)
-        self._close.setText("×")
-        self._close.setToolTip("計画を閉じる（AI に頼んだ作業は止めない）")
-        self._close.setAccessibleName("計画を閉じる")
+        self._close.setText(tr("×"))
+        self._close.setToolTip(tr("計画を閉じる（AI に頼んだ作業は止めない）"))
+        self._close.setAccessibleName(tr("計画を閉じる"))
         self._close.setAutoRaise(True)
         self._close.clicked.connect(self.close_requested)
         header = QHBoxLayout()
@@ -150,18 +164,21 @@ class PlanBox(QScrollArea):
         self._stopped = QLabel(inner)
         self._stopped.setWordWrap(True)
         themed_style(self._stopped, lambda: f"color: {Colors.TEXT_MUTED.name()};")
-        self._off = QLabel(PLAN_OFF_TEXT, inner)
+        self._off = QLabel(tr(PLAN_OFF_TEXT), inner)
         self._off.setWordWrap(True)
         themed_style(self._off, lambda: f"color: {Colors.TEXT_MUTED.name()};")
         self._off.setVisible(False)
 
-        self._pause = QPushButton(PAUSE_TEXT, inner)
+        self._pause = QPushButton(tr(PAUSE_TEXT), inner)
         self._pause.setToolTip(
-            "今の手順を終えた所で止める すぐに止めるなら〔中断〕 止めた後は〔続ける〕で続きを頼める"
+            tr(
+                "今の手順を終えた所で止める すぐに止めるなら〔中断〕 "
+                "止めた後は〔続ける〕で続きを頼める"
+            )
         )
         self._pause.clicked.connect(self.pause_requested)
-        self._resume = QPushButton(RESUME_TEXT, inner)
-        self._resume.setToolTip("計画の止めた所から、残りの手順を AI に頼む")
+        self._resume = QPushButton(tr(RESUME_TEXT), inner)
+        self._resume.setToolTip(tr("計画の止めた所から、残りの手順を AI に頼む"))
         self._resume.clicked.connect(self.resume_requested)
         # 狭いパネルでもボタンが欠けないように折り返す
         buttons = QWidget(inner)
@@ -225,12 +242,18 @@ class PlanBox(QScrollArea):
             return False
         self._drawn = key
         progress = plan_progress(view)
-        title = f"計画（{progress}）: {view.goal}"
+        title = tr("計画（{progress}）: {goal}", progress=progress, goal=view.goal)
         self._title.setText(title)
         self._title.setToolTip(title)
         self._steps.setText(_step_lines(view))
         if view.stopped is not None and not working:
-            self._stopped.setText(f"{view.stopped.value} {_STOPPED_HINTS[view.stopped]}")
+            self._stopped.setText(
+                tr(
+                    "{state} {hint}",
+                    state=tr(view.stopped.value),
+                    hint=tr(_STOPPED_HINTS[view.stopped]),
+                )
+            )
             self._stopped.setVisible(True)
         else:
             self._stopped.setText("")
@@ -240,7 +263,7 @@ class PlanBox(QScrollArea):
         # 今の指示の後ろへ「続けて」が並び、止めた所が分からなくなる）
         self._pause.setVisible(working)
         self._pause.setEnabled(working and unfinished and not view.pause_requested)
-        self._pause.setText(PAUSING_TEXT if view.pause_requested else PAUSE_TEXT)
+        self._pause.setText(tr(PAUSING_TEXT) if view.pause_requested else tr(PAUSE_TEXT))
         self._resume.setVisible(not working)
         self._resume.setEnabled(not working and unfinished and ready and plan_on)
         self._off.setVisible(not working and unfinished and not plan_on)
@@ -256,8 +279,8 @@ def _step_lines(view: PlanView) -> str:
     for number, step in enumerate(view.steps, start=1):
         line = f"{step.state.mark} {number}. {step.title}"
         if step.state is not StepState.PENDING:
-            line += f"（{step.state.label}）"
+            line += tr("（{state}）", state=tr(step.state.label))
         lines.append(line)
         if step.note:
-            lines.append(f"　　{step.note}")
+            lines.append(tr("　　{note}", note=step.note))
     return "\n".join(lines)

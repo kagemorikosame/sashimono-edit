@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from sashimono.ai.outbound import ASKED, Outbound, Sample
+from sashimono.core.i18n import tr, tr_filled
 from sashimono.core.io.atomic import held_for_update, write_atomic
 
 __all__ = [
@@ -70,7 +71,11 @@ class SentEntry:
 
     def text(self) -> str:
         """一覧に出す 1 行"""
-        what = " ".join(f"{sent.kind.label} {sent.amount}" for sent in self.kinds)
+        # 画面に出す 1 行なので今の言語で組む 記録のファイルには件数の数だけを書く
+        what = " ".join(
+            tr("{label} {amount}", label=tr(sent.kind.label), amount=tr_filled(sent.amount))
+            for sent in self.kinds
+        )
         return f"{self.at:%Y-%m-%d %H:%M:%S} {self.tool} {what}"
 
 

@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 )
 
 from sashimono.ai.bridge import Approval
+from sashimono.core.i18n import tr, tr_later
 
 __all__ = [
     "ALLOW_TEXT",
@@ -39,8 +40,8 @@ __all__ = [
     "remaining_text",
 ]
 
-ALLOW_TEXT = "許可する（作品を変える）"
-DENY_TEXT = "許可しない"
+ALLOW_TEXT = tr_later("許可する（作品を変える）")
+DENY_TEXT = tr_later("許可しない")
 #: 残りの秒を書き直す間隔（ミリ秒） 1 秒ごとより細かくして、閉じる遅れを短くする
 _TICK_MS = 200
 
@@ -50,7 +51,10 @@ def remaining_text(deadline: float | None, now: float) -> str:
     if deadline is None:
         return ""
     seconds = max(0, math.ceil(deadline - now))
-    return f"あと {seconds} 秒で、許可せずに断ります（表示 → 設定… の「外の AI の頼みを待つ長さ」）"
+    return tr(
+        "あと {seconds} 秒で、許可せずに断ります（表示 → 設定… の「外の AI の頼みを待つ長さ」）",
+        seconds=seconds,
+    )
 
 
 class ExternalApprovalDialog(QDialog):
@@ -67,19 +71,22 @@ class ExternalApprovalDialog(QDialog):
         self._approval = approval
         self._clock = clock
         self.allowed: bool | None = None
-        self.setWindowTitle("外の AI からの変更の確かめ")
+        self.setWindowTitle(tr("外の AI からの変更の確かめ"))
         layout = QVBoxLayout(self)
-        source = approval.source or "名乗り無し"
-        head = QLabel(f"外の AI（{source}）が、作品を変えようとしています", self)
+        source = approval.source or tr("名乗り無し")
+        head = QLabel(tr("外の AI（{source}）が、作品を変えようとしています", source=source), self)
         font = head.font()
         font.setBold(True)
         head.setFont(font)
         head.setWordWrap(True)
         layout.addWidget(head)
         note = QLabel(
-            "アプリの中の AI アシスタント（Claude）ではなく、この PC であなたが繋いだ外の AI からの"
-            "頼みです 許すと作品が変わります 変えた後は〔元に戻す〕で戻せます（取り消しの名前の"
-            "頭に〔外の AI …〕と出ます）",
+            tr(
+                "アプリの中の AI アシスタント（Claude）ではなく、この PC "
+                "であなたが繋いだ外の AI からの"
+                "頼みです 許すと作品が変わります 変えた後は〔元に戻す〕で戻せます（取り消しの名前の"
+                "頭に〔外の AI …〕と出ます）"
+            ),
             self,
         )
         note.setWordWrap(True)
@@ -98,8 +105,8 @@ class ExternalApprovalDialog(QDialog):
             label.setTextFormat(Qt.TextFormat.PlainText)
         buttons = QHBoxLayout()
         buttons.addStretch(1)
-        self.allow = QPushButton(ALLOW_TEXT, self)
-        self.deny = QPushButton(DENY_TEXT, self)
+        self.allow = QPushButton(tr(ALLOW_TEXT), self)
+        self.deny = QPushButton(tr(DENY_TEXT), self)
         for button in (self.allow, self.deny):
             button.setAutoDefault(False)
             buttons.addWidget(button)
@@ -122,7 +129,7 @@ class ExternalApprovalDialog(QDialog):
             # ブリッジが切れた・時間切れ・中断で畳んだ 押しても届かないので閉じる
             # 締め切りを窓が先に見たときは、時間切れの訳を先に付けてから閉じる 付けないと、画面が
             # 本人が閉じたと見て「許可しませんでした」と外の AI へ返す（PR #566 の CodeRabbit）
-            approval.deny("締め切りまでに許可の返事がありませんでした")
+            approval.deny(tr_later("締め切りまでに許可の返事がありませんでした"))
             self._timer.stop()
             self.reject()
             return
@@ -136,7 +143,7 @@ class ExternalApprovalDialog(QDialog):
         if allowed and deadline is not None and self._clock() >= deadline:
             # 時間切れの訳を先に付ける 付けずに閉じると、画面が「許可しませんでした」と外の AI へ
             # 返す（PR #566 の CodeRabbit の指摘）
-            self._approval.deny("締め切りを過ぎてから許可が押されました")
+            self._approval.deny(tr_later("締め切りを過ぎてから許可が押されました"))
             self.reject()
             return
         self.allowed = allowed

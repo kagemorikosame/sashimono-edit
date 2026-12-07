@@ -114,11 +114,11 @@ class StepState(Enum):
 
 
 _STATE_LABELS = {
-    StepState.PENDING: "まだ",
-    StepState.RUNNING: "取りかかり中",
-    StepState.DONE: "済み",
-    StepState.SKIPPED: "飛ばした",
-    StepState.FAILED: "できなかった",
+    StepState.PENDING: tr_later("まだ"),
+    StepState.RUNNING: tr_later("取りかかり中"),
+    StepState.DONE: tr_later("済み"),
+    StepState.SKIPPED: tr_later("飛ばした"),
+    StepState.FAILED: tr_later("できなかった"),
 }
 _STATE_MARKS = {
     StepState.PENDING: "・",
@@ -139,27 +139,27 @@ class Stopped(Enum):
     """
 
     #: 〔区切りで止める〕 今の手順を終えた所で止まった
-    PAUSED = "区切りで止めました"
+    PAUSED = tr_later("区切りで止めました")
     #: 〔中断〕 手順の途中で止まったかもしれない
-    INTERRUPTED = "中断しました"
+    INTERRUPTED = tr_later("中断しました")
     #: 使う量の上限（#344）で止めた 手順の途中で止まったかもしれない
     #: 応え終えた・中断と書くと、上限を広げれば続けられることが読めない
-    LIMIT = "使う量の上限で止めました"
+    LIMIT = tr_later("使う量の上限で止めました")
     #: 検査の直しの回数の上限（#339）に達し、ブリッジが残りの編集を断った 手順の途中で
     #: 止まったかもしれない 応え終えたと書くと、設定で回数を増やせば続けられることが読めない
-    FIX_LIMIT = "検査の直しの回数の上限で止めました"
+    FIX_LIMIT = tr_later("検査の直しの回数の上限で止めました")
     #: Claude Code の上限（手数・費用）で止まった 使う量の上限と分ける 設定の「AI の上限」を
     #: 広げても変わらず、送り直せば続く
-    AGENT_LIMIT = "Claude Code の上限で止まりました"
+    AGENT_LIMIT = tr_later("Claude Code の上限で止まりました")
     #: 応えている途中で Claude Code との会話が閉じた 応え終えたと書くと、途中の手順を
     #: 確かめずに続ける
-    DISCONNECTED = "接続が切れて止まりました"
+    DISCONNECTED = tr_later("接続が切れて止まりました")
     #: エラーで止まった（例外・Claude Code の失敗・部品が古い）
-    ERROR = "エラーで止まりました"
+    ERROR = tr_later("エラーで止まりました")
     #: 許されなかった操作・答えなかった質問・送るのを断った物があった
-    DENIED = "許されなかった操作があって止まりました"
+    DENIED = tr_later("許されなかった操作があって止まりました")
     #: 頼まれずに応え終えた（質問した・できずに諦めたなど）
-    ENDED = "手順を残して応え終えました"
+    ENDED = tr_later("手順を残して応え終えました")
 
 
 #: 引き継ぎの訳から計画の訳へ 上限（``LIMIT``）は 3 つに分けるので
