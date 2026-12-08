@@ -9,7 +9,8 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractButton,
     QAbstractSpinBox,
@@ -24,6 +25,7 @@ from PySide6.QtWidgets import (
 
 from sashimono.core.i18n import Shelf, scan, using
 from sashimono.core.model import Project
+from sashimono.links import LANGUAGE_PACKS_URL
 from sashimono.ui.language_offer import offer_language, offer_text
 from sashimono.ui.main_window import MainWindow
 from sashimono.ui.preferences_dialog import PreferencesDialog
@@ -158,6 +160,29 @@ class TestLanguageRow:
         assert "en.json" in notes
         assert "broken.json" in notes
         assert "（置いた言語パック）" in dialog._language.itemText(1)
+        dialog.deleteLater()
+
+    def test_the_guide_button_opens_the_language_pack_guide(
+        self, qt_application: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、言語パックのフォルダは開けても、何をどう書けば読まれるかに辿り着けない
+        del qt_application
+        opened: list[str] = []
+        warned: list[str] = []
+
+        def open_url(url: QUrl) -> bool:
+            opened.append(url.toString())
+            return False
+
+        monkeypatch.setattr(QDesktopServices, "openUrl", open_url)
+        monkeypatch.setattr(QMessageBox, "warning", lambda _p, _t, text, *_a: warned.append(text))
+        dialog = PreferencesDialog(Preferences(), languages=_shelf(tmp_path))
+        dialog._open_language_guide()
+        assert opened == [LANGUAGE_PACKS_URL]
+        # 既定のブラウザが無い機械で黙ると、押しても何も起きないように見える
+        # 打ち込めるよう URL を出す
+        assert len(warned) == 1
+        assert LANGUAGE_PACKS_URL in warned[0]
         dialog.deleteLater()
 
 

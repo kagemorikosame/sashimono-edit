@@ -2531,7 +2531,14 @@ class PreferencesDialog(QDialog):
         form.addRow("", buttons)
 
     def _open_language_guide(self, _checked: bool = False) -> None:
-        QDesktopServices.openUrl(QUrl(LANGUAGE_PACKS_URL))
+        # 既定のブラウザが決まっていない機械では開けない 黙ると押しても何も起きないように
+        # 見えるので、打ち込めるように URL を出す（メニューの案内と同じ扱い）
+        if not QDesktopServices.openUrl(QUrl(LANGUAGE_PACKS_URL)):
+            QMessageBox.warning(
+                self,
+                tr("表示の言語"),
+                tr("ブラウザを開けませんでした: {url}", url=LANGUAGE_PACKS_URL),
+            )
 
     def _open_language_folder(self, _checked: bool = False) -> None:
         root = pack_root()

@@ -57,7 +57,7 @@ If it starts but something does not work, open PowerShell in the `Sashimono` fol
 
 From 0.2.9, the interface is available in Japanese and English.
 
-- On the first launch on a PC whose Windows language is not Japanese, Sashimono asks once whether to switch to English (or to an installed language pack for that language).
+- On the first launch on a PC whose Windows regional format (the locale used for dates and numbers) is not Japanese, Sashimono asks once whether to switch to English (or to an installed language pack for that language).
 - To change it later, choose 表示 → 設定… (View → Settings), pick 表示の言語 (Display language), press OK, and restart Sashimono. The language changes on restart.
 - Text that has no translation yet is shown in Japanese. Error messages from the AI tools are translated on screen; what is sent to the AI stays Japanese.
 
