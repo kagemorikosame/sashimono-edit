@@ -506,6 +506,7 @@
     "規約を見る": "View terms",
     "解析をアプリの中のスレッドで行うと、先読みや画面と取り合って遅くなり、解析している間は操作も重くなる\n先読みを回しながら場面を解析した実測: スレッド {analysis_thread:g} 倍速 ／ 別のプロセス {analysis_process:g} 倍速\n子のプロセスを起こせない機械では、入れたままでもスレッドで行う": "Analyzing on a thread inside the app competes with prefetch and the display, so it is slower and the UI becomes sluggish while analyzing.\nMeasured while analyzing scenes with prefetch running: thread {analysis_thread:g}x speed / separate process {analysis_process:g}x speed\nOn machines that cannot start child processes, analysis runs on a thread even when this is on.",
     "言語パックのフォルダを開く": "Open language pack folder",
+    "言語パックの作り方": "How to make a language pack",
     "設定": "Settings",
     "設定パネルで、クリックしていない欄でもホイールで値を変える": "Change values with the mouse wheel in the Object settings panel even on fields you haven't clicked",
     "設定パネルの名前のダブルクリックで初期値に戻す": "Double-click a name in the Object settings panel to reset it to its default",

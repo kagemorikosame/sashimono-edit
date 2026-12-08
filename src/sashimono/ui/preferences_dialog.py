@@ -162,6 +162,7 @@ from sashimono.external.limits import WAIT_CHOICES as EXTERNAL_WAIT_CHOICES
 from sashimono.external.setup_text import claude_code_command, codex_config, mcp_command
 from sashimono.gc_policy import IDLE_S, MAX_DEFER_S
 from sashimono.http_api import new_api_token
+from sashimono.links import LANGUAGE_PACKS_URL
 from sashimono.stall_watch import DEFAULT_THRESHOLD_MS, default_log_path
 from sashimono.ui import system_clipboard
 from sashimono.ui.backup_settings import BackupSection, confirm_backup_changes
@@ -2519,7 +2520,25 @@ class PreferencesDialog(QDialog):
         form.addRow("", self._language_notes)
         folder = QPushButton(tr("言語パックのフォルダを開く"), self)
         folder.clicked.connect(self._open_language_folder)
-        form.addRow("", folder)
+        # フォルダを開けても、何をどう書けば読まれるかが分からないと言語パックは作れない
+        # 形式の説明へ同じ所から辿れるようにする
+        guide = QPushButton(tr("言語パックの作り方"), self)
+        guide.clicked.connect(self._open_language_guide)
+        buttons = QHBoxLayout()
+        buttons.addWidget(folder)
+        buttons.addWidget(guide)
+        buttons.addStretch(1)
+        form.addRow("", buttons)
+
+    def _open_language_guide(self, _checked: bool = False) -> None:
+        # 既定のブラウザが決まっていない機械では開けない 黙ると押しても何も起きないように
+        # 見えるので、打ち込めるように URL を出す（メニューの案内と同じ扱い）
+        if not QDesktopServices.openUrl(QUrl(LANGUAGE_PACKS_URL)):
+            QMessageBox.warning(
+                self,
+                tr("表示の言語"),
+                tr("ブラウザを開けませんでした: {url}", url=LANGUAGE_PACKS_URL),
+            )
 
     def _open_language_folder(self, _checked: bool = False) -> None:
         root = pack_root()

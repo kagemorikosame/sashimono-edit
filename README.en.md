@@ -18,8 +18,9 @@ Get `SashimonoEdit-<version>-windows-x64.zip` from the Assets (Windows 10 / 11, 
 [Install](#install) · [Connect an AI agent](#control-it-from-an-ai-agent-mcp) · [Questions and ideas (Discussions)](https://github.com/kagemorikosame/sashimono-edit/discussions)
 
 > [!NOTE]
-> **The user interface is in Japanese only for now.** Menu names below are given in Japanese with an English gloss.
-> The manual ([Wiki](https://github.com/kagemorikosame/sashimono-edit/wiki)) is also Japanese. Questions in English are welcome in Discussions.
+> **From 0.2.9 the user interface can be shown in English** (see [Display language](#display-language)). Earlier versions are Japanese only.
+> Menu names below are given in Japanese with the English label in parentheses, so they match either language.
+> The manual ([Wiki](https://github.com/kagemorikosame/sashimono-edit/wiki)) is Japanese. Questions in English are welcome in Discussions.
 
 ![From an instruction in Claude Code to approval in Sashimono](docs/demo-external-ai.gif)
 
@@ -51,6 +52,17 @@ The executable is not code-signed yet, so Windows SmartScreen may show "Windows 
 If it fails right away with "Failed to load Python DLL", the app cannot start at all, so check the folder first:
 `Sashimono.exe` must sit next to its `_internal` folder, `_internal` must contain `python314.dll` (or it was cut short by extraction or quarantined by antivirus), and the folder should not be inside OneDrive.
 If it starts but something does not work, open PowerShell in the `Sashimono` folder and run `.\Sashimono.exe --self-check | more` to see which component is failing.
+
+## Display language
+
+From 0.2.9, the interface is available in Japanese and English.
+
+- On the first launch on a PC whose Windows regional format (the locale used for dates and numbers) is not Japanese, Sashimono asks once whether to switch to English (or to an installed language pack for that language).
+- To change it later, choose 表示 → 設定… (View → Settings), pick 表示の言語 (Display language), press OK, and restart Sashimono. The language changes on restart.
+- Text that has no translation yet is shown in Japanese. Error messages from the AI tools are translated on screen; what is sent to the AI stays Japanese.
+
+Other languages can be added without touching the code: put a language pack (a JSON table of translations) in `%APPDATA%\Sashimono\languages`, which 言語パックのフォルダを開く (Open language pack folder) under the Display language setting opens.
+The format and the glossary used for English are in [docs/language-packs.md](docs/language-packs.md) (Japanese).
 
 ## Control it from an AI agent (MCP)
 

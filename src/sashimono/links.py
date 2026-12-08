@@ -13,6 +13,7 @@ __all__ = [
     "BETA_MANIFEST_URL",
     "DISCUSSION_CATEGORIES",
     "INSTALL_URL",
+    "LANGUAGE_PACKS_URL",
     "MANUAL_URL",
     "RELEASES_URL",
     "REPORT_URL",
@@ -31,6 +32,12 @@ MANUAL_URL = f"{REPOSITORY_URL}/wiki"
 #: Wiki の入れ方の手順書 配る zip の一番上の説明書きから案内する（#485） exe だけを
 #: 取り出して起動できない人が、エラーの文言から辿り着く先 Wiki のページの名前を変えたら直す
 INSTALL_URL = f"{MANUAL_URL}/手順書-ダウンロードして入れる"
+
+#: 言語パックの作り方（形式と対訳の表） 設定の「表示の言語」から案内する
+#: 訳す人はアプリを入れて最初にこの設定を開くので、そこから形式に辿り着けないと
+#: 置き場のフォルダを開けても何を置けばよいかが分からない
+#: main の docs を指すのは、置き場と形式の説明をリポジトリの 1 か所だけで持つため
+LANGUAGE_PACKS_URL = f"{REPOSITORY_URL}/blob/main/docs/language-packs.md"
 
 #: 不具合・要望・質問の受け口 Discussions のカテゴリを選ぶ画面へ直に飛ばす
 #: Issue は開発者が直す作業を管理する置き場にして、使う人の報告は Discussions で受ける

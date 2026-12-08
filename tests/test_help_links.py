@@ -15,7 +15,13 @@ import pytest
 
 from sashimono.core import userdirs
 from sashimono.core.userdirs import APP_FOLDER
-from sashimono.links import DISCUSSION_CATEGORIES, MANUAL_URL, REPORT_URL, REPOSITORY_URL
+from sashimono.links import (
+    DISCUSSION_CATEGORIES,
+    LANGUAGE_PACKS_URL,
+    MANUAL_URL,
+    REPORT_URL,
+    REPOSITORY_URL,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 ISSUES = ROOT / ".github" / "ISSUE_TEMPLATE"
@@ -44,8 +50,15 @@ class TestLinks:
 
     def test_every_link_stays_in_the_repository(self) -> None:
         # 壊れると、リポジトリを移したときに 1 つだけ古い先へ飛ばし続ける
-        for url in (MANUAL_URL, REPORT_URL):
+        for url in (MANUAL_URL, REPORT_URL, LANGUAGE_PACKS_URL):
             assert url.startswith(REPOSITORY_URL)
+
+    def test_the_language_pack_guide_is_a_file_in_the_repository(self) -> None:
+        # 設定の〔言語パックの作り方〕が開く先 手引きの名前や置き場を変えたのに URL が古いと、
+        # 訳したい人が GitHub の 404 に着いて、形式を知る道が無くなる
+        prefix = f"{REPOSITORY_URL}/blob/main/"
+        assert LANGUAGE_PACKS_URL.startswith(prefix)
+        assert (ROOT / LANGUAGE_PACKS_URL.removeprefix(prefix)).is_file()
 
 
 class TestReportTemplates:
