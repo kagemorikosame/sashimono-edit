@@ -41,8 +41,17 @@ def _shown(markdown: str) -> str:
     """
     kept: list[str] = []
     fence = ""
+    in_comment = False
     previous_blank = True
-    for line in markdown.splitlines():
+    for raw in markdown.splitlines():
+        line = raw
+        if in_comment:
+            # コメントの中の ``` はコードブロックを始めない 先にコメントの終わりを探し、
+            # 終わった後ろだけを普通の行として読む
+            if "-->" not in line:
+                continue
+            line = line.split("-->", 1)[1]
+            in_comment = False
         stripped = line.lstrip(" ")
         indent = len(line) - len(stripped)
         if fence:
@@ -59,10 +68,15 @@ def _shown(markdown: str) -> str:
             # 続く 4 字下げの行も同じブロックとして捨てる
             continue
         previous_blank = not line.strip()
+        # 同じ行で閉じるコメントを消してから、閉じずに次の行へ続くコメントを探す
+        # コードブロックの外でだけ見るので、コードの中の <!-- を取り違えない
+        line = re.sub(r"<!--.*?-->", "", line)
+        if "<!--" in line:
+            line, in_comment = line.split("<!--", 1)[0], True
         kept.append(line)
-    # コードブロックを除いた後で消すので、コードの中の <!-- を取り違えない
-    text = re.sub(r"<!--.*?-->", "", "\n".join(kept), flags=re.S)
-    return re.sub(r"(`+).+?\1", "", text, flags=re.S)
+    # 開きと同じ長さの閉じがあるときだけインラインのコードになる 長さの合わない
+    # バッククォートは普通の文字として出るので、その間のリンクは残す
+    return re.sub(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)", "", "\n".join(kept), flags=re.S)
 
 
 class TestLinks:
@@ -115,6 +129,10 @@ class TestLinks:
         assert "](https://example.com)" in _shown(f"a\n\n{link}\n")
         text = f"```\n<!--\n```\n\n{link}\n\n```\n-->\n```"
         assert "](https://example.com)" in _shown(text)
+        # 逆に、コメントの中の ``` をコードブロックの始まりと取り違えない
+        assert "](https://example.com)" in _shown(f"<!--\n```\n-->\n\n{link}\n")
+        # 長さの合わないバッククォートはインラインのコードにならない
+        assert "](https://example.com)" in _shown(f"``{link}`")
 
     def test_the_language_pack_guide_is_a_file_in_the_repository(self) -> None:
         # 設定の〔言語パックの作り方〕が開く先 手引きの名前や置き場を変えたのに URL が古いと、
