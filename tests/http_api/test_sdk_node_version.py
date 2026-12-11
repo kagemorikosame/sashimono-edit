@@ -43,6 +43,25 @@ def test_ci_refuses_a_node_below_the_floor() -> None:
     assert f'node-version: "{major}"' in ci
     assert "check-latest: true" in ci
     assert "npm ci --engine-strict" in ci
+    # pwsh だと npm ci が断っても次の行へ進むので、止める段で止まらない
+    sdk_step = ci.split("npm ci --engine-strict")[0].rsplit("- name:", 1)[1]
+    assert "shell: bash" in sdk_step
+
+
+def test_typescript_is_held_only_while_the_generator_needs_it() -> None:
+    # Dependabot に TypeScript の 6 以上を出させていないのは、openapi-typescript の peer が ^5.x
+    # だから（#628） peer が広がったら外す 外し忘れると新しい TypeScript が届かないまま残る
+    lock = json.loads((SDK / "package-lock.json").read_text(encoding="utf-8"))
+    peer = lock["packages"]["node_modules/openapi-typescript"]["peerDependencies"]["typescript"]
+    dependabot = (ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8")
+    held = 'dependency-name: "typescript"' in dependabot
+    if peer == "^5.x":
+        assert held, "openapi-typescript が TypeScript 5 系だけなのに、6 以上を止めていない"
+    else:
+        assert not held, (
+            f"openapi-typescript の peer が {peer} になった dependabot.yml の typescript の ignore を"
+            "外して上げる（#628）"
+        )
 
 
 def test_the_floor_and_the_parts_are_kept_up_to_date() -> None:
