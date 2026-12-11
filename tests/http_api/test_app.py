@@ -280,16 +280,21 @@ def test_a_stuck_call_times_out_and_is_cut(monkeypatch: pytest.MonkeyPatch) -> N
     """
     monkeypatch.setattr(app_module, "TIMEOUT_GRACE_SECONDS", 0.0)
     release = threading.Event()
+    entered = threading.Event()
     seen: list[Caller | None] = []
 
     def invoke(operation: Operation, arguments: dict[str, Any], /) -> object:
         seen.append(_CALLER.get())
+        entered.set()
         release.wait(GUARD_SECONDS)
         return None
 
     try:
         with _client(invoke, wait_seconds=0.2) as test_client:
             response = test_client.post("/v1/operations/add_text", headers=AUTH, json={"text": "x"})
+        # 呼び出しは別のスレッドで動くので、遅い機械では 504 を返した後に始まる（CI の 3.12 で
+        # 起きた） そのときも切れた合図は先に立っているはずなので、始まるのを待ってから見る
+        assert entered.wait(GUARD_SECONDS)
     finally:
         release.set()
     assert response.status_code == 504
