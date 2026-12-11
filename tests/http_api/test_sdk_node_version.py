@@ -59,8 +59,8 @@ def test_typescript_is_held_only_while_the_generator_needs_it() -> None:
         assert held, "openapi-typescript が TypeScript 5 系だけなのに、6 以上を止めていない"
     else:
         assert not held, (
-            f"openapi-typescript の peer が {peer} になった dependabot.yml の typescript の ignore を"
-            "外して上げる（#628）"
+            f"openapi-typescript の peer が {peer} になった "
+            "dependabot.yml の typescript の ignore を外して上げる（#628）"
         )
 
 

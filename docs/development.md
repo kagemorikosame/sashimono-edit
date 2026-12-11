@@ -5708,6 +5708,8 @@ Codex は枠が小さく、毎月届く更新すべてには使えない そこ�
   確かめ方は Dependabot の小さい物と同じで、CI が通り、変わったのが版の数字だけならマージしてよい
   GITHUB_TOKEN で作った PR では CI が走らないので、同じ流れが `ci.yml` を起こす
   動かすには、リポジトリの設定（Actions → General）で GitHub Actions に PR を作ることを許す
+  リポジトリに `dependencies` のラベルも要る 無いと Dependabot は付けずに注意を書き込み、node-floor.yml は
+  `gh pr create --label` で PR を作れずに落ちる（2026-12-11 まで無かったのを #625 の書き込みで見つけた）
   手元の Node.js が下限より古いと、SDK の部品を入れた木では `tools/verify.py` の「Node.js の下限」が落ちる
   （CI の `npm ci --engine-strict` と同じ検査）
 - TypeScript の 6 以上は `ignore` で出させていない 型を作る openapi-typescript が peer で `^5.x` しか
