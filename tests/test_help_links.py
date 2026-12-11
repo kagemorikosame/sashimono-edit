@@ -57,7 +57,8 @@ class TestLinks:
     def test_the_readme_links_back_to_the_glama_listing(self, name: str) -> None:
         # awesome-mcp-servers は Glama のページへの逆リンクがあることを載せる条件にしている
         # 文面を直すついでに消すと、一覧から外されても気付かない
-        readme = (ROOT / name).read_text(encoding="utf-8")
+        # HTML のコメントで囲むと画面には出ないのに文字は残るので、コメントを除いてから探す
+        readme = re.sub(r"<!--.*?-->", "", (ROOT / name).read_text(encoding="utf-8"), flags=re.S)
         assert "](https://glama.ai/mcp/servers/kagemorikosame/sashimono-edit)" in readme
 
     def test_the_language_pack_guide_is_a_file_in_the_repository(self) -> None:
