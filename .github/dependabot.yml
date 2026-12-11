@@ -31,6 +31,31 @@ updates:
       actions-minor-patch:
         update-types: ["minor", "patch"]
 
+  # TypeScript の SDK（sdk/typescript）の部品 @types/node・TypeScript・Vitest など
+  # 開発の道具だけで配る zip には入らないが、型の元（@types/node）が古いと Node.js の新しい
+  # 型を使えず、Vitest などの脆弱性の修正も届かない lock があるので版上げの PR を受ける
+  # Node.js 本体の下限（engines）は Dependabot が上げないので、.github/workflows/node-floor.yml が見る
+  - package-ecosystem: npm
+    directory: "/sdk/typescript"
+    schedule:
+      interval: monthly
+    labels: ["dependencies"]
+    commit-message:
+      prefix: "deps(sdk)"
+    # 版上げ（version updates）と脆弱性の修正（security updates）で別にまとめる
+    # applies-to を書かない groups は版上げにしか効かず、脆弱性の修正は 1 部品 1 本で来る
+    groups:
+      sdk-major:
+        update-types: ["major"]
+      sdk-minor-patch:
+        update-types: ["minor", "patch"]
+      sdk-security-major:
+        applies-to: security-updates
+        update-types: ["major"]
+      sdk-security-minor-patch:
+        applies-to: security-updates
+        update-types: ["minor", "patch"]
+
   # pip は**脆弱性の修正だけ**を受ける（版上げの PR は出させない）
   #
   # ロックファイルが無いので、Dependabot にできるのは pyproject の下限
