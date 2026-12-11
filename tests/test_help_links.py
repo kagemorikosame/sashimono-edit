@@ -26,10 +26,54 @@ from sashimono.links import (
 ROOT = Path(__file__).resolve().parent.parent
 ISSUES = ROOT / ".github" / "ISSUE_TEMPLATE"
 TEMPLATES = ROOT / ".github" / "DISCUSSION_TEMPLATE"
+#: README の外の AI の節に置く Glama の掲載へのバッジ この 1 行だけを字下げ無しで書く
+GLAMA_BADGE = (
+    "[![kagemorikosame/sashimono-edit MCP server]"
+    "(https://glama.ai/mcp/servers/kagemorikosame/sashimono-edit/badges/score.svg)]"
+    "(https://glama.ai/mcp/servers/kagemorikosame/sashimono-edit)"
+)
 
 
 def _headings(markdown: str) -> set[str]:
     return {match.group(1).strip() for match in re.finditer(r"^#+\s+(.+)$", markdown, re.M)}
+
+
+def _standalone_lines(markdown: str) -> set[str]:
+    """字下げ無しで、コードブロックと HTML のコメントの外にある行
+
+    逆リンクのバッジは、この形の行（バッジだけの 1 行）で書くと決める Markdown の細かい
+    書き方（入れ子のリスト・インラインのコードなど）まで読み分けると読み手を丸ごと書くことになる
+    形を決めておけば、隠れた書き方は必ずここから外れる 外れた書き方は表示されていても
+    落とすが、落ちる向きは安全側（気付いてこの形へ戻せばよい）
+    """
+    found: set[str] = set()
+    fence = ""
+    in_comment = False
+    for line in markdown.splitlines():
+        stripped = line.lstrip(" ")
+        marker = re.match(r"`{3,}|~{3,}", stripped) if len(line) - len(stripped) <= 3 else None
+        if fence:
+            # コードブロックの中の <!-- はコメントを始めないので、先に閉じだけを探す
+            if (
+                marker
+                and marker.group(0).startswith(fence)
+                and not stripped.strip(fence[0]).strip()
+            ):
+                fence = ""
+            continue
+        if in_comment:
+            # コメントの中の ``` はコードブロックを始めない 閉じた行は後ろも含めて外す
+            in_comment = "-->" not in line
+            continue
+        if "<!--" in line:
+            # コメントに触れる行は丸ごと外し、同じ行で閉じなければ次の行も外す
+            in_comment = "-->" not in line.rsplit("<!--", 1)[1]
+            continue
+        if marker:
+            fence = marker.group(0)
+            continue
+        found.add(line.rstrip())
+    return found
 
 
 class TestLinks:
@@ -52,6 +96,33 @@ class TestLinks:
         # 壊れると、リポジトリを移したときに 1 つだけ古い先へ飛ばし続ける
         for url in (MANUAL_URL, REPORT_URL, LANGUAGE_PACKS_URL):
             assert url.startswith(REPOSITORY_URL)
+
+    @pytest.mark.parametrize("name", ["README.md", "README.en.md"])
+    def test_the_readme_links_back_to_the_glama_listing(self, name: str) -> None:
+        # awesome-mcp-servers は Glama のページへの逆リンクがあることを載せる条件にしている
+        # 文面を直すついでに消すと、一覧から外されても気付かない
+        readme = (ROOT / name).read_text(encoding="utf-8")
+        assert GLAMA_BADGE in _standalone_lines(readme)
+
+    @pytest.mark.parametrize(
+        "hidden",
+        [
+            "<!--\n{link}\n-->",
+            "<!-- {link} -->",
+            "```\n{link}\n```",
+            "~~~md\n{link}\n~~~",
+            "text\n\n    {link}",
+            "`{link}`",
+        ],
+    )
+    def test_hidden_badges_are_not_counted(self, hidden: str) -> None:
+        # 逆リンクの検査が、画面に出ない書き方で通ってしまわないことの確かめ
+        assert GLAMA_BADGE not in _standalone_lines(hidden.format(link=GLAMA_BADGE))
+
+    def test_a_badge_after_a_closed_block_is_counted(self) -> None:
+        # 閉じたコメントやコードブロックの後ろまで外し続けると、表示されるバッジで落ちる
+        text = f"<!--\n```\n-->\n\n```\n<!--\n```\n\n{GLAMA_BADGE}\n"
+        assert GLAMA_BADGE in _standalone_lines(text)
 
     def test_the_language_pack_guide_is_a_file_in_the_repository(self) -> None:
         # 設定の〔言語パックの作り方〕が開く先 手引きの名前や置き場を変えたのに URL が古いと、

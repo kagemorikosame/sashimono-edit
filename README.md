@@ -436,6 +436,10 @@ Claude Code や Codex など、この PC で動かしている AI（外の AI）
 
 繋ぎ方の細かい所（Codex の側の確かめ・待つ長さの合わせ方）と繋がらないときの直し方は [外の AI から操作する](docs/external-ai.md) にあります
 
+MCP サーバの一覧 Glama にも載っています
+
+[![kagemorikosame/sashimono-edit MCP server](https://glama.ai/mcp/servers/kagemorikosame/sashimono-edit/badges/score.svg)](https://glama.ai/mcp/servers/kagemorikosame/sashimono-edit)
+
 ## CLI（画面を出さずに使う）
 
 端末やバッチから、画面を出さずに作品を作り、素材を読み、操作を 1 つ動かして保存できます（0.2.8）
