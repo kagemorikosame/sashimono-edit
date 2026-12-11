@@ -6,10 +6,13 @@
 
 from __future__ import annotations
 
+import io
 import json
 import shutil
 import subprocess
 import sys
+import time
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -217,3 +220,53 @@ def test_the_workflow_retries_only_the_missing_steps() -> None:
     assert "--state all" in workflow
     assert "gh run list --workflow ci.yml --commit" in workflow
     assert "exit 0" not in workflow
+
+
+def test_the_workflow_runs_only_main_and_supersedes_old_prs() -> None:
+    # 別のブランチのコードを書く権限のトークンで動かさない 古い版の PR を残すと、
+    # 後からそちらをマージしたときに下限が戻る
+    workflow = (ROOT / ".github" / "workflows" / "node-floor.yml").read_text(encoding="utf-8")
+    assert "if: github.ref == 'refs/heads/main'" in workflow
+    assert "ref: main" in workflow
+    assert 'startswith(\\"deps/node-\\")' in workflow
+    assert "gh pr close" in workflow
+
+
+class TestIndex:
+    def test_an_index_without_security_marks_fails(self) -> None:
+        # 一覧の形が変わって印が消えると、どの版も修正版に見えず黙って何もしなくなる
+        index = [{"version": "v26.20.0", "date": "2027-01-01"}]
+        with pytest.raises(ValueError, match="security"):
+            node_floor.newer_fixes(index, (26, 15, 0))
+
+    def test_a_transient_failure_is_retried(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # 一時的な不調で週に 1 度の確かめを落とすと、修正版が出ても 1 週間気付かない
+        calls: list[object] = []
+
+        class Response:
+            def __enter__(self) -> io.BytesIO:
+                return io.BytesIO(json.dumps(_index()).encode("utf-8"))
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+        def urlopen(request: object, timeout: float) -> Response:
+            calls.append(request)
+            if len(calls) < 3:
+                raise TimeoutError("時間切れ")
+            return Response()
+
+        monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+        monkeypatch.setattr(time, "sleep", lambda seconds: None)
+        assert node_floor.load_index("https://example.invalid/index.json") == _index()
+        assert len(calls) == 3
+
+    def test_a_lasting_failure_is_raised(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # 取り直しても駄目なら実行を落とし、GitHub の失敗の知らせで気付けるようにする
+        def urlopen(request: object, timeout: float) -> object:
+            raise TimeoutError("時間切れ")
+
+        monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+        monkeypatch.setattr(time, "sleep", lambda seconds: None)
+        with pytest.raises(TimeoutError):
+            node_floor.load_index("https://example.invalid/index.json")

@@ -25,6 +25,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -74,7 +75,10 @@ def current_floor(root: Path) -> Version:
 def security_releases(index: list[dict[str, Any]], major: int) -> list[Release]:
     """同じ大きな版の、脆弱性の修正の印が付いた版を古い順に返す"""
     found = []
+    marked = 0
     for entry in index:
+        if isinstance(entry.get("security"), bool):
+            marked += 1
         try:
             version = parse_version(str(entry.get("version", "")))
         except ValueError:
@@ -82,6 +86,10 @@ def security_releases(index: list[dict[str, Any]], major: int) -> list[Release]:
             continue
         if version[0] == major and entry.get("security") is True:
             found.append(Release(version, str(entry.get("date", ""))))
+    if index and marked == 0:
+        # 一覧の形が変わって印の欄が無くなると、どの版も修正版に見えず「上げる先は無い」で
+        # 黙って終わり続ける 形が違うときは落として、週に 1 度の実行の失敗で知らせる
+        raise ValueError("版の一覧に security の欄が 1 つも無い（一覧の形が変わった）")
     return sorted(found, key=lambda release: release.version)
 
 
@@ -216,11 +224,28 @@ def pull_request_body(old: Version, fixes: list[Release]) -> str:
     return "\n".join(lines) + "\n"
 
 
+#: 版の一覧を取り直すまでに待つ秒 一時的な不調で週に 1 度の確かめを 1 回分落とさないため
+RETRY_SECONDS = (10.0, 30.0)
+
+
+def _fetch(source: str) -> Any:
+    request = urllib.request.Request(source, headers={"User-Agent": "sashimono-node-floor"})
+    for wait in (*RETRY_SECONDS, None):
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                return json.load(response)
+        except OSError:
+            # urllib の失敗（時間切れ・接続の失敗・5xx）は OSError の仲間 取り直しても
+            # 駄目なら上げ直し、実行の失敗として知らせる
+            if wait is None:
+                raise
+            time.sleep(wait)
+    raise AssertionError("ここには来ない")
+
+
 def load_index(source: str) -> list[dict[str, Any]]:
     if source.startswith("https://"):
-        request = urllib.request.Request(source, headers={"User-Agent": "sashimono-node-floor"})
-        with urllib.request.urlopen(request, timeout=60) as response:
-            data = json.load(response)
+        data = _fetch(source)
     else:
         data = json.loads(Path(source).read_text(encoding="utf-8"))
     if not isinstance(data, list):

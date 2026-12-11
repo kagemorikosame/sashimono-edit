@@ -28,9 +28,14 @@ concurrency:
 
 jobs:
   floor:
+    # 書く権限を持つので、main のコードでだけ動かす 手で起こすときに別のブランチを選ぶと、
+    # そのブランチのコードが書く権限のトークンで動く
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: main
 
       - name: 下限を確かめて、上げる先があれば書き換える
         id: floor
@@ -64,6 +69,13 @@ jobs:
               --body-file "$RUNNER_TEMP/body.md"
             state=OPEN
           fi
+          # 前の修正版の PR が開いたままだと、後からそちらをマージしたときに下限が戻る
+          # 新しい版の PR があるなら、古い版の PR は閉じてブランチも消す
+          gh pr list --state open --json number,headRefName \
+            --jq ".[] | select(.headRefName | startswith(\"deps/node-\")) | select(.headRefName != \"$branch\") | .number" |
+            while read -r old; do
+              gh pr close "$old" --delete-branch --comment "$VERSION の PR（$branch）に置き換えた"
+            done
           if [ "$state" = OPEN ]; then
             sha=$(git ls-remote origin "refs/heads/$branch" | cut -f1)
             runs=$(gh run list --workflow ci.yml --commit "$sha" --json databaseId --jq length)
