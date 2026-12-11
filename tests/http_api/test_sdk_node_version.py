@@ -57,19 +57,25 @@ _ONLY_5 = re.compile(
 )
 
 
-def _sdk_typescript_hold() -> str | None:
+def _sdk_typescript_hold(dependabot: str) -> str | None:
     # npm の sdk/typescript の節の中にある typescript の ignore の versions を返す
     # ファイルのどこかに名前があるだけでは、別の節に置いたり versions を消したりしても通ってしまう
-    dependabot = (ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8")
     sections = re.split(r"^\s*- package-ecosystem:", dependabot, flags=re.MULTILINE)
     npm = [s for s in sections if s.startswith(" npm") and 'directory: "/sdk/typescript"' in s]
     assert len(npm) == 1, "dependabot.yml に npm の sdk/typescript の節が 1 つだけある"
-    match = re.search(
-        r'^\s*ignore:\s*\n\s*- dependency-name: "typescript"\s*\n\s*versions: \[(.*)\]\s*$',
+    # 項目ごとに読む ignore の並び・行末のコメント・引用符の有無で読み落とすと、外し忘れを見逃す
+    # 項目は「- dependency-name:」の行と、それより深く字下げされた続きの行
+    item = re.search(
+        r"^(?P<indent>[ ]*)- dependency-name:\s*[\"']?typescript[\"']?\s*(?:#.*)?\n"
+        r"(?P<rest>(?:(?P=indent)[ ]+\S.*\n?)*)",
         npm[0],
         flags=re.MULTILINE,
     )
-    return match.group(1) if match else None
+    if item is None:
+        return None
+    versions = re.search(r"^\s*versions:\s*\[([^\]]*)\]", item.group("rest"), flags=re.MULTILINE)
+    # 名前だけで versions が無い項目は全部の版を止める 空の文字で返し、6 以上だけでないと落とす
+    return versions.group(1).strip() if versions else ""
 
 
 def test_typescript_is_held_only_while_the_generator_needs_it() -> None:
@@ -77,7 +83,7 @@ def test_typescript_is_held_only_while_the_generator_needs_it() -> None:
     # だけだから（#628） peer が広がったら外す 外し忘れると新しい TypeScript が届かないまま残る
     lock = json.loads((SDK / "package-lock.json").read_text(encoding="utf-8"))
     peer = lock["packages"]["node_modules/openapi-typescript"]["peerDependencies"]["typescript"]
-    held = _sdk_typescript_hold()
+    held = _sdk_typescript_hold((ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8"))
     if all(_ONLY_5.fullmatch(part) for part in peer.split("||")):
         # 6.0.0 から上をすべて止める 狭いと、受け付けない版の PR が来て npm ci で落ちる
         assert held == '">=6.0.0"', f"6 以上を止めていない（今の versions: {held}）"
@@ -87,6 +93,47 @@ def test_typescript_is_held_only_while_the_generator_needs_it() -> None:
             " dependabot.yml の typescript の ignore を外して上げる"
             " 受けないなら、この試験の _ONLY_5 に書き方を足す（#628）"
         )
+
+
+_NPM_HEAD = """version: 2
+updates:
+  - package-ecosystem: npm
+    directory: "/sdk/typescript"
+"""
+
+
+@pytest.mark.parametrize(
+    ("ignore", "held"),
+    [
+        (
+            '    ignore:\n      - dependency-name: "typescript"\n        versions: [">=6.0.0"]\n',
+            '">=6.0.0"',
+        ),
+        # 行末のコメント・先に別の依存・引用符の違いでも読める
+        (
+            "    ignore:\n      - dependency-name: vitest\n        versions: ['>=9']\n"
+            "      - dependency-name: 'typescript'  # 理由\n"
+            '        versions: [">=6.0.0"]  # 外す条件\n',
+            '">=6.0.0"',
+        ),
+        # versions が無いと全部の版を止める 6 以上だけではないので空として返す
+        ('    ignore:\n      - dependency-name: "typescript"\n', ""),
+        (
+            '    ignore:\n      - dependency-name: "typescript-eslint"\n'
+            '        versions: [">=9"]\n',
+            None,
+        ),
+        ("", None),
+    ],
+)
+def test_the_hold_reading(ignore: str, held: str | None) -> None:
+    # 書き方の違いで止めているのを読み落とすと、peer が広がっても外し忘れに気付かない
+    # 別の節（github-actions）に同じ名前があっても、npm の節のものとは取らない
+    other = (
+        '  - package-ecosystem: github-actions\n    directory: "/"\n'
+        '    ignore:\n      - dependency-name: "typescript"\n        versions: [">=1"]\n'
+    )
+    assert _sdk_typescript_hold(_NPM_HEAD + ignore + other) == held
 
 
 @pytest.mark.parametrize(
