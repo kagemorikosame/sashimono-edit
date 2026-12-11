@@ -53,6 +53,13 @@ class TestLinks:
         for url in (MANUAL_URL, REPORT_URL, LANGUAGE_PACKS_URL):
             assert url.startswith(REPOSITORY_URL)
 
+    @pytest.mark.parametrize("name", ["README.md", "README.en.md"])
+    def test_the_readme_links_back_to_the_glama_listing(self, name: str) -> None:
+        # awesome-mcp-servers は Glama のページへの逆リンクがあることを載せる条件にしている
+        # 文面を直すついでに消すと、一覧から外されても気付かない
+        readme = (ROOT / name).read_text(encoding="utf-8")
+        assert "](https://glama.ai/mcp/servers/kagemorikosame/sashimono-edit)" in readme
+
     def test_the_language_pack_guide_is_a_file_in_the_repository(self) -> None:
         # 設定の〔言語パックの作り方〕が開く先 手引きの名前や置き場を変えたのに URL が古いと、
         # 訳したい人が GitHub の 404 に着いて、形式を知る道が無くなる

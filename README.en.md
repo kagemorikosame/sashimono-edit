@@ -95,6 +95,10 @@ Saving, exporting, and opening files are not available to the agent. Only progra
 
 The full guide, including Codex approval settings and troubleshooting, is [docs/external-ai.md](docs/external-ai.md) (Japanese).
 
+Sashimono Edit is listed on Glama, a directory of MCP servers:
+
+[![kagemorikosame/sashimono-edit MCP server](https://glama.ai/mcp/servers/kagemorikosame/sashimono-edit/badges/score.svg)](https://glama.ai/mcp/servers/kagemorikosame/sashimono-edit)
+
 ## Questions, ideas, and bug reports
 
 Please use [Discussions](https://github.com/kagemorikosame/sashimono-edit/discussions) rather than Issues: [Q&A](https://github.com/kagemorikosame/sashimono-edit/discussions/new?category=q-a), [Ideas](https://github.com/kagemorikosame/sashimono-edit/discussions/new?category=ideas), [Bug reports](https://github.com/kagemorikosame/sashimono-edit/discussions/new?category=bug-reports), [Compatibility](https://github.com/kagemorikosame/sashimono-edit/discussions/new?category=compatibility).
