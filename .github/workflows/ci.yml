@@ -98,7 +98,7 @@ jobs:
           SASHIMONO_TEST_WORKERS: "4"
         run: python tools/verify.py
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         # TypeScript の SDK（#507 sdk/typescript）は 3.14 の列だけで試す 往復の試験が Python の
         # 受け口を子として起こすので、依存を配る版で入れた列の Python を渡す
         if: matrix.python == '3.14'
