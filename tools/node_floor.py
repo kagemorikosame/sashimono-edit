@@ -106,6 +106,7 @@ def write_floor(root: Path, old: Version, new: Version) -> None:
     途中で落ちて package.json だけが上がると、次に走らせたときは package.json の下限を
     今の下限として読み、「上げる先は無い」で終わる README と lock は古いまま直らない
     そこで先に 3 つとも置き換えを作って確かめ、書く途中で落ちたら書いた物を元へ戻す
+    戻すのにも失敗したら、どれが半端かを例外に書く
     """
     before = ".".join(map(str, old))
     after = ".".join(map(str, new))
@@ -123,12 +124,33 @@ def write_floor(root: Path, old: Version, new: Version) -> None:
     written: list[Path] = []
     try:
         for path, (_, content) in plan.items():
-            path.write_bytes(content)
+            _write_whole(path, content)
             written.append(path)
-    except OSError:
+    except OSError as error:
+        broken: list[str] = []
         for path in written:
-            path.write_bytes(plan[path][0])
+            try:
+                _write_whole(path, plan[path][0])
+            except OSError:
+                broken.append(str(path))
+        if broken:
+            # 戻せなかった物を黙ると、半端な下限のまま次の回が「上げる先は無い」で終わる
+            raise OSError(f"書き換えに失敗し、元へ戻せなかった: {'、'.join(broken)}") from error
         raise
+
+
+def _write_whole(path: Path, content: bytes) -> None:
+    """隣の一時ファイルに書き切ってから入れ替える
+
+    そのまま書くと、切り詰めた後で落ちたときにファイルが壊れたまま残る Path.replace は
+    同じフォルダの中なら一度に入れ替わるので、ファイルは前か後のどちらかの中身になる
+    """
+    temporary = path.with_name(path.name + ".node-floor.tmp")
+    try:
+        temporary.write_bytes(content)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def check_local(root: Path) -> int:

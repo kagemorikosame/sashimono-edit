@@ -131,24 +131,52 @@ class TestWriting:
     def test_a_failed_write_puts_back_what_was_written(
         self, repo: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # 3 つ目を書く所で落ちたら、先に書いた 2 つも元へ戻し、次の回でやり直せるようにする
+        # 3 つ目を途中まで書いた所で落ちたら、壊れた中身を残さず、先に書いた 2 つも元へ戻す
+        # そのうえで次の回は 3 つとも上げられる
         _set_floor(repo, "26.13.1")
         paths = [repo / node_floor.PACKAGE, repo / node_floor.LOCK, repo / node_floor.README]
         before = {path: path.read_bytes() for path in paths}
         real = Path.write_bytes
-        calls: list[Path] = []
 
         def write_bytes(self: Path, data: bytes) -> int:
-            if self == paths[2] and not calls:
-                calls.append(self)
-                raise PermissionError("読み取り専用")
+            if self.name.startswith(paths[2].name):
+                real(self, data[: len(data) // 2])
+                raise OSError("書く途中でディスクがいっぱいになった")
             return real(self, data)
 
         monkeypatch.setattr(Path, "write_bytes", write_bytes)
-        with pytest.raises(PermissionError):
+        with pytest.raises(OSError, match="ディスク"):
             node_floor.write_floor(repo, (26, 13, 1), (26, 15, 0))
         monkeypatch.undo()
         assert {path: path.read_bytes() for path in paths} == before
+        leftovers = list(repo.rglob("*.node-floor.tmp"))
+        assert leftovers == []
+        node_floor.write_floor(repo, (26, 13, 1), (26, 15, 0))
+        assert node_floor.current_floor(repo) == (26, 15, 0)
+        readme = paths[2].read_text(encoding="utf-8")
+        assert "| 対応する Node.js | 26.15.0 以上" in readme
+
+    def test_a_failed_restore_names_the_broken_files(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 戻すのにも失敗したのを黙ると、半端な下限のまま次の回が「上げる先は無い」で終わる
+        _set_floor(repo, "26.13.1")
+        package = repo / node_floor.PACKAGE
+        readme = repo / node_floor.README
+        real = Path.replace
+        calls: list[str] = []
+
+        def replace(self: Path, target: Any) -> Path:
+            calls.append(str(target))
+            # README で落とし、そのあと package.json を戻す所でも落とす
+            if Path(target) == readme or (Path(target) == package and len(calls) > 3):
+                raise OSError("入れ替えられない")
+            return real(self, target)
+
+        monkeypatch.setattr(Path, "replace", replace)
+        with pytest.raises(OSError, match="元へ戻せなかった") as caught:
+            node_floor.write_floor(repo, (26, 13, 1), (26, 15, 0))
+        assert str(package) in str(caught.value)
 
 
 class TestLocal:
