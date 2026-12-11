@@ -1,0 +1,60 @@
+# TypeScript の SDK が求める Node.js の下限を、脆弱性の修正版が出たら上げる PR を出す（#586）
+#
+# Dependabot は部品の版は上げるが engines は上げない 修正版が出ても下限が古いまま残ると、
+# 修正前の版で使い続ける人を止められない 週に 1 度 Node.js の公式の版の一覧を見て、
+# 同じ系列（26 なら 26.x.y）に新しい修正版があれば tools/node_floor.py が 3 か所を書き換える
+#
+# PR はボット（github-actions）が作るので CodeRabbit は審査しない 確かめ方は
+# docs/development.md の「Dependabot の PR」 GITHUB_TOKEN で作った PR では CI が自動で
+# 走らないので、最後に CI を workflow_dispatch で起こし、main の保護が求める検査を付ける
+# 動かすには、リポジトリの設定で GitHub Actions に PR を作ることを許す必要がある
+
+name: Node.js の下限
+
+on:
+  schedule:
+    # 月曜の 12:17（日本時間） Node.js の修正版は火〜水曜に出ることが多く、週の初めに拾う
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+concurrency:
+  group: node-floor
+  cancel-in-progress: false
+
+jobs:
+  floor:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: 下限を確かめて、上げる先があれば書き換える
+        id: floor
+        # 標準の部品だけで書いた道具なので、ランナーの Python をそのまま使う
+        run: python3 tools/node_floor.py update --github-output "$GITHUB_OUTPUT" --body "$RUNNER_TEMP/body.md"
+
+      - name: PR を出す
+        if: steps.floor.outputs.version != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.floor.outputs.version }}
+        run: |
+          branch="deps/node-$VERSION"
+          # 同じ版の PR が出たままなら、毎週同じ物を作らない
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            echo "$branch はもうある"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git commit -am "deps: SDK が求める Node.js の下限を $VERSION へ上げる（脆弱性の修正版）"
+          git push origin "$branch"
+          gh pr create --base main --head "$branch" --label dependencies \
+            --title "deps: SDK が求める Node.js の下限を $VERSION へ上げる" \
+            --body-file "$RUNNER_TEMP/body.md"
+          gh workflow run ci.yml --ref "$branch"

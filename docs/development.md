@@ -5700,6 +5700,12 @@ Codex は枠が小さく、毎月届く更新すべてには使えない そこ�
   混ぜると小さい物まで大きな版上げの確かめ方に巻き込まれる 分けても 1 つの種類で月に多くて 2 本
 - pip は版上げの PR を出させず（`open-pull-requests-limit: 0`）、脆弱性の修正だけが届く
   そのまとめ方は `applies-to: security-updates` で指す
+- TypeScript の SDK（`sdk/typescript`）の npm も同じまとめ方で受ける Node.js 本体の下限（`engines`）は
+  Dependabot が上げないので、週に 1 度の `.github/workflows/node-floor.yml` が `tools/node_floor.py` で
+  同じ系列の新しい脆弱性の修正版を探し、下限・lock・SDK の README を上げる PR を `github-actions[bot]` が出す
+  確かめ方は Dependabot の小さい物と同じで、CI が通り、変わったのが版の数字だけならマージしてよい
+  GITHUB_TOKEN で作った PR では CI が走らないので、同じ流れが `ci.yml` を起こす
+  動かすには、リポジトリの設定（Actions → General）で GitHub Actions に PR を作ることを許す
 - `.coderabbit.yaml` の `reviews.auto_review.ignore_usernames` に `dependabot[bot]` を入れ、
   「Review skipped」の書き込みも出させない
 

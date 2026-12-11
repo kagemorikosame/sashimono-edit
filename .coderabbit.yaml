@@ -38,6 +38,8 @@ reviews:
     # ボットの PR の確かめ方は docs/development.md の「Dependabot の PR」
     ignore_usernames:
       - "dependabot[bot]"
+      # Node.js の下限を上げる PR（.github/workflows/node-floor.yml）を出す
+      - "github-actions[bot]"
 
   path_filters:
     - "!**/*.png"
