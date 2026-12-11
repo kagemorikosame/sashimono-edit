@@ -65,10 +65,11 @@ def _sdk_typescript_hold(dependabot: str) -> tuple[str, ...] | None:
     npm = [s for s in sections if s.startswith(" npm") and 'directory: "/sdk/typescript"' in s]
     assert len(npm) == 1, "dependabot.yml に npm の sdk/typescript の節が 1 つだけある"
     # ignore: の塊だけを読む 塊は ignore: の行と、それより深い行か同じ深さの「- 」で始まる行
+    # 空行とコメントだけの行は YAML では塊を切らないので読み飛ばす 止まると後ろの項目を見落とす
     # allow: などの同じ名前の項目を拾うと、止めていないのに止めていると取り違える
     block = re.search(
         r"^(?P<indent>[ ]*)ignore:[ ]*(?:#.*)?\n"
-        r"(?P<body>(?:(?:(?P=indent)[ ]+\S|(?P=indent)- ).*\n?)*)",
+        r"(?P<body>(?:(?:(?P=indent)[ ]+\S|(?P=indent)- ).*\n?|[ ]*(?:#.*)?\n)*)",
         npm[0],
         flags=re.MULTILINE,
     )
@@ -78,7 +79,7 @@ def _sdk_typescript_hold(dependabot: str) -> tuple[str, ...] | None:
     # 項目は「- dependency-name:」の行と、それより深く字下げされた続きの行
     item = re.search(
         r"^(?P<indent>[ ]*)- dependency-name:\s*[\"']?typescript[\"']?\s*(?:#.*)?\n"
-        r"(?P<rest>(?:(?P=indent)[ ]+\S.*\n?)*)",
+        r"(?P<rest>(?:(?P=indent)[ ]+\S.*\n?|[ ]*(?:#.*)?\n)*)",
         block.group("body"),
         flags=re.MULTILINE,
     )
@@ -149,6 +150,12 @@ updates:
             (">=6.0.0",),
         ),
         ('    allow:\n      - dependency-name: "typescript"\n', None),
+        # 空行とコメントだけの行が挟まっても、塊と項目を最後まで読む
+        (
+            "    ignore:\n\n      # 生成の道具の都合\n      - dependency-name: vitest\n\n"
+            '      - dependency-name: "typescript"\n\n        versions: [">=6.0.0"]\n',
+            (">=6.0.0",),
+        ),
         ("", None),
     ],
 )
