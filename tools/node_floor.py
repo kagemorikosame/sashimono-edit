@@ -19,6 +19,7 @@ CI を止められない 週に 1 度の GitHub Actions（``.github/workflows/no
 from __future__ import annotations
 
 import argparse
+import http.client
 import io
 import json
 import re
@@ -234,9 +235,10 @@ def _fetch(source: str) -> Any:
         try:
             with urllib.request.urlopen(request, timeout=60) as response:
                 return json.load(response)
-        except OSError:
-            # urllib の失敗（時間切れ・接続の失敗・5xx）は OSError の仲間 取り直しても
-            # 駄目なら上げ直し、実行の失敗として知らせる
+        except (OSError, http.client.HTTPException, json.JSONDecodeError):
+            # urllib の失敗（時間切れ・接続の失敗・5xx）は OSError の仲間 本文が途中で切れると
+            # IncompleteRead（HTTPException の仲間）か、長さの無い応答なら JSON の読み損ねになる
+            # 取り直しても駄目なら上げ直し、実行の失敗として知らせる
             if wait is None:
                 raise
             time.sleep(wait)

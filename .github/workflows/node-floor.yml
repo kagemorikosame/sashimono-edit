@@ -69,14 +69,15 @@ jobs:
               --body-file "$RUNNER_TEMP/body.md"
             state=OPEN
           fi
-          # 前の修正版の PR が開いたままだと、後からそちらをマージしたときに下限が戻る
-          # 新しい版の PR があるなら、古い版の PR は閉じてブランチも消す
-          gh pr list --state open --json number,headRefName \
-            --jq ".[] | select(.headRefName | startswith(\"deps/node-\")) | select(.headRefName != \"$branch\") | .number" |
-            while read -r old; do
-              gh pr close "$old" --delete-branch --comment "$VERSION の PR（$branch）に置き換えた"
-            done
           if [ "$state" = OPEN ]; then
+            # 前の修正版の PR が開いたままだと、後からそちらをマージしたときに下限が戻る
+            # 置き換える新しい版の PR が開いているときだけ、古い版の PR を閉じてブランチも消す
+            # 新しい版の PR を人が閉じていたら古い方は残す（閉じると開いた更新が無くなる）
+            gh pr list --state open --json number,headRefName \
+              --jq ".[] | select(.headRefName | startswith(\"deps/node-\")) | select(.headRefName != \"$branch\") | .number" |
+              while read -r old; do
+                gh pr close "$old" --delete-branch --comment "$VERSION の PR（$branch）に置き換えた"
+              done
             sha=$(git ls-remote origin "refs/heads/$branch" | cut -f1)
             runs=$(gh run list --workflow ci.yml --commit "$sha" --json databaseId --jq length)
             if [ "$runs" = 0 ]; then

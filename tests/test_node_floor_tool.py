@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import shutil
@@ -229,7 +230,9 @@ def test_the_workflow_runs_only_main_and_supersedes_old_prs() -> None:
     assert "if: github.ref == 'refs/heads/main'" in workflow
     assert "ref: main" in workflow
     assert 'startswith(\\"deps/node-\\")' in workflow
-    assert "gh pr close" in workflow
+    # 閉じるのは置き換える PR が開いているときだけ 人が新しい方を閉じたのに古い方まで
+    # 閉じると、開いた更新が 1 つも無くなり、閉じた PR は作り直さないので戻らない
+    assert workflow.index('if [ "$state" = OPEN ]') < workflow.index("gh pr close")
 
 
 class TestIndex:
@@ -239,13 +242,24 @@ class TestIndex:
         with pytest.raises(ValueError, match="security"):
             node_floor.newer_fixes(index, (26, 15, 0))
 
-    def test_a_transient_failure_is_retried(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @pytest.mark.parametrize("failure", ["timeout", "incomplete", "cut"])
+    def test_a_transient_failure_is_retried(
+        self, monkeypatch: pytest.MonkeyPatch, failure: str
+    ) -> None:
         # 一時的な不調で週に 1 度の確かめを落とすと、修正版が出ても 1 週間気付かない
+        # 時間切れのほか、本文が途中で切れた応答（長さがあれば IncompleteRead、
+        # 無ければ途中までの JSON）も取り直す
         calls: list[object] = []
+        whole = json.dumps(_index()).encode("utf-8")
 
         class Response:
+            def __init__(self, body: bytes) -> None:
+                self.body = body
+
             def __enter__(self) -> io.BytesIO:
-                return io.BytesIO(json.dumps(_index()).encode("utf-8"))
+                if failure == "incomplete" and self.body != whole:
+                    raise http.client.IncompleteRead(self.body)
+                return io.BytesIO(self.body)
 
             def __exit__(self, *args: object) -> None:
                 return None
@@ -253,8 +267,10 @@ class TestIndex:
         def urlopen(request: object, timeout: float) -> Response:
             calls.append(request)
             if len(calls) < 3:
-                raise TimeoutError("時間切れ")
-            return Response()
+                if failure == "timeout":
+                    raise TimeoutError("時間切れ")
+                return Response(whole[: len(whole) // 2])
+            return Response(whole)
 
         monkeypatch.setattr(urllib.request, "urlopen", urlopen)
         monkeypatch.setattr(time, "sleep", lambda seconds: None)
