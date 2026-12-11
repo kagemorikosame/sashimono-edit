@@ -32,6 +32,39 @@ def _headings(markdown: str) -> set[str]:
     return {match.group(1).strip() for match in re.finditer(r"^#+\s+(.+)$", markdown, re.M)}
 
 
+def _shown(markdown: str) -> str:
+    """GitHub が画面に Markdown として出す部分だけを残す
+
+    コードブロック・4 字下げのコード・HTML のコメント・インラインのコードの中の文字は、
+    リンクの形をしていてもリンクにならない 残したまま探すと、隠したリンクでも検査が通る
+    読み手のライブラリは入れず、README で使う書き方に足りる分だけを見る
+    """
+    kept: list[str] = []
+    fence = ""
+    previous_blank = True
+    for line in markdown.splitlines():
+        stripped = line.lstrip(" ")
+        indent = len(line) - len(stripped)
+        if fence:
+            # 閉じは開きと同じ文字で、長さが開き以上 後ろに言語名などを書けない
+            if indent <= 3 and stripped.startswith(fence) and not stripped.rstrip().strip(fence[0]):
+                fence = ""
+            continue
+        opening = re.match(r"`{3,}|~{3,}", stripped) if indent <= 3 else None
+        if opening:
+            fence = opening.group(0)
+            continue
+        if indent >= 4 and previous_blank:
+            # 空行の後の 4 字下げはコードブロック previous_blank を変えずに進み、
+            # 続く 4 字下げの行も同じブロックとして捨てる
+            continue
+        previous_blank = not line.strip()
+        kept.append(line)
+    # コードブロックを除いた後で消すので、コードの中の <!-- を取り違えない
+    text = re.sub(r"<!--.*?-->", "", "\n".join(kept), flags=re.S)
+    return re.sub(r"(`+).+?\1", "", text, flags=re.S)
+
+
 class TestLinks:
     def test_the_manual_is_the_wiki_home(self) -> None:
         # 〔ヘルプ〕→〔使い方〕（F1）は Wiki のホームを開く ホームの目次と横の目次から
@@ -57,9 +90,31 @@ class TestLinks:
     def test_the_readme_links_back_to_the_glama_listing(self, name: str) -> None:
         # awesome-mcp-servers は Glama のページへの逆リンクがあることを載せる条件にしている
         # 文面を直すついでに消すと、一覧から外されても気付かない
-        # HTML のコメントで囲むと画面には出ないのに文字は残るので、コメントを除いてから探す
-        readme = re.sub(r"<!--.*?-->", "", (ROOT / name).read_text(encoding="utf-8"), flags=re.S)
-        assert "](https://glama.ai/mcp/servers/kagemorikosame/sashimono-edit)" in readme
+        readme = (ROOT / name).read_text(encoding="utf-8")
+        assert "](https://glama.ai/mcp/servers/kagemorikosame/sashimono-edit)" in _shown(readme)
+
+    @pytest.mark.parametrize(
+        "hidden",
+        [
+            "<!--\n{link}\n-->",
+            "```\n{link}\n```",
+            "~~~md\n{link}\n~~~",
+            "text\n\n    {link}",
+            "`{link}`",
+        ],
+    )
+    def test_hidden_links_are_not_counted(self, hidden: str) -> None:
+        # 逆リンクの検査が、画面に出ない書き方で通ってしまわないことの確かめ
+        link = "[![b](x.svg)](https://example.com)"
+        assert "](https://example.com)" not in _shown(hidden.format(link=link))
+
+    def test_shown_links_are_counted(self) -> None:
+        # コードブロックの中の <!-- を、コメントの始まりと取り違えない 取り違えると、
+        # 間にある表示されるリンクまで消して、検査が誤って落ちる
+        link = "[![b](x.svg)](https://example.com)"
+        assert "](https://example.com)" in _shown(f"a\n\n{link}\n")
+        text = f"```\n<!--\n```\n\n{link}\n\n```\n-->\n```"
+        assert "](https://example.com)" in _shown(text)
 
     def test_the_language_pack_guide_is_a_file_in_the_repository(self) -> None:
         # 設定の〔言語パックの作り方〕が開く先 手引きの名前や置き場を変えたのに URL が古いと、
