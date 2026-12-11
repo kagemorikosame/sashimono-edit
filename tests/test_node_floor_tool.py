@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -113,3 +114,78 @@ class TestWriting:
         package.write_text(text.replace(f'">={now}"', '">=26"'), encoding="utf-8")
         with pytest.raises(ValueError):
             node_floor.current_floor(repo)
+
+    def test_a_missing_readme_row_writes_nothing(self, repo: Path) -> None:
+        # README の行が見つからないのに package.json だけ上げると、次の回は上げた後の
+        # 下限を読んで「上げる先は無い」で終わり、README と lock が古いまま直らない
+        _set_floor(repo, "26.13.1")
+        readme = repo / node_floor.README
+        readme.write_text("表を消した README\n", encoding="utf-8")
+        before = {
+            path: (repo / path).read_bytes() for path in (node_floor.PACKAGE, node_floor.LOCK)
+        }
+        with pytest.raises(ValueError):
+            node_floor.write_floor(repo, (26, 13, 1), (26, 15, 0))
+        assert {path: (repo / path).read_bytes() for path in before} == before
+
+    def test_a_failed_write_puts_back_what_was_written(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 3 つ目を書く所で落ちたら、先に書いた 2 つも元へ戻し、次の回でやり直せるようにする
+        _set_floor(repo, "26.13.1")
+        paths = [repo / node_floor.PACKAGE, repo / node_floor.LOCK, repo / node_floor.README]
+        before = {path: path.read_bytes() for path in paths}
+        real = Path.write_bytes
+        calls: list[Path] = []
+
+        def write_bytes(self: Path, data: bytes) -> int:
+            if self == paths[2] and not calls:
+                calls.append(self)
+                raise PermissionError("読み取り専用")
+            return real(self, data)
+
+        monkeypatch.setattr(Path, "write_bytes", write_bytes)
+        with pytest.raises(PermissionError):
+            node_floor.write_floor(repo, (26, 13, 1), (26, 15, 0))
+        monkeypatch.undo()
+        assert {path: path.read_bytes() for path in paths} == before
+
+
+class TestLocal:
+    def test_a_tree_without_the_sdk_parts_is_skipped(self, repo: Path) -> None:
+        # CI は verify.py を Node.js を入れる前に走らせる ランナーに前からある別の系列の
+        # 版で落とすと、SDK を使っていないのに検証が通らない
+        assert node_floor.check_local(repo) == 0
+
+    @pytest.mark.parametrize(("version", "code"), [("v26.13.1", 1), ("v26.15.0", 0)])
+    def test_an_old_node_fails_where_the_sdk_is_installed(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch, version: str, code: int
+    ) -> None:
+        # 修正前の Node.js で SDK を試したまま、手元の検証が「すべて通過」と出ないように
+        _set_floor(repo, "26.15.0")
+        (repo / node_floor.PACKAGE).parent.joinpath("node_modules").mkdir()
+        monkeypatch.setattr(shutil, "which", lambda name: "node")
+
+        def run(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            return subprocess.CompletedProcess(args, 0, stdout=f"{version}\n", stderr="")
+
+        monkeypatch.setattr(subprocess, "run", run)
+        assert node_floor.check_local(repo) == code
+
+    def test_a_missing_node_fails_where_the_sdk_is_installed(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 部品は入っているのに node が無いのは、PATH が壊れているか別の木を見ている
+        (repo / node_floor.PACKAGE).parent.joinpath("node_modules").mkdir()
+        monkeypatch.setattr(shutil, "which", lambda name: None)
+        assert node_floor.check_local(repo) == 1
+
+
+def test_the_workflow_retries_only_the_missing_steps() -> None:
+    # ブランチがあるだけで終えると、前の回が push の後に落ちたとき PR も CI も無いまま残る
+    # 閉じた PR を作り直すと、人が要らないと決めた物が毎週戻ってくる
+    workflow = (ROOT / ".github" / "workflows" / "node-floor.yml").read_text(encoding="utf-8")
+    assert "gh pr list --head" in workflow
+    assert "--state all" in workflow
+    assert "gh run list --workflow ci.yml --commit" in workflow
+    assert "exit 0" not in workflow

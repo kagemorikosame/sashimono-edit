@@ -44,17 +44,30 @@ jobs:
           VERSION: ${{ steps.floor.outputs.version }}
         run: |
           branch="deps/node-$VERSION"
-          # 同じ版の PR が出たままなら、毎週同じ物を作らない
+          # 3 つの段（ブランチ・PR・CI）をそれぞれ確かめて、欠けている所だけをやる
+          # ブランチがあるだけで終えると、前の回が push の後で落ちたとき、PR も CI も
+          # 無いまま毎週「もうある」で終わる
           if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
             echo "$branch はもうある"
-            exit 0
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git switch -c "$branch"
+            git commit -am "deps: SDK が求める Node.js の下限を $VERSION へ上げる（脆弱性の修正版）"
+            git push origin "$branch"
           fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git switch -c "$branch"
-          git commit -am "deps: SDK が求める Node.js の下限を $VERSION へ上げる（脆弱性の修正版）"
-          git push origin "$branch"
-          gh pr create --base main --head "$branch" --label dependencies \
-            --title "deps: SDK が求める Node.js の下限を $VERSION へ上げる" \
-            --body-file "$RUNNER_TEMP/body.md"
-          gh workflow run ci.yml --ref "$branch"
+          # 閉じた PR（人が要らないと決めた物）は作り直さない
+          state=$(gh pr list --head "$branch" --state all --json state --jq '.[0].state // ""')
+          if [ -z "$state" ]; then
+            gh pr create --base main --head "$branch" --label dependencies \
+              --title "deps: SDK が求める Node.js の下限を $VERSION へ上げる" \
+              --body-file "$RUNNER_TEMP/body.md"
+            state=OPEN
+          fi
+          if [ "$state" = OPEN ]; then
+            sha=$(git ls-remote origin "refs/heads/$branch" | cut -f1)
+            runs=$(gh run list --workflow ci.yml --commit "$sha" --json databaseId --jq length)
+            if [ "$runs" = 0 ]; then
+              gh workflow run ci.yml --ref "$branch"
+            fi
+          fi

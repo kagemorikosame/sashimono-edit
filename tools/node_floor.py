@@ -2,6 +2,7 @@ r"""TypeScript の SDK が求める Node.js の下限を、同じ系列の最新
 
     .venv\Scripts\python.exe tools\node_floor.py check     # 今の下限と、上げる先があるかを出す
     .venv\Scripts\python.exe tools\node_floor.py update    # 上げる先があれば 3 か所を書き換える
+    .venv\Scripts\python.exe tools\node_floor.py local     # 手元の Node.js が下限に届くか
 
 下限は ``sdk/typescript/package.json`` の ``engines.node`` lock の同じ欄、
 SDK の README の「対応する Node.js」の 3 か所に書く Dependabot は部品の版は上げるが
@@ -21,6 +22,8 @@ import argparse
 import io
 import json
 import re
+import shutil
+import subprocess
 import sys
 import urllib.request
 from dataclasses import dataclass
@@ -87,26 +90,72 @@ def newer_fixes(index: list[dict[str, Any]], floor: Version) -> list[Release]:
     return [release for release in security_releases(index, floor[0]) if release.version > floor]
 
 
-def _replace_once(path: Path, old: str, new: str) -> None:
-    text = path.read_text(encoding="utf-8")
+def _replaced(path: Path, old: str, new: str) -> tuple[bytes, bytes]:
+    """書き換える前と後の中身 書くのは 3 つとも作れてから"""
+    before = path.read_bytes()
+    text = before.decode("utf-8")
     if text.count(old) != 1:
         # 2 か所以上や 0 か所だと、どれが下限か分からない 黙って書くと別の部品の欄を変える
         raise ValueError(f"{path} に {old!r} がちょうど 1 つでない（{text.count(old)} 個）")
-    path.write_bytes(text.replace(old, new).encode("utf-8"))
+    return before, text.replace(old, new).encode("utf-8")
 
 
 def write_floor(root: Path, old: Version, new: Version) -> None:
+    """3 か所を、全部書けたときだけ書き換えた状態にする
+
+    途中で落ちて package.json だけが上がると、次に走らせたときは package.json の下限を
+    今の下限として読み、「上げる先は無い」で終わる README と lock は古いまま直らない
+    そこで先に 3 つとも置き換えを作って確かめ、書く途中で落ちたら書いた物を元へ戻す
+    """
     before = ".".join(map(str, old))
     after = ".".join(map(str, new))
-    _replace_once(root / PACKAGE, f'"node": ">={before}"', f'"node": ">={after}"')
-    _replace_once(root / LOCK, f'"node": ">={before}"', f'"node": ">={after}"')
-    _replace_once(
-        root / README, README_ROW.format(version=before), README_ROW.format(version=after)
-    )
-    # 書いた後に読み直して、npm が読む欄が本当に変わったかを確かめる
-    lock = json.loads((root / LOCK).read_text(encoding="utf-8"))
-    if lock["packages"][""]["engines"]["node"] != f">={after}" or current_floor(root) != new:
-        raise ValueError("書き換えた後の下限が合わない")
+    engines = (f'"node": ">={before}"', f'"node": ">={after}"')
+    readme = (README_ROW.format(version=before), README_ROW.format(version=after))
+    plan = {
+        root / PACKAGE: _replaced(root / PACKAGE, *engines),
+        root / LOCK: _replaced(root / LOCK, *engines),
+        root / README: _replaced(root / README, *readme),
+    }
+    lock = json.loads(plan[root / LOCK][1].decode("utf-8"))
+    if lock["packages"][""]["engines"]["node"] != f">={after}":
+        # 置き換えた欄が npm の読む欄（lock の頭の engines）でなかった
+        raise ValueError("lock の頭の engines を書き換えられない")
+    written: list[Path] = []
+    try:
+        for path, (_, content) in plan.items():
+            path.write_bytes(content)
+            written.append(path)
+    except OSError:
+        for path in written:
+            path.write_bytes(plan[path][0])
+        raise
+
+
+def check_local(root: Path) -> int:
+    """手元の Node.js が下限に届いているか（tools/verify.py の 1 段）
+
+    CI は npm ci --engine-strict で落とすが、手元の verify.py にも同じ検査が無いと、
+    修正前の Node.js で SDK を試したまま「すべて通過」と出る
+    見るのは SDK の部品を入れた木（node_modules がある）だけ CI では verify.py を
+    Node.js を入れる前に走らせ、ランナーに前から入っている別の系列の版がここで引っかかる
+    """
+    if not (root / PACKAGE).parent.joinpath("node_modules").is_dir():
+        print("SDK の部品が入っていないので飛ばす（npm ci の後に確かめる）")
+        return 0
+    floor = current_floor(root)
+    node = shutil.which("node")
+    if node is None:
+        print("SDK の部品は入っているのに node が見つからない")
+        return 1
+    output = subprocess.run(
+        [node, "--version"], capture_output=True, text=True, check=False, timeout=60
+    ).stdout
+    version = parse_version(output)
+    print(f"手元の Node.js {'.'.join(map(str, version))} 下限 {'.'.join(map(str, floor))}")
+    if version < floor:
+        print("下限より古い Node.js で SDK を試している 修正版へ上げてから npm ci し直す")
+        return 1
+    return 0
 
 
 def pull_request_body(old: Version, fixes: list[Release]) -> str:
@@ -159,12 +208,14 @@ def load_index(source: str) -> list[dict[str, Any]]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("command", choices=["check", "update"])
+    parser.add_argument("command", choices=["check", "update", "local"])
     parser.add_argument("--index", default=INDEX_URL, help="版の一覧の URL かファイル（試験用）")
     parser.add_argument("--root", type=Path, default=ROOT, help="書き換えるリポジトリの頭")
     parser.add_argument("--github-output", type=Path, help="GitHub Actions の出力のファイル")
     parser.add_argument("--body", type=Path, help="PR の本文を書くファイル")
     args = parser.parse_args(argv)
+    if args.command == "local":
+        return check_local(args.root)
 
     floor = current_floor(args.root)
     fixes = newer_fixes(load_index(args.index), floor)

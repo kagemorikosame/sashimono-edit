@@ -40,6 +40,9 @@ STEPS: list[tuple[str, list[str]]] = [
     # tr に通した文言に本体のどの言語も訳を持つ・古い訳が残っていない（tools/i18n.py #578）
     # 見るのは tr に通した文言だけなので、まだ移していない画面では落ちない
     ("言語の表", ["tools/i18n.py", "check"]),
+    # SDK の部品を入れた木で、Node.js が engines の下限（脆弱性の修正版）に届いているか
+    # CI の npm ci --engine-strict と同じ検査を手元でもする（tools/node_floor.py #586）
+    ("Node.js の下限", ["tools/node_floor.py", "local"]),
 ]
 
 

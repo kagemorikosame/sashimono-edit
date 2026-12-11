@@ -42,10 +42,18 @@ updates:
     labels: ["dependencies"]
     commit-message:
       prefix: "deps(sdk)"
+    # 版上げ（version updates）と脆弱性の修正（security updates）で別にまとめる
+    # applies-to を書かない groups は版上げにしか効かず、脆弱性の修正は 1 部品 1 本で来る
     groups:
       sdk-major:
         update-types: ["major"]
       sdk-minor-patch:
+        update-types: ["minor", "patch"]
+      sdk-security-major:
+        applies-to: security-updates
+        update-types: ["major"]
+      sdk-security-minor-patch:
+        applies-to: security-updates
         update-types: ["minor", "patch"]
 
   # pip は**脆弱性の修正だけ**を受ける（版上げの PR は出させない）
