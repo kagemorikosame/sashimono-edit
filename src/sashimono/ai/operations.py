@@ -5384,7 +5384,7 @@ def _sound_numbers(
             rows.append(row)
     else:
         shortest = max(1, math.ceil(min_silence / TICK_SECONDS - 1e-9))
-        for low, high, loudest in profile.silences(silence_db, shortest):
+        for low, high, peak_db in profile.silences(silence_db, shortest):
             start, end = _tick_frame(report, low), _tick_frame(report, high)
             rows.append(
                 {
@@ -5392,7 +5392,7 @@ def _sound_numbers(
                     "end_frame": end,
                     "start_seconds": round(start / report.fps, 2),
                     "seconds": round((high - low) * TICK_SECONDS, 1),
-                    "loudest_dbfs": round(loudest, 1),
+                    "loudest_dbfs": round(peak_db, 1),
                 }
             )
     for row in rows:
