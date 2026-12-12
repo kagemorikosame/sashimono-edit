@@ -119,6 +119,10 @@ jobs:
           SASHIMONO_PYTHON: ${{ steps.python.outputs.python-path }}
         # --engine-strict は Node.js が engines の下限より古いと入れずに落とす 既定の警告だけだと
         # 修正前の版で試したまま緑になる
+        # bash で走らせる Windows の既定の pwsh は外のコマンドが失敗しても次の行へ進むので、
+        # npm ci が断っても型検査と試験が走り、どこで落ちたかが分かりにくくなる（#627 で起きた）
+        # bash は set -e 付きで起こされ、失敗した行で止まる
+        shell: bash
         run: |
           node --version
           npm ci --engine-strict

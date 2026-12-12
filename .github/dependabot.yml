@@ -42,6 +42,13 @@ updates:
     labels: ["dependencies"]
     commit-message:
       prefix: "deps(sdk)"
+    # TypeScript の 6 以上は出させない 型を作る openapi-typescript（最新の 7.13.0）が peer で
+    # ^5.x しか受け付けず、npm ci が入れずに落ちる 7 は Go で書き直された版で、openapi-typescript が
+    # 呼ぶ今までの API が無いので、上書きで押し込むと型の生成が壊れる（#627 #628）
+    # openapi-typescript の peer が広がると test_sdk_node_version.py が落ちるので、そのとき外す
+    ignore:
+      - dependency-name: "typescript"
+        versions: [">=6.0.0"]
     # 版上げ（version updates）と脆弱性の修正（security updates）で別にまとめる
     # applies-to を書かない groups は版上げにしか効かず、脆弱性の修正は 1 部品 1 本で来る
     groups:

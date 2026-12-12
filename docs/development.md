@@ -5708,8 +5708,16 @@ Codex は枠が小さく、毎月届く更新すべてには使えない そこ�
   確かめ方は Dependabot の小さい物と同じで、CI が通り、変わったのが版の数字だけならマージしてよい
   GITHUB_TOKEN で作った PR では CI が走らないので、同じ流れが `ci.yml` を起こす
   動かすには、リポジトリの設定（Actions → General）で GitHub Actions に PR を作ることを許す
+  リポジトリに `dependencies` のラベルも要る 無いと Dependabot は付けずに注意を書き込み、node-floor.yml は
+  `gh pr create --label` で PR を作れずに落ちる（2026-12-11 まで無かったのを #625 の書き込みで見つけた）
   手元の Node.js が下限より古いと、SDK の部品を入れた木では `tools/verify.py` の「Node.js の下限」が落ちる
   （CI の `npm ci --engine-strict` と同じ検査）
+- TypeScript の 6 以上は `ignore` で出させていない 型を作る openapi-typescript が peer で `^5.x` しか
+  受け付けず、7 は openapi-typescript が呼ぶ API ごと無くなったため（#627 #628） openapi-typescript の
+  peer が広がると `tests/http_api/test_sdk_node_version.py` が落ちるので、そのとき `ignore` を外して上げる
+  部品の都合で上げられない版上げが来たら、同じように理由と外す条件を書いて止め、外し時を試験で知らせる
+  `versions` で書いた `ignore` は脆弱性の修正にも効く 止めた範囲にしか修正が無い脆弱性は PR が来ないので、
+  Security タブの Dependabot alerts で気付き、そのときは止めた理由（生成の道具）から先に片付ける
 - `.coderabbit.yaml` の `reviews.auto_review.ignore_usernames` に `dependabot[bot]` を入れ、
   「Review skipped」の書き込みも出させない
 
