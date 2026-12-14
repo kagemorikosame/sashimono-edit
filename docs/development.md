@@ -263,6 +263,7 @@ from sashimono.core.i18n import tr, tr_later
 #: モジュールの頭の定数は印だけ（tr_later はそのまま返す）
 FILLS = ((FILL_BLACK, tr_later("黒（既定）")), (FILL_CHECKER, tr_later("市松模様")))
 
+
 def build(self) -> None:
     self.setWindowTitle(tr("設定"))
     for value, text in FILLS:

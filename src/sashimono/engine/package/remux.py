@@ -171,6 +171,31 @@ def _decode_seconds(packet: av.Packet[Any]) -> Fraction | None:
     return stamp * as_fraction(packet.time_base)
 
 
+def _stream_of(packet: av.Packet[Any]) -> av.stream.Stream:
+    """パケットの道 読み手から来たパケットには必ず付いている
+
+    PyAV 19.1 から型は ``None`` になりうると書く 道の無いパケットが来たら書き出しを止める
+    黙って飛ばすと、その道だけが抜けた動画を渡すことになる
+    """
+    # Packet[Any] の道は Any で返る 道として受けて、戻す型を確かめる
+    stream: av.stream.Stream | None = packet.stream
+    if stream is None:
+        raise ValueError("道の分からないパケットを読んだ")
+    return stream
+
+
+def _codec_of(stream: av.stream.Stream) -> av.codec.context.CodecContext:
+    """道の符号の設定 PyAV 19.1 から型は ``None`` になりうると書く
+
+    ここへ来るのは音と絵の道だけで、どちらも設定を持つ 無い道が来たら止める 名前を空にして
+    進めると、無音にできない音を無音にできると見て、区間の外の音を漏らしうる
+    """
+    codec = stream.codec_context
+    if codec is None:
+        raise ValueError(f"道 {stream.index} の符号の設定が読めない")
+    return codec
+
+
 class Cancelled(Exception):  # noqa: N818 止めたことを知らせる印で、失敗ではない
     """利用者が止めた"""
 
@@ -274,7 +299,7 @@ def _write(
 
             def put(packet: av.Packet[Any]) -> None:
                 """パケットを 1 つ書く 同じ時刻の物は 2 度書かない"""
-                index = packet.stream.index
+                index = _stream_of(packet).index
                 stamp = packet.pts if packet.pts is not None else packet.dts
                 if stamp is None or stamp in written[index]:
                     return
@@ -312,7 +337,7 @@ def _write(
                 # 遅く始まる道があると、頭のパケットを探すのに長く読む その間も止められるように
                 if cancelled():
                     raise Cancelled
-                index = packet.stream.index
+                index = _stream_of(packet).index
                 if index in anchored or _seconds(packet) is None:
                     continue
                 if index in picture_indices and not packet.is_keyframe:
@@ -375,7 +400,7 @@ def _steady(stream: av.stream.Stream, muxer: str) -> bool:
     return (
         stream.type == "audio"
         and muxer in ("mov", "mp4")
-        and str(stream.codec_context.name) in _PCM_SILENCE
+        and str(_codec_of(stream).name) in _PCM_SILENCE
     )
 
 
@@ -396,7 +421,8 @@ def _hush(
     ``spans`` は頭の順に並び重ならない ``starts`` はその頭の並び
     """
     shown = _seconds(packet)
-    codec = packet.stream.codec_context
+    # 音の道の設定（速さとチャンネル）を読む 型の上は道の種類を問わない設定なので Any で受ける
+    codec: Any = _codec_of(_stream_of(packet))
     name = str(codec.name)
     rate = int(codec.sample_rate or 0)
     width = _PCM_BYTES[name] * int(codec.channels or 0)
@@ -424,7 +450,7 @@ def _hush(
     quiet.dts = packet.dts
     quiet.duration = packet.duration
     quiet.time_base = packet.time_base
-    quiet.stream = packet.stream
+    quiet.stream = _stream_of(packet)
     return quiet
 
 
@@ -465,7 +491,7 @@ def _copy_span(
     for packet in reader.demux(*kept):
         if cancelled():
             raise Cancelled
-        index = packet.stream.index
+        index = _stream_of(packet).index
         if index in finished:
             continue
         shown = _seconds(packet)
@@ -698,10 +724,12 @@ def _decoding_setup(path: Path, index: int) -> tuple[tuple[object, ...], Fractio
         stream = container.streams[index]
         codec = stream.codec_context
         # 音の道でなければ速さとチャンネルを持たない（0 にして、長さを読めない側へ倒す）
+        # 設定そのものが無い道（PyAV 19.1 から型が None になりうる）も名前を空にして同じく倒す
         rate = int(getattr(codec, "sample_rate", 0) or 0)
         size = int(getattr(codec, "frame_size", 0) or 0)
         channels = int(getattr(codec, "channels", 0) or 0)
-        setup = (str(codec.name), rate, channels, bytes(codec.extradata or b""))
+        name = str(getattr(codec, "name", ""))
+        setup = (name, rate, channels, bytes(getattr(codec, "extradata", None) or b""))
         return setup, Fraction(size, rate) if size > 0 and rate > 0 else _UNKNOWN_LENGTH
 
 
@@ -1114,7 +1142,9 @@ def _frame_at(
         for frame in reader.decode(stream):
             if cancelled():
                 raise Cancelled
-            if frame.pts is None:
+            # PyAV 19.1 から道を種類で絞らずに解くと字幕の型も返りうる
+            # 絵の道を渡しているので絵だけ見る
+            if not isinstance(frame, av.VideoFrame) or frame.pts is None:
                 continue
             if frame.pts * base > moment:
                 break

@@ -255,10 +255,11 @@ class TestTheEnd:
                 chunk = av.AudioFrame.from_ndarray(samples, format="fltp", layout="mono")
                 chunk.sample_rate = 48000
                 chunk.pts = index * 1024
-                for packet in sound.encode(chunk):
-                    container.mux(packet)
-            for packet in sound.encode():
-                container.mux(packet)
+                # 名前を絵のパケットと分ける PyAV 19.1 から型が道の種類ごとに違う
+                for piece in sound.encode(chunk):
+                    container.mux(piece)
+            for piece in sound.encode():
+                container.mux(piece)
         with av.open(str(path)) as container:
             assert container.duration is not None and container.duration / 1_000_000 > 4
         found = analyze_scenes(path)
