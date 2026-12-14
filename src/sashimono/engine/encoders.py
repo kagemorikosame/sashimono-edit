@@ -197,7 +197,9 @@ def _open_context(name: str) -> av.video.codeccontext.VideoCodecContext:
     context.bit_rate = PROBE_BIT_RATE
     options = encoder_options(name, PROBE_BIT_RATE)
     if options:
-        context.options = options
+        # 写しを作って渡す PyAV 19.1 から options は文字列以外の値も受ける型になり、
+        # 値が文字列だけの辞書をそのまま渡すと型が合わない（中身は同じ）
+        context.options = dict(options)
     context.open()
     return context
 

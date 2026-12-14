@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Any
 
 import pytest
 from OpenGL.error import GLError
@@ -281,7 +282,10 @@ class TestWhenTheGpuRunsOut:
 
         class Failing(Factory):
             def __call__(self, width: int, height: int) -> CacheSurface:
-                raise GLError(err=1285)
+                # PyOpenGL 4.0 から型が付いたが、GLError の作り方には付いていない
+                # 3.1 では型が無いので無視の印は使えず（使われない印になる） Any で呼ぶ
+                failure: Any = GLError
+                raise failure(err=1285)
 
         cache, _ = _cache(4, factory=Failing())
         _fill(cache, 0)

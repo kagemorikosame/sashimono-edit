@@ -591,6 +591,8 @@ NOTICES_NAME = "THIRD_PARTY_NOTICES.txt"
 #: 使用許諾の写しを dist-info に持っていない包み（配布名を小文字で）
 #: 写しが無いことは一覧（THIRD_PARTY_NOTICES.md）に書いてある 足すときも、先に一覧へ
 #: 書いてからここへ足す 黙って足すと、写しの無い物を無いまま配ることになる
+#: PyOpenGL は 4.0 から写しを持つ 配る版（THIRD_PARTY_NOTICES.md）を 4.0 以上へ上げたら
+#: ここから外し、一覧の「写しが無い」の記述も直す
 WITHOUT_LICENSE_FILES = frozenset({"pyopengl"})
 
 #: いつも積む包み ``Sashimono.exe`` の起動部そのものが PyInstaller の物で、組み立ての記録では

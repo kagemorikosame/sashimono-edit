@@ -42,6 +42,20 @@ from tests.color_bars import (
 )
 
 
+def _visible(plane: av.video.plane.VideoPlane) -> bytes:
+    """yuv420p の面の、絵の入っている所だけ（行の後ろの詰め物を除く）
+
+    面は行の長さを揃えるために後ろを詰めてあり、詰め物の中身は決まっていない
+    丸ごと比べると、同じ絵でもたまたま残っていた値で食い違う（PyAV 19.1 の CI で落ちた）
+    yuv420p の面は 1 画素 1 バイトなので、絵の幅のバイトだけを各行から取る
+    """
+    rows = memoryview(plane).cast("B")
+    return b"".join(
+        bytes(rows[top : top + plane.width])
+        for top in range(0, plane.line_size * plane.height, plane.line_size)
+    )
+
+
 class TestWriting:
     def test_rgb_becomes_bt709_limited(self) -> None:
         # 直す前は swscale の既定の BT.601 で、赤の Y が 63 ではなく 81 になっていた
@@ -75,7 +89,7 @@ class TestWriting:
             assert reused.color_primaries == fresh.color_primaries
             assert reused.color_trc == fresh.color_trc
             for plane, expected in zip(reused.planes, fresh.planes, strict=True):
-                assert bytes(plane) == bytes(expected)
+                assert _visible(plane) == _visible(expected)
 
     def test_rgba_and_rgb24_give_the_same_pixels(self) -> None:
         # 書き出しは合成結果を RGBA のまま渡し、rgb24 へ詰め直す手間を省いている
@@ -87,7 +101,7 @@ class TestWriting:
             av.VideoFrame.from_ndarray(np.ascontiguousarray(with_alpha), format="rgba"), "yuv420p"
         )
         for plane, expected in zip(rgba.planes, plain.planes, strict=True):
-            assert bytes(plane) == bytes(expected)
+            assert _visible(plane) == _visible(expected)
 
     def test_an_rgb_target_is_left_alone(self) -> None:
         # 行列の無い書式へ行列を持ち込むと、値が YUV の式で曲げられる

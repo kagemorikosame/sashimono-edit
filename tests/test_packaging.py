@@ -948,17 +948,27 @@ class TestTheNotices:
     def test_a_package_without_a_license_file_stops_it(
         self, builder: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """写しを持たない包みは、一覧に書いたうえで名指しで許した物だけ通す"""
-        import OpenGL
+        """写しを持たない包みは、一覧に書いたうえで名指しで許した物だけ通す
 
-        source = [Path(OpenGL.__file__)]
-        listing = _listing("PyOpenGL", "pyinstaller")
-        allowed = builder.collect_licenses(tmp_path / "a", source, (), notices=listing)
-        assert not [p for p in allowed if "PyOpenGL" in p], allowed
+        包みは手で作る 入っている実物（PyOpenGL）で試すと、4.0 から写しを持つように
+        なったので、新しい版を入れた CI で許す側も断る側も確かめられなくなる
+        """
+        distribution = _distribution(tmp_path / "info", [], [])
+        source = tmp_path / "sample" / "__init__.py"
+        owners = {builder._key(source): distribution}
+        listing = "| `sample` | 1.0 |\n" + _listing("pyinstaller")
+
+        monkeypatch.setattr(builder, "WITHOUT_LICENSE_FILES", frozenset({"sample"}))
+        allowed = builder.collect_licenses(
+            tmp_path / "a", [source], (), owners=owners, notices=listing
+        )
+        assert not [p for p in allowed if "sample" in p], allowed
 
         monkeypatch.setattr(builder, "WITHOUT_LICENSE_FILES", frozenset())
-        refused = builder.collect_licenses(tmp_path / "b", source, (), notices=listing)
-        assert any("PyOpenGL" in p and "写し" in p for p in refused), refused
+        refused = builder.collect_licenses(
+            tmp_path / "b", [source], (), owners=owners, notices=listing
+        )
+        assert any("sample" in p and "写し" in p for p in refused), refused
 
     def test_a_package_missing_from_the_list_stops_it(
         self, builder: ModuleType, tmp_path: Path

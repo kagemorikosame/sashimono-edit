@@ -35,7 +35,8 @@ Get `SashimonoEdit-<version>-windows-x64.zip` from the Assets (Windows 10 / 11, 
   Subtitles belong to the source media, so cutting or retiming never knocks them out of sync.
 - **AI**: the built-in assistant (Claude) edits for real and checks its own result from rendered frames and measurements.
   External agents (Claude Code, Codex) can read the open project over MCP and make undoable edits that you approve in the app.
-- **Compatibility**: runs AviUtl scripts (Lua 5.1) and reads `.exo` / `.exa` / `.object`, AviUtl2 aliases and YMM4 item templates.
+  Your own tools and TypeScript code can call the same operations through a local HTTP API (see [Control it over HTTP](#control-it-over-http)).
+- **Compatibility**: runs AviUtl scripts (Lua 5.1) and reads `.exo` / `.exa` / `.object`, AviUtl2 projects (`.aup2`), AviUtl2 aliases and YMM4 item templates.
   Templates can be placed on the timeline or applied only as a look to existing subtitles.
 - **Export and hand-off**: GPU (NVENC, AMF, QSV) or CPU export to MP4, MOV, MKV, WebM and audio-only formats;
   a portable package (`.smex`) bundling a project with its media; a headless CLI (`Sashimono-cli.exe`).
@@ -98,6 +99,20 @@ The full guide, including Codex approval settings and troubleshooting, is [docs/
 Sashimono Edit is listed on Glama, a directory of MCP servers:
 
 [![kagemorikosame/sashimono-edit MCP server](https://glama.ai/mcp/servers/kagemorikosame/sashimono-edit/badges/score.svg)](https://glama.ai/mcp/servers/kagemorikosame/sashimono-edit)
+
+### Control it over HTTP
+
+Since 0.2.9, programs other than AI agents (your own tools, Node.js or TypeScript, any language) can read the open project and request undoable edits over HTTP.
+The operations are the same as for external agents, and edits happen only when you allow them in the app.
+
+1. In 表示 → 設定… (View → Settings), turn on HTTP の API を受け付ける (Accept the HTTP API) below the external AI section and press OK. It is off by default, and no port is opened while it is off.
+2. Copy the passphrase under HTTP の API の合言葉 (HTTP API passphrase) with 〔写す〕 (Copy) and give it to the calling program.
+3. Send requests to `http://127.0.0.1:<port>`, where the port is the HTTP の API のポート (HTTP API port) setting (47823 by default). From TypeScript, the typed SDK in `sdk/typescript` makes the calls for you.
+
+Only this PC (127.0.0.1) is accepted; other PCs and web pages cannot call it.
+HTTP の API の変更を自動で承認する (Automatically approve changes from the HTTP API) skips the approval window and is separate from the external AI setting (off by default).
+While it is listening, the status bar shows "HTTP API listening".
+The full guide, with authentication, the list of operations, and the SDK, is [docs/http-api.md](docs/http-api.md) (Japanese).
 
 ## Questions, ideas, and bug reports
 

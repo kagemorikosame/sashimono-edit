@@ -636,6 +636,16 @@ def frame_index(pts: int, start: int | None, time_base: Fraction, rate: float) -
 Picture = tuple[int, "Callable[[], np.ndarray]"]
 
 
+def _rgb(frame: Any) -> np.ndarray:
+    """絵を RGB の配列へ 後で変換するために :func:`functools.partial` で包んで渡す
+
+    ``frame.to_ndarray`` を直に包むと、PyAV 19.1 の型の重ね書きから形式ごとの戻り値を
+    選べず、別の形式の型（面ごとの配列の組）で読まれる
+    """
+    rgb: np.ndarray = frame.to_ndarray(format="rgb24")
+    return rgb
+
+
 def _ymm4_frames(video: Path) -> Iterator[Picture]:
     """書き出した動画を頭から 1 枚ずつ返す"""
     import av
@@ -648,7 +658,7 @@ def _ymm4_frames(video: Path) -> Iterator[Picture]:
                 continue
             # PyAV 19 から time_base の型が AVRational になった 分子と分母から Fraction にする
             index = frame_index(frame.pts, stream.start_time, as_fraction(frame.time_base), rate)
-            yield index, partial(frame.to_ndarray, format="rgb24")
+            yield index, partial(_rgb, frame)
 
 
 class References:
