@@ -107,7 +107,7 @@ The operations are the same as for external agents, and edits happen only when y
 
 1. In 表示 → 設定… (View → Settings), turn on HTTP の API を受け付ける (Accept the HTTP API) below the external AI section and press OK. It is off by default, and no port is opened while it is off.
 2. Copy the passphrase under HTTP の API の合言葉 (HTTP API passphrase) with 〔写す〕 (Copy) and give it to the calling program.
-3. Send requests to `http://127.0.0.1:47823`. From TypeScript, the typed SDK in `sdk/typescript` makes the calls for you.
+3. Send requests to `http://127.0.0.1:<port>`, where the port is the HTTP の API のポート (HTTP API port) setting (47823 by default). From TypeScript, the typed SDK in `sdk/typescript` makes the calls for you.
 
 Only this PC (127.0.0.1) is accepted; other PCs and web pages cannot call it.
 HTTP の API の変更を自動で承認する (Automatically approve changes from the HTTP API) skips the approval window and is separate from the external AI setting (off by default).
