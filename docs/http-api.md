@@ -144,7 +144,7 @@ Windows PowerShell 5.1 の `Invoke-WebRequest` は、断りの答え（4xx 5xx�
 
 ## 3. TypeScript の SDK
 
-置き場は `sdk/typescript/` まだ npm へは公開していない（下の「公開の案」）
+置き場は `sdk/typescript/` まだ npm へは公開していない（公開の案は [SDK の README](../sdk/typescript/README.md) の「公開の案」）
 
 ```ts
 import { SashimonoClient } from "sashimono-edit";
