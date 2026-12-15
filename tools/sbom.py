@@ -63,7 +63,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import build_package  # noqa: E402
 import collect_sources  # noqa: E402
-from package_notices import canonical_name  # noqa: E402
+from package_notices import RustCrate, canonical_name, rust_crates  # noqa: E402
 
 from sashimono import __version__  # noqa: E402
 from sashimono.update.package import BUILD_INFO_NAME  # noqa: E402
@@ -614,6 +614,46 @@ def _python_parts(
     return [grouped[name] for name in sorted(grouped, key=lambda name: (name != "Python", name))]
 
 
+#: Rust で書いた部品の拡張（``Sashimono`` からの相対） 中の crate はこのファイルへ組み込まれている
+NATIVE_EXTENSION = "_internal/sashimono/native/_ext.pyd"
+
+
+def _rust_parts(names: list[str], rows: dict[str, RustCrate], problems: list[str]) -> list[Found]:
+    """Rust の部品の拡張に組み込んだ crate と標準ライブラリ（#607）
+
+    crate は拡張の中に静的に組み込まれ、ファイルとしては現れない 拡張のハッシュは本体（一覧の頭）に
+    載るので、ここには部品の名前・版・使用許諾だけを書く 組み立てだけの crate は配る物に入らない
+    ので載せない（ソースは collect_sources.py が添付する）
+    """
+    if f"{_APP}/{NATIVE_EXTENSION}" not in names:
+        if rows:
+            problems.append(
+                f"{NATIVE_EXTENSION} が zip に無いのに、使用許諾の一覧に Rust の表がある"
+            )
+        return []
+    bundled = [row for row in rows.values() if row.bundled]
+    if not bundled:
+        problems.append(f"{NATIVE_EXTENSION} を積んでいるが、使用許諾の一覧に Rust の表が無い")
+    found: list[Found] = []
+    for index, row in enumerate(bundled):
+        if not any(name.startswith(f"{_LICENSES}{row.copy}/") for name in names):
+            problems.append(f"{row.name} の写し licenses/{row.copy} が zip に無い")
+        is_crate = row.name != "Rust の標準ライブラリ"
+        found.append(
+            Found(
+                10_000 + index,
+                row.name,
+                row.version,
+                license_entry(row.license),
+                purl=f"pkg:cargo/{row.name}@{row.version}" if is_crate else None,
+                source=row.source,
+                evidence=f"{_APP}/{NATIVE_EXTENSION}",
+                note="Rust の部品の拡張に組み込んだ物",
+            )
+        )
+    return found
+
+
 @dataclass
 class Bom:
     """作った一覧と、表にあるが積んでいないので外した物"""
@@ -665,6 +705,13 @@ def generate(path: Path) -> Bom:
             build_package.version_text(python) if python else None,
             problems,
         )
+        try:
+            rust = rust_crates(notices)
+        except ValueError as exc:
+            # 表の形が崩れていれば、ほかの止める理由と同じく BomError で返す 素の例外のまま
+            # 抜けると、package.yml の要約に止めた理由が並ばない
+            raise BomError([f"使用許諾の一覧の Rust の表を読めない: {exc}"]) from exc
+        native += _rust_parts(names, rust, problems)
         own_files = place_leftovers(archive, record, found, native) if not problems else {}
     if problems:
         raise BomError(problems)

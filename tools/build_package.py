@@ -60,6 +60,7 @@ sys.path.insert(0, str(ROOT / "src"))
 # 一覧を読む部品は隣の道具（標準ライブラリだけで動く CI が依存を入れる前に使う）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import build_native  # noqa: E402
 from package_notices import canonical_name, listed_versions  # noqa: E402
 
 from sashimono import __version__  # noqa: E402
@@ -646,10 +647,30 @@ def pyinstaller_arguments(work: Path, dist: Path) -> list[str]:
             arguments += ["--collect-submodules", package]
     for module in SHARED_HIDDEN_IMPORTS:
         arguments += ["--hidden-import", module]
+    # Rust で書いた部品（#607） 包み（sashimono.native）が関数の中で読むので PyInstaller も
+    # 辿れるが、名指しして積み忘れを無くす 積んだかは組み立て（native_extension_problems）と
+    # 自己診断が見る
+    arguments += ["--hidden-import", NATIVE_EXTENSION]
     for module in EXCLUDED_MODULES:
         arguments += ["--exclude-module", module]
     arguments.append(str(ROOT / "src" / "sashimono" / "__main__.py"))
     return arguments
+
+
+#: Rust で書いた部品の拡張モジュール（tools/build_native.py が組む）
+NATIVE_EXTENSION = "sashimono.native._ext"
+
+
+def native_extension_problems(internal: Path) -> list[str]:
+    """組み立てたフォルダに Rust の部品（``_ext.pyd``）が 1 つだけ入っているか
+
+    無いまま配ると、リミッターを使った所で初めて落ちる（読むのは呼んだ時） 2 つあると、
+    どちらが読まれるかが Python の探し方次第になる
+    """
+    found = sorted(path.name for path in (internal / "sashimono" / "native").glob("_ext*.pyd"))
+    if len(found) != 1:
+        return [f"Rust の部品（sashimono/native/_ext.pyd）が 1 つでない: {found}"]
+    return []
 
 
 #: 組み立てだけに効く引数（値を取る物は True） spec を作る所へは渡せない
@@ -1745,6 +1766,13 @@ def main(argv: list[str] | None = None, *, dist: Path | None = None) -> int:
             return 1
         import PyInstaller.__main__
 
+        # Rust の部品を、配る設定（--release）で今の crate から組んでから積む 前に組んだ物を
+        # 黙って積むと、直した Rust が配る zip に入らない 変わっていなければ組まない
+        try:
+            build_native.build()
+        except build_native.NativeBuildError as exc:
+            print(f"[NG] {exc}")
+            return 1
         write_version_file(work)
         spec = write_spec(work, pyinstaller_arguments(work, dist))
         with _without_developer_path():
@@ -1781,6 +1809,7 @@ def main(argv: list[str] | None = None, *, dist: Path | None = None) -> int:
         f"後から入れる部品が使う標準ライブラリが無い: {name}" for name in missing_stdlib(record)
     ]
     problems += native_license_problems(bundle / "_internal")
+    problems += native_extension_problems(bundle / "_internal")
     problems += collect_licenses(bundle, sources, (ROOT / "src", record))
     if problems:
         for problem in problems:

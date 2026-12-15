@@ -16,6 +16,7 @@ import sys
 import zipfile
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import pytest
 
@@ -50,7 +51,20 @@ OWNERS = {
     "_internal/av.libs/avutil-60-" + "1" * 32 + ".dll": "av",
     "_internal/av.libs/libx264-165-" + "2" * 32 + ".dll": "av",
     "_internal/OpenGL/__init__.pyc": "pyopengl",
+    # Rust の部品の拡張（#607） 本体のソースから組むので出どころは本体
+    "_internal/sashimono/native/_ext.pyd": "sashimono",
 }
+
+
+def _rust_copies() -> dict[str, bytes]:
+    """一覧の Rust の表の、拡張に組み込む物の写し"""
+    from package_notices import rust_crates
+
+    return {
+        f"Sashimono/licenses/{row.copy}/LICENSE-MIT": b"mit"
+        for row in rust_crates(NOTICES).values()
+        if row.bundled
+    }
 
 
 def _zip(
@@ -85,6 +99,8 @@ def _zip(
         "Sashimono/_internal/av.libs/avutil-60-" + "1" * 32 + ".dll": b"avutil",
         "Sashimono/_internal/av.libs/libx264-165-" + "2" * 32 + ".dll": b"x264",
         "Sashimono/_internal/OpenGL/__init__.pyc": b"pyc",
+        "Sashimono/_internal/sashimono/native/_ext.pyd": b"ext",
+        **_rust_copies(),
         **(extra or {}),
     }
     bundled = {
@@ -163,6 +179,50 @@ class TestGenerate:
         python = next(name for name in found if name.startswith("Python"))
         assert found[python]["version"] == ".".join(str(part) for part in minimum_python())
 
+    def test_the_crates_inside_the_rust_extension_are_listed(
+        self, tool: ModuleType, tmp_path: Path
+    ) -> None:
+        """Rust の部品に組み込んだ crate を purl 付きで載せ、組み立てだけの crate は載せない
+
+        crate は拡張の中に静的に入っていてファイルとして現れない 一覧に載らないと、pyo3 などの
+        脆弱性を照合の道具が見つけられない 組み立てだけの crate を載せると、配っていない物の
+        脆弱性で騒ぐ
+        """
+        bom = tool.generate(_write(tmp_path, _zip(tool)))
+        found = _components(bom.data)
+        pyo3: Any = found["pyo3"]
+        assert pyo3["purl"].startswith("pkg:cargo/pyo3@")
+        assert pyo3["evidence"]["occurrences"][0]["location"].endswith("_ext.pyd")
+        assert "Rust の標準ライブラリ" in found
+        assert "syn" not in found
+        own = bom.data["metadata"]["component"]["components"]
+        assert "_internal/sashimono/native/_ext.pyd" in {item["name"] for item in own}
+
+    def test_a_rust_crate_without_its_copy_stops(self, tool: ModuleType, tmp_path: Path) -> None:
+        """拡張に組み込んだ crate の写しが zip に無ければ止める 使用許諾をそろえずに配らない"""
+        drop = tuple(name for name in _rust_copies() if "/pyo3-0" in name)
+        with pytest.raises(tool.BomError, match="pyo3 の写し"):
+            tool.generate(_write(tmp_path, _zip(tool, drop=drop)))
+
+    def test_a_zip_without_the_rust_extension_stops(self, tool: ModuleType, tmp_path: Path) -> None:
+        """一覧に Rust の表があるのに拡張が無い zip は止める 積み忘れたまま一覧を書かない"""
+        name = "Sashimono/_internal/sashimono/native/_ext.pyd"
+        owners = {key: value for key, value in OWNERS.items() if not key.endswith("_ext.pyd")}
+        archive = _zip(tool, drop=(name,))
+        buffer = io.BytesIO(archive)
+        with zipfile.ZipFile(buffer) as source:
+            record = json.loads(source.read("Sashimono/bundled-files.json"))
+        record["files"] = owners
+        rebuilt = io.BytesIO()
+        with zipfile.ZipFile(buffer) as source, zipfile.ZipFile(rebuilt, "w") as target:
+            for item in source.namelist():
+                data = source.read(item)
+                if item == "Sashimono/bundled-files.json":
+                    data = json.dumps(record).encode()
+                target.writestr(item, data)
+        with pytest.raises(tool.BomError, match=r"_ext\.pyd が zip に無い"):
+            tool.generate(_write(tmp_path, rebuilt.getvalue()))
+
     def test_listed_but_not_bundled_parts_are_left_out(
         self, tool: ModuleType, tmp_path: Path
     ) -> None:
@@ -214,6 +274,21 @@ class TestGenerate:
         drop = ("Sashimono/THIRD_PARTY_NOTICES.txt",)
         with pytest.raises(tool.BomError, match="THIRD_PARTY_NOTICES"):
             tool.generate(_write(tmp_path, _zip(tool, drop=drop)))
+
+    def test_a_broken_rust_table_stops_as_a_bom_error(
+        self, tool: ModuleType, tmp_path: Path
+    ) -> None:
+        """Rust の表の形が崩れていれば BomError で止める
+
+        素の ValueError で抜けると、組み立ての要約に止めた理由が並ばず、どこを直すか分からない
+        """
+        broken = NOTICES.replace(
+            "| 拡張に組み込む | `pyo3-0.30.1\\` |", "| どこか | `pyo3-0.30.1\\` |"
+        )
+        assert broken != NOTICES
+        extra = {"Sashimono/THIRD_PARTY_NOTICES.txt": broken.encode("utf-8")}
+        with pytest.raises(tool.BomError, match="Rust の表を読めない"):
+            tool.generate(_write(tmp_path, _zip(tool, extra=extra)))
 
     def test_a_zip_without_the_record_stops(self, tool: ModuleType, tmp_path: Path) -> None:
         """出どころの記録の無い zip から中身を推して作ると、推し方の漏れが一覧の欠けになる"""
@@ -341,7 +416,11 @@ class TestGenerate:
         }
         assert "_internal/numpy/_core/multiarray.cp314-win_amd64.pyd" in files(found["numpy"])
         assert "_internal/_ssl.pyd" in files(found["Python"])
-        assert files(data["metadata"]["component"]) == {"Sashimono.exe"}
+        # 本体のソースから組んだ Rust の部品（#607）も本体の物としてハッシュを載せる
+        assert files(data["metadata"]["component"]) == {
+            "Sashimono.exe",
+            "_internal/sashimono/native/_ext.pyd",
+        }
         hashed = set().union(*(files(item) for item in found.values()))
         hashed |= files(data["metadata"]["component"])
         with zipfile.ZipFile(archive) as opened:
@@ -372,7 +451,11 @@ class TestGenerate:
         assert isinstance(inner, list)
         # 名前だけを見ると、ハッシュの欄が欠けても通ってしまう アルゴリズムと値まで照らす
         hashes = {str(item["name"]): item.get("hashes") for item in inner}
-        assert set(hashes) == {"Sashimono.exe", "Sashimono-cli.exe"}
+        assert set(hashes) == {
+            "Sashimono.exe",
+            "Sashimono-cli.exe",
+            "_internal/sashimono/native/_ext.pyd",
+        }
         assert hashes["Sashimono-cli.exe"] == [
             {"alg": "SHA-256", "content": hashlib.sha256(b"MZ cli").hexdigest()}
         ]

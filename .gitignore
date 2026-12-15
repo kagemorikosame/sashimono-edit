@@ -31,3 +31,10 @@ htmlcov/
 *.key
 /update.json
 /update.json.sig
+
+# Rust で組んだ拡張（tools/build_native.py が置く） 機械と Python で中身が変わるので入れない
+/src/sashimono/native/_ext.*.pyd
+/src/sashimono/native/_ext.pyd
+/src/sashimono/native/_ext.*.so
+/src/sashimono/native/_ext.stamp
+/native/target/

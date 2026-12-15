@@ -14,8 +14,10 @@
    ```
    .venv\Scripts\python.exe tools\verify.py
    ```
-   ruff → mypy(strict) → pytest 1 つでも落ちたら終了コードが非 0
+   Rust の部品を組む → rustfmt と clippy → ruff → mypy(strict) → pytest 1 つでも落ちたら終了コードが非 0
    「動くコードを書いた」で止めない リファクタと検証までが 1 つの作業
+   Rust の道具（rustup）と maturin は開発の必須 無いと最初の段で入れ方を言って落ちる
+   Rust の部品（`native/`）の書き方は [docs/development.md](docs/development.md) の「Rust で部品を書く」
 
 3. **コメントは日本語で「なぜ」を書く** 何をしているかはコードを読めば分かる
    書くのは、そう書いた理由と、そう書かないとどうなるか

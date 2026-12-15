@@ -63,6 +63,10 @@ dev = [
     "mypy>=1.14",
     # 配る zip を作る（tools/build_package.py） 使う人の機械には入らない
     "pyinstaller>=6.22",
+    # Rust で書いた部品（native/ #607）を組む（tools/build_native.py） 開発の必須（本人の決定
+    # 2026-12-16） Rust の道具（rustup）は別に入れる 組んだ拡張は本体の包みの中へ置くので、
+    # maturin そのものは使う人の機械にも配る zip にも入らない
+    "maturin>=1.16,<2",
 ]
 mutation = [
     # Windows で動く mutation testing mutmut は fork が要るため WSL の外では動かない

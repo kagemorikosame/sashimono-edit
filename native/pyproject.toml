@@ -1,0 +1,17 @@
+# 拡張モジュールを maturin で組むための設定（tools/build_native.py が使う）
+# 本体（../pyproject.toml）の組み方は hatchling のまま変えない 本体の wheel をこれで組むと、
+# 版の出どころが Cargo.toml と __init__.py の 2 か所に分かれる
+[build-system]
+requires = ["maturin>=1.16,<2"]
+build-backend = "maturin"
+
+[project]
+name = "sashimono-native"
+requires-python = ">=3.12"
+dynamic = ["version"]
+
+[tool.maturin]
+# wheel は入れずに、中の拡張（_ext.pyd か _ext.abi3.so）だけを tools/build_native.py が取り出して
+# src/sashimono/native/ へ置く Python から見える名前（sashimono.native._ext）は置き場で決まり、
+# 拡張の中の名前（PyInit__ext）は Cargo.toml の [lib] name で決まる
+bindings = "pyo3"

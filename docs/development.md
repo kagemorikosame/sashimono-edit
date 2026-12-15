@@ -24,6 +24,11 @@ Sashimono の開発で守ることをここにまとめる **このファイル�
 .venv\Scripts\python.exe -m pip install -e ".[dev]"
 ```
 
+Rust の道具も入れる（**開発の必須** #607 本人の決定 2026-12-16） https://rustup.rs の rustup-init で
+rustup を入れる Windows は Visual Studio Build Tools の「C++ によるデスクトップ開発」も要る（配る zip の
+起動部を組むのと同じ物） 組む Rust の版は `native/rust-toolchain.toml` で留めてあり、初めて組むときに
+rustup が入れる maturin は上の `.[dev]` で入る 無いと `tools/verify.py` の最初の段が入れ方を言って落ちる
+
 字幕起こし（`asr`）と AI 連携（`ai`）は**既定では入れない** 合計 2 GB を超えるので、
 ソフト内の導入ボタンから必要になった時点で入れる 画面の解析（onnxruntime と winrt の包み
 #324）も同じく、`表示 → 設定…` の〔画面の解析の部品…〕から入れる
@@ -36,8 +41,9 @@ Sashimono の開発で守ることをここにまとめる **このファイル�
 .venv\Scripts\python.exe tools\verify.py
 ```
 
-ruff（書式・規約）→ mypy（strict）→ pytest → 句点 → 試験の書き添えをまとめて走らせる **1 つでも落ちたら
-終了コードが非 0** CI もこれと同じものを走らせるので、手元で通れば CI でも通る
+Rust の部品を組む → rustfmt と clippy と使用許諾の一覧 → ruff（書式・規約）→ mypy（strict）→ pytest → 句点 →
+試験の書き添えをまとめて走らせる **1 つでも落ちたら終了コードが非 0** CI もこれと同じものを走らせるので、
+手元で通れば CI でも通る Rust の部品は crate が変わったときだけ組み直す（下の「Rust で部品を書く」）
 
 CI だけは pytest を 4 つのプロセスに分けて並べて走らせる（pytest-xdist）
 `verify.py` は環境変数 `SASHIMONO_TEST_WORKERS` に数（または `auto`）が入っていれば
@@ -1870,6 +1876,85 @@ AI の道具 `transcribe` は、モデルを AI が渡した名前のまま使�
   （`core/commands/fit.py`） 合わせるのは画素で置くのをやめる操作 静止画は知らせない
   ステータスバーの知らせは解析の終わりの知らせで上書きしない 失敗の訳と重なれば合わせ方を先に書く
   （編集画面で確かめると、新しい素材では数秒で消え、失敗の長いパスに押されて画面の外へ出ていた）
+
+### Rust で部品を書く（#607）
+
+CPU で重い処理（音の加工・粒や雲のような生成物・ファイルの読み書き・外の AI との通り道）は Rust で
+書ける 描画は今の GLSL のまま（案 A 本人の決定 2026-12-16） Rust は PyO3 の拡張モジュール 1 つに
+まとめ、Python から関数として呼ぶ 速さの目安は #607 の表（リミッターは numpy の版の 1/10 ほど）
+
+置き場
+
+| 所 | 中身 |
+|---|---|
+| `native/Cargo.toml` `Cargo.lock` | crate（`sashimono-native`） 依存の版はロックで留める |
+| `native/rust-toolchain.toml` | 組む Rust の版 開発機・CI・配る zip で同じ版の標準ライブラリを積む |
+| `native/src/lib.rs` | 拡張の入口 機能ごとのモジュールの `register` を呼ぶだけ |
+| `native/src/<機能>.rs` | 機能 1 つ（今は `limiter.rs`） 計算は純粋な Rust の関数、Python の口は `#[pyfunction]` |
+| `native/src/buffers.rs` | numpy の配列を Rust の切れ端として読み書きする共通の部品 |
+| `src/sashimono/native/__init__.py` | Python 側の薄い包み 呼ぶ側はここの関数だけを使う |
+| `src/sashimono/native/_ext.pyi` | 拡張の型の写し（mypy strict が読む） |
+| `src/sashimono/native/_ext.pyd`（`.so`） | `tools/build_native.py` が組んで置く リポジトリには入れない |
+
+組み方
+
+```
+.venv\Scripts\python.exe tools\build_native.py
+.venv\Scripts\python.exe tools\build_native.py lint
+```
+
+1 行目は変わっていれば組む（verify の最初の段） 2 行目は rustfmt・clippy -D warnings・使用許諾の一覧を見る
+
+- maturin で wheel を組み、中の拡張 1 つだけを `src/sashimono/native/` へ取り出す 本体の包みの組み方
+  （hatchling）は変えない 本体を maturin で組むと、版の出どころが `Cargo.toml` と `__init__.py` に分かれる
+- `.venv` へ `maturin develop` で入れない worktree は本体の `.venv` を分け合うので、1 つの木で組んだ拡張が
+  ほかの木の試験に読まれる `src` の中へ置けば、verify が先に読ませる `src` の物が読まれる
+- 組むかは `native/` のファイル（`target` を除く）の sha256 で決め、組んだときの値を `_ext.stamp` に残す
+  Rust を直して組まずに pytest だけを走らせると、`tests/test_native_build.py` が古いと言って落ちる
+- abi3（Python 3.12 以上で同じ 1 つの拡張）で組む 開発機と CI の Python の版を変えても組み直さずに済む
+- Windows は Rust の拡張を開いたまま置き換えられない 組み直すときは、その木で動かしている Sashimono や
+  Python を閉じる
+- `pip install -e .` を worktree で打たない 分け合う `.venv` の本体の置き場が、その木へ書き換わる
+
+関数の足し方（#610 のファイルの書き換え・#611 の外の AI の通り道・#612 のメモリの測り方も同じ形で足す）
+
+1. `native/src/<機能>.rs` を作る 計算は `#[pyfunction]` から分けた純粋な Rust の関数にし、`register` で
+   Python へ出す関数を足す 名前は `<機能>_<動き>`（拡張の中は平たく並ぶので、頭で機能を分ける）
+2. `native/src/lib.rs` に `mod <機能>;` と `<機能>::register(module)?;` を足す
+3. `_ext.pyi` に型を書き、`src/sashimono/native/__init__.py` に包みの関数を足す 呼ぶ側は包みを使う
+   拡張は包みの関数の中で `import sashimono.native._ext as _ext` で読む（呼んだ時に初めて読む）
+   名前と引数が写しと食い違うと `tests/test_native_build.py` が落ちる
+4. 前の Python の版があるなら、比べる間は消さずに `<名前>_numpy` のように残し、同じ入力で同じ値になる
+   試験（hypothesis で範囲の端まで）と、`tools/bench_native.py` の項目を足す 速くならなければ移さない
+
+書き方の約束
+
+- 配列は C の並びで連続した物だけを受ける 包みの側で `np.ascontiguousarray` を通し、出力は numpy に
+  作らせて（`np.empty`）Rust が書く Rust の側で大きな物を作ると tracemalloc に映らず、メモリの山の
+  比べが当てにならない
+- 重い計算は GIL を放す（`py.detach`） 放さないと、計算の間は画面の係が Python の行を進められない
+  放した後は `buffers::Area` で場所だけを渡す 入力と出力が重なる配列・読み出し専用の配列は断る
+- 起動で拡張を読まない（`tests/test_native_build.py` が起動で読むモジュールを読んで確かめる）
+- Python の例外へ変えられない失敗（panic）は書かない 範囲の外の値は `PyValueError` で返す
+- crate は Windows・Linux・macOS の 3 つで組める物だけを選ぶ（#608 #609 で ほかの OS へ広げる）
+  OS ごとに違う所は Rust の `#[cfg(...)]` で書き分け、Python の側に分かれ道を作らない
+- `unsafe` には `// SAFETY:` で守っている約束を書く
+
+crate を足す・上げる
+
+- `native/Cargo.lock` を直したら、`THIRD_PARTY_NOTICES.md` の Rust の表（crate・版・使用許諾・積み方）を
+  直す 拡張に組み込む crate（通常の依存を辿れる物）は `tools\build_native.py licenses` で使用許諾の写しを
+  `licenses/<crate>-<版>/` へ写す 前の版の写しは消す 表と写しが Cargo.lock と合わないと
+  `build_native.py lint`（verify の段）と試験が落ちる
+- ソースは `tools/collect_sources.py` が Cargo.lock の crate すべて（組み立てだけの物も）を crates.io から
+  落とし、Cargo.lock の sha256 と照らしてソースのリリースへ添付する 配る拡張は本体と crate を 1 つに
+  組み込んだ物で、組み直すには crate のソースが要る（GPL で配る zip の対応するソース）
+- Rust の版を上げるときは `native/rust-toolchain.toml` と、表の「Rust の標準ライブラリ」の行と、
+  `licenses/rust-<版>/`（https://github.com/rust-lang/rust の同じタグの `LICENSE-MIT` `LICENSE-APACHE`
+  `COPYRIGHT` と、標準ライブラリが取り込んだ部品の表記 `COPYRIGHT-library.html` 最後の物はリポジトリに
+  無く、rustup が入れた道具の `share/doc/rust/` にある）を一緒に直す
+- 部品の一覧（SBOM）には、拡張に組み込んだ crate が `pkg:cargo/<名前>@<版>` で載る 拡張のファイル
+  （`_internal/sashimono/native/_ext.pyd`）のハッシュは本体（一覧の頭）に載る
 
 ### パラメータ定義は 1 形式
 
@@ -5814,6 +5899,9 @@ YMM4 互換を、実配布の .ymmt に合わせて書き直す
   拾わないよう、`tools/build_package.py` の `EXCLUDED_MODULES` で外している 画面の解析
   （onnxruntime と winrt の包み #324）も同じく外し、`--add-on-check` で入れて読む 顔の検出の
   モデルは zip に積まず、導入のボタンで落とす（取りに行く所は `tests/test_model_files.py` が見る）
+- **Rust の部品**（`sashimono/native/_ext.pyd` #607）は組み立ての前に `tools/build_native.py` で組む
+  （crate が変わっていなければ組まない） 積んだかは組み立て（`native_extension_problems`）と自己診断の
+  「Rust の部品」が見る 組む機械には Rust の道具（`native/rust-toolchain.toml` の版）が要る
 - **名前で読み込む部品**（lupa の Lua の実体、pip）は PyInstaller が辿れない
   組み立ては通ってしまうので、`COLLECTED_PACKAGES` でまとめて積む
   足すときは `--self-check` にその部品を実際に動かす項目も足す
