@@ -932,7 +932,7 @@ def test_a_failed_wait_is_not_taken_for_a_cancel(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(pipe, "_GetOverlappedResult", lambda *args: True)
 
     def pending(_pointer: Any) -> int:
-        ctypes.set_last_error(pipe._ERROR_IO_PENDING)
+        ctypes.set_last_error(pipe._ERROR_IO_PENDING)  # type: ignore[attr-defined,unused-ignore]
         return 0
 
     stop = pipe.Cancel()

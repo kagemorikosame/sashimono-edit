@@ -687,11 +687,13 @@ def test_the_lock_keeps_threads_from_losing_counts() -> None:
     meter = _meter()
     meter.begin_turn()
 
-    def add() -> None:
+    # 名前はスレッドの番号で分ける get_ident は終わったスレッドの番号を次のスレッドが使い回す
+    # ことがあり（macOS の CI で 4 本が同じ番号になった）、同じ通知の重なりとして 1 本分に数えられる
+    def add(worker: int) -> None:
         for index in range(1000):
-            meter.record_message(f"{threading.get_ident()}-{index}", {"output_tokens": 1})
+            meter.record_message(f"{worker}-{index}", {"output_tokens": 1})
 
-    threads = [threading.Thread(target=add) for _ in range(4)]
+    threads = [threading.Thread(target=add, args=(worker,)) for worker in range(4)]
     for thread in threads:
         thread.start()
     for thread in threads:

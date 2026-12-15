@@ -48,6 +48,7 @@ from sashimono.engine.render import FULL_QUALITY, FrameRenderer, Invalidation
 from sashimono.engine.render.background import WAIT_FOR_WORKER_S, BackgroundPrefetch, _Worker
 from sashimono.engine.render.prefetch import PreviewCache
 from tests.media_fixtures import make_sample
+from tests.platform_skips import SLOW, require_hardware_gl
 
 pytestmark = pytest.mark.usefixtures("gpu")
 
@@ -264,6 +265,7 @@ class TestWaitingForTheWorker:
 
         待たずに画面の側でも描くと、同じコマを 2 つのスレッドで描いて取り合う
         """
+        require_hardware_gl(SLOW)
         started = threading.Event()
         original = FrameRenderer.compose
 

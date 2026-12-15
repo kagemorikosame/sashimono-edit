@@ -38,6 +38,7 @@ from sashimono.engine import sources
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.render import FrameRenderer, RenderQuality
 from sashimono.engine.sources import render_source_framed
+from tests.platform_skips import require_font
 
 SIZE = (640, 360)
 WHITE = (1.0, 1.0, 1.0, 1.0)
@@ -315,6 +316,7 @@ def test_outer_outline_finds_contours_that_make_a_ring() -> None:
 
 def test_translucent_shadow_shows_no_line_of_inner_contours() -> None:
     """半透明の影の濃さが字の中で揃う 重なった輪郭の線があると、そこだけ濃い筋が出る"""
+    require_font()
     if not has_block():
         pytest.skip("■ を塗り切る書体が無い")
     source = text(

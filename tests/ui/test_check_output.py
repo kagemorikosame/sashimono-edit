@@ -47,6 +47,7 @@ from sashimono.ui.main_window import MainWindow
 from sashimono.ui.preferences_dialog import PreferencesDialog
 from sashimono.ui.workspace import Preferences, PreferenceStore
 from tests.check_media import HEIGHT, WIDTH, tone, write_tone, write_video
+from tests.platform_skips import require_font
 from tests.ui.ai_tool_calls import call_after_check, call_tool, wait_for_check
 
 
@@ -187,6 +188,7 @@ def _kinds(result: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
 class TestTimeline:
     def test_a_clean_work_has_no_problems(self, opened: list[MainWindow], media: _Media) -> None:
         # 壊れると、仕上がった作品にまで問題を並べ、AI が直さなくてよい所を直しに行く
+        require_font()
         window = _window(opened, _clean(media))
         result = _call(window, {})
         assert result["complete"] is True

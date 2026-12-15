@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
@@ -48,6 +49,10 @@ from sashimono.ui.timeline import TimelineView
 from sashimono.ui.workspace import Preferences, PreferenceStore
 from tests.media_fixtures import SampleMedia
 from tests.waiting import wait_until
+
+#: 落とすファイルの置き場 中は無くてよい その OS の絶対の場所にする ``C:/`` を Windows 以外で
+#: URL にすると ``/C:/`` の相対でない場所になり、受け取った場所と比べられない
+_MATERIALS = Path("C:/素材") if sys.platform == "win32" else Path("/素材")
 
 # --- 組み立て ---
 
@@ -146,10 +151,10 @@ class TestTheTimelineTakesDrops:
             lambda paths, frame, track: received.append((paths, frame, track))
         )
         audio = view._layout.bands(view.project.timeline)[1].track
-        event = _drop(view, _file_mime(Path("C:/素材/声.wav")), _point(view, 90, 1))
+        event = _drop(view, _file_mime(_MATERIALS / "声.wav"), _point(view, 90, 1))
         assert event.isAccepted()
         ((paths, frame, track),) = received
-        assert paths == [Path("C:/素材/声.wav")]
+        assert paths == [_MATERIALS / "声.wav"]
         assert frame == 90
         assert track == str(audio.id)
 
@@ -170,7 +175,7 @@ class TestTheTimelineTakesDrops:
 
     def test_it_is_taken_as_a_copy(self, view: TimelineView) -> None:
         # 動かす（Move）で受け取ると、引いてきた側（素材一覧）が元の行を消す
-        event = _drop(view, _file_mime(Path("C:/素材/a.mp4")), _point(view, 0, 0))
+        event = _drop(view, _file_mime(_MATERIALS / "a.mp4"), _point(view, 0, 0))
         assert event.dropAction() == Qt.DropAction.CopyAction
 
     def test_something_else_is_refused(self, view: TimelineView) -> None:
@@ -197,7 +202,7 @@ class TestTheTimelineTakesDrops:
 class TestTheGuide:
     def test_dragging_shows_where_it_lands(self, view: TimelineView) -> None:
         # 目安が出ないと、離すまでどのトラックのどこへ入るのか分からない
-        _move(view, _file_mime(Path("C:/素材/a.mp4")), _point(view, 120, 0).toPoint())
+        _move(view, _file_mime(_MATERIALS / "a.mp4"), _point(view, 120, 0).toPoint())
         guide = view.drop_guide
         assert guide is not None
         assert guide.spot.frame == 120
@@ -209,13 +214,13 @@ class TestTheGuide:
 
     def test_leaving_removes_the_guide(self, view: TimelineView) -> None:
         # 外へ出たのに線が残ると、落としていないのに置かれたように見える
-        _move(view, _file_mime(Path("C:/素材/a.mp4")), _point(view, 120, 0).toPoint())
+        _move(view, _file_mime(_MATERIALS / "a.mp4"), _point(view, 120, 0).toPoint())
         view.dragLeaveEvent(QDragLeaveEvent())
         assert view.drop_guide is None
 
     def test_dropping_removes_the_guide(self, view: TimelineView) -> None:
         # 落とした後も線が残ると、置いたクリップの上に余計な縦線が出たままになる
-        mime = _file_mime(Path("C:/素材/a.mp4"))
+        mime = _file_mime(_MATERIALS / "a.mp4")
         _move(view, mime, _point(view, 120, 0).toPoint())
         _drop(view, mime, _point(view, 120, 0))
         assert view.drop_guide is None
@@ -223,7 +228,7 @@ class TestTheGuide:
     def test_entering_is_accepted_for_files(self, view: TimelineView) -> None:
         # 入ったときに受け取ると言わないと、Qt は動かしている間の知らせも落とす知らせも寄こさない
         # 中身は手元で持つ 出来事は中身を持たず、渡した直後に Python の側で消える
-        mime = _file_mime(Path("C:/素材/a.mp4"))
+        mime = _file_mime(_MATERIALS / "a.mp4")
         event = QDragEnterEvent(
             _point(view, 5, 0).toPoint(),
             Qt.DropAction.CopyAction,

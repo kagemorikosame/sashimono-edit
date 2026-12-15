@@ -14,6 +14,7 @@ from sashimono.effects.sources import TEXT
 from sashimono.effects.spec import ParamInput
 from sashimono.effects.strokes import STROKE
 from sashimono.engine.sources import render_source_framed, source_canvas
+from tests.platform_skips import require_font
 
 SCREEN = (640, 360)
 RED = (1.0, 0.0, 0.0, 1.0)
@@ -201,6 +202,7 @@ class TestLinear:
 class TestRadial:
     def test_the_centre_is_the_first_stop(self) -> None:
         # 円形の中心が字の枠の真ん中に来ないと、中心から光る字が片寄る
+        require_font()
         image = drawn(text(text="■", fill_type="radial", fill_gradient=RED_TO_BLUE))
         left, top, right, bottom = solid(image)
         x, y = (left + right) // 2, (top + bottom) // 2

@@ -29,6 +29,7 @@ from sashimono.effects.sources import SHAPE, TEXT, source_registry
 from sashimono.engine.gpu import BlendMode, GLContextError, OffscreenGLContext, srgb_to_linear
 from sashimono.engine.render import FrameRenderer
 from sashimono.engine.sources import render_source
+from tests.platform_skips import require_hardware_gl
 
 
 def builtin_effects() -> tuple[EffectDefinition, ...]:
@@ -695,6 +696,7 @@ class TestEmboss:
 
     def test_zero_amount_keeps_the_picture(self, draw: Callable[..., np.ndarray]) -> None:
         # 量 0 は元の絵 リニアのまま混ぜるので、色の往復で 1 段ずれることもない
+        require_hardware_gl()
         plate, ramp = diagonal_slope()
         plain = draw(plate, (ramp,))
         assert np.array_equal(draw(plate, (ramp, _emboss(amount=0))), plain)
