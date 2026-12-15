@@ -7,6 +7,8 @@ on:
     paths:
       - "src/sashimono/core/timebase.py"
       - "src/sashimono/core/io/locks.py"
+      # 錠の作り方・見分け方は Rust（#610）にある Python の側の mutation の結果がそこで変わる
+      - "native/src/safe_io.rs"
       - "tests/core/test_timebase.py"
       - "tests/test_locks.py"
       - "tests/conftest.py"
@@ -42,6 +44,14 @@ jobs:
 
       - name: 依存を入れる
         run: uv pip install --python "${{ steps.python.outputs.python-path }}" -e ".[dev,mutation]"
+
+      - name: Rust の部品を組む
+        # 錠は Rust の拡張（native/src/safe_io.rs #610）を呼ぶ 組まないと錠の試験がすべて
+        # 拡張が無いで落ちる 版は native/rust-toolchain.toml（ci.yml と同じ）
+        shell: bash
+        run: |
+          (cd native && rustup toolchain install)
+          python tools/build_native.py
 
       - name: テストが不具合を検出できるか
         env:
