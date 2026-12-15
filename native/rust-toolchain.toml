@@ -1,0 +1,6 @@
+# 組む Rust の版を留める 開発機・CI・配る zip で同じ版の標準ライブラリを積み、
+# THIRD_PARTY_NOTICES.md の Rust の行と食い違わないようにする 上げるときは一覧と写しも直す
+[toolchain]
+channel = "1.98.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

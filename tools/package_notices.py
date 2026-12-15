@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -57,6 +58,57 @@ def constraints(notices: str) -> list[str]:
         for name, version in sorted(listed_versions(notices).items())
         if re.fullmatch(r"\d[0-9A-Za-z.!+]*", version)
     ]
+
+
+#: Rust の表の見出し（:func:`rust_crates`） 表の書き方を変えたらここも直す
+RUST_HEADER = ["crate", "版", "使用許諾", "積み方", "写し", "ソース"]
+#: 積み方の欄の値 拡張に組み込む物だけが写しを配る（組み立てだけの物は拡張に残らない）
+RUST_BUNDLED = "拡張に組み込む"
+RUST_BUILD_ONLY = "組み立てだけ"
+
+
+@dataclass(frozen=True, slots=True)
+class RustCrate:
+    """一覧の Rust の表の 1 行（#607）"""
+
+    name: str
+    version: str
+    license: str
+    #: 拡張（``sashimono/native/_ext``）に組み込むか 偽なら組み立ての間だけ使う
+    bundled: bool
+    #: ``licenses`` の下の写しのフォルダ 組み立てだけの物は空
+    copy: str
+    source: str
+
+
+def rust_crates(notices: str) -> dict[str, RustCrate]:
+    """一覧（THIRD_PARTY_NOTICES.md）の Rust の表を読む 名前から行を引く
+
+    1 列目は ``` ` ``` で囲まない :func:`listed_versions` は ``` ` ``` で始まる行を Python の包みと
+    して読み、制約（``uv pip install -c``）に crate の名前が混ざる
+    """
+    found: dict[str, RustCrate] = {}
+    header: list[str] | None = None
+    for line in [*notices.splitlines(), ""]:
+        if not line.strip().startswith("|"):
+            header = None
+            continue
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if header is None:
+            header = cells
+            continue
+        if header != RUST_HEADER or all(re.fullmatch(r":?-+:?", cell) for cell in cells if cell):
+            continue
+        if len(cells) != len(RUST_HEADER):
+            raise ValueError(f"Rust の表の行の欄の数が違う: {line}")
+        name, version, license_text, placing, copy, source = cells
+        if placing not in (RUST_BUNDLED, RUST_BUILD_ONLY):
+            raise ValueError(f"{name} の積み方は「{RUST_BUNDLED}」か「{RUST_BUILD_ONLY}」にする")
+        folder = copy.strip("`").rstrip("\\/") if copy not in ("", "─") else ""
+        found[name] = RustCrate(
+            name, version, license_text, placing == RUST_BUNDLED, folder, source
+        )
+    return found
 
 
 #: プロジェクトの依存では入らないが、配布物へ積む包み（配布名を小文字で）

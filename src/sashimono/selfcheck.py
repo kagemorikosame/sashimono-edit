@@ -52,6 +52,10 @@ ENCODE_CHECK_NAME = "FFmpeg で符号化（日本語のパス）"
 RENDER_CHECK_NAME = "GL で描く"
 EXPORT_CHECK_NAME = "書き出す（FFmpeg）"
 
+#: Rust で書いた部品（拡張 sashimono.native._ext #607）を動かす項目の名前 GPU に依らないので、
+#: まっさらな Windows でも通らなければならない
+NATIVE_CHECK_NAME = "Rust の部品"
+
 #: 符号化して読み戻すコマ数
 ENCODE_FRAMES = 3
 
@@ -86,6 +90,8 @@ def run_self_check() -> list[CheckResult]:
         (ENCODE_CHECK_NAME, _encode, False),
         (EXPORT_CHECK_NAME, _export, False),
         ("AviUtl スクリプト（Lua）", _lua, False),
+        # Rust で書いた部品（#607） 呼んだ時に初めて読むので、起動しただけでは積み忘れが分からない
+        (NATIVE_CHECK_NAME, _native, False),
         ("音の出口", _sound, True),
         ("スクリプト置き場", _script_roots, False),
         ("同梱の絵（アイコン・ボタンの印）", _bundled_files, False),
@@ -454,6 +460,22 @@ def _lua() -> str:
     if state.ox != 3:
         raise RuntimeError(f"計算が合わない（{state.ox}）")
     return "スクリプトを走らせられた"
+
+
+def _native() -> str:
+    import numpy as np
+
+    from sashimono import native
+
+    samples = np.array([[0.5, -0.5], [2.0, -2.0], [0.5, 0.5]], dtype=np.float32)
+    out = np.empty_like(samples)
+    # 上限 1.0 を越えた 2 つ目の標本だけが上限まで絞られる 拡張（_ext.pyd）が無ければ、ここで
+    # 組み立ての誤りを言う例外になる
+    if not native.limiter_limit(samples, out, 1.0, 0.0, 0):
+        raise RuntimeError("越えた山を見つけられない")
+    if abs(float(out[1, 0]) - 1.0) > 1e-6 or float(out[2, 0]) != 0.5:
+        raise RuntimeError(f"絞った値が合わない（{out.tolist()}）")
+    return "リミッターを Rust で動かせた"
 
 
 def _sound() -> str:

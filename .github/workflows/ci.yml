@@ -72,6 +72,17 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/ffmpeg
 
+      - name: Rust の道具を入れる
+        # Rust で書いた部品（native/ #607）は verify.py の最初の段で組む 版は native/rust-toolchain.toml で
+        # 留めてあり、rustup がそれを読んで入れる（実行機の rustup はどの OS の image にもある）
+        # bash で書くのは OS に依らず同じ行で走らせるため
+        shell: bash
+        working-directory: native
+        run: |
+          rustup toolchain install
+          rustc --version
+          cargo --version
+
       - name: mypy の控えを持ち越す
         # strict の mypy は毎回まっさらな状態から全ファイルを読んでいた 控えがあれば
         # 中身の変わらないモジュールを読み直さない 鍵にコミットを入れて毎回保存し、
