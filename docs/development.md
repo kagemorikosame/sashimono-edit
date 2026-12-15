@@ -1870,9 +1870,11 @@ CPU で重い処理（音の加工・粒や雲のような生成物・ファイ�
 組み方
 
 ```
-.venv\Scripts\python.exe tools\build_native.py            （変わっていれば組む verify の最初の段）
-.venv\Scripts\python.exe tools\build_native.py lint       （rustfmt・clippy -D warnings・使用許諾の一覧）
+.venv\Scripts\python.exe tools\build_native.py
+.venv\Scripts\python.exe tools\build_native.py lint
 ```
+
+1 行目は変わっていれば組む（verify の最初の段） 2 行目は rustfmt・clippy -D warnings・使用許諾の一覧を見る
 
 - maturin で wheel を組み、中の拡張 1 つだけを `src/sashimono/native/` へ取り出す 本体の包みの組み方
   （hatchling）は変えない 本体を maturin で組むと、版の出どころが `Cargo.toml` と `__init__.py` に分かれる
@@ -1920,7 +1922,8 @@ crate を足す・上げる
   組み込んだ物で、組み直すには crate のソースが要る（GPL で配る zip の対応するソース）
 - Rust の版を上げるときは `native/rust-toolchain.toml` と、表の「Rust の標準ライブラリ」の行と、
   `licenses/rust-<版>/`（https://github.com/rust-lang/rust の同じタグの `LICENSE-MIT` `LICENSE-APACHE`
-  `COPYRIGHT`）を一緒に直す
+  `COPYRIGHT` と、標準ライブラリが取り込んだ部品の表記 `COPYRIGHT-library.html` 最後の物はリポジトリに
+  無く、rustup が入れた道具の `share/doc/rust/` にある）を一緒に直す
 - 部品の一覧（SBOM）には、拡張に組み込んだ crate が `pkg:cargo/<名前>@<版>` で載る 拡張のファイル
   （`_internal/sashimono/native/_ext.pyd`）のハッシュは本体（一覧の頭）に載る
 

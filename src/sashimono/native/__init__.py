@@ -24,7 +24,8 @@ if TYPE_CHECKING:
 
 __all__ = ["ExtensionMissingError", "limiter_limit", "limiter_reduction"]
 
-#: 拡張のモジュール名
+#: 拡張のモジュール名 :func:`_loading` は ModuleNotFoundError の ``name`` がこれと同じときだけ
+#: 言い換える 拡張が読む別のモジュールが無いときまで「組まれていない」と言うと、直す所を取り違える
 EXTENSION = "sashimono.native._ext"
 
 

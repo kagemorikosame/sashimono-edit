@@ -54,8 +54,10 @@ pub fn readable<T: Element>(buffer: &PyBuffer<T>, name: &str) -> PyResult<Area<T
     let slice = buffer
         .as_slice_ptr()
         .ok_or_else(|| PyValueError::new_err(format!("{name} は C の並びで連続した配列にする")))?;
+    // 型の幅に揃っているかは PyBuffer::get が確かめ、揃っていなければ BufferError で断る
+    let pointer = slice.cast::<T>();
     Ok(Area {
-        pointer: slice.cast::<T>(),
+        pointer,
         length: slice.len(),
     })
 }

@@ -705,7 +705,13 @@ def generate(path: Path) -> Bom:
             build_package.version_text(python) if python else None,
             problems,
         )
-        native += _rust_parts(names, rust_crates(notices), problems)
+        try:
+            rust = rust_crates(notices)
+        except ValueError as exc:
+            # 表の形が崩れていれば、ほかの止める理由と同じく BomError で返す 素の例外のまま
+            # 抜けると、package.yml の要約に止めた理由が並ばない
+            raise BomError([f"使用許諾の一覧の Rust の表を読めない: {exc}"]) from exc
+        native += _rust_parts(names, rust, problems)
         own_files = place_leftovers(archive, record, found, native) if not problems else {}
     if problems:
         raise BomError(problems)

@@ -275,6 +275,21 @@ class TestGenerate:
         with pytest.raises(tool.BomError, match="THIRD_PARTY_NOTICES"):
             tool.generate(_write(tmp_path, _zip(tool, drop=drop)))
 
+    def test_a_broken_rust_table_stops_as_a_bom_error(
+        self, tool: ModuleType, tmp_path: Path
+    ) -> None:
+        """Rust の表の形が崩れていれば BomError で止める
+
+        素の ValueError で抜けると、組み立ての要約に止めた理由が並ばず、どこを直すか分からない
+        """
+        broken = NOTICES.replace(
+            "| 拡張に組み込む | `pyo3-0.30.1\\` |", "| どこか | `pyo3-0.30.1\\` |"
+        )
+        assert broken != NOTICES
+        extra = {"Sashimono/THIRD_PARTY_NOTICES.txt": broken.encode("utf-8")}
+        with pytest.raises(tool.BomError, match="Rust の表を読めない"):
+            tool.generate(_write(tmp_path, _zip(tool, extra=extra)))
+
     def test_a_zip_without_the_record_stops(self, tool: ModuleType, tmp_path: Path) -> None:
         """出どころの記録の無い zip から中身を推して作ると、推し方の漏れが一覧の欠けになる"""
         with pytest.raises(tool.BomError, match="出どころの記録"):

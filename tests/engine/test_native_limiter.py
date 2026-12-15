@@ -169,3 +169,21 @@ def test_a_missing_extension_says_how_to_build_it(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setitem(sys.modules, native.EXTENSION, None)
     with pytest.raises(native.ExtensionMissingError, match=r"build_native\.py"):
         native.limiter_reduction(np.zeros(1), np.zeros(1), 0.5)
+
+
+def test_misaligned_input_is_copied_before_rust_reads_it() -> None:
+    """型の幅に揃っていない配列を渡しても、包みが揃えた写しを渡し numpy の版と同じ音を返す
+
+    揃えずに渡すと、Rust が揃っていない場所を読む（約束を破る）か、例外で止まる
+    """
+    raw = np.zeros(4_800 * 2 * 4 + 1, dtype=np.uint8)
+    samples = np.frombuffer(raw.data, dtype=np.float32, count=4_800 * 2, offset=1).reshape(-1, 2)
+    assert not samples.flags.aligned
+    loud = _loud(4_800, 2, seed=9)
+    raw[1:] = np.frombuffer(loud.tobytes(), dtype=np.uint8)
+    values = {"ceiling": -1.0, "release": 150.0}
+    context = AudioContext(0, RATE, 4_800)
+    _assert_same_sound(limit(samples, values, context), limit_numpy(samples, values, context))
+    # 揃えずに直に渡せば、Rust の口（PyO3）が読む前に断る
+    with pytest.raises(BufferError, match="aligned"):
+        native.limiter_limit(samples, np.empty_like(loud), 0.5, 0.99, 0)

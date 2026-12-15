@@ -83,7 +83,9 @@ def reduction(wanted: np.ndarray, interval: float, release: float) -> np.ndarray
 
     リミッターと、抑えた後の音量の見積もり（#494）が同じ式を通る 別々に書くと見積もりがずれる
     """
-    source = np.ascontiguousarray(wanted, dtype=np.float64)
+    # C の並びで整列した配列だけを Rust へ渡す（揃っていれば写さない） 整列していない配列を
+    # Rust が読むと、型の幅に揃っていない場所から読むことになる
+    source = np.require(wanted, dtype=np.float64, requirements=["C", "A"])
     out = np.empty(len(source), dtype=np.float64)
     native.limiter_reduction(source, out, math.exp(-interval / release))
     return out
@@ -115,7 +117,7 @@ def limit(samples: np.ndarray, values: dict[str, float], context: AudioContext) 
     """
     if len(samples) == 0:
         return samples
-    source = np.ascontiguousarray(samples, dtype=np.float32)
+    source = np.require(samples, dtype=np.float32, requirements=["C", "A"])
     out = np.empty_like(source)
     keep = min(max(context.keep_from, 0), len(samples))
     decay = math.exp(-1.0 / max(context.sample_rate, 1) / _release_seconds(values))
