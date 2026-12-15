@@ -609,7 +609,9 @@ impl Connection {
         timeout: Option<Duration>,
         cancels: &[Arc<Event>],
     ) -> Result<Option<Vec<u8>>, Failure> {
-        let mut buffer = vec![0_u8; size];
+        // 0 で埋めない 1 回で届くのは溜めの分（数十 KiB）だけなので、大きく取った受け皿を毎回
+        // 埋めると、上限に近い 1 通で読むたびに無駄に書く（#611 の速さの測りで遅くなった）
+        let mut buffer: Vec<u8> = Vec::with_capacity(size);
         loop {
             match wait(self.fd.as_raw_fd(), libc::POLLIN, timeout, cancels)
                 .map_err(|error| os("読むのを待つの", &error))?
@@ -625,12 +627,13 @@ impl Connection {
                 libc::recv(
                     self.fd.as_raw_fd(),
                     buffer.as_mut_ptr().cast(),
-                    buffer.len(),
+                    buffer.capacity(),
                     0,
                 )
             };
             if got >= 0 {
-                buffer.truncate(usize::try_from(got).unwrap_or(0));
+                // SAFETY: recv が頭から got バイトを書いた（got は受け皿の大きさ以下）
+                unsafe { buffer.set_len(usize::try_from(got).unwrap_or(0)) };
                 return Ok(Some(buffer));
             }
             let error = io::Error::last_os_error();

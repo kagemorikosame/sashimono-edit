@@ -670,7 +670,9 @@ impl Connection {
     ) -> Result<Option<Vec<u8>>, Failure> {
         let want = u32::try_from(size).unwrap_or(u32::MAX);
         // 受け皿は取り消しが済むまで生かす（overlapped が戻るまでこの関数が持つ）
-        let mut buffer = vec![0_u8; want as usize];
+        // 0 で埋めない 1 回で届くのはパイプの溜めの分（64 KiB）までなので、大きく取った受け皿を
+        // 毎回埋めると、上限に近い 1 通で読むたびに無駄に書く（#611 の速さの測りで遅くなった）
+        let mut buffer: Vec<u8> = Vec::with_capacity(want as usize);
         let handle = self.handle.0;
         let pointer = buffer.as_mut_ptr();
         let outcome = overlapped(handle, timeout, cancels, |request| {
@@ -679,7 +681,8 @@ impl Connection {
         })?;
         match outcome {
             Io::Done(moved) => {
-                buffer.truncate(moved as usize);
+                // SAFETY: ReadFile が頭から moved バイトを書いた（moved は受け皿の大きさ以下）
+                unsafe { buffer.set_len((moved as usize).min(buffer.capacity())) };
                 Ok(Some(buffer))
             }
             Io::Failed(ERROR_BROKEN_PIPE | ERROR_NO_DATA | ERROR_PIPE_NOT_CONNECTED) => {

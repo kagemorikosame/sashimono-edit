@@ -218,14 +218,14 @@ impl IpcConnection {
     fn write(
         &self,
         py: Python<'_>,
-        data: Vec<u8>,
+        data: &[u8],
         timeout: Option<f64>,
         cancel: Vec<Bound<'_, IpcEvent>>,
     ) -> PyResult<Option<usize>> {
         let connection = self.connection()?;
         let wait = limit(timeout)?;
         let cancels = events(&cancel);
-        Ok(py.detach(move || connection.write(&data, wait, &cancels))?)
+        Ok(py.detach(move || connection.write(data, wait, &cancels))?)
     }
 
     /// 相手が閉じたか、何かを送ってきて読める状態か 待たずに答える
