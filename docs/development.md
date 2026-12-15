@@ -70,6 +70,35 @@ $env:SASHIMONO_TEST_SHOW_WINDOWS = "1"; .venv\Scripts\python.exe tools\verify.py
   切れる 描かせたいときは `grab()` を使う 画面へ出す指定のときだけ待つなら
   `windows_on_screen()` で分ける
 
+### CI の OS（#609）
+
+CI（`.github/workflows/ci.yml`）は同じ `tools/verify.py` を 3 つの OS で走らせる 配るのは Windows だけだが、
+コードには Windows 以外の分かれ道（`core/io`・`memory_usage.py` など）があり、試験で通さないと誤りに気づけない
+
+| OS | 走らせる時 | 検査の名前 |
+|---|---|---|
+| Windows | PR・main への push・夜・手動 | `verify (3.12)`・`verify (3.14)`（main の必須の検査） |
+| Linux（ubuntu） | PR・main への push・夜・手動 | `verify-ubuntu (3.12)`・`verify-ubuntu (3.14)` |
+| macOS | main への push・夜・手動（PR では走らせない 実行機が重いため） | `verify-macos (3.12)`・`verify-macos (3.14)` |
+
+- 必須の検査の名前は Windows の 2 本のまま変えない ブランチ保護が名前で見ているので、変えると main へマージできなくなる
+- OS は matrix の 1 か所にまとめてある 全部の OS に効かせたい段（Rust の拡張を組む #607 など）は 1 か所に書けばよい
+- PR で macOS を確かめたいときは、そのブランチで手動で回す（`gh workflow run ci.yml --ref <ブランチ>`）
+- Linux は xvfb の仮の画面の上で走らせ、PySide6 の X の部品と PortAudio を apt で入れる GL は Mesa のソフトウェアの描き手（llvmpipe）
+- Linux と macOS の ffmpeg は配布元の物（apt と Homebrew）で、版は決めていない 版を決めた静的ビルドは Windows の物だけ
+- 3.14 の列は main と夜に `tools/bench_history.py run --repeat 1` も走らせ、速さの測りが落ちずに記録を書けるかを見る 速さは比べない
+
+ほかの OS で合わない試験は、黙って通さず理由をつけて飛ばす 飛ばす理由の決まった物は `tests/platform_skips.py` と
+`tests/media_fixtures.py` に置いてある
+
+- Windows の書体（Yu Gothic UI）が無い（`require_font`） Linux で日本語の名前の字の並びが揃わない（`require_ui_glyphs`）
+- GL がソフトウェアの描き手（`require_hardware_gl`） 縁の塗りと値の丸めが GPU と違う 描くのが遅く待つ上限を越える
+- 外の ffmpeg が決めた版と大きな版で違う（`require_pinned_ffmpeg`） 作る素材の時刻の書き方が変わる
+- macOS の Qt の決まり（選択の欄のホイール・メニューのショートカットの描き方・知らせの窓）
+- Windows でしか作らない物（配る zip・Visual C++ の部品・AviUtl のプラグイン）と、作り替える予定の守り（#610 #612）
+
+飛ばすのは OS や機械の違いで合わない物だけにする コードの側の誤り（OS で数学の部品の丸めが違って結果が変わる など）は直す
+
 共有する fixture は根の `tests/conftest.py` に置き、下のフォルダの `conftest.py` には置かない
 pytest 9.1.1 は `pytest tests/core/a.py tests/b.py tests/core/c.py` のように、別のフォルダを挟んで
 同じフォルダへ戻ると下の conftest の fixture を見失い、中身の正しい試験が「fixture が無い」で落ちる
@@ -5640,7 +5669,8 @@ CodeRabbit と Sourcery は承認を出す 指摘が残っている間は「変�
 - Codex は指摘のコメントを書くだけで、承認を門には使わない
 
 **承認はマージの門ではない**（`main` の必須承認は 0 のまま）
-門は CI 2 本（`verify (3.12)`・`verify (3.14)`）と会話の解決
+門は CI 2 本（Windows の `verify (3.12)`・`verify (3.14)`）と会話の解決
+Linux の `verify-ubuntu (…)` は必須にしていないが、PR に付いた検査として通してからマージする（下の「マージの前に確かめること」）
 
 ただし **CodeRabbit の「変更を求める」は、必須承認が 0 でもマージを止める**
 （PR #18 で確かめた `reviewDecision` が `CHANGES_REQUESTED` になり `BLOCKED` に変わる）
@@ -5724,7 +5754,7 @@ Codex は枠が小さく、毎月届く更新すべてには使えない そこ�
 
 マージの前に確かめること
 
-1. CI がすべて通る（必須の `verify (3.12)`・`verify (3.14)` だけでなく、PR に付いた検査すべて）
+1. CI がすべて通る（必須の `verify (3.12)`・`verify (3.14)` だけでなく、Linux の `verify-ubuntu (…)` ほか PR に付いた検査すべて）
 2. 変わったのが版の数字（とロックファイル）だけ ほかの行が変わっていたら、なぜかを読む
 3. 大きな版上げなら、部品の変更点（リリースノート・CHANGELOG）を読み、こちらの使い方
    （workflow の `with:` の入力・呼んでいる関数・動く環境の下限）が変わる所が無いか見る
