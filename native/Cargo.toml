@@ -22,6 +22,11 @@ crate-type = ["cdylib"]
 # 修正版に縛られない
 pyo3 = { version = "0.30.1", features = ["abi3-py312"] }
 
+[target.'cfg(unix)'.dependencies]
+# 外の AI の通り道（src/ipc/unix.rs #611）が poll・flock・相手のユーザーを問う関数を呼ぶ pyo3 が
+# すでに組み込んでいる版と同じ物で、配る物に crate は増えない
+libc = "0.2.191"
+
 [profile.release]
 # 拡張は 1 つの塊として組む 部品をまたいだ最適化が効き、音のような細かい繰り返しが速くなる
 lto = "fat"

@@ -7,13 +7,16 @@
 from __future__ import annotations
 
 import contextlib
-import ctypes
 import json
+import os
 import re
+import stat
+import sys
 import threading
 import uuid
 from collections.abc import Iterator
-from typing import Any
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -28,11 +31,15 @@ from sashimono.external.pipe import (
 )
 from tests.waiting import GUARD_SECONDS, wait_until
 
-pytestmark = pytest.mark.skipif(not pipe.supported(), reason="名前付きパイプは Windows だけ")
+if TYPE_CHECKING:
+    from sashimono.native._ext import IpcConnection, IpcListener
+
+pytestmark = pytest.mark.skipif(not pipe.supported(), reason="この OS には通り道が無い")
 
 
 def _name() -> str:
-    return f"{pipe.PIPE_PREFIX}test-{uuid.uuid4().hex}"
+    # macOS の置き場は長いので、Unix ドメインソケットの名前の上限（104 バイト）に収まる長さにする
+    return pipe.pipe_name(f"test-{uuid.uuid4().hex[:12]}")
 
 
 class Recorder:
@@ -42,6 +49,19 @@ class Recorder:
     def __call__(self, message: dict[str, Any]) -> dict[str, Any]:
         self.seen.append(message)
         return reply_ok({"echo": message})
+
+
+class Silent:
+    """何も起きない接続の真似 読みは合図で止まったことにする"""
+
+    def read(self, size: int, timeout: float | None, cancel: list[Any]) -> bytes | None:
+        return None
+
+    def hung_up(self) -> bool:
+        return False
+
+    def close(self) -> None:
+        pass
 
 
 @pytest.fixture
@@ -66,21 +86,36 @@ def test_a_message_goes_there_and_back(served: tuple[PipeServer, Recorder]) -> N
 
 
 def test_only_the_current_user_may_open_it(served: tuple[PipeServer, Recorder]) -> None:
-    """既定の権限のままだと Everyone に読み取りが許され、別のユーザーが作品を読める"""
+    """既定の権限のままだと、別のユーザーが受け口を開いて作品を読める
+
+    Windows の既定の DACL は Everyone に読み取りを許す Unix の既定の umask はソケットと置き場を
+    ほかのユーザーにも開く（0755・0775 など）
+    """
     server, _ = served
     listening = server._listening
     assert listening is not None
-    sddl = pipe.pipe_security(listening)
-    # 親から受け継がない（P） 1 つだけの許しが今のユーザー
-    assert sddl.startswith("D:P"), sddl
-    aces = re.findall(r"\(([^)]*)\)", sddl)
-    assert len(aces) == 1, sddl
-    kind, _flags, rights, _object, _inherited, trustee = aces[0].split(";")
-    assert kind == "A", sddl
-    # 書き戻すと SID は別名（組み込みの Administrator なら LA）になりうるので、解いて比べる
-    assert pipe.full_sid(trustee) == pipe.current_user_sid(), sddl
-    # 作るときに渡した GA（すべて）は、パイプの決まりの対応でファイルの FA（すべて）へ直って残る
-    assert rights == "FA", sddl
+    if sys.platform == "win32":
+        sddl = listening.security()
+        # 親から受け継がない（P） 1 つだけの許しが今のユーザー
+        assert sddl.startswith("D:P"), sddl
+        aces = re.findall(r"\(([^)]*)\)", sddl)
+        assert len(aces) == 1, sddl
+        kind, _flags, rights, _object, _inherited, trustee = aces[0].split(";")
+        assert kind == "A", sddl
+        # 書き戻すと SID は別名（組み込みの Administrator なら LA）になりうるので、解いて比べる
+        assert pipe.canonical_user(trustee) == pipe.current_user(), sddl
+        # 作るときに渡した GA（すべて）は、パイプの決まりの対応でファイルの FA（すべて）へ直って残る
+        assert rights == "FA", sddl
+        return
+    # Unix ソケットも置き場も今のユーザーの物で、組とほかのユーザーの権限が無い
+    socket_stat = Path(server.name).lstat()
+    folder_stat = Path(server.name).parent.lstat()
+    assert stat.S_ISSOCK(socket_stat.st_mode)
+    assert stat.S_ISDIR(folder_stat.st_mode)
+    for item in (socket_stat, folder_stat):
+        assert str(item.st_uid) == pipe.current_user()
+        assert item.st_mode & 0o077 == 0, oct(item.st_mode)
+    assert f"uid={os.geteuid()}" in listening.security()  # type: ignore[attr-defined,unused-ignore]
 
 
 def test_no_app_means_not_running() -> None:
@@ -102,8 +137,8 @@ def test_the_real_server_check_accepts_our_own_app(served: tuple[PipeServer, Rec
     server, _ = served
     checked: list[bool] = []
 
-    def check(handle: int) -> bool:
-        checked.append(pipe.server_is_same_user(handle))
+    def check(connection: IpcConnection) -> bool:
+        checked.append(pipe.server_is_same_user(connection))
         return checked[-1]
 
     request({"method": "hello"}, name=server.name, same_user=check)
@@ -132,7 +167,7 @@ def test_broken_json_is_refused_and_the_server_lives(served: tuple[PipeServer, R
         (size,) = pipe._HEADER.unpack(pipe._client_read(handle, pipe._HEADER.size))
         answer = pipe._decode(pipe._client_read(handle, size))
     finally:
-        pipe._CloseHandle(handle)
+        handle.close()
     assert answer["error"]["kind"] == "invalid"
     assert recorder.seen == []
     assert request({"method": "hello"}, name=server.name)["ok"] is True
@@ -167,7 +202,7 @@ def test_stopping_closes_the_pipe_even_with_a_silent_client() -> None:
         with pytest.raises(NotRunningError):
             request({"method": "hello"}, name=server.name)
     finally:
-        pipe._CloseHandle(handle)
+        handle.close()
 
 
 def test_a_server_can_start_again_after_stopping() -> None:
@@ -311,7 +346,7 @@ def test_refusals_held_open_do_not_stop_the_server() -> None:
 
     server = PipeServer(slow, name=_name(), max_clients=1)
     server.start()
-    held: list[int] = []
+    held: list[IpcConnection] = []
     waiting = threading.Thread(
         target=lambda: request({"method": "slow"}, name=server.name), daemon=True
     )
@@ -325,7 +360,7 @@ def test_refusals_held_open_do_not_stop_the_server() -> None:
         release.set()
         wait_until(lambda: not waiting.is_alive(), "waiting の終わり")
         for handle in held:
-            pipe._CloseHandle(handle)
+            handle.close()
         held.clear()
         wait_until(lambda: server.wait_clients(0.05), "接続のスレッドの終わり")
         assert server.running
@@ -333,7 +368,7 @@ def test_refusals_held_open_do_not_stop_the_server() -> None:
     finally:
         release.set()
         for handle in held:
-            pipe._CloseHandle(handle)
+            handle.close()
         server.stop()
 
 
@@ -428,21 +463,21 @@ def test_a_slow_sender_cannot_hold_a_slot_past_one_deadline(
     recorder = Recorder()
     server = PipeServer(recorder, name=_name(), read_timeout=30.0)
     received: list[int] = []
-    original_io = server._wait_io
+    original_read = server._read
 
     reading_rest = threading.Event()
 
-    def counted(handle: int, start: Any, timeout: float | None) -> int:
+    def counted(connection: IpcConnection, size: int, timeout: float | None) -> bytes:
         server_side = threading.current_thread().name == "sashimono-mcp-client"
         if server_side and sum(received) >= pipe._HEADER.size + 5:
             # 9 バイトを読んだ後、残りを読む前（残りの時間はもう計り終えている）
             reading_rest.set()
-        got = original_io(handle, start, timeout)
+        got = original_read(connection, size, timeout)
         if server_side:
-            received.append(got)
+            received.append(len(got))
         return got
 
-    server._wait_io = counted  # type: ignore[method-assign]  # 読んだバイト数の合図を取る
+    server._read = counted  # type: ignore[method-assign]  # 読んだバイト数の合図を取る
     server.start()
     handle = pipe._open(server.name, 2.0)
     try:
@@ -465,7 +500,7 @@ def test_a_slow_sender_cannot_hold_a_slot_past_one_deadline(
             assert answer["error"]["kind"] == "invalid"
             assert "時間内" in answer["error"]["message"]
     finally:
-        pipe._CloseHandle(handle)
+        handle.close()
         server.stop()
     assert recorder.seen == []
 
@@ -485,13 +520,13 @@ def test_silent_refusals_are_capped_and_the_server_recovers() -> None:
     refusing = threading.Event()
     original = server._refuse_busy
 
-    def refuse(handle: int) -> None:
+    def refuse(connection: IpcConnection) -> None:
         refusing.set()
-        original(handle)
+        original(connection)
 
     server._refuse_busy = refuse  # type: ignore[method-assign]  # 断りに入った合図を取る
     server.start()
-    held: list[int] = []
+    held: list[IpcConnection] = []
     waiting = threading.Thread(
         target=lambda: request({"method": "slow"}, name=server.name), daemon=True
     )
@@ -508,14 +543,14 @@ def test_silent_refusals_are_capped_and_the_server_recovers() -> None:
         release.set()
         wait_until(lambda: not waiting.is_alive(), "waiting の終わり")
         for handle in held:
-            pipe._CloseHandle(handle)
+            handle.close()
         held.clear()
         wait_until(lambda: server.wait_clients(0.05), "接続のスレッドの終わり")
         assert request({"method": "hello"}, name=server.name)["ok"] is True
     finally:
         release.set()
         for handle in held:
-            pipe._CloseHandle(handle)
+            handle.close()
         server.stop()
 
 
@@ -641,11 +676,11 @@ def test_a_stop_that_has_not_finished_blocks_reopening() -> None:
     let_go = threading.Event()
     original = server._release_listening
 
-    def slow_release(handle: int) -> None:
+    def slow_release(listener: IpcListener) -> None:
         if not finishing.is_set():
             finishing.set()
             let_go.wait()
-        original(handle)
+        original(listener)
 
     server._release_listening = slow_release  # type: ignore[method-assign]  # 片付けを止める
     server.start()
@@ -674,7 +709,7 @@ def test_non_json_numbers_are_refused(served: tuple[PipeServer, Recorder]) -> No
         (size,) = pipe._HEADER.unpack(pipe._client_read(handle, pipe._HEADER.size))
         answer = pipe._decode(pipe._client_read(handle, size))
     finally:
-        pipe._CloseHandle(handle)
+        handle.close()
     assert answer["error"]["kind"] == "invalid"
     assert recorder.seen == []
 
@@ -709,7 +744,7 @@ def test_the_first_deadline_starts_when_the_call_is_accepted(
     waiting = threading.Thread(
         target=lambda: request({"method": "slow"}, name=server.name), daemon=True
     )
-    handle: int | None = None
+    handle: IpcConnection | None = None
     try:
         waiting.start()
         wait_until(entered.is_set, "前の問いが席を取る")
@@ -726,7 +761,7 @@ def test_the_first_deadline_starts_when_the_call_is_accepted(
     finally:
         release.set()
         if handle is not None:
-            pipe._CloseHandle(handle)
+            handle.close()
         server.stop()
 
 
@@ -757,51 +792,83 @@ def test_a_listener_that_cannot_start_leaves_nothing_behind(
         server.stop()
 
 
-def test_a_failed_wait_keeps_the_name_while_it_is_replaced() -> None:
-    """待ち受けに失敗したパイプを先に閉じてから作り直すと、名前の最後の 1 本が無い間に同じ
-    ユーザーの別のアプリが名前を取り、2 つのアプリが同じ名前で受ける 作り直す時に別のアプリを
-    立ててみて、名前を取れないことを見る
+def test_callers_that_come_and_go_never_free_the_name() -> None:
+    """相手が繋いですぐ切るのを繰り返しても、受け口は名前を手放さない 繋ぐ途中で相手が消えた
+    待ち受けを先に閉じてから作り直すと、名前の最後の 1 本が無い間に同じユーザーの別のアプリが
+    名前を取り、2 つのアプリが同じ名前で受ける（Windows） Unix は錠を持ち続ける
     """
     server = PipeServer(Recorder(), name=_name())
-    original_io = server._wait_io
-    original_create = server._create
-    failed_once = threading.Event()
-    waiting_again = threading.Event()
-    others: list[str] = []
-
-    def failing_io(handle: int, start: Any, timeout: float | None) -> int:
-        if getattr(start, "func", None) is pipe._ConnectNamedPipe:
-            if not failed_once.is_set():
-                failed_once.set()
-                raise pipe.PipeError("繋ぐ途中で相手が消えた")
-            # 失敗した物を閉じ終え、作り直した物で待ち始めた
-            waiting_again.set()
-        return original_io(handle, start, timeout)
-
-    def watched_create(*, first: bool) -> int:
-        if failed_once.is_set() and not others and not first:
-            other = PipeServer(Recorder(), name=server.name)
-            try:
-                other.start()
-                others.append("取れた")
-                other.stop()
-            except pipe.PipeInUseError:
-                others.append("取れない")
-        return original_create(first=first)
-
-    server._wait_io = failing_io  # type: ignore[method-assign]  # 待ち受けを 1 度失敗させる
-    server._create = watched_create  # type: ignore[method-assign]  # 作り直す時を見る
     server.start()
+    stop = threading.Event()
+
+    def churn() -> None:
+        while not stop.is_set():
+            with contextlib.suppress(pipe.PipeError):
+                pipe._open(server.name, 2.0).close()
+
+    churners = [threading.Thread(target=churn, daemon=True) for _ in range(4)]
     try:
-        wait_until(lambda: bool(others), "待ち受けを作り直す")
-        assert others == ["取れない"]
+        for thread in churners:
+            thread.start()
+        for _ in range(200):
+            other = PipeServer(Recorder(), name=server.name)
+            with pytest.raises(PipeInUseError):
+                other.start()
         assert server.running
-        # 試験は待ち受けを始める前に失敗させるので、失敗した物も閉じるまでは繋がりうる
-        # 閉じ終えて作り直した物で待ち始めてから繋ぐ（繋いだ直後に閉じられて 30 回に 1 回落ちた）
-        wait_until(waiting_again.is_set, "作り直した待ち受け")
+    finally:
+        stop.set()
+        for thread in churners:
+            thread.join(GUARD_SECONDS)
+    try:
         assert request({"method": "hello"}, name=server.name)["ok"] is True
     finally:
         server.stop()
+
+
+def test_a_stale_socket_left_by_a_crash_is_replaced(tmp_path: Any) -> None:
+    """落ちたアプリが残したソケットで次のアプリが開けないと、外の AI からずっと繋がらない
+    錠を取れた受け口は、残ったソケットを消して作り直す（Unix だけ Windows のパイプは名前が残らない）
+    """
+    if sys.platform == "win32":
+        pytest.skip("Windows のパイプは持ち主が終われば名前が消える")
+    import socket
+
+    name = _name()
+    Path(name).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    leftover = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)  # type: ignore[attr-defined,unused-ignore]
+    leftover.bind(name)
+    leftover.close()
+    assert Path(name).exists()
+    with pytest.raises(NotRunningError):
+        request({"method": "hello"}, name=name)
+    server = PipeServer(Recorder(), name=name)
+    server.start()
+    try:
+        assert request({"method": "hello"}, name=name)["ok"] is True
+    finally:
+        server.stop()
+    # 閉じたら自分のソケットを消す
+    assert not Path(name).exists()
+
+
+def test_a_folder_open_to_others_is_refused() -> None:
+    """置き場がほかのユーザーにも開いている・別のユーザーの物だと、置いたソケットを他人に
+    差し替えられ、作品の問いを他人の受け口へ送る どちらの側も使わずに断る（Unix だけ）
+    """
+    if sys.platform == "win32":
+        pytest.skip("Windows のパイプは置き場を持たない")
+    import tempfile
+
+    folder = tempfile.mkdtemp()
+    try:
+        Path(folder).chmod(0o755)
+        name = str(Path(folder) / "mcp-open.sock")
+        with pytest.raises(pipe.PipeError, match="今のユーザーだけ"):
+            PipeServer(Recorder(), name=name).start()
+        with pytest.raises(OtherUserError):
+            request({"method": "hello"}, name=name)
+    finally:
+        Path(folder).rmdir()
 
 
 def _send_and_hang_up(name: str, message: dict[str, Any]) -> None:
@@ -810,7 +877,7 @@ def _send_and_hang_up(name: str, message: dict[str, Any]) -> None:
     try:
         pipe._client_write(handle, pipe._encode(message, 4096))
     finally:
-        pipe._CloseHandle(handle)
+        handle.close()
 
 
 def _waiting_handler(entered: threading.Event, noticed: threading.Event) -> Any:
@@ -860,7 +927,7 @@ def test_a_caller_that_sends_more_while_waiting_is_taken_for_gone() -> None:
         pipe._client_write(handle, b"x")
         assert noticed.wait(30)
     finally:
-        pipe._CloseHandle(handle)
+        handle.close()
         server.stop()
 
 
@@ -917,29 +984,34 @@ def test_a_request_that_cannot_be_watched_is_not_answered(monkeypatch: pytest.Mo
         called.append(message)
         return reply_ok({})
 
-    monkeypatch.setattr(pipe, "_CreateEventW", lambda *args: 0)
+    def broken_event() -> Any:
+        raise OSError("合図を作れない")
+
+    monkeypatch.setattr(pipe, "_new_event", broken_event)
     with pytest.raises(pipe.PipeError):
-        server._answer_watching(0, {"method": "x"}, answer)
+        server._answer_watching(Silent(), {"method": "x"}, answer)  # type: ignore[arg-type]
     assert called == []
 
 
-def test_a_failed_wait_is_not_taken_for_a_cancel(monkeypatch: pytest.MonkeyPatch) -> None:
-    """待つこと自体の失敗（WAIT_FAILED）を取り消しと見ると、本人が取り消していないのに、外の AI へ
-    取り消したと返す 訳を書いて返す（PR #566 の CodeRabbit の指摘）
+def test_a_failed_wait_is_not_taken_for_a_cancel() -> None:
+    """待つこと自体の失敗を取り消しと見ると、本人が取り消していないのに、外の AI へ取り消したと
+    返す 訳を書いて返す（PR #566 の CodeRabbit の指摘） Rust の側は待つのに失敗したら OSError を
+    投げ、合図が立ったときだけ None を返す
     """
-    monkeypatch.setattr(pipe, "_WaitForMultipleObjects", lambda *args: 0xFFFFFFFF)
-    monkeypatch.setattr(pipe, "_CancelIoEx", lambda *args: True)
-    monkeypatch.setattr(pipe, "_GetOverlappedResult", lambda *args: True)
 
-    def pending(_pointer: Any) -> int:
-        ctypes.set_last_error(pipe._ERROR_IO_PENDING)
-        return 0
+    class FailingWait(Silent):
+        def read(self, size: int, timeout: float | None, cancel: list[Any]) -> bytes | None:
+            raise OSError("パイプの読み書きを待つのに失敗しました（Windows のエラー 6）")
 
     stop = pipe.Cancel()
     with pytest.raises(pipe.PipeError) as caught:
-        pipe._overlapped_io(0, pending, None, stop.event)
+        pipe._client_read(FailingWait(), 4, stop)  # type: ignore[arg-type]
     assert not isinstance(caught.value, pipe.CancelledError)
     assert "待つの" in str(caught.value)
+    # 合図が立ったときだけ取り消し
+    stop.set()
+    with pytest.raises(pipe.CancelledError):
+        pipe._client_read(Silent(), 4, stop)  # type: ignore[arg-type]
 
 
 def test_an_answer_is_not_sent_when_the_call_was_cut_after_it_was_made() -> None:

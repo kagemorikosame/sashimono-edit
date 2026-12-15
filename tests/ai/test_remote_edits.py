@@ -62,7 +62,7 @@ from tests.ai.test_look_tools import _EXO_IMAGE
 from tests.ai.test_remote import _call, _snapshot
 from tests.waiting import wait_until
 
-pytestmark = pytest.mark.skipif(not pipe.supported(), reason="名前付きパイプは Windows だけ")
+pytestmark = pytest.mark.skipif(not pipe.supported(), reason="この OS には外の AI の通り道が無い")
 
 #: 試験の外の AI の名乗り
 CLIENT = {"name": "codex-test", "version": "9.9"}
@@ -155,7 +155,7 @@ def outside(host: FakeHost) -> Iterator[Outside]:
     # 送る前の確かめの窓は、確かめる試験だけが出す
     bridge.set_send_choices(dict.fromkeys(ASKED, SendChoice.ALLOW))
     bridge.wait_seconds = GUARD
-    name = f"{pipe.PIPE_PREFIX}test-{uuid.uuid4().hex}"
+    name = pipe.pipe_name(f"test-{uuid.uuid4().hex[:12]}")
     clients = AllowingBook()
     access = RemoteAccess(RemoteService(bridge.invoke, clients=clients).handle, name=name)
     assert access.set_enabled(True) == ""
@@ -310,7 +310,7 @@ def test_a_hung_up_caller_changes_nothing_even_if_allowed_later(outside: Outside
         pipe._client_write(handle, pipe._encode(message, 1 << 20))
         wait_until(lambda: bool(outside.screen.approvals), "許可の頼み")
     finally:
-        pipe._CloseHandle(handle)
+        handle.close()
     (approval,) = outside.screen.approvals
     wait_until(approval.done.is_set, "許可の頼みが畳まれる")
     assert "切れました" in approval.reason

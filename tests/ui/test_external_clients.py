@@ -59,9 +59,9 @@ def panel(
 ) -> Iterator[tuple[ChatPanel, str]]:
     del qt_application
     if not pipe.supported():
-        pytest.skip("名前付きパイプは Windows だけ")
+        pytest.skip("この OS には外の AI の通り道が無い")
     _ready(monkeypatch)
-    name = f"{pipe.PIPE_PREFIX}test-{uuid.uuid4().hex}"
+    name = pipe.pipe_name(f"test-{uuid.uuid4().hex[:12]}")
     monkeypatch.setattr(pipe, "pipe_name", lambda sid=None: name)
     widget = ChatPanel(FakeHost(make_loaded(video_media, transcript)))
     try:

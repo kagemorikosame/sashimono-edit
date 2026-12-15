@@ -65,10 +65,10 @@ def panel(
 ) -> Iterator[tuple[ChatPanel, str]]:
     del qt_application
     if not pipe.supported():
-        pytest.skip("名前付きパイプは Windows だけ")
+        pytest.skip("この OS には外の AI の通り道が無い")
     _ready(monkeypatch)
     # 本人が起こしているアプリの受け口とぶつからない名前にする
-    name = f"{pipe.PIPE_PREFIX}test-{uuid.uuid4().hex}"
+    name = pipe.pipe_name(f"test-{uuid.uuid4().hex[:12]}")
     monkeypatch.setattr(pipe, "pipe_name", lambda sid=None: name)
     widget = ChatPanel(FakeHost(make_loaded(video_media, transcript)))
     # 接続を許すかの窓（#561）は確かめる試験だけが答えを変える ほかは「この接続の間だけ」

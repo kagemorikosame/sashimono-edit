@@ -91,7 +91,7 @@ def _call(request_id: int, name: str, arguments: object = None) -> dict[str, Any
 @pytest.fixture
 def linked(host: FakeHost) -> Iterator[Linked]:
     if not pipe.supported():
-        pytest.skip("名前付きパイプは Windows だけ")
+        pytest.skip("この OS には外の AI の通り道が無い")
     bridge = ExternalBridge(host)
     # 送る前の確かめの窓はこの試験では出さない（窓の道は test_external_access で見る）
     bridge.set_send_choices(dict.fromkeys(ASKED, SendChoice.ALLOW))
@@ -101,7 +101,7 @@ def linked(host: FakeHost) -> Iterator[Linked]:
         invoked.append(operation.name)
         return bridge.invoke(operation, arguments)
 
-    name = f"{pipe.PIPE_PREFIX}test-{uuid.uuid4().hex}"
+    name = pipe.pipe_name(f"test-{uuid.uuid4().hex[:12]}")
     access = RemoteAccess(RemoteService(invoke, clients=AllowingBook()).handle, name=name)
     assert access.set_enabled(True) == ""
     pumping = Pumping(bridge)
@@ -211,7 +211,7 @@ def test_broken_and_oversized_messages_leave_the_app_serving(linked: Linked) -> 
         (size,) = pipe._HEADER.unpack(pipe._client_read(handle, pipe._HEADER.size))
         answer = pipe._decode(pipe._client_read(handle, size))
     finally:
-        pipe._CloseHandle(handle)
+        handle.close()
     assert answer["error"]["kind"] == "invalid"
     assert "大きすぎます" in answer["error"]["message"]
     replies = linked.mcp(_call(1, "get_selection"))
@@ -222,8 +222,8 @@ def test_broken_and_oversized_messages_leave_the_app_serving(linked: Linked) -> 
 def test_turned_off_means_no_pipe(host: FakeHost) -> None:
     """切っても受け口が残ると、設定で断ったつもりの人の作品が外から読める"""
     if not pipe.supported():
-        pytest.skip("名前付きパイプは Windows だけ")
-    name = f"{pipe.PIPE_PREFIX}test-{uuid.uuid4().hex}"
+        pytest.skip("この OS には外の AI の通り道が無い")
+    name = pipe.pipe_name(f"test-{uuid.uuid4().hex[:12]}")
     access = RemoteAccess(
         RemoteService(EditorBridge(host).invoke, clients=AllowingBook()).handle, name=name
     )
@@ -242,8 +242,8 @@ def test_turned_off_means_no_pipe(host: FakeHost) -> None:
 def test_a_taken_name_is_reported(host: FakeHost) -> None:
     """2 つ目の Sashimono が黙って開けずにいると、設定を入れたのに繋がらない訳が分からない"""
     if not pipe.supported():
-        pytest.skip("名前付きパイプは Windows だけ")
-    name = f"{pipe.PIPE_PREFIX}test-{uuid.uuid4().hex}"
+        pytest.skip("この OS には外の AI の通り道が無い")
+    name = pipe.pipe_name(f"test-{uuid.uuid4().hex[:12]}")
     first = RemoteAccess(
         RemoteService(EditorBridge(host).invoke, clients=AllowingBook()).handle, name=name
     )
