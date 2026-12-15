@@ -2477,6 +2477,8 @@ def isolate_user_folders(base: Path) -> None:
         ("HOME", "home"),
         ("TEMP", "temp"),
         ("TMP", "temp"),
+        # Windows 以外の一時フォルダは TMPDIR が先に決める 向けないと TEMP を向けても漏れる
+        ("TMPDIR", "temp"),
     ):
         target = base / folder
         target.mkdir(parents=True, exist_ok=True)

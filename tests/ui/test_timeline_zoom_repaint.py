@@ -64,6 +64,7 @@ from sashimono.ui.timeline.painter import (
     to_qimage,
 )
 from sashimono.ui.workspace import Preferences, PreferenceStore
+from tests.platform_skips import require_ui_glyphs
 
 RATE = FrameRate(30)
 #: 1 本の長さ（フレーム） 30 フレームを境の手前と先の倍率で描く
@@ -362,6 +363,7 @@ class TestTheLookStaysTheSame:
     ) -> None:
         # 並べた字を使い回すと、置く位置や切り落とす所が 1 画素でもずれれば名前が揺れて見える
         # 「<」で始まる名前は書式を決め打ちしないと HTML として読まれ、字が消える
+        require_ui_glyphs(name)
         del qt_application
         use_palette(theme)
         media = replace(audio_media, path=Path(f"C:/素材/{name}"))

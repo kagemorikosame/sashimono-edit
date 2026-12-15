@@ -28,11 +28,64 @@ __all__ = [
     "make_rotated",
     "make_sample",
     "make_silent_gap",
+    "other_ffmpeg_major",
+    "require_pinned_ffmpeg",
 ]
 
 
 def ffmpeg_available() -> bool:
     return shutil.which("ffmpeg") is not None
+
+
+#: CI の Windows と配る zip の ffmpeg の版の出どころ（版とハッシュの 1 か所）
+_PINNED_ACTION = (
+    Path(__file__).resolve().parent.parent / ".github" / "actions" / "ffmpeg" / "action.yml"
+)
+
+
+@functools.cache
+def other_ffmpeg_major() -> str | None:
+    """外の ffmpeg の大きな版が、決めた版（``.github/actions/ffmpeg``）と違えば理由の文
+
+    同じなら（または版を読めなければ）``None`` 素材の前置き（AAC のプライミング）や時刻の
+    ずらし方の書き方は ffmpeg の大きな版で変わる 決めた版で確かめた値と比べる試験は、
+    別の版で作った素材では合わない（#609 macOS の CI は Homebrew の 9.1 で 4 本が落ちた）
+    """
+    try:
+        pinned = (
+            _PINNED_ACTION.read_text(encoding="utf-8").split("FFMPEG_VERSION:", 1)[1].split()[0]
+        )
+        if not ffmpeg_available():
+            return None
+        shown = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-version"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=ENCODER_LIST_TIMEOUT,
+        ).stdout.split()
+    except (IndexError, OSError, subprocess.TimeoutExpired):
+        return None
+    # 1 行目は「ffmpeg version 9.1 Copyright ...」 版の頭に n や文字が付く組み立てもある
+    if len(shown) < 3 or shown[1] != "version":
+        return None
+    actual = shown[2].lstrip("n")
+    if actual.split(".")[0] == pinned.split(".")[0]:
+        return None
+    return (
+        f"外の ffmpeg が {actual} で、決めた版 {pinned} と大きな版が違い、"
+        "作る素材の時刻の書き方が変わる"
+    )
+
+
+def require_pinned_ffmpeg() -> None:
+    """外の ffmpeg が決めた版と大きな版で違えば、理由を出して試験を飛ばす
+
+    理由は :func:`other_ffmpeg_major` が作る
+    """
+    reason = other_ffmpeg_major()
+    if reason is not None:
+        pytest.skip(reason)
 
 
 #: 符号化器の一覧を待つ上限（秒）

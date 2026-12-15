@@ -59,6 +59,7 @@ from sashimono.engine.gpu import (
 from sashimono.engine.gpu.glutil import FULL_RECT
 from sashimono.engine.render import FrameRenderer, RenderQuality
 from tests.media_fixtures import libx264_available
+from tests.platform_skips import require_hardware_gl
 
 WIDTH, HEIGHT = 480, 270
 SETTINGS = ProjectSettings(width=WIDTH, height=HEIGHT, frame_rate=FrameRate(30))
@@ -238,6 +239,7 @@ def test_a_cropped_picture_fills_cleanly(
     gl_context: OffscreenGLContext, tmp_path: Path, divisor: int, cut: int
 ) -> None:
     """黒帯を切り抜いてから拡大するのが普通の使い方 素材の枠しか見ないと切った辺が暗く残る"""
+    require_hardware_gl()
     media = _png(tmp_path, _plain(160 + 2 * cut, 90))
     crop = registry.require("crop").create(left=cut, right=cut)
     clip = _placed(_media_clip(media), crop, scale=300.0)

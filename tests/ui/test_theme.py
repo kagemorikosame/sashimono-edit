@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import itertools
+import sys
 from collections.abc import Iterator
 
 import pytest
@@ -313,6 +314,11 @@ class TestSpinButtons:
 
 
 class TestMenus:
+    @pytest.mark.skipif(
+        sys.platform == "darwin",
+        reason="macOS の Qt"
+        " はメニューのショートカットを記号（⇧⌘O）で別の欄に描き、字の間の測り方が合わない",
+    )
     def test_the_shortcut_does_not_run_into_the_text(self, qt_application: QApplication) -> None:
         """メニューの項目の文言と、右に出るショートカットの間が空いていること
 

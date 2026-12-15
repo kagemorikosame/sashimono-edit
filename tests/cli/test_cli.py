@@ -604,6 +604,41 @@ def test_the_cli_uses_the_existing_qt_application() -> None:
     assert commands.gui_application() is QCoreApplication.instance()
 
 
+class TestTheHeadlessLinuxScreen:
+    """画面の無い Linux では Qt の土台を offscreen にする（#609）
+
+    壊れると、サーバーや CI の Linux で CLI と HTTP の API の受け口がプロセスごと止まる
+    """
+
+    @pytest.fixture
+    def linux(self, monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
+        monkeypatch.setattr(sys, "platform", "linux")
+        for name in ("QT_QPA_PLATFORM", "DISPLAY", "WAYLAND_DISPLAY"):
+            monkeypatch.delenv(name, raising=False)
+        return monkeypatch
+
+    def test_no_display_means_offscreen(self, linux: pytest.MonkeyPatch) -> None:
+        """X も Wayland も無ければ offscreen にする"""
+        assert commands._needs_offscreen()
+
+    @pytest.mark.parametrize("name", ["DISPLAY", "WAYLAND_DISPLAY"])
+    def test_a_display_keeps_the_default(self, linux: pytest.MonkeyPatch, name: str) -> None:
+        """画面があれば字の数え方を画面と揃えるため既定の土台のまま"""
+        linux.setenv(name, ":0")
+        assert not commands._needs_offscreen()
+
+    def test_a_chosen_platform_is_kept(self, linux: pytest.MonkeyPatch) -> None:
+        """使う人が決めた土台を上書きしない"""
+        linux.setenv("QT_QPA_PLATFORM", "wayland")
+        assert not commands._needs_offscreen()
+
+    @pytest.mark.parametrize("platform", ["win32", "darwin"])
+    def test_other_systems_keep_the_default(self, linux: pytest.MonkeyPatch, platform: str) -> None:
+        """Windows と macOS は画面が無くても既定の土台で動く"""
+        linux.setattr(sys, "platform", platform)
+        assert not commands._needs_offscreen()
+
+
 class TestHostileInput:
     """#515 の上限（作品の読み書き 512 MB・数の桁・入れ子の深さ）と CLI の終了コードがかみ合うか"""
 

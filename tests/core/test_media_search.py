@@ -169,8 +169,8 @@ class TestSearch:
         hits = search_media(project, ["ラーメン", "天気", "あめ"], notes_of=_no_notes)
         elapsed = time.perf_counter() - started
         assert len(hits) == 50000
-        # 手元では 0.1 秒ほど CI の遅い機械と並べて走らせる分を見込む
-        assert elapsed < 2.0, elapsed
+        # 手元では 0.1 秒ほど CI の遅い機械と並べて走らせる分を見込む（macOS の CI で 2.08 秒）
+        assert elapsed < 3.0, elapsed
 
 
 class TestSceneSpans:

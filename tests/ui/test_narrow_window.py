@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import gc
+import sys
 from collections.abc import Iterator
 
 import pytest
@@ -490,6 +491,10 @@ def test_the_transport_minimum_matches_its_layout_with_labels_hidden(
         shiboken6.delete(holder)
 
 
+@pytest.mark.skipif(
+    sys.platform == "darwin",
+    reason="macOS の釦は焦点の縁の分だけ枠が外へ広く、枠どうしが重なって並ぶのが OS の決まり",
+)
 def test_a_flow_never_gets_narrower_than_its_widest_item(qt_application: QApplication) -> None:
     """折り返す置き方を持つ部品は、いちばん広い部品の最小の幅より狭くならない
 

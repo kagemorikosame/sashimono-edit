@@ -336,7 +336,7 @@ def _hold_sharing_delete(path: Path) -> Callable[[], None]:
     import ctypes
     from ctypes import wintypes
 
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined,unused-ignore]
     create = kernel32.CreateFileW
     create.restype = wintypes.HANDLE
     create.argtypes = [
