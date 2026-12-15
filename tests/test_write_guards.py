@@ -19,9 +19,16 @@ from pathlib import Path
 
 import pytest
 
+from sashimono import native
 from sashimono.core.io import atomic
 from sashimono.core.io.atomic import TargetChangedError, copy_atomic, expect_now, write_atomic
-from sashimono.core.io.folder_pin import FolderSwappedError, folder_of, pin_folder
+from sashimono.core.io.folder_pin import (
+    Folder,
+    FolderSwappedError,
+    folder_of,
+    pin_folder,
+    verify_pinned,
+)
 from sashimono.core.io.subtitles import save_subtitles
 from sashimono.core.model import Project
 
@@ -509,8 +516,56 @@ class TestPinnedFolder:
             thread.start()
             thread.join()
         assert lent and lent[0] is not pinned
-        with inherited.run(lambda: folder_of(pinned.path)) as after:
-            assert after is not pinned
+
+        # 引き継いだ中身の中で入る（親で入ると _OPEN が戻っていて、閉じた手の判定を通らない）
+        def reuse() -> Folder:
+            with folder_of(pinned.path) as found:
+                return found
+
+        assert inherited.run(reuse) is not pinned
+
+    def test_a_held_folder_can_be_checked_before_the_write_is_called_done(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、書いた側が押さえた場所の差し替えを照らさずに「保存済み」と進む
+        # 押さえていない場所や押さえ終えた後は照らさない（画面からの保存を止めない）
+        folder = tmp_path / "作品"
+        folder.mkdir()
+        other = tmp_path / "別"
+        other.mkdir()
+        with pin_folder(folder.resolve()) as pinned:
+            verify_pinned(pinned.path)
+            monkeypatch.setattr(native, "safe_io_folder_is", lambda handle, path: False)
+            with pytest.raises(FolderSwappedError):
+                verify_pinned(pinned.path)
+            verify_pinned(other.resolve())
+        verify_pinned(folder.resolve())
+
+    def test_kept_times_and_mode_are_set_through_the_open_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、時刻と権限を名前で合わせ、押さえたフォルダを差し替えた先の同じ名前の物を
+        # 変える 返す身元も合わせる前の物になる
+        source = tmp_path / "元.sme"
+        source.write_bytes(b"old")
+        os.utime(source, ns=(1_600_000_000_123_456_700, 1_600_000_000_987_654_300))
+        target = tmp_path / "写し.sme"
+        with folder_of(tmp_path) as folder:
+            calls: list[str] = []
+            real_rename = folder.rename
+
+            def watch(source_name: str, target_name: str, *, replace: bool) -> None:
+                # 名前を付ける時には、もう合わせ終えている
+                calls.append(source_name)
+                assert folder.stat(source_name).mtime_ns == source.stat().st_mtime_ns
+                real_rename(source_name, target_name, replace=replace)
+
+            monkeypatch.setattr(folder, "rename", watch)
+            written = copy_atomic(source, target, keep_stat=True)
+        assert calls
+        assert written.st_mtime_ns == source.stat().st_mtime_ns
+        assert target.stat().st_mtime_ns == source.stat().st_mtime_ns
+        assert target.read_bytes() == b"old"
 
     def test_names_outside_the_pinned_folder_are_refused(self, tmp_path: Path) -> None:
         # 壊れると、区切りを含む名前（../外）で、押さえたフォルダの外の物を作る・消す

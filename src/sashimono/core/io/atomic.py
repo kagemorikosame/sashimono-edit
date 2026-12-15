@@ -21,6 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import BinaryIO
 
+from sashimono import native
 from sashimono.core.io.folder_pin import Folder, folder_of
 from sashimono.core.io.locks import try_hold
 
@@ -117,9 +118,10 @@ def copy_atomic(
     （書き出した動画）を手元へ読み込まずに少しずつ写す 書いた仮のファイルの身元
     （:func:`os.fstat`）を返す 置き換えた後に、名前の先が自分の書いた物かを照らすため
 
-    ``keep_stat`` を真にすると、時刻と権限を ``source`` に合わせてから名前を付ける 付けた後に
-    名前で合わせると、押さえたフォルダ（#610）を差し替えられたとき、差し替えた先の同じ名前の
-    ファイルの時刻と権限を変える 仮の名前は書き手ごとの印入りなので、差し替えた先には無く断られる
+    ``keep_stat`` を真にすると、時刻と権限（Windows は時刻だけ）を ``source`` に合わせてから
+    名前を付ける 合わせるのは開いた仮のファイルの記述子で、名前は通さない 名前で合わせると、
+    押さえたフォルダ（#610）を差し替えられたとき、差し替えた先の同じ名前の物の時刻と権限を
+    変える 返す身元は合わせた後の物
     """
     source = Path(source)
     with source.open("rb") as reader:
@@ -128,8 +130,19 @@ def copy_atomic(
             lambda handle: shutil.copyfileobj(reader, handle, _COPY_CHUNK),
             durable,
             expect,
-            (lambda temporary: shutil.copystat(source, temporary)) if keep_stat else None,
+            _stat_like(os.fstat(reader.fileno())) if keep_stat else None,
         )
+
+
+def _stat_like(status: os.stat_result) -> Callable[[BinaryIO], None]:
+    """開いた仮のファイルの権限と時刻を ``status`` に合わせる関数（:func:`copy_atomic`）"""
+
+    def finish(handle: BinaryIO) -> None:
+        native.safe_io_set_stat(
+            handle.fileno(), status.st_mode, status.st_atime_ns, status.st_mtime_ns
+        )
+
+    return finish
 
 
 def fill_atomic(
@@ -208,11 +221,12 @@ def _fill(
     fill: Callable[[BinaryIO], object],
     durable: bool,
     expect: Expected | None = None,
-    finish: Callable[[Path], object] | None = None,
+    finish: Callable[[BinaryIO], object] | None = None,
 ) -> os.stat_result:
     """仮のファイルを新しく作って ``fill`` で中身を入れ、``path`` の名前を付ける
 
-    ``finish`` は閉じた仮のファイルに名前を付ける前に呼ぶ（時刻を合わせる など）
+    ``finish`` は書き終えた仮のファイル（開いたまま）を受け取る（時刻を合わせる など）
+    書いた後に呼ぶので、閉じるときに残りを書いて時刻が進むことは無い
 
     ``expect`` を渡すと、名前を付ける所で書く先が覚えたときのままかを照らす
     無かった名前は置き換えない付け方で付け（後から現れていれば付けずに断る）、あった名前は
@@ -230,12 +244,12 @@ def _fill(
         try:
             with handle:
                 fill(handle)
+                handle.flush()
+                if finish is not None:
+                    finish(handle)
                 if durable:
-                    handle.flush()
                     os.fsync(handle.fileno())
                 written = os.fstat(handle.fileno())
-            if finish is not None:
-                finish(temporary)
             if expect is None:
                 _replace(temporary, path)
             elif expect.identity is None:

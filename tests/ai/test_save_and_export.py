@@ -585,6 +585,9 @@ class TestOtherSystemsAreRefused:
         assert saved.saved_at is not None
         before = saved.saved_at.read_bytes()
         monkeypatch.setattr(safety, "pin_holds_the_folder", lambda: False)
+        # 手段を持たない OS の文を見る 走らせた機械のカーネルの判定（古い Linux なら別の文）に
+        # 左右させない
+        monkeypatch.setattr(native, "safe_io_hold_problem", lambda: "os")
         bridge = allow_sending(EditorBridge(saved, auto_approve=True))
         _seen, box = _run(bridge, _operation(name), arguments)
         assert "この OS" in str(box.get("error"))

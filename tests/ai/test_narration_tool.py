@@ -206,7 +206,8 @@ class TestRefusedBeforeAsking:
             consent = GENERATE.consent(narrating, {"text": SCRIPT})
             assert "四国めたん" in consent.detail
         else:
-            with pytest.raises(ToolError, match="この OS では"):
+            # 古い Linux のカーネルと手段を持たない OS で文が違う 両方に共通する所を見る
+            with pytest.raises(ToolError, match="AI はファイルを書きません"):
                 GENERATE.consent(narrating, {"text": SCRIPT})
 
     def test_an_unknown_voice_is_refused(self, narrating: FakeHost) -> None:

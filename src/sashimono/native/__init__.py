@@ -38,6 +38,7 @@ __all__ = [
     "safe_io_lock_release",
     "safe_io_open_folder",
     "safe_io_rename",
+    "safe_io_set_stat",
     "safe_io_stat",
     "safe_io_unlink",
 ]
@@ -126,6 +127,13 @@ def safe_io_create(handle: int, folder: str, name: str) -> int:
     with _loading():
         import sashimono.native._ext as _ext
     return _ext.safe_io_create(handle, folder, name)
+
+
+def safe_io_set_stat(descriptor: int, mode: int, accessed_ns: int, written_ns: int) -> None:
+    """:func:`safe_io_create` で作った記述子へ権限と時刻を合わせる（Windows は時刻だけ）"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    _ext.safe_io_set_stat(descriptor, mode, accessed_ns, written_ns)
 
 
 def safe_io_rename(handle: int, folder: str, source: str, target: str, replace: bool) -> None:

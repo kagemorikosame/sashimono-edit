@@ -184,6 +184,25 @@ mod os {
         })
     }
 
+    /// 権限と時刻を、作った記述子へ合わせる 名前で合わせると、押さえたフォルダを差し替えられた
+    /// とき、差し替えた先の同じ名前の物を変える
+    pub fn set_stat(created: i64, mode: u32, accessed_ns: i64, written_ns: i64) -> io::Result<()> {
+        let created = descriptor(created)?;
+        // SAFETY: created は呼んだ側が開いている記述子
+        check(unsafe { libc::fchmod(created, (mode & 0o7777) as libc::mode_t) })?;
+        let times = [spec(accessed_ns), spec(written_ns)];
+        // SAFETY: times は timespec 2 つ分
+        check(unsafe { libc::futimens(created, times.as_ptr()) })?;
+        Ok(())
+    }
+
+    fn spec(nanoseconds: i64) -> libc::timespec {
+        libc::timespec {
+            tv_sec: nanoseconds.div_euclid(1_000_000_000) as libc::time_t,
+            tv_nsec: nanoseconds.rem_euclid(1_000_000_000) as _,
+        }
+    }
+
     pub fn rename(
         handle: Handle,
         _folder: &Path,
@@ -603,6 +622,12 @@ mod os {
         fn MoveFileExW(source: *const u16, target: *const u16, flags: u32) -> i32;
         fn DeleteFileW(name: *const u16) -> i32;
         fn GetFileAttributesW(name: *const u16) -> u32;
+        fn SetFileTime(
+            handle: RawHandle,
+            created: *const FileTime,
+            accessed: *const FileTime,
+            written: *const FileTime,
+        ) -> i32;
     }
 
     fn wide(text: &OsStr) -> Vec<u16> {
@@ -718,6 +743,32 @@ mod os {
             CREATE_NEW,
             FILE_ATTRIBUTE_NORMAL,
         )
+    }
+
+    /// 時刻を、作ったハンドルへ合わせる 名前で合わせない理由は Linux と同じ 同じハンドルで
+    /// 合わせると、閉じるときに書いた時刻で上書きされない 権限は合わせない Windows の権限は
+    /// 読むだけの印だけで、写しに付けると後の片付けと置き換えが断られる
+    pub fn set_stat(
+        created: isize,
+        _mode: u32,
+        accessed_ns: i64,
+        written_ns: i64,
+    ) -> io::Result<()> {
+        let (accessed, written) = (file_time(accessed_ns), file_time(written_ns));
+        // SAFETY: created は呼んだ側が開いているハンドル 作った時刻は変えない（null）
+        if unsafe { SetFileTime(created, std::ptr::null(), &accessed, &written) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// 1601 年からの 100 ns 単位 Python の時刻（1970 年からの ns）から写す
+    fn file_time(nanoseconds: i64) -> FileTime {
+        let ticks = (nanoseconds.div_euclid(100) + 116_444_736_000_000_000).max(0) as u64;
+        FileTime {
+            low: ticks as u32,
+            high: (ticks >> 32) as u32,
+        }
     }
 
     pub fn close_created(handle: isize) {
@@ -907,6 +958,34 @@ fn descriptor_for(py: Python<'_>, created: isize) -> PyResult<i64> {
     opened
 }
 
+/// [`safe_io_create`] で作った記述子へ、権限と時刻（ns）を合わせる 名前は通さない
+/// Windows は時刻だけ（権限は読むだけの印しか無く、写しに付けると後で消せない）
+#[pyfunction]
+fn safe_io_set_stat(
+    py: Python<'_>,
+    descriptor: i64,
+    mode: u32,
+    accessed_ns: i64,
+    written_ns: i64,
+) -> PyResult<()> {
+    let created = handle_of(py, descriptor)?;
+    py.detach(|| os::set_stat(created, mode, accessed_ns, written_ns))
+        .map_err(|error| os_error(error, Path::new(&format!("<記述子 {descriptor}>"))))
+}
+
+#[cfg(unix)]
+fn handle_of(_py: Python<'_>, descriptor: i64) -> PyResult<i64> {
+    Ok(descriptor)
+}
+
+/// C の実行時ライブラリの番号から Windows のハンドルを引く 番号を作った msvcrt を通す
+#[cfg(windows)]
+fn handle_of(py: Python<'_>, descriptor: i64) -> PyResult<isize> {
+    py.import("msvcrt")?
+        .call_method1("get_osfhandle", (descriptor,))?
+        .extract::<isize>()
+}
+
 /// フォルダの中で名前を付け替える `replace` が偽なら、先に同じ名前があるとき FileExistsError
 #[pyfunction]
 fn safe_io_rename(
@@ -1028,6 +1107,7 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(safe_io_folder_is, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_folder_real_path, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_create, module)?)?;
+    module.add_function(wrap_pyfunction!(safe_io_set_stat, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_rename, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_unlink, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_stat, module)?)?;

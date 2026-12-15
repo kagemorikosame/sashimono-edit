@@ -41,6 +41,7 @@ __all__ = [
     "PinnedFolder",
     "folder_of",
     "pin_folder",
+    "verify_pinned",
 ]
 
 
@@ -189,6 +190,28 @@ def folder_of(path: Path) -> Iterator[Folder]:
             opened._open = False
     finally:
         native.safe_io_close_folder(handle)
+
+
+def verify_pinned(path: Path) -> None:
+    """今のスレッドで ``path`` のフォルダを押さえていれば、差し替えられていないかを今照らす
+
+    押さえていなければ何もしない 違えば :class:`FolderSwappedError`
+
+    押さえた側（:func:`~sashimono.ai.safety.pinned`）は抜けるときにも照らすが、書いた側が
+    それより先に「書き終えた」として次へ進む所（作品を保存済みとして退避を消す など）は、
+    進む前にここで照らす 抜けるときの照らしで断られても、保存済みの印は付いたままになり、
+    未保存の確かめが出ずに閉じられる（PR #638 の CodeRabbit の指摘）
+    """
+    key = _key(Path(path))
+    thread = threading.get_ident()
+    for folder in _OPEN.get():
+        if (
+            isinstance(folder, PinnedFolder)
+            and folder._open
+            and folder._thread == thread
+            and _key(folder.path) == key
+        ):
+            folder.verify()
 
 
 def _key(path: Path) -> str:

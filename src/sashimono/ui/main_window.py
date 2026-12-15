@@ -173,6 +173,7 @@ from sashimono.core.io import (
     trim_state,
 )
 from sashimono.core.io.atomic import Expected, expect_now, write_atomic_bytes
+from sashimono.core.io.folder_pin import verify_pinned
 from sashimono.core.io.library import Library
 from sashimono.core.io.media_memory import MediaMemory, fingerprint, with_remembered
 from sashimono.core.io.recovery import TrimItem, restore_unplaced
@@ -3669,6 +3670,11 @@ class MainWindow(QMainWindow):
                 note += tr(
                     "（置き換える前の作品は {name} として残した）", name=approved.kept[-1].name
                 )
+        # AI の保存は書く先のフォルダを押さえている 保存済みの印を付けて退避を消す前に、
+        # 差し替えられていないかを照らす Linux と macOS では差し替えを止められず、書いたのは
+        # 移されたフォルダの中になる 照らす前に印を付けると、断った保存が保存済みに見える
+        # 違えば FolderSwappedError（OSError）で、呼ぶ側が書けなかった時と同じく戻す
+        verify_pinned(path.parent)
         self._mark_saved()
         self._update_title()
         return note

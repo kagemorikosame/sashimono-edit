@@ -28,6 +28,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QMessageBox
 
+from sashimono import native
 from sashimono.ai import operations, safety
 from sashimono.ai.bridge import EditorBridge
 from sashimono.ai.host import EXPORT_RUNNING, ToolError
@@ -246,6 +247,42 @@ class TestSave:
         # 書いた場所は伏せ字の表へ入る（#342） 作品を開き直した後も、名前と場所を断った人の
         # 所で、知らせに残ったこの場所を伏せる
         assert str(target.resolve()) in window.remembered_names()
+
+    @HELD_WRITES
+    @pytest.mark.parametrize("name", ["save_project", "save_project_as"])
+    def test_a_folder_swapped_while_saving_keeps_the_project_unsaved(
+        self,
+        window: MainWindow,
+        folder: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        name: str,
+    ) -> None:
+        # 壊れると、書いている間に書く先のフォルダを差し替えられ（Linux と macOS は止められない）
+        # 保存は断られたのに保存済みの印が付き、閉じるときに未保存の確かめが出ない
+        # （PR #638 の CodeRabbit の指摘）
+        track = window._document.project.timeline.tracks[0]
+        window.apply_commands([SetTrackState(track.id, muted=True)], "ミュート")
+        previous = window.project_path
+        swapped: list[bool] = []
+        real_save = save_project
+        real_is = native.safe_io_folder_is
+
+        def save_then_swap(project: Project, path: Path, **options: Any) -> None:
+            real_save(project, path, **options)
+            swapped.append(True)
+
+        def folder_is(handle: int, path: str) -> bool:
+            # 書き終えた後は、その場所に別のフォルダがあるように見せる
+            return not swapped and real_is(handle, path)
+
+        monkeypatch.setattr(main_window, "save_project", save_then_swap)
+        monkeypatch.setattr(native, "safe_io_folder_is", folder_is)
+        arguments = {"path": str(folder / "第二稿.sme")} if name == "save_project_as" else {}
+        _asked, box = _drive(window, _operation(name), arguments)
+        assert swapped
+        assert isinstance(box.get("error"), ToolError)
+        assert window.is_modified
+        assert window.project_path == previous
 
     def test_outside_is_refused_without_asking(
         self, window: MainWindow, folder: Path, tmp_path: Path
