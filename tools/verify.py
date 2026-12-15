@@ -1,4 +1,4 @@
-"""ruff・mypy・pytest をまとめて走らせる
+"""Rust の部品の組み立て・ruff・mypy・pytest をまとめて走らせる
 
     .venv\\Scripts\\python.exe tools\\verify.py
 
@@ -21,6 +21,12 @@ if isinstance(sys.stdout, io.TextIOWrapper):
 TARGETS = ["src", "tests", "tools"]
 
 STEPS: list[tuple[str, list[str]]] = [
+    # Rust で書いた部品（tools/build_native.py #607）を pytest より先に組む 古い拡張のまま
+    # 試験すると、直した Rust が 1 行も通らないのに通ったと出る 変わっていなければ組まない
+    # Rust の道具（rustup と cargo）と maturin が無ければ、入れ方を言ってここで落ちる
+    ("Rust の部品", ["tools/build_native.py"]),
+    # 書式（rustfmt）・規約（clippy の警告も止める）・使用許諾の一覧（Cargo.lock と照らす）
+    ("Rust の書式と規約", ["tools/build_native.py", "lint"]),
     ("ruff (書式)", ["-m", "ruff", "format", "--check", *TARGETS]),
     ("ruff (規約)", ["-m", "ruff", "check", *TARGETS]),
     # 型も ruff と同じ 3 か所を見る tools/ を外すと、本体の形が変わって古くなった道具の

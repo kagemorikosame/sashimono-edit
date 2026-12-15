@@ -1,0 +1,29 @@
+[package]
+name = "sashimono-native"
+# この版は crate の中だけの印 アプリの版は src/sashimono/__init__.py の __version__ の 1 か所で、
+# ここを上げても配る物の版は変わらない（拡張モジュールは本体と一緒に組んで配る）
+version = "0.0.0"
+edition = "2024"
+# 組む道具の版は rust-toolchain.toml で留める ここは下限の宣言
+rust-version = "1.98"
+license = "MIT"
+publish = false
+description = "Sashimono Edit の Rust で書いた部品（拡張モジュール sashimono.native._ext）"
+
+[lib]
+# Python が読む名前（sashimono.native._ext の _ext）と揃える 違うと import で
+# PyInit__ext が見つからずに落ちる
+name = "_ext"
+crate-type = ["cdylib"]
+
+[dependencies]
+# abi3-py312 は 3.12 以上の Python で同じ 1 つの拡張を読めるようにする（pyproject の下限と揃える）
+# 3.12 と 3.14 の CI・開発機の版を変えても組み直さずに済み、配る zip の拡張も Python の
+# 修正版に縛られない
+pyo3 = { version = "0.30.1", features = ["abi3-py312"] }
+
+[profile.release]
+# 拡張は 1 つの塊として組む 部品をまたいだ最適化が効き、音のような細かい繰り返しが速くなる
+lto = "fat"
+codegen-units = 1
+# 落ちたときに Python のプロセスごと巻き込まないよう、panic は PyO3 が例外へ変える（既定の unwind）

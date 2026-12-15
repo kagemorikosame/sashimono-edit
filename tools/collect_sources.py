@@ -1,4 +1,4 @@
-r"""配る zip に積んだ GPL / LGPL の部品の、対応するソースを集める（リリースのときに使う）
+r"""配る zip に積んだ GPL / LGPL の部品と Rust の部品の、対応するソースを集める（リリースで使う）
 
     .venv\Scripts\python.exe tools\collect_sources.py --check   （入手先に届くかだけ見る）
     .venv\Scripts\python.exe tools\collect_sources.py           （dist\sources へ落とす）
@@ -28,6 +28,7 @@ import io
 import json
 import re
 import sys
+import tomllib
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable, Sequence
@@ -39,6 +40,9 @@ if isinstance(sys.stdout, io.TextIOWrapper):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from package_notices import NOTICES_SOURCE, rust_crates  # noqa: E402
 
 #: 積んでいる FFmpeg（PyAV 18.1.0 の wheel は pyav-ffmpeg 8.1.2-1 の組み立てを使う）
 FFMPEG_VERSION = "8.1.2"
@@ -258,6 +262,46 @@ SOURCES: tuple[Source, ...] = (
         "LGPL-3.0-only",
         f"pyside-setup-everywhere-src-{QT_VERSION}.tar.xz",
     ),
+)
+
+#: Rust の部品（#607）の crate の版を留めた所 crates.io が配る .crate の sha256 も書いてある
+CARGO_LOCK = ROOT / "native" / "Cargo.lock"
+
+
+def crate_sources(lock: str, notices: str) -> tuple[Source, ...]:
+    """Rust の部品の crate のソース（Cargo.lock の crates.io の crate すべて）
+
+    MIT や Apache-2.0 の crate でも添付する 配る拡張（``_ext.pyd``）は本体と crate を 1 つに
+    組み込んだ物で、組み直すには crate のソースが要る GPL で配る zip の対応するソースに入る
+    組み立てだけの crate（proc-macro など）も、組み直すのに要るので添付する
+    sha256 は Cargo.lock の checksum（crates.io の目録が公開している値）と照らす 使用許諾は一覧の
+    Rust の表から引き、表に無い crate があれば止める（一覧を直さずに crate を足させない）
+    """
+    rows = rust_crates(notices)
+    found: list[Source] = []
+    for entry in tomllib.loads(lock).get("package", []):
+        if not str(entry.get("source", "")).startswith("registry+"):
+            continue
+        name, version = str(entry["name"]), str(entry["version"])
+        row = rows.get(name)
+        if row is None or row.version != version:
+            raise ValueError(f"{name} {version} が {NOTICES_SOURCE.name} の Rust の表に無い")
+        filename = f"{name}-{version}.crate"
+        found.append(
+            Source(
+                f"Rust の crate {name}",
+                version,
+                f"https://static.crates.io/crates/{name}/{filename}",
+                str(entry["checksum"]),
+                row.license,
+                filename,
+            )
+        )
+    return tuple(sorted(found, key=lambda source: source.name))
+
+
+SOURCES += crate_sources(
+    CARGO_LOCK.read_text(encoding="utf-8"), NOTICES_SOURCE.read_text(encoding="utf-8")
 )
 
 #: sha256 の一覧と manifest の名前 ソースの物と分かる名前にする 0.2.8 までは zip と同じ

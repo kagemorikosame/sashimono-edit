@@ -17,6 +17,7 @@ GPL の条件で配ります** Sashimono 本体の MIT は GPL と両立する�
 | `licenses\<包みの名前>-<版>\` | Python の包みが自分の dist-info に持っている使用許諾の写し 組み立てのたびに集める |
 | `licenses\<部品>-<版>\` | wheel が写しを持っていない部品（PyAV の DLL・LuaJIT）の写し 上流から取った物をリポジトリに置いてある（下の表） |
 | `licenses\Python\LICENSE.txt` | Python 本体の使用許諾（同梱の OpenSSL・libffi・bzip2 などの分を含む） |
+| `licenses\rust-<版>\` `licenses\<crate>-<版>\` | Rust で書いた部品（`_internal\sashimono\native\_ext.pyd`）に組み込んだ Rust の標準ライブラリと crate の写し（下の Rust の表） |
 | `_internal\OpenGL\DLLS\` | freeglut と GLE の使用許諾（PyOpenGL が DLL と一緒に置いている物） |
 
 ## 部品の一覧
@@ -101,6 +102,31 @@ libiconv・winpthreads・zlib は、組み立てに使った MSYS2 の MinGW か
 | Python と同梱の OpenSSL・libffi など | 3.14 | `_internal\` | PSF-2.0 ほか | `Python\LICENSE.txt` | 組み立てた Python |
 | Microsoft Visual C++ 再頒布可能パッケージ（`VCRUNTIME140*.dll` `MSVCP140*.dll`） | | `_internal\` ほか | Microsoft の再頒布の条件 | `Python\LICENSE.txt` の「Additional Conditions for this Windows binary build」 | 組み立てた Python |
 
+### Rust の部品
+
+`_internal\sashimono\native\_ext.pyd` は、リポジトリの `native\`（Sashimono 本体の一部 MIT）を Rust で組んだ
+拡張モジュールです 組むときに次の crate と Rust の標準ライブラリを 1 つのファイルへ組み込みます（静的リンク）
+「組み立てだけ」の crate は組むときに働くだけで、拡張の中には残りません 版は `native\Cargo.lock` と
+`native\rust-toolchain.toml` で留めてあり、`tools\build_native.py lint` がこの表と照らします
+
+| crate | 版 | 使用許諾 | 積み方 | 写し | ソース |
+|---|---|---|---|---|---|
+| Rust の標準ライブラリ | 1.98.1 | MIT OR Apache-2.0 | 拡張に組み込む | `rust-1.98.1\` | https://github.com/rust-lang/rust/tree/1.98.1/library |
+| pyo3 | 0.30.1 | MIT OR Apache-2.0 | 拡張に組み込む | `pyo3-0.30.1\` | https://github.com/pyo3/pyo3 |
+| pyo3-ffi | 0.30.1 | MIT OR Apache-2.0 | 拡張に組み込む | `pyo3-ffi-0.30.1\` | https://github.com/pyo3/pyo3 |
+| libc | 0.2.191 | MIT OR Apache-2.0 | 拡張に組み込む | `libc-0.2.191\` | https://github.com/rust-lang/libc |
+| once_cell | 1.21.4 | MIT OR Apache-2.0 | 拡張に組み込む | `once_cell-1.21.4\` | https://github.com/matklad/once_cell |
+| portable-atomic | 1.15.0 | Apache-2.0 OR MIT | 拡張に組み込む | `portable-atomic-1.15.0\` | https://github.com/taiki-e/portable-atomic |
+| pyo3-build-config | 0.30.1 | MIT OR Apache-2.0 | 組み立てだけ | ─ | https://github.com/pyo3/pyo3 |
+| pyo3-macros | 0.30.1 | MIT OR Apache-2.0 | 組み立てだけ | ─ | https://github.com/pyo3/pyo3 |
+| pyo3-macros-backend | 0.30.1 | MIT OR Apache-2.0 | 組み立てだけ | ─ | https://github.com/pyo3/pyo3 |
+| heck | 0.5.0 | MIT OR Apache-2.0 | 組み立てだけ | ─ | https://github.com/withoutboats/heck |
+| proc-macro2 | 1.0.107 | MIT OR Apache-2.0 | 組み立てだけ | ─ | https://github.com/dtolnay/proc-macro2 |
+| quote | 1.0.47 | MIT OR Apache-2.0 | 組み立てだけ | ─ | https://github.com/dtolnay/quote |
+| syn | 3.0.10 | MIT OR Apache-2.0 | 組み立てだけ | ─ | https://github.com/dtolnay/syn |
+| unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | 組み立てだけ | ─ | https://github.com/dtolnay/unicode-ident |
+| target-lexicon | 0.13.6 | Apache-2.0 WITH LLVM-exception | 組み立てだけ | ─ | https://github.com/bytecodealliance/target-lexicon |
+
 ## zip に入れず、後から入れる物
 
 字幕起こし・AI アシスタント・画面の解析・飾った文字の読み取りの部品は zip に入れません 利用者がアプリの中の導入ボタンを
@@ -136,6 +162,7 @@ zip なら https://github.com/kagemorikosame/sashimono-edit/releases/tag/sources
 | libiconv | 1.19 | https://ftp.gnu.org/pub/gnu/libiconv/libiconv-1.19.tar.gz |
 | Qt（積んだ Qt のファイルが属するモジュールだけ いまは qtbase・qtsvg・qtimageformats・qttranslations） | 6.11.2 | https://download.qt.io/official_releases/qt/6.11/6.11.2/submodules/ |
 | PySide6 / shiboken6 | 6.11.2 | https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.11.2-src/ |
+| Rust の crate（上の Rust の表の crate すべて 組み立てだけの物も含む） | 表の版（`native\Cargo.lock`） | https://static.crates.io/crates/<名前>/<名前>-<版>.crate（sha256 は `native\Cargo.lock` の checksum と照らす） |
 
 組み立てに使った FFmpeg の設定は次で確かめられます（Sashimono の開発環境で）
 
@@ -144,6 +171,10 @@ zip なら https://github.com/kagemorikosame/sashimono-edit/releases/tag/sources
 ```
 
 Sashimono 本体のソースは https://github.com/kagemorikosame/sashimono-edit にあります
+
+Rust の部品（`_ext.pyd`）は、そのソース（リポジトリの `native\`）と上の crate から組み直せます 組み方は
+`docs\development.md` の「Rust で部品を書く」にあります Rust の標準ライブラリのソースは上の表のリンク先の
+タグにあります（Python 本体と同じく、組む道具に付いてくる物として添付しません）
 
 ## Qt を差し替える
 

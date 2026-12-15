@@ -36,6 +36,9 @@ on:
       - "src/sashimono/engine/vision/parts.py"
       - "src/sashimono/model_files.py"
       - "pyproject.toml"
+      # Rust で書いた部品（#607） 組み立ての前に build_package.py が組んで積む
+      - "native/**"
+      - "tools/build_native.py"
       - "THIRD_PARTY_NOTICES.md"
       - "licenses/**"
   workflow_dispatch:
@@ -88,6 +91,17 @@ jobs:
         env:
           PYINSTALLER_COMPILE_BOOTLOADER: "1"
         run: uv pip install --python "${{ steps.python.outputs.python-path }}" -e ".[dev]" -r build/bundled-beside.txt -c build/constraints.txt --no-binary pyinstaller
+
+      - name: Rust の道具を入れる
+        # Rust で書いた部品（native/ #607）は build_package.py が組み立ての前に組んで積む（検証の
+        # verify.py も組む） 版は native/rust-toolchain.toml で留めてあり、rustup がそれを読んで入れる
+        # 使用許諾の一覧（THIRD_PARTY_NOTICES.md の Rust の表）の標準ライブラリの版はこの版
+        shell: bash
+        working-directory: native
+        run: |
+          rustup toolchain install
+          rustc --version
+          cargo --version
 
       - name: 起動部が既成の物と違うことを確かめる
         # 組み直したつもりで既成の wheel が入っていても、組み立ては黙って通ってしまう
