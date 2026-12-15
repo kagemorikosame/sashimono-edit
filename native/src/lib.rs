@@ -10,9 +10,11 @@ use pyo3::prelude::*;
 
 mod buffers;
 mod limiter;
+mod memory;
 
 #[pymodule]
 fn _ext(module: &Bound<'_, PyModule>) -> PyResult<()> {
     limiter::register(module)?;
+    memory::register(module)?;
     Ok(())
 }

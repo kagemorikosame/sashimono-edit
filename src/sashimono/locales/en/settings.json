@@ -604,6 +604,9 @@
     "HTTP の API の合言葉": "HTTP API passphrase",
     "HTTP の API 受付中（127.0.0.1:{port}）": "HTTP API listening (127.0.0.1:{port})",
     "同じ PC の中の、合言葉を知るプログラムが作品を読み、許可の窓で許した編集を行える 止めるときは 表示 → 設定… の「HTTP の API を受け付ける」を切る": "Programs on this PC that know the passphrase can read the project and make edits you allow in the approval window. To stop, turn off \"Accept the HTTP API\" in View → Settings…",
-    "HTTP の API のポート {port} を開けませんでした（{reason}） ほかのプログラムが使っていないかを確かめるか、設定でポートを変えてください": "Could not open HTTP API port {port} ({reason}). Check that no other program is using it, or change the port in Settings"
+    "HTTP の API のポート {port} を開けませんでした（{reason}） ほかのプログラムが使っていないかを確かめるか、設定でポートを変えてください": "Could not open HTTP API port {port} ({reason}). Check that no other program is using it, or change the port in Settings",
+    "AviUtl2 のスクリプトモジュール（DLL）を読み込む（Windows だけ）": "Load AviUtl2 script modules (DLL) (Windows only)",
+    "AviUtl2 の汎用プラグインを全部読んで探す（Windows だけ）": "Search all AviUtl2 general plugins (Windows only)",
+    "Windows だけの機能 AviUtl2 の DLL とプラグインは Windows 用なので、この OS では読まない 読もうとしたスクリプトは互換性レポートに残る": "Windows-only feature. AviUtl2 DLLs and plugins are built for Windows, so they are not loaded on this OS. Scripts that try to load them are listed in the compatibility report."
   }
 }

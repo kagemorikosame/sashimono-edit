@@ -18,7 +18,9 @@ Python の中身へ届かない）の外に出る そのため
 - 設定で切れる（:func:`set_enabled`）
 - DLL の中で落ちると Sashimono ごと落ちる 捕まえる手段は無い
 
-Windows の 64bit だけ 配るのは Windows 版だけで、AviUtl2 も 64bit しか無い
+Windows の 64bit だけ 配るのは Windows 版だけで、AviUtl2 も 64bit しか無い DLL は Windows の
+機械語と API で書かれているので、ほかの OS では原理的に読めない（#612） 黙って飛ばさず、
+読もうとしたモジュールを互換性レポートに「Windows だけの機能」として残す（:data:`WINDOWS_ONLY`）
 """
 
 from __future__ import annotations
@@ -37,6 +39,7 @@ import numpy as np
 __all__ = [
     "EDIT_SECTION_SLOTS",
     "HOST_VERSION",
+    "WINDOWS_ONLY",
     "NativeModule",
     "NativeModuleError",
     "PixelData",
@@ -44,6 +47,7 @@ __all__ = [
     "host_version_for",
     "load",
     "set_enabled",
+    "supported",
 ]
 
 #: こちらが名乗る本体の版 ``InitializePlugin`` へ渡し、``RequiredVersion`` と比べる
@@ -84,7 +88,19 @@ class NativeModuleError(RuntimeError):
     """DLL を読めない・呼べない・DLL が失敗を伝えてきた"""
 
 
+#: ほかの OS で DLL を読もうとしたときの理由 互換性レポートに残る文の後ろ半分
+#: 「読めない」だけにすると、置き場の誤りや壊れた DLL と見分けが付かず、探し回ることになる
+WINDOWS_ONLY = "Windows だけの機能（AviUtl2 の DLL は Windows 用）なので、この OS では読まない"
+
 _enabled = True
+
+
+def supported() -> bool:
+    """この OS で DLL のモジュールと汎用プラグインを読めるか Windows だけ
+
+    分かれ道を 1 か所に集める 試験はここを差し替えて、ほかの OS の道を Windows でも通す
+    """
+    return sys.platform == "win32"
 
 
 def enabled() -> bool:
@@ -505,8 +521,8 @@ def load(path: Path) -> NativeModule:
     """DLL を読む 同じ DLL は 1 度だけ読む（初期化を何度も呼ばない）"""
     if not enabled():
         raise NativeModuleError("DLL のモジュールを読まない設定になっている")
-    if sys.platform != "win32":
-        raise NativeModuleError("DLL のモジュールは Windows でしか読めない")
+    if not supported():
+        raise NativeModuleError(f"{path.name} は {WINDOWS_ONLY}")
     resolved = path.resolve()
     with _loading:
         existing = _loaded.get(resolved)

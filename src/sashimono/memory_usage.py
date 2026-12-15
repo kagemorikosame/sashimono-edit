@@ -1,17 +1,26 @@
-"""このプロセスのメモリの使い方を測る（#454 #455）
+"""このプロセスのメモリの使い方を測る（#454 #455 測り方は #612 で Rust の部品へ移した）
 
 止まりの記録（:mod:`sashimono.stall_watch`）と、メモリの内訳の測り（``tools/bench_memory.py``）が
 使う 外の部品（psutil）は足さない 配る zip が大きくなり、読むのは 2 つの数だけで済む
 
-Windows はタスクマネージャーの「メモリ」と同じ物（専用の作業セット）を出さず、作業セットと
-コミット（Private Bytes）を出す 作業セットは見張りのソフトや OS の都合で上下し、増え続けて
-いるかを見るにはコミットの方が当てになる
+OS ごとの呼び方は Rust の側（``native/src/memory.rs``）にまとめ、3 つの OS で同じ意味の値を出す
+
+- 載っている分（:attr:`MemoryUsage.resident_mb`） 今この時点で物理メモリに載っている分
+  Windows は作業セット Linux は ``VmRSS`` macOS は ``resident_size``
+  見張りのソフトや OS の都合で上下する
+- 自分だけの分（:attr:`MemoryUsage.private_mb`） ほかのプロセスと分け合わず、このプロセスだけが
+  確保した分 物理に載っているか退避されているかを問わない 増え続けているかを見るのはこちら
+  Windows はコミット（Private Bytes） Linux は ``RssAnon`` と ``VmSwap`` の和 macOS は
+  ``phys_footprint``（アクティビティモニタの「メモリ」と同じ） Windows だけは確保して 1 度も
+  触っていない頁まで数えるので、同じ使い方でもほかの OS より大きく出る
+
+前は Windows 以外で起動からの山（``ru_maxrss``）を出していた 山は減らないので、ごみ集めの後に
+減ったかを読めず、自分だけの分は空のままだった Windows でタスクマネージャーの「メモリ」
+（専用の作業セット）を出さないのは、作業セットが OS の都合で上下するため
 """
 
 from __future__ import annotations
 
-import ctypes
-import sys
 from dataclasses import dataclass
 
 __all__ = ["MemoryUsage", "process_memory"]
@@ -23,65 +32,25 @@ _MB = 1024 * 1024
 class MemoryUsage:
     """ある時点のメモリ（MB）"""
 
-    #: 実際に物理メモリに載っている分（作業セット） ほかの OS では起動からの最大の RSS で、
-    #: 減らない（増え続けているかを見るのには使えるが、減ったかは読めない）
+    #: 今この時点で物理メモリに載っている分
     resident_mb: float
-    #: このプロセスだけが確保した分（Windows のコミット ほかの OS では ``None``）
-    private_mb: float | None
-
-
-class _Counters(ctypes.Structure):
-    """``PROCESS_MEMORY_COUNTERS_EX``（psapi.h）"""
-
-    _fields_ = [
-        ("cb", ctypes.c_ulong),
-        ("PageFaultCount", ctypes.c_ulong),
-        ("PeakWorkingSetSize", ctypes.c_size_t),
-        ("WorkingSetSize", ctypes.c_size_t),
-        ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
-        ("QuotaPagedPoolUsage", ctypes.c_size_t),
-        ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
-        ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
-        ("PagefileUsage", ctypes.c_size_t),
-        ("PeakPagefileUsage", ctypes.c_size_t),
-        ("PrivateUsage", ctypes.c_size_t),
-    ]
+    #: このプロセスだけが確保した分（退避された分も入る）
+    private_mb: float
 
 
 def process_memory() -> MemoryUsage | None:
-    """今のメモリ 測れない環境では ``None``（診断のための値なので、測れなくても止めない）"""
-    if sys.platform == "win32":
-        return _windows()
-    return _posix()
+    """今のメモリ 測れない環境では ``None``（診断のための値なので、測れなくても止めない）
 
+    Rust の部品が無いときも ``None`` にする 止まりの記録は画面の係の見張りから呼ばれ、
+    ここで例外を投げると記録そのものが止まる 部品の積み忘れは自己診断（Rust の部品）が落とす
+    """
+    from sashimono import native
 
-def _windows() -> MemoryUsage | None:
-    counters = _Counters()
-    counters.cb = ctypes.sizeof(_Counters)
     try:
-        kernel = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined,unused-ignore]
-        # 自分を指す仮のハンドルは -1 既定の戻りの型（int）のままだと 64 ビットで桁があふれ、
-        # 次の呼び出しへ渡すときに落ちる
-        kernel.GetCurrentProcess.restype = ctypes.c_void_p
-        process = ctypes.c_void_p(kernel.GetCurrentProcess())
-        # K32 の名前は kernel32 に入っている psapi.dll を読まずに済む
-        ok = kernel.K32GetProcessMemoryInfo(process, ctypes.byref(counters), counters.cb)
-    except (AttributeError, OSError):
+        measured = native.memory_usage()
+    except native.ExtensionMissingError:
         return None
-    if not ok:
+    if measured is None:
         return None
-    return MemoryUsage(
-        resident_mb=counters.WorkingSetSize / _MB, private_mb=counters.PrivateUsage / _MB
-    )
-
-
-def _posix() -> MemoryUsage | None:
-    if sys.platform == "win32":
-        # 型の検査を Windows で走らせても、下の resource の呼び方が見えるように分ける
-        return None
-    import resource
-
-    # 今の値は取れないので、ここまでの最大を出す（Linux は KB macOS はバイト）
-    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    scale = 1 if sys.platform == "darwin" else 1024
-    return MemoryUsage(resident_mb=peak * scale / _MB, private_mb=None)
+    resident, private = measured
+    return MemoryUsage(resident_mb=resident / _MB, private_mb=private / _MB)

@@ -33,7 +33,8 @@ Copyright (c) 2025 Kenkun）に従う
 - 読むのは利用者の AviUtl2 の ``Plugin`` フォルダの中だけ（直下と 1 段下
   :func:`plugin_files`）
 - 設定（:func:`native.set_enabled`）で切れる
-- 読めない・登録が無い・Windows でない場合は落とさずに記録へ残す
+- 読めない・登録が無い・Windows でない場合は落とさずに記録へ残す ほかの OS では読みに行かず、
+  読むはずだったプラグインを「Windows だけの機能」として残す（:func:`_note_windows_only` #612）
 
 **既定では、求められた名前を出すと分かっているプラグインだけを読む**
 （:data:`KNOWN_PROVIDERS`） 何を登録するかは読んでみるまで分からないので、
@@ -56,13 +57,14 @@ from __future__ import annotations
 
 import ctypes
 import os
-import sys
 import threading
 import weakref
 from pathlib import Path
 from typing import Any
 
+from sashimono.compat.aviutl import native
 from sashimono.compat.aviutl.native import (
+    WINDOWS_ONLY,
     NativeModule,
     NativeModuleError,
     enabled,
@@ -241,6 +243,9 @@ def default_plugin_roots() -> tuple[Path, ...]:
     スクリプトと違って、こちらのアプリの中に置き場は作らない 汎用プラグインは
     AviUtl2 本体の器を前提に書かれていて、Sashimono が全部を用意できるわけでは
     ないため 「AviUtl2 にあるから使える」だけにとどめる
+
+    ほかの OS には ``PROGRAMDATA`` が無く、空を返す AviUtl2 は Windows でしか動かないので、
+    探す置き場も無い 読めないことは :func:`script_module` が記録へ残す
     """
     program_data = os.environ.get("PROGRAMDATA")
     if not program_data:
@@ -347,7 +352,7 @@ def may_provide(name: str) -> bool:
     しれないと記録へ書くかどうかに使う 全部を読む設定のときと、置き場に
     プラグインが 1 つも無いときは、読めば見つかる見込みが無いので偽
     """
-    if _scan_all or not enabled() or sys.platform != "win32":
+    if _scan_all or not enabled() or not native.supported():
         return False
     wanted = KNOWN_PROVIDERS.get(str(name), ())
     return any(
@@ -452,9 +457,12 @@ def _scan(
     ファイル名で選ぶのは初期化より前に決めるため 初期化してから名前を見ても、
     その時点で相手の DLL はもう走っている
     """
-    if not enabled() or sys.platform != "win32":
+    if not enabled():
         return {}
     providers = None if wanted is None else KNOWN_PROVIDERS.get(wanted, ())
+    if not native.supported():
+        _note_windows_only(roots, report, providers)
+        return {}
     found: dict[str, NativeModule] = {}
     count = 0
     for root in roots:
@@ -487,6 +495,30 @@ def _scan(
                     continue
                 found[name] = module
     return found
+
+
+def _note_windows_only(
+    roots: tuple[Path, ...],
+    report: CompatibilityReport,
+    providers: tuple[str, ...] | None,
+) -> None:
+    """ほかの OS で、読むはずだったプラグインを「Windows だけの機能」として記録へ残す
+
+    黙って空を返すと、合成フォントのオブジェクトが真っ黒のまま出るだけで、なぜ動かないのかに
+    辿り着けない 置き場にあるプラグインのほか、置き場が無くても（ほかの OS の既定）
+    求められた名前を出すと分かっている物（:data:`KNOWN_PROVIDERS`）を挙げる 表に無い名前は
+    挙げない ``obj.module`` はファイルの ``.mod2`` も引くので、プラグインの物とは限らない
+    """
+    names = [
+        path.name
+        for root in roots
+        for path in plugin_files(root)
+        if providers is None or path.name.lower() in providers
+    ]
+    if not names and providers:
+        names = list(providers)
+    for name in names[:MAX_PLUGINS]:
+        report.note_missing(f"汎用プラグイン {name} は {WINDOWS_ONLY}")
 
 
 def _load(path: Path) -> dict[str, NativeModule]:
