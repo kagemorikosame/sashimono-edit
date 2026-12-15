@@ -71,7 +71,7 @@ Since 0.2.8, an AI agent running on the same PC (Claude Code, Codex, or another 
 This is separate from the built-in assistant; the agent's plan and usage are with its own provider.
 
 1. In 表示 → 設定… (View → Settings), turn on 外の AI からの接続を受け付ける (Accept connections from external AI) and press OK. It is off by default.
-2. Open 表示 → 設定… again and copy the text under Claude Code に繋ぐ (Connect to Claude Code) or Codex に繋ぐ (Connect to Codex) with 〔写す〕 (Copy), then register it:
+2. Open 表示 → 設定… again and copy the text under Claude Code に繋ぐ (Connect to Claude Code) or Codex に繋ぐ (Connect to Codex) with 〔コピー〕 (Copy), then register it:
    - **Claude Code**: paste the copied line into PowerShell and run it. It looks like this, with the path of your own `Sashimono.exe`
      (it is written for PowerShell; Command Prompt and Git Bash will not accept it):
 
@@ -106,7 +106,7 @@ Since 0.2.9, programs other than AI agents (your own tools, Node.js or TypeScrip
 The operations are the same as for external agents, and edits happen only when you allow them in the app.
 
 1. In 表示 → 設定… (View → Settings), turn on HTTP の API を受け付ける (Accept the HTTP API) below the external AI section and press OK. It is off by default, and no port is opened while it is off.
-2. Copy the passphrase under HTTP の API の合言葉 (HTTP API passphrase) with 〔写す〕 (Copy) and give it to the calling program.
+2. Copy the passphrase under HTTP の API の合言葉 (HTTP API passphrase) with 〔コピー〕 (Copy) and give it to the calling program.
 3. Send requests to `http://127.0.0.1:<port>`, where the port is the HTTP の API のポート (HTTP API port) setting (47823 by default). From TypeScript, the typed SDK in `sdk/typescript` makes the calls for you.
 
 Only this PC (127.0.0.1) is accepted; other PCs and web pages cannot call it.
