@@ -102,20 +102,98 @@ def test_the_token_is_made_when_turned_on_not_when_opened(qt_application: QAppli
         dialog.deleteLater()
 
 
+def _answer(monkeypatch: pytest.MonkeyPatch, answer: object) -> list[str]:
+    """作り直しの確かめの窓へ ``answer`` で答える 尋ねた文を返す"""
+    from PySide6.QtWidgets import QMessageBox
+
+    asked: list[str] = []
+
+    def question(_parent: object, _title: str, text: str, *_args: object) -> object:
+        asked.append(text)
+        return answer
+
+    monkeypatch.setattr(QMessageBox, "question", question)
+    return asked
+
+
 def test_renewing_the_token_changes_it_and_copy_takes_it(
-    qt_application: QApplication, fake_clipboard: FakeClipboard
+    qt_application: QApplication,
+    fake_clipboard: FakeClipboard,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """作り直しが効かないと、漏れた合言葉を止められない 写せないと、呼ぶ側へ渡す道が無い"""
+    from PySide6.QtWidgets import QMessageBox
+
     from sashimono.ui.preferences_dialog import PreferencesDialog
 
+    asked = _answer(monkeypatch, QMessageBox.StandardButton.Yes)
     dialog = PreferencesDialog(Preferences(http_api_token="old-token"))
     try:
         assert dialog.preferences().http_api_token == "old-token"
         dialog.renew_http_token.click()
         renewed = dialog.preferences().http_api_token
         assert renewed != "old-token" and renewed
+        assert len(asked) == 1, "前の合言葉があるのに尋ねずに作り直した"
         dialog.copy_http_token.click()
         assert fake_clipboard.text() == renewed
+    finally:
+        dialog.deleteLater()
+
+
+def test_declining_the_renewal_keeps_the_token(
+    qt_application: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """押し間違えて断ったら、前の合言葉のまま 変わると呼ぶ側が全部断られる"""
+    from PySide6.QtWidgets import QMessageBox
+
+    from sashimono.ui.preferences_dialog import PreferencesDialog
+
+    asked = _answer(monkeypatch, QMessageBox.StandardButton.No)
+    dialog = PreferencesDialog(Preferences(http_api_token="old-token"))
+    try:
+        dialog.renew_http_token.click()
+        assert asked
+        assert dialog.preferences().http_api_token == "old-token"
+    finally:
+        dialog.deleteLater()
+
+
+def test_an_empty_token_is_made_without_asking(
+    qt_application: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """合言葉がまだ無ければ失う物が無いので尋ねない"""
+    from PySide6.QtWidgets import QMessageBox
+
+    from sashimono.ui.preferences_dialog import PreferencesDialog
+
+    asked = _answer(monkeypatch, QMessageBox.StandardButton.No)
+    dialog = PreferencesDialog(Preferences(http_api_token=""))
+    try:
+        dialog.renew_http_token.click()
+        assert not asked
+        assert dialog.preferences().http_api_token
+    finally:
+        dialog.deleteLater()
+
+
+def test_the_token_is_hidden_until_shown(qt_application: QApplication) -> None:
+    """開いたときは伏せる 見せたまま画面を共有すると漏れる 見せられないと、渡した物と同じか
+    目で確かめられない 見せても伏せても合言葉そのものは変わらない"""
+    from PySide6.QtWidgets import QLineEdit
+
+    from sashimono.ui.preferences_dialog import PreferencesDialog
+
+    dialog = PreferencesDialog(Preferences(http_api_token="secret-token"))
+    try:
+        field = dialog.http_api_token
+        assert field.echoMode() == QLineEdit.EchoMode.Password
+        dialog.reveal_http_token.click()
+        assert field.echoMode() == QLineEdit.EchoMode.Normal
+        assert dialog.reveal_http_token.text() == "隠す"
+        dialog.reveal_http_token.click()
+        assert field.echoMode() == QLineEdit.EchoMode.Password
+        assert dialog.reveal_http_token.text() == "表示する"
+        assert dialog.preferences().http_api_token == "secret-token"
     finally:
         dialog.deleteLater()
 
@@ -251,6 +329,76 @@ def test_the_token_is_not_in_the_settings_the_ai_reads(
         assert "secret-x" not in json.dumps(window.app_settings(), ensure_ascii=False, default=str)
         assert copied["http_api_port"] == 50321
         assert copied["http_api_enabled"] is False
+    finally:
+        window.close()
+        window.deleteLater()
+
+
+def test_a_renewed_token_that_cannot_be_saved_is_not_used(
+    qt_application: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """保存できない新しい合言葉を受け口へ渡すと、再起動で保存してある古い合言葉へ黙って戻る
+    漏れたから作り直した合言葉が生き返るので、保存できなければ前のまま動かして知らせる
+    """
+    from PySide6.QtWidgets import QMessageBox
+
+    from sashimono.core.model import Project
+    from sashimono.ui.main_window import MainWindow
+
+    del qt_application
+    saved: list[Preferences] = []
+    monkeypatch.setattr(PreferenceStore, "save", lambda _self, prefs: saved.append(prefs))
+    warned: list[str] = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda _p, _t, text, *_a: warned.append(text))
+    window = MainWindow(Project.create(), confirm_unsaved=False)
+    try:
+        window._apply_preferences(Preferences(http_api_token="old-token"))
+
+        def refuse(_self: object, _prefs: Preferences) -> None:
+            raise OSError("書けない")
+
+        monkeypatch.setattr(PreferenceStore, "save", refuse)
+        # 書けなかったので、書いてあるのは前の合言葉のまま
+        monkeypatch.setattr(
+            PreferenceStore, "stored", lambda _self: Preferences(http_api_token="old-token")
+        )
+        window._apply_preferences(Preferences(http_api_token="new-token"))
+        assert window._preferences.http_api_token == "old-token"
+        assert warned and "書けない" in warned[0]
+    finally:
+        window.close()
+        window.deleteLater()
+
+
+def test_a_renewed_token_that_was_written_is_kept(
+    qt_application: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """書き終えた後の錠の片付けで失敗しても、新しい合言葉はもう書いてある
+    前へ戻すと再起動で新しい合言葉に替わり、それまで画面と受け口が保存した物と食い違う
+    """
+    from PySide6.QtWidgets import QMessageBox
+
+    from sashimono.core.model import Project
+    from sashimono.ui.main_window import MainWindow
+
+    del qt_application
+    monkeypatch.setattr(PreferenceStore, "save", lambda _self, _prefs: None)
+    warned: list[str] = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda _p, _t, text, *_a: warned.append(text))
+    window = MainWindow(Project.create(), confirm_unsaved=False)
+    try:
+        window._apply_preferences(Preferences(http_api_token="old-token"))
+
+        def written_then_failed(_self: object, _prefs: Preferences) -> None:
+            raise OSError("錠を片付けられない")
+
+        monkeypatch.setattr(PreferenceStore, "save", written_then_failed)
+        monkeypatch.setattr(
+            PreferenceStore, "stored", lambda _self: Preferences(http_api_token="new-token")
+        )
+        window._apply_preferences(Preferences(http_api_token="new-token"))
+        assert window._preferences.http_api_token == "new-token"
+        assert not warned
     finally:
         window.close()
         window.deleteLater()

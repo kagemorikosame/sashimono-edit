@@ -2127,7 +2127,7 @@ class PreferencesDialog(QDialog):
         return tuple(kept)
 
     def _add_external_setup(self, form: QFormLayout) -> None:
-        """Claude Code と Codex にそのまま貼れる設定の文と〔写す〕
+        """Claude Code と Codex にそのまま貼れる設定の文と〔コピー〕
 
         文は今の起動の場所から組む（配る版は Sashimono.exe 開発の環境は python と -m sashimono）
         Codex の待ちは「外の AI の頼みを待つ長さ」に合わせるので、選び直したら書き直す
@@ -2144,7 +2144,7 @@ class PreferencesDialog(QDialog):
                 "接続を受け付ける」を入れている間だけ"
             )
         )
-        copy_claude = self.copy_claude = QPushButton(tr("写す"), self)
+        copy_claude = self.copy_claude = QPushButton(tr("コピー"), self)
         copy_claude.clicked.connect(lambda: _copy_text(self.claude_setup.text()))
         claude_row = QHBoxLayout()
         claude_row.addWidget(self.claude_setup, 1)
@@ -2174,7 +2174,7 @@ class PreferencesDialog(QDialog):
 
         refresh_codex()
         self._ai_external_wait.currentIndexChanged.connect(lambda _index: refresh_codex())
-        copy_codex = self.copy_codex = QPushButton(tr("写す"), self)
+        copy_codex = self.copy_codex = QPushButton(tr("コピー"), self)
         copy_codex.clicked.connect(lambda: _copy_text(self.codex_setup.toPlainText()))
         codex_row = QHBoxLayout()
         codex_row.addWidget(self.codex_setup, 1)
@@ -2248,19 +2248,56 @@ class PreferencesDialog(QDialog):
         self.http_api_token.setEchoMode(QLineEdit.EchoMode.Password)
         self.http_api_token.setToolTip(
             tr(
-                "呼ぶプログラムが Authorization: Bearer <合言葉> で送る 〔写す〕で写せる"
+                "呼ぶプログラムが Authorization: Bearer <合言葉> で送る"
+                " 〔コピー〕でクリップボードへ 〔表示する〕で伏せずに見せる"
                 " 漏れたと思ったら〔作り直す〕 作り直して OK を押すと、前の合言葉では呼べなくなる"
             )
         )
         renew = self.renew_http_token = QPushButton(tr("作り直す"), self)
-        renew.clicked.connect(lambda: self.http_api_token.setText(new_api_token()))
-        copy_token = self.copy_http_token = QPushButton(tr("写す"), self)
+        renew.clicked.connect(self._renew_http_token)
+        copy_token = self.copy_http_token = QPushButton(tr("コピー"), self)
         copy_token.clicked.connect(lambda: _copy_text(self.http_api_token.text()))
+        # 伏せたままだと、呼ぶ側へ渡した物と同じかを目で確かめられない 押して入れている間だけ見せ、
+        # 窓を開き直すと伏せた状態へ戻る（見せたまま画面を共有して漏らさないように）
+        reveal = self.reveal_http_token = QPushButton(tr("表示する"), self)
+        reveal.setCheckable(True)
+
+        def show_token(shown: bool) -> None:
+            self.http_api_token.setEchoMode(
+                QLineEdit.EchoMode.Normal if shown else QLineEdit.EchoMode.Password
+            )
+            reveal.setText(tr("隠す") if shown else tr("表示する"))
+
+        reveal.toggled.connect(show_token)
         token_row = QHBoxLayout()
         token_row.addWidget(self.http_api_token, 1)
+        token_row.addWidget(reveal)
         token_row.addWidget(renew)
         token_row.addWidget(copy_token)
         form.addRow(tr("HTTP の API の合言葉"), token_row)
+
+    def _renew_http_token(self) -> None:
+        """合言葉を作り直す 前の合言葉があるときは先に尋ねる
+
+        作り直した合言葉は OK で効き、前の合言葉で呼んでいたプログラムは断られるようになる
+        押し間違えたまま OK を押すと、呼ぶ側を全部直すまで使えなくなるので、何が起きるかを見せてから
+        入れ替える 空のときは失う物が無いので尋ねない
+        """
+        if self.http_api_token.text():
+            answer = QMessageBox.question(
+                self,
+                tr("HTTP の API の合言葉"),
+                tr(
+                    "合言葉を作り直しますか\n\n設定を OK で閉じると、前の合言葉で呼んでいる"
+                    "プログラムは呼べなくなります 新しい合言葉を〔コピー〕して渡し直してください\n"
+                    "キャンセルで閉じれば前の合言葉のまま残ります"
+                ),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        self.http_api_token.setText(new_api_token())
 
     def preferences(self) -> Preferences:
         """画面で選ばれた設定
