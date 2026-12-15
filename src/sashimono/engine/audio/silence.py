@@ -161,8 +161,10 @@ _SUGGESTED: OrderedDict[tuple[int, float, float], tuple[weakref.ref[Waveform], _
     OrderedDict()
 )
 _SUGGESTED_LOCK = threading.Lock()
-#: 勧める値を選ぶ前に音の山の dB を丸める桁 値は 1 dB 刻みで試すので、百万分の 1 dB は判断を変えない
-_PEAK_DECIMALS = 6
+#: 勧める値を選ぶ前に音の山の dB を丸める桁 値は 1 dB 刻みで試すので、千分の 1 dB は判断を変えない
+#: 波形は float32 で持ち、-46 dB の辺りの最後の 1 桁は 4e-6 dB ほどある 6 桁で丸めても
+#: 揺れが残り、CI の Linux の 1 回で 12 本落ちた（#609）
+_PEAK_DECIMALS = 3
 
 
 def _quiet_cuts(
@@ -272,9 +274,10 @@ def suggest_silence(waveform: Waveform, min_silence: float, padding: float) -> _
             return entry[1]
     per_peak = level.samples_per_peak / waveform.sample_rate
     peaks = 20.0 * np.log10(np.maximum(_loudness(waveform), 10.0 ** (_FLOOR_DB / 20.0)))
-    # dB の端数を丸める log10 の最後の 1 桁は OS と CPU の数学の部品で揺れ、ちょうど -46 dB の
-    # 間が Linux では -46.000000000001 に読まれた 試す値の下限（floor）が 1 dB 下へずれ、勧めた
-    # 値が間の音量そのものになって、:func:`detect_silence` は 1 つも切らなかった（#609 の CI）
+    # dB の端数を丸める log10 の最後の 1 桁は OS と CPU（使える SIMD の命令）で揺れ、
+    # ちょうど -46 dB の間が Linux では -46 より僅かに下に読まれた 試す値の下限（floor）が
+    # 1 dB 下へずれ、勧めた値が間の音量そのものになって、:func:`detect_silence` は 1 つも
+    # 切らなかった（#609 の CI）
     peaks = np.round(peaks, _PEAK_DECIMALS)
     answer = choose_silence(
         peaks,
