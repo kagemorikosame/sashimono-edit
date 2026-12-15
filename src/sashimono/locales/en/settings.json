@@ -366,6 +366,7 @@
     "コピー": "Copy",
     "表示する": "Show",
     "隠す": "Hide",
+    "設定を保存できなかったので、合言葉は前のままです\n{error}\n\n保存できるようにしてから、もう一度作り直してください 前の合言葉が漏れたおそれがあるなら、それまで「HTTP の API を受け付ける」を切ってください": "Settings could not be saved, so the passphrase was not changed.\n{error}\n\nMake settings savable, then regenerate it again. If the old passphrase may have leaked, turn off \"Accept the HTTP API\" until then.",
     "合言葉を作り直しますか\n\n設定を OK で閉じると、前の合言葉で呼んでいるプログラムは呼べなくなります 新しい合言葉を〔コピー〕して渡し直してください\nキャンセルで閉じれば前の合言葉のまま残ります": "Regenerate the passphrase?\n\nWhen you close Settings with OK, programs calling with the old passphrase can no longer call. Use [Copy] and give them the new passphrase.\nIf you close with Cancel, the old passphrase stays.",
     "出さない（名前だけ）": "Do not show (names only)",
     "分類を変える…": "Change Category…",

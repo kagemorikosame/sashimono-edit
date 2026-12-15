@@ -332,3 +332,35 @@ def test_the_token_is_not_in_the_settings_the_ai_reads(
     finally:
         window.close()
         window.deleteLater()
+
+
+def test_a_renewed_token_that_cannot_be_saved_is_not_used(
+    qt_application: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """保存できない新しい合言葉を受け口へ渡すと、再起動で保存してある古い合言葉へ黙って戻る
+    漏れたから作り直した合言葉が生き返るので、保存できなければ前のまま動かして知らせる
+    """
+    from PySide6.QtWidgets import QMessageBox
+
+    from sashimono.core.model import Project
+    from sashimono.ui.main_window import MainWindow
+
+    del qt_application
+    saved: list[Preferences] = []
+    monkeypatch.setattr(PreferenceStore, "save", lambda _self, prefs: saved.append(prefs))
+    warned: list[str] = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda _p, _t, text, *_a: warned.append(text))
+    window = MainWindow(Project.create(), confirm_unsaved=False)
+    try:
+        window._apply_preferences(Preferences(http_api_token="old-token"))
+
+        def refuse(_self: object, _prefs: Preferences) -> None:
+            raise OSError("書けない")
+
+        monkeypatch.setattr(PreferenceStore, "save", refuse)
+        window._apply_preferences(Preferences(http_api_token="new-token"))
+        assert window._preferences.http_api_token == "old-token"
+        assert warned and "書けない" in warned[0]
+    finally:
+        window.close()
+        window.deleteLater()

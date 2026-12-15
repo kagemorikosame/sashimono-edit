@@ -1540,6 +1540,22 @@ class MainWindow(QMainWindow):
             PreferenceStore().save(preferences)
         except OSError as exc:
             self.statusBar().showMessage(tr("設定を保存できなかった: {error}", error=exc), 5000)
+            if previous.http_api_token and preferences.http_api_token != previous.http_api_token:
+                # 作り直した合言葉を保存できないまま受け口へ渡すと、今は新しい合言葉で呼べるのに
+                # 再起動で保存してある古い合言葉へ黙って戻る 漏れたから作り直した合言葉が、
+                # 次の起動で生き返る 保存できた物と動いている物をそろえ、作り直せなかったと見せる
+                preferences = replace(preferences, http_api_token=previous.http_api_token)
+                self._preferences = preferences
+                QMessageBox.warning(
+                    self,
+                    tr("HTTP の API の合言葉"),
+                    tr(
+                        "設定を保存できなかったので、合言葉は前のままです\n{error}\n\n"
+                        "保存できるようにしてから、もう一度作り直してください 前の合言葉が漏れた"
+                        "おそれがあるなら、それまで「HTTP の API を受け付ける」を切ってください",
+                        error=exc,
+                    ),
+                )
         # 更新の 3 つの設定のどれを、どちらの向きに切り替えても、待っている版と次の起動の
         # 予約を今の好みにそろえる 決まりは起動の頭と同じ（update.flow.reconcile）
         self._updates.apply_preferences(preferences)
