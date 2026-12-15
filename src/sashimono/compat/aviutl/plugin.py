@@ -57,6 +57,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import sys
 import threading
 import weakref
 from pathlib import Path
@@ -376,7 +377,10 @@ def script_module(name: str, *, report: CompatibilityReport | None = None) -> Na
     key = str(name)
     target = report if report is not None else global_report
     with _lock:
-        wanted: str | None = None if _scan_all else key
+        # 読めない OS では全部を読む設定でも名前ごとに探す 全部（None）で 1 度探して終えると、
+        # 置き場の無い OS では何も挙がらず、求められた名前を出すと分かっているプラグインまで
+        # 「Windows だけの機能」と残らない
+        wanted: str | None = None if _scan_all and native.supported() else key
         if None not in _searched and wanted not in _searched:
             collector = CompatibilityReport()
             for found_name, module in _scan(default_plugin_roots(), collector, wanted).items():
@@ -533,6 +537,10 @@ def _load(path: Path) -> dict[str, NativeModule]:
         if not native.supported():
             # 呼ぶ側（_scan）はほかの OS では読みに来ないが、直に呼ばれても WinDLL の無い所で
             # AttributeError にせず、理由の分かる失敗にする
+            raise NativeModuleError(f"{path.name} は {WINDOWS_ONLY}")
+        if sys.platform != "win32":
+            # native.supported() と同じ判定だが mypy は関数の戻り値では型を絞らず、
+            # ほかの OS の型の検査で WinDLL が無いと落ちる ここで sys.platform を直に見せる
             raise NativeModuleError(f"{path.name} は {WINDOWS_ONLY}")
         try:
             library = ctypes.WinDLL(str(resolved))

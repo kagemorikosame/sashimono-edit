@@ -318,6 +318,18 @@ def test_missing_extension_leaves_memory_empty(monkeypatch: pytest.MonkeyPatch) 
     assert process_memory() is None
 
 
+def test_broken_extension_leaves_memory_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+    """壊れると、拡張のファイルが壊れて読めない配布版で、見張りの糸が落ちて以後の止まりが残らない"""
+    from sashimono import native
+    from sashimono.memory_usage import process_memory
+
+    def broken() -> None:
+        raise ImportError("DLL load failed while importing _ext")
+
+    monkeypatch.setattr(native, "memory_usage", broken)
+    assert process_memory() is None
+
+
 def test_the_stack_reads_like_the_traceback_module(tmp_path: Path) -> None:
     """壊れると、写し方を速くしたときに並びの向きや形が変わり、``stall_report.py`` が読み違える"""
     import traceback

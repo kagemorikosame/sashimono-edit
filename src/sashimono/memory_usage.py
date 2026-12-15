@@ -48,7 +48,9 @@ def process_memory() -> MemoryUsage | None:
 
     try:
         measured = native.memory_usage()
-    except native.ExtensionMissingError:
+    except ImportError:
+        # 無いとき（ExtensionMissingError）だけでなく、ファイルはあるが壊れて読めないときの
+        # ImportError も捕まえる 捕まえないと止まりの記録の見張りの糸が落ち、以後の止まりが残らない
         return None
     if measured is None:
         return None

@@ -1516,6 +1516,37 @@ class TestTheWindowOnEachSystem:
         )
         assert shown == ["結果"]
 
+    @pytest.mark.parametrize(
+        ("tool", "code", "shown"),
+        [
+            ("zenity", 0, True),
+            ("zenity", 5, True),
+            ("zenity", 1, False),
+            ("kdialog", 1, True),
+            ("kdialog", -6, False),
+            ("osascript", 0, True),
+            ("osascript", 1, False),
+        ],
+    )
+    def test_closing_is_told_apart_from_failing_to_open(
+        self, monkeypatch: pytest.MonkeyPatch, tool: str, code: int, shown: bool
+    ) -> None:
+        # 壊れると、zenity が画面に繋げず 1 で終わったのを「閉じた」と読み、Qt の窓へ落ちない
+        import subprocess
+
+        from sashimono import selfcheck
+
+        seen: dict[str, Any] = {}
+
+        def run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+            seen.update(kwargs)
+            return subprocess.CompletedProcess(command, code)
+
+        monkeypatch.setattr(subprocess, "run", run)
+        assert selfcheck._run_dialog([f"/usr/bin/{tool}", "x"]) is shown
+        if tool == "zenity":
+            assert seen["env"]["ZENITY_CANCEL"] == seen["env"]["ZENITY_ESC"] == "5"
+
     def test_no_screen_means_no_window(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # 画面の無い Linux で Qt のアプリケーションを作ると、Qt がプロセスごと止める
         from sashimono import selfcheck

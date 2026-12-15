@@ -366,6 +366,19 @@ class TestOtherSystems:
         plugin.script_module("compositefont", report=report)
         assert report.missing[f"汎用プラグイン comfont.aux2 は {native.WINDOWS_ONLY}"] == 1
 
+    def test_scan_all_still_names_a_known_plugin(self, monkeypatch: Any) -> None:
+        # 全部を読む設定を引き継いでも、ほかの OS では読まないので名前ごとに理由を残す
+        # 壊れると、全部（None）で 1 度探し終えたことになり、合成フォントの理由が消える
+        monkeypatch.setattr(plugin, "default_plugin_roots", lambda: ())
+        plugin.set_scan_all(True)
+        try:
+            report = CompatibilityReport()
+            assert plugin.script_module("TVSubtitle", report=report) is None
+            assert plugin.script_module("compositefont", report=report) is None
+            assert report.missing == {f"汎用プラグイン comfont.aux2 は {native.WINDOWS_ONLY}": 1}
+        finally:
+            plugin.set_scan_all(False)
+
     def test_a_file_module_is_not_blamed_on_a_plugin(self, monkeypatch: Any) -> None:
         # 表に無い名前は .mod2 のファイルかもしれない プラグインのせいにしない
         monkeypatch.setattr(plugin, "default_plugin_roots", lambda: ())

@@ -277,17 +277,36 @@ def _dialog_command(
     return None
 
 
-#: 窓を閉じたと読む道具の終了コード 0 は OK、1 は閉じる（zenity と kdialog の取り消し）
-#: どちらも窓は出て読まれている それ以外（画面に繋げない・引数の誤り）は出なかったと読む
-_DIALOG_SHOWN = frozenset({0, 1})
+#: zenity が窓を閉じた（取り消し・Esc）ときに返させる終了コード
+#: 既定の 1 は GTK が画面に繋げなかったときと同じ値で、出なかったのに出たと読んで Qt へ落ちない
+#: 環境変数で別の値へ変え、1 を「出なかった」の側に残す
+_ZENITY_CLOSED = 5
+
+
+def _dialog_shown_codes(tool: str) -> frozenset[int]:
+    """窓が出て読まれたと読む終了コード それ以外（画面に繋げない・引数の誤り）は出なかったと読む
+
+    道具ごとに分ける osascript は OK の 1 つだけの窓で Esc でも閉じず、失敗はすべて 1 なので 0 だけ
+    kdialog は閉じると 1 を返し、画面に繋げないときは Qt が強制終了で止まる（負の値）
+    """
+    if tool == "zenity":
+        return frozenset({0, _ZENITY_CLOSED})
+    if tool == "kdialog":
+        return frozenset({0, 1})
+    return frozenset({0})
 
 
 def _run_dialog(command: list[str]) -> bool:
+    tool = Path(command[0]).stem.lower()
+    env = None
+    if tool == "zenity":
+        closed = str(_ZENITY_CLOSED)
+        env = {**os.environ, "ZENITY_CANCEL": closed, "ZENITY_ESC": closed}
     try:
-        completed = subprocess.run(command, check=False, capture_output=True)
+        completed = subprocess.run(command, check=False, capture_output=True, env=env)
     except OSError:
         return False
-    return completed.returncode in _DIALOG_SHOWN
+    return completed.returncode in _dialog_shown_codes(tool)
 
 
 def _qt_message(text: str, title: str, *, warning: bool) -> bool:

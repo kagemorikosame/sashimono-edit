@@ -530,6 +530,10 @@ def load(path: Path) -> NativeModule:
             return existing
         if not is_native_x64(resolved):
             raise NativeModuleError(f"{path.name} は 64bit の Windows の DLL ではない")
+        if sys.platform != "win32":
+            # 上の supported() と同じ判定だが mypy は関数の戻り値では型を絞らず、
+            # ほかの OS の型の検査で WinDLL が無いと落ちる ここで sys.platform を直に見せる
+            raise NativeModuleError(f"{path.name} は {WINDOWS_ONLY}")
         try:
             library = ctypes.WinDLL(str(resolved))
         except OSError as exc:
