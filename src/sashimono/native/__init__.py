@@ -22,7 +22,25 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     import numpy as np
 
-__all__ = ["ExtensionMissingError", "limiter_limit", "limiter_reduction"]
+__all__ = [
+    "ExtensionMissingError",
+    "limiter_limit",
+    "limiter_reduction",
+    "safe_io_close_folder",
+    "safe_io_create",
+    "safe_io_delete_if_unheld",
+    "safe_io_folder_is",
+    "safe_io_folder_real_path",
+    "safe_io_hold_problem",
+    "safe_io_lock_abandon",
+    "safe_io_lock_create",
+    "safe_io_lock_held",
+    "safe_io_lock_release",
+    "safe_io_open_folder",
+    "safe_io_rename",
+    "safe_io_stat",
+    "safe_io_unlink",
+]
 
 #: 拡張のモジュール名 :func:`_loading` は ModuleNotFoundError の ``name`` がこれと同じときだけ
 #: 言い換える 拡張が読む別のモジュールが無いときまで「組まれていない」と言うと、直す所を取り違える
@@ -66,3 +84,114 @@ def limiter_reduction(wanted: np.ndarray, out: np.ndarray, decay: float) -> None
     with _loading():
         import sashimono.native._ext as _ext
     _ext.limiter_reduction(wanted, out, decay)
+
+
+# --- ファイルを確実に書き換える所の守り（native/src/safe_io.rs #610） ---
+#
+# 呼ぶ側は ``core/io/folder_pin.py``（フォルダの手）と ``core/io/locks.py``（錠） OS ごとの手段の
+# 違いは Rust の側で分けてあり、ここから先は OS で分かれない 手（handle）は Windows のハンドルか
+# 記述子の番号 押さえない Windows の手は 0（何も開かない）
+
+
+def safe_io_open_folder(path: str, hold: bool) -> int:
+    """フォルダを開いて手を返す ``hold`` が真なら、書き終えるまで別の所へ書かせない形で持つ"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    return _ext.safe_io_open_folder(path, hold)
+
+
+def safe_io_close_folder(handle: int) -> None:
+    """:func:`safe_io_open_folder` の手を閉じる"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    _ext.safe_io_close_folder(handle)
+
+
+def safe_io_folder_is(handle: int, path: str) -> bool:
+    """持っているフォルダと ``path`` に今ある物が同じか 無ければ ``FileNotFoundError``"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    return _ext.safe_io_folder_is(handle, path)
+
+
+def safe_io_folder_real_path(handle: int) -> str | None:
+    """持っているフォルダの本当の場所（Windows） 照らす要の無い OS では ``None``"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    return _ext.safe_io_folder_real_path(handle)
+
+
+def safe_io_create(handle: int, folder: str, name: str) -> int:
+    """フォルダの中に ``name`` を新しく作り、書くための記述子を返す あれば ``FileExistsError``"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    return _ext.safe_io_create(handle, folder, name)
+
+
+def safe_io_rename(handle: int, folder: str, source: str, target: str, replace: bool) -> None:
+    """フォルダの中で名前を付け替える ``replace`` が偽なら、先があれば ``FileExistsError``"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    _ext.safe_io_rename(handle, folder, source, target, replace)
+
+
+def safe_io_unlink(handle: int, folder: str, name: str) -> None:
+    """フォルダの中の名前を消す"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    _ext.safe_io_unlink(handle, folder, name)
+
+
+def safe_io_stat(handle: int, folder: str, name: str) -> tuple[int, int, int, int, bool, bool]:
+    """フォルダの中の名前の身元 リンクは辿らない
+
+    ``(装置, 番号, 大きさ, 更新時刻 ns, 普通のファイルか, リンクか)``
+    """
+    with _loading():
+        import sashimono.native._ext as _ext
+    return _ext.safe_io_stat(handle, folder, name)
+
+
+def safe_io_delete_if_unheld(handle: int, folder: str, name: str) -> bool:
+    """誰も開いていないときだけ消す 消せたら真 確かめられなければ消さずに偽"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    return _ext.safe_io_delete_if_unheld(handle, folder, name)
+
+
+def safe_io_lock_create(path: str) -> int | None:
+    """錠を新しく作って持つ 持った手を返す 既にあれば ``None``"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    return _ext.safe_io_lock_create(path)
+
+
+def safe_io_lock_held(path: str) -> bool:
+    """錠を誰かが持っているか 持ち主が終わっていれば片付けて偽"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    return _ext.safe_io_lock_held(path)
+
+
+def safe_io_lock_release(path: str, handle: int) -> None:
+    """持っている錠を放して片付ける 名前がもう自分の錠でなければ消さない"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    _ext.safe_io_lock_release(path, handle)
+
+
+def safe_io_lock_abandon(handle: int) -> None:
+    """錠を片付けずに放す（プロセスが落ちたのと同じ形）"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    _ext.safe_io_lock_abandon(handle)
+
+
+def safe_io_hold_problem() -> str | None:
+    """書き終えるまで別の所へ書かせない守りが効かない理由 効くなら ``None``
+
+    ``"kernel"`` は Linux のカーネルが置き換えない改名を持たない ``"os"`` は手段を持たない OS
+    """
+    with _loading():
+        import sashimono.native._ext as _ext
+    return _ext.safe_io_hold_problem()

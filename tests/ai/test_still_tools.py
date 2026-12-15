@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
 import pytest
@@ -17,6 +16,7 @@ from sashimono.ai.operations import (
     still_plan,
     write_and_import_still,
 )
+from sashimono.ai.safety import pin_holds_the_folder
 from sashimono.core.commands import STILLS_FOLDER
 from sashimono.core.io.atomic import expect_now
 from sashimono.core.model import MediaItem, Transcript
@@ -42,15 +42,17 @@ def _make(host: FakeHost, **arguments: object) -> dict[str, object]:
     return write_and_import_still(host, plan, consent, host.apply_commands)
 
 
-#: AI がファイルを書けるのは、書く先のフォルダを書き終えるまで持てる Windows だけ
-#: （pin_holds_the_folder） 書けることを見る試験にだけ付け、断る試験には付けない
-WINDOWS_WRITES = pytest.mark.skipif(
-    sys.platform != "win32", reason="AI がファイルを書くのは Windows だけ（pin_holds_the_folder）"
+#: AI がファイルを書けるのは、書く先のフォルダを書き終えるまで押さえられる所だけ（Windows・Linux・
+#: macOS #610 :func:`~sashimono.ai.safety.pin_holds_the_folder` 押さえられない所では確かめの箱を
+#: 出す前に断る） 書けること・確かめの箱が出た後の振る舞いを見る試験はこの印を付ける 断る試験には
+#: 付けない（断ることは test_save_and_export.py の TestOtherSystemsAreRefused が見る）
+HELD_WRITES = pytest.mark.skipif(
+    not pin_holds_the_folder(), reason="この OS では書く先のフォルダを押さえられない"
 )
 
 
 class TestSnapshotToMedia:
-    @WINDOWS_WRITES
+    @HELD_WRITES
     def test_the_png_goes_to_the_stills_folder_and_into_the_pool(self, host: FakeHost) -> None:
         # 壊れると、AI が素材にした静止画が作品のフォルダの外へ書かれるか、素材一覧に出ず使えない
         before = len(host.document.project.media)
@@ -62,7 +64,7 @@ class TestSnapshotToMedia:
         # 置くと頼まなければタイムラインは変えない
         assert result["clip_ids"] == []
 
-    @WINDOWS_WRITES
+    @HELD_WRITES
     def test_placing_puts_the_still_for_the_set_length(self, host: FakeHost) -> None:
         # 壊れると、置いた静止画が再生ヘッドからずれるか、設定した長さにならない
         host.seek(30)
@@ -78,7 +80,7 @@ class TestSnapshotToMedia:
         )
         assert (clip.timeline_start, clip.duration) == (30, host.still_frames)
 
-    @WINDOWS_WRITES
+    @HELD_WRITES
     def test_a_second_still_of_the_same_frame_gets_a_new_name(self, host: FakeHost) -> None:
         # 上書きすると、先に置いた静止画の絵が後から黙って変わる
         first = Path(str(_make(host, frame=0)["file"]))
@@ -86,7 +88,7 @@ class TestSnapshotToMedia:
         assert first != second
         assert first.is_file() and second.is_file()
 
-    @WINDOWS_WRITES
+    @HELD_WRITES
     def test_one_undo_takes_back_the_import_and_the_clip(self, host: FakeHost) -> None:
         # 壊れると、取り消しても読み込んだ素材か置いた静止画が残り、何回も戻す羽目になる
         before = host.document.project
@@ -109,7 +111,7 @@ class TestSnapshotToMedia:
         with pytest.raises(ToolError, match="ファイルがある"):
             still_plan(host, {})
 
-    @WINDOWS_WRITES
+    @HELD_WRITES
     def test_the_consent_names_the_timeline_it_draws(self, host: FakeHost) -> None:
         # 壊れると、確かめの窓が出ている間に別のシーンへ切り替えても、許した時と同じ中身に
         # 見えて照らしを通り、許していないシーンの絵を書いて置く

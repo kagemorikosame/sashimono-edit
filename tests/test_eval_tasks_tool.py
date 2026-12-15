@@ -20,6 +20,7 @@ import pytest
 
 from sashimono.core.commands import AddMarkers, Document
 from sashimono.core.io import load_project, save_project
+from sashimono.core.io.folder_pin import Folder
 from sashimono.core.model import Transcript, TranscriptSegment
 from sashimono.core.model.timeline import Marker
 from tests.scene_video import CUTS, write_scene_video
@@ -269,11 +270,11 @@ def test_answer_survives_a_crash_while_writing(
             file.write(text[: len(text) // 2])
         raise OSError("書く途中で落ちた")
 
-    def failed_replace(self: Path, target: Any) -> Path:
+    def failed_replace(self: Folder, source: str, target: str, *, replace: bool) -> None:
         raise OSError("置き換える前に落ちた")
 
     monkeypatch.setattr(Path, "write_text", torn_write)
-    monkeypatch.setattr(Path, "replace", failed_replace)
+    monkeypatch.setattr(Folder, "rename", failed_replace)
     with pytest.raises(OSError):
         eval_dir.write_answer("E01", {"material": "E01", "tasks": {}})
     monkeypatch.undo()

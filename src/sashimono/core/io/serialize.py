@@ -15,7 +15,6 @@ import json
 import math
 import os
 import re
-import shutil
 from collections.abc import Callable
 from dataclasses import replace
 from fractions import Fraction
@@ -1256,9 +1255,8 @@ def keep_pre_upgrade_copy(path: Path, source: Path | None = None) -> Path | None
     # 新しく作った仮のファイルへ写して名前を付け替える（#327） copy2 は写す先を開いて
     # その場で上書きし、リンクなら辿った先へ書く 写しの名前が元の素材へのハードリンクや
     # 外へのリンクだと、保存のたびに素材や外のファイルが作品の中身に変わる
-    copy_atomic(origin, copy)
     # 時刻は元に合わせる 写しがいつの中身かを、ファイルの時刻で見分けられるように
-    shutil.copystat(origin, copy)
+    copy_atomic(origin, copy, keep_stat=True)
     return copy
 
 

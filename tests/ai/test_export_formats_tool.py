@@ -16,7 +16,7 @@ from sashimono.ai.host import ToolError
 from tests.ai.conftest import FakeHost, allow_sending
 from tests.ai.test_save_and_export import (
     EXPORT,
-    WINDOWS_WRITES,
+    HELD_WRITES,
     _run,
     codecs,
     saved,
@@ -39,7 +39,7 @@ def sounding(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(operations, "has_sound", lambda _project: True)
 
 
-@WINDOWS_WRITES
+@HELD_WRITES
 @pytest.mark.usefixtures("sounding")
 def test_an_audio_only_export_says_so_and_keeps_the_quality(saved: FakeHost) -> None:
     """壊れると、音だけを頼んだのに確かめの箱が「動画」を言うか、選んだ音質が届かない"""
@@ -57,7 +57,7 @@ def test_an_audio_only_export_says_so_and_keeps_the_quality(saved: FakeHost) -> 
     assert request.match_bitrate is False
 
 
-@WINDOWS_WRITES
+@HELD_WRITES
 @pytest.mark.usefixtures("sounding")
 def test_the_audio_quality_defaults_like_the_window(saved: FakeHost) -> None:
     """壊れると、AI の音声だけの書き出しが窓の初めの値（192 kbps）と違う音質になる"""
@@ -67,7 +67,7 @@ def test_the_audio_quality_defaults_like_the_window(saved: FakeHost) -> None:
     assert saved.exports[-1].audio_kbps == 192
 
 
-@WINDOWS_WRITES
+@HELD_WRITES
 def test_webm_offers_vp9_and_av1(saved: FakeHost, web_codecs: list[str]) -> None:
     """壊れると、WebM に H.264 の候補を並べ、許した後に入れ物に断られる"""
     del web_codecs
@@ -121,7 +121,7 @@ def test_webm_auto_without_vp9_is_refused(saved: FakeHost, monkeypatch: pytest.M
     assert saved.exports == []
 
 
-@WINDOWS_WRITES
+@HELD_WRITES
 @pytest.mark.usefixtures("sounding")
 def test_a_link_to_another_format_is_refused(
     saved: FakeHost, codecs: list[str], monkeypatch: pytest.MonkeyPatch

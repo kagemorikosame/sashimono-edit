@@ -88,6 +88,7 @@
     "「..」を含む場所は読めません 場所をそのまま渡してください: {raw}": "Can't read a path containing \"..\". Pass the place as is: {raw}",
     "「..」を含む場所は開けません 場所をそのまま渡してください: {raw}": "Can't open a path containing \"..\". Pass the place as is: {raw}",
     "この OS では、書き終えるまで書く先のフォルダを差し替えさせない守りが効かないので、AI はファイルを書きません 保存や書き出しは、人が画面から行ってください": "On this OS, the guard that keeps the target folder from being swapped until writing finishes doesn't work, so the AI doesn't write files. Save or export from the screen yourself",
+    "この Linux のカーネルは、置き換えずに名前を付け替える仕組み（renameat2 3.15 以降）を持たないので、書き終えるまで書く先のフォルダを押さえられません AI はファイルを書きません 保存や書き出しは、人が画面から行ってください": "This Linux kernel lacks rename without replacing (renameat2, 3.15 or later), so the target folder can't be held until writing finishes. The AI doesn't write files. Save or export from the screen yourself",
     "ファイルがありません: {resolved}": "File not found: {resolved}",
     "フォルダがありません: {parent}": "Folder not found: {parent}",
     "フォルダではなくファイルの場所を渡してください: {resolved}": "Pass a file location, not a folder: {resolved}",

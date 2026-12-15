@@ -25,12 +25,13 @@ from typing import Any
 
 import pytest
 
+from sashimono import native
 from sashimono.ai import bridge as bridge_module
 from sashimono.ai import operations, safety
 from sashimono.ai.bridge import Approval, EditorBridge
 from sashimono.ai.host import ExportRequest, ToolError
 from sashimono.ai.operations import MAX_WAIT_SECONDS, Operation, Pending, find_operation
-from sashimono.ai.safety import Safety
+from sashimono.ai.safety import Safety, pin_holds_the_folder
 from sashimono.core.commands import SetWorkArea
 from sashimono.core.io.atomic import Expected, expect_now
 from sashimono.core.io.folder_pin import pin_folder
@@ -44,12 +45,12 @@ from tests.ai.conftest import FakeHost, allow_sending, make_loaded
 from tests.ai.test_bridge import call_in_thread
 from tests.ai.test_safety import _hard_link, _symlink_dir, answer_approvals
 
-#: AI がファイルを書けるのは、書く先のフォルダを書き終えるまで持てる Windows だけ
-#: （:func:`~sashimono.ai.safety.pin_holds_the_folder` ほかの OS では確かめの箱を出す前に断る）
-#: 書けること・確かめの箱が出た後の振る舞いを見る試験はこの印を付ける 断る試験には付けない
-#: （ほかの OS で断ることは test_save_and_export.py の TestOtherSystemsAreRefused が見る）
-WINDOWS_WRITES = pytest.mark.skipif(
-    sys.platform != "win32", reason="AI がファイルを書くのは Windows だけ（pin_holds_the_folder）"
+#: AI がファイルを書けるのは、書く先のフォルダを書き終えるまで押さえられる所だけ（Windows・Linux・
+#: macOS #610 :func:`~sashimono.ai.safety.pin_holds_the_folder` 押さえられない所では確かめの箱を
+#: 出す前に断る） 書けること・確かめの箱が出た後の振る舞いを見る試験はこの印を付ける 断る試験には
+#: 付けない（断ることは test_save_and_export.py の TestOtherSystemsAreRefused が見る）
+HELD_WRITES = pytest.mark.skipif(
+    not pin_holds_the_folder(), reason="この OS では書く先のフォルダを押さえられない"
 )
 
 
@@ -135,7 +136,7 @@ class TestKinds:
 
 
 class TestSave:
-    @WINDOWS_WRITES
+    @HELD_WRITES
     def test_auto_approve_still_asks_and_then_saves(self, saved: FakeHost) -> None:
         # 壊れると、「変更を自動で承認」を入れた人の作品を、AI が黙って上書き保存する
         assert saved.saved_at is not None
@@ -175,7 +176,7 @@ class TestSave:
 
 
 class TestSaveAs:
-    @WINDOWS_WRITES
+    @HELD_WRITES
     def test_a_new_name_in_the_project_folder_is_saved_and_adopted(self, saved: FakeHost) -> None:
         # 壊れると、AI が付けた名前で保存しても、以後の保存が前のファイルへ行く
         assert saved.saved_at is not None
@@ -189,7 +190,7 @@ class TestSaveAs:
         assert saved.project_path == target.resolve()
         assert target.exists()
 
-    @WINDOWS_WRITES
+    @HELD_WRITES
     def test_an_existing_file_is_named_in_the_request(self, saved: FakeHost) -> None:
         # 壊れると、同じ名前の作品を置き換えると知らないまま許す
         assert saved.saved_at is not None
@@ -265,7 +266,7 @@ class TestSwappedPlaces:
         assert not (outside / "a.sme").exists()
         assert saved.written == []
 
-    @WINDOWS_WRITES
+    @HELD_WRITES
     def test_a_hard_link_planted_just_before_writing_is_refused(
         self,
         video_media: MediaItem,
@@ -297,7 +298,7 @@ class TestSwappedPlaces:
         assert target.read_bytes() == b"original"
         assert host.written == []
 
-    @WINDOWS_WRITES
+    @HELD_WRITES
     def test_the_folder_cannot_be_swapped_while_writing(
         self, saved: FakeHost, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -330,8 +331,10 @@ class TestSwappedPlaces:
             assert (inside / "a.sme").exists() and not inside.is_symlink()
             assert not (outside / "a.sme").exists()
         else:
-            # 差し替えは止められないので、書いた後に照らして断り、AI へ書けなかったと伝える
+            # 差し替えは止められないが、書くのは押さえたフォルダの中だけ（#610） 書いた後に照らして
+            # 断り、AI へ書けなかったと伝える 差し替えた先には何も書かない
             assert isinstance(box.get("error"), ToolError)
+            assert not (outside / "a.sme").exists()
 
     def test_a_hard_link_to_an_original_is_never_saved_over(
         self, video_media: MediaItem, transcript: Transcript, tmp_path: Path
@@ -357,7 +360,7 @@ class TestSwappedPlaces:
 
 
 class TestExport:
-    @WINDOWS_WRITES
+    @HELD_WRITES
     def test_auto_approve_still_asks_and_says_what_is_exported(
         self, saved: FakeHost, codecs: list[str]
     ) -> None:
@@ -387,7 +390,7 @@ class TestExport:
             )
         ]
 
-    @WINDOWS_WRITES
+    @HELD_WRITES
     def test_the_bitrate_follows_the_preference(self, saved: FakeHost, codecs: list[str]) -> None:
         # 壊れると、窓では本人の決めた値なのに、AI の書き出しだけ 12 Mbps 決め打ちに戻る（#414）
         del codecs
@@ -398,7 +401,7 @@ class TestExport:
         assert "20 Mbps" in seen[0].summary
         assert saved.exports[-1].bitrate_mbps == 20
 
-    @WINDOWS_WRITES
+    @HELD_WRITES
     def test_a_matched_bitrate_is_left_to_the_export_thread(
         self, saved: FakeHost, codecs: list[str], monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -417,7 +420,7 @@ class TestExport:
         assert saved.exports[-1].bitrate_mbps == 20
         assert saved.exports[-1].match_bitrate is True
 
-    @WINDOWS_WRITES
+    @HELD_WRITES
     def test_a_given_bitrate_is_not_matched(self, saved: FakeHost, codecs: list[str]) -> None:
         """AI が数を決めたら、その数で書き出す 書き出すスレッドで合わせ直さない"""
         del codecs
@@ -427,7 +430,7 @@ class TestExport:
         _run(bridge, EXPORT, {"path": str(saved.saved_at.parent / "a.mp4"), "bitrate_mbps": 8})
         assert saved.exports[-1].match_bitrate is False
 
-    @WINDOWS_WRITES
+    @HELD_WRITES
     def test_the_range_follows_the_export_window(self, saved: FakeHost, codecs: list[str]) -> None:
         # 壊れると、範囲を決めた人の書き出しが AI からだけ全体になり、長く待たされる
         del codecs
@@ -501,7 +504,7 @@ class TestExport:
 # --- 確かめの箱が出ている間に作品の場所が変わる（Codex の P1） ---
 
 
-@WINDOWS_WRITES
+@HELD_WRITES
 class TestTheApprovedPlaceIsKept:
     """確かめの箱はモードレス 出ている間に人が〔名前を付けて保存〕で作品の場所を変えても、
     許した後に書くのは箱に出した場所だけ 解き直して違えば断る
@@ -588,12 +591,26 @@ class TestOtherSystemsAreRefused:
         assert saved.written == [] and saved.exports == [] and saved.snapshots == []
         assert saved.saved_at.read_bytes() == before
 
-    def test_windows_holds_the_folder(self) -> None:
-        # 壊れると、Windows でも守りが効かないと見なして書けなくなるか、効かない OS で書く
-        assert safety.pin_holds_the_folder() is (sys.platform == "win32")
+    def test_the_three_systems_hold_the_folder(self) -> None:
+        # 壊れると、守りの効く OS（#610 で Linux と macOS も）で書けなくなるか、効かない OS で書く
+        held = sys.platform in ("win32", "linux", "darwin")
+        assert safety.pin_holds_the_folder() is (held and native.safe_io_hold_problem() is None)
+        if sys.platform in ("win32", "darwin"):
+            assert safety.pin_holds_the_folder()
+
+    def test_an_old_kernel_is_refused_with_the_reason(
+        self, saved: FakeHost, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、置き換えない改名を持たない Linux で、なぜ書けないのかが分からないまま断られる
+        # （本人の決め 守りを弱めずに断り、理由は分かる言葉で出す）
+        monkeypatch.setattr(native, "safe_io_hold_problem", lambda: "kernel")
+        bridge = allow_sending(EditorBridge(saved, auto_approve=True))
+        _seen, box = _run(bridge, _operation("save_project"), {})
+        assert "renameat2" in str(box.get("error"))
+        assert saved.written == []
 
 
-@WINDOWS_WRITES
+@HELD_WRITES
 class TestWhatWasShownIsWhatIsWritten:
     """確かめの箱に見せた中身（何を・どこへ・添えた注意）と、実行の時の中身を丸ごと照らす
 
@@ -807,7 +824,7 @@ SNAPSHOT = _operation("save_snapshot")
 
 
 class TestSubtitles:
-    @WINDOWS_WRITES
+    @HELD_WRITES
     def test_auto_approve_still_asks_and_the_same_srt_as_the_panel_is_written(
         self, saved: FakeHost
     ) -> None:
@@ -828,7 +845,7 @@ class TestSubtitles:
         expected = to_srt(list(project_timeline(saved.project)), saved.project.rate)
         assert target.read_text(encoding="utf-8") == expected
 
-    @WINDOWS_WRITES
+    @HELD_WRITES
     def test_the_range_is_shifted_like_the_panel(self, saved: FakeHost) -> None:
         # 壊れると、範囲で書き出した動画と AI が書いた字幕が、範囲の頭の分だけずれる
         assert saved.saved_at is not None
@@ -917,7 +934,7 @@ class TestSubtitles:
 
 
 class TestSnapshot:
-    @WINDOWS_WRITES
+    @HELD_WRITES
     def test_auto_approve_still_asks_and_the_frame_is_saved(self, saved: FakeHost) -> None:
         # 壊れると、自動で承認の人の絵を AI が黙って上書きするか、頼んだのと違うコマを描く
         assert saved.saved_at is not None
@@ -930,7 +947,7 @@ class TestSnapshot:
         assert saved.snapshots == [45]
         assert target.exists()
 
-    @WINDOWS_WRITES
+    @HELD_WRITES
     def test_the_end_draws_the_last_frame_like_the_screen(self, saved: FakeHost) -> None:
         # 壊れると、最後まで再生した所で撮ると何も無い黒の絵になる（画面と食い違う）
         assert saved.saved_at is not None
@@ -982,7 +999,7 @@ class TestSnapshot:
         assert original.read_bytes() == b"original"
         assert host.snapshots == []
 
-    @WINDOWS_WRITES
+    @HELD_WRITES
     def test_a_hard_link_planted_just_before_writing_is_refused(
         self,
         video_media: MediaItem,
@@ -1037,7 +1054,7 @@ def quick_waits(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 class TestWaiting:
-    @WINDOWS_WRITES
+    @HELD_WRITES
     def test_the_ai_can_wait_for_the_end_without_holding_the_editor(
         self, saved: FakeHost, codecs: list[str], quick_waits: None
     ) -> None:

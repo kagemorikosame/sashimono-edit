@@ -1,0 +1,1041 @@
+//! ファイルを確実に書き換える所の守り（#610）
+//!
+//! 作品の保存・錠・復旧の控え・AI の書き込みが頼る 4 つの守りを、OS ごとの手段でそろえる
+//!
+//! - フォルダの押さえ 確かめたフォルダを開いたまま持ち、書き終えるまで別の所へ書かせない
+//!   Windows は「消す・名前を変える」を許さない共有で開き、そのフォルダと上のフォルダの改名を止める
+//!   Linux と macOS は改名を止められないので、開いたフォルダ（記述子）を基準に作る・改名する・消す
+//!   （`openat` `renameat` など） 途中でフォルダをリンクへ差し替えられても、書くのは開いた
+//!   フォルダの中だけで、差し替えた先へは書かない
+//! - 置き換えない改名 先に同じ名前があれば断る Windows は `MoveFileExW` に置き換えの印を付けない
+//!   Linux は `renameat2` の `RENAME_NOREPLACE`、macOS は `renameatx_np` の `RENAME_EXCL`
+//!   どちらも使えないファイルシステムでは、ハードリンクを張ってから元の名前を外す（張る所で
+//!   先の名前があれば断るので、置き換えないことは同じ 途中で落ちると両方の名前が残るだけ）
+//! - 錠のファイル 持ち主が開いたままにしている間は「使っている」 Windows は開いている物を
+//!   消せないことで、ほかはカーネルのファイルロック（`flock`）で見分ける
+//! - 誰も開いていない時だけ消す Windows は共有を許さず「閉じたら消す」印で開く Linux は
+//!   書き込みのリース（`F_SETLEASE`） ほかに開いている人がいれば取れない macOS は開いている人を
+//!   確かめる手段が無いので消さない
+//!
+//! Python の側（`core/io/folder_pin.py` `atomic.py` `locks.py`）は OS で分かれずにここを呼ぶ
+//! 渡す手（handle）は Windows ではフォルダのハンドル、ほかは記述子 押さえない Windows の手は 0
+//! （何も開かない 名前で扱っても、押さえていないのは前と同じ）
+
+use std::ffi::{OsStr, OsString};
+use std::io;
+use std::path::{Path, PathBuf};
+
+use pyo3::exceptions::{PyOSError, PyValueError};
+use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyTuple};
+
+/// フォルダや錠の手 Windows のハンドルも記述子も Python の整数で受け渡す
+pub type Handle = i64;
+
+/// フォルダの中の 1 つの名前か 区切りや `..` を含む名前を通すと、`openat` が開いたフォルダの
+/// 外を辿り、押さえた意味が無くなる
+pub fn plain_name(name: &OsStr) -> bool {
+    if name.is_empty() || name == "." || name == ".." {
+        return false;
+    }
+    let text = name.to_string_lossy();
+    if text.contains('\0') || text.contains('/') {
+        return false;
+    }
+    // Windows はどちらの斜線も区切り ドライブの印（C:）も名前の外を指す
+    !(cfg!(windows) && (text.contains('\\') || text.contains(':')))
+}
+
+fn checked(name: &OsStr) -> PyResult<()> {
+    if plain_name(name) {
+        Ok(())
+    } else {
+        Err(PyValueError::new_err(format!(
+            "フォルダの中の 1 つの名前ではない: {}",
+            name.to_string_lossy()
+        )))
+    }
+}
+
+/// io::Error を、Python が同じ失敗に出す例外（FileExistsError PermissionError など）へ変える
+///
+/// OSError に番号を渡すと Python が種類を選ぶ Windows は winerror を渡し、errno への
+/// 写しも Python に任せる 自分で写すと、Python の os が出す例外と種類が食い違う
+fn os_error(error: io::Error, filename: &Path) -> PyErr {
+    let name = filename.as_os_str().to_os_string();
+    match error.raw_os_error() {
+        #[cfg(windows)]
+        Some(code) => PyOSError::new_err((0, error.to_string(), name, code)),
+        #[cfg(not(windows))]
+        Some(code) => PyOSError::new_err((code, error.to_string(), name)),
+        None => PyOSError::new_err(error.to_string()),
+    }
+}
+
+#[cfg(unix)]
+mod os {
+    //! Linux と macOS 開いたフォルダの記述子を基準に扱う
+
+    use std::ffi::{CString, OsStr, OsString};
+    use std::io;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::Handle;
+
+    fn c_text(text: &OsStr) -> io::Result<CString> {
+        CString::new(text.as_bytes()).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))
+    }
+
+    fn check(result: libc::c_int) -> io::Result<libc::c_int> {
+        if result < 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(result)
+        }
+    }
+
+    fn descriptor(handle: Handle) -> io::Result<libc::c_int> {
+        libc::c_int::try_from(handle).map_err(|_| io::Error::from_raw_os_error(libc::EBADF))
+    }
+
+    /// 閉じ忘れない記述子
+    struct Owned(libc::c_int);
+
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            // SAFETY: 自分で開いた記述子を 1 度だけ閉じる
+            unsafe { libc::close(self.0) };
+        }
+    }
+
+    fn status(descriptor: libc::c_int) -> io::Result<libc::stat> {
+        let mut found = std::mem::MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: found は stat 1 つ分の書ける場所 成功したときだけ読む
+        check(unsafe { libc::fstat(descriptor, found.as_mut_ptr()) })?;
+        // SAFETY: fstat が成功したので埋まっている
+        Ok(unsafe { found.assume_init() })
+    }
+
+    fn status_at(
+        folder: libc::c_int,
+        name: &CString,
+        flags: libc::c_int,
+    ) -> io::Result<libc::stat> {
+        let mut found = std::mem::MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: name は NUL で終わる found は stat 1 つ分の書ける場所
+        check(unsafe { libc::fstatat(folder, name.as_ptr(), found.as_mut_ptr(), flags) })?;
+        // SAFETY: fstatat が成功したので埋まっている
+        Ok(unsafe { found.assume_init() })
+    }
+
+    fn same(left: &libc::stat, right: &libc::stat) -> bool {
+        (left.st_dev, left.st_ino) == (right.st_dev, right.st_ino)
+    }
+
+    /// Linux はパスの記述子（O_PATH）で持つ 読む権利の無いフォルダでも持て、開いた数にも数えない
+    #[cfg(target_os = "linux")]
+    const FOLDER_FLAGS: libc::c_int = libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC;
+    /// macOS には O_PATH が無い 読むだけで開く
+    #[cfg(not(target_os = "linux"))]
+    const FOLDER_FLAGS: libc::c_int = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
+
+    pub fn open_folder(path: &Path, _hold: bool) -> io::Result<Handle> {
+        let text = c_text(path.as_os_str())?;
+        // SAFETY: text は NUL で終わる
+        let opened = check(unsafe { libc::open(text.as_ptr(), FOLDER_FLAGS) })?;
+        Ok(Handle::from(opened))
+    }
+
+    pub fn close_folder(handle: Handle) -> io::Result<()> {
+        if let Ok(opened) = descriptor(handle) {
+            drop(Owned(opened));
+        }
+        Ok(())
+    }
+
+    pub fn folder_is(handle: Handle, path: &Path) -> io::Result<bool> {
+        let held = status(descriptor(handle)?)?;
+        let text = c_text(path.as_os_str())?;
+        let named = status_at(libc::AT_FDCWD, &text, 0)?;
+        Ok(same(&held, &named))
+    }
+
+    /// 開いたフォルダの本当の場所は照らさない 書く所はすべて記述子が基準なので、場所の文字が
+    /// どう変わっても書く先は変わらない（身元は `folder_is` で照らす）
+    pub fn real_path(_handle: Handle) -> io::Result<Option<OsString>> {
+        Ok(None)
+    }
+
+    pub fn create(handle: Handle, _folder: &Path, name: &OsStr) -> io::Result<libc::c_int> {
+        let text = c_text(name)?;
+        // 必ず新しく作る（O_EXCL） 先に置かれた物（リンクを含む O_NOFOLLOW）の中身へは書かない
+        let flags =
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        // SAFETY: text は NUL で終わる 0o666 は Python の open と同じ（umask が引かれる）
+        check(unsafe {
+            libc::openat(
+                descriptor(handle)?,
+                text.as_ptr(),
+                flags,
+                0o666 as libc::c_uint,
+            )
+        })
+    }
+
+    pub fn rename(
+        handle: Handle,
+        _folder: &Path,
+        source: &OsStr,
+        target: &OsStr,
+        replace: bool,
+    ) -> io::Result<()> {
+        let folder = descriptor(handle)?;
+        let (source, target) = (c_text(source)?, c_text(target)?);
+        if replace {
+            // SAFETY: どちらも NUL で終わる
+            check(unsafe { libc::renameat(folder, source.as_ptr(), folder, target.as_ptr()) })?;
+            return Ok(());
+        }
+        rename_new(folder, &source, folder, &target)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn exclusive_rename(
+        from_folder: libc::c_int,
+        from: &CString,
+        to_folder: libc::c_int,
+        to: &CString,
+    ) -> io::Result<bool> {
+        // glibc の renameat2 は 2.28 から 古い glibc の機械でも読めるよう、呼び出しを直に使う
+        // SAFETY: どちらの名前も NUL で終わる
+        let result = unsafe {
+            libc::syscall(
+                libc::SYS_renameat2,
+                from_folder,
+                from.as_ptr(),
+                to_folder,
+                to.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        };
+        if result == 0 {
+            return Ok(true);
+        }
+        let error = io::Error::last_os_error();
+        match error.raw_os_error() {
+            // ENOSYS は 3.15 より古いカーネル EINVAL は印を扱えないファイルシステム EPERM は
+            // 呼び出しを断る古い seccomp の決まり（コンテナ） 本当に権限が無いときはリンクも断られる
+            Some(libc::ENOSYS | libc::EINVAL | libc::EPERM) => Ok(false),
+            _ => Err(error),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn exclusive_rename(
+        from_folder: libc::c_int,
+        from: &CString,
+        to_folder: libc::c_int,
+        to: &CString,
+    ) -> io::Result<bool> {
+        // SAFETY: どちらの名前も NUL で終わる
+        let result = unsafe {
+            libc::renameatx_np(
+                from_folder,
+                from.as_ptr(),
+                to_folder,
+                to.as_ptr(),
+                libc::RENAME_EXCL,
+            )
+        };
+        if result == 0 {
+            return Ok(true);
+        }
+        let error = io::Error::last_os_error();
+        match error.raw_os_error() {
+            // 印を扱えないファイルシステム（FAT や一部のネットワークの所）
+            Some(libc::ENOTSUP | libc::EINVAL) => Ok(false),
+            _ => Err(error),
+        }
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    fn exclusive_rename(
+        _from_folder: libc::c_int,
+        _from: &CString,
+        _to_folder: libc::c_int,
+        _to: &CString,
+    ) -> io::Result<bool> {
+        Ok(false)
+    }
+
+    /// 置き換えない改名 先があれば EEXIST（Python では FileExistsError）
+    fn rename_new(
+        from_folder: libc::c_int,
+        from: &CString,
+        to_folder: libc::c_int,
+        to: &CString,
+    ) -> io::Result<()> {
+        if exclusive_rename(from_folder, from, to_folder, to)? {
+            return Ok(());
+        }
+        // 張るのは名前そのもの（リンクなら辿らない 印 0） 先があれば断るので置き換えない
+        // SAFETY: どちらの名前も NUL で終わる
+        check(unsafe { libc::linkat(from_folder, from.as_ptr(), to_folder, to.as_ptr(), 0) })?;
+        // SAFETY: 名前は NUL で終わる
+        check(unsafe { libc::unlinkat(from_folder, from.as_ptr(), 0) })?;
+        Ok(())
+    }
+
+    pub fn unlink(handle: Handle, _folder: &Path, name: &OsStr) -> io::Result<()> {
+        let text = c_text(name)?;
+        // SAFETY: text は NUL で終わる
+        check(unsafe { libc::unlinkat(descriptor(handle)?, text.as_ptr(), 0) })?;
+        Ok(())
+    }
+
+    /// Linux 書き込みのリースは、ほかに誰もそのファイルを開いていないときだけ取れる
+    ///
+    /// リースを持つ間に誰かが開こうとすると、カーネルは持ち主に知らせの信号を送る 既定の
+    /// SIGIO は受けるとプロセスごと終わるので、既定で捨てられる SIGURG に替えてから取る
+    /// SIGURG に誰かが受け口を付けていれば、知らせが割り込むので消さずに戻る
+    #[cfg(target_os = "linux")]
+    pub fn delete_if_unheld(handle: Handle, _folder: &Path, name: &OsStr) -> bool {
+        const F_SETSIG: libc::c_int = 10;
+        let (Ok(folder), Ok(text)) = (descriptor(handle), c_text(name)) else {
+            return false;
+        };
+        if !signal_is_ignored(libc::SIGURG) {
+            return false;
+        }
+        // O_NONBLOCK 相手がリースを持っていれば、待たずに断られる
+        let flags =
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK | libc::O_NOCTTY;
+        // SAFETY: text は NUL で終わる
+        let Ok(opened) = check(unsafe { libc::openat(folder, text.as_ptr(), flags) }) else {
+            return false;
+        };
+        let file = Owned(opened);
+        let Ok(held) = status(file.0) else {
+            return false;
+        };
+        if held.st_mode & libc::S_IFMT != libc::S_IFREG {
+            return false;
+        }
+        // SAFETY: 自分の記述子の設定だけを変える
+        if unsafe { libc::fcntl(file.0, F_SETSIG, libc::SIGURG) } != 0
+            || unsafe { libc::fcntl(file.0, libc::F_SETLEASE, libc::F_WRLCK) } != 0
+        {
+            return false;
+        }
+        // 開いた後に名前が別の物へ替わっていれば、その名前は消さない
+        let named = status_at(folder, &text, libc::AT_SYMLINK_NOFOLLOW);
+        let removed = matches!(named, Ok(ref named) if same(&held, named))
+            // SAFETY: text は NUL で終わる
+            && unsafe { libc::unlinkat(folder, text.as_ptr(), 0) } == 0;
+        // SAFETY: 自分のリースを放す 閉じても放れるが、閉じるまでの間に開こうとする相手を待たせない
+        unsafe { libc::fcntl(file.0, libc::F_SETLEASE, libc::F_UNLCK) };
+        removed
+    }
+
+    #[cfg(target_os = "linux")]
+    fn signal_is_ignored(signal: libc::c_int) -> bool {
+        let mut current = std::mem::MaybeUninit::<libc::sigaction>::uninit();
+        // SAFETY: 今の受け口を読むだけ（新しい値は渡さない）
+        if unsafe { libc::sigaction(signal, std::ptr::null(), current.as_mut_ptr()) } != 0 {
+            return false;
+        }
+        // SAFETY: sigaction が成功したので埋まっている
+        let handler = unsafe { current.assume_init() }.sa_sigaction;
+        handler == libc::SIG_DFL || handler == libc::SIG_IGN
+    }
+
+    /// macOS などは、ほかに開いている人を確かめる手段が無い 確かめられない物は消さない
+    #[cfg(not(target_os = "linux"))]
+    pub fn delete_if_unheld(_handle: Handle, _folder: &Path, _name: &OsStr) -> bool {
+        false
+    }
+
+    /// 錠の仮の名前に混ぜる印 同じプロセスの中でも重ならないよう数を足す
+    fn unique() -> String {
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or(0);
+        format!(
+            "{:x}{:x}{:x}",
+            std::process::id(),
+            nanos,
+            COUNT.fetch_add(1, Ordering::Relaxed)
+        )
+    }
+
+    /// ロックを掛けてから所定の名前に置く
+    ///
+    /// 作ってからロックを掛けると、その間に見に来た相手が「ロックが無い = 持ち主がいない」と
+    /// 見て消してしまう 仮の名前で作ってロックを掛け、置き換えない改名で置く
+    pub fn lock_create(path: &Path) -> io::Result<Option<Handle>> {
+        let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+            return Err(io::Error::from_raw_os_error(libc::EINVAL));
+        };
+        let target = c_text(path.as_os_str())?;
+        loop {
+            let mut temporary = OsString::from(".");
+            temporary.push(name);
+            temporary.push(format!(".{}", unique()));
+            let temporary = c_text(folder.join(temporary).as_os_str())?;
+            let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC;
+            // SAFETY: temporary は NUL で終わる
+            let opened = match check(unsafe {
+                libc::open(temporary.as_ptr(), flags, 0o666 as libc::c_uint)
+            }) {
+                Ok(opened) => opened,
+                Err(error) if error.raw_os_error() == Some(libc::EEXIST) => continue,
+                Err(error) => return Err(error),
+            };
+            let file = Owned(opened);
+            // SAFETY: 自分で開いた記述子にロックを掛ける
+            let placed = check(unsafe { libc::flock(file.0, libc::LOCK_EX | libc::LOCK_NB) })
+                .and_then(|_| rename_new(libc::AT_FDCWD, &temporary, libc::AT_FDCWD, &target));
+            match placed {
+                Ok(()) => {
+                    let kept = file.0;
+                    std::mem::forget(file);
+                    return Ok(Some(Handle::from(kept)));
+                }
+                Err(error) => {
+                    // SAFETY: temporary は NUL で終わる 置けなかった仮の名前を片付ける
+                    unsafe { libc::unlink(temporary.as_ptr()) };
+                    if error.raw_os_error() == Some(libc::EEXIST) {
+                        return Ok(None);
+                    }
+                    return Err(error);
+                }
+            }
+        }
+    }
+
+    /// ロックを掛けられたら持ち主はもういない（プロセスが終わると外れる） そのときは片付ける
+    ///
+    /// 片付けるのはロックを掛けたまま、名前がまだ掛けたファイルを指すときだけ 外してから消すと、
+    /// その間に相手が取り直した錠を消す 何度見ても名前が替わり続けるなら、持たれていると答える
+    /// （取り違えて消すより、待たせる方が害が小さい）
+    pub fn lock_held(path: &Path) -> io::Result<bool> {
+        let text = c_text(path.as_os_str())?;
+        for _ in 0..3 {
+            // SAFETY: text は NUL で終わる
+            let opened =
+                match check(unsafe { libc::open(text.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) })
+                {
+                    Ok(opened) => opened,
+                    Err(error) if error.raw_os_error() == Some(libc::ENOENT) => return Ok(false),
+                    Err(error) => return Err(error),
+                };
+            let file = Owned(opened);
+            // SAFETY: 自分で開いた記述子にロックを掛けてみる
+            if unsafe { libc::flock(file.0, libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+                return Ok(true);
+            }
+            let held = status(file.0)?;
+            match status_at(libc::AT_FDCWD, &text, 0) {
+                Ok(named) if same(&held, &named) => {
+                    // SAFETY: text は NUL で終わる
+                    if unsafe { libc::unlink(text.as_ptr()) } != 0 {
+                        let error = io::Error::last_os_error();
+                        if error.raw_os_error() != Some(libc::ENOENT) {
+                            return Err(error);
+                        }
+                    }
+                    return Ok(false);
+                }
+                Ok(_) => continue,
+                Err(error) if error.raw_os_error() == Some(libc::ENOENT) => return Ok(false),
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(true)
+    }
+
+    /// ロックを持ったまま消してから閉じる 消すのは名前がまだ自分のファイルを指すときだけ
+    pub fn lock_release(path: &Path, handle: Handle) -> io::Result<()> {
+        let file = Owned(descriptor(handle)?);
+        let held = status(file.0)?;
+        let text = c_text(path.as_os_str())?;
+        match status_at(libc::AT_FDCWD, &text, 0) {
+            Ok(named) if same(&held, &named) => {
+                // SAFETY: text は NUL で終わる
+                if unsafe { libc::unlink(text.as_ptr()) } != 0 {
+                    let error = io::Error::last_os_error();
+                    if error.raw_os_error() != Some(libc::ENOENT) {
+                        return Err(error);
+                    }
+                }
+                Ok(())
+            }
+            Ok(_) => Ok(()),
+            Err(error) if error.raw_os_error() == Some(libc::ENOENT) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn lock_close(handle: Handle) {
+        if let Ok(opened) = descriptor(handle) {
+            drop(Owned(opened));
+        }
+    }
+
+    /// 押さえられない理由 Linux は置き換えない改名（renameat2 3.15 から）がカーネルにあるか
+    ///
+    /// 無ければ AI の書き込みを断る（本人の決め 守りを弱めない） 有るかは、空の名前を渡して
+    /// 呼び、「名前が無い」と「呼び出しが無い」のどちらで断られるかで見る
+    #[cfg(target_os = "linux")]
+    pub fn hold_problem() -> Option<&'static str> {
+        static FOUND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let present = *FOUND.get_or_init(|| {
+            let empty = c"";
+            // SAFETY: 空の名前を渡すだけで、何も変えない
+            let result = unsafe {
+                libc::syscall(
+                    libc::SYS_renameat2,
+                    libc::AT_FDCWD,
+                    empty.as_ptr(),
+                    libc::AT_FDCWD,
+                    empty.as_ptr(),
+                    libc::RENAME_NOREPLACE,
+                )
+            };
+            result == 0 || io::Error::last_os_error().raw_os_error() != Some(libc::ENOSYS)
+        });
+        if present { None } else { Some("kernel") }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn hold_problem() -> Option<&'static str> {
+        None
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    pub fn hold_problem() -> Option<&'static str> {
+        Some("os")
+    }
+}
+
+#[cfg(windows)]
+mod os {
+    //! Windows 押さえたフォルダは消す・名前を変えるを許さずに開いているので、名前で扱っても
+    //! 押さえている間はほかの所を指さない
+
+    use std::ffi::{OsStr, OsString, c_void};
+    use std::io;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use std::path::Path;
+
+    use super::Handle;
+
+    type RawHandle = isize;
+
+    const INVALID: RawHandle = -1;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const DELETE: u32 = 0x0001_0000;
+    const FILE_LIST_DIRECTORY: u32 = 0x0001;
+    const FILE_SHARE_READ: u32 = 0x1;
+    const FILE_SHARE_WRITE: u32 = 0x2;
+    const FILE_SHARE_DELETE: u32 = 0x4;
+    const CREATE_NEW: u32 = 1;
+    const OPEN_EXISTING: u32 = 3;
+    const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+    const INVALID_FILE_ATTRIBUTES: u32 = u32::MAX;
+    const ERROR_FILE_NOT_FOUND: i32 = 2;
+    const ERROR_PATH_NOT_FOUND: i32 = 3;
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    const ERROR_LOCK_VIOLATION: i32 = 33;
+    const ERROR_FILE_EXISTS: i32 = 80;
+    const ERROR_ALREADY_EXISTS: i32 = 183;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct FileInformation {
+        attributes: u32,
+        created: FileTime,
+        accessed: FileTime,
+        written: FileTime,
+        volume: u32,
+        size_high: u32,
+        size_low: u32,
+        links: u32,
+        index_high: u32,
+        index_low: u32,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateFileW(
+            name: *const u16,
+            access: u32,
+            share: u32,
+            security: *const c_void,
+            disposition: u32,
+            flags: u32,
+            template: RawHandle,
+        ) -> RawHandle;
+        fn CloseHandle(handle: RawHandle) -> i32;
+        fn GetFinalPathNameByHandleW(
+            handle: RawHandle,
+            buffer: *mut u16,
+            length: u32,
+            flags: u32,
+        ) -> u32;
+        fn GetFileInformationByHandle(handle: RawHandle, information: *mut FileInformation) -> i32;
+        fn MoveFileExW(source: *const u16, target: *const u16, flags: u32) -> i32;
+        fn DeleteFileW(name: *const u16) -> i32;
+        fn GetFileAttributesW(name: *const u16) -> u32;
+    }
+
+    fn wide(text: &OsStr) -> Vec<u16> {
+        text.encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    fn open(
+        path: &Path,
+        access: u32,
+        share: u32,
+        disposition: u32,
+        flags: u32,
+    ) -> io::Result<RawHandle> {
+        let name = wide(path.as_os_str());
+        // SAFETY: name は 0 で終わる UTF-16 守りの属性は渡さない（引き継がない）
+        let handle = unsafe {
+            CreateFileW(
+                name.as_ptr(),
+                access,
+                share,
+                std::ptr::null(),
+                disposition,
+                flags,
+                0,
+            )
+        };
+        if handle == INVALID {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(handle)
+        }
+    }
+
+    fn close(handle: RawHandle) {
+        if handle != 0 && handle != INVALID {
+            // SAFETY: 自分で開いたハンドルを 1 度だけ閉じる
+            unsafe { CloseHandle(handle) };
+        }
+    }
+
+    fn information(handle: RawHandle) -> io::Result<FileInformation> {
+        let mut found = FileInformation::default();
+        // SAFETY: found は書ける場所 handle は開いている
+        if unsafe { GetFileInformationByHandle(handle, &mut found) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(found)
+    }
+
+    fn raw(handle: Handle) -> RawHandle {
+        handle as RawHandle
+    }
+
+    /// 押さえるときは、中を読む権利で開く 属性を読むだけの権利で開くと共有の決まりが効かず、
+    /// 持っていても名前を変えられる（2026-10-15 に手元の NTFS で確かめた）
+    /// 押さえないときは何も開かない（0） 名前で扱うのは前と同じ
+    pub fn open_folder(path: &Path, hold: bool) -> io::Result<Handle> {
+        if !hold {
+            return Ok(0);
+        }
+        let handle = open(
+            path,
+            FILE_LIST_DIRECTORY,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+        )?;
+        Ok(handle as Handle)
+    }
+
+    pub fn close_folder(handle: Handle) -> io::Result<()> {
+        close(raw(handle));
+        Ok(())
+    }
+
+    pub fn folder_is(handle: Handle, path: &Path) -> io::Result<bool> {
+        let held = information(raw(handle))?;
+        let opened = open(
+            path,
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+        )?;
+        let named = information(opened);
+        close(opened);
+        let named = named?;
+        Ok((held.volume, held.index_high, held.index_low)
+            == (named.volume, named.index_high, named.index_low))
+    }
+
+    pub fn real_path(handle: Handle) -> io::Result<Option<OsString>> {
+        if handle == 0 {
+            return Ok(None);
+        }
+        let mut buffer = vec![0_u16; 32768];
+        // SAFETY: buffer の長さを渡す
+        let length = unsafe {
+            GetFinalPathNameByHandleW(raw(handle), buffer.as_mut_ptr(), buffer.len() as u32, 0)
+        } as usize;
+        if length == 0 || length >= buffer.len() {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Some(OsString::from_wide(&buffer[..length])))
+    }
+
+    /// 新しく作る（CREATE_NEW） 共有は Python の open と同じ読み書きだけ ハンドルを返す
+    pub fn create(_handle: Handle, folder: &Path, name: &OsStr) -> io::Result<isize> {
+        open(
+            &folder.join(name),
+            GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL,
+        )
+    }
+
+    pub fn close_created(handle: isize) {
+        close(handle);
+    }
+
+    pub fn rename(
+        _handle: Handle,
+        folder: &Path,
+        source: &OsStr,
+        target: &OsStr,
+        replace: bool,
+    ) -> io::Result<()> {
+        let (from, to) = (
+            wide(folder.join(source).as_os_str()),
+            wide(folder.join(target).as_os_str()),
+        );
+        // 置き換えの印を付けなければ、先があるときに断る（ERROR_ALREADY_EXISTS）
+        let flags = if replace {
+            MOVEFILE_REPLACE_EXISTING
+        } else {
+            0
+        };
+        // SAFETY: どちらも 0 で終わる UTF-16
+        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), flags) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    fn delete(path: &Path) -> io::Result<()> {
+        let name = wide(path.as_os_str());
+        // SAFETY: name は 0 で終わる UTF-16
+        if unsafe { DeleteFileW(name.as_ptr()) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    pub fn unlink(_handle: Handle, folder: &Path, name: &OsStr) -> io::Result<()> {
+        delete(&folder.join(name))
+    }
+
+    /// 共有を一切許さず、閉じたら消す印で開く 誰かが開いていれば開けないので消さない
+    /// リンクなら辿らずにリンクそのものを相手にする
+    pub fn delete_if_unheld(_handle: Handle, folder: &Path, name: &OsStr) -> bool {
+        let path = folder.join(name);
+        let Ok(handle) = open(
+            &path,
+            DELETE,
+            0,
+            OPEN_EXISTING,
+            FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT,
+        ) else {
+            return false;
+        };
+        close(handle);
+        let text = wide(path.as_os_str());
+        // SAFETY: text は 0 で終わる UTF-16
+        unsafe { GetFileAttributesW(text.as_ptr()) == INVALID_FILE_ATTRIBUTES }
+    }
+
+    /// 開いたままの錠は消せない 共有は Python の open と同じ読み書きだけ（消すのは許さない）
+    pub fn lock_create(path: &Path) -> io::Result<Option<Handle>> {
+        match open(
+            path,
+            GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL,
+        ) {
+            Ok(handle) => Ok(Some(handle as Handle)),
+            Err(error)
+                if matches!(
+                    error.raw_os_error(),
+                    Some(ERROR_FILE_EXISTS | ERROR_ALREADY_EXISTS)
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// 消せたら持ち主はもういない（開いているファイルは消せない）
+    pub fn lock_held(path: &Path) -> io::Result<bool> {
+        match delete(path) {
+            Ok(()) => Ok(false),
+            Err(error) => match error.raw_os_error() {
+                Some(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) => Ok(false),
+                Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION) => {
+                    Ok(true)
+                }
+                _ => Err(error),
+            },
+        }
+    }
+
+    /// 閉じてから消す 開いたままでは自分でも消せない
+    ///
+    /// 閉じた後に消せないのは、待っていた相手がもう同じ名前で取り直して開いているとき
+    /// その錠は相手の物なので残す 無いのは、相手が持ち主のいない錠として先に片付けたとき
+    pub fn lock_release(path: &Path, handle: Handle) -> io::Result<()> {
+        close(raw(handle));
+        match delete(path) {
+            Ok(()) => Ok(()),
+            Err(error) => match error.raw_os_error() {
+                Some(
+                    ERROR_FILE_NOT_FOUND
+                    | ERROR_PATH_NOT_FOUND
+                    | ERROR_ACCESS_DENIED
+                    | ERROR_SHARING_VIOLATION
+                    | ERROR_LOCK_VIOLATION,
+                ) => Ok(()),
+                _ => Err(error),
+            },
+        }
+    }
+
+    pub fn lock_close(handle: Handle) {
+        close(raw(handle));
+    }
+
+    pub fn hold_problem() -> Option<&'static str> {
+        None
+    }
+}
+
+/// フォルダを開く `hold` が真なら、書き終えるまで別の所へ書かせない形で持つ（上の説明）
+#[pyfunction]
+fn safe_io_open_folder(py: Python<'_>, path: PathBuf, hold: bool) -> PyResult<Handle> {
+    py.detach(|| os::open_folder(&path, hold))
+        .map_err(|error| os_error(error, &path))
+}
+
+/// [`safe_io_open_folder`] の手を閉じる
+#[pyfunction]
+fn safe_io_close_folder(handle: Handle) -> PyResult<()> {
+    os::close_folder(handle).map_err(|error| PyOSError::new_err(error.to_string()))
+}
+
+/// 持っているフォルダと、`path` に今あるフォルダが同じ物か 無ければ FileNotFoundError
+#[pyfunction]
+fn safe_io_folder_is(py: Python<'_>, handle: Handle, path: PathBuf) -> PyResult<bool> {
+    py.detach(|| os::folder_is(handle, &path))
+        .map_err(|error| os_error(error, &path))
+}
+
+/// 持っているフォルダの本当の場所（Windows） 照らす要の無い OS では None
+#[pyfunction]
+fn safe_io_folder_real_path(handle: Handle) -> PyResult<Option<OsString>> {
+    os::real_path(handle).map_err(|error| PyOSError::new_err(error.to_string()))
+}
+
+/// フォルダの中に `name` を新しく作り、書くための記述子（Python の os.fdopen へ渡す番号）を返す
+/// 同じ名前が既にあれば FileExistsError（リンクでも辿らない）
+#[pyfunction]
+fn safe_io_create(
+    py: Python<'_>,
+    handle: Handle,
+    folder: PathBuf,
+    name: OsString,
+) -> PyResult<i64> {
+    checked(&name)?;
+    let created = py
+        .detach(|| os::create(handle, &folder, &name))
+        .map_err(|error| os_error(error, &folder.join(&name)))?;
+    descriptor_for(py, created)
+}
+
+#[cfg(unix)]
+fn descriptor_for(_py: Python<'_>, created: libc::c_int) -> PyResult<i64> {
+    Ok(i64::from(created))
+}
+
+/// Windows のハンドルを C の実行時ライブラリの番号にする Python と同じ実行時ライブラリの表へ
+/// 載せるため、Python の msvcrt を通す（拡張が別の表へ載せると、Python から読み書きできない）
+#[cfg(windows)]
+fn descriptor_for(py: Python<'_>, created: isize) -> PyResult<i64> {
+    let opened = py
+        .import("msvcrt")
+        .and_then(|module| module.call_method1("open_osfhandle", (created, 0)))
+        .and_then(|number| number.extract::<i64>());
+    if opened.is_err() {
+        os::close_created(created);
+    }
+    opened
+}
+
+/// フォルダの中で名前を付け替える `replace` が偽なら、先に同じ名前があるとき FileExistsError
+#[pyfunction]
+fn safe_io_rename(
+    py: Python<'_>,
+    handle: Handle,
+    folder: PathBuf,
+    source: OsString,
+    target: OsString,
+    replace: bool,
+) -> PyResult<()> {
+    checked(&source)?;
+    checked(&target)?;
+    py.detach(|| os::rename(handle, &folder, &source, &target, replace))
+        .map_err(|error| os_error(error, &folder.join(&source)))
+}
+
+/// フォルダの中の名前を消す
+#[pyfunction]
+fn safe_io_unlink(py: Python<'_>, handle: Handle, folder: PathBuf, name: OsString) -> PyResult<()> {
+    checked(&name)?;
+    py.detach(|| os::unlink(handle, &folder, &name))
+        .map_err(|error| os_error(error, &folder.join(&name)))
+}
+
+/// フォルダの中の名前の身元 `(装置, 番号, 大きさ, 更新時刻 ns, 普通のファイルか, リンクか)`
+/// リンクは辿らない
+///
+/// 値は Python の os.stat そのもの（`expect_now` が覚えた値と同じ物差しで照らすため）
+/// Linux と macOS は開いたフォルダを基準に（dir_fd）、Windows は押さえたフォルダの名前で調べる
+#[pyfunction]
+fn safe_io_stat<'py>(
+    py: Python<'py>,
+    handle: Handle,
+    folder: PathBuf,
+    name: OsString,
+) -> PyResult<Bound<'py, PyTuple>> {
+    checked(&name)?;
+    let module = py.import("os")?;
+    let options = PyDict::new(py);
+    options.set_item("follow_symlinks", false)?;
+    #[cfg(unix)]
+    let found = {
+        let _ = &folder;
+        options.set_item("dir_fd", handle)?;
+        module.getattr("stat")?.call((name,), Some(&options))?
+    };
+    #[cfg(windows)]
+    let found = {
+        let _ = handle;
+        module
+            .getattr("stat")?
+            .call((folder.join(name),), Some(&options))?
+    };
+    let kinds = py.import("stat")?;
+    let mode = found.getattr("st_mode")?;
+    PyTuple::new(
+        py,
+        [
+            found.getattr("st_dev")?,
+            found.getattr("st_ino")?,
+            found.getattr("st_size")?,
+            found.getattr("st_mtime_ns")?,
+            kinds.getattr("S_ISREG")?.call1((&mode,))?,
+            kinds.getattr("S_ISLNK")?.call1((&mode,))?,
+        ],
+    )
+}
+
+/// 誰も開いていないときだけ消す 消せたら真 確かめられない OS や失敗では消さずに偽
+#[pyfunction]
+fn safe_io_delete_if_unheld(
+    py: Python<'_>,
+    handle: Handle,
+    folder: PathBuf,
+    name: OsString,
+) -> PyResult<bool> {
+    checked(&name)?;
+    Ok(py.detach(|| os::delete_if_unheld(handle, &folder, &name)))
+}
+
+/// 錠を新しく作って持つ 持った手を返す 既にあれば None
+#[pyfunction]
+fn safe_io_lock_create(py: Python<'_>, path: PathBuf) -> PyResult<Option<Handle>> {
+    py.detach(|| os::lock_create(&path))
+        .map_err(|error| os_error(error, &path))
+}
+
+/// 錠を誰かが持っているか 持ち主が終わっていれば片付けて偽
+#[pyfunction]
+fn safe_io_lock_held(py: Python<'_>, path: PathBuf) -> PyResult<bool> {
+    py.detach(|| os::lock_held(&path))
+        .map_err(|error| os_error(error, &path))
+}
+
+/// 持っている錠を放して片付ける 名前がもう自分の錠でなければ消さない
+#[pyfunction]
+fn safe_io_lock_release(py: Python<'_>, path: PathBuf, handle: Handle) -> PyResult<()> {
+    py.detach(|| os::lock_release(&path, handle))
+        .map_err(|error| os_error(error, &path))
+}
+
+/// 錠を片付けずに放す（プロセスが落ちたのと同じ形）
+#[pyfunction]
+fn safe_io_lock_abandon(handle: Handle) {
+    os::lock_close(handle);
+}
+
+/// この OS で、書き終えるまで別の所へ書かせない守りが効かない理由 効くなら None
+///
+/// `"kernel"` は Linux のカーネルが置き換えない改名を持たない `"os"` は手段を持たない OS
+#[pyfunction]
+fn safe_io_hold_problem() -> Option<&'static str> {
+    os::hold_problem()
+}
+
+pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(safe_io_open_folder, module)?)?;
+    module.add_function(wrap_pyfunction!(safe_io_close_folder, module)?)?;
+    module.add_function(wrap_pyfunction!(safe_io_folder_is, module)?)?;
+    module.add_function(wrap_pyfunction!(safe_io_folder_real_path, module)?)?;
+    module.add_function(wrap_pyfunction!(safe_io_create, module)?)?;
+    module.add_function(wrap_pyfunction!(safe_io_rename, module)?)?;
+    module.add_function(wrap_pyfunction!(safe_io_unlink, module)?)?;
+    module.add_function(wrap_pyfunction!(safe_io_stat, module)?)?;
+    module.add_function(wrap_pyfunction!(safe_io_delete_if_unheld, module)?)?;
+    module.add_function(wrap_pyfunction!(safe_io_lock_create, module)?)?;
+    module.add_function(wrap_pyfunction!(safe_io_lock_held, module)?)?;
+    module.add_function(wrap_pyfunction!(safe_io_lock_release, module)?)?;
+    module.add_function(wrap_pyfunction!(safe_io_lock_abandon, module)?)?;
+    module.add_function(wrap_pyfunction!(safe_io_hold_problem, module)?)?;
+    Ok(())
+}

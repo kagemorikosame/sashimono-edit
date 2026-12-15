@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import json
 import struct
-import sys
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -29,7 +28,7 @@ from sashimono.ai.bridge import Approval, EditorBridge
 from sashimono.ai.host import ToolError
 from sashimono.ai.operations import Operation, find_operation
 from sashimono.ai.outbound import Outbound
-from sashimono.ai.safety import Safety
+from sashimono.ai.safety import Safety, pin_holds_the_folder
 from sashimono.core.commands import AddCredits, Author
 from sashimono.core.io.atomic import expect_now
 from sashimono.core.model import SceneId, TrackKind
@@ -52,8 +51,12 @@ from tests.fake_voice_engine import (
     fake_voice_engine,
 )
 
-WINDOWS_WRITES = pytest.mark.skipif(
-    sys.platform != "win32", reason="AI がファイルを書くのは Windows だけ（pin_holds_the_folder）"
+#: AI がファイルを書けるのは、書く先のフォルダを書き終えるまで押さえられる所だけ（Windows・Linux・
+#: macOS #610 :func:`~sashimono.ai.safety.pin_holds_the_folder` 押さえられない所では確かめの箱を
+#: 出す前に断る） 書けること・確かめの箱が出た後の振る舞いを見る試験はこの印を付ける 断る試験には
+#: 付けない（断ることは test_save_and_export.py の TestOtherSystemsAreRefused が見る）
+HELD_WRITES = pytest.mark.skipif(
+    not pin_holds_the_folder(), reason="この OS では書く先のフォルダを押さえられない"
 )
 
 SCRIPT = "今日は動画の切り方を話します。最後まで見てください。"
@@ -197,9 +200,9 @@ class TestRefusedBeforeAsking:
         with pytest.raises(ToolError, match="既定の声だけ"):
             GENERATE.consent(narrating, {"text": SCRIPT, "voice_id": 3})
         # 既定の声のままなら声の決まりでは断らない 書く確かめまで通るのは、書き終えるまで
-        # フォルダを持てる Windows だけ（pin_holds_the_folder） ほかの OS ではそこで断る
+        # フォルダを押さえられる所だけ（pin_holds_the_folder） 押さえられない所ではそこで断る
         # （#401 の CodeRabbit の指摘 声の決まりで断ったのではないことだけを見る）
-        if sys.platform == "win32":
+        if pin_holds_the_folder():
             consent = GENERATE.consent(narrating, {"text": SCRIPT})
             assert "四国めたん" in consent.detail
         else:
@@ -240,7 +243,7 @@ class TestRefusedBeforeAsking:
         assert blocker.read_bytes() == b"keep"
 
 
-@WINDOWS_WRITES
+@HELD_WRITES
 class TestMakingAndPlacing:
     def test_auto_approve_still_asks_and_shows_the_voice_and_the_text(
         self, narrating: FakeHost, engine: FakeVoiceEngine
@@ -668,7 +671,7 @@ class TestCreditsAreTold:
         assert isinstance(result, dict)
         assert result["credits"] == ["VOICEVOX:ずんだもん"]
 
-    @WINDOWS_WRITES
+    @HELD_WRITES
     def test_the_export_answer_carries_the_credits(
         self, narrating: FakeHost, monkeypatch: Any
     ) -> None:
@@ -683,7 +686,7 @@ class TestCreditsAreTold:
         assert result["credits"] == ["VOICEVOX:ずんだもん"]
         assert "表記" in str(result["credit_note"])
 
-    @WINDOWS_WRITES
+    @HELD_WRITES
     def test_an_export_without_voices_says_nothing_about_credits(
         self, narrating: FakeHost, monkeypatch: Any
     ) -> None:

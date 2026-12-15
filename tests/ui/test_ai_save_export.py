@@ -32,6 +32,7 @@ from sashimono.ai import operations, safety
 from sashimono.ai.bridge import EditorBridge
 from sashimono.ai.host import EXPORT_RUNNING, ToolError
 from sashimono.ai.operations import Operation, find_operation
+from sashimono.ai.safety import pin_holds_the_folder
 from sashimono.core.commands import AddClip, AddTrack, SetTrackState
 from sashimono.core.io import subtitles as subtitles_module
 from sashimono.core.io.atomic import copy_atomic
@@ -67,12 +68,12 @@ from tests.ai.conftest import allow_sending, make_loaded
 from tests.ai.test_bridge import call_in_thread
 from tests.waiting import GUARD_SECONDS, wait_until
 
-#: AI がファイルを書けるのは、書く先のフォルダを書き終えるまで持てる Windows だけ
-#: （:func:`~sashimono.ai.safety.pin_holds_the_folder` ほかの OS では確かめの箱を出す前に断る）
-#: 書けること・確かめの箱が出た後の振る舞いを見る試験はこの印を付ける 断る試験には付けない
-#: （ほかの OS で断ることは test_save_and_export.py の TestOtherSystemsAreRefused が見る）
-WINDOWS_WRITES = pytest.mark.skipif(
-    sys.platform != "win32", reason="AI がファイルを書くのは Windows だけ（pin_holds_the_folder）"
+#: AI がファイルを書けるのは、書く先のフォルダを書き終えるまで押さえられる所だけ（Windows・Linux・
+#: macOS #610 :func:`~sashimono.ai.safety.pin_holds_the_folder` 押さえられない所では確かめの箱を
+#: 出す前に断る） 書けること・確かめの箱が出た後の振る舞いを見る試験はこの印を付ける 断る試験には
+#: 付けない（断ることは test_save_and_export.py の TestOtherSystemsAreRefused が見る）
+HELD_WRITES = pytest.mark.skipif(
+    not pin_holds_the_folder(), reason="この OS では書く先のフォルダを押さえられない"
 )
 
 
@@ -204,7 +205,7 @@ def _wait_until(condition: Callable[[], bool]) -> None:
 
 
 class TestSave:
-    @WINDOWS_WRITES
+    @HELD_WRITES
     def test_auto_approve_still_asks_and_the_project_is_saved(
         self, window: MainWindow, folder: Path
     ) -> None:
@@ -222,7 +223,7 @@ class TestSave:
         assert saved.timeline == window._document.project.timeline
         assert not window.is_modified
 
-    @WINDOWS_WRITES
+    @HELD_WRITES
     def test_denying_writes_nothing(self, window: MainWindow, folder: Path) -> None:
         # 壊れると、拒否しても作品が書かれ、前の中身は取り消しでも戻らない
         asked, box = _drive(window, _operation("save_project"), {}, allow=False)
@@ -230,7 +231,7 @@ class TestSave:
         assert isinstance(box.get("error"), ToolError)
         assert not (folder / "作品.sme").exists()
 
-    @WINDOWS_WRITES
+    @HELD_WRITES
     def test_save_as_in_the_project_folder_switches_the_project(
         self, window: MainWindow, folder: Path
     ) -> None:
@@ -263,7 +264,7 @@ class TestSave:
 
 
 class TestSubtitlesAndSnapshot:
-    @WINDOWS_WRITES
+    @HELD_WRITES
     def test_subtitles_are_the_same_file_the_panel_writes(
         self,
         qt_application: QApplication,
@@ -308,7 +309,7 @@ class TestSubtitlesAndSnapshot:
         assert isinstance(box.get("error"), ToolError)
         assert list(outside.iterdir()) == []
 
-    @WINDOWS_WRITES
+    @HELD_WRITES
     @pytest.mark.usefixtures("gpu")
     def test_a_snapshot_is_drawn_like_the_screen(self, window: MainWindow, folder: Path) -> None:
         # 壊れると、AI の静止画が画面の〔静止画を保存…〕と違う描き方になるか、確かめずに書く
@@ -358,7 +359,7 @@ def _scratch_files() -> list[Path]:
 
 @pytest.mark.usefixtures("gpu")
 class TestExport:
-    @WINDOWS_WRITES
+    @HELD_WRITES
     def test_a_small_project_becomes_a_video_without_holding_the_editor(
         self, window: MainWindow, folder: Path, libx264: str
     ) -> None:
@@ -406,7 +407,7 @@ class TestExport:
         assert isinstance(box.get("error"), ToolError)
         assert list(outside.iterdir()) == []
 
-    @WINDOWS_WRITES
+    @HELD_WRITES
     def test_the_export_can_be_stopped_and_keeps_the_old_file(
         self,
         qt_application: QApplication,
@@ -438,7 +439,7 @@ class TestExport:
             window.close()
             window.deleteLater()
 
-    @WINDOWS_WRITES
+    @HELD_WRITES
     def test_the_stop_button_in_the_status_bar_stops_it(
         self,
         qt_application: QApplication,
@@ -463,7 +464,7 @@ class TestExport:
             window.close()
             window.deleteLater()
 
-    @WINDOWS_WRITES
+    @HELD_WRITES
     def test_closing_the_window_stops_the_export(
         self,
         qt_application: QApplication,
@@ -483,7 +484,7 @@ class TestExport:
         assert _scratch_files() == []
 
 
-@WINDOWS_WRITES
+@HELD_WRITES
 class TestTheTargetChangingAfterApproval:
     """許した後、書く前に書き出し先の名前が現れたり中身が変わったりしたら、置かずに断る
 
@@ -660,7 +661,7 @@ class TestTheTargetChangingAfterApproval:
         assert target.read_bytes() == b"other app"
 
 
-@WINDOWS_WRITES
+@HELD_WRITES
 class TestStoppingWhilePlacing:
     """書き出し先へ置き始めた後の中止は断る（#327 CodeRabbit の指摘）
 
@@ -728,7 +729,7 @@ def _slow_export(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.usefixtures("gpu")
-@WINDOWS_WRITES
+@HELD_WRITES
 class TestPlacingIsGuarded:
     def test_the_folder_cannot_be_swapped_while_the_video_is_placed(
         self,

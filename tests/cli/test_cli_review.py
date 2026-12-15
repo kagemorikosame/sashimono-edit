@@ -17,6 +17,7 @@ import pytest
 
 from sashimono.cli.commands import Context, Exit, Outcome, execute, main
 from sashimono.core.io import atomic
+from sashimono.core.io.folder_pin import Folder, NameStatus
 from sashimono.core.io.locks import hold_new
 from sashimono.core.io.recovery import project_presence_dir, restore_unplaced
 from sashimono.engine.audio import waveform as waveform_module
@@ -352,34 +353,19 @@ class TestALeftoverThatCannotBePutBack:
         assert not made.exists()
 
 
-class _UnreadableEntry:
-    """並べられたが、中を調べると失敗する候補（権限・EIO） 消えたのではない"""
+def _unreadable(monkeypatch: pytest.MonkeyPatch, target: Path, error: OSError) -> None:
+    """``target`` を調べると失敗する（権限・EIO） 消えたのではない
 
-    def __init__(self, path: Path) -> None:
-        self.path = str(path)
-        self.name = path.name
+    調べはフォルダの手を通す（#610 押さえたフォルダの中でも同じ所を見る）ので、そこへ失敗を差す
+    """
+    real = Folder.stat
 
-    def is_symlink(self) -> bool:
-        return False
+    def refuse(self: Folder, name: str) -> NameStatus:
+        if self.path / name == target:
+            raise error
+        return real(self, name)
 
-    def is_file(self, *, follow_symlinks: bool = True) -> bool:
-        del follow_symlinks
-        raise OSError(5, "入出力の失敗（EIO）")
-
-    def stat(self, *, follow_symlinks: bool = True) -> object:
-        del follow_symlinks
-        raise OSError(5, "入出力の失敗（EIO）")
-
-
-class _Listing:
-    def __init__(self, entries: list[_UnreadableEntry]) -> None:
-        self.entries = entries
-
-    def __enter__(self) -> list[_UnreadableEntry]:
-        return self.entries
-
-    def __exit__(self, *_exc: object) -> None:
-        return None
+    monkeypatch.setattr(Folder, "stat", refuse)
 
 
 class TestACandidateThatCannotBeExamined:
@@ -390,7 +376,7 @@ class TestACandidateThatCannotBeExamined:
     ) -> None:
         """候補を調べられないのを飛ばすと、候補が 1 つのとき空の名前へ新しい作品を書く"""
         aside = _aside(made)
-        monkeypatch.setattr(os, "scandir", lambda _folder: _Listing([_UnreadableEntry(aside)]))
+        _unreadable(monkeypatch, aside, OSError(5, "入出力の失敗（EIO）"))
         outcome = cli("new", made, "--overwrite")
         assert outcome.status == "io_error", outcome.message
         assert str(aside) in outcome.message
@@ -401,13 +387,6 @@ class TestACandidateThatCannotBeExamined:
     ) -> None:
         # lexists は調べの失敗も「無い」と答える それで戻しに行くと、見えないだけの作品の前へ
         # 古い物を戻そうとする
-        real = Path.lstat
-
-        def denied(self: Path) -> os.stat_result:
-            if self == made:
-                raise PermissionError("見る権限が無い")
-            return real(self)
-
-        monkeypatch.setattr(Path, "lstat", denied)
+        _unreadable(monkeypatch, made, PermissionError("見る権限が無い"))
         with pytest.raises(atomic.AsideRestoreError):
             atomic.find_aside(made)

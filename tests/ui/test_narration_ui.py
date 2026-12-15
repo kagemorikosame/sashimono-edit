@@ -8,7 +8,6 @@
 
 from __future__ import annotations
 
-import sys
 import threading
 import time
 from collections.abc import Iterator
@@ -26,6 +25,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
 )
 
+from sashimono.ai.safety import pin_holds_the_folder
 from sashimono.core.commands import AddCredits, Author
 from sashimono.core.io.serialize import save_project
 from sashimono.core.model import MediaItem, Project, Transcript
@@ -49,8 +49,12 @@ from tests.fake_voice_engine import FakeVoiceEngine, closed_engine_url, fake_voi
 from tests.ui.ai_tool_calls import call_tool
 from tests.waiting import wait_until
 
-WINDOWS_WRITES = pytest.mark.skipif(
-    sys.platform != "win32", reason="AI がファイルを書くのは Windows だけ（pin_holds_the_folder）"
+#: AI がファイルを書けるのは、書く先のフォルダを書き終えるまで押さえられる所だけ（Windows・Linux・
+#: macOS #610 :func:`~sashimono.ai.safety.pin_holds_the_folder` 押さえられない所では確かめの箱を
+#: 出す前に断る） 書けること・確かめの箱が出た後の振る舞いを見る試験はこの印を付ける 断る試験には
+#: 付けない（断ることは test_save_and_export.py の TestOtherSystemsAreRefused が見る）
+HELD_WRITES = pytest.mark.skipif(
+    not pin_holds_the_folder(), reason="この OS では書く先のフォルダを押さえられない"
 )
 
 
@@ -620,7 +624,7 @@ class TestMenu:
         assert asked == []
         assert len(told) == 1 and "保存" in told[0]
 
-    @WINDOWS_WRITES
+    @HELD_WRITES
     def test_the_window_makes_places_subtitles_and_undoes_as_the_person(
         self,
         opened: list[MainWindow],
@@ -661,7 +665,7 @@ class TestMenu:
         assert window.document.project == project
         assert written.exists()
 
-    @WINDOWS_WRITES
+    @HELD_WRITES
     def test_the_window_can_turn_the_subtitles_off_once(
         self,
         opened: list[MainWindow],
@@ -683,7 +687,7 @@ class TestMenu:
         # 設定は変えない（窓の値はその 1 回だけ）
         assert window.narration_settings.subtitles is True
 
-    @WINDOWS_WRITES
+    @HELD_WRITES
     def test_closing_while_making_stops_and_writes_nothing(
         self,
         opened: list[MainWindow],
@@ -712,7 +716,7 @@ class TestMenu:
             time.sleep(0.01)
         assert not (tmp_path / "narration" / "narration_001.wav").exists()
 
-    @WINDOWS_WRITES
+    @HELD_WRITES
     def test_an_engine_failure_is_told_and_nothing_is_placed(
         self,
         opened: list[MainWindow],
@@ -736,7 +740,7 @@ class TestMenu:
         assert not (tmp_path / "narration" / "narration_001.wav").exists()
 
 
-@WINDOWS_WRITES
+@HELD_WRITES
 class TestWindow:
     def test_the_voice_is_made_read_placed_and_undone_once(
         self,
