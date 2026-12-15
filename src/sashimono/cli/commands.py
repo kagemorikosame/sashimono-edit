@@ -793,11 +793,27 @@ def gui_application() -> QCoreApplication:
     窓は出さない 土台の種類は画面と同じ（Windows の物）にする ``offscreen`` にすると字の
     数え方が画面と違いうる 持ち続けるのは、捨てると測る途中で土台が消えるため
     既にある（試験・画面の中から呼ぶ）ならそれを使う
+    画面の無い Linux（サーバー・CI）だけは ``offscreen`` にする（:func:`_needs_offscreen`）
     """
     existing = QCoreApplication.instance()
     if existing is not None:
         return existing
-    return QGuiApplication(["sashimono-cli"])
+    arguments = ["sashimono-cli"]
+    if _needs_offscreen():
+        arguments += ["-platform", "offscreen"]
+    return QGuiApplication(arguments)
+
+
+def _needs_offscreen() -> bool:
+    """画面の土台をつなげない Linux か
+
+    Linux の Qt の既定（xcb）は X の画面へつなげないと、例外ではなくプロセスごと止まる
+    画面の無いサーバーや CI で CLI と HTTP の API の受け口が 1 つも動かなかった（#609）
+    使う人が土台を決めている（``QT_QPA_PLATFORM``）ときはそれに従う
+    """
+    if not sys.platform.startswith("linux") or os.environ.get("QT_QPA_PLATFORM"):
+        return False
+    return not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
 
 
 def main(argv: Sequence[str] | None = None) -> int:
