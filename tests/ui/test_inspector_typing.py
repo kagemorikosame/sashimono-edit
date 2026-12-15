@@ -34,6 +34,7 @@ from sashimono.core.commands import AddEffect, ParamPath, SetParam
 from sashimono.core.model import AnimatedValue, Clip, ClipId, Project, Track, TrackKind
 from sashimono.effects import registry
 from sashimono.effects.sources import TEXT
+from sashimono.engine.sources import missing_glyphs
 from sashimono.ui.inspector import widgets as widgets_module
 from sashimono.ui.inspector.panel import InspectorPanel, KeyframeControls
 from sashimono.ui.inspector.widgets import TextEditor, TrackEditor
@@ -566,6 +567,12 @@ def test_the_panel_alone_does_not_rebuild_for_values(qt_application: QApplicatio
         panel.set_clip(clip.id)
         editor = panel._editors[("source", "text")]
         changed = SetParam(ParamPath.of_source(clip.id, "text"), "別の文").apply(project)
+        (after,) = changed.timeline.tracks[0].clips
+        assert clip.source is not None and after.source is not None
+        if missing_glyphs(clip.source) or missing_glyphs(after.source):
+            # 書体に無い字の添え書き（#494）は字ごとに変わり、出し直すのが正しい 既定の書体に
+            # 日本語の字が無い機械（Windows の書体の無い macOS や Linux）ではそちらで作り直す
+            pytest.skip("既定の書体に日本語の字が無く、書体に無い字の添え書きが字ごとに変わる")
         panel.set_project(changed)
         assert panel._editors[("source", "text")] is editor
         area = editor.findChild(QPlainTextEdit)

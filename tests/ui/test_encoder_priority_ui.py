@@ -17,6 +17,7 @@ import pytest
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
 from sashimono.ai.host import EXPORT_RUNNING, ExportRequest
+from sashimono.ai.safety import pin_holds_the_folder
 from sashimono.core.commands import AddClip, AddTrack
 from sashimono.core.io.atomic import expect_now
 from sashimono.core.model import Clip, Project, Track, TrackKind
@@ -234,6 +235,11 @@ def test_the_export_dialog_says_which_encoder_wrote_it(
         dialog.deleteLater()
 
 
+@pytest.mark.skipif(
+    not pin_holds_the_folder(),
+    reason="ほかの OS ではフォルダを押さえられず、AI の書き出しは置く所で断る"
+    "（ai/safety.pin_holds_the_folder #610 で作り替える）",
+)
 def test_the_assistant_export_says_which_encoder_wrote_it(
     qt_application: QApplication, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

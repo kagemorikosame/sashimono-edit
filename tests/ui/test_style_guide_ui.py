@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
@@ -192,6 +193,11 @@ class TestDialog:
         assert row.guide == GUIDE
         row.deleteLater()
 
+    @pytest.mark.skipif(
+        sys.platform == "darwin",
+        reason="macOS の部品は余白と書体の高さが Windows より大きい"
+        " 見ているのは Windows のノート PC の画面の高さ",
+    )
     def test_the_dialog_fits_a_small_screen(self, qt_application: QApplication) -> None:
         """高すぎると、1280x720 のノート PC（中身 640）で OK のボタンが画面の外に出る
 

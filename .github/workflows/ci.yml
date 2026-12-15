@@ -8,6 +8,10 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    # 夜（日本の 2 時 41 分）に main を 3 つの OS で回す PR では macOS を走らせないので、
+    # PR の間に入った macOS だけの壊れ方を、次の朝までに知る
+    - cron: "41 17 * * *"
   workflow_dispatch:
 
 concurrency:
@@ -17,12 +21,21 @@ concurrency:
 
 jobs:
   verify:
-    # Windows 専用のソフトなので、Windows で検証する
-    runs-on: windows-latest
+    # 配るのは Windows だけだが、コードには Windows 以外の分かれ道（core/io・memory_usage.py など）が
+    # あり、試験で通さないと誤りに気づけない（#608 #609） OS を matrix の 1 か所にまとめるのは、
+    # 後から足す段（Rust の拡張を組む #607 など）を 1 か所に書けば全部の OS に効かせるため
+    #
+    # 名前は Windows だけ今までの verify (3.12)・verify (3.14) のまま ブランチ保護が必須の検査を
+    # 名前で見ているので、変えると main へマージできなくなる ほかの OS は別の名前にして必須に含めない
+    name: ${{ matrix.os == 'windows' && format('verify ({0})', matrix.python) || format('verify-{0} ({1})', matrix.os, matrix.python) }}
+    runs-on: ${{ matrix.os }}-latest
 
     strategy:
       fail-fast: false
       matrix:
+        # macOS の実行機は重いので、PR では走らせず main への push・夜・手動だけにする（本人の決定 2026-12-16）
+        # PR で macOS を確かめたいときは、そのブランチで手動（workflow_dispatch）で回す
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["windows", "ubuntu"]' || '["windows", "ubuntu", "macos"]') }}
         # 3.12 は pyproject が宣言している下限 ここで確かめないと宣言が嘘になる
         # 3.14 は実際に開発と配布に使う版
         python: ["3.12", "3.14"]
@@ -65,10 +78,32 @@ jobs:
         if: matrix.python == '3.14'
         run: uv pip install --python "${{ steps.python.outputs.python-path }}" -e ".[dev]" -r build/bundled-beside.txt -c build/constraints.txt
 
+      - name: Linux の画面と音の土台を入れる（Linux だけ）
+        # PySide6 の xcb は X の部品を、sounddevice は PortAudio を OS から読む 無いと import の
+        # 所で落ち、試験を集めることすらできない Windows と macOS は wheel が同梱している
+        # xvfb は画面の無い実行機に仮の画面を立てる QT_QPA_PLATFORM=offscreen では GL の文脈を
+        # 作れず、GPU の試験がまとめて飛ぶ（Windows と同じ理由 docs/development.md の 2）
+        # ffmpeg は版を決めた静的ビルドが Windows 用しか無いので、ここは配布元の物を使う
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb libportaudio2 ffmpeg \
+            libegl1 libgl1 libglx-mesa0 libgl1-mesa-dri libxkbcommon-x11-0 libxcb-cursor0 \
+            libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-xinerama0 libxcb-randr0 \
+            libxcb-render-util0 libxcb-image0 libxcb-xkb1 libfontconfig1 libdbus-1-3 fonts-noto-cjk
+
+      - name: ffmpeg を入れる（macOS だけ）
+        # 版を決めた静的ビルドが Windows 用しか無いので、Homebrew の物を使う 無くても素材を
+        # 使う試験が自分で飛ぶので、Windows と同じく失敗しても止めない
+        if: runner.os == 'macOS'
+        continue-on-error: true
+        run: brew install ffmpeg
+
       - name: ffmpeg を入れる
         # 素材を使うテストが要る 無くても各テストが自分で飛ばすので、
         # ここが失敗しても CI 全体は止めない 版とハッシュは .github/actions/ffmpeg の 1 か所
         # （package.yml のタグのときの検証も同じ物を使う）
+        if: runner.os == 'Windows'
         continue-on-error: true
         uses: ./.github/actions/ffmpeg
 
@@ -107,7 +142,31 @@ jobs:
           # 数千本の短いテストの積み重ね（--durations の上位 30 本で 40 秒）なので、
           # 並べる以外に縮める手が無い 並列を疑うときは 0 にすれば直列へ戻る
           SASHIMONO_TEST_WORKERS: "4"
-        run: python tools/verify.py
+        # Linux は xvfb の仮の画面の上で走らせる（上の「Linux の画面と音の土台を入れる」）
+        # -a は空いている画面の番号を選ぶ 決め打ちにすると、残った X が居たときに起動で落ちる
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            xvfb-run -a -s "-screen 0 1920x1080x24" python tools/verify.py
+          else
+            python tools/verify.py
+          fi
+
+      - name: 速さの測りが動くか（3.14 PR では走らせない）
+        # 速さそのものは比べない CI の実行機の速さは揺れるので、比べは本人の機械で行う（#609）
+        # 見るのは 3 つの OS で測りの道具が落ちずに記録を書けること 落ちた回や測れなかった項目が
+        # あれば bench_history.py が 3 で終わる（--fail-on-broken 判定は道具の側に置き、試験で見る）
+        # 飛ばした測り（ffmpeg や GPU が無い）は止めない 数分かかるので PR と手元の verify.py では
+        # 走らせない
+        if: matrix.python == '3.14' && github.event_name != 'pull_request'
+        shell: bash
+        run: |
+          run=(python tools/bench_history.py --history "$RUNNER_TEMP/bench-history" run --repeat 1 --no-compare --fail-on-broken)
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            xvfb-run -a -s "-screen 0 1920x1080x24" "${run[@]}"
+          else
+            "${run[@]}"
+          fi
 
       - uses: actions/setup-node@v7
         # TypeScript の SDK（#507 sdk/typescript）は 3.14 の列だけで試す 往復の試験が Python の

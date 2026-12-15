@@ -436,6 +436,33 @@ class TestRun:
         assert "0.2.6 → 0.2.7" in out
         assert "[変わらない] 2 項目" in out
 
+    @pytest.mark.parametrize(
+        ("outcome", "expected"),
+        [("ok", 0), ("skipped", 0), ("crash", 3)],
+    )
+    def test_fail_on_broken_stops_only_on_a_broken_run(
+        self, tool: ModuleType, tmp_path: Path, outcome: str, expected: int
+    ) -> None:
+        """CI は速さを比べず、測りの道具が落ちたときだけ止める 飛ばした回（ffmpeg や GPU が無い）
+        で止めると、それらの無い実行機で毎回止まる
+        """
+
+        def fake(
+            script: Path, arguments: Sequence[str], output: Path, timeout: float
+        ) -> tuple[int | None, str]:
+            if outcome == "crash":
+                return 1, "Traceback\nRuntimeError: 試験の失敗\n"
+            if outcome == "skipped":
+                output.write_text(json.dumps(_record({}, status="skipped")), encoding="utf-8")
+                return 2, ""
+            output.write_text(json.dumps(_record({"item": 10.0})), encoding="utf-8")
+            return 0, ""
+
+        argv = ["--history", str(tmp_path), "run", "--repeat", "1", "--only", "seek"]
+        assert tool.main([*argv, "--no-compare", "--fail-on-broken"], call=fake) == expected
+        # 付けなければ今までどおり落ちた回でも 0（本人の機械で比べるときに止めない）
+        assert tool.main([*argv, "--no-compare"], call=fake) == 0
+
 
 class TestRecord:
     def test_an_empty_item_is_a_failure_not_a_crash(

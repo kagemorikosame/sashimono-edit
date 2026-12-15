@@ -1380,7 +1380,7 @@ class TestScriptsBesideTheExe:
         (shared / "効果.anm2").write_text("obj.ox = 1\n", encoding="utf-8")
         scripts = harness.layout.install / "scripts"
         shutil.rmtree(scripts, ignore_errors=True)
-        _winapi.CreateJunction(str(shared), str(scripts))
+        _winapi.CreateJunction(str(shared), str(scripts))  # type: ignore[attr-defined,unused-ignore]
         harness.controller.start()
         harness.controller.start()
         assert (shared / "効果.anm2").is_file()
@@ -1455,6 +1455,10 @@ class TestScriptsBesideTheExe:
             release_move.set()
             controller.deleteLater()
 
+    @pytest.mark.skipif(
+        sys.platform == "darwin",
+        reason="macOS の Qt は知らせを OS の窓（NSAlert）で出し、Qt の窓の一覧に現れない",
+    )
     def test_the_notice_does_not_block_the_editor(
         self, harness: _Harness, qt_application: QApplication
     ) -> None:

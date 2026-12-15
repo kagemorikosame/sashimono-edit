@@ -31,6 +31,7 @@ from sashimono.core.timebase import FrameRate
 from sashimono.effects import registry
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.sources import StrokeEffects, render_source_framed, source_canvas
+from tests.platform_skips import require_font
 
 SIZE = (360, 200)
 WHITE = (1.0, 1.0, 1.0, 1.0)
@@ -240,6 +241,7 @@ class TestPositions:
 
     def test_a_centre_layer_straddles_the_outline(self) -> None:
         # 中央の線は輪郭をまたいで半分ずつ 外へは太さの半分だけ出て、字の上に重なる
+        require_font()
         fill, _, _ = bands()
         half = alpha(draw(text(border_width=AnimatedValue(5.0))))
         image = draw(text(layer(10.0, RED, position="center")))

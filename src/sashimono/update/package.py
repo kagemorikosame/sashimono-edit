@@ -24,6 +24,7 @@ import json
 import os
 import shutil
 import stat
+import sys
 import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -609,7 +610,9 @@ def _carry_link(origin: Path, target: Path, *, overwrite: bool = False) -> str |
         return "入れ替え先に同じ名前の、リンクではない物がある"
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
-        if origin.is_junction():
+        # ジャンクションは Windows にしか無い OS を先に見るのは、ほかの OS の型の検査に
+        # _winapi を読ませないため
+        if sys.platform == "win32" and origin.is_junction():
             # ジャンクションは本人の権限で作れる（シンボリックリンクは開発者モードか管理者が要る）
             import _winapi  # type: ignore[import-not-found,unused-ignore]
 

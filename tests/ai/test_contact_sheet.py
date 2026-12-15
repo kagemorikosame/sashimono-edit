@@ -313,8 +313,9 @@ class TestHandingBack:
         assert isinstance(box.get("result"), ImageResult), box.get("error")
         assert len(_sheet(host).drawn) == 24
         # 1 回の pump は区切りの時間（0.1 秒）と 1 コマぶんで終わる 24 コマで約 1 秒を
-        # 1 回で描き切ったら 0.9 秒を超える
-        assert longest < operations.SHEET_SLICE_SECONDS + 3 * _SlowSheet.seconds
+        # 1 回で描き切ったら 0.9 秒を超える 上限はその半分 区切りに数コマの余裕だけを足すと、
+        # 遅い CI の機械（macOS で 0.28 秒）で区切りが効いているのに落ちた
+        assert longest < (operations.SHEET_SLICE_SECONDS + 24 * _SlowSheet.seconds) / 2
         assert turns > 5
 
     def test_cancelling_stops_a_sheet_halfway(self, loaded: Project) -> None:

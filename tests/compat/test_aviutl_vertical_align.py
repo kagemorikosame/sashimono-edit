@@ -29,6 +29,7 @@ from sashimono.core.model import AnimatedValue, GeneratedSource
 from sashimono.core.timebase import FrameRate
 from sashimono.effects import registry
 from sashimono.engine.sources import render_source, render_source_framed
+from tests.platform_skips import require_font
 
 ALIAS = """[Object]
 frame=0,59
@@ -202,6 +203,7 @@ def test_the_frame_is_the_block_of_cells(tmp_path: Path) -> None:
 def test_a_gradient_on_vertical_text_centres_on_the_block(tmp_path: Path) -> None:
     # AviUtl2 は縦書きのグラデーションも塊の真ん中を中心に塗った（下寄[左] で差 0.70 → 0.07）
     # エフェクトのまま絵の真ん中を中心にすると、塊が中心の上にあるので字が全部開始色になる
+    require_font()
     source, _report = read(tmp_path, "縦書 下寄[左]", text="■\\n■")
     effect = registry.require("gradient").create(
         start_color=(1.0, 0.0, 0.0, 1.0), end_color=(0.0, 0.0, 1.0, 1.0), angle=0.0, span=40.0
@@ -218,6 +220,7 @@ def test_a_gradient_on_vertical_text_centres_on_the_block(tmp_path: Path) -> Non
 
 def test_the_standard_layout_keeps_its_vertical_text(tmp_path: Path) -> None:
     # 標準の組み方まで変えると、前の版で作った縦書きの字幕の字の間と短い列の位置が動く
+    require_font()
     source, _report = read(tmp_path, "縦書 下寄[中]", text="■■■")
     native = GeneratedSource(kind="text", params={**source.params, "layout": "native"})
     tops = [box[1] for box in boxes(native)]

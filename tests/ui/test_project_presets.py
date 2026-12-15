@@ -204,7 +204,10 @@ class TestDialog:
         blocker.write_text("", encoding="utf-8")
         dialog = _new_dialog(ProjectPresetStore(blocker / "p.json"))
         assert dialog.save_preset("いつもの") is None
-        assert told and "保存できなかった" in told[0]
+        # ファイルの下を読むと、Windows は「無い」で読む所を通り書く所で断られ、ほかの OS は
+        # 「フォルダでない」で読む所で断られる どちらでも理由を出して止まればよい
+        assert told
+        assert "保存できなかった" in told[0] or "上書きせずにやめた" in told[0]
         assert not any(text.startswith(SAVED_PREFIX) for text in _texts(dialog))
 
     def test_a_saved_preset_is_listed_after_the_builtins_and_marked(

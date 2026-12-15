@@ -86,7 +86,9 @@ describe.skipIf(python === undefined)("Python の受け口との往復", () => {
   }, 120_000);
 
   afterAll(async () => {
-    if (child !== undefined && child.exitCode === null) {
+    // 合図で止まった子は exitCode が null のまま signalCode が付く 両方を見ないと、もう来ない
+    // exit を待ち続けて後始末が時間切れになる（#609 の CI の Linux で起きた）
+    if (child !== undefined && child.exitCode === null && child.signalCode === null) {
       const exited = new Promise((done) => child?.once("exit", done));
       // 標準入力を閉じると子は受け口を閉じて終わる 終わらなければ止める
       child.stdin.end();

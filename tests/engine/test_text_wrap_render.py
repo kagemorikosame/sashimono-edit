@@ -12,6 +12,7 @@ import pytest
 from sashimono.core.model import AnimatedValue, GeneratedSource, ParamValue
 from sashimono.effects.sources import AVIUTL_NO_WRAP, TEXT
 from sashimono.engine.sources import render_source, render_source_framed, source_canvas
+from tests.platform_skips import require_font
 
 SCREEN = (1920, 1080)
 LONG = "今日はとてもいい天気なので、みんなで近くの公園まで歩いて出かけることにしました"
@@ -74,6 +75,7 @@ class TestDrawing:
 
     def test_a_long_line_fits_the_width(self) -> None:
         # 1 行では画面の幅を超える文が、800 の幅に収まって何行にもなる
+        require_font()
         single = ink(drawn(text()))
         wrapped = ink(drawn(text(wrap_width=800)))
         assert single[2] - single[0] > 1600
@@ -138,6 +140,7 @@ class TestDrawing:
 
     def test_the_wrapped_text_needs_no_wider_picture(self) -> None:
         # 折り返して画面に収まる字は、画面の大きさの絵で描く（#256 の広げる道を通らない）
+        require_font()
         assert source_canvas(text(wrap_width=1600), *SCREEN) == SCREEN
         assert source_canvas(text(), *SCREEN)[0] > SCREEN[0]
 
