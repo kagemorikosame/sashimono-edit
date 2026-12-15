@@ -141,6 +141,24 @@ jobs:
             python tools/verify.py
           fi
 
+      - name: 速さの測りが動くか（3.14 PR では走らせない）
+        # 速さそのものは比べない CI の実行機の速さは揺れるので、比べは本人の機械で行う（#609）
+        # 見るのは 3 つの OS で測りの道具が落ちずに記録を書けること 落ちた回や測れなかった項目が
+        # あれば止める 飛ばした測り（ffmpeg や GPU が無い）は止めない 数分かかるので PR では走らせない
+        if: matrix.python == '3.14' && github.event_name != 'pull_request'
+        shell: bash
+        run: |
+          run=(python tools/bench_history.py --history "$RUNNER_TEMP/bench-history" run --repeat 1 --no-compare)
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            xvfb-run -a -s "-screen 0 1920x1080x24" "${run[@]}" | tee "$RUNNER_TEMP/bench.txt"
+          else
+            "${run[@]}" | tee "$RUNNER_TEMP/bench.txt"
+          fi
+          if grep -E "^  落ちた |測れなかった回" "$RUNNER_TEMP/bench.txt"; then
+            echo "測りが落ちた（上の行）"
+            exit 1
+          fi
+
       - uses: actions/setup-node@v7
         # TypeScript の SDK（#507 sdk/typescript）は 3.14 の列だけで試す 往復の試験が Python の
         # 受け口を子として起こすので、依存を配る版で入れた列の Python を渡す

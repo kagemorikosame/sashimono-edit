@@ -372,7 +372,16 @@ class TestIsolation:
         ProgramData が漏れると、AviUtl2 の配布エイリアスとスクリプトが棚と一覧に
         並んで写真に写る ホームが漏れると、書き出し先の欄にユーザー名が出る
         """
-        names = ("APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "USERPROFILE", "HOME", "TEMP", "TMP")
+        names = (
+            "APPDATA",
+            "LOCALAPPDATA",
+            "PROGRAMDATA",
+            "USERPROFILE",
+            "HOME",
+            "TEMP",
+            "TMP",
+            "TMPDIR",
+        )
         for name in names:
             # 試験の後に元へ戻す印として、今の値を monkeypatch に覚えさせる
             monkeypatch.setenv(name, os.environ.get(name, ""))

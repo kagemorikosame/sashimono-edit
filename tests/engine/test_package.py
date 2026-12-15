@@ -55,6 +55,7 @@ from tests.media_fixtures import (
     libx264_available,
     make_delayed,
     make_rotated,
+    require_pinned_ffmpeg,
 )
 
 
@@ -179,6 +180,7 @@ class TestCut:
 
     def test_a_late_starting_media_keeps_its_clock(self, media_dir: Path, tmp_path: Path) -> None:
         """頭が 0 より後ろの素材で原点がずれると、作品の中の時刻がすべて別の絵を指す"""
+        require_pinned_ffmpeg()
         source = make_delayed(media_dir, "package-late.mp4", _video(media_dir), 2.5)
         spans = [Span(Fraction(3), Fraction(4))]
         target = tmp_path / "late.mp4"
@@ -337,6 +339,7 @@ class TestCut:
         解いた音だけで比べると、正しく写した切り出しを違うと見て捨てていた（#455 の実物は
         3.1 GB の録画がまるごと入った） パケットが時刻も中身も同じなら写し漏れではない
         """
+        require_pinned_ffmpeg()
         if not libx264_available():
             pytest.skip("ffmpeg に libx264 が無いので実素材のテストを飛ばす")
         source = media_dir / "package-pns.mp4"

@@ -1455,6 +1455,10 @@ class TestScriptsBesideTheExe:
             release_move.set()
             controller.deleteLater()
 
+    @pytest.mark.skipif(
+        sys.platform == "darwin",
+        reason="macOS の Qt は知らせを OS の窓（NSAlert）で出し、Qt の窓の一覧に現れない",
+    )
     def test_the_notice_does_not_block_the_editor(
         self, harness: _Harness, qt_application: QApplication
     ) -> None:

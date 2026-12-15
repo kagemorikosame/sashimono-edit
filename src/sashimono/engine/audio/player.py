@@ -10,7 +10,6 @@ A/V 同期はオーディオを基準にする 映像を基準にすると、映
 
 from __future__ import annotations
 
-import contextlib
 import importlib
 import threading
 import time
@@ -203,8 +202,6 @@ class AudioPlayer:
         if stream is None:
             return
 
-        # 流れがあるなら読めている（:meth:`start` が読んだ）
-        sd = _sounddevice()
         cursor = self._start_sample
         buffered = 0
         try:
@@ -225,7 +222,9 @@ class AudioPlayer:
                 cursor += count
                 buffered = int(stream.latency * self._mixer.sample_rate)
                 self._advance(count, buffered, underflowed=bool(underflowed))
-        except (sd.PortAudioError, RuntimeError):
+        # 例外の型は例外が起きたときにだけ引く 流れがあるなら sounddevice は読めている
+        # （:meth:`start` が読んだ） 先に引くと、出口を偽物にした試験まで読みに行く
+        except (_sounddevice().PortAudioError, RuntimeError):
             # デバイスが抜かれた等 再生を諦めるが、アプリは落とさない
             pass
         finally:
@@ -294,8 +293,11 @@ class AudioPlayer:
             return
         # 止め方の失敗は握る 鳴り終わりを待てなかっただけで、終わりに置けないと
         # 再生ヘッドが手前で止まったままになる（外から閉じるときにもう 1 度止めに行く）
-        with contextlib.suppress(_sounddevice().PortAudioError):
+        # contextlib.suppress は型を先に引くので使わない（上の _run と同じ理由）
+        try:
             stream.stop()
+        except _sounddevice().PortAudioError:
+            pass
         if not self._stop.is_set():
             with self._lock:
                 self._position = end

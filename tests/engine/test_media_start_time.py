@@ -30,7 +30,7 @@ from sashimono.engine.decode import probe_media
 from sashimono.engine.decode.probe import _container_duration, _stream_end, media_origin
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.render import FrameRenderer
-from tests.media_fixtures import SampleMedia, make_delayed
+from tests.media_fixtures import SampleMedia, make_delayed, require_pinned_ffmpeg
 
 #: 素材の頭をずらす秒数 2 秒の素材より長くして、PTS そのままの時刻ではクリップの中に
 #: 素材の絵も音も 1 つも入らないようにする
@@ -88,6 +88,7 @@ def test_the_clip_is_as_long_as_the_original(sample_av: SampleMedia, late: Path)
     それをそのまま長さにすると 1 フレーム長いクリップになり、最後の 1 フレームは
     映像の終わりの後なので何も映らない
     """
+    require_pinned_ffmpeg()
     assert _durations(_inserted(late)) == _durations(_inserted(sample_av.path)) == [60, 60]
 
 
