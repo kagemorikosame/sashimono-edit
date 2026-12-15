@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Iterator
 
 import pytest
@@ -166,10 +167,20 @@ class TestUnfocusedFields:
         assert box.value() == value
         assert bar.value() > before
 
+    @pytest.mark.skipif(
+        sys.platform == "darwin",
+        reason="macOS の Qt は選択の欄に Tab でだけ焦点を渡す（OS の決まり）"
+        " ホイールで焦点を取る心配が初めから無い",
+    )
     def test_wheel_does_not_take_the_focus(self, panel: InspectorPanel) -> None:
         # ホイールで焦点を取ると、次の 1 刻みから値が変わる 焦点はクリックと Tab で取る
         assert _choice_box(panel).focusPolicy() == Qt.FocusPolicy.StrongFocus
 
+    @pytest.mark.skipif(
+        sys.platform == "darwin",
+        reason="macOS の Qt の選択の欄はホイールで値を変えない（OS の決まり）"
+        " 設定を入れても変わらない",
+    )
     def test_the_setting_lets_the_wheel_change_values(self, panel: InspectorPanel) -> None:
         # 焦点の無い欄でも回して変えたい人のための設定 入れたら今までの動きに戻る
         panel.set_wheel_unfocused(True)
@@ -206,6 +217,11 @@ class TestScrollingLists:
         # 壊れると、フォントの欄を開いても一覧がホイールで送れず、下の書体を選べない
         _list_scrolls(panel, _font_box(panel))
 
+    @pytest.mark.skipif(
+        sys.platform != "win32",
+        reason="macOS の Qt と Linux の Fusion の見た目は、選択の欄の一覧を巻物でなく"
+        "画面の高さまで広げて出し、送りの棒が無い",
+    )
     def test_a_long_choice_list_scrolls_with_the_wheel(self, panel: InspectorPanel) -> None:
         # 壊れると、項目の多い選択の欄（スタイルや種類）の一覧がホイールで送れない
         box = _choice_box(panel)

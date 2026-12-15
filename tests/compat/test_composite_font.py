@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import gc
 import os
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -154,6 +155,11 @@ class TestPluginModules:
         (tmp_path / "こわれ.aux2").write_bytes("MZ これは DLL ではない".encode())
         assert plugin.script_modules(roots=(tmp_path,)) == {}
 
+    @pytest.mark.skipif(
+        sys.platform != "win32",
+        reason="AviUtl のプラグインは Windows の DLL で、ほかの OS"
+        " では読みに行かず記録も残さない（#612）",
+    )
     def test_broken_file_is_recorded(self, tmp_path: Path) -> None:
         """黙って飛ばすと「なぜか合成フォントが効かない」で終わり、原因を追えない"""
         (tmp_path / "こわれ.aux2").write_bytes("MZ これは DLL ではない".encode())

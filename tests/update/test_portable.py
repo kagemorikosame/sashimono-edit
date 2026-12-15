@@ -576,7 +576,7 @@ def _junction(link: Path, pointed: Path) -> None:
     import _winapi  # type: ignore[import-not-found,unused-ignore]
 
     link.parent.mkdir(parents=True, exist_ok=True)
-    _winapi.CreateJunction(str(pointed), str(link))
+    _winapi.CreateJunction(str(pointed), str(link))  # type: ignore[attr-defined,unused-ignore]
 
 
 class TestEdgeCases:

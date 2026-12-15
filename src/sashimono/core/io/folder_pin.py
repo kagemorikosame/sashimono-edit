@@ -95,6 +95,10 @@ def _key(path: Path) -> str:
 @contextlib.contextmanager
 def _windows_pin(path: Path) -> Iterator[Path]:
     """フォルダを、消す・名前を変える共有を許さずに開いて持つ 本当の場所を渡す"""
+    if sys.platform != "win32":
+        # 呼ぶ側が Windows に限っている ここで断るのは、ほかの OS の型の検査に下の
+        # Windows の API を読ませないため（無いと言われる ほかの OS の押さえは #610）
+        raise OSError("フォルダを開いたまま押さえるのは Windows だけ")
     import ctypes
     from ctypes import wintypes
 

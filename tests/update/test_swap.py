@@ -486,7 +486,7 @@ def test_a_result_is_written_even_while_it_is_being_read(tmp_path: Path) -> None
     assert match is not None
     result = tmp_path / "result.txt"
     result.write_bytes(b"")
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined,unused-ignore]
     kernel.CreateFileW.restype = wintypes.HANDLE
     kernel.CreateFileW.argtypes = [
         wintypes.LPCWSTR,

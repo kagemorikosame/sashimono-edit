@@ -512,6 +512,11 @@ class TestPipRunsInsideTheApp:
         assert sys.stdout is stdout
         assert "PIP_NO_INPUT" not in os.environ
 
+    @pytest.mark.skipif(
+        sys.platform != "win32",
+        reason="Linux の pip は名乗りを作るときに distro が lsb_release と uname を子で起こす"
+        " 子を起こさない約束は配る Windows の exe の物",
+    )
     def test_pip_does_not_start_rustc_for_its_user_agent(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
@@ -1965,6 +1970,11 @@ class TestTheStandardLibraryGoesIn:
             base.writestr("os.pyc", b"")
         return tmp_path
 
+    @pytest.mark.skipif(
+        sys.platform != "win32",
+        reason="積む標準ライブラリは組み立てる機械の物で決まり、配る zip は Windows でしか組まない"
+        "（ほかの OS では fcntl が読めて数に入る）",
+    )
     def test_a_missing_one_stops_the_build(
         self, builder: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -2594,6 +2604,11 @@ class TestTheSelfCheckOnAnEnglishWindows:
         assert stream.encoding == "cp932"
 
 
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="Visual C++ の実行時の部品は Windows の配布版だけの話 場所も Windows の書き方（\\"
+    " の区切り）",
+)
 class TestTheVcRuntimeCheck:
     """配布版が Visual C++ の実行時の部品を、zip の外から借りていないか
 

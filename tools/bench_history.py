@@ -31,6 +31,8 @@ r"""代表の測りを版ごとに残し、同じ機械の前の版と比べて�
 
 ``compare`` は遅くなった項目があれば終了コード 1、比べる相手が無い（記録が無い・機械が違う）
 ときは 2 落ちた・揺れが大きいだけでは 0（揺れで毎回止まる確かめは、そのうち見られなくなる）
+``run --fail-on-broken`` は落ちた回か測れなかった回があれば 3（CI が測りの道具の壊れを見る #609）
+飛ばした回（ffmpeg や GPU が無い）では止めない
 """
 
 from __future__ import annotations
@@ -425,6 +427,24 @@ def label_of(data: dict[str, Any]) -> str:
     return str(data.get("label") or data.get("version"))
 
 
+def broken(data: dict[str, Any]) -> list[str]:
+    """落ちた回と測れなかった回 速さと飛ばした回は見ない
+
+    CI の実行機の速さは揺れ、ffmpeg や GPU が無ければ飛ばすのは決まりどおり 見るのは測りの道具が
+    最後まで動いて記録を書けたかだけ
+    """
+    found: list[str] = []
+    for name, entry in sorted(data.get("benches", {}).items()):
+        summary = summarize(name, entry)
+        found += [f"{name}: 落ちた {failure}" for failure in summary.failures]
+        found += [
+            f"{name}/{key}: 測れなかった回 {item.failed_runs}"
+            for key, item in summary.items.items()
+            if item.failed_runs
+        ]
+    return found
+
+
 def state_notes(name: str, summary: BenchSummary) -> list[str]:
     """今回の記録だけで分かる事（落ちた回・飛ばした回・項目ごとの測れなかった回と異常値）
 
@@ -641,6 +661,9 @@ def main(argv: list[str] | None = None, *, call: Execute = execute) -> int:
     run.add_argument("--only", nargs="+", choices=sorted(BENCHES), help="走らせる測り")
     run.add_argument("--label", default=None, help="記録の名前（既定は __version__）")
     run.add_argument("--no-compare", action="store_true", help="残した後に前の版と比べない")
+    run.add_argument(
+        "--fail-on-broken", action="store_true", help="落ちた回か測れなかった回があれば 3 で終わる"
+    )
     comparing = commands.add_parser("compare", help="2 つの版を比べる")
     comparing.add_argument("--base", default=None, help="前の版（既定は同じ機械の 1 つ前）")
     comparing.add_argument("--target", default=None, help="今の版（既定は最新）")
@@ -670,6 +693,11 @@ def main(argv: list[str] | None = None, *, call: Execute = execute) -> int:
         temporary.replace(target)
         print(describe(data))
         print(f"残した: {target}")
+        problems = broken(data) if args.fail_on_broken else []
+        if problems:
+            print("測りが落ちた")
+            print("\n".join(f"  {problem}" for problem in problems))
+            return 3
         if args.no_compare:
             return 0
         base, chosen = pick(history_files(folder), None, label)

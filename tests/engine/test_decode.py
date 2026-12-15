@@ -26,6 +26,7 @@ from tests.media_fixtures import (
     make_delayed,
     make_rotated,
     make_sample,
+    require_pinned_ffmpeg,
 )
 
 
@@ -139,6 +140,7 @@ class TestProbe:
         長さに音の前置き（映像より 24ms 早く始まる）を含めると、置いたクリップが
         1 フレーム長くなり、最後の 1 フレームが何も映らない
         """
+        require_pinned_ffmpeg()
         late = probe_media(make_delayed(tmp_path, "late.mp4", sample_av.path, 5.0))
         assert late.video_streams[0].end_time == Fraction(2)
         assert late.duration == Fraction(2)
