@@ -530,9 +530,10 @@ def _load(path: Path) -> dict[str, NativeModule]:
             return dict(cached)
         if not is_native_x64(resolved):
             raise NativeModuleError(f"{path.name} は 64bit の Windows の DLL ではない")
-        if sys.platform != "win32":
-            # Windows の DLL なので原理的にほかの OS では読めない（#612）
-            raise NativeModuleError(f"{path.name} は Windows の DLL で、この OS では読めない")
+        if not native.supported():
+            # 呼ぶ側（_scan）はほかの OS では読みに来ないが、直に呼ばれても WinDLL の無い所で
+            # AttributeError にせず、理由の分かる失敗にする
+            raise NativeModuleError(f"{path.name} は {WINDOWS_ONLY}")
         try:
             library = ctypes.WinDLL(str(resolved))
         except OSError as exc:
