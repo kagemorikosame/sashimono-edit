@@ -32,7 +32,7 @@ def _on_screen(widget: QWidget) -> bool:
     引数と戻り値の型を決めておく 決めないと ctypes は窓の番号を 32 ビットの整数として
     渡し、上の桁が落ちた番号で別の窓を尋ねてしまう（映っていても通る）
     """
-    is_window_visible = ctypes.WinDLL("user32").IsWindowVisible
+    is_window_visible = ctypes.WinDLL("user32").IsWindowVisible  # type: ignore[attr-defined,unused-ignore]
     is_window_visible.argtypes = [wintypes.HWND]
     is_window_visible.restype = wintypes.BOOL
     return bool(is_window_visible(int(widget.winId())))

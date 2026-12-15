@@ -155,9 +155,14 @@ OTHER_USER_MESSAGE = (
 
 # --- Windows の部品 ---
 
-if sys.platform == "win32":
-    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    _advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+#: Windows の部品を作るか 型の検査はほかの OS でもこの中を読む（sys.platform を直に比べると、
+#: mypy がほかの OS で中を飛ばし、下の関数から見える名前がすべて「無い」になる #611 で作り替える）
+_ON_WINDOWS = sys.platform == "win32"
+
+if _ON_WINDOWS:
+    # ほかの OS の型の検査では WinDLL が無いと言われる（上の _ON_WINDOWS） 走るのは Windows だけ
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined,unused-ignore]
+    _advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)  # type: ignore[attr-defined,unused-ignore]
 
     _HANDLE = wintypes.HANDLE
     _DWORD = wintypes.DWORD
@@ -180,7 +185,7 @@ if sys.platform == "win32":
             ("bInheritHandle", _BOOL),
         ]
 
-    def _declare(dll: ctypes.WinDLL, name: str, result: Any, *arguments: Any) -> Callable[..., Any]:
+    def _declare(dll: Any, name: str, result: Any, *arguments: Any) -> Callable[..., Any]:
         function = getattr(dll, name)
         function.restype = result
         function.argtypes = list(arguments)
@@ -345,7 +350,8 @@ _BUFFER = 64 * 1024
 
 
 def _last_error() -> int:
-    return ctypes.get_last_error()
+    # 読むのは Windows だけ ほかの OS の型の検査には get_last_error が無い
+    return int(ctypes.get_last_error())  # type: ignore[attr-defined,unused-ignore]
 
 
 def _fail(what: str, code: int | None = None) -> PipeError:

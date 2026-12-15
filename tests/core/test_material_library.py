@@ -356,7 +356,7 @@ class TestReviewFixes:
 
         outside = _touch(tmp_path / "外" / "外の音.wav")
         _touch(tmp_path / "SE" / "ドン.wav")
-        _winapi.CreateJunction(str(outside.parent), str(tmp_path / "SE" / "抜け道"))
+        _winapi.CreateJunction(str(outside.parent), str(tmp_path / "SE" / "抜け道"))  # type: ignore[attr-defined,unused-ignore]
         scan = scan_folder(LibraryFolder(str(tmp_path / "SE"), CATEGORY_SOUND_EFFECT))
         assert [file.name for file in scan.files] == ["ドン.wav"]
         listing = list_folder(

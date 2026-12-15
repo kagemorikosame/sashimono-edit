@@ -12,12 +12,13 @@ from __future__ import annotations
 
 import itertools
 import random
+import sys
 import threading
 from dataclasses import replace
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
-import sounddevice
 
 from sashimono.core.model import Clip, Project, ProjectSettings, Track, TrackKind
 from sashimono.core.timebase import FrameRate
@@ -267,7 +268,9 @@ class TestFillLimits:
             def close(self) -> None:
                 pass
 
-        monkeypatch.setattr(sounddevice, "OutputStream", _BlockingStream)
+        # 本物の sounddevice は読まない 音の出口が無い機械（CI の Linux）では読むだけで落ちる
+        fake = SimpleNamespace(OutputStream=_BlockingStream, PortAudioError=OSError)
+        monkeypatch.setattr(player_module, "_sounddevice", lambda: fake)
         player, clock = _player()
         for _ in range(10):
             player._advance(BLOCK_SAMPLES, BUFFERED)
@@ -426,3 +429,20 @@ class TestRewinds:
         assert controller.frame == 40
         assert not controller.is_playing
         controller.close()
+
+
+def test_a_machine_without_sound_output_only_fails_to_play(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """音の出口が無い機械では再生だけが断り、ほかは使える
+
+    壊れると、音のサーバーの居ない Linux などで ``sounddevice`` の初期化の例外が import の
+    所で上がり、書き出しや AI の道具まで読めずにアプリが起動しない（#609）
+    """
+    # sys.modules の None は import を断らせる 初期化で落ちる本物と同じく、読む所で例外になる
+    monkeypatch.setitem(sys.modules, "sounddevice", None)
+    player, _ = _player()
+    with pytest.raises(player_module.PlaybackError):
+        player.start(0)
+    assert not player.is_playing
+    player.close()

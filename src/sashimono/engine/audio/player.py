@@ -11,15 +11,20 @@ A/V 同期はオーディオを基準にする 映像を基準にすると、映
 from __future__ import annotations
 
 import contextlib
+import importlib
 import threading
 import time
 from collections import deque
 from collections.abc import Callable
+from types import ModuleType
+from typing import TYPE_CHECKING
 
 import numpy as np
-import sounddevice as sd
 
 from sashimono.engine.audio.mixer import AudioMixer
+
+if TYPE_CHECKING:
+    import sounddevice as sd
 
 __all__ = ["AudioPlayer", "PlaybackError"]
 
@@ -59,6 +64,20 @@ UNDERRUN_BLOCKS = 2
 
 class PlaybackError(RuntimeError):
     """音声出力を開けない"""
+
+
+def _sounddevice() -> ModuleType:
+    """``sounddevice`` を鳴らす直前に読む 読めなければ :class:`PlaybackError`
+
+    ``sounddevice`` は import の中で PortAudio を初期化し、音の出口が無い機械（音の
+    サーバーの居ない Linux など）ではそこで例外になる 頭で読むと、再生と関係の無い
+    書き出しや AI の道具まで import の所で落ち、アプリが起動しない（#609 の Linux の CI で
+    試験の 1300 本が集める所で落ちた） 音を出せないのは再生だけの問題にとどめる
+    """
+    try:
+        return importlib.import_module("sounddevice")
+    except Exception as exc:  # PortAudioError は読めた後でしか名前を引けない
+        raise PlaybackError(f"音声出力を開けない: {exc}") from exc
 
 
 class AudioPlayer:
@@ -135,6 +154,7 @@ class AudioPlayer:
         self._stop.clear()
         self._reset(from_sample, end_sample)
 
+        sd = _sounddevice()
         try:
             self._stream = sd.OutputStream(
                 samplerate=self._mixer.sample_rate,
@@ -183,6 +203,8 @@ class AudioPlayer:
         if stream is None:
             return
 
+        # 流れがあるなら読めている（:meth:`start` が読んだ）
+        sd = _sounddevice()
         cursor = self._start_sample
         buffered = 0
         try:
@@ -272,7 +294,7 @@ class AudioPlayer:
             return
         # 止め方の失敗は握る 鳴り終わりを待てなかっただけで、終わりに置けないと
         # 再生ヘッドが手前で止まったままになる（外から閉じるときにもう 1 度止めに行く）
-        with contextlib.suppress(sd.PortAudioError):
+        with contextlib.suppress(_sounddevice().PortAudioError):
             stream.stop()
         if not self._stop.is_set():
             with self._lock:
@@ -285,5 +307,5 @@ class AudioPlayer:
         try:
             stream.stop()
             stream.close()
-        except sd.PortAudioError:
+        except _sounddevice().PortAudioError:
             pass

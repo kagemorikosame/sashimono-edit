@@ -1380,7 +1380,7 @@ class TestScriptsBesideTheExe:
         (shared / "効果.anm2").write_text("obj.ox = 1\n", encoding="utf-8")
         scripts = harness.layout.install / "scripts"
         shutil.rmtree(scripts, ignore_errors=True)
-        _winapi.CreateJunction(str(shared), str(scripts))
+        _winapi.CreateJunction(str(shared), str(scripts))  # type: ignore[attr-defined,unused-ignore]
         harness.controller.start()
         harness.controller.start()
         assert (shared / "効果.anm2").is_file()

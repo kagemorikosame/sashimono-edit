@@ -266,8 +266,8 @@ def test_missing_std_streams_are_reopened_from_inherited_handles(
     read_in, write_in = os.pipe()
     read_out, write_out = os.pipe()
     handles = {
-        0xFFFFFFF6: msvcrt.get_osfhandle(read_in),
-        0xFFFFFFF5: msvcrt.get_osfhandle(write_out),
+        0xFFFFFFF6: msvcrt.get_osfhandle(read_in),  # type: ignore[attr-defined,unused-ignore]
+        0xFFFFFFF5: msvcrt.get_osfhandle(write_out),  # type: ignore[attr-defined,unused-ignore]
     }
     monkeypatch.setattr(sys, "stdin", None)
     monkeypatch.setattr(sys, "stdout", None)

@@ -26,6 +26,7 @@ import math
 import os
 import platform
 import statistics
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -54,18 +55,21 @@ def cpu_name() -> str:
 
     読めなければ ``platform.processor`` の値 機械を見分ける鍵に使うので、空にはしない
     """
-    try:
-        import winreg
+    # Windows 以外はレジストリが無い ImportError を待たずに分けるのは、ほかの OS の型の検査に
+    # winreg の中身を読ませないため（読ませると「無い」と言われる）
+    if sys.platform == "win32":
+        try:
+            import winreg
 
-        with winreg.OpenKey(
-            winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0"
-        ) as key:
-            value, _ = winreg.QueryValueEx(key, "ProcessorNameString")
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-    except (ImportError, OSError):
-        # Windows 以外か、レジストリが読めない 名前が粗くなるだけで測りは続ける
-        pass
+            with winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0"
+            ) as key:
+                value, _ = winreg.QueryValueEx(key, "ProcessorNameString")
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        except OSError:
+            # レジストリが読めない 名前が粗くなるだけで測りは続ける
+            pass
     return platform.processor() or platform.machine() or "不明"
 
 
