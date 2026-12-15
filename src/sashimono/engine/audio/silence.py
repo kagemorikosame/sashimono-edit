@@ -73,7 +73,12 @@ class SilenceOptions:
     @property
     def amplitude(self) -> float:
         """判定に使う振幅（0..1）"""
-        return float(10.0 ** (max(self.threshold_db, _FLOOR_DB) / 20.0))
+        return _amplitude(self.threshold_db)
+
+
+def _amplitude(threshold_db: float) -> float:
+    """dB のしきい値を、無音と読む振幅（0..1）へ直す 切る所と勧める値の見込みで同じ式を使う"""
+    return float(10.0 ** (max(threshold_db, _FLOOR_DB) / 20.0))
 
 
 def _loudness(waveform: Waveform) -> np.ndarray:
@@ -168,14 +173,14 @@ _PEAK_DECIMALS = 3
 
 
 def _quiet_cuts(
-    peaks: np.ndarray, times: np.ndarray, threshold_db: float, min_silence: float, padding: float
+    quiet: np.ndarray, times: np.ndarray, min_silence: float, padding: float
 ) -> tuple[int, float]:
-    """音の山が ``threshold_db`` を下回り続ける所のうち、切れる物の数と秒
+    """無音と読んだピーク（``quiet`` 真偽の並び）が続く所のうち、切れる物の数と秒
 
     :func:`detect_silence` と同じ長さの決まりで見る ``times`` はピークの頭の時刻の並び
     （終わりを足して 1 つ長い 終わりは音の長さで抑えてある）
     """
-    edges = np.diff(np.concatenate([[0], (peaks < threshold_db).astype(np.int8), [0]]))
+    edges = np.diff(np.concatenate([[0], quiet.astype(np.int8), [0]]))
     starts = times[edges == 1] + padding
     ends = times[edges == -1] - padding
     # 浮動小数の端数で、ちょうど最短の無音の長さの区間を落とさない
@@ -213,6 +218,7 @@ def choose_silence(
     *,
     total: float = math.inf,
     group: int = 1,
+    amplitudes: np.ndarray | None = None,
 ) -> _Suggestion:
     """音の山の推移（``tick`` 秒ごとの dBFS）から、無音カットの勧めるしきい値を選ぶ
 
@@ -228,6 +234,8 @@ def choose_silence(
     素の無音は音の幅を読む数に入れない 部屋の音の間の音量を探せなくなるため
 
     音楽の打楽器と話は音の山では分けられない 音楽が主の素材は呼ぶ側が断る
+    ``amplitudes`` は ``peaks`` の元の振幅 渡すと切れる見込みを :func:`detect_silence` と同じ
+    振幅の比べ方で数える（``peaks`` は値の幅を読むのにだけ使う）
     """
     levels = np.maximum.reduceat(peaks, np.arange(0, peaks.size, group)) if peaks.size else peaks
     live = levels[levels > _DIGITAL_SILENCE_DB]
@@ -236,8 +244,14 @@ def choose_silence(
 
     times = np.minimum(np.arange(peaks.size + 1) * tick, total)
 
+    def quiet_at(threshold: float) -> np.ndarray:
+        # 丸めた dB で数えると、丸めで境目をまたいだピークの分だけ detect_silence と数が合わない
+        if amplitudes is not None:
+            return np.asarray(amplitudes < _amplitude(threshold))
+        return np.asarray(peaks < threshold)
+
     def choice(threshold: float) -> SilenceChoice:
-        cuts, seconds = _quiet_cuts(peaks, times, threshold, min_silence, padding)
+        cuts, seconds = _quiet_cuts(quiet_at(threshold), times, min_silence, padding)
         return SilenceChoice(threshold, cuts, round(seconds, 1))
 
     def around(threshold: float) -> tuple[SilenceChoice, ...]:
@@ -247,7 +261,7 @@ def choose_silence(
     top = float(np.percentile(live, _LOUD_PERCENTILE)) - _SPEECH_GAP_DB
     # ちょうど差のある間を切るには、間の音量の 1 つ上の値まで試す
     candidates = range(math.floor(quiet), math.ceil(top) + 2)
-    gains = [_quiet_cuts(peaks, times, v, min_silence, padding)[1] for v in candidates]
+    gains = [_quiet_cuts(quiet_at(v), times, min_silence, padding)[1] for v in candidates]
     end = _hump_end(np.diff(gains), _HUMP_SHARE * peaks.size * tick)
     if end is not None:
         threshold = float(candidates[end])
@@ -273,7 +287,8 @@ def suggest_silence(waveform: Waveform, min_silence: float, padding: float) -> _
             _SUGGESTED.move_to_end(key)
             return entry[1]
     per_peak = level.samples_per_peak / waveform.sample_rate
-    peaks = 20.0 * np.log10(np.maximum(_loudness(waveform), 10.0 ** (_FLOOR_DB / 20.0)))
+    amplitudes = _loudness(waveform)
+    peaks = 20.0 * np.log10(np.maximum(amplitudes, 10.0 ** (_FLOOR_DB / 20.0)))
     # dB の端数を丸める log10 の最後の 1 桁は OS と CPU（使える SIMD の命令）で揺れ、
     # ちょうど -46 dB の間が Linux では -46 より僅かに下に読まれた 試す値の下限（floor）が
     # 1 dB 下へずれ、勧めた値が間の音量そのものになって、:func:`detect_silence` は 1 つも
@@ -286,6 +301,7 @@ def suggest_silence(waveform: Waveform, min_silence: float, padding: float) -> _
         padding,
         total=float(waveform.duration),
         group=max(1, round(_CHOICE_TICK_SECONDS / per_peak)),
+        amplitudes=amplitudes,
     )
     with _SUGGESTED_LOCK:
         _SUGGESTED[key] = (weakref.ref(waveform), answer)

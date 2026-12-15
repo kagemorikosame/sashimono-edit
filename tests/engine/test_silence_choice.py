@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gc
+from fractions import Fraction
 from typing import Any
 
 import numpy as np
@@ -271,6 +272,28 @@ class TestFromTheWaveform:
         assert best is not None
         found = detect_silence(waveform, SilenceOptions(threshold_db=best.threshold_db))
         assert best.cuts == len(found)
+
+    def test_every_nearby_value_agrees_with_what_jet_cut_finds(self) -> None:
+        """丸めで境目をまたぐ間（-46.0002 dB）も、前後の見込みが jet_cut の切る数と同じ
+
+        壊れると、勧める値を選ぶために丸めた dB で数え、-46 dB の見込みからその間が抜ける
+        """
+        levels = [db_to_ratio(db) for db in (-12.0, -49.2, -12.0, -46.0002, -12.0)]
+        amplitude = np.repeat(levels, 100).astype(np.float32)
+        peaks = np.stack([-amplitude, amplitude], axis=-1)[:, np.newaxis, :]
+        waveform = Waveform(48000, 1, 5 * 48000, (PeakLevel(480, peaks),))
+        _best, nearby = suggest_silence(waveform, 0.5, 0.1)
+        assert nearby
+        for choice in nearby:
+            found = detect_silence(
+                waveform,
+                SilenceOptions(
+                    threshold_db=choice.threshold_db,
+                    min_silence=Fraction(1, 2),
+                    padding=Fraction(1, 10),
+                ),
+            )
+            assert choice.cuts == len(found), choice
 
 
 class TestAskingAgain:

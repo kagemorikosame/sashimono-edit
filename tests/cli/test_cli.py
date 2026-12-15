@@ -632,10 +632,10 @@ class TestTheHeadlessLinuxScreen:
         linux.setenv("QT_QPA_PLATFORM", "wayland")
         assert not commands._needs_offscreen()
 
-    def test_other_systems_keep_the_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @pytest.mark.parametrize("platform", ["win32", "darwin"])
+    def test_other_systems_keep_the_default(self, linux: pytest.MonkeyPatch, platform: str) -> None:
         """Windows と macOS は画面が無くても既定の土台で動く"""
-        monkeypatch.setattr(sys, "platform", "win32")
-        monkeypatch.delenv("DISPLAY", raising=False)
+        linux.setattr(sys, "platform", platform)
         assert not commands._needs_offscreen()
 
 

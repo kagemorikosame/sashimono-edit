@@ -144,19 +144,17 @@ jobs:
       - name: 速さの測りが動くか（3.14 PR では走らせない）
         # 速さそのものは比べない CI の実行機の速さは揺れるので、比べは本人の機械で行う（#609）
         # 見るのは 3 つの OS で測りの道具が落ちずに記録を書けること 落ちた回や測れなかった項目が
-        # あれば止める 飛ばした測り（ffmpeg や GPU が無い）は止めない 数分かかるので PR では走らせない
+        # あれば bench_history.py が 3 で終わる（--fail-on-broken 判定は道具の側に置き、試験で見る）
+        # 飛ばした測り（ffmpeg や GPU が無い）は止めない 数分かかるので PR と手元の verify.py では
+        # 走らせない
         if: matrix.python == '3.14' && github.event_name != 'pull_request'
         shell: bash
         run: |
-          run=(python tools/bench_history.py --history "$RUNNER_TEMP/bench-history" run --repeat 1 --no-compare)
+          run=(python tools/bench_history.py --history "$RUNNER_TEMP/bench-history" run --repeat 1 --no-compare --fail-on-broken)
           if [ "$RUNNER_OS" = "Linux" ]; then
-            xvfb-run -a -s "-screen 0 1920x1080x24" "${run[@]}" | tee "$RUNNER_TEMP/bench.txt"
+            xvfb-run -a -s "-screen 0 1920x1080x24" "${run[@]}"
           else
-            "${run[@]}" | tee "$RUNNER_TEMP/bench.txt"
-          fi
-          if grep -E "^  落ちた |測れなかった回" "$RUNNER_TEMP/bench.txt"; then
-            echo "測りが落ちた（上の行）"
-            exit 1
+            "${run[@]}"
           fi
 
       - uses: actions/setup-node@v7

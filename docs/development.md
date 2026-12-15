@@ -86,7 +86,7 @@ CI（`.github/workflows/ci.yml`）は同じ `tools/verify.py` を 3 つの OS �
 - PR で macOS を確かめたいときは、そのブランチで手動で回す（`gh workflow run ci.yml --ref <ブランチ>`）
 - Linux は xvfb の仮の画面の上で走らせ、PySide6 の X の部品と PortAudio を apt で入れる GL は Mesa のソフトウェアの描き手（llvmpipe）
 - Linux と macOS の ffmpeg は配布元の物（apt と Homebrew）で、版は決めていない 版を決めた静的ビルドは Windows の物だけ
-- 3.14 の列は main と夜に `tools/bench_history.py run --repeat 1` も走らせ、速さの測りが落ちずに記録を書けるかを見る 速さは比べない
+- 3.14 の列は main と夜に `tools/bench_history.py run --repeat 1 --no-compare --fail-on-broken` も走らせ、速さの測りが落ちずに記録を書けるかを見る 速さは比べない 落ちた回か測れなかった回があれば 3 で終わる 数分かかるので `tools/verify.py` には入れない
 
 ほかの OS で合わない試験は、黙って通さず理由をつけて飛ばす 飛ばす理由の決まった物は `tests/platform_skips.py` と
 `tests/media_fixtures.py` に置いてある
