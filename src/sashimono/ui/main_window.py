@@ -1536,11 +1536,19 @@ class MainWindow(QMainWindow):
         self._apply_explorer_preferences(preferences)
         self._apply_scene_preferences(scenes_before)
         self._apply_screen_preferences(screen_before)
+        store = PreferenceStore()
         try:
-            PreferenceStore().save(preferences)
+            store.save(preferences)
         except OSError as exc:
             self.statusBar().showMessage(tr("設定を保存できなかった: {error}", error=exc), 5000)
-            if previous.http_api_token and preferences.http_api_token != previous.http_api_token:
+            if (
+                previous.http_api_token
+                and preferences.http_api_token != previous.http_api_token
+                # 書き終えた後の錠の片付けでも OSError は来る そのときは新しい合言葉が
+                # もう書いてあるので、前へ戻すと保存した物と動いている物が食い違う
+                # 書いてある中身で決める（読めなければ書けていないとみなして前へ戻す）
+                and store.stored().http_api_token != preferences.http_api_token
+            ):
                 # 作り直した合言葉を保存できないまま受け口へ渡すと、今は新しい合言葉で呼べるのに
                 # 再起動で保存してある古い合言葉へ黙って戻る 漏れたから作り直した合言葉が、
                 # 次の起動で生き返る 保存できた物と動いている物をそろえ、作り直せなかったと見せる

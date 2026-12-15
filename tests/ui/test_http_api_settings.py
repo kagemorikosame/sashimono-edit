@@ -358,9 +358,47 @@ def test_a_renewed_token_that_cannot_be_saved_is_not_used(
             raise OSError("書けない")
 
         monkeypatch.setattr(PreferenceStore, "save", refuse)
+        # 書けなかったので、書いてあるのは前の合言葉のまま
+        monkeypatch.setattr(
+            PreferenceStore, "stored", lambda _self: Preferences(http_api_token="old-token")
+        )
         window._apply_preferences(Preferences(http_api_token="new-token"))
         assert window._preferences.http_api_token == "old-token"
         assert warned and "書けない" in warned[0]
+    finally:
+        window.close()
+        window.deleteLater()
+
+
+def test_a_renewed_token_that_was_written_is_kept(
+    qt_application: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """書き終えた後の錠の片付けで失敗しても、新しい合言葉はもう書いてある
+    前へ戻すと再起動で新しい合言葉に替わり、それまで画面と受け口が保存した物と食い違う
+    """
+    from PySide6.QtWidgets import QMessageBox
+
+    from sashimono.core.model import Project
+    from sashimono.ui.main_window import MainWindow
+
+    del qt_application
+    monkeypatch.setattr(PreferenceStore, "save", lambda _self, _prefs: None)
+    warned: list[str] = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda _p, _t, text, *_a: warned.append(text))
+    window = MainWindow(Project.create(), confirm_unsaved=False)
+    try:
+        window._apply_preferences(Preferences(http_api_token="old-token"))
+
+        def written_then_failed(_self: object, _prefs: Preferences) -> None:
+            raise OSError("錠を片付けられない")
+
+        monkeypatch.setattr(PreferenceStore, "save", written_then_failed)
+        monkeypatch.setattr(
+            PreferenceStore, "stored", lambda _self: Preferences(http_api_token="new-token")
+        )
+        window._apply_preferences(Preferences(http_api_token="new-token"))
+        assert window._preferences.http_api_token == "new-token"
+        assert not warned
     finally:
         window.close()
         window.deleteLater()
