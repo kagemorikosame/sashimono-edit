@@ -27,9 +27,9 @@ use pyo3::exceptions::{
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod unix;
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use unix as sys;
 #[cfg(windows)]
 mod windows;

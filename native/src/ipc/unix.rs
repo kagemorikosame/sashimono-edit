@@ -21,7 +21,7 @@
 //! ソケットは前に落ちたアプリの残りなので、ソケットなら消して作り直す（ソケットでない物は消さない）
 
 use std::ffi::c_int;
-#[cfg(target_vendor = "apple")]
+#[cfg(target_os = "macos")]
 use std::ffi::{CStr, OsStr};
 use std::fs;
 use std::io;
@@ -294,7 +294,7 @@ impl<'a> Watch<'a> {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(target_os = "linux")]
 fn new_queue() -> io::Result<OwnedFd> {
     // SAFETY: 引数は印だけ
     let raw = unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) };
@@ -305,7 +305,7 @@ fn new_queue() -> io::Result<OwnedFd> {
     Ok(unsafe { OwnedFd::from_raw_fd(raw) })
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(target_os = "linux")]
 fn register(queue: &OwnedFd, fds: &[RawFd]) -> io::Result<()> {
     for &fd in fds {
         let mut event = libc::epoll_event {
@@ -323,7 +323,7 @@ fn register(queue: &OwnedFd, fds: &[RawFd]) -> io::Result<()> {
 }
 
 /// 登録した物のうち読める（閉じた・誤りも含む）物の fd
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(target_os = "linux")]
 fn ready_fds(queue: &OwnedFd, count: usize, milliseconds: c_int) -> io::Result<Vec<RawFd>> {
     let mut events = vec![libc::epoll_event { events: 0, u64: 0 }; count];
     let room = c_int::try_from(events.len()).unwrap_or(c_int::MAX);
@@ -339,7 +339,7 @@ fn ready_fds(queue: &OwnedFd, count: usize, milliseconds: c_int) -> io::Result<V
         .collect())
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[cfg(target_os = "macos")]
 fn new_queue() -> io::Result<OwnedFd> {
     // SAFETY: 引数の無い呼び出し
     let raw = unsafe { libc::kqueue() };
@@ -355,7 +355,7 @@ fn new_queue() -> io::Result<OwnedFd> {
     Ok(queue)
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[cfg(target_os = "macos")]
 fn register(queue: &OwnedFd, fds: &[RawFd]) -> io::Result<()> {
     let changes: Vec<libc::kevent> = fds
         .iter()
@@ -387,7 +387,7 @@ fn register(queue: &OwnedFd, fds: &[RawFd]) -> io::Result<()> {
 }
 
 /// 登録した物のうち読める（閉じた・誤りも含む）物の fd
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[cfg(target_os = "macos")]
 fn ready_fds(queue: &OwnedFd, count: usize, milliseconds: c_int) -> io::Result<Vec<RawFd>> {
     // SAFETY: 受け皿を 0 で埋める kevent は数と印だけの構造
     let mut events: Vec<libc::kevent> = vec![unsafe { std::mem::zeroed() }; count];
@@ -449,7 +449,7 @@ fn check_private(path: &Path, follow: bool) -> Result<(), Failure> {
 }
 
 /// 今のユーザーだけが入れる、OS が用意した置き場 無ければ `None`
-#[cfg(target_vendor = "apple")]
+#[cfg(target_os = "macos")]
 fn system_folder() -> Option<PathBuf> {
     let mut buffer = vec![0_u8; 1024];
     // SAFETY: 受け皿の大きさを渡す 返り値は要る大きさ（NUL を含む） 0 は失敗
@@ -470,7 +470,7 @@ fn system_folder() -> Option<PathBuf> {
 }
 
 /// 今のユーザーだけが入れる、OS が用意した置き場 無ければ `None`
-#[cfg(not(target_vendor = "apple"))]
+#[cfg(target_os = "linux")]
 fn system_folder() -> Option<PathBuf> {
     let path = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
     if !path.is_absolute() {
@@ -485,7 +485,7 @@ fn system_folder() -> Option<PathBuf> {
 /// 外の AI が環境を絞って `--mcp` の子を起こすと、子には `XDG_RUNTIME_DIR` が無く、アプリは
 /// それを持つことがある 環境変数に頼らずにアプリの置き場を探せるよう、決まった場所も試す
 /// （PR #637 の CodeRabbit） 今のユーザーだけの物でなければ候補にしない
-#[cfg(not(target_vendor = "apple"))]
+#[cfg(target_os = "linux")]
 fn session_folder() -> Option<PathBuf> {
     let path = PathBuf::from(format!("/run/user/{}", euid()));
     check_private(&path, true).ok()?;
@@ -493,7 +493,7 @@ fn session_folder() -> Option<PathBuf> {
 }
 
 /// macOS の置き場は環境変数で変わらないので、ほかに探す所は無い
-#[cfg(target_vendor = "apple")]
+#[cfg(target_os = "macos")]
 fn session_folder() -> Option<PathBuf> {
     None
 }
@@ -592,7 +592,7 @@ fn lock_path(path: &Path) -> PathBuf {
 /// アプリが「別の Sashimono が受け付けている」と誤って断らないよう、少しだけ取り直す 覗くのは
 /// 錠を取って外すだけの間なので、1 ミリ秒ずつ数回で足りる
 fn take_lock(lock: &fs::File) -> io::Result<bool> {
-    const TRIES: u32 = if cfg!(target_vendor = "apple") { 20 } else { 1 };
+    const TRIES: u32 = if cfg!(target_os = "macos") { 20 } else { 1 };
     for attempt in 1..=TRIES {
         // SAFETY: 開いたファイルに錠を掛ける（待たない）
         if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
@@ -614,7 +614,7 @@ fn take_lock(lock: &fs::File) -> io::Result<bool> {
 /// macOS は待ちの列が満ちたときも、誰も受けていない残りのソケットと同じ `ECONNREFUSED` を返す
 /// 見分けないと、繋ぎが重なっただけで外の AI に「アプリが起動していない」と答える（#611 の
 /// macOS の試験の揺れ） 錠は受けているアプリだけが持つので、取れなければ動いている
-#[cfg(target_vendor = "apple")]
+#[cfg(target_os = "macos")]
 fn listener_alive(path: &Path) -> bool {
     let Ok(file) = fs::OpenOptions::new()
         .read(true)
@@ -631,13 +631,13 @@ fn listener_alive(path: &Path) -> bool {
 }
 
 /// Linux は待ちの列が満ちると `EAGAIN` を返すので、`ECONNREFUSED` は誰も受けていない印
-#[cfg(not(target_vendor = "apple"))]
+#[cfg(target_os = "linux")]
 fn listener_alive(_path: &Path) -> bool {
     false
 }
 
 /// 相手のユーザー（uid）
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(target_os = "linux")]
 fn peer_user(fd: RawFd) -> Option<u32> {
     let mut credentials = libc::ucred {
         pid: 0,
@@ -659,7 +659,7 @@ fn peer_user(fd: RawFd) -> Option<u32> {
 }
 
 /// 相手のユーザー（uid）
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[cfg(target_os = "macos")]
 fn peer_user(fd: RawFd) -> Option<u32> {
     let mut uid: libc::uid_t = 0;
     let mut gid: libc::gid_t = 0;
@@ -669,7 +669,7 @@ fn peer_user(fd: RawFd) -> Option<u32> {
 }
 
 /// 書き込みで相手が閉じていたときに、プロセスを落とす知らせ（SIGPIPE）を出させない
-#[cfg(target_vendor = "apple")]
+#[cfg(target_os = "macos")]
 fn quiet_pipe(fd: RawFd) -> io::Result<()> {
     let on: c_int = 1;
     let length = libc::socklen_t::try_from(size_of::<c_int>()).unwrap_or(4);
@@ -689,15 +689,15 @@ fn quiet_pipe(fd: RawFd) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(not(target_vendor = "apple"))]
+#[cfg(target_os = "linux")]
 fn quiet_pipe(_fd: RawFd) -> io::Result<()> {
     // Linux は書くたびに MSG_NOSIGNAL を付ける
     Ok(())
 }
 
-#[cfg(target_vendor = "apple")]
+#[cfg(target_os = "macos")]
 const SEND_FLAGS: c_int = 0;
-#[cfg(not(target_vendor = "apple"))]
+#[cfg(target_os = "linux")]
 const SEND_FLAGS: c_int = libc::MSG_NOSIGNAL;
 
 /// アプリの受け口

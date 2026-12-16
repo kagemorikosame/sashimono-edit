@@ -34,7 +34,6 @@ from __future__ import annotations
 
 import contextlib
 import json
-import os
 import struct
 import sys
 import threading
@@ -139,9 +138,15 @@ def connection_closed() -> threading.Event | None:
     return _CONNECTION.get()
 
 
+#: 通り道を使える OS（``sys.platform``） 実装と試験で支える 3 つだけ ほかの Unix（FreeBSD
+#: など）は守り（置き場の権限・相手のユーザーの確かめ・横取りの錠）を試していないので開けない
+#: （PR #637 の Copilot） Rust の側も同じ 3 つでだけ通り道を組む
+SUPPORTED_PLATFORMS = ("win32", "linux", "darwin")
+
+
 def supported() -> bool:
-    """この OS で通り道を使えるか Windows と Unix（Linux・macOS）"""
-    return sys.platform == "win32" or os.name == "posix"
+    """この OS で通り道を使えるか Windows・Linux・macOS だけ"""
+    return sys.platform in SUPPORTED_PLATFORMS
 
 
 def reply_ok(result: object) -> dict[str, Any]:

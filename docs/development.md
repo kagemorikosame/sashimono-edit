@@ -733,6 +733,8 @@ Linux と macOS は Unix ドメインソケット #611）で起動中のアプ�
   `claude_agent_sdk` と `mcp` の包みにも頼らない どちらも配る zip に入っていない
 - 1 通の上限は `external/limits.py` の `MAX_MESSAGE_BYTES`（アプリの中の MCP の `server.MAX_MESSAGE_BYTES`
   と同じ物） 標準入出力の 1 行もパイプの 1 通もこれで断る 上限を越えた行は行の終わりまで読み捨てる
+- 通り道を使えるのは Windows・Linux・macOS だけ（`pipe.supported()` と Rust の `#[cfg]` の両方で絞る） ほかの Unix（FreeBSD など）は
+  守りを試していないので、受け口も繋ぎも「この OS では使えません」で断る
 - 通り道は Rust の拡張（#611）に 1 つにまとめ、OS ごとの違いは Rust の `#[cfg]` で書き分ける Python の側に
   OS の分かれ道は無い 守りは 3 つの OS で同じにそろえる（壊れると、別のユーザーやプログラムに作品を読まれる・書かれる）
 

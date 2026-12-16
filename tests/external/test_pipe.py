@@ -1635,3 +1635,26 @@ def test_a_busy_place_does_not_stop_the_search(monkeypatch: pytest.MonkeyPatch) 
     assert tried == ["busy", "app"]
     with pytest.raises(pipe.PipeError, match="別の問いに答えています"):
         pipe._open_first(["busy", "missing"], 1.0)
+
+
+@pytest.mark.parametrize("platform", ["freebsd14", "openbsd7", "sunos5", "cygwin"])
+def test_untried_systems_are_refused(monkeypatch: pytest.MonkeyPatch, platform: str) -> None:
+    """守り（置き場の権限・相手のユーザーの確かめ・横取りの錠）を試していない OS で受け口を
+    開くと、試していない守りのまま作品を外へ出す 支える 3 つのほかは、受け口も繋ぎも断る
+    （PR #637 の Copilot）
+    """
+    monkeypatch.setattr(sys, "platform", platform)
+    assert not pipe.supported()
+    with pytest.raises(pipe.PipeError, match="この OS では使えません"):
+        PipeServer(Recorder(), name="unused")
+    with pytest.raises(NotRunningError, match="この OS では使えません"):
+        request({"method": "hello"}, name="unused")
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux", "darwin"])
+def test_the_supported_systems_are_the_three(
+    monkeypatch: pytest.MonkeyPatch, platform: str
+) -> None:
+    """支える OS は Windows・Linux・macOS の 3 つ"""
+    monkeypatch.setattr(sys, "platform", platform)
+    assert pipe.supported()
