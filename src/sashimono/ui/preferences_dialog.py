@@ -43,6 +43,7 @@ from sashimono.ai.outbound import ASKED, DESTINATION, Outbound, SendChoice
 from sashimono.ai.remote_clients import time_text
 from sashimono.ai.send_log import KEEP_DAYS, SendLog
 from sashimono.asr.backend import MODELS as ASR_MODELS
+from sashimono.compat.aviutl import native
 from sashimono.core.direction_recipes import GENRES, STRENGTHS
 from sashimono.core.emphasis import (
     EMPHASIS_EASING_NAMES,
@@ -2032,6 +2033,30 @@ class PreferencesDialog(QDialog):
         # DLL を読まない設定では汎用プラグインも読まないので、選んでも効かない
         self._native_modules.toggled.connect(self._all_plugins.setEnabled)
         self._all_plugins.setEnabled(preferences.native_modules)
+        self._mark_windows_only_aviutl()
+
+    def _mark_windows_only_aviutl(self) -> None:
+        """ほかの OS では AviUtl2 の DLL の 2 項目を「Windows だけ」と出して止める（#612）
+
+        DLL は Windows 用で、ほかの OS では入れても読まない 選べるまま残すと、入れたのに
+        テレビ字幕や合成フォントが動かない理由が画面から分からない 値は変えずに残す
+        同じ設定のファイルを Windows で開いたときに、本人の選んだ値へ戻らなくなるため
+        """
+        if native.supported():
+            return
+        reason = tr(
+            "Windows だけの機能 AviUtl2 の DLL とプラグインは Windows 用なので、この OS では"
+            "読まない 読もうとしたスクリプトは互換性レポートに残る"
+        )
+        self._native_modules.setText(
+            tr("AviUtl2 のスクリプトモジュール（DLL）を読み込む（Windows だけ）")
+        )
+        self._all_plugins.setText(tr("AviUtl2 の汎用プラグインを全部読んで探す（Windows だけ）"))
+        for box in (self._native_modules, self._all_plugins):
+            box.setEnabled(False)
+            box.setToolTip(reason)
+        # 上でつないだ切り替えが、後から汎用プラグインの項目を選べる状態へ戻さないよう外す
+        self._native_modules.toggled.disconnect(self._all_plugins.setEnabled)
 
     def _update_effort_enabled(self, _index: int = -1) -> None:
         choice = find_model(str(self._ai_model.currentData()))

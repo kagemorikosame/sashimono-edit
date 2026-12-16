@@ -771,6 +771,42 @@ class TestTheAllPluginsSetting:
         chosen = Preferences(all_aviutl_plugins=True)
         assert PreferencesDialog(chosen).preferences() == chosen
 
+    def test_other_systems_show_it_as_windows_only(
+        self, qt_application: QApplication, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """ほかの OS では DLL の 2 項目を「Windows だけ」と出して止める（#612）
+
+        選べるまま残すと、入れたのにテレビ字幕や合成フォントが動かない理由が画面から分からない
+        値は変えない 同じ設定を Windows で開いたときに本人の値へ戻らなくなる
+        """
+        from sashimono.compat.aviutl import native
+
+        del qt_application
+        monkeypatch.setattr(native, "supported", lambda: False)
+        chosen = Preferences(native_modules=True, all_aviutl_plugins=True)
+        dialog = PreferencesDialog(chosen)
+        for box in (dialog._native_modules, dialog._all_plugins):
+            assert not box.isEnabled()
+            assert "Windows だけ" in box.text()
+            assert "Windows だけの機能" in box.toolTip()
+        # DLL の項目を切り替えても、汎用プラグインの項目が選べる状態へ戻らない
+        dialog._native_modules.setChecked(False)
+        dialog._native_modules.setChecked(True)
+        assert not dialog._all_plugins.isEnabled()
+        assert dialog.preferences().all_aviutl_plugins is True
+
+    def test_windows_keeps_them_selectable(
+        self, qt_application: QApplication, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、Windows でも DLL の項目を選べなくなり、テレビ字幕や合成フォントが動かない
+        from sashimono.compat.aviutl import native
+
+        del qt_application
+        monkeypatch.setattr(native, "supported", lambda: True)
+        dialog = PreferencesDialog(Preferences(native_modules=True))
+        assert dialog._native_modules.isEnabled() and dialog._all_plugins.isEnabled()
+        assert "Windows だけ" not in dialog._native_modules.text()
+
     def test_the_window_passes_it_on(self, qt_application: QApplication) -> None:
         """入れたら探す側も全部を読む 設定だけ変わって探す側が変わらないと意味が無い"""
         plugin = MainWindow.__init__.__globals__["plugin"]

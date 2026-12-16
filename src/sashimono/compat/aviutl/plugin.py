@@ -33,7 +33,8 @@ Copyright (c) 2025 Kenkun）に従う
 - 読むのは利用者の AviUtl2 の ``Plugin`` フォルダの中だけ（直下と 1 段下
   :func:`plugin_files`）
 - 設定（:func:`native.set_enabled`）で切れる
-- 読めない・登録が無い・Windows でない場合は落とさずに記録へ残す
+- 読めない・登録が無い・Windows でない場合は落とさずに記録へ残す ほかの OS では読みに行かず、
+  読むはずだったプラグインを「Windows だけの機能」として残す（:func:`_note_windows_only` #612）
 
 **既定では、求められた名前を出すと分かっているプラグインだけを読む**
 （:data:`KNOWN_PROVIDERS`） 何を登録するかは読んでみるまで分からないので、
@@ -62,7 +63,9 @@ import weakref
 from pathlib import Path
 from typing import Any
 
+from sashimono.compat.aviutl import native
 from sashimono.compat.aviutl.native import (
+    WINDOWS_ONLY,
     NativeModule,
     NativeModuleError,
     enabled,
@@ -241,6 +244,9 @@ def default_plugin_roots() -> tuple[Path, ...]:
     スクリプトと違って、こちらのアプリの中に置き場は作らない 汎用プラグインは
     AviUtl2 本体の器を前提に書かれていて、Sashimono が全部を用意できるわけでは
     ないため 「AviUtl2 にあるから使える」だけにとどめる
+
+    ほかの OS には ``PROGRAMDATA`` が無く、空を返す AviUtl2 は Windows でしか動かないので、
+    探す置き場も無い 読めないことは :func:`script_module` が記録へ残す
     """
     program_data = os.environ.get("PROGRAMDATA")
     if not program_data:
@@ -347,7 +353,7 @@ def may_provide(name: str) -> bool:
     しれないと記録へ書くかどうかに使う 全部を読む設定のときと、置き場に
     プラグインが 1 つも無いときは、読めば見つかる見込みが無いので偽
     """
-    if _scan_all or not enabled() or sys.platform != "win32":
+    if _scan_all or not enabled() or not native.supported():
         return False
     wanted = KNOWN_PROVIDERS.get(str(name), ())
     return any(
@@ -371,7 +377,10 @@ def script_module(name: str, *, report: CompatibilityReport | None = None) -> Na
     key = str(name)
     target = report if report is not None else global_report
     with _lock:
-        wanted: str | None = None if _scan_all else key
+        # 読めない OS では全部を読む設定でも名前ごとに探す 全部（None）で 1 度探して終えると、
+        # 置き場の無い OS では何も挙がらず、求められた名前を出すと分かっているプラグインまで
+        # 「Windows だけの機能」と残らない
+        wanted: str | None = None if _scan_all and native.supported() else key
         if None not in _searched and wanted not in _searched:
             collector = CompatibilityReport()
             for found_name, module in _scan(default_plugin_roots(), collector, wanted).items():
@@ -452,9 +461,12 @@ def _scan(
     ファイル名で選ぶのは初期化より前に決めるため 初期化してから名前を見ても、
     その時点で相手の DLL はもう走っている
     """
-    if not enabled() or sys.platform != "win32":
+    if not enabled():
         return {}
     providers = None if wanted is None else KNOWN_PROVIDERS.get(wanted, ())
+    if not native.supported():
+        _note_windows_only(roots, report, providers)
+        return {}
     found: dict[str, NativeModule] = {}
     count = 0
     for root in roots:
@@ -489,6 +501,30 @@ def _scan(
     return found
 
 
+def _note_windows_only(
+    roots: tuple[Path, ...],
+    report: CompatibilityReport,
+    providers: tuple[str, ...] | None,
+) -> None:
+    """ほかの OS で、読むはずだったプラグインを「Windows だけの機能」として記録へ残す
+
+    黙って空を返すと、合成フォントのオブジェクトが真っ黒のまま出るだけで、なぜ動かないのかに
+    辿り着けない 置き場にあるプラグインのほか、置き場が無くても（ほかの OS の既定）
+    求められた名前を出すと分かっている物（:data:`KNOWN_PROVIDERS`）を挙げる 表に無い名前は
+    挙げない ``obj.module`` はファイルの ``.mod2`` も引くので、プラグインの物とは限らない
+    """
+    names = [
+        path.name
+        for root in roots
+        for path in plugin_files(root)
+        if providers is None or path.name.lower() in providers
+    ]
+    if not names and providers:
+        names = list(providers)
+    for name in names[:MAX_PLUGINS]:
+        report.note_missing(f"汎用プラグイン {name} は {WINDOWS_ONLY}")
+
+
 def _load(path: Path) -> dict[str, NativeModule]:
     """プラグインを 1 つ読み、登録されたモジュールを名前で返す"""
     resolved = path.resolve()
@@ -498,9 +534,14 @@ def _load(path: Path) -> dict[str, NativeModule]:
             return dict(cached)
         if not is_native_x64(resolved):
             raise NativeModuleError(f"{path.name} は 64bit の Windows の DLL ではない")
+        if not native.supported():
+            # 呼ぶ側（_scan）はほかの OS では読みに来ないが、直に呼ばれても WinDLL の無い所で
+            # AttributeError にせず、理由の分かる失敗にする
+            raise NativeModuleError(f"{path.name} は {WINDOWS_ONLY}")
         if sys.platform != "win32":
-            # Windows の DLL なので原理的にほかの OS では読めない（#612）
-            raise NativeModuleError(f"{path.name} は Windows の DLL で、この OS では読めない")
+            # native.supported() と同じ判定だが mypy は関数の戻り値では型を絞らず、
+            # ほかの OS の型の検査で WinDLL が無いと落ちる ここで sys.platform を直に見せる
+            raise NativeModuleError(f"{path.name} は {WINDOWS_ONLY}")
         try:
             library = ctypes.WinDLL(str(resolved))
         except OSError as exc:

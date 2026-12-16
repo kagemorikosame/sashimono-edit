@@ -235,7 +235,13 @@ def installed_aviutl2(environ: Mapping[str, str] | None = None) -> Path | None:
 
 
 def _associated_exe() -> Path | None:
-    """``.aup2`` を開く命令から exe を取り出す 関連付けが無ければ ``None``"""
+    """``.aup2`` を開く命令から exe を取り出す 関連付けが無ければ ``None``
+
+    Windows だけ（#612 で Windows だけのままにすると決めた） AviUtl2 は Windows でしか動かず、
+    ほかの OS には入っている本体も関連付けも無く、レジストリの代わりを OS ごとに探しても
+    見つかる物が無い ほかの OS では ``AVIUTL2_EXE`` を見るだけにする 本体の場所が分からなくても
+    ``.aup2`` は読める（解けない場所の変数は :func:`resolve_variables` が残して数える）
+    """
     if sys.platform != "win32":
         return None
     import winreg

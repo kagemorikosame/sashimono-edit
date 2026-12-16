@@ -1438,6 +1438,148 @@ class TestWithoutAConsole:
         assert shown and "DLL が無い" in shown[0][0]
 
 
+class TestTheWindowOnEachSystem:
+    """自己診断の窓をどの OS でも出す（#612）
+
+    前は Windows でだけ窓を出し、ほかの OS では黙って何もしなかった 標準出力の無い起動では、
+    自己診断の落ちに気づく手段が終了コードしか残らない
+    """
+
+    @staticmethod
+    def _which(*present: str) -> Any:
+        return lambda name: f"/usr/bin/{name}" if name in present else None
+
+    def test_macos_uses_its_own_dialog_and_passes_the_text_as_an_argument(self) -> None:
+        # 結果を AppleScript の文へ埋めると、引用符を含む例外の文で文が壊れて窓が出ない
+        from sashimono.selfcheck import _dialog_command
+
+        text = '[NG] Rust の部品: "壊れた" \\ 置き場'
+        command = _dialog_command(
+            text, "題", warning=True, platform="darwin", which=self._which("osascript")
+        )
+        assert command is not None
+        assert command[0] == "/usr/bin/osascript"
+        assert command[-2:] == [text, "題"]
+        assert all(text not in part for part in command[:-2])
+        assert any("icon caution" in part for part in command)
+
+    def test_linux_prefers_zenity_then_kdialog(self) -> None:
+        # 壊れると、道具の入った Linux でも窓が出ず、結果の文の < や & が飾りとして読まれる
+        from sashimono.selfcheck import _dialog_command
+
+        zenity = _dialog_command(
+            "<b>", "題", warning=False, platform="linux", which=self._which("zenity", "kdialog")
+        )
+        assert zenity is not None and zenity[:3] == ["/usr/bin/zenity", "--info", "--no-markup"]
+        kdialog = _dialog_command(
+            "結果", "題", warning=True, platform="linux", which=self._which("kdialog")
+        )
+        assert kdialog == ["/usr/bin/kdialog", "--title", "題", "--sorry", "結果"]
+        assert (
+            _dialog_command("x", "題", warning=True, platform="linux", which=self._which()) is None
+        )
+
+    def test_without_a_tool_qt_shows_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """道具の無い Linux では Qt の窓へ落とす 黙って何もしないと落ちに気づけない"""
+        from sashimono import selfcheck
+
+        shown: list[str] = []
+        monkeypatch.setenv("DISPLAY", ":0")
+
+        def qt(text: str, title: str, *, warning: bool) -> bool:
+            shown.append(text)
+            return True
+
+        monkeypatch.setattr(selfcheck, "_qt_message", qt)
+        assert selfcheck._native_message(
+            "結果", "題", warning=True, platform="linux", which=self._which()
+        )
+        assert shown == ["結果"]
+
+    def test_a_tool_that_could_not_open_falls_back_to_qt(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、道具が画面に繋げなかったときに窓が出ないまま終わる
+        from sashimono import selfcheck
+
+        shown: list[str] = []
+        monkeypatch.setenv("DISPLAY", ":0")
+        monkeypatch.setattr(selfcheck, "_run_dialog", lambda command: False)
+
+        def qt(text: str, title: str, *, warning: bool) -> bool:
+            shown.append(text)
+            return True
+
+        monkeypatch.setattr(selfcheck, "_qt_message", qt)
+        assert selfcheck._native_message(
+            "結果", "題", warning=True, platform="linux", which=self._which("zenity")
+        )
+        assert shown == ["結果"]
+
+    @pytest.mark.parametrize(
+        ("tool", "code", "shown"),
+        [
+            ("zenity", 0, True),
+            ("zenity", 5, True),
+            ("zenity", 1, False),
+            ("kdialog", 1, True),
+            ("kdialog", -6, False),
+            ("osascript", 0, True),
+            ("osascript", 1, False),
+        ],
+    )
+    def test_closing_is_told_apart_from_failing_to_open(
+        self, monkeypatch: pytest.MonkeyPatch, tool: str, code: int, shown: bool
+    ) -> None:
+        # 壊れると、zenity が画面に繋げず 1 で終わったのを「閉じた」と読み、Qt の窓へ落ちない
+        import subprocess
+
+        from sashimono import selfcheck
+
+        seen: dict[str, Any] = {}
+
+        def run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+            seen.update(kwargs)
+            return subprocess.CompletedProcess(command, code)
+
+        monkeypatch.setattr(subprocess, "run", run)
+        assert selfcheck._run_dialog([f"/usr/bin/{tool}", "x"]) is shown
+        if tool == "zenity":
+            assert seen["env"]["ZENITY_CANCEL"] == seen["env"]["ZENITY_ESC"] == "5"
+
+    def test_no_screen_means_no_window(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # 画面の無い Linux で Qt のアプリケーションを作ると、Qt がプロセスごと止める
+        from sashimono import selfcheck
+
+        monkeypatch.delenv("DISPLAY", raising=False)
+        monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+        monkeypatch.setattr(selfcheck, "_qt_message", lambda *a, **k: pytest.fail("Qt を呼んだ"))
+        assert not selfcheck._native_message(
+            "結果", "題", warning=True, platform="linux", which=self._which("zenity")
+        )
+
+    def test_qt_is_not_started_just_to_show_the_window(self) -> None:
+        """アプリケーションが無いときに Qt の窓を出さない 土台の部品が無いと強制終了になる"""
+        code = (
+            "import sashimono.selfcheck as check\n"
+            "print(check._qt_message('結果', '題', warning=True))\n"
+            "from PySide6.QtWidgets import QApplication\n"
+            "print(QApplication.instance() is None)\n"
+        )
+        environment = {**os.environ, "PYTHONPATH": str(ROOT / "src"), "PYTHONUTF8": "1"}
+        completed = subprocess.run(
+            [sys.executable, "-c", code],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            cwd=ROOT,
+            env=environment,
+            timeout=120,
+            check=False,
+        )
+        assert completed.stdout.split() == ["False", "True"], completed.stderr
+
+
 class TestOnlyCheckedZipsRemain:
     """dist に zip がある＝確かめ済み
 
@@ -1700,6 +1842,35 @@ class TestTheEntryDoesNotNeedQt:
         assert completed.returncode == 1, completed.stderr
         assert shown.exists(), "結果の窓が出ていない"
         assert "[NG] Qt" in shown.read_text(encoding="utf-8")
+
+    def test_the_self_check_reports_a_missing_rust_extension(self, tmp_path: Path) -> None:
+        """Rust の部品（#607）が読めなくても、結果を窓へ渡して 1 を返す（#612）
+
+        窓を Rust の側で出す作りにすると、拡張を積み忘れたときにまさに窓が出ない
+        """
+        shown = tmp_path / "shown.txt"
+        # 全項目を走らせると GL と書き出しまで待つ Rust の部品の項目だけを本物のまま通す
+        code = (
+            "import sys\n"
+            "sys.modules['sashimono.native._ext'] = None  # 拡張を積み忘れた配布版の代わり\n"
+            "import sashimono.selfcheck as check\n"
+            "def show(text, title, *, warning):\n"
+            "    open(sys.argv[1], 'w', encoding='utf-8').write(text)\n"
+            "check._native_message = show\n"
+            "def only_native():\n"
+            "    try:\n"
+            "        return [check.CheckResult(check.NATIVE_CHECK_NAME, True, check._native())]\n"
+            "    except Exception as exc:\n"
+            "        return [check.CheckResult(check.NATIVE_CHECK_NAME, False, repr(exc))]\n"
+            "check.run_self_check = only_native\n"
+            "sys.stdout = None  # パイプ無しで起動した窓だけの exe の代わり\n"
+            "raise SystemExit(check.main())\n"
+        )
+        completed = self._run(code, str(shown))
+        assert completed.returncode == 1, completed.stderr
+        assert shown.exists(), "結果の窓が出ていない"
+        text = shown.read_text(encoding="utf-8")
+        assert "[NG] Rust の部品" in text and "ExtensionMissingError" in text
 
 
 def test_the_bundled_pictures_are_collected(builder: ModuleType) -> None:
