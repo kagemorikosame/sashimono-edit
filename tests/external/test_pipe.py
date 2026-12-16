@@ -1451,6 +1451,28 @@ def test_an_event_raised_again_after_lowering_wakes_the_waiter() -> None:
         waker.join()
 
 
+@contextlib.contextmanager
+def _stop_once_started(started: IpcEvent, stop: IpcEvent) -> Iterator[list[bool]]:
+    """見張りの読みが started を立てた後に stop を立てる 時間で立てると、読みを始める前に
+    stop が立つことがあり、止めた後は started を立てない守りで正しい作りでも落ちる
+    （PR #637 の CodeRabbit） 中で読みが started を立てたかを渡された並びに入れる
+    """
+
+    def wake() -> None:
+        if started.wait(GUARD_SECONDS):
+            stop.set()
+
+    waker = threading.Thread(target=wake, daemon=True)
+    waker.start()
+    seen: list[bool] = []
+    try:
+        yield seen
+    finally:
+        # 立てずに戻ったときも待つスレッドを放す 結果は呼ぶ側が seen で見る
+        started.set()
+        waker.join()
+
+
 def test_the_started_signal_is_raised_once_the_read_is_waiting(
     served: tuple[PipeServer, Recorder],
 ) -> None:
@@ -1464,13 +1486,10 @@ def test_the_started_signal_is_raised_once_the_read_is_waiting(
     try:
         started = ipc.event()
         stop = ipc.event()
-        waker = threading.Timer(0.05, stop.set)
-        waker.start()
-        try:
+        with _stop_once_started(started, stop) as seen:
             assert connection.read(1, GUARD_SECONDS, [stop], started) is None
-        finally:
-            waker.join()
-        assert started.is_set()
+            seen.append(started.is_set())
+        assert seen == [True]
     finally:
         connection.close()
 
@@ -1566,13 +1585,10 @@ def test_a_read_with_a_signal_given_twice_still_watches(
     try:
         started = ipc.event()
         stop = ipc.event()
-        waker = threading.Timer(0.05, stop.set)
-        waker.start()
-        try:
+        with _stop_once_started(started, stop) as seen:
             assert connection.read(1, GUARD_SECONDS, [stop, stop], started) is None
-        finally:
-            waker.join()
-        assert started.is_set()
+            seen.append(started.is_set())
+        assert seen == [True]
     finally:
         connection.close()
 
