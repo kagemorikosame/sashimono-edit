@@ -91,11 +91,12 @@ class TestScratchIsAlwaysNew:
         assert original.read_bytes() == b"original"
 
 
-#: 残した前のファイルを片付けで消すのは、開いている人を確かめられる OS だけ（_delete_if_unheld
-#: Windows は共有を許さない開き方 Linux は書き込みのリース #610） macOS は確かめる手段が無く
-#: 消さないので、本数を数える試験は走らせない
+#: 残した前のファイルを片付けで消すのは、消すまで開いている人を締め出せる Windows だけ
+#: （_delete_if_unheld 共有を許さない開き方 #610） Linux の書き込みのリースは待つ間に期限で
+#: 外れうるので頼らず、macOS と同じく消さない（PR #638 の CodeRabbit の指摘） 本数を数える
+#: 試験はほかの OS では走らせない
 _HOLDERS_UNSEEN = pytest.mark.skipif(
-    sys.platform == "darwin", reason="macOS は開いている人を確かめられないので片付けない"
+    sys.platform != "win32", reason="開いている人を締め出せるのは Windows だけなので片付けない"
 )
 
 
@@ -385,7 +386,7 @@ class TestTidyingKeepsWhatOthersHold:
         write_atomic(target, "3", expect=replace(expect_now(target), keep=1))
         assert not oldest.exists()
 
-    @pytest.mark.skipif(sys.platform != "darwin", reason="確かめられないのは macOS")
+    @pytest.mark.skipif(sys.platform == "win32", reason="締め出せないのは Windows のほか")
     def test_where_holders_cannot_be_seen_nothing_is_deleted(self, tmp_path: Path) -> None:
         # 壊れると、開いている人を確かめられない OS で、書き込み中かもしれない物を消す
         kept = tmp_path / "完成.before-20261015-101500-123456-000.mp4"
@@ -397,25 +398,8 @@ class TestTidyingKeepsWhatOthersHold:
         # 壊れると（確かめられる OS で消せないと）、AI が置き換えるたびに前のファイルが溜まる
         kept = tmp_path / "完成.before-20261015-101500-123456-000.mp4"
         kept.write_bytes(b"before")
-        assert atomic._delete_if_unheld(kept) is (sys.platform != "darwin")
-        assert kept.exists() is (sys.platform == "darwin")
-
-    @pytest.mark.skipif(sys.platform != "linux", reason="リースの知らせの信号は Linux の話")
-    def test_a_lease_is_not_taken_when_its_signal_has_a_handler(self, tmp_path: Path) -> None:
-        # 壊れると、知らせの信号（SIGURG）を受ける口を持つプロセスで、片付けの最中に誰かが
-        # 開いたとき、その口が思わぬ時に呼ばれる 確かめられないので消さない
-        import signal
-
-        # 名前で引く mypy は Windows として読み、Windows に無い signal.SIGURG を断る
-        urgent = signal.Signals["SIGURG"]
-        kept = tmp_path / "完成.before-20261015-101500-123456-000.mp4"
-        kept.write_bytes(b"before")
-        previous = signal.signal(urgent, lambda _number, _frame: None)
-        try:
-            assert atomic._delete_if_unheld(kept) is False
-        finally:
-            signal.signal(urgent, previous)
-        assert kept.exists()
+        assert atomic._delete_if_unheld(kept) is (sys.platform == "win32")
+        assert kept.exists() is (sys.platform != "win32")
 
 
 class TestSubtitleFiles:
@@ -579,6 +563,45 @@ class TestPinnedFolder:
         assert written.st_mtime_ns == source.stat().st_mtime_ns
         assert target.stat().st_mtime_ns == source.stat().st_mtime_ns
         assert target.read_bytes() == b"old"
+
+    def test_a_plain_write_into_a_moved_folder_is_not_called_done(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、画面の保存の途中でフォルダを移されたとき（Linux と macOS は書いた物が移した
+        # 先に入る）、指した場所に新しい中身が無いのに保存できたと返す（PR #638 の CodeRabbit）
+        target = tmp_path / "作品.sme"
+        monkeypatch.setattr(native, "safe_io_folder_is", lambda handle, path: False)
+        with pytest.raises(FolderSwappedError, match="移した先に残っています"):
+            write_atomic(target, "新しい中身")
+
+    def test_a_spelling_with_dotdot_does_not_borrow_another_folders_handle(
+        self, tmp_path: Path
+    ) -> None:
+        # 壊れると、`..` を文字の上で畳んだ鍵で、リンクの下の `..`（リンクの先の親）を押さえた
+        # 別のフォルダと取り違え、呼び出しの入れ子で書く先が変わる（PR #638 の CodeRabbit）
+        out = tmp_path / "out"
+        out.mkdir()
+        (tmp_path / "sub").mkdir()
+        with pin_folder(out.resolve()) as pinned:
+            spelled = Path(str(tmp_path.resolve() / "sub" / ".." / "out"))
+            with folder_of(spelled) as found:
+                assert found is not pinned
+            with folder_of(Path(str(pinned.path))) as same:
+                assert same is pinned
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="Windows では差し替えそのものを断る")
+    def test_set_aside_files_are_listed_from_the_pinned_folder(self, tmp_path: Path) -> None:
+        # 壊れると、押さえたフォルダに退けた作品が残るのに、差し替えた先の空のフォルダを並べて
+        # 「候補なし」と読み、空の名前へ新しく書く（PR #638 の CodeRabbit の指摘）
+        folder = tmp_path / "作品"
+        folder.mkdir()
+        aside = folder / f"作品.sme.0a1b2c3d{atomic.ASIDE_SUFFIX}"
+        aside.write_text("前の作品", encoding="utf-8")
+        with pin_folder(folder.resolve()) as pinned:
+            folder.rename(tmp_path / "移した")
+            folder.mkdir()
+            found = atomic.find_aside(pinned.path / "作品.sme")
+        assert found is not None and found.name == aside.name
 
     def test_names_outside_the_pinned_folder_are_refused(self, tmp_path: Path) -> None:
         # 壊れると、区切りを含む名前（../外）で、押さえたフォルダの外の物を作る・消す

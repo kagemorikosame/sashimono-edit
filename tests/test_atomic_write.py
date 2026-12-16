@@ -272,17 +272,30 @@ class TestAFailedWriteLeavesTheOldFile:
 
 class TestLeftoversAreTidied:
     def test_an_old_scratch_of_a_crashed_writer_goes_on_the_next_write(
-        self, tmp_path: Path
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # 壊れると、名前が書き手ごとに違うので、落ちた分の書きかけが保存のたびに積もる
+        # 触った時刻（属性を変えた・作った時刻）は戻せないので、時計の側を進める
         target = tmp_path / "preferences.json"
         crashed = tmp_path / "preferences.json.0a1b2c3d.writing"
         legacy = tmp_path / "preferences.json.writing"
         for leftover in (crashed, legacy):
             leftover.write_text("{", encoding="utf-8")
             _aged(leftover, atomic.STALE_WRITING_SECONDS + 60)
+        later = time.time() + atomic.STALE_WRITING_SECONDS + 60
+        monkeypatch.setattr(atomic, "_wall_clock", lambda: later)
         write_atomic(target, "{}")
         assert sorted(path.name for path in tmp_path.iterdir()) == [target.name]
+
+    def test_a_new_scratch_with_copied_old_times_is_left_alone(self, tmp_path: Path) -> None:
+        # 壊れると、時刻を元に合わせる写し（keep_stat）の書きかけを、作ったばかりなのに古い
+        # 物と読んで消し、その写しが名前を付けられずに落ちる（PR #638 の CodeRabbit の指摘）
+        target = tmp_path / "本編.sme.pre-upgrade"
+        writing = tmp_path / "本編.sme.pre-upgrade.0a1b2c3d.writing"
+        writing.write_text("{", encoding="utf-8")
+        _aged(writing, atomic.STALE_WRITING_SECONDS + 60)
+        write_atomic(target, "{}")
+        assert writing.is_file()
 
     def test_a_fresh_scratch_of_another_writer_is_left_alone(self, tmp_path: Path) -> None:
         # 壊れると、別の窓が今まさに書いている仮のファイルを消し、その窓の保存が落ちる

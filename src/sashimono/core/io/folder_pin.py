@@ -62,6 +62,9 @@ class NameStatus(NamedTuple):
     regular: bool
     #: シンボリックリンクか
     link: bool
+    #: 写した更新時刻に左右されない新しさ（Linux と macOS は属性を変えた時刻 Windows は作った時刻）
+    #: 片付けが、時刻を写した書きかけを古い物と取り違えないために見る
+    touched_ns: int
 
 
 class Folder:
@@ -104,11 +107,41 @@ class Folder:
         """``name`` を消す 無ければ ``FileNotFoundError``"""
         native.safe_io_unlink(self._handle, str(self.path), name)
 
+    def names(self) -> list[str]:
+        """中の名前を、開いたフォルダから並べる 並べられなければ ``OSError``
+
+        名前で並べると、差し替えられたときに差し替えた先の名前を拾う 身元を開いたフォルダで
+        見ても、並べた候補と食い違い、ある物を無いと読む
+        """
+        return native.safe_io_list(self._handle, str(self.path))
+
+    def open_read(self, name: str) -> BinaryIO:
+        """``name`` を読むために開く リンクは辿らない 無ければ ``FileNotFoundError``"""
+        number = native.safe_io_open_read(self._handle, str(self.path), name)
+        return os.fdopen(number, "rb")
+
+    def verify(self) -> None:
+        """開いた場所に今あるのが、開いたフォルダのままかを照らす 違えば :class:`FolderSwappedError`
+
+        書き終えて成功を返す前に呼ぶ Linux と macOS では、書いている間にフォルダを移されても
+        開いた手を基準に書くので、書いた物は移した先に入る 照らさずに成功を返すと、指した場所に
+        新しい中身が無いのに保存済みになる
+        """
+        try:
+            same = native.safe_io_folder_is(self._handle, str(self.path))
+        except OSError as exc:
+            raise FolderSwappedError(f"フォルダが見つかりません: {self.path}") from exc
+        if not same:
+            raise FolderSwappedError(
+                "書いている間にフォルダが移されました 書いた物は移した先に残っています: "
+                f"{self.path}"
+            )
+
     def delete_if_unheld(self, name: str) -> bool:
         """誰も開いていないときだけ消す 消せたら真
 
         別のアプリが開いたまま書いている物を消すと、その更新ごと失う 開いている人を
-        確かめられない OS（macOS）や、確かめに失敗したときは消さない
+        消すまで締め出せない OS（Linux と macOS）や、確かめに失敗したときは消さない
         """
         return native.safe_io_delete_if_unheld(self._handle, str(self.path), name)
 
@@ -123,14 +156,9 @@ class PinnedFolder(Folder):
     def verify(self) -> None:
         """その場所に今あるのが、開いたフォルダのままかを照らす
 
-        違えば :class:`FolderSwappedError`
+        違えば :class:`FolderSwappedError` Windows は開いた物の本当の場所も照らす
         """
-        try:
-            same = native.safe_io_folder_is(self._handle, str(self.path))
-        except OSError as exc:
-            raise FolderSwappedError(f"フォルダが見つかりません: {self.path}") from exc
-        if not same:
-            raise FolderSwappedError(f"フォルダが差し替えられました: {self.path}")
+        super().verify()
         if self._real is not None and _key(self._real) != _key(self.path):
             # 開いた時点でもうリンクの先だった（解決した後に差し替えられた）
             raise FolderSwappedError(f"フォルダの本当の場所が違います: {self._real}")
@@ -218,7 +246,15 @@ def verify_pinned(path: Path) -> None:
 
 
 def _key(path: Path) -> str:
+    """同じフォルダの手を使い回してよいかを見る鍵
+
+    ``..`` は文字の上で畳まない リンクの下の ``..`` はリンクの先の親を指すので、畳むと別の
+    フォルダの手を貸す（PR #638 の CodeRabbit の指摘） ``..`` を含む場所は書いたとおりの文字が
+    同じときだけ使い回す
+    """
     text = str(path)
+    if ".." in Path(text).parts:
+        return os.path.normcase(text)
     if text.startswith("\\\\?\\UNC\\"):
         text = "\\\\" + text[len("\\\\?\\UNC\\") :]
     elif text.startswith("\\\\?\\"):

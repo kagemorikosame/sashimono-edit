@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import threading
 from collections.abc import Callable
@@ -217,6 +218,22 @@ class TestDeletePending:
         monkeypatch.setattr(native, "safe_io_lock_create", refuse)
         with pytest.raises(PermissionError):
             try_hold(tmp_path / "a.lock")
+
+    @pytest.mark.skipif(
+        sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+        reason="権限で書けない置き場を作れるのは root でない POSIX",
+    )
+    def test_a_lock_folder_without_permission_is_refused_at_once(self, tmp_path: Path) -> None:
+        # 壊れると（POSIX の権限の拒否を「持たれている」と読むと）、hold_new が取れるまで回り
+        # 続け、名前を付けて保存が戻らない（PR #638 の CodeRabbit の指摘）
+        folder = tmp_path / "錠"
+        folder.mkdir()
+        folder.chmod(0)
+        try:
+            with pytest.raises(PermissionError):
+                hold_new(folder)
+        finally:
+            folder.chmod(0o755)
 
 
 class TestPresence:

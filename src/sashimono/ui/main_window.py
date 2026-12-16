@@ -15,6 +15,7 @@ import math
 import os
 import platform
 import re
+import tempfile
 import threading
 import time
 import weakref
@@ -172,7 +173,12 @@ from sashimono.core.io import (
     tidy_orphans,
     trim_state,
 )
-from sashimono.core.io.atomic import Expected, expect_now, write_atomic_bytes
+from sashimono.core.io.atomic import (
+    Expected,
+    copy_out_of_folder,
+    expect_now,
+    write_atomic_bytes,
+)
 from sashimono.core.io.folder_pin import verify_pinned
 from sashimono.core.io.library import Library
 from sashimono.core.io.media_memory import MediaMemory, fingerprint, with_remembered
@@ -3665,7 +3671,7 @@ class MainWindow(QMainWindow):
         else:
             approved = replace(expect, keep=self._preferences.backup_generations)
             save_project(self._document.project, path, expect=approved)
-            note = self._back_up_before(path, approved.kept[-1]) if approved.kept else ""
+            note = self._back_up_kept(path, approved.kept[-1]) if approved.kept else ""
             if approved.kept:
                 note += tr(
                     "（置き換える前の作品は {name} として残した）", name=approved.kept[-1].name
@@ -3678,6 +3684,24 @@ class MainWindow(QMainWindow):
         self._mark_saved()
         self._update_title()
         return note
+
+    def _back_up_kept(self, path: Path, kept: Path) -> str:
+        """AI の保存で退けて残した前の作品（``kept``）から控えを取る
+
+        控えを作る前に、押さえたフォルダが差し替えられていないかを照らす 差し替えられていれば
+        保存は断られるので、控え（.bak と世代）を作らない 作ると、断った保存のせいで前の控えと
+        古い世代を失う 中身は押さえた手から開いて使い捨ての所へ写し、そこから控える 名前で読むと、
+        照らした後に差し替えられたとき、差し替えた先の同じ名前の物を控えにする
+        （PR #638 の CodeRabbit の指摘） 違えば FolderSwappedError（OSError）
+        """
+        verify_pinned(path.parent)
+        with tempfile.TemporaryDirectory(prefix="sashimono-kept-") as scratch:
+            snapshot = Path(scratch) / kept.name
+            try:
+                copy_out_of_folder(kept, snapshot)
+            except OSError as exc:
+                return tr("（バックアップは作れなかった: {error}）", error=exc)
+            return self._back_up_before(path, snapshot)
 
     def _back_up_before(self, path: Path, source: Path) -> str:
         """上書きする前の中身（``source``）から、形式を上げる前の写しと世代の控えを取る"""

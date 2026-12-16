@@ -34,11 +34,13 @@ __all__ = [
     "safe_io_folder_is",
     "safe_io_folder_real_path",
     "safe_io_hold_problem",
+    "safe_io_list",
     "safe_io_lock_abandon",
     "safe_io_lock_create",
     "safe_io_lock_held",
     "safe_io_lock_release",
     "safe_io_open_folder",
+    "safe_io_open_read",
     "safe_io_rename",
     "safe_io_set_stat",
     "safe_io_stat",
@@ -169,14 +171,28 @@ def safe_io_unlink(handle: int, folder: str, name: str) -> None:
     _ext.safe_io_unlink(handle, folder, name)
 
 
-def safe_io_stat(handle: int, folder: str, name: str) -> tuple[int, int, int, int, bool, bool]:
+def safe_io_stat(handle: int, folder: str, name: str) -> tuple[int, int, int, int, bool, bool, int]:
     """フォルダの中の名前の身元 リンクは辿らない
 
-    ``(装置, 番号, 大きさ, 更新時刻 ns, 普通のファイルか, リンクか)``
+    ``(装置, 番号, 大きさ, 更新時刻 ns, 普通のファイルか, リンクか, 触った時刻 ns)``
     """
     with _loading():
         import sashimono.native._ext as _ext
     return _ext.safe_io_stat(handle, folder, name)
+
+
+def safe_io_list(handle: int, folder: str) -> list[str]:
+    """開いたフォルダの中の名前を並べる 並べられなければ ``OSError``"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    return _ext.safe_io_list(handle, folder)
+
+
+def safe_io_open_read(handle: int, folder: str, name: str) -> int:
+    """開いたフォルダの中の名前を読むために開き、記述子を返す リンクは辿らない"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    return _ext.safe_io_open_read(handle, folder, name)
 
 
 def safe_io_delete_if_unheld(handle: int, folder: str, name: str) -> bool:

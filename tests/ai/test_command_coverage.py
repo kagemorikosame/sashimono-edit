@@ -30,7 +30,6 @@ import pytest
 import sashimono.ai
 import sashimono.core
 import sashimono.ui
-from sashimono import native
 from sashimono.ai import safety
 from sashimono.ai.command_ledger import COMMANDS_WITHOUT_TOOLS, Why
 from sashimono.ai.host import ToolError
@@ -667,16 +666,6 @@ class TestEveryCommandHasAToolOrAReason:
         expected = {f"WRITE_EXAMPLES {name}" for name in WRITE_EXAMPLES if name in covered}
         assert set(refused) <= expected, {k: v for k, v in refused.items() if k not in expected}
         assert not {k for k in refused if k.startswith("EXAMPLES ")}
-
-    def test_the_examples_go_through_where_the_folder_cannot_be_held_too(
-        self, material: Material, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        # 壊れると、書く先のフォルダを押さえられない機械（古い Linux のカーネル #610）で開発
-        # すると、ナレーションの例が書く確かめで断られ、上の試験と数えの見張りが落ちる
-        # （#401 の CodeRabbit の指摘）
-        monkeypatch.setattr(native, "safe_io_hold_problem", lambda: "kernel")
-        _, refused = _used(material)
-        assert not {k for k in refused if k.startswith("EXAMPLES ")}, refused
 
     def test_a_refused_run_counts_nothing(self, material: Material) -> None:
         # 壊れると、1 本目を通して 2 本目で断られた道具（作品は checkpoint で元へ戻る）の

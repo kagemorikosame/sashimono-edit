@@ -344,10 +344,10 @@ class TestALeftoverThatCannotBePutBack:
         # 探せないのを「候補なし」と読むと、退けた作品があるのに空の名前へ新しく書く
         _aside(made)
 
-        def denied(_path: object) -> object:
+        def denied(_self: Folder) -> list[str]:
             raise PermissionError("フォルダを読む権限が無い")
 
-        monkeypatch.setattr(os, "scandir", denied)
+        monkeypatch.setattr(Folder, "names", denied)
         outcome = cli("new", made, "--overwrite")
         assert outcome.status == "io_error"
         assert not made.exists()

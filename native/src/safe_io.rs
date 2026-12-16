@@ -13,9 +13,9 @@
 //!   先の名前があれば断るので、置き換えないことは同じ 途中で落ちると両方の名前が残るだけ）
 //! - 錠のファイル 持ち主が開いたままにしている間は「使っている」 Windows は開いている物を
 //!   消せないことで、ほかはカーネルのファイルロック（`flock`）で見分ける
-//! - 誰も開いていない時だけ消す Windows は共有を許さず「閉じたら消す」印で開く Linux は
-//!   書き込みのリース（`F_SETLEASE`） ほかに開いている人がいれば取れない macOS は開いている人を
-//!   確かめる手段が無いので消さない
+//! - 誰も開いていない時だけ消す Windows は共有を許さず「閉じたら消す」印で開く Linux と macOS は
+//!   消すまで開いている人を締め出す手段が無いので消さない（Linux の書き込みのリースは、相手が
+//!   待っている間に期限で外れうる 外れた後に消すと、相手が開いて書いている物を消す）
 //!
 //! Python の側（`core/io/folder_pin.py` `atomic.py` `locks.py`）は OS で分かれずにここを呼ぶ
 //! 渡す手（handle）は Windows ではフォルダのハンドル、ほかは記述子 押さえない Windows の手は 0
@@ -137,8 +137,12 @@ mod os {
     /// Linux はパスの記述子（O_PATH）で持つ 読む権利の無いフォルダでも持て、開いた数にも数えない
     #[cfg(target_os = "linux")]
     const FOLDER_FLAGS: libc::c_int = libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC;
-    /// macOS には O_PATH が無い 読むだけで開く
-    #[cfg(not(target_os = "linux"))]
+    /// macOS には O_PATH が無い 辿る権利だけで開く（O_SEARCH） 読む権利で開くと、書けて辿れるが
+    /// 一覧を読めないフォルダ（前は名前で保存できた）へ保存できなくなる
+    #[cfg(target_os = "macos")]
+    const FOLDER_FLAGS: libc::c_int = libc::O_SEARCH | libc::O_CLOEXEC;
+    /// そのほかの Unix は読むだけで開く（押さえる手段が無いので AI の書き込みは断る）
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     const FOLDER_FLAGS: libc::c_int = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
 
     /// 押さえるときは、根から 1 段ずつリンクを辿らずに開く（[`open_without_links`]）
@@ -342,9 +346,73 @@ mod os {
         // 張るのは名前そのもの（リンクなら辿らない 印 0） 先があれば断るので置き換えない
         // SAFETY: どちらの名前も NUL で終わる
         check(unsafe { libc::linkat(from_folder, from.as_ptr(), to_folder, to.as_ptr(), 0) })?;
+        // 張った後に元の名前が無いのは、別の片付けが先に外したとき 新しい名前は置けているので
+        // 成功として返す 失敗と返すと、置けた控えを置けなかったと読んで控え直しに進む
         // SAFETY: 名前は NUL で終わる
-        check(unsafe { libc::unlinkat(from_folder, from.as_ptr(), 0) })?;
-        Ok(())
+        match check(unsafe { libc::unlinkat(from_folder, from.as_ptr(), 0) }) {
+            Err(error) if error.raw_os_error() != Some(libc::ENOENT) => Err(error),
+            _ => Ok(()),
+        }
+    }
+
+    /// 開いたフォルダの中の名前を並べる 名前で並べると、差し替えた先の名前を拾う
+    /// 並べるには読む権利が要る 開いた手（O_PATH・O_SEARCH）とは別に、その中の「.」を読んで開く
+    pub fn list(handle: Handle, _folder: &Path) -> io::Result<Vec<OsString>> {
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
+        // SAFETY: 定数の文字は NUL で終わる
+        let opened = check(unsafe { libc::openat(descriptor(handle)?, c".".as_ptr(), flags) })?;
+        // SAFETY: opened は今開いた記述子 成功すれば closedir が閉じる
+        let stream = unsafe { libc::fdopendir(opened) };
+        if stream.is_null() {
+            let error = io::Error::last_os_error();
+            drop(Owned(opened));
+            return Err(error);
+        }
+        let mut names = Vec::new();
+        let result = loop {
+            // SAFETY: 終わりと失敗を見分けるため、読む前に errno を 0 にする
+            unsafe { *errno() = 0 };
+            // SAFETY: stream は開いている
+            let entry = unsafe { libc::readdir(stream) };
+            if entry.is_null() {
+                // SAFETY: errno を読むだけ
+                let code = unsafe { *errno() };
+                break if code == 0 {
+                    Ok(())
+                } else {
+                    Err(io::Error::from_raw_os_error(code))
+                };
+            }
+            // SAFETY: readdir が返した項目の名前は NUL で終わる
+            let name = unsafe { std::ffi::CStr::from_ptr((*entry).d_name.as_ptr()) };
+            let bytes = name.to_bytes();
+            if bytes != b"." && bytes != b".." {
+                names.push(OsStr::from_bytes(bytes).to_os_string());
+            }
+        };
+        // SAFETY: fdopendir で開いた物を 1 度だけ閉じる（記述子も閉じる）
+        unsafe { libc::closedir(stream) };
+        result.map(|()| names)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn errno() -> *mut libc::c_int {
+        // SAFETY: 今のスレッドの errno の場所を返すだけ
+        unsafe { libc::__errno_location() }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn errno() -> *mut libc::c_int {
+        // SAFETY: 今のスレッドの errno の場所を返すだけ
+        unsafe { libc::__error() }
+    }
+
+    /// 開いたフォルダの中の名前を読むために開く リンクは辿らない
+    pub fn open_read(handle: Handle, _folder: &Path, name: &OsStr) -> io::Result<libc::c_int> {
+        let text = c_text(name)?;
+        let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        // SAFETY: text は NUL で終わる
+        check(unsafe { libc::openat(descriptor(handle)?, text.as_ptr(), flags) })
     }
 
     pub fn unlink(handle: Handle, _folder: &Path, name: &OsStr) -> io::Result<()> {
@@ -354,64 +422,10 @@ mod os {
         Ok(())
     }
 
-    /// Linux 書き込みのリースは、ほかに誰もそのファイルを開いていないときだけ取れる
+    /// 開いている人を確かめて、消すまで締め出す手段が無い 確かめられない物は消さない
     ///
-    /// リースを持つ間に誰かが開こうとすると、カーネルは持ち主に知らせの信号を送る 既定の
-    /// SIGIO は受けるとプロセスごと終わるので、既定で捨てられる SIGURG に替えてから取る
-    /// SIGURG に誰かが受け口を付けていれば、知らせが割り込むので消さずに戻る
-    #[cfg(target_os = "linux")]
-    pub fn delete_if_unheld(handle: Handle, _folder: &Path, name: &OsStr) -> bool {
-        const F_SETSIG: libc::c_int = 10;
-        let (Ok(folder), Ok(text)) = (descriptor(handle), c_text(name)) else {
-            return false;
-        };
-        if !signal_is_ignored(libc::SIGURG) {
-            return false;
-        }
-        // O_NONBLOCK 相手がリースを持っていれば、待たずに断られる
-        let flags =
-            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK | libc::O_NOCTTY;
-        // SAFETY: text は NUL で終わる
-        let Ok(opened) = check(unsafe { libc::openat(folder, text.as_ptr(), flags) }) else {
-            return false;
-        };
-        let file = Owned(opened);
-        let Ok(held) = status(file.0) else {
-            return false;
-        };
-        if held.st_mode & libc::S_IFMT != libc::S_IFREG {
-            return false;
-        }
-        // SAFETY: 自分の記述子の設定だけを変える
-        if unsafe { libc::fcntl(file.0, F_SETSIG, libc::SIGURG) } != 0
-            || unsafe { libc::fcntl(file.0, libc::F_SETLEASE, libc::F_WRLCK) } != 0
-        {
-            return false;
-        }
-        // 開いた後に名前が別の物へ替わっていれば、その名前は消さない
-        let named = status_at(folder, &text, libc::AT_SYMLINK_NOFOLLOW);
-        let removed = matches!(named, Ok(ref named) if same(&held, named))
-            // SAFETY: text は NUL で終わる
-            && unsafe { libc::unlinkat(folder, text.as_ptr(), 0) } == 0;
-        // SAFETY: 自分のリースを放す 閉じても放れるが、閉じるまでの間に開こうとする相手を待たせない
-        unsafe { libc::fcntl(file.0, libc::F_SETLEASE, libc::F_UNLCK) };
-        removed
-    }
-
-    #[cfg(target_os = "linux")]
-    fn signal_is_ignored(signal: libc::c_int) -> bool {
-        let mut current = std::mem::MaybeUninit::<libc::sigaction>::uninit();
-        // SAFETY: 今の受け口を読むだけ（新しい値は渡さない）
-        if unsafe { libc::sigaction(signal, std::ptr::null(), current.as_mut_ptr()) } != 0 {
-            return false;
-        }
-        // SAFETY: sigaction が成功したので埋まっている
-        let handler = unsafe { current.assume_init() }.sa_sigaction;
-        handler == libc::SIG_DFL || handler == libc::SIG_IGN
-    }
-
-    /// macOS などは、ほかに開いている人を確かめる手段が無い 確かめられない物は消さない
-    #[cfg(not(target_os = "linux"))]
+    /// Linux の書き込みのリースは、取れた後でも、相手が開くのを待っている間に期限で外れうる
+    /// （PR #638 の CodeRabbit の指摘） 外れた後に消すと、開いて書いている相手の物を消す
     pub fn delete_if_unheld(_handle: Handle, _folder: &Path, _name: &OsStr) -> bool {
         false
     }
@@ -596,6 +610,7 @@ mod os {
     type RawHandle = isize;
 
     const INVALID: RawHandle = -1;
+    const GENERIC_READ: u32 = 0x8000_0000;
     const GENERIC_WRITE: u32 = 0x4000_0000;
     const DELETE: u32 = 0x0001_0000;
     const FILE_LIST_DIRECTORY: u32 = 0x0001;
@@ -743,7 +758,11 @@ mod os {
         Ok(())
     }
 
+    /// 押さえない手（0）は名前で扱うので、書いた先は名前どおりの場所 照らす物が無い
     pub fn folder_is(handle: Handle, path: &Path) -> io::Result<bool> {
+        if handle == 0 {
+            return Ok(true);
+        }
         let held = information(raw(handle))?;
         let opened = open(
             path,
@@ -852,6 +871,24 @@ mod os {
         delete(&folder.join(name))
     }
 
+    /// 押さえたフォルダは改名できないので、名前で並べても押さえた物の中身
+    pub fn list(_handle: Handle, folder: &Path) -> io::Result<Vec<OsString>> {
+        std::fs::read_dir(folder)?
+            .map(|entry| entry.map(|entry| entry.file_name()))
+            .collect()
+    }
+
+    /// 読むために開く リンクは辿らない（リンクそのものを開く）
+    pub fn open_read(_handle: Handle, folder: &Path, name: &OsStr) -> io::Result<isize> {
+        open(
+            &folder.join(name),
+            GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT,
+        )
+    }
+
     /// 共有を一切許さず、閉じたら消す印で開く 誰かが開いていれば開けないので消さない
     /// リンクなら辿らずにリンクそのものを相手にする
     pub fn delete_if_unheld(_handle: Handle, folder: &Path, name: &OsStr) -> bool {
@@ -872,25 +909,45 @@ mod os {
     }
 
     /// 開いたままの錠は消せない 共有は Python の open と同じ読み書きだけ（消すのは許さない）
+    ///
+    /// 「使用中」で断られ、名前がまだ見えるなら、前の持ち主が消した錠をほかのプロセス
+    /// （ウイルス対策・検索の索引など）がまだ開いている（消す途中） 持たれている錠と同じに扱い、
+    /// 待つ側に試し直させる 上げると、2 つの窓が続けて同じ物を書いた（#291 #304）だけで、後の方の
+    /// 保存や覚え直しが落ちる 名前が無いのは本当に書けない所なので上げる 2 度目は、見に行く間に
+    /// 消す途中が終わって名前が空いたとき
     pub fn lock_create(path: &Path) -> io::Result<Option<Handle>> {
-        match open(
-            path,
-            GENERIC_WRITE,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
-            CREATE_NEW,
-            FILE_ATTRIBUTE_NORMAL,
-        ) {
-            Ok(handle) => Ok(Some(handle as Handle)),
-            Err(error)
-                if matches!(
-                    error.raw_os_error(),
-                    Some(ERROR_FILE_EXISTS | ERROR_ALREADY_EXISTS)
-                ) =>
-            {
-                Ok(None)
+        let mut attempt = 0;
+        loop {
+            let error = match open(
+                path,
+                GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                CREATE_NEW,
+                FILE_ATTRIBUTE_NORMAL,
+            ) {
+                Ok(handle) => return Ok(Some(handle as Handle)),
+                Err(error) => error,
+            };
+            match error.raw_os_error() {
+                Some(ERROR_FILE_EXISTS | ERROR_ALREADY_EXISTS) => return Ok(None),
+                Some(ERROR_ACCESS_DENIED) if name_is_seen(path) => return Ok(None),
+                Some(ERROR_ACCESS_DENIED) if attempt == 0 => attempt += 1,
+                _ => return Err(error),
             }
-            Err(error) => Err(error),
         }
+    }
+
+    /// 名前があるか 消す途中の名前は見ようとしても「使用中」で断られるので、あると見る
+    fn name_is_seen(path: &Path) -> bool {
+        let text = wide(path.as_os_str());
+        // SAFETY: text は 0 で終わる UTF-16
+        if unsafe { GetFileAttributesW(text.as_ptr()) } != INVALID_FILE_ATTRIBUTES {
+            return true;
+        }
+        !matches!(
+            io::Error::last_os_error().raw_os_error(),
+            Some(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND)
+        )
     }
 
     /// 消せたら持ち主はもういない（開いているファイルは消せない）
@@ -976,7 +1033,33 @@ fn safe_io_create(
     let created = py
         .detach(|| os::create(handle, &folder, &name))
         .map_err(|error| os_error(error, &folder.join(&name)))?;
-    descriptor_for(py, created)
+    descriptor_for(py, created).inspect_err(|_| {
+        // 作った後に番号へ替えられなかった 自分で作った空の名前を残すと、呼ぶ側は作れなかったと
+        // 読んで片付けない（作れなかったのが名前の衝突なら、ここへは来ないので先の物は消さない）
+        let _ = os::unlink(handle, &folder, &name);
+    })
+}
+
+/// フォルダの中の名前を、開いたフォルダから並べる 並べられなければ OSError
+#[pyfunction]
+fn safe_io_list(py: Python<'_>, handle: Handle, folder: PathBuf) -> PyResult<Vec<OsString>> {
+    py.detach(|| os::list(handle, &folder))
+        .map_err(|error| os_error(error, &folder))
+}
+
+/// フォルダの中の名前を読むために開き、記述子を返す リンクは辿らない
+#[pyfunction]
+fn safe_io_open_read(
+    py: Python<'_>,
+    handle: Handle,
+    folder: PathBuf,
+    name: OsString,
+) -> PyResult<i64> {
+    checked(&name)?;
+    let opened = py
+        .detach(|| os::open_read(handle, &folder, &name))
+        .map_err(|error| os_error(error, &folder.join(&name)))?;
+    descriptor_for(py, opened)
 }
 
 #[cfg(unix)]
@@ -1050,8 +1133,12 @@ fn safe_io_unlink(py: Python<'_>, handle: Handle, folder: PathBuf, name: OsStrin
         .map_err(|error| os_error(error, &folder.join(&name)))
 }
 
-/// フォルダの中の名前の身元 `(装置, 番号, 大きさ, 更新時刻 ns, 普通のファイルか, リンクか)`
-/// リンクは辿らない
+/// フォルダの中の名前の身元
+/// `(装置, 番号, 大きさ, 更新時刻 ns, 普通のファイルか, リンクか, 触った時刻 ns)` リンクは辿らない
+///
+/// 触った時刻は、写した更新時刻に左右されない新しさ Linux と macOS は属性を変えた時刻
+/// （時刻を合わせると今になる）、Windows は作った時刻 片付けが、時刻を写した書きかけを
+/// 古い物と取り違えて消さないために使う
 ///
 /// 値は Python の os.stat そのもの（`expect_now` が覚えた値と同じ物差しで照らすため）
 /// Linux と macOS は開いたフォルダを基準に（dir_fd）、Windows は押さえたフォルダの名前で調べる
@@ -1081,6 +1168,10 @@ fn safe_io_stat<'py>(
     };
     let kinds = py.import("stat")?;
     let mode = found.getattr("st_mode")?;
+    #[cfg(unix)]
+    let touched = found.getattr("st_ctime_ns")?;
+    #[cfg(windows)]
+    let touched = found.getattr("st_birthtime_ns")?;
     PyTuple::new(
         py,
         [
@@ -1090,6 +1181,7 @@ fn safe_io_stat<'py>(
             found.getattr("st_mtime_ns")?,
             kinds.getattr("S_ISREG")?.call1((&mode,))?,
             kinds.getattr("S_ISLNK")?.call1((&mode,))?,
+            touched,
         ],
     )
 }
@@ -1147,6 +1239,8 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(safe_io_folder_is, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_folder_real_path, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_create, module)?)?;
+    module.add_function(wrap_pyfunction!(safe_io_list, module)?)?;
+    module.add_function(wrap_pyfunction!(safe_io_open_read, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_set_stat, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_rename, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_unlink, module)?)?;

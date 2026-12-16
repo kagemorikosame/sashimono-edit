@@ -32,6 +32,7 @@ __all__ = [
     "Expected",
     "TargetChangedError",
     "copy_atomic",
+    "copy_out_of_folder",
     "expect_now",
     "fill_atomic",
     "find_aside",
@@ -143,6 +144,22 @@ def _stat_like(status: os.stat_result) -> Callable[[BinaryIO], None]:
         )
 
     return finish
+
+
+def copy_out_of_folder(source: Path, destination: Path) -> None:
+    """``source`` を、そのフォルダの手から開いて ``destination`` へ新しく写す 時刻も合わせる
+
+    押さえたフォルダの中の物を、押さえた手から読む 名前で読むと、Linux と macOS では
+    押さえている間にフォルダを差し替えられたとき、差し替えた先の同じ名前の物を読む
+    （許した前の作品の代わりに別の中身で控えを作る PR #638 の CodeRabbit の指摘）
+    ``destination`` は呼ぶ側だけの場所（使い捨てのフォルダ）に置く 既にあれば ``FileExistsError``
+    """
+    source = Path(source)
+    with folder_of(source.parent) as folder, folder.open_read(source.name) as reader:
+        status = os.fstat(reader.fileno())
+        with Path(destination).open("xb") as writer:
+            shutil.copyfileobj(reader, writer, _COPY_CHUNK)
+    os.utime(destination, ns=(status.st_atime_ns, status.st_mtime_ns))
 
 
 def fill_atomic(
@@ -261,6 +278,10 @@ def _fill(
             with contextlib.suppress(OSError):
                 folder.unlink(temporary.name)
             raise
+        # 成功を返す前に、書いたフォルダがまだ ``path`` の場所にあるかを照らす Linux と macOS では
+        # 書いている間にフォルダを移されると、開いた手を基準に書いた物は移した先に入る 照らさずに
+        # 返すと、``path`` に新しい中身が無いのに保存済みになる（PR #638 の CodeRabbit の指摘）
+        folder.verify()
         _sweep_stale(path)
     return written
 
@@ -365,8 +386,9 @@ def _next_number(path: Path, stamp: str) -> int:
     head = f"{path.stem}.before-{stamp}-"
     numbers = [-1]
     try:
-        for entry in os.scandir(path.parent):
-            name = entry.name
+        with folder_of(path.parent) as folder:
+            names = folder.names()
+        for name in names:
             if name.startswith(head) and name.endswith(path.suffix):
                 digits = name[len(head) : len(name) - len(path.suffix)]
                 if len(digits) == 3 and digits.isdigit():
@@ -383,7 +405,7 @@ def _tidy_kept(path: Path, keep: int) -> None:
         with folder_of(path.parent) as folder:
             kept = sorted(
                 name
-                for name in _names(path.parent)
+                for name in folder.names()
                 if name.startswith(head)
                 and name.endswith(path.suffix)
                 and _BEFORE_STAMP.fullmatch(name[len(head) : len(name) - len(path.suffix)])
@@ -410,7 +432,7 @@ def _delete_if_unheld(path: Path) -> bool:
 
     残した前のファイルは、別のアプリが消す共有を許して開いたまま書いている物かもしれない
     （そのために消さずに残した） 普通に消すと、その更新ごと失う 開いている人がいれば消さず、
-    次の片付けで改めて見る 開いている人を確かめられない OS（macOS）では消さない
+    次の片付けで改めて見る 消すまで開いている人を締め出せない OS（Linux と macOS）では消さない
     確かめ方は OS ごとに違い、Rust の拡張が選ぶ
     （:meth:`~sashimono.core.io.folder_pin.Folder.delete_if_unheld`）
     """
@@ -493,28 +515,26 @@ def _sweep_stale(path: Path) -> None:
     同じファイルを保存するたびに落ちた分だけ積もる 前の版の決まった名前（``<名前>.writing``）
     も拾う 古さで分けるのは、別の窓が今まさに書いている物を消さないため
     """
-    limit = (time.time() - STALE_WRITING_SECONDS) * 1_000_000_000
+    limit = (_wall_clock() - STALE_WRITING_SECONDS) * 1_000_000_000
     try:
         with folder_of(path.parent) as folder:
-            for name in _names(path.parent):
+            for name in folder.names():
                 if not _is_leftover(name, path.name):
                     continue
                 with contextlib.suppress(OSError):
                     found = folder.stat(name)
-                    if found.regular and found.mtime_ns < limit:
+                    # 更新時刻だけで見ない 時刻を元に合わせる写し（keep_stat）の書きかけは、作った
+                    # ばかりでも古い更新時刻を持つ 触った時刻（時刻を合わせると今になる）も古い
+                    # ときだけ消す 消すと、別の窓が書き終えて名前を付ける前の物を失う
+                    if found.regular and max(found.mtime_ns, found.touched_ns) < limit:
                         folder.unlink(name)
     except OSError:
         return
 
 
-def _names(folder: Path) -> list[str]:
-    """フォルダの中の名前 片付けの候補を拾うだけに使い、消す・照らすはフォルダの手を通す
-
-    押さえたフォルダを差し替えられると、ここは差し替えた先の名前を返しうる その名前は候補に
-    過ぎず、身元と種類は押さえた手で見直してから扱うので、差し替えた先の物には触らない
-    """
-    with os.scandir(folder) as entries:
-        return [entry.name for entry in entries]
+def _wall_clock() -> float:
+    """今の時刻（秒） 試験が、触った時刻まで古い書きかけを作れないので、時計の側を進めるための口"""
+    return time.time()
 
 
 def _is_file_in(folder: Folder, name: str) -> bool:
@@ -598,7 +618,9 @@ def find_aside(path: Path) -> Path | None:
         with folder_of(path.parent) as folder:
             if _name_taken(path):
                 return None
-            for name in _names(path.parent):
+            # 並べるのも同じ手から 名前で並べると、差し替えた先の空のフォルダを見て、押さえた
+            # フォルダに残る退けた物を無いと読む 並べられなければ確かめの失敗（下の except）
+            for name in folder.names():
                 if not (
                     name.startswith(head)
                     and name.endswith(ASIDE_SUFFIX)

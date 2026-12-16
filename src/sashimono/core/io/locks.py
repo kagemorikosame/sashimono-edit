@@ -104,34 +104,8 @@ def others_holding(folder: Path, mine: Path | None = None) -> bool:
 def _create(path: Path) -> int | None:
     """新しく作って持つ 誰かの錠が既にあれば ``None``
 
-    2 度目は、見に行く間に消す途中が終わったときのため そのときは名前が空いている
+    消す途中の錠（Windows）を「持たれている」と読むのは Rust の拡張の中で行う 書けない置き場は
+    どの OS でも ``PermissionError`` のまま上げる 持たれていると読むと、:func:`hold_new` が
+    取れるまで回り続けて戻らない（PR #638 の CodeRabbit の指摘）
     """
-    for attempt in range(2):
-        try:
-            return native.safe_io_lock_create(str(path))
-        except PermissionError:
-            if _deleting(path):
-                # 前の持ち主が消した錠を、ほかのプロセス（ウイルス対策・検索の索引など）が
-                # まだ開いている（Windows） 閉じ終えるまで名前が残り、作ろうとすると「使用中」で
-                # 断られる 持たれている錠と同じに扱い、待つ側に試し直させる 上げると、2 つの窓が
-                # 続けて同じ物を書いた（#291 #304）だけで、後の方の保存や覚え直しが落ちる
-                return None
-            if attempt:
-                raise
-    return None
-
-
-def _deleting(path: Path) -> bool:
-    """名前が消す途中（delete pending）か、その間に誰かが作り直したか
-
-    書けないフォルダで作れないときと分ける 消す途中の名前は、見ようとしても
-    「使用中」で断られる 名前が無ければ、本当に書けない所なので上げる
-    消す途中の名前を持たない OS でも、書けないフォルダで名前が無ければそのまま上げる
-    """
-    try:
-        path.stat()
-    except FileNotFoundError:
-        return False
-    except PermissionError:
-        return True
-    return True
+    return native.safe_io_lock_create(str(path))
