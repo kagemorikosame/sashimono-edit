@@ -852,6 +852,55 @@ def test_a_stale_socket_left_by_a_crash_is_replaced(tmp_path: Any) -> None:
     assert not Path(name).exists()
 
 
+def test_a_full_queue_is_not_taken_for_an_app_that_is_not_running() -> None:
+    """受け口の待ちの列が満ちただけで「アプリが起動していない」と答えると、繋ぎが重なったときに
+    外の AI が諦める macOS は満ちたときも、誰も受けていない残りのソケットと同じ ECONNREFUSED を
+    返すので、受け口の錠で見分ける（#611 の macOS の試験の揺れ） 錠を持つ物が居なければ、残った
+    ソケットなので起動していないと答える
+    """
+    if sys.platform == "win32":
+        pytest.skip("Windows の名前付きパイプは待ちの列を持たない")
+    import fcntl
+    import socket
+
+    from sashimono.native import ipc
+
+    name = _name()
+    Path(name).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    lock = os.open(name + ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)  # type: ignore[attr-defined,unused-ignore]
+    queued: list[socket.socket] = []
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        listener.bind(name)
+        listener.listen(1)
+        # 受けずに繋ぎを溜めて列を満たす
+        for _ in range(16):
+            waiting = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)  # type: ignore[attr-defined,unused-ignore]
+            waiting.setblocking(False)
+            try:
+                waiting.connect(name)
+            except OSError:
+                waiting.close()
+                break
+            queued.append(waiting)
+        else:
+            pytest.fail("待ちの列が満ちない")
+        # 受け付けているアプリが居る 空くのを待って、期限で諦める
+        with pytest.raises(TimeoutError):
+            ipc.connect(name, 0.2)
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        if sys.platform == "darwin":
+            # 錠を持つ物が居ない（落ちたアプリの残り）
+            with pytest.raises(FileNotFoundError):
+                ipc.connect(name, 0.2)
+    finally:
+        for waiting in queued:
+            waiting.close()
+        listener.close()
+        os.close(lock)
+
+
 def test_a_folder_open_to_others_is_refused() -> None:
     """置き場がほかのユーザーにも開いている・別のユーザーの物だと、置いたソケットを他人に
     差し替えられ、作品の問いを他人の受け口へ送る どちらの側も使わずに断る（Unix だけ）

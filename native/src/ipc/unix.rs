@@ -363,6 +363,56 @@ fn lock_path(path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// 受け口の錠を取る（待たない） 取れれば真 ほかが持っていれば偽
+///
+/// macOS は繋ぐ側が錠を一瞬だけ覗く（[`listener_alive`]） 覗いている間に重なっても、起動した
+/// アプリが「別の Sashimono が受け付けている」と誤って断らないよう、少しだけ取り直す 覗くのは
+/// 錠を取って外すだけの間なので、1 ミリ秒ずつ数回で足りる
+fn take_lock(lock: &fs::File) -> io::Result<bool> {
+    const TRIES: u32 = if cfg!(target_vendor = "apple") { 20 } else { 1 };
+    for attempt in 1..=TRIES {
+        // SAFETY: 開いたファイルに錠を掛ける（待たない）
+        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Ok(true);
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::WouldBlock {
+            return Err(error);
+        }
+        if attempt < TRIES {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    Ok(false)
+}
+
+/// 受け口の錠をほかが持っているか（アプリが受け付けているか）
+///
+/// macOS は待ちの列が満ちたときも、誰も受けていない残りのソケットと同じ `ECONNREFUSED` を返す
+/// 見分けないと、繋ぎが重なっただけで外の AI に「アプリが起動していない」と答える（#611 の
+/// macOS の試験の揺れ） 錠は受けているアプリだけが持つので、取れなければ動いている
+#[cfg(target_vendor = "apple")]
+fn listener_alive(path: &Path) -> bool {
+    let Ok(file) = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(lock_path(path))
+    else {
+        return false;
+    };
+    // SAFETY: 開いたばかりのファイルに共有の錠を試す（待たない） 取れたら閉じれば外れる
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } == 0 {
+        return false;
+    }
+    io::Error::last_os_error().kind() == io::ErrorKind::WouldBlock
+}
+
+/// Linux は待ちの列が満ちると `EAGAIN` を返すので、`ECONNREFUSED` は誰も受けていない印
+#[cfg(not(target_vendor = "apple"))]
+fn listener_alive(_path: &Path) -> bool {
+    false
+}
+
 /// 相手のユーザー（uid）
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn peer_user(fd: RawFd) -> Option<u32> {
@@ -457,15 +507,10 @@ impl Listener {
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
             .open(lock_path(&path))
             .map_err(|error| os("受け口の錠を開くの", &error))?;
-        // SAFETY: 開いたばかりのファイルに錠を掛ける（待たない）
-        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            let error = io::Error::last_os_error();
-            if error.kind() == io::ErrorKind::WouldBlock {
-                return Err(Failure::InUse(
-                    "同じ名前の受け口が先にある（別の Sashimono Edit が受け付けている）".into(),
-                ));
-            }
-            return Err(os("受け口の錠を掛けるの", &error));
+        if !take_lock(&lock).map_err(|error| os("受け口の錠を掛けるの", &error))? {
+            return Err(Failure::InUse(
+                "同じ名前の受け口が先にある（別の Sashimono Edit が受け付けている）".into(),
+            ));
         }
         match fs::symlink_metadata(&path) {
             Ok(meta) => {
@@ -664,10 +709,14 @@ impl Connection {
                     }
                     return Err(refused(&io::Error::from_raw_os_error(code)));
                 }
-                // 受け口の待ちの列が満ちている（Linux） 少し待って繋ぎ直す
+                // 受け口の待ちの列が満ちている（Linux は EAGAIN macOS は錠を持つアプリが居るのに
+                // ECONNREFUSED） 少し待って繋ぎ直す
                 // 待つのは残りの時間までにし、繋ぎ直す前に期限を見る 見ないと、期限を過ぎてから
                 // 繋がった物を返す（PR #637 の CodeRabbit） 最初の 1 回は期限が 0 でも試す
-                Some(libc::EAGAIN) => {
+                Some(code)
+                    if code == libc::EAGAIN
+                        || (code == libc::ECONNREFUSED && listener_alive(&path)) =>
+                {
                     let pause = Duration::from_millis(5);
                     let pause = match until {
                         None => pause,
