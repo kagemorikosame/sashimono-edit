@@ -291,7 +291,7 @@ class StallWatch:
         if memory is not None:
             record["memory_mb"] = {
                 "resident": round(memory.resident_mb, 1),
-                "private": None if memory.private_mb is None else round(memory.private_mb, 1),
+                "private": round(memory.private_mb, 1),
             }
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)

@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import gc
 import os
-import sys
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -155,13 +154,11 @@ class TestPluginModules:
         (tmp_path / "こわれ.aux2").write_bytes("MZ これは DLL ではない".encode())
         assert plugin.script_modules(roots=(tmp_path,)) == {}
 
-    @pytest.mark.skipif(
-        sys.platform != "win32",
-        reason="AviUtl のプラグインは Windows の DLL で、ほかの OS"
-        " では読みに行かず記録も残さない（#612）",
-    )
     def test_broken_file_is_recorded(self, tmp_path: Path) -> None:
-        """黙って飛ばすと「なぜか合成フォントが効かない」で終わり、原因を追えない"""
+        """黙って飛ばすと「なぜか合成フォントが効かない」で終わり、原因を追えない
+
+        ほかの OS では読みに行かず「Windows だけの機能」として同じ名前で残る（#612）
+        """
         (tmp_path / "こわれ.aux2").write_bytes("MZ これは DLL ではない".encode())
         report = CompatibilityReport()
         plugin.script_modules(roots=(tmp_path,), report=report)
@@ -332,6 +329,77 @@ class TestPluginModules:
             "<?obj.mes(obj.module('compositefont').api_version())?>", _state()
         )
         assert text == "10"
+
+
+class TestOtherSystems:
+    """ほかの OS では DLL を読まず、「Windows だけの機能」と記録へ残す（#612）
+
+    黙って空を返すと、合成フォントのオブジェクトが真っ黒のまま出るだけで理由を追えない
+    """
+
+    @pytest.fixture(autouse=True)
+    def elsewhere(self, monkeypatch: Any) -> None:
+        monkeypatch.setattr(native, "supported", lambda: False)
+
+    def test_plugins_in_the_folder_are_recorded(self, tmp_path: Path, monkeypatch: Any) -> None:
+        # 壊れると、ほかの OS で置き場のプラグインが黙って消えるか、読めない DLL を読みに行く
+        (tmp_path / "comfont.aux2").write_bytes(b"MZ")
+        loaded: list[Path] = []
+
+        def load(path: Path) -> dict[str, native.NativeModule]:
+            loaded.append(path)
+            return {}
+
+        monkeypatch.setattr(plugin, "_load", load)
+        report = CompatibilityReport()
+        assert plugin.script_modules(roots=(tmp_path,), report=report) == {}
+        assert loaded == [], "ほかの OS で DLL を読みに行った"
+        assert report.missing == {f"汎用プラグイン comfont.aux2 は {native.WINDOWS_ONLY}": 1}
+
+    def test_a_known_module_names_its_plugin_without_a_folder(self, monkeypatch: Any) -> None:
+        # ほかの OS には AviUtl2 の置き場が無い それでも何が足りないのかを残す
+        monkeypatch.setattr(plugin, "default_plugin_roots", lambda: ())
+        report = CompatibilityReport()
+        assert plugin.script_module("compositefont", report=report) is None
+        assert report.missing == {f"汎用プラグイン comfont.aux2 は {native.WINDOWS_ONLY}": 1}
+        # 描くたびに数を膨らませない
+        plugin.script_module("compositefont", report=report)
+        assert report.missing[f"汎用プラグイン comfont.aux2 は {native.WINDOWS_ONLY}"] == 1
+
+    def test_scan_all_still_names_a_known_plugin(self, monkeypatch: Any) -> None:
+        # 全部を読む設定を引き継いでも、ほかの OS では読まないので名前ごとに理由を残す
+        # 壊れると、全部（None）で 1 度探し終えたことになり、合成フォントの理由が消える
+        monkeypatch.setattr(plugin, "default_plugin_roots", lambda: ())
+        plugin.set_scan_all(True)
+        try:
+            report = CompatibilityReport()
+            assert plugin.script_module("TVSubtitle", report=report) is None
+            assert plugin.script_module("compositefont", report=report) is None
+            assert report.missing == {f"汎用プラグイン comfont.aux2 は {native.WINDOWS_ONLY}": 1}
+        finally:
+            plugin.set_scan_all(False)
+
+    def test_a_file_module_is_not_blamed_on_a_plugin(self, monkeypatch: Any) -> None:
+        # 表に無い名前は .mod2 のファイルかもしれない プラグインのせいにしない
+        monkeypatch.setattr(plugin, "default_plugin_roots", lambda: ())
+        report = CompatibilityReport()
+        assert plugin.script_module("TVSubtitle", report=report) is None
+        assert not report.missing
+
+    def test_a_dll_module_says_it_is_windows_only(self, tmp_path: Path) -> None:
+        # 壊れると、.mod2 の DLL が読めない理由が置き場の誤りや壊れた DLL と見分けられない
+        path = tmp_path / "TVSubtitle.mod2"
+        path.write_bytes(b"MZ")
+        with pytest.raises(native.NativeModuleError, match="Windows だけの機能"):
+            native.load(path)
+
+    def test_switched_off_records_nothing(self, tmp_path: Path) -> None:
+        # 本人が切った物は、OS に関わらず読もうとしていないので残さない
+        (tmp_path / "comfont.aux2").write_bytes(b"MZ")
+        native.set_enabled(False)
+        report = CompatibilityReport()
+        assert plugin.script_modules(roots=(tmp_path,), report=report) == {}
+        assert not report.missing
 
 
 class TestOnlyTheNeededPlugins:

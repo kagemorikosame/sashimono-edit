@@ -104,6 +104,10 @@ def short_path(folder: str) -> str | None:
     Windows 以外・8.3 を切ってある置き場・無い場所・呼び出しの失敗は、どれも
     ``None`` にして長い形だけで続ける 伏せる対象を足すための手当てで、取れない
     からといってコピーそのものを止めるほどのことではない
+
+    Windows だけ（#612 で Windows だけのままにすると決めた） 短い名前は Windows の
+    ファイルシステム（NTFS と FAT）の仕組みで、ほかの OS の場所には別の書き方が無い
+    長い形を伏せれば利用者名は残らないので、ほかの OS で足す物は無い
     """
     windll = getattr(ctypes, "windll", None)
     if windll is None:

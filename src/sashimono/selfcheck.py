@@ -5,7 +5,7 @@ r"""同梱した部品が、この機械で本当に動くかを確かめる
 
 編集画面は出さない 1 項目 1 行で結果を出し、どれか 1 つでも動かなければ終了コード 1
 結果は標準出力へ書く 標準出力が無いとき（窓だけの exe をパイプを付けずに起動した）は、
-Windows のメッセージ窓で見せる
+OS のメッセージ窓で見せる（#612 で Windows のほかに macOS と Linux も）
 
 配った zip で一番起きやすい失敗は「組み立てたときに部品を積み忘れた」
 （動的に読み込む Lua の実体、FFmpeg の DLL、Qt の GL プラグイン）
@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import io
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import traceback
@@ -182,22 +184,142 @@ MESSAGE_TITLE = "Sashimono Edit の自己診断"
 def _show(text: str, passed: bool) -> None:
     """結果を窓で見せる
 
-    **Qt には頼らない** Qt の項目が落ちた（Qt の DLL や窓の部品を積み忘れた）ときこそ
-    結果を見せたいのに、Qt の窓で出そうとすると何も出ない Windows 自身の
-    メッセージ窓（user32 の MessageBoxW）を使う
+    **確かめる部品には頼らない** Qt も Rust の部品（#607）も自己診断が確かめる項目で、
+    落ちたとき（DLL や拡張を積み忘れた）こそ結果を見せたいのに、それらで窓を出そうとすると
+    何も出ない OS 自身が持つ窓の道（:func:`_native_message`）から出す
     """
     _native_message(text, MESSAGE_TITLE, warning=not passed)
 
 
-def _native_message(text: str, title: str, *, warning: bool) -> None:
-    """Windows のメッセージ窓 Windows 以外では何もしない（配るのは Windows 版だけ）"""
-    if sys.platform != "win32":
-        return
+def _native_message(
+    text: str,
+    title: str,
+    *,
+    warning: bool,
+    platform: str | None = None,
+    which: Callable[[str], str | None] = shutil.which,
+) -> bool:
+    """OS のメッセージ窓で見せる 出せたら真
+
+    Windows は user32 の MessageBoxW macOS は OS に入っている ``osascript`` Linux は
+    デスクトップの道具（GNOME の ``zenity``・KDE の ``kdialog``） どれも配る zip の外の物なので、
+    積み忘れに巻き込まれない Rust の側に置かないのは、拡張が読めないときに窓まで消えるため
+
+    Linux は道具が入っていない機械がある そのときだけ Qt の窓へ落とす Qt の項目が通って
+    アプリケーションがあるときに限る 無いまま作ると、画面の土台の部品が無い機械では
+    プロセスごと落ちる（Qt は例外ではなく強制終了で止まる）
+    """
+    platform = sys.platform if platform is None else platform
+    if platform == "win32":
+        return _windows_message(text, title, warning=warning)
+    if platform.startswith("linux") and not (
+        os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
+    ):
+        # 画面の無い機械（SSH の先・CI） 窓はどの道でも出せない 標準出力も無いので
+        # 結果は終了コードだけになる
+        return False
+    command = _dialog_command(text, title, warning=warning, platform=platform, which=which)
+    if command is not None and _run_dialog(command):
+        return True
+    return _qt_message(text, title, warning=warning)
+
+
+def _windows_message(text: str, title: str, *, warning: bool) -> bool:
     import ctypes
 
+    # ほかの OS の型の検査で windll が無いと言われないよう、属性として引く
+    windll = getattr(ctypes, "windll", None)
+    if windll is None:
+        return False
     # 0x40 は情報、0x30 は警告の印 落ちた項目があるときは目立つ方で出す
     icon = 0x30 if warning else 0x40
-    ctypes.windll.user32.MessageBoxW(None, text, title, icon)
+    return bool(windll.user32.MessageBoxW(None, text, title, icon))
+
+
+def _dialog_command(
+    text: str,
+    title: str,
+    *,
+    warning: bool,
+    platform: str,
+    which: Callable[[str], str | None] = shutil.which,
+) -> list[str] | None:
+    """窓を出す道具の命令 道具が無ければ ``None``
+
+    結果の文は引数で渡し、命令の文字の中へ埋めない 結果には例外の文（利用者の置き場や
+    引用符を含みうる）が入り、AppleScript の文へ埋めると文が壊れて窓が出ない
+    """
+    if platform == "darwin":
+        osascript = which("osascript")
+        if osascript is None:
+            return None
+        icon = "caution" if warning else "note"
+        return [
+            osascript,
+            "-e",
+            "on run argv",
+            "-e",
+            "display dialog (item 1 of argv) with title (item 2 of argv)"
+            f' buttons {{"OK"}} default button 1 with icon {icon}',
+            "-e",
+            "end run",
+            text,
+            title,
+        ]
+    zenity = which("zenity")
+    if zenity is not None:
+        # 結果の文に < や & が入っても飾りの書式として読ませない
+        kind = "--warning" if warning else "--info"
+        return [zenity, kind, "--no-markup", f"--title={title}", f"--text={text}"]
+    kdialog = which("kdialog")
+    if kdialog is not None:
+        return [kdialog, "--title", title, "--sorry" if warning else "--msgbox", text]
+    return None
+
+
+#: zenity が窓を閉じた（取り消し・Esc）ときに返させる終了コード
+#: 既定の 1 は GTK が画面に繋げなかったときと同じ値で、出なかったのに出たと読んで Qt へ落ちない
+#: 環境変数で別の値へ変え、1 を「出なかった」の側に残す
+_ZENITY_CLOSED = 5
+
+
+def _dialog_shown_codes(tool: str) -> frozenset[int]:
+    """窓が出て読まれたと読む終了コード それ以外（画面に繋げない・引数の誤り）は出なかったと読む
+
+    道具ごとに分ける osascript は OK の 1 つだけの窓で Esc でも閉じず、失敗はすべて 1 なので 0 だけ
+    kdialog は閉じると 1 を返し、画面に繋げないときは Qt が強制終了で止まる（負の値）
+    """
+    if tool == "zenity":
+        return frozenset({0, _ZENITY_CLOSED})
+    if tool == "kdialog":
+        return frozenset({0, 1})
+    return frozenset({0})
+
+
+def _run_dialog(command: list[str]) -> bool:
+    tool = Path(command[0]).stem.lower()
+    env = None
+    if tool == "zenity":
+        closed = str(_ZENITY_CLOSED)
+        env = {**os.environ, "ZENITY_CANCEL": closed, "ZENITY_ESC": closed}
+    try:
+        completed = subprocess.run(command, check=False, capture_output=True, env=env)
+    except OSError:
+        return False
+    return completed.returncode in _dialog_shown_codes(tool)
+
+
+def _qt_message(text: str, title: str, *, warning: bool) -> bool:
+    """Qt の窓 Qt の項目が通ってアプリケーションがあるときだけ出す"""
+    try:
+        from PySide6.QtWidgets import QApplication, QMessageBox
+    except ImportError:
+        return False
+    if QApplication.instance() is None:
+        return False
+    icon = QMessageBox.Icon.Warning if warning else QMessageBox.Icon.Information
+    QMessageBox(icon, title, text).exec()
+    return True
 
 
 def _version() -> str:

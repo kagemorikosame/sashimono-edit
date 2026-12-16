@@ -46,12 +46,11 @@ from sashimono.memory_usage import process_memory  # noqa: E402
 
 
 def _memory_mb() -> tuple[float, float]:
-    """（コミット, 作業セット） コミットを測れない OS では作業セットを 2 つ並べる"""
+    """（コミット, 作業セット） ほかの OS では同じ意味の値（自分だけの分, 載っている分 #612）"""
     usage = process_memory()
     if usage is None:
         return 0.0, 0.0
-    private = usage.private_mb if usage.private_mb is not None else usage.resident_mb
-    return private, usage.resident_mb
+    return usage.private_mb, usage.resident_mb
 
 
 class Steps:

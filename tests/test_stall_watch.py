@@ -15,6 +15,8 @@ from pathlib import Path
 from types import FrameType
 from typing import Any
 
+import pytest
+
 from sashimono.stall_watch import StallWatch, threshold_from_env
 
 
@@ -282,8 +284,50 @@ def test_the_memory_of_this_process_can_be_read() -> None:
     usage = process_memory()
     assert usage is not None
     assert usage.resident_mb > 1
-    if sys.platform == "win32":
-        assert usage.private_mb is not None and usage.private_mb > 1
+    # 前はほかの OS で自分だけの分が空だった 3 つの OS で埋まる（#612）
+    assert usage.private_mb > 1
+
+
+def test_linux_status_is_read_as_resident_and_private() -> None:
+    """壊れると、Linux で載っている分と自分だけの分を取り違えるか、記録の欄が空になる
+
+    Linux の読み方を Linux でない機械でも通す 単位は kB（1024 バイト）"""
+    from sashimono import native
+
+    text = (
+        "Name:\tpython3\nVmPeak:\t  900000 kB\nVmHWM:\t   80000 kB\n"
+        "VmRSS:\t   51200 kB\nRssAnon:\t   30720 kB\nRssFile:\t   20480 kB\n"
+        "VmSwap:\t    1024 kB\n"
+    )
+    assert native.memory_parse_status(text) == (51200 * 1024, (30720 + 1024) * 1024)
+    # 退避の欄が無い核（退避を切った機械）でも読む 無名の分は欠かせない
+    assert native.memory_parse_status("VmRSS:\t 10 kB\nRssAnon:\t 4 kB\n") == (10240, 4096)
+    assert native.memory_parse_status("VmRSS:\t 10 kB\n") is None
+    assert native.memory_parse_status("") is None
+
+
+def test_missing_extension_leaves_memory_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+    """壊れると、Rust の部品を積み忘れた配布版で止まりの記録そのものが例外で止まる"""
+    from sashimono import native
+    from sashimono.memory_usage import process_memory
+
+    def missing() -> None:
+        raise native.ExtensionMissingError("無い", name=native.EXTENSION)
+
+    monkeypatch.setattr(native, "memory_usage", missing)
+    assert process_memory() is None
+
+
+def test_broken_extension_leaves_memory_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+    """壊れると、拡張のファイルが壊れて読めない配布版で、見張りの糸が落ちて以後の止まりが残らない"""
+    from sashimono import native
+    from sashimono.memory_usage import process_memory
+
+    def broken() -> None:
+        raise ImportError("DLL load failed while importing _ext")
+
+    monkeypatch.setattr(native, "memory_usage", broken)
+    assert process_memory() is None
 
 
 def test_the_stack_reads_like_the_traceback_module(tmp_path: Path) -> None:
