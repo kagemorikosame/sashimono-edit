@@ -540,6 +540,11 @@ impl Listener {
             if peer_user(owned.as_raw_fd()) != Some(euid()) {
                 continue;
             }
+            // 整えられない接続は渡さずに閉じる macOS は、受ける前に相手が閉じきった接続の
+            // SO_NOSIGPIPE を EINVAL で断る（送ってすぐ切った外の AI） 印を付けずに渡すと、
+            // 答えを書いたときの SIGPIPE でアプリごと落ちうる 相手はもう答えを受け取れないので、
+            // 頼みを動かさずに捨てるのが、切れた相手の頼みで作品を変えない守り（#560）にも合う
+            // Linux は印が要らず、渡した後に見張りが切れを拾う（#611 の macOS の試験の揺れ）
             if set_flags(owned.as_raw_fd())
                 .and_then(|()| quiet_pipe(owned.as_raw_fd()))
                 .is_err()

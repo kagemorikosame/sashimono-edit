@@ -896,20 +896,91 @@ def _waiting_handler(entered: threading.Event, noticed: threading.Event) -> Any:
 
 def test_a_hung_up_caller_is_noticed_while_answering() -> None:
     """答えを待つ間に相手が切れても気付かないと、許可の窓で許された外の編集が、頼んだ相手の
-    居ない所で作品を変える（#560）
+    居ない所で作品を変える（#560） 切るのは答えを作り始めた後 送ってすぐ切ると、受ける前に
+    切れた接続を捨てる OS（macOS）では答えを作る所まで来ない（下の試験）
     """
     entered = threading.Event()
     noticed = threading.Event()
     server = PipeServer(_waiting_handler(entered, noticed), name=_name())
     server.start()
     try:
-        _send_and_hang_up(server.name, {"method": "tools/call"})
-        assert entered.wait(30)
-        assert noticed.wait(30)
+        handle = pipe._open(server.name, 2.0)
+        try:
+            pipe._client_write(handle, pipe._encode({"method": "tools/call"}, 4096))
+            assert entered.wait(GUARD_SECONDS)
+        finally:
+            handle.close()
+        assert noticed.wait(GUARD_SECONDS)
     finally:
         server.stop()
     # 受け口の外から呼べば合図は無い（答えている 1 通の物だけを見せる）
     assert pipe.connection_closed() is None
+
+
+def test_a_caller_that_hangs_up_right_after_sending_is_never_answered_unwatched() -> None:
+    """送ってすぐ切った相手の頼みを、切れに気付かないまま動かすと、頼んだ相手の居ない所で作品が
+    変わる（#560） 受ける前に切れた接続は、捨てる（macOS）か、渡して見張りが切れを拾う
+    （Linux・Windows）のどちらか 送ってすぐ切ると macOS で答えを作る所まで来ずに、前の試験が
+    30 秒待って落ちた（#611）
+    """
+    calls: list[bool] = []
+    lock = threading.Lock()
+
+    def handle(message: dict[str, Any]) -> dict[str, Any]:
+        if message.get("method") == "tools/call":
+            gone = pipe.connection_closed()
+            noticed = gone is not None and gone.wait(GUARD_SECONDS)
+            with lock:
+                calls.append(noticed)
+        return reply_ok({})
+
+    server = PipeServer(handle, name=_name())
+    server.start()
+    try:
+        for _ in range(20):
+            _send_and_hang_up(server.name, {"method": "tools/call"})
+        # 受け口は来た順に受けるので、後の問いに答えが来れば、先の 20 本はどれも受け終えている
+        assert request({"method": "hello"}, name=server.name)["ok"] is True
+        assert server.wait_clients(GUARD_SECONDS)
+    finally:
+        server.stop()
+    assert all(calls)
+
+
+def test_a_caller_gone_before_being_taken_is_handled_the_same_way_each_time() -> None:
+    """受ける前に相手が閉じきった接続 macOS は SO_NOSIGPIPE の印を断るので、渡さずに捨てる
+    （印を付けずに渡すと、答えを書いたときの SIGPIPE でアプリごと落ちうる） Linux は渡し、
+    届いた 1 通と終わりを読める どちらでも、後から来た接続は受けられる（#611）
+    """
+    if sys.platform == "win32":
+        pytest.skip("Windows の名前付きパイプは受ける前から繋がっている（受けた後に切れを見る）")
+    from sashimono.native import ipc
+
+    name = _name()
+    listener = ipc.listen(name)
+    stop = ipc.event()
+    try:
+        gone = ipc.connect(name, 2.0)
+        assert gone.write(b"gone", GUARD_SECONDS, []) == 4
+        gone.close()
+        alive = ipc.connect(name, 2.0)
+        try:
+            assert alive.write(b"alive", GUARD_SECONDS, []) == 5
+            first = listener.accept(stop)
+            assert first is not None
+            try:
+                got = first.read(16, GUARD_SECONDS, [])
+                if sys.platform == "darwin":
+                    assert got == b"alive"
+                else:
+                    assert got == b"gone"
+                    assert first.read(16, GUARD_SECONDS, []) == b""
+            finally:
+                first.close()
+        finally:
+            alive.close()
+    finally:
+        listener.close()
 
 
 def test_a_caller_that_sends_more_while_waiting_is_taken_for_gone() -> None:
