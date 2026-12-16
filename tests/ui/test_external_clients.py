@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import sys
 import threading
-import uuid
 from collections.abc import Iterator
 from functools import partial
 from pathlib import Path
@@ -32,6 +31,7 @@ from sashimono.external.setup_text import (
 from sashimono.ui.chat import ChatPanel
 from sashimono.ui.workspace import Preferences
 from tests.ai.conftest import FakeHost, make_loaded
+from tests.ipc_names import fresh_endpoint
 from tests.ui.test_chat_panel import _ready
 from tests.waiting import wait_until
 
@@ -59,10 +59,11 @@ def panel(
 ) -> Iterator[tuple[ChatPanel, str]]:
     del qt_application
     if not pipe.supported():
-        pytest.skip("名前付きパイプは Windows だけ")
+        pytest.skip("この OS には外の AI の通り道が無い")
     _ready(monkeypatch)
-    name = f"{pipe.PIPE_PREFIX}test-{uuid.uuid4().hex}"
+    name = fresh_endpoint()
     monkeypatch.setattr(pipe, "pipe_name", lambda sid=None: name)
+    monkeypatch.setattr(pipe, "_targets", lambda: [name])
     widget = ChatPanel(FakeHost(make_loaded(video_media, transcript)))
     try:
         yield widget, name

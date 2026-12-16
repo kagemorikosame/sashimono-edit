@@ -9,11 +9,16 @@
 use pyo3::prelude::*;
 
 mod buffers;
+// 外の AI の通り道は、守りを試した Windows・Linux・macOS だけで組む（PR #637 の Copilot）
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+mod ipc;
 mod limiter;
 mod memory;
 
 #[pymodule]
 fn _ext(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    ipc::register(module)?;
     limiter::register(module)?;
     memory::register(module)?;
     Ok(())

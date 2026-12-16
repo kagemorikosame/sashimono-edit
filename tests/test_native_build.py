@@ -218,19 +218,49 @@ def test_the_built_extension_is_current(tool: ModuleType) -> None:
     assert reason is None, f"{reason} .venv\\Scripts\\python.exe tools\\build_native.py で組み直す"
 
 
+def _stub_arguments(node: ast.FunctionDef) -> list[str]:
+    return [argument.arg for argument in node.args.args if argument.arg != "self"]
+
+
+def _stub_entry(node: ast.stmt) -> object:
+    """写しの関数は引数の名前 クラスは作るときの引数（``__init__``）と公開の関数ごとの引数"""
+    if isinstance(node, ast.FunctionDef):
+        return _stub_arguments(node)
+    assert isinstance(node, ast.ClassDef)
+    methods = {
+        item.name: _stub_arguments(item) for item in node.body if isinstance(item, ast.FunctionDef)
+    }
+    methods.setdefault("__init__", [])
+    return methods
+
+
+def _actual_entry(value: object) -> object:
+    if not isinstance(value, type):
+        return list(inspect.signature(value).parameters)  # type: ignore[arg-type]
+    methods: dict[str, list[str]] = {
+        name: [item for item in inspect.signature(member).parameters if item != "self"]
+        for name, member in vars(value).items()
+        if not name.startswith("_") and callable(member)
+    }
+    # 作れないクラス（拡張が返すだけの物）は引数が無いと見る 写しにも __init__ を書かない
+    methods["__init__"] = list(inspect.signature(value).parameters)
+    return methods
+
+
 def test_the_type_stub_matches_the_extension(extension: ModuleType) -> None:
-    """型の写し（_ext.pyi）の関数の名前と引数の名前が、拡張の物と同じ
+    """型の写し（_ext.pyi）の関数とクラスの名前と引数の名前が、拡張の物と同じ
 
     mypy は拡張の中を読めず写しだけを信じる 食い違うと、型検査は通るのに呼んだ所で落ちる
+    クラス（外の AI の通り道 #611）は、作るときの引数と、公開の関数ごとの引数を照らす
     """
     stub = ast.parse((ROOT / "src" / "sashimono" / "native" / "_ext.pyi").read_text("utf-8"))
     written = {
-        node.name: [argument.arg for argument in node.args.args]
+        node.name: _stub_entry(node)
         for node in stub.body
-        if isinstance(node, ast.FunctionDef)
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef))
     }
     actual = {
-        name: list(inspect.signature(value).parameters)
+        name: _actual_entry(value)
         for name, value in vars(extension).items()
         if not name.startswith("_") and callable(value)
     }
