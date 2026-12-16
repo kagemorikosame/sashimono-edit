@@ -141,7 +141,7 @@ class Folder:
         """誰も開いていないときだけ消す 消せたら真
 
         別のアプリが開いたまま書いている物を消すと、その更新ごと失う 開いている人を
-        消すまで締め出せない OS（Linux と macOS）や、確かめに失敗したときは消さない
+        確かめられない OS（macOS）や、確かめに失敗したときは消さない
         """
         return native.safe_io_delete_if_unheld(self._handle, str(self.path), name)
 

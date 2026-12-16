@@ -3676,6 +3676,15 @@ class MainWindow(QMainWindow):
                 note += tr(
                     "（置き換える前の作品は {name} として残した）", name=approved.kept[-1].name
                 )
+            if approved.waiting:
+                # 片付けられずに溜まっている 黙ると、AI が保存するたびに作品の大きさのファイルが
+                # 増える 開いている人を確かめずに消すと相手の更新を失うので、人に見て消してもらう
+                note += tr(
+                    "（前の作品が世代の数を {count} 本超えて残っている 要らなければ消してください:"
+                    " {oldest}）",
+                    count=len(approved.waiting),
+                    oldest=approved.waiting[0],
+                )
         # AI の保存は書く先のフォルダを押さえている 保存済みの印を付けて退避を消す前に、
         # 差し替えられていないかを照らす Linux と macOS では差し替えを止められず、書いたのは
         # 移されたフォルダの中になる 照らす前に印を付けると、断った保存が保存済みに見える

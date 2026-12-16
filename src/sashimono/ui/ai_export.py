@@ -30,7 +30,7 @@ from PySide6.QtCore import QObject, QThread, Signal
 from sashimono.ai.host import EXPORT_RUNNING, ToolError, reason_of
 from sashimono.ai.safety import pinned
 from sashimono.core.i18n import fill_later, tr_later
-from sashimono.core.io.atomic import Expected, copy_atomic
+from sashimono.core.io.atomic import Expected, copy_atomic, describe_waiting
 from sashimono.core.model import Project
 from sashimono.core.userdirs import cache_root
 from sashimono.engine.encode import BitrateChoice, ExportError, ExportSettings
@@ -207,6 +207,9 @@ class _Worker(QObject):
         if self._expect is not None and self._expect.kept:
             # 置き換える前の書き出しは消さずに残した（:mod:`sashimono.core.io.atomic`） 場所を伝える
             note = f"（置き換える前のファイルは {self._expect.kept[-1]} として残しました）"
+            if self._expect.waiting:
+                # 片付けられずに溜まっている 黙ると、書き出すたびに動画の大きさのファイルが増える
+                note += f"（{describe_waiting(self._expect.waiting)}）"
         # 何で書いたかを AI と人の両方へ伝える 黙っていると、AI が GPU で書いたと説明しかねない
         extra = "".join(f" {text}" for text in notes)
         self.finished.emit(f"{placed}{note}{extra}")

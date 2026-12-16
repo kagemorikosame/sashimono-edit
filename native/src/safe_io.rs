@@ -13,9 +13,10 @@
 //!   先の名前があれば断るので、置き換えないことは同じ 途中で落ちると両方の名前が残るだけ）
 //! - 錠のファイル 持ち主が開いたままにしている間は「使っている」 Windows は開いている物を
 //!   消せないことで、ほかはカーネルのファイルロック（`flock`）で見分ける
-//! - 誰も開いていない時だけ消す Windows は共有を許さず「閉じたら消す」印で開く Linux と macOS は
-//!   消すまで開いている人を締め出す手段が無いので消さない（Linux の書き込みのリースは、相手が
-//!   待っている間に期限で外れうる 外れた後に消すと、相手が開いて書いている物を消す）
+//! - 誰も開いていない時だけ消す Windows は共有を許さず「閉じたら消す」印で開く Linux は
+//!   書き込みのリース（`F_SETLEASE`）を取り、自分だけが知る名前へ移してからリースが破られて
+//!   いないかを見る（破られていれば元の名前へ戻す） macOS は開いている人を確かめる手段が無いので
+//!   消さない
 //!
 //! Python の側（`core/io/folder_pin.py` `atomic.py` `locks.py`）は OS で分かれずにここを呼ぶ
 //! 渡す手（handle）は Windows ではフォルダのハンドル、ほかは記述子 押さえない Windows の手は 0
@@ -422,10 +423,113 @@ mod os {
         Ok(())
     }
 
-    /// 開いている人を確かめて、消すまで締め出す手段が無い 確かめられない物は消さない
+    /// Linux 誰も開いていない時だけ消す 開いている人がいれば消さない
     ///
-    /// Linux の書き込みのリースは、取れた後でも、相手が開くのを待っている間に期限で外れうる
-    /// （PR #638 の CodeRabbit の指摘） 外れた後に消すと、開いて書いている相手の物を消す
+    /// 書き込みのリース（F_SETLEASE）は、ほかに誰もそのファイルを開いていないときだけ取れる
+    /// ただしリースは、取った後に相手が開こうとして待つ間に期限で外れうる（PR #638 の CodeRabbit
+    /// の指摘） そこで名前をすぐには消さず、次の順で行う
+    ///
+    /// 1. リースを取る 取れなければ誰かが開いているので消さない
+    /// 2. 自分だけが知る名前（`.<名前>.<印>.deleting`）を張り、元の名前を外す 元の名前で新しく
+    ///    開こうとする相手は、ここから先は「無い」と断られる（書いている物を失うことは無い）
+    /// 3. リースがまだ破られていないかを見る 破られていれば、元の名前を外す前に誰かが開いた
+    ///    （待っている・期限で通った） そのときは張った名前を元の名前へ戻して消さない 戻せば、
+    ///    相手が開いた物にはまた名前が付いているので、相手の更新は消えない
+    /// 4. 破られていなければ、自分だけが知る名前を外す この名前を開く相手はいない
+    ///
+    /// リースの知らせの信号（既定の SIGIO はプロセスごと終わる）は SIGURG に替える SIGURG に
+    /// 誰かが受け口を付けていれば、知らせが割り込むので消さない
+    #[cfg(target_os = "linux")]
+    pub fn delete_if_unheld(handle: Handle, _folder: &Path, name: &OsStr) -> bool {
+        const F_SETSIG: libc::c_int = 10;
+        let (Ok(folder), Ok(text)) = (descriptor(handle), c_text(name)) else {
+            return false;
+        };
+        if !signal_is_ignored(libc::SIGURG) {
+            return false;
+        }
+        // O_NONBLOCK 相手がリースを持っていれば、待たずに断られる
+        let flags =
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK | libc::O_NOCTTY;
+        // SAFETY: text は NUL で終わる
+        let Ok(opened) = check(unsafe { libc::openat(folder, text.as_ptr(), flags) }) else {
+            return false;
+        };
+        let file = Owned(opened);
+        let Ok(held) = status(file.0) else {
+            return false;
+        };
+        if held.st_mode & libc::S_IFMT != libc::S_IFREG {
+            return false;
+        }
+        // SAFETY: 自分の記述子の設定だけを変える
+        if unsafe { libc::fcntl(file.0, F_SETSIG, libc::SIGURG) } != 0
+            || unsafe { libc::fcntl(file.0, libc::F_SETLEASE, libc::F_WRLCK) } != 0
+        {
+            return false;
+        }
+        let removed = remove_under_lease(folder, &text, name, file.0, &held);
+        // SAFETY: 自分のリースを放す 閉じても放れるが、閉じるまでの間に開こうとする相手を待たせない
+        unsafe { libc::fcntl(file.0, libc::F_SETLEASE, libc::F_UNLCK) };
+        removed
+    }
+
+    /// 上の 2 から 4 リースを持ったまま呼ぶ
+    #[cfg(target_os = "linux")]
+    fn remove_under_lease(
+        folder: libc::c_int,
+        text: &CString,
+        name: &OsStr,
+        file: libc::c_int,
+        held: &libc::stat,
+    ) -> bool {
+        // 開いた後に名前が別の物へ替わっていれば、その名前は触らない
+        match status_at(folder, text, libc::AT_SYMLINK_NOFOLLOW) {
+            Ok(named) if same(held, &named) => {}
+            _ => return false,
+        }
+        let mut hidden = OsString::from(".");
+        hidden.push(name);
+        hidden.push(format!(".{}.deleting", unique()));
+        let Ok(hidden) = c_text(&hidden) else {
+            return false;
+        };
+        // SAFETY: どちらの名前も NUL で終わる 名前そのものを張る（辿らない）
+        if unsafe { libc::linkat(folder, text.as_ptr(), folder, hidden.as_ptr(), 0) } != 0 {
+            return false;
+        }
+        // SAFETY: text は NUL で終わる
+        if unsafe { libc::unlinkat(folder, text.as_ptr(), 0) } != 0 {
+            // SAFETY: 今張った名前を外すだけ 元の名前は残っている
+            unsafe { libc::unlinkat(folder, hidden.as_ptr(), 0) };
+            return false;
+        }
+        // SAFETY: 自分の記述子のリースの今の形を読むだけ
+        let lease = unsafe { libc::fcntl(file, libc::F_GETLEASE) };
+        if lease != libc::F_WRLCK {
+            // 元の名前を外すまでに誰かが開いた 名前を戻して、相手の物を残す
+            let _ = rename_new(folder, &hidden, folder, text);
+            return false;
+        }
+        // SAFETY: hidden は NUL で終わる 自分だけが知る名前を外す
+        unsafe { libc::unlinkat(folder, hidden.as_ptr(), 0) == 0 }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn signal_is_ignored(signal: libc::c_int) -> bool {
+        let mut current = std::mem::MaybeUninit::<libc::sigaction>::uninit();
+        // SAFETY: 今の受け口を読むだけ（新しい値は渡さない）
+        if unsafe { libc::sigaction(signal, std::ptr::null(), current.as_mut_ptr()) } != 0 {
+            return false;
+        }
+        // SAFETY: sigaction が成功したので埋まっている
+        let handler = unsafe { current.assume_init() }.sa_sigaction;
+        handler == libc::SIG_DFL || handler == libc::SIG_IGN
+    }
+
+    /// macOS などは、ほかに開いている人を確かめる手段が無い 確かめられない物は消さない
+    /// 消せずに上限を超えた分は、呼ぶ側が人に知らせる（`Expected.waiting`）
+    #[cfg(not(target_os = "linux"))]
     pub fn delete_if_unheld(_handle: Handle, _folder: &Path, _name: &OsStr) -> bool {
         false
     }

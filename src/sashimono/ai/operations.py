@@ -330,7 +330,7 @@ from sashimono.core.emphasis import (
 )
 from sashimono.core.i18n import fill_later, tr_later
 from sashimono.core.io.aliases import Alias
-from sashimono.core.io.atomic import Expected, expect_now
+from sashimono.core.io.atomic import Expected, describe_waiting, expect_now
 from sashimono.core.io.presets import Preset
 from sashimono.core.io.serialize import SUFFIX, json_text
 from sashimono.core.io.subtitles import SUBTITLE_SUFFIXES, subtitles_in_range
@@ -10712,11 +10712,15 @@ def _kept(consent: Consent) -> dict[str, str]:
     basis = consent.basis
     if basis is None or not basis.kept:
         return {}
-    return {
+    answer = {
         "previous_kept_as": str(basis.kept[-1]),
         "previous_note": "置き換える前のファイルを消さずに残しました 古い物から片付けます"
-        "（バックアップの世代数と同じ本数）",
+        "（バックアップの世代数と同じ本数 誰かが開いている物は片付けません）",
     }
+    if basis.waiting:
+        # 片付けられずに溜まっている 黙ると、置き換えるたびに作品の大きさのファイルが増える
+        answer["previous_waiting"] = describe_waiting(basis.waiting)
+    return answer
 
 
 def _consented(

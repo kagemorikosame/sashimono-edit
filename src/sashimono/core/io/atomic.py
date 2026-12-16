@@ -33,6 +33,7 @@ __all__ = [
     "TargetChangedError",
     "copy_atomic",
     "copy_out_of_folder",
+    "describe_waiting",
     "expect_now",
     "fill_atomic",
     "find_aside",
@@ -199,6 +200,10 @@ class Expected:
     keep: int = field(default=KEPT_GENERATIONS, compare=False)
     #: 置き換えた前のファイルを残した場所（書いた後に足す） 呼んだ側が AI と人に知らせる
     kept: list[Path] = field(default_factory=list, compare=False)
+    #: 世代の数を超えたのに片付けられずに残っている前のファイル（書いた後に入れる 古い順）
+    #: 誰かが開いている物と、開いている人を確かめられない OS（macOS）の物 黙って溜めないよう、
+    #: 呼んだ側が AI と人に知らせ、要らなければ消してもらう
+    waiting: list[Path] = field(default_factory=list, compare=False)
 
 
 class TargetChangedError(FileExistsError):
@@ -335,11 +340,12 @@ def _replace_expected(temporary: Path, path: Path, expect: Expected) -> None:
         _put_back(aside, path)
         raise
     try:
-        kept = _keep_beside(aside, path, expect.keep)
+        kept = _keep_beside(aside, path)
     except Exception:
         # 新しいファイルは付け終えている 退けた物は退けた名前のまま残っているので、それを伝える
         kept = aside
     expect.kept.append(kept)
+    expect.waiting[:] = _tidy_kept(path, max(1, expect.keep))
 
 
 #: 置き換えた前のファイルを残す名前の形 ``<元の名前の頭>.before-<時刻><元の後ろ>``
@@ -348,7 +354,7 @@ _BEFORE = "{stem}.before-{stamp}{suffix}"
 _BEFORE_STAMP = re.compile(r"\d{8}-\d{6}-\d{6}-\d{3}")
 
 
-def _keep_beside(aside: Path, path: Path, keep: int) -> Path:
+def _keep_beside(aside: Path, path: Path) -> Path:
     """退けた前のファイルを、消さずに同じフォルダの決まった名前で残す 残した場所を返す
 
     消さないのは、別のアプリが消す共有（FILE_SHARE_DELETE）を許して書く先を開いたまま
@@ -356,8 +362,7 @@ def _keep_beside(aside: Path, path: Path, keep: int) -> Path:
     改名は同じ実体を動かすだけなので、その更新もここに残る 同じフォルダにするのは、別の
     ドライブへ動かすと写して消すことになり、同じく消してしまうから
 
-    溜まり続けないよう、同じ書く先の物を ``keep`` 本に保つ 1 回で消すのは 1 本まで
-    （バックアップの世代の入れ替えと同じ決まり 設定を減らしても、保存のたびにまとめて消さない）
+    溜まり続けないよう、呼ぶ側が同じ書く先の物を ``keep`` 本に保つ（:func:`_tidy_kept`）
     残す名前へ付けられなければ、退けた名前のまま残して返す
     """
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
@@ -375,9 +380,7 @@ def _keep_beside(aside: Path, path: Path, keep: int) -> Path:
             continue
         except OSError:
             return aside
-        kept = path.with_name(name)
-        _tidy_kept(path, max(1, keep))
-        return kept
+        return path.with_name(name)
     return aside
 
 
@@ -398,23 +401,61 @@ def _next_number(path: Path, stamp: str) -> int:
     return max(numbers) + 1
 
 
-def _tidy_kept(path: Path, keep: int) -> None:
-    """同じ書く先の、残した前のファイルを古い物から 1 本だけ消して ``keep`` 本に近づける"""
+def _tidy_kept(path: Path, keep: int) -> list[Path]:
+    """同じ書く先の、残した前のファイルを古い物から 1 本だけ消して ``keep`` 本に近づける
+
+    1 回で消すのは 1 本まで（バックアップの世代の入れ替えと同じ決まり 設定を減らしても、保存の
+    たびにまとめて消さない） 消せずに ``keep`` 本を超えている物を古い順に返す 呼ぶ側が知らせる
+
+    消す途中で落ちて残った隠れた名前（Linux の ``.<名前>.<印>.deleting``）も、誰も開いていな
+    ければ片付ける 残すと、消したはずの前のファイルが見えないまま溜まる
+    """
     head = f"{path.stem}.before-"
     try:
         with folder_of(path.parent) as folder:
+            names = folder.names()
             kept = sorted(
                 name
-                for name in folder.names()
+                for name in names
                 if name.startswith(head)
                 and name.endswith(path.suffix)
                 and _BEFORE_STAMP.fullmatch(name[len(head) : len(name) - len(path.suffix)])
                 and _is_file_in(folder, name)
             )
+            stranded = [
+                name
+                for name in names
+                if name.startswith(f".{head}")
+                and name.endswith(_DELETING_SUFFIX)
+                and _is_file_in(folder, name)
+            ]
     except OSError:
-        return
-    for name in kept[: max(0, len(kept) - keep)][:1]:
+        return []
+    for name in stranded:
         _delete_if_unheld(path.parent / name)
+    over = kept[: max(0, len(kept) - keep)]
+    if over and _delete_if_unheld(path.parent / over[0]):
+        over = over[1:]
+    return [path.parent / name for name in over]
+
+
+def describe_waiting(waiting: list[Path]) -> str:
+    """片付けられずに世代の数を超えている前のファイルを知らせる文 無ければ空
+
+    黙って溜めると、置き換えるたびに作品や動画の大きさのファイルが増え続ける 開いている人を
+    確かめられないまま消すと、開いて書いている相手の更新を失うので、人に見て消してもらう
+    """
+    if not waiting:
+        return ""
+    return (
+        f"置き換える前のファイルが世代の数を {len(waiting)} 本超えて残っています 開いている"
+        "アプリがあるか、この OS では開いている人を確かめられないので片付けていません 要らなければ"
+        f"消してください 一番古い物: {waiting[0]}"
+    )
+
+
+#: Linux で消す途中の隠れた名前の後ろ（``native/src/safe_io.rs`` の ``remove_under_lease``）
+_DELETING_SUFFIX = ".deleting"
 
 
 def _expect_in(path: Path) -> Expected:
@@ -432,7 +473,7 @@ def _delete_if_unheld(path: Path) -> bool:
 
     残した前のファイルは、別のアプリが消す共有を許して開いたまま書いている物かもしれない
     （そのために消さずに残した） 普通に消すと、その更新ごと失う 開いている人がいれば消さず、
-    次の片付けで改めて見る 消すまで開いている人を締め出せない OS（Linux と macOS）では消さない
+    次の片付けで改めて見る 開いている人を確かめられない OS（macOS）では消さない
     確かめ方は OS ごとに違い、Rust の拡張が選ぶ
     （:meth:`~sashimono.core.io.folder_pin.Folder.delete_if_unheld`）
     """

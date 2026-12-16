@@ -91,12 +91,40 @@ class TestScratchIsAlwaysNew:
         assert original.read_bytes() == b"original"
 
 
-#: 残した前のファイルを片付けで消すのは、消すまで開いている人を締め出せる Windows だけ
-#: （_delete_if_unheld 共有を許さない開き方 #610） Linux の書き込みのリースは待つ間に期限で
-#: 外れうるので頼らず、macOS と同じく消さない（PR #638 の CodeRabbit の指摘） 本数を数える
-#: 試験はほかの OS では走らせない
+def _holders_can_be_seen() -> bool:
+    """この機械で、開いている人を確かめて片付けられるか（_delete_if_unheld #610）
+
+    Windows は共有を許さない開き方で、Linux は書き込みのリースで確かめる macOS は手段が無い
+    Linux でもリースを切った機械（fs.leases-enable=0）では取れないので、使い捨てのファイルで
+    実際に取れるかを見る 取れない所で片付けを求める試験を走らせると、守りどおりに残したのを
+    壊れたと読む
+    """
+    if sys.platform == "win32":
+        return True
+    if sys.platform != "linux":
+        return False
+    import importlib
+    import tempfile
+
+    control = importlib.import_module("fcntl")
+    with tempfile.TemporaryDirectory() as folder:
+        probe = Path(folder) / "probe"
+        probe.write_bytes(b"")
+        number = os.open(probe, os.O_RDONLY)
+        try:
+            control.fcntl(number, control.F_SETLEASE, control.F_WRLCK)
+        except OSError:
+            return False
+        finally:
+            os.close(number)
+    return True
+
+
+#: 残した前のファイルを片付けで消すのは、開いている人を確かめられる所だけ（上の関数）
+#: 本数を数える試験は、確かめられない所では走らせない
+_HOLDERS_SEEN = _holders_can_be_seen()
 _HOLDERS_UNSEEN = pytest.mark.skipif(
-    sys.platform != "win32", reason="開いている人を締め出せるのは Windows だけなので片付けない"
+    not _HOLDERS_SEEN, reason="開いている人を確かめられないので片付けない"
 )
 
 
@@ -322,7 +350,7 @@ class TestEveryFailureAfterMovingAside:
         # 見えるか、退けた名前のまま残った前のファイルの場所が伝わらない
         target, expect = _approved(tmp_path)
 
-        def fail(_aside: Path, _path: Path, _keep: int) -> Path:
+        def fail(_aside: Path, _path: Path) -> Path:
             raise RuntimeError("試験: 残せない")
 
         monkeypatch.setattr(atomic, "_keep_beside", fail)
@@ -386,7 +414,7 @@ class TestTidyingKeepsWhatOthersHold:
         write_atomic(target, "3", expect=replace(expect_now(target), keep=1))
         assert not oldest.exists()
 
-    @pytest.mark.skipif(sys.platform == "win32", reason="締め出せないのは Windows のほか")
+    @pytest.mark.skipif(_HOLDERS_SEEN, reason="確かめられない所の話")
     def test_where_holders_cannot_be_seen_nothing_is_deleted(self, tmp_path: Path) -> None:
         # 壊れると、開いている人を確かめられない OS で、書き込み中かもしれない物を消す
         kept = tmp_path / "完成.before-20261015-101500-123456-000.mp4"
@@ -398,8 +426,54 @@ class TestTidyingKeepsWhatOthersHold:
         # 壊れると（確かめられる OS で消せないと）、AI が置き換えるたびに前のファイルが溜まる
         kept = tmp_path / "完成.before-20261015-101500-123456-000.mp4"
         kept.write_bytes(b"before")
-        assert atomic._delete_if_unheld(kept) is (sys.platform == "win32")
-        assert kept.exists() is (sys.platform != "win32")
+        assert atomic._delete_if_unheld(kept) is _HOLDERS_SEEN
+        assert kept.exists() is not _HOLDERS_SEEN
+        # 消す途中の隠れた名前も残さない（Linux は自分だけが知る名前へ移してから消す）
+        assert [path.name for path in tmp_path.iterdir()] == ([] if _HOLDERS_SEEN else [kept.name])
+
+    @pytest.mark.skipif(sys.platform != "linux", reason="リースの知らせの信号は Linux の話")
+    def test_a_lease_is_not_taken_when_its_signal_has_a_handler(self, tmp_path: Path) -> None:
+        # 壊れると、知らせの信号（SIGURG）を受ける口を持つプロセスで、片付けの最中に誰かが
+        # 開いたとき、その口が思わぬ時に呼ばれる 確かめられないので消さない
+        import signal
+
+        # 名前で引く mypy は Windows として読み、Windows に無い signal.SIGURG を断る
+        urgent = signal.Signals["SIGURG"]
+        kept = tmp_path / "完成.before-20261015-101500-123456-000.mp4"
+        kept.write_bytes(b"before")
+        previous = signal.signal(urgent, lambda _number, _frame: None)
+        try:
+            assert atomic._delete_if_unheld(kept) is False
+        finally:
+            signal.signal(urgent, previous)
+        assert kept.exists()
+
+    @_HOLDERS_UNSEEN
+    def test_a_name_stranded_while_deleting_is_tidied(self, tmp_path: Path) -> None:
+        # 壊れると、消す途中で落ちて残った隠れた名前（Linux）が、見えないまま溜まる
+        target = tmp_path / "完成.mp4"
+        target.write_bytes(b"0")
+        stranded = tmp_path / ".完成.before-20261015-101500-123456-000.mp4.0a1b.deleting"
+        stranded.write_bytes(b"before")
+        write_atomic(target, "1", expect=replace(expect_now(target), keep=1))
+        assert not stranded.exists()
+
+    def test_what_cannot_be_tidied_is_reported_not_piled_up_silently(self, tmp_path: Path) -> None:
+        # 壊れると、開いている物や確かめられない OS の物が世代の数を超えても黙って溜まり、
+        # 置き換えるたびに作品や動画の大きさのファイルが増え続ける
+        target = tmp_path / "完成.mp4"
+        target.write_bytes(b"0")
+        write_atomic(target, "1", expect=replace(expect_now(target), keep=1))
+        oldest = next(path for path in tmp_path.iterdir() if path != target)
+        release = _hold_sharing_delete(oldest)
+        try:
+            expect = replace(expect_now(target), keep=1)
+            write_atomic(target, "2", expect=expect)
+        finally:
+            release()
+        assert expect.waiting == [oldest]
+        assert str(oldest) in atomic.describe_waiting(expect.waiting)
+        assert atomic.describe_waiting([]) == ""
 
 
 class TestSubtitleFiles:
