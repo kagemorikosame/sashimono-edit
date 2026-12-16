@@ -62,6 +62,7 @@ from sashimono.core.model import Project
 from sashimono.engine.package.plan import file_paths
 from sashimono.external.limits import DEFAULT_WAIT_SECONDS, WAIT_CHOICES
 from sashimono.external.pipe import (
+    UNSUPPORTED_MESSAGE,
     PipeError,
     PipeServer,
     connection_closed,
@@ -1203,7 +1204,7 @@ class RemoteAccess:
             # 前の受け口がまだ閉じ終えていない 開けたとは返さない（次に設定を当てたときにまた試す）
             return "前の受け口を閉じている途中です 少し待ってから設定を入れ直してください"
         if not supported():
-            return "外の AI からの接続は、今は Windows だけで使えます"
+            return UNSUPPORTED_MESSAGE
         try:
             # 受け口は作り直さず使い回す 前に切った時の接続が残っていれば、それが終わるまで
             # 開かずに訳を返す（別の物にすると、残った接続を見分けられない）

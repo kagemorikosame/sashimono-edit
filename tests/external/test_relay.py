@@ -9,7 +9,6 @@ import json
 import os
 import subprocess
 import sys
-import uuid
 from collections.abc import Iterator
 from functools import partial
 from pathlib import Path
@@ -26,6 +25,7 @@ from sashimono.external.pipe import (
     reply_ok,
 )
 from sashimono.external.relay import EARLY_CANCELS, PipeBackend
+from tests.ipc_names import fresh_endpoint
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -175,6 +175,7 @@ RELAY_CHILD = (
     "import sys\n"
     "from sashimono.external import pipe\n"
     "pipe.pipe_name = lambda sid=None: sys.argv[1]\n"
+    "pipe._targets = lambda: [sys.argv[1]]\n"
     "from sashimono.app import main\n"
     "raise SystemExit(main(['sashimono', '--mcp']))\n"
 )
@@ -185,14 +186,14 @@ def _relay(name: str, lines: list[dict[str, Any]]) -> subprocess.CompletedProces
 
 
 def _test_name() -> str:
-    return f"{pipe.PIPE_PREFIX}test-{uuid.uuid4().hex}"
+    return fresh_endpoint()
 
 
 @pytest.fixture
 def app_pipe() -> Iterator[tuple[str, list[dict[str, Any]]]]:
     """アプリの代わりの受け口 試験ごとの名前で受ける"""
     if not pipe.supported():
-        pytest.skip("名前付きパイプは Windows だけ")
+        pytest.skip("この OS には外の AI の通り道が無い")
     seen: list[dict[str, Any]] = []
 
     def handle(message: dict[str, Any]) -> dict[str, Any]:
@@ -239,7 +240,7 @@ def test_the_mcp_flag_relays_to_the_app(app_pipe: tuple[str, list[dict[str, Any]
     assert sorted(methods[1:]) == ["tools/call", "tools/list"]
 
 
-@pytest.mark.skipif(not pipe.supported(), reason="名前付きパイプは Windows だけ")
+@pytest.mark.skipif(not pipe.supported(), reason="この OS には外の AI の通り道が無い")
 def test_the_mcp_flag_without_the_app_says_so_and_ends() -> None:
     """アプリが無いのに待ち続けると、外の AI の起動が上限まで止まる"""
     completed = _relay(
@@ -252,7 +253,9 @@ def test_the_mcp_flag_without_the_app_says_so_and_ends() -> None:
     assert "外の AI からの接続を受け付ける" in reply["error"]["message"]
 
 
-@pytest.mark.skipif(not pipe.supported(), reason="受け継いだハンドルから開き直すのは Windows だけ")
+@pytest.mark.skipif(
+    sys.platform != "win32", reason="受け継いだハンドルから開き直すのは Windows だけ"
+)
 def test_missing_std_streams_are_reopened_from_inherited_handles(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
