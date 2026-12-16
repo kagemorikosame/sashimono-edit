@@ -469,7 +469,9 @@ class TestPinnedFolder:
             expect = expect_now(target) if approved else None
             folder.rename(moved)
             folder.symlink_to(outside, target_is_directory=True)
-            write_atomic(target, "新しい中身", expect=expect)
+            # 書いた後、成功を返す前に照らして断る（書いた物は押さえたフォルダの中に残る）
+            with pytest.raises(FolderSwappedError):
+                write_atomic(target, "新しい中身", expect=expect)
             with pytest.raises(FolderSwappedError):
                 pinned.verify()
         assert (moved / "作品.sme").read_text(encoding="utf-8") == "新しい中身"
