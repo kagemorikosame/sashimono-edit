@@ -591,6 +591,32 @@ class TestTheTargetChangingAfterApproval:
         assert result["state"] == "done", result
         assert target.read_bytes() == b"new video"
 
+    @HELD_WRITES
+    def test_the_copy_for_older_versions_exists_before_the_new_project_is_placed(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、新しい形式の本体を置いてから前の版で開ける写し（.bak）を作るので、その間に
+        # 止まると、前の版へ戻しても開ける作品が残らない（PR #638 の CodeRabbit の指摘）
+        # また AI の保存が親フォルダを作り直すと、押さえた後に上のフォルダを差し替えられたとき、
+        # 許した範囲の外にフォルダを作る
+        project_file = folder / "作品.sme"
+        old_format = json.dumps({"format": "sashimono-project", "version": FORMAT_VERSION - 1})
+        project_file.write_text(old_format, encoding="utf-8")
+        pre_upgrade = folder / f"作品.sme{PRE_UPGRADE_SUFFIX}"
+        seen: list[tuple[str | None, object]] = []
+        real_save = save_project
+
+        def watch(project: Project, path: Path, **options: Any) -> None:
+            copied = pre_upgrade.read_text(encoding="utf-8") if pre_upgrade.exists() else None
+            seen.append((copied, options.get("make_parents", True)))
+            real_save(project, path, **options)
+
+        monkeypatch.setattr(main_window, "save_project", watch)
+        _asked, box = _drive(window, _operation("save_project"), {})
+        assert box.get("error") is None
+        assert seen == [(old_format, False)]
+        assert pre_upgrade.read_text(encoding="utf-8") == old_format
+
     def test_a_refused_save_leaves_the_backups_and_the_pre_upgrade_copy_alone(
         self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

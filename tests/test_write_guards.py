@@ -35,6 +35,7 @@ from sashimono.core.io.folder_pin import (
     pin_folder,
     verify_pinned,
 )
+from sashimono.core.io.serialize import save_project
 from sashimono.core.io.subtitles import save_subtitles
 from sashimono.core.model import Project
 
@@ -731,6 +732,18 @@ class TestPinnedFolder:
             folder.mkdir()
             found = atomic.find_aside(pinned.path / "作品.sme")
         assert found is not None and found.name == aside.name
+
+    def test_a_project_save_without_making_parents_does_not_make_folders(
+        self, tmp_path: Path
+    ) -> None:
+        # 壊れると、AI の保存が名前の道筋で親フォルダを作り直し、押さえた後に上のフォルダを
+        # 差し替えられたとき、許した範囲の外にフォルダを作る（PR #638 の CodeRabbit の指摘）
+        target = tmp_path / "無いフォルダ" / "作品.sme"
+        with pytest.raises(FileNotFoundError):
+            save_project(Project.create(), target, make_parents=False)
+        assert not target.parent.exists()
+        save_project(Project.create(), target)
+        assert target.is_file()
 
     def test_names_outside_the_pinned_folder_are_refused(self, tmp_path: Path) -> None:
         # 壊れると、区切りを含む名前（../外）で、押さえたフォルダの外の物を作る・消す

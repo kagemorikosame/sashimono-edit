@@ -430,8 +430,9 @@ mod os {
     /// の指摘） そこで名前をすぐには消さず、次の順で行う
     ///
     /// 1. リースを取る 取れなければ誰かが開いているので消さない
-    /// 2. 自分だけが知る名前（`.<名前>.<印>.deleting`）を張り、元の名前を外す 元の名前で新しく
-    ///    開こうとする相手は、ここから先は「無い」と断られる（書いている物を失うことは無い）
+    /// 2. 置き換えない改名で、自分だけが知る名前（`.<名前>.<印>.deleting`）へ 1 度に移し、移した
+    ///    物がリースを取った物かを照らす 違えば戻す 元の名前で新しく開こうとする相手は、ここから
+    ///    先は「無い」と断られる（書いている物を失うことは無い）
     /// 3. リースがまだ破られていないかを見る 破られていれば、元の名前を外す前に誰かが開いた
     ///    （待っている・期限で通った） そのときは張った名前を元の名前へ戻して消さない 戻せば、
     ///    相手が開いた物にはまた名前が付いているので、相手の更新は消えない
@@ -483,26 +484,28 @@ mod os {
         file: libc::c_int,
         held: &libc::stat,
     ) -> bool {
-        // 開いた後に名前が別の物へ替わっていれば、その名前は触らない
-        match status_at(folder, text, libc::AT_SYMLINK_NOFOLLOW) {
-            Ok(named) if same(held, &named) => {}
-            _ => return false,
-        }
         let mut hidden = OsString::from(".");
         hidden.push(name);
         hidden.push(format!(".{}.deleting", unique()));
         let Ok(hidden) = c_text(&hidden) else {
             return false;
         };
-        // SAFETY: どちらの名前も NUL で終わる 名前そのものを張る（辿らない）
-        if unsafe { libc::linkat(folder, text.as_ptr(), folder, hidden.as_ptr(), 0) } != 0 {
-            return false;
+        // 名前を確かめてから張るのでは、その間に別のアプリが同じ名前へ別のファイルを付け替えると、
+        // そちら（開いて書いている物）を移して消す（PR #638 の CodeRabbit の指摘） 置き換えない
+        // 改名で 1 度に移し、移した物の身元がリースを取った物かを照らす 置き換えない改名が無い
+        // ファイルシステムでは確かめられないので消さない
+        match exclusive_rename(folder, text, folder, &hidden) {
+            Ok(true) => {}
+            _ => return false,
         }
-        // SAFETY: text は NUL で終わる
-        if unsafe { libc::unlinkat(folder, text.as_ptr(), 0) } != 0 {
-            // SAFETY: 今張った名前を外すだけ 元の名前は残っている
-            unsafe { libc::unlinkat(folder, hidden.as_ptr(), 0) };
-            return false;
+        match status_at(folder, &hidden, libc::AT_SYMLINK_NOFOLLOW) {
+            Ok(moved) if same(held, &moved) => {}
+            _ => {
+                // 移したのは別の物 元の名前へ戻す（戻せなくても消さない 隠れた名前は次の片付けで
+                // 呼ぶ側が見つけ、消せなければ知らせる）
+                let _ = rename_new(folder, &hidden, folder, text);
+                return false;
+            }
         }
         // SAFETY: 自分の記述子のリースの今の形を読むだけ
         let lease = unsafe { libc::fcntl(file, libc::F_GETLEASE) };

@@ -1195,6 +1195,7 @@ def save_project(
     expect: Expected | None = None,
     relative: bool = True,
     relative_to: Path | None = None,
+    make_parents: bool = True,
 ) -> None:
     """プロジェクトをファイルへ書き出す
 
@@ -1207,9 +1208,14 @@ def save_project(
     relative_to は相対の場所を数えるフォルダ 省けば書く先のフォルダ 仮のフォルダへ書いて
     から動かす物（パッケージの展開）は動かした先を渡す 仮のフォルダから数えると
     ../作品/media/… になり、展開したフォルダの名前を変えると素材を見失う
+    ``make_parents`` が偽なら、無い親フォルダを作らない（無ければ ``FileNotFoundError``）
+    AI の保存は確かめて押さえた既存のフォルダにだけ書く 名前の道筋で親を作り直すと、押さえた
+    後に上のフォルダの行き先を差し替えられたとき、許した範囲の外にフォルダを作る
+    （PR #638 の CodeRabbit の指摘）
     """
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    if make_parents:
+        path.parent.mkdir(parents=True, exist_ok=True)
     base = (relative_to or path.parent).resolve() if relative else None
     text = json_text(project_to_dict(project, base=base))
     size = len(text.encode("utf-8", "surrogatepass"))

@@ -175,6 +175,7 @@ from sashimono.core.io import (
 )
 from sashimono.core.io.atomic import (
     Expected,
+    TargetChangedError,
     copy_out_of_folder,
     expect_now,
     write_atomic_bytes,
@@ -3660,19 +3661,23 @@ class MainWindow(QMainWindow):
         画面の〔保存〕と AI の保存（#327）が通る所 控えの取り方・書き方を 1 か所にする
         書けなければ ``OSError``（窓は出さない 出すかは呼ぶ側が決める）
 
-        ``expect``（AI の保存 人が許したときの身元）があれば、控えは置き換えた後に、退けて
-        残した前のファイル（照らして許した物と同じと確かめた物）から取る 置き換える前に
-        ``path`` から取ると、照らす前に外のアプリが書き換えた中身で前の写し（.bak）と古い
-        世代を潰し、保存が断られても控えだけ失う（#327）
+        ``expect``（AI の保存 人が許したときの身元）があれば、控えは許した物と同じと確かめた
+        中身から取る 名前から取ると、照らす前に外のアプリが書き換えた中身で前の写し（.bak）と
+        古い世代を潰し、保存が断られても控えだけ失う（#327） 前の版で開ける写し（.bak）は、
+        新しい形式の本体を置く前に取る 置いてから取ると、その間に止まったとき、前の版へ戻しても
+        開ける物が残らない（PR #638 の CodeRabbit の指摘） 世代の控えは置き換えた後に、退けて
+        残した前のファイルから取る（置けなかった保存で古い世代を消さない）
         """
         if expect is None:
             note = self._back_up_before(path, path)
             save_project(self._document.project, path)
         else:
             approved = replace(expect, keep=self._preferences.backup_generations)
-            save_project(self._document.project, path, expect=approved)
-            note = self._back_up_kept(path, approved.kept[-1]) if approved.kept else ""
+            note = self._keep_pre_upgrade_of_approved(path, approved)
+            # 親フォルダは作らない 確かめて押さえた既存のフォルダにだけ書く
+            save_project(self._document.project, path, expect=approved, make_parents=False)
             if approved.kept:
+                note += self._back_up_kept(path, approved.kept[-1])
                 note += tr(
                     "（置き換える前の作品は {name} として残した）", name=approved.kept[-1].name
                 )
@@ -3700,6 +3705,28 @@ class MainWindow(QMainWindow):
         self._update_title()
         return note
 
+    def _keep_pre_upgrade_of_approved(self, path: Path, approved: Expected) -> str:
+        """AI の保存で、新しい本体を置く前に、許した前の作品から前の版で開ける写し（.bak）を取る
+
+        中身は押さえた手から開き、人が許した身元と同じときだけ写す 違えば何もしない（保存は
+        後の照らしで断られる） 失敗しても保存は止めずに控えの警告にする
+        """
+        if approved.identity is None:
+            return ""
+        verify_pinned(path.parent)
+        try:
+            with tempfile.TemporaryDirectory(
+                prefix="sashimono-before-", ignore_cleanup_errors=True
+            ) as scratch:
+                snapshot = Path(scratch) / path.name
+                copy_out_of_folder(path, snapshot, identity=approved.identity)
+                keep_pre_upgrade_copy(path, snapshot)
+        except TargetChangedError:
+            return ""
+        except OSError as exc:
+            return tr("（バックアップは作れなかった: {error}）", error=exc)
+        return ""
+
     def _back_up_kept(self, path: Path, kept: Path) -> str:
         """AI の保存で退けて残した前の作品（``kept``）から控えを取る
 
@@ -3719,16 +3746,18 @@ class MainWindow(QMainWindow):
             ) as scratch:
                 snapshot = Path(scratch) / kept.name
                 copy_out_of_folder(kept, snapshot)
-                return self._back_up_before(path, snapshot)
+                # 前の版で開ける写しは置く前に取った（_keep_pre_upgrade_of_approved）
+                return self._back_up_before(path, snapshot, pre_upgrade=False)
         except OSError as exc:
             return tr("（バックアップは作れなかった: {error}）", error=exc)
 
-    def _back_up_before(self, path: Path, source: Path) -> str:
+    def _back_up_before(self, path: Path, source: Path, *, pre_upgrade: bool = True) -> str:
         """上書きする前の中身（``source``）から、形式を上げる前の写しと世代の控えを取る"""
         try:
             # 古い形式のファイルを今の形式で上書きする前に、横へ写しを残す 自動更新の後で
             # 前の版へ戻した人が、上げる前の作品を開けるように（前の版は新しい形式を読めない）
-            keep_pre_upgrade_copy(path, source)
+            if pre_upgrade:
+                keep_pre_upgrade_copy(path, source)
             return self._back_up(path, source)
         except OSError as exc:
             # 控えが取れなくても保存は止めない 止めると、控えのために

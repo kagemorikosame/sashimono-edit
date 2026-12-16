@@ -147,17 +147,24 @@ def _stat_like(status: os.stat_result) -> Callable[[BinaryIO], None]:
     return finish
 
 
-def copy_out_of_folder(source: Path, destination: Path) -> None:
+def copy_out_of_folder(
+    source: Path, destination: Path, *, identity: tuple[int, int, int, int] | None = None
+) -> None:
     """``source`` を、そのフォルダの手から開いて ``destination`` へ新しく写す 時刻も合わせる
 
     押さえたフォルダの中の物を、押さえた手から読む 名前で読むと、Linux と macOS では
     押さえている間にフォルダを差し替えられたとき、差し替えた先の同じ名前の物を読む
     （許した前の作品の代わりに別の中身で控えを作る PR #638 の CodeRabbit の指摘）
     ``destination`` は呼ぶ側だけの場所（使い捨てのフォルダ）に置く 既にあれば ``FileExistsError``
+    ``identity`` を渡すと、開いた物の身元（:class:`Expected` の形）が違えば写さずに
+    :class:`TargetChangedError` 人が許した物と同じ物だけを写す
     """
     source = Path(source)
     with folder_of(source.parent) as folder, folder.open_read(source.name) as reader:
         status = os.fstat(reader.fileno())
+        found = (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns)
+        if identity is not None and found != identity:
+            raise TargetChangedError(f"許した後に中身が変わったので写しません: {source}")
         with Path(destination).open("xb") as writer:
             shutil.copyfileobj(reader, writer, _COPY_CHUNK)
             writer.flush()
