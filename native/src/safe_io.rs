@@ -721,6 +721,7 @@ mod os {
     const GENERIC_WRITE: u32 = 0x4000_0000;
     const DELETE: u32 = 0x0001_0000;
     const FILE_LIST_DIRECTORY: u32 = 0x0001;
+    const FILE_READ_ATTRIBUTES: u32 = 0x0080;
     const FILE_SHARE_READ: u32 = 0x1;
     const FILE_SHARE_WRITE: u32 = 0x2;
     const FILE_SHARE_DELETE: u32 = 0x4;
@@ -845,15 +846,23 @@ mod os {
 
     /// 押さえるときは、中を読む権利で開く 属性を読むだけの権利で開くと共有の決まりが効かず、
     /// 持っていても名前を変えられる（2026-10-15 に手元の NTFS で確かめた）
-    /// 押さえないときは何も開かない（0） 名前で扱うのは前と同じ
+    /// 押さえないときは、その共有の決まりが効かない属性を読むだけの権利で開く 誰の改名も
+    /// 止めずに、書き終えた後に同じフォルダかを照らすための身元だけを持つ 何も開かないと
+    /// 照らす物が無く、書いている間に移されて同じ場所へ別のフォルダを置かれても成功を返す
+    /// （PR #638 の Copilot の指摘） 中の名前は前と同じく名前で扱う
     pub fn open_folder(path: &Path, hold: bool) -> io::Result<Handle> {
-        if !hold {
-            return Ok(0);
-        }
+        let (access, share) = if hold {
+            (FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE)
+        } else {
+            (
+                FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            )
+        };
         let handle = open(
             path,
-            FILE_LIST_DIRECTORY,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            access,
+            share,
             OPEN_EXISTING,
             FILE_FLAG_BACKUP_SEMANTICS,
         )?;
@@ -865,11 +874,8 @@ mod os {
         Ok(())
     }
 
-    /// 押さえない手（0）は名前で扱うので、書いた先は名前どおりの場所 照らす物が無い
+    /// 押さえた手も押さえない手も、開いた物とその場所の今の物の身元を比べる
     pub fn folder_is(handle: Handle, path: &Path) -> io::Result<bool> {
-        if handle == 0 {
-            return Ok(true);
-        }
         let held = information(raw(handle))?;
         let opened = open(
             path,
@@ -886,9 +892,6 @@ mod os {
     }
 
     pub fn real_path(handle: Handle) -> io::Result<Option<OsString>> {
-        if handle == 0 {
-            return Ok(None);
-        }
         let mut buffer = vec![0_u16; 32768];
         // SAFETY: buffer の長さを渡す
         let length = unsafe {

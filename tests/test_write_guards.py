@@ -704,6 +704,19 @@ class TestPinnedFolder:
         with pytest.raises(FolderSwappedError, match="移した先に残っています"):
             write_atomic(target, "新しい中身")
 
+    def test_a_folder_opened_without_holding_notices_a_replacement(self, tmp_path: Path) -> None:
+        # 壊れると、Windows の押さえない手が何も持たず、書いている間にフォルダを移して同じ場所へ
+        # 別のフォルダを置かれても照らしが通り、保存できたと返す（PR #638 の Copilot の指摘）
+        # 押さえない手は誰の改名も止めないことも、ここで同時に見る
+        place = tmp_path / "out"
+        place.mkdir()
+        with folder_of(place) as opened:
+            opened.verify()
+            place.rename(tmp_path / "moved")
+            place.mkdir()
+            with pytest.raises(FolderSwappedError):
+                opened.verify()
+
     def test_a_spelling_with_dotdot_does_not_borrow_another_folders_handle(
         self, tmp_path: Path
     ) -> None:
