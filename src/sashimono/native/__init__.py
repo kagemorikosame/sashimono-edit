@@ -26,6 +26,8 @@ __all__ = [
     "ExtensionMissingError",
     "limiter_limit",
     "limiter_reduction",
+    "memory_parse_status",
+    "memory_usage",
     "safe_io_close_folder",
     "safe_io_create",
     "safe_io_delete_if_unheld",
@@ -85,6 +87,23 @@ def limiter_reduction(wanted: np.ndarray, out: np.ndarray, decay: float) -> None
     with _loading():
         import sashimono.native._ext as _ext
     _ext.limiter_reduction(wanted, out, decay)
+
+
+def memory_usage() -> tuple[int, int] | None:
+    """このプロセスの（載っている分, 自分だけの分）のバイト 測れなければ ``None``
+
+    値の意味は :mod:`sashimono.memory_usage` に書いた 3 つの OS で同じ意味にそろえてある
+    """
+    with _loading():
+        import sashimono.native._ext as _ext
+    return _ext.memory_usage()
+
+
+def memory_parse_status(text: str) -> tuple[int, int] | None:
+    """Linux の ``/proc/self/status`` の文から :func:`memory_usage` と同じ 2 つを読む（試験の口）"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    return _ext.memory_parse_status(text)
 
 
 # --- ファイルを確実に書き換える所の守り（native/src/safe_io.rs #610） ---

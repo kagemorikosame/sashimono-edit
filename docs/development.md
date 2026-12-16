@@ -1903,7 +1903,7 @@ CPU で重い処理（音の加工・粒や雲のような生成物・ファイ�
 | `native/Cargo.toml` `Cargo.lock` | crate（`sashimono-native`） 依存の版はロックで留める |
 | `native/rust-toolchain.toml` | 組む Rust の版 開発機・CI・配る zip で同じ版の標準ライブラリを積む |
 | `native/src/lib.rs` | 拡張の入口 機能ごとのモジュールの `register` を呼ぶだけ |
-| `native/src/<機能>.rs` | 機能 1 つ（`limiter.rs` `safe_io.rs` など） 計算は純粋な Rust の関数、Python の口は `#[pyfunction]` |
+| `native/src/<機能>.rs` | 機能 1 つ（`limiter.rs` `memory.rs` `safe_io.rs` など） 計算は純粋な Rust の関数、Python の口は `#[pyfunction]` |
 | `native/src/buffers.rs` | numpy の配列を Rust の切れ端として読み書きする共通の部品 |
 | `src/sashimono/native/__init__.py` | Python 側の薄い包み 呼ぶ側はここの関数だけを使う |
 | `src/sashimono/native/_ext.pyi` | 拡張の型の写し（mypy strict が読む） |
@@ -2513,7 +2513,10 @@ Python のスレッドどうしの GIL の取り合いだった 裏のスレッ�
 4. 何が画面を止めていたかは `samples` の `MainThread` と、ほかに Python を動かしていたスレッドを
    見る `gc` に世代 2 の長い回があれば、ごみ集めが原因 本体のファイルは
    `sashimono/ui/inspector/panel.py` のように置き場ごと書く（同じ名前のファイルを見分けるため）
-   止まりのたびのメモリ（`memory_mb` 作業セットとコミット）も入る
+   止まりのたびのメモリ（`memory_mb` 載っている分と自分だけの分 Windows では作業セットとコミット）も入る
+   測り方は Rust の部品（`native/src/memory.rs` #612）で、3 つの OS で同じ意味の値にそろえてある
+   （Linux は `VmRSS` と `RssAnon`+`VmSwap` macOS は `resident_size` と `phys_footprint`
+   意味の違いは `sashimono/memory_usage.py` の説明）
 5. 数えるのは `tools/stall_report.py`（#455） 渡したファイル（省けばこの機械の記録）を読み、
    原因（ごみ集め・設定パネル・描画・タイムライン・裏のスレッド・その他・並び無し）ごとの
    回数・合計・割合と、その他の場所の多い順、止まりの間に Python を動かしていた裏のスレッド、
@@ -5571,6 +5574,12 @@ AviUtl の乱数ものは、エイリアスではなくスクリプト（`obj.ra
   `表示 → 設定…` の「AviUtl2 の汎用プラグインを全部読んで探す」で全部を読む作りへ戻せる
   （既定は切） 見つからなかった名前には、その設定で探せることを互換性レポートに残す
   表へ足すのは、実物を読んで登録を確かめた物だけ
+- **Windows だけの機能**（#612） DLL は Windows 用なので、ほかの OS では読みに行かない 黙って空を返さず、
+  読むはずだったプラグイン（置き場にある物と、求められた名前を出すと分かっている物）と `.mod2` の DLL を
+  互換性レポートに「Windows だけの機能」として残す（`native.WINDOWS_ONLY`） 設定の DLL の 2 項目も
+  「（Windows だけ）」と出して止める 分かれ道は `native.supported()` の 1 か所で、試験はここを差し替える
+  AviUtl2 の場所をレジストリから探す所（`aup2._associated_exe`）と、報告の短い名前を伏せる所
+  （`report_masking.short_path`）もほかの OS では要らないので Windows だけのまま（理由はそれぞれの説明）
 - 試験は本人の `Plugin` フォルダを読まない `tests/conftest.py` が既定の置き場と
   プラグインへ渡す設定の置き場を一時フォルダへ向け、本物の置き場の DLL を読もうとしたら
   `pytest.fail` で落とす 実物を使う試験は `real_comfont` で `comfont.aux2` だけを
@@ -5906,6 +5915,10 @@ YMM4 互換を、実配布の .ymmt に合わせて書き直す
   （読み込みは遅延で、呼んだ時点で初めて DLL を探しに行く）
 - 使う人の機械で動かないと言われたら、zip の中の `README.txt` にあるとおり
   `Sashimono.exe --self-check | more` の結果を貼ってもらう
+- 標準出力の無い起動（パイプを付けずに打った・ダブルクリック）では、結果を OS のメッセージ窓で出す
+  Windows は user32 の MessageBoxW macOS は `osascript` Linux は `zenity` か `kdialog`（無ければ
+  Qt の項目が通ったときだけ Qt の窓）（#612） **窓は確かめる部品に頼らない** Qt も Rust の部品も
+  自己診断が確かめる項目で、それらで窓を出すと、積み忘れたときにまさに窓が出ない
 - zip の一番上（`Sashimono\` の隣）に入れ方の説明 `はじめにお読みください.txt`（`INSTALL_NOTE_TEXT`）を
   置く exe だけを取り出すと隣の `_internal` の Python が読めず、アプリより前の PyInstaller の起動処理が
   `Failed to load Python DLL` で止まる（#485） アプリの中では知らせられないので、zip を開いた所に置く
