@@ -325,6 +325,9 @@ class PipeServer:
         self._generation = 0
         #: 満員の時に席が空くのを待つ接続の数 これも越えたら断らずに閉じる（受け口を使い切らない）
         self._waiters = threading.BoundedSemaphore(max_clients)
+        #: 答えを作っている接続の切れた合図 止めたらその場で全部立てる 見張りが止めの合図で
+        #: 読みを終えて立てるのを待つと、その間に外の AI の編集が始まりうる（PR #637 の CodeRabbit）
+        self._watched: set[threading.Event] = set()
 
     @property
     def running(self) -> bool:
@@ -390,6 +393,9 @@ class PipeServer:
             return
         self._stopped.set()
         self._stop_event.set()
+        with self._lock:
+            for gone in self._watched:
+                gone.set()
         thread.join(timeout)
         if not thread.is_alive():
             # 終わり切っていない受け付けのスレッドは持ったままにする 手放すと、開き直した後に
@@ -623,6 +629,11 @@ class PipeServer:
             name="sashimono-mcp-watch",
             daemon=True,
         )
+        with self._lock:
+            # 止めた後に来た 1 通は、見張りを待たずに切れたと見る（stop が立てる所と同じ錠の中）
+            self._watched.add(gone)
+            if self._stopped.is_set():
+                gone.set()
         watcher.start()
         token = _CONNECTION.set(gone)
         try:
@@ -635,11 +646,18 @@ class PipeServer:
                 started = False
             if not started:
                 raise _WatchSetupError("切れたかの見張りが始まらないので、頼みを動かしませんでした")
+            if gone.is_set():
+                # 見張りを始めた時にはもう切れていた・止めていた 答えを作らない 作ると、頼んだ
+                # 相手の居ない所で承認済みの編集が動く（PR #637 の CodeRabbit） 返す物は
+                # _answer が cut を見て同じ断りに替える
+                return reply_error("closed", CUT_MESSAGE), gone
             return answer_with(message), gone
         finally:
             _CONNECTION.reset(token)
             finished.set()
             watcher.join()
+            with self._lock:
+                self._watched.discard(gone)
 
     def _watch(
         self,
@@ -864,19 +882,33 @@ def _targets() -> list[str]:
         raise _fail("受け口の名前を決めるの", exc) from None
 
 
+class _BusyError(PipeError):
+    """受け口が満員のまま、繋ぐ上限の時間を過ぎた"""
+
+
 def _open_first(targets: list[str], connect_timeout: float) -> IpcConnection:
-    """名前を順に試し、最初に繋がった物を返す 置き場が別のユーザーの物だった名前は飛ばし、
-    どれにも繋がらなかったときに訳を返す（別のユーザーの物があったなら、そちらを言う）
+    """名前を順に試し、最初に繋がった物を返す 置き場が別のユーザーの物だった名前と、満員の
+    まま空かなかった名前は飛ばし、どれにも繋がらなかったときに訳を返す（満員の物があったなら
+    それを、無ければ別のユーザーの物があったならそちらを言う）
     """
+    busy: _BusyError | None = None
     refused: OtherUserError | None = None
     missing: NotRunningError | None = None
     for target in targets:
         try:
             return _open(target, connect_timeout)
+        except _BusyError as exc:
+            # 満員のまま空かない受け口 次の置き場にアプリが居るかもしれないので試し続ける
+            # ここで止めると、/tmp に詰まった受け口があるだけで、systemd の置き場で受けている
+            # アプリへ届かない（PR #637 の CodeRabbit）
+            busy = busy or exc
         except OtherUserError as exc:
             refused = refused or exc
         except NotRunningError as exc:
             missing = missing or exc
+    # 今のユーザーのアプリが居た（満員）なら、それを言うのが一番当たっている
+    if busy is not None:
+        raise busy
     if refused is not None:
         raise refused
     raise missing if missing is not None else NotRunningError(NOT_RUNNING_MESSAGE)
@@ -891,7 +923,7 @@ def _open(target: str, connect_timeout: float) -> IpcConnection:
         # 権限で断られた・置き場が今のユーザーの物ではない 受け口は今のユーザーの物ではない
         raise OtherUserError(OTHER_USER_MESSAGE) from None
     except TimeoutError:
-        raise PipeError(
+        raise _BusyError(
             "Sashimono Edit が別の問いに答えています 少し待って呼び直してください"
         ) from None
     except (OSError, ValueError) as exc:

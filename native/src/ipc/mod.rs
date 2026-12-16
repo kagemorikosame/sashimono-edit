@@ -320,6 +320,14 @@ fn ipc_canonical_user(text: String) -> PyResult<String> {
     Ok(sys::canonical_user(&text)?)
 }
 
+/// 上限の秒を OS の待つ関数へ渡すミリ秒へ直す（試験が切り上げを確かめる 実時間で測ると、
+/// Windows の時計の分解能で揺れる PR #637 の CodeRabbit） `None` は限り無く待つ印
+#[pyfunction]
+#[pyo3(signature = (timeout))]
+fn ipc_wait_milliseconds(timeout: Option<f64>) -> PyResult<i64> {
+    Ok(sys::wait_milliseconds(limit(timeout)?))
+}
+
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<IpcEvent>()?;
     module.add_class::<IpcListener>()?;
@@ -329,5 +337,6 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(ipc_endpoints, module)?)?;
     module.add_function(wrap_pyfunction!(ipc_current_user, module)?)?;
     module.add_function(wrap_pyfunction!(ipc_canonical_user, module)?)?;
+    module.add_function(wrap_pyfunction!(ipc_wait_milliseconds, module)?)?;
     Ok(())
 }

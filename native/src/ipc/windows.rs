@@ -283,6 +283,11 @@ fn milliseconds(timeout: Option<Duration>) -> u32 {
     })
 }
 
+/// 待つ関数へ渡すミリ秒（Python の口 `ipc_wait_milliseconds`）
+pub fn wait_milliseconds(timeout: Option<Duration>) -> i64 {
+    i64::from(milliseconds(timeout))
+}
+
 /// 重ねた入出力を 1 つ始め、終わるか合図か上限まで待つ
 ///
 /// 合図か上限で止めたら、取り消しが済むまで待ってから戻る 済む前に受け皿や OVERLAPPED を
@@ -317,16 +322,22 @@ fn overlapped(
     if code != ERROR_IO_PENDING {
         return Ok(Io::Failed(code));
     }
-    // 入出力を出し終えた ここから後に相手が閉じれば、出した読みが終わって気付ける
-    if let Some(event) = started {
-        event.set();
-    }
     let mut handles = vec![event.0];
     handles.extend(cancels.iter().map(|item| item.0.0));
     let count = u32::try_from(handles.len()).unwrap_or(u32::MAX);
-    // SAFETY: どのハンドルもこの呼び出しの間生きている（合図は呼ぶ側の Arc が持つ）
-    let waited =
-        unsafe { WaitForMultipleObjects(count, handles.as_ptr(), 0, milliseconds(timeout)) };
+    // 入出力を出し終えた ここから後に相手が閉じれば、出した読みが終わって気付ける
+    // started を立てる前に止めの合図を見る 立っていれば立てずに取り消す 立ててから見ると、
+    // 止めた後に見張りが始まったと取られ、外の AI の編集が始まりうる（PR #637 の CodeRabbit）
+    let waited = match started {
+        Some(_) if cancels.iter().any(|item| item.is_set()) => WAIT_OBJECT_0 + 1,
+        _ => {
+            if let Some(event) = started {
+                event.set();
+            }
+            // SAFETY: どのハンドルもこの呼び出しの間生きている（合図は呼ぶ側の Arc が持つ）
+            unsafe { WaitForMultipleObjects(count, handles.as_ptr(), 0, milliseconds(timeout)) }
+        }
+    };
     if waited == WAIT_OBJECT_0 {
         // SAFETY: 終わった入出力の結果を読むだけ
         if unsafe { GetOverlappedResult(handle, pointer, &mut moved, 0) } == 0 {

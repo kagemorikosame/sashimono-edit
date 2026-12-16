@@ -163,6 +163,11 @@ fn poll_milliseconds(left: Duration) -> c_int {
     c_int::try_from(left.as_nanos().div_ceil(1_000_000)).unwrap_or(c_int::MAX)
 }
 
+/// 待つ関数へ渡すミリ秒（Python の口 `ipc_wait_milliseconds`） 限り無く待つのは -1
+pub fn wait_milliseconds(timeout: Option<Duration>) -> i64 {
+    timeout.map_or(-1, |left| i64::from(poll_milliseconds(left)))
+}
+
 /// 待った結果
 enum Ready {
     Io,
@@ -251,9 +256,15 @@ struct Watch<'a> {
 impl<'a> Watch<'a> {
     fn new(fd: RawFd, cancels: &'a [Arc<Event>]) -> io::Result<Self> {
         let queue = new_queue()?;
-        let watched: Vec<RawFd> = std::iter::once(fd)
-            .chain(cancels.iter().map(|event| event.reader.as_raw_fd()))
-            .collect();
+        // 同じ合図が 2 度渡ることがある（止めと取り消しが同じ物など） epoll は同じ fd を 2 度
+        // 足すと EEXIST で断るので、登録する fd だけ重ねない（PR #637 の CodeRabbit）
+        let mut watched: Vec<RawFd> = Vec::with_capacity(1 + cancels.len());
+        for item in std::iter::once(fd).chain(cancels.iter().map(|event| event.reader.as_raw_fd()))
+        {
+            if !watched.contains(&item) {
+                watched.push(item);
+            }
+        }
         register(&queue, &watched)?;
         Ok(Self { queue, fd, cancels })
     }
@@ -972,6 +983,12 @@ impl Connection {
                     .ready_now()
                     .map_err(|error| os("読むのを待つの", &error))?
                 {
+                    // 読めないまま止めの合図が立っていれば、started を立てずに止める 立ててから
+                    // 見ると、止めた後に見張りが始まったと取られ、外の AI の編集が始まりうる
+                    // （PR #637 の CodeRabbit）
+                    if cancels.iter().any(|item| item.is_set()) {
+                        return Ok(None);
+                    }
                     event.set();
                 }
                 Some(watch)

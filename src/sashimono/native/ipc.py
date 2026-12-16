@@ -29,6 +29,7 @@ __all__ = [
     "endpoints",
     "event",
     "listen",
+    "wait_milliseconds",
 ]
 
 
@@ -82,3 +83,14 @@ def canonical_user(text: str) -> str:
     with _loading():
         import sashimono.native._ext as _ext
     return _ext.ipc_canonical_user(text)
+
+
+def wait_milliseconds(timeout: float | None) -> int:
+    """上限の秒を OS の待つ関数へ渡すミリ秒へ直した値（試験が切り上げを確かめる）
+
+    正の端数は切り上げ、0 は 0（待たずに見る） ``None`` は限り無く待つ印（Windows は
+    ``INFINITE`` の 0xFFFFFFFF Unix は -1）
+    """
+    with _loading():
+        import sashimono.native._ext as _ext
+    return _ext.ipc_wait_milliseconds(timeout)
