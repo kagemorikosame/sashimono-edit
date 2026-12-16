@@ -9,7 +9,6 @@ from __future__ import annotations
 import io
 import json
 import threading
-import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import partial
@@ -29,6 +28,7 @@ from sashimono.external.mcp import INVALID_PARAMS, McpServer
 from sashimono.external.relay import PipeBackend
 from tests.ai.conftest import FakeHost
 from tests.ai.remote_clients_helpers import AllowingBook
+from tests.ipc_names import fresh_endpoint
 
 
 def _snapshot(host: FakeHost) -> str:
@@ -101,7 +101,7 @@ def linked(host: FakeHost) -> Iterator[Linked]:
         invoked.append(operation.name)
         return bridge.invoke(operation, arguments)
 
-    name = pipe.pipe_name(f"test-{uuid.uuid4().hex[:12]}")
+    name = fresh_endpoint()
     access = RemoteAccess(RemoteService(invoke, clients=AllowingBook()).handle, name=name)
     assert access.set_enabled(True) == ""
     pumping = Pumping(bridge)
@@ -223,7 +223,7 @@ def test_turned_off_means_no_pipe(host: FakeHost) -> None:
     """切っても受け口が残ると、設定で断ったつもりの人の作品が外から読める"""
     if not pipe.supported():
         pytest.skip("この OS には外の AI の通り道が無い")
-    name = pipe.pipe_name(f"test-{uuid.uuid4().hex[:12]}")
+    name = fresh_endpoint()
     access = RemoteAccess(
         RemoteService(EditorBridge(host).invoke, clients=AllowingBook()).handle, name=name
     )
@@ -243,7 +243,7 @@ def test_a_taken_name_is_reported(host: FakeHost) -> None:
     """2 つ目の Sashimono が黙って開けずにいると、設定を入れたのに繋がらない訳が分からない"""
     if not pipe.supported():
         pytest.skip("この OS には外の AI の通り道が無い")
-    name = pipe.pipe_name(f"test-{uuid.uuid4().hex[:12]}")
+    name = fresh_endpoint()
     first = RemoteAccess(
         RemoteService(EditorBridge(host).invoke, clients=AllowingBook()).handle, name=name
     )

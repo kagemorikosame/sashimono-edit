@@ -748,8 +748,12 @@ Linux と macOS は Unix ドメインソケット #611）で起動中のアプ�
   今のユーザーの置き場 systemd が 0700 で作る）の下の `sashimono-edit` 無い・持ち主が違う・ほかに開いているときは
   `/tmp/sashimono-edit-<uid>` を 0700 で作る（tmux と同じ形 先に別のユーザーが作っていたら使わずに断る） macOS は
   `confstr(_CS_DARWIN_USER_TEMP_DIR)` の今のユーザーだけの一時の置き場（`/var/folders/…/T/`）の下の `sashimono-edit`
-  環境変数の `TMPDIR` は書き換えられるので読まない Unix ドメインソケットの名前は 104 バイト（macOS）までなので、
-  試験の名前（`pipe_name(tag)`）は短くする
+  環境変数の `TMPDIR` は書き換えられるので読まない
+- `--mcp` の側は既定の置き場から先に、選びうる置き場を順に試す（`ipc_endpoints`） アプリに `XDG_RUNTIME_DIR` が
+  あり、外の AI が起こした子に無いと、それぞれが別の置き場を選ぶ どの置き場も繋ぐ時に持ち主と権限を確かめる
+- Unix ドメインソケットの名前は、置き場を含めた道筋の全体で、終わりの NUL を除いて 103 バイト（macOS）・107 バイト
+  （Linux）まで 試験は `tests/ipc_names.py` の `fresh_endpoint()` で `/tmp` の短い試験だけの置き場に作り、試験の
+  プロセスが終わるときに置き場ごと消す（受け口の錠のファイルを残さない）
 - Windows の名前付きパイプでは、止めた後も繋がったままの接続が名前を持ち続けるので開き直せない Unix は開き直せて
   しまうので、どちらも Python の側で「前の接続が残っている間は開き直さない」とそろえる
 - Win32 の関数は Rust の中で自分で宣言する（windows-sys の crate を足すと、組み込む crate と使用許諾の写しが増える）

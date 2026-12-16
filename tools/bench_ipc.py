@@ -20,8 +20,10 @@ from __future__ import annotations
 
 import argparse
 import io
+import shutil
 import statistics
 import sys
+import tempfile
 import time
 import uuid
 from collections.abc import Callable
@@ -48,6 +50,29 @@ def _answer(message: dict[str, Any]) -> dict[str, Any]:
     return pipe.reply_ok({"echo": message})
 
 
+def _checked(message: dict[str, Any], name: str) -> None:
+    """問いを送り、期待した答えが返ったかを確かめる 断りの答え（``ok`` が偽）も往復としては
+    終わるので、見ないと失敗した往復の時間を速さとして数える
+    """
+    answer = pipe.request(message, name=name)
+    expected = (
+        {"size": len(message["params"]["x"])}
+        if message.get("method") == "big"
+        else {"echo": message}
+    )
+    if answer != pipe.reply_ok(expected):
+        raise SystemExit(f"受け口が期待した答えを返さなかった: {str(answer)[:200]}")
+
+
+def _name() -> tuple[str, str | None]:
+    """測りに使う受け口の名前と、終わったら消す置き場 Unix は短い置き場を作り、受け口の錠ごと消す"""
+    tag = f"bench-{uuid.uuid4().hex[:12]}"
+    if sys.platform == "win32":
+        return pipe.pipe_name(tag), None
+    folder = tempfile.mkdtemp(prefix="sme-bench-", dir="/tmp")
+    return f"{folder}/{tag}.sock", folder
+
+
 def _median_seconds(call: Callable[[], object], count: int) -> float:
     times = []
     for _ in range(count):
@@ -59,7 +84,7 @@ def _median_seconds(call: Callable[[], object], count: int) -> float:
 
 def measure(rounds: int) -> dict[str, list[float]]:
     """項目ごとの、回ごとの中央値（秒）"""
-    name = pipe.pipe_name(f"bench-{uuid.uuid4().hex[:12]}")
+    name, folder = _name()
     server = pipe.PipeServer(_answer, name=name)
     server.start()
     small = {"method": "hello", "params": {"字": "あ"}}
@@ -75,20 +100,22 @@ def measure(rounds: int) -> dict[str, list[float]]:
 
     calls: dict[str, Callable[[], object]] = {
         "つなぐ": connect,
-        "小さい問い 1 往復": lambda: pipe.request(small, name=name),
-        "上限に近い 1 通": lambda: pipe.request(big, name=name),
-        "続けて 1000 往復": lambda: pipe.request(small, name=name),
+        "小さい問い 1 往復": lambda: _checked(small, name),
+        "上限に近い 1 通": lambda: _checked(big, name),
+        "続けて 1000 往復": lambda: _checked(small, name),
     }
     results: dict[str, list[float]] = {key: [] for key in calls}
     try:
         # 初めの数回は拡張の読み込みと OS の用意が混ざるので数えない
         for _ in range(20):
-            pipe.request(small, name=name)
+            _checked(small, name)
         for _ in range(rounds):
             for key, call in calls.items():
                 results[key].append(_median_seconds(call, REPEATS[key]))
     finally:
         server.stop()
+        if folder is not None:
+            shutil.rmtree(folder, ignore_errors=True)
     return results
 
 

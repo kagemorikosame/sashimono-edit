@@ -21,7 +21,15 @@ from sashimono.native import _loading
 if TYPE_CHECKING:
     from sashimono.native._ext import IpcConnection, IpcEvent, IpcListener
 
-__all__ = ["canonical_user", "connect", "current_user", "endpoint", "event", "listen"]
+__all__ = [
+    "canonical_user",
+    "connect",
+    "current_user",
+    "endpoint",
+    "endpoints",
+    "event",
+    "listen",
+]
 
 
 def event() -> IpcEvent:
@@ -50,6 +58,15 @@ def endpoint(tag: str | None = None) -> str:
     with _loading():
         import sashimono.native._ext as _ext
     return _ext.ipc_name(tag)
+
+
+def endpoints() -> list[str]:
+    """``--mcp`` の側が繋ぎに行く名前 先頭が既定の名前で、続くのはアプリが環境によって選びうる
+    ほかの置き場（Linux でアプリと子の ``XDG_RUNTIME_DIR`` が食い違ったとき）
+    """
+    with _loading():
+        import sashimono.native._ext as _ext
+    return _ext.ipc_endpoints()
 
 
 def current_user() -> str:

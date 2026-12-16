@@ -6,9 +6,9 @@
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use super::Failure;
+use super::{Failure, deadline};
 
 type Handle = isize;
 type Bool = i32;
@@ -91,14 +91,6 @@ unsafe extern "system" {
     fn WaitNamedPipeW(name: *const u16, milliseconds: u32) -> Bool;
     fn GetNamedPipeServerProcessId(pipe: Handle, process: *mut u32) -> Bool;
     fn GetNamedPipeClientProcessId(pipe: Handle, process: *mut u32) -> Bool;
-    fn PeekNamedPipe(
-        pipe: Handle,
-        buffer: *mut c_void,
-        size: u32,
-        read: *mut u32,
-        available: *mut u32,
-        left: *mut u32,
-    ) -> Bool;
     fn OpenProcess(access: u32, inherit: Bool, process: u32) -> Handle;
     // 戻りの型は memory.rs の宣言と合わせる（同じ関数を違う形で宣言すると clippy が断る）
     fn GetCurrentProcess() -> *mut c_void;
@@ -262,6 +254,16 @@ impl Event {
         // SAFETY: 待たずに見るだけ
         unsafe { WaitForSingleObject(self.0.0, 0) == WAIT_OBJECT_0 }
     }
+
+    pub fn wait(&self, timeout: Option<Duration>) -> Result<bool, Failure> {
+        // SAFETY: 自分が持つイベントを待つ
+        let waited = unsafe { WaitForSingleObject(self.0.0, milliseconds(timeout)) };
+        match waited {
+            WAIT_OBJECT_0 => Ok(true),
+            WAIT_TIMEOUT => Ok(false),
+            _ => Err(os("合図を待つの", last_error())),
+        }
+    }
 }
 
 /// 重ねた入出力 1 つの終わり方
@@ -288,6 +290,7 @@ fn overlapped(
     handle: Handle,
     timeout: Option<Duration>,
     cancels: &[std::sync::Arc<Event>],
+    started: Option<&Event>,
     start: impl FnOnce(*mut Overlapped) -> Bool,
 ) -> Result<Io, Failure> {
     let event = new_event()?;
@@ -311,6 +314,10 @@ fn overlapped(
     let code = last_error();
     if code != ERROR_IO_PENDING {
         return Ok(Io::Failed(code));
+    }
+    // 入出力を出し終えた ここから後に相手が閉じれば、出した読みが終わって気付ける
+    if let Some(event) = started {
+        event.set();
     }
     let mut handles = vec![event.0];
     handles.extend(cancels.iter().map(|item| item.0.0));
@@ -406,6 +413,11 @@ pub fn canonical_user(text: &str) -> Result<String, Failure> {
     Ok(unsafe { take_local_text(out) })
 }
 
+/// Windows の名前は SID だけで決まり、環境で変わらない
+pub fn endpoints() -> Result<Vec<String>, Failure> {
+    Ok(vec![endpoint(None)?])
+}
+
 pub fn endpoint(tag: Option<&str>) -> Result<String, Failure> {
     let sid = current_user()?;
     Ok(match tag {
@@ -489,7 +501,7 @@ impl Listener {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
-            let outcome = overlapped(handle, None, std::slice::from_ref(stop), |pointer| {
+            let outcome = overlapped(handle, None, std::slice::from_ref(stop), None, |pointer| {
                 // SAFETY: pointer は overlapped が終わりまで持つ
                 unsafe { ConnectNamedPipe(handle, pointer) }
             })?;
@@ -619,7 +631,7 @@ unsafe impl Sync for Connection {}
 impl Connection {
     pub fn connect(name: &str, wait: Duration) -> Result<Self, Failure> {
         let wide_name = wide(name)?;
-        let deadline = Instant::now() + wait;
+        let until = deadline(wait);
         loop {
             // SAFETY: NUL で終わる名前を渡す
             let handle = unsafe {
@@ -653,11 +665,13 @@ impl Connection {
                 ERROR_PIPE_BUSY => {}
                 _ => return Err(os("アプリの受け口を開くの", code)),
             }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
+            // 期限が表せないほど先なら、空くまで待ち続ける（WaitNamedPipeW の上限まで 1 回ずつ）
+            let remaining =
+                until.map(|until| until.saturating_duration_since(std::time::Instant::now()));
+            if remaining.is_some_and(|left| left.is_zero()) {
                 return Err(Failure::Timeout("受け口が空かない".into()));
             }
-            let wait = milliseconds(Some(remaining)).max(1);
+            let wait = milliseconds(remaining).max(1);
             // SAFETY: NUL で終わる名前を渡す
             unsafe { WaitNamedPipeW(wide_name.as_ptr(), wait) };
         }
@@ -668,6 +682,7 @@ impl Connection {
         size: usize,
         timeout: Option<Duration>,
         cancels: &[std::sync::Arc<Event>],
+        started: Option<&Event>,
     ) -> Result<Option<Vec<u8>>, Failure> {
         let want = u32::try_from(size).unwrap_or(u32::MAX);
         // 受け皿は取り消しが済むまで生かす（overlapped が戻るまでこの関数が持つ）
@@ -676,7 +691,7 @@ impl Connection {
         let mut buffer: Vec<u8> = Vec::with_capacity(want as usize);
         let handle = self.handle.0;
         let pointer = buffer.as_mut_ptr();
-        let outcome = overlapped(handle, timeout, cancels, |request| {
+        let outcome = overlapped(handle, timeout, cancels, started, |request| {
             // SAFETY: 受け皿と OVERLAPPED は入出力が終わるか取り消しが済むまで生きている
             unsafe { ReadFile(handle, pointer.cast(), want, null_mut(), request) }
         })?;
@@ -704,7 +719,7 @@ impl Connection {
         let size = u32::try_from(data.len()).unwrap_or(u32::MAX);
         let handle = self.handle.0;
         let pointer = data.as_ptr();
-        let outcome = overlapped(handle, timeout, cancels, |request| {
+        let outcome = overlapped(handle, timeout, cancels, None, |request| {
             // SAFETY: 書く物と OVERLAPPED は入出力が終わるか取り消しが済むまで生きている
             unsafe { WriteFile(handle, pointer.cast(), size, null_mut(), request) }
         })?;
@@ -715,32 +730,6 @@ impl Connection {
             Io::Cancelled => Ok(None),
             Io::TimedOut => Err(Failure::Timeout("相手が答えを受け取らなかった".into())),
         }
-    }
-
-    pub fn hung_up(&self) -> Result<bool, Failure> {
-        let mut available = 0_u32;
-        // SAFETY: 中身は読まず、溜まっている量だけを見る
-        if unsafe {
-            PeekNamedPipe(
-                self.handle.0,
-                null_mut(),
-                0,
-                null_mut(),
-                &mut available,
-                null_mut(),
-            )
-        } == 0
-        {
-            let code = last_error();
-            if matches!(
-                code,
-                ERROR_BROKEN_PIPE | ERROR_NO_DATA | ERROR_PIPE_NOT_CONNECTED
-            ) {
-                return Ok(true);
-            }
-            return Err(os("パイプを覗くの", code));
-        }
-        Ok(available > 0)
     }
 
     /// 相手のプロセスが今のユーザーで動いているか

@@ -611,9 +611,12 @@ class PipeServer:
         # 合図が立たず、許した編集が相手の居ない所で動く（PR #566 の CodeRabbit の指摘）
         try:
             finished = _new_event()
+            # 見張りが読みを出し終えた合図 Rust の側が読みを出した所で立てる（Python で立てると、
+            # 立ててから読みを出すまでの間に切れた相手を、答えを作り始める前に拾えない
+            # PR #637 の CodeRabbit）
+            ready = _new_event()
         except OSError as exc:
             raise _WatchSetupError(str(_fail("切れたかを見張る合図を作るの", exc))) from None
-        ready = threading.Event()
         watcher = threading.Thread(
             target=self._watch,
             args=(connection, gone, finished, ready),
@@ -626,7 +629,11 @@ class PipeServer:
             # 見張りが読みを出し終えるのを待ってから答えを作る 待たずに作ると、送ってすぐ切った
             # 相手の切れを見張りが拾う前に、自動で承認の編集が動く（PR #566 の CodeRabbit の指摘）
             # 読みを出せずに終わった（すでに切れていた）なら、待ち終えた時には切れた合図も立っている
-            if not ready.wait(WATCH_READY_TIMEOUT):
+            try:
+                started = ready.wait(WATCH_READY_TIMEOUT)
+            except OSError:
+                started = False
+            if not started:
                 raise _WatchSetupError("切れたかの見張りが始まらないので、頼みを動かしませんでした")
             return answer_with(message), gone
         finally:
@@ -639,27 +646,18 @@ class PipeServer:
         connection: IpcConnection,
         gone: threading.Event,
         finished: IpcEvent,
-        ready: threading.Event,
+        ready: IpcEvent,
     ) -> None:
         """相手が閉じるか、受け口を止めたら ``gone`` を立てる ``finished`` が立ったらやめる
 
-        待ち始める前に、相手がもう閉じていないか・何かを送っていないかを見てから ``ready`` を
-        立てる（すぐに切れが分かったときは ``gone`` を先に立てる） 見張れなくなったとき（相手が
-        決まりの外で何かを送った・待つのに失敗した）も ``gone`` を立てる 見張れないまま答えを
-        作ると、相手が切れても気付けない
+        ``ready`` は読みを出して待ち始めた所で Rust の側が立てる その場で読めた（相手がもう
+        閉じていた・何かを送っていた）ときは ``gone`` を先に立ててから立てる 見張れなくなったとき
+        （相手が決まりの外で何かを送った・待つのに失敗した）も ``gone`` を立てる 見張れないまま
+        答えを作ると、相手が切れても気付けない
         """
         try:
             try:
-                if connection.hung_up():
-                    # すでに切れたか、答えを待つ間に何かを送ってきた（決まりの外）
-                    gone.set()
-                    return
-            except OSError:
-                gone.set()
-                return
-            ready.set()
-            try:
-                got = connection.read(1, None, [finished, self._stop_event])
+                got = connection.read(1, None, [finished, self._stop_event], ready)
             except OSError:
                 gone.set()
                 return
@@ -789,13 +787,13 @@ def request(
     """
     if not supported():
         raise NotRunningError(UNSUPPORTED_MESSAGE)
-    target = name if name is not None else pipe_name()
+    targets = [name] if name is not None else _targets()
     check = same_user if same_user is not None else server_is_same_user
     data = _encode(message, max_bytes)
     stop = cancel if cancel is not None else Cancel()
     if stop.is_set():
         raise CancelledError(CANCELLED_MESSAGE)
-    connection = _open(target, connect_timeout)
+    connection = _open_first(targets, connect_timeout)
     try:
         if not check(connection):
             raise OtherUserError(OTHER_USER_MESSAGE)
@@ -852,6 +850,37 @@ class Cancel:
         return self._set.is_set()
 
 
+def _targets() -> list[str]:
+    """既定で繋ぎに行く名前 アプリの置き場は環境で変わりうるので、選びうる物を順に試す
+
+    Linux はアプリに ``XDG_RUNTIME_DIR`` があり、外の AI が起こした子に無いと、それぞれが別の
+    置き場を選ぶ（PR #637 の CodeRabbit） どの名前も、繋ぐ時に置き場と相手の持ち主を確かめる
+    試験は子の中でこれを差し替える
+    """
+    try:
+        return ipc.endpoints()
+    except OSError as exc:
+        raise _fail("受け口の名前を決めるの", exc) from None
+
+
+def _open_first(targets: list[str], connect_timeout: float) -> IpcConnection:
+    """名前を順に試し、最初に繋がった物を返す 置き場が別のユーザーの物だった名前は飛ばし、
+    どれにも繋がらなかったときに訳を返す（別のユーザーの物があったなら、そちらを言う）
+    """
+    refused: OtherUserError | None = None
+    missing: NotRunningError | None = None
+    for target in targets:
+        try:
+            return _open(target, connect_timeout)
+        except OtherUserError as exc:
+            refused = refused or exc
+        except NotRunningError as exc:
+            missing = missing or exc
+    if refused is not None:
+        raise refused
+    raise missing if missing is not None else NotRunningError(NOT_RUNNING_MESSAGE)
+
+
 def _open(target: str, connect_timeout: float) -> IpcConnection:
     try:
         return ipc.connect(target, connect_timeout)
@@ -868,19 +897,29 @@ def _open(target: str, connect_timeout: float) -> IpcConnection:
         raise _fail("アプリの受け口を開くの", exc) from None
 
 
+def _raise_if_cancelled(stop: Cancel) -> None:
+    if stop.is_set():
+        raise CancelledError(CANCELLED_MESSAGE)
+
+
 #: 答える前にアプリが閉じたときの断り
 _CLOSED_EARLY = "Sashimono Edit が答える前に接続を閉じました " + NOT_RUNNING_MESSAGE
 
 
 def _client_write(connection: IpcConnection, data: bytes, stop: Cancel | None = None) -> None:
     """``--mcp`` の側の書き込み 取り消されたら :class:`CancelledError`"""
-    events = (stop if stop is not None else Cancel()).events
+    stop = stop if stop is not None else Cancel()
     view = memoryview(data)
     while view:
+        # 読み書きを始める前と、結果を使う前に取り消しを見る 通り道は読み書きが出来るときに
+        # 合図より先にそれを返すので、取り消した後の問いをアプリへ送ったり、取り消した後に
+        # 届いた答えを使ったりしうる（PR #637 の CodeRabbit）
+        _raise_if_cancelled(stop)
         try:
-            sent = _write_io(connection, bytes(view[:_WRITE_CHUNK]), None, events)
+            sent = _write_io(connection, bytes(view[:_WRITE_CHUNK]), None, stop.events)
         except _StoppedError:
             raise CancelledError(CANCELLED_MESSAGE) from None
+        _raise_if_cancelled(stop)
         if sent == 0:
             # 答える前にアプリが閉じた（設定を切った・終了した）
             raise NotRunningError(_CLOSED_EARLY)
@@ -889,13 +928,15 @@ def _client_write(connection: IpcConnection, data: bytes, stop: Cancel | None = 
 
 def _client_read(connection: IpcConnection, size: int, stop: Cancel | None = None) -> bytes:
     """``--mcp`` の側の読み 取り消されたら :class:`CancelledError`"""
-    events = (stop if stop is not None else Cancel()).events
+    stop = stop if stop is not None else Cancel()
     chunks = bytearray()
     while len(chunks) < size:
+        _raise_if_cancelled(stop)
         try:
-            got = _read_io(connection, min(size - len(chunks), _READ_CHUNK), None, events)
+            got = _read_io(connection, min(size - len(chunks), _READ_CHUNK), None, stop.events)
         except _StoppedError:
             raise CancelledError(CANCELLED_MESSAGE) from None
+        _raise_if_cancelled(stop)
         if not got:
             raise NotRunningError(_CLOSED_EARLY)
         chunks += got

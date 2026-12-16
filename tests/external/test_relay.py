@@ -9,7 +9,6 @@ import json
 import os
 import subprocess
 import sys
-import uuid
 from collections.abc import Iterator
 from functools import partial
 from pathlib import Path
@@ -26,6 +25,7 @@ from sashimono.external.pipe import (
     reply_ok,
 )
 from sashimono.external.relay import EARLY_CANCELS, PipeBackend
+from tests.ipc_names import fresh_endpoint
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -175,6 +175,7 @@ RELAY_CHILD = (
     "import sys\n"
     "from sashimono.external import pipe\n"
     "pipe.pipe_name = lambda sid=None: sys.argv[1]\n"
+    "pipe._targets = lambda: [sys.argv[1]]\n"
     "from sashimono.app import main\n"
     "raise SystemExit(main(['sashimono', '--mcp']))\n"
 )
@@ -185,7 +186,7 @@ def _relay(name: str, lines: list[dict[str, Any]]) -> subprocess.CompletedProces
 
 
 def _test_name() -> str:
-    return pipe.pipe_name(f"test-{uuid.uuid4().hex[:12]}")
+    return fresh_endpoint()
 
 
 @pytest.fixture

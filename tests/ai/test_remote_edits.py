@@ -11,7 +11,6 @@ import io
 import json
 import threading
 import time
-import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -60,6 +59,7 @@ from tests.ai.conftest import FakeHost
 from tests.ai.remote_clients_helpers import AllowingBook, session_token
 from tests.ai.test_look_tools import _EXO_IMAGE
 from tests.ai.test_remote import _call, _snapshot
+from tests.ipc_names import fresh_endpoint
 from tests.waiting import wait_until
 
 pytestmark = pytest.mark.skipif(not pipe.supported(), reason="この OS には外の AI の通り道が無い")
@@ -155,7 +155,7 @@ def outside(host: FakeHost) -> Iterator[Outside]:
     # 送る前の確かめの窓は、確かめる試験だけが出す
     bridge.set_send_choices(dict.fromkeys(ASKED, SendChoice.ALLOW))
     bridge.wait_seconds = GUARD
-    name = pipe.pipe_name(f"test-{uuid.uuid4().hex[:12]}")
+    name = fresh_endpoint()
     clients = AllowingBook()
     access = RemoteAccess(RemoteService(bridge.invoke, clients=clients).handle, name=name)
     assert access.set_enabled(True) == ""

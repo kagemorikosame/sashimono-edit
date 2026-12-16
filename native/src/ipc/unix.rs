@@ -26,11 +26,10 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::Failure;
+use super::{Failure, deadline};
 
 /// 置き場の名前 今のユーザーの置き場の下に作る
 const FOLDER: &str = "sashimono-edit";
@@ -62,8 +61,12 @@ fn set_flags(fd: RawFd) -> io::Result<()> {
 }
 
 /// 止める・取り消す合図 自分宛てのパイプに 1 バイト書いて、読み書きと一緒に poll で待てる
+///
+/// 立っている印とパイプの 1 バイトは同じ錠の中で一緒に変える（立っている間だけ 1 バイトある）
+/// 別々に変えると、下ろす所が後から立てた分の 1 バイトまで読み捨て、立っているのに待つ所が
+/// 起きない順序ができる（PR #637 の CodeRabbit） 待つ所は 1 バイトを読まずに印だけを見る
 pub struct Event {
-    flag: AtomicBool,
+    flag: Mutex<bool>,
     reader: OwnedFd,
     writer: OwnedFd,
 }
@@ -82,46 +85,78 @@ impl Event {
             set_flags(fd.as_raw_fd()).map_err(|error| os("待つ合図を作るの", &error))?;
         }
         Ok(Self {
-            flag: AtomicBool::new(false),
+            flag: Mutex::new(false),
             reader,
             writer,
         })
     }
 
     pub fn set(&self) {
-        if !self.flag.swap(true, Ordering::SeqCst) {
+        let mut flag = self.flag.lock().unwrap_or_else(PoisonError::into_inner);
+        if !*flag {
+            *flag = true;
             let byte = 1_u8;
-            // SAFETY: 1 バイトを書くだけ 溜めが満ちていても（来ない）立った印は残る
+            // SAFETY: 1 バイトを書くだけ 立っている間は 1 バイトしか無いので溜めは満ちない
             unsafe { libc::write(self.writer.as_raw_fd(), (&raw const byte).cast(), 1) };
         }
     }
 
     pub fn clear(&self) {
-        if self.flag.swap(false, Ordering::SeqCst) {
-            self.drain();
-        }
-    }
-
-    pub fn is_set(&self) -> bool {
-        self.flag.load(Ordering::SeqCst)
-    }
-
-    fn drain(&self) {
-        let mut buffer = [0_u8; 64];
-        loop {
-            // SAFETY: 受け皿の大きさだけ読む（読めなくなったら止まる 非同期の fd）
-            let got = unsafe {
+        let mut flag = self.flag.lock().unwrap_or_else(PoisonError::into_inner);
+        if *flag {
+            *flag = false;
+            let mut buffer = [0_u8; 64];
+            // SAFETY: 受け皿の大きさだけ読む（非同期の fd なので、無ければすぐ戻る）
+            while unsafe {
                 libc::read(
                     self.reader.as_raw_fd(),
                     buffer.as_mut_ptr().cast(),
                     buffer.len(),
                 )
+            } > 0
+            {}
+        }
+    }
+
+    pub fn is_set(&self) -> bool {
+        *self.flag.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn wait(&self, timeout: Option<Duration>) -> Result<bool, Failure> {
+        let until = timeout.and_then(deadline);
+        loop {
+            if self.is_set() {
+                return Ok(true);
+            }
+            let mut fds = [libc::pollfd {
+                fd: self.reader.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            }];
+            let wait = match (timeout, until) {
+                (None, _) | (Some(_), None) => -1,
+                (Some(_), Some(until)) => {
+                    let left = until.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return Ok(self.is_set());
+                    }
+                    poll_milliseconds(left)
+                }
             };
-            if got <= 0 {
-                break;
+            // SAFETY: 1 つの並びを待つ
+            if unsafe { libc::poll(fds.as_mut_ptr(), 1, wait) } < 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() != io::ErrorKind::Interrupted {
+                    return Err(os("合図を待つの", &error));
+                }
             }
         }
     }
+}
+
+/// poll に渡すミリ秒 端数を切り上げる 切り捨てると、残りが 1 ミリ秒未満の間 0 で回り続ける
+fn poll_milliseconds(left: Duration) -> c_int {
+    c_int::try_from(left.as_micros().div_ceil(1000)).unwrap_or(c_int::MAX)
 }
 
 /// 待った結果
@@ -131,15 +166,35 @@ enum Ready {
     TimedOut,
 }
 
+/// `fd` が待たずに `events` の状態か
+fn ready_now(fd: RawFd, events: libc::c_short) -> io::Result<bool> {
+    let mut fds = [libc::pollfd {
+        fd,
+        events,
+        revents: 0,
+    }];
+    loop {
+        // SAFETY: 1 つの並びを待たずに見る
+        let ready = unsafe { libc::poll(fds.as_mut_ptr(), 1, 0) };
+        if ready >= 0 {
+            return Ok(fds[0].revents != 0);
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
 /// `fd` が `events` の状態になるか、合図か上限まで待つ 読み書きが先に来ていればそれを返す
-/// （Windows の版と同じく、入出力を合図より先に見る）
+/// （Windows の版と同じく、入出力を合図より先に見る） 上限が表せないほど先なら限り無く待つ
 fn wait(
     fd: RawFd,
     events: libc::c_short,
     timeout: Option<Duration>,
     cancels: &[Arc<Event>],
 ) -> io::Result<Ready> {
-    let deadline = timeout.map(|limit| Instant::now() + limit);
+    let until = timeout.and_then(deadline);
     loop {
         let mut fds = vec![libc::pollfd {
             fd,
@@ -151,13 +206,9 @@ fn wait(
             events: libc::POLLIN,
             revents: 0,
         }));
-        let milliseconds = match deadline {
+        let milliseconds = match until {
             None => -1,
-            Some(deadline) => {
-                let left = deadline.saturating_duration_since(Instant::now());
-                // 端数を切り上げる 切り捨てると、残りが 1 ミリ秒未満の間 0 で回り続ける
-                c_int::try_from(left.as_micros().div_ceil(1000)).unwrap_or(c_int::MAX)
-            }
+            Some(until) => poll_milliseconds(until.saturating_duration_since(Instant::now())),
         };
         let count = libc::nfds_t::try_from(fds.len()).unwrap_or(libc::nfds_t::MAX);
         // SAFETY: 並びの長さを渡す
@@ -173,19 +224,18 @@ fn wait(
             return Ok(Ready::Io);
         }
         if ready == 0 {
-            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            if until.is_some_and(|until| Instant::now() >= until) {
                 return Ok(Ready::TimedOut);
             }
             continue;
         }
-        for (event, polled) in cancels.iter().zip(&fds[1..]) {
-            if polled.revents != 0 {
-                if event.is_set() {
-                    return Ok(Ready::Cancelled);
-                }
-                // 立てた直後に下ろした残り 読み捨てて待ち直す
-                event.drain();
-            }
+        // 合図のパイプに 1 バイトあるのは立っている間だけ（Event の説明）
+        if cancels
+            .iter()
+            .zip(&fds[1..])
+            .any(|(event, polled)| polled.revents != 0 && event.is_set())
+        {
+            return Ok(Ready::Cancelled);
         }
     }
 }
@@ -251,12 +301,29 @@ fn system_folder() -> Option<PathBuf> {
     Some(path)
 }
 
+/// OS の置き場が無いときの置き場
+fn fallback_folder() -> PathBuf {
+    PathBuf::from(format!("/tmp/{FOLDER}-{}", euid()))
+}
+
 /// 受け口を置く置き場
 fn folder() -> PathBuf {
-    match system_folder() {
-        Some(base) => base.join(FOLDER),
-        None => PathBuf::from(format!("/tmp/{FOLDER}-{}", euid())),
+    system_folder().map_or_else(fallback_folder, |base| base.join(FOLDER))
+}
+
+/// `--mcp` の側が繋ぎに行く名前 アプリの置き場は環境で変わる（アプリには `XDG_RUNTIME_DIR` が
+/// あり、外の AI が起こした子には無い など）ので、どちらの置き場も探す（PR #637 の CodeRabbit）
+pub fn endpoints() -> Result<Vec<String>, Failure> {
+    let mut names = vec![endpoint(None)?];
+    let fallback = fallback_folder()
+        .join("mcp.sock")
+        .into_os_string()
+        .into_string()
+        .map_err(|_| Failure::Invalid("置き場の名前が文字にならない".into()))?;
+    if !names.contains(&fallback) {
+        names.push(fallback);
     }
+    Ok(names)
 }
 
 pub fn endpoint(tag: Option<&str>) -> Result<String, Failure> {
@@ -553,7 +620,8 @@ impl Connection {
             .map_err(|error| os("ソケットを作るの", &error))?;
         let length = libc::socklen_t::try_from(size_of::<libc::sockaddr_un>())
             .unwrap_or(libc::socklen_t::MAX);
-        let deadline = Instant::now() + limit;
+        // 表せないほど先の期限は無いのと同じ（満員なら空くまで待つ）
+        let until = deadline(limit);
         loop {
             // SAFETY: 住所と大きさを渡す
             let connected =
@@ -565,8 +633,8 @@ impl Connection {
             match error.raw_os_error() {
                 Some(libc::EINTR) => continue,
                 Some(libc::EINPROGRESS) => {
-                    let left = deadline.saturating_duration_since(Instant::now());
-                    match wait(fd.as_raw_fd(), libc::POLLOUT, Some(left), &[])
+                    let left = until.map(|until| until.saturating_duration_since(Instant::now()));
+                    match wait(fd.as_raw_fd(), libc::POLLOUT, left, &[])
                         .map_err(|error| os("繋ぐのを待つの", &error))?
                     {
                         Ready::Io => {}
@@ -592,11 +660,24 @@ impl Connection {
                     return Err(refused(&io::Error::from_raw_os_error(code)));
                 }
                 // 受け口の待ちの列が満ちている（Linux） 少し待って繋ぎ直す
+                // 待つのは残りの時間までにし、繋ぎ直す前に期限を見る 見ないと、期限を過ぎてから
+                // 繋がった物を返す（PR #637 の CodeRabbit） 最初の 1 回は期限が 0 でも試す
                 Some(libc::EAGAIN) => {
-                    if Instant::now() >= deadline {
+                    let pause = Duration::from_millis(5);
+                    let pause = match until {
+                        None => pause,
+                        Some(until) => {
+                            let left = until.saturating_duration_since(Instant::now());
+                            if left.is_zero() {
+                                return Err(Failure::Timeout("受け口が空かない".into()));
+                            }
+                            pause.min(left)
+                        }
+                    };
+                    std::thread::sleep(pause);
+                    if until.is_some_and(|until| Instant::now() >= until) {
                         return Err(Failure::Timeout("受け口が空かない".into()));
                     }
-                    std::thread::sleep(Duration::from_millis(5));
                 }
                 _ => return Err(refused(&error)),
             }
@@ -608,10 +689,20 @@ impl Connection {
         size: usize,
         timeout: Option<Duration>,
         cancels: &[Arc<Event>],
+        started: Option<&Event>,
     ) -> Result<Option<Vec<u8>>, Failure> {
         // 0 で埋めない 1 回で届くのは溜めの分（数十 KiB）だけなので、大きく取った受け皿を毎回
         // 埋めると、上限に近い 1 通で読むたびに無駄に書く（#611 の速さの測りで遅くなった）
         let mut buffer: Vec<u8> = Vec::with_capacity(size);
+        // 待たずに読めるならすぐ読む（その時は started を立てない） 読めなければ待ち始める前に
+        // started を立てる ここから後に相手が閉じれば、poll がすぐ戻って気付ける（Windows の
+        // 読みを出し終えた時と同じ）
+        if let Some(event) = started
+            && !ready_now(self.fd.as_raw_fd(), libc::POLLIN)
+                .map_err(|error| os("読むのを待つの", &error))?
+        {
+            event.set();
+        }
         loop {
             match wait(self.fd.as_raw_fd(), libc::POLLIN, timeout, cancels)
                 .map_err(|error| os("読むのを待つの", &error))?
@@ -682,20 +773,6 @@ impl Connection {
                 _ => return Err(os("ソケットに書くの", &error)),
             }
         }
-    }
-
-    pub fn hung_up(&self) -> Result<bool, Failure> {
-        let mut fds = [libc::pollfd {
-            fd: self.fd.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        }];
-        // SAFETY: 1 つの並びを待たずに見る
-        let ready = unsafe { libc::poll(fds.as_mut_ptr(), 1, 0) };
-        if ready < 0 {
-            return Err(os("ソケットを覗くの", &io::Error::last_os_error()));
-        }
-        Ok(fds[0].revents != 0)
     }
 
     pub fn peer_is_same_user(&self) -> bool {

@@ -5,7 +5,6 @@ from __future__ import annotations
 import contextlib
 import threading
 import time
-import uuid
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -25,6 +24,7 @@ from sashimono.ui.chat import ChatPanel
 from sashimono.ui.workspace import Preferences
 from tests.ai.conftest import FakeHost, make_loaded
 from tests.ai.remote_clients_helpers import session_token
+from tests.ipc_names import fresh_endpoint
 from tests.ui.test_chat_panel import _ready
 from tests.waiting import wait_until
 
@@ -68,8 +68,9 @@ def panel(
         pytest.skip("この OS には外の AI の通り道が無い")
     _ready(monkeypatch)
     # 本人が起こしているアプリの受け口とぶつからない名前にする
-    name = pipe.pipe_name(f"test-{uuid.uuid4().hex[:12]}")
+    name = fresh_endpoint()
     monkeypatch.setattr(pipe, "pipe_name", lambda sid=None: name)
+    monkeypatch.setattr(pipe, "_targets", lambda: [name])
     widget = ChatPanel(FakeHost(make_loaded(video_media, transcript)))
     # 接続を許すかの窓（#561）は確かめる試験だけが答えを変える ほかは「この接続の間だけ」
     widget.ask_connect = lambda _parent, _request: ConnectAnswer.ONCE

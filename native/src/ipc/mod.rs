@@ -18,7 +18,7 @@
 //! やめて `None` を返す（Python の側が止めた・取り消したと見分ける）
 
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use pyo3::exceptions::{
     PyFileExistsError, PyFileNotFoundError, PyOSError, PyPermissionError, PyTimeoutError,
@@ -70,14 +70,23 @@ impl From<Failure> for PyErr {
 fn limit(timeout: Option<f64>) -> PyResult<Option<Duration>> {
     match timeout {
         None => Ok(None),
-        Some(seconds) if seconds.is_finite() && seconds >= 0.0 => {
-            Ok(Some(Duration::from_secs_f64(seconds)))
-        }
-        Some(_) => Err(PyValueError::new_err(
-            "timeout は 0 以上の有限の秒か None で渡す",
-        )),
+        // Duration にできない大きさ（1e30 秒など）は panic させずに断る
+        Some(seconds) => Duration::try_from_secs_f64(seconds).map(Some).map_err(|_| {
+            PyValueError::new_err("timeout は 0 以上で、表せる大きさの秒か None で渡す")
+        }),
     }
 }
+
+/// 今から `wait` 後の時刻 時計で表せないほど先なら `None`（限り無く待つのと同じ）
+///
+/// `Instant` へ足すと、表せる範囲を越えたときに panic する（1e19 秒など）
+pub fn deadline(wait: Duration) -> Option<Instant> {
+    Instant::now().checked_add(wait)
+}
+
+/// 1 回の読みで取る受け皿の上限（バイト） 読みは届いた分だけを返すので、大きく頼まれても
+/// ここで切る 頼まれた大きさのまま取ると、途方も無い大きさで確保に失敗して落ちる
+const MAX_READ: usize = 1024 * 1024;
 
 /// 止める・取り消す合図 立てるまで待つ所を、読み書きと一緒に待てる（Windows はイベント、
 /// Unix は自分宛てのパイプ） 一度立てたら `clear` で下ろすまで立ったまま
@@ -105,6 +114,14 @@ impl IpcEvent {
 
     fn is_set(&self) -> bool {
         self.inner.is_set()
+    }
+
+    /// 立つまで待つ 上限の秒までに立てば真 GIL を放して待つ
+    #[pyo3(signature = (timeout))]
+    fn wait(&self, py: Python<'_>, timeout: Option<f64>) -> PyResult<bool> {
+        let wait = limit(timeout)?;
+        let inner = Arc::clone(&self.inner);
+        Ok(py.detach(move || inner.wait(wait))?)
     }
 }
 
@@ -196,20 +213,27 @@ impl IpcConnection {
 
 #[pymethods]
 impl IpcConnection {
-    /// `size` バイトまで読む 届いた分だけを返す 相手が閉じていれば空 合図が立てば `None`
-    /// 上限の時間を過ぎたら `TimeoutError`
-    #[pyo3(signature = (size, timeout, cancel))]
+    /// `size` バイトまで読む（1 回は 1 MiB まで） 届いた分だけを返す 相手が閉じていれば空
+    /// 合図が立てば `None` 上限の時間を過ぎたら `TimeoutError`
+    ///
+    /// `started` を渡すと、読みを出して待ち始めたときに立てる その場で読めた（相手がもう
+    /// 閉じていた・何かを送っていた）ときは立てずに戻る アプリの見張り（`external/pipe.py`）は、
+    /// これが立つまで答えを作り始めない 立つ前に相手が切れても、読みがすぐ終わって気付ける
+    #[pyo3(signature = (size, timeout, cancel, started = None))]
     fn read<'py>(
         &self,
         py: Python<'py>,
         size: usize,
         timeout: Option<f64>,
         cancel: Vec<Bound<'py, IpcEvent>>,
+        started: Option<Bound<'py, IpcEvent>>,
     ) -> PyResult<Option<Bound<'py, PyBytes>>> {
         let connection = self.connection()?;
         let wait = limit(timeout)?;
         let cancels = events(&cancel);
-        let got = py.detach(move || connection.read(size, wait, &cancels))?;
+        let started = started.map(|event| Arc::clone(&event.get().inner));
+        let size = size.min(MAX_READ);
+        let got = py.detach(move || connection.read(size, wait, &cancels, started.as_deref()))?;
         Ok(got.map(|data| PyBytes::new(py, &data)))
     }
 
@@ -226,14 +250,6 @@ impl IpcConnection {
         let wait = limit(timeout)?;
         let cancels = events(&cancel);
         Ok(py.detach(move || connection.write(data, wait, &cancels))?)
-    }
-
-    /// 相手が閉じたか、何かを送ってきて読める状態か 待たずに答える
-    ///
-    /// 答えを待つだけの相手は何も送らないので、真なら切れたか決まりの外 アプリの見張りが
-    /// 答えを作り始める前に見る
-    fn hung_up(&self) -> PyResult<bool> {
-        Ok(self.connection()?.hung_up()?)
     }
 
     /// 相手のプロセスが今のユーザーで動いているか 確かめられなければ偽
@@ -282,6 +298,14 @@ fn ipc_name(tag: Option<String>) -> PyResult<String> {
     Ok(sys::endpoint(tag.as_deref())?)
 }
 
+/// `--mcp` の側が繋ぎに行く名前 先頭が [`ipc_name`] の既定の名前で、続くのはアプリが環境に
+/// よって選びうるほかの置き場（Linux でアプリと子の `XDG_RUNTIME_DIR` が食い違ったときなど）
+/// どの名前も、繋ぐ時に置き場と相手の持ち主を確かめる
+#[pyfunction]
+fn ipc_endpoints() -> PyResult<Vec<String>> {
+    Ok(sys::endpoints()?)
+}
+
 /// 今のユーザー Windows は SID Unix は uid
 #[pyfunction]
 fn ipc_current_user() -> PyResult<String> {
@@ -301,6 +325,7 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<IpcConnection>()?;
     module.add_function(wrap_pyfunction!(ipc_connect, module)?)?;
     module.add_function(wrap_pyfunction!(ipc_name, module)?)?;
+    module.add_function(wrap_pyfunction!(ipc_endpoints, module)?)?;
     module.add_function(wrap_pyfunction!(ipc_current_user, module)?)?;
     module.add_function(wrap_pyfunction!(ipc_canonical_user, module)?)?;
     Ok(())

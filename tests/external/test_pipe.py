@@ -13,7 +13,6 @@ import re
 import stat
 import sys
 import threading
-import uuid
 from collections.abc import Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -29,6 +28,7 @@ from sashimono.external.pipe import (
     reply_ok,
     request,
 )
+from tests.ipc_names import fresh_endpoint
 from tests.waiting import GUARD_SECONDS, wait_until
 
 if TYPE_CHECKING:
@@ -38,8 +38,7 @@ pytestmark = pytest.mark.skipif(not pipe.supported(), reason="この OS には�
 
 
 def _name() -> str:
-    # macOS の置き場は長いので、Unix ドメインソケットの名前の上限（104 バイト）に収まる長さにする
-    return pipe.pipe_name(f"test-{uuid.uuid4().hex[:12]}")
+    return fresh_endpoint()
 
 
 class Recorder:
@@ -54,11 +53,13 @@ class Recorder:
 class Silent:
     """何も起きない接続の真似 読みは合図で止まったことにする"""
 
-    def read(self, size: int, timeout: float | None, cancel: list[Any]) -> bytes | None:
+    def read(
+        self, size: int, timeout: float | None, cancel: list[Any], started: Any = None
+    ) -> bytes | None:
         return None
 
-    def hung_up(self) -> bool:
-        return False
+    def write(self, data: bytes, timeout: float | None, cancel: list[Any]) -> int | None:
+        return len(data)
 
     def close(self) -> None:
         pass
@@ -1000,7 +1001,9 @@ def test_a_failed_wait_is_not_taken_for_a_cancel() -> None:
     """
 
     class FailingWait(Silent):
-        def read(self, size: int, timeout: float | None, cancel: list[Any]) -> bytes | None:
+        def read(
+            self, size: int, timeout: float | None, cancel: list[Any], started: Any = None
+        ) -> bytes | None:
             raise OSError("パイプの読み書きを待つのに失敗しました（Windows のエラー 6）")
 
     stop = pipe.Cancel()
@@ -1059,3 +1062,129 @@ def test_a_cut_between_encoding_and_writing_sends_no_contents() -> None:
         server.stop()
     assert "secret" not in json.dumps(got, ensure_ascii=False)
     assert got["error"]["kind"] == "closed"
+
+
+def test_a_cancel_that_finished_first_stops_the_write_before_it_starts() -> None:
+    """取り消した後に問いをアプリへ送ると、取り消した編集がアプリで動きうる 通り道は書ける時に
+    合図より先に書くので、書く前に取り消しを見る（PR #637 の CodeRabbit）
+    """
+
+    class Recording(Silent):
+        def __init__(self) -> None:
+            self.written: list[bytes] = []
+
+        def write(self, data: bytes, timeout: float | None, cancel: list[Any]) -> int | None:
+            self.written.append(data)
+            return len(data)
+
+    stop = pipe.Cancel()
+    stop.set()
+    connection = Recording()
+    with pytest.raises(pipe.CancelledError):
+        pipe._client_write(connection, b"hello", stop)  # type: ignore[arg-type]
+    assert connection.written == []
+
+
+def test_an_answer_that_arrives_after_a_cancel_is_not_used() -> None:
+    """取り消した後に届いた答えを使うと、外の AI へ取り消した問いの答えを返す 読めた後にも
+    取り消しを見る（PR #637 の CodeRabbit）
+    """
+    stop = pipe.Cancel()
+
+    class Answering(Silent):
+        def read(
+            self, size: int, timeout: float | None, cancel: list[Any], started: Any = None
+        ) -> bytes | None:
+            stop.set()  # 読みの途中で取り消された
+            return b"x" * size
+
+    with pytest.raises(pipe.CancelledError):
+        pipe._client_read(Answering(), 4, stop)  # type: ignore[arg-type]
+
+
+def test_the_next_place_is_tried_when_the_first_has_no_app(
+    served: tuple[PipeServer, Recorder],
+) -> None:
+    """アプリと外の AI の子が別の置き場を選ぶ（Linux で XDG_RUNTIME_DIR が片方にだけある）と、
+    アプリが起きていても繋がらない 選びうる置き場を順に試す（PR #637 の CodeRabbit）
+    """
+    server, _ = served
+    connection = pipe._open_first([_name(), server.name], 2.0)
+    connection.close()
+    with pytest.raises(NotRunningError):
+        pipe._open_first([_name(), _name()], 2.0)
+
+
+def test_the_places_to_try_start_with_the_default_name() -> None:
+    """既定の名前を先に試さないと、アプリの受け口があるのに古い置き場の別の物へ繋ぎうる"""
+    places = pipe._targets()
+    assert places[0] == pipe.pipe_name()
+    assert len(set(places)) == len(places)
+
+
+def test_a_timeout_too_long_to_count_is_refused_without_crashing(
+    served: tuple[PipeServer, Recorder],
+) -> None:
+    """表せない長さの上限（1e30 秒）で Rust の側が落ちると、外の AI の子ごと終わる 値の誤りとして
+    断る 表せるが時計を越える長さ（1e19 秒）は限り無く待つのと同じに扱う（PR #637 の CodeRabbit）
+    """
+    from sashimono.native import ipc
+
+    server, _ = served
+    with pytest.raises(ValueError, match="timeout"):
+        ipc.connect(server.name, 1e30)
+    connection = ipc.connect(server.name, 1e19)
+    try:
+        with pytest.raises(ValueError, match="timeout"):
+            connection.read(1, 1e30, [])
+        # 途方も無い大きさを頼んでも、受け皿を取れずに落ちない（届いた分を返す読み）
+        with pytest.raises(TimeoutError):
+            connection.read(2**63, 0, [])
+    finally:
+        connection.close()
+
+
+def test_an_event_raised_again_after_lowering_wakes_the_waiter() -> None:
+    """下ろした直後に立て直した合図で待つ所が起きないと、止めたのに見張りや受け付けが終わらない
+    （PR #637 の CodeRabbit） 立て下ろしを何度繰り返しても、立っている間は待つ所が起きる
+    """
+    from sashimono.native import ipc
+
+    event = ipc.event()
+    for _ in range(200):
+        event.set()
+        event.clear()
+        event.set()
+        assert event.wait(GUARD_SECONDS)
+        event.clear()
+        assert not event.wait(0)
+    waker = threading.Timer(0.05, event.set)
+    waker.start()
+    try:
+        assert event.wait(GUARD_SECONDS)
+    finally:
+        waker.join()
+
+
+def test_the_started_signal_is_raised_once_the_read_is_waiting(
+    served: tuple[PipeServer, Recorder],
+) -> None:
+    """見張りは読みを出し終えてから答えを作る 出す前に相手が切れていたら、立てずに読みが終わる
+    （その時は答えを作らずに切れたと見る PR #637 の CodeRabbit）
+    """
+    from sashimono.native import ipc
+
+    server, _ = served
+    connection = ipc.connect(server.name, 2.0)
+    try:
+        started = ipc.event()
+        stop = ipc.event()
+        waker = threading.Timer(0.05, stop.set)
+        waker.start()
+        try:
+            assert connection.read(1, GUARD_SECONDS, [stop], started) is None
+        finally:
+            waker.join()
+        assert started.is_set()
+    finally:
+        connection.close()
