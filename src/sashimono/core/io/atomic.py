@@ -160,7 +160,13 @@ def copy_out_of_folder(source: Path, destination: Path) -> None:
         status = os.fstat(reader.fileno())
         with Path(destination).open("xb") as writer:
             shutil.copyfileobj(reader, writer, _COPY_CHUNK)
-    os.utime(destination, ns=(status.st_atime_ns, status.st_mtime_ns))
+            writer.flush()
+            # 権限も元に合わせる 合わせないと既定の権限（umask 022 なら 0644）になり、控えへ
+            # 写したときに、元の作品を読めなかった人も前の中身を読める（PR #638 の CodeRabbit）
+            # 開いた記述子へ合わせる（:func:`copy_atomic` の keep_stat と同じ Windows は時刻だけ）
+            native.safe_io_set_stat(
+                writer.fileno(), status.st_mode, status.st_atime_ns, status.st_mtime_ns
+            )
 
 
 def fill_atomic(
@@ -201,9 +207,14 @@ class Expected:
     #: 置き換えた前のファイルを残した場所（書いた後に足す） 呼んだ側が AI と人に知らせる
     kept: list[Path] = field(default_factory=list, compare=False)
     #: 世代の数を超えたのに片付けられずに残っている前のファイル（書いた後に入れる 古い順）
-    #: 誰かが開いている物と、開いている人を確かめられない OS（macOS）の物 黙って溜めないよう、
-    #: 呼んだ側が AI と人に知らせ、要らなければ消してもらう
+    #: 誰かが開いている物と、開いている人を確かめられない OS（macOS）の物、消す途中で残った
+    #: 隠れた名前 黙って溜めないよう、呼んだ側が AI と人に知らせ、要らなければ消してもらう
+    #: :func:`describe_waiting` が知らせる文を作る
     waiting: list[Path] = field(default_factory=list, compare=False)
+    #: 片付けのために並べられなかったフォルダ（書けて辿れるが読めないフォルダなど） 残りが
+    #: 無いのと区別する 区別しないと、溜まっているかもしれないのに何も知らせない
+    #: 凍った dataclass なので、書いた後に中身を入れ替えられる入れ物にしてある
+    unlisted: list[Path] = field(default_factory=list, compare=False)
 
 
 class TargetChangedError(FileExistsError):
@@ -345,7 +356,9 @@ def _replace_expected(temporary: Path, path: Path, expect: Expected) -> None:
         # 新しいファイルは付け終えている 退けた物は退けた名前のまま残っているので、それを伝える
         kept = aside
     expect.kept.append(kept)
-    expect.waiting[:] = _tidy_kept(path, max(1, expect.keep))
+    waiting = _tidy_kept(path, max(1, expect.keep))
+    expect.unlisted[:] = [path.parent] if waiting is None else []
+    expect.waiting[:] = waiting or []
 
 
 #: 置き換えた前のファイルを残す名前の形 ``<元の名前の頭>.before-<時刻><元の後ろ>``
@@ -401,56 +414,62 @@ def _next_number(path: Path, stamp: str) -> int:
     return max(numbers) + 1
 
 
-def _tidy_kept(path: Path, keep: int) -> list[Path]:
+def _tidy_kept(path: Path, keep: int) -> list[Path] | None:
     """同じ書く先の、残した前のファイルを古い物から 1 本だけ消して ``keep`` 本に近づける
 
     1 回で消すのは 1 本まで（バックアップの世代の入れ替えと同じ決まり 設定を減らしても、保存の
-    たびにまとめて消さない） 消せずに ``keep`` 本を超えている物を古い順に返す 呼ぶ側が知らせる
+    たびにまとめて消さない） 消せずに残っている物（``keep`` 本を超えた分と、下の隠れた名前）を
+    古い順に返す 呼ぶ側が知らせる フォルダを並べられなければ ``None``（残りが無いのと分ける）
 
-    消す途中で落ちて残った隠れた名前（Linux の ``.<名前>.<印>.deleting``）も、誰も開いていな
-    ければ片付ける 残すと、消したはずの前のファイルが見えないまま溜まる
+    消す途中で落ちて残った隠れた名前（Linux の ``.<残した名前>.<印>.deleting``）も、誰も開いて
+    いなければ片付ける 残すと、消したはずの前のファイルが見えないまま溜まる 形は残した名前の
+    形（時刻・3 桁の連番・元の後ろ）と印まで丸ごと照らす 似た名前の人のファイルは消さない
     """
-    head = f"{path.stem}.before-"
+    shape = re.compile(
+        re.escape(f"{path.stem}.before-") + _BEFORE_STAMP.pattern + re.escape(path.suffix)
+    )
+    stranded_shape = re.compile(
+        r"\." + shape.pattern + r"\.[0-9a-f]+" + re.escape(_DELETING_SUFFIX)
+    )
     try:
         with folder_of(path.parent) as folder:
             names = folder.names()
             kept = sorted(
-                name
-                for name in names
-                if name.startswith(head)
-                and name.endswith(path.suffix)
-                and _BEFORE_STAMP.fullmatch(name[len(head) : len(name) - len(path.suffix)])
-                and _is_file_in(folder, name)
+                name for name in names if shape.fullmatch(name) and _is_file_in(folder, name)
             )
-            stranded = [
+            stranded = sorted(
                 name
                 for name in names
-                if name.startswith(f".{head}")
-                and name.endswith(_DELETING_SUFFIX)
-                and _is_file_in(folder, name)
-            ]
+                if stranded_shape.fullmatch(name) and _is_file_in(folder, name)
+            )
     except OSError:
-        return []
-    for name in stranded:
-        _delete_if_unheld(path.parent / name)
+        return None
+    left = [name for name in stranded if not _delete_if_unheld(path.parent / name)]
     over = kept[: max(0, len(kept) - keep)]
     if over and _delete_if_unheld(path.parent / over[0]):
         over = over[1:]
-    return [path.parent / name for name in over]
+    return [path.parent / name for name in (*left, *over)]
 
 
-def describe_waiting(waiting: list[Path]) -> str:
-    """片付けられずに世代の数を超えている前のファイルを知らせる文 無ければ空
+def describe_waiting(expect: Expected) -> str:
+    """片付けられずに残っている前のファイルを知らせる文 無ければ空
 
     黙って溜めると、置き換えるたびに作品や動画の大きさのファイルが増え続ける 開いている人を
     確かめられないまま消すと、開いて書いている相手の更新を失うので、人に見て消してもらう
+    フォルダを並べられずに確かめられなかったときも、無いとは言わずにそう伝える
     """
-    if not waiting:
+    if expect.unlisted:
+        return (
+            "置き換える前のファイルを片付けるためにフォルダを並べられませんでした 古い物が"
+            "溜まっているかもしれません フォルダを見て、要らない物を消してください: "
+            f"{expect.unlisted[0]}"
+        )
+    if not expect.waiting:
         return ""
     return (
-        f"置き換える前のファイルが世代の数を {len(waiting)} 本超えて残っています 開いている"
+        f"置き換える前のファイルが世代の数を超えて {len(expect.waiting)} 本残っています 開いている"
         "アプリがあるか、この OS では開いている人を確かめられないので片付けていません 要らなければ"
-        f"消してください 一番古い物: {waiting[0]}"
+        f"消してください 一番古い物: {expect.waiting[0]}"
     )
 
 

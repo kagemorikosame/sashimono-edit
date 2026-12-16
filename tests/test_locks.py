@@ -207,6 +207,10 @@ class TestDeletePending:
         finally:
             timer.join()
 
+
+class TestUnwritableLockFolder:
+    """錠の置き場に書けないときは、どの OS でも持たれていると読まずに上げる"""
+
     def test_a_folder_that_cannot_be_written_still_fails(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

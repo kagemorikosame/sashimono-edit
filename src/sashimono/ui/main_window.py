@@ -3676,9 +3676,15 @@ class MainWindow(QMainWindow):
                 note += tr(
                     "（置き換える前の作品は {name} として残した）", name=approved.kept[-1].name
                 )
-            if approved.waiting:
-                # 片付けられずに溜まっている 黙ると、AI が保存するたびに作品の大きさのファイルが
-                # 増える 開いている人を確かめずに消すと相手の更新を失うので、人に見て消してもらう
+            # 片付けられずに溜まっている（または確かめられなかった） 黙ると、AI が保存するたびに
+            # 作品の大きさのファイルが増える 開いている人を確かめずに消すと相手の更新を失うので、
+            # 人に見て消してもらう
+            if approved.unlisted:
+                note += tr(
+                    "（前の作品を片付けるためにフォルダを並べられなかった 要らない物が溜まって"
+                    "いないか見てください）"
+                )
+            elif approved.waiting:
                 note += tr(
                     "（前の作品が世代の数を {count} 本超えて残っている 要らなければ消してください:"
                     " {oldest}）",
@@ -3704,13 +3710,18 @@ class MainWindow(QMainWindow):
         （PR #638 の CodeRabbit の指摘） 違えば FolderSwappedError（OSError）
         """
         verify_pinned(path.parent)
-        with tempfile.TemporaryDirectory(prefix="sashimono-kept-") as scratch:
-            snapshot = Path(scratch) / kept.name
-            try:
+        # 使い捨ての所を作る・写す・片付けるのどこで失敗しても、保存は止めずに控えの警告にする
+        # （_back_up_before と同じ 控えのためにいまの作業のほうを失わない） 照らしは上で済ませて
+        # あり、ここには入れない 入れると、差し替えを警告に変えて保存済みにしてしまう
+        try:
+            with tempfile.TemporaryDirectory(
+                prefix="sashimono-kept-", ignore_cleanup_errors=True
+            ) as scratch:
+                snapshot = Path(scratch) / kept.name
                 copy_out_of_folder(kept, snapshot)
-            except OSError as exc:
-                return tr("（バックアップは作れなかった: {error}）", error=exc)
-            return self._back_up_before(path, snapshot)
+                return self._back_up_before(path, snapshot)
+        except OSError as exc:
+            return tr("（バックアップは作れなかった: {error}）", error=exc)
 
     def _back_up_before(self, path: Path, source: Path) -> str:
         """上書きする前の中身（``source``）から、形式を上げる前の写しと世代の控えを取る"""

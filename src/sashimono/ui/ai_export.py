@@ -207,9 +207,10 @@ class _Worker(QObject):
         if self._expect is not None and self._expect.kept:
             # 置き換える前の書き出しは消さずに残した（:mod:`sashimono.core.io.atomic`） 場所を伝える
             note = f"（置き換える前のファイルは {self._expect.kept[-1]} として残しました）"
-            if self._expect.waiting:
-                # 片付けられずに溜まっている 黙ると、書き出すたびに動画の大きさのファイルが増える
-                note += f"（{describe_waiting(self._expect.waiting)}）"
+            if waiting := describe_waiting(self._expect):
+                # 片付けられずに溜まっている（または確かめられなかった） 黙ると、書き出すたびに
+                # 動画の大きさのファイルが増える
+                note += f"（{waiting}）"
         # 何で書いたかを AI と人の両方へ伝える 黙っていると、AI が GPU で書いたと説明しかねない
         extra = "".join(f" {text}" for text in notes)
         self.finished.emit(f"{placed}{note}{extra}")

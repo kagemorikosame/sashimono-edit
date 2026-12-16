@@ -21,7 +21,13 @@ import pytest
 
 from sashimono import native
 from sashimono.core.io import atomic
-from sashimono.core.io.atomic import TargetChangedError, copy_atomic, expect_now, write_atomic
+from sashimono.core.io.atomic import (
+    Expected,
+    TargetChangedError,
+    copy_atomic,
+    expect_now,
+    write_atomic,
+)
 from sashimono.core.io.folder_pin import (
     Folder,
     FolderSwappedError,
@@ -472,8 +478,55 @@ class TestTidyingKeepsWhatOthersHold:
         finally:
             release()
         assert expect.waiting == [oldest]
-        assert str(oldest) in atomic.describe_waiting(expect.waiting)
-        assert atomic.describe_waiting([]) == ""
+        assert str(oldest) in atomic.describe_waiting(expect)
+        assert atomic.describe_waiting(Expected(None)) == ""
+
+    def test_a_stranded_name_that_cannot_be_tidied_is_reported(self, tmp_path: Path) -> None:
+        # 壊れると、消す途中で残った隠れた名前を消せないとき、見えないまま黙って溜まる
+        target = tmp_path / "完成.mp4"
+        target.write_bytes(b"0")
+        stranded = tmp_path / ".完成.before-20261015-101500-123456-000.mp4.0a1b.deleting"
+        stranded.write_bytes(b"before")
+        release = _hold_sharing_delete(stranded)
+        try:
+            expect = replace(expect_now(target), keep=5)
+            write_atomic(target, "1", expect=expect)
+        finally:
+            release()
+        assert stranded.exists()
+        assert expect.waiting == [stranded]
+
+    def test_a_user_file_shaped_like_a_stranded_name_is_left_alone(self, tmp_path: Path) -> None:
+        # 壊れると、消す途中の名前に似ただけの人のファイル（時刻や連番や印の形が違う）を消す
+        target = tmp_path / "完成.mp4"
+        target.write_bytes(b"0")
+        others = [
+            tmp_path / ".完成.before-not-a-backup.deleting",
+            tmp_path / ".完成.before-20261015-101500-123456-000.mp4.deleting",
+            tmp_path / ".完成.before-20261015-101500-123456-000.mov.0a1b.deleting",
+            tmp_path / ".完成.before-20261015-101500-123456-000.mp4.XYZ.deleting",
+        ]
+        for other in others:
+            other.write_bytes(b"mine")
+        write_atomic(target, "1", expect=replace(expect_now(target), keep=1))
+        assert all(other.exists() for other in others)
+
+    def test_a_folder_that_cannot_be_listed_is_reported_not_read_as_tidy(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、書けて辿れるが読めないフォルダで片付けを確かめられないのに「残り無し」と
+        # 読み、溜まっていても何も知らせない（PR #638 の CodeRabbit の指摘）
+        target = tmp_path / "完成.mp4"
+        target.write_bytes(b"0")
+
+        def refuse(_self: Folder) -> list[str]:
+            raise PermissionError(13, "読めない", str(tmp_path))
+
+        monkeypatch.setattr(Folder, "names", refuse)
+        expect = replace(expect_now(target), keep=1)
+        write_atomic(target, "1", expect=expect)
+        assert expect.unlisted and expect.waiting == []
+        assert "並べられませんでした" in atomic.describe_waiting(expect)
 
 
 class TestSubtitleFiles:

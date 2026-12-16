@@ -10717,9 +10717,10 @@ def _kept(consent: Consent) -> dict[str, str]:
         "previous_note": "置き換える前のファイルを消さずに残しました 古い物から片付けます"
         "（バックアップの世代数と同じ本数 誰かが開いている物は片付けません）",
     }
-    if basis.waiting:
-        # 片付けられずに溜まっている 黙ると、置き換えるたびに作品の大きさのファイルが増える
-        answer["previous_waiting"] = describe_waiting(basis.waiting)
+    if waiting := describe_waiting(basis):
+        # 片付けられずに溜まっている（または確かめられなかった） 黙ると、置き換えるたびに作品の
+        # 大きさのファイルが増える
+        answer["previous_waiting"] = waiting
     return answer
 
 
