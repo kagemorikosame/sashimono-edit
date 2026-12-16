@@ -100,7 +100,8 @@ unsafe extern "system" {
         left: *mut u32,
     ) -> Bool;
     fn OpenProcess(access: u32, inherit: Bool, process: u32) -> Handle;
-    fn GetCurrentProcess() -> Handle;
+    // 戻りの型は memory.rs の宣言と合わせる（同じ関数を違う形で宣言すると clippy が断る）
+    fn GetCurrentProcess() -> *mut c_void;
     fn LocalFree(memory: *mut c_void) -> *mut c_void;
     fn GetLastError() -> u32;
 }
@@ -378,7 +379,7 @@ fn token_user_sid(process: Handle) -> Result<String, Failure> {
 
 pub fn current_user() -> Result<String, Failure> {
     // SAFETY: 自分のプロセスの擬似ハンドル（閉じなくてよい）
-    token_user_sid(unsafe { GetCurrentProcess() })
+    token_user_sid(unsafe { GetCurrentProcess() } as Handle)
 }
 
 /// SDDL の SID（`LA` などの別名も）を `S-1-5-…` の形に直す
