@@ -62,7 +62,8 @@ def endpoint(tag: str | None = None) -> str:
 
 def endpoints() -> list[str]:
     """``--mcp`` の側が繋ぎに行く名前 先頭が既定の名前で、続くのはアプリが環境によって選びうる
-    ほかの置き場（Linux でアプリと子の ``XDG_RUNTIME_DIR`` が食い違ったとき）
+    ほかの置き場（Linux でアプリと子の ``XDG_RUNTIME_DIR`` が食い違ったときの systemd の
+    ``/run/user/<uid>`` と ``/tmp`` の置き場） ソケットの名前を作れない置き場は飛ばす
     """
     with _loading():
         import sashimono.native._ext as _ext

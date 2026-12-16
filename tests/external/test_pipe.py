@@ -32,7 +32,7 @@ from tests.ipc_names import fresh_endpoint
 from tests.waiting import GUARD_SECONDS, wait_until
 
 if TYPE_CHECKING:
-    from sashimono.native._ext import IpcConnection, IpcListener
+    from sashimono.native._ext import IpcConnection, IpcEvent, IpcListener
 
 pytestmark = pytest.mark.skipif(not pipe.supported(), reason="この OS には通り道が無い")
 
@@ -996,6 +996,69 @@ def test_a_caller_that_hangs_up_right_after_sending_is_never_answered_unwatched(
     assert all(calls)
 
 
+class _HeldWatch(PipeServer):
+    """見張りの始まりを試験の合図（``release``）まで止める受け口 止まった所で ``held`` を立てる"""
+
+    def __init__(
+        self,
+        handler: Any,
+        *,
+        name: str,
+        held: threading.Event,
+        release: threading.Event,
+    ) -> None:
+        super().__init__(handler, name=name)
+        self.held = held
+        self.release = release
+
+    def _watch(
+        self,
+        connection: IpcConnection,
+        gone: threading.Event,
+        finished: IpcEvent,
+        ready: IpcEvent,
+    ) -> None:
+        self.held.set()
+        self.release.wait(GUARD_SECONDS)
+        super()._watch(connection, gone, finished, ready)
+
+
+def test_the_handler_is_not_called_until_the_watch_has_started() -> None:
+    """見張りが始まる前に答えを作ると、送ってすぐ切った相手の切れを拾う前に、自動で承認の編集が
+    動く（#560） 見張りを止めている間は答えを作らず、始めさせた後は正常な接続に答える
+    切れた合図が後から立つかを見るだけだと、先に答えを作っても通ってしまう（PR #637 の CodeRabbit）
+    """
+    calls: list[object] = []
+    held = threading.Event()
+    release = threading.Event()
+
+    def handle(message: dict[str, Any]) -> dict[str, Any]:
+        calls.append(message.get("method"))
+        return reply_ok({})
+
+    server = _HeldWatch(handle, name=_name(), held=held, release=release)
+    server.start()
+    answers: list[dict[str, Any]] = []
+    caller = threading.Thread(
+        target=lambda: answers.append(request({"method": "tools/call"}, name=server.name)),
+        daemon=True,
+    )
+    try:
+        caller.start()
+        assert held.wait(GUARD_SECONDS)
+        # 見張りが止まっている間に答えを作るなら、この間に作る（見張りの始まりを待つ上限より短く）
+        threading.Event().wait(0.3)
+        assert calls == []
+        release.set()
+        caller.join(GUARD_SECONDS)
+        assert not caller.is_alive()
+        assert calls == ["tools/call"]
+        assert answers[0]["ok"] is True
+    finally:
+        release.set()
+        server.stop()
+
+
 def test_a_caller_gone_before_being_taken_is_handled_the_same_way_each_time() -> None:
     """受ける前に相手が閉じきった接続 macOS は SO_NOSIGPIPE の印を断るので、渡さずに捨てる
     （印を付けずに渡すと、答えを書いたときの SIGPIPE でアプリごと落ちうる） Linux は渡し、
@@ -1308,3 +1371,77 @@ def test_the_started_signal_is_raised_once_the_read_is_waiting(
         assert started.is_set()
     finally:
         connection.close()
+
+
+def test_a_short_wait_is_not_taken_for_a_glance() -> None:
+    """1 ミリ秒に満たない上限をミリ秒へ切り捨てると、待たずに見るだけになる（Windows の 0 は
+    待たない PR #637 の CodeRabbit） 正の端数は切り上げて待ち、0 は待たずに見る
+    """
+    import time
+
+    from sashimono.native import ipc
+
+    event = ipc.event()
+    began = time.perf_counter()
+    assert not event.wait(0.0005)
+    assert time.perf_counter() - began >= 0.0005
+    assert not event.wait(0)
+    event.set()
+    assert event.wait(0)
+    assert event.wait(None)
+
+
+def _private_folder(path: Path, uid: str) -> bool:
+    try:
+        info = path.stat()
+    except OSError:
+        return False
+    return stat.S_ISDIR(info.st_mode) and str(info.st_uid) == uid and info.st_mode & 0o077 == 0
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="XDG_RUNTIME_DIR は Linux の置き場"
+)
+def test_the_session_folder_is_tried_without_xdg_runtime_dir(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """外の AI が環境を絞って子を起こすと、子に XDG_RUNTIME_DIR が無い アプリが systemd の置き場で
+    受けていても、子が /tmp だけを試すと「起動していない」と答える（PR #637 の CodeRabbit）
+    """
+    from sashimono.native import ipc
+
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    places = ipc.endpoints()
+    uid = ipc.current_user()
+    fallback = f"/tmp/sashimono-edit-{uid}/mcp.sock"
+    # 環境変数が無ければ既定は /tmp の置き場 続けて systemd の置き場（今のユーザーだけの物のとき）
+    assert places[0] == ipc.endpoint() == fallback
+    session = Path(f"/run/user/{uid}")
+    expected = f"{session}/sashimono-edit/mcp.sock"
+    assert places == ([fallback, expected] if _private_folder(session, uid) else [fallback])
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="XDG_RUNTIME_DIR は Linux の置き場"
+)
+def test_an_unusable_runtime_folder_falls_back_to_tmp(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """XDG_RUNTIME_DIR の下のソケットの名前が 107 バイトを越える・文字にならないと、値の誤りで
+    候補が全部止まり /tmp を試さない（PR #637 の CodeRabbit） アプリも子も /tmp の置き場を選ぶ
+    """
+    from sashimono.native import ipc
+
+    fallback = f"/tmp/sashimono-edit-{ipc.current_user()}/mcp.sock"
+    deep = tmp_path / ("d" * 60) / ("e" * 60)
+    deep.mkdir(parents=True)
+    undecodable = tmp_path / os.fsdecode(b"\xff")
+    undecodable.mkdir()
+    for folder in (deep, undecodable):
+        folder.chmod(0o700)
+        monkeypatch.setenv("XDG_RUNTIME_DIR", os.fspath(folder))
+        places = ipc.endpoints()
+        assert fallback in places
+        assert all(not place.startswith(os.fspath(folder)) for place in places)
+        assert all(len(os.fsencode(place)) <= 107 for place in places)
+        assert ipc.endpoint() == fallback

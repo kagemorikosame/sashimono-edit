@@ -9,6 +9,10 @@
 //! - macOS は `confstr(_CS_DARWIN_USER_TEMP_DIR)` が返す今のユーザーだけの一時の置き場
 //!   （`/var/folders/…/T/`）の下の `sashimono-edit` 環境変数の `TMPDIR` は書き換えられるので読まない
 //!
+//! - OS の置き場の下ではソケットの名前が上限を越える・文字にならないときも `/tmp` の置き場にする
+//! - `--mcp` の側は既定の置き場・systemd の決まった置き場（`/run/user/<uid>`）・`/tmp` の置き場を
+//!   順に試す 子の環境に `XDG_RUNTIME_DIR` が無くても、アプリが受けうる置き場へ届く
+//!
 //! どの置き場も、使う前に持ち主が今のユーザーで、ほかのユーザーの権限が無い（0700）ことを
 //! 確かめる 置き場の中は今のユーザーしか触れないので、確かめた後に差し替えられることも無い
 //!
@@ -156,7 +160,7 @@ impl Event {
 
 /// poll に渡すミリ秒 端数を切り上げる 切り捨てると、残りが 1 ミリ秒未満の間 0 で回り続ける
 fn poll_milliseconds(left: Duration) -> c_int {
-    c_int::try_from(left.as_micros().div_ceil(1000)).unwrap_or(c_int::MAX)
+    c_int::try_from(left.as_nanos().div_ceil(1_000_000)).unwrap_or(c_int::MAX)
 }
 
 /// 待った結果
@@ -166,36 +170,49 @@ enum Ready {
     TimedOut,
 }
 
-/// `fd` が待たずに `events` の状態か
-fn ready_now(fd: RawFd, events: libc::c_short) -> io::Result<bool> {
-    let mut fds = [libc::pollfd {
-        fd,
-        events,
-        revents: 0,
-    }];
+/// 1 回待った結果 `fd` が求めた状態か・どれかの合図のパイプが読めるか
+struct Polled {
+    io: bool,
+    signalled: bool,
+}
+
+/// `once` で 1 回ずつ待ち、入出力か合図か上限（`until`）まで回る 読み書きが先に来ていれば
+/// それを返す（Windows の版と同じく、入出力を合図より先に見る） `until` が無ければ限り無く待つ
+fn wait_with(
+    until: Option<Instant>,
+    cancels: &[Arc<Event>],
+    mut once: impl FnMut(c_int) -> io::Result<Polled>,
+) -> io::Result<Ready> {
     loop {
-        // SAFETY: 1 つの並びを待たずに見る
-        let ready = unsafe { libc::poll(fds.as_mut_ptr(), 1, 0) };
-        if ready >= 0 {
-            return Ok(fds[0].revents != 0);
+        let milliseconds = until.map_or(-1, |until| {
+            poll_milliseconds(until.saturating_duration_since(Instant::now()))
+        });
+        let polled = match once(milliseconds) {
+            Ok(polled) => polled,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        if polled.io {
+            return Ok(Ready::Io);
         }
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::Interrupted {
-            return Err(error);
+        // 合図のパイプに 1 バイトあるのは立っている間だけ（Event の説明）
+        if polled.signalled && cancels.iter().any(|event| event.is_set()) {
+            return Ok(Ready::Cancelled);
+        }
+        if until.is_some_and(|until| Instant::now() >= until) {
+            return Ok(Ready::TimedOut);
         }
     }
 }
 
-/// `fd` が `events` の状態になるか、合図か上限まで待つ 読み書きが先に来ていればそれを返す
-/// （Windows の版と同じく、入出力を合図より先に見る） 上限が表せないほど先なら限り無く待つ
+/// `fd` が `events` の状態になるか、合図か上限まで待つ 上限が表せないほど先なら限り無く待つ
 fn wait(
     fd: RawFd,
     events: libc::c_short,
     timeout: Option<Duration>,
     cancels: &[Arc<Event>],
 ) -> io::Result<Ready> {
-    let until = timeout.and_then(deadline);
-    loop {
+    wait_with(timeout.and_then(deadline), cancels, |milliseconds| {
         let mut fds = vec![libc::pollfd {
             fd,
             events,
@@ -206,38 +223,189 @@ fn wait(
             events: libc::POLLIN,
             revents: 0,
         }));
-        let milliseconds = match until {
-            None => -1,
-            Some(until) => poll_milliseconds(until.saturating_duration_since(Instant::now())),
-        };
         let count = libc::nfds_t::try_from(fds.len()).unwrap_or(libc::nfds_t::MAX);
         // SAFETY: 並びの長さを渡す
-        let ready = unsafe { libc::poll(fds.as_mut_ptr(), count, milliseconds) };
-        if ready < 0 {
-            let error = io::Error::last_os_error();
-            if error.kind() == io::ErrorKind::Interrupted {
-                continue;
+        if unsafe { libc::poll(fds.as_mut_ptr(), count, milliseconds) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Polled {
+            io: fds[0].revents != 0,
+            signalled: fds[1..].iter().any(|polled| polled.revents != 0),
+        })
+    })
+}
+
+/// 読めるのを待つ物を先に OS へ登録しておく見張り（Linux は epoll macOS は kqueue）
+///
+/// 見張りの読み（`started` を渡す読み）は、登録を済ませてから待たずに 1 度見て、読めなかった
+/// ときだけ `started` を立てる poll は待つ呼び出しの中で初めて登録するので、見てから待ち始める
+/// までの間は OS の側に見張りが無い（PR #637 の CodeRabbit） Windows が読みを出し終えてから
+/// 立てるのと同じ順にそろえる 読めた（相手がもう閉じていた・何かを送っていた）ときは
+/// 立てずに読み、見張りが切れたと見てから立てる
+struct Watch<'a> {
+    queue: OwnedFd,
+    fd: RawFd,
+    cancels: &'a [Arc<Event>],
+}
+
+impl<'a> Watch<'a> {
+    fn new(fd: RawFd, cancels: &'a [Arc<Event>]) -> io::Result<Self> {
+        let queue = new_queue()?;
+        let watched: Vec<RawFd> = std::iter::once(fd)
+            .chain(cancels.iter().map(|event| event.reader.as_raw_fd()))
+            .collect();
+        register(&queue, &watched)?;
+        Ok(Self { queue, fd, cancels })
+    }
+
+    /// 登録した物を 1 回待つ
+    fn once(&self, milliseconds: c_int) -> io::Result<Polled> {
+        let ready = ready_fds(&self.queue, 1 + self.cancels.len(), milliseconds)?;
+        Ok(Polled {
+            io: ready.contains(&self.fd),
+            signalled: ready.iter().any(|fd| *fd != self.fd),
+        })
+    }
+
+    /// 待たずに読めるか
+    fn ready_now(&self) -> io::Result<bool> {
+        loop {
+            match self.once(0) {
+                Ok(polled) => return Ok(polled.io),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
             }
-            return Err(error);
-        }
-        if fds[0].revents != 0 {
-            return Ok(Ready::Io);
-        }
-        if ready == 0 {
-            if until.is_some_and(|until| Instant::now() >= until) {
-                return Ok(Ready::TimedOut);
-            }
-            continue;
-        }
-        // 合図のパイプに 1 バイトあるのは立っている間だけ（Event の説明）
-        if cancels
-            .iter()
-            .zip(&fds[1..])
-            .any(|(event, polled)| polled.revents != 0 && event.is_set())
-        {
-            return Ok(Ready::Cancelled);
         }
     }
+
+    fn wait(&self, until: Option<Instant>) -> io::Result<Ready> {
+        wait_with(until, self.cancels, |milliseconds| self.once(milliseconds))
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn new_queue() -> io::Result<OwnedFd> {
+    // SAFETY: 引数は印だけ
+    let raw = unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) };
+    if raw < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: 作ったばかりの fd で、ほかに持ち手は無い
+    Ok(unsafe { OwnedFd::from_raw_fd(raw) })
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn register(queue: &OwnedFd, fds: &[RawFd]) -> io::Result<()> {
+    for &fd in fds {
+        let mut event = libc::epoll_event {
+            events: u32::try_from(libc::EPOLLIN).unwrap_or(1),
+            u64: u64::try_from(fd).unwrap_or(u64::MAX),
+        };
+        // SAFETY: 開いている fd を、受け皿を渡して足す
+        if unsafe { libc::epoll_ctl(queue.as_raw_fd(), libc::EPOLL_CTL_ADD, fd, &raw mut event) }
+            != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+/// 登録した物のうち読める（閉じた・誤りも含む）物の fd
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn ready_fds(queue: &OwnedFd, count: usize, milliseconds: c_int) -> io::Result<Vec<RawFd>> {
+    let mut events = vec![libc::epoll_event { events: 0, u64: 0 }; count];
+    let room = c_int::try_from(events.len()).unwrap_or(c_int::MAX);
+    // SAFETY: 受け皿と大きさを渡す
+    let got =
+        unsafe { libc::epoll_wait(queue.as_raw_fd(), events.as_mut_ptr(), room, milliseconds) };
+    let Ok(got) = usize::try_from(got) else {
+        return Err(io::Error::last_os_error());
+    };
+    Ok(events[..got]
+        .iter()
+        .map(|event| RawFd::try_from(event.u64).unwrap_or(-1))
+        .collect())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn new_queue() -> io::Result<OwnedFd> {
+    // SAFETY: 引数の無い呼び出し
+    let raw = unsafe { libc::kqueue() };
+    if raw < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: 作ったばかりの fd で、ほかに持ち手は無い
+    let queue = unsafe { OwnedFd::from_raw_fd(raw) };
+    // SAFETY: 自分が持つ fd の印を変えるだけ 子のプロセスへ渡さない
+    if unsafe { libc::fcntl(queue.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(queue)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn register(queue: &OwnedFd, fds: &[RawFd]) -> io::Result<()> {
+    let changes: Vec<libc::kevent> = fds
+        .iter()
+        .map(|&fd| {
+            // SAFETY: 0 で埋めた変更に、見る物と種類を書く
+            let mut change: libc::kevent = unsafe { std::mem::zeroed() };
+            change.ident = usize::try_from(fd).unwrap_or(usize::MAX);
+            change.filter = libc::EVFILT_READ;
+            change.flags = libc::EV_ADD;
+            change
+        })
+        .collect();
+    let count = c_int::try_from(changes.len()).unwrap_or(c_int::MAX);
+    // SAFETY: 変更の並びと長さを渡す 受け皿は渡さない（登録だけ）
+    let registered = unsafe {
+        libc::kevent(
+            queue.as_raw_fd(),
+            changes.as_ptr(),
+            count,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null(),
+        )
+    };
+    if registered < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// 登録した物のうち読める（閉じた・誤りも含む）物の fd
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn ready_fds(queue: &OwnedFd, count: usize, milliseconds: c_int) -> io::Result<Vec<RawFd>> {
+    // SAFETY: 受け皿を 0 で埋める kevent は数と印だけの構造
+    let mut events: Vec<libc::kevent> = vec![unsafe { std::mem::zeroed() }; count];
+    let room = c_int::try_from(events.len()).unwrap_or(c_int::MAX);
+    let timeout = (milliseconds >= 0).then(|| libc::timespec {
+        tv_sec: libc::time_t::from(milliseconds / 1000),
+        tv_nsec: libc::c_long::from(milliseconds % 1000) * 1_000_000,
+    });
+    let limit = timeout
+        .as_ref()
+        .map_or(std::ptr::null(), std::ptr::from_ref);
+    // SAFETY: 受け皿と大きさ、上限（無ければ限り無く待つ）を渡す
+    let got = unsafe {
+        libc::kevent(
+            queue.as_raw_fd(),
+            std::ptr::null(),
+            0,
+            events.as_mut_ptr(),
+            room,
+            limit,
+        )
+    };
+    let Ok(got) = usize::try_from(got) else {
+        return Err(io::Error::last_os_error());
+    };
+    Ok(events[..got]
+        .iter()
+        .map(|event| RawFd::try_from(event.ident).unwrap_or(-1))
+        .collect())
 }
 
 /// `path` が今のユーザーだけの置き場か 持ち主が違う・ほかのユーザーに開いている・
@@ -301,27 +469,71 @@ fn system_folder() -> Option<PathBuf> {
     Some(path)
 }
 
+/// systemd がログインの間だけ作る今のユーザーの置き場（`XDG_RUNTIME_DIR` の既定の値）
+///
+/// 外の AI が環境を絞って `--mcp` の子を起こすと、子には `XDG_RUNTIME_DIR` が無く、アプリは
+/// それを持つことがある 環境変数に頼らずにアプリの置き場を探せるよう、決まった場所も試す
+/// （PR #637 の CodeRabbit） 今のユーザーだけの物でなければ候補にしない
+#[cfg(not(target_vendor = "apple"))]
+fn session_folder() -> Option<PathBuf> {
+    let path = PathBuf::from(format!("/run/user/{}", euid()));
+    check_private(&path, true).ok()?;
+    Some(path.join(FOLDER))
+}
+
+/// macOS の置き場は環境変数で変わらないので、ほかに探す所は無い
+#[cfg(target_vendor = "apple")]
+fn session_folder() -> Option<PathBuf> {
+    None
+}
+
 /// OS の置き場が無いときの置き場
 fn fallback_folder() -> PathBuf {
     PathBuf::from(format!("/tmp/{FOLDER}-{}", euid()))
 }
 
-/// 受け口を置く置き場
-fn folder() -> PathBuf {
-    system_folder().map_or_else(fallback_folder, |base| base.join(FOLDER))
-}
-
-/// `--mcp` の側が繋ぎに行く名前 アプリの置き場は環境で変わる（アプリには `XDG_RUNTIME_DIR` が
-/// あり、外の AI が起こした子には無い など）ので、どちらの置き場も探す（PR #637 の CodeRabbit）
-pub fn endpoints() -> Result<Vec<String>, Failure> {
-    let mut names = vec![endpoint(None)?];
-    let fallback = fallback_folder()
+/// 既定のソケットの名前（`mcp.sock`） 文字にならない・Unix ドメインソケットの名前の上限
+/// （終わりの NUL を除いて Linux は 107 バイト macOS は 103 バイト）を越えるなら `None`
+///
+/// 使えない置き場を選ぶと、アプリは受け口を作れず、子は繋ぐ前に値の誤りで止まり、
+/// ほかの置き場を試さない（PR #637 の CodeRabbit）
+fn socket_name(folder: &Path) -> Option<String> {
+    let name = folder
         .join("mcp.sock")
         .into_os_string()
         .into_string()
-        .map_err(|_| Failure::Invalid("置き場の名前が文字にならない".into()))?;
-    if !names.contains(&fallback) {
-        names.push(fallback);
+        .ok()?;
+    // SAFETY: 大きさを知るためだけに 0 で埋めた住所を作る
+    let address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    (name.len() < address.sun_path.len()).then_some(name)
+}
+
+/// 受け口を置く置き場 OS の置き場でソケットの名前が作れなければ `/tmp` の置き場にする
+/// アプリと子が同じ決め方をするので、どちらも同じ所を選ぶ
+fn folder() -> PathBuf {
+    system_folder()
+        .map(|base| base.join(FOLDER))
+        .filter(|folder| socket_name(folder).is_some())
+        .unwrap_or_else(fallback_folder)
+}
+
+/// `--mcp` の側が繋ぎに行く名前 アプリの置き場は環境で変わる（アプリには `XDG_RUNTIME_DIR` が
+/// あり、外の AI が起こした子には無い など）ので、選びうる置き場を順に探す（PR #637 の CodeRabbit）
+/// 既定の置き場 → systemd の決まった置き場 → `/tmp` の置き場 名前を作れない置き場は飛ばす
+pub fn endpoints() -> Result<Vec<String>, Failure> {
+    let mut names: Vec<String> = Vec::new();
+    for folder in [Some(folder()), session_folder(), Some(fallback_folder())]
+        .into_iter()
+        .flatten()
+    {
+        if let Some(name) = socket_name(&folder)
+            && !names.contains(&name)
+        {
+            names.push(name);
+        }
+    }
+    if names.is_empty() {
+        return Err(Failure::Invalid("受け口の名前を作れる置き場が無い".into()));
     }
     Ok(names)
 }
@@ -748,19 +960,30 @@ impl Connection {
         // 0 で埋めない 1 回で届くのは溜めの分（数十 KiB）だけなので、大きく取った受け皿を毎回
         // 埋めると、上限に近い 1 通で読むたびに無駄に書く（#611 の速さの測りで遅くなった）
         let mut buffer: Vec<u8> = Vec::with_capacity(size);
-        // 待たずに読めるならすぐ読む（その時は started を立てない） 読めなければ待ち始める前に
-        // started を立てる ここから後に相手が閉じれば、poll がすぐ戻って気付ける（Windows の
-        // 読みを出し終えた時と同じ）
-        if let Some(event) = started
-            && !ready_now(self.fd.as_raw_fd(), libc::POLLIN)
-                .map_err(|error| os("読むのを待つの", &error))?
-        {
-            event.set();
-        }
+        // 見張りの読みは、待つ物を OS へ登録してから待たずに 1 度見る（Watch の説明） 読めれば
+        // started を立てずに読む 読めなければ started を立てる ここから後に相手が閉じても、
+        // 登録した見張りが拾う（Windows の読みを出し終えた時と同じ）
+        let until = timeout.and_then(deadline);
+        let watch = match started {
+            Some(event) => {
+                let watch = Watch::new(self.fd.as_raw_fd(), cancels)
+                    .map_err(|error| os("読むのを見張るの", &error))?;
+                if !watch
+                    .ready_now()
+                    .map_err(|error| os("読むのを待つの", &error))?
+                {
+                    event.set();
+                }
+                Some(watch)
+            }
+            None => None,
+        };
         loop {
-            match wait(self.fd.as_raw_fd(), libc::POLLIN, timeout, cancels)
-                .map_err(|error| os("読むのを待つの", &error))?
-            {
+            let ready = match &watch {
+                Some(watch) => watch.wait(until),
+                None => wait(self.fd.as_raw_fd(), libc::POLLIN, timeout, cancels),
+            };
+            match ready.map_err(|error| os("読むのを待つの", &error))? {
                 Ready::Io => {}
                 Ready::Cancelled => return Ok(None),
                 Ready::TimedOut => {

@@ -275,9 +275,11 @@ enum Io {
 }
 
 fn milliseconds(timeout: Option<Duration>) -> u32 {
-    // INFINITE（0xFFFFFFFF）にならないよう 1 つ手前で止める
+    // 正の端数はミリ秒へ切り上げる 切り捨てると wait(0.0005) が 0（待たずに見るだけ）になる
+    // （PR #637 の CodeRabbit） 0 はそのまま 0 で、INFINITE（0xFFFFFFFF）にならないよう 1 つ手前で止める
     timeout.map_or(INFINITE, |wait| {
-        u32::try_from(wait.as_millis()).map_or(INFINITE - 1, |value| value.min(INFINITE - 1))
+        u32::try_from(wait.as_nanos().div_ceil(1_000_000))
+            .map_or(INFINITE - 1, |value| value.min(INFINITE - 1))
     })
 }
 
