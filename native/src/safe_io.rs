@@ -79,7 +79,7 @@ mod os {
     use std::ffi::{CString, OsStr, OsString};
     use std::io;
     use std::os::unix::ffi::OsStrExt;
-    use std::path::Path;
+    use std::path::{Component, Path};
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::Handle;
@@ -141,10 +141,50 @@ mod os {
     #[cfg(not(target_os = "linux"))]
     const FOLDER_FLAGS: libc::c_int = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
 
-    pub fn open_folder(path: &Path, _hold: bool) -> io::Result<Handle> {
+    /// 押さえるときは、根から 1 段ずつリンクを辿らずに開く（[`open_without_links`]）
+    pub fn open_folder(path: &Path, hold: bool) -> io::Result<Handle> {
+        if hold {
+            return open_without_links(path);
+        }
         let text = c_text(path.as_os_str())?;
         // SAFETY: text は NUL で終わる
         let opened = check(unsafe { libc::open(text.as_ptr(), FOLDER_FLAGS) })?;
+        Ok(Handle::from(opened))
+    }
+
+    /// `path`（リンクを辿った後の場所）を、根から 1 段ずつリンクを辿らずに開く 途中か最後が
+    /// リンクなら断る（ELOOP か ENOTDIR）
+    ///
+    /// 名前で開くとリンクを辿る 確かめた後に、開く間だけ外へのリンクへ差し替え、照らす間だけ
+    /// 元へ戻されると、開いた記述子は外のフォルダを指したまま照らしも通り、その後の書く所は
+    /// すべて外へ届く（PR #638 の Codex の指摘） 辿らずに開けば、記述子は開いた時点でその
+    /// 場所の文字どおりのフォルダになる 開いた後の差し替えは、記述子を基準に書くので届かない
+    fn open_without_links(path: &Path) -> io::Result<Handle> {
+        if !path.is_absolute() {
+            return Err(io::Error::from_raw_os_error(libc::EINVAL));
+        }
+        // SAFETY: 定数の文字は NUL で終わる
+        let mut current = Owned(check(unsafe { libc::open(c"/".as_ptr(), FOLDER_FLAGS) })?);
+        for part in path.components() {
+            let name = match part {
+                Component::RootDir => continue,
+                Component::Normal(name) => c_text(name)?,
+                // `..` や `.` は辿った後の場所に現れない 現れたら確かめた場所と食い違う
+                _ => return Err(io::Error::from_raw_os_error(libc::EINVAL)),
+            };
+            let flags = FOLDER_FLAGS | libc::O_NOFOLLOW;
+            // SAFETY: name は NUL で終わる current は開いている
+            let next = Owned(check(unsafe {
+                libc::openat(current.0, name.as_ptr(), flags)
+            })?);
+            // Linux の O_PATH と O_NOFOLLOW はリンクそのものを開けてしまうので、種類を照らす
+            if status(next.0)?.st_mode & libc::S_IFMT != libc::S_IFDIR {
+                return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
+            }
+            current = next;
+        }
+        let opened = current.0;
+        std::mem::forget(current);
         Ok(Handle::from(opened))
     }
 

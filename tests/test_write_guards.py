@@ -492,6 +492,19 @@ class TestPinnedFolder:
         assert [path.name for path in outside.iterdir()] == ["作品.sme"]
         assert (outside / "作品.sme").read_text(encoding="utf-8") == "外の物"
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="Windows はリンクを作るのに権利が要る")
+    @pytest.mark.parametrize("where", ["最後", "途中"])
+    def test_a_link_in_the_pinned_place_is_refused(self, tmp_path: Path, where: str) -> None:
+        # 壊れると、確かめた後に開く間だけ外へのリンクへ差し替えられたとき、外のフォルダを
+        # 押さえ、照らす間だけ戻されると気付かずに外へ書く（PR #638 の Codex の指摘）
+        outside = tmp_path / "外"
+        (outside / "中").mkdir(parents=True)
+        link = tmp_path / "リンク"
+        link.symlink_to(outside, target_is_directory=True)
+        place = link if where == "最後" else link / "中"
+        with pytest.raises(OSError), pin_folder(place):
+            pass
+
     def test_a_pinned_handle_is_lent_only_inside_its_thread_while_open(
         self, tmp_path: Path
     ) -> None:
