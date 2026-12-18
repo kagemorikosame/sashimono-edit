@@ -49,8 +49,9 @@ class PreUpgradeCopy:
         self.copy = copy
         #: 退けた前の写しの隠れた名前 前の写しが無かったなら ``None``
         self.previous: str | None = None
-        #: この保存で作った写しの身元（装置・番号）
-        self.ours: tuple[int, int] | None = None
+        #: この保存で作った写しの身元（装置・番号・大きさ・更新時刻） 番号だけだと、消された後に
+        #: 同じ番号で作られたほかの書き手の写しを自分の物と取り違える（Linux は番号をすぐ使い回す）
+        self.ours: tuple[int, int, int, int] | None = None
         #: 保存の知らせに添える言葉（回収できずに残っている隠れた名前）
         self.note = ""
 
@@ -83,7 +84,7 @@ class PreUpgradeCopy:
                     raise OSError(errno.EIO, f"写した作品を読み直せませんでした: {snapshot}")
                 with folder_of(copy.parent) as folder:
                     found = folder.stat(copy.name)
-                kept.ours = (found.device, found.inode)
+                kept.ours = (found.device, found.inode, found.size, found.mtime_ns)
             except OSError as exc:
                 problem = kept._restore()
                 raise OSError(
@@ -182,7 +183,7 @@ class PreUpgradeCopy:
         except FileNotFoundError:
             return True
         moved = folder.stat(hidden)
-        if (moved.device, moved.inode) != self.ours:
+        if (moved.device, moved.inode, moved.size, moved.mtime_ns) != self.ours:
             folder.rename(hidden, self.copy.name, replace=False)
             return False
         folder.unlink(hidden)
