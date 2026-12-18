@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from sashimono import native
-from sashimono.core.io.folder_pin import Folder, folder_of
+from sashimono.core.io.folder_pin import Folder, NameStatus, folder_of
 from sashimono.core.io.locks import try_hold
 
 __all__ = [
@@ -39,6 +39,7 @@ __all__ = [
     "expect_now",
     "fill_atomic",
     "find_aside",
+    "find_same_copy",
     "held_for_update",
     "restore_aside",
     "verify_folder",
@@ -151,20 +152,29 @@ def _stat_like(status: os.stat_result) -> Callable[[BinaryIO], None]:
 
 
 class _HashingWriter:
-    """書いた中身の hash を取りながら書く（:func:`copy_out_of_folder`）"""
+    """書いた中身の hash を取りながら書く ``limit`` を超えたら止めて ``OSError``（EFBIG）"""
 
-    def __init__(self, writer: BinaryIO) -> None:
+    def __init__(self, writer: BinaryIO, limit: int | None) -> None:
         self._writer = writer
+        self._limit = limit
+        self._written = 0
         self.digest = hashlib.sha256()
 
     def write(self, data: bytes) -> int:
+        self._written += len(data)
+        if self._limit is not None and self._written > self._limit:
+            raise OSError(errno.EFBIG, f"上限（{self._limit >> 20} MB）を超えたので写しません")
         self.digest.update(data)
         return self._writer.write(data)
 
 
 def copy_out_of_folder(
-    source: Path, destination: Path, *, identity: tuple[int, int, int, int] | None = None
-) -> None:
+    source: Path,
+    destination: Path,
+    *,
+    identity: tuple[int, int, int, int] | None = None,
+    limit: int | None = None,
+) -> bytes:
     """``source`` を、そのフォルダの手から開いて ``destination`` へ新しく写す 時刻も合わせる
 
     押さえたフォルダの中の物を、押さえた手から読む 名前で読むと、Linux と macOS では
@@ -172,7 +182,11 @@ def copy_out_of_folder(
     （許した前の作品の代わりに別の中身で控えを作る PR #638 の CodeRabbit の指摘）
     ``destination`` は呼ぶ側だけの場所（使い捨てのフォルダ）に置く 既にあれば ``FileExistsError``
     ``identity`` を渡すと、開いた物の身元（:class:`Expected` の形）が違えば写さずに
-    :class:`TargetChangedError` 人が許した物と同じ物だけを写す
+    :class:`TargetChangedError` 人が許した物と同じ物だけを写す 写した中身の sha256 を返す
+
+    ``limit`` を渡すと、許したときの大きさが上限を超えていれば写す前に、写す間に超えたら
+    そこで止めて ``OSError``（EFBIG） 作品と名乗る巨大なファイルを丸ごと写して、使い捨ての
+    所を埋めない（PR #638 の CodeRabbit の指摘）
 
     守れる範囲 写している間の書き換えは、写し終えた後の身元（大きさ・更新時刻を含む）と、
     写した中身と読み直した中身の hash で見る 同じ実体を書け、照らす属性まで同じ値に戻せ、
@@ -180,39 +194,58 @@ def copy_out_of_folder(
     使わずとも本体を書き換えられる）
     """
     source = Path(source)
+    if limit is not None and identity is not None and identity[2] > limit:
+        raise OSError(errno.EFBIG, f"上限（{limit >> 20} MB）を超えるので写しません", str(source))
     with folder_of(source.parent) as folder, folder.open_read(source.name) as reader:
         status = os.fstat(reader.fileno())
         found = (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns)
         if identity is not None and found != identity:
             raise TargetChangedError(f"許した後に中身が変わったので写しません: {source}")
-        with Path(destination).open("xb") as writer:
-            copied = _HashingWriter(writer)
-            shutil.copyfileobj(reader, copied, _COPY_CHUNK)
-            writer.flush()
-            # 写している間に、開いた物が書き換えられていないかを写し終えた後にも照らす 開いた
-            # 直後だけ照らすと、その場で書き換えた別の版を写して許した物の控えにする 大きさと
-            # 更新時刻を同じに保つ書き換えもあるので、読み直した中身の hash とも比べる
-            # （PR #638 の CodeRabbit の指摘）
-            if identity is not None:
-                after = os.fstat(reader.fileno())
-                if (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns) != identity:
-                    # 身元が違えば読み直すまでもない 読み直すと、伸ばされた物を全部読む
-                    raise TargetChangedError(
-                        f"写している間に中身が変わったので写しません: {source}"
-                    )
-                # 読み直すのは許した大きさと、伸びたかを見る 1 バイトまで
-                reader.seek(0)
-                again = hashlib.sha256(reader.read(identity[2] + 1)).digest()
-                if again != copied.digest.digest():
-                    raise TargetChangedError(
-                        f"写している間に中身が変わったので写しません: {source}"
-                    )
-            # 権限も元に合わせる 合わせないと既定の権限（umask 022 なら 0644）になり、控えへ
-            # 写したときに、元の作品を読めなかった人も前の中身を読める（PR #638 の CodeRabbit）
-            # 開いた記述子へ合わせる（:func:`copy_atomic` の keep_stat と同じ Windows は時刻だけ）
-            native.safe_io_set_stat(
-                writer.fileno(), status.st_mode, status.st_atime_ns, status.st_mtime_ns
-            )
+        destination = Path(destination)
+        # 写しかけを残さない 上限や書き換えで断ったときに、途中までの写しが使い捨ての所を埋める
+        # 作ったのは自分（新しく作った ``xb``）なので消してよい
+        made = False
+        try:
+            with destination.open("xb") as writer:
+                made = True
+                copied = _HashingWriter(writer, limit)
+                shutil.copyfileobj(reader, copied, _COPY_CHUNK)
+                writer.flush()
+                # 写している間に、開いた物が書き換えられていないかを写し終えた後にも照らす 開いた
+                # 直後だけ照らすと、その場で書き換えた別の版を写して許した物の控えにする 大きさと
+                # 更新時刻を同じに保つ書き換えもあるので、読み直した中身の hash とも比べる
+                # （PR #638 の CodeRabbit の指摘）
+                if identity is not None:
+                    after = os.fstat(reader.fileno())
+                    if (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns) != identity:
+                        # 身元が違えば読み直すまでもない 読み直すと、伸ばされた物を全部読む
+                        raise TargetChangedError(
+                            f"写している間に中身が変わったので写しません: {source}"
+                        )
+                    # 読み直すのは許した大きさと、伸びたかを見る 1 バイトまで 一度に読むと、大きな
+                    # 物で丸ごと手元に抱える 写すときと同じ大きさずつ読む
+                    reader.seek(0)
+                    again = hashlib.sha256()
+                    left = identity[2] + 1
+                    while left > 0 and (chunk := reader.read(min(_COPY_CHUNK, left))):
+                        again.update(chunk)
+                        left -= len(chunk)
+                    if again.digest() != copied.digest.digest():
+                        raise TargetChangedError(
+                            f"写している間に中身が変わったので写しません: {source}"
+                        )
+                # 権限も元に合わせる 合わせないと既定の権限（umask 022 なら 0644）になり、
+                # 控えへ写したときに、元の作品を読めなかった人も前の中身を読める
+                # （PR #638 の CodeRabbit） 開いた記述子へ合わせる（:func:`copy_atomic` の
+                # keep_stat と同じ Windows は時刻だけ）
+                native.safe_io_set_stat(
+                    writer.fileno(), status.st_mode, status.st_atime_ns, status.st_mtime_ns
+                )
+        except BaseException:
+            if made:
+                destination.unlink(missing_ok=True)
+            raise
+    return copied.digest.digest()
 
 
 def fill_atomic(
@@ -465,7 +498,7 @@ def _keep_beside(aside: Path, path: Path) -> Path:
     残す名前へ付けられなければ、退けた名前のまま残して返す
     """
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-    stem, suffix = path.stem, path.suffix
+    stem, suffix = _kept_stem(path), path.suffix
     # 連番は桁をそろえて必ず付ける（recovery の控えと同じ） 付けない物と付けた物、1 桁と 2 桁が
     # 混ざると、名前の順（片付けが古い順と見なす順）と作った順が食い違い、新しい方を消す
     # 時計の刻み（Windows で約 15ms）で同じ時刻が続くのはふつうに起こる
@@ -493,7 +526,9 @@ def copy_beside(source: Path, path: Path) -> Path:
     """
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     for number in range(_next_number(path, stamp), 1000):
-        name = _BEFORE.format(stem=path.stem, stamp=f"{stamp}-{number:03d}", suffix=path.suffix)
+        name = _BEFORE.format(
+            stem=_kept_stem(path), stamp=f"{stamp}-{number:03d}", suffix=path.suffix
+        )
         target = path.with_name(name)
         try:
             copy_atomic(source, target, keep_stat=True, expect=Expected(None))
@@ -503,9 +538,43 @@ def copy_beside(source: Path, path: Path) -> Path:
     raise FileExistsError(errno.EEXIST, "写しを置く名前が空いていません", str(path))
 
 
+def find_same_copy(path: Path, names: list[str], digest: bytes, size: int) -> Path | None:
+    """``path`` の隣で、中身が ``digest``（sha256）と同じ写しを探す 無ければ ``None``
+
+    見るのは ``names`` と、残した前のファイルの名前の形の物 押さえた手から開いて比べる
+    同じ写しを何度も置くと、保存が断られるたびに作品の大きさの写しが増える
+    """
+    shape = re.compile(
+        re.escape(f"{_kept_stem(path)}.before-") + _BEFORE_STAMP.pattern + re.escape(path.suffix)
+    )
+    try:
+        with folder_of(path.parent) as folder:
+            listed = folder.names()
+            for name in [*names, *sorted(name for name in listed if shape.fullmatch(name))]:
+                if name not in listed:
+                    continue
+                try:
+                    found = folder.stat(name)
+                    if not found.regular or found.size != size:
+                        continue
+                    with folder.open_read(name) as reader:
+                        seen = hashlib.sha256()
+                        left = size + 1
+                        while left > 0 and (chunk := reader.read(min(_COPY_CHUNK, left))):
+                            seen.update(chunk)
+                            left -= len(chunk)
+                except OSError:
+                    continue
+                if seen.digest() == digest:
+                    return path.with_name(name)
+    except OSError:
+        return None
+    return None
+
+
 def _next_number(path: Path, stamp: str) -> int:
     """同じ時刻で残した物の、一番大きい連番の次 無ければ 0"""
-    head = f"{path.stem}.before-{stamp}-"
+    head = f"{_kept_stem(path)}.before-{stamp}-"
     numbers = [-1]
     try:
         with folder_of(path.parent) as folder:
@@ -535,7 +604,7 @@ def _tidy_kept(path: Path, keep: int) -> list[Path] | None:
     連番・元の後ろ）と印まで丸ごと照らす 似た名前の人のファイルは触らない
     """
     shape = re.compile(
-        re.escape(f"{path.stem}.before-") + _BEFORE_STAMP.pattern + re.escape(path.suffix)
+        re.escape(f"{_kept_stem(path)}.before-") + _BEFORE_STAMP.pattern + re.escape(path.suffix)
     )
     stranded_shape = re.compile(
         r"\.(?P<original>" + shape.pattern + r")\.[0-9a-f]+" + re.escape(_DELETING_SUFFIX)
@@ -555,17 +624,19 @@ def _tidy_kept(path: Path, keep: int) -> list[Path] | None:
                     left.append(name)
                 else:
                     restored.add(found["original"])
-            kept = sorted(
-                name
+            seen = {
+                name: status
                 for name in {*names, *restored}
-                if shape.fullmatch(name) and _is_file_in(folder, name)
-            )
+                if shape.fullmatch(name) and (status := _file_status_in(folder, name)) is not None
+            }
     except OSError:
         return None
+    kept = sorted(seen)
     over = kept[: max(0, len(kept) - keep)]
     # 戻したばかりの物はこの回では消さない 消すかは次の片付けで改めて決める
     candidate = next((name for name in over if name not in restored), None)
-    if candidate is not None and _delete_if_unheld(path.parent / candidate):
+    # 消すのは、並べたときに見た物と同じ物だけ（開いた物の身元を Rust が照らす）
+    if candidate is not None and _delete_if_unheld(path.parent / candidate, seen[candidate]):
         over.remove(candidate)
     return [path.parent / name for name in (*left, *over)]
 
@@ -606,7 +677,7 @@ def _expect_in(path: Path) -> Expected:
     return Expected((found.device, found.inode, found.size, found.mtime_ns))
 
 
-def _delete_if_unheld(path: Path) -> bool:
+def _delete_if_unheld(path: Path, expected: NameStatus) -> bool:
     """誰も開いていないときだけ消す 消せたら真
 
     残した前のファイルは、別のアプリが消す共有を許して開いたまま書いている物かもしれない
@@ -616,7 +687,7 @@ def _delete_if_unheld(path: Path) -> bool:
     （:meth:`~sashimono.core.io.folder_pin.Folder.delete_if_unheld`）
     """
     with folder_of(path.parent) as folder:
-        return folder.delete_if_unheld(path.name)
+        return folder.delete_if_unheld(path.name, expected)
 
 
 def _put_back(aside: Path, path: Path) -> str:
@@ -716,12 +787,46 @@ def _wall_clock() -> float:
     return time.time()
 
 
+def _file_status_in(folder: Folder, name: str) -> NameStatus | None:
+    """押さえた手で見て普通のファイルなら、その身元 違えば・無ければ ``None``"""
+    try:
+        found = folder.stat(name)
+    except FileNotFoundError:
+        return None
+    return found if found.regular else None
+
+
 def _is_file_in(folder: Folder, name: str) -> bool:
     """押さえた手で見て普通のファイルか（リンクは辿らない） 無ければ偽"""
     try:
         return folder.stat(name).regular
     except FileNotFoundError:
         return False
+
+
+#: 残した名前に足す分（``.before-`` と時刻・連番 26 字）と、Linux の片付けが消す途中に付ける
+#: 隠れた名前の分（頭の ``.`` と ``.<印>.deleting`` 印は 30 字まで見込む）
+_KEPT_TAIL = len(".before-") + 26 + 1 + 1 + 30 + len(".deleting")
+
+
+def _kept_stem(path: Path) -> str:
+    """残した前のファイルの名前の頭 長い名前は、時刻と連番を足しても上限に収まるところで切る
+
+    元の名前の頭を丸ごと使うと、上限に近い名前（長い日本語の題の作品など）では残す名前を
+    付けられず、片付けの隠れた名前も作れない（PR #638 の CodeRabbit の指摘） 切ったときは、
+    切る前の名前全体から作る短い印を足す（:func:`_scratch_head` と同じ） 片付けの名前の形も
+    同じ頭で照らすので、切った名前も同じ書く先の物として数える
+    """
+    stem = path.stem
+    room = _NAME_MAX - _KEPT_TAIL - len(path.suffix.encode("utf-8"))
+    if len(stem.encode("utf-8")) <= room:
+        return stem
+    digest = "~" + hashlib.sha256(path.name.encode("utf-8")).hexdigest()[:8]
+    head = stem
+    # バイトで収めれば字数も収まる UTF-8 のバイト数は、どの文字でも UTF-16 の字数以上
+    while len(head.encode("utf-8")) > room - len(digest):
+        head = head[:-1]
+    return head + digest
 
 
 def _scratch_head(name: str) -> str:

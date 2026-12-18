@@ -280,6 +280,7 @@
     "（ほかの作品の分は覚えられなかった: {error}）": " (could not remember it for other projects: {error})",
     "（ほかの作品の分も消した）": " (also cleared for other projects)",
     "（バックアップは作れなかった: {error}）": " (could not create a backup: {error})",
+    "（前の版で開ける写しは {name} にある）": " (the copy for older versions is at {name})",
     "（前の版で開ける写しは {name} に置いた {bak} は前の写しのまま）": " (the copy for older versions was placed at {name}; {bak} is left as the earlier copy)",
     "作品の形式を確かめるために読めないので保存しません 形式が分からないと、前の版で開ける写しが要るかを決められません: {error}": "Not saving because the project could not be read to check its format. Without knowing the format, it cannot be decided whether a copy for older versions is needed: {error}",
     "前の版で開ける写し（{name}）を作れないので、新しい形式では保存しません: {error}": "Not saving in the new format because the copy for older versions ({name}) could not be made: {error}",

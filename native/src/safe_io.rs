@@ -509,7 +509,12 @@ mod os {
     /// リースの知らせの信号（既定の SIGIO はプロセスごと終わる）は SIGURG に替える SIGURG に
     /// 誰かが受け口を付けていれば、知らせが割り込むので消さない
     #[cfg(target_os = "linux")]
-    pub fn delete_if_unheld(handle: Handle, _folder: &Path, name: &OsStr) -> bool {
+    pub fn delete_if_unheld(
+        handle: Handle,
+        _folder: &Path,
+        name: &OsStr,
+        expected: (u64, u128, u64, i64),
+    ) -> bool {
         const F_SETSIG: libc::c_int = 10;
         let (Ok(folder), Ok(text)) = (descriptor(handle), c_text(name)) else {
             return false;
@@ -529,6 +534,18 @@ mod os {
             return false;
         };
         if held.st_mode & libc::S_IFMT != libc::S_IFREG {
+            return false;
+        }
+        // 並べてから開くまでに、同じ名前へ別の物（ほかのアプリが書いている物）を付け替えられて
+        // いれば消さない 名前だけで開くと、決めた物とは違う物を消す（PR #638 の CodeRabbit の指摘）
+        #[allow(clippy::unnecessary_cast)] // 型の幅は OS ごとに違う
+        let found = (
+            held.st_dev as u64,
+            u128::from(held.st_ino as u64),
+            held.st_size as u64,
+            (held.st_mtime as i64) * 1_000_000_000 + held.st_mtime_nsec as i64,
+        );
+        if found != expected {
             return false;
         }
         // SAFETY: 自分の記述子の設定だけを変える
@@ -601,7 +618,12 @@ mod os {
     /// macOS などは、ほかに開いている人を確かめる手段が無い 確かめられない物は消さない
     /// 消せずに上限を超えた分は、呼ぶ側が人に知らせる（`Expected.waiting`）
     #[cfg(not(target_os = "linux"))]
-    pub fn delete_if_unheld(_handle: Handle, _folder: &Path, _name: &OsStr) -> bool {
+    pub fn delete_if_unheld(
+        _handle: Handle,
+        _folder: &Path,
+        _name: &OsStr,
+        _expected: (u64, u128, u64, i64),
+    ) -> bool {
         false
     }
 
@@ -796,8 +818,11 @@ mod os {
     const CREATE_NEW: u32 = 1;
     const OPEN_EXISTING: u32 = 3;
     const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
+    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    const FILE_DISPOSITION_INFO_CLASS: i32 = 4;
+    const FILE_ID_INFO_CLASS: i32 = 18;
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-    const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
     const INVALID_FILE_ATTRIBUTES: u32 = u32::MAX;
@@ -831,8 +856,32 @@ mod os {
         index_low: u32,
     }
 
+    #[repr(C)]
+    struct FileDisposition {
+        delete: u8,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct FileIdInformation {
+        volume: u64,
+        file: [u8; 16],
+    }
+
     #[link(name = "kernel32")]
     unsafe extern "system" {
+        fn GetFileInformationByHandleEx(
+            handle: RawHandle,
+            class: i32,
+            information: *mut c_void,
+            size: u32,
+        ) -> i32;
+        fn SetFileInformationByHandle(
+            handle: RawHandle,
+            class: i32,
+            information: *const c_void,
+            size: u32,
+        ) -> i32;
         fn CreateFileW(
             name: *const u16,
             access: u32,
@@ -1093,21 +1142,77 @@ mod os {
 
     /// 共有を一切許さず、閉じたら消す印で開く 誰かが開いていれば開けないので消さない
     /// リンクなら辿らずにリンクそのものを相手にする
-    pub fn delete_if_unheld(_handle: Handle, folder: &Path, name: &OsStr) -> bool {
+    pub fn delete_if_unheld(
+        _handle: Handle,
+        folder: &Path,
+        name: &OsStr,
+        expected: (u64, u128, u64, i64),
+    ) -> bool {
         let path = folder.join(name);
+        // 共有は許さない ほかに開いている人がいれば開けずに断られる 消すのは開いた物の身元を
+        // 照らしてから（開いたときに消える作りでは、並べた後に付け替えられた別の物も消す
+        // PR #638 の CodeRabbit の指摘）
         let Ok(handle) = open(
             &path,
-            DELETE,
+            DELETE | FILE_READ_ATTRIBUTES,
             0,
             OPEN_EXISTING,
-            FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT,
+            FILE_FLAG_OPEN_REPARSE_POINT,
         ) else {
             return false;
         };
+        let matched = identity_of(handle).is_ok_and(|found| found == expected);
+        let marked = matched && {
+            let disposition = FileDisposition { delete: 1 };
+            // SAFETY: 自分で開いたハンドルへ、大きさを合わせた構造体を渡す
+            unsafe {
+                SetFileInformationByHandle(
+                    handle,
+                    FILE_DISPOSITION_INFO_CLASS,
+                    (&raw const disposition).cast(),
+                    size_of::<FileDisposition>() as u32,
+                ) != 0
+            }
+        };
         close(handle);
+        if !marked {
+            return false;
+        }
         let text = wide(path.as_os_str());
         // SAFETY: text は 0 で終わる UTF-16
         unsafe { GetFileAttributesW(text.as_ptr()) == INVALID_FILE_ATTRIBUTES }
+    }
+
+    /// 開いた普通のファイルの身元 Python の `os.stat` と同じ値（装置は 64 ビットのボリュームの
+    /// 番号・番号は 128 ビットのファイルの番号 無ければ 64 ビットの番号・更新時刻は 1970 年からの
+    /// ナノ秒） 違う作り方で比べると、同じ物でも違うと見て消せない
+    fn identity_of(handle: RawHandle) -> io::Result<(u64, u128, u64, i64)> {
+        let held = information(handle)?;
+        if held.attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput));
+        }
+        let mut id = FileIdInformation::default();
+        // SAFETY: 大きさを合わせた構造体へ書かせる
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                handle,
+                FILE_ID_INFO_CLASS,
+                (&raw mut id).cast(),
+                size_of::<FileIdInformation>() as u32,
+            )
+        } != 0;
+        let index = (u64::from(held.index_high) << 32) | u64::from(held.index_low);
+        let (device, inode) = if ok {
+            let file = u128::from_le_bytes(id.file);
+            (id.volume, if file == 0 { u128::from(index) } else { file })
+        } else {
+            (u64::from(held.volume), u128::from(index))
+        };
+        let size = (u64::from(held.size_high) << 32) | u64::from(held.size_low);
+        let written = (i64::from(held.written.high) << 32) | i64::from(held.written.low);
+        // 1601 年からの 100 ナノ秒を 1970 年からのナノ秒へ（Python と同じ換算）
+        let mtime = (written - 116_444_736_000_000_000) * 100;
+        Ok((device, inode, size, mtime))
     }
 
     /// 開いたままの錠は消せない 共有は Python の open と同じ読み書きだけ（消すのは許さない）
@@ -1396,15 +1501,19 @@ fn safe_io_stat<'py>(
 }
 
 /// 誰も開いていないときだけ消す 消せたら真 確かめられない OS や失敗では消さずに偽
+///
+/// `expected` は呼ぶ側が並べたときに見た身元（装置・番号・大きさ・更新時刻 `os.stat` と同じ値）
+/// 開いた物が違えば消さない
 #[pyfunction]
 fn safe_io_delete_if_unheld(
     py: Python<'_>,
     handle: Handle,
     folder: PathBuf,
     name: OsString,
+    expected: (u64, u128, u64, i64),
 ) -> PyResult<bool> {
     checked(&name)?;
-    Ok(py.detach(|| os::delete_if_unheld(handle, &folder, &name)))
+    Ok(py.detach(|| os::delete_if_unheld(handle, &folder, &name, expected)))
 }
 
 /// 錠を新しく作って持つ 持った手を返す 既にあれば None

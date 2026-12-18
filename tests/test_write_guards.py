@@ -33,6 +33,7 @@ from sashimono.core.io.atomic import (
 from sashimono.core.io.folder_pin import (
     Folder,
     FolderSwappedError,
+    NameStatus,
     folder_of,
     pin_folder,
     verify_pinned,
@@ -47,6 +48,12 @@ def _hard_link(link: Path, target: Path) -> None:
         os.link(target, link)
     except OSError as exc:
         pytest.skip(f"ハードリンクを作れない: {exc}")
+
+
+def _seen(path: Path) -> NameStatus:
+    """片付けが並べたときに見る身元（押さえた手で見る）"""
+    with folder_of(path.parent) as folder:
+        return folder.stat(path.name)
 
 
 class _FixedMark:
@@ -428,17 +435,29 @@ class TestTidyingKeepsWhatOthersHold:
         # 壊れると、開いている人を確かめられない OS で、書き込み中かもしれない物を消す
         kept = tmp_path / "完成.before-20261015-101500-123456-000.mp4"
         kept.write_bytes(b"before")
-        assert atomic._delete_if_unheld(kept) is False
+        assert atomic._delete_if_unheld(kept, _seen(kept)) is False
         assert kept.exists()
 
     def test_a_free_kept_file_is_deleted_where_holders_can_be_seen(self, tmp_path: Path) -> None:
         # 壊れると（確かめられる OS で消せないと）、AI が置き換えるたびに前のファイルが溜まる
         kept = tmp_path / "完成.before-20261015-101500-123456-000.mp4"
         kept.write_bytes(b"before")
-        assert atomic._delete_if_unheld(kept) is _HOLDERS_SEEN
+        assert atomic._delete_if_unheld(kept, _seen(kept)) is _HOLDERS_SEEN
         assert kept.exists() is not _HOLDERS_SEEN
         # 消す途中の隠れた名前も残さない（Linux は自分だけが知る名前へ移してから消す）
         assert [path.name for path in tmp_path.iterdir()] == ([] if _HOLDERS_SEEN else [kept.name])
+
+    def test_a_file_swapped_in_after_listing_is_not_deleted(self, tmp_path: Path) -> None:
+        # 壊れると、片付けが並べてから消すまでの間に、ほかのアプリが同じ名前へ付け替えた
+        # 別の物（開いて書いている物かもしれない）を消す
+        kept = tmp_path / "完成.before-20261015-101500-123456-000.mp4"
+        kept.write_bytes(b"before")
+        listed = _seen(kept)
+        other = tmp_path / "other.mp4"
+        other.write_bytes(b"someone else")
+        other.replace(kept)
+        assert atomic._delete_if_unheld(kept, listed) is False
+        assert kept.read_bytes() == b"someone else"
 
     @pytest.mark.skipif(sys.platform != "linux", reason="リースの知らせの信号は Linux の話")
     def test_a_lease_is_not_taken_when_its_signal_has_a_handler(self, tmp_path: Path) -> None:
@@ -452,7 +471,7 @@ class TestTidyingKeepsWhatOthersHold:
         kept.write_bytes(b"before")
         previous = signal.signal(urgent, lambda _number, _frame: None)
         try:
-            assert atomic._delete_if_unheld(kept) is False
+            assert atomic._delete_if_unheld(kept, _seen(kept)) is False
         finally:
             signal.signal(urgent, previous)
         assert kept.exists()
@@ -776,6 +795,28 @@ class TestPinnedFolder:
         monkeypatch.setattr(shutil, "copyfileobj", rewrite_while_copying)
         with pytest.raises(TargetChangedError, match="写している間"):
             atomic.copy_out_of_folder(source, tmp_path / "写し.sme", identity=identity)
+
+    def test_a_copy_stops_once_over_the_limit(self, tmp_path: Path) -> None:
+        # 壊れると、許した後に伸ばされた巨大なファイルを上限を超えても写し続け、写しかけも残す
+        source = tmp_path / "作品.sme"
+        source.write_bytes(b"x" * 64)
+        destination = tmp_path / "写し.sme"
+        with pytest.raises(OSError, match="上限"):
+            atomic.copy_out_of_folder(source, destination, limit=16)
+        assert not destination.exists()
+
+    def test_kept_names_fit_the_name_limit(self, tmp_path: Path) -> None:
+        # 壊れると、上限に近い長い名前の作品で、残す名前も片付けの隠れた名前も作れない
+        path = tmp_path / ("長" * 80 + ".sme")
+        stem = atomic._kept_stem(path)
+        assert stem != path.stem
+        longest = "." + f"{stem}.before-20261015-101500-123456-000{path.suffix}"
+        longest += "." + "f" * 30 + ".deleting"
+        assert len(longest.encode("utf-8")) <= 255
+        # 違う長い名前は違う頭になる（同じ書く先の物としか数えない）
+        other = tmp_path / ("長" * 79 + "短.sme")
+        assert atomic._kept_stem(other) != stem
+        assert atomic._kept_stem(tmp_path / "作品.sme") == "作品"
 
     def test_a_project_in_a_pinned_folder_is_counted_from_the_pinned_place(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

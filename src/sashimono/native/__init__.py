@@ -203,11 +203,16 @@ def safe_io_open_read(handle: int, folder: str, name: str) -> int:
     return _ext.safe_io_open_read(handle, folder, name)
 
 
-def safe_io_delete_if_unheld(handle: int, folder: str, name: str) -> bool:
-    """誰も開いていないときだけ消す 消せたら真 確かめられなければ消さずに偽"""
+def safe_io_delete_if_unheld(
+    handle: int, folder: str, name: str, expected: tuple[int, int, int, int]
+) -> bool:
+    """誰も開いていないときだけ消す 消せたら真 確かめられなければ消さずに偽
+
+    ``expected`` は並べたときに見た身元（装置・番号・大きさ・更新時刻） 開いた物が違えば消さない
+    """
     with _loading():
         import sashimono.native._ext as _ext
-    return _ext.safe_io_delete_if_unheld(handle, folder, name)
+    return _ext.safe_io_delete_if_unheld(handle, folder, name, expected)
 
 
 def safe_io_lock_create(path: str) -> int | None:

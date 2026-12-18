@@ -10,7 +10,8 @@
   前のファイルと同じ形の新しい名前（``名前.before-<時刻>-<連番>.sme``）へ 自分が作っていない
   物は上書きも削除も戻しもしない 退けて後で戻す作りにすると、戻す間に別の書き手が置いた物と
   競り合い、直すたびに新しい隙間ができた 本体の保存が断られても、写しは今の本体の写しなので
-  残して害は無い 世代の数への片付けと知らせは、残した前のファイルと同じ仕組みに乗る
+  残して害は無い 同じ中身の写しが隣にもうあれば新しく作らない 世代の数への片付けと知らせは、
+  残した前のファイルと同じ仕組みに乗る
 - 形式を確かめられなければ保存しない 読めない・大きすぎる作品を「古くない」と読むと、写しを
   取らずに古い形式の作品を上書きしうる 今の形式の作品でも、読むのを断られる保存先では AI は
   上書きしない（形式が分からないと、写しが要るかを決められない）
@@ -30,23 +31,29 @@ from sashimono.core.io.atomic import (
     copy_atomic,
     copy_beside,
     copy_out_of_folder,
+    find_same_copy,
     verify_folder,
 )
 from sashimono.core.io.folder_pin import verify_pinned
-from sashimono.core.io.serialize import PRE_UPGRADE_SUFFIX, checked_older_format
+from sashimono.core.io.serialize import (
+    PRE_UPGRADE_SUFFIX,
+    PROJECT_SIZE_LIMIT,
+    checked_older_format,
+)
 
 __all__ = ["keep_pre_upgrade_of_approved"]
 
 
-def keep_pre_upgrade_of_approved(path: Path, approved: Expected) -> str:
+def keep_pre_upgrade_of_approved(path: Path, approved: Expected) -> Path | None:
     """許した作品（``path``）が古い形式なら、本体を置く前に前の版で開ける写しを置く
 
-    保存の知らせに添える言葉を返す（写しを ``.bak`` 以外の名前に置いたときはその名前）
+    写しの場所を返す 要らなければ ``None`` 同じ中身の写しが隣にもうあれば新しく作らず、
+    その場所を返す（本体の保存が断られるたびに、作品の大きさの写しが増えない）
     許した後に作品やフォルダが変われば :class:`~sashimono.core.io.atomic.TargetChangedError`
     形式を確かめられない・写しを作れなければ ``OSError`` どれも保存を断る
     """
     if approved.identity is None:
-        return ""
+        return None
     # 許したときのフォルダと、押さえたフォルダが同じか 違えば写しにも触らない
     verify_folder(path, approved)
     verify_pinned(path.parent)
@@ -55,7 +62,10 @@ def keep_pre_upgrade_of_approved(path: Path, approved: Expected) -> str:
     ) as scratch:
         snapshot = Path(scratch) / path.name
         try:
-            copy_out_of_folder(path, snapshot, identity=approved.identity)
+            # 写す前は許したときの大きさで、写す間も作品の上限で止める
+            digest = copy_out_of_folder(
+                path, snapshot, identity=approved.identity, limit=PROJECT_SIZE_LIMIT
+            )
             older = checked_older_format(snapshot)
         except TargetChangedError:
             raise
@@ -69,19 +79,17 @@ def keep_pre_upgrade_of_approved(path: Path, approved: Expected) -> str:
                 ),
             ) from exc
         if not older:
-            return ""
+            return None
         copy = path.with_name(path.name + PRE_UPGRADE_SUFFIX)
+        same = find_same_copy(path, [copy.name], digest, approved.identity[2])
+        if same is not None:
+            return same
         try:
             try:
                 copy_atomic(snapshot, copy, keep_stat=True, expect=Expected(None))
             except TargetChangedError:
                 # 前の写しがある 上書きせず、新しい名前で置く
-                placed = copy_beside(snapshot, path)
-                return tr(
-                    "（前の版で開ける写しは {name} に置いた {bak} は前の写しのまま）",
-                    name=placed.name,
-                    bak=copy.name,
-                )
+                return copy_beside(snapshot, path)
         except OSError as exc:
             raise OSError(
                 exc.errno,
@@ -92,4 +100,4 @@ def keep_pre_upgrade_of_approved(path: Path, approved: Expected) -> str:
                     error=exc,
                 ),
             ) from exc
-    return ""
+    return copy

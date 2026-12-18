@@ -179,12 +179,12 @@ from sashimono.core.io.atomic import (
     expect_now,
     write_atomic_bytes,
 )
-from sashimono.core.io.folder_pin import verify_pinned
+from sashimono.core.io.folder_pin import folder_of, verify_pinned
 from sashimono.core.io.library import Library
 from sashimono.core.io.media_memory import MediaMemory, fingerprint, with_remembered
 from sashimono.core.io.pre_upgrade import keep_pre_upgrade_of_approved
 from sashimono.core.io.recovery import TrimItem, restore_unplaced
-from sashimono.core.io.serialize import keep_pre_upgrade_copy
+from sashimono.core.io.serialize import PRE_UPGRADE_SUFFIX, keep_pre_upgrade_copy
 from sashimono.core.material_library import (
     LibraryFolder,
     MaterialLibrary,
@@ -538,6 +538,38 @@ class _InputHold(QObject):
         ):
             self._hold()
         return False
+
+
+def _add_to_message(exc: OSError, note: str) -> None:
+    """誤りの型を保ったまま、知らせる文に ``note`` を足す"""
+    if exc.strerror is not None:
+        exc.strerror = f"{exc.strerror}{note}"
+    elif exc.args:
+        exc.args = (f"{exc.args[0]}{note}", *exc.args[1:])
+    else:
+        exc.args = (note,)
+
+
+def _copy_note(path: Path, copy: Path | None) -> str:
+    """AI の保存の後、前の版で開ける写しを ``.bak`` 以外の名前に置いたときに知らせる言葉
+
+    知らせるのは、保存の後に実際に残っている写しだけ 世代の数が少ないと、残した前の
+    ファイルと同じ形の名前の写しは、本体を置くときの片付けで消えることがある 消えたときは
+    置き換えた前の作品（同じ中身）を残した知らせが代わりになる（PR #638 の CodeRabbit の指摘）
+    """
+    bak = path.with_name(path.name + PRE_UPGRADE_SUFFIX)
+    if copy is None or copy == bak:
+        return ""
+    try:
+        with folder_of(path.parent) as folder:
+            folder.stat(copy.name)
+    except OSError:
+        return ""
+    return tr(
+        "（前の版で開ける写しは {name} に置いた {bak} は前の写しのまま）",
+        name=copy.name,
+        bak=bak.name,
+    )
 
 
 class MainWindow(QMainWindow):
@@ -3675,9 +3707,19 @@ class MainWindow(QMainWindow):
             save_project(self._document.project, path)
         else:
             approved = replace(expect, keep=self._preferences.backup_generations)
-            note = keep_pre_upgrade_of_approved(path, approved)
-            # 親フォルダは作らない 確かめて押さえた既存のフォルダにだけ書く
-            save_project(self._document.project, path, expect=approved, make_parents=False)
+            copy = keep_pre_upgrade_of_approved(path, approved)
+            try:
+                # 親フォルダは作らない 確かめて押さえた既存のフォルダにだけ書く
+                save_project(self._document.project, path, expect=approved, make_parents=False)
+            except OSError as exc:
+                # 保存は断られても、前の版で開ける写しは置いた 黙ると、人は写しがどこにあるかを
+                # 知らない（PR #638 の CodeRabbit の指摘）
+                if copy is not None:
+                    _add_to_message(
+                        exc, tr("（前の版で開ける写しは {name} にある）", name=copy.name)
+                    )
+                raise
+            note = _copy_note(path, copy)
             if approved.kept:
                 note += self._back_up_kept(path, approved.kept[-1])
                 note += tr(

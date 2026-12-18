@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from sashimono.core.io import pre_upgrade, serialize
-from sashimono.core.io.atomic import expect_now
+from sashimono.core.io.atomic import copy_out_of_folder, expect_now
 from sashimono.core.io.folder_pin import pin_folder
 from sashimono.core.io.pre_upgrade import keep_pre_upgrade_of_approved
 from sashimono.core.io.serialize import (
@@ -122,8 +122,8 @@ class TestTheCopyTakenBeforeAnAiSave:
         # 壊れると、前の版で開ける写しが案内どおりの名前に無い
         path, copy, text = self._old(tmp_path)
         with pin_folder(tmp_path.resolve()):
-            note = keep_pre_upgrade_of_approved(path, expect_now(path))
-        assert note == ""
+            placed = keep_pre_upgrade_of_approved(path, expect_now(path))
+        assert placed == copy
         assert copy.read_text(encoding="utf-8") == text
 
     def test_a_taken_bak_name_is_left_and_the_copy_goes_beside(self, tmp_path: Path) -> None:
@@ -131,18 +131,53 @@ class TestTheCopyTakenBeforeAnAiSave:
         path, copy, text = self._old(tmp_path)
         copy.write_text("前の控え", encoding="utf-8")
         with pin_folder(tmp_path.resolve()):
-            note = keep_pre_upgrade_of_approved(path, expect_now(path))
+            placed = keep_pre_upgrade_of_approved(path, expect_now(path))
         assert copy.read_text(encoding="utf-8") == "前の控え"
         beside = list(tmp_path.glob("作品.before-*.sme"))
         assert [item.read_text(encoding="utf-8") for item in beside] == [text]
-        assert beside[0].name in note
+        assert placed == beside[0]
+
+    def test_a_copy_with_the_same_content_is_not_made_again(self, tmp_path: Path) -> None:
+        # 壊れると、本体の保存が断られるたびに作品の大きさの写しが増え続ける
+        path, copy, text = self._old(tmp_path)
+        copy.write_text("前の控え", encoding="utf-8")
+        with pin_folder(tmp_path.resolve()):
+            first = keep_pre_upgrade_of_approved(path, expect_now(path))
+            second = keep_pre_upgrade_of_approved(path, expect_now(path))
+        assert first is not None
+        assert second == first
+        assert len(list(tmp_path.glob("作品.before-*.sme"))) == 1
+        # .bak に同じ中身があれば、それを写しとして使う
+        copy.write_text(text, encoding="utf-8")
+        with pin_folder(tmp_path.resolve()):
+            assert keep_pre_upgrade_of_approved(path, expect_now(path)) == copy
+
+    def test_a_project_over_the_limit_is_refused_before_copying(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、作品と名乗る巨大なファイルを丸ごと使い捨ての所へ写してから断る
+        path, copy, _text = self._old(tmp_path)
+        monkeypatch.setattr(pre_upgrade, "PROJECT_SIZE_LIMIT", 8)
+        copied: list[Path] = []
+        original = copy_out_of_folder
+
+        def watched(source: Path, destination: Path, **options: Any) -> bytes:
+            copied.append(destination)
+            return original(source, destination, **options)
+
+        monkeypatch.setattr(pre_upgrade, "copy_out_of_folder", watched)
+        with pin_folder(tmp_path.resolve()), pytest.raises(OSError, match="形式"):
+            keep_pre_upgrade_of_approved(path, expect_now(path))
+        assert copied
+        assert not any(item.exists() for item in copied)
+        assert not copy.exists()
 
     def test_a_current_project_needs_no_copy(self, tmp_path: Path) -> None:
         # 壊れると、今の形式の作品を保存するたびに要らない写しが増える
         path = tmp_path / "作品.sme"
         _written(path, FORMAT_VERSION)
         with pin_folder(tmp_path.resolve()):
-            assert keep_pre_upgrade_of_approved(path, expect_now(path)) == ""
+            assert keep_pre_upgrade_of_approved(path, expect_now(path)) is None
         assert sorted(item.name for item in tmp_path.iterdir()) == ["作品.sme"]
 
     def test_a_format_that_cannot_be_read_refuses_the_save(

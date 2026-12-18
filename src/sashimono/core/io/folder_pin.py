@@ -142,13 +142,16 @@ class Folder:
         """開いたフォルダの身元（装置・番号） 人が許したときのフォルダと比べるのに使う"""
         return native.safe_io_folder_identity(self._handle)
 
-    def delete_if_unheld(self, name: str) -> bool:
+    def delete_if_unheld(self, name: str, expected: NameStatus) -> bool:
         """誰も開いていないときだけ消す 消せたら真
 
         別のアプリが開いたまま書いている物を消すと、その更新ごと失う 開いている人を
-        確かめられない OS（macOS）や、確かめに失敗したときは消さない
+        確かめられない OS（macOS）や、確かめに失敗したときは消さない 開いた物の身元が
+        ``expected``（並べたときに見た物）と違うときも消さない 見てから開くまでに同じ名前へ
+        付け替えられた別の物を消さない
         """
-        return native.safe_io_delete_if_unheld(self._handle, str(self.path), name)
+        identity = (expected.device, expected.inode, expected.size, expected.mtime_ns)
+        return native.safe_io_delete_if_unheld(self._handle, str(self.path), name, identity)
 
 
 class PinnedFolder(Folder):

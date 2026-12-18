@@ -692,9 +692,30 @@ class TestTheTargetChangingAfterApproval:
 
         monkeypatch.setattr(main_window, "save_project", refuse)
         _asked, box = _drive(window, _operation("save_project"), {})
-        assert isinstance(box.get("error"), ToolError)
+        error = box.get("error")
+        assert isinstance(error, ToolError)
         assert project_file.read_text(encoding="utf-8") == old_format
         assert pre_upgrade_copy.read_text(encoding="utf-8") == old_format
+        # 断られても、写しをどこに置いたかを知らせる
+        assert pre_upgrade_copy.name in str(error)
+        # 繰り返し断られても、同じ中身の写しは増えない
+        _asked, box = _drive(window, _operation("save_project"), {})
+        assert isinstance(box.get("error"), ToolError)
+        assert sorted(item.name for item in folder.iterdir()) == sorted(
+            [project_file.name, pre_upgrade_copy.name]
+        )
+
+    def test_a_copy_tidied_away_during_the_save_is_not_announced(self, tmp_path: Path) -> None:
+        # 壊れると、世代の数が 1 のときに本体を置く片付けで消えた写しの名前を、残っているかの
+        # ように知らせる（PR #638 の CodeRabbit の指摘）
+        path = tmp_path / "作品.sme"
+        path.write_text("{}", encoding="utf-8")
+        gone = tmp_path / "作品.before-20261015-101500-123456-000.sme"
+        assert main_window._copy_note(path, gone) == ""
+        gone.write_text("{}", encoding="utf-8")
+        assert gone.name in main_window._copy_note(path, gone)
+        # .bak に置いたときは知らせない（いつもの場所）
+        assert main_window._copy_note(path, tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}") == ""
 
     def test_a_refused_save_leaves_the_backups_and_the_pre_upgrade_copy_alone(
         self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
