@@ -258,6 +258,9 @@ class TestBackup:
         # （0222）で開き直せず、世代の控えが取れない（PR #640 の CodeRabbit の指摘）
         target = tmp_path / "本編.sme"
         target.write_text("前の中身", "utf-8")
+        # 控えのフォルダは先に作っておく（その umask で作るとフォルダ自体に書けない 見たいのは
+        # 控えのファイルの作り方）
+        backup_folder(target, tmp_path / "state").mkdir(parents=True)
         previous = os.umask(0o222)
         try:
             kept = backup_before_save(target, tmp_path / "state")
