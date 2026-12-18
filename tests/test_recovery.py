@@ -270,6 +270,42 @@ class TestBackup:
         kept.chmod(0o600)
         assert kept.read_text("utf-8") == "前の中身"
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX の権限の話")
+    def test_a_copy_for_another_group_gets_only_the_owner_bits(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、画面の保存の世代の控えに作品の数字の権限をそのまま写し、作品と違うグループの
+        # 置き場で、作品を読めなかった人が控えなら読める（PR #640 の CodeRabbit の指摘） 同じ
+        # 利用者ではグループの違う作品を作れないので、作品のグループだけを違うと見せて確かめる
+        target = tmp_path / "本編.sme"
+        target.write_text("前の中身", "utf-8")
+        target.chmod(0o644)
+        inode = target.stat().st_ino
+        real_fstat = os.fstat
+
+        class _OtherGroup:
+            def __init__(self, status: os.stat_result) -> None:
+                self._status = status
+
+            def __getattr__(self, name: str) -> Any:
+                if name == "st_gid":
+                    return self._status.st_gid + 1
+                return getattr(self._status, name)
+
+        def other_group(descriptor: int) -> Any:
+            status = real_fstat(descriptor)
+            return _OtherGroup(status) if status.st_ino == inode else status
+
+        monkeypatch.setattr(os, "fstat", other_group)
+        kept = backup_before_save(target, tmp_path / "state")
+        monkeypatch.undo()
+        assert kept is not None
+        assert stat.S_IMODE(kept.stat().st_mode) == 0o600
+        assert kept.read_text("utf-8") == "前の中身"
+        # 同じグループなら作品の権限のまま
+        again = backup_before_save(target, tmp_path / "state")
+        assert again is not None and stat.S_IMODE(again.stat().st_mode) == 0o644
+
     def test_same_name_in_another_folder_is_kept_apart(self, tmp_path: Path) -> None:
         # 「本編.sme」はどこにでもある 名前だけで分けると別の作品の控えが混ざる
         state = tmp_path / "state"

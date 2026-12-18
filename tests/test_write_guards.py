@@ -671,6 +671,25 @@ class TestTidyingKeepsWhatOthersHold:
         assert not any(entry[2] == kept.name for entry in atomic._recorded_kept())
         assert kept.is_dir()
 
+    @_HOLDERS_UNSEEN
+    def test_the_file_kept_by_this_save_is_not_tidied_even_if_it_looks_old(
+        self, tmp_path: Path
+    ) -> None:
+        # 壊れると、時計が巻き戻ったときなどに今回退けた物が一番古く見え、この保存の片付けで
+        # 消える 後の処理（世代の控え・.bak・CLI の kept）が使う前に失う（PR #640 の
+        # CodeRabbit の指摘） 新しい時刻の覚えのある世代を置いて、今回の物を古く見せる
+        target = tmp_path / "完成.mp4"
+        target.write_bytes(b"0")
+        newer = tmp_path / "完成.before-20991231-235959-999999-000.mp4"
+        newer.write_bytes(b"newer")
+        found = _seen(newer)
+        assert atomic._remember_kept(target, newer.name, found.device, found.inode)
+        expect = replace(expect_now(target), keep=1)
+        write_atomic(target, "1", expect=expect)
+        (kept,) = expect.kept
+        assert kept.read_bytes() == b"0"
+        assert kept not in expect.waiting
+
     def test_the_notice_keeps_both_an_unlisted_folder_and_an_unrecorded_file(
         self, tmp_path: Path
     ) -> None:

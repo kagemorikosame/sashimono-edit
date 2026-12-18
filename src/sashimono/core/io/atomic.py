@@ -553,7 +553,9 @@ def _replace_expected(temporary: Path, path: Path, expect: Expected) -> None:
     ):
         expect.unremembered.append(kept)
     expect.kept.append(kept)
-    waiting = _tidy_kept(path, max(1, expect.keep))
+    # 今回退けた物は、この後に世代の控え・.bak・CLI の kept が使う 時計が巻き戻って古い名前に
+    # 見えても、この回の片付けにはかけない（PR #640 の CodeRabbit の指摘）
+    waiting = _tidy_kept(path, max(1, expect.keep), spare=kept.name)
     expect.unlisted[:] = [path.parent] if waiting is None else []
     expect.waiting[:] = waiting or []
 
@@ -906,12 +908,13 @@ def _next_number(path: Path, stamp: str, *, kind: str = "before") -> int:
     return max(numbers) + 1
 
 
-def _tidy_kept(path: Path, keep: int) -> list[Path] | None:
+def _tidy_kept(path: Path, keep: int, *, spare: str | None = None) -> list[Path] | None:
     """同じ書く先の、残した前のファイルを古い物から 1 本だけ消して ``keep`` 本に近づける
 
     1 回で消すのは 1 本まで（バックアップの世代の入れ替えと同じ決まり 設定を減らしても、保存の
     たびにまとめて消さない） 消せずに残っている物（``keep`` 本を超えた分と、下の隠れた名前）を
     古い順に返す 呼ぶ側が知らせる フォルダを並べられなければ ``None``（残りが無いのと分ける）
+    ``spare`` の名前（この保存で退けたばかりの物）は消さない
 
     消す途中で落ちて残った隠れた名前（Linux の ``.<残した名前>.<印>.deleting``）は消さずに、
     置き換えない改名で元の残した名前へ戻す 隠れた名前のままでは、消すと決めた物か、照らして
@@ -961,7 +964,8 @@ def _tidy_kept(path: Path, keep: int) -> list[Path] | None:
     except OSError:
         return None
     kept = _by_stamp(path, seen)
-    over = kept[: max(0, len(kept) - keep)]
+    # ``spare``（この保存で退けたばかりの物）は消さず、残りとしても知らせない
+    over = [name for name in kept[: max(0, len(kept) - keep)] if name != spare]
     present = {*names, *restored}
     recorded = _recorded_kept() if place is not None else set()
     # 戻したばかりの物はこの回では消さない 消すかは次の片付けで改めて決める
