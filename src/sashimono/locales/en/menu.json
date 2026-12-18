@@ -279,6 +279,7 @@
     "（ほかの作品でも使う）": " (also used in other projects)",
     "（ほかの作品の分は覚えられなかった: {error}）": " (could not remember it for other projects: {error})",
     "（ほかの作品の分も消した）": " (also cleared for other projects)",
+    "（前の版で開ける写しは作れなかった: {error}）": " (could not create the copy that older versions can open: {error})",
     "（バックアップは作れなかった: {error}）": " (could not create a backup: {error})",
     "（前の版で開ける写しは {name} にある）": " (the copy for older versions is at {name})",
     "（前の版で開ける写しは {name} に置いた {bak} は前の写しのまま）": " (the copy for older versions was placed at {name}; {bak} is left as the earlier copy)",

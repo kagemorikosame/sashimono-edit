@@ -69,6 +69,44 @@ class TestThePreUpgradeCopy:
         broken.write_text("{", encoding="utf-8")
         assert keep_pre_upgrade_copy(broken) is None
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX の権限の話")
+    def test_a_copy_for_another_group_gets_only_the_owner_bits(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、画面と CLI の .bak に、元の作品の数字の権限をそのまま付け、グループの違う
+        # 写しで、元を読めなかった人が写しなら読める AI の道と同じ placed_mode の決まりを通す
+        # （PR #640 の CodeRabbit の指摘） 同じ利用者ではグループの違う作品を作れないので、
+        # 作品のグループだけを違うと見せて確かめる
+        path = tmp_path / "作品.sme"
+        text = _written(path, FORMAT_VERSION - 1)
+        path.chmod(0o644)
+        inode = path.stat().st_ino
+        real_fstat = os.fstat
+
+        class _OtherGroup:
+            def __init__(self, status: os.stat_result) -> None:
+                self._status = status
+
+            def __getattr__(self, name: str) -> Any:
+                if name == "st_gid":
+                    return self._status.st_gid + 1
+                return getattr(self._status, name)
+
+        def other_group(descriptor: int) -> Any:
+            status = real_fstat(descriptor)
+            return _OtherGroup(status) if status.st_ino == inode else status
+
+        monkeypatch.setattr(os, "fstat", other_group)
+        copy = keep_pre_upgrade_copy(path)
+        monkeypatch.undo()
+        assert copy is not None
+        assert stat.S_IMODE(copy.stat().st_mode) == 0o600
+        assert copy.read_text(encoding="utf-8") == text
+        # 同じグループなら元の権限のまま
+        copy.unlink()
+        same = keep_pre_upgrade_copy(path)
+        assert same is not None and stat.S_IMODE(same.stat().st_mode) == 0o644
+
 
 class TestTheCopyDoesNotWriteThroughLinks:
     """写しの名前に置かれたリンクの先へは書かない（#327 CodeRabbit の指摘）

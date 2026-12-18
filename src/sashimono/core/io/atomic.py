@@ -141,12 +141,17 @@ def copy_atomic(
     """
     source = Path(source)
     with source.open("rb") as reader:
+        status = os.fstat(reader.fileno())
+        # ``origin`` が無ければ ``source`` 自身を元の作品として :func:`placed_mode` の決まりを
+        # 通す 数字の権限をそのまま付けると、持ち主やグループの違う写しで、元を読めなかった人が
+        # 写しなら読める（画面と CLI の .bak PR #640 の CodeRabbit の指摘）
+        like = origin or CopiedOut(b"", status.st_mode, status.st_uid, status.st_gid)
         return _fill(
             Path(path),
             lambda handle: shutil.copyfileobj(reader, handle, _COPY_CHUNK),
             durable,
             expect,
-            _stat_like(os.fstat(reader.fileno()), origin) if keep_stat else None,
+            _stat_like(status, like) if keep_stat else None,
             private=keep_stat,
         )
 
