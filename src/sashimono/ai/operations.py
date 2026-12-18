@@ -11159,8 +11159,9 @@ def _probe_placed(host: EditorHost, path: Path) -> MediaItem:
     替えられたとき、置いた物ではない別の素材を作品に取り込む（PR #638 の CodeRabbit の指摘）
     置いた直後と読み込んだ後の身元（押さえた手で見る）が同じで、フォルダも差し替えられて
     いないときだけ取り込む 違えば ``TargetChangedError``（OSError）
-    守れる範囲 読み込む間だけ行き先を替えて、照らす前に戻す相手は外（その相手は作品が読む
-    素材そのものを後からいつでも替えられる）
+    守れる範囲 読み込む間だけ行き先を替えて、照らす前に戻す相手と、書き終えてから最初に身元を
+    見るまでの間に付け替える相手は外（その相手は作品が読む素材そのものを後からいつでも替えられる
+    全体の線引きは docs/development.md の「守る範囲」）
     """
     with folder_of(path.parent) as folder:
         placed = folder.stat(path.name)

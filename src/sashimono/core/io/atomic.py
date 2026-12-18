@@ -191,7 +191,7 @@ def copy_out_of_folder(
     守れる範囲 写している間の書き換えは、写し終えた後の身元（大きさ・更新時刻を含む）と、
     写した中身と読み直した中身の hash で見る 同じ実体を書け、照らす属性まで同じ値に戻せ、
     1 度目の読みの間だけ中身を変えて 2 度目の前に戻す書き手は守る対象の外（その相手は控えを
-    使わずとも本体を書き換えられる）
+    使わずとも本体を書き換えられる 全体の線引きは docs/development.md の「守る範囲」）
     """
     source = Path(source)
     if limit is not None and identity is not None and identity[2] > limit:
@@ -601,6 +601,8 @@ def _tidy_kept(path: Path, keep: int) -> list[Path] | None:
     連番・元の後ろ）と印まで丸ごと照らす 似た名前の人のファイルは触らない
     名前を短くする前の形（元の名前の頭をそのまま使った物）も同じ書く先の物として数える
     （:func:`_kept_stamp`） 古い順は名前ではなく時刻で並べる
+    守る範囲 並べた物と開いた物の身元を照らすまで 前の版で開ける写しを片付けたときに残る物の
+    限りは docs/development.md の「守る範囲」
     """
     stranded_shape = re.compile(
         r"\.(?P<original>.+)\.[0-9a-f]+" + re.escape(_DELETING_SUFFIX), re.DOTALL

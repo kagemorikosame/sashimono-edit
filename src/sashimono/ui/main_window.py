@@ -3765,7 +3765,8 @@ class MainWindow(QMainWindow):
         # 違えば FolderSwappedError（OSError）で、呼ぶ側が書けなかった時と同じく戻す
         verify_pinned(path.parent)
         # 世代の控えを足して古い世代を片付けるのは、最後の照らしを通った後 先にすると、断る
-        # 保存のために正しい古い世代を消す（PR #638 の CodeRabbit の指摘）
+        # 保存のために正しい古い世代を消す（PR #638 の CodeRabbit の指摘） この後に押さえを
+        # 放すまでの間にフォルダを移される場合は守る範囲の外（docs/development.md の「守る範囲」）
         if kept is not None:
             note += self._back_up_kept(path, kept)
         self._mark_saved()
@@ -6555,7 +6556,11 @@ class MainWindow(QMainWindow):
         self.execute(FreezeFrame(clip_id, self._timeline.playhead))
 
     def make_still_folder(self) -> Path:
-        """静止画を素材にする（#525）ときに書くフォルダ 作品のフォルダの下の stills だけを作る"""
+        """静止画を素材にする（#525）ときに書くフォルダ 作品のフォルダの下の stills だけを作る
+
+        まだ無い子フォルダは許すときに身元を覚えられない 許した後に親を替えられる場合は守る
+        範囲の外（docs/development.md の「守る範囲」）
+        """
         if self._path is None:
             raise ToolError(tr_later("作品をまだ保存していないので、静止画を書く場所がありません"))
         folder = self._path.parent / STILLS_FOLDER
@@ -6583,7 +6588,11 @@ class MainWindow(QMainWindow):
         return max(1, round(self._preferences.still_seconds * rate.num / rate.den))
 
     def make_narration_folder(self) -> Path:
-        """AI のナレーション（#335）を書くフォルダ 作品のフォルダの下の narration だけを作る"""
+        """AI のナレーション（#335）を書くフォルダ 作品のフォルダの下の narration だけを作る
+
+        まだ無い子フォルダは許すときに身元を覚えられない 許した後に親を替えられる場合は守る
+        範囲の外（docs/development.md の「守る範囲」）
+        """
         if self._path is None:
             raise ToolError(
                 tr_later("作品をまだ保存していないので、ナレーションを書く場所がありません")

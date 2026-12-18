@@ -291,6 +291,9 @@ class TestSave:
     ) -> None:
         # 壊れると、最後の照らしで断る保存のために世代の控えを足し、正しい古い世代を片付ける
         # （PR #638 の CodeRabbit の指摘）
+        # 上書きの道を通す（初めての保存では置き換える前の作品が無く、控えを取る所まで来ない）
+        window._preferences = replace(window._preferences, backup=True, backup_generations=3)
+        save_project(window._document.project, folder / "作品.sme")
         swapped: list[bool] = []
         backed_up: list[Path] = []
         real_save = save_project
@@ -314,6 +317,13 @@ class TestSave:
         assert swapped
         assert isinstance(box.get("error"), ToolError)
         assert backed_up == []
+        # 照らしを通る保存では控えを取る（上の空が、控えを取る所まで来なかったせいではない）
+        swapped.clear()
+        monkeypatch.setattr(native, "safe_io_folder_is", real_is)
+        monkeypatch.setattr(main_window, "save_project", real_save)
+        _asked, box = _drive(window, _operation("save_project"), {})
+        assert box.get("error") is None
+        assert len(backed_up) == 1
 
     @HELD_WRITES
     def test_no_copy_is_taken_when_generations_are_off(
@@ -321,6 +331,8 @@ class TestSave:
     ) -> None:
         # 壊れると、世代の控えを取らない設定でも、置き換えた作品を毎回丸ごと使い捨ての所へ写す
         # （PR #638 の CodeRabbit の指摘）
+        # 上書きの道を通す（初めての保存では置き換える前の作品が無く、写す所まで来ない）
+        save_project(window._document.project, folder / "作品.sme")
         window._preferences = replace(window._preferences, backup=False)
         copied: list[Path] = []
 
@@ -332,6 +344,11 @@ class TestSave:
         _asked, box = _drive(window, _operation("save_project"), {})
         assert box.get("error") is None
         assert copied == []
+        # 控えを取る設定なら写す（上の空が、写す所まで来なかったせいではない）
+        window._preferences = replace(window._preferences, backup=True, backup_generations=3)
+        _asked, box = _drive(window, _operation("save_project"), {})
+        assert box.get("error") is None
+        assert len(copied) == 1
 
     def test_outside_is_refused_without_asking(
         self, window: MainWindow, folder: Path, tmp_path: Path
