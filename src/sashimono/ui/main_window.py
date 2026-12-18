@@ -567,9 +567,9 @@ def _exists_in(path: Path) -> bool:
 def _copy_note(path: Path, copy: Path | None) -> str:
     """AI の保存の後、前の版で開ける写しを ``.bak`` 以外の名前に置いたときに知らせる言葉
 
-    知らせるのは、保存の後に実際に残っている写しだけ 世代の数が少ないと、残した前の
-    ファイルと同じ形の名前の写しは、本体を置くときの片付けで消えることがある 消えたときは
-    置き換えた前の作品（同じ中身）を残した知らせが代わりになる（PR #638 の CodeRabbit の指摘）
+    知らせるのは、保存の後に実際に残っている写しだけ 写しは世代の片付けにかけない名前
+    （``.pre-upgrade-``）に置くが、人やほかのアプリが消すことはある 無い物の名前を知らせると、
+    人は無い写しを探す（PR #638 の CodeRabbit の指摘）
     """
     bak = path.with_name(path.name + PRE_UPGRADE_SUFFIX)
     if copy is None or copy == bak or not _exists_in(copy):
@@ -3724,7 +3724,7 @@ class MainWindow(QMainWindow):
             except OSError as exc:
                 # 保存は断られても、前の版で開ける写しは置いた 黙ると、人は写しがどこにあるかを
                 # 知らない（PR #638 の CodeRabbit の指摘） 知らせるのは今ある物だけ 写しが
-                # 片付けで消えていれば、残した前の作品（同じ中身）の場所を知らせる
+                # 無くなっていれば、残した前の作品（同じ中身）の場所を知らせる
                 if copy is not None and _exists_in(copy):
                     _add_to_message(
                         exc, tr("（前の版で開ける写しは {name} にある）", name=copy.name)

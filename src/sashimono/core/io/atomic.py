@@ -484,6 +484,12 @@ def _replace_expected(temporary: Path, path: Path, expect: Expected) -> None:
 #: 元と同じ後ろ（.mp4 .sme など）にして、人が見つけてそのまま開けるようにする
 _BEFORE = "{stem}.before-{stamp}{suffix}"
 _BEFORE_STAMP = re.compile(r"\d{8}-\d{6}-\d{6}-\d{3}")
+#: 前の版で開ける写しを ``.bak`` 以外に置く名前の形 ``<元の名前の頭>.pre-upgrade-<時刻><元の後ろ>``
+#: 残した前のファイル（``.before-``）と分けるのは、世代の片付け（:func:`_tidy_kept`）にかけない
+#: ため 同じ形にすると、今の形式での上書きを続けるうちに世代として片付き、次の保存は本体が
+#: もう今の形式なので写しを作り直さず、前の版で開ける最後の写しを失う（PR #638 の CodeRabbit の
+#: 指摘） 頭は残した前のファイルと同じ決まりで切る（:func:`_kept_parts` 名前は短いので収まる）
+_PRE_UPGRADE = "{stem}.pre-upgrade-{stamp}{suffix}"
 
 
 def _keep_beside(aside: Path, path: Path) -> Path:
@@ -517,17 +523,17 @@ def _keep_beside(aside: Path, path: Path) -> Path:
 
 
 def copy_beside(source: Path, path: Path) -> Path:
-    """``source`` の写しを、``path`` の隣に残した前のファイルと同じ名前の形で新しく置く
+    """``source`` の写しを、``path`` の隣に前の版で開ける写しの名前の形で新しく置く
 
-    名前は :func:`_keep_beside` と同じ（``<名前の頭>.before-<時刻>-<連番><元の後ろ>``）
-    置き換えない付け方で、空いている名前にだけ置く 世代の数への片付けと、片付けられない物の
-    知らせは、残した前のファイルと同じ仕組み（:func:`_tidy_kept`）に乗る 置いた場所を返す
-    時刻と権限は ``source`` に合わせる
+    名前は ``<名前の頭>.pre-upgrade-<時刻>-<連番><元の後ろ>``（:data:`_PRE_UPGRADE`） 連番の
+    決まりは :func:`_keep_beside` と同じ 置き換えない付け方で、空いている名前にだけ置く
+    世代の片付けにはかけない（人が消すまで残る） 置いた場所を返す 時刻と権限は ``source`` に
+    合わせる
     """
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     stem, suffix = _kept_parts(path)
-    for number in range(_next_number(path, stamp), 1000):
-        name = _BEFORE.format(stem=stem, stamp=f"{stamp}-{number:03d}", suffix=suffix)
+    for number in range(_next_number(path, stamp, kind="pre-upgrade"), 1000):
+        name = _PRE_UPGRADE.format(stem=stem, stamp=f"{stamp}-{number:03d}", suffix=suffix)
         target = path.with_name(name)
         try:
             copy_atomic(source, target, keep_stat=True, expect=Expected(None))
@@ -540,13 +546,18 @@ def copy_beside(source: Path, path: Path) -> Path:
 def find_same_copy(path: Path, names: list[str], digest: bytes, size: int) -> Path | None:
     """``path`` の隣で、中身が ``digest``（sha256）と同じ写しを探す 無ければ ``None``
 
-    見るのは ``names`` と、残した前のファイルの名前の形の物 押さえた手から開いて比べる
-    同じ写しを何度も置くと、保存が断られるたびに作品の大きさの写しが増える
+    見るのは ``names`` と、前の版で開ける写しの名前の形（:func:`copy_beside`）の物 押さえた
+    手から開いて比べる 同じ写しを何度も置くと、保存が断られるたびに作品の大きさの写しが増える
     """
+    stem, suffix = _kept_parts(path)
+    shape = re.compile(
+        re.escape(f"{stem}.pre-upgrade-") + _BEFORE_STAMP.pattern + re.escape(suffix), re.DOTALL
+    )
     try:
         with folder_of(path.parent) as folder:
             listed = folder.names()
-            for name in [*names, *_by_stamp(path, listed)]:
+            copies = sorted(name for name in listed if shape.fullmatch(name))
+            for name in [*names, *copies]:
                 if name not in listed:
                     continue
                 try:
@@ -568,10 +579,12 @@ def find_same_copy(path: Path, names: list[str], digest: bytes, size: int) -> Pa
     return None
 
 
-def _next_number(path: Path, stamp: str) -> int:
-    """同じ時刻で残した物の、一番大きい連番の次 無ければ 0"""
+def _next_number(path: Path, stamp: str, *, kind: str = "before") -> int:
+    """同じ時刻で残した物（``kind`` は名前の形 ``before`` か ``pre-upgrade``）の、一番大きい
+    連番の次 無ければ 0
+    """
     stem, suffix = _kept_parts(path)
-    head = f"{stem}.before-{stamp}-"
+    head = f"{stem}.{kind}-{stamp}-"
     numbers = [-1]
     try:
         with folder_of(path.parent) as folder:

@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from sashimono.core.io import pre_upgrade, serialize
+from sashimono.core.io import atomic, pre_upgrade, serialize
 from sashimono.core.io.atomic import copy_out_of_folder, expect_now
 from sashimono.core.io.folder_pin import pin_folder
 from sashimono.core.io.pre_upgrade import keep_pre_upgrade_of_approved
@@ -133,9 +133,21 @@ class TestTheCopyTakenBeforeAnAiSave:
         with pin_folder(tmp_path.resolve()):
             placed = keep_pre_upgrade_of_approved(path, expect_now(path))
         assert copy.read_text(encoding="utf-8") == "前の控え"
-        beside = list(tmp_path.glob("作品.before-*.sme"))
+        beside = list(tmp_path.glob("作品.pre-upgrade-*.sme"))
         assert [item.read_text(encoding="utf-8") for item in beside] == [text]
         assert placed == beside[0]
+
+    def test_the_copy_beside_is_not_a_generation(self, tmp_path: Path) -> None:
+        # 壊れると、別の名前に置いた前の版で開ける写しを、残した前のファイルの世代として片付ける
+        path, copy, _text = self._old(tmp_path)
+        copy.write_text("前の控え", encoding="utf-8")
+        with pin_folder(tmp_path.resolve()):
+            placed = keep_pre_upgrade_of_approved(path, expect_now(path))
+        assert placed is not None
+        assert ".pre-upgrade-" in placed.name
+        assert atomic._kept_stamp(path, placed.name) is None
+        assert atomic._tidy_kept(path, 0) == []
+        assert placed.exists()
 
     def test_a_copy_with_the_same_content_is_not_made_again(self, tmp_path: Path) -> None:
         # 壊れると、本体の保存が断られるたびに作品の大きさの写しが増え続ける
@@ -146,7 +158,7 @@ class TestTheCopyTakenBeforeAnAiSave:
             second = keep_pre_upgrade_of_approved(path, expect_now(path))
         assert first is not None
         assert second == first
-        assert len(list(tmp_path.glob("作品.before-*.sme"))) == 1
+        assert len(list(tmp_path.glob("作品.pre-upgrade-*.sme"))) == 1
         # .bak に同じ中身があれば、それを写しとして使う
         copy.write_text(text, encoding="utf-8")
         with pin_folder(tmp_path.resolve()):

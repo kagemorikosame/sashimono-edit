@@ -737,9 +737,27 @@ class TestTheTargetChangingAfterApproval:
         _asked, box = _drive(window, _operation("save_project"), {})
         assert box.get("error") is None
         assert pre_upgrade_copy.read_text(encoding="utf-8") == "前の控え"
-        beside = [item.read_text(encoding="utf-8") for item in folder.glob("作品.before-*.sme")]
+        copies = folder.glob("作品.pre-upgrade-*.sme")
+        beside = [item.read_text(encoding="utf-8") for item in copies]
         assert old_format in beside
         assert not list(folder.glob("*.previous"))
+
+    @HELD_WRITES
+    def test_the_copy_beside_survives_later_saves(self, window: MainWindow, folder: Path) -> None:
+        # 壊れると、.bak が埋まっていて別の名前に置いた前の版で開ける写しが、今の形式での上書きを
+        # 続けるうちに世代として片付き、前の版で開ける最後の写しを失う（次の保存は本体がもう今の
+        # 形式なので写しを作り直さない PR #638 の CodeRabbit の指摘）
+        window._preferences = replace(window._preferences, backup_generations=1)
+        project_file = folder / "作品.sme"
+        old_format = json.dumps({"format": "sashimono-project", "version": FORMAT_VERSION - 1})
+        project_file.write_text(old_format, encoding="utf-8")
+        (folder / f"作品.sme{PRE_UPGRADE_SUFFIX}").write_text("前の控え", encoding="utf-8")
+        for _round in range(3):
+            _asked, box = _drive(window, _operation("save_project"), {})
+            assert box.get("error") is None
+        copies = folder.glob("作品.pre-upgrade-*.sme")
+        beside = [item.read_text(encoding="utf-8") for item in copies]
+        assert beside == [old_format]
 
     @HELD_WRITES
     def test_a_refused_body_leaves_the_new_copy_for_older_versions(
