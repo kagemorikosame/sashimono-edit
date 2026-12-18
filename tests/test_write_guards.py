@@ -828,6 +828,37 @@ class TestPinnedFolder:
         assert atomic._kept_parts(tmp_path / ("長" * 79 + "短.sme"))[0] != stem
         assert atomic._kept_parts(tmp_path / "作品.sme") == ("作品", ".sme")
 
+    @pytest.mark.parametrize(
+        "name", ["a." + "x" * 180, "a." + "x" * 40, "長" * 80 + ".sme", "作品.sme"]
+    )
+    def test_a_name_equal_to_another_works_kept_head_is_kept_apart(
+        self, tmp_path: Path, name: str
+    ) -> None:
+        # 壊れると、ある作品の切った頭（や後ろを付けない頭）を名前に持つ別の作品が同じ頭になり、
+        # 片方の保存がもう片方の残した物を自分の世代として片付ける（PR #638 の CodeRabbit の指摘）
+        path = tmp_path / name
+        stem, suffix = atomic._kept_parts(path)
+        other = tmp_path / f"{stem}{suffix}"
+        if other != path:
+            assert atomic._kept_parts(other) != (stem, suffix)
+        kept = tmp_path / f"{stem}.before-20261015-101500-123456-000{suffix}"
+        kept.write_bytes(b"before")
+        newer = atomic._kept_parts(other)
+        (tmp_path / f"{newer[0]}.before-20261016-101500-123456-000{newer[1]}").write_bytes(b"x")
+        if other != path:
+            assert atomic._kept_stamp(other, kept.name) is None
+            assert atomic._tidy_kept(other, 1) == []
+            assert kept.exists()
+
+    def test_an_old_shape_that_could_be_another_works_is_not_counted(self, tmp_path: Path) -> None:
+        # 壊れると、印の形で終わる名前の作品で、前の形と見た別の作品の残した物を片付ける
+        path = tmp_path / "題~0123abcd.sme"
+        stem, suffix = atomic._kept_parts(path)
+        assert stem != path.stem
+        old = f"{path.stem}.before-20261015-101500-123456-000{suffix}"
+        assert atomic._kept_stamp(path, old) is None
+        assert atomic._kept_stamp(path, f"{stem}.before-20261015-101500-123456-000{suffix}")
+
     def test_kept_files_named_before_shortening_are_counted_and_tidied(
         self, tmp_path: Path
     ) -> None:

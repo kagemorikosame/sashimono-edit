@@ -820,12 +820,19 @@ def _kept_parts(path: Path) -> tuple[str, str]:
     切る前の名前全体から作る短い印を足す（:func:`_scratch_head` と同じ） 後ろ（拡張子）が
     長すぎて後ろだけで上限を食うときは、名前全体を頭にして後ろを付けない 後ろを残したまま頭を
     削ると、削り切っても収まらず止まらない
+
+    印を足すのは、切ったとき・後ろを付けないとき・元の頭が印の付いた形（``~`` と 16 進 8 桁で
+    終わる）のとき 最後の 2 つで足さないと、別の作品の名前がこの作品の切った頭や後ろの無い頭と
+    同じになりうる（``a.`` + x を 180 個と、その切った頭を名前に持つ別の作品） 同じ頭になると、
+    片方の保存がもう片方の残した物を自分の世代として片付ける（PR #638 の CodeRabbit の指摘）
+    印の付かない頭は印の形で終わらないので、印を付けた頭と重ならない
     """
     stem, suffix = path.stem, path.suffix
-    if len(suffix.encode("utf-8")) > _KEPT_SUFFIX_MAX:
+    dropped = len(suffix.encode("utf-8")) > _KEPT_SUFFIX_MAX
+    if dropped:
         stem, suffix = path.name, ""
     room = _NAME_MAX - _KEPT_TAIL - len(suffix.encode("utf-8"))
-    if len(stem.encode("utf-8")) <= room:
+    if len(stem.encode("utf-8")) <= room and not dropped and not _MARKED.search(stem):
         return stem, suffix
     digest = "~" + hashlib.sha256(path.name.encode("utf-8")).hexdigest()[:8]
     head = stem
@@ -836,14 +843,23 @@ def _kept_parts(path: Path) -> tuple[str, str]:
     return head + digest, suffix
 
 
+#: 印の付いた頭の終わり（:func:`_kept_parts`）
+_MARKED = re.compile(r"~[0-9a-f]{8}\Z")
+
+
 def _kept_stamp(path: Path, name: str) -> str | None:
     """``name`` が ``path`` の残した前のファイルの名前なら、その時刻と連番 違えば ``None``
 
     今の形（:func:`_kept_parts`）に加え、名前を短くする前の形（元の名前の頭と後ろをそのまま
     使った物）も見分ける 見分けないと、前の版で残した長い名前の物が世代の数に入らず、片付けも
-    知らせもされずに溜まる（PR #638 の CodeRabbit の指摘）
+    知らせもされずに溜まる（PR #638 の CodeRabbit の指摘） ただし元の頭が印の形で終わるときは
+    前の形を見ない その形は別の作品の今の形と同じになりうり、どの作品の物か決められない
+    決められない物を世代に数えると、別の作品の残した物を片付ける
     """
-    for stem, suffix in {_kept_parts(path), (path.stem, path.suffix)}:
+    shapes = {_kept_parts(path)}
+    if not _MARKED.search(path.stem):
+        shapes.add((path.stem, path.suffix))
+    for stem, suffix in shapes:
         head = f"{stem}.before-"
         if not (name.startswith(head) and name.endswith(suffix)):
             continue
