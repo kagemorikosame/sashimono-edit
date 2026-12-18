@@ -33,8 +33,10 @@ from sashimono.core import userdirs
 from sashimono.core.io.atomic import (
     STALE_WRITING_SECONDS,
     WRITING_SUFFIX,
+    CopiedOut,
     find_aside,
     held_for_update,
+    placed_mode,
     restore_aside,
     write_atomic,
 )
@@ -620,6 +622,23 @@ def backup_folder(target: Path, root: Path | None = None) -> Path:
     return base / f"{stem}-{digest}"
 
 
+def _copy_into(origin: Path, temporary: Path) -> os.stat_result:
+    """``origin`` を、新しく作る ``temporary`` へ写す 持ち主だけが読み書きできる権限で作る
+
+    書き終えてから呼ぶ側が権限を付ける 写す所（copyfile）に作らせると、置き場のグループや
+    umask しだいの権限で作られ、書いている間に開いた人が前の中身を読める 作った記述子のまま
+    書き切る 閉じて開き直すと、umask が持ち主の書き込みを落とす環境（0222 など）で開き直せず、
+    控えが取れない（どちらも PR #640 の CodeRabbit の指摘）
+    写した元を開いた手で見た身元を返す（権限と持ち主・グループを、名前を引き直さずに知るため）
+    """
+    number = os.open(
+        temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600
+    )
+    with os.fdopen(number, "wb") as writer, origin.open("rb") as reader:
+        shutil.copyfileobj(reader, writer)
+        return os.fstat(reader.fileno())
+
+
 def backup_before_save(
     target: Path,
     root: Path | None = None,
@@ -628,11 +647,15 @@ def backup_before_save(
     most: int | None = None,
     failed: list[Path] | None = None,
     source: Path | None = None,
+    copied: CopiedOut | None = None,
 ) -> Path | None:
     """上書きする前の中身を控える ``target`` がまだ無ければ何もしない
 
     ``source`` を渡すと、中身はそこから取る（控えの棚は ``target`` で決める） AI の保存は
     置き換えた後に、人が許した前のファイル（残した物）から控える（#327）
+    ``source`` が使い捨ての写し（:func:`~sashimono.core.io.atomic.copy_out_of_folder`）なら、
+    写したときの覚えを ``copied`` に渡す 権限は写しの物（持ち主の読み書きを足した物）ではなく、
+    元の作品の物（:func:`~sashimono.core.io.atomic.placed_mode`）を付ける（#639）
 
     古いものから消して ``keep`` 本に保つ 名前に時刻を入れてあるので、並べれば
     そのまま古い順になる 消すのは新しい控えを書き終えてから
@@ -662,9 +685,26 @@ def backup_before_save(
     stamp = f"{_next_stamp():%Y%m%d-%H%M%S-%f}"
     temporary = folder / f".{stamp}-{uuid.uuid4().hex[:8]}{_COPYING}"
     try:
-        expected = origin.stat().st_size
-        shutil.copyfile(origin, temporary)
-        shutil.copystat(origin, temporary)
+        found = origin.stat()
+        expected = found.st_size
+        read = _copy_into(origin, temporary)
+        # 権限は placed_mode の決まりを通す（持ち主かグループが元と違えば持ち主の分だけ） 画面の
+        # 保存（``copied`` が無い）も、写した元を開いた手で見た身元から同じ決まりで付ける 数字の
+        # 権限を写すだけだと、元と違うグループの置き場で、元を読めなかった人が控えなら読める
+        # （PR #640 の CodeRabbit の指摘） 既定の置き場へ控え直すときも同じ元から決める
+        like = copied
+        if like is None and read is not None:
+            like = CopiedOut(b"", read.st_mode, read.st_uid, read.st_gid)
+        if os.name == "nt" or like is None:
+            # Windows の権限は読むだけの印しか無い 使い捨ての写しから取るとき（``copied``）は
+            # 付けると控えを片付けられなくなるので時刻だけ 作品から直に取るときは今までどおり写す
+            if copied is None:
+                shutil.copystat(origin, temporary)
+            else:
+                os.utime(temporary, ns=(found.st_atime_ns, found.st_mtime_ns))
+        else:
+            os.utime(temporary, ns=(found.st_atime_ns, found.st_mtime_ns))
+            temporary.chmod(placed_mode(like, temporary.stat()))
         if temporary.stat().st_size != expected:
             raise OSError(f"控えの大きさが元と合わない: {temporary}")
         number = 0

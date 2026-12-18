@@ -66,7 +66,7 @@ def keep_pre_upgrade_of_approved(path: Path, approved: Expected) -> Path | None:
         snapshot = Path(scratch) / path.name
         try:
             # 写す前は許したときの大きさで、写す間も作品の上限で止める
-            digest = copy_out_of_folder(
+            copied = copy_out_of_folder(
                 path, snapshot, identity=approved.identity, limit=PROJECT_SIZE_LIMIT
             )
             older = checked_older_format(snapshot)
@@ -84,15 +84,18 @@ def keep_pre_upgrade_of_approved(path: Path, approved: Expected) -> Path | None:
         if not older:
             return None
         copy = path.with_name(path.name + PRE_UPGRADE_SUFFIX)
-        same = find_same_copy(path, [copy.name], digest, approved.identity[2])
+        same = find_same_copy(path, [copy.name], copied.digest, approved.identity[2])
         if same is not None:
             return same
+        # 権限は使い捨ての写し（持ち主の読み書きを足した物）ではなく、元の作品の物を改めて付ける
+        # 付けないと、作品の隣に残る写しの権限が作品と食い違い、作品では断っていた書き換えを
+        # 写しでは許す（#639）
         try:
             try:
-                copy_atomic(snapshot, copy, keep_stat=True, expect=Expected(None))
+                copy_atomic(snapshot, copy, keep_stat=True, expect=Expected(None), origin=copied)
             except TargetChangedError:
                 # 前の写しがある 上書きせず、新しい名前で置く
-                return copy_beside(snapshot, path)
+                return copy_beside(snapshot, path, origin=copied)
         except OSError as exc:
             raise OSError(
                 exc.errno,

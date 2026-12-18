@@ -9,10 +9,13 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
+import sys
 import threading
 from collections.abc import Iterator
 from datetime import datetime, timedelta, tzinfo
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -40,6 +43,7 @@ from sashimono.core.io import (
     tidy_orphans,
     trim_state,
 )
+from sashimono.core.io.atomic import copy_out_of_folder
 from sashimono.core.io.folder_pin import Folder
 from sashimono.core.io.locks import try_hold
 from sashimono.core.io.recovery import TrimItem
@@ -220,6 +224,87 @@ class TestBackup:
         assert copied is not None and copied != taken
         assert taken.read_text("utf-8") == "別の窓"
         assert copied.read_text("utf-8") == "こちら"
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX の権限の話")
+    def test_a_copy_from_a_scratch_copy_keeps_the_original_mode(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、AI の保存の世代の控えが、元の作品の権限（0440）ではなく、使い捨ての写しに
+        # 足した権限（0640）で残る 書いている間も、置き場のグループや umask しだいで読める
+        # （PR #640 の CodeRabbit の指摘）
+        target = tmp_path / "本編.sme"
+        target.write_text("前の中身", "utf-8")
+        target.chmod(0o440)
+        scratch = tmp_path / "写し.sme"
+        copied = copy_out_of_folder(target, scratch)
+        assert stat.S_IMODE(scratch.stat().st_mode) == 0o640
+        seen: list[int] = []
+        real_copy = shutil.copyfileobj
+
+        def watch(reader: Any, writer: Any, *args: Any) -> None:
+            seen.append(stat.S_IMODE(os.fstat(writer.fileno()).st_mode))
+            real_copy(reader, writer, *args)
+
+        monkeypatch.setattr(shutil, "copyfileobj", watch)
+        kept = backup_before_save(target, tmp_path / "state", source=scratch, copied=copied)
+        assert kept is not None
+        assert seen == [0o600]
+        assert stat.S_IMODE(kept.stat().st_mode) == 0o440
+        assert kept.stat().st_mtime_ns == target.stat().st_mtime_ns
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX の umask の話")
+    def test_a_copy_is_made_where_the_umask_drops_the_owner_write(self, tmp_path: Path) -> None:
+        # 壊れると、控えを作ってから閉じて開き直すので、umask が持ち主の書き込みを落とす環境
+        # （0222）で開き直せず、世代の控えが取れない（PR #640 の CodeRabbit の指摘）
+        target = tmp_path / "本編.sme"
+        target.write_text("前の中身", "utf-8")
+        # 控えのフォルダは先に作っておく（その umask で作るとフォルダ自体に書けない 見たいのは
+        # 控えのファイルの作り方）
+        backup_folder(target, tmp_path / "state").mkdir(parents=True)
+        previous = os.umask(0o222)
+        try:
+            kept = backup_before_save(target, tmp_path / "state")
+        finally:
+            os.umask(previous)
+        assert kept is not None
+        kept.chmod(0o600)
+        assert kept.read_text("utf-8") == "前の中身"
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX の権限の話")
+    def test_a_copy_for_another_group_gets_only_the_owner_bits(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、画面の保存の世代の控えに作品の数字の権限をそのまま写し、作品と違うグループの
+        # 置き場で、作品を読めなかった人が控えなら読める（PR #640 の CodeRabbit の指摘） 同じ
+        # 利用者ではグループの違う作品を作れないので、作品のグループだけを違うと見せて確かめる
+        target = tmp_path / "本編.sme"
+        target.write_text("前の中身", "utf-8")
+        target.chmod(0o644)
+        inode = target.stat().st_ino
+        real_fstat = os.fstat
+
+        class _OtherGroup:
+            def __init__(self, status: os.stat_result) -> None:
+                self._status = status
+
+            def __getattr__(self, name: str) -> Any:
+                if name == "st_gid":
+                    return self._status.st_gid + 1
+                return getattr(self._status, name)
+
+        def other_group(descriptor: int) -> Any:
+            status = real_fstat(descriptor)
+            return _OtherGroup(status) if status.st_ino == inode else status
+
+        monkeypatch.setattr(os, "fstat", other_group)
+        kept = backup_before_save(target, tmp_path / "state")
+        monkeypatch.undo()
+        assert kept is not None
+        assert stat.S_IMODE(kept.stat().st_mode) == 0o600
+        assert kept.read_text("utf-8") == "前の中身"
+        # 同じグループなら作品の権限のまま
+        again = backup_before_save(target, tmp_path / "state")
+        assert again is not None and stat.S_IMODE(again.stat().st_mode) == 0o644
 
     def test_same_name_in_another_folder_is_kept_apart(self, tmp_path: Path) -> None:
         # 「本編.sme」はどこにでもある 名前だけで分けると別の作品の控えが混ざる
@@ -811,11 +896,11 @@ class TestAFailureMidwayDoesNotHideWhatWent:
 def _break_copy(monkeypatch: pytest.MonkeyPatch) -> None:
     """控えを写す途中で書けなくなったことにする 途中まで書いてから上げる"""
 
-    def partial(source: Path, destination: Path, **_kwargs: object) -> Path:
+    def partial(source: Path, destination: Path) -> None:
         Path(destination).write_bytes(b"half")
         raise OSError("書いている途中でドライブを抜いた")
 
-    monkeypatch.setattr(shutil, "copyfile", partial)
+    monkeypatch.setattr(recovery, "_copy_into", partial)
 
 
 class TestABrokenCopyLeavesNothingHalfWritten:
@@ -958,11 +1043,10 @@ class TestCopiesAreWrittenAside:
         target = tmp_path / "本編.sme"
         target.write_bytes(b"x" * 1000)
 
-        def short(source: Path, destination: Path, **_kwargs: object) -> Path:
+        def short(source: Path, destination: Path) -> None:
             Path(destination).write_bytes(b"x" * 10)
-            return Path(destination)
 
-        monkeypatch.setattr(shutil, "copyfile", short)
+        monkeypatch.setattr(recovery, "_copy_into", short)
         state = tmp_path / "state"
         with pytest.raises(OSError):
             backup_before_save(target, state)

@@ -174,6 +174,7 @@ from sashimono.core.io import (
     trim_state,
 )
 from sashimono.core.io.atomic import (
+    CopiedOut,
     Expected,
     copy_out_of_folder,
     expect_now,
@@ -3759,6 +3760,14 @@ class MainWindow(QMainWindow):
                     count=len(approved.waiting),
                     oldest=approved.waiting[0],
                 )
+            # 残した物をアプリの物として覚えられなかった（覚えの置き場が読めない・書けない）
+            # 覚えの無い物は片付けで消さないので、黙ると溜まり続ける 保存は済んでいるので止めない
+            if approved.unremembered:
+                note += tr(
+                    "（前の作品 {name} を、このアプリが残した物として覚えられなかったので片付け"
+                    "ません 要らなければ消してください）",
+                    name=approved.unremembered[0].name,
+                )
         # AI の保存は書く先のフォルダを押さえている 保存済みの印を付けて退避を消す前に、
         # 差し替えられていないかを照らす Linux と macOS では差し替えを止められず、書いたのは
         # 移されたフォルダの中になる 照らす前に印を付けると、断った保存が保存済みに見える
@@ -3796,26 +3805,47 @@ class MainWindow(QMainWindow):
             ) as scratch:
                 snapshot = Path(scratch) / kept.name
                 # 退けた物は許した後も別の書き手が伸ばせる 作品の上限で止める
-                copy_out_of_folder(kept, snapshot, limit=PROJECT_SIZE_LIMIT)
+                copied = copy_out_of_folder(kept, snapshot, limit=PROJECT_SIZE_LIMIT)
                 # 前の版で開ける写しは置く前に取った（_keep_pre_upgrade_of_approved）
-                return self._back_up_before(path, snapshot, pre_upgrade=False)
+                # 控えの権限は使い捨ての写しの物ではなく、元の作品の物にする（PR #640 の
+                # CodeRabbit の指摘） 写しには持ち主の読み書きを足してあり、そのまま写すと
+                # 作品より広い権限の控えができる
+                return self._back_up_before(path, snapshot, pre_upgrade=False, copied=copied)
         except OSError as exc:
             return tr("（バックアップは作れなかった: {error}）", error=exc)
 
-    def _back_up_before(self, path: Path, source: Path, *, pre_upgrade: bool = True) -> str:
-        """上書きする前の中身（``source``）から、形式を上げる前の写しと世代の控えを取る"""
-        try:
-            # 古い形式のファイルを今の形式で上書きする前に、横へ写しを残す 自動更新の後で
-            # 前の版へ戻した人が、上げる前の作品を開けるように（前の版は新しい形式を読めない）
-            if pre_upgrade:
+    def _back_up_before(
+        self,
+        path: Path,
+        source: Path,
+        *,
+        pre_upgrade: bool = True,
+        copied: CopiedOut | None = None,
+    ) -> str:
+        """上書きする前の中身（``source``）から、形式を上げる前の写しと世代の控えを取る
+
+        前の版で開ける写し（.bak）を置けなくても、世代の控えは必ず取る 同じ例外の受け口で
+        まとめて戻ると、.bak を置けない（名前の長さの上限など）ときに世代の控えも取らずに本体を
+        上書きし、保存の直前の版がどちらの控えにも残らない（PR #640 の CodeRabbit の指摘）
+        """
+        note = ""
+        # 古い形式のファイルを今の形式で上書きする前に、横へ写しを残す 自動更新の後で
+        # 前の版へ戻した人が、上げる前の作品を開けるように（前の版は新しい形式を読めない）
+        if pre_upgrade:
+            try:
                 keep_pre_upgrade_copy(path, source)
-            return self._back_up(path, source)
+            except OSError as exc:
+                note = tr("（前の版で開ける写しは作れなかった: {error}）", error=exc)
+        try:
+            return note + self._back_up(path, source, copied=copied)
         except OSError as exc:
             # 控えが取れなくても保存は止めない 止めると、控えのために
             # いまの作業のほうを失う
-            return tr("（バックアップは作れなかった: {error}）", error=exc)
+            return note + tr("（バックアップは作れなかった: {error}）", error=exc)
 
-    def _back_up(self, target: Path, source: Path | None = None) -> str:
+    def _back_up(
+        self, target: Path, source: Path | None = None, *, copied: CopiedOut | None = None
+    ) -> str:
         """上書きする前の中身を、設定の置き場と世代数で控える 知らせる言葉を返す（無ければ空）
 
         設定の置き場へ書けなければ既定の置き場へ控え、そのことを保存の知らせに添える
@@ -3834,11 +3864,15 @@ class MainWindow(QMainWindow):
         # 入れ替えで消せなかった古い控え 黙らない決まりで、保存の知らせに添える
         stuck: list[Path] = []
         try:
-            backup_before_save(target, root, keep=keep, most=1, failed=stuck, source=source)
+            backup_before_save(
+                target, root, keep=keep, most=1, failed=stuck, source=source, copied=copied
+            )
         except OSError as exc:
             if root == default:
                 raise
-            backup_before_save(target, default, keep=keep, most=1, failed=stuck, source=source)
+            backup_before_save(
+                target, default, keep=keep, most=1, failed=stuck, source=source, copied=copied
+            )
             note = tr(
                 "（{place} に書けないので、バックアップは既定の置き場 {default} へ: {error}）",
                 place=root,

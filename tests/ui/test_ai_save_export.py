@@ -14,6 +14,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import stat
 import sys
 import threading
 import time
@@ -35,9 +36,10 @@ from sashimono.ai.host import EXPORT_RUNNING, ToolError
 from sashimono.ai.operations import Operation, find_operation
 from sashimono.ai.safety import pin_holds_the_folder
 from sashimono.core.commands import AddClip, AddTrack, SetTrackState
+from sashimono.core.io import atomic as atomic_module
 from sashimono.core.io import pre_upgrade as pre_upgrade_module
 from sashimono.core.io import subtitles as subtitles_module
-from sashimono.core.io.atomic import copy_atomic
+from sashimono.core.io.atomic import CopiedOut, copy_atomic
 from sashimono.core.io.serialize import (
     FORMAT_VERSION,
     PRE_UPGRADE_SUFFIX,
@@ -336,9 +338,9 @@ class TestSave:
         window._preferences = replace(window._preferences, backup=False)
         copied: list[Path] = []
 
-        def watched(source: Path, destination: Path, **options: Any) -> bytes:
+        def watched(source: Path, destination: Path, **options: Any) -> CopiedOut:
             copied.append(source)
-            return b""
+            return CopiedOut(b"", 0)
 
         monkeypatch.setattr(main_window, "copy_out_of_folder", watched)
         _asked, box = _drive(window, _operation("save_project"), {})
@@ -682,6 +684,73 @@ class TestTheTargetChangingAfterApproval:
         assert box.get("error") is None
         assert seen == [(old_format, False)]
         assert pre_upgrade.read_text(encoding="utf-8") == old_format
+
+    @HELD_WRITES
+    def test_a_project_without_a_version_keeps_the_copy_for_older_versions(
+        self, window: MainWindow, folder: Path
+    ) -> None:
+        # 壊れると、版の番号の無い作品（開く所は版 0 として読む）を AI が上書きしたとき、
+        # 前の版で開ける写しを作らずに今の形式で置き、前の版へ戻した人が開けない（#639）
+        project_file = folder / "作品.sme"
+        old_format = json.dumps({"format": "sashimono-project"})
+        project_file.write_text(old_format, encoding="utf-8")
+        _asked, box = _drive(window, _operation("save_project"), {})
+        assert box.get("error") is None
+        pre_upgrade = folder / f"作品.sme{PRE_UPGRADE_SUFFIX}"
+        assert pre_upgrade.read_text(encoding="utf-8") == old_format
+        assert json.loads(project_file.read_text(encoding="utf-8"))["version"] == FORMAT_VERSION
+
+    def test_a_screen_save_keeps_the_generation_backup_without_the_bak(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、版の番号の無い作品で .bak を置けない（名前の長さの上限など）とき、同じ例外の
+        # 受け口で世代の控えも取らずに本体を上書きし、保存の直前の版がどちらの控えにも残らない
+        # （PR #640 の CodeRabbit の指摘）
+        project_file = folder / "作品.sme"
+        old_format = json.dumps({"format": "sashimono-project"})
+        project_file.write_text(old_format, encoding="utf-8")
+        window._preferences = replace(window._preferences, backup=True, backup_generations=3)
+
+        def cannot_place(*_args: Any) -> Path | None:
+            raise OSError(36, "名前が長すぎる")
+
+        monkeypatch.setattr(main_window, "keep_pre_upgrade_copy", cannot_place)
+        note = window._write_project_file(project_file)
+        assert "前の版で開ける写しは作れなかった" in note
+        backups = state_root_for(window._preferences) / "backups"
+        made = [path.read_text(encoding="utf-8") for path in backups.rglob("*") if path.is_file()]
+        assert made == [old_format]
+
+    @HELD_WRITES
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX の権限の話")
+    def test_the_generation_backup_keeps_the_projects_mode(
+        self, window: MainWindow, folder: Path
+    ) -> None:
+        # 壊れると、AI の保存の世代の控えが、作品の権限（0440）ではなく、使い捨ての写しに足した
+        # 権限（0640）で残る（PR #640 の CodeRabbit の指摘）
+        project_file = folder / "作品.sme"
+        save_project(window._document.project, project_file)
+        project_file.chmod(0o440)
+        window._preferences = replace(window._preferences, backup=True, backup_generations=3)
+        _asked, box = _drive(window, _operation("save_project"), {})
+        assert box.get("error") is None
+        backups = state_root_for(window._preferences) / "backups"
+        made = [path for path in backups.rglob("*") if path.is_file()]
+        assert made
+        assert all(stat.S_IMODE(path.stat().st_mode) == 0o440 for path in made)
+
+    @HELD_WRITES
+    def test_a_kept_project_that_cannot_be_recorded_is_told(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、残した前の作品をアプリの物として覚えられず、片付けで消さないまま溜まるのに
+        # 保存の知らせで黙る 保存は済んでいるので止めない（PR #640 の CodeRabbit の指摘）
+        project_file = folder / "作品.sme"
+        save_project(window._document.project, project_file)
+        monkeypatch.setattr(atomic_module, "_remember_kept", lambda *_args: False)
+        _asked, box = _drive(window, _operation("save_project"), {})
+        assert box.get("error") is None
+        assert "覚えられなかった" in window.statusBar().currentMessage()
 
     @HELD_WRITES
     def test_a_save_that_cannot_keep_the_copy_for_older_versions_is_refused(

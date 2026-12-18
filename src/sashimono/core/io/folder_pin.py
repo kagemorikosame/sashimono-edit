@@ -84,13 +84,15 @@ class Folder:
         #: 閉じたら偽 閉じた手の番号は、次に開いた別の物に使い回される
         self._open = True
 
-    def create(self, name: str) -> BinaryIO:
+    def create(self, name: str, *, private: bool = False) -> BinaryIO:
         """``name`` を新しく作って書くために開く 同じ名前が既にあれば ``FileExistsError``
 
         リンクでも辿らない 先に置かれていたのが元の素材へのリンクだったときに、素材の
-        中身を書き換えない
+        中身を書き換えない ``private`` が真なら、持ち主だけが読み書きできる権限で作る
+        （Linux と macOS 書き終えてから元の権限を付ける控えの写し #639）
         """
-        number = native.safe_io_create(self._handle, str(self.path), name)
+        mode = 0o600 if private else 0o666
+        number = native.safe_io_create(self._handle, str(self.path), name, mode)
         return os.fdopen(number, "wb")
 
     def rename(self, source: str, target: str, *, replace: bool) -> None:

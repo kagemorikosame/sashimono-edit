@@ -9,8 +9,10 @@ AI の保存と書き出しはこの 2 つに乗っている ここが落ちる�
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
+import stat
 import sys
 import uuid
 from collections.abc import Callable
@@ -537,6 +539,254 @@ class TestTidyingKeepsWhatOthersHold:
         write_atomic(target, "1", expect=replace(expect_now(target), keep=1))
         assert all(other.exists() for other in others)
 
+    def test_a_user_file_shaped_like_a_kept_file_is_not_deleted(self, tmp_path: Path) -> None:
+        # 壊れると、利用者が自分で置いた、残した前のファイルと同じ形の名前のファイルが一番古い
+        # 候補になったとき、片付けで消える アプリが残した物だけを消す（#639）
+        target = tmp_path / "完成.mp4"
+        target.write_bytes(b"0")
+        mine = tmp_path / "完成.before-20000101-000000-000000-000.mp4"
+        mine.write_bytes(b"mine")
+        for text in ("1", "2", "3"):
+            expect = replace(expect_now(target), keep=1)
+            write_atomic(target, text, expect=expect)
+        assert mine.read_bytes() == b"mine"
+        # 消さないまま黙らずに、世代を超えた分として知らせる
+        assert mine in expect.waiting
+        # アプリが残した物は、確かめられる OS では世代の数まで片付く
+        made = [path for path in tmp_path.iterdir() if path not in (target, mine)]
+        assert len(made) == (1 if _HOLDERS_SEEN else 3)
+
+    @_HOLDERS_UNSEEN
+    def test_a_user_file_put_at_a_tidied_name_is_not_deleted(self, tmp_path: Path) -> None:
+        # 壊れると、アプリが残した物を利用者が自分のファイルで置き換えたとき、名前を覚えている
+        # だけで利用者のファイルを消す 覚えるのは名前と身元（#639）
+        target = tmp_path / "完成.mp4"
+        target.write_bytes(b"0")
+        write_atomic(target, "1", expect=replace(expect_now(target), keep=1))
+        kept = next(path for path in tmp_path.iterdir() if path != target)
+        mine = tmp_path / "mine.mp4"
+        mine.write_bytes(b"mine")
+        mine.replace(kept)
+        write_atomic(target, "2", expect=replace(expect_now(target), keep=1))
+        assert kept.read_bytes() == b"mine"
+
+    def test_the_record_of_kept_files_is_forgotten_once_they_are_gone(self, tmp_path: Path) -> None:
+        # 壊れると、消した物や利用者が消した物の覚えが溜まり続け、番号を使い回した別の物を
+        # アプリの物と取り違えうる 同じフォルダのほかの作品の覚えは残す
+        target = tmp_path / "完成.mp4"
+        target.write_bytes(b"0")
+        other = tmp_path / "別.mp4"
+        other.write_bytes(b"0")
+        write_atomic(other, "1", expect=replace(expect_now(other), keep=5))
+        write_atomic(target, "1", expect=replace(expect_now(target), keep=5))
+        kept = next(path for path in tmp_path.iterdir() if path.name.startswith("完成.before-"))
+        names = {entry[2] for entry in atomic._recorded_kept()}
+        assert kept.name in names and len(names) == 2
+        kept.unlink()
+        write_atomic(target, "2", expect=replace(expect_now(target), keep=5))
+        names = {entry[2] for entry in atomic._recorded_kept()}
+        assert kept.name not in names
+        assert any(name.startswith("別.before-") for name in names)
+
+    @_HOLDERS_UNSEEN
+    def test_a_link_recorded_in_another_folder_is_not_deleted(self, tmp_path: Path) -> None:
+        # 壊れると、別のフォルダにある同じ名前・同じ実体のハードリンクの覚えを根拠に、覚えの無い
+        # 利用者のリンクを消す 覚えはフォルダごとに照らす（PR #640 の CodeRabbit の指摘）
+        elsewhere = tmp_path / "別"
+        here = tmp_path / "ここ"
+        elsewhere.mkdir()
+        here.mkdir()
+        name = "完成.before-20000101-000000-000000-000.mp4"
+        recorded = elsewhere / name
+        recorded.write_bytes(b"mine")
+        mine = here / name
+        try:
+            os.link(recorded, mine)
+        except OSError as exc:
+            pytest.skip(f"ハードリンクを作れない: {exc}")
+        found = _seen(recorded)
+        assert atomic._remember_kept(elsewhere / "完成.mp4", name, found.device, found.inode)
+        target = here / "完成.mp4"
+        target.write_bytes(b"0")
+        for text in ("1", "2"):
+            write_atomic(target, text, expect=replace(expect_now(target), keep=1))
+        assert mine.read_bytes() == b"mine"
+
+    def test_a_record_made_after_listing_is_not_forgotten(self, tmp_path: Path) -> None:
+        # 壊れると、片付けが錠の前に並べた名前で覚えを削り、並べた後に別の窓が残して覚えた
+        # 新しい世代の覚えまで落とす（PR #640 の CodeRabbit の指摘）
+        path = tmp_path / "完成.mp4"
+        kept = tmp_path / "完成.before-20261015-101500-123456-000.mp4"
+        kept.write_bytes(b"before")
+        found = _seen(kept)
+        assert atomic._remember_kept(path, kept.name, found.device, found.inode)
+        place = atomic._folder_identity(path)
+        assert place is not None
+        # 錠の前の一覧には無い（並べた後に別の窓が残した）
+        atomic._forget_kept(path, place, set(), {})
+        assert (*place, kept.name, found.device, found.inode) in atomic._recorded_kept()
+        # 本当に無くなった物は落とす
+        kept.unlink()
+        atomic._forget_kept(path, place, set(), {})
+        assert atomic._recorded_kept() == set()
+
+    @_HOLDERS_UNSEEN
+    def test_a_record_of_a_name_put_back_by_the_user_is_forgotten(self, tmp_path: Path) -> None:
+        # 壊れると、利用者が同じ名前に別のファイルを置き直したとき古い覚えが残り、後でその名前の
+        # 番号が覚えたときと合ってしまうと（番号の使い回し）、利用者のファイルを消す 置き直した
+        # 物を見た時点で覚えを落とす（PR #640 の Copilot と CodeRabbit の指摘）
+        # 番号の使い回しは、覚えた実体を別の所へ移しておき、後で利用者が戻すことで作る
+        target = tmp_path / "完成.mp4"
+        target.write_bytes(b"0")
+        kept = tmp_path / "完成.before-20000101-000000-000000-000.mp4"
+        kept.write_bytes(b"mine")
+        found = _seen(kept)
+        assert atomic._remember_kept(target, kept.name, found.device, found.inode)
+        aside = tmp_path / "退けた" / kept.name
+        aside.parent.mkdir()
+        kept.rename(aside)
+        kept.write_bytes(b"put back")
+        write_atomic(target, "1", expect=replace(expect_now(target), keep=1))
+        assert kept.read_bytes() == b"put back"
+        assert not any(entry[2] == kept.name for entry in atomic._recorded_kept())
+        # 同じ実体が同じ名前へ戻り、番号が覚えたときと合っても、もう覚えが無いので消さない
+        kept.unlink()
+        aside.rename(kept)
+        assert (_seen(kept).device, _seen(kept).inode) == (found.device, found.inode)
+        write_atomic(target, "2", expect=replace(expect_now(target), keep=1))
+        assert kept.read_bytes() == b"mine"
+
+    def test_a_record_whose_name_became_a_folder_is_forgotten(self, tmp_path: Path) -> None:
+        # 壊れると、覚えた名前がディレクトリやリンクに置き換わっても、片付けは普通のファイル
+        # だけを見て錠を取らずに済ませ、古い覚えが残り続ける（PR #640 の CodeRabbit の指摘）
+        target = tmp_path / "完成.mp4"
+        target.write_bytes(b"0")
+        kept = tmp_path / "完成.before-20000101-000000-000000-000.mp4"
+        kept.write_bytes(b"before")
+        found = _seen(kept)
+        assert atomic._remember_kept(target, kept.name, found.device, found.inode)
+        kept.unlink()
+        kept.mkdir()
+        write_atomic(target, "1", expect=replace(expect_now(target), keep=5))
+        assert not any(entry[2] == kept.name for entry in atomic._recorded_kept())
+        assert kept.is_dir()
+
+    @_HOLDERS_UNSEEN
+    def test_the_file_kept_by_this_save_is_not_tidied_even_if_it_looks_old(
+        self, tmp_path: Path
+    ) -> None:
+        # 壊れると、時計が巻き戻ったときなどに今回退けた物が一番古く見え、この保存の片付けで
+        # 消える 後の処理（世代の控え・.bak・CLI の kept）が使う前に失う（PR #640 の
+        # CodeRabbit の指摘） 新しい時刻の覚えのある世代を置いて、今回の物を古く見せる
+        target = tmp_path / "完成.mp4"
+        target.write_bytes(b"0")
+        newer = tmp_path / "完成.before-20991231-235959-999999-000.mp4"
+        newer.write_bytes(b"newer")
+        found = _seen(newer)
+        assert atomic._remember_kept(target, newer.name, found.device, found.inode)
+        expect = replace(expect_now(target), keep=1)
+        write_atomic(target, "1", expect=expect)
+        (kept,) = expect.kept
+        assert kept.read_bytes() == b"0"
+        assert kept not in expect.waiting
+
+    def test_the_notice_keeps_both_an_unlisted_folder_and_an_unrecorded_file(
+        self, tmp_path: Path
+    ) -> None:
+        # 壊れると、並べられなかった知らせで早く戻り、覚えられなかった知らせが落ちる
+        # （PR #640 の CodeRabbit の指摘）
+        expect = Expected(None)
+        expect.unlisted.append(tmp_path)
+        expect.unremembered.append(tmp_path / "完成.before-20000101-000000-000000-000.mp4")
+        notice = atomic.describe_waiting(expect)
+        assert "並べられませんでした" in notice
+        assert "覚えられませんでした" in notice
+
+    def test_a_record_being_deleted_by_another_window_is_not_forgotten(
+        self, tmp_path: Path
+    ) -> None:
+        # 壊れると、別の窓が消す途中で隠れた名前へ移している間に、同じフォルダの別の作品の
+        # 片付けが覚えを落とし、消すのが止まって元の名前へ戻った物を二度と片付けない
+        # （PR #640 の CodeRabbit の指摘）
+        path = tmp_path / "完成.mp4"
+        kept = tmp_path / "完成.before-20261015-101500-123456-000.mp4"
+        kept.write_bytes(b"before")
+        found = _seen(kept)
+        assert atomic._remember_kept(path, kept.name, found.device, found.inode)
+        hidden = tmp_path / f".{kept.name}.0a1b2c3d.deleting"
+        kept.rename(hidden)
+        place = atomic._folder_identity(path)
+        assert place is not None
+        atomic._forget_kept(path, place, {hidden.name}, {})
+        assert (*place, kept.name, found.device, found.inode) in atomic._recorded_kept()
+
+    @_HOLDERS_UNSEEN
+    def test_a_record_of_a_moved_folder_does_not_reach_its_successor(self, tmp_path: Path) -> None:
+        # 壊れると、保存の間にフォルダを移し、同じ場所を別のフォルダが引き継いだとき、前の覚えを
+        # 根拠に、引き継いだフォルダにある同じ名前・同じ実体のリンクを消す 覚えはフォルダの
+        # 身元で照らす（PR #640 の CodeRabbit の指摘）
+        place = tmp_path / "作品"
+        place.mkdir()
+        name = "完成.before-20000101-000000-000000-000.mp4"
+        (place / name).write_bytes(b"mine")
+        found = _seen(place / name)
+        assert atomic._remember_kept(place / "完成.mp4", name, found.device, found.inode)
+        moved = tmp_path / "移した"
+        place.rename(moved)
+        place.mkdir()
+        mine = place / name
+        try:
+            os.link(moved / name, mine)
+        except OSError as exc:
+            pytest.skip(f"ハードリンクを作れない: {exc}")
+        target = place / "完成.mp4"
+        target.write_bytes(b"0")
+        for text in ("1", "2"):
+            write_atomic(target, text, expect=replace(expect_now(target), keep=1))
+        assert mine.read_bytes() == b"mine"
+
+    def test_a_record_that_is_not_utf8_does_not_stop_the_save(self, tmp_path: Path) -> None:
+        # 壊れると、覚えの置き場が UTF-8 として読めないとき、本体を置いた後に例外が漏れ、保存済み
+        # の印や書き出しの終わりの知らせまで止まる 覚えは上書きせずに知らせる（PR #640 の
+        # CodeRabbit の指摘）
+        record = atomic._kept_record()
+        record.parent.mkdir(parents=True, exist_ok=True)
+        record.write_bytes(b"\xff\xfe\x00broken")
+        target = tmp_path / "完成.mp4"
+        target.write_bytes(b"0")
+        expect = replace(expect_now(target), keep=5)
+        write_atomic(target, "1", expect=expect)
+        assert target.read_text(encoding="utf-8") == "1"
+        assert record.read_bytes() == b"\xff\xfe\x00broken"
+        assert expect.unremembered == expect.kept
+
+    def test_an_unreadable_record_is_not_overwritten_and_is_told(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、覚えの置き場が一時読めないとき、空と読んで前の覚えを今回の 1 件だけで
+        # 上書きし、読めるようになっても前の覚えが戻らない（PR #640 の CodeRabbit の指摘）
+        record = atomic._kept_record()
+        record.parent.mkdir(parents=True, exist_ok=True)
+        before = json.dumps(
+            {"version": 1, "files": [{"folder": "x", "name": "y", "device": 1, "inode": 2}]}
+        )
+        record.write_text(before, encoding="utf-8")
+
+        def cannot_read(_record: Path) -> str | None:
+            raise PermissionError(13, "読めない")
+
+        monkeypatch.setattr(atomic, "_load_kept_text", cannot_read)
+        target = tmp_path / "完成.mp4"
+        target.write_bytes(b"0")
+        expect = replace(expect_now(target), keep=5)
+        write_atomic(target, "1", expect=expect)
+        assert record.read_text(encoding="utf-8") == before
+        assert expect.unremembered == expect.kept
+        assert "覚えられませんでした" in atomic.describe_waiting(expect)
+        # 覚えの無い物は消さない
+        monkeypatch.undo()
+        assert expect.kept[0].exists()
+
     def test_a_folder_that_cannot_be_listed_is_reported_not_read_as_tidy(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -719,6 +969,42 @@ class TestPinnedFolder:
         assert target.stat().st_mtime_ns == source.stat().st_mtime_ns
         assert target.read_bytes() == b"old"
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX の権限の話")
+    def test_a_copy_keeping_the_mode_is_private_while_written(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、控えの写しを普通の権限で作ってから絞るので、置き場のグループや umask しだいで
+        # 書いている間に開いた人が前の中身を読める（PR #640 の CodeRabbit の指摘）
+        source = tmp_path / "作品.sme"
+        source.write_bytes(b"old")
+        source.chmod(0o644)
+        target = tmp_path / "写し.sme"
+        seen: list[int] = []
+        real_copy = shutil.copyfileobj
+
+        def watch(reader: Any, writer: Any, length: int = 0) -> None:
+            seen.append(stat.S_IMODE(os.fstat(writer.fileno()).st_mode))
+            real_copy(reader, writer, length)
+
+        monkeypatch.setattr(shutil, "copyfileobj", watch)
+        copy_atomic(source, target, keep_stat=True)
+        assert seen == [0o600]
+        assert stat.S_IMODE(target.stat().st_mode) == 0o644
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX の権限の話")
+    def test_the_original_mode_is_not_widened_for_another_owner(self, tmp_path: Path) -> None:
+        # 壊れると、持ち主やグループの違う物へ元の作品の権限をそのまま付け、元の作品を読めなかった
+        # 人が控えなら読める（PR #640 の CodeRabbit の指摘）
+        source = tmp_path / "写し.sme"
+        source.write_bytes(b"old")
+        mine = tmp_path.stat()
+        same = atomic.CopiedOut(b"", stat.S_IFREG | 0o644, mine.st_uid, mine.st_gid)
+        copy_atomic(source, tmp_path / "同じ.sme", keep_stat=True, origin=same)
+        assert stat.S_IMODE((tmp_path / "同じ.sme").stat().st_mode) == 0o644
+        other = atomic.CopiedOut(b"", stat.S_IFREG | 0o644, mine.st_uid + 1, mine.st_gid + 1)
+        copy_atomic(source, tmp_path / "違う.sme", keep_stat=True, origin=other)
+        assert stat.S_IMODE((tmp_path / "違う.sme").stat().st_mode) == 0o600
+
     def test_a_plain_write_into_a_moved_folder_is_not_called_done(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -796,6 +1082,19 @@ class TestPinnedFolder:
         with pytest.raises(TargetChangedError, match="写している間"):
             atomic.copy_out_of_folder(source, tmp_path / "写し.sme", identity=identity)
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX の権限の話")
+    def test_a_copy_out_can_be_reopened_and_tells_the_original_mode(self, tmp_path: Path) -> None:
+        # 壊れると、持ち主の書き込みの無い作品（0440）の使い捨ての写しへ同じ権限を付け、呼ぶ側が
+        # 開き直せない場合がある 元の権限は返し、控えを置くときに改めて付ける（#639）
+        source = tmp_path / "作品.sme"
+        source.write_bytes(b"old")
+        source.chmod(0o440)
+        destination = tmp_path / "写し.sme"
+        copied = atomic.copy_out_of_folder(source, destination)
+        assert stat.S_IMODE(copied.mode) == 0o440
+        assert stat.S_IMODE(destination.stat().st_mode) == 0o640
+        assert destination.read_bytes() == b"old"
+
     def test_a_copy_stops_once_over_the_limit(self, tmp_path: Path) -> None:
         # 壊れると、許した後に伸ばされた巨大なファイルを上限を超えても写し続け、写しかけも残す
         source = tmp_path / "作品.sme"
@@ -871,6 +1170,9 @@ class TestPinnedFolder:
         newer = tmp_path / f"{stem}.before-20261016-101500-123456-000{suffix}"
         for item in (older, newer):
             item.write_bytes(b"before")
+            # アプリが残した物として覚える 覚えの無い物は消さない（#639）
+            found = _seen(item)
+            atomic._remember_kept(path, item.name, found.device, found.inode)
         left = atomic._tidy_kept(path, 1)
         # 消せたか、消せずに知らせたかのどちらか（Linux は消す途中の隠れた名前が上限を超える
         # ので消さずに知らせる） 新しい方には触らない
