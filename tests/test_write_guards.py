@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 import sys
 import uuid
 from collections.abc import Callable
@@ -537,6 +538,55 @@ class TestTidyingKeepsWhatOthersHold:
         write_atomic(target, "1", expect=replace(expect_now(target), keep=1))
         assert all(other.exists() for other in others)
 
+    def test_a_user_file_shaped_like_a_kept_file_is_not_deleted(self, tmp_path: Path) -> None:
+        # 壊れると、利用者が自分で置いた、残した前のファイルと同じ形の名前のファイルが一番古い
+        # 候補になったとき、片付けで消える アプリが残した物だけを消す（#639）
+        target = tmp_path / "完成.mp4"
+        target.write_bytes(b"0")
+        mine = tmp_path / "完成.before-20000101-000000-000000-000.mp4"
+        mine.write_bytes(b"mine")
+        for text in ("1", "2", "3"):
+            expect = replace(expect_now(target), keep=1)
+            write_atomic(target, text, expect=expect)
+        assert mine.read_bytes() == b"mine"
+        # 消さないまま黙らずに、世代を超えた分として知らせる
+        assert mine in expect.waiting
+        # アプリが残した物は、確かめられる OS では世代の数まで片付く
+        made = [path for path in tmp_path.iterdir() if path not in (target, mine)]
+        assert len(made) == (1 if _HOLDERS_SEEN else 3)
+
+    @_HOLDERS_UNSEEN
+    def test_a_user_file_put_at_a_tidied_name_is_not_deleted(self, tmp_path: Path) -> None:
+        # 壊れると、アプリが残した物を利用者が自分のファイルで置き換えたとき、名前を覚えている
+        # だけで利用者のファイルを消す 覚えるのは名前と身元（#639）
+        target = tmp_path / "完成.mp4"
+        target.write_bytes(b"0")
+        write_atomic(target, "1", expect=replace(expect_now(target), keep=1))
+        kept = next(path for path in tmp_path.iterdir() if path != target)
+        mine = tmp_path / "mine.mp4"
+        mine.write_bytes(b"mine")
+        mine.replace(kept)
+        write_atomic(target, "2", expect=replace(expect_now(target), keep=1))
+        assert kept.read_bytes() == b"mine"
+
+    def test_the_record_of_kept_files_is_forgotten_once_they_are_gone(self, tmp_path: Path) -> None:
+        # 壊れると、消した物や利用者が消した物の覚えが溜まり続け、番号を使い回した別の物を
+        # アプリの物と取り違えうる 同じフォルダのほかの作品の覚えは残す
+        target = tmp_path / "完成.mp4"
+        target.write_bytes(b"0")
+        other = tmp_path / "別.mp4"
+        other.write_bytes(b"0")
+        write_atomic(other, "1", expect=replace(expect_now(other), keep=5))
+        write_atomic(target, "1", expect=replace(expect_now(target), keep=5))
+        kept = next(path for path in tmp_path.iterdir() if path.name.startswith("完成.before-"))
+        names = {name for name, _device, _inode in atomic._recorded_kept()}
+        assert kept.name in names and len(names) == 2
+        kept.unlink()
+        write_atomic(target, "2", expect=replace(expect_now(target), keep=5))
+        names = {name for name, _device, _inode in atomic._recorded_kept()}
+        assert kept.name not in names
+        assert any(name.startswith("別.before-") for name in names)
+
     def test_a_folder_that_cannot_be_listed_is_reported_not_read_as_tidy(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -796,6 +846,19 @@ class TestPinnedFolder:
         with pytest.raises(TargetChangedError, match="写している間"):
             atomic.copy_out_of_folder(source, tmp_path / "写し.sme", identity=identity)
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX の権限の話")
+    def test_a_copy_out_can_be_reopened_and_tells_the_original_mode(self, tmp_path: Path) -> None:
+        # 壊れると、持ち主の書き込みの無い作品（0440）の使い捨ての写しへ同じ権限を付け、呼ぶ側が
+        # 開き直せない場合がある 元の権限は返し、控えを置くときに改めて付ける（#639）
+        source = tmp_path / "作品.sme"
+        source.write_bytes(b"old")
+        source.chmod(0o440)
+        destination = tmp_path / "写し.sme"
+        copied = atomic.copy_out_of_folder(source, destination)
+        assert stat.S_IMODE(copied.mode) == 0o440
+        assert stat.S_IMODE(destination.stat().st_mode) == 0o640
+        assert destination.read_bytes() == b"old"
+
     def test_a_copy_stops_once_over_the_limit(self, tmp_path: Path) -> None:
         # 壊れると、許した後に伸ばされた巨大なファイルを上限を超えても写し続け、写しかけも残す
         source = tmp_path / "作品.sme"
@@ -871,6 +934,9 @@ class TestPinnedFolder:
         newer = tmp_path / f"{stem}.before-20261016-101500-123456-000{suffix}"
         for item in (older, newer):
             item.write_bytes(b"before")
+            # アプリが残した物として覚える 覚えの無い物は消さない（#639）
+            found = _seen(item)
+            atomic._remember_kept(path, item.name, found.device, found.inode)
         left = atomic._tidy_kept(path, 1)
         # 消せたか、消せずに知らせたかのどちらか（Linux は消す途中の隠れた名前が上限を超える
         # ので消さずに知らせる） 新しい方には触らない

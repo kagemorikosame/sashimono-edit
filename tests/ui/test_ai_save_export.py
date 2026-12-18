@@ -37,7 +37,7 @@ from sashimono.ai.safety import pin_holds_the_folder
 from sashimono.core.commands import AddClip, AddTrack, SetTrackState
 from sashimono.core.io import pre_upgrade as pre_upgrade_module
 from sashimono.core.io import subtitles as subtitles_module
-from sashimono.core.io.atomic import copy_atomic
+from sashimono.core.io.atomic import CopiedOut, copy_atomic
 from sashimono.core.io.serialize import (
     FORMAT_VERSION,
     PRE_UPGRADE_SUFFIX,
@@ -336,9 +336,9 @@ class TestSave:
         window._preferences = replace(window._preferences, backup=False)
         copied: list[Path] = []
 
-        def watched(source: Path, destination: Path, **options: Any) -> bytes:
+        def watched(source: Path, destination: Path, **options: Any) -> CopiedOut:
             copied.append(source)
-            return b""
+            return CopiedOut(b"", 0)
 
         monkeypatch.setattr(main_window, "copy_out_of_folder", watched)
         _asked, box = _drive(window, _operation("save_project"), {})
@@ -682,6 +682,21 @@ class TestTheTargetChangingAfterApproval:
         assert box.get("error") is None
         assert seen == [(old_format, False)]
         assert pre_upgrade.read_text(encoding="utf-8") == old_format
+
+    @HELD_WRITES
+    def test_a_project_without_a_version_keeps_the_copy_for_older_versions(
+        self, window: MainWindow, folder: Path
+    ) -> None:
+        # 壊れると、版の番号の無い作品（開く所は版 0 として読む）を AI が上書きしたとき、
+        # 前の版で開ける写しを作らずに今の形式で置き、前の版へ戻した人が開けない（#639）
+        project_file = folder / "作品.sme"
+        old_format = json.dumps({"format": "sashimono-project"})
+        project_file.write_text(old_format, encoding="utf-8")
+        _asked, box = _drive(window, _operation("save_project"), {})
+        assert box.get("error") is None
+        pre_upgrade = folder / f"作品.sme{PRE_UPGRADE_SUFFIX}"
+        assert pre_upgrade.read_text(encoding="utf-8") == old_format
+        assert json.loads(project_file.read_text(encoding="utf-8"))["version"] == FORMAT_VERSION
 
     @HELD_WRITES
     def test_a_save_that_cannot_keep_the_copy_for_older_versions_is_refused(

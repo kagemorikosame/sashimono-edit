@@ -8,13 +8,15 @@ from __future__ import annotations
 
 import json
 import os
+import stat
+import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from sashimono.core.io import atomic, pre_upgrade, serialize
-from sashimono.core.io.atomic import copy_out_of_folder, expect_now
+from sashimono.core.io.atomic import CopiedOut, copy_out_of_folder, expect_now
 from sashimono.core.io.folder_pin import pin_folder
 from sashimono.core.io.pre_upgrade import keep_pre_upgrade_of_approved
 from sashimono.core.io.serialize import (
@@ -173,7 +175,7 @@ class TestTheCopyTakenBeforeAnAiSave:
         copied: list[Path] = []
         original = copy_out_of_folder
 
-        def watched(source: Path, destination: Path, **options: Any) -> bytes:
+        def watched(source: Path, destination: Path, **options: Any) -> CopiedOut:
             copied.append(destination)
             return original(source, destination, **options)
 
@@ -183,6 +185,54 @@ class TestTheCopyTakenBeforeAnAiSave:
         assert copied
         assert not any(item.exists() for item in copied)
         assert not copy.exists()
+
+    def test_a_project_without_a_version_gets_the_copy(self, tmp_path: Path) -> None:
+        # 壊れると、版の番号の無い作品（開く所は版 0 として読む）を AI が上書きしたとき、前の版で
+        # 開ける写しを取らずに今の形式で置く（#639）
+        path = tmp_path / "作品.sme"
+        text = json.dumps({"format": "sashimono-project", "marker": "前の中身"})
+        path.write_text(text, encoding="utf-8")
+        with pin_folder(tmp_path.resolve()):
+            placed = keep_pre_upgrade_of_approved(path, expect_now(path))
+        assert placed == tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}"
+        assert placed.read_text(encoding="utf-8") == text
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX の権限の話")
+    def test_a_project_without_the_owner_read_bit_is_still_copied(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、ほかの人の作品をグループの権限で読めても、持ち主の読み取りの無い権限
+        # （0040）を使い捨ての写しへそのまま付けて開き直せず、画面の保存は通るのに AI の保存
+        # だけ断る（#639） 自分が持ち主のファイルではグループの権限で読めないので、作品の
+        # 権限だけを 0040 と見せて確かめる
+        if sys.platform != "win32" and os.geteuid() == 0:
+            pytest.skip("root は権限に関わらず読める")
+        path, copy, text = self._old(tmp_path)
+        inode = path.stat().st_ino
+        real_fstat = os.fstat
+
+        class _GroupOnly:
+            def __init__(self, status: os.stat_result) -> None:
+                self._status = status
+
+            def __getattr__(self, name: str) -> Any:
+                if name == "st_mode":
+                    return stat.S_IFREG | 0o040
+                return getattr(self._status, name)
+
+        def group_only(descriptor: int) -> Any:
+            status = real_fstat(descriptor)
+            return _GroupOnly(status) if status.st_ino == inode else status
+
+        monkeypatch.setattr(os, "fstat", group_only)
+        with pin_folder(tmp_path.resolve()):
+            placed = keep_pre_upgrade_of_approved(path, expect_now(path))
+        monkeypatch.undo()
+        assert placed == copy
+        # 置いた写しの権限は、使い捨ての写しの物ではなく元の作品の物
+        assert stat.S_IMODE(copy.stat().st_mode) == 0o040
+        copy.chmod(0o600)
+        assert copy.read_text(encoding="utf-8") == text
 
     def test_a_current_project_needs_no_copy(self, tmp_path: Path) -> None:
         # 壊れると、今の形式の作品を保存するたびに要らない写しが増える
@@ -226,6 +276,22 @@ class TestCheckingTheFormat:
         with pytest.raises(OSError, match="大きすぎる"):
             checked_older_format(path)
         assert is_older_format(path) is False
+
+    @pytest.mark.parametrize("name", ["sashimono-project", "kumiki-project", "novaedit-project"])
+    def test_a_project_without_a_version_is_older(self, tmp_path: Path, name: str) -> None:
+        # 壊れると、開く所は版 0 として読む版の番号の無い作品を「古くない」と読み、AI の上書きで
+        # 前の版で開ける写しを取らない（#639）
+        path = tmp_path / "作品.sme"
+        path.write_text(json.dumps({"format": name}), encoding="utf-8")
+        assert checked_older_format(path) is True
+
+    def test_a_json_that_is_not_a_project_is_not_older(self, tmp_path: Path) -> None:
+        # 壊れると、版の番号の無い作品を古いと読むついでに、作品でない JSON まで写しを取る
+        path = tmp_path / "作品.sme"
+        path.write_text(json.dumps({"files": []}), encoding="utf-8")
+        assert checked_older_format(path) is False
+        path.write_text(json.dumps([1, 2]), encoding="utf-8")
+        assert checked_older_format(path) is False
 
     def test_a_file_that_is_not_a_project_is_not_older(self, tmp_path: Path) -> None:
         # 壊れると、作品でないファイル（壊れた JSON）で形式を確かめる所が落ち、保存できない

@@ -11,18 +11,21 @@ from __future__ import annotations
 import contextlib
 import errno
 import hashlib
+import json
 import os
 import re
 import shutil
+import stat
 import time
 import uuid
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, NamedTuple
 
 from sashimono import native
+from sashimono.core import userdirs
 from sashimono.core.io.folder_pin import Folder, NameStatus, folder_of
 from sashimono.core.io.locks import try_hold
 
@@ -30,6 +33,7 @@ __all__ = [
     "STALE_WRITING_SECONDS",
     "WRITING_SUFFIX",
     "AsideRestoreError",
+    "CopiedOut",
     "Expected",
     "TargetChangedError",
     "copy_atomic",
@@ -117,6 +121,7 @@ def copy_atomic(
     durable: bool = False,
     expect: Expected | None = None,
     keep_stat: bool = False,
+    mode: int | None = None,
 ) -> os.stat_result:
     """``source`` の中身を ``path`` へ写す 書き終えるまで元のファイルは無傷で残る
 
@@ -128,6 +133,9 @@ def copy_atomic(
     名前を付ける 合わせるのは開いた仮のファイルの記述子で、名前は通さない 名前で合わせると、
     押さえたフォルダ（#610）を差し替えられたとき、差し替えた先の同じ名前の物の時刻と権限を
     変える 返す身元は合わせた後の物
+    ``mode`` を渡すと、権限だけは ``source`` ではなくそれに合わせる 使い捨ての写し
+    （:func:`copy_out_of_folder`）は自分で読めるよう持ち主の読み書きを足してあるので、元の作品の
+    権限は呼ぶ側が覚えて渡す（#639）
     """
     source = Path(source)
     with source.open("rb") as reader:
@@ -136,17 +144,19 @@ def copy_atomic(
             lambda handle: shutil.copyfileobj(reader, handle, _COPY_CHUNK),
             durable,
             expect,
-            _stat_like(os.fstat(reader.fileno())) if keep_stat else None,
+            _stat_like(os.fstat(reader.fileno()), mode) if keep_stat else None,
         )
 
 
-def _stat_like(status: os.stat_result) -> Callable[[BinaryIO], None]:
-    """開いた仮のファイルの権限と時刻を ``status`` に合わせる関数（:func:`copy_atomic`）"""
+def _stat_like(status: os.stat_result, mode: int | None = None) -> Callable[[BinaryIO], None]:
+    """開いた仮のファイルの権限と時刻を ``status`` に合わせる関数（:func:`copy_atomic`）
+
+    ``mode`` を渡すと権限だけはそれにする
+    """
+    chosen = status.st_mode if mode is None else mode
 
     def finish(handle: BinaryIO) -> None:
-        native.safe_io_set_stat(
-            handle.fileno(), status.st_mode, status.st_atime_ns, status.st_mtime_ns
-        )
+        native.safe_io_set_stat(handle.fileno(), chosen, status.st_atime_ns, status.st_mtime_ns)
 
     return finish
 
@@ -168,13 +178,23 @@ class _HashingWriter:
         return self._writer.write(data)
 
 
+class CopiedOut(NamedTuple):
+    """:func:`copy_out_of_folder` が写した物の覚え"""
+
+    #: 写した中身の sha256
+    digest: bytes
+    #: 元の権限（``st_mode``） 使い捨ての写しには持ち主の読み書きを足すので、写しから置く物
+    #: （前の版で開ける写し）へは、これを改めて付ける
+    mode: int
+
+
 def copy_out_of_folder(
     source: Path,
     destination: Path,
     *,
     identity: tuple[int, int, int, int] | None = None,
     limit: int | None = None,
-) -> bytes:
+) -> CopiedOut:
     """``source`` を、そのフォルダの手から開いて ``destination`` へ新しく写す 時刻も合わせる
 
     押さえたフォルダの中の物を、押さえた手から読む 名前で読むと、Linux と macOS では
@@ -182,7 +202,8 @@ def copy_out_of_folder(
     （許した前の作品の代わりに別の中身で控えを作る PR #638 の CodeRabbit の指摘）
     ``destination`` は呼ぶ側だけの場所（使い捨てのフォルダ）に置く 既にあれば ``FileExistsError``
     ``identity`` を渡すと、開いた物の身元（:class:`Expected` の形）が違えば写さずに
-    :class:`TargetChangedError` 人が許した物と同じ物だけを写す 写した中身の sha256 を返す
+    :class:`TargetChangedError` 人が許した物と同じ物だけを写す 写した中身の sha256 と元の
+    権限を返す（:class:`CopiedOut`）
 
     ``limit`` を渡すと、許したときの大きさが上限を超えていれば写す前に、写す間に超えたら
     そこで止めて ``OSError``（EFBIG） 作品と名乗る巨大なファイルを丸ごと写して、使い捨ての
@@ -238,14 +259,22 @@ def copy_out_of_folder(
                 # 控えへ写したときに、元の作品を読めなかった人も前の中身を読める
                 # （PR #638 の CodeRabbit） 開いた記述子へ合わせる（:func:`copy_atomic` の
                 # keep_stat と同じ Windows は時刻だけ）
+                # ただし持ち主の読み書きは必ず足す 写しは呼ぶ側だけの使い捨ての所にあり、続けて
+                # 形式を確かめ、そこから控えを置くために自分で開き直す ほかの人の作品をグループの
+                # 権限で読めても、持ち主の読み取りの無い権限（0040 など）をそのまま付けると開き
+                # 直せず、画面の保存は通るのに AI の保存だけ断る（#639） 足すのは持ち主の分だけ
+                # なので、ほかの人に読める範囲は広げない 元の権限は返し、置くときに改めて付ける
                 native.safe_io_set_stat(
-                    writer.fileno(), status.st_mode, status.st_atime_ns, status.st_mtime_ns
+                    writer.fileno(),
+                    status.st_mode | stat.S_IRUSR | stat.S_IWUSR,
+                    status.st_atime_ns,
+                    status.st_mtime_ns,
                 )
         except BaseException:
             if made:
                 destination.unlink(missing_ok=True)
             raise
-    return copied.digest.digest()
+    return CopiedOut(copied.digest.digest(), status.st_mode)
 
 
 def fill_atomic(
@@ -474,6 +503,9 @@ def _replace_expected(temporary: Path, path: Path, expect: Expected) -> None:
     except Exception:
         # 新しいファイルは付け終えている 退けた物は退けた名前のまま残っているので、それを伝える
         kept = aside
+    if kept != aside and expect.identity is not None:
+        # 退けた物の身元は照らした身元と同じ（上の照らし） 改名しても装置と番号は変わらない
+        _remember_kept(path, kept.name, expect.identity[0], expect.identity[1])
     expect.kept.append(kept)
     waiting = _tidy_kept(path, max(1, expect.keep))
     expect.unlisted[:] = [path.parent] if waiting is None else []
@@ -490,6 +522,109 @@ _BEFORE_STAMP = re.compile(r"\d{8}-\d{6}-\d{6}-\d{3}")
 #: もう今の形式なので写しを作り直さず、前の版で開ける最後の写しを失う（PR #638 の CodeRabbit の
 #: 指摘） 頭は残した前のファイルと同じ決まりで切る（:func:`_kept_parts` 名前は短いので収まる）
 _PRE_UPGRADE = "{stem}.pre-upgrade-{stamp}{suffix}"
+
+
+#: アプリが残した前のファイルの覚え（状態の置き場の下） 世代の片付けは、ここに書いた物だけ消す
+#: 名前の形だけで選ぶと、利用者が自分で置いた同じ形の名前のファイルが一番古い候補になったとき
+#: 消える（#639） ファイルに印（拡張属性）を付ける形にしないのは、使えないファイルシステムが
+#: ある（FAT・exFAT・ネットワークの共有など）ため
+_KEPT_RECORD = Path("kept") / "files.json"
+
+#: 覚える数の上限 利用者が手で消した物の覚えは、同じフォルダを片付けるときにしか落とせないので、
+#: 上限が無いと二度と書かないフォルダの分が溜まり続ける 古い物から忘れる 忘れた物は消さずに
+#: 世代を超えた分として知らせる（:func:`describe_waiting`）ので、失う物は無い
+_KEPT_RECORD_LIMIT = 4096
+
+
+def _kept_record() -> Path:
+    return userdirs.state_root() / _KEPT_RECORD
+
+
+def _read_kept_record(record: Path) -> list[dict[str, object]]:
+    """覚えを読む 無い・壊れている・読めないときは空（消さない側に倒れる）"""
+    try:
+        data = json.loads(record.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return []
+    files = data.get("files") if isinstance(data, dict) else None
+    if not isinstance(files, list):
+        return []
+    return [
+        entry
+        for entry in files
+        if isinstance(entry, dict)
+        and isinstance(entry.get("folder"), str)
+        and isinstance(entry.get("name"), str)
+        and type(entry.get("device")) is int
+        and type(entry.get("inode")) is int
+    ]
+
+
+def _update_kept_record(change: Callable[[list[dict[str, object]]], bool]) -> None:
+    """覚えを読んで ``change`` で直し、直したら書き戻す 書けなくても保存は止めない
+
+    覚えられなかった物は片付けで消さずに知らせるだけになる 覚えのために、いまの作業の保存を
+    失わない 窓が 2 つあっても互いの覚えを消さないよう、読んで書き戻すまでを錠で 1 人にする
+    """
+    record = _kept_record()
+    try:
+        record.parent.mkdir(parents=True, exist_ok=True)
+        with held_for_update(record.with_name(record.name + ".lock")):
+            files = _read_kept_record(record)
+            if change(files):
+                text = json.dumps({"version": 1, "files": files[-_KEPT_RECORD_LIMIT:]})
+                write_atomic(record, text)
+    except OSError:
+        pass
+
+
+def _remember_kept(path: Path, name: str, device: int, inode: int) -> None:
+    """``path`` の残した前のファイル ``name`` を、アプリが作った物として覚える
+
+    名前に加えて身元（装置と番号）も覚える 片付けの後に利用者が同じ名前で置いた別の物を、
+    名前だけで覚えのある物と取り違えないため
+    """
+    entry: dict[str, object] = {
+        "folder": str(path.parent),
+        "name": name,
+        "device": device,
+        "inode": inode,
+    }
+
+    def add(files: list[dict[str, object]]) -> bool:
+        files.append(entry)
+        return True
+
+    _update_kept_record(add)
+
+
+def _recorded_kept() -> set[tuple[str, object, object]]:
+    """覚えている残した前のファイル（名前・装置・番号）"""
+    return {
+        (str(entry["name"]), entry["device"], entry["inode"])
+        for entry in _read_kept_record(_kept_record())
+    }
+
+
+def _forget_kept(path: Path, present: set[str]) -> None:
+    """``path`` のフォルダの覚えのうち、もう無い名前（消した物・利用者が消した物）を忘れる"""
+    folder = str(path.parent)
+
+    def gone(entry: dict[str, object]) -> bool:
+        return entry["folder"] == folder and entry["name"] not in present
+
+    # 落とす物が無ければ錠も取らない 保存のたびに錠を待たせない
+    if not any(gone(entry) for entry in _read_kept_record(_kept_record())):
+        return
+
+    def drop(files: list[dict[str, object]]) -> bool:
+        left = [entry for entry in files if not gone(entry)]
+        if len(left) == len(files):
+            return False
+        files[:] = left
+        return True
+
+    _update_kept_record(drop)
 
 
 def _keep_beside(aside: Path, path: Path) -> Path:
@@ -522,13 +657,13 @@ def _keep_beside(aside: Path, path: Path) -> Path:
     return aside
 
 
-def copy_beside(source: Path, path: Path) -> Path:
+def copy_beside(source: Path, path: Path, *, mode: int | None = None) -> Path:
     """``source`` の写しを、``path`` の隣に前の版で開ける写しの名前の形で新しく置く
 
     名前は ``<名前の頭>.pre-upgrade-<時刻>-<連番><元の後ろ>``（:data:`_PRE_UPGRADE`） 連番の
     決まりは :func:`_keep_beside` と同じ 置き換えない付け方で、空いている名前にだけ置く
     世代の片付けにはかけない（人が消すまで残る） 置いた場所を返す 時刻と権限は ``source`` に
-    合わせる
+    合わせる ``mode`` を渡すと権限はそれにする（:func:`copy_atomic`）
     """
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     stem, suffix = _kept_parts(path)
@@ -536,7 +671,7 @@ def copy_beside(source: Path, path: Path) -> Path:
         name = _PRE_UPGRADE.format(stem=stem, stamp=f"{stamp}-{number:03d}", suffix=suffix)
         target = path.with_name(name)
         try:
-            copy_atomic(source, target, keep_stat=True, expect=Expected(None))
+            copy_atomic(source, target, keep_stat=True, expect=Expected(None), mode=mode)
         except TargetChangedError:
             continue
         return target
@@ -614,6 +749,10 @@ def _tidy_kept(path: Path, keep: int) -> list[Path] | None:
     連番・元の後ろ）と印まで丸ごと照らす 似た名前の人のファイルは触らない
     名前を短くする前の形（元の名前の頭をそのまま使った物）も同じ書く先の物として数える
     （:func:`_kept_stamp`） 古い順は名前ではなく時刻で並べる
+    消すのは、アプリが残したときに覚えた物（:func:`_remember_kept` 名前と身元）だけ 名前の形が
+    同じでも覚えの無い物（利用者が自分で置いた物・前の版が残した物・覚えられなかった物）は
+    消さずに、世代を超えた分として知らせる（#639） 数には入れる 入れないと、前の版が残した物が
+    知らされないまま溜まる
     守る範囲 並べた物と開いた物の身元を照らすまで 前の版で開ける写しを片付けたときに残る物の
     限りは docs/development.md の「守る範囲」
     """
@@ -649,11 +788,26 @@ def _tidy_kept(path: Path, keep: int) -> list[Path] | None:
         return None
     kept = _by_stamp(path, seen)
     over = kept[: max(0, len(kept) - keep)]
+    present = {*names, *restored}
+    recorded = _recorded_kept()
     # 戻したばかりの物はこの回では消さない 消すかは次の片付けで改めて決める
-    candidate = next((name for name in over if name not in restored), None)
+    # 覚えの無い物も消さない（上の docstring）
+    candidate = next(
+        (
+            name
+            for name in over
+            if name not in restored and (name, seen[name].device, seen[name].inode) in recorded
+        ),
+        None,
+    )
     # 消すのは、並べたときに見た物と同じ物だけ（開いた物の身元を Rust が照らす）
     if candidate is not None and _delete_if_unheld(path.parent / candidate, seen[candidate]):
         over.remove(candidate)
+        present.discard(candidate)
+    # 消した物と、利用者が手で消した物の覚えを落とす 残すと覚えが溜まり、後で同じ名前と身元を
+    # 持つ別の物（番号が使い回された物）を、アプリの物と取り違えうる 同じフォルダのほかの作品の
+    # 覚えは落とさないよう、フォルダに今ある名前すべてと比べる
+    _forget_kept(path, present)
     return [path.parent / name for name in (*left, *over)]
 
 
@@ -674,7 +828,8 @@ def describe_waiting(expect: Expected) -> str:
         return ""
     return (
         f"置き換える前のファイルが世代の数を超えて {len(expect.waiting)} 本残っています 開いている"
-        "アプリがあるか、この OS では開いている人を確かめられないので片付けていません 要らなければ"
+        "アプリがあるか、この OS では開いている人を確かめられないか、このアプリが残したと"
+        "確かめられない物なので片付けていません 要らなければ"
         f"消してください 一番古い物: {expect.waiting[0]}"
     )
 

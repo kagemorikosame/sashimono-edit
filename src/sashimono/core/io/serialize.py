@@ -1277,7 +1277,12 @@ def checked_older_format(path: Path) -> bool:
         root = json.loads(raw.decode("utf-8"))
     except (ValueError, RecursionError):
         return False
-    version = root.get("version") if isinstance(root, dict) else None
+    if not isinstance(root, dict) or root.get("format") not in (FORMAT_NAME, *LEGACY_FORMAT_NAMES):
+        return False
+    # 版の番号が無い作品は、開く所（:func:`_project_from_dict`）と同じく版 0 として読む
+    # 整数が書いてあるときだけ古いとみなすと、版の番号の無い作品を AI が上書きしたときに
+    # 前の版で開ける写しを取らずに今の形式で置き、前の版へ戻した人が開けなくなる（#639）
+    version = root.get("version", 0)
     return isinstance(version, int) and not isinstance(version, bool) and version < FORMAT_VERSION
 
 
