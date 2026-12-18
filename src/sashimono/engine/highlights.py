@@ -431,7 +431,11 @@ def _laughter(envelope: np.ndarray, step: float, count: int, typical: float | No
         # 重なる所の長さで割る（偏りの無い形） 全体の長さで割ると、長い間隔ほど小さく出て
         # 1 秒に 3 回の笑いが 8 回の笑いより低い点になる
         product = np.mean(centered[:, :-lag] * centered[:, lag:], axis=1)
-        return np.divide(product, variance, out=np.zeros(count), where=variance > _TINY)
+        # mypy 2.5.0 は numpy のこの式を Any と読む 型を付けた変数で受けて、返す型を確かめさせる
+        ratio: np.ndarray = np.divide(
+            product, variance, out=np.zeros(count), where=variance > _TINY
+        )
+        return ratio
 
     # 間隔 L と 2L の両方で似ているか 1 つの間隔だけだと、話し声の音節がたまたま 2 つ同じ
     # 長さで並んだ所も拾う（作った話し声で 0.87 になった） 笑いは同じ間隔で 3 息以上続く

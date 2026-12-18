@@ -502,7 +502,9 @@ def test_model_names_are_checked_before_running(
             exporter=lambda *_: {"problems": 0, "loudness": None, "complete": True},
             commit="abc",
         )
-        return next(r for r in records if r["task"] == "subtitles")
+        # mypy 2.5.0 は記録の行を Any と読む 型を付けた変数で受ける
+        record: dict[str, Any] = next(r for r in records if r["task"] == "subtitles")
+        return record
 
     hugging = run("Systran/faster-whisper-large-v3")
     assert (hugging["status"], hugging["params"]["model"]) == (

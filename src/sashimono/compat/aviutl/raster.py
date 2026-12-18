@@ -128,7 +128,9 @@ def _over(
         rgb = np.where(over[..., None] > 0, rgb, 0.0)
         a_out = np.minimum(1.0, a_top + a_bottom) if blend == "alpha_add2" else over
     out = np.concatenate([rgb, a_out[..., None]], axis=-1)
-    return np.clip(np.rint(out * 255.0), 0, 255).astype(np.uint8)
+    # mypy 2.5.0 は numpy のこの式を Any と読む 型を付けた変数で受けて、返す型を確かめさせる
+    blended: np.ndarray = np.clip(np.rint(out * 255.0), 0, 255).astype(np.uint8)
+    return blended
 
 
 #: 色差 の重ね方で輝度を測る重み AviUtl は BT.601 の YCbCr で色を扱う（色調補正の 色相 を

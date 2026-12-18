@@ -492,9 +492,10 @@ def test_a_signature_that_is_not_ascii_is_refused_not_a_crash(
 ) -> None:
     """ASCII でない署名で素の 500 を返すと、合言葉の誤り（401）と受け口の故障を見分けられない"""
     nonce = client.get(f"/v1/nonce?client_nonce={CLIENT_NONCE}").json()["nonce"]
-    response = client.get(
-        "/v1/info", headers={"X-Sashimono-Nonce": nonce, "X-Sashimono-Signature": value}
-    )
+    # mypy 2.5.0 は文字と bytes の混ざった辞書を bytes | Any の辞書と読み、受け口の型と合わない
+    # 型を付けた変数で受ける（ASCII でない bytes を渡すのが試験の中身）
+    headers: dict[str, Any] = {"X-Sashimono-Nonce": nonce, "X-Sashimono-Signature": value}
+    response = client.get("/v1/info", headers=headers)
     assert response.status_code == 401
     assert response.json()["status"] == "unauthorized"
 

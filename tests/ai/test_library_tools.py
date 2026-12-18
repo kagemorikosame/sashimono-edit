@@ -136,7 +136,9 @@ def _search(host: FakeHost, **arguments: Any) -> Any:
 
 def _file(work: _LibraryHost, name: str) -> dict[str, Any]:
     rows = _search(work, query=name)["files"]
-    return next(row for row in rows if row["name"] == name)
+    # mypy 2.5.0 は答えの行を Any と読む 型を付けた変数で受ける
+    row: dict[str, Any] = next(row for row in rows if row["name"] == name)
+    return row
 
 
 def _cues() -> list[dict[str, Any]]:
