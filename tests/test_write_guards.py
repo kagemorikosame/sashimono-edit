@@ -623,12 +623,50 @@ class TestTidyingKeepsWhatOthersHold:
         place = atomic._folder_identity(path)
         assert place is not None
         # 錠の前の一覧には無い（並べた後に別の窓が残した）
-        atomic._forget_kept(path, place, set())
+        atomic._forget_kept(path, place, set(), {})
         assert (*place, kept.name, found.device, found.inode) in atomic._recorded_kept()
         # 本当に無くなった物は落とす
         kept.unlink()
-        atomic._forget_kept(path, place, set())
+        atomic._forget_kept(path, place, set(), {})
         assert atomic._recorded_kept() == set()
+
+    @_HOLDERS_UNSEEN
+    def test_a_record_of_a_name_put_back_by_the_user_is_forgotten(self, tmp_path: Path) -> None:
+        # 壊れると、利用者が同じ名前に別のファイルを置き直したとき古い覚えが残り、後でその名前の
+        # 番号が覚えたときと合ってしまうと（番号の使い回し）、利用者のファイルを消す 置き直した
+        # 物を見た時点で覚えを落とす（PR #640 の Copilot と CodeRabbit の指摘）
+        # 番号の使い回しは、覚えた実体を別の所へ移しておき、後で利用者が戻すことで作る
+        target = tmp_path / "完成.mp4"
+        target.write_bytes(b"0")
+        kept = tmp_path / "完成.before-20000101-000000-000000-000.mp4"
+        kept.write_bytes(b"mine")
+        found = _seen(kept)
+        assert atomic._remember_kept(target, kept.name, found.device, found.inode)
+        aside = tmp_path / "退けた" / kept.name
+        aside.parent.mkdir()
+        kept.rename(aside)
+        kept.write_bytes(b"put back")
+        write_atomic(target, "1", expect=replace(expect_now(target), keep=1))
+        assert kept.read_bytes() == b"put back"
+        assert not any(entry[2] == kept.name for entry in atomic._recorded_kept())
+        # 同じ実体が同じ名前へ戻り、番号が覚えたときと合っても、もう覚えが無いので消さない
+        kept.unlink()
+        aside.rename(kept)
+        assert (_seen(kept).device, _seen(kept).inode) == (found.device, found.inode)
+        write_atomic(target, "2", expect=replace(expect_now(target), keep=1))
+        assert kept.read_bytes() == b"mine"
+
+    def test_the_notice_keeps_both_an_unlisted_folder_and_an_unrecorded_file(
+        self, tmp_path: Path
+    ) -> None:
+        # 壊れると、並べられなかった知らせで早く戻り、覚えられなかった知らせが落ちる
+        # （PR #640 の CodeRabbit の指摘）
+        expect = Expected(None)
+        expect.unlisted.append(tmp_path)
+        expect.unremembered.append(tmp_path / "完成.before-20000101-000000-000000-000.mp4")
+        notice = atomic.describe_waiting(expect)
+        assert "並べられませんでした" in notice
+        assert "覚えられませんでした" in notice
 
     def test_a_record_being_deleted_by_another_window_is_not_forgotten(
         self, tmp_path: Path
@@ -645,7 +683,7 @@ class TestTidyingKeepsWhatOthersHold:
         kept.rename(hidden)
         place = atomic._folder_identity(path)
         assert place is not None
-        atomic._forget_kept(path, place, {hidden.name})
+        atomic._forget_kept(path, place, {hidden.name}, {})
         assert (*place, kept.name, found.device, found.inode) in atomic._recorded_kept()
 
     @_HOLDERS_UNSEEN

@@ -716,23 +716,38 @@ def _present_names(names: Iterable[str]) -> set[str]:
     return present
 
 
-def _forget_kept(path: Path, place: tuple[int, int], listed: set[str]) -> None:
-    """``path`` のフォルダ（身元 ``place``）の覚えのうち、もう無い名前を忘れる
+def _forget_kept(
+    path: Path, place: tuple[int, int], listed: set[str], seen: dict[str, NameStatus]
+) -> None:
+    """``path`` のフォルダ（身元 ``place``）の覚えのうち、もう当てはまらない物を忘れる
 
-    ``listed`` は錠の前に並べた名前 落とすかは錠を取った後に並べ直して決める 錠の前の一覧で
-    落とすと、並べた後に別の窓が残して覚えた新しい世代の覚えまで落とす（PR #640 の CodeRabbit
-    の指摘） 錠の前の一覧は、錠を取るまでもないかを見るのにだけ使う 並べ直したフォルダが
-    ``place`` でなければ（移された）落とさない
+    落とすのは、名前が無い物と、名前はあるが今の身元（装置・番号）が覚えたときと違う物 名前だけ
+    見ると、利用者が同じ名前に別のファイルを置き直したとき古い覚えが残り、後でその番号が使い
+    回されると、覚えを根拠に利用者のファイルを消す（PR #640 の Copilot と CodeRabbit の指摘）
+    違うと分かった時点で落とせば、後で番号が合っても覚えは無い
+
+    ``listed`` と ``seen`` は錠の前に並べた名前と、そのうち残した名前の形の物の身元 落とすかは
+    錠を取った後に並べ直して決める 錠の前の一覧で落とすと、並べた後に別の窓が残して覚えた新しい
+    世代の覚えまで落とす（PR #640 の CodeRabbit の指摘） 錠の前の一覧は、錠を取るまでもないかを
+    見るのにだけ使う 並べ直したフォルダが ``place`` でなければ（移された）落とさない
     """
 
-    def gone(entry: dict[str, object], present: set[str]) -> bool:
-        return (entry["folder_device"], entry["folder_inode"]) == place and entry[
-            "name"
-        ] not in present
+    def ours(entry: dict[str, object]) -> bool:
+        return (entry["folder_device"], entry["folder_inode"]) == place
+
+    def differs(entry: dict[str, object], status: NameStatus) -> bool:
+        return (status.device, status.inode) != (entry["device"], entry["inode"])
 
     # 落とす物が無ければ錠も取らない 保存のたびに錠を待たせない
     before = _present_names(listed)
-    if not any(gone(entry, before) for entry in _read_kept_record(_kept_record()) or []):
+    if not any(
+        ours(entry)
+        and (
+            entry["name"] not in before
+            or (str(entry["name"]) in seen and differs(entry, seen[str(entry["name"])]))
+        )
+        for entry in _read_kept_record(_kept_record()) or []
+    ):
         return
 
     def drop(files: list[dict[str, object]]) -> bool:
@@ -740,10 +755,31 @@ def _forget_kept(path: Path, place: tuple[int, int], listed: set[str]) -> None:
             with folder_of(path.parent) as opened:
                 if opened.identity() != place:
                     return False
-                present = _present_names(opened.names())
+                names = opened.names()
+                # 別の窓が消している途中の物は、隠れた名前の身元で照らす（:func:`_present_names`）
+                hidden = {
+                    found["original"]: name
+                    for name in names
+                    if (found := _STRANDED.fullmatch(name)) is not None
+                }
+                present = set(names)
+                left: list[dict[str, object]] = []
+                for entry in files:
+                    if not ours(entry):
+                        left.append(entry)
+                        continue
+                    name = str(entry["name"])
+                    current = name if name in present else hidden.get(name)
+                    if current is None:
+                        continue
+                    try:
+                        status = opened.stat(current)
+                    except FileNotFoundError:
+                        continue
+                    if not differs(entry, status):
+                        left.append(entry)
         except OSError:
             return False
-        left = [entry for entry in files if not gone(entry, present)]
         if len(left) == len(files):
             return False
         files[:] = left
@@ -937,7 +973,7 @@ def _tidy_kept(path: Path, keep: int) -> list[Path] | None:
     # 覚えは落とさないよう、フォルダに今ある名前すべてと比べる
     # （並べ直すのは錠の後 :func:`_forget_kept`）
     if place is not None:
-        _forget_kept(path, place, present)
+        _forget_kept(path, place, present, seen)
     return [path.parent / name for name in (*left, *over)]
 
 
@@ -948,13 +984,15 @@ def describe_waiting(expect: Expected) -> str:
     確かめられないまま消すと、開いて書いている相手の更新を失うので、人に見て消してもらう
     フォルダを並べられずに確かめられなかったときも、無いとは言わずにそう伝える
     """
+    # 並べられなかった知らせで早く戻らない 覚えられなかった知らせ（unremembered）が落ちる
+    # （PR #640 の CodeRabbit の指摘）
+    notes: list[str] = []
     if expect.unlisted:
-        return (
+        notes.append(
             "置き換える前のファイルを片付けるためにフォルダを並べられませんでした 古い物が"
             "溜まっているかもしれません フォルダを見て、要らない物を消してください: "
             f"{expect.unlisted[0]}"
         )
-    notes: list[str] = []
     if expect.waiting:
         notes.append(
             f"置き換える前のファイルが世代の数を超えて {len(expect.waiting)} 本残っています"
