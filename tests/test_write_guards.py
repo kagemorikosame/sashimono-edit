@@ -656,6 +656,21 @@ class TestTidyingKeepsWhatOthersHold:
         write_atomic(target, "2", expect=replace(expect_now(target), keep=1))
         assert kept.read_bytes() == b"mine"
 
+    def test_a_record_whose_name_became_a_folder_is_forgotten(self, tmp_path: Path) -> None:
+        # 壊れると、覚えた名前がディレクトリやリンクに置き換わっても、片付けは普通のファイル
+        # だけを見て錠を取らずに済ませ、古い覚えが残り続ける（PR #640 の CodeRabbit の指摘）
+        target = tmp_path / "完成.mp4"
+        target.write_bytes(b"0")
+        kept = tmp_path / "完成.before-20000101-000000-000000-000.mp4"
+        kept.write_bytes(b"before")
+        found = _seen(kept)
+        assert atomic._remember_kept(target, kept.name, found.device, found.inode)
+        kept.unlink()
+        kept.mkdir()
+        write_atomic(target, "1", expect=replace(expect_now(target), keep=5))
+        assert not any(entry[2] == kept.name for entry in atomic._recorded_kept())
+        assert kept.is_dir()
+
     def test_the_notice_keeps_both_an_unlisted_folder_and_an_unrecorded_file(
         self, tmp_path: Path
     ) -> None:

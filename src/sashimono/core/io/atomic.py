@@ -738,16 +738,21 @@ def _forget_kept(
     def differs(entry: dict[str, object], status: NameStatus) -> bool:
         return (status.device, status.inode) != (entry["device"], entry["inode"])
 
-    # 落とす物が無ければ錠も取らない 保存のたびに錠を待たせない
+    # 落とす物が無ければ錠も取らない 保存のたびに錠を待たせない ``seen`` は普通のファイル
+    # だけなので、この書く先の残した名前の形なのに ``seen`` に無い物（ディレクトリやリンクに
+    # 置き換わった物・消す途中の物）も錠を取って確かめる 見落とすと、その覚えが残り続ける
+    # （PR #640 の CodeRabbit の指摘）
     before = _present_names(listed)
-    if not any(
-        ours(entry)
-        and (
-            entry["name"] not in before
-            or (str(entry["name"]) in seen and differs(entry, seen[str(entry["name"])]))
-        )
-        for entry in _read_kept_record(_kept_record()) or []
-    ):
+
+    def suspect(entry: dict[str, object]) -> bool:
+        name = str(entry["name"])
+        if name not in before:
+            return True
+        if _kept_stamp(path, name) is None:
+            return False
+        return name not in seen or differs(entry, seen[name])
+
+    if not any(ours(entry) and suspect(entry) for entry in _read_kept_record(_kept_record()) or []):
         return
 
     def drop(files: list[dict[str, object]]) -> bool:
@@ -776,7 +781,8 @@ def _forget_kept(
                         status = opened.stat(current)
                     except FileNotFoundError:
                         continue
-                    if not differs(entry, status):
+                    # 普通のファイルでなくなった物（ディレクトリ・リンク）の覚えも落とす
+                    if status.regular and not differs(entry, status):
                         left.append(entry)
         except OSError:
             return False
