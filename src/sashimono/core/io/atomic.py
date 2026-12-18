@@ -16,7 +16,7 @@ import re
 import shutil
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -498,7 +498,7 @@ def _keep_beside(aside: Path, path: Path) -> Path:
     残す名前へ付けられなければ、退けた名前のまま残して返す
     """
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-    stem, suffix = _kept_stem(path), path.suffix
+    stem, suffix = _kept_parts(path)
     # 連番は桁をそろえて必ず付ける（recovery の控えと同じ） 付けない物と付けた物、1 桁と 2 桁が
     # 混ざると、名前の順（片付けが古い順と見なす順）と作った順が食い違い、新しい方を消す
     # 時計の刻み（Windows で約 15ms）で同じ時刻が続くのはふつうに起こる
@@ -525,10 +525,9 @@ def copy_beside(source: Path, path: Path) -> Path:
     時刻と権限は ``source`` に合わせる
     """
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    stem, suffix = _kept_parts(path)
     for number in range(_next_number(path, stamp), 1000):
-        name = _BEFORE.format(
-            stem=_kept_stem(path), stamp=f"{stamp}-{number:03d}", suffix=path.suffix
-        )
+        name = _BEFORE.format(stem=stem, stamp=f"{stamp}-{number:03d}", suffix=suffix)
         target = path.with_name(name)
         try:
             copy_atomic(source, target, keep_stat=True, expect=Expected(None))
@@ -544,13 +543,10 @@ def find_same_copy(path: Path, names: list[str], digest: bytes, size: int) -> Pa
     見るのは ``names`` と、残した前のファイルの名前の形の物 押さえた手から開いて比べる
     同じ写しを何度も置くと、保存が断られるたびに作品の大きさの写しが増える
     """
-    shape = re.compile(
-        re.escape(f"{_kept_stem(path)}.before-") + _BEFORE_STAMP.pattern + re.escape(path.suffix)
-    )
     try:
         with folder_of(path.parent) as folder:
             listed = folder.names()
-            for name in [*names, *sorted(name for name in listed if shape.fullmatch(name))]:
+            for name in [*names, *_by_stamp(path, listed)]:
                 if name not in listed:
                     continue
                 try:
@@ -574,14 +570,15 @@ def find_same_copy(path: Path, names: list[str], digest: bytes, size: int) -> Pa
 
 def _next_number(path: Path, stamp: str) -> int:
     """同じ時刻で残した物の、一番大きい連番の次 無ければ 0"""
-    head = f"{_kept_stem(path)}.before-{stamp}-"
+    stem, suffix = _kept_parts(path)
+    head = f"{stem}.before-{stamp}-"
     numbers = [-1]
     try:
         with folder_of(path.parent) as folder:
             names = folder.names()
         for name in names:
-            if name.startswith(head) and name.endswith(path.suffix):
-                digits = name[len(head) : len(name) - len(path.suffix)]
+            if name.startswith(head) and name.endswith(suffix):
+                digits = name[len(head) : len(name) - len(suffix)]
                 if len(digits) == 3 and digits.isdigit():
                     numbers.append(int(digits))
     except OSError:
@@ -602,12 +599,11 @@ def _tidy_kept(path: Path, keep: int) -> list[Path] | None:
     戻した物は普通の残した物として、次の片付けで改めて開いている人を確かめてから消す
     戻せなければ（元の名前が埋まっている）消さずに知らせる 形は残した名前の形（時刻・3 桁の
     連番・元の後ろ）と印まで丸ごと照らす 似た名前の人のファイルは触らない
+    名前を短くする前の形（元の名前の頭をそのまま使った物）も同じ書く先の物として数える
+    （:func:`_kept_stamp`） 古い順は名前ではなく時刻で並べる
     """
-    shape = re.compile(
-        re.escape(f"{_kept_stem(path)}.before-") + _BEFORE_STAMP.pattern + re.escape(path.suffix)
-    )
     stranded_shape = re.compile(
-        r"\.(?P<original>" + shape.pattern + r")\.[0-9a-f]+" + re.escape(_DELETING_SUFFIX)
+        r"\.(?P<original>.+)\.[0-9a-f]+" + re.escape(_DELETING_SUFFIX), re.DOTALL
     )
     left: list[str] = []
     restored: set[str] = set()
@@ -616,7 +612,11 @@ def _tidy_kept(path: Path, keep: int) -> list[Path] | None:
             names = folder.names()
             for name in sorted(names):
                 found = stranded_shape.fullmatch(name)
-                if found is None or not _is_file_in(folder, name):
+                if (
+                    found is None
+                    or _kept_stamp(path, found["original"]) is None
+                    or not _is_file_in(folder, name)
+                ):
                     continue
                 try:
                     folder.rename(name, found["original"], replace=False)
@@ -627,11 +627,12 @@ def _tidy_kept(path: Path, keep: int) -> list[Path] | None:
             seen = {
                 name: status
                 for name in {*names, *restored}
-                if shape.fullmatch(name) and (status := _file_status_in(folder, name)) is not None
+                if _kept_stamp(path, name) is not None
+                and (status := _file_status_in(folder, name)) is not None
             }
     except OSError:
         return None
-    kept = sorted(seen)
+    kept = _by_stamp(path, seen)
     over = kept[: max(0, len(kept) - keep)]
     # 戻したばかりの物はこの回では消さない 消すかは次の片付けで改めて決める
     candidate = next((name for name in over if name not in restored), None)
@@ -807,26 +808,58 @@ def _is_file_in(folder: Folder, name: str) -> bool:
 #: 残した名前に足す分（``.before-`` と時刻・連番 26 字）と、Linux の片付けが消す途中に付ける
 #: 隠れた名前の分（頭の ``.`` と ``.<印>.deleting`` 印は 30 字まで見込む）
 _KEPT_TAIL = len(".before-") + 26 + 1 + 1 + 30 + len(".deleting")
+#: 残す名前に付ける後ろ（拡張子）の上限 これより長い後ろは付けない（:func:`_kept_parts`）
+_KEPT_SUFFIX_MAX = 32
 
 
-def _kept_stem(path: Path) -> str:
-    """残した前のファイルの名前の頭 長い名前は、時刻と連番を足しても上限に収まるところで切る
+def _kept_parts(path: Path) -> tuple[str, str]:
+    """残した前のファイルの名前の頭と後ろ 長い名前は、時刻と連番を足しても上限に収まるところで切る
 
     元の名前の頭を丸ごと使うと、上限に近い名前（長い日本語の題の作品など）では残す名前を
     付けられず、片付けの隠れた名前も作れない（PR #638 の CodeRabbit の指摘） 切ったときは、
-    切る前の名前全体から作る短い印を足す（:func:`_scratch_head` と同じ） 片付けの名前の形も
-    同じ頭で照らすので、切った名前も同じ書く先の物として数える
+    切る前の名前全体から作る短い印を足す（:func:`_scratch_head` と同じ） 後ろ（拡張子）が
+    長すぎて後ろだけで上限を食うときは、名前全体を頭にして後ろを付けない 後ろを残したまま頭を
+    削ると、削り切っても収まらず止まらない
     """
-    stem = path.stem
-    room = _NAME_MAX - _KEPT_TAIL - len(path.suffix.encode("utf-8"))
+    stem, suffix = path.stem, path.suffix
+    if len(suffix.encode("utf-8")) > _KEPT_SUFFIX_MAX:
+        stem, suffix = path.name, ""
+    room = _NAME_MAX - _KEPT_TAIL - len(suffix.encode("utf-8"))
     if len(stem.encode("utf-8")) <= room:
-        return stem
+        return stem, suffix
     digest = "~" + hashlib.sha256(path.name.encode("utf-8")).hexdigest()[:8]
     head = stem
     # バイトで収めれば字数も収まる UTF-8 のバイト数は、どの文字でも UTF-16 の字数以上
-    while len(head.encode("utf-8")) > room - len(digest):
+    # 後ろを上で抑えたので、空になる前に必ず収まる
+    while head and len(head.encode("utf-8")) > room - len(digest):
         head = head[:-1]
-    return head + digest
+    return head + digest, suffix
+
+
+def _kept_stamp(path: Path, name: str) -> str | None:
+    """``name`` が ``path`` の残した前のファイルの名前なら、その時刻と連番 違えば ``None``
+
+    今の形（:func:`_kept_parts`）に加え、名前を短くする前の形（元の名前の頭と後ろをそのまま
+    使った物）も見分ける 見分けないと、前の版で残した長い名前の物が世代の数に入らず、片付けも
+    知らせもされずに溜まる（PR #638 の CodeRabbit の指摘）
+    """
+    for stem, suffix in {_kept_parts(path), (path.stem, path.suffix)}:
+        head = f"{stem}.before-"
+        if not (name.startswith(head) and name.endswith(suffix)):
+            continue
+        stamp = name[len(head) : len(name) - len(suffix)] if suffix else name[len(head) :]
+        if _BEFORE_STAMP.fullmatch(stamp):
+            return stamp
+    return None
+
+
+def _by_stamp(path: Path, names: Iterable[str]) -> list[str]:
+    """``names`` のうち ``path`` の残した前のファイルの名前を、古い順（時刻と連番の順）に並べる
+
+    名前の順で並べると、短くした名前と短くする前の名前が混ざったときに作った順と食い違う
+    """
+    found = [(stamp, name) for name in names if (stamp := _kept_stamp(path, name)) is not None]
+    return [name for _stamp, name in sorted(found)]
 
 
 def _scratch_head(name: str) -> str:

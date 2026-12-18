@@ -285,6 +285,54 @@ class TestSave:
         assert window.is_modified
         assert window.project_path == previous
 
+    @HELD_WRITES
+    def test_generations_are_not_touched_by_a_save_refused_at_the_last_check(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、最後の照らしで断る保存のために世代の控えを足し、正しい古い世代を片付ける
+        # （PR #638 の CodeRabbit の指摘）
+        swapped: list[bool] = []
+        backed_up: list[Path] = []
+        real_save = save_project
+        real_is = native.safe_io_folder_is
+
+        def save_then_swap(project: Project, path: Path, **options: Any) -> None:
+            real_save(project, path, **options)
+            swapped.append(True)
+
+        def folder_is(handle: int, path: str) -> bool:
+            return not swapped and real_is(handle, path)
+
+        def back_up_kept(path: Path, kept: Path) -> str:
+            backed_up.append(kept)
+            return ""
+
+        monkeypatch.setattr(main_window, "save_project", save_then_swap)
+        monkeypatch.setattr(native, "safe_io_folder_is", folder_is)
+        monkeypatch.setattr(window, "_back_up_kept", back_up_kept)
+        _asked, box = _drive(window, _operation("save_project"), {})
+        assert swapped
+        assert isinstance(box.get("error"), ToolError)
+        assert backed_up == []
+
+    @HELD_WRITES
+    def test_no_copy_is_taken_when_generations_are_off(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、世代の控えを取らない設定でも、置き換えた作品を毎回丸ごと使い捨ての所へ写す
+        # （PR #638 の CodeRabbit の指摘）
+        window._preferences = replace(window._preferences, backup=False)
+        copied: list[Path] = []
+
+        def watched(source: Path, destination: Path, **options: Any) -> bytes:
+            copied.append(source)
+            return b""
+
+        monkeypatch.setattr(main_window, "copy_out_of_folder", watched)
+        _asked, box = _drive(window, _operation("save_project"), {})
+        assert box.get("error") is None
+        assert copied == []
+
     def test_outside_is_refused_without_asking(
         self, window: MainWindow, folder: Path, tmp_path: Path
     ) -> None:

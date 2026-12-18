@@ -538,14 +538,7 @@ mod os {
         }
         // 並べてから開くまでに、同じ名前へ別の物（ほかのアプリが書いている物）を付け替えられて
         // いれば消さない 名前だけで開くと、決めた物とは違う物を消す（PR #638 の CodeRabbit の指摘）
-        #[allow(clippy::unnecessary_cast)] // 型の幅は OS ごとに違う
-        let found = (
-            held.st_dev as u64,
-            u128::from(held.st_ino as u64),
-            held.st_size as u64,
-            (held.st_mtime as i64) * 1_000_000_000 + held.st_mtime_nsec as i64,
-        );
-        if found != expected {
+        if identity_of(&held) != expected {
             return false;
         }
         // SAFETY: 自分の記述子の設定だけを変える
@@ -554,7 +547,11 @@ mod os {
         {
             return false;
         }
-        let removed = remove_under_lease(folder, &text, name, file.0, &held);
+        // リースを取るまでの間に、ほかに開いていた書き手が書き換えて閉じたかもしれない（リースは
+        // 取った後に開く相手しか止めない） 取った後にもう一度見て、大きさと更新時刻まで並べた
+        // ときの物と同じときだけ消す（PR #638 の CodeRabbit の指摘）
+        let unchanged = status(file.0).is_ok_and(|now| identity_of(&now) == expected);
+        let removed = unchanged && remove_under_lease(folder, &text, name, file.0, &held);
         // SAFETY: 自分のリースを放す 閉じても放れるが、閉じるまでの間に開こうとする相手を待たせない
         unsafe { libc::fcntl(file.0, libc::F_SETLEASE, libc::F_UNLCK) };
         removed
@@ -601,6 +598,18 @@ mod os {
         }
         // SAFETY: hidden は NUL で終わる 自分だけが知る名前を外す
         unsafe { libc::unlinkat(folder, hidden.as_ptr(), 0) == 0 }
+    }
+
+    /// `os.stat` と同じ形の身元（装置・番号・大きさ・更新時刻のナノ秒）
+    #[cfg(target_os = "linux")]
+    fn identity_of(found: &libc::stat) -> (u64, u128, u64, i64) {
+        #[allow(clippy::unnecessary_cast)] // 型の幅は OS ごとに違う
+        (
+            found.st_dev as u64,
+            u128::from(found.st_ino as u64),
+            found.st_size as u64,
+            (found.st_mtime as i64) * 1_000_000_000 + found.st_mtime_nsec as i64,
+        )
     }
 
     #[cfg(target_os = "linux")]

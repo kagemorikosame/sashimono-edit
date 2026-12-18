@@ -330,7 +330,13 @@ from sashimono.core.emphasis import (
 )
 from sashimono.core.i18n import fill_later, tr_later
 from sashimono.core.io.aliases import Alias
-from sashimono.core.io.atomic import Expected, describe_waiting, expect_now
+from sashimono.core.io.atomic import (
+    Expected,
+    TargetChangedError,
+    describe_waiting,
+    expect_now,
+)
+from sashimono.core.io.folder_pin import folder_of, verify_pinned
 from sashimono.core.io.presets import Preset
 from sashimono.core.io.serialize import SUFFIX, json_text
 from sashimono.core.io.subtitles import SUBTITLE_SUFFIXES, subtitles_in_range
@@ -11146,6 +11152,27 @@ def _save_snapshot(host: EditorHost, arguments: dict[str, Any], consent: Consent
 # 同じ関数を通る
 
 
+def _probe_placed(host: EditorHost, path: Path) -> MediaItem:
+    """置いたばかりの生成物を、書く先のフォルダを押さえたまま読み込む
+
+    読み込みは名前で開く 押さえを放してから読むと、Linux と macOS では、その間に場所の行き先を
+    替えられたとき、置いた物ではない別の素材を作品に取り込む（PR #638 の CodeRabbit の指摘）
+    置いた直後と読み込んだ後の身元（押さえた手で見る）が同じで、フォルダも差し替えられて
+    いないときだけ取り込む 違えば ``TargetChangedError``（OSError）
+    守れる範囲 読み込む間だけ行き先を替えて、照らす前に戻す相手は外（その相手は作品が読む
+    素材そのものを後からいつでも替えられる）
+    """
+    with folder_of(path.parent) as folder:
+        placed = folder.stat(path.name)
+    media = host.probe(path)
+    with folder_of(path.parent) as folder:
+        now = folder.stat(path.name)
+    verify_pinned(path.parent)
+    if placed[:4] != now[:4]:
+        raise TargetChangedError(f"置いた後に別の物へ替わったので読み込みません: {path}")
+    return media
+
+
 @dataclass(frozen=True, slots=True)
 class StillPlan:
     """静止画を素材にする 1 回の中身 確かめの箱を出す前に決める"""
@@ -11272,9 +11299,9 @@ def write_and_import_still(
     try:
         with pinned_place(host, consent.target) as path:
             drawn = host.write_snapshot(path, plan.frame, expect=_basis(consent))
+            media = _probe_placed(host, path)
     except OSError as exc:
         raise ToolError(fill_later("静止画を書けませんでした: {exc}", exc=exc)) from exc
-    media = host.probe(path)
     project = _project(host)
     commands: list[Command] = (
         place_media(
@@ -11879,11 +11906,11 @@ def write_and_place_narration(
     try:
         with pinned_place(host, consent.target) as path:
             host.write_narration(path, spoken.wav, expect=_basis(consent))
+            media = _probe_placed(host, path)
     except OSError as exc:
         raise ToolError(
             fill_later("ナレーションの WAV を書けませんでした: {exc}", exc=exc)
         ) from exc
-    media = host.probe(path)
     if not media.has_audio:
         raise ToolError(fill_later("書いた WAV に音がありません: {path}", path=path))
     if plan.subtitles:

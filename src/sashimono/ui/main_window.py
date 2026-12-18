@@ -184,7 +184,11 @@ from sashimono.core.io.library import Library
 from sashimono.core.io.media_memory import MediaMemory, fingerprint, with_remembered
 from sashimono.core.io.pre_upgrade import keep_pre_upgrade_of_approved
 from sashimono.core.io.recovery import TrimItem, restore_unplaced
-from sashimono.core.io.serialize import PRE_UPGRADE_SUFFIX, keep_pre_upgrade_copy
+from sashimono.core.io.serialize import (
+    PRE_UPGRADE_SUFFIX,
+    PROJECT_SIZE_LIMIT,
+    keep_pre_upgrade_copy,
+)
 from sashimono.core.material_library import (
     LibraryFolder,
     MaterialLibrary,
@@ -550,6 +554,16 @@ def _add_to_message(exc: OSError, note: str) -> None:
         exc.args = (note,)
 
 
+def _exists_in(path: Path) -> bool:
+    """``path`` が今あるか 書く先のフォルダの手から見る"""
+    try:
+        with folder_of(path.parent) as folder:
+            folder.stat(path.name)
+    except OSError:
+        return False
+    return True
+
+
 def _copy_note(path: Path, copy: Path | None) -> str:
     """AI の保存の後、前の版で開ける写しを ``.bak`` 以外の名前に置いたときに知らせる言葉
 
@@ -558,12 +572,7 @@ def _copy_note(path: Path, copy: Path | None) -> str:
     置き換えた前の作品（同じ中身）を残した知らせが代わりになる（PR #638 の CodeRabbit の指摘）
     """
     bak = path.with_name(path.name + PRE_UPGRADE_SUFFIX)
-    if copy is None or copy == bak:
-        return ""
-    try:
-        with folder_of(path.parent) as folder:
-            folder.stat(copy.name)
-    except OSError:
+    if copy is None or copy == bak or not _exists_in(copy):
         return ""
     return tr(
         "（前の版で開ける写しは {name} に置いた {bak} は前の写しのまま）",
@@ -3702,6 +3711,7 @@ class MainWindow(QMainWindow):
         世代の控えは置き換えた後に、退けて残した前のファイルから取る（置けなかった保存で古い
         世代を消さない）
         """
+        kept: Path | None = None
         if expect is None:
             note = self._back_up_before(path, path)
             save_project(self._document.project, path)
@@ -3713,15 +3723,24 @@ class MainWindow(QMainWindow):
                 save_project(self._document.project, path, expect=approved, make_parents=False)
             except OSError as exc:
                 # 保存は断られても、前の版で開ける写しは置いた 黙ると、人は写しがどこにあるかを
-                # 知らない（PR #638 の CodeRabbit の指摘）
-                if copy is not None:
+                # 知らない（PR #638 の CodeRabbit の指摘） 知らせるのは今ある物だけ 写しが
+                # 片付けで消えていれば、残した前の作品（同じ中身）の場所を知らせる
+                if copy is not None and _exists_in(copy):
                     _add_to_message(
                         exc, tr("（前の版で開ける写しは {name} にある）", name=copy.name)
+                    )
+                elif approved.kept and _exists_in(approved.kept[-1]):
+                    _add_to_message(
+                        exc,
+                        tr(
+                            "（置き換える前の作品は {name} として残した）",
+                            name=approved.kept[-1].name,
+                        ),
                     )
                 raise
             note = _copy_note(path, copy)
             if approved.kept:
-                note += self._back_up_kept(path, approved.kept[-1])
+                kept = approved.kept[-1]
                 note += tr(
                     "（置き換える前の作品は {name} として残した）", name=approved.kept[-1].name
                 )
@@ -3745,6 +3764,10 @@ class MainWindow(QMainWindow):
         # 移されたフォルダの中になる 照らす前に印を付けると、断った保存が保存済みに見える
         # 違えば FolderSwappedError（OSError）で、呼ぶ側が書けなかった時と同じく戻す
         verify_pinned(path.parent)
+        # 世代の控えを足して古い世代を片付けるのは、最後の照らしを通った後 先にすると、断る
+        # 保存のために正しい古い世代を消す（PR #638 の CodeRabbit の指摘）
+        if kept is not None:
+            note += self._back_up_kept(path, kept)
         self._mark_saved()
         self._update_title()
         return note
@@ -3758,6 +3781,10 @@ class MainWindow(QMainWindow):
         照らした後に差し替えられたとき、差し替えた先の同じ名前の物を控えにする
         （PR #638 の CodeRabbit の指摘） 違えば FolderSwappedError（OSError）
         """
+        # 世代の控えを取らない設定なら写さない 写すと、要らない作品の大きさの写しを毎回
+        # 使い捨ての所へ作る（PR #638 の CodeRabbit の指摘）
+        if not self._preferences.backup:
+            return ""
         verify_pinned(path.parent)
         # 使い捨ての所を作る・写す・片付けるのどこで失敗しても、保存は止めずに控えの警告にする
         # （_back_up_before と同じ 控えのためにいまの作業のほうを失わない） 照らしは上で済ませて
@@ -3767,7 +3794,8 @@ class MainWindow(QMainWindow):
                 prefix="sashimono-kept-", ignore_cleanup_errors=True
             ) as scratch:
                 snapshot = Path(scratch) / kept.name
-                copy_out_of_folder(kept, snapshot)
+                # 退けた物は許した後も別の書き手が伸ばせる 作品の上限で止める
+                copy_out_of_folder(kept, snapshot, limit=PROJECT_SIZE_LIMIT)
                 # 前の版で開ける写しは置く前に取った（_keep_pre_upgrade_of_approved）
                 return self._back_up_before(path, snapshot, pre_upgrade=False)
         except OSError as exc:

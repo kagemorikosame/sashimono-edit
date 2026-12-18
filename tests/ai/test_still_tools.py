@@ -65,6 +65,23 @@ class TestSnapshotToMedia:
         assert result["clip_ids"] == []
 
     @HELD_WRITES
+    def test_a_still_swapped_before_it_is_read_is_not_imported(self, host: FakeHost) -> None:
+        # 壊れると、置いた PNG の名前へ別の物を付け替えられたとき、置いた物ではない素材を
+        # 作品に取り込む（PR #638 の CodeRabbit の指摘）
+        before = len(host.document.project.media)
+
+        def swap_then_read(path: Path) -> MediaItem:
+            other = path.with_name("別.png")
+            other.write_bytes(b"someone else")
+            other.replace(path)
+            return MediaItem(path=path)
+
+        setattr(host, "probe", swap_then_read)  # noqa: B010  mypy がメソッドへの代入を断る
+        with pytest.raises(ToolError, match="替わった"):
+            _make(host, frame=0)
+        assert len(host.document.project.media) == before
+
+    @HELD_WRITES
     def test_placing_puts_the_still_for_the_set_length(self, host: FakeHost) -> None:
         # 壊れると、置いた静止画が再生ヘッドからずれるか、設定した長さにならない
         host.seek(30)

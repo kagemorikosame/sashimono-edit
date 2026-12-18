@@ -805,18 +805,46 @@ class TestPinnedFolder:
             atomic.copy_out_of_folder(source, destination, limit=16)
         assert not destination.exists()
 
-    def test_kept_names_fit_the_name_limit(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(
+        "name",
+        ["長" * 80 + ".sme", "a." + "x" * 180, "a" * 200 + ".sme", "長" * 84],
+    )
+    def test_kept_names_fit_the_name_limit(self, tmp_path: Path, name: str) -> None:
         # 壊れると、上限に近い長い名前の作品で、残す名前も片付けの隠れた名前も作れない
-        path = tmp_path / ("長" * 80 + ".sme")
-        stem = atomic._kept_stem(path)
-        assert stem != path.stem
-        longest = "." + f"{stem}.before-20261015-101500-123456-000{path.suffix}"
+        # 後ろ（拡張子）だけで上限を食う名前では、頭を削る所が止まらない
+        path = tmp_path / name
+        stem, suffix = atomic._kept_parts(path)
+        longest = "." + f"{stem}.before-20261015-101500-123456-000{suffix}"
         longest += "." + "f" * 30 + ".deleting"
         assert len(longest.encode("utf-8")) <= 255
-        # 違う長い名前は違う頭になる（同じ書く先の物としか数えない）
-        other = tmp_path / ("長" * 79 + "短.sme")
-        assert atomic._kept_stem(other) != stem
-        assert atomic._kept_stem(tmp_path / "作品.sme") == "作品"
+        assert atomic._kept_stamp(path, f"{stem}.before-20261015-101500-123456-000{suffix}")
+
+    def test_long_names_get_distinct_heads(self, tmp_path: Path) -> None:
+        # 壊れると、頭の同じ別の長い名前の残した物を、自分の物として数えて片付ける
+        path = tmp_path / ("長" * 80 + ".sme")
+        stem, suffix = atomic._kept_parts(path)
+        assert stem != path.stem
+        assert suffix == ".sme"
+        assert atomic._kept_parts(tmp_path / ("長" * 79 + "短.sme"))[0] != stem
+        assert atomic._kept_parts(tmp_path / "作品.sme") == ("作品", ".sme")
+
+    def test_kept_files_named_before_shortening_are_counted_and_tidied(
+        self, tmp_path: Path
+    ) -> None:
+        # 壊れると、名前を短くする前の形で残した前のファイルが世代の数に入らず、片付けも
+        # 知らせもされずに溜まる 並べる順は名前でなく時刻
+        path = tmp_path / ("長" * 70 + ".sme")
+        stem, suffix = atomic._kept_parts(path)
+        assert stem != path.stem
+        older = tmp_path / f"{path.stem}.before-20261015-101500-123456-000{suffix}"
+        newer = tmp_path / f"{stem}.before-20261016-101500-123456-000{suffix}"
+        for item in (older, newer):
+            item.write_bytes(b"before")
+        left = atomic._tidy_kept(path, 1)
+        # 消せたか、消せずに知らせたかのどちらか（Linux は消す途中の隠れた名前が上限を超える
+        # ので消さずに知らせる） 新しい方には触らない
+        assert left == ([] if not older.exists() else [older])
+        assert newer.exists()
 
     def test_a_project_in_a_pinned_folder_is_counted_from_the_pinned_place(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
