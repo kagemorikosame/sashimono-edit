@@ -73,6 +73,7 @@ __all__ = [
     "clip_to_json",
     "effect_from_json",
     "effect_to_json",
+    "is_older_format",
     "json_text",
     "keep_pre_upgrade_copy",
     "load_project",
@@ -1236,6 +1237,16 @@ def save_project(
 PRE_UPGRADE_SUFFIX = ".bak"
 
 
+def is_older_format(path: Path) -> bool:
+    """``path`` が今より古い形式の作品か 読めない・作品でない物は偽"""
+    try:
+        root = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return False
+    version = root.get("version") if isinstance(root, dict) else None
+    return isinstance(version, int) and not isinstance(version, bool) and version < FORMAT_VERSION
+
+
 def keep_pre_upgrade_copy(path: Path, source: Path | None = None) -> Path | None:
     """上書きしようとしているファイルが古い形式なら、横に ``名前.sme.bak`` として写しを残す
 
@@ -1250,12 +1261,7 @@ def keep_pre_upgrade_copy(path: Path, source: Path | None = None) -> Path | None
     """
     path = Path(path)
     origin = Path(source) if source is not None else path
-    try:
-        root = json.loads(origin.read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError):
-        return None
-    version = root.get("version") if isinstance(root, dict) else None
-    if not isinstance(version, int) or isinstance(version, bool) or version >= FORMAT_VERSION:
+    if not is_older_format(origin):
         return None
     copy = path.with_name(path.name + PRE_UPGRADE_SUFFIX)
     # 新しく作った仮のファイルへ写して名前を付け替える（#327） copy2 は写す先を開いて

@@ -31,6 +31,7 @@ __all__ = [
     "safe_io_close_folder",
     "safe_io_create",
     "safe_io_delete_if_unheld",
+    "safe_io_folder_identity",
     "safe_io_folder_is",
     "safe_io_folder_real_path",
     "safe_io_hold_problem",
@@ -112,7 +113,7 @@ def memory_parse_status(text: str) -> tuple[int, int] | None:
 #
 # 呼ぶ側は ``core/io/folder_pin.py``（フォルダの手）と ``core/io/locks.py``（錠） OS ごとの手段の
 # 違いは Rust の側で分けてあり、ここから先は OS で分かれない 手（handle）は Windows のハンドルか
-# 記述子の番号 押さえない Windows の手は 0（何も開かない）
+# 記述子の番号 押さえない Windows の手は、属性を読むだけの権利で開いた身元用のハンドル
 
 
 def safe_io_open_folder(path: str, hold: bool) -> int:
@@ -127,6 +128,13 @@ def safe_io_close_folder(handle: int) -> None:
     with _loading():
         import sashimono.native._ext as _ext
     _ext.safe_io_close_folder(handle)
+
+
+def safe_io_folder_identity(handle: int) -> tuple[int, int]:
+    """持っているフォルダの身元（装置・番号）"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    return _ext.safe_io_folder_identity(handle)
 
 
 def safe_io_folder_is(handle: int, path: str) -> bool:

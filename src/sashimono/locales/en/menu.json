@@ -280,6 +280,7 @@
     "（ほかの作品の分は覚えられなかった: {error}）": " (could not remember it for other projects: {error})",
     "（ほかの作品の分も消した）": " (also cleared for other projects)",
     "（バックアップは作れなかった: {error}）": " (could not create a backup: {error})",
+    "前の版で開ける写し（{name}）を作れないので、新しい形式では保存しません: {error}": "Not saving in the new format because the copy for older versions ({name}) could not be made: {error}",
     "（保存した場所は設定に書けなかったので覚えていません: {error}）": " (the location was not remembered because it could not be written to the settings: {error})",
     "（元の退避は消せなかったので、次の起動でもう 1 度尋ねます）": " (The original autosave could not be deleted, so you will be asked again at next launch.)",
     "（古いバックアップ {count} 本は消せなかったので残した）": " ({count} old backup(s) could not be deleted and were kept)",

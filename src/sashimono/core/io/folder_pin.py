@@ -137,6 +137,10 @@ class Folder:
                 f"{self.path}"
             )
 
+    def identity(self) -> tuple[int, int]:
+        """開いたフォルダの身元（装置・番号） 人が許したときのフォルダと比べるのに使う"""
+        return native.safe_io_folder_identity(self._handle)
+
     def delete_if_unheld(self, name: str) -> bool:
         """誰も開いていないときだけ消す 消せたら真
 

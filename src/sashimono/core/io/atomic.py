@@ -39,6 +39,7 @@ __all__ = [
     "find_aside",
     "held_for_update",
     "restore_aside",
+    "verify_folder",
     "write_atomic",
     "write_atomic_bytes",
 ]
@@ -168,6 +169,21 @@ def copy_out_of_folder(
         with Path(destination).open("xb") as writer:
             shutil.copyfileobj(reader, writer, _COPY_CHUNK)
             writer.flush()
+            # 写している間に、開いた物が書き換えられていないかを写し終えた後にも照らす 開いた
+            # 直後だけ照らすと、その場で書き換えた別の版を写して許した物の控えにする
+            # （PR #638 の CodeRabbit の指摘）
+            after = os.fstat(reader.fileno())
+            if (
+                identity is not None
+                and (
+                    after.st_dev,
+                    after.st_ino,
+                    after.st_size,
+                    after.st_mtime_ns,
+                )
+                != identity
+            ):
+                raise TargetChangedError(f"写している間に中身が変わったので写しません: {source}")
             # 権限も元に合わせる 合わせないと既定の権限（umask 022 なら 0644）になり、控えへ
             # 写したときに、元の作品を読めなかった人も前の中身を読める（PR #638 の CodeRabbit）
             # 開いた記述子へ合わせる（:func:`copy_atomic` の keep_stat と同じ Windows は時刻だけ）
@@ -222,6 +238,12 @@ class Expected:
     #: 無いのと区別する 区別しないと、溜まっているかもしれないのに何も知らせない
     #: 凍った dataclass なので、書いた後に中身を入れ替えられる入れ物にしてある
     unlisted: list[Path] = field(default_factory=list, compare=False)
+    #: 確かめたときの書く先のフォルダの身元（装置・番号 :meth:`Folder.identity`） 分からなければ
+    #: ``None`` 書くときに押さえたフォルダと比べる（:func:`verify_folder`） 許した後に作品の
+    #: フォルダや書き出し先のリンクの先を変えられると、書く直前に場所を解決し直したときに別の
+    #: フォルダを押さえる そこに同じ名前が無ければ、人が許していない場所へ新しく作る
+    #: （PR #638 の CodeRabbit の指摘） 照らす身元は ``identity`` だけなので比べない
+    folder: tuple[int, int] | None = field(default=None, compare=False)
 
 
 class TargetChangedError(FileExistsError):
@@ -244,12 +266,44 @@ class AsideRestoreError(OSError):
 
 
 def expect_now(path: Path) -> Expected:
-    """``path`` の今の身元を覚える リンクは辿らない（リンクそのものを書く先と見る）"""
+    """``path`` の今の身元と、そのフォルダの身元を覚える
+
+    リンクは辿らない（リンクそのものを書く先と見る）
+    """
+    path = Path(path)
+    folder: tuple[int, int] | None
     try:
-        status = Path(path).stat(follow_symlinks=False)
+        with folder_of(path.parent) as opened:
+            folder = opened.identity()
+    except OSError:
+        # フォルダが無い・開けない 書くときも同じく書けないので、ここでは覚えないだけにする
+        folder = None
+    try:
+        status = path.stat(follow_symlinks=False)
     except FileNotFoundError:
-        return Expected(None)
-    return Expected((status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns))
+        return Expected(None, folder=folder)
+    return Expected(
+        (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns), folder=folder
+    )
+
+
+def verify_folder(path: Path, expect: Expected) -> None:
+    """``path`` を書くフォルダ（押さえていれば押さえた物）が、許したときのフォルダかを照らす
+
+    違えば :class:`TargetChangedError` 許したときのフォルダを覚えていなければ何もしない
+    書く前（控えを取る前も）に呼ぶ
+    """
+    if expect.folder is None:
+        return
+    with folder_of(Path(path).parent) as folder:
+        _verify_folder_of(folder, path, expect)
+
+
+def _verify_folder_of(folder: Folder, path: Path, expect: Expected) -> None:
+    if expect.folder is not None and folder.identity() != expect.folder:
+        raise TargetChangedError(
+            f"書く先のフォルダが許した後に別のフォルダへ変わったので書きません: {path}"
+        )
 
 
 def _write(path: Path, data: bytes, *, durable: bool, expect: Expected | None = None) -> None:
@@ -277,6 +331,8 @@ def _fill(
     # （:func:`~sashimono.core.io.folder_pin.pin_folder`）の中なら押さえた手が渡り、Linux と
     # macOS でも、押さえている間に差し替えられた先へは書かない
     with folder_of(path.parent) as folder:
+        if expect is not None:
+            _verify_folder_of(folder, path, expect)
         # 仮のファイルは必ず新しく作る 同じ名前の物が先に置かれていたら、その中身へは
         # 書かずに断る 開いて上書きすると、置かれていたのが元の素材へのハードリンクだったとき
         # 元の素材の中身を書き換える 断った名前は自分の物ではないので片付けない
@@ -428,33 +484,46 @@ def _tidy_kept(path: Path, keep: int) -> list[Path] | None:
     たびにまとめて消さない） 消せずに残っている物（``keep`` 本を超えた分と、下の隠れた名前）を
     古い順に返す 呼ぶ側が知らせる フォルダを並べられなければ ``None``（残りが無いのと分ける）
 
-    消す途中で落ちて残った隠れた名前（Linux の ``.<残した名前>.<印>.deleting``）も、誰も開いて
-    いなければ片付ける 残すと、消したはずの前のファイルが見えないまま溜まる 形は残した名前の
-    形（時刻・3 桁の連番・元の後ろ）と印まで丸ごと照らす 似た名前の人のファイルは消さない
+    消す途中で落ちて残った隠れた名前（Linux の ``.<残した名前>.<印>.deleting``）は消さずに、
+    置き換えない改名で元の残した名前へ戻す 隠れた名前のままでは、消すと決めた物か、照らして
+    違ったので戻すはずだった物（別のアプリが付け替えた物・誰かが開いた物）かを見分けられない
+    戻した物は普通の残した物として、次の片付けで改めて開いている人を確かめてから消す
+    戻せなければ（元の名前が埋まっている）消さずに知らせる 形は残した名前の形（時刻・3 桁の
+    連番・元の後ろ）と印まで丸ごと照らす 似た名前の人のファイルは触らない
     """
     shape = re.compile(
         re.escape(f"{path.stem}.before-") + _BEFORE_STAMP.pattern + re.escape(path.suffix)
     )
     stranded_shape = re.compile(
-        r"\." + shape.pattern + r"\.[0-9a-f]+" + re.escape(_DELETING_SUFFIX)
+        r"\.(?P<original>" + shape.pattern + r")\.[0-9a-f]+" + re.escape(_DELETING_SUFFIX)
     )
+    left: list[str] = []
+    restored: set[str] = set()
     try:
         with folder_of(path.parent) as folder:
             names = folder.names()
+            for name in sorted(names):
+                found = stranded_shape.fullmatch(name)
+                if found is None or not _is_file_in(folder, name):
+                    continue
+                try:
+                    folder.rename(name, found["original"], replace=False)
+                except OSError:
+                    left.append(name)
+                else:
+                    restored.add(found["original"])
             kept = sorted(
-                name for name in names if shape.fullmatch(name) and _is_file_in(folder, name)
-            )
-            stranded = sorted(
                 name
-                for name in names
-                if stranded_shape.fullmatch(name) and _is_file_in(folder, name)
+                for name in {*names, *restored}
+                if shape.fullmatch(name) and _is_file_in(folder, name)
             )
     except OSError:
         return None
-    left = [name for name in stranded if not _delete_if_unheld(path.parent / name)]
     over = kept[: max(0, len(kept) - keep)]
-    if over and _delete_if_unheld(path.parent / over[0]):
-        over = over[1:]
+    # 戻したばかりの物はこの回では消さない 消すかは次の片付けで改めて決める
+    candidate = next((name for name in over if name not in restored), None)
+    if candidate is not None and _delete_if_unheld(path.parent / candidate):
+        over.remove(candidate)
     return [path.parent / name for name in (*left, *over)]
 
 

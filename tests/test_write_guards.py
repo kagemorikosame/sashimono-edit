@@ -10,12 +10,14 @@ AI の保存と書き出しはこの 2 つに乗っている ここが落ちる�
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 import uuid
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, tzinfo
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -455,15 +457,20 @@ class TestTidyingKeepsWhatOthersHold:
             signal.signal(urgent, previous)
         assert kept.exists()
 
-    @_HOLDERS_UNSEEN
-    def test_a_name_stranded_while_deleting_is_tidied(self, tmp_path: Path) -> None:
-        # 壊れると、消す途中で落ちて残った隠れた名前（Linux）が、見えないまま溜まる
+    def test_a_stranded_name_is_put_back_not_deleted(self, tmp_path: Path) -> None:
+        # 壊れると、消す途中で残った隠れた名前を、前の片付けで消さないと決めた物（別のアプリが
+        # 付け替えた物・誰かが開いた物）か見分けずに消す（PR #638 の CodeRabbit の指摘）
         target = tmp_path / "完成.mp4"
         target.write_bytes(b"0")
         stranded = tmp_path / ".完成.before-20261015-101500-123456-000.mp4.0a1b.deleting"
         stranded.write_bytes(b"before")
-        write_atomic(target, "1", expect=replace(expect_now(target), keep=1))
+        expect = replace(expect_now(target), keep=1)
+        write_atomic(target, "1", expect=expect)
+        original = tmp_path / "完成.before-20261015-101500-123456-000.mp4"
         assert not stranded.exists()
+        assert original.read_bytes() == b"before"
+        # 戻した回では消さず、世代を超えた分として知らせる
+        assert expect.waiting == [original]
 
     def test_what_cannot_be_tidied_is_reported_not_piled_up_silently(self, tmp_path: Path) -> None:
         # 壊れると、開いている物や確かめられない OS の物が世代の数を超えても黙って溜まり、
@@ -482,19 +489,18 @@ class TestTidyingKeepsWhatOthersHold:
         assert str(oldest) in atomic.describe_waiting(expect)
         assert atomic.describe_waiting(Expected(None)) == ""
 
-    def test_a_stranded_name_that_cannot_be_tidied_is_reported(self, tmp_path: Path) -> None:
-        # 壊れると、消す途中で残った隠れた名前を消せないとき、見えないまま黙って溜まる
+    def test_a_stranded_name_that_cannot_be_put_back_is_reported(self, tmp_path: Path) -> None:
+        # 壊れると、元の名前が埋まっていて戻せない隠れた名前が、見えないまま黙って溜まるか消される
         target = tmp_path / "完成.mp4"
         target.write_bytes(b"0")
+        original = tmp_path / "完成.before-20261015-101500-123456-000.mp4"
+        original.write_bytes(b"taken")
         stranded = tmp_path / ".完成.before-20261015-101500-123456-000.mp4.0a1b.deleting"
         stranded.write_bytes(b"before")
-        release = _hold_sharing_delete(stranded)
-        try:
-            expect = replace(expect_now(target), keep=5)
-            write_atomic(target, "1", expect=expect)
-        finally:
-            release()
-        assert stranded.exists()
+        expect = replace(expect_now(target), keep=5)
+        write_atomic(target, "1", expect=expect)
+        assert stranded.read_bytes() == b"before"
+        assert original.read_bytes() == b"taken"
         assert expect.waiting == [stranded]
 
     def test_a_user_file_shaped_like_a_stranded_name_is_left_alone(self, tmp_path: Path) -> None:
@@ -703,6 +709,52 @@ class TestPinnedFolder:
         monkeypatch.setattr(native, "safe_io_folder_is", lambda handle, path: False)
         with pytest.raises(FolderSwappedError, match="移した先に残っています"):
             write_atomic(target, "新しい中身")
+
+    def test_a_folder_replaced_after_approval_is_not_written_into(self, tmp_path: Path) -> None:
+        # 壊れると、許した後に作品のフォルダ（やそこへのリンク）を別のフォルダへ替えられたとき、
+        # 書く直前に解決し直した別のフォルダを押さえ、同じ名前が無ければ人が許していない場所へ
+        # 新しく作る（PR #638 の CodeRabbit の指摘）
+        place = tmp_path / "out"
+        place.mkdir()
+        target = place / "字幕.srt"
+        expect = expect_now(target)
+        place.rename(tmp_path / "moved")
+        place.mkdir()
+        with pytest.raises(TargetChangedError, match="別のフォルダ"):
+            write_atomic(target, "新しい中身", expect=expect)
+        assert list(place.iterdir()) == []
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="名前付きパイプをフォルダに置けるのは Unix")
+    def test_a_named_pipe_is_refused_without_waiting(self, tmp_path: Path) -> None:
+        # 壊れると、承認した作品を名前付きパイプへ差し替えられたとき、控えのために読もうとして
+        # 書き手が現れるまで止まり、編集画面ごと動かなくなる（PR #638 の CodeRabbit の指摘）
+        pipe = tmp_path / "作品.sme"
+        # mypy は Windows として読み、Windows に無い os.mkfifo を断る
+        # 区切った中は Unix だけと読ませる
+        if sys.platform != "win32":
+            os.mkfifo(pipe)
+        with folder_of(tmp_path) as folder, pytest.raises(OSError):
+            folder.open_read(pipe.name)
+
+    def test_a_copy_changed_while_copying_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、写している間に許した物がその場で書き換えられたとき、別の版を許した物の控えにする
+        # （PR #638 の CodeRabbit の指摘）
+        source = tmp_path / "作品.sme"
+        source.write_bytes(b"old")
+        found = source.stat()
+        identity = (found.st_dev, found.st_ino, found.st_size, found.st_mtime_ns)
+        real_copy = shutil.copyfileobj
+
+        def change_while_copying(reader: Any, writer: Any, length: int = 0) -> None:
+            real_copy(reader, writer, length)
+            with source.open("ab") as more:
+                more.write(b" and more")
+
+        monkeypatch.setattr(shutil, "copyfileobj", change_while_copying)
+        with pytest.raises(TargetChangedError, match="写している間"):
+            atomic.copy_out_of_folder(source, tmp_path / "写し.sme", identity=identity)
 
     def test_a_folder_opened_without_holding_notices_a_replacement(self, tmp_path: Path) -> None:
         # 壊れると、Windows の押さえない手が何も持たず、書いている間にフォルダを移して同じ場所へ

@@ -207,6 +207,13 @@ mod os {
         Ok(same(&held, &named))
     }
 
+    /// 開いたフォルダの身元（装置・番号）
+    pub fn folder_identity(handle: Handle) -> io::Result<(u64, u64)> {
+        let held = status(descriptor(handle)?)?;
+        #[allow(clippy::unnecessary_cast)] // 型の幅は OS ごとに違う
+        Ok((held.st_dev as u64, held.st_ino as u64))
+    }
+
     /// 開いたフォルダの本当の場所は照らさない 書く所はすべて記述子が基準なので、場所の文字が
     /// どう変わっても書く先は変わらない（身元は `folder_is` で照らす）
     pub fn real_path(_handle: Handle) -> io::Result<Option<OsString>> {
@@ -347,13 +354,50 @@ mod os {
         // 張るのは名前そのもの（リンクなら辿らない 印 0） 先があれば断るので置き換えない
         // SAFETY: どちらの名前も NUL で終わる
         check(unsafe { libc::linkat(from_folder, from.as_ptr(), to_folder, to.as_ptr(), 0) })?;
-        // 張った後に元の名前が無いのは、別の片付けが先に外したとき 新しい名前は置けているので
-        // 成功として返す 失敗と返すと、置けた控えを置けなかったと読んで控え直しに進む
-        // SAFETY: 名前は NUL で終わる
-        match check(unsafe { libc::unlinkat(from_folder, from.as_ptr(), 0) }) {
-            Err(error) if error.raw_os_error() != Some(libc::ENOENT) => Err(error),
-            _ => Ok(()),
+        let placed = status_at(to_folder, to, libc::AT_SYMLINK_NOFOLLOW)?;
+        drop_old_name(from_folder, from, &placed)
+    }
+
+    /// 張った後に元の名前を外す 外すのは、張った物と同じ実体のときだけ
+    ///
+    /// 張ってから名前で外すと、その間に元の名前へ別のファイルを付け替えられたとき、そちらを
+    /// 消す（PR #638 の CodeRabbit の指摘） 元の名前を自分だけが知る名前へ 1 度に移し（移すのは
+    /// 名前に今ある物そのもの）、移した物が張った物と同じときだけ消す 違えば元の名前へ戻す
+    /// 戻せなければ消さずに残し、張った新しい名前は置けているので成功として返す
+    fn drop_old_name(folder: libc::c_int, from: &CString, placed: &libc::stat) -> io::Result<()> {
+        let mut hidden = b".".to_vec();
+        hidden.extend_from_slice(from.as_bytes());
+        hidden.extend_from_slice(format!(".{}.linked", unique()).as_bytes());
+        let hidden = c_text(OsStr::from_bytes(&hidden))?;
+        // SAFETY: どちらの名前も NUL で終わる
+        if let Err(error) =
+            check(unsafe { libc::renameat(folder, from.as_ptr(), folder, hidden.as_ptr()) })
+        {
+            // 元の名前が無いのは、別の片付けが先に外したとき 新しい名前は置けているので成功と
+            // して返す 失敗と返すと、置けた控えを置けなかったと読んで控え直しに進む
+            return if error.raw_os_error() == Some(libc::ENOENT) {
+                Ok(())
+            } else {
+                Err(error)
+            };
         }
+        match status_at(folder, &hidden, libc::AT_SYMLINK_NOFOLLOW) {
+            Ok(moved) if same(placed, &moved) => {
+                // SAFETY: hidden は NUL で終わる 自分だけが知る名前を外す
+                check(unsafe { libc::unlinkat(folder, hidden.as_ptr(), 0) })?;
+            }
+            _ => {
+                // 別の物を移した 張って元の名前へ戻し（先があれば断る）、戻せたら隠れた名前を外す
+                // SAFETY: どちらの名前も NUL で終わる
+                let back =
+                    unsafe { libc::linkat(folder, hidden.as_ptr(), folder, from.as_ptr(), 0) };
+                if back == 0 {
+                    // SAFETY: hidden は NUL で終わる
+                    unsafe { libc::unlinkat(folder, hidden.as_ptr(), 0) };
+                }
+            }
+        }
+        Ok(())
     }
 
     /// 開いたフォルダの中の名前を並べる 名前で並べると、差し替えた先の名前を拾う
@@ -408,12 +452,29 @@ mod os {
         unsafe { libc::__error() }
     }
 
-    /// 開いたフォルダの中の名前を読むために開く リンクは辿らない
+    /// 開いたフォルダの中の名前を読むために開く リンクは辿らない 普通のファイルだけを開く
+    ///
+    /// 待たずに開き（O_NONBLOCK）、普通のファイルでなければ閉じて断る 名前付きパイプへ
+    /// 差し替えられたとき、待って開くと書き手が現れるまで止まり、編集画面ごと動かなくなる
+    /// （PR #638 の CodeRabbit の指摘） 普通のファイルと分かった後は待つ形へ戻す
     pub fn open_read(handle: Handle, _folder: &Path, name: &OsStr) -> io::Result<libc::c_int> {
         let text = c_text(name)?;
-        let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        let flags =
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK | libc::O_NOCTTY;
         // SAFETY: text は NUL で終わる
-        check(unsafe { libc::openat(descriptor(handle)?, text.as_ptr(), flags) })
+        let opened = Owned(check(unsafe {
+            libc::openat(descriptor(handle)?, text.as_ptr(), flags)
+        })?);
+        if status(opened.0)?.st_mode & libc::S_IFMT != libc::S_IFREG {
+            return Err(io::Error::from_raw_os_error(libc::EINVAL));
+        }
+        // SAFETY: 自分の記述子の印を読んで書くだけ
+        let current = check(unsafe { libc::fcntl(opened.0, libc::F_GETFL) })?;
+        // SAFETY: 同上
+        check(unsafe { libc::fcntl(opened.0, libc::F_SETFL, current & !libc::O_NONBLOCK) })?;
+        let number = opened.0;
+        std::mem::forget(opened);
+        Ok(number)
     }
 
     pub fn unlink(handle: Handle, _folder: &Path, name: &OsStr) -> io::Result<()> {
@@ -502,7 +563,7 @@ mod os {
             Ok(moved) if same(held, &moved) => {}
             _ => {
                 // 移したのは別の物 元の名前へ戻す（戻せなくても消さない 隠れた名前は次の片付けで
-                // 呼ぶ側が見つけ、消せなければ知らせる）
+                // 呼ぶ側が見つけ、消さずに元の名前へ戻すか人に知らせる）
                 let _ = rename_new(folder, &hidden, folder, text);
                 return false;
             }
@@ -891,6 +952,15 @@ mod os {
             == (named.volume, named.index_high, named.index_low))
     }
 
+    /// 開いたフォルダの身元（ボリュームの番号・ファイルの番号）
+    pub fn folder_identity(handle: Handle) -> io::Result<(u64, u64)> {
+        let held = information(raw(handle))?;
+        Ok((
+            u64::from(held.volume),
+            (u64::from(held.index_high) << 32) | u64::from(held.index_low),
+        ))
+    }
+
     pub fn real_path(handle: Handle) -> io::Result<Option<OsString>> {
         let mut buffer = vec![0_u16; 32768];
         // SAFETY: buffer の長さを渡す
@@ -1124,6 +1194,13 @@ fn safe_io_folder_is(py: Python<'_>, handle: Handle, path: PathBuf) -> PyResult<
         .map_err(|error| os_error(error, &path))
 }
 
+/// 持っているフォルダの身元（装置・番号） 人が許したときのフォルダと、書くときに押さえた
+/// フォルダが同じかを比べるのに使う
+#[pyfunction]
+fn safe_io_folder_identity(handle: Handle) -> PyResult<(u64, u64)> {
+    os::folder_identity(handle).map_err(|error| PyOSError::new_err(error.to_string()))
+}
+
 /// 持っているフォルダの本当の場所（Windows） 照らす要の無い OS では None
 #[pyfunction]
 fn safe_io_folder_real_path(handle: Handle) -> PyResult<Option<OsString>> {
@@ -1348,6 +1425,7 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(safe_io_close_folder, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_folder_is, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_folder_real_path, module)?)?;
+    module.add_function(wrap_pyfunction!(safe_io_folder_identity, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_create, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_list, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_open_read, module)?)?;

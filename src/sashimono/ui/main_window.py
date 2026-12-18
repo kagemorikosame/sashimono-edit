@@ -18,6 +18,7 @@ import re
 import tempfile
 import threading
 import time
+import uuid
 import weakref
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import asdict, dataclass, field, replace
@@ -175,16 +176,20 @@ from sashimono.core.io import (
 )
 from sashimono.core.io.atomic import (
     Expected,
-    TargetChangedError,
     copy_out_of_folder,
     expect_now,
+    verify_folder,
     write_atomic_bytes,
 )
-from sashimono.core.io.folder_pin import verify_pinned
+from sashimono.core.io.folder_pin import folder_of, verify_pinned
 from sashimono.core.io.library import Library
 from sashimono.core.io.media_memory import MediaMemory, fingerprint, with_remembered
 from sashimono.core.io.recovery import TrimItem, restore_unplaced
-from sashimono.core.io.serialize import keep_pre_upgrade_copy
+from sashimono.core.io.serialize import (
+    PRE_UPGRADE_SUFFIX,
+    is_older_format,
+    keep_pre_upgrade_copy,
+)
 from sashimono.core.material_library import (
     LibraryFolder,
     MaterialLibrary,
@@ -538,6 +543,11 @@ class _InputHold(QObject):
         ):
             self._hold()
         return False
+
+
+def _settled(placed: bool) -> None:
+    """始末する物が無いときの :meth:`MainWindow._keep_pre_upgrade_of_approved` の戻り"""
+    del placed
 
 
 class MainWindow(QMainWindow):
@@ -3665,17 +3675,24 @@ class MainWindow(QMainWindow):
         中身から取る 名前から取ると、照らす前に外のアプリが書き換えた中身で前の写し（.bak）と
         古い世代を潰し、保存が断られても控えだけ失う（#327） 前の版で開ける写し（.bak）は、
         新しい形式の本体を置く前に取る 置いてから取ると、その間に止まったとき、前の版へ戻しても
-        開ける物が残らない（PR #638 の CodeRabbit の指摘） 世代の控えは置き換えた後に、退けて
-        残した前のファイルから取る（置けなかった保存で古い世代を消さない）
+        開ける物が残らない（PR #638 の CodeRabbit の指摘） 取れなければ保存しない 本体の保存を
+        断ったときは前の写しへ戻す 世代の控えは置き換えた後に、退けて残した前のファイルから取る
+        （置けなかった保存で古い世代を消さない）
         """
         if expect is None:
             note = self._back_up_before(path, path)
             save_project(self._document.project, path)
         else:
             approved = replace(expect, keep=self._preferences.backup_generations)
-            note = self._keep_pre_upgrade_of_approved(path, approved)
-            # 親フォルダは作らない 確かめて押さえた既存のフォルダにだけ書く
-            save_project(self._document.project, path, expect=approved, make_parents=False)
+            settle = self._keep_pre_upgrade_of_approved(path, approved)
+            try:
+                # 親フォルダは作らない 確かめて押さえた既存のフォルダにだけ書く
+                save_project(self._document.project, path, expect=approved, make_parents=False)
+            except BaseException:
+                settle(False)
+                raise
+            settle(True)
+            note = ""
             if approved.kept:
                 note += self._back_up_kept(path, approved.kept[-1])
                 note += tr(
@@ -3705,27 +3722,77 @@ class MainWindow(QMainWindow):
         self._update_title()
         return note
 
-    def _keep_pre_upgrade_of_approved(self, path: Path, approved: Expected) -> str:
+    def _keep_pre_upgrade_of_approved(
+        self, path: Path, approved: Expected
+    ) -> Callable[[bool], None]:
         """AI の保存で、新しい本体を置く前に、許した前の作品から前の版で開ける写し（.bak）を取る
 
-        中身は押さえた手から開き、人が許した身元と同じときだけ写す 違えば何もしない（保存は
-        後の照らしで断られる） 失敗しても保存は止めずに控えの警告にする
+        中身は押さえた手から開き、人が許した身元と同じときだけ写す（写し終えた後にも照らす）
+        違えば :class:`TargetChangedError` で保存を断る 古い形式なのに写しを作れなければ
+        ``OSError`` で保存を断る 写しが無いまま新しい形式で上書きすると、前の版へ戻した人が
+        作品を開けず、同じ保存を繰り返しても新しい形式からは写しが作られない
+        （PR #638 の CodeRabbit の指摘）
+
+        前の写しは消さずに隠れた名前へ退けておき、返す関数で始末する 本体を置けたら（真）
+        退けた前の写しを消し、断られたら（偽）元へ戻す 先に写しを書き換えたまま本体の保存が
+        断られると、保存は何も変えていないのに前の復旧点だけ失う
         """
         if approved.identity is None:
-            return ""
+            return _settled
+        # 許したときのフォルダと、押さえたフォルダが同じか 違えば控えにも触らない
+        verify_folder(path, approved)
         verify_pinned(path.parent)
-        try:
-            with tempfile.TemporaryDirectory(
-                prefix="sashimono-before-", ignore_cleanup_errors=True
-            ) as scratch:
-                snapshot = Path(scratch) / path.name
-                copy_out_of_folder(path, snapshot, identity=approved.identity)
+        copy = path.with_name(path.name + PRE_UPGRADE_SUFFIX)
+        with tempfile.TemporaryDirectory(
+            prefix="sashimono-before-", ignore_cleanup_errors=True
+        ) as scratch:
+            snapshot = Path(scratch) / path.name
+            copy_out_of_folder(path, snapshot, identity=approved.identity)
+            if not is_older_format(snapshot):
+                return _settled
+            previous = self._set_aside_pre_upgrade(copy)
+            try:
                 keep_pre_upgrade_copy(path, snapshot)
-        except TargetChangedError:
-            return ""
-        except OSError as exc:
-            return tr("（バックアップは作れなかった: {error}）", error=exc)
-        return ""
+            except OSError as exc:
+                self._settle_pre_upgrade(copy, previous, placed=False)
+                raise OSError(
+                    exc.errno,
+                    tr(
+                        "前の版で開ける写し（{name}）を作れないので、新しい形式では保存しません:"
+                        " {error}",
+                        name=copy.name,
+                        error=exc,
+                    ),
+                ) from exc
+        return lambda placed: self._settle_pre_upgrade(copy, previous, placed=placed)
+
+    @staticmethod
+    def _set_aside_pre_upgrade(copy: Path) -> str | None:
+        """前の写しを、押さえたフォルダの中の隠れた名前へ置き換えない改名で退ける
+
+        前の写しが無ければ ``None``
+        """
+        hidden = f".{copy.name}.{uuid.uuid4().hex[:8]}.previous"
+        with folder_of(copy.parent) as folder:
+            try:
+                folder.rename(copy.name, hidden, replace=False)
+            except FileNotFoundError:
+                return None
+        return hidden
+
+    @staticmethod
+    def _settle_pre_upgrade(copy: Path, previous: str | None, *, placed: bool) -> None:
+        """退けた前の写しを始末する 本体を置けたら消し、置けなかったら元の名前へ戻す
+
+        失敗しても上げない 退けた写しは隠れた名前で残り、本体の保存の結果を覆さない
+        """
+        if previous is None:
+            return
+        with contextlib.suppress(OSError), folder_of(copy.parent) as folder:
+            if placed:
+                folder.unlink(previous)
+            else:
+                folder.rename(previous, copy.name, replace=True)
 
     def _back_up_kept(self, path: Path, kept: Path) -> str:
         """AI の保存で退けて残した前の作品（``kept``）から控えを取る

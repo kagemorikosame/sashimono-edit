@@ -617,6 +617,67 @@ class TestTheTargetChangingAfterApproval:
         assert seen == [(old_format, False)]
         assert pre_upgrade.read_text(encoding="utf-8") == old_format
 
+    @HELD_WRITES
+    def test_a_save_that_cannot_keep_the_copy_for_older_versions_is_refused(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、前の版で開ける写し（.bak）を作れないのに新しい形式で上書きし、前の版へ戻した
+        # 人が作品を開けない 同じ保存を繰り返しても新しい形式からは写しが作られない
+        # （PR #638 の CodeRabbit の指摘）
+        project_file = folder / "作品.sme"
+        old_format = json.dumps({"format": "sashimono-project", "version": FORMAT_VERSION - 1})
+        project_file.write_text(old_format, encoding="utf-8")
+        pre_upgrade = folder / f"作品.sme{PRE_UPGRADE_SUFFIX}"
+        pre_upgrade.write_text("前の控え", encoding="utf-8")
+
+        def cannot_copy(path: Path, source: Path | None = None) -> Path | None:
+            raise PermissionError(13, "書けない", str(path))
+
+        monkeypatch.setattr(main_window, "keep_pre_upgrade_copy", cannot_copy)
+        _asked, box = _drive(window, _operation("save_project"), {})
+        assert isinstance(box.get("error"), ToolError)
+        assert project_file.read_text(encoding="utf-8") == old_format
+        assert pre_upgrade.read_text(encoding="utf-8") == "前の控え"
+        assert not list(folder.glob("*.previous"))
+
+    @HELD_WRITES
+    def test_a_refused_body_puts_the_previous_copy_for_older_versions_back(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、写しを本体より先に書き換えたまま本体の保存が断られ、保存は何も変えていない
+        # のに前の復旧点（.bak）だけ失う（PR #638 の CodeRabbit の指摘）
+        project_file = folder / "作品.sme"
+        old_format = json.dumps({"format": "sashimono-project", "version": FORMAT_VERSION - 1})
+        project_file.write_text(old_format, encoding="utf-8")
+        pre_upgrade = folder / f"作品.sme{PRE_UPGRADE_SUFFIX}"
+        pre_upgrade.write_text("前の控え", encoding="utf-8")
+
+        def refuse(project: Project, path: Path, **options: Any) -> None:
+            # 写しは本体より先にできている
+            assert pre_upgrade.read_text(encoding="utf-8") == old_format
+            raise OSError(5, "断った", str(path))
+
+        monkeypatch.setattr(main_window, "save_project", refuse)
+        _asked, box = _drive(window, _operation("save_project"), {})
+        assert isinstance(box.get("error"), ToolError)
+        assert pre_upgrade.read_text(encoding="utf-8") == "前の控え"
+        assert not list(folder.glob("*.previous"))
+
+    @HELD_WRITES
+    def test_a_placed_body_drops_the_previous_copy_for_older_versions(
+        self, window: MainWindow, folder: Path
+    ) -> None:
+        # 壊れると、退けた前の写しが隠れた名前のまま保存のたびに溜まる
+        project_file = folder / "作品.sme"
+        old_format = json.dumps({"format": "sashimono-project", "version": FORMAT_VERSION - 1})
+        project_file.write_text(old_format, encoding="utf-8")
+        pre_upgrade = folder / f"作品.sme{PRE_UPGRADE_SUFFIX}"
+        pre_upgrade.write_text("前の控え", encoding="utf-8")
+        _asked, box = _drive(window, _operation("save_project"), {})
+        assert box.get("error") is None
+        assert pre_upgrade.read_text(encoding="utf-8") == old_format
+        assert not list(folder.glob("*.previous"))
+
     def test_a_refused_save_leaves_the_backups_and_the_pre_upgrade_copy_alone(
         self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
