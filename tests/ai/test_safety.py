@@ -23,7 +23,7 @@ import time
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from hypothesis import HealthCheck, given, settings
@@ -918,3 +918,22 @@ class TestIrreversibleIsAlwaysConfirmed:
         assert done.is_set()
         assert isinstance(box.get("error"), ToolError)
         assert not (saved.saved_at.parent / "メモ.txt").exists()
+
+
+def test_a_write_goes_only_to_the_approved_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 壊れると、許した後に途中のリンクの先を替えられたとき、元の入力から解き直して、同じ許した
+    # フォルダの中の許していない名前へ書く（PR #638 の CodeRabbit の指摘）
+    from sashimono.ai import safety
+
+    approved = tmp_path.resolve() / "字幕.srt"
+    other = tmp_path.resolve() / "別の名前.srt"
+    monkeypatch.setattr(safety, "refuse_where_the_folder_cannot_be_held", lambda: None)
+    monkeypatch.setattr(safety, "writable_path", lambda host, raw: other)
+    with (
+        pytest.raises(ToolError, match="許した後に変わりました"),
+        safety.pinned_place(cast(EditorHost, object()), str(approved)),
+    ):
+        pass
+    assert not other.exists()

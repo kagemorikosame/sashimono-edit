@@ -100,7 +100,9 @@ def _fade(samples: np.ndarray, values: dict[str, float], context: AudioContext) 
     if fade_out > 0.0:
         left = context.duration - index
         gain = np.minimum(gain, left / fade_out)
-    return samples * np.clip(gain, 0.0, 1.0).astype(np.float32)[:, None]
+    # mypy 2.5.0 は numpy のこの式を Any と読む 型を付けた変数で受けて、返す型を確かめさせる
+    faded: np.ndarray = samples * np.clip(gain, 0.0, 1.0).astype(np.float32)[:, None]
+    return faded
 
 
 def _monaural(samples: np.ndarray, values: dict[str, float], _context: AudioContext) -> np.ndarray:
@@ -164,7 +166,9 @@ def _impulse(sample_rate: int, decay: float, channels: int) -> np.ndarray:
     envelope = np.exp(-6.91 * np.arange(length) / length)
     noise = base[:length] * envelope[:, None]
     noise /= np.sqrt(np.sum(noise**2, axis=0, keepdims=True)) + 1e-12
-    return noise.astype(np.float32)
+    # mypy 2.5.0 は numpy のこの式を Any と読む 型を付けた変数で受けて、返す型を確かめさせる
+    tail: np.ndarray = noise.astype(np.float32)
+    return tail
 
 
 @lru_cache(maxsize=16)

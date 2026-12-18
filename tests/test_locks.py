@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import threading
 from collections.abc import Callable
@@ -14,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from sashimono import native
 from sashimono.core.io import (
     HeldLock,
     hold_new,
@@ -98,33 +100,20 @@ class TestLock:
         lock.release()
         assert list(tmp_path.iterdir()) == []
 
-    def test_a_release_does_not_remove_the_lock_a_waiter_just_took(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_a_release_does_not_remove_the_lock_a_waiter_just_took(self, tmp_path: Path) -> None:
         # 壊れると、手放す途中で取り直した相手の錠を消し、3 人目も入れてしまう
         # Windows では相手の錠を消せずに上がり、錠の中で書き終えた保存まで失敗に見える
+        # 手放す側の手が指すファイルと、名前が今指すファイルが違う形（その間に相手が取り直した）
+        # を作る 閉じて消すまでは拡張の 1 回の呼び出しの中なので、間に割り込めない
         path = tmp_path / "a.lock"
-        first = try_hold(path)
-        assert first is not None
-        plain_unlink = Path.unlink
-        waiter: list[HeldLock | None] = []
-
-        def unlink(self: Path, missing_ok: bool = False) -> None:
-            if self == path and not waiter:
-                # 手放す側が名前を消しに来た瞬間に、待っていた相手が取りに来る
-                monkeypatch.setattr(Path, "unlink", plain_unlink)
-                waiter.append(try_hold(path))
-            plain_unlink(self, missing_ok=missing_ok)
-
-        monkeypatch.setattr(Path, "unlink", unlink)
-        first.release()
-        monkeypatch.setattr(Path, "unlink", plain_unlink)
-        (second,) = waiter
-        if second is None:
-            # まだ持っている間に来た相手は断られる 手放した後は取れる
-            second = try_hold(path)
+        elsewhere = try_hold(tmp_path / "別.lock")
+        assert elsewhere is not None
+        assert elsewhere._handle is not None
+        stale = HeldLock(path, elsewhere._handle)
+        second = try_hold(path)
         assert second is not None
         try:
+            stale.release()
             assert is_held(path)
             assert try_hold(path) is None
         finally:
@@ -218,17 +207,37 @@ class TestDeletePending:
         finally:
             timer.join()
 
+
+class TestUnwritableLockFolder:
+    """錠の置き場に書けないときは、どの OS でも持たれていると読まずに上げる"""
+
     def test_a_folder_that_cannot_be_written_still_fails(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # 壊れると（作れないのを全部「持たれている」と読むと）、書けない置き場で、別の窓が
         # 開いていると取り違えるか、錠を取れるまで回り続けて止まる
-        def refuse(self: Path, *_arguments: object, **_options: object) -> object:
-            raise PermissionError(13, "Permission denied", str(self))
+        def refuse(path: str) -> int | None:
+            raise PermissionError(13, "Permission denied", path)
 
-        monkeypatch.setattr(Path, "open", refuse)
+        monkeypatch.setattr(native, "safe_io_lock_create", refuse)
         with pytest.raises(PermissionError):
             try_hold(tmp_path / "a.lock")
+
+    @pytest.mark.skipif(
+        sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+        reason="権限で書けない置き場を作れるのは root でない POSIX",
+    )
+    def test_a_lock_folder_without_permission_is_refused_at_once(self, tmp_path: Path) -> None:
+        # 壊れると（POSIX の権限の拒否を「持たれている」と読むと）、hold_new が取れるまで回り
+        # 続け、名前を付けて保存が戻らない（PR #638 の CodeRabbit の指摘）
+        folder = tmp_path / "錠"
+        folder.mkdir()
+        folder.chmod(0)
+        try:
+            with pytest.raises(PermissionError):
+                hold_new(folder)
+        finally:
+            folder.chmod(0o755)
 
 
 class TestPresence:

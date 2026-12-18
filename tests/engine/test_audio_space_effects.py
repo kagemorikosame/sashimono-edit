@@ -376,7 +376,9 @@ class TestMovingValuesOfAnEcho:
         finally:
             mixer.close()
         level = float(out[RATE // 20])
-        return out / level - 1.0
+        # mypy 2.5.0 は numpy のこの式を Any と読む 型を付けた変数で受けて、返す型を確かめさせる
+        relative: np.ndarray = out / level - 1.0
+        return relative
 
     def test_the_mix_follows_the_keyframes_inside_a_window(self, tmp_path: Path) -> None:
         # 区切りの頭の値しか使わないと、やまびこの量をキーフレームで上げたときに

@@ -1655,6 +1655,12 @@ def test_untried_systems_are_refused(monkeypatch: pytest.MonkeyPatch, platform: 
 def test_the_supported_systems_are_the_three(
     monkeypatch: pytest.MonkeyPatch, platform: str
 ) -> None:
-    """支える OS は Windows・Linux・macOS の 3 つ"""
+    """支える OS は Windows・Linux・macOS の 3 つ
+
+    壊れて支える OS を誤って断ると、その OS の利用者が外の AI から
+    Sashimono へ繋げなくなる 逆に試していない OS を通すと、守り（置き場の権限・相手の
+    ユーザーの確かめ・横取りの錠）を確かめていない通り道が開く（後者は上の試験が見る）
+    （PR #637 の CodeRabbit）
+    """
     monkeypatch.setattr(sys, "platform", platform)
     assert pipe.supported()

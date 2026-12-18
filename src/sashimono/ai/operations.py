@@ -330,7 +330,13 @@ from sashimono.core.emphasis import (
 )
 from sashimono.core.i18n import fill_later, tr_later
 from sashimono.core.io.aliases import Alias
-from sashimono.core.io.atomic import Expected, expect_now
+from sashimono.core.io.atomic import (
+    Expected,
+    TargetChangedError,
+    describe_waiting,
+    expect_now,
+)
+from sashimono.core.io.folder_pin import folder_of, verify_pinned
 from sashimono.core.io.presets import Preset
 from sashimono.core.io.serialize import SUFFIX, json_text
 from sashimono.core.io.subtitles import SUBTITLE_SUFFIXES, subtitles_in_range
@@ -10712,11 +10718,16 @@ def _kept(consent: Consent) -> dict[str, str]:
     basis = consent.basis
     if basis is None or not basis.kept:
         return {}
-    return {
+    answer = {
         "previous_kept_as": str(basis.kept[-1]),
         "previous_note": "置き換える前のファイルを消さずに残しました 古い物から片付けます"
-        "（バックアップの世代数と同じ本数）",
+        "（バックアップの世代数と同じ本数 誰かが開いている物は片付けません）",
     }
+    if waiting := describe_waiting(basis):
+        # 片付けられずに溜まっている（または確かめられなかった） 黙ると、置き換えるたびに作品の
+        # 大きさのファイルが増える
+        answer["previous_waiting"] = waiting
+    return answer
 
 
 def _consented(
@@ -10738,7 +10749,7 @@ def _consented(
 def _save_project(host: EditorHost, arguments: dict[str, Any], consent: Consent) -> object:
     del arguments
     try:
-        with pinned_place(host, str(_current_project_file(host))) as path:
+        with pinned_place(host, consent.target) as path:
             note = host.write_project(path, adopt=False, expect=_basis(consent))
     except OSError as exc:
         raise ToolError(fill_later("保存できませんでした: {exc}", exc=exc)) from exc
@@ -10767,7 +10778,7 @@ def _save_project_as(host: EditorHost, arguments: dict[str, Any], consent: Conse
     raw = arguments.get("path")
     _require_suffix(raw, (SUFFIX,), tr_later("作品"))
     try:
-        with pinned_place(host, raw) as path:
+        with pinned_place(host, consent.target) as path:
             note = host.write_project(path, adopt=True, expect=_basis(consent))
     except OSError as exc:
         raise ToolError(fill_later("保存できませんでした: {exc}", exc=exc)) from exc
@@ -11081,7 +11092,7 @@ def _subtitles_consent(host: EditorHost, arguments: dict[str, Any]) -> Consent:
 def _export_subtitles(host: EditorHost, arguments: dict[str, Any], consent: Consent) -> object:
     _path, frame_range, _detail = _subtitle_plan(host, arguments)
     try:
-        with pinned_place(host, arguments.get("path")) as path:
+        with pinned_place(host, consent.target) as path:
             written = host.write_subtitles(path, frame_range=frame_range, expect=_basis(consent))
     except OSError as exc:
         raise ToolError(fill_later("字幕を書き出せませんでした: {exc}", exc=exc)) from exc
@@ -11126,7 +11137,7 @@ def _snapshot_consent(host: EditorHost, arguments: dict[str, Any]) -> Consent:
 def _save_snapshot(host: EditorHost, arguments: dict[str, Any], consent: Consent) -> object:
     _path, frame, _detail = _snapshot_plan(host, arguments)
     try:
-        with pinned_place(host, arguments.get("path")) as path:
+        with pinned_place(host, consent.target) as path:
             drawn = host.write_snapshot(path, frame, expect=_basis(consent))
     except OSError as exc:
         raise ToolError(fill_later("静止画を保存できませんでした: {exc}", exc=exc)) from exc
@@ -11139,6 +11150,28 @@ def _save_snapshot(host: EditorHost, arguments: dict[str, Any], consent: Consent
 # ナレーションと同じ考え方で、書く・読み込む・置くを 1 段にまとめ、取り消し 1 回で戻す
 # （書いた PNG は消さない #341） 人の〔静止画を素材にする〕〔静止画をタイムラインへ置く〕も
 # 同じ関数を通る
+
+
+def _probe_placed(host: EditorHost, path: Path) -> MediaItem:
+    """置いたばかりの生成物を、書く先のフォルダを押さえたまま読み込む
+
+    読み込みは名前で開く 押さえを放してから読むと、Linux と macOS では、その間に場所の行き先を
+    替えられたとき、置いた物ではない別の素材を作品に取り込む（PR #638 の CodeRabbit の指摘）
+    置いた直後と読み込んだ後の身元（押さえた手で見る）が同じで、フォルダも差し替えられて
+    いないときだけ取り込む 違えば ``TargetChangedError``（OSError）
+    守れる範囲 読み込む間だけ行き先を替えて、照らす前に戻す相手と、書き終えてから最初に身元を
+    見るまでの間に付け替える相手は外（その相手は作品が読む素材そのものを後からいつでも替えられる
+    全体の線引きは docs/development.md の「守る範囲」）
+    """
+    with folder_of(path.parent) as folder:
+        placed = folder.stat(path.name)
+    media = host.probe(path)
+    with folder_of(path.parent) as folder:
+        now = folder.stat(path.name)
+    verify_pinned(path.parent)
+    if placed[:4] != now[:4]:
+        raise TargetChangedError(f"置いた後に別の物へ替わったので読み込みません: {path}")
+    return media
 
 
 @dataclass(frozen=True, slots=True)
@@ -11265,11 +11298,11 @@ def write_and_import_still(
             )
         )
     try:
-        with pinned_place(host, str(target)) as path:
+        with pinned_place(host, consent.target) as path:
             drawn = host.write_snapshot(path, plan.frame, expect=_basis(consent))
+            media = _probe_placed(host, path)
     except OSError as exc:
         raise ToolError(fill_later("静止画を書けませんでした: {exc}", exc=exc)) from exc
-    media = host.probe(path)
     project = _project(host)
     commands: list[Command] = (
         place_media(
@@ -11872,13 +11905,13 @@ def write_and_place_narration(
             )
         )
     try:
-        with pinned_place(host, str(target)) as path:
+        with pinned_place(host, consent.target) as path:
             host.write_narration(path, spoken.wav, expect=_basis(consent))
+            media = _probe_placed(host, path)
     except OSError as exc:
         raise ToolError(
             fill_later("ナレーションの WAV を書けませんでした: {exc}", exc=exc)
         ) from exc
-    media = host.probe(path)
     if not media.has_audio:
         raise ToolError(fill_later("書いた WAV に音がありません: {path}", path=path))
     if plan.subtitles:

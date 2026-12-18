@@ -15,7 +15,6 @@ import json
 import math
 import os
 import re
-import shutil
 from collections.abc import Callable
 from dataclasses import replace
 from fractions import Fraction
@@ -24,6 +23,7 @@ from typing import Any
 
 from sashimono.core.io.atomic import Expected, copy_atomic, write_atomic
 from sashimono.core.io.bounded import read_bounded
+from sashimono.core.io.folder_pin import is_pinned
 from sashimono.core.model import (
     AnimatedValue,
     AudioStreamInfo,
@@ -70,10 +70,12 @@ __all__ = [
     "LEGACY_SUFFIXES",
     "PRE_UPGRADE_SUFFIX",
     "ProjectFileError",
+    "checked_older_format",
     "clip_from_json",
     "clip_to_json",
     "effect_from_json",
     "effect_to_json",
+    "is_older_format",
     "json_text",
     "keep_pre_upgrade_copy",
     "load_project",
@@ -1196,6 +1198,7 @@ def save_project(
     expect: Expected | None = None,
     relative: bool = True,
     relative_to: Path | None = None,
+    make_parents: bool = True,
 ) -> None:
     """プロジェクトをファイルへ書き出す
 
@@ -1208,10 +1211,24 @@ def save_project(
     relative_to は相対の場所を数えるフォルダ 省けば書く先のフォルダ 仮のフォルダへ書いて
     から動かす物（パッケージの展開）は動かした先を渡す 仮のフォルダから数えると
     ../作品/media/… になり、展開したフォルダの名前を変えると素材を見失う
+    ``make_parents`` が偽なら、無い親フォルダを作らない（無ければ ``FileNotFoundError``）
+    AI の保存は確かめて押さえた既存のフォルダにだけ書く 名前の道筋で親を作り直すと、押さえた
+    後に上のフォルダの行き先を差し替えられたとき、許した範囲の外にフォルダを作る
+    （PR #638 の CodeRabbit の指摘）
     """
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    base = (relative_to or path.parent).resolve() if relative else None
+    if make_parents:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    base: Path | None = None
+    if relative:
+        if relative_to is None and is_pinned(path.parent):
+            # 押さえたフォルダへ書く（AI の保存） 素材の相対の場所は、押さえたときに確かめた
+            # 書く先の場所の文字から数える（os.path.relpath） ここで名前を解き直すと、解く間だけ
+            # 親の行き先を差し替えられたとき、正しいフォルダに別の基準で数えた作品を置き、開き
+            # 直したときに素材を見失うか別の物を拾う（PR #638 の CodeRabbit の指摘）
+            base = path.parent
+        else:
+            base = (relative_to or path.parent).resolve()
     text = json_text(project_to_dict(project, base=base))
     size = len(text.encode("utf-8", "surrogatepass"))
     if size > PROJECT_SIZE_LIMIT:
@@ -1231,6 +1248,39 @@ def save_project(
 PRE_UPGRADE_SUFFIX = ".bak"
 
 
+def is_older_format(path: Path) -> bool:
+    """``path`` が今より古い形式の作品か 読めない・大きすぎる・作品でない物は偽"""
+    try:
+        return checked_older_format(path)
+    except OSError:
+        return False
+
+
+def checked_older_format(path: Path) -> bool:
+    """``path`` が今より古い形式の作品か 作品でない物（JSON でない など）は偽
+
+    読めなければ ``OSError``、作品の上限（:data:`PROJECT_SIZE_LIMIT`）を超えていれば
+    ``OSError``（EFBIG） 読めないのを「古くない」と読むと、AI の保存が前の版で開ける写しを
+    取らずに古い形式の作品を上書きする 上限まで読んで止める 止めないと、作品と名乗る巨大な
+    ファイルの形式を確かめるだけでメモリを使い切る（PR #638 の CodeRabbit の指摘）
+    """
+    path = Path(path)
+    with path.open("rb") as reader:
+        raw = read_bounded(reader, PROJECT_SIZE_LIMIT)
+    if len(raw) > PROJECT_SIZE_LIMIT:
+        raise OSError(
+            errno.EFBIG,
+            f"作品が大きすぎるので形式を確かめません（{PROJECT_SIZE_LIMIT >> 20} MB まで）",
+            str(path),
+        )
+    try:
+        root = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return False
+    version = root.get("version") if isinstance(root, dict) else None
+    return isinstance(version, int) and not isinstance(version, bool) and version < FORMAT_VERSION
+
+
 def keep_pre_upgrade_copy(path: Path, source: Path | None = None) -> Path | None:
     """上書きしようとしているファイルが古い形式なら、横に ``名前.sme.bak`` として写しを残す
 
@@ -1245,20 +1295,14 @@ def keep_pre_upgrade_copy(path: Path, source: Path | None = None) -> Path | None
     """
     path = Path(path)
     origin = Path(source) if source is not None else path
-    try:
-        root = json.loads(origin.read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError):
-        return None
-    version = root.get("version") if isinstance(root, dict) else None
-    if not isinstance(version, int) or isinstance(version, bool) or version >= FORMAT_VERSION:
+    if not is_older_format(origin):
         return None
     copy = path.with_name(path.name + PRE_UPGRADE_SUFFIX)
     # 新しく作った仮のファイルへ写して名前を付け替える（#327） copy2 は写す先を開いて
     # その場で上書きし、リンクなら辿った先へ書く 写しの名前が元の素材へのハードリンクや
     # 外へのリンクだと、保存のたびに素材や外のファイルが作品の中身に変わる
-    copy_atomic(origin, copy)
     # 時刻は元に合わせる 写しがいつの中身かを、ファイルの時刻で見分けられるように
-    shutil.copystat(origin, copy)
+    copy_atomic(origin, copy, keep_stat=True)
     return copy
 
 

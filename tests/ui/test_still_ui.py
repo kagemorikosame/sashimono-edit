@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import sys
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
@@ -16,6 +15,7 @@ from PySide6.QtCore import QPoint
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox
 
+from sashimono.ai.safety import pin_holds_the_folder
 from sashimono.core.commands import STILLS_FOLDER, AddClip, AddTrack, insert_media
 from sashimono.core.model import (
     Clip,
@@ -124,7 +124,7 @@ class TestStillToMedia:
         assert told and STILLS_FOLDER in told[0]
         assert created.document.project.media == ()
 
-    @pytest.mark.skipif(sys.platform != "win32", reason="書く先を持てるのは Windows だけ")
+    @pytest.mark.skipif(not pin_holds_the_folder(), reason="この OS では書く先を押さえられない")
     @pytest.mark.usefixtures("gpu")
     def test_placing_writes_the_png_and_puts_it_at_the_playhead(
         self, qt_application: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

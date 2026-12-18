@@ -56,6 +56,7 @@ from sashimono.core.io.atomic import (
     KEPT_GENERATIONS,
     Expected,
     TargetChangedError,
+    describe_waiting,
     expect_now,
     write_atomic,
 )
@@ -352,6 +353,8 @@ class _Target:
     lock: HeldLock | None = None
     written: bool = False
     kept: Path | None = None
+    #: 書いたときの片付けの様子（片付けられずに残る前の作品 :func:`describe_waiting`）
+    tidied: Expected | None = None
 
 
 def _plan_target(raw: Path, *, overwrite: bool, dry_run: bool) -> _Target:
@@ -419,6 +422,7 @@ def _write(host: HeadlessHost, target: _Target) -> None:
         raise RefusalError(f"読んだ後に書く先が変わったので書きませんでした: {exc}") from exc
     except OSError as exc:
         raise InputError(f"保存できませんでした: {target.path} ({exc})") from exc
+    target.tidied = expect
     if expect.kept:
         target.kept = expect.kept[-1]
         # 古い形式の作品を今の形式で上書きしたら、上げる前の写しも残す（画面の保存と同じ）
@@ -447,6 +451,10 @@ def _project_note(
         "output": str(target.path) if target is not None else None,
         "written": bool(target is not None and target.written),
         "kept": str(target.kept) if target is not None and target.kept is not None else None,
+        # 片付けられずに世代の数を超えて残る前の作品 黙ると、保存のたびに溜まり続ける
+        "kept_waiting": (
+            describe_waiting(target.tidied) if target is not None and target.tidied else ""
+        ),
         "changed": changed,
     }
 

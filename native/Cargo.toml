@@ -23,8 +23,9 @@ crate-type = ["cdylib"]
 pyo3 = { version = "0.30.1", features = ["abi3-py312"] }
 
 [target.'cfg(unix)'.dependencies]
-# 外の AI の通り道（src/ipc/unix.rs #611）が poll・flock・相手のユーザーを問う関数を呼ぶ pyo3 が
-# すでに組み込んでいる版と同じ物で、配る物に crate は増えない
+# Unix の部品が libc を直に呼ぶ ファイルの守り（safe_io.rs #610）は openat・renameat2・flock など、
+# 外の AI の通り道（src/ipc/unix.rs #611）は poll・flock・相手のユーザーを問う関数 版は pyo3 が
+# すでに組み込んでいる物と同じで、配る物に crate は増えない
 libc = "0.2.191"
 
 [profile.release]

@@ -14,6 +14,7 @@ mod buffers;
 mod ipc;
 mod limiter;
 mod memory;
+mod safe_io;
 
 #[pymodule]
 fn _ext(module: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -21,5 +22,6 @@ fn _ext(module: &Bound<'_, PyModule>) -> PyResult<()> {
     ipc::register(module)?;
     limiter::register(module)?;
     memory::register(module)?;
+    safe_io::register(module)?;
     Ok(())
 }

@@ -10,18 +10,35 @@ AI の保存と書き出しはこの 2 つに乗っている ここが落ちる�
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 import uuid
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, tzinfo
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from sashimono.core.io import atomic
-from sashimono.core.io.atomic import TargetChangedError, copy_atomic, expect_now, write_atomic
-from sashimono.core.io.folder_pin import FolderSwappedError, pin_folder
+from sashimono import native
+from sashimono.core.io import atomic, serialize
+from sashimono.core.io.atomic import (
+    Expected,
+    TargetChangedError,
+    copy_atomic,
+    expect_now,
+    write_atomic,
+)
+from sashimono.core.io.folder_pin import (
+    Folder,
+    FolderSwappedError,
+    NameStatus,
+    folder_of,
+    pin_folder,
+    verify_pinned,
+)
+from sashimono.core.io.serialize import save_project
 from sashimono.core.io.subtitles import save_subtitles
 from sashimono.core.model import Project
 
@@ -31,6 +48,12 @@ def _hard_link(link: Path, target: Path) -> None:
         os.link(target, link)
     except OSError as exc:
         pytest.skip(f"ハードリンクを作れない: {exc}")
+
+
+def _seen(path: Path) -> NameStatus:
+    """片付けが並べたときに見る身元（押さえた手で見る）"""
+    with folder_of(path.parent) as folder:
+        return folder.stat(path.name)
 
 
 class _FixedMark:
@@ -84,9 +107,41 @@ class TestScratchIsAlwaysNew:
         assert original.read_bytes() == b"original"
 
 
-#: 残した前のファイルを片付けで消すのは、開いている人を確かめられる Windows だけ
-#: （_delete_if_unheld） ほかの OS では消さないので、本数を数える試験は Windows で走らせる
-_HOLDERS_SEEN_ONLY_ON_WINDOWS = "開いている人を確かめて片付けるのは Windows だけ"
+def _holders_can_be_seen() -> bool:
+    """この機械で、開いている人を確かめて片付けられるか（_delete_if_unheld #610）
+
+    Windows は共有を許さない開き方で、Linux は書き込みのリースで確かめる macOS は手段が無い
+    Linux でもリースを切った機械（fs.leases-enable=0）では取れないので、使い捨てのファイルで
+    実際に取れるかを見る 取れない所で片付けを求める試験を走らせると、守りどおりに残したのを
+    壊れたと読む
+    """
+    if sys.platform == "win32":
+        return True
+    if sys.platform != "linux":
+        return False
+    import importlib
+    import tempfile
+
+    control = importlib.import_module("fcntl")
+    with tempfile.TemporaryDirectory() as folder:
+        probe = Path(folder) / "probe"
+        probe.write_bytes(b"")
+        number = os.open(probe, os.O_RDONLY)
+        try:
+            control.fcntl(number, control.F_SETLEASE, control.F_WRLCK)
+        except OSError:
+            return False
+        finally:
+            os.close(number)
+    return True
+
+
+#: 残した前のファイルを片付けで消すのは、開いている人を確かめられる所だけ（上の関数）
+#: 本数を数える試験は、確かめられない所では走らせない
+_HOLDERS_SEEN = _holders_can_be_seen()
+_HOLDERS_UNSEEN = pytest.mark.skipif(
+    not _HOLDERS_SEEN, reason="開いている人を確かめられないので片付けない"
+)
 
 
 class TestTheTargetIsAsExpected:
@@ -175,7 +230,7 @@ class TestTheTargetIsAsExpected:
         assert expect.kept == [kept[0]]
         assert target.read_text(encoding="utf-8") == "新しい中身"
 
-    @pytest.mark.skipif(sys.platform != "win32", reason=_HOLDERS_SEEN_ONLY_ON_WINDOWS)
+    @_HOLDERS_UNSEEN
     def test_kept_files_are_tidied_to_the_generation_count(self, tmp_path: Path) -> None:
         # 壊れると、AI が置き換えるたびに前のファイルが溜まり続け、作品のフォルダが埋まる
         target = tmp_path / "完成.mp4"
@@ -186,7 +241,7 @@ class TestTheTargetIsAsExpected:
         kept = sorted(path for path in tmp_path.iterdir() if path != target)
         assert [path.read_bytes() for path in kept] == [b"2", b"3"]
 
-    @pytest.mark.skipif(sys.platform != "win32", reason=_HOLDERS_SEEN_ONLY_ON_WINDOWS)
+    @_HOLDERS_UNSEEN
     def test_kept_files_with_the_same_stamp_are_tidied_oldest_first(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -236,14 +291,14 @@ class TestEveryFailureAfterMovingAside:
     ) -> None:
         # 壊れると、退けた物の身元を読めなかったとき、元の名前が消えたまま退けた名前だけが残る
         target, expect = _approved(tmp_path)
-        real = atomic.expect_now
+        real = atomic._expect_in
 
         def refuse_aside(path: Path) -> atomic.Expected:
             if path.name.endswith(atomic.ASIDE_SUFFIX):
                 raise PermissionError("試験: 読めない")
             return real(path)
 
-        monkeypatch.setattr(atomic, "expect_now", refuse_aside)
+        monkeypatch.setattr(atomic, "_expect_in", refuse_aside)
         with pytest.raises(OSError, match="読めない"):
             write_atomic(target, "新しい中身", expect=expect)
         assert target.read_bytes() == b"approved"
@@ -311,7 +366,7 @@ class TestEveryFailureAfterMovingAside:
         # 見えるか、退けた名前のまま残った前のファイルの場所が伝わらない
         target, expect = _approved(tmp_path)
 
-        def fail(_aside: Path, _path: Path, _keep: int) -> Path:
+        def fail(_aside: Path, _path: Path) -> Path:
             raise RuntimeError("試験: 残せない")
 
         monkeypatch.setattr(atomic, "_keep_beside", fail)
@@ -323,7 +378,13 @@ class TestEveryFailureAfterMovingAside:
 
 
 def _hold_sharing_delete(path: Path) -> Callable[[], None]:
-    """別のアプリのつもりで、消す共有を許した書き込みの開き方で ``path`` を開いたままにする"""
+    """別のアプリのつもりで、消す共有を許した書き込みの開き方で ``path`` を開いたままにする
+
+    Windows 以外には共有の決まりが無く、開いた物はいつでも消せる 普通に開いたままにする
+    """
+    if sys.platform != "win32":
+        handle = path.open("r+b")
+        return handle.close
     import ctypes
     from ctypes import wintypes
 
@@ -351,7 +412,7 @@ def _hold_sharing_delete(path: Path) -> Callable[[], None]:
 class TestTidyingKeepsWhatOthersHold:
     """残した前のファイルの片付けは、誰かが開いている物を消さない（Codex の P2）"""
 
-    @pytest.mark.skipif(sys.platform != "win32", reason=_HOLDERS_SEEN_ONLY_ON_WINDOWS)
+    @_HOLDERS_UNSEEN
     def test_an_oldest_kept_file_held_by_another_app_is_not_deleted(self, tmp_path: Path) -> None:
         # 壊れると、別のアプリが消す共有を許して書き込み中の前のファイルを片付けで消し、
         # その更新ごと失う
@@ -369,15 +430,129 @@ class TestTidyingKeepsWhatOthersHold:
         write_atomic(target, "3", expect=replace(expect_now(target), keep=1))
         assert not oldest.exists()
 
-    def test_where_holders_cannot_be_seen_nothing_is_deleted(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    @pytest.mark.skipif(_HOLDERS_SEEN, reason="確かめられない所の話")
+    def test_where_holders_cannot_be_seen_nothing_is_deleted(self, tmp_path: Path) -> None:
         # 壊れると、開いている人を確かめられない OS で、書き込み中かもしれない物を消す
         kept = tmp_path / "完成.before-20261015-101500-123456-000.mp4"
         kept.write_bytes(b"before")
-        monkeypatch.setattr(sys, "platform", "linux")
-        assert atomic._delete_if_unheld(kept) is False
+        assert atomic._delete_if_unheld(kept, _seen(kept)) is False
         assert kept.exists()
+
+    def test_a_free_kept_file_is_deleted_where_holders_can_be_seen(self, tmp_path: Path) -> None:
+        # 壊れると（確かめられる OS で消せないと）、AI が置き換えるたびに前のファイルが溜まる
+        kept = tmp_path / "完成.before-20261015-101500-123456-000.mp4"
+        kept.write_bytes(b"before")
+        assert atomic._delete_if_unheld(kept, _seen(kept)) is _HOLDERS_SEEN
+        assert kept.exists() is not _HOLDERS_SEEN
+        # 消す途中の隠れた名前も残さない（Linux は自分だけが知る名前へ移してから消す）
+        assert [path.name for path in tmp_path.iterdir()] == ([] if _HOLDERS_SEEN else [kept.name])
+
+    def test_a_file_swapped_in_after_listing_is_not_deleted(self, tmp_path: Path) -> None:
+        # 壊れると、片付けが並べてから消すまでの間に、ほかのアプリが同じ名前へ付け替えた
+        # 別の物（開いて書いている物かもしれない）を消す
+        kept = tmp_path / "完成.before-20261015-101500-123456-000.mp4"
+        kept.write_bytes(b"before")
+        listed = _seen(kept)
+        other = tmp_path / "other.mp4"
+        other.write_bytes(b"someone else")
+        other.replace(kept)
+        assert atomic._delete_if_unheld(kept, listed) is False
+        assert kept.read_bytes() == b"someone else"
+
+    @pytest.mark.skipif(sys.platform != "linux", reason="リースの知らせの信号は Linux の話")
+    def test_a_lease_is_not_taken_when_its_signal_has_a_handler(self, tmp_path: Path) -> None:
+        # 壊れると、知らせの信号（SIGURG）を受ける口を持つプロセスで、片付けの最中に誰かが
+        # 開いたとき、その口が思わぬ時に呼ばれる 確かめられないので消さない
+        import signal
+
+        # 名前で引く mypy は Windows として読み、Windows に無い signal.SIGURG を断る
+        urgent = signal.Signals["SIGURG"]
+        kept = tmp_path / "完成.before-20261015-101500-123456-000.mp4"
+        kept.write_bytes(b"before")
+        previous = signal.signal(urgent, lambda _number, _frame: None)
+        try:
+            assert atomic._delete_if_unheld(kept, _seen(kept)) is False
+        finally:
+            signal.signal(urgent, previous)
+        assert kept.exists()
+
+    def test_a_stranded_name_is_put_back_not_deleted(self, tmp_path: Path) -> None:
+        # 壊れると、消す途中で残った隠れた名前を、前の片付けで消さないと決めた物（別のアプリが
+        # 付け替えた物・誰かが開いた物）か見分けずに消す（PR #638 の CodeRabbit の指摘）
+        target = tmp_path / "完成.mp4"
+        target.write_bytes(b"0")
+        stranded = tmp_path / ".完成.before-20261015-101500-123456-000.mp4.0a1b.deleting"
+        stranded.write_bytes(b"before")
+        expect = replace(expect_now(target), keep=1)
+        write_atomic(target, "1", expect=expect)
+        original = tmp_path / "完成.before-20261015-101500-123456-000.mp4"
+        assert not stranded.exists()
+        assert original.read_bytes() == b"before"
+        # 戻した回では消さず、世代を超えた分として知らせる
+        assert expect.waiting == [original]
+
+    def test_what_cannot_be_tidied_is_reported_not_piled_up_silently(self, tmp_path: Path) -> None:
+        # 壊れると、開いている物や確かめられない OS の物が世代の数を超えても黙って溜まり、
+        # 置き換えるたびに作品や動画の大きさのファイルが増え続ける
+        target = tmp_path / "完成.mp4"
+        target.write_bytes(b"0")
+        write_atomic(target, "1", expect=replace(expect_now(target), keep=1))
+        oldest = next(path for path in tmp_path.iterdir() if path != target)
+        release = _hold_sharing_delete(oldest)
+        try:
+            expect = replace(expect_now(target), keep=1)
+            write_atomic(target, "2", expect=expect)
+        finally:
+            release()
+        assert expect.waiting == [oldest]
+        assert str(oldest) in atomic.describe_waiting(expect)
+        assert atomic.describe_waiting(Expected(None)) == ""
+
+    def test_a_stranded_name_that_cannot_be_put_back_is_reported(self, tmp_path: Path) -> None:
+        # 壊れると、元の名前が埋まっていて戻せない隠れた名前が、見えないまま黙って溜まるか消される
+        target = tmp_path / "完成.mp4"
+        target.write_bytes(b"0")
+        original = tmp_path / "完成.before-20261015-101500-123456-000.mp4"
+        original.write_bytes(b"taken")
+        stranded = tmp_path / ".完成.before-20261015-101500-123456-000.mp4.0a1b.deleting"
+        stranded.write_bytes(b"before")
+        expect = replace(expect_now(target), keep=5)
+        write_atomic(target, "1", expect=expect)
+        assert stranded.read_bytes() == b"before"
+        assert original.read_bytes() == b"taken"
+        assert expect.waiting == [stranded]
+
+    def test_a_user_file_shaped_like_a_stranded_name_is_left_alone(self, tmp_path: Path) -> None:
+        # 壊れると、消す途中の名前に似ただけの人のファイル（時刻や連番や印の形が違う）を消す
+        target = tmp_path / "完成.mp4"
+        target.write_bytes(b"0")
+        others = [
+            tmp_path / ".完成.before-not-a-backup.deleting",
+            tmp_path / ".完成.before-20261015-101500-123456-000.mp4.deleting",
+            tmp_path / ".完成.before-20261015-101500-123456-000.mov.0a1b.deleting",
+            tmp_path / ".完成.before-20261015-101500-123456-000.mp4.XYZ.deleting",
+        ]
+        for other in others:
+            other.write_bytes(b"mine")
+        write_atomic(target, "1", expect=replace(expect_now(target), keep=1))
+        assert all(other.exists() for other in others)
+
+    def test_a_folder_that_cannot_be_listed_is_reported_not_read_as_tidy(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、書けて辿れるが読めないフォルダで片付けを確かめられないのに「残り無し」と
+        # 読み、溜まっていても何も知らせない（PR #638 の CodeRabbit の指摘）
+        target = tmp_path / "完成.mp4"
+        target.write_bytes(b"0")
+
+        def refuse(_self: Folder) -> list[str]:
+            raise PermissionError(13, "読めない", str(tmp_path))
+
+        monkeypatch.setattr(Folder, "names", refuse)
+        expect = replace(expect_now(target), keep=1)
+        write_atomic(target, "1", expect=expect)
+        assert expect.unlisted and expect.waiting == []
+        assert "並べられませんでした" in atomic.describe_waiting(expect)
 
 
 class TestSubtitleFiles:
@@ -426,6 +601,368 @@ class TestPinnedFolder:
             folder.mkdir()
             with pytest.raises(FolderSwappedError):
                 pinned.verify()
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="Windows では差し替えそのものを断る")
+    @pytest.mark.parametrize("approved", [False, True])
+    def test_writing_after_a_swap_stays_in_the_pinned_folder(
+        self, tmp_path: Path, approved: bool
+    ) -> None:
+        # 壊れると（名前で書くと）、押さえている間にフォルダをリンクへ差し替えられたとき、
+        # 確かめていない差し替えた先へ書く（作品が別のフォルダへ書かれる・そこの物を上書きする）
+        # #610 で Linux と macOS も押さえたフォルダの記述子を基準に書く
+        folder = tmp_path / "作品"
+        folder.mkdir()
+        (folder / "作品.sme").write_text("前の中身", encoding="utf-8")
+        outside = tmp_path / "外"
+        outside.mkdir()
+        (outside / "作品.sme").write_text("外の物", encoding="utf-8")
+        moved = tmp_path / "移した"
+        with pin_folder(folder.resolve()) as pinned:
+            target = pinned.path / "作品.sme"
+            expect = expect_now(target) if approved else None
+            folder.rename(moved)
+            folder.symlink_to(outside, target_is_directory=True)
+            # 書いた後、成功を返す前に照らして断る（書いた物は押さえたフォルダの中に残る）
+            with pytest.raises(FolderSwappedError):
+                write_atomic(target, "新しい中身", expect=expect)
+            with pytest.raises(FolderSwappedError):
+                pinned.verify()
+        assert (moved / "作品.sme").read_text(encoding="utf-8") == "新しい中身"
+        assert [path.name for path in outside.iterdir()] == ["作品.sme"]
+        assert (outside / "作品.sme").read_text(encoding="utf-8") == "外の物"
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="Windows はリンクを作るのに権利が要る")
+    @pytest.mark.parametrize("where", ["最後", "途中"])
+    def test_a_link_in_the_pinned_place_is_refused(self, tmp_path: Path, where: str) -> None:
+        # 壊れると、確かめた後に開く間だけ外へのリンクへ差し替えられたとき、外のフォルダを
+        # 押さえ、照らす間だけ戻されると気付かずに外へ書く（PR #638 の Codex の指摘）
+        outside = tmp_path / "外"
+        (outside / "中").mkdir(parents=True)
+        link = tmp_path / "リンク"
+        link.symlink_to(outside, target_is_directory=True)
+        place = link if where == "最後" else link / "中"
+        with pytest.raises(OSError), pin_folder(place):
+            pass
+
+    def test_a_pinned_handle_is_lent_only_inside_its_thread_while_open(
+        self, tmp_path: Path
+    ) -> None:
+        # 壊れると、押さえた手を中身ごと引き継いだ別のスレッドが、親が閉じた後に使い回された
+        # 番号（別のファイルやフォルダ）を書く先と取り違える
+        import contextvars
+        import threading
+
+        folder = tmp_path / "作品"
+        folder.mkdir()
+        lent: list[object] = []
+        with pin_folder(folder.resolve()) as pinned:
+            with folder_of(pinned.path) as same:
+                assert same is pinned
+            inherited = contextvars.copy_context()
+
+            def other() -> None:
+                with folder_of(pinned.path) as found:
+                    lent.append(found)
+
+            thread = threading.Thread(target=lambda: inherited.run(other))
+            thread.start()
+            thread.join()
+        assert lent and lent[0] is not pinned
+
+        # 引き継いだ中身の中で入る（親で入ると _OPEN が戻っていて、閉じた手の判定を通らない）
+        def reuse() -> Folder:
+            with folder_of(pinned.path) as found:
+                return found
+
+        assert inherited.run(reuse) is not pinned
+
+    def test_a_held_folder_can_be_checked_before_the_write_is_called_done(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、書いた側が押さえた場所の差し替えを照らさずに「保存済み」と進む
+        # 押さえていない場所や押さえ終えた後は照らさない（画面からの保存を止めない）
+        folder = tmp_path / "作品"
+        folder.mkdir()
+        other = tmp_path / "別"
+        other.mkdir()
+        with pin_folder(folder.resolve()) as pinned:
+            verify_pinned(pinned.path)
+            monkeypatch.setattr(native, "safe_io_folder_is", lambda handle, path: False)
+            with pytest.raises(FolderSwappedError):
+                verify_pinned(pinned.path)
+            verify_pinned(other.resolve())
+        verify_pinned(folder.resolve())
+
+    def test_kept_times_and_mode_are_set_through_the_open_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、時刻と権限を名前で合わせ、押さえたフォルダを差し替えた先の同じ名前の物を
+        # 変える 返す身元も合わせる前の物になる
+        source = tmp_path / "元.sme"
+        source.write_bytes(b"old")
+        os.utime(source, ns=(1_600_000_000_123_456_700, 1_600_000_000_987_654_300))
+        target = tmp_path / "写し.sme"
+        with folder_of(tmp_path) as folder:
+            calls: list[str] = []
+            real_rename = folder.rename
+
+            def watch(source_name: str, target_name: str, *, replace: bool) -> None:
+                # 名前を付ける時には、もう合わせ終えている
+                calls.append(source_name)
+                assert folder.stat(source_name).mtime_ns == source.stat().st_mtime_ns
+                real_rename(source_name, target_name, replace=replace)
+
+            monkeypatch.setattr(folder, "rename", watch)
+            written = copy_atomic(source, target, keep_stat=True)
+        assert calls
+        assert written.st_mtime_ns == source.stat().st_mtime_ns
+        assert target.stat().st_mtime_ns == source.stat().st_mtime_ns
+        assert target.read_bytes() == b"old"
+
+    def test_a_plain_write_into_a_moved_folder_is_not_called_done(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、画面の保存の途中でフォルダを移されたとき（Linux と macOS は書いた物が移した
+        # 先に入る）、指した場所に新しい中身が無いのに保存できたと返す（PR #638 の CodeRabbit）
+        target = tmp_path / "作品.sme"
+        monkeypatch.setattr(native, "safe_io_folder_is", lambda handle, path: False)
+        with pytest.raises(FolderSwappedError, match="移した先に残っています"):
+            write_atomic(target, "新しい中身")
+
+    def test_a_folder_replaced_after_approval_is_not_written_into(self, tmp_path: Path) -> None:
+        # 壊れると、許した後に作品のフォルダ（やそこへのリンク）を別のフォルダへ替えられたとき、
+        # 書く直前に解決し直した別のフォルダを押さえ、同じ名前が無ければ人が許していない場所へ
+        # 新しく作る（PR #638 の CodeRabbit の指摘）
+        place = tmp_path / "out"
+        place.mkdir()
+        target = place / "字幕.srt"
+        expect = expect_now(target)
+        place.rename(tmp_path / "moved")
+        place.mkdir()
+        with pytest.raises(TargetChangedError, match="別のフォルダ"):
+            write_atomic(target, "新しい中身", expect=expect)
+        assert list(place.iterdir()) == []
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="名前付きパイプをフォルダに置けるのは Unix")
+    def test_a_named_pipe_is_refused_without_waiting(self, tmp_path: Path) -> None:
+        # 壊れると、承認した作品を名前付きパイプへ差し替えられたとき、控えのために読もうとして
+        # 書き手が現れるまで止まり、編集画面ごと動かなくなる（PR #638 の CodeRabbit の指摘）
+        pipe = tmp_path / "作品.sme"
+        # mypy は Windows として読み、Windows に無い os.mkfifo を断る
+        # 区切った中は Unix だけと読ませる
+        if sys.platform != "win32":
+            os.mkfifo(pipe)
+        with folder_of(tmp_path) as folder, pytest.raises(OSError):
+            folder.open_read(pipe.name)
+
+    def test_a_copy_changed_while_copying_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、写している間に許した物がその場で書き換えられたとき、別の版を許した物の控えにする
+        # （PR #638 の CodeRabbit の指摘）
+        source = tmp_path / "作品.sme"
+        source.write_bytes(b"old")
+        found = source.stat()
+        identity = (found.st_dev, found.st_ino, found.st_size, found.st_mtime_ns)
+        real_copy = shutil.copyfileobj
+
+        def change_while_copying(reader: Any, writer: Any, length: int = 0) -> None:
+            real_copy(reader, writer, length)
+            with source.open("ab") as more:
+                more.write(b" and more")
+
+        monkeypatch.setattr(shutil, "copyfileobj", change_while_copying)
+        with pytest.raises(TargetChangedError, match="写している間"):
+            atomic.copy_out_of_folder(source, tmp_path / "写し.sme", identity=identity)
+
+    def test_a_copy_changed_in_place_with_the_same_size_and_time_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、大きさと更新時刻を同じに保って中身だけ書き換えられたとき、許した物と違う版を
+        # 控えにする（PR #638 の CodeRabbit の指摘）
+        source = tmp_path / "作品.sme"
+        source.write_bytes(b"old")
+        found = source.stat()
+        identity = (found.st_dev, found.st_ino, found.st_size, found.st_mtime_ns)
+        real_copy = shutil.copyfileobj
+
+        def rewrite_while_copying(reader: Any, writer: Any, length: int = 0) -> None:
+            real_copy(reader, writer, length)
+            with source.open("r+b") as same:
+                same.write(b"new")
+            os.utime(source, ns=(found.st_atime_ns, found.st_mtime_ns))
+
+        monkeypatch.setattr(shutil, "copyfileobj", rewrite_while_copying)
+        with pytest.raises(TargetChangedError, match="写している間"):
+            atomic.copy_out_of_folder(source, tmp_path / "写し.sme", identity=identity)
+
+    def test_a_copy_stops_once_over_the_limit(self, tmp_path: Path) -> None:
+        # 壊れると、許した後に伸ばされた巨大なファイルを上限を超えても写し続け、写しかけも残す
+        source = tmp_path / "作品.sme"
+        source.write_bytes(b"x" * 64)
+        destination = tmp_path / "写し.sme"
+        with pytest.raises(OSError, match="上限"):
+            atomic.copy_out_of_folder(source, destination, limit=16)
+        assert not destination.exists()
+
+    @pytest.mark.parametrize(
+        "name",
+        ["長" * 80 + ".sme", "a." + "x" * 180, "a" * 200 + ".sme", "長" * 84],
+    )
+    def test_kept_names_fit_the_name_limit(self, tmp_path: Path, name: str) -> None:
+        # 壊れると、上限に近い長い名前の作品で、残す名前も片付けの隠れた名前も作れない
+        # 後ろ（拡張子）だけで上限を食う名前では、頭を削る所が止まらない
+        path = tmp_path / name
+        stem, suffix = atomic._kept_parts(path)
+        longest = "." + f"{stem}.before-20261015-101500-123456-000{suffix}"
+        longest += "." + "f" * 30 + ".deleting"
+        assert len(longest.encode("utf-8")) <= 255
+        assert atomic._kept_stamp(path, f"{stem}.before-20261015-101500-123456-000{suffix}")
+
+    def test_long_names_get_distinct_heads(self, tmp_path: Path) -> None:
+        # 壊れると、頭の同じ別の長い名前の残した物を、自分の物として数えて片付ける
+        path = tmp_path / ("長" * 80 + ".sme")
+        stem, suffix = atomic._kept_parts(path)
+        assert stem != path.stem
+        assert suffix == ".sme"
+        assert atomic._kept_parts(tmp_path / ("長" * 79 + "短.sme"))[0] != stem
+        assert atomic._kept_parts(tmp_path / "作品.sme") == ("作品", ".sme")
+
+    @pytest.mark.parametrize(
+        "name", ["a." + "x" * 180, "a." + "x" * 40, "長" * 80 + ".sme", "作品.sme"]
+    )
+    def test_a_name_equal_to_another_works_kept_head_is_kept_apart(
+        self, tmp_path: Path, name: str
+    ) -> None:
+        # 壊れると、ある作品の切った頭（や後ろを付けない頭）を名前に持つ別の作品が同じ頭になり、
+        # 片方の保存がもう片方の残した物を自分の世代として片付ける（PR #638 の CodeRabbit の指摘）
+        path = tmp_path / name
+        stem, suffix = atomic._kept_parts(path)
+        other = tmp_path / f"{stem}{suffix}"
+        if other != path:
+            assert atomic._kept_parts(other) != (stem, suffix)
+        kept = tmp_path / f"{stem}.before-20261015-101500-123456-000{suffix}"
+        kept.write_bytes(b"before")
+        newer = atomic._kept_parts(other)
+        (tmp_path / f"{newer[0]}.before-20261016-101500-123456-000{newer[1]}").write_bytes(b"x")
+        if other != path:
+            assert atomic._kept_stamp(other, kept.name) is None
+            assert atomic._tidy_kept(other, 1) == []
+            assert kept.exists()
+
+    def test_an_old_shape_that_could_be_another_works_is_not_counted(self, tmp_path: Path) -> None:
+        # 壊れると、印の形で終わる名前の作品で、前の形と見た別の作品の残した物を片付ける
+        path = tmp_path / "題~0123abcd.sme"
+        stem, suffix = atomic._kept_parts(path)
+        assert stem != path.stem
+        old = f"{path.stem}.before-20261015-101500-123456-000{suffix}"
+        assert atomic._kept_stamp(path, old) is None
+        assert atomic._kept_stamp(path, f"{stem}.before-20261015-101500-123456-000{suffix}")
+
+    def test_kept_files_named_before_shortening_are_counted_and_tidied(
+        self, tmp_path: Path
+    ) -> None:
+        # 壊れると、名前を短くする前の形で残した前のファイルが世代の数に入らず、片付けも
+        # 知らせもされずに溜まる 並べる順は名前でなく時刻
+        path = tmp_path / ("長" * 70 + ".sme")
+        stem, suffix = atomic._kept_parts(path)
+        assert stem != path.stem
+        older = tmp_path / f"{path.stem}.before-20261015-101500-123456-000{suffix}"
+        newer = tmp_path / f"{stem}.before-20261016-101500-123456-000{suffix}"
+        for item in (older, newer):
+            item.write_bytes(b"before")
+        left = atomic._tidy_kept(path, 1)
+        # 消せたか、消せずに知らせたかのどちらか（Linux は消す途中の隠れた名前が上限を超える
+        # ので消さずに知らせる） 新しい方には触らない
+        assert left == ([] if not older.exists() else [older])
+        assert newer.exists()
+
+    def test_a_project_in_a_pinned_folder_is_counted_from_the_pinned_place(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、素材の相対の場所を数える基準を名前から解き直し、解く間だけ親の行き先を
+        # 差し替えられたとき、正しいフォルダに別の基準で数えた作品を置く
+        # （PR #638 の CodeRabbit の指摘）
+        place = tmp_path.resolve()
+        target = place / "作品.sme"
+        seen: list[Path | None] = []
+        real = serialize.project_to_dict
+
+        def watch(project: Project, *, base: Path | None = None) -> dict[str, Any]:
+            seen.append(base)
+            return real(project, base=base)
+
+        monkeypatch.setattr(serialize, "project_to_dict", watch)
+        elsewhere = tmp_path / "elsewhere"
+        with pin_folder(place):
+            monkeypatch.setattr(Path, "resolve", lambda self, strict=False: elsewhere)
+            save_project(Project.create(), target, make_parents=False)
+            monkeypatch.undo()
+        assert seen == [place]
+
+    def test_a_folder_opened_without_holding_notices_a_replacement(self, tmp_path: Path) -> None:
+        # 壊れると、Windows の押さえない手が何も持たず、書いている間にフォルダを移して同じ場所へ
+        # 別のフォルダを置かれても照らしが通り、保存できたと返す（PR #638 の Copilot の指摘）
+        # 押さえない手は誰の改名も止めないことも、ここで同時に見る
+        place = tmp_path / "out"
+        place.mkdir()
+        with folder_of(place) as opened:
+            opened.verify()
+            place.rename(tmp_path / "moved")
+            place.mkdir()
+            with pytest.raises(FolderSwappedError):
+                opened.verify()
+
+    def test_a_spelling_with_dotdot_does_not_borrow_another_folders_handle(
+        self, tmp_path: Path
+    ) -> None:
+        # 壊れると、`..` を文字の上で畳んだ鍵で、リンクの下の `..`（リンクの先の親）を押さえた
+        # 別のフォルダと取り違え、呼び出しの入れ子で書く先が変わる（PR #638 の CodeRabbit）
+        out = tmp_path / "out"
+        out.mkdir()
+        (tmp_path / "sub").mkdir()
+        with pin_folder(out.resolve()) as pinned:
+            spelled = Path(str(tmp_path.resolve() / "sub" / ".." / "out"))
+            with folder_of(spelled) as found:
+                assert found is not pinned
+            with folder_of(Path(str(pinned.path))) as same:
+                assert same is pinned
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="Windows では差し替えそのものを断る")
+    def test_set_aside_files_are_listed_from_the_pinned_folder(self, tmp_path: Path) -> None:
+        # 壊れると、押さえたフォルダに退けた作品が残るのに、差し替えた先の空のフォルダを並べて
+        # 「候補なし」と読み、空の名前へ新しく書く（PR #638 の CodeRabbit の指摘）
+        folder = tmp_path / "作品"
+        folder.mkdir()
+        aside = folder / f"作品.sme.0a1b2c3d{atomic.ASIDE_SUFFIX}"
+        aside.write_text("前の作品", encoding="utf-8")
+        with pin_folder(folder.resolve()) as pinned:
+            folder.rename(tmp_path / "移した")
+            folder.mkdir()
+            found = atomic.find_aside(pinned.path / "作品.sme")
+        assert found is not None and found.name == aside.name
+
+    def test_a_project_save_without_making_parents_does_not_make_folders(
+        self, tmp_path: Path
+    ) -> None:
+        # 壊れると、AI の保存が名前の道筋で親フォルダを作り直し、押さえた後に上のフォルダを
+        # 差し替えられたとき、許した範囲の外にフォルダを作る（PR #638 の CodeRabbit の指摘）
+        target = tmp_path / "無いフォルダ" / "作品.sme"
+        with pytest.raises(FileNotFoundError):
+            save_project(Project.create(), target, make_parents=False)
+        assert not target.parent.exists()
+        save_project(Project.create(), target)
+        assert target.is_file()
+
+    def test_names_outside_the_pinned_folder_are_refused(self, tmp_path: Path) -> None:
+        # 壊れると、区切りを含む名前（../外）で、押さえたフォルダの外の物を作る・消す
+        folder = tmp_path / "作品"
+        folder.mkdir()
+        with pin_folder(folder.resolve()) as pinned:
+            for name in ("../外.txt", "..", "", "a/b"):
+                with pytest.raises(ValueError):
+                    pinned.create(name)
+        assert sorted(path.name for path in tmp_path.iterdir()) == ["作品"]
 
     def test_a_missing_folder_cannot_be_pinned(self, tmp_path: Path) -> None:
         # 壊れると、無いフォルダを持ったつもりで書き、作られたフォルダへ書く

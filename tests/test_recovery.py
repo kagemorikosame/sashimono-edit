@@ -40,6 +40,7 @@ from sashimono.core.io import (
     tidy_orphans,
     trim_state,
 )
+from sashimono.core.io.folder_pin import Folder
 from sashimono.core.io.locks import try_hold
 from sashimono.core.io.recovery import TrimItem
 from sashimono.core.model import Project
@@ -626,13 +627,14 @@ class TestRememberingFromTwoWritersAtOnce:
     ) -> None:
         # 仮のファイルの名前が同じだと、同時に書いた 2 人が互いの書きかけを上書きする
         scratch: list[str] = []
-        plain_replace = Path.replace
+        plain_rename = Folder.rename
 
-        def replace(self: Path, target: Path) -> Path:
-            scratch.append(self.name)
-            return plain_replace(self, target)
+        def rename(self: Folder, source: str, target: str, *, replace: bool) -> None:
+            if replace:
+                scratch.append(source)
+            plain_rename(self, source, target, replace=replace)
 
-        monkeypatch.setattr(Path, "replace", replace)
+        monkeypatch.setattr(Folder, "rename", rename)
         remember_root(tmp_path / "A", tmp_path / "既定")
         remember_root(tmp_path / "B", tmp_path / "既定")
         assert len(scratch) == 2 and scratch[0] != scratch[1]

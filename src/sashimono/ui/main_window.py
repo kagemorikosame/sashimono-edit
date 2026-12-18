@@ -15,6 +15,7 @@ import math
 import os
 import platform
 import re
+import tempfile
 import threading
 import time
 import weakref
@@ -172,11 +173,22 @@ from sashimono.core.io import (
     tidy_orphans,
     trim_state,
 )
-from sashimono.core.io.atomic import Expected, expect_now, write_atomic_bytes
+from sashimono.core.io.atomic import (
+    Expected,
+    copy_out_of_folder,
+    expect_now,
+    write_atomic_bytes,
+)
+from sashimono.core.io.folder_pin import folder_of, verify_pinned
 from sashimono.core.io.library import Library
 from sashimono.core.io.media_memory import MediaMemory, fingerprint, with_remembered
+from sashimono.core.io.pre_upgrade import keep_pre_upgrade_of_approved
 from sashimono.core.io.recovery import TrimItem, restore_unplaced
-from sashimono.core.io.serialize import keep_pre_upgrade_copy
+from sashimono.core.io.serialize import (
+    PRE_UPGRADE_SUFFIX,
+    PROJECT_SIZE_LIMIT,
+    keep_pre_upgrade_copy,
+)
 from sashimono.core.material_library import (
     LibraryFolder,
     MaterialLibrary,
@@ -530,6 +542,43 @@ class _InputHold(QObject):
         ):
             self._hold()
         return False
+
+
+def _add_to_message(exc: OSError, note: str) -> None:
+    """誤りの型を保ったまま、知らせる文に ``note`` を足す"""
+    if exc.strerror is not None:
+        exc.strerror = f"{exc.strerror}{note}"
+    elif exc.args:
+        exc.args = (f"{exc.args[0]}{note}", *exc.args[1:])
+    else:
+        exc.args = (note,)
+
+
+def _exists_in(path: Path) -> bool:
+    """``path`` が今あるか 書く先のフォルダの手から見る"""
+    try:
+        with folder_of(path.parent) as folder:
+            folder.stat(path.name)
+    except OSError:
+        return False
+    return True
+
+
+def _copy_note(path: Path, copy: Path | None) -> str:
+    """AI の保存の後、前の版で開ける写しを ``.bak`` 以外の名前に置いたときに知らせる言葉
+
+    知らせるのは、保存の後に実際に残っている写しだけ 写しは世代の片付けにかけない名前
+    （``.pre-upgrade-``）に置くが、人やほかのアプリが消すことはある 無い物の名前を知らせると、
+    人は無い写しを探す（PR #638 の CodeRabbit の指摘）
+    """
+    bak = path.with_name(path.name + PRE_UPGRADE_SUFFIX)
+    if copy is None or copy == bak or not _exists_in(copy):
+        return ""
+    return tr(
+        "（前の版で開ける写しは {name} に置いた {bak} は前の写しのまま）",
+        name=copy.name,
+        bak=bak.name,
+    )
 
 
 class MainWindow(QMainWindow):
@@ -3653,32 +3702,113 @@ class MainWindow(QMainWindow):
         画面の〔保存〕と AI の保存（#327）が通る所 控えの取り方・書き方を 1 か所にする
         書けなければ ``OSError``（窓は出さない 出すかは呼ぶ側が決める）
 
-        ``expect``（AI の保存 人が許したときの身元）があれば、控えは置き換えた後に、退けて
-        残した前のファイル（照らして許した物と同じと確かめた物）から取る 置き換える前に
-        ``path`` から取ると、照らす前に外のアプリが書き換えた中身で前の写し（.bak）と古い
-        世代を潰し、保存が断られても控えだけ失う（#327）
+        ``expect``（AI の保存 人が許したときの身元）があれば、控えは許した物と同じと確かめた
+        中身から取る 名前から取ると、照らす前に外のアプリが書き換えた中身で前の写し（.bak）と
+        古い世代を潰し、保存が断られても控えだけ失う（#327） 前の版で開ける写し（.bak）は、
+        新しい形式の本体を置く前に取る 置いてから取ると、その間に止まったとき、前の版へ戻しても
+        開ける物が残らない（PR #638 の CodeRabbit の指摘） 取れなければ保存しない 写しは置き換え
+        ずに新しい名前で置き、前の写しには触らない（:mod:`sashimono.core.io.pre_upgrade`）
+        世代の控えは置き換えた後に、退けて残した前のファイルから取る（置けなかった保存で古い
+        世代を消さない）
         """
+        kept: Path | None = None
         if expect is None:
             note = self._back_up_before(path, path)
             save_project(self._document.project, path)
         else:
             approved = replace(expect, keep=self._preferences.backup_generations)
-            save_project(self._document.project, path, expect=approved)
-            note = self._back_up_before(path, approved.kept[-1]) if approved.kept else ""
+            copy = keep_pre_upgrade_of_approved(path, approved)
+            try:
+                # 親フォルダは作らない 確かめて押さえた既存のフォルダにだけ書く
+                save_project(self._document.project, path, expect=approved, make_parents=False)
+            except OSError as exc:
+                # 保存は断られても、前の版で開ける写しは置いた 黙ると、人は写しがどこにあるかを
+                # 知らない（PR #638 の CodeRabbit の指摘） 知らせるのは今ある物だけ 写しが
+                # 無くなっていれば、残した前の作品（同じ中身）の場所を知らせる
+                if copy is not None and _exists_in(copy):
+                    _add_to_message(
+                        exc, tr("（前の版で開ける写しは {name} にある）", name=copy.name)
+                    )
+                elif approved.kept and _exists_in(approved.kept[-1]):
+                    _add_to_message(
+                        exc,
+                        tr(
+                            "（置き換える前の作品は {name} として残した）",
+                            name=approved.kept[-1].name,
+                        ),
+                    )
+                raise
+            note = _copy_note(path, copy)
             if approved.kept:
+                kept = approved.kept[-1]
                 note += tr(
                     "（置き換える前の作品は {name} として残した）", name=approved.kept[-1].name
                 )
+            # 片付けられずに溜まっている（または確かめられなかった） 黙ると、AI が保存するたびに
+            # 作品の大きさのファイルが増える 開いている人を確かめずに消すと相手の更新を失うので、
+            # 人に見て消してもらう
+            if approved.unlisted:
+                note += tr(
+                    "（前の作品を片付けるためにフォルダを並べられなかった 要らない物が溜まって"
+                    "いないか見てください）"
+                )
+            elif approved.waiting:
+                note += tr(
+                    "（前の作品が世代の数を {count} 本超えて残っている 要らなければ消してください:"
+                    " {oldest}）",
+                    count=len(approved.waiting),
+                    oldest=approved.waiting[0],
+                )
+        # AI の保存は書く先のフォルダを押さえている 保存済みの印を付けて退避を消す前に、
+        # 差し替えられていないかを照らす Linux と macOS では差し替えを止められず、書いたのは
+        # 移されたフォルダの中になる 照らす前に印を付けると、断った保存が保存済みに見える
+        # 違えば FolderSwappedError（OSError）で、呼ぶ側が書けなかった時と同じく戻す
+        verify_pinned(path.parent)
+        # 世代の控えを足して古い世代を片付けるのは、最後の照らしを通った後 先にすると、断る
+        # 保存のために正しい古い世代を消す（PR #638 の CodeRabbit の指摘） この後に押さえを
+        # 放すまでの間にフォルダを移される場合は守る範囲の外（docs/development.md の「守る範囲」）
+        if kept is not None:
+            note += self._back_up_kept(path, kept)
         self._mark_saved()
         self._update_title()
         return note
 
-    def _back_up_before(self, path: Path, source: Path) -> str:
+    def _back_up_kept(self, path: Path, kept: Path) -> str:
+        """AI の保存で退けて残した前の作品（``kept``）から控えを取る
+
+        控えを作る前に、押さえたフォルダが差し替えられていないかを照らす 差し替えられていれば
+        保存は断られるので、控え（.bak と世代）を作らない 作ると、断った保存のせいで前の控えと
+        古い世代を失う 中身は押さえた手から開いて使い捨ての所へ写し、そこから控える 名前で読むと、
+        照らした後に差し替えられたとき、差し替えた先の同じ名前の物を控えにする
+        （PR #638 の CodeRabbit の指摘） 違えば FolderSwappedError（OSError）
+        """
+        # 世代の控えを取らない設定なら写さない 写すと、要らない作品の大きさの写しを毎回
+        # 使い捨ての所へ作る（PR #638 の CodeRabbit の指摘）
+        if not self._preferences.backup:
+            return ""
+        verify_pinned(path.parent)
+        # 使い捨ての所を作る・写す・片付けるのどこで失敗しても、保存は止めずに控えの警告にする
+        # （_back_up_before と同じ 控えのためにいまの作業のほうを失わない） 照らしは上で済ませて
+        # あり、ここには入れない 入れると、差し替えを警告に変えて保存済みにしてしまう
+        try:
+            with tempfile.TemporaryDirectory(
+                prefix="sashimono-kept-", ignore_cleanup_errors=True
+            ) as scratch:
+                snapshot = Path(scratch) / kept.name
+                # 退けた物は許した後も別の書き手が伸ばせる 作品の上限で止める
+                copy_out_of_folder(kept, snapshot, limit=PROJECT_SIZE_LIMIT)
+                # 前の版で開ける写しは置く前に取った（_keep_pre_upgrade_of_approved）
+                return self._back_up_before(path, snapshot, pre_upgrade=False)
+        except OSError as exc:
+            return tr("（バックアップは作れなかった: {error}）", error=exc)
+
+    def _back_up_before(self, path: Path, source: Path, *, pre_upgrade: bool = True) -> str:
         """上書きする前の中身（``source``）から、形式を上げる前の写しと世代の控えを取る"""
         try:
             # 古い形式のファイルを今の形式で上書きする前に、横へ写しを残す 自動更新の後で
             # 前の版へ戻した人が、上げる前の作品を開けるように（前の版は新しい形式を読めない）
-            keep_pre_upgrade_copy(path, source)
+            if pre_upgrade:
+                keep_pre_upgrade_copy(path, source)
             return self._back_up(path, source)
         except OSError as exc:
             # 控えが取れなくても保存は止めない 止めると、控えのために
@@ -6426,7 +6556,11 @@ class MainWindow(QMainWindow):
         self.execute(FreezeFrame(clip_id, self._timeline.playhead))
 
     def make_still_folder(self) -> Path:
-        """静止画を素材にする（#525）ときに書くフォルダ 作品のフォルダの下の stills だけを作る"""
+        """静止画を素材にする（#525）ときに書くフォルダ 作品のフォルダの下の stills だけを作る
+
+        まだ無い子フォルダは許すときに身元を覚えられない 許した後に親を替えられる場合は守る
+        範囲の外（docs/development.md の「守る範囲」）
+        """
         if self._path is None:
             raise ToolError(tr_later("作品をまだ保存していないので、静止画を書く場所がありません"))
         folder = self._path.parent / STILLS_FOLDER
@@ -6454,7 +6588,11 @@ class MainWindow(QMainWindow):
         return max(1, round(self._preferences.still_seconds * rate.num / rate.den))
 
     def make_narration_folder(self) -> Path:
-        """AI のナレーション（#335）を書くフォルダ 作品のフォルダの下の narration だけを作る"""
+        """AI のナレーション（#335）を書くフォルダ 作品のフォルダの下の narration だけを作る
+
+        まだ無い子フォルダは許すときに身元を覚えられない 許した後に親を替えられる場合は守る
+        範囲の外（docs/development.md の「守る範囲」）
+        """
         if self._path is None:
             raise ToolError(
                 tr_later("作品をまだ保存していないので、ナレーションを書く場所がありません")

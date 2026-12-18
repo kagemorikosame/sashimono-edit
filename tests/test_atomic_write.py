@@ -13,6 +13,7 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import BinaryIO
 
 import pytest
 from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox
@@ -21,6 +22,7 @@ from sashimono.ai.parts_update import PartsState, PartsStateStore
 from sashimono.core.io import RecoverySession, atomic, discard, find_orphans, save_project
 from sashimono.core.io.aliases import Alias, AliasStore
 from sashimono.core.io.atomic import STALE_WRITING_SECONDS, held_for_update, write_atomic
+from sashimono.core.io.folder_pin import Folder
 from sashimono.core.io.locks import try_hold
 from sashimono.core.io.presets import Preset, PresetStore
 from sashimono.core.io.recovery import remember_root
@@ -59,13 +61,14 @@ def no_windows(monkeypatch: pytest.MonkeyPatch) -> None:
 def scratch_names(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
     """名前を付け替えた（仮のファイル, 行き先）の組を記録する"""
     seen: list[tuple[str, str]] = []
-    plain_replace = Path.replace
+    plain_rename = Folder.rename
 
-    def replace(self: Path, target: str | os.PathLike[str]) -> Path:
-        seen.append((self.name, Path(target).name))
-        return plain_replace(self, target)
+    def rename(self: Folder, source: str, target: str, *, replace: bool) -> None:
+        if replace:
+            seen.append((source, target))
+        plain_rename(self, source, target, replace=replace)
 
-    monkeypatch.setattr(Path, "replace", replace)
+    monkeypatch.setattr(Folder, "rename", rename)
     return seen
 
 
@@ -129,11 +132,11 @@ class TestLongNames:
         # 壊れると、題の長いプロジェクトや設定は仮のファイルを作れず、保存そのものができない
         opened: list[str] = []
 
-        def record(self: Path, *_args: object, **_kwargs: object) -> None:
-            opened.append(self.name)
+        def record(self: Folder, name: str) -> BinaryIO:
+            opened.append(name)
             raise OSError("名前だけを見る")
 
-        monkeypatch.setattr(Path, "open", record)
+        monkeypatch.setattr(Folder, "create", record)
         with pytest.raises(OSError, match="名前だけを見る"):
             write_atomic(tmp_path / name, "{}")
         (scratch,) = opened
@@ -148,11 +151,11 @@ class TestLongNames:
         # 壊れると、切った名前の書きかけが片付けから漏れて積もるか、引き継ぎで完成品として移る
         opened: list[str] = []
 
-        def record(self: Path, *_args: object, **_kwargs: object) -> None:
-            opened.append(self.name)
+        def record(self: Folder, name: str) -> BinaryIO:
+            opened.append(name)
             raise OSError("名前だけを見る")
 
-        monkeypatch.setattr(Path, "open", record)
+        monkeypatch.setattr(Folder, "create", record)
         with pytest.raises(OSError):
             write_atomic(tmp_path / name, "{}")
         (scratch,) = opened
@@ -197,10 +200,10 @@ class TestAFailedWriteLeavesTheOldFile:
         target = tmp_path / "preferences.json"
         target.write_text("前の中身", encoding="utf-8")
 
-        def refuse(self: Path, target: Path) -> Path:
+        def refuse(self: Folder, source: str, target: str, *, replace: bool) -> None:
             raise OSError("置き換えられない")
 
-        monkeypatch.setattr(Path, "replace", refuse)
+        monkeypatch.setattr(Folder, "rename", refuse)
         with pytest.raises(OSError, match="置き換えられない"):
             write_atomic(target, "新しい中身")
         assert target.read_text(encoding="utf-8") == "前の中身"
@@ -211,16 +214,16 @@ class TestAFailedWriteLeavesTheOldFile:
     ) -> None:
         # 壊れると、ほかの窓が同じファイルへ名前を付けている一瞬に当たった保存が黙って落ちる
         target = tmp_path / "preferences.json"
-        plain_replace = Path.replace
+        plain_rename = Folder.rename
         refused: list[str] = []
 
-        def busy_once(self: Path, destination: Path) -> Path:
+        def busy_once(self: Folder, source: str, target: str, *, replace: bool) -> None:
             if not refused:
-                refused.append(self.name)
+                refused.append(source)
                 raise PermissionError("使用中")
-            return plain_replace(self, destination)
+            plain_rename(self, source, target, replace=replace)
 
-        monkeypatch.setattr(Path, "replace", busy_once)
+        monkeypatch.setattr(Folder, "rename", busy_once)
         write_atomic(target, "新しい中身")
         assert refused
         assert target.read_text(encoding="utf-8") == "新しい中身"
@@ -232,14 +235,14 @@ class TestAFailedWriteLeavesTheOldFile:
         target = tmp_path / "preferences.json"
         tries: list[str] = []
 
-        def busy(self: Path, destination: Path) -> Path:
-            tries.append(self.name)
+        def busy(self: Folder, source: str, target: str, *, replace: bool) -> None:
+            tries.append(source)
             if len(tries) > 1000:
                 # 待つのに限りが無いと、ここで試験ごと止まる 止まる代わりに落とす
                 raise RuntimeError("いつまでも試し直している")
             raise PermissionError("使用中")
 
-        monkeypatch.setattr(Path, "replace", busy)
+        monkeypatch.setattr(Folder, "rename", busy)
         monkeypatch.setattr(atomic, "_REPLACE_WAIT", 0.05)
         with pytest.raises(PermissionError):
             write_atomic(target, "新しい中身")
@@ -251,35 +254,48 @@ class TestAFailedWriteLeavesTheOldFile:
         # 壊れると、保存の直後に電源が切れたとき、プロジェクトが中身の無いファイルに置き換わる
         order: list[str] = []
         plain_fsync = os.fsync
-        plain_replace = Path.replace
+        plain_rename = Folder.rename
 
         def fsync(descriptor: int) -> None:
             order.append("fsync")
             plain_fsync(descriptor)
 
-        def replace(self: Path, destination: Path) -> Path:
+        def rename(self: Folder, source: str, target: str, *, replace: bool) -> None:
             order.append("replace")
-            return plain_replace(self, destination)
+            plain_rename(self, source, target, replace=replace)
 
         monkeypatch.setattr(os, "fsync", fsync)
-        monkeypatch.setattr(Path, "replace", replace)
+        monkeypatch.setattr(Folder, "rename", rename)
         save_project(Project.create(), tmp_path / "本編.sme")
         assert order == ["fsync", "replace"]
 
 
 class TestLeftoversAreTidied:
     def test_an_old_scratch_of_a_crashed_writer_goes_on_the_next_write(
-        self, tmp_path: Path
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # 壊れると、名前が書き手ごとに違うので、落ちた分の書きかけが保存のたびに積もる
+        # 触った時刻（属性を変えた・作った時刻）は戻せないので、時計の側を進める
         target = tmp_path / "preferences.json"
         crashed = tmp_path / "preferences.json.0a1b2c3d.writing"
         legacy = tmp_path / "preferences.json.writing"
         for leftover in (crashed, legacy):
             leftover.write_text("{", encoding="utf-8")
             _aged(leftover, atomic.STALE_WRITING_SECONDS + 60)
+        later = time.time() + atomic.STALE_WRITING_SECONDS + 60
+        monkeypatch.setattr(atomic, "_wall_clock", lambda: later)
         write_atomic(target, "{}")
         assert sorted(path.name for path in tmp_path.iterdir()) == [target.name]
+
+    def test_a_new_scratch_with_copied_old_times_is_left_alone(self, tmp_path: Path) -> None:
+        # 壊れると、時刻を元に合わせる写し（keep_stat）の書きかけを、作ったばかりなのに古い
+        # 物と読んで消し、その写しが名前を付けられずに落ちる（PR #638 の CodeRabbit の指摘）
+        target = tmp_path / "本編.sme.pre-upgrade"
+        writing = tmp_path / "本編.sme.pre-upgrade.0a1b2c3d.writing"
+        writing.write_text("{", encoding="utf-8")
+        _aged(writing, atomic.STALE_WRITING_SECONDS + 60)
+        write_atomic(target, "{}")
+        assert writing.is_file()
 
     def test_a_fresh_scratch_of_another_writer_is_left_alone(self, tmp_path: Path) -> None:
         # 壊れると、別の窓が今まさに書いている仮のファイルを消し、その窓の保存が落ちる

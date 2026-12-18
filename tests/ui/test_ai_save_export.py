@@ -28,11 +28,14 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QMessageBox
 
+from sashimono import native
 from sashimono.ai import operations, safety
 from sashimono.ai.bridge import EditorBridge
 from sashimono.ai.host import EXPORT_RUNNING, ToolError
 from sashimono.ai.operations import Operation, find_operation
+from sashimono.ai.safety import pin_holds_the_folder
 from sashimono.core.commands import AddClip, AddTrack, SetTrackState
+from sashimono.core.io import pre_upgrade as pre_upgrade_module
 from sashimono.core.io import subtitles as subtitles_module
 from sashimono.core.io.atomic import copy_atomic
 from sashimono.core.io.serialize import (
@@ -67,12 +70,12 @@ from tests.ai.conftest import allow_sending, make_loaded
 from tests.ai.test_bridge import call_in_thread
 from tests.waiting import GUARD_SECONDS, wait_until
 
-#: AI がファイルを書けるのは、書く先のフォルダを書き終えるまで持てる Windows だけ
-#: （:func:`~sashimono.ai.safety.pin_holds_the_folder` ほかの OS では確かめの箱を出す前に断る）
-#: 書けること・確かめの箱が出た後の振る舞いを見る試験はこの印を付ける 断る試験には付けない
-#: （ほかの OS で断ることは test_save_and_export.py の TestOtherSystemsAreRefused が見る）
-WINDOWS_WRITES = pytest.mark.skipif(
-    sys.platform != "win32", reason="AI がファイルを書くのは Windows だけ（pin_holds_the_folder）"
+#: AI がファイルを書けるのは、書く先のフォルダを書き終えるまで押さえられる所だけ（Windows・Linux・
+#: macOS #610 :func:`~sashimono.ai.safety.pin_holds_the_folder` 押さえられない所では確かめの箱を
+#: 出す前に断る） 書けること・確かめの箱が出た後の振る舞いを見る試験はこの印を付ける 断る試験には
+#: 付けない（断ることは test_save_and_export.py の TestOtherSystemsAreRefused が見る）
+HELD_WRITES = pytest.mark.skipif(
+    not pin_holds_the_folder(), reason="この OS では書く先のフォルダを押さえられない"
 )
 
 
@@ -204,7 +207,7 @@ def _wait_until(condition: Callable[[], bool]) -> None:
 
 
 class TestSave:
-    @WINDOWS_WRITES
+    @HELD_WRITES
     def test_auto_approve_still_asks_and_the_project_is_saved(
         self, window: MainWindow, folder: Path
     ) -> None:
@@ -222,7 +225,7 @@ class TestSave:
         assert saved.timeline == window._document.project.timeline
         assert not window.is_modified
 
-    @WINDOWS_WRITES
+    @HELD_WRITES
     def test_denying_writes_nothing(self, window: MainWindow, folder: Path) -> None:
         # 壊れると、拒否しても作品が書かれ、前の中身は取り消しでも戻らない
         asked, box = _drive(window, _operation("save_project"), {}, allow=False)
@@ -230,7 +233,7 @@ class TestSave:
         assert isinstance(box.get("error"), ToolError)
         assert not (folder / "作品.sme").exists()
 
-    @WINDOWS_WRITES
+    @HELD_WRITES
     def test_save_as_in_the_project_folder_switches_the_project(
         self, window: MainWindow, folder: Path
     ) -> None:
@@ -245,6 +248,107 @@ class TestSave:
         # 書いた場所は伏せ字の表へ入る（#342） 作品を開き直した後も、名前と場所を断った人の
         # 所で、知らせに残ったこの場所を伏せる
         assert str(target.resolve()) in window.remembered_names()
+
+    @HELD_WRITES
+    @pytest.mark.parametrize("name", ["save_project", "save_project_as"])
+    def test_a_folder_swapped_while_saving_keeps_the_project_unsaved(
+        self,
+        window: MainWindow,
+        folder: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        name: str,
+    ) -> None:
+        # 壊れると、書いている間に書く先のフォルダを差し替えられ（Linux と macOS は止められない）
+        # 保存は断られたのに保存済みの印が付き、閉じるときに未保存の確かめが出ない
+        # （PR #638 の CodeRabbit の指摘）
+        track = window._document.project.timeline.tracks[0]
+        window.apply_commands([SetTrackState(track.id, muted=True)], "ミュート")
+        previous = window.project_path
+        swapped: list[bool] = []
+        real_save = save_project
+        real_is = native.safe_io_folder_is
+
+        def save_then_swap(project: Project, path: Path, **options: Any) -> None:
+            real_save(project, path, **options)
+            swapped.append(True)
+
+        def folder_is(handle: int, path: str) -> bool:
+            # 書き終えた後は、その場所に別のフォルダがあるように見せる
+            return not swapped and real_is(handle, path)
+
+        monkeypatch.setattr(main_window, "save_project", save_then_swap)
+        monkeypatch.setattr(native, "safe_io_folder_is", folder_is)
+        arguments = {"path": str(folder / "第二稿.sme")} if name == "save_project_as" else {}
+        _asked, box = _drive(window, _operation(name), arguments)
+        assert swapped
+        assert isinstance(box.get("error"), ToolError)
+        assert window.is_modified
+        assert window.project_path == previous
+
+    @HELD_WRITES
+    def test_generations_are_not_touched_by_a_save_refused_at_the_last_check(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、最後の照らしで断る保存のために世代の控えを足し、正しい古い世代を片付ける
+        # （PR #638 の CodeRabbit の指摘）
+        # 上書きの道を通す（初めての保存では置き換える前の作品が無く、控えを取る所まで来ない）
+        window._preferences = replace(window._preferences, backup=True, backup_generations=3)
+        save_project(window._document.project, folder / "作品.sme")
+        swapped: list[bool] = []
+        backed_up: list[Path] = []
+        real_save = save_project
+        real_is = native.safe_io_folder_is
+
+        def save_then_swap(project: Project, path: Path, **options: Any) -> None:
+            real_save(project, path, **options)
+            swapped.append(True)
+
+        def folder_is(handle: int, path: str) -> bool:
+            return not swapped and real_is(handle, path)
+
+        def back_up_kept(path: Path, kept: Path) -> str:
+            backed_up.append(kept)
+            return ""
+
+        monkeypatch.setattr(main_window, "save_project", save_then_swap)
+        monkeypatch.setattr(native, "safe_io_folder_is", folder_is)
+        monkeypatch.setattr(window, "_back_up_kept", back_up_kept)
+        _asked, box = _drive(window, _operation("save_project"), {})
+        assert swapped
+        assert isinstance(box.get("error"), ToolError)
+        assert backed_up == []
+        # 照らしを通る保存では控えを取る（上の空が、控えを取る所まで来なかったせいではない）
+        swapped.clear()
+        monkeypatch.setattr(native, "safe_io_folder_is", real_is)
+        monkeypatch.setattr(main_window, "save_project", real_save)
+        _asked, box = _drive(window, _operation("save_project"), {})
+        assert box.get("error") is None
+        assert len(backed_up) == 1
+
+    @HELD_WRITES
+    def test_no_copy_is_taken_when_generations_are_off(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、世代の控えを取らない設定でも、置き換えた作品を毎回丸ごと使い捨ての所へ写す
+        # （PR #638 の CodeRabbit の指摘）
+        # 上書きの道を通す（初めての保存では置き換える前の作品が無く、写す所まで来ない）
+        save_project(window._document.project, folder / "作品.sme")
+        window._preferences = replace(window._preferences, backup=False)
+        copied: list[Path] = []
+
+        def watched(source: Path, destination: Path, **options: Any) -> bytes:
+            copied.append(source)
+            return b""
+
+        monkeypatch.setattr(main_window, "copy_out_of_folder", watched)
+        _asked, box = _drive(window, _operation("save_project"), {})
+        assert box.get("error") is None
+        assert copied == []
+        # 控えを取る設定なら写す（上の空が、写す所まで来なかったせいではない）
+        window._preferences = replace(window._preferences, backup=True, backup_generations=3)
+        _asked, box = _drive(window, _operation("save_project"), {})
+        assert box.get("error") is None
+        assert len(copied) == 1
 
     def test_outside_is_refused_without_asking(
         self, window: MainWindow, folder: Path, tmp_path: Path
@@ -263,7 +367,7 @@ class TestSave:
 
 
 class TestSubtitlesAndSnapshot:
-    @WINDOWS_WRITES
+    @HELD_WRITES
     def test_subtitles_are_the_same_file_the_panel_writes(
         self,
         qt_application: QApplication,
@@ -308,7 +412,7 @@ class TestSubtitlesAndSnapshot:
         assert isinstance(box.get("error"), ToolError)
         assert list(outside.iterdir()) == []
 
-    @WINDOWS_WRITES
+    @HELD_WRITES
     @pytest.mark.usefixtures("gpu")
     def test_a_snapshot_is_drawn_like_the_screen(self, window: MainWindow, folder: Path) -> None:
         # 壊れると、AI の静止画が画面の〔静止画を保存…〕と違う描き方になるか、確かめずに書く
@@ -358,7 +462,7 @@ def _scratch_files() -> list[Path]:
 
 @pytest.mark.usefixtures("gpu")
 class TestExport:
-    @WINDOWS_WRITES
+    @HELD_WRITES
     def test_a_small_project_becomes_a_video_without_holding_the_editor(
         self, window: MainWindow, folder: Path, libx264: str
     ) -> None:
@@ -406,7 +510,7 @@ class TestExport:
         assert isinstance(box.get("error"), ToolError)
         assert list(outside.iterdir()) == []
 
-    @WINDOWS_WRITES
+    @HELD_WRITES
     def test_the_export_can_be_stopped_and_keeps_the_old_file(
         self,
         qt_application: QApplication,
@@ -438,7 +542,7 @@ class TestExport:
             window.close()
             window.deleteLater()
 
-    @WINDOWS_WRITES
+    @HELD_WRITES
     def test_the_stop_button_in_the_status_bar_stops_it(
         self,
         qt_application: QApplication,
@@ -463,7 +567,7 @@ class TestExport:
             window.close()
             window.deleteLater()
 
-    @WINDOWS_WRITES
+    @HELD_WRITES
     def test_closing_the_window_stops_the_export(
         self,
         qt_application: QApplication,
@@ -483,7 +587,7 @@ class TestExport:
         assert _scratch_files() == []
 
 
-@WINDOWS_WRITES
+@HELD_WRITES
 class TestTheTargetChangingAfterApproval:
     """許した後、書く前に書き出し先の名前が現れたり中身が変わったりしたら、置かずに断る
 
@@ -553,6 +657,149 @@ class TestTheTargetChangingAfterApproval:
         assert result["state"] == "done", result
         assert target.read_bytes() == b"new video"
 
+    @HELD_WRITES
+    def test_the_copy_for_older_versions_exists_before_the_new_project_is_placed(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、新しい形式の本体を置いてから前の版で開ける写し（.bak）を作るので、その間に
+        # 止まると、前の版へ戻しても開ける作品が残らない（PR #638 の CodeRabbit の指摘）
+        # また AI の保存が親フォルダを作り直すと、押さえた後に上のフォルダを差し替えられたとき、
+        # 許した範囲の外にフォルダを作る
+        project_file = folder / "作品.sme"
+        old_format = json.dumps({"format": "sashimono-project", "version": FORMAT_VERSION - 1})
+        project_file.write_text(old_format, encoding="utf-8")
+        pre_upgrade = folder / f"作品.sme{PRE_UPGRADE_SUFFIX}"
+        seen: list[tuple[str | None, object]] = []
+        real_save = save_project
+
+        def watch(project: Project, path: Path, **options: Any) -> None:
+            copied = pre_upgrade.read_text(encoding="utf-8") if pre_upgrade.exists() else None
+            seen.append((copied, options.get("make_parents", True)))
+            real_save(project, path, **options)
+
+        monkeypatch.setattr(main_window, "save_project", watch)
+        _asked, box = _drive(window, _operation("save_project"), {})
+        assert box.get("error") is None
+        assert seen == [(old_format, False)]
+        assert pre_upgrade.read_text(encoding="utf-8") == old_format
+
+    @HELD_WRITES
+    def test_a_save_that_cannot_keep_the_copy_for_older_versions_is_refused(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、前の版で開ける写しを作れないのに新しい形式で上書きし、前の版へ戻した人が
+        # 作品を開けない 同じ保存を繰り返しても新しい形式からは写しが作られない
+        # （PR #638 の CodeRabbit の指摘）
+        project_file = folder / "作品.sme"
+        old_format = json.dumps({"format": "sashimono-project", "version": FORMAT_VERSION - 1})
+        project_file.write_text(old_format, encoding="utf-8")
+
+        def cannot_copy(*args: Any, **options: Any) -> os.stat_result:
+            raise PermissionError(13, "書けない")
+
+        monkeypatch.setattr(pre_upgrade_module, "copy_atomic", cannot_copy)
+        _asked, box = _drive(window, _operation("save_project"), {})
+        assert isinstance(box.get("error"), ToolError)
+        assert project_file.read_text(encoding="utf-8") == old_format
+
+    @HELD_WRITES
+    def test_a_save_whose_format_cannot_be_read_is_refused(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、読めない作品を「古くない」と読み、前の版で開ける写しを取らずに古い形式の
+        # 作品を上書きしうる（PR #638 の CodeRabbit の指摘）
+        project_file = folder / "作品.sme"
+        old_format = json.dumps({"format": "sashimono-project", "version": FORMAT_VERSION - 1})
+        project_file.write_text(old_format, encoding="utf-8")
+
+        def cannot_read(*args: Any, **options: Any) -> None:
+            raise PermissionError(13, "読めない")
+
+        monkeypatch.setattr(pre_upgrade_module, "copy_out_of_folder", cannot_read)
+        _asked, box = _drive(window, _operation("save_project"), {})
+        error = box.get("error")
+        assert isinstance(error, ToolError)
+        assert "形式" in str(error)
+        assert project_file.read_text(encoding="utf-8") == old_format
+
+    @HELD_WRITES
+    def test_an_existing_copy_for_older_versions_is_never_overwritten(
+        self, window: MainWindow, folder: Path
+    ) -> None:
+        # 壊れると、前の写し（.bak）を退けて戻す間に、ほかの書き手が置いた写しと競り合って
+        # 潰す 自分が作っていない物は上書きも削除もせず、新しい名前で写しを置く
+        # （PR #638 の CodeRabbit の指摘）
+        project_file = folder / "作品.sme"
+        old_format = json.dumps({"format": "sashimono-project", "version": FORMAT_VERSION - 1})
+        project_file.write_text(old_format, encoding="utf-8")
+        pre_upgrade_copy = folder / f"作品.sme{PRE_UPGRADE_SUFFIX}"
+        pre_upgrade_copy.write_text("前の控え", encoding="utf-8")
+        _asked, box = _drive(window, _operation("save_project"), {})
+        assert box.get("error") is None
+        assert pre_upgrade_copy.read_text(encoding="utf-8") == "前の控え"
+        copies = folder.glob("作品.pre-upgrade-*.sme")
+        beside = [item.read_text(encoding="utf-8") for item in copies]
+        assert old_format in beside
+        assert not list(folder.glob("*.previous"))
+
+    @HELD_WRITES
+    def test_the_copy_beside_survives_later_saves(self, window: MainWindow, folder: Path) -> None:
+        # 壊れると、.bak が埋まっていて別の名前に置いた前の版で開ける写しが、今の形式での上書きを
+        # 続けるうちに世代として片付き、前の版で開ける最後の写しを失う（次の保存は本体がもう今の
+        # 形式なので写しを作り直さない PR #638 の CodeRabbit の指摘）
+        window._preferences = replace(window._preferences, backup_generations=1)
+        project_file = folder / "作品.sme"
+        old_format = json.dumps({"format": "sashimono-project", "version": FORMAT_VERSION - 1})
+        project_file.write_text(old_format, encoding="utf-8")
+        (folder / f"作品.sme{PRE_UPGRADE_SUFFIX}").write_text("前の控え", encoding="utf-8")
+        for _round in range(3):
+            _asked, box = _drive(window, _operation("save_project"), {})
+            assert box.get("error") is None
+        copies = folder.glob("作品.pre-upgrade-*.sme")
+        beside = [item.read_text(encoding="utf-8") for item in copies]
+        assert beside == [old_format]
+
+    @HELD_WRITES
+    def test_a_refused_body_leaves_the_new_copy_for_older_versions(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、本体の保存が断られたときに写しを戻そうとして、ほかの書き手の物と競り合う
+        # 写しは変わっていない本体の写しなので、残して害は無い
+        project_file = folder / "作品.sme"
+        old_format = json.dumps({"format": "sashimono-project", "version": FORMAT_VERSION - 1})
+        project_file.write_text(old_format, encoding="utf-8")
+        pre_upgrade_copy = folder / f"作品.sme{PRE_UPGRADE_SUFFIX}"
+
+        def refuse(project: Project, path: Path, **options: Any) -> None:
+            raise OSError(5, "断った", str(path))
+
+        monkeypatch.setattr(main_window, "save_project", refuse)
+        _asked, box = _drive(window, _operation("save_project"), {})
+        error = box.get("error")
+        assert isinstance(error, ToolError)
+        assert project_file.read_text(encoding="utf-8") == old_format
+        assert pre_upgrade_copy.read_text(encoding="utf-8") == old_format
+        # 断られても、写しをどこに置いたかを知らせる
+        assert pre_upgrade_copy.name in str(error)
+        # 繰り返し断られても、同じ中身の写しは増えない
+        _asked, box = _drive(window, _operation("save_project"), {})
+        assert isinstance(box.get("error"), ToolError)
+        assert sorted(item.name for item in folder.iterdir()) == sorted(
+            [project_file.name, pre_upgrade_copy.name]
+        )
+
+    def test_a_copy_tidied_away_during_the_save_is_not_announced(self, tmp_path: Path) -> None:
+        # 壊れると、世代の数が 1 のときに本体を置く片付けで消えた写しの名前を、残っているかの
+        # ように知らせる（PR #638 の CodeRabbit の指摘）
+        path = tmp_path / "作品.sme"
+        path.write_text("{}", encoding="utf-8")
+        gone = tmp_path / "作品.before-20261015-101500-123456-000.sme"
+        assert main_window._copy_note(path, gone) == ""
+        gone.write_text("{}", encoding="utf-8")
+        assert gone.name in main_window._copy_note(path, gone)
+        # .bak に置いたときは知らせない（いつもの場所）
+        assert main_window._copy_note(path, tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}") == ""
+
     def test_a_refused_save_leaves_the_backups_and_the_pre_upgrade_copy_alone(
         self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -575,7 +822,7 @@ class TestTheTargetChangingAfterApproval:
         real_pin = safety.pinned_place
 
         @contextlib.contextmanager
-        def change_then_pin(host: Any, raw: object) -> Iterator[Path]:
+        def change_then_pin(host: Any, raw: str) -> Iterator[Path]:
             # 照らし合わせが済み、書く処理へ入る所で、外のアプリが古い形式のまま書き換えた
             outside = json.dumps(
                 {
@@ -660,7 +907,7 @@ class TestTheTargetChangingAfterApproval:
         assert target.read_bytes() == b"other app"
 
 
-@WINDOWS_WRITES
+@HELD_WRITES
 class TestStoppingWhilePlacing:
     """書き出し先へ置き始めた後の中止は断る（#327 CodeRabbit の指摘）
 
@@ -728,7 +975,7 @@ def _slow_export(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.usefixtures("gpu")
-@WINDOWS_WRITES
+@HELD_WRITES
 class TestPlacingIsGuarded:
     def test_the_folder_cannot_be_swapped_while_the_video_is_placed(
         self,

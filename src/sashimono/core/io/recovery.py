@@ -21,7 +21,6 @@ import json
 import os
 import re
 import shutil
-import sys
 import threading
 import time
 import uuid
@@ -39,6 +38,7 @@ from sashimono.core.io.atomic import (
     restore_aside,
     write_atomic,
 )
+from sashimono.core.io.folder_pin import folder_of
 from sashimono.core.io.locks import HeldLock, is_held, others_holding, try_hold
 from sashimono.core.io.serialize import LEGACY_SUFFIXES, SUFFIX, save_project
 from sashimono.core.model import Project
@@ -707,20 +707,14 @@ def backup_before_save(
 def _place_exclusive(temporary: Path, final: Path) -> bool:
     """写し終えた一時の控えを最後の名前へ置く その名前が既にあれば置かずに偽
 
-    Windows の ``rename`` は先があれば失敗するので、そのまま排他になる それ以外は
-    ``rename`` が黙って上書きするので、``link``（先があれば失敗する）で置いてから一時の名前を消す
+    置き換えない改名で置く（OS ごとの手段は Rust の拡張が選ぶ :func:`folder_of`）
+    ``rename`` は Windows 以外では黙って上書きするので使わない
     """
-    if sys.platform == "win32":
+    with folder_of(temporary.parent) as folder:
         try:
-            temporary.rename(final)
+            folder.rename(temporary.name, final.name, replace=False)
         except FileExistsError:
             return False
-        return True
-    try:
-        os.link(temporary, final)
-    except FileExistsError:
-        return False
-    temporary.unlink(missing_ok=True)
     return True
 
 

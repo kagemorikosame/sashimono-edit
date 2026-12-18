@@ -22,12 +22,12 @@ from __future__ import annotations
 
 import contextlib
 import os
-import sys
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
+from sashimono import native
 from sashimono.ai.host import EditorHost, ToolError
 from sashimono.core.i18n import fill_later, tr_later
 from sashimono.core.io.atomic import Expected
@@ -136,15 +136,34 @@ def writable_path(host: EditorHost, raw: object) -> Path:
 
 
 @contextlib.contextmanager
-def pinned_place(host: EditorHost, raw: object) -> Iterator[Path]:
-    """書く直前に場所を確かめ、書き終えるまでそのフォルダを差し替えさせない
+def pinned_place(host: EditorHost, approved: str) -> Iterator[Path]:
+    """人が許した書く先（``approved`` :attr:`Consent.target`）を確かめ直し、書き終えるまで
+    そのフォルダを差し替えさせない
 
     中で書く 確かめ（:func:`writable_path`）だけでは、確かめてから書くまでの間にフォルダを
     リンクへ差し替えられる隙間が残る（#354 の報告） フォルダを開いたまま持ち
     （:func:`~sashimono.core.io.folder_pin.pin_folder`）、持った後にもう 1 度確かめ、
     書き終えたら差し替えられていないかを照らす
+
+    書く先は許した最終の名前をそのまま運ぶ AI が渡した元の入力から解き直すと、許した後に
+    途中のリンクの先を替えられたとき、同じ許したフォルダの中の別の名前（許していない名前）へ
+    書きうる（PR #638 の CodeRabbit の指摘） 許した名前を確かめ直して解いた先が、許した名前と
+    違えば断る
     """
-    with pinned(lambda: writable_path(host, raw)) as path:
+
+    def check() -> Path:
+        path = writable_path(host, approved)
+        if _key(path) != _key(Path(approved)):
+            raise ToolError(
+                fill_later(
+                    "書く場所が許した後に変わりました: {approved} → {path}",
+                    approved=approved,
+                    path=path,
+                )
+            )
+        return path
+
+    with pinned(check) as path:
         yield path
 
 
@@ -179,31 +198,38 @@ def pinned(check: Callable[[], Path]) -> Iterator[Path]:
 
 
 def refuse_where_the_folder_cannot_be_held() -> None:
-    """フォルダを持っても改名を止められない OS では、AI のファイルを書く道具を断る（#327）
+    """書き終えるまで書く先のフォルダを押さえられない所では、AI の書く道具を断る（#327 #610）
 
-    Linux や macOS ではフォルダを持っていても改名を止められない 書いている間にリンクへ
-    差し替えられると、文字の場所を辿って許した範囲の外へ書き、後で照らして気付いても外の
-    ファイルは残る フォルダの記述子を基準に書く（dir_fd）作りにすると、保存・字幕・静止画・
-    書き出しの書く所（write_atomic・QImageWriter・FFmpeg）を全部それに合わせる必要がある
-    今の配布は Windows だけなので、ほかの OS では書く道具を断る 確かめの箱を出す前（書く道具の
-    確かめの中身を作る所）と書く直前（:func:`pinned`）の両方で断る :func:`writable_path` は
-    場所の決まりだけを見る（試験や、書かない確かめからも使えるように）
+    押さえ方は OS ごとに違う（:mod:`sashimono.core.io.folder_pin`） Windows はフォルダと上の
+    フォルダの改名を止め、Linux と macOS は開いたフォルダを基準に書く どちらも効かない所
+    （置き換えない改名を持たない古い Linux のカーネル・手段を持たない OS）では、書いている間に
+    リンクへ差し替えられると許した範囲の外へ書きうるので、守りを弱めずに断る（本人の決め
+    2026-12-16） 確かめの箱を出す前（書く道具の確かめの中身を作る所）と書く直前
+    （:func:`pinned`）の両方で断る :func:`writable_path` は場所の決まりだけを見る（試験や、
+    書かない確かめからも使えるように）
     """
-    if not pin_holds_the_folder():
-        raise ToolError(
-            tr_later(
-                "この OS では、書き終えるまで書く先のフォルダを差し替えさせない守りが効かないので、"
-                "AI はファイルを書きません 保存や書き出しは、人が画面から行ってください"
-            )
+    if pin_holds_the_folder():
+        return
+    if native.safe_io_hold_problem() == "kernel":
+        reason = tr_later(
+            "この Linux のカーネルは、置き換えずに名前を付け替える仕組み（renameat2 3.15 以降）を"
+            "持たないので、書き終えるまで書く先のフォルダを押さえられません AI はファイルを"
+            "書きません 保存や書き出しは、人が画面から行ってください"
         )
+    else:
+        reason = tr_later(
+            "この OS では、書き終えるまで書く先のフォルダを差し替えさせない守りが効かないので、"
+            "AI はファイルを書きません 保存や書き出しは、人が画面から行ってください"
+        )
+    raise ToolError(reason)
 
 
 def pin_holds_the_folder() -> bool:
-    """フォルダを持っている間、そのフォルダと上のフォルダの改名を止められるか（Windows だけ）
+    """書き終えるまで書く先のフォルダを押さえられるか（Windows・Linux・macOS #610）
 
-    試験がほかの OS の道を通せるよう、関数にしてある
+    試験が押さえられない所の道を通せるよう、関数にしてある
     """
-    return sys.platform == "win32"
+    return native.safe_io_hold_problem() is None
 
 
 def check_writable(

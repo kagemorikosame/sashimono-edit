@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import sys
 import threading
 from collections.abc import Iterator
 from dataclasses import replace
@@ -17,6 +16,7 @@ import pytest
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
 from sashimono.ai.host import UNSAVED_REFUSAL, ToolError
+from sashimono.ai.safety import pin_holds_the_folder
 from sashimono.core.commands import AddClip, AddTrack
 from sashimono.core.io.serialize import save_project
 from sashimono.core.model import Clip, Project, ProjectSettings, Track, TrackKind
@@ -32,8 +32,12 @@ from tests.media_fixtures import SampleMedia
 from tests.ui.ai_tool_calls import call_tool
 from tests.waiting import wait_until
 
-WINDOWS_WRITES = pytest.mark.skipif(
-    sys.platform != "win32", reason="AI がファイルを書くのは Windows だけ（pin_holds_the_folder）"
+#: AI がファイルを書けるのは、書く先のフォルダを書き終えるまで押さえられる所だけ（Windows・Linux・
+#: macOS #610 :func:`~sashimono.ai.safety.pin_holds_the_folder` 押さえられない所では確かめの箱を
+#: 出す前に断る） 書けること・確かめの箱が出た後の振る舞いを見る試験はこの印を付ける 断る試験には
+#: 付けない（断ることは test_save_and_export.py の TestOtherSystemsAreRefused が見る）
+HELD_WRITES = pytest.mark.skipif(
+    not pin_holds_the_folder(), reason="この OS では書く先のフォルダを押さえられない"
 )
 
 
@@ -74,7 +78,7 @@ def _wait_package(window: MainWindow) -> None:
     QApplication.processEvents()
 
 
-@WINDOWS_WRITES
+@HELD_WRITES
 def test_the_assistant_takes_a_package_out_and_brings_it_back(window: MainWindow) -> None:
     """AI が書いたパッケージを AI が開けないと、持ち出しの往復を AI に頼めない
     開いた後の作品が元の素材を指したままだと、素材の無い PC では絵が出ない"""
@@ -174,7 +178,7 @@ def _held_open(monkeypatch: pytest.MonkeyPatch) -> threading.Event:
     return release
 
 
-@WINDOWS_WRITES
+@HELD_WRITES
 def test_edits_made_while_unpacking_are_kept(
     window: MainWindow, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -196,7 +200,7 @@ def test_edits_made_while_unpacking_are_kept(
     assert "開いていません" in str(window.package_status()["message"])
 
 
-@WINDOWS_WRITES
+@HELD_WRITES
 def test_another_work_opened_while_unpacking_stays_open(
     window: MainWindow, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sample_av: SampleMedia
 ) -> None:
@@ -243,7 +247,7 @@ def test_a_file_that_appears_while_writing_is_not_replaced(
     assert target.read_bytes() == "別のアプリ".encode()
 
 
-@WINDOWS_WRITES
+@HELD_WRITES
 def test_a_package_swapped_after_choosing_is_not_unpacked(
     window: MainWindow, monkeypatch: pytest.MonkeyPatch
 ) -> None:

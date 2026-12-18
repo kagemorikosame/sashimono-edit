@@ -450,7 +450,9 @@ def _rand(low: float, high: float, seed: np.ndarray, lap: np.ndarray) -> np.ndar
     lo, hi = math.ceil(low), math.floor(high)
     if hi < lo:
         return np.full(seed.shape, float(lo))
-    return np.floor(lo + unit * (hi - lo + 1)).astype(np.float64)
+    # mypy 2.5.0 は numpy のこの式を Any と読む 型を付けた変数で受けて、返す型を確かめさせる
+    picked: np.ndarray = np.floor(lo + unit * (hi - lo + 1)).astype(np.float64)
+    return picked
 
 
 def _splitmix(key: np.ndarray) -> np.ndarray:
@@ -466,7 +468,9 @@ def _splitmix(key: np.ndarray) -> np.ndarray:
     key *= np.uint64(0x94D049BB133111EB)
     key ^= key >> np.uint64(31)
     # 上位 53 ビットだけを使う float64 に収まる桁で、丸めで 1.0 にならない
-    return (key >> np.uint64(11)).astype(np.float64) / float(1 << 53)
+    # mypy 2.5.0 は numpy のこの式を Any と読む 型を付けた変数で受けて、返す型を確かめさせる
+    unit: np.ndarray = (key >> np.uint64(11)).astype(np.float64) / float(1 << 53)
+    return unit
 
 
 def unit_randoms(seed: int, count: int, streams: int = 1) -> np.ndarray:

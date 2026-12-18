@@ -237,8 +237,7 @@ def test_the_export_dialog_says_which_encoder_wrote_it(
 
 @pytest.mark.skipif(
     not pin_holds_the_folder(),
-    reason="ほかの OS ではフォルダを押さえられず、AI の書き出しは置く所で断る"
-    "（ai/safety.pin_holds_the_folder #610 で作り替える）",
+    reason="書く先のフォルダを押さえられない所（古い Linux のカーネル）では、AI の書き出しを断る",
 )
 def test_the_assistant_export_says_which_encoder_wrote_it(
     qt_application: QApplication, monkeypatch: pytest.MonkeyPatch, tmp_path: Path

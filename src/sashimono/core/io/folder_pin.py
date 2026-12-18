@@ -1,15 +1,25 @@
-"""確かめたフォルダを、書き終えるまで差し替えさせない（#327）
+"""確かめたフォルダを、書き終えるまで差し替えさせない（#327 #610）
 
 書ける場所かを確かめてから実際に書くまでの間に、フォルダをリンク（ジャンクション）へ
 差し替えられると、確かめた場所とは別の所へ書く 確かめをもう 1 度挟んでも、その確かめと
 書く間にまた隙間が残る そこで、確かめたフォルダを開いたまま書く
 
+守りの中身は OS ごとに違い、Rust の拡張（``native/src/safe_io.rs``）が選ぶ ここから先は
+OS で分かれない
+
 - Windows では、フォルダを「消す・名前を変えるのは断る」共有の形で開いたまま持つ
   持っている間は、そのフォルダも、その上のフォルダも、名前を変えたり消したりできない
   （2026-10-15 に手元の NTFS で確かめた 中のファイルは今までどおり作れて置き換えられる）
-  開いた物の本当の場所（``GetFinalPathNameByHandleW``）も照らす
-- ほかの OS では差し替えそのものは止められない 開いたフォルダの身元（装置と番号）を
-  持っておき、書く前と書いた後に、その場所の今の身元と照らして、違えば断る
+  開いた物の本当の場所も照らす
+- Linux と macOS では差し替えそのものは止められない 代わりに、開いたフォルダの記述子を
+  基準に作る・名前を付ける・消す（:class:`Folder`） 差し替えられても、書くのは開いた
+  フォルダの中だけになる 書いた後に、その場所の今のフォルダと照らして、違えば断る
+  押さえるときは根から 1 段ずつリンクを辿らずに開く 名前で開くと、開く間だけ外へのリンクへ
+  差し替えられたときに外のフォルダを持ち、照らす間だけ戻されると気付けない
+
+書く側（:mod:`sashimono.core.io.atomic`）は :func:`folder_of` で書く先のフォルダの手を受け取る
+押さえている間（:func:`pin_folder` の中）は押さえた手を、それ以外はその場で開いた手を使う
+押さえた手を使わずに名前で書くと、Linux と macOS では差し替えた先へ書く
 
 Qt を使わない AI の道具（``ai/safety.py``）と書き出しの片付け（``ui/ai_export.py``）が使う
 """
@@ -18,40 +28,153 @@ from __future__ import annotations
 
 import contextlib
 import os
-import sys
+import threading
 from collections.abc import Iterator
+from contextvars import ContextVar
 from pathlib import Path
+from typing import BinaryIO, NamedTuple
 
-__all__ = ["FolderSwappedError", "PinnedFolder", "pin_folder"]
+from sashimono import native
+
+__all__ = [
+    "Folder",
+    "FolderSwappedError",
+    "NameStatus",
+    "PinnedFolder",
+    "folder_of",
+    "is_pinned",
+    "pin_folder",
+    "verify_pinned",
+]
 
 
 class FolderSwappedError(OSError):
     """持っているフォルダと、その場所の今のフォルダが違う（差し替えられた）"""
 
 
-class PinnedFolder:
+class NameStatus(NamedTuple):
+    """フォルダの中の名前の身元 値は ``os.stat``（リンクを辿らない）と同じ"""
+
+    device: int
+    inode: int
+    size: int
+    mtime_ns: int
+    #: 普通のファイルか
+    regular: bool
+    #: シンボリックリンクか
+    link: bool
+    #: 写した更新時刻に左右されない新しさ（Linux と macOS は属性を変えた時刻 Windows は作った時刻）
+    #: 片付けが、時刻を写した書きかけを古い物と取り違えないために見る
+    touched_ns: int
+
+
+class Folder:
+    """開いたフォルダ 中の名前を、開いたフォルダを基準に作る・付け替える・消す
+
+    :func:`folder_of` と :func:`pin_folder` が渡す 自分で閉じない（渡した側が閉じる）
+    名前はフォルダの中の 1 つの名前だけ 区切りを含む名前は ``ValueError``
+    """
+
+    def __init__(self, path: Path, handle: int) -> None:
+        #: 開いたときの場所
+        self.path = path
+        self._handle = handle
+        #: 開いたスレッド :func:`folder_of` はほかのスレッドの手を貸さない（下の説明）
+        self._thread = threading.get_ident()
+        #: 閉じたら偽 閉じた手の番号は、次に開いた別の物に使い回される
+        self._open = True
+
+    def create(self, name: str) -> BinaryIO:
+        """``name`` を新しく作って書くために開く 同じ名前が既にあれば ``FileExistsError``
+
+        リンクでも辿らない 先に置かれていたのが元の素材へのリンクだったときに、素材の
+        中身を書き換えない
+        """
+        number = native.safe_io_create(self._handle, str(self.path), name)
+        return os.fdopen(number, "wb")
+
+    def rename(self, source: str, target: str, *, replace: bool) -> None:
+        """``source`` を ``target`` へ付け替える
+
+        ``replace`` が偽なら、``target`` が既にあるときに置き換えずに ``FileExistsError``
+        """
+        native.safe_io_rename(self._handle, str(self.path), source, target, replace)
+
+    def stat(self, name: str) -> NameStatus:
+        """``name`` の身元（リンクは辿らない） 無ければ ``FileNotFoundError``"""
+        return NameStatus(*native.safe_io_stat(self._handle, str(self.path), name))
+
+    def unlink(self, name: str) -> None:
+        """``name`` を消す 無ければ ``FileNotFoundError``"""
+        native.safe_io_unlink(self._handle, str(self.path), name)
+
+    def names(self) -> list[str]:
+        """中の名前を、開いたフォルダから並べる 並べられなければ ``OSError``
+
+        名前で並べると、差し替えられたときに差し替えた先の名前を拾う 身元を開いたフォルダで
+        見ても、並べた候補と食い違い、ある物を無いと読む
+        """
+        return native.safe_io_list(self._handle, str(self.path))
+
+    def open_read(self, name: str) -> BinaryIO:
+        """``name`` を読むために開く リンクは辿らない 無ければ ``FileNotFoundError``"""
+        number = native.safe_io_open_read(self._handle, str(self.path), name)
+        return os.fdopen(number, "rb")
+
+    def verify(self) -> None:
+        """開いた場所に今あるのが、開いたフォルダのままかを照らす 違えば :class:`FolderSwappedError`
+
+        書き終えて成功を返す前に呼ぶ Linux と macOS では、書いている間にフォルダを移されても
+        開いた手を基準に書くので、書いた物は移した先に入る 照らさずに成功を返すと、指した場所に
+        新しい中身が無いのに保存済みになる
+        """
+        try:
+            same = native.safe_io_folder_is(self._handle, str(self.path))
+        except OSError as exc:
+            raise FolderSwappedError(f"フォルダが見つかりません: {self.path}") from exc
+        if not same:
+            raise FolderSwappedError(
+                "書いている間にフォルダが移されました 書いた物は移した先に残っています: "
+                f"{self.path}"
+            )
+
+    def identity(self) -> tuple[int, int]:
+        """開いたフォルダの身元（装置・番号） 人が許したときのフォルダと比べるのに使う"""
+        return native.safe_io_folder_identity(self._handle)
+
+    def delete_if_unheld(self, name: str, expected: NameStatus) -> bool:
+        """誰も開いていないときだけ消す 消せたら真
+
+        別のアプリが開いたまま書いている物を消すと、その更新ごと失う 開いている人を
+        確かめられない OS（macOS）や、確かめに失敗したときは消さない 開いた物の身元が
+        ``expected``（並べたときに見た物）と違うときも消さない 見てから開くまでに同じ名前へ
+        付け替えられた別の物を消さない
+        """
+        identity = (expected.device, expected.inode, expected.size, expected.mtime_ns)
+        return native.safe_io_delete_if_unheld(self._handle, str(self.path), name, identity)
+
+
+class PinnedFolder(Folder):
     """開いたまま持っているフォルダ :func:`pin_folder` が渡す"""
 
-    def __init__(self, path: Path, identity: tuple[int, int], real: Path | None) -> None:
-        #: 開いたときの場所（リンクを辿った後の物）
-        self.path = path
-        self._identity = identity
+    def __init__(self, path: Path, handle: int, real: Path | None) -> None:
+        super().__init__(path, handle)
         self._real = real
 
     def verify(self) -> None:
         """その場所に今あるのが、開いたフォルダのままかを照らす
 
-        違えば :class:`FolderSwappedError`
+        違えば :class:`FolderSwappedError` Windows は開いた物の本当の場所も照らす
         """
-        try:
-            now = self.path.stat()
-        except OSError as exc:
-            raise FolderSwappedError(f"フォルダが見つかりません: {self.path}") from exc
-        if (now.st_dev, now.st_ino) != self._identity:
-            raise FolderSwappedError(f"フォルダが差し替えられました: {self.path}")
+        super().verify()
         if self._real is not None and _key(self._real) != _key(self.path):
             # 開いた時点でもうリンクの先だった（解決した後に差し替えられた）
             raise FolderSwappedError(f"フォルダの本当の場所が違います: {self._real}")
+
+
+#: 今のスレッドで開いているフォルダ 内側（後に開いた物）が後ろ 書く側が同じフォルダを
+#: 開き直さずに済むよう、押さえた物も、書く間だけ開いた物も載せる
+_OPEN: ContextVar[tuple[Folder, ...]] = ContextVar("sashimono_open_folders", default=())
 
 
 @contextlib.contextmanager
@@ -59,84 +182,108 @@ def pin_folder(path: Path) -> Iterator[PinnedFolder]:
     """``path`` のフォルダを開いたまま持つ 抜けるときに放す
 
     ``path`` はリンクを辿った後の場所を渡す（:meth:`Path.resolve`） 開けなければ ``OSError``
+    途中にリンクがあっても ``OSError``（Linux と macOS は辿らずに開く Windows は本当の場所を照らす）
+    持っている間に :func:`folder_of` で同じフォルダを求めると、この手が渡る
     """
     path = Path(path)
-    if sys.platform == "win32":
-        with _windows_pin(path) as real:
-            pinned = PinnedFolder(path, _identity(path), real)
-            pinned.verify()
-            yield pinned
-        return
-    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
-    descriptor = os.open(path, flags)
+    handle = native.safe_io_open_folder(str(path), True)
     try:
-        status = os.fstat(descriptor)
-        pinned = PinnedFolder(path, (status.st_dev, status.st_ino), None)
+        real = native.safe_io_folder_real_path(handle)
+        pinned = PinnedFolder(path, handle, None if real is None else Path(real))
         pinned.verify()
-        yield pinned
+        token = _OPEN.set((*_OPEN.get(), pinned))
+        try:
+            yield pinned
+        finally:
+            _OPEN.reset(token)
+            pinned._open = False
     finally:
-        os.close(descriptor)
+        native.safe_io_close_folder(handle)
 
 
-def _identity(path: Path) -> tuple[int, int]:
-    status = path.stat()
-    return status.st_dev, status.st_ino
+@contextlib.contextmanager
+def folder_of(path: Path) -> Iterator[Folder]:
+    """``path`` のフォルダの手を渡す 押さえていればその手を、無ければ開いて抜けるときに閉じる
+
+    書く側は、名前で書かずにここで受け取った手を通して書く 押さえた手を通さないと、
+    Linux と macOS では、押さえている間に差し替えられた先へ書く
+    """
+    path = Path(path)
+    key = _key(path)
+    thread = threading.get_ident()
+    for folder in reversed(_OPEN.get()):
+        # 閉じた手とほかのスレッドの手は使わない スレッドが中身を引き継ぐ Python（3.14 の
+        # 引き継ぐ設定など）では、押さえた手が子のスレッドに見え、親が閉じた後も使われうる
+        # 閉じた番号は別のファイルやフォルダに使い回されるので、そこを書く先と取り違える
+        if folder._open and folder._thread == thread and _key(folder.path) == key:
+            yield folder
+            return
+    handle = native.safe_io_open_folder(str(path), False)
+    try:
+        opened = Folder(path, handle)
+        token = _OPEN.set((*_OPEN.get(), opened))
+        try:
+            yield opened
+        finally:
+            _OPEN.reset(token)
+            opened._open = False
+    finally:
+        native.safe_io_close_folder(handle)
+
+
+def is_pinned(path: Path) -> bool:
+    """今のスレッドで ``path`` のフォルダを押さえているか（:func:`pin_folder` の中か）"""
+    return _pinned_here(path) is not None
+
+
+def _pinned_here(path: Path) -> PinnedFolder | None:
+    key = _key(Path(path))
+    thread = threading.get_ident()
+    for folder in reversed(_OPEN.get()):
+        if (
+            isinstance(folder, PinnedFolder)
+            and folder._open
+            and folder._thread == thread
+            and _key(folder.path) == key
+        ):
+            return folder
+    return None
+
+
+def verify_pinned(path: Path) -> None:
+    """今のスレッドで ``path`` のフォルダを押さえていれば、差し替えられていないかを今照らす
+
+    押さえていなければ何もしない 違えば :class:`FolderSwappedError`
+
+    押さえた側（:func:`~sashimono.ai.safety.pinned`）は抜けるときにも照らすが、書いた側が
+    それより先に「書き終えた」として次へ進む所（作品を保存済みとして退避を消す など）は、
+    進む前にここで照らす 抜けるときの照らしで断られても、保存済みの印は付いたままになり、
+    未保存の確かめが出ずに閉じられる（PR #638 の CodeRabbit の指摘）
+    """
+    key = _key(Path(path))
+    thread = threading.get_ident()
+    for folder in _OPEN.get():
+        if (
+            isinstance(folder, PinnedFolder)
+            and folder._open
+            and folder._thread == thread
+            and _key(folder.path) == key
+        ):
+            folder.verify()
 
 
 def _key(path: Path) -> str:
+    """同じフォルダの手を使い回してよいかを見る鍵
+
+    ``..`` は文字の上で畳まない リンクの下の ``..`` はリンクの先の親を指すので、畳むと別の
+    フォルダの手を貸す（PR #638 の CodeRabbit の指摘） ``..`` を含む場所は書いたとおりの文字が
+    同じときだけ使い回す
+    """
     text = str(path)
+    if ".." in Path(text).parts:
+        return os.path.normcase(text)
     if text.startswith("\\\\?\\UNC\\"):
         text = "\\\\" + text[len("\\\\?\\UNC\\") :]
     elif text.startswith("\\\\?\\"):
         text = text[len("\\\\?\\") :]
     return os.path.normcase(os.path.normpath(text))
-
-
-@contextlib.contextmanager
-def _windows_pin(path: Path) -> Iterator[Path]:
-    """フォルダを、消す・名前を変える共有を許さずに開いて持つ 本当の場所を渡す"""
-    if sys.platform != "win32":
-        # 呼ぶ側が Windows に限っている ここで断るのは、ほかの OS の型の検査に下の
-        # Windows の API を読ませないため（無いと言われる ほかの OS の押さえは #610）
-        raise OSError("フォルダを開いたまま押さえるのは Windows だけ")
-    import ctypes
-    from ctypes import wintypes
-
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    create = kernel32.CreateFileW
-    create.restype = wintypes.HANDLE
-    create.argtypes = [
-        wintypes.LPCWSTR,
-        wintypes.DWORD,
-        wintypes.DWORD,
-        ctypes.c_void_p,
-        wintypes.DWORD,
-        wintypes.DWORD,
-        wintypes.HANDLE,
-    ]
-    final = kernel32.GetFinalPathNameByHandleW
-    final.restype = wintypes.DWORD
-    final.argtypes = [wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD]
-    close = kernel32.CloseHandle
-    close.argtypes = [wintypes.HANDLE]
-
-    # 中を読む権利で開く 属性を読むだけの権利で開くと、共有の決まりが効かず、
-    # 持っていても名前を変えられる（手元で確かめた）
-    list_directory = 0x0001
-    share_read_write = 0x0001 | 0x0002
-    open_existing = 3
-    backup_semantics = 0x02000000
-    invalid = wintypes.HANDLE(-1).value
-    handle = create(
-        str(path), list_directory, share_read_write, None, open_existing, backup_semantics, None
-    )
-    if handle is None or handle == invalid:
-        raise ctypes.WinError(ctypes.get_last_error())
-    try:
-        buffer = ctypes.create_unicode_buffer(32768)
-        length = final(handle, buffer, len(buffer), 0)
-        if length == 0 or length >= len(buffer):
-            raise ctypes.WinError(ctypes.get_last_error())
-        yield Path(buffer.value)
-    finally:
-        close(handle)

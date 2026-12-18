@@ -9,19 +9,21 @@ Qt を使わない コア層の保存（プロジェクト・プリセット・�
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import os
 import re
 import shutil
-import sys
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import BinaryIO
 
+from sashimono import native
+from sashimono.core.io.folder_pin import Folder, NameStatus, folder_of
 from sashimono.core.io.locks import try_hold
 
 __all__ = [
@@ -31,11 +33,16 @@ __all__ = [
     "Expected",
     "TargetChangedError",
     "copy_atomic",
+    "copy_beside",
+    "copy_out_of_folder",
+    "describe_waiting",
     "expect_now",
     "fill_atomic",
     "find_aside",
+    "find_same_copy",
     "held_for_update",
     "restore_aside",
+    "verify_folder",
     "write_atomic",
     "write_atomic_bytes",
 ]
@@ -104,21 +111,141 @@ def write_atomic_bytes(
 
 
 def copy_atomic(
-    source: Path, path: Path, *, durable: bool = False, expect: Expected | None = None
+    source: Path,
+    path: Path,
+    *,
+    durable: bool = False,
+    expect: Expected | None = None,
+    keep_stat: bool = False,
 ) -> os.stat_result:
     """``source`` の中身を ``path`` へ写す 書き終えるまで元のファイルは無傷で残る
 
     仮のファイルの名前・片付け・置き換えの決まりは :func:`write_atomic` と同じ 大きな物
     （書き出した動画）を手元へ読み込まずに少しずつ写す 書いた仮のファイルの身元
     （:func:`os.fstat`）を返す 置き換えた後に、名前の先が自分の書いた物かを照らすため
+
+    ``keep_stat`` を真にすると、時刻と権限（Windows は時刻だけ）を ``source`` に合わせてから
+    名前を付ける 合わせるのは開いた仮のファイルの記述子で、名前は通さない 名前で合わせると、
+    押さえたフォルダ（#610）を差し替えられたとき、差し替えた先の同じ名前の物の時刻と権限を
+    変える 返す身元は合わせた後の物
     """
-    with Path(source).open("rb") as reader:
+    source = Path(source)
+    with source.open("rb") as reader:
         return _fill(
             Path(path),
             lambda handle: shutil.copyfileobj(reader, handle, _COPY_CHUNK),
             durable,
             expect,
+            _stat_like(os.fstat(reader.fileno())) if keep_stat else None,
         )
+
+
+def _stat_like(status: os.stat_result) -> Callable[[BinaryIO], None]:
+    """開いた仮のファイルの権限と時刻を ``status`` に合わせる関数（:func:`copy_atomic`）"""
+
+    def finish(handle: BinaryIO) -> None:
+        native.safe_io_set_stat(
+            handle.fileno(), status.st_mode, status.st_atime_ns, status.st_mtime_ns
+        )
+
+    return finish
+
+
+class _HashingWriter:
+    """書いた中身の hash を取りながら書く ``limit`` を超えたら止めて ``OSError``（EFBIG）"""
+
+    def __init__(self, writer: BinaryIO, limit: int | None) -> None:
+        self._writer = writer
+        self._limit = limit
+        self._written = 0
+        self.digest = hashlib.sha256()
+
+    def write(self, data: bytes) -> int:
+        self._written += len(data)
+        if self._limit is not None and self._written > self._limit:
+            raise OSError(errno.EFBIG, f"上限（{self._limit >> 20} MB）を超えたので写しません")
+        self.digest.update(data)
+        return self._writer.write(data)
+
+
+def copy_out_of_folder(
+    source: Path,
+    destination: Path,
+    *,
+    identity: tuple[int, int, int, int] | None = None,
+    limit: int | None = None,
+) -> bytes:
+    """``source`` を、そのフォルダの手から開いて ``destination`` へ新しく写す 時刻も合わせる
+
+    押さえたフォルダの中の物を、押さえた手から読む 名前で読むと、Linux と macOS では
+    押さえている間にフォルダを差し替えられたとき、差し替えた先の同じ名前の物を読む
+    （許した前の作品の代わりに別の中身で控えを作る PR #638 の CodeRabbit の指摘）
+    ``destination`` は呼ぶ側だけの場所（使い捨てのフォルダ）に置く 既にあれば ``FileExistsError``
+    ``identity`` を渡すと、開いた物の身元（:class:`Expected` の形）が違えば写さずに
+    :class:`TargetChangedError` 人が許した物と同じ物だけを写す 写した中身の sha256 を返す
+
+    ``limit`` を渡すと、許したときの大きさが上限を超えていれば写す前に、写す間に超えたら
+    そこで止めて ``OSError``（EFBIG） 作品と名乗る巨大なファイルを丸ごと写して、使い捨ての
+    所を埋めない（PR #638 の CodeRabbit の指摘）
+
+    守れる範囲 写している間の書き換えは、写し終えた後の身元（大きさ・更新時刻を含む）と、
+    写した中身と読み直した中身の hash で見る 同じ実体を書け、照らす属性まで同じ値に戻せ、
+    1 度目の読みの間だけ中身を変えて 2 度目の前に戻す書き手は守る対象の外（その相手は控えを
+    使わずとも本体を書き換えられる 全体の線引きは docs/development.md の「守る範囲」）
+    """
+    source = Path(source)
+    if limit is not None and identity is not None and identity[2] > limit:
+        raise OSError(errno.EFBIG, f"上限（{limit >> 20} MB）を超えるので写しません", str(source))
+    with folder_of(source.parent) as folder, folder.open_read(source.name) as reader:
+        status = os.fstat(reader.fileno())
+        found = (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns)
+        if identity is not None and found != identity:
+            raise TargetChangedError(f"許した後に中身が変わったので写しません: {source}")
+        destination = Path(destination)
+        # 写しかけを残さない 上限や書き換えで断ったときに、途中までの写しが使い捨ての所を埋める
+        # 作ったのは自分（新しく作った ``xb``）なので消してよい
+        made = False
+        try:
+            with destination.open("xb") as writer:
+                made = True
+                copied = _HashingWriter(writer, limit)
+                shutil.copyfileobj(reader, copied, _COPY_CHUNK)
+                writer.flush()
+                # 写している間に、開いた物が書き換えられていないかを写し終えた後にも照らす 開いた
+                # 直後だけ照らすと、その場で書き換えた別の版を写して許した物の控えにする 大きさと
+                # 更新時刻を同じに保つ書き換えもあるので、読み直した中身の hash とも比べる
+                # （PR #638 の CodeRabbit の指摘）
+                if identity is not None:
+                    after = os.fstat(reader.fileno())
+                    if (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns) != identity:
+                        # 身元が違えば読み直すまでもない 読み直すと、伸ばされた物を全部読む
+                        raise TargetChangedError(
+                            f"写している間に中身が変わったので写しません: {source}"
+                        )
+                    # 読み直すのは許した大きさと、伸びたかを見る 1 バイトまで 一度に読むと、大きな
+                    # 物で丸ごと手元に抱える 写すときと同じ大きさずつ読む
+                    reader.seek(0)
+                    again = hashlib.sha256()
+                    left = identity[2] + 1
+                    while left > 0 and (chunk := reader.read(min(_COPY_CHUNK, left))):
+                        again.update(chunk)
+                        left -= len(chunk)
+                    if again.digest() != copied.digest.digest():
+                        raise TargetChangedError(
+                            f"写している間に中身が変わったので写しません: {source}"
+                        )
+                # 権限も元に合わせる 合わせないと既定の権限（umask 022 なら 0644）になり、
+                # 控えへ写したときに、元の作品を読めなかった人も前の中身を読める
+                # （PR #638 の CodeRabbit） 開いた記述子へ合わせる（:func:`copy_atomic` の
+                # keep_stat と同じ Windows は時刻だけ）
+                native.safe_io_set_stat(
+                    writer.fileno(), status.st_mode, status.st_atime_ns, status.st_mtime_ns
+                )
+        except BaseException:
+            if made:
+                destination.unlink(missing_ok=True)
+            raise
+    return copied.digest.digest()
 
 
 def fill_atomic(
@@ -158,6 +285,21 @@ class Expected:
     keep: int = field(default=KEPT_GENERATIONS, compare=False)
     #: 置き換えた前のファイルを残した場所（書いた後に足す） 呼んだ側が AI と人に知らせる
     kept: list[Path] = field(default_factory=list, compare=False)
+    #: 世代の数を超えたのに片付けられずに残っている前のファイル（書いた後に入れる 古い順）
+    #: 誰かが開いている物と、開いている人を確かめられない OS（macOS）の物、消す途中で残った
+    #: 隠れた名前 黙って溜めないよう、呼んだ側が AI と人に知らせ、要らなければ消してもらう
+    #: :func:`describe_waiting` が知らせる文を作る
+    waiting: list[Path] = field(default_factory=list, compare=False)
+    #: 片付けのために並べられなかったフォルダ（書けて辿れるが読めないフォルダなど） 残りが
+    #: 無いのと区別する 区別しないと、溜まっているかもしれないのに何も知らせない
+    #: 凍った dataclass なので、書いた後に中身を入れ替えられる入れ物にしてある
+    unlisted: list[Path] = field(default_factory=list, compare=False)
+    #: 確かめたときの書く先のフォルダの身元（装置・番号 :meth:`Folder.identity`） 分からなければ
+    #: ``None`` 書くときに押さえたフォルダと比べる（:func:`verify_folder`） 許した後に作品の
+    #: フォルダや書き出し先のリンクの先を変えられると、書く直前に場所を解決し直したときに別の
+    #: フォルダを押さえる そこに同じ名前が無ければ、人が許していない場所へ新しく作る
+    #: （PR #638 の CodeRabbit の指摘） 照らす身元は ``identity`` だけなので比べない
+    folder: tuple[int, int] | None = field(default=None, compare=False)
 
 
 class TargetChangedError(FileExistsError):
@@ -180,12 +322,44 @@ class AsideRestoreError(OSError):
 
 
 def expect_now(path: Path) -> Expected:
-    """``path`` の今の身元を覚える リンクは辿らない（リンクそのものを書く先と見る）"""
+    """``path`` の今の身元と、そのフォルダの身元を覚える
+
+    リンクは辿らない（リンクそのものを書く先と見る）
+    """
+    path = Path(path)
+    folder: tuple[int, int] | None
     try:
-        status = Path(path).stat(follow_symlinks=False)
+        with folder_of(path.parent) as opened:
+            folder = opened.identity()
+    except OSError:
+        # フォルダが無い・開けない 書くときも同じく書けないので、ここでは覚えないだけにする
+        folder = None
+    try:
+        status = path.stat(follow_symlinks=False)
     except FileNotFoundError:
-        return Expected(None)
-    return Expected((status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns))
+        return Expected(None, folder=folder)
+    return Expected(
+        (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns), folder=folder
+    )
+
+
+def verify_folder(path: Path, expect: Expected) -> None:
+    """``path`` を書くフォルダ（押さえていれば押さえた物）が、許したときのフォルダかを照らす
+
+    違えば :class:`TargetChangedError` 許したときのフォルダを覚えていなければ何もしない
+    書く前（控えを取る前も）に呼ぶ
+    """
+    if expect.folder is None:
+        return
+    with folder_of(Path(path).parent) as folder:
+        _verify_folder_of(folder, path, expect)
+
+
+def _verify_folder_of(folder: Folder, path: Path, expect: Expected) -> None:
+    if expect.folder is not None and folder.identity() != expect.folder:
+        raise TargetChangedError(
+            f"書く先のフォルダが許した後に別のフォルダへ変わったので書きません: {path}"
+        )
 
 
 def _write(path: Path, data: bytes, *, durable: bool, expect: Expected | None = None) -> None:
@@ -197,37 +371,53 @@ def _fill(
     fill: Callable[[BinaryIO], object],
     durable: bool,
     expect: Expected | None = None,
+    finish: Callable[[BinaryIO], object] | None = None,
 ) -> os.stat_result:
     """仮のファイルを新しく作って ``fill`` で中身を入れ、``path`` の名前を付ける
+
+    ``finish`` は書き終えた仮のファイル（開いたまま）を受け取る（時刻を合わせる など）
+    書いた後に呼ぶので、閉じるときに残りを書いて時刻が進むことは無い
 
     ``expect`` を渡すと、名前を付ける所で書く先が覚えたときのままかを照らす
     無かった名前は置き換えない付け方で付け（後から現れていれば付けずに断る）、あった名前は
     覚えた身元のままかを付ける直前に照らす どちらも違えば :class:`TargetChangedError`
     """
     temporary = path.with_name(f"{_scratch_head(path.name)}.{uuid.uuid4().hex[:8]}{WRITING_SUFFIX}")
-    # 仮のファイルは必ず新しく作る（"x"） 同じ名前の物が先に置かれていたら、その中身へは
-    # 書かずに断る 開いて上書きすると、置かれていたのが元の素材へのハードリンクだったとき
-    # 元の素材の中身を書き換える 断った名前は自分の物ではないので片付けない
-    handle = temporary.open("xb")
-    try:
-        with handle:
-            fill(handle)
-            if durable:
+    # 作る・名前を付ける・片付けるは、書く先のフォルダの手を通す（#610） 押さえたフォルダ
+    # （:func:`~sashimono.core.io.folder_pin.pin_folder`）の中なら押さえた手が渡り、Linux と
+    # macOS でも、押さえている間に差し替えられた先へは書かない
+    with folder_of(path.parent) as folder:
+        if expect is not None:
+            _verify_folder_of(folder, path, expect)
+        # 仮のファイルは必ず新しく作る 同じ名前の物が先に置かれていたら、その中身へは
+        # 書かずに断る 開いて上書きすると、置かれていたのが元の素材へのハードリンクだったとき
+        # 元の素材の中身を書き換える 断った名前は自分の物ではないので片付けない
+        handle = folder.create(temporary.name)
+        try:
+            with handle:
+                fill(handle)
                 handle.flush()
-                os.fsync(handle.fileno())
-            written = os.fstat(handle.fileno())
-        if expect is None:
-            _replace(temporary, path)
-        elif expect.identity is None:
-            _place_new(temporary, path)
-        else:
-            _replace_expected(temporary, path, expect)
-    except BaseException:
-        # 後片付けの失敗で元の理由を隠さない
-        with contextlib.suppress(OSError):
-            temporary.unlink(missing_ok=True)
-        raise
-    _sweep_stale(path)
+                if finish is not None:
+                    finish(handle)
+                if durable:
+                    os.fsync(handle.fileno())
+                written = os.fstat(handle.fileno())
+            if expect is None:
+                _replace(temporary, path)
+            elif expect.identity is None:
+                _place_new(temporary, path)
+            else:
+                _replace_expected(temporary, path, expect)
+        except BaseException:
+            # 後片付けの失敗で元の理由を隠さない
+            with contextlib.suppress(OSError):
+                folder.unlink(temporary.name)
+            raise
+        # 成功を返す前に、書いたフォルダがまだ ``path`` の場所にあるかを照らす Linux と macOS では
+        # 書いている間にフォルダを移されると、開いた手を基準に書いた物は移した先に入る 照らさずに
+        # 返すと、``path`` に新しい中身が無いのに保存済みになる（PR #638 の CodeRabbit の指摘）
+        folder.verify()
+        _sweep_stale(path)
     return written
 
 
@@ -266,7 +456,7 @@ def _replace_expected(temporary: Path, path: Path, expect: Expected) -> None:
     # など）、退けた物を元の名前へ戻そうとする 戻せなければ残した名前を断りの文に入れる
     # 捕まえ損ねると、元の名前が消えたまま退けた名前だけが残り、人はどこにあるか分からない
     try:
-        if expect_now(aside) != expect:
+        if _expect_in(aside) != expect:
             raise TargetChangedError(
                 f"書く先が許した後に変わったので、前のファイルを残しました: {path}"
             )
@@ -280,20 +470,29 @@ def _replace_expected(temporary: Path, path: Path, expect: Expected) -> None:
         _put_back(aside, path)
         raise
     try:
-        kept = _keep_beside(aside, path, expect.keep)
+        kept = _keep_beside(aside, path)
     except Exception:
         # 新しいファイルは付け終えている 退けた物は退けた名前のまま残っているので、それを伝える
         kept = aside
     expect.kept.append(kept)
+    waiting = _tidy_kept(path, max(1, expect.keep))
+    expect.unlisted[:] = [path.parent] if waiting is None else []
+    expect.waiting[:] = waiting or []
 
 
 #: 置き換えた前のファイルを残す名前の形 ``<元の名前の頭>.before-<時刻><元の後ろ>``
 #: 元と同じ後ろ（.mp4 .sme など）にして、人が見つけてそのまま開けるようにする
 _BEFORE = "{stem}.before-{stamp}{suffix}"
 _BEFORE_STAMP = re.compile(r"\d{8}-\d{6}-\d{6}-\d{3}")
+#: 前の版で開ける写しを ``.bak`` 以外に置く名前の形 ``<元の名前の頭>.pre-upgrade-<時刻><元の後ろ>``
+#: 残した前のファイル（``.before-``）と分けるのは、世代の片付け（:func:`_tidy_kept`）にかけない
+#: ため 同じ形にすると、今の形式での上書きを続けるうちに世代として片付き、次の保存は本体が
+#: もう今の形式なので写しを作り直さず、前の版で開ける最後の写しを失う（PR #638 の CodeRabbit の
+#: 指摘） 頭は残した前のファイルと同じ決まりで切る（:func:`_kept_parts` 名前は短いので収まる）
+_PRE_UPGRADE = "{stem}.pre-upgrade-{stamp}{suffix}"
 
 
-def _keep_beside(aside: Path, path: Path, keep: int) -> Path:
+def _keep_beside(aside: Path, path: Path) -> Path:
     """退けた前のファイルを、消さずに同じフォルダの決まった名前で残す 残した場所を返す
 
     消さないのは、別のアプリが消す共有（FILE_SHARE_DELETE）を許して書く先を開いたまま
@@ -301,12 +500,11 @@ def _keep_beside(aside: Path, path: Path, keep: int) -> Path:
     改名は同じ実体を動かすだけなので、その更新もここに残る 同じフォルダにするのは、別の
     ドライブへ動かすと写して消すことになり、同じく消してしまうから
 
-    溜まり続けないよう、同じ書く先の物を ``keep`` 本に保つ 1 回で消すのは 1 本まで
-    （バックアップの世代の入れ替えと同じ決まり 設定を減らしても、保存のたびにまとめて消さない）
+    溜まり続けないよう、呼ぶ側が同じ書く先の物を ``keep`` 本に保つ（:func:`_tidy_kept`）
     残す名前へ付けられなければ、退けた名前のまま残して返す
     """
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-    stem, suffix = path.stem, path.suffix
+    stem, suffix = _kept_parts(path)
     # 連番は桁をそろえて必ず付ける（recovery の控えと同じ） 付けない物と付けた物、1 桁と 2 桁が
     # 混ざると、名前の順（片付けが古い順と見なす順）と作った順が食い違い、新しい方を消す
     # 時計の刻み（Windows で約 15ms）で同じ時刻が続くのはふつうに起こる
@@ -320,21 +518,80 @@ def _keep_beside(aside: Path, path: Path, keep: int) -> Path:
             continue
         except OSError:
             return aside
-        kept = path.with_name(name)
-        _tidy_kept(path, max(1, keep))
-        return kept
+        return path.with_name(name)
     return aside
 
 
-def _next_number(path: Path, stamp: str) -> int:
-    """同じ時刻で残した物の、一番大きい連番の次 無ければ 0"""
-    head = f"{path.stem}.before-{stamp}-"
+def copy_beside(source: Path, path: Path) -> Path:
+    """``source`` の写しを、``path`` の隣に前の版で開ける写しの名前の形で新しく置く
+
+    名前は ``<名前の頭>.pre-upgrade-<時刻>-<連番><元の後ろ>``（:data:`_PRE_UPGRADE`） 連番の
+    決まりは :func:`_keep_beside` と同じ 置き換えない付け方で、空いている名前にだけ置く
+    世代の片付けにはかけない（人が消すまで残る） 置いた場所を返す 時刻と権限は ``source`` に
+    合わせる
+    """
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    stem, suffix = _kept_parts(path)
+    for number in range(_next_number(path, stamp, kind="pre-upgrade"), 1000):
+        name = _PRE_UPGRADE.format(stem=stem, stamp=f"{stamp}-{number:03d}", suffix=suffix)
+        target = path.with_name(name)
+        try:
+            copy_atomic(source, target, keep_stat=True, expect=Expected(None))
+        except TargetChangedError:
+            continue
+        return target
+    raise FileExistsError(errno.EEXIST, "写しを置く名前が空いていません", str(path))
+
+
+def find_same_copy(path: Path, names: list[str], digest: bytes, size: int) -> Path | None:
+    """``path`` の隣で、中身が ``digest``（sha256）と同じ写しを探す 無ければ ``None``
+
+    見るのは ``names`` と、前の版で開ける写しの名前の形（:func:`copy_beside`）の物 押さえた
+    手から開いて比べる 同じ写しを何度も置くと、保存が断られるたびに作品の大きさの写しが増える
+    """
+    stem, suffix = _kept_parts(path)
+    shape = re.compile(
+        re.escape(f"{stem}.pre-upgrade-") + _BEFORE_STAMP.pattern + re.escape(suffix), re.DOTALL
+    )
+    try:
+        with folder_of(path.parent) as folder:
+            listed = folder.names()
+            copies = sorted(name for name in listed if shape.fullmatch(name))
+            for name in [*names, *copies]:
+                if name not in listed:
+                    continue
+                try:
+                    found = folder.stat(name)
+                    if not found.regular or found.size != size:
+                        continue
+                    with folder.open_read(name) as reader:
+                        seen = hashlib.sha256()
+                        left = size + 1
+                        while left > 0 and (chunk := reader.read(min(_COPY_CHUNK, left))):
+                            seen.update(chunk)
+                            left -= len(chunk)
+                except OSError:
+                    continue
+                if seen.digest() == digest:
+                    return path.with_name(name)
+    except OSError:
+        return None
+    return None
+
+
+def _next_number(path: Path, stamp: str, *, kind: str = "before") -> int:
+    """同じ時刻で残した物（``kind`` は名前の形 ``before`` か ``pre-upgrade``）の、一番大きい
+    連番の次 無ければ 0
+    """
+    stem, suffix = _kept_parts(path)
+    head = f"{stem}.{kind}-{stamp}-"
     numbers = [-1]
     try:
-        for entry in os.scandir(path.parent):
-            name = entry.name
-            if name.startswith(head) and name.endswith(path.suffix):
-                digits = name[len(head) : len(name) - len(path.suffix)]
+        with folder_of(path.parent) as folder:
+            names = folder.names()
+        for name in names:
+            if name.startswith(head) and name.endswith(suffix):
+                digits = name[len(head) : len(name) - len(suffix)]
                 if len(digits) == 3 and digits.isdigit():
                     numbers.append(int(digits))
     except OSError:
@@ -342,62 +599,111 @@ def _next_number(path: Path, stamp: str) -> int:
     return max(numbers) + 1
 
 
-def _tidy_kept(path: Path, keep: int) -> None:
-    """同じ書く先の、残した前のファイルを古い物から 1 本だけ消して ``keep`` 本に近づける"""
-    head = f"{path.stem}.before-"
+def _tidy_kept(path: Path, keep: int) -> list[Path] | None:
+    """同じ書く先の、残した前のファイルを古い物から 1 本だけ消して ``keep`` 本に近づける
+
+    1 回で消すのは 1 本まで（バックアップの世代の入れ替えと同じ決まり 設定を減らしても、保存の
+    たびにまとめて消さない） 消せずに残っている物（``keep`` 本を超えた分と、下の隠れた名前）を
+    古い順に返す 呼ぶ側が知らせる フォルダを並べられなければ ``None``（残りが無いのと分ける）
+
+    消す途中で落ちて残った隠れた名前（Linux の ``.<残した名前>.<印>.deleting``）は消さずに、
+    置き換えない改名で元の残した名前へ戻す 隠れた名前のままでは、消すと決めた物か、照らして
+    違ったので戻すはずだった物（別のアプリが付け替えた物・誰かが開いた物）かを見分けられない
+    戻した物は普通の残した物として、次の片付けで改めて開いている人を確かめてから消す
+    戻せなければ（元の名前が埋まっている）消さずに知らせる 形は残した名前の形（時刻・3 桁の
+    連番・元の後ろ）と印まで丸ごと照らす 似た名前の人のファイルは触らない
+    名前を短くする前の形（元の名前の頭をそのまま使った物）も同じ書く先の物として数える
+    （:func:`_kept_stamp`） 古い順は名前ではなく時刻で並べる
+    守る範囲 並べた物と開いた物の身元を照らすまで 前の版で開ける写しを片付けたときに残る物の
+    限りは docs/development.md の「守る範囲」
+    """
+    stranded_shape = re.compile(
+        r"\.(?P<original>.+)\.[0-9a-f]+" + re.escape(_DELETING_SUFFIX), re.DOTALL
+    )
+    left: list[str] = []
+    restored: set[str] = set()
     try:
-        kept = sorted(
-            entry.name
-            for entry in os.scandir(path.parent)
-            if entry.name.startswith(head)
-            and entry.name.endswith(path.suffix)
-            and _BEFORE_STAMP.fullmatch(entry.name[len(head) : len(entry.name) - len(path.suffix)])
-            and entry.is_file(follow_symlinks=False)
-        )
+        with folder_of(path.parent) as folder:
+            names = folder.names()
+            for name in sorted(names):
+                found = stranded_shape.fullmatch(name)
+                if (
+                    found is None
+                    or _kept_stamp(path, found["original"]) is None
+                    or not _is_file_in(folder, name)
+                ):
+                    continue
+                try:
+                    folder.rename(name, found["original"], replace=False)
+                except OSError:
+                    left.append(name)
+                else:
+                    restored.add(found["original"])
+            seen = {
+                name: status
+                for name in {*names, *restored}
+                if _kept_stamp(path, name) is not None
+                and (status := _file_status_in(folder, name)) is not None
+            }
     except OSError:
-        return
-    for name in kept[: max(0, len(kept) - keep)][:1]:
-        _delete_if_unheld(path.parent / name)
+        return None
+    kept = _by_stamp(path, seen)
+    over = kept[: max(0, len(kept) - keep)]
+    # 戻したばかりの物はこの回では消さない 消すかは次の片付けで改めて決める
+    candidate = next((name for name in over if name not in restored), None)
+    # 消すのは、並べたときに見た物と同じ物だけ（開いた物の身元を Rust が照らす）
+    if candidate is not None and _delete_if_unheld(path.parent / candidate, seen[candidate]):
+        over.remove(candidate)
+    return [path.parent / name for name in (*left, *over)]
 
 
-def _delete_if_unheld(path: Path) -> bool:
+def describe_waiting(expect: Expected) -> str:
+    """片付けられずに残っている前のファイルを知らせる文 無ければ空
+
+    黙って溜めると、置き換えるたびに作品や動画の大きさのファイルが増え続ける 開いている人を
+    確かめられないまま消すと、開いて書いている相手の更新を失うので、人に見て消してもらう
+    フォルダを並べられずに確かめられなかったときも、無いとは言わずにそう伝える
+    """
+    if expect.unlisted:
+        return (
+            "置き換える前のファイルを片付けるためにフォルダを並べられませんでした 古い物が"
+            "溜まっているかもしれません フォルダを見て、要らない物を消してください: "
+            f"{expect.unlisted[0]}"
+        )
+    if not expect.waiting:
+        return ""
+    return (
+        f"置き換える前のファイルが世代の数を超えて {len(expect.waiting)} 本残っています 開いている"
+        "アプリがあるか、この OS では開いている人を確かめられないので片付けていません 要らなければ"
+        f"消してください 一番古い物: {expect.waiting[0]}"
+    )
+
+
+#: Linux で消す途中の隠れた名前の後ろ（``native/src/safe_io.rs`` の ``remove_under_lease``）
+_DELETING_SUFFIX = ".deleting"
+
+
+def _expect_in(path: Path) -> Expected:
+    """:func:`expect_now` を、書く先のフォルダの手を通して行う（押さえたフォルダの中を見る）"""
+    with folder_of(path.parent) as folder:
+        try:
+            found = folder.stat(path.name)
+        except FileNotFoundError:
+            return Expected(None)
+    return Expected((found.device, found.inode, found.size, found.mtime_ns))
+
+
+def _delete_if_unheld(path: Path, expected: NameStatus) -> bool:
     """誰も開いていないときだけ消す 消せたら真
 
     残した前のファイルは、別のアプリが消す共有を許して開いたまま書いている物かもしれない
-    （そのために消さずに残した） 普通に消すと、その更新ごと失う Windows では、共有を一切
-    許さない開き方で、閉じたら消す印を付けて開く 誰かが開いていれば開けないので消さない
-    （次の片付けで改めて見る） 開けたら、閉じた時に消える 開いている人を確かめられない
-    OS では消さない
+    （そのために消さずに残した） 普通に消すと、その更新ごと失う 開いている人がいれば消さず、
+    次の片付けで改めて見る 開いている人を確かめられない OS（macOS）では消さない
+    確かめ方は OS ごとに違い、Rust の拡張が選ぶ
+    （:meth:`~sashimono.core.io.folder_pin.Folder.delete_if_unheld`）
     """
-    if sys.platform != "win32":
-        return False
-    import ctypes
-    from ctypes import wintypes
-
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    create = kernel32.CreateFileW
-    create.restype = wintypes.HANDLE
-    create.argtypes = [
-        wintypes.LPCWSTR,
-        wintypes.DWORD,
-        wintypes.DWORD,
-        ctypes.c_void_p,
-        wintypes.DWORD,
-        wintypes.DWORD,
-        wintypes.HANDLE,
-    ]
-    close = kernel32.CloseHandle
-    close.argtypes = [wintypes.HANDLE]
-    delete_access = 0x00010000
-    no_sharing = 0
-    open_existing = 3
-    # 閉じたら消す・リンクなら辿らずにリンクそのものを相手にする
-    flags = 0x04000000 | 0x00200000
-    handle = create(str(path), delete_access, no_sharing, None, open_existing, flags, None)
-    if handle is None or handle == wintypes.HANDLE(-1).value:
-        return False
-    close(handle)
-    return not path.exists()
+    with folder_of(path.parent) as folder:
+        return folder.delete_if_unheld(path.name, expected)
 
 
 def _put_back(aside: Path, path: Path) -> str:
@@ -416,33 +722,41 @@ def _put_back(aside: Path, path: Path) -> str:
 def _rename_new(source: Path, destination: Path) -> None:
     """``source`` を ``destination`` へ改名する ``destination`` があれば置き換えずに断る
 
-    Windows の改名は置き換えずに断る ほかの OS は黙って置き換えるので、リンクを張ってから
-    元の名前を外す 使用中で断られたら、:func:`_replace` と同じく少し待って試し直す
+    Windows は ``MoveFileExW`` に置き換えの印を付けない Linux は ``renameat2`` の
+    ``RENAME_NOREPLACE``、macOS は ``renameatx_np`` の ``RENAME_EXCL``（使えないファイル
+    システムではリンクを張ってから元の名前を外す） 使用中で断られたら、:func:`_replace` と
+    同じく少し待って試し直す
     """
+    _rename_in(source, destination, replace=False)
+
+
+def _rename_in(source: Path, destination: Path, *, replace: bool) -> None:
+    """同じフォルダの中で、書く先のフォルダの手を通して名前を付け替える
+
+    ``replace`` が偽なら置き換えずに断る（OS ごとの手段は Rust の拡張が選ぶ） 使用中で
+    断られたら、相手の付け替えが終わるのを少し待って試し直す
+    """
+    if source.parent != destination.parent:
+        raise ValueError(f"同じフォルダの中でしか付け替えない: {source} → {destination}")
     deadline = time.monotonic() + _REPLACE_WAIT
-    while True:
-        try:
-            if sys.platform == "win32":
-                source.rename(destination)
-            else:
-                os.link(source, destination)
-                source.unlink()
-            return
-        except PermissionError:
-            if time.monotonic() >= deadline:
-                raise
-            time.sleep(0.01)
+    with folder_of(source.parent) as folder:
+        while True:
+            try:
+                folder.rename(source.name, destination.name, replace=replace)
+                return
+            except PermissionError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.01)
 
 
 def _place_new(temporary: Path, path: Path) -> None:
     """仮のファイルに ``path`` の名前を付ける ただし同じ名前がもうあれば置き換えずに断る
 
     確かめてから付けるまでの間に名前が現れても置き換えないよう、1 度の呼び出しで行う
-    Windows の改名（``MoveFileEx`` に置き換えの印を付けない）はあれば断る ほかの OS の改名は
-    黙って置き換えるので、リンクを張って（あれば断る）から仮の名前を外す
+    （:func:`_rename_new`）
     """
     try:
-        # Path.rename は Windows で置き換えずに断る（MoveFileEx に置き換えの印を付けない）
         _rename_new(temporary, path)
     except FileExistsError as exc:
         raise TargetChangedError(
@@ -457,15 +771,7 @@ def _replace(temporary: Path, path: Path) -> None:
     「使用中」（``PermissionError``）で断る 一瞬で空くので、すぐに上げるとその保存だけが落ちる
     待っても空かなければ上げる（呼ぶ側が保存できなかったと伝える）
     """
-    deadline = time.monotonic() + _REPLACE_WAIT
-    while True:
-        try:
-            temporary.replace(path)
-            return
-        except PermissionError:
-            if time.monotonic() >= deadline:
-                raise
-            time.sleep(0.01)
+    _rename_in(temporary, path, replace=True)
 
 
 def _sweep_stale(path: Path) -> None:
@@ -475,21 +781,116 @@ def _sweep_stale(path: Path) -> None:
     同じファイルを保存するたびに落ちた分だけ積もる 前の版の決まった名前（``<名前>.writing``）
     も拾う 古さで分けるのは、別の窓が今まさに書いている物を消さないため
     """
-    limit = time.time() - STALE_WRITING_SECONDS
+    limit = (_wall_clock() - STALE_WRITING_SECONDS) * 1_000_000_000
     try:
-        with os.scandir(path.parent) as entries:
-            stale = [
-                Path(entry.path)
-                for entry in entries
-                if _is_leftover(entry.name, path.name)
-                and entry.is_file(follow_symlinks=False)
-                and entry.stat(follow_symlinks=False).st_mtime < limit
-            ]
+        with folder_of(path.parent) as folder:
+            for name in folder.names():
+                if not _is_leftover(name, path.name):
+                    continue
+                with contextlib.suppress(OSError):
+                    found = folder.stat(name)
+                    # 更新時刻だけで見ない 時刻を元に合わせる写し（keep_stat）の書きかけは、作った
+                    # ばかりでも古い更新時刻を持つ 触った時刻（時刻を合わせると今になる）も古い
+                    # ときだけ消す 消すと、別の窓が書き終えて名前を付ける前の物を失う
+                    if found.regular and max(found.mtime_ns, found.touched_ns) < limit:
+                        folder.unlink(name)
     except OSError:
         return
-    for leftover in stale:
-        with contextlib.suppress(OSError):
-            leftover.unlink(missing_ok=True)
+
+
+def _wall_clock() -> float:
+    """今の時刻（秒） 試験が、触った時刻まで古い書きかけを作れないので、時計の側を進めるための口"""
+    return time.time()
+
+
+def _file_status_in(folder: Folder, name: str) -> NameStatus | None:
+    """押さえた手で見て普通のファイルなら、その身元 違えば・無ければ ``None``"""
+    try:
+        found = folder.stat(name)
+    except FileNotFoundError:
+        return None
+    return found if found.regular else None
+
+
+def _is_file_in(folder: Folder, name: str) -> bool:
+    """押さえた手で見て普通のファイルか（リンクは辿らない） 無ければ偽"""
+    try:
+        return folder.stat(name).regular
+    except FileNotFoundError:
+        return False
+
+
+#: 残した名前に足す分（``.before-`` と時刻・連番 26 字）と、Linux の片付けが消す途中に付ける
+#: 隠れた名前の分（頭の ``.`` と ``.<印>.deleting`` 印は 30 字まで見込む）
+_KEPT_TAIL = len(".before-") + 26 + 1 + 1 + 30 + len(".deleting")
+#: 残す名前に付ける後ろ（拡張子）の上限 これより長い後ろは付けない（:func:`_kept_parts`）
+_KEPT_SUFFIX_MAX = 32
+
+
+def _kept_parts(path: Path) -> tuple[str, str]:
+    """残した前のファイルの名前の頭と後ろ 長い名前は、時刻と連番を足しても上限に収まるところで切る
+
+    元の名前の頭を丸ごと使うと、上限に近い名前（長い日本語の題の作品など）では残す名前を
+    付けられず、片付けの隠れた名前も作れない（PR #638 の CodeRabbit の指摘） 切ったときは、
+    切る前の名前全体から作る短い印を足す（:func:`_scratch_head` と同じ） 後ろ（拡張子）が
+    長すぎて後ろだけで上限を食うときは、名前全体を頭にして後ろを付けない 後ろを残したまま頭を
+    削ると、削り切っても収まらず止まらない
+
+    印を足すのは、切ったとき・後ろを付けないとき・元の頭が印の付いた形（``~`` と 16 進 8 桁で
+    終わる）のとき 最後の 2 つで足さないと、別の作品の名前がこの作品の切った頭や後ろの無い頭と
+    同じになりうる（``a.`` + x を 180 個と、その切った頭を名前に持つ別の作品） 同じ頭になると、
+    片方の保存がもう片方の残した物を自分の世代として片付ける（PR #638 の CodeRabbit の指摘）
+    印の付かない頭は印の形で終わらないので、印を付けた頭と重ならない
+    """
+    stem, suffix = path.stem, path.suffix
+    dropped = len(suffix.encode("utf-8")) > _KEPT_SUFFIX_MAX
+    if dropped:
+        stem, suffix = path.name, ""
+    room = _NAME_MAX - _KEPT_TAIL - len(suffix.encode("utf-8"))
+    if len(stem.encode("utf-8")) <= room and not dropped and not _MARKED.search(stem):
+        return stem, suffix
+    digest = "~" + hashlib.sha256(path.name.encode("utf-8")).hexdigest()[:8]
+    head = stem
+    # バイトで収めれば字数も収まる UTF-8 のバイト数は、どの文字でも UTF-16 の字数以上
+    # 後ろを上で抑えたので、空になる前に必ず収まる
+    while head and len(head.encode("utf-8")) > room - len(digest):
+        head = head[:-1]
+    return head + digest, suffix
+
+
+#: 印の付いた頭の終わり（:func:`_kept_parts`）
+_MARKED = re.compile(r"~[0-9a-f]{8}\Z")
+
+
+def _kept_stamp(path: Path, name: str) -> str | None:
+    """``name`` が ``path`` の残した前のファイルの名前なら、その時刻と連番 違えば ``None``
+
+    今の形（:func:`_kept_parts`）に加え、名前を短くする前の形（元の名前の頭と後ろをそのまま
+    使った物）も見分ける 見分けないと、前の版で残した長い名前の物が世代の数に入らず、片付けも
+    知らせもされずに溜まる（PR #638 の CodeRabbit の指摘） ただし元の頭が印の形で終わるときは
+    前の形を見ない その形は別の作品の今の形と同じになりうり、どの作品の物か決められない
+    決められない物を世代に数えると、別の作品の残した物を片付ける
+    """
+    shapes = {_kept_parts(path)}
+    if not _MARKED.search(path.stem):
+        shapes.add((path.stem, path.suffix))
+    for stem, suffix in shapes:
+        head = f"{stem}.before-"
+        if not (name.startswith(head) and name.endswith(suffix)):
+            continue
+        stamp = name[len(head) : len(name) - len(suffix)] if suffix else name[len(head) :]
+        if _BEFORE_STAMP.fullmatch(stamp):
+            return stamp
+    return None
+
+
+def _by_stamp(path: Path, names: Iterable[str]) -> list[str]:
+    """``names`` のうち ``path`` の残した前のファイルの名前を、古い順（時刻と連番の順）に並べる
+
+    名前の順で並べると、短くした名前と短くする前の名前が混ざったときに作った順と食い違う
+    """
+    found = [(stamp, name) for name in names if (stamp := _kept_stamp(path, name)) is not None]
+    return [name for _stamp, name in sorted(found)]
 
 
 def _scratch_head(name: str) -> str:
@@ -557,23 +958,25 @@ def find_aside(path: Path) -> Path | None:
     無い物として書いてしまう フォルダが無いときだけは候補なし（新しいフォルダへ書く）
     """
     path = Path(path)
-    if _name_taken(path):
-        return None
     head = f"{_scratch_head(path.name)}."
     newest: tuple[int, Path] | None = None
     try:
-        with os.scandir(path.parent) as entries:
-            for entry in entries:
+        # 照らすのは書く先のフォルダの手を通す（#610） 押さえたフォルダの中で呼ばれたとき、
+        # 差し替えた先の名前を候補にすると、戻す改名が見つからずに回り続ける
+        with folder_of(path.parent) as folder:
+            if _name_taken(path):
+                return None
+            # 並べるのも同じ手から 名前で並べると、差し替えた先の空のフォルダを見て、押さえた
+            # フォルダに残る退けた物を無いと読む 並べられなければ確かめの失敗（下の except）
+            for name in folder.names():
                 if not (
-                    entry.name.startswith(head)
-                    and entry.name.endswith(ASIDE_SUFFIX)
-                    and _MARK.fullmatch(entry.name[len(head) : -len(ASIDE_SUFFIX)]) is not None
+                    name.startswith(head)
+                    and name.endswith(ASIDE_SUFFIX)
+                    and _MARK.fullmatch(name[len(head) : -len(ASIDE_SUFFIX)]) is not None
                 ):
                     continue
                 try:
-                    if not (entry.is_symlink() or entry.is_file(follow_symlinks=False)):
-                        continue
-                    stamp = entry.stat(follow_symlinks=False).st_mtime_ns
+                    found = folder.stat(name)
                 except FileNotFoundError:
                     # 並べた後に別の手が戻した・消した 残りの候補で決める
                     continue
@@ -581,10 +984,15 @@ def find_aside(path: Path) -> Path | None:
                     # 消えた以外の失敗（権限・EIO）を飛ばすと、候補が 1 つのとき「退けた物は無い」
                     # と読み、空の名前へ新しい作品を書く（PR #565 の CodeRabbit の指摘）
                     raise AsideRestoreError(
-                        f"前の保存の途中で退けた作品を確かめられませんでした: {entry.path}（{exc}）"
+                        "前の保存の途中で退けた作品を確かめられませんでした: "
+                        f"{path.parent / name}（{exc}）"
                     ) from exc
-                if newest is None or stamp > newest[0]:
-                    newest = (stamp, Path(entry.path))
+                if not (found.link or found.regular):
+                    continue
+                if newest is None or found.mtime_ns > newest[0]:
+                    newest = (found.mtime_ns, path.parent / name)
+    except AsideRestoreError:
+        raise
     except FileNotFoundError:
         return None
     except OSError as exc:
@@ -601,7 +1009,8 @@ def _name_taken(path: Path) -> bool:
     見えないだけで元の名前にある作品の前へ古い物を戻そうとし、読み書きの判断を誤る
     """
     try:
-        path.lstat()
+        with folder_of(path.parent) as folder:
+            folder.stat(path.name)
     except FileNotFoundError:
         return False
     except OSError as exc:
