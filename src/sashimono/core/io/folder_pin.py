@@ -42,6 +42,7 @@ __all__ = [
     "NameStatus",
     "PinnedFolder",
     "folder_of",
+    "identity_of",
     "pin_folder",
     "verify_pinned",
 ]
@@ -223,6 +224,19 @@ def folder_of(path: Path) -> Iterator[Folder]:
         finally:
             _OPEN.reset(token)
             opened._open = False
+    finally:
+        native.safe_io_close_folder(handle)
+
+
+def identity_of(path: Path) -> tuple[int, int]:
+    """``path`` の名前に今あるフォルダの身元（装置・番号） 押さえた手は使わずに名前で開き直す
+
+    押さえた手を渡すと、名前の側が差し替えられていても押さえた物の身元を返し、比べる意味が無い
+    開けなければ ``OSError``
+    """
+    handle = native.safe_io_open_folder(str(path), False)
+    try:
+        return native.safe_io_folder_identity(handle)
     finally:
         native.safe_io_close_folder(handle)
 

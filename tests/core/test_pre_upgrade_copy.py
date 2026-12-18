@@ -12,6 +12,10 @@ from pathlib import Path
 
 import pytest
 
+from sashimono.core.io import pre_upgrade
+from sashimono.core.io.atomic import expect_now
+from sashimono.core.io.folder_pin import pin_folder
+from sashimono.core.io.pre_upgrade import PreUpgradeCopy
 from sashimono.core.io.serialize import (
     FORMAT_VERSION,
     PRE_UPGRADE_SUFFIX,
@@ -101,3 +105,69 @@ class TestTheCopyDoesNotWriteThroughLinks:
         keep_pre_upgrade_copy(path)
         assert outside.read_bytes() == b"outside"
         assert not copy_name.is_symlink()
+
+
+class TestTheCopyTakenBeforeAnAiSave:
+    """AI の保存で、本体より先に取る写しと退けた前の写し（PR #638 の CodeRabbit の指摘）"""
+
+    def _old(self, tmp_path: Path) -> tuple[Path, Path, str]:
+        path = tmp_path / "作品.sme"
+        text = _written(path, FORMAT_VERSION - 1)
+        return path, tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}", text
+
+    def test_a_copy_that_cannot_be_read_back_refuses_the_save(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、写しを読み直せずに何も作らなかったのに本体の保存へ進み、退けた前の写しも消える
+        path, copy, _text = self._old(tmp_path)
+        copy.write_text("前の控え", encoding="utf-8")
+        monkeypatch.setattr(pre_upgrade, "keep_pre_upgrade_copy", lambda *_args: None)
+        with pin_folder(tmp_path.resolve()), pytest.raises(OSError, match="作れない"):
+            PreUpgradeCopy.take(path, expect_now(path))
+        assert copy.read_text(encoding="utf-8") == "前の控え"
+        assert not list(tmp_path.glob("*.previous"))
+
+    def test_a_copy_placed_again_by_someone_else_is_not_overwritten(self, tmp_path: Path) -> None:
+        # 壊れると、本体の保存が断られて前の写しを戻すとき、その間にほかの書き手が置き直した
+        # 新しい写しを潰す 戻せないときは、退けた名前と戻し方を知らせる
+        path, copy, _text = self._old(tmp_path)
+        copy.write_text("前の控え", encoding="utf-8")
+        with pin_folder(tmp_path.resolve()):
+            kept = PreUpgradeCopy.take(path, expect_now(path))
+            assert kept is not None
+            copy.unlink()
+            copy.write_text("ほかの書き手", encoding="utf-8")
+            with pytest.raises(OSError, match="previous") as caught:
+                kept.settle(placed=False)
+        assert copy.read_text(encoding="utf-8") == "ほかの書き手"
+        left = list(tmp_path.glob("*.previous"))
+        assert [item.read_text(encoding="utf-8") for item in left] == ["前の控え"]
+        assert "へ変えてください" in str(caught.value)
+
+    def test_a_copy_left_set_aside_by_a_stop_is_taken_over(self, tmp_path: Path) -> None:
+        # 壊れると、前の写しを退けた後、新しい写しを置く前に止まったとき、退けた写しが隠れた
+        # 名前のまま残り、次の保存でも戻らない
+        path, copy, _text = self._old(tmp_path)
+        left = tmp_path / f".作品.sme{PRE_UPGRADE_SUFFIX}.0123abcd.previous"
+        left.write_text("退けた控え", encoding="utf-8")
+        with pin_folder(tmp_path.resolve()):
+            kept = PreUpgradeCopy.take(path, expect_now(path))
+            assert kept is not None
+            kept.settle(placed=False)
+        assert copy.read_text(encoding="utf-8") == "退けた控え"
+        assert not left.exists()
+
+    def test_a_copy_left_set_aside_beside_a_copy_is_reported(self, tmp_path: Path) -> None:
+        # 壊れると、新しい写しを置いた後に止まって残った隠れた名前が、知らされないまま溜まる
+        path, copy, text = self._old(tmp_path)
+        copy.write_text("前の控え", encoding="utf-8")
+        left = tmp_path / f".作品.sme{PRE_UPGRADE_SUFFIX}.0123abcd.previous"
+        left.write_text("退けた控え", encoding="utf-8")
+        with pin_folder(tmp_path.resolve()):
+            kept = PreUpgradeCopy.take(path, expect_now(path))
+            assert kept is not None
+            kept.settle(placed=True)
+        assert copy.read_text(encoding="utf-8") == text
+        assert left.exists()
+        assert left.name in kept.note
+        assert [item.name for item in tmp_path.glob("*.previous")] == [left.name]

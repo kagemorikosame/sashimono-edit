@@ -756,6 +756,36 @@ class TestPinnedFolder:
         with pytest.raises(TargetChangedError, match="写している間"):
             atomic.copy_out_of_folder(source, tmp_path / "写し.sme", identity=identity)
 
+    def test_a_copy_changed_in_place_with_the_same_size_and_time_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、大きさと更新時刻を同じに保って中身だけ書き換えられたとき、許した物と違う版を
+        # 控えにする（PR #638 の CodeRabbit の指摘）
+        source = tmp_path / "作品.sme"
+        source.write_bytes(b"old")
+        found = source.stat()
+        identity = (found.st_dev, found.st_ino, found.st_size, found.st_mtime_ns)
+        real_copy = shutil.copyfileobj
+
+        def rewrite_while_copying(reader: Any, writer: Any, length: int = 0) -> None:
+            real_copy(reader, writer, length)
+            with source.open("r+b") as same:
+                same.write(b"new")
+            os.utime(source, ns=(found.st_atime_ns, found.st_mtime_ns))
+
+        monkeypatch.setattr(shutil, "copyfileobj", rewrite_while_copying)
+        with pytest.raises(TargetChangedError, match="写している間"):
+            atomic.copy_out_of_folder(source, tmp_path / "写し.sme", identity=identity)
+
+    def test_a_project_counted_from_another_folder_is_not_saved(self, tmp_path: Path) -> None:
+        # 壊れると、素材の相対の場所を数える基準を解き直す間だけ親の行き先を差し替えられたとき、
+        # 正しいフォルダに別の基準で数えた作品を置く（PR #638 の CodeRabbit の指摘）
+        target = tmp_path / "作品.sme"
+        expect = replace(expect_now(target), folder=(0, 0))
+        with pytest.raises(TargetChangedError, match="基準"):
+            save_project(Project.create(), target, expect=expect)
+        assert not target.exists()
+
     def test_a_folder_opened_without_holding_notices_a_replacement(self, tmp_path: Path) -> None:
         # 壊れると、Windows の押さえない手が何も持たず、書いている間にフォルダを移して同じ場所へ
         # 別のフォルダを置かれても照らしが通り、保存できたと返す（PR #638 の Copilot の指摘）

@@ -148,6 +148,18 @@ def _stat_like(status: os.stat_result) -> Callable[[BinaryIO], None]:
     return finish
 
 
+class _HashingWriter:
+    """書いた中身の hash を取りながら書く（:func:`copy_out_of_folder`）"""
+
+    def __init__(self, writer: BinaryIO) -> None:
+        self._writer = writer
+        self.digest = hashlib.sha256()
+
+    def write(self, data: bytes) -> int:
+        self.digest.update(data)
+        return self._writer.write(data)
+
+
 def copy_out_of_folder(
     source: Path, destination: Path, *, identity: tuple[int, int, int, int] | None = None
 ) -> None:
@@ -159,6 +171,11 @@ def copy_out_of_folder(
     ``destination`` は呼ぶ側だけの場所（使い捨てのフォルダ）に置く 既にあれば ``FileExistsError``
     ``identity`` を渡すと、開いた物の身元（:class:`Expected` の形）が違えば写さずに
     :class:`TargetChangedError` 人が許した物と同じ物だけを写す
+
+    守れる範囲 写している間の書き換えは、写し終えた後の身元（大きさ・更新時刻を含む）と、
+    写した中身と読み直した中身の hash で見る 同じ実体を書け、照らす属性まで同じ値に戻せ、
+    1 度目の読みの間だけ中身を変えて 2 度目の前に戻す書き手は守る対象の外（その相手は控えを
+    使わずとも本体を書き換えられる）
     """
     source = Path(source)
     with folder_of(source.parent) as folder, folder.open_read(source.name) as reader:
@@ -167,23 +184,28 @@ def copy_out_of_folder(
         if identity is not None and found != identity:
             raise TargetChangedError(f"許した後に中身が変わったので写しません: {source}")
         with Path(destination).open("xb") as writer:
-            shutil.copyfileobj(reader, writer, _COPY_CHUNK)
+            copied = _HashingWriter(writer)
+            shutil.copyfileobj(reader, copied, _COPY_CHUNK)
             writer.flush()
             # 写している間に、開いた物が書き換えられていないかを写し終えた後にも照らす 開いた
-            # 直後だけ照らすと、その場で書き換えた別の版を写して許した物の控えにする
+            # 直後だけ照らすと、その場で書き換えた別の版を写して許した物の控えにする 大きさと
+            # 更新時刻を同じに保つ書き換えもあるので、読み直した中身の hash とも比べる
             # （PR #638 の CodeRabbit の指摘）
-            after = os.fstat(reader.fileno())
-            if (
-                identity is not None
-                and (
+            if identity is not None:
+                after = os.fstat(reader.fileno())
+                reader.seek(0)
+                again = hashlib.sha256()
+                while chunk := reader.read(_COPY_CHUNK):
+                    again.update(chunk)
+                if (
                     after.st_dev,
                     after.st_ino,
                     after.st_size,
                     after.st_mtime_ns,
-                )
-                != identity
-            ):
-                raise TargetChangedError(f"写している間に中身が変わったので写しません: {source}")
+                ) != identity or again.digest() != copied.digest.digest():
+                    raise TargetChangedError(
+                        f"写している間に中身が変わったので写しません: {source}"
+                    )
             # 権限も元に合わせる 合わせないと既定の権限（umask 022 なら 0644）になり、控えへ
             # 写したときに、元の作品を読めなかった人も前の中身を読める（PR #638 の CodeRabbit）
             # 開いた記述子へ合わせる（:func:`copy_atomic` の keep_stat と同じ Windows は時刻だけ）

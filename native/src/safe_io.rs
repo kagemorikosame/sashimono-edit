@@ -365,9 +365,16 @@ mod os {
     /// 名前に今ある物そのもの）、移した物が張った物と同じときだけ消す 違えば元の名前へ戻す
     /// 戻せなければ消さずに残し、張った新しい名前は置けているので成功として返す
     fn drop_old_name(folder: libc::c_int, from: &CString, placed: &libc::stat) -> io::Result<()> {
-        let mut hidden = b".".to_vec();
-        hidden.extend_from_slice(from.as_bytes());
-        hidden.extend_from_slice(format!(".{}.linked", unique()).as_bytes());
+        // 隠れた名前は元の名前と同じ親フォルダの中に、元の名前を含めずに短く作る 元の名前は錠の
+        // ように区切りを含む道筋のこともあり、頭に「.」を足すと親の外（別のフォルダ）を指す
+        // 元の名前を含めると、長い名前で名前の長さの上限を超える（PR #638 の CodeRabbit の指摘）
+        let bytes = from.as_bytes();
+        let parent = bytes
+            .iter()
+            .rposition(|&byte| byte == b'/')
+            .map_or(&bytes[..0], |slash| &bytes[..=slash]);
+        let mut hidden = parent.to_vec();
+        hidden.extend_from_slice(format!(".sashimono-{}.linked", unique()).as_bytes());
         let hidden = c_text(OsStr::from_bytes(&hidden))?;
         // SAFETY: どちらの名前も NUL で終わる
         if let Err(error) =
@@ -912,22 +919,30 @@ mod os {
     /// 照らす物が無く、書いている間に移されて同じ場所へ別のフォルダを置かれても成功を返す
     /// （PR #638 の Copilot の指摘） 中の名前は前と同じく名前で扱う
     pub fn open_folder(path: &Path, hold: bool) -> io::Result<Handle> {
-        let (access, share) = if hold {
-            (FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE)
-        } else {
-            (
-                FILE_READ_ATTRIBUTES,
-                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            )
-        };
-        let handle = open(
+        if hold {
+            let handle = open(
+                path,
+                FILE_LIST_DIRECTORY,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS,
+            )?;
+            return Ok(handle as Handle);
+        }
+        match open(
             path,
-            access,
-            share,
+            FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             OPEN_EXISTING,
             FILE_FLAG_BACKUP_SEMANTICS,
-        )?;
-        Ok(handle as Handle)
+        ) {
+            Ok(handle) => Ok(handle as Handle),
+            // 属性を読む権利だけを断る権限の形でも、前は名前で保存できた 押さえない書き込み
+            // （画面の保存）は前と同じく何も開かずに名前で書く（手 0 照らしは通る） AI の書き込みは
+            // 押さえた手（上）を使うので、ここを通らない（PR #638 の CodeRabbit の指摘）
+            Err(error) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED) => Ok(0),
+            Err(error) => Err(error),
+        }
     }
 
     pub fn close_folder(handle: Handle) -> io::Result<()> {
@@ -935,8 +950,12 @@ mod os {
         Ok(())
     }
 
-    /// 押さえた手も押さえない手も、開いた物とその場所の今の物の身元を比べる
+    /// 開いた物とその場所の今の物の身元を比べる 開けなかった押さえない手（0）は名前で書いたので、
+    /// 書いた先は名前どおりの場所
     pub fn folder_is(handle: Handle, path: &Path) -> io::Result<bool> {
+        if handle == 0 {
+            return Ok(true);
+        }
         let held = information(raw(handle))?;
         let opened = open(
             path,
@@ -962,6 +981,9 @@ mod os {
     }
 
     pub fn real_path(handle: Handle) -> io::Result<Option<OsString>> {
+        if handle == 0 {
+            return Ok(None);
+        }
         let mut buffer = vec![0_u16; 32768];
         // SAFETY: buffer の長さを渡す
         let length = unsafe {

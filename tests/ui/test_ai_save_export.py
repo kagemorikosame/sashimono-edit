@@ -35,8 +35,10 @@ from sashimono.ai.host import EXPORT_RUNNING, ToolError
 from sashimono.ai.operations import Operation, find_operation
 from sashimono.ai.safety import pin_holds_the_folder
 from sashimono.core.commands import AddClip, AddTrack, SetTrackState
+from sashimono.core.io import pre_upgrade as pre_upgrade_module
 from sashimono.core.io import subtitles as subtitles_module
 from sashimono.core.io.atomic import copy_atomic
+from sashimono.core.io.folder_pin import FolderSwappedError
 from sashimono.core.io.serialize import (
     FORMAT_VERSION,
     PRE_UPGRADE_SUFFIX,
@@ -633,7 +635,7 @@ class TestTheTargetChangingAfterApproval:
         def cannot_copy(path: Path, source: Path | None = None) -> Path | None:
             raise PermissionError(13, "書けない", str(path))
 
-        monkeypatch.setattr(main_window, "keep_pre_upgrade_copy", cannot_copy)
+        monkeypatch.setattr(pre_upgrade_module, "keep_pre_upgrade_copy", cannot_copy)
         _asked, box = _drive(window, _operation("save_project"), {})
         assert isinstance(box.get("error"), ToolError)
         assert project_file.read_text(encoding="utf-8") == old_format
@@ -661,6 +663,29 @@ class TestTheTargetChangingAfterApproval:
         _asked, box = _drive(window, _operation("save_project"), {})
         assert isinstance(box.get("error"), ToolError)
         assert pre_upgrade.read_text(encoding="utf-8") == "前の控え"
+        assert not list(folder.glob("*.previous"))
+
+    @HELD_WRITES
+    def test_a_body_placed_before_the_folder_check_keeps_the_new_copy(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、本体を置いた後のフォルダの照らしで断られたとき、置けなかった保存と同じく前の
+        # 写しを戻し、新しい形式の本体と古すぎる写しの組が残る（PR #638 の CodeRabbit の指摘）
+        project_file = folder / "作品.sme"
+        old_format = json.dumps({"format": "sashimono-project", "version": FORMAT_VERSION - 1})
+        project_file.write_text(old_format, encoding="utf-8")
+        pre_upgrade_copy = folder / f"作品.sme{PRE_UPGRADE_SUFFIX}"
+        pre_upgrade_copy.write_text("前の控え", encoding="utf-8")
+        real_save = save_project
+
+        def place_then_refuse(project: Project, path: Path, **options: Any) -> None:
+            real_save(project, path, **options)
+            raise FolderSwappedError("書いている間にフォルダが移されました")
+
+        monkeypatch.setattr(main_window, "save_project", place_then_refuse)
+        _asked, box = _drive(window, _operation("save_project"), {})
+        assert isinstance(box.get("error"), ToolError)
+        assert pre_upgrade_copy.read_text(encoding="utf-8") == old_format
         assert not list(folder.glob("*.previous"))
 
     @HELD_WRITES

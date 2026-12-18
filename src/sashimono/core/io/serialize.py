@@ -21,8 +21,9 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
-from sashimono.core.io.atomic import Expected, copy_atomic, write_atomic
+from sashimono.core.io.atomic import Expected, TargetChangedError, copy_atomic, write_atomic
 from sashimono.core.io.bounded import read_bounded
+from sashimono.core.io.folder_pin import identity_of
 from sashimono.core.model import (
     AnimatedValue,
     AudioStreamInfo,
@@ -1218,6 +1219,21 @@ def save_project(
     if make_parents:
         path.parent.mkdir(parents=True, exist_ok=True)
     base = (relative_to or path.parent).resolve() if relative else None
+    approved_folder = None if expect is None else expect.folder
+    if base is not None and relative_to is None and approved_folder is not None:
+        # 素材の相対の場所は、解いた基準の場所の文字から数える（os.path.relpath） 書く先は
+        # 押さえたフォルダが決めるので、解く間だけ親の行き先を差し替えられると、正しいフォルダに
+        # 別の基準で数えた作品を置き、開き直したときに素材を見失うか別の物を拾う 解いた基準の
+        # 名前に今あるのが、許した（押さえた）フォルダかを照らし、違えば書かない
+        # （PR #638 の CodeRabbit の指摘）
+        try:
+            same = identity_of(base) == approved_folder
+        except OSError:
+            same = False
+        if not same:
+            raise TargetChangedError(
+                f"素材の場所を数える基準のフォルダが、許したフォルダと違うので保存しません: {base}"
+            )
     text = json_text(project_to_dict(project, base=base))
     size = len(text.encode("utf-8", "surrogatepass"))
     if size > PROJECT_SIZE_LIMIT:
