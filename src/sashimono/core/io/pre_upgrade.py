@@ -92,10 +92,10 @@ def keep_pre_upgrade_of_approved(path: Path, approved: Expected) -> Path | None:
         # 写しでは許す（#639）
         try:
             try:
-                copy_atomic(snapshot, copy, keep_stat=True, expect=Expected(None), mode=copied.mode)
+                copy_atomic(snapshot, copy, keep_stat=True, expect=Expected(None), origin=copied)
             except TargetChangedError:
                 # 前の写しがある 上書きせず、新しい名前で置く
-                return copy_beside(snapshot, path, mode=copied.mode)
+                return copy_beside(snapshot, path, origin=copied)
         except OSError as exc:
             raise OSError(
                 exc.errno,

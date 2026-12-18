@@ -9,6 +9,7 @@ AI の保存と書き出しはこの 2 つに乗っている ここが落ちる�
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import stat
@@ -579,13 +580,80 @@ class TestTidyingKeepsWhatOthersHold:
         write_atomic(other, "1", expect=replace(expect_now(other), keep=5))
         write_atomic(target, "1", expect=replace(expect_now(target), keep=5))
         kept = next(path for path in tmp_path.iterdir() if path.name.startswith("完成.before-"))
-        names = {name for name, _device, _inode in atomic._recorded_kept()}
+        names = {name for _folder, name, _device, _inode in atomic._recorded_kept()}
         assert kept.name in names and len(names) == 2
         kept.unlink()
         write_atomic(target, "2", expect=replace(expect_now(target), keep=5))
-        names = {name for name, _device, _inode in atomic._recorded_kept()}
+        names = {name for _folder, name, _device, _inode in atomic._recorded_kept()}
         assert kept.name not in names
         assert any(name.startswith("別.before-") for name in names)
+
+    @_HOLDERS_UNSEEN
+    def test_a_link_recorded_in_another_folder_is_not_deleted(self, tmp_path: Path) -> None:
+        # 壊れると、別のフォルダにある同じ名前・同じ実体のハードリンクの覚えを根拠に、覚えの無い
+        # 利用者のリンクを消す 覚えはフォルダごとに照らす（PR #640 の CodeRabbit の指摘）
+        elsewhere = tmp_path / "別"
+        here = tmp_path / "ここ"
+        elsewhere.mkdir()
+        here.mkdir()
+        name = "完成.before-20000101-000000-000000-000.mp4"
+        recorded = elsewhere / name
+        recorded.write_bytes(b"mine")
+        mine = here / name
+        try:
+            os.link(recorded, mine)
+        except OSError as exc:
+            pytest.skip(f"ハードリンクを作れない: {exc}")
+        found = _seen(recorded)
+        assert atomic._remember_kept(elsewhere / "完成.mp4", name, found.device, found.inode)
+        target = here / "完成.mp4"
+        target.write_bytes(b"0")
+        for text in ("1", "2"):
+            write_atomic(target, text, expect=replace(expect_now(target), keep=1))
+        assert mine.read_bytes() == b"mine"
+
+    def test_a_record_made_after_listing_is_not_forgotten(self, tmp_path: Path) -> None:
+        # 壊れると、片付けが錠の前に並べた名前で覚えを削り、並べた後に別の窓が残して覚えた
+        # 新しい世代の覚えまで落とす（PR #640 の CodeRabbit の指摘）
+        path = tmp_path / "完成.mp4"
+        kept = tmp_path / "完成.before-20261015-101500-123456-000.mp4"
+        kept.write_bytes(b"before")
+        found = _seen(kept)
+        assert atomic._remember_kept(path, kept.name, found.device, found.inode)
+        # 錠の前の一覧には無い（並べた後に別の窓が残した）
+        atomic._forget_kept(path, set())
+        assert (str(tmp_path), kept.name, found.device, found.inode) in atomic._recorded_kept()
+        # 本当に無くなった物は落とす
+        kept.unlink()
+        atomic._forget_kept(path, set())
+        assert atomic._recorded_kept() == set()
+
+    def test_an_unreadable_record_is_not_overwritten_and_is_told(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、覚えの置き場が一時読めないとき、空と読んで前の覚えを今回の 1 件だけで
+        # 上書きし、読めるようになっても前の覚えが戻らない（PR #640 の CodeRabbit の指摘）
+        record = atomic._kept_record()
+        record.parent.mkdir(parents=True, exist_ok=True)
+        before = json.dumps(
+            {"version": 1, "files": [{"folder": "x", "name": "y", "device": 1, "inode": 2}]}
+        )
+        record.write_text(before, encoding="utf-8")
+
+        def cannot_read(_record: Path) -> str | None:
+            raise PermissionError(13, "読めない")
+
+        monkeypatch.setattr(atomic, "_load_kept_text", cannot_read)
+        target = tmp_path / "完成.mp4"
+        target.write_bytes(b"0")
+        expect = replace(expect_now(target), keep=5)
+        write_atomic(target, "1", expect=expect)
+        assert record.read_text(encoding="utf-8") == before
+        assert expect.unremembered == expect.kept
+        assert "覚えられませんでした" in atomic.describe_waiting(expect)
+        # 覚えの無い物は消さない
+        monkeypatch.undo()
+        assert expect.kept[0].exists()
 
     def test_a_folder_that_cannot_be_listed_is_reported_not_read_as_tidy(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -768,6 +836,42 @@ class TestPinnedFolder:
         assert written.st_mtime_ns == source.stat().st_mtime_ns
         assert target.stat().st_mtime_ns == source.stat().st_mtime_ns
         assert target.read_bytes() == b"old"
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX の権限の話")
+    def test_a_copy_keeping_the_mode_is_private_while_written(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、控えの写しを普通の権限で作ってから絞るので、置き場のグループや umask しだいで
+        # 書いている間に開いた人が前の中身を読める（PR #640 の CodeRabbit の指摘）
+        source = tmp_path / "作品.sme"
+        source.write_bytes(b"old")
+        source.chmod(0o644)
+        target = tmp_path / "写し.sme"
+        seen: list[int] = []
+        real_copy = shutil.copyfileobj
+
+        def watch(reader: Any, writer: Any, length: int = 0) -> None:
+            seen.append(stat.S_IMODE(os.fstat(writer.fileno()).st_mode))
+            real_copy(reader, writer, length)
+
+        monkeypatch.setattr(shutil, "copyfileobj", watch)
+        copy_atomic(source, target, keep_stat=True)
+        assert seen == [0o600]
+        assert stat.S_IMODE(target.stat().st_mode) == 0o644
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX の権限の話")
+    def test_the_original_mode_is_not_widened_for_another_owner(self, tmp_path: Path) -> None:
+        # 壊れると、持ち主やグループの違う物へ元の作品の権限をそのまま付け、元の作品を読めなかった
+        # 人が控えなら読める（PR #640 の CodeRabbit の指摘）
+        source = tmp_path / "写し.sme"
+        source.write_bytes(b"old")
+        mine = tmp_path.stat()
+        same = atomic.CopiedOut(b"", stat.S_IFREG | 0o644, mine.st_uid, mine.st_gid)
+        copy_atomic(source, tmp_path / "同じ.sme", keep_stat=True, origin=same)
+        assert stat.S_IMODE((tmp_path / "同じ.sme").stat().st_mode) == 0o644
+        other = atomic.CopiedOut(b"", stat.S_IFREG | 0o644, mine.st_uid + 1, mine.st_gid + 1)
+        copy_atomic(source, tmp_path / "違う.sme", keep_stat=True, origin=other)
+        assert stat.S_IMODE((tmp_path / "違う.sme").stat().st_mode) == 0o600
 
     def test_a_plain_write_into_a_moved_folder_is_not_called_done(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

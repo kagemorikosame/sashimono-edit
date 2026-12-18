@@ -151,11 +151,14 @@ def safe_io_folder_real_path(handle: int) -> str | None:
     return _ext.safe_io_folder_real_path(handle)
 
 
-def safe_io_create(handle: int, folder: str, name: str) -> int:
-    """フォルダの中に ``name`` を新しく作り、書くための記述子を返す あれば ``FileExistsError``"""
+def safe_io_create(handle: int, folder: str, name: str, mode: int = 0o666) -> int:
+    """フォルダの中に ``name`` を新しく作り、書くための記述子を返す あれば ``FileExistsError``
+
+    ``mode`` は作るときの権限（Linux と macOS だけ umask が引かれる）
+    """
     with _loading():
         import sashimono.native._ext as _ext
-    return _ext.safe_io_create(handle, folder, name)
+    return _ext.safe_io_create(handle, folder, name, mode)
 
 
 def safe_io_set_stat(descriptor: int, mode: int, accessed_ns: int, written_ns: int) -> None:

@@ -220,18 +220,25 @@ mod os {
         Ok(None)
     }
 
-    pub fn create(handle: Handle, _folder: &Path, name: &OsStr) -> io::Result<libc::c_int> {
+    pub fn create(
+        handle: Handle,
+        _folder: &Path,
+        name: &OsStr,
+        mode: u32,
+    ) -> io::Result<libc::c_int> {
         let text = c_text(name)?;
         // 必ず新しく作る（O_EXCL） 先に置かれた物（リンクを含む O_NOFOLLOW）の中身へは書かない
         let flags =
             libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
-        // SAFETY: text は NUL で終わる 0o666 は Python の open と同じ（umask が引かれる）
+        // SAFETY: text は NUL で終わる mode は作るときの権限（umask が引かれる） 既定の 0o666 は
+        // Python の open と同じ 控えの写しは 0o600 で作り、書き終えてから元の権限を付ける
+        // 作った後に絞ると、その間に開いた人は絞った後も読める（#639）
         check(unsafe {
             libc::openat(
                 descriptor(handle)?,
                 text.as_ptr(),
                 flags,
-                0o666 as libc::c_uint,
+                (mode & 0o777) as libc::c_uint,
             )
         })
     }
@@ -1054,7 +1061,8 @@ mod os {
     }
 
     /// 新しく作る（CREATE_NEW） 共有は Python の open と同じ読み書きだけ ハンドルを返す
-    pub fn create(_handle: Handle, folder: &Path, name: &OsStr) -> io::Result<isize> {
+    /// 権限（`_mode`）は見ない Windows の読み書きの許しはフォルダから受け継ぐ
+    pub fn create(_handle: Handle, folder: &Path, name: &OsStr, _mode: u32) -> io::Result<isize> {
         open(
             &folder.join(name),
             GENERIC_WRITE,
@@ -1344,17 +1352,20 @@ fn safe_io_folder_real_path(handle: Handle) -> PyResult<Option<OsString>> {
 }
 
 /// フォルダの中に `name` を新しく作り、書くための記述子（Python の os.fdopen へ渡す番号）を返す
-/// 同じ名前が既にあれば FileExistsError（リンクでも辿らない）
+/// 同じ名前が既にあれば FileExistsError（リンクでも辿らない） `mode` は作るときの権限
+/// （Linux と macOS だけ umask が引かれる）
 #[pyfunction]
+#[pyo3(signature = (handle, folder, name, mode = 0o666))]
 fn safe_io_create(
     py: Python<'_>,
     handle: Handle,
     folder: PathBuf,
     name: OsString,
+    mode: u32,
 ) -> PyResult<i64> {
     checked(&name)?;
     let created = py
-        .detach(|| os::create(handle, &folder, &name))
+        .detach(|| os::create(handle, &folder, &name, mode))
         .map_err(|error| os_error(error, &folder.join(&name)))?;
     descriptor_for(py, created).inspect_err(|_| {
         // 作った後に番号へ替えられなかった 自分で作った空の名前を残すと、呼ぶ側は作れなかったと

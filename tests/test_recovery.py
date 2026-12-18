@@ -9,10 +9,13 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
+import sys
 import threading
 from collections.abc import Iterator
 from datetime import datetime, timedelta, tzinfo
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -40,6 +43,7 @@ from sashimono.core.io import (
     tidy_orphans,
     trim_state,
 )
+from sashimono.core.io.atomic import copy_out_of_folder
 from sashimono.core.io.folder_pin import Folder
 from sashimono.core.io.locks import try_hold
 from sashimono.core.io.recovery import TrimItem
@@ -220,6 +224,33 @@ class TestBackup:
         assert copied is not None and copied != taken
         assert taken.read_text("utf-8") == "別の窓"
         assert copied.read_text("utf-8") == "こちら"
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX の権限の話")
+    def test_a_copy_from_a_scratch_copy_keeps_the_original_mode(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、AI の保存の世代の控えが、元の作品の権限（0440）ではなく、使い捨ての写しに
+        # 足した権限（0640）で残る 書いている間も、置き場のグループや umask しだいで読める
+        # （PR #640 の CodeRabbit の指摘）
+        target = tmp_path / "本編.sme"
+        target.write_text("前の中身", "utf-8")
+        target.chmod(0o440)
+        scratch = tmp_path / "写し.sme"
+        copied = copy_out_of_folder(target, scratch)
+        assert stat.S_IMODE(scratch.stat().st_mode) == 0o640
+        seen: list[int] = []
+        real_copy = shutil.copyfile
+
+        def watch(source: Path, destination: Path, **options: Any) -> Any:
+            seen.append(stat.S_IMODE(Path(destination).stat().st_mode))
+            return real_copy(source, destination, **options)
+
+        monkeypatch.setattr(shutil, "copyfile", watch)
+        kept = backup_before_save(target, tmp_path / "state", source=scratch, copied=copied)
+        assert kept is not None
+        assert seen == [0o600]
+        assert stat.S_IMODE(kept.stat().st_mode) == 0o440
+        assert kept.stat().st_mtime_ns == target.stat().st_mtime_ns
 
     def test_same_name_in_another_folder_is_kept_apart(self, tmp_path: Path) -> None:
         # 「本編.sme」はどこにでもある 名前だけで分けると別の作品の控えが混ざる

@@ -14,6 +14,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import stat
 import sys
 import threading
 import time
@@ -697,6 +698,24 @@ class TestTheTargetChangingAfterApproval:
         pre_upgrade = folder / f"作品.sme{PRE_UPGRADE_SUFFIX}"
         assert pre_upgrade.read_text(encoding="utf-8") == old_format
         assert json.loads(project_file.read_text(encoding="utf-8"))["version"] == FORMAT_VERSION
+
+    @HELD_WRITES
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX の権限の話")
+    def test_the_generation_backup_keeps_the_projects_mode(
+        self, window: MainWindow, folder: Path
+    ) -> None:
+        # 壊れると、AI の保存の世代の控えが、作品の権限（0440）ではなく、使い捨ての写しに足した
+        # 権限（0640）で残る（PR #640 の CodeRabbit の指摘）
+        project_file = folder / "作品.sme"
+        save_project(window._document.project, project_file)
+        project_file.chmod(0o440)
+        window._preferences = replace(window._preferences, backup=True, backup_generations=3)
+        _asked, box = _drive(window, _operation("save_project"), {})
+        assert box.get("error") is None
+        backups = state_root_for(window._preferences) / "backups"
+        made = [path for path in backups.rglob("*") if path.is_file()]
+        assert made
+        assert all(stat.S_IMODE(path.stat().st_mode) == 0o440 for path in made)
 
     @HELD_WRITES
     def test_a_save_that_cannot_keep_the_copy_for_older_versions_is_refused(
