@@ -3760,6 +3760,14 @@ class MainWindow(QMainWindow):
                     count=len(approved.waiting),
                     oldest=approved.waiting[0],
                 )
+            # 残した物をアプリの物として覚えられなかった（覚えの置き場が読めない・書けない）
+            # 覚えの無い物は片付けで消さないので、黙ると溜まり続ける 保存は済んでいるので止めない
+            if approved.unremembered:
+                note += tr(
+                    "（前の作品 {name} を、このアプリが残した物として覚えられなかったので片付け"
+                    "ません 要らなければ消してください）",
+                    name=approved.unremembered[0].name,
+                )
         # AI の保存は書く先のフォルダを押さえている 保存済みの印を付けて退避を消す前に、
         # 差し替えられていないかを照らす Linux と macOS では差し替えを止められず、書いたのは
         # 移されたフォルダの中になる 照らす前に印を付けると、断った保存が保存済みに見える

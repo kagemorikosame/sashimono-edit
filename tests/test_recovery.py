@@ -239,18 +239,33 @@ class TestBackup:
         copied = copy_out_of_folder(target, scratch)
         assert stat.S_IMODE(scratch.stat().st_mode) == 0o640
         seen: list[int] = []
-        real_copy = shutil.copyfile
+        real_copy = shutil.copyfileobj
 
-        def watch(source: Path, destination: Path, **options: Any) -> Any:
-            seen.append(stat.S_IMODE(Path(destination).stat().st_mode))
-            return real_copy(source, destination, **options)
+        def watch(reader: Any, writer: Any, *args: Any) -> None:
+            seen.append(stat.S_IMODE(os.fstat(writer.fileno()).st_mode))
+            real_copy(reader, writer, *args)
 
-        monkeypatch.setattr(shutil, "copyfile", watch)
+        monkeypatch.setattr(shutil, "copyfileobj", watch)
         kept = backup_before_save(target, tmp_path / "state", source=scratch, copied=copied)
         assert kept is not None
         assert seen == [0o600]
         assert stat.S_IMODE(kept.stat().st_mode) == 0o440
         assert kept.stat().st_mtime_ns == target.stat().st_mtime_ns
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX の umask の話")
+    def test_a_copy_is_made_where_the_umask_drops_the_owner_write(self, tmp_path: Path) -> None:
+        # 壊れると、控えを作ってから閉じて開き直すので、umask が持ち主の書き込みを落とす環境
+        # （0222）で開き直せず、世代の控えが取れない（PR #640 の CodeRabbit の指摘）
+        target = tmp_path / "本編.sme"
+        target.write_text("前の中身", "utf-8")
+        previous = os.umask(0o222)
+        try:
+            kept = backup_before_save(target, tmp_path / "state")
+        finally:
+            os.umask(previous)
+        assert kept is not None
+        kept.chmod(0o600)
+        assert kept.read_text("utf-8") == "前の中身"
 
     def test_same_name_in_another_folder_is_kept_apart(self, tmp_path: Path) -> None:
         # 「本編.sme」はどこにでもある 名前だけで分けると別の作品の控えが混ざる
@@ -842,11 +857,11 @@ class TestAFailureMidwayDoesNotHideWhatWent:
 def _break_copy(monkeypatch: pytest.MonkeyPatch) -> None:
     """控えを写す途中で書けなくなったことにする 途中まで書いてから上げる"""
 
-    def partial(source: Path, destination: Path, **_kwargs: object) -> Path:
+    def partial(source: Path, destination: Path) -> None:
         Path(destination).write_bytes(b"half")
         raise OSError("書いている途中でドライブを抜いた")
 
-    monkeypatch.setattr(shutil, "copyfile", partial)
+    monkeypatch.setattr(recovery, "_copy_into", partial)
 
 
 class TestABrokenCopyLeavesNothingHalfWritten:
@@ -989,11 +1004,10 @@ class TestCopiesAreWrittenAside:
         target = tmp_path / "本編.sme"
         target.write_bytes(b"x" * 1000)
 
-        def short(source: Path, destination: Path, **_kwargs: object) -> Path:
+        def short(source: Path, destination: Path) -> None:
             Path(destination).write_bytes(b"x" * 10)
-            return Path(destination)
 
-        monkeypatch.setattr(shutil, "copyfile", short)
+        monkeypatch.setattr(recovery, "_copy_into", short)
         state = tmp_path / "state"
         with pytest.raises(OSError):
             backup_before_save(target, state)

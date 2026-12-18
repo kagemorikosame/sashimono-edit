@@ -595,10 +595,13 @@ def _read_kept_record(record: Path) -> list[dict[str, object]] | None:
     無いのと読めないのを分ける 読めないのを空と読むと、覚えを足す所が、前の覚えを今回の
     1 件だけで上書きし、読めるようになっても前の覚えは戻らない（PR #640 の CodeRabbit の
     指摘） 片付けの側はどちらでも消さない側に倒れる
+    UTF-8 として読めない物（UnicodeDecodeError は ValueError）も読めない側にする 覚えは任意の
+    物で、漏らすと本体を置いた後の保存済みの印や書き出しの終わりの知らせまで止める（PR #640 の
+    CodeRabbit の指摘）
     """
     try:
         text = _load_kept_text(record)
-    except OSError:
+    except (OSError, ValueError):
         return None
     if text is None:
         return []
@@ -613,10 +616,11 @@ def _read_kept_record(record: Path) -> list[dict[str, object]] | None:
         entry
         for entry in files
         if isinstance(entry, dict)
-        and isinstance(entry.get("folder"), str)
         and isinstance(entry.get("name"), str)
-        and type(entry.get("device")) is int
-        and type(entry.get("inode")) is int
+        and all(
+            type(entry.get(key)) is int
+            for key in ("folder_device", "folder_inode", "device", "inode")
+        )
     ]
 
 
@@ -637,19 +641,36 @@ def _update_kept_record(change: Callable[[list[dict[str, object]]], bool]) -> bo
             if change(files):
                 text = json.dumps({"version": 1, "files": files[-_KEPT_RECORD_LIMIT:]})
                 write_atomic(record, text)
-    except OSError:
+    except (OSError, ValueError):
         return False
     return True
+
+
+def _folder_identity(path: Path) -> tuple[int, int] | None:
+    """``path`` のフォルダの身元（装置・番号） 分からなければ ``None``"""
+    try:
+        with folder_of(path.parent) as folder:
+            return folder.identity()
+    except OSError:
+        return None
 
 
 def _remember_kept(path: Path, name: str, device: int, inode: int) -> bool:
     """``path`` の残した前のファイル ``name`` を、アプリが作った物として覚える 覚えられたら真
 
-    名前とフォルダに加えて身元（装置と番号）も覚える 片付けの後に利用者が同じ名前で置いた別の
-    物を、名前だけで覚えのある物と取り違えないため
+    フォルダの身元と名前に加えて、ファイルの身元（装置と番号）も覚える 片付けの後に利用者が同じ
+    名前で置いた別の物を、名前だけで覚えのある物と取り違えないため フォルダは場所の文字では
+    なく身元で覚える 保存の間にフォルダを移し、同じ場所を別のフォルダが引き継いだとき、前の覚えを
+    根拠にそのフォルダの利用者のファイルを消さないため（PR #640 の CodeRabbit の指摘） 場所の
+    文字（``place``）は人が覚えを読むときのためだけに残す
     """
+    place = _folder_identity(path)
+    if place is None:
+        return False
     entry: dict[str, object] = {
-        "folder": str(path.parent),
+        "place": str(path.parent),
+        "folder_device": place[0],
+        "folder_inode": place[1],
         "name": name,
         "device": device,
         "inode": inode,
@@ -662,38 +683,64 @@ def _remember_kept(path: Path, name: str, device: int, inode: int) -> bool:
     return _update_kept_record(add)
 
 
-def _recorded_kept() -> set[tuple[str, str, object, object]]:
-    """覚えている残した前のファイル（フォルダ・名前・装置・番号） 読めなければ空（消さない）
+def _recorded_kept() -> set[tuple[object, object, str, object, object]]:
+    """覚えている残した前のファイル（フォルダの装置・番号・名前・装置・番号） 読めなければ空
 
     フォルダも照らす 別のフォルダに同じ名前で同じ実体を指すハードリンクがあると、名前と身元
     だけでは、そちらの覚えを根拠に利用者のリンクを消す（PR #640 の CodeRabbit の指摘）
     """
     return {
-        (str(entry["folder"]), str(entry["name"]), entry["device"], entry["inode"])
+        (
+            entry["folder_device"],
+            entry["folder_inode"],
+            str(entry["name"]),
+            entry["device"],
+            entry["inode"],
+        )
         for entry in _read_kept_record(_kept_record()) or []
     }
 
 
-def _forget_kept(path: Path, listed: set[str]) -> None:
-    """``path`` のフォルダの覚えのうち、もう無い名前（消した物・利用者が消した物）を忘れる
+def _present_names(names: Iterable[str]) -> set[str]:
+    """フォルダにある名前に、消す途中の隠れた名前の元の名前も足す
+
+    別の窓が消している最中の物は、元の名前が一時的に無い その間に同じフォルダを片付けると、
+    覚えを落としてしまい、消すのが止まって元の名前へ戻っても、二度と片付けられない（PR #640 の
+    CodeRabbit の指摘）
+    """
+    present = set(names)
+    for name in list(present):
+        found = _STRANDED.fullmatch(name)
+        if found is not None:
+            present.add(found["original"])
+    return present
+
+
+def _forget_kept(path: Path, place: tuple[int, int], listed: set[str]) -> None:
+    """``path`` のフォルダ（身元 ``place``）の覚えのうち、もう無い名前を忘れる
 
     ``listed`` は錠の前に並べた名前 落とすかは錠を取った後に並べ直して決める 錠の前の一覧で
     落とすと、並べた後に別の窓が残して覚えた新しい世代の覚えまで落とす（PR #640 の CodeRabbit
-    の指摘） 錠の前の一覧は、錠を取るまでもないかを見るのにだけ使う
+    の指摘） 錠の前の一覧は、錠を取るまでもないかを見るのにだけ使う 並べ直したフォルダが
+    ``place`` でなければ（移された）落とさない
     """
-    folder = str(path.parent)
 
     def gone(entry: dict[str, object], present: set[str]) -> bool:
-        return entry["folder"] == folder and entry["name"] not in present
+        return (entry["folder_device"], entry["folder_inode"]) == place and entry[
+            "name"
+        ] not in present
 
     # 落とす物が無ければ錠も取らない 保存のたびに錠を待たせない
-    if not any(gone(entry, listed) for entry in _read_kept_record(_kept_record()) or []):
+    before = _present_names(listed)
+    if not any(gone(entry, before) for entry in _read_kept_record(_kept_record()) or []):
         return
 
     def drop(files: list[dict[str, object]]) -> bool:
         try:
             with folder_of(path.parent) as opened:
-                present = set(opened.names())
+                if opened.identity() != place:
+                    return False
+                present = _present_names(opened.names())
         except OSError:
             return False
         left = [entry for entry in files if not gone(entry, present)]
@@ -834,16 +881,18 @@ def _tidy_kept(path: Path, keep: int) -> list[Path] | None:
     守る範囲 並べた物と開いた物の身元を照らすまで 前の版で開ける写しを片付けたときに残る物の
     限りは docs/development.md の「守る範囲」
     """
-    stranded_shape = re.compile(
-        r"\.(?P<original>.+)\.[0-9a-f]+" + re.escape(_DELETING_SUFFIX), re.DOTALL
-    )
     left: list[str] = []
     restored: set[str] = set()
     try:
         with folder_of(path.parent) as folder:
             names = folder.names()
+            # 覚えはフォルダの身元で照らす（:func:`_remember_kept`） 分からなければ何も消さない
+            try:
+                place: tuple[int, int] | None = folder.identity()
+            except OSError:
+                place = None
             for name in sorted(names):
-                found = stranded_shape.fullmatch(name)
+                found = _STRANDED.fullmatch(name)
                 if (
                     found is None
                     or _kept_stamp(path, found["original"]) is None
@@ -867,8 +916,7 @@ def _tidy_kept(path: Path, keep: int) -> list[Path] | None:
     kept = _by_stamp(path, seen)
     over = kept[: max(0, len(kept) - keep)]
     present = {*names, *restored}
-    recorded = _recorded_kept()
-    folder_key = str(path.parent)
+    recorded = _recorded_kept() if place is not None else set()
     # 戻したばかりの物はこの回では消さない 消すかは次の片付けで改めて決める
     # 覚えの無い物も消さない（上の docstring）
     candidate = next(
@@ -876,7 +924,7 @@ def _tidy_kept(path: Path, keep: int) -> list[Path] | None:
             name
             for name in over
             if name not in restored
-            and (folder_key, name, seen[name].device, seen[name].inode) in recorded
+            and (*(place or (-1, -1)), name, seen[name].device, seen[name].inode) in recorded
         ),
         None,
     )
@@ -888,7 +936,8 @@ def _tidy_kept(path: Path, keep: int) -> list[Path] | None:
     # 持つ別の物（番号が使い回された物）を、アプリの物と取り違えうる 同じフォルダのほかの作品の
     # 覚えは落とさないよう、フォルダに今ある名前すべてと比べる
     # （並べ直すのは錠の後 :func:`_forget_kept`）
-    _forget_kept(path, present)
+    if place is not None:
+        _forget_kept(path, place, present)
     return [path.parent / name for name in (*left, *over)]
 
 
@@ -925,6 +974,9 @@ def describe_waiting(expect: Expected) -> str:
 
 #: Linux で消す途中の隠れた名前の後ろ（``native/src/safe_io.rs`` の ``remove_under_lease``）
 _DELETING_SUFFIX = ".deleting"
+
+#: 消す途中で残った隠れた名前の形（``.<残した名前>.<印>.deleting``）
+_STRANDED = re.compile(r"\.(?P<original>.+)\.[0-9a-f]+" + re.escape(_DELETING_SUFFIX), re.DOTALL)
 
 
 def _expect_in(path: Path) -> Expected:

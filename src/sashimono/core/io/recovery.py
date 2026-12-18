@@ -622,6 +622,21 @@ def backup_folder(target: Path, root: Path | None = None) -> Path:
     return base / f"{stem}-{digest}"
 
 
+def _copy_into(origin: Path, temporary: Path) -> None:
+    """``origin`` を、新しく作る ``temporary`` へ写す 持ち主だけが読み書きできる権限で作る
+
+    書き終えてから呼ぶ側が権限を付ける 写す所（copyfile）に作らせると、置き場のグループや
+    umask しだいの権限で作られ、書いている間に開いた人が前の中身を読める 作った記述子のまま
+    書き切る 閉じて開き直すと、umask が持ち主の書き込みを落とす環境（0222 など）で開き直せず、
+    控えが取れない（どちらも PR #640 の CodeRabbit の指摘）
+    """
+    number = os.open(
+        temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600
+    )
+    with os.fdopen(number, "wb") as writer, origin.open("rb") as reader:
+        shutil.copyfileobj(reader, writer)
+
+
 def backup_before_save(
     target: Path,
     root: Path | None = None,
@@ -670,12 +685,7 @@ def backup_before_save(
     try:
         found = origin.stat()
         expected = found.st_size
-        # 持ち主だけが読み書きできる権限で空の物を作ってから写し、書き終えてから権限を付ける
-        # 写す所（copyfile）に作らせると、置き場のグループや umask しだいの権限で作られ、書いて
-        # いる間に開いた人が前の中身を読める（PR #640 の CodeRabbit の指摘） 写す所は既にある
-        # 物を開き直して書くので、権限は作ったときのまま
-        os.close(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
-        shutil.copyfile(origin, temporary)
+        _copy_into(origin, temporary)
         if copied is None:
             shutil.copystat(origin, temporary)
         else:

@@ -12,7 +12,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 from collections.abc import Iterator
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -31,6 +30,7 @@ from sashimono.core.io import (
     default_state_root,
     find_orphans,
 )
+from sashimono.core.io import recovery as recovery_module
 from sashimono.core.io.recovery import TrimItem
 from sashimono.core.model import Project
 from sashimono.ui import backup_settings, main_window
@@ -474,15 +474,15 @@ class TestABrokenCopyInTheChosenFolder:
         # 選んだ置き場に残ると、そちらを開いて正しい控えへたどり着けない
         del qt_application
         chosen = tmp_path / "選んだ置き場"
-        plain_copy = shutil.copyfile
+        plain_copy = recovery_module._copy_into
 
-        def copy(source: Path, destination: Path, **kwargs: bool) -> Path:
+        def copy(source: Path, destination: Path) -> None:
             if Path(destination).is_relative_to(chosen):
                 Path(destination).write_bytes(b"half")
                 raise OSError("書いている途中でドライブを抜いた")
-            return Path(plain_copy(source, destination, **kwargs))
+            plain_copy(source, destination)
 
-        monkeypatch.setattr(shutil, "copyfile", copy)
+        monkeypatch.setattr(recovery_module, "_copy_into", copy)
         opened: list[QUrl] = []
 
         def fake_open(url: QUrl) -> bool:

@@ -36,6 +36,7 @@ from sashimono.ai.host import EXPORT_RUNNING, ToolError
 from sashimono.ai.operations import Operation, find_operation
 from sashimono.ai.safety import pin_holds_the_folder
 from sashimono.core.commands import AddClip, AddTrack, SetTrackState
+from sashimono.core.io import atomic as atomic_module
 from sashimono.core.io import pre_upgrade as pre_upgrade_module
 from sashimono.core.io import subtitles as subtitles_module
 from sashimono.core.io.atomic import CopiedOut, copy_atomic
@@ -716,6 +717,19 @@ class TestTheTargetChangingAfterApproval:
         made = [path for path in backups.rglob("*") if path.is_file()]
         assert made
         assert all(stat.S_IMODE(path.stat().st_mode) == 0o440 for path in made)
+
+    @HELD_WRITES
+    def test_a_kept_project_that_cannot_be_recorded_is_told(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、残した前の作品をアプリの物として覚えられず、片付けで消さないまま溜まるのに
+        # 保存の知らせで黙る 保存は済んでいるので止めない（PR #640 の CodeRabbit の指摘）
+        project_file = folder / "作品.sme"
+        save_project(window._document.project, project_file)
+        monkeypatch.setattr(atomic_module, "_remember_kept", lambda *_args: False)
+        _asked, box = _drive(window, _operation("save_project"), {})
+        assert box.get("error") is None
+        assert "覚えられなかった" in window.statusBar().currentMessage()
 
     @HELD_WRITES
     def test_a_save_that_cannot_keep_the_copy_for_older_versions_is_refused(

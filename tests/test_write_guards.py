@@ -580,11 +580,11 @@ class TestTidyingKeepsWhatOthersHold:
         write_atomic(other, "1", expect=replace(expect_now(other), keep=5))
         write_atomic(target, "1", expect=replace(expect_now(target), keep=5))
         kept = next(path for path in tmp_path.iterdir() if path.name.startswith("完成.before-"))
-        names = {name for _folder, name, _device, _inode in atomic._recorded_kept()}
+        names = {entry[2] for entry in atomic._recorded_kept()}
         assert kept.name in names and len(names) == 2
         kept.unlink()
         write_atomic(target, "2", expect=replace(expect_now(target), keep=5))
-        names = {name for _folder, name, _device, _inode in atomic._recorded_kept()}
+        names = {entry[2] for entry in atomic._recorded_kept()}
         assert kept.name not in names
         assert any(name.startswith("別.before-") for name in names)
 
@@ -620,13 +620,73 @@ class TestTidyingKeepsWhatOthersHold:
         kept.write_bytes(b"before")
         found = _seen(kept)
         assert atomic._remember_kept(path, kept.name, found.device, found.inode)
+        place = atomic._folder_identity(path)
+        assert place is not None
         # 錠の前の一覧には無い（並べた後に別の窓が残した）
-        atomic._forget_kept(path, set())
-        assert (str(tmp_path), kept.name, found.device, found.inode) in atomic._recorded_kept()
+        atomic._forget_kept(path, place, set())
+        assert (*place, kept.name, found.device, found.inode) in atomic._recorded_kept()
         # 本当に無くなった物は落とす
         kept.unlink()
-        atomic._forget_kept(path, set())
+        atomic._forget_kept(path, place, set())
         assert atomic._recorded_kept() == set()
+
+    def test_a_record_being_deleted_by_another_window_is_not_forgotten(
+        self, tmp_path: Path
+    ) -> None:
+        # 壊れると、別の窓が消す途中で隠れた名前へ移している間に、同じフォルダの別の作品の
+        # 片付けが覚えを落とし、消すのが止まって元の名前へ戻った物を二度と片付けない
+        # （PR #640 の CodeRabbit の指摘）
+        path = tmp_path / "完成.mp4"
+        kept = tmp_path / "完成.before-20261015-101500-123456-000.mp4"
+        kept.write_bytes(b"before")
+        found = _seen(kept)
+        assert atomic._remember_kept(path, kept.name, found.device, found.inode)
+        hidden = tmp_path / f".{kept.name}.0a1b2c3d.deleting"
+        kept.rename(hidden)
+        place = atomic._folder_identity(path)
+        assert place is not None
+        atomic._forget_kept(path, place, {hidden.name})
+        assert (*place, kept.name, found.device, found.inode) in atomic._recorded_kept()
+
+    @_HOLDERS_UNSEEN
+    def test_a_record_of_a_moved_folder_does_not_reach_its_successor(self, tmp_path: Path) -> None:
+        # 壊れると、保存の間にフォルダを移し、同じ場所を別のフォルダが引き継いだとき、前の覚えを
+        # 根拠に、引き継いだフォルダにある同じ名前・同じ実体のリンクを消す 覚えはフォルダの
+        # 身元で照らす（PR #640 の CodeRabbit の指摘）
+        place = tmp_path / "作品"
+        place.mkdir()
+        name = "完成.before-20000101-000000-000000-000.mp4"
+        (place / name).write_bytes(b"mine")
+        found = _seen(place / name)
+        assert atomic._remember_kept(place / "完成.mp4", name, found.device, found.inode)
+        moved = tmp_path / "移した"
+        place.rename(moved)
+        place.mkdir()
+        mine = place / name
+        try:
+            os.link(moved / name, mine)
+        except OSError as exc:
+            pytest.skip(f"ハードリンクを作れない: {exc}")
+        target = place / "完成.mp4"
+        target.write_bytes(b"0")
+        for text in ("1", "2"):
+            write_atomic(target, text, expect=replace(expect_now(target), keep=1))
+        assert mine.read_bytes() == b"mine"
+
+    def test_a_record_that_is_not_utf8_does_not_stop_the_save(self, tmp_path: Path) -> None:
+        # 壊れると、覚えの置き場が UTF-8 として読めないとき、本体を置いた後に例外が漏れ、保存済み
+        # の印や書き出しの終わりの知らせまで止まる 覚えは上書きせずに知らせる（PR #640 の
+        # CodeRabbit の指摘）
+        record = atomic._kept_record()
+        record.parent.mkdir(parents=True, exist_ok=True)
+        record.write_bytes(b"\xff\xfe\x00broken")
+        target = tmp_path / "完成.mp4"
+        target.write_bytes(b"0")
+        expect = replace(expect_now(target), keep=5)
+        write_atomic(target, "1", expect=expect)
+        assert target.read_text(encoding="utf-8") == "1"
+        assert record.read_bytes() == b"\xff\xfe\x00broken"
+        assert expect.unremembered == expect.kept
 
     def test_an_unreadable_record_is_not_overwritten_and_is_told(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
