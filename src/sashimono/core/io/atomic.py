@@ -9,6 +9,7 @@ Qt を使わない コア層の保存（プロジェクト・プリセット・�
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import os
 import re
@@ -32,6 +33,7 @@ __all__ = [
     "Expected",
     "TargetChangedError",
     "copy_atomic",
+    "copy_beside",
     "copy_out_of_folder",
     "describe_waiting",
     "expect_now",
@@ -193,16 +195,15 @@ def copy_out_of_folder(
             # （PR #638 の CodeRabbit の指摘）
             if identity is not None:
                 after = os.fstat(reader.fileno())
+                if (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns) != identity:
+                    # 身元が違えば読み直すまでもない 読み直すと、伸ばされた物を全部読む
+                    raise TargetChangedError(
+                        f"写している間に中身が変わったので写しません: {source}"
+                    )
+                # 読み直すのは許した大きさと、伸びたかを見る 1 バイトまで
                 reader.seek(0)
-                again = hashlib.sha256()
-                while chunk := reader.read(_COPY_CHUNK):
-                    again.update(chunk)
-                if (
-                    after.st_dev,
-                    after.st_ino,
-                    after.st_size,
-                    after.st_mtime_ns,
-                ) != identity or again.digest() != copied.digest.digest():
+                again = hashlib.sha256(reader.read(identity[2] + 1)).digest()
+                if again != copied.digest.digest():
                     raise TargetChangedError(
                         f"写している間に中身が変わったので写しません: {source}"
                     )
@@ -480,6 +481,26 @@ def _keep_beside(aside: Path, path: Path) -> Path:
             return aside
         return path.with_name(name)
     return aside
+
+
+def copy_beside(source: Path, path: Path) -> Path:
+    """``source`` の写しを、``path`` の隣に残した前のファイルと同じ名前の形で新しく置く
+
+    名前は :func:`_keep_beside` と同じ（``<名前の頭>.before-<時刻>-<連番><元の後ろ>``）
+    置き換えない付け方で、空いている名前にだけ置く 世代の数への片付けと、片付けられない物の
+    知らせは、残した前のファイルと同じ仕組み（:func:`_tidy_kept`）に乗る 置いた場所を返す
+    時刻と権限は ``source`` に合わせる
+    """
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    for number in range(_next_number(path, stamp), 1000):
+        name = _BEFORE.format(stem=path.stem, stamp=f"{stamp}-{number:03d}", suffix=path.suffix)
+        target = path.with_name(name)
+        try:
+            copy_atomic(source, target, keep_stat=True, expect=Expected(None))
+        except TargetChangedError:
+            continue
+        return target
+    raise FileExistsError(errno.EEXIST, "写しを置く名前が空いていません", str(path))
 
 
 def _next_number(path: Path, stamp: str) -> int:

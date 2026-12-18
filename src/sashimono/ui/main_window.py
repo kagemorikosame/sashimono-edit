@@ -179,10 +179,10 @@ from sashimono.core.io.atomic import (
     expect_now,
     write_atomic_bytes,
 )
-from sashimono.core.io.folder_pin import FolderSwappedError, verify_pinned
+from sashimono.core.io.folder_pin import verify_pinned
 from sashimono.core.io.library import Library
 from sashimono.core.io.media_memory import MediaMemory, fingerprint, with_remembered
-from sashimono.core.io.pre_upgrade import PreUpgradeCopy
+from sashimono.core.io.pre_upgrade import keep_pre_upgrade_of_approved
 from sashimono.core.io.recovery import TrimItem, restore_unplaced
 from sashimono.core.io.serialize import keep_pre_upgrade_copy
 from sashimono.core.material_library import (
@@ -538,22 +538,6 @@ class _InputHold(QObject):
         ):
             self._hold()
         return False
-
-
-def _settle_after_refusal(kept_copy: PreUpgradeCopy, exc: BaseException) -> None:
-    """本体の保存が断られたときに、前の版で開ける写しを始末する
-
-    書いた後のフォルダの照らし（:class:`FolderSwappedError`）で断られたときは、本体はもう
-    移されたフォルダに置けている 前の写しを戻すと新しい形式の本体と古すぎる写しの組が残るので、
-    置けたときと同じく始末する（PR #638 の CodeRabbit の指摘） 戻せなければ、元の保存の誤りを
-    保ったまま、退けた名前と戻し方を文に足す
-    """
-    try:
-        kept_copy.settle(placed=isinstance(exc, FolderSwappedError))
-    except OSError as problem:
-        if isinstance(exc, OSError):
-            raise OSError(exc.errno, f"{exc} {problem}") from exc
-        exc.add_note(str(problem))
 
 
 class MainWindow(QMainWindow):
@@ -3681,27 +3665,19 @@ class MainWindow(QMainWindow):
         中身から取る 名前から取ると、照らす前に外のアプリが書き換えた中身で前の写し（.bak）と
         古い世代を潰し、保存が断られても控えだけ失う（#327） 前の版で開ける写し（.bak）は、
         新しい形式の本体を置く前に取る 置いてから取ると、その間に止まったとき、前の版へ戻しても
-        開ける物が残らない（PR #638 の CodeRabbit の指摘） 取れなければ保存しない 本体の保存を
-        断ったときは前の写しへ戻す 世代の控えは置き換えた後に、退けて残した前のファイルから取る
-        （置けなかった保存で古い世代を消さない） 決まりは :mod:`sashimono.core.io.pre_upgrade`
+        開ける物が残らない（PR #638 の CodeRabbit の指摘） 取れなければ保存しない 写しは置き換え
+        ずに新しい名前で置き、前の写しには触らない（:mod:`sashimono.core.io.pre_upgrade`）
+        世代の控えは置き換えた後に、退けて残した前のファイルから取る（置けなかった保存で古い
+        世代を消さない）
         """
         if expect is None:
             note = self._back_up_before(path, path)
             save_project(self._document.project, path)
         else:
             approved = replace(expect, keep=self._preferences.backup_generations)
-            kept_copy = PreUpgradeCopy.take(path, approved)
-            try:
-                # 親フォルダは作らない 確かめて押さえた既存のフォルダにだけ書く
-                save_project(self._document.project, path, expect=approved, make_parents=False)
-            except BaseException as exc:
-                if kept_copy is not None:
-                    _settle_after_refusal(kept_copy, exc)
-                raise
-            note = ""
-            if kept_copy is not None:
-                kept_copy.settle(placed=True)
-                note += kept_copy.note
+            note = keep_pre_upgrade_of_approved(path, approved)
+            # 親フォルダは作らない 確かめて押さえた既存のフォルダにだけ書く
+            save_project(self._document.project, path, expect=approved, make_parents=False)
             if approved.kept:
                 note += self._back_up_kept(path, approved.kept[-1])
                 note += tr(

@@ -21,9 +21,9 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
-from sashimono.core.io.atomic import Expected, TargetChangedError, copy_atomic, write_atomic
+from sashimono.core.io.atomic import Expected, copy_atomic, write_atomic
 from sashimono.core.io.bounded import read_bounded
-from sashimono.core.io.folder_pin import identity_of
+from sashimono.core.io.folder_pin import is_pinned
 from sashimono.core.model import (
     AnimatedValue,
     AudioStreamInfo,
@@ -70,6 +70,7 @@ __all__ = [
     "LEGACY_SUFFIXES",
     "PRE_UPGRADE_SUFFIX",
     "ProjectFileError",
+    "checked_older_format",
     "clip_from_json",
     "clip_to_json",
     "effect_from_json",
@@ -1218,22 +1219,16 @@ def save_project(
     path = Path(path)
     if make_parents:
         path.parent.mkdir(parents=True, exist_ok=True)
-    base = (relative_to or path.parent).resolve() if relative else None
-    approved_folder = None if expect is None else expect.folder
-    if base is not None and relative_to is None and approved_folder is not None:
-        # 素材の相対の場所は、解いた基準の場所の文字から数える（os.path.relpath） 書く先は
-        # 押さえたフォルダが決めるので、解く間だけ親の行き先を差し替えられると、正しいフォルダに
-        # 別の基準で数えた作品を置き、開き直したときに素材を見失うか別の物を拾う 解いた基準の
-        # 名前に今あるのが、許した（押さえた）フォルダかを照らし、違えば書かない
-        # （PR #638 の CodeRabbit の指摘）
-        try:
-            same = identity_of(base) == approved_folder
-        except OSError:
-            same = False
-        if not same:
-            raise TargetChangedError(
-                f"素材の場所を数える基準のフォルダが、許したフォルダと違うので保存しません: {base}"
-            )
+    base: Path | None = None
+    if relative:
+        if relative_to is None and is_pinned(path.parent):
+            # 押さえたフォルダへ書く（AI の保存） 素材の相対の場所は、押さえたときに確かめた
+            # 書く先の場所の文字から数える（os.path.relpath） ここで名前を解き直すと、解く間だけ
+            # 親の行き先を差し替えられたとき、正しいフォルダに別の基準で数えた作品を置き、開き
+            # 直したときに素材を見失うか別の物を拾う（PR #638 の CodeRabbit の指摘）
+            base = path.parent
+        else:
+            base = (relative_to or path.parent).resolve()
     text = json_text(project_to_dict(project, base=base))
     size = len(text.encode("utf-8", "surrogatepass"))
     if size > PROJECT_SIZE_LIMIT:
@@ -1254,10 +1249,33 @@ PRE_UPGRADE_SUFFIX = ".bak"
 
 
 def is_older_format(path: Path) -> bool:
-    """``path`` が今より古い形式の作品か 読めない・作品でない物は偽"""
+    """``path`` が今より古い形式の作品か 読めない・大きすぎる・作品でない物は偽"""
     try:
-        root = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError):
+        return checked_older_format(path)
+    except OSError:
+        return False
+
+
+def checked_older_format(path: Path) -> bool:
+    """``path`` が今より古い形式の作品か 作品でない物（JSON でない など）は偽
+
+    読めなければ ``OSError``、作品の上限（:data:`PROJECT_SIZE_LIMIT`）を超えていれば
+    ``OSError``（EFBIG） 読めないのを「古くない」と読むと、AI の保存が前の版で開ける写しを
+    取らずに古い形式の作品を上書きする 上限まで読んで止める 止めないと、作品と名乗る巨大な
+    ファイルの形式を確かめるだけでメモリを使い切る（PR #638 の CodeRabbit の指摘）
+    """
+    path = Path(path)
+    with path.open("rb") as reader:
+        raw = read_bounded(reader, PROJECT_SIZE_LIMIT)
+    if len(raw) > PROJECT_SIZE_LIMIT:
+        raise OSError(
+            errno.EFBIG,
+            f"作品が大きすぎるので形式を確かめません（{PROJECT_SIZE_LIMIT >> 20} MB まで）",
+            str(path),
+        )
+    try:
+        root = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError):
         return False
     version = root.get("version") if isinstance(root, dict) else None
     return isinstance(version, int) and not isinstance(version, bool) and version < FORMAT_VERSION

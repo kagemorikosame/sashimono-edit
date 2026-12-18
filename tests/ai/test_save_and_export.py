@@ -713,7 +713,7 @@ class TestWhatWasShownIsWhatIsWritten:
         real_pin = safety.pinned_place
 
         @contextlib.contextmanager
-        def change_then_pin(host: Any, raw: object) -> Iterator[Path]:
+        def change_then_pin(host: Any, raw: str) -> Iterator[Path]:
             # 照らし合わせが済み、書く処理へ入る所で、別のアプリが書く先を書き換えた
             target.write_bytes(b"BBBB")
             stamp = target.stat().st_mtime_ns + 1_000_000

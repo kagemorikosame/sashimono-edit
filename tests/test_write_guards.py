@@ -22,7 +22,7 @@ from typing import Any
 import pytest
 
 from sashimono import native
-from sashimono.core.io import atomic
+from sashimono.core.io import atomic, serialize
 from sashimono.core.io.atomic import (
     Expected,
     TargetChangedError,
@@ -777,14 +777,28 @@ class TestPinnedFolder:
         with pytest.raises(TargetChangedError, match="写している間"):
             atomic.copy_out_of_folder(source, tmp_path / "写し.sme", identity=identity)
 
-    def test_a_project_counted_from_another_folder_is_not_saved(self, tmp_path: Path) -> None:
-        # 壊れると、素材の相対の場所を数える基準を解き直す間だけ親の行き先を差し替えられたとき、
-        # 正しいフォルダに別の基準で数えた作品を置く（PR #638 の CodeRabbit の指摘）
-        target = tmp_path / "作品.sme"
-        expect = replace(expect_now(target), folder=(0, 0))
-        with pytest.raises(TargetChangedError, match="基準"):
-            save_project(Project.create(), target, expect=expect)
-        assert not target.exists()
+    def test_a_project_in_a_pinned_folder_is_counted_from_the_pinned_place(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、素材の相対の場所を数える基準を名前から解き直し、解く間だけ親の行き先を
+        # 差し替えられたとき、正しいフォルダに別の基準で数えた作品を置く
+        # （PR #638 の CodeRabbit の指摘）
+        place = tmp_path.resolve()
+        target = place / "作品.sme"
+        seen: list[Path | None] = []
+        real = serialize.project_to_dict
+
+        def watch(project: Project, *, base: Path | None = None) -> dict[str, Any]:
+            seen.append(base)
+            return real(project, base=base)
+
+        monkeypatch.setattr(serialize, "project_to_dict", watch)
+        elsewhere = tmp_path / "elsewhere"
+        with pin_folder(place):
+            monkeypatch.setattr(Path, "resolve", lambda self, strict=False: elsewhere)
+            save_project(Project.create(), target, make_parents=False)
+            monkeypatch.undo()
+        assert seen == [place]
 
     def test_a_folder_opened_without_holding_notices_a_replacement(self, tmp_path: Path) -> None:
         # 壊れると、Windows の押さえない手が何も持たず、書いている間にフォルダを移して同じ場所へ

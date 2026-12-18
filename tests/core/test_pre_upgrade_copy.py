@@ -9,16 +9,19 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from sashimono.core.io import pre_upgrade
+from sashimono.core.io import pre_upgrade, serialize
 from sashimono.core.io.atomic import expect_now
 from sashimono.core.io.folder_pin import pin_folder
-from sashimono.core.io.pre_upgrade import PreUpgradeCopy
+from sashimono.core.io.pre_upgrade import keep_pre_upgrade_of_approved
 from sashimono.core.io.serialize import (
     FORMAT_VERSION,
     PRE_UPGRADE_SUFFIX,
+    checked_older_format,
+    is_older_format,
     keep_pre_upgrade_copy,
     save_project,
 )
@@ -108,66 +111,77 @@ class TestTheCopyDoesNotWriteThroughLinks:
 
 
 class TestTheCopyTakenBeforeAnAiSave:
-    """AI の保存で、本体より先に取る写しと退けた前の写し（PR #638 の CodeRabbit の指摘）"""
+    """AI の保存で、本体より先に置く写し（PR #638 の CodeRabbit の指摘）"""
 
     def _old(self, tmp_path: Path) -> tuple[Path, Path, str]:
         path = tmp_path / "作品.sme"
         text = _written(path, FORMAT_VERSION - 1)
         return path, tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}", text
 
-    def test_a_copy_that_cannot_be_read_back_refuses_the_save(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        # 壊れると、写しを読み直せずに何も作らなかったのに本体の保存へ進み、退けた前の写しも消える
-        path, copy, _text = self._old(tmp_path)
-        copy.write_text("前の控え", encoding="utf-8")
-        monkeypatch.setattr(pre_upgrade, "keep_pre_upgrade_copy", lambda *_args: None)
-        with pin_folder(tmp_path.resolve()), pytest.raises(OSError, match="作れない"):
-            PreUpgradeCopy.take(path, expect_now(path))
-        assert copy.read_text(encoding="utf-8") == "前の控え"
-        assert not list(tmp_path.glob("*.previous"))
-
-    def test_a_copy_placed_again_by_someone_else_is_not_overwritten(self, tmp_path: Path) -> None:
-        # 壊れると、本体の保存が断られて前の写しを戻すとき、その間にほかの書き手が置き直した
-        # 新しい写しを潰す 戻せないときは、退けた名前と戻し方を知らせる
-        path, copy, _text = self._old(tmp_path)
-        copy.write_text("前の控え", encoding="utf-8")
+    def test_the_copy_goes_to_the_free_bak_name(self, tmp_path: Path) -> None:
+        # 壊れると、前の版で開ける写しが案内どおりの名前に無い
+        path, copy, text = self._old(tmp_path)
         with pin_folder(tmp_path.resolve()):
-            kept = PreUpgradeCopy.take(path, expect_now(path))
-            assert kept is not None
-            copy.unlink()
-            copy.write_text("ほかの書き手", encoding="utf-8")
-            with pytest.raises(OSError, match="previous") as caught:
-                kept.settle(placed=False)
-        assert copy.read_text(encoding="utf-8") == "ほかの書き手"
-        left = list(tmp_path.glob("*.previous"))
-        assert [item.read_text(encoding="utf-8") for item in left] == ["前の控え"]
-        assert "へ変えてください" in str(caught.value)
+            note = keep_pre_upgrade_of_approved(path, expect_now(path))
+        assert note == ""
+        assert copy.read_text(encoding="utf-8") == text
 
-    def test_a_copy_left_set_aside_by_a_stop_is_taken_over(self, tmp_path: Path) -> None:
-        # 壊れると、前の写しを退けた後、新しい写しを置く前に止まったとき、退けた写しが隠れた
-        # 名前のまま残り、次の保存でも戻らない
-        path, copy, _text = self._old(tmp_path)
-        left = tmp_path / f".作品.sme{PRE_UPGRADE_SUFFIX}.0123abcd.previous"
-        left.write_text("退けた控え", encoding="utf-8")
-        with pin_folder(tmp_path.resolve()):
-            kept = PreUpgradeCopy.take(path, expect_now(path))
-            assert kept is not None
-            kept.settle(placed=False)
-        assert copy.read_text(encoding="utf-8") == "退けた控え"
-        assert not left.exists()
-
-    def test_a_copy_left_set_aside_beside_a_copy_is_reported(self, tmp_path: Path) -> None:
-        # 壊れると、新しい写しを置いた後に止まって残った隠れた名前が、知らされないまま溜まる
+    def test_a_taken_bak_name_is_left_and_the_copy_goes_beside(self, tmp_path: Path) -> None:
+        # 壊れると、前の写しかほかの書き手が置いた写しを上書きする
         path, copy, text = self._old(tmp_path)
         copy.write_text("前の控え", encoding="utf-8")
-        left = tmp_path / f".作品.sme{PRE_UPGRADE_SUFFIX}.0123abcd.previous"
-        left.write_text("退けた控え", encoding="utf-8")
         with pin_folder(tmp_path.resolve()):
-            kept = PreUpgradeCopy.take(path, expect_now(path))
-            assert kept is not None
-            kept.settle(placed=True)
-        assert copy.read_text(encoding="utf-8") == text
-        assert left.exists()
-        assert left.name in kept.note
-        assert [item.name for item in tmp_path.glob("*.previous")] == [left.name]
+            note = keep_pre_upgrade_of_approved(path, expect_now(path))
+        assert copy.read_text(encoding="utf-8") == "前の控え"
+        beside = list(tmp_path.glob("作品.before-*.sme"))
+        assert [item.read_text(encoding="utf-8") for item in beside] == [text]
+        assert beside[0].name in note
+
+    def test_a_current_project_needs_no_copy(self, tmp_path: Path) -> None:
+        # 壊れると、今の形式の作品を保存するたびに要らない写しが増える
+        path = tmp_path / "作品.sme"
+        _written(path, FORMAT_VERSION)
+        with pin_folder(tmp_path.resolve()):
+            assert keep_pre_upgrade_of_approved(path, expect_now(path)) == ""
+        assert sorted(item.name for item in tmp_path.iterdir()) == ["作品.sme"]
+
+    def test_a_format_that_cannot_be_read_refuses_the_save(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、読めない作品を「古くない」と読み、写しを取らずに古い形式を上書きしうる
+        path, copy, _text = self._old(tmp_path)
+
+        def cannot_read(*_args: Any, **_options: Any) -> bool:
+            raise PermissionError(13, "読めない")
+
+        monkeypatch.setattr(pre_upgrade, "checked_older_format", cannot_read)
+        with pin_folder(tmp_path.resolve()), pytest.raises(OSError, match="形式"):
+            keep_pre_upgrade_of_approved(path, expect_now(path))
+        assert not copy.exists()
+
+
+class TestCheckingTheFormat:
+    """前の版で開ける写しが要るかを決める形式の確かめ（PR #638 の CodeRabbit の指摘）"""
+
+    def test_an_unreadable_file_is_an_error_not_a_current_project(self, tmp_path: Path) -> None:
+        # 壊れると、読めない作品を「古くない」と読み、AI の保存が写しを取らずに上書きする
+        with pytest.raises(OSError):
+            checked_older_format(tmp_path / "無い.sme")
+        assert is_older_format(tmp_path / "無い.sme") is False
+
+    def test_a_file_over_the_limit_is_not_read_whole(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、作品と名乗る巨大なファイルの形式を確かめるだけでメモリを使い切る
+        path = tmp_path / "作品.sme"
+        _written(path, FORMAT_VERSION - 1)
+        monkeypatch.setattr(serialize, "PROJECT_SIZE_LIMIT", 8)
+        with pytest.raises(OSError, match="大きすぎる"):
+            checked_older_format(path)
+        assert is_older_format(path) is False
+
+    def test_a_file_that_is_not_a_project_is_not_older(self, tmp_path: Path) -> None:
+        # 壊れると、作品でないファイル（壊れた JSON）で形式を確かめる所が落ち、保存できない
+        path = tmp_path / "作品.sme"
+        path.write_text("JSON ではない", encoding="utf-8")
+        assert checked_older_format(path) is False

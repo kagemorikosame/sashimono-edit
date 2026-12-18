@@ -10743,7 +10743,7 @@ def _consented(
 def _save_project(host: EditorHost, arguments: dict[str, Any], consent: Consent) -> object:
     del arguments
     try:
-        with pinned_place(host, str(_current_project_file(host))) as path:
+        with pinned_place(host, consent.target) as path:
             note = host.write_project(path, adopt=False, expect=_basis(consent))
     except OSError as exc:
         raise ToolError(fill_later("保存できませんでした: {exc}", exc=exc)) from exc
@@ -10772,7 +10772,7 @@ def _save_project_as(host: EditorHost, arguments: dict[str, Any], consent: Conse
     raw = arguments.get("path")
     _require_suffix(raw, (SUFFIX,), tr_later("作品"))
     try:
-        with pinned_place(host, raw) as path:
+        with pinned_place(host, consent.target) as path:
             note = host.write_project(path, adopt=True, expect=_basis(consent))
     except OSError as exc:
         raise ToolError(fill_later("保存できませんでした: {exc}", exc=exc)) from exc
@@ -11086,7 +11086,7 @@ def _subtitles_consent(host: EditorHost, arguments: dict[str, Any]) -> Consent:
 def _export_subtitles(host: EditorHost, arguments: dict[str, Any], consent: Consent) -> object:
     _path, frame_range, _detail = _subtitle_plan(host, arguments)
     try:
-        with pinned_place(host, arguments.get("path")) as path:
+        with pinned_place(host, consent.target) as path:
             written = host.write_subtitles(path, frame_range=frame_range, expect=_basis(consent))
     except OSError as exc:
         raise ToolError(fill_later("字幕を書き出せませんでした: {exc}", exc=exc)) from exc
@@ -11131,7 +11131,7 @@ def _snapshot_consent(host: EditorHost, arguments: dict[str, Any]) -> Consent:
 def _save_snapshot(host: EditorHost, arguments: dict[str, Any], consent: Consent) -> object:
     _path, frame, _detail = _snapshot_plan(host, arguments)
     try:
-        with pinned_place(host, arguments.get("path")) as path:
+        with pinned_place(host, consent.target) as path:
             drawn = host.write_snapshot(path, frame, expect=_basis(consent))
     except OSError as exc:
         raise ToolError(fill_later("静止画を保存できませんでした: {exc}", exc=exc)) from exc
@@ -11270,7 +11270,7 @@ def write_and_import_still(
             )
         )
     try:
-        with pinned_place(host, str(target)) as path:
+        with pinned_place(host, consent.target) as path:
             drawn = host.write_snapshot(path, plan.frame, expect=_basis(consent))
     except OSError as exc:
         raise ToolError(fill_later("静止画を書けませんでした: {exc}", exc=exc)) from exc
@@ -11877,7 +11877,7 @@ def write_and_place_narration(
             )
         )
     try:
-        with pinned_place(host, str(target)) as path:
+        with pinned_place(host, consent.target) as path:
             host.write_narration(path, spoken.wav, expect=_basis(consent))
     except OSError as exc:
         raise ToolError(

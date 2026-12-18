@@ -354,8 +354,14 @@ mod os {
         // 張るのは名前そのもの（リンクなら辿らない 印 0） 先があれば断るので置き換えない
         // SAFETY: どちらの名前も NUL で終わる
         check(unsafe { libc::linkat(from_folder, from.as_ptr(), to_folder, to.as_ptr(), 0) })?;
-        let placed = status_at(to_folder, to, libc::AT_SYMLINK_NOFOLLOW)?;
-        drop_old_name(from_folder, from, &placed)
+        // 張れた時点で新しい名前は置けている ここから先の後始末の失敗は置けた結果を覆さない
+        // 失敗と返すと、呼ぶ側は置けていない物として戻したり控え直したりし、置けた物と食い違う
+        // （PR #638 の CodeRabbit の指摘） 後始末に失敗しても、元の名前が同じ中身の余分な名前と
+        // して残るだけで、中身は失わない
+        if let Ok(placed) = status_at(to_folder, to, libc::AT_SYMLINK_NOFOLLOW) {
+            drop_old_name(from_folder, from, &placed);
+        }
+        Ok(())
     }
 
     /// 張った後に元の名前を外す 外すのは、張った物と同じ実体のときだけ
@@ -364,7 +370,7 @@ mod os {
     /// 消す（PR #638 の CodeRabbit の指摘） 元の名前を自分だけが知る名前へ 1 度に移し（移すのは
     /// 名前に今ある物そのもの）、移した物が張った物と同じときだけ消す 違えば元の名前へ戻す
     /// 戻せなければ消さずに残し、張った新しい名前は置けているので成功として返す
-    fn drop_old_name(folder: libc::c_int, from: &CString, placed: &libc::stat) -> io::Result<()> {
+    fn drop_old_name(folder: libc::c_int, from: &CString, placed: &libc::stat) {
         // 隠れた名前は元の名前と同じ親フォルダの中に、元の名前を含めずに短く作る 元の名前は錠の
         // ように区切りを含む道筋のこともあり、頭に「.」を足すと親の外（別のフォルダ）を指す
         // 元の名前を含めると、長い名前で名前の長さの上限を超える（PR #638 の CodeRabbit の指摘）
@@ -375,23 +381,18 @@ mod os {
             .map_or(&bytes[..0], |slash| &bytes[..=slash]);
         let mut hidden = parent.to_vec();
         hidden.extend_from_slice(format!(".sashimono-{}.linked", unique()).as_bytes());
-        let hidden = c_text(OsStr::from_bytes(&hidden))?;
+        let Ok(hidden) = c_text(OsStr::from_bytes(&hidden)) else {
+            return;
+        };
+        // 元の名前が無い（別の片付けが先に外した）か移せなければ、そのままにする
         // SAFETY: どちらの名前も NUL で終わる
-        if let Err(error) =
-            check(unsafe { libc::renameat(folder, from.as_ptr(), folder, hidden.as_ptr()) })
-        {
-            // 元の名前が無いのは、別の片付けが先に外したとき 新しい名前は置けているので成功と
-            // して返す 失敗と返すと、置けた控えを置けなかったと読んで控え直しに進む
-            return if error.raw_os_error() == Some(libc::ENOENT) {
-                Ok(())
-            } else {
-                Err(error)
-            };
+        if unsafe { libc::renameat(folder, from.as_ptr(), folder, hidden.as_ptr()) } != 0 {
+            return;
         }
         match status_at(folder, &hidden, libc::AT_SYMLINK_NOFOLLOW) {
             Ok(moved) if same(placed, &moved) => {
                 // SAFETY: hidden は NUL で終わる 自分だけが知る名前を外す
-                check(unsafe { libc::unlinkat(folder, hidden.as_ptr(), 0) })?;
+                unsafe { libc::unlinkat(folder, hidden.as_ptr(), 0) };
             }
             _ => {
                 // 別の物を移した 張って元の名前へ戻し（先があれば断る）、戻せたら隠れた名前を外す
@@ -404,7 +405,6 @@ mod os {
                 }
             }
         }
-        Ok(())
     }
 
     /// 開いたフォルダの中の名前を並べる 名前で並べると、差し替えた先の名前を拾う

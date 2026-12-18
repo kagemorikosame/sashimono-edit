@@ -136,15 +136,34 @@ def writable_path(host: EditorHost, raw: object) -> Path:
 
 
 @contextlib.contextmanager
-def pinned_place(host: EditorHost, raw: object) -> Iterator[Path]:
-    """書く直前に場所を確かめ、書き終えるまでそのフォルダを差し替えさせない
+def pinned_place(host: EditorHost, approved: str) -> Iterator[Path]:
+    """人が許した書く先（``approved`` :attr:`Consent.target`）を確かめ直し、書き終えるまで
+    そのフォルダを差し替えさせない
 
     中で書く 確かめ（:func:`writable_path`）だけでは、確かめてから書くまでの間にフォルダを
     リンクへ差し替えられる隙間が残る（#354 の報告） フォルダを開いたまま持ち
     （:func:`~sashimono.core.io.folder_pin.pin_folder`）、持った後にもう 1 度確かめ、
     書き終えたら差し替えられていないかを照らす
+
+    書く先は許した最終の名前をそのまま運ぶ AI が渡した元の入力から解き直すと、許した後に
+    途中のリンクの先を替えられたとき、同じ許したフォルダの中の別の名前（許していない名前）へ
+    書きうる（PR #638 の CodeRabbit の指摘） 許した名前を確かめ直して解いた先が、許した名前と
+    違えば断る
     """
-    with pinned(lambda: writable_path(host, raw)) as path:
+
+    def check() -> Path:
+        path = writable_path(host, approved)
+        if _key(path) != _key(Path(approved)):
+            raise ToolError(
+                fill_later(
+                    "書く場所が許した後に変わりました: {approved} → {path}",
+                    approved=approved,
+                    path=path,
+                )
+            )
+        return path
+
+    with pinned(check) as path:
         yield path
 
 

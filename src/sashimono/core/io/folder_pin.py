@@ -42,7 +42,7 @@ __all__ = [
     "NameStatus",
     "PinnedFolder",
     "folder_of",
-    "identity_of",
+    "is_pinned",
     "pin_folder",
     "verify_pinned",
 ]
@@ -228,17 +228,23 @@ def folder_of(path: Path) -> Iterator[Folder]:
         native.safe_io_close_folder(handle)
 
 
-def identity_of(path: Path) -> tuple[int, int]:
-    """``path`` の名前に今あるフォルダの身元（装置・番号） 押さえた手は使わずに名前で開き直す
+def is_pinned(path: Path) -> bool:
+    """今のスレッドで ``path`` のフォルダを押さえているか（:func:`pin_folder` の中か）"""
+    return _pinned_here(path) is not None
 
-    押さえた手を渡すと、名前の側が差し替えられていても押さえた物の身元を返し、比べる意味が無い
-    開けなければ ``OSError``
-    """
-    handle = native.safe_io_open_folder(str(path), False)
-    try:
-        return native.safe_io_folder_identity(handle)
-    finally:
-        native.safe_io_close_folder(handle)
+
+def _pinned_here(path: Path) -> PinnedFolder | None:
+    key = _key(Path(path))
+    thread = threading.get_ident()
+    for folder in reversed(_OPEN.get()):
+        if (
+            isinstance(folder, PinnedFolder)
+            and folder._open
+            and folder._thread == thread
+            and _key(folder.path) == key
+        ):
+            return folder
+    return None
 
 
 def verify_pinned(path: Path) -> None:
