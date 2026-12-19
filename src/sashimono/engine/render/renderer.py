@@ -1798,15 +1798,19 @@ class FrameRenderer:
             picture = replace(clip, effects=flat, blend_mode=BlendMode.NORMAL, clip_to_below=False)
             # 板の絵は画面の大きさの合成先に描く 画面より大きな物（奥へ置いて小さく撮る大きな
             # 板など）は端で切れるので、切れたら縮めて描き直し、置くときに同じだけ広げる
+            # 中身の範囲は 1 回だけ測り、板にする所へ渡す（測るたびに GPU を待つ）
             shrink = 1.0
             while True:
                 drawn = (
                     picture if shrink == 1.0 else replace(picture, effects=(*flat, _shrunk(shrink)))
                 )
                 self._draw_into(layer, target, drawn, frame, rate, depth)
-                if shrink <= _SMALLEST_PLANE or not _touches_edge(layer):
+                box = layer.content_box()
+                if box is None or shrink <= _SMALLEST_PLANE or not _touches_edge(layer, box):
                     break
                 shrink /= 2.0
+            if box is None:
+                continue
             own = frame - clip.timeline_start
             facing, cull = plane_option(clip.effects, own)
             stage.add(
@@ -1820,6 +1824,7 @@ class FrameRenderer:
                 facing=facing,
                 cull=cull,
                 gloss=gloss_of(clip.effects, own),
+                box=box,
             )
         nested = self._nested_layer(depth + 1)
         nested.begin((0.0, 0.0, 0.0, 0.0))
@@ -3240,10 +3245,7 @@ def _shrunk(scale: float) -> Effect:
     return Effect(kind="transform", params=params)
 
 
-def _touches_edge(layer: Compositor) -> bool:
-    """描いた絵が合成先の端に掛かったか（切れているかもしれない）"""
-    box = layer.content_box()
-    if box is None:
-        return False
+def _touches_edge(layer: Compositor, box: tuple[int, int, int, int]) -> bool:
+    """描いた絵（中身の範囲 ``box``）が合成先の端に掛かったか（切れているかもしれない）"""
     left, top, right, bottom = box
     return left <= 0 or top <= 0 or right >= layer.width or bottom >= layer.height

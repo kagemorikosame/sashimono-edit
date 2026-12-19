@@ -58,17 +58,20 @@ class CameraStage:
         facing: str = "standard",
         gloss: float = 70.0,
         cull: bool = False,
+        box: tuple[int, int, int, int] | None = None,
     ) -> None:
         """``layer`` に描いた 1 本の絵を板にする ``placing`` は固定の変形（近い物から）
 
         ``shrink`` は絵を縮めて描いた倍率（置くときに同じだけ広げる）
         ``facing`` はカメラの方を向くか（カメラ制御オプション 向かせるには ``view`` が要る）
         ``gloss`` は光沢度、``cull`` は裏から見える所を描かないか
+        ``box`` は呼ぶ側が測った中身の範囲 測り直すと GPU を待つ読み戻しが板ごとにもう 1 回入る
 
         ``layer`` は合成の画素（画質を落としたプレビューでは小さい） 板の大きさと位置は
         画面の画素で決める カメラの遠近は画面の画素で決まっている
         """
-        box = layer.content_box()
+        if box is None:
+            box = layer.content_box()
         if box is None:
             return
         left, top, right, bottom = box
