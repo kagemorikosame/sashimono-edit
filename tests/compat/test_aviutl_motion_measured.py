@@ -37,7 +37,7 @@ from sashimono.effects import registry
 from sashimono.effects.behavior import AVIUTL, AVIUTL_TREMBLE, BEHAVIOR, NATIVE
 from sashimono.effects.sources import SHAPE
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
-from sashimono.engine.render import FrameRenderer
+from sashimono.engine.render import FrameRenderer, RenderQuality
 
 WIDTH, HEIGHT = 400, 400
 #: 測った見本と同じ 60fps
@@ -380,3 +380,41 @@ class TestCrash:
         effect, _ = _mapped("砕け散る", **DEFAULTS["砕け散る"])
         first, second = draw(_square(200), (effect,), [20, 20], length=120)
         assert np.array_equal(first, second)
+
+
+class TestDissolveAtPreviewQuality:
+    """粒子化 を 1/2・1/4 画質で描いても、書き出しと同じ広がり方になる"""
+
+    @staticmethod
+    def _stats(gl: OffscreenGLContext, divisor: int) -> tuple[float, float]:
+        """明るさの合計と、明るい所の面積（どちらも等倍の画素に直す）"""
+        # ゆがみ と ゆらぎ を切り、粒の広がりの差だけが残るようにする
+        effect = registry.require("dissolve").create(
+            speed=100.0, grain=8.0, blur=10.0, distortion=0.0, wobble=0.0
+        )
+        project = Project.create(
+            ProjectSettings(width=WIDTH, height=HEIGHT, frame_rate=FrameRate(RATE))
+        )
+        clip = Clip(timeline_start=0, duration=60, source=_square(), effects=(effect,))
+        track = Track(kind=TrackKind.VIDEO, clips=(clip,))
+        project = project.with_timeline(
+            project.timeline.__class__(rate=project.rate, tracks=(track,))
+        )
+        renderer = FrameRenderer(project, context=gl, quality=RenderQuality(divisor))
+        try:
+            image = np.asarray(renderer.render(10))[..., 0].astype(float)
+        finally:
+            renderer.close()
+        area = divisor * divisor
+        return float(image.sum()) * area, float((image > 0).sum()) * area
+
+    @pytest.mark.parametrize("divisor", [2, 4])
+    def test_spread_and_brightness_match_the_export(
+        self, gl: OffscreenGLContext, divisor: int
+    ) -> None:
+        # ぼかし に画質の倍率を 2 回掛けると、縮めた画質で粒が狭く広がり、明るい所の面積が
+        # 書き出しより 4 分の 1 ほど減った（#645 のレビュー） 直した後は 1/4 画質の丸めで 1.6 割ほど
+        full_sum, full_area = self._stats(gl, 1)
+        light_sum, light_area = self._stats(gl, divisor)
+        assert light_sum == pytest.approx(full_sum, rel=0.1)
+        assert light_area == pytest.approx(full_area, rel=0.2)

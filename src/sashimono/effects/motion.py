@@ -1022,7 +1022,9 @@ void main() {
                * min(age * 10.0, 1.0);
     // ぼかし は粒を広げて薄める 広げた面積の分だけ濃さを割り、明るさの合計を変えない
     // （AviUtl2 も粒が散る間の明るさの合計は崩れる前と同じだった）
-    float spread_ = 1.0 + max(blur, 0.0) * scale / max(u_cell, 1.0) * min(age * 10.0, 1.0);
+    // ぼかし と u_cell はどちらも画質で縮めた合成の画素で来る（px の欄は縮めて渡される）
+    // ここで画質の倍率を掛け直すと、1/2・1/4 画質で粒の広がりと濃さが書き出しと変わる
+    float spread_ = 1.0 + max(blur, 0.0) / max(u_cell, 1e-3) * min(age * 10.0, 1.0);
     v_fade = 1.0 / (spread_ * spread_);
     vec2 pixel = home + ahead * reach + side * sway + corner * spread_;
     v_uv = pixel / u_size;
