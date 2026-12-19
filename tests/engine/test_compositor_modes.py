@@ -188,6 +188,13 @@ class TestProjection:
         _, _, z = rotate((1.0, 0.0, 0.0), 0, 90, 0)
         assert z == pytest.approx(1.0)
 
+    def test_rotation_order_is_z_then_y_then_x(self) -> None:
+        # AviUtl2 は Z → Y → X の順に回す（#593 で 3 軸を回した板を描かせて比べた）
+        # 順を違えると、2 軸以上を回す利用者の台本の板が別の向きになる
+        # 右の点を Z で 90 度回すと下へ来て、その後の Y の回転では動かない
+        x, y, z = rotate((1.0, 0.0, 0.0), 0, 90, 90)
+        assert (round(x, 6), round(y, 6), round(z, 6)) == (0.0, 1.0, 0.0)
+
     def test_points_behind_the_camera_are_not_projected(self) -> None:
         # カメラを越えた点を丸めて写すと、板が巨大な四角形になって画面を覆う
         assert project((10.0, 0.0, -CAMERA_DISTANCE * 2), 100, 100) is None

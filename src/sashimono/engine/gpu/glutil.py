@@ -125,6 +125,12 @@ class Program:
         GL.glDeleteShader(vertex)
         GL.glDeleteShader(fragment)
         self._locations: dict[str, int] = {}
+        #: 最後に入れた uniform の値 同じ値をもう 1 度入れる GL の呼び出しを省く（#593）
+        #: エフェクトの 1 パスは 30 を越える uniform を入れ直し、ほとんどは前のパスと同じ値
+        #: 本体の 図形で隠す(シーンチェンジ) は 1 コマに 200 パスを掛け、PyOpenGL が呼び出し
+        #: ごとに誤りを確かめる分（glCheckError）だけで 1 コマ 30ms を越えていた uniform の値は
+        #: プログラムごとに GL が持ち続けるので、このプログラムの値として覚えてよい
+        self._values: dict[str, tuple[object, ...]] = {}
 
         # uniform の初期値は 0 なので、行列は単位行列に入れ直しておく
         # 入れ忘れると、変換を使わない描画が全部潰れて何も出なくなる
@@ -142,23 +148,50 @@ class Program:
             self._locations[name] = cached
         return cached
 
+    def _changed(self, name: str, value: tuple[object, ...]) -> int:
+        """入れる必要があれば uniform の位置、無ければ -1
+
+        シェーダに無い名前（位置が -1）も入れない GL は黙って無視するが、PyOpenGL の
+        呼び出しと誤りの確かめの手間は掛かる
+        """
+        location = self.location(name)
+        if location < 0 or self._values.get(name) == value:
+            return -1
+        self._values[name] = value
+        return location
+
     def set_float(self, name: str, value: float) -> None:
-        GL.glUniform1f(self.location(name), float(value))
+        number = float(value)
+        location = self._changed(name, (number,))
+        if location >= 0:
+            GL.glUniform1f(location, number)
 
     def set_int(self, name: str, value: int) -> None:
-        GL.glUniform1i(self.location(name), int(value))
+        number = int(value)
+        location = self._changed(name, (number,))
+        if location >= 0:
+            GL.glUniform1i(location, number)
 
     def set_bool(self, name: str, value: bool) -> None:
-        GL.glUniform1i(self.location(name), 1 if value else 0)
+        self.set_int(name, 1 if value else 0)
 
     def set_vec2(self, name: str, values: Sequence[float]) -> None:
-        GL.glUniform2f(self.location(name), *(float(v) for v in values[:2]))
+        numbers = tuple(float(v) for v in values[:2])
+        location = self._changed(name, numbers)
+        if location >= 0:
+            GL.glUniform2f(location, *numbers)
 
     def set_ivec2(self, name: str, values: Sequence[int]) -> None:
-        GL.glUniform2i(self.location(name), *(int(v) for v in values[:2]))
+        numbers = tuple(int(v) for v in values[:2])
+        location = self._changed(name, numbers)
+        if location >= 0:
+            GL.glUniform2i(location, *numbers)
 
     def set_vec4(self, name: str, values: Sequence[float]) -> None:
-        GL.glUniform4f(self.location(name), *(float(v) for v in values[:4]))
+        numbers = tuple(float(v) for v in values[:4])
+        location = self._changed(name, numbers)
+        if location >= 0:
+            GL.glUniform4f(location, *numbers)
 
     def set_vec2_array(self, name: str, values: Sequence[tuple[float, float]]) -> None:
         """``vec2`` の配列を渡す ``name`` は配列の名前（``u_uv`` など）"""
@@ -198,6 +231,10 @@ class Program:
         location = self.location(name)
         if location < 0:
             return
+        numbers = tuple(float(v) for v in values)
+        if self._values.get(name) == numbers:
+            return
+        self._values[name] = numbers
         matrix = np.asarray(values, dtype=np.float32).reshape(3, 3)
         # GL は列優先で読むので転置して渡す
         GL.glUniformMatrix3fv(location, 1, GL.GL_TRUE, matrix)

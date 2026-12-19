@@ -576,6 +576,7 @@
     "繰り返し回数": "Repetitions",
     "角数": "Sides",
     "透明度": "Transparency",
-    "領域外を透過": "Transparent outside"
+    "領域外を透過": "Transparent outside",
+    "AviUtl2 と同じ明るさのそろえ方": "Match brightness the AviUtl2 way"
   }
 }

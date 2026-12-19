@@ -23,7 +23,7 @@ from sashimono.compat.aviutl.catalog import (
 )
 from sashimono.compat.aviutl.control import lua_value, parse_control
 from sashimono.compat.aviutl.hlsl import HlslError, shader_blocks, translate_pixel_shader
-from sashimono.compat.aviutl.mapping import _number_text, map_object
+from sashimono.compat.aviutl.mapping import _number_text, map_object, script_filter_effects
 from sashimono.compat.aviutl.objapi import FRAMEBUFFER, ObjApi, ObjectState
 from sashimono.compat.aviutl.report import CompatibilityReport
 from sashimono.compat.aviutl.runtime import LuaScriptRuntime, blank_image
@@ -166,6 +166,13 @@ class TestValues:
         assert isinstance(colour, ColorSpec)
         assert colour.is_unset(colour.default)
         assert lua_value(colour, colour.default) is None
+
+    def test_monochrome_keeps_luma_the_aviutl_way(self) -> None:
+        # 本体の 図形で隠す は色だけを渡す 輝度を保持する が既定で入り、明るさのそろえ方も
+        # AviUtl2 の物にする 切れていると原色に、そろえ方が違うと淡い色になる
+        (effect,) = script_filter_effects("単色化", {"color": 0xCE9500})
+        assert effect.params["keep_luma"] is True
+        assert effect.params["aviutl_luma"] is True
 
     def test_the_progress_reaches_one_on_the_last_frame(self) -> None:
         # ``コマ / 長さ`` では最後のコマでも 1 に届かず、半分で切り替える台本が 1 コマ遅れる

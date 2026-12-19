@@ -346,6 +346,31 @@ class TestGeometryEffects:
         assert masked[HEIGHT // 2, 20, 0] > 200
 
 
+class TestFillLikeAviUtl:
+    @pytest.mark.parametrize(
+        ("grey", "expected"),
+        [(1.0, [255, 179, 179]), (0.0, [179, 0, 0]), (128 / 255, [255, 52, 52])],
+    )
+    def test_keeping_luma_the_aviutl_way(
+        self, draw: Callable[..., np.ndarray], grey: float, expected: list[int]
+    ) -> None:
+        # AviUtl2 の 単色化（輝度を保持する）は sRGB の値で BT.601 の Y をそろえて 0〜1 で切る
+        # （#593 灰色の階調に赤を掛けさせて測った値） リニアの光でそろえると、本体の
+        # 図形で隠す の白い図形が淡い色になる
+        square = SHAPE.create(shape="rect", width=100, height=100, color=(grey, grey, grey, 1.0))
+        fill = registry.require("fill").create(
+            color=(1.0, 0.0, 0.0, 1.0), keep_luma=True, aviutl_luma=True
+        )
+        got = centre(draw(square, (fill,)))
+        assert all(abs(a - b) <= 1 for a, b in zip(got, expected, strict=True)), got
+
+    def test_the_old_look_stays_by_default(self, draw: Callable[..., np.ndarray]) -> None:
+        # 欄を足す前の作品は今までの見た目のまま（白に赤を塗ると Rec.709 で薄い赤）
+        fill = registry.require("fill").create(color=(1.0, 0.0, 0.0, 1.0), keep_luma=True)
+        got = centre(draw(white_square(), (fill,)))
+        assert got[0] == 255 and got[1] > 200, got
+
+
 class TestBlurEffects:
     def test_blur_softens_the_edge(self, draw: Callable[..., np.ndarray]) -> None:
         # 縁がにじまないと、ぼかしを掛けたクリップがくっきりしたまま書き出される

@@ -1199,17 +1199,40 @@ _FILL = _shader("""
 uniform vec4 color;
 uniform float amount;
 uniform bool keep_luma;
+uniform bool aviutl_luma;
+
+// AviUtl の 単色化 の明るさ（BT.601 の Y）
+const vec3 LUMA_601 = vec3(0.299, 0.587, 0.114);
+
+vec3 fill_srgb(vec3 c) {
+    c = clamp(c, 0.0, 1.0);
+    return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+}
+vec3 fill_linear(vec3 c) {
+    return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
+}
 
 void main() {
     // 形はそのままに、色だけを塗る 不透明度に触ると輪郭の外まで色が出る
     vec4 base = texture(u_texture, v_uv);
     vec3 paint = color.rgb;
+    float mixing = clamp(amount * 0.01, 0.0, 1.0) * color.a;
+    if (keep_luma && aviutl_luma) {
+        // AviUtl2 の 輝度を保持する は符号化した値（sRGB）で、塗る色の 3 つに同じ量を足して
+        // BT.601 の Y を元の絵の Y にそろえ、0〜1 で切る（#593 灰色の階調に 6 色を掛けさせて
+        // 測った 赤なら黒で (179,0,0)・白で (255,179,179)） リニアの光で Rec.709 の明るさを
+        // そろえると、本体の 図形で隠す の白い図形が白に近い淡い色になった
+        vec3 under = fill_srgb(base.rgb);
+        vec3 tint = fill_srgb(paint);
+        vec3 kept = clamp(tint + vec3(dot(under, LUMA_601) - dot(tint, LUMA_601)), 0.0, 1.0);
+        frag_color = vec4(fill_linear(mix(under, kept, mixing)), base.a);
+        return;
+    }
     if (keep_luma) {
         // 塗る色の明るさを元の絵の明るさへそろえる（AviUtl の 単色化 の 輝度を保持する）
         // そろえないと、下の絵を透かして色を付けるアクリル矩形が一色の板になる
         paint = max(paint + vec3(dot(base.rgb, LUMA) - dot(paint, LUMA)), 0.0);
     }
-    float mixing = clamp(amount * 0.01, 0.0, 1.0) * color.a;
     frag_color = vec4(mix(base.rgb, paint, mixing), base.a);
 }
 """)
@@ -1508,6 +1531,9 @@ def register_builtin_effects() -> None:
                 ColorSpec("color", tr_later("色"), (1.0, 1.0, 1.0, 1.0)),
                 TrackSpec("amount", tr_later("強さ"), 0, 100, 100, unit="%"),
                 CheckSpec("keep_luma", tr_later("明るさを保つ"), False),
+                # 既定の切は今までの見た目（リニアの光で Rec.709 の明るさをそろえる）のまま
+                # AviUtl の読み込みだけが入れる 古い作品は欄が無くても同じ見た目に開く
+                CheckSpec("aviutl_luma", tr_later("AviUtl2 と同じ明るさのそろえ方"), False),
             ),
             fragment_shader=_FILL,
         )

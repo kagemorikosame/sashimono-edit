@@ -2463,6 +2463,9 @@ def _filter(
     if entry.name == "扇クリッピング":
         # 形は扇で固定 中心を通る角度の範囲だけを残す
         params["shape"] = "fan"
+    if entry.name == "単色化":
+        # 輝度を保持する の明るさのそろえ方を AviUtl2 に合わせる（#593 で測った）
+        params["aviutl_luma"] = True
     if entry.name == "振り子":
         # 元の角度を挟んで振れる（片側だけに振れるのではない）
         params["centering"] = True

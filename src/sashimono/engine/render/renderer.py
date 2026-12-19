@@ -2140,11 +2140,11 @@ class FrameRenderer:
                 scale_x=call.sx,
                 scale_y=call.sy,
                 z=call.z,
-                # AviUtl は下が正の Y でこちらは上が正 Y を裏返すと X 軸の周りの回りも裏返る
-                # （Y 軸の周りは X と Z だけを動かすので変わらない） そのまま渡すと本体の
-                # 起き上がる(シーンチェンジ) が逆へ倒れた（AviUtl2 の書き出しとの差 7.6 → 1.4 #593）
+                # obj.rx と obj.ry は、こちらの板の回し方（:func:`rotate`）と向きが逆 AviUtl2 に
+                # 1 軸ずつ回した板を描かせて確かめた（#593 そのまま渡すと差 5.8 裏返すと 0.1
+                # 本体の 起き上がる(シーンチェンジ) も逆へ倒れていた） obj.rz は同じ向き
                 rotation_x=-call.rx,
-                rotation_y=call.ry,
+                rotation_y=-call.ry,
             )
             if not transform.is_flat:
                 corners = transform.corners(
