@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import itertools
 import logging
 import math
 from collections.abc import Collection
@@ -19,7 +20,18 @@ from OpenGL import GL
 from sashimono.core.model import Effect, ParamValue
 from sashimono.effects import EffectDefinition, registry
 from sashimono.effects.definition import object_pivot, turned_object
-from sashimono.effects.edges import EdgeStep, PictureEdges, placed_edges
+from sashimono.effects.edges import (
+    IDENTITY,
+    Affine,
+    EdgeStep,
+    PictureEdges,
+    inverse,
+    placed_edges,
+    then,
+    transform_affine,
+    transformed_edges,
+)
+from sashimono.effects.optics import MOTION_SAMPLES
 from sashimono.effects.sampling import AREA_SAMPLING
 from sashimono.effects.spec import (
     CheckSpec,
@@ -223,12 +235,21 @@ class EffectProcessor:
 
         #: 開いている部分フィルタ 後ろのエフェクトはこの範囲の中だけに効く
         scope: tuple[_Compiled, Effect] | None = None
+        #: 並びの最後に回すモーションブラーと、動きを求める変形（その時の支点の手掛かりごと）
+        blur: tuple[_Compiled, Effect] | None = None
+        moves: list[_Move] = []
         for index, effect in enumerate(effects):
             # 何もしない値の物はパスを通さない 通すと 1 回ごとに画素を読み直すだけ遅くなる
-            if not effect.enabled or _idle(effect):
-                continue
+            # ただし変形は止まっている時刻でも、ぶらす時刻に動いていれば動きに数える
             compiled = self._compile(effect)
-            if compiled is None:
+            if compiled is None or not effect.enabled:
+                continue
+            if compiled.definition.moves_edges is transformed_edges:
+                moves.append(_Move(compiled.definition, effect, self._object, self._origin))
+            if _idle(effect):
+                continue
+            if compiled.definition.blurs_motion:
+                blur = (compiled, effect)
                 continue
             if effect.fixed and scope is not None:
                 # クリップが最初から持つ欄（配置・反転）は範囲の外にある 閉じずに掛けると、
@@ -246,6 +267,8 @@ class EffectProcessor:
             self._apply_one(compiled, effect, frame=frame, fps=fps, later=effects[index + 1 :])
         if scope is not None:
             self._close_scope(*scope, frame=frame, fps=fps)
+        if blur is not None:
+            self._blur_motion(*blur, moves, frame=frame, fps=fps)
 
         return self._buffers[self._front]
 
@@ -326,7 +349,7 @@ class EffectProcessor:
         if not keep_source:
             self._copy(self._buffers[self._front], self._source)
 
-        for index in range(definition.passes):
+        for index in range(definition.pass_count(effect)):
             source_buffer = self._buffers[self._front]
             target = self._buffers[1 - self._front]
 
@@ -367,6 +390,108 @@ class EffectProcessor:
             # エフェクトにはバッファ全体を中身の範囲として渡す u_object で決めると、
             # 前の変形で広げた絵の粒や欠片が元の大きさで切れる（#199）
             self._content = (0.0, 0.0, float(self.width), float(self.height))
+
+    def _blur_motion(
+        self, compiled: _Compiled, effect: Effect, moves: list[_Move], *, frame: int, fps: float
+    ) -> None:
+        """並びの変形の動きに沿って、今の絵をぶらす（:attr:`EffectDefinition.blurs_motion`）
+
+        シャッターが開いていた ``frame - shutter`` から ``frame`` までを等しく分けた時刻ごとに、
+        変形を掛け合わせた動きを求め、今の位置からその時刻の位置への動きをシェーダへ渡す
+        どの時刻でも動かなければ掛けない（止まった絵を読み直すだけ遅くなる）
+        """
+        definition = compiled.definition
+        shutter = max(_number(definition, effect, "shutter", frame, 1.0), 0.0)
+        spec = definition.spec("samples")
+        raw = effect.params.get("samples")
+        count = (
+            spec.coerce(spec.default_value() if raw is None else raw)
+            if isinstance(spec, ValueSpec)
+            else 2
+        )
+        count = min(max(int(count), 2), MOTION_SAMPLES)
+        now = self._placement_at(moves, frame)
+        steps = self._motion_steps(moves, now, frame, shutter, count)
+        if not steps or all(_still(step) for step in steps):
+            return
+        # 重ねた絵の間が 2 画素より開くと、ぼけではなく何枚もの絵に見える 速い動きでは
+        # 決めた数より多く重ねる（上限まで） 遅い動きを数だけ重ねても読む量が増えるだけ
+        left, bottom, right, top = self._object
+        corners = [
+            _moved(now, point)
+            for point in ((left, bottom), (right, bottom), (left, top), (right, top))
+        ]
+        gap = max(
+            (_travel(first, second, corners) for first, second in itertools.pairwise(steps)),
+            default=0.0,
+        )
+        wanted = min(math.ceil(gap * (count - 1) / MOTION_GAP) + 1, MOTION_SAMPLES)
+        if wanted > count:
+            steps = self._motion_steps(moves, now, frame, shutter, wanted)
+        program = compiled.program
+        source_buffer = self._buffers[self._front]
+        target = self._buffers[1 - self._front]
+        target.bind(clear=(0.0, 0.0, 0.0, 0.0))
+        GL.glDisable(GL.GL_BLEND)
+        program.use()
+        program.set_vec4("u_rect", FULL_RECT)
+        program.set_bool("u_flip", False)
+        program.set_vec2("u_size", (float(target.width), float(target.height)))
+        program.set_float("u_pixel_scale", self.pixel_scale)
+        program.bind_texture("u_texture", source_buffer.color, unit=0)
+        program.set_int("u_motion_count", len(steps))
+        program.set_vec4_array("u_motion_linear", [step[:4] for step in steps])
+        program.set_vec2_array("u_motion_shift", [(step[4], step[5]) for step in steps])
+        self._quad.draw()
+        self._front = 1 - self._front
+        if self._edges is not None:
+            # ぶれた裾は縁ではない 後ろで縁を当てにして硬くしない
+            self._edges = replace(self._edges, known=False)
+        self._content = (0.0, 0.0, float(self.width), float(self.height))
+        del fps
+
+    def _motion_steps(
+        self, moves: list[_Move], now: Affine, frame: int, shutter: float, count: int
+    ) -> list[Affine]:
+        """シャッターが開いていた間を ``count`` 個に分けた時刻ごとの、今の位置からの動き"""
+        steps: list[Affine] = []
+        for index in range(count):
+            moment = frame - shutter * index / (count - 1)
+            back = inverse(self._placement_at(moves, moment))
+            if back is None:
+                # 潰れて戻せない時刻（拡大率 0）は何も写らない その時刻は数えずに飛ばす
+                continue
+            steps.append(then(back, now))
+        return steps
+
+    def _placement_at(self, moves: list[_Move], moment: float) -> Affine:
+        """並びの変形をすべて掛けた、``moment``（フレーム 端数も可）での動き"""
+        placed = IDENTITY
+        for move in moves:
+            placed = then(placed, transform_affine(self._move_step(move, moment)))
+        return placed
+
+    def _move_step(self, move: _Move, moment: float) -> EdgeStep:
+        """変形 1 つの ``moment`` での手掛かり 支点はその変形を掛けた時の範囲で決める"""
+        scale = self.pixel_scale
+
+        def number(name: str) -> float:
+            return _number(move.definition, move.effect, name, moment, scale)
+
+        def checked(name: str) -> bool:
+            return _checked(move.definition, move.effect, name)
+
+        def pivot() -> tuple[float, float]:
+            return object_pivot(
+                _choice(move.definition, move.effect, "pivot_h"),
+                _choice(move.definition, move.effect, "pivot_v"),
+                (number("anchor_x"), number("anchor_y")),
+                move.placed,
+                (float(self.width), float(self.height)),
+                move.origin,
+            )
+
+        return EdgeStep(number=number, checked=checked, pivot=pivot, placed=move.placed)
 
     def _draw_pieces(
         self,
@@ -642,8 +767,43 @@ def _idle(effect: Effect) -> bool:
     return definition is not None and definition.is_idle(effect)
 
 
+@dataclass(frozen=True, slots=True)
+class _Move:
+    """モーションブラーの動きに数える変形 1 つ 支点はその変形を掛けた時の範囲で決まる"""
+
+    definition: EffectDefinition
+    effect: Effect
+    placed: tuple[float, float, float, float]
+    origin: tuple[float, float]
+
+
+#: モーションブラーで重ねた絵の間をどこまで開けてよいか（合成の画素）
+MOTION_GAP = 2.0
+
+
+def _moved(move: Affine, point: tuple[float, float]) -> tuple[float, float]:
+    x, y = point
+    return (move[0] * x + move[1] * y + move[4], move[2] * x + move[3] * y + move[5])
+
+
+def _travel(first: Affine, second: Affine, corners: list[tuple[float, float]]) -> float:
+    """今の絵の四隅を 2 つの動きで運んだ先がどれだけ離れるか（一番離れる隅の長さ）"""
+    far = 0.0
+    for point in corners:
+        a, b = _moved(first, point), _moved(second, point)
+        far = max(far, math.hypot(a[0] - b[0], a[1] - b[1]))
+    return far
+
+
+def _still(move: Affine) -> bool:
+    """動かない（今の位置のまま）か 1/100 画素より小さい動きは見えない"""
+    return all(abs(a - b) < 1e-5 for a, b in zip(move[:4], IDENTITY[:4], strict=True)) and all(
+        abs(v) < 0.01 for v in move[4:]
+    )
+
+
 def _number(
-    definition: EffectDefinition, effect: Effect, name: str, frame: int, scale: float
+    definition: EffectDefinition, effect: Effect, name: str, frame: float, scale: float
 ) -> float:
     """エフェクトの数の項目を 1 つ、シェーダへ渡すのと同じ形で読む 読めなければ 0
 

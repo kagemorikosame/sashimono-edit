@@ -576,6 +576,20 @@
     "繰り返し回数": "Repetitions",
     "角数": "Sides",
     "透明度": "Transparency",
-    "領域外を透過": "Transparent outside"
+    "領域外を透過": "Transparent outside",
+    "ぼかし方": "Blur method",
+    "シャッターの長さ": "Shutter length",
+    "光の強さ": "Light strength",
+    "周の長さを円周に（AviUtl2 と同じ）": "Perimeter as circumference (same as AviUtl2)",
+    "明るい所を強める（AviUtl2 と同じ）": "Boost highlights (same as AviUtl2)",
+    "絞りの形": "Aperture shape",
+    "絵の高さ": "Picture height",
+    "輪の太さ": "Ring width",
+    "輪を強める": "Boost rings",
+    "色の差": "Color difference",
+    "色差範囲": "Chroma range",
+    "輝度と色差（AviUtl2 と同じ効き方）": "Luma and chroma (same as AviUtl2)",
+    "輝度範囲": "Luma range",
+    "近さの測り方": "Distance measure"
   }
 }

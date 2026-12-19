@@ -1,0 +1,361 @@
+"""AviUtl2 に描かせて測った カラーキー・極座標変換・レンズブラー・モーションブラー（#599 #601 #603）
+
+測った絵は ``tools/aviutl_filter_probes.py --key-polar-blur`` の見本を AviUtl2 v2.1.6a に
+書き出させた物 決まりの数をここへ定数で持ち、読み込みと描き方がその数を出すかを見る
+効き方が今の描き方と違う物は「AviUtl2 と同じ効き方」の選択肢を足し、読み込んだ物だけが使う
+既定は前からの描き方なので、前から作った作品（.sme）の見た目は変わらない
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from dataclasses import replace
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from sashimono.compat.aviutl.exo import ExoEntry
+from sashimono.compat.aviutl.mapping import _filter
+from sashimono.compat.aviutl.report import CompatibilityReport
+from sashimono.core.commands import AddMedia
+from sashimono.core.commands.fixed import with_fixed_items
+from sashimono.core.model import (
+    AnimatedValue,
+    Clip,
+    Effect,
+    GeneratedSource,
+    Keyframe,
+    MediaItem,
+    Project,
+    ProjectSettings,
+    Track,
+    TrackKind,
+)
+from sashimono.core.timebase import FrameRate
+from sashimono.effects import registry
+from sashimono.effects.sources import SHAPE
+from sashimono.engine.decode import probe_media
+from sashimono.engine.gpu import GLContextError, OffscreenGLContext
+from sashimono.engine.render import FrameRenderer
+
+WIDTH, HEIGHT = 600, 600
+
+#: カラーキーの見本の基準色（8 ビット）
+KEY = (140, 100, 120)
+
+
+def _entry(name: str, **params: str) -> ExoEntry:
+    return ExoEntry(name=name, params=params)
+
+
+def _mapped(name: str, **params: str) -> tuple[Effect, CompatibilityReport]:
+    report = CompatibilityReport()
+    effect = _filter(_entry(name, **params), (), report)
+    assert effect is not None
+    return effect, report
+
+
+def _value(value: object) -> float:
+    assert isinstance(value, AnimatedValue)
+    return value.at(0)
+
+
+# --- 読み込み ------------------------------------------------------------------------------
+
+
+class TestReading:
+    def test_the_colour_key_reads_both_ranges(self) -> None:
+        # 前は 色差範囲 400 を色の差の % へ入れて上限 100 に張り付き、絵が全部抜けた
+        effect, report = _mapped(
+            "カラーキー", 輝度範囲="400", 色差範囲="300", 境界補正="0", 基準色="8c6478"
+        )
+        assert effect.kind == "color_key"
+        assert effect.params["measure"] == "luma_chroma"
+        assert _value(effect.params["luma_range"]) == 400.0
+        assert _value(effect.params["chroma_range"]) == 300.0
+        assert effect.params["feather"] is False
+        assert effect.enabled
+        assert not report.lines()
+
+    def test_a_colour_key_without_a_colour_removes_nothing(self) -> None:
+        # 名前だけ書いたカラーキー（基準色が空）は AviUtl2 で 3 色の升が全部残った
+        effect, _ = _mapped("カラーキー", 輝度範囲="400", 色差範囲="400", 境界補正="1", 基準色="")
+        assert not effect.enabled
+
+    def test_the_polar_transform_reads_every_item(self) -> None:
+        # 拡大率・回転・渦巻を落とすと、AviUtl2 で大きく回した輪が元の大きさと向きで出る
+        effect, report = _mapped(
+            "極座標変換", 中心幅="10", 拡大率="200.00", 回転="90.00", 渦巻="1.000"
+        )
+        assert effect.params["fit"] == "perimeter"
+        assert _value(effect.params["zoom"]) == 200.0
+        assert _value(effect.params["rotation"]) == 90.0
+        # 渦巻 は外の端で何周ねじるか 1 で 1 周（前は 1 度として読んでいた）
+        assert _value(effect.params["twist"]) == 360.0
+        assert not report.lines()
+
+    def test_a_polar_zoom_below_a_hundred_is_a_hundred(self) -> None:
+        # 拡大率 50 の絵は 100 と 1 画素も違わなかった
+        effect, _ = _mapped("極座標変換", 拡大率="50.00")
+        assert _value(effect.params["zoom"]) == 100.0
+
+    def test_the_lens_blur_reads_the_light_and_the_shape(self) -> None:
+        # 光の強さを落とすと明るい点が 151 のところ 64 ほどに沈み、形は円のままになる
+        effect, report = _mapped("レンズブラー", 範囲="5", 光の強さ="32.0", 形状="六角形")
+        assert effect.params["method"] == "aviutl2"
+        assert _value(effect.params["light"]) == 32.0
+        assert effect.params["shape"] == "hexagon"
+        # 明るさの倍率は元のまま 光の強さを入れると暗い板になっていた（#170）
+        assert _value(effect.params["brightness"]) == 100.0
+        assert not report.lines()
+
+    def test_an_unknown_lens_shape_is_recorded(self) -> None:
+        # 八角形 は AviUtl2 でも円のまま描かれた（本体の知らない名前）
+        _, report = _mapped("レンズブラー", 範囲="5", 形状="八角形")
+        assert any("形状" in line for line in report.lines())
+
+    def test_the_motion_blur_becomes_a_shutter_blur(self) -> None:
+        # 前は残像へ写していて、動きに沿うぶれでなく前のフレームの写しが並んだ
+        effect, report = _mapped("モーションブラー", 間隔="1.00", 分解能="10", 残像="0")
+        assert effect.kind == "motion_blur"
+        assert _value(effect.params["shutter"]) == 1.0
+        assert effect.params["samples"] == 10
+        assert not report.lines()
+
+    @pytest.mark.parametrize(
+        ("kind", "name", "old"),
+        [
+            ("color_key", "measure", "distance"),
+            ("polar", "fit", "height"),
+            ("lens_blur", "method", "rings"),
+        ],
+    )
+    def test_an_old_project_keeps_the_old_look(self, kind: str, name: str, old: str) -> None:
+        # 足した欄の無い前の .sme は、前からの描き方で開く
+        assert registry.require(kind).normalize({})[name] == old
+
+
+# --- 描き方 --------------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def gl() -> Iterator[OffscreenGLContext]:
+    try:
+        context = OffscreenGLContext()
+    except GLContextError as exc:
+        pytest.skip(f"OpenGL コンテキストを作れない: {exc}")
+    yield context
+    context.release()
+
+
+def _render(gl: OffscreenGLContext, project: Project, frame: int = 0) -> np.ndarray:
+    renderer = FrameRenderer(project, context=gl)
+    try:
+        return np.asarray(renderer.render(frame))[..., :3]
+    finally:
+        renderer.close()
+
+
+def _one_clip(clip: Clip, base: Project | None = None) -> Project:
+    project = base or Project.create(
+        ProjectSettings(width=WIDTH, height=HEIGHT, frame_rate=FrameRate(60))
+    )
+    track = Track(kind=TrackKind.VIDEO, clips=(clip,))
+    return project.with_timeline(replace(project.timeline, tracks=(track,)))
+
+
+def _shape(source: GeneratedSource, *effects: Effect) -> Project:
+    return _one_clip(Clip(timeline_start=0, duration=60, source=source, effects=effects))
+
+
+def _square(colour: tuple[int, int, int], size: int = 100) -> GeneratedSource:
+    return SHAPE.create(
+        shape="rect", width=size, height=size, color=(*(c / 255.0 for c in colour), 1.0)
+    )
+
+
+def _write_png(path: Path, rgb: np.ndarray) -> Path:
+    from PySide6.QtGui import QImage
+
+    height, width = rgb.shape[:2]
+    rgba = np.dstack([rgb, np.full((height, width), 255, np.uint8)]).copy()
+    image = QImage(rgba.data, width, height, width * 4, QImage.Format.Format_RGBA8888)
+    assert image.save(str(path))
+    return path
+
+
+def _picture(path: Path, *effects: Effect) -> Project:
+    """画像を等倍で画面の真ん中に置く"""
+    media: MediaItem = probe_media(path)
+    base = AddMedia(media).apply(
+        Project.create(ProjectSettings(width=WIDTH, height=HEIGHT, frame_rate=FrameRate(60)))
+    )
+    placed = with_fixed_items(
+        Clip(timeline_start=0, duration=60, media_id=media.id, native_size=True), picture=True
+    )
+    return _one_clip(replace(placed, effects=(*effects, *placed.effects)), base)
+
+
+class TestColourKey:
+    """輝度と Cb Cr を 5 段ずつずらした升で測った（BT.601 0〜4096 の段 未満で抜ける）"""
+
+    @pytest.mark.parametrize(
+        ("offset", "removed"),
+        [
+            # 輝度だけ 3 色へ同じ量 400 は 8 ビットで 25 段に当たり、20 は抜けて 25 は残った
+            ((20, 20, 20), True),
+            ((25, 25, 25), False),
+            # Cb だけ（BT.601 で Y と Cr を動かさない向き）
+            ((0, -7, 35), True),
+            ((0, -9, 44), False),
+        ],
+    )
+    def test_the_ranges_match_aviutl2(
+        self, gl: OffscreenGLContext, offset: tuple[int, int, int], removed: bool
+    ) -> None:
+        # 境を 1 段でも取り違えると、基準色に近い肌や服の色まで抜けたり残ったりする
+        key, _ = _mapped(
+            "カラーキー", 輝度範囲="400", 色差範囲="400", 境界補正="0", 基準色="8c6478"
+        )
+        colour = (KEY[0] + offset[0], KEY[1] + offset[1], KEY[2] + offset[2])
+        image = _render(gl, _shape(_square(colour), key))
+        centre = int(image[HEIGHT // 2, WIDTH // 2].max())
+        assert (centre == 0) == removed
+
+    def test_a_zero_range_keeps_even_the_key(self, gl: OffscreenGLContext) -> None:
+        # 未満で比べないと、範囲 0 で基準色そのものが抜けて AviUtl2 と違う絵になる
+        key, _ = _mapped("カラーキー", 輝度範囲="0", 色差範囲="400", 境界補正="0", 基準色="8c6478")
+        image = _render(gl, _shape(_square(KEY), key))
+        assert int(image[HEIGHT // 2, WIDTH // 2].max()) > 100
+
+    def test_the_border_fix_thins_the_edge_to_two_thirds(self, gl: OffscreenGLContext) -> None:
+        # 抜いた所（絵の外も）と接する残った画素は、周り 3x3 の平均 直線の境で 6/9（170）
+        key, _ = _mapped(
+            "カラーキー", 輝度範囲="400", 色差範囲="400", 境界補正="1", 基準色="000000"
+        )
+        image = _render(gl, _shape(_square((255, 255, 255)), key))
+        row = image[HEIGHT // 2, :, 0].astype(int)
+        lit = np.nonzero(row)[0]
+        assert row[WIDTH // 2] == 255
+        assert row[lit[0]] == pytest.approx(170, abs=3)
+        assert row[lit[-1]] == pytest.approx(170, abs=3)
+
+
+class TestPolar:
+    @pytest.mark.parametrize(
+        ("size", "diameter"),
+        # 周の長さ（幅と高さの和の 2 倍）が円周になる AviUtl2 で 255・255・319・160
+        [((300, 100), 255), ((200, 200), 255), ((400, 100), 319), ((200, 50), 160)],
+    )
+    def test_the_outline_matches_aviutl2(
+        self, gl: OffscreenGLContext, size: tuple[int, int], diameter: int
+    ) -> None:
+        # 絵の高さで巻く前の決まりに戻ると、AviUtl2 で 255 の輪が 200 で描かれる
+        polar, _ = _mapped("極座標変換", 中心幅="0", 拡大率="100.00", 回転="0.00", 渦巻="0.000")
+        width, height = size
+        source = SHAPE.create(shape="rect", width=width, height=height, color=(1.0, 1.0, 1.0, 1.0))
+        image = _render(gl, _shape(source, polar))
+        lit = np.nonzero(image[HEIGHT // 2, :, 0] >= 128)[0]
+        assert lit[-1] + 1 - lit[0] == pytest.approx(diameter, abs=2)
+
+    def test_the_core_widens_the_ring_and_the_hole(self, gl: OffscreenGLContext) -> None:
+        # 中心幅 50 の 300x100 は外の直径 355、穴の半径 59（AviUtl2）
+        polar, _ = _mapped("極座標変換", 中心幅="50")
+        source = SHAPE.create(shape="rect", width=300, height=100, color=(1.0, 1.0, 1.0, 1.0))
+        image = _render(gl, _shape(source, polar))
+        row = image[HEIGHT // 2, WIDTH // 2 :, 0]
+        lit = np.nonzero(row >= 128)[0]
+        assert lit[0] == pytest.approx(59, abs=2)
+        assert lit[-1] + 1 == pytest.approx(177, abs=2)
+
+    def test_the_rotation_turns_clockwise(self, gl: OffscreenGLContext) -> None:
+        # 絵の左端は真上の継ぎ目にあり、反時計回りに巻く 回転 90 で継ぎ目が右（3 時）へ
+        polar, _ = _mapped("極座標変換", 回転="90.00")
+        rgb = np.zeros((100, 300, 3), np.uint8)
+        rgb[:, :150] = (255, 0, 0)
+        rgb[:, 150:] = (0, 0, 255)
+        image = self._pattern(gl, rgb, polar)
+        centre = WIDTH // 2
+        # 継ぎ目の時計回りの側（下）が絵の右端の青、反時計回りの側（上）が左端の赤
+        assert image[centre + 10, centre + 90, 2] > 200
+        assert image[centre - 10, centre + 90, 0] > 200
+
+    def _pattern(self, gl: OffscreenGLContext, rgb: np.ndarray, polar: Effect) -> np.ndarray:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = _write_png(Path(folder) / "pattern.png", rgb)
+            return _render(gl, _picture(path, polar))
+
+
+class TestLensBlur:
+    """黒地に白い点（半径 6）を範囲 20 でぼかした真ん中の明るさ（AviUtl2）"""
+
+    @pytest.mark.parametrize(("light", "centre"), [(0, 37), (10, 71), (32, 151), (60, 194)])
+    def test_the_bright_dot_matches_aviutl2(
+        self, gl: OffscreenGLContext, tmp_path: Path, light: int, centre: int
+    ) -> None:
+        # 明るさの重みが崩れると、夜景の光のぼけが AviUtl2 より暗く平らになる
+        lens, _ = _mapped("レンズブラー", 範囲="20", 光の強さ=f"{light}.0", 形状="円")
+        y, x = np.mgrid[0:200, 0:200]
+        dot = ((x - 100 + 0.5) ** 2 + (y - 100 + 0.5) ** 2 <= 36).astype(np.uint8) * 255
+        path = _write_png(tmp_path / "dot.png", np.dstack([dot, dot, dot]))
+        image = _render(gl, _picture(path, lens))
+        assert int(image[HEIGHT // 2, WIDTH // 2, 0]) == pytest.approx(centre, abs=6)
+
+    def test_a_uniform_area_is_left_alone(self, gl: OffscreenGLContext) -> None:
+        # 重みを戻し損ねると、一様な所まで明るさが変わって画面全体の色がずれる
+        lens, _ = _mapped("レンズブラー", 範囲="10", 光の強さ="60.0")
+        image = _render(gl, _shape(_square((128, 128, 128), 200), lens))
+        assert int(image[HEIGHT // 2, WIDTH // 2, 0]) == pytest.approx(128, abs=2)
+
+    def test_the_triangle_points_up(self, gl: OffscreenGLContext, tmp_path: Path) -> None:
+        # 点のぼけは絞りの形のまま写る 三角は頂点が上（AviUtl2）
+        lens, _ = _mapped("レンズブラー", 範囲="40", 光の強さ="32.0", 形状="三角形")
+        y, x = np.mgrid[0:200, 0:200]
+        dot = ((x - 100 + 0.5) ** 2 + (y - 100 + 0.5) ** 2 <= 36).astype(np.uint8) * 255
+        path = _write_png(tmp_path / "dot.png", np.dstack([dot, dot, dot]))
+        image = _render(gl, _picture(path, lens))[..., 0]
+        rows = np.nonzero((image > image.max() / 2).any(axis=1))[0]
+        above, below = HEIGHT // 2 - rows[0], rows[-1] - HEIGHT // 2
+        # 上へ 40 ほど、下へ 23 ほど（測った絵）
+        assert above > below + 10
+
+
+class TestMotionBlur:
+    def _moving(self, *effects: Effect) -> Project:
+        moving = registry.require("transform").create(
+            pos_x=AnimatedValue(
+                keyframes=(Keyframe(frame=0, value=-200.0), Keyframe(frame=40, value=200.0))
+            )
+        )
+        return _shape(_square((255, 255, 255), 60), *effects, moving)
+
+    def test_the_trail_spans_the_shutter(self, gl: OffscreenGLContext) -> None:
+        # 1 フレームに 10 画素進む シャッター 2 フレームなら後ろへ 20 画素ぶれ、前の端は
+        # 今の位置のまま
+        blur = registry.require("motion_blur").create(shutter=2.0, samples=10)
+        sharp = _render(gl, self._moving(), 20)
+        blurred = _render(gl, self._moving(blur), 20)
+        row_sharp = np.nonzero(sharp[HEIGHT // 2, :, 0] > 8)[0]
+        row = blurred[HEIGHT // 2, :, 0].astype(int)
+        lit = np.nonzero(row > 8)[0]
+        assert lit[-1] == pytest.approx(row_sharp[-1], abs=1)
+        assert lit[0] == pytest.approx(row_sharp[0] - 20, abs=2)
+        # 尾は真ん中ほど濃く、端ほど薄い
+        assert 0 < row[lit[0] + 2] < 128 < row[row_sharp[0] + 30]
+
+    def test_a_still_object_is_left_alone(self, gl: OffscreenGLContext) -> None:
+        # 止まった物までぶらすと、文字や背景がいつもにじんで見える
+        blur = registry.require("motion_blur").create(shutter=2.0)
+        source = _square((255, 255, 255), 60)
+        assert np.array_equal(_render(gl, _shape(source)), _render(gl, _shape(source, blur)))
+
+    def test_a_fast_move_is_not_split_into_copies(self, gl: OffscreenGLContext) -> None:
+        # 重ねる数より速く動いても、重ねた絵の間を 2 画素までに詰める（段にならない）
+        blur = registry.require("motion_blur").create(shutter=4.0, samples=2)
+        row = _render(gl, self._moving(blur), 20)[HEIGHT // 2, :, 0].astype(int)
+        lit = np.nonzero(row > 8)[0]
+        tail = row[lit[0] : lit[0] + 40]
+        assert np.abs(np.diff(tail)).max() < 20

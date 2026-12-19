@@ -833,6 +833,147 @@ def probes_fifth(folder: Path) -> tuple[Probe, ...]:
     return tuple(found)
 
 
+#: カラーキーの升の基準色 3 色とも上下に 100 ほど余りがあり、升をどちらへずらしても飽和しない
+KEY_BASE = (140, 100, 120)
+#: カラーキーの升 1 つの大きさ（画素）
+KEY_PATCH = 24
+#: 升の並びのずらし幅（8 ビットの段 輝度の行は 3 色へ同じ量 色差の行は BT.601 の Cb か Cr の量）
+KEY_STEPS = tuple(range(-40, 45, 5))
+#: 行ごとの 1 段あたりの RGB の動き 輝度・Cb・Cr・Cb と Cr を同じだけ
+#: 色差の行は Y と残りの色差を動かさない向き（BT.601） BT.709 で測る効き方なら、Cb と Cr の
+#: 行にわずかな輝度の動きが乗るので、行どうしの抜け方の違いから行列も見分けられる
+KEY_ROWS: tuple[tuple[float, float, float], ...] = (
+    (1.0, 1.0, 1.0),
+    (0.0, -0.344136, 1.772),
+    (1.402, -0.714136, 0.0),
+    (1.402, -1.058272, 1.772),
+)
+
+
+def key_grid_png() -> bytes:
+    """カラーキーの升の並び 行は :data:`KEY_ROWS` の向き、列は :data:`KEY_STEPS` のずらし"""
+    width = KEY_PATCH * len(KEY_STEPS)
+    height = KEY_PATCH * len(KEY_ROWS)
+    pixels = np.zeros((height, width, 3), np.uint8)
+    for row, direction in enumerate(KEY_ROWS):
+        for column, step in enumerate(KEY_STEPS):
+            colour = [
+                min(max(round(base + step * part), 0), 255)
+                for base, part in zip(KEY_BASE, direction, strict=True)
+            ]
+            pixels[
+                row * KEY_PATCH : (row + 1) * KEY_PATCH,
+                column * KEY_PATCH : (column + 1) * KEY_PATCH,
+            ] = colour
+    rows = [b"\x00" + pixels[y].tobytes() for y in range(height)]
+    return _png(width, height, b"".join(rows))
+
+
+def solid_png(width: int, height: int, colour: tuple[int, int, int] = (255, 255, 255)) -> bytes:
+    """一色の四角 極座標変換の外形を辺の長さごとに測る"""
+    return _png(width, height, (b"\x00" + bytes(colour) * width) * height)
+
+
+#: 極座標変換の模様 上の半分は左から赤・緑・青、下の半分は同じ並びの半分の明るさ
+POLAR_COLOURS = ((255, 0, 0), (0, 255, 0), (0, 0, 255))
+
+
+def polar_pattern_png(width: int = 300, height: int = 100) -> bytes:
+    """巻いた向き（角度がどちらへ進むか）と、上下のどちらが外へ来るかを読む模様"""
+    pixels = np.zeros((height, width, 3), np.uint8)
+    third = width // len(POLAR_COLOURS)
+    for index, colour in enumerate(POLAR_COLOURS):
+        pixels[: height // 2, index * third : (index + 1) * third] = colour
+        pixels[height // 2 :, index * third : (index + 1) * third] = [c // 2 for c in colour]
+    rows = [b"\x00" + pixels[y].tobytes() for y in range(height)]
+    return _png(width, height, b"".join(rows))
+
+
+#: レンズブラーの 形状 に試す名前 本体の一覧は見えないので、図形の種類の名前を当てて絵が
+#: 円と変わる物を拾う 変わらなければ本体が知らない名前として円で描いたと見る
+LENS_SHAPES = ("四角形", "六角形", "五角形", "三角形", "八角形", "星型")
+
+#: カラーキー・極座標変換・ブラー（#599 #601 #603）の時間で変わる見本の長さ
+KPB_LENGTH = 60
+
+
+def probes_key_polar_blur(folder: Path) -> tuple[Probe, ...]:
+    """カラーキー・極座標変換・レンズブラー・モーションブラーの効き方（#599 #601 #603）
+
+    カラーキーは輝度と色差をずらした升を並べ、どこまで抜けるかを範囲の値ごとに読む
+    極座標変換は辺の長さの違う四角の外形と、色を分けた模様の巻き方を読む
+    レンズブラーは黒地の白い点と、透明な地の白い四角のぼけ方を光の強さごとに読む
+    モーションブラーは速く動かした四角の尾の長さと段の数を、間隔と分解能ごとに読む
+    """
+    key = (folder / "key_grid.png").resolve()
+    patches = (folder / "patches.png").resolve()
+    pattern = (folder / "polar_pattern.png").resolve()
+    dot = (folder / "dot.png").resolve()
+    d = FIFTH_DEFAULTS
+    found: list[Probe] = []
+
+    def add(name: str, subject: list[str], block: list[str], length: int = LENGTH) -> None:
+        found.append(Probe(name, single(subject, block, draw()), length))
+
+    colour_key = _with(d["カラーキー"], 基準色="8c6478")
+    add("kpbck01_default", image(key), colour_key)
+    add("kpbck02_nofix", image(key), _with(colour_key, 境界補正="0"))
+    add("kpbck03_luma0", image(key), _with(colour_key, 輝度範囲="0"))
+    add("kpbck04_chroma0", image(key), _with(colour_key, 色差範囲="0"))
+    add("kpbck05_l800_c200", image(key), _with(colour_key, 輝度範囲="800", 色差範囲="200"))
+    add("kpbck06_l200_c800", image(key), _with(colour_key, 輝度範囲="200", 色差範囲="800"))
+    add("kpbck07_unset", image(patches), _with(d["カラーキー"], 基準色=""))
+    add("kpbck08_orange", image(patches), d["カラーキー"])
+
+    for width, height in ((300, 100), (100, 300), (200, 200), (400, 100), (200, 50)):
+        plain = (folder / f"solid_{width}x{height}.png").resolve()
+        add(f"kpbpc_{width}x{height}", image(plain), d["極座標変換"])
+    wide = (folder / "solid_300x100.png").resolve()
+    add("kpbpc_zoom200", image(wide), _with(d["極座標変換"], 拡大率="200.00"))
+    add("kpbpc_zoom50", image(wide), _with(d["極座標変換"], 拡大率="50.00"))
+    add("kpbpc_core50", image(wide), _with(d["極座標変換"], 中心幅="50"))
+    add("kpbpc_core25", image(wide), _with(d["極座標変換"], 中心幅="25"))
+    add("kpbpc_core100", image(wide), _with(d["極座標変換"], 中心幅="100"))
+    square_plain = (folder / "solid_200x200.png").resolve()
+    add("kpbpc_core50_square", image(square_plain), _with(d["極座標変換"], 中心幅="50"))
+    add("kpbpc_core50_pattern", image(pattern), _with(d["極座標変換"], 中心幅="50"))
+    add("kpbpc_pattern", image(pattern), d["極座標変換"])
+    add("kpbpc_pattern_turn90", image(pattern), _with(d["極座標変換"], 回転="90.00"))
+    add("kpbpc_pattern_twist1", image(pattern), _with(d["極座標変換"], 渦巻="1.000"))
+
+    lens = d["レンズブラー"]
+    for strength in ("0.0", "10.0", "32.0", "60.0"):
+        add(
+            f"kpblb_dot_r20_s{strength[:-2]}", image(dot), _with(lens, 範囲="20", 光の強さ=strength)
+        )
+    add("kpblb_dot_r5_s32", image(dot), lens)
+    add("kpblb_dot_r40_s32", image(dot), _with(lens, 範囲="40"))
+    add("kpblb_square_r20_s0", square(200), _with(lens, 範囲="20", 光の強さ="0.0"))
+    add("kpblb_square_r20_s32", square(200), _with(lens, 範囲="20"))
+    add("kpblb_square_r20_fixed", square(200), _with(lens, 範囲="20", サイズ固定="1"))
+    for index, shape in enumerate(LENS_SHAPES):
+        add(f"kpblb_shape{index}", image(dot), _with(lens, 範囲="40", 形状=shape))
+
+    # 1 フレームに 27 画素ほど進む 分解能の段が 3 画素ほどの刻みで見える速さ
+    moving = draw()
+    moving[1] = "X=-800.00,800.00,直線移動,0"
+    turning = draw()
+    turning[11] = "Z軸回転=0.00,720.00,直線移動,0"
+    blur = d["モーションブラー"]
+    for name, block in (
+        ("kpbmb01_default", blur),
+        ("kpbmb02_interval3", _with(blur, 間隔="3.00")),
+        ("kpbmb03_interval05", _with(blur, 間隔="0.50")),
+        ("kpbmb04_res3", _with(blur, 分解能="3")),
+        ("kpbmb05_res30", _with(blur, 分解能="30")),
+        ("kpbmb06_trail", _with(blur, 残像="1")),
+    ):
+        found.append(Probe(name, single(square(100), block, moving), KPB_LENGTH))
+    bar = (folder / "solid_300x40.png").resolve()
+    found.append(Probe("kpbmb07_turn", single(image(bar), blur, turning), KPB_LENGTH))
+    return tuple(found)
+
+
 def greys_png(levels: tuple[int, ...] = (0, 32, 64, 128, 192, 224, 255), size: int = 60) -> bytes:
     """一様な灰の升を横に並べた絵 レンズブラーで升の真ん中が変わらなければ一様な所は保たれる"""
     row = b"".join(bytes((value, value, value)) * size for value in levels)
@@ -973,9 +1114,10 @@ def command_build(
     third: bool = False,
     fourth: bool = False,
     fifth: bool = False,
+    key_polar_blur: bool = False,
     crashing: bool = False,
 ) -> int:
-    if sum((third, fourth, fifth)) > 1:
+    if sum((third, fourth, fifth, key_polar_blur)) > 1:
         # 片方だけを黙って選ぶと、頼んだ見本の一部が無いプロジェクトを出して正常に終わる
         raise ValueError("--third と --fourth は同時に選べない")
     folder = work / "probes"
@@ -986,8 +1128,20 @@ def command_build(
     (folder / "greys.png").write_bytes(greys_png())
     (folder / "dot.png").write_bytes(dots_png(200, 200, 200, 6))
     (folder / "grey_dot.png").write_bytes(dots_png(200, 200, 200, 6, value=128))
+    (folder / "key_grid.png").write_bytes(key_grid_png())
+    (folder / "polar_pattern.png").write_bytes(polar_pattern_png())
+    for width, height in ((300, 100), (100, 300), (200, 200), (400, 100), (200, 50), (300, 40)):
+        (folder / f"solid_{width}x{height}.png").write_bytes(solid_png(width, height))
     builder = (
-        probes_fifth if fifth else probes_fourth if fourth else probes_third if third else probes
+        probes_key_polar_blur
+        if key_polar_blur
+        else probes_fifth
+        if fifth
+        else probes_fourth
+        if fourth
+        else probes_third
+        if third
+        else probes
     )
     source = builder(folder)
     picked = chosen(source, only, crashing=crashing)
@@ -1220,6 +1374,11 @@ def main(argv: list[str] | None = None) -> int:
         help="5 回目の見本（写したフィルタの既定の項目と移動方法 #460）を並べる",
     )
     rounds.add_argument(
+        "--key-polar-blur",
+        action="store_true",
+        help="カラーキー・極座標変換・レンズブラー・モーションブラーの見本（#599 #601 #603）",
+    )
+    rounds.add_argument(
         "--fourth",
         action="store_true",
         help="4 回目の見本（レンズブラーの光の強さ・直前オブジェクトの残り・シーン）",
@@ -1240,6 +1399,7 @@ def main(argv: list[str] | None = None) -> int:
             third=arguments.third,
             fourth=arguments.fourth,
             fifth=arguments.fifth,
+            key_polar_blur=arguments.key_polar_blur,
             crashing=arguments.crashing,
         )
     return command_measure(work)
