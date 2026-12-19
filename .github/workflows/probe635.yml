@@ -4,19 +4,23 @@ on:
     branches: [phase/635-ffmpeg-duration]
 jobs:
   probe:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: false
       - run: brew install ffmpeg
-        if: runner.os == 'macOS'
-      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
-        if: runner.os == 'Linux'
-      - run: pip install "av==19.0.2"
+      - run: ffmpeg -hide_banner -h encoder=aac
+      - run: uv pip install --system -e ".[dev]"
+      - run: rustup toolchain install
+        working-directory: native
+      - run: python tools/build_native.py
       - run: python tools/probe635.py out
+      - run: python -m pytest -p no:xdist -s -rfE tests/engine/test_decode.py tests/engine/test_media_start_time.py tests/engine/test_package.py -k "late or noise or clip_is_as_long" 2>&1 | tail -150
+        env:
+          PROBE635: "1"
+          QT_QPA_PLATFORM: offscreen

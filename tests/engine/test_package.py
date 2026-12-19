@@ -95,6 +95,7 @@ def _frames_equal(a: Path, b: Path, spans: list[Span], *, index: int | None = No
             while moment <= span.end:
                 one, two = left.frame_at(moment), right.frame_at(moment)
                 if one is None or two is None or not np.array_equal(one, two):
+                    print("PROBE635 frame", moment, one is None, two is None)
                     return False
                 moment += Fraction(1001, 30000)
     return _sound_equal(a, b, spans)
@@ -111,8 +112,10 @@ def _sound_equal(a: Path, b: Path, spans: list[Span]) -> bool:
                 two = right.read_seconds(span.start, span.end - span.start)
                 # 解けなかった所は無音で埋まり、両方とも無音なら同じに見える
                 if left.decode_error is not None or right.decode_error is not None:
+                    print("PROBE635 decode_error", left.decode_error, right.decode_error)
                     return False
                 if one.shape != two.shape or not np.allclose(one, two, atol=1e-4):
+                    print("PROBE635 sound", span, one.shape, two.shape, float(np.abs(one[: min(len(one), len(two))] - two[: min(len(one), len(two))]).max()) if len(one) and len(two) else None)
                     return False
     return True
 
