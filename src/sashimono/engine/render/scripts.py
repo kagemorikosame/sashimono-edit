@@ -31,6 +31,7 @@ __all__ = [
     "ScriptStage",
     "is_scene_change",
     "requested_effects",
+    "scene_change_progress",
     "script_catalog",
     "script_effects",
     "split_effects",
@@ -69,6 +70,19 @@ def is_scene_change(kind: str) -> bool:
     return SCRIPT_SUFFIXES.get(suffix) == "scn"
 
 
+def scene_change_progress(local_frame: int, duration: int) -> float:
+    """``obj.getvalue("scenechange")`` が返す進み具合
+
+    AviUtl2 は区間の頭のコマで 0、最後のコマで 1 を返す（#593 で本体のドアとページめくりを
+    40 コマで書き出し、``コマ / 長さ`` と ``コマ / (長さ - 1)`` で描いた絵と比べた 後者は差が
+    平均 0.34 前者は 2.84） ``コマ / 長さ`` だと最後のコマでも 1 に届かず、半分で切り替える
+    台本（発光・レンズブラー）が AviUtl2 より 1 コマ遅れて後の場面へ移る
+    """
+    if duration <= 1:
+        return 1.0
+    return min(max(local_frame / (duration - 1), 0.0), 1.0)
+
+
 class ScriptStage:
     """クリップに積まれた AviUtl スクリプトを走らせる係
 
@@ -82,6 +96,7 @@ class ScriptStage:
         *,
         screen: tuple[int, int],
         apply_effects: ApplyEffects | None = None,
+        run_shader: Callable[..., np.ndarray] | None = None,
     ) -> None:
         self._catalog = catalog
         self._screen = screen
@@ -94,6 +109,7 @@ class ScriptStage:
         self._runtime = acquire_runtime(
             render_source=self._render_source,
             apply_effects=self._apply_requested if apply_effects is not None else None,
+            run_shader=run_shader,
         )
         self._closed = False
         # 共通処理のファイル（.mod2）はスクリプトと同じ場所に置かれている
@@ -218,6 +234,11 @@ class ScriptStage:
             if result.failed:
                 failed.append(effect)
 
+        if scenechange is not None:
+            # シーンチェンジは描かなかったら何も重ねない 自動で 1 回描くと、本体の
+            # 図形で隠す(放射)(シーンチェンジ) の最後のコマ（図形を 1 つも描かない）に、読み込んだ
+            # 白い図形が真ん中に出た AviUtl2 の書き出しには出ない（#593）
+            return tuple(state.draws), tuple(failed)
         return state.result(), tuple(failed)
 
     def expand_text(

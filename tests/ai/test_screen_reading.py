@@ -76,7 +76,7 @@ class TestClipValues:
         host.apply_commands([AddEffect(clip, Effect(kind="blur"))], "ぼかし")
         result = run(host, "get_clip", clip_id=str(clip))
         blur = next(row for row in result["effects"] if row["kind"] == "blur")
-        assert blur["params"] == {"radius": 8.0, "fixed_size": False}
+        assert blur["params"] == {"radius": 8.0, "fixed_size": False, "aspect": 0.0}
         assert blur["label"] == "ぼかし"
         assert result["opacity"] == 1.0
 

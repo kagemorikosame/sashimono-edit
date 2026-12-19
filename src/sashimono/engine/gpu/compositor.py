@@ -34,6 +34,7 @@ from sashimono.engine.gpu.glutil import (
     Program,
     ScreenQuad,
     Texture,
+    mapped_fragment,
 )
 from sashimono.engine.gpu.projection import Corners, homography, project, rotate, to_clip
 
@@ -524,8 +525,10 @@ class Compositor:
         self._program = Program(VERTEX_SHADER, _FRAGMENT_SHADER)
         self._blend_program = Program(VERTEX_SHADER, _BLEND_FRAGMENT_SHADER)
         # 四角形へ貼る描画 平らな矩形とは頂点の計算だけが違う
-        self._mapped_program = Program(MAPPED_VERTEX_SHADER, _FRAGMENT_SHADER)
-        self._mapped_blend_program = Program(MAPPED_VERTEX_SHADER, _BLEND_FRAGMENT_SHADER)
+        self._mapped_program = Program(MAPPED_VERTEX_SHADER, mapped_fragment(_FRAGMENT_SHADER))
+        self._mapped_blend_program = Program(
+            MAPPED_VERTEX_SHADER, mapped_fragment(_BLEND_FRAGMENT_SHADER)
+        )
         self._resolve_program = Program(VERTEX_SHADER, _RESOLVE_FRAGMENT_SHADER)
         self._fill_program = Program(VERTEX_SHADER, _FILL_FRAGMENT_SHADER)
         self._quad = ScreenQuad()
@@ -720,9 +723,10 @@ class Compositor:
         )
         program.set_mat3("u_homography", tuple(float(v) for v in matrix.reshape(-1)))
         program.set_bool("u_flip", flip)
-        program.set_bool("u_use_uv", uv is not None)
-        if uv is not None:
-            program.set_vec2_array("u_uv", uv)
+        uv_rows = _uv_homography(uv) if uv is not None else None
+        program.set_bool("u_use_uv", uv_rows is not None)
+        if uv_rows is not None:
+            program.set_mat3("u_uv_homography", tuple(float(v) for v in uv_rows.reshape(-1)))
         program.set_float("u_opacity", float(np.clip(opacity, 0.0, 1.0)))
         program.bind_texture("u_texture", handle)
         self._quad.draw()
@@ -984,3 +988,22 @@ class Compositor:
         self._resolve_program.set_bool("u_flip", flip)
         self._resolve_program.bind_texture("u_texture", self._canvas.color)
         self._quad.draw()
+
+
+#: 四角形の 0..1（左上・右上・右下・左下 上が 0）
+_UNIT_CORNERS: Corners = ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0))
+
+
+def _uv_homography(uv: Corners) -> np.ndarray | None:
+    """四角形の 0..1 から、切り出す四隅（0..1）への射影変換 解けなければ四隅の外接矩形
+
+    四隅が一直線に潰れた切り出しは射影変換に解けない 描かないより、外接矩形を貼る方が
+    前の作り（四隅を線形に混ぜる）に近い
+    """
+    rows = homography(_UNIT_CORNERS, uv)
+    if rows is not None:
+        return rows
+    xs = [point[0] for point in uv]
+    ys = [point[1] for point in uv]
+    box = ((min(xs), min(ys)), (max(xs), min(ys)), (max(xs), max(ys)), (min(xs), max(ys)))
+    return homography(_UNIT_CORNERS, box)

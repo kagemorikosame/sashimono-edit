@@ -102,7 +102,11 @@ from sashimono.ai.safety import Consent, check_writable, pinned
 from sashimono.ai.sheet import SheetLayout
 from sashimono.ai.sound_graph import SoundGraph
 from sashimono.compat.aviutl import native, plugin
-from sashimono.compat.aviutl.catalog import ScriptEntry
+from sashimono.compat.aviutl.catalog import (
+    ScriptEntry,
+    builtin_script_setting,
+    set_builtin_script_setting,
+)
 from sashimono.compat.subtitle_looks import LookRules, SavedLooks, saved_looks
 from sashimono.core import userdirs
 from sashimono.core.clipboard import ClipboardContent
@@ -678,6 +682,10 @@ class MainWindow(QMainWindow):
         # 描画と書き出しの両方が見るので、窓を組み立てる前に決めておく
         native.set_enabled(self._preferences.native_modules)
         plugin.set_scan_all(self._preferences.all_aviutl_plugins)
+        # スクリプトの一覧は初めて引いたときに作る その前に本体の台本の置き場を決めておく（#593）
+        set_builtin_script_setting(
+            self._preferences.aviutl2_folder, enabled=self._preferences.aviutl2_builtin_scripts
+        )
         #: プレビュー用の控えを作る係 **書き出しには渡さない**
         #: 渡すと、画面では気付かないまま低解像度の絵が最終出力に入る
         self._proxies = ProxyBuilder(
@@ -1698,6 +1706,12 @@ class MainWindow(QMainWindow):
         if plugin.scan_all() != preferences.all_aviutl_plugins:
             # 探す範囲が変わると、見つかるモジュールが変わって絵が変わる
             plugin.set_scan_all(preferences.all_aviutl_plugins)
+            self._preview.refresh_all()
+        builtin = (preferences.aviutl2_folder, preferences.aviutl2_builtin_scripts)
+        if builtin_script_setting() != builtin:
+            set_builtin_script_setting(builtin[0], enabled=builtin[1])
+            self._rescan_builtin_scripts()
+            # 本体のシーンチェンジを走らせるか真ん中で入れ替えるかで絵が変わる
             self._preview.refresh_all()
         self._request_all_proxies()
         self._apply_auto_quality()
@@ -4805,6 +4819,19 @@ class MainWindow(QMainWindow):
         """スクリプトのフォルダを読み直す"""
         count = self.reload_scripts()
         self.statusBar().showMessage(tr("スクリプトを {count} 本読み込んだ", count=count), 4000)
+
+    def _rescan_builtin_scripts(self) -> None:
+        """本体の台本の置き場を変えたので一覧を読み直す（#593）
+
+        一覧は差し替えずに中身を読み直す 描画係は一覧そのものを握っており、差し替えると
+        プレビューが古い一覧を引き続ける
+        """
+        from sashimono.compat.aviutl.catalog import builtin_script_folder, script_catalog
+
+        catalog = script_catalog()
+        catalog.builtin = builtin_script_folder()
+        catalog.scan()
+        catalog.register_all()
 
     def reload_scripts(self) -> int:
         """置き場の AviUtl スクリプトを読み直し、読み込んだ本数を返す

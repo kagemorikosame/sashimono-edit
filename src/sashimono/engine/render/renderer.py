@@ -71,10 +71,12 @@ from sashimono.engine.render.invalidate import image_paths
 from sashimono.engine.render.moving_text import MAX_SPRITE_SCREENS, Sprite, SpriteShelf, spot_of
 from sashimono.engine.render.outline import canvas_scale, is_generated, media_pixel_size
 from sashimono.engine.render.script_bake import BAKE_CANVAS_LIMIT, ScriptEffectBaker
+from sashimono.engine.render.script_shader import ScriptShaderRunner
 from sashimono.engine.render.scripts import (
     ScriptStage,
     is_scene_change,
     requested_effects,
+    scene_change_progress,
     script_catalog,
     script_effects,
     split_effects,
@@ -580,6 +582,8 @@ class FrameRenderer:
         self._scripts: ScriptStage | None = None
         #: スクリプトが積んだ効果を、その場で絵へ掛ける係（#176） GPU の物は使うまで作らない
         self._script_baker = ScriptEffectBaker()
+        #: スクリプトの ``obj.pixelshader`` を GPU で描く係（#593） GL の物は使うまで作らない
+        self._script_shader = ScriptShaderRunner()
         #: フレームバッファのクリップが画面を写し取る先 使うまで作らない
         self._grab: Framebuffer | None = None
         #: クリップごとに作った絵 同じ設定と同じフレームなら作り直さない
@@ -1004,7 +1008,13 @@ class FrameRenderer:
 
         outer.begin((0.0, 0.0, 0.0, 0.0))
         if scene_changes and self._draw_scene_change(
-            scene_changes, before_image, after_image, clip, local_frame, rate, progress
+            scene_changes,
+            before_image,
+            after_image,
+            clip,
+            local_frame,
+            rate,
+            scene_change_progress(local_frame, clip.duration),
         ):
             return
         direction = (math.cos(math.radians(degrees)), math.sin(math.radians(degrees)))
@@ -1209,6 +1219,7 @@ class FrameRenderer:
                 self._spill.release()
                 self._spill = None
             self._script_baker.release()
+            self._script_shader.release()
             if self._grab is not None:
                 self._grab.release()
             for nested in (*self._nested.values(), *self._layers.values()):
@@ -2129,7 +2140,10 @@ class FrameRenderer:
                 scale_x=call.sx,
                 scale_y=call.sy,
                 z=call.z,
-                rotation_x=call.rx,
+                # AviUtl は下が正の Y でこちらは上が正 Y を裏返すと X 軸の周りの回りも裏返る
+                # （Y 軸の周りは X と Z だけを動かすので変わらない） そのまま渡すと本体の
+                # 起き上がる(シーンチェンジ) が逆へ倒れた（AviUtl2 の書き出しとの差 7.6 → 1.4 #593）
+                rotation_x=-call.rx,
                 rotation_y=call.ry,
             )
             if not transform.is_flat:
@@ -2373,6 +2387,7 @@ class FrameRenderer:
                 script_catalog(),
                 screen=self._project.settings.resolution,
                 apply_effects=self._script_baker.apply,
+                run_shader=self._script_shader.run,
             )
         else:
             # スクリプトへ見せる画面は画質に関わらずプロジェクトの解像度（:meth:`_draw_scripted`）

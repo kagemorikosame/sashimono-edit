@@ -25,6 +25,7 @@ from sashimono.compat.aviutl import native, plugin
 from sashimono.compat.aviutl.control import ScriptHeader
 from sashimono.compat.aviutl.embedded import EMIT, build_source, has_embedded, literal_text
 from sashimono.compat.aviutl.encoding import read_text
+from sashimono.compat.aviutl.hlsl import shader_blocks
 from sashimono.compat.aviutl.objapi import (
     LUA_ENCODING,
     DrawCall,
@@ -248,6 +249,22 @@ def _new_runtime(module: Any) -> Any:
         raise LuaError(f"メモリの上限を付けられない Lua です: {exc}") from exc
 
 
+#: ピクセルシェーダを探した本文を覚えておく数 越えたら忘れて探し直す
+_SHADER_SOURCES = 64
+
+#: ``rotation(x0,y0,…,x3,y3,zoom,r)`` の実体
+_ROTATION = """
+function rotation(x0, y0, x1, y1, x2, y2, x3, y3, zoom, r)
+    local angle = math.rad(r or 0)
+    local c, s = math.cos(angle) * (zoom or 1), math.sin(angle) * (zoom or 1)
+    return x0 * c - y0 * s, x0 * s + y0 * c,
+        x1 * c - y1 * s, x1 * s + y1 * c,
+        x2 * c - y2 * s, x2 * s + y2 * c,
+        x3 * c - y3 * s, x3 * s + y3 * c
+end
+"""
+
+
 class LuaError(RuntimeError):
     """スクリプトの読み込みか実行に失敗した"""
 
@@ -285,13 +302,17 @@ def _keeps_dll_table(key: tuple[object, ...]) -> bool:
     return False
 
 
-def acquire_runtime(*, render_source: Any = None, apply_effects: Any = None) -> LuaScriptRuntime:
+def acquire_runtime(
+    *, render_source: Any = None, apply_effects: Any = None, run_shader: Any = None
+) -> LuaScriptRuntime:
     """ランタイムを借りる 手の空いている手放せないランタイムがあれば、それを使い回す"""
     with _IDLE_LOCK:
         idle = _IDLE_RUNTIMES.pop() if _IDLE_RUNTIMES else None
     if idle is None:
-        return LuaScriptRuntime(render_source=render_source, apply_effects=apply_effects)
-    idle.rebind(render_source=render_source, apply_effects=apply_effects)
+        return LuaScriptRuntime(
+            render_source=render_source, apply_effects=apply_effects, run_shader=run_shader
+        )
+    idle.rebind(render_source=render_source, apply_effects=apply_effects, run_shader=run_shader)
     return idle
 
 
@@ -347,6 +368,7 @@ class LuaScriptRuntime:
         render_source: Any = None,
         instruction_limit: int = INSTRUCTION_LIMIT,
         apply_effects: Any = None,
+        run_shader: Any = None,
     ) -> None:
         module = _load_module()
         if module is None:  # pragma: no cover - lupa は既定で入っている
@@ -356,6 +378,10 @@ class LuaScriptRuntime:
         self._render_source = render_source
         #: 積んだ効果をその場で掛ける関数（:meth:`ObjApi._settle_effects`） GPU を持つ描画側が渡す
         self._apply_effects = apply_effects
+        #: ``obj.pixelshader`` を GPU で走らせる関数（#593） GPU を持つ描画側が渡す
+        self._run_shader = run_shader
+        #: 本文ごとのピクセルシェーダ（:func:`shader_blocks`） 毎コマ探し直さない
+        self._shaders: dict[str, dict[str, str]] = {}
         self._instruction_limit = instruction_limit
         self._lua = _new_runtime(module)
         #: 値の種類を Lua の見方で調べる（表かどうか） DLL へ渡す前に写すため
@@ -411,10 +437,12 @@ class LuaScriptRuntime:
         render_source: Any = None,
         apply_effects: Any = None,
         report: CompatibilityReport | None = None,
+        run_shader: Any = None,
     ) -> None:
         """描く側の手を付け替える 使い回すときに、前の描画係を握ったままにしない"""
         self._render_source = render_source
         self._apply_effects = apply_effects
+        self._run_shader = run_shader
         self._report = report if report is not None else global_report
 
     def reset(self) -> None:
@@ -479,6 +507,11 @@ class LuaScriptRuntime:
         globals_table["XOR"] = lambda a, b: int(a) ^ int(b)
         globals_table["NOT"] = lambda a: ~int(a)
         globals_table["SHIFT"] = _shift
+        # 四隅を原点の周りで拡大・回転する本体の関数（lua.txt の ``rotation``） 本体の
+        # 図形ワイプ(シーンチェンジ) がこれで図形の四隅を回す 値を 8 つ返すので Lua で書く
+        # 回る向きは ``obj.rz`` と同じ（画面の下が正の座標で時計回り）と読んだ 確かめたのは
+        # 回さない（角度 0）ときだけ
+        self._lua.execute(_ROTATION)
         globals_table["debug_print"] = self._debug_print
         # 配布スクリプトは共通処理を別ファイルへ切り出している 読めないと
         # 本体の 1 行目で落ちるので、スクリプトフォルダの中だけを許して通す
@@ -518,6 +551,8 @@ class LuaScriptRuntime:
             load_script_module=self.load_script_module,
             emit=emit,
             apply_effects=self._apply_effects,
+            run_shader=self._run_shader,
+            shaders=self._shader_blocks(source),
         )
         with self._lock:
             self._folder = folder
@@ -531,6 +566,16 @@ class LuaScriptRuntime:
                     draws=(state.snapshot(),), failed=True, message=str(exc), state=state
                 )
         return ScriptResult(draws=state.result(), state=state)
+
+    def _shader_blocks(self, source: str) -> dict[str, str]:
+        """本文の頭のピクセルシェーダ 本文ごとに 1 度だけ探す"""
+        found = self._shaders.get(source)
+        if found is None:
+            found = shader_blocks(source)
+            if len(self._shaders) >= _SHADER_SOURCES:
+                self._shaders.clear()
+            self._shaders[source] = found
+        return found
 
     def expand_text(self, text: str, state: ObjectState, *, script: str = "テキスト") -> str:
         """テキスト欄に埋め込んだ Lua（``<?…?>``）を走らせ、画面に出す文字を返す

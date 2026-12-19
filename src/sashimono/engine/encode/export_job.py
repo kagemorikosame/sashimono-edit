@@ -23,7 +23,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from sashimono.compat.aviutl import native, plugin
-from sashimono.compat.aviutl.catalog import script_catalog
+from sashimono.compat.aviutl.catalog import (
+    builtin_script_setting,
+    script_catalog,
+    set_builtin_script_setting,
+)
 from sashimono.compat.aviutl.report import NO_RECORDS, ReportRecords, global_report
 from sashimono.core.i18n import fill_later
 from sashimono.core.model import Project
@@ -98,11 +102,21 @@ class AviUtlRuntime:
     native_modules: bool
     #: ``Plugin`` フォルダの汎用プラグインを全部読んで探すか（:func:`plugin.scan_all`）
     all_plugins: bool
+    #: AviUtl2 本体のフォルダ 空は関連付けから探す（:func:`builtin_script_setting` #593）
+    builtin_folder: str = ""
+    #: 本体のシーンチェンジの台本を読むか
+    builtin_scripts: bool = True
 
     @classmethod
     def capture(cls) -> AviUtlRuntime:
         """このプロセスの今の値を写す"""
-        return cls(native_modules=native.enabled(), all_plugins=plugin.scan_all())
+        folder, enabled = builtin_script_setting()
+        return cls(
+            native_modules=native.enabled(),
+            all_plugins=plugin.scan_all(),
+            builtin_folder=folder,
+            builtin_scripts=enabled,
+        )
 
     def apply(self) -> None:
         """このプロセスへ当てる
@@ -113,6 +127,8 @@ class AviUtlRuntime:
         """
         native.set_enabled(self.native_modules)
         plugin.set_scan_all(self.all_plugins)
+        # 一覧を初めて引くより前に置く 後から入れても、作った一覧は本体の台本を読まない
+        set_builtin_script_setting(self.builtin_folder, enabled=self.builtin_scripts)
         script_catalog()
 
 
