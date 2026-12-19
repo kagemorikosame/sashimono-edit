@@ -11,8 +11,10 @@ import pytest
 from sashimono.compat.aviutl.exo import parse_exo
 from sashimono.compat.aviutl.mapping import map_object
 from sashimono.compat.aviutl.report import CompatibilityReport
+from sashimono.core.io.presets import FORMAT_VERSION as PRESET_VERSION
+from sashimono.core.io.presets import Preset
 from sashimono.core.io.serialize import effect_from_json, effect_to_json
-from sashimono.core.model import AnimatedValue, Effect
+from sashimono.core.model import AnimatedValue, Effect, Interpolation, Keyframe
 from sashimono.core.timebase import FrameRate
 from sashimono.effects import registry
 
@@ -246,6 +248,38 @@ class TestAppearance:
         blur = registry.require("inout_blur")
         assert "spread" in blur.unused_names({"manner": "native"})
         assert "spread" not in blur.unused_names({"manner": "aviutl"})
+
+    @pytest.mark.parametrize(
+        "lines",
+        [
+            "起き上がって登場\n時間=0.6\n勢い=2.0",
+            "何処からともなく登場\n時間=0.3\nぼかし=1.0\n位置=1.5",
+        ],
+    )
+    def test_a_preset_with_the_aviutl_manner_needs_the_new_version(self, lines: str) -> None:
+        # 0.2.9 までの本体は効き方の欄を捨てて今までの動きで黙って当てる（#643 と同じ決まり）
+        effect = _one(lines)
+        assert Preset(name="互換", effects=(effect,)).to_dict()["version"] == PRESET_VERSION == 4
+        native = registry.require(effect.kind).create()
+        assert Preset(name="標準", effects=(native,)).to_dict()["version"] == 1
+
+    def test_a_preset_with_a_measured_move_keeps_the_old_version(self) -> None:
+        # 補間移動と回転は、前からあるベジェと直線のキーフレームへ写すので 0.2.9 でも同じ動き
+        # 版を上げると、前の版で読めるプリセットが読めなくなる
+        curve = AnimatedValue(
+            0.0,
+            (
+                Keyframe(
+                    frame=0,
+                    value=0.0,
+                    interpolation=Interpolation.BEZIER,
+                    control_points=(0.23, 0.205, 0.77, 0.795),
+                ),
+                Keyframe(frame=59, value=300.0),
+            ),
+        )
+        shifted = registry.require("transform").create(pos_x=curve)
+        assert Preset(name="動き", effects=(shifted,)).to_dict()["version"] == 1
 
     def test_the_switch_survives_saving(self) -> None:
         # 保存で落ちると、開き直しただけで AviUtl2 から読んだ動きが今までの動きに戻る
