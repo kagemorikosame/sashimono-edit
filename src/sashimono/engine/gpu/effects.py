@@ -370,7 +370,7 @@ class EffectProcessor:
         if not keep_source:
             self._copy(self._buffers[self._front], self._source)
 
-        for index in range(definition.passes):
+        for index in range(definition.passes_for(effect.params)):
             source_buffer = self._buffers[self._front]
             target = self._buffers[1 - self._front]
 

@@ -66,8 +66,13 @@ FORMAT_NAME = "sashimono-preset"
 #: 項目を知らずに単色で当てるので、グラデーションを使う物だけを版 3 で書き、前の版には
 #: 「新しい形式」で読ませない 使わない物は前と同じ版（層があれば 2、無ければ 1）で書く
 #: 図形の塗りのグラデーションと、エフェクト（グラデーション・模様で塗る）の色のバーの並び
-#: （#364）も同じ理由で版 3 で書く 版 3 はまだどの公開版も書いていないので、同じ版に足した
-FORMAT_VERSION = 3
+#: （#364）も同じ理由で版 3 で書く
+#: 版 4 でエフェクトの効き方の欄（``manner`` #597 #598 #602）を足した 0.2.9 までの本体は
+#: 欄を知らずに捨て、AviUtl2 と同じ効き方のグローやノイズを標準の効き方で黙って当てる
+#: 標準でない効き方を選んだエフェクトを持つ物だけ版 4 で書く 版 3 は 0.2.9 が書いたので足さない
+FORMAT_VERSION = 4
+#: グラデーションを使う（効き方は標準の）プリセットを書く版
+_GRADIENT_VERSION = 3
 #: 縁取りの層を持つ（グラデーションは使わない）プリセットを書く版
 _LAYERED_VERSION = 2
 #: 縁取りの層もグラデーションも持たないプリセットを書く版
@@ -308,13 +313,52 @@ def _version_of(source: GeneratedSource | None, effects: tuple[Effect, ...] = ()
     版 2 までの本体は項目を知らず、図形を単色で、エフェクトを前からの 2 色や「色 1」… で塗る
     """
     held = (*effects, *(e for stroke in (source.strokes if source else ()) for e in stroke.effects))
-    if any(_has_stops(effect) for effect in held):
+    if any(_has_manner(effect) or _has_aviutl_mesh(effect) for effect in held):
         return FORMAT_VERSION
+    if any(_has_stops(effect) for effect in held):
+        return _GRADIENT_VERSION
     if source is None:
         return _PLAIN_VERSION
     if source.kind in ("text", "shape") and uses_gradient(source.params, source.strokes):
-        return FORMAT_VERSION
+        return _GRADIENT_VERSION
     return _LAYERED_VERSION if source.strokes else _PLAIN_VERSION
+
+
+#: 標準でない効き方の名前 エフェクトの種類ごと（:mod:`sashimono.effects.builtin` の選択肢）
+#: 種類で引くのは、スクリプトの欄が同じ ``manner`` という名前を持ちうるため 知らない名前は
+#: 描く側が標準の効き方へ戻すので、前の版でも同じ絵になる（版を上げない）
+_MANNERS: dict[str, frozenset[str]] = {
+    "glow": frozenset({"aviutl_glow", "aviutl_light"}),
+    "noise": frozenset({"aviutl"}),
+    "color_shift": frozenset({"aviutl"}),
+}
+
+
+def _has_manner(effect: Effect) -> bool:
+    """標準でない効き方（AviUtl2 と同じ効き方 #597 #598 #602）を選んだエフェクトか
+
+    前の版は ``manner`` を知らずに捨て、標準の効き方で違う絵を黙って当てる
+    """
+    manner = effect.params.get("manner")
+    return isinstance(manner, str) and manner in _MANNERS.get(effect.kind, frozenset())
+
+
+def _has_aviutl_mesh(effect: Effect) -> bool:
+    """AviUtl2 の 簡易変形・メッシュ変形 と同じ読み方を選んだ四隅の変形か（#594）
+
+    点を絵の真ん中からの位置で持つ・変形率・三角で描く分割数 は、前の版が知らずに捨てる
+    捨てると点を前からのずれとして読み、絵が大きく崩れたまま黙って当たる
+    """
+    if effect.kind != "mesh_deform":
+        return False
+    amount = effect.params.get("amount")
+    moved = isinstance(amount, AnimatedValue) and (amount.keyframes != () or amount.static != 100.0)
+    triangles = effect.params.get("triangles")
+    return (
+        effect.params.get("absolute") is True
+        or moved
+        or (isinstance(triangles, int) and triangles > 0)
+    )
 
 
 def _has_stops(effect: Effect) -> bool:

@@ -108,6 +108,11 @@ def square(size: int = 300, colour: str = "ffffff") -> list[str]:
     ]
 
 
+def circle(size: int, colour: str = "ffffff") -> list[str]:
+    """白い円の図形 周りは透明（画像の見本の周りは不透明な黒）"""
+    return [*square(size, colour)[:1], "図形の種類=円", *square(size, colour)[2:]]
+
+
 def image(path: Path) -> list[str]:
     return ["effect.name=画像ファイル", f"ファイル={path}"]
 
@@ -756,6 +761,73 @@ FIFTH_MOVEMENTS: tuple[tuple[str, str, str], ...] = (
 )
 
 
+#: グローの 形状 の候補（#597） 本体（aviutl2.exe）の文字列でグローの項目の近くに並ぶ名前
+#: 知らない名前は AviUtl2 が既定へ戻すので、既定と同じ絵になった物は選択肢ではないと読む
+GLOW_SHAPES = (
+    "通常",
+    "クロス(4本)",
+    "クロス(6本)",
+    "クロス(8本)",
+    "クロス(10本)",
+    "クロス(12本)",
+    "ライン",
+    "逆光",
+)
+#: グローの項目を 1 つずつ振った見本（名前の番号と、差し替える値）
+GLOW_VARIANTS: tuple[tuple[str, dict[str, str]], ...] = (
+    ("20_ratio50", {"比率": "50.0"}),
+    ("21_ratio0", {"比率": "0.0"}),
+    ("22_angle0", {"角度": "0.00"}),
+    ("23_angle45", {"角度": "45.00"}),
+    ("24_blur0", {"ぼかし": "0"}),
+    ("25_blur10", {"ぼかし": "10"}),
+    ("26_blur50", {"ぼかし": "50"}),
+    ("27_spread10", {"拡散": "10"}),
+    ("28_spread100", {"拡散": "100"}),
+    ("29_strength100", {"強さ": "100.00"}),
+    ("30_threshold0", {"しきい値": "0.0"}),
+    ("31_threshold50", {"しきい値": "50.0"}),
+    ("32_light_only", {"光成分のみ": "1"}),
+    ("33_normal_spread100", {"形状": "通常", "拡散": "100"}),
+    ("34_normal_blur10", {"形状": "通常", "ぼかし": "10"}),
+    ("35_normal_ratio50", {"形状": "通常", "比率": "50.0"}),
+)
+#: 発光の項目を 1 つずつ振った見本（点 1 つ #597）
+LIGHT_VARIANTS: tuple[tuple[str, dict[str, str]], ...] = (
+    ("10_dot", {}),
+    ("11_dot_spread50", {"拡散": "50"}),
+    ("12_dot_spread500", {"拡散": "500"}),
+    ("13_dot_strength50", {"強さ": "50.0"}),
+    ("14_dot_strength200", {"強さ": "200.0"}),
+    ("15_dot_threshold50", {"しきい値": "50.0"}),
+    ("16_dot_threshold0", {"しきい値": "0.0"}),
+)
+#: 色ずれの種類（#602） 本体の文字列から拾った 6 つ
+SHIFT_KINDS = ("赤緑A", "赤青A", "緑青A", "赤緑B", "赤青B", "緑青B")
+SHIFT_VARIANTS: tuple[tuple[str, dict[str, str]], ...] = (
+    ("10_angle0", {"角度": "0.00"}),
+    ("11_angle45", {"角度": "45.00"}),
+    ("12_width20", {"ずれ幅": "20.0"}),
+    ("13_strength50", {"強さ": "50"}),
+    ("14_kindB_angle0", {"色ずれの種類": "赤緑B", "角度": "0.00"}),
+    ("15_width20_B", {"色ずれの種類": "赤緑B", "ずれ幅": "20.0"}),
+)
+#: ノイズの種類（#598） 本体の文字列に Type6 まで並ぶ
+NOISE_KINDS = ("Type1", "Type2", "Type3", "Type4", "Type5", "Type6")
+NOISE_VARIANTS: tuple[tuple[str, dict[str, str]], ...] = (
+    ("20_periodx3", {"周期X": "3.00"}),
+    ("21_periody3", {"周期Y": "3.00"}),
+    ("22_period10", {"周期X": "10.00", "周期Y": "10.00"}),
+    ("23_period_half", {"周期X": "0.50", "周期Y": "0.50"}),
+    ("24_bright", {"合成モード": "明るさと乗算"}),
+    ("25_strength50", {"強さ": "50.0"}),
+    ("26_threshold50", {"しきい値": "50.0"}),
+    ("27_seed1", {"シード": "1"}),
+    ("28_type3_period10", {"ノイズの種類": "Type3", "周期X": "10.00", "周期Y": "10.00"}),
+    ("29_type5_period10", {"ノイズの種類": "Type5", "周期X": "10.00", "周期Y": "10.00"}),
+)
+
+
 def probes_fifth(folder: Path) -> tuple[Probe, ...]:
     """5 回目（#460） 写したフィルタの既定の項目と、移動方法
 
@@ -796,9 +868,24 @@ def probes_fifth(folder: Path) -> tuple[Probe, ...]:
     add("f5gl02_ratio50", image(dots), _with(d["グロー"], 比率="50.0"))
     add("f5gl03_angle0", image(dots), _with(d["グロー"], 角度="0.00"))
     add("f5gl04_blur10", image(dots), _with(d["グロー"], ぼかし="10"))
+    # 光の形と広がりは点 1 つで読む（#597） 点が並ぶと隣の光と重なり、届く距離が読めない
+    glow = d["グロー"]
+    for index, shape in enumerate(GLOW_SHAPES, start=5):
+        add(f"f5gl{index:02d}_shape_{index - 5}", image(dot), _with(glow, 形状=shape))
+    for name, changes in GLOW_VARIANTS:
+        add(f"f5gl{name}", image(dot), _with(glow, **changes))
     add("f5hk01_default", image(dots), d["発光"])
     add("f5hk02_spread50", image(dots), _with(d["発光"], 拡散="50"))
+    for name, changes in LIGHT_VARIANTS:
+        add(f"f5hk{name}", image(dot), _with(d["発光"], **changes))
+    add("f5hk20_square", square(100), d["発光"])
+    add("f5gl40_square", square(100), glow)
     add("f5cs01_default", white, d["色ずれ"])
+    # 色ずれの種類は本体の文字列に並ぶ 6 つ（#602） 白い四角なら 3 つの色がどちらへ動くかが見える
+    for index, kind in enumerate(SHIFT_KINDS, start=2):
+        add(f"f5cs{index:02d}_kind_{index - 2}", white, _with(d["色ずれ"], 色ずれの種類=kind))
+    for name, changes in SHIFT_VARIANTS:
+        add(f"f5cs{name}", white, _with(d["色ずれ"], **changes))
     add("f5ck01_default", image(patches), d["カラーキー"])
     add("f5ck02_luma0", image(patches), _with(d["カラーキー"], 輝度範囲="0"))
     add("f5ed01_default", white, d["エッジ抽出"])
@@ -808,6 +895,72 @@ def probes_fifth(folder: Path) -> tuple[Probe, ...]:
     add("f5pc02_zoom200", image(patches), _with(d["極座標変換"], 拡大率="200.00"))
     add("f5nz01_default", white, d["ノイズ"])
     add("f5nz02_period3", white, _with(d["ノイズ"], 周期X="3.00", 周期Y="3.00"))
+    # 乱数なので画素ではなく明るさの散らばりと粒の大きさで比べる（#598）
+    for index, kind in enumerate(NOISE_KINDS, start=3):
+        add(f"f5nz{index:02d}_type_{index - 3}", white, _with(d["ノイズ"], ノイズの種類=kind))
+    for name, changes in NOISE_VARIANTS:
+        add(f"f5nz{name}", white, _with(d["ノイズ"], **changes))
+    add("f5nz40_patches", image(patches), d["ノイズ"])
+    add("f5nz41_patches_bright", image(patches), _with(d["ノイズ"], 合成モード="明るさと乗算"))
+    # 合成モードは黒の上では見分けられない（アルファ値を掛けても明るさを掛けても同じ暗さ）
+    # 灰の板の上に重ね、透けて灰が見えるか暗くなるかで読む
+    grey = [square(1000, "808080"), draw()]
+    for name, mode in (("42_over_alpha", "アルファ値と乗算"), ("43_over_bright", "明るさと乗算")):
+        found.append(
+            Probe(f"f5nz{name}", (grey, [white, _with(d["ノイズ"], 合成モード=mode), draw()]))
+        )
+    # 粒の大きさは広い所で自己相関を取る 300 の四角では周期 1 の粒が数個しか入らない
+    for index, kind in enumerate(NOISE_KINDS):
+        add(f"f5nz{50 + index}_wide_{index}", square(800), _with(d["ノイズ"], ノイズの種類=kind))
+    # 色ずれの A と B は白い不透明な四角では同じ絵になった 半透明と色のある絵で分かれるかを見る
+    faint = draw()
+    faint[faint.index("透明度=0.00")] = "透明度=50.00"
+    for kind in ("赤緑A", "赤緑B"):
+        tag = "a" if kind.endswith("A") else "b"
+        found.append(
+            Probe(
+                f"f5cs20_faint_{tag}", single(white, _with(d["色ずれ"], 色ずれの種類=kind), faint)
+            )
+        )
+        add(
+            f"f5cs21_patches_{tag}",
+            image(patches),
+            _with(d["色ずれ"], 色ずれの種類=kind, ずれ幅="20.0"),
+        )
+        found.append(
+            Probe(
+                f"f5cs22_over_{tag}",
+                (grey, [white, _with(d["色ずれ"], 色ずれの種類=kind, ずれ幅="20.0"), draw()]),
+            )
+        )
+    # 発光は点 1 つでは暗すぎて 8 ビットに丸まる 四角で強さとしきい値と拡散を振る
+    for name, changes in (
+        ("21_square_strength50", {"強さ": "50.0"}),
+        ("22_square_strength200", {"強さ": "200.0"}),
+        ("23_square_threshold50", {"しきい値": "50.0"}),
+        ("24_square_spread50", {"拡散": "50"}),
+        ("25_square_spread500", {"拡散": "500"}),
+        ("26_square_tint", {"光色": "ff0000"}),
+    ):
+        add(f"f5hk{name}", square(100), _with(d["発光"], **changes))
+    add("f5hk27_patches", image(patches), _with(d["発光"], しきい値="30.0"))
+    for name, changes in (
+        ("41_cross6_ratio50", {"形状": "クロス(6本)", "比率": "50.0"}),
+        ("42_cross8_ratio50", {"形状": "クロス(8本)", "比率": "50.0"}),
+        ("43_line_ratio50", {"形状": "ライン", "比率": "50.0"}),
+        ("44_line_angle0", {"形状": "ライン", "角度": "0.00"}),
+        ("45_tint", {"光色": "ff0000"}),
+        ("46_normal_angle0", {"形状": "通常", "角度": "0.00"}),
+    ):
+        add(f"f5gl{name}", image(dot), _with(glow, **changes))
+    # 大きな四角の光は点から測った光の半分ほどだった 透けた周りか大きさのどちらで決まるかを見る
+    add("f5gl50_square200", square(200), glow)
+    add("f5gl51_square50", square(50), glow)
+    add("f5gl52_square_image", image(folder / "square_on_black.png"), glow)
+    add("f5gl53_circle", circle(13), glow)
+    add("f5gl54_square_normal", square(100), _with(glow, 形状="通常"))
+    add("f5gl47_patches", image(patches), _with(glow, しきい値="30.0"))
+    add("f5gl48_patches_normal", image(patches), _with(glow, しきい値="30.0", 形状="通常"))
     for key, name in (
         ("振動", "f5an01_shake"),
         ("震える", "f5an02_tremble"),
@@ -1177,6 +1330,14 @@ def dots_png(
     return _png(width, height, b"".join(rows))
 
 
+def square_on_black_png(size: int = 200, inner: int = 100) -> bytes:
+    """不透明な黒の上の白い四角 図形の四角（周りが透明）と光り方を比べる"""
+    pixels = np.zeros((size, size, 3), np.uint8)
+    low = (size - inner) // 2
+    pixels[low : low + inner, low : low + inner] = 255
+    return _png(size, size, b"".join(b"\x00" + pixels[y].tobytes() for y in range(size)))
+
+
 def blue_png() -> bytes:
     return _png(1, 1, b"\x00\x00\x00\xff")
 
@@ -1269,6 +1430,7 @@ def command_build(
     (folder / "blue.png").write_bytes(blue_png())
     (folder / "greys.png").write_bytes(greys_png())
     (folder / "dot.png").write_bytes(dots_png(200, 200, 200, 6))
+    (folder / "square_on_black.png").write_bytes(square_on_black_png())
     (folder / "grey_dot.png").write_bytes(dots_png(200, 200, 200, 6, value=128))
     for name, picture in (
         ("checker.png", checker_png),

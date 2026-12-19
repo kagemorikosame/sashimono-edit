@@ -16,6 +16,8 @@ import pytest
 from sashimono.compat.aviutl.exo import parse_exo
 from sashimono.compat.aviutl.mapping import map_object, script_filter_effects
 from sashimono.compat.aviutl.report import CompatibilityReport
+from sashimono.core.io.presets import FORMAT_VERSION as PRESET_VERSION
+from sashimono.core.io.presets import Preset
 from sashimono.core.io.serialize import project_from_dict, project_to_dict
 from sashimono.core.model import (
     AnimatedValue,
@@ -300,6 +302,17 @@ class TestSaved:
         loaded = project_from_dict(project_to_dict(project))
         clip = loaded.timeline.tracks[0].clips[0]
         assert clip.effects == project.timeline.tracks[0].clips[0].effects
+
+    def test_a_preset_with_the_aviutl_mesh_is_refused_by_older_versions(self) -> None:
+        """0.2.9 までの本体は 点を絵の真ん中からの位置で持つ・変形率・三角で描く分割数 を捨て、
+        点を前からのずれとして読んで崩れた絵を黙って当てる 新しい版（4）で書いて止めさせる
+        """
+        definition = registry.require("mesh_deform")
+        for changes in ({"absolute": True}, {"amount": 50.0}, {"triangles": 2}):
+            written = Preset(name="互換", effects=(definition.create(**changes),)).to_dict()
+            assert written["version"] == PRESET_VERSION
+        plain = Preset(name="標準", effects=(definition.create(point0_x=10.0),)).to_dict()
+        assert plain["version"] == 1
 
     def test_an_old_mesh_deform_opens_as_offsets(self) -> None:
         """足す前の作品の mesh_deform には absolute と amount が無い 前と同じずらしで開く"""
