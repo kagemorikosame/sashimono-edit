@@ -1283,25 +1283,32 @@ def _placement(
         "描画設定",
         log,
     )
+    # 回転 と (回転) の付く移動方法は組の相手の行も使う（#606） 位置は X Y Z が、
+    # 向きは X軸回転 Y軸回転 Z軸回転 が 1 つの組
+    place = (entry.params.get("X"), entry.params.get("Y"), entry.params.get("Z"))
+    turn = (
+        entry.params.get("X軸回転"),
+        entry.params.get("Y軸回転"),
+        entry.params.get("回転") or entry.params.get("Z軸回転"),
+    )
     return {
         "pos_x": animated_value(
-            entry.params.get("X"), points=points, log=log, label="描画設定の X"
+            place[0], points=points, log=log, label="描画設定の X", group=place, axis=0
         ),
         # Y は AviUtl が下向き正 こちらは上向き正なので符号を反転する
         "pos_y": animated_value(
-            entry.params.get("Y"),
+            place[1],
             points=points,
             log=log,
             label="描画設定の Y",
             convert=lambda value: -value,
+            group=place,
+            axis=1,
         ),
         "scale": scale,
         "scale_y": scale_y,
         "rotation": animated_value(
-            entry.params.get("回転") or entry.params.get("Z軸回転"),
-            points=points,
-            log=log,
-            label="描画設定の回転",
+            turn[2], points=points, log=log, label="描画設定の回転", group=turn, axis=2
         ),
     }
 
@@ -1428,6 +1435,22 @@ def _varies(motion: Motion) -> bool:
     return motion.moves or bool(motion.flags & (FLAG_EXPRESSION | FLAG_SCRIPT))
 
 
+def _axis_group(params: dict[str, str], key: str) -> tuple[tuple[str | None, ...] | None, int]:
+    """``key`` の属する X Y Z の組の行の並びと、その中で何番目か 組でなければ ``(None, 0)``
+
+    AviUtl2 の 回転 と (回転) の付く移動方法は組の相手の値も使う（#606） 組は名前の頭か末尾の
+    X Y Z だけが違う項目（``中心X`` ``中心Y`` ``中心Z`` ``X軸回転`` ``Y軸回転`` ``Z軸回転``）
+    """
+    if not key:
+        return None, 0
+    for head, letter, tail in ((key[:-1], key[-1], ""), ("", key[0], key[1:])):
+        if letter in "XYZ":
+            names = [head + each + tail for each in "XYZ"]
+            if sum(name in params for name in names) >= 2:
+                return tuple(params.get(name) for name in names), "XYZ".index(letter)
+    return None, 0
+
+
 def _spec_value(
     spec: ParameterSpec,
     raw: str,
@@ -1435,6 +1458,8 @@ def _spec_value(
     log: CompatibilityReport,
     label: str,
     convert: Callable[[float], float] | None = None,
+    group: tuple[str | None, ...] | None = None,
+    axis: int = 0,
 ) -> ParamInput:
     """仕様に合わせて値を渡す形へ
 
@@ -1442,6 +1467,7 @@ def _spec_value(
     :class:`AnimatedValue` に包むと、``coerce`` が型違いとして既定値へ落とす
 
     ``convert`` は対応表が持つ値の直し（Y の向きなど） 直してから範囲へ収める
+    ``group`` と ``axis`` は :func:`_axis_group` が返す組
     """
     motion = parse_motion(raw)
     if isinstance(spec, TrackSpec | ValueSpec):
@@ -1459,7 +1485,14 @@ def _spec_value(
             return value
         adjust = spec.clamp if convert is None else (lambda value: spec.clamp(convert(value)))
         return animated_value(
-            raw, points=points, log=log, label=label, convert=adjust, default=spec.default
+            raw,
+            points=points,
+            log=log,
+            label=label,
+            convert=adjust,
+            default=spec.default,
+            group=group,
+            axis=axis,
         )
     if isinstance(spec, ColorSpec):
         # エイリアスの色は ``ffd400`` のような 16 進の文字 そのまま渡すと
@@ -2350,8 +2383,11 @@ def _appearance_extras(
         return
 
     if entry.name == "起き上がって登場":
-        if entry.number("勢い") != 0.0:
-            log.note_missing("起き上がって登場の勢い")
+        # 奥へ寝かせて、勢い で行き過ぎて揺れる AviUtl2 の動き（#606） 時間の曲線も自前で持つ
+        # 書かれていなければ AviUtl2 の既定（勢い 2）で動く 0 にすると揺れが消える
+        params["aviutl2"] = True
+        if not _put_raw(definition, params, "force", entry, "勢い", points, log):
+            _put(definition, params, "force", 2.0)
         return
 
     if entry.name == "弾んで登場":
@@ -2363,10 +2399,12 @@ def _appearance_extras(
         return
 
     if entry.name == "何処からともなく登場":
+        # フレームごとにばらばらの帯が出る AviUtl2 の動き（#606） ぼかし は帯に沿うぶれの長さ
+        params["aviutl2"] = True
         _put_raw(definition, params, "radius", entry, "ぼかし", points, log)
-        if entry.number("位置") != 0.0:
-            log.note_missing("何処からともなく登場の位置（ずれながら出る）")
-        del points
+        # 位置 が書かれていなければ AviUtl2 の既定（1.5）でずれる
+        if not _put_raw(definition, params, "spread", entry, "位置", points, log):
+            _put(definition, params, "spread", 1.5)
         return
 
 
@@ -2401,8 +2439,18 @@ def _put_raw(
     raw = entry.params.get(source)
     if spec is None or raw is None:
         return False
+    group, axis = _axis_group(entry.params, source)
     params[spec.name] = spec.coerce(
-        _spec_value(spec, raw, points, log, f"{entry.name}の{source}", convert=convert)
+        _spec_value(
+            spec,
+            raw,
+            points,
+            log,
+            f"{entry.name}の{source}",
+            convert=convert,
+            group=group,
+            axis=axis,
+        )
     )
     return True
 
@@ -2464,6 +2512,7 @@ def _filter(
         target = names.get(source_name)
         if target is not None:
             handled.add(source_name)
+            group, axis = _axis_group(entry.params, source_name)
             for field in (target.name, target.also):
                 spec = definition.spec(field) if field is not None else None
                 if spec is not None:
@@ -2475,6 +2524,8 @@ def _filter(
                             log,
                             f"{entry.name}の{source_name}",
                             convert=target.convert,
+                            group=group,
+                            axis=axis,
                         )
                     )
             continue

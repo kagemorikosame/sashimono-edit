@@ -11,8 +11,10 @@ import pytest
 from sashimono.compat.aviutl.exo import parse_exo
 from sashimono.compat.aviutl.mapping import map_object
 from sashimono.compat.aviutl.report import CompatibilityReport
+from sashimono.core.io.serialize import effect_from_json, effect_to_json
 from sashimono.core.model import AnimatedValue, Effect
 from sashimono.core.timebase import FrameRate
+from sashimono.effects import registry
 
 RATE = FrameRate(60)
 
@@ -212,11 +214,45 @@ class TestAppearance:
         assert effect.params["easing"] == "sine"
         assert effect.params["easing_mode"] == "inout"
 
-    def test_settings_that_cannot_be_copied_are_recorded(self) -> None:
-        # 勢い を黙って捨てると、起き上がり方が違うのに互換性レポートに出ず、
-        # 埋める穴として数えられない
-        _, report = _effects("起き上がって登場\n時間=0.6\n勢い=2.0")
-        assert any("勢い" in line for line in report.lines())
+    def test_get_up_behaves_as_in_aviutl2(self) -> None:
+        # AviUtl2 と同じ効き方を入れないと、手前へ寝て勢いの揺れも無い別の動きになる（#606）
+        effects, report = _effects("起き上がって登場\n時間=0.6\n勢い=2.0")
+        effect = effects[0]
+        assert effect.kind == "inout_getup"
+        assert effect.params["aviutl2"] is True
+        assert _value(effect, "force") == 2.0
+        assert not any("勢い" in line for line in report.lines())
+
+    def test_from_nowhere_behaves_as_in_aviutl2(self) -> None:
+        # 位置 を捨てると、ずれながら出る帯がその場でぼけるだけになる（#606）
+        effects, report = _effects("何処からともなく登場\n時間=0.3\nぼかし=1.0\n位置=1.5")
+        effect = effects[0]
+        assert effect.kind == "inout_blur"
+        assert effect.params["aviutl2"] is True
+        assert _value(effect, "spread") == 1.5
+        assert _value(effect, "radius") == 1.0
+        assert not any("位置" in line for line in report.lines())
+
+    def test_the_new_switch_is_off_by_default(self) -> None:
+        # 既定が入だと、AviUtl2 から読んでいない今までのプロジェクトの見た目が変わる
+        for kind in ("inout_getup", "inout_blur"):
+            assert registry.require(kind).create().params["aviutl2"] is False
+
+    def test_the_switch_survives_saving(self) -> None:
+        # 保存で落ちると、開き直しただけで AviUtl2 から読んだ動きが今までの動きに戻る
+        effect = _one("起き上がって登場\n時間=0.6\n勢い=2.0")
+        loaded = effect_from_json(effect_to_json(effect))
+        assert loaded.params["aviutl2"] is True
+        assert _value(loaded, "force") == 2.0
+
+    def test_an_old_file_opens_with_the_old_look(self) -> None:
+        # 項目を知らない前の版のファイルは、切として開く 入として開くと見た目が変わる
+        definition = registry.require("inout_blur")
+        raw = effect_to_json(definition.create())
+        raw["params"].pop("aviutl2")
+        raw["params"].pop("spread")
+        loaded = effect_from_json(raw)
+        assert definition.normalize(dict(loaded.params))["aviutl2"] is False
 
 
 class TestShapesAndSwings:

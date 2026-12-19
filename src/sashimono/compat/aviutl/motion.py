@@ -21,10 +21,10 @@ AviUtl は動きの付いた数値項目を 1 行で書く 値を並べ、最後
 - 移動方法が書かれていなければ、ただの 1 つの値
 
 **ここで写せるのは、値の並びと中間点までの補間と、AviUtl2 に描かせて決まりを測った
-スクリプトの動き（反復移動・ランダム移動・移動量指定 #460）**
-回転・中間点の 3 つ以上ある補間移動・参照式は再現できないので、先頭の値（補間移動は
-イージングの近似）で写して未対応として記録する 黙って直線で動かすと、実物と違う動きが
-出たまま気付けない
+動き（反復移動・ランダム移動・移動量指定 #460、補間移動・回転・(回転) の付く物 #605 #606）**
+参照式は再現できないので、先頭の値で写して未対応として記録する 中間点のある補間移動は
+式を突き止めきれていないので、測った形に寄せた近似で写して記録する 黙って直線で動かすと、
+実物と違う動きが出たまま気付けない
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ import math
 import random
 import re
 import zlib
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from sashimono.compat.aviutl.report import CompatibilityReport
@@ -76,10 +76,14 @@ _INTERPOLATIONS: dict[str, Interpolation] = {
 #: 値が 1 つだけ並ぶときの書かれ方 空は移動方法そのものが書かれていない行
 _STILL = frozenset({"", "移動無し"})
 
-#: 中身を写せない移動方法 先頭の値で止めて記録に残す
-#: 回転 は値の並びが位置ではなく回転として効き（-300 から 300 の X が画面の外まで回った）、
-#: 決まりを突き止めていない（#460 の 5 回目 f5mv07）
-_UNSUPPORTED = frozenset({"回転"})
+#: 中身を写せない移動方法 先頭の値で止めて記録に残す 今は無い（回転 は #606 で測って写した）
+_UNSUPPORTED: frozenset[str] = frozenset()
+
+#: 本体の隣の台本の移動方法 回転（#606） 始めの値を終わりの値の周りに回す
+_SPIN = "回転"
+#: 回転 の設定値の既定 AviUtl2 v2.1.6a は名前だけ書いた行を ``|360`` で保存し、設定値の無い行も
+#: 360 と同じ動きだった（#606 の m6rt07）
+_SPIN_DEGREES = 360.0
 
 #: AviUtl2 に描かせて決まりを測ったスクリプトの移動方法（#460 の 5 回目 f5mv05 06 08）
 #: 1 フレームずつの値をキーフレームに焼いて写す
@@ -101,8 +105,33 @@ _TAIL_SAMPLES = 32
 #: 時間制御の曲線を持つもの 値の並びは読めるが、時間の伸縮は写せない
 _TIME_CONTROLLED = frozenset({"直線移動(時間制御)", "補間移動(時間制御)"})
 
-#: 移動そのものを回転として扱うもの 中心の位置がファイルに出ないので写せない
+#: 組の値を角度の組として回すもの（#606） 組（X Y Z など）の値を X → Y → Z の回転の角度と見て、
+#: 始めと終わりの向きの間を最短の向きで回し、また角度の組へ戻した値を使う
 _ROTATED = frozenset({"直線移動(回転)", "補間移動(回転)"})
+
+#: 補間移動 の値が 2 つのときの形（#605） CSS の ``cubic-bezier`` と同じ 4 つの数で、旗ごとに違う
+#: AviUtl2 v2.1.6a に 30・60・120 フレームと振れ幅 100・600 で描かせると、どれも同じ形へ
+#: 0.6 画素以内で重なった 旗の 1（加速）は始めの傾きが 0、2（減速）は終わりの傾きが 0 になる
+_HOKAN_TWO: dict[int, tuple[float, float, float, float]] = {
+    0: (0.23, 0.205, 0.77, 0.795),
+    FLAG_ACCELERATE: (0.288, 0.0, 0.721, 0.749),
+    FLAG_DECELERATE: (0.275, 0.247, 0.712, 1.0),
+    FLAG_ACCELERATE | FLAG_DECELERATE: (0.289, 0.0, 0.711, 1.0),
+}
+
+#: 補間移動(回転) の値が 2 つのときの、回す割合の形（#606 の m6lr06 0.6 画素以内）
+_HOKAN_ROTATED_TWO = (0.324, 0.181, 0.671, 0.81)
+
+#: 中間点のある補間移動の近似（#605） 中間点での速さは、前後の点を結んだ傾きの何倍か
+#: 向きが同じ側へ続く中間点で、測った速さは傾きの 1.1〜1.15 倍だった
+_HOKAN_SPEED = 1.13
+#: 折り返す中間点（前後で向きが変わるか、片側が止まっている）の、曲がりの時間の長さ
+#: 前後の区間の短い方に対する割合 折り返しの前後 10 フレームほどで曲がり、その外は真っ直ぐに近かった
+_HOKAN_TURN = 0.35
+#: 両端の曲がりの時間の長さ 区間に対する割合
+_HOKAN_END = 0.3
+#: 旗で止まって始まる（終わる）端の曲がりの時間の長さ 区間に対する割合
+_HOKAN_STILL_END = 0.25
 
 
 #: AviUtl1 のトラックバーの行 ``始点,終点,移動方法の番号``
@@ -216,12 +245,11 @@ def _note(motion: Motion, log: CompatibilityReport, label: str) -> bool:
         # 時間制御の曲線は ``|`` の後ろに来うる 既定の曲線（何も書かれていない行）は、
         # AviUtl2 に描かせると直線移動と 1 画素も違わなかった（#460 の 5 回目 f5mv10 f5mv12）
         log.note_missing("AviUtl の時間制御（時間の伸縮は写せない）")
-    if motion.method in _ROTATED:
-        log.note_missing("AviUtl の移動方法の回転（中心の位置が書かれていない）")
-    if motion.method.startswith("補間移動"):
-        # 値が 2 つでも AviUtl2 の動きは直線から最大 5 画素（600 動く中で）ずれ、中間点のある物は
-        # 3 次の当てはめでも 11 画素ずれて決まりが分からない（#460 の 5 回目 f5mv02 f5mv03）
-        log.note_missing("AviUtl の補間移動（イージングで代用した近似）")
+    if motion.method in ("補間移動", "補間移動(回転)") and len(motion.values) > 2:
+        # 値が 2 つの物は測った形で写せる 中間点のある物は、折り返しの近くで時間の進みが
+        # 区間の中で変わり、区間ごとの 3 次の曲線では 11 画素ずれて式を決めきれなかった
+        # （#605 の m6hk02 など） 測った形に寄せた近似なので記録に残す
+        log.note_missing("AviUtl の補間移動の中間点（測った形に寄せた近似）")
     return True
 
 
@@ -233,6 +261,8 @@ def animated_value(
     label: str,
     default: float = 0.0,
     convert: Callable[[float], float] | None = None,
+    group: Sequence[str | None] | None = None,
+    axis: int = 0,
 ) -> AnimatedValue:
     """1 行の値を :class:`AnimatedValue` へ
 
@@ -242,6 +272,10 @@ def animated_value(
     見ないので、値が 2 つしか無い）
 
     ``convert`` は値を写すときの変換 Y のように向きが逆の項目で使う
+
+    ``group`` は同じ組（``X`` ``Y`` ``Z`` のように ``Group`` の行で区切られた項目）の行の並びで、
+    ``axis`` はその中でこの行が何番目か 回転 と (回転) の付く移動方法は組の相手の値も使う
+    （#606） 組でない項目は ``None`` のまま渡す
     """
     scale = convert if convert is not None else (lambda value: value)
     motion = parse_motion(raw)
@@ -262,9 +296,19 @@ def animated_value(
             return AnimatedValue(keyframes[0].value, keyframes)
         return AnimatedValue(scale(motion.first))
 
+    if motion.method == _SPIN and not motion.flags & FLAG_EXPRESSION:
+        spun = _spun(motion, points, group, axis, log, label)
+        if spun is None:
+            return AnimatedValue(scale(motion.first))
+        return _baked(spun, scale)
+
     # 写せるかどうかは先に見る 値が動かなくても、参照式やスクリプトなら
     # 時間で変わりうる 記録に残さないと、静止したことに気付けない
     usable = _note(motion, log, label)
+    if motion.method in _ROTATED and usable:
+        turned = _turned(motion, points, group, axis, log, label)
+        if turned is not None:
+            return _baked(turned, scale)
     if not motion.moves or not usable:
         return AnimatedValue(scale(motion.first))
 
@@ -277,6 +321,9 @@ def animated_value(
         # 時間制御は中間点を見ない決まりなので、値が 2 つでも壊れてはいない
         # （そちらは時間の伸縮を写せないことを別に記録している）
         log.note_missing(f"AviUtl の中間点より値が少ない: {label}")
+    if motion.method == "補間移動":
+        keyframes = _hokan(motion.values, frames, motion.flags, scale)
+        return AnimatedValue(keyframes[0].value, keyframes)
     interpolation = _interpolation(motion)
     keyframes = tuple(
         Keyframe(frame=frame, value=scale(value), interpolation=interpolation)
@@ -421,3 +468,377 @@ def _frames_for(motion: Motion, points: tuple[int, ...]) -> tuple[int, ...] | No
     if any(right <= left for left, right in itertools.pairwise(chosen)):
         return None
     return chosen
+
+
+# --- 補間移動（#605） ---------------------------------------------------------------------
+
+
+def _hokan(
+    values: tuple[float, ...],
+    frames: tuple[int, ...],
+    flags: int,
+    scale: Callable[[float], float],
+) -> tuple[Keyframe, ...]:
+    """補間移動をベジェのキーフレームへ 読み込んだ後も Sashimono の画面から曲線を直せる
+
+    値が 2 つなら測った形（:data:`_HOKAN_TWO`）をそのまま使う 中間点があれば、中間点ごとの
+    速さと曲がりの時間の長さを測った決まりから決め、区間ごとのベジェにする
+    （:func:`_hokan_handles`） 値の変わらない区間は止まったまま（AviUtl2 も 1 画素も動かなかった）
+    """
+    ends = flags & (FLAG_ACCELERATE | FLAG_DECELERATE)
+    if len(values) == 2:
+        points: list[tuple[float, float, float, float] | None] = [_HOKAN_TWO[ends]]
+    else:
+        points = _hokan_handles(
+            values,
+            frames,
+            still_start=bool(flags & FLAG_ACCELERATE),
+            still_end=bool(flags & FLAG_DECELERATE),
+        )
+    keyframes: list[Keyframe] = []
+    for index, frame in enumerate(frames):
+        control = points[index] if index < len(points) else None
+        if control is None:
+            keyframes.append(Keyframe(frame=frame, value=scale(values[index])))
+        else:
+            keyframes.append(
+                Keyframe(
+                    frame=frame,
+                    value=scale(values[index]),
+                    interpolation=Interpolation.BEZIER,
+                    control_points=control,
+                )
+            )
+    return tuple(keyframes)
+
+
+def _hokan_handles(
+    values: tuple[float, ...],
+    frames: tuple[int, ...],
+    *,
+    still_start: bool,
+    still_end: bool,
+) -> list[tuple[float, float, float, float] | None]:
+    """中間点のある補間移動の、区間ごとのベジェの制御点（値の変わらない区間は ``None``）
+
+    AviUtl2 v2.1.6a に 11 通りの中間点の並びを描かせて測った（#605 の m6hk）
+
+    - 中間点の速さ 前後で向きが変わるか片側が止まっていれば 0 そうでなければ前後の点を
+      結んだ傾きの :data:`_HOKAN_SPEED` 倍
+    - 両端の速さ 端の区間の値の差の 1.5 倍から次の区間の値の差の 0.5 倍を引いて端の区間の
+      長さで割り、:data:`_HOKAN_SPEED` の半分を掛けた物 加速の旗で始めが、減速の旗で終わりが 0
+      （旗 1 の m6hk13 は、始めの区間が旗 3 の m6hk09 と、終わりの区間が旗 0 の m6hk02 と
+      同じ絵だった）
+    - 曲がりの時間の長さ 折り返す中間点は前後の区間の短い方の :data:`_HOKAN_TURN`、
+      両端は区間の :data:`_HOKAN_END`、そのほかは区間の 3 分の 1
+
+    区間ごとの 3 次の曲線（時間に沿って一様）では、折り返しのそばで 11 画素ずれた
+    曲がりの時間を変えた 2 次元のベジェにすると、測った 11 通りで最大 23 画素（600 動く中で）
+    まで寄った 式そのものは突き止めきれていない
+    """
+    count = len(values)
+    spans = [frames[index + 1] - frames[index] for index in range(count - 1)]
+    speed = [0.0] * count
+    turning = [False] * count
+    for index in range(1, count - 1):
+        before = values[index] - values[index - 1]
+        after = values[index + 1] - values[index]
+        if before * after <= 0.0:
+            turning[index] = True
+            continue
+        speed[index] = (
+            _HOKAN_SPEED
+            * (values[index + 1] - values[index - 1])
+            / (frames[index + 1] - frames[index - 1])
+        )
+    # 次の区間は長さで割らない 区間の長さを変えた m6hk04 m6hk12 で、こちらの方が合った
+    half = _HOKAN_SPEED / 2.0
+    first = values[1] - values[0]
+    last = values[-1] - values[-2]
+    speed[0] = (
+        0.0 if still_start else half * (1.5 * first - 0.5 * (values[2] - values[1])) / spans[0]
+    )
+    speed[-1] = (
+        0.0 if still_end else half * (1.5 * last - 0.5 * (values[-2] - values[-3])) / spans[-1]
+    )
+
+    def handle(index: int, span: int) -> float:
+        if (index == 0 and still_start) or (index == count - 1 and still_end):
+            return _HOKAN_STILL_END * span
+        if index in (0, count - 1):
+            return _HOKAN_END * span
+        if turning[index]:
+            return _HOKAN_TURN * min(spans[index - 1], spans[index])
+        return span / 3.0
+
+    controls: list[tuple[float, float, float, float] | None] = []
+    for index in range(count - 1):
+        rise = values[index + 1] - values[index]
+        span = spans[index]
+        if rise == 0.0:
+            controls.append(None)
+            continue
+        out = handle(index, span)
+        into = handle(index + 1, span)
+        if out + into > span:
+            # 区間より長い腕は時間が戻る曲線になる 区間に収まるよう縮める
+            shrink = span / (out + into)
+            out, into = out * shrink, into * shrink
+        controls.append(
+            (
+                out / span,
+                out * speed[index] / rise,
+                1.0 - into / span,
+                1.0 - into * speed[index + 1] / rise,
+            )
+        )
+    return controls
+
+
+# --- 回転 と (回転)（#606） ---------------------------------------------------------------
+
+
+def _baked(samples: list[tuple[int, float]], scale: Callable[[float], float]) -> AnimatedValue:
+    """1 フレームずつ測った決まりで出した値を、直線で結ぶキーフレームへ"""
+    keyframes = tuple(
+        Keyframe(frame=frame, value=scale(value), interpolation=Interpolation.LINEAR)
+        for frame, value in samples
+    )
+    return AnimatedValue(keyframes[0].value, keyframes)
+
+
+def _sample_frames(start: int, stop: int) -> list[int]:
+    """区間の中で値を出すフレーム 長い区間は間を空けて :data:`_BAKE_LIMIT` 個までにする
+
+    回る動きは滑らかなので、間を空けても直線で結んだ差は小さい 1 フレームずつ焼くと、
+    何時間もある区間でキーフレームが何十万にもなる
+    """
+    length = stop - start
+    step = max(1, math.ceil(length / _BAKE_LIMIT))
+    found = list(range(start, stop, step))
+    found.append(stop)
+    return found
+
+
+def _partner(group: Sequence[str | None] | None, axis: int) -> Motion | None:
+    """組の中の相手の行（``axis`` が 0 なら 1 番目、1 なら 0 番目） 無ければ ``None``"""
+    if group is None or axis not in (0, 1) or len(group) < 2:
+        return None
+    return parse_motion(group[1 - axis])
+
+
+def _spun(
+    motion: Motion,
+    points: tuple[int, ...],
+    group: Sequence[str | None] | None,
+    axis: int,
+    log: CompatibilityReport,
+    label: str,
+) -> list[tuple[int, float]] | None:
+    """回転 の行を 1 フレームずつの値へ 写せなければ記録して ``None``
+
+    AviUtl2 v2.1.6a に描かせて測った（#606 の m6rt m7rt）
+
+    - 始めの値 ``s`` を、終わりの値 ``e`` の周りに回す 回す角度は設定値（度）を区間の中の
+      進み具合に掛けた物で、中間点ごとに頭から回り直す（値は始めの 2 つだけを使う）
+    - 組の 0 番目（X など）は ``e + (s - e)cosθ - d sinθ``、1 番目（Y など）は
+      ``e + d sinθ + (s - e)cosθ`` ``d`` は相手の行も 回転 ならその ``s - e``、そうでなければ自分の
+      ``s - e`` 組でない項目（拡大率 など）は 0 番目と同じ 組の 2 番目（Z など）は始めの値のまま
+    """
+    if motion.flags & FLAG_SCRIPT and motion.extra.strip() == "":
+        degrees: float | None = _SPIN_DEGREES
+    else:
+        degrees = _script_setting(motion.extra, _SPIN_DEGREES)
+    if degrees is None or len(points) < 2 or any(b <= a for a, b in itertools.pairwise(points)):
+        log.note_missing(f"AviUtl の移動方法の設定値: {motion.method} {motion.extra}")
+        return None
+    start = motion.values[0]
+    end = motion.values[1] if len(motion.values) > 1 else start
+    if group is not None and axis >= 2:
+        # 組の 3 番目は回らない（Z軸回転 を 0 から 90 へ 回転 にしても 0 のままだった m6rt06）
+        return [(0, start), (points[-1] - points[0], start)]
+    own = start - end
+    partner = _partner(group, axis)
+    other = own
+    if partner is not None and partner.method == _SPIN and len(partner.values) > 1:
+        other = partner.values[0] - partner.values[1]
+    samples: list[tuple[int, float]] = []
+    origin = points[0]
+    for index, (left, right) in enumerate(itertools.pairwise(points)):
+        for frame in _sample_frames(left, right):
+            if index > 0 and frame == left:
+                # 区間の頭は前の区間の終わりと同じフレーム 後から来る値（回り直した頭）を使う
+                samples.pop()
+            angle = math.radians(degrees * (frame - left) / (right - left))
+            if axis == 1:
+                value = end + other * math.sin(angle) + own * math.cos(angle)
+            else:
+                value = end + own * math.cos(angle) - other * math.sin(angle)
+            samples.append((frame - origin, value))
+    del label
+    return samples
+
+
+#: 角度の組の向きを表す 4 元数（w, x, y, z）
+Quaternion = tuple[float, float, float, float]
+
+
+def _quaternion(x: float, y: float, z: float) -> Quaternion:
+    """X → Y → Z の角度（度）の組の向き 行列で書くと ``Rx(x) Ry(y) Rz(z)``
+
+    並びは AviUtl2 に描かせて決めた（#606 の m7lr01） Z を含めて回すと、``Rz Ry Rx`` では
+    奥行きの符号が逆になり、絵の大きさが測った物と合わなかった
+    """
+
+    def half(degrees: float) -> tuple[float, float]:
+        radians = math.radians(degrees) / 2.0
+        return math.cos(radians), math.sin(radians)
+
+    cx, sx = half(x)
+    cy, sy = half(y)
+    cz, sz = half(z)
+    # (cx + sx i)(cy + sy j)(cz + sz k)
+    w1, x1, y1, z1 = cx * cy, sx * cy, cx * sy, sx * sy
+    return (
+        w1 * cz - z1 * sz,
+        x1 * cz + y1 * sz,
+        y1 * cz - x1 * sz,
+        w1 * sz + z1 * cz,
+    )
+
+
+def _angles(q: Quaternion) -> tuple[float, float, float]:
+    """4 元数を X → Y → Z の角度（度）の組へ Y は -90〜90、X と Z は -180〜180
+
+    AviUtl2 は Y を 90 度の内側へ収める並びで戻した（Y が -200 の行は X と Z が 180、Y が 20
+    になった #606 の m6lr07）
+    """
+    w, x, y, z = q
+    m02 = 2.0 * (x * z + y * w)
+    m12 = 2.0 * (y * z - x * w)
+    m22 = 1.0 - 2.0 * (x * x + y * y)
+    m01 = 2.0 * (x * y - z * w)
+    m00 = 1.0 - 2.0 * (y * y + z * z)
+    pitch = math.degrees(math.asin(max(-1.0, min(1.0, m02))))
+    roll = math.degrees(math.atan2(-m12, m22))
+    yaw = math.degrees(math.atan2(-m01, m00))
+    return roll, pitch, yaw
+
+
+def _slerp(a: Quaternion, b: Quaternion, amount: float) -> Quaternion:
+    """近い向きを通って回す 内積が負なら片方を裏返す（AviUtl2 も短い向きで回った）"""
+    dot = sum(left * right for left, right in zip(a, b, strict=True))
+    if dot < 0.0:
+        b = (-b[0], -b[1], -b[2], -b[3])
+        dot = -dot
+    if dot > 0.9999:
+        mixed = tuple(left + (right - left) * amount for left, right in zip(a, b, strict=True))
+    else:
+        theta = math.acos(dot)
+        far = math.sin(theta)
+        first = math.sin((1.0 - amount) * theta) / far
+        second = math.sin(amount * theta) / far
+        mixed = tuple(first * left + second * right for left, right in zip(a, b, strict=True))
+    norm = math.sqrt(sum(part * part for part in mixed))
+    return (mixed[0] / norm, mixed[1] / norm, mixed[2] / norm, mixed[3] / norm)
+
+
+def _still(frame: int) -> float:
+    """組の相手の行が無いときの値 書かれていない項目は 0 と見る（既定の位置と角度が 0 なので）"""
+    del frame
+    return 0.0
+
+
+def _member_values(raw: str | None, points: tuple[int, ...]) -> Callable[[int], float]:
+    """組の相手の行の、クリップ先頭からのフレームでの値 動きが写せない行は先頭の値のまま"""
+    motion = parse_motion(raw)
+    if motion is None:
+        return _still
+    if motion.method in _ROTATED or motion.method == _SPIN:
+        # 回す行どうしは角度の組として一緒に回す 区切りの値は書かれた値そのもの
+        values = motion.values
+        if len(values) == len(points):
+            table = dict(zip((point - points[0] for point in points), values, strict=True))
+            return lambda frame: table.get(frame, values[0])
+        return lambda frame: values[0] if frame == 0 else values[-1]
+    quiet = CompatibilityReport()
+    animated = animated_value(raw, points=points, log=quiet, label="")
+    return animated.at
+
+
+def _turned(
+    motion: Motion,
+    points: tuple[int, ...],
+    group: Sequence[str | None] | None,
+    axis: int,
+    log: CompatibilityReport,
+    label: str,
+) -> list[tuple[int, float]] | None:
+    """(回転) の付く行を 1 フレームずつの値へ 写せなければ ``None``
+
+    組の 3 つの行の値を X → Y → Z の回転の角度と見て向きにし、区間の始めと終わりの向きの間を
+    短い向きで回して、角度の組へ戻した値のうちこの行の物を使う AviUtl2 v2.1.6a に描かせて
+    測った（#606 の m6lr m7lr X が -300 から 300 へ動く行は 60 から -60 へ 0 を通って動き、
+    Y も (回転) で -150 から 150 なら X は -120 から ±180 をまたいで 120 へ動いた）
+    組の相手が (回転) でなければ、その行の区切りの値を角度に使い、相手の行はそのまま動く
+    補間移動(回転) は回す割合を測った形（:data:`_HOKAN_ROTATED_TWO`）で進める
+    """
+    frames = _frames_for(motion, points)
+    if frames is None:
+        return None
+    members: list[Callable[[int], float]] = []
+    lines = list(group) if group is not None else []
+    for index in range(3):
+        if group is None:
+            if index == 0:
+                members.append(_member_values(_line_of(motion), points))
+            else:
+                members.append(_still)
+        elif index == axis:
+            members.append(_member_values(_line_of(motion), points))
+        else:
+            members.append(_member_values(lines[index] if index < len(lines) else None, points))
+    own = 0 if group is None else axis
+    if own > 2:
+        return None
+    curve = _HOKAN_ROTATED_TWO if motion.method.startswith("補間移動") else None
+    origin = points[0]
+    samples: list[tuple[int, float]] = []
+    for index, (left, right) in enumerate(itertools.pairwise(frames)):
+        a = _quaternion(*(member(left - origin) for member in members))
+        b = _quaternion(*(member(right - origin) for member in members))
+        for frame in _sample_frames(left, right):
+            if index > 0 and frame == left:
+                samples.pop()
+            amount = (frame - left) / (right - left)
+            if curve is not None:
+                amount = _ease_curve(amount, curve)
+            samples.append((frame - origin, _angles(_slerp(a, b, amount))[own]))
+    del label, log
+    return samples
+
+
+def _line_of(motion: Motion) -> str:
+    """読んだ行を、``parse_motion`` が読み直せる形へ戻す 組の相手と同じ道で値を引くため"""
+    text = ",".join(_plain(value) for value in motion.values)
+    if not motion.method:
+        return text
+    tail = f"|{motion.extra}" if motion.extra else ""
+    return f"{text},{motion.method},{motion.flags}{tail}"
+
+
+def _ease_curve(amount: float, curve: tuple[float, float, float, float]) -> float:
+    """``cubic-bezier`` の形で進み具合を曲げる キーフレームの補間と同じ計算を使う"""
+    probe = AnimatedValue(
+        0.0,
+        (
+            Keyframe(
+                frame=0,
+                value=0.0,
+                interpolation=Interpolation.BEZIER,
+                control_points=curve,
+            ),
+            Keyframe(frame=1_000_000, value=1.0),
+        ),
+    )
+    return probe.at(amount * 1_000_000)
