@@ -65,7 +65,14 @@ from sashimono.core.model import (
     TrackKind,
 )
 from sashimono.effects.definition import EffectDefinition, registry
-from sashimono.effects.sources import GROUP, SHAPE, TEXT, TRANSITION, source_registry
+from sashimono.effects.sources import (
+    CAMERA,
+    GROUP,
+    SHAPE,
+    TEXT,
+    TRANSITION,
+    source_registry,
+)
 from sashimono.ui import library_dialog, library_save
 from sashimono.ui.library_save import SaveChoice
 
@@ -190,6 +197,13 @@ class TimelineAddMenus:
             tr("グループ制御"),
             functools.partial(
                 self.place_source, GROUP.create(), "グループ制御を追加", frame, track_id
+            ),
+        )
+        _action(
+            add,
+            tr("カメラ制御"),
+            functools.partial(
+                self.place_source, CAMERA.create(), "カメラ制御を追加", frame, track_id
             ),
         )
         add.addSeparator()

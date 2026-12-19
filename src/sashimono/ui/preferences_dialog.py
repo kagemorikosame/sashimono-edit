@@ -993,6 +993,16 @@ class PreferencesDialog(QDialog):
             )
         )
         form.addRow(self._preview_handles)
+        self._camera_handles = QCheckBox(tr("プレビューのドラッグでカメラ制御を回す・寄せる"), self)
+        self._camera_handles.setChecked(preferences.camera_handles)
+        self._camera_handles.setToolTip(
+            tr(
+                "カメラ制御を選んでいる間、プレビューを左右・上下にドラッグすると目標の周りを回り、"
+                "Shift を押しながら上下にドラッグすると目標へ寄る・離れる "
+                "その間はプレビューを押して別のクリップを選べないので、タイムラインで選ぶ"
+            )
+        )
+        form.addRow(self._camera_handles)
         self._keyframe_drag = QComboBox(self)
         for value, text in KEYFRAME_DRAG_CHOICES:
             self._keyframe_drag.addItem(tr(text), value)
@@ -2373,6 +2383,7 @@ class PreferencesDialog(QDialog):
             match_video=str(self._match_video.currentData()),
             dock_tabs=str(self._dock_tabs.currentData()),
             preview_handles=self._preview_handles.isChecked(),
+            camera_handles=self._camera_handles.isChecked(),
             preview_fill=str(self._preview_fill.currentData()),
             preview_margin=str(self._preview_margin.currentData()),
             keyframe_drag=str(self._keyframe_drag.currentData()),

@@ -1,0 +1,159 @@
+"""AviUtl2 のカメラ制御と描画の奥行きを読む（#592）
+
+見本は手で組んだ小さな文字列 形は AviUtl2 v2.1.6a に保存させた物（``tools/aup2_probes.py``）
+から写した 写し方の数（Y と回転の符号・傾ける順・中心の置き方）は、同じ物を AviUtl2 と
+Sashimono に描かせて画素で突き合わせて決めた（PR に差の表）
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from sashimono.core.model import CAMERA_LAYERS, AnimatedValue, Clip, LayerMode, Project
+from tests.compat.test_aup2 import HEAD, TEXT, place, project_with
+
+CAMERA = """effect.name=カメラ制御
+X=100.00
+Y=50.00
+Z=-800.00
+Group=1
+目標X=10.00
+目標Y=20.00
+目標Z=30.00
+Group2=1
+目標レイヤー=0
+焦点レイヤー=0
+傾き=15.00
+深度ぼけ=0.00
+視野角=60.00
+対象レイヤー数=2
+"""
+
+DRAW = """effect.name=標準描画
+X=0.00
+Y=0.00
+Z={z}
+Group=1
+中心X={cx}
+中心Y={cy}
+中心Z={cz}
+Group1=1
+X軸回転={rx}
+Y軸回転={ry}
+Z軸回転=0.00
+拡大率=100.000
+縦横比=0.000
+透明度=0.00
+合成モード=通常
+"""
+
+
+def _camera_object(index: int, *, layer: int = 0, extra: str = "") -> str:
+    return f"[{index}]\nlayer={layer}\nframe=0,29\n[{index}.0]\n{CAMERA}{extra}"
+
+
+def _text_object(
+    index: int,
+    *,
+    layer: int,
+    z: float = 0.0,
+    rx: float = 0.0,
+    ry: float = 0.0,
+    cx: float = 0.0,
+    cy: float = 0.0,
+    cz: float = 0.0,
+) -> str:
+    draw = DRAW.format(
+        z=f"{z:.2f}", rx=f"{rx:.2f}", ry=f"{ry:.2f}", cx=f"{cx:.2f}", cy=f"{cy:.2f}", cz=f"{cz:.2f}"
+    )
+    return (
+        f"[{index}]\nlayer={layer}\nframe=0,29\n"
+        f"[{index}.0]\n{TEXT.format(text='字')}[{index}.1]\n{draw}"
+    )
+
+
+def _clips(project: Project) -> list[Clip]:
+    return [clip for track in project.timeline.tracks for clip in track.clips]
+
+
+def _number(value: object) -> float:
+    assert isinstance(value, AnimatedValue)
+    return value.at(0)
+
+
+def _transform(clip: Clip) -> dict[str, object]:
+    (effect,) = [e for e in clip.effects if e.kind == "transform" and e.fixed]
+    return dict(effect.params)
+
+
+def test_camera_control_becomes_a_camera_clip(tmp_path: Path) -> None:
+    # 写せないと、カメラ制御の下の物がカメラを通さず平らに並び、元の作品と違う向きで出る
+    text = HEAD + _camera_object(0) + _text_object(1, layer=1)
+    project = place(text, project_with(LayerMode.MIXED), tmp_path)
+    camera = next(clip for clip in _clips(project) if clip.is_camera)
+    assert camera.source is not None
+    params = camera.source.params
+    assert params[CAMERA_LAYERS] == 2
+    # Y はどちらも上向きへ返す（AviUtl2 は下が正）
+    assert [_number(params[n]) for n in ("pos_x", "pos_y", "pos_z")] == [100.0, -50.0, -800.0]
+    assert [_number(params[n]) for n in ("target_x", "target_y", "target_z")] == [10.0, -20.0, 30.0]
+    assert _number(params["roll"]) == 15.0
+    assert _number(params["fov"]) == 60.0
+    # 同じ奥行きの 2 枚は AviUtl2 と同じく半分ずつ混ぜる（読んだ物だけ）
+    assert params["same_depth"] == "mix"
+
+
+def test_a_used_depth_blur_is_counted(tmp_path: Path) -> None:
+    # 黙って捨てると、ぼけの無い絵が出たことに気付けない（深度ぼけは次の段で写す）
+    from sashimono.compat.aviutl.aup2 import load_aup2
+    from sashimono.compat.aviutl.report import CompatibilityReport
+    from sashimono.compat.looks import aup2_commands
+
+    text = (HEAD + _camera_object(0) + _text_object(1, layer=1)).replace(
+        "深度ぼけ=0.00", "深度ぼけ=10.00"
+    )
+    source = tmp_path / "ぼけ.aup2"
+    source.write_text(text, encoding="utf-8")
+    report = CompatibilityReport()
+    aup2_commands(
+        load_aup2(source),
+        source,
+        project_with(LayerMode.MIXED),
+        lambda _path: None,
+        report=report,
+    )
+    assert any("深度ぼけ" in name for name in report.missing)
+
+
+def test_depth_and_tilts_are_read(tmp_path: Path) -> None:
+    # X軸回転・Y軸回転は Sashimono の向きと逆（AviUtl2 に描かせて、どちらも符号を返すと重なった）
+    text = HEAD + _text_object(0, layer=0, z=300.0, rx=30.0, ry=40.0)
+    (clip,) = _clips(place(text, project_with(LayerMode.MIXED), tmp_path))
+    params = _transform(clip)
+    assert _number(params["pos_z"]) == 300.0
+    assert _number(params["rotation_x"]) == -30.0
+    assert _number(params["rotation_y"]) == -40.0
+    # 3 軸を回すと、AviUtl2 は Y 軸から先に傾ける
+    assert params["tilt_order"] == "yx"
+
+
+def test_the_centre_moves_the_picture(tmp_path: Path) -> None:
+    # 中心 X 50 は回さなくても絵を 50 画素左へ寄せた（中心の点を位置へ置く）
+    text = HEAD + _text_object(0, layer=0, cx=50.0, cy=20.0, cz=100.0)
+    (clip,) = _clips(place(text, project_with(LayerMode.MIXED), tmp_path))
+    params = _transform(clip)
+    assert _number(params["anchor_x"]) == 50.0
+    assert _number(params["anchor_y"]) == -20.0
+    assert _number(params["anchor_z"]) == 100.0
+    assert params["pivot_h"] == "center"
+    assert params["pivot_v"] == "middle"
+    assert params["move_to_pivot"] is True
+
+
+def test_no_centre_keeps_the_screen_pivot(tmp_path: Path) -> None:
+    # 中心を使わない物は今までどおり 置き方を変えると、ほかの効果の支点まで動く
+    text = HEAD + _text_object(0, layer=0)
+    (clip,) = _clips(place(text, project_with(LayerMode.MIXED), tmp_path))
+    params = _transform(clip)
+    assert params["pivot_h"] == "screen"
+    assert params["move_to_pivot"] is False

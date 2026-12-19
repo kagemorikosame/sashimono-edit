@@ -58,6 +58,12 @@ from sashimono.engine.render.outline import (
     is_generated,
 )
 from sashimono.engine.render.region_outline import RegionFrame, region_effects, region_frame
+from sashimono.ui.camera_handles import (
+    camera_commands,
+    camera_start,
+    dolly_values,
+    orbit_values,
+)
 from sashimono.ui.preview_handles import (
     ALIGNMENTS,
     KEYFRAME_DRAG_AT_PLAYHEAD,
@@ -139,6 +145,21 @@ class _Drag:
     #: 動かすときに吸い付く先（横, 縦） 掴んだときに 1 度だけ集める 動かすたびに
     #: ほかの物の枠を作り直すと、テキストの多い画面で指に遅れる
     snap: tuple[list[float], list[float]] | None = None
+
+
+@dataclass
+class _CameraDrag:
+    """カメラ制御を回している・寄せている途中（#592） 値は掴んだ時点から毎回出し直す"""
+
+    clip_id: ClipId
+    project: Project
+    #: 押した所（窓の画素） 回す角度は窓の上で動かした画素で決める（作品の大きさに依らない）
+    press: tuple[float, float]
+    start: dict[str, float]
+    frame: int
+    #: 寄せる（Shift を押して掴んだ） 偽なら回す
+    dolly: bool
+    commands: list[Command] = field(default_factory=list)
 
 
 #: 範囲の掴み所の色 クリップの枠（水色）と見分ける 再生ヘッド（赤）とも離す
@@ -263,6 +284,9 @@ class PreviewWidget(QOpenGLWidget):
         #: キーフレームのある値を動かしたときの決まり（設定）
         self._keyframe_drag = KEYFRAME_DRAG_AT_PLAYHEAD
         self._drag: _Drag | None = None
+        #: カメラ制御をドラッグで回す・寄せるか（設定 #592） 既定は切
+        self._camera_handles = False
+        self._camera_drag: _CameraDrag | None = None
         #: 範囲の枠を出す部分フィルタ（設定パネルで最後に触った物） 選んだクリップに無ければ、
         #: そのクリップの最初の範囲を出す
         self._region_effect: EffectId | None = None
@@ -278,6 +302,8 @@ class PreviewWidget(QOpenGLWidget):
         self._backdrop = BLACK
         #: 画面の外の余白の塗り方（設定 #456 ``MARGIN_MODES`` のどれか）
         self._margin = MARGIN_GRAY
+        #: カメラ制御を通して撮るか（#592） 偽なら正面から平らに見る 書き出しには渡さない
+        self._camera_view = True
         # テーマに合わせた余白は描くたびに色を読むので、切り替えたら描き直すだけでよい
         theme_signals().changed.connect(self._theme_changed)
         # 押していない間も矢印の形を変えるため 掴める所が見えるように
@@ -297,6 +323,8 @@ class PreviewWidget(QOpenGLWidget):
             # プロジェクトから作った値を離したときに当てると、その変更を上書きしてしまう
             # 途中の絵はこの新しい中身で描き直されるので、元へ戻す頼みは要らない
             self._end_drag()
+        if self._camera_drag is not None and not self._showing_drag:
+            self._end_camera_drag()
         previous = self._project
         self._project = project
         if self._renderer is not None:
@@ -402,6 +430,24 @@ class PreviewWidget(QOpenGLWidget):
                 self._background.set_backdrop(backdrop)
             self._restart_prefetch()
         self.update()
+
+    def set_camera_view(self, enabled: bool) -> None:
+        """カメラから見た絵か、カメラ制御を無いものとした正面の絵かを切り替える（#592）
+
+        貯めた絵はどちらで描いたかを持たないので、切り替えたら全部捨てる
+        """
+        if enabled == self._camera_view:
+            return
+        self._camera_view = enabled
+        if self._renderer is not None:
+            self._renderer.set_camera_view(enabled)
+        if self._background is not None:
+            self._background.set_camera_view(enabled)
+        self.refresh_all()
+
+    @property
+    def camera_view(self) -> bool:
+        return self._camera_view
 
     @property
     def backdrop(self) -> Backdrop:
@@ -522,6 +568,7 @@ class PreviewWidget(QOpenGLWidget):
         if playing:
             # 再生中は枠を出さない 見えない枠を掴んだまま離すと、見ていない値が確定する
             self._cancel_drag()
+            self._cancel_camera_drag()
         self._playing = playing
         self._prime_after_paint = False
         if playing:
@@ -600,6 +647,7 @@ class PreviewWidget(QOpenGLWidget):
             proxies=self._proxies,
             decode_threads=self._decode_threads,
         )
+        self._renderer.set_camera_view(self._camera_view)
         self._cache = PreviewCache(
             self._renderer, budget_bytes=self._prefetch_bytes, backdrop=self._backdrop
         )
@@ -734,6 +782,79 @@ class PreviewWidget(QOpenGLWidget):
     @property
     def handles_enabled(self) -> bool:
         return self._handles_enabled
+
+    def set_camera_handles(self, enabled: bool) -> None:
+        """選んだカメラ制御をプレビューの上のドラッグで回す・寄せるか（設定 #592）"""
+        if enabled == self._camera_handles:
+            return
+        self._camera_handles = enabled
+        self._cancel_camera_drag()
+
+    @property
+    def camera_handles(self) -> bool:
+        return self._camera_handles
+
+    def _selected_camera(self) -> tuple[Track, Clip] | None:
+        """選んでいるクリップがカメラ制御なら、そのトラックとクリップ"""
+        if self._selection is None:
+            return None
+        located = self._project.timeline.locate_clip(self._selection)
+        if located is None or not located[1].is_camera:
+            return None
+        return located
+
+    def _begin_camera_drag(self, event: QMouseEvent) -> bool:
+        """選んだカメラ制御を掴む 掴めたら真
+
+        カメラ制御は自分の絵を持たないので、枠ではなく画面のどこを押しても掴める
+        その間はプレビューで別のクリップを選べないので、選び直しはタイムラインで
+        """
+        if not self._camera_handles or self._playing:
+            return False
+        found = self._selected_camera()
+        if found is None:
+            return False
+        track, clip = found
+        if track.locked or clip.source is None:
+            return False
+        position = event.position()
+        self._camera_drag = _CameraDrag(
+            clip_id=clip.id,
+            project=self._project,
+            press=(position.x(), position.y()),
+            start=camera_start(clip.source.params, self._frame - clip.timeline_start),
+            frame=self._frame,
+            dolly=bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier),
+        )
+        self.grabKeyboard()
+        self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        return True
+
+    def _move_camera(self, drag: _CameraDrag, position: QPointF) -> None:
+        dx = position.x() - drag.press[0]
+        dy = position.y() - drag.press[1]
+        changes = dolly_values(drag.start, dy) if drag.dolly else orbit_values(drag.start, dx, dy)
+        drag.commands = camera_commands(
+            drag.project, drag.clip_id, changes, drag.frame, keyframes=self._keyframe_drag
+        )
+        # 配置の取っ手と同じく、離すまで履歴に積まずに見せる
+        self._showing_drag = True
+        try:
+            self.preview_requested.emit(list(drag.commands))
+        finally:
+            self._showing_drag = False
+
+    def _end_camera_drag(self) -> _CameraDrag | None:
+        drag, self._camera_drag = self._camera_drag, None
+        if drag is not None:
+            self.releaseKeyboard()
+            self.unsetCursor()
+        return drag
+
+    def _cancel_camera_drag(self) -> None:
+        drag = self._end_camera_drag()
+        if drag is not None and drag.commands:
+            self.preview_requested.emit([])
 
     def set_snap(self, enabled: bool, distance: int) -> None:
         """位置を動かすときの磁石（設定） ``distance`` は画面の画素"""
@@ -1099,6 +1220,9 @@ class PreviewWidget(QOpenGLWidget):
         return None if hit is None else (hit, track, clip, outline)
 
     def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802 - Qt の命名規約
+        if event.button() == Qt.MouseButton.LeftButton and self._begin_camera_drag(event):
+            event.accept()
+            return
         if (
             not self._handles_enabled
             or self._playing
@@ -1196,6 +1320,10 @@ class PreviewWidget(QOpenGLWidget):
         return drag
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802 - Qt の命名規約
+        if self._camera_drag is not None:
+            self._move_camera(self._camera_drag, event.position())
+            event.accept()
+            return
         drag = self._drag
         if drag is None:
             self._hover(event.position())
@@ -1240,6 +1368,16 @@ class PreviewWidget(QOpenGLWidget):
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802 - Qt の命名規約
         # 左を離したときだけ終える 先に消すと、左で掴んだまま右を離しただけで、確定も
         # 取り消しもされずに途中の絵がプレビューに残る
+        if self._camera_drag is not None and event.button() == Qt.MouseButton.LeftButton:
+            camera = self._end_camera_drag()
+            assert camera is not None
+            if camera.commands:
+                label = tr_later("カメラを寄せる") if camera.dolly else tr_later("カメラを回す")
+                self.commands_requested.emit(list(camera.commands), label)
+            else:
+                self.preview_requested.emit([])
+            event.accept()
+            return
         if self._drag is None or event.button() != Qt.MouseButton.LeftButton:
             super().mouseReleaseEvent(event)
             return
@@ -1254,6 +1392,10 @@ class PreviewWidget(QOpenGLWidget):
         event.accept()
 
     def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802 - Qt の命名規約
+        if self._camera_drag is not None and event.key() == Qt.Key.Key_Escape:
+            self._cancel_camera_drag()
+            event.accept()
+            return
         if self._drag is not None and event.key() == Qt.Key.Key_Escape:
             # 掴んでいる途中でやめる 見せていた途中の絵を元へ戻す
             self._cancel_drag()
@@ -1458,6 +1600,7 @@ class PreviewWidget(QOpenGLWidget):
                 budget_bytes=self._prefetch_bytes,
                 playhead=self._frame,
                 backdrop=self._backdrop,
+                camera_view=self._camera_view,
             )
         except Exception as exc:
             # 共有したコンテキストを作れないドライバや、GL の版が足りない環境がある

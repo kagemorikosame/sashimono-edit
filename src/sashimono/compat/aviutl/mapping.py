@@ -38,6 +38,8 @@ from sashimono.core.commands import AddClip, AddTrack, Command, RenameTrack, Set
 from sashimono.core.commands.fixed import fixed_rank, takes_picture_items, with_fixed_items
 from sashimono.core.commands.layers import places_mixed
 from sashimono.core.model import (
+    CAMERA_KIND,
+    CAMERA_LAYERS,
     AnimatedValue,
     Clip,
     Effect,
@@ -52,7 +54,7 @@ from sashimono.core.model import (
 )
 from sashimono.core.timebase import FrameRate
 from sashimono.effects.definition import EffectDefinition, registry
-from sashimono.effects.sources import PREVIOUS_OBJECT, TRANSITION
+from sashimono.effects.sources import CAMERA, PREVIOUS_OBJECT, TRANSITION
 from sashimono.effects.spec import (
     IMAGE_SUFFIXES,
     CheckSpec,
@@ -1062,7 +1064,15 @@ def map_object(
         if transform is not None:
             # 標準描画 はオブジェクトが最初から持つ欄 置くときに同じ種類を足さないよう
             # 印を付ける（:func:`sashimono.core.commands.fixed.with_fixed_items`）
-            effects.append(replace(transform.create(**placement), fixed=True))
+            # 傾ける順は AviUtl2 と同じ Y 軸が先（変形の既定は X 軸が先）
+            centred: dict[str, ParamInput] = {}
+            if any(
+                placement[name].is_animated or placement[name].static != 0.0 for name in _ANCHORS
+            ):
+                centred = {"pivot_h": "center", "pivot_v": "middle", "move_to_pivot": True}
+            effects.append(
+                replace(transform.create(**placement, **centred, tilt_order="yx"), fixed=True)
+            )
     # 固定の欄（配置・音量）は列の末尾へ集める AviUtl も フィルタを掛けた絵を最後に
     # 標準描画 で置き、音声再生 で鳴らす 先頭や途中に残すと、読み込んだフィルタが
     # 欄の後ろに閉じ込められ、あとで足したエフェクトと並べ替えられない
@@ -1249,21 +1259,27 @@ _PLACEMENT_DEFAULTS: dict[str, float] = {
     "scale": 100.0,
     "scale_y": 100.0,
     "rotation": 0.0,
+    "pos_z": 0.0,
+    "rotation_x": 0.0,
+    "rotation_y": 0.0,
+    "anchor_x": 0.0,
+    "anchor_y": 0.0,
+    "anchor_z": 0.0,
 }
+
+#: 描画設定の中心 X・Y・Z の欄
+_ANCHORS = ("anchor_x", "anchor_y", "anchor_z")
 
 
 def _placement(
     entry: ExoEntry, points: tuple[int, ...], log: CompatibilityReport
 ) -> dict[str, AnimatedValue]:
-    """描画設定（位置・拡大・回転）を変形エフェクトのパラメータへ
+    """描画設定（位置・奥行き・拡大・回転）を変形エフェクトのパラメータへ
 
-    AviUtl2 は軸ごとに分けて持つ 回転として使えるのは Z 軸だけで、
-    X/Y 軸の回転は板を傾ける立体的な変形なのでここでは写せない
+    AviUtl2 は回転を軸ごとに分けて持つ Z 軸は平面の回転、X 軸と Y 軸は板を傾ける回転
+    Z（奥行き）は奥が正で、カメラ制御が無くても画面の中央へ向かって縮む（AviUtl2 で
+    Z 1024 の 200 画素の四角が 100 画素だった #592） カメラ制御の中では 3D の位置になる
     """
-    for axis in ("X軸回転", "Y軸回転"):
-        motion = entry.motion(axis)
-        if motion is not None and (motion.first != 0.0 or motion.moves):
-            log.note_missing(f"描画設定: {axis}")
 
     rate = animated_value(
         entry.params.get("拡大率"), points=points, log=log, label="描画設定の拡大率", default=100.0
@@ -1302,6 +1318,42 @@ def _placement(
             points=points,
             log=log,
             label="描画設定の回転",
+        ),
+        "pos_z": animated_value(
+            entry.params.get("Z"), points=points, log=log, label="描画設定の Z"
+        ),
+        # 中心 は回転と拡大の中心を絵の中央からずらし、その点を X・Y・Z の位置へ置く
+        # （AviUtl2 で 中心X 50 の四角が回さなくても 50 画素左へ寄った） 変形の
+        # 「中心を絵の中央の位置へ寄せる」と同じ置き方 Y は下向き正なので返す
+        "anchor_x": animated_value(
+            entry.params.get("中心X"), points=points, log=log, label="描画設定の中心X"
+        ),
+        "anchor_y": animated_value(
+            entry.params.get("中心Y"),
+            points=points,
+            log=log,
+            label="描画設定の中心Y",
+            convert=lambda value: -value,
+        ),
+        "anchor_z": animated_value(
+            entry.params.get("中心Z"), points=points, log=log, label="描画設定の中心Z"
+        ),
+        # AviUtl2 の X軸回転 と Y軸回転 は、変形の X 軸回転・Y 軸回転と傾く向きが逆
+        # （Y は正で右端が手前へ来た X 字に交わる 2 枚の前後と、傾けた四角の台形の
+        # 向きで確かめた） 符号を返して写す
+        "rotation_x": animated_value(
+            entry.params.get("X軸回転"),
+            points=points,
+            log=log,
+            label="描画設定の X軸回転",
+            convert=lambda value: -value,
+        ),
+        "rotation_y": animated_value(
+            entry.params.get("Y軸回転"),
+            points=points,
+            log=log,
+            label="描画設定の Y軸回転",
+            convert=lambda value: -value,
         ),
     }
 
@@ -1522,6 +1574,8 @@ def _content(
         return empty_object(), "", entry.name
     if entry.name == _SCENE_CHANGE or _is_scene_change_item(entry.name):
         return _scene_change(entry, log), "", _SCENE_CHANGE
+    if entry.name == _CAMERA:
+        return _camera(entry, points, log), "", CAMERA_KIND
     if entry.name == "フレームバッファ":
         # それまでに重ねた画面を素材にする（YMM4 の FrameBufferItem と同じ写し先）
         # AviUtl2 に下のレイヤーの白い四角を拡大率 50 で写させると、元の四角の上に半分の
@@ -1554,6 +1608,64 @@ def _content(
     else:
         log.note_missing(f"未対応の中身: {entry.name}")
     return None, "", entry.name
+
+
+#: AviUtl2 のカメラ制御（#592）
+_CAMERA = "カメラ制御"
+
+
+def _camera(entry: ExoEntry, points: tuple[int, ...], log: CompatibilityReport) -> GeneratedSource:
+    """カメラ制御をカメラ制御のクリップへ
+
+    位置と目標の Y は AviUtl2 が下向き正なので符号を返す 視野角 0 は既定の遠近
+    （AviUtl2 に描かせて、視野角 30・60・90・120 が画面の高さに対する縦の角度だった）
+    同じ奥行きの 2 枚は AviUtl2 と同じく半分ずつ混ぜる（Sashimono の既定は後の物が前）
+    """
+
+    def value(key: str, label: str, *, flip: bool = False, default: float = 0.0) -> AnimatedValue:
+        return animated_value(
+            entry.params.get(key),
+            points=points,
+            log=log,
+            label=f"カメラ制御の{label}",
+            default=default,
+            convert=(lambda number: -number) if flip else None,
+        )
+
+    params: dict[str, ParamValue] = {
+        CAMERA_LAYERS: max(0, entry.integer("対象レイヤー数", 0)),
+        "pos_x": value("X", "X"),
+        "pos_y": value("Y", "Y", flip=True),
+        "pos_z": value("Z", "Z", default=-1024.0),
+        "target_x": value("目標X", "目標X"),
+        "target_y": value("目標Y", "目標Y", flip=True),
+        "target_z": value("目標Z", "目標Z"),
+        "roll": value("傾き", "傾き"),
+        "fov": value("視野角", "視野角"),
+        "same_depth": "mix",
+    }
+    handled = {
+        "対象レイヤー数",
+        "X",
+        "Y",
+        "Z",
+        "目標X",
+        "目標Y",
+        "目標Z",
+        "傾き",
+        "視野角",
+    }
+    # 目標レイヤー・焦点レイヤー・深度ぼけは既定（0）のときだけ写せたことにする
+    # 使われていれば _note_dropped が項目の名前で数える
+    for key in ("目標レイヤー", "焦点レイヤー"):
+        if entry.integer(key, 0) == 0:
+            handled.add(key)
+    blur = entry.motion("深度ぼけ")
+    if blur is None or (blur.first == 0.0 and not blur.moves):
+        handled.add("深度ぼけ")
+    _note_dropped(entry, handled, log)
+    source = CAMERA.create()
+    return GeneratedSource(kind=CAMERA_KIND, params={**source.params, **params})
 
 
 def _scene_change(entry: ExoEntry, log: CompatibilityReport) -> GeneratedSource:

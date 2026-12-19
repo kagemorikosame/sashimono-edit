@@ -158,11 +158,19 @@ mat3 rotation3(vec3 degrees) {
 // 回す前へ戻す 板が真横を向いて交わらなければ、遠くの点（透明）を返す
 // camera はカメラの真正面の点（支点からの画素、Y 上向き） 支点と離れていると、
 // 離れた側ほど遠近が付く
-vec2 untilt_seen_from(vec2 point, vec3 degrees, vec2 camera) {
-    mat3 rotation = rotation3(degrees);
+// away はカメラから板の支点までの奥行き 奥へ置いた板（変形の Z）を傾けるときは
+// CAMERA より遠い 同じ角度でも、遠い板ほど遠近の付き方が弱い
+// 傾けるだけの回転（X と Y） y_first が真なら Y 軸を先に回す（AviUtl2 の順）
+mat3 tilt3(vec2 degrees, bool y_first) {
+    mat3 rx = rotation3(vec3(degrees.x, 0.0, 0.0));
+    mat3 ry = rotation3(vec3(0.0, degrees.y, 0.0));
+    return y_first ? rx * ry : ry * rx;
+}
+
+vec2 untilt_by(vec2 point, mat3 rotation, vec2 camera, float away) {
     vec3 normal = rotation * vec3(0.0, 0.0, 1.0);
-    vec3 eye = vec3(camera.x, -camera.y, -CAMERA);
-    vec3 direction = vec3(point.x - camera.x, -(point.y - camera.y), CAMERA);
+    vec3 eye = vec3(camera.x, -camera.y, -away);
+    vec3 direction = vec3(point.x - camera.x, -(point.y - camera.y), away);
     float facing = dot(normal, direction);
     if (abs(facing) < 1e-5) return vec2(1e6);
     float distance = -dot(normal, eye) / facing;
@@ -170,6 +178,14 @@ vec2 untilt_seen_from(vec2 point, vec3 degrees, vec2 camera) {
     vec3 hit = eye + direction * distance;
     vec3 local = transpose(rotation) * hit;
     return vec2(local.x, -local.y);
+}
+
+vec2 untilt_from(vec2 point, vec3 degrees, vec2 camera, float away) {
+    return untilt_by(point, rotation3(degrees), camera, away);
+}
+
+vec2 untilt_seen_from(vec2 point, vec3 degrees, vec2 camera) {
+    return untilt_from(point, degrees, camera, CAMERA);
 }
 
 vec2 untilt(vec2 point, vec3 degrees) {
@@ -476,6 +492,9 @@ uniform float rotation_x;
 uniform float rotation_y;
 uniform float anchor_x;
 uniform float anchor_y;
+uniform float pos_z;
+uniform float anchor_z;
+uniform int tilt_order;
 uniform int pivot_h;
 uniform int pivot_v;
 uniform bool move_to_pivot;
@@ -594,22 +613,40 @@ void main() {
     if (pivot_h == 4) base.x = object_origin().x;
     if (pivot_v == 4) base.y = object_origin().y;
     vec2 anchor = base + vec2(anchor_x, anchor_y);
+
+    // 奥行き 支点が中心 Z だけ奥にある板を傾けると、支点の周りで回るので板の中心が
+    // 前後と上下左右へずれる そのずれを先に足しておく（Y は下が正の 3D で求めて上向きへ直す）
+    // 中心を寄せるときは、中心 Z の点が奥行き 0 の所へ来るので、板は中心 Z だけ手前にある
+    mat3 tilt = tilt3(vec2(rotation_x, rotation_y), tilt_order == 1);
+    vec3 lean = vec3(0.0, 0.0, move_to_pivot ? 0.0 : anchor_z) - tilt * vec3(0.0, 0.0, anchor_z);
+    float depth = pos_z + lean.z;
+    if (depth != 0.0) {
+        // 奥の板は、置いた支点を中心に縮む（AviUtl2 でカメラ制御の無い Z 300 の四角は、
+        // 位置はそのままで大きさだけが 1024 / 1324 倍になった） 画面の中央へ寄せるのは
+        // カメラ制御の中だけ カメラより手前は写せないので描かない
+        if (CAMERA + depth < 1.0) {
+            frag_color = vec4(0.0);
+            return;
+        }
+        vec2 placed = (move_to_pivot ? object_center() : anchor) + vec2(pos_x, pos_y);
+        pixel = (pixel - placed) / depth_scale(depth) + placed;
+    }
     if (move_to_pivot) {
         // 選んだ中心が、絵の元の中心の位置へ来るように絵ごと動かす（YMM4 の中心点で
         // 「位置を保つ」を切ったとき） 右下を選べば、絵は左上へずれる
         pixel += anchor - object_center();
     }
 
-    pixel -= anchor + vec2(pos_x, pos_y);
+    pixel -= anchor + vec2(pos_x, pos_y) + vec2(lean.x, -lean.y);
 
     if (rotation_x != 0.0 || rotation_y != 0.0) {
         // 板を傾ける 平面の回転と拡大より先に戻す（掛ける順の逆）
         // カメラは絵の原点の正面 支点の正面に置くと、支点を絵から遠く離したとき
         // （ページめくり風その2 は 1700 画素下）に絵が斜めから見た台形に歪む
         // YMM4 は支点を離しても、原点から見た遠近のまま回した
-        pixel = untilt_seen_from(
-            pixel, vec3(rotation_x, rotation_y, 0.0), object_origin() - anchor
-        );
+        // 奥へ置いた板は、その奥行きのカメラの距離で傾ける 縮める所は上で済ませてある
+        // 手前の距離のまま傾けると、奥の板ほど遠近が強く付きすぎる
+        pixel = untilt_by(pixel, tilt, object_origin() - anchor, CAMERA + depth);
     }
 
     float angle = radians(-rotation);
@@ -1338,6 +1375,21 @@ def register_builtin_effects() -> None:
                 TrackSpec("rotation_y", tr_later("Y 軸回転"), -3600, 3600, 0, unit=tr_later("度")),
                 TrackSpec("anchor_x", tr_later("中心 X"), -4000, 4000, 0, step=1, unit="px"),
                 TrackSpec("anchor_y", tr_later("中心 Y"), -4000, 4000, 0, step=1, unit="px"),
+                # 奥行き（奥が正） 既定 0 は画面の面のまま 今までの作品はこの欄を持たないので
+                # 0 で開き、見た目は変わらない カメラ制御の中では 3D の位置として使う（#592）
+                TrackSpec("pos_z", "Z", -100000, 100000, 0, step=1, unit="px"),
+                TrackSpec("anchor_z", tr_later("中心 Z"), -100000, 100000, 0, step=1, unit="px"),
+                # X 軸と Y 軸の両方で傾けるときの順 平面の回転はいつも先 既定は今までの順
+                # AviUtl2 は Y 軸が先（.aup2 から読んだ物だけがそちらを使う #592）
+                SelectSpec(
+                    "tilt_order",
+                    tr_later("傾ける順"),
+                    (
+                        ("xy", tr_later("X 軸 → Y 軸")),
+                        ("yx", tr_later("Y 軸 → X 軸（AviUtl2 と同じ）")),
+                    ),
+                    "xy",
+                ),
                 SelectSpec(
                     "pivot_h",
                     tr_later("中心の横"),
@@ -1377,6 +1429,7 @@ def register_builtin_effects() -> None:
                 ("rotation", 0.0),
                 ("rotation_x", 0.0),
                 ("rotation_y", 0.0),
+                ("pos_z", 0.0),
                 ("move_to_pivot", False),
             ),
         )

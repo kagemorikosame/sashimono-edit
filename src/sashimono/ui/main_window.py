@@ -41,6 +41,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QAction,
+    QActionGroup,
     QCloseEvent,
     QDesktopServices,
     QImage,
@@ -843,6 +844,7 @@ class MainWindow(QMainWindow):
         )
         self._preview.set_prefetch_yield(self._preferences.prefetch_yield)
         self._preview.set_handles_enabled(self._preferences.preview_handles)
+        self._preview.set_camera_handles(self._preferences.camera_handles)
         self._preview.set_backdrop(
             fill_backdrop(self._preferences.preview_fill), self._preferences.preview_margin
         )
@@ -1683,6 +1685,7 @@ class MainWindow(QMainWindow):
         apply_switch_interval(preferences)
         self._preview.set_decode_threads(preferences.decode_threads)
         self._preview.set_handles_enabled(preferences.preview_handles)
+        self._preview.set_camera_handles(preferences.camera_handles)
         self._preview.set_backdrop(
             fill_backdrop(preferences.preview_fill), preferences.preview_margin
         )
@@ -5262,6 +5265,23 @@ class MainWindow(QMainWindow):
         self._preview_menu.addAction(self._snapshot_copy_action)
         self._preview_menu.addAction(self._still_media_action)
         self._preview_menu.addAction(self._still_place_action)
+        # カメラ制御を動かして見失った物を探せるよう、カメラを通さない絵へ切り替えられるようにする
+        # （#592） 書き出しはいつもカメラから見た絵 選びは作品に残さない
+        self._preview_menu.addSeparator()
+        looks = QActionGroup(self._preview_menu)
+        looks.setExclusive(True)
+        for text, through_camera in (
+            (tr("カメラから見た絵"), True),
+            (tr("正面から見た絵（カメラ無し）"), False),
+        ):
+            action = QAction(text, self._preview_menu)
+            action.setCheckable(True)
+            action.setChecked(through_camera)
+            action.triggered.connect(
+                functools.partial(self._preview.set_camera_view, through_camera)
+            )
+            looks.addAction(action)
+            self._preview_menu.addAction(action)
         self._preview.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._preview.customContextMenuRequested.connect(self._show_preview_menu)
 

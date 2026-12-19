@@ -138,6 +138,7 @@ class BackgroundPrefetch(QObject):
         budget_bytes: int,
         playhead: int,
         backdrop: Backdrop = BLACK,
+        camera_view: bool = True,
     ) -> None:
         super().__init__()
         self._shelf = _Shelf()
@@ -158,6 +159,7 @@ class BackgroundPrefetch(QObject):
                 budget_bytes=budget_bytes,
                 playhead=playhead,
                 backdrop=backdrop,
+                camera_view=camera_view,
                 failed=lambda reason: self.failed.emit(self, reason),
                 ended=lambda reason: self.ended.emit(self, reason),
             )
@@ -215,6 +217,10 @@ class BackgroundPrefetch(QObject):
         外さないと、走り係が描き直すまでの間、前の地の絵が出る
         """
         self._send("backdrop", backdrop, invalidation=Invalidation.all())
+
+    def set_camera_view(self, enabled: bool) -> None:
+        """カメラ制御を通して撮るかを変える（#592） 描いた絵が変わるので全部出さなくする"""
+        self._send("camera_view", enabled, invalidation=Invalidation.all())
 
     def set_decode_threads(self, threads: int) -> None:
         self._send("threads", threads)
@@ -316,6 +322,7 @@ class _Worker(QThread):
         budget_bytes: int,
         playhead: int,
         backdrop: Backdrop,
+        camera_view: bool,
         failed: Callable[[str], None],
         ended: Callable[[str], None],
     ) -> None:
@@ -330,6 +337,7 @@ class _Worker(QThread):
         self._budget = budget_bytes
         self._playhead = playhead
         self._backdrop = backdrop
+        self._camera_view = camera_view
         self._failed = failed
         self._ended = ended
         #: いま描いている頼みの代 一覧の代と同じときだけ載せる
@@ -356,6 +364,7 @@ class _Worker(QThread):
                 proxies=self._proxies,
                 decode_threads=self._decode_threads,
             )
+            renderer.set_camera_view(self._camera_view)
             cache = PreviewCache(
                 renderer,
                 budget_bytes=self._budget,
@@ -485,6 +494,11 @@ class _Worker(QThread):
             (backdrop,) = args
             assert isinstance(backdrop, Backdrop)
             cache.set_backdrop(backdrop)
+        elif name == "camera_view":
+            (enabled,) = args
+            assert isinstance(enabled, bool)
+            renderer.set_camera_view(enabled)
+            cache.invalidate(Invalidation.all())
         elif name == "threads":
             (threads,) = args
             assert isinstance(threads, int)

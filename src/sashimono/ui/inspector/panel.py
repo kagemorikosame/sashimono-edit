@@ -800,6 +800,7 @@ class InspectorPanel(QWidget):
             clip.media_id,
             clip.is_filter,
             clip.is_group,
+            clip.is_camera,
             takes_picture_items(clip),
             self._is_movie(clip),
             self._native_capable(clip),
@@ -1273,8 +1274,8 @@ class InspectorPanel(QWidget):
             self._effect_row(section, clip, transform, "rotation", tr_later("回転角"))
             section.add_row(tr("揃える"), self._alignment_grid(section))
         # フィルタは下の絵を置き換えるだけで、合成方法も切り抜きも使わない 出しておくと、
-        # 選んでも何も変わらない欄を触らせることになる グループ制御も自分の絵を持たない
-        if not (clip.is_filter or clip.is_group):
+        # 選んでも何も変わらない欄を触らせることになる グループ制御とカメラ制御も自分の絵を持たない
+        if not (clip.is_filter or clip.controls_others):
             section.add_row(
                 tr("合成モード"),
                 self._blend_editor(section, clip),
@@ -1286,7 +1287,7 @@ class InspectorPanel(QWidget):
             )
         if flip is not None:
             self._effect_row(section, clip, flip, "horizontal", tr_later("左右反転"))
-        if not (clip.is_filter or clip.is_group):
+        if not (clip.is_filter or clip.controls_others):
             self._clip_check(
                 section,
                 clip,
@@ -1568,6 +1569,16 @@ class InspectorPanel(QWidget):
                     "下に積んだエフェクトを掛けます 位置と拡大と回転は画面の中央（X・Y の所）を"
                     "中心に掛かります 「1 枚の絵として扱う」を入れると、重ねて 1 枚にしてから"
                     "掛けます（重なった半透明の物どうしが透けません）"
+                )
+            )
+        if clip.is_camera:
+            # 自分では描かないので、何を撮るのかと、どこで置き方を決めるのかをここで言う
+            section.add_note(
+                tr(
+                    "手前に描くレイヤー（混合の方式では番号の大きい側）の対象レイヤー数ぶんの物を"
+                    " 1 枚ずつ板にして 3D に置き、このカメラから撮った絵にまとめます"
+                    " 板の位置・奥行き・回転は、それぞれの物の描画の X・Y・Z と回転で決まります"
+                    " 前後は奥行きで決まり、下に積んだエフェクトはまとめた絵に掛かります"
                 )
             )
         if clip.is_filter:

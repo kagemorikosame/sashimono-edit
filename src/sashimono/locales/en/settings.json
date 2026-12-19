@@ -607,6 +607,8 @@
     "HTTP の API のポート {port} を開けませんでした（{reason}） ほかのプログラムが使っていないかを確かめるか、設定でポートを変えてください": "Could not open HTTP API port {port} ({reason}). Check that no other program is using it, or change the port in Settings",
     "AviUtl2 のスクリプトモジュール（DLL）を読み込む（Windows だけ）": "Load AviUtl2 script modules (DLL) (Windows only)",
     "AviUtl2 の汎用プラグインを全部読んで探す（Windows だけ）": "Search all AviUtl2 general plugins (Windows only)",
-    "Windows だけの機能 AviUtl2 の DLL とプラグインは Windows 用なので、この OS では読まない 読もうとしたスクリプトは互換性レポートに残る": "Windows-only feature. AviUtl2 DLLs and plugins are built for Windows, so they are not loaded on this OS. Scripts that try to load them are listed in the compatibility report."
+    "Windows だけの機能 AviUtl2 の DLL とプラグインは Windows 用なので、この OS では読まない 読もうとしたスクリプトは互換性レポートに残る": "Windows-only feature. AviUtl2 DLLs and plugins are built for Windows, so they are not loaded on this OS. Scripts that try to load them are listed in the compatibility report.",
+    "プレビューのドラッグでカメラ制御を回す・寄せる": "Orbit and dolly camera controls by dragging in the preview",
+    "カメラ制御を選んでいる間、プレビューを左右・上下にドラッグすると目標の周りを回り、Shift を押しながら上下にドラッグすると目標へ寄る・離れる その間はプレビューを押して別のクリップを選べないので、タイムラインで選ぶ": "While a camera control is selected, drag left/right or up/down in the preview to orbit around the target, and drag up/down with Shift to move toward or away from it. Other clips cannot be selected by clicking the preview meanwhile, so select them in the timeline."
   }
 }
