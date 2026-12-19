@@ -127,32 +127,58 @@ class TestKeyframes:
         assert _animated(params["pos_x"]) == AnimatedValue(50.0)
 
 
-class TestAcceleration:
-    """加速と減速は旗で付く 補間移動でだけ選べる"""
+class TestInterpolatedMove:
+    """補間移動の曲線 AviUtl2 v2.1.6a に描かせた 1 フレームずつの位置と比べる（#605 の m6hk m7hk）
+
+    数は ``tools/aviutl_motion_probes.py`` で 600 動かした四角の真ん中を測った物
+    """
 
     @pytest.mark.parametrize(
-        ("flags", "expected"),
+        ("flags", "measured"),
         [
-            (0, Interpolation.LINEAR),
-            (1, Interpolation.EASE_IN),
-            (2, Interpolation.EASE_OUT),
-            (3, Interpolation.EASE_IN_OUT),
+            # フレーム 10 20 30 40 50 での X
+            (0, (-203.0, -99.0, 5.0, 110.0, 213.0)),
+            (1, (-261.0, -170.0, -54.0, 75.0, 202.0)),
+            (2, (-190.0, -62.0, 66.0, 181.0, 268.0)),
+            (3, (-248.0, -133.0, 7.0, 146.0, 257.0)),
         ],
     )
-    def test_the_flags_choose_the_curve(self, flags: int, expected: Interpolation) -> None:
-        # 旗を取り違えると、AviUtl で減速して止まる動きが加速して止まるなど、緩急が逆になる
-        params, _ = _transform(f"X=0,300,補間移動,{flags}")
-        assert _animated(params["pos_x"]).keyframes[0].interpolation is expected
+    def test_two_values_follow_the_measured_curve(
+        self, flags: int, measured: tuple[float, ...]
+    ) -> None:
+        # 旗 0 でも直線ではなく、両端が少し遅い 旗を取り違えると緩急が逆になる
+        params, report = _transform(f"X=-300,300,補間移動,{flags}")
+        moving = _animated(params["pos_x"])
+        for frame, expected in zip((10, 20, 30, 40, 50), measured, strict=True):
+            assert float(moving.at(frame)) == pytest.approx(expected, abs=3.0)
+        assert not any("補間移動" in line for line in report.lines())
+
+    def test_the_curve_is_a_bezier_the_editor_can_change(self) -> None:
+        # 焼いた値にすると、読み込んだ後に Sashimono の画面から曲線を直せない
+        params, _ = _transform("X=-300,300,補間移動,0")
+        first = _animated(params["pos_x"]).keyframes[0]
+        assert first.interpolation is Interpolation.BEZIER
+
+    def test_mid_points_come_close_and_say_so(self) -> None:
+        # 中間点のある物は測った形に寄せた近似 折り返す中間点で止まり、前後は 20 画素ほどまで寄る
+        params, report = _transform("X=-300,300,-300,補間移動,0", frame="0,20,59")
+        moving = _animated(params["pos_x"])
+        assert len(moving.keyframes) == 3
+        # 測った値 フレーム 10 で 108、40 で 32（中間点のある物は 20 画素の内）
+        assert float(moving.at(10)) == pytest.approx(108.0, abs=20.0)
+        assert float(moving.at(20)) == pytest.approx(300.0)
+        assert float(moving.at(40)) == pytest.approx(32.0, abs=20.0)
+        assert any("補間移動の中間点" in line for line in report.lines())
+
+    def test_a_flat_segment_stays_flat(self) -> None:
+        # AviUtl2 は値の同じ区間で 1 画素も動かなかった 曲線にすると行き過ぎて戻る
+        params, _ = _transform("X=-300,-300,300,補間移動,0", frame="0,20,59")
+        moving = _animated(params["pos_x"])
+        stop = moving.keyframes[1].frame
+        assert all(float(moving.at(frame)) == -300.0 for frame in range(stop + 1))
 
 
 class TestWhatCannotBeCopied:
-    def test_a_rotating_move_is_recorded_and_frozen(self) -> None:
-        # 回転 は値の並びが回転として効き、決まりを突き止めていない 直線で動かすと実物と違う
-        # 動きが出たまま気付けない
-        params, report = _transform("X=10,300,回転,0|360")
-        assert _animated(params["pos_x"]) == AnimatedValue(10.0)
-        assert any("回転" in line for line in report.lines())
-
     def test_an_expression_is_recorded_and_frozen(self) -> None:
         # 参照式を値の並びのまま動かすと、AviUtl と違う動きが出たまま
         # 互換性レポートにも残らない
@@ -180,10 +206,38 @@ class TestWhatCannotBeCopied:
         assert _animated(params["pos_x"]) == AnimatedValue(10.0)
         assert any("未知の移動" in line for line in report.lines())
 
-    def test_a_spline_says_it_is_an_approximation(self) -> None:
-        # 補間移動をイージングで近似していることが互換性レポートに出ず、曲線の違いに気付けない
-        _, report = _transform("X=0,300,補間移動,3")
-        assert any("補間移動" in line for line in report.lines())
+
+class TestSpinAndTurn:
+    """回転 と (回転) の付く移動方法 AviUtl2 v2.1.6a に描かせて測った（#606 の m6rt m6lr m7rt m7lr）"""
+
+    def test_spin_turns_the_start_around_the_end(self) -> None:
+        # X だけ 回転 なら e + (s - e)(cos - sin) 止めると画面の外まで回る動きが消える
+        params, report = _transform("X=0,100,回転,0|360")
+        moving = _animated(params["pos_x"])
+        # 測った値 フレーム 15 で 203、59 で 0 へ戻る
+        assert float(moving.at(0)) == pytest.approx(0.0)
+        assert float(moving.at(15)) == pytest.approx(203.0, abs=1.5)
+        assert float(moving.at(59)) == pytest.approx(0.0, abs=1e-6)
+        assert not any("回転" in line for line in report.lines())
+
+    def test_spin_on_both_axes_draws_a_circle(self) -> None:
+        # X と Y が両方 回転 なら、始めの点を終わりの点の周りに回す（m7rt02 で 0.5 画素以内）
+        params, _ = _transform("X=0,100,回転,0|360\nY=0,50,回転,0|360")
+        x = _animated(params["pos_x"])
+        y = _animated(params["pos_y"])
+        assert float(x.at(23)) == pytest.approx(209.0, abs=1.5)
+        assert float(y.at(23)) == pytest.approx(-25.0, abs=1.5)
+
+    def test_turned_positions_go_the_short_way_round(self) -> None:
+        # 直線移動(回転) は X Y Z を角度の組と見て短い向きで回す X は -120 から ±180 をまたいで 120
+        params, _ = _transform(
+            "X=-300,300,直線移動(回転),0\nY=-150,150,直線移動(回転),0\nZ=0,0,直線移動(回転),0"
+        )
+        x = _animated(params["pos_x"])
+        y = _animated(params["pos_y"])
+        assert float(x.at(5)) == pytest.approx(-131.5, abs=1.0)
+        assert float(x.at(45)) == pytest.approx(151.0, abs=1.0)
+        assert float(y.at(45)) == pytest.approx(-18.0, abs=1.0)
 
 
 class TestMeasuredScriptMoves:
