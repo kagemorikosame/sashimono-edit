@@ -1,0 +1,400 @@
+"""AviUtl2 本体のフィルタのうち、写す先を新しく作った 8 つ（#594）
+
+拡張色設定・ライト・簡易変形・メッシュ変形・ノイズ除去・インターレース解除・オフスクリーン描画・
+スクリプト制御 効き方は 2026-12-19 に AviUtl2 v2.1.6a へ ``tools/aviutl_filter_probes.py --sixth``
+の見本を書き出させて測った 測った数をここへ定数で持ち、読み込みと描き方がその数を出すかを見る
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from sashimono.compat.aviutl.exo import parse_exo
+from sashimono.compat.aviutl.mapping import map_object, script_filter_effects
+from sashimono.compat.aviutl.report import CompatibilityReport
+from sashimono.core.io.serialize import project_from_dict, project_to_dict
+from sashimono.core.model import (
+    AnimatedValue,
+    Clip,
+    Effect,
+    GeneratedSource,
+    MediaItem,
+    Project,
+    ProjectSettings,
+    Track,
+    TrackKind,
+)
+from sashimono.core.timebase import FrameRate
+from sashimono.effects import registry
+from sashimono.effects.retouch import OFFSCREEN_KIND
+from sashimono.effects.script_control import SCRIPT_CONTROL_KIND, SCRIPT_SOURCE
+from sashimono.effects.sources import SHAPE
+from sashimono.engine.decode import probe_media
+from sashimono.engine.gpu import GLContextError, OffscreenGLContext
+from sashimono.engine.render import FrameRenderer
+
+RATE = FrameRate(60)
+
+
+def _body(content: str, *filters: str) -> str:
+    """中身 1 つに ``filters`` を積んだ本文 各要素は ``名前\\n項目=値`` の形"""
+    name, _, params = content.partition("\n")
+    blocks = ["[Object]", "frame=0,59", "[Object.0]", f"effect.name={name}"]
+    blocks.extend(line for line in params.splitlines() if line)
+    for index, block in enumerate(filters, start=1):
+        filter_name, _, body = block.partition("\n")
+        blocks.append(f"[Object.{index}]")
+        blocks.append(f"effect.name={filter_name}")
+        blocks.extend(line for line in body.splitlines() if line)
+    last = len(filters) + 1
+    blocks += [f"[Object.{last}]", "effect.name=標準描画", "X=0.00"]
+    return "\n".join(blocks) + "\n"
+
+
+SQUARE = "図形\n図形の種類=四角形\nサイズ=200\n色=ffffff"
+
+
+def _mapped(
+    *filters: str, content: str = SQUARE
+) -> tuple[GeneratedSource | None, list[Effect], CompatibilityReport]:
+    report = CompatibilityReport()
+    item = map_object(parse_exo(_body(content, *filters)).objects[0], RATE, report=report)
+    assert item is not None
+    return item.clip.source, list(item.clip.effects), report
+
+
+def _one(*filters: str) -> tuple[Effect, CompatibilityReport]:
+    _, effects, report = _mapped(*filters)
+    assert len(effects) == 1, [effect.kind for effect in effects]
+    return effects[0], report
+
+
+def _static(effect: Effect, name: str) -> float:
+    value = effect.params[name]
+    assert isinstance(value, AnimatedValue)
+    return value.static
+
+
+class TestTables:
+    def test_light_maps_each_field(self) -> None:
+        """欄の名前を取り違えると、読んだ ライト が既定の強さで光り、記録にも出ない"""
+        effect, report = _one("ライト\n強さ=150.0\n拡散=40\n比率=-30.0\n逆光=1\n色=ff8000")
+        assert effect.kind == "light"
+        assert _static(effect, "strength") == 150.0
+        assert _static(effect, "spread") == 40.0
+        assert _static(effect, "ratio") == -30.0
+        assert effect.params["backlight"] is True
+        colour = effect.params["color"]
+        assert isinstance(colour, tuple)
+        assert colour[:3] == pytest.approx((1.0, 128 / 255, 0.0), abs=1e-3)
+        assert report.is_empty
+
+    def test_noise_reduction_maps_each_field(self) -> None:
+        """範囲 と しきい値 を取り違えると、均す強さが大きく変わったまま黙って読める"""
+        effect, report = _one("ノイズ除去\n強さ=50.0\n範囲=5\nしきい値=40")
+        assert effect.kind == "noise_reduction"
+        assert (_static(effect, "strength"), _static(effect, "range")) == (50.0, 5.0)
+        assert _static(effect, "threshold") == 40.0
+        assert report.is_empty
+
+    @pytest.mark.parametrize(
+        ("name", "field"), [("奇数", "odd"), ("偶数", "even"), ("二重化", "double")]
+    )
+    def test_deinterlace_reads_the_three_methods(self, name: str, field: str) -> None:
+        """選び肢の名前が外れると、どの方法も既定の 奇数 で描かれる"""
+        effect, report = _one(f"インターレース解除\n解除方法={name}")
+        assert effect.kind == "deinterlace"
+        assert effect.params["field"] == field
+        assert report.is_empty
+
+    def test_offscreen_becomes_the_place_here_effect(self) -> None:
+        """写さないと、後ろのフィルタが絵の座標で掛かり、クリッピングが絵を切ってしまう"""
+        effect, report = _one("オフスクリーン描画")
+        assert effect.kind == OFFSCREEN_KIND
+        assert report.is_empty
+
+
+class TestScriptControl:
+    def test_the_script_keeps_its_lines(self) -> None:
+        """``\\n`` を戻さないと、2 行目からが 1 行目の続きとして読まれ Lua が止まる"""
+        effect, report = _one("スクリプト制御\nスクリプト=obj.ox = 100\\nobj.alpha = 0.5")
+        assert effect.kind == SCRIPT_CONTROL_KIND
+        assert effect.params[SCRIPT_SOURCE] == "obj.ox = 100\nobj.alpha = 0.5"
+        assert report.is_empty
+
+    def test_an_empty_script_adds_nothing(self) -> None:
+        """空の台本を積むと、Lua の実行を毎コマ空回りさせる"""
+        _, effects, report = _mapped("スクリプト制御\nスクリプト=")
+        assert effects == []
+        assert report.is_empty
+
+    def test_a_colour_field_given_as_a_number_is_read_as_rgb(self) -> None:
+        """``obj.effect("縁取り","縁色",0xff0000)`` は AviUtl2 で赤い縁になった"""
+        (effect,) = script_filter_effects("縁取り", {"縁色": 0xFF0000, "サイズ": 3})
+        colour = effect.params["color"]
+        assert isinstance(colour, tuple)
+        assert colour[:3] == pytest.approx((1.0, 0.0, 0.0))
+
+
+def _corners(effect: Effect) -> list[tuple[float, float]]:
+    return [(_static(effect, f"point{i}_x"), _static(effect, f"point{i}_y")) for i in range(4)]
+
+
+class TestSimpleDeform:
+    def test_eight_numbers_are_the_corners_from_the_centre(self) -> None:
+        """f6sd04: 左上を 9 だけ右へ寄せた台形 外形の左が 819 になった（四角は 810 から）"""
+        effect, report = _one(
+            "簡易変形\n時間経過=0.00\n分割数=30\n座標=-141,-150,150,-150,150,150,-150,150"
+        )
+        assert effect.kind == "mesh_deform"
+        assert effect.params["absolute"] is True
+        # Y は上が正へ返す 並びは同じ一周（左上・右上・右下・左下）
+        assert _corners(effect) == [(-141, 150), (150, 150), (150, -150), (-150, -150)]
+        assert report.is_empty
+
+    def test_a_still_time_stays_on_the_first_set(self) -> None:
+        """f6sd06 f6sd07: 動かない 時間経過 は 50 でも 100 でも 1 組目の絵だった"""
+        numbers = ",".join(["-150,-150,150,-150,150,150,-150,150"] + ["0"] * 8)
+        effect, _ = _one(f"簡易変形\n時間経過=100.00\n分割数=30\n座標={numbers}")
+        assert _corners(effect)[0] == (-150, 150)
+
+    def test_a_moving_time_walks_toward_the_second_set(self) -> None:
+        """割合を掛け損ねると、動かした 時間経過 でも 1 組目のまま止まる"""
+        numbers = ",".join(["-150,-150,150,-150,150,150,-150,150"] + ["0"] * 8)
+        effect, _ = _one(f"簡易変形\n時間経過=0.00,100.00,直線移動,0\n分割数=30\n座標={numbers}")
+        value = effect.params["point0_x"]
+        assert isinstance(value, AnimatedValue)
+        assert value.at(0) == pytest.approx(-150.0)
+        assert value.at(59) == pytest.approx(0.0, abs=1e-6)
+
+    def test_braces_are_not_read(self) -> None:
+        """f6sd03: ``{}`` で囲んだ座標は AviUtl2 でも元の絵のままだった"""
+        _, effects, report = _mapped(
+            "簡易変形\n分割数=30\n座標={-100,-150,150,-150,150,150,-150,150}"
+        )
+        assert effects == []
+        assert "簡易変形の座標の書き方" in report.missing
+
+    def test_a_coarse_division_is_counted(self) -> None:
+        """f6sd05: 分割数 1 は 2 つの三角で描いた こちらの双一次とは折れ目が違う"""
+        _, report = _one("簡易変形\n分割数=1\n座標=-100,-150,150,-150,150,150,-150,150")
+        assert any("分割数" in name for name in report.missing)
+
+
+class TestMeshDeform:
+    def test_a_grid_keeps_the_row_order_and_flips_y(self) -> None:
+        """並びや Y の向きを取り違えると、格子が上下に裏返って絵が折れる"""
+        numbers = []
+        for row in (-150, 0, 150):
+            for column in (-150, 0, 150):
+                numbers += [column + (20 if (row, column) == (0, 0) else 0), row]
+        body = ",".join(str(value) for value in numbers)
+        effect, report = _one(
+            f"メッシュ変形\n変形率=50.0\n横格子点=3\n縦格子点=3\n分割数=30\n座標={body}"
+        )
+        assert effect.params["absolute"] is True
+        assert _static(effect, "amount") == 50.0
+        grid = effect.params["grid"]
+        assert isinstance(grid, tuple)
+        assert grid[:2] == (3.0, 3.0)
+        assert grid[2:4] == (-150.0, 150.0)
+        assert grid[2 + 2 * 4 : 2 + 2 * 4 + 2] == (20.0, -0.0)
+        assert report.is_empty
+
+    def test_two_by_two_uses_the_corner_sliders(self) -> None:
+        """2x2 の並び（左上・右上・左下・右下）を一周の順へ直さないと、四隅がねじれる"""
+        effect, _ = _one(
+            "メッシュ変形\n横格子点=2\n縦格子点=2\n分割数=30\n座標=-140,-150,150,-150,-150,150,150,150"
+        )
+        assert _corners(effect) == [(-140, 150), (150, 150), (150, -150), (-150, -150)]
+        assert "grid" not in effect.params or effect.params["grid"] == ()
+
+    def test_a_count_that_does_not_fit_the_grid_draws_the_picture_as_is(self) -> None:
+        """数の合わない座標を格子に入れると、足りない点が 0 に寄って絵が潰れる"""
+        _, effects, report = _mapped("メッシュ変形\n横格子点=3\n縦格子点=3\n座標=1,2,3")
+        assert effects == []
+        assert report.is_empty
+
+    def test_a_grid_past_the_shader_limit_is_counted(self) -> None:
+        """シェーダの配列を越える格子を黙って渡すと、点がはみ出して描けない"""
+        body = ",".join(["0"] * (10 * 2 * 2))
+        _, effects, report = _mapped(f"メッシュ変形\n横格子点=10\n縦格子点=2\n座標={body}")
+        assert effects == []
+        assert any("格子点" in name for name in report.missing)
+
+
+class TestExtendedColour:
+    def test_it_recolours_a_shape_right_after_the_content(self) -> None:
+        """f6ex05: 赤い四角の後ろの 拡張色設定（R0 G0 B255）で青い四角になった"""
+        source, effects, report = _mapped(
+            "拡張色設定\nR=0\nG=0\nB=255\n色空間=RGB", content=SQUARE.replace("ffffff", "ff0000")
+        )
+        assert source is not None
+        assert source.params["color"] == (0.0, 0.0, 1.0, 1.0)
+        assert effects == []
+        assert report.is_empty
+
+    def test_it_does_nothing_after_another_filter(self) -> None:
+        """f6ex07: ぼかし や クリッピング の後ろでは色が変わらなかった"""
+        source, effects, report = _mapped(
+            "ぼかし\n範囲=5",
+            "拡張色設定\nR=0\nG=0\nB=255",
+        )
+        assert source is not None
+        assert source.params["color"] == (1.0, 1.0, 1.0, 1.0)
+        assert [effect.kind for effect in effects] == ["blur"]
+        assert report.is_empty
+
+
+class TestSaved:
+    def test_the_new_fields_survive_a_save_and_load(self) -> None:
+        """足した欄が保存で落ちると、開き直した作品だけ違う絵になる"""
+        effects = (
+            registry.require("light").create(strength=150.0, backlight=True),
+            registry.require("noise_reduction").create(threshold=30.0),
+            registry.require("deinterlace").create(field="double"),
+            registry.require("mesh_deform").create(absolute=True, amount=40.0),
+            registry.require(OFFSCREEN_KIND).create(),
+            registry.require(SCRIPT_CONTROL_KIND).create(source="obj.ox = 1\nobj.oy = 2"),
+        )
+        project = _project(GeneratedSource(kind=SHAPE.kind, params={}), effects)
+        loaded = project_from_dict(project_to_dict(project))
+        clip = loaded.timeline.tracks[0].clips[0]
+        assert clip.effects == project.timeline.tracks[0].clips[0].effects
+
+    def test_an_old_mesh_deform_opens_as_offsets(self) -> None:
+        """足す前の作品の mesh_deform には absolute と amount が無い 前と同じずらしで開く"""
+        definition = registry.require("mesh_deform")
+        params = definition.normalize({"point0_x": AnimatedValue(10.0)})
+        assert params["absolute"] is False
+        assert isinstance(params["amount"], AnimatedValue)
+        assert params["amount"].static == 100.0
+
+
+WIDTH, HEIGHT = 400, 300
+
+
+def _project(
+    source: GeneratedSource | None, effects: tuple[Effect, ...], media: MediaItem | None = None
+) -> Project:
+    project = Project.create(ProjectSettings(width=WIDTH, height=HEIGHT, frame_rate=FrameRate(30)))
+    if media is not None:
+        project = project.with_media((media,))
+        clip = Clip(
+            timeline_start=0, duration=30, media_id=media.id, effects=effects, native_size=True
+        )
+    else:
+        clip = Clip(timeline_start=0, duration=30, source=source, effects=effects)
+    track = Track(kind=TrackKind.VIDEO, clips=(clip,))
+    return project.with_timeline(project.timeline.__class__(rate=project.rate, tracks=(track,)))
+
+
+@pytest.fixture(scope="module")
+def gl() -> Iterator[OffscreenGLContext]:
+    try:
+        context = OffscreenGLContext()
+    except GLContextError as exc:
+        pytest.skip(f"OpenGL コンテキストを作れない: {exc}")
+    yield context
+    context.release()
+
+
+@pytest.fixture
+def draw(gl: OffscreenGLContext) -> Callable[[Project], np.ndarray]:
+    def render(project: Project) -> np.ndarray:
+        renderer = FrameRenderer(project, context=gl)
+        try:
+            return np.asarray(renderer.render(0))
+        finally:
+            renderer.close()
+
+    return render
+
+
+def _png(path: Path, grey: np.ndarray) -> MediaItem:
+    from PySide6.QtGui import QImage
+
+    height, width = grey.shape
+    rgba = np.zeros((height, width, 4), dtype=np.uint8)
+    rgba[..., :3] = grey[..., None]
+    rgba[..., 3] = 255
+    image = QImage(rgba.tobytes(), width, height, width * 4, QImage.Format.Format_RGBA8888)
+    assert image.save(str(path))
+    return probe_media(path)
+
+
+def _square(*effects: Effect) -> Project:
+    return _project(SHAPE.create(width=100.0, height=100.0, color=(1.0, 1.0, 1.0, 1.0)), effects)
+
+
+def _painted(image: np.ndarray) -> tuple[int, int, int, int]:
+    ys, xs = np.nonzero(image[..., :3].max(axis=2) > 16)
+    return int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
+
+
+class TestDrawn:
+    def test_noise_reduction_pulls_a_lone_peak_by_the_threshold_rule(
+        self, draw: Callable[[Project], np.ndarray], tmp_path: Path
+    ) -> None:
+        """f6dn08: 128 の地に 146 の 1 画素 既定（範囲 2・しきい値 20）で真ん中は 144 になった
+
+        差 18 は しきい値 20 との差の 2 だけ効き、5x5 の 24 個で 146 - 2 x 24 / 25
+        """
+        # 大きさは偶数にする 奇数だと画面の画素の間に置かれ、1 画素の山が 2x2 へ割れる
+        grey = np.full((50, 50), 128, dtype=np.uint8)
+        grey[25, 25] = 146
+        media = _png(tmp_path / "peak.png", grey)
+        effect = registry.require("noise_reduction").create()
+        image = draw(_project(None, (effect,), media))
+        red = image[..., 0].astype(int)
+        y, x = np.unravel_index(int(np.argmax(red)), red.shape)
+        assert abs(red[y, x] - 144) <= 1
+        assert abs(red[y, x + 1] - 128) <= 1
+
+    def test_deinterlace_rebuilds_the_odd_rows_from_their_neighbours(
+        self, draw: Callable[[Project], np.ndarray], tmp_path: Path
+    ) -> None:
+        """f6il01: 奇数 は 0 から数えて偶数の行を残し、ほかの行を上下の平均で埋めた"""
+        grey = np.zeros((40, 40), dtype=np.uint8)
+        grey[0::2] = 200
+        grey[1::2] = 40
+        media = _png(tmp_path / "fields.png", grey)
+        effect = registry.require("deinterlace").create(field="odd")
+        image = draw(_project(None, (effect,), media))
+        top, left = (HEIGHT - 40) // 2, (WIDTH - 40) // 2
+        rows = image[top + 2 : top + 38, left + 20, 0].astype(int)
+        assert np.all(np.abs(rows - 200) <= 1)
+
+    def test_light_spreads_a_halo_by_the_spread(
+        self, draw: Callable[[Project], np.ndarray]
+    ) -> None:
+        """f6lt01: 光の外形は 拡散 の分だけ広がった"""
+        effect = registry.require("light").create(spread=20.0)
+        plain = _painted(draw(_square()))
+        lit = _painted(draw(_square(effect)))
+        assert lit[0] < plain[0] and lit[2] > plain[2]
+        assert plain[0] - lit[0] <= 21
+
+    def test_offscreen_moves_later_filters_to_the_screen(
+        self, draw: Callable[[Project], np.ndarray]
+    ) -> None:
+        """f6of02: オフスクリーン描画 の後ろの クリッピング は画面の端から数える
+
+        上 60 は画面の上の何も無い所を切るだけで、絵は欠けない
+        """
+        crop = registry.require("crop").create(top=60.0)
+        cut = _painted(draw(_square(crop)))
+        kept = _painted(draw(_square(registry.require(OFFSCREEN_KIND).create(), crop)))
+        assert cut[1] - kept[1] >= 59
+        assert kept == _painted(draw(_square()))
+
+    def test_a_lua_script_moves_the_object(self, draw: Callable[[Project], np.ndarray]) -> None:
+        """f6sc01: ``obj.ox = 100`` で四角が右へ 100 動いた"""
+        effect = registry.require(SCRIPT_CONTROL_KIND).create(source="obj.ox = 100")
+        plain = _painted(draw(_square()))
+        moved = _painted(draw(_square(effect)))
+        assert moved[0] - plain[0] == pytest.approx(100, abs=1)

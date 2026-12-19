@@ -30,6 +30,14 @@ from sashimono.compat.aviutl.motion import (
     parse_motion,
 )
 from sashimono.compat.aviutl.report import CompatibilityReport, global_report
+from sashimono.compat.aviutl.retouch import (
+    DEFORM_FILTERS,
+    EXTENDED_COLOUR,
+    SCRIPT_CONTROL,
+    deform_effect,
+    extended_colour,
+    script_control_effect,
+)
 from sashimono.compat.aviutl.text_fill import text_gradient_fill
 from sashimono.compat.decoration import decoration_params, find_decoration
 from sashimono.compat.layers import heard_stream, layer_tracks
@@ -602,6 +610,29 @@ _FILTERS: dict[str, str] = {
 #: 絵を切るだけで、それ自体は絵を変えないフィルタ 後ろの 個別オブジェクト の効果へ分け方を渡す
 _SPLIT = "オブジェクト分割"
 
+#: AviUtl2 本体のフィルタのうち、写す先を新しく作った物（#594 :mod:`sashimono.effects.retouch`）
+#: 値を組み直す 簡易変形・メッシュ変形・スクリプト制御・拡張色設定 は
+#: :mod:`sashimono.compat.aviutl.retouch` が読む
+_FILTERS |= {
+    "ライト": "light",
+    "ノイズ除去": "noise_reduction",
+    "インターレース解除": "deinterlace",
+    "オフスクリーン描画": "offscreen",
+}
+_PARAMS |= {
+    "ライト": {
+        "強さ": _Param("strength"),
+        "拡散": _Param("spread"),
+        "比率": _Param("ratio"),
+        "逆光": _Param("backlight"),
+    },
+    "ノイズ除去": {
+        "強さ": _Param("strength"),
+        "範囲": _Param("range"),
+        "しきい値": _Param("threshold"),
+    },
+}
+
 
 #: 絵や音をそのまま素材として持つ中身 素材一覧へ載せる側（media_paths）と、
 #: クリップを素材と結ぶ側（_content）の両方がここを見る 片方だけに足すと、
@@ -1015,6 +1046,11 @@ def map_object(
                 heard_effects.extend(_playback_sound(entry, points, log))
             continue
 
+        if entry.name == EXTENDED_COLOUR:
+            # 中身の色を塗り替える 中身のすぐ後ろでなければ AviUtl2 でも何も変わらなかった（#594）
+            source = extended_colour(entry, source, at_head=at_head, log=log)
+            at_head = False
+            continue
         effect = _filter(entry, points, log)
         head, at_head = at_head, False
         if effect is not None and source is not None and head:
@@ -2137,6 +2173,7 @@ def _waveform(
 
 #: 色として読むパラメータ ``ffffff`` の形で入っている **AviUtl の効果名で引く**
 _COLOR_PARAMS: dict[str, dict[str, str]] = {
+    "ライト": {"色": "color"},
     "縁取り": {"縁色": "color", "色": "color"},
     "枠線": {"枠色": "color"},
     "グラデーション": {"開始色": "start_color", "終了色": "end_color"},
@@ -2170,6 +2207,10 @@ _BLEND_NAMES: dict[str, str] = {
 
 #: 選択肢として読むパラメータ ``元の名前 -> (こちらの名前, 表示名の対応)``
 _SELECT_PARAMS: dict[str, dict[str, tuple[str, dict[str, str]]]] = {
+    # 名前は AviUtl2 v2.1.6a の本体（aviutl2.exe）の文字列 3 つとも描かせて確かめた（#594）
+    "インターレース解除": {
+        "解除方法": ("field", {"奇数": "odd", "偶数": "even", "二重化": "double"})
+    },
     "グラデーション": {
         "形状": ("shape", {"線形": "linear", "円形": "radial"}),
         # 配布物は加算や乗算で重ねる使い方が多い 通常のままだと見た目が別物になる
@@ -2428,6 +2469,10 @@ def _filter(
 
     if entry.name in _ZOOM_FILTERS:
         return _zoom_filter(entry, points, log)
+    if entry.name in DEFORM_FILTERS:
+        return deform_effect(entry, points, log)
+    if entry.name == SCRIPT_CONTROL:
+        return script_control_effect(entry)
 
     kind = _FILTERS.get(entry.name)
     if kind is None:
@@ -2564,15 +2609,19 @@ def script_filter_effects(
     colours = _COLOR_PARAMS.get(name, {})
     params: dict[str, str] = {}
     for key, value in values.items():
-        if key == _SCRIPT_COLOR and colours:
+        if (key == _SCRIPT_COLOR and colours) or (key in colours and not isinstance(value, str)):
+            # 色の欄の名前（``縁色``）でも数（0xRRGGBB）で渡せる AviUtl2 の スクリプト制御 で
+            # ``obj.effect("縁取り","縁色",0xff0000)`` が赤い縁になった（#594） 数を 16 進の
+            # 文字にしないと、10 進の数字を色として読んで別の色になる
+            field = key if key != _SCRIPT_COLOR else next(iter(colours))
             if isinstance(value, int | float):
                 if not math.isfinite(value):
                     # int() が例外を出してフレームの描画ごと止まる 色の欄は既定のまま
                     log.note_missing(f"{name}の color（数ではない）")
                     continue
-                params[next(iter(colours))] = f"{int(value) & 0xFFFFFF:06x}"
+                params[field] = f"{int(value) & 0xFFFFFF:06x}"
             else:
-                params[next(iter(colours))] = str(value)
+                params[field] = str(value)
             continue
         params[key] = _number_text(value)
     if name == "クリッピング":

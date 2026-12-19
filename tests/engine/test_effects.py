@@ -25,6 +25,8 @@ from sashimono.core.model import (
 from sashimono.core.timebase import FrameRate
 from sashimono.effects import ColorSpec, ParamInput, TrackSpec, registry
 from sashimono.effects.definition import EffectDefinition
+from sashimono.effects.retouch import OFFSCREEN_KIND
+from sashimono.effects.script_control import SCRIPT_CONTROL_KIND
 from sashimono.effects.sources import SHAPE, TEXT, source_registry
 from sashimono.engine.gpu import BlendMode, GLContextError, OffscreenGLContext, srgb_to_linear
 from sashimono.engine.render import FrameRenderer
@@ -34,11 +36,17 @@ from sashimono.engine.sources import render_source
 def builtin_effects() -> tuple[EffectDefinition, ...]:
     """GPU で動く自前のエフェクトだけ
 
-    AviUtl スクリプトは Lua なので除く 音のエフェクトも GPU を通さないので除く
+    AviUtl スクリプトと、欄に Lua を書く効果（``lua_script``）は Lua なので除く
+    音のエフェクトも GPU を通さないので除く オフスクリーン描画（``offscreen``）は絵を描かず、
+    効果の並びを回す所が配置をそこへ繰り上げる印なのでシェーダを持たない
     （音は :attr:`EffectDefinition.audio_process` に関数を持ち、シェーダを持たない）
     """
     return tuple(
-        d for d in registry.all() if not d.kind.startswith("aviutl:") and d.audio_process is None
+        d
+        for d in registry.all()
+        if not d.kind.startswith("aviutl:")
+        and d.kind not in (SCRIPT_CONTROL_KIND, OFFSCREEN_KIND)
+        and d.audio_process is None
     )
 
 
