@@ -34,7 +34,9 @@ import math
 import random
 import re
 import zlib
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 
 from sashimono.compat.aviutl.report import CompatibilityReport
@@ -263,6 +265,7 @@ def animated_value(
     convert: Callable[[float], float] | None = None,
     group: Sequence[str | None] | None = None,
     axis: int = 0,
+    angular: bool = False,
 ) -> AnimatedValue:
     """1 行の値を :class:`AnimatedValue` へ
 
@@ -276,6 +279,7 @@ def animated_value(
     ``group`` は同じ組（``X`` ``Y`` ``Z`` のように ``Group`` の行で区切られた項目）の行の並びで、
     ``axis`` はその中でこの行が何番目か 回転 と (回転) の付く移動方法は組の相手の値も使う
     （#606） 組でない項目は ``None`` のまま渡す
+    ``angular`` は角度として描く項目か（:func:`_turned`）
     """
     scale = convert if convert is not None else (lambda value: value)
     motion = parse_motion(raw)
@@ -288,6 +292,9 @@ def animated_value(
 
     if motion.method in _SCRIPTED and not motion.flags & FLAG_EXPRESSION:
         scripted = _scripted(motion, points, log, label)
+        if scripted is not None and not _take(len(scripted)):
+            log.note_missing(f"AviUtl の回る動きを焼く点が多すぎる（先頭の値で止めた）: {label}")
+            scripted = None
         if scripted is not None:
             keyframes = tuple(
                 Keyframe(frame=frame, value=scale(value), interpolation=interpolation)
@@ -300,15 +307,18 @@ def animated_value(
         spun = _spun(motion, points, group, axis, log, label)
         if spun is None:
             return AnimatedValue(scale(motion.first))
-        return _baked(spun, scale)
+        return _baked(spun, scale, log, label)
 
     # 写せるかどうかは先に見る 値が動かなくても、参照式やスクリプトなら
     # 時間で変わりうる 記録に残さないと、静止したことに気付けない
     usable = _note(motion, log, label)
-    if motion.method in _ROTATED and usable:
-        turned = _turned(motion, points, group, axis, log, label)
+    if motion.method in _ROTATED and usable and group is not None:
+        # 組の無い項目（拡大率 など）は角度の組にならず、(回転) の無い移動方法と同じに動く
+        # （AviUtl2 v2.1.6a で 拡大率 100 から 200 の 直線移動(回転) は 200 へまっすぐ大きくなった
+        # PR #647 の m8lr01）
+        turned = _turned(motion, points, group, axis, log, label, angular=angular)
         if turned is not None:
-            return _baked(turned, scale)
+            return _baked(turned, scale, log, label)
     if not motion.moves or not usable:
         return AnimatedValue(scale(motion.first))
 
@@ -321,7 +331,7 @@ def animated_value(
         # 時間制御は中間点を見ない決まりなので、値が 2 つでも壊れてはいない
         # （そちらは時間の伸縮を写せないことを別に記録している）
         log.note_missing(f"AviUtl の中間点より値が少ない: {label}")
-    if motion.method == "補間移動":
+    if motion.method in ("補間移動", "補間移動(回転)"):
         keyframes = _hokan(motion.values, frames, motion.flags, scale)
         return AnimatedValue(keyframes[0].value, keyframes)
     interpolation = _interpolation(motion)
@@ -598,8 +608,60 @@ def _hokan_handles(
 # --- 回転 と (回転)（#606） ---------------------------------------------------------------
 
 
-def _baked(samples: list[tuple[int, float]], scale: Callable[[float], float]) -> AnimatedValue:
-    """1 フレームずつ測った決まりで出した値を、直線で結ぶキーフレームへ"""
+#: 回る動きを焼くときの、1 つの点から次の点までに回る角度の上限（度）
+#: 回る動きは滑らかなので、フレームの数ではなく回る量で点を打つ 3 度ごとなら、直線で結んだ差は
+#: 半径の 0.0004 倍（600 画素の半径で 0.2 画素） フレームごとに打つと、長い区間ほど点が増え、
+#: 少ない点で表せた入力が何千倍のキーフレームになる（PR #647 の CodeRabbit の指摘）
+_BAKE_DEGREES = 3.0
+
+#: 1 回の読み込みで焼いてよいキーフレームの数の合計（:func:`bake_budget`）
+#: 1 つは保存で 70 バイトほどなので、100 万で 70 MB 作品の大きさの上限（512 MB
+#: ``serialize.PROJECT_SIZE_LIMIT``）の内に収め、ほかの中身の分を残す 超えた物は焼かずに
+#: 先頭の値で止めて記録する 読み込みは通るのに、保存で作品ごと断られるのを防ぐ
+_BAKE_BUDGET = 1_000_000
+
+#: 今の読み込みで残っている焼ける数 :func:`bake_budget` の中だけ持つ
+_budget: ContextVar[list[int] | None] = ContextVar("aviutl_bake_budget", default=None)
+
+
+@contextmanager
+def bake_budget(limit: int = _BAKE_BUDGET) -> Iterator[None]:
+    """この中で焼くキーフレームの合計を ``limit`` までにする 入れ子では外の枠をそのまま使う
+
+    1 つの読み込み（.aup2 の全部のシーン、.exo の全部のオブジェクト）を 1 つの枠で囲む
+    外で呼ばれた :func:`animated_value` は、区間ごとの上限（:data:`_BAKE_LIMIT`）だけで焼く
+    """
+    if _budget.get() is not None:
+        yield
+        return
+    token = _budget.set([limit])
+    try:
+        yield
+    finally:
+        _budget.reset(token)
+
+
+def _take(count: int) -> bool:
+    """焼く枠から ``count`` 個を取る 足りなければ取らずに ``False``"""
+    left = _budget.get()
+    if left is None:
+        return True
+    if left[0] < count:
+        return False
+    left[0] -= count
+    return True
+
+
+def _baked(
+    samples: list[tuple[int, float]],
+    scale: Callable[[float], float],
+    log: CompatibilityReport,
+    label: str,
+) -> AnimatedValue:
+    """測った決まりで出した値を、直線で結ぶキーフレームへ 焼く枠を越えたら先頭の値で止める"""
+    if not _take(len(samples)):
+        log.note_missing(f"AviUtl の回る動きを焼く点が多すぎる（先頭の値で止めた）: {label}")
+        return AnimatedValue(scale(samples[0][1]))
     keyframes = tuple(
         Keyframe(frame=frame, value=scale(value), interpolation=Interpolation.LINEAR)
         for frame, value in samples
@@ -607,24 +669,45 @@ def _baked(samples: list[tuple[int, float]], scale: Callable[[float], float]) ->
     return AnimatedValue(keyframes[0].value, keyframes)
 
 
-def _sample_frames(start: int, stop: int) -> list[int]:
-    """区間の中で値を出すフレーム 長い区間は間を空けて :data:`_BAKE_LIMIT` 個までにする
+def _sample_frames(start: int, stop: int, degrees: float) -> list[int]:
+    """区間の中で値を出すフレーム 回る量 ``degrees`` の :data:`_BAKE_DEGREES` ごとに 1 つ
 
-    回る動きは滑らかなので、間を空けても直線で結んだ差は小さい 1 フレームずつ焼くと、
-    何時間もある区間でキーフレームが何十万にもなる
+    区間のフレームの数と :data:`_BAKE_LIMIT` を越えない 区間の頭と終わりは必ず入る
     """
     length = stop - start
-    step = max(1, math.ceil(length / _BAKE_LIMIT))
-    found = list(range(start, stop, step))
-    found.append(stop)
-    return found
+    count = max(1, min(length, _BAKE_LIMIT, math.ceil(abs(degrees) / _BAKE_DEGREES)))
+    return sorted({start + round(length * k / count) for k in range(count + 1)})
+
+
+def _segment(
+    left: int,
+    right: int,
+    degrees: float,
+    value: Callable[[int], float],
+    first: bool,
+) -> list[tuple[int, float]]:
+    """1 つの区間の点 中間点で頭から回り直す物は、前の区間の終わりの 1 つ手前も打つ
+
+    前の区間の終わりと次の区間の頭は同じフレームで、値が飛ぶ 間を空けて打つと、前の点から
+    次の区間の頭までを直線で結び、飛ぶはずの所がなだらかに動く
+    """
+    frames = _sample_frames(left, right, degrees)
+    if right - 1 > left and right - 1 not in frames:
+        frames.insert(-1, right - 1)
+    if not first:
+        frames = frames[1:]
+    return [(frame, value(frame)) for frame in frames]
 
 
 def _partner(group: Sequence[str | None] | None, axis: int) -> Motion | None:
     """組の中の相手の行（``axis`` が 0 なら 1 番目、1 なら 0 番目） 無ければ ``None``"""
     if group is None or axis not in (0, 1) or len(group) < 2:
         return None
-    return parse_motion(group[1 - axis])
+    partner = parse_motion(group[1 - axis])
+    if partner is None or partner.flags & FLAG_EXPRESSION:
+        # 参照式の行は先頭の値で止める（:func:`_note`） 値の並びで相手の振れ幅を変えない
+        return None
+    return partner
 
 
 def _spun(
@@ -665,16 +748,18 @@ def _spun(
     samples: list[tuple[int, float]] = []
     origin = points[0]
     for index, (left, right) in enumerate(itertools.pairwise(points)):
-        for frame in _sample_frames(left, right):
-            if index > 0 and frame == left:
-                # 区間の頭は前の区間の終わりと同じフレーム 後から来る値（回り直した頭）を使う
-                samples.pop()
+
+        def spin_at(frame: int, left: int = left, right: int = right) -> float:
             angle = math.radians(degrees * (frame - left) / (right - left))
             if axis == 1:
-                value = end + other * math.sin(angle) + own * math.cos(angle)
-            else:
-                value = end + own * math.cos(angle) - other * math.sin(angle)
-            samples.append((frame - origin, value))
+                return end + other * math.sin(angle) + own * math.cos(angle)
+            return end + own * math.cos(angle) - other * math.sin(angle)
+
+        if index > 0:
+            # 区間の頭は前の区間の終わりと同じフレーム 後から来る値（回り直した頭）を使う
+            samples.pop()
+        part = _segment(left, right, degrees, spin_at, True)
+        samples.extend((frame - origin, value) for frame, value in part)
     del label
     return samples
 
@@ -720,6 +805,13 @@ def _angles(q: Quaternion) -> tuple[float, float, float]:
     m01 = 2.0 * (x * y - z * w)
     m00 = 1.0 - 2.0 * (y * y + z * z)
     pitch = math.degrees(math.asin(max(-1.0, min(1.0, m02))))
+    if abs(m02) > 1.0 - 1e-9:
+        # Y が ±90 度では X と Z の回転が同じ軸になり、上の 2 つの成分がどちらも 0 になる
+        # 丸めの残りから別々に解くと、元と違う向きになる（PR #647 の CodeRabbit の指摘）
+        # X を 0 に決め、残りを Z へまとめる Rx(0) Ry(±90) Rz(z) の 1 行目と 2 行目から解く
+        m10 = 2.0 * (x * y + z * w)
+        m11 = 1.0 - 2.0 * (x * x + z * z)
+        return 0.0, pitch, math.degrees(math.atan2(m10, m11))
     roll = math.degrees(math.atan2(-m12, m22))
     yaw = math.degrees(math.atan2(-m01, m00))
     return roll, pitch, yaw
@@ -754,6 +846,10 @@ def _member_values(raw: str | None, points: tuple[int, ...]) -> Callable[[int], 
     motion = parse_motion(raw)
     if motion is None:
         return _still
+    if motion.flags & FLAG_EXPRESSION:
+        # 参照式の行は先頭の値で止める（:func:`_note`） 区切りの値を角度に使わない
+        first = motion.first
+        return lambda _frame: first
     if motion.method in _ROTATED or motion.method == _SPIN:
         # 回す行どうしは角度の組として一緒に回す 区切りの値は書かれた値そのもの
         values = motion.values
@@ -773,6 +869,8 @@ def _turned(
     axis: int,
     log: CompatibilityReport,
     label: str,
+    *,
+    angular: bool = False,
 ) -> list[tuple[int, float]] | None:
     """(回転) の付く行を 1 フレームずつの値へ 写せなければ ``None``
 
@@ -782,10 +880,17 @@ def _turned(
     Y も (回転) で -150 から 150 なら X は -120 から ±180 をまたいで 120 へ動いた）
     組の相手が (回転) でなければ、その行の区切りの値を角度に使い、相手の行はそのまま動く
     補間移動(回転) は回す割合を測った形（:data:`_HOKAN_ROTATED_TWO`）で進める
+
+    戻した角度は ±180 で折り返す ``angular`` の項目（角度として描く）は、隣の点と同じ周へ
+    そろえて逆向きに 1 周しないようにする 位置の項目は折り返しの前後が別の位置なので、
+    飛ぶ所の前後のフレームを打って、間を直線でつながない（PR #647 の Codex の指摘）
     """
     frames = _frames_for(motion, points)
     if frames is None:
         return None
+    if len(motion.values) != len(points):
+        # 両端へ寄せて回す 中間点の値は落ちるので記録に残す（:func:`animated_value` と同じ）
+        log.note_missing(f"AviUtl の中間点より値が少ない: {label}")
     members: list[Callable[[int], float]] = []
     lines = list(group) if group is not None else []
     for index in range(3):
@@ -807,15 +912,67 @@ def _turned(
     for index, (left, right) in enumerate(itertools.pairwise(frames)):
         a = _quaternion(*(member(left - origin) for member in members))
         b = _quaternion(*(member(right - origin) for member in members))
-        for frame in _sample_frames(left, right):
-            if index > 0 and frame == left:
-                samples.pop()
+
+        def turn_at(
+            frame: int,
+            left: int = left,
+            right: int = right,
+            a: Quaternion = a,
+            b: Quaternion = b,
+        ) -> float:
             amount = (frame - left) / (right - left)
             if curve is not None:
                 amount = _ease_curve(amount, curve)
-            samples.append((frame - origin, _angles(_slerp(a, b, amount))[own]))
-    del label, log
+            return _angles(_slerp(a, b, amount))[own]
+
+        part = _segment(left, right, _between(a, b), turn_at, index == 0)
+        if not angular:
+            part = _split_jumps(part, turn_at)
+        samples.extend((frame - origin, value) for frame, value in part)
+    if angular:
+        samples = _unwrapped(samples)
     return samples
+
+
+def _between(a: Quaternion, b: Quaternion) -> float:
+    """2 つの向きの間の角度（度） 戻した角度の組はこの何倍かまで速く動きうるので 4 倍で見る"""
+    dot = min(1.0, abs(sum(left * right for left, right in zip(a, b, strict=True))))
+    return 4.0 * math.degrees(2.0 * math.acos(dot))
+
+
+def _split_jumps(
+    part: list[tuple[int, float]], value: Callable[[int], float]
+) -> list[tuple[int, float]]:
+    """±180 の折り返しをまたぐ点の間に、飛ぶ所の前後のフレームを足す"""
+    found: list[tuple[int, float]] = []
+    for (left, low), (right, high) in itertools.pairwise(part):
+        if not found:
+            found.append((left, low))
+        if abs(high - low) > 180.0 and right - left > 1:
+            # 飛ぶ所を半分ずつ狭めて探す 値は区間の中で滑らかなので、飛ぶのはここだけ
+            begin, stop = left, right
+            while stop - begin > 1:
+                middle = (begin + stop) // 2
+                if abs(value(middle) - low) > 180.0:
+                    stop = middle
+                else:
+                    begin = middle
+            for frame in (begin, stop):
+                if left < frame < right:
+                    found.append((frame, value(frame)))
+        found.append((right, high))
+    return found if found else part
+
+
+def _unwrapped(samples: list[tuple[int, float]]) -> list[tuple[int, float]]:
+    """角度の点を、隣の点と同じ周の続いた値へ（179 の次の -179 は 181）"""
+    found: list[tuple[int, float]] = []
+    for frame, value in samples:
+        if found:
+            previous = found[-1][1]
+            value += 360.0 * round((previous - value) / 360.0)
+        found.append((frame, value))
+    return found
 
 
 def _line_of(motion: Motion) -> str:

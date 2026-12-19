@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import itertools
 from fractions import Fraction
 
 import pytest
@@ -266,6 +267,81 @@ class TestDrawingGroups:
         depth = self._drawn(lines, "Z")
         assert abs(float(depth.at(0))) == pytest.approx(180.0, abs=0.5)
         assert float(depth.at(29)) == pytest.approx(162.4, abs=1.0)
+
+
+class TestTurnedEdges:
+    """(回転) と 回転 の端の扱い（PR #647 のレビュー）"""
+
+    def test_a_turned_value_jumps_at_the_fold(self) -> None:
+        # AviUtl2 は X 170 から 190 の (回転) で 180 から -180 へ 1 フレームで飛んだ（m8lr02）
+        # 間を空けて打った点を直線で結ぶと、途中のフレームだけ 0 付近へ寄る
+        group = ("170,190,直線移動(回転),0", "0", "0")
+        x = animated_value(
+            group[0], points=(0, 7200), log=CompatibilityReport(), label="", group=group, axis=0
+        )
+        assert float(x.at(3599)) == pytest.approx(180.0, abs=0.1)
+        assert float(x.at(3601)) == pytest.approx(-180.0, abs=0.1)
+        assert all(abs(float(x.at(frame))) > 169.0 for frame in range(0, 7201, 37))
+
+    def test_a_turned_angle_keeps_going_the_same_way(self) -> None:
+        # 角度として描く項目は ±180 で戻さない 戻すと 1 周逆へ回る
+        # （m8lr03 は 170 から 190 へ回った）
+        group = ("0", "0", "170,190,直線移動(回転),0")
+        z = animated_value(
+            group[2],
+            points=(0, 59),
+            log=CompatibilityReport(),
+            label="",
+            group=group,
+            axis=2,
+            angular=True,
+        )
+        values = [float(z.at(frame)) for frame in range(60)]
+        assert values[0] == pytest.approx(170.0) and values[-1] == pytest.approx(190.0)
+        assert all(b >= a - 1e-6 for a, b in itertools.pairwise(values))
+
+    def test_a_turn_without_a_group_moves_straight(self) -> None:
+        # AviUtl2 は組の無い 拡大率 の (回転) を 100 から 200 へまっすぐ大きくした（m8lr01）
+        params, _ = _transform("拡大率=100,200,直線移動(回転),0")
+        assert float(_animated(params["scale"]).at(59)) == pytest.approx(200.0)
+
+    def test_straight_up_keeps_its_direction(self) -> None:
+        # Y が 90 度では X と Z が同じ軸になる 丸めの残りから解くと別の向きになる
+        from sashimono.compat.aviutl.motion import _angles, _quaternion
+
+        back = _angles(_quaternion(0.0, 90.0, 45.0))
+        assert back == pytest.approx((0.0, 90.0, 45.0), abs=1e-6)
+
+    def test_too_few_values_for_the_points_are_recorded(self) -> None:
+        # 中間点の値を落として両端で回すのに記録しないと、違う動きに気付けない
+        params, report = _transform(
+            "X=0,60,直線移動(回転),0\nY=0,0,直線移動(回転),0", frame="0,20,59"
+        )
+        assert _animated(params["pos_x"]).is_animated
+        assert any("中間点より値が少ない" in line for line in report.lines())
+
+    def test_an_expression_partner_does_not_swing_the_spin(self) -> None:
+        # 参照式の Y は先頭の値で止める その値の並びで X の振れ幅を変えると、止めた Y と食い違う
+        params, _ = _transform("X=0,100,回転,0|360\nY=0,180,回転,8|式")
+        alone, _ = _transform("X=0,100,回転,0|360")
+        assert float(_animated(params["pos_x"]).at(15)) == pytest.approx(
+            float(_animated(alone["pos_x"]).at(15))
+        )
+
+    def test_an_empty_new_name_does_not_hide_the_old_one(self) -> None:
+        # 空の Z軸回転 が 回転=45 を隠すと、読めない値として 0 度になる
+        params, _ = _transform("回転=45\nZ軸回転=")
+        assert float(_animated(params["rotation"]).at(0)) == pytest.approx(45.0)
+
+    def test_baking_stays_within_one_import(self) -> None:
+        # 焼く点の合計に枠が無いと、読み込みは通るのに保存で作品ごと断られうる
+        from sashimono.compat.aviutl.motion import bake_budget
+
+        report = CompatibilityReport()
+        with bake_budget(10):
+            value = animated_value("0,100,回転,0|3600", points=(0, 600), log=report, label="X")
+        assert not value.is_animated
+        assert any("焼く点が多すぎる" in line for line in report.lines())
 
 
 class TestMeasuredScriptMoves:

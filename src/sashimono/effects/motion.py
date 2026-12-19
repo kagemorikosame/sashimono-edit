@@ -440,18 +440,23 @@ void main() {
 #: 時間 を 0.6 秒から 1.2 秒に延ばすと 2 倍になった 勢い が負の物は 0 と同じ絵だった
 #: 測った 6 通り（勢い 0・1・2・3・5 と 時間 1.2）との面積の差は 20000 画素のうち 1600 まで
 _GETUP_AVIUTL2 = """
-float aviutl2_getup() {
-    float span = max(effect_time, 0.0001);
-    float t = -1.0;
-    if (effect_in && u_time < span) t = u_time / span;
-    if (effect_out && u_duration - u_time < span) t = (u_duration - u_time) / span;
-    if (t < 0.0) return 0.0;
+float aviutl2_tilt(float t) {
+    if (t < 0.0 || t >= 1.0) return 0.0;
     float f = max(force, 0.0);
     float rise = 0.45 / (f + 0.4);
     float swing = t < rise
         ? 1.0 - pow(t / rise, 1.5)
         : -3.0 / (f + 4.5) * sin(3.1415927 * (t - rise) / rise);
     return (1.0 - t) * (1.0 - t) * swing;
+}
+float aviutl2_getup() {
+    // 登場と退場は別々に出し、重なる短いクリップでは大きく傾いている方を取る
+    // 片方で上書きすると、登場の頭から立った絵が出る（PR #647 の CodeRabbit の指摘
+    // hidden_signed と同じ決め方）
+    float span = max(effect_time, 0.0001);
+    float coming = effect_in ? aviutl2_tilt(u_time / span) : 0.0;
+    float leaving = effect_out ? aviutl2_tilt((u_duration - u_time) / span) : 0.0;
+    return abs(leaving) > abs(coming) ? leaving : coming;
 }
 """
 
@@ -603,7 +608,10 @@ vec4 scatter_pixel(vec2 pixel) {
     float half_thick = thick * 0.5 * (across ? size.y : size.x);
     if (abs(across ? point.y : point.x) > half_thick) return vec4(0.0);
     vec2 along = across ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
-    float reach = max(radius, 0.0) * 0.28 * (across ? size.x : size.y);
+    // 範囲 は画素の欄なので画質の倍率が掛かって届く ここでは絵の長さ（倍率の掛かった画素）
+    // に対する割合として使うので、倍率を外す 外さないと低い画質で 2 度縮む
+    float ratio = max(radius, 0.0) / max(u_pixel_scale, 0.0001);
+    float reach = ratio * 0.28 * (across ? size.x : size.y);
     vec4 sum = vec4(0.0);
     const int TAPS = 24;
     for (int i = 0; i < TAPS; i++) {
@@ -627,7 +635,11 @@ uniform float spread;
 void main() {
     if (manner == 1) {
         // 1 パス目で帯を描き、2 パス目はそのまま渡す
-        if (u_pass == 1 || hidden_amount() <= 0.0) {
+        // 帯の出る間はイージングで決めない 標準で 出だしが跳ぶ曲線 を選んだままだと、
+        // 時間の途中で hidden_amount() が 0 になって帯が消える（欄は隠れて直せない）
+        float span = max(effect_time, 0.0001);
+        bool showing = (effect_in && u_time < span) || (effect_out && u_duration - u_time < span);
+        if (u_pass == 1 || !showing) {
             frag_color = texture(u_texture, v_uv);
             return;
         }

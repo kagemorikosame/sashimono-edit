@@ -192,6 +192,34 @@ SECOND_APPEARING: tuple[tuple[str, list[str]], ...] = (
 )
 
 
+#: 3 回目の見本（PR #647 のレビュー） 組の無い項目の (回転)・±180 をまたぐ (回転)
+THIRD: tuple[tuple[str, dict[str, str], str, int, bool], ...] = (
+    ("m8lr01_zoom_alone", {"拡大率": "100.00,200.00,直線移動(回転),0"}, "0,59", LENGTH, True),
+    ("m8lr02_x_wrap", {"X": "170.00,190.00,直線移動(回転),0"}, "0,59", LENGTH, True),
+    ("m8lr03_angle_wrap", {"Z軸回転": "170.00,190.00,直線移動(回転),0"}, "0,59", LENGTH, True),
+    (
+        "m8lr04_y_wrap",
+        {"X": "0.00,0.00,直線移動(回転),0", "Y": "60.00,120.00,直線移動(回転),0"},
+        "0,59",
+        LENGTH,
+        True,
+    ),
+)
+
+
+def probes_third() -> tuple[filters.Probe, ...]:
+    found: list[filters.Probe] = []
+    for name, lines, frames, length, _ in THIRD:
+        found.append(
+            filters.Probe(
+                name,
+                ([[filters.HEADER, f"#frames={frames}"], rectangle(), moved(**lines)],),
+                length,
+            )
+        )
+    return tuple(found)
+
+
 def probes_second() -> tuple[filters.Probe, ...]:
     found: list[filters.Probe] = []
     for name, lines, frames, length, wide in SECOND:
@@ -262,8 +290,9 @@ def trace(image: np.ndarray) -> dict[str, float] | None:
     }
 
 
-def command_build(work: Path, only: str, second: bool = False) -> int:
-    picked = filters.chosen(probes_second() if second else probes(), only)
+def command_build(work: Path, only: str, second: bool = False, third: bool = False) -> int:
+    chosen = probes_third() if third else probes_second() if second else probes()
+    picked = filters.chosen(chosen, only)
     if not picked:
         print(f"--only {only} に当たる見本がありません")
         return 1
@@ -289,6 +318,12 @@ def command_measure(work: Path, sashimono: bool, only: str = "") -> int:
     cases: list[dict[str, Any]] = [
         case for case in manifest["cases"] if not heads or str(case["name"]).startswith(heads)
     ]
+    if not cases:
+        # 何も測らずに 0 で終わると、前の measure.json がそのまま残り、測り直した物と見分けられない
+        print(
+            f"選んだ見本がありません（{only or '全部'}） 作業フォルダの見本の名前を確かめてください"
+        )
+        return 1
     spans = {
         str(case["name"]): range(int(case["start"]), int(case["start"]) + int(case["length"]))
         for case in cases
@@ -374,11 +409,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--second", action="store_true", help="2 回目の見本（長さと相手の項目を変えた物）を並べる"
     )
+    parser.add_argument(
+        "--third", action="store_true", help="3 回目の見本（組の無い (回転) と ±180 の折り返し）"
+    )
     arguments = parser.parse_args(argv)
     work: Path = arguments.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
     if arguments.command == "build":
-        return command_build(work, arguments.only, arguments.second)
+        return command_build(work, arguments.only, arguments.second, arguments.third)
     return command_measure(work, not arguments.aviutl_only, arguments.only)
 
 

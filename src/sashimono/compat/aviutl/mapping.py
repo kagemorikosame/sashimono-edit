@@ -27,6 +27,7 @@ from sashimono.compat.aviutl.motion import (
     FLAG_SCRIPT,
     Motion,
     animated_value,
+    bake_budget,
     parse_motion,
 )
 from sashimono.compat.aviutl.report import CompatibilityReport, global_report
@@ -708,10 +709,12 @@ def map_exo(
     from sashimono.compat.catalog import _layer_clip, _split_sound, _tracks_for
 
     log = report if report is not None else global_report
-    written = [
-        _bind_scene(map_object(obj, project.rate, report=log), scenes or {}, log)
-        for obj in exo.objects
-    ]
+    # 焼くキーフレームの合計を 1 回の読み込みで枠に収める（:func:`motion.bake_budget`）
+    with bake_budget():
+        written = [
+            _bind_scene(map_object(obj, project.rate, report=log), scenes or {}, log)
+            for obj in exo.objects
+        ]
     known = media or {}
     mixed = places_mixed(project)
     library = {item.id: item for item in (*project.media, *items)}
@@ -1319,8 +1322,10 @@ def _placement(
 _DRAW_GROUPS: tuple[tuple[tuple[str, ...], ...], ...] = (
     (("X",), ("Y",), ("Z",)),
     (("中心X",), ("中心Y",), ("中心Z",)),
-    (("X軸回転",), ("Y軸回転",), ("Z軸回転", "回転")),
+    (("X軸回転",), ("Y軸回転",), ("回転", "Z軸回転")),
 )
+#: 角度として描く組（:data:`_DRAW_GROUPS` の何番目か） 焼いた角度を ±180 で折り返さずにつなぐ
+_ANGULAR_GROUP = 2
 
 
 def _drawn(
@@ -1341,13 +1346,16 @@ def _drawn(
     """
 
     def raw(names: tuple[str, ...]) -> str | None:
-        for name in names:
-            found = entry.params.get(name)
-            if found is not None:
+        # 前の名前（回転）に値があればそちらを使い、無いか空なら新しい名前を見る
+        # 空の新しい名前が値のある前の名前を隠すと、読めない値として 0 度になる
+        # （PR #647 の CodeRabbit の指摘）
+        present = [entry.params[name] for name in names if name in entry.params]
+        for found in present:
+            if found.strip():
                 return found
-        return None
+        return present[0] if present else None
 
-    for group in _DRAW_GROUPS:
+    for number, group in enumerate(_DRAW_GROUPS):
         for axis, names in enumerate(group):
             if key in names:
                 lines = tuple(raw(each) for each in group)
@@ -1360,6 +1368,7 @@ def _drawn(
                     default=default,
                     group=lines,
                     axis=axis,
+                    angular=number == _ANGULAR_GROUP,
                 )
     return animated_value(
         entry.params.get(key),
@@ -1518,6 +1527,7 @@ def _spec_value(
     convert: Callable[[float], float] | None = None,
     group: tuple[str | None, ...] | None = None,
     axis: int = 0,
+    angular: bool = False,
 ) -> ParamInput:
     """仕様に合わせて値を渡す形へ
 
@@ -1525,7 +1535,7 @@ def _spec_value(
     :class:`AnimatedValue` に包むと、``coerce`` が型違いとして既定値へ落とす
 
     ``convert`` は対応表が持つ値の直し（Y の向きなど） 直してから範囲へ収める
-    ``group`` と ``axis`` は :func:`_axis_group` が返す組
+    ``group`` と ``axis`` は :func:`_axis_group` が返す組 ``angular`` は角度として描く項目か
     """
     motion = parse_motion(raw)
     if isinstance(spec, TrackSpec | ValueSpec):
@@ -1551,6 +1561,7 @@ def _spec_value(
             default=spec.default,
             group=group,
             axis=axis,
+            angular=angular,
         )
     if isinstance(spec, ColorSpec):
         # エイリアスの色は ``ffd400`` のような 16 進の文字 そのまま渡すと
@@ -2565,6 +2576,7 @@ def _put_raw(
             convert=convert,
             group=group,
             axis=axis,
+            angular="回転" in source,
         )
     )
     return True
@@ -2643,6 +2655,7 @@ def _filter(
                             convert=target.convert,
                             group=group,
                             axis=axis,
+                            angular="回転" in source_name,
                         )
                     )
             continue

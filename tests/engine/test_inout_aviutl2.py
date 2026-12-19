@@ -117,6 +117,15 @@ class TestGetUp:
         assert upright == pytest.approx(20000.0, rel=0.03)
         assert columns.max() - columns.min() + 1 >= 204
 
+    def test_coming_in_wins_over_going_out_at_the_start(
+        self, draw: Callable[[Effect, int], np.ndarray]
+    ) -> None:
+        # 登場と退場が重なる短いクリップで退場の角度が上書きすると、頭から立った絵が出る
+        effect = registry.require("inout_getup").create(
+            effect_time=1.2, effect_out=True, manner="aviutl", force=0.0
+        )
+        assert float(_lit(draw(effect, 1)).sum()) < 5000.0
+
     def test_the_default_keeps_the_old_look(
         self, draw: Callable[[Effect, int], np.ndarray]
     ) -> None:
@@ -169,6 +178,16 @@ class TestFromNowhere:
         counted = _count(draw, _scatter(1.5))
         assert counted["x"] == pytest.approx(79.0, rel=0.35)
         assert counted["y"] == pytest.approx(43.0, rel=0.35)
+
+    def test_the_strips_do_not_follow_the_easing(
+        self, draw: Callable[[Effect, int], np.ndarray]
+    ) -> None:
+        # 標準で選んだ曲線が残っていても、時間のあいだは帯だけが出る 曲線で 0 になると絵が全部出る
+        effect = registry.require("inout_blur").create(
+            effect_time=0.6, manner="aviutl", spread=0.0, easing="jump", easing_mode="out"
+        )
+        whole = [float(_lit(draw(effect, frame)).sum()) for frame in range(0, 36, 5)]
+        assert all(area < 15000.0 for area in whole)
 
     def test_after_the_time_the_object_is_whole(
         self, draw: Callable[[Effect, int], np.ndarray]
