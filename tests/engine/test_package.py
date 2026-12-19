@@ -16,6 +16,7 @@ from collections.abc import Iterator
 from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import av
@@ -55,7 +56,6 @@ from tests.media_fixtures import (
     libx264_available,
     make_delayed,
     make_rotated,
-    require_pinned_ffmpeg,
 )
 
 
@@ -95,7 +95,6 @@ def _frames_equal(a: Path, b: Path, spans: list[Span], *, index: int | None = No
             while moment <= span.end:
                 one, two = left.frame_at(moment), right.frame_at(moment)
                 if one is None or two is None or not np.array_equal(one, two):
-                    print("PROBE635 frame", moment, one is None, two is None)
                     return False
                 moment += Fraction(1001, 30000)
     return _sound_equal(a, b, spans)
@@ -112,10 +111,8 @@ def _sound_equal(a: Path, b: Path, spans: list[Span]) -> bool:
                 two = right.read_seconds(span.start, span.end - span.start)
                 # 解けなかった所は無音で埋まり、両方とも無音なら同じに見える
                 if left.decode_error is not None or right.decode_error is not None:
-                    print("PROBE635 decode_error", left.decode_error, right.decode_error)
                     return False
                 if one.shape != two.shape or not np.allclose(one, two, atol=1e-4):
-                    print("PROBE635 sound", span, one.shape, two.shape, float(np.abs(one[: min(len(one), len(two))] - two[: min(len(one), len(two))]).max()) if len(one) and len(two) else None)
                     return False
     return True
 
@@ -182,13 +179,42 @@ class TestCut:
         assert _frames_equal(source, target, spans)
 
     def test_a_late_starting_media_keeps_its_clock(self, media_dir: Path, tmp_path: Path) -> None:
-        """頭が 0 より後ろの素材で原点がずれると、作品の中の時刻がすべて別の絵を指す"""
-        require_pinned_ffmpeg()
+        """頭が 0 より後ろの素材で原点がずれると、作品の中の時刻がすべて別の絵を指す
+
+        ffmpeg 9 で作ると音の頭が 1ms の区切りから外れ（2.47678 秒）、書き手の既定の
+        時間の単位では写した音が早まって確かめに落ちた（#635 :func:`remux._movie_timescale`）
+        """
         source = make_delayed(media_dir, "package-late.mp4", _video(media_dir), 2.5)
         spans = [Span(Fraction(3), Fraction(4))]
         target = tmp_path / "late.mp4"
         assert cut_media(source, target, spans, muxer="mp4")
         assert _frames_equal(source, target, spans)
+
+    def test_the_head_of_a_late_sound_is_written_exactly(self) -> None:
+        """壊れると、1ms の区切りに無い音の頭を書き手が切り捨て、範囲で済む素材をまるごと入れる
+
+        配る PyAV 18 の FFmpeg 8 は遅く始まる道の頭を入れ物の時間の単位（既定 1ms）で書く
+        単位を頭が書き切れる細かさにし、ほとんどの素材（頭が 1ms の区切りにある）は既定のまま書く
+        """
+
+        def stream(start: int | None, base: Fraction) -> Any:
+            return SimpleNamespace(start_time=start, time_base=base)
+
+        audio = Fraction(1, 44100)
+        video = Fraction(1, 30000)
+        # 2.47678 秒（AAC の前置きの分だけ映像の 2.5 秒より早い音）は 1ms の区切りに無い
+        late = [stream(75000, video), stream(109226, audio)]
+        scale = int(remux._movie_timescale(late, "mp4")["movie_timescale"])
+        assert all((s.start_time * s.time_base * scale).denominator == 1 for s in late)
+        assert remux._movie_timescale(late, "mov") == {"movie_timescale": str(scale)}
+        # 頭が 0・負・分からない道と、1ms の区切りにある頭は今まで通り（既定のまま書く）
+        plain = [stream(0, video), stream(-1024, audio), stream(None, audio), stream(2205, audio)]
+        assert remux._movie_timescale(plain, "mp4") == {}
+        # mov と mp4 の書き手の外は単位を持たない 渡すと知らない設定として断られる
+        assert remux._movie_timescale(late, "matroska") == {}
+        # 書き手の受け取れる上限を越える単位は渡さず、確かめに任せる
+        odd = [stream(1, Fraction(1, 2**31 - 1)), stream(1, Fraction(1, 2**31 - 19))]
+        assert remux._movie_timescale(odd, "mp4") == {}
 
     def test_rotation_stays_and_the_location_goes(self, media_dir: Path, tmp_path: Path) -> None:
         """回転を落とすと縦の動画が寝る 撮った場所を残すと、渡した相手に住まいが分かる"""
@@ -342,11 +368,13 @@ class TestCut:
         解いた音だけで比べると、正しく写した切り出しを違うと見て捨てていた（#455 の実物は
         3.1 GB の録画がまるごと入った） パケットが時刻も中身も同じなら写し漏れではない
         """
-        require_pinned_ffmpeg()
         if not libx264_available():
             pytest.skip("ffmpeg に libx264 が無いので実素材のテストを飛ばす")
         source = media_dir / "package-pns.mp4"
         if not source.exists():
+            # 符号の探し方は twoloop に決める ffmpeg 9 は既定が nmr に変わり、この素材では
+            # 解いた音が揃って PNS の比べを通らなくなった（#635 macOS の Homebrew の 9.1）
+            # twoloop は 8 の既定で、9 にも残っている
             _ffmpeg(
                 "-f", "lavfi", "-i", "anoisesrc=d=20:c=white:r=48000:a=0.3:seed=455",
                 "-f", "lavfi", "-i", "testsrc=d=20:s=96x64:r=30",

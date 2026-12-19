@@ -124,6 +124,36 @@ def output_format(source: Path) -> tuple[str, str] | None:
     return None
 
 
+#: mov と mp4 の書き手が既定で使う、入れ物全体の時間の単位（1 秒を 1000 に割る）
+_MOVIE_TIMESCALE = 1000
+#: 書き手が受け取れる時間の単位の上限（int の最大）
+_MOVIE_TIMESCALE_LIMIT = 2**31 - 1
+
+
+def _movie_timescale(streams: Sequence[av.stream.Stream], muxer: str) -> dict[str, str]:
+    """mov と mp4 の書き手へ渡す、道の頭の時刻をちょうど書ける入れ物の時間の単位
+
+    遅く始まる道の頭（空の編集の長さ）は、入れ物全体の時間の単位で書く 既定の 1ms では
+    1ms の区切りに無い頭（AAC の前置きの分だけ映像より早い音など）が切り捨てられ、写した音が
+    元より最大 1ms 早まる 確かめ（:func:`_same_sound`）がそれを写し漏れと見て、範囲だけで
+    済むはずの素材をまるごと入れた（#635 配る PyAV 18 の FFmpeg 8 で起きる ffmpeg 9 の
+    ffmpeg で頭をずらした素材で見つけた）
+    単位は道の頭を書き切れる最小にする 頭が 1ms の区切りにある素材（ほとんどの素材）は
+    既定のまま書き、今までと同じ物を作る 上限を越えるなら既定のまま書き、確かめに任せる
+    """
+    if muxer not in ("mov", "mp4"):
+        return {}
+    scale = _MOVIE_TIMESCALE
+    for stream in streams:
+        if stream.start_time is None or stream.time_base is None or stream.start_time <= 0:
+            continue
+        head = stream.start_time * as_fraction(stream.time_base)
+        scale = math.lcm(scale, head.denominator)
+    if scale == _MOVIE_TIMESCALE or scale > _MOVIE_TIMESCALE_LIMIT:
+        return {}
+    return {"movie_timescale": str(scale)}
+
+
 def _kept_streams(container: av.container.InputContainer) -> list[av.stream.Stream] | None:
     """写す道 番号を元と同じに保てなければ ``None``
 
@@ -225,10 +255,8 @@ def cut_media(
         with contextlib.suppress(OSError):
             target.unlink(missing_ok=True)
         raise
-    except (av.error.FFmpegError, OSError, ValueError, ProbeError) as exc:
-        print("PROBE635 write error", repr(exc))
+    except (av.error.FFmpegError, OSError, ValueError, ProbeError):
         written = False
-    print("PROBE635 written", written)
     try:
         same = written and _same_as_source(source, target, merged, cancelled)
     except Cancelled:
@@ -270,7 +298,9 @@ def _write(
         origin = media_origin(reader)
         video = moving_pictures(reader)
         guide = video[0] if video else kept[0]
-        with av.open(str(target), "w", format=muxer) as writer:
+        with av.open(
+            str(target), "w", format=muxer, options=_movie_timescale(kept, muxer)
+        ) as writer:
             mapping: dict[int, av.stream.Stream] = {}
             encoders: dict[int, _Encoder] = {}
             for stream in kept:
@@ -549,15 +579,15 @@ def _same_as_source(
         after = probe_media(target)
         with av.open(str(source)) as a, av.open(str(target)) as b:
             if media_origin(a) != media_origin(b):
-                print("PROBE635 same_as_source", 1, 'if media_origin(a) != media_origin(b):'); return False
+                return False
     except (ProbeError, av.error.FFmpegError, OSError):
-        print("PROBE635 same_as_source", 2, 'except (ProbeError, av.error.FFmpegError, OSError):'); return False
+        return False
     if [s.index for s in before.video_streams] != [s.index for s in after.video_streams]:
-        print("PROBE635 same_as_source", 3, 'if [s.index for s in before.video_streams] != [s.index for s in after.video_streams]:'); return False
+        return False
     if [(s.index, s.codec, s.channels) for s in before.audio_streams] != [
         (s.index, s.codec, s.channels) for s in after.audio_streams
     ]:
-        print("PROBE635 same_as_source", 4, ']:'); return False
+        return False
     for old, new in zip(before.video_streams, after.video_streams, strict=True):
         if (old.rotation, old.color_transfer, old.color_primaries, old.codec, old.pixel_format) != (
             new.rotation,
@@ -566,21 +596,21 @@ def _same_as_source(
             new.codec,
             new.pixel_format,
         ):
-            print("PROBE635 same_as_source", 5, '):'); return False
+            return False
     try:
         # 映像の道は全部見る キーフレームの位置は道ごとに違い、最初の道で切った所が 2 本目の
         # 道のキーフレームより後ろだと、2 本目の区間の頭の絵が欠ける（#449 の CodeRabbit の指摘）
         for stream in before.video_streams:
             if not _same_pictures(source, target, stream.index, spans, cancelled):
-                print("PROBE635 same_as_source", 6, 'if not _same_pictures(source, target, stream.index, spans, cancelled):'); return False
+                return False
         # 音の道も区間の頭を比べる AAC は前のパケットを読まないと頭が違う音になる
         for audio in before.audio_streams:
             if not _same_sound(
                 source, target, audio.index, audio.sample_rate, audio.channels, spans, cancelled
             ):
-                print("PROBE635 same_as_source", 7, '):'); return False
+                return False
     except (ProbeError, av.error.FFmpegError, OSError, ValueError):
-        print("PROBE635 same_as_source", 8, 'except (ProbeError, av.error.FFmpegError, OSError, ValueError):'); return False
+        return False
     return True
 
 

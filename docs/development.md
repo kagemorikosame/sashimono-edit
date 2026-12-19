@@ -94,12 +94,10 @@ CI（`.github/workflows/ci.yml`）は同じ `tools/verify.py` を 3 つの OS �
 - Linux と macOS の ffmpeg は配布元の物（apt と Homebrew）で、版は決めていない 版を決めた静的ビルドは Windows の物だけ
 - 3.14 の列は main と夜に `tools/bench_history.py run --repeat 1 --no-compare --fail-on-broken` も走らせ、速さの測りが落ちずに記録を書けるかを見る 速さは比べない 落ちた回か測れなかった回があれば 3 で終わる 数分かかるので `tools/verify.py` には入れない
 
-ほかの OS で合わない試験は、黙って通さず理由をつけて飛ばす 飛ばす理由の決まった物は `tests/platform_skips.py` と
-`tests/media_fixtures.py` に置いてある
+ほかの OS で合わない試験は、黙って通さず理由をつけて飛ばす 飛ばす理由の決まった物は `tests/platform_skips.py` に置いてある
 
 - Windows の書体（Yu Gothic UI）が無い（`require_font`） Linux で日本語の名前の字の並びが揃わない（`require_ui_glyphs`）
 - GL がソフトウェアの描き手（`require_hardware_gl`） 縁の塗りと値の丸めが GPU と違う 描くのが遅く待つ上限を越える
-- 外の ffmpeg が決めた版と大きな版で違う（`require_pinned_ffmpeg`） 作る素材の時刻の書き方が変わる
 - macOS の Qt の決まり（選択の欄のホイール・メニューのショートカットの描き方・知らせの窓）
 - Windows でしか作らない物（配る zip・Visual C++ の部品・AviUtl のプラグイン）と、作り替える予定の守り（#610 #612）
 

@@ -140,9 +140,7 @@ def test_stopping_drops_the_queue_instead_of_drawing_it_all(
         # 列に残るのが止まれの合図 1 つになれば、頼んだ残りは捨て終えている 捨てずに合図を
         # 末尾へ足すだけの崩れでは列が 1 つ増えるので、そこでも放して描いた数で落とす
         # 減っている途中で放すと、捨て終える前に次を取って 2 枚目を描きうる
-        wait_until(
-            lambda: not 1 < worker._requests.qsize() <= waiting, "stop が頼みの列に触れる"
-        )
+        wait_until(lambda: not 1 < worker._requests.qsize() <= waiting, "stop が頼みの列に触れる")
     finally:
         release.set()
         # 途中で落ちても走り係を残さない 残すと後の試験の間も描き続け、終わりに Qt が落ちる
