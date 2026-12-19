@@ -14,11 +14,14 @@
 
 ライトブルーム
 
-- 明るい所（明るさの 3 乗で選ぶ）をにじませて足す にじみは幅の違う 3 段の重ね
-  AviUtl2 の白い板では縁のすぐ外が強く、遠くまで薄く伸びた 灰色（明るさ 0.49）の板の
-  外はほとんどにじまず（白の 1/9）、3 乗で合う
-- 中も明るくなる（灰色の板が 125 から 204） これはにじませずに明るさの 1.5 乗で足す
-  縮めた絵で足すと縁の外へ漏れるので、元の大きさの写しから足す
+- にじませるのは光を当てて明るさが 1 を超えた分（:mod:`~sashimono.engine.gpu.scene3d` が
+  板を描くときに別の絵へ書く） AviUtl2 では光源の無い白い板・光沢度 0 の板・灰色や赤の
+  板はにじまず、照り返しで白く飛んだ所だけがにじんだ
+- にじみは幅の違う 3 段の重ね 拡散が広いほど全体も強い（拡散 0 ではにじまない）
+- 足すのは色だけ 透明度は「上に重ねる」形で 1 を超えないようにする 透明度まで足すと
+  1 を超えた透明度が残り、後で不透明度を下げても薄くならない
+  AviUtl2 はにじんだ所の透明度を逆に下げる（不透明な背景の上で 1 − にじみ） 透明度が
+  崩れて後の合成が効かなくなるので、ここは写さない
 """
 
 from __future__ import annotations
@@ -91,17 +94,19 @@ void main() {
 }
 """
 
-_BRIGHT = """
+_DOWN = """
 #version 430 core
 in vec2 v_uv;
 out vec4 frag_color;
 uniform sampler2D u_texture;
-uniform float u_power;
+// 元の絵の 1 画素
+uniform vec2 u_step;
 void main() {
-    vec4 c = texture(u_texture, v_uv);
-    vec3 straight = c.a > 0.0 ? c.rgb / c.a : vec3(0.0);
-    float light = pow(clamp(dot(straight, vec3(0.299, 0.587, 0.114)), 0.0, 1.0), u_power);
-    frag_color = c * light;
+    // 縮めた 1 画素が覆う 4x4 を、双線形の 4 点で平均する 1 点で拾うと細い光を取りこぼす
+    frag_color = 0.25 * (texture(u_texture, v_uv + u_step * vec2(-1.0, -1.0))
+        + texture(u_texture, v_uv + u_step * vec2(1.0, -1.0))
+        + texture(u_texture, v_uv + u_step * vec2(-1.0, 1.0))
+        + texture(u_texture, v_uv + u_step * vec2(1.0, 1.0)));
 }
 """
 
@@ -133,24 +138,51 @@ uniform sampler2D u_source;
 uniform sampler2D u_glow0;
 uniform sampler2D u_glow1;
 uniform sampler2D u_glow2;
+uniform vec4 u_weights;
 uniform float u_strength;
+uniform float u_cover;
+// キャンバスがリニアの値を持つか 光と同じく sRGB の値に足す
+uniform bool u_linear;
+
+vec3 encode(vec3 c) {
+    c = max(c, 0.0);
+    return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+}
+vec3 decode(vec3 c) {
+    c = max(c, 0.0);
+    return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
+}
+
 void main() {
     vec4 c = texture(u_source, v_uv);
+    vec3 glow = (texture(u_glow0, v_uv).rgb * u_weights.x
+        + texture(u_glow1, v_uv).rgb * u_weights.y
+        + texture(u_glow2, v_uv).rgb * u_weights.z) * u_strength;
     vec3 straight = c.a > 0.0 ? c.rgb / c.a : vec3(0.0);
-    float light = pow(clamp(dot(straight, vec3(0.299, 0.587, 0.114)), 0.0, 1.0), 1.5);
-    vec4 glow = c * light * 1.85 + texture(u_glow0, v_uv) * 0.70
-        + texture(u_glow1, v_uv) * 0.90 + texture(u_glow2, v_uv) * 0.67;
-    frag_color = glow * u_strength;
+    if (u_linear) straight = encode(straight);
+    // にじみは光なので色に足す（下の物にも足し算で重なる） 透明度はにじみを上に重ねた形に
+    // して 1 を超えさせない 透明な所のにじみの透明度は AviUtl2 の透明のままの書き出しに
+    // 合わせて色の u_cover 倍（白い板の外で色 0.48 に透明度 0.26）
+    float cover = clamp(max(max(glow.r, glow.g), glow.b) * u_cover, 0.0, 1.0);
+    float alpha = c.a + cover * (1.0 - c.a);
+    vec3 color = straight * c.a + glow;
+    if (u_linear && alpha > 0.0) color = decode(color / alpha) * alpha;
+    frag_color = vec4(color, alpha);
 }
 """
 
 #: ぶれを小さい絵で求めるときの縮め方 広いにじみは細かさが要らない
 _BLOOM_DOWN = 4
 
-#: にじみ 3 段の幅（拡散に対する割合） 重みは :data:`_ADD` の中
-#: AviUtl2 の拡散 400 の白い板の縁の外（10・25・40・55・70・100・130・175 画素で
-#: 121・80・52・34・26・14・9・5 だけ明るい）に、3 段の重ねを当てはめた
-_BLOOM_WIDTHS = (1.0 / 16.0, 1.0 / 6.0, 1.0 / 2.5)
+#: にじみ 3 段の幅（拡散に対する割合）と重み
+#: AviUtl2 に平行光源の明るさ（20〜100）・強さ（25〜200）・拡散（100〜800）・板の大きさを
+#: 変えて描かせ、黒い背景の上の板の外のにじみに当てはめた
+_BLOOM_WIDTHS = (0.077, 0.235, 0.332)
+_BLOOM_WEIGHTS = (2.19, 1.17, 0.667)
+#: にじみの透明度（色に対する割合）
+_BLOOM_COVER = 0.53
+#: 拡散が広いほど全体も強い（拡散 400 を 1 とした拡散の何乗か）
+_BLOOM_SPREAD_POWER = 0.96
 
 
 class SceneFinish:
@@ -227,8 +259,22 @@ class SceneFinish:
         GL.glEnable(GL.GL_BLEND)
         GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
 
-    def bloom(self, canvas: Framebuffer, *, strength: float, spread: float, scale: float) -> None:
-        """明るい所をにじませて ``canvas`` へ足す ``scale`` は合成の画素 / 画面の画素"""
+    def bloom(
+        self,
+        canvas: Framebuffer,
+        glow: int,
+        *,
+        strength: float,
+        spread: float,
+        scale: float,
+        linear: bool = False,
+    ) -> None:
+        """``glow``（光が 1 を超えた分の絵）をにじませて ``canvas`` へ足す
+
+        ``scale`` は合成の画素 / 画面の画素 ``linear`` は ``canvas`` がリニアの値を持つか
+        """
+        if strength <= 0.0 or spread <= 0.0:
+            return
         width = max(1, canvas.width // _BLOOM_DOWN)
         height = max(1, canvas.height // _BLOOM_DOWN)
         source = self._copy_of(canvas)
@@ -238,8 +284,13 @@ class SceneFinish:
             buffer.resize(width, height)
         bright, swap, *glows = self._small
         GL.glDisable(GL.GL_BLEND)
-        select = self._program("bright", _BRIGHT)
-        self._pass(select, bright, {"u_texture": canvas.color}, floats={"u_power": 3.0})
+        down = self._program("down", _DOWN)
+        self._pass(
+            down,
+            bright,
+            {"u_texture": glow},
+            step=(1.0 / canvas.width, 1.0 / canvas.height),
+        )
         pixels = spread * scale / _BLOOM_DOWN
         gauss = self._program("gauss", _GAUSS)
         for target, part in zip(glows, _BLOOM_WIDTHS, strict=True):
@@ -259,8 +310,11 @@ class SceneFinish:
                 step=(0.0, 1.0 / height),
             )
         add = self._program("add", _ADD)
-        GL.glEnable(GL.GL_BLEND)
-        GL.glBlendFunc(GL.GL_ONE, GL.GL_ONE)
+        add.use()
+        add.set_vec4("u_weights", (*_BLOOM_WEIGHTS, 0.0))
+        add.set_bool("u_linear", linear)
+        add.set_float("u_cover", _BLOOM_COVER)
+        # 元の絵の写しと合わせて書き直すので、混ぜずに置く
         self._pass(
             add,
             canvas,
@@ -270,11 +324,9 @@ class SceneFinish:
                 "u_glow1": glows[1].color,
                 "u_glow2": glows[2].color,
             },
-            floats={"u_strength": strength},
+            floats={"u_strength": strength * (spread / 400.0) ** _BLOOM_SPREAD_POWER},
         )
-        GL.glBlendFuncSeparate(
-            GL.GL_ONE, GL.GL_ONE_MINUS_SRC_ALPHA, GL.GL_ONE, GL.GL_ONE_MINUS_SRC_ALPHA
-        )
+        GL.glEnable(GL.GL_BLEND)
 
     def _pass(
         self,
