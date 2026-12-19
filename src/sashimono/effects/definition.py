@@ -158,10 +158,22 @@ class EffectDefinition:
     #: 風景の生成物を描くシェーダ（:mod:`sashimono.effects.scenery`）は生成物の中から呼ぶ物で、
     #: ふつうのクリップに掛けると絵を上書きして消す 引けば使える（保存した物も開ける）
     listed: bool = field(default=True, kw_only=True)
+    #: 今の値で何回シェーダを通すかを返す（:attr:`passes` が上限） 無ければいつも :attr:`passes`
+    #: 効き方を選べるエフェクト（グローの AviUtl2 と同じ効き方 #597）は、効き方ごとに要る
+    #: パスの数が違う 多い方に合わせて毎回通すと、少なくて済む効き方まで写すだけのパスの分遅い
+    pass_count: Callable[[Mapping[str, ParamValue]], int] | None = field(
+        default=None, compare=False
+    )
 
     def unused_names(self, params: Mapping[str, ParamValue]) -> frozenset[str]:
         """``params`` のときに設定パネルへ出さない項目 :attr:`unused` が無ければ空"""
         return self.unused(params) if self.unused is not None else frozenset()
+
+    def passes_for(self, params: Mapping[str, ParamValue]) -> int:
+        """``params`` のときに通すパスの数 1 から :attr:`passes` の間に収める"""
+        if self.pass_count is None:
+            return self.passes
+        return min(max(self.pass_count(params), 1), self.passes)
 
     def __post_init__(self) -> None:
         if self.passes < 1:
