@@ -10,6 +10,7 @@ YMM4 の配布テンプレートに出てくるものを、同じ効き方にな
 from __future__ import annotations
 
 from sashimono.core.i18n import tr_later
+from sashimono.effects.behavior import behavior_spec
 from sashimono.effects.blending import BLEND_FUNCTIONS, BLEND_MODES
 from sashimono.effects.builtin import PRELUDE
 from sashimono.effects.definition import EffectDefinition, registry
@@ -737,11 +738,52 @@ void main() {
 }
 """)
 
-_EDGE_DETECT = _shader("""
+_EDGE_DETECT = _shader(
+    _SRGB
+    + """
 uniform float strength;
 uniform float radius;
 uniform int mode;
 uniform bool overlay;
+uniform vec4 color;
+uniform float threshold;
+uniform bool luma_edges;
+uniform bool alpha_edges;
+uniform int behavior;
+
+// AviUtl2 の エッジ抽出 絵の範囲の外は端の画素を読み直す（白い四角は何も残さなかった）
+// 輝度は sRGB の値の BT.601 に不透明度を掛けた物 ソーベルの大きさを √2 で割り、強さを
+// 掛けた値をそのまま 色 の不透明度にする 灰 128 と橙の升の境が 2 画素幅の 11、強さ 50 で 6
+// しきい値（%）以下の所は残さない 50 で升の境が消えた（#604 ``tools/aviutl_motion_probes.py``
+// の m6ed 4 色の升の境は 2 画素幅の 255）
+vec2 edge_texel(ivec2 offset) {
+    vec2 low = u_object.xy + 0.5;
+    vec2 high = max(u_object.zw - 0.5, low);
+    ivec2 at = ivec2(clamp(floor(gl_FragCoord.xy) + vec2(offset), low, high));
+    vec4 c = texelFetch(u_texture, at, 0);
+    float luma = dot(to_srgb(max(c.rgb, 0.0)), vec3(0.299, 0.587, 0.114)) * c.a;
+    return vec2(luma, c.a);
+}
+
+void aviutl_edge() {
+    vec2 here = gl_FragCoord.xy;
+    if (here.x < u_object.x || here.y < u_object.y || here.x > u_object.z || here.y > u_object.w) {
+        frag_color = vec4(0.0);
+        return;
+    }
+    vec2 gx = edge_texel(ivec2(1, 1)) + 2.0 * edge_texel(ivec2(1, 0)) + edge_texel(ivec2(1, -1))
+            - edge_texel(ivec2(-1, 1)) - 2.0 * edge_texel(ivec2(-1, 0)) - edge_texel(ivec2(-1, -1));
+    vec2 gy = edge_texel(ivec2(-1, 1)) + 2.0 * edge_texel(ivec2(0, 1)) + edge_texel(ivec2(1, 1))
+            - edge_texel(ivec2(-1, -1)) - 2.0 * edge_texel(ivec2(0, -1)) - edge_texel(ivec2(1, -1));
+    float luma = luma_edges ? length(vec2(gx.x, gy.x)) / sqrt(2.0) : 0.0;
+    float alpha = alpha_edges ? length(vec2(gx.y, gy.y)) / sqrt(2.0) : 0.0;
+    float edge = max(luma, alpha);
+    if (edge <= threshold / 100.0) {
+        frag_color = vec4(0.0);
+        return;
+    }
+    frag_color = vec4(color.rgb, clamp(edge * strength / 100.0, 0.0, 1.0) * color.a);
+}
 
 float luma_at(vec2 offset) {
     vec4 c = texture(u_texture, v_uv + offset / u_size);
@@ -749,6 +791,10 @@ float luma_at(vec2 offset) {
 }
 
 void main() {
+    if (behavior == 1) {
+        aviutl_edge();
+        return;
+    }
     // 明るさの変わり目を線にする ソーベルとプレウィットは重みだけが違う
     float d = max(radius, 1.0);
     float w = mode == 0 ? 2.0 : 1.0;
@@ -764,7 +810,8 @@ void main() {
         frag_color = vec4(vec3(edge), base.a);
     }
 }
-""")
+"""
+)
 
 
 _EMBOSS = _shader(
@@ -1242,6 +1289,12 @@ def register_stylize_effects() -> None:
                     "sobel",
                 ),
                 CheckSpec("overlay", tr_later("元の絵に重ねる"), False),
+                # 下の 4 つは AviUtl2 と同じ効き方のときだけ使う
+                ColorSpec("color", tr_later("線の色"), (1.0, 1.0, 1.0, 1.0)),
+                TrackSpec("threshold", tr_later("しきい値"), 0, 100, 0, unit="%"),
+                CheckSpec("luma_edges", tr_later("明るさの境を拾う"), True),
+                CheckSpec("alpha_edges", tr_later("不透明度の境を拾う"), False),
+                behavior_spec(),
             ),
             fragment_shader=_EDGE_DETECT,
         ),

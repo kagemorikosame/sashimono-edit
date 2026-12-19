@@ -13,6 +13,7 @@ YMM4 の配布テンプレートに出てくるものを、同じ効き方にな
 from __future__ import annotations
 
 from sashimono.core.i18n import fill_later, tr_later
+from sashimono.effects.behavior import AVIUTL, AVIUTL_TREMBLE, behavior_spec
 from sashimono.effects.builtin import PIECE_PRELUDE, PRELUDE
 from sashimono.effects.definition import EffectDefinition, Pieces, registry
 from sashimono.effects.easing import EASING_KINDS, EASING_MODES
@@ -121,12 +122,69 @@ uniform int seed;
 """
     + _STEP
     + """
+uniform float angle;
+uniform bool random_strength;
+uniform float period;
+uniform int behavior;
+
+// AviUtl2 の 振動 周期（フレーム）ごとに向きを裏返し、半周期の正弦で行って戻る
+// ランダムに強さを変える は半周期ごと・軸ごとに振れ幅を 0〜1 倍で選び直す 周期 1 は正弦が
+// どのフレームでも 0 になり、AviUtl2 でも強さを変えないときは動かなかった 変えるときは
+// フレームごとに向きを裏返して選んだ振れ幅の所にいた X と画面の下向きの Y は同じ向きに振れる
+// （#604 ``tools/aviutl_motion_probes.py`` の m6sh）
+vec3 shake_offset() {
+    float n = max(floor(period + 0.5), 1.0);
+    float k = floor(u_frame / n + 1e-4);
+    float side = mod(k, 2.0) < 0.5 ? 1.0 : -1.0;
+    vec3 amount = vec3(1.0);
+    if (random_strength) {
+        amount = vec3(hash(vec2(k * 0.731 + float(seed) * 13.1, 11.0)),
+                      hash(vec2(k * 0.731 + float(seed) * 13.1, 12.0)),
+                      hash(vec2(k * 0.731 + float(seed) * 13.1, 13.0)));
+    }
+    float swing = n < 1.5 ? (random_strength ? 1.0 : 0.0) : sin(PI * (u_frame - k * n) / n);
+    vec3 v = side * swing * amount;
+    return vec3(v.x * range_x, -v.y * range_y, v.z * range_z);
+}
+
+// AviUtl2 の 震える 一様に選んだ整数の画素だけずらし、整数の度だけ回す 間隔（フレーム）が
+// 0 なら毎フレーム選び直し、それより長ければ間隔ごとに選んだ点を余弦の形で結ぶ
+// 間隔 3 では 3 フレーム離れたずれの相関がほぼ 0 だった（#604 m6tr）
+float tremble_pick(float k, float salt, float reach) {
+    float r = hash(vec2(k * 0.731 + float(seed) * 13.1, salt));
+    return floor(r * (2.0 * floor(reach + 0.5) + 1.0)) - floor(reach + 0.5);
+}
+float tremble_value(float salt, float reach) {
+    if (period < 0.5) return tremble_pick(floor(u_frame + 0.5), salt, reach);
+    float k = floor(u_frame / period);
+    float w = u_frame / period - k;
+    float a = (hash(vec2(k * 0.731 + float(seed) * 13.1, salt)) * 2.0 - 1.0) * reach;
+    float b = (hash(vec2((k + 1.0) * 0.731 + float(seed) * 13.1, salt)) * 2.0 - 1.0) * reach;
+    return mix(a, b, 0.5 - 0.5 * cos(PI * w));
+}
+
 void main() {
+    vec2 pixel = v_uv * u_size;
+    if (behavior == 1) {
+        vec3 v = shake_offset();
+        vec2 centre = object_center() + v.xy;
+        frag_color = sample_pixel(object_center() + (pixel - centre) / depth_scale(v.z));
+        return;
+    }
+    if (behavior == 2) {
+        vec2 offset = vec2(tremble_value(21.0, range_x), -tremble_value(22.0, range_y));
+        float turn_ = radians(tremble_value(23.0, angle));
+        vec2 centre = object_center() + offset;
+        vec2 p = pixel - centre;
+        float c = cos(turn_);
+        float s = sin(turn_);
+        frag_color = sample_pixel(object_center() + mat2(c, s, -s, c) * p);
+        return;
+    }
     float tick = random_tick();
     vec2 offset = vec2(random_signed(tick, 1.0) * range_x, random_signed(tick, 2.0) * range_y);
     float scale = depth_scale(random_signed(tick, 3.0) * range_z);
     vec2 centre = object_center() + offset;
-    vec2 pixel = v_uv * u_size;
     frag_color = sample_pixel(object_center() + (pixel - centre) / scale);
 }
 """
@@ -285,18 +343,49 @@ void main() {
 """
 )
 
+#: AviUtl2 の 点滅 周期（``interval`` 秒）の頭から ``duty`` の割合だけ点き、残りは消える
+#: 点く所は頭から ``(1 - rise) x 点いている長さ`` かけて 0 から 1 へ、消える所は点き終わりから
+#: ``(1 - fall) x 消えている長さ`` かけて 1 から 0 へ直線で変わる 速さ 100 で一瞬
+#: AviUtl2 に 速さ・点滅割合・点灯速度・消灯速度 を変えた白い四角を描かせ、1 フレームずつの
+#: 濃さから読んだ（#604 ``tools/aviutl_motion_probes.py`` の m6bl） 時刻は 1 フレーム先の
+#: 終わり（``(フレーム + 1) / fps``）で数え、周期の区切りのフレームは前の周期の終わりに入る
+#: 頭のフレームから数えると、点滅割合 50 の白い四角が 1 フレーム早く消えた
+_BLINK = """
+float blink_level() {
+    float span = max(interval, 0.0001);
+    float cycle = floor(u_time / span + 1e-4);
+    float u = u_time + 1.0 / max(u_fps, 1.0) - cycle * span;
+    float on_span = clamp(duty / 100.0, 0.0, 1.0) * span;
+    if (u <= on_span + 1e-5) {
+        float ramp = (1.0 - clamp(rise / 100.0, 0.0, 1.0)) * on_span;
+        return ramp > 1e-5 ? clamp(u / ramp, 0.0, 1.0) : 1.0;
+    }
+    float ramp = (1.0 - clamp(fall / 100.0, 0.0, 1.0)) * (span - on_span);
+    return ramp > 1e-5 ? clamp(1.0 - (u - on_span) / ramp, 0.0, 1.0) : 0.0;
+}
+"""
+
 _REPEAT_OPACITY = _shader(
     """
 uniform float opacity;
 uniform float interval;
 uniform int easing;
 uniform int easing_mode;
+uniform float duty;
+uniform float rise;
+uniform float fall;
+uniform int behavior;
 """
     + _WAVE
+    + _BLINK
     + """
 void main() {
-    // 100% と opacity% の間を往復する
     vec4 color = texture(u_texture, v_uv);
+    if (behavior == 1) {
+        frag_color = vec4(color.rgb, color.a * blink_level());
+        return;
+    }
+    // 100% と opacity% の間を往復する
     float level = mix(1.0, clamp(opacity / 100.0, 0.0, 1.0), repeat_wave());
     frag_color = vec4(color.rgb, color.a * level);
 }
@@ -788,10 +877,53 @@ uniform float delay;
 uniform float impact;
 uniform float spread;
 uniform float spin;
+uniform int behavior;
+
+// AviUtl2 の 砕け散る 時間差 と 距離影響 の分だけ遅れて崩れ始め、中心から外へ 速度 で飛びながら
+// 重力 で落ちる ランダム方向 は外への向きを振り、ランダム回転 は欠片を奥行きの向きに回す
+// （細い線に見えるほど傾く） 定数は AviUtl2 の白い四角 200 を割らせ、明るい所の重心の落ち方・
+// 横の散らばり・面積の減り方に合わせた（#604 ``tools/aviutl_motion_probes.py`` の m6cr
+// 重心は 0.05 秒遅れて 600 x t^2 で落ち、横の散らばりは向きを振らずに 1 秒に 100 ほど広がった）
+void crash_aviutl(vec2 index, vec2 home) {
+    float elapsed = max(u_time - start, 0.0) * speed / 100.0;
+    vec2 centre = object_center();
+    vec2 half_size = max(abs(u_object.zw - u_object.xy) * 0.5, vec2(1.0));
+    vec2 rel = home - centre;
+    float reach = length(rel) / length(half_size);
+    float wait = hash(index + 3.1) * 0.06 * delay / 100.0 + reach * 0.04 * impact / 100.0;
+    float t = max(elapsed - wait, 0.0);
+    float base_angle = atan(rel.y, rel.x + 0.001);
+    float swing = (hash(index + 7.7) - 0.5) * PI * spread / 100.0;
+    vec2 outward = vec2(cos(base_angle + swing), sin(base_angle + swing));
+    float pace = 100.0 * u_pixel_scale * fly / 100.0 * (0.5 + hash(index + 1.7));
+    float gravity = 1200.0 * u_pixel_scale * fall / 100.0;
+    // ランダム方向 は向きを振るうえに速さも足す 横の散らばりは振らないときの 2 倍ほどで広がった
+    float kick = hash(index + 2.9) * 2.0 * PI;
+    vec2 scatter = vec2(cos(kick), sin(kick)) * 150.0 * u_pixel_scale * hash(index + 9.3)
+                 * spread / 100.0;
+    vec2 moved = home + (outward * pace + scatter) * t + vec2(0.0, -0.5 * gravity * t * t);
+    // 奥行きの向きの回転 回す軸を欠片ごとに選び、軸と直角の向きを cos で縮めて見せる
+    float axis = hash(index + 5.1) * PI;
+    float tumble = (0.5 + hash(index + 6.3)) * 6.0 * PI * spin / 100.0 * t;
+    float c = cos(axis);
+    float s = sin(axis);
+    vec2 corner = a_position * 0.5 * u_cell;
+    vec2 local = mat2(c, s, -s, c) * corner;
+    local.y *= cos(tumble);
+    corner = mat2(c, -s, s, c) * local;
+    vec2 pixel = moved + corner;
+    v_source = home + a_position * 0.5 * u_cell;
+    v_uv = pixel / u_size;
+    gl_Position = vec4(v_uv * 2.0 - 1.0, 0.0, 1.0);
+}
 
 void main() {
     vec2 index = piece_index();
     vec2 home = piece_home();
+    if (behavior == 1) {
+        crash_aviutl(index, home);
+        return;
+    }
     float elapsed = max(u_time - start, 0.0) * speed / 100.0;
     float gravity = 1500.0 * u_pixel_scale * fall / 100.0;
     float wait = hash(index + 3.1) * 0.5 * delay / 100.0;
@@ -819,6 +951,98 @@ void main() {
 }
 """
 )
+
+#: 粒子化（AviUtl2 の 粒子化） 起点から広がる境が届いた所の絵を粒にして飛ばす（#600）
+#:
+#: YMM4 のパーティクル（``particles`` 絵の写しを放ち口から放つ）とは別の効果で、写し先が無かった
+#: 粒の動きは升目ごとの四角で描く（:class:`~sashimono.effects.definition.Pieces`） 飛んだ粒を
+#: 出力の画素ごとに探すと、遠くへ飛ぶほど 1 画素で調べる粒が増える
+#:
+#: AviUtl2 に白い四角 100 を崩させ、1 フレームずつの穴の広がりと飛んだ粒の重心・散らばりから
+#: 決めた（``tools/aviutl_motion_probes.py`` の m6pa）
+#:
+#: - 速度 と 再生速度 は時間を速める 速度 100 で境は 1 秒に 400 画素進み（拡大速度 で倍になる）、
+#:   放たれた粒は 47600 x 経過^2 だけ 角度（0 で上、90 で右）へ進む 速度 20 では境も粒も
+#:   5 分の 1 の時間の進み方で、粒の高さは経過の 2 乗で伸びた
+#: - ゆがみ 100 は境を 30〜50 画素遅らせ、場所でむらを付ける（ゆがみ 0 は崩れ始めが 6 フレーム早い）
+#: - 粒は進む向きに対して左右へ 1 割ほど散る ゆらぎ は横へ揺らし、ぼかし は粒を広げて薄める
+#: - 粒子速度 は粒の進む長さに掛かる（3 で同じフレームの重心が 1.5 倍ほど高い 画面の外へ早く出る）
+_DISSOLVE_PIECE = (
+    PIECE_PRELUDE
+    + """
+uniform float start;
+uniform float play;
+uniform float speed;
+uniform float emitter_x;
+uniform float emitter_y;
+uniform float angle;
+uniform float fly;
+uniform float grow;
+uniform float wobble;
+uniform float distortion;
+uniform float blur;
+out float v_fade;
+
+float smooth_noise(vec2 p) {
+    vec2 cell = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = hash(cell);
+    float b = hash(cell + vec2(1.0, 0.0));
+    float c = hash(cell + vec2(0.0, 1.0));
+    float d = hash(cell + vec2(1.0, 1.0));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+void main() {
+    vec2 index = piece_index();
+    vec2 home = piece_home();
+    float scale = max(u_pixel_scale, 1e-4);
+    float clock = max(u_time - start, 0.0) * play / 100.0 * speed / 100.0;
+    vec2 origin = object_center() + vec2(emitter_x, emitter_y);
+    float lag = distortion / 100.0 * (30.0 + 20.0 * smooth_noise(home / (24.0 * scale))) * scale;
+    float front_pace = 400.0 * max(grow, 0.0) / 100.0 * scale;
+    float release = front_pace > 0.0 ? (length(home - origin) + lag) / front_pace : 1e9;
+    float age = clock - release;
+    vec2 corner = a_position * 0.5 * u_cell;
+    v_source = home + corner;
+    v_fade = 1.0;
+    if (age <= 0.0) {
+        v_uv = (home + corner) / u_size;
+        gl_Position = vec4(v_uv * 2.0 - 1.0, 0.0, 1.0);
+        return;
+    }
+    float heading = radians(angle) + (hash(index + 4.4) - 0.5) * 0.4;
+    vec2 ahead = vec2(sin(heading), cos(heading));
+    vec2 side = vec2(ahead.y, -ahead.x);
+    // 速度 を下げると時間の進みに加えて飛ぶ長さも縮む 速度 20 で時間だけを遅らせると
+    // AviUtl2 より 2 倍ほど早く上へ抜けた
+    float reach = 47600.0 * age * age * fly / 100.0 * clamp(speed / 100.0, 0.0, 1.0) * scale;
+    float sway = wobble / 100.0 * 20.0 * scale * sin(age * 8.0 + hash(index + 8.8) * 6.2832)
+               * min(age * 10.0, 1.0);
+    // ぼかし は粒を広げて薄める 広げた面積の分だけ濃さを割り、明るさの合計を変えない
+    // （AviUtl2 も粒が散る間の明るさの合計は崩れる前と同じだった）
+    float spread_ = 1.0 + max(blur, 0.0) * scale / max(u_cell, 1.0) * min(age * 10.0, 1.0);
+    v_fade = 1.0 / (spread_ * spread_);
+    vec2 pixel = home + ahead * reach + side * sway + corner * spread_;
+    v_uv = pixel / u_size;
+    gl_Position = vec4(v_uv * 2.0 - 1.0, 0.0, 1.0);
+}
+"""
+)
+
+_DISSOLVE = _shader(
+    """
+in vec2 v_source;
+in float v_fade;
+
+void main() {
+    vec4 c = sample_pixel(v_source);
+    frag_color = premul(vec4(c.rgb, c.a * v_fade));
+}
+"""
+)
+
 
 _NOISE_DISPLACEMENT = _shader(
     """
@@ -1104,6 +1328,14 @@ def register_motion_effects() -> None:
                 TrackSpec("range_z", tr_later("Z の幅"), 0, 4000, 0, step=1, unit="px"),
                 _interval(),
                 _seed(),
+                # 下の 3 つは AviUtl2 と同じ効き方（振動・震える）のときだけ使う
+                TrackSpec("angle", tr_later("回転の幅"), 0, 360, 0, step=1, unit=tr_later("度")),
+                CheckSpec("random_strength", tr_later("強さを選び直す"), True),
+                TrackSpec("period", tr_later("周期"), 0, 600, 1, step=1, unit=tr_later("フレーム")),
+                behavior_spec(
+                    (AVIUTL, tr_later("AviUtl2 の振動と同じ")),
+                    (AVIUTL_TREMBLE, tr_later("AviUtl2 の震えると同じ")),
+                ),
             ),
             fragment_shader=_RANDOM_MOVE,
         ),
@@ -1180,6 +1412,11 @@ def register_motion_effects() -> None:
                     "interval", tr_later("周期"), 0.01, 60, 1, step=0.01, unit=tr_later("秒")
                 ),
                 *_easing(),
+                # 下の 3 つは AviUtl2 と同じ効き方（点滅）のときだけ使う（:data:`_BLINK`）
+                TrackSpec("duty", tr_later("点いている割合"), 0, 100, 50, unit="%"),
+                TrackSpec("rise", tr_later("点く速さ"), 0, 100, 100, unit="%"),
+                TrackSpec("fall", tr_later("消える速さ"), 0, 100, 100, unit="%"),
+                behavior_spec(),
             ),
             fragment_shader=_REPEAT_OPACITY,
         ),
@@ -1410,9 +1647,31 @@ def register_motion_effects() -> None:
                 TrackSpec("impact", tr_later("衝撃"), 0, 1000, 100, unit="%"),
                 TrackSpec("spread", tr_later("散らばり"), 0, 1000, 100, unit="%"),
                 TrackSpec("spin", tr_later("欠片の回転"), 0, 1000, 0, unit="%"),
+                behavior_spec(),
             ),
             fragment_shader=_CRASH,
             pieces=Pieces(size="size", minimum=4.0, vertex_shader=_CRASH_PIECE),
+        ),
+        EffectDefinition(
+            kind="dissolve",
+            label=tr_later("粒子化"),
+            category=tr_later("登場・退場"),
+            parameters=(
+                TrackSpec("start", tr_later("開始"), 0, 3600, 0, step=0.01, unit=tr_later("秒")),
+                TrackSpec("play", tr_later("再生速度"), 0, 1000, 100, unit="%"),
+                TrackSpec("speed", tr_later("速度"), 0, 1000, 20, unit="%"),
+                TrackSpec("emitter_x", tr_later("起点 X"), -4000, 4000, 0, step=1, unit="px"),
+                TrackSpec("emitter_y", tr_later("起点 Y"), -4000, 4000, 0, step=1, unit="px"),
+                TrackSpec("angle", tr_later("飛ぶ向き"), -360, 360, 0, unit=tr_later("度")),
+                TrackSpec("fly", tr_later("粒の速さ"), 0, 1000, 100, unit="%"),
+                TrackSpec("grow", tr_later("広がる速さ"), 0, 1000, 100, unit="%"),
+                TrackSpec("wobble", tr_later("ゆらぎ"), 0, 1000, 100, unit="%"),
+                TrackSpec("distortion", tr_later("ゆがみ"), 0, 1000, 100, unit="%"),
+                TrackSpec("blur", tr_later("ぼかし"), 0, 200, 10, step=1, unit="px"),
+                TrackSpec("grain", tr_later("粒の大きさ"), 1, 100, 2, step=1, unit="px"),
+            ),
+            fragment_shader=_DISSOLVE,
+            pieces=Pieces(size="grain", minimum=2.0, vertex_shader=_DISSOLVE_PIECE),
         ),
         EffectDefinition(
             kind="noise_displacement",
