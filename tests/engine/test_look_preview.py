@@ -119,6 +119,29 @@ def test_stopping_drops_the_queue_instead_of_drawing_it_all(
     worker = LookWorker(gpu=False)
     drawn: list[str] = []
     release = threading.Event()
+    signalled = threading.Event()
+    requests = worker._requests
+
+    class Watched:
+        """止まれの合図（None）が列へ入ったことを知らせる列
+
+        列の長さで見ると、残りが 1 つのとき合図か捨て損ねた最後の頼みかを見分けられず、
+        捨て終える前に放して 2 枚目を描かせうる 合図を入れた時点なら、捨てる作りは
+        もう列を空にし終えている
+        """
+
+        def put(self, request: object) -> None:
+            requests.put(request)  # type: ignore[arg-type]
+            if request is None:
+                signalled.set()
+
+        def get(self) -> object:
+            return requests.get()
+
+        def get_nowait(self) -> object:
+            return requests.get_nowait()
+
+    worker._requests = Watched()  # type: ignore[assignment]
 
     def hold(key: str, _result: object) -> None:
         drawn.append(key)
@@ -134,13 +157,11 @@ def test_stopping_drops_the_queue_instead_of_drawing_it_all(
     try:
         # 1 枚目が描けるまでの時間は機械の速さで変わる 秒で区切らず、描けた知らせを待つ（#405）
         wait_until(lambda: bool(drawn), "1 枚目の見本", pause=0.001)
-        waiting = worker._requests.qsize()
         # stop は走り係の終わりを待つので、止めてある間は別のスレッドから呼ぶ
         stopper.start()
-        # 列に残るのが止まれの合図 1 つになれば、頼んだ残りは捨て終えている 捨てずに合図を
-        # 末尾へ足すだけの崩れでは列が 1 つ増えるので、そこでも放して描いた数で落とす
-        # 減っている途中で放すと、捨て終える前に次を取って 2 枚目を描きうる
-        wait_until(lambda: not 1 < worker._requests.qsize() <= waiting, "stop が頼みの列に触れる")
+        # 合図が入ってから放す 捨てずに合図を末尾へ足すだけの崩れでも合図は入るので、
+        # そこで放して残りを描かせ、描いた数で落とす
+        assert signalled.wait(GUARD_SECONDS), "stop が止まれの合図を入れない"
     finally:
         release.set()
         # 途中で落ちても走り係を残さない 残すと後の試験の間も描き続け、終わりに Qt が落ちる
