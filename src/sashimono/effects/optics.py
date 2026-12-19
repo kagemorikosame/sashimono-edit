@@ -22,7 +22,7 @@ from sashimono.effects.spec import CheckSpec, ColorSpec, SelectSpec, TrackSpec, 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from sashimono.core.model import Effect, ParamValue
+    from sashimono.core.model import ParamValue
 
 __all__ = ["register_optics_effects"]
 
@@ -1177,9 +1177,9 @@ void main() { frag_color = texture(u_texture, v_uv); }
 )
 
 
-def _lens_blur_passes(effect: Effect) -> int:
+def _lens_blur_passes(params: Mapping[str, ParamValue]) -> int:
     """AviUtl2 と同じ効き方だけが均しの 2 回を要る"""
-    return 3 if effect.params.get("method") == "aviutl2" else 1
+    return 3 if params.get("method") == "aviutl2" else 1
 
 
 def _lens_blur_unused(params: Mapping[str, ParamValue]) -> frozenset[str]:
@@ -1276,7 +1276,7 @@ def register_optics_effects() -> None:
             # 0 と 1 は AviUtl2 と同じ効き方のときの横と縦の均し、2 がぼかし 前からの輪の重みは
             # 1 回だけ通す（前と同じ速さのまま）
             passes=3,
-            passes_for=_lens_blur_passes,
+            pass_count=_lens_blur_passes,
             unused=_lens_blur_unused,
         ),
         EffectDefinition(

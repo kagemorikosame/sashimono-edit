@@ -168,7 +168,13 @@ class TrackSpec:
         if isinstance(value, AnimatedValue):
             return value
         if isinstance(value, bool | int | float):
-            return AnimatedValue(static=self.clamp(float(value)))
+            try:
+                number = float(value)
+            except OverflowError:
+                # float に収まらない整数（ファイルに書かれた桁外れの数） 例外のまま返すと、
+                # その効き方では読まない欄でも uniform へ渡す所で止まり、描画が続かない
+                return self.default_value()
+            return AnimatedValue(static=self.clamp(number))
         return self.default_value()
 
 

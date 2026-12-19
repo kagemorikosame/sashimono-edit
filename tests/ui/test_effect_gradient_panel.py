@@ -391,7 +391,7 @@ class TestCarriedAlong:
         )
         preset = capture_preset("グラデ", project, track, saved)
         written = preset.to_dict()
-        assert written["version"] == FORMAT_VERSION == 3
+        assert written["version"] == 3 <= FORMAT_VERSION
         preset = Preset.from_dict(json.loads(json.dumps(written)))
         for command in apply_preset_commands(
             project, track, track.clips[1], preset, options=PresetOptions()

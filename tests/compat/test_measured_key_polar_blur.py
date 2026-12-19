@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
@@ -20,6 +21,8 @@ from sashimono.compat.aviutl.mapping import _filter
 from sashimono.compat.aviutl.report import CompatibilityReport
 from sashimono.core.commands import AddMedia
 from sashimono.core.commands.fixed import with_fixed_items
+from sashimono.core.io.presets import FORMAT_VERSION as PRESET_VERSION
+from sashimono.core.io.presets import Preset
 from sashimono.core.model import (
     AnimatedValue,
     Clip,
@@ -35,6 +38,7 @@ from sashimono.core.model import (
 from sashimono.core.timebase import FrameRate
 from sashimono.effects import registry
 from sashimono.effects.sources import SHAPE
+from sashimono.effects.spec import SelectSpec
 from sashimono.engine.decode import probe_media
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.render import FrameRenderer
@@ -122,6 +126,35 @@ class TestReading:
         assert _value(effect.params["shutter"]) == 1.0
         assert effect.params["samples"] == 10
         assert not report.lines()
+
+    @pytest.mark.parametrize(
+        ("name", "params"),
+        [
+            ("カラーキー", {"基準色": "8c6478"}),
+            ("極座標変換", {"拡大率": "100.00"}),
+            ("レンズブラー", {"範囲": "5"}),
+        ],
+    )
+    def test_a_preset_with_the_aviutl2_way_is_refused_by_older_versions(
+        self, name: str, params: dict[str, str]
+    ) -> None:
+        # 0.2.9 までの本体は足した欄を捨てて前の描き方で黙って当てるので、版 4 で書く
+        # 前の描き方のままの物は前と同じ版で、前の版でもこれまでどおり読める
+        effect, _ = _mapped(name, **params)
+        written = Preset(name="互換", effects=(effect,)).to_dict()
+        assert written["version"] == PRESET_VERSION == 4
+        assert Preset.from_dict(json.loads(json.dumps(written))).effects == (effect,)
+        plain = Preset(name="前と同じ", effects=(Effect(effect.kind),)).to_dict()
+        assert plain["version"] == 1
+
+    def test_the_preset_ways_match_the_effects(self) -> None:
+        # 版を決める表とエフェクトの選択肢がずれると、新しい描き方のプリセットが前の版へ黙って届く
+        from sashimono.core.io.presets import _WAYS
+
+        for kind, (name, ways) in _WAYS.items():
+            spec = registry.require(kind).spec(name)
+            assert isinstance(spec, SelectSpec)
+            assert {key for key, _ in spec.choices} - {spec.default_value()} == ways
 
     @pytest.mark.parametrize(
         ("kind", "name", "old"),

@@ -114,9 +114,6 @@ class EffectDefinition:
     #: 187 画素下の支点から潰れた分だけ下がった 対角線の半分 367 と合う #205）
     #: 広げる前の範囲のままだと、潰れた四角が 3 画素上に浮く
     turns_object: bool = False
-    #: 値によって通すパスを減らすときの数（:attr:`passes` 以下） 無ければいつも :attr:`passes`
-    #: 選択肢で描き方を切り替えるエフェクトが、使わない描き方のための回を通さずに済ませる
-    passes_for: Callable[[Effect], int] | None = field(default=None, compare=False, kw_only=True)
     #: 並びの中の変形が動いた分だけ、絵を動きの道筋に沿ってぶらすか（モーションブラー）
     #:
     #: 真のとき、エンジンはこれを並びの最後へ回し、シェーダに ``u_motion_count``
@@ -163,10 +160,22 @@ class EffectDefinition:
     unused: Callable[[Mapping[str, ParamValue]], frozenset[str]] | None = field(
         default=None, compare=False
     )
+    #: 今の値で何回シェーダを通すかを返す（:attr:`passes` が上限） 無ければいつも :attr:`passes`
+    #: 効き方を選べるエフェクト（グローの AviUtl2 と同じ効き方 #597）は、効き方ごとに要る
+    #: パスの数が違う 多い方に合わせて毎回通すと、少なくて済む効き方まで写すだけのパスの分遅い
+    pass_count: Callable[[Mapping[str, ParamValue]], int] | None = field(
+        default=None, compare=False
+    )
 
     def unused_names(self, params: Mapping[str, ParamValue]) -> frozenset[str]:
         """``params`` のときに設定パネルへ出さない項目 :attr:`unused` が無ければ空"""
         return self.unused(params) if self.unused is not None else frozenset()
+
+    def passes_for(self, params: Mapping[str, ParamValue]) -> int:
+        """``params`` のときに通すパスの数 1 から :attr:`passes` の間に収める"""
+        if self.pass_count is None:
+            return self.passes
+        return min(max(self.pass_count(params), 1), self.passes)
 
     def __post_init__(self) -> None:
         if self.passes < 1:
@@ -210,12 +219,6 @@ class EffectDefinition:
             elif value != idle:
                 return False
         return True
-
-    def pass_count(self, effect: Effect) -> int:
-        """``effect`` を描くのに通すパスの数（1 から :attr:`passes` まで）"""
-        if self.passes_for is None:
-            return self.passes
-        return min(max(self.passes_for(effect), 1), self.passes)
 
     def spec(self, name: str) -> ParameterSpec | None:
         for parameter in self.parameters:
