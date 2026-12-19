@@ -18,9 +18,11 @@ from sashimono.compat.aviutl.mapping import _filter
 from sashimono.compat.aviutl.report import CompatibilityReport
 from sashimono.core.io.serialize import effect_from_json, effect_to_json
 from sashimono.core.model import (
+    AnimatedValue,
     Clip,
     Effect,
     GeneratedSource,
+    Keyframe,
     Project,
     ProjectSettings,
     Track,
@@ -30,7 +32,7 @@ from sashimono.core.timebase import FrameRate
 from sashimono.effects import registry
 from sashimono.effects.sources import SHAPE
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
-from sashimono.engine.render import FrameRenderer
+from sashimono.engine.render import FrameRenderer, RenderQuality
 
 WIDTH, HEIGHT = 400, 400
 CENTRE = 200
@@ -92,18 +94,31 @@ def gl() -> Iterator[OffscreenGLContext]:
 
 @pytest.fixture
 def draw(gl: OffscreenGLContext) -> Callable[..., np.ndarray]:
-    """1 クリップだけのプロジェクト（400x400）を描く 周りは透明（黒に重ねる）"""
+    """1 クリップ（と下に敷く板）のプロジェクト（400x400）を描く 周りは透明（黒に重ねる）
 
-    def render(source: GeneratedSource, effects: tuple[Effect, ...] = ()) -> np.ndarray:
+    ``below`` は下のトラックに敷く素材 ``divisor`` は画質を落とす分母（プレビューの 1/2 など）
+    """
+
+    def render(
+        source: GeneratedSource,
+        effects: tuple[Effect, ...] = (),
+        *,
+        below: GeneratedSource | None = None,
+        divisor: int = 1,
+    ) -> np.ndarray:
         project = Project.create(
             ProjectSettings(width=WIDTH, height=HEIGHT, frame_rate=FrameRate(30))
         )
+        tracks = []
+        if below is not None:
+            plate = Clip(timeline_start=0, duration=10, source=below)
+            tracks.append(Track(kind=TrackKind.VIDEO, clips=(plate,)))
         clip = Clip(timeline_start=0, duration=10, source=source, effects=effects)
-        track = Track(kind=TrackKind.VIDEO, clips=(clip,))
+        tracks.append(Track(kind=TrackKind.VIDEO, clips=(clip,)))
         project = project.with_timeline(
-            project.timeline.__class__(rate=project.rate, tracks=(track,))
+            project.timeline.__class__(rate=project.rate, tracks=tuple(tracks))
         )
-        renderer = FrameRenderer(project, context=gl)
+        renderer = FrameRenderer(project, context=gl, quality=RenderQuality(divisor))
         try:
             return np.asarray(renderer.render(0))[..., :3].astype(int)
         finally:
@@ -112,8 +127,15 @@ def draw(gl: OffscreenGLContext) -> Callable[..., np.ndarray]:
     return render
 
 
-def _square(size: int) -> GeneratedSource:
-    return SHAPE.create(shape="rect", width=size, height=size, color=(1.0, 1.0, 1.0, 1.0))
+def _square(
+    size: int, colour: tuple[float, float, float, float] = (1.0, 1.0, 1.0, 1.0)
+) -> GeneratedSource:
+    return SHAPE.create(shape="rect", width=size, height=size, color=colour)
+
+
+#: 下のトラックに敷く灰の板（画面いっぱい）
+GREY = 0.5
+GREY_PLATE = SHAPE.create(shape="rect", width=WIDTH, height=HEIGHT, color=(GREY, GREY, GREY, 1.0))
 
 
 # --- 読み込み ---------------------------------------------------------------------------
@@ -272,6 +294,93 @@ class TestDrawing:
         effect, _ = _mapped("ノイズ", NOISE, 周期X="10.00", 周期Y="10.00")
         image = draw(_square(300), (effect,))
         assert abs(self._correlation(image[60:340, 60:340, 1].astype(float), 32)) < 0.2
+
+
+class TestTransparentSurroundings:
+    """光の届かない所は透明のまま残り、下のトラックが見える（PR #643 の指摘）"""
+
+    @pytest.mark.parametrize(
+        ("name", "defaults", "change"),
+        [
+            ("グロー", GLOW, {}),
+            ("グロー", GLOW, {"形状": "通常"}),
+            ("グロー", GLOW, {"強さ": "0.00"}),
+            ("発光", LIGHT, {}),
+            ("発光", LIGHT, {"強さ": "0.0"}),
+        ],
+    )
+    def test_the_plate_below_shows_where_no_light_reaches(
+        self,
+        draw: Callable[..., np.ndarray],
+        name: str,
+        defaults: dict[str, str],
+        change: dict[str, str],
+    ) -> None:
+        # 前は光を止める上限をそのまま不透明度にも使い、発光は画面の全部が、グローは強さ 0 でも
+        # 図形の周りが不透明な黒になって下の灰の板を隠した
+        effect, _ = _mapped(name, defaults, **change)
+        image = draw(_square(100), (effect,), below=GREY_PLATE)
+        plate = draw(_square(1, (0.0, 0.0, 0.0, 0.0)), (), below=GREY_PLATE)
+        assert tuple(image[10, 10]) == pytest.approx(tuple(plate[10, 10]), abs=1)
+        if change.get("強さ") is not None:
+            # 強さ 0 は光が無いので、図形のすぐ外も板のまま
+            assert tuple(image[CENTRE, CENTRE + 56]) == pytest.approx(
+                tuple(plate[CENTRE, CENTRE + 56]), abs=1
+            )
+        else:
+            # 光の届く所は板より明るくなる（板を隠して黒くしない）
+            assert image[CENTRE, CENTRE + 56, 1] > plate[CENTRE, CENTRE + 56, 1]
+
+    def test_the_light_looks_the_same_over_black(self, draw: Callable[..., np.ndarray]) -> None:
+        # 不透明度の出し方を変えても、黒の上の光（AviUtl2 と比べた絵）は変わらない
+        effect, _ = _mapped("グロー", GLOW, 角度="0.00")
+        image = draw(_square(100), (effect,))
+        assert image[CENTRE, CENTRE + 60, 1] == pytest.approx(89, abs=25)
+
+
+class TestHiddenAndOutOfRange:
+    def test_the_light_ignores_a_hidden_light_only(self, draw: Callable[..., np.ndarray]) -> None:
+        # グローで 光成分のみ を入れてから発光へ切り替えると欄は隠れる 残った値で元の絵を
+        # 消すと、見えない欄のせいで図形が消える
+        effect, _ = _mapped("発光", LIGHT)
+        hidden = Effect(effect.kind, params={**effect.params, "light_only": True})
+        image = draw(_square(100), (hidden,))
+        assert tuple(image[CENTRE, CENTRE]) == (255, 255, 255)
+        # 方式を戻すと元の設定が戻るよう、値は消さずに持ったまま
+        assert hidden.params["light_only"] is True
+
+    def test_an_out_of_range_blur_keyframe_is_cut(self, draw: Callable[..., np.ndarray]) -> None:
+        # キーフレームの値は範囲で切られずに届く 切らないと 1 画素に 200 万回読んで GPU が止まる
+        effect, _ = _mapped("グロー", GLOW, しきい値="0.0")
+        huge = AnimatedValue(keyframes=(Keyframe(frame=0, value=1_000_000.0),))
+        widest = AnimatedValue(keyframes=(Keyframe(frame=0, value=200.0),))
+        drawn = draw(_square(100), (Effect(effect.kind, params={**effect.params, "blur": huge}),))
+        limit = draw(_square(100), (Effect(effect.kind, params={**effect.params, "blur": widest}),))
+        assert np.abs(drawn - limit).max() <= 1
+
+
+class TestReducedQuality:
+    @pytest.mark.parametrize("blend", ["アルファ値と乗算", "明るさと乗算"])
+    def test_the_fine_grain_matches_a_shrunk_export(
+        self, draw: Callable[..., np.ndarray], blend: str
+    ) -> None:
+        # Type4 は 1 画素ごとの粒 1/2 画質で出力の 1 画素に 1 点だけ読むと、等倍を縮めた絵より
+        # 粒が濃く（散らばりが倍近く）出る 覆う等倍の画素の結果を平均する
+        effect, _ = _mapped("ノイズ", NOISE, ノイズの種類="Type4", 合成モード=blend)
+        orange = _square(300, (1.0, 0.5, 0.2, 1.0))
+        full = draw(orange, (effect,)).astype(float)
+        half = draw(orange, (effect,), divisor=2).astype(float)
+        shrunk = full.reshape(HEIGHT // 2, 2, WIDTH // 2, 2, 3).mean(axis=(1, 3))
+        ours = half[30:170, 30:170, 1]
+        expected = shrunk[30:170, 30:170, 1]
+        assert ours.mean() == pytest.approx(expected.mean(), abs=4)
+        assert ours.std() == pytest.approx(expected.std(), rel=0.25)
+
+    def test_full_quality_grain_is_unchanged(self, draw: Callable[..., np.ndarray]) -> None:
+        # 等倍は 1 点ずつのまま（AviUtl2 と比べた粒の散らばり 48 前後）
+        effect, _ = _mapped("ノイズ", NOISE, ノイズの種類="Type4")
+        grey = draw(_square(300), (effect,))[60:340, 60:340, 1].astype(float)
+        assert grey.std() == pytest.approx(48, abs=8)
 
 
 def _unused(kind: str, **params: Any) -> frozenset[str]:

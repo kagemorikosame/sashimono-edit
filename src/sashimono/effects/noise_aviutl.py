@@ -111,25 +111,52 @@ float aviutl_pattern(vec2 p, float salt) {
     return clamp(0.51 + 0.115 * n, 0.0, 1.0);
 }
 
+// 画面の画素 here での模様の効き（しきい値と強さを当てた後 1 は元のまま）
+float aviutl_keep(vec2 here) {
+    vec2 p = here * vec2(period_x, period_y);
+    float n = aviutl_pattern(p, float(seed) * 7.13);
+    float edge = clamp(threshold / 100.0, 0.0, 0.999);
+    n = clamp((n - edge) / (1.0 - edge), 0.0, 1.0);
+    return mix(1.0, n, clamp(strength / 100.0, 0.0, 1.0));
+}
+
+// 明るさと乗算 は見た目（sRGB）の明るさに掛ける
+vec3 aviutl_darken(vec3 colour, float keep) {
+    vec3 c = max(colour, 0.0);
+    vec3 encoded = mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055,
+                       step(0.0031308, c)) * keep;
+    return mix(encoded / 12.92, pow((encoded + 0.055) / 1.055, vec3(2.4)),
+               step(0.04045, encoded));
+}
+
 vec4 aviutl_noise(vec4 color) {
     // 模様は絵の原点から画面の画素で数える 画質を落としても同じ所に同じ模様が出る
     vec2 here = (v_uv * u_size - object_origin()) / max(u_pixel_scale, 1e-3);
     // AviUtl2 の Y は下向き 上が正のまま数えると模様が上下に裏返る
     here.y = -here.y;
-    vec2 p = here * vec2(period_x, period_y);
-    float n = aviutl_pattern(p, float(seed) * 7.13);
-    float edge = clamp(threshold / 100.0, 0.0, 0.999);
-    n = clamp((n - edge) / (1.0 - edge), 0.0, 1.0);
-    float keep = mix(1.0, n, clamp(strength / 100.0, 0.0, 1.0));
-    if (blend == 1) {
-        // 明るさと乗算 は見た目（sRGB）の明るさに掛ける
-        vec3 c = max(color.rgb, 0.0);
-        vec3 encoded = mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055,
-                           step(0.0031308, c)) * keep;
-        vec3 linear = mix(encoded / 12.92, pow((encoded + 0.055) / 1.055, vec3(2.4)),
-                          step(0.04045, encoded));
-        return vec4(linear, color.a);
+    // Type4 は 1 画素ごとの粒 画質を落とすと出力の 1 画素が等倍の何画素も覆うので、1 点だけ
+    // 読むと縮めて書き出した絵より粒が濃く出る 覆う等倍の画素の結果を平均する
+    // 雲の種類はなめらかなので 1 点で足り、読む数を増やさない
+    int grid = 1;
+    if (noise_type == 3 && u_pixel_scale < 0.99) {
+        grid = int(clamp(floor(1.0 / max(u_pixel_scale, 0.125) + 0.5), 1.0, 8.0));
     }
-    return vec4(color.rgb, color.a * keep);
+    float span = 1.0 / max(u_pixel_scale, 1e-3);
+    float kept = 0.0;
+    vec3 darkened = vec3(0.0);
+    for (int j = 0; j < 8; ++j) {
+        if (j >= grid) break;
+        for (int i = 0; i < 8; ++i) {
+            if (i >= grid) break;
+            vec2 offset = grid == 1 ? vec2(0.0)
+                                    : ((vec2(i, j) + 0.5) / float(grid) - 0.5) * span;
+            float keep = aviutl_keep(here + offset);
+            kept += keep;
+            if (blend == 1) darkened += aviutl_darken(color.rgb, keep);
+        }
+    }
+    float count = float(grid * grid);
+    if (blend == 1) return vec4(darkened / count, color.a);
+    return vec4(color.rgb, color.a * kept / count);
 }
 """

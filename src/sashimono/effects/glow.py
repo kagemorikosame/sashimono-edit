@@ -133,24 +133,28 @@ vec4 light_source(vec2 uv) {
     return vec4(light_colour(c), c.a);
 }
 
-// 光を元の絵へ足す 光は sRGB の事前乗算の値 cover は光の届いた所の不透明度
+// 光を元の絵へ足す 光は sRGB の事前乗算の値 limit は光の明るさの上限
 // AviUtl2 のグローは透明な所へ伸びた光を、元の不透明度を光と同じ形で広げた値で止める
 // 不透明な黒の上の白い四角の光は点から測った式どおりだったが、周りが透明な図形の四角では
 // 0.46 倍（どの大きさでも） 不透明度を広げた値で止めるとこの差が出る（#597）
-vec4 add_light(vec3 halo, float cover) {
+// 上限は明るさを止めるだけで、出す不透明度には使わない 使うと光の無い所まで不透明な黒になり、
+// 下のトラックを隠す（強さ 0 でも図形の周りに黒い縁が付いた）
+vec4 add_light(vec3 halo, float limit) {
     if (tinted) halo = glow_encode(tint.rgb) * dot(halo, vec3(0.299, 0.587, 0.114));
-    cover = clamp(cover, 0.0, 1.0);
-    halo = min(halo, vec3(cover));
+    halo = min(halo, vec3(clamp(limit, 0.0, 1.0)));
     vec4 base = texture(u_source, v_uv);
     vec3 lit;
     float alpha;
-    if (light_only) {
+    // 光成分のみ はグローだけの項目 発光では欄を隠すので、残った値で元の絵を消さない
+    if (light_only && manner == 1) {
         // 光成分のみ の光は強さの分だけさらに暗い（どこでも強さ倍 #597）
         lit = min(halo * (intensity / 100.0), vec3(1.0));
-        alpha = max(cover, max(max(lit.r, lit.g), lit.b));
+        alpha = max(max(lit.r, lit.g), lit.b);
     } else {
         lit = min(glow_encode(base.rgb) * base.a + halo, vec3(1.0));
-        alpha = max(max(base.a, cover), max(max(lit.r, lit.g), lit.b));
+        // 光は足し込む明るさなので、不透明度は元の不透明度と光のいちばん明るい成分の大きい方
+        // 黒の上に重ねた色（lit）は変わらず、光の無い透明な所は透明のまま残る
+        alpha = max(base.a, max(max(lit.r, lit.g), lit.b));
     }
     if (alpha <= 0.5 / 255.0) return vec4(0.0);
     return vec4(glow_decode(lit / alpha), alpha);
@@ -174,8 +178,10 @@ vec4 gauss1d(vec2 direction, float sigma, bool from_source) {
 }
 
 // 箱の形のぼかし（AviUtl2 のグローの ぼかし）
+// 半分の幅は欄の上限（200）で切る キーフレームの値は範囲で切られずに届くので、
+// 切らないと桁外れの値で 1 画素に何万回も読み、GPU が止まる
 vec4 box1d(vec2 direction, float half_width, bool from_source) {
-    int reach = int(floor(max(half_width, 0.0) + 0.5));
+    int reach = int(floor(clamp(half_width, 0.0, 200.0) + 0.5));
     vec2 step = direction / u_size;
     vec4 sum = vec4(0.0);
     for (int i = -reach; i <= reach; ++i) {
