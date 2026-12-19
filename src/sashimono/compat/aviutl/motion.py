@@ -527,7 +527,8 @@ def _hokan_handles(
       結んだ傾きの :data:`_HOKAN_SPEED` 倍
     - 両端の速さ 端の区間の値の差の 1.5 倍から次の区間の値の差の 0.5 倍を引いて端の区間の
       長さで割り、:data:`_HOKAN_SPEED` の半分を掛けた物 加速の旗で始めが、減速の旗で終わりが 0
-      （旗 1 の m6hk13 は、始めの区間が旗 3 の m6hk09 と、終わりの区間が旗 0 の m6hk02 と同じ絵だった）
+      （旗 1 の m6hk13 は、始めの区間が旗 3 の m6hk09 と、終わりの区間が旗 0 の m6hk02 と
+      同じ絵だった）
     - 曲がりの時間の長さ 折り返す中間点は前後の区間の短い方の :data:`_HOKAN_TURN`、
       両端は区間の :data:`_HOKAN_END`、そのほかは区間の 3 分の 1
 
@@ -537,7 +538,6 @@ def _hokan_handles(
     """
     count = len(values)
     spans = [frames[index + 1] - frames[index] for index in range(count - 1)]
-    slopes = [(values[index + 1] - values[index]) / spans[index] for index in range(count - 1)]
     speed = [0.0] * count
     turning = [False] * count
     for index in range(1, count - 1):
@@ -555,8 +555,12 @@ def _hokan_handles(
     half = _HOKAN_SPEED / 2.0
     first = values[1] - values[0]
     last = values[-1] - values[-2]
-    speed[0] = 0.0 if still_start else half * (1.5 * first - 0.5 * (values[2] - values[1])) / spans[0]
-    speed[-1] = 0.0 if still_end else half * (1.5 * last - 0.5 * (values[-2] - values[-3])) / spans[-1]
+    speed[0] = (
+        0.0 if still_start else half * (1.5 * first - 0.5 * (values[2] - values[1])) / spans[0]
+    )
+    speed[-1] = (
+        0.0 if still_end else half * (1.5 * last - 0.5 * (values[-2] - values[-3])) / spans[-1]
+    )
 
     def handle(index: int, span: int) -> float:
         if (index == 0 and still_start) or (index == count - 1 and still_end):
@@ -739,13 +743,17 @@ def _slerp(a: Quaternion, b: Quaternion, amount: float) -> Quaternion:
     return (mixed[0] / norm, mixed[1] / norm, mixed[2] / norm, mixed[3] / norm)
 
 
-def _member_values(
-    raw: str | None, points: tuple[int, ...]
-) -> Callable[[int], float]:
+def _still(frame: int) -> float:
+    """組の相手の行が無いときの値 書かれていない項目は 0 と見る（既定の位置と角度が 0 なので）"""
+    del frame
+    return 0.0
+
+
+def _member_values(raw: str | None, points: tuple[int, ...]) -> Callable[[int], float]:
     """組の相手の行の、クリップ先頭からのフレームでの値 動きが写せない行は先頭の値のまま"""
     motion = parse_motion(raw)
     if motion is None:
-        return lambda frame: 0.0
+        return _still
     if motion.method in _ROTATED or motion.method == _SPIN:
         # 回す行どうしは角度の組として一緒に回す 区切りの値は書かれた値そのもの
         values = motion.values
@@ -785,7 +793,7 @@ def _turned(
             if index == 0:
                 members.append(_member_values(_line_of(motion), points))
             else:
-                members.append(lambda frame: 0.0)
+                members.append(_still)
         elif index == axis:
             members.append(_member_values(_line_of(motion), points))
         else:

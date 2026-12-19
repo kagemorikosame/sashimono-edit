@@ -208,7 +208,10 @@ class TestWhatCannotBeCopied:
 
 
 class TestSpinAndTurn:
-    """回転 と (回転) の付く移動方法 AviUtl2 v2.1.6a に描かせて測った（#606 の m6rt m6lr m7rt m7lr）"""
+    """回転 と (回転) の付く移動方法
+
+    AviUtl2 v2.1.6a に描かせて測った（#606 の m6rt m6lr m7rt m7lr）
+    """
 
     def test_spin_turns_the_start_around_the_end(self) -> None:
         # X だけ 回転 なら e + (s - e)(cos - sin) 止めると画面の外まで回る動きが消える

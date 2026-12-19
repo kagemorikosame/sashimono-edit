@@ -70,7 +70,12 @@ INTERPOLATED: tuple[tuple[str, str, str, dict[str, str]], ...] = (
     ("m6hk08_hold_then", "-300.00,-300.00,300.00,補間移動,0", "0,20,59", {}),
     ("m6hk09_flags3", "-300.00,300.00,-300.00,補間移動,3", "0,20,59", {}),
     ("m6hk10_half", "-150.00,150.00,-150.00,補間移動,0", "0,20,59", {}),
-    ("m6hk11_xy", "-300.00,0.00,300.00,補間移動,0", "0,40,59", {"Y": "0.00,200.00,0.00,補間移動,0"}),
+    (
+        "m6hk11_xy",
+        "-300.00,0.00,300.00,補間移動,0",
+        "0,40,59",
+        {"Y": "0.00,200.00,0.00,補間移動,0"},
+    ),
     ("m6hk12_late_mid", "-300.00,300.00,-300.00,補間移動,0", "0,40,59", {}),
     ("m6hk13_flags1", "-300.00,300.00,-300.00,補間移動,1", "0,20,59", {}),
     ("m6hk14_two_flags1", "-300.00,300.00,補間移動,1", "0,59", {}),
@@ -128,7 +133,10 @@ APPEARING: tuple[tuple[str, list[str]], ...] = (
     ("m6ap02_pos15", ["effect.name=何処からともなく登場", "時間=0.6", "ぼかし=0.0", "位置=1.5"]),
     ("m6ap03_pos4", ["effect.name=何処からともなく登場", "時間=0.6", "ぼかし=0.0", "位置=4.0"]),
     ("m6ap04_default", ["effect.name=何処からともなく登場", "時間=0.3", "ぼかし=1.0", "位置=1.5"]),
-    ("m6ap05_blur_only", ["effect.name=何処からともなく登場", "時間=0.6", "ぼかし=1.0", "位置=0.0"]),
+    (
+        "m6ap05_blur_only",
+        ["effect.name=何処からともなく登場", "時間=0.6", "ぼかし=1.0", "位置=0.0"],
+    ),
     ("m6ap06_pos_neg", ["effect.name=何処からともなく登場", "時間=0.6", "ぼかし=0.0", "位置=-1.5"]),
 )
 
@@ -194,9 +202,7 @@ def probes_second() -> tuple[filters.Probe, ...]:
             )
         )
     for name, effect in SECOND_APPEARING:
-        found.append(
-            filters.Probe(name, filters.single(rectangle(), filters.draw(), effect), 90)
-        )
+        found.append(filters.Probe(name, filters.single(rectangle(), filters.draw(), effect), 90))
     return tuple(found)
 
 
@@ -263,7 +269,9 @@ def command_build(work: Path, only: str, second: bool = False) -> int:
         return 1
     manifest = filters.write_project(work, picked)
     print(f"{len(picked)} 本を並べた（{filters.frame_count(manifest)} フレーム）")
-    print(f"AviUtl2 で {work / 'compare.aup2'} を開き、{work / aviutl_compare.PNG_FOLDER} へ書き出す")
+    print(
+        f"AviUtl2 で {work / 'compare.aup2'} を開き、{work / aviutl_compare.PNG_FOLDER} へ書き出す"
+    )
     return 0
 
 

@@ -113,7 +113,9 @@ class TestGetUp:
         assert upright == pytest.approx(20000.0, rel=0.03)
         assert columns.max() - columns.min() + 1 >= 204
 
-    def test_the_default_keeps_the_old_look(self, draw: Callable[[Effect, int], np.ndarray]) -> None:
+    def test_the_default_keeps_the_old_look(
+        self, draw: Callable[[Effect, int], np.ndarray]
+    ) -> None:
         # 既定の切は今までの絵のまま 手前へ寝るので、下の辺が 200 より広がる
         _, columns = np.where(_lit(draw(_getup(0.0, aviutl2=False), 6)))
         assert columns.max() - columns.min() + 1 > 205
@@ -158,9 +160,7 @@ class TestFromNowhere:
         assert 0.3 <= counted["across"] / counted["shown"] <= 0.7
         assert counted["x"] < 1.0 and counted["y"] < 1.0
 
-    def test_position_scatters_the_strips(
-        self, draw: Callable[[Effect, int], np.ndarray]
-    ) -> None:
+    def test_position_scatters_the_strips(self, draw: Callable[[Effect, int], np.ndarray]) -> None:
         # 位置 1.5 のずれの散らばりは AviUtl2 で横 79・縦 43 画素 0 にするとその場で出る
         counted = _count(draw, _scatter(1.5))
         assert counted["x"] == pytest.approx(79.0, rel=0.35)
@@ -169,4 +169,5 @@ class TestFromNowhere:
     def test_after_the_time_the_object_is_whole(
         self, draw: Callable[[Effect, int], np.ndarray]
     ) -> None:
+        # 時間を過ぎても帯のままだと、登場した後の字幕や絵が欠けたまま残る
         assert float(_lit(draw(_scatter(1.5), 40)).sum()) == pytest.approx(20000.0, rel=0.01)

@@ -1435,9 +1435,7 @@ def _varies(motion: Motion) -> bool:
     return motion.moves or bool(motion.flags & (FLAG_EXPRESSION | FLAG_SCRIPT))
 
 
-def _axis_group(
-    params: dict[str, str], key: str
-) -> tuple[tuple[str | None, ...] | None, int]:
+def _axis_group(params: dict[str, str], key: str) -> tuple[tuple[str | None, ...] | None, int]:
     """``key`` の属する X Y Z の組の行の並びと、その中で何番目か 組でなければ ``(None, 0)``
 
     AviUtl2 の 回転 と (回転) の付く移動方法は組の相手の値も使う（#606） 組は名前の頭か末尾の
