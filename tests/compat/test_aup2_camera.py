@@ -293,6 +293,7 @@ def _source_object(index: int, body: str) -> str:
 
 
 def test_props_and_model_become_sources(tmp_path: Path) -> None:
+    # 壊れると、.aup2 の小物とモデルが読めずに消え、写せない所として数えられる
     props = (
         "effect.name=ランダム小物配置(カメラ制御)\n数=300.0\n範囲=2000.0\nサイズ=40.0\n"
         "回転速度=10.0\n色=ff0000\n形状=星型\nランダム色=1\n"
