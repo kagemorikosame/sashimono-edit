@@ -7,6 +7,8 @@
 
 ここでは ``-output_ts_offset 5`` で頭だけをずらした複製を、元の素材と同じ手順で置き、
 同じ絵と音になることを見る 画素は ``-c copy`` で写しているので、映像は 1 画素まで同じになる
+元の素材は音が AAC の区切りにちょうど収まる物（``sample_whole_aac``）を使う 収まらない素材を
+写すと、最後のパケットの埋め草の書き方が ffmpeg の版で違い、長さの比べが版で変わる（#635）
 """
 
 from __future__ import annotations
@@ -30,7 +32,7 @@ from sashimono.engine.decode import probe_media
 from sashimono.engine.decode.probe import _container_duration, _stream_end, media_origin
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.render import FrameRenderer
-from tests.media_fixtures import SampleMedia, make_delayed, require_pinned_ffmpeg
+from tests.media_fixtures import SampleMedia, make_delayed
 
 #: 素材の頭をずらす秒数 2 秒の素材より長くして、PTS そのままの時刻ではクリップの中に
 #: 素材の絵も音も 1 つも入らないようにする
@@ -49,8 +51,8 @@ def gl_context() -> Iterator[OffscreenGLContext]:
 
 
 @pytest.fixture
-def late(sample_av: SampleMedia, tmp_path: Path) -> Path:
-    return make_delayed(tmp_path, "late.mp4", sample_av.path, DELAY)
+def late(sample_whole_aac: SampleMedia, tmp_path: Path) -> Path:
+    return make_delayed(tmp_path, "late.mp4", sample_whole_aac.path, DELAY)
 
 
 def _inserted(path: Path) -> Project:
@@ -81,26 +83,25 @@ def _window_levels(sound: np.ndarray, rate: int, step: float) -> np.ndarray:
     return np.asarray(np.sqrt((windows.astype(np.float64) ** 2).mean(axis=(1, 2))))
 
 
-def test_the_clip_is_as_long_as_the_original(sample_av: SampleMedia, late: Path) -> None:
+def test_the_clip_is_as_long_as_the_original(sample_whole_aac: SampleMedia, late: Path) -> None:
     """頭をずらしただけの素材は、元と同じ長さのクリップになる
 
-    コンテナの長さは、映像より 24ms 早く始まる AAC の前置き（プライミング）を含む
+    コンテナの長さは、映像より早く始まる AAC の前置き（プライミング）を含む
     それをそのまま長さにすると 1 フレーム長いクリップになり、最後の 1 フレームは
     映像の終わりの後なので何も映らない
     """
-    require_pinned_ffmpeg()
-    assert _durations(_inserted(late)) == _durations(_inserted(sample_av.path)) == [60, 60]
+    assert _durations(_inserted(late)) == _durations(_inserted(sample_whole_aac.path)) == [60, 60]
 
 
 def test_the_picture_plays_from_the_clip_head(
-    sample_av: SampleMedia, late: Path, gl_context: OffscreenGLContext
+    sample_whole_aac: SampleMedia, late: Path, gl_context: OffscreenGLContext
 ) -> None:
     """クリップのどのフレームも、元の素材を置いたときと同じ絵になる
 
     PTS そのままで数えると、クリップが読む 0〜2 秒は最初のフレーム（5 秒）より前なので
     60 フレームすべてが最初の絵のまま止まる
     """
-    original = FrameRenderer(_inserted(sample_av.path), context=gl_context)
+    original = FrameRenderer(_inserted(sample_whole_aac.path), context=gl_context)
     shifted = FrameRenderer(_inserted(late), context=gl_context)
     try:
         for frame in range(60):
@@ -112,7 +113,7 @@ def test_the_picture_plays_from_the_clip_head(
         shifted.close()
 
 
-def test_the_sound_plays_from_the_clip_head(sample_av: SampleMedia, late: Path) -> None:
+def test_the_sound_plays_from_the_clip_head(sample_whole_aac: SampleMedia, late: Path) -> None:
     """クリップの頭から、元の素材と同じ大きさの音が鳴る
 
     PTS そのままで数えると、音は 5 秒から先にあってクリップ（0〜2 秒）の外なので、
@@ -120,7 +121,7 @@ def test_the_sound_plays_from_the_clip_head(sample_av: SampleMedia, late: Path) 
     前置きの分（1ms 未満）だけ位相がずれるので、波形ではなく 0.1 秒ごとの大きさで比べる
     """
     rate = 48000
-    original = AudioMixer(_inserted(sample_av.path))
+    original = AudioMixer(_inserted(sample_whole_aac.path))
     shifted = AudioMixer(_inserted(late))
     try:
         expected = _window_levels(original.render_frames(0, 60), rate, 0.1)
@@ -132,12 +133,12 @@ def test_the_sound_plays_from_the_clip_head(sample_av: SampleMedia, late: Path) 
     np.testing.assert_allclose(actual, expected, rtol=0.05)
 
 
-def test_the_filmstrip_matches_the_original(sample_av: SampleMedia, late: Path) -> None:
+def test_the_filmstrip_matches_the_original(sample_whole_aac: SampleMedia, late: Path) -> None:
     """タイムラインに並ぶ絵も、元の素材と同じ
 
     PTS そのままで数えると、並ぶ絵がすべて最初の 1 枚になり、クリップの中身が見分けられない
     """
-    expected = build_filmstrip(sample_av.path)
+    expected = build_filmstrip(sample_whole_aac.path)
     actual = build_filmstrip(late)
     assert expected is not None
     assert actual is not None
@@ -145,13 +146,13 @@ def test_the_filmstrip_matches_the_original(sample_av: SampleMedia, late: Path) 
     assert np.array_equal(actual.sheet, expected.sheet)
 
 
-def test_the_waveform_starts_at_the_clip_head(sample_av: SampleMedia, late: Path) -> None:
+def test_the_waveform_starts_at_the_clip_head(sample_whole_aac: SampleMedia, late: Path) -> None:
     """タイムラインの波形も、頭から音がある
 
     PTS そのままで数えると、素材の長さ（2 秒）ぶん読む間はずっと無音で、波形が平らになる
     無音を切る機能（ジェットカット）はこの波形から無音を探すので、素材全体を無音と見なす
     """
-    expected = analyze_waveform(sample_av.path)
+    expected = analyze_waveform(sample_whole_aac.path)
     actual = analyze_waveform(late)
     assert expected is not None
     assert actual is not None

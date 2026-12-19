@@ -3,7 +3,7 @@ from pathlib import Path
 import av
 d = Path(sys.argv[1]); d.mkdir(parents=True, exist_ok=True)
 src = d / "s.mp4"
-subprocess.run(["ffmpeg","-hide_banner","-loglevel","error","-y","-f","lavfi","-i","testsrc2=size=320x240:rate=30:duration=2.0","-f","lavfi","-i","sine=frequency=440:duration=2.0:sample_rate=44100","-c:v","libx264","-pix_fmt","yuv420p","-c:a","aac","-ac","2",str(src)],check=True)
+subprocess.run(["ffmpeg","-hide_banner","-loglevel","error","-y","-f","lavfi","-i","testsrc2=size=320x240:rate=30:duration=2.0","-f","lavfi","-i","sine=frequency=440:duration=2.0:sample_rate=" + (sys.argv[2] if len(sys.argv) > 2 else "44100"),"-c:v","libx264","-pix_fmt","yuv420p","-c:a","aac","-ac","2",str(src)],check=True)
 late = d / "late.mp4"
 subprocess.run(["ffmpeg","-hide_banner","-loglevel","error","-y","-i",str(src),"-c","copy","-output_ts_offset","5.0",str(late)],check=True)
 print(subprocess.run(["ffmpeg","-version"],capture_output=True,text=True).stdout.splitlines()[0])

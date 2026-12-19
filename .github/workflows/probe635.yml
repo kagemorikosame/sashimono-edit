@@ -4,23 +4,35 @@ on:
     branches: [phase/635-ffmpeg-duration]
 jobs:
   probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.14"]
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
+        id: python
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
       - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: false
       - run: brew install ffmpeg
-      - run: ffmpeg -hide_banner -h encoder=aac
-      - run: uv pip install --system -e ".[dev]"
+      - if: matrix.python == '3.14'
+        run: python tools/package_notices.py --write-constraints build/constraints.txt --write-requirements build/bundled-beside.txt
+      - if: matrix.python != '3.14'
+        run: uv pip install --python "${{ steps.python.outputs.python-path }}" -e ".[dev]"
+      - if: matrix.python == '3.14'
+        run: uv pip install --python "${{ steps.python.outputs.python-path }}" -e ".[dev]" -r build/bundled-beside.txt -c build/constraints.txt
       - run: rustup toolchain install
         working-directory: native
       - run: python tools/build_native.py
-      - run: python tools/probe635.py out
-      - run: python -m pytest -p no:xdist -s -rfE tests/engine/test_decode.py tests/engine/test_media_start_time.py tests/engine/test_package.py -k "late or noise or clip_is_as_long" 2>&1 | tail -150
+      - run: python -c "import av; print(av.__version__, av.library_versions)"
+      - run: |
+          for i in 1 2 3; do
+            python -m pytest -p no:cacheprovider -n 4 -s -rfE tests/engine/test_decode.py tests/engine/test_media_start_time.py tests/engine/test_package.py tests/engine/test_look_preview.py 2>&1 | grep -E "PROBE635|FAILED|passed|failed|Error" | head -60
+          done
         env:
           PROBE635: "1"
           QT_QPA_PLATFORM: offscreen

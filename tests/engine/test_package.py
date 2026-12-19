@@ -350,7 +350,7 @@ class TestCut:
             _ffmpeg(
                 "-f", "lavfi", "-i", "anoisesrc=d=20:c=white:r=48000:a=0.3:seed=455",
                 "-f", "lavfi", "-i", "testsrc=d=20:s=96x64:r=30",
-                "-ac", "2", "-c:a", "aac", "-aac_pns", "1", "-b:a", "48k",
+                "-ac", "2", "-c:a", "aac", "-aac_coder", "twoloop", "-aac_pns", "1", "-b:a", "48k",
                 "-c:v", "libx264", "-g", "30", "-pix_fmt", "yuv420p", "-shortest", str(source),
             )  # fmt: skip
         spans = [Span(Fraction(73, 10), Fraction(9)), Span(Fraction(13), Fraction(15))]

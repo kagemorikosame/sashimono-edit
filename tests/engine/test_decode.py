@@ -26,7 +26,6 @@ from tests.media_fixtures import (
     make_delayed,
     make_rotated,
     make_sample,
-    require_pinned_ffmpeg,
 )
 
 
@@ -131,17 +130,18 @@ class TestProbe:
         assert item.duration > end + Fraction(1, 2)
 
     def test_a_late_starting_file_is_measured_from_its_head(
-        self, sample_av: SampleMedia, tmp_path: Path
+        self, sample_whole_aac: SampleMedia, tmp_path: Path
     ) -> None:
         """頭が 5 秒の素材の長さと映像の終わりは、元の素材と同じ 2 秒（Issue #123）
 
         終わりを PTS そのまま（7 秒）で持つと、最後の絵で止める時刻（``Clip.hold_at``）が
         頭から数えるデコーダの映像の終わりを越え、止めたはずの所で何も映らない
-        長さに音の前置き（映像より 24ms 早く始まる）を含めると、置いたクリップが
+        長さに音の前置き（映像より 16ms 早く始まる）を含めると、置いたクリップが
         1 フレーム長くなり、最後の 1 フレームが何も映らない
+        元の素材は音の終わりに埋め草の無い物を使う 埋め草があると、写したときの音の
+        終わりが ffmpeg の版で変わる（#635 ``sample_whole_aac``）
         """
-        require_pinned_ffmpeg()
-        late = probe_media(make_delayed(tmp_path, "late.mp4", sample_av.path, 5.0))
+        late = probe_media(make_delayed(tmp_path, "late.mp4", sample_whole_aac.path, 5.0))
         assert late.video_streams[0].end_time == Fraction(2)
         assert late.duration == Fraction(2)
 

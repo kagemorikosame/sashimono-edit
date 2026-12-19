@@ -225,8 +225,10 @@ def cut_media(
         with contextlib.suppress(OSError):
             target.unlink(missing_ok=True)
         raise
-    except (av.error.FFmpegError, OSError, ValueError, ProbeError):
+    except (av.error.FFmpegError, OSError, ValueError, ProbeError) as exc:
+        print("PROBE635 write error", repr(exc))
         written = False
+    print("PROBE635 written", written)
     try:
         same = written and _same_as_source(source, target, merged, cancelled)
     except Cancelled:
@@ -547,15 +549,15 @@ def _same_as_source(
         after = probe_media(target)
         with av.open(str(source)) as a, av.open(str(target)) as b:
             if media_origin(a) != media_origin(b):
-                return False
+                print("PROBE635 same_as_source", 1, 'if media_origin(a) != media_origin(b):'); return False
     except (ProbeError, av.error.FFmpegError, OSError):
-        return False
+        print("PROBE635 same_as_source", 2, 'except (ProbeError, av.error.FFmpegError, OSError):'); return False
     if [s.index for s in before.video_streams] != [s.index for s in after.video_streams]:
-        return False
+        print("PROBE635 same_as_source", 3, 'if [s.index for s in before.video_streams] != [s.index for s in after.video_streams]:'); return False
     if [(s.index, s.codec, s.channels) for s in before.audio_streams] != [
         (s.index, s.codec, s.channels) for s in after.audio_streams
     ]:
-        return False
+        print("PROBE635 same_as_source", 4, ']:'); return False
     for old, new in zip(before.video_streams, after.video_streams, strict=True):
         if (old.rotation, old.color_transfer, old.color_primaries, old.codec, old.pixel_format) != (
             new.rotation,
@@ -564,21 +566,21 @@ def _same_as_source(
             new.codec,
             new.pixel_format,
         ):
-            return False
+            print("PROBE635 same_as_source", 5, '):'); return False
     try:
         # 映像の道は全部見る キーフレームの位置は道ごとに違い、最初の道で切った所が 2 本目の
         # 道のキーフレームより後ろだと、2 本目の区間の頭の絵が欠ける（#449 の CodeRabbit の指摘）
         for stream in before.video_streams:
             if not _same_pictures(source, target, stream.index, spans, cancelled):
-                return False
+                print("PROBE635 same_as_source", 6, 'if not _same_pictures(source, target, stream.index, spans, cancelled):'); return False
         # 音の道も区間の頭を比べる AAC は前のパケットを読まないと頭が違う音になる
         for audio in before.audio_streams:
             if not _same_sound(
                 source, target, audio.index, audio.sample_rate, audio.channels, spans, cancelled
             ):
-                return False
+                print("PROBE635 same_as_source", 7, '):'); return False
     except (ProbeError, av.error.FFmpegError, OSError, ValueError):
-        return False
+        print("PROBE635 same_as_source", 8, 'except (ProbeError, av.error.FFmpegError, OSError, ValueError):'); return False
     return True
 
 
