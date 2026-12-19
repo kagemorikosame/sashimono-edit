@@ -641,9 +641,17 @@ vec4 aviutl2_smooth(bool across) {
     vec4 sum = vec4(0.0);
     for (int i = 0; i < taps; ++i) {
         vec2 at = lens_pixel(here + direction * (float(i) - float(taps - 1) * 0.5));
-        vec4 c = texture(u_texture, at / u_size);
-        if (across) c = vec4((exp(k * to_srgb(c.rgb)) - 1.0) / scale * c.a, c.a);
-        sum += c;
+        if (across) {
+            // 入力はストレートアルファ 点の数が偶数だと半画素の所を読むので、そのまま
+            // 補間すると透明な所の黒が縁の色へ混ざり、白い形の裾が灰になる
+            // 事前乗算で補間して色を戻してから重みへ移す
+            vec4 c = bilinear_premul(u_texture, at, false);
+            vec3 colour = c.a > 0.0001 ? c.rgb / c.a : vec3(0.0);
+            sum += vec4((exp(k * to_srgb(colour)) - 1.0) / scale * c.a, c.a);
+        } else {
+            // 2 回目は 1 回目で不透明度を掛けた重みなので、そのまま補間してよい
+            sum += texture(u_texture, at / u_size);
+        }
     }
     return sum / float(taps);
 }

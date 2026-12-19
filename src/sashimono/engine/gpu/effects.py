@@ -25,6 +25,8 @@ from sashimono.effects.edges import (
     Affine,
     EdgeStep,
     PictureEdges,
+    flip_affine,
+    flipped_edges,
     inverse,
     placed_edges,
     then,
@@ -237,6 +239,8 @@ class EffectProcessor:
         scope: tuple[_Compiled, Effect] | None = None
         #: 並びの最後に回すモーションブラーと、動きを求める変形（その時の支点の手掛かりごと）
         blur: tuple[_Compiled, Effect] | None = None
+        #: ブラーが置かれた時に開いていた部分フィルタ ブラーはその範囲の中だけに効かせる
+        blur_scope: tuple[_Compiled, Effect] | None = None
         moves: list[_Move] = []
         for index, effect in enumerate(effects):
             # 何もしない値の物はパスを通さない 通すと 1 回ごとに画素を読み直すだけ遅くなる
@@ -244,12 +248,14 @@ class EffectProcessor:
             compiled = self._compile(effect)
             if compiled is None or not effect.enabled:
                 continue
-            if compiled.definition.moves_edges is transformed_edges:
+            # 反転も動きに数える 右へ動く絵を左右反転すると、画面では左へ動く
+            if compiled.definition.moves_edges in (transformed_edges, flipped_edges):
                 moves.append(_Move(compiled.definition, effect, self._object, self._origin))
             if _idle(effect):
                 continue
             if compiled.definition.blurs_motion:
                 blur = (compiled, effect)
+                blur_scope = scope
                 continue
             if effect.fixed and scope is not None:
                 # クリップが最初から持つ欄（配置・反転）は範囲の外にある 閉じずに掛けると、
@@ -268,7 +274,13 @@ class EffectProcessor:
         if scope is not None:
             self._close_scope(*scope, frame=frame, fps=fps)
         if blur is not None:
+            if blur_scope is not None:
+                # 部分フィルタの後ろに置いたブラーは、遅らせても範囲の中だけをぶらす
+                # 範囲の外はぶらす前の絵へ戻す（部分フィルタを閉じるのと同じ混ぜ方）
+                self._copy(self._buffers[self._front], self._held_buffer())
             self._blur_motion(*blur, moves, frame=frame, fps=fps)
+            if blur_scope is not None:
+                self._close_scope(*blur_scope, frame=frame, fps=fps)
 
         return self._buffers[self._front]
 
@@ -468,7 +480,11 @@ class EffectProcessor:
         """並びの変形をすべて掛けた、``moment``（フレーム 端数も可）での動き"""
         placed = IDENTITY
         for move in moves:
-            placed = then(placed, transform_affine(self._move_step(move, moment)))
+            step = self._move_step(move, moment)
+            if move.definition.moves_edges is flipped_edges:
+                placed = then(placed, flip_affine(step))
+            else:
+                placed = then(placed, transform_affine(step))
         return placed
 
     def _move_step(self, move: _Move, moment: float) -> EdgeStep:
@@ -769,7 +785,7 @@ def _idle(effect: Effect) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class _Move:
-    """モーションブラーの動きに数える変形 1 つ 支点はその変形を掛けた時の範囲で決まる"""
+    """モーションブラーの動きに数える変形か反転 1 つ 支点はそれを掛けた時の範囲で決まる"""
 
     definition: EffectDefinition
     effect: Effect

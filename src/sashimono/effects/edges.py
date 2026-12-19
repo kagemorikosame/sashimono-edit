@@ -214,6 +214,14 @@ def transform_affine(step: EdgeStep) -> Affine:
     )
 
 
+def flip_affine(step: EdgeStep) -> Affine:
+    """反転（``_FLIP``）が入力の点を出力のどこへ運ぶか 絵の中心を軸に裏返す"""
+    x, y = step.center
+    sx = -1.0 if step.checked("horizontal") else 1.0
+    sy = -1.0 if step.checked("vertical") else 1.0
+    return (sx, 0.0, 0.0, sy, x - sx * x, y - sy * y)
+
+
 def then(first: Affine, second: Affine) -> Affine:
     """``first`` で運んでから ``second`` で運ぶ動き"""
     a1, b1, c1, d1, x1, y1 = first

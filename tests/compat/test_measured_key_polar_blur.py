@@ -361,3 +361,71 @@ class TestMotionBlur:
         lit = np.nonzero(row > 8)[0]
         tail = row[lit[0] : lit[0] + 40]
         assert np.abs(np.diff(tail)).max() < 20
+
+    def test_a_flip_after_the_move_turns_the_trail(self, gl: OffscreenGLContext) -> None:
+        # 右へ動く絵を左右反転すると画面では左へ動く 反転を動きに数えないと、尾が進む側
+        # （左）へ伸びて、絵の前にぶれが出る
+        blur = registry.require("motion_blur").create(shutter=2.0, samples=10)
+        flip = registry.require("flip").create(horizontal=True)
+        sharp = _render(gl, self._moving(flip), 20)
+        moving = registry.require("transform").create(
+            pos_x=AnimatedValue(
+                keyframes=(Keyframe(frame=0, value=-200.0), Keyframe(frame=40, value=200.0))
+            )
+        )
+        blurred = _render(gl, _shape(_square((255, 255, 255), 60), blur, moving, flip), 20)
+        before = np.nonzero(sharp[HEIGHT // 2, :, 0] > 8)[0]
+        after = np.nonzero(blurred[HEIGHT // 2, :, 0] > 8)[0]
+        assert after[0] == pytest.approx(before[0], abs=1)
+        assert after[-1] == pytest.approx(before[-1] + 20, abs=2)
+
+    @pytest.mark.parametrize(("size", "blurred"), [(50, False), (4000, True)])
+    def test_a_partial_filter_holds_the_blur_in(
+        self, gl: OffscreenGLContext, size: int, blurred: bool
+    ) -> None:
+        # 部分フィルタの後ろのブラーは、並びの最後へ遅らせても範囲の中だけに効く
+        # 範囲を絵と交わらない所に置くと、範囲の外の絵がぶれる契約破りになっていた
+        region = registry.require("partial_filter").create(
+            center_x=0.0, center_y=250.0, region_width=size, region_height=size
+        )
+        blur = registry.require("motion_blur").create(shutter=2.0, samples=10)
+        moving = replace(
+            registry.require("transform").create(
+                pos_x=AnimatedValue(
+                    keyframes=(Keyframe(frame=0, value=-200.0), Keyframe(frame=40, value=200.0))
+                )
+            ),
+            fixed=True,
+        )
+        source = _square((255, 255, 255), 60)
+        sharp = _render(gl, _shape(source, moving), 20)
+        image = _render(gl, _shape(source, region, blur, moving), 20)
+        assert (not np.array_equal(sharp, image)) == blurred
+
+
+class TestLensBlurEdge:
+    def test_a_white_shape_keeps_a_white_skirt(self, gl: OffscreenGLContext) -> None:
+        # 範囲 18 は 1 回目の均しで半画素の所を読む ストレートアルファのまま補間すると
+        # 透明な所の黒が縁へ混ざり、白い形の裾が白地の上で灰に沈む 細い線ほど縁の割合が
+        # 大きいので、幅 2 の白い線で見る（直す前は真ん中が 253）
+        lens, _ = _mapped("レンズブラー", 範囲="18", 光の強さ="0.0")
+        back = Clip(
+            timeline_start=0,
+            duration=60,
+            source=SHAPE.create(shape="background", color=(1.0, 1.0, 1.0, 1.0)),
+        )
+        line = Clip(
+            timeline_start=0,
+            duration=60,
+            source=SHAPE.create(shape="rect", width=2, height=200, color=(1.0, 1.0, 1.0, 1.0)),
+            effects=(lens,),
+        )
+        project = Project.create(
+            ProjectSettings(width=WIDTH, height=HEIGHT, frame_rate=FrameRate(60))
+        )
+        tracks = (
+            Track(kind=TrackKind.VIDEO, clips=(back,)),
+            Track(kind=TrackKind.VIDEO, clips=(line,)),
+        )
+        image = _render(gl, project.with_timeline(replace(project.timeline, tracks=tracks)))
+        assert int(image[HEIGHT // 2, WIDTH // 2 - 30 : WIDTH // 2 + 30].min()) >= 254
