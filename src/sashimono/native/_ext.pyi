@@ -11,6 +11,47 @@ def limiter_limit(
 def memory_usage() -> tuple[int, int] | None: ...
 def memory_parse_status(text: str) -> tuple[int, int] | None: ...
 
+# カメラ制御で撮る立体の形（native/src/mesh3d.rs #592）
+class ObjModel:
+    # 読むだけの値 関数ではないので、型の控えと組んだ物の突き合わせでは数えない
+    triangles: int
+    materials: list[str]
+    libraries: list[str]
+    def fill(
+        self,
+        colors: list[tuple[float, float, float, float]],
+        axes: tuple[float, float, float],
+        out: Buffer,
+    ) -> list[tuple[int, int]]: ...
+
+def mesh3d_cube(size: float, out: Buffer) -> None: ...
+def mesh3d_sphere(radius: float, segments: int, rings: int, out: Buffer) -> None: ...
+def mesh3d_patch(
+    corners: tuple[
+        tuple[float, float, float],
+        tuple[float, float, float],
+        tuple[float, float, float],
+        tuple[float, float, float],
+    ],
+    divisions: int,
+    out: Buffer,
+) -> None: ...
+def mesh3d_prop_vertices(shape: int) -> int: ...
+def mesh3d_props(
+    count: int,
+    range: float,
+    size: float,
+    spin: float,
+    seconds: float,
+    shape: int,
+    color: tuple[float, float, float, float],
+    random_color: bool,
+    seed: int,
+    out: Buffer,
+) -> None: ...
+def mesh3d_parse_obj(data: bytes) -> ObjModel: ...
+def mesh3d_parse_mtl(data: bytes) -> list[tuple[str, list[float], str | None]]: ...
+
 # ファイルを確実に書き換える所の守り（native/src/safe_io.rs #610）
 def safe_io_open_folder(path: str, hold: bool) -> int: ...
 def safe_io_close_folder(handle: int) -> None: ...

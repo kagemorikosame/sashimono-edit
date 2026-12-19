@@ -46,7 +46,12 @@ __all__ = [
     "FILTER",
     "FRAMEBUFFER",
     "GROUP",
+    "MODEL",
+    "MODEL_KIND",
     "PREVIOUS_OBJECT",
+    "PROPS",
+    "PROPS_KIND",
+    "PROP_SHAPES",
     "SHAPE",
     "TEXT",
     "TRANSITION",
@@ -757,6 +762,59 @@ CAMERA = SourceDefinition(
 )
 
 
+#: 立体の生成オブジェクト（#592 の 3 本目） どれもカメラ制御の中では立体のまま撮られ、
+#: 外では既定のカメラで撮った絵になる（AviUtl2 もカメラ制御の無いレイヤーで立体に描いた）
+#: 描き方は :mod:`sashimono.engine.shapes3d` と :mod:`sashimono.engine.render.camera`
+PROPS_KIND = "props_3d"
+MODEL_KIND = "model_3d"
+
+#: ランダム小物配置の形 並びの番号を Rust（native/src/mesh3d.rs の Prop）へ渡す
+PROP_SHAPES = (
+    ("sphere", tr_later("球形")),
+    ("triangle", tr_later("三角形")),
+    ("square", tr_later("四角形")),
+    ("star", tr_later("星型")),
+    ("shard", tr_later("破片")),
+    ("cube", tr_later("立方体")),
+    ("diamond", tr_later("ひし形")),
+)
+
+#: 小さな立体を空間へばらまいて回す（AviUtl2 のランダム小物配置(カメラ制御)）
+#: 置き場・大きさ・回り方は乱数の種で決まり、プレビューと書き出しでそろう
+PROPS = SourceDefinition(
+    kind=PROPS_KIND,
+    label=tr_later("ランダム小物配置"),
+    parameters=(
+        TrackSpec("count", tr_later("数"), 0, 10000, 1000, step=1),
+        TrackSpec(
+            "range", tr_later("範囲（中心から各軸の半分の幅）"), 0, 100000, 4000, step=1, unit="px"
+        ),
+        TrackSpec("size", tr_later("サイズ"), 0, 10000, 20, step=1, unit="px"),
+        TrackSpec("spin", tr_later("回転速度"), -10000, 10000, 50, unit=tr_later("度/秒")),
+        ColorSpec("color", tr_later("色"), (1.0, 1.0, 1.0, 1.0), with_alpha=False),
+        SelectSpec("shape", tr_later("形状"), PROP_SHAPES, "sphere"),
+        CheckSpec("random_color", tr_later("ランダム色"), False),
+        ValueSpec("seed", tr_later("乱数の種"), 0, minimum=0, maximum=2**31 - 1),
+    ),
+)
+
+#: 3D のモデル（OBJ）を読んで立体として置く（AviUtl2 のモデルファイル）
+#: OBJ の 1 を 100 画素として置く（AviUtl2 で ±1 の立方体が 1 辺 200 画素の面になった）
+#: 座標系を調整は Z を手前へ返す（OBJ のふつうの右手の座標） 既定は AviUtl2 と同じく返さない
+MODEL = SourceDefinition(
+    kind=MODEL_KIND,
+    label=tr_later("モデルファイル"),
+    parameters=(
+        FileSpec(
+            "file",
+            tr_later("ファイル"),
+            filter="OBJ (*.obj);;すべてのファイル (*)",
+        ),
+        CheckSpec("adjust", tr_later("座標系を調整（Z を手前へ返す）"), False),
+    ),
+)
+
+
 #: すぐ下に重ねたクリップの絵を、自分の位置へ写す（AviUtl の ``直前オブジェクト``）
 #: 写すのは下のクリップのエフェクトを掛けた絵で、下のクリップの描画の欄（反転・配置）と
 #: 不透明度・合成方法は写さない 置く位置・大きさは自分の描画の欄で決める
@@ -832,5 +890,16 @@ class SourceRegistry:
 
 
 source_registry = SourceRegistry(
-    (TEXT, SHAPE, FRAMEBUFFER, FILTER, GROUP, CAMERA, TRANSITION, PREVIOUS_OBJECT)
+    (
+        TEXT,
+        SHAPE,
+        FRAMEBUFFER,
+        FILTER,
+        GROUP,
+        CAMERA,
+        PROPS,
+        MODEL,
+        TRANSITION,
+        PREVIOUS_OBJECT,
+    )
 )

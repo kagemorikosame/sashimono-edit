@@ -22,12 +22,21 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     import numpy as np
 
+    from sashimono.native._ext import ObjModel
+
 __all__ = [
+    "MESH_STRIDE",
     "ExtensionMissingError",
     "limiter_limit",
     "limiter_reduction",
     "memory_parse_status",
     "memory_usage",
+    "mesh3d_cube",
+    "mesh3d_parse_mtl",
+    "mesh3d_parse_obj",
+    "mesh3d_patch",
+    "mesh3d_props",
+    "mesh3d_sphere",
     "safe_io_close_folder",
     "safe_io_create",
     "safe_io_delete_if_unheld",
@@ -107,6 +116,90 @@ def memory_parse_status(text: str) -> tuple[int, int] | None:
     with _loading():
         import sashimono.native._ext as _ext
     return _ext.memory_parse_status(text)
+
+
+# --- カメラ制御で撮る立体の形（native/src/mesh3d.rs #592） ---
+#
+# どれも頂点を並べた ``(頂点, 12)`` の float32 を返す 並びは位置 xyz・面の向き xyz・絵の位置 uv・
+# 色 rgba 空間は ``engine/camera3d.py`` と同じ Y 下向き 配列はここで numpy に作らせる
+# （Rust の側で作ると tracemalloc に映らない）
+
+#: 1 つの頂点の数の個数
+MESH_STRIDE = 12
+
+
+def _vertices(count: int) -> np.ndarray:
+    import numpy as np
+
+    return np.empty((count, MESH_STRIDE), dtype=np.float32)
+
+
+def mesh3d_cube(size: float) -> np.ndarray:
+    """1 辺 ``2 × size`` の立方体（立方体(カメラ制御)）"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    out = _vertices(36)
+    _ext.mesh3d_cube(size, out)
+    return out
+
+
+def mesh3d_sphere(radius: float, segments: int, rings: int) -> np.ndarray:
+    """半径 ``radius`` の球（球体(カメラ制御)） 分け目は経度 ``segments``・緯度 ``rings``"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    out = _vertices(segments * rings * 6)
+    _ext.mesh3d_sphere(radius, segments, rings, out)
+    return out
+
+
+def mesh3d_patch(
+    corners: tuple[
+        tuple[float, float, float],
+        tuple[float, float, float],
+        tuple[float, float, float],
+        tuple[float, float, float],
+    ],
+    divisions: int,
+) -> np.ndarray:
+    """四隅（左上・右上・右下・左下）を双線形で結ぶ面（簡易変形）"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    out = _vertices(divisions * divisions * 6)
+    _ext.mesh3d_patch(corners, divisions, out)
+    return out
+
+
+def mesh3d_props(
+    count: int,
+    range_: float,
+    size: float,
+    spin: float,
+    seconds: float,
+    shape: int,
+    color: tuple[float, float, float, float],
+    random_color: bool,
+    seed: int,
+) -> np.ndarray:
+    """ランダム小物配置 ``shape`` は形の番号（``engine/shapes3d.py`` の PROP_SHAPES の順）"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    out = _vertices(count * _ext.mesh3d_prop_vertices(shape))
+    _ext.mesh3d_props(count, range_, size, spin, seconds, shape, color, random_color, seed, out)
+    return out
+
+
+def mesh3d_parse_obj(data: bytes) -> ObjModel:
+    """OBJ の中身を読む 番号が範囲の外・三角形が多すぎる物は ValueError"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    return _ext.mesh3d_parse_obj(data)
+
+
+def mesh3d_parse_mtl(data: bytes) -> list[tuple[str, tuple[float, ...], str | None]]:
+    """MTL の中身を読む（材質の名前・拡散の色 rgba・拡散の絵のファイル名）"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    return [(name, tuple(color), texture) for name, color, texture in _ext.mesh3d_parse_mtl(data)]
 
 
 # --- ファイルを確実に書き換える所の守り（native/src/safe_io.rs #610） ---

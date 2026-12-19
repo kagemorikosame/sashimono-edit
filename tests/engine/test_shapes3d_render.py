@@ -1,0 +1,185 @@
+"""カメラ制御の立体を描く（#592 の 3 本目）
+
+立方体・球体・簡易変形・ランダム小物配置・モデルファイル
+
+形の決まりは AviUtl2 に描かせて測った（:mod:`sashimono.engine.shapes3d` の冒頭）
+ここでは形の大きさと向き、壊れた入力で落ちない事だけを確かめる
+llvmpipe でも同じに出るよう、縁から離れた所の画素で比べる
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from dataclasses import replace
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from sashimono import native
+from sashimono.core.model import AnimatedValue, Clip, Effect, GeneratedSource, MediaItem
+from sashimono.effects import registry
+from sashimono.effects.sources import MODEL, PROPS
+from sashimono.engine import shapes3d
+from sashimono.engine.gpu import GLContextError, OffscreenGLContext
+from tests.engine.test_camera_render import _at, _camera, _image, _object, _placed, _render
+
+BACKGROUND = 10
+
+
+@pytest.fixture(scope="module")
+def gl_context() -> Iterator[OffscreenGLContext]:
+    try:
+        context = OffscreenGLContext()
+    except GLContextError as exc:
+        pytest.skip(f"OpenGL コンテキストを作れない: {exc}")
+    yield context
+    context.release()
+
+
+@pytest.fixture
+def red(tmp_path: Path) -> MediaItem:
+    return _image(tmp_path, "赤.png", (255, 0, 0))
+
+
+def _effect(kind: str, **values: float) -> Effect:
+    definition = registry.get(kind)
+    assert definition is not None
+    params = definition.default_params()
+    for name, value in values.items():
+        params[name] = AnimatedValue(value)
+    return Effect(kind=kind, params=params)
+
+
+def _with(clip: Clip, *effects: Effect) -> Clip:
+    return replace(clip, effects=(*effects, *clip.effects))
+
+
+def _drawn(picture: np.ndarray) -> int:
+    return int((picture[:, :, :3].max(axis=2) > BACKGROUND).sum())
+
+
+def test_a_cube_shows_its_side_when_turned(gl_context: OffscreenGLContext, red: MediaItem) -> None:
+    # 壊れると、立方体が板のまま描かれ、回しても横の面が見えない
+    flat = _render(
+        gl_context, (red,), _camera(), _with(_object(red), _effect("shape_cube_3d", size=30.0))
+    )
+    turned = _render(
+        gl_context,
+        (red,),
+        _camera(),
+        _with(_object(red, rotation_x=30.0, rotation_y=30.0), _effect("shape_cube_3d", size=30.0)),
+    )
+    # サイズは 1 辺の半分 正面から見ると 60 画素の四角（板の 40 画素より大きい）
+    assert _at(flat, 160 + 27, 90)[0] >= 200
+    assert _at(flat, 160 + 34, 90)[0] <= BACKGROUND
+    # 回すと横と上の面が加わり、正面から見た四角より広く描かれる
+    assert _drawn(turned) > _drawn(flat) * 1.2
+
+
+def test_a_sphere_is_round(gl_context: OffscreenGLContext, red: MediaItem) -> None:
+    # 壊れると、球体の四隅が欠けず四角のまま出るか、半径が直径として扱われる
+    seen = _render(
+        gl_context, (red,), _camera(), _with(_object(red), _effect("shape_sphere_3d", size=30.0))
+    )
+    assert _at(seen, 160, 90)[0] >= 200
+    assert _at(seen, 160 + 27, 90)[0] >= 150
+    # 半径 30 の円の外（四角なら塗られる斜めの角）は空
+    assert _at(seen, 160 + 25, 90 + 25)[0] <= BACKGROUND
+
+
+def test_a_shape_draws_without_a_camera(gl_context: OffscreenGLContext, red: MediaItem) -> None:
+    # AviUtl2 はカメラ制御が無くても立方体を描いた 壊れると、カメラを置くまで板のまま
+    seen = _render(gl_context, (red,), _with(_object(red), _effect("shape_cube_3d", size=30.0)))
+    assert _at(seen, 160 + 27, 90)[0] >= 200
+
+
+def test_the_deform_moves_the_corners(gl_context: OffscreenGLContext, red: MediaItem) -> None:
+    # 壊れると、四隅を指定しても絵が元の四角のまま
+    deform = _effect(
+        "deform_3d",
+        corner0_x=-10.0,
+        corner0_y=10.0,
+        corner1_x=60.0,
+        corner1_y=10.0,
+        corner2_x=60.0,
+        corner2_y=-10.0,
+        corner3_x=-10.0,
+        corner3_y=-10.0,
+    )
+    seen = _render(gl_context, (red,), _camera(), _with(_object(red), deform))
+    # 右へ伸び、上下は縮む（Y は上が正）
+    assert _at(seen, 160 + 50, 90)[0] >= 200
+    assert _at(seen, 160, 90 - 15)[0] <= BACKGROUND
+
+
+def _props_clip(seed: int) -> Clip:
+    source = PROPS.create()
+    for name, value in (("count", 200.0), ("range", 300.0), ("size", 30.0), ("spin", 0.0)):
+        source = source.with_param(name, AnimatedValue(value))
+    source = source.with_param("seed", seed)
+    return _placed(Clip(timeline_start=0, duration=10, source=source))
+
+
+def test_props_repeat_with_the_seed(gl_context: OffscreenGLContext) -> None:
+    # 壊れると、描くたびに小物の置き場が変わり、書き出しとプレビューで絵が違う
+    first = _render(gl_context, (), _camera(), _props_clip(1))
+    again = _render(gl_context, (), _camera(), _props_clip(1))
+    other = _render(gl_context, (), _camera(), _props_clip(2))
+    assert _drawn(first) > 500
+    assert np.array_equal(first, again)
+    assert not np.array_equal(first, other)
+
+
+def _obj(tmp_path: Path, *, normals: bool = True) -> Path:
+    (tmp_path / "m.mtl").write_text("newmtl red\nKd 1 0 0\n", encoding="utf-8")
+    face = "f 1//1 2//1 3//1 4//1" if normals else "f 1 2 3 4"
+    text = (
+        "mtllib m.mtl\nv -0.3 -0.3 0\nv 0.3 -0.3 0\nv 0.3 0.3 0\nv -0.3 0.3 0\n"
+        f"vn 0 0 -1\nusemtl red\n{face}\n"
+    )
+    path = tmp_path / "四角.obj"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def _model_clip(path: Path) -> Clip:
+    source = GeneratedSource(kind=MODEL.kind, params={**MODEL.default_params(), "file": str(path)})
+    return _placed(Clip(timeline_start=0, duration=10, source=source))
+
+
+def test_a_model_draws_its_material_colour(gl_context: OffscreenGLContext, tmp_path: Path) -> None:
+    # OBJ の 1 は 100 画素 MTL の Kd が色になる 壊れると、モデルが灰色か小さく出る
+    seen = _render(gl_context, (), _camera(), _model_clip(_obj(tmp_path)))
+    assert _at(seen, 160, 90)[0] >= 200
+    assert _at(seen, 160 + 25, 90 - 25)[0] >= 200
+    assert _at(seen, 160 + 36, 90)[0] <= BACKGROUND
+
+
+def test_normals_are_made_when_missing(tmp_path: Path) -> None:
+    # AviUtl2 は vn の無い面を描かないが、こちらは面の向きから作って描く（違いは PR に書いた）
+    model = shapes3d.load_model(_obj(tmp_path, normals=False), adjust=False)
+    assert model is not None
+    normals = model.vertices[:, 3:6]
+    assert np.allclose(np.abs(normals[:, 2]), 1.0)
+
+
+def test_broken_and_huge_models_are_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 利用者の渡したファイル 壊れた物・大きすぎる物で落ちたりメモリを食い尽くしたりしない
+    broken = tmp_path / "壊れ.obj"
+    broken.write_text("v 0 0 0\nf 1 2 3\n", encoding="utf-8")
+    assert shapes3d.load_model(broken, adjust=False) is None
+    assert shapes3d.load_model(tmp_path / "無い.obj", adjust=False) is None
+    path = _obj(tmp_path)
+    monkeypatch.setattr(shapes3d, "MAX_MODEL_BYTES", 16)
+    assert shapes3d.load_model(path, adjust=False) is None
+
+
+def test_garbage_lines_are_skipped() -> None:
+    # 読めない行は飛ばす 1 行でも壊れていると全部描けないと、手で直したファイルが使えない
+    parsed = native.mesh3d_parse_obj(
+        b"v 0 0 0\nv 1 0 0\nv x y z\nv 0 1 0\nf 1 2 3\n# c\n\xff\xfe\n"
+    )
+    assert parsed.triangles == 1

@@ -37,7 +37,7 @@ from sashimono.core.model import (
 )
 from sashimono.core.projection import source_seconds_at
 from sashimono.effects import registry
-from sashimono.effects.sources import CAMERA, GROUP, TEXT, TRANSITION
+from sashimono.effects.sources import CAMERA, GROUP, MODEL, PROPS, TEXT, TRANSITION
 from tests.ai.conftest import FakeHost
 from tests.ai.test_operations import run
 
@@ -270,6 +270,8 @@ class TestPlacingFilters:
             ("add_filter", FILTER_KIND),
             ("add_group_control", GROUP.kind),
             ("add_camera_control", CAMERA.kind),
+            ("add_random_props", PROPS.kind),
+            ("add_model_file", MODEL.kind),
         ],
     )
     def test_it_is_placed_at_the_playhead_and_selected(

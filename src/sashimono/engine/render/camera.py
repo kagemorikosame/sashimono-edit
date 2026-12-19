@@ -21,7 +21,7 @@ from sashimono.core.model import AnimatedValue, Effect
 from sashimono.engine.camera3d import FAR, CameraView, plane_pose
 from sashimono.engine.gpu import Compositor, Framebuffer
 from sashimono.engine.gpu.post3d import DEPTH_BLUR_SCALE, SceneFinish, blur_reach
-from sashimono.engine.gpu.scene3d import DepthScene, Plane
+from sashimono.engine.gpu.scene3d import DepthScene, Mesh, Plane
 from sashimono.engine.lighting import Bloom, Lighting
 
 #: 3D の品質ごとの 影の絵の 1 辺・影の縁をならす幅・深度ぼけの拾う点の数
@@ -40,10 +40,113 @@ class CameraStage:
         self._finish: SceneFinish | None = None
         self._buffers: list[Framebuffer] = []
         self._planes: list[Plane] = []
+        self._meshes: list[Mesh] = []
+        #: このカメラで写し取った絵の数（板と立体で置き場を分け合う）
+        self._captured = 0
 
     def begin(self) -> None:
         """1 つのカメラの板を集め始める"""
         self._planes = []
+        self._meshes = []
+        self._captured = 0
+
+    def _capture(self, layer: Compositor, box: tuple[int, int, int, int]) -> Framebuffer:
+        """``layer`` の ``box``（合成の画素 左上が原点）を写し取った絵"""
+        left, top, right, bottom = box
+        width, height = right - left, bottom - top
+        index = self._captured
+        self._captured += 1
+        while len(self._buffers) <= index:
+            self._buffers.append(Framebuffer(1, 1))
+        buffer = self._buffers[index]
+        buffer.resize(width, height)
+        GL.glBindFramebuffer(GL.GL_READ_FRAMEBUFFER, layer.canvas.handle)
+        GL.glBindFramebuffer(GL.GL_DRAW_FRAMEBUFFER, buffer.handle)
+        # 合成先は GL の向き（下が 0） 画像の向きの範囲を下から数え直す
+        GL.glBlitFramebuffer(
+            left,
+            layer.height - bottom,
+            right,
+            layer.height - top,
+            0,
+            0,
+            width,
+            height,
+            GL.GL_COLOR_BUFFER_BIT,
+            GL.GL_NEAREST,
+        )
+        GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
+        # 遠くへ置いた板は大きく縮む 縮めた段の絵を持たないと、細かい模様がちらつく
+        GL.glBindTexture(GL.GL_TEXTURE_2D, buffer.color)
+        GL.glGenerateMipmap(GL.GL_TEXTURE_2D)
+        GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR_MIPMAP_LINEAR)
+        GL.glBindTexture(GL.GL_TEXTURE_2D, 0)
+        return buffer
+
+    def add_shape(
+        self,
+        layer: Compositor,
+        placing: Sequence[Effect],
+        frame: int,
+        resolution: tuple[int, int],
+        order: int,
+        vertices: np.ndarray,
+        *,
+        box: tuple[int, int, int, int],
+        shrink: float = 1.0,
+        gloss: float = 70.0,
+        cull: bool = False,
+    ) -> None:
+        """``layer`` に描いた絵を、立体（立方体・球体・簡易変形）の面に貼って置く
+
+        ``vertices`` は形の座標（絵の中央が原点）の頂点 置き方は板と同じ固定の変形で決める
+        """
+        buffer = self._capture(layer, box)
+        placed_box = _placed_box(layer, box, resolution, shrink)
+        centre = np.eye(4)
+        centre[0, 3] = (placed_box[0] + placed_box[2]) / 2.0
+        centre[1, 3] = (placed_box[1] + placed_box[3]) / 2.0
+        pose = plane_pose(placing, frame, placed_box) @ centre
+        self._meshes.append(
+            Mesh(
+                vertices=vertices,
+                pose=pose,
+                # 写し取った絵は GL の向き（下が 0） 形の絵の位置は上が 0 なので返す
+                parts=((buffer.color, 0, len(vertices), True),),
+                order=order,
+                gloss=gloss,
+                cull=cull,
+            )
+        )
+
+    def add_solid(
+        self,
+        placing: Sequence[Effect],
+        frame: int,
+        order: int,
+        vertices: np.ndarray,
+        parts: Sequence[tuple[int, int, int, bool]],
+        *,
+        gloss: float = 70.0,
+        cull: bool = False,
+        self_lit: bool = False,
+    ) -> None:
+        """自分で形を持つ物（ランダム小物配置・モデルファイル）を置く ``parts`` は絵ごとの
+        （テクスチャ, 始めの頂点, 頂点の数, 絵の上下を返すか）
+        """
+        if len(vertices) == 0:
+            return
+        self._meshes.append(
+            Mesh(
+                vertices=vertices,
+                pose=plane_pose(placing, frame, None),
+                parts=tuple(parts),
+                order=order,
+                gloss=gloss,
+                cull=cull,
+                self_lit=self_lit,
+            )
+        )
 
     def add(
         self,
@@ -74,49 +177,9 @@ class CameraStage:
             box = layer.content_box()
         if box is None:
             return
-        left, top, right, bottom = box
-        width, height = right - left, bottom - top
-        index = len(self._planes)
-        while len(self._buffers) <= index:
-            self._buffers.append(Framebuffer(1, 1))
-        buffer = self._buffers[index]
-        buffer.resize(width, height)
-        GL.glBindFramebuffer(GL.GL_READ_FRAMEBUFFER, layer.canvas.handle)
-        GL.glBindFramebuffer(GL.GL_DRAW_FRAMEBUFFER, buffer.handle)
-        # 合成先は GL の向き（下が 0） 画像の向きの範囲を下から数え直す
-        GL.glBlitFramebuffer(
-            left,
-            layer.height - bottom,
-            right,
-            layer.height - top,
-            0,
-            0,
-            width,
-            height,
-            GL.GL_COLOR_BUFFER_BIT,
-            GL.GL_NEAREST,
-        )
-        GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
-        # 遠くへ置いた板は大きく縮む 縮めた段の絵を持たないと、細かい模様がちらつく
-        GL.glBindTexture(GL.GL_TEXTURE_2D, buffer.color)
-        GL.glGenerateMipmap(GL.GL_TEXTURE_2D)
-        GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR_MIPMAP_LINEAR)
-        GL.glBindTexture(GL.GL_TEXTURE_2D, 0)
-
-        screen_width, screen_height = resolution
-        scale_x = layer.width / max(screen_width, 1)
-        scale_y = layer.height / max(screen_height, 1)
-
-        def centred(x: float, y: float) -> tuple[float, float]:
-            # 合成の画素（左上が原点）を、画面の中央が原点の画面の画素へ
-            return (
-                (x / scale_x - screen_width / 2.0) / shrink,
-                (y / scale_y - screen_height / 2.0) / shrink,
-            )
-
-        x0, y0 = centred(left, top)
-        x1, y1 = centred(right, bottom)
-        placed_box = (x0, y0, x1, y1)
+        buffer = self._capture(layer, box)
+        placed_box = _placed_box(layer, box, resolution, shrink)
+        x0, y0, x1, y1 = placed_box
         turned = facing != "standard" and view is not None
         # カメラの方を向かせるときは、傾き（X 軸と Y 軸）を外して置いてから向きを決める
         pose = plane_pose(_untilted(placing) if turned else placing, frame, placed_box)
@@ -148,13 +211,15 @@ class CameraStage:
 
         ``depth_blur`` はカメラ制御の深度ぼけ、``quality`` は 3D の品質（standard / high）
         """
-        if not self._planes:
+        if not self._planes and not self._meshes:
             return
         if self._scene is None:
             self._scene = DepthScene()
         shadow_size, shadow_reach, samples = QUALITY.get(quality, QUALITY["high"])
         planes = self._planes
+        meshes = self._meshes
         self._planes = []
+        self._meshes = []
         self._scene.render(
             target.canvas,
             planes,
@@ -164,6 +229,7 @@ class CameraStage:
             linear=not target.encoded,
             shadow_size=shadow_size,
             shadow_reach=shadow_reach,
+            meshes=meshes,
         )
         scale = target.height / max(resolution[1], 1)
         if depth_blur > 0.0:
@@ -176,7 +242,7 @@ class CameraStage:
                 float((to_view @ np.array([*corner, 1.0]))[2])
                 for plane in planes
                 for corner in plane.corners
-            ]
+            ] + [float((to_view @ np.array([*mesh.centre(), 1.0]))[2]) for mesh in meshes]
             self._finish.depth_blur(
                 target.canvas,
                 self._scene.depth_texture,
@@ -203,6 +269,25 @@ class CameraStage:
         if self._finish is not None:
             self._finish.release()
             self._finish = None
+
+
+def _placed_box(
+    layer: Compositor,
+    box: tuple[int, int, int, int],
+    resolution: tuple[int, int],
+    shrink: float,
+) -> tuple[float, float, float, float]:
+    """合成の画素の範囲を、画面の中央が原点の画面の画素へ（縮めて描いた分は戻す）"""
+    screen_width, screen_height = resolution
+    scale_x = layer.width / max(screen_width, 1)
+    scale_y = layer.height / max(screen_height, 1)
+    left, top, right, bottom = box
+    return (
+        (left / scale_x - screen_width / 2.0) / shrink,
+        (top / scale_y - screen_height / 2.0) / shrink,
+        (right / scale_x - screen_width / 2.0) / shrink,
+        (bottom / scale_y - screen_height / 2.0) / shrink,
+    )
 
 
 def _untilted(placing: Sequence[Effect]) -> tuple[Effect, ...]:

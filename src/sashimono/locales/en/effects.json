@@ -133,6 +133,11 @@
     "手ぶれ": "Camera shake",
     "材質設定": "Material",
     "目標サイズ固定視野角": "Dolly zoom (keep target size)",
-    "目標中心回転": "Orbit around target"
+    "目標中心回転": "Orbit around target",
+    "立方体": "Cube",
+    "球体": "Sphere",
+    "簡易変形": "Simple deform",
+    "ランダム小物配置": "Random props",
+    "モデルファイル": "Model file"
   }
 }

@@ -140,6 +140,8 @@ EDITS = frozenset(
         "add_filter",
         "add_group_control",
         "add_camera_control",
+        "add_random_props",
+        "add_model_file",
         "add_custom_object",
         "split_clip",
         "trim_clip",
@@ -226,6 +228,8 @@ PATH_ARGUMENTS: dict[str, tuple[str, ...]] = {
     "import_media": ("paths",),
     "relink_media": ("path",),
     "import_objects": ("path",),
+    # モデルファイルは描くときに中身を読む 範囲の外のファイルを外の AI が指せないようにする
+    "add_model_file": ("file",),
 }
 
 #: 本人が保存した棚から置く編集 置いた物が指すファイルは本人が棚に入れた物で、外の AI が
@@ -285,6 +289,8 @@ ADDITIVE_EDITS = frozenset(
         "add_filter",
         "add_group_control",
         "add_camera_control",
+        "add_random_props",
+        "add_model_file",
         "add_custom_object",
         "add_effect",
         "duplicate_clips",

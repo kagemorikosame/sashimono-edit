@@ -19,6 +19,8 @@ __all__ = [
     "BLOOM",
     "CAMERA_EFFECTS",
     "CAMERA_OPTION",
+    "CUBE",
+    "DEFORM",
     "DIRECTIONAL_LIGHT",
     "DOLLY_ZOOM",
     "LIGHTS",
@@ -26,7 +28,9 @@ __all__ = [
     "ORBIT",
     "POINT_LIGHT",
     "SHAKE",
+    "SHAPES",
     "SPACE_EFFECTS",
+    "SPHERE",
     "SPOT_LIGHT",
     "register_space_effects",
 ]
@@ -45,13 +49,19 @@ DOLLY_ZOOM = "camera_dolly_zoom"
 #: 撮られる側のクリップに積む物
 MATERIAL = "material_3d"
 CAMERA_OPTION = "camera_option"
+#: 撮られる側の絵を立体に貼る物（#592 の 3 本目） カメラ制御の外でも既定のカメラで立体に撮る
+#: （AviUtl2 もカメラ制御の無いレイヤーの立方体を立体に描いた）
+CUBE = "shape_cube_3d"
+SPHERE = "shape_sphere_3d"
+DEFORM = "deform_3d"
+SHAPES = frozenset({CUBE, SPHERE, DEFORM})
 
 LIGHTS = frozenset({DIRECTIONAL_LIGHT, SPOT_LIGHT, POINT_LIGHT, AMBIENT_LIGHT})
 #: カメラ制御のクリップで、絵ではなく撮り方に使う効果 カメラの絵へは掛けない
 CAMERA_EFFECTS = frozenset({*LIGHTS, BLOOM, SHAKE, ORBIT, DOLLY_ZOOM})
 #: ここで足す物すべて どれもシェーダを持たず、カメラ制御の 3D の描画だけが読む
 #: （1 枚の絵へ掛ける効果の試験は、これを外して 3D の試験で見る）
-SPACE_EFFECTS = frozenset({*CAMERA_EFFECTS, MATERIAL, CAMERA_OPTION})
+SPACE_EFFECTS = frozenset({*CAMERA_EFFECTS, MATERIAL, CAMERA_OPTION, *SHAPES})
 
 _CATEGORY = tr_later("3D")
 _WHITE = (1.0, 1.0, 1.0, 1.0)
@@ -72,6 +82,34 @@ def _brightness() -> TrackSpec:
 
 def _decay() -> TrackSpec:
     return TrackSpec("decay", tr_later("減衰"), 0, 100, 0)
+
+
+#: 簡易変形の角の欄の名前（左上・右上・右下・左下 の X・Y・Z） 文言は 1 つずつ書く（訳の表に載せる）
+_CORNER_LABELS = (
+    (tr_later("左上 X"), tr_later("左上 Y"), tr_later("左上 Z")),
+    (tr_later("右上 X"), tr_later("右上 Y"), tr_later("右上 Z")),
+    (tr_later("右下 X"), tr_later("右下 Y"), tr_later("右下 Z")),
+    (tr_later("左下 X"), tr_later("左下 Y"), tr_later("左下 Z")),
+)
+
+
+def _corner(index: int, x: float, y: float) -> tuple[TrackSpec, ...]:
+    """簡易変形の角 1 つ（画素 絵の中央が原点 Y は上が正 Z は奥が正）"""
+    label_x, label_y, label_z = _CORNER_LABELS[index]
+    return (
+        TrackSpec(f"corner{index}_x", label_x, -100000, 100000, x, step=1, unit="px"),
+        TrackSpec(f"corner{index}_y", label_y, -100000, 100000, y, step=1, unit="px"),
+        TrackSpec(f"corner{index}_z", label_z, -100000, 100000, 0, step=1, unit="px"),
+    )
+
+
+def _zoom_size() -> CheckSpec:
+    """拡大率をサイズにも掛けるか（AviUtl2 と同じ効き方） 既定は掛けない
+
+    AviUtl2 は拡大率 50 で サイズ 200 の立方体を 1 辺 100 画素に描いた（拡大率が 2 回掛かる）
+    .aup2 から読んだ物だけが立てる 立てない今の効き方は、拡大率どおりに 1 回だけ縮む
+    """
+    return CheckSpec("zoom_size", tr_later("拡大率をサイズにも掛ける（AviUtl2 と同じ）"), False)
 
 
 def register_space_effects() -> None:
@@ -191,6 +229,42 @@ def register_space_effects() -> None:
                     "standard",
                 ),
                 CheckSpec("cull", tr_later("裏面を表示しない"), False),
+            ),
+        ),
+        # 大きさは絵の大きさに依らない（AviUtl2 で 100 画素の絵を サイズ 150 の立方体に
+        # 貼ると 1 辺 300 画素になった） 絵は 6 つの面のどれにも 1 枚ずつ貼る
+        EffectDefinition(
+            kind=CUBE,
+            label=tr_later("立方体"),
+            category=_CATEGORY,
+            parameters=(
+                TrackSpec(
+                    "size", tr_later("サイズ（1 辺の半分）"), 0, 10000, 100, step=1, unit="px"
+                ),
+                _zoom_size(),
+            ),
+        ),
+        EffectDefinition(
+            kind=SPHERE,
+            label=tr_later("球体"),
+            category=_CATEGORY,
+            parameters=(
+                TrackSpec("size", tr_later("サイズ（半径）"), 0, 10000, 100, step=1, unit="px"),
+                _zoom_size(),
+            ),
+        ),
+        # 絵を四隅へ引き伸ばす 角の位置は絵の大きさに依らない画素（AviUtl2 の 座標 と同じ）
+        # 分割数で面を割り、間を双線形でつなぐ（1 だと三角形 2 枚の折れ目が見える）
+        EffectDefinition(
+            kind=DEFORM,
+            label=tr_later("簡易変形"),
+            category=_CATEGORY,
+            parameters=(
+                *_corner(0, -100, 100),
+                *_corner(1, 100, 100),
+                *_corner(2, 100, -100),
+                *_corner(3, -100, -100),
+                TrackSpec("divisions", tr_later("分割数"), 1, 100, 30, step=1),
             ),
         ),
     )

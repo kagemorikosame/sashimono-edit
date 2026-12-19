@@ -68,6 +68,8 @@ from sashimono.effects.definition import EffectDefinition, registry
 from sashimono.effects.sources import (
     CAMERA,
     GROUP,
+    MODEL,
+    PROPS,
     SHAPE,
     TEXT,
     TRANSITION,
@@ -204,6 +206,20 @@ class TimelineAddMenus:
             tr("カメラ制御"),
             functools.partial(
                 self.place_source, CAMERA.create(), "カメラ制御を追加", frame, track_id
+            ),
+        )
+        _action(
+            add,
+            tr("ランダム小物配置"),
+            functools.partial(
+                self.place_source, PROPS.create(), "ランダム小物配置を追加", frame, track_id
+            ),
+        )
+        _action(
+            add,
+            tr("モデルファイル"),
+            functools.partial(
+                self.place_source, MODEL.create(), "モデルファイルを追加", frame, track_id
             ),
         )
         add.addSeparator()

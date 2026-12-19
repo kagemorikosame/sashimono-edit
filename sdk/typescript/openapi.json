@@ -6808,6 +6808,292 @@
         "x-sashimono-asks-to-send": []
       }
     },
+    "/v1/operations/add_random_props": {
+      "post": {
+        "tags": [
+          "編集"
+        ],
+        "summary": "add_random_props",
+        "description": "ランダム小物配置を置く 球・三角・星などの小さな物を 3D の空間へ散らして回す カメラ制御に撮られる 数・範囲・サイズ・回転速度・形状・色は set_param で変える 置いた物が選ばれる",
+        "operationId": "add_random_props",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "at_frame": {
+                    "type": "integer",
+                    "description": "置く位置 省略すると再生ヘッド"
+                  },
+                  "duration": {
+                    "type": "integer",
+                    "description": "長さ（フレーム、既定 150）"
+                  },
+                  "track_id": {
+                    "type": "string",
+                    "description": "置きたいトラック（右クリックした所） 塞がっていればいつもの決まりで選ぶ"
+                  }
+                },
+                "additionalProperties": false,
+                "type": "object",
+                "required": []
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperationResult"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "合言葉が無いか違う",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "127.0.0.1 以外・Host か Origin が違う",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "本文が JSON でない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "知らない操作",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "引数の形がスキーマに合わない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-sashimono-safety": "undoable",
+        "x-sashimono-gate": "undoable",
+        "x-sashimono-asks-to-send": []
+      }
+    },
+    "/v1/operations/add_model_file": {
+      "post": {
+        "tags": [
+          "編集"
+        ],
+        "summary": "add_model_file",
+        "description": "モデルファイル（OBJ）を置く 3D の形を読んでカメラ制御に撮らせる OBJ の 1 は 100 画素 隣の MTL の色と絵も読む 置いた物が選ばれる",
+        "operationId": "add_model_file",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "at_frame": {
+                    "type": "integer",
+                    "description": "置く位置 省略すると再生ヘッド"
+                  },
+                  "duration": {
+                    "type": "integer",
+                    "description": "長さ（フレーム、既定 150）"
+                  },
+                  "track_id": {
+                    "type": "string",
+                    "description": "置きたいトラック（右クリックした所） 塞がっていればいつもの決まりで選ぶ"
+                  },
+                  "file": {
+                    "type": "string",
+                    "description": "OBJ ファイルのパス 省略すると空のまま置く"
+                  }
+                },
+                "additionalProperties": false,
+                "type": "object",
+                "required": []
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperationResult"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "合言葉が無いか違う",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "127.0.0.1 以外・Host か Origin が違う",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "本文が大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "本文が締め切りまでに届き終わらない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "本文が JSON でない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "知らない操作",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "引数の形がスキーマに合わない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-sashimono-safety": "undoable",
+        "x-sashimono-gate": "undoable",
+        "x-sashimono-asks-to-send": []
+      }
+    },
     "/v1/operations/remove_effect": {
       "post": {
         "tags": [

@@ -23,7 +23,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import ctypes
+import functools
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -32,8 +34,9 @@ from OpenGL import GL
 from sashimono.engine.camera3d import FAR, CameraView
 from sashimono.engine.gpu.glutil import Framebuffer, Program, ScreenQuad, ShaderError
 from sashimono.engine.lighting import DIFFUSE, MAX_LIGHTS, Light, Lighting
+from sashimono.native import MESH_STRIDE
 
-__all__ = ["DepthScene", "Plane"]
+__all__ = ["DepthScene", "Mesh", "Plane"]
 
 #: 不透明と見なす下限 8 ビットに書き出したとき 255 に丸まる幅
 _OPAQUE = 254.5 / 255.0
@@ -50,6 +53,10 @@ layout(location = 0) in vec2 a_position;
 out vec2 v_uv;
 out float v_depth;
 out vec3 v_world;
+out vec3 v_normal;
+out vec4 v_color;
+// 面の向き（表 Y 下向き）
+uniform vec4 u_normal;
 // 四隅のクリップ空間の位置 並びは左下・右下・左上・右上（ScreenQuad の頂点の順）
 uniform vec4 u_clip[4];
 // 四隅のカメラからの奥行き（画素）
@@ -60,8 +67,42 @@ void main() {
     gl_Position = u_clip[gl_VertexID];
     v_depth = u_depth[gl_VertexID];
     v_world = u_world[gl_VertexID].xyz;
+    v_normal = u_normal.xyz;
+    v_color = vec4(1.0);
     // 板の絵は GL の向き（下が 0）で写してある
     v_uv = a_position * 0.5 + 0.5;
+}
+"""
+
+#: 立体（立方体・球体・簡易変形・小物・モデルファイル）の頂点 並びは
+#: :data:`sashimono.native.MESH_STRIDE` の 12 個（位置・面の向き・絵の位置・色）
+_MESH_VERTEX_SHADER = """
+#version 430 core
+layout(location = 0) in vec3 a_position;
+layout(location = 1) in vec3 a_normal;
+layout(location = 2) in vec2 a_uv;
+layout(location = 3) in vec4 a_color;
+out vec2 v_uv;
+out float v_depth;
+out vec3 v_world;
+out vec3 v_normal;
+out vec4 v_color;
+// 形の座標を空間へ（変形の置き方） 面の向きは回転だけを掛けて長さを戻す
+uniform mat4 u_model;
+uniform mat3 u_turn;
+uniform mat4 u_to_clip;
+// 3 行目が空間の点のカメラからの奥行き
+uniform vec4 u_depth_row;
+// 絵の位置は左上が 0 板の絵（GL の向き）は返し、読み込んだ絵（上の行から並ぶ）は返さない
+uniform bool u_flip_v;
+void main() {
+    vec4 world = u_model * vec4(a_position, 1.0);
+    gl_Position = u_to_clip * world;
+    v_depth = dot(u_depth_row, world);
+    v_world = world.xyz;
+    v_normal = normalize(u_turn * a_normal);
+    v_color = a_color;
+    v_uv = vec2(a_uv.x, u_flip_v ? 1.0 - a_uv.y : a_uv.y);
 }
 """
 
@@ -71,9 +112,13 @@ _FRAGMENT_SHADER = (
 #version 430 core
 #define MAX_LIGHTS {lights}
 #define MAX_SHADOWS {shadows}
+#define SELF_BASE 0.64
+#define SELF_GAIN 0.86
 in vec2 v_uv;
 in float v_depth;
 in vec3 v_world;
+in vec3 v_normal;
+in vec4 v_color;
 out vec4 frag_color;
 uniform sampler2D u_texture;
 // 0 不透明な所だけ（深さを作る） 1 半透明な所だけ
@@ -85,14 +130,16 @@ uniform bool u_mix;
 uniform sampler2D u_previous;
 uniform float u_same;
 
-// 面の向き（表 Y 下向き） 裏から見ているときは裏の向きで光を受ける
-uniform vec4 u_normal;
+// 裏から見ているときは裏の向き（v_normal を返した物）で光を受ける
 uniform vec4 u_eye;
 // 裏から見える所を描かない（カメラ制御オプション）
 uniform bool u_cull;
 
 // 光 u_lit が偽なら元の色のまま（光源が 1 つも無い）
 uniform bool u_lit;
+// 光源が無くても決まった光で陰を付ける（ランダム小物配置の球形 AviUtl2 は光源の無いカメラ
+// でも右上の手前から当たったような陰を付けた 平らな形は陰を付けず白いままだった）
+uniform bool u_self_lit;
 // キャンバスがリニアの値を持つか 光は AviUtl2 と同じく sRGB の値に掛ける
 uniform bool u_linear;
 uniform vec4 u_base;
@@ -194,11 +241,14 @@ vec3 light_at(vec3 world, vec3 normal, vec3 view) {
 }
 
 void main() {
-    vec4 color = texture(u_texture, v_uv);  // 事前乗算のまま
+    // 事前乗算のまま 頂点の色（小物・モデルの材質 符号化した値）は、合成がリニアなら
+    // 戻してから掛ける 濃さ（a）は色にも掛けて事前乗算を保つ
+    vec3 tint = u_linear ? decode(v_color.rgb) : v_color.rgb;
+    vec4 color = texture(u_texture, v_uv) * vec4(tint * v_color.a, v_color.a);
     bool opaque = color.a >= u_opaque;
     if (u_pass == 0 ? !opaque : (opaque || color.a <= 0.0)) discard;
     vec3 view = normalize(u_eye.xyz - v_world);
-    vec3 normal = u_normal.xyz;
+    vec3 normal = normalize(v_normal);
     if (dot(normal, view) < 0.0) {
         if (u_cull) discard;
         normal = -normal;
@@ -211,6 +261,12 @@ void main() {
         straight = min(straight * light_at(v_world, normal, view), vec3(1.0));
         if (u_linear) straight = decode(straight);
         color.rgb = straight * color.a;
+    }
+    if (!u_lit && u_self_lit && color.a > 0.0) {
+        // 向きと強さは AviUtl2 の白い球の明るさを縁と中ほどで測って合わせた値
+        vec3 towards = normalize(vec3(1.0, -1.0, -1.0));
+        float facing = max(dot(normal, towards), 0.0);
+        color.rgb = min(color.rgb * (SELF_BASE + SELF_GAIN * facing), vec3(color.a));
     }
     if (u_pass == 0 && u_mix) {
         float before = texelFetch(u_previous, ivec2(gl_FragCoord.xy), 0).r;
@@ -238,6 +294,23 @@ void main() {
     gl_Position = vec4(clip.xy, 0.0, clip.w);
     v_depth = u_depth[gl_VertexID];
     v_uv = a_position * 0.5 + 0.5;
+}
+"""
+
+_MESH_SHADOW_VERTEX = """
+#version 430 core
+layout(location = 0) in vec3 a_position;
+layout(location = 2) in vec2 a_uv;
+out vec2 v_uv;
+out float v_depth;
+uniform mat4 u_model;
+uniform mat4 u_shadow;
+uniform bool u_flip_v;
+void main() {
+    vec4 clip = u_shadow * (u_model * vec4(a_position, 1.0));
+    gl_Position = vec4(clip.xy, 0.0, clip.w);
+    v_depth = clip.z;
+    v_uv = vec2(a_uv.x, u_flip_v ? 1.0 - a_uv.y : a_uv.y);
 }
 """
 
@@ -278,6 +351,40 @@ class Plane:
         normal = np.cross(points[1] - points[0], points[2] - points[0])
         length = float(np.linalg.norm(normal))
         return np.array([0.0, 0.0, -1.0]) if length < 1e-12 else normal / length
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class Mesh:
+    """1 つの立体（立方体・球体・簡易変形の面・小物・モデルファイル）
+
+    ``vertices`` は形の座標の頂点（:data:`sashimono.native.MESH_STRIDE` 個ずつ 三角形の列）
+    ``pose`` は形の座標を空間へ置く 4x4（変形の置き方） ``parts`` は絵ごとの
+    （テクスチャ, 始めの頂点, 頂点の数, 絵の上下を返すか） 板と同じく ``order`` はレイヤーの順
+    """
+
+    vertices: np.ndarray
+    pose: np.ndarray
+    parts: tuple[tuple[int, int, int, bool], ...]
+    order: int
+    gloss: float = 70.0
+    cull: bool = False
+    #: 光源が無いときも決まった光で陰を付けるか（ランダム小物配置）
+    self_lit: bool = False
+
+    def centre(self) -> np.ndarray:
+        """置いた形の真ん中（半透明を奥から重ねる順に使う）"""
+        if len(self.vertices) == 0:
+            return np.asarray(self.pose[:3, 3], dtype=np.float64)
+        local = self.vertices[:, :3].astype(np.float64).mean(axis=0)
+        return np.asarray(self.pose[:3, :3] @ local + self.pose[:3, 3], dtype=np.float64)
+
+    def turn(self) -> np.ndarray:
+        """面の向きへ掛ける 3x3（置き方の逆の転置 拡大の偏りで向きが歪まない）"""
+        linear = np.asarray(self.pose[:3, :3], dtype=np.float64)
+        try:
+            return np.asarray(np.linalg.inv(linear).T, dtype=np.float64)
+        except np.linalg.LinAlgError:
+            return np.eye(3)
 
 
 @dataclass(frozen=True, slots=True)
@@ -343,6 +450,11 @@ class DepthScene:
 
     def __init__(self) -> None:
         self._program = Program(_VERTEX_SHADER, _FRAGMENT_SHADER)
+        #: 立体を描く係 立体を撮るときに初めて作る（板だけの作品で組み立てを待たない）
+        self._mesh_program: Program | None = None
+        self._mesh_shadow_program: Program | None = None
+        #: 立体の頂点の置き場（VAO, VBO） 立体ごとに 1 つ 毎コマ中身を送り直す
+        self._mesh_buffers: list[tuple[int, int]] = []
         self._shadow_program: Program | None = None
         self._quad = ScreenQuad()
         self._framebuffer = 0
@@ -404,25 +516,44 @@ class DepthScene:
         linear: bool = False,
         shadow_size: int = 2048,
         shadow_reach: int = 1,
+        meshes: Sequence[Mesh] = (),
     ) -> None:
-        """``planes`` を ``view`` から撮って ``canvas``（透明から始めた物）へ描く
+        """``planes`` と ``meshes`` を ``view`` から撮って ``canvas``（透明から始めた物）へ描く
 
         ``lighting`` が無ければ光を当てない ``linear`` はキャンバスがリニアの値を持つか
         ``shadow_size`` は影の絵の 1 辺、``shadow_reach`` は影の縁をならす幅（画素）
         """
-        if not planes:
+        if not planes and not meshes:
             return
         self._prepare(canvas)
         width, height = self._size
         to_clip = view.clip_matrix() @ view.view_matrix()
         to_view = view.view_matrix()
-        placed = []
+        # 描く物を（レイヤーの順, 奥行き, 描き方）で並べる 板と立体は同じ決まりで前後が決まる
+        items: list[tuple[int, float, Callable[[], None]]] = []
         for plane in planes:
             points = np.array([[*corner, 1.0] for corner in plane.corners], dtype=np.float64)
             clip = points @ to_clip.T
             depth = (points @ to_view.T)[:, 2]
-            placed.append((plane, clip, depth))
-        shadows = self._render_shadows(planes, view, lighting, shadow_size)
+            items.append(
+                (
+                    plane.order,
+                    float(np.mean(depth)),
+                    functools.partial(self._draw, plane, clip, depth),
+                )
+            )
+        if meshes:
+            slots = self._upload(meshes)
+            for mesh, slot in zip(meshes, slots, strict=True):
+                centre = to_view @ np.array([*mesh.centre(), 1.0])
+                items.append(
+                    (
+                        mesh.order,
+                        float(centre[2]),
+                        functools.partial(self._draw_mesh, mesh, slot, to_clip, to_view),
+                    )
+                )
+        shadows = self._render_shadows(planes, view, lighting, shadow_size, meshes)
 
         GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, self._framebuffer)
         GL.glViewport(0, 0, width, height)
@@ -434,35 +565,39 @@ class DepthScene:
         GL.glBlendFuncSeparate(
             GL.GL_ONE, GL.GL_ONE_MINUS_SRC_ALPHA, GL.GL_ONE, GL.GL_ONE_MINUS_SRC_ALPHA
         )
-        program = self._program
-        program.use()
-        program.set_float("u_opaque", _OPAQUE)
-        program.set_float("u_far", FAR)
-        program.set_float("u_same", _SAME_DEPTH)
-        program.set_bool("u_mix", mix)
-        program.set_vec4("u_eye", (*view.eye, 0.0))
-        self._set_lighting(program, lighting, linear, shadows, shadow_reach)
+        programs = [self._program]
+        if meshes:
+            programs.append(self._mesh_programs()[0])
+        for program in programs:
+            program.use()
+            program.set_float("u_opaque", _OPAQUE)
+            program.set_float("u_far", FAR)
+            program.set_float("u_same", _SAME_DEPTH)
+            program.set_bool("u_mix", mix)
+            program.set_vec4("u_eye", (*view.eye, 0.0))
+            self._set_lighting(program, lighting, linear, shadows, shadow_reach)
+            program.set_int("u_pass", 0)
         try:
             # 1 回目 不透明な所 描く順はレイヤーの順（同じ奥行きでは後の物が前）
             GL.glDepthFunc(GL.GL_LEQUAL)
             GL.glDepthMask(GL.GL_TRUE)
-            program.set_int("u_pass", 0)
             if mix:
                 self._prepare_copy()
-            for plane, clip, depth in sorted(placed, key=lambda item: item[0].order):
+            for _order, _depth, draw in sorted(items, key=lambda item: item[0]):
                 if mix:
                     self._copy_depth()
-                    program.use()
-                    program.bind_texture("u_previous", self._copy, unit=1)
-                self._draw(plane, clip, depth)
-            # 2 回目 半透明な所 奥の板から（同じ奥行きならレイヤーの順）
+                    for program in programs:
+                        program.use()
+                        program.bind_texture("u_previous", self._copy, unit=1)
+                draw()
+            # 2 回目 半透明な所 奥の物から（同じ奥行きならレイヤーの順）
             GL.glDepthMask(GL.GL_FALSE)
-            program.set_bool("u_mix", False)
-            program.set_int("u_pass", 1)
-            for plane, clip, depth in sorted(
-                placed, key=lambda item: (-float(np.mean(item[2])), item[0].order)
-            ):
-                self._draw(plane, clip, depth)
+            for program in programs:
+                program.use()
+                program.set_bool("u_mix", False)
+                program.set_int("u_pass", 1)
+            for _order, _depth, draw in sorted(items, key=lambda item: (-item[1], item[0])):
+                draw()
         finally:
             GL.glDepthMask(GL.GL_TRUE)
             GL.glDisable(GL.GL_DEPTH_TEST)
@@ -523,6 +658,7 @@ class DepthScene:
         view: CameraView,
         lighting: Lighting | None,
         size: int,
+        meshes: Sequence[Mesh] = (),
     ) -> list[_ShadowView]:
         """影を落とす光ごとに、光から見た不透明な所の奥行きを描く"""
         if lighting is None:
@@ -560,6 +696,9 @@ class DepthScene:
                     program.set_float_array("u_depth", [float(r[2]) for r in clip])
                     program.bind_texture("u_texture", plane.texture, unit=0)
                     self._quad.draw()
+                if meshes:
+                    self._mesh_shadows(meshes, shadow.matrix)
+                    program.use()
         finally:
             GL.glDisable(GL.GL_DEPTH_TEST)
             GL.glEnable(GL.GL_BLEND)
@@ -597,13 +736,82 @@ class DepthScene:
         )
         GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, self._framebuffer)
 
+    def _mesh_programs(self) -> tuple[Program, Program]:
+        if self._mesh_program is None:
+            self._mesh_program = Program(_MESH_VERTEX_SHADER, _FRAGMENT_SHADER)
+        if self._mesh_shadow_program is None:
+            self._mesh_shadow_program = Program(_MESH_SHADOW_VERTEX, _SHADOW_FRAGMENT)
+        return self._mesh_program, self._mesh_shadow_program
+
+    def _upload(self, meshes: Sequence[Mesh]) -> list[int]:
+        """立体の頂点を GPU へ送る 返すのは立体ごとの置き場の番号"""
+        slots: list[int] = []
+        for index, mesh in enumerate(meshes):
+            while len(self._mesh_buffers) <= index:
+                self._mesh_buffers.append(_vertex_buffer())
+            _vao, vbo = self._mesh_buffers[index]
+            data = np.ascontiguousarray(mesh.vertices, dtype=np.float32)
+            GL.glBindBuffer(GL.GL_ARRAY_BUFFER, vbo)
+            GL.glBufferData(
+                GL.GL_ARRAY_BUFFER,
+                max(data.nbytes, 4),
+                data if data.size else None,
+                GL.GL_STREAM_DRAW,
+            )
+            GL.glBindBuffer(GL.GL_ARRAY_BUFFER, 0)
+            slots.append(index)
+        return slots
+
+    def _mesh_shadows(self, meshes: Sequence[Mesh], matrix: np.ndarray) -> None:
+        """立体の不透明な所を、光から見た奥行きの絵へ描く"""
+        program = self._mesh_programs()[1]
+        program.use()
+        program.set_float("u_far", FAR)
+        _set_matrix(program, "u_shadow", matrix)
+        for index, mesh in enumerate(meshes):
+            vao, _vbo = self._mesh_buffers[index]
+            _set_matrix(program, "u_model", mesh.pose)
+            GL.glBindVertexArray(vao)
+            for texture, first, count, flip in mesh.parts:
+                if count <= 0:
+                    continue
+                program.set_bool("u_flip_v", flip)
+                program.bind_texture("u_texture", texture, unit=0)
+                GL.glDrawArrays(GL.GL_TRIANGLES, first, count)
+            GL.glBindVertexArray(0)
+
+    def _draw_mesh(self, mesh: Mesh, slot: int, to_clip: np.ndarray, to_view: np.ndarray) -> None:
+        program = self._mesh_programs()[0]
+        program.use()
+        _set_matrix(program, "u_model", mesh.pose)
+        _set_matrix(program, "u_to_clip", to_clip)
+        program.set_vec4("u_depth_row", tuple(float(v) for v in to_view[2]))
+        program.set_mat3("u_turn", mesh.turn().ravel().tolist())
+        program.set_bool("u_cull", mesh.cull)
+        program.set_bool("u_self_lit", mesh.self_lit)
+        program.set_float("u_shininess", 2.0 ** (mesh.gloss / 100.0 * 12.0))
+        program.set_float("u_specular", 1.1 * mesh.gloss / 70.0)
+        vao, _vbo = self._mesh_buffers[slot]
+        GL.glBindVertexArray(vao)
+        for texture, first, count, flip in mesh.parts:
+            if count <= 0:
+                continue
+            program.set_bool("u_flip_v", flip)
+            GL.glActiveTexture(GL.GL_TEXTURE0)
+            GL.glBindTexture(GL.GL_TEXTURE_2D, texture)
+            program.set_int("u_texture", 0)
+            GL.glDrawArrays(GL.GL_TRIANGLES, first, count)
+        GL.glBindVertexArray(0)
+
     def _draw(self, plane: Plane, clip: np.ndarray, depth: np.ndarray) -> None:
         program = self._program
+        program.use()
         program.set_vec4_array("u_clip", [tuple(float(v) for v in row) for row in clip])
         program.set_float_array("u_depth", [float(v) for v in depth])
         program.set_vec4_array("u_world", [(*corner, 1.0) for corner in plane.corners])
         program.set_vec4("u_normal", (*plane.normal(), 0.0))
         program.set_bool("u_cull", plane.cull)
+        program.set_bool("u_self_lit", False)
         # 光沢度 0..100 を鋭さ 1..4096 へ 既定の 70 は 337 で、AviUtl2 の照り返しの広がり
         # （平行光源 50 の正面の板で、画面の中央から 100 画素で 0.37 170 画素で 0.19）に合う
         program.set_float("u_shininess", 2.0 ** (plane.gloss / 100.0 * 12.0))
@@ -636,8 +844,39 @@ class DepthScene:
         if self._shadow_program is not None:
             self._shadow_program.release()
             self._shadow_program = None
+        for vao, vbo in self._mesh_buffers:
+            GL.glDeleteVertexArrays(1, [vao])
+            GL.glDeleteBuffers(1, [vbo])
+        self._mesh_buffers.clear()
+        for mesh_program in (self._mesh_program, self._mesh_shadow_program):
+            if mesh_program is not None:
+                mesh_program.release()
+        self._mesh_program = self._mesh_shadow_program = None
         self._program.release()
         self._quad.release()
+
+
+def _vertex_buffer() -> tuple[int, int]:
+    """立体の頂点の置き場（VAO と VBO） 並びは位置 3・面の向き 3・絵の位置 2・色 4 の f32"""
+    vao = int(GL.glGenVertexArrays(1))
+    vbo = int(GL.glGenBuffers(1))
+    GL.glBindVertexArray(vao)
+    GL.glBindBuffer(GL.GL_ARRAY_BUFFER, vbo)
+    stride = MESH_STRIDE * 4
+    for location, (size, offset) in enumerate(((3, 0), (3, 3), (2, 6), (4, 8))):
+        GL.glEnableVertexAttribArray(location)
+        GL.glVertexAttribPointer(
+            location, size, GL.GL_FLOAT, GL.GL_FALSE, stride, ctypes.c_void_p(offset * 4)
+        )
+    GL.glBindVertexArray(0)
+    GL.glBindBuffer(GL.GL_ARRAY_BUFFER, 0)
+    return vao, vbo
+
+
+def _set_matrix(program: Program, name: str, matrix: np.ndarray) -> None:
+    location = program.location(name)
+    if location >= 0:
+        GL.glUniformMatrix4fv(location, 1, GL.GL_TRUE, np.asarray(matrix, dtype=np.float32))
 
 
 def _depth_texture(width: int, height: int) -> int:

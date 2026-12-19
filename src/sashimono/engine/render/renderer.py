@@ -46,11 +46,12 @@ from sashimono.core.relink import moved_media
 from sashimono.core.timebase import FrameRate, seconds_to_frame
 from sashimono.effects.definition import registry
 from sashimono.effects.easing import ease
-from sashimono.effects.sources import PREVIOUS_OBJECT
+from sashimono.effects.sources import CAMERA, PREVIOUS_OBJECT, PROPS_KIND
 from sashimono.engine.audio_shapes import spectrum_window
 from sashimono.engine.cache.proxy import ProxyStore
 from sashimono.engine.camera3d import camera_view, flat_effects, plane_option
 from sashimono.engine.decode import AudioDecoder, ProbeError, VideoDecoder
+from sashimono.engine.decode.image import read_image
 from sashimono.engine.gpu import (
     IDENTITY,
     OFF_SCREEN,
@@ -84,6 +85,14 @@ from sashimono.engine.render.scripts import (
     script_effects,
     split_effects,
     text_font,
+)
+from sashimono.engine.shapes3d import (
+    ModelStore,
+    props_vertices,
+    shape_of,
+    shape_vertices,
+    solid_kind,
+    stands_in_3d,
 )
 from sashimono.engine.sources import (
     MAX_CANVAS,
@@ -616,6 +625,11 @@ class FrameRenderer:
         self._layer_numbers: tuple[Project, dict[int, int], dict[ClipId, int]] | None = None
         #: カメラ制御の板を集めて奥行きで描く係（#592） 使うまで GL の物を作らない
         self._camera = CameraStage()
+        #: 読んだモデルファイル（#592） 同じファイルをコマごとに読み直さない
+        self._models = ModelStore()
+        #: モデルの材質の絵（パスと合成の符号化ごと）と、絵を持たない立体に貼る白
+        self._solid_textures: dict[tuple[str, bool], Texture] = {}
+        self._white: Texture | None = None
         #: カメラ制御で撮るか 偽ならカメラ制御を無いものとして、受け持つ物を平らに描く
         #: （プレビューの「正面から見た絵」） 書き出しは作り直さずに使うので必ず真
         self._camera_view = True
@@ -860,6 +874,12 @@ class FrameRenderer:
                     targets = self._camera_targets(tracks, track, frame)
                     bundled.update(other.id for other in targets)
                     self._draw_camera(track, clip, targets, frame, rate, depth)
+                below = None
+                continue
+            if stands_in_3d(clip):
+                # 立体（立方体・球体・簡易変形・小物・モデル）はカメラ制御が無くても、
+                # 既定のカメラで撮った絵にする（AviUtl2 もカメラ制御の無いレイヤーで立体に描いた）
+                self._draw_camera(track, _lone_camera(clip), [track], frame, rate, depth)
                 below = None
                 continue
             if clip.is_group:
@@ -1254,6 +1274,12 @@ class FrameRenderer:
             if self._grab is not None:
                 self._grab.release()
             self._camera.release()
+            for texture in self._solid_textures.values():
+                texture.release()
+            self._solid_textures.clear()
+            if self._white is not None:
+                self._white.release()
+                self._white = None
             for nested in (*self._nested.values(), *self._layers.values()):
                 nested.release()
             self._nested.clear()
@@ -1795,6 +1821,25 @@ class FrameRenderer:
             if groups:
                 clip = grouped(clip, groups, frame)
             flat, placing = flat_effects(clip.effects)
+            own = frame - clip.timeline_start
+            facing, cull = plane_option(clip.effects, own)
+            gloss = gloss_of(clip.effects, own)
+            if solid_kind(clip) is not None:
+                solid = self._solid(clip, own, rate)
+                if solid is not None:
+                    vertices, parts = solid
+                    stage.add_solid(
+                        placing,
+                        own,
+                        order,
+                        vertices,
+                        parts,
+                        gloss=gloss,
+                        cull=cull,
+                        self_lit=_self_lit(clip),
+                    )
+                continue
+            shape = shape_of(clip.effects)
             picture = replace(clip, effects=flat, blend_mode=BlendMode.NORMAL, clip_to_below=False)
             # 板の絵は画面の大きさの合成先に描く 画面より大きな物（奥へ置いて小さく撮る大きな
             # 板など）は端で切れるので、切れたら縮めて描き直し、置くときに同じだけ広げる
@@ -1811,8 +1856,20 @@ class FrameRenderer:
                 shrink /= 2.0
             if box is None:
                 continue
-            own = frame - clip.timeline_start
-            facing, cull = plane_option(clip.effects, own)
+            if shape is not None:
+                stage.add_shape(
+                    layer,
+                    placing,
+                    own,
+                    resolution,
+                    order,
+                    shape_vertices(shape, own, placing),
+                    box=box,
+                    shrink=shrink,
+                    gloss=gloss,
+                    cull=cull,
+                )
+                continue
             stage.add(
                 layer,
                 placing,
@@ -1823,7 +1880,7 @@ class FrameRenderer:
                 shrink=shrink,
                 facing=facing,
                 cull=cull,
-                gloss=gloss_of(clip.effects, own),
+                gloss=gloss,
                 box=box,
             )
         nested = self._nested_layer(depth + 1)
@@ -1840,6 +1897,58 @@ class FrameRenderer:
             resolution=resolution,
         )
         self._draw_nested(track, camera, nested, local, rate)
+
+    def _solid(
+        self, clip: Clip, local: int, rate: FrameRate
+    ) -> tuple[np.ndarray, list[tuple[int, int, int, bool]]] | None:
+        """自分で形を持つ物の頂点と絵（ランダム小物配置・モデルファイル） 描けなければ ``None``"""
+        source = clip.source
+        if source is None:
+            return None
+        if source.kind == PROPS_KIND:
+            vertices = props_vertices(source.params, local, local / float(rate.fps))
+            parts = [(self._white_texture().handle, 0, len(vertices), False)]
+        else:
+            file = source.params.get("file")
+            if not isinstance(file, str) or not file:
+                return None
+            model = self._models.get(Path(file), source.params.get("adjust") is True)
+            if model is None:
+                return None
+            vertices = model.vertices.copy()
+            parts = [
+                (self._model_texture(texture), first, count, False)
+                for texture, first, count in model.parts
+            ]
+        # 不透明度は頂点の色の濃さへ（立体は板の絵を持たないので、ここで掛ける）
+        vertices[:, 11] *= max(0.0, min(1.0, clip.opacity.at(local)))
+        return vertices, parts
+
+    def _white_texture(self) -> Texture:
+        if self._white is None:
+            self._white = Texture.from_array(np.full((1, 1, 4), 255, dtype=np.uint8), srgb=False)
+        return self._white
+
+    def _model_texture(self, path: Path | None) -> int:
+        """モデルの材質の絵 読めなければ白（材質の色だけで描く）"""
+        if path is None:
+            return self._white_texture().handle
+        encoded = self._compositor.encoded
+        key = (str(path), encoded)
+        texture = self._solid_textures.get(key)
+        if texture is None:
+            image = read_image(path)
+            if image is None:
+                return self._white_texture().handle
+            # 板の絵と同じく事前乗算で持つ 合成がリニアなら読むときに戻す
+            alpha = image[..., 3:4].astype(np.float32) / 255.0
+            premultiplied = image.astype(np.float32)
+            premultiplied[..., :3] *= alpha
+            texture = Texture.from_array(
+                np.clip(premultiplied + 0.5, 0, 255).astype(np.uint8), srgb=not encoded
+            )
+            self._solid_textures[key] = texture
+        return texture.handle
 
     def _draw_nested(
         self, track: Track, clip: Clip, nested: Compositor, local_frame: int, rate: FrameRate
@@ -3243,6 +3352,31 @@ def _shrunk(scale: float) -> Effect:
     params = definition.default_params() if definition is not None else {}
     params["scale"] = AnimatedValue(scale * 100.0)
     return Effect(kind="transform", params=params)
+
+
+def _self_lit(clip: Clip) -> bool:
+    """光源が無くても陰を付けるか ランダム小物配置の球形だけ（AviUtl2 の見え方）"""
+    source = clip.source
+    return (
+        source is not None
+        and source.kind == PROPS_KIND
+        and source.params.get("shape", "sphere") == "sphere"
+    )
+
+
+def _lone_camera(clip: Clip) -> Clip:
+    """カメラ制御の外の立体を撮る既定のカメラ（クリップと同じ時間に置いたカメラ制御）
+
+    不透明度と合成モードは立体の絵の側が持つので、カメラの側は既定のまま重ねる
+    """
+    return replace(
+        clip,
+        source=CAMERA.create(),
+        media_id=None,
+        scene_id=None,
+        effects=(),
+        opacity=AnimatedValue(1.0),
+    )
 
 
 def _touches_edge(layer: Compositor, box: tuple[int, int, int, int]) -> bool:

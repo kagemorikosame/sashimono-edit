@@ -321,7 +321,9 @@ def _transform_matrix(
         [
             max(read("scale_x", 100.0) / 100.0, 0.0001) * whole,
             max(read("scale_y", 100.0) / 100.0, 0.0001) * whole,
-            1.0,
+            # 奥行きは全体の拡大だけを掛ける 板は奥行きを持たないので変わらず、立方体や
+            # 球体は拡大率どおりに縮む（AviUtl2 で拡大率 50 の立方体が奥行きも半分になった）
+            whole,
         ]
     )
     order = params.get("tilt_order")

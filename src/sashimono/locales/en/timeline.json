@@ -140,6 +140,8 @@
     "末尾へ (End)": "Go to end (End)",
     "再生を始める": "Play",
     "名前…": "Rename…",
-    "カメラ制御": "Camera control"
+    "カメラ制御": "Camera control",
+    "ランダム小物配置": "Random props",
+    "モデルファイル": "Model file"
   }
 }

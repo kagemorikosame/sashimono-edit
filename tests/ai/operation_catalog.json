@@ -3767,6 +3767,88 @@
   "asks": false,
   "asks_first": false,
   "consent": false,
+  "description": "ランダム小物配置を置く 球・三角・星などの小さな物を 3D の空間へ散らして回す カメラ制御に撮られる 数・範囲・サイズ・回転速度・形状・色は set_param で変える 置いた物が選ばれる",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "add_random_props",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "at_frame": {
+     "description": "置く位置 省略すると再生ヘッド",
+     "type": "integer"
+    },
+    "duration": {
+     "description": "長さ（フレーム、既定 150）",
+     "type": "integer"
+    },
+    "track_id": {
+     "description": "置きたいトラック（右クリックした所） 塞がっていればいつもの決まりで選ぶ",
+     "type": "string"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
+  "description": "モデルファイル（OBJ）を置く 3D の形を読んでカメラ制御に撮らせる OBJ の 1 は 100 画素 隣の MTL の色と絵も読む 置いた物が選ばれる",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "add_model_file",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "at_frame": {
+     "description": "置く位置 省略すると再生ヘッド",
+     "type": "integer"
+    },
+    "duration": {
+     "description": "長さ（フレーム、既定 150）",
+     "type": "integer"
+    },
+    "file": {
+     "description": "OBJ ファイルのパス 省略すると空のまま置く",
+     "type": "string"
+    },
+    "track_id": {
+     "description": "置きたいトラック（右クリックした所） 塞がっていればいつもの決まりで選ぶ",
+     "type": "string"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
   "description": "クリップのエフェクトを外す（設定パネルの ✕） 最初から持つ欄（fixed）は外せない（set_effect_enabled で無効にする） 取り消し 1 回で戻る",
   "edits": false,
   "frames_elsewhere": false,

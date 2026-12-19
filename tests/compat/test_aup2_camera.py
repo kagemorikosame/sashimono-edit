@@ -247,3 +247,66 @@ def test_no_centre_keeps_the_screen_pivot(tmp_path: Path) -> None:
     params = _transform(clip)
     assert params["pivot_h"] == "screen"
     assert params["move_to_pivot"] is False
+
+
+def _shot_effects(tmp_path: Path, extra: str) -> dict[str, dict[str, object]]:
+    text = HEAD + _camera_object(0) + _text_object(1, layer=1) + extra
+    project = place(text, project_with(LayerMode.MIXED), tmp_path)
+    shot = next(clip for clip in _clips(project) if not clip.is_camera)
+    return {effect.kind: dict(effect.params) for effect in shot.effects}
+
+
+def test_cube_and_sphere_are_read(tmp_path: Path) -> None:
+    # サイズはそのまま 拡大率がサイズにも掛かる AviUtl2 の効き方を立てる
+    extra = (
+        "[1.2]\neffect.name=立方体(カメラ制御)\nサイズ=150.00\n"
+        "[1.3]\neffect.name=球体(カメラ制御)\nサイズ=80.00\n"
+    )
+    by_kind = _shot_effects(tmp_path, extra)
+    assert _number(by_kind["shape_cube_3d"]["size"]) == 150.0
+    assert by_kind["shape_cube_3d"]["zoom_size"] is True
+    assert _number(by_kind["shape_sphere_3d"]["size"]) == 80.0
+
+
+def test_deform_corners_flip_y(tmp_path: Path) -> None:
+    # 座標は左上・右上・右下・左下 Y は下向き正なので返す カメラ制御の物は Z も読む
+    extra = (
+        "[1.2]\neffect.name=簡易変形(カメラ制御)\n時間経過=0.0\n分割数=10\n"
+        "座標=-50,-60,1,50,-60,2,50,60,3,-50,60,4\n"
+    )
+    params = _shot_effects(tmp_path, extra)["deform_3d"]
+    assert _number(params["corner0_y"]) == 60.0
+    assert _number(params["corner2_x"]) == 50.0
+    assert _number(params["corner3_z"]) == 4.0
+    assert _number(params["divisions"]) == 10.0
+
+
+def test_deform_with_a_wrong_count_does_nothing(tmp_path: Path) -> None:
+    # AviUtl2 は 2D で 8 個・カメラ制御で 12 個のときだけ形を変えた ほかは何もしない
+    extra = "[1.2]\neffect.name=簡易変形\n時間経過=0.0\n分割数=30\n座標=1,2,3,4,5,6\n"
+    assert "deform_3d" not in _shot_effects(tmp_path, extra)
+
+
+def _source_object(index: int, body: str) -> str:
+    draw = DRAW.format(z="0.00", rx="0.00", ry="0.00", cx="0.00", cy="0.00", cz="0.00")
+    return f"[{index}]\nlayer={index}\nframe=0,29\n[{index}.0]\n{body}[{index}.1]\n{draw}"
+
+
+def test_props_and_model_become_sources(tmp_path: Path) -> None:
+    props = (
+        "effect.name=ランダム小物配置(カメラ制御)\n数=300.0\n範囲=2000.0\nサイズ=40.0\n"
+        "回転速度=10.0\n色=ff0000\n形状=星型\nランダム色=1\n"
+    )
+    model = "effect.name=モデルファイル\nファイル=C:\\m\\a.obj\n座標系を調整=1\n"
+    text = HEAD + _camera_object(0) + _source_object(1, props) + _source_object(2, model)
+    project = place(text, project_with(LayerMode.MIXED), tmp_path)
+    sources = {
+        clip.source.kind: clip.source.params
+        for clip in _clips(project)
+        if clip.source is not None and not clip.is_camera
+    }
+    assert _number(sources["props_3d"]["count"]) == 300.0
+    assert sources["props_3d"]["shape"] == "star"
+    assert sources["props_3d"]["random_color"] is True
+    assert sources["model_3d"]["file"] == "C:\\m\\a.obj"
+    assert sources["model_3d"]["adjust"] is True
