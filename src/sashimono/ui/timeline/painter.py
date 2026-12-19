@@ -23,11 +23,11 @@ from PySide6.QtGui import (
     QColor,
     QFont,
     QFontMetrics,
-    QFontMetricsF,
     QImage,
     QPainter,
     QPen,
     QStaticText,
+    QTextLayout,
     QTransform,
 )
 
@@ -1287,19 +1287,24 @@ class _LabelTexts:
     字の絵を置く所だけになる 置く位置は ``drawText`` の上下中央・左寄せと同じ所にし、
     矩形の外は ``drawText`` と同じく切り落とす（同じ画素になることを試験で押さえる）
 
-    書体は画面の字を 8.5 ポイントにした物 元の字が同じ間は作った物と行の高さを使い回す
+    書体は画面の字を 8.5 ポイントにした物 元の字が同じ間は作った物を使い回す
     クリップごとに写して大きさを変えるのも、400 本では 1ms を超える
+
+    上下の中央は、字ごとに並べた行の高さ（上と下の幅の和）で決める ``drawText`` がそうする
+    ためで、書体の高さ（``QFontMetricsF.height``）で決めると、書体に無い字を代わりの書体で
+    描く名前だけ置く所がずれる Linux の既定の字（DejaVu Sans）は日本語を持たず、
+    Noto Sans CJK で描く その行は 8.5 ポイントで 3 画素ほど高く、名前が 1.5 画素下がった（#635）
     """
 
     #: 貯める並べ方の数の上限 名前の種類の数だけあれば足りる 超えたら全部捨てて貯め直す
     LIMIT = 4096
 
     def __init__(self) -> None:
-        self._entries: dict[tuple[str, str], QStaticText] = {}
+        #: 並べた結果と、帯の上端から字の上端までを決める行の高さ
+        self._entries: dict[tuple[str, str], tuple[QStaticText, float]] = {}
         self._base: str | None = None
         self._font = QFont()
         self._font_key = ""
-        self._height = 0.0
         #: 並べ直した回数 試験が、同じ名前を描き直しても並べ直さないことを数える
         self.prepared = 0
 
@@ -1320,7 +1325,6 @@ class _LabelTexts:
             font = QFont(base)
             font.setPointSizeF(8.5)
             self._base, self._font = base_key, font
-            self._height = QFontMetricsF(font).height()
             self._font_key = font.key()
         return self._font
 
@@ -1330,38 +1334,41 @@ class _LabelTexts:
         ``rect`` がクリップの矩形の中にあれば、クリップの矩形と重ねて切り落とすのと同じ
         まとめて描くとき（:func:`draw_clips`）は、切り落とす範囲を戻す 1 回が要らない
         """
-        static = self._static(rect, text)
-        if static is None:
+        entry = self._static(rect, text)
+        if entry is None:
             return
+        static, height = entry
         painter.setClipRect(rect)
         painter.drawStaticText(
-            QPointF(rect.left(), rect.top() + (rect.height() - self._height) / 2), static
+            QPointF(rect.left(), rect.top() + (rect.height() - height) / 2), static
         )
 
-    def _static(self, rect: QRect, text: str) -> QStaticText | None:
+    def _static(self, rect: QRect, text: str) -> tuple[QStaticText, float] | None:
         if rect.width() <= 0 or not text:
             return None
         key = (text, self._font_key)
-        static = self._entries.get(key)
-        if static is None:
+        entry = self._entries.get(key)
+        if entry is None:
             if len(self._entries) >= self.LIMIT:
                 self._entries.clear()
             static = QStaticText(text)
             # 既定は字の中身で書式を決める 「<」で始まる名前が HTML として読まれないように
             static.setTextFormat(Qt.TextFormat.PlainText)
             static.prepare(QTransform(), self._font)
-            self._entries[key] = static
+            entry = (static, _line_height(text, self._font))
+            self._entries[key] = entry
             self.prepared += 1
-        return static
+        return entry
 
     def place(self, painter: QPainter, rect: QRect, text: str, *, clip_rect: QRect) -> None:
         """:meth:`use` で決めた字で描く 画家の字は呼ぶ側が :meth:`use` の字にしておく"""
-        static = self._static(rect, text)
-        if static is None:
+        entry = self._static(rect, text)
+        if entry is None:
             return
+        static, height = entry
         painter.setClipRect(rect, Qt.ClipOperation.IntersectClip)
         painter.drawStaticText(
-            QPointF(rect.left(), rect.top() + (rect.height() - self._height) / 2), static
+            QPointF(rect.left(), rect.top() + (rect.height() - height) / 2), static
         )
         # 切り落とす範囲をクリップの矩形へ戻す（draw_clip が掛けた物と同じ）
         painter.setClipRect(clip_rect)
@@ -1369,6 +1376,19 @@ class _LabelTexts:
     def clear(self) -> None:
         self._entries.clear()
         self._base = None
+
+
+def _line_height(text: str, font: QFont) -> float:
+    """``text`` を 1 行に並べたときの上と下の幅の和 代わりの書体で描く字の分まで含む
+
+    ``QStaticText.size`` の高さは整数へ切り上げてあり、``drawText`` が上下の中央に使う
+    高さと違う 切り上げた分だけ置く所が最大で半画素ずれ、字の画素の丸めが変わる
+    """
+    layout = QTextLayout(text, font)
+    layout.beginLayout()
+    line = layout.createLine()
+    layout.endLayout()
+    return line.ascent() + line.descent()
 
 
 _LABEL_TEXTS = _LabelTexts()

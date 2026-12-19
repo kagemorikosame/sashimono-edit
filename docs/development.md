@@ -97,7 +97,7 @@ CI（`.github/workflows/ci.yml`）は同じ `tools/verify.py` を 3 つの OS �
 ほかの OS で合わない試験は、黙って通さず理由をつけて飛ばす 飛ばす理由の決まった物は `tests/platform_skips.py` と
 `tests/media_fixtures.py` に置いてある
 
-- Windows の書体（Yu Gothic UI）が無い（`require_font`） Linux で日本語の名前の字の並びが揃わない（`require_ui_glyphs`）
+- Windows の書体（Yu Gothic UI）が無い（`require_font`）
 - GL がソフトウェアの描き手（`require_hardware_gl`） 描くのが遅く待つ上限を越える 画素の値の違いは飛ばす理由にしない
   （下の「シェーダで画素を読む」 #635）
 - 外の ffmpeg が決めた版と大きな版で違う（`require_pinned_ffmpeg`） 作る素材の時刻の書き方が変わる

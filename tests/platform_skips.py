@@ -8,7 +8,6 @@ CI の Linux と macOS には Windows の書体が無く、Linux の GL は Mesa
 from __future__ import annotations
 
 import functools
-import sys
 
 import pytest
 from PySide6.QtGui import QFontDatabase
@@ -29,22 +28,6 @@ def require_font(family: str = TEXT_FONT) -> None:
         pytest.skip(
             f"書体 {family} が無い（Windows の書体） 代わりの書体では字の形と大きさが違い、"
             "描いた画素の位置を比べられない"
-        )
-
-
-def require_ui_glyphs(text: str) -> None:
-    """Linux で ``text`` に ASCII の外の字があれば試験を飛ばす
-
-    日本語の字は、描く道（字を並べて使い回すか、毎回 drawText で並べるか）で Linux（fontconfig）
-    だけ画素まで揃わなかった（#609 の CI） 書体が字を持つかを Qt に問うても、代わりの書体まで
-    含めて「ある」と答えるので見分けられず、OS と字の種類で分ける Windows と macOS では揃う
-    """
-    if not sys.platform.startswith("linux"):
-        return
-    foreign = sorted({ch for ch in text if not ch.isascii()})
-    if foreign:
-        pytest.skip(
-            f"Linux では {''.join(foreign)} を代わりの書体で描き、描く道ごとに画素まで揃わない"
         )
 
 
