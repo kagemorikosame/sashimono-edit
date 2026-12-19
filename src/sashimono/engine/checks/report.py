@@ -102,7 +102,11 @@ class ClipIndex:
         self._sounds: list[_Placed] = []
         for track in timeline.active_picture_tracks():
             for clip in track.clips:
-                if not clip.enabled or clip.is_group or not project.draws_picture(track, clip):
+                if (
+                    not clip.enabled
+                    or clip.controls_others
+                    or not project.draws_picture(track, clip)
+                ):
                     continue
                 media = project.find_media(clip.media_id) if clip.media_id is not None else None
                 self._pictures.append(

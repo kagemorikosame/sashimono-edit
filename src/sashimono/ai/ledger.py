@@ -174,6 +174,11 @@ _LINE = (
     "線の値（不透明度・音量のキーフレーム）は get_clip で読める 線を出すかの切り替え（表示だけ）を"
     " AI に出すかは未決（#298 の決めること）"
 )
+#: プレビューの 3D の見え方（#592） 表示だけの切り替えなので _ZOOM と同じく未決に数える
+_CAMERA_LOOK = (
+    "preview_frame は書き出しと同じくいつもカメラから見た絵 正面から見た絵へ切り替える操作"
+    "（表示だけ）を AI に出すかは未決（#298 の決めること）"
+)
 #: 再生の行 動きは見られないが、再生しているかは読める
 _PLAYING = "AI は動きを見られない 範囲の連続フレームで確かめる 再生しているかは get_screen で読める"
 
@@ -487,6 +492,7 @@ LEDGER: tuple[Entry, ...] = (
     same("タイムラインの右クリック/追加/場面切り替え", "add_transition"),
     same("タイムラインの右クリック/追加/フィルタ", "add_filter"),
     same("タイムラインの右クリック/追加/グループ制御", "add_group_control"),
+    same("タイムラインの右クリック/追加/カメラ制御", "add_camera_control"),
     same(
         "タイムラインの右クリック/追加/カスタムオブジェクト/*",
         "add_custom_object",
@@ -570,6 +576,20 @@ LEDGER: tuple[Entry, ...] = (
         "プレビューの右クリック/静止画をコピー",
         "copy_snapshot",
         note=_OS_COPY_NOTE,
+        safety=Safety.READ_ONLY,
+    ),
+    partial(
+        "プレビューの右クリック/カメラから見た絵",
+        "preview_frame",
+        issue=350,
+        note=_CAMERA_LOOK,
+        safety=Safety.READ_ONLY,
+    ),
+    partial(
+        "プレビューの右クリック/正面から見た絵（カメラ無し）",
+        "preview_frame",
+        issue=350,
+        note=_CAMERA_LOOK,
         safety=Safety.READ_ONLY,
     ),
     # --- シーンの帯 ---

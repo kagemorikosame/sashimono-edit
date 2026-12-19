@@ -304,6 +304,8 @@
     "同じキーに複数の操作があると、どれも動きません": "When several actions share the same key, none of them work.",
     "操作": "Action",
     "既定: {key}": "Default: {key}",
-    "欄を選んでキーを押すと割り当てます 空にすると割り当てなし": "Select a field and press a key to assign it. Leave it empty for no shortcut."
+    "欄を選んでキーを押すと割り当てます 空にすると割り当てなし": "Select a field and press a key to assign it. Leave it empty for no shortcut.",
+    "カメラから見た絵": "View Through Camera",
+    "正面から見た絵（カメラ無し）": "Front View (No Camera)"
   }
 }

@@ -106,7 +106,7 @@ def clip_values_for(clip: Clip, *, picture: bool) -> frozenset[str]:
     """
     if not picture or (clip.source is not None and clip.source.kind == _TRANSITION):
         return frozenset()
-    if clip.is_filter or clip.is_group:
+    if clip.is_filter or clip.controls_others:
         return frozenset({"opacity"})
     return frozenset({"opacity", "blend_mode", "clip_to_below"})
 

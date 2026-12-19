@@ -37,6 +37,7 @@ from sashimono.core.model import (
     Timeline,
     Track,
     TrackId,
+    camera_reaches,
     controlling_groups,
     group_as_one,
     group_reaches,
@@ -47,6 +48,7 @@ from sashimono.effects.easing import ease
 from sashimono.effects.sources import PREVIOUS_OBJECT
 from sashimono.engine.audio_shapes import spectrum_window
 from sashimono.engine.cache.proxy import ProxyStore
+from sashimono.engine.camera3d import camera_view, flat_effects
 from sashimono.engine.decode import AudioDecoder, ProbeError, VideoDecoder
 from sashimono.engine.gpu import (
     IDENTITY,
@@ -66,6 +68,7 @@ from sashimono.engine.gpu import (
 from sashimono.engine.gpu.projection import project
 from sashimono.engine.motion_shapes import TrailPaths
 from sashimono.engine.render.backdrop import BLACK, CHECKER_ROWS, Backdrop
+from sashimono.engine.render.camera import CameraStage
 from sashimono.engine.render.groups import grouped
 from sashimono.engine.render.invalidate import image_paths
 from sashimono.engine.render.moving_text import MAX_SPRITE_SCREENS, Sprite, SpriteShelf, spot_of
@@ -609,6 +612,11 @@ class FrameRenderer:
         self._trail_paths = TrailPaths()
         #: クリップごとのレイヤー番号（スクリプトの ``obj.layer``） プロジェクトごとに 1 度数える
         self._layer_numbers: tuple[Project, dict[int, int], dict[ClipId, int]] | None = None
+        #: カメラ制御の板を集めて奥行きで描く係（#592） 使うまで GL の物を作らない
+        self._camera = CameraStage()
+        #: カメラ制御で撮るか 偽ならカメラ制御を無いものとして、受け持つ物を平らに描く
+        #: （プレビューの「正面から見た絵」） 書き出しは作り直さずに使うので必ず真
+        self._camera_view = True
         self._closed = False
 
     @property
@@ -685,6 +693,18 @@ class FrameRenderer:
     def set_quality(self, quality: RenderQuality) -> None:
         self._quality = quality
         self._resize(*quality.apply(*self._project.settings.resolution))
+
+    @property
+    def camera_view(self) -> bool:
+        return self._camera_view
+
+    def set_camera_view(self, enabled: bool) -> None:
+        """カメラ制御を通して撮るか、無いものとして正面から平らに描くか（#592）
+
+        正面から見る絵は、カメラを動かして置き場が分からなくなった物を探すためのもの
+        貯めた絵はどちらで描いたかを持たないので、切り替えた側（プレビュー）が捨てる
+        """
+        self._camera_view = bool(enabled)
 
     def _resize(self, width: int, height: int) -> None:
         with self._context:
@@ -819,6 +839,15 @@ class FrameRenderer:
         bundled: set[TrackId] = set()
         for position, (index, track, clip) in enumerate(visible):
             if track.id in bundled:
+                continue
+            if clip.is_camera:
+                # カメラ制御は自分では描かない 受け持つトラックの絵を板にして 3D に置き、
+                # ここで 1 枚の絵として重ねる 正面から見る表示では無いものとして通す
+                if self._camera_view:
+                    targets = self._camera_targets(tracks, track, frame)
+                    bundled.update(other.id for other in targets)
+                    self._draw_camera(track, clip, targets, frame, rate, depth)
+                below = None
                 continue
             if clip.is_group:
                 # グループ制御は自分では描かない 1 本ずつに掛ける物は、受け持つクリップを
@@ -1211,6 +1240,7 @@ class FrameRenderer:
             self._script_baker.release()
             if self._grab is not None:
                 self._grab.release()
+            self._camera.release()
             for nested in (*self._nested.values(), *self._layers.values()):
                 nested.release()
             self._nested.clear()
@@ -1694,6 +1724,71 @@ class FrameRenderer:
             self._compositor = outer
         group = grouped(group, groups, frame)
         self._draw_nested(track, group, nested, frame - group.timeline_start, rate)
+
+    def _camera_targets(self, tracks: list[Track], camera: Track, frame: int) -> list[Track]:
+        """カメラ制御が板にして撮るトラック
+
+        下の絵へ掛ける物（フィルタ・場面切り替え）と、ほかの物を受け持つ制御は板にしない
+        それらはいつもの重ねの道で、カメラの絵を含む下の絵へ掛かる
+        """
+        found: list[Track] = []
+        for other in tracks:
+            if other.id == camera.id or not camera_reaches(
+                self._picture_order, camera.id, frame, other.id
+            ):
+                continue
+            clip = other.clip_at(frame)
+            if clip is None or not clip.enabled or not self._project.draws_picture(other, clip):
+                continue
+            if clip.is_filter or clip.controls_others:
+                continue
+            if clip.source is not None and clip.source.kind == "transition":
+                continue
+            found.append(other)
+        return found
+
+    def _draw_camera(
+        self,
+        track: Track,
+        camera: Clip,
+        targets: list[Track],
+        frame: int,
+        rate: FrameRate,
+        depth: int,
+    ) -> None:
+        """カメラ制御 受け持つトラックの絵を 1 本ずつ板にし、3D に置いて撮ってから重ねる
+
+        板の絵はいつもの道で描く（効果・スクリプト・入れ子のシーンもそのまま） 外すのは
+        固定の変形だけで、その値は板を置く位置・回転・奥行きになる 合成モードは
+        板どうしの重なりに使わない（奥行きで前後を決めるので、下の絵が決まらない）
+        """
+        if depth >= MAX_SCENE_DEPTH or camera.source is None:
+            return
+        resolution = self._project.settings.resolution
+        local = frame - camera.timeline_start
+        view = camera_view(camera.source.params, local, resolution)
+        layer = self._layer("camera", depth)
+        stage = self._camera
+        stage.begin()
+        for order, target in enumerate(targets):
+            clip = target.clip_at(frame)
+            if clip is None:
+                continue
+            groups = [
+                (group_track, group)
+                for group_track, group in controlling_groups(self._picture_order, target.id, frame)
+                if not group_as_one(group)
+            ]
+            if groups:
+                clip = grouped(clip, groups, frame)
+            flat, placing = flat_effects(clip.effects)
+            picture = replace(clip, effects=flat, blend_mode=BlendMode.NORMAL, clip_to_below=False)
+            self._draw_into(layer, target, picture, frame, rate, depth)
+            stage.add(layer, placing, frame - clip.timeline_start, resolution, order)
+        nested = self._nested_layer(depth + 1)
+        nested.begin((0.0, 0.0, 0.0, 0.0))
+        stage.finish(nested, view, mix=camera.source.params.get("same_depth") == "mix")
+        self._draw_nested(track, camera, nested, local, rate)
 
     def _draw_nested(
         self, track: Track, clip: Clip, nested: Compositor, local_frame: int, rate: FrameRate

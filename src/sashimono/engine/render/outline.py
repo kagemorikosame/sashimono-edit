@@ -21,6 +21,7 @@ from sashimono.effects import registry
 from sashimono.effects.definition import object_pivot, turned_object
 from sashimono.effects.spec import CheckSpec, SelectSpec, TrackSpec
 from sashimono.engine.gpu import fit_placement
+from sashimono.engine.gpu.projection import CAMERA_DISTANCE
 from sashimono.engine.render.scripts import split_effects
 
 __all__ = [
@@ -94,8 +95,8 @@ def has_outline(clip: Clip) -> bool:
     （下の絵や入れ子の合成をそのまま使う） 枠を出すと、掴んでも枠のとおりには動かない
     直前オブジェクトの絵は下のクリップ次第で、自分の中身から大きさを出せない
     """
-    if clip.scene_id is not None or clip.is_filter or clip.is_group:
-        # グループ制御も自分の絵を持たない（受け持つクリップを動かすだけ）
+    if clip.scene_id is not None or clip.is_filter or clip.controls_others:
+        # グループ制御とカメラ制御も自分の絵を持たない（受け持つクリップを動かす・撮るだけ）
         return False
     source = clip.source
     return source is None or source.kind not in ("framebuffer", "transition", "previous_object")
@@ -265,7 +266,7 @@ def _follow_effects(
             # 既定のままの配置も通す 描く側は飛ばすが、絵は動かないので点も動かない
             # 飛ばすと、中心だけをずらした配置で拡大の中心を見失う
             values = transform_values(effect, local, scale)
-            points, center, tilted = _transform(points, values, space, obj)
+            points, center, tilted = _transform(points, values, space, obj, scale)
             approximate = approximate or tilted or after_fixed
             if effect.fixed:
                 pivot = center
@@ -307,6 +308,7 @@ def _transform(
     values: dict[str, float | str | bool],
     space: tuple[float, float],
     obj: Box,
+    scale: float = 1.0,
 ) -> tuple[list[Point], Point, bool]:
     """シェーダの _TRANSFORM を前向きに当てる 当てた点・拡大と回転の中心・奥行きの回転の有無
 
@@ -358,6 +360,22 @@ def _transform(
         moved.append((rx + anchor[0] + shift[0], ry + anchor[1] + shift[1]))
     pivot = (anchor[0] + shift[0], anchor[1] + shift[1])
     tilted = number("rotation_x", 0.0) != 0.0 or number("rotation_y", 0.0) != 0.0
+    depth = number("pos_z", 0.0)
+    if depth != 0.0 and not tilted:
+        # 奥行きは置いた支点を中心に縮める（シェーダと同じ） 傾けた板は四隅の
+        # 遠近がそろわないので、傾きと同じく近い形のまま返す（tilted で知らせる）
+        distance = CAMERA_DISTANCE * scale
+        factor = distance / max(distance + depth, 1.0)
+        mid = pivot
+
+        def shrink(point: Point) -> Point:
+            return (
+                mid[0] + (point[0] - mid[0]) * factor,
+                mid[1] + (point[1] - mid[1]) * factor,
+            )
+
+        moved = [shrink(point) for point in moved]
+        pivot = shrink(pivot)
     return moved, pivot, tilted
 
 

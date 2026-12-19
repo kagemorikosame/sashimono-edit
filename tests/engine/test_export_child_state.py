@@ -80,6 +80,7 @@ NOT_FOR_THE_CHILD = frozenset(
         "media_view",
         "dock_tabs",
         "preview_handles",
+        "camera_handles",
         "preview_fill",
         "preview_margin",
         "keyframe_drag",

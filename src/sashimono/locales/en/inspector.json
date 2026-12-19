@@ -120,6 +120,7 @@
     "選んだ止まりを消す（{count} つより減らせない）": "Remove the selected stop (at least {count} are kept)",
     "{owner}: {item}": "{owner}: {item}",
     "クリップ: {item}": "Clip: {item}",
-    "縁取り {number}: {item}": "Outline {number}: {item}"
+    "縁取り {number}: {item}": "Outline {number}: {item}",
+    "手前に描くレイヤー（混合の方式では番号の大きい側）の対象レイヤー数ぶんの物を 1 枚ずつ板にして 3D に置き、このカメラから撮った絵にまとめます 板の位置・奥行き・回転は、それぞれの物の描画の X・Y・Z と回転で決まります 前後は奥行きで決まり、下に積んだエフェクトはまとめた絵に掛かります": "Turns each object on the target number of layers drawn in front (higher numbers in mixed mode) into a flat card placed in 3D, and combines them into the picture seen from this camera. Each card's position, depth and rotation come from that object's X, Y, Z and rotation. Depth decides what is in front, and effects stacked below apply to the combined picture."
   }
 }
