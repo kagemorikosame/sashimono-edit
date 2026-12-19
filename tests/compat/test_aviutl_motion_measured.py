@@ -1,0 +1,382 @@
+"""AviUtl2 に描かせて測った 点滅・振動・震える・砕け散る・リール回転・エッジ抽出・粒子化
+
+#600 #604
+
+測った数は ``tools/aviutl_motion_probes.py`` の見本（白い四角・4 色の升・白い棒・灰と橙の升）を
+AviUtl2 v2.1.6a に書き出させて読んだ物 ここへ定数で持ち、読み込みと描き方がその数を出すかを見る
+乱数で動く物（振動・震える・砕け散る・粒子化）は画素ではなく統計（振れ幅・向きの入れ替わり・
+重心の落ち方・穴の広がり）で見る
+
+写し先の効果は「効き方」の欄（:mod:`sashimono.effects.behavior`）で AviUtl2 の効き方を選ぶ
+欄の無い古い作品は今の効き方のまま開く（本人の決定 2026-12-19）
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator
+from typing import ClassVar
+
+import numpy as np
+import pytest
+
+from sashimono.compat.aviutl.exo import ExoEntry
+from sashimono.compat.aviutl.mapping import _filter
+from sashimono.compat.aviutl.report import CompatibilityReport
+from sashimono.core.model import (
+    AnimatedValue,
+    Clip,
+    Effect,
+    GeneratedSource,
+    Project,
+    ProjectSettings,
+    Track,
+    TrackKind,
+)
+from sashimono.core.timebase import FrameRate
+from sashimono.effects import registry
+from sashimono.effects.behavior import AVIUTL, AVIUTL_TREMBLE, BEHAVIOR, NATIVE
+from sashimono.effects.sources import SHAPE
+from sashimono.engine.gpu import GLContextError, OffscreenGLContext
+from sashimono.engine.render import FrameRenderer
+
+WIDTH, HEIGHT = 400, 400
+#: 測った見本と同じ 60fps
+RATE = 60
+
+
+def _entry(name: str, **params: str) -> ExoEntry:
+    return ExoEntry(name=name, params=params)
+
+
+def _mapped(name: str, **params: str) -> tuple[Effect, CompatibilityReport]:
+    report = CompatibilityReport()
+    effect = _filter(_entry(name, **params), (), report)
+    assert effect is not None
+    return effect, report
+
+
+def _value(effect: Effect, name: str) -> object:
+    value = effect.params[name]
+    return value.at(0) if isinstance(value, AnimatedValue) else value
+
+
+#: AviUtl2 v2.1.6a が名前だけの効果を保存したときに埋める既定の値（#460 の全部入りの .aup2）
+DEFAULTS: dict[str, dict[str, str]] = {
+    "振動": {
+        "X": "10",
+        "Y": "10",
+        "Z": "0",
+        "周期": "1",
+        "ランダムに強さを変える": "1",
+        "複雑に振動": "0",
+    },
+    "震える": {"振幅": "5.0", "角度": "10.0", "間隔": "0.0"},
+    "砕け散る": {
+        "開始時間": "0.00",
+        "再生速度": "1.00",
+        "中心X": "0.0",
+        "中心Y": "0.0",
+        "中心Z": "0.0",
+        "破片サイズ": "50.0",
+        "速度": "100.0",
+        "重力": "100.0",
+        "時間差": "100.0",
+        "距離影響": "100.0",
+        "ランダム回転": "100.0",
+        "ランダム方向": "100.0",
+    },
+    "点滅": {"速さ": "1.00", "点滅割合": "50.0", "点灯速度": "100.0", "消灯速度": "75.0"},
+    "リール回転": {"回転数": "1", "ブラー": "100.0", "横回転": "0"},
+    "粒子化": {
+        "開始時間": "0.00",
+        "再生速度": "1.00",
+        "起点X": "0.0",
+        "起点Y": "0.0",
+        "速度": "20.0",
+        "角度": "0.0",
+        "粒子速度": "1.00",
+        "拡大速度": "1.00",
+        "ゆらぎ": "100",
+        "ゆがみ": "100",
+        "ぼかし": "10",
+    },
+    "エッジ抽出": {
+        "強さ": "100.0",
+        "しきい値": "0.00",
+        "色": "ffffff",
+        "輝度エッジを抽出": "1",
+        "透明度エッジを抽出": "0",
+    },
+}
+
+
+@pytest.fixture(scope="module")
+def gl() -> Iterator[OffscreenGLContext]:
+    try:
+        context = OffscreenGLContext()
+    except GLContextError as exc:
+        pytest.skip(f"OpenGL コンテキストを作れない: {exc}")
+    yield context
+    context.release()
+
+
+type Draw = Callable[..., list[np.ndarray]]
+
+
+@pytest.fixture
+def draw(gl: OffscreenGLContext) -> Iterator[Draw]:
+    """1 クリップだけのプロジェクト（400x400・60fps）を描く 同じ描き手でフレームを続けて描く"""
+    renderers: list[FrameRenderer] = []
+
+    def render(
+        source: GeneratedSource,
+        effects: tuple[Effect, ...],
+        frames: range | list[int],
+        *,
+        length: int = 60,
+    ) -> list[np.ndarray]:
+        project = Project.create(
+            ProjectSettings(width=WIDTH, height=HEIGHT, frame_rate=FrameRate(RATE))
+        )
+        clip = Clip(timeline_start=0, duration=length, source=source, effects=effects)
+        track = Track(kind=TrackKind.VIDEO, clips=(clip,))
+        project = project.with_timeline(
+            project.timeline.__class__(rate=project.rate, tracks=(track,))
+        )
+        renderer = FrameRenderer(project, context=gl)
+        renderers.append(renderer)
+        return [np.asarray(renderer.render(frame))[..., :3].copy() for frame in frames]
+
+    yield render
+    for renderer in renderers:
+        renderer.close()
+
+
+def _square(size: int = 100) -> GeneratedSource:
+    return SHAPE.create(shape="rect", width=size, height=size, color=(1.0, 1.0, 1.0, 1.0))
+
+
+def _centre(image: np.ndarray) -> tuple[float, float]:
+    """明るい所の重心 右と上が正 画面の真ん中が 0"""
+    weight = image.max(axis=2).astype(float)
+    ys, xs = np.nonzero(weight > 0)
+    w = weight[ys, xs]
+    return (
+        float((xs * w).sum() / w.sum()) - (WIDTH - 1) / 2,
+        (HEIGHT - 1) / 2 - float((ys * w).sum() / w.sum()),
+    )
+
+
+class TestMappingCoversDefaults:
+    """全部入りの .aup2 の既定の値が、どの項目も記録に残らずに写る（#600 #604 の目標）"""
+
+    @pytest.mark.parametrize("name", sorted(DEFAULTS))
+    def test_no_item_is_left_unmapped(self, name: str) -> None:
+        # 落とすと全部入りの .aup2 の数え直しで受け持ちの項目が 0 にならない
+        _, report = _mapped(name, **DEFAULTS[name])
+        assert report.lines() == ()
+
+    @pytest.mark.parametrize(
+        ("name", "behavior"),
+        [
+            ("振動", AVIUTL),
+            ("震える", AVIUTL_TREMBLE),
+            ("砕け散る", AVIUTL),
+            ("点滅", AVIUTL),
+            ("リール回転", AVIUTL),
+            ("エッジ抽出", AVIUTL),
+        ],
+    )
+    def test_imported_effects_use_the_aviutl_behavior(self, name: str, behavior: str) -> None:
+        # 標準 のまま写すと、測った決まりを足しても読み込んだ作品に効かない
+        effect, _ = _mapped(name, **DEFAULTS[name])
+        assert effect.params[BEHAVIOR] == behavior
+
+    def test_particles_become_the_dissolve(self) -> None:
+        # YMM4 のパーティクル（放ち口から写しを放つ）へ写すと、AviUtl2 で元の四角のまま残る
+        # 1 秒目に 300 四方へ広がった（#460 の f5an06 差 8.88）
+        effect, _ = _mapped("粒子化", **DEFAULTS["粒子化"])
+        assert effect.kind == "dissolve"
+        assert _value(effect, "play") == pytest.approx(100.0)
+        assert _value(effect, "fly") == pytest.approx(100.0)
+
+    def test_crash_playback_speed_is_a_ratio(self) -> None:
+        # 1.00 を % のまま入れると 1% の速さで崩れ、破片が元の位置に残っていた（f5an03）
+        effect, _ = _mapped("砕け散る", **DEFAULTS["砕け散る"])
+        assert _value(effect, "speed") == pytest.approx(100.0)
+
+    def test_blink_speed_is_times_per_second(self) -> None:
+        # 秒のまま入れると 速さ 2 が 2 秒に 1 回の点滅になり、4 倍遅い
+        effect, _ = _mapped("点滅", **{**DEFAULTS["点滅"], "速さ": "2.00"})
+        assert _value(effect, "interval") == pytest.approx(0.5)
+
+    def test_shake_period_is_in_frames(self) -> None:
+        # 秒として読むと 周期 4 で 4 秒に 1 度しか動かない
+        effect, _ = _mapped("振動", **{**DEFAULTS["振動"], "周期": "4"})
+        assert _value(effect, "period") == pytest.approx(4.0)
+
+
+class TestOldWorksKeepTheirLook:
+    """欄の無い古い .sme は今の効き方で開く"""
+
+    @pytest.mark.parametrize(
+        "kind", ["repeat_opacity", "random_move", "crash", "reel_spin", "edge_detect"]
+    )
+    def test_missing_behavior_falls_back_to_native(self, kind: str) -> None:
+        # 欄の無い古い .sme が AviUtl2 の効き方で開くと、今までの作品の見た目が変わる
+        definition = registry.require(kind)
+        spec = definition.spec(BEHAVIOR)
+        assert spec is not None
+        assert spec.coerce(None) == NATIVE
+        assert definition.default_params()[BEHAVIOR] == NATIVE
+
+
+class TestBlink:
+    """点滅 の濃さ（白い四角の真ん中の値 255 で割った物）をフレームごとに測った（m6bl）"""
+
+    #: 速さ 1・点滅割合 25・点灯速度 50・消灯速度 50 頭の 40 フレーム
+    RATIO25 = (
+        0.133, 0.267, 0.4, 0.533, 0.667, 0.8, 0.929, 1.0, 1.0, 1.0,
+        1.0, 1.0, 1.0, 1.0, 1.0, 0.953, 0.906, 0.863, 0.82, 0.773,
+        0.729, 0.686, 0.639, 0.596, 0.553, 0.506, 0.467, 0.424, 0.376, 0.333,
+        0.29, 0.243, 0.2, 0.157, 0.11, 0.067, 0.024, 0.0, 0.0, 0.0,
+    )  # fmt: skip
+
+    def test_ratio_and_ramps_follow_aviutl2(self, draw: Draw) -> None:
+        # 坂の長さを割合の取り方で間違えると、点くのも消えるのも AviUtl2 とずれる
+        effect, _ = _mapped("点滅", 速さ="1.00", 点滅割合="25.0", 点灯速度="50.0", 消灯速度="50.0")
+        images = draw(_square(), (effect,), range(40))
+        levels = [image[200, 200, 0] / 255.0 for image in images]
+        assert levels == pytest.approx(self.RATIO25, abs=0.02)
+
+    def test_default_goes_dark_on_the_last_frame_of_a_cycle(self, draw: Draw) -> None:
+        # 頭のフレームから数えると 1 フレーム早く消えた 時刻はフレームの終わりで数える
+        effect, _ = _mapped("点滅", **DEFAULTS["点滅"])
+        images = draw(_square(), (effect,), [0, 29, 30, 36, 59, 60], length=120)
+        levels = [round(image[200, 200, 0] / 255.0, 2) for image in images]
+        assert levels == pytest.approx([1.0, 1.0, 0.86, 0.06, 0.0, 1.0], abs=0.02)
+
+
+class TestShake:
+    """振動 の振れ方（m6sh）"""
+
+    def test_fixed_strength_swings_on_a_sine_of_the_period(self, draw: Draw) -> None:
+        # 周期 4・強さを変えない で X と画面の下向きの Y が 0, 7.04, 10, 7.04, 0, -7.04 …
+        effect, _ = _mapped(
+            "振動", **{**DEFAULTS["振動"], "周期": "4", "ランダムに強さを変える": "0"}
+        )
+        images = draw(_square(), (effect,), range(8))
+        xs = [round(_centre(image)[0], 1) for image in images]
+        ys = [round(_centre(image)[1], 1) for image in images]
+        assert xs == pytest.approx([0, 7.07, 10, 7.07, 0, -7.07, -10, -7.07], abs=0.3)
+        assert ys == pytest.approx([-x for x in xs], abs=0.3)
+
+    def test_period_one_without_random_strength_does_not_move(self, draw: Draw) -> None:
+        # AviUtl2 で四角は 1 画素も動かなかった
+        effect, _ = _mapped("振動", **{**DEFAULTS["振動"], "ランダムに強さを変える": "0"})
+        images = draw(_square(), (effect,), range(6))
+        assert all(abs(_centre(image)[0]) < 0.05 for image in images)
+
+    def test_default_flips_every_frame_with_random_reach(self, draw: Draw) -> None:
+        # AviUtl2 は 60 フレームで向きの入れ替わりが 97%、|X| の平均 5.3（幅 10 の一様）
+        effect, _ = _mapped("振動", **DEFAULTS["振動"])
+        xs = np.array([_centre(image)[0] for image in draw(_square(), (effect,), range(60))])
+        flips = np.mean(np.sign(xs[1:]) * np.sign(xs[:-1]) < 0)
+        assert flips > 0.9
+        assert 3.5 < np.abs(xs).mean() < 6.5
+        assert np.abs(xs).max() <= 10.05
+
+
+class TestTremble:
+    """震える の揺れ方（m6tr）"""
+
+    def test_offsets_are_whole_pixels_within_the_amplitude(self, draw: Draw) -> None:
+        # 端数の位置へ動かすと、AviUtl2 ではくっきりした縁がぼやけて揺れる
+        effect, _ = _mapped("震える", 振幅="20.0", 角度="0.0", 間隔="0.0")
+        xs = np.array([_centre(image)[0] for image in draw(_square(), (effect,), range(60))])
+        assert np.allclose(xs, np.round(xs), atol=0.05)
+        assert np.abs(xs).max() <= 20.05
+        # AviUtl2 は |X| の平均 9.7（一様なら 10.5）
+        assert 7.0 < np.abs(xs).mean() < 13.0
+
+    def test_interval_links_the_picks_smoothly(self, draw: Draw) -> None:
+        # 間隔 3 は隣のフレームの相関 0.6 3 フレーム離れると 0 近く 間隔 0 は 0 近く
+        effect, _ = _mapped("震える", 振幅="5.0", 角度="0.0", 間隔="3.0")
+        xs = np.array([_centre(image)[0] for image in draw(_square(), (effect,), range(60))])
+        xs = xs - xs.mean()
+        lag1 = float((xs[:-1] * xs[1:]).mean() / (xs * xs).mean())
+        assert lag1 > 0.4
+
+
+class TestReel:
+    """リール回転 の送り方（4 色の升の左上の白がどこまで下へ動いたか m6re）"""
+
+    #: 回転数 1・ブラー 0・60 フレームの見本で、白の上端が下へ動いた画素（絵の高さ 100 で折り返す）
+    SHIFTS: ClassVar[dict[int, int]] = {
+        0: 0,
+        8: 1,
+        15: 9,
+        21: 30,
+        24: 48,
+        29: 90,
+        30: 0,
+        36: 52,
+        45: 91,
+        53: 0,
+    }
+
+    def test_follows_the_measured_ease(self, draw: Draw) -> None:
+        # 加減速の形か送る長さを間違えると、回る途中の絵の位置がずれる
+        effect, _ = _mapped("リール回転", 回転数="1", ブラー="0.0", 横回転="0")
+        # 白い四角では送っても絵が変わらない
+        # 下半分を透明にした四角（4 色の升の上半分の代わり）で見る
+        clip_top = registry.require("crop").create(bottom=50.0)
+        images = draw(_square(), (clip_top, effect), sorted(self.SHIFTS))
+        for frame, image in zip(sorted(self.SHIFTS), images, strict=True):
+            column = image[150:250, 200, 0] > 128
+            starts = [i for i in range(100) if column[i] and not column[i - 1]]
+            assert starts, frame
+            assert starts[0] == pytest.approx(self.SHIFTS[frame], abs=1), frame
+
+
+class TestEdge:
+    """エッジ抽出（m6ed）"""
+
+    def test_white_square_leaves_nothing(self, draw: Draw) -> None:
+        # 絵の範囲の外を端の画素で読み直す 前は 300 四方の枠が残った（#460 の f5ed）
+        effect, _ = _mapped("エッジ抽出", **DEFAULTS["エッジ抽出"])
+        (image,) = draw(_square(200), (effect,), [0])
+        assert int(image.max()) == 0
+
+    def test_half_white_square_marks_two_pixels(self, draw: Draw) -> None:
+        # 線が細いか薄いと、AviUtl2 より境が弱く見える
+        effect, _ = _mapped("エッジ抽出", **DEFAULTS["エッジ抽出"])
+        crop = registry.require("crop").create(bottom=50.0)
+        source = _square(100)
+        (image,) = draw(source, (crop, effect), [0])
+        lit = image[:, 200, 0]
+        rows = np.nonzero(lit > 0)[0]
+        # 白と透明の境 上の 2 画素が 255（4 色の升の境と同じ幅）
+        assert len(rows) >= 2
+        assert int(lit.max()) == 255
+
+
+class TestCrash:
+    """砕け散る（白い四角 200 の重心の落ち方 m6cr）"""
+
+    def test_pieces_fall_like_aviutl2(self, draw: Draw) -> None:
+        # ランダム回転 と ランダム方向 を切った見本 AviUtl2 の重心は 0.2 秒で -13、0.4 秒で -73
+        # （400 四方の画面では 0.6 秒目から下の端で欠けるので 0.4 秒まで見る）
+        effect, _ = _mapped(
+            "砕け散る", **{**DEFAULTS["砕け散る"], "ランダム回転": "0.0", "ランダム方向": "0.0"}
+        )
+        images = draw(_square(200), (effect,), [12, 24], length=120)
+        ys = [_centre(image)[1] for image in images]
+        assert ys[0] == pytest.approx(-13, abs=8)
+        assert ys[1] == pytest.approx(-73, rel=0.25)
+
+    def test_same_frame_draws_the_same_pieces(self, draw: Draw) -> None:
+        # 乱数の種が時刻の外から入ると、同じフレームを描き直すたびに欠片が動く
+        effect, _ = _mapped("砕け散る", **DEFAULTS["砕け散る"])
+        first, second = draw(_square(200), (effect,), [20, 20], length=120)
+        assert np.array_equal(first, second)
