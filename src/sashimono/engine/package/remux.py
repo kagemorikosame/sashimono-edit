@@ -124,6 +124,36 @@ def output_format(source: Path) -> tuple[str, str] | None:
     return None
 
 
+#: mov と mp4 の書き手が既定で使う、入れ物全体の時間の単位（1 秒を 1000 に割る）
+_MOVIE_TIMESCALE = 1000
+#: 書き手が受け取れる時間の単位の上限（int の最大）
+_MOVIE_TIMESCALE_LIMIT = 2**31 - 1
+
+
+def _movie_timescale(streams: Sequence[av.stream.Stream], muxer: str) -> dict[str, str]:
+    """mov と mp4 の書き手へ渡す、道の頭の時刻をちょうど書ける入れ物の時間の単位
+
+    遅く始まる道の頭（空の編集の長さ）は、入れ物全体の時間の単位で書く 既定の 1ms では
+    1ms の区切りに無い頭（AAC の前置きの分だけ映像より早い音など）が切り捨てられ、写した音が
+    元より最大 1ms 早まる 確かめ（:func:`_same_sound`）がそれを写し漏れと見て、範囲だけで
+    済むはずの素材をまるごと入れた（#635 配る PyAV 18 の FFmpeg 8 で起きる ffmpeg 9 の
+    ffmpeg で頭をずらした素材で見つけた）
+    単位は道の頭を書き切れる最小にする 頭が 1ms の区切りにある素材（ほとんどの素材）は
+    既定のまま書き、今までと同じ物を作る 上限を越えるなら既定のまま書き、確かめに任せる
+    """
+    if muxer not in ("mov", "mp4"):
+        return {}
+    scale = _MOVIE_TIMESCALE
+    for stream in streams:
+        if stream.start_time is None or stream.time_base is None or stream.start_time <= 0:
+            continue
+        head = stream.start_time * as_fraction(stream.time_base)
+        scale = math.lcm(scale, head.denominator)
+    if scale == _MOVIE_TIMESCALE or scale > _MOVIE_TIMESCALE_LIMIT:
+        return {}
+    return {"movie_timescale": str(scale)}
+
+
 def _kept_streams(container: av.container.InputContainer) -> list[av.stream.Stream] | None:
     """写す道 番号を元と同じに保てなければ ``None``
 
@@ -268,7 +298,9 @@ def _write(
         origin = media_origin(reader)
         video = moving_pictures(reader)
         guide = video[0] if video else kept[0]
-        with av.open(str(target), "w", format=muxer) as writer:
+        with av.open(
+            str(target), "w", format=muxer, options=_movie_timescale(kept, muxer)
+        ) as writer:
             mapping: dict[int, av.stream.Stream] = {}
             encoders: dict[int, _Encoder] = {}
             for stream in kept:

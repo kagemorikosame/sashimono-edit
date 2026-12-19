@@ -492,6 +492,20 @@ def sample_av(media_dir: Path) -> SampleMedia:
 
 
 @pytest.fixture(scope="session")
+def sample_whole_aac(media_dir: Path) -> SampleMedia:
+    """映像 + 音声、320x240 / 30fps / 2 秒 音は 64 kHz で AAC の 1024 標本の区切りにちょうど収まる
+
+    頭をずらした複製（:func:`make_delayed`）の長さを見る試験に使う 44.1 kHz の 2 秒は
+    1024 標本で割り切れず、最後のパケットに埋め草（888 標本 約 20ms）が付く その埋め草を
+    どう書くかが ffmpeg の版で違い、``-c copy`` で写すと 9 系の素材だけ音が映像より 20ms 長く
+    読まれる（#635 libavformat 自身の ffprobe 9.1 も同じ長さを出す） 割り切れれば埋め草が
+    無く、どの版で作っても音の終わりが映像の終わりにそろう 頭の前置き（1024 標本 16ms）は
+    残るので、前置きを長さに数えないことは確かめられる
+    """
+    return make_sample(media_dir, "av-whole-aac.mp4", sample_rate=64000)
+
+
+@pytest.fixture(scope="session")
 def sample_long(media_dir: Path) -> SampleMedia:
     """4 秒・GOP 12 の映像のみ素材 シークが GOP をまたぐ様子を見るため"""
     return make_sample(

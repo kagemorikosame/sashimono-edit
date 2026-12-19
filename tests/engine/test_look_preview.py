@@ -23,7 +23,7 @@ from sashimono.engine.render.look_preview import (
     crop_to_content,
     sample_project,
 )
-from tests.waiting import wait_until
+from tests.waiting import GUARD_SECONDS, wait_until
 
 
 def _clip(text: str = "見出し", duration: int = 60) -> Clip:
@@ -108,20 +108,69 @@ def test_stopping_drops_the_queue_instead_of_drawing_it_all(
 ) -> None:
     # 止まれの合図を列の末尾に入れるだけだと、数百件頼んだ後に設定を変える・閉じると、
     # 残りを全部描き終えるまで画面のスレッドが止まった 時間ではなく描いた数で見る
+    # 1 枚目を描いた所で走り係を止めておき、列を空にし終えてから放す 放っておくと、
+    # 1 枚目の知らせから stop を呼ぶまでの間に遅い機械（macOS の CI）で 30 枚を越えて描き、
+    # 捨てる作りが正しくても落ちた（#635） 止めておけば描けるのは止める前の 1 枚だけで、
+    # 列を捨て損ねたときだけ 2 枚目以降が描かれる
+    import threading
+
     from PySide6.QtCore import Qt
 
     worker = LookWorker(gpu=False)
     drawn: list[str] = []
-    worker.drawn.connect(lambda key, _result: drawn.append(key), Qt.ConnectionType.DirectConnection)
+    release = threading.Event()
+    signalled = threading.Event()
+    requests = worker._requests
+
+    class Watched:
+        """止まれの合図（None）が列へ入ったことを知らせる列
+
+        列の長さで見ると、残りが 1 つのとき合図か捨て損ねた最後の頼みかを見分けられず、
+        捨て終える前に放して 2 枚目を描かせうる 合図を入れた時点なら、捨てる作りは
+        もう列を空にし終えている
+        """
+
+        def put(self, request: object) -> None:
+            requests.put(request)  # type: ignore[arg-type]
+            if request is None:
+                signalled.set()
+
+        def get(self) -> object:
+            return requests.get()
+
+        def get_nowait(self) -> object:
+            return requests.get_nowait()
+
+    worker._requests = Watched()  # type: ignore[assignment]
+
+    def hold(key: str, _result: object) -> None:
+        drawn.append(key)
+        # 知らせは走り係のスレッドで直に届く（DirectConnection） ここで待てば次の頼みを取らない
+        release.wait(GUARD_SECONDS)
+
+    worker.drawn.connect(hold, Qt.ConnectionType.DirectConnection)
     worker.start()
     preset = Preset.capture("見出し", _clip())
     for number in range(300):
         worker.submit(str(number), preset)
-    # 1 枚目が描けるまでの時間は機械の速さで変わる 秒で区切らず、描けた知らせを待つ（#405）
-    wait_until(lambda: bool(drawn), "1 枚目の見本", pause=0.001)
-    worker.stop()
+    stopper = threading.Thread(target=worker.stop)
+    try:
+        # 1 枚目が描けるまでの時間は機械の速さで変わる 秒で区切らず、描けた知らせを待つ（#405）
+        wait_until(lambda: bool(drawn), "1 枚目の見本", pause=0.001)
+        # stop は走り係の終わりを待つので、止めてある間は別のスレッドから呼ぶ
+        stopper.start()
+        # 合図が入ってから放す 捨てずに合図を末尾へ足すだけの崩れでも合図は入るので、
+        # そこで放して残りを描かせ、描いた数で落とす
+        assert signalled.wait(GUARD_SECONDS), "stop が止まれの合図を入れない"
+    finally:
+        release.set()
+        # 途中で落ちても走り係を残さない 残すと後の試験の間も描き続け、終わりに Qt が落ちる
+        if stopper.ident is None:
+            worker.stop()
+        else:
+            stopper.join(GUARD_SECONDS)
     qt_application.processEvents()
-    assert 0 < len(drawn) < 30
+    assert drawn == ["0"]
 
 
 @pytest.mark.usefixtures("gpu")

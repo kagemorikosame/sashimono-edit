@@ -94,12 +94,11 @@ CI（`.github/workflows/ci.yml`）は同じ `tools/verify.py` を 3 つの OS �
 - Linux と macOS の ffmpeg は配布元の物（apt と Homebrew）で、版は決めていない 版を決めた静的ビルドは Windows の物だけ
 - 3.14 の列は main と夜に `tools/bench_history.py run --repeat 1 --no-compare --fail-on-broken` も走らせ、速さの測りが落ちずに記録を書けるかを見る 速さは比べない 落ちた回か測れなかった回があれば 3 で終わる 数分かかるので `tools/verify.py` には入れない
 
-ほかの OS で合わない試験は、黙って通さず理由をつけて飛ばす 飛ばす理由の決まった物は `tests/platform_skips.py` と
-`tests/media_fixtures.py` に置いてある
+ほかの OS で合わない試験は、黙って通さず理由をつけて飛ばす 飛ばす理由の決まった物は `tests/platform_skips.py` に置いてある
 
-- Windows の書体（Yu Gothic UI）が無い（`require_font`） Linux で日本語の名前の字の並びが揃わない（`require_ui_glyphs`）
-- GL がソフトウェアの描き手（`require_hardware_gl`） 縁の塗りと値の丸めが GPU と違う 描くのが遅く待つ上限を越える
-- 外の ffmpeg が決めた版と大きな版で違う（`require_pinned_ffmpeg`） 作る素材の時刻の書き方が変わる
+- Windows の書体（Yu Gothic UI）が無い（`require_font`）
+- GL がソフトウェアの描き手（`require_hardware_gl`） 描くのが遅く待つ上限を越える 画素の値の違いは飛ばす理由にしない
+  （下の「シェーダで画素を読む」 #635）
 - macOS の Qt の決まり（選択の欄のホイール・メニューのショートカットの描き方・知らせの窓）
 - Windows でしか作らない物（配る zip・Visual C++ の部品・AviUtl のプラグイン）と、作り替える予定の守り（#610 #612）
 
@@ -2301,6 +2300,20 @@ YMM4 との差が大きく縮み（83.7 → 66.6、13.2 → 2.6）、中を sRGB
 - 縮めると 1 合成画素に満たなくなる物（画面 1 画素ずつの粒、細い縁やベベル）は、切り上げて
   1 合成画素で濃く塗らない 書き出しを縮めた絵では周りと平均されて淡くなる ノイズは覆う画面の
   画素の粒を平均し、縁取りと縁の反射は端数の割合で薄める（#173）
+
+### シェーダで画素を読む（#635）
+
+Linux の CI の GL は Mesa の llvmpipe（CPU で描く）で、画素の真ん中を `texture()` で読んでも隣の画素が
+2 の -16 乗ほど混ざる GPU（手元の NVIDIA）では 0 になる この差は 8 ビットに書き出せば消えるが、
+読んだ値を 0 や 0.5 ちょうどで比べたり `floor` で段に刻んだりすると、境に乗った画素だけが 1 段ずれ、
+GPU と数十段違う絵になる
+
+- 自分の画素をそのまま使うエフェクト（量 0 で元へ戻る物・前の pass の値を写すだけの pass）は
+  `texelFetch(u_texture, ivec2(gl_FragCoord.xy), 0)` で読む
+- 透明かどうかを 0 ちょうどで比べない 8 ビットで 0 に丸まる半段（`0.5 / 255.0`）までは透明と見る
+  （変形の `FAINT`）
+- 補った値をしきい値で切るときは、ちょうどしきい値に乗る所を、どちらへ倒すと決めて遊びを持たせる
+  （縁の反射の `in_shape` は 0.5 ちょうどを形の中と見る）
 
 ### 拡大した絵の縁と画面の端（#493）
 
