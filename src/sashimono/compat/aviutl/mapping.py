@@ -232,6 +232,11 @@ def _quarter(value: float) -> float:
     return value * 90.0
 
 
+def _percent(value: float) -> float:
+    """0..100 の割合を 0..1 へ"""
+    return value / 100.0
+
+
 def _byte_percent(value: float) -> float:
     """AviUtl の 0..255 の刻みを 0..100% へ"""
     return value * 100.0 / 255.0
@@ -246,15 +251,23 @@ def _byte_percent(value: float) -> float:
 _PARAMS: dict[str, dict[str, _Param]] = {
     # サイズ固定 は絵の範囲の外を読まない（外へにじまず端も薄れない AviUtl2 で測った #188）
     "ぼかし": {"範囲": _Param("radius"), "サイズ固定": _Param("fixed_size")},
+    # 発光 と グロー は AviUtl2 と同じ効き方で描く（:data:`_FIXED_PARAMS` #597）
+    # しきい値 は 0..100 で、こちらは 0..1 前は値のまま入れていて、既定の 80 が上限の 1 に
+    # 止まり、白の点でもほとんど光らなかった（AviUtl2 の平均の明るさ 3.54 に対し 0.69）
     "発光": {
         "強さ": _Param("intensity"),
-        "しきい値": _Param("threshold"),
+        "しきい値": _Param("threshold", _percent),
         "範囲": _Param("radius"),
+        "拡散": _Param("radius"),
     },
     "グロー": {
         "強さ": _Param("intensity"),
-        "しきい値": _Param("threshold"),
+        "しきい値": _Param("threshold", _percent),
         "拡散": _Param("radius"),
+        "角度": _Param("angle"),
+        "比率": _Param("ratio"),
+        "ぼかし": _Param("blur"),
+        "光成分のみ": _Param("light_only"),
     },
     "拡散光": {"強さ": _Param("intensity"), "拡散": _Param("radius")},
     # 色調補正 どれも 100 で元のまま（色相だけ 0） AviUtl2 に 3 色の升を描かせて式を測った
@@ -308,7 +321,14 @@ _PARAMS: dict[str, dict[str, _Param]] = {
         "拡散": _Param("blur"),
     },
     "シャープ": {"強さ": _Param("strength"), "範囲": _Param("radius")},
-    "ノイズ": {"強さ": _Param("strength")},
+    # ノイズ は AviUtl2 と同じ効き方で描く（:data:`_FIXED_PARAMS` #598）
+    "ノイズ": {
+        "強さ": _Param("strength"),
+        "周期X": _Param("period_x"),
+        "周期Y": _Param("period_y"),
+        "しきい値": _Param("threshold"),
+        "シード": _Param("seed"),
+    },
     # 閃光 X と Y は写さない 0 でなければ :func:`_note_dropped` が記録に残す
     # AviUtl2 で X=300 Y=-200 を描かせると、光が動くのではなく画面いっぱいの
     # 薄い靄になった 光のもとをずらして写すと、かえって差が開く（6.9 → 9.9）
@@ -2168,8 +2188,56 @@ _BLEND_NAMES: dict[str, str] = {
     "比較(暗)": "darken",
 }
 
+#: 読み込んだ効果に必ず入れる値 **AviUtl の効果名で引く**
+#:
+#: 効き方そのものが AviUtl2 と違う効果は、効果に「AviUtl2 と同じ効き方」の欄を足してあり、
+#: 読み込んだ物だけがそれを選ぶ（本人の決定 2026-12-19） 既定は前からの効き方なので、
+#: 手で置いた効果と前の版の作品の見た目は変わらない
+_FIXED_PARAMS: dict[str, dict[str, ParamValue]] = {
+    "グロー": {"manner": "aviutl_glow"},
+    "発光": {"manner": "aviutl_light"},
+    "色ずれ": {"manner": "aviutl"},
+    "ノイズ": {"manner": "aviutl"},
+}
+
+#: AviUtl2 のグローの 形状 の名前（本体の文字列から拾い、1 つずつ描かせて確かめた #597）
+#: 一覧に無い名前（``逆光``）は AviUtl2 が既定の クロス(4本) で描いた
+_GLOW_SHAPE_NAMES = {
+    "通常": "normal",
+    "クロス(4本)": "cross4",
+    "クロス(6本)": "cross6",
+    "クロス(8本)": "cross8",
+    "クロス(10本)": "cross10",
+    "クロス(12本)": "cross12",
+    "ライン": "line",
+}
+
 #: 選択肢として読むパラメータ ``元の名前 -> (こちらの名前, 表示名の対応)``
 _SELECT_PARAMS: dict[str, dict[str, tuple[str, dict[str, str]]]] = {
+    "グロー": {"形状": ("shape", _GLOW_SHAPE_NAMES)},
+    # ノイズ の種類と合成モード 本体の文字列にある名前を 1 つずつ描かせた（#598）
+    "ノイズ": {
+        "ノイズの種類": (
+            "noise_type",
+            {f"Type{number}": f"type{number}" for number in range(1, 7)},
+        ),
+        "合成モード": ("blend", {"アルファ値と乗算": "alpha", "明るさと乗算": "brightness"}),
+    },
+    # 色ずれの種類 本体の文字列にある 6 つを 1 つずつ描かせた（#602） 赤緑 は赤を角度の向きへ、
+    # 緑を逆へずらす A と B は不透明な白では同じ絵で、半透明の縁の色の持ち方が違う
+    "色ずれ": {
+        "色ずれの種類": (
+            "pair",
+            {
+                "赤緑A": "rg_a",
+                "赤青A": "rb_a",
+                "緑青A": "gb_a",
+                "赤緑B": "rg_b",
+                "赤青B": "rb_b",
+                "緑青B": "gb_b",
+            },
+        )
+    },
     "グラデーション": {
         "形状": ("shape", {"線形": "linear", "円形": "radial"}),
         # 配布物は加算や乗算で重ねる使い方が多い 通常のままだと見た目が別物になる
@@ -2383,6 +2451,15 @@ def _put(
         params[spec.name] = spec.coerce(value)
 
 
+def _put_fixed(
+    definition: EffectDefinition, params: dict[str, ParamValue], name: str, value: ParamValue
+) -> None:
+    """選択肢やチェックの項目へ決まった値を入れる 仕様が無ければ何もしない"""
+    spec = definition.spec(name)
+    if spec is not None:
+        params[spec.name] = spec.coerce(value)
+
+
 def _put_raw(
     definition: EffectDefinition,
     params: dict[str, ParamValue],
@@ -2439,6 +2516,8 @@ def _filter(
         return None
 
     params = definition.default_params()
+    for name, fixed in _FIXED_PARAMS.get(entry.name, {}).items():
+        _put_fixed(definition, params, name, fixed)
     if entry.name == "扇クリッピング":
         # 形は扇で固定 中心を通る角度の範囲だけを残す
         params["shape"] = "fan"
@@ -2485,6 +2564,10 @@ def _filter(
             spec = definition.spec(colour_target)
             if spec is not None:
                 params[spec.name] = spec.coerce(_color(value))
+            if colour_target == "tint" and entry.name in _FIXED_PARAMS:
+                # 光色 が空なら元の色のまま光る 色を書いたときだけ光を塗り替える（AviUtl2 の
+                # 効き方で描くグローと発光だけ 拡散光 は前からの写し方のまま）
+                _put_fixed(definition, params, "tinted", bool(value.strip()))
             continue
 
         choice = choices.get(source_name)
