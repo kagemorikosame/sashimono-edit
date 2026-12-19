@@ -574,7 +574,7 @@ uniform float radius;
 uniform float brightness;
 uniform float edge_strength;
 uniform bool fixed_size;
-uniform int method;
+uniform int manner;
 uniform float light;
 uniform int shape;
 
@@ -684,7 +684,7 @@ vec4 aviutl2_gather() {
 
 void main() {
     // AviUtl2 と同じ効き方は 3 回に分けて描く 前からの輪の重みは 1 回だけ通し、元の絵を読む
-    if (method == 1 && radius >= 0.5) {
+    if (manner == 1 && radius >= 0.5) {
         if (u_pass < 2) { frag_color = aviutl2_smooth(u_pass == 0); return; }
         frag_color = outside_object() ? texture(u_source, v_uv) : aviutl2_gather();
         return;
@@ -784,7 +784,7 @@ uniform float core;
 uniform float twist;
 uniform float zoom;
 uniform float rotation;
-uniform int fit;
+uniform int manner;
 
 void main() {
     // 絵を円に巻く 横は真上から反時計回りの角度、縦は中心の穴の縁から外への距離（絵の上が内）
@@ -802,7 +802,7 @@ void main() {
     // 外の端までの何割の所か（ねじれに使う）と、絵の上端から何画素下を読むか
     float depth;
     float row;
-    if (fit == 1) {
+    if (manner == 1) {
         // AviUtl2 は周の長さ（幅と高さの和の 2 倍）が円周になる半径に、中心幅を足した所が外の端
         // （300x100・100x300・200x200 が直径 255、400x100 が 319、200x50 が 160 中心幅 50 で 355）
         // 中心幅の分は絵の上に透明な行を足して、中心から外の端までへ一様に巻く 穴の大きさは
@@ -1179,12 +1179,12 @@ void main() { frag_color = texture(u_texture, v_uv); }
 
 def _lens_blur_passes(params: Mapping[str, ParamValue]) -> int:
     """AviUtl2 と同じ効き方だけが均しの 2 回を要る"""
-    return 3 if params.get("method") == "aviutl2" else 1
+    return 3 if params.get("manner") == "aviutl" else 1
 
 
 def _lens_blur_unused(params: Mapping[str, ParamValue]) -> frozenset[str]:
     """「レンズぼかし」の欄で出さない項目 選んだぼかし方で効かない項目は隠す"""
-    if params.get("method") == "aviutl2":
+    if params.get("manner") == "aviutl":
         return frozenset({"brightness", "edge_strength"})
     return frozenset({"light", "shape"})
 
@@ -1246,16 +1246,13 @@ def register_optics_effects() -> None:
                 TrackSpec("brightness", tr_later("明るさ"), 0, 1000, 100, unit="%"),
                 TrackSpec("edge_strength", tr_later("輪の強さ"), 0, 20, 2, step=0.1),
                 CheckSpec("fixed_size", tr_later("大きさを変えない"), False),
-                # ぼかし方 既定は前からの輪の重み（今までの作品の見た目を変えない）
-                # AviUtl2 と同じ効き方は .aup2 と .exo から読んだ物が使う
+                # 効き方 標準は前からの輪の重み（今までの作品の見た目を変えない） AviUtl2 と同じ
+                # 効き方は明るい所を強める平らな絞りで、.aup2 と .exo から読んだ物が使う（#603）
                 SelectSpec(
-                    "method",
-                    tr_later("ぼかし方"),
-                    (
-                        ("rings", tr_later("輪を強める")),
-                        ("aviutl2", tr_later("明るい所を強める（AviUtl2 と同じ）")),
-                    ),
-                    "rings",
+                    "manner",
+                    tr_later("効き方"),
+                    (("native", tr_later("標準")), ("aviutl", tr_later("AviUtl2 と同じ"))),
+                    "native",
                 ),
                 TrackSpec("light", tr_later("光の強さ"), 0, 60, 0),
                 SelectSpec(
@@ -1322,15 +1319,13 @@ def register_optics_effects() -> None:
                 TrackSpec("twist", tr_later("ねじれ"), -3600, 3600, 0, unit=tr_later("度")),
                 TrackSpec("zoom", tr_later("拡大率"), 0, 1000, 100, unit="%"),
                 TrackSpec("rotation", tr_later("回転"), -3600, 3600, 0, unit=tr_later("度")),
-                # 輪の太さの決め方 既定は前からの絵の高さ（今までの作品の見た目を変えない）
+                # 効き方 標準は前からの絵の高さの輪（今までの作品の見た目を変えない） AviUtl2 と
+                # 同じ効き方は周の長さを円周にして巻き、.aup2 と .exo から読んだ物が使う（#601）
                 SelectSpec(
-                    "fit",
-                    tr_later("輪の太さ"),
-                    (
-                        ("height", tr_later("絵の高さ")),
-                        ("perimeter", tr_later("周の長さを円周に（AviUtl2 と同じ）")),
-                    ),
-                    "height",
+                    "manner",
+                    tr_later("効き方"),
+                    (("native", tr_later("標準")), ("aviutl", tr_later("AviUtl2 と同じ"))),
+                    "native",
                 ),
             ),
             fragment_shader=_POLAR,

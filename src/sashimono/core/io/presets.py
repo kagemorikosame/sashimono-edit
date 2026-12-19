@@ -331,14 +331,9 @@ _MANNERS: dict[str, frozenset[str]] = {
     "glow": frozenset({"aviutl_glow", "aviutl_light"}),
     "noise": frozenset({"aviutl"}),
     "color_shift": frozenset({"aviutl"}),
-}
-
-#: ``manner`` と別の名前で効き方を選ぶ物 ``種類 -> (欄の名前, 標準でない値)``
-#: 前の版は欄を知らずに捨て、前からの描き方で違う絵を黙って当てる（#599 #601 #603）
-_WAYS: dict[str, tuple[str, frozenset[str]]] = {
-    "color_key": ("measure", frozenset({"luma_chroma"})),
-    "polar": ("fit", frozenset({"perimeter"})),
-    "lens_blur": ("method", frozenset({"aviutl2"})),
+    "color_key": frozenset({"aviutl"}),
+    "polar": frozenset({"aviutl"}),
+    "lens_blur": frozenset({"aviutl"}),
 }
 
 
@@ -348,11 +343,7 @@ def _has_manner(effect: Effect) -> bool:
     前の版は ``manner`` を知らずに捨て、標準の効き方で違う絵を黙って当てる
     """
     manner = effect.params.get("manner")
-    if isinstance(manner, str) and manner in _MANNERS.get(effect.kind, frozenset()):
-        return True
-    name, ways = _WAYS.get(effect.kind, ("", frozenset()))
-    way = effect.params.get(name) if name else None
-    return isinstance(way, str) and way in ways
+    return isinstance(manner, str) and manner in _MANNERS.get(effect.kind, frozenset())
 
 
 def _has_stops(effect: Effect) -> bool:

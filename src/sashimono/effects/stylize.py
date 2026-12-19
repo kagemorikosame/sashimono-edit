@@ -576,7 +576,7 @@ uniform vec4 key_color;
 uniform float tolerance;
 uniform bool feather;
 uniform bool invert;
-uniform int measure;
+uniform int manner;
 uniform float luma_range;
 uniform float chroma_range;
 
@@ -606,7 +606,7 @@ float keyed_alpha(ivec2 at) {
 }
 
 void main() {
-    if (measure == 1) {
+    if (manner == 1) {
         // 境界補正は、残った画素の不透明度を周り 3x3 の平均にする 抜いた所と絵の外は 0 で数える
         // AviUtl2 では直線の境の内側の 1 列が 6/9（170）、角が 4/9・7/9・8/9 になった
         // 抜いた画素は 0 のまま（外へはにじまない）
@@ -931,7 +931,7 @@ def _color_key_unused(params: Mapping[str, ParamValue]) -> frozenset[str]:
 
     両方を出すと、どちらを動かせば抜け方が変わるのかが分からない
     """
-    if params.get("measure") == "luma_chroma":
+    if params.get("manner") == "aviutl":
         return frozenset({"tolerance"})
     return frozenset({"luma_range", "chroma_range"})
 
@@ -1329,16 +1329,13 @@ def register_stylize_effects() -> None:
             category=tr_later("合成"),
             parameters=(
                 ColorSpec("key_color", tr_later("抜く色"), (0.0, 0.0, 0.0, 1.0)),
-                # 近さの測り方 既定は前からの色の差（今までの作品の見た目を変えない）
-                # 輝度と色差は AviUtl2 のカラーキーと同じ効き方で、.aup2 と .exo から読んだ物が使う
+                # 効き方 標準は前からの色の差（今までの作品の見た目を変えない） AviUtl2 と同じ
+                # 効き方は輝度と色差で測り、.aup2 と .exo から読んだ物が使う（#599）
                 SelectSpec(
-                    "measure",
-                    tr_later("近さの測り方"),
-                    (
-                        ("distance", tr_later("色の差")),
-                        ("luma_chroma", tr_later("輝度と色差（AviUtl2 と同じ効き方）")),
-                    ),
-                    "distance",
+                    "manner",
+                    tr_later("効き方"),
+                    (("native", tr_later("標準")), ("aviutl", tr_later("AviUtl2 と同じ"))),
+                    "native",
                 ),
                 TrackSpec("tolerance", tr_later("許容範囲"), 0, 100, 10, unit="%"),
                 # 輝度と色差で測るときの範囲 8 ビットの値を 0〜4096 に引き伸ばした段で数える

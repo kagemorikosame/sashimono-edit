@@ -448,7 +448,7 @@ _PARAMS: dict[str, dict[str, _Param]] = {
     },
     "色ずれ": {"ずれ幅": _Param("shift"), "角度": _Param("angle"), "強さ": _Param("strength")},
     # 範囲はどちらも 8 ビットの値を 0〜4096 に引き伸ばした段 AviUtl2 と同じ測り方
-    # （measure の luma_chroma）で抜く 前は 色差範囲 を色の差の % へ入れ、既定の 400 が上限の
+    # （manner の aviutl）で抜く 前は 色差範囲 を色の差の % へ入れ、既定の 400 が上限の
     # 100% に張り付いて絵が全部抜けていた（#599）
     "カラーキー": {
         "輝度範囲": _Param("luma_range"),
@@ -478,7 +478,7 @@ _PARAMS: dict[str, dict[str, _Param]] = {
         "高さ": _Param("amplitude"),
         "周期": _Param("period"),
     },
-    # 外形の大きさは周の長さで決める（fit の perimeter :func:`_filter` #601）
+    # 外形の大きさは周の長さで決める（manner の aviutl :func:`_filter` #601）
     # 拡大率 は 50 でも 100 と 1 画素も違わなかったので 100 より下は 100 にする
     # 渦巻 は外の端で何周ねじるか 1 で外の端が反時計回りに 1 周ずれた（AviUtl2 で測った）
     # 回転 は正で時計回り
@@ -2236,9 +2236,9 @@ _FIXED_PARAMS: dict[str, dict[str, ParamValue]] = {
     "ノイズ": {"manner": "aviutl"},
     # カラーキー・極座標変換・レンズブラーは AviUtl2 に描かせた絵で決まりを測った
     # （#599 #601 #603 ``aviutl_filter_probes.py --key-polar-blur``）
-    "カラーキー": {"measure": "luma_chroma"},
-    "極座標変換": {"fit": "perimeter"},
-    "レンズブラー": {"method": "aviutl2"},
+    "カラーキー": {"manner": "aviutl"},
+    "極座標変換": {"manner": "aviutl"},
+    "レンズブラー": {"manner": "aviutl"},
 }
 
 #: AviUtl2 のグローの 形状 の名前（本体の文字列から拾い、1 つずつ描かせて確かめた #597）

@@ -38,7 +38,6 @@ from sashimono.core.model import (
 from sashimono.core.timebase import FrameRate
 from sashimono.effects import registry
 from sashimono.effects.sources import SHAPE
-from sashimono.effects.spec import SelectSpec
 from sashimono.engine.decode import probe_media
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.render import FrameRenderer
@@ -75,7 +74,7 @@ class TestReading:
             "カラーキー", 輝度範囲="400", 色差範囲="300", 境界補正="0", 基準色="8c6478"
         )
         assert effect.kind == "color_key"
-        assert effect.params["measure"] == "luma_chroma"
+        assert effect.params["manner"] == "aviutl"
         assert _value(effect.params["luma_range"]) == 400.0
         assert _value(effect.params["chroma_range"]) == 300.0
         assert effect.params["feather"] is False
@@ -92,7 +91,7 @@ class TestReading:
         effect, report = _mapped(
             "極座標変換", 中心幅="10", 拡大率="200.00", 回転="90.00", 渦巻="1.000"
         )
-        assert effect.params["fit"] == "perimeter"
+        assert effect.params["manner"] == "aviutl"
         assert _value(effect.params["zoom"]) == 200.0
         assert _value(effect.params["rotation"]) == 90.0
         # 渦巻 は外の端で何周ねじるか 1 で 1 周（前は 1 度として読んでいた）
@@ -107,7 +106,7 @@ class TestReading:
     def test_the_lens_blur_reads_the_light_and_the_shape(self) -> None:
         # 光の強さを落とすと明るい点が 151 のところ 64 ほどに沈み、形は円のままになる
         effect, report = _mapped("レンズブラー", 範囲="5", 光の強さ="32.0", 形状="六角形")
-        assert effect.params["method"] == "aviutl2"
+        assert effect.params["manner"] == "aviutl"
         assert _value(effect.params["light"]) == 32.0
         assert effect.params["shape"] == "hexagon"
         # 明るさの倍率は元のまま 光の強さを入れると暗い板になっていた（#170）
@@ -147,26 +146,14 @@ class TestReading:
         plain = Preset(name="前と同じ", effects=(Effect(effect.kind),)).to_dict()
         assert plain["version"] == 1
 
-    def test_the_preset_ways_match_the_effects(self) -> None:
-        # 版を決める表とエフェクトの選択肢がずれると、新しい描き方のプリセットが前の版へ黙って届く
-        from sashimono.core.io.presets import _WAYS
+    @pytest.mark.parametrize("kind", ["color_key", "polar", "lens_blur"])
+    def test_an_old_project_keeps_the_old_look(self, kind: str) -> None:
+        # 足した欄の無い前の .sme は、前からの描き方（標準の効き方）で開く 選んだ効き方を
+        # 前の版へ黙って渡さない表（presets._MANNERS）も、この 3 つを知っている
+        from sashimono.core.io.presets import _MANNERS
 
-        for kind, (name, ways) in _WAYS.items():
-            spec = registry.require(kind).spec(name)
-            assert isinstance(spec, SelectSpec)
-            assert {key for key, _ in spec.choices} - {spec.default_value()} == ways
-
-    @pytest.mark.parametrize(
-        ("kind", "name", "old"),
-        [
-            ("color_key", "measure", "distance"),
-            ("polar", "fit", "height"),
-            ("lens_blur", "method", "rings"),
-        ],
-    )
-    def test_an_old_project_keeps_the_old_look(self, kind: str, name: str, old: str) -> None:
-        # 足した欄の無い前の .sme は、前からの描き方で開く
-        assert registry.require(kind).normalize({})[name] == old
+        assert registry.require(kind).normalize({})["manner"] == "native"
+        assert _MANNERS[kind] == frozenset({"aviutl"})
 
 
 # --- 描き方 --------------------------------------------------------------------------------
