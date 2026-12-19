@@ -20,8 +20,9 @@ import numpy as np
 import pytest
 
 from sashimono.compat.aviutl.exo import ExoEntry
-from sashimono.compat.aviutl.mapping import _filter
+from sashimono.compat.aviutl.mapping import _filter, script_filter_effects
 from sashimono.compat.aviutl.report import CompatibilityReport
+from sashimono.core.io.serialize import FORMAT_VERSION, project_from_dict, project_to_dict
 from sashimono.core.model import (
     AnimatedValue,
     Clip,
@@ -206,9 +207,19 @@ class TestMappingCoversDefaults:
         assert _value(effect, "speed") == pytest.approx(100.0)
 
     def test_blink_speed_is_times_per_second(self) -> None:
-        # 秒のまま入れると 速さ 2 が 2 秒に 1 回の点滅になり、4 倍遅い
+        # 秒として読むと 速さ 2 が 2 秒に 1 回の点滅になり、4 倍遅い
         effect, _ = _mapped("点滅", **{**DEFAULTS["点滅"], "速さ": "2.00"})
-        assert _value(effect, "interval") == pytest.approx(0.5)
+        assert _value(effect, "rate") == pytest.approx(2.0)
+
+    def test_moving_blink_speed_is_joined_as_a_speed(self) -> None:
+        # 端の速さを周期へ直してから結ぶと、速さ 1 から 4 の途中（2.5）の周期が 0.4 秒でなく
+        # 0.625 秒になる 速さのまま結び、描くときに逆数にする
+        entry = _entry("点滅", **{**DEFAULTS["点滅"], "速さ": "1.00,4.00,直線移動,0"})
+        effect = _filter(entry, (0, 60), CompatibilityReport())
+        assert effect is not None
+        rate = effect.params["rate"]
+        assert isinstance(rate, AnimatedValue)
+        assert rate.at(30) == pytest.approx(2.5)
 
     def test_shake_period_is_in_frames(self) -> None:
         # 秒として読むと 周期 4 で 4 秒に 1 度しか動かない
@@ -220,6 +231,25 @@ class TestOldWorksKeepTheirLook:
     """欄の無い古い .sme は今の効き方で開く"""
 
     @pytest.mark.parametrize(
+        "name", ["振動", "震える", "砕け散る", "点滅", "リール回転", "エッジ抽出"]
+    )
+    def test_script_requests_keep_the_previous_mapping(self, name: str) -> None:
+        # スクリプトの obj.effect は描くたびに写す ここで AviUtl2 と同じ効き方を選ぶと、
+        # 保存済みの作品のスクリプトの見た目まで変わる
+        (effect,) = script_filter_effects(name, {}, report=CompatibilityReport())
+        assert effect.params[BEHAVIOR] == NATIVE
+
+    def test_script_particles_stay_the_previous_effect(self) -> None:
+        # 新しい dissolve へ写すと、保存済みの作品のスクリプトの粒子化の見た目が変わる
+        (effect,) = script_filter_effects("粒子化", {}, report=CompatibilityReport())
+        assert effect.kind == "particles"
+
+    def test_script_shake_period_keeps_the_previous_field(self) -> None:
+        # 周期 を新しい欄へ写すと、標準 の効き方では使われず既定の間隔で揺れる
+        (effect,) = script_filter_effects("振動", {"周期": 3.0}, report=CompatibilityReport())
+        assert _value(effect, "interval") == pytest.approx(3.0)
+
+    @pytest.mark.parametrize(
         "kind", ["repeat_opacity", "random_move", "crash", "reel_spin", "edge_detect"]
     )
     def test_missing_behavior_falls_back_to_native(self, kind: str) -> None:
@@ -229,6 +259,29 @@ class TestOldWorksKeepTheirLook:
         assert spec is not None
         assert spec.coerce(None) == NATIVE
         assert definition.default_params()[BEHAVIOR] == NATIVE
+
+
+class TestSavedBehavior:
+    """効き方の欄は保存と読み込みで往復し、前の版には「更新してください」で止めさせる"""
+
+    def test_behavior_round_trips(self) -> None:
+        # 欄が保存で落ちると、読み込んだ作品を開き直したときに今の効き方へ戻る
+        effect, _ = _mapped("振動", **DEFAULTS["振動"])
+        project = Project.create(ProjectSettings(width=WIDTH, height=HEIGHT))
+        clip = Clip(timeline_start=0, duration=60, source=_square(), effects=(effect,))
+        project = project.with_timeline(
+            project.timeline.__class__(
+                rate=project.rate, tracks=(Track(kind=TrackKind.VIDEO, clips=(clip,)),)
+            )
+        )
+        data = project_to_dict(project)
+        assert data["version"] >= 11
+        (loaded,) = project_from_dict(data).timeline.tracks[0].clips
+        assert loaded.effects[0].params[BEHAVIOR] == AVIUTL
+
+    def test_the_previous_version_is_told_to_update(self) -> None:
+        # 10 までの本体は効き方の欄と粒子化（dissolve）を知らず、黙って欠けた絵を描く
+        assert FORMAT_VERSION >= 11
 
 
 class TestBlink:
@@ -248,6 +301,15 @@ class TestBlink:
         images = draw(_square(), (effect,), range(40))
         levels = [image[200, 200, 0] / 255.0 for image in images]
         assert levels == pytest.approx(self.RATIO25, abs=0.02)
+
+    def test_full_ratio_stays_lit_when_the_cycle_splits_a_frame(self, draw: Draw) -> None:
+        # 60fps・速さ 7 は周期がフレームの長さで割り切れない 周期の番号を頭の時刻で数えると、
+        # 周期より先の時刻を見て、点滅割合 100 でも区切りのフレームで消えた（#645 のレビュー）
+        effect, _ = _mapped(
+            "点滅", 速さ="7.00", 点滅割合="100.0", 点灯速度="100.0", 消灯速度="100.0"
+        )
+        images = draw(_square(), (effect,), range(30))
+        assert all(int(image[200, 200, 0]) == 255 for image in images)
 
     def test_default_goes_dark_on_the_last_frame_of_a_cycle(self, draw: Draw) -> None:
         # 頭のフレームから数えると 1 フレーム早く消えた 時刻はフレームの終わりで数える

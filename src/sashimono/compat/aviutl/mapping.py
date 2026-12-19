@@ -250,11 +250,6 @@ def _hundredfold(value: float) -> float:
     return value * 100.0
 
 
-def _per_second(value: float) -> float:
-    """1 秒の回数を 1 回の長さ（秒）へ 0 は止まった点滅なので一番長い周期にする"""
-    return 1.0 / value if value > 0.0 else 60.0
-
-
 def _byte_percent(value: float) -> float:
     """AviUtl の 0..255 の刻みを 0..100% へ"""
     return value * 100.0 / 255.0
@@ -519,9 +514,9 @@ _PARAMS: dict[str, dict[str, _Param]] = {
         "角度": _Param("angle"),
     },
     "反復移動": {"距離": _Param("move_x"), "速さ": _Param("interval")},
-    # 点滅 速さ は 1 秒に点く回数 周期（秒）へは逆数で写す（#604 の m6bl）
+    # 点滅 速さ は 1 秒に点く回数 回数のまま写し、描くときに逆数にする（#604 の m6bl）
     "点滅": {
-        "速さ": _Param("interval", _per_second),
+        "速さ": _Param("rate"),
         "点滅割合": _Param("duty"),
         "点灯速度": _Param("rise"),
         "消灯速度": _Param("fall"),
@@ -2466,16 +2461,58 @@ def _put_raw(
     return True
 
 
+#: スクリプトの ``obj.effect`` で頼まれたときの、#600 #604 より前の写し方
+#: スクリプトは描くたびに写すので、写し方を変えると保存済みの作品の見た目まで変わる
+#: スクリプトの道には読み込み元が届かないので、前の写し方のままにして今の見た目を残す
+#: （今の見た目を残すのは本人の決定 2026-12-19）
+_LEGACY_PARAMS: dict[str, dict[str, _Param]] = {
+    "エッジ抽出": {"強さ": _Param("strength"), "しきい値": _Param("radius")},
+    "リール回転": {"回転数": _Param("rotation")},
+    "砕け散る": {
+        "開始時間": _Param("start"),
+        "再生速度": _Param("speed"),
+        "破片サイズ": _Param("size"),
+        "速度": _Param("fly"),
+        "重力": _Param("fall"),
+        "時間差": _Param("delay"),
+        "距離影響": _Param("impact"),
+    },
+    "粒子化": {
+        "開始時間": _Param("preroll"),
+        "起点X": _Param("emitter_x"),
+        # 放つ位置の Y は YMM4 に合わせて下が正のまま持つ（表示名にも書いてある）
+        "起点Y": _Param("emitter_y"),
+        "粒子速度": _Param("speed"),
+        "角度": _Param("emit_angle"),
+        "ゆらぎ": _Param("turbulence"),
+    },
+    "振動": {
+        "X": _Param("range_x"),
+        "Y": _Param("range_y"),
+        "Z": _Param("range_z"),
+        "周期": _Param("interval"),
+    },
+    "震える": {"振幅": _Param("range_x", also="range_y"), "間隔": _Param("interval")},
+    "点滅": {"速さ": _Param("interval"), "点滅割合": _Param("opacity")},
+}
+
+#: 前の写し方での写し先が今と違うフィルタ
+_LEGACY_FILTERS: dict[str, str] = {"粒子化": "particles"}
+
+
 def _filter(
     entry: ExoEntry,
     points: tuple[int, ...],
     log: CompatibilityReport,
     *,
     names: dict[str, _Param] | None = None,
+    aviutl_behavior: bool = True,
 ) -> Effect | None:
     """フィルタをエフェクトへ
 
     ``names`` は項目の対応を差し替えるとき（:func:`script_filter_effects`）
+    ``aviutl_behavior`` を外すと、AviUtl2 と同じ効き方を選ばず #600 #604 より前の写し方にする
+    （:data:`_LEGACY_PARAMS`）
     """
     if entry.name == "アニメーション効果":
         return _animation(entry, points, log)
@@ -2492,6 +2529,8 @@ def _filter(
     if kind is None:
         log.note_missing(f"フィルタ: {entry.name}")
         return None
+    if not aviutl_behavior:
+        kind = _LEGACY_FILTERS.get(entry.name, kind)
 
     definition = registry.get(kind)
     if definition is None:  # pragma: no cover - 対応表の種別は必ずある
@@ -2499,7 +2538,7 @@ def _filter(
 
     params = definition.default_params()
     behavior = _AVIUTL_BEHAVIOR.get(entry.name)
-    if behavior is not None:
+    if behavior is not None and aviutl_behavior:
         params[BEHAVIOR] = behavior
     if entry.name == "扇クリッピング":
         # 形は扇で固定 中心を通る角度の範囲だけを残す
@@ -2512,6 +2551,8 @@ def _filter(
         handled_extra: tuple[str, ...] = ("中心の位置を変更",)
     else:
         handled_extra = ()
+    if names is None and not aviutl_behavior:
+        names = _LEGACY_PARAMS.get(entry.name)
     if names is None:
         names = _PARAMS.get(entry.name, {})
     colours = _COLOR_PARAMS.get(entry.name, {})
@@ -2643,7 +2684,8 @@ def script_filter_effects(
         for side in ("上", "下", "左", "右"):
             params.setdefault(side, "0")
     entry = ExoEntry(name=name, params=params)
-    effect = _filter(entry, (), log, names=_SCRIPT_PARAMS.get(name))
+    # スクリプトの道には読み込み元が届かない 保存済みの作品の見た目を変えないよう前の写し方にする
+    effect = _filter(entry, (), log, names=_SCRIPT_PARAMS.get(name), aviutl_behavior=False)
     if effect is None:
         return ()
     if name == "クリッピング":

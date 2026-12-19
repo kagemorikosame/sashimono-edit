@@ -597,6 +597,8 @@
     "広がる速さ": "Spread speed",
     "ゆらぎ": "Wobble",
     "ゆがみ": "Distortion",
-    "粒の大きさ": "Grain size"
+    "粒の大きさ": "Grain size",
+    "1 秒の回数": "Times per second",
+    "回": "times"
   }
 }

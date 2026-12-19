@@ -343,7 +343,7 @@ void main() {
 """
 )
 
-#: AviUtl2 の 点滅 周期（``interval`` 秒）の頭から ``duty`` の割合だけ点き、残りは消える
+#: AviUtl2 の 点滅 周期（1 / ``rate`` 秒）の頭から ``duty`` の割合だけ点き、残りは消える
 #: 点く所は頭から ``(1 - rise) x 点いている長さ`` かけて 0 から 1 へ、消える所は点き終わりから
 #: ``(1 - fall) x 消えている長さ`` かけて 1 から 0 へ直線で変わる 速さ 100 で一瞬
 #: AviUtl2 に 速さ・点滅割合・点灯速度・消灯速度 を変えた白い四角を描かせ、1 フレームずつの
@@ -352,9 +352,16 @@ void main() {
 #: 頭のフレームから数えると、点滅割合 50 の白い四角が 1 フレーム早く消えた
 _BLINK = """
 float blink_level() {
-    float span = max(interval, 0.0001);
-    float cycle = floor(u_time / span + 1e-4);
-    float u = u_time + 1.0 / max(u_fps, 1.0) - cycle * span;
+    // 速さ（1 秒の回数）のまま持って描くときに逆数にする 周期へ直してから値を結ぶと、
+    // 速さを動かしたときの途中の周期が AviUtl2 と違う（1 から 4 の途中 2.5 で 0.625 秒）
+    // 0 は止まった点滅 周期の頭のまま進まない
+    float span = rate > 1e-4 ? 1.0 / rate : 1e6;
+    // 周期の中の時刻はフレームの終わりの時刻から求め、区切りちょうどは前の周期の終わりにする
+    // 周期の番号を頭の時刻で数えると、周期がフレームの長さで割り切れないとき
+    // （60fps・速さ 7）に周期より先の時刻を見て、点滅割合 100 でも消えた
+    float t = u_time + 1.0 / max(u_fps, 1.0);
+    float cycle = max(ceil(t / span - 1e-4) - 1.0, 0.0);
+    float u = t - cycle * span;
     float on_span = clamp(duty / 100.0, 0.0, 1.0) * span;
     if (u <= on_span + 1e-5) {
         float ramp = (1.0 - clamp(rise / 100.0, 0.0, 1.0)) * on_span;
@@ -371,6 +378,7 @@ uniform float opacity;
 uniform float interval;
 uniform int easing;
 uniform int easing_mode;
+uniform float rate;
 uniform float duty;
 uniform float rise;
 uniform float fall;
@@ -1414,7 +1422,8 @@ def register_motion_effects() -> None:
                     "interval", tr_later("周期"), 0.01, 60, 1, step=0.01, unit=tr_later("秒")
                 ),
                 *_easing(),
-                # 下の 3 つは AviUtl2 と同じ効き方（点滅）のときだけ使う（:data:`_BLINK`）
+                # 下の 4 つは AviUtl2 と同じ効き方（点滅）のときだけ使う（:data:`_BLINK`）
+                TrackSpec("rate", tr_later("1 秒の回数"), 0, 60, 1, step=0.01, unit=tr_later("回")),
                 TrackSpec("duty", tr_later("点いている割合"), 0, 100, 50, unit="%"),
                 TrackSpec("rise", tr_later("点く速さ"), 0, 100, 100, unit="%"),
                 TrackSpec("fall", tr_later("消える速さ"), 0, 100, 100, unit="%"),

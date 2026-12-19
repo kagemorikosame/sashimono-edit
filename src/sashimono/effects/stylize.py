@@ -757,8 +757,11 @@ uniform int behavior;
 // しきい値（%）以下の所は残さない 50 で升の境が消えた（#604 ``tools/aviutl_motion_probes.py``
 // の m6ed 4 色の升の境は 2 画素幅の 255）
 vec2 edge_texel(ivec2 offset) {
-    vec2 low = u_object.xy + 0.5;
-    vec2 high = max(u_object.zw - 0.5, low);
+    // 絵の範囲は画面の外や広げた範囲まで伸びることがある バッファの外を texelFetch で読むと
+    // 値が決まらず（GL 4.3）、画面の端に線が出うるので、バッファの大きさでも切る
+    vec2 last = vec2(textureSize(u_texture, 0)) - 0.5;
+    vec2 low = clamp(u_object.xy + 0.5, vec2(0.5), last);
+    vec2 high = clamp(max(u_object.zw - 0.5, low), low, last);
     ivec2 at = ivec2(clamp(floor(gl_FragCoord.xy) + vec2(offset), low, high));
     vec4 c = texelFetch(u_texture, at, 0);
     float luma = dot(to_srgb(max(c.rgb, 0.0)), vec3(0.299, 0.587, 0.114)) * c.a;

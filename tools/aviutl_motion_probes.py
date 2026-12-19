@@ -201,6 +201,10 @@ def command_measure(work: Path, only: str = "") -> int:
     heads = tuple(head.strip() for head in only.split(",") if head.strip())
     if heads:
         cases = [case for case in cases if str(case["name"]).startswith(heads)]
+        if not cases:
+            # 名前を打ち間違えると空の結果を書いて 0 で終わり、測った物と区別できない
+            print(f"--only {only} に当たる見本がありません")
+            return 1
     spans = {
         str(case["name"]): range(int(case["start"]), int(case["start"]) + int(case["length"]))
         for case in cases
@@ -240,7 +244,11 @@ def command_measure(work: Path, only: str = "") -> int:
         for case in cases:
             name = str(case["name"])
             objects = base.layer_objects(case, scratch, settings.frame_rate, report)
-            project, _ = aviutl_compare.placed_project(objects, settings, int(case["start"]))
+            project, lacking = aviutl_compare.placed_project(objects, settings, int(case["start"]))
+            if lacking:
+                # 素材の無い絵を比べると、差だけ大きい測りを正しい結果として残してしまう
+                print(aviutl_compare.lacking_note(name, lacking))
+                return 1
             if renderer is None:
                 renderer = FrameRenderer(project)
             else:
@@ -267,10 +275,11 @@ def command_measure(work: Path, only: str = "") -> int:
     finally:
         if renderer is not None:
             renderer.close()
-    target = work / ("measure.json" if not heads else f"measure_{'_'.join(heads)}.json")
-    target.write_text(json.dumps(rows, ensure_ascii=False, indent=1), "utf-8")
+    # 絞って測ったときは名前を分け、全部を測った結果を上書きしない（絵も同じ名前で分ける）
+    stem = "measure" if not heads else f"measure_{'_'.join(heads)}"
+    (work / f"{stem}.json").write_text(json.dumps(rows, ensure_ascii=False, indent=1), "utf-8")
     arrays: dict[str, Any] = dict(pictures)
-    np.savez_compressed(work / "measure.npz", **arrays)
+    np.savez_compressed(work / f"{stem}.npz", **arrays)
     for line in report.lines():
         print(f"  記録: {line}")
     return 0
