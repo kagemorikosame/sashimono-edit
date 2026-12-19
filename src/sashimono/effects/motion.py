@@ -13,10 +13,10 @@ YMM4 の配布テンプレートに出てくるものを、同じ効き方にな
 from __future__ import annotations
 
 from sashimono.core.i18n import fill_later, tr_later
-from sashimono.effects.behavior import AVIUTL, AVIUTL_TREMBLE, behavior_spec
 from sashimono.effects.builtin import PIECE_PRELUDE, PRELUDE
 from sashimono.effects.definition import EffectDefinition, Pieces, registry
 from sashimono.effects.easing import EASING_KINDS, EASING_MODES
+from sashimono.effects.manner import AVIUTL, AVIUTL_TREMBLE, manner_spec
 from sashimono.effects.spec import CheckSpec, GridSpec, SelectSpec, TrackSpec, ValueSpec
 
 __all__ = ["EASING_KINDS", "EASING_MODES", "MESH_MAX_POINTS", "register_motion_effects"]
@@ -125,7 +125,7 @@ uniform int seed;
 uniform float angle;
 uniform bool random_strength;
 uniform float period;
-uniform int behavior;
+uniform int manner;
 
 // AviUtl2 の 振動 周期（フレーム）ごとに向きを裏返し、半周期の正弦で行って戻る
 // ランダムに強さを変える は半周期ごと・軸ごとに振れ幅を 0〜1 倍で選び直す 周期 1 は正弦が
@@ -165,13 +165,13 @@ float tremble_value(float salt, float reach) {
 
 void main() {
     vec2 pixel = v_uv * u_size;
-    if (behavior == 1) {
+    if (manner == 1) {
         vec3 v = shake_offset();
         vec2 centre = object_center() + v.xy;
         frag_color = sample_pixel(object_center() + (pixel - centre) / depth_scale(v.z));
         return;
     }
-    if (behavior == 2) {
+    if (manner == 2) {
         vec2 offset = vec2(tremble_value(21.0, range_x), -tremble_value(22.0, range_y));
         float turn_ = radians(tremble_value(23.0, angle));
         vec2 centre = object_center() + offset;
@@ -382,14 +382,14 @@ uniform float rate;
 uniform float duty;
 uniform float rise;
 uniform float fall;
-uniform int behavior;
+uniform int manner;
 """
     + _WAVE
     + _BLINK
     + """
 void main() {
     vec4 color = texture(u_texture, v_uv);
-    if (behavior == 1) {
+    if (manner == 1) {
         frag_color = vec4(color.rgb, color.a * blink_level());
         return;
     }
@@ -885,7 +885,7 @@ uniform float delay;
 uniform float impact;
 uniform float spread;
 uniform float spin;
-uniform int behavior;
+uniform int manner;
 
 // AviUtl2 の 砕け散る 時間差 と 距離影響 の分だけ遅れて崩れ始め、中心から外へ 速度 で飛びながら
 // 重力 で落ちる ランダム方向 は外への向きを振り、ランダム回転 は欠片を奥行きの向きに回す
@@ -928,7 +928,7 @@ void crash_aviutl(vec2 index, vec2 home) {
 void main() {
     vec2 index = piece_index();
     vec2 home = piece_home();
-    if (behavior == 1) {
+    if (manner == 1) {
         crash_aviutl(index, home);
         return;
     }
@@ -1342,7 +1342,7 @@ def register_motion_effects() -> None:
                 TrackSpec("angle", tr_later("回転の幅"), 0, 360, 0, step=1, unit=tr_later("度")),
                 CheckSpec("random_strength", tr_later("強さを選び直す"), True),
                 TrackSpec("period", tr_later("周期"), 0, 600, 1, step=1, unit=tr_later("フレーム")),
-                behavior_spec(
+                manner_spec(
                     (AVIUTL, tr_later("AviUtl2 の振動と同じ")),
                     (AVIUTL_TREMBLE, tr_later("AviUtl2 の震えると同じ")),
                 ),
@@ -1427,7 +1427,7 @@ def register_motion_effects() -> None:
                 TrackSpec("duty", tr_later("点いている割合"), 0, 100, 50, unit="%"),
                 TrackSpec("rise", tr_later("点く速さ"), 0, 100, 100, unit="%"),
                 TrackSpec("fall", tr_later("消える速さ"), 0, 100, 100, unit="%"),
-                behavior_spec(),
+                manner_spec(),
             ),
             fragment_shader=_REPEAT_OPACITY,
         ),
@@ -1658,7 +1658,7 @@ def register_motion_effects() -> None:
                 TrackSpec("impact", tr_later("衝撃"), 0, 1000, 100, unit="%"),
                 TrackSpec("spread", tr_later("散らばり"), 0, 1000, 100, unit="%"),
                 TrackSpec("spin", tr_later("欠片の回転"), 0, 1000, 0, unit="%"),
-                behavior_spec(),
+                manner_spec(),
             ),
             fragment_shader=_CRASH,
             pieces=Pieces(size="size", minimum=4.0, vertex_shader=_CRASH_PIECE),

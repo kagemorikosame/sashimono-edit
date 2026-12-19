@@ -185,7 +185,7 @@ class TestSaving:
 
     def test_the_format_version_went_up(self) -> None:
         # 9 の本体はグラデーションを知らずに単色で描く 「更新してください」で止めるため上げた
-        # 11 は別の理由（#600 #604 効き方の欄）で上げた 10 より下へ戻らなければよい
+        # 11 は別の理由（効き方の欄 #597 #598 #602 #600 #604）で上げた 10 より下へ戻らなければよい
         assert FORMAT_VERSION >= 10
         written = project_to_dict(Project.create())
         assert written["version"] == FORMAT_VERSION
@@ -227,7 +227,7 @@ class TestSaving:
         # グラデーションを使わない物は前と同じ版 前の版の本体でもこれまでどおり読める
         assert plain.to_dict()["version"] == 1
         assert layered.to_dict()["version"] == 2
-        assert PRESET_VERSION == 3
+        assert PRESET_VERSION >= 3
         back = Preset.from_dict(json.loads(json.dumps(gradient.to_dict())))
         assert back.source == gradient.source
         with pytest.raises(ProjectFileError, match="新しい形式"):

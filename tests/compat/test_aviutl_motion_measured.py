@@ -7,12 +7,13 @@ AviUtl2 v2.1.6a に書き出させて読んだ物 ここへ定数で持ち、読
 乱数で動く物（振動・震える・砕け散る・粒子化）は画素ではなく統計（振れ幅・向きの入れ替わり・
 重心の落ち方・穴の広がり）で見る
 
-写し先の効果は「効き方」の欄（:mod:`sashimono.effects.behavior`）で AviUtl2 の効き方を選ぶ
+写し先の効果は「効き方」の欄（:mod:`sashimono.effects.manner`）で AviUtl2 の効き方を選ぶ
 欄の無い古い作品は今の効き方のまま開く（本人の決定 2026-12-19）
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Iterator
 from typing import ClassVar
 
@@ -22,6 +23,8 @@ import pytest
 from sashimono.compat.aviutl.exo import ExoEntry
 from sashimono.compat.aviutl.mapping import _filter, script_filter_effects
 from sashimono.compat.aviutl.report import CompatibilityReport
+from sashimono.core.io.presets import FORMAT_VERSION as PRESET_VERSION
+from sashimono.core.io.presets import Preset
 from sashimono.core.io.serialize import FORMAT_VERSION, project_from_dict, project_to_dict
 from sashimono.core.model import (
     AnimatedValue,
@@ -35,7 +38,7 @@ from sashimono.core.model import (
 )
 from sashimono.core.timebase import FrameRate
 from sashimono.effects import registry
-from sashimono.effects.behavior import AVIUTL, AVIUTL_TREMBLE, BEHAVIOR, NATIVE
+from sashimono.effects.manner import AVIUTL, AVIUTL_TREMBLE, MANNER, NATIVE
 from sashimono.effects.sources import SHAPE
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.render import FrameRenderer, RenderQuality
@@ -178,7 +181,7 @@ class TestMappingCoversDefaults:
         assert report.lines() == ()
 
     @pytest.mark.parametrize(
-        ("name", "behavior"),
+        ("name", "manner"),
         [
             ("振動", AVIUTL),
             ("震える", AVIUTL_TREMBLE),
@@ -188,10 +191,10 @@ class TestMappingCoversDefaults:
             ("エッジ抽出", AVIUTL),
         ],
     )
-    def test_imported_effects_use_the_aviutl_behavior(self, name: str, behavior: str) -> None:
+    def test_imported_effects_use_the_aviutl_manner(self, name: str, manner: str) -> None:
         # 標準 のまま写すと、測った決まりを足しても読み込んだ作品に効かない
         effect, _ = _mapped(name, **DEFAULTS[name])
-        assert effect.params[BEHAVIOR] == behavior
+        assert effect.params[MANNER] == manner
 
     def test_particles_become_the_dissolve(self) -> None:
         # YMM4 のパーティクル（放ち口から写しを放つ）へ写すと、AviUtl2 で元の四角のまま残る
@@ -237,7 +240,7 @@ class TestOldWorksKeepTheirLook:
         # スクリプトの obj.effect は描くたびに写す ここで AviUtl2 と同じ効き方を選ぶと、
         # 保存済みの作品のスクリプトの見た目まで変わる
         (effect,) = script_filter_effects(name, {}, report=CompatibilityReport())
-        assert effect.params[BEHAVIOR] == NATIVE
+        assert effect.params[MANNER] == NATIVE
 
     def test_script_particles_stay_the_previous_effect(self) -> None:
         # 新しい dissolve へ写すと、保存済みの作品のスクリプトの粒子化の見た目が変わる
@@ -252,19 +255,19 @@ class TestOldWorksKeepTheirLook:
     @pytest.mark.parametrize(
         "kind", ["repeat_opacity", "random_move", "crash", "reel_spin", "edge_detect"]
     )
-    def test_missing_behavior_falls_back_to_native(self, kind: str) -> None:
+    def test_missing_manner_falls_back_to_native(self, kind: str) -> None:
         # 欄の無い古い .sme が AviUtl2 の効き方で開くと、今までの作品の見た目が変わる
         definition = registry.require(kind)
-        spec = definition.spec(BEHAVIOR)
+        spec = definition.spec(MANNER)
         assert spec is not None
         assert spec.coerce(None) == NATIVE
-        assert definition.default_params()[BEHAVIOR] == NATIVE
+        assert definition.default_params()[MANNER] == NATIVE
 
 
-class TestSavedBehavior:
+class TestSavedManner:
     """効き方の欄は保存と読み込みで往復し、前の版には「更新してください」で止めさせる"""
 
-    def test_behavior_round_trips(self) -> None:
+    def test_manner_round_trips(self) -> None:
         # 欄が保存で落ちると、読み込んだ作品を開き直したときに今の効き方へ戻る
         effect, _ = _mapped("振動", **DEFAULTS["振動"])
         project = Project.create(ProjectSettings(width=WIDTH, height=HEIGHT))
@@ -277,7 +280,30 @@ class TestSavedBehavior:
         data = project_to_dict(project)
         assert data["version"] >= 11
         (loaded,) = project_from_dict(data).timeline.tracks[0].clips
-        assert loaded.effects[0].params[BEHAVIOR] == AVIUTL
+        assert loaded.effects[0].params[MANNER] == AVIUTL
+
+    @pytest.mark.parametrize(
+        "name", ["振動", "震える", "砕け散る", "点滅", "リール回転", "エッジ抽出"]
+    )
+    def test_a_preset_with_an_aviutl_manner_is_written_as_version_4(self, name: str) -> None:
+        # 0.2.9 までの本体は効き方の欄を捨てて標準の効き方で黙って当てるので、新しい版で書く
+        effect, _ = _mapped(name, **DEFAULTS[name])
+        written = Preset(name="互換", effects=(effect,)).to_dict()
+        assert written["version"] == PRESET_VERSION == 4
+        assert Preset.from_dict(json.loads(json.dumps(written))).effects == (effect,)
+
+    def test_a_preset_with_the_dissolve_is_written_as_version_4(self) -> None:
+        # 0.2.9 までの本体は粒子化（dissolve）を知らず、黙って描かない
+        effect, _ = _mapped("粒子化", **DEFAULTS["粒子化"])
+        assert Preset(name="互換", effects=(effect,)).to_dict()["version"] == 4
+
+    @pytest.mark.parametrize(
+        "kind", ["repeat_opacity", "random_move", "crash", "reel_spin", "edge_detect"]
+    )
+    def test_a_native_preset_keeps_the_old_version(self, kind: str) -> None:
+        # 標準の効き方だけの物まで版を上げると、前の版で読めていたプリセットが消える
+        effect = registry.require(kind).create()
+        assert Preset(name="標準", effects=(effect,)).to_dict()["version"] == 1
 
     def test_the_previous_version_is_told_to_update(self) -> None:
         # 10 までの本体は効き方の欄と粒子化（dissolve）を知らず、黙って欠けた絵を描く

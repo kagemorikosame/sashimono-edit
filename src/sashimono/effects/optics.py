@@ -10,11 +10,11 @@
 from __future__ import annotations
 
 from sashimono.core.i18n import tr_later
-from sashimono.effects.behavior import behavior_spec
 from sashimono.effects.blending import BLEND_FUNCTIONS, BLEND_MODES
 from sashimono.effects.builtin import PRELUDE
 from sashimono.effects.definition import EffectDefinition, registry
 from sashimono.effects.edges import flipped_edges
+from sashimono.effects.manner import manner_spec
 from sashimono.effects.motion import _IN_OUT, _JUMP_SHAPE, _WAVE, _easing, _in_out_specs
 from sashimono.effects.spec import CheckSpec, ColorSpec, SelectSpec, TrackSpec, ValueSpec
 
@@ -728,7 +728,7 @@ uniform float rotation;
 uniform float direction;
 uniform float blur;
 uniform bool sideways;
-uniform int behavior;
+uniform int manner;
 
 // AviUtl2 の リール回転 回転数 1 で絵の高さ（横回転なら幅）の 2 つ分を下（右）へ送る
 // 送り方はオブジェクトの長さの頭と終わりの 5% を止めた 3 次の加減速 ブラーは 1 フレームに
@@ -761,7 +761,7 @@ vec4 reel_aviutl() {
 }
 
 void main() {
-    if (behavior == 1) { frag_color = reel_aviutl(); return; }
+    if (manner == 1) { frag_color = reel_aviutl(); return; }
     // 絵の範囲の中で、向きに沿ってずらして折り返す（リールが回るように） 100% で 1 周
     vec2 size = object_size();
     vec2 corner = object_center() - size * 0.5;
@@ -1164,7 +1164,7 @@ def register_optics_effects() -> None:
                 # 回転 はそのとき回す数（100% で 1 回）
                 TrackSpec("blur", tr_later("ブラー"), 0, 100, 0, unit="%"),
                 CheckSpec("sideways", tr_later("横に回す"), False),
-                behavior_spec(),
+                manner_spec(),
             ),
             fragment_shader=_REEL_SPIN,
         ),

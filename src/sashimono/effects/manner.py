@@ -11,10 +11,10 @@ from __future__ import annotations
 from sashimono.core.i18n import tr_later
 from sashimono.effects.spec import SelectSpec
 
-__all__ = ["AVIUTL", "AVIUTL_TREMBLE", "BEHAVIOR", "NATIVE", "behavior_spec"]
+__all__ = ["AVIUTL", "AVIUTL_TREMBLE", "MANNER", "NATIVE", "manner_spec"]
 
 #: 欄の名前 シェーダには選んだ番号（``native`` が 0、``aviutl`` が 1）で渡る
-BEHAVIOR = "behavior"
+MANNER = "manner"
 #: 今までの効き方
 NATIVE = "native"
 #: AviUtl2 に描かせて測った効き方
@@ -23,11 +23,11 @@ AVIUTL = "aviutl"
 AVIUTL_TREMBLE = "aviutl_tremble"
 
 
-def behavior_spec(*aviutl: tuple[str, str]) -> SelectSpec:
+def manner_spec(*aviutl: tuple[str, str]) -> SelectSpec:
     """効き方の欄 並びの最後に置く 保存した値の並びと、ほかの欄の位置を動かさないため
 
     ``aviutl`` は AviUtl2 の効き方の選択肢 1 つの写し先へ AviUtl2 の効果が 2 つ来るとき
     （振動 と 震える）に分ける 省けば ``AviUtl2 と同じ`` 1 つ シェーダへは並びの番号で渡る
     """
     choices = aviutl or ((AVIUTL, tr_later("AviUtl2 と同じ")),)
-    return SelectSpec(BEHAVIOR, tr_later("効き方"), ((NATIVE, tr_later("標準")), *choices), NATIVE)
+    return SelectSpec(MANNER, tr_later("効き方"), ((NATIVE, tr_later("標準")), *choices), NATIVE)
