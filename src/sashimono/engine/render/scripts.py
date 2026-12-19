@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from dataclasses import fields
 from typing import Any
 
 import numpy as np
@@ -30,7 +31,9 @@ from sashimono.engine.sources import drawn_bold_italic, render_source
 
 __all__ = [
     "ScriptStage",
+    "has_lua_script",
     "is_scene_change",
+    "is_scripted_kind",
     "requested_effects",
     "script_catalog",
     "script_effects",
@@ -48,20 +51,41 @@ _SCRIPT_CONTROL_LABEL = "スクリプト制御"
 ApplyEffects = Callable[[np.ndarray, tuple[Effect, ...], int, float, int], np.ndarray | None]
 
 
-def _scripted(kind: str) -> bool:
+def is_scripted_kind(kind: str) -> bool:
     """Lua で走らせる種類か 配布スクリプトと、欄に書いた Lua（スクリプト制御 #594）"""
     return kind.startswith(PREFIX) or kind == SCRIPT_CONTROL_KIND
 
 
+def has_lua_script(effects: tuple[Effect, ...]) -> bool:
+    """欄に Lua を書く効果（スクリプト制御 #594）を有効で積んでいるか"""
+    return any(e.kind == SCRIPT_CONTROL_KIND and e.enabled for e in effects)
+
+
+def _snapshot(state: ObjectState) -> dict[str, Any]:
+    """走らせる前の ``obj`` の写し 入れ物（並び・辞書・絵）は複製して、後の書き換えから守る"""
+    copied: dict[str, Any] = {}
+    for item in fields(state):
+        value = getattr(state, item.name)
+        if isinstance(value, np.ndarray | list | dict):
+            value = value.copy()
+        copied[item.name] = value
+    return copied
+
+
+def _restore(state: ObjectState, copied: dict[str, Any]) -> None:
+    for name, value in copied.items():
+        setattr(state, name, value)
+
+
 def split_effects(effects: tuple[Effect, ...]) -> tuple[tuple[Effect, ...], tuple[Effect, ...]]:
     """エフェクトを「GPU で処理するもの」と「スクリプト」に分ける"""
-    gpu = tuple(e for e in effects if not _scripted(e.kind))
-    scripts = tuple(e for e in effects if _scripted(e.kind))
+    gpu = tuple(e for e in effects if not is_scripted_kind(e.kind))
+    scripts = tuple(e for e in effects if is_scripted_kind(e.kind))
     return gpu, scripts
 
 
 def script_effects(effects: tuple[Effect, ...]) -> tuple[Effect, ...]:
-    return tuple(e for e in effects if _scripted(e.kind) and e.enabled)
+    return tuple(e for e in effects if is_scripted_kind(e.kind) and e.enabled)
 
 
 def is_scene_change(kind: str) -> bool:
@@ -137,10 +161,38 @@ class ScriptStage:
         ``framebuffer`` はそれまでに下へ重ねた画面を読む関数（``obj.copybuffer`` の ``frm``）
         画面の画素の大きさで、ストレートアルファの絵を返す
         """
-        draws, _ = self._run(
+        draws, _, _ = self._run(
             clip, effects, image, frame=frame, fps=fps, layer=layer, framebuffer=framebuffer
         )
         return draws
+
+    def run_ordered(
+        self,
+        clip: Clip,
+        effects: tuple[Effect, ...],
+        image: np.ndarray,
+        *,
+        frame: int,
+        fps: float,
+        layer: int = 0,
+        framebuffer: Callable[[], np.ndarray | None] | None = None,
+    ) -> tuple[tuple[DrawCall, ...], tuple[Effect, ...]]:
+        """GPU の効果も並びのまま渡して走らせ、描画の一覧と後に回した GPU の効果を返す
+
+        欄に書いた Lua（``lua_script``）の前に積んだ GPU の効果は、走らせる前の絵へ掛ける
+        後へ回すと、Lua が読み込んだ図形まで前の効果（反転など）が掛かる（#594）
+        配布スクリプトの前の効果は、前からと同じく後へ回す
+        """
+        draws, _, rest = self._run(
+            clip,
+            effects,
+            image,
+            frame=frame,
+            fps=fps,
+            layer=layer,
+            framebuffer=framebuffer,
+        )
+        return draws, rest
 
     def run_scene_change(
         self,
@@ -171,7 +223,7 @@ class ScriptStage:
         最後まで前の場面のまま切り替わらないため 空でなければ、呼ぶ側は切り替え方どおりに
         描き直し、走らなかった物だけを数える（走った物まで数えると、どれを直せばよいか分からない）
         """
-        return self._run(
+        draws, failed, _ = self._run(
             clip,
             effects,
             before,
@@ -180,6 +232,7 @@ class ScriptStage:
             framebuffer=lambda: after,
             scenechange=progress,
         )
+        return draws, failed
 
     def _run(
         self,
@@ -192,8 +245,12 @@ class ScriptStage:
         layer: int = 0,
         framebuffer: Callable[[], np.ndarray | None] | None = None,
         scenechange: float | None = None,
-    ) -> tuple[tuple[DrawCall, ...], tuple[Effect, ...]]:
-        """スクリプトを順に走らせ、描画の一覧と、走らなかった効果を返す"""
+    ) -> tuple[tuple[DrawCall, ...], tuple[Effect, ...], tuple[Effect, ...]]:
+        """スクリプトを順に走らせ、描画の一覧と、走らなかった効果と、後へ回した GPU の効果を返す
+
+        ``effects`` に GPU の効果が混ざっていれば、欄に書いた Lua の前で今の絵へ掛ける
+        掛けられない（GPU を持たない）ときと、配布スクリプトの前の物は後へ回す
+        """
         state = ObjectState(
             image=image,
             screen_w=self._screen[0],
@@ -209,9 +266,24 @@ class ScriptStage:
         state.base_x, state.base_y = _placed_at(clip, frame)
 
         failed: list[Effect] = []
+        pending: list[Effect] = []
         for effect in effects:
+            if not is_scripted_kind(effect.kind):
+                pending.append(effect)
+                continue
             if effect.kind == SCRIPT_CONTROL_KIND:
+                if pending and self._apply_effects is not None:
+                    baked = self._apply_effects(
+                        state.writable_image(), tuple(pending), frame, fps, max(1, clip.duration)
+                    )
+                    if baked is not None:
+                        state.image = baked
+                        state.image_shared = False
+                        pending.clear()
                 # 欄に書いた Lua 置き場のスクリプトと同じく 1 つの obj を渡していく
+                # 走らせる前の obj を写しておく 途中で止まった（誤り・命令数の上限）ときに、
+                # 動かしかけた位置や積みかけた描画を後ろへ渡さず、前の状態のまま続ける
+                before = _snapshot(state)
                 _apply_params(state, effect, frame)
                 written = effect.params.get(SCRIPT_SOURCE, "")
                 result = self._runtime.run(
@@ -220,6 +292,7 @@ class ScriptStage:
                     script=_SCRIPT_CONTROL_LABEL,
                 )
                 if result.failed:
+                    _restore(state, before)
                     failed.append(effect)
                 continue
             entry = self._catalog.get(effect.kind)
@@ -239,7 +312,7 @@ class ScriptStage:
             if result.failed:
                 failed.append(effect)
 
-        return state.result(), tuple(failed)
+        return state.result(), tuple(failed), tuple(pending)
 
     def expand_text(
         self,

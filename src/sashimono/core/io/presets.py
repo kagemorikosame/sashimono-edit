@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -348,17 +349,54 @@ def _has_aviutl_mesh(effect: Effect) -> bool:
 
     点を絵の真ん中からの位置で持つ・変形率・三角で描く分割数 は、前の版が知らずに捨てる
     捨てると点を前からのずれとして読み、絵が大きく崩れたまま黙って当たる
+
+    値は描く側の仕様（``CheckSpec`` ``TrackSpec`` ``ValueSpec`` の ``coerce``）と同じ読み方で
+    見る ファイルに ``"amount": 50`` や ``"absolute": "1"`` と書かれていても描く側は同じ絵に
+    するので、書き方で版が変わると前の版へ違う絵が黙って届く コア層は効果の仕様を読まない
+    ので、ここで同じ読み方を持つ
     """
     if effect.kind != "mesh_deform":
         return False
-    amount = effect.params.get("amount")
-    moved = isinstance(amount, AnimatedValue) and (amount.keyframes != () or amount.static != 100.0)
-    triangles = effect.params.get("triangles")
     return (
-        effect.params.get("absolute") is True
-        or moved
-        or (isinstance(triangles, int) and triangles > 0)
+        _checked(effect.params.get("absolute"))
+        or _moved_amount(effect.params.get("amount"))
+        or _whole(effect.params.get("triangles")) > 0
     )
+
+
+def _checked(value: object) -> bool:
+    """``CheckSpec.coerce`` と同じ読み方の真偽 無い・読めない値は偽（既定）"""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int | float):
+        return bool(value)
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    return False
+
+
+def _moved_amount(value: object) -> bool:
+    """変形率が既定の 100 から動いているか ``TrackSpec.coerce`` と同じく 0..100 に収めて見る"""
+    if isinstance(value, AnimatedValue):
+        return bool(value.keyframes) or min(max(value.static, 0.0), 100.0) != 100.0
+    if isinstance(value, bool | int | float):
+        try:
+            number = float(value)
+        except OverflowError:
+            return False
+        return math.isfinite(number) and min(max(number, 0.0), 100.0) != 100.0
+    return False
+
+
+def _whole(value: object) -> int:
+    """``ValueSpec.coerce`` と同じ読み方の整数 無い・読めない値は 0（既定）"""
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and math.isfinite(value):
+        return int(value)
+    return 0
 
 
 def _has_stops(effect: Effect) -> bool:

@@ -8,7 +8,9 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -16,6 +18,7 @@ import pytest
 from sashimono.compat.aviutl.exo import parse_exo
 from sashimono.compat.aviutl.mapping import map_object, script_filter_effects
 from sashimono.compat.aviutl.report import CompatibilityReport
+from sashimono.core.commands.fixed import TRANSFORM_EFFECT_KIND, with_fixed_items
 from sashimono.core.io.presets import FORMAT_VERSION as PRESET_VERSION
 from sashimono.core.io.presets import Preset
 from sashimono.core.io.serialize import project_from_dict, project_to_dict
@@ -38,7 +41,7 @@ from sashimono.effects.script_control import SCRIPT_CONTROL_KIND, SCRIPT_SOURCE
 from sashimono.effects.sources import SHAPE
 from sashimono.engine.decode import probe_media
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
-from sashimono.engine.render import FrameRenderer
+from sashimono.engine.render import FrameRenderer, RenderQuality
 
 RATE = FrameRate(60)
 
@@ -446,3 +449,140 @@ class TestDrawn:
         plain = _painted(draw(_square()))
         moved = _painted(draw(_square(effect)))
         assert moved[0] - plain[0] == pytest.approx(100, abs=1)
+
+
+def _fixed_square(*effects: Effect, x: float = 0.0) -> Project:
+    """配置（固定の欄）を持つ四角 ``x`` は配置の X"""
+    clip = Clip(
+        timeline_start=0,
+        duration=30,
+        source=SHAPE.create(width=100.0, height=100.0, color=(1.0, 1.0, 1.0, 1.0)),
+        effects=effects,
+    )
+    clip = with_fixed_items(clip)
+    placed = tuple(
+        effect.with_param("pos_x", AnimatedValue(x))
+        if effect.fixed and effect.kind == TRANSFORM_EFFECT_KIND
+        else effect
+        for effect in clip.effects
+    )
+    project = Project.create(ProjectSettings(width=WIDTH, height=HEIGHT, frame_rate=FrameRate(30)))
+    track = Track(kind=TrackKind.VIDEO, clips=(replace(clip, effects=placed),))
+    return project.with_timeline(project.timeline.__class__(rate=project.rate, tracks=(track,)))
+
+
+class TestReviewed:
+    """PR #649 のレビューで見つかった食い違い"""
+
+    def test_two_offscreens_place_once(self, draw: Callable[[Project], np.ndarray]) -> None:
+        """オフスクリーン描画を 2 つ積んでも配置は 1 回 掛け直すと X 100 が 200 動く"""
+        offscreen = registry.require(OFFSCREEN_KIND).create()
+        once = _painted(draw(_fixed_square(offscreen, x=100.0)))
+        twice = _painted(draw(_fixed_square(offscreen, offscreen, x=100.0)))
+        assert twice == once
+
+    def test_grid_sizes_that_are_not_numbers_are_counted(self) -> None:
+        """``横格子点=inf`` を整数にすると例外で読み込みごと止まる 記録して効果を省く"""
+        _, effects, report = _mapped("メッシュ変形\n横格子点=inf\n縦格子点=3\n座標=1,2")
+        assert effects == []
+        assert any("横格子点" in name for name in report.missing)
+
+    def test_a_still_value_with_an_expression_is_counted(self) -> None:
+        """参照式の旗は値が同じでも時間で変わる 頭の値へ止めたら記録に出す"""
+        _, _, report = _mapped(
+            "拡張色設定\nR=0,0,直線移動,8|255\nG=0\nB=255",
+            content=SQUARE,
+        )
+        assert any("拡張色設定のR" in name for name in report.missing)
+
+    def test_the_preset_version_does_not_depend_on_how_a_value_is_written(self) -> None:
+        """``"amount": 50`` や ``"absolute": "1"`` も描く側は同じ絵にする 版も同じにする"""
+        for params in ({"amount": 50}, {"absolute": "1"}, {"triangles": 2.0}):
+            effect = Effect(kind="mesh_deform", params=params)  # type: ignore[arg-type]
+            assert Preset(name="互換", effects=(effect,)).to_dict()["version"] == PRESET_VERSION
+        for params in ({"amount": 100}, {"absolute": 0}, {"triangles": 0}):
+            effect = Effect(kind="mesh_deform", params=params)  # type: ignore[arg-type]
+            assert Preset(name="標準", effects=(effect,)).to_dict()["version"] == 1
+
+    def test_a_twisted_cell_still_finds_its_triangle(
+        self, draw: Callable[[Project], np.ndarray]
+    ) -> None:
+        """双一次で引けないねじれた升でも、三角に入る画素は描く 引けた所だけ見ると穴が開く"""
+        # レビューで挙がった形を半分に縮めた物（画面に収めるため 縮めても升のねじれは同じ）
+        corners = ((-100.0, -50.0), (-150.0, 100.0), (-100.0, -150.0), (0.0, 0.0))
+        params: dict[str, Any] = {"absolute": True, "triangles": 4}
+        for index, (x, y) in enumerate(corners):
+            params[f"point{index}_x"] = x
+            params[f"point{index}_y"] = -y
+        effect = registry.require("mesh_deform").create(**params)
+        image = draw(_square(effect))
+        # 絵の真ん中から (-122.75, 29.25)（Y は下が正）の画素
+        assert image[int(HEIGHT / 2 + 29.25), int(WIDTH / 2 - 122.75), :3].max() > 100
+
+    def test_denoise_after_a_move_reads_the_moved_picture(
+        self, draw: Callable[[Project], np.ndarray], tmp_path: Path
+    ) -> None:
+        """動かした後の絵を元の範囲で切ると、範囲 0 でも別の画素を読んで色が変わる"""
+        ramp = np.tile(np.linspace(0, 255, 40).astype(np.uint8), (40, 1))
+        media = _png(tmp_path / "ramp.png", ramp)
+        move = registry.require("transform").create(pos_x=80.0)
+        idle = registry.require("noise_reduction").create(range=0.0)
+        moved = draw(_project(None, (move,), media))
+        denoised = draw(_project(None, (move, idle), media))
+        assert np.abs(moved.astype(int) - denoised.astype(int)).max() <= 1
+
+    def test_deinterlace_after_a_move_still_works(
+        self, draw: Callable[[Project], np.ndarray], tmp_path: Path
+    ) -> None:
+        """動かした後の絵を元の範囲で見ると、絵の外と見なして何もしなかった"""
+        grey = np.zeros((40, 40), dtype=np.uint8)
+        grey[0::2] = 200
+        grey[1::2] = 40
+        media = _png(tmp_path / "fields.png", grey)
+        move = registry.require("transform").create(pos_x=80.0)
+        effect = registry.require("deinterlace").create(field="odd")
+        image = draw(_project(None, (move, effect), media))
+        top, left = (HEIGHT - 40) // 2, (WIDTH - 40) // 2 + 80
+        rows = image[top + 2 : top + 38, left + 20, 0].astype(int)
+        assert np.all(np.abs(rows - 200) <= 1)
+
+    def test_deinterlace_leaves_a_half_quality_preview_alone(
+        self, gl: OffscreenGLContext, tmp_path: Path
+    ) -> None:
+        """1/2 画質の 1 画素は画面の 2 行を混ぜた物 行を選ぶと全部の画素が同じ偶奇になる"""
+        grey = np.zeros((40, 40), dtype=np.uint8)
+        grey[0::2] = 200
+        grey[1::2] = 40
+        media = _png(tmp_path / "fields.png", grey)
+        effect = registry.require("deinterlace").create(field="even")
+        images = []
+        for effects in ((), (effect,)):
+            renderer = FrameRenderer(
+                _project(None, effects, media), context=gl, quality=RenderQuality(2)
+            )
+            try:
+                images.append(np.asarray(renderer.render(0)).astype(int))
+            finally:
+                renderer.close()
+        assert np.abs(images[0] - images[1]).max() <= 1
+
+    def test_a_lua_script_runs_after_the_effects_before_it(
+        self, draw: Callable[[Project], np.ndarray]
+    ) -> None:
+        """反転の後ろの Lua が読み込んだ赤い四角は赤いまま 後へ回すと水色に反転していた"""
+        invert = registry.require("invert").create()
+        script = registry.require(SCRIPT_CONTROL_KIND).create(
+            source='obj.load("figure", "四角形", 0xff0000, 100)'
+        )
+        image = draw(_square(invert, script))
+        painted = image[..., :3].max(axis=2) > 100
+        assert painted.any()
+        red = image[painted][:, :3].mean(axis=0)
+        assert red[0] > 200 and red[1] < 60 and red[2] < 60
+
+    def test_a_failed_lua_script_passes_the_picture_through(
+        self, draw: Callable[[Project], np.ndarray]
+    ) -> None:
+        """途中で止まった Lua の書きかけ（位置）は後ろへ渡さない 止まる前の絵のまま描く"""
+        script = registry.require(SCRIPT_CONTROL_KIND).create(source="obj.ox = 100\nerror('x')")
+        assert _painted(draw(_square(script))) == _painted(draw(_square()))

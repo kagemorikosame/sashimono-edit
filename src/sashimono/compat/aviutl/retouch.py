@@ -31,7 +31,13 @@ from __future__ import annotations
 import math
 
 from sashimono.compat.aviutl.exo import ExoEntry
-from sashimono.compat.aviutl.motion import animated_value, parse_motion
+from sashimono.compat.aviutl.motion import (
+    FLAG_EXPRESSION,
+    FLAG_SCRIPT,
+    Motion,
+    animated_value,
+    parse_motion,
+)
 from sashimono.compat.aviutl.report import CompatibilityReport
 from sashimono.core.model import AnimatedValue, Effect, GeneratedSource, ParamValue
 from sashimono.effects.motion import MESH_MAX_POINTS, MESH_MAX_TRIANGLES
@@ -69,6 +75,34 @@ def _numbers(raw: str) -> tuple[float, ...] | None:
     return values if all(math.isfinite(value) for value in values) else None
 
 
+def _varies(motion: Motion) -> bool:
+    """時間で変わりうるか 値が同じでも、参照式やスクリプトの移動方法なら変わる
+
+    値の並びだけで見ると ``0,0,直線移動,8|255`` のような行を、頭の値へ止めたことに気付けない
+    （:func:`sashimono.compat.aviutl.mapping._varies` と同じ見方）
+    """
+    return motion.moves or bool(motion.flags & (FLAG_EXPRESSION | FLAG_SCRIPT))
+
+
+def _grid_size(entry: ExoEntry, log: CompatibilityReport) -> tuple[int, int] | None:
+    """横格子点 と 縦格子点 を読む 数でない・無限大・範囲の外なら記録して ``None``
+
+    ``inf`` を ``int`` にすると例外で読み込みごと止まる（呼ぶ側は形式の誤りしか受けない）
+    """
+    sizes: list[int] = []
+    for key in ("横格子点", "縦格子点"):
+        value = entry.number(key, 5.0)
+        if not math.isfinite(value):
+            log.note_missing(f"AviUtl の数として読めない値: メッシュ変形の{key}")
+            return None
+        sizes.append(int(value))
+    columns, rows = sizes
+    if not (2 <= columns <= MESH_MAX_POINTS and 2 <= rows <= MESH_MAX_POINTS):
+        log.note_missing(f"メッシュ変形の格子点 {columns}x{rows}（{MESH_MAX_POINTS} まで）")
+        return None
+    return columns, rows
+
+
 def _triangles(entry: ExoEntry, cells: int, log: CompatibilityReport) -> int:
     """分割数 を升 1 つの 1 辺の割り数へ 0 なら双一次で描く
 
@@ -79,7 +113,7 @@ def _triangles(entry: ExoEntry, cells: int, log: CompatibilityReport) -> int:
     motion = parse_motion(entry.params.get("分割数"))
     if motion is None:
         return 0
-    if motion.moves:
+    if _varies(motion):
         # 割り方は 1 つで持つ 動かしても頭の値で割る
         log.note_missing(f"AviUtl の動く値を写せない項目: {entry.name}の分割数")
     divisions = max(1, math.ceil(motion.first / max(cells, 1)))
@@ -99,8 +133,12 @@ def deform_effect(
         effect = _simple_deform(entry, values, points, log)
         cells = 1
     else:
-        effect = _mesh_deform(entry, values, points, log)
-        cells = max(int(entry.number("横格子点", 5.0)), int(entry.number("縦格子点", 5.0))) - 1
+        size = _grid_size(entry, log) if values else None
+        if size is None:
+            # 座標 が空なら元の絵のまま 格子点が読めなければ記録済み
+            return None
+        effect = _mesh_deform(entry, values, size, points, log)
+        cells = max(size) - 1
     if effect is None:
         return None
     triangles = _triangles(entry, cells, log)
@@ -133,7 +171,7 @@ def _simple_deform(
     second = values[8:]
     raw = entry.params.get("時間経過")
     motion = parse_motion(raw)
-    if motion is None or not motion.moves:
+    if motion is None or not _varies(motion):
         # 動かない 時間経過 は 50 でも 100 でも 1 組目のままだった
         corners = [
             (AnimatedValue(first[2 * i]), AnimatedValue(-first[2 * i + 1])) for i in range(4)
@@ -161,15 +199,15 @@ def _simple_deform(
 
 
 def _mesh_deform(
-    entry: ExoEntry, values: tuple[float, ...], points: tuple[int, ...], log: CompatibilityReport
+    entry: ExoEntry,
+    values: tuple[float, ...],
+    size: tuple[int, int],
+    points: tuple[int, ...],
+    log: CompatibilityReport,
 ) -> Effect | None:
-    columns = int(entry.number("横格子点", 5.0))
-    rows = int(entry.number("縦格子点", 5.0))
-    if not values or len(values) != columns * rows * 2:
+    columns, rows = size
+    if len(values) != columns * rows * 2:
         # 座標 の数が格子と合わなければ、AviUtl2 は元の位置の格子で描く（絵は変わらない）
-        return None
-    if not (2 <= columns <= MESH_MAX_POINTS and 2 <= rows <= MESH_MAX_POINTS):
-        log.note_missing(f"メッシュ変形の格子点 {columns}x{rows}（{MESH_MAX_POINTS} まで）")
         return None
     amount = animated_value(
         entry.params.get("変形率"),
@@ -218,7 +256,7 @@ def extended_colour(
         if motion is None:
             log.note_missing(f"AviUtl の数として読めない値: 拡張色設定の{key}")
             return source
-        if motion.moves:
+        if _varies(motion):
             # 中身の色は 1 色で持つ 動かしても頭の値で塗る
             log.note_missing(f"AviUtl の動く値を写せない項目: 拡張色設定の{key}")
         channels.append(min(max(motion.first / 255.0, 0.0), 1.0))

@@ -130,6 +130,9 @@ _DENOISE = _shader(
 uniform float strength;
 uniform float range;
 uniform float threshold;
+// いまの絵の範囲（画素、左・下・右・上） 前の変形で動いた後の範囲を渡す
+// u_object は変形では動かないので、そちらで切ると動かした絵が元の位置の画素を読む
+uniform vec4 u_picture;
 
 const int DENOISE_SIDE = {_DENOISE_SIDE};
 """
@@ -145,13 +148,16 @@ void main() {
     int stride = max(1, (2 * radius + DENOISE_SIDE) / DENOISE_SIDE);
     vec3 centre = to_encoded(here.rgb) * 255.0;
     // 絵の外は透明 そこを読むと縁が暗くなる AviUtl2 は絵の端の画素を読み直していた
-    vec2 low = u_object.xy + 0.5;
-    vec2 high = max(u_object.zw - 0.5, low);
+    // 自分の画素は切らずに読む（範囲 0 で何も変わらないように）
+    vec2 low = u_picture.xy + 0.5;
+    vec2 high = max(u_picture.zw - 0.5, low);
     vec3 sum = vec3(0.0);
     float count = 0.0;
     for (int dy = -radius; dy <= radius; dy += stride) {
         for (int dx = -radius; dx <= radius; dx += stride) {
-            vec2 at = clamp(pixel + vec2(float(dx), float(dy)), low, high);
+            vec2 at = (dx == 0 && dy == 0)
+                ? pixel
+                : clamp(pixel + vec2(float(dx), float(dy)), low, high);
             vec4 other = texture(u_texture, at / u_size);
             count += 1.0;
             if (other.a <= 0.0) continue;
@@ -171,31 +177,41 @@ _DEINTERLACE = _shader(
     _SRGB
     + """
 uniform int field;
+// いまの絵の範囲（画素、左・下・右・上） 前の変形で動いた後の範囲を渡す
+uniform vec4 u_picture;
 
 // 行の色 sRGB の値で平均するので、ここで符号化しておく
 vec4 row_at(vec2 pixel) {
-    vec2 low = u_object.xy + 0.5;
-    vec2 high = max(u_object.zw - 0.5, low);
+    vec2 low = u_picture.xy + 0.5;
+    vec2 high = max(u_picture.zw - 0.5, low);
     vec4 c = texture(u_texture, clamp(pixel, low, high) / u_size);
     return vec4(to_encoded(c.rgb), c.a);
 }
 
 void main() {
     vec2 pixel = v_uv * u_size;
-    if (any(lessThan(pixel, u_object.xy)) || any(greaterThan(pixel, u_object.zw))) {
+    if (any(lessThan(pixel, u_picture.xy)) || any(greaterThan(pixel, u_picture.zw))) {
         // 絵の外は触らない 行を読み直すと、端の行の色が画面の外まで伸びる
         frag_color = texture(u_texture, v_uv);
         return;
     }
-    float step_y = max(u_pixel_scale, 1e-3);
-    // 行は絵の上から画面の画素で数える 画質を落としたプレビューでも書き出しと同じ行を残す
-    int row = int(floor((u_object.w - pixel.y) / step_y));
+    if (u_pixel_scale < 0.999) {
+        // 画質を落としたプレビューの 1 画素は画面の 2 行以上を混ぜた物で、どちらの行を残すかを
+        // もう選べない（混ぜた所が残した行と埋めた行の平均に近い） 行の偶奇で選ぶと、1/2 画質
+        // では全部の画素が同じ偶奇になり、片方の方法は何もせず、もう片方は全部の行を混ぜる
+        // そのまま通し、行を選ぶのは書き出し（等倍）だけにする
+        frag_color = texture(u_texture, v_uv);
+        return;
+    }
+    float step_y = 1.0;
+    // 行は絵の上から数える
+    int row = int(floor(u_picture.w - pixel.y));
     vec4 here = row_at(pixel);
     // Y は上が正 上の行は Y が大きい
     vec4 above = row_at(pixel + vec2(0.0, step_y));
     vec4 below = row_at(pixel - vec2(0.0, step_y));
-    if (pixel.y + step_y > u_object.w) above = here;
-    if (pixel.y - step_y < u_object.y) below = here;
+    if (pixel.y + step_y > u_picture.w) above = here;
+    if (pixel.y - step_y < u_picture.y) below = here;
     vec4 result = here;
     bool even_row = (row % 2) == 0;
     if (field == 2) {

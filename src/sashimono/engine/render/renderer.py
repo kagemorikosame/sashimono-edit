@@ -73,7 +73,9 @@ from sashimono.engine.render.outline import canvas_scale, is_generated, media_pi
 from sashimono.engine.render.script_bake import BAKE_CANVAS_LIMIT, ScriptEffectBaker
 from sashimono.engine.render.scripts import (
     ScriptStage,
+    has_lua_script,
     is_scene_change,
+    is_scripted_kind,
     requested_effects,
     script_catalog,
     script_effects,
@@ -2039,15 +2041,35 @@ class FrameRenderer:
         scale_x, scale_y = self._scale
         if on_canvas and (scale_x, scale_y) != (1.0, 1.0):
             image = _resized(image, self._project.settings.resolution)
-        calls = stage.run(
-            clip,
-            script_effects(clip.effects),
-            image,
-            frame=local_frame,
-            fps=float(rate.fps),
-            layer=self._layer_number(clip, track),
-            framebuffer=lambda: self._screen_picture(below),
-        )
+        if has_lua_script(clip.effects):
+            # 欄に書いた Lua（#594）の前の GPU の効果は、Lua を走らせる前の絵へ掛ける
+            # 並びのまま渡し、掛けずに残った物だけを後で掛ける
+            wanted = {id(effect) for effect in gpu_effects if not effect.fixed}
+            ordered = tuple(
+                effect
+                for effect in clip.effects
+                if effect.enabled and (is_scripted_kind(effect.kind) or id(effect) in wanted)
+            )
+            calls, rest = stage.run_ordered(
+                clip,
+                ordered,
+                image,
+                frame=local_frame,
+                fps=float(rate.fps),
+                layer=self._layer_number(clip, track),
+                framebuffer=lambda: self._screen_picture(below),
+            )
+            gpu_effects = rest + tuple(effect for effect in gpu_effects if effect.fixed)
+        else:
+            calls = stage.run(
+                clip,
+                script_effects(clip.effects),
+                image,
+                frame=local_frame,
+                fps=float(rate.fps),
+                layer=self._layer_number(clip, track),
+                framebuffer=lambda: self._screen_picture(below),
+            )
         self._draw_calls(
             self._texture_for(track.id),
             clip,

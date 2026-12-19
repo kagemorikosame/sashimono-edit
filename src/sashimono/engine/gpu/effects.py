@@ -235,7 +235,9 @@ class EffectProcessor:
                     # 配置は範囲の外にある（固定の欄と同じ） 閉じてから置く
                     self._close_scope(*scope, frame=frame, fps=fps)
                     scope = None
-                placed_early |= self._place_early(effects, index, frame=frame, fps=fps)
+                placed_early |= self._place_early(
+                    effects, index, frame=frame, fps=fps, done=placed_early
+                )
                 continue
             # 何もしない値の物はパスを通さない 通すと 1 回ごとに画素を読み直すだけ遅くなる
             if not effect.enabled or _idle(effect):
@@ -263,16 +265,25 @@ class EffectProcessor:
         return self._buffers[self._front]
 
     def _place_early(
-        self, effects: tuple[Effect, ...], index: int, *, frame: int, fps: float
+        self,
+        effects: tuple[Effect, ...],
+        index: int,
+        *,
+        frame: int,
+        fps: float,
+        done: set[int] | frozenset[int] = frozenset(),
     ) -> set[int]:
         """オフスクリーン描画（#594） 後ろにあるクリップの配置（反転・変形）をここで掛ける
 
         AviUtl2 はオブジェクトを配置して画面の大きさの絵にし、後ろのフィルタを画面の絵に
         掛けた 後ろの クリッピング は画面の端から切り、縁取り は縮めた後の絵に付いた
         配置した後は画面を絵の範囲として後ろへ渡す 返すのは掛けた配置の並びの番号
+
+        ``done`` は前のオフスクリーン描画が掛けた配置 2 つ積んだときに掛け直すと、X は 2 回
+        動き、左右反転は元の向きへ戻る
         """
         placed: set[int] = set()
-        rest = tuple(range(index + 1, len(effects)))
+        rest = tuple(i for i in range(index + 1, len(effects)) if i not in done)
         for later in rest:
             item = effects[later]
             if not (item.fixed and item.kind in PICTURE_FIXED):
@@ -285,13 +296,43 @@ class EffectProcessor:
                 continue
             following = tuple(effects[i] for i in rest if i not in placed)
             self._apply_one(compiled, item, frame=frame, fps=fps, later=following)
+        self._clear_outside_screen()
         self._object = self._screen
         self._origin = (
             (self._screen[0] + self._screen[2]) * 0.5,
             (self._screen[1] + self._screen[3]) * 0.5,
         )
-        self._content = (0.0, 0.0, float(self.width), float(self.height))
+        self._content = self._screen
         return placed
+
+    def _clear_outside_screen(self) -> None:
+        """画面の外の画素を消す オフスクリーン描画の入れ物は画面の大きさ
+
+        画面より大きい絵は、はみ出した所ごとバッファに置かれている 残すと、後ろのぼかしが
+        画面の端で画面の外の画素を読んで混ぜる（AviUtl2 の入れ物には画面の外が無い）
+        """
+        left, bottom, right, top = (round(value) for value in self._screen)
+        width, height = self.width, self.height
+        if (left, bottom, right, top) == (0, 0, width, height):
+            return
+        target = self._buffers[self._front]
+        target.bind()
+        GL.glClearColor(0.0, 0.0, 0.0, 0.0)
+        GL.glEnable(GL.GL_SCISSOR_TEST)
+        try:
+            bands = (
+                (0, 0, width, max(bottom, 0)),
+                (0, max(top, 0), width, max(height - top, 0)),
+                (0, bottom, max(left, 0), max(top - bottom, 0)),
+                (max(right, 0), bottom, max(width - right, 0), max(top - bottom, 0)),
+            )
+            for x, y, w, h in bands:
+                if w <= 0 or h <= 0:
+                    continue
+                GL.glScissor(x, y, w, h)
+                GL.glClear(GL.GL_COLOR_BUFFER_BIT)
+        finally:
+            GL.glDisable(GL.GL_SCISSOR_TEST)
 
     def release(self) -> None:
         for buffer in (*self._buffers, self._source):
@@ -388,6 +429,8 @@ class EffectProcessor:
             program.set_vec4("u_object", self._object)
             program.set_vec2("u_origin", self._origin)
             program.set_vec4("u_content", self._content)
+            # 使うシェーダだけが受け取る（無い uniform への設定は GL が黙って捨てる）
+            program.set_vec4("u_picture", self._picture())
             if edge_aware:
                 self._set_edges(program, screen)
             program.set_float("u_pixel_scale", self.pixel_scale)
@@ -445,6 +488,19 @@ class EffectProcessor:
         self._blit.set_bool("u_flip", False)
         self._blit.bind_texture("u_texture", target.color)
         self._quad.draw()
+
+    def _picture(self) -> tuple[float, float, float, float]:
+        """いまの絵の範囲（画素、左・下・右・上） 前のエフェクトが動かした後の範囲
+
+        ``u_object`` は変形で動かない 動かした後もそちらで端を切ると、動いた絵が元の位置の
+        画素を読む（#594 ノイズ除去・インターレース解除） 縁を追えていればその範囲、追えず
+        中身が動いたかもしれなければ中身が載りうる範囲（``u_content``）を使う
+        """
+        if self._content == self._object:
+            return self._object
+        if self._edges is not None and self._edges.known:
+            return self._edges.box
+        return self._content
 
     def _set_edges(self, program: Program, screen: tuple[float, float, float, float]) -> None:
         """画面の範囲と絵の縁を渡す"""

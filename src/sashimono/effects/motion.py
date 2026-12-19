@@ -709,7 +709,35 @@ vec2 triangle_place(vec2 p, vec2 a, vec2 b, vec2 c, vec2 sa, vec2 sb, vec2 sc) {
 // 左上と右下を結ぶ対角線では 76 と 46 だった
 // 三角の頂点は双一次の面の上にあるので、双一次で引いた位置の小升とその隣だけを見れば足りる
 // 小升を総当たりにすると 分割数 30 で画素ごとに 1800 回の判定になる
-vec2 triangle_cell(vec2 p, vec2 tl, vec2 tr, vec2 bl, vec2 br, vec2 near, int n) {
+// 小升 (i, j) の 2 つの三角を見る 入っていれば升の中の位置、外なら負
+vec2 triangle_sub(vec2 p, vec2 tl, vec2 tr, vec2 bl, vec2 br, int i, int j, int n) {
+    vec2 s0 = vec2(float(j) / float(n), float(i) / float(n));
+    vec2 s1 = vec2(float(j + 1) / float(n), float(i + 1) / float(n));
+    vec2 a = mix(mix(tl, tr, s0.x), mix(bl, br, s0.x), s0.y);
+    vec2 b = mix(mix(tl, tr, s1.x), mix(bl, br, s1.x), s0.y);
+    vec2 c = mix(mix(tl, tr, s1.x), mix(bl, br, s1.x), s1.y);
+    vec2 d = mix(mix(tl, tr, s0.x), mix(bl, br, s0.x), s1.y);
+    vec2 found = triangle_place(p, a, b, d, s0, vec2(s1.x, s0.y), vec2(s0.x, s1.y));
+    if (found.x >= 0.0) return found;
+    return triangle_place(p, b, c, d, vec2(s1.x, s0.y), s1, vec2(s0.x, s1.y));
+}
+
+vec2 triangle_cell(
+    vec2 p, vec2 tl, vec2 tr, vec2 bl, vec2 br, vec2 near, bool known, int n
+) {
+    if (!known) {
+        // 双一次で引けなかった（ねじれた升で判別式が負になる） 近くが分からないので小升を
+        // 総当たりする ねじれた升の画素だけが通るので、ふつうの形は重くならない
+        for (int i = 0; i < MESH_TRIANGLES; ++i) {
+            if (i >= n) break;
+            for (int j = 0; j < MESH_TRIANGLES; ++j) {
+                if (j >= n) break;
+                vec2 found = triangle_sub(p, tl, tr, bl, br, i, j, n);
+                if (found.x >= 0.0) return found;
+            }
+        }
+        return vec2(-1.0);
+    }
     int near_j = int(floor(clamp(near.x, 0.0, 0.9999) * float(n)));
     int near_i = int(floor(clamp(near.y, 0.0, 0.9999) * float(n)));
     for (int di = -1; di <= 1; ++di) {
@@ -717,15 +745,7 @@ vec2 triangle_cell(vec2 p, vec2 tl, vec2 tr, vec2 bl, vec2 br, vec2 near, int n)
             int i = near_i + di;
             int j = near_j + dj;
             if (i < 0 || j < 0 || i >= n || j >= n) continue;
-            vec2 s0 = vec2(float(j) / float(n), float(i) / float(n));
-            vec2 s1 = vec2(float(j + 1) / float(n), float(i + 1) / float(n));
-            vec2 a = mix(mix(tl, tr, s0.x), mix(bl, br, s0.x), s0.y);
-            vec2 b = mix(mix(tl, tr, s1.x), mix(bl, br, s1.x), s0.y);
-            vec2 c = mix(mix(tl, tr, s1.x), mix(bl, br, s1.x), s1.y);
-            vec2 d = mix(mix(tl, tr, s0.x), mix(bl, br, s0.x), s1.y);
-            vec2 found = triangle_place(p, a, b, d, s0, vec2(s1.x, s0.y), vec2(s0.x, s1.y));
-            if (found.x >= 0.0) return found;
-            found = triangle_place(p, b, c, d, vec2(s1.x, s0.y), s1, vec2(s0.x, s1.y));
+            vec2 found = triangle_sub(p, tl, tr, bl, br, i, j, n);
             if (found.x >= 0.0) return found;
         }
     }
@@ -779,10 +799,12 @@ void main() {
             if (triangles > 0) {
                 // 三角の境は双一次の面から少しずれる 双一次で升の外に出た画素も、
                 // 隣の三角に入ることがあるので、近くの小升を引いてから判定する
-                if (any(isnan(uv)) || any(isinf(uv))) continue;
+                // 双一次で引けなかった画素（失敗の印 -1 か NaN）も三角には入りうる
+                bool known = !(any(isnan(uv)) || any(isinf(uv)) || uv == vec2(-1.0));
                 vec2 place = triangle_cell(
                     pixel, top_left, top_right, bottom_left, bottom_right,
-                    vec2(uv.x, 1.0 - uv.y), min(triangles, MESH_TRIANGLES)
+                    known ? vec2(uv.x, 1.0 - uv.y) : vec2(0.0), known,
+                    min(triangles, MESH_TRIANGLES)
                 );
                 if (place.x < 0.0) continue;
                 // 升の中の位置は上から数えている 下からの uv へ直す
