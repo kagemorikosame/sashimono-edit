@@ -150,13 +150,14 @@ class TestFile:
         assert project_from_dict(data).style_guide.empty
 
     def test_the_version_is_not_raised(self) -> None:
-        """10 はまだどの公開版も書いていない 上げると、0.2.2 の人へ 2 段の版上げを強いる
+        """方針は 10 で足した 方針のためだけに版を上げると、前の版の人へ余計な版上げを強いる
 
-        9 の本体は 10 のファイルを「更新してください」で止めるので、方針を黙って捨てて
-        保存し直すことは無い（:data:`FORMAT_VERSION` の注記）
+        9 の本体は 10 以降のファイルを「更新してください」で止めるので、方針を黙って捨てて
+        保存し直すことは無い（:data:`FORMAT_VERSION` の注記） 11 は別の理由（#600 #604）で上げた
         """
         data = _written(SetStyleGuide(GUIDE).apply(Project.create()))
-        assert data["version"] == FORMAT_VERSION == 10
+        assert data["version"] == FORMAT_VERSION
+        assert FORMAT_VERSION >= 10
 
     def test_a_newer_file_is_still_refused(self) -> None:
         """方針を足しても、知らない版を開かない決まりは変わらない"""

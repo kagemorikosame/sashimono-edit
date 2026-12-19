@@ -185,9 +185,10 @@ class TestSaving:
 
     def test_the_format_version_went_up(self) -> None:
         # 9 の本体はグラデーションを知らずに単色で描く 「更新してください」で止めるため上げた
-        assert FORMAT_VERSION == 10
+        # 11 は別の理由（#600 #604 効き方の欄）で上げた 10 より下へ戻らなければよい
+        assert FORMAT_VERSION >= 10
         written = project_to_dict(Project.create())
-        assert written["version"] == 10
+        assert written["version"] == FORMAT_VERSION
         with pytest.raises(ProjectFileError, match="更新"):
             project_from_dict({**written, "version": FORMAT_VERSION + 1})
 
