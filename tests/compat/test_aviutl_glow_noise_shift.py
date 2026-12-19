@@ -349,14 +349,20 @@ class TestHiddenAndOutOfRange:
         # 方式を戻すと元の設定が戻るよう、値は消さずに持ったまま
         assert hidden.params["light_only"] is True
 
-    def test_an_out_of_range_blur_keyframe_is_cut(self, draw: Callable[..., np.ndarray]) -> None:
+    @pytest.mark.parametrize("divisor", [1, 2])
+    def test_an_out_of_range_blur_keyframe_is_cut(
+        self, draw: Callable[..., np.ndarray], divisor: int
+    ) -> None:
         # キーフレームの値は範囲で切られずに届く 切らないと 1 画素に 200 万回読んで GPU が止まる
+        # 1/2 画質でも上限 200 と同じ広がりで切る（倍率を掛けないと書き出しの倍に広がる）
         effect, _ = _mapped("グロー", GLOW, しきい値="0.0")
         huge = AnimatedValue(keyframes=(Keyframe(frame=0, value=1_000_000.0),))
         widest = AnimatedValue(keyframes=(Keyframe(frame=0, value=200.0),))
-        drawn = draw(_square(100), (Effect(effect.kind, params={**effect.params, "blur": huge}),))
-        limit = draw(_square(100), (Effect(effect.kind, params={**effect.params, "blur": widest}),))
-        assert np.abs(drawn - limit).max() <= 1
+        cut = Effect(effect.kind, params={**effect.params, "blur": huge})
+        limit = Effect(effect.kind, params={**effect.params, "blur": widest})
+        drawn = draw(_square(100), (cut,), divisor=divisor)
+        expected = draw(_square(100), (limit,), divisor=divisor)
+        assert np.abs(drawn - expected).max() <= 1
 
 
 class TestReducedQuality:
@@ -375,6 +381,20 @@ class TestReducedQuality:
         expected = shrunk[30:170, 30:170, 1]
         assert ours.mean() == pytest.approx(expected.mean(), abs=4)
         assert ours.std() == pytest.approx(expected.std(), rel=0.25)
+
+    def test_the_darkened_grain_is_not_brighter_than_a_shrunk_export(
+        self, draw: Callable[..., np.ndarray]
+    ) -> None:
+        # 明るさと乗算 を縮めて描くとき、リニアへ戻してから平均すると縮めて書き出した絵
+        # （sRGB の値の平均）より明るく出る sRGB のまま平均して 1 回だけ戻す
+        effect, _ = _mapped("ノイズ", NOISE, ノイズの種類="Type4", 合成モード="明るさと乗算")
+        orange = _square(300, (1.0, 0.5, 0.2, 1.0))
+        full = draw(orange, (effect,)).astype(float)
+        half = draw(orange, (effect,), divisor=2).astype(float)
+        shrunk = full.reshape(HEIGHT // 2, 2, WIDTH // 2, 2, 3).mean(axis=(1, 3))
+        for channel in range(3):
+            ours = half[30:170, 30:170, channel].mean()
+            assert ours == pytest.approx(shrunk[30:170, 30:170, channel].mean(), abs=1.0)
 
     def test_full_quality_grain_is_unchanged(self, draw: Callable[..., np.ndarray]) -> None:
         # 等倍は 1 点ずつのまま（AviUtl2 と比べた粒の散らばり 48 前後）

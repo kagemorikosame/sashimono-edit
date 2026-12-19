@@ -179,9 +179,11 @@ vec4 gauss1d(vec2 direction, float sigma, bool from_source) {
 
 // 箱の形のぼかし（AviUtl2 のグローの ぼかし）
 // 半分の幅は欄の上限（200）で切る キーフレームの値は範囲で切られずに届くので、
-// 切らないと桁外れの値で 1 画素に何万回も読み、GPU が止まる
+// 切らないと桁外れの値で 1 画素に何万回も読み、GPU が止まる 幅は画質の倍率を掛けた後の
+// 値で届くので、上限にも同じ倍率を掛ける 掛けないと 1/2 画質で切った広がりが書き出しの倍になる
 vec4 box1d(vec2 direction, float half_width, bool from_source) {
-    int reach = int(floor(clamp(half_width, 0.0, 200.0) + 0.5));
+    float widest = 200.0 * max(u_pixel_scale, 1e-3);
+    int reach = int(floor(clamp(half_width, 0.0, widest) + 0.5));
     vec2 step = direction / u_size;
     vec4 sum = vec4(0.0);
     for (int i = -reach; i <= reach; ++i) {

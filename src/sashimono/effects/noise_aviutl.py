@@ -121,10 +121,11 @@ float aviutl_keep(vec2 here) {
 }
 
 // 明るさと乗算 は見た目（sRGB）の明るさに掛ける
-vec3 aviutl_darken(vec3 colour, float keep) {
+vec3 aviutl_encode(vec3 colour) {
     vec3 c = max(colour, 0.0);
-    vec3 encoded = mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055,
-                       step(0.0031308, c)) * keep;
+    return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+}
+vec3 aviutl_decode(vec3 encoded) {
     return mix(encoded / 12.92, pow((encoded + 0.055) / 1.055, vec3(2.4)),
                step(0.04045, encoded));
 }
@@ -143,7 +144,6 @@ vec4 aviutl_noise(vec4 color) {
     }
     float span = 1.0 / max(u_pixel_scale, 1e-3);
     float kept = 0.0;
-    vec3 darkened = vec3(0.0);
     for (int j = 0; j < 8; ++j) {
         if (j >= grid) break;
         for (int i = 0; i < 8; ++i) {
@@ -152,11 +152,15 @@ vec4 aviutl_noise(vec4 color) {
                                     : ((vec2(i, j) + 0.5) / float(grid) - 0.5) * span;
             float keep = aviutl_keep(here + offset);
             kept += keep;
-            if (blend == 1) darkened += aviutl_darken(color.rgb, keep);
         }
     }
     float count = float(grid * grid);
-    if (blend == 1) return vec4(darkened / count, color.a);
+    // 明るさと乗算 は掛けた結果を sRGB のまま平均してから 1 回だけ戻す 縮めて書き出した絵は
+    // sRGB の値で平均されるので、リニアへ戻してから平均するとそれより明るく出る
+    // 色は sRGB で効きの平均に比例するので、効きの平均を掛けるのと同じ
+    if (blend == 1) {
+        return vec4(aviutl_decode(aviutl_encode(color.rgb) * (kept / count)), color.a);
+    }
     return vec4(color.rgb, color.a * kept / count);
 }
 """
