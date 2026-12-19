@@ -497,17 +497,33 @@ class TestPipeline:
     """合成と書き込みを重ねても、出来上がる物が変わらないこと（#56）"""
 
     def test_the_pipeline_makes_the_same_frames(
-        self, ready_project: Project, tmp_path: Path
+        self, ready_project: Project, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # 速くするために絵が変わったら本末転倒 順番も内容も 1 枚ずつのときと同じでなければならない
         serial = tmp_path / "serial.mp4"
         pipelined = tmp_path / "pipelined.mp4"
+        # Linux の CI で 1 回だけ 0 枚目が違って落ち、手元では再現しなかった（#635 #642）
+        # 次に落ちたとき切り分けられるよう、色の変換が GPU と CPU のどちらの道だったかを覚えておく
+        on_gpu: list[bool] = []
+        original = exporter._FrameSource.__init__
+
+        def remembering(self: exporter._FrameSource, *args: Any, **kwargs: Any) -> None:
+            original(self, *args, **kwargs)
+            on_gpu.append(self.on_gpu)
+
+        monkeypatch.setattr(exporter._FrameSource, "__init__", remembering)
         _export_both(ready_project, serial, pipelined)
 
         left, right = _decoded(serial), _decoded(pipelined)
         assert len(left) == len(right) == 8
         for number, (a, b) in enumerate(zip(left, right, strict=True)):
-            assert np.array_equal(a, b), f"{number} 枚目の絵が違う"
+            if np.array_equal(a, b):
+                continue
+            gap = np.abs(a.astype(np.int16) - b.astype(np.int16))
+            pytest.fail(
+                f"{number} 枚目の絵が違う 違う画素 {int(np.count_nonzero(gap.max(axis=2)))} 個 "
+                f"最大の差 {int(gap.max())} 色の変換が GPU か（1 枚ずつ・重ねて） {on_gpu}"
+            )
 
     def test_the_pipeline_keeps_the_audio(self, ready_project: Project, tmp_path: Path) -> None:
         # 音声も同じスレッドで流す 片側だけ別スレッドにすると多重化の順序が崩れ、
