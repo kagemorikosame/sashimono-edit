@@ -145,3 +145,18 @@ def test_the_told_length_covers_the_scene_lead_and_long_probes(
     (case,) = manifest["cases"]
     last = case["start"] + case["length"]
     assert f"（{last} フレーム）" in capsys.readouterr().out
+
+
+def test_the_key_polar_blur_round_writes_its_pictures(tool: ModuleType, tmp_path: Path) -> None:
+    """#599 #601 #603 の見本は升の絵と大きさ違いの板を並べる 絵が無いと AviUtl2 が空で描く"""
+    assert tool.command_build(tmp_path, key_polar_blur=True) == 0
+    names = _names(tmp_path)
+    assert any(name.startswith("kpbck") for name in names)
+    assert any(name.startswith("kpbpc") for name in names)
+    assert any(name.startswith("kpblb") for name in names)
+    assert any(name.startswith("kpbmb") for name in names)
+    for picture in ("key_grid.png", "polar_pattern.png", "solid_300x100.png"):
+        assert (tmp_path / "probes" / picture).is_file()
+    project = (tmp_path / "compare.aup2").read_text(encoding="utf-8-sig")
+    assert "effect.name=カラーキー" in project
+    assert "effect.name=極座標変換" in project

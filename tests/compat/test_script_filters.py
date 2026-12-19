@@ -216,10 +216,11 @@ class TestFilters:
         assert effect.kind == "lens_blur"
         assert _value(effect, "radius") == 16.0
         assert _value(effect, "brightness") == 100.0
-        # 写せない値は、描くときに記録へ残る
+        # 光の強さは AviUtl2 と同じ効き方の光の強さへ写す（#603） 記録には残らない
+        assert _value(effect, "light") == 32.0
         report = CompatibilityReport()
         script_filter_effects("レンズブラー", {"範囲": 16.0, "光の強さ": 32.0}, report=report)
-        assert any("レンズブラーの項目: 光の強さ" in line for line in report.lines())
+        assert not any("レンズブラーの項目: 光の強さ" in line for line in report.lines())
 
     def test_a_filter_the_import_knows_is_called(self) -> None:
         # 読み込みで写せる効果は、スクリプトからも同じ名前で呼べる（表を 1 つにした）

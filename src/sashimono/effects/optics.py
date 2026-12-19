@@ -9,6 +9,8 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from sashimono.core.i18n import tr_later
 from sashimono.effects.blending import BLEND_FUNCTIONS, BLEND_MODES
 from sashimono.effects.builtin import PRELUDE
@@ -16,6 +18,11 @@ from sashimono.effects.definition import EffectDefinition, registry
 from sashimono.effects.edges import flipped_edges
 from sashimono.effects.motion import _IN_OUT, _JUMP_SHAPE, _WAVE, _easing, _in_out_specs
 from sashimono.effects.spec import CheckSpec, ColorSpec, SelectSpec, TrackSpec, ValueSpec
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from sashimono.core.model import Effect, ParamValue
 
 __all__ = ["register_optics_effects"]
 
@@ -567,22 +574,119 @@ uniform float radius;
 uniform float brightness;
 uniform float edge_strength;
 uniform bool fixed_size;
+uniform int method;
+uniform float light;
+uniform int shape;
 
 // 大きさを変えない（AviUtl の サイズ固定）なら、絵の置かれた範囲の外を読まずに端を読み直す
-vec4 lens_sample(vec2 uv) {
-    if (!fixed_size) return texture(u_texture, uv);
-    vec2 pixel = clamp(uv * u_size, u_object.xy + 0.5, u_object.zw - 0.5);
-    return texture(u_texture, pixel / u_size);
+vec2 lens_pixel(vec2 pixel) {
+    return fixed_size ? clamp(pixel, u_object.xy + 0.5, u_object.zw - 0.5) : pixel;
+}
+
+vec4 lens_sample(sampler2D picture, vec2 uv) {
+    return texture(picture, lens_pixel(uv * u_size) / u_size);
+}
+
+bool outside_object() {
+    vec2 here = v_uv * u_size;
+    return fixed_size && (any(lessThan(here, u_object.xy)) || any(greaterThan(here, u_object.zw)));
+}
+
+// 絞りの形の、真上から時計回りに angle（ラジアン）の向きの縁までの長さ（円の半径を 1 として）
+// 多角形と星は頂点を真上に置き、外接する円の半径を 1 にする 四角は辺を縦横にそろえ、辺までを 1
+// どれも AviUtl2 に黒地の白い点をぼかさせて、外形と明るさから決めた（#603）
+float aperture(float angle) {
+    if (shape == 0) return 1.0;
+    // 縁は頂点と次の頂点（星は内の頂点）を結ぶ直線 半径 r1 の頂点から span 回った半径 r2 の
+    // 点までの線へ、頂点から phi 回った向きで当たる長さ
+    float span = 2.0 * PI / (shape == 2 ? 6.0 : shape == 3 ? 5.0 : shape == 4 ? 3.0 : 4.0);
+    float r1 = 1.0;
+    float r2 = 1.0;
+    float phi;
+    if (shape == 1) {
+        // 四角は頂点が斜め 45 度にある
+        r1 = sqrt(2.0);
+        r2 = r1;
+        phi = mod(angle + PI / 4.0, span);
+    } else if (shape == 5) {
+        // 星は 5 つの頂点と、その間の内の頂点（正しい五芒星の 0.382 倍）
+        span = PI / 5.0;
+        r2 = 0.382;
+        phi = mod(angle, 2.0 * span);
+        if (phi > span) phi = 2.0 * span - phi;
+    } else {
+        phi = mod(angle, span);
+    }
+    return r1 * r2 * sin(span) / (r1 * sin(phi) + r2 * sin(span - phi));
+}
+
+// AviUtl2 のレンズブラーの重み 色は sRGB の値 v を exp(k v) - 1 へ移してから平均して戻すので、
+// 明るい所ほど強く広がる k は 1 + 0.15 x 光の強さ（光の強さは 60 で頭打ち）
+// 黒地の白い点（半径 6）を範囲 20 でぼかすと、真ん中が光の強さ 0・10・32・60 で 37・71・151・194、
+// 明るさ 128 の点で 15・60（50）・68（60）になり、この式と 1 以内で合った 一様な所は変わらない
+// 不透明度はそのまま平均し、色は不透明度で重みを付ける（透明な地の白い四角の縁は白のまま薄れた）
+float light_k() { return 1.0 + 0.15 * clamp(light, 0.0, 60.0); }
+
+// 読む点の間隔（画素） 範囲が大きいほど粗く読み、そのぶん前の 2 回で同じ幅の箱で均しておく
+// 点の数は範囲によらず 300 ほどで止まる 均さずに粗く読むと、小さな明るい点のぼけがまだらになる
+float lens_spacing() { return max(radius / 9.0, 1.0); }
+
+// 1 回目と 2 回目 横と縦に箱で均す 1 回目は重みを付けた色（exp へ移した値 x 不透明度）へ移す
+vec4 aviutl2_smooth(bool across) {
+    float k = light_k();
+    float scale = exp(k) - 1.0;
+    int taps = int(floor(lens_spacing() + 0.5));
+    vec2 direction = across ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+    vec2 here = v_uv * u_size;
+    vec4 sum = vec4(0.0);
+    for (int i = 0; i < taps; ++i) {
+        vec2 at = lens_pixel(here + direction * (float(i) - float(taps - 1) * 0.5));
+        vec4 c = texture(u_texture, at / u_size);
+        if (across) c = vec4((exp(k * to_srgb(c.rgb)) - 1.0) / scale * c.a, c.a);
+        sum += c;
+    }
+    return sum / float(taps);
+}
+
+// 3 回目 絞りの形の中を平らな重みで平均して、exp から戻す
+vec4 aviutl2_gather() {
+    float k = light_k();
+    float scale = exp(k) - 1.0;
+    float step_ = lens_spacing();
+    int reach = int(ceil(radius * (shape == 1 ? sqrt(2.0) : 1.0) / step_));
+    vec2 here = v_uv * u_size;
+    vec4 sum = vec4(0.0);
+    float count = 0.0;
+    for (int y = -reach; y <= reach; ++y) {
+        for (int x = -reach; x <= reach; ++x) {
+            vec2 offset = vec2(float(x), float(y)) * step_;
+            float distance = length(offset);
+            // 真上から時計回りの向き Y は上が正
+            if (distance > 0.0 && distance > aperture(atan(offset.x, offset.y)) * radius) continue;
+            // 点は絞りの形を裏返した所から集める 集めた絵の明るい点が、絞りの形のまま写る
+            sum += texture(u_texture, lens_pixel(here - offset) / u_size);
+            count += 1.0;
+        }
+    }
+    sum /= max(count, 1.0);
+    if (sum.a <= 0.0001) return vec4(0.0);
+    vec3 v = log(max(sum.rgb / sum.a, 0.0) * scale + 1.0) / k;
+    return vec4(to_linear(v), sum.a);
 }
 
 void main() {
+    // AviUtl2 と同じ効き方は 3 回に分けて描く 前からの輪の重みは 1 回だけ通し、元の絵を読む
+    if (method == 1 && radius >= 0.5) {
+        if (u_pass < 2) { frag_color = aviutl2_smooth(u_pass == 0); return; }
+        frag_color = outside_object() ? texture(u_source, v_uv) : aviutl2_gather();
+        return;
+    }
     // 丸い絞りのぼかし 縁ほど重くして、玉ボケの輪が明るく中が抜けて見えるようにする
-    vec4 centre = texture(u_texture, v_uv);
+    vec4 centre = texture(u_source, v_uv);
     if (radius < 0.5) { frag_color = centre; return; }
     // AviUtl2 に白い四角 300 を範囲 30 でぼかさせると、サイズ固定では端が薄れず 300 のまま
     // だった（#188 #210） 範囲の外はそのまま返す
-    vec2 here = v_uv * u_size;
-    if (fixed_size && (any(lessThan(here, u_object.xy)) || any(greaterThan(here, u_object.zw)))) {
+    if (outside_object()) {
         frag_color = centre;
         return;
     }
@@ -596,7 +700,7 @@ void main() {
         float weight = 1.0 + max(edge_strength, 0.0) * pow(float(ring) / float(rings), 2.0);
         for (int k = 0; k < count; ++k) {
             float a = PI * 2.0 * (float(k) + 0.5 * float(ring % 2)) / float(count);
-            vec4 c = lens_sample(v_uv + vec2(cos(a), sin(a)) * r / u_size);
+            vec4 c = lens_sample(u_source, v_uv + vec2(cos(a), sin(a)) * r / u_size);
             sum += c.rgb * c.a * weight;
             alpha += c.a * weight;
             total += weight;
@@ -670,23 +774,49 @@ _POLAR = _shader(
     """
 uniform float core;
 uniform float twist;
+uniform float zoom;
+uniform float rotation;
+uniform int fit;
 
 void main() {
-    // 絵を円に巻く 横は真上から反時計回りの角度、縦は中心の穴の縁から外への距離
+    // 絵を円に巻く 横は真上から反時計回りの角度、縦は中心の穴の縁から外への距離（絵の上が内）
     // YMM4 に左が赤・右が青の横のグラデーションを巻かせると、真上の継ぎ目の左が赤、右が青に
     // なった（絵の左端が真上で、右へ進むほど反時計回り #198） 時計回りに巻くと左右が裏返る
-    // ねじれも同じ向きに裏返す（配布物のねじれはどれも 0 で、向きは測っていない）
+    // AviUtl2 に 3 色に分けた模様を巻かせても同じ向きだった（#601）
+    // ねじれは外の端で何度ずらすか 正で外ほど反時計回りへずれる（AviUtl2 の 渦巻 1 で外の端が
+    // 反時計回りに 1 周ずれた） 回転は正で時計回り
     vec2 centre = object_center();
     vec2 size = object_size();
     vec2 p = v_uv * u_size - centre;
     float r = length(p);
     float inner = max(core, 0.0);
-    if (r < inner || r > inner + size.y) { frag_color = vec4(0.0); return; }
-    float depth = (r - inner) / size.y;
-    float a = -(atan(p.x, p.y) + radians(twist) * depth);
+    float scale = max(zoom, 0.0) * 0.01;
+    // 外の端までの何割の所か（ねじれに使う）と、絵の上端から何画素下を読むか
+    float depth;
+    float row;
+    if (fit == 1) {
+        // AviUtl2 は周の長さ（幅と高さの和の 2 倍）が円周になる半径に、中心幅を足した所が外の端
+        // （300x100・100x300・200x200 が直径 255、400x100 が 319、200x50 が 160 中心幅 50 で 355）
+        // 中心幅の分は絵の上に透明な行を足して、中心から外の端までへ一様に巻く 穴の大きさは
+        // 絵の高さで変わる（300x100 で中心幅 25・50・100 の穴が 30・59・113、200x200 の 50 で 35
+        // どれもこの巻き方と 1 画素以内で合う）
+        // 中心幅のあるときに拡大率が穴まで広げるかは測っていない（絵の分だけ広げる）
+        float outer = inner + (size.x + size.y) / PI * scale;
+        if (outer <= 0.0 || r > outer) { frag_color = vec4(0.0); return; }
+        depth = r / outer;
+        row = depth * (size.y + inner) - inner;
+        if (row < 0.0) { frag_color = vec4(0.0); return; }
+    } else {
+        // 前からの決まり 中心の穴の縁から、絵の高さ（拡大率を掛けた）の太さの輪
+        float band = size.y * scale;
+        if (band <= 0.0 || r < inner || r > inner + band) { frag_color = vec4(0.0); return; }
+        depth = (r - inner) / band;
+        row = depth * size.y;
+    }
+    float a = -(atan(p.x, p.y) - radians(rotation) + radians(twist) * depth);
     float along = fract(a / (2.0 * PI));
     vec2 corner = centre - size * 0.5;
-    frag_color = sample_pixel(corner + vec2(along * size.x, size.y * (1.0 - depth)));
+    frag_color = sample_pixel(corner + vec2(along * size.x, size.y - row));
 }
 """
 )
@@ -992,12 +1122,63 @@ void main() {
 """
 )
 
+#: モーションブラーが 1 回に重ねる絵の数の上限 シェーダの配列の長さと同じ
+MOTION_SAMPLES = 64
+
+_MOTION_BLUR = _shader(
+    f"""
+const int MOTION_SAMPLES = {MOTION_SAMPLES};
+"""
+    + """
+uniform float shutter;
+uniform int samples;
+uniform int u_motion_count;
+// 今の絵の位置から、シャッターが開いていた間の各時刻の絵の位置へ運ぶ動き
+// （平面の動きの 2x2 の部分と、ずらし 合成の画素 Y は上が正）
+uniform vec4 u_motion_linear[MOTION_SAMPLES];
+uniform vec2 u_motion_shift[MOTION_SAMPLES];
+
+void main() {
+    // ゲームのモーションブラーと同じく、動きを速度として持ち、今の絵 1 枚をその道筋に沿って
+    // 読んで重ねる 時刻ごとに絵を描き直さないので、重ねる数を増やしても読む量しか増えない
+    // 重みは平ら（シャッターが開いている間どの時刻も同じだけ写る）
+    vec2 here = v_uv * u_size;
+    if (u_motion_count < 1) {
+        frag_color = texelFetch(u_texture, ivec2(gl_FragCoord.xy), 0);
+        return;
+    }
+    vec4 sum = vec4(0.0);
+    for (int i = 0; i < u_motion_count; ++i) {
+        vec4 m = u_motion_linear[i];
+        vec2 at = mat2(m.x, m.z, m.y, m.w) * here + u_motion_shift[i];
+        // バッファの外は透明 端の画素を引き伸ばすと、画面の端を横切る絵に帯が付く
+        if (any(lessThan(at, vec2(0.0))) || any(greaterThan(at, u_size))) continue;
+        sum += bilinear_premul(u_texture, at, false);
+    }
+    sum /= float(u_motion_count);
+    frag_color = sum.a > 0.0001 ? vec4(sum.rgb / sum.a, sum.a) : vec4(0.0);
+}
+"""
+)
+
 _PASS_THROUGH = (
     PRELUDE
     + """
 void main() { frag_color = texture(u_texture, v_uv); }
 """
 )
+
+
+def _lens_blur_passes(effect: Effect) -> int:
+    """AviUtl2 と同じ効き方だけが均しの 2 回を要る"""
+    return 3 if effect.params.get("method") == "aviutl2" else 1
+
+
+def _lens_blur_unused(params: Mapping[str, ParamValue]) -> frozenset[str]:
+    """「レンズぼかし」の欄で出さない項目 選んだぼかし方で効かない項目は隠す"""
+    if params.get("method") == "aviutl2":
+        return frozenset({"brightness", "edge_strength"})
+    return frozenset({"light", "shape"})
 
 
 def register_optics_effects() -> None:
@@ -1057,8 +1238,38 @@ def register_optics_effects() -> None:
                 TrackSpec("brightness", tr_later("明るさ"), 0, 1000, 100, unit="%"),
                 TrackSpec("edge_strength", tr_later("輪の強さ"), 0, 20, 2, step=0.1),
                 CheckSpec("fixed_size", tr_later("大きさを変えない"), False),
+                # ぼかし方 既定は前からの輪の重み（今までの作品の見た目を変えない）
+                # AviUtl2 と同じ効き方は .aup2 と .exo から読んだ物が使う
+                SelectSpec(
+                    "method",
+                    tr_later("ぼかし方"),
+                    (
+                        ("rings", tr_later("輪を強める")),
+                        ("aviutl2", tr_later("明るい所を強める（AviUtl2 と同じ）")),
+                    ),
+                    "rings",
+                ),
+                TrackSpec("light", tr_later("光の強さ"), 0, 60, 0),
+                SelectSpec(
+                    "shape",
+                    tr_later("絞りの形"),
+                    (
+                        ("circle", tr_later("円")),
+                        ("square", tr_later("四角形")),
+                        ("hexagon", tr_later("六角形")),
+                        ("pentagon", tr_later("五角形")),
+                        ("triangle", tr_later("三角形")),
+                        ("star", tr_later("星型")),
+                    ),
+                    "circle",
+                ),
             ),
             fragment_shader=_LENS_BLUR,
+            # 0 と 1 は AviUtl2 と同じ効き方のときの横と縦の均し、2 がぼかし 前からの輪の重みは
+            # 1 回だけ通す（前と同じ速さのまま）
+            passes=3,
+            passes_for=_lens_blur_passes,
+            unused=_lens_blur_unused,
         ),
         EffectDefinition(
             kind="fish_eye",
@@ -1101,6 +1312,18 @@ def register_optics_effects() -> None:
             parameters=(
                 TrackSpec("core", tr_later("中心の穴"), 0, 4000, 0, step=1, unit="px"),
                 TrackSpec("twist", tr_later("ねじれ"), -3600, 3600, 0, unit=tr_later("度")),
+                TrackSpec("zoom", tr_later("拡大率"), 0, 1000, 100, unit="%"),
+                TrackSpec("rotation", tr_later("回転"), -3600, 3600, 0, unit=tr_later("度")),
+                # 輪の太さの決め方 既定は前からの絵の高さ（今までの作品の見た目を変えない）
+                SelectSpec(
+                    "fit",
+                    tr_later("輪の太さ"),
+                    (
+                        ("height", tr_later("絵の高さ")),
+                        ("perimeter", tr_later("周の長さを円周に（AviUtl2 と同じ）")),
+                    ),
+                    "height",
+                ),
             ),
             fragment_shader=_POLAR,
         ),
@@ -1305,6 +1528,29 @@ def register_optics_effects() -> None:
             ),
             # 絵は変えない 前のフレームを重ねるのはレンダラ（sashimono.engine.render.renderer）
             fragment_shader=_PASS_THROUGH,
+        ),
+        EffectDefinition(
+            kind="motion_blur",
+            label=tr_later("モーションブラー"),
+            category=tr_later("動き"),
+            parameters=(
+                # 既定の半フレームは映画のカメラの 180 度シャッターと同じ長さ
+                TrackSpec(
+                    "shutter",
+                    tr_later("シャッターの長さ"),
+                    0,
+                    10,
+                    0.5,
+                    step=0.01,
+                    unit=tr_later("フレーム"),
+                ),
+                ValueSpec("samples", tr_later("重ねる数"), 16, minimum=2, maximum=MOTION_SAMPLES),
+            ),
+            fragment_shader=_MOTION_BLUR,
+            # 動きは並びの中の変形すべてから求める（エンジンが並びの最後に掛ける
+            # sashimono.engine.gpu.effects）
+            blurs_motion=True,
+            idle_when=(("shutter", 0.0),),
         ),
     )
     for definition in definitions:

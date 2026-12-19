@@ -114,6 +114,16 @@ class EffectDefinition:
     #: 187 画素下の支点から潰れた分だけ下がった 対角線の半分 367 と合う #205）
     #: 広げる前の範囲のままだと、潰れた四角が 3 画素上に浮く
     turns_object: bool = False
+    #: 値によって通すパスを減らすときの数（:attr:`passes` 以下） 無ければいつも :attr:`passes`
+    #: 選択肢で描き方を切り替えるエフェクトが、使わない描き方のための回を通さずに済ませる
+    passes_for: Callable[[Effect], int] | None = field(default=None, compare=False, kw_only=True)
+    #: 並びの中の変形が動いた分だけ、絵を動きの道筋に沿ってぶらすか（モーションブラー）
+    #:
+    #: 真のとき、エンジンはこれを並びの最後へ回し、シェーダに ``u_motion_count``
+    #: ``u_motion_linear`` ``u_motion_shift``（今の絵の位置から、シャッターが開いていた間の
+    #: 各時刻の位置への動き）を渡す 項目 ``shutter``（フレーム）と ``samples``（重ねる数）を持つこと
+    #: 変形は AviUtl の 標準描画 のように並びの後ろに来るので、置いた所で掛けると動きを知らない
+    blurs_motion: bool = False
     #: 後ろに積んだエフェクトを、このエフェクトの決めた範囲の中だけに効かせるか（部分フィルタ）
     #:
     #: 真のとき、エンジンはここへ来た時点の絵を取っておき、次の同じ印のエフェクトか
@@ -200,6 +210,12 @@ class EffectDefinition:
             elif value != idle:
                 return False
         return True
+
+    def pass_count(self, effect: Effect) -> int:
+        """``effect`` を描くのに通すパスの数（1 から :attr:`passes` まで）"""
+        if self.passes_for is None:
+            return self.passes
+        return min(max(self.passes_for(effect), 1), self.passes)
 
     def spec(self, name: str) -> ParameterSpec | None:
         for parameter in self.parameters:
