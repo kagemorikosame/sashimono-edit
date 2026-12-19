@@ -1,0 +1,22 @@
+name: probe635
+on:
+  push:
+    branches: [phase/635-ffmpeg-duration]
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: brew install ffmpeg
+        if: runner.os == 'macOS'
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+        if: runner.os == 'Linux'
+      - run: pip install "av==19.0.2"
+      - run: python tools/probe635.py out
