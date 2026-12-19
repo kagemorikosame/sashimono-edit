@@ -16,10 +16,12 @@ from dataclasses import dataclass, replace
 
 from OpenGL import GL
 
+from sashimono.core.commands.fixed import PICTURE_FIXED
 from sashimono.core.model import Effect, ParamValue
 from sashimono.effects import EffectDefinition, registry
 from sashimono.effects.definition import object_pivot, turned_object
 from sashimono.effects.edges import EdgeStep, PictureEdges, placed_edges
+from sashimono.effects.retouch import OFFSCREEN_KIND
 from sashimono.effects.sampling import AREA_SAMPLING
 from sashimono.effects.spec import (
     CheckSpec,
@@ -223,7 +225,18 @@ class EffectProcessor:
 
         #: 開いている部分フィルタ 後ろのエフェクトはこの範囲の中だけに効く
         scope: tuple[_Compiled, Effect] | None = None
+        #: オフスクリーン描画が前倒しで掛けた配置（並びの番号） 後ろで同じ物を掛け直さない
+        placed_early: set[int] = set()
         for index, effect in enumerate(effects):
+            if index in placed_early:
+                continue
+            if effect.kind == OFFSCREEN_KIND and effect.enabled:
+                if scope is not None:
+                    # 配置は範囲の外にある（固定の欄と同じ） 閉じてから置く
+                    self._close_scope(*scope, frame=frame, fps=fps)
+                    scope = None
+                placed_early |= self._place_early(effects, index, frame=frame, fps=fps)
+                continue
             # 何もしない値の物はパスを通さない 通すと 1 回ごとに画素を読み直すだけ遅くなる
             if not effect.enabled or _idle(effect):
                 continue
@@ -248,6 +261,37 @@ class EffectProcessor:
             self._close_scope(*scope, frame=frame, fps=fps)
 
         return self._buffers[self._front]
+
+    def _place_early(
+        self, effects: tuple[Effect, ...], index: int, *, frame: int, fps: float
+    ) -> set[int]:
+        """オフスクリーン描画（#594） 後ろにあるクリップの配置（反転・変形）をここで掛ける
+
+        AviUtl2 はオブジェクトを配置して画面の大きさの絵にし、後ろのフィルタを画面の絵に
+        掛けた 後ろの クリッピング は画面の端から切り、縁取り は縮めた後の絵に付いた
+        配置した後は画面を絵の範囲として後ろへ渡す 返すのは掛けた配置の並びの番号
+        """
+        placed: set[int] = set()
+        rest = tuple(range(index + 1, len(effects)))
+        for later in rest:
+            item = effects[later]
+            if not (item.fixed and item.kind in PICTURE_FIXED):
+                continue
+            placed.add(later)
+            if not item.enabled or _idle(item):
+                continue
+            compiled = self._compile(item)
+            if compiled is None:
+                continue
+            following = tuple(effects[i] for i in rest if i not in placed)
+            self._apply_one(compiled, item, frame=frame, fps=fps, later=following)
+        self._object = self._screen
+        self._origin = (
+            (self._screen[0] + self._screen[2]) * 0.5,
+            (self._screen[1] + self._screen[3]) * 0.5,
+        )
+        self._content = (0.0, 0.0, float(self.width), float(self.height))
+        return placed
 
     def release(self) -> None:
         for buffer in (*self._buffers, self._source):

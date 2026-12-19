@@ -5,6 +5,10 @@
   "version": "0.2.9",
   "messages": {
     "アニメーション効果": "Animation effects",
+    "インターレース解除": "Deinterlace",
+    "オフスクリーン描画（ここで配置する）": "Offscreen drawing (place here)",
+    "映像のノイズ除去": "Video noise reduction",
+    "スクリプト（Lua）": "Script (Lua)",
     "カメラ効果": "Camera effects",
     "シーンチェンジ": "Scene changes",
     "トラックバー変化": "Trackbar movements",

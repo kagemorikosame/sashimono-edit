@@ -643,6 +643,11 @@ uniform int grid_columns;
 uniform int grid_rows;
 const int MESH_MAX = {MESH_MAX_POINTS};
 uniform vec2 grid_points[MESH_MAX * MESH_MAX];
+// 点を絵の真ん中から数えた位置として読むか（AviUtl2 の 簡易変形 と メッシュ変形 #594）
+// 偽なら元の位置からのずれ（前からの読み方）
+uniform bool absolute;
+// 元の位置から点までをどれだけ動かすか（AviUtl2 の メッシュ変形 の 変形率）
+uniform float amount;
 """
     + """
 float cross2(vec2 a, vec2 b) { return a.x * b.y - a.y * b.x; }
@@ -696,7 +701,9 @@ vec2 mesh_point(int column, int row, int columns, int rows) {
     float u = float(column) / float(columns - 1);
     float v = float(row) / float(rows - 1);
     vec2 base = vec2(mix(u_object.x, u_object.z, u), mix(u_object.w, u_object.y, v));
-    return base + mesh_offset(row * columns + column);
+    vec2 given = mesh_offset(row * columns + column);
+    vec2 target = absolute ? object_center() + given : base + given;
+    return base + (target - base) * (amount / 100.0);
 }
 
 void main() {
@@ -1381,6 +1388,10 @@ def register_motion_effects() -> None:
                 # 点は四隅のスライダと同じく画面の画素のずれ 縮めずに渡すと、画質を
                 # 落としたプレビューでだけ格子の歪みが 2 倍・4 倍に出る
                 GridSpec("grid", tr_later("格子"), maximum=MESH_MAX_POINTS, pixels=True),
+                # AviUtl2 の 簡易変形 と メッシュ変形 は点を絵の真ん中からの位置で持つ（#594）
+                # 既定は前からのずれのまま 足す前の作品はこの欄が無くても同じ絵で開く
+                CheckSpec("absolute", tr_later("点を絵の真ん中からの位置で持つ"), False),
+                TrackSpec("amount", tr_later("変形率"), 0, 100, 100, unit="%"),
             ),
             fragment_shader=_MESH,
         ),

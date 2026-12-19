@@ -25,6 +25,7 @@ from sashimono.compat.aviutl.runtime import acquire_runtime, blank_image, releas
 from sashimono.core.commands.fixed import TRANSFORM_EFFECT_KIND
 from sashimono.core.model import AnimatedValue, Clip, Effect, GeneratedSource, ParamValue
 from sashimono.effects.definition import registry
+from sashimono.effects.script_control import SCRIPT_CONTROL_KIND, SCRIPT_SOURCE
 from sashimono.engine.sources import drawn_bold_italic, render_source
 
 __all__ = [
@@ -38,21 +39,29 @@ __all__ = [
 ]
 
 
+#: 欄に書いた Lua が失敗したときの記録の名前
+_SCRIPT_CONTROL_LABEL = "スクリプト制御"
+
 #: 積んだ効果を絵へ掛けて返す関数 ``(絵, 効果, フレーム, fps, クリップの長さ) -> 絵``
 #: 掛けられないとき（GPU の作れる大きさを超える）は ``None``
 #: GPU を持つレンダラが渡す（:class:`~sashimono.engine.render.script_bake.ScriptEffectBaker`）
 ApplyEffects = Callable[[np.ndarray, tuple[Effect, ...], int, float, int], np.ndarray | None]
 
 
+def _scripted(kind: str) -> bool:
+    """Lua で走らせる種類か 配布スクリプトと、欄に書いた Lua（スクリプト制御 #594）"""
+    return kind.startswith(PREFIX) or kind == SCRIPT_CONTROL_KIND
+
+
 def split_effects(effects: tuple[Effect, ...]) -> tuple[tuple[Effect, ...], tuple[Effect, ...]]:
     """エフェクトを「GPU で処理するもの」と「スクリプト」に分ける"""
-    gpu = tuple(e for e in effects if not e.kind.startswith(PREFIX))
-    scripts = tuple(e for e in effects if e.kind.startswith(PREFIX))
+    gpu = tuple(e for e in effects if not _scripted(e.kind))
+    scripts = tuple(e for e in effects if _scripted(e.kind))
     return gpu, scripts
 
 
 def script_effects(effects: tuple[Effect, ...]) -> tuple[Effect, ...]:
-    return tuple(e for e in effects if e.kind.startswith(PREFIX) and e.enabled)
+    return tuple(e for e in effects if _scripted(e.kind) and e.enabled)
 
 
 def is_scene_change(kind: str) -> bool:
@@ -201,6 +210,18 @@ class ScriptStage:
 
         failed: list[Effect] = []
         for effect in effects:
+            if effect.kind == SCRIPT_CONTROL_KIND:
+                # 欄に書いた Lua 置き場のスクリプトと同じく 1 つの obj を渡していく
+                _apply_params(state, effect, frame)
+                written = effect.params.get(SCRIPT_SOURCE, "")
+                result = self._runtime.run(
+                    written if isinstance(written, str) else "",
+                    state,
+                    script=_SCRIPT_CONTROL_LABEL,
+                )
+                if result.failed:
+                    failed.append(effect)
+                continue
             entry = self._catalog.get(effect.kind)
             if entry is None:
                 # 手元に無いスクリプトは走らせていない シーンチェンジでは、失敗と同じく
