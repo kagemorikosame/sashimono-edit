@@ -13,6 +13,7 @@ from pathlib import Path, PureWindowsPath
 import pytest
 
 from sashimono.compat.aviutl import aup2 as aup2_module
+from sashimono.compat.aviutl import catalog as catalog_module
 from sashimono.compat.aviutl.aup2 import (
     Aup2Project,
     aviutl2_folders,
@@ -21,6 +22,7 @@ from sashimono.compat.aviutl.aup2 import (
     parse_aup2,
     resolve_variables,
 )
+from sashimono.compat.aviutl.catalog import ScriptCatalog
 from sashimono.compat.aviutl.exo import ExoParseError
 from sashimono.compat.aviutl.mapping import map_object
 from sashimono.compat.aviutl.report import CompatibilityReport
@@ -585,12 +587,34 @@ class TestSceneChanges:
         assert style == "fade"
         assert not report.missing
 
-    def test_a_script_scene_change_stays_a_transition(self) -> None:
+    def test_a_script_scene_change_stays_a_transition(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         # 本体のスクリプトの切り替えは中身の名前に書かれる 知らない物として捨てると場面が変わらない
+        # 本体の台本を読まない設定では、真ん中で入れ替えて理由を添えて数える（#593）
+        monkeypatch.setattr(catalog_module, "_builtin_enabled", False)
+        monkeypatch.setattr(catalog_module, "_catalog", ScriptCatalog(roots=()))
         style, report = self._mapped("effect.name=発光(シーンチェンジ)\n明るさ=33.0\n")
         assert style == "switch"
         assert "オブジェクト: 発光(シーンチェンジ)" not in report.missing
-        assert report.missing["シーンチェンジ: 発光(シーンチェンジ)"] == 1
+        line = "シーンチェンジ: 発光(シーンチェンジ)（本体の台本を読まない設定）"
+        assert report.missing[line] == 1
+
+    def test_an_unknown_install_is_named_as_the_reason(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 本体が見つからないなら、設定画面で本体のフォルダを選べば直ると分かる理由を残す
+        # 走らせる機械の環境変数と関連付けには頼らない
+        monkeypatch.setattr(catalog_module, "_builtin_enabled", True)
+        monkeypatch.setattr(catalog_module, "_builtin_folder", "")
+        monkeypatch.setattr(catalog_module, "_catalog", ScriptCatalog(roots=()))
+        monkeypatch.delenv("AVIUTL2_EXE", raising=False)
+        monkeypatch.setattr(aup2_module, "_associated_exe", lambda: None)
+        _style, report = self._mapped("effect.name=ドア(シーンチェンジ)\n")
+        assert (
+            report.missing["シーンチェンジ: ドア(シーンチェンジ)（AviUtl2 本体の場所が分からない）"]
+            == 1
+        )
 
 
 class TestEntrance:

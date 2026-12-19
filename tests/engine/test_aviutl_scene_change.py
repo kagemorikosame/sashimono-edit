@@ -59,6 +59,24 @@ obj.draw()
 @落ちる
 local ffi = require"ffi"
 ffi.cast("uint8_t*", 0)
+@暗くする
+--[[pixelshader@dim:
+Texture2D before : register(t0);
+Texture2D after : register(t1);
+cbuffer constant0 : register(b0) {
+    float level;
+};
+float4 dim(float4 pos : SV_Position) : SV_Target {
+    float4 color = before[int2(pos.xy)];
+    if (pos.y < 18.0) {
+        color = after[int2(pos.xy)];
+    }
+    return float4(color.rgb * level, 1.0f);
+}
+]]
+obj.pixelshader("dim","framebuffer",{"object","framebuffer"},{0.5},"draw")
+@描かない
+obj.load("figure","円",0xffffff,20)
 """
 
 
@@ -240,3 +258,25 @@ class TestRender:
         assert early[18, 32, 0] > 200 and early[18, 32, 2] < 30, early[18, 32]
         assert late[18, 32, 2] > 200 and late[18, 32, 0] < 30, late[18, 32]
         assert "場面切り替えに積んだ AviUtl スクリプト" not in report.missing
+
+    def test_a_pixel_shader_draws_over_the_new_scene(
+        self, scripts: ScriptCatalog, gl_context: OffscreenGLContext
+    ) -> None:
+        # 本体の 図形ワイプ は HLSL で前の場面を切り抜いて描く（#593） 走らないと素通しになる
+        # 上半分は後の場面（青）、下半分は前の場面（赤）を、どちらも半分の明るさで描く
+        # 行の向きが裏返ると上下が入れ替わる
+        project = _project(scripts, "暗くする")
+        (drawn,), report = _render(project, gl_context, 30)
+        top, bottom = drawn[4, 32], drawn[30, 32]
+        assert 110 < int(top[2]) < 145 and int(top[0]) < 20, top
+        assert 110 < int(bottom[0]) < 145 and int(bottom[2]) < 20, bottom
+        assert not [line for line in report.missing if "pixelshader" in line], report.missing
+
+    def test_a_scene_change_that_draws_nothing_shows_the_new_scene(
+        self, scripts: ScriptCatalog, gl_context: OffscreenGLContext
+    ) -> None:
+        # 本体の 図形で隠す(放射) は最後のコマで図形を読むだけで描かない 自動で描くと、
+        # AviUtl2 には出ない白い円が後の場面の真ん中に出た（#593）
+        project = _project(scripts, "描かない")
+        (drawn,), _report = _render(project, gl_context, 30)
+        assert int(drawn[18, 32, 2]) > 200 and int(drawn[18, 32, 0]) < 30, drawn[18, 32]

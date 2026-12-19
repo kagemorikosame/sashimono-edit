@@ -607,6 +607,12 @@
     "HTTP の API のポート {port} を開けませんでした（{reason}） ほかのプログラムが使っていないかを確かめるか、設定でポートを変えてください": "Could not open HTTP API port {port} ({reason}). Check that no other program is using it, or change the port in Settings",
     "AviUtl2 のスクリプトモジュール（DLL）を読み込む（Windows だけ）": "Load AviUtl2 script modules (DLL) (Windows only)",
     "AviUtl2 の汎用プラグインを全部読んで探す（Windows だけ）": "Search all AviUtl2 general plugins (Windows only)",
-    "Windows だけの機能 AviUtl2 の DLL とプラグインは Windows 用なので、この OS では読まない 読もうとしたスクリプトは互換性レポートに残る": "Windows-only feature. AviUtl2 DLLs and plugins are built for Windows, so they are not loaded on this OS. Scripts that try to load them are listed in the compatibility report."
+    "Windows だけの機能 AviUtl2 の DLL とプラグインは Windows 用なので、この OS では読まない 読もうとしたスクリプトは互換性レポートに残る": "Windows-only feature. AviUtl2 DLLs and plugins are built for Windows, so they are not loaded on this OS. Scripts that try to load them are listed in the compatibility report.",
+    ".aup2 の場面切り替えのうち、AviUtl2 本体のシーンチェンジ（ドア・ページめくり など）を本体の script.scn2 から読んで同じ見た目で走らせる 切ると真ん中で入れ替える 読むのは手元の本体だけで、Sashimono には入っていない": "Runs the scene changes built into AviUtl2 (Door, Page Turn and so on) used in .aup2 transitions by reading script.scn2 from your AviUtl2, so they look the same. When off, the scenes switch in the middle. Only your own copy of AviUtl2 is read; Sashimono does not include it.",
+    "AviUtl2 本体のシーンチェンジの台本を読む": "Read the scene change scripts built into AviUtl2",
+    "AviUtl2 本体のフォルダ": "AviUtl2 folder",
+    "aviutl2.exe と script.scn2 のあるフォルダ 空なら環境変数 AVIUTL2_EXE と .aup2 の関連付けから探す\nLinux と macOS には関連付けが無い Windows の AviUtl2 のフォルダを丸ごと写し、ここで選ぶと本体のシーンチェンジを読める": "The folder holding aviutl2.exe and script.scn2. When empty, it is found from the AVIUTL2_EXE environment variable and the .aup2 file association.\nLinux and macOS have no association. Copy the whole AviUtl2 folder from Windows and choose it here to read the built-in scene changes.",
+    "関連付けから探す（{folder}）": "Find from the file association ({folder})",
+    "関連付けから探す（見つからない）": "Find from the file association (not found)"
   }
 }

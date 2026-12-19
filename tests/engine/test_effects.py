@@ -358,6 +358,16 @@ class TestBlurEffects:
         assert sharp[HEIGHT // 2, edge_x, 0] < 20
         assert blurred[HEIGHT // 2, edge_x, 0] > 20
 
+    def test_blur_aspect_blurs_one_way(self, draw: Callable[..., np.ndarray]) -> None:
+        # 縦横比 100 は横だけにぼかす（AviUtl2 の ぼかし の 縦横比 #593） 本体の
+        # リール回転(シーンチェンジ) が回る向きにだけ流す 読まないと縦にもにじむ
+        square = white_square(80)
+        wide = draw(square, (registry.require("blur").create(radius=12, aspect=100),))
+        edge_x = WIDTH // 2 + 44
+        edge_y = HEIGHT // 2 + 44
+        assert wide[HEIGHT // 2, edge_x, 0] > 20
+        assert wide[edge_y, WIDTH // 2, 0] < 20
+
     def test_blur_does_not_darken_the_edge(self, draw: Callable[..., np.ndarray]) -> None:
         # ストレートアルファのまま畳むと、透明画素の黒が混ざって縁が黒ずむ
         # 事前乗算で畳んでいれば、白い四角の縁は白いままにじむ

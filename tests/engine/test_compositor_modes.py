@@ -232,6 +232,32 @@ class TestMappedDraw:
         assert 0 < top < bottom
         assert result[2, 32, 0] < 16
 
+    def test_a_cut_out_is_read_in_perspective(self, gl_context: OffscreenGLContext) -> None:
+        # drawpoly の切り出す四隅（uv）が台形なら、四角形へ射影で読む（#593） 四隅を線形に
+        # 混ぜると、2 つの三角形の境（対角線）で絵が折れて、ページめくりの紙に筋が出た
+        # 左右対称の台形を切り出すと、絵の真ん中の縦の線は射影なら真ん中にまっすぐ出る
+        # 三角形ごとに線形に混ぜると、上の方で左へ寄って折れる（y=0.2 で x=0.4）
+        stripes = np.zeros((32, 32, 4), dtype=np.uint8)
+        stripes[..., 3] = 255
+        stripes[:, 15:17, 0] = 255
+        with gl_context:
+            compositor = Compositor(32, 32)
+            texture = Texture.from_array(stripes)
+            compositor.begin((0.0, 0.0, 0.0, 1.0))
+            full = Placement(0, 0, 32, 32)
+            compositor.draw_mapped(
+                texture.handle,
+                source=full,
+                anchor=full,
+                corners=((0.0, 0.0), (32.0, 0.0), (32.0, 32.0), (0.0, 32.0)),
+                uv=((0.25, 0.0), (0.75, 0.0), (1.0, 1.0), (0.0, 1.0)),
+            )
+            result = compositor.read()
+            compositor.release()
+            texture.release()
+        centres = [float(np.argmax(result[row, :, 0])) for row in range(2, 30)]
+        assert max(centres) - min(centres) <= 1.0, centres
+
     def test_blend_modes_work_on_a_quad_too(self, gl_context: OffscreenGLContext) -> None:
         # 四角形の描画だけ合成モードを無視すると、傾けた板だけ通常で重なる
         with gl_context:

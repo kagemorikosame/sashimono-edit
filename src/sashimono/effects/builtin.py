@@ -345,12 +345,21 @@ void main() {
 _BLUR = _shader("""
 uniform float radius;
 uniform bool fixed_size;
+uniform float aspect;
 
 void main() {
     // 横と縦に分けて畳む 1 回で 2 次元のカーネルを回すと、計算量が半径の 2 乗になる
     vec2 direction = u_pass == 0 ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+    // 縦横比（AviUtl の ぼかし の 縦横比） 正で縦を、負で横を弱める 100 で横だけ・-100 で
+    // 縦だけをぼかす（本体の リール回転(シーンチェンジ) の向きの合い方で確かめた #593）
+    float share = clamp(aspect / 100.0, -1.0, 1.0);
+    float span = radius * (u_pass == 0 ? 1.0 - max(-share, 0.0) : 1.0 - max(share, 0.0));
+    if (span <= 0.0) {
+        frag_color = texture(u_texture, v_uv);
+        return;
+    }
     if (!fixed_size) {
-        frag_color = blur1d(u_texture, v_uv, direction, radius);
+        frag_color = blur1d(u_texture, v_uv, direction, span);
         return;
     }
     // 大きさを変えない（AviUtl の サイズ固定） 絵の置かれた範囲の外は読まずに端の画素を
@@ -363,10 +372,10 @@ void main() {
         frag_color = texture(u_texture, v_uv);
         return;
     }
-    float sigma = max(radius * 0.5, 0.5);
+    float sigma = max(span * 0.5, 0.5);
     vec4 sum = premul(texture(u_texture, v_uv));
     float total = 1.0;
-    int taps = int(min(radius, 96.0));
+    int taps = int(min(span, 96.0));
     for (int i = 1; i <= taps; ++i) {
         float offset = float(i);
         float w = exp(-0.5 * offset * offset / (sigma * sigma));
@@ -1281,6 +1290,8 @@ def register_builtin_effects() -> None:
             parameters=(
                 TrackSpec("radius", tr_later("範囲"), 0, 96, 8, unit="px"),
                 CheckSpec("fixed_size", tr_later("大きさを変えない"), False),
+                # 既定の 0 は今までどおり縦横を同じだけぼかす 古い作品は欄が無くても同じ見た目
+                TrackSpec("aspect", tr_later("縦横比"), -100, 100, 0, unit="%"),
             ),
             fragment_shader=_BLUR,
             passes=2,

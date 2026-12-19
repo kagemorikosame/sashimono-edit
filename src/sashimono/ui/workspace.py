@@ -555,6 +555,15 @@ class Preferences:
     #: Python を起動したりウィンドウを作ったり、本人の AviUtl2 の置き場へ書いたりする
     #: （Issue #135） 表に無いプラグインのモジュールを使いたい人だけが入れる
     all_aviutl_plugins: bool = False
+    #: AviUtl2 本体のフォルダ（``aviutl2.exe`` と ``script.scn2`` のある所 #593）
+    #: 既定は空 空なら環境変数 ``AVIUTL2_EXE`` と .aup2 の関連付けから探す 関連付けの無い
+    #: 機械（Linux と macOS・入れずに置いただけの AviUtl2）は、ここで選ばないと本体の
+    #: シーンチェンジの台本を読めない 台本は本人の手元から読むだけで、配る物には入れない
+    aviutl2_folder: str = ""
+    #: AviUtl2 本体のシーンチェンジ（``script.scn2``）を読んで、.aup2 の場面切り替えを
+    #: 本体と同じ見た目で走らせる（#593） 既定は入 切ると今まで通り真ん中で入れ替える
+    #: 本体の台本は Lua で、配布スクリプトと同じ閉じ込めの中で走る 気になる人は切れる
+    aviutl2_builtin_scripts: bool = True
     #: 素材一覧の表示 一覧（``list``）かアイコン（``icons``）か
     #: 既定は一覧 名前と長さと大きさが 1 行で読めて、素材が何本あっても見渡せる
     #: 絵で選びたい人は一覧の上のボタンで切り替え、次に開いたときもそのままにする
@@ -1446,6 +1455,10 @@ class PreferenceStore:
             stall_watch=_flag(data.get("stall_watch"), plain.stall_watch),
             report_folder=_folder(data.get("report_folder"), plain.report_folder),
             all_aviutl_plugins=_flag(data.get("all_aviutl_plugins"), plain.all_aviutl_plugins),
+            aviutl2_folder=_folder(data.get("aviutl2_folder"), plain.aviutl2_folder),
+            aviutl2_builtin_scripts=_flag(
+                data.get("aviutl2_builtin_scripts"), plain.aviutl2_builtin_scripts
+            ),
             media_view=_choice(data.get("media_view"), VIEW_MODES, plain.media_view),
             ai_model=_choice(data.get("ai_model"), tuple(m.id for m in AI_MODELS), plain.ai_model),
             ai_effort=_choice(

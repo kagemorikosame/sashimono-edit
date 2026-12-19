@@ -65,6 +65,11 @@ from sashimono.compat.aviutl.aup2 import (  # noqa: E402
     load_aup2,
     resolve_variables,
 )
+from sashimono.compat.aviutl.catalog import (  # noqa: E402
+    ScriptCatalog,
+    set_builtin_script_setting,
+    set_script_catalog,
+)
 from sashimono.compat.aviutl.mapping import map_object  # noqa: E402
 from sashimono.compat.aviutl.report import CompatibilityReport  # noqa: E402
 from sashimono.core.timebase import FrameRate  # noqa: E402
@@ -556,6 +561,13 @@ def count_project(path: Path, top: int, install: Path | None = None) -> int:
     """
     project = load_aup2(path)
     report = CompatibilityReport()
+    if install is not None:
+        # 本体のシーンチェンジ（script.scn2）も渡した本体から読む 読み込みと同じく、
+        # 渡さなければ AVIUTL2_EXE と関連付けから探す（#593）
+        set_builtin_script_setting(str(install), enabled=True)
+        catalog = ScriptCatalog()
+        catalog.scan()
+        set_script_catalog(catalog)
     folders = aviutl2_folders(install=install or installed_aviutl2())
     project = resolve_variables(project, folders, report)
     note_unbound_scenes(project, report)

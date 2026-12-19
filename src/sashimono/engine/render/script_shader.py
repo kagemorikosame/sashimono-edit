@@ -1,0 +1,135 @@
+"""スクリプトの ``obj.pixelshader`` を GPU で走らせる（#593）
+
+HLSL から移した GLSL（:mod:`sashimono.compat.aviutl.hlsl`）を、資源の絵を貼って 1 回描き、
+読み戻す GL のコンテキストが current な所（描画係の中）で使う
+
+値は AviUtl2 のバッファの値のまま見せる（sRGB の符号のまま、アルファは事前乗算） シェーダは
+``color *= 1 - mask.a`` のように事前乗算の値を返す書き方をする こちらの絵はストレートなので、
+移した GLSL が読むときに事前乗算へ、返すときにストレートへ直す（``hlsl`` の ``_fetch`` と
+``main``） CPU で絵ごと直すと 640x360 の 3 枚で 1 コマ 15ms かかった
+行は上が 0 のまま上げ、同じ向きで読み戻すので、``SV_Position`` の Y も上が 0 になる
+（GL の ``gl_FragCoord`` の 0 は最初に上げた行）
+"""
+
+from __future__ import annotations
+
+import numpy as np
+from OpenGL import GL
+
+from sashimono.compat.aviutl.hlsl import PixelShader
+from sashimono.engine.gpu.glutil import FULL_RECT, IDENTITY, VERTEX_SHADER, Program, ScreenQuad
+
+__all__ = ["ScriptShaderRunner"]
+
+#: 覚えておく GLSL の数 本体の台本は 1 本 1 つで、数本あれば足りる 越えたら古い物から捨てる
+_PROGRAM_CACHE = 8
+
+
+class ScriptShaderRunner:
+    """移したピクセルシェーダを描いて読み戻す係 使うまで GL の物を作らない"""
+
+    def __init__(self) -> None:
+        self._programs: dict[str, Program] = {}
+        self._quad: ScreenQuad | None = None
+
+    def run(
+        self,
+        shader: PixelShader,
+        inputs: list[np.ndarray],
+        size: tuple[int, int],
+        constants: list[float],
+    ) -> np.ndarray:
+        """``inputs``（ストレートの RGBA）を資源にして ``size``（幅, 高さ）の絵を描く
+
+        戻すのはストレートの RGBA 移した GLSL が通らなければ
+        :class:`~sashimono.engine.gpu.glutil.ShaderError` を投げる（呼ぶ側が記録する）
+        """
+        program = self._program(shader.source)
+        if self._quad is None:
+            self._quad = ScreenQuad()
+        width, height = max(1, size[0]), max(1, size[1])
+        textures = [self._texture(image) for image in inputs]
+        color = int(GL.glGenTextures(1))
+        framebuffer = int(GL.glGenFramebuffers(1))
+        try:
+            GL.glBindTexture(GL.GL_TEXTURE_2D, color)
+            GL.glTexImage2D(
+                GL.GL_TEXTURE_2D,
+                0,
+                GL.GL_RGBA8,
+                width,
+                height,
+                0,
+                GL.GL_RGBA,
+                GL.GL_UNSIGNED_BYTE,
+                None,
+            )
+            GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, framebuffer)
+            GL.glFramebufferTexture2D(
+                GL.GL_FRAMEBUFFER, GL.GL_COLOR_ATTACHMENT0, GL.GL_TEXTURE_2D, color, 0
+            )
+            GL.glViewport(0, 0, width, height)
+            GL.glDisable(GL.GL_BLEND)
+            GL.glClearColor(0.0, 0.0, 0.0, 0.0)
+            GL.glClear(GL.GL_COLOR_BUFFER_BIT)
+            program.use()
+            program.set_vec4("u_rect", FULL_RECT)
+            program.set_bool("u_flip", False)
+            program.set_mat3("u_transform", IDENTITY)
+            for unit, (name, texture) in enumerate(zip(shader.textures, textures, strict=False)):
+                program.bind_texture(name, texture, unit)
+            if shader.constants:
+                values = [float(value) for value in constants[: shader.constants]]
+                values += [0.0] * (shader.constants - len(values))
+                program.set_float_array("u_constants", values)
+            self._quad.draw()
+            GL.glPixelStorei(GL.GL_PACK_ALIGNMENT, 1)
+            raw = GL.glReadPixels(0, 0, width, height, GL.GL_RGBA, GL.GL_UNSIGNED_BYTE)
+        finally:
+            GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
+            GL.glDeleteFramebuffers(1, [framebuffer])
+            GL.glDeleteTextures([color, *textures])
+        return np.frombuffer(raw, dtype=np.uint8).reshape(height, width, 4).copy()
+
+    def _program(self, source: str) -> Program:
+        program = self._programs.get(source)
+        if program is None:
+            program = Program(VERTEX_SHADER, source)
+            if len(self._programs) >= _PROGRAM_CACHE:
+                oldest = next(iter(self._programs))
+                self._programs.pop(oldest).release()
+            self._programs[source] = program
+        return program
+
+    @staticmethod
+    def _texture(image: np.ndarray) -> int:
+        """値を変えずに上げる（sRGB として読ませない） 行は上が 0 のまま"""
+        handle = int(GL.glGenTextures(1))
+        height, width = image.shape[:2]
+        GL.glBindTexture(GL.GL_TEXTURE_2D, handle)
+        GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR)
+        GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MAG_FILTER, GL.GL_LINEAR)
+        GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_S, GL.GL_CLAMP_TO_EDGE)
+        GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_T, GL.GL_CLAMP_TO_EDGE)
+        GL.glPixelStorei(GL.GL_UNPACK_ALIGNMENT, 1)
+        GL.glTexImage2D(
+            GL.GL_TEXTURE_2D,
+            0,
+            GL.GL_RGBA8,
+            width,
+            height,
+            0,
+            GL.GL_RGBA,
+            GL.GL_UNSIGNED_BYTE,
+            np.ascontiguousarray(image),
+        )
+        GL.glBindTexture(GL.GL_TEXTURE_2D, 0)
+        return handle
+
+    def release(self) -> None:
+        for program in self._programs.values():
+            program.release()
+        self._programs.clear()
+        if self._quad is not None:
+            self._quad.release()
+            self._quad = None

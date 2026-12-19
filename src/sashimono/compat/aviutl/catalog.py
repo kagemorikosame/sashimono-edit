@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from sashimono.compat.aviutl.control import ScriptHeader, ScriptSection, split_scripts
@@ -40,8 +40,11 @@ __all__ = [
     "SCRIPT_SUFFIXES",
     "ScriptCatalog",
     "ScriptEntry",
+    "builtin_script_folder",
+    "builtin_script_setting",
     "default_script_roots",
     "script_catalog",
+    "set_builtin_script_setting",
     "set_script_catalog",
 ]
 
@@ -89,6 +92,9 @@ class ScriptEntry:
     header: ScriptHeader
     #: スクリプトが置かれている実際のフォルダ 共通処理（.mod2）を探すのに使う
     folder: Path | None = None
+    #: AviUtl2 本体の隣の ``script.*2`` から読んだ物か（#593） 本体の物は .aup2 に
+    #: ``発光(シーンチェンジ)`` のように名前だけで書かれ、ファイル名を添えない
+    builtin: bool = False
 
     @property
     def label(self) -> str:
@@ -141,6 +147,62 @@ def default_script_roots() -> tuple[Path, ...]:
     return tuple(roots)
 
 
+#: 本体の台本の置き場の設定（#593） 設定画面（``Preferences``）が起動したときと変えたときに
+#: :func:`set_builtin_script_setting` で入れる 空の置き場は関連付けと ``AVIUTL2_EXE`` から探す
+_builtin_folder = ""
+_builtin_enabled = True
+
+
+def set_builtin_script_setting(folder: str, *, enabled: bool) -> None:
+    """本体の台本を読むかと、本体のフォルダ（空は自動で探す）を決める
+
+    コア層は設定画面の ``Preferences`` を知らないので、画面の側から値だけを入れてもらう
+    書き出しの子は別のプロセスなので、親が値を写して渡す（``export_job.AviUtlRuntime``）
+    """
+    global _builtin_folder, _builtin_enabled
+    _builtin_folder = folder
+    _builtin_enabled = enabled
+
+
+def builtin_script_setting() -> tuple[str, bool]:
+    """いまの設定（本体のフォルダ, 読むか） 書き出しの子へ写すのに使う"""
+    return _builtin_folder, _builtin_enabled
+
+
+def builtin_script_folder() -> Path | None:
+    """本体の台本（``script.scn2`` など）を読むフォルダ 読まないか見つからなければ ``None``
+
+    設定で選んだフォルダが先 空なら .aup2 の読み込みと同じく ``AVIUTL2_EXE`` と関連付けから
+    探す（:func:`~sashimono.compat.aviutl.aup2.installed_aviutl2`） Linux と macOS には
+    関連付けが無いので、Windows から本体のフォルダを写して設定で選んでもらう 本体の exe が
+    無くても台本があれば読めるよう、exe の有無は見ない
+    """
+    if not _builtin_enabled:
+        return None
+    if _builtin_folder:
+        chosen = Path(_builtin_folder)
+        return chosen if chosen.is_dir() else None
+    # aup2 は mapping を通じてこの一覧を引くので、頭で読むと輪になる
+    from sashimono.compat.aviutl.aup2 import installed_aviutl2
+
+    return installed_aviutl2()
+
+
+def _builtin_files(folder: Path) -> list[Path]:
+    """本体の隣の ``script.*2`` 本体の物は 1 段目にしか無いので下のフォルダは見ない
+
+    本体のフォルダには ``data`` や ``Plugin`` が入りうる 下まで探すと、利用者が置いた物を
+    本体の物として名前だけで引いてしまう
+    """
+    return sorted(
+        path
+        for path in folder.glob("script.*")
+        if path.is_file()
+        and path.suffix.lower().endswith("2")
+        and path.suffix.lower() in SCRIPT_SUFFIXES
+    )
+
+
 class ScriptCatalog:
     """スクリプトを探して覚えておく"""
 
@@ -149,8 +211,19 @@ class ScriptCatalog:
         roots: tuple[Path, ...] | None = None,
         *,
         report: CompatibilityReport | None = None,
+        builtin: Path | None = None,
     ) -> None:
-        self.roots = roots if roots is not None else default_script_roots()
+        """``roots`` を省くと既定の置き場と、設定で決めた本体の台本（:func:`builtin_script_folder`）
+
+        ``roots`` を渡したときは本体の台本を読まない（渡せば読む） 試験と道具が、手元の
+        AviUtl2 の有無で中身を変えないため
+        """
+        if roots is None:
+            roots = default_script_roots()
+            builtin = builtin if builtin is not None else builtin_script_folder()
+        self.roots = roots
+        #: 本体の台本を読むフォルダ 読まなければ ``None``
+        self.builtin = builtin
         self._report = report if report is not None else global_report
         self._entries: dict[str, ScriptEntry] = {}
 
@@ -161,6 +234,11 @@ class ScriptCatalog:
         他の数百本が使えなくなる方が困る
         """
         self._entries.clear()
+        if self.builtin is not None:
+            # 本体の物をいちばん先に読む 同じ識別子は後に読んだ利用者の物が勝つ
+            for path in _builtin_files(self.builtin):
+                for entry in self._read(self.builtin, path):
+                    self._entries[entry.identifier] = replace(entry, builtin=True)
         for root in self.roots:
             if not root.exists():
                 continue

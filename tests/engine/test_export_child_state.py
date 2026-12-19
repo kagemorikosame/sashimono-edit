@@ -24,6 +24,9 @@ SRC = Path(__file__).resolve().parents[2] / "src" / "sashimono"
 BY_RUNTIME = {
     "native_modules": "native_modules",
     "all_aviutl_plugins": "all_plugins",
+    # 本体のシーンチェンジ（#593） 子で既定に戻ると、切ったのに書き出しだけ本体の台本で描く
+    "aviutl2_folder": "builtin_folder",
+    "aviutl2_builtin_scripts": "builtin_scripts",
 }
 
 #: 書き出しの窓が :class:`ExportSettings` に入れて渡す設定（子へは書き出しの設定ごと届く）
@@ -238,6 +241,9 @@ MODULE_GLOBALS = {
     # DLL を読むか・汎用プラグインを全部読むか :class:`AviUtlRuntime` で渡す
     ("compat/aviutl/native.py", "_enabled"): "渡す",
     ("compat/aviutl/plugin.py", "_scan_all"): "渡す",
+    # 本体の台本の置き場と読むか（#593） :class:`AviUtlRuntime` で渡す
+    ("compat/aviutl/catalog.py", "_builtin_folder"): "渡す",
+    ("compat/aviutl/catalog.py", "_builtin_enabled"): "渡す",
     # スクリプトの一覧 置き場は設定に依らないので、子は :meth:`AviUtlRuntime.apply` で読み直す
     ("compat/aviutl/catalog.py", "_catalog"): "子で読む",
     # 見本の設定を試すときだけ指す置き場 アプリは書き換えない

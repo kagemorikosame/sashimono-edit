@@ -245,7 +245,11 @@ def _byte_percent(value: float) -> float:
 #: 項目名は AviUtl2 に効果を積んだエイリアスを作らせて読み取った（推測していない）
 _PARAMS: dict[str, dict[str, _Param]] = {
     # サイズ固定 は絵の範囲の外を読まない（外へにじまず端も薄れない AviUtl2 で測った #188）
-    "ぼかし": {"範囲": _Param("radius"), "サイズ固定": _Param("fixed_size")},
+    "ぼかし": {
+        "範囲": _Param("radius"),
+        "サイズ固定": _Param("fixed_size"),
+        "縦横比": _Param("aspect"),
+    },
     "発光": {
         "強さ": _Param("intensity"),
         "しきい値": _Param("threshold"),
@@ -1585,15 +1589,32 @@ def _scene_change(entry: ExoEntry, log: CompatibilityReport) -> GeneratedSource:
                 f"シーンチェンジ: 組み込みの番号 {entry.params.get('type', '').strip()}"
             )
         elif _find_script(name, "scn") is None:
-            log.note_missing(f"シーンチェンジ: {name}")
+            log.note_missing(f"シーンチェンジ: {name}{_builtin_missing(name)}")
     return TRANSITION.create(style=style)
+
+
+def _builtin_missing(name: str) -> str:
+    """本体のシーンチェンジが見つからなかった理由（記録の後ろに添える） 本体の物でなければ空
+
+    本体の台本は利用者の手元の AviUtl2 から読む（#593） 理由が分かれば、設定画面で本体の
+    フォルダを選ぶ・読むを入れる、のどちらで直るかが互換性レポートから分かる
+    """
+    if not name.endswith(_SCENE_CHANGE_SUFFIX):
+        return ""
+    from sashimono.compat.aviutl.catalog import builtin_script_folder, builtin_script_setting
+
+    if not builtin_script_setting()[1]:
+        return "（本体の台本を読まない設定）"
+    if builtin_script_folder() is None:
+        return "（AviUtl2 本体の場所が分からない）"
+    return "（本体の台本に無い）"
 
 
 #: AviUtl2 本体のシーンチェンジのスクリプトの名前の終わり 本体の ``script.scn2`` の 10 本は
 #: どれも ``発光(シーンチェンジ)`` のようにこれで終わり、.aup2 には中身の名前としてそのまま
-#: 書かれる（#460 で AviUtl2 に保存させた） 本体の場所はこちらから分からないので、スクリプトが
-#: 見つからなくても名前で見分ける 見分けないと「知らないオブジェクト」として捨てられ、
-#: 場面の切り替わりそのものが無くなる
+#: 書かれる（#460 で AviUtl2 に保存させた） 本体の場所が分からない・読まない設定の人もいるので、
+#: スクリプトが見つからなくても名前で見分ける 見分けないと「知らないオブジェクト」として
+#: 捨てられ、場面の切り替わりそのものが無くなる
 _SCENE_CHANGE_SUFFIX = "(シーンチェンジ)"
 
 
@@ -2575,6 +2596,8 @@ def script_filter_effects(
                 params[next(iter(colours))] = str(value)
             continue
         params[key] = _number_text(value)
+    for key, value in _SCRIPT_FILTER_DEFAULTS.get(name, {}).items():
+        params.setdefault(key, value)
     if name == "クリッピング":
         # 読み込みの _clip_recentre は 4 辺が揃っている前提（エイリアスは全部書く）
         # スクリプトは渡した辺しか書かないので、渡さなかった辺は切らない
@@ -2591,6 +2614,15 @@ def script_filter_effects(
     return (effect,)
 
 
+#: ``obj.effect`` で渡さなかった項目の AviUtl2 の既定 こちらの既定と違う物だけ
+#: AviUtl2 v2.1.6a に既定のまま保存させた .aup2（``tools/aup2_probes.py save``）から読んだ
+#: 単色化 は 輝度を保持する が入りで、本体の 図形で隠す(シーンチェンジ) は色だけを渡して
+#: 白い図形を淡い色にする こちらの既定（切）のままだと濃い原色になった（#593）
+_SCRIPT_FILTER_DEFAULTS: dict[str, dict[str, str]] = {
+    "単色化": {"輝度を保持する": "1"},
+}
+
+
 def _number_text(value: float | str) -> str:
     """数をエイリアスの書き方の文字へ 整数は小数点を付けない
 
@@ -2599,7 +2631,17 @@ def _number_text(value: float | str) -> str:
     if isinstance(value, str):
         return value
     number = float(value)
-    return str(int(number)) if number.is_integer() else repr(number)
+    if number.is_integer():
+        return str(int(number))
+    text = repr(number)
+    if "e" in text or "E" in text:
+        # ``5e-15`` は値の読み方（:func:`parse_motion`）が数として読めず、既定の値へ落ちる
+        # 本体の 発光(シーンチェンジ) は頭のコマで強さに 50*t^4 のような小さな数を渡す（#593）
+        # 小数で書き直す 桁は倍精度の有効桁が収まる分だけ取る
+        text = f"{number:.20f}".rstrip("0").rstrip(".") or "0"
+        if text in ("-0", ""):
+            text = "0"
+    return text
 
 
 def _check_images(
@@ -2772,7 +2814,44 @@ def _script_values(
     if check is not None and raw_check is not None:
         params[check.name] = check.coerce(raw_check.strip() not in ("", "0"))
     _dialog_values(definition, params, entry.params.get("param", ""), points, log, label)
+    _labelled_values(definition, params, entry, points, log, label)
     return Effect(kind=found.identifier, params=params)
+
+
+def _labelled_values(
+    definition: EffectDefinition,
+    params: dict[str, ParamValue],
+    entry: ExoEntry,
+    points: tuple[int, ...],
+    log: CompatibilityReport,
+    label: str,
+) -> None:
+    """AviUtl2 の書き方（欄の表示名 ``明るさ=33.0``）の値を入れる
+
+    AviUtl2 はスクリプトの欄を ``track0`` ではなく制御文字の表示名で保存する（#593 で本体の
+    シーンチェンジ 10 本を v2.1.6a に保存させて確かめた） AviUtl1 の名前で読める物は上で
+    入れてあり、表示名が ``track0`` などと重ならないので両方を見てよい
+    """
+    for spec in definition.parameters:
+        raw = entry.params.get(spec.label)
+        if raw is None or spec.label in _AVIUTL1_SCRIPT_KEYS:
+            continue
+        if isinstance(spec, CheckSpec):
+            params[spec.name] = spec.coerce(raw.strip() not in ("", "0"))
+        elif isinstance(spec, ColorSpec) and spec.optional and not raw.strip():
+            # 空の色は「指定なし」 スクリプトは nil と比べて色を自分で決める（図形で隠す の
+            # 色ごとに変わる図形） 白にすると全部が白い図形になる
+            params[spec.name] = spec.default_value()
+        else:
+            params[spec.name] = spec.coerce(
+                _spec_value(spec, raw, points, log, f"{label}の{spec.label}")
+            )
+
+
+#: AviUtl1 のスクリプトの値の行の名前 表示名として読まない
+_AVIUTL1_SCRIPT_KEYS = frozenset(
+    {"track0", "track1", "track2", "track3", "check0", "param", "name", "type", "調整"}
+)
 
 
 def _find_script(name: str, kind: str) -> ScriptEntry | None:
@@ -2806,8 +2885,12 @@ def _find_script(name: str, kind: str) -> ScriptEntry | None:
     # どちらも無ければ選ばない ``foo.anm`` に ``@bar`` ``@baz`` しか無いとき、先頭の
     # ``bar`` を走らせると、頼まれていない効果が黙って掛かる 見つからないと記録する方がよい
     singles = [item for item in candidates if item.path.stem == label]
-    return next((item for item in singles if item.name == label), None) or next(
-        (item for item in singles if not item.name), None
+    return (
+        next((item for item in singles if item.name == label), None)
+        or next((item for item in singles if not item.name), None)
+        # AviUtl2 本体の ``script.*2`` の物は ``発光(シーンチェンジ)`` のように名前だけで
+        # 書かれる（#593） ファイル名で引けないので見出しで引く 利用者の物より後に見る
+        or next((item for item in candidates if item.builtin and item.name == label), None)
     )
 
 

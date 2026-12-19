@@ -1,0 +1,334 @@
+"""AviUtl2 本体のシーンチェンジ（``script.scn2``）を手元の本体から読んで走らせる（#593）
+
+本体の台本は配らない 試験は台本の形（``@名前(シーンチェンジ)`` と ``--track0:`` の見出し、
+``--[[pixelshader@名前:`` の HLSL）を中で作って確かめる 本物を読む試験は、手元に本体が
+あるときだけ走る（:class:`TestRealInstall`）
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from sashimono.compat.aviutl import catalog as catalog_module
+from sashimono.compat.aviutl.aup2 import installed_aviutl2, parse_aup2
+from sashimono.compat.aviutl.catalog import (
+    ScriptCatalog,
+    builtin_script_folder,
+    set_builtin_script_setting,
+    set_script_catalog,
+)
+from sashimono.compat.aviutl.control import lua_value, parse_control
+from sashimono.compat.aviutl.hlsl import HlslError, shader_blocks, translate_pixel_shader
+from sashimono.compat.aviutl.mapping import _number_text, map_object
+from sashimono.compat.aviutl.objapi import FRAMEBUFFER, ObjApi, ObjectState
+from sashimono.compat.aviutl.report import CompatibilityReport
+from sashimono.compat.aviutl.runtime import LuaScriptRuntime, blank_image
+from sashimono.core.model import AnimatedValue
+from sashimono.core.timebase import FrameRate
+from sashimono.effects.spec import ColorSpec
+from sashimono.engine.render.scripts import scene_change_progress
+
+RATE = FrameRate(30)
+HEAD = "[project]\nversion=2001601\n[scene.0]\nvideo.width=64\nvideo.height=36\nvideo.rate=30\n"
+
+#: 本体の台本の形をまねた物 中身は試験のために書いた
+BUILTIN = """@倒れる(シーンチェンジ)
+--track0:勢い,0,8,2
+--check0:手前に倒す,0
+--color@col:色,nil
+obj.setoption("dst","frm")
+obj.draw()
+@塗る(シーンチェンジ)
+--[[pixelshader@paint:
+Texture2D before : register(t0);
+cbuffer constant0 : register(b0) {
+    float level;
+    float2 shift;
+};
+float4 paint(float4 pos : SV_Position) : SV_Target {
+    float4 color = before[int2(pos.xy)];
+    return float4(color.rgb * level, 1.0f);
+}
+]]
+obj.pixelshader("paint","framebuffer",{"object"},{0.5},"draw")
+"""
+
+#: 下のフォルダに置いた物 本体の物として読まない
+NESTED = "@下の物(シーンチェンジ)\nobj.draw()\n"
+
+
+@pytest.fixture
+def install(tmp_path: Path) -> Iterator[Path]:
+    """本体のフォルダをまねた所 試験の後で設定と一覧を元へ戻す"""
+    folder = tmp_path / "aviutl2"
+    folder.mkdir()
+    (folder / "script.scn2").write_text(BUILTIN, encoding="utf-8")
+    (folder / "data").mkdir()
+    (folder / "data" / "script.scn2").write_text(NESTED, encoding="utf-8")
+    saved_setting = catalog_module.builtin_script_setting()
+    saved_catalog = catalog_module._catalog
+    yield folder
+    set_builtin_script_setting(saved_setting[0], enabled=saved_setting[1])
+    catalog_module._catalog = saved_catalog
+    if saved_catalog is not None:
+        saved_catalog.register_all()
+
+
+class TestSetting:
+    def test_a_chosen_folder_comes_first(self, install: Path) -> None:
+        # 関連付けの無い機械（Linux と macOS）は、選んだフォルダから読む
+        set_builtin_script_setting(str(install), enabled=True)
+        assert builtin_script_folder() == install
+
+    def test_switched_off_reads_nothing(self, install: Path) -> None:
+        # 切ったら本体があっても読まない 選んだフォルダも見ない
+        set_builtin_script_setting(str(install), enabled=False)
+        assert builtin_script_folder() is None
+
+    def test_a_folder_that_is_gone_is_not_found(self, install: Path) -> None:
+        # 無くなったフォルダを指したまま読もうとして落ちない 見つからない扱いにする
+        set_builtin_script_setting(str(install / "無い"), enabled=True)
+        assert builtin_script_folder() is None
+
+
+class TestCatalog:
+    def test_the_builtin_scripts_are_marked(self, install: Path) -> None:
+        # 本体の物は .aup2 に名前だけで書かれる 印が無いと名前だけで引けない
+        catalog = ScriptCatalog(roots=(), builtin=install)
+        catalog.scan()
+        labels = {entry.label: entry.builtin for entry in catalog.of_kind("scn")}
+        assert labels == {"倒れる(シーンチェンジ)": True, "塗る(シーンチェンジ)": True}
+
+    def test_explicit_roots_do_not_read_the_install(self, install: Path) -> None:
+        # 試験と道具が渡す置き場は、手元の本体の有無で中身を変えない
+        set_builtin_script_setting(str(install), enabled=True)
+        catalog = ScriptCatalog(roots=())
+        catalog.scan()
+        assert catalog.of_kind("scn") == ()
+
+    def test_a_user_script_of_the_same_name_wins(self, install: Path, tmp_path: Path) -> None:
+        # 利用者が本体の物を直して置いたなら、そちらを使う
+        root = tmp_path / "scripts"
+        root.mkdir()
+        (root / "script.scn2").write_text("@倒れる(シーンチェンジ)\nobj.draw()\n", "utf-8")
+        catalog = ScriptCatalog(roots=(root,), builtin=install)
+        catalog.scan()
+        (found,) = [e for e in catalog.of_kind("scn") if e.label == "倒れる(シーンチェンジ)"]
+        assert not found.builtin
+
+
+class TestMapping:
+    def _mapped(self, install: Path, body: str) -> tuple[object, CompatibilityReport]:
+        catalog = ScriptCatalog(roots=(), builtin=install)
+        catalog.scan()
+        set_script_catalog(catalog)
+        report = CompatibilityReport()
+        text = HEAD + "[0]\nlayer=1\nframe=0,29\n[0.0]\n" + body
+        mapped = map_object(parse_aup2(text).root.objects[0], RATE, report=report)
+        return mapped, report
+
+    def test_a_builtin_scene_change_is_found_by_name(self, install: Path) -> None:
+        # .aup2 は ``@ファイル名`` を添えずに名前だけを書く 引けないと真ん中で入れ替わる
+        mapped, report = self._mapped(install, "effect.name=倒れる(シーンチェンジ)\n勢い=5.0\n")
+        assert mapped is not None
+        (effect,) = mapped.clip.effects  # type: ignore[attr-defined]
+        assert effect.kind.endswith(":倒れる(シーンチェンジ)")
+        assert float(effect.params["track0"].at(0)) == 5.0
+        assert not report.missing
+
+    def test_values_are_read_by_label(self, install: Path) -> None:
+        # AviUtl2 は台本の項目を見出しの名前で保存する ``track0`` の名前で探すと既定へ落ちる
+        mapped, report = self._mapped(
+            install, "effect.name=倒れる(シーンチェンジ)\n勢い=7.0\n手前に倒す=1\n色=\n"
+        )
+        assert mapped is not None
+        (effect,) = mapped.clip.effects  # type: ignore[attr-defined]
+        assert float(effect.params["track0"].at(0)) == 7.0
+        assert effect.params["check0"] in (True, 1)
+        assert not report.missing
+
+
+class TestValues:
+    def test_a_tiny_number_is_not_written_with_an_exponent(self) -> None:
+        # ``5e-15`` は値の読み方が数として読めず、既定の値へ落ちる
+        text = _number_text(5e-15)
+        assert "e" not in text.lower()
+        assert float(text) == pytest.approx(5e-15)
+
+    def test_an_empty_colour_is_nil(self) -> None:
+        # ``--color@col:色,nil`` の空は「色を付けない」 白として渡すと台本が白へ塗る
+        header = parse_control(BUILTIN.split("@塗る")[0])
+        colour = header.spec("col")
+        assert isinstance(colour, ColorSpec)
+        assert colour.is_unset(colour.default)
+        assert lua_value(colour, colour.default) is None
+
+    def test_the_progress_reaches_one_on_the_last_frame(self) -> None:
+        # ``コマ / 長さ`` では最後のコマでも 1 に届かず、半分で切り替える台本が 1 コマ遅れる
+        assert scene_change_progress(0, 40) == 0.0
+        assert scene_change_progress(39, 40) == 1.0
+        assert scene_change_progress(0, 1) == 1.0
+
+
+class TestObjApi:
+    def test_the_framebuffer_is_loaded_opaque(self) -> None:
+        # 本体の 発光 はフレームバッファを読んで光らせる 読めないと後半も前の場面のまま
+        screen = blank_image(8, 6)
+        screen[..., 2] = 200
+        screen[..., 3] = 100
+        state = ObjectState(image=blank_image(4, 4), framebuffer=lambda: screen)
+        report = CompatibilityReport()
+        ObjApi(state, report=report).lua_load("framebuffer", 2, 1, 4, 3)
+        assert state.image.shape == (3, 4, 4)
+        assert int(state.image[0, 0, 2]) == 200 and int(state.image[0, 0, 3]) == 255
+        assert not report.missing
+
+    def test_a_table_of_flat_quads_is_drawn(self) -> None:
+        # 本体の 砕け散る は四隅の数を並べた表を表にまとめて渡す 読まないと破片が出ない
+        runtime = LuaScriptRuntime()
+        state = ObjectState(image=blank_image(4, 4))
+        quad = "-10,-10,0, 10,-10,0, 10,10,0, -10,10,0, 0,0, 4,0, 4,4, 0,4"
+        result = runtime.run(f"obj.drawpoly({{{{{quad}}}, {{{quad}}}}})", state)
+        assert not result.failed
+        assert [call.quad is not None for call in result.draws] == [True, True]
+
+    def test_rotation_turns_the_corners(self) -> None:
+        # 本体の 図形ワイプ は図形の四隅を ``rotation`` で回す 無いと台本が頭で落ちる
+        runtime = LuaScriptRuntime()
+        state = ObjectState(image=blank_image(4, 4))
+        result = runtime.run(
+            "local a,b,c,d,e,f,g,h = rotation(1,0, 0,1, -1,0, 0,-1, 2, 90)\nobj.ox = a obj.oy = b",
+            state,
+        )
+        assert not result.failed
+        assert state.ox == pytest.approx(0.0, abs=1e-9)
+        assert state.oy == pytest.approx(2.0)
+
+    def test_a_pixel_shader_without_a_gpu_is_counted(self) -> None:
+        # GPU を持たない道具では走らせず、走らなかったことを数える
+        state = ObjectState(image=blank_image(4, 4))
+        report = CompatibilityReport()
+        api = ObjApi(state, report=report, shaders=shader_blocks(BUILTIN))
+        api.lua_pixelshader("paint", "framebuffer", None)
+        assert report.missing == {"obj.pixelshader（GPU で走らせる係が無い）": 1}
+
+    def test_a_pixel_shader_draws_to_the_framebuffer(self) -> None:
+        # フレームバッファへ描いた物は画面いっぱいの描画として積む
+        state = ObjectState(image=blank_image(4, 4), screen_w=8, screen_h=6)
+        report = CompatibilityReport()
+        seen: list[tuple[int, int]] = []
+
+        def run(
+            shader: object, images: list[object], size: tuple[int, int], numbers: object
+        ) -> np.ndarray:
+            del shader, images, numbers
+            seen.append(size)
+            return blank_image(*size)
+
+        api = ObjApi(state, report=report, run_shader=run, shaders=shader_blocks(BUILTIN))
+        api.lua_pixelshader("paint", "framebuffer", None, None, "draw")
+        assert seen == [(8, 6)]
+        assert len(state.draws) == 1 and state.draws[0].image.shape == (6, 8, 4)
+        assert not report.missing
+        assert FRAMEBUFFER == "frm"
+
+
+class TestHlsl:
+    def test_the_block_is_found_by_name(self) -> None:
+        # 壊れると obj.pixelshader が登録名を引けず、図形ワイプ が素通しになる
+        assert list(shader_blocks(BUILTIN)) == ["paint"]
+
+    def test_textures_constants_and_entry_are_moved(self) -> None:
+        # 壊れると移した GLSL が通らないか、資源と定数が別の値を読んで絵が崩れる
+        shader = translate_pixel_shader(shader_blocks(BUILTIN)["paint"], "paint")
+        assert shader.textures == ("before",)
+        # float の後の float2 は同じ 16 バイトの組に入る（1 と 2 番）
+        assert shader.constants == 3
+        assert "#define shift (vec2(u_constants[1], u_constants[2]))" in shader.source
+        assert "_fetch(before, ivec2(ivec2(pos.xy)))" in shader.source
+        assert "1.0f" not in shader.source
+
+    def test_a_vector_does_not_cross_a_register(self) -> None:
+        # 壊れると HLSL の詰め方とずれ、後ろの定数がすべて 1 つずつずれた値になる
+        hlsl = (
+            "cbuffer c : register(b0) { float3 a; float2 b; };\n"
+            "float4 main(float4 pos : SV_Position) : SV_Target { return float4(a, b.x); }\n"
+        )
+        shader = translate_pixel_shader(hlsl, "main")
+        assert "#define b (vec2(u_constants[4], u_constants[5]))" in shader.source
+
+    def test_a_glsl_keyword_used_as_a_name_is_renamed(self) -> None:
+        # 壊れると本体の 図形ワイプ（引数の名前が input）の GLSL が通らず素通しになる
+        hlsl = "float4 main(float4 input : SV_Position) : SV_Target { return input; }\n"
+        assert "input_" in translate_pixel_shader(hlsl, "main").source
+
+    def test_unsupported_shapes_are_refused(self) -> None:
+        # 壊れると移せない HLSL を黙って崩れた GLSL にし、理由が互換性レポートに残らない
+        hlsl = "float4x4 m;\nfloat4 main(float4 pos : SV_Position) : SV_Target { return pos; }\n"
+        with pytest.raises(HlslError, match="行列"):
+            translate_pixel_shader(hlsl, "main")
+        with pytest.raises(HlslError, match="入口"):
+            translate_pixel_shader("float4 other() : SV_Target { return 0; }", "main")
+
+
+#: 本体の 10 本 AviUtl2 v2.1.6a の script.scn2 に入っている物
+BUILTIN_NAMES = (
+    "発光",
+    "レンズブラー",
+    "ドア",
+    "起き上がる",
+    "リール回転",
+    "図形ワイプ",
+    "図形で隠す",
+    "図形で隠す(放射)",
+    "砕け散る",
+    "ページめくり",
+)
+
+
+@pytest.mark.skipif(installed_aviutl2() is None, reason="手元に AviUtl2 本体が無い")
+class TestRealInstall:
+    """手元の本体の台本を読む 台本は配らないので、本体がある機械でだけ走る"""
+
+    def test_the_ten_are_read(self) -> None:
+        # 壊れると本体の物が一覧に入らず、10 本とも真ん中で入れ替わるだけになる
+        folder = installed_aviutl2()
+        assert folder is not None
+        catalog = ScriptCatalog(roots=(), builtin=folder)
+        catalog.scan()
+        labels = {entry.label for entry in catalog.of_kind("scn")}
+        assert {f"{name}(シーンチェンジ)" for name in BUILTIN_NAMES} <= labels
+
+    @pytest.mark.parametrize("name", BUILTIN_NAMES)
+    def test_each_runs_without_failing(self, name: str) -> None:
+        # GPU の要る物（obj.pixelshader と効果の焼き込み）は数えるだけで、Lua は最後まで走る
+        folder = installed_aviutl2()
+        assert folder is not None
+        catalog = ScriptCatalog(roots=(), builtin=folder)
+        catalog.scan()
+        (entry,) = [e for e in catalog.of_kind("scn") if e.label == f"{name}(シーンチェンジ)"]
+        screen = blank_image(64, 36)
+        screen[..., 3] = 255
+        for progress in (0.0, 0.5, 1.0):
+            state = ObjectState(
+                image=screen.copy(),
+                screen_w=64,
+                screen_h=36,
+                framebuffer=lambda: screen,
+                scenechange=progress,
+            )
+            # 描く側（``_apply_params``）と同じく、見出しの既定を ``obj`` へ置く
+            for spec in entry.definition().parameters:
+                raw = spec.default_value()
+                value = raw.at(0) if isinstance(raw, AnimatedValue) else raw
+                state.values[spec.name] = lua_value(spec, value)
+                if spec.name.startswith("track") and spec.name[5:].isdigit():
+                    state.track[int(spec.name[5:])] = float(value)  # type: ignore[arg-type]
+            result = LuaScriptRuntime(report=CompatibilityReport()).run(
+                entry.source, state, header=entry.header, script=entry.label
+            )
+            assert not result.failed, (name, progress)

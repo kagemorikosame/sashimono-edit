@@ -22,6 +22,7 @@ __all__ = [
     "Program",
     "ScreenQuad",
     "Texture",
+    "mapped_fragment",
 ]
 
 #: 単位行列 変換を使わない描画のための既定値
@@ -54,31 +55,47 @@ void main() {
 #:
 #: ``u_rect`` は元の絵が占める矩形（画素、左・下・右・上 上下は画像の向き）、
 #: ``u_homography`` はその画素座標からクリップ空間（同次）への 3x3 行列
-#: ``u_use_uv`` が真なら、四隅のテクスチャ座標 ``u_uv``（左上・右上・右下・左下、
-#: 画像の上が 0）で絵の一部だけを貼る ``obj.drawpoly`` の切り出しに使う
+#: ``u_use_uv`` が真なら、四隅のテクスチャ座標で絵の一部だけを貼る ``obj.drawpoly`` の切り出しに
+#: 使う 座標は ``u_uv_homography``（四角形の 0..1 から絵の 0..1 への射影変換 画像の上が 0）で
+#: 同次のまま渡し、画素ごとに割る（:func:`mapped_fragment`） 四隅を線形に混ぜると、切り出す
+#: 形が平行四辺形でないときに 2 つの三角形の継ぎ目で絵が折れる 本体の 砕け散る(シーンチェンジ)
+#: の破片で、並べたままの絵の中身がずれて見えた（#593）
 MAPPED_VERTEX_SHADER = """
 #version 430 core
 layout(location = 0) in vec2 a_position;
-out vec2 v_uv;
+out vec3 v_uvh;
 uniform vec4 u_rect;
 uniform mat3 u_homography;
 uniform bool u_flip;
 uniform bool u_use_uv;
-uniform vec2 u_uv[4];
+uniform mat3 u_uv_homography;
 void main() {
     vec2 unit = a_position * 0.5 + 0.5;
     vec2 position = mix(u_rect.xy, u_rect.zw, unit);
     vec3 projected = u_homography * vec3(position, 1.0);
     gl_Position = vec4(projected.xy, 0.0, projected.z);
     if (u_use_uv) {
-        vec2 top = mix(u_uv[0], u_uv[1], unit.x);
-        vec2 bottom = mix(u_uv[3], u_uv[2], unit.x);
-        v_uv = mix(bottom, top, unit.y);
+        v_uvh = u_uv_homography * vec3(unit.x, 1.0 - unit.y, 1.0);
     } else {
-        v_uv = vec2(unit.x, u_flip ? 1.0 - unit.y : unit.y);
+        v_uvh = vec3(unit.x, u_flip ? 1.0 - unit.y : unit.y, 1.0);
     }
 }
 """
+
+
+def mapped_fragment(source: str) -> str:
+    """平らな矩形の断片シェーダを、四角形へ貼る描画（:data:`MAPPED_VERTEX_SHADER`）向けにする
+
+    頂点からは同次のテクスチャ座標が来るので、``main`` の頭で割って ``v_uv`` にする
+    断片シェーダの本文は平らな矩形と同じ物を使い回す 写しを 2 つ持つと片方だけ直して食い違う
+    """
+    head = "in vec2 v_uv;"
+    if head not in source or "void main() {" not in source:  # pragma: no cover - 書き間違いの守り
+        raise ValueError("断片シェーダに v_uv の入力か main が無い")
+    return source.replace(head, "in vec3 v_uvh;\nvec2 v_uv;", 1).replace(
+        "void main() {", "void main() {\n    v_uv = v_uvh.xy / v_uvh.z;", 1
+    )
+
 
 _QUAD = np.array([-1.0, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, 1.0], dtype=np.float32)
 
