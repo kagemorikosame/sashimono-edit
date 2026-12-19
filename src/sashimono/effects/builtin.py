@@ -487,6 +487,12 @@ uniform bool u_edge_known; // u_edges が確かに縁か（中身を動かしう
 // 支点からの位置を、回す前・拡大する前へ戻す
 vec2 unscaled(vec2 pixel, mat2 turn, vec2 zoom) { return turn * pixel / zoom; }
 
+// 透明と見なす不透明度の上限 8 ビットへ書き出したとき 0 に丸まる幅（半段）
+// 0 ちょうどで比べると、前のエフェクトが線形の補間で隣の画素から拾ったわずかな濃さ
+// （Mesa の llvmpipe で 2 の -16 乗ほど GPU では 0）を絵の続きと読み、縁を寄せずに外周が
+// 透明と混ざる（#635 切り抜きの後に 300% へ拡大した絵の外周の不透明度が 255 でなく 170）
+const float FAINT = 0.5 / 255.0;
+
 float alpha_at(vec2 pixel) {
     ivec2 last = textureSize(u_texture, 0) - 1;
     return texelFetch(u_texture, clamp(ivec2(floor(pixel)), ivec2(0), last), 0).a;
@@ -519,9 +525,9 @@ float inward(
     vec2 beyond = across + axis * outer * side;
     bool cut_off = known && soft_edge > 0.5
         && (any(lessThan(beyond, vec2(0.0))) || any(greaterThan(beyond, u_size)));
-    if (!cut_off && alpha_at(beyond) > 0.0) return 0.0;
+    if (!cut_off && alpha_at(beyond) > FAINT) return 0.0;
     float solid = alpha_at(across + axis * inner * side);
-    if (solid <= 0.0) return 0.0;
+    if (solid <= FAINT) return 0.0;
     if (!known && abs(alpha_at(across + axis * (inner + 1.0) * side) - solid) > 0.01) return 0.0;
     return (inner + spread - at) * clamp((0.5 - inset) / 0.49, 0.0, 1.0);
 }

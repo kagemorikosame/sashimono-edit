@@ -63,6 +63,18 @@ float profile_height(float t) {
     return inverted ? -h : h;
 }
 
+// 形の中か（アルファ 0.5 以上） 縁がちょうど画素の境目にある形を、画素の境目で読むと
+// 補った値はちょうど 0.5 になる 書き出しはそこを形の中と見る（export_value の 0.002 も同じ
+// 前提） Mesa の llvmpipe は同じ所で 2 の -16 乗ほど下へ外れ、形の外と読む 0.5 ちょうどで
+// 比べると、太さ 48 を超えて輪の半径が端数になる時に段が 1 つずれ、縁の光り方が GPU と
+// 最大 21 段違った（#635） 遊びは llvmpipe の外れの 4 倍 GPU が 0.5 の近くに出す値
+// （アンチエイリアスの縁）まで中と読み替えないよう、それより広げない
+const float SHAPE_SLACK = 1.0 / 16384.0;
+
+bool in_shape(vec2 uv) {
+    return texture(u_texture, uv).a >= 0.5 - SHAPE_SLACK;
+}
+
 float height_at(vec2 uv) {
     return profile_height(texture(u_texture, uv).a);
 }
@@ -405,13 +417,15 @@ float legacy_height(float distance, float width) {
 // 前の思い描き方（#182） 縁からの距離と向きを合成の画素で刻んだ輪から取り、縁を直線と
 // 見て覆う書き出しの画素に光を当てる 四角の縁ならどの画素も書き出しと同じ段に入る
 vec3 legacy_lit(vec3 under, vec3 light, float k, float width) {
-    vec2 step_ = 1.0 / u_size;
-    float here = texture(u_texture, v_uv).a * width - 0.5;
+    // 縁からの距離は画素ごとの値（pass 0）なので、自分と隣の画素を補わずに読む 画素の真ん中で
+    // 補っても、Mesa の llvmpipe は隣を 2 の -16 乗ほど混ぜる 距離は下の floor で段に刻むので
+    // 段の境に乗った画素が 1 段ずれ、平らな所の傾きも 0 でなくなって向きが出る（#635 1/2 画質の
+    // 太さ 60 で GPU と最大 31 段違った）
+    ivec2 at = ivec2(gl_FragCoord.xy);
+    float here = coverage_at(at.x, at.y) * width - 0.5;
     vec2 slope = vec2(
-        texture(u_texture, v_uv + vec2(step_.x, 0.0)).a
-            - texture(u_texture, v_uv - vec2(step_.x, 0.0)).a,
-        texture(u_texture, v_uv + vec2(0.0, step_.y)).a
-            - texture(u_texture, v_uv - vec2(0.0, step_.y)).a
+        coverage_at(at.x + 1, at.y) - coverage_at(at.x - 1, at.y),
+        coverage_at(at.x, at.y + 1) - coverage_at(at.x, at.y - 1)
     );
     vec2 inward = length(slope) > 1e-6 ? normalize(slope) : vec2(0.0);
     float scale = 1.0 / u_pixel_scale;
@@ -450,8 +464,7 @@ void main() {
             return;
         }
         // 縁からの距離を太さで割った値（0 が縁、1 が太さ以上の内側）を作る
-        float inside = texture(u_texture, v_uv).a;
-        if (inside < 0.5) { frag_color = vec4(1.0, 1.0, 1.0, 0.0); return; }
+        if (!in_shape(v_uv)) { frag_color = vec4(1.0, 1.0, 1.0, 0.0); return; }
         float width = mode == DRAW_LEGACY ? legacy_width : clamp(thickness, 1.0, 128.0);
         float nearest = width;
         int rings = int(ceil(min(width, 48.0)));
@@ -460,7 +473,7 @@ void main() {
             if (r >= nearest) break;
             for (int k = 0; k < 24; ++k) {
                 float a = PI * 2.0 * float(k) / 24.0;
-                if (texture(u_texture, v_uv + vec2(cos(a), sin(a)) * r / u_size).a < 0.5) {
+                if (!in_shape(v_uv + vec2(cos(a), sin(a)) * r / u_size)) {
                     nearest = min(nearest, r);
                 }
             }
@@ -496,7 +509,10 @@ void main() {
         return;
     }
     if (u_pass == 2 || u_pass == 3) {
-        if (fine && !blurred) { frag_color = here; return; }
+        // ぼかさない時は写すだけ blur1d は半径 0 でも補って読み、Mesa の llvmpipe では隣の
+        // 画素が 2 の -16 乗ほど混ざる 光を当てる所は縁からの距離を floor で段に刻むので、
+        // 段の境に乗った画素が 1 段ずれる（#635）
+        if ((fine && !blurred) || blur < 0.5) { frag_color = here; return; }
         vec2 direction = u_pass == 2 ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
         // blur は合成の画素へ縮めて渡される（TrackSpec の px） ぼかす絵も合成の大きさなので、
         // そのまま渡すと書き出しの半径を縮めた幅でぼかす ここで u_pixel_scale で割ると

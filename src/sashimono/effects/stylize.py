@@ -790,7 +790,10 @@ vec3 height_at(vec2 pixel) {
 }
 
 void main() {
-    vec4 base = texture(u_texture, v_uv);
+    // 自分の画素は補間を通さずに読む 画素の真ん中で読んでも、Mesa の llvmpipe は隣の画素を
+    // 2 の -16 乗ほど混ぜ、坂の絵では 8 ビットへ丸めた値が 1 段動く（#635 量 0 で 4 万画素の
+    // うち 108 画素） 量 0 で元の絵へ戻らなくなる
+    vec4 base = texelFetch(u_texture, ivec2(gl_FragCoord.xy), 0);
     // 光の方向は右が 0 度で反時計回り（Y は上が正） Photoshop の角度と同じ数え方
     vec2 light = vec2(cos(radians(angle)), sin(radians(angle)));
     vec2 pixel = v_uv * u_size;
