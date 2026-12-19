@@ -741,6 +741,9 @@ CAMERA = SourceDefinition(
         TrackSpec("target_z", tr_later("目標 Z"), -100000, 100000, 0, step=1, unit="px"),
         TrackSpec("roll", tr_later("傾き"), -3600, 3600, 0, unit=tr_later("度")),
         TrackSpec("fov", tr_later("視野角（0 で標準）"), 0, 179, 0, unit=tr_later("度")),
+        # 焦点（目標）から奥行きが離れた物ほどぼかす 0 はぼかさない 古い .sme はこの欄が
+        # 無く 0 で開く（#592）
+        TrackSpec("depth_blur", tr_later("深度ぼけ"), 0, 100, 0),
         SelectSpec(
             "same_depth",
             tr_later("同じ奥行きの重なり"),

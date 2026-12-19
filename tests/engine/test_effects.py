@@ -26,6 +26,7 @@ from sashimono.core.timebase import FrameRate
 from sashimono.effects import ColorSpec, ParamInput, TrackSpec, registry
 from sashimono.effects.definition import EffectDefinition
 from sashimono.effects.sources import SHAPE, TEXT, source_registry
+from sashimono.effects.space import SPACE_EFFECTS
 from sashimono.engine.gpu import BlendMode, GLContextError, OffscreenGLContext, srgb_to_linear
 from sashimono.engine.render import FrameRenderer
 from sashimono.engine.sources import render_source
@@ -36,9 +37,14 @@ def builtin_effects() -> tuple[EffectDefinition, ...]:
 
     AviUtl スクリプトは Lua なので除く 音のエフェクトも GPU を通さないので除く
     （音は :attr:`EffectDefinition.audio_process` に関数を持ち、シェーダを持たない）
+    カメラ制御の光や材質も 1 枚の絵へは掛けず、3D の描画が読むだけなので除く
     """
     return tuple(
-        d for d in registry.all() if not d.kind.startswith("aviutl:") and d.audio_process is None
+        d
+        for d in registry.all()
+        if not d.kind.startswith("aviutl:")
+        and d.audio_process is None
+        and d.kind not in SPACE_EFFECTS
     )
 
 

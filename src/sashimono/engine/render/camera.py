@@ -17,10 +17,17 @@ from collections.abc import Sequence
 import numpy as np
 from OpenGL import GL
 
-from sashimono.core.model import Effect
-from sashimono.engine.camera3d import CameraView, plane_pose
+from sashimono.core.model import AnimatedValue, Effect
+from sashimono.engine.camera3d import FAR, CameraView, plane_pose
 from sashimono.engine.gpu import Compositor, Framebuffer
+from sashimono.engine.gpu.post3d import DEPTH_BLUR_SCALE, SceneFinish, blur_reach
 from sashimono.engine.gpu.scene3d import DepthScene, Plane
+from sashimono.engine.lighting import Bloom, Lighting
+
+#: 3D の品質ごとの 影の絵の 1 辺・影の縁をならす幅・深度ぼけの拾う点の数
+#: 高は AviUtl2 と同じ柔らかさ（影の範囲 20000 で縁が 10 画素ほど 影の絵の 1 画素ぶん）
+#: 標準は影の絵を半分の細かさにして、縁が倍ほど柔らかく粗くなる
+QUALITY = {"standard": (1024, 0, 48), "high": (2048, 0, 160)}
 
 __all__ = ["CameraStage"]
 
@@ -30,6 +37,7 @@ class CameraStage:
 
     def __init__(self) -> None:
         self._scene: DepthScene | None = None
+        self._finish: SceneFinish | None = None
         self._buffers: list[Framebuffer] = []
         self._planes: list[Plane] = []
 
@@ -44,8 +52,18 @@ class CameraStage:
         frame: int,
         resolution: tuple[int, int],
         order: int,
+        *,
+        view: CameraView | None = None,
+        shrink: float = 1.0,
+        facing: str = "standard",
+        gloss: float = 70.0,
+        cull: bool = False,
     ) -> None:
         """``layer`` に描いた 1 本の絵を板にする ``placing`` は固定の変形（近い物から）
+
+        ``shrink`` は絵を縮めて描いた倍率（置くときに同じだけ広げる）
+        ``facing`` はカメラの方を向くか（カメラ制御オプション 向かせるには ``view`` が要る）
+        ``gloss`` は光沢度、``cull`` は裏から見える所を描かないか
 
         ``layer`` は合成の画素（画質を落としたプレビューでは小さい） 板の大きさと位置は
         画面の画素で決める カメラの遠近は画面の画素で決まっている
@@ -88,27 +106,89 @@ class CameraStage:
 
         def centred(x: float, y: float) -> tuple[float, float]:
             # 合成の画素（左上が原点）を、画面の中央が原点の画面の画素へ
-            return x / scale_x - screen_width / 2.0, y / scale_y - screen_height / 2.0
+            return (
+                (x / scale_x - screen_width / 2.0) / shrink,
+                (y / scale_y - screen_height / 2.0) / shrink,
+            )
 
         x0, y0 = centred(left, top)
         x1, y1 = centred(right, bottom)
-        pose = plane_pose(placing, frame, (x0, y0, x1, y1))
+        placed_box = (x0, y0, x1, y1)
+        turned = facing != "standard" and view is not None
+        # カメラの方を向かせるときは、傾き（X 軸と Y 軸）を外して置いてから向きを決める
+        pose = plane_pose(_untilted(placing) if turned else placing, frame, placed_box)
         # 左下・右下・左上・右上（Y 下向きの空間なので下は y1）
         flat = ((x0, y1), (x1, y1), (x0, y0), (x1, y0))
-        corners: list[tuple[float, float, float]] = []
-        for x, y in flat:
-            placed = pose @ np.array([x, y, 0.0, 1.0])
-            corners.append((float(placed[0]), float(placed[1]), float(placed[2])))
-        self._planes.append(Plane(texture=buffer.color, corners=tuple(corners), order=order))
+        points = [pose @ np.array([x, y, 0.0, 1.0]) for x, y in flat]
+        if turned and view is not None:
+            centre = (points[0] + points[3])[:3] / 2.0
+            turn = _facing(facing, view, centre)
+            points = [np.array([*(centre + turn @ (p[:3] - centre)), 1.0]) for p in points]
+        corners = tuple((float(p[0]), float(p[1]), float(p[2])) for p in points)
+        self._planes.append(
+            Plane(texture=buffer.color, corners=corners, order=order, gloss=gloss, cull=cull)
+        )
 
-    def finish(self, target: Compositor, view: CameraView, *, mix: bool) -> None:
-        """集めた板を ``target``（透明から始めた合成先）へ描く"""
+    def finish(
+        self,
+        target: Compositor,
+        view: CameraView,
+        *,
+        mix: bool,
+        lighting: Lighting | None = None,
+        bloom: Bloom | None = None,
+        depth_blur: float = 0.0,
+        quality: str = "high",
+        resolution: tuple[int, int] = (1920, 1080),
+    ) -> None:
+        """集めた板を ``target``（透明から始めた合成先）へ描く
+
+        ``depth_blur`` はカメラ制御の深度ぼけ、``quality`` は 3D の品質（standard / high）
+        """
         if not self._planes:
             return
         if self._scene is None:
             self._scene = DepthScene()
-        self._scene.render(target.canvas, self._planes, view, mix=mix)
+        shadow_size, shadow_reach, samples = QUALITY.get(quality, QUALITY["high"])
+        planes = self._planes
         self._planes = []
+        self._scene.render(
+            target.canvas,
+            planes,
+            view,
+            mix=mix,
+            lighting=lighting,
+            linear=not target.encoded,
+            shadow_size=shadow_size,
+            shadow_reach=shadow_reach,
+        )
+        scale = target.height / max(resolution[1], 1)
+        if depth_blur > 0.0:
+            if self._finish is None:
+                self._finish = SceneFinish()
+            focus = float(np.linalg.norm(np.subtract(view.target, view.eye)))
+            strength = depth_blur * DEPTH_BLUR_SCALE * scale
+            to_view = view.view_matrix()
+            depths = [
+                float((to_view @ np.array([*corner, 1.0]))[2])
+                for plane in planes
+                for corner in plane.corners
+            ]
+            self._finish.depth_blur(
+                target.canvas,
+                self._scene.depth_texture,
+                far=FAR,
+                focus=focus,
+                strength=strength,
+                radius=blur_reach(strength, focus, depths),
+                samples=samples,
+            )
+        if bloom is not None:
+            if self._finish is None:
+                self._finish = SceneFinish()
+            self._finish.bloom(
+                target.canvas, strength=bloom.strength, spread=bloom.spread, scale=scale
+            )
 
     def release(self) -> None:
         for buffer in self._buffers:
@@ -117,3 +197,38 @@ class CameraStage:
         if self._scene is not None:
             self._scene.release()
             self._scene = None
+        if self._finish is not None:
+            self._finish.release()
+            self._finish = None
+
+
+def _untilted(placing: Sequence[Effect]) -> tuple[Effect, ...]:
+    """固定の変形から X 軸と Y 軸の傾きを外した物 カメラの方を向かせるときに使う"""
+    flat = AnimatedValue(0.0)
+    return tuple(
+        effect.with_param("rotation_x", flat).with_param("rotation_y", flat) for effect in placing
+    )
+
+
+def _facing(facing: str, view: CameraView, centre: np.ndarray) -> np.ndarray:
+    """カメラの方を向かせる回転（3x3 列が板の右・下・奥） 画面に平行な板に掛ける
+
+    横方向のみは縦の軸の周りだけで回し、縦横方向のみはカメラの位置の方へ向ける
+    カメラの方を向くは、カメラの画面と平行にする（カメラの傾きにも合わせる）
+    """
+    if facing == "face":
+        right, down, forward = view.basis()
+        return np.stack([right, down, forward], axis=1)
+    offset = centre - np.asarray(view.eye, dtype=np.float64)
+    if facing == "yaw":
+        offset = np.array([offset[0], 0.0, offset[2]])
+    length = float(np.linalg.norm(offset))
+    if length < 1e-9:
+        return np.eye(3)
+    forward = offset / length
+    right = np.cross(np.array([0.0, 1.0, 0.0]), forward)
+    if float(np.linalg.norm(right)) < 1e-9:
+        return np.eye(3)
+    right /= float(np.linalg.norm(right))
+    down = np.cross(forward, right)
+    return np.stack([right, down, forward], axis=1)

@@ -18,11 +18,12 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
 from sashimono.core.model import AnimatedValue, Effect, ParamValue
+from sashimono.effects.space import CAMERA_OPTION, DOLLY_ZOOM, ORBIT, SHAKE
 from sashimono.engine.gpu.projection import CAMERA_DISTANCE, rotate
 
 __all__ = [
@@ -31,6 +32,7 @@ __all__ = [
     "CameraView",
     "camera_view",
     "flat_effects",
+    "plane_option",
     "plane_pose",
 ]
 
@@ -38,6 +40,9 @@ __all__ = [
 #: 近い側は、カメラのすぐ前の点で拡大率が発散しないための下限（projection の _NEAREST と同じ）
 NEAR = 1.0
 FAR = 1_000_000.0
+
+#: 目標サイズ固定視野角で狭められる下限（度） 0 にすると距離が無限になる
+_NARROWEST = 0.1
 
 #: 変形（固定の配置）のエフェクトの種類
 _TRANSFORM = "transform"
@@ -127,14 +132,21 @@ class CameraView:
 
 
 def camera_view(
-    params: Mapping[str, ParamValue], frame: int, resolution: tuple[int, int]
+    params: Mapping[str, ParamValue],
+    frame: int,
+    resolution: tuple[int, int],
+    effects: Sequence[Effect] = (),
 ) -> CameraView:
-    """カメラ制御のクリップの欄から、``frame``（クリップの頭から）のカメラ"""
+    """カメラ制御のクリップの欄から、``frame``（クリップの頭から）のカメラ
+
+    ``effects`` はカメラ制御のクリップの効果 カメラを動かす物（目標中心回転・目標サイズ
+    固定視野角・手ぶれ）を並びの順に当てる ほかの種類は見ない
+    """
 
     def read(name: str, default: float) -> float:
         return _number(params, name, frame, default)
 
-    return CameraView(
+    view = CameraView(
         eye=(read("pos_x", 0.0), -read("pos_y", 0.0), read("pos_z", -CAMERA_DISTANCE)),
         target=(read("target_x", 0.0), -read("target_y", 0.0), read("target_z", 0.0)),
         roll=read("roll", 0.0),
@@ -142,6 +154,107 @@ def camera_view(
         width=float(resolution[0]),
         height=float(resolution[1]),
     )
+    for effect in effects:
+        if not effect.enabled:
+            continue
+        if effect.kind == ORBIT:
+            view = _orbit(view, effect.params, frame)
+        elif effect.kind == DOLLY_ZOOM:
+            view = _dolly_zoom(view, _number(effect.params, "amount", frame, 0.0))
+        elif effect.kind == SHAKE:
+            view = _shake(view, effect.params, frame)
+    return view
+
+
+def _orbit(view: CameraView, params: Mapping[str, ParamValue], frame: int) -> CameraView:
+    """目標中心回転 カメラを目標の周りに回し、目標との距離を足す
+
+    水平は正でカメラが右へ、垂直は正で上へ回る（AviUtl2 で -30 と -20 を描かせ、奥の板が
+    左下へずれた向きから決めた） 距離は負で目標へ寄る（-300 で手前の板が大きくなった）
+    """
+    horizontal = math.radians(_number(params, "horizontal", frame, 0.0))
+    vertical = math.radians(_number(params, "vertical", frame, 0.0))
+    target = np.asarray(view.target, dtype=np.float64)
+    offset = np.asarray(view.eye, dtype=np.float64) - target
+    length = float(np.linalg.norm(offset))
+    if length < 1e-9:
+        return view
+    # 目標から見たカメラの向きを経度と緯度にして回す Y は下向き
+    longitude = math.atan2(offset[0], -offset[2]) + horizontal
+    latitude = math.asin(max(-1.0, min(1.0, -offset[1] / length))) + vertical
+    latitude = max(-math.pi / 2 + 1e-6, min(math.pi / 2 - 1e-6, latitude))
+    length = max(1.0, length + _number(params, "distance", frame, 0.0))
+    eye = target + length * np.array(
+        [
+            math.cos(latitude) * math.sin(longitude),
+            -math.sin(latitude),
+            -math.cos(latitude) * math.cos(longitude),
+        ]
+    )
+    return replace(view, eye=(float(eye[0]), float(eye[1]), float(eye[2])))
+
+
+def _dolly_zoom(view: CameraView, amount: float) -> CameraView:
+    """目標サイズ固定視野角 視野角を ``amount`` 度だけ変え、目標の面の大きさを保つ距離へ寄せる
+
+    視野角 0（既定の遠近）は、画面の高さと 1024 画素の距離から求めた角度として足す
+    """
+    if amount == 0.0:
+        return view
+    before = view.focal
+    angle = 2.0 * math.degrees(math.atan(view.height / 2.0 / before))
+    angle = max(_NARROWEST, min(179.0, angle + amount))
+    after = replace(view, fov=angle)
+    target = np.asarray(view.target, dtype=np.float64)
+    offset = np.asarray(view.eye, dtype=np.float64) - target
+    eye = target + offset * (after.focal / before)
+    return replace(after, eye=(float(eye[0]), float(eye[1]), float(eye[2])))
+
+
+def _shake(view: CameraView, params: Mapping[str, ParamValue], frame: int) -> CameraView:
+    """手ぶれ カメラと目標を同じだけ上下左右へずらし、傾きを揺らす
+
+    揺れは間隔の 1/3 コマごとに乱数で決めた点を滑らかにつないだ物 AviUtl2 に 60 コマ
+    描かせた振れ幅（振幅 20 で標準偏差 10 と 7）と、向きの変わる間隔（間隔 50 で 16 コマ
+    ほど 間隔 10 で 4 コマほど）に合わせた 乱数の並びそのものは合わせない
+    """
+    amplitude = _number(params, "amplitude", frame, 10.0)
+    angle = _number(params, "angle", frame, 0.1)
+    interval = max(1.0, _number(params, "interval", frame, 50.0) / 3.0)
+    seed = int(_number(params, "seed", frame, 0.0))
+    dx = amplitude * _wobble(frame, interval, seed * 3 + 1)
+    dy = amplitude * _wobble(frame, interval, seed * 3 + 2)
+    roll = angle * _wobble(frame, interval, seed * 3 + 3)
+    basis = view.basis()
+    shift = basis[0] * dx + basis[1] * dy
+    eye = np.asarray(view.eye, dtype=np.float64) + shift
+    target = np.asarray(view.target, dtype=np.float64) + shift
+    return replace(
+        view,
+        eye=(float(eye[0]), float(eye[1]), float(eye[2])),
+        target=(float(target[0]), float(target[1]), float(target[2])),
+        roll=view.roll + roll,
+    )
+
+
+def _wobble(frame: int, interval: float, stream: int) -> float:
+    """-1..1 の滑らかな揺れ ``interval`` コマごとの乱数の点を 3 次でつなぐ"""
+    position = frame / interval
+    index = math.floor(position)
+    t = position - index
+    t = t * t * (3.0 - 2.0 * t)
+    return _noise(index, stream) * (1.0 - t) + _noise(index + 1, stream) * t
+
+
+def _noise(index: int, stream: int) -> float:
+    """整数から -1..1 の値 同じ番号はいつも同じ値（書き出しとプレビューで揺れがそろう）"""
+    value = (index * 0x9E3779B1 + stream * 0x85EBCA77) & 0xFFFFFFFF
+    value ^= value >> 15
+    value = (value * 0x2C1B3C6D) & 0xFFFFFFFF
+    value ^= value >> 12
+    value = (value * 0x297A2D39) & 0xFFFFFFFF
+    value ^= value >> 15
+    return value / 0xFFFFFFFF * 2.0 - 1.0
 
 
 def _axis_turn(axis: int, degrees: float) -> np.ndarray:
@@ -250,3 +363,16 @@ def plane_pose(
     for effect in placing:
         pose = _transform_matrix(effect.params, frame, box) @ pose
     return pose
+
+
+def plane_option(effects: Sequence[Effect], frame: int) -> tuple[str, bool]:
+    """撮られるクリップのカメラ制御オプション（向き・裏面を描かないか） 無ければ既定"""
+    del frame
+    for effect in effects:
+        if effect.enabled and effect.kind == CAMERA_OPTION:
+            facing = effect.params.get("facing")
+            return (
+                facing if isinstance(facing, str) else "standard",
+                effect.params.get("cull") is True,
+            )
+    return "standard", False

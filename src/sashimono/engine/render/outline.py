@@ -20,6 +20,7 @@ from sashimono.core.model import Clip, Effect, Project
 from sashimono.effects import registry
 from sashimono.effects.definition import object_pivot, turned_object
 from sashimono.effects.spec import CheckSpec, SelectSpec, TrackSpec
+from sashimono.engine.camera3d import CameraView, plane_pose
 from sashimono.engine.gpu import fit_placement
 from sashimono.engine.gpu.projection import CAMERA_DISTANCE
 from sashimono.engine.render.scripts import split_effects
@@ -33,6 +34,7 @@ __all__ = [
     "is_generated",
     "media_pixel_size",
     "placed_rect",
+    "seen_by_camera",
     "transform_values",
 ]
 
@@ -446,3 +448,37 @@ def _grow(
             amounts.append(0.0)
     grow_top, grow_bottom, grow_left, grow_right = amounts
     return (obj[0] - grow_left, obj[1] - grow_bottom, obj[2] + grow_right, obj[3] + grow_top)
+
+
+def seen_by_camera(
+    flat: Outline,
+    placing: Sequence[Effect],
+    local_frame: int,
+    view: CameraView,
+    canvas: tuple[int, int],
+) -> Outline | None:
+    """カメラ制御で撮ったクリップの外枠（#592）
+
+    ``flat`` は固定の変形を外して描いた外枠（合成の画素） 描く側（板の置き場）と同じく、
+    その四隅を固定の変形の値で 3D に置き、カメラから写した所を返す カメラの後ろへ回った
+    隅があれば出さない（画面の外の無限遠へ伸びる） 掴んで動かすのはクリップ自身の配置で、
+    枠と指の動きは合わないので点線（``approximate``）にする
+    """
+    scale_x = canvas[0] / max(view.width, 1.0)
+    scale_y = canvas[1] / max(view.height, 1.0)
+
+    def centred(point: Point) -> tuple[float, float]:
+        return point[0] / scale_x - view.width / 2.0, point[1] / scale_y - view.height / 2.0
+
+    points = [centred(point) for point in flat.corners]
+    xs = [x for x, _ in points]
+    ys = [y for _, y in points]
+    pose = plane_pose(placing, local_frame, (min(xs), min(ys), max(xs), max(ys)))
+    seen: list[Point] = []
+    for x, y in [*points, centred(flat.pivot)]:
+        placed = pose @ (x, y, 0.0, 1.0)
+        projected = view.project((float(placed[0]), float(placed[1]), float(placed[2])))
+        if projected is None:
+            return None
+        seen.append((projected[0] * scale_x, projected[1] * scale_y))
+    return Outline(corners=(seen[0], seen[1], seen[2], seen[3]), pivot=seen[4], approximate=True)

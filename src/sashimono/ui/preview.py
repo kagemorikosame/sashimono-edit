@@ -24,9 +24,11 @@ from sashimono.core.model import (
     MediaId,
     Project,
     Track,
+    controlling_camera,
     controlling_groups,
 )
 from sashimono.engine.cache.proxy import ProxyStore
+from sashimono.engine.camera3d import camera_view, flat_effects
 from sashimono.engine.gpu import CurrentGLContext, fit_placement
 from sashimono.engine.render import (
     DEFAULT_DECODE_THREADS,
@@ -56,6 +58,7 @@ from sashimono.engine.render.outline import (
     clip_outline,
     has_outline,
     is_generated,
+    seen_by_camera,
 )
 from sashimono.engine.render.region_outline import RegionFrame, region_effects, region_frame
 from sashimono.ui.camera_handles import (
@@ -286,6 +289,8 @@ class PreviewWidget(QOpenGLWidget):
         self._drag: _Drag | None = None
         #: カメラ制御をドラッグで回す・寄せるか（設定 #592） 既定は切
         self._camera_handles = False
+        #: 3D の品質 編集中の既定は標準（書き出しはいつも高）
+        self._scene_quality = "standard"
         self._camera_drag: _CameraDrag | None = None
         #: 範囲の枠を出す部分フィルタ（設定パネルで最後に触った物） 選んだクリップに無ければ、
         #: そのクリップの最初の範囲を出す
@@ -448,6 +453,17 @@ class PreviewWidget(QOpenGLWidget):
     @property
     def camera_view(self) -> bool:
         return self._camera_view
+
+    def set_scene_quality(self, quality: str) -> None:
+        """3D の品質（設定の「3D の品質」 #592） 貯めた絵は品質を持たないので全部捨てる"""
+        if quality == self._scene_quality:
+            return
+        self._scene_quality = quality
+        if self._renderer is not None:
+            self._renderer.set_scene_quality(quality)
+        if self._background is not None:
+            self._background.set_scene_quality(quality)
+        self.refresh_all()
 
     @property
     def backdrop(self) -> Backdrop:
@@ -648,6 +664,7 @@ class PreviewWidget(QOpenGLWidget):
             decode_threads=self._decode_threads,
         )
         self._renderer.set_camera_view(self._camera_view)
+        self._renderer.set_scene_quality(self._scene_quality)
         self._cache = PreviewCache(
             self._renderer, budget_bytes=self._prefetch_bytes, backdrop=self._backdrop
         )
@@ -990,7 +1007,51 @@ class PreviewWidget(QOpenGLWidget):
             # グループ制御で動かした物の枠は、描いた所に出す ただ掴んで動かすのはクリップ自身の
             # 配置なので、グループで拡大・回転していると指と絵の動きが合わない 点線にして知らせる
             outline = replace(outline, approximate=True)
+        camera = self._camera_of(clip)
+        if camera is not None:
+            return self._camera_outline(shown, camera, extent)
         return outline
+
+    def _camera_of(self, clip: Clip) -> Clip | None:
+        """``clip`` を撮っているカメラ制御 正面から見る表示か、撮られていなければ ``None``"""
+        if not self._camera_view:
+            return None
+        timeline = self._project.timeline
+        located = timeline.locate_clip(clip.id)
+        if located is None:
+            return None
+        found = controlling_camera(timeline.picture_tracks(), located[0].id, self._frame)
+        if found is None:
+            return None
+        drawn = {track.id for track in timeline.active_picture_tracks()}
+        return found[1] if found[0].id in drawn else None
+
+    def _camera_outline(
+        self,
+        clip: Clip,
+        camera: Clip,
+        extent: tuple[tuple[float, float, float, float], tuple[int, int]] | None,
+    ) -> Outline | None:
+        """カメラ制御で撮った ``clip`` の外枠 板を 3D に置いてカメラから写した形（#592）"""
+        if camera.source is None:
+            return None
+        flat, placing = flat_effects(clip.effects)
+        outline = clip_outline(
+            self._project,
+            replace(clip, effects=flat),
+            self._frame,
+            canvas=self.canvas_size(),
+            extent=extent,
+        )
+        if outline is None:
+            return None
+        local = self._frame - camera.timeline_start
+        view = camera_view(
+            camera.source.params, local, self._project.settings.resolution, camera.effects
+        )
+        return seen_by_camera(
+            outline, placing, self._frame - clip.timeline_start, view, self.canvas_size()
+        )
 
     def _grouped(self, clip: Clip) -> Clip:
         """グループ制御を当てた、描くときと同じクリップ 受け持つグループが無ければそのまま"""
@@ -1601,6 +1662,7 @@ class PreviewWidget(QOpenGLWidget):
                 playhead=self._frame,
                 backdrop=self._backdrop,
                 camera_view=self._camera_view,
+                scene_quality=self._scene_quality,
             )
         except Exception as exc:
             # 共有したコンテキストを作れないドライバや、GL の版が足りない環境がある

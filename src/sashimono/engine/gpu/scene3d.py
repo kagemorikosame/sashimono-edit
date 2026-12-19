@@ -31,11 +31,15 @@ from OpenGL import GL
 
 from sashimono.engine.camera3d import FAR, CameraView
 from sashimono.engine.gpu.glutil import Framebuffer, Program, ScreenQuad, ShaderError
+from sashimono.engine.lighting import DIFFUSE, MAX_LIGHTS, Light, Lighting
 
 __all__ = ["DepthScene", "Plane"]
 
 #: 不透明と見なす下限 8 ビットに書き出したとき 255 に丸まる幅
 _OPAQUE = 254.5 / 255.0
+
+#: 影を落とせる光の数（シェーダの配列の長さ）
+MAX_SHADOWS = 4
 
 #: 同じ奥行きと見なす幅（画素） 同じ面の 2 枚でも、四隅から補間した奥行きはわずかにずれる
 _SAME_DEPTH = 0.05
@@ -45,22 +49,31 @@ _VERTEX_SHADER = """
 layout(location = 0) in vec2 a_position;
 out vec2 v_uv;
 out float v_depth;
+out vec3 v_world;
 // 四隅のクリップ空間の位置 並びは左下・右下・左上・右上（ScreenQuad の頂点の順）
 uniform vec4 u_clip[4];
 // 四隅のカメラからの奥行き（画素）
 uniform float u_depth[4];
+// 四隅の空間の位置（Y 下向き 画素） 光を当てるときに使う
+uniform vec4 u_world[4];
 void main() {
     gl_Position = u_clip[gl_VertexID];
     v_depth = u_depth[gl_VertexID];
+    v_world = u_world[gl_VertexID].xyz;
     // 板の絵は GL の向き（下が 0）で写してある
     v_uv = a_position * 0.5 + 0.5;
 }
 """
 
-_FRAGMENT_SHADER = """
+_FRAGMENT_SHADER = (
+    (
+        """
 #version 430 core
+#define MAX_LIGHTS {lights}
+#define MAX_SHADOWS {shadows}
 in vec2 v_uv;
 in float v_depth;
+in vec3 v_world;
 out vec4 frag_color;
 uniform sampler2D u_texture;
 // 0 不透明な所だけ（深さを作る） 1 半透明な所だけ
@@ -71,17 +84,175 @@ uniform float u_far;
 uniform bool u_mix;
 uniform sampler2D u_previous;
 uniform float u_same;
+
+// 面の向き（表 Y 下向き） 裏から見ているときは裏の向きで光を受ける
+uniform vec4 u_normal;
+uniform vec4 u_eye;
+// 裏から見える所を描かない（カメラ制御オプション）
+uniform bool u_cull;
+
+// 光 u_lit が偽なら元の色のまま（光源が 1 つも無い）
+uniform bool u_lit;
+// キャンバスがリニアの値を持つか 光は AviUtl2 と同じく sRGB の値に掛ける
+uniform bool u_linear;
+uniform vec4 u_base;
+uniform int u_light_count;
+// 種類（0 平行 1 点 2 スポット）・明るさ・減衰・影の番号（無ければ -1）
+uniform vec4 u_light_a[MAX_LIGHTS];
+uniform vec4 u_light_color[MAX_LIGHTS];
+// 位置（w はスポットの内側の cos）
+uniform vec4 u_light_pos[MAX_LIGHTS];
+// 平行は光の来る向き、スポットは光の軸（w は外側の cos）
+uniform vec4 u_light_dir[MAX_LIGHTS];
+uniform float u_shininess;
+uniform float u_diffuse;
+uniform float u_specular;
+
+// 影 光から見た奥行きの絵と、空間の点をその絵へ写す行列
+uniform sampler2D u_shadow[MAX_SHADOWS];
+uniform mat4 u_shadow_matrix[MAX_SHADOWS];
+// 1 画素の空間の大きさ（平行） 0 ならスポットで、w から求める
+uniform vec4 u_shadow_info[MAX_SHADOWS];
+uniform int u_shadow_reach;
+
+vec3 encode(vec3 c) {
+    c = max(c, 0.0);
+    return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+}
+vec3 decode(vec3 c) {
+    c = max(c, 0.0);
+    return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
+}
+
+// 影の絵の 1 画素と比べて、光が届くなら 1
+float shadow_hit(int index, ivec2 at, float depth) {
+    ivec2 last = textureSize(u_shadow[index], 0) - 1;
+    return depth <= texelFetch(u_shadow[index], clamp(at, ivec2(0), last), 0).r ? 1.0 : 0.0;
+}
+
+float shadow_of(int index, vec3 world, float facing) {
+    vec4 q = u_shadow_matrix[index] * vec4(world, 1.0);
+    if (q.w <= 0.0) return 1.0;
+    vec2 uv = q.xy / q.w * 0.5 + 0.5;
+    if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return 1.0;
+    vec4 info = u_shadow_info[index];
+    float texel = info.x > 0.0 ? info.x : q.w * info.y;
+    // 傾いた面ほど 1 画素の中で奥行きが変わる その分だけずらして、面が自分に影を落とさない
+    float slope = sqrt(max(1.0 - facing * facing, 0.0)) / max(facing, 0.05);
+    float bias = texel * (1.5 + min(slope, 20.0)) / info.z;
+    float depth = q.z / info.z - bias;
+    vec2 size = vec2(textureSize(u_shadow[index], 0));
+    // 4 つの画素の比べを距離で混ぜる（双線形） 比べた結果を混ぜないと、影の縁が画素の
+    // 四角のまま階段になる
+    vec2 texel_pos = uv * size - 0.5;
+    vec2 base = floor(texel_pos);
+    vec2 f = texel_pos - base;
+    float lit = 0.0;
+    float count = 0.0;
+    for (int y = -u_shadow_reach; y <= u_shadow_reach; ++y) {
+        for (int x = -u_shadow_reach; x <= u_shadow_reach; ++x) {
+            ivec2 at = ivec2(base) + ivec2(x, y);
+            float a = shadow_hit(index, at, depth);
+            float b = shadow_hit(index, at + ivec2(1, 0), depth);
+            float c = shadow_hit(index, at + ivec2(0, 1), depth);
+            float d = shadow_hit(index, at + ivec2(1, 1), depth);
+            lit += mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+            count += 1.0;
+        }
+    }
+    return lit / count;
+}
+
+vec3 light_at(vec3 world, vec3 normal, vec3 view) {
+    vec3 total = u_base.rgb;
+    for (int i = 0; i < u_light_count; ++i) {
+        vec4 a = u_light_a[i];
+        int kind = int(a.x);
+        vec3 towards;
+        float amount = a.y;
+        if (kind == 0) {
+            towards = u_light_dir[i].xyz;
+        } else {
+            vec3 offset = u_light_pos[i].xyz - world;
+            float distance = length(offset);
+            towards = offset / max(distance, 1e-6);
+            float reach = distance * a.z;
+            amount /= 1.0 + reach * reach;
+            if (kind == 2) {
+                float along = dot(-towards, u_light_dir[i].xyz);
+                amount *= smoothstep(u_light_dir[i].w, u_light_pos[i].w, along);
+            }
+        }
+        float facing = dot(normal, towards);
+        if (facing <= 0.0 || amount <= 0.0) continue;
+        if (a.w >= 0.0) amount *= shadow_of(int(a.w), world, facing);
+        vec3 half_way = normalize(towards + view);
+        float shine = pow(max(dot(normal, half_way), 0.0), u_shininess) * u_specular;
+        total += u_light_color[i].rgb * amount * (u_diffuse * facing + shine);
+    }
+    return total;
+}
+
 void main() {
     vec4 color = texture(u_texture, v_uv);  // 事前乗算のまま
     bool opaque = color.a >= u_opaque;
     if (u_pass == 0 ? !opaque : (opaque || color.a <= 0.0)) discard;
+    vec3 view = normalize(u_eye.xyz - v_world);
+    vec3 normal = u_normal.xyz;
+    if (dot(normal, view) < 0.0) {
+        if (u_cull) discard;
+        normal = -normal;
+    }
     float depth = v_depth / u_far;
     gl_FragDepth = depth;
+    if (u_lit && color.a > 0.0) {
+        vec3 straight = color.rgb / color.a;
+        if (u_linear) straight = encode(straight);
+        straight = min(straight * light_at(v_world, normal, view), vec3(1.0));
+        if (u_linear) straight = decode(straight);
+        color.rgb = straight * color.a;
+    }
     if (u_pass == 0 && u_mix) {
         float before = texelFetch(u_previous, ivec2(gl_FragCoord.xy), 0).r;
         if (before < 1.0 && abs(before - depth) * u_far <= u_same) color *= 0.5;
     }
     frag_color = color;
+}
+"""
+    )
+    .replace("{lights}", str(MAX_LIGHTS))
+    .replace("{shadows}", str(MAX_SHADOWS))
+)
+
+
+_SHADOW_VERTEX = """
+#version 430 core
+layout(location = 0) in vec2 a_position;
+out vec2 v_uv;
+out float v_depth;
+// 四隅を光から見たクリップ空間へ写した位置と、光からの奥行き（画素）
+uniform vec4 u_clip[4];
+uniform float u_depth[4];
+void main() {
+    vec4 clip = u_clip[gl_VertexID];
+    gl_Position = vec4(clip.xy, 0.0, clip.w);
+    v_depth = u_depth[gl_VertexID];
+    v_uv = a_position * 0.5 + 0.5;
+}
+"""
+
+_SHADOW_FRAGMENT = """
+#version 430 core
+in vec2 v_uv;
+in float v_depth;
+out vec4 frag_color;
+uniform sampler2D u_texture;
+uniform float u_far;
+void main() {
+    // 影を落とすのは半分より濃い所 薄い所まで落とすと、円の角のような透明な所まで影になる
+    if (texture(u_texture, v_uv).a < 0.5) discard;
+    gl_FragDepth = clamp(v_depth / u_far, 0.0, 1.0);
+    frag_color = vec4(0.0);
 }
 """
 
@@ -92,11 +263,79 @@ class Plane:
 
     ``texture`` は板の絵（事前乗算 GL の向き）、``corners`` は四隅の空間の位置
     （左下・右下・左上・右上 Y 下向きの空間 画素） ``order`` はレイヤーの順（奥の物ほど小さい）
+    ``gloss`` は光沢度（0..100 材質設定）、``cull`` は裏から見える所を描かないか
     """
 
     texture: int
     corners: tuple[tuple[float, float, float], ...]
     order: int
+    gloss: float = 70.0
+    cull: bool = False
+
+    def normal(self) -> np.ndarray:
+        """表の向き 何も回していない板はカメラ（Z の負）を向く"""
+        points = np.asarray(self.corners, dtype=np.float64)
+        normal = np.cross(points[1] - points[0], points[2] - points[0])
+        length = float(np.linalg.norm(normal))
+        return np.array([0.0, 0.0, -1.0]) if length < 1e-12 else normal / length
+
+
+@dataclass(frozen=True, slots=True)
+class _ShadowView:
+    """光から見た写し方 ``matrix`` の 3 行目は光からの奥行き（画素） 4 行目は w"""
+
+    matrix: np.ndarray
+    #: 平行光源の 1 画素の空間の大きさ（スポットは 0）
+    texel: float
+    #: スポットの 1 画素の大きさを奥行きから求める係数（平行は 0）
+    spread: float
+
+
+def _look(forward: np.ndarray, tilt: float = 0.0) -> np.ndarray:
+    """``forward`` を前とする右・下・前の 3 本（行）"""
+    forward = forward / max(float(np.linalg.norm(forward)), 1e-12)
+    up = np.array([0.0, -1.0, 0.0])
+    if abs(float(np.dot(forward, up))) > 0.999:
+        up = np.array([0.0, 0.0, 1.0])
+    right = np.cross(forward, up)
+    right /= float(np.linalg.norm(right))
+    down = np.cross(forward, right)
+    if tilt:
+        angle = np.radians(tilt)
+        c, s = float(np.cos(angle)), float(np.sin(angle))
+        right, down = c * right - s * down, s * right + c * down
+    return np.stack([right, down, forward])
+
+
+def _shadow_view(light: Light, centre: Sequence[float], size: int) -> _ShadowView:
+    """影の絵の写し方 平行は ``影の範囲`` の四角を真っすぐ、スポットは光の広がりで写す"""
+    matrix = np.zeros((4, 4))
+    if light.kind == 0:
+        rows = _look(-np.asarray(light.towards, dtype=np.float64), light.tilt)
+        half = light.shadow_range / 2.0
+        origin = np.asarray(centre, dtype=np.float64)
+        matrix[0, :3] = rows[0] / half
+        matrix[1, :3] = -rows[1] / half
+        matrix[2, :3] = rows[2]
+        matrix[0, 3] = -float(rows[0] @ origin) / half
+        matrix[1, 3] = float(rows[1] @ origin) / half
+        # 奥行きは 0..FAR へ収める 真ん中を範囲の中心に置く
+        matrix[2, 3] = -float(rows[2] @ origin) + FAR / 2.0
+        matrix[3, 3] = 1.0
+        return _ShadowView(matrix=matrix, texel=light.shadow_range / size, spread=0.0)
+    rows = _look(np.asarray(light.towards, dtype=np.float64))
+    position = np.asarray(light.position, dtype=np.float64)
+    angle = min(float(np.degrees(np.arccos(max(light.cone_outer, -1.0)))) + 2.0, 80.0)
+    scale = 1.0 / float(np.tan(np.radians(angle)))
+    matrix[0, :3] = rows[0] * scale
+    matrix[1, :3] = -rows[1] * scale
+    matrix[2, :3] = rows[2]
+    matrix[3, :3] = rows[2]
+    matrix[0, 3] = -float(rows[0] @ position) * scale
+    matrix[1, 3] = float(rows[1] @ position) * scale
+    matrix[2, 3] = -float(rows[2] @ position)
+    matrix[3, 3] = -float(rows[2] @ position)
+    return _ShadowView(matrix=matrix, texel=0.0, spread=2.0 / scale / size)
 
 
 class DepthScene:
@@ -104,6 +343,7 @@ class DepthScene:
 
     def __init__(self) -> None:
         self._program = Program(_VERTEX_SHADER, _FRAGMENT_SHADER)
+        self._shadow_program: Program | None = None
         self._quad = ScreenQuad()
         self._framebuffer = 0
         self._depth = 0
@@ -111,6 +351,13 @@ class DepthScene:
         self._copy = 0
         self._size = (0, 0)
         self._color = 0
+        #: 影の絵（光ごと） 大きさは品質で変わる
+        self._shadows: list[tuple[int, int, int]] = []
+
+    @property
+    def depth_texture(self) -> int:
+        """最後に描いた絵の、不透明な所の奥行き（カメラからの距離 / FAR 何も無い所は 1）"""
+        return self._depth
 
     def _prepare(self, canvas: Framebuffer) -> None:
         """``canvas`` の色へ深さを添えた描画先を用意する 大きさか色が変われば作り直す"""
@@ -147,9 +394,22 @@ class DepthScene:
         GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
 
     def render(
-        self, canvas: Framebuffer, planes: Sequence[Plane], view: CameraView, *, mix: bool = False
+        self,
+        canvas: Framebuffer,
+        planes: Sequence[Plane],
+        view: CameraView,
+        *,
+        mix: bool = False,
+        lighting: Lighting | None = None,
+        linear: bool = False,
+        shadow_size: int = 2048,
+        shadow_reach: int = 1,
     ) -> None:
-        """``planes`` を ``view`` から撮って ``canvas``（透明から始めた物）へ描く"""
+        """``planes`` を ``view`` から撮って ``canvas``（透明から始めた物）へ描く
+
+        ``lighting`` が無ければ光を当てない ``linear`` はキャンバスがリニアの値を持つか
+        ``shadow_size`` は影の絵の 1 辺、``shadow_reach`` は影の縁をならす幅（画素）
+        """
         if not planes:
             return
         self._prepare(canvas)
@@ -162,6 +422,7 @@ class DepthScene:
             clip = points @ to_clip.T
             depth = (points @ to_view.T)[:, 2]
             placed.append((plane, clip, depth))
+        shadows = self._render_shadows(planes, view, lighting, shadow_size)
 
         GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, self._framebuffer)
         GL.glViewport(0, 0, width, height)
@@ -179,6 +440,8 @@ class DepthScene:
         program.set_float("u_far", FAR)
         program.set_float("u_same", _SAME_DEPTH)
         program.set_bool("u_mix", mix)
+        program.set_vec4("u_eye", (*view.eye, 0.0))
+        self._set_lighting(program, lighting, linear, shadows, shadow_reach)
         try:
             # 1 回目 不透明な所 描く順はレイヤーの順（同じ奥行きでは後の物が前）
             GL.glDepthFunc(GL.GL_LEQUAL)
@@ -206,6 +469,125 @@ class DepthScene:
             GL.glActiveTexture(GL.GL_TEXTURE0)
             GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
 
+    def _set_lighting(
+        self,
+        program: Program,
+        lighting: Lighting | None,
+        linear: bool,
+        shadows: Sequence[_ShadowView],
+        reach: int,
+    ) -> None:
+        program.set_bool("u_lit", lighting is not None)
+        program.set_bool("u_linear", linear)
+        # 使わない影の絵の口にも、何か深さの絵を結んでおく 結ばない口は実装によって読めない
+        for index in range(MAX_SHADOWS):
+            handle = self._shadows[index][1] if index < len(shadows) else self._depth
+            program.bind_texture(f"u_shadow[{index}]", handle, unit=2 + index)
+        GL.glActiveTexture(GL.GL_TEXTURE0)
+        if lighting is None:
+            program.set_int("u_light_count", 0)
+            return
+        program.set_vec4("u_base", (*lighting.base, 0.0))
+        program.set_int("u_light_count", len(lighting.lights))
+        program.set_float("u_diffuse", DIFFUSE)
+        program.set_int("u_shadow_reach", reach)
+        shadow_index = 0
+        first: list[tuple[float, ...]] = []
+        colors: list[tuple[float, ...]] = []
+        positions: list[tuple[float, ...]] = []
+        directions: list[tuple[float, ...]] = []
+        for light in lighting.lights:
+            slot = -1.0
+            if light.shadow and shadow_index < len(shadows):
+                slot = float(shadow_index)
+                shadow_index += 1
+            first.append((float(light.kind), light.strength, light.decay, slot))
+            colors.append((*light.color, 0.0))
+            positions.append((*light.position, light.cone_inner))
+            directions.append((*light.towards, light.cone_outer))
+        program.set_vec4_array("u_light_a", first)
+        program.set_vec4_array("u_light_color", colors)
+        program.set_vec4_array("u_light_pos", positions)
+        program.set_vec4_array("u_light_dir", directions)
+        for index, shadow in enumerate(shadows):
+            location = program.location(f"u_shadow_matrix[{index}]")
+            if location >= 0:
+                GL.glUniformMatrix4fv(
+                    location, 1, GL.GL_TRUE, np.asarray(shadow.matrix, dtype=np.float32)
+                )
+            program.set_vec4(f"u_shadow_info[{index}]", (shadow.texel, shadow.spread, FAR, 0.0))
+
+    def _render_shadows(
+        self,
+        planes: Sequence[Plane],
+        view: CameraView,
+        lighting: Lighting | None,
+        size: int,
+    ) -> list[_ShadowView]:
+        """影を落とす光ごとに、光から見た不透明な所の奥行きを描く"""
+        if lighting is None:
+            return []
+        casting = [light for light in lighting.lights if light.shadow][:MAX_SHADOWS]
+        if not casting:
+            return []
+        if self._shadow_program is None:
+            self._shadow_program = Program(_SHADOW_VERTEX, _SHADOW_FRAGMENT)
+        program = self._shadow_program
+        views: list[_ShadowView] = []
+        GL.glEnable(GL.GL_DEPTH_TEST)
+        GL.glDepthFunc(GL.GL_LESS)
+        GL.glDepthMask(GL.GL_TRUE)
+        GL.glDisable(GL.GL_BLEND)
+        try:
+            for index, light in enumerate(casting):
+                framebuffer, _texture = self._shadow_target(index, size)
+                shadow = _shadow_view(light, view.target, size)
+                views.append(shadow)
+                GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, framebuffer)
+                GL.glViewport(0, 0, size, size)
+                GL.glClearDepth(1.0)
+                GL.glClear(GL.GL_DEPTH_BUFFER_BIT)
+                program.use()
+                program.set_float("u_far", FAR)
+                for plane in planes:
+                    points = np.array(
+                        [[*corner, 1.0] for corner in plane.corners], dtype=np.float64
+                    )
+                    clip = points @ shadow.matrix.T
+                    program.set_vec4_array(
+                        "u_clip", [(r[0], r[1], 0.0, r[3]) for r in clip.tolist()]
+                    )
+                    program.set_float_array("u_depth", [float(r[2]) for r in clip])
+                    program.bind_texture("u_texture", plane.texture, unit=0)
+                    self._quad.draw()
+        finally:
+            GL.glDisable(GL.GL_DEPTH_TEST)
+            GL.glEnable(GL.GL_BLEND)
+            GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
+        return views
+
+    def _shadow_target(self, index: int, size: int) -> tuple[int, int]:
+        while len(self._shadows) <= index:
+            self._shadows.append((0, 0, 0))
+        framebuffer, texture, made = self._shadows[index]
+        if framebuffer and made == size:
+            return framebuffer, texture
+        if framebuffer:
+            GL.glDeleteFramebuffers(1, [framebuffer])
+            GL.glDeleteTextures([texture])
+        texture = _depth_texture(size, size)
+        framebuffer = int(GL.glGenFramebuffers(1))
+        GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, framebuffer)
+        GL.glFramebufferTexture2D(
+            GL.GL_FRAMEBUFFER, GL.GL_DEPTH_ATTACHMENT, GL.GL_TEXTURE_2D, texture, 0
+        )
+        GL.glDrawBuffer(GL.GL_NONE)
+        GL.glReadBuffer(GL.GL_NONE)
+        _check_complete()
+        GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
+        self._shadows[index] = (framebuffer, texture, size)
+        return framebuffer, texture
+
     def _copy_depth(self) -> None:
         width, height = self._size
         GL.glBindFramebuffer(GL.GL_READ_FRAMEBUFFER, self._framebuffer)
@@ -219,6 +601,14 @@ class DepthScene:
         program = self._program
         program.set_vec4_array("u_clip", [tuple(float(v) for v in row) for row in clip])
         program.set_float_array("u_depth", [float(v) for v in depth])
+        program.set_vec4_array("u_world", [(*corner, 1.0) for corner in plane.corners])
+        program.set_vec4("u_normal", (*plane.normal(), 0.0))
+        program.set_bool("u_cull", plane.cull)
+        # 光沢度 0..100 を鋭さ 1..4096 へ 既定の 70 は 337 で、AviUtl2 の照り返しの広がり
+        # （平行光源 50 の正面の板で、画面の中央から 100 画素で 0.37 170 画素で 0.19）に合う
+        program.set_float("u_shininess", 2.0 ** (plane.gloss / 100.0 * 12.0))
+        # 照り返しの強さも光沢度に比べる 光沢度 0 の板は拡散の光だけになった（AviUtl2）
+        program.set_float("u_specular", 1.1 * plane.gloss / 70.0)
         GL.glActiveTexture(GL.GL_TEXTURE0)
         GL.glBindTexture(GL.GL_TEXTURE_2D, plane.texture)
         program.set_int("u_texture", 0)
@@ -238,6 +628,14 @@ class DepthScene:
 
     def release(self) -> None:
         self._release_targets()
+        for framebuffer, texture, _size in self._shadows:
+            if framebuffer:
+                GL.glDeleteFramebuffers(1, [framebuffer])
+                GL.glDeleteTextures([texture])
+        self._shadows.clear()
+        if self._shadow_program is not None:
+            self._shadow_program.release()
+            self._shadow_program = None
         self._program.release()
         self._quad.release()
 

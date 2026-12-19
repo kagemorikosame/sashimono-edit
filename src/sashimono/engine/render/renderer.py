@@ -44,11 +44,12 @@ from sashimono.core.model import (
 )
 from sashimono.core.relink import moved_media
 from sashimono.core.timebase import FrameRate, seconds_to_frame
+from sashimono.effects.definition import registry
 from sashimono.effects.easing import ease
 from sashimono.effects.sources import PREVIOUS_OBJECT
 from sashimono.engine.audio_shapes import spectrum_window
 from sashimono.engine.cache.proxy import ProxyStore
-from sashimono.engine.camera3d import camera_view, flat_effects
+from sashimono.engine.camera3d import camera_view, flat_effects, plane_option
 from sashimono.engine.decode import AudioDecoder, ProbeError, VideoDecoder
 from sashimono.engine.gpu import (
     IDENTITY,
@@ -66,6 +67,7 @@ from sashimono.engine.gpu import (
     fit_placement,
 )
 from sashimono.engine.gpu.projection import project
+from sashimono.engine.lighting import gloss_of, scene_bloom, scene_lighting
 from sashimono.engine.motion_shapes import TrailPaths
 from sashimono.engine.render.backdrop import BLACK, CHECKER_ROWS, Backdrop
 from sashimono.engine.render.camera import CameraStage
@@ -617,6 +619,9 @@ class FrameRenderer:
         #: カメラ制御で撮るか 偽ならカメラ制御を無いものとして、受け持つ物を平らに描く
         #: （プレビューの「正面から見た絵」） 書き出しは作り直さずに使うので必ず真
         self._camera_view = True
+        #: 3D の品質（影の細かさと深度ぼけの滑らかさ） 書き出しはいつも高 プレビューは
+        #: 設定の値を入れる（:meth:`set_scene_quality`）
+        self._scene_quality = "high"
         self._closed = False
 
     @property
@@ -705,6 +710,14 @@ class FrameRenderer:
         貯めた絵はどちらで描いたかを持たないので、切り替えた側（プレビュー）が捨てる
         """
         self._camera_view = bool(enabled)
+
+    @property
+    def scene_quality(self) -> str:
+        return self._scene_quality
+
+    def set_scene_quality(self, quality: str) -> None:
+        """3D の品質（``standard`` / ``high``） 描く絵が変わるので、貯めた絵は呼ぶ側が捨てる"""
+        self._scene_quality = "standard" if quality == "standard" else "high"
 
     def _resize(self, width: int, height: int) -> None:
         with self._context:
@@ -1766,7 +1779,7 @@ class FrameRenderer:
             return
         resolution = self._project.settings.resolution
         local = frame - camera.timeline_start
-        view = camera_view(camera.source.params, local, resolution)
+        view = camera_view(camera.source.params, local, resolution, camera.effects)
         layer = self._layer("camera", depth)
         stage = self._camera
         stage.begin()
@@ -1783,11 +1796,44 @@ class FrameRenderer:
                 clip = grouped(clip, groups, frame)
             flat, placing = flat_effects(clip.effects)
             picture = replace(clip, effects=flat, blend_mode=BlendMode.NORMAL, clip_to_below=False)
-            self._draw_into(layer, target, picture, frame, rate, depth)
-            stage.add(layer, placing, frame - clip.timeline_start, resolution, order)
+            # 板の絵は画面の大きさの合成先に描く 画面より大きな物（奥へ置いて小さく撮る大きな
+            # 板など）は端で切れるので、切れたら縮めて描き直し、置くときに同じだけ広げる
+            shrink = 1.0
+            while True:
+                drawn = (
+                    picture if shrink == 1.0 else replace(picture, effects=(*flat, _shrunk(shrink)))
+                )
+                self._draw_into(layer, target, drawn, frame, rate, depth)
+                if shrink <= _SMALLEST_PLANE or not _touches_edge(layer):
+                    break
+                shrink /= 2.0
+            own = frame - clip.timeline_start
+            facing, cull = plane_option(clip.effects, own)
+            stage.add(
+                layer,
+                placing,
+                own,
+                resolution,
+                order,
+                view=view,
+                shrink=shrink,
+                facing=facing,
+                cull=cull,
+                gloss=gloss_of(clip.effects, own),
+            )
         nested = self._nested_layer(depth + 1)
         nested.begin((0.0, 0.0, 0.0, 0.0))
-        stage.finish(nested, view, mix=camera.source.params.get("same_depth") == "mix")
+        blur = camera.source.params.get("depth_blur")
+        stage.finish(
+            nested,
+            view,
+            mix=camera.source.params.get("same_depth") == "mix",
+            lighting=scene_lighting(camera.effects, local),
+            bloom=scene_bloom(camera.effects, local),
+            depth_blur=max(blur.at(local), 0.0) if isinstance(blur, AnimatedValue) else 0.0,
+            quality=self._scene_quality,
+            resolution=resolution,
+        )
         self._draw_nested(track, camera, nested, local, rate)
 
     def _draw_nested(
@@ -3180,3 +3226,24 @@ class FrameRenderer:
             texture = Texture(1, 1)
             self._textures[key] = texture
         return texture
+
+
+#: 板の絵を縮めて描くときの下限（1/8 まで 画面の 8 倍の物まで切らずに撮れる）
+_SMALLEST_PLANE = 1.0 / 8.0
+
+
+def _shrunk(scale: float) -> Effect:
+    """画面の中央を支点に ``scale`` 倍へ縮める変形（板の絵を合成先へ収めるため）"""
+    definition = registry.get("transform")
+    params = definition.default_params() if definition is not None else {}
+    params["scale"] = AnimatedValue(scale * 100.0)
+    return Effect(kind="transform", params=params)
+
+
+def _touches_edge(layer: Compositor) -> bool:
+    """描いた絵が合成先の端に掛かったか（切れているかもしれない）"""
+    box = layer.content_box()
+    if box is None:
+        return False
+    left, top, right, bottom = box
+    return left <= 0 or top <= 0 or right >= layer.width or bottom >= layer.height

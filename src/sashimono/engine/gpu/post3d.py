@@ -1,0 +1,324 @@
+"""カメラ制御（#592）で撮った絵に後から掛ける物 深度ぼけとライトブルーム
+
+どちらもカメラの絵 1 枚に掛ける 板ごとに掛けると、板の外へにじんだ所が奥の板に
+隠れたり、手前の板の縁でぼけが切れたりする
+
+深度ぼけ（AviUtl2 のカメラ制御の「深度ぼけ」）
+
+- ぼけの半径は ``深度ぼけ × 3.66 × |奥行き - 焦点の奥行き| / 奥行き``（画素） 焦点は目標
+  AviUtl2 で深度ぼけ 10 のとき、焦点から 500 奥の板（カメラから 1524）の縁が 12 画素、
+  焦点を 500 奥へ置いて手前の板（1024）が 17 画素ぼけた 2 つとも同じ係数に乗る
+- 散らばる円を集める形で描く 画素ごとに周りを渦の並びで拾い、拾った点の円がここまで
+  届くときだけ足す 届く点の割合がそのまま濃さになるので、ぼけた物の外の透明な所にも
+  薄くにじむ 手前のくっきりした物の上へ、奥のぼけた物はにじませない
+
+ライトブルーム
+
+- 明るい所（明るさの 3 乗で選ぶ）をにじませて足す にじみは幅の違う 3 段の重ね
+  AviUtl2 の白い板では縁のすぐ外が強く、遠くまで薄く伸びた 灰色（明るさ 0.49）の板の
+  外はほとんどにじまず（白の 1/9）、3 乗で合う
+- 中も明るくなる（灰色の板が 125 から 204） これはにじませずに明るさの 1.5 乗で足す
+  縮めた絵で足すと縁の外へ漏れるので、元の大きさの写しから足す
+"""
+
+from __future__ import annotations
+
+import math
+
+from OpenGL import GL
+
+from sashimono.engine.gpu.glutil import Framebuffer, Program, ScreenQuad
+
+__all__ = ["DEPTH_BLUR_SCALE", "SceneFinish", "blur_reach"]
+
+#: 深度ぼけの係数（640x360 の AviUtl2 で測った 1 あたりの画素）
+DEPTH_BLUR_SCALE = 3.66
+
+_VERTEX = """
+#version 430 core
+layout(location = 0) in vec2 a_position;
+out vec2 v_uv;
+void main() {
+    gl_Position = vec4(a_position, 0.0, 1.0);
+    v_uv = a_position * 0.5 + 0.5;
+}
+"""
+
+_DEPTH_BLUR = """
+#version 430 core
+in vec2 v_uv;
+out vec4 frag_color;
+uniform sampler2D u_color;
+uniform sampler2D u_depth;
+// 奥行き（0..1）に掛けて画素へ戻す数
+uniform float u_far;
+uniform float u_focus;
+// ぼけの半径の係数（画素） 0 なら掛けない
+uniform float u_strength;
+uniform float u_radius;
+uniform int u_samples;
+
+float coc(float depth) {
+    if (depth >= 1.0) return 0.0;
+    float z = max(depth * u_far, 1.0);
+    return u_strength * abs(z - u_focus) / z;
+}
+
+void main() {
+    vec2 size = vec2(textureSize(u_color, 0));
+    vec4 centre = texture(u_color, v_uv);
+    float depth = texture(u_depth, v_uv).r;
+    float own = coc(depth);
+    vec4 total = vec4(0.0);
+    float weight = 0.0;
+    float area = u_radius * u_radius / float(u_samples);
+    for (int i = 0; i < u_samples; ++i) {
+        // 渦の並び（黄金角） 円の中に偏りなく散らばる
+        float r = u_radius * sqrt((float(i) + 0.5) / float(u_samples));
+        float a = float(i) * 2.39996323;
+        vec2 offset = vec2(cos(a), sin(a)) * r;
+        vec2 uv = v_uv + offset / size;
+        float other_depth = texture(u_depth, uv).r;
+        float spread = coc(other_depth);
+        if (spread < r || spread < 0.5) continue;
+        // 奥でぼけた物は、手前でくっきりした物の上へにじませない
+        if (other_depth > depth + 1e-6 && own < r) continue;
+        float w = min(area / (spread * spread), 1.0);
+        total += texture(u_color, uv) * w;
+        weight += w;
+    }
+    frag_color = total + centre * max(1.0 - weight, 0.0);
+}
+"""
+
+_BRIGHT = """
+#version 430 core
+in vec2 v_uv;
+out vec4 frag_color;
+uniform sampler2D u_texture;
+uniform float u_power;
+void main() {
+    vec4 c = texture(u_texture, v_uv);
+    vec3 straight = c.a > 0.0 ? c.rgb / c.a : vec3(0.0);
+    float light = pow(clamp(dot(straight, vec3(0.299, 0.587, 0.114)), 0.0, 1.0), u_power);
+    frag_color = c * light;
+}
+"""
+
+_GAUSS = """
+#version 430 core
+in vec2 v_uv;
+out vec4 frag_color;
+uniform sampler2D u_texture;
+uniform vec2 u_step;
+uniform float u_sigma;
+void main() {
+    int reach = int(ceil(u_sigma * 3.0));
+    vec4 total = vec4(0.0);
+    float weight = 0.0;
+    for (int i = -reach; i <= reach; ++i) {
+        float w = exp(-0.5 * float(i * i) / (u_sigma * u_sigma));
+        total += texture(u_texture, v_uv + u_step * float(i)) * w;
+        weight += w;
+    }
+    frag_color = total / weight;
+}
+"""
+
+_ADD = """
+#version 430 core
+in vec2 v_uv;
+out vec4 frag_color;
+uniform sampler2D u_source;
+uniform sampler2D u_glow0;
+uniform sampler2D u_glow1;
+uniform sampler2D u_glow2;
+uniform float u_strength;
+void main() {
+    vec4 c = texture(u_source, v_uv);
+    vec3 straight = c.a > 0.0 ? c.rgb / c.a : vec3(0.0);
+    float light = pow(clamp(dot(straight, vec3(0.299, 0.587, 0.114)), 0.0, 1.0), 1.5);
+    vec4 glow = c * light * 1.85 + texture(u_glow0, v_uv) * 0.70
+        + texture(u_glow1, v_uv) * 0.90 + texture(u_glow2, v_uv) * 0.67;
+    frag_color = glow * u_strength;
+}
+"""
+
+#: ぶれを小さい絵で求めるときの縮め方 広いにじみは細かさが要らない
+_BLOOM_DOWN = 4
+
+#: にじみ 3 段の幅（拡散に対する割合） 重みは :data:`_ADD` の中
+#: AviUtl2 の拡散 400 の白い板の縁の外（10・25・40・55・70・100・130・175 画素で
+#: 121・80・52・34・26・14・9・5 だけ明るい）に、3 段の重ねを当てはめた
+_BLOOM_WIDTHS = (1.0 / 16.0, 1.0 / 6.0, 1.0 / 2.5)
+
+
+class SceneFinish:
+    """深度ぼけとライトブルームを掛ける係 使うまで GL の物を作らない"""
+
+    def __init__(self) -> None:
+        self._quad: ScreenQuad | None = None
+        self._programs: dict[str, Program] = {}
+        self._copy: Framebuffer | None = None
+        self._small: list[Framebuffer] = []
+
+    def _program(self, name: str, source: str) -> Program:
+        program = self._programs.get(name)
+        if program is None:
+            program = Program(_VERTEX, source)
+            self._programs[name] = program
+        return program
+
+    def _screen(self) -> ScreenQuad:
+        if self._quad is None:
+            self._quad = ScreenQuad()
+        return self._quad
+
+    def _copy_of(self, canvas: Framebuffer) -> Framebuffer:
+        if self._copy is None:
+            self._copy = Framebuffer(canvas.width, canvas.height)
+        self._copy.resize(canvas.width, canvas.height)
+        GL.glBindFramebuffer(GL.GL_READ_FRAMEBUFFER, canvas.handle)
+        GL.glBindFramebuffer(GL.GL_DRAW_FRAMEBUFFER, self._copy.handle)
+        GL.glBlitFramebuffer(
+            0,
+            0,
+            canvas.width,
+            canvas.height,
+            0,
+            0,
+            canvas.width,
+            canvas.height,
+            GL.GL_COLOR_BUFFER_BIT,
+            GL.GL_NEAREST,
+        )
+        GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
+        return self._copy
+
+    def depth_blur(
+        self,
+        canvas: Framebuffer,
+        depth: int,
+        *,
+        far: float,
+        focus: float,
+        strength: float,
+        radius: float,
+        samples: int,
+    ) -> None:
+        """``canvas`` の絵を奥行き（``depth`` 0..1 の奥行きの絵）でぼかす"""
+        if strength <= 0.0 or radius < 0.5:
+            return
+        source = self._copy_of(canvas)
+        program = self._program("depth", _DEPTH_BLUR)
+        GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, canvas.handle)
+        GL.glViewport(0, 0, canvas.width, canvas.height)
+        GL.glDisable(GL.GL_BLEND)
+        program.use()
+        program.bind_texture("u_color", source.color, unit=0)
+        program.bind_texture("u_depth", depth, unit=1)
+        program.set_float("u_far", far)
+        program.set_float("u_focus", focus)
+        program.set_float("u_strength", strength)
+        program.set_float("u_radius", radius)
+        program.set_int("u_samples", samples)
+        self._screen().draw()
+        GL.glActiveTexture(GL.GL_TEXTURE0)
+        GL.glEnable(GL.GL_BLEND)
+        GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
+
+    def bloom(self, canvas: Framebuffer, *, strength: float, spread: float, scale: float) -> None:
+        """明るい所をにじませて ``canvas`` へ足す ``scale`` は合成の画素 / 画面の画素"""
+        width = max(1, canvas.width // _BLOOM_DOWN)
+        height = max(1, canvas.height // _BLOOM_DOWN)
+        source = self._copy_of(canvas)
+        while len(self._small) < 5:
+            self._small.append(Framebuffer(1, 1))
+        for buffer in self._small:
+            buffer.resize(width, height)
+        bright, swap, *glows = self._small
+        GL.glDisable(GL.GL_BLEND)
+        select = self._program("bright", _BRIGHT)
+        self._pass(select, bright, {"u_texture": canvas.color}, floats={"u_power": 3.0})
+        pixels = spread * scale / _BLOOM_DOWN
+        gauss = self._program("gauss", _GAUSS)
+        for target, part in zip(glows, _BLOOM_WIDTHS, strict=True):
+            sigma = min(max(pixels * part, 0.5), 64.0)
+            self._pass(
+                gauss,
+                swap,
+                {"u_texture": bright.color},
+                floats={"u_sigma": sigma},
+                step=(1.0 / width, 0.0),
+            )
+            self._pass(
+                gauss,
+                target,
+                {"u_texture": swap.color},
+                floats={"u_sigma": sigma},
+                step=(0.0, 1.0 / height),
+            )
+        add = self._program("add", _ADD)
+        GL.glEnable(GL.GL_BLEND)
+        GL.glBlendFunc(GL.GL_ONE, GL.GL_ONE)
+        self._pass(
+            add,
+            canvas,
+            {
+                "u_source": source.color,
+                "u_glow0": glows[0].color,
+                "u_glow1": glows[1].color,
+                "u_glow2": glows[2].color,
+            },
+            floats={"u_strength": strength},
+        )
+        GL.glBlendFuncSeparate(
+            GL.GL_ONE, GL.GL_ONE_MINUS_SRC_ALPHA, GL.GL_ONE, GL.GL_ONE_MINUS_SRC_ALPHA
+        )
+
+    def _pass(
+        self,
+        program: Program,
+        target: Framebuffer,
+        textures: dict[str, int],
+        *,
+        floats: dict[str, float] | None = None,
+        step: tuple[float, float] | None = None,
+    ) -> None:
+        GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, target.handle)
+        GL.glViewport(0, 0, target.width, target.height)
+        program.use()
+        for unit, (name, handle) in enumerate(textures.items()):
+            program.bind_texture(name, handle, unit=unit)
+            GL.glBindTexture(GL.GL_TEXTURE_2D, handle)
+            GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR)
+        for name, value in (floats or {}).items():
+            program.set_float(name, value)
+        if step is not None:
+            program.set_vec2("u_step", step)
+        self._screen().draw()
+        GL.glActiveTexture(GL.GL_TEXTURE0)
+        GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
+
+    def release(self) -> None:
+        for program in self._programs.values():
+            program.release()
+        self._programs.clear()
+        if self._copy is not None:
+            self._copy.release()
+            self._copy = None
+        for buffer in self._small:
+            buffer.release()
+        self._small.clear()
+        if self._quad is not None:
+            self._quad.release()
+            self._quad = None
+
+
+def blur_reach(strength: float, focus: float, depths: list[float]) -> float:
+    """板の奥行きの並びから、深度ぼけの半径の最大（画素）"""
+    reach = 0.0
+    for depth in depths:
+        z = max(depth, 1.0)
+        reach = max(reach, strength * abs(z - focus) / z)
+    return min(reach, 256.0) if math.isfinite(reach) else 0.0

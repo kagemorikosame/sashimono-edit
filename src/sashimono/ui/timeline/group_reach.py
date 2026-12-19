@@ -8,16 +8,28 @@
 色はグループ制御のクリップと同じ紫（フィルタと同じ 自分の絵を持たない物の色）
 選んでいるグループ制御の物は濃くする 常に出すのは、選んでいないグループ制御の受け持ちが
 見えないと、ほかのクリップを動かしたときに急に動きが変わる理由が分からないため
+
+カメラ制御（#592）も同じく下のトラックを受け持つので同じ形で出す 違うのは、手前にもう 1 つ
+カメラ制御があるとそこで受け持ちが切れる所で、切れ目はカメラ制御の頭の時刻で決める
+（時間の途中で手前のカメラ制御が始まる並びでは、頭の時刻の受け持ちを出す）
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from PySide6.QtCore import QRect
 from PySide6.QtGui import QColor, QPainter, QPen
 
-from sashimono.core.model import ClipId, Timeline, group_reaches
+from sashimono.core.model import (
+    ClipId,
+    Timeline,
+    Track,
+    TrackId,
+    camera_reaches,
+    group_reaches,
+)
 from sashimono.ui.theme import Colors, Metrics
 from sashimono.ui.timeline.layout import TimelineLayout
 from sashimono.ui.timeline.painter import clips_in_range
@@ -27,7 +39,7 @@ __all__ = ["GroupReach", "draw_group_reach", "group_reach"]
 
 @dataclass(frozen=True, slots=True)
 class GroupReach:
-    """1 本のグループ制御の受け持ち（画面の座標）"""
+    """1 本のグループ制御かカメラ制御の受け持ち（画面の座標）"""
 
     group: ClipId
     #: 受け持つトラックごとの、グループ制御の時間の幅の矩形
@@ -41,7 +53,7 @@ class GroupReach:
 def group_reach(
     layout: TimelineLayout, timeline: Timeline, width: int, height: int
 ) -> list[GroupReach]:
-    """見えている所にあるグループ制御の受け持ち"""
+    """見えている所にあるグループ制御とカメラ制御の受け持ち"""
     bands = layout.bands(timeline)
     by_track = {band.track.id: band for band in bands}
     order = timeline.picture_tracks()
@@ -49,7 +61,7 @@ def group_reach(
     found: list[GroupReach] = []
     for band in bands:
         for clip in clips_in_range(band.track, start, end):
-            if not clip.enabled or not clip.is_group:
+            if not clip.enabled or not clip.controls_others:
                 continue
             left = int(max(layout.frame_to_x(clip.timeline_start), Metrics.TRACK_HEADER_WIDTH))
             right = int(min(layout.frame_to_x(clip.timeline_end), width))
@@ -58,7 +70,12 @@ def group_reach(
             targets = [
                 by_track[track.id]
                 for track in order
-                if track.id in by_track and group_reaches(order, band.track.id, clip, track.id)
+                if track.id in by_track
+                and (
+                    _shot(order, band.track.id, clip.timeline_start, track)
+                    if clip.is_camera
+                    else group_reaches(order, band.track.id, clip, track.id)
+                )
             ]
             if not targets:
                 continue
@@ -77,6 +94,14 @@ def group_reach(
                 )
             )
     return found
+
+
+def _shot(order: Sequence[Track], camera_track: TrackId, frame: int, track: Track) -> bool:
+    """カメラ制御が ``track`` を撮るか 手前のカメラ制御そのもの（範囲を切る側）は撮らない"""
+    other = track.clip_at(frame)
+    if other is not None and other.is_camera:
+        return False
+    return camera_reaches(order, camera_track, frame, track.id)
 
 
 def draw_group_reach(

@@ -197,6 +197,7 @@ from sashimono.ui.workspace import (
     MEDIA_TOGETHER,
     PROXY_UNUSED_LATER,
     PROXY_UNUSED_ON_USE,
+    SCENE_QUALITY_CHOICES,
     SCENES_ALWAYS,
     SCENES_ON_DEMAND,
     SCENES_WITH_AI,
@@ -1003,6 +1004,19 @@ class PreferencesDialog(QDialog):
             )
         )
         form.addRow(self._camera_handles)
+        self._scene_quality = QComboBox(self)
+        for value, text in SCENE_QUALITY_CHOICES:
+            self._scene_quality.addItem(tr(text), value)
+        self._scene_quality.setCurrentIndex(
+            max(0, self._scene_quality.findData(preferences.scene_quality))
+        )
+        self._scene_quality.setToolTip(
+            tr(
+                "カメラ制御の影の細かさと深度ぼけの滑らかさ 高はプレビューでも書き出しと同じ絵に"
+                "なるが重い 書き出しはいつも高"
+            )
+        )
+        form.addRow(tr("3D の品質"), self._scene_quality)
         self._keyframe_drag = QComboBox(self)
         for value, text in KEYFRAME_DRAG_CHOICES:
             self._keyframe_drag.addItem(tr(text), value)
@@ -2384,6 +2398,7 @@ class PreferencesDialog(QDialog):
             dock_tabs=str(self._dock_tabs.currentData()),
             preview_handles=self._preview_handles.isChecked(),
             camera_handles=self._camera_handles.isChecked(),
+            scene_quality=str(self._scene_quality.currentData()),
             preview_fill=str(self._preview_fill.currentData()),
             preview_margin=str(self._preview_margin.currentData()),
             keyframe_drag=str(self._keyframe_drag.currentData()),

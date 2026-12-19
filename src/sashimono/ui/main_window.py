@@ -845,6 +845,7 @@ class MainWindow(QMainWindow):
         self._preview.set_prefetch_yield(self._preferences.prefetch_yield)
         self._preview.set_handles_enabled(self._preferences.preview_handles)
         self._preview.set_camera_handles(self._preferences.camera_handles)
+        self._preview.set_scene_quality(self._preferences.scene_quality)
         self._preview.set_backdrop(
             fill_backdrop(self._preferences.preview_fill), self._preferences.preview_margin
         )
@@ -1686,6 +1687,7 @@ class MainWindow(QMainWindow):
         self._preview.set_decode_threads(preferences.decode_threads)
         self._preview.set_handles_enabled(preferences.preview_handles)
         self._preview.set_camera_handles(preferences.camera_handles)
+        self._preview.set_scene_quality(preferences.scene_quality)
         self._preview.set_backdrop(
             fill_backdrop(preferences.preview_fill), preferences.preview_margin
         )
