@@ -359,7 +359,7 @@ class TestFillLikeAviUtl:
         # 図形で隠す の白い図形が淡い色になる
         square = SHAPE.create(shape="rect", width=100, height=100, color=(grey, grey, grey, 1.0))
         fill = registry.require("fill").create(
-            color=(1.0, 0.0, 0.0, 1.0), keep_luma=True, aviutl_luma=True
+            color=(1.0, 0.0, 0.0, 1.0), keep_luma=True, manner="aviutl"
         )
         got = centre(draw(square, (fill,)))
         assert all(abs(a - b) <= 1 for a, b in zip(got, expected, strict=True)), got

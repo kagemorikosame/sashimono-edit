@@ -172,7 +172,7 @@ class TestValues:
         # AviUtl2 の物にする 切れていると原色に、そろえ方が違うと淡い色になる
         (effect,) = script_filter_effects("単色化", {"color": 0xCE9500})
         assert effect.params["keep_luma"] is True
-        assert effect.params["aviutl_luma"] is True
+        assert effect.params["manner"] == "aviutl"
 
     def test_the_progress_reaches_one_on_the_last_frame(self) -> None:
         # ``コマ / 長さ`` では最後のコマでも 1 に届かず、半分で切り替える台本が 1 コマ遅れる

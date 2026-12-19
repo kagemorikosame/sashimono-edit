@@ -9,7 +9,10 @@ YMM4 の配布テンプレートに出てくるものを、同じ効き方にな
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from sashimono.core.i18n import tr_later
+from sashimono.core.model import ParamValue
 from sashimono.effects.blending import BLEND_FUNCTIONS, BLEND_MODES
 from sashimono.effects.builtin import PRELUDE
 from sashimono.effects.definition import EffectDefinition, registry
@@ -27,6 +30,11 @@ def _shader(body: str) -> str:
 _SRGB = """
 vec3 to_srgb(vec3 c) {
     c = clamp(c, 0.0, 1.0);
+    return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+}
+// 1 を越える値も止めずに sRGB へ（色ずれの B は 1 を越える色を持つ）
+vec3 to_srgb_open(vec3 c) {
+    c = max(c, 0.0);
     return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
 }
 vec3 to_linear(vec3 c) {
@@ -640,13 +648,54 @@ void main() {
 }
 """)
 
-_COLOR_SHIFT = _shader("""
+_COLOR_SHIFT = _shader(
+    _SRGB
+    + """
 uniform float shift;
 uniform float angle;
 uniform float strength;
 uniform int order;
+uniform int manner;
+uniform int pair;
+
+// AviUtl2 と同じ効き方（#602 AviUtl2 に白い四角と色の升を描かせて測った）
+// 色ずれの種類 の 2 つの色を、角度（真上から時計回り）の向きと逆向きへ ずれ幅 ずつずらし、
+// 残りの色は動かさない 不透明度は 3 つの色の不透明度の平均 色が足りない縁は 3 段に透ける
+// A は色の値をそのまま持ち、B は色の値に自分の不透明度を掛けた量を保つ（灰の上で B の縁は
+// 明るく抜けた） 強さ は元の絵と sRGB の値（事前乗算）で混ぜる（強さ 50 で縁が元の白と半々）
+vec4 aviutl_shift() {
+    vec2 pixel = v_uv * u_size;
+    vec2 toward = vec2(sin(radians(angle)), cos(radians(angle))) * shift;
+    ivec2 pairs[3] = ivec2[3](ivec2(0, 1), ivec2(0, 2), ivec2(1, 2));
+    ivec2 moved = pairs[clamp(pair % 3, 0, 2)];
+    bool keeps_amount = pair >= 3;
+    vec4 still = sample_pixel(pixel);
+    vec3 straight = vec3(0.0);
+    vec3 amount = vec3(0.0);
+    float alpha = 0.0;
+    for (int channel = 0; channel < 3; ++channel) {
+        vec4 picked = still;
+        if (channel == moved.x) picked = sample_pixel(pixel - toward);
+        if (channel == moved.y) picked = sample_pixel(pixel + toward);
+        straight[channel] = picked.a > 0.0 ? picked.rgb[channel] : 0.0;
+        amount[channel] = picked.rgb[channel] * picked.a;
+        alpha += picked.a / 3.0;
+    }
+    vec3 colour = keeps_amount ? (alpha > 0.0 ? amount / alpha : vec3(0.0)) : straight;
+    float mixing = clamp(strength / 100.0, 0.0, 1.0);
+    vec3 shifted = to_srgb_open(colour) * alpha;
+    vec3 original = to_srgb_open(still.rgb) * still.a;
+    vec3 premultiplied = mix(original, shifted, mixing);
+    float mixed_alpha = mix(still.a, alpha, mixing);
+    if (mixed_alpha <= 0.0) return vec4(0.0);
+    return vec4(to_linear(premultiplied / mixed_alpha), mixed_alpha);
+}
 
 void main() {
+    if (manner == 1) {
+        frag_color = aviutl_shift();
+        return;
+    }
     // 3 つの色の成分を、angle の向きへ前・そのまま・後ろにずらす
     // order は、どの成分をどの位置に置くか（RGB・RBG・GRB・GBR・BRG・BGR）
     vec2 pixel = v_uv * u_size;
@@ -667,7 +716,16 @@ void main() {
     }
     frag_color = alpha > 0.0001 ? vec4(rgb / alpha, alpha) : vec4(0.0);
 }
-""")
+"""
+)
+
+
+def _color_shift_unused(params: Mapping[str, ParamValue]) -> frozenset[str]:
+    """色ずれの効き方で使わない欄 標準は 種類 を、AviUtl2 と同じ効き方は 並び を使わない"""
+    if params.get("manner", "native") == "aviutl":
+        return frozenset({"order"})
+    return frozenset({"pair"})
+
 
 _RADIAL_BLUR = _shader("""
 uniform float amount;
@@ -1008,8 +1066,30 @@ def register_stylize_effects() -> None:
                     tuple((name, name) for name in ("RGB", "RBG", "GRB", "GBR", "BRG", "BGR")),
                     "RGB",
                 ),
+                # AviUtl2 と同じ効き方（#602） 前の版の作品は持たないので標準で開き、見た目は
+                # 変わらない 読み込んだ 色ずれ だけが AviUtl2 の効き方を選ぶ
+                SelectSpec(
+                    "manner",
+                    tr_later("効き方"),
+                    (("native", tr_later("標準")), ("aviutl", tr_later("AviUtl2 と同じ"))),
+                    "native",
+                ),
+                SelectSpec(
+                    "pair",
+                    tr_later("色ずれの種類"),
+                    (
+                        ("rg_a", tr_later("赤緑A")),
+                        ("rb_a", tr_later("赤青A")),
+                        ("gb_a", tr_later("緑青A")),
+                        ("rg_b", tr_later("赤緑B")),
+                        ("rb_b", tr_later("赤青B")),
+                        ("gb_b", tr_later("緑青B")),
+                    ),
+                    "rg_a",
+                ),
             ),
             fragment_shader=_COLOR_SHIFT,
+            unused=_color_shift_unused,
         ),
         EffectDefinition(
             kind="radial_blur",

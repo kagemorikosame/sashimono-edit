@@ -163,7 +163,13 @@ FORMAT_NAME = "sashimono-project"
 #: 決めたときだけ書く 9 までのファイルと方針の無いファイルは、空の方針（決めていない）で読む
 #: 同じ 10 で作った声の表記（``credits`` #335）も足した 同じ理由で版を分けない 声を作ったとき
 #: だけ書く 9 までのファイルと表記の無いファイルは、表記なしで読む
-FORMAT_VERSION = 10
+#: 11 で AviUtl2 から読んだ効果の「効き方」の欄（グロー・発光・ノイズ・色ずれ・単色塗りの ``manner``
+#: #597 #598 #602 #593）を足した 10 までの本体は欄を知らずに標準の効き方で描くので、AviUtl2 から
+#: 読んだ作品が黙って違う見た目で開き、そのまま書き出せてしまう 3 と同じく「更新してください」
+#: で止める 10 までのファイルは欄を持たないので、何も直さずに読める（欄の無い効果は標準の
+#: 効き方で、前と同じ絵で描く） エイリアスのクリップも同じ版で書くので、前の版は読まずに断る
+#: 0.2.10 で同じ形の欄を足すほかの効果も、11 はまだどの公開版も書いていないので版を分けない
+FORMAT_VERSION = 11
 
 #: 映像の終わり（``end_time``）を素材の頭から数え始めた版 これより前の値は捨てる
 MEDIA_CLOCK_VERSION = 5
@@ -252,7 +258,12 @@ def _get_float(data: dict[str, Any], key: str, default: float) -> float:
     value = data.get(key, default)
     if isinstance(value, bool) or not isinstance(value, int | float):
         raise ProjectFileError(f"{key} が数値ではない: {value!r}")
-    result = float(value)
+    try:
+        result = float(value)
+    except OverflowError:
+        # float に収まらない桁の整数 OverflowError のまま返すと、壊れたファイルとして
+        # 断らずに開く所ごと落ちる
+        raise ProjectFileError(f"{key} が大きすぎる数") from None
     if not math.isfinite(result):
         # JSON の読み込みは NaN と Infinity を受けてしまう 通すと描画や音の計算が壊れる
         raise ProjectFileError(f"{key} が有限の数ではない: {value!r}")
@@ -336,15 +347,30 @@ def _param_to_json(value: ParamValue) -> Any:
     return value
 
 
+def _fits_float(value: int) -> bool:
+    """float に収まる整数か 収まらない桁は float() が OverflowError を投げる"""
+    try:
+        float(value)
+    except OverflowError:
+        return False
+    return True
+
+
 def _param_from_json(raw: object) -> ParamValue:
     if isinstance(raw, dict):
         keyframes = tuple(_keyframe_from_json(k) for k in _get_list(raw, "keyframes"))
         return AnimatedValue(static=_get_float(raw, "static", 0.0), keyframes=keyframes)
     if isinstance(raw, list):
-        values = tuple(float(v) for v in raw)
+        try:
+            values = tuple(float(v) for v in raw)
+        except OverflowError:
+            raise ProjectFileError("パラメータに大きすぎる数がある") from None
         if not all(math.isfinite(v) for v in values):
             raise ProjectFileError(f"パラメータに有限でない数がある: {raw!r}")
         return values
+    if isinstance(raw, int) and not isinstance(raw, bool) and not _fits_float(raw):
+        # 素の整数も float に収まらない桁なら断る 描く所で数の欄として読むと例外で止まる
+        raise ProjectFileError("パラメータが大きすぎる数")
     if isinstance(raw, bool | int | str):
         return raw
     raise ProjectFileError(f"パラメータとして読めない値: {raw!r}")
