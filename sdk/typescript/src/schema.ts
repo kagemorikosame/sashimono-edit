@@ -961,6 +961,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/operations/add_scenery": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * add_scenery
+         * @description 風景の生成物を置く 雪・雨・雲・水面・フレア・レンズフレア・走査線のどれか（値は set_param で変える） 置いた物が選ばれる
+         */
+        post: operations["add_scenery"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/operations/remove_effect": {
         parameters: {
             query?: never;
@@ -7174,6 +7194,123 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    /** @description 置く位置 省略すると再生ヘッド */
+                    at_frame?: number;
+                    /** @description 長さ（フレーム、既定 150） */
+                    duration?: number;
+                    /** @description 置きたいトラック（右クリックした所） 塞がっていればいつもの決まりで選ぶ */
+                    track_id?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationResult"];
+                };
+            };
+            /** @description 合言葉が無いか違う */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 127.0.0.1 以外・Host か Origin が違う */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 知らない操作 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が大きすぎる */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が JSON でない */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 引数の形がスキーマに合わない */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    add_scenery: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /**
+                     * @description 種類 snow（雪）・rain（雨）・clouds（雲）・water_surface（水面）・flare（フレア）・lens_flare（レンズフレア）・scanlines（走査線）
+                     * @enum {string}
+                     */
+                    kind: "snow" | "rain" | "clouds" | "water_surface" | "flare" | "lens_flare" | "scanlines";
                     /** @description 置く位置 省略すると再生ヘッド */
                     at_frame?: number;
                     /** @description 長さ（フレーム、既定 150） */
