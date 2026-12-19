@@ -1283,34 +1283,71 @@ def _placement(
         "描画設定",
         log,
     )
-    # 回転 と (回転) の付く移動方法は組の相手の行も使う（#606） 位置は X Y Z が、
-    # 向きは X軸回転 Y軸回転 Z軸回転 が 1 つの組
-    place = (entry.params.get("X"), entry.params.get("Y"), entry.params.get("Z"))
-    turn = (
-        entry.params.get("X軸回転"),
-        entry.params.get("Y軸回転"),
-        entry.params.get("回転") or entry.params.get("Z軸回転"),
-    )
     return {
-        "pos_x": animated_value(
-            place[0], points=points, log=log, label="描画設定の X", group=place, axis=0
-        ),
+        "pos_x": _drawn(entry, "X", points, log),
         # Y は AviUtl が下向き正 こちらは上向き正なので符号を反転する
-        "pos_y": animated_value(
-            place[1],
-            points=points,
-            log=log,
-            label="描画設定の Y",
-            convert=lambda value: -value,
-            group=place,
-            axis=1,
-        ),
+        "pos_y": _drawn(entry, "Y", points, log, convert=lambda value: -value),
         "scale": scale,
         "scale_y": scale_y,
-        "rotation": animated_value(
-            turn[2], points=points, log=log, label="描画設定の回転", group=turn, axis=2
-        ),
+        "rotation": _drawn(entry, "Z軸回転", points, log, label="描画設定の回転"),
     }
+
+
+#: 描画設定の組 回転 と (回転) の付く移動方法は、組の相手の行も使う（#606）
+#: 1 つ目の版の 回転 は Z軸回転 の古い名前
+_DRAW_GROUPS: tuple[tuple[tuple[str, ...], ...], ...] = (
+    (("X",), ("Y",), ("Z",)),
+    (("中心X",), ("中心Y",), ("中心Z",)),
+    (("X軸回転",), ("Y軸回転",), ("Z軸回転", "回転")),
+)
+
+
+def _drawn(
+    entry: ExoEntry,
+    key: str,
+    points: tuple[int, ...],
+    log: CompatibilityReport,
+    *,
+    label: str | None = None,
+    convert: Callable[[float], float] | None = None,
+    default: float = 0.0,
+) -> AnimatedValue:
+    """描画設定の 1 項目を、組の相手の行も添えて読む
+
+    描画設定の項目は、どれもここを通して読む 組を添えずに :func:`animated_value` を呼ぶと、
+    回転 と (回転) の付く移動方法が組の何番目か分からず、1 つ目の決まりで動く（回転 の Z が
+    0 から 300 へ動いて縮んだ AviUtl2 は Z を始めの値のまま動かさない #606 の m7rt03）
+    """
+
+    def raw(names: tuple[str, ...]) -> str | None:
+        for name in names:
+            found = entry.params.get(name)
+            if found is not None:
+                return found
+        return None
+
+    for group in _DRAW_GROUPS:
+        for axis, names in enumerate(group):
+            if key in names:
+                lines = tuple(raw(each) for each in group)
+                return animated_value(
+                    lines[axis],
+                    points=points,
+                    log=log,
+                    label=label or f"描画設定の {key}",
+                    convert=convert,
+                    default=default,
+                    group=lines,
+                    axis=axis,
+                )
+    return animated_value(
+        entry.params.get(key),
+        points=points,
+        log=log,
+        label=label or f"描画設定の {key}",
+        convert=convert,
+        default=default,
+    )
 
 
 #: 横の拡大率が 0 のときに割る数 AviUtl2 では幅が無くなって何も映らない 変形の縦の比を
