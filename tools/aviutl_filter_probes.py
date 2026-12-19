@@ -1007,6 +1007,22 @@ def probes_sixth(folder: Path) -> tuple[Probe, ...]:
     add("f6ms05_5x5", checker, mesh(five, 5, 5))
     add("f6ms06_3x3_corner", checker, mesh(corner, 3, 3))
     add("f6ms07_3x2", checker, mesh(wide, 3, 2))
+    # 分割数 が格子の升ごとか全体かと、割った小升の三角の向きを読む（3 回目）
+    add("f6ms08_3x3_div2", checker, mesh(three, 3, 3, 分割数="2"))
+    add("f6ms09_3x3_div4", checker, mesh(three, 3, 3, 分割数="4"))
+    add("f6sd15_trapezoid_div2", checker, _with(sd, 座標=trapezoid, 分割数="2"))
+    add("f6sd16_trapezoid_div4", checker, _with(sd, 座標=trapezoid, 分割数="4"))
+
+    # 奇数の大きさの絵の置き方（3 回目） 1 画素の升目は、半画素ずれて置かれると灰に混ざる
+    # 位置の端数で、どの画素の格子へ寄せるかを読む
+    fine_odd = image((folder / "fine101.png").resolve())
+    fine_even = image((folder / "fine100.png").resolve())
+    add("f6pl01_odd", fine_odd)
+    add("f6pl02_even", fine_even)
+    add("f6pl03_odd_quarter", fine_odd, placed=draw(x=0.25, y=0.25))
+    add("f6pl04_odd_half", fine_odd, placed=draw(x=0.5, y=0.5))
+    add("f6pl05_even_half", fine_even, placed=draw(x=0.5, y=0.5))
+    add("f6pl06_odd_minus_half", fine_odd, placed=draw(x=-0.5, y=-0.5))
 
     of = d["オフスクリーン描画"]
     clip = _with(d["クリッピング"], 上="60")
@@ -1074,6 +1090,13 @@ def impulse_png(size: int = 101, base: int = 128, peak: int = 146) -> bytes:
     """灰の真ん中の 1 画素だけ少し明るい絵 しきい値より小さい差なので、ならす重みの形が出る"""
     pixels = np.full((size, size, 3), base, np.uint8)
     pixels[size // 2, size // 2] = peak
+    return _png(size, size, b"".join(b"\x00" + pixels[y].tobytes() for y in range(size)))
+
+
+def fine_png(size: int) -> bytes:
+    """1 画素ごとに白と灰が入れ替わる升目 置いた位置が画素の格子からずれると、混ざって平らになる"""
+    ys, xs = np.mgrid[0:size, 0:size]
+    pixels = np.where(((xs + ys) % 2 == 0)[..., None], 255, 100).astype(np.uint8).repeat(3, axis=2)
     return _png(size, size, b"".join(b"\x00" + pixels[y].tobytes() for y in range(size)))
 
 
@@ -1255,6 +1278,8 @@ def command_build(
         ("fields.png", fields_png),
     ):
         (folder / name).write_bytes(picture())
+    (folder / "fine101.png").write_bytes(fine_png(101))
+    (folder / "fine100.png").write_bytes(fine_png(100))
     builder = (
         probes_sixth
         if sixth

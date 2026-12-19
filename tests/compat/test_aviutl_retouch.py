@@ -30,6 +30,7 @@ from sashimono.core.model import (
 )
 from sashimono.core.timebase import FrameRate
 from sashimono.effects import registry
+from sashimono.effects.motion import MESH_MAX_TRIANGLES
 from sashimono.effects.retouch import OFFSCREEN_KIND
 from sashimono.effects.script_control import SCRIPT_CONTROL_KIND, SCRIPT_SOURCE
 from sashimono.effects.sources import SHAPE
@@ -179,10 +180,32 @@ class TestSimpleDeform:
         assert effects == []
         assert "簡易変形の座標の書き方" in report.missing
 
-    def test_a_coarse_division_is_counted(self) -> None:
-        """f6sd05: 分割数 1 は 2 つの三角で描いた こちらの双一次とは折れ目が違う"""
-        _, report = _one("簡易変形\n分割数=1\n座標=-100,-150,150,-150,150,150,-150,150")
-        assert any("分割数" in name for name in report.missing)
+    def test_the_division_becomes_triangles(self) -> None:
+        """f6sd05 f6sd15 f6sd16: 分割数 n は絵を n x n に割った三角で描いた
+
+        写し損ねると、分割数 1 の台形が双一次で描かれ、AviUtl2 と升目の線の折れ方が違う
+        （差 47） 細かい 分割数 も三角のまま渡す（30 で双一次とほぼ同じ絵）
+        """
+        body = "座標=-100,-150,150,-150,150,150,-150,150"
+        for divisions in (1, 4, 30):
+            effect, report = _one(f"簡易変形\n分割数={divisions}\n{body}")
+            assert effect.params["triangles"] == divisions
+            assert report.is_empty
+
+    def test_a_division_past_the_limit_stays_smooth(self) -> None:
+        """上限を越える 分割数 は双一次で描く 越えたまま渡すと小升が細かすぎて重い"""
+        effect, _ = _one(
+            f"簡易変形\n分割数={MESH_MAX_TRIANGLES + 1}\n座標=-100,-150,150,-150,150,150,-150,150"
+        )
+        assert effect.params.get("triangles", 0) == 0
+
+
+def _grid(columns: int, rows: int) -> list[tuple[float, float]]:
+    return [
+        (-150 + 300 * column / (columns - 1), -150 + 300 * row / (rows - 1))
+        for row in range(rows)
+        for column in range(columns)
+    ]
 
 
 class TestMeshDeform:
@@ -204,6 +227,18 @@ class TestMeshDeform:
         assert grid[2:4] == (-150.0, 150.0)
         assert grid[2 + 2 * 4 : 2 + 2 * 4 + 2] == (20.0, -0.0)
         assert report.is_empty
+
+    def test_the_division_is_shared_by_the_cells(self) -> None:
+        """f6ms04 f6ms08 f6ms09: 3x3 の格子の 分割数 1・2・4 は升ごとに 1・1・2 に割った
+
+        升ごとに 分割数 のまま割ると、2 と 4 で AviUtl2 との差が 26 と 8 に開く
+        """
+        body = ",".join(str(value) for point in _grid(3, 3) for value in point)
+        for divisions, expected in ((1, 1), (2, 1), (4, 2)):
+            effect, _ = _one(
+                f"メッシュ変形\n横格子点=3\n縦格子点=3\n分割数={divisions}\n座標={body}"
+            )
+            assert effect.params["triangles"] == expected
 
     def test_two_by_two_uses_the_corner_sliders(self) -> None:
         """2x2 の並び（左上・右上・左下・右下）を一周の順へ直さないと、四隅がねじれる"""

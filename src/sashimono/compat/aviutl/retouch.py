@@ -15,8 +15,12 @@
 - メッシュ変形 の 座標 は 横格子点 x 縦格子点 の点を左上から行ごとに並べた物 格子の升の間は
   双一次で埋まり（外れ 1.4% 以内）、変形率 50 は元の位置との真ん中だった 座標 が空か数が
   合わなければ元の絵のまま
-- 分割数 が小さいと升を 2 つの三角で描いた（分割数 1 の台形で升目の線が折れた） こちらは
-  双一次で描くので、小さな 分割数 は近いだけとして数える
+- 分割数 は絵を n x n の小升に割り、小升を右上と左下を結ぶ対角線で 2 つの三角にして描いた
+  簡易変形 の台形は 分割数 1・2・4 で差 0.8・0.7・0.6（左上と右下を結ぶ対角線では 76・52・13）
+  メッシュ変形 は格子の升の数で割った数ずつ升を割った（3x3 の格子で 分割数 1 と 2 は升ごとに 1、
+  4 は升ごとに 2 で差 0.5 前後 升ごとに 分割数 のまま割ると 26 と 8）
+  読んだ物は ``mesh_deform`` の「三角で描く分割数」へ写す 細かい 分割数 ほど双一次へ寄り、
+  上限を越える物は双一次で描く
 - 拡張色設定 は 図形 と テキスト の色を R G B（0〜255）に塗り替えた 画像には効かず、ぼかし や
   クリッピング の後ろに置くと何も変わらなかった 中身のすぐ後ろの物だけを中身の色として読む
 - スクリプト制御 の スクリプト は改行を ``\\n`` で書いた 1 行 そのまま Lua として走った
@@ -30,7 +34,7 @@ from sashimono.compat.aviutl.exo import ExoEntry
 from sashimono.compat.aviutl.motion import animated_value, parse_motion
 from sashimono.compat.aviutl.report import CompatibilityReport
 from sashimono.core.model import AnimatedValue, Effect, GeneratedSource, ParamValue
-from sashimono.effects.motion import MESH_MAX_POINTS
+from sashimono.effects.motion import MESH_MAX_POINTS, MESH_MAX_TRIANGLES
 from sashimono.effects.script_control import SCRIPT_CONTROL_KIND, SCRIPT_SOURCE
 
 __all__ = [
@@ -49,10 +53,6 @@ SCRIPT_CONTROL = "スクリプト制御"
 #: 点を動かして絵を曲げるフィルタの名前
 DEFORM_FILTERS = frozenset({"簡易変形", "メッシュ変形"})
 
-#: これより小さな 分割数 は、AviUtl2 が三角で描いた折れ目が見える 双一次では近いだけ
-#: 1 で目に見えて折れ、既定の 30 と 50 では双一次と升目の線が合った
-FINE_DIVISIONS = 8
-
 #: 色を持つ中身 拡張色設定 が色を塗り替えた物（図形・テキスト）
 _COLOURED = frozenset({"shape", "text"})
 
@@ -69,11 +69,21 @@ def _numbers(raw: str) -> tuple[float, ...] | None:
     return values if all(math.isfinite(value) for value in values) else None
 
 
-def _divisions(entry: ExoEntry, log: CompatibilityReport) -> None:
-    """分割数 を読む 細かければ双一次と同じ絵 粗いものは近いだけとして数える"""
+def _triangles(entry: ExoEntry, cells: int, log: CompatibilityReport) -> int:
+    """分割数 を升 1 つの 1 辺の割り数へ 0 なら双一次で描く
+
+    メッシュ変形 は 分割数 を格子の升の数で分けた（``cells`` は升の多い方の辺の数）
+    割り切れない数の丸め方は測っていない 切り上げにしたのは、粗い側へ丸めると折れ目が
+    AviUtl2 より目立つため
+    """
     motion = parse_motion(entry.params.get("分割数"))
-    if motion is not None and motion.first < FINE_DIVISIONS:
-        log.note_missing(f"{entry.name}の分割数（{FINE_DIVISIONS} より粗い三角の折れ目）")
+    if motion is None:
+        return 0
+    if motion.moves:
+        # 割り方は 1 つで持つ 動かしても頭の値で割る
+        log.note_missing(f"AviUtl の動く値を写せない項目: {entry.name}の分割数")
+    divisions = max(1, math.ceil(motion.first / max(cells, 1)))
+    return divisions if divisions <= MESH_MAX_TRIANGLES else 0
 
 
 def deform_effect(
@@ -85,10 +95,16 @@ def deform_effect(
     if values is None:
         log.note_missing(f"{entry.name}の座標の書き方")
         return None
-    _divisions(entry, log)
     if entry.name == "簡易変形":
-        return _simple_deform(entry, values, points, log)
-    return _mesh_deform(entry, values, points, log)
+        effect = _simple_deform(entry, values, points, log)
+        cells = 1
+    else:
+        effect = _mesh_deform(entry, values, points, log)
+        cells = max(int(entry.number("横格子点", 5.0)), int(entry.number("縦格子点", 5.0))) - 1
+    if effect is None:
+        return None
+    triangles = _triangles(entry, cells, log)
+    return effect.with_param("triangles", triangles) if triangles else effect
 
 
 def _corners(corners: list[tuple[AnimatedValue, AnimatedValue]]) -> dict[str, ParamValue]:

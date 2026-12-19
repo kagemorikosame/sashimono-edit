@@ -626,6 +626,10 @@ void main() {
 #: :class:`~sashimono.effects.spec.GridSpec` の上限を揃えること
 #: 片方だけ増やすと、配列の外を読むか、渡したのに効かない点が出る
 MESH_MAX_POINTS = 9
+#: 升を三角で描くときの、升 1 つの 1 辺の割り数の上限（#594）
+#: AviUtl2 の 分割数 30 は双一次との差がほとんど無かった（簡易変形の台形を三角で描いた形と
+#: 双一次でどちらも 0.88） 細かくなるほど双一次へ寄るので、上限を越える 分割数 は双一次で描く
+MESH_MAX_TRIANGLES = 100
 
 _MESH = _shader(
     f"""
@@ -648,6 +652,10 @@ uniform vec2 grid_points[MESH_MAX * MESH_MAX];
 uniform bool absolute;
 // 元の位置から点までをどれだけ動かすか（AviUtl2 の メッシュ変形 の 変形率）
 uniform float amount;
+// 0 なら升を双一次で埋める（既定） 1 から上は升を n x n に割り、小升を右上と左下を結ぶ
+// 対角線で 2 つの三角に分けて描く（AviUtl2 の 分割数 #594）
+uniform int triangles;
+const int MESH_TRIANGLES = {MESH_MAX_TRIANGLES};
 """
     + """
 float cross2(vec2 a, vec2 b) { return a.x * b.y - a.y * b.x; }
@@ -681,6 +689,47 @@ vec2 inverse_bilinear(vec2 p, vec2 a, vec2 b, vec2 c, vec2 d) {
     }
     if (abs(across_y) < 1e-6) return vec2(-1.0);
     return vec2((h.y - f.y * v) / across_y, v);
+}
+
+// 三角の中の点 p を、頂点の升の中の位置（左から s・上から t）で補間する 外なら負
+vec2 triangle_place(vec2 p, vec2 a, vec2 b, vec2 c, vec2 sa, vec2 sb, vec2 sc) {
+    float area = cross2(b - a, c - a);
+    if (abs(area) < 1e-6) return vec2(-1.0);
+    float wa = cross2(b - p, c - p) / area;
+    float wb = cross2(c - p, a - p) / area;
+    float wc = 1.0 - wa - wb;
+    // 隣り合う三角の境で画素が抜けないよう、わずかに外まで拾う
+    if (wa < -1e-4 || wb < -1e-4 || wc < -1e-4) return vec2(-1.0);
+    return sa * wa + sb * wb + sc * wc;
+}
+
+// 升を n x n の小升に割り、小升ごとに右上と左下を結ぶ対角線で 2 つの三角に分けて逆に引く
+// 返すのは升の中の位置（左から s・上から t） どの三角にも入らなければ負
+// AviUtl2 の 分割数 1 の台形と 3x3 の格子に重ねると、こちらの対角線で差 0.8 と 0.5、
+// 左上と右下を結ぶ対角線では 76 と 46 だった
+// 三角の頂点は双一次の面の上にあるので、双一次で引いた位置の小升とその隣だけを見れば足りる
+// 小升を総当たりにすると 分割数 30 で画素ごとに 1800 回の判定になる
+vec2 triangle_cell(vec2 p, vec2 tl, vec2 tr, vec2 bl, vec2 br, vec2 near, int n) {
+    int near_j = int(floor(clamp(near.x, 0.0, 0.9999) * float(n)));
+    int near_i = int(floor(clamp(near.y, 0.0, 0.9999) * float(n)));
+    for (int di = -1; di <= 1; ++di) {
+        for (int dj = -1; dj <= 1; ++dj) {
+            int i = near_i + di;
+            int j = near_j + dj;
+            if (i < 0 || j < 0 || i >= n || j >= n) continue;
+            vec2 s0 = vec2(float(j) / float(n), float(i) / float(n));
+            vec2 s1 = vec2(float(j + 1) / float(n), float(i + 1) / float(n));
+            vec2 a = mix(mix(tl, tr, s0.x), mix(bl, br, s0.x), s0.y);
+            vec2 b = mix(mix(tl, tr, s1.x), mix(bl, br, s1.x), s0.y);
+            vec2 c = mix(mix(tl, tr, s1.x), mix(bl, br, s1.x), s1.y);
+            vec2 d = mix(mix(tl, tr, s0.x), mix(bl, br, s0.x), s1.y);
+            vec2 found = triangle_place(p, a, b, d, s0, vec2(s1.x, s0.y), vec2(s0.x, s1.y));
+            if (found.x >= 0.0) return found;
+            found = triangle_place(p, b, c, d, vec2(s1.x, s0.y), s1, vec2(s0.x, s1.y));
+            if (found.x >= 0.0) return found;
+        }
+    }
+    return vec2(-1.0);
 }
 
 // 格子の点 1 つのずれ 番号は左上から行ごと
@@ -727,6 +776,18 @@ void main() {
             vec2 high = max(max(top_left, top_right), max(bottom_left, bottom_right));
             if (any(lessThan(pixel, low)) || any(greaterThan(pixel, high))) continue;
             vec2 uv = inverse_bilinear(pixel, bottom_left, bottom_right, top_right, top_left);
+            if (triangles > 0) {
+                // 三角の境は双一次の面から少しずれる 双一次で升の外に出た画素も、
+                // 隣の三角に入ることがあるので、近くの小升を引いてから判定する
+                if (any(isnan(uv)) || any(isinf(uv))) continue;
+                vec2 place = triangle_cell(
+                    pixel, top_left, top_right, bottom_left, bottom_right,
+                    vec2(uv.x, 1.0 - uv.y), min(triangles, MESH_TRIANGLES)
+                );
+                if (place.x < 0.0) continue;
+                // 升の中の位置は上から数えている 下からの uv へ直す
+                uv = vec2(place.x, 1.0 - place.y);
+            }
             // NaN は比較がすべて偽になり範囲の判定をすり抜けるので、先に弾く
             bool broken = any(isnan(uv)) || any(isinf(uv));
             if (broken || uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) continue;
@@ -1392,6 +1453,15 @@ def register_motion_effects() -> None:
                 # 既定は前からのずれのまま 足す前の作品はこの欄が無くても同じ絵で開く
                 CheckSpec("absolute", tr_later("点を絵の真ん中からの位置で持つ"), False),
                 TrackSpec("amount", tr_later("変形率"), 0, 100, 100, unit="%"),
+                # AviUtl2 の粗い 分割数 は升を三角で描いた 読み込んだ物だけが使う（#594）
+                # 既定の 0 は前からの双一次のまま
+                ValueSpec(
+                    "triangles",
+                    tr_later("三角で描く分割数（0 でなめらか）"),
+                    0,
+                    0,
+                    MESH_MAX_TRIANGLES,
+                ),
             ),
             fragment_shader=_MESH,
         ),

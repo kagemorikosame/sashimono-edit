@@ -6,6 +6,7 @@
   "messages": {
     "やまびこの量": "Echo amount",
     "変形率": "Deform amount",
+    "三角で描く分割数（0 でなめらか）": "Triangle divisions (0 is smooth)",
     "点を絵の真ん中からの位置で持つ": "Points are positions from the center",
     "上下の行と混ぜる（二重化）": "Blend with rows above and below (double)",
     "偶数の行を残す": "Keep even rows",
