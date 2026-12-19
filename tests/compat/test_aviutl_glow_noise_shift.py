@@ -17,9 +17,17 @@ import pytest
 from sashimono.compat.aviutl.exo import ExoEntry
 from sashimono.compat.aviutl.mapping import _filter
 from sashimono.compat.aviutl.report import CompatibilityReport
+from sashimono.core.io.aliases import Alias
 from sashimono.core.io.presets import FORMAT_VERSION as PRESET_VERSION
 from sashimono.core.io.presets import Preset
-from sashimono.core.io.serialize import ProjectFileError, effect_from_json, effect_to_json
+from sashimono.core.io.serialize import FORMAT_VERSION as PROJECT_VERSION
+from sashimono.core.io.serialize import (
+    ProjectFileError,
+    effect_from_json,
+    effect_to_json,
+    project_from_dict,
+    project_to_dict,
+)
 from sashimono.core.model import (
     AnimatedValue,
     Clip,
@@ -34,6 +42,7 @@ from sashimono.core.model import (
 from sashimono.core.timebase import FrameRate
 from sashimono.effects import registry
 from sashimono.effects.sources import SHAPE
+from sashimono.effects.spec import SelectSpec
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.render import FrameRenderer, RenderQuality
 
@@ -430,6 +439,19 @@ class TestKeepingNativeLooks:
                 {"kind": "noise", "params": {"period_x": {"static": 10**400, "keyframes": []}}}
             )
 
+    @pytest.mark.parametrize(
+        "raw", [10**400, [1.0, 10**400]], ids=["bare_integer", "list_of_numbers"]
+    )
+    def test_a_huge_bare_number_in_a_file_is_refused(self, raw: object) -> None:
+        # 素の整数や数の並びに入った桁外れの数も断る 読み込みを通すと描く所で止まる
+        with pytest.raises(ProjectFileError, match="大きすぎる"):
+            effect_from_json({"kind": "noise", "params": {"period_x": raw}})
+
+    def test_an_ordinary_integer_is_still_read(self) -> None:
+        # 断るのは float に収まらない桁だけ シードなどの整数の欄はこれまでどおり読む
+        effect = effect_from_json({"kind": "noise", "params": {"seed": 2**62}})
+        assert effect.params["seed"] == 2**62
+
     def test_the_diffused_light_is_still_cut_at_96(self) -> None:
         # 拡散光 は標準のグローで描く 範囲の上限を AviUtl2 の 拡散 のために広げると、前は 96 で
         # 切っていた値がそのまま通り、読み直した作品の光が前の版より広がる
@@ -448,6 +470,62 @@ class TestKeepingNativeLooks:
         assert Preset(name="標準", effects=(Effect("glow"),)).to_dict()["version"] == 1
         native_noise = Effect("noise", params={"manner": "native"})
         assert Preset(name="標準", effects=(native_noise,)).to_dict()["version"] == 1
+
+    @pytest.mark.parametrize(
+        "effect",
+        [
+            # 描く側が知らない効き方は標準へ戻すので、前の版と同じ絵になる
+            Effect("glow", params={"manner": "aviutl_noise"}),
+            # 効き方を持たない種類 スクリプトの欄が同じ名前を持つ物も含む
+            Effect("blur", params={"manner": "aviutl"}),
+            Effect("script", params={"manner": AnimatedValue(static=50.0)}),
+        ],
+        ids=["unknown_manner", "other_kind", "script_number"],
+    )
+    def test_only_a_known_manner_raises_the_preset_version(self, effect: Effect) -> None:
+        # 版 4 は前の版が黙って違う絵にする物だけ 上げすぎると前の版で読めるプリセットが消える
+        assert Preset(name="前と同じ", effects=(effect,)).to_dict()["version"] == 1
+
+    def test_the_preset_manners_match_the_effects(self) -> None:
+        # 版を決める表とエフェクトの選択肢がずれると、新しい効き方のプリセットが前の版へ黙って届く
+        from sashimono.core.io.presets import _MANNERS
+
+        for kind, manners in _MANNERS.items():
+            definition = registry.get(kind)
+            assert definition is not None
+            spec = definition.spec("manner")
+            assert isinstance(spec, SelectSpec)
+            assert {key for key, _ in spec.choices} - {"native"} == manners
+
+    def test_a_project_with_an_aviutl_manner_is_refused_by_older_versions(self) -> None:
+        # 10 までの本体は効き方の欄を知らずに標準の効き方で描き、読み込んだ作品を黙って違う
+        # 見た目で開く 11 で書いて「更新してください」で止めさせる
+        aviutl, _ = _mapped("グロー", GLOW)
+        clip = Clip(timeline_start=0, duration=10, source=_square(100), effects=(aviutl,))
+        project = Project.create()
+        project = project.with_timeline(
+            project.timeline.__class__(
+                rate=project.rate, tracks=(Track(kind=TrackKind.VIDEO, clips=(clip,)),)
+            )
+        )
+        written = project_to_dict(project)
+        assert written["version"] == PROJECT_VERSION == 11
+        back = project_from_dict(json.loads(json.dumps(written)))
+        assert back.timeline.tracks[0].clips[0].effects[0].params == aviutl.params
+        with pytest.raises(ProjectFileError, match="更新"):
+            project_from_dict({**written, "version": PROJECT_VERSION + 1})
+
+    def test_an_alias_with_an_aviutl_manner_is_refused_by_older_versions(self) -> None:
+        # エイリアスのクリップも作品と同じ版で書く 10 までの本体は clip_version 11 を読まずに断る
+        aviutl, _ = _mapped("ノイズ", NOISE)
+        clip = Clip(timeline_start=0, duration=10, source=_square(100), effects=(aviutl,))
+        written = Alias.of("互換のノイズ", clip).to_dict()
+        assert written["clip_version"] == PROJECT_VERSION == 11
+        assert Alias.from_dict(json.loads(json.dumps(written))).clip.effects[0].params == (
+            aviutl.params
+        )
+        with pytest.raises(ProjectFileError, match="新しい版"):
+            Alias.from_dict({**written, "clip_version": PROJECT_VERSION + 1})
 
 
 def _unused(kind: str, **params: Any) -> frozenset[str]:

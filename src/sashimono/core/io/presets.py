@@ -324,13 +324,23 @@ def _version_of(source: GeneratedSource | None, effects: tuple[Effect, ...] = ()
     return _LAYERED_VERSION if source.strokes else _PLAIN_VERSION
 
 
+#: 標準でない効き方の名前 エフェクトの種類ごと（:mod:`sashimono.effects.builtin` の選択肢）
+#: 種類で引くのは、スクリプトの欄が同じ ``manner`` という名前を持ちうるため 知らない名前は
+#: 描く側が標準の効き方へ戻すので、前の版でも同じ絵になる（版を上げない）
+_MANNERS: dict[str, frozenset[str]] = {
+    "glow": frozenset({"aviutl_glow", "aviutl_light"}),
+    "noise": frozenset({"aviutl"}),
+    "color_shift": frozenset({"aviutl"}),
+}
+
+
 def _has_manner(effect: Effect) -> bool:
     """標準でない効き方（AviUtl2 と同じ効き方 #597 #598 #602）を選んだエフェクトか
 
     前の版は ``manner`` を知らずに捨て、標準の効き方で違う絵を黙って当てる
     """
     manner = effect.params.get("manner")
-    return manner is not None and manner != "native"
+    return isinstance(manner, str) and manner in _MANNERS.get(effect.kind, frozenset())
 
 
 def _has_stops(effect: Effect) -> bool:
