@@ -153,6 +153,11 @@ class EffectDefinition:
     unused: Callable[[Mapping[str, ParamValue]], frozenset[str]] | None = field(
         default=None, compare=False
     )
+    #: エフェクトの一覧（メニュー・AI に渡す一覧）に出すか
+    #:
+    #: 風景の生成物を描くシェーダ（:mod:`sashimono.effects.scenery`）は生成物の中から呼ぶ物で、
+    #: ふつうのクリップに掛けると絵を上書きして消す 引けば使える（保存した物も開ける）
+    listed: bool = field(default=True, kw_only=True)
 
     def unused_names(self, params: Mapping[str, ParamValue]) -> frozenset[str]:
         """``params`` のときに設定パネルへ出さない項目 :attr:`unused` が無ければ空"""
@@ -310,7 +315,8 @@ class EffectRegistry:
 
     def all(self) -> tuple[EffectDefinition, ...]:
         """登録順ではなく、分類 → 表示名の順で返す UI の一覧用"""
-        return tuple(sorted(self._definitions.values(), key=lambda d: (d.category, d.label)))
+        listed = (d for d in self._definitions.values() if d.listed)
+        return tuple(sorted(listed, key=lambda d: (d.category, d.label)))
 
     def sound_kinds(self) -> frozenset[str]:
         """音を加工するエフェクト（:attr:`EffectDefinition.audio_process` を持つ物）の種類

@@ -1,0 +1,175 @@
+"""風景の生成物（雪・雨・雲・水面・フレア・レンズフレア・走査線）と周辺ボケ光量（#595）
+
+形と数は AviUtl2 に描かせた絵の測りで合わせてある（:mod:`sashimono.effects.scenery`）
+ここでは測りの値そのものではなく、壊れたときに分かる筋を見る 何も描かない・
+動かない・層の数だけ明るさがずれる・保存して開くと中身が消える
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from dataclasses import replace
+
+import numpy as np
+import pytest
+
+from sashimono.core.io import project_from_dict, project_to_dict
+from sashimono.core.model import (
+    AnimatedValue,
+    Clip,
+    Effect,
+    GeneratedSource,
+    Project,
+    ProjectSettings,
+    Track,
+    TrackKind,
+)
+from sashimono.core.timebase import FrameRate
+from sashimono.effects import registry
+from sashimono.effects.scenery import (
+    SCANLINES,
+    SCENERY,
+    SNOW,
+    VIGNETTE,
+    drawing_kind,
+    with_scenery,
+)
+from sashimono.effects.sources import FILTER, SourceDefinition, source_registry
+from sashimono.engine.gpu import GLContextError, OffscreenGLContext
+from sashimono.engine.render import FrameRenderer
+
+SETTINGS = ProjectSettings(width=192, height=108, frame_rate=FrameRate(60))
+
+
+@pytest.fixture(scope="module")
+def gl_context() -> Iterator[OffscreenGLContext]:
+    try:
+        context = OffscreenGLContext()
+    except GLContextError as exc:
+        pytest.skip(f"OpenGL コンテキストを作れない: {exc}")
+    yield context
+    context.release()
+
+
+def _project(*clips: Clip, settings: ProjectSettings = SETTINGS) -> Project:
+    project = Project.create(settings)
+    tracks = tuple(
+        Track(TrackKind.VIDEO, f"V{index}", (clip,)) for index, clip in enumerate(clips, 1)
+    )
+    return replace(project, timeline=replace(project.timeline, tracks=tracks))
+
+
+def _clip(source: GeneratedSource, *, effects: tuple[Effect, ...] = ()) -> Clip:
+    return Clip(timeline_start=0, duration=120, source=source, effects=effects)
+
+
+def _render(project: Project, context: OffscreenGLContext, *frames: int) -> list[np.ndarray]:
+    renderer = FrameRenderer(project, context=context)
+    try:
+        return [renderer.render(frame).astype(np.float64) for frame in frames]
+    finally:
+        renderer.close()
+
+
+def _white() -> GeneratedSource:
+    return GeneratedSource(
+        kind="shape",
+        params={
+            "shape": "rect",
+            "color": (1.0, 1.0, 1.0, 1.0),
+            "width": AnimatedValue(4000.0),
+            "height": AnimatedValue(4000.0),
+        },
+    )
+
+
+def _grey(level: float) -> GeneratedSource:
+    return GeneratedSource(
+        kind="shape",
+        params={
+            "shape": "rect",
+            "color": (level, level, level, 1.0),
+            "width": AnimatedValue(4000.0),
+            "height": AnimatedValue(4000.0),
+        },
+    )
+
+
+class TestDefinitions:
+    def test_every_generator_is_a_source_with_a_hidden_drawing_effect(self) -> None:
+        # 描くエフェクトは一覧に出さない 出すと、ふつうのクリップに掛けて絵を上書きできてしまう
+        listed = {definition.kind for definition in registry.all()}
+        for source in SCENERY:
+            assert source_registry.get(source.kind) is source
+            drawing = registry.get(drawing_kind(source.kind))
+            assert drawing is not None
+            assert drawing.kind not in listed
+        assert VIGNETTE in listed
+
+    def test_drawing_is_put_in_front_of_the_users_effects(self) -> None:
+        blur = registry.require("blur").create()
+        clip = _clip(SNOW.create(count=10.0), effects=(blur,))
+        drawn = with_scenery(clip)
+        assert [effect.kind for effect in drawn.effects] == [drawing_kind("snow"), "blur"]
+        # 識別子は描くたびに変わらない（エフェクトごとに覚えた物を作り直さない）
+        assert with_scenery(clip).effects[0].id == drawn.effects[0].id
+        assert drawn.effects[0].params["count"] == AnimatedValue(10.0)
+
+    def test_other_clips_are_left_alone(self) -> None:
+        clip = _clip(_white())
+        assert with_scenery(clip) is clip
+
+    def test_a_saved_generator_opens_with_the_same_values(self) -> None:
+        source = SNOW.create(count=321.0, color=(1.0, 0.0, 0.0, 1.0))
+        project = _project(_clip(source))
+        reopened = project_from_dict(project_to_dict(project))
+        clip = reopened.timeline.tracks[0].clips[0]
+        assert clip.source == source
+
+
+class TestDrawing:
+    def test_scanlines_draw_a_line_of_two_pixels_every_four(
+        self, gl_context: OffscreenGLContext
+    ) -> None:
+        # AviUtl2 の既定（ライン幅 2・間隔補正 0）は上から 1〜2 行目、5〜6 行目に引いた（gsc01）
+        line = SCANLINES.create(strength=100.0)
+        (image,) = _render(_project(_clip(_white()), _clip(line)), gl_context, 0)
+        column = image[:12, 96, 0]
+        assert list(np.round(column / 255.0).astype(int)) == [1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1]
+
+    def test_scanlines_with_a_negative_gap_cover_everything(
+        self, gl_context: OffscreenGLContext
+    ) -> None:
+        line = SCANLINES.create(strength=40.0, gap=-50.0)
+        (image,) = _render(_project(_clip(_white()), _clip(line)), gl_context, 0)
+        # 白に黒を 40% 重ねた色 sRGB で 153（gsc04）
+        assert abs(float(image[50, 50, 0]) - 153.0) <= 2.0
+        assert float(image[:, :, 0].std()) < 1.0
+
+    @pytest.mark.parametrize("source", SCENERY, ids=lambda source: source.kind)
+    def test_every_generator_draws_something(
+        self, gl_context: OffscreenGLContext, source: SourceDefinition
+    ) -> None:
+        if source is SCANLINES:
+            (image,) = _render(_project(_clip(_white()), _clip(source.create())), gl_context, 30)
+            assert float(image[:, :, 0].min()) < 250.0
+        else:
+            (image,) = _render(_project(_clip(source.create())), gl_context, 30)
+            assert float(image[:, :, :3].max()) > 20.0
+
+    def test_snow_falls(self, gl_context: OffscreenGLContext) -> None:
+        # 速さ 8 の手前の粒は 1 秒に 900 画素落ちる 30 フレーム後は別の絵になる
+        snow = SNOW.create(count=20.0, depth=0.0, sway_width=0.0)
+        first, later = _render(_project(_clip(snow)), gl_context, 0, 30)
+        assert float(np.abs(first - later).mean()) > 1.0
+
+    def test_vignette_darkens_the_corners_only(self, gl_context: OffscreenGLContext) -> None:
+        vignette = registry.require(VIGNETTE).create(light=0.0, blur=0.0)
+        filter_clip = _clip(FILTER.create(), effects=(vignette,))
+        (image,) = _render(_project(_clip(_grey(0.8)), filter_clip), gl_context, 0)
+        centre = float(image[54, 96, 0])
+        corner = float(image[0, 0, 0])
+        (plain,) = _render(_project(_clip(_grey(0.8))), gl_context, 0)
+        assert abs(centre - float(plain[54, 96, 0])) <= 2.0
+        # 光量 0 の角は AviUtl2 で元の 0.07 倍ほど（gvg03）
+        assert corner < 0.25 * float(plain[0, 0, 0])

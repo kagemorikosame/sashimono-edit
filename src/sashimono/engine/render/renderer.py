@@ -44,6 +44,7 @@ from sashimono.core.model import (
 from sashimono.core.relink import moved_media
 from sashimono.core.timebase import FrameRate, seconds_to_frame
 from sashimono.effects.easing import ease
+from sashimono.effects.scenery import with_scenery
 from sashimono.effects.sources import PREVIOUS_OBJECT
 from sashimono.engine.audio_shapes import spectrum_window
 from sashimono.engine.cache.proxy import ProxyStore
@@ -786,8 +787,10 @@ class FrameRenderer:
         切り抜いて何も映らない
         """
         rate = self._project.rate
+        # 風景の生成物は描くエフェクトを先頭に足しておく ここで足せば、切り抜き・残像・
+        # グループ制御のどの道で描いても同じ絵になる
         visible = [
-            (index, track, clip)
+            (index, track, with_scenery(clip))
             for index, track in enumerate(tracks)
             if (clip := track.clip_at(frame)) is not None
             and clip.enabled
