@@ -41,7 +41,6 @@ from sashimono.effects.strokes import STROKE
 from sashimono.engine.decode import probe_media
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.render import FrameRenderer, RenderQuality
-from tests.platform_skips import require_hardware_gl
 
 #: 1/2 でも 1/4 でも割り切れる大きさ 割り切れないと、縮めた等倍の絵と升目がずれる
 SETTINGS = ProjectSettings(width=320, height=176, frame_rate=FrameRate(30))
@@ -478,7 +477,6 @@ def test_a_bevel_is_no_further_from_the_export_than_before(
     # 丸めの違いで同じ描き方でも差が少し揺れるので、1 割の余裕を見る 前と今の差が 1 割に
     # 満たない組み合わせ（楕円の太さ 3 ぼかし 8 の 1/2 は 1.42 と 1.47）は、この余裕では
     # 見分けられないので並べない
-    require_hardware_gl()
     bevel = _effect("bevel_light", thickness=thickness, blur=blur, profile=profile, constant=100)
     clip = _source("shape", bevel, shape=shape, width=96, height=64, color=(0.2, 0.2, 0.2, 1.0))
     assert _rim_mismatch(_project(clip), gl_context, divisor) <= before * 1.1

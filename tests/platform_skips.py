@@ -68,13 +68,11 @@ def gl_renderer() -> str:
         context.release()
 
 
-#: :func:`require_hardware_gl` の既定の理由
-ROUNDING = "縁の塗りと値の丸めが GPU と違い、画素の値を比べられない"
 #: 描く速さに頼る試験の理由
 SLOW = "1 コマを描くのに GPU の何倍もかかり、待つ上限の中で描き終わらない"
 
 
-def require_hardware_gl(why: str = ROUNDING) -> None:
+def require_hardware_gl(why: str) -> None:
     """GL がソフトウェアの描き手なら試験を飛ばす ``why`` は何が合わないか"""
     renderer = gl_renderer()
     if any(name in renderer.lower() for name in SOFTWARE_RENDERERS):
