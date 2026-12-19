@@ -467,6 +467,7 @@ from sashimono.effects.denoise import (
     SENSITIVITY_DB_RANGE,
 )
 from sashimono.effects.emphasis import EmphasisRequest, emphasis_commands, emphasis_label
+from sashimono.effects.scenery import SCENERY
 from sashimono.effects.seams import seam_transition
 from sashimono.effects.sources import (
     GROUP,
@@ -10122,6 +10123,29 @@ def _add_group_control(host: EditorHost, arguments: dict[str, Any]) -> object:
     return {"clip_id": str(placed) if placed is not None else None, "at_frame": at_frame}
 
 
+def _add_scenery(host: EditorHost, arguments: dict[str, Any]) -> object:
+    """風景の生成物（雪・雨・雲など #595）を置く 右クリックの〔追加〕→〔風景〕と同じ"""
+    kind = str(arguments.get("kind") or "")
+    definition = next((source for source in SCENERY if source.kind == kind), None)
+    if definition is None:
+        raise ToolError(
+            fill_later(
+                "風景の種類が違います: {kind}（{known}）",
+                kind=kind,
+                known="・".join(source.kind for source in SCENERY),
+            )
+        )
+    at_frame, duration, track_id = _place_spot(host, arguments)
+    commands = insert_generated(
+        _project(host), definition.create(), at_frame=at_frame, duration=duration, track_id=track_id
+    )
+    host.apply_commands(commands, tr_later("風景を追加"))
+    placed = _placed_clip(host, commands)
+    if placed is not None:
+        host.select_clip(placed)
+    return {"clip_id": str(placed) if placed is not None else None, "at_frame": at_frame}
+
+
 # --- エフェクトの外し・並べ替え・入り切り（#349） ---
 
 
@@ -14400,6 +14424,32 @@ OPERATIONS: tuple[Operation, ...] = (
             }
         ),
         handler=_add_group_control,
+        sends=_STRUCTURE,
+        writes=True,
+    ),
+    Operation(
+        name="add_scenery",
+        description=(
+            "風景の生成物を置く 雪・雨・雲・水面・フレア・レンズフレア・走査線のどれか"
+            "（値は set_param で変える） 置いた物が選ばれる"
+        ),
+        schema=_schema(
+            {
+                "kind": {
+                    "type": "string",
+                    "enum": [source.kind for source in SCENERY],
+                    "description": "種類 "
+                    + "・".join(f"{source.kind}（{source.label}）" for source in SCENERY),
+                },
+                "at_frame": _integer("置く位置 省略すると再生ヘッド"),
+                "duration": _integer("長さ（フレーム、既定 150）"),
+                "track_id": _string(
+                    "置きたいトラック（右クリックした所） 塞がっていればいつもの決まりで選ぶ"
+                ),
+            },
+            required=["kind"],
+        ),
+        handler=_add_scenery,
         sends=_STRUCTURE,
         writes=True,
     ),

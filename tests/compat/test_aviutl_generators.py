@@ -43,6 +43,7 @@ DRAW = "標準描画\nX=0.00\nY=0.00\n拡大率=100.000\n透明度=0.00\n合成�
 
 class TestScenery:
     def test_snow_keeps_its_values_under_new_names(self) -> None:
+        """項目の名前の付け替えを落とすと、個数も大きさも既定のままの雪になる"""
         clip, report = _map(
             "雪\n個数=200.0\n速度=30.0\n方向=0.0\nゆらぎ幅=2.0\nゆらぎ速度=2.0\n奥行き=15.0\n"
             "サイズ=30.0\n色=ff0000\n形状=円\n単一オブジェクト化=0",
@@ -64,12 +65,17 @@ class TestScenery:
         assert not report.missing
 
     def test_items_we_do_not_draw_are_counted_only_when_moved(self) -> None:
+        """既定のままでも数えると、全部入りの .aup2 で写せない所が消えない
+
+        動かした物を数えないと違う絵に気付けない
+        """
         clip, report = _map("雲\n位置補正=25.0", DRAW)
         assert clip is not None and not report.missing
         _, report = _map("雲\n位置補正=60.0", DRAW)
         assert "雲の項目: 位置補正" in report.missing
 
     def test_scanlines(self) -> None:
+        """走査線を読めないと、AviUtl2 の作品の線が消える"""
         clip, report = _map("走査線\n濃さ=40.0\nライン幅=6.0\n間隔補正=0.0\n色=000000", DRAW)
         assert clip is not None and clip.source is not None
         assert clip.source.kind == "scanlines"
@@ -79,6 +85,7 @@ class TestScenery:
 
 class TestVignette:
     def test_it_is_a_filter_over_the_picture_below(self) -> None:
+        """フィルタにしないと、周辺の暗さが自分の透明な絵に掛かって何も出ない"""
         clip, report = _map(
             "周辺ボケ光量\nボケ=60.0\n光量=0.0\n半径=50.0\n境界=50.0\n光の強さ=8.0\n"
             "色ずれ量=0.0\n縦横比補正=1",
@@ -100,6 +107,7 @@ class TestVignette:
 
 class TestPlacements:
     def test_particle_output_turns_the_square_into_particles(self) -> None:
+        """向きの換算を間違えると、粒が真下ではなく右へ飛ぶ 生存時間 0 を 0 秒にすると粒が出ない"""
         clip, report = _map(
             "図形\n図形の種類=四角形\nサイズ=40\n色=ffffff",
             "パーティクル出力\nX=100.00\nY=0.00\nZ=0.00\n出力頻度=20.0\n出力速度=400.0\n"
@@ -118,10 +126,12 @@ class TestPlacements:
         assert not report.missing
 
     def test_particle_acceleration_is_counted(self) -> None:
+        """写せない項目を黙って捨てると、加速しない粒のまま気付けない"""
         _, report = _map("図形\nサイズ=40", "パーティクル出力\n加速度=400.0")
         assert "パーティクル出力の項目: 加速度" in report.missing
 
     def test_group_control_and_image_composite(self) -> None:
+        """グループ制御を読めないと、受け持つレイヤーが動かない"""
         clip, report = _map(
             "グループ制御\nX=100.00\nY=0.00\nZ=0.00\nGroup=1\nX軸回転=0.00\nY軸回転=0.00\n"
             "Z軸回転=0.00\n拡大率=100.000\n対象レイヤー数=2"
@@ -135,6 +145,7 @@ class TestPlacements:
         assert not report.missing
 
     def test_a_sound_group_left_at_its_defaults_changes_nothing(self) -> None:
+        """既定のまま数えると写せない所が残る 動かした物を読み飛ばすと音量の違いに気付けない"""
         clip, report = _map("グループ制御(音声)\n音量=100.00\n左右=0.00\n対象レイヤー数=0")
         # 何も描かない（中身も素材も持たない）
         assert clip is None or (clip.source is None and clip.media_id is None)
@@ -143,6 +154,7 @@ class TestPlacements:
         assert report.missing
 
     def test_a_still_time_control_is_dropped_and_a_moved_one_is_counted(self) -> None:
+        """位置を動かした時間制御を黙って捨てると、時刻のずれた作品に気付けない"""
         clip, report = _map(
             "時間制御(オブジェクト)\n位置=0.000\n繰り返し=1\nコマ落ち=1\n対象レイヤー数=0"
         )
@@ -154,6 +166,7 @@ class TestPlacements:
         assert report.missing
 
     def test_basic_output_places_like_standard_drawing(self) -> None:
+        """基本出力を読めないと、置いた位置と拡大率が消える"""
         clip, report = _map(
             "図形\nサイズ=40",
             "基本出力\nX=200\nY=0\nGroup=1\n拡大率=50.000\n透明度=0.00\n合成モード=通常",

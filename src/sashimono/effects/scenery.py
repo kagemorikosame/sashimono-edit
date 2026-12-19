@@ -134,8 +134,8 @@ void main() {
         float z = (float(layer) + 0.5) / float(LAYERS);
         // 奥ほど小さく遅い 奥行き 15 で、手前の粒の面積に対する平均の面積が 1/16 ほど（gsn01）
         float scale = 1.0 / (1.0 + max(depth, 0.0) * z);
-        // 半径はサイズ 15 で 13 画素（半分の明るさの幅が 17 画素 gsn05）
-        float radius = size * 0.87 * scale;
+        // 半径はサイズ 15 で 10 画素 奥行き 0 の画面の平均の明るさ（gsn05 の 24.9）に合わせた
+        float radius = size * 0.67 * scale;
         // 速度 8 で手前の粒が 1 秒に 900 画素落ちた（60fps で 1 フレーム 15 画素 gsn05）
         vec2 travel = heading * speed * 112.5 * scale * u_time;
         float sway = sway_width * 10.0 * scale;
@@ -261,12 +261,12 @@ void main() {
     if (above <= 0.0) { frag_color = vec4(0.0); return; }
     vec2 ground = plane_point(p / unit, horizon / unit, above / unit, resolution);
     float heading = radians(direction);
-    vec2 wind = vec2(sin(heading), cos(heading)) * speed * 0.05 * u_time;
+    vec2 wind = vec2(sin(heading), cos(heading)) * speed * 0.3 * u_time;
     int octaves = int(clamp(detail, 1.0, 8.0));
-    float n = scenery_fbm(vec3(ground * 0.12 + wind, u_time * change_speed * 0.05), octaves);
+    float n = scenery_fbm(vec3(ground * 0.12 + wind, u_time * change_speed * 0.3), octaves);
     // 濃さ 50 で行の平均の不透明度が 0.2、100 で 0.86 ほど（gcl02 gcl03）
-    float cut = 0.62 - clamp(density, 0.0, 100.0) * 0.0042;
-    float alpha = smoothstep(cut, cut + 0.22, n) * clamp(density * 0.012, 0.0, 1.0);
+    float cut = 0.56 - clamp(density, 0.0, 100.0) * 0.0042;
+    float alpha = smoothstep(cut, cut + 0.4, n) * clamp(density * 0.012, 0.0, 1.0);
     // 地平線の手前は空気でかすむ 空気遠近 100 で地平線から 100 画素ほどで消えた
     alpha *= smoothstep(0.0, max(aerial, 1.0) * unit, above);
     frag_color = vec4(color.rgb, clamp(alpha, 0.0, 1.0) * color.a);

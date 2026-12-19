@@ -487,6 +487,7 @@ LEDGER: tuple[Entry, ...] = (
     same("タイムラインの右クリック/追加/場面切り替え", "add_transition"),
     same("タイムラインの右クリック/追加/フィルタ", "add_filter"),
     same("タイムラインの右クリック/追加/グループ制御", "add_group_control"),
+    same("タイムラインの右クリック/追加/風景/*", "add_scenery", note="kind で種類を選ぶ"),
     same(
         "タイムラインの右クリック/追加/カスタムオブジェクト/*",
         "add_custom_object",

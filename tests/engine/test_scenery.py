@@ -107,6 +107,7 @@ class TestDefinitions:
         assert VIGNETTE in listed
 
     def test_drawing_is_put_in_front_of_the_users_effects(self) -> None:
+        """描く物が後ろに来ると、利用者のエフェクトが透明な絵に掛かって効かない"""
         blur = registry.require("blur").create()
         clip = _clip(SNOW.create(count=10.0), effects=(blur,))
         drawn = with_scenery(clip)
@@ -116,10 +117,12 @@ class TestDefinitions:
         assert drawn.effects[0].params["count"] == AnimatedValue(10.0)
 
     def test_other_clips_are_left_alone(self) -> None:
+        """ほかのクリップまで作り直すと、描くたびに無駄な複製が増える"""
         clip = _clip(_white())
         assert with_scenery(clip) is clip
 
     def test_a_saved_generator_opens_with_the_same_values(self) -> None:
+        """保存して開くと値が既定へ戻ると、作った風景が別の物になる"""
         source = SNOW.create(count=321.0, color=(1.0, 0.0, 0.0, 1.0))
         project = _project(_clip(source))
         reopened = project_from_dict(project_to_dict(project))
@@ -140,6 +143,7 @@ class TestDrawing:
     def test_scanlines_with_a_negative_gap_cover_everything(
         self, gl_context: OffscreenGLContext
     ) -> None:
+        """周期が幅より短いときに線を引くと、全面にならず縞が残る"""
         line = SCANLINES.create(strength=40.0, gap=-50.0)
         (image,) = _render(_project(_clip(_white()), _clip(line)), gl_context, 0)
         # 白に黒を 40% 重ねた色 sRGB で 153（gsc04）
@@ -150,6 +154,7 @@ class TestDrawing:
     def test_every_generator_draws_something(
         self, gl_context: OffscreenGLContext, source: SourceDefinition
     ) -> None:
+        """シェーダを組めないと、置いても何も出ない"""
         if source is SCANLINES:
             (image,) = _render(_project(_clip(_white()), _clip(source.create())), gl_context, 30)
             assert float(image[:, :, 0].min()) < 250.0
@@ -164,6 +169,7 @@ class TestDrawing:
         assert float(np.abs(first - later).mean()) > 1.0
 
     def test_vignette_darkens_the_corners_only(self, gl_context: OffscreenGLContext) -> None:
+        """中央まで暗くなると、下の絵全体の明るさが変わる"""
         vignette = registry.require(VIGNETTE).create(light=0.0, blur=0.0)
         filter_clip = _clip(FILTER.create(), effects=(vignette,))
         (image,) = _render(_project(_clip(_grey(0.8)), filter_clip), gl_context, 0)

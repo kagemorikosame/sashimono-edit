@@ -283,6 +283,15 @@ class TestPlacingFilters:
         assert host.selected_clip == clip.id
         _undo_returns(host, before)
 
+    def test_scenery_is_placed_by_kind_and_a_wrong_kind_is_refused(self, host: FakeHost) -> None:
+        # 壊れると、AI が雪を置けない・知らない種類で黙って何も置かない
+        result = run(host, "add_scenery", kind="rain")
+        located = host.document.project.timeline.locate_clip(ClipId(result["clip_id"]))
+        assert located is not None
+        assert located[1].source is not None and located[1].source.kind == "rain"
+        with pytest.raises(ToolError, match="風景の種類"):
+            run(host, "add_scenery", kind="fog")
+
 
 class TestEffects:
     def test_an_effect_is_removed_moved_and_switched(self, host: FakeHost) -> None:
