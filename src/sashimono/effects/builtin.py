@@ -1223,14 +1223,18 @@ void main() {
 
 
 #: AviUtl2 の効き方だけが使う欄 標準の効き方では設定パネルに出さない
-_GLOW_AVIUTL_ONLY = frozenset({"shape", "angle", "ratio", "blur", "light_only"})
+_GLOW_AVIUTL_ONLY = frozenset({"shape", "angle", "ratio", "blur", "light_only", "spread"})
+#: AviUtl2 の発光が使う欄 広がりは 拡散 で決まり、標準の 範囲 は使わない
+_LIGHT_USED = frozenset({"spread"})
 
 
 def _glow_unused(params: Mapping[str, ParamValue]) -> frozenset[str]:
     """グローの効き方で使わない欄 発光は形を持たず、標準は AviUtl2 の欄を使わない"""
     manner = params.get("manner", "native")
     if manner == "aviutl_glow":
-        return frozenset()
+        return frozenset({"radius"})
+    if manner == "aviutl_light":
+        return (_GLOW_AVIUTL_ONLY - _LIGHT_USED) | {"radius"}
     return _GLOW_AVIUTL_ONLY
 
 
@@ -1293,8 +1297,7 @@ def register_builtin_effects() -> None:
             parameters=(
                 TrackSpec("threshold", tr_later("しきい値"), 0, 1, 0.6, step=0.01),
                 TrackSpec("intensity", tr_later("強さ"), 0, 400, 100, unit="%"),
-                # 上限は AviUtl2 の 拡散（発光の既定は 250） 標準の効き方は 96 より先を読まない
-                TrackSpec("radius", tr_later("範囲"), 0, 1000, 24, unit="px"),
+                TrackSpec("radius", tr_later("範囲"), 0, 96, 24, unit="px"),
                 CheckSpec("tinted", tr_later("光に色を付ける"), False),
                 ColorSpec("tint", tr_later("光の色"), (1.0, 1.0, 1.0, 1.0)),
                 # ここから下は AviUtl2 と同じ効き方の欄（#597） 前の版の作品は持たないので
@@ -1316,6 +1319,10 @@ def register_builtin_effects() -> None:
                 TrackSpec("ratio", tr_later("比率"), 0, 100, 100, unit="%"),
                 TrackSpec("blur", tr_later("ぼかし"), 0, 200, 1, step=1, unit="px"),
                 CheckSpec("light_only", tr_later("光成分のみ"), False),
+                # AviUtl2 の 拡散 範囲（radius）と分けたのは、上限が違うため（発光の既定は 250）
+                # 範囲の上限を広げると、標準の効き方で読む 拡散光 の値が 96 で切られなくなり、
+                # 前の版と見た目が変わる
+                TrackSpec("spread", tr_later("拡散"), 0, 1000, 50, unit="px"),
             ),
             fragment_shader=_GLOW,
             passes=2 * len(LIGHT_STEPS),

@@ -81,6 +81,7 @@ GLOW_SHADER = """
 uniform float threshold;
 uniform float intensity;
 uniform float radius;
+uniform float spread;
 uniform bool tinted;
 uniform vec4 tint;
 uniform int manner;
@@ -196,7 +197,7 @@ vec4 box1d(vec2 direction, float half_width, bool from_source) {
 // クロスの筋 点から 1 本目は真上を 角度 だけ時計回りに回した向き 1 本おきに 比率 で縮む
 vec4 cross_rays() {
     int count = ray_count();
-    float full = 0.875 * radius;
+    float full = 0.875 * spread;
     vec4 sum = vec4(0.0);
     for (int k = 0; k < count; ++k) {
         bool short_ray = shape == 6 || (k % 2) == 1;
@@ -278,7 +279,7 @@ void main() {
             frag_color = add_light(rays.rgb * 29.4 * strength, rays.a * 1.08);
             return;
         }
-        float sigma = 0.26 * radius;
+        float sigma = 0.26 * spread;
         if (u_pass == 2) {
             frag_color = gauss1d(vec2(1.0, 0.0), sigma, false);
             return;
@@ -292,7 +293,7 @@ void main() {
     // 発光 4 つのガウスを 1 つずつ足し重ねる（LIGHT_STEPS と同じ並び）
     float steps[4] = float[4](6.92820323, 3.46410162, 1.73205081, 1.0);
     int level = u_pass / 2;
-    float sigma = steps[level] * radius / 16.0;
+    float sigma = steps[level] * spread / 16.0;
     if (u_pass % 2 == 0) {
         frag_color = vec4(gauss1d(vec2(1.0, 0.0), sigma, level == 0).rgb, 1.0);
         return;

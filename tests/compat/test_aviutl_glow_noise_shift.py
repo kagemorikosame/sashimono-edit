@@ -7,6 +7,7 @@ AviUtl2 v2.1.6a に書き出させて読んだ物 ノイズは乱数なので、
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Iterator
 from typing import Any
 
@@ -16,7 +17,9 @@ import pytest
 from sashimono.compat.aviutl.exo import ExoEntry
 from sashimono.compat.aviutl.mapping import _filter
 from sashimono.compat.aviutl.report import CompatibilityReport
-from sashimono.core.io.serialize import effect_from_json, effect_to_json
+from sashimono.core.io.presets import FORMAT_VERSION as PRESET_VERSION
+from sashimono.core.io.presets import Preset
+from sashimono.core.io.serialize import ProjectFileError, effect_from_json, effect_to_json
 from sashimono.core.model import (
     AnimatedValue,
     Clip,
@@ -148,7 +151,7 @@ class TestReading:
         assert effect.params["manner"] == "aviutl_glow"
         assert effect.params["shape"] == "cross4"
         assert effect.params["threshold"].static == pytest.approx(0.8)  # type: ignore[union-attr]
-        assert effect.params["radius"].static == pytest.approx(50.0)  # type: ignore[union-attr]
+        assert effect.params["spread"].static == pytest.approx(50.0)  # type: ignore[union-attr]
         assert effect.params["tinted"] is False
         assert not report.missing
 
@@ -156,7 +159,7 @@ class TestReading:
         # 前は 80 を値のまま入れ、上限の 1 に止まって白い点もほとんど光らなかった
         effect, _ = _mapped("発光", LIGHT)
         assert effect.params["threshold"].static == pytest.approx(0.8)  # type: ignore[union-attr]
-        assert effect.params["radius"].static == pytest.approx(250.0)  # type: ignore[union-attr]
+        assert effect.params["spread"].static == pytest.approx(250.0)  # type: ignore[union-attr]
         assert effect.params["manner"] == "aviutl_light"
 
     def test_a_light_colour_tints_the_light(self) -> None:
@@ -401,6 +404,50 @@ class TestReducedQuality:
         effect, _ = _mapped("ノイズ", NOISE, ノイズの種類="Type4")
         grey = draw(_square(300), (effect,))[60:340, 60:340, 1].astype(float)
         assert grey.std() == pytest.approx(48, abs=8)
+
+
+class TestKeepingNativeLooks:
+    """標準の効き方の絵と読み込みは前の版と変えない（PR #643 の指摘）"""
+
+    @pytest.mark.parametrize(
+        ("kind", "name"),
+        [("noise", "period_x"), ("noise", "threshold"), ("glow", "angle"), ("glow", "spread")],
+    )
+    def test_a_huge_number_in_an_unused_field_does_not_stop_drawing(
+        self, draw: Callable[..., np.ndarray], kind: str, name: str
+    ) -> None:
+        # float に収まらない整数が互換用の欄に入っていると、標準の効き方でも uniform へ渡す
+        # 所で例外になり、描画が止まった 欄の既定として扱い、標準の絵のまま描く
+        broken = Effect(kind, params={name: 10**400})
+        image = draw(_square(100), (broken,))
+        expected = draw(_square(100), (Effect(kind),))
+        assert np.abs(image - expected).max() <= 1
+
+    def test_a_huge_number_in_a_file_is_refused(self) -> None:
+        # 作品の中の桁外れの数は、OverflowError で落ちずに壊れたファイルとして断る
+        with pytest.raises(ProjectFileError, match="大きすぎる"):
+            effect_from_json(
+                {"kind": "noise", "params": {"period_x": {"static": 10**400, "keyframes": []}}}
+            )
+
+    def test_the_diffused_light_is_still_cut_at_96(self) -> None:
+        # 拡散光 は標準のグローで描く 範囲の上限を AviUtl2 の 拡散 のために広げると、前は 96 で
+        # 切っていた値がそのまま通り、読み直した作品の光が前の版より広がる
+        effect, _ = _mapped("拡散光", {"強さ": "100", "拡散": "250"})
+        assert effect.params.get("manner", "native") == "native"
+        assert effect.params["radius"].static == pytest.approx(96.0)  # type: ignore[union-attr]
+        assert effect.params["spread"].static == pytest.approx(50.0)  # type: ignore[union-attr]
+
+    def test_a_preset_with_an_aviutl_manner_is_refused_by_older_versions(self) -> None:
+        # 0.2.9 までの本体は効き方の欄を捨てて標準の効き方で黙って当てるので、新しい版で書く
+        aviutl, _ = _mapped("グロー", GLOW)
+        written = Preset(name="互換", effects=(aviutl,)).to_dict()
+        assert written["version"] == PRESET_VERSION == 4
+        assert Preset.from_dict(json.loads(json.dumps(written))).effects == (aviutl,)
+        # 標準の効き方だけの物は前と同じ版 前の版でもこれまでどおり読める
+        assert Preset(name="標準", effects=(Effect("glow"),)).to_dict()["version"] == 1
+        native_noise = Effect("noise", params={"manner": "native"})
+        assert Preset(name="標準", effects=(native_noise,)).to_dict()["version"] == 1
 
 
 def _unused(kind: str, **params: Any) -> frozenset[str]:

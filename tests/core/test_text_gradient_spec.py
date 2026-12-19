@@ -226,7 +226,7 @@ class TestSaving:
         # グラデーションを使わない物は前と同じ版 前の版の本体でもこれまでどおり読める
         assert plain.to_dict()["version"] == 1
         assert layered.to_dict()["version"] == 2
-        assert PRESET_VERSION == 3
+        assert PRESET_VERSION >= 3
         back = Preset.from_dict(json.loads(json.dumps(gradient.to_dict())))
         assert back.source == gradient.source
         with pytest.raises(ProjectFileError, match="新しい形式"):

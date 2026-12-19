@@ -252,7 +252,12 @@ def _get_float(data: dict[str, Any], key: str, default: float) -> float:
     value = data.get(key, default)
     if isinstance(value, bool) or not isinstance(value, int | float):
         raise ProjectFileError(f"{key} が数値ではない: {value!r}")
-    result = float(value)
+    try:
+        result = float(value)
+    except OverflowError:
+        # float に収まらない桁の整数 OverflowError のまま返すと、壊れたファイルとして
+        # 断らずに開く所ごと落ちる
+        raise ProjectFileError(f"{key} が大きすぎる数") from None
     if not math.isfinite(result):
         # JSON の読み込みは NaN と Infinity を受けてしまう 通すと描画や音の計算が壊れる
         raise ProjectFileError(f"{key} が有限の数ではない: {value!r}")

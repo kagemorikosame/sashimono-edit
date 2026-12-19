@@ -257,13 +257,14 @@ _PARAMS: dict[str, dict[str, _Param]] = {
     "発光": {
         "強さ": _Param("intensity"),
         "しきい値": _Param("threshold", _percent),
-        "範囲": _Param("radius"),
-        "拡散": _Param("radius"),
+        # 広がりは標準の 範囲（上限 96）と分けた 拡散 へ入れる（発光の既定は 250）
+        "範囲": _Param("spread"),
+        "拡散": _Param("spread"),
     },
     "グロー": {
         "強さ": _Param("intensity"),
         "しきい値": _Param("threshold", _percent),
-        "拡散": _Param("radius"),
+        "拡散": _Param("spread"),
         "角度": _Param("angle"),
         "比率": _Param("ratio"),
         "ぼかし": _Param("blur"),
