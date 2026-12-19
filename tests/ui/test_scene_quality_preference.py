@@ -8,9 +8,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from PySide6.QtWidgets import QApplication
 
 from sashimono.core.model import Project
+from sashimono.engine.gpu import GLContextError
 from sashimono.engine.render import FrameRenderer
 from sashimono.ui.preferences_dialog import PreferencesDialog
 from sashimono.ui.workspace import Preferences, PreferenceStore
@@ -46,7 +48,11 @@ def test_the_dialog_keeps_what_was_chosen(qt_application: QApplication) -> None:
 
 def test_the_renderer_draws_high_unless_told() -> None:
     # 書き出しのレンダラは設定を受け取らない 既定が標準だと、書き出しの影が粗くなる
-    renderer = FrameRenderer(Project.create())
+    # レンダラは作るときに GL を取る 4.3 が取れない機械（CI の Windows と macOS）では見られない
+    try:
+        renderer = FrameRenderer(Project.create())
+    except GLContextError as exc:
+        pytest.skip(f"OpenGL コンテキストを作れない: {exc}")
     try:
         assert renderer.scene_quality == "high"
         renderer.set_scene_quality("standard")
