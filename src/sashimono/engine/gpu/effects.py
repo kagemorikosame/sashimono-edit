@@ -271,10 +271,13 @@ class EffectProcessor:
                 scope = (compiled, effect)
                 continue
             self._apply_one(compiled, effect, frame=frame, fps=fps, later=effects[index + 1 :])
-        if scope is not None:
+        # ブラーを含んだまま並びの最後まで開いている範囲は、ここでは閉じない 閉じた絵を
+        # ぶらしてからもう 1 度閉じると、範囲の外の絵が 2 度混ざり、ぶらす元にも混ざる
+        # 開いた時に控えた絵のまま、ブラーの後で 1 回だけ閉じる
+        if scope is not None and not (blur is not None and blur_scope is scope):
             self._close_scope(*scope, frame=frame, fps=fps)
         if blur is not None:
-            if blur_scope is not None:
+            if blur_scope is not None and blur_scope is not scope:
                 # 部分フィルタの後ろに置いたブラーは、遅らせても範囲の中だけをぶらす
                 # 範囲の外はぶらす前の絵へ戻す（部分フィルタを閉じるのと同じ混ぜ方）
                 self._copy(self._buffers[self._front], self._held_buffer())

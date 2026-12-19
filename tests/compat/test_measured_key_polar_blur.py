@@ -402,6 +402,31 @@ class TestMotionBlur:
         image = _render(gl, _shape(source, region, blur, moving), 20)
         assert (not np.array_equal(sharp, image)) == blurred
 
+    def test_a_blur_in_an_open_feathered_filter_is_mixed_once(self, gl: OffscreenGLContext) -> None:
+        # 部分フィルタが並びの最後まで開いたままブラーを含むと、前は一度閉じた絵をぶらして
+        # からもう 1 度閉じていた 範囲の外の絵が 2 度混ざり、範囲の中の尾まで暗く沈んだ
+        # 範囲の真ん中寄りの尾は、範囲の無いブラーと同じ明るさになる
+        def render(*head: Effect) -> np.ndarray:
+            blur = registry.require("motion_blur").create(shutter=4.0, samples=16)
+            moving = registry.require("transform").create(
+                pos_x=AnimatedValue(
+                    keyframes=(Keyframe(frame=0, value=0.0), Keyframe(frame=40, value=200.0))
+                )
+            )
+            image = _render(gl, _shape(_square((255, 255, 255), 60), *head, blur, moving), 20)
+            return image[HEIGHT // 2, :, 0].astype(int)
+
+        region = registry.require("partial_filter").create(
+            center_x=0.0, center_y=0.0, region_width=200, region_height=200, feather=40
+        )
+        whole = render()
+        held = render(region)
+        lit = np.nonzero(whole > 8)[0]
+        tail = slice(lit[0], lit[0] + 12)
+        assert np.abs(held[tail] - whole[tail]).max() <= 2
+        # 範囲の外の端は、範囲の無い絵より暗い（範囲の外を戻している）
+        assert held[lit[-1] - 25] < whole[lit[-1] - 25] - 100
+
 
 class TestLensBlurEdge:
     def test_a_white_shape_keeps_a_white_skirt(self, gl: OffscreenGLContext) -> None:
