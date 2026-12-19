@@ -576,6 +576,27 @@
     "繰り返し回数": "Repetitions",
     "角数": "Sides",
     "透明度": "Transparency",
-    "領域外を透過": "Transparent outside"
+    "領域外を透過": "Transparent outside",
+    "光成分のみ": "Light only",
+    "効き方": "Behavior",
+    "周期X": "Period X",
+    "周期Y": "Period Y",
+    "AviUtl2 のグロー": "AviUtl2 glow",
+    "AviUtl2 の発光": "AviUtl2 light",
+    "クロス(4本)": "Cross (4)",
+    "クロス(6本)": "Cross (6)",
+    "クロス(8本)": "Cross (8)",
+    "クロス(10本)": "Cross (10)",
+    "クロス(12本)": "Cross (12)",
+    "ライン": "Line",
+    "アルファ値と乗算": "Multiply alpha",
+    "明るさと乗算": "Multiply brightness",
+    "色ずれの種類": "Shift type",
+    "赤緑A": "Red-green A",
+    "赤緑B": "Red-green B",
+    "赤青A": "Red-blue A",
+    "赤青B": "Red-blue B",
+    "緑青A": "Green-blue A",
+    "緑青B": "Green-blue B"
   }
 }

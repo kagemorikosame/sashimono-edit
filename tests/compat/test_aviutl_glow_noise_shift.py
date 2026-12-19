@@ -1,0 +1,290 @@
+"""AviUtl2 から読んだグロー・発光・ノイズ・色ずれの効き方（#597 #598 #602）
+
+測った数はどれも ``tools/aviutl_filter_probes.py --fifth`` の f5gl・f5hk・f5nz・f5cs の見本を
+AviUtl2 v2.1.6a に書き出させて読んだ物 ノイズは乱数なので、画素ではなく明るさの平均と
+自己相関で見る 描く試験は llvmpipe でも通るよう、画素の値に幅を持たせる
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator
+from typing import Any
+
+import numpy as np
+import pytest
+
+from sashimono.compat.aviutl.exo import ExoEntry
+from sashimono.compat.aviutl.mapping import _filter
+from sashimono.compat.aviutl.report import CompatibilityReport
+from sashimono.core.io.serialize import effect_from_json, effect_to_json
+from sashimono.core.model import (
+    Clip,
+    Effect,
+    GeneratedSource,
+    Project,
+    ProjectSettings,
+    Track,
+    TrackKind,
+)
+from sashimono.core.timebase import FrameRate
+from sashimono.effects import registry
+from sashimono.effects.sources import SHAPE
+from sashimono.engine.gpu import GLContextError, OffscreenGLContext
+from sashimono.engine.render import FrameRenderer
+
+WIDTH, HEIGHT = 400, 400
+CENTRE = 200
+
+#: AviUtl2 v2.1.6a が名前だけの効果を保存したときに埋める既定の値（全部入りの .aup2）
+GLOW = {
+    "強さ": "40.00",
+    "拡散": "50",
+    "角度": "25.00",
+    "しきい値": "80.0",
+    "比率": "100.0",
+    "ぼかし": "1",
+    "形状": "クロス(4本)",
+    "光色": "",
+    "光成分のみ": "0",
+    "サイズ固定": "0",
+}
+LIGHT = {
+    "強さ": "100.0",
+    "拡散": "250",
+    "しきい値": "80.0",
+    "拡散速度": "0",
+    "光色": "",
+    "サイズ固定": "0",
+}
+SHIFT = {"ずれ幅": "5.0", "角度": "90.00", "強さ": "100", "色ずれの種類": "赤緑A"}
+NOISE = {
+    "強さ": "100.0",
+    "速度X": "0.0",
+    "速度Y": "0.0",
+    "変化速度": "0.0",
+    "周期X": "1.00",
+    "周期Y": "1.00",
+    "しきい値": "0.0",
+    "シード": "0",
+    "合成モード": "アルファ値と乗算",
+    "ノイズの種類": "Type1",
+}
+
+
+def _mapped(
+    name: str, defaults: dict[str, str], **change: str
+) -> tuple[Effect, CompatibilityReport]:
+    report = CompatibilityReport()
+    effect = _filter(ExoEntry(name=name, params={**defaults, **change}), (), report)
+    assert effect is not None
+    return effect, report
+
+
+@pytest.fixture(scope="module")
+def gl() -> Iterator[OffscreenGLContext]:
+    try:
+        context = OffscreenGLContext()
+    except GLContextError as exc:
+        pytest.skip(f"OpenGL コンテキストを作れない: {exc}")
+    yield context
+    context.release()
+
+
+@pytest.fixture
+def draw(gl: OffscreenGLContext) -> Callable[..., np.ndarray]:
+    """1 クリップだけのプロジェクト（400x400）を描く 周りは透明（黒に重ねる）"""
+
+    def render(source: GeneratedSource, effects: tuple[Effect, ...] = ()) -> np.ndarray:
+        project = Project.create(
+            ProjectSettings(width=WIDTH, height=HEIGHT, frame_rate=FrameRate(30))
+        )
+        clip = Clip(timeline_start=0, duration=10, source=source, effects=effects)
+        track = Track(kind=TrackKind.VIDEO, clips=(clip,))
+        project = project.with_timeline(
+            project.timeline.__class__(rate=project.rate, tracks=(track,))
+        )
+        renderer = FrameRenderer(project, context=gl)
+        try:
+            return np.asarray(renderer.render(0))[..., :3].astype(int)
+        finally:
+            renderer.close()
+
+    return render
+
+
+def _square(size: int) -> GeneratedSource:
+    return SHAPE.create(shape="rect", width=size, height=size, color=(1.0, 1.0, 1.0, 1.0))
+
+
+# --- 読み込み ---------------------------------------------------------------------------
+
+
+class TestReading:
+    def test_the_glow_reads_every_item(self) -> None:
+        # 角度・比率・ぼかし・形状 は前は写さずに数えていた（全部入りの .aup2 で 1 回ずつ）
+        effect, report = _mapped("グロー", GLOW)
+        assert effect.params["manner"] == "aviutl_glow"
+        assert effect.params["shape"] == "cross4"
+        assert effect.params["threshold"].static == pytest.approx(0.8)  # type: ignore[union-attr]
+        assert effect.params["radius"].static == pytest.approx(50.0)  # type: ignore[union-attr]
+        assert effect.params["tinted"] is False
+        assert not report.missing
+
+    def test_the_threshold_is_a_fraction(self) -> None:
+        # 前は 80 を値のまま入れ、上限の 1 に止まって白い点もほとんど光らなかった
+        effect, _ = _mapped("発光", LIGHT)
+        assert effect.params["threshold"].static == pytest.approx(0.8)  # type: ignore[union-attr]
+        assert effect.params["radius"].static == pytest.approx(250.0)  # type: ignore[union-attr]
+        assert effect.params["manner"] == "aviutl_light"
+
+    def test_a_light_colour_tints_the_light(self) -> None:
+        # 光色 が空なら元の色で光る 書いたときだけ光を塗り替える
+        effect, _ = _mapped("発光", LIGHT, 光色="ff0000")
+        assert effect.params["tinted"] is True
+
+    @pytest.mark.parametrize(
+        ("name", "shape"), [("通常", "normal"), ("クロス(12本)", "cross12"), ("ライン", "line")]
+    )
+    def test_each_glow_shape_is_read(self, name: str, shape: str) -> None:
+        # 形状 を読み違えると、AviUtl2 で 12 本の筋だった光が 4 本や丸い靄で出る
+        effect, report = _mapped("グロー", GLOW, 形状=name)
+        assert effect.params["shape"] == shape
+        assert not report.missing
+
+    def test_an_unknown_glow_shape_is_recorded(self) -> None:
+        # 逆光 は本体の文字列にあったが、AviUtl2 は既定の クロス(4本) で描いた 選択肢ではない
+        _, report = _mapped("グロー", GLOW, 形状="逆光")
+        assert report.missing == {"グローの項目: 形状": 1}
+
+    @pytest.mark.parametrize(
+        ("name", "pair"),
+        [("赤緑A", "rg_a"), ("赤青A", "rb_a"), ("緑青A", "gb_a"), ("緑青B", "gb_b")],
+    )
+    def test_each_colour_shift_kind_is_read(self, name: str, pair: str) -> None:
+        # 色の組を読み違えると、赤と緑がずれていた所で別の色がずれる
+        effect, report = _mapped("色ずれ", SHIFT, 色ずれの種類=name)
+        assert (effect.params["manner"], effect.params["pair"]) == ("aviutl", pair)
+        assert not report.missing
+
+    def test_the_noise_reads_every_item(self) -> None:
+        # 周期X・周期Y・合成モード・ノイズの種類 は前は写さずに数えていた
+        effect, report = _mapped(
+            "ノイズ", NOISE, 周期X="3.00", 合成モード="明るさと乗算", ノイズの種類="Type5"
+        )
+        assert effect.params["manner"] == "aviutl"
+        assert effect.params["period_x"].static == pytest.approx(3.0)  # type: ignore[union-attr]
+        assert (effect.params["blend"], effect.params["noise_type"]) == ("brightness", "type5")
+        assert not report.missing
+
+
+# --- 前の作品の見た目と保存 --------------------------------------------------------------
+
+
+class TestKeepingOldLooks:
+    @pytest.mark.parametrize("kind", ["glow", "noise", "color_shift"])
+    def test_an_old_effect_opens_in_the_native_manner(self, kind: str) -> None:
+        # 前の版の .sme は効き方の欄を持たない 標準で開かないと、手で置いた効果の見た目が変わる
+        old = effect_from_json({"kind": kind, "params": {}})
+        definition = registry.get(kind)
+        assert definition is not None
+        spec = definition.spec("manner")
+        assert spec is not None
+        assert spec.coerce(old.params.get("manner", spec.default_value())) == "native"
+
+    @pytest.mark.parametrize(
+        ("name", "defaults"),
+        [("グロー", GLOW), ("発光", LIGHT), ("ノイズ", NOISE), ("色ずれ", SHIFT)],
+    )
+    def test_the_manner_survives_saving(self, name: str, defaults: dict[str, str]) -> None:
+        # 保存して開き直すと標準へ戻ると、読み込んだ作品の見た目が開き直すたびに変わる
+        effect, _ = _mapped(name, defaults)
+        again = effect_from_json(effect_to_json(effect))
+        assert again.params == effect.params
+
+    def test_the_native_glow_still_takes_two_passes(self) -> None:
+        # 効き方ごとにパスの数を変えないと、標準のグローまで 8 回通って遅くなる
+        definition = registry.get("glow")
+        assert definition is not None
+        assert definition.passes_for(definition.default_params()) == 2
+        assert definition.passes_for({"manner": "aviutl_light"}) == 8
+        assert definition.passes_for({"manner": "aviutl_glow", "shape": "normal"}) == 4
+        assert definition.passes_for({"manner": "aviutl_glow", "shape": "cross4"}) == 3
+
+
+# --- 描き方 -----------------------------------------------------------------------------
+
+
+class TestDrawing:
+    def test_the_glow_cross_reaches_as_far_as_aviutl2(
+        self, draw: Callable[..., np.ndarray]
+    ) -> None:
+        # 周りが透明な白い四角 100 の右の縁から 10・14 画素の所（AviUtl2 で 89・59 f5gl40）
+        # 前は しきい値 が 1 に止まって光らず 0 だった
+        effect, _ = _mapped("グロー", GLOW, 角度="0.00")
+        image = draw(_square(100), (effect,))
+        assert image[CENTRE, CENTRE + 60, 1] == pytest.approx(89, abs=25)
+        assert image[CENTRE, CENTRE + 64, 1] == pytest.approx(59, abs=20)
+        # 角度 0 の筋は縦と横だけ 斜めの同じ距離は暗いまま
+        assert image[CENTRE - 60, CENTRE + 60, 1] < 10
+
+    def test_the_light_spreads_like_aviutl2(self, draw: Callable[..., np.ndarray]) -> None:
+        # 白い四角 100 の右の縁から 10・22 画素の所（AviUtl2 で 54・34 f5hk20）
+        effect, _ = _mapped("発光", LIGHT)
+        image = draw(_square(100), (effect,))
+        assert image[CENTRE, CENTRE + 60, 1] == pytest.approx(54, abs=12)
+        assert image[CENTRE, CENTRE + 72, 1] == pytest.approx(34, abs=10)
+
+    def test_the_colour_shift_moves_red_and_green_sideways(
+        self, draw: Callable[..., np.ndarray]
+    ) -> None:
+        # 赤緑A 角度 90 は赤を右、緑を左へずらし、縁は 3 段に透けた（AviUtl2 f5cs02）
+        # 前は赤と青を上下へずらしていた
+        effect, _ = _mapped("色ずれ", SHIFT)
+        image = draw(_square(200), (effect,))
+        assert tuple(image[CENTRE, CENTRE + 97]) == pytest.approx((170, 0, 170), abs=4)
+        assert tuple(image[CENTRE, CENTRE + 102]) == pytest.approx((85, 0, 0), abs=4)
+        assert tuple(image[CENTRE, CENTRE - 102]) == pytest.approx((0, 85, 0), abs=4)
+        assert tuple(image[CENTRE - 102, CENTRE]) == pytest.approx((0, 0, 0), abs=4)
+
+    @staticmethod
+    def _correlation(grey: np.ndarray, lag: int) -> float:
+        centred = grey - grey.mean()
+        return float((centred * np.roll(centred, lag, axis=1)).mean() / centred.var())
+
+    def test_the_noise_clouds_match_aviutl2(self, draw: Callable[..., np.ndarray]) -> None:
+        # 既定のノイズは平均 0.48〜0.51・散らばり 0.115 の雲で、32 画素離れると 0.48 似ていた
+        # 前は画素ごとの細かい粒を白に足し、平均の明るさが 2 倍近くあった（10.4 と 5.29）
+        effect, _ = _mapped("ノイズ", NOISE)
+        image = draw(_square(300), (effect,))
+        grey = image[60:340, 60:340, 1].astype(float)
+        assert grey.mean() / 255.0 == pytest.approx(0.5, abs=0.08)
+        assert grey.std() / 255.0 == pytest.approx(0.115, abs=0.04)
+        assert 0.25 < self._correlation(grey, 32) < 0.7
+
+    def test_the_fourth_noise_is_fine_grain(self, draw: Callable[..., np.ndarray]) -> None:
+        # Type4 は 1 画素ごとの粒（隣の画素と 0.15 しか似ていなかった）
+        effect, _ = _mapped("ノイズ", NOISE, ノイズの種類="Type4")
+        image = draw(_square(300), (effect,))
+        assert self._correlation(image[60:340, 60:340, 1].astype(float), 1) < 0.35
+
+    def test_the_period_makes_the_clouds_finer(self, draw: Callable[..., np.ndarray]) -> None:
+        # 周期 10 は雲を 10 倍細かくする 32 画素離れるとほとんど似ない
+        effect, _ = _mapped("ノイズ", NOISE, 周期X="10.00", 周期Y="10.00")
+        image = draw(_square(300), (effect,))
+        assert abs(self._correlation(image[60:340, 60:340, 1].astype(float), 32)) < 0.2
+
+
+def _unused(kind: str, **params: Any) -> frozenset[str]:
+    definition = registry.get(kind)
+    assert definition is not None
+    return definition.unused_names(params)
+
+
+def test_the_panel_hides_the_other_manner() -> None:
+    # 標準の効き方に AviUtl2 の欄が並ぶと、どれを動かせば絵が変わるのか分からない
+    assert "shape" in _unused("glow", manner="native")
+    assert "shape" not in _unused("glow", manner="aviutl_glow")
+    assert "period_x" in _unused("noise", manner="native")
+    assert "monochrome" in _unused("noise", manner="aviutl")
+    assert "pair" in _unused("color_shift", manner="native")
+    assert "order" in _unused("color_shift", manner="aviutl")
