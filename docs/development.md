@@ -5616,6 +5616,7 @@ AviUtl2 の効き方を選ぶ 既定は前からの効き方で、前の版の�
 ```
 .venv\Scripts\python.exe tools\aviutl_motion_probes.py --work .work\aviutl-605 build
 .venv\Scripts\python.exe tools\aviutl_motion_probes.py --work .work\aviutl-605b build --second
+.venv\Scripts\python.exe tools\aviutl_motion_probes.py --work .work\aviutl-605c build --third
 .venv\Scripts\python.exe tools\aviutl2_export.py --project .work\aviutl-605\compare.aup2 --output .work\aviutl-605\aviutl --aviutl2 J:\aviutl2_v2.1.6a\aviutl2.exe
 .venv\Scripts\python.exe tools\aviutl_motion_probes.py --work .work\aviutl-605 measure
 ```
@@ -5629,6 +5630,7 @@ AviUtl2 の効き方を選ぶ 既定は前からの効き方で、前の版の�
 | (回転) の付く移動方法は、組（X Y Z か、X軸回転 Y軸回転 Z軸回転）の値を X → Y → Z の順の回転の角度と見て、始めと終わりの向きの間を短い向きで回し、Y が -90〜90 の角度の組へ戻した X は -300 から 300 で 60 から -60 へ、Y も (回転) で -150 から 150 なら -120 から ±180 をまたいで 120 へ動いた 組の相手が (回転) でなければ、その値を角度に使ってその行はそのまま動いた | 1 フレームずつ焼いて写す 0.5 画素以内 補間移動(回転) は回す割合を測った `cubic-bezier` で進める |
 | 起き上がって登場 は手前ではなく奥へ寝ていた（下の辺の幅 200 が変わらない Sashimono は手前へ寝て 222） 勢い があると先に立ち上がって手前へ行き過ぎ、揺れながら収まった 立ち上がる時刻は 時間 に比例した 勢い が負の物は 0 と同じ | 起き上がって登場 に効き方（`manner` の AviUtl2 と同じ）と 勢い を足し、読み込んだ物だけ AviUtl2 と同じにする 測った 6 通りとの面積の差は 20000 画素のうち 1600 まで |
 | 何処からともなく登場 は、時間 のあいだフレームごとに絵の真ん中を通る横か縦の帯だけが出た 太さは 0.1〜0.5・濃さ 0.25〜1・何も出ないフレームが 15% ほど 位置 は絵の大きさの 位置/2 倍までのずれで、0 以下でずれない ぼかし は帯に沿って伸びた | ぼけて登場 に効き方（`manner` の AviUtl2 と同じ）と 位置のずれ を足す 乱数の並びは合わせられないので、出たフレームの数・横と縦の割合・太さ・濃さ・ずれの散らばりで比べた（位置 1.5 で AviUtl2 の 79・43 画素に対して 79・38） |
+| 3 回目（`--third` PR #647 のレビュー） 組の無い 拡大率 の 直線移動(回転) は 100 から 200 へまっすぐ大きくなった X 170 から 190 の (回転) は 29 フレームで 180、30 フレームで -180 へ 1 フレームで飛んだ Z軸回転 170 から 190 は 180 を越えてそのまま回った | 組の無い項目の (回転) は (回転) の無い移動方法と同じに写す 位置の項目は飛ぶ所の前後のフレームを打ち、角度の項目は隣と同じ周へそろえて焼く 回る動きは回る量 3 度ごとに点を打ち、1 回の読み込みで焼く点は 100 万までにする（超えた物は先頭の値で止めて記録） |
 
 ### AviUtl 側も同じやり方で確かめる
 
