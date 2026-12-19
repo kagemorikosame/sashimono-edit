@@ -76,7 +76,11 @@ def _lit(image: np.ndarray) -> np.ndarray:
 
 
 def _getup(force: float, *, aviutl2: bool = True) -> Effect:
-    params: dict[str, ParamInput] = {"effect_time": 0.6, "aviutl2": aviutl2, "force": force}
+    params: dict[str, ParamInput] = {
+        "effect_time": 0.6,
+        "manner": "aviutl" if aviutl2 else "native",
+        "force": force,
+    }
     return registry.require("inout_getup").create(**params)
 
 
@@ -124,7 +128,7 @@ class TestGetUp:
 def _scatter(spread: float, radius: float = 0.0) -> Effect:
     params: dict[str, ParamInput] = {
         "effect_time": 0.6,
-        "aviutl2": True,
+        "manner": "aviutl",
         "spread": spread,
         "radius": radius,
     }

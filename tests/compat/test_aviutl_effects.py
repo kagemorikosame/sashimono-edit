@@ -219,7 +219,7 @@ class TestAppearance:
         effects, report = _effects("起き上がって登場\n時間=0.6\n勢い=2.0")
         effect = effects[0]
         assert effect.kind == "inout_getup"
-        assert effect.params["aviutl2"] is True
+        assert effect.params["manner"] == "aviutl"
         assert _value(effect, "force") == 2.0
         assert not any("勢い" in line for line in report.lines())
 
@@ -228,7 +228,7 @@ class TestAppearance:
         effects, report = _effects("何処からともなく登場\n時間=0.3\nぼかし=1.0\n位置=1.5")
         effect = effects[0]
         assert effect.kind == "inout_blur"
-        assert effect.params["aviutl2"] is True
+        assert effect.params["manner"] == "aviutl"
         assert _value(effect, "spread") == 1.5
         assert _value(effect, "radius") == 1.0
         assert not any("位置" in line for line in report.lines())
@@ -236,23 +236,32 @@ class TestAppearance:
     def test_the_new_switch_is_off_by_default(self) -> None:
         # 既定が入だと、AviUtl2 から読んでいない今までのプロジェクトの見た目が変わる
         for kind in ("inout_getup", "inout_blur"):
-            assert registry.require(kind).create().params["aviutl2"] is False
+            assert registry.require(kind).create().params["manner"] == "native"
+
+    def test_the_panel_hides_the_other_manner(self) -> None:
+        # 効かない欄が並ぶと、どれを動かせば絵が変わるのか分からない
+        getup = registry.require("inout_getup")
+        assert "force" in getup.unused_names({"manner": "native"})
+        assert "three_d" in getup.unused_names({"manner": "aviutl"})
+        blur = registry.require("inout_blur")
+        assert "spread" in blur.unused_names({"manner": "native"})
+        assert "spread" not in blur.unused_names({"manner": "aviutl"})
 
     def test_the_switch_survives_saving(self) -> None:
         # 保存で落ちると、開き直しただけで AviUtl2 から読んだ動きが今までの動きに戻る
         effect = _one("起き上がって登場\n時間=0.6\n勢い=2.0")
         loaded = effect_from_json(effect_to_json(effect))
-        assert loaded.params["aviutl2"] is True
+        assert loaded.params["manner"] == "aviutl"
         assert _value(loaded, "force") == 2.0
 
     def test_an_old_file_opens_with_the_old_look(self) -> None:
         # 項目を知らない前の版のファイルは、切として開く 入として開くと見た目が変わる
         definition = registry.require("inout_blur")
         raw = effect_to_json(definition.create())
-        raw["params"].pop("aviutl2")
+        raw["params"].pop("manner")
         raw["params"].pop("spread")
         loaded = effect_from_json(raw)
-        assert definition.normalize(dict(loaded.params))["aviutl2"] is False
+        assert definition.normalize(dict(loaded.params))["manner"] == "native"
 
 
 class TestShapesAndSwings:

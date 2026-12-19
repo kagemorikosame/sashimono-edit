@@ -12,7 +12,10 @@ YMM4 の配布テンプレートに出てくるものを、同じ効き方にな
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from sashimono.core.i18n import fill_later, tr_later
+from sashimono.core.model import ParamValue
 from sashimono.effects.builtin import PIECE_PRELUDE, PRELUDE
 from sashimono.effects.definition import EffectDefinition, Pieces, registry
 from sashimono.effects.easing import EASING_KINDS, EASING_MODES
@@ -456,7 +459,7 @@ _INOUT_GETUP = _shader(
     """
 uniform int base;
 uniform bool three_d;
-uniform bool aviutl2;
+uniform int manner;
 uniform float force;
 """
     + _PIVOT
@@ -466,7 +469,7 @@ uniform float force;
 void main() {
     // 基準の辺を軸に、寝た状態から起き上がる 立体でなければ辺へ向かって潰す
     float amount = hidden_signed();
-    if (aviutl2) {
+    if (manner == 1) {
         // AviUtl2 は手前ではなく奥へ寝かせる（上の辺が遠ざかり、下の辺の幅が変わらない）
         // 立体でないと奥へ寝た形にならないので、立体の切り替えは見ない
         amount = -aviutl2_getup();
@@ -480,7 +483,7 @@ void main() {
     if (pivot_chosen()) pivot = pivot_point();
     vec2 point = v_uv * u_size - pivot;
 
-    if (three_d || aviutl2) {
+    if (three_d || manner == 1) {
         vec3 angles = vec3(0.0);
         if (base == 0) angles.x = -90.0 * amount;
         if (base == 1) angles.x = 90.0 * amount;
@@ -615,14 +618,14 @@ vec4 scatter_pixel(vec2 pixel) {
 _INOUT_BLUR = _shader(
     """
 uniform float radius;
-uniform bool aviutl2;
+uniform int manner;
 uniform float spread;
 """
     + _IN_OUT
     + _SCATTER
     + """
 void main() {
-    if (aviutl2) {
+    if (manner == 1) {
         // 1 パス目で帯を描き、2 パス目はそのまま渡す
         if (u_pass == 1 || hidden_amount() <= 0.0) {
             frag_color = texture(u_texture, v_uv);
@@ -995,6 +998,34 @@ void main() {
 )
 
 
+#: 起き上がって登場 と ぼけて登場 の効き方（#606） 番号をシェーダへ渡すので、足すときは後ろへ
+#: 欄の名前と値はグロー・ノイズなどの効き方（#597 #598 #602）とそろえ、作品とプリセットの版の
+#: 決め方（標準でない効き方を選んだ物は前の版で開かせない）に乗せる
+INOUT_MANNERS: tuple[tuple[str, str], ...] = (
+    ("native", tr_later("標準")),
+    ("aviutl", tr_later("AviUtl2 と同じ")),
+)
+
+
+def _getup_unused(params: Mapping[str, ParamValue]) -> frozenset[str]:
+    """起き上がって登場 の効き方で使わない欄 AviUtl2 と同じは自前の曲線で奥へ寝かせる"""
+    if params.get("manner", "native") == "aviutl":
+        return frozenset({"three_d", "easing", "easing_mode"})
+    return frozenset({"force"})
+
+
+def _scatter_unused(params: Mapping[str, ParamValue]) -> frozenset[str]:
+    """ぼけて登場 の効き方で使わない欄 AviUtl2 と同じは時間の中なら曲線によらず帯を出す"""
+    if params.get("manner", "native") == "aviutl":
+        return frozenset({"easing", "easing_mode"})
+    return frozenset({"spread"})
+
+
+def _scatter_passes(params: Mapping[str, ParamValue]) -> int:
+    """AviUtl2 と同じは 1 パスで帯を描き切る 2 パス目は写すだけなので通さない"""
+    return 1 if params.get("manner", "native") == "aviutl" else 2
+
+
 def _in_out_specs() -> tuple[CheckSpec | TrackSpec | SelectSpec, ...]:
     return (
         CheckSpec("effect_in", tr_later("登場"), True),
@@ -1338,11 +1369,12 @@ def register_motion_effects() -> None:
                 CheckSpec("three_d", tr_later("立体"), True),
                 *_in_out_specs(),
                 *_pivot_specs(),
-                # AviUtl2 から読んだ物だけが入にする 既定の切は今までの見た目のまま
-                CheckSpec("aviutl2", tr_later("AviUtl2 と同じ効き方"), False),
+                # AviUtl2 から読んだ物だけが AviUtl2 と同じにする 既定の標準は今までの見た目のまま
+                SelectSpec("manner", tr_later("効き方"), INOUT_MANNERS, "native"),
                 TrackSpec("force", tr_later("勢い"), -10, 10, 0, step=0.1),
             ),
             fragment_shader=_INOUT_GETUP,
+            unused=_getup_unused,
         ),
         EffectDefinition(
             kind="inout_fade",
@@ -1398,12 +1430,15 @@ def register_motion_effects() -> None:
             parameters=(
                 TrackSpec("radius", tr_later("範囲"), 0, 96, 20, unit="px"),
                 *_in_out_specs(),
-                # AviUtl2 から読んだ物だけが入にする 入のときの 範囲 は帯の長さに対する割合
-                CheckSpec("aviutl2", tr_later("AviUtl2 と同じ効き方"), False),
+                # AviUtl2 から読んだ物だけが AviUtl2 と同じにする
+                # そのときの 範囲 は帯の長さに対する割合
+                SelectSpec("manner", tr_later("効き方"), INOUT_MANNERS, "native"),
                 TrackSpec("spread", tr_later("位置のずれ"), -10, 10, 0, step=0.1),
             ),
             fragment_shader=_INOUT_BLUR,
             passes=2,
+            unused=_scatter_unused,
+            pass_count=_scatter_passes,
         ),
         EffectDefinition(
             kind="skew",
