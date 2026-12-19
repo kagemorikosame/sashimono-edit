@@ -243,6 +243,31 @@ class TestSpinAndTurn:
         assert float(y.at(45)) == pytest.approx(-18.0, abs=1.0)
 
 
+class TestDrawingGroups:
+    """描画設定の項目は組の相手と一緒に読む（#606） 組を添えないと 1 つ目の決まりで動く"""
+
+    @staticmethod
+    def _drawn(lines: str, key: str) -> AnimatedValue:
+        from sashimono.compat.aviutl.mapping import _drawn
+
+        entry = parse_exo(_object(lines)).objects[0].entries[1]
+        return _drawn(entry, key, (0, 59), CompatibilityReport())
+
+    def test_spin_leaves_the_depth_alone(self) -> None:
+        # AviUtl2 は Z を 0 から 300 の 回転 にしても面積が 20000 のまま（m7rt03）
+        # 組の 1 つ目として回すと、奥へ動いて縮む
+        depth = self._drawn("Z=0,300,回転,0|360", "Z")
+        assert all(float(depth.at(frame)) == 0.0 for frame in range(60))
+
+    def test_a_turned_position_moves_the_depth_too(self) -> None:
+        # X Y Z が (回転) なら Z も角度の組から戻した値で動く AviUtl2 は絵の大きさが
+        # 1.21 倍（Z -180）から 0.86 倍（Z 167）まで変わった（m7lr01）
+        lines = "X=-300,300,直線移動(回転),0\nY=-150,150,直線移動(回転),0\nZ=0,0,直線移動(回転),0"
+        depth = self._drawn(lines, "Z")
+        assert abs(float(depth.at(0))) == pytest.approx(180.0, abs=0.5)
+        assert float(depth.at(29)) == pytest.approx(162.4, abs=1.0)
+
+
 class TestMeasuredScriptMoves:
     """AviUtl2 v2.1.6a に描かせて決まりを測ったスクリプトの移動方法（#460 の 5 回目 f5mv）"""
 
