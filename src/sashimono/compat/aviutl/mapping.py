@@ -2385,8 +2385,11 @@ def _appearance_extras(
         return
 
     if entry.name == "起き上がって登場":
-        if entry.number("勢い") != 0.0:
-            log.note_missing("起き上がって登場の勢い")
+        # 奥へ寝かせて、勢い で行き過ぎて揺れる AviUtl2 の動き（#606） 時間の曲線も自前で持つ
+        # 書かれていなければ AviUtl2 の既定（勢い 2）で動く 0 にすると揺れが消える
+        params["aviutl2"] = True
+        if not _put_raw(definition, params, "force", entry, "勢い", points, log):
+            _put(definition, params, "force", 2.0)
         return
 
     if entry.name == "弾んで登場":
@@ -2398,10 +2401,12 @@ def _appearance_extras(
         return
 
     if entry.name == "何処からともなく登場":
+        # フレームごとにばらばらの帯が出る AviUtl2 の動き（#606） ぼかし は帯に沿うぶれの長さ
+        params["aviutl2"] = True
         _put_raw(definition, params, "radius", entry, "ぼかし", points, log)
-        if entry.number("位置") != 0.0:
-            log.note_missing("何処からともなく登場の位置（ずれながら出る）")
-        del points
+        # 位置 が書かれていなければ AviUtl2 の既定（1.5）でずれる
+        if not _put_raw(definition, params, "spread", entry, "位置", points, log):
+            _put(definition, params, "spread", 1.5)
         return
 
 

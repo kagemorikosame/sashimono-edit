@@ -430,17 +430,47 @@ void main() {
 """
 )
 
+#: AviUtl2 と同じ効き方の、起き上がる角度（1 で寝た 90 度）（#606）
+#: AviUtl2 v2.1.6a に 200x100 の四角を描かせ、映った面積から傾きを逆に解いて測った（m6gu m7gu）
+#: 角度は ``(1 - t)^2`` に掛けた形で寝た所から戻り、勢い があると先に立ち上がって向こう側へ
+#: 行き過ぎ、揺れながら収まる 立ち上がる時刻 ``0.45 / (勢い + 0.4)``（時間に対する割合）は
+#: 時間 を 0.6 秒から 1.2 秒に延ばすと 2 倍になった 勢い が負の物は 0 と同じ絵だった
+#: 測った 6 通り（勢い 0・1・2・3・5 と 時間 1.2）との面積の差は 20000 画素のうち 1600 まで
+_GETUP_AVIUTL2 = """
+float aviutl2_getup() {
+    float span = max(effect_time, 0.0001);
+    float t = -1.0;
+    if (effect_in && u_time < span) t = u_time / span;
+    if (effect_out && u_duration - u_time < span) t = (u_duration - u_time) / span;
+    if (t < 0.0) return 0.0;
+    float f = max(force, 0.0);
+    float rise = 0.45 / (f + 0.4);
+    float swing = t < rise
+        ? 1.0 - pow(t / rise, 1.5)
+        : -3.0 / (f + 4.5) * sin(3.1415927 * (t - rise) / rise);
+    return (1.0 - t) * (1.0 - t) * swing;
+}
+"""
+
 _INOUT_GETUP = _shader(
     """
 uniform int base;
 uniform bool three_d;
+uniform bool aviutl2;
+uniform float force;
 """
     + _PIVOT
     + _IN_OUT
+    + _GETUP_AVIUTL2
     + """
 void main() {
     // 基準の辺を軸に、寝た状態から起き上がる 立体でなければ辺へ向かって潰す
     float amount = hidden_signed();
+    if (aviutl2) {
+        // AviUtl2 は手前ではなく奥へ寝かせる（上の辺が遠ざかり、下の辺の幅が変わらない）
+        // 立体でないと奥へ寝た形にならないので、立体の切り替えは見ない
+        amount = -aviutl2_getup();
+    }
     vec2 pivot = object_center();
     if (base == 0) pivot.y = u_object.y;
     if (base == 1) pivot.y = u_object.w;
@@ -450,7 +480,7 @@ void main() {
     if (pivot_chosen()) pivot = pivot_point();
     vec2 point = v_uv * u_size - pivot;
 
-    if (three_d) {
+    if (three_d || aviutl2) {
         vec3 angles = vec3(0.0);
         if (base == 0) angles.x = -90.0 * amount;
         if (base == 1) angles.x = 90.0 * amount;
@@ -545,13 +575,62 @@ void main() {
 """
 )
 
+#: AviUtl2 と同じ効き方の 何処からともなく登場（#606）
+#: AviUtl2 v2.1.6a に 200x100 の四角を描かせると、時間 のあいだはフレームごとに、絵の真ん中を
+#: 横か縦に通る帯だけが、ばらばらの濃さと位置で出た（m6ap） 数えた物は
+#: 横と縦は半々・帯の太さは絵の 0.1〜0.5・濃さは 0.25〜1・何も出ないフレームが 15% ほど
+#: 位置 はずれの幅で、絵の大きさの 位置 / 2 倍まで（1.5 で横 ±130・4 で ±390 画素） 0 以下でずれない
+#: ぼかし は帯に沿って伸びるぶれで、1 のとき帯の長さの 0.28 倍ほど伸びた
+#: 乱数の並びは AviUtl2 と同じにできないので、数が合うように作った
+_SCATTER = """
+float scatter_random(float salt) {
+    return hash(vec2(floor(u_frame + 0.5) * 0.731 + 17.3, salt));
+}
+vec4 scatter_pixel(vec2 pixel) {
+    vec2 size = object_size();
+    vec2 centre = object_center();
+    if (scatter_random(1.0) < 0.15) return vec4(0.0);
+    bool across = scatter_random(2.0) < 0.5;
+    float thick = mix(0.1, 0.5, scatter_random(3.0));
+    float strength = mix(0.25, 1.0, scatter_random(4.0));
+    vec2 shift = vec2(scatter_random(5.0), scatter_random(6.0)) * 2.0 - 1.0;
+    shift *= max(spread, 0.0) * 0.5 * size;
+    vec2 point = pixel - shift - centre;
+    // 帯の外は何も無い 横の帯は縦の幅を、縦の帯は横の幅を切る
+    float half_thick = thick * 0.5 * (across ? size.y : size.x);
+    if (abs(across ? point.y : point.x) > half_thick) return vec4(0.0);
+    vec2 along = across ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+    float reach = max(radius, 0.0) * 0.28 * (across ? size.x : size.y);
+    vec4 sum = vec4(0.0);
+    const int TAPS = 24;
+    for (int i = 0; i < TAPS; i++) {
+        float offset = reach * ((float(i) + 0.5) / float(TAPS) - 0.5);
+        sum += premul(sample_pixel(centre + point + along * offset));
+    }
+    vec4 color = unpremul(sum / float(TAPS));
+    return vec4(color.rgb, color.a * strength);
+}
+"""
+
 _INOUT_BLUR = _shader(
     """
 uniform float radius;
+uniform bool aviutl2;
+uniform float spread;
 """
     + _IN_OUT
+    + _SCATTER
     + """
 void main() {
+    if (aviutl2) {
+        // 1 パス目で帯を描き、2 パス目はそのまま渡す
+        if (u_pass == 1 || hidden_amount() <= 0.0) {
+            frag_color = texture(u_texture, v_uv);
+            return;
+        }
+        frag_color = scatter_pixel(v_uv * u_size);
+        return;
+    }
     vec2 direction = u_pass == 0 ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
     frag_color = blur1d(u_texture, v_uv, direction, radius * hidden_amount());
 }
@@ -1259,6 +1338,9 @@ def register_motion_effects() -> None:
                 CheckSpec("three_d", tr_later("立体"), True),
                 *_in_out_specs(),
                 *_pivot_specs(),
+                # AviUtl2 から読んだ物だけが入にする 既定の切は今までの見た目のまま
+                CheckSpec("aviutl2", tr_later("AviUtl2 と同じ効き方"), False),
+                TrackSpec("force", tr_later("勢い"), -10, 10, 0, step=0.1),
             ),
             fragment_shader=_INOUT_GETUP,
         ),
@@ -1316,6 +1398,9 @@ def register_motion_effects() -> None:
             parameters=(
                 TrackSpec("radius", tr_later("範囲"), 0, 96, 20, unit="px"),
                 *_in_out_specs(),
+                # AviUtl2 から読んだ物だけが入にする 入のときの 範囲 は帯の長さに対する割合
+                CheckSpec("aviutl2", tr_later("AviUtl2 と同じ効き方"), False),
+                TrackSpec("spread", tr_later("位置のずれ"), -10, 10, 0, step=0.1),
             ),
             fragment_shader=_INOUT_BLUR,
             passes=2,
