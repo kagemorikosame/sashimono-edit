@@ -184,8 +184,18 @@ void main() {
 
 _RAIN_LAYERS = 10
 
+#: 雨の筋を傾きで分ける組の数の上限 組ごとに、組の真ん中の傾きへ回した座標で升目を切る
+#: 組の数を増やすと 1 組の傾きの幅が狭まり、筋が升目から横へはみ出す分が減る
+_RAIN_BUCKETS = 256
+
+#: 雨の 1 層で 1 画素が調べる升目の数（組の数 x 横の升目の数）の上限 これを越えると 1 枚が重く、
+#: 極端な値（速さ 100・長さ 100・個数 20000）では GPU の待ちの上限（Windows は 2 秒）を越えて落ちる
+#: 項目の範囲の中の速さ 50・長さ 30・拡散 180・個数 1500 は 640 で収まる
+_RAIN_BUDGET = 768
+
 _RAIN = _shader(
     f"const int LAYERS = {_RAIN_LAYERS};\nconst int REACH_LIMIT = {_REACH_LIMIT};\n"
+    f"const int BUCKET_LIMIT = {_RAIN_BUCKETS};\nconst float BUDGET = {_RAIN_BUDGET}.0;\n"
     + """
 uniform float count;
 uniform float speed;
@@ -195,6 +205,13 @@ uniform float depth;
 uniform float streak_length;
 uniform vec4 color;
 
+// 角度 a だけ戻した座標（a の向きがまっすぐ下になる）
+vec2 rain_turn(vec2 v, float a) {
+    float c = cos(a);
+    float s = sin(a);
+    return vec2(v.x * c + v.y * s, -v.x * s + v.y * c);
+}
+
 void main() {
     vec2 p = scenery_point();
     vec2 half_size = scenery_half();
@@ -202,12 +219,8 @@ void main() {
     if (per_layer < 0.01) { frag_color = vec4(0.0); return; }
     // AviUtl2 の方向 40 は縦から 16 度ほどの傾きの筋になった（grn01）
     float lean = atan(tan(radians(clamp(direction, -89.0, 89.0))) * 0.35);
-    // 筋の向きがまっすぐ下になるよう回した座標で升目を切る 画面の縦で切ると、傾いた長い筋が
-    // 横へ何十升も伸び、調べる升目の上限で尾が切れる（PR #652） 回せば、横へ伸びるのは
-    // 拡散で 1 本ずつずれた分だけになる 粒は回した座標でも一様なので、数と散らばりは変わらない
-    float lean_c = cos(lean);
-    float lean_s = sin(lean);
-    vec2 turned = vec2(p.x * lean_c + p.y * lean_s, -p.x * lean_s + p.y * lean_c);
+    // 拡散は 1 本ずつの傾きを lean の周りに一様に散らす（片側の幅 dev_max）
+    float dev_max = min(radians(abs(spread)) * 0.175, 1.5707963);
     float area = 4.0 * half_size.x * half_size.y / per_layer;
     float alpha = 0.0;
     for (int layer = 0; layer < LAYERS; ++layer) {
@@ -217,37 +230,87 @@ void main() {
         float velocity = speed * 1680.0 * scale;
         // 長さ 4 の筋は 1 フレームに動く距離の 2.2 倍（grn05 の縦の筋の長さ 246 画素）
         float reach = max(streak_length * 0.55 * velocity / 60.0, 2.0 * scale + 1.0);
-        // 筋が升目に収まるよう、縦に長い升目にする 1 升の面積は変えない（粒の数を保つ）
-        float cell_h = max(sqrt(area), reach + 4.0);
-        float cell_w = area / cell_h;
-        vec2 cell = vec2(cell_w, cell_h);
-        vec2 travel = vec2(0.0, -velocity * u_time);
-        vec2 q = turned - travel + vec2(float(layer) * 211.3, float(layer) * 97.1);
-        vec2 base = floor(q / cell);
         float width = 0.8 + 1.2 * scale;
         float bright = 0.35 * mix(0.55, 1.0, scale);
-        // 縦は升目を筋より長くしたので隣まででよい 横は拡散で筋が傾いた分だけ調べる
-        float most_tilt = min(radians(abs(spread)) * 0.175, 1.5707963);
-        float across = reach * sin(most_tilt) + width + 1.0;
-        int reach_x = min(int(floor(across / cell_w)) + 1, REACH_LIMIT);
-        for (int dy = -1; dy <= 1; ++dy) {
-            for (int ix = 0; ix <= 2 * REACH_LIMIT; ++ix) {
-                if (ix > 2 * reach_x) break;
-                int dx = ix - reach_x;
-                vec2 c = base + vec2(float(dx), float(dy));
-                float salt = float(layer) * 5.0 + 40.0;
-                vec2 head = (c + vec2(scenery_rand(c, salt + 1.0), scenery_rand(c, salt + 2.0)))
-                    * cell;
-                float tilt = (scenery_rand(c, salt + 3.0) - 0.5) * radians(spread) * 0.35;
-                vec2 along = vec2(sin(tilt), -cos(tilt));
-                vec2 tail = head - along * reach;
-                vec2 offset = q - tail;
-                float t = clamp(dot(offset, along) / reach, 0.0, 1.0);
-                float d = length(offset - along * reach * t);
-                float cover = 1.0 - smoothstep(0.5 * width, 0.5 * width + 1.0, d);
-                // 筋は尾が薄く、頭の手前で一番明るい（grn05 の縦の明るさの山）
-                float body = smoothstep(0.0, 0.8, t) * (1.0 - smoothstep(0.92, 1.0, t));
-                alpha = max(alpha, cover * body * bright);
+        // 筋を傾きで組に分け、組ごとに組の真ん中の傾きへ回した座標で升目を切る
+        // 画面の縦で切ると、傾いた長い筋が横へ何百升も伸び、調べる升目の上限で尾が切れる
+        // （PR #652） 1 組の傾きの幅が狭いほど横へはみ出す分が減り、組の粒が減るほど升目は
+        // 横に広がる 傾きは組の中でも一様に散らすので、全体の傾きの散らばりは分けても同じ
+        // 調べる升目の数（組の数 x 横の升目の数）が一番少ない組の数を、2 の累乗から選ぶ
+        int buckets = 0;
+        int reach_x = 1;
+        float best = 1e30;
+        // どの組の数でも上限に収まらないとき（筋が画面の何十倍も長いとき）に使う組の数と、
+        // そのとき散らせる傾きの幅 拡散を狭めて収める 筋が画面より十分長いと、画面に見える
+        // のは筋の途中だけで、明るさ（筋の覆う広さ）は傾きによらないので平均は変わらない
+        int fallback = 1;
+        float fallback_dev = -1.0;
+        int fallback_reach = 1;
+        for (int k = 1; k <= BUCKET_LIMIT; k *= 2) {
+            float group_area = area * float(k);
+            float h = max(sqrt(group_area), reach + 4.0);
+            float w = group_area / h;
+            float across = reach * sin(dev_max / float(k)) + width + 1.0;
+            float need = floor(across / w) + 1.0;
+            float cost = float(k) * (2.0 * need + 1.0);
+            if (need <= float(REACH_LIMIT) && cost <= BUDGET && cost < best) {
+                best = cost;
+                buckets = k;
+                reach_x = int(need);
+            }
+            float allowed = min(floor((BUDGET / float(k) - 1.0) / 2.0), float(REACH_LIMIT));
+            if (allowed >= 1.0) {
+                float room = clamp((allowed * w - width - 1.0) / reach, 0.0, 1.0);
+                float dev = float(k) * asin(room);
+                if (dev > fallback_dev) {
+                    fallback_dev = dev;
+                    fallback = k;
+                    fallback_reach = int(allowed);
+                }
+            }
+        }
+        float dev_used = dev_max;
+        if (buckets == 0) {
+            buckets = fallback;
+            reach_x = fallback_reach;
+            dev_used = min(dev_max, max(fallback_dev, 0.0));
+        }
+        float group_area = area * float(buckets);
+        float cell_h = max(sqrt(group_area), reach + 4.0);
+        vec2 cell = vec2(group_area / cell_h, cell_h);
+        float band = 2.0 * dev_used / float(buckets);
+        for (int b = 0; b < BUCKET_LIMIT; ++b) {
+            if (b >= buckets) break;
+            // 組が 1 つなら真ん中は 0（前の形と同じ並び・同じ乱数）
+            float centre = buckets == 1 ? 0.0 : -dev_used + (float(b) + 0.5) * band;
+            vec2 turned = rain_turn(p, lean + centre);
+            // 筋は lean の向きへ落ちる 組の座標では真下から -centre だけずれた向き
+            vec2 travel = vec2(-sin(centre), -cos(centre)) * velocity * u_time;
+            vec2 q = turned - travel + vec2(float(layer) * 211.3, float(layer) * 97.1)
+                + vec2(float(b) * 53.9, float(b) * 29.3);
+            vec2 base = floor(q / cell);
+            float salt = float(layer) * 5.0 + 40.0 + float(b) * 0.37;
+            for (int dy = -1; dy <= 1; ++dy) {
+                for (int ix = 0; ix <= 2 * REACH_LIMIT; ++ix) {
+                    if (ix > 2 * reach_x) break;
+                    int dx = ix - reach_x;
+                    vec2 c = base + vec2(float(dx), float(dy));
+                    vec2 head = (c + vec2(scenery_rand(c, salt + 1.0), scenery_rand(c, salt + 2.0)))
+                        * cell;
+                    // 組の中の傾き 組が 1 つなら拡散の全幅
+                    float tilt = buckets == 1
+                        ? (scenery_rand(c, salt + 3.0) - 0.5) * 2.0 * dev_used
+                        : (scenery_rand(c, salt + 3.0) - 0.5) * band;
+                    vec2 along = vec2(sin(tilt), -cos(tilt));
+                    vec2 tail = head - along * reach;
+                    vec2 offset = q - tail;
+                    float t = clamp(dot(offset, along) / reach, 0.0, 1.0);
+                    float d = length(offset - along * reach * t);
+                    float cover = 1.0 - smoothstep(0.5 * width, 0.5 * width + 1.0, d);
+                    // 筋は尾が薄く、頭の手前で一番明るい（grn05 の縦の明るさの山）
+                    float body = smoothstep(0.0, 0.8, t) * (1.0 - smoothstep(0.92, 1.0, t));
+                    alpha = max(alpha, cover * body * bright);
+                }
             }
         }
     }

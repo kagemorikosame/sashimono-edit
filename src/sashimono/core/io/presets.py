@@ -313,7 +313,7 @@ def _version_of(source: GeneratedSource | None, effects: tuple[Effect, ...] = ()
     版 2 までの本体は項目を知らず、図形を単色で、エフェクトを前からの 2 色や「色 1」… で塗る
     """
     held = (*effects, *(e for stroke in (source.strokes if source else ()) for e in stroke.effects))
-    if any(_has_manner(effect) for effect in held):
+    if any(_has_manner(effect) or _has_new_field(effect) for effect in held):
         return FORMAT_VERSION
     if any(_has_stops(effect) for effect in held):
         return _GRADIENT_VERSION
@@ -341,6 +341,30 @@ def _has_manner(effect: Effect) -> bool:
     """
     manner = effect.params.get("manner")
     return isinstance(manner, str) and manner in _MANNERS.get(effect.kind, frozenset())
+
+
+#: 版 4 で足した欄と、前の版と同じ絵になる値 エフェクトの種類ごと
+#: 前の版は知らない欄を捨てて描くので、この値から動かした物は違う絵になる
+_NEW_FIELDS: dict[str, dict[str, float]] = {
+    # 縦の境目のぼかしの倍率（#595） 100 で縦も横と同じ幅（前の版の描き方）
+    "partial_filter": {"feather_aspect": 100.0},
+    "region_blur": {"feather_aspect": 100.0},
+}
+
+
+def _has_new_field(effect: Effect) -> bool:
+    """版 4 で足した欄を、前の版と違う絵になる値にしたエフェクトか
+
+    種類だけで決めると、前の版でも同じに描ける部分フィルタまで前の版で読めなくなる
+    """
+    for name, plain in _NEW_FIELDS.get(effect.kind, {}).items():
+        value = effect.params.get(name)
+        if isinstance(value, AnimatedValue):
+            if value.is_animated or value.static != plain:
+                return True
+        elif isinstance(value, int | float) and not isinstance(value, bool) and value != plain:
+            return True
+    return False
 
 
 def _has_stops(effect: Effect) -> bool:

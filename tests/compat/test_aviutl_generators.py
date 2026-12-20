@@ -14,7 +14,9 @@ import pytest
 from sashimono.compat.aviutl.exo import parse_exo
 from sashimono.compat.aviutl.mapping import map_object
 from sashimono.compat.aviutl.report import CompatibilityReport
-from sashimono.core.model import AnimatedValue, Clip
+from sashimono.core.io.presets import FORMAT_VERSION as PRESET_VERSION
+from sashimono.core.io.presets import Preset
+from sashimono.core.model import AnimatedValue, Clip, Effect
 from sashimono.core.model.timeline import GROUP_LAYERS
 from sashimono.core.timebase import FrameRate
 from sashimono.effects.scenery import VIGNETTE
@@ -275,3 +277,27 @@ class TestPartialFilter:
         params = _partial("円")
         assert _value(params, "feather") == 50.0
         assert _value(params, "feather_aspect") == 100.0
+
+
+class TestPresetVersion:
+    def test_a_preset_with_a_squeezed_vertical_softness_needs_the_new_version(self) -> None:
+        """前の版は縦の倍率の欄を捨てて縦も横と同じ幅で描くので、黙って違う絵を当てる"""
+        params = _partial("四角形")
+        effect = Effect(kind="partial_filter", params=dict(params))
+        written = Preset(name="互換", effects=(effect,)).to_dict()
+        assert written["version"] == PRESET_VERSION == 4
+
+    @pytest.mark.parametrize("value", [100.0, AnimatedValue(static=100.0)], ids=["number", "still"])
+    def test_the_plain_vertical_softness_keeps_the_old_version(self, value: object) -> None:
+        """種類だけで版を上げると、前の版で同じに描ける部分フィルタまで前の版で読めなくなる"""
+        effect = Effect(kind="partial_filter", params={"feather_aspect": value})
+        assert Preset(name="前と同じ", effects=(effect,)).to_dict()["version"] == 1
+
+
+class TestPeak:
+    def test_a_long_repeating_rate_is_counted_from_its_keys(self) -> None:
+        """フレームや区間ごとに at() で引くと、反復移動の 3601 キーで読み込みが重くなる"""
+        started = time.perf_counter()
+        _, report = _particles(frames="0,3600", rate="10.0,1000.0,反復移動,0|15", life="10.0")
+        assert time.perf_counter() - started < 1.0
+        assert any("同時に居る粒の数" in line for line in report.missing)

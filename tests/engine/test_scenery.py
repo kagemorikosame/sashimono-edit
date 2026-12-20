@@ -244,6 +244,23 @@ class TestReach:
         assert upright > 0.5
         assert slanted > 0.8 * upright
 
+    def test_very_long_spread_rain_keeps_its_tails(self, gl_context: OffscreenGLContext) -> None:
+        """速く長い筋を大きく散らすと横へ 1 万画素ほど伸びる 96 升で止めると筋が見えない
+
+        速さ 50・長さ 30・拡散 180・個数 1500 は、どれも項目の範囲の中
+        """
+
+        def lit(spread: float) -> float:
+            rain = RAIN.create(
+                count=1500.0, speed=50.0, streak_length=30.0, spread=spread, depth=0.0
+            )
+            (image,) = _render(_project(_clip(rain), settings=SMALL), gl_context, 20)
+            return float(image[:, :, 0].mean())
+
+        straight, spread = lit(0.0), lit(180.0)
+        assert straight > 0.5
+        assert spread > 0.8 * straight
+
 
 class TestFlareColor:
     @pytest.mark.parametrize("source", (FLARE, LENS_FLARE), ids=lambda source: source.kind)

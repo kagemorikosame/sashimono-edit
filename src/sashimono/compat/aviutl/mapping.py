@@ -10,7 +10,6 @@ AviUtl のオブジェクトは「中身 1 つ + フィルタの列」ででき�
 
 from __future__ import annotations
 
-import itertools
 import math
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
@@ -2073,25 +2072,16 @@ def _particle_output(entry: ExoEntry, points: tuple[int, ...], log: Compatibilit
     )
 
 
-#: キーフレームの間を調べる点の数 行き過ぎて戻る曲線（Back・Elastic）の山を拾うのに足りる
-_PEAK_SAMPLES = 16
-
-
 def _peak(value: AnimatedValue) -> float:
-    """動く値のいちばん大きい所 キーフレームとその間の何点かから求める
+    """動く値のいちばん大きい所
 
-    フレームを 1 つずつ見ると、尺の長い物（``frame=0,999999999``）で読み込みが返らなくなる
-    調べる数はキーフレームの数に比例し、尺によらない
+    AviUtl2 の移動方法から作るキーフレームは、どの補間でも両端の値の間に収まる（行き過ぎて
+    戻る曲線を作らない） そのため一番大きいのはキーフレームの値のどれか フレームごとに
+    ``at`` で引くと、長い尺や中間点の多い物（反復移動で 3601 キー）で読み込みが返らなくなる
     """
     if not value.is_animated:
         return value.static
-    keys = [float(key.frame) for key in value.keyframes]
-    frames = list(keys)
-    for start, end in itertools.pairwise(keys):
-        frames.extend(
-            start + (end - start) * step / _PEAK_SAMPLES for step in range(1, _PEAK_SAMPLES)
-        )
-    return max(value.at(frame) for frame in frames)
+    return max(key.value for key in value.keyframes)
 
 
 def _vignette(entry: ExoEntry, points: tuple[int, ...], log: CompatibilityReport) -> Effect:
