@@ -613,6 +613,7 @@
     "AviUtl2 本体のフォルダ": "AviUtl2 folder",
     "aviutl2.exe と script.scn2 のあるフォルダ 空なら環境変数 AVIUTL2_EXE と .aup2 の関連付けから探す\nLinux と macOS には関連付けが無い Windows の AviUtl2 のフォルダを丸ごと写し、ここで選ぶと本体のシーンチェンジを読める": "The folder holding aviutl2.exe and script.scn2. When empty, it is found from the AVIUTL2_EXE environment variable and the .aup2 file association.\nLinux and macOS have no association. Copy the whole AviUtl2 folder from Windows and choose it here to read the built-in scene changes.",
     "関連付けから探す（{folder}）": "Find from the file association ({folder})",
-    "関連付けから探す（見つからない）": "Find from the file association (not found)"
+    "関連付けから探す（見つからない）": "Find from the file association (not found)",
+    "AviUtl2 本体のシーンチェンジを {count} 本読みました すでに読み込んだ .aup2 の場面切り替えは、読み込み直すと本体の台本で描きます": "Read {count} AviUtl2 built-in scene changes. Transitions in .aup2 files imported earlier use them after you import those files again."
   }
 }

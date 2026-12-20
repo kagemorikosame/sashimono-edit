@@ -48,10 +48,17 @@ class ScriptShaderRunner:
         if self._quad is None:
             self._quad = ScreenQuad()
         width, height = max(1, size[0]), max(1, size[1])
-        textures = [self._texture(image) for image in inputs]
-        color = int(GL.glGenTextures(1))
-        framebuffer = int(GL.glGenFramebuffers(1))
+        # 取った物は取った順に覚え、最初に取る前から後片付けの範囲に入れる 2 枚目を上げる所で
+        # 失敗すると、1 枚目が誰にも消されずに GL に残り、呼ぶ側は記録して次のコマへ進むので
+        # 失敗するたびに溜まる
+        textures: list[int] = []
+        color = 0
+        framebuffer = 0
         try:
+            for image in inputs:
+                textures.append(self._texture(image))
+            color = int(GL.glGenTextures(1))
+            framebuffer = int(GL.glGenFramebuffers(1))
             GL.glBindTexture(GL.GL_TEXTURE_2D, color)
             GL.glTexImage2D(
                 GL.GL_TEXTURE_2D,
@@ -87,8 +94,11 @@ class ScriptShaderRunner:
             raw = GL.glReadPixels(0, 0, width, height, GL.GL_RGBA, GL.GL_UNSIGNED_BYTE)
         finally:
             GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
-            GL.glDeleteFramebuffers(1, [framebuffer])
-            GL.glDeleteTextures([color, *textures])
+            if framebuffer:
+                GL.glDeleteFramebuffers(1, [framebuffer])
+            held = [handle for handle in (color, *textures) if handle]
+            if held:
+                GL.glDeleteTextures(held)
         return np.frombuffer(raw, dtype=np.uint8).reshape(height, width, 4).copy()
 
     def _program(self, source: str) -> Program:
@@ -105,6 +115,16 @@ class ScriptShaderRunner:
     def _texture(image: np.ndarray) -> int:
         """値を変えずに上げる（sRGB として読ませない） 行は上が 0 のまま"""
         handle = int(GL.glGenTextures(1))
+        try:
+            ScriptShaderRunner._upload(handle, image)
+        except BaseException:
+            # 取った名前を返す前に失敗した 呼ぶ側は名前を知らないので、ここで消す
+            GL.glDeleteTextures([handle])
+            raise
+        return handle
+
+    @staticmethod
+    def _upload(handle: int, image: np.ndarray) -> None:
         height, width = image.shape[:2]
         GL.glBindTexture(GL.GL_TEXTURE_2D, handle)
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR)
@@ -124,7 +144,6 @@ class ScriptShaderRunner:
             np.ascontiguousarray(image),
         )
         GL.glBindTexture(GL.GL_TEXTURE_2D, 0)
-        return handle
 
     def release(self) -> None:
         for program in self._programs.values():

@@ -115,6 +115,22 @@ class TestTriangles:
         )
         assert buffer[1, 1].tolist() == [255, 0, 0, 128]
 
+    def test_vertex_colors_ignore_the_picture(self) -> None:
+        """obj.drawpoly は色で塗るときも今の絵を渡す 絵を Rust の版へ渡すと受け付けずに
+        例外になり、台本ごと失敗に数えていた（#593） 色だけで塗った物と同じになること"""
+        with_picture = np.zeros((10, 10, 4), np.uint8)
+        alone = np.zeros((10, 10, 4), np.uint8)
+        texture = np.full((4, 4, 4), 200, np.uint8)
+        green = (0.0, 1.0, 0.0, 1.0)
+        points = ((-5, -5), (5, -5), (-5, 5))
+        uvs = ((0.0, 0.0), (1.0, 0.0), (0.0, 1.0))
+        raster.draw_triangle(
+            with_picture, points, texture=texture, uvs=uvs, colors=(green, green, green)
+        )
+        raster.draw_triangle(alone, points, colors=(green, green, green))
+        assert np.array_equal(with_picture, alone)
+        assert with_picture[1, 1].tolist() == [0, 255, 0, 255]
+
 
 class TestRustTriangles:
     """「通常」の三角形は Rust の版が描く（#593） numpy の版と画素まで同じであること"""

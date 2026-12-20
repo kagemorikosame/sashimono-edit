@@ -95,6 +95,9 @@ class ScriptEntry:
     #: AviUtl2 本体の隣の ``script.*2`` から読んだ物か（#593） 本体の物は .aup2 に
     #: ``発光(シーンチェンジ)`` のように名前だけで書かれ、ファイル名を添えない
     builtin: bool = False
+    #: .aup2 から名前だけで引けるか 本体の物と、本体の物を利用者が同じ所へ置いて差し替えた物
+    #: 差し替えた物は本体の物ではない（:attr:`builtin` は偽）が、.aup2 には名前だけで書かれる
+    by_name: bool = False
 
     @property
     def label(self) -> str:
@@ -238,13 +241,17 @@ class ScriptCatalog:
             # 本体の物をいちばん先に読む 同じ識別子は後に読んだ利用者の物が勝つ
             for path in _builtin_files(self.builtin):
                 for entry in self._read(self.builtin, path):
-                    self._entries[entry.identifier] = replace(entry, builtin=True)
+                    self._entries[entry.identifier] = replace(entry, builtin=True, by_name=True)
         for root in self.roots:
             if not root.exists():
                 continue
             for path in sorted(_script_files(root)):
                 for entry in self._read(root, path):
-                    self._entries[entry.identifier] = entry
+                    replaced = self._entries.get(entry.identifier)
+                    # 本体の物を差し替えた物は、本体の物と同じく名前だけで引けるままにする
+                    # 外すと .aup2 の読み込みで見つからず、真ん中で入れ替える
+                    by_name = replaced is not None and replaced.by_name
+                    self._entries[entry.identifier] = replace(entry, by_name=by_name)
         return self.all()
 
     def register_all(self) -> int:
@@ -258,6 +265,20 @@ class ScriptCatalog:
             registry.register(entry.definition(), replace=True)
             count += 1
         return count
+
+    def rescan_builtin(self, folder: Path | None) -> int:
+        """本体の台本の置き場を ``folder`` に替えて読み直す 戻り値は新しく見つかった本体の台本の数
+
+        読まなくなった本体の台本は登録簿からも外す 残すと、画面や AI が使える効果として
+        見せるのに、描く側には走らせる本文が無い 利用者の台本は残す（読み直しで差し替わる）
+        """
+        before = {key for key, entry in self._entries.items() if entry.builtin}
+        self.builtin = folder
+        self.scan()
+        self.register_all()
+        for gone in before - set(self._entries):
+            registry.unregister(gone)
+        return len({key for key, entry in self._entries.items() if entry.builtin} - before)
 
     def all(self) -> tuple[ScriptEntry, ...]:
         return tuple(sorted(self._entries.values(), key=lambda e: (e.kind, e.label)))

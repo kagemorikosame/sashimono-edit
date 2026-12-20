@@ -213,6 +213,12 @@ def draw_triangle(
     画素の真ん中が三角形の中にある画素を塗る 隣り合う三角形の境目が
     二重に塗られて濃くなったり、隙間が空いたりしないよう、辺の上は片側だけに含める
     """
+    if colors is not None:
+        # 頂点の色で塗るときは絵を読まない（numpy の版も色を先に見る） obj.drawpoly は
+        # 色で塗るときも今の絵を渡してくるので、そのまま Rust の版へ渡すと受け付けずに
+        # 例外になり、台本ごと失敗に数えていた
+        texture = None
+        uvs = None
     if blend == "none" and _native_ready(buffer, texture):
         # 「通常」は Rust の版で描く（#593 本体の 図形ワイプ が 1 コマに 600 を越える四角形を
         # 描き、numpy の版では 1 コマ 50ms かかった） 決まりと値はこの関数と同じ

@@ -24,12 +24,15 @@ from sashimono.compat.aviutl.catalog import (
 from sashimono.compat.aviutl.control import lua_value, parse_control
 from sashimono.compat.aviutl.hlsl import HlslError, shader_blocks, translate_pixel_shader
 from sashimono.compat.aviutl.mapping import _number_text, map_object, script_filter_effects
-from sashimono.compat.aviutl.objapi import FRAMEBUFFER, ObjApi, ObjectState
+from sashimono.compat.aviutl.objapi import FRAMEBUFFER, MAX_BUFFERS, ObjApi, ObjectState
 from sashimono.compat.aviutl.report import CompatibilityReport
 from sashimono.compat.aviutl.runtime import LuaScriptRuntime, blank_image
 from sashimono.core.model import AnimatedValue
 from sashimono.core.timebase import FrameRate
+from sashimono.effects.definition import registry
 from sashimono.effects.spec import ColorSpec
+from sashimono.engine.gpu import GLContextError, OffscreenGLContext
+from sashimono.engine.gpu.glutil import VERTEX_SHADER, Program
 from sashimono.engine.render.scripts import scene_change_progress
 
 RATE = FrameRate(30)
@@ -59,6 +62,18 @@ obj.pixelshader("paint","framebuffer",{"object"},{0.5},"draw")
 
 #: 下のフォルダに置いた物 本体の物として読まない
 NESTED = "@下の物(シーンチェンジ)\nobj.draw()\n"
+
+
+@pytest.fixture
+def gl() -> Iterator[OffscreenGLContext]:
+    """移した GLSL を実際に通すための GL"""
+    try:
+        context = OffscreenGLContext()
+    except GLContextError as exc:
+        pytest.skip(f"OpenGL コンテキストを作れない: {exc}")
+    with context:
+        yield context
+    context.release()
 
 
 @pytest.fixture
@@ -121,6 +136,18 @@ class TestCatalog:
         assert not found.builtin
 
 
+class TestRescan:
+    def test_switching_off_takes_the_builtin_out_of_the_registry(self, install: Path) -> None:
+        # 読まなくなった本体の台本が登録簿に残ると、画面や AI は使える効果として見せるのに、
+        # 描く側には走らせる本文が無い
+        catalog = ScriptCatalog(roots=())
+        assert catalog.rescan_builtin(install) == 2
+        kinds = [entry.identifier for entry in catalog.of_kind("scn")]
+        assert all(registry.get(kind) is not None for kind in kinds)
+        assert catalog.rescan_builtin(None) == 0
+        assert all(registry.get(kind) is None for kind in kinds)
+
+
 class TestMapping:
     def _mapped(self, install: Path, body: str) -> tuple[object, CompatibilityReport]:
         catalog = ScriptCatalog(roots=(), builtin=install)
@@ -140,6 +167,24 @@ class TestMapping:
         assert float(effect.params["track0"].at(0)) == 5.0
         assert not report.missing
 
+    def test_a_user_replacement_is_found_by_name(self, install: Path, tmp_path: Path) -> None:
+        # 利用者が本体の物を同じ所へ置いて直すと、本体の印が外れて名前で引けず、
+        # 直した物を使わずに真ん中で入れ替えていた
+        root = tmp_path / "scripts"
+        root.mkdir()
+        (root / "script.scn2").write_text("@倒れる(シーンチェンジ)\nobj.draw()\n", "utf-8")
+        catalog = ScriptCatalog(roots=(root,), builtin=install)
+        catalog.scan()
+        set_script_catalog(catalog)
+        report = CompatibilityReport()
+        text = HEAD + "[0]\nlayer=1\nframe=0,29\n[0.0]\neffect.name=倒れる(シーンチェンジ)\n"
+        mapped = map_object(parse_aup2(text).root.objects[0], RATE, report=report)
+        assert mapped is not None
+        (effect,) = mapped.clip.effects
+        (entry,) = [e for e in catalog.of_kind("scn") if e.identifier == effect.kind]
+        assert not entry.builtin and entry.source.strip() == "obj.draw()"
+        assert not report.missing
+
     def test_values_are_read_by_label(self, install: Path) -> None:
         # AviUtl2 は台本の項目を見出しの名前で保存する ``track0`` の名前で探すと既定へ落ちる
         mapped, report = self._mapped(
@@ -157,7 +202,8 @@ class TestValues:
         # ``5e-15`` は値の読み方が数として読めず、既定の値へ落ちる
         text = _number_text(5e-15)
         assert "e" not in text.lower()
-        assert float(text) == pytest.approx(5e-15)
+        # 既定の approx は 1e-12 の差まで許し、0 を返しても通ってしまう
+        assert float(text) == pytest.approx(5e-15, rel=1e-6, abs=0.0)
 
     def test_an_empty_colour_is_nil(self) -> None:
         # ``--color@col:色,nil`` の空は「色を付けない」 白として渡すと台本が白へ塗る
@@ -173,6 +219,35 @@ class TestValues:
         (effect,) = script_filter_effects("単色化", {"color": 0xCE9500})
         assert effect.params["keep_luma"] is True
         assert effect.params["manner"] == "aviutl"
+
+    def test_a_later_monochrome_hides_the_earlier(self) -> None:
+        # AviUtl2 は 輝度を保持する 単色化 を続けて置くと後の色だけで塗る（黒→赤→灰色が黒の
+        # まま） 順に掛けると赤で上がった明るさが残り、灰色の階調で最大 27 ずれた
+        text = (
+            HEAD + "[0]\nlayer=1\nframe=0,29\n[0.0]\neffect.name=図形\n"
+            "[0.1]\neffect.name=単色化\n強さ=100.0\n色=ff0000\n輝度を保持する=1\n"
+            "[0.2]\neffect.name=単色化\n強さ=100.0\n色=808080\n輝度を保持する=1\n"
+        )
+        report = CompatibilityReport()
+        mapped = map_object(parse_aup2(text).root.objects[0], RATE, report=report)
+        assert mapped is not None
+        fills = [e for e in mapped.clip.effects if e.kind == "fill"]
+        assert len(fills) == 1
+        colour = fills[0].params["color"]
+        assert isinstance(colour, tuple)
+        assert colour[:3] == pytest.approx((128 / 255,) * 3, abs=1e-3)
+
+    def test_a_weaker_monochrome_is_not_hidden(self) -> None:
+        # 強さを下げた物は前の色が混ざるので、どちらも残す
+        text = (
+            HEAD + "[0]\nlayer=1\nframe=0,29\n[0.0]\neffect.name=図形\n"
+            "[0.1]\neffect.name=単色化\n強さ=100.0\n色=ff0000\n輝度を保持する=1\n"
+            "[0.2]\neffect.name=単色化\n強さ=50.0\n色=808080\n輝度を保持する=1\n"
+        )
+        mapped = map_object(parse_aup2(text).root.objects[0], RATE, report=CompatibilityReport())
+        assert mapped is not None
+        fills = [e for e in mapped.clip.effects if e.kind == "fill"]
+        assert len(fills) == 2
 
     def test_the_progress_reaches_one_on_the_last_frame(self) -> None:
         # ``コマ / 長さ`` では最後のコマでも 1 に届かず、半分で切り替える台本が 1 コマ遅れる
@@ -244,6 +319,65 @@ class TestObjApi:
         assert FRAMEBUFFER == "frm"
 
 
+def _shader_api(state: ObjectState, report: CompatibilityReport) -> ObjApi:
+    """GPU の代わりに出力先の大きさの空の絵を返す係で ``obj.pixelshader`` を走らせる"""
+
+    def run(
+        shader: object, images: list[object], size: tuple[int, int], numbers: object
+    ) -> np.ndarray:
+        del shader, images, numbers
+        return blank_image(*size)
+
+    return ObjApi(state, report=report, run_shader=run, shaders=shader_blocks(BUILTIN))
+
+
+class TestShaderOutputs:
+    def test_new_buffers_are_capped(self) -> None:
+        # 台本が毎回違う名前へ描くと、画面 1 枚ぶんの絵が上限なく溜まってメモリを使い切る
+        state = ObjectState(image=blank_image(4, 4), screen_w=8, screen_h=6)
+        state.framebuffer = lambda: blank_image(8, 6)
+        report = CompatibilityReport()
+        api = _shader_api(state, report)
+        for index in range(MAX_BUFFERS + 8):
+            api.lua_pixelshader("paint", f"cache:{index}", "framebuffer")
+        assert len(state.buffers) <= MAX_BUFFERS
+        assert report.missing["obj.pixelshader（バッファの数が上限を超えた）"] == 8
+
+    def test_effects_on_the_target_are_not_dropped(self) -> None:
+        # 重ねる先に積んだぼかしを掛けずに重ねて捨てると、ぼかしが黙って消える
+        # 掛けられない（GPU が無い）ときは効果を残し、重ねずに数える
+        state = ObjectState(image=blank_image(4, 4), screen_w=8, screen_h=6)
+        state.framebuffer = lambda: blank_image(8, 6)
+        report = CompatibilityReport()
+        api = _shader_api(state, report)
+        api.lua_effect("ぼかし", "範囲", 5)
+        assert len(state.effects) == 1
+        api.lua_pixelshader("paint", "object", "framebuffer", None, "mask")
+        assert len(state.effects) == 1
+        assert report.missing["obj.pixelshader（重ねる先の効果を先に掛けられない）"] == 1
+
+
+class TestEmbeddedText:
+    def test_text_lua_does_not_reach_the_gpu(self) -> None:
+        # テキスト欄の Lua は作品の文字の中に書ける 開いただけの作品が GPU を使えると、
+        # 重いシェーダ 1 つでプレビューと書き出しが止まりうる
+        called: list[object] = []
+
+        def run(*args: object) -> np.ndarray:
+            called.append(args)
+            return blank_image(4, 4)
+
+        report = CompatibilityReport()
+        runtime = LuaScriptRuntime(report=report, run_shader=run)
+        text = (
+            "<?--[[pixelshader@p:\n"
+            "float4 p(float4 q : SV_Position) : SV_Target { return q; }\n"
+            ']]\nobj.pixelshader("p","object",{})?>'
+        )
+        runtime.expand_text(text, ObjectState(image=blank_image(4, 4)))
+        assert called == []
+
+
 class TestHlsl:
     def test_the_block_is_found_by_name(self) -> None:
         # 壊れると obj.pixelshader が登録名を引けず、図形ワイプ が素通しになる
@@ -255,7 +389,7 @@ class TestHlsl:
         assert shader.textures == ("before",)
         # float の後の float2 は同じ 16 バイトの組に入る（1 と 2 番）
         assert shader.constants == 3
-        assert "#define shift (vec2(u_constants[1], u_constants[2]))" in shader.source
+        assert "shift = vec2(u_constants[1], u_constants[2]);" in shader.source
         assert "_fetch(before, ivec2(ivec2(pos.xy)))" in shader.source
         assert "1.0f" not in shader.source
 
@@ -266,7 +400,23 @@ class TestHlsl:
             "float4 main(float4 pos : SV_Position) : SV_Target { return float4(a, b.x); }\n"
         )
         shader = translate_pixel_shader(hlsl, "main")
-        assert "#define b (vec2(u_constants[4], u_constants[5]))" in shader.source
+        assert "b = vec2(u_constants[4], u_constants[5]);" in shader.source
+
+    def test_an_entry_named_main_compiles(self, gl: object) -> None:
+        # 入口を HLSL の名前のまま残すと、登録名 main の物が GLSL の void main() と重なって通らない
+        del gl
+        hlsl = "float4 main(float4 pos : SV_Position) : SV_Target { return float4(1, 0, 0, 1); }\n"
+        Program(VERTEX_SHADER, translate_pixel_shader(hlsl, "main").source).release()
+
+    def test_a_constant_named_like_a_component_compiles(self, gl: object) -> None:
+        # 定数を #define で置くと、a という定数が c.a の成分の読みまで書き換えて通らない
+        del gl
+        hlsl = (
+            "Texture2D t : register(t0);\n"
+            "cbuffer c : register(b0) { float a; };\n"
+            "float4 main(float4 pos : SV_Position) : SV_Target { return t[int2(pos.xy)] * a; }\n"
+        )
+        Program(VERTEX_SHADER, translate_pixel_shader(hlsl, "main").source).release()
 
     def test_a_glsl_keyword_used_as_a_name_is_renamed(self) -> None:
         # 壊れると本体の 図形ワイプ（引数の名前が input）の GLSL が通らず素通しになる
@@ -278,6 +428,13 @@ class TestHlsl:
         hlsl = "float4x4 m;\nfloat4 main(float4 pos : SV_Position) : SV_Target { return pos; }\n"
         with pytest.raises(HlslError, match="行列"):
             translate_pixel_shader(hlsl, "main")
+        loop = (
+            "float4 main(float4 pos : SV_Position) : SV_Target {\n"
+            "    float4 c = 0; for (int i = 0; i < 9; i++) { c += 0.1; } return c; }\n"
+        )
+        # 繰り返しは GPU が回し切るまで戻らず、Lua の命令数の上限でも止められない
+        with pytest.raises(HlslError, match="繰り返し"):
+            translate_pixel_shader(loop, "main")
         with pytest.raises(HlslError, match="入口"):
             translate_pixel_shader("float4 other() : SV_Target { return 0; }", "main")
 

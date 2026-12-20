@@ -1057,6 +1057,12 @@ def map_object(
             if merged is not None:
                 effects[-1] = merged
                 continue
+        if effect is not None and effects and _hides_fill(effects[-1], effect):
+            # 輝度を保持する 単色化 を続けて置くと、AviUtl2 は前の色を残さず後の色だけで塗る
+            # （#593 黒→赤→灰色が黒になる 測った差 0.00〜0.14） こちらの塗りは明るさを
+            # 0〜1 で切るので、順に掛けると前の色の明るさが残って最大 27 ずれる
+            effects[-1] = effect
+            continue
         if effect is not None:
             effects.append(effect)
             if entry.name == "クリッピング":
@@ -2652,6 +2658,28 @@ def script_filter_kind(name: str) -> str | None:
     return _FILTERS.get(name)
 
 
+def _hides_fill(earlier: Effect, later: Effect) -> bool:
+    """後の 単色化 が前の 単色化 を覆い隠すか（どちらも強さ 100 で輝度を保持する AviUtl2 の物）"""
+    return _full_fill(earlier) and _full_fill(later)
+
+
+def _full_fill(effect: Effect) -> bool:
+    """強さ 100 で輝度を保持する、AviUtl2 の効き方の 単色化 か 強さが動く物は違う"""
+    if effect.kind != "fill" or effect.params.get("manner") != "aviutl":
+        return False
+    keep = effect.params.get("keep_luma")
+    value = effect.params.get("amount")
+    if isinstance(value, AnimatedValue):
+        if value.is_animated:
+            return False
+        amount = float(value.static)
+    elif isinstance(value, (int, float)):
+        amount = float(value)
+    else:
+        return False
+    return keep is True and amount >= 100.0
+
+
 def script_filter_effects(
     name: str, values: dict[str, float | str], *, report: CompatibilityReport | None = None
 ) -> tuple[Effect, ...]:
@@ -2976,7 +3004,8 @@ def _find_script(name: str, kind: str) -> ScriptEntry | None:
         or next((item for item in singles if not item.name), None)
         # AviUtl2 本体の ``script.*2`` の物は ``発光(シーンチェンジ)`` のように名前だけで
         # 書かれる（#593） ファイル名で引けないので見出しで引く 利用者の物より後に見る
-        or next((item for item in candidates if item.builtin and item.name == label), None)
+        # 本体の物を利用者が差し替えた物も同じ名前で書かれるので、そちらも引く
+        or next((item for item in candidates if item.by_name and item.name == label), None)
     )
 
 

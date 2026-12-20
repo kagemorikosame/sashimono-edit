@@ -262,8 +262,39 @@ class TestMappedDraw:
             result = compositor.read()
             compositor.release()
             texture.release()
+        # 黒一色でも argmax は 0 で揃うので、どの行にも線があることを先に見る
+        assert all(int(result[row, :, 0].max()) > 128 for row in range(2, 30))
         centres = [float(np.argmax(result[row, :, 0])) for row in range(2, 30)]
         assert max(centres) - min(centres) <= 1.0, centres
+        # 上は絵の半分の幅を引き伸ばすので線が太く、下は絵の全体なので細い 台形を捨てて
+        # 絵全体を貼ると上下が同じ太さになる
+        top = int((result[3, :, 0] > 128).sum())
+        bottom = int((result[28, :, 0] > 128).sum())
+        assert top > bottom, (top, bottom)
+
+    def test_a_flat_cut_out_keeps_its_row(self, gl_context: OffscreenGLContext) -> None:
+        # 四隅が一直線に潰れた切り出し（絵の 1 行を引き伸ばす）は射影変換に解けない 解けないと
+        # 前は絵全体を貼っていた 指定した行の色が四角形いっぱいに出ること
+        picture = np.zeros((32, 32, 4), dtype=np.uint8)
+        picture[..., 3] = 255
+        picture[8, :, 0] = 255
+        row = 8.5 / 32
+        with gl_context:
+            compositor = Compositor(32, 32)
+            texture = Texture.from_array(picture)
+            compositor.begin((0.0, 0.0, 0.0, 1.0))
+            full = Placement(0, 0, 32, 32)
+            compositor.draw_mapped(
+                texture.handle,
+                source=full,
+                anchor=full,
+                corners=((0.0, 0.0), (32.0, 0.0), (32.0, 32.0), (0.0, 32.0)),
+                uv=((0.0, row), (1.0, row), (1.0, row), (0.0, row)),
+            )
+            result = compositor.read()
+            compositor.release()
+            texture.release()
+        assert int(result[..., 0].min()) > 200
 
     def test_blend_modes_work_on_a_quad_too(self, gl_context: OffscreenGLContext) -> None:
         # 四角形の描画だけ合成モードを無視すると、傾けた板だけ通常で重なる

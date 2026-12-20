@@ -111,6 +111,10 @@ _UNSUPPORTED = (
     (re.compile(r"\bclip\s*\("), "clip"),
     (re.compile(r"\bTexture(?:1D|3D|Cube|2DArray)\b|\bRWTexture"), "2 次元でない資源"),
     (re.compile(r"\.(?:Load|SampleLevel|SampleGrad|SampleBias|Gather)\s*\("), "資源の読み方"),
+    # 繰り返しは描くのと同じ処理の中で GPU が回し切るまで戻らず、Lua の命令数の上限でも
+    # 止められない 作品の台本 1 つでプレビューと書き出しが止まりうるので移さない
+    # 本体の台本（図形ワイプ）は繰り返しを使わない
+    (re.compile(r"\b(?:for|while|do)\b"), "繰り返し"),
 )
 
 #: GLSL の予約語のうち HLSL で名前に使える物
@@ -193,7 +197,7 @@ def translate_pixel_shader(hlsl: str, entry: str) -> PixelShader:
     body = _TEXTURE.sub("", body)
     body = _SAMPLER.sub("", body)
 
-    uniforms, constants, body = _constants(body)
+    uniforms, setup, constants, body = _constants(body)
     body = _signature(body, entry)
     for name in textures.values():
         body = _texel_reads(body, name)
@@ -201,6 +205,7 @@ def translate_pixel_shader(hlsl: str, entry: str) -> PixelShader:
     for hlsl_name, glsl_name in sorted(_TYPES.items(), key=lambda item: -len(item[0])):
         body = re.sub(rf"\b{hlsl_name}\b", glsl_name, body)
         uniforms = re.sub(rf"\b{hlsl_name}\b", glsl_name, uniforms)
+        setup = re.sub(rf"\b{hlsl_name}\b", glsl_name, setup)
     for hlsl_name, glsl_name in _FUNCTIONS.items():
         body = re.sub(rf"\b{hlsl_name}\s*\(", f"{glsl_name}(", body)
     body = _FLOAT_SUFFIX.sub(lambda match: match.group(0)[:-1], body)
@@ -216,7 +221,8 @@ def translate_pixel_shader(hlsl: str, entry: str) -> PixelShader:
             _HELPERS,
             body,
             "void main() {",
-            f"    vec4 color = {entry}(vec4(gl_FragCoord.xy, gl_FragCoord.z, 1.0), v_uv);",
+            setup,
+            f"    vec4 color = {_ENTRY}(vec4(gl_FragCoord.xy, gl_FragCoord.z, 1.0), v_uv);",
             # 返すのは事前乗算 読み戻した側がストレートの絵として使うので、ここで戻す
             "    float alpha = clamp(color.a, 0.0, 1.0);",
             "    frag_color = alpha > 0.0 ? vec4(clamp(color.rgb / alpha, 0.0, 1.0), alpha)"
@@ -236,8 +242,16 @@ def _strip_comments(text: str) -> str:
     return re.sub(r"//[^\n]*", "", text)
 
 
+#: 移した入口の名前 HLSL の名前のままだと、``main`` という登録名で GLSL の ``main`` と重なる
+_ENTRY = "_hlsl_entry"
+
+
 def _signature(body: str, entry: str) -> str:
-    """入口の引数から意味付け（``: SV_Position``）を外し、2 つの引数の形にそろえる"""
+    """入口の引数から意味付け（``: SV_Position``）を外し、2 つの引数の形にそろえる
+
+    入口は :data:`_ENTRY` へ名前を替える ``main`` のまま残すと、引数と戻り値を持つ ``main`` と
+    GLSL の ``void main()`` が並んで通らない
+    """
     pattern = re.compile(rf"\bfloat4\s+{entry}\s*\((?P<args>[^)]*)\)\s*:\s*SV_Target\d?\s*\{{")
     match = pattern.search(body)
     if match is None:
@@ -259,7 +273,7 @@ def _signature(body: str, entry: str) -> str:
             uv = declaration[1]
         else:
             raise HlslError(f"入口の引数の意味付け {semantic} は移せない")
-    head = f"float4 {entry}(float4 {position}, float2 {uv}) {{"
+    head = f"float4 {_ENTRY}(float4 {position}, float2 {uv}) {{"
     return body[: match.start()] + head + body[match.end() :]
 
 
@@ -290,18 +304,21 @@ def _texel_reads(body: str, name: str) -> str:
     return "".join(out)
 
 
-def _constants(body: str) -> tuple[str, int, str]:
-    """``cbuffer … : register(b0)`` を、定数の配列から値を取る大域の定義にする
+def _constants(body: str) -> tuple[str, str, int, str]:
+    """``cbuffer … : register(b0)`` を、定数の配列から値を取る大域の変数にする
 
+    返すのは 宣言・``main`` の頭で値を入れる文・定数の数・残りの本文
     HLSL の定数は 4 つの float を 1 組に詰め、ベクトルは組の境をまたがない
     ``obj.pixelshader`` の定数の配列はその並びのまま渡る（lua.txt「float の配列として設定」）
+    ``#define`` で置き換えると、``a`` という定数が ``c.a`` の成分の読みまで書き換えて通らない
     """
     match = _CBUFFER.search(body)
     if match is None:
         if re.search(r"\bcbuffer\b", body):
             raise HlslError("register(b0) でない定数は移せない")
-        return "", 0, body
+        return "", "", 0, body
     lines: list[str] = []
+    setup: list[str] = []
     offset = 0
     for member in match.group("body").split(";"):
         if not member.strip():
@@ -318,8 +335,9 @@ def _constants(body: str) -> tuple[str, int, str]:
             value = f"{kind}({parts[0]})"
         else:
             value = parts[0] if width == 1 else f"{kind}({', '.join(parts)})"
-        lines.append(f"#define {name} ({value})")
+        lines.append(f"{kind} {name};")
+        setup.append(f"    {name} = {value};")
         offset += width
     count = max(offset, 1)
     uniforms = f"uniform float u_constants[{count}];\n" + "\n".join(lines)
-    return uniforms, count, body[: match.start()] + body[match.end() :]
+    return uniforms, "\n".join(setup), count, body[: match.start()] + body[match.end() :]

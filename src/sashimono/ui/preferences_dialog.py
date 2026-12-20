@@ -422,8 +422,12 @@ class AviUtl2FolderField(QWidget):
         layout.addWidget(reset)
 
     def folder(self) -> str:
-        """選んだフォルダ 空は関連付けから探す"""
-        return self.line.text().strip()
+        """選んだフォルダ 空は関連付けから探す
+
+        空白は削らない 欄は選ぶだけで手で打たないので余分な空白は入らず、Linux と macOS では
+        末尾に空白を持つフォルダも選べる 削ると別の場所を指して本体を見つけられない
+        """
+        return self.line.text()
 
     def _choose(self) -> None:
         chosen = QFileDialog.getExistingDirectory(

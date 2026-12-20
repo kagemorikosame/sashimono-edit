@@ -4828,10 +4828,18 @@ class MainWindow(QMainWindow):
         """
         from sashimono.compat.aviutl.catalog import builtin_script_folder, script_catalog
 
-        catalog = script_catalog()
-        catalog.builtin = builtin_script_folder()
-        catalog.scan()
-        catalog.register_all()
+        found = script_catalog().rescan_builtin(builtin_script_folder())
+        if found:
+            # 本体が分からないうちに読んだ .aup2 の場面切り替えは、真ん中で入れ替える形で
+            # 作品に入っている 台本を後から見つけても置き換わらないので、読み直しを促す
+            self.statusBar().showMessage(
+                tr(
+                    "AviUtl2 本体のシーンチェンジを {count} 本読みました すでに読み込んだ"
+                    " .aup2 の場面切り替えは、読み込み直すと本体の台本で描きます",
+                    count=found,
+                ),
+                15000,
+            )
 
     def reload_scripts(self) -> int:
         """置き場の AviUtl スクリプトを読み直し、読み込んだ本数を返す

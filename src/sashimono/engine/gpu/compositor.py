@@ -994,16 +994,17 @@ class Compositor:
 _UNIT_CORNERS: Corners = ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0))
 
 
-def _uv_homography(uv: Corners) -> np.ndarray | None:
-    """四角形の 0..1 から、切り出す四隅（0..1）への射影変換 解けなければ四隅の外接矩形
+def _uv_homography(uv: Corners) -> np.ndarray:
+    """四角形の 0..1 から、切り出す四隅（0..1）への射影変換 解けなければ平行四辺形の写し
 
-    四隅が一直線に潰れた切り出しは射影変換に解けない 描かないより、外接矩形を貼る方が
-    前の作り（四隅を線形に混ぜる）に近い
+    四隅が一直線に潰れた切り出し（絵の 1 行を引き伸ばす物）は射影変換に解けない 左上・右上・
+    左下の 3 つで決まる一次の写しにすれば、潰れていても指定した行や列を読む 外接矩形へ
+    逃がすと、高さ 0 の行は外接矩形も解けず、絵全体を貼っていた
     """
     rows = homography(_UNIT_CORNERS, uv)
     if rows is not None:
         return rows
-    xs = [point[0] for point in uv]
-    ys = [point[1] for point in uv]
-    box = ((min(xs), min(ys)), (max(xs), min(ys)), (max(xs), max(ys)), (min(xs), max(ys)))
-    return homography(_UNIT_CORNERS, box)
+    (x0, y0), (x1, y1), _, (x3, y3) = uv
+    return np.array(
+        [[x1 - x0, x3 - x0, x0], [y1 - y0, y3 - y0, y0], [0.0, 0.0, 1.0]], dtype=np.float64
+    )

@@ -551,8 +551,10 @@ class LuaScriptRuntime:
             load_script_module=self.load_script_module,
             emit=emit,
             apply_effects=self._apply_effects,
-            run_shader=self._run_shader,
-            shaders=self._shader_blocks(source),
+            # テキスト欄に埋め込んだ Lua には GPU を渡さない 作品の文字の中に書けるので、
+            # 開いただけの作品が GPU を使う道を増やさない 本体と配布の台本だけが使う
+            run_shader=self._run_shader if emit is None else None,
+            shaders=self._shader_blocks(source) if emit is None else {},
         )
         with self._lock:
             self._folder = folder

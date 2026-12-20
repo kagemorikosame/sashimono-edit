@@ -756,7 +756,7 @@ class ObjApi:
                 return
         effects = self.state.effects
         if effects and _replaces_fill(effects[-1], original, params):
-            # 明るさを保つ 単色化 を重ねても、色は後の物だけで決まる（明るさは元の絵のまま）
+            # 明るさを保つ 単色化 を重ねても、AviUtl2 は後の色だけで塗る（:func:`_replaces_fill`）
             # 本体の 図形で隠す(シーンチェンジ) は図形を描くたびに積み、1 コマで 2700 回の
             # GPU のパスになっていた（1 コマ 128ms） 前の物を差し替えて 1 回にする（#593）
             effects[-1] = EffectRequest(kind=kind, params=params, original=original)
@@ -1625,13 +1625,41 @@ class ObjApi:
         if size is None:
             self._report.note_missing(f'obj.pixelshader（出力先 "{target}"）')
             return
+        if (
+            destination.startswith("cache:")
+            and destination not in self.state.buffers
+            and len(self.state.buffers) >= MAX_BUFFERS
+        ):
+            # 名前は台本が決める 毎回違う名前へ描かれると画面 1 枚ぶんずつ溜まる
+            # （:meth:`lua_copybuffer` と同じ上限） GPU に描かせる前に断る
+            self._report.note_missing("obj.pixelshader（バッファの数が上限を超えた）")
+            return
+        mode = str(blend or "copy")
+        if mode != "copy" and not self._settle_target(destination):
+            # 重ねる先に積んだ効果を先に掛けられない 掛ける前の絵へ重ねて効果を捨てると、
+            # 積んだぼかしが黙って消える 効果は残し、描いた物は捨てて数える
+            self._report.note_missing("obj.pixelshader（重ねる先の効果を先に掛けられない）")
+            return
         numbers = _table_values(constants) if _is_table(constants) else []
         try:
             result = self._run_shader(shader, images, size, numbers)
         except Exception as exc:  # 移した GLSL が通らない 描画ごと止めずに数えて残す
             self._report.note_missing(f"obj.pixelshader（GLSL が通らない: {type(exc).__name__}）")
             return
-        self._put_shader_result(destination, result, str(blend or "copy"))
+        self._put_shader_result(destination, result, mode)
+
+    def _settle_target(self, destination: str) -> bool:
+        """``obj.pixelshader`` の重ねる先に積んだ効果を先に掛ける 残らなければ真
+
+        重ねる（``draw`` ``add`` ``mask``）先の絵は、積んだ効果を掛けた後の物でなければ
+        ならない 資源に同じ絵を入れたときだけ掛けていて、入れないと掛ける前の絵へ重ねていた
+        """
+        if destination == "obj":
+            return self._settle_effects("obj.pixelshader")
+        if destination in self.state.buffers:
+            self._settle_buffer(destination, "obj.pixelshader")
+            return not self.state.buffer_effects.get(destination)
+        return True
 
     def _shader_resource(self, name: str) -> np.ndarray | None:
         """``obj.pixelshader`` の資源の絵（ストレートの RGBA）"""
@@ -1863,9 +1891,11 @@ def _table_values(value: Any) -> list[float]:
 def _replaces_fill(last: EffectRequest, original: str, params: dict[str, float | str]) -> bool:
     """続けて積んだ 単色化 が、前の 単色化 を差し替えてよいか
 
-    明るさを保つ（AviUtl2 の既定）強さ 100 の 単色化 は、塗る色の明るさを元の絵の明るさへ
-    そろえる 2 回目はその明るさのまま色だけを塗り替えるので、1 回目は結果に残らない
-    強さを下げた物や明るさを保たない物は前の色が混ざるので差し替えない
+    明るさを保つ（AviUtl2 の既定）強さ 100 の 単色化 を続けて掛けると、AviUtl2 は前の色を
+    残さず後の色だけで塗る AviUtl2 に描かせて確かめた（#593 灰色の階調に 黒→赤→灰色 を
+    掛けると黒のまま 後の物だけとの差 0.00〜0.14） こちらの塗りは明るさを 0〜1 で切るので、
+    順に掛けると前の色で上がった明るさが残り、差が 3.6〜24.9 になる 差し替えないと AviUtl2 と
+    違う絵になる 強さを下げた物や明るさを保たない物は前の色が混ざるので差し替えない
     """
     if original != "単色化" or last.original != "単色化":
         return False
