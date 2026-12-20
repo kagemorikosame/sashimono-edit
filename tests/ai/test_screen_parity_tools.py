@@ -37,6 +37,7 @@ from sashimono.core.model import (
 )
 from sashimono.core.projection import source_seconds_at
 from sashimono.effects import registry
+from sashimono.effects.scenery import SNOW, drawing_kind
 from sashimono.effects.sources import GROUP, TEXT, TRANSITION
 from tests.ai.conftest import FakeHost
 from tests.ai.test_operations import run
@@ -291,6 +292,14 @@ class TestPlacingFilters:
         assert located[1].source is not None and located[1].source.kind == "rain"
         with pytest.raises(ToolError, match="風景の種類"):
             run(host, "add_scenery", kind="fog")
+
+    def test_a_scenery_drawing_is_not_stacked_on_an_ordinary_clip(self, host: FakeHost) -> None:
+        """風景を描くシェーダは下の絵を読まずに上書きする 積めると AI が元の絵を消せる"""
+        clip = _text_clip(host)
+        before = host.document.project
+        with pytest.raises(ToolError, match="そのエフェクトはありません"):
+            run(host, "add_effect", clip_id=str(clip.id), kind=drawing_kind(SNOW.kind))
+        assert host.document.project == before
 
     @pytest.mark.parametrize("bad", ({"duration": 1.5}, {"at_frame": "10"}))
     def test_a_placement_that_is_not_a_whole_frame_is_refused(

@@ -10,6 +10,7 @@ AviUtl のオブジェクトは「中身 1 つ + フィルタの列」ででき�
 
 from __future__ import annotations
 
+import itertools
 import math
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
@@ -55,7 +56,7 @@ from sashimono.core.model import (
 from sashimono.core.timebase import FrameRate
 from sashimono.effects.definition import EffectDefinition, registry
 from sashimono.effects.optics import MAX_PARTICLES
-from sashimono.effects.region import PARTIAL_FILTER
+from sashimono.effects.region import FEATHER_ASPECT_LIMIT, PARTIAL_FILTER
 from sashimono.effects.scenery import (
     CLOUDS,
     FLARE,
@@ -1909,7 +1910,8 @@ def _partial_filter(entry: ExoEntry, points: tuple[int, ...], log: Compatibility
     if shape == "rect":
         feather = 2.0 * spread * across
         if across > 0.0:
-            feather_aspect = min(down / across * 100.0, 1000.0)
+            # 縦横比 99.99 で 1 万倍になる 切ると縦のぼかしが AviUtl2 より狭くなる
+            feather_aspect = min(down / across * 100.0, FEATHER_ASPECT_LIMIT)
     _note_dropped(
         entry,
         {
@@ -2024,8 +2026,7 @@ def _particle_output(entry: ExoEntry, points: tuple[int, ...], log: Compatibilit
     rate = track("出力頻度", 20.0)
     # 同時に居る粒は 1 秒の数 x 寿命 描く側は MAX_PARTICLES を超えた古い粒を描かないので、
     # 黙って消さずに記録する 頻度が動くなら、いちばん多い所で数える（YMM4 の読み込みと同じ）
-    last = rate.keyframes[-1].frame if rate.is_animated else 0
-    alive = max(max(rate.at(frame), 0.0) for frame in range(last + 1)) * lifetime
+    alive = max(_peak(rate), 0.0) * lifetime
     if not math.isfinite(alive) or alive > MAX_PARTICLES:
         log.note_missing(
             f"{entry.name}の同時に居る粒の数（上限 {MAX_PARTICLES} を超えた古い粒は描かない）"
@@ -2070,6 +2071,27 @@ def _particle_output(entry: ExoEntry, points: tuple[int, ...], log: Compatibilit
         rotation=track("回転角", 0.0),
         randomness=0.0,
     )
+
+
+#: キーフレームの間を調べる点の数 行き過ぎて戻る曲線（Back・Elastic）の山を拾うのに足りる
+_PEAK_SAMPLES = 16
+
+
+def _peak(value: AnimatedValue) -> float:
+    """動く値のいちばん大きい所 キーフレームとその間の何点かから求める
+
+    フレームを 1 つずつ見ると、尺の長い物（``frame=0,999999999``）で読み込みが返らなくなる
+    調べる数はキーフレームの数に比例し、尺によらない
+    """
+    if not value.is_animated:
+        return value.static
+    keys = [float(key.frame) for key in value.keyframes]
+    frames = list(keys)
+    for start, end in itertools.pairwise(keys):
+        frames.extend(
+            start + (end - start) * step / _PEAK_SAMPLES for step in range(1, _PEAK_SAMPLES)
+        )
+    return max(value.at(frame) for frame in frames)
 
 
 def _vignette(entry: ExoEntry, points: tuple[int, ...], log: CompatibilityReport) -> Effect:

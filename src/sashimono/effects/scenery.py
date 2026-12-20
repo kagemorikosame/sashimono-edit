@@ -110,9 +110,10 @@ _SNOW_LAYERS = 12
 
 #: 1 画素から左右へ調べる升目の数の上限 粒は自分の升目から ゆらぎ幅 と半径の分はみ出すので、
 #: はみ出す分だけ遠くの升目まで調べる（調べないと、升目の境目で粒が欠けたり消えたりする）
-#: GLSL の繰り返しは数が決まっていないと書けないので上限を置く 雪の ゆらぎ幅 の上限 1000
-#: （10000 画素）でも、粒の数が多すぎなければ届く
-_REACH_LIMIT = 48
+#: GLSL の繰り返しは数が決まっていないと書けないので上限を置く 実際に回るのは要る数だけ
+#: 雪は項目の上限（個数 20000・ゆらぎ幅 100 で 1000 画素）でも 640x360 の画面まで届く
+#: 上げすぎると、極端な値で 1 枚の描画が GPU の待ちの上限（Windows は 2 秒）を越えて落ちる
+_REACH_LIMIT = 96
 
 _SNOW = _shader(
     f"const int LAYERS = {_SNOW_LAYERS};\nconst int REACH_LIMIT = {_REACH_LIMIT};\n"
@@ -138,6 +139,9 @@ void main() {
     vec2 heading = vec2(sin(lean), -cos(lean));
     float alpha = 0.0;
     for (int layer = 0; layer < LAYERS; ++layer) {
+        // 粒は重なっても明るさの大きい方を取るので、一度 1 に届けば先を調べても変わらない
+        // 粒の多い・大きく揺れる設定ほど早く届き、調べる升目の多さを打ち消す
+        if (alpha >= 1.0) break;
         float z = (float(layer) + 0.5) / float(LAYERS);
         // 奥ほど小さく遅い 奥行き 15 で、手前の粒の面積に対する平均の面積が 1/16 ほど（gsn01）
         float scale = 1.0 / (1.0 + max(depth, 0.0) * z);
@@ -198,7 +202,12 @@ void main() {
     if (per_layer < 0.01) { frag_color = vec4(0.0); return; }
     // AviUtl2 の方向 40 は縦から 16 度ほどの傾きの筋になった（grn01）
     float lean = atan(tan(radians(clamp(direction, -89.0, 89.0))) * 0.35);
-    vec2 heading = vec2(sin(lean), -cos(lean));
+    // 筋の向きがまっすぐ下になるよう回した座標で升目を切る 画面の縦で切ると、傾いた長い筋が
+    // 横へ何十升も伸び、調べる升目の上限で尾が切れる（PR #652） 回せば、横へ伸びるのは
+    // 拡散で 1 本ずつずれた分だけになる 粒は回した座標でも一様なので、数と散らばりは変わらない
+    float lean_c = cos(lean);
+    float lean_s = sin(lean);
+    vec2 turned = vec2(p.x * lean_c + p.y * lean_s, -p.x * lean_s + p.y * lean_c);
     float area = 4.0 * half_size.x * half_size.y / per_layer;
     float alpha = 0.0;
     for (int layer = 0; layer < LAYERS; ++layer) {
@@ -212,16 +221,15 @@ void main() {
         float cell_h = max(sqrt(area), reach + 4.0);
         float cell_w = area / cell_h;
         vec2 cell = vec2(cell_w, cell_h);
-        vec2 travel = heading * velocity * u_time;
-        vec2 q = p - travel + vec2(float(layer) * 211.3, float(layer) * 97.1);
+        vec2 travel = vec2(0.0, -velocity * u_time);
+        vec2 q = turned - travel + vec2(float(layer) * 211.3, float(layer) * 97.1);
         vec2 base = floor(q / cell);
         float width = 0.8 + 1.2 * scale;
         float bright = 0.35 * mix(0.55, 1.0, scale);
-        // 縦は升目を筋より長くしたので隣まででよい 横は筋が傾くと升目の幅を大きく越える
-        // （方向 40 で拡散 0 の速い雨は 1 本が横へ 350 画素近く伸びる）ので、傾きの分だけ調べる
-        float most_tilt = min(abs(lean) + radians(abs(spread)) * 0.175, 1.5707963);
+        // 縦は升目を筋より長くしたので隣まででよい 横は拡散で筋が傾いた分だけ調べる
+        float most_tilt = min(radians(abs(spread)) * 0.175, 1.5707963);
         float across = reach * sin(most_tilt) + width + 1.0;
-        int reach_x = min(max(int(floor(across / cell_w)) + 1, 2), REACH_LIMIT);
+        int reach_x = min(int(floor(across / cell_w)) + 1, REACH_LIMIT);
         for (int dy = -1; dy <= 1; ++dy) {
             for (int ix = 0; ix <= 2 * REACH_LIMIT; ++ix) {
                 if (ix > 2 * reach_x) break;
@@ -230,7 +238,7 @@ void main() {
                 float salt = float(layer) * 5.0 + 40.0;
                 vec2 head = (c + vec2(scenery_rand(c, salt + 1.0), scenery_rand(c, salt + 2.0)))
                     * cell;
-                float tilt = lean + (scenery_rand(c, salt + 3.0) - 0.5) * radians(spread) * 0.35;
+                float tilt = (scenery_rand(c, salt + 3.0) - 0.5) * radians(spread) * 0.35;
                 vec2 along = vec2(sin(tilt), -cos(tilt));
                 vec2 tail = head - along * reach;
                 vec2 offset = q - tail;

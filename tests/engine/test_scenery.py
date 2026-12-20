@@ -43,6 +43,7 @@ from sashimono.engine.render import FrameRenderer
 
 SETTINGS = ProjectSettings(width=192, height=108, frame_rate=FrameRate(60))
 WIDE = ProjectSettings(width=960, height=540, frame_rate=FrameRate(60))
+SMALL = ProjectSettings(width=640, height=360, frame_rate=FrameRate(60))
 
 
 @pytest.fixture(scope="module")
@@ -214,6 +215,34 @@ class TestReach:
         upright, slanted = lit(0.0), lit(40.0)
         assert upright > 0.5
         assert slanted > 0.6 * upright
+
+    def test_many_swaying_flakes_on_a_small_screen_are_kept(
+        self, gl_context: OffscreenGLContext
+    ) -> None:
+        """升目が小さいと、ゆらぎ幅の上限（1000 画素）は 86 升先になる 48 升で止めると粒が消える"""
+
+        def lit(sway: float) -> float:
+            snow = SNOW.create(count=20000.0, depth=0.0, speed=0.0, sway_width=sway, size=3.0)
+            (image,) = _render(_project(_clip(snow), settings=SMALL), gl_context, 20)
+            return float(image[:, :, 0].mean())
+
+        still, swaying = lit(0.0), lit(100.0)
+        assert still > 1.0
+        assert swaying > 0.8 * still
+
+    def test_long_fast_slanted_rain_keeps_its_tails(self, gl_context: OffscreenGLContext) -> None:
+        """画面の縦で升目を切ると、速く長い筋は横へ 190 升ほど伸び、調べる上限で尾が切れる"""
+
+        def lit(direction: float) -> float:
+            rain = RAIN.create(
+                depth=0.0, speed=10.0, streak_length=22.0, direction=direction, spread=0.0
+            )
+            (image,) = _render(_project(_clip(rain), settings=WIDE), gl_context, 20)
+            return float(image[:, :, 0].mean())
+
+        upright, slanted = lit(0.0), lit(40.0)
+        assert upright > 0.5
+        assert slanted > 0.8 * upright
 
 
 class TestFlareColor:

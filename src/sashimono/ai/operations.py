@@ -6809,7 +6809,9 @@ def _add_effect(host: EditorHost, arguments: dict[str, Any]) -> object:
     _, clip = _target_clip(host, arguments)
     kind = str(arguments.get("kind", ""))
     definition = registry.get(kind)
-    if definition is None:
+    # 一覧に出さない物（風景の生成物を描くシェーダ）は積ませない 描く物は下の絵を読まずに
+    # 上書きするので、ふつうのクリップに積むと元の絵が消える 風景は add_scenery で置く
+    if definition is None or not definition.listed:
         available = "、".join(d.kind for d in registry.all())
         raise ToolError(
             fill_later(

@@ -6,7 +6,10 @@ AviUtl2 に描かせた絵を測って決めた（``tools/aviutl_generator_probe
 
 from __future__ import annotations
 
+import time
 from collections.abc import Mapping
+
+import pytest
 
 from sashimono.compat.aviutl.exo import parse_exo
 from sashimono.compat.aviutl.mapping import map_object
@@ -20,9 +23,9 @@ from sashimono.effects.sources import FILTER, GROUP
 RATE = FrameRate(60)
 
 
-def _map(*blocks: str) -> tuple[Clip | None, CompatibilityReport]:
+def _map(*blocks: str, frames: str = "0,59") -> tuple[Clip | None, CompatibilityReport]:
     """``blocks`` を積んだ 1 つのオブジェクト 各要素は ``名前\\n項目=値`` の形"""
-    lines = ["[Object]", "frame=0,59"]
+    lines = ["[Object]", f"frame={frames}"]
     for index, block in enumerate(blocks):
         name, _, body = block.partition("\n")
         lines.append(f"[Object.{index}]")
@@ -190,9 +193,9 @@ PARTICLES = (
 )
 
 
-def _particles(**values: str) -> tuple[Clip, CompatibilityReport]:
+def _particles(frames: str = "0,59", **values: str) -> tuple[Clip, CompatibilityReport]:
     fields = {"rate": "20.0", "speed": "400.0", "gravity": "0.00", "life": "0.0", **values}
-    clip, report = _map("図形\nサイズ=40", PARTICLES.format(**fields))
+    clip, report = _map("図形\nサイズ=40", PARTICLES.format(**fields), frames=frames)
     assert clip is not None
     return clip, report
 
@@ -208,6 +211,13 @@ class TestParticleLimits:
     def test_a_moving_rate_is_counted_at_its_peak(self) -> None:
         """最初の値だけを見ると、途中で増える頻度の上限越えを見落とす"""
         _, report = _particles(rate="10.0,1000.0,直線移動,0", life="10.0")
+        assert any("同時に居る粒の数" in line for line in report.missing)
+
+    def test_a_very_long_object_is_counted_without_walking_every_frame(self) -> None:
+        """フレームを 1 つずつ見ると、尺の長い物の読み込みが返らない"""
+        started = time.perf_counter()
+        _, report = _particles(frames="0,999999999", rate="10.0,1000.0,直線移動,0", life="10.0")
+        assert time.perf_counter() - started < 5.0
         assert any("同時に居る粒の数" in line for line in report.missing)
 
     def test_slow_particles_cut_short_by_the_life_limit_are_counted(self) -> None:
@@ -249,6 +259,16 @@ class TestPartialFilter:
         params = _partial("四角形")
         assert _value(params, "feather") == 50.0
         assert _value(params, "feather_aspect") == 200.0
+
+    def test_a_nearly_flat_rectangle_keeps_the_vertical_softness(self) -> None:
+        """縦横比 95 は縦が横の 20 倍 倍率を 1000% で切ると縦のぼかしが半分になる"""
+        clip, _ = _map(
+            "部分フィルタ\nサイズ=400.0\n縦横比=95.0\nぼかし=50.0\nマスクの種類=四角形",
+            "単色化\n強さ=100.0",
+        )
+        assert clip is not None
+        (region,) = (effect for effect in clip.effects if effect.kind == "partial_filter")
+        assert _value(region.params, "feather_aspect") == pytest.approx(2000.0)
 
     def test_an_ellipse_keeps_one_width(self) -> None:
         """楕円は短い方の半径で割って測るので、1 つの幅で縦も横も縮みに合う"""

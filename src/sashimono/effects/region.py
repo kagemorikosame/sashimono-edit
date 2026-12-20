@@ -24,11 +24,21 @@ from sashimono.effects.builtin import PRELUDE
 from sashimono.effects.definition import EffectDefinition, registry
 from sashimono.effects.spec import CheckSpec, ParameterSpec, SelectSpec, TrackSpec
 
-__all__ = ["PARTIAL_FILTER", "REGION_BLUR", "REGION_GLSL", "register_region_effects"]
+__all__ = [
+    "FEATHER_ASPECT_LIMIT",
+    "PARTIAL_FILTER",
+    "REGION_BLUR",
+    "REGION_GLSL",
+    "register_region_effects",
+]
 
 #: 部分フィルタの種別 エンジンがこの種別の後ろを範囲の中だけに効かせる
 PARTIAL_FILTER = "partial_filter"
 REGION_BLUR = "region_blur"
+
+#: 縦の境目のぼかしの倍率（%）の上限 AviUtl2 の部分フィルタの縦横比 99.99 で横が 1 万分の 1 に
+#: 縮むときの 1 万倍まで入れる（それより縮んだ範囲は 1 画素に満たない幅の線になる）
+FEATHER_ASPECT_LIMIT = 1_000_000.0
 
 #: 範囲の項目 2 つのエフェクトで同じ並び・同じ名前にする
 #: 名前がそろっていれば、片方で決めた範囲をもう片方へ写すときに読み替えが要らない
@@ -48,7 +58,13 @@ _REGION_PARAMETERS: tuple[ParameterSpec, ...] = (
     # 縦の境目のぼかしを横の何倍にするか AviUtl2 の部分フィルタは縦横比で範囲を縮めたとき、
     # 縮めた向きのぼけだけが縮む（#595 の opf05） 1 つの幅では片方が合わない
     TrackSpec(
-        "feather_aspect", tr_later("縦の境目のぼかし（横に対して）"), 0, 1000, 100, step=1, unit="%"
+        "feather_aspect",
+        tr_later("縦の境目のぼかし（横に対して）"),
+        0,
+        FEATHER_ASPECT_LIMIT,
+        100,
+        step=1,
+        unit="%",
     ),
     CheckSpec("invert", tr_later("範囲の外側に掛ける"), False),
 )
