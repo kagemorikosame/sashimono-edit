@@ -41,6 +41,7 @@ from sashimono.effects import registry
 from sashimono.effects.sources import SHAPE
 from sashimono.engine.decode import probe_media
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
+from sashimono.engine.gpu.glutil import Program
 from sashimono.engine.render import FrameRenderer
 
 WIDTH, HEIGHT = 600, 600
@@ -626,6 +627,84 @@ class TestMotionBlur:
         tail = (self._region(-1000.0, 50), self._sliding())
         sharp = _render(gl, _shape(source, *tail), 20)
         blurred = _render(gl, _shape(source, blur, *tail), 20)
+        assert np.abs(sharp.astype(int) - blurred.astype(int)).max() <= 1
+
+    def test_a_fixed_move_after_a_partial_filter_is_blurred(self, gl: OffscreenGLContext) -> None:
+        # 足したエフェクトはクリップの配置の前に入るので、部分フィルタの後ろに配置が来る
+        # 配置は範囲を閉じてから絵全体に掛かる 前は配置を範囲の中の動きと数えて除き、
+        # ブラーの尾が消えていた
+        blur = registry.require("motion_blur").create(shutter=4.0, samples=16)
+        placed = replace(self._sliding(), fixed=True)
+        source = _square((255, 255, 255), 60)
+        tail = (self._region(-1000.0, 50), placed)
+        sharp = _render(gl, _shape(source, *tail), 20)
+        blurred = _render(gl, _shape(source, blur, *tail), 20)
+        left = np.nonzero(sharp[HEIGHT // 2, :, 0] > 8)[0][0]
+        # 1 フレームに 5 画素、シャッター 4 フレームで、尾は左へ 20 画素伸びる
+        assert int(blurred[HEIGHT // 2, left - 10, 0]) > 8
+
+    def test_a_tiny_move_made_large_by_a_later_zoom_is_blurred(
+        self, gl: OffscreenGLContext, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # ブラーの所では 0.008 画素の動きも、後ろで 512 倍にすると仕上がりで 4 画素動く
+        # 前は止まりの判定を拡大前の画素でしていて、ブラーを描かなかった
+        names: list[str] = []
+        original = Program.set_int
+
+        def spy(program: Program, name: str, value: int) -> None:
+            names.append(name)
+            original(program, name, value)
+
+        monkeypatch.setattr(Program, "set_int", spy)
+        blur = registry.require("motion_blur").create(shutter=2.0, samples=2)
+        creep = registry.require("transform").create(
+            pos_x=AnimatedValue(
+                keyframes=(Keyframe(frame=0, value=0.0), Keyframe(frame=40, value=0.16))
+            )
+        )
+
+        def zoom() -> Effect:
+            return registry.require("transform").create(scale=800.0)
+
+        _render(gl, _shape(_square((255, 255, 255), 2), blur, creep, zoom(), zoom(), zoom()), 20)
+        assert "u_motion_count" in names
+
+    def test_a_short_move_among_many_keys_is_blurred(self, gl: OffscreenGLContext) -> None:
+        # キーで動かすシャッターは欄の上限で切られずに届く 窓が 1000 フレームあり、1 フレーム
+        # ごとにキーがあると、前は調べる時刻を等しく間引いて 15〜17 の行き来を落とし、
+        # 止まっていると決めて何も描かなかった
+        shutter = AnimatedValue(
+            keyframes=(Keyframe(frame=0, value=1000.0), Keyframe(frame=40, value=1000.0))
+        )
+        blur = registry.require("motion_blur").create(shutter=shutter, samples=2)
+        spike = registry.require("transform").create(
+            pos_x=AnimatedValue(
+                keyframes=(
+                    Keyframe(frame=15, value=0.0),
+                    Keyframe(frame=16, value=100.0),
+                    Keyframe(frame=17, value=0.0),
+                )
+            ),
+            pos_y=AnimatedValue(
+                keyframes=tuple(Keyframe(frame=key, value=0.0) for key in range(-1000, 21))
+            ),
+        )
+        source = _square((255, 255, 255), 60)
+        sharp = _render(gl, _shape(source, spike), 20)
+        blurred = _render(gl, _shape(source, blur, spike), 20)
+        right = np.nonzero(sharp[HEIGHT // 2, :, 0] > 8)[0][-1]
+        assert int(blurred[HEIGHT // 2, right + 50, 0]) > 8
+
+    def test_a_move_held_in_an_earlier_filter_does_not_blur_outside_it(
+        self, gl: OffscreenGLContext
+    ) -> None:
+        # 絵と交わらない範囲の中だけを動かした後、次の範囲の中でぶらしても、絵は動いていない
+        # 前は前の範囲の中の動きを絵全体の動きに数え、止まった絵に尾を付けていた
+        blur = registry.require("motion_blur").create(shutter=4.0, samples=16)
+        source = _square((255, 255, 255), 60)
+        head = (self._region(-1000.0, 50), self._sliding(), self._region(0.0, 4000))
+        sharp = _render(gl, _shape(source, *head), 20)
+        blurred = _render(gl, _shape(source, *head, blur), 20)
         assert np.abs(sharp.astype(int) - blurred.astype(int)).max() <= 1
 
 
