@@ -956,7 +956,7 @@ class ObjApi:
         なったら、残りは ``effects`` に積んだまま返す
         """
         while effects:
-            count = _first_segment(effects)
+            count = first_segment(effects)
             baked = self._baked(caller, image, tuple(effects[:count]), note=note)
             if baked is None:
                 break
@@ -975,7 +975,7 @@ class ObjApi:
         """``image`` へ ``effects`` を 1 回で掛けた絵 掛けられなければ ``None``
 
         掛けられないときの効果は呼ぶ側が持ったままにする 捨てると効果ごと消える
-        ``effects`` の最後が サイズ固定 のぼかしなら、それだけが渡される（:func:`_first_segment`）
+        ``effects`` の最後が サイズ固定 のぼかしなら、それだけが渡される（:func:`first_segment`）
         """
         if self._emit is not None:
             # テキスト欄に埋め込んだ Lua は文字を書き出すだけで、絵（1x1 の作業用）は捨てる
@@ -1615,7 +1615,7 @@ def _is_fixed_blur(request: EffectRequest) -> bool:
     return request.original == BLUR_EFFECT and bool(_as_float(request.params.get(FIXED_SIZE, 0.0)))
 
 
-def _first_segment(requests: list[EffectRequest]) -> int:
+def first_segment(requests: list[EffectRequest]) -> int:
     """積んだ効果のうち、まとめて 1 回で掛ける頭の数
 
     サイズ固定 のぼかしの前で切り、それ自体は 1 つで掛ける

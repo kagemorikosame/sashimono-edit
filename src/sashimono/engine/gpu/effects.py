@@ -117,6 +117,12 @@ class EffectProcessor:
         #: 画面がバッファのどこか（u_screen）と、絵の縁（u_edges 追えなくなったら None）
         self._screen: tuple[float, float, float, float] = self._object
         self._edges: PictureEdges | None = None
+        #: 画面の大きさを知らない絵（:data:`OFF_SCREEN`）か 印の (0, 0) は空の画面ではない
+        #: 空の四角として扱うと、オフスクリーン描画が画面の外としてバッファをすべて消す
+        self._unscreened = False
+        #: 置いた後に中身を動かすエフェクトを通ったか 範囲の数が同じでも、全画面の絵を
+        #: 動かした後は元の範囲ではない（ノイズ除去・インターレース解除が端を読み違える）
+        self._moved = False
         self._duration = 0
         #: 事前乗算で渡される絵（合成先のキャンバス）が sRGB で符号化した値か
         #: 重ね合わせを sRGB で行うプロジェクトで真にする（:class:`Compositor` の ``encoded``）
@@ -214,6 +220,8 @@ class EffectProcessor:
             )
         self._duration = max(duration, 0)
         self._content = self._object
+        self._moved = False
+        self._unscreened = screen == OFF_SCREEN
         seen_width, seen_height = screen or (width, height)
         self._screen = (
             (width - seen_width) * 0.5,
@@ -296,13 +304,17 @@ class EffectProcessor:
                 continue
             following = tuple(effects[i] for i in rest if i not in placed)
             self._apply_one(compiled, item, frame=frame, fps=fps, later=following)
-        self._clear_outside_screen()
-        self._object = self._screen
-        self._origin = (
-            (self._screen[0] + self._screen[2]) * 0.5,
-            (self._screen[1] + self._screen[3]) * 0.5,
-        )
-        self._content = self._screen
+        # 画面を知らない絵（焼き込みの作業場・後で回す絵）には切る画面が無い バッファ全体を
+        # 画面の大きさの入れ物として後ろへ渡す 画面の中心はバッファの中心なので原点は同じ
+        if self._unscreened:
+            screen = (0.0, 0.0, float(self.width), float(self.height))
+        else:
+            self._clear_outside_screen()
+            screen = self._screen
+        self._object = screen
+        self._origin = ((screen[0] + screen[2]) * 0.5, (screen[1] + screen[3]) * 0.5)
+        self._content = screen
+        self._moved = False
         return placed
 
     def _clear_outside_screen(self) -> None:
@@ -454,6 +466,7 @@ class EffectProcessor:
             # エフェクトにはバッファ全体を中身の範囲として渡す u_object で決めると、
             # 前の変形で広げた絵の粒や欠片が元の大きさで切れる（#199）
             self._content = (0.0, 0.0, float(self.width), float(self.height))
+            self._moved = True
 
     def _draw_pieces(
         self,
@@ -496,7 +509,7 @@ class EffectProcessor:
         画素を読む（#594 ノイズ除去・インターレース解除） 縁を追えていればその範囲、追えず
         中身が動いたかもしれなければ中身が載りうる範囲（``u_content``）を使う
         """
-        if self._content == self._object:
+        if not self._moved:
             return self._object
         if self._edges is not None and self._edges.known:
             return self._edges.box

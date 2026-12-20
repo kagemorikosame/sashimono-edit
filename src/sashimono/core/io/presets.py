@@ -376,9 +376,14 @@ def _checked(value: object) -> bool:
 
 
 def _moved_amount(value: object) -> bool:
-    """変形率が既定の 100 から動いているか ``TrackSpec.coerce`` と同じく 0..100 に収めて見る"""
+    """変形率が既定の 100 から動いているか ``TrackSpec.coerce`` と同じ読み方で見る
+
+    数は 0..100 に収める ``AnimatedValue`` は収めない ``TrackSpec.coerce`` はそのまま持ち、
+    描く側も 150 なら 150% で掛ける ここで収めると 150 を既定と見て版 1 で書き、前の版が
+    変形率を知らないまま違う絵を描く
+    """
     if isinstance(value, AnimatedValue):
-        return bool(value.keyframes) or min(max(value.static, 0.0), 100.0) != 100.0
+        return bool(value.keyframes) or value.static != 100.0
     if isinstance(value, bool | int | float):
         try:
             number = float(value)

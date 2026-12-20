@@ -88,14 +88,19 @@ def _grid_size(entry: ExoEntry, log: CompatibilityReport) -> tuple[int, int] | N
     """横格子点 と 縦格子点 を読む 数でない・無限大・範囲の外なら記録して ``None``
 
     ``inf`` を ``int`` にすると例外で読み込みごと止まる（呼ぶ側は形式の誤りしか受けない）
+    項目が無いときだけ AviUtl2 の既定の 5 にする 書いてあって読めない値まで 5 にすると、
+    座標の数が合わない格子で描いたうえに、何も記録されない
     """
     sizes: list[int] = []
     for key in ("横格子点", "縦格子点"):
-        value = entry.number(key, 5.0)
+        value = 5.0 if entry.params.get(key) is None else entry.number(key, math.nan)
         if not math.isfinite(value):
+            # 片方で止めず両方見る 両方とも読めないファイルで、直した後にもう片方で止まる
             log.note_missing(f"AviUtl の数として読めない値: メッシュ変形の{key}")
-            return None
+            continue
         sizes.append(int(value))
+    if len(sizes) != 2:
+        return None
     columns, rows = sizes
     if not (2 <= columns <= MESH_MAX_POINTS and 2 <= rows <= MESH_MAX_POINTS):
         log.note_missing(f"メッシュ変形の格子点 {columns}x{rows}（{MESH_MAX_POINTS} まで）")

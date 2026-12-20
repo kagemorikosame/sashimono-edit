@@ -707,8 +707,8 @@ vec2 triangle_place(vec2 p, vec2 a, vec2 b, vec2 c, vec2 sa, vec2 sb, vec2 sc) {
 // 返すのは升の中の位置（左から s・上から t） どの三角にも入らなければ負
 // AviUtl2 の 分割数 1 の台形と 3x3 の格子に重ねると、こちらの対角線で差 0.8 と 0.5、
 // 左上と右下を結ぶ対角線では 76 と 46 だった
-// 三角の頂点は双一次の面の上にあるので、双一次で引いた位置の小升とその隣だけを見れば足りる
-// 小升を総当たりにすると 分割数 30 で画素ごとに 1800 回の判定になる
+// 三角の頂点は双一次の面の上にあるので、凸な升なら双一次で引いた位置の小升とその隣だけを
+// 見れば足りる 小升を総当たりにすると 分割数 30 で画素ごとに 1800 回の判定になる
 // 小升 (i, j) の 2 つの三角を見る 入っていれば升の中の位置、外なら負
 vec2 triangle_sub(vec2 p, vec2 tl, vec2 tr, vec2 bl, vec2 br, int i, int j, int n) {
     vec2 s0 = vec2(float(j) / float(n), float(i) / float(n));
@@ -722,22 +722,46 @@ vec2 triangle_sub(vec2 p, vec2 tl, vec2 tr, vec2 bl, vec2 br, int i, int j, int 
     return triangle_place(p, b, c, d, vec2(s1.x, s0.y), s1, vec2(s0.x, s1.y));
 }
 
-vec2 triangle_cell(
-    vec2 p, vec2 tl, vec2 tr, vec2 bl, vec2 br, vec2 near, bool known, int n
-) {
-    if (!known) {
-        // 双一次で引けなかった（ねじれた升で判別式が負になる） 近くが分からないので小升を
-        // 総当たりする ねじれた升の画素だけが通るので、ふつうの形は重くならない
-        for (int i = 0; i < MESH_TRIANGLES; ++i) {
-            if (i >= n) break;
-            for (int j = 0; j < MESH_TRIANGLES; ++j) {
-                if (j >= n) break;
-                vec2 found = triangle_sub(p, tl, tr, bl, br, i, j, n);
-                if (found.x >= 0.0) return found;
-            }
+// 点が辺 a→b のどちら側か 画素の距離で、升の向き（turn の符号）に合わせて内側が正
+float edge_side(vec2 p, vec2 a, vec2 b, float turn) {
+    return cross2(b - a, p - a) * sign(turn) / max(length(b - a), 1e-6);
+}
+
+// 点が三角 abc の中か 潰れた三角は中と見ない 判定は三角の判定より少し甘くする
+bool in_triangle(vec2 p, vec2 a, vec2 b, vec2 c) {
+    float area = cross2(b - a, c - a);
+    if (abs(area) < 1e-6) return false;
+    float wa = cross2(b - p, c - p) / area;
+    float wb = cross2(c - p, a - p) / area;
+    return wa >= -1e-3 && wb >= -1e-3 && 1.0 - wa - wb >= -1e-3;
+}
+
+// 点が 4 点の凸包の中か 4 点から 3 つ選ぶ三角を合わせると凸包になる
+// 升の中の点は四隅を重みが 0 以上で足した物なので、三角はすべて凸包に収まる
+// 4 つとも潰れた（点が並んだ）ときは外と言い切れないので中とする
+bool in_hull(vec2 p, vec2 a, vec2 b, vec2 c, vec2 d) {
+    bool collapsed = abs(cross2(b - a, c - a)) < 1e-6 && abs(cross2(b - a, d - a)) < 1e-6
+        && abs(cross2(c - a, d - a)) < 1e-6 && abs(cross2(c - b, d - b)) < 1e-6;
+    return collapsed || in_triangle(p, a, b, c) || in_triangle(p, a, b, d)
+        || in_triangle(p, a, c, d) || in_triangle(p, b, c, d);
+}
+
+// 小升を総当たりで探す 分割数 n で画素ごとに 2n^2 回の判定になるので、近くの探しで
+// 見つからず、升の中にあるかもしれない画素だけに使う
+vec2 triangle_search(vec2 p, vec2 tl, vec2 tr, vec2 bl, vec2 br, int n) {
+    for (int i = 0; i < MESH_TRIANGLES; ++i) {
+        if (i >= n) break;
+        for (int j = 0; j < MESH_TRIANGLES; ++j) {
+            if (j >= n) break;
+            vec2 found = triangle_sub(p, tl, tr, bl, br, i, j, n);
+            if (found.x >= 0.0) return found;
         }
-        return vec2(-1.0);
     }
+    return vec2(-1.0);
+}
+
+// 双一次で引いた位置の小升とその隣だけを見る
+vec2 triangle_near(vec2 p, vec2 tl, vec2 tr, vec2 bl, vec2 br, vec2 near, int n) {
     int near_j = int(floor(clamp(near.x, 0.0, 0.9999) * float(n)));
     int near_i = int(floor(clamp(near.y, 0.0, 0.9999) * float(n)));
     for (int di = -1; di <= 1; ++di) {
@@ -750,6 +774,46 @@ vec2 triangle_cell(
         }
     }
     return vec2(-1.0);
+}
+
+// near は双一次で引いた升の中の位置（左から s・上から t） known は引けたか
+vec2 triangle_cell(
+    vec2 p, vec2 tl, vec2 tr, vec2 bl, vec2 br, vec2 near, bool known, int n
+) {
+    // 一周（左上・右上・右下・左下）の曲がりがすべて同じ向きなら凸
+    float turn0 = cross2(tr - tl, br - tr);
+    float turn1 = cross2(br - tr, bl - br);
+    float turn2 = cross2(bl - br, tl - bl);
+    float turn3 = cross2(tl - bl, tr - tl);
+    bool convex = (turn0 > 0.0 && turn1 > 0.0 && turn2 > 0.0 && turn3 > 0.0)
+        || (turn0 < 0.0 && turn1 < 0.0 && turn2 < 0.0 && turn3 < 0.0);
+    if (convex) {
+        // 凸な升の三角は四辺の内側に収まる 四辺の外の画素はどの三角にも入らないので探さない
+        // 探すと、囲む四角の中で升の外にある画素ごとに総当たりが走り、分割数の 2 乗で重くなる
+        // 0.01 画素の余りは、三角の判定がわずかに外まで拾う分
+        if (edge_side(p, tl, tr, turn0) < -0.01 || edge_side(p, tr, br, turn0) < -0.01
+            || edge_side(p, br, bl, turn0) < -0.01 || edge_side(p, bl, tl, turn0) < -0.01) {
+            return vec2(-1.0);
+        }
+        if (known) {
+            vec2 found = triangle_near(p, tl, tr, bl, br, near, n);
+            if (found.x >= 0.0) return found;
+        }
+        // 升の中なのに近くで見つからないのは、辺の上の画素の丸めだけ 数は少ない
+        return triangle_search(p, tl, tr, bl, br, n);
+    }
+    // ねじれた・凹んだ升は、双一次の逆が升の外の値や別の解を返し、近くの探しの根拠に
+    // ならない 升の中の値が出たときだけ近くを先に見て、見つからなければ総当たりする
+    // 四隅の凸包の外は三角が無いので探さない 凹んだ升で、囲む四角の中の空いた所まで
+    // 総当たりすると 分割数 100 で 1 コマが 6 倍ほど重くなった
+    if (!in_hull(p, tl, tr, bl, br)) return vec2(-1.0);
+    bool inside = known && all(greaterThanEqual(near, vec2(-0.01)))
+        && all(lessThanEqual(near, vec2(1.01)));
+    if (inside) {
+        vec2 found = triangle_near(p, tl, tr, bl, br, near, n);
+        if (found.x >= 0.0) return found;
+    }
+    return triangle_search(p, tl, tr, bl, br, n);
 }
 
 // 格子の点 1 つのずれ 番号は左上から行ごと

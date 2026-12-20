@@ -586,3 +586,162 @@ class TestReviewed:
         """途中で止まった Lua の書きかけ（位置）は後ろへ渡さない 止まる前の絵のまま描く"""
         script = registry.require(SCRIPT_CONTROL_KIND).create(source="obj.ox = 100\nerror('x')")
         assert _painted(draw(_square(script))) == _painted(draw(_square()))
+
+
+def _red_square(*effects: Effect) -> Project:
+    return _project(SHAPE.create(width=100.0, height=100.0, color=(1.0, 0.0, 0.0, 1.0)), effects)
+
+
+def _mean_colour(image: np.ndarray) -> np.ndarray:
+    """明るい画素の平均の色 何も描かれなければ検査を落とす"""
+    painted = image[..., :3].max(axis=2) > 100
+    assert painted.any()
+    return np.asarray(image[painted][:, :3].mean(axis=0))
+
+
+def _mesh_cover(corners: tuple[tuple[float, float], ...], n: int) -> tuple[np.ndarray, np.ndarray]:
+    """三角で描いた升がどの画素を覆うかを CPU で数える 返すのは 確かに中・確かに外 の 2 枚
+
+    ``corners`` は左上・右上・右下・左下（スライダの順）の絵の真ん中からの位置（Y は下が正）
+    三角の境の画素は丸めで揺れるので、どちらにも入れない
+    """
+    tl, tr, br, bl = (np.array([WIDTH / 2 + x, HEIGHT / 2 + y]) for x, y in corners)
+    ys, xs = np.mgrid[0:HEIGHT, 0:WIDTH]
+    points = np.stack([xs + 0.5, ys + 0.5], axis=-1)
+    best = np.full((HEIGHT, WIDTH), -np.inf)
+
+    def at(s: float, t: float) -> np.ndarray:
+        return np.asarray((tl * (1 - s) + tr * s) * (1 - t) + (bl * (1 - s) + br * s) * t)
+
+    def cross(u: np.ndarray, v: np.ndarray) -> np.ndarray:
+        return np.asarray(u[..., 0] * v[..., 1] - u[..., 1] * v[..., 0])
+
+    for i in range(n):
+        for j in range(n):
+            a, b = at(j / n, i / n), at((j + 1) / n, i / n)
+            c, d = at((j + 1) / n, (i + 1) / n), at(j / n, (i + 1) / n)
+            for p, q, r in ((a, b, d), (b, c, d)):
+                area = float(cross(q - p, r - p))
+                if abs(area) < 1e-6:
+                    continue
+                wp = cross(q - points, r - points) / area
+                wq = cross(r - points, p - points) / area
+                weight = np.minimum(np.minimum(wp, wq), 1 - wp - wq)
+                best = np.maximum(best, weight)
+    return best > 0.02, best < -0.1
+
+
+class TestReviewedAgain:
+    """PR #649 の 2 回目のレビューで見つかった食い違い"""
+
+    def test_grid_sizes_written_but_unreadable_are_counted(self) -> None:
+        """``横格子点=foo`` を既定の 5 と読むと、座標の数が合わない格子で黙って描く 記録して省く"""
+        coords = ",".join("0" for _ in range(20))
+        _, effects, report = _mapped(f"メッシュ変形\n横格子点=foo\n縦格子点=2\n座標={coords}")
+        assert effects == []
+        assert any("横格子点" in name for name in report.missing)
+        _, effects, report = _mapped(f"メッシュ変形\n横格子点=foo\n縦格子点=bar\n座標={coords}")
+        assert effects == []
+        assert any("横格子点" in name for name in report.missing)
+        assert any("縦格子点" in name for name in report.missing)
+
+    def test_an_amount_past_the_range_needs_the_new_preset_version(self) -> None:
+        """``AnimatedValue(150)`` は描く側が 150% で掛ける
+
+        100 へ収めて版 1 で書くと、前の版が変形率を知らずに違う絵を描く
+        """
+        effect = Effect(kind="mesh_deform", params={"amount": AnimatedValue(150.0)})
+        assert Preset(name="互換", effects=(effect,)).to_dict()["version"] == PRESET_VERSION
+
+    @pytest.mark.parametrize(
+        "corners",
+        [
+            # ねじれた升 双一次の逆が升の外の有限の値を返し、近くだけ見ると三角を取り逃がした
+            # レビューで挙がった形を半分に縮めた物 直す前は 932 画素が欠けた
+            ((-25.0, 25.0), (50.0, -50.0), (-50.0, -50.0), (75.0, -75.0)),
+            # 凸な升 囲む四角の中で升の外の画素は探さずに透明にする
+            ((-50.0, -50.0), (50.0, -50.0), (0.0, 25.0), (-50.0, 50.0)),
+            # 凹んだ升 四隅の凸包の外は探さない 凸包の中の空いた所は総当たりで確かめる
+            ((-50.0, -50.0), (50.0, -50.0), (-15.0, -10.0), (-50.0, 50.0)),
+        ],
+    )
+    def test_the_triangles_cover_what_they_should(
+        self, draw: Callable[[Project], np.ndarray], corners: tuple[tuple[float, float], ...]
+    ) -> None:
+        """三角が覆う画素は描き、覆わない画素は描かない CPU で数えた覆い方と比べる"""
+        params: dict[str, Any] = {"absolute": True, "triangles": 4}
+        for index, (x, y) in enumerate(corners):
+            params[f"point{index}_x"] = x
+            params[f"point{index}_y"] = -y
+        image = draw(_square(registry.require("mesh_deform").create(**params)))
+        inside, outside = _mesh_cover(corners, 4)
+        lit = image[..., :3].max(axis=2) > 100
+        assert inside.sum() > 100
+        assert lit[inside].all()
+        assert not lit[outside].any()
+
+    def test_offscreen_before_a_lua_script_keeps_the_picture(
+        self, draw: Callable[[Project], np.ndarray]
+    ) -> None:
+        """Lua の前の焼き込みは画面を知らない（OFF_SCREEN） 空の画面として外を消すと絵が消える"""
+        invert = registry.require("invert").create()
+        offscreen = registry.require(OFFSCREEN_KIND).create()
+        script = registry.require(SCRIPT_CONTROL_KIND).create(source="obj.ox = 0")
+        colour = _mean_colour(draw(_red_square(invert, offscreen, script)))
+        assert colour[0] < 60 and colour[1] > 200 and colour[2] > 200
+
+    def test_deinterlace_counts_rows_from_a_moved_full_screen_picture(
+        self, draw: Callable[[Project], np.ndarray], tmp_path: Path
+    ) -> None:
+        """全画面の絵を 1 行動かすと範囲の数は元と同じ 元の範囲で数えると逆の行を残す"""
+        grey = np.zeros((HEIGHT, WIDTH), dtype=np.uint8)
+        grey[0::2] = 200
+        grey[1::2] = 40
+        media = _png(tmp_path / "fields.png", grey)
+        move = registry.require("transform").create(pos_y=1.0)
+        effect = registry.require("deinterlace").create(field="odd")
+        image = draw(_project(None, (move, effect), media))
+        rows = image[20 : HEIGHT - 20, WIDTH // 2, 0].astype(int)
+        assert np.all(np.abs(rows - 200) <= 1)
+
+    def test_an_obj_effect_before_still_comes_first(
+        self, draw: Callable[[Project], np.ndarray]
+    ) -> None:
+        """Lua の ``obj.effect`` の単色化は後ろの反転より先 反転を先に掛けると赤のまま残る
+
+        後ろに空の Lua があっても無くても同じ 片方だけ直すと、空の Lua を足すと色が変わる
+        """
+        tint = registry.require(SCRIPT_CONTROL_KIND).create(
+            source='obj.effect("単色化", "色", 0xff0000, "強さ", 100)'
+        )
+        invert = registry.require("invert").create()
+        empty = registry.require(SCRIPT_CONTROL_KIND).create(source="obj.ox = 0")
+        for effects in ((tint, invert), (tint, invert, empty)):
+            colour = _mean_colour(draw(_square(*effects)))
+            assert colour[0] < 60 and colour[1] > 200 and colour[2] > 200
+
+    def test_a_saved_draw_keeps_the_effects_after_it(
+        self, draw: Callable[[Project], np.ndarray]
+    ) -> None:
+        """``obj.draw()`` で残した描画にも後ろの反転が掛かる 空の Lua を足して赤へ戻らない"""
+        drawn = registry.require(SCRIPT_CONTROL_KIND).create(source="obj.draw()")
+        invert = registry.require("invert").create()
+        empty = registry.require(SCRIPT_CONTROL_KIND).create(source="obj.ox = 0")
+        before = _mean_colour(draw(_red_square(drawn, invert)))
+        after = _mean_colour(draw(_red_square(drawn, invert, empty)))
+        assert before[0] < 60 and before[1] > 200
+        assert np.abs(before - after).max() <= 2
+
+    def test_a_failed_lua_script_leaves_the_buffer_as_it_was(
+        self, draw: Callable[[Project], np.ndarray]
+    ) -> None:
+        """止まった Lua が退避バッファへ描いた画素は、後ろの Lua が読み戻しても出てこない"""
+        target = registry.require(SCRIPT_CONTROL_KIND).create(
+            source='obj.setoption("drawtarget", "tempbuffer", 200, 200)'
+        )
+        failing = registry.require(SCRIPT_CONTROL_KIND).create(source='obj.draw(0, 0)\nerror("x")')
+        reading = registry.require(SCRIPT_CONTROL_KIND).create(
+            source='obj.setoption("drawtarget", "framebuffer")\nobj.load("tempbuffer")'
+        )
+        image = draw(_square(target, failing, reading))
+        assert not (image[..., :3].max(axis=2) > 100).any()
