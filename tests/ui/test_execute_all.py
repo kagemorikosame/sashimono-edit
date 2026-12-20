@@ -323,3 +323,23 @@ def test_an_import_says_how_many_motions_were_held_still(
     message = window.statusBar().currentMessage()
     assert "読み込んだ" in message
     assert "1 項目を止めました" in message
+
+
+def test_an_import_that_makes_the_project_too_large_to_save_says_so(
+    window: MainWindow, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # 回る動きを焼いた点で保存の上限を越えると、読み込めたと出た後で保存が断られる
+    from sashimono.core.io import serialize
+
+    source = _write_exo(
+        tmp_path / "回る.object",
+        "[Object]\nframe=0,59\n[Object.0]\neffect.name=テキスト\nサイズ=64.00\nテキスト=あ\n"
+        "[Object.1]\neffect.name=標準描画\nX=0,100,回転,0|360\n合成モード=通常\n",
+    )
+    _chosen_file(monkeypatch, source)
+    window.import_exo()
+    assert "保存できる大きさ" not in window.statusBar().currentMessage()
+
+    monkeypatch.setattr(serialize, "PROJECT_SIZE_LIMIT", 1000)
+    window.import_exo()
+    assert "保存できる大きさを越えました" in window.statusBar().currentMessage()

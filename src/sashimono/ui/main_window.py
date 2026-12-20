@@ -4641,6 +4641,7 @@ class MainWindow(QMainWindow):
         from sashimono.compat.aviutl.exo import ExoParseError
         from sashimono.compat.aviutl.motion import bake_budget
         from sashimono.compat.looks import aviutl_file_commands
+        from sashimono.core.io.serialize import too_large_to_save
 
         name, _ = QFileDialog.getOpenFileName(
             self, tr("AviUtl のオブジェクトを読み込む"), "", tr(EXO_FILTER)
@@ -4694,6 +4695,10 @@ class MainWindow(QMainWindow):
                 "（動きの点が多すぎて {count} 項目を止めました 詳しくは互換性レポート）",
                 count=tally.stopped,
             )
+        if tally.baked and too_large_to_save(self.document.project):
+            # 回る動きを焼いた点で作品が保存の上限を越えると、読み込めたのに保存で断られる
+            # 読み込みの終わりに伝えて、減らすか取り消すかを選べるようにする（PR #647）
+            note += tr("（作品が保存できる大きさを越えました 減らすか取り消してください）")
         self.statusBar().showMessage(note, 6000)
 
     def show_library(self) -> None:

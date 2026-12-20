@@ -456,18 +456,91 @@ class TestTurnedEdges:
         from sashimono.compat import catalog
         from sashimono.compat.aviutl import motion
 
-        within: list[bool] = []
-        real = motion._take
-
-        def watched(count: int) -> bool:
-            within.append(motion._budget.get() is not None)
-            return real(count)
-
-        monkeypatch.setattr(motion, "_take", watched)
+        monkeypatch.setattr(motion, "_BAKE_BUDGET", 3)
         path = tmp_path / "spin.exo"
         path.write_text(_object("X=0,100,回転,0|360"), encoding="utf-8")
-        assert catalog.TemplateEntry(name="spin", path=path).load(report=CompatibilityReport())
-        assert within and all(within)
+        report = CompatibilityReport()
+        assert catalog.TemplateEntry(name="spin", path=path).load(report=report)
+        assert any("焼く点が多すぎる" in line for line in report.lines())
+
+    def test_partners_are_kept_only_for_the_object_being_read(self) -> None:
+        # 相手の値を読み込みの終わりまで全部残すと、オブジェクトの数だけ相手の点がたまる
+        # （PR #647 の CodeRabbit の指摘 200 個で 2000 万点）
+        from sashimono.compat.aviutl.motion import bake_budget
+
+        with bake_budget() as tally:
+            for index in range(20):
+                body = _object(f"X=0,60,直線移動(回転),0\nY=0\nZ=0,{index + 1},反復移動,0|1")
+                map_object(parse_exo(body).objects[0], RATE, report=CompatibilityReport())
+            assert len(tally.partners) <= 3
+
+    def test_a_turn_that_cannot_fit_skips_its_partners(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 枠に入らない (回転) のために相手の長い反復移動を作ると、捨てる計算で読み込みが遅くなる
+        # 自分の点の数（区切りごとに 1 点）だけで越えるなら、相手を作る前に止める
+        from sashimono.compat.aviutl import motion
+        from sashimono.compat.aviutl.motion import bake_budget
+
+        def no_work(*_args: object) -> object:
+            raise AssertionError("枠に入らないのに相手の値を作った")
+
+        monkeypatch.setattr(motion, "_scripted", no_work)
+        group = ("0,60,直線移動(回転),0", "0", "0,30,反復移動,0|1")
+        report = CompatibilityReport()
+        with bake_budget(1):
+            value = animated_value(
+                group[0], points=(0, 3600), log=report, label="X", group=group, axis=0
+            )
+        assert not value.is_animated
+        assert any("焼く点が多すぎる" in line for line in report.lines())
+
+    def test_partners_have_their_own_limit(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # 相手の点は出力の枠に数えないが、上限が無いと、読み込みの中で何度でも作れる
+        # 一時の計算の枠が尽きたら、その相手を使う (回転) の行を止める
+        from sashimono.compat.aviutl import motion
+        from sashimono.compat.aviutl.motion import bake_budget
+
+        monkeypatch.setattr(motion, "_SCRATCH_BUDGET", 10)
+        group = ("0,60,直線移動(回転),0", "0", "0,30,反復移動,0|15")
+        report = CompatibilityReport()
+        with bake_budget() as tally:
+            value = animated_value(
+                group[0], points=(0, 59), log=report, label="X", group=group, axis=0
+            )
+        assert not value.is_animated
+        assert tally.stopped == 1
+
+    def test_a_spinning_pair_is_kept_or_held_together(self) -> None:
+        # X だけ回って Y が止まると、円にも止まった組にもならない 組で丸ごと決める
+        from sashimono.compat.aviutl.motion import bake_budget
+
+        group = ("0,100,回転,0|360", "0,100,回転,0|360", "0")
+        for room, moving in ((119, False), (120, True)):
+            values = []
+            with bake_budget(room):
+                for axis in (0, 1):
+                    values.append(
+                        animated_value(
+                            group[axis],
+                            points=(0, 59),
+                            log=CompatibilityReport(),
+                            label="",
+                            group=group,
+                            axis=axis,
+                        )
+                    )
+            assert [value.is_animated for value in values] == [moving, moving], room
+
+    def test_an_endless_partner_is_recorded_not_raised(self) -> None:
+        # 移動量指定 の相手は有限の入力から無限の値を作りうる そのまま角度に使うと
+        # 三角関数の例外で読み込みごと止まる
+        # 行の値は指数を書けないので桁を並べる（1e307 を 59 フレーム進むと無限）
+        group = ("0,60,直線移動(回転),0", "0", f"0,1{'0' * 307},移動量指定,0")
+        report = CompatibilityReport()
+        value = animated_value(group[0], points=(0, 59), log=report, label="X", group=group, axis=0)
+        assert not value.is_animated
+        assert any("大きすぎる" in line for line in report.lines())
 
     def test_a_script_move_over_the_budget_is_refused_before_working_it_out(
         self, monkeypatch: pytest.MonkeyPatch

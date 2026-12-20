@@ -28,6 +28,7 @@ from sashimono.compat.aviutl.motion import (
     Motion,
     animated_value,
     bake_budget,
+    next_object,
     parse_motion,
 )
 from sashimono.compat.aviutl.report import CompatibilityReport, global_report
@@ -974,6 +975,8 @@ def map_object(
 ) -> MappedObject | None:
     """1 オブジェクトをクリップへ 写せなければ ``None``"""
     log = report if report is not None else global_report
+    # 組の相手の値と組の決めは、このオブジェクトの軸の組を解く間だけ持つ（:func:`next_object`）
+    next_object()
     content = obj.content
     if content is None:
         return None

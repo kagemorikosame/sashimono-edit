@@ -624,6 +624,19 @@ class TestImportObjects:
         assert result["placed"] == 1
         assert result["stopped_motions"] == 1
 
+    def test_an_import_too_large_to_save_is_reported(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 回る動きを焼いて保存の上限を越えたのに返さないと、AI は読み込めたと答え、保存で断られる
+        from sashimono.core.io import serialize
+
+        source = tmp_path / "回る.object"
+        source.write_text(_OBJECT_SPIN, encoding="utf-8")
+        assert "too_large_to_save" not in run(_empty_host(), "import_objects", path=str(source))
+        monkeypatch.setattr(serialize, "PROJECT_SIZE_LIMIT", 1000)
+        result = run(_empty_host(), "import_objects", path=str(source))
+        assert result["too_large_to_save"] is True
+
     def test_media_and_clips_undo_together(self, tmp_path: Path) -> None:
         # 壊れると、戻したときに使われていない素材だけが素材一覧に残る
         host = _empty_host()

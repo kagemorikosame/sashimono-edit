@@ -88,6 +88,7 @@ __all__ = [
     "source_to_json",
     "style_guide_from_json",
     "style_guide_to_json",
+    "too_large_to_save",
 ]
 
 #: 対になっていない代用符号 1 文字
@@ -1268,6 +1269,17 @@ def save_project(
             str(path),
         )
     write_atomic(path, text, durable=True, expect=expect)
+
+
+def too_large_to_save(project: Project) -> bool:
+    """作品が保存の上限（:data:`PROJECT_SIZE_LIMIT`）を越えて、:func:`save_project` が断るか
+
+    書き出す文字を作って数えるので、作品の大きさに比例して時間が掛かる 大きく増えうる所
+    （AviUtl の回る動きを焼いた読み込み）の後でだけ呼ぶ 素材の相対の場所は数えないので、
+    保存のときより少し小さく出る
+    """
+    text = json_text(project_to_dict(project))
+    return len(text.encode("utf-8", "surrogatepass")) > PROJECT_SIZE_LIMIT
 
 
 #: 形式を上げる前の写しに足す尻（``名前.sme.bak``）

@@ -34,10 +34,11 @@ import math
 import random
 import re
 import zlib
+from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from sashimono.compat.aviutl.report import CompatibilityReport
 from sashimono.core.model import AnimatedValue, Interpolation, Keyframe
@@ -48,6 +49,7 @@ __all__ = [
     "animated_value",
     "bake_budget",
     "from_aviutl1",
+    "next_object",
     "parse_motion",
 ]
 
@@ -311,7 +313,7 @@ def animated_value(
         if not spun:
             # 写せない（``None``）か、焼く枠に入らずに断った（空）
             return AnimatedValue(scale(motion.first))
-        return _baked(spun, scale, log, label)
+        return _baked(spun, scale, log, label, group, points)
 
     # 写せるかどうかは先に見る 値が動かなくても、参照式やスクリプトなら
     # 時間で変わりうる 記録に残さないと、静止したことに気付けない
@@ -325,7 +327,7 @@ def animated_value(
             if not turned:
                 # 焼く枠に入らずに断った 記録は済んでいる
                 return AnimatedValue(scale(motion.first))
-            return _baked(turned, scale, log, label)
+            return _baked(turned, scale, log, label, group, points)
     if not motion.moves or not usable:
         return AnimatedValue(scale(motion.first))
 
@@ -645,6 +647,30 @@ _BAKE_DEGREES = 3.0
 #: 先頭の値で止めて記録する 読み込みは通るのに、保存で作品ごと断られるのを防ぐ
 _BAKE_BUDGET = 1_000_000
 
+#: 1 回の読み込みで、組の相手の行を角度に使うために一時に作ってよい点の数の合計
+#: 出力の枠（:data:`_BAKE_BUDGET`）とは別に数える 相手の点は保存しないので出力の枠から取ると
+#: 枠に入る行まで止まり、取らないと、相手の長い反復移動を何度でも作れて読み込みが止まらない
+#: （PR #647 の CodeRabbit の指摘） 尽きたら、その相手を使う (回転) の行を先頭の値で止める
+_SCRATCH_BUDGET = 5_000_000
+
+#: 取っておく組の相手の値の数（行と区切りの組） 1 つのオブジェクトの軸の組は続けて解くので、
+#: 同じ相手を複数の軸から読む使い回しは数個で足りる 読み込みの終わりまで全部を残すと、
+#: オブジェクトの数だけ相手の点がたまる（PR #647 の CodeRabbit の指摘 200 個で 2000 万点）
+_PARTNER_KEEP = 8
+
+
+@dataclass
+class _Grant:
+    """組で回る行を、組で丸ごと焼くか止めるかの決め（:func:`_group_grant`）"""
+
+    #: ``"ok"`` は焼く ``"full"`` は枠に入らない ``"bad"`` は相手の値が数として扱えない
+    state: str
+    #: 組の行のために先に取っておいた焼ける数の残り
+    reserve: int = 0
+    #: まだ焼いていない組の行の数 0 になったら決めを捨てる 同じ行の並びの別の組が、使い
+    #: 切った決めを引き継いで枠を通らずに焼くのを防ぐ
+    members: int = 0
+
 
 @dataclass
 class BakeTally:
@@ -655,17 +681,23 @@ class BakeTally:
     #: 枠に入らずに先頭の値で止めた項目の数 読み込みの終わりの知らせと AI の道具の戻り値に
     #: 載せる 互換性レポートは前の読み込みの記録も残すので、今の読み込みの分はここで数える
     stopped: int = 0
+    #: 焼いた点の数 作品が保存できる大きさに収まるかを読み込みの後に確かめる目安
+    baked: int = 0
+    #: 組の相手の値を一時に作れる残りの数（:data:`_SCRATCH_BUDGET`）
+    #: 既定は作ったときの :data:`_SCRATCH_BUDGET`（試験で小さくできるように、定義のときに決めない）
+    scratch: int = field(default_factory=lambda: _SCRATCH_BUDGET)
+    #: 出した組の相手の値（行と区切りごと） 新しい物から :data:`_PARTNER_KEEP` 個だけ持つ
+    partners: OrderedDict[tuple[str, tuple[int, ...]], Callable[[int], float]] = field(
+        default_factory=OrderedDict
+    )
+    #: 組（組の行の並びと区切り）ごとの決め
+    groups: dict[tuple[tuple[str | None, ...], tuple[int, ...]], _Grant] = field(
+        default_factory=dict
+    )
 
 
 #: 今の読み込みの枠 :func:`bake_budget` の中だけ持つ
 _budget: ContextVar[BakeTally | None] = ContextVar("aviutl_bake_budget", default=None)
-
-#: 今の読み込みで出した組の相手の値（行と区切りごと） :func:`bake_budget` の中だけ持つ
-#: (回転) の行は組の相手の行を読む X と Y の両方が (回転) なら同じ Z を 2 度読み、長い反復移動
-#: などでは同じ重い計算を繰り返す（PR #647 の CodeRabbit の指摘）
-_partners: ContextVar[dict[tuple[str, tuple[int, ...]], Callable[[int], float]] | None] = (
-    ContextVar("aviutl_bake_partners", default=None)
-)
 
 
 @contextmanager
@@ -682,32 +714,42 @@ def bake_budget(limit: int | None = None) -> Iterator[BakeTally]:
         return
     tally = BakeTally(_BAKE_BUDGET if limit is None else limit)
     token = _budget.set(tally)
-    kept = _partners.set({})
     try:
         yield tally
     finally:
-        _partners.reset(kept)
         _budget.reset(token)
+
+
+def next_object() -> None:
+    """次のオブジェクトへ移る 組の相手の値と組の決めを捨てる
+
+    どちらも 1 つのオブジェクトの軸の組を解く間だけ使う 読み込みの終わりまで残すと、
+    オブジェクトの数だけ相手の点がたまる（PR #647 の CodeRabbit の指摘）
+    """
+    tally = _budget.get()
+    if tally is not None:
+        tally.partners.clear()
+        tally.groups.clear()
+
+
+def _release(group: Sequence[str | None] | None, points: tuple[int, ...]) -> None:
+    """組で焼くと決めた行を 1 つ済ませる 全部済んだら決めを捨てる"""
+    tally = _budget.get()
+    if tally is None:
+        return
+    key = _group_key(group, points)
+    grant = tally.groups.get(key)
+    if grant is None or grant.state != "ok":
+        return
+    grant.members -= 1
+    if grant.members <= 0:
+        del tally.groups[key]
 
 
 def _room(count: int) -> bool:
     """焼く枠に ``count`` 個が入るか 取りはしない 値を出す前に見て、入らない物の計算を省く"""
     tally = _budget.get()
     return tally is None or tally.left >= count
-
-
-@contextmanager
-def _unbudgeted() -> Iterator[None]:
-    """この中で出した値は焼く枠から取らない 組の相手の値のように、保存しない計算に使う
-
-    相手の行は自分の番に焼くときに枠から取る ここでも取ると同じ行を 2 度数え、枠に入るはずの
-    相手の行が先頭の値で止まる（PR #647 の CodeRabbit の指摘）
-    """
-    token = _budget.set(None)
-    try:
-        yield
-    finally:
-        _budget.reset(token)
 
 
 def _take(count: int) -> bool:
@@ -718,6 +760,7 @@ def _take(count: int) -> bool:
     if tally.left < count:
         return False
     tally.left -= count
+    tally.baked += count
     return True
 
 
@@ -734,9 +777,25 @@ def _baked(
     scale: Callable[[float], float],
     log: CompatibilityReport,
     label: str,
+    group: Sequence[str | None] | None = None,
+    points: tuple[int, ...] = (),
 ) -> AnimatedValue:
-    """測った決まりで出した値を、直線で結ぶキーフレームへ 焼く枠を越えたら先頭の値で止める"""
-    if not _take(len(samples)):
+    """測った決まりで出した値を、直線で結ぶキーフレームへ 焼く枠を越えたら先頭の値で止める
+
+    組で焼くと決めた行（:func:`_group_grant`）は、先に取っておいた数から取る 折り返しで足す点
+    （:func:`_split_jumps`）は取っておいた数に入らないので残りの枠から取り、枠が尽きていても
+    止めない 組の 1 つの軸だけを止めると、円にも止まった組にもならない形になる
+    """
+    tally = _budget.get()
+    grant = None if tally is None else tally.groups.get(_group_key(group, points))
+    if tally is not None and grant is not None and grant.state == "ok":
+        used = min(grant.reserve, len(samples))
+        grant.reserve -= used
+        extra = min(len(samples) - used, tally.left)
+        tally.left -= extra
+        tally.baked += len(samples)
+        _release(group, points)
+    elif not _take(len(samples)):
         _too_many(log, label)
         return AnimatedValue(scale(samples[0][1]))
     keyframes = tuple(
@@ -760,15 +819,18 @@ def _fits(spans: Iterable[tuple[int, int, float]]) -> bool:
     分からないので数えず、越えたかどうかの最後は :func:`_baked` が実際の数で決める
     """
     tally = _budget.get()
-    if tally is None:
-        return True
+    return tally is None or _span_count(spans, tally.left) <= tally.left
+
+
+def _span_count(spans: Iterable[tuple[int, int, float]], limit: int) -> int:
+    """区間の並びで :func:`_segment` が打つ点の数 ``limit`` を越えたら数えるのを止めて返す"""
     total = 0
     for index, (start, stop, degrees) in enumerate(spans):
         total += len(_segment_frames(start, stop, degrees)) - (1 if index > 0 else 0)
-        if total > tally.left:
+        if total > limit:
             # 越えた所で止める 残りの区間のフレームを並べる手間も省く
-            return False
-    return True
+            return total
+    return total
 
 
 def _sample_frames(start: int, stop: int, degrees: float) -> list[int]:
@@ -836,32 +898,36 @@ def _spun(
       ``e + d sinθ + (s - e)cosθ`` ``d`` は相手の行も 回転 ならその ``s - e``、そうでなければ自分の
       ``s - e`` 組でない項目（拡大率 など）は 0 番目と同じ 組の 2 番目（Z など）は始めの値のまま
     """
-    if motion.flags & FLAG_SCRIPT and motion.extra.strip() == "":
-        degrees: float | None = _SPIN_DEGREES
-    else:
-        degrees = _script_setting(motion.extra, _SPIN_DEGREES)
-    if degrees is None or len(points) < 2 or any(b <= a for a, b in itertools.pairwise(points)):
+    degrees = _spin_degrees(motion, points)
+    if degrees is None:
         log.note_missing(f"AviUtl の移動方法の設定値: {motion.method} {motion.extra}")
         return None
     start = motion.values[0]
     end = motion.values[1] if len(motion.values) > 1 else start
-    if group is not None and axis >= 2:
-        # 組の 3 番目は回らない（Z軸回転 を 0 から 90 へ 回転 にしても 0 のままだった m6rt06）
-        return [(0, start), (points[-1] - points[0], start)]
     if not math.isfinite(degrees * (points[-1] - points[0])):
         # 設定値は有限でも、区間の長さを掛けると無限になり、三角関数が例外で読み込みごと止まる
         # （PR #647 の CodeRabbit の指摘）
         log.note_missing(f"AviUtl の移動方法の設定値が大きすぎる: {motion.method} {motion.extra}")
         return None
-    if not _fits((left, right, degrees) for left, right in itertools.pairwise(points)):
-        # 値を出す前に断る（:func:`_fits`）
-        _too_many(log, label)
-        return []
     own = start - end
     partner = _partner(group, axis)
     other = own
     if partner is not None and partner.method == _SPIN and len(partner.values) > 1:
         other = partner.values[0] - partner.values[1]
+    if not (math.isfinite(own) and math.isfinite(other)):
+        # 値どうしの差が無限になると、点の値が数でなくなる（PR #647 の CodeRabbit の指摘）
+        log.note_missing(f"AviUtl の回る動きの値が大きすぎる（先頭の値で止めた）: {label}")
+        return None
+    if group is not None:
+        if not _granted(group, points, log, label):
+            return []
+    elif not _fits((left, right, degrees) for left, right in itertools.pairwise(points)):
+        # 値を出す前に断る（:func:`_fits`）
+        _too_many(log, label)
+        return []
+    if group is not None and axis >= 2:
+        # 組の 3 番目は回らない（Z軸回転 を 0 から 90 へ 回転 にしても 0 のままだった m6rt06）
+        return [(0, start), (points[-1] - points[0], start)]
     samples: list[tuple[int, float]] = []
     origin = points[0]
     for index, (left, right) in enumerate(itertools.pairwise(points)):
@@ -878,6 +944,97 @@ def _spun(
         part = _segment(left, right, degrees, spin_at, True)
         samples.extend((frame - origin, value) for frame, value in part)
     return samples
+
+
+def _spin_degrees(motion: Motion, points: tuple[int, ...]) -> float | None:
+    """回転 の 1 区間で回す角度（設定値） 区切りが読めなければ ``None``"""
+    if motion.flags & FLAG_SCRIPT and motion.extra.strip() == "":
+        degrees: float | None = _SPIN_DEGREES
+    else:
+        degrees = _script_setting(motion.extra, _SPIN_DEGREES)
+    if degrees is None or len(points) < 2 or any(b <= a for a, b in itertools.pairwise(points)):
+        return None
+    return degrees
+
+
+def _group_key(
+    group: Sequence[str | None] | None, points: tuple[int, ...]
+) -> tuple[tuple[str | None, ...], tuple[int, ...]]:
+    return (tuple(group) if group is not None else (), points)
+
+
+def _granted(
+    group: Sequence[str | None], points: tuple[int, ...], log: CompatibilityReport, label: str
+) -> bool:
+    """組で回る行を焼いてよいか 断るときは記録する（:func:`_group_grant`）"""
+    grant = _group_grant(group, points)
+    if grant.state == "full":
+        _too_many(log, label)
+        return False
+    if grant.state == "bad":
+        log.note_missing(f"AviUtl の組の相手の値が大きすぎる（先頭の値で止めた）: {label}")
+        return False
+    return True
+
+
+def _group_grant(group: Sequence[str | None], points: tuple[int, ...]) -> _Grant:
+    """組の中で回る行（回転 と (回転)）を、合わせて枠に入るときだけ丸ごと焼くと決める
+
+    軸ごとに決めると、先の軸が枠を使って後の軸だけ止まり、円にも止まった組にもならない
+    （PR #647 の CodeRabbit の指摘） 最初の軸を解くときに組の全部の行の点の数を数え、入れば
+    その数を先に取っておく 決めは組ごとに 1 度だけで、後の軸は同じ決めに従う
+    """
+    tally = _budget.get()
+    if tally is None:
+        return _Grant("ok")
+    key = _group_key(group, points)
+    found = tally.groups.get(key)
+    if found is not None:
+        return found
+    grant = _group_need(group, points, tally)
+    tally.groups[key] = grant
+    return grant
+
+
+def _group_need(group: Sequence[str | None], points: tuple[int, ...], tally: BakeTally) -> _Grant:
+    """:func:`_group_grant` の数え 枠に入れば取っておいた数を持つ決めを返す"""
+    turning: list[tuple[int, Motion]] = []
+    for index, raw in enumerate(group[:3]):
+        motion = parse_motion(raw)
+        if motion is None or motion.flags & FLAG_EXPRESSION:
+            continue
+        if motion.method == _SPIN or motion.method in _ROTATED:
+            turning.append((index, motion))
+    # 区切りごとに 1 点は打つ 値を出す前（相手の値を作る前）にこれだけで越えるなら止める
+    if len(turning) * len(points) > tally.left:
+        return _Grant("full")
+    need = 0
+    counted = 0
+    for index, motion in turning:
+        room = tally.left - need
+        if motion.method == _SPIN:
+            degrees = _spin_degrees(motion, points)
+            if degrees is None or not math.isfinite(degrees * (points[-1] - points[0])):
+                # 写せない行は焼かない 記録はその行を解くときに残す
+                continue
+            if index >= 2:
+                need += 2
+                counted += 1
+                continue
+            spans = [(left, right, degrees) for left, right in itertools.pairwise(points)]
+        else:
+            plan = _turn_plan(motion, points, group, index)
+            if isinstance(plan, str):
+                return _Grant(plan)
+            if plan is None:
+                continue
+            spans = [(left, right, _between(a, b)) for left, right, a, b in plan[0]]
+        need += _span_count(spans, room)
+        counted += 1
+        if need > tally.left:
+            return _Grant("full")
+    tally.left -= need
+    return _Grant("ok", need, counted)
 
 
 #: 角度の組の向きを表す 4 元数（w, x, y, z）
@@ -957,8 +1114,11 @@ def _still(frame: int) -> float:
     return 0.0
 
 
-def _member_values(raw: str | None, points: tuple[int, ...]) -> Callable[[int], float]:
-    """組の相手の行の、クリップ先頭からのフレームでの値 動きが写せない行は先頭の値のまま"""
+def _member_values(raw: str | None, points: tuple[int, ...]) -> Callable[[int], float] | None:
+    """組の相手の行の、クリップ先頭からのフレームでの値 動きが写せない行は先頭の値のまま
+
+    一時の計算の枠（:data:`_SCRATCH_BUDGET`）が尽きて相手を作れなければ ``None``
+    """
     motion = parse_motion(raw)
     if motion is None:
         return _still
@@ -973,15 +1133,29 @@ def _member_values(raw: str | None, points: tuple[int, ...]) -> Callable[[int], 
             table = dict(zip((point - points[0] for point in points), values, strict=True))
             return lambda frame: table.get(frame, values[0])
         return lambda frame: values[0] if frame == 0 else values[-1]
-    kept = _partners.get()
-    key = (raw or "", points)
-    if kept is not None and key in kept:
-        return kept[key]
     quiet = CompatibilityReport()
-    with _unbudgeted():
-        animated = animated_value(raw, points=points, log=quiet, label="")
+    tally = _budget.get()
+    if tally is None:
+        return animated_value(raw, points=points, log=quiet, label="").at
+    key = (raw or "", points)
+    kept = tally.partners.get(key)
     if kept is not None:
-        kept[key] = animated.at
+        tally.partners.move_to_end(key)
+        return kept
+    # 相手の点は保存しないので出力の枠から取らず、一時の計算の枠から取る 相手は自分の番に
+    # 出力の枠から取る ここでも取ると同じ行を 2 度数え、枠に入る相手が止まる
+    scratch = BakeTally(tally.scratch)
+    token = _budget.set(scratch)
+    try:
+        animated = animated_value(raw, points=points, log=quiet, label="")
+    finally:
+        _budget.reset(token)
+    tally.scratch = scratch.left
+    if scratch.stopped:
+        return None
+    tally.partners[key] = animated.at
+    while len(tally.partners) > _PARTNER_KEEP:
+        tally.partners.popitem(last=False)
     return animated.at
 
 
@@ -1011,44 +1185,28 @@ def _turned(
     frames = _frames_for(motion, points)
     if frames is None:
         return None
-    if not _room(1):
-        # 枠が尽きていれば、組の相手の値を出す前に止める
-        _too_many(log, label)
-        return []
     if len(motion.values) != len(points):
         # 両端へ寄せて回す 中間点の値は落ちるので記録に残す（:func:`animated_value` と同じ）
         log.note_missing(f"AviUtl の中間点より値が少ない: {label}")
-    members: list[Callable[[int], float]] = []
-    lines = list(group) if group is not None else []
-    for index in range(3):
-        if group is None:
-            if index == 0:
-                members.append(_member_values(_line_of(motion), points))
-            else:
-                members.append(_still)
-        elif index == axis:
-            members.append(_member_values(_line_of(motion), points))
-        else:
-            members.append(_member_values(lines[index] if index < len(lines) else None, points))
-    own = 0 if group is None else axis
-    if own > 2:
+    if group is None or axis > 2:
         return None
-    curve = _HOKAN_ROTATED_TWO if motion.method.startswith("補間移動") else None
-    origin = points[0]
-    ends = [
-        (
-            left,
-            right,
-            _quaternion(*(member(left - origin) for member in members)),
-            _quaternion(*(member(right - origin) for member in members)),
-        )
-        for left, right in itertools.pairwise(frames)
-    ]
-    if not _fits((left, right, _between(a, b)) for left, right, a, b in ends):
-        # 区間の両端の向きだけで点の数を数え、値を出す前に断る 出してから数えると、捨てる点の
-        # ために読み込みの時間とメモリを使う（PR #647 の CodeRabbit の指摘）
+    if not _granted(group, points, log, label):
+        return []
+    plan = _turn_plan(motion, points, group, axis)
+    if isinstance(plan, str) or plan is None:
+        # 組の決めでは数えた行がここで写せなくなった（一時の枠が尽きたなど） 決めを済ませる
+        _release(group, points)
+    if plan == "full":
         _too_many(log, label)
         return []
+    if plan == "bad":
+        log.note_missing(f"AviUtl の組の相手の値が大きすぎる（先頭の値で止めた）: {label}")
+        return []
+    if plan is None or isinstance(plan, str):
+        return None
+    ends, own = plan
+    curve = _HOKAN_ROTATED_TWO if motion.method.startswith("補間移動") else None
+    origin = points[0]
     samples: list[tuple[int, float]] = []
     for index, (left, right, a, b) in enumerate(ends):
 
@@ -1076,6 +1234,41 @@ def _turned(
     if angular:
         samples = _unwrapped(samples)
     return samples
+
+
+#: 区間ごとの両端（始め・終わり・始めの向き・終わりの向き）
+_Ends = list[tuple[int, int, Quaternion, Quaternion]]
+
+
+def _turn_plan(
+    motion: Motion, points: tuple[int, ...], group: Sequence[str | None], axis: int
+) -> tuple[_Ends, int] | str | None:
+    """(回転) の行の区間ごとの両端の向きと、組の中のこの行の番号
+
+    写せなければ ``None`` 相手の値を作る一時の枠が尽きれば ``"full"`` 相手の値が数として
+    扱えなければ ``"bad"`` 移動量指定 の相手は有限の入力から無限の値を作りうる そのまま
+    三角関数へ渡すと例外で読み込みごと止まる（PR #647 の CodeRabbit の指摘）
+    """
+    frames = _frames_for(motion, points)
+    if frames is None or axis > 2:
+        return None
+    lines = list(group)
+    members: list[Callable[[int], float]] = []
+    for index in range(3):
+        raw = _line_of(motion) if index == axis else (lines[index] if index < len(lines) else None)
+        member = _member_values(raw, points)
+        if member is None:
+            return "full"
+        members.append(member)
+    origin = points[0]
+    values = {frame: tuple(member(frame - origin) for member in members) for frame in set(frames)}
+    if not all(math.isfinite(value) for row in values.values() for value in row):
+        return "bad"
+    ends = [
+        (left, right, _quaternion(*values[left]), _quaternion(*values[right]))
+        for left, right in itertools.pairwise(frames)
+    ]
+    return ends, axis
 
 
 def _between(a: Quaternion, b: Quaternion) -> float:

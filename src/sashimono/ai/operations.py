@@ -339,7 +339,7 @@ from sashimono.core.io.atomic import (
 )
 from sashimono.core.io.folder_pin import folder_of, verify_pinned
 from sashimono.core.io.presets import Preset
-from sashimono.core.io.serialize import SUFFIX, json_text
+from sashimono.core.io.serialize import SUFFIX, json_text, too_large_to_save
 from sashimono.core.io.subtitles import SUBTITLE_SUFFIXES, subtitles_in_range
 from sashimono.core.jetcut import cut_targets, merge_ranges, plan_cuts
 from sashimono.core.material_library import (
@@ -12568,6 +12568,9 @@ def _import_objects(host: EditorHost, arguments: dict[str, Any]) -> object:
         # 動くはずの物が止まって入ったことを AI に伝える 伝えないと、AI は読み込めたと答える
         # 止めた物が無ければ足さない（PR #647）
         result["stopped_motions"] = tally.stopped
+    if tally.baked and too_large_to_save(host.document.project):
+        # 回る動きを焼いた点で保存の上限を越えると、読み込めたと答えた後で保存が断られる
+        result["too_large_to_save"] = True
     return result
 
 
@@ -15206,7 +15209,8 @@ OPERATIONS: tuple[Operation, ...] = (
             "元のレイヤーの並びのまま頭から置き、"
             "指している素材も登録する 元のレイヤーの所が埋まっていれば、全部を一番手前の新しい"
             "トラックへ上下の並びのまま置く 取り消し 1 回で素材ごと戻る "
-            "動きの点が多すぎて先頭の値で止めた項目があれば stopped_motions にその数を返す"
+            "動きの点が多すぎて先頭の値で止めた項目があれば stopped_motions にその数を返す "
+            "回る動きを焼いて作品が保存できる大きさを越えれば too_large_to_save を返す"
         ),
         schema=_schema({"path": _string("読み込むファイルの場所")}, ["path"]),
         handler=_import_objects,
