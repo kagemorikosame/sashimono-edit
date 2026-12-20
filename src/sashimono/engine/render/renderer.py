@@ -2041,6 +2041,8 @@ class FrameRenderer:
         scale_x, scale_y = self._scale
         if on_canvas and (scale_x, scale_y) != (1.0, 1.0):
             image = _resized(image, self._project.settings.resolution)
+        #: スクリプトの後ろに並んだ GPU の効果 描画ごとの obj.effect の要求の後に掛ける
+        trailing: tuple[Effect, ...] = ()
         if has_lua_script(clip.effects):
             # 欄に書いた Lua（#594）の前の GPU の効果は、Lua を走らせる前の絵へ掛ける
             # 並びのまま渡し、掛けずに残った物だけを後で掛ける
@@ -2050,7 +2052,7 @@ class FrameRenderer:
                 for effect in clip.effects
                 if effect.enabled and (is_scripted_kind(effect.kind) or id(effect) in wanted)
             )
-            calls, rest = stage.run_ordered(
+            calls, rest, trailing = stage.run_ordered(
                 clip,
                 ordered,
                 image,
@@ -2079,6 +2081,7 @@ class FrameRenderer:
             rate,
             opacity,
             offset,
+            trailing=trailing,
         )
 
     def _draw_calls(
@@ -2091,11 +2094,15 @@ class FrameRenderer:
         rate: FrameRate,
         opacity: float,
         offset: tuple[float, float] = (0.0, 0.0),
+        *,
+        trailing: tuple[Effect, ...] = (),
     ) -> None:
         """スクリプトが返した描画を、いまの合成先へ順に重ねる
 
         位置と大きさは画面の画素で返ってくるので、描く直前に合成の画素へ縮める
         （:meth:`_draw_scripted`）
+        ``trailing`` はスクリプトの後ろに並んだ GPU の効果 描画ごとの ``obj.effect`` の要求の
+        後に掛ける 前に掛けると、Lua が効果を付けて描いた絵に、並びで後ろの効果が先に掛かる
         """
         scale_x, scale_y = self._scale
         screen_width, screen_height = self._project.settings.resolution
@@ -2110,7 +2117,7 @@ class FrameRenderer:
         placing = tuple(effect for effect in gpu_effects if effect.fixed)
         for call in calls:
             texture.upload(call.image)
-            combined = leading + requested_effects(call) + placing
+            combined = leading + requested_effects(call) + trailing + placing
             alpha = opacity * call.alpha
 
             if call.quad is not None:

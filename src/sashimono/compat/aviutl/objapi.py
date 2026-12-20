@@ -1003,18 +1003,8 @@ class ObjApi:
                 self._bakes += 1
             return None
         self._bakes += 1
-        requests = effects
-        fixed = _is_fixed_blur(requests[-1])
-        if fixed:
-            # サイズ固定 はここで扱う 写す先の ぼかし へ渡すと、扱えた物まで未対応と記録される
-            last = requests[-1]
-            kept = {name: value for name, value in last.params.items() if name != FIXED_SIZE}
-            requests = (EffectRequest(kind=last.kind, params=kept, original=last.original),)
         # 掛ける側が断った（GPU の作れる大きさを超える）ときも None 理由は掛ける側が記録に残す
-        baked: np.ndarray | None = apply(image, requests)
-        if baked is not None and fixed:
-            baked = _centre_crop(baked, image.shape[0], image.shape[1])
-        return baked
+        return bake_segment(image, effects, apply)
 
     def _drop_effects(self) -> None:
         """絵を差し替える呼び出しの前に、積んだ効果を捨てる
@@ -1613,6 +1603,29 @@ def _is_fixed_blur(request: EffectRequest) -> bool:
     if request.original == LENS_BLUR_EFFECT:
         return True
     return request.original == BLUR_EFFECT and bool(_as_float(request.params.get(FIXED_SIZE, 0.0)))
+
+
+def bake_segment(
+    image: np.ndarray,
+    requests: tuple[EffectRequest, ...],
+    apply: Callable[[np.ndarray, tuple[EffectRequest, ...]], np.ndarray | None],
+) -> np.ndarray | None:
+    """:func:`first_segment` で区切った 1 つ分を ``image`` へ掛ける 掛けられなければ ``None``
+
+    最後が大きさを変えないぼかし（サイズ固定・レンズブラー）なら、掛けた後に元の大きさへ
+    切り戻す 掛ける所ごとに持つと、焼き込む道によってだけ絵の幅が変わり、後ろの Lua が
+    読む ``obj.w`` や置き場所が食い違う
+    """
+    fixed = _is_fixed_blur(requests[-1])
+    if fixed:
+        # サイズ固定 はここで扱う 写す先の ぼかし へ渡すと、扱えた物まで未対応と記録される
+        last = requests[-1]
+        kept = {name: value for name, value in last.params.items() if name != FIXED_SIZE}
+        requests = (EffectRequest(kind=last.kind, params=kept, original=last.original),)
+    baked = apply(image, requests)
+    if baked is not None and fixed:
+        baked = _centre_crop(baked, image.shape[0], image.shape[1])
+    return baked
 
 
 def first_segment(requests: list[EffectRequest]) -> int:

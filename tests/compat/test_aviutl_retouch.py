@@ -745,3 +745,112 @@ class TestReviewedAgain:
         )
         image = draw(_square(target, failing, reading))
         assert not (image[..., :3].max(axis=2) > 100).any()
+
+
+class TestReviewedThird:
+    """PR #649 の 3 回目のレビューで見つかった食い違い"""
+
+    def test_an_amount_the_renderer_drops_keeps_the_old_preset_version(self) -> None:
+        """``1e31`` は描くときに既定の 100 へ戻る 版を上げると、前の版で同じ絵を開けなくなる"""
+        for static in (1e31, -1e31):
+            effect = Effect(kind="mesh_deform", params={"amount": AnimatedValue(static)})
+            assert Preset(name="標準", effects=(effect,)).to_dict()["version"] == 1
+        effect = Effect(kind="mesh_deform", params={"amount": AnimatedValue(150.0)})
+        assert Preset(name="互換", effects=(effect,)).to_dict()["version"] == PRESET_VERSION
+        # 境の数はコア層が写して持つ 描く側と食い違うと、また版が描き方とずれる
+        from sashimono.core.io.presets import _GPU_FLOAT_LIMIT
+        from sashimono.effects.spec import GPU_FLOAT_LIMIT
+
+        assert _GPU_FLOAT_LIMIT == GPU_FLOAT_LIMIT
+
+    def test_a_crop_after_offscreen_keeps_counting_from_the_screen(
+        self, draw: Callable[[Project], np.ndarray], tmp_path: Path
+    ) -> None:
+        """余白だけを切るクリッピングの後も、行は画面の上から数える 素材の端から数えると逆の行"""
+        grey = np.zeros((42, 40), dtype=np.uint8)
+        grey[0::2] = 200
+        grey[1::2] = 40
+        media = _png(tmp_path / "fields.png", grey)
+        offscreen = registry.require(OFFSCREEN_KIND).create()
+        crop = registry.require("crop").create(top=60.0)
+        effect = registry.require("deinterlace").create(field="odd")
+        plain = draw(_project(None, (offscreen, effect), media))
+        cropped = draw(_project(None, (offscreen, crop, effect), media))
+        assert np.abs(plain.astype(int) - cropped.astype(int)).max() <= 1
+
+    def test_a_lens_blur_settled_before_a_lua_script_keeps_its_size(
+        self, draw: Callable[[Project], np.ndarray]
+    ) -> None:
+        """レンズブラーは大きさを変えない 焼き込みで広げると、後ろの Lua が読む obj.w が変わる"""
+        blur = registry.require(SCRIPT_CONTROL_KIND).create(
+            source='obj.effect("レンズブラー", "範囲", 4)'
+        )
+        invert = registry.require("invert").create()
+        width = registry.require(SCRIPT_CONTROL_KIND).create(source="obj.ox = obj.w")
+        left = _painted(draw(_red_square(blur, invert, width)))[0]
+        moved = _painted(
+            draw(_red_square(registry.require(SCRIPT_CONTROL_KIND).create(source="obj.ox = 100")))
+        )[0]
+        assert abs(left - moved) <= 2
+
+    def test_offscreen_before_a_lua_script_cuts_at_the_screen(
+        self, draw: Callable[[Project], np.ndarray]
+    ) -> None:
+        """オフスクリーン描画の後ろのクリッピングは、Lua の前でも画面の端から数える
+
+        画面を知らない作業場で焼くと、左 160 が作業場の端から数えられて四角に届かない
+        """
+        offscreen = registry.require(OFFSCREEN_KIND).create()
+        crop = registry.require("crop").create(left=160.0)
+        script = registry.require(SCRIPT_CONTROL_KIND).create(source="obj.ox = 0")
+        cut = _painted(draw(_square(offscreen, crop)))
+        assert cut[0] == 160
+        assert _painted(draw(_square(offscreen, crop, script))) == cut
+
+    def test_effects_after_a_drawing_lua_come_after_its_effects(
+        self, draw: Callable[[Project], np.ndarray]
+    ) -> None:
+        """Lua が効果を付けて描いた絵へ、並びで後ろの反転は後から掛かる 先に掛けると赤のまま"""
+        drawn = registry.require(SCRIPT_CONTROL_KIND).create(
+            source='obj.effect("単色化", "色", 0xff0000, "強さ", 100)\nobj.draw()'
+        )
+        invert = registry.require("invert").create()
+        colour = _mean_colour(draw(_square(drawn, invert)))
+        assert colour[0] < 60 and colour[1] > 200 and colour[2] > 200
+
+    def test_a_lua_script_in_the_project_does_not_load_dll_modules(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """作品の欄の Lua は手元の DLL のモジュールを読まない 開いただけで DLL を走らせる先を選べる
+
+        配布スクリプトからは前と同じく読む 取っておいた関数も作品の欄の Lua からは呼べない
+        """
+        from sashimono.compat.aviutl import native
+        from sashimono.compat.aviutl.objapi import ObjectState
+        from sashimono.compat.aviutl.runtime import LuaScriptRuntime, blank_image
+
+        (tmp_path / "板.mod2").write_bytes(b"MZ")
+        calls: list[str] = []
+
+        class Fake:
+            names = ("scan",)
+            path = tmp_path / "板.mod2"
+
+            def call(self, name: str, args: list[Any]) -> list[Any]:
+                calls.append(name)
+                return [1]
+
+        monkeypatch.setattr(native, "load", lambda path: Fake())
+        native.set_enabled(True)
+        report = CompatibilityReport()
+        runtime = LuaScriptRuntime(report=report, instruction_limit=200_000)
+        runtime.set_roots((tmp_path,))
+        state = ObjectState(image=blank_image(8, 8))
+        runtime.run('embedded = obj.module("板")', state, embedded=True)
+        assert runtime._lua.globals()["embedded"] is None
+        assert any("作品の欄" in line for line in report.lines())
+        runtime.run('kept = obj.module("板")\nkept.scan()', state)
+        assert calls == ["scan"]
+        result = runtime.run("kept.scan()", state, embedded=True)
+        assert result.failed
+        assert calls == ["scan"]

@@ -120,9 +120,12 @@ class EffectProcessor:
         #: 画面の大きさを知らない絵（:data:`OFF_SCREEN`）か 印の (0, 0) は空の画面ではない
         #: 空の四角として扱うと、オフスクリーン描画が画面の外としてバッファをすべて消す
         self._unscreened = False
-        #: 置いた後に中身を動かすエフェクトを通ったか 範囲の数が同じでも、全画面の絵を
-        #: 動かした後は元の範囲ではない（ノイズ除去・インターレース解除が端を読み違える）
-        self._moved = False
+        #: いまの絵の入れ物の範囲（u_picture） 置いた範囲から始め、オフスクリーン描画の後は
+        #: 画面 縁を動かすエフェクト（変形・クリッピング）は同じ動かし方で動かす 動かし方が
+        #: 分からない物の後は None 絵の縁（u_edges）とは別に持つ 縁は素材の中身の端なので、
+        #: オフスクリーン描画の後に余白だけを切ると、画面ではなく素材の端から数え直す
+        #: 範囲の数の一致でも見分けない 全画面の絵を動かした後は数が同じでも元の範囲ではない
+        self._picture_box: tuple[float, float, float, float] | None = self._object
         self._duration = 0
         #: 事前乗算で渡される絵（合成先のキャンバス）が sRGB で符号化した値か
         #: 重ね合わせを sRGB で行うプロジェクトで真にする（:class:`Compositor` の ``encoded``）
@@ -220,7 +223,7 @@ class EffectProcessor:
             )
         self._duration = max(duration, 0)
         self._content = self._object
-        self._moved = False
+        self._picture_box = self._object
         self._unscreened = screen == OFF_SCREEN
         seen_width, seen_height = screen or (width, height)
         self._screen = (
@@ -314,7 +317,7 @@ class EffectProcessor:
         self._object = screen
         self._origin = ((screen[0] + screen[2]) * 0.5, (screen[1] + screen[3]) * 0.5)
         self._content = screen
-        self._moved = False
+        self._picture_box = screen
         return placed
 
     def _clear_outside_screen(self) -> None:
@@ -456,6 +459,8 @@ class EffectProcessor:
             self._quad.draw()
             self._front = 1 - self._front
 
+        if not definition.keeps_content:
+            self._picture_box = self._moved_picture(definition, effect, frame)
         self._move_edges(definition, effect, frame)
         self._grow_object(definition, effect, frame)
         if not definition.keeps_content:
@@ -466,7 +471,6 @@ class EffectProcessor:
             # エフェクトにはバッファ全体を中身の範囲として渡す u_object で決めると、
             # 前の変形で広げた絵の粒や欠片が元の大きさで切れる（#199）
             self._content = (0.0, 0.0, float(self.width), float(self.height))
-            self._moved = True
 
     def _draw_pieces(
         self,
@@ -506,14 +510,29 @@ class EffectProcessor:
         """いまの絵の範囲（画素、左・下・右・上） 前のエフェクトが動かした後の範囲
 
         ``u_object`` は変形で動かない 動かした後もそちらで端を切ると、動いた絵が元の位置の
-        画素を読む（#594 ノイズ除去・インターレース解除） 縁を追えていればその範囲、追えず
-        中身が動いたかもしれなければ中身が載りうる範囲（``u_content``）を使う
+        画素を読む（#594 ノイズ除去・インターレース解除） 入れ物の範囲を追えていればその範囲、
+        追えなければ中身が載りうる範囲（``u_content``）を使う
         """
-        if not self._moved:
-            return self._object
-        if self._edges is not None and self._edges.known:
-            return self._edges.box
+        if self._picture_box is not None:
+            return self._picture_box
         return self._content
+
+    def _moved_picture(
+        self, definition: EffectDefinition, effect: Effect, frame: int
+    ) -> tuple[float, float, float, float] | None:
+        """中身を動かすエフェクトの後の入れ物の範囲 縁と同じ動かし方で動かす 分からなければ None
+
+        ``u_object`` が広がる前に呼ぶ（:meth:`_move_edges` と同じ）
+        """
+        if definition.moves_edges is None or self._picture_box is None:
+            return None
+        moved = definition.moves_edges(
+            PictureEdges(self._picture_box, (0.5, 0.5, 0.5, 0.5)),
+            self._edge_step(definition, effect, frame),
+        )
+        if moved is None or not all(map(math.isfinite, moved.box)):
+            return None
+        return moved.box
 
     def _set_edges(self, program: Program, screen: tuple[float, float, float, float]) -> None:
         """画面の範囲と絵の縁を渡す"""

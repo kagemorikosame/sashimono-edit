@@ -21,11 +21,18 @@ from sashimono.compat.aviutl import PREFIX
 from sashimono.compat.aviutl.catalog import SCRIPT_SUFFIXES, ScriptCatalog, script_catalog
 from sashimono.compat.aviutl.control import lua_value
 from sashimono.compat.aviutl.mapping import script_filter_effects
-from sashimono.compat.aviutl.objapi import DrawCall, EffectRequest, ObjectState, first_segment
+from sashimono.compat.aviutl.objapi import (
+    DrawCall,
+    EffectRequest,
+    ObjectState,
+    bake_segment,
+    first_segment,
+)
 from sashimono.compat.aviutl.runtime import acquire_runtime, blank_image, release_runtime
 from sashimono.core.commands.fixed import TRANSFORM_EFFECT_KIND
 from sashimono.core.model import AnimatedValue, Clip, Effect, GeneratedSource, ParamValue
 from sashimono.effects.definition import registry
+from sashimono.effects.retouch import OFFSCREEN_KIND
 from sashimono.effects.script_control import SCRIPT_CONTROL_KIND, SCRIPT_SOURCE
 from sashimono.engine.sources import drawn_bold_italic, render_source
 
@@ -167,7 +174,7 @@ class ScriptStage:
         ``framebuffer`` はそれまでに下へ重ねた画面を読む関数（``obj.copybuffer`` の ``frm``）
         画面の画素の大きさで、ストレートアルファの絵を返す
         """
-        draws, _, _ = self._run(
+        draws, _, _, _ = self._run(
             clip, effects, image, frame=frame, fps=fps, layer=layer, framebuffer=framebuffer
         )
         return draws
@@ -182,14 +189,16 @@ class ScriptStage:
         fps: float,
         layer: int = 0,
         framebuffer: Callable[[], np.ndarray | None] | None = None,
-    ) -> tuple[tuple[DrawCall, ...], tuple[Effect, ...]]:
+    ) -> tuple[tuple[DrawCall, ...], tuple[Effect, ...], tuple[Effect, ...]]:
         """GPU の効果も並びのまま渡して走らせ、描画の一覧と後に回した GPU の効果を返す
 
         欄に書いた Lua（``lua_script``）の前に積んだ GPU の効果は、走らせる前の絵へ掛ける
         後へ回すと、Lua が読み込んだ図形まで前の効果（反転など）が掛かる（#594）
         配布スクリプトの前の効果は、前からと同じく後へ回す
+        後に回した効果は 2 つに分けて返す 最初のスクリプトより前の物は、描画ごとの
+        ``obj.effect`` の要求より先に、後ろの物は要求の後に掛ける
         """
-        draws, _, rest = self._run(
+        draws, _, ahead, behind = self._run(
             clip,
             effects,
             image,
@@ -198,7 +207,7 @@ class ScriptStage:
             layer=layer,
             framebuffer=framebuffer,
         )
-        return draws, rest
+        return draws, ahead, behind
 
     def run_scene_change(
         self,
@@ -229,7 +238,7 @@ class ScriptStage:
         最後まで前の場面のまま切り替わらないため 空でなければ、呼ぶ側は切り替え方どおりに
         描き直し、走らなかった物だけを数える（走った物まで数えると、どれを直せばよいか分からない）
         """
-        draws, failed, _ = self._run(
+        draws, failed, _, _ = self._run(
             clip,
             effects,
             before,
@@ -251,8 +260,10 @@ class ScriptStage:
         layer: int = 0,
         framebuffer: Callable[[], np.ndarray | None] | None = None,
         scenechange: float | None = None,
-    ) -> tuple[tuple[DrawCall, ...], tuple[Effect, ...], tuple[Effect, ...]]:
+    ) -> tuple[tuple[DrawCall, ...], tuple[Effect, ...], tuple[Effect, ...], tuple[Effect, ...]]:
         """スクリプトを順に走らせ、描画の一覧と、走らなかった効果と、後へ回した GPU の効果を返す
+
+        後へ回した効果は、最初のスクリプトより前の物と後ろの物に分けて返す
 
         ``effects`` に GPU の効果が混ざっていれば、欄に書いた Lua の前で今の絵へ掛ける
         掛けられない（GPU を持たない）ときと、配布スクリプトの前の物は後へ回す
@@ -273,16 +284,24 @@ class ScriptStage:
 
         failed: list[Effect] = []
         pending: list[Effect] = []
-        #: 最後のスクリプトの前に後へ回した効果が無いか 無ければ残りはすべてスクリプトの後ろ
-        settled = True
+        #: ``pending`` の頭のうち、最初のスクリプトより前に並んだ物の数 描くときに
+        #: スクリプトが積んだ要求より先に掛ける 残りは要求の後に掛ける
+        ahead = 0
+        ran = False
         for effect in effects:
             if not is_scripted_kind(effect.kind):
                 pending.append(effect)
+                if not ran:
+                    ahead += 1
                 continue
+            ran = True
             if effect.kind == SCRIPT_CONTROL_KIND:
                 if pending:
-                    self._bake_pending(state, pending, frame, fps, max(1, clip.duration))
-                settled = not pending
+                    done = self._bake_pending(
+                        state, pending, ahead, frame, fps, max(1, clip.duration)
+                    )
+                    del pending[:done]
+                    ahead = max(0, ahead - done)
                 # 欄に書いた Lua 置き場のスクリプトと同じく 1 つの obj を渡していく
                 # 走らせる前の obj を写しておく 途中で止まった（誤り・命令数の上限）ときに、
                 # 動かしかけた位置や積みかけた描画を後ろへ渡さず、前の状態のまま続ける
@@ -293,12 +312,12 @@ class ScriptStage:
                     written if isinstance(written, str) else "",
                     state,
                     script=_SCRIPT_CONTROL_LABEL,
+                    embedded=True,
                 )
                 if result.failed:
                     _restore(state, before)
                     failed.append(effect)
                 continue
-            settled = not pending
             entry = self._catalog.get(effect.kind)
             if entry is None:
                 # 手元に無いスクリプトは走らせていない シーンチェンジでは、失敗と同じく
@@ -316,12 +335,7 @@ class ScriptStage:
             if result.failed:
                 failed.append(effect)
 
-        if pending and settled:
-            # 残りの効果はすべて最後のスクリプトの後ろ 積んだ要求は描くときに後ろの効果より
-            # 後で掛かるので、ここで掛けて並びどおりにする 掛けなければ空の Lua を足した
-            # ときだけ順が変わる（足すと上の焼き込みで並びどおりになる）
-            self._settle_requests(state)
-        return state.result(), tuple(failed), tuple(pending)
+        return state.result(), tuple(failed), tuple(pending[:ahead]), tuple(pending[ahead:])
 
     def expand_text(
         self,
@@ -359,25 +373,51 @@ class ScriptStage:
         self,
         state: ObjectState,
         pending: list[Effect],
+        ahead: int,
         frame: int,
         fps: float,
         duration: int,
-    ) -> None:
-        """欄に書いた Lua の前の GPU の効果を、いまの絵へ掛ける 掛けた分は ``pending`` から除く
+    ) -> int:
+        """欄に書いた Lua の前の GPU の効果を、いまの絵へ掛ける 返すのは頭から掛けた数
 
-        前の Lua が ``obj.effect`` で積んだ要求は並びで先なので、先に掛けてから掛ける
-        要求を残したまま掛けると、要求は描くときに最後に掛かり順が入れ替わる
+        並びどおりに掛ける 最初のスクリプトより前の物（``ahead``）、前の Lua が ``obj.effect``
+        で積んだ要求、その後ろの物の順 要求を残したまま後ろの物を掛けると、要求は描くときに
+        掛かり順が入れ替わる
         保存した描画（``obj.draw``）があれば掛けない 保存した描画は今の絵と別の絵なので、
-        掛けた印だけが付いて効果が消える どちらも掛けられなければ前と同じく後へ回す
+        掛けた印だけが付いて効果が消える
+        オフスクリーン描画から後ろは掛けない ここは画面を知らない作業場で、オフスクリーン
+        描画の後ろの効果は画面の座標で掛ける約束を守れない 後へ回して画面の上で掛ける
+        掛けられなかった物は前と同じく後へ回す
         """
+        if self._apply_effects is None or state.draws:
+            return 0
+        cut = next(
+            (index for index, effect in enumerate(pending) if effect.kind == OFFSCREEN_KIND),
+            len(pending),
+        )
+        done = 0
+        head = min(ahead, cut)
+        if head and state.effects:
+            if not self._bake_effects(state, pending[:head], frame, fps, duration):
+                return 0
+            done = head
         if not self._settle_requests(state):
-            return
+            return done
+        if cut > done and self._bake_effects(state, pending[done:cut], frame, fps, duration):
+            done = cut
+        return done
+
+    def _bake_effects(
+        self, state: ObjectState, effects: list[Effect], frame: int, fps: float, duration: int
+    ) -> bool:
+        """GPU の効果をいまの絵へ掛ける 掛けられなければ偽"""
         assert self._apply_effects is not None
-        baked = self._apply_effects(state.writable_image(), tuple(pending), frame, fps, duration)
-        if baked is not None:
-            state.image = baked
-            state.image_shared = False
-            pending.clear()
+        baked = self._apply_effects(state.writable_image(), tuple(effects), frame, fps, duration)
+        if baked is None:
+            return False
+        state.image = baked
+        state.image_shared = False
+        return True
 
     def _settle_requests(self, state: ObjectState) -> bool:
         """``obj.effect`` で積んだ要求をいまの絵へ掛ける 後ろの効果を先に掛けてよくなれば真
@@ -390,7 +430,7 @@ class ScriptStage:
         image = state.image
         while state.effects:
             count = first_segment(state.effects)
-            settled = self._apply_requested(image, tuple(state.effects[:count]))
+            settled = bake_segment(image, tuple(state.effects[:count]), self._apply_requested)
             if settled is None:
                 break
             image = settled
