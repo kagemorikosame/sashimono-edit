@@ -15,6 +15,7 @@ AviUtl2 の本体にある同じ名前の物を .aup2 から読めるように�
 
 from __future__ import annotations
 
+import functools
 import math
 from collections.abc import Mapping
 from dataclasses import replace
@@ -210,6 +211,17 @@ SCREEN_HEIGHT = "_screen_height"
 #: 動く拡散の今の値で決めると、組の数が変わって升目と乱数が入れ替わり、筋が跳ぶ
 #: 一番大きい値で決めれば、拡散 0 の雨まで 180 度の組の数で描く重さも負わない
 SPREAD_PEAK = "spread_peak"
+
+#: プレビューで雨を軽く描くときの拡散の上限（度） 書き出しでは入れない（180 で狭めない）
+SPREAD_LIMIT = "spread_limit"
+_SPREAD_LIMIT_SPEC = TrackSpec(SPREAD_LIMIT, tr_later("拡散"), 0, 180, 180, pixels=False)
+
+#: プレビューで描く回数の上限を描き方へ運ぶ欄（シェーダの欄には無い）
+PASS_LIMIT = "_pass_limit"
+
+#: プレビューで雨を軽く描くときの描く回数の上限（設定 ``light_rain_preview``）
+#: 越える雨は拡散を狭めて収める 1 回は 1920x1080 で 40ms ほどなので、2 回で 1 枚 0.1 秒に収まる
+PREVIEW_RAIN_PASSES = 2
 _SPREAD_PEAK_SPEC = TrackSpec(SPREAD_PEAK, tr_later("拡散"), 0, 180, 180, pixels=False)
 
 _RAIN = _shader(
@@ -225,6 +237,7 @@ uniform float spread;
 uniform float depth;
 uniform float streak_length;
 uniform float spread_peak;
+uniform float spread_limit;
 uniform vec4 color;
 
 // 角度 a だけ戻した座標（a の向きがまっすぐ下になる）
@@ -287,8 +300,11 @@ void main() {
     // AviUtl2 の方向 40 は縦から 16 度ほどの傾きの筋になった（grn01）
     float lean = atan(tan(radians(clamp(direction, -89.0, 89.0))) * 0.35);
     // 拡散は 1 本ずつの傾きを lean の周りに一様に散らす（片側の幅 dev）
-    float dev_peak = min(radians(max(abs(spread_peak), abs(spread))) * 0.175, DEV_CAP);
-    float dev = min(radians(abs(spread)) * 0.175, dev_peak);
+    // プレビューで軽く描くときは、拡散を spread_limit で止める（書き出しは 180 で止めない）
+    float limit = abs(spread_limit);
+    float wanted = min(abs(spread), limit);
+    float dev_peak = min(radians(min(max(abs(spread_peak), abs(spread)), limit)) * 0.175, DEV_CAP);
+    float dev = min(radians(wanted) * 0.175, dev_peak);
     float area = 4.0 * half_size.x * half_size.y / per_layer;
     float diagonal = length(half_size) * 2.0;
     // この描画が受け持つ升目の列（層・組・横の位置を通しで数えた番号）
@@ -359,26 +375,24 @@ def _peak(value: ParamValue | None, default: float, *, lowest: bool = False) -> 
     return default
 
 
-def rain_passes(params: Mapping[str, ParamValue]) -> int:
-    """雨を描く回数 シェーダ（``rain_layer``）と同じ式で、調べる升目の列を数えて分ける
-
-    項目が動くときは、列が一番多くなる側の値（個数・速さ・長さ・拡散は大きい方、奥行きは
-    小さい方）で数え、組の数の選び方の差を見込んで多めに取る 多すぎた回は何も足さずに
-    前の絵を写すだけ 少なすぎると、受け持ちの無い列の筋が欠ける
-    """
-    width = _peak(params.get(SCREEN_WIDTH), 1920.0)
-    height = _peak(params.get(SCREEN_HEIGHT), 1080.0)
-    count = _peak(params.get("count"), 1200.0)
+@functools.lru_cache(maxsize=256)
+def _rain_passes_of(
+    width: float,
+    height: float,
+    count: float,
+    speed: float,
+    length: float,
+    depth: float,
+    spread: float,
+    peak: float,
+    animated: bool,
+) -> int:
+    """:func:`rain_passes` の数え方 数だけを受けるので覚えておける（毎フレーム呼ばれる）"""
     per_layer = max(count, 0.0) / _RAIN_LAYERS
     if per_layer < 0.01:
         return 1
-    speed = max(_peak(params.get("speed"), 4.0), 0.0)
-    length = max(_peak(params.get("streak_length"), 4.0), 0.0)
-    depth = max(_peak(params.get("depth"), 10.0, lowest=True), 0.0)
-    spread = abs(_peak(params.get("spread"), 20.0))
-    peak = max(abs(_peak(params.get(SPREAD_PEAK), 180.0)), spread)
     dev = min(math.radians(spread) * 0.175, _RAIN_DEV_CAP)
-    dev_peak = min(math.radians(peak) * 0.175, _RAIN_DEV_CAP)
+    dev_peak = min(math.radians(max(peak, spread)) * 0.175, _RAIN_DEV_CAP)
     area = width * height / per_layer
     total = 0
     for layer in range(_RAIN_LAYERS):
@@ -402,12 +416,75 @@ def rain_passes(params: Mapping[str, ParamValue]) -> int:
                 columns = k * (2 * need + 1)
             k *= 2
         total += columns
-    animated = any(
-        isinstance(value, AnimatedValue) and value.is_animated for value in params.values()
-    )
     if animated:
         total = math.ceil(total * 1.5)
     return min(max(math.ceil(total / _RAIN_COLUMNS), 1), _RAIN_PASS_LIMIT)
+
+
+def _rain_numbers(params: Mapping[str, ParamValue]) -> tuple[float, ...]:
+    """描く回数を決める数 項目が動くときは、列が一番多くなる側の値（個数・速さ・長さ・拡散は
+    大きい方、奥行きは小さい方）"""
+    spread = abs(_peak(params.get("spread"), 20.0))
+    limit = abs(_peak(params.get(SPREAD_LIMIT), 180.0))
+    peak = abs(_peak(params.get(SPREAD_PEAK), 180.0))
+    return (
+        _peak(params.get(SCREEN_WIDTH), 1920.0),
+        _peak(params.get(SCREEN_HEIGHT), 1080.0),
+        _peak(params.get("count"), 1200.0),
+        max(_peak(params.get("speed"), 4.0), 0.0),
+        max(_peak(params.get("streak_length"), 4.0), 0.0),
+        max(_peak(params.get("depth"), 10.0, lowest=True), 0.0),
+        min(spread, limit),
+        min(max(peak, spread), limit),
+    )
+
+
+def rain_passes(params: Mapping[str, ParamValue]) -> int:
+    """雨を描く回数 シェーダ（``rain_layer``）と同じ式で、調べる升目の列を数えて分ける
+
+    項目が動くときは、組の数の選び方の差を見込んで多めに取る 多すぎた回は何も足さずに
+    前の絵を写すだけ 少なすぎると、受け持ちの無い列の筋が欠ける
+    """
+    animated = any(
+        isinstance(value, AnimatedValue) and value.is_animated for value in params.values()
+    )
+    passes = _rain_passes_of(*_rain_numbers(params), animated)
+    limit = params.get(PASS_LIMIT)
+    if isinstance(limit, int) and not isinstance(limit, bool) and limit >= 1:
+        # 拡散 0 まで狭めても収まらない雨（粒が多く長い筋）は、回数で切る 後ろの回が受け持つ
+        # 奥の層の筋は描かれない プレビューを固めないための形で、書き出しでは置かない
+        passes = min(passes, limit)
+    return passes
+
+
+@functools.lru_cache(maxsize=256)
+def _spread_limit_of(numbers: tuple[float, ...], animated: bool, passes: int) -> float:
+    width, height, count, speed, length, depth, spread, peak = numbers
+    if _rain_passes_of(*numbers, animated) <= passes:
+        return 180.0
+    low, high = 0.0, max(peak, spread)
+    # 描く回数は拡散について単調に増えるので、半分ずつ狭めて収まる一番広い角を探す
+    for _ in range(24):
+        middle = (low + high) / 2.0
+        fits = _rain_passes_of(
+            width, height, count, speed, length, depth, min(spread, middle), middle, animated
+        )
+        if fits <= passes:
+            low = middle
+        else:
+            high = middle
+    return low
+
+
+def rain_spread_limit(params: Mapping[str, ParamValue], passes: int) -> float:
+    """描く回数を ``passes`` に収める拡散の上限（度） 狭めなくて済むなら 180
+
+    拡散 0 でも収まらない雨（粒が多く長い筋）は 0 を返す そのときの回数は収まらないまま
+    """
+    animated = any(
+        isinstance(value, AnimatedValue) and value.is_animated for value in params.values()
+    )
+    return _spread_limit_of(_rain_numbers(params), animated, passes)
 
 
 #: 空の板と水の板に共通の、画面の行から板の上の位置を求める部品
@@ -935,7 +1012,7 @@ def register_scenery() -> None:
                 kind=drawing_kind(source.kind),
                 label=source.label,
                 category=tr_later("生成"),
-                parameters=(*source.parameters, _SPREAD_PEAK_SPEC)
+                parameters=(*source.parameters, _SPREAD_PEAK_SPEC, _SPREAD_LIMIT_SPEC)
                 if source is RAIN
                 else source.parameters,
                 fragment_shader=shader,
@@ -963,7 +1040,9 @@ def is_scenery(clip: Clip) -> bool:
     return clip.source is not None and clip.source.kind in _KINDS
 
 
-def with_scenery(clip: Clip, screen: tuple[int, int] = (1920, 1080)) -> Clip:
+def with_scenery(
+    clip: Clip, screen: tuple[int, int] = (1920, 1080), rain_passes_limit: int | None = None
+) -> Clip:
     """風景の生成物なら、描くエフェクトをエフェクトの先頭に足したクリップを返す
 
     描く所をエフェクトにするのは、生成物の絵をシェーダで作る道がエフェクトにしか無いため
@@ -979,6 +1058,10 @@ def with_scenery(clip: Clip, screen: tuple[int, int] = (1920, 1080)) -> Clip:
     params[SCREEN_HEIGHT] = int(screen[1])
     if source.kind == RAIN.kind:
         params[SPREAD_PEAK] = AnimatedValue(abs(_peak(source.params.get("spread"), 20.0)))
+        if rain_passes_limit is not None:
+            # プレビューで軽く描く 描く回数が上限を越える雨は拡散を狭める
+            params[SPREAD_LIMIT] = AnimatedValue(rain_spread_limit(params, rain_passes_limit))
+            params[PASS_LIMIT] = int(rain_passes_limit)
     drawing = Effect(
         kind=drawing_kind(source.kind),
         params=params,

@@ -842,6 +842,7 @@ class MainWindow(QMainWindow):
             prefetch_thread=self._preferences.prefetch_thread,
         )
         self._preview.set_prefetch_yield(self._preferences.prefetch_yield)
+        self._preview.set_light_rain(self._preferences.light_rain_preview)
         self._preview.set_handles_enabled(self._preferences.preview_handles)
         self._preview.set_backdrop(
             fill_backdrop(self._preferences.preview_fill), self._preferences.preview_margin
@@ -1678,6 +1679,7 @@ class MainWindow(QMainWindow):
         self._preview.set_prefetch_bytes(preferences.prefetch_bytes())
         self._preview.set_prefetch_thread(preferences.prefetch_thread)
         self._preview.set_prefetch_yield(preferences.prefetch_yield)
+        self._preview.set_light_rain(preferences.light_rain_preview)
         self._apply_stall_watch(preferences)
         self._idle_collect.set_manual(preferences.gc_manual)
         apply_switch_interval(preferences)

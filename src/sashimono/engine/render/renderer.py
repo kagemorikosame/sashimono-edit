@@ -541,9 +541,13 @@ class FrameRenderer:
         quality: RenderQuality = FULL_QUALITY,
         proxies: ProxyStore | None = None,
         decode_threads: int = DEFAULT_DECODE_THREADS,
+        rain_passes: int | None = None,
     ) -> None:
         self._project = project
         self._quality = quality
+        #: プレビューで雨を描く回数の上限（設定の「プレビューでは雨を軽く描く」）
+        #: **書き出しでは必ず None** 指定の拡散のまま、要るだけ描画を分けて描く
+        self._rain_passes = rain_passes
         #: 使えないので捨てた控えの素材 作り直しを頼む側が拾う
         self._discarded: set[MediaId] = set()
         #: プレビュー用の控えの置き場 既定は使わない
@@ -671,6 +675,13 @@ class FrameRenderer:
             if self._spill is not None:
                 self._spill.retain_images(image_paths(project))
 
+    def set_rain_passes(self, passes: int | None) -> None:
+        """雨を描く回数の上限を変える ``None`` で上限を置かない（指定の拡散のまま描く）
+
+        覚えた絵は呼ぶ側が捨てる（プレビューの控え） ここでは次に描く絵から効く
+        """
+        self._rain_passes = passes
+
     def set_decode_threads(self, threads: int) -> None:
         """レイヤーごとの並列デコードのスレッド数を変える 1 で並べない
 
@@ -791,7 +802,7 @@ class FrameRenderer:
         # 風景の生成物は描くエフェクトを先頭に足しておく ここで足せば、切り抜き・残像・
         # グループ制御のどの道で描いても同じ絵になる
         visible = [
-            (index, track, with_scenery(clip, screen))
+            (index, track, with_scenery(clip, screen, self._rain_passes))
             for index, track in enumerate(tracks)
             if (clip := track.clip_at(frame)) is not None
             and clip.enabled

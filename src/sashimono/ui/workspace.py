@@ -467,6 +467,10 @@ class Preferences:
     #: クリック 1 回の応答が遅れることがある 止めている間は貯まらないので、操作のすぐ後に
     #: 再生すると先読みの効きが少し遅れる 操作中も貯め続けたい人は切れる
     prefetch_yield: bool = True
+    #: プレビューでは雨を軽く描く（#595 PR #652） 既定は入 拡散の大きい長い雨は、指定の角のまま
+    #: 描くと 1 枚に数秒かかり、プレビューが固まる 入なら描く回数に上限を置き、越える分は拡散を
+    #: 狭める 書き出しはいつも指定の拡散のまま描くので、プレビューと見た目が違いうる
+    light_rain_preview: bool = True
     #: Python のスレッドの切り替えを細かくして、画面の応答を優先する（#442 C の 3 #440）
     #: 既定は入 裏のスレッドが Python を動かしている間、画面のスレッドは切り替えのたびに最大で
     #: 切り替えの間隔（Python の既定 5ms）待たされ、1 回の操作が数百 ms 止まることがある
@@ -1425,6 +1429,7 @@ class PreferenceStore:
             prefetch_budget_mb=_budget(data.get("prefetch_budget_mb"), plain.prefetch_budget_mb),
             prefetch_thread=_flag(data.get("prefetch_thread"), plain.prefetch_thread),
             prefetch_yield=_flag(data.get("prefetch_yield"), plain.prefetch_yield),
+            light_rain_preview=_flag(data.get("light_rain_preview"), plain.light_rain_preview),
             responsive_switch=_flag(data.get("responsive_switch"), plain.responsive_switch),
             gc_manual=_flag(data.get("gc_manual"), plain.gc_manual),
             export_pipeline_depth=_depth(

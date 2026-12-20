@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import replace
+from typing import ClassVar
 
 import numpy as np
 import pytest
@@ -30,10 +31,12 @@ from sashimono.effects import registry
 from sashimono.effects.scenery import (
     FLARE,
     LENS_FLARE,
+    PREVIEW_RAIN_PASSES,
     RAIN,
     SCANLINES,
     SCENERY,
     SNOW,
+    SPREAD_LIMIT,
     VIGNETTE,
     drawing_kind,
     with_scenery,
@@ -310,3 +313,66 @@ def test_a_scenery_clip_has_a_frame_to_select(gl_context: OffscreenGLContext) ->
     box, size = extent
     assert size == (SETTINGS.width, SETTINGS.height)
     assert box == (0.0, 0.0, float(SETTINGS.width), float(SETTINGS.height))
+
+
+class TestLightRainPreview:
+    """プレビューでは雨を軽く描く（設定 ``light_rain_preview``） 書き出しは指定の拡散のまま"""
+
+    HEAVY: ClassVar[dict[str, float]] = {
+        "count": 20000.0,
+        "speed": 100.0,
+        "streak_length": 100.0,
+        "direction": 40.0,
+        "spread": 180.0,
+        "depth": 0.0,
+    }
+
+    def _drawing(self, limit: int | None) -> Effect:
+        clip = _clip(RAIN.create(**self.HEAVY))
+        drawn = with_scenery(clip, (1920, 1080), limit)
+        return drawn.effects[0]
+
+    def test_the_preview_stays_under_the_pass_limit(self) -> None:
+        """上限を置かないと、重い雨の 1 枚に 200 回描いてプレビューが数秒固まる"""
+        effect = self._drawing(PREVIEW_RAIN_PASSES)
+        definition = registry.require(effect.kind)
+        assert definition.passes_for(effect.params) <= PREVIEW_RAIN_PASSES
+        limit = effect.params[SPREAD_LIMIT]
+        assert isinstance(limit, AnimatedValue)
+        assert limit.static < 180.0
+
+    def test_the_export_keeps_the_spread(self) -> None:
+        """書き出しで狭めると、プレビューで選んだ軽さのせいで作品の見た目が変わる"""
+        effect = self._drawing(None)
+        definition = registry.require(effect.kind)
+        assert SPREAD_LIMIT not in effect.params
+        assert definition.passes_for(effect.params) > PREVIEW_RAIN_PASSES
+
+    def test_a_light_rain_is_not_narrowed(self) -> None:
+        """上限に収まる雨まで狭めると、軽い雨のプレビューが書き出しと違って見える"""
+        clip = _clip(RAIN.create())
+        effect = with_scenery(clip, (1920, 1080), PREVIEW_RAIN_PASSES).effects[0]
+        limit = effect.params[SPREAD_LIMIT]
+        assert isinstance(limit, AnimatedValue) and limit.static == 180.0
+
+    def test_the_renderer_passes_its_limit(self, gl_context: OffscreenGLContext) -> None:
+        """設定を切ったプレビュー（上限なし）は書き出しと同じ絵 入れたままなら軽く描く"""
+        rain = RAIN.create(count=1500.0, speed=50.0, streak_length=30.0, spread=180.0, depth=0.0)
+        project = _project(_clip(rain), settings=SMALL)
+        exact = FrameRenderer(project, context=gl_context)
+        light = FrameRenderer(project, context=gl_context, rain_passes=1)
+        try:
+            same = exact.render(20).astype(np.float64)
+            light.set_rain_passes(None)
+            assert float(np.abs(light.render(20).astype(np.float64) - same).max()) == 0.0
+        finally:
+            exact.close()
+            light.close()
+
+
+def test_the_light_rain_preference_defaults_on() -> None:
+    """既定で切ると、知らない人のプレビューが重い雨で固まる 保存して読み直しても残る"""
+    from sashimono.ui.workspace import Preferences, PreferenceStore
+
+    assert Preferences().light_rain_preview is True
+    assert PreferenceStore._parse({"light_rain_preview": False}).light_rain_preview is False
