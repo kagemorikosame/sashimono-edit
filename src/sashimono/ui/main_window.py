@@ -4639,6 +4639,7 @@ class MainWindow(QMainWindow):
         止めない テキストや図形だけでも入る方が使い出がある
         """
         from sashimono.compat.aviutl.exo import ExoParseError
+        from sashimono.compat.aviutl.motion import bake_budget
         from sashimono.compat.looks import aviutl_file_commands
 
         name, _ = QFileDialog.getOpenFileName(
@@ -4662,7 +4663,11 @@ class MainWindow(QMainWindow):
         # 素材の登録と配置は 1 回の Undo にまとめてある（AI の道具 import_objects と同じ手順）
         # .aup2 はルートのシーンをメインへ、ほかのシーンはシーンとして足す（:func:`aup2_commands`）
         try:
-            found, commands, count = aviutl_file_commands(source, self.view_project, _probe_or_none)
+            # 焼く枠を外で開いて、この読み込みで止めた数を受け取る（中の枠はこれを使う）
+            with bake_budget() as tally:
+                found, commands, count = aviutl_file_commands(
+                    source, self.view_project, _probe_or_none
+                )
         except ExoParseError as exc:
             QMessageBox.warning(self, tr("読み込めない"), str(exc))
             return
@@ -4682,6 +4687,13 @@ class MainWindow(QMainWindow):
         note = tr("{name} から {count} 個を読み込んだ", name=source.name, count=count)
         if found.missing:
             note += tr("（素材 {count} 件が見つかりません）", count=len(found.missing))
+        if tally.stopped:
+            # 止めた事は互換性レポートにも残るが、開かないと気付けない 動くはずの物が止まって
+            # 入ったことを、読み込みの終わりの知らせで伝える（PR #647）
+            note += tr(
+                "（動きの点が多すぎて {count} 項目を止めました 詳しくは互換性レポート）",
+                count=tally.stopped,
+            )
         self.statusBar().showMessage(note, 6000)
 
     def show_library(self) -> None:

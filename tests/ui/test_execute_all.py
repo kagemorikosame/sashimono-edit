@@ -300,3 +300,26 @@ def test_an_aup2_is_read_from_the_same_entrance(
     clips = [clip for track in window.document.project.timeline.tracks for clip in track.clips]
     assert len(clips) == 1
     assert "作品.aup2 から 1 個を読み込んだ" in window.statusBar().currentMessage()
+
+
+def test_an_import_says_how_many_motions_were_held_still(
+    window: MainWindow, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # 焼く点が多すぎて止めた物を知らせないと、互換性レポートを開くまで、動くはずの物が
+    # 止まって入ったことに気付けない 止めた物が無ければ何も足さない
+    from sashimono.compat.aviutl import motion
+
+    source = _write_exo(
+        tmp_path / "回る.object",
+        "[Object]\nframe=0,59\n[Object.0]\neffect.name=テキスト\nサイズ=64.00\nテキスト=あ\n"
+        "[Object.1]\neffect.name=標準描画\nX=0,100,回転,0|360\n合成モード=通常\n",
+    )
+    _chosen_file(monkeypatch, source)
+    window.import_exo()
+    assert "止めました" not in window.statusBar().currentMessage()
+
+    monkeypatch.setattr(motion, "_BAKE_BUDGET", 3)
+    window.import_exo()
+    message = window.statusBar().currentMessage()
+    assert "読み込んだ" in message
+    assert "1 項目を止めました" in message

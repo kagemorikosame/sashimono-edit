@@ -43,8 +43,10 @@ from sashimono.compat.aviutl.report import CompatibilityReport
 from sashimono.core.model import AnimatedValue, Interpolation, Keyframe
 
 __all__ = [
+    "BakeTally",
     "Motion",
     "animated_value",
+    "bake_budget",
     "from_aviutl1",
     "parse_motion",
 ]
@@ -294,7 +296,7 @@ def animated_value(
         scripted = _scripted(motion, points, log, label)
         if scripted is not None and not _take(len(scripted)):
             # 数えた後で枠が減ることは無いが、取るのはここ 数え方と作り方が食い違っても越えない
-            log.note_missing(f"AviUtl の回る動きを焼く点が多すぎる（先頭の値で止めた）: {label}")
+            _too_many(log, label)
             scripted = None
         if scripted is not None:
             keyframes = tuple(
@@ -395,7 +397,7 @@ def _scripted(
     if not _room(len(steps) + len(tail)):
         # 枠に入らない物は、折り返し点を作る前に断る 作ってから数えると、捨てる点のために
         # 読み込みの時間とメモリを使う（PR #647 の CodeRabbit の指摘）
-        log.note_missing(f"AviUtl の回る動きを焼く点が多すぎる（先頭の値で止めた）: {label}")
+        _too_many(log, label)
         return None
     if motion.method == "反復移動":
         turns = [start + (stop - start) * (k % 2) for k in range(int(count) + 2)]
@@ -643,8 +645,20 @@ _BAKE_DEGREES = 3.0
 #: 先頭の値で止めて記録する 読み込みは通るのに、保存で作品ごと断られるのを防ぐ
 _BAKE_BUDGET = 1_000_000
 
-#: 今の読み込みで残っている焼ける数 :func:`bake_budget` の中だけ持つ
-_budget: ContextVar[list[int] | None] = ContextVar("aviutl_bake_budget", default=None)
+
+@dataclass
+class BakeTally:
+    """1 回の読み込みの焼く枠 :func:`bake_budget` が渡す"""
+
+    #: 残っている焼ける数
+    left: int
+    #: 枠に入らずに先頭の値で止めた項目の数 読み込みの終わりの知らせと AI の道具の戻り値に
+    #: 載せる 互換性レポートは前の読み込みの記録も残すので、今の読み込みの分はここで数える
+    stopped: int = 0
+
+
+#: 今の読み込みの枠 :func:`bake_budget` の中だけ持つ
+_budget: ContextVar[BakeTally | None] = ContextVar("aviutl_bake_budget", default=None)
 
 #: 今の読み込みで出した組の相手の値（行と区切りごと） :func:`bake_budget` の中だけ持つ
 #: (回転) の行は組の相手の行を読む X と Y の両方が (回転) なら同じ Z を 2 度読み、長い反復移動
@@ -655,19 +669,22 @@ _partners: ContextVar[dict[tuple[str, tuple[int, ...]], Callable[[int], float]] 
 
 
 @contextmanager
-def bake_budget(limit: int = _BAKE_BUDGET) -> Iterator[None]:
+def bake_budget(limit: int | None = None) -> Iterator[BakeTally]:
     """この中で焼くキーフレームの合計を ``limit`` までにする 入れ子では外の枠をそのまま使う
 
     1 つの読み込み（.aup2 の全部のシーン、.exo の全部のオブジェクト）を 1 つの枠で囲む
     外で呼ばれた :func:`animated_value` は、区間ごとの上限（:data:`_BAKE_LIMIT`）だけで焼く
+    ``limit`` を省くと :data:`_BAKE_BUDGET` 渡す :class:`BakeTally` で止めた数を読める
     """
-    if _budget.get() is not None:
-        yield
+    outer = _budget.get()
+    if outer is not None:
+        yield outer
         return
-    token = _budget.set([limit])
+    tally = BakeTally(_BAKE_BUDGET if limit is None else limit)
+    token = _budget.set(tally)
     kept = _partners.set({})
     try:
-        yield
+        yield tally
     finally:
         _partners.reset(kept)
         _budget.reset(token)
@@ -675,8 +692,8 @@ def bake_budget(limit: int = _BAKE_BUDGET) -> Iterator[None]:
 
 def _room(count: int) -> bool:
     """焼く枠に ``count`` 個が入るか 取りはしない 値を出す前に見て、入らない物の計算を省く"""
-    left = _budget.get()
-    return left is None or left[0] >= count
+    tally = _budget.get()
+    return tally is None or tally.left >= count
 
 
 @contextmanager
@@ -695,13 +712,21 @@ def _unbudgeted() -> Iterator[None]:
 
 def _take(count: int) -> bool:
     """焼く枠から ``count`` 個を取る 足りなければ取らずに ``False``"""
-    left = _budget.get()
-    if left is None:
+    tally = _budget.get()
+    if tally is None:
         return True
-    if left[0] < count:
+    if tally.left < count:
         return False
-    left[0] -= count
+    tally.left -= count
     return True
+
+
+def _too_many(log: CompatibilityReport, label: str) -> None:
+    """焼く枠に入らずに先頭の値で止めたことを記録し、今の読み込みの止めた数に足す"""
+    log.note_missing(f"AviUtl の回る動きを焼く点が多すぎる（先頭の値で止めた）: {label}")
+    tally = _budget.get()
+    if tally is not None:
+        tally.stopped += 1
 
 
 def _baked(
@@ -712,7 +737,7 @@ def _baked(
 ) -> AnimatedValue:
     """測った決まりで出した値を、直線で結ぶキーフレームへ 焼く枠を越えたら先頭の値で止める"""
     if not _take(len(samples)):
-        log.note_missing(f"AviUtl の回る動きを焼く点が多すぎる（先頭の値で止めた）: {label}")
+        _too_many(log, label)
         return AnimatedValue(scale(samples[0][1]))
     keyframes = tuple(
         Keyframe(frame=frame, value=scale(value), interpolation=Interpolation.LINEAR)
@@ -734,13 +759,13 @@ def _fits(spans: Iterable[tuple[int, int, float]]) -> bool:
     回転 は 4 点なのに 5 点と数えていた） 折り返しで足す点（:func:`_split_jumps`）は値を出すまで
     分からないので数えず、越えたかどうかの最後は :func:`_baked` が実際の数で決める
     """
-    left = _budget.get()
-    if left is None:
+    tally = _budget.get()
+    if tally is None:
         return True
     total = 0
     for index, (start, stop, degrees) in enumerate(spans):
         total += len(_segment_frames(start, stop, degrees)) - (1 if index > 0 else 0)
-        if total > left[0]:
+        if total > tally.left:
             # 越えた所で止める 残りの区間のフレームを並べる手間も省く
             return False
     return True
@@ -830,7 +855,7 @@ def _spun(
         return None
     if not _fits((left, right, degrees) for left, right in itertools.pairwise(points)):
         # 値を出す前に断る（:func:`_fits`）
-        log.note_missing(f"AviUtl の回る動きを焼く点が多すぎる（先頭の値で止めた）: {label}")
+        _too_many(log, label)
         return []
     own = start - end
     partner = _partner(group, axis)
@@ -988,7 +1013,7 @@ def _turned(
         return None
     if not _room(1):
         # 枠が尽きていれば、組の相手の値を出す前に止める
-        log.note_missing(f"AviUtl の回る動きを焼く点が多すぎる（先頭の値で止めた）: {label}")
+        _too_many(log, label)
         return []
     if len(motion.values) != len(points):
         # 両端へ寄せて回す 中間点の値は落ちるので記録に残す（:func:`animated_value` と同じ）
@@ -1022,7 +1047,7 @@ def _turned(
     if not _fits((left, right, _between(a, b)) for left, right, a, b in ends):
         # 区間の両端の向きだけで点の数を数え、値を出す前に断る 出してから数えると、捨てる点の
         # ために読み込みの時間とメモリを使う（PR #647 の CodeRabbit の指摘）
-        log.note_missing(f"AviUtl の回る動きを焼く点が多すぎる（先頭の値で止めた）: {label}")
+        _too_many(log, label)
         return []
     samples: list[tuple[int, float]] = []
     for index, (left, right, a, b) in enumerate(ends):

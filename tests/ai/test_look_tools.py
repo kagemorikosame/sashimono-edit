@@ -568,6 +568,20 @@ class TestShelf:
         )
 
 
+#: 回転 で動く 1 つ 枠を小さくすると、焼く点が多すぎて止まる（PR #647）
+_OBJECT_SPIN = """[Object]
+frame=0,59
+[Object.0]
+effect.name=テキスト
+サイズ=64.00
+テキスト=あ
+[Object.1]
+effect.name=標準描画
+X=0,100,回転,0|360
+合成モード=通常
+"""
+
+
 class TestImportObjects:
     def test_a_crowded_layer_goes_to_new_tracks_in_front(
         self, host: FakeHost, tmp_path: Path
@@ -594,6 +608,21 @@ class TestImportObjects:
         assert _sizes_in_new_tracks(host, before) == [40.0, 80.0]
         run(host, "undo")
         assert host.document.project == before
+
+    def test_motions_held_still_by_the_budget_are_counted(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 焼く点が多すぎて止めた物を返さないと、AI は動くはずの物が止まったまま読み込めたと答える
+        # 止めた物が無ければ返さない
+        from sashimono.compat.aviutl import motion
+
+        source = tmp_path / "回る.object"
+        source.write_text(_OBJECT_SPIN, encoding="utf-8")
+        assert "stopped_motions" not in run(_empty_host(), "import_objects", path=str(source))
+        monkeypatch.setattr(motion, "_BAKE_BUDGET", 3)
+        result = run(_empty_host(), "import_objects", path=str(source))
+        assert result["placed"] == 1
+        assert result["stopped_motions"] == 1
 
     def test_media_and_clips_undo_together(self, tmp_path: Path) -> None:
         # 壊れると、戻したときに使われていない素材だけが素材一覧に残る
