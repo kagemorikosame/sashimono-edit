@@ -14,7 +14,7 @@ AviUtl2 v2.1.6a に書き出させて読んだ物 ここへ定数で持ち、読
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from typing import ClassVar
 
 import numpy as np
@@ -38,10 +38,12 @@ from sashimono.core.model import (
 )
 from sashimono.core.timebase import FrameRate
 from sashimono.effects import registry
+from sashimono.effects.definition import turned_object
 from sashimono.effects.manner import AVIUTL, AVIUTL_TREMBLE, MANNER, NATIVE
 from sashimono.effects.sources import SHAPE
 from sashimono.effects.spec import TrackSpec
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
+from sashimono.engine.gpu.glutil import Program
 from sashimono.engine.render import FrameRenderer, RenderQuality
 
 WIDTH, HEIGHT = 400, 400
@@ -609,6 +611,59 @@ class TestEdgeAtPreviewQuality:
         # 等倍の線は縮めた絵の 1 画素の中にあり、縮めた画質ではその画素と隣の画素の境に出る
         # 画素の中の位置は縮めた絵からは分からないので、隣り合う 2 画素をまとめて比べる
         assert float(np.abs(_shrunk(light, 2) - _shrunk(shrunk, 2)).max()) < 40
+
+
+class TestExactBoxAfterReshaping:
+    """回す・広げる効果の後も、丸める前の入れ物を同じ変形で追う
+
+    丸めた入れ物で置き換えると、縁の画素の覆う割合が 1 になり、縮めたプレビューだけ外形の
+    線が濃くなった（#645 のレビュー）
+    """
+
+    @staticmethod
+    def _exact_seen(
+        gl: OffscreenGLContext, effects: tuple[Effect, ...], monkeypatch: pytest.MonkeyPatch
+    ) -> tuple[float, ...]:
+        seen: list[tuple[float, ...]] = []
+        original = Program.set_vec4
+
+        def spy(self: Program, name: str, values: Sequence[float]) -> None:
+            if name == "u_object_exact":
+                seen.append(tuple(float(v) for v in values))
+            original(self, name, values)
+
+        monkeypatch.setattr(Program, "set_vec4", spy)
+        _render_at(gl, effects, 0, 4)
+        # エッジ抽出はいちばん後ろに積むので、最後に渡した値がエッジ抽出の読む範囲
+        return seen[-1]
+
+    def test_the_exact_box_grows_with_expand_area(
+        self, gl: OffscreenGLContext, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 100 四方の白い四角は 1/4 画質で 37.5〜62.5 4 画素の領域拡張は合成の 1 画素
+        effect, _ = _mapped("エッジ抽出", **DEFAULTS["エッジ抽出"])
+        expand = registry.require("expand_area").create(top=4.0, bottom=4.0, left=4.0, right=4.0)
+        exact = self._exact_seen(gl, (expand, effect), monkeypatch)
+        assert exact == pytest.approx((36.5, 36.5, 63.5, 63.5))
+
+    def test_the_exact_box_turns_with_a_spiral(
+        self, gl: OffscreenGLContext, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        effect, _ = _mapped("エッジ抽出", **DEFAULTS["エッジ抽出"])
+        spiral = registry.require("spiral").create(angle=30.0)
+        exact = self._exact_seen(gl, (spiral, effect), monkeypatch)
+        assert exact == pytest.approx(turned_object((37.5, 37.5, 62.5, 62.5)))
+
+    def test_an_expanded_square_lines_like_the_export_shrunk(self, gl: OffscreenGLContext) -> None:
+        # 広げた入れ物の縁の画素は半ばだけ入れ物に掛かるので、線もその割合で薄める 等倍を
+        # 縮めた絵と明るさの合計を比べる 四角の縁は 1/4 画質で合成の画素の真ん中に乗り、
+        # 縮めると画素の中の位置が分からなくなるので、この直しと関わりなく 2 割ほど明るく出る
+        effect, _ = _mapped("エッジ抽出", **DEFAULTS["エッジ抽出"])
+        expand = registry.require("expand_area").create(top=4.0, bottom=4.0, left=4.0, right=4.0)
+        full = _render_at(gl, (expand, effect), 0, 1)
+        light = _render_at(gl, (expand, effect), 0, 4)
+        assert full.max() > 200
+        assert light.sum() * 16 == pytest.approx(full.sum(), rel=0.3)
 
 
 class TestDissolveGrainFloor:

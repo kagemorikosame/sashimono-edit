@@ -114,7 +114,7 @@ class EffectProcessor:
         self._content: tuple[float, float, float, float] = self._object
         #: 絵の範囲を画素の格子へ丸める前の値（u_object_exact） 画質を落としたプレビューの
         #: 生成オブジェクトでだけ u_object と違い、縁の画素を絵がどれだけ覆うかが分かる
-        #: 入れ物を変えるエフェクトの後は u_object と同じにする（丸める前の値を追えない）
+        #: 入れ物を変えるエフェクト（回す・広げる）は u_object と同じ変形をこちらにも掛けて追う
         self._exact: tuple[float, float, float, float] = self._object
         #: 画面がバッファのどこか（u_screen）と、絵の縁（u_edges 追えなくなったら None）
         self._screen: tuple[float, float, float, float] = self._object
@@ -481,9 +481,16 @@ class EffectProcessor:
         )
 
     def _pivot(
-        self, definition: EffectDefinition, effect: Effect, frame: int
+        self,
+        definition: EffectDefinition,
+        effect: Effect,
+        frame: int,
+        box: tuple[float, float, float, float] | None = None,
     ) -> tuple[float, float]:
-        """支点（合成の画素） シェーダと同じ決まり（:func:`object_pivot`）"""
+        """支点（合成の画素） シェーダと同じ決まり（:func:`object_pivot`）
+
+        ``box`` は支点を決める絵の範囲 省くと ``u_object`` の範囲
+        """
         return object_pivot(
             _choice(definition, effect, "pivot_h"),
             _choice(definition, effect, "pivot_v"),
@@ -491,7 +498,7 @@ class EffectProcessor:
                 _number(definition, effect, "anchor_x", frame, self.pixel_scale),
                 _number(definition, effect, "anchor_y", frame, self.pixel_scale),
             ),
-            self._object,
+            self._object if box is None else box,
             (float(self.width), float(self.height)),
             self._origin,
         )
@@ -503,8 +510,12 @@ class EffectProcessor:
         AviUtl の 領域拡張 → ミラー は、広げたぶんだけ鏡像が離れる並べ方
         """
         if definition.turns_object:
+            # 丸める前の範囲にも同じ決まりで同じ変形を掛けて追う（支点も丸める前の範囲から
+            # 決める） 丸めた範囲で置き換えると、縁の画素の覆う割合が 1 になり、縮めた
+            # プレビューだけ外形に枠の線が出る
+            exact_pivot = self._pivot(definition, effect, frame, self._exact)
             self._object = turned_object(self._object, self._pivot(definition, effect, frame))
-            self._exact = self._object
+            self._exact = turned_object(self._exact, exact_pivot)
         if definition.expands_object is None:
             return
         top, bottom, left, right = (
@@ -517,7 +528,12 @@ class EffectProcessor:
             self._object[2] + right,
             self._object[3] + top,
         )
-        self._exact = self._object
+        self._exact = (
+            self._exact[0] - left,
+            self._exact[1] - bottom,
+            self._exact[2] + right,
+            self._exact[3] + top,
+        )
 
     def _set_parameters(
         self, program: Program, definition: EffectDefinition, effect: Effect, frame: int
