@@ -828,6 +828,7 @@ class TestReviewedThird:
         置いた関数が配布スクリプトの中で走り、読まない決まりを回って DLL を呼べた
         """
         from sashimono.compat.aviutl import native
+        from sashimono.compat.aviutl import runtime as runtime_module
         from sashimono.compat.aviutl.catalog import ScriptCatalog
         from sashimono.engine.render.scripts import ScriptStage
 
@@ -843,6 +844,9 @@ class TestReviewedThird:
                 return [1]
 
         monkeypatch.setattr(native, "load", lambda path: Fake())
+        # DLL を読んだランタイムは手の空いた物の一覧へ返る 試験ごとの一覧にしないと、
+        # 後の試験が手放せない物を借りる
+        monkeypatch.setattr(runtime_module, "_IDLE_RUNTIMES", [])
         native.set_enabled(True)
         catalog = ScriptCatalog(roots=(tmp_path,))
         entry = catalog.add_text(
