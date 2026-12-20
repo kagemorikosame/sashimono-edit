@@ -531,25 +531,49 @@ def _render_at(
         renderer.close()
 
 
+def _shrunk(image: np.ndarray, divisor: int) -> np.ndarray:
+    """等倍の絵を ``divisor`` 分の 1 へ面積の平均で縮めた物（書き出しを縮めて見た絵）"""
+    height, width = image.shape[0] // divisor, image.shape[1] // divisor
+    return (
+        image[: height * divisor, : width * divisor]
+        .reshape(height, divisor, width, divisor, image.shape[2])
+        .mean(axis=(1, 3))
+    )
+
+
 class TestEdgeAtPreviewQuality:
-    """エッジ抽出 を 1/2・1/4 画質で描いても、書き出しを縮めた絵と同じ太さと濃さになる"""
+    """エッジ抽出 を 1/2・1/4 画質で描いても、書き出しを縮めた絵と同じ太さと濃さになる
+
+    どれも等倍で描いた結果を縮めた絵と比べる 縁の画素の見分けを規則で当てる書き方は、
+    白い四角・端の 1 列の模様・外の半透明の模様のどれかで等倍と食い違った（#645 のレビュー）
+    """
+
+    @staticmethod
+    def _compare(
+        gl: OffscreenGLContext, effects: tuple[Effect, ...], divisor: int, size: int
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        full = _render_at(gl, effects, 0, 1, size=size)
+        light = _render_at(gl, effects, 0, divisor, size=size)
+        return full, light, _shrunk(full, divisor)
+
+    @pytest.mark.parametrize("divisor", [2, 4])
+    def test_a_white_square_draws_no_frame(self, gl: OffscreenGLContext, divisor: int) -> None:
+        # 等倍の白い四角は何も残さない（AviUtl2 も同じ） 縮めた画質では外形の画素が半ば
+        # 覆われて透けて届くので、そのまま読むと等倍に無い枠の線が外形に出た
+        effect, _ = _mapped("エッジ抽出", **DEFAULTS["エッジ抽出"])
+        full, light, shrunk = self._compare(gl, (effect,), divisor, 100)
+        assert full.max() < 8
+        assert float(np.abs(light - shrunk).max()) < 8
 
     @pytest.mark.parametrize("divisor", [2, 4])
     def test_the_line_covers_like_the_export_shrunk(
         self, gl: OffscreenGLContext, divisor: int
     ) -> None:
         # 合成の 1 テクセルで前後を読むので、薄めないと 1/4 画質で線が画面の 8 画素幅の
-        # 濃い帯になり、書き出しの 2 画素幅の線より 4 倍明るく見えた（#645 のレビュー）
+        # 濃い帯になり、書き出しの 2 画素幅の線より 4 倍明るく見えた
         effect, _ = _mapped("エッジ抽出", **DEFAULTS["エッジ抽出"])
         crop = registry.require("crop").create(bottom=50.0)
-        full = _render_at(gl, (crop, effect), 0, 1)
-        light = _render_at(gl, (crop, effect), 0, divisor)
-        size = HEIGHT // divisor
-        shrunk = (
-            full[: size * divisor, : size * divisor]
-            .reshape(size, divisor, size, divisor, 3)
-            .mean(axis=(1, 3))
-        )
+        full, light, shrunk = self._compare(gl, (crop, effect), divisor, 100)
         assert full.max() > 200
         # 明るさの合計（画面の画素に直す）が合い、1 画素ずつの差も小さい
         assert light.sum() * divisor * divisor == pytest.approx(full.sum(), rel=0.15)
@@ -561,13 +585,30 @@ class TestEdgeAtPreviewQuality:
         self, gl: OffscreenGLContext, side: str, divisor: int
     ) -> None:
         # 画面いっぱいの絵の端の 4 画素だけを透かす 縮めた画質で外の 1 画素を一律に外として
-        # 読むと、1/4 画質では端の 1 列の境が消え、線が 1 本も出なかった（#645 のレビュー）
+        # 読むと、1/4 画質では端の 1 列の境が消え、線が 1 本も出なかった
         effect, _ = _mapped("エッジ抽出", **DEFAULTS["エッジ抽出"])
         crop = registry.require("crop").create(**{side: 4.0})
-        full = _render_at(gl, (crop, effect), 0, 1, size=WIDTH)
-        light = _render_at(gl, (crop, effect), 0, divisor, size=WIDTH)
+        full, light, shrunk = self._compare(gl, (crop, effect), divisor, WIDTH)
         assert full.max() > 200
         assert light.sum() * divisor * divisor == pytest.approx(full.sum(), rel=0.15)
+        assert float(np.abs(light - shrunk).max()) < 40
+
+    @pytest.mark.parametrize("side", ["left", "right", "top", "bottom"])
+    @pytest.mark.parametrize("divisor", [2, 4])
+    def test_a_half_clear_rim_on_the_screen_edge_is_kept(
+        self, gl: OffscreenGLContext, side: str, divisor: int
+    ) -> None:
+        # 画面いっぱいの絵の外の半分の画素ぶんだけを透かす 縮めた絵では外の 1 画素が不透明度
+        # 0.5 ほどの本当の模様になり、その内側は不透明 半ば透けた外の画素を内側で読み替えると
+        # 段差が消え、等倍に出る線が縮めた画質では出なかった
+        effect, _ = _mapped("エッジ抽出", **DEFAULTS["エッジ抽出"])
+        crop = registry.require("crop").create(**{side: float(divisor) / 2.0})
+        full, light, shrunk = self._compare(gl, (crop, effect), divisor, WIDTH)
+        assert full.max() > 200
+        assert light.sum() * divisor * divisor == pytest.approx(full.sum(), rel=0.15)
+        # 等倍の線は縮めた絵の 1 画素の中にあり、縮めた画質ではその画素と隣の画素の境に出る
+        # 画素の中の位置は縮めた絵からは分からないので、隣り合う 2 画素をまとめて比べる
+        assert float(np.abs(_shrunk(light, 2) - _shrunk(shrunk, 2)).max()) < 40
 
 
 class TestDissolveGrainFloor:

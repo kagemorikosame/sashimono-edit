@@ -501,6 +501,20 @@ class RenderQuality:
 FULL_QUALITY = RenderQuality(1)
 
 
+#: 丸める前の入れ物を要る効果（種類と効き方） AviUtl2 と同じエッジ抽出は、縁の画素を絵が
+#: どれだけ覆うかで不透明度を割り戻してから境を読む
+_EXACT_KINDS: frozenset[tuple[str, str]] = frozenset({("edge_detect", "aviutl")})
+
+#: 丸める前の入れ物を覚えておく本数
+_EXACT_LIMIT = 64
+
+
+def _needs_exact(effect: Effect) -> bool:
+    """丸める前の入れ物を要る効果か（:data:`_EXACT_KINDS`）"""
+    manner = effect.params.get("manner")
+    return effect.enabled and isinstance(manner, str) and (effect.kind, manner) in _EXACT_KINDS
+
+
 @dataclass(slots=True)
 class _Made:
     """作って覚えた絵 1 枚ぶん（:meth:`FrameRenderer._generate`）"""
@@ -584,6 +598,8 @@ class FrameRenderer:
         self._grab: Framebuffer | None = None
         #: クリップごとに作った絵 同じ設定と同じフレームなら作り直さない
         self._generated: OrderedDict[ClipId, _Made] = OrderedDict()
+        #: 丸める前の入れ物（:meth:`_exact_bounds`） 縮めた絵の鍵ごとに 1 つ
+        self._exact: OrderedDict[ClipId, tuple[object, Frame | None]] = OrderedDict()
         #: 位置だけが動くテキストの、位置を 0 にして描いた字の絵（#295 :meth:`_moving_text`）
         self._sprites = SpriteShelf()
         #: 入れ子のシーンを描く合成先 深さごとに 1 つ 使うまで作らない
@@ -1321,6 +1337,7 @@ class FrameRenderer:
             source_rect=placement.to_clip(self._compositor.width, self._compositor.height),
             duration=clip.duration,
             bounds=_placed_bounds(self._object_box_of(clip, image), image, placement),
+            exact_bounds=self._exact_bounds(clip, image, gpu_effects, local_frame, placement),
         )
         # エフェクトを通した結果は画面いっぱいで GL の向き 収め直しも反転も要らない
         self._compositor.draw_handle(
@@ -1368,6 +1385,7 @@ class FrameRenderer:
             source_rect=inner.to_clip(width, height),
             duration=clip.duration,
             bounds=_placed_bounds(self._object_box_of(clip, image), image, inner),
+            exact_bounds=self._exact_bounds(clip, image, gpu_effects, local_frame, inner),
             # 画面はバッファの真ん中 バッファの端を画面の端と見ると、縮めて画面に収めた絵の
             # 外周が暗いまま残る（#493）
             screen=(float(screen_width), float(screen_height)),
@@ -1489,6 +1507,59 @@ class FrameRenderer:
         if box is None:
             return None
         return box, (int(image.shape[1]), int(image.shape[0]))
+
+    def _exact_bounds(
+        self,
+        clip: Clip,
+        image: np.ndarray,
+        gpu_effects: tuple[Effect, ...],
+        local_frame: int,
+        placement: Placement,
+    ) -> tuple[float, float, float, float] | None:
+        """画質を落としたプレビューで、生成オブジェクトの入れ物を画素の格子へ丸める前の値
+
+        縮めて作った絵の色の付いた範囲は、縁の画素が半ば覆われていても丸ごと入れる 画面の画素で
+        作った絵の範囲を縮めれば、縁の画素を絵がどれだけ覆うかが分かる（:data:`_EXACT_KINDS`
+        の効果だけが使う） 画面の画素の絵は縮めた絵が変わったときだけ作り直す（動かない図形や
+        字幕なら 1 回） 要らないときは ``None``（``bounds`` と同じ）
+        """
+        if self._scale == (1.0, 1.0) or not _is_generated(clip):
+            return None
+        if not any(_needs_exact(effect) for effect in gpu_effects):
+            return None
+        made = self._generated.get(clip.id)
+        if made is None or made.image is not image:
+            return None
+        hit = self._exact.get(clip.id)
+        if hit is not None and hit[0] == made.key:
+            box = hit[1]
+        else:
+            # 画面の画素で作ると、覚えた絵（縮めた物）がその絵で置き換わる 縮めた絵は毎フレーム
+            # 使うので戻す 戻さないと次のフレームで縮めた絵を作り直し、ここでまた画面の画素の
+            # 絵を作る
+            screen = self._generate(
+                clip, clip.timeline_start + local_frame, self._project.rate, screen=True, gpu=False
+            )
+            self._generated[clip.id] = made
+            box = None
+            if screen is not None:
+                content = _content_box(screen)
+                if content is not None:
+                    ratio_x = image.shape[1] / max(screen.shape[1], 1)
+                    ratio_y = image.shape[0] / max(screen.shape[0], 1)
+                    box = _merged_box(
+                        (
+                            content[0] * ratio_x,
+                            content[1] * ratio_y,
+                            content[2] * ratio_x,
+                            content[3] * ratio_y,
+                        ),
+                        made.framed,
+                    )
+            self._exact[clip.id] = (made.key, box)
+            while len(self._exact) > _EXACT_LIMIT:
+                self._exact.popitem(last=False)
+        return _placed_bounds(box, image, placement)
 
     def _screen_extent(
         self, clip: Clip, frame: int
@@ -1619,6 +1690,13 @@ class FrameRenderer:
                 # 画面に収まる絵と同じ入れ物（AviUtl2 の組み方のテキストなら文字の枠も入れる）
                 # 色の付いた範囲だけにすると、はみ出す長さの字だけ効果の基準が変わる
                 bounds=self._object_box_of(clip, image),
+                exact_bounds=self._exact_bounds(
+                    clip,
+                    image,
+                    gpu_effects,
+                    local_frame,
+                    Placement(0.0, 0.0, float(texture.width), float(texture.height)),
+                ),
                 screen=(float(screen_width), float(screen_height)),
             )
             self._compositor.draw_handle(

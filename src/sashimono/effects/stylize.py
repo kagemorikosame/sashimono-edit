@@ -808,33 +808,34 @@ uniform float threshold;
 uniform bool luma_edges;
 uniform bool alpha_edges;
 uniform int manner;
+uniform vec4 u_object_exact;
 
 // AviUtl2 の エッジ抽出 絵の範囲の外は端の画素を読み直す（白い四角は何も残さなかった）
 // 輝度は sRGB の値の BT.601 に不透明度を掛けた物 ソーベルの大きさを √2 で割り、強さを
 // 掛けた値をそのまま 色 の不透明度にする 灰 128 と橙の升の境が 2 画素幅の 11、強さ 50 で 6
 // しきい値（%）以下の所は残さない 50 で升の境が消えた（#604 ``tools/aviutl_motion_probes.py``
 // の m6ed 4 色の升の境は 2 画素幅の 255）
+// 縁の画素を絵がどれだけ覆うか（0..1） 絵の範囲は画素の格子へ丸める前の値（u_object_exact）
+// 等倍と画面いっぱいの絵は範囲が格子の上にあるので、どの画素も 1
+float edge_coverage(ivec2 at) {
+    vec2 lo = vec2(at);
+    vec2 span = clamp(min(lo + 1.0, u_object_exact.zw) - max(lo, u_object_exact.xy), 0.0, 1.0);
+    return span.x * span.y;
+}
+
 vec2 edge_texel(ivec2 offset) {
-    // 絵の範囲は画面の外や広げた範囲まで伸びることがある バッファの外を texelFetch で読むと
-    // 値が決まらず（GL 4.3）、画面の端に線が出うるので、バッファの大きさでも切る
-    vec2 last = vec2(textureSize(u_texture, 0)) - 0.5;
-    vec2 low = clamp(u_object.xy + 0.5, vec2(0.5), last);
-    vec2 high = clamp(max(u_object.zw - 0.5, low), low, last);
+    // 読むのは丸める前の絵の範囲に掛かる画素 範囲の外は端の画素で読み直す（白い四角は何も残さない）
+    // バッファの外を texelFetch で読むと値が決まらない（GL 4.3）ので、バッファの大きさでも切る
+    // 画質を落としたプレビューでは縁の画素が半ば覆われ、そのぶん透けて届く 覆う割合で不透明度を
+    // 割り戻し、等倍の絵の縁の画素と同じ値にしてから読む 割り戻さないと等倍では出ない枠の線が
+    // 外形に出る 覆う割合が 1 の画素（等倍・画面いっぱいの絵・内側）は何も変えない
+    vec2 last = vec2(textureSize(u_texture, 0)) - 1.0;
+    vec2 low = clamp(floor(u_object_exact.xy + 1e-3), vec2(0.0), last);
+    vec2 high = clamp(max(ceil(u_object_exact.zw - 1e-3) - 1.0, low), low, last);
     ivec2 at = ivec2(clamp(floor(gl_FragCoord.xy) + vec2(offset), low, high));
     vec4 c = texelFetch(u_texture, at, 0);
-    // 画質を落とした合成では、絵の縁が画素の途中に来ていちばん外の画素が半ば透ける（縁の
-    // なめらかにした画素） そこを読むと、等倍では出ない枠の線が外形に出る（1/4 画質の白い四角）
-    // いちばん外の画素が半ば透けるときだけ 1 つ内側を読む 不透明な画素とすっかり透けた画素は
-    // そのまま読むので、端の 1 列にだけある模様の境は残る（一律に外すと消えた）
-    if (u_pixel_scale < 0.999 && c.a > 0.02 && c.a < 0.98) {
-        ivec2 lo = ivec2(low);
-        ivec2 hi = ivec2(high);
-        ivec2 inward = ivec2(
-            at.x == lo.x && lo.x < hi.x ? 1 : (at.x == hi.x && lo.x < hi.x ? -1 : 0),
-            at.y == lo.y && lo.y < hi.y ? 1 : (at.y == hi.y && lo.y < hi.y ? -1 : 0)
-        );
-        if (inward != ivec2(0)) c = texelFetch(u_texture, at + inward, 0);
-    }
+    float covered = edge_coverage(at);
+    if (covered > 1e-3 && covered < 0.999) c.a = min(c.a / covered, 1.0);
     float luma = dot(to_srgb(max(c.rgb, 0.0)), vec3(0.299, 0.587, 0.114)) * c.a;
     return vec2(luma, c.a);
 }
@@ -860,6 +861,8 @@ void aviutl_edge() {
     // 1/4 画質で画面の 8 画素幅になる 等倍の 2 画素幅の線を縮めたときと同じ覆い方になるよう、
     // 濃さを縮めた割合で薄める（しきい値は薄める前の値で比べる 画質で残る線が変わらない）
     float coverage = min(u_pixel_scale, 1.0);
+    // 縁の画素は線も覆う割合ぶんだけ（等倍の線を縮めたときと同じ）
+    coverage *= edge_coverage(ivec2(floor(gl_FragCoord.xy)));
     frag_color = vec4(color.rgb, clamp(edge * strength / 100.0, 0.0, 1.0) * coverage * color.a);
 }
 
