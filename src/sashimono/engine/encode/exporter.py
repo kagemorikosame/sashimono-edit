@@ -32,7 +32,7 @@ import av.video.stream
 import numpy as np
 from OpenGL.error import Error as GLLibraryError
 
-from sashimono.compat.aviutl.catalog import script_generation
+from sashimono.compat.aviutl.catalog import script_catalog, script_generation
 from sashimono.core.chapters import chapters_of
 from sashimono.core.i18n import fill_later, tr_later
 from sashimono.core.model import Project, SceneId, Timeline, TrackKind
@@ -689,6 +689,9 @@ def write_export(
     shown = MonotonicProgress(progress) if progress is not None else None
     # 書き出しの間に AviUtl の台本の一覧や設定が変わったら、前と後の台本で描いた絵が混ざる
     # プレビューは変えた所で描き直すが、書き出しは描き直さないので、終わりに比べて断る
+    # 一覧をまだ読んでいないプロセス（書き出しの子や道具）は、ここで読み終えてから数を覚える
+    # 描く途中で初めて読むと数が変わり、何も変えていないのに断ることになる
+    script_catalog()
     scripts = script_generation()
 
     try:

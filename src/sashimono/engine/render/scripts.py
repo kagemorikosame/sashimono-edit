@@ -240,7 +240,10 @@ class ScriptStage:
                 folder=None if entry.builtin else entry.folder,
                 allow_shaders=entry.builtin or user_shader_setting(),
             )
-            if result.failed:
+            if result.failed or (scenechange is not None and result.shader_refused):
+                # シェーダを飛ばしたシーンチェンジは描くはずの物を描いていない 描かなかった
+                # 物として通すと、obj.pixelshader だけで描く台本が区間の頭から後の場面に
+                # なる 失敗と同じく切り替え方どおり（真ん中で入れ替える）に描き直してもらう
                 failed.append(effect)
 
         if scenechange is not None:

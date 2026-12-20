@@ -279,6 +279,8 @@ class ScriptResult:
     message: str = ""
     #: 実行後の状態 値を取り出したいときに使う
     state: ObjectState | None = field(default=None, repr=False)
+    #: ``obj.pixelshader`` を走らせずに飛ばしたか（:attr:`ObjApi.shader_refused`）
+    shader_refused: bool = False
 
 
 #: DLL のモジュールを読んだランタイム 手放さずに持ち続ける（``_native_module`` を参照）
@@ -574,7 +576,7 @@ class LuaScriptRuntime:
                 return ScriptResult(
                     draws=(state.snapshot(),), failed=True, message=str(exc), state=state
                 )
-        return ScriptResult(draws=state.result(), state=state)
+        return ScriptResult(draws=state.result(), state=state, shader_refused=api.shader_refused)
 
     def _shader_blocks(self, source: str) -> dict[str, str]:
         """本文の頭のピクセルシェーダ 本文ごとに 1 度だけ探す"""

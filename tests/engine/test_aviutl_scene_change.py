@@ -114,10 +114,13 @@ def _fill(color: tuple[float, float, float, float]) -> GeneratedSource:
     return GeneratedSource(kind="shape", params={"shape": "background", "color": color})
 
 
-def _project(scripts: ScriptCatalog, *labels: str, enabled: bool = True) -> Project:
+def _project(
+    scripts: ScriptCatalog, *labels: str, enabled: bool = True, start: int = 20
+) -> Project:
     """赤（0〜30）から青（30〜60）へ シーンチェンジは 20〜40 真ん中で入れ替わる形を既定にする
 
     ``labels`` のスクリプトを並べた順に積む ``enabled`` を倒すとどれも切った状態で積む
+    ``start`` はシーンチェンジの頭 30 にすると、区間の頭から後の場面（青）が映っている
     """
     effects = []
     for label in labels:
@@ -134,7 +137,7 @@ def _project(scripts: ScriptCatalog, *labels: str, enabled: bool = True) -> Proj
         ),
     )
     change = Clip(
-        timeline_start=20,
+        timeline_start=start,
         duration=20,
         source=TRANSITION.create(style="switch"),
         effects=tuple(effects),
@@ -282,6 +285,29 @@ class TestRender:
         assert 110 < int(top[2]) < 145 and int(top[0]) < 20, top
         assert 110 < int(bottom[0]) < 145 and int(bottom[2]) < 20, bottom
         assert not [line for line in report.missing if "pixelshader" in line], report.missing
+
+    def test_a_refused_pixel_shader_just_switches_the_scenes(
+        self, scripts: ScriptCatalog, gl_context: OffscreenGLContext
+    ) -> None:
+        # 利用者の台本のシェーダを走らせない設定（既定）では obj.pixelshader を飛ばす
+        # シェーダだけで描く台本を、わざと何も描かない台本と同じに扱うと、区間の頭から
+        # 後の場面（青）になる 失敗した台本と同じく切り替え方どおり（真ん中で入れ替える）に
+        # 描き直し、飛ばした事と素通しを数える
+        saved = user_shader_setting()
+        set_user_shader_setting(False)
+        try:
+            drawn, report = _render(_project(scripts, "暗くする", start=30), gl_context, 33, 47)
+            failing, _ = _render(_project(scripts, "落ちる", start=30), gl_context, 33, 47)
+            nothing, _ = _render(_project(scripts, "描かない", start=30), gl_context, 33)
+        finally:
+            set_user_shader_setting(saved)
+        early, late = drawn
+        assert int(nothing[0][18, 32, 2]) > 200, nothing[0][18, 32]
+        assert int(early[18, 32, 2]) < 30, early[18, 32]
+        assert np.array_equal(early, failing[0]) and np.array_equal(late, failing[1])
+        assert late[18, 32, 2] > 200 and late[18, 32, 0] < 30, late[18, 32]
+        assert report.missing["シーンチェンジのスクリプトが走らない（素通し）: 暗くする"] == 2
+        assert [line for line in report.missing if "pixelshader" in line], report.missing
 
     def test_a_scene_change_that_draws_nothing_shows_the_new_scene(
         self, scripts: ScriptCatalog, gl_context: OffscreenGLContext

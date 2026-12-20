@@ -352,6 +352,9 @@ class ObjApi:
         self._shaders = shaders or {}
         #: ``run_shader`` が無いときに記録へ残す理由
         self._shader_refusal = shader_refusal
+        #: ``obj.pixelshader`` を走らせずに飛ばしたか 呼ぶ側が、わざと何も描かない台本と
+        #: 描くはずの物を描けなかった台本を見分ける（シーンチェンジは前の形へ戻す）
+        self.shader_refused = False
         #: この実行で焼き込んだ回数（:data:`MAX_BAKES`）
         self._bakes = 0
         #: 持ち運んだ効果を掛けられなかったバッファ 同じ絵と同じ効果では掛けられない条件
@@ -1605,6 +1608,7 @@ class ObjApi:
             return
         if self._run_shader is None:
             self._report.note_missing(f"obj.pixelshader（{self._shader_refusal}）")
+            self.shader_refused = True
             return
         try:
             shader = _translated(hlsl, label)

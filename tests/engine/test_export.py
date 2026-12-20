@@ -242,6 +242,31 @@ class TestExport:
             export_project(ready_project, ExportSettings(path=output, frame_range=(0, 3)))
         assert not output.exists()
 
+    def test_the_first_read_of_the_scripts_is_not_a_change(
+        self, monkeypatch: pytest.MonkeyPatch, ready_project: Project, tmp_path: Path
+    ) -> None:
+        # 一覧をまだ読んでいないプロセスでは、描く途中で初めて読むと数が変わる 何も変えて
+        # いないのに「台本が変わった」と断ると、道具から直に呼んだ初めの書き出しが通らない
+        from sashimono.compat.aviutl import catalog as catalog_module
+        from sashimono.engine.render import FrameRenderer
+
+        # 台本を使う場面を描くと、描く側がそこで初めて一覧を読む（renderer の script_catalog）
+        # 素材の場面には台本が無いので、描く入口で同じ読み込みを起こす
+        class Reading(FrameRenderer):
+            def render(self, frame: int, *args: Any, **kwargs: Any) -> Any:
+                catalog_module.script_catalog()
+                return super().render(frame, *args, **kwargs)
+
+            def compose(self, frame: int, *args: Any, **kwargs: Any) -> Any:
+                catalog_module.script_catalog()
+                return super().compose(frame, *args, **kwargs)
+
+        monkeypatch.setattr(catalog_module, "_catalog", None)
+        monkeypatch.setattr(exporter, "FrameRenderer", Reading)
+        output = tmp_path / "out.mp4"
+        export_project(ready_project, ExportSettings(path=output, frame_range=(0, 3)))
+        assert output.exists()
+
     def test_the_default_codec_skips_a_qsv_that_does_not_open(
         self, probed: list[str], ready_project: Project, tmp_path: Path
     ) -> None:
