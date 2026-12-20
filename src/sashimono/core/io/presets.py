@@ -343,7 +343,31 @@ def _has_manner(effect: Effect) -> bool:
     前の版は ``manner`` を知らずに捨て、標準の効き方で違う絵を黙って当てる
     """
     manner = effect.params.get("manner")
-    return isinstance(manner, str) and manner in _MANNERS.get(effect.kind, frozenset())
+    if isinstance(manner, str) and manner in _MANNERS.get(effect.kind, frozenset()):
+        return True
+    # 極座標の拡大率と回転は標準の効き方でも絵を変える 0.2.9 は欄を知らずに捨て、拡大も回転も
+    # 無い絵を黙って当てる 既定のまま（100 と 0）なら前と同じ絵なので版を上げない
+    defaults = _NEW_VALUES.get(effect.kind, {})
+    return any(_differs(effect.params.get(name), default) for name, default in defaults.items())
+
+
+#: 0.2.10 で足した、標準の効き方でも絵を変える欄と、前と同じ絵になる既定 ``種類 -> {欄: 既定}``
+_NEW_VALUES: dict[str, dict[str, float]] = {
+    "polar": {"zoom": 100.0, "rotation": 0.0},
+}
+
+
+def _differs(value: object, default: float) -> bool:
+    """欄の値が既定と違うか 動く値はどこかで違えば違う扱い（キーの値を見る）"""
+    if value is None:
+        return False
+    if isinstance(value, AnimatedValue):
+        points = [key.value for key in value.keyframes] if value.keyframes else [value.static]
+        return any(float(point) != default for point in points)
+    if isinstance(value, (int, float)):
+        return float(value) != default
+    # 数でない値は描く側が既定へ戻すので、前の版と同じ絵になる
+    return False
 
 
 def _has_stops(effect: Effect) -> bool:

@@ -635,12 +635,17 @@ float lens_spacing() { return max(radius / 9.0, 1.0); }
 vec4 aviutl2_smooth(bool across) {
     float k = light_k();
     float scale = exp(k) - 1.0;
-    int taps = int(floor(lens_spacing() + 0.5));
+    // 箱の幅は読む点の間隔と同じ画素数 欄の上限（200）までは 1 画素ずつ読む
+    // 作品のファイルから桁外れの範囲が来ても、読む数を 32 で止めて間を広げる（1 画素に
+    // 10 万回読んで描画が止まらないように）
+    float width = floor(lens_spacing() + 0.5);
+    int taps = int(min(width, 32.0));
+    float stride = width / float(taps);
     vec2 direction = across ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
     vec2 here = v_uv * u_size;
     vec4 sum = vec4(0.0);
     for (int i = 0; i < taps; ++i) {
-        vec2 at = lens_pixel(here + direction * (float(i) - float(taps - 1) * 0.5));
+        vec2 at = lens_pixel(here + direction * (float(i) - float(taps - 1) * 0.5) * stride);
         if (across) {
             // 入力はストレートアルファ 点の数が偶数だと半画素の所を読むので、そのまま
             // 補間すると透明な所の黒が縁の色へ混ざり、白い形の裾が灰になる
@@ -798,7 +803,9 @@ void main() {
     vec2 p = v_uv * u_size - centre;
     float r = length(p);
     float inner = max(core, 0.0);
-    float scale = max(zoom, 0.0) * 0.01;
+    // AviUtl2 の効き方は 拡大率 50 でも 100 と 1 画素も違わなかった 動く値はキーの間を
+    // 補間した後で 100 より下を 100 にする（キーの値を先に切ると途中がずれる）
+    float scale = (manner == 1 ? max(zoom, 100.0) : max(zoom, 0.0)) * 0.01;
     // 外の端までの何割の所か（ねじれに使う）と、絵の上端から何画素下を読むか
     float depth;
     float row;

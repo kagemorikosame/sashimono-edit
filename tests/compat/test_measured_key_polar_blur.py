@@ -98,10 +98,24 @@ class TestReading:
         assert _value(effect.params["twist"]) == 360.0
         assert not report.lines()
 
-    def test_a_polar_zoom_below_a_hundred_is_a_hundred(self) -> None:
-        # 拡大率 50 の絵は 100 と 1 画素も違わなかった
+    def test_a_polar_zoom_is_read_as_it_is(self) -> None:
+        # 100 より下を 100 にするのは描く側 読み込みで切ると、動く値のキーの間がずれる
         effect, _ = _mapped("極座標変換", 拡大率="50.00")
-        assert _value(effect.params["zoom"]) == 100.0
+        assert _value(effect.params["zoom"]) == 50.0
+
+    def test_a_native_polar_with_a_new_value_is_refused_by_older_versions(self) -> None:
+        # 拡大率と回転は標準の効き方でも絵を変える 0.2.9 は欄を捨てて拡大も回転も無い絵を
+        # 黙って当てるので版 4 で書く 既定のままなら前の版でも同じ絵なので版 1
+        zoomed = registry.require("polar").create(zoom=200.0)
+        turned = registry.require("polar").create(
+            rotation=AnimatedValue(
+                keyframes=(Keyframe(frame=0, value=0.0), Keyframe(frame=10, value=90.0))
+            )
+        )
+        for effect in (zoomed, turned):
+            assert Preset(name="新しい", effects=(effect,)).to_dict()["version"] == 4
+        plain = registry.require("polar").create(zoom=100.0, rotation=0.0)
+        assert Preset(name="前と同じ", effects=(plain,)).to_dict()["version"] == 1
 
     def test_the_lens_blur_reads_the_light_and_the_shape(self) -> None:
         # 光の強さを落とすと明るい点が 151 のところ 64 ほどに沈み、形は円のままになる
@@ -281,6 +295,26 @@ class TestPolar:
         lit = np.nonzero(image[HEIGHT // 2, :, 0] >= 128)[0]
         assert lit[-1] + 1 - lit[0] == pytest.approx(diameter, abs=2)
 
+    def test_a_small_zoom_is_cut_after_the_keys_are_mixed(self, gl: OffscreenGLContext) -> None:
+        # 拡大率が 50 から 200 へ動く途中（フレーム 10 で 100）は、静止した 100 と同じ大きさ
+        # キーの 50 を先に 100 へ切ると、途中が 133 になって輪が大きく描かれる
+        polar, _ = _mapped("極座標変換")
+        moving = replace(
+            polar,
+            params={
+                **polar.params,
+                "zoom": AnimatedValue(
+                    keyframes=(Keyframe(frame=0, value=50.0), Keyframe(frame=30, value=200.0))
+                ),
+            },
+        )
+        source = SHAPE.create(shape="rect", width=300, height=100, color=(1.0, 1.0, 1.0, 1.0))
+        # フレーム 0 の 50 も 100 と同じ大きさ（AviUtl2）
+        for frame in (0, 10):
+            image = _render(gl, _shape(source, moving), frame)
+            lit = np.nonzero(image[HEIGHT // 2, :, 0] >= 128)[0]
+            assert lit[-1] + 1 - lit[0] == pytest.approx(255, abs=2)
+
     def test_the_core_widens_the_ring_and_the_hole(self, gl: OffscreenGLContext) -> None:
         # 中心幅 50 の 300x100 は外の直径 355、穴の半径 59（AviUtl2）
         polar, _ = _mapped("極座標変換", 中心幅="50")
@@ -447,6 +481,52 @@ class TestMotionBlur:
         # 範囲の外の端は、範囲の無い絵より暗い（範囲の外を戻している）
         assert held[lit[-1] - 25] < whole[lit[-1] - 25] - 100
 
+    def test_every_motion_blur_is_drawn(self, gl: OffscreenGLContext) -> None:
+        # 2 つ積むと前は後ろの 1 つだけが描かれ、前のブラーの値を変えても絵が変わらなかった
+        long = registry.require("motion_blur").create(shutter=4.0, samples=16)
+        short = registry.require("motion_blur").create(shutter=0.5, samples=4)
+        both = _render(gl, self._moving(long, short), 20)
+        alone = _render(gl, self._moving(short), 20)
+        assert not np.array_equal(both, alone)
+
+    def test_a_move_out_and_back_inside_the_shutter_is_blurred(
+        self, gl: OffscreenGLContext
+    ) -> None:
+        # シャッターの両端で同じ所にいても、間のキーで 100 画素動いていればぶれる
+        # 両端だけを見ると止まっていると決めて、何も描かなかった
+        blur = registry.require("motion_blur").create(shutter=10.0, samples=2)
+        moving = registry.require("transform").create(
+            pos_x=AnimatedValue(
+                keyframes=(
+                    Keyframe(frame=10, value=0.0),
+                    Keyframe(frame=15, value=100.0),
+                    Keyframe(frame=20, value=0.0),
+                )
+            )
+        )
+        source = _square((255, 255, 255), 60)
+        sharp = _render(gl, _shape(source, moving), 20)
+        blurred = _render(gl, _shape(source, blur, moving), 20)
+        row = blurred[HEIGHT // 2, :, 0].astype(int)
+        # 尾は右（100 画素先まで行って戻った道）へ伸びる
+        right = np.nonzero(sharp[HEIGHT // 2, :, 0] > 8)[0][-1]
+        assert row[right + 50] > 8
+
+    def test_the_pivot_follows_a_growing_area(self, gl: OffscreenGLContext) -> None:
+        # 左へ広がる範囲の左端を支点に 2 倍へ拡大すると、絵は時刻ごとに左へ動く 過去の時刻の
+        # 支点に今の範囲を使うと動きが無いと見なし、ぶれが出なかった
+        grow = registry.require("expand_area").create(
+            left=AnimatedValue(
+                keyframes=(Keyframe(frame=0, value=0.0), Keyframe(frame=40, value=200.0))
+            )
+        )
+        zoom = registry.require("transform").create(scale=200.0, pivot_h="left")
+        blur = registry.require("motion_blur").create(shutter=2.0, samples=10)
+        source = _square((255, 255, 255), 60)
+        sharp = _render(gl, _shape(source, grow, zoom), 20)
+        blurred = _render(gl, _shape(source, blur, grow, zoom), 20)
+        assert not np.array_equal(sharp, blurred)
+
 
 class TestLensBlurEdge:
     def test_a_white_shape_keeps_a_white_skirt(self, gl: OffscreenGLContext) -> None:
@@ -474,3 +554,12 @@ class TestLensBlurEdge:
         )
         image = _render(gl, project.with_timeline(replace(project.timeline, tracks=tracks)))
         assert int(image[HEIGHT // 2, WIDTH // 2 - 30 : WIDTH // 2 + 30].min()) >= 254
+
+    def test_a_huge_radius_from_a_file_still_draws(self, gl: OffscreenGLContext) -> None:
+        # 作品のファイルの範囲は欄の上限で切られない 均しの読む数を止めないと、範囲 100 万で
+        # 1 画素ごとに 10 万回読んで描画が止まる
+        lens = registry.require("lens_blur").create(
+            radius=AnimatedValue(static=1_000_000.0), manner="aviutl", light=32.0
+        )
+        image = _render(gl, _shape(_square((255, 255, 255), 100), lens))
+        assert np.isfinite(image.astype(float)).all()

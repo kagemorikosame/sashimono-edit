@@ -17,7 +17,7 @@ from dataclasses import dataclass, replace
 
 from OpenGL import GL
 
-from sashimono.core.model import Effect, ParamValue
+from sashimono.core.model import AnimatedValue, Effect, ParamValue
 from sashimono.effects import EffectDefinition, registry
 from sashimono.effects.definition import object_pivot, turned_object
 from sashimono.effects.edges import (
@@ -117,6 +117,9 @@ class EffectProcessor:
         #: 部分フィルタへ来たときの絵 後ろのエフェクトを掛け終えたら、範囲の外をこれへ戻す
         #: 使うまで作らない 部分フィルタを積まないクリップで画面 1 枚ぶんの GPU メモリを取らない
         self._held: Framebuffer | None = None
+        #: 範囲を閉じた後へ遅らせたモーションブラーの、ぶらす前の絵 開いたままの範囲の控え
+        #: （``_held``）を上書きしないために分ける 使うまで作らない
+        self._spare: Framebuffer | None = None
         self._blit = Program(VERTEX_SHADER, _BLIT_FRAGMENT)
         self._programs: dict[str, _Compiled | None] = {}
         #: エフェクトが読む画像（画像合成の絵、縁取りの模様）
@@ -153,6 +156,8 @@ class EffectProcessor:
             buffer.resize(width, height)
         if self._held is not None:
             self._held.resize(width, height)
+        if self._spare is not None:
+            self._spare.resize(width, height)
 
     def has_work(self, effects: tuple[Effect, ...]) -> bool:
         """描画を伴うエフェクトが 1 つでもあるか
@@ -237,25 +242,26 @@ class EffectProcessor:
 
         #: 開いている部分フィルタ 後ろのエフェクトはこの範囲の中だけに効く
         scope: tuple[_Compiled, Effect] | None = None
-        #: 並びの最後に回すモーションブラーと、動きを求める変形（その時の支点の手掛かりごと）
-        blur: tuple[_Compiled, Effect] | None = None
-        #: ブラーが置かれた時に開いていた部分フィルタ ブラーはその範囲の中だけに効かせる
-        blur_scope: tuple[_Compiled, Effect] | None = None
+        #: 並びの最後に回すモーションブラー 置かれた時に開いていた部分フィルタと組にする
+        #: いくつ積んでも並びの順に掛ける ブラーはその範囲の中だけに効かせる
+        blurs: list[tuple[_Compiled, Effect, tuple[_Compiled, Effect] | None]] = []
+        #: 動きを求める変形と反転、支点の決まる範囲を変える物（並びの順）
         moves: list[_Move] = []
+        start = self._object
         for index, effect in enumerate(effects):
             # 何もしない値の物はパスを通さない 通すと 1 回ごとに画素を読み直すだけ遅くなる
             # ただし変形は止まっている時刻でも、ぶらす時刻に動いていれば動きに数える
             compiled = self._compile(effect)
             if compiled is None or not effect.enabled:
                 continue
-            # 反転も動きに数える 右へ動く絵を左右反転すると、画面では左へ動く
-            if compiled.definition.moves_edges in (transformed_edges, flipped_edges):
-                moves.append(_Move(compiled.definition, effect, self._object, self._origin))
+            # 反転も動きに数える 右へ動く絵を左右反転すると、画面では左へ動く 範囲を広げる物と
+            # 回す物は、後ろの変形の支点を時刻ごとに動かすので一緒に並べる
+            if _counts_for_motion(compiled.definition):
+                moves.append(_Move(compiled.definition, effect))
             if _idle(effect):
                 continue
             if compiled.definition.blurs_motion:
-                blur = (compiled, effect)
-                blur_scope = scope
+                blurs.append((compiled, effect, scope))
                 continue
             if effect.fixed and scope is not None:
                 # クリップが最初から持つ欄（配置・反転）は範囲の外にある 閉じずに掛けると、
@@ -274,16 +280,10 @@ class EffectProcessor:
         # ブラーを含んだまま並びの最後まで開いている範囲は、ここでは閉じない 閉じた絵を
         # ぶらしてからもう 1 度閉じると、範囲の外の絵が 2 度混ざり、ぶらす元にも混ざる
         # 開いた時に控えた絵のまま、ブラーの後で 1 回だけ閉じる
-        if scope is not None and not (blur is not None and blur_scope is scope):
+        open_scope = scope
+        if scope is not None and not any(owner is scope for _, _, owner in blurs):
             self._close_scope(*scope, frame=frame, fps=fps)
-        if blur is not None:
-            if blur_scope is not None and blur_scope is not scope:
-                # 部分フィルタの後ろに置いたブラーは、遅らせても範囲の中だけをぶらす
-                # 範囲の外はぶらす前の絵へ戻す（部分フィルタを閉じるのと同じ混ぜ方）
-                self._copy(self._buffers[self._front], self._held_buffer())
-            self._blur_motion(*blur, moves, frame=frame, fps=fps)
-            if blur_scope is not None:
-                self._close_scope(*blur_scope, frame=frame, fps=fps)
+        self._blur_all(blurs, open_scope, _Path(moves, start), frame=frame, fps=fps)
 
         return self._buffers[self._front]
 
@@ -293,6 +293,9 @@ class EffectProcessor:
         if self._held is not None:
             self._held.release()
             self._held = None
+        if self._spare is not None:
+            self._spare.release()
+            self._spare = None
         for compiled in self._programs.values():
             if compiled is not None:
                 compiled.program.release()
@@ -330,13 +333,27 @@ class EffectProcessor:
             self._held = Framebuffer(self.width, self.height)
         return self._held
 
-    def _close_scope(self, compiled: _Compiled, effect: Effect, *, frame: int, fps: float) -> None:
+    def _spare_buffer(self) -> Framebuffer:
+        if self._spare is None:
+            self._spare = Framebuffer(self.width, self.height)
+        return self._spare
+
+    def _close_scope(
+        self,
+        compiled: _Compiled,
+        effect: Effect,
+        *,
+        frame: int,
+        fps: float,
+        before: Framebuffer | None = None,
+    ) -> None:
         """部分フィルタを閉じる 範囲の外を、部分フィルタへ来たときの絵へ戻す
 
         部分フィルタのシェーダは ``u_source`` を「掛ける前」、``u_texture`` を「掛けた後」
         として範囲で混ぜる 取っておいた絵を ``u_source`` に置いてから掛ける
+        ``before`` を渡すと、控えの代わりにその絵へ戻す
         """
-        self._copy(self._held_buffer(), self._source)
+        self._copy(before if before is not None else self._held_buffer(), self._source)
         self._apply_one(compiled, effect, frame=frame, fps=fps, keep_source=True)
 
     def _apply_one(
@@ -406,8 +423,50 @@ class EffectProcessor:
             # 前の変形で広げた絵の粒や欠片が元の大きさで切れる（#199）
             self._content = (0.0, 0.0, float(self.width), float(self.height))
 
+    def _blur_all(
+        self,
+        blurs: list[tuple[_Compiled, Effect, tuple[_Compiled, Effect] | None]],
+        open_scope: tuple[_Compiled, Effect] | None,
+        path: _Path,
+        *,
+        frame: int,
+        fps: float,
+    ) -> None:
+        """遅らせたモーションブラーを並びの順に掛ける 同じ範囲に続く物はまとめて 1 回閉じる
+
+        範囲の無いブラーは絵の全体をぶらす 最後まで開いた範囲の控え（範囲の外へ戻す絵）にも
+        掛けておく 掛けないと、その範囲の外だけが前のブラーの掛からない絵へ戻る
+        """
+        for _, grouped in itertools.groupby(blurs, key=lambda blur: id(blur[2])):
+            group = list(grouped)
+            owner = group[0][2]
+            if owner is not None and owner is not open_scope:
+                # 閉じた範囲の後ろのブラーは、ぶらす前の絵を別に控えて範囲の外を戻す
+                self._copy(self._buffers[self._front], self._spare_buffer())
+            for compiled, effect, _ in group:
+                self._blur_motion(compiled, effect, path, frame=frame, fps=fps)
+                if owner is None and open_scope is not None and self._held is not None:
+                    self._blur_held(compiled, effect, path, frame=frame, fps=fps)
+            if owner is not None:
+                before = self._held_buffer() if owner is open_scope else self._spare_buffer()
+                self._close_scope(*owner, frame=frame, fps=fps, before=before)
+
+    def _blur_held(
+        self, compiled: _Compiled, effect: Effect, path: _Path, *, frame: int, fps: float
+    ) -> None:
+        """開いたままの範囲の控えにも同じブラーを掛ける 今の絵は脇へ置いて戻す"""
+        held = self._held_buffer()
+        spare = self._spare_buffer()
+        self._copy(self._buffers[self._front], spare)
+        self._copy(held, self._buffers[self._front])
+        edges, content = self._edges, self._content
+        self._blur_motion(compiled, effect, path, frame=frame, fps=fps)
+        self._edges, self._content = edges, content
+        self._copy(self._buffers[self._front], held)
+        self._copy(spare, self._buffers[self._front])
+
     def _blur_motion(
-        self, compiled: _Compiled, effect: Effect, moves: list[_Move], *, frame: int, fps: float
+        self, compiled: _Compiled, effect: Effect, path: _Path, *, frame: int, fps: float
     ) -> None:
         """並びの変形の動きに沿って、今の絵をぶらす（:attr:`EffectDefinition.blurs_motion`）
 
@@ -425,9 +484,12 @@ class EffectProcessor:
             else 2
         )
         count = min(max(int(count), 2), MOTION_SAMPLES)
-        now = self._placement_at(moves, frame)
-        steps = self._motion_steps(moves, now, frame, shutter, count)
-        if not steps or all(_still(step) for step in steps):
+        now = self._placement_at(path, frame)
+        steps = self._motion_steps(path, now, _even_moments(frame, shutter, count))
+        # 等しく分けた時刻だけでは、間のキーで動いて戻る動き（0→100→0）を見落とす
+        # 間にあるキーの時刻も足して、どこでも動かないときだけ掛けない
+        probes = self._motion_steps(path, now, _probe_moments(path, frame, shutter, count))
+        if not probes or all(_still(step) for step in probes):
             return
         # 重ねた絵の間が 2 画素より開くと、ぼけではなく何枚もの絵に見える 速い動きでは
         # 決めた数より多く重ねる（上限まで） 遅い動きを数だけ重ねても読む量が増えるだけ
@@ -440,9 +502,16 @@ class EffectProcessor:
             (_travel(first, second, corners) for first, second in itertools.pairwise(steps)),
             default=0.0,
         )
-        wanted = min(math.ceil(gap * (count - 1) / MOTION_GAP) + 1, MOTION_SAMPLES)
+        # 道のりの全体（キーの時刻を含めて測った長さ）も、2 画素ずつで埋まる数にする
+        length = sum(
+            _travel(first, second, corners) for first, second in itertools.pairwise(probes)
+        )
+        wanted = min(
+            max(math.ceil(gap * (count - 1) / MOTION_GAP), math.ceil(length / MOTION_GAP)) + 1,
+            MOTION_SAMPLES,
+        )
         if wanted > count:
-            steps = self._motion_steps(moves, now, frame, shutter, wanted)
+            steps = self._motion_steps(path, now, _even_moments(frame, shutter, wanted))
         program = compiled.program
         source_buffer = self._buffers[self._front]
         target = self._buffers[1 - self._front]
@@ -465,33 +534,56 @@ class EffectProcessor:
         self._content = (0.0, 0.0, float(self.width), float(self.height))
         del fps
 
-    def _motion_steps(
-        self, moves: list[_Move], now: Affine, frame: int, shutter: float, count: int
-    ) -> list[Affine]:
-        """シャッターが開いていた間を ``count`` 個に分けた時刻ごとの、今の位置からの動き"""
+    def _motion_steps(self, path: _Path, now: Affine, moments: list[float]) -> list[Affine]:
+        """``moments`` の時刻ごとの、今の位置からの動き"""
         steps: list[Affine] = []
-        for index in range(count):
-            moment = frame - shutter * index / (count - 1)
-            back = inverse(self._placement_at(moves, moment))
+        for moment in moments:
+            back = inverse(self._placement_at(path, moment))
             if back is None:
                 # 潰れて戻せない時刻（拡大率 0）は何も写らない その時刻は数えずに飛ばす
                 continue
             steps.append(then(back, now))
         return steps
 
-    def _placement_at(self, moves: list[_Move], moment: float) -> Affine:
-        """並びの変形をすべて掛けた、``moment``（フレーム 端数も可）での動き"""
+    def _placement_at(self, path: _Path, moment: float) -> Affine:
+        """並びの変形をすべて掛けた、``moment``（フレーム 端数も可）での動き
+
+        支点を決める範囲も、その時刻の値で並びの順に広げたり回したりしながら求める
+        今の範囲を使うと、範囲を広げる量が動く並びで、過去の時刻の支点がずれる
+        """
         placed = IDENTITY
-        for move in moves:
-            step = self._move_step(move, moment)
-            if move.definition.moves_edges is flipped_edges:
-                placed = then(placed, flip_affine(step))
-            else:
-                placed = then(placed, transform_affine(step))
+        box = path.start
+        for move in path.moves:
+            definition = move.definition
+            if definition.moves_edges is flipped_edges:
+                placed = then(placed, flip_affine(self._move_step(move, moment, box)))
+            elif definition.moves_edges is transformed_edges:
+                placed = then(placed, transform_affine(self._move_step(move, moment, box)))
+            box = self._grown_box(move, moment, box)
         return placed
 
-    def _move_step(self, move: _Move, moment: float) -> EdgeStep:
-        """変形 1 つの ``moment`` での手掛かり 支点はその変形を掛けた時の範囲で決める"""
+    def _grown_box(
+        self, move: _Move, moment: float, box: tuple[float, float, float, float]
+    ) -> tuple[float, float, float, float]:
+        """``moment`` での :meth:`_grow_object` と同じ決まりで広げた範囲"""
+        definition = move.definition
+        # 描くときに飛ばす物（何も変えない値）は範囲も変えない :meth:`apply` と同じ決まり
+        if definition.is_idle(move.effect):
+            return box
+        if definition.turns_object:
+            box = turned_object(box, self._move_step(move, moment, box).pivot())
+        if definition.expands_object is None:
+            return box
+        top, bottom, left, right = (
+            _number(definition, move.effect, name, moment, self.pixel_scale)
+            for name in definition.expands_object
+        )
+        return (box[0] - left, box[1] - bottom, box[2] + right, box[3] + top)
+
+    def _move_step(
+        self, move: _Move, moment: float, box: tuple[float, float, float, float]
+    ) -> EdgeStep:
+        """変形 1 つの ``moment`` での手掛かり 支点はその時刻に変形を掛ける時の範囲で決める"""
         scale = self.pixel_scale
 
         def number(name: str) -> float:
@@ -505,12 +597,12 @@ class EffectProcessor:
                 _choice(move.definition, move.effect, "pivot_h"),
                 _choice(move.definition, move.effect, "pivot_v"),
                 (number("anchor_x"), number("anchor_y")),
-                move.placed,
+                box,
                 (float(self.width), float(self.height)),
-                move.origin,
+                self._origin,
             )
 
-        return EdgeStep(number=number, checked=checked, pivot=pivot, placed=move.placed)
+        return EdgeStep(number=number, checked=checked, pivot=pivot, placed=box)
 
     def _draw_pieces(
         self,
@@ -788,12 +880,44 @@ def _idle(effect: Effect) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class _Move:
-    """モーションブラーの動きに数える変形か反転 1 つ 支点はそれを掛けた時の範囲で決まる"""
+    """モーションブラーの動きに数えるエフェクト 1 つ（変形・反転・範囲を広げる物と回す物）"""
 
     definition: EffectDefinition
     effect: Effect
-    placed: tuple[float, float, float, float]
-    origin: tuple[float, float]
+
+
+@dataclass(frozen=True)
+class _Path:
+    """動きを求める並びと、その前の絵の置かれた範囲"""
+
+    moves: list[_Move]
+    start: tuple[float, float, float, float]
+
+
+def _counts_for_motion(definition: EffectDefinition) -> bool:
+    """モーションブラーの動きと支点に関わるエフェクトか"""
+    return (
+        definition.moves_edges in (transformed_edges, flipped_edges)
+        or definition.expands_object is not None
+        or definition.turns_object
+    )
+
+
+def _even_moments(frame: float, shutter: float, count: int) -> list[float]:
+    """シャッターが開いていた間を ``count`` 個に等しく分けた時刻（今から過去へ）"""
+    return [frame - shutter * index / (count - 1) for index in range(count)]
+
+
+def _probe_moments(path: _Path, frame: float, shutter: float, count: int) -> list[float]:
+    """等しく分けた時刻に、間にある並びのキーの時刻を足した物（今から過去へ）"""
+    moments = set(_even_moments(frame, shutter, count))
+    for move in path.moves:
+        for value in move.effect.params.values():
+            if isinstance(value, AnimatedValue):
+                for key in value.keyframes:
+                    if frame - shutter < key.frame < frame:
+                        moments.add(float(key.frame))
+    return sorted(moments, reverse=True)
 
 
 #: モーションブラーで重ねた絵の間をどこまで開けてよいか（合成の画素）

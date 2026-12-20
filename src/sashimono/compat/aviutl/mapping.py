@@ -232,11 +232,6 @@ def _quarter(value: float) -> float:
     return value * 90.0
 
 
-def _at_least_hundred(value: float) -> float:
-    """100 より下を 100 にする（極座標変換の 拡大率）"""
-    return max(value, 100.0)
-
-
 def _turns(value: float) -> float:
     """周の数を角度へ"""
     return value * 360.0
@@ -479,12 +474,13 @@ _PARAMS: dict[str, dict[str, _Param]] = {
         "周期": _Param("period"),
     },
     # 外形の大きさは周の長さで決める（manner の aviutl :func:`_filter` #601）
-    # 拡大率 は 50 でも 100 と 1 画素も違わなかったので 100 より下は 100 にする
+    # 拡大率 は 50 でも 100 と 1 画素も違わなかった 100 より下を 100 にするのは描く側
+    # （AviUtl2 の効き方の極座標）で、キーの間を補間した後に切る
     # 渦巻 は外の端で何周ねじるか 1 で外の端が反時計回りに 1 周ずれた（AviUtl2 で測った）
     # 回転 は正で時計回り
     "極座標変換": {
         "中心幅": _Param("core"),
-        "拡大率": _Param("zoom", _at_least_hundred),
+        "拡大率": _Param("zoom"),
         "回転": _Param("rotation"),
         "渦巻": _Param("twist", _turns),
     },
