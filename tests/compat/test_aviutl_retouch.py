@@ -451,17 +451,17 @@ class TestDrawn:
         assert moved[0] - plain[0] == pytest.approx(100, abs=1)
 
 
-def _fixed_square(*effects: Effect, x: float = 0.0) -> Project:
-    """配置（固定の欄）を持つ四角 ``x`` は配置の X"""
+def _fixed_square(*effects: Effect, x: float = 0.0, scale: float = 100.0) -> Project:
+    """配置（固定の欄）を持つ四角 ``x`` は配置の X ``scale`` は配置の拡大率"""
     clip = Clip(
         timeline_start=0,
         duration=30,
         source=SHAPE.create(width=100.0, height=100.0, color=(1.0, 1.0, 1.0, 1.0)),
         effects=effects,
     )
-    clip = with_fixed_items(clip)
+    clip = with_fixed_items(clip, picture=True)
     placed = tuple(
-        effect.with_param("pos_x", AnimatedValue(x))
+        effect.with_param("pos_x", AnimatedValue(x)).with_param("scale", AnimatedValue(scale))
         if effect.fixed and effect.kind == TRANSFORM_EFFECT_KIND
         else effect
         for effect in clip.effects
@@ -823,11 +823,13 @@ class TestReviewedThird:
     ) -> None:
         """作品の欄の Lua は手元の DLL のモジュールを読まない 開いただけで DLL を走らせる先を選べる
 
-        配布スクリプトからは前と同じく読む 取っておいた関数も作品の欄の Lua からは呼べない
+        配布スクリプトからは前と同じく読む 欄の Lua が標準の表（``math.sin``）や大域変数へ
+        置いた関数を配布スクリプトが呼んでも、DLL へは届かない 同じランタイムで走らせると、
+        置いた関数が配布スクリプトの中で走り、読まない決まりを回って DLL を呼べた
         """
         from sashimono.compat.aviutl import native
-        from sashimono.compat.aviutl.objapi import ObjectState
-        from sashimono.compat.aviutl.runtime import LuaScriptRuntime, blank_image
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+        from sashimono.engine.render.scripts import ScriptStage
 
         (tmp_path / "板.mod2").write_bytes(b"MZ")
         calls: list[str] = []
@@ -842,15 +844,67 @@ class TestReviewedThird:
 
         monkeypatch.setattr(native, "load", lambda path: Fake())
         native.set_enabled(True)
-        report = CompatibilityReport()
-        runtime = LuaScriptRuntime(report=report, instruction_limit=200_000)
-        runtime.set_roots((tmp_path,))
-        state = ObjectState(image=blank_image(8, 8))
-        runtime.run('embedded = obj.module("板")', state, embedded=True)
-        assert runtime._lua.globals()["embedded"] is None
-        assert any("作品の欄" in line for line in report.lines())
-        runtime.run('kept = obj.module("板")\nkept.scan()', state)
-        assert calls == ["scan"]
-        result = runtime.run("kept.scan()", state, embedded=True)
-        assert result.failed
-        assert calls == ["scan"]
+        catalog = ScriptCatalog(roots=(tmp_path,))
+        entry = catalog.add_text(
+            "aviutl:試験/板呼び.anm:0",
+            'obj.module("板").scan()\npcall(math.sin, 0)\nif planted then pcall(planted) end',
+        )
+        field = registry.require(SCRIPT_CONTROL_KIND).create(
+            source=(
+                'direct = obj.module("板")\n'
+                'math.sin = function() return obj.module("板").scan() end\n'
+                'planted = function() return obj.module("板").scan() end'
+            )
+        )
+        clip = Clip(timeline_start=0, duration=30, source=SHAPE.create(), effects=())
+        stage = ScriptStage(catalog, screen=(64, 64))
+        try:
+            stage.run_ordered(
+                clip,
+                (field, Effect(kind=entry.identifier, params={})),
+                np.zeros((8, 8, 4), dtype=np.uint8),
+                frame=0,
+                fps=30.0,
+            )
+            # 配布スクリプトが自分で呼んだ 1 回だけ
+            assert calls == ["scan"]
+            runtime = stage._field_runtime
+            assert runtime is not None
+            assert runtime._lua.globals()["direct"] is None
+            # 配布スクリプトのランタイムの標準の表は差し替わっていない
+            assert stage._runtime._lua.eval("math.sin(0)") == 0
+        finally:
+            stage.close()
+            native.set_enabled(True)
+
+
+class TestReviewedFourth:
+    """PR #649 の 4 回目のレビューで見つかった食い違い"""
+
+    def test_an_effect_between_two_drawing_luas_stays_before_the_later_requests(
+        self, draw: Callable[[Project], np.ndarray]
+    ) -> None:
+        """間の反転は、後ろの Lua が付けた単色化より先 後ろへ回すと右の四角が水色になる"""
+        first = registry.require(SCRIPT_CONTROL_KIND).create(source="obj.draw(-100, 0)")
+        invert = registry.require("invert").create()
+        second = registry.require(SCRIPT_CONTROL_KIND).create(
+            source='obj.effect("単色化", "色", 0xff0000, "強さ", 100)\nobj.draw(100, 0)'
+        )
+        colour = _mean_colour(draw(_square(first, invert, second)))
+        assert colour[0] > 200 and colour[1] < 60 and colour[2] < 60
+
+    def test_a_request_after_offscreen_stays_on_the_screen_side(
+        self, draw: Callable[[Project], np.ndarray]
+    ) -> None:
+        """オフスクリーン描画の後ろの要求は、縮めた後の絵に掛ける
+
+        Lua の前の焼き込みで先に掛けると、空の Lua を足しただけでぼけ幅が半分になる
+        """
+        offscreen = registry.require(OFFSCREEN_KIND).create()
+        blur = registry.require(SCRIPT_CONTROL_KIND).create(
+            source='obj.effect("ぼかし", "範囲", 20)'
+        )
+        empty = registry.require(SCRIPT_CONTROL_KIND).create(source="obj.ox = 0")
+        plain = draw(_fixed_square(offscreen, blur, scale=50.0)).astype(int)
+        padded = draw(_fixed_square(offscreen, blur, empty, scale=50.0)).astype(int)
+        assert np.abs(plain - padded).max() <= 2

@@ -347,7 +347,15 @@ class LuaScriptRuntime:
         render_source: Any = None,
         instruction_limit: int = INSTRUCTION_LIMIT,
         apply_effects: Any = None,
+        allow_dll: bool = True,
     ) -> None:
+        """``allow_dll`` が偽なら DLL のモジュールと汎用プラグインを読まず、呼ばない
+
+        作品の欄に書いた Lua（スクリプト制御 #594）はこれを偽にした別のランタイムで走らせる
+        作品のファイルは人から受け取る物で、開いただけで手元の DLL を走らせる先を選べてしまう
+        同じランタイムで走る間だけ止めても、標準の表や大域変数へ置いた関数を後の配布
+        スクリプトが呼べば DLL へ届く ランタイムごと分けて、置いた物が届かないようにする
+        """
         module = _load_module()
         if module is None:  # pragma: no cover - lupa は既定で入っている
             raise LuaError("Lua ランタイム（lupa）が見つかりません")
@@ -376,10 +384,8 @@ class LuaScriptRuntime:
         self._injected: set[str] = set()
         #: いま走らせているスクリプトのフォルダ モジュールの探索に使う
         self._folder: Path | None = None
-        #: いま走らせているのが作品の欄に書いた Lua（スクリプト制御 #594）か 真の間は DLL の
-        #: モジュールと汎用プラグインを読まず、呼ばない 作品のファイルは人から受け取る物で、
-        #: 開いただけで手元の DLL を走らせる先を選べてしまう 配布スクリプトは自分で置いた物
-        self._embedded = False
+        #: DLL のモジュールと汎用プラグインを読んで呼んでよいランタイムか（作品の欄の Lua 用は偽）
+        self._allow_dll = allow_dll
         #: モジュールを探すフォルダ
         self._roots: tuple[Path, ...] = ()
         #: 読み込み済みのモジュール 名前ごとに 1 度だけ実行する
@@ -504,7 +510,6 @@ class LuaScriptRuntime:
         script: str = "",
         folder: Path | None = None,
         emit: Any = None,
-        embedded: bool = False,
     ) -> ScriptResult:
         """スクリプトを 1 回走らせる
 
@@ -513,8 +518,6 @@ class LuaScriptRuntime:
 
         ``emit`` を渡すと ``obj.mes`` が絵ではなく本文を書き出す
         テキスト欄に埋め込んだ Lua（:meth:`expand_text`）だけが使う
-
-        ``embedded`` は作品の欄に書いた Lua（スクリプト制御） DLL のモジュールを読まない
         """
         api = ObjApi(
             state,
@@ -528,7 +531,6 @@ class LuaScriptRuntime:
         )
         with self._lock:
             self._folder = folder
-            self._embedded = embedded
             try:
                 self._prepare(api, header, state)
                 function = self._compile(self._with_locals(source, state, header), script)
@@ -538,14 +540,11 @@ class LuaScriptRuntime:
                 return ScriptResult(
                     draws=(state.snapshot(),), failed=True, message=str(exc), state=state
                 )
-            finally:
-                # 次の実行（配布スクリプト・テキストの Lua）へ持ち越さない
-                self._embedded = False
         return ScriptResult(draws=state.result(), state=state)
 
     def _dll_allowed(self) -> bool:
-        """いま DLL のモジュールを読んで呼んでよいか 設定で切っていず、作品の欄の Lua でない"""
-        return native.enabled() and not self._embedded
+        """DLL のモジュールを読んで呼んでよいか 設定で切っていず、作品の欄の Lua 用でない"""
+        return native.enabled() and self._allow_dll
 
     def expand_text(self, text: str, state: ObjectState, *, script: str = "テキスト") -> str:
         """テキスト欄に埋め込んだ Lua（``<?…?>``）を走らせ、画面に出す文字を返す
@@ -839,7 +838,7 @@ class LuaScriptRuntime:
 
     def _native_module(self, path: Path, name: str) -> Any:
         """DLL のモジュールを読み、Lua から呼べる表にする 読めなければ ``nil``"""
-        if self._embedded:
+        if not self._allow_dll:
             self._report.note_missing(
                 f'モジュール "{name}" は DLL（{path.name}）で、作品の欄に書いた Lua からは読まない'
             )
@@ -877,9 +876,6 @@ class LuaScriptRuntime:
             # 設定を切ったあとも同じ表から DLL を呼べてしまう
             if not native.enabled():
                 raise LuaError(f"{module.path.name} の {name}: DLL のモジュールを読まない設定")
-            # 配布スクリプトが大域変数へ取っておいた表を、作品の欄の Lua から呼ばせない
-            if self._embedded:
-                raise LuaError(f"{module.path.name} の {name}: 作品の欄に書いた Lua からは呼ばない")
             converted = [self._from_lua(value) for value in args]
             try:
                 results = module.call(name, converted)
