@@ -44,6 +44,7 @@ from sashimono.core.model import (
 from sashimono.core.relink import moved_media
 from sashimono.core.timebase import FrameRate, seconds_to_frame
 from sashimono.effects.easing import ease
+from sashimono.effects.retouch import OFFSCREEN_KIND
 from sashimono.effects.sources import PREVIOUS_OBJECT
 from sashimono.engine.audio_shapes import spectrum_window
 from sashimono.engine.cache.proxy import ProxyStore
@@ -521,6 +522,24 @@ class _Made:
     #: 位置だけが動くテキスト（:meth:`FrameRenderer._moving_text`）で、字の絵を置いた所
     #: （左, 上, 幅, 高さ） 次のコマはこの所だけを消して絵を使い回す それ以外の絵は ``None``
     sprite_at: tuple[int, int, int, int] | None = None
+
+
+def _call_transform(call: DrawCall, offset: tuple[float, float]) -> Transform:
+    """スクリプトの描画 1 つの置き方（画面の画素）"""
+    return Transform(
+        x=call.x + offset[0],
+        y=call.y + offset[1],
+        zoom=call.zoom,
+        rotation=call.rz,
+        aspect=call.aspect,
+        pivot_x=call.cx,
+        pivot_y=call.cy,
+        scale_x=call.sx,
+        scale_y=call.sy,
+        z=call.z,
+        rotation_x=call.rx,
+        rotation_y=call.ry,
+    )
 
 
 class FrameRenderer:
@@ -2052,6 +2071,10 @@ class FrameRenderer:
                 for effect in clip.effects
                 if effect.enabled and (is_scripted_kind(effect.kind) or id(effect) in wanted)
             )
+            # 下に重ねた画面（frm）は作品の欄の Lua にも読ませる AviUtl2 のスクリプト制御も
+            # obj.copybuffer で読め、読んで今の絵に混ぜる作品がある 欄の Lua のランタイムは
+            # io・os・load と DLL のモジュールを持たないので、読んだ画素を外へ出す道は無く、
+            # 届くのはこのフレームの絵だけ（#594 で確かめた） 止めると AviUtl2 と違う絵になる
             calls, orders = stage.run_ordered(
                 clip,
                 ordered,
@@ -2120,6 +2143,29 @@ class FrameRenderer:
             ahead = orders[index] if orders is not None else leading + requested_effects(call)
             combined = ahead + placing
             alpha = opacity * call.alpha
+            transform = _call_transform(call, offset)
+            cut = next(
+                (at for at, effect in enumerate(combined) if effect.kind == OFFSCREEN_KIND),
+                None,
+            )
+            plain = (
+                call.quad is None
+                and transform.is_flat
+                and transform.matrix(screen_width, screen_height) == IDENTITY
+            )
+            if cut is not None and not plain:
+                self._draw_placed_first(
+                    texture,
+                    clip,
+                    call,
+                    combined[:cut],
+                    combined[cut:],
+                    local_frame,
+                    rate,
+                    opacity,
+                    offset,
+                )
+                continue
 
             if call.quad is not None:
                 shifted = tuple((x + offset[0], y + offset[1], z) for x, y, z in call.quad)
@@ -2148,20 +2194,6 @@ class FrameRenderer:
                 )
                 continue
 
-            transform = Transform(
-                x=call.x + offset[0],
-                y=call.y + offset[1],
-                zoom=call.zoom,
-                rotation=call.rz,
-                aspect=call.aspect,
-                pivot_x=call.cx,
-                pivot_y=call.cy,
-                scale_x=call.sx,
-                scale_y=call.sy,
-                z=call.z,
-                rotation_x=call.rx,
-                rotation_y=call.ry,
-            )
             if not transform.is_flat:
                 corners = transform.corners(
                     texture.width, texture.height, screen_width, screen_height
@@ -2227,6 +2259,55 @@ class FrameRenderer:
                 blend=clip.blend_mode,
                 matrix=matrix,
             )
+
+    def _draw_placed_first(
+        self,
+        texture: Texture,
+        clip: Clip,
+        call: DrawCall,
+        head: tuple[Effect, ...],
+        tail: tuple[Effect, ...],
+        local_frame: int,
+        rate: FrameRate,
+        opacity: float,
+        offset: tuple[float, float],
+    ) -> None:
+        """オフスクリーン描画を持つ、回すか四隅で置く描画 置いてから後ろの効果を画面へ掛ける
+
+        オフスクリーン描画の後ろの効果は、置き終えた画面の座標で掛ける約束（クリッピングは
+        画面の端から切る） 回す行列や四隅は効果を掛けた後に当たるので、効果の係には画面を
+        渡せない 前の効果だけを掛けて空の画面へ置き、画面の大きさの絵へ後ろを掛けて重ねる
+        合成モードは重ねるときに当てる 空の画面へ置くときに当てると、下の絵が無いまま混ぜる
+        """
+        layer = self._layer("placed_first", 0)
+        outer = self._compositor
+        self._compositor = layer
+        try:
+            layer.begin((0.0, 0.0, 0.0, 0.0))
+            self._draw_calls(
+                texture,
+                replace(clip, blend_mode=BlendMode.NORMAL),
+                (call,),
+                (),
+                local_frame,
+                rate,
+                opacity,
+                offset,
+                orders=(head,),
+            )
+        finally:
+            self._compositor = outer
+        full = Placement(0.0, 0.0, float(outer.width), float(outer.height))
+        result = self._effects.apply(
+            layer.canvas,
+            tail,
+            frame=local_frame,
+            fps=float(rate.fps),
+            flip_source=False,
+            duration=clip.duration,
+            premultiplied=True,
+        )
+        outer.draw_handle(result.color, full, flip=False, blend=clip.blend_mode)
 
     def _layer_number(self, clip: Clip, track: Track | None = None) -> int:
         """スクリプトへ渡す ``obj.layer`` 絵を描くトラックの奥から何本目か（1 から）

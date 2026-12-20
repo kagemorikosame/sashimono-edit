@@ -798,7 +798,8 @@ class LuaScriptRuntime:
         if marker in self._modules:
             return
         self._modules[marker] = None
-        if not native.enabled() or self._locate(name, MODULE_SUFFIXES) is not None:
+        # 読まないランタイム（作品の欄の Lua）では設定を入れても探さないので、探せるとは書かない
+        if not self._dll_allowed() or self._locate(name, MODULE_SUFFIXES) is not None:
             return
         if plugin.may_provide(name):
             self._report.note_missing(

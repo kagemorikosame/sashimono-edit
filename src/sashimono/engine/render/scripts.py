@@ -310,9 +310,9 @@ class ScriptStage:
         failed: list[Effect] = []
         #: 後へ回した GPU の効果と、その前に走ったスクリプトの数
         pending: list[tuple[Effect, int]] = []
-        #: obj.effect の要求を、積んだスクリプトの番号（1 から）で引く 要求は描画や退避
+        #: obj.effect の要求と、積んだスクリプトの番号（1 から） 要求は描画や退避
         #: バッファへ同じ物が写されて渡るので、物で引ける
-        slots: dict[int, int] = {}
+        slots: _Slots = []
         ran = 0
         for effect in effects:
             if not is_scripted_kind(effect.kind):
@@ -328,6 +328,7 @@ class ScriptStage:
                 before = _snapshot(state)
                 _apply_params(state, effect, frame)
                 written = effect.params.get(SCRIPT_SOURCE, "")
+                state.settle_limit = _settle_limit(state, pending, slots)
                 result = self._field_lua().run(
                     written if isinstance(written, str) else "",
                     state,
@@ -336,6 +337,7 @@ class ScriptStage:
                 if result.failed:
                     _restore(state, before)
                     failed.append(effect)
+                state.settle_limit = None
                 _note_requests(state, slots, ran)
                 continue
             entry = self._catalog.get(effect.kind)
@@ -345,6 +347,7 @@ class ScriptStage:
                 failed.append(effect)
                 continue
             _apply_params(state, effect, frame)
+            state.settle_limit = _settle_limit(state, pending, slots)
             result = self._runtime.run(
                 entry.source,
                 state,
@@ -352,6 +355,7 @@ class ScriptStage:
                 script=entry.label,
                 folder=entry.folder,
             )
+            state.settle_limit = None
             if result.failed:
                 failed.append(effect)
             _note_requests(state, slots, ran)
@@ -396,7 +400,7 @@ class ScriptStage:
         self,
         state: ObjectState,
         pending: list[tuple[Effect, int]],
-        slots: dict[int, int],
+        slots: _Slots,
         frame: int,
         fps: float,
         duration: int,
@@ -614,7 +618,14 @@ def _as_params(kind: str, values: dict[str, object]) -> dict[str, ParamValue]:
     return params
 
 
-def _note_requests(state: ObjectState, slots: dict[int, int], slot: int) -> None:
+#: ``obj.effect`` の要求と、積んだスクリプトの番号 要求そのものを持って ``is`` で引く
+#: ``id`` だけで引くと、捨てられた要求の番地を後の要求が得たときに古い番号を引き継ぎ、
+#: 並びの前へ回る（Lua の obj.copybuffer や焼き込みで要求は途中で捨てられる）
+#: 持つのは 1 回の実行の間だけなので、増えるのはその実行で積んだ要求の数まで
+_Slots = list[tuple[EffectRequest, int]]
+
+
+def _note_requests(state: ObjectState, slots: _Slots, slot: int) -> None:
     """いまの ``obj`` に残る ``obj.effect`` の要求のうち、まだ番号の無い物に ``slot`` を付ける"""
     held = [*state.effects]
     for call in state.draws:
@@ -622,21 +633,47 @@ def _note_requests(state: ObjectState, slots: dict[int, int], slot: int) -> None
     for carried in state.buffer_effects.values():
         held.extend(carried)
     for request in held:
-        slots.setdefault(id(request), slot)
+        if _slot_of(request, slots) is None:
+            slots.append((request, slot))
 
 
-def _request_key(request: EffectRequest, slots: dict[int, int]) -> float:
+def _settle_limit(
+    state: ObjectState, pending: list[tuple[Effect, int]], slots: _Slots
+) -> int | None:
+    """走らせる Lua が絵を読む前に掛けてよい要求の数 まだ掛けていないオフスクリーン描画が
+    無ければ ``None``（全部）
+
+    オフスクリーン描画より前に積んだ要求だけを掛けてよい その後ろの要求とこれから積む要求は、
+    画面へ置いた後の絵に掛ける約束（:attr:`ObjectState.settle_limit`）
+    """
+    boundary = next((slot for effect, slot in pending if effect.kind == OFFSCREEN_KIND), None)
+    if boundary is None:
+        return None
+    count = 0
+    for request in state.effects:
+        if _request_key(request, slots) > boundary:
+            break
+        count += 1
+    return count
+
+
+def _slot_of(request: EffectRequest, slots: _Slots) -> int | None:
+    """要求を積んだスクリプトの番号 番号の無い物は ``None``"""
+    return next((slot for held, slot in slots if held is request), None)
+
+
+def _request_key(request: EffectRequest, slots: _Slots) -> float:
     """要求の並びの位置 積んだスクリプトの番号 n の要求は、その前の GPU の効果（n - 1 個の
     スクリプトの後ろ）より後、後ろの効果（n 個の後ろ）より前 番号の無い物は最後に掛ける
     """
-    slot = slots.get(id(request))
+    slot = _slot_of(request, slots)
     return math.inf if slot is None else slot - 0.5
 
 
 def _ordered(
     pending: list[tuple[Effect, int]],
     requests: tuple[EffectRequest, ...],
-    slots: dict[int, int],
+    slots: _Slots,
 ) -> tuple[Effect, ...]:
     """後へ回した GPU の効果と 1 つの描画の要求を、効果の欄の並びどおりに混ぜる
 

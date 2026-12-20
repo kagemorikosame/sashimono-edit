@@ -912,3 +912,91 @@ class TestReviewedFourth:
         plain = draw(_fixed_square(offscreen, blur, scale=50.0)).astype(int)
         padded = draw(_fixed_square(offscreen, blur, empty, scale=50.0)).astype(int)
         assert np.abs(plain - padded).max() <= 2
+
+
+class TestReviewedFifth:
+    """PR #649 の 5 回目のレビューで見つかった食い違い"""
+
+    def test_a_field_lua_does_not_point_at_the_plugin_setting(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """DLL を読まないランタイムでは、汎用プラグインを探す設定を入れても見つからない
+
+        「設定で探せる」と記録すると、作品の欄の Lua で設定を入れても直らない所へ案内する
+        """
+        from sashimono.compat.aviutl import native, plugin
+        from sashimono.compat.aviutl.objapi import ObjectState
+        from sashimono.compat.aviutl.runtime import LuaScriptRuntime, blank_image
+
+        monkeypatch.setattr(plugin, "may_provide", lambda name: True)
+        native.set_enabled(True)
+        report = CompatibilityReport()
+        runtime = LuaScriptRuntime(report=report, instruction_limit=200_000, allow_dll=False)
+        runtime.set_roots((tmp_path,))
+        runtime.run('m = obj.module("無い")', ObjectState(image=blank_image(8, 8)))
+        assert not any("汎用プラグイン" in line for line in report.lines())
+
+    def test_reading_the_size_after_offscreen_does_not_blur_first(
+        self, draw: Callable[[Project], np.ndarray]
+    ) -> None:
+        """オフスクリーン描画の後ろの Lua が obj.w を読んでも、ぼかしは縮めた後に掛かる
+
+        読むときに要求を先に掛けると、50% へ縮める前にぼかし、ぼけ幅が倍になる
+        """
+        offscreen = registry.require(OFFSCREEN_KIND).create()
+        plain = registry.require(SCRIPT_CONTROL_KIND).create(
+            source='obj.effect("ぼかし", "範囲", 20)'
+        )
+        reading = registry.require(SCRIPT_CONTROL_KIND).create(
+            source='obj.effect("ぼかし", "範囲", 20)\nlocal w = obj.w'
+        )
+        expected = draw(_fixed_square(offscreen, plain, scale=50.0)).astype(int)
+        actual = draw(_fixed_square(offscreen, reading, scale=50.0)).astype(int)
+        assert np.abs(expected - actual).max() <= 2
+
+    def test_a_request_does_not_inherit_the_number_of_a_dropped_one(
+        self, draw: Callable[[Project], np.ndarray], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """捨てられた要求と同じ番地を得た要求が、古い番号で並びの前へ回らない
+
+        番地の重なりは CPython の割り当て次第なので、番地を返す関数を差し替えて必ず重ねる
+        重なると、後ろの Lua の青い単色化が間の反転より先に掛かり、右の四角が黄色になる
+        """
+        from sashimono.engine.render import scripts as scripts_module
+
+        monkeypatch.setattr(scripts_module, "id", lambda value: 1, raising=False)
+        first = registry.require(SCRIPT_CONTROL_KIND).create(
+            source='obj.effect("単色化", "色", 0xff0000, "強さ", 100)'
+        )
+        second = registry.require(SCRIPT_CONTROL_KIND).create(
+            source='obj.load("figure", "四角形", 0xffffff, 100)\nobj.draw(-100, 0)'
+        )
+        invert = registry.require("invert").create()
+        third = registry.require(SCRIPT_CONTROL_KIND).create(
+            source='obj.effect("単色化", "色", 0x0000ff, "強さ", 100)\nobj.draw(100, 0)'
+        )
+        colour = _mean_colour(draw(_square(first, second, invert, third)))
+        assert colour[0] < 60 and colour[1] < 60 and colour[2] > 200
+
+    @pytest.mark.parametrize(
+        ("source", "left"),
+        [
+            # 四角は画面の 150..250 回しても同じ所にあり、画面の 160 で切れる
+            pytest.param("obj.rz = 90", 160, id="回す"),
+            # 右へ 50 ずらした四隅 画面の 200..300 にあり、画面の 160 では切れない
+            pytest.param(
+                "obj.drawpoly(0, -50, 0, 100, -50, 0, 100, 50, 0, 0, 50, 0)", 200, id="四隅"
+            ),
+        ],
+    )
+    def test_offscreen_after_a_turned_drawing_cuts_at_the_screen(
+        self, draw: Callable[[Project], np.ndarray], source: str, left: int
+    ) -> None:
+        """回すか四隅で置く Lua の描画でも、オフスクリーン描画の後ろは画面の端から切る
+
+        置く前の作業場で切ると、作業場の端から数えた 160 で切り、置いた後の位置がずれる
+        """
+        script = registry.require(SCRIPT_CONTROL_KIND).create(source=source)
+        offscreen = registry.require(OFFSCREEN_KIND).create()
+        crop = registry.require("crop").create(left=160.0)
+        assert _painted(draw(_square(script, offscreen, crop)))[0] == left

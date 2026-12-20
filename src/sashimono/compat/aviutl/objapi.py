@@ -204,6 +204,10 @@ class ObjectState:
     #: シーンチェンジの進み具合（0〜1） ``obj.getvalue("scenechange")`` が返す
     #: シーンチェンジとして走らせるときだけ描く側が入れる ほかのスクリプトでは ``None``
     scenechange: float | None = None
+    #: 絵を読む・変える呼び出しの前に掛けてよい要求の数（``effects`` の頭から） ``None`` なら全部
+    #: 描く側が、まだ掛けていないオフスクリーン描画より前の要求の数を入れる（#594） その後ろの
+    #: 要求は画面へ置いた後の絵に掛ける約束なので、先に掛けると縮める前にぼかしてしまう
+    settle_limit: int | None = None
 
     @property
     def width(self) -> int:
@@ -933,7 +937,21 @@ class ObjApi:
         if not state.effects:
             return True
         original = state.image
-        image = self._apply_segments(caller, original, state.effects, note=note)
+        limit = state.settle_limit
+        if limit is None:
+            image = self._apply_segments(caller, original, state.effects, note=note)
+        else:
+            # 掛けてよい頭の分だけを掛ける 掛けた分だけ数を減らす
+            head = state.effects[: max(0, limit)]
+            count = len(head)
+            image = self._apply_segments(caller, original, head, note=note)
+            applied = count - len(head)
+            del state.effects[:applied]
+            state.settle_limit = max(0, limit - applied)
+            if state.effects and not head and note:
+                self._report.note_missing(
+                    f"{caller}（オフスクリーン描画の後ろに積んだ効果は、画面へ置いてから掛ける）"
+                )
         # 掛ける物が無い（範囲 0 のぼかしなど）と同じ配列が返る そのときに共有の印を消すと、
         # 後の putpixel が記録済みの描画やバッファの絵へ直に書く
         if image is not original:
@@ -1013,6 +1031,11 @@ class ObjApi:
         絵へ描くときに掛かり、読み込んだ図形や文字が前の絵のためのぼかしでぼける
         """
         self.state.effects.clear()
+        # 掛けてよい数は捨てた要求の数 残すと、後から積んだオフスクリーン描画の後ろの要求まで
+        # その数の内に入り、先に掛かる 差し替えた後に積み直す要求も、どちら側か分からないので
+        # 掛けない
+        if self.state.settle_limit is not None:
+            self.state.settle_limit = 0
 
     def lua_filter(self, *args: Any) -> None:
         del args
