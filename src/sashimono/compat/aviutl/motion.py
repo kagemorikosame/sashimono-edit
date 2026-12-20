@@ -293,7 +293,7 @@ def animated_value(
     if motion.method in _SCRIPTED and not motion.flags & FLAG_EXPRESSION:
         scripted = _scripted(motion, points, log, label)
         if scripted is not None and not _take(len(scripted)):
-            # 見積もりより増えた分で枠を越えた（見積もりの時点では入っていた）
+            # 数えた後で枠が減ることは無いが、取るのはここ 数え方と作り方が食い違っても越えない
             log.note_missing(f"AviUtl の回る動きを焼く点が多すぎる（先頭の値で止めた）: {label}")
             scripted = None
         if scripted is not None:
@@ -383,8 +383,16 @@ def _scripted(
         # （PR #590 の CodeRabbit の指摘 ``|0.000001`` の 60 フレームで約 5900 万個）
         log.note_missing(f"AviUtl の移動方法の設定値が細かすぎる: {motion.method} {motion.extra}")
         return None
-    planned = length + 1 if length <= _BAKE_LIMIT else int(count) + 2 + _TAIL_SAMPLES
-    if not _room(planned):
+    # 打つフレームを先に決めて数える フレームは整数を並べるだけで、値を出す（折り返し点を作る）
+    # より軽い 見積もりで多めに数えると、枠に入る動きまで止める（PR #647 の CodeRabbit の指摘
+    # 7200 フレームを周期 30 で動く物は 241 点なのに 274 点と数えていた）
+    if length <= _BAKE_LIMIT:
+        steps = list(range(length + 1))
+        tail: list[int] = []
+    else:
+        steps = list(dict.fromkeys(round(k * period) for k in range(int(count) + 1)))
+        tail = _tail_frames(steps[-1], length)
+    if not _room(len(steps) + len(tail)):
         # 枠に入らない物は、折り返し点を作る前に断る 作ってから数えると、捨てる点のために
         # 読み込みの時間とメモリを使う（PR #647 の CodeRabbit の指摘）
         log.note_missing(f"AviUtl の回る動きを焼く点が多すぎる（先頭の値で止めた）: {label}")
@@ -404,21 +412,25 @@ def _scripted(
         return turns[step] + (turns[step + 1] - turns[step]) * weight
 
     if length <= _BAKE_LIMIT:
-        return [(frame, at(frame), Interpolation.LINEAR) for frame in range(length + 1)]
+        return [(frame, at(frame), Interpolation.LINEAR) for frame in steps]
     log.note_missing(f"AviUtl の{motion.method}（長いのでイージングで代用した近似）")
-    steps = list(dict.fromkeys(round(k * period) for k in range(int(count) + 1)))
     keys = [(frame, at(frame), Interpolation.EASE_IN_OUT) for frame in steps]
-    if steps[-1] < length:
+    if tail:
         # 周期の途中で終わる最後の区間 区切りの点だけだと最後の点の値で止まり、残りが
         # 動かない（PR #590 の CodeRabbit の指摘） 余弦の途中の形なので点を打って直線で結ぶ
-        last = steps[-1]
-        keys[-1] = (last, keys[-1][1], Interpolation.LINEAR)
-        samples = min(length - last, _TAIL_SAMPLES)
-        tail = dict.fromkeys(
-            last + round((length - last) * k / samples) for k in range(1, samples + 1)
-        )
+        keys[-1] = (steps[-1], keys[-1][1], Interpolation.LINEAR)
         keys.extend((frame, at(frame), Interpolation.LINEAR) for frame in tail)
     return keys
+
+
+def _tail_frames(last: int, length: int) -> list[int]:
+    """最後の区切り ``last`` から終わり ``length`` までに打つフレーム 途中で終わらなければ空"""
+    if last >= length:
+        return []
+    samples = min(length - last, _TAIL_SAMPLES)
+    return list(
+        dict.fromkeys(last + round((length - last) * k / samples) for k in range(1, samples + 1))
+    )
 
 
 def retimed_line(raw: str, ratio: float) -> str:
@@ -634,6 +646,13 @@ _BAKE_BUDGET = 1_000_000
 #: 今の読み込みで残っている焼ける数 :func:`bake_budget` の中だけ持つ
 _budget: ContextVar[list[int] | None] = ContextVar("aviutl_bake_budget", default=None)
 
+#: 今の読み込みで出した組の相手の値（行と区切りごと） :func:`bake_budget` の中だけ持つ
+#: (回転) の行は組の相手の行を読む X と Y の両方が (回転) なら同じ Z を 2 度読み、長い反復移動
+#: などでは同じ重い計算を繰り返す（PR #647 の CodeRabbit の指摘）
+_partners: ContextVar[dict[tuple[str, tuple[int, ...]], Callable[[int], float]] | None] = (
+    ContextVar("aviutl_bake_partners", default=None)
+)
+
 
 @contextmanager
 def bake_budget(limit: int = _BAKE_BUDGET) -> Iterator[None]:
@@ -646,9 +665,11 @@ def bake_budget(limit: int = _BAKE_BUDGET) -> Iterator[None]:
         yield
         return
     token = _budget.set([limit])
+    kept = _partners.set({})
     try:
         yield
     finally:
+        _partners.reset(kept)
         _budget.reset(token)
 
 
@@ -705,13 +726,24 @@ def _sample_count(length: int, degrees: float) -> int:
     return max(1, min(length, _BAKE_LIMIT, math.ceil(abs(degrees) / _BAKE_DEGREES)))
 
 
-def _planned(spans: Iterable[tuple[int, float]]) -> int:
-    """区間の長さと回る量の並びから、焼く点の数を値を出す前に見積もる
+def _fits(spans: Iterable[tuple[int, int, float]]) -> bool:
+    """区間（始め・終わり・回る量）の並びを焼く点が枠に入りうるか 値を出す前に数える
 
-    区間ごとに分けた数の両端と、終わりの 1 つ手前（:func:`_segment`）の分を足す 折り返しで
-    足す点（:func:`_split_jumps`）は入らないので、実際に取るのは :func:`_baked` で数え直す
+    数えるのは :func:`_segment` が打つフレームそのもので、区間どうしが共有する境の点は 1 つと
+    数える 多めに数えると枠に入る動きまで止める（PR #647 の CodeRabbit の指摘 4 フレームの
+    回転 は 4 点なのに 5 点と数えていた） 折り返しで足す点（:func:`_split_jumps`）は値を出すまで
+    分からないので数えず、越えたかどうかの最後は :func:`_baked` が実際の数で決める
     """
-    return sum(_sample_count(length, degrees) + 2 for length, degrees in spans)
+    left = _budget.get()
+    if left is None:
+        return True
+    total = 0
+    for index, (start, stop, degrees) in enumerate(spans):
+        total += len(_segment_frames(start, stop, degrees)) - (1 if index > 0 else 0)
+        if total > left[0]:
+            # 越えた所で止める 残りの区間のフレームを並べる手間も省く
+            return False
+    return True
 
 
 def _sample_frames(start: int, stop: int, degrees: float) -> list[int]:
@@ -736,12 +768,18 @@ def _segment(
     前の区間の終わりと次の区間の頭は同じフレームで、値が飛ぶ 間を空けて打つと、前の点から
     次の区間の頭までを直線で結び、飛ぶはずの所がなだらかに動く
     """
-    frames = _sample_frames(left, right, degrees)
-    if right - 1 > left and right - 1 not in frames:
-        frames.insert(-1, right - 1)
+    frames = _segment_frames(left, right, degrees)
     if not first:
         frames = frames[1:]
     return [(frame, value(frame)) for frame in frames]
+
+
+def _segment_frames(left: int, right: int, degrees: float) -> list[int]:
+    """:func:`_segment` が値を出すフレーム 数えるとき（:func:`_fits`）も同じ物を使う"""
+    frames = _sample_frames(left, right, degrees)
+    if right - 1 > left and right - 1 not in frames:
+        frames.insert(-1, right - 1)
+    return frames
 
 
 def _partner(group: Sequence[str | None] | None, axis: int) -> Motion | None:
@@ -785,8 +823,13 @@ def _spun(
     if group is not None and axis >= 2:
         # 組の 3 番目は回らない（Z軸回転 を 0 から 90 へ 回転 にしても 0 のままだった m6rt06）
         return [(0, start), (points[-1] - points[0], start)]
-    if not _room(_planned((right - left, degrees) for left, right in itertools.pairwise(points))):
-        # 値を出す前に断る（:func:`_planned`）
+    if not math.isfinite(degrees * (points[-1] - points[0])):
+        # 設定値は有限でも、区間の長さを掛けると無限になり、三角関数が例外で読み込みごと止まる
+        # （PR #647 の CodeRabbit の指摘）
+        log.note_missing(f"AviUtl の移動方法の設定値が大きすぎる: {motion.method} {motion.extra}")
+        return None
+    if not _fits((left, right, degrees) for left, right in itertools.pairwise(points)):
+        # 値を出す前に断る（:func:`_fits`）
         log.note_missing(f"AviUtl の回る動きを焼く点が多すぎる（先頭の値で止めた）: {label}")
         return []
     own = start - end
@@ -905,9 +948,15 @@ def _member_values(raw: str | None, points: tuple[int, ...]) -> Callable[[int], 
             table = dict(zip((point - points[0] for point in points), values, strict=True))
             return lambda frame: table.get(frame, values[0])
         return lambda frame: values[0] if frame == 0 else values[-1]
+    kept = _partners.get()
+    key = (raw or "", points)
+    if kept is not None and key in kept:
+        return kept[key]
     quiet = CompatibilityReport()
     with _unbudgeted():
         animated = animated_value(raw, points=points, log=quiet, label="")
+    if kept is not None:
+        kept[key] = animated.at
     return animated.at
 
 
@@ -970,8 +1019,8 @@ def _turned(
         )
         for left, right in itertools.pairwise(frames)
     ]
-    if not _room(_planned((right - left, _between(a, b)) for left, right, a, b in ends)):
-        # 区間の両端の向きだけで数を見積もり、値を出す前に断る 出してから数えると、捨てる点の
+    if not _fits((left, right, _between(a, b)) for left, right, a, b in ends):
+        # 区間の両端の向きだけで点の数を数え、値を出す前に断る 出してから数えると、捨てる点の
         # ために読み込みの時間とメモリを使う（PR #647 の CodeRabbit の指摘）
         log.note_missing(f"AviUtl の回る動きを焼く点が多すぎる（先頭の値で止めた）: {label}")
         return []

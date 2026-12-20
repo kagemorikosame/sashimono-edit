@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import itertools
 from fractions import Fraction
+from pathlib import Path
 
 import pytest
 
@@ -398,6 +399,75 @@ class TestTurnedEdges:
             )
         assert not value.is_animated
         assert any("焼く点が多すぎる" in entry for entry in report.lines())
+
+    def test_a_move_that_just_fits_is_kept(self) -> None:
+        # 点の数を多めに数えると、枠にちょうど入る動きまで止まる 4 フレームの 回転 は 4 点、
+        # 7200 フレームを周期 30 で往復する 反復移動 は 241 点（PR #647 の CodeRabbit の指摘）
+        from sashimono.compat.aviutl.motion import bake_budget
+
+        for line, points, room in (
+            ("0,100,回転,0|360", (0, 3), 4),
+            ("0,100,反復移動,0|30", (0, 7200), 241),
+        ):
+            report = CompatibilityReport()
+            with bake_budget(room):
+                value = animated_value(line, points=points, log=report, label="X")
+            assert len(value.keyframes) == room, line
+            assert not any("焼く点が多すぎる" in entry for entry in report.lines())
+
+    def test_a_partner_is_worked_out_once_per_import(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # X と Y の両方が (回転) なら同じ Z を読む 読むたびに長い反復移動を作り直すと、
+        # 読み込みの時間が行の数だけ増える
+        from sashimono.compat.aviutl import motion
+        from sashimono.compat.aviutl.motion import bake_budget
+
+        made: list[str] = []
+        real = motion._scripted
+
+        def counted(*args: object, **kwargs: object) -> object:
+            made.append("z")
+            return real(*args, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(motion, "_scripted", counted)
+        group = ("0,60,直線移動(回転),0", "0,90,直線移動(回転),0", "0,30,反復移動,0|15")
+        with bake_budget():
+            for axis in (0, 1):
+                animated_value(
+                    group[axis],
+                    points=(0, 59),
+                    log=CompatibilityReport(),
+                    label="",
+                    group=group,
+                    axis=axis,
+                )
+        assert made == ["z"]
+
+    def test_a_huge_spin_setting_is_recorded_not_raised(self) -> None:
+        # 設定値は有限でも区間の長さを掛けると無限になり、三角関数の例外で読み込みごと止まる
+        report = CompatibilityReport()
+        value = animated_value("0,100,回転,0|1e308", points=(0, 600), log=report, label="X")
+        assert not value.is_animated
+        assert any("大きすぎる" in entry for entry in report.lines())
+
+    def test_a_template_preview_bakes_within_the_budget(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 棚で選んで見るだけでも 回転 を焼く 取り込みと同じ枠で囲まないと点の数に上限が無い
+        from sashimono.compat import catalog
+        from sashimono.compat.aviutl import motion
+
+        within: list[bool] = []
+        real = motion._take
+
+        def watched(count: int) -> bool:
+            within.append(motion._budget.get() is not None)
+            return real(count)
+
+        monkeypatch.setattr(motion, "_take", watched)
+        path = tmp_path / "spin.exo"
+        path.write_text(_object("X=0,100,回転,0|360"), encoding="utf-8")
+        assert catalog.TemplateEntry(name="spin", path=path).load(report=CompatibilityReport())
+        assert within and all(within)
 
     def test_a_script_move_over_the_budget_is_refused_before_working_it_out(
         self, monkeypatch: pytest.MonkeyPatch
