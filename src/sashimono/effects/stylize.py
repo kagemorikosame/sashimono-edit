@@ -818,14 +818,23 @@ vec2 edge_texel(ivec2 offset) {
     // 絵の範囲は画面の外や広げた範囲まで伸びることがある バッファの外を texelFetch で読むと
     // 値が決まらず（GL 4.3）、画面の端に線が出うるので、バッファの大きさでも切る
     vec2 last = vec2(textureSize(u_texture, 0)) - 0.5;
-    // 画質を落とした合成では絵の縁が画素の途中に来て、いちばん外の画素が半ば透ける
-    // そこを絵の中として読むと、等倍では出ない枠の線が絵の外形に出る（1/4 画質の白い四角）
-    // 落とした画質ではいちばん外の 1 画素を外として読み直す
-    float inset = u_pixel_scale < 0.999 ? 1.0 : 0.0;
-    vec2 low = clamp(u_object.xy + 0.5 + inset, vec2(0.5), last);
-    vec2 high = clamp(max(u_object.zw - 0.5 - inset, low), low, last);
+    vec2 low = clamp(u_object.xy + 0.5, vec2(0.5), last);
+    vec2 high = clamp(max(u_object.zw - 0.5, low), low, last);
     ivec2 at = ivec2(clamp(floor(gl_FragCoord.xy) + vec2(offset), low, high));
     vec4 c = texelFetch(u_texture, at, 0);
+    // 画質を落とした合成では、絵の縁が画素の途中に来ていちばん外の画素が半ば透ける（縁の
+    // なめらかにした画素） そこを読むと、等倍では出ない枠の線が外形に出る（1/4 画質の白い四角）
+    // いちばん外の画素が半ば透けるときだけ 1 つ内側を読む 不透明な画素とすっかり透けた画素は
+    // そのまま読むので、端の 1 列にだけある模様の境は残る（一律に外すと消えた）
+    if (u_pixel_scale < 0.999 && c.a > 0.02 && c.a < 0.98) {
+        ivec2 lo = ivec2(low);
+        ivec2 hi = ivec2(high);
+        ivec2 inward = ivec2(
+            at.x == lo.x && lo.x < hi.x ? 1 : (at.x == hi.x && lo.x < hi.x ? -1 : 0),
+            at.y == lo.y && lo.y < hi.y ? 1 : (at.y == hi.y && lo.y < hi.y ? -1 : 0)
+        );
+        if (inward != ivec2(0)) c = texelFetch(u_texture, at + inward, 0);
+    }
     float luma = dot(to_srgb(max(c.rgb, 0.0)), vec3(0.299, 0.587, 0.114)) * c.a;
     return vec2(luma, c.a);
 }

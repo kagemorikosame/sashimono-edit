@@ -510,13 +510,18 @@ class TestDissolveAtPreviewQuality:
 
 
 def _render_at(
-    gl: OffscreenGLContext, effects: tuple[Effect, ...], frame: int, divisor: int
+    gl: OffscreenGLContext,
+    effects: tuple[Effect, ...],
+    frame: int,
+    divisor: int,
+    *,
+    size: int = 100,
 ) -> np.ndarray:
-    """白い四角 100 に ``effects`` を掛けて ``divisor`` 分の 1 の画質で描く"""
+    """白い四角（``size`` 四方）に ``effects`` を掛けて ``divisor`` 分の 1 の画質で描く"""
     project = Project.create(
         ProjectSettings(width=WIDTH, height=HEIGHT, frame_rate=FrameRate(RATE))
     )
-    clip = Clip(timeline_start=0, duration=60, source=_square(), effects=effects)
+    clip = Clip(timeline_start=0, duration=60, source=_square(size), effects=effects)
     track = Track(kind=TrackKind.VIDEO, clips=(clip,))
     project = project.with_timeline(project.timeline.__class__(rate=project.rate, tracks=(track,)))
     renderer = FrameRenderer(project, context=gl, quality=RenderQuality(divisor))
@@ -549,6 +554,20 @@ class TestEdgeAtPreviewQuality:
         # 明るさの合計（画面の画素に直す）が合い、1 画素ずつの差も小さい
         assert light.sum() * divisor * divisor == pytest.approx(full.sum(), rel=0.15)
         assert float(np.abs(light - shrunk).max()) < 40
+
+    @pytest.mark.parametrize("side", ["left", "right", "top", "bottom"])
+    @pytest.mark.parametrize("divisor", [2, 4])
+    def test_a_pattern_on_the_screen_edge_is_kept(
+        self, gl: OffscreenGLContext, side: str, divisor: int
+    ) -> None:
+        # 画面いっぱいの絵の端の 4 画素だけを透かす 縮めた画質で外の 1 画素を一律に外として
+        # 読むと、1/4 画質では端の 1 列の境が消え、線が 1 本も出なかった（#645 のレビュー）
+        effect, _ = _mapped("エッジ抽出", **DEFAULTS["エッジ抽出"])
+        crop = registry.require("crop").create(**{side: 4.0})
+        full = _render_at(gl, (crop, effect), 0, 1, size=WIDTH)
+        light = _render_at(gl, (crop, effect), 0, divisor, size=WIDTH)
+        assert full.max() > 200
+        assert light.sum() * divisor * divisor == pytest.approx(full.sum(), rel=0.15)
 
 
 class TestDissolveGrainFloor:
