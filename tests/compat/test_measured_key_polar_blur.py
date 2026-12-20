@@ -103,6 +103,13 @@ class TestReading:
         effect, _ = _mapped("極座標変換", 拡大率="50.00")
         assert _value(effect.params["zoom"]) == 50.0
 
+    def test_a_preset_with_a_motion_blur_is_refused_by_older_versions(self) -> None:
+        # 0.2.9 はモーションブラーの種類を知らず、ぶれない絵を黙って当てるので版 4 で書く
+        blur = registry.require("motion_blur").create()
+        written = Preset(name="ぶれ", effects=(blur,)).to_dict()
+        assert written["version"] == 4
+        assert Preset.from_dict(json.loads(json.dumps(written))).effects == (blur,)
+
     def test_a_native_polar_with_a_new_value_is_refused_by_older_versions(self) -> None:
         # 拡大率と回転は標準の効き方でも絵を変える 0.2.9 は欄を捨てて拡大も回転も無い絵を
         # 黙って当てるので版 4 で書く 既定のままなら前の版でも同じ絵なので版 1
@@ -527,6 +534,45 @@ class TestMotionBlur:
         blurred = _render(gl, _shape(source, blur, grow, zoom), 20)
         assert not np.array_equal(sharp, blurred)
 
+    @staticmethod
+    def _sliding() -> Effect:
+        """横へ 1 フレームに 5 画素動く変形（フレーム 20 で X 100）"""
+        return registry.require("transform").create(
+            pos_x=AnimatedValue(
+                keyframes=(Keyframe(frame=0, value=0.0), Keyframe(frame=40, value=200.0))
+            )
+        )
+
+    @staticmethod
+    def _region(x: float, width: float) -> Effect:
+        return registry.require("partial_filter").create(
+            center_x=x, center_y=0.0, region_width=width, region_height=400
+        )
+
+    def test_a_later_filter_does_not_undo_an_earlier_blur(self, gl: OffscreenGLContext) -> None:
+        # 範囲 A のブラーの後ろに、絵と交わらない範囲 B のブラーを置いても A のブラーは残る
+        # 前は B を閉じると、B を開いた時の（A のブラーの掛からない）絵へ戻っていた
+        def blur() -> Effect:
+            return registry.require("motion_blur").create(shutter=4.0, samples=16)
+
+        source = _square((255, 255, 255), 60)
+        head = (self._sliding(), self._region(0.0, 4000), blur())
+        alone = _render(gl, _shape(source, *head), 20)
+        both = _render(gl, _shape(source, *head, self._region(-1000.0, 50), blur()), 20)
+        assert np.abs(alone.astype(int) - both.astype(int)).max() <= 1
+
+    def test_a_later_filter_keeps_its_own_colour(self, gl: OffscreenGLContext) -> None:
+        # 範囲 A のブラーの後ろで範囲 B を赤く塗ると、B の中は赤のまま 前はブラーを並びの
+        # 最後へ遅らせていたので、塗った後の絵を A のブラーがぶらし、B の端へ白が混ざった
+        blur = registry.require("motion_blur").create(shutter=4.0, samples=16)
+        red = registry.require("fill").create(color=(1.0, 0.0, 0.0, 1.0))
+        source = _square((255, 255, 255), 60)
+        effects = (self._sliding(), self._region(0.0, 4000), blur, self._region(100.0, 40), red)
+        image = _render(gl, _shape(source, *effects), 20)
+        inside = image[HEIGHT // 2, WIDTH // 2 + 84 : WIDTH // 2 + 116]
+        assert int(inside[:, 0].min()) > 100
+        assert int(inside[:, 1:].max()) <= 2
+
 
 class TestLensBlurEdge:
     def test_a_white_shape_keeps_a_white_skirt(self, gl: OffscreenGLContext) -> None:
@@ -557,9 +603,11 @@ class TestLensBlurEdge:
 
     def test_a_huge_radius_from_a_file_still_draws(self, gl: OffscreenGLContext) -> None:
         # 作品のファイルの範囲は欄の上限で切られない 均しの読む数を止めないと、範囲 100 万で
-        # 1 画素ごとに 10 万回読んで描画が止まる
+        # 1 画素ごとに 10 万回読んで描画が止まる 読む間を広げても一様な板の色は変わらない
+        # （大きさを変えないので、板の中は板の色だけを読む）
         lens = registry.require("lens_blur").create(
-            radius=AnimatedValue(static=1_000_000.0), manner="aviutl", light=32.0
+            radius=AnimatedValue(static=1_000_000.0), manner="aviutl", light=32.0, fixed_size=True
         )
-        image = _render(gl, _shape(_square((255, 255, 255), 100), lens))
-        assert np.isfinite(image.astype(float)).all()
+        image = _render(gl, _shape(_square((128, 128, 128), 200), lens))
+        board = image[HEIGHT // 2 - 90 : HEIGHT // 2 + 90, WIDTH // 2 - 90 : WIDTH // 2 + 90]
+        assert np.abs(board.astype(int) - 128).max() <= 2

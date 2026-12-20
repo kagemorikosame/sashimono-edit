@@ -342,6 +342,10 @@ def _has_manner(effect: Effect) -> bool:
 
     前の版は ``manner`` を知らずに捨て、標準の効き方で違う絵を黙って当てる
     """
+    # 0.2.10 で足した種類 0.2.9 は種類の名前を文字列のまま読んで描けず、黙って無い物として
+    # 当てる（モーションブラーならぶれない絵）
+    if effect.kind in _NEW_KINDS:
+        return True
     manner = effect.params.get("manner")
     if isinstance(manner, str) and manner in _MANNERS.get(effect.kind, frozenset()):
         return True
@@ -350,6 +354,9 @@ def _has_manner(effect: Effect) -> bool:
     defaults = _NEW_VALUES.get(effect.kind, {})
     return any(_differs(effect.params.get(name), default) for name, default in defaults.items())
 
+
+#: 0.2.10 で足したエフェクトの種類 #645 の同じ名前の表と、main で 1 つにまとめる
+_NEW_KINDS: frozenset[str] = frozenset({"motion_blur"})
 
 #: 0.2.10 で足した、標準の効き方でも絵を変える欄と、前と同じ絵になる既定 ``種類 -> {欄: 既定}``
 _NEW_VALUES: dict[str, dict[str, float]] = {

@@ -1557,8 +1557,8 @@ def register_optics_effects() -> None:
                 ValueSpec("samples", tr_later("重ねる数"), 16, minimum=2, maximum=MOTION_SAMPLES),
             ),
             fragment_shader=_MOTION_BLUR,
-            # 動きは並びの中の変形すべてから求める（エンジンが並びの最後に掛ける
-            # sashimono.engine.gpu.effects）
+            # 動きは並びの中の変形すべてから求め、置いた所で掛ける 後ろの変形の動きは
+            # 今の絵の向きと大きさへ直して渡す（sashimono.engine.gpu.effects）
             blurs_motion=True,
             idle_when=(("shutter", 0.0),),
         ),
