@@ -818,8 +818,12 @@ vec2 edge_texel(ivec2 offset) {
     // 絵の範囲は画面の外や広げた範囲まで伸びることがある バッファの外を texelFetch で読むと
     // 値が決まらず（GL 4.3）、画面の端に線が出うるので、バッファの大きさでも切る
     vec2 last = vec2(textureSize(u_texture, 0)) - 0.5;
-    vec2 low = clamp(u_object.xy + 0.5, vec2(0.5), last);
-    vec2 high = clamp(max(u_object.zw - 0.5, low), low, last);
+    // 画質を落とした合成では絵の縁が画素の途中に来て、いちばん外の画素が半ば透ける
+    // そこを絵の中として読むと、等倍では出ない枠の線が絵の外形に出る（1/4 画質の白い四角）
+    // 落とした画質ではいちばん外の 1 画素を外として読み直す
+    float inset = u_pixel_scale < 0.999 ? 1.0 : 0.0;
+    vec2 low = clamp(u_object.xy + 0.5 + inset, vec2(0.5), last);
+    vec2 high = clamp(max(u_object.zw - 0.5 - inset, low), low, last);
     ivec2 at = ivec2(clamp(floor(gl_FragCoord.xy) + vec2(offset), low, high));
     vec4 c = texelFetch(u_texture, at, 0);
     float luma = dot(to_srgb(max(c.rgb, 0.0)), vec3(0.299, 0.587, 0.114)) * c.a;
@@ -843,7 +847,11 @@ void aviutl_edge() {
         frag_color = vec4(0.0);
         return;
     }
-    frag_color = vec4(color.rgb, clamp(edge * strength / 100.0, 0.0, 1.0) * color.a);
+    // 線は境の前後 1 テクセルずつ 画質を落とした合成でも 1 テクセルで読むので、そのままだと
+    // 1/4 画質で画面の 8 画素幅になる 等倍の 2 画素幅の線を縮めたときと同じ覆い方になるよう、
+    // 濃さを縮めた割合で薄める（しきい値は薄める前の値で比べる 画質で残る線が変わらない）
+    float coverage = min(u_pixel_scale, 1.0);
+    frag_color = vec4(color.rgb, clamp(edge * strength / 100.0, 0.0, 1.0) * coverage * color.a);
 }
 
 float luma_at(vec2 offset) {

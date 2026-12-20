@@ -40,6 +40,7 @@ from sashimono.core.timebase import FrameRate
 from sashimono.effects import registry
 from sashimono.effects.manner import AVIUTL, AVIUTL_TREMBLE, MANNER, NATIVE
 from sashimono.effects.sources import SHAPE
+from sashimono.effects.spec import TrackSpec
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.render import FrameRenderer, RenderQuality
 
@@ -506,3 +507,82 @@ class TestDissolveAtPreviewQuality:
         light_sum, light_area = self._stats(gl, divisor)
         assert light_sum == pytest.approx(full_sum, rel=0.1)
         assert light_area == pytest.approx(full_area, rel=0.2)
+
+
+def _render_at(
+    gl: OffscreenGLContext, effects: tuple[Effect, ...], frame: int, divisor: int
+) -> np.ndarray:
+    """白い四角 100 に ``effects`` を掛けて ``divisor`` 分の 1 の画質で描く"""
+    project = Project.create(
+        ProjectSettings(width=WIDTH, height=HEIGHT, frame_rate=FrameRate(RATE))
+    )
+    clip = Clip(timeline_start=0, duration=60, source=_square(), effects=effects)
+    track = Track(kind=TrackKind.VIDEO, clips=(clip,))
+    project = project.with_timeline(project.timeline.__class__(rate=project.rate, tracks=(track,)))
+    renderer = FrameRenderer(project, context=gl, quality=RenderQuality(divisor))
+    try:
+        return np.asarray(renderer.render(frame))[..., :3].astype(float)
+    finally:
+        renderer.close()
+
+
+class TestEdgeAtPreviewQuality:
+    """エッジ抽出 を 1/2・1/4 画質で描いても、書き出しを縮めた絵と同じ太さと濃さになる"""
+
+    @pytest.mark.parametrize("divisor", [2, 4])
+    def test_the_line_covers_like_the_export_shrunk(
+        self, gl: OffscreenGLContext, divisor: int
+    ) -> None:
+        # 合成の 1 テクセルで前後を読むので、薄めないと 1/4 画質で線が画面の 8 画素幅の
+        # 濃い帯になり、書き出しの 2 画素幅の線より 4 倍明るく見えた（#645 のレビュー）
+        effect, _ = _mapped("エッジ抽出", **DEFAULTS["エッジ抽出"])
+        crop = registry.require("crop").create(bottom=50.0)
+        full = _render_at(gl, (crop, effect), 0, 1)
+        light = _render_at(gl, (crop, effect), 0, divisor)
+        size = HEIGHT // divisor
+        shrunk = (
+            full[: size * divisor, : size * divisor]
+            .reshape(size, divisor, size, divisor, 3)
+            .mean(axis=(1, 3))
+        )
+        assert full.max() > 200
+        # 明るさの合計（画面の画素に直す）が合い、1 画素ずつの差も小さい
+        assert light.sum() * divisor * divisor == pytest.approx(full.sum(), rel=0.15)
+        assert float(np.abs(light - shrunk).max()) < 40
+
+
+class TestDissolveGrainFloor:
+    """粒の大きさの下限が描く側の升目の下限とそろう"""
+
+    def test_the_grain_spec_starts_at_the_drawn_minimum(self) -> None:
+        # 欄の下限が描く側より小さいと、1 を選んでも 2 へ引き上げられて粒が小さくならない
+        definition = registry.require("dissolve")
+        spec = definition.spec("grain")
+        assert isinstance(spec, TrackSpec)
+        assert definition.pieces is not None
+        assert spec.minimum == definition.pieces.minimum
+
+
+class TestBlinkFullRatioOverLongRuns:
+    """点滅割合 100 は、長く続いても周期の区切りで消えない"""
+
+    def test_full_ratio_stays_lit_late_in_a_long_clip(self, gl: OffscreenGLContext) -> None:
+        # 周期の番号が float の刻みより細かい差で 1 つずれると、周期より先の時刻を見て
+        # 消える側へ入りうる（60fps・速さ 59.99 の 17993 フレーム目 #645 のレビュー）
+        effect, _ = _mapped(
+            "点滅", 速さ="59.99", 点滅割合="100.0", 点灯速度="100.0", 消灯速度="100.0"
+        )
+        project = Project.create(
+            ProjectSettings(width=WIDTH, height=HEIGHT, frame_rate=FrameRate(RATE))
+        )
+        clip = Clip(timeline_start=0, duration=20000, source=_square(), effects=(effect,))
+        track = Track(kind=TrackKind.VIDEO, clips=(clip,))
+        project = project.with_timeline(
+            project.timeline.__class__(rate=project.rate, tracks=(track,))
+        )
+        renderer = FrameRenderer(project, context=gl)
+        try:
+            levels = [int(np.asarray(renderer.render(f))[200, 200, 0]) for f in range(17985, 18000)]
+        finally:
+            renderer.close()
+        assert levels == [255] * len(levels)

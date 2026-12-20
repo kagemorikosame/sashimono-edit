@@ -361,9 +361,12 @@ float blink_level() {
     // （60fps・速さ 7）に周期より先の時刻を見て、点滅割合 100 でも消えた
     float t = u_time + 1.0 / max(u_fps, 1.0);
     float cycle = max(ceil(t / span - 1e-4) - 1.0, 0.0);
-    float u = t - cycle * span;
+    // 長く続くと周期の番号が float の刻みより細かい差で 1 つずれ、周期より先の時刻を見ることが
+    // ある（60fps・速さ 59.99 の 1 万 8 千フレーム目あたり） 周期の終わりで止め、点滅割合 100 は
+    // 消える側へ入れない
+    float u = min(t - cycle * span, span);
     float on_span = clamp(duty / 100.0, 0.0, 1.0) * span;
-    if (u <= on_span + 1e-5) {
+    if (duty >= 100.0 || u <= on_span + 1e-5) {
         float ramp = (1.0 - clamp(rise / 100.0, 0.0, 1.0)) * on_span;
         return ramp > 1e-5 ? clamp(u / ramp, 0.0, 1.0) : 1.0;
     }
@@ -975,6 +978,10 @@ void main() {
 #: - ゆがみ 100 は境を 30〜50 画素遅らせ、場所でむらを付ける（ゆがみ 0 は崩れ始めが 6 フレーム早い）
 #: - 粒は進む向きに対して左右へ 1 割ほど散る ゆらぎ は横へ揺らし、ぼかし は粒を広げて薄める
 #: - 粒子速度 は粒の進む長さに掛かる（3 で同じフレームの重心が 1.5 倍ほど高い 画面の外へ早く出る）
+#: 粒の升目の下限（画素） 1 画素の升目にすると 1920x1080 の絵で 200 万枚の四角になり、
+#: 頂点の数で描くのが重くなる
+_DISSOLVE_MIN_GRAIN = 2.0
+
 _DISSOLVE_PIECE = (
     PIECE_PRELUDE
     + """
@@ -1679,10 +1686,14 @@ def register_motion_effects() -> None:
                 TrackSpec("wobble", tr_later("ゆらぎ"), 0, 1000, 100, unit="%"),
                 TrackSpec("distortion", tr_later("ゆがみ"), 0, 1000, 100, unit="%"),
                 TrackSpec("blur", tr_later("ぼかし"), 0, 200, 10, step=1, unit="px"),
-                TrackSpec("grain", tr_later("粒の大きさ"), 1, 100, 2, step=1, unit="px"),
+                # 下限は描く側の升目の下限（:data:`_DISSOLVE_MIN_GRAIN`）とそろえる 1 を選べても
+                # 描く側が 2 へ引き上げ、粒が小さくならない
+                TrackSpec(
+                    "grain", tr_later("粒の大きさ"), _DISSOLVE_MIN_GRAIN, 100, 2, step=1, unit="px"
+                ),
             ),
             fragment_shader=_DISSOLVE,
-            pieces=Pieces(size="grain", minimum=2.0, vertex_shader=_DISSOLVE_PIECE),
+            pieces=Pieces(size="grain", minimum=_DISSOLVE_MIN_GRAIN, vertex_shader=_DISSOLVE_PIECE),
         ),
         EffectDefinition(
             kind="noise_displacement",
