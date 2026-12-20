@@ -16,7 +16,7 @@ from sashimono.compat.aviutl.mapping import map_object
 from sashimono.compat.aviutl.report import CompatibilityReport
 from sashimono.core.io.presets import FORMAT_VERSION as PRESET_VERSION
 from sashimono.core.io.presets import Preset
-from sashimono.core.model import AnimatedValue, Clip, Effect
+from sashimono.core.model import AnimatedValue, Clip, Effect, ParamValue
 from sashimono.core.model.timeline import GROUP_LAYERS
 from sashimono.core.timebase import FrameRate
 from sashimono.effects.scenery import VIGNETTE
@@ -241,7 +241,7 @@ class TestParticleLimits:
         assert "パーティクル出力の出力速度が動く（最初の値で止める）" in report.missing
 
 
-def _partial(shape: str) -> Mapping[str, object]:
+def _partial(shape: str) -> Mapping[str, ParamValue]:
     clip, _ = _map(
         f"部分フィルタ\nX=0.00\nY=0.00\n回転=0.00\nサイズ=400.0\n縦横比=50.0\nぼかし=50.0\n"
         f"マスクの種類={shape}\nマスクの反転=0",
@@ -288,7 +288,7 @@ class TestPresetVersion:
         assert written["version"] == PRESET_VERSION == 4
 
     @pytest.mark.parametrize("value", [100.0, AnimatedValue(static=100.0)], ids=["number", "still"])
-    def test_the_plain_vertical_softness_keeps_the_old_version(self, value: object) -> None:
+    def test_the_plain_vertical_softness_keeps_the_old_version(self, value: ParamValue) -> None:
         """種類だけで版を上げると、前の版で同じに描ける部分フィルタまで前の版で読めなくなる"""
         effect = Effect(kind="partial_filter", params={"feather_aspect": value})
         assert Preset(name="前と同じ", effects=(effect,)).to_dict()["version"] == 1
