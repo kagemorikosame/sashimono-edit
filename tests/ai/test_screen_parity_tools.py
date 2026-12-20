@@ -292,6 +292,14 @@ class TestPlacingFilters:
         with pytest.raises(ToolError, match="風景の種類"):
             run(host, "add_scenery", kind="fog")
 
+    @pytest.mark.parametrize("bad", ({"duration": 1.5}, {"at_frame": "10"}))
+    def test_a_placement_that_is_not_a_whole_frame_is_refused(
+        self, host: FakeHost, bad: dict[str, object]
+    ) -> None:
+        """int() に任せると 1.5 は黙って 1 フレームへ切り捨てられる"""
+        with pytest.raises(ToolError, match="整数のフレーム"):
+            run(host, "add_scenery", kind="snow", **bad)
+
 
 class TestEffects:
     def test_an_effect_is_removed_moved_and_switched(self, host: FakeHost) -> None:

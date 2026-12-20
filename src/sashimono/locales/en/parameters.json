@@ -262,6 +262,7 @@
     "向き": "Direction",
     "四角": "Rectangle",
     "境目のぼかし": "Edge blur",
+    "縦の境目のぼかし（横に対して）": "Vertical edge blur (relative to horizontal)",
     "奥": "Back",
     "寿命": "Lifetime",
     "射影": "Projection",

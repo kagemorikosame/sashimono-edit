@@ -45,6 +45,11 @@ _REGION_PARAMETERS: tuple[ParameterSpec, ...] = (
     TrackSpec("region_height", tr_later("高さ"), 0, 16000, 300, step=1, unit="px"),
     TrackSpec("rotation", tr_later("回転"), -3600, 3600, 0, unit=tr_later("度")),
     TrackSpec("feather", tr_later("境目のぼかし"), 0, 1000, 0, step=1, unit="px"),
+    # 縦の境目のぼかしを横の何倍にするか AviUtl2 の部分フィルタは縦横比で範囲を縮めたとき、
+    # 縮めた向きのぼけだけが縮む（#595 の opf05） 1 つの幅では片方が合わない
+    TrackSpec(
+        "feather_aspect", tr_later("縦の境目のぼかし（横に対して）"), 0, 1000, 100, step=1, unit="%"
+    ),
     CheckSpec("invert", tr_later("範囲の外側に掛ける"), False),
 )
 
@@ -57,6 +62,7 @@ uniform float region_width;
 uniform float region_height;
 uniform float rotation;
 uniform float feather;
+uniform float feather_aspect;
 uniform bool invert;
 
 vec2 region_center() { return object_origin() + vec2(center_x, center_y); }
@@ -76,16 +82,19 @@ float region_coverage(vec2 pixel) {
     vec2 half_size = max(vec2(region_width, region_height) * 0.5, vec2(0.5));
     // なじませる幅は境目から内側へ取る 外へ広げると、隠したい所の縁が
     // 範囲の外まで薄く漏れ、決めた大きさより広く掛かって見える
-    float edge = max(feather, 0.0001);
+    vec2 edge = max(vec2(feather, feather * feather_aspect / 100.0), vec2(0.0001));
     float inside;
     if (shape == 0) {
         vec2 distance = half_size - abs(local);
-        inside = min(smoothstep(0.0, edge, distance.x), smoothstep(0.0, edge, distance.y));
+        inside = min(smoothstep(0.0, edge.x, distance.x), smoothstep(0.0, edge.y, distance.y));
     } else {
         // 楕円は半径 1 の円に直して測る なじませる幅は短い方の半径で割って揃える
-        float radius = length(local / half_size);
+        // 縦と横で幅が違うときは、半径 1 の円の上の向きで 2 つの幅を混ぜる
+        vec2 unit = local / half_size;
+        float radius = length(unit);
+        vec2 toward = radius > 0.0 ? unit / radius : vec2(1.0, 0.0);
         float scale = min(half_size.x, half_size.y);
-        inside = smoothstep(0.0, edge / scale, 1.0 - radius);
+        inside = smoothstep(0.0, length(toward * edge) / scale, 1.0 - radius);
     }
     return invert ? 1.0 - inside : inside;
 }

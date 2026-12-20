@@ -12,6 +12,7 @@ from sashimono.compat.aviutl.exo import parse_exo
 from sashimono.compat.aviutl.mapping import map_object
 from sashimono.compat.aviutl.report import CompatibilityReport
 from sashimono.core.model import AnimatedValue, Clip
+from sashimono.core.model.timeline import GROUP_LAYERS
 from sashimono.core.timebase import FrameRate
 from sashimono.effects.scenery import VIGNETTE
 from sashimono.effects.sources import FILTER, GROUP
@@ -173,3 +174,84 @@ class TestPlacements:
         )
         assert clip is not None
         assert not report.missing
+
+    def test_a_moving_target_layer_count_keeps_its_first_value(self) -> None:
+        """動く値を整数として読むと既定の 1 へ落ち、記録した「最初の値」と違って 2 本目が外れる"""
+        clip, report = _map("グループ制御\nX=0.00\nY=0.00\n対象レイヤー数=2,3,直線移動,0")
+        assert clip is not None and clip.source is not None
+        assert clip.source.params[GROUP_LAYERS] == 2
+        assert "グループ制御の対象レイヤー数が動く（最初の値で止める）" in report.missing
+
+
+PARTICLES = (
+    "パーティクル出力\nX=0.00\nY=0.00\nZ=0.00\n出力頻度={rate}\n出力速度={speed}\n"
+    "出力方向=0.00\n拡散角度=0.00\n拡大率=100.000\n回転角=0.00\n重力={gravity}\n"
+    "生存時間={life}"
+)
+
+
+def _particles(**values: str) -> tuple[Clip, CompatibilityReport]:
+    fields = {"rate": "20.0", "speed": "400.0", "gravity": "0.00", "life": "0.0", **values}
+    clip, report = _map("図形\nサイズ=40", PARTICLES.format(**fields))
+    assert clip is not None
+    return clip, report
+
+
+class TestParticleLimits:
+    def test_too_many_particles_at_once_are_counted(self) -> None:
+        """描く側は同時に 4096 粒までしか描かない 黙って通すと古い粒が消えたのに気付けない"""
+        _, report = _particles(rate="1000.0", life="10.0")
+        assert any("同時に居る粒の数" in line for line in report.missing)
+        _, report = _particles(rate="100.0", life="10.0")
+        assert not report.missing
+
+    def test_a_moving_rate_is_counted_at_its_peak(self) -> None:
+        """最初の値だけを見ると、途中で増える頻度の上限越えを見落とす"""
+        _, report = _particles(rate="10.0,1000.0,直線移動,0", life="10.0")
+        assert any("同時に居る粒の数" in line for line in report.missing)
+
+    def test_slow_particles_cut_short_by_the_life_limit_are_counted(self) -> None:
+        """生存時間 0 の遅い粒は 30 秒で消える AviUtl2 では画面の外へ出るまで残る"""
+        _, report = _particles(speed="10.0")
+        assert any("生存時間 0" in line for line in report.missing)
+        _, report = _particles(speed="400.0")
+        assert not report.missing
+
+    def test_moving_speed_and_gravity_are_held_at_their_first_value(self) -> None:
+        """記録は「最初の値で止める」なのに動きを残すと、記録と違う絵になる"""
+        clip, report = _particles(speed="400.0,800.0,直線移動,0", gravity="0.0,50.0,直線移動,0")
+        (particles,) = (effect for effect in clip.effects if effect.kind == "particles")
+        for name, first in (("speed", 400.0), ("gravity", 0.0)):
+            value = particles.params[name]
+            assert isinstance(value, AnimatedValue)
+            assert not value.is_animated
+            assert value.static == first
+        assert "パーティクル出力の出力速度が動く（最初の値で止める）" in report.missing
+
+
+def _partial(shape: str) -> Mapping[str, object]:
+    clip, _ = _map(
+        f"部分フィルタ\nX=0.00\nY=0.00\n回転=0.00\nサイズ=400.0\n縦横比=50.0\nぼかし=50.0\n"
+        f"マスクの種類={shape}\nマスクの反転=0",
+        "単色化\n強さ=100.0",
+    )
+    assert clip is not None
+    (region,) = (effect for effect in clip.effects if effect.kind == "partial_filter")
+    return region.params
+
+
+class TestPartialFilter:
+    def test_a_squeezed_rectangle_keeps_the_vertical_softness(self) -> None:
+        """AviUtl2 は縦横比で縮めた向きのぼけだけを縮める（横 ±25・縦 ±50 opf05）
+
+        1 つの幅で両方を決めると、縦の境目が AviUtl2 の半分の幅で硬くなる
+        """
+        params = _partial("四角形")
+        assert _value(params, "feather") == 50.0
+        assert _value(params, "feather_aspect") == 200.0
+
+    def test_an_ellipse_keeps_one_width(self) -> None:
+        """楕円は短い方の半径で割って測るので、1 つの幅で縦も横も縮みに合う"""
+        params = _partial("円")
+        assert _value(params, "feather") == 50.0
+        assert _value(params, "feather_aspect") == 100.0

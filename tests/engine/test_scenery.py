@@ -27,6 +27,9 @@ from sashimono.core.model import (
 from sashimono.core.timebase import FrameRate
 from sashimono.effects import registry
 from sashimono.effects.scenery import (
+    FLARE,
+    LENS_FLARE,
+    RAIN,
     SCANLINES,
     SCENERY,
     SNOW,
@@ -39,6 +42,7 @@ from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.render import FrameRenderer
 
 SETTINGS = ProjectSettings(width=192, height=108, frame_rate=FrameRate(60))
+WIDE = ProjectSettings(width=960, height=540, frame_rate=FrameRate(60))
 
 
 @pytest.fixture(scope="module")
@@ -179,3 +183,60 @@ class TestDrawing:
         assert abs(centre - float(plain[54, 96, 0])) <= 2.0
         # 光量 0 の角は AviUtl2 で元の 0.07 倍ほど（gvg03）
         assert corner < 0.25 * float(plain[0, 0, 0])
+
+
+class TestReach:
+    """粒や筋が自分の升目からはみ出しても欠けない（PR #652 の指摘）"""
+
+    def test_swaying_snow_keeps_its_flakes(self, gl_context: OffscreenGLContext) -> None:
+        """隣の升目までしか調べないと、ゆらぎで遠くへ動いた粒が消える"""
+
+        def lit(sway: float) -> float:
+            snow = SNOW.create(count=120.0, depth=0.0, speed=0.0, sway_width=sway, size=40.0)
+            (image,) = _render(_project(_clip(snow)), gl_context, 20)
+            return float(image[:, :, 0].mean())
+
+        still, swaying = lit(0.0), lit(40.0)
+        assert still > 1.0
+        assert swaying > 0.6 * still
+
+    def test_slanted_rain_keeps_its_streaks(self, gl_context: OffscreenGLContext) -> None:
+        """升目 2 つ横までしか調べないと、傾いた長い筋が途中で切れる"""
+
+        def lit(direction: float) -> float:
+            rain = RAIN.create(
+                depth=0.0, speed=4.0, streak_length=20.0, direction=direction, spread=0.0
+            )
+            # 筋は 2 画素ほどの細さ 小さい絵では画素の間に落ちて数えられない
+            (image,) = _render(_project(_clip(rain), settings=WIDE), gl_context, 20)
+            return float(image[:, :, 0].mean())
+
+        upright, slanted = lit(0.0), lit(40.0)
+        assert upright > 0.5
+        assert slanted > 0.6 * upright
+
+
+class TestFlareColor:
+    @pytest.mark.parametrize("source", (FLARE, LENS_FLARE), ids=lambda source: source.kind)
+    def test_a_transparent_color_draws_nothing(
+        self, gl_context: OffscreenGLContext, source: SourceDefinition
+    ) -> None:
+        """色の不透明度を見ないと、透明にした光が消えない"""
+        (image,) = _render(
+            _project(_clip(source.create(color=(1.0, 1.0, 1.0, 0.0)))), gl_context, 30
+        )
+        assert float(image[:, :, :3].max()) < 2.0
+
+
+def test_a_scenery_clip_has_a_frame_to_select(gl_context: OffscreenGLContext) -> None:
+    """CPU の絵は透明なので、範囲を探すと見つからず選んでも枠が出ない"""
+    clip = _clip(FLARE.create())
+    renderer = FrameRenderer(_project(clip), context=gl_context)
+    try:
+        extent = renderer.object_extent(clip, 30)
+    finally:
+        renderer.close()
+    assert extent is not None
+    box, size = extent
+    assert size == (SETTINGS.width, SETTINGS.height)
+    assert box == (0.0, 0.0, float(SETTINGS.width), float(SETTINGS.height))

@@ -54,6 +54,7 @@ from sashimono.core.model import (
 )
 from sashimono.core.timebase import FrameRate
 from sashimono.effects.definition import EffectDefinition, registry
+from sashimono.effects.optics import MAX_PARTICLES
 from sashimono.effects.region import PARTIAL_FILTER
 from sashimono.effects.scenery import (
     CLOUDS,
@@ -1819,9 +1820,14 @@ def _content(
 def _target_layers(entry: ExoEntry, log: CompatibilityReport) -> int:
     """``対象レイヤー数`` 0 は手前のすべて（AviUtl2 で 0 のグループ制御が 2 本とも動かした）"""
     motion = entry.motion("対象レイヤー数")
-    if motion is not None and _varies(motion):
+    if motion is None:
+        return max(0, entry.integer("対象レイヤー数", 1))
+    if _varies(motion):
         log.note_missing(f"{entry.name}の対象レイヤー数が動く（最初の値で止める）")
-    return max(0, entry.integer("対象レイヤー数", 1))
+    # 動きの書かれた値（``2,3,直線移動,0``）は整数として読めず、``entry.integer`` だと既定の 1 へ
+    # 落ちる 記録した「最初の値で止める」と違い、2 本目が対象から外れる
+    first = motion.first
+    return max(0, int(first)) if math.isfinite(first) and abs(first) < 1e9 else 1
 
 
 def _group_control(entry: ExoEntry, log: CompatibilityReport) -> GeneratedSource:
@@ -1895,6 +1901,15 @@ def _partial_filter(entry: ExoEntry, points: tuple[int, ...], log: Compatibility
         shape = "ellipse"
     if not _is_off(entry.params.get("シーンの長さを合わせる", "0")):
         log.note_missing("部分フィルタのシーンの長さを合わせる")
+    # なじませ幅は横を 2 x ぼかし x 横の縮み、縦を 2 x ぼかし x 縦の縮みにする
+    # 楕円は半径 1 の円に直して短い方の半径で割るので、短い方の幅を 1 つ渡せば縦と横の
+    # どちらも縮みに合う 四角は縦と横の境目を別に測るので、縦の幅を倍率で渡す
+    feather = 2.0 * spread * min(across, down)
+    feather_aspect = 100.0
+    if shape == "rect":
+        feather = 2.0 * spread * across
+        if across > 0.0:
+            feather_aspect = min(down / across * 100.0, 1000.0)
     _note_dropped(
         entry,
         {
@@ -1921,7 +1936,8 @@ def _partial_filter(entry: ExoEntry, points: tuple[int, ...], log: Compatibility
         region_width=width,
         region_height=height,
         rotation=track("回転", 0.0),
-        feather=2.0 * spread * min(across, down),
+        feather=feather,
+        feather_aspect=feather_aspect,
         invert=not _is_off(entry.params.get("マスクの反転", "0")),
     )
 
@@ -1986,15 +2002,34 @@ def _particle_output(entry: ExoEntry, points: tuple[int, ...], log: Compatibilit
     - 生存時間 0 は画面の外へ出るまで消えない
     """
     track = _tracks_of(entry, points, log)
-    speed = track("出力速度", 400.0)
-    life = track("生存時間", 0.0)
-    for key in ("生存時間", "出力速度", "重力"):
-        if track(key, 0.0).is_animated:
+    held: dict[str, float] = {}
+    for key, default in (("生存時間", 0.0), ("出力速度", 400.0), ("重力", 0.0)):
+        moving = track(key, default)
+        if moving.is_animated:
             log.note_missing(f"{entry.name}の{key}が動く（最初の値で止める）")
-    lifetime = life.static
+        # 3 つとも最初の値で止める 寿命だけ止めて速さと重力を動かすと、画面の外へ出るまでの
+        # 寿命を、測っていない速さで決めることになる（記録の文言とも合わなくなる）
+        held[key] = moving.at(0)
+    speed = held["出力速度"]
+    lifetime = held["生存時間"]
     if lifetime <= 0.0:
         # 画面の外へ出るまで 対角線（1920x1080 で 2203 画素）を進む時間で足りる
-        lifetime = min(_PARTICLE_LIFE_LIMIT, 2203.0 / max(speed.static, 1.0) + 0.5)
+        reach = 2203.0 / max(speed, 1.0) + 0.5
+        if reach > _PARTICLE_LIFE_LIMIT:
+            # 遅い粒は画面の中に居るうちに寿命で消える AviUtl2 では画面の外へ出るまで残る
+            log.note_missing(
+                f"{entry.name}の生存時間 0（遅い粒は {_PARTICLE_LIFE_LIMIT:g} 秒で消える）"
+            )
+        lifetime = min(_PARTICLE_LIFE_LIMIT, reach)
+    rate = track("出力頻度", 20.0)
+    # 同時に居る粒は 1 秒の数 x 寿命 描く側は MAX_PARTICLES を超えた古い粒を描かないので、
+    # 黙って消さずに記録する 頻度が動くなら、いちばん多い所で数える（YMM4 の読み込みと同じ）
+    last = rate.keyframes[-1].frame if rate.is_animated else 0
+    alive = max(max(rate.at(frame), 0.0) for frame in range(last + 1)) * lifetime
+    if not math.isfinite(alive) or alive > MAX_PARTICLES:
+        log.note_missing(
+            f"{entry.name}の同時に居る粒の数（上限 {MAX_PARTICLES} を超えた古い粒は描かない）"
+        )
     for name, expected in _PARTICLE_FIXED.items():
         value = entry.params.get(name)
         if value is not None and not _equal_setting(value, expected):
@@ -2018,7 +2053,7 @@ def _particle_output(entry: ExoEntry, points: tuple[int, ...], log: Compatibilit
         log,
     )
     return registry.require("particles").create(
-        rate=track("出力頻度", 20.0),
+        rate=rate,
         lifetime=lifetime,
         size=track("拡大率", 100.0),
         end_scale=100.0,
@@ -2031,7 +2066,7 @@ def _particle_output(entry: ExoEntry, points: tuple[int, ...], log: Compatibilit
         ),
         spread=track("拡散角度", 30.0),
         speed=speed,
-        gravity=track("重力", 0.0),
+        gravity=held["重力"],
         rotation=track("回転角", 0.0),
         randomness=0.0,
     )

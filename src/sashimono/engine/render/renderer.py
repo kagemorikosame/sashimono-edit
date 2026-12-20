@@ -44,7 +44,7 @@ from sashimono.core.model import (
 from sashimono.core.relink import moved_media
 from sashimono.core.timebase import FrameRate, seconds_to_frame
 from sashimono.effects.easing import ease
-from sashimono.effects.scenery import with_scenery
+from sashimono.effects.scenery import is_scenery, with_scenery
 from sashimono.effects.sources import PREVIOUS_OBJECT
 from sashimono.engine.audio_shapes import spectrum_window
 from sashimono.engine.cache.proxy import ProxyStore
@@ -1460,6 +1460,8 @@ class FrameRenderer:
         """
         if not is_generated(clip):
             return None
+        if is_scenery(clip):
+            return self._scenery_extent()
         if split_effects(clip.effects)[1]:
             # スクリプトを積んだ物は、描く側が画面の画素で作った絵を使う 合成の画素で作り直すと、
             # 選んでいる間は描くたびに 2 つの大きさを作り直すことになる 枠はスクリプト次第で
@@ -1483,7 +1485,7 @@ class FrameRenderer:
         字の無い余白まで含むので、入れると字の収まった字幕まではみ出すと言ってしまう
         スクリプトを積んだ物は描く側の絵の作り方が違うので :meth:`object_extent` に任せる
         """
-        if not is_generated(clip) or split_effects(clip.effects)[1]:
+        if not is_generated(clip) or is_scenery(clip) or split_effects(clip.effects)[1]:
             return self.object_extent(clip, frame)
         image = self._generate(clip, frame, self._project.rate, gpu=False)
         if image is None:
@@ -1492,6 +1494,16 @@ class FrameRenderer:
         if box is None:
             return None
         return box, (int(image.shape[1]), int(image.shape[0]))
+
+    def _scenery_extent(self) -> tuple[tuple[float, float, float, float], tuple[int, int]]:
+        """風景の生成物の入れ物 画面の全体
+
+        風景は GPU のシェーダで画面の大きさの絵を描くので、CPU で作る絵は透明のまま
+        透明な絵から範囲を探すと見つからず、選んでも枠と手で動かす所が出ない 絵を読み戻さずに
+        済むよう、描く範囲（画面の全体）をそのまま返す
+        """
+        width, height = self._compositor.width, self._compositor.height
+        return (0.0, 0.0, float(width), float(height)), (width, height)
 
     def _screen_extent(
         self, clip: Clip, frame: int

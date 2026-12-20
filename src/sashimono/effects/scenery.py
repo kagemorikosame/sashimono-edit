@@ -35,6 +35,7 @@ __all__ = [
     "VIGNETTE",
     "WATER",
     "drawing_kind",
+    "is_scenery",
     "register_scenery",
     "with_scenery",
 ]
@@ -107,8 +108,14 @@ def _shader(body: str) -> str:
 #: 層を増やすと奥行きのつながりはなめらかになるが、1 画素の手間が層の数に比例して増える
 _SNOW_LAYERS = 12
 
+#: 1 画素から左右へ調べる升目の数の上限 粒は自分の升目から ゆらぎ幅 と半径の分はみ出すので、
+#: はみ出す分だけ遠くの升目まで調べる（調べないと、升目の境目で粒が欠けたり消えたりする）
+#: GLSL の繰り返しは数が決まっていないと書けないので上限を置く 雪の ゆらぎ幅 の上限 1000
+#: （10000 画素）でも、粒の数が多すぎなければ届く
+_REACH_LIMIT = 48
+
 _SNOW = _shader(
-    f"const int LAYERS = {_SNOW_LAYERS};\n"
+    f"const int LAYERS = {_SNOW_LAYERS};\nconst int REACH_LIMIT = {_REACH_LIMIT};\n"
     + """
 uniform float count;
 uniform float speed;
@@ -141,8 +148,17 @@ void main() {
         float sway = sway_width * 10.0 * scale;
         vec2 q = p - travel + vec2(float(layer) * 131.7, float(layer) * 71.3);
         vec2 base = floor(q / cell);
-        for (int dy = -1; dy <= 1; ++dy) {
-            for (int dx = -1; dx <= 1; ++dx) {
+        // 粒の中心は自分の升目の中にあり、そこから左右へ sway、どの向きへも半径だけ広がる
+        // 隣の升目より遠くは、その分の升目の数だけ調べる
+        float r_reach = max(radius, 0.75);
+        int reach_y = min(int(floor(r_reach / cell)) + 1, REACH_LIMIT);
+        int reach_x = min(int(floor((r_reach + abs(sway)) / cell)) + 1, REACH_LIMIT);
+        for (int iy = 0; iy <= 2 * REACH_LIMIT; ++iy) {
+            if (iy > 2 * reach_y) break;
+            int dy = iy - reach_y;
+            for (int ix = 0; ix <= 2 * REACH_LIMIT; ++ix) {
+                if (ix > 2 * reach_x) break;
+                int dx = ix - reach_x;
                 vec2 c = base + vec2(float(dx), float(dy));
                 float salt = float(layer) * 7.0;
                 vec2 centre = (c + vec2(scenery_rand(c, salt + 1.0), scenery_rand(c, salt + 2.0)))
@@ -165,7 +181,7 @@ void main() {
 _RAIN_LAYERS = 10
 
 _RAIN = _shader(
-    f"const int LAYERS = {_RAIN_LAYERS};\n"
+    f"const int LAYERS = {_RAIN_LAYERS};\nconst int REACH_LIMIT = {_REACH_LIMIT};\n"
     + """
 uniform float count;
 uniform float speed;
@@ -201,8 +217,15 @@ void main() {
         vec2 base = floor(q / cell);
         float width = 0.8 + 1.2 * scale;
         float bright = 0.35 * mix(0.55, 1.0, scale);
+        // 縦は升目を筋より長くしたので隣まででよい 横は筋が傾くと升目の幅を大きく越える
+        // （方向 40 で拡散 0 の速い雨は 1 本が横へ 350 画素近く伸びる）ので、傾きの分だけ調べる
+        float most_tilt = min(abs(lean) + radians(abs(spread)) * 0.175, 1.5707963);
+        float across = reach * sin(most_tilt) + width + 1.0;
+        int reach_x = min(max(int(floor(across / cell_w)) + 1, 2), REACH_LIMIT);
         for (int dy = -1; dy <= 1; ++dy) {
-            for (int dx = -2; dx <= 2; ++dx) {
+            for (int ix = 0; ix <= 2 * REACH_LIMIT; ++ix) {
+                if (ix > 2 * reach_x) break;
+                int dx = ix - reach_x;
                 vec2 c = base + vec2(float(dx), float(dy));
                 float salt = float(layer) * 5.0 + 40.0;
                 vec2 head = (c + vec2(scenery_rand(c, salt + 1.0), scenery_rand(c, salt + 2.0)))
@@ -385,7 +408,8 @@ void main() {
             * exp(-0.5 * (y / sigma) * (y / sigma));
         result = over(vec4(color.rgb, line * 0.75), result);
     }
-    result.a *= scenery_blink(blink);
+    // 色の不透明度も光に掛ける 色の欄は不透明度まで選べるので、無視すると透明にしても光る
+    result.a *= scenery_blink(blink) * clamp(color.a, 0.0, 1.0);
     frag_color = result;
 }
 """
@@ -463,7 +487,8 @@ void main() {
             result = over(vec4(scenery_to_linear(GHOST_TINT[i]), disc * strength), result);
         }
     }
-    result.a *= scenery_blink(blink);
+    // 色の不透明度も光に掛ける 色の欄は不透明度まで選べるので、無視すると透明にしても光る
+    result.a *= scenery_blink(blink) * clamp(color.a, 0.0, 1.0);
     frag_color = result;
 }
 """
@@ -764,6 +789,11 @@ def register_scenery() -> None:
             fragment_shader=_VIGNETTE,
         )
     )
+
+
+def is_scenery(clip: Clip) -> bool:
+    """風景の生成物のクリップか"""
+    return clip.source is not None and clip.source.kind in _KINDS
 
 
 def with_scenery(clip: Clip) -> Clip:

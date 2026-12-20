@@ -744,9 +744,6 @@ def command_measure(work: Path, only: str, *, pictures: bool) -> int:
     if stream is None:
         print(f"{work / aviutl_compare.PNG_FOLDER} に書き出しがありません 先に書き出してください")
         return 1
-    theirs: dict[int, np.ndarray] = {}
-    for index, picture in stream:
-        theirs[index] = np.asarray(picture)[..., :3].copy()
     settings = ProjectSettings(
         width=aviutl_compare.WIDTH,
         height=aviutl_compare.HEIGHT,
@@ -759,39 +756,54 @@ def command_measure(work: Path, only: str, *, pictures: bool) -> int:
     rows: dict[str, Any] = {}
     kept: dict[str, np.ndarray] = {}
     renderer: FrameRenderer | None = None
-    try:
-        for case in cases:
-            name = str(case["name"])
-            span = spans[name]
-            missing = [frame for frame in span if frame not in theirs]
-            if missing:
-                print(f"{name}: 書き出しにフレーム {missing[0]} がありません")
-                continue
-            objects = base.layer_objects(case, scratch, settings.frame_rate, report)
-            project, _ = aviutl_compare.placed_project(objects, settings, int(case["start"]))
-            if renderer is None:
-                renderer = FrameRenderer(project)
-            else:
-                renderer.set_project(project)
-            ours = [renderer.render(frame)[..., :3].copy() for frame in span]
-            aviutl = [theirs[frame] for frame in span]
-            middle = len(span) // 2
-            rows[name] = {
-                "aviutl": summary(aviutl),
-                "sashimono": summary(ours),
-                "diff": round(
-                    float(
-                        np.abs(
-                            aviutl[middle].astype(np.float32) - ours[middle].astype(np.float32)
-                        ).mean()
-                    ),
-                    2,
+    # 書き出しの絵は見本ごとに集め、揃ったらすぐ比べて手放す 全部の見本を持つと 1920x1080 の
+    # 絵が 2000 枚近くになり（11GiB あまり）、測る前に記憶が尽きる 書き出しは 1 回だけ読む
+    owner = {frame: name for name, span in spans.items() for frame in span}
+    gathered: dict[str, dict[int, np.ndarray]] = {name: {} for name in spans}
+    by_name = {str(case["name"]): case for case in cases}
+
+    def measure_case(name: str, theirs: dict[int, np.ndarray]) -> None:
+        nonlocal renderer
+        case = by_name[name]
+        span = spans[name]
+        objects = base.layer_objects(case, scratch, settings.frame_rate, report)
+        project, _ = aviutl_compare.placed_project(objects, settings, int(case["start"]))
+        if renderer is None:
+            renderer = FrameRenderer(project)
+        else:
+            renderer.set_project(project)
+        ours = [renderer.render(frame)[..., :3].copy() for frame in span]
+        aviutl = [theirs[frame] for frame in span]
+        middle = len(span) // 2
+        rows[name] = {
+            "aviutl": summary(aviutl),
+            "sashimono": summary(ours),
+            "diff": round(
+                float(
+                    np.abs(
+                        aviutl[middle].astype(np.float32) - ours[middle].astype(np.float32)
+                    ).mean()
                 ),
-            }
-            if pictures:
-                kept[f"{name}_aviutl"] = aviutl[middle]
-                kept[f"{name}_sashimono"] = ours[middle]
-            print(_line(name, rows[name]))
+                2,
+            ),
+        }
+        if pictures:
+            kept[f"{name}_aviutl"] = aviutl[middle]
+            kept[f"{name}_sashimono"] = ours[middle]
+        print(_line(name, rows[name]))
+
+    try:
+        for index, picture in stream:
+            name = owner.get(index)
+            if name is None or name not in gathered:
+                continue
+            frames = gathered[name]
+            frames[index] = np.asarray(picture)[..., :3].copy()
+            if len(frames) == len(spans[name]):
+                measure_case(name, gathered.pop(name))
+        for name, frames in gathered.items():
+            missing = [frame for frame in spans[name] if frame not in frames]
+            print(f"{name}: 書き出しにフレーム {missing[0]} がありません")
     finally:
         if renderer is not None:
             renderer.close()

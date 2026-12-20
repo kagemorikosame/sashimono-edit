@@ -10084,8 +10084,8 @@ def _placed_clip(host: EditorHost, commands: list[Command]) -> ClipId | None:
 
 def _place_spot(host: EditorHost, arguments: dict[str, Any]) -> tuple[int, int, TrackId | None]:
     """置く位置・長さ・置きたいトラック 位置を省けば再生ヘッド 長さを省けば画面と同じ 150"""
-    at_frame = int(arguments.get("at_frame", host.playhead))
-    duration = int(arguments.get("duration", DEFAULT_GENERATED_FRAMES))
+    at_frame = _frame_argument(arguments, "at_frame", host.playhead)
+    duration = _frame_argument(arguments, "duration", DEFAULT_GENERATED_FRAMES)
     if duration < 1:
         raise ToolError(tr_later("duration は 1 フレーム以上です"))
     track_id = str(arguments.get("track_id") or "")
