@@ -242,6 +242,8 @@ class EffectProcessor:
         path = _Path(self._motion_moves(effects), self._object)
         #: 並びのうち、今のエフェクトより前にある動きの数
         passed = 0
+        #: 開いている部分フィルタが並びの何番目か（:attr:`_Move.scope` と同じ数え方）
+        scope_index: int | None = None
         for index, effect in enumerate(effects):
             # 何もしない値の物はパスを通さない 通すと 1 回ごとに画素を読み直すだけ遅くなる
             # ただし変形は止まっている時刻でも、ぶらす時刻に動いていれば動きに数える
@@ -255,13 +257,16 @@ class EffectProcessor:
             if compiled.definition.blurs_motion:
                 # ブラーは並びの今の所で掛ける（部分フィルタの範囲もそのまま効く） 後ろの
                 # 変形の動きは、今の絵の向きと大きさへ直してから重ねる
-                self._blur_motion(compiled, effect, path, passed, frame=frame)
+                self._blur_motion(
+                    compiled, effect, path.seen_from(passed, scope_index), passed, frame=frame
+                )
                 continue
             if effect.fixed and scope is not None:
                 # クリップが最初から持つ欄（配置・反転）は範囲の外にある 閉じずに掛けると、
                 # 部分フィルタを足したクリップの X を動かしたとき、範囲の中の絵だけが動く
                 self._close_scope(*scope, frame=frame, fps=fps)
                 scope = None
+                scope_index = None
             if compiled.definition.scopes_following:
                 # 次の部分フィルタで前の範囲を閉じる 入れ子にしないのは AviUtl の
                 # 部分フィルタと同じ 入れ子にすると、並びだけ見てどこまで効くか読めない
@@ -269,6 +274,7 @@ class EffectProcessor:
                     self._close_scope(*scope, frame=frame, fps=fps)
                 self._copy(self._buffers[self._front], self._held_buffer())
                 scope = (compiled, effect)
+                scope_index = index
                 continue
             self._apply_one(compiled, effect, frame=frame, fps=fps, later=effects[index + 1 :])
         if scope is not None:
@@ -401,16 +407,26 @@ class EffectProcessor:
         反転も動きに数える 右へ動く絵を左右反転すると、画面では左へ動く 範囲を広げる物と
         回す物は、後ろの変形の支点を時刻ごとに動かすので一緒に並べる
         ブラーが無ければ拾わない（描くたびに並びを 2 度なめない）
+        どの部分フィルタの中にあるかも :meth:`apply` と**同じ決まり**で数える（
+        :attr:`_Move.scope`） 決まりがずれると、範囲の中だけの動きを絵全体の動きに数える
         """
         if not any(effect.kind == "motion_blur" and effect.enabled for effect in effects):
             return []
         moves: list[_Move] = []
-        for effect in effects:
+        scope: int | None = None
+        for index, effect in enumerate(effects):
             compiled = self._compile(effect)
             if compiled is None or not effect.enabled:
                 continue
-            if _counts_for_motion(compiled.definition):
-                moves.append(_Move(compiled.definition, effect))
+            definition = compiled.definition
+            if _counts_for_motion(definition):
+                moves.append(_Move(definition, effect, scope))
+            if _idle(effect) or definition.blurs_motion:
+                continue
+            if effect.fixed:
+                scope = None
+            if definition.scopes_following:
+                scope = index
         return moves
 
     def _blur_motion(
@@ -440,27 +456,33 @@ class EffectProcessor:
         if undo is None:
             # 前の変形で潰れた絵（拡大率 0）は何も写っていない
             return
-        frame_of = _Frame(now=self._placement_at(path, frame), before=before, undo=undo)
+        now = self._placement_at(path, frame)
+        frame_of = _Frame(now=now, before=before, undo=undo)
         steps = self._motion_steps(path, frame_of, _even_moments(frame, shutter, count))
-        # 等しく分けた時刻だけでは、間のキーで動いて戻る動き（0→100→0）を見落とす
-        # 間にあるキーの時刻も足して、どこでも動かないときだけ掛けない
+        # 等しく分けた時刻だけでは、間のキーで動いて戻る動き（0→100→0）や、制御点が
+        # 0..1 の外のベジェで窓の両端だけ同じ所にいる動きを見落とす 間のキーの時刻と、
+        # キーの間を細かく分けた時刻も見て、どこでも動かないときだけ掛けない
         probes = self._motion_steps(path, frame_of, _probe_moments(path, frame, shutter, count))
         if not probes or all(_still(step) for step in probes):
             return
         # 重ねた絵の間が 2 画素より開くと、ぼけではなく何枚もの絵に見える 速い動きでは
         # 決めた数より多く重ねる（上限まで） 遅い動きを数だけ重ねても読む量が増えるだけ
+        # 間は仕上がりの画素で測る 後ろで拡大すると、今の絵の上の 2 画素が仕上がりで
+        # 拡大率の倍に開き、段に見える（描く動きは今の絵の上のまま）
+        later = then(undo, now)
         left, bottom, right, top = self._object
         corners = [
             _moved(before, point)
             for point in ((left, bottom), (right, bottom), (left, top), (right, top))
         ]
         gap = max(
-            (_travel(first, second, corners) for first, second in itertools.pairwise(steps)),
+            (_travel(first, second, corners, later) for first, second in itertools.pairwise(steps)),
             default=0.0,
         )
         # 道のりの全体（キーの時刻を含めて測った長さ）も、2 画素ずつで埋まる数にする
+        # 間で動いて戻る動きも、ここで重ねる数が増えて、等しく分けた時刻で描かれる
         length = sum(
-            _travel(first, second, corners) for first, second in itertools.pairwise(probes)
+            _travel(first, second, corners, later) for first, second in itertools.pairwise(probes)
         )
         wanted = min(
             max(math.ceil(gap * (count - 1) / MOTION_GAP), math.ceil(length / MOTION_GAP)) + 1,
@@ -468,6 +490,9 @@ class EffectProcessor:
         )
         if wanted > count:
             steps = self._motion_steps(path, frame_of, _even_moments(frame, shutter, wanted))
+        if all(_still(step) for step in steps):
+            # 動きが 2 画素より小さく、描く時刻ではどれも止まっている 重ねても同じ絵になる
+            return
         program = compiled.program
         source_buffer = self._buffers[self._front]
         target = self._buffers[1 - self._front]
@@ -846,6 +871,8 @@ class _Move:
 
     definition: EffectDefinition
     effect: Effect
+    #: 中にある部分フィルタの並びの番号 範囲の外なら None
+    scope: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -864,6 +891,20 @@ class _Path:
     moves: list[_Move]
     start: tuple[float, float, float, float]
 
+    def seen_from(self, passed: int, scope: int | None) -> _Path:
+        """``passed`` 個目の後ろに置いたブラー（部分フィルタ ``scope`` の中）から見た並び
+
+        後ろの部分フィルタの中の動きは除く その動きは範囲の中の絵だけを動かす ブラーを
+        掛ける時には後ろの範囲がどこを選ぶか（形や縁のぼかし）がまだ分からないので、
+        数えると範囲の外の止まった絵までぶれる 除いた動きは、範囲の中で既にぶらした絵を
+        そのまま動かす（ぶれは前の動きの分だけ）
+        ブラーと同じ範囲の中の動きは数える 範囲の外の絵にはブラーも掛からない
+        """
+        later = [move for move in self.moves[passed:] if move.scope is None or move.scope == scope]
+        if len(later) == len(self.moves) - passed:
+            return self
+        return _Path([*self.moves[:passed], *later], self.start)
+
 
 def _counts_for_motion(definition: EffectDefinition) -> bool:
     """モーションブラーの動きと支点に関わるエフェクトか"""
@@ -880,15 +921,46 @@ def _even_moments(frame: float, shutter: float, count: int) -> list[float]:
 
 
 def _probe_moments(path: _Path, frame: float, shutter: float, count: int) -> list[float]:
-    """等しく分けた時刻に、間にある並びのキーの時刻を足した物（今から過去へ）"""
-    moments = set(_even_moments(frame, shutter, count))
+    """動いたかを調べる時刻（今から過去へ）
+
+    窓の両端と間にあるキーの時刻で区切り、区切りの間を :data:`MOTION_PROBE_SPLIT` 個に
+    分ける キーの時刻だけでは、制御点の y が 0..1 の外のベジェ（行き過ぎて戻る）が
+    窓の両端で同じ所にいる時に、間の動きを見落とす 等しく分けた時刻も足す
+    """
+    if shutter <= 0:
+        return [float(frame)]
+    start = frame - shutter
+    keys = {float(frame), start}
     for move in path.moves:
         for value in move.effect.params.values():
             if isinstance(value, AnimatedValue):
-                for key in value.keyframes:
-                    if frame - shutter < key.frame < frame:
-                        moments.add(float(key.frame))
-    return sorted(moments, reverse=True)
+                keys.update(
+                    float(key.frame) for key in value.keyframes if start < key.frame < frame
+                )
+    bounds = sorted(keys)
+    moments = set(_even_moments(frame, shutter, count))
+    for first, second in itertools.pairwise(bounds):
+        moments.update(
+            first + (second - first) * index / MOTION_PROBE_SPLIT
+            for index in range(MOTION_PROBE_SPLIT + 1)
+        )
+    ordered = sorted(moments, reverse=True)
+    if len(ordered) > MOTION_PROBES:
+        # キーの多い並びで調べる時刻を減らす 1 つの時刻ごとに並びの変形をすべて読むので、
+        # 数に上限が無いと、ブラーを飛ばすフレームでも前の計算だけで待たされる 両端は残し、
+        # 間を等しく間引く（間引いて見落とすのは、キーが詰まった所の細かな行き来だけ）
+        last = len(ordered) - 1
+        picked = {round(index * last / (MOTION_PROBES - 1)) for index in range(MOTION_PROBES)}
+        ordered = [ordered[index] for index in sorted(picked)]
+    return ordered
+
+
+#: キーの間を動いたか調べるために分ける数 制御点が 0..1 の外のベジェは 1 区間に山を
+#: 1 つまでしか作らない（3 次の曲線） 8 つに分ければ、両端が同じでも山の側の時刻に当たる
+MOTION_PROBE_SPLIT = 8
+#: 1 つのブラーが 1 フレームで動きを調べる時刻の上限 1 時刻ごとに並びの変形をすべて読む
+#: 描く絵の数の上限（:data:`MOTION_SAMPLES` の 64）の 2 倍にして、キーの時刻をほぼ残す
+MOTION_PROBES = 128
 
 
 #: モーションブラーで重ねた絵の間をどこまで開けてよいか（合成の画素）
@@ -900,11 +972,16 @@ def _moved(move: Affine, point: tuple[float, float]) -> tuple[float, float]:
     return (move[0] * x + move[1] * y + move[4], move[2] * x + move[3] * y + move[5])
 
 
-def _travel(first: Affine, second: Affine, corners: list[tuple[float, float]]) -> float:
-    """今の絵の四隅を 2 つの動きで運んだ先がどれだけ離れるか（一番離れる隅の長さ）"""
+def _travel(
+    first: Affine, second: Affine, corners: list[tuple[float, float]], later: Affine
+) -> float:
+    """今の絵の四隅を 2 つの動きで運んだ先が、仕上がりでどれだけ離れるか（一番離れる隅）
+
+    ``later`` はブラーより後ろの変形 運んだ先をそれで仕上がりの画素へ移してから測る
+    """
     far = 0.0
     for point in corners:
-        a, b = _moved(first, point), _moved(second, point)
+        a, b = _moved(then(first, later), point), _moved(then(second, later), point)
         far = max(far, math.hypot(a[0] - b[0], a[1] - b[1]))
     return far
 

@@ -28,6 +28,7 @@ from sashimono.core.model import (
     Clip,
     Effect,
     GeneratedSource,
+    Interpolation,
     Keyframe,
     MediaItem,
     Project,
@@ -572,6 +573,60 @@ class TestMotionBlur:
         inside = image[HEIGHT // 2, WIDTH // 2 + 84 : WIDTH // 2 + 116]
         assert int(inside[:, 0].min()) > 100
         assert int(inside[:, 1:].max()) <= 2
+
+    def test_a_curve_that_returns_inside_the_shutter_is_blurred(
+        self, gl: OffscreenGLContext
+    ) -> None:
+        # シャッターの間にキーが無くても、制御点の y が 0..1 の外のベジェは窓の両端で同じ所に
+        # いて、間で動く 両端だけを見ると止まっていると決めて、何も描かなかった
+        # x を 1/3 と 2/3 に置くと進み具合は時間に比例し、フレーム 10 と 20 で同じ値になる
+        # 両端の値は、フレーム 10 と 20 で X が 0（画面の真ん中）に来るように選んだ
+        start = 6200 / 9
+        curve = Keyframe(
+            frame=0,
+            value=start,
+            interpolation=Interpolation.BEZIER,
+            control_points=(1 / 3, -29 / 6, 2 / 3, -6.0),
+        )
+        moving = registry.require("transform").create(
+            pos_x=AnimatedValue(keyframes=(curve, Keyframe(frame=30, value=start + 200.0)))
+        )
+        blur = registry.require("motion_blur").create(shutter=10.0, samples=2)
+        source = _square((255, 255, 255), 60)
+        sharp = _render(gl, _shape(source, moving), 20)
+        blurred = _render(gl, _shape(source, blur, moving), 20)
+        assert not np.array_equal(sharp, blurred)
+        # 間では左へ 100 画素ほど行って戻る 尾は左へ伸びる
+        left = np.nonzero(sharp[HEIGHT // 2, :, 0] > 8)[0][0]
+        assert int(blurred[HEIGHT // 2, left - 50, 0]) > 8
+
+    def test_a_later_zoom_keeps_the_copies_close_on_screen(self, gl: OffscreenGLContext) -> None:
+        # 後ろで 4 倍にして 1 フレームに 20 画素動かすと、仕上がりでは 40 画素ぶれる 拡大前の
+        # 絵の上の 10 画素で重ねる数を決めると、仕上がりで 8 画素おきの段になった
+        blur = registry.require("motion_blur").create(shutter=2.0, samples=2)
+        moving = registry.require("transform").create(
+            scale=400.0,
+            pos_x=AnimatedValue(
+                keyframes=(Keyframe(frame=0, value=-400.0), Keyframe(frame=40, value=400.0))
+            ),
+        )
+        row = _render(gl, _shape(_square((255, 255, 255), 40), blur, moving), 20)
+        trail = row[HEIGHT // 2, :, 0].astype(int)
+        lit = np.nonzero(trail > 8)[0]
+        # 段になると、拡大で均された後も同じ明るさの平らな所が 4 画素ずつ続く
+        assert np.diff(trail[lit[0] : lit[0] + 36]).min() > 0
+
+    def test_a_move_held_in_a_later_filter_does_not_blur_outside_it(
+        self, gl: OffscreenGLContext
+    ) -> None:
+        # ブラーの後ろで、絵と交わらない範囲の中だけを動かしても、絵は動かないのでぶれない
+        # 前は範囲を見ずにその動きを絵全体の動きに数え、範囲の外の絵までぶらしていた
+        blur = registry.require("motion_blur").create(shutter=4.0, samples=16)
+        source = _square((255, 255, 255), 60)
+        tail = (self._region(-1000.0, 50), self._sliding())
+        sharp = _render(gl, _shape(source, *tail), 20)
+        blurred = _render(gl, _shape(source, blur, *tail), 20)
+        assert np.abs(sharp.astype(int) - blurred.astype(int)).max() <= 1
 
 
 class TestLensBlurEdge:
