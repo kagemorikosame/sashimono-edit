@@ -19,6 +19,7 @@ from sashimono.core.model import (
     Clip,
     Effect,
     GeneratedSource,
+    Keyframe,
     Project,
     ProjectSettings,
     Track,
@@ -260,6 +261,29 @@ class TestReach:
         straight, spread = lit(0.0), lit(180.0)
         assert straight > 0.5
         assert spread > 0.8 * straight
+
+    def test_rain_does_not_jump_while_its_spread_moves(
+        self, gl_context: OffscreenGLContext
+    ) -> None:
+        """拡散の今の値で組の数を決めると、拡散 35 と 35.5 の間で組の数が変わり、筋が別の所へ跳ぶ
+
+        拡散だけを少し変えた 2 本の雨の同じフレームは、ほぼ同じ所に筋がある
+        """
+
+        def picture(start: float) -> np.ndarray:
+            spread = AnimatedValue(
+                keyframes=(Keyframe(frame=20, value=start), Keyframe(frame=80, value=60.0))
+            )
+            rain = RAIN.create(count=40.0, speed=10.0, streak_length=10.0, depth=0.0, spread=0.0)
+            rain = replace(rain, params={**rain.params, "spread": spread})
+            (image,) = _render(_project(_clip(rain), settings=WIDE), gl_context, 20)
+            return image[:, :, 0]
+
+        a, b = picture(35.0), picture(35.5)
+        assert float(a.std()) > 5.0
+        # 跳ぶと、ほかの筋の並びと比べるのと同じくらい食い違う
+        moved = float(np.abs(a - b).mean())
+        assert moved < 0.25 * float(np.abs(a - np.roll(a, 37, axis=1)).mean())
 
 
 class TestFlareColor:

@@ -787,10 +787,11 @@ class FrameRenderer:
         切り抜いて何も映らない
         """
         rate = self._project.rate
+        screen = self._project.settings.resolution
         # 風景の生成物は描くエフェクトを先頭に足しておく ここで足せば、切り抜き・残像・
         # グループ制御のどの道で描いても同じ絵になる
         visible = [
-            (index, track, with_scenery(clip))
+            (index, track, with_scenery(clip, screen))
             for index, track in enumerate(tracks)
             if (clip := track.clip_at(frame)) is not None
             and clip.enabled

@@ -15,10 +15,12 @@ AviUtl2 の本体にある同じ名前の物を .aup2 から読めるように�
 
 from __future__ import annotations
 
+import math
+from collections.abc import Mapping
 from dataclasses import replace
 
 from sashimono.core.i18n import tr_later
-from sashimono.core.model import Clip, Effect, EffectId
+from sashimono.core.model import AnimatedValue, Clip, Effect, EffectId, ParamValue
 from sashimono.effects.builtin import PRELUDE
 from sashimono.effects.definition import EffectDefinition, registry
 from sashimono.effects.sources import SourceDefinition, source_registry
@@ -185,17 +187,36 @@ void main() {
 _RAIN_LAYERS = 10
 
 #: 雨の筋を傾きで分ける組の数の上限 組ごとに、組の真ん中の傾きへ回した座標で升目を切る
-#: 組の数を増やすと 1 組の傾きの幅が狭まり、筋が升目から横へはみ出す分が減る
-_RAIN_BUCKETS = 256
+#: 組の数を増やすと 1 組の傾きの幅が狭まり、粒の減った組の升目は横に広がるので、筋が升目から
+#: 横へはみ出す分が組の数の 2 乗で減る 項目の上限（速さ 100・長さ 100）の筋まで届く数にする
+_RAIN_BUCKETS = 4096
 
-#: 雨の 1 層で 1 画素が調べる升目の数（組の数 x 横の升目の数）の上限 これを越えると 1 枚が重く、
-#: 極端な値（速さ 100・長さ 100・個数 20000）では GPU の待ちの上限（Windows は 2 秒）を越えて落ちる
-#: 項目の範囲の中の速さ 50・長さ 30・拡散 180・個数 1500 は 640 で収まる
-_RAIN_BUDGET = 768
+#: 拡散の上限（180 度）で 1 本の筋が真ん中から振れる角の幅（ラジアン） 組の数はこの幅で決める
+#: 今の拡散で決めると、拡散を動かしたときに組の数が変わり、升目と乱数が入れ替わって筋が跳ぶ
+_RAIN_DEV_CAP = math.radians(180.0) * 0.175
+
+#: 1 回の描画で 1 画素が調べる升目の列の数 越える分は描画を分けて重ねる（:func:`rain_passes`）
+#: 1 回で調べすぎると、1 枚が GPU の待ちの上限（Windows は 2 秒）を越えて落ちる
+_RAIN_COLUMNS = 1024
+
+#: 描画を分ける回数の上限 項目の上限の雨（速さ 100・長さ 100・個数 20000・1920x1080）が収まる数
+_RAIN_PASS_LIMIT = 4096
+
+#: 風景の描き方に渡す画面の大きさ（プロジェクトの画素） 描画を分ける回数を決めるのに使う
+SCREEN_WIDTH = "_screen_width"
+SCREEN_HEIGHT = "_screen_height"
+
+#: 雨の組の数を決める拡散 クリップの中で一番大きい拡散（:func:`with_scenery` が入れる）
+#: 動く拡散の今の値で決めると、組の数が変わって升目と乱数が入れ替わり、筋が跳ぶ
+#: 一番大きい値で決めれば、拡散 0 の雨まで 180 度の組の数で描く重さも負わない
+SPREAD_PEAK = "spread_peak"
+_SPREAD_PEAK_SPEC = TrackSpec(SPREAD_PEAK, tr_later("拡散"), 0, 180, 180, pixels=False)
 
 _RAIN = _shader(
-    f"const int LAYERS = {_RAIN_LAYERS};\nconst int REACH_LIMIT = {_REACH_LIMIT};\n"
-    f"const int BUCKET_LIMIT = {_RAIN_BUCKETS};\nconst float BUDGET = {_RAIN_BUDGET}.0;\n"
+    f"const int LAYERS = {_RAIN_LAYERS};\n"
+    f"const int BUCKET_LIMIT = {_RAIN_BUCKETS};\n"
+    f"const float DEV_CAP = {_RAIN_DEV_CAP!r};\n"
+    f"const int COLUMNS = {_RAIN_COLUMNS};\n"
     + """
 uniform float count;
 uniform float speed;
@@ -203,6 +224,7 @@ uniform float direction;
 uniform float spread;
 uniform float depth;
 uniform float streak_length;
+uniform float spread_peak;
 uniform vec4 color;
 
 // 角度 a だけ戻した座標（a の向きがまっすぐ下になる）
@@ -212,112 +234,181 @@ vec2 rain_turn(vec2 v, float a) {
     return vec2(v.x * c + v.y * s, -v.x * s + v.y * c);
 }
 
+// 1 層の形 組の数・升目・1 画素が横に調べる升目の数（:func:`rain_passes` と同じ式）
+struct RainLayer {
+    float scale;
+    float velocity;
+    float reach;
+    float width;
+    int buckets;
+    vec2 cell;
+    int need;
+};
+
+RainLayer rain_layer(int layer, float area, float dev, float dev_peak) {
+    RainLayer l;
+    float z = (float(layer) + 0.5) / float(LAYERS);
+    l.scale = 1.0 / (1.0 + max(depth, 0.0) * z);
+    // 速度 4 で奥行き 0 の筋が 1 フレーム 112 画素動いた（60fps grn05）
+    l.velocity = speed * 1680.0 * l.scale;
+    // 長さ 4 の筋は 1 フレームに動く距離の 2.2 倍（grn05 の縦の筋の長さ 246 画素）
+    l.reach = max(streak_length * 0.55 * l.velocity / 60.0, 2.0 * l.scale + 1.0);
+    l.width = 0.8 + 1.2 * l.scale;
+    // 組の数はクリップの中で一番大きい拡散で決める（拡散を動かしても升目と乱数が変わらない）
+    // 調べる升目の数（組の数 x 横の升目の数）が一番少ない物を 2 の累乗から選ぶ
+    float best = 1e30;
+    l.buckets = 1;
+    for (int k = 1; k <= BUCKET_LIMIT; k *= 2) {
+        float group_area = area * float(k);
+        float h = max(sqrt(group_area), l.reach + 4.0);
+        float w = group_area / h;
+        float across = l.reach * sin(dev_peak / float(k)) + l.width + 1.0;
+        float cost = float(k) * (2.0 * (floor(across / w) + 1.0) + 1.0);
+        if (cost < best) {
+            best = cost;
+            l.buckets = k;
+        }
+    }
+    float group_area = area * float(l.buckets);
+    float cell_h = max(sqrt(group_area), l.reach + 4.0);
+    l.cell = vec2(group_area / cell_h, cell_h);
+    float across = l.reach * sin(dev / float(l.buckets)) + l.width + 1.0;
+    l.need = int(floor(across / l.cell.x)) + 1;
+    return l;
+}
+
 void main() {
+    // 前の描画までに重ねた分 1 回目は自分の絵（透明）を読まない
+    float alpha = u_pass == 0 ? 0.0 : texture(u_texture, v_uv).a;
     vec2 p = scenery_point();
     vec2 half_size = scenery_half();
     float per_layer = max(count, 0.0) / float(LAYERS);
-    if (per_layer < 0.01) { frag_color = vec4(0.0); return; }
+    if (per_layer < 0.01) { frag_color = vec4(color.rgb, alpha); return; }
     // AviUtl2 の方向 40 は縦から 16 度ほどの傾きの筋になった（grn01）
     float lean = atan(tan(radians(clamp(direction, -89.0, 89.0))) * 0.35);
-    // 拡散は 1 本ずつの傾きを lean の周りに一様に散らす（片側の幅 dev_max）
-    float dev_max = min(radians(abs(spread)) * 0.175, 1.5707963);
+    // 拡散は 1 本ずつの傾きを lean の周りに一様に散らす（片側の幅 dev）
+    float dev_peak = min(radians(max(abs(spread_peak), abs(spread))) * 0.175, DEV_CAP);
+    float dev = min(radians(abs(spread)) * 0.175, dev_peak);
     float area = 4.0 * half_size.x * half_size.y / per_layer;
-    float alpha = 0.0;
+    float diagonal = length(half_size) * 2.0;
+    // この描画が受け持つ升目の列（層・組・横の位置を通しで数えた番号）
+    int first = u_pass * COLUMNS;
+    int last = first + COLUMNS;
+    int start = 0;
+    float found = 0.0;
     for (int layer = 0; layer < LAYERS; ++layer) {
-        float z = (float(layer) + 0.5) / float(LAYERS);
-        float scale = 1.0 / (1.0 + max(depth, 0.0) * z);
-        // 速度 4 で奥行き 0 の筋が 1 フレーム 112 画素動いた（60fps grn05）
-        float velocity = speed * 1680.0 * scale;
-        // 長さ 4 の筋は 1 フレームに動く距離の 2.2 倍（grn05 の縦の筋の長さ 246 画素）
-        float reach = max(streak_length * 0.55 * velocity / 60.0, 2.0 * scale + 1.0);
-        float width = 0.8 + 1.2 * scale;
-        float bright = 0.35 * mix(0.55, 1.0, scale);
-        // 筋を傾きで組に分け、組ごとに組の真ん中の傾きへ回した座標で升目を切る
-        // 画面の縦で切ると、傾いた長い筋が横へ何百升も伸び、調べる升目の上限で尾が切れる
-        // （PR #652） 1 組の傾きの幅が狭いほど横へはみ出す分が減り、組の粒が減るほど升目は
-        // 横に広がる 傾きは組の中でも一様に散らすので、全体の傾きの散らばりは分けても同じ
-        // 調べる升目の数（組の数 x 横の升目の数）が一番少ない組の数を、2 の累乗から選ぶ
-        int buckets = 0;
-        int reach_x = 1;
-        float best = 1e30;
-        // どの組の数でも上限に収まらないとき（筋が画面の何十倍も長いとき）に使う組の数と、
-        // そのとき散らせる傾きの幅 拡散を狭めて収める 筋が画面より十分長いと、画面に見える
-        // のは筋の途中だけで、明るさ（筋の覆う広さ）は傾きによらないので平均は変わらない
-        int fallback = 1;
-        float fallback_dev = -1.0;
-        int fallback_reach = 1;
-        for (int k = 1; k <= BUCKET_LIMIT; k *= 2) {
-            float group_area = area * float(k);
-            float h = max(sqrt(group_area), reach + 4.0);
-            float w = group_area / h;
-            float across = reach * sin(dev_max / float(k)) + width + 1.0;
-            float need = floor(across / w) + 1.0;
-            float cost = float(k) * (2.0 * need + 1.0);
-            if (need <= float(REACH_LIMIT) && cost <= BUDGET && cost < best) {
-                best = cost;
-                buckets = k;
-                reach_x = int(need);
-            }
-            float allowed = min(floor((BUDGET / float(k) - 1.0) / 2.0), float(REACH_LIMIT));
-            if (allowed >= 1.0) {
-                float room = clamp((allowed * w - width - 1.0) / reach, 0.0, 1.0);
-                float dev = float(k) * asin(room);
-                if (dev > fallback_dev) {
-                    fallback_dev = dev;
-                    fallback = k;
-                    fallback_reach = int(allowed);
-                }
-            }
-        }
-        float dev_used = dev_max;
-        if (buckets == 0) {
-            buckets = fallback;
-            reach_x = fallback_reach;
-            dev_used = min(dev_max, max(fallback_dev, 0.0));
-        }
-        float group_area = area * float(buckets);
-        float cell_h = max(sqrt(group_area), reach + 4.0);
-        vec2 cell = vec2(group_area / cell_h, cell_h);
-        float band = 2.0 * dev_used / float(buckets);
-        for (int b = 0; b < BUCKET_LIMIT; ++b) {
-            if (b >= buckets) break;
-            // 組が 1 つなら真ん中は 0（前の形と同じ並び・同じ乱数）
-            float centre = buckets == 1 ? 0.0 : -dev_used + (float(b) + 0.5) * band;
-            vec2 turned = rain_turn(p, lean + centre);
-            // 筋は lean の向きへ落ちる 組の座標では真下から -centre だけずれた向き
-            vec2 travel = vec2(-sin(centre), -cos(centre)) * velocity * u_time;
-            vec2 q = turned - travel + vec2(float(layer) * 211.3, float(layer) * 97.1)
-                + vec2(float(b) * 53.9, float(b) * 29.3);
-            vec2 base = floor(q / cell);
-            float salt = float(layer) * 5.0 + 40.0 + float(b) * 0.37;
+        RainLayer l = rain_layer(layer, area, dev, dev_peak);
+        int span = 2 * l.need + 1;
+        int columns = l.buckets * span;
+        int lo = max(first, start);
+        int hi = min(last, start + columns);
+        start += columns;
+        if (lo >= hi) continue;
+        float band = 2.0 * dev / float(l.buckets);
+        // 縦は升目を絵の外へ出るまでの長さで巡らせる 動いた分を巡らせないと、時間とともに
+        // 座標が大きくなり、拡散を動かして組を回したときに筋が大きく跳ぶ
+        float rows = ceil((diagonal + l.reach) / l.cell.y) + 2.0;
+        float travel = mod(l.velocity * u_time, rows * l.cell.y);
+        float bright = 0.35 * mix(0.55, 1.0, l.scale);
+        float salt = float(layer) * 5.0 + 40.0;
+        for (int i = 0; i < COLUMNS; ++i) {
+            int column = lo - (start - columns) + i;
+            if (lo + i >= hi) break;
+            int b = column / span;
+            int dx = column - b * span - l.need;
+            // 組の真ん中の傾き 組が 1 つなら 0
+            float centre = -dev + (float(b) + 0.5) * band;
+            // 筋は組の真ん中の向きへ落ちる 組ごとに回した座標で、まっすぐ下へ動く
+            vec2 q = rain_turn(p, lean + centre) + vec2(0.0, travel);
+            vec2 base = floor(q / l.cell);
+            float bucket_salt = salt + float(b) * 0.37;
             for (int dy = -1; dy <= 1; ++dy) {
-                for (int ix = 0; ix <= 2 * REACH_LIMIT; ++ix) {
-                    if (ix > 2 * reach_x) break;
-                    int dx = ix - reach_x;
-                    vec2 c = base + vec2(float(dx), float(dy));
-                    vec2 head = (c + vec2(scenery_rand(c, salt + 1.0), scenery_rand(c, salt + 2.0)))
-                        * cell;
-                    // 組の中の傾き 組が 1 つなら拡散の全幅
-                    float tilt = buckets == 1
-                        ? (scenery_rand(c, salt + 3.0) - 0.5) * 2.0 * dev_used
-                        : (scenery_rand(c, salt + 3.0) - 0.5) * band;
-                    vec2 along = vec2(sin(tilt), -cos(tilt));
-                    vec2 tail = head - along * reach;
-                    vec2 offset = q - tail;
-                    float t = clamp(dot(offset, along) / reach, 0.0, 1.0);
-                    float d = length(offset - along * reach * t);
-                    float cover = 1.0 - smoothstep(0.5 * width, 0.5 * width + 1.0, d);
-                    // 筋は尾が薄く、頭の手前で一番明るい（grn05 の縦の明るさの山）
-                    float body = smoothstep(0.0, 0.8, t) * (1.0 - smoothstep(0.92, 1.0, t));
-                    alpha = max(alpha, cover * body * bright);
-                }
+                vec2 c = base + vec2(float(dx), float(dy));
+                vec2 key = vec2(c.x, mod(c.y, rows));
+                vec2 head = (c + vec2(scenery_rand(key, bucket_salt + 1.0),
+                    scenery_rand(key, bucket_salt + 2.0))) * l.cell;
+                float tilt = (scenery_rand(key, bucket_salt + 3.0) - 0.5) * band;
+                vec2 along = vec2(sin(tilt), -cos(tilt));
+                vec2 tail = head - along * l.reach;
+                vec2 offset = q - tail;
+                float t = clamp(dot(offset, along) / l.reach, 0.0, 1.0);
+                float d = length(offset - along * l.reach * t);
+                float cover = 1.0 - smoothstep(0.5 * l.width, 0.5 * l.width + 1.0, d);
+                // 筋は尾が薄く、頭の手前で一番明るい（grn05 の縦の明るさの山）
+                float body = smoothstep(0.0, 0.8, t) * (1.0 - smoothstep(0.92, 1.0, t));
+                found = max(found, cover * body * bright);
             }
         }
     }
-    frag_color = vec4(color.rgb, alpha * color.a);
+    // 不透明度は色の不透明度を掛けてから重ねる 大きい方を取るので、掛ける順によらない
+    frag_color = vec4(color.rgb, max(alpha, found * clamp(color.a, 0.0, 1.0)));
 }
 """
 )
+
+
+def _peak(value: ParamValue | None, default: float, *, lowest: bool = False) -> float:
+    """項目の値 動くならキーフレームのうち一番大きい（``lowest`` なら小さい）値"""
+    if isinstance(value, AnimatedValue):
+        if not value.keyframes:
+            return value.static
+        values = [key.value for key in value.keyframes]
+        return min(values) if lowest else max(values)
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        return float(value)
+    return default
+
+
+def rain_passes(params: Mapping[str, ParamValue]) -> int:
+    """雨を描く回数 シェーダ（``rain_layer``）と同じ式で、調べる升目の列を数えて分ける
+
+    項目が動くときは、列が一番多くなる側の値（個数・速さ・長さ・拡散は大きい方、奥行きは
+    小さい方）で数え、組の数の選び方の差を見込んで多めに取る 多すぎた回は何も足さずに
+    前の絵を写すだけ 少なすぎると、受け持ちの無い列の筋が欠ける
+    """
+    width = _peak(params.get(SCREEN_WIDTH), 1920.0)
+    height = _peak(params.get(SCREEN_HEIGHT), 1080.0)
+    count = _peak(params.get("count"), 1200.0)
+    per_layer = max(count, 0.0) / _RAIN_LAYERS
+    if per_layer < 0.01:
+        return 1
+    speed = max(_peak(params.get("speed"), 4.0), 0.0)
+    length = max(_peak(params.get("streak_length"), 4.0), 0.0)
+    depth = max(_peak(params.get("depth"), 10.0, lowest=True), 0.0)
+    spread = abs(_peak(params.get("spread"), 20.0))
+    peak = max(abs(_peak(params.get(SPREAD_PEAK), 180.0)), spread)
+    dev = min(math.radians(spread) * 0.175, _RAIN_DEV_CAP)
+    dev_peak = min(math.radians(peak) * 0.175, _RAIN_DEV_CAP)
+    area = width * height / per_layer
+    total = 0
+    for layer in range(_RAIN_LAYERS):
+        scale = 1.0 / (1.0 + depth * (layer + 0.5) / _RAIN_LAYERS)
+        velocity = speed * 1680.0 * scale
+        reach = max(length * 0.55 * velocity / 60.0, 2.0 * scale + 1.0)
+        line = 0.8 + 1.2 * scale
+        best = math.inf
+        columns = 0
+        k = 1
+        while k <= _RAIN_BUCKETS:
+            group_area = area * k
+            cell_w = group_area / max(math.sqrt(group_area), reach + 4.0)
+            cost = k * (
+                2.0 * (math.floor((reach * math.sin(dev_peak / k) + line + 1.0) / cell_w) + 1.0)
+                + 1.0
+            )
+            if cost < best:
+                best = cost
+                need = math.floor((reach * math.sin(dev / k) + line + 1.0) / cell_w) + 2
+                columns = k * (2 * need + 1)
+            k *= 2
+        total += columns
+    animated = any(
+        isinstance(value, AnimatedValue) and value.is_animated for value in params.values()
+    )
+    if animated:
+        total = math.ceil(total * 1.5)
+    return min(max(math.ceil(total / _RAIN_COLUMNS), 1), _RAIN_PASS_LIMIT)
+
 
 #: 空の板と水の板に共通の、画面の行から板の上の位置を求める部品
 #: 地平線は画面の上から測った画素で、中央が一番遠く、端ほど曲がる（AviUtl2 の雲と水面の
@@ -844,8 +935,13 @@ def register_scenery() -> None:
                 kind=drawing_kind(source.kind),
                 label=source.label,
                 category=tr_later("生成"),
-                parameters=source.parameters,
+                parameters=(*source.parameters, _SPREAD_PEAK_SPEC)
+                if source is RAIN
+                else source.parameters,
                 fragment_shader=shader,
+                # 雨は調べる升目が多いときに描画を分けて重ねる（:func:`rain_passes`）
+                passes=_RAIN_PASS_LIMIT if source is RAIN else 1,
+                pass_count=rain_passes if source is RAIN else None,
                 # 生成物の中から呼ぶ物 エフェクトの一覧に出すと、ふつうのクリップに掛けて
                 # 絵が消える（描く物は自分の絵を読まずに上書きする）
                 listed=False,
@@ -867,7 +963,7 @@ def is_scenery(clip: Clip) -> bool:
     return clip.source is not None and clip.source.kind in _KINDS
 
 
-def with_scenery(clip: Clip) -> Clip:
+def with_scenery(clip: Clip, screen: tuple[int, int] = (1920, 1080)) -> Clip:
     """風景の生成物なら、描くエフェクトをエフェクトの先頭に足したクリップを返す
 
     描く所をエフェクトにするのは、生成物の絵をシェーダで作る道がエフェクトにしか無いため
@@ -877,9 +973,15 @@ def with_scenery(clip: Clip) -> Clip:
     source = clip.source
     if source is None or source.kind not in _KINDS:
         return clip
+    # 画面の大きさは雨の描画を分ける回数に使う 描く側の欄には無いので絵には効かない
+    params: dict[str, ParamValue] = dict(source.params)
+    params[SCREEN_WIDTH] = int(screen[0])
+    params[SCREEN_HEIGHT] = int(screen[1])
+    if source.kind == RAIN.kind:
+        params[SPREAD_PEAK] = AnimatedValue(abs(_peak(source.params.get("spread"), 20.0)))
     drawing = Effect(
         kind=drawing_kind(source.kind),
-        params=dict(source.params),
+        params=params,
         id=EffectId(f"scenery:{clip.id}"),
     )
     return replace(clip, effects=(drawing, *clip.effects))
