@@ -343,6 +343,81 @@ class TestTurnedEdges:
         assert not value.is_animated
         assert any("焼く点が多すぎる" in line for line in report.lines())
 
+    def test_a_partner_read_for_the_angle_is_not_charged(self) -> None:
+        # X の角度に使う Y の値は保存しない それを枠から取ると、枠に入るはずの Y が止まる
+        from sashimono.compat.aviutl.motion import bake_budget
+
+        group = ("0,60,直線移動(回転),0", "0,90,反復移動,0|15", "0")
+        kept = animated_value(
+            group[0], points=(0, 3), log=CompatibilityReport(), label="X", group=group, axis=0
+        ).keyframes
+        report = CompatibilityReport()
+        with bake_budget(len(kept) + 4):
+            x = animated_value(group[0], points=(0, 3), log=report, label="X", group=group, axis=0)
+            y = animated_value(group[1], points=(0, 3), log=report, label="Y", group=group, axis=1)
+        assert x.is_animated and y.is_animated
+        assert not any("焼く点が多すぎる" in line for line in report.lines())
+
+    def test_a_fold_right_after_a_middle_point_is_split(self) -> None:
+        # 中間点の 180 の直後に -180 へ飛ぶ 区間の頭を除いてから調べると、180 から次の点までを
+        # 直線で結び、途中のフレームが 0 付近へ寄る
+        group = ("170,180,190,直線移動(回転),0", "0", "0")
+        x = animated_value(
+            group[0],
+            points=(0, 3600, 7200),
+            log=CompatibilityReport(),
+            label="",
+            group=group,
+            axis=0,
+        )
+        assert all(abs(float(x.at(frame))) > 169.0 for frame in range(0, 7201, 7))
+
+    @pytest.mark.parametrize(
+        ("line", "group"),
+        [
+            ("0,100,回転,0|36000", ("0,100,回転,0|36000", "0", "0")),
+            ("0,170,直線移動(回転),0", ("0,170,直線移動(回転),0", "0,170", "0")),
+        ],
+    )
+    def test_a_turn_over_the_budget_is_refused_before_working_it_out(
+        self, line: str, group: tuple[str, ...], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 値を出してから数えると、捨てる点のために読み込みの時間とメモリを使う
+        # 枠に入らない物は、区間の点を出す前に断る
+        from sashimono.compat.aviutl import motion
+        from sashimono.compat.aviutl.motion import bake_budget
+
+        def no_work(*_args: object) -> list[tuple[int, float]]:
+            raise AssertionError("枠に入らないのに区間の点を出した")
+
+        monkeypatch.setattr(motion, "_segment", no_work)
+        report = CompatibilityReport()
+        with bake_budget(10):
+            value = animated_value(
+                line, points=(0, 600), log=report, label="X", group=group, axis=0
+            )
+        assert not value.is_animated
+        assert any("焼く点が多すぎる" in entry for entry in report.lines())
+
+    def test_a_script_move_over_the_budget_is_refused_before_working_it_out(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 反復移動も、枠に入らなければ折り返し点を作る前に断る
+        import math
+
+        from sashimono.compat.aviutl.motion import bake_budget
+
+        def no_work(*_args: object) -> float:
+            raise AssertionError("枠に入らないのに折り返し点を作った")
+
+        monkeypatch.setattr(math, "cos", no_work)
+        report = CompatibilityReport()
+        with bake_budget(10):
+            value = animated_value("0,100,反復移動,0|15", points=(0, 600), log=report, label="X")
+        monkeypatch.undo()
+        assert not value.is_animated
+        assert any("焼く点が多すぎる" in entry for entry in report.lines())
+
 
 class TestMeasuredScriptMoves:
     """AviUtl2 v2.1.6a に描かせて決まりを測ったスクリプトの移動方法（#460 の 5 回目 f5mv）"""

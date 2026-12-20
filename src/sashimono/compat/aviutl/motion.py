@@ -34,7 +34,7 @@ import math
 import random
 import re
 import zlib
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -293,6 +293,7 @@ def animated_value(
     if motion.method in _SCRIPTED and not motion.flags & FLAG_EXPRESSION:
         scripted = _scripted(motion, points, log, label)
         if scripted is not None and not _take(len(scripted)):
+            # 見積もりより増えた分で枠を越えた（見積もりの時点では入っていた）
             log.note_missing(f"AviUtl の回る動きを焼く点が多すぎる（先頭の値で止めた）: {label}")
             scripted = None
         if scripted is not None:
@@ -305,7 +306,8 @@ def animated_value(
 
     if motion.method == _SPIN and not motion.flags & FLAG_EXPRESSION:
         spun = _spun(motion, points, group, axis, log, label)
-        if spun is None:
+        if not spun:
+            # 写せない（``None``）か、焼く枠に入らずに断った（空）
             return AnimatedValue(scale(motion.first))
         return _baked(spun, scale, log, label)
 
@@ -318,6 +320,9 @@ def animated_value(
         # PR #647 の m8lr01）
         turned = _turned(motion, points, group, axis, log, label, angular=angular)
         if turned is not None:
+            if not turned:
+                # 焼く枠に入らずに断った 記録は済んでいる
+                return AnimatedValue(scale(motion.first))
             return _baked(turned, scale, log, label)
     if not motion.moves or not usable:
         return AnimatedValue(scale(motion.first))
@@ -377,6 +382,12 @@ def _scripted(
         # 周期がごく短いと折り返し点が何千万にもなり、読み込みがメモリを使い切って止まる
         # （PR #590 の CodeRabbit の指摘 ``|0.000001`` の 60 フレームで約 5900 万個）
         log.note_missing(f"AviUtl の移動方法の設定値が細かすぎる: {motion.method} {motion.extra}")
+        return None
+    planned = length + 1 if length <= _BAKE_LIMIT else int(count) + 2 + _TAIL_SAMPLES
+    if not _room(planned):
+        # 枠に入らない物は、折り返し点を作る前に断る 作ってから数えると、捨てる点のために
+        # 読み込みの時間とメモリを使う（PR #647 の CodeRabbit の指摘）
+        log.note_missing(f"AviUtl の回る動きを焼く点が多すぎる（先頭の値で止めた）: {label}")
         return None
     if motion.method == "反復移動":
         turns = [start + (stop - start) * (k % 2) for k in range(int(count) + 2)]
@@ -641,6 +652,26 @@ def bake_budget(limit: int = _BAKE_BUDGET) -> Iterator[None]:
         _budget.reset(token)
 
 
+def _room(count: int) -> bool:
+    """焼く枠に ``count`` 個が入るか 取りはしない 値を出す前に見て、入らない物の計算を省く"""
+    left = _budget.get()
+    return left is None or left[0] >= count
+
+
+@contextmanager
+def _unbudgeted() -> Iterator[None]:
+    """この中で出した値は焼く枠から取らない 組の相手の値のように、保存しない計算に使う
+
+    相手の行は自分の番に焼くときに枠から取る ここでも取ると同じ行を 2 度数え、枠に入るはずの
+    相手の行が先頭の値で止まる（PR #647 の CodeRabbit の指摘）
+    """
+    token = _budget.set(None)
+    try:
+        yield
+    finally:
+        _budget.reset(token)
+
+
 def _take(count: int) -> bool:
     """焼く枠から ``count`` 個を取る 足りなければ取らずに ``False``"""
     left = _budget.get()
@@ -669,13 +700,27 @@ def _baked(
     return AnimatedValue(keyframes[0].value, keyframes)
 
 
+def _sample_count(length: int, degrees: float) -> int:
+    """長さ ``length`` で ``degrees`` 回る区間を分ける数（:func:`_sample_frames`）"""
+    return max(1, min(length, _BAKE_LIMIT, math.ceil(abs(degrees) / _BAKE_DEGREES)))
+
+
+def _planned(spans: Iterable[tuple[int, float]]) -> int:
+    """区間の長さと回る量の並びから、焼く点の数を値を出す前に見積もる
+
+    区間ごとに分けた数の両端と、終わりの 1 つ手前（:func:`_segment`）の分を足す 折り返しで
+    足す点（:func:`_split_jumps`）は入らないので、実際に取るのは :func:`_baked` で数え直す
+    """
+    return sum(_sample_count(length, degrees) + 2 for length, degrees in spans)
+
+
 def _sample_frames(start: int, stop: int, degrees: float) -> list[int]:
     """区間の中で値を出すフレーム 回る量 ``degrees`` の :data:`_BAKE_DEGREES` ごとに 1 つ
 
     区間のフレームの数と :data:`_BAKE_LIMIT` を越えない 区間の頭と終わりは必ず入る
     """
     length = stop - start
-    count = max(1, min(length, _BAKE_LIMIT, math.ceil(abs(degrees) / _BAKE_DEGREES)))
+    count = _sample_count(length, degrees)
     return sorted({start + round(length * k / count) for k in range(count + 1)})
 
 
@@ -718,7 +763,7 @@ def _spun(
     log: CompatibilityReport,
     label: str,
 ) -> list[tuple[int, float]] | None:
-    """回転 の行を 1 フレームずつの値へ 写せなければ記録して ``None``
+    """回転 の行を 1 フレームずつの値へ 写せなければ記録して ``None`` 焼く枠に入らなければ記録して空
 
     AviUtl2 v2.1.6a に描かせて測った（#606 の m6rt m7rt）
 
@@ -740,6 +785,10 @@ def _spun(
     if group is not None and axis >= 2:
         # 組の 3 番目は回らない（Z軸回転 を 0 から 90 へ 回転 にしても 0 のままだった m6rt06）
         return [(0, start), (points[-1] - points[0], start)]
+    if not _room(_planned((right - left, degrees) for left, right in itertools.pairwise(points))):
+        # 値を出す前に断る（:func:`_planned`）
+        log.note_missing(f"AviUtl の回る動きを焼く点が多すぎる（先頭の値で止めた）: {label}")
+        return []
     own = start - end
     partner = _partner(group, axis)
     other = own
@@ -760,7 +809,6 @@ def _spun(
             samples.pop()
         part = _segment(left, right, degrees, spin_at, True)
         samples.extend((frame - origin, value) for frame, value in part)
-    del label
     return samples
 
 
@@ -858,7 +906,8 @@ def _member_values(raw: str | None, points: tuple[int, ...]) -> Callable[[int], 
             return lambda frame: table.get(frame, values[0])
         return lambda frame: values[0] if frame == 0 else values[-1]
     quiet = CompatibilityReport()
-    animated = animated_value(raw, points=points, log=quiet, label="")
+    with _unbudgeted():
+        animated = animated_value(raw, points=points, log=quiet, label="")
     return animated.at
 
 
@@ -872,7 +921,7 @@ def _turned(
     *,
     angular: bool = False,
 ) -> list[tuple[int, float]] | None:
-    """(回転) の付く行を 1 フレームずつの値へ 写せなければ ``None``
+    """(回転) の付く行を 1 フレームずつの値へ 写せなければ ``None`` 焼く枠に入らなければ記録して空
 
     組の 3 つの行の値を X → Y → Z の回転の角度と見て向きにし、区間の始めと終わりの向きの間を
     短い向きで回して、角度の組へ戻した値のうちこの行の物を使う AviUtl2 v2.1.6a に描かせて
@@ -888,6 +937,10 @@ def _turned(
     frames = _frames_for(motion, points)
     if frames is None:
         return None
+    if not _room(1):
+        # 枠が尽きていれば、組の相手の値を出す前に止める
+        log.note_missing(f"AviUtl の回る動きを焼く点が多すぎる（先頭の値で止めた）: {label}")
+        return []
     if len(motion.values) != len(points):
         # 両端へ寄せて回す 中間点の値は落ちるので記録に残す（:func:`animated_value` と同じ）
         log.note_missing(f"AviUtl の中間点より値が少ない: {label}")
@@ -908,10 +961,22 @@ def _turned(
         return None
     curve = _HOKAN_ROTATED_TWO if motion.method.startswith("補間移動") else None
     origin = points[0]
+    ends = [
+        (
+            left,
+            right,
+            _quaternion(*(member(left - origin) for member in members)),
+            _quaternion(*(member(right - origin) for member in members)),
+        )
+        for left, right in itertools.pairwise(frames)
+    ]
+    if not _room(_planned((right - left, _between(a, b)) for left, right, a, b in ends)):
+        # 区間の両端の向きだけで数を見積もり、値を出す前に断る 出してから数えると、捨てる点の
+        # ために読み込みの時間とメモリを使う（PR #647 の CodeRabbit の指摘）
+        log.note_missing(f"AviUtl の回る動きを焼く点が多すぎる（先頭の値で止めた）: {label}")
+        return []
     samples: list[tuple[int, float]] = []
-    for index, (left, right) in enumerate(itertools.pairwise(frames)):
-        a = _quaternion(*(member(left - origin) for member in members))
-        b = _quaternion(*(member(right - origin) for member in members))
+    for index, (left, right, a, b) in enumerate(ends):
 
         def turn_at(
             frame: int,
@@ -925,9 +990,14 @@ def _turned(
                 amount = _ease_curve(amount, curve)
             return _angles(_slerp(a, b, amount))[own]
 
-        part = _segment(left, right, _between(a, b), turn_at, index == 0)
+        # 区間の頭も入れて折り返しを調べてから、前の区間の終わりと重なる頭を除く 頭を先に除くと、
+        # 前の区間の終わりから次の点までの飛びを調べず、直線でつないでしまう
+        # （PR #647 の CodeRabbit の指摘 170 180 190 の X は 180 の中間点の直後で -180 へ飛ぶ）
+        part = _segment(left, right, _between(a, b), turn_at, True)
         if not angular:
             part = _split_jumps(part, turn_at)
+        if index > 0:
+            part = part[1:]
         samples.extend((frame - origin, value) for frame, value in part)
     if angular:
         samples = _unwrapped(samples)

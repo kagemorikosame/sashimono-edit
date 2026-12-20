@@ -39,9 +39,18 @@ def test_every_round_is_written(tool: ModuleType, tmp_path: Path) -> None:
         assert all(str(case["name"]).startswith(head) for case in manifest["cases"])
 
 
-def test_measuring_nothing_fails(tool: ModuleType, tmp_path: Path) -> None:
+def test_measuring_nothing_fails(
+    tool: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # 選んだ見本が無いのに 0 で終わると、前の measure.json が残って測り直した物と見分けられない
     assert tool.command_build(tmp_path, "", second=True) == 0
+
+    def no_reading(*_args: object) -> None:
+        # 書き出しを読みに行く所まで進むと、書き出しの無い作業フォルダでも 1 で終わり、
+        # 選んだ見本が無いのを断る所が無くなっても気付けない（PR #647 の CodeRabbit の指摘）
+        raise AssertionError("選んだ見本が無いのに書き出しを読んだ")
+
+    monkeypatch.setattr(tool.aviutl_compare, "each_reference_frame", no_reading)
 
     before = tmp_path / "measure.json"
     before.write_text("{}", encoding="utf-8")
