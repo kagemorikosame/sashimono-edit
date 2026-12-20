@@ -1545,14 +1545,17 @@ class FrameRenderer:
             if screen is not None:
                 content = _content_box(screen)
                 if content is not None:
-                    ratio_x = image.shape[1] / max(screen.shape[1], 1)
-                    ratio_y = image.shape[0] / max(screen.shape[0], 1)
+                    # 2 つの絵は同じ所を真ん中に作る 大きさの比で割ると、はみ出す物に足す余白
+                    # （縮めても同じ画素数）のぶん範囲がずれるので、真ん中からの距離を縮める
+                    scale_x, scale_y = self._scale
+                    middle_x, middle_y = screen.shape[1] / 2.0, screen.shape[0] / 2.0
+                    to_x, to_y = image.shape[1] / 2.0, image.shape[0] / 2.0
                     box = _merged_box(
                         (
-                            content[0] * ratio_x,
-                            content[1] * ratio_y,
-                            content[2] * ratio_x,
-                            content[3] * ratio_y,
+                            to_x + (content[0] - middle_x) * scale_x,
+                            to_y + (content[1] - middle_y) * scale_y,
+                            to_x + (content[2] - middle_x) * scale_x,
+                            to_y + (content[3] - middle_y) * scale_y,
                         ),
                         made.framed,
                     )
