@@ -230,6 +230,18 @@ class TestExport:
         assert (stream.width, stream.height) == (320, 240)
         assert stream.frame_rate == FrameRate(30)
 
+    def test_a_script_change_during_export_is_refused(
+        self, monkeypatch: pytest.MonkeyPatch, ready_project: Project, tmp_path: Path
+    ) -> None:
+        # 書き出しの途中で AviUtl の台本の一覧や設定が変わると、前と後の台本で描いた絵が
+        # 混ざる プレビューは描き直すが書き出しは描き直さないので、書き上げずに断る
+        counts = iter((0, 1))
+        monkeypatch.setattr(exporter, "script_generation", lambda: next(counts, 1))
+        output = tmp_path / "out.mp4"
+        with pytest.raises(exporter.ExportError, match="台本"):
+            export_project(ready_project, ExportSettings(path=output, frame_range=(0, 3)))
+        assert not output.exists()
+
     def test_the_default_codec_skips_a_qsv_that_does_not_open(
         self, probed: list[str], ready_project: Project, tmp_path: Path
     ) -> None:

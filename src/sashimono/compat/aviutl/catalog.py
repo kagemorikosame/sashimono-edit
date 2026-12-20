@@ -44,8 +44,11 @@ __all__ = [
     "builtin_script_setting",
     "default_script_roots",
     "script_catalog",
+    "script_generation",
     "set_builtin_script_setting",
     "set_script_catalog",
+    "set_user_shader_setting",
+    "user_shader_setting",
 ]
 
 #: 配った zip で、``Sashimono.exe`` の隣に置くスクリプト置き場の名前
@@ -154,6 +157,43 @@ def default_script_roots() -> tuple[Path, ...]:
 #: :func:`set_builtin_script_setting` で入れる 空の置き場は関連付けと ``AVIUTL2_EXE`` から探す
 _builtin_folder = ""
 _builtin_enabled = True
+#: 利用者の台本の ``obj.pixelshader`` を GPU で走らせるか 既定は切
+#: （:func:`set_user_shader_setting`）
+_user_shaders = False
+#: 台本の一覧か、その設定が変わった回数（:func:`script_generation`）
+_generation = 0
+
+
+def script_generation() -> int:
+    """台本の一覧かその設定が変わるたびに増える数
+
+    同じプロセスの書き出しは、始めと終わりでこの数を比べ、途中で台本が入れ替わった絵を
+    混ぜたまま書き上げない プレビューは設定を変えた所で描き直すが、書き出しは描き直さない
+    """
+    return _generation
+
+
+def _changed() -> None:
+    global _generation
+    _generation += 1
+
+
+def set_user_shader_setting(enabled: bool) -> None:
+    """利用者の台本の ``obj.pixelshader`` を GPU で走らせるか
+
+    GPU に描かせた処理は描画と同じ流れで終わるまで待ち、Lua の命令数の上限でも止められない
+    本体の台本（中身を知っている物）は走らせ、利用者が置いた台本は設定で入れたときだけ
+    走らせる 切っている間は理由を添えて数え、シェーダの所を飛ばして描く
+    """
+    global _user_shaders
+    if _user_shaders != enabled:
+        _user_shaders = enabled
+        _changed()
+
+
+def user_shader_setting() -> bool:
+    """利用者の台本の ``obj.pixelshader`` を走らせるか 書き出しの子へ写すのに使う"""
+    return _user_shaders
 
 
 def set_builtin_script_setting(folder: str, *, enabled: bool) -> None:
@@ -163,6 +203,8 @@ def set_builtin_script_setting(folder: str, *, enabled: bool) -> None:
     書き出しの子は別のプロセスなので、親が値を写して渡す（``export_job.AviUtlRuntime``）
     """
     global _builtin_folder, _builtin_enabled
+    if (_builtin_folder, _builtin_enabled) != (folder, enabled):
+        _changed()
     _builtin_folder = folder
     _builtin_enabled = enabled
 
@@ -236,22 +278,29 @@ class ScriptCatalog:
         読めないファイルがあっても止まらない 1 つのスクリプトのせいで
         他の数百本が使えなくなる方が困る
         """
-        self._entries.clear()
+        # 新しい一覧を別に作ってから入れ替える 今の一覧を空にして詰め直すと、並んで走る
+        # 描画（プレビューの裏の描画係）が、走査の間だけ前にも後にもある台本を見失う
+        entries: dict[str, ScriptEntry] = {}
         if self.builtin is not None:
             # 本体の物をいちばん先に読む 同じ識別子は後に読んだ利用者の物が勝つ
             for path in _builtin_files(self.builtin):
                 for entry in self._read(self.builtin, path):
-                    self._entries[entry.identifier] = replace(entry, builtin=True, by_name=True)
+                    entries[entry.identifier] = replace(entry, builtin=True, by_name=True)
         for root in self.roots:
             if not root.exists():
                 continue
             for path in sorted(_script_files(root)):
                 for entry in self._read(root, path):
-                    replaced = self._entries.get(entry.identifier)
+                    replaced = entries.get(entry.identifier)
                     # 本体の物を差し替えた物は、本体の物と同じく名前だけで引けるままにする
                     # 外すと .aup2 の読み込みで見つからず、真ん中で入れ替える
                     by_name = replaced is not None and replaced.by_name
-                    self._entries[entry.identifier] = replace(entry, by_name=by_name)
+                    entries[entry.identifier] = replace(entry, by_name=by_name)
+        self._entries = entries
+        if self is _catalog:
+            # 描く側が引く共有の一覧だけを数える 道具や試験が作る別の一覧を読み直しても、
+            # 書き出しの絵は変わらない
+            _changed()
         return self.all()
 
     def register_all(self) -> int:
@@ -267,18 +316,22 @@ class ScriptCatalog:
         return count
 
     def rescan_builtin(self, folder: Path | None) -> int:
-        """本体の台本の置き場を ``folder`` に替えて読み直す 戻り値は新しく見つかった本体の台本の数
+        """本体の台本の置き場を ``folder`` に替えて読み直す
 
+        戻り値は新しく名前だけで引けるようになった台本の数 本体の物と、本体の物を利用者が
+        差し替えた物の両方を数える 差し替えた物だけを持つ人（利用者の置き場に本体の
+        ``script.scn2`` を丸ごと置いた人）も、本体を選んだ後は .aup2 の読み直しで描き方が変わる
         読まなくなった本体の台本は登録簿からも外す 残すと、画面や AI が使える効果として
         見せるのに、描く側には走らせる本文が無い 利用者の台本は残す（読み直しで差し替わる）
         """
+        named = {key for key, entry in self._entries.items() if entry.by_name}
         before = {key for key, entry in self._entries.items() if entry.builtin}
         self.builtin = folder
         self.scan()
         self.register_all()
         for gone in before - set(self._entries):
             registry.unregister(gone)
-        return len({key for key, entry in self._entries.items() if entry.builtin} - before)
+        return len({key for key, entry in self._entries.items() if entry.by_name} - named)
 
     def all(self) -> tuple[ScriptEntry, ...]:
         return tuple(sorted(self._entries.values(), key=lambda e: (e.kind, e.label)))
@@ -374,4 +427,5 @@ def set_script_catalog(catalog: ScriptCatalog) -> None:
     """一覧を差し替える 試験と、フォルダを変えたときに使う"""
     global _catalog
     _catalog = catalog
+    _changed()
     catalog.register_all()

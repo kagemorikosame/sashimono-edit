@@ -27,6 +27,8 @@ BY_RUNTIME = {
     # 本体のシーンチェンジ（#593） 子で既定に戻ると、切ったのに書き出しだけ本体の台本で描く
     "aviutl2_folder": "builtin_folder",
     "aviutl2_builtin_scripts": "builtin_scripts",
+    # 利用者の台本のシェーダ（#593） 子で既定に戻ると、入れたのに書き出しだけ飛ばして描く
+    "aviutl_user_pixelshader": "user_shaders",
 }
 
 #: 書き出しの窓が :class:`ExportSettings` に入れて渡す設定（子へは書き出しの設定ごと届く）
@@ -244,6 +246,9 @@ MODULE_GLOBALS = {
     # 本体の台本の置き場と読むか（#593） :class:`AviUtlRuntime` で渡す
     ("compat/aviutl/catalog.py", "_builtin_folder"): "渡す",
     ("compat/aviutl/catalog.py", "_builtin_enabled"): "渡す",
+    ("compat/aviutl/catalog.py", "_user_shaders"): "渡す",
+    # 一覧と設定が変わった回数 そのプロセスの中で比べるだけで、子は子で数える
+    ("compat/aviutl/catalog.py", "_generation"): "要らない",
     # スクリプトの一覧 置き場は設定に依らないので、子は :meth:`AviUtlRuntime.apply` で読み直す
     ("compat/aviutl/catalog.py", "_catalog"): "子で読む",
     # 見本の設定を試すときだけ指す置き場 アプリは書き換えない

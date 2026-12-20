@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import numpy as np
@@ -17,17 +17,21 @@ from sashimono.compat.aviutl import catalog as catalog_module
 from sashimono.compat.aviutl.aup2 import installed_aviutl2, parse_aup2
 from sashimono.compat.aviutl.catalog import (
     ScriptCatalog,
+    ScriptEntry,
     builtin_script_folder,
+    script_generation,
     set_builtin_script_setting,
     set_script_catalog,
+    set_user_shader_setting,
+    user_shader_setting,
 )
 from sashimono.compat.aviutl.control import lua_value, parse_control
 from sashimono.compat.aviutl.hlsl import HlslError, shader_blocks, translate_pixel_shader
 from sashimono.compat.aviutl.mapping import _number_text, map_object, script_filter_effects
 from sashimono.compat.aviutl.objapi import FRAMEBUFFER, MAX_BUFFERS, ObjApi, ObjectState
 from sashimono.compat.aviutl.report import CompatibilityReport
-from sashimono.compat.aviutl.runtime import LuaScriptRuntime, blank_image
-from sashimono.core.model import AnimatedValue
+from sashimono.compat.aviutl.runtime import LuaScriptRuntime, ScriptResult, blank_image
+from sashimono.core.model import AnimatedValue, Clip, Effect, GeneratedSource
 from sashimono.core.timebase import FrameRate
 from sashimono.effects.definition import registry
 from sashimono.effects.spec import ColorSpec
@@ -146,6 +150,130 @@ class TestRescan:
         assert all(registry.get(kind) is not None for kind in kinds)
         assert catalog.rescan_builtin(None) == 0
         assert all(registry.get(kind) is None for kind in kinds)
+
+    def test_a_user_replacement_counts_as_newly_named(self, install: Path, tmp_path: Path) -> None:
+        # 利用者の置き場に本体の script.scn2 を丸ごと置いた人も、本体を選ぶと名前で引けるように
+        # なる 数えないと読み直しを促さず、読み込み済みの切り替えが真ん中のまま残る
+        root = tmp_path / "scripts"
+        root.mkdir()
+        (root / "script.scn2").write_text(BUILTIN, "utf-8")
+        catalog = ScriptCatalog(roots=(root,))
+        assert catalog.rescan_builtin(None) == 0
+        assert catalog.rescan_builtin(install) == 2
+        assert all(not entry.builtin for entry in catalog.of_kind("scn"))
+
+    def test_a_scan_swaps_the_whole_list(self, install: Path) -> None:
+        # 一覧を空にして詰め直すと、並んで走る描画が走査の間だけ台本を見失う
+        catalog = ScriptCatalog(roots=(), builtin=install)
+        catalog.scan()
+        held = catalog._entries
+        seen: list[int] = []
+        original = catalog._read
+
+        def read(root: Path, path: Path) -> Iterator[ScriptEntry]:
+            seen.append(len(held))
+            return original(root, path)
+
+        catalog._read = read  # type: ignore[method-assign]
+        catalog.scan()
+        assert seen and all(count == 2 for count in seen)
+        assert catalog._entries is not held
+
+    def test_the_shared_list_counts_its_changes(self, install: Path) -> None:
+        # 同じプロセスの書き出しは、この数が変わったら途中で台本が入れ替わったと分かる
+        catalog = ScriptCatalog(roots=(), builtin=install)
+        set_script_catalog(catalog)
+        before = script_generation()
+        catalog.scan()
+        assert script_generation() > before
+        other = ScriptCatalog(roots=(), builtin=install)
+        settled = script_generation()
+        other.scan()
+        assert script_generation() == settled
+
+
+def _recording(seen: list[dict[str, object]]) -> Callable[..., ScriptResult]:
+    """台本を走らせる代わりに、渡された名前付きの値を覚える"""
+
+    def run(source: str, state: ObjectState, **kwargs: object) -> ScriptResult:
+        del source
+        seen.append(kwargs)
+        return ScriptResult(draws=(), state=state)
+
+    return run
+
+
+class TestBuiltinTrust:
+    def test_the_builtin_folder_is_not_searched_for_modules(self, install: Path) -> None:
+        # 本体の隣は利用者の置き場ではない 共通処理（DLL のことがある）を探す所にすると、
+        # 本体を自動で見つけただけで信じる所が広がる
+        from sashimono.engine.render.scripts import ScriptStage
+
+        catalog = ScriptCatalog(roots=(), builtin=install)
+        catalog.scan()
+        stage = ScriptStage(catalog, screen=(64, 64))
+        seen: list[dict[str, object]] = []
+        stage._runtime.run = _recording(seen)  # type: ignore[method-assign]
+        (entry,) = [e for e in catalog.of_kind("scn") if e.label == "倒れる(シーンチェンジ)"]
+        clip = Clip(timeline_start=0, duration=30, source=GeneratedSource(kind="shape"))
+        try:
+            stage.run_scene_change(
+                clip,
+                (Effect(kind=entry.identifier, params={}),),
+                blank_image(64, 64),
+                blank_image(64, 64),
+                frame=0,
+                fps=30.0,
+                progress=0.5,
+            )
+        finally:
+            stage.close()
+        assert seen and seen[0]["folder"] is None
+        assert seen[0]["allow_shaders"] is True
+
+    def test_user_shaders_are_off_by_default(self, install: Path, tmp_path: Path) -> None:
+        # 利用者の台本の GPU は既定で走らせない 重いシェーダは描き終わるまで止められない
+        from sashimono.engine.render.scripts import ScriptStage
+
+        root = tmp_path / "scripts"
+        root.mkdir()
+        (root / "塗る.scn2").write_text("obj.draw()\n", "utf-8")
+        catalog = ScriptCatalog(roots=(root,))
+        catalog.scan()
+        stage = ScriptStage(catalog, screen=(64, 64))
+        seen: list[dict[str, object]] = []
+        stage._runtime.run = _recording(seen)  # type: ignore[method-assign]
+        (entry,) = catalog.of_kind("scn")
+        clip = Clip(timeline_start=0, duration=30, source=GeneratedSource(kind="shape"))
+        saved = user_shader_setting()
+        try:
+            for enabled in (False, True):
+                set_user_shader_setting(enabled)
+                stage.run_scene_change(
+                    clip,
+                    (Effect(kind=entry.identifier, params={}),),
+                    blank_image(64, 64),
+                    blank_image(64, 64),
+                    frame=0,
+                    fps=30.0,
+                    progress=0.5,
+                )
+        finally:
+            set_user_shader_setting(saved)
+            stage.close()
+        assert [call["allow_shaders"] for call in seen] == [False, True]
+        assert seen[0]["folder"] == root
+
+    def test_a_refused_shader_is_counted(self) -> None:
+        # 走らせない設定のときは、なぜ飛ばしたかが互換性レポートで分かる
+        report = CompatibilityReport()
+        runtime = LuaScriptRuntime(report=report, run_shader=lambda *args: blank_image(4, 4))
+        runtime.run(
+            BUILTIN.split("@塗る(シーンチェンジ)\n")[1],
+            ObjectState(image=blank_image(4, 4), framebuffer=lambda: blank_image(4, 4)),
+            allow_shaders=False,
+        )
+        assert report.missing.get("obj.pixelshader（利用者の台本のシェーダを走らせない設定）") == 1
 
 
 class TestMapping:

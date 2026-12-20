@@ -533,6 +533,7 @@ class LuaScriptRuntime:
         script: str = "",
         folder: Path | None = None,
         emit: Any = None,
+        allow_shaders: bool = True,
     ) -> ScriptResult:
         """スクリプトを 1 回走らせる
 
@@ -541,7 +542,10 @@ class LuaScriptRuntime:
 
         ``emit`` を渡すと ``obj.mes`` が絵ではなく本文を書き出す
         テキスト欄に埋め込んだ Lua（:meth:`expand_text`）だけが使う
+        ``allow_shaders`` が偽なら ``obj.pixelshader`` を GPU で走らせない（利用者の台本で
+        設定が切のとき :func:`~sashimono.compat.aviutl.catalog.set_user_shader_setting`）
         """
+        shaders_on = allow_shaders and emit is None
         api = ObjApi(
             state,
             report=self._report,
@@ -553,8 +557,11 @@ class LuaScriptRuntime:
             apply_effects=self._apply_effects,
             # テキスト欄に埋め込んだ Lua には GPU を渡さない 作品の文字の中に書けるので、
             # 開いただけの作品が GPU を使う道を増やさない 本体と配布の台本だけが使う
-            run_shader=self._run_shader if emit is None else None,
+            run_shader=self._run_shader if shaders_on else None,
             shaders=self._shader_blocks(source) if emit is None else {},
+            shader_refusal=(
+                "GPU で走らせる係が無い" if shaders_on else "利用者の台本のシェーダを走らせない設定"
+            ),
         )
         with self._lock:
             self._folder = folder

@@ -27,6 +27,8 @@ from sashimono.compat.aviutl.catalog import (
     builtin_script_setting,
     script_catalog,
     set_builtin_script_setting,
+    set_user_shader_setting,
+    user_shader_setting,
 )
 from sashimono.compat.aviutl.report import NO_RECORDS, ReportRecords, global_report
 from sashimono.core.i18n import fill_later
@@ -106,6 +108,8 @@ class AviUtlRuntime:
     builtin_folder: str = ""
     #: 本体のシーンチェンジの台本を読むか
     builtin_scripts: bool = True
+    #: 利用者の台本の obj.pixelshader を走らせるか（:func:`user_shader_setting`）
+    user_shaders: bool = False
 
     @classmethod
     def capture(cls) -> AviUtlRuntime:
@@ -116,6 +120,7 @@ class AviUtlRuntime:
             all_plugins=plugin.scan_all(),
             builtin_folder=folder,
             builtin_scripts=enabled,
+            user_shaders=user_shader_setting(),
         )
 
     def apply(self) -> None:
@@ -129,6 +134,7 @@ class AviUtlRuntime:
         plugin.set_scan_all(self.all_plugins)
         # 一覧を初めて引くより前に置く 後から入れても、作った一覧は本体の台本を読まない
         set_builtin_script_setting(self.builtin_folder, enabled=self.builtin_scripts)
+        set_user_shader_setting(self.user_shaders)
         script_catalog()
 
 

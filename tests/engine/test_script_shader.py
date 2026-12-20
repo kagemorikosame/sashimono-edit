@@ -9,8 +9,9 @@ import numpy as np
 import pytest
 from OpenGL import GL
 
-from sashimono.compat.aviutl.hlsl import translate_pixel_shader
+from sashimono.compat.aviutl.hlsl import PixelShader, translate_pixel_shader
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
+from sashimono.engine.gpu.glutil import ShaderError
 from sashimono.engine.render.script_shader import ScriptShaderRunner
 
 HLSL = (
@@ -61,4 +62,38 @@ def test_textures_are_released_when_an_upload_fails(
     with pytest.raises(ValueError):
         runner.run(shader, [good, broken], (4, 4), [])
     assert made and sorted(made) == sorted(deleted)
+    runner.release()
+
+
+def test_a_failed_shader_leaves_nothing_and_is_not_built_again(
+    gl: OffscreenGLContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 通らないシェーダは毎コマ組み直される 先に取った頂点シェーダや失敗した物を残すと、
+    # コマごとに GL の物が積もる 同じ物は 2 度目から組まずに断る
+    del gl
+    made: list[int] = []
+    deleted: list[int] = []
+    real_create = GL.glCreateShader
+    real_delete = GL.glDeleteShader
+
+    def create(kind: int) -> Any:
+        handle = real_create(kind)
+        made.append(int(handle))
+        return handle
+
+    def delete(handle: Any) -> None:
+        deleted.append(int(handle))
+        real_delete(handle)
+
+    monkeypatch.setattr(GL, "glCreateShader", create)
+    monkeypatch.setattr(GL, "glDeleteShader", delete)
+    runner = ScriptShaderRunner()
+    broken = PixelShader(
+        source="#version 430 core\nvoid main() { this is not glsl }", textures=(), constants=0
+    )
+    for _ in range(3):
+        with pytest.raises(ShaderError):
+            runner.run(broken, [], (4, 4), [])
+    assert len(made) == 2
+    assert sorted(made) == sorted(deleted)
     runner.release()

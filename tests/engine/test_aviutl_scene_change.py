@@ -18,7 +18,12 @@ import numpy as np
 import pytest
 
 from sashimono.compat.aviutl import catalog as catalog_module
-from sashimono.compat.aviutl.catalog import ScriptCatalog, set_script_catalog
+from sashimono.compat.aviutl.catalog import (
+    ScriptCatalog,
+    set_script_catalog,
+    set_user_shader_setting,
+    user_shader_setting,
+)
 from sashimono.compat.aviutl.objapi import ObjApi, ObjectState
 from sashimono.compat.aviutl.report import CompatibilityReport, global_report
 from sashimono.compat.aviutl.runtime import blank_image
@@ -265,8 +270,14 @@ class TestRender:
         # 本体の 図形ワイプ は HLSL で前の場面を切り抜いて描く（#593） 走らないと素通しになる
         # 上半分は後の場面（青）、下半分は前の場面（赤）を、どちらも半分の明るさで描く
         # 行の向きが裏返ると上下が入れ替わる
+        # 試験の台本は利用者の置き場の物なので、利用者の台本のシェーダを走らせる設定を入れる
         project = _project(scripts, "暗くする")
-        (drawn,), report = _render(project, gl_context, 30)
+        saved = user_shader_setting()
+        set_user_shader_setting(True)
+        try:
+            (drawn,), report = _render(project, gl_context, 30)
+        finally:
+            set_user_shader_setting(saved)
         top, bottom = drawn[4, 32], drawn[30, 32]
         assert 110 < int(top[2]) < 145 and int(top[0]) < 20, top
         assert 110 < int(bottom[0]) < 145 and int(bottom[2]) < 20, bottom

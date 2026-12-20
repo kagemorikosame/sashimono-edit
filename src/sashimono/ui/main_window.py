@@ -106,6 +106,8 @@ from sashimono.compat.aviutl.catalog import (
     ScriptEntry,
     builtin_script_setting,
     set_builtin_script_setting,
+    set_user_shader_setting,
+    user_shader_setting,
 )
 from sashimono.compat.subtitle_looks import LookRules, SavedLooks, saved_looks
 from sashimono.core import userdirs
@@ -686,6 +688,7 @@ class MainWindow(QMainWindow):
         set_builtin_script_setting(
             self._preferences.aviutl2_folder, enabled=self._preferences.aviutl2_builtin_scripts
         )
+        set_user_shader_setting(self._preferences.aviutl_user_pixelshader)
         #: プレビュー用の控えを作る係 **書き出しには渡さない**
         #: 渡すと、画面では気付かないまま低解像度の絵が最終出力に入る
         self._proxies = ProxyBuilder(
@@ -1712,6 +1715,10 @@ class MainWindow(QMainWindow):
             set_builtin_script_setting(builtin[0], enabled=builtin[1])
             self._rescan_builtin_scripts()
             # 本体のシーンチェンジを走らせるか真ん中で入れ替えるかで絵が変わる
+            self._preview.refresh_all()
+        if user_shader_setting() != preferences.aviutl_user_pixelshader:
+            set_user_shader_setting(preferences.aviutl_user_pixelshader)
+            # シェーダを走らせるか飛ばすかで絵が変わる
             self._preview.refresh_all()
         self._request_all_proxies()
         self._apply_auto_quality()

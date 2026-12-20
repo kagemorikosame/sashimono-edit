@@ -1394,6 +1394,18 @@ class PreferencesDialog(QDialog):
         form.addRow(tr("AviUtl2 本体のフォルダ"), self._aviutl2_folder)
         self._builtin_scripts.toggled.connect(self._aviutl2_folder.setEnabled)
         self._aviutl2_folder.setEnabled(preferences.aviutl2_builtin_scripts)
+        self._user_pixelshader = QCheckBox(
+            tr("置いた AviUtl スクリプトのピクセルシェーダを GPU で走らせる"), self
+        )
+        self._user_pixelshader.setChecked(preferences.aviutl_user_pixelshader)
+        self._user_pixelshader.setToolTip(
+            tr(
+                "スクリプトの obj.pixelshader を GPU で描く 重いシェーダは描き終わるまで"
+                "プレビューと書き出しが止まり、途中で止められない "
+                "切っているとシェーダの所を飛ばして描く 本体のシーンチェンジはいつも走らせる"
+            )
+        )
+        form.addRow(self._user_pixelshader)
 
         # アシスタントの欄の上でも選べる ここにも置くのは、設定を開いて OK を
         # 押したときに、欄の上で選んだモデルを黙って既定へ戻さないため
@@ -2435,6 +2447,7 @@ class PreferencesDialog(QDialog):
             all_aviutl_plugins=self._all_plugins.isChecked(),
             aviutl2_folder=self._aviutl2_folder.folder(),
             aviutl2_builtin_scripts=self._builtin_scripts.isChecked(),
+            aviutl_user_pixelshader=self._user_pixelshader.isChecked(),
             media_view=str(self._media_view.currentData()),
             ai_model=str(self._ai_model.currentData()),
             ai_effort=str(self._ai_effort.currentData()),

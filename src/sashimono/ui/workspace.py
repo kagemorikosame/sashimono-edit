@@ -564,6 +564,10 @@ class Preferences:
     #: 本体と同じ見た目で走らせる（#593） 既定は入 切ると今まで通り真ん中で入れ替える
     #: 本体の台本は Lua で、配布スクリプトと同じ閉じ込めの中で走る 気になる人は切れる
     aviutl2_builtin_scripts: bool = True
+    #: 利用者が置いた台本の ``obj.pixelshader`` を GPU で走らせる（#593） 既定は切
+    #: GPU に描かせた処理は終わるまで描画が待ち、重いシェーダを止める手立てが無い
+    #: 中身を知っている本体の台本だけを走らせ、置いた台本を信じる人が入れる
+    aviutl_user_pixelshader: bool = False
     #: 素材一覧の表示 一覧（``list``）かアイコン（``icons``）か
     #: 既定は一覧 名前と長さと大きさが 1 行で読めて、素材が何本あっても見渡せる
     #: 絵で選びたい人は一覧の上のボタンで切り替え、次に開いたときもそのままにする
@@ -1458,6 +1462,9 @@ class PreferenceStore:
             aviutl2_folder=_folder(data.get("aviutl2_folder"), plain.aviutl2_folder),
             aviutl2_builtin_scripts=_flag(
                 data.get("aviutl2_builtin_scripts"), plain.aviutl2_builtin_scripts
+            ),
+            aviutl_user_pixelshader=_flag(
+                data.get("aviutl_user_pixelshader"), plain.aviutl_user_pixelshader
             ),
             media_view=_choice(data.get("media_view"), VIEW_MODES, plain.media_view),
             ai_model=_choice(data.get("ai_model"), tuple(m.id for m in AI_MODELS), plain.ai_model),

@@ -111,19 +111,30 @@ class Program:
     """
 
     def __init__(self, vertex_source: str, fragment_source: str) -> None:
+        # 途中で失敗したら、それまでに取った物を消してから投げる 外から移したシェーダ
+        # （obj.pixelshader #593）は通らない物が毎コマ組み直されるので、残すと積もる
         vertex = _compile(GL.GL_VERTEX_SHADER, vertex_source)
-        fragment = _compile(GL.GL_FRAGMENT_SHADER, fragment_source)
+        try:
+            fragment = _compile(GL.GL_FRAGMENT_SHADER, fragment_source)
+        except BaseException:
+            GL.glDeleteShader(vertex)
+            raise
 
         self.handle = int(GL.glCreateProgram())
-        GL.glAttachShader(self.handle, vertex)
-        GL.glAttachShader(self.handle, fragment)
-        GL.glLinkProgram(self.handle)
-        if not GL.glGetProgramiv(self.handle, GL.GL_LINK_STATUS):
-            log = _decode(GL.glGetProgramInfoLog(self.handle))
-            raise ShaderError(f"シェーダのリンクに失敗: {log}")
-
-        GL.glDeleteShader(vertex)
-        GL.glDeleteShader(fragment)
+        try:
+            GL.glAttachShader(self.handle, vertex)
+            GL.glAttachShader(self.handle, fragment)
+            GL.glLinkProgram(self.handle)
+            if not GL.glGetProgramiv(self.handle, GL.GL_LINK_STATUS):
+                log = _decode(GL.glGetProgramInfoLog(self.handle))
+                raise ShaderError(f"シェーダのリンクに失敗: {log}")
+        except BaseException:
+            GL.glDeleteProgram(self.handle)
+            self.handle = 0
+            raise
+        finally:
+            GL.glDeleteShader(vertex)
+            GL.glDeleteShader(fragment)
         self._locations: dict[str, int] = {}
         #: 最後に入れた uniform の値 同じ値をもう 1 度入れる GL の呼び出しを省く（#593）
         #: エフェクトの 1 パスは 30 を越える uniform を入れ直し、ほとんどは前のパスと同じ値
@@ -464,6 +475,8 @@ def _compile(kind: int, source: str) -> int:
     GL.glCompileShader(shader)
     if not GL.glGetShaderiv(shader, GL.GL_COMPILE_STATUS):
         log = _decode(GL.glGetShaderInfoLog(shader))
+        # 通らなかったシェーダも GL の名前を持つ 消さずに投げると残る
+        GL.glDeleteShader(shader)
         raise ShaderError(f"シェーダのコンパイルに失敗: {log}\n{_numbered(source)}")
     return shader
 

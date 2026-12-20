@@ -328,6 +328,7 @@ class ObjApi:
         apply_effects: Any = None,
         run_shader: Any = None,
         shaders: dict[str, str] | None = None,
+        shader_refusal: str = "GPU で走らせる係が無い",
     ) -> None:
         self.state = state
         self._report = report if report is not None else global_report
@@ -349,6 +350,8 @@ class ObjApi:
         self._run_shader = run_shader
         #: 走らせているスクリプトの頭に書かれたピクセルシェーダ ``{登録名: HLSL}``
         self._shaders = shaders or {}
+        #: ``run_shader`` が無いときに記録へ残す理由
+        self._shader_refusal = shader_refusal
         #: この実行で焼き込んだ回数（:data:`MAX_BAKES`）
         self._bakes = 0
         #: 持ち運んだ効果を掛けられなかったバッファ 同じ絵と同じ効果では掛けられない条件
@@ -1601,7 +1604,7 @@ class ObjApi:
             self._report.note_missing(f"obj.pixelshader（シェーダ {label} が見つからない）")
             return
         if self._run_shader is None:
-            self._report.note_missing("obj.pixelshader（GPU で走らせる係が無い）")
+            self._report.note_missing(f"obj.pixelshader（{self._shader_refusal}）")
             return
         try:
             shader = _translated(hlsl, label)

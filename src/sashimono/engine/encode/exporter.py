@@ -32,6 +32,7 @@ import av.video.stream
 import numpy as np
 from OpenGL.error import Error as GLLibraryError
 
+from sashimono.compat.aviutl.catalog import script_generation
 from sashimono.core.chapters import chapters_of
 from sashimono.core.i18n import fill_later, tr_later
 from sashimono.core.model import Project, SceneId, Timeline, TrackKind
@@ -188,6 +189,9 @@ _DEPTH_RANGE = fill_later("先読みの深さは 0 から {limit} までの整�
 _THREADS_RANGE = fill_later("デコードの並列数は 1 から {limit} までの整数: {value}")
 #: 書き出しを止めたときの文 呼ぶ側はこの文で中止を見分ける 訳すのは出す所だけ
 CANCELLED_MESSAGE = tr_later("書き出しを中止した")
+_SCRIPTS_CHANGED = tr_later(
+    "書き出しの途中で AviUtl の台本の一覧か設定が変わった もう一度書き出してください"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -683,6 +687,9 @@ def write_export(
     gpu_failure: _GpuColorError | None = None
     # 書き直しても進み具合を戻さない（#365 戻ると窓のバーや AI の export_status が下がる）
     shown = MonotonicProgress(progress) if progress is not None else None
+    # 書き出しの間に AviUtl の台本の一覧や設定が変わったら、前と後の台本で描いた絵が混ざる
+    # プレビューは変えた所で描き直すが、書き出しは描き直さないので、終わりに比べて断る
+    scripts = script_generation()
 
     try:
         index = 0
@@ -722,6 +729,8 @@ def write_export(
                         shown.start_again()
                     continue
             else:
+                if script_generation() != scripts:
+                    raise ExportError(_SCRIPTS_CHANGED)
                 if notice is not None:
                     told = _probe_notice(settings, codec)
                     if refused or gpu_failure is not None:

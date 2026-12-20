@@ -17,7 +17,14 @@ import numpy as np
 from OpenGL import GL
 
 from sashimono.compat.aviutl.hlsl import PixelShader
-from sashimono.engine.gpu.glutil import FULL_RECT, IDENTITY, VERTEX_SHADER, Program, ScreenQuad
+from sashimono.engine.gpu.glutil import (
+    FULL_RECT,
+    IDENTITY,
+    VERTEX_SHADER,
+    Program,
+    ScreenQuad,
+    ShaderError,
+)
 
 __all__ = ["ScriptShaderRunner"]
 
@@ -30,6 +37,8 @@ class ScriptShaderRunner:
 
     def __init__(self) -> None:
         self._programs: dict[str, Program] = {}
+        #: 組めなかった GLSL と理由 同じ物を毎コマ組み直さない（通らない物は何度組んでも通らない）
+        self._failed: dict[str, str] = {}
         self._quad: ScreenQuad | None = None
 
     def run(
@@ -102,9 +111,18 @@ class ScriptShaderRunner:
         return np.frombuffer(raw, dtype=np.uint8).reshape(height, width, 4).copy()
 
     def _program(self, source: str) -> Program:
+        reason = self._failed.get(source)
+        if reason is not None:
+            raise ShaderError(reason)
         program = self._programs.get(source)
         if program is None:
-            program = Program(VERTEX_SHADER, source)
+            try:
+                program = Program(VERTEX_SHADER, source)
+            except ShaderError as exc:
+                if len(self._failed) >= _PROGRAM_CACHE:
+                    self._failed.pop(next(iter(self._failed)))
+                self._failed[source] = str(exc)
+                raise
             if len(self._programs) >= _PROGRAM_CACHE:
                 oldest = next(iter(self._programs))
                 self._programs.pop(oldest).release()

@@ -17,7 +17,12 @@ from typing import Any
 import numpy as np
 
 from sashimono.compat.aviutl import PREFIX
-from sashimono.compat.aviutl.catalog import SCRIPT_SUFFIXES, ScriptCatalog, script_catalog
+from sashimono.compat.aviutl.catalog import (
+    SCRIPT_SUFFIXES,
+    ScriptCatalog,
+    script_catalog,
+    user_shader_setting,
+)
 from sashimono.compat.aviutl.control import lua_value
 from sashimono.compat.aviutl.mapping import script_filter_effects
 from sashimono.compat.aviutl.objapi import DrawCall, EffectRequest, ObjectState
@@ -229,7 +234,11 @@ class ScriptStage:
                 state,
                 header=entry.header,
                 script=entry.label,
-                folder=entry.folder,
+                # 本体の台本のフォルダは共通処理（.mod2 は DLL のことがある）を探す所に
+                # しない 本体の隣は利用者の置き場ではなく、そこまで信じる所を広げない
+                # 本体の台本は共通処理を使わない 探すのは利用者の置き場だけ
+                folder=None if entry.builtin else entry.folder,
+                allow_shaders=entry.builtin or user_shader_setting(),
             )
             if result.failed:
                 failed.append(effect)
