@@ -481,16 +481,9 @@ class EffectProcessor:
         )
 
     def _pivot(
-        self,
-        definition: EffectDefinition,
-        effect: Effect,
-        frame: int,
-        box: tuple[float, float, float, float] | None = None,
+        self, definition: EffectDefinition, effect: Effect, frame: int
     ) -> tuple[float, float]:
-        """支点（合成の画素） シェーダと同じ決まり（:func:`object_pivot`）
-
-        ``box`` は支点を決める絵の範囲 省くと ``u_object`` の範囲
-        """
+        """支点（合成の画素） シェーダと同じ決まり（:func:`object_pivot`）"""
         return object_pivot(
             _choice(definition, effect, "pivot_h"),
             _choice(definition, effect, "pivot_v"),
@@ -498,7 +491,7 @@ class EffectProcessor:
                 _number(definition, effect, "anchor_x", frame, self.pixel_scale),
                 _number(definition, effect, "anchor_y", frame, self.pixel_scale),
             ),
-            self._object if box is None else box,
+            self._object,
             (float(self.width), float(self.height)),
             self._origin,
         )
@@ -510,12 +503,14 @@ class EffectProcessor:
         AviUtl の 領域拡張 → ミラー は、広げたぶんだけ鏡像が離れる並べ方
         """
         if definition.turns_object:
-            # 丸める前の範囲にも同じ決まりで同じ変形を掛けて追う（支点も丸める前の範囲から
-            # 決める） 丸めた範囲で置き換えると、縁の画素の覆う割合が 1 になり、縮めた
-            # プレビューだけ外形に枠の線が出る
-            exact_pivot = self._pivot(definition, effect, frame, self._exact)
-            self._object = turned_object(self._object, self._pivot(definition, effect, frame))
-            self._exact = turned_object(self._exact, exact_pivot)
+            # 丸める前の範囲にも同じ支点で同じ変形を掛けて追う 丸めた範囲で置き換えると、縁の
+            # 画素の覆う割合が 1 になり、縮めたプレビューだけ外形に枠の線が出る 支点は描く側
+            # （シェーダは u_object から決める）と同じ物を 1 回だけ求めて両方に使う 丸める前の
+            # 範囲から別に求めると、端を支点にしたとき回した範囲が描いた絵とずれ、縁の 1 画素の
+            # 行の覆う割合が 1 より小さく出て不透明度がずれる
+            pivot = self._pivot(definition, effect, frame)
+            self._object = turned_object(self._object, pivot)
+            self._exact = turned_object(self._exact, pivot)
         if definition.expands_object is None:
             return
         top, bottom, left, right = (

@@ -317,6 +317,39 @@ def test_measuring_the_exact_box_keeps_the_preview_sprite(
     assert len(made) == 2
 
 
+def test_measuring_the_exact_box_does_not_run_the_embedded_lua_again(
+    gl_context: OffscreenGLContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 本文の Lua の状態は描く物すべてで共有 範囲を測るために同じフレームの本文を走らせ直すと、
+    # 数え上げる字幕が 1 つ進んで測った本文が表示と違い、進んだ数が後のクリップにも見えた
+    # （#645 のレビュー） 1 フレームに 1 回だけ走らせ、表示の本文で測る
+    from sashimono.engine.render.scripts import ScriptStage
+
+    expanded: list[str] = []
+    original = ScriptStage.expand_text
+
+    def counted(self: ScriptStage, text: str, **options: Any) -> str:
+        result = original(self, text, **options)
+        expanded.append(result)
+        return result
+
+    monkeypatch.setattr(ScriptStage, "expand_text", counted)
+    edge = registry.require("edge_detect").create(manner="aviutl")
+    source = text(text="字<?count = (count or 0) + 1; mes(count)?>")
+    project, clip = project_of(source)
+    track = project.timeline.tracks[0]
+    project = project.with_timeline(
+        replace(project.timeline, tracks=(replace(track, clips=(replace(clip, effects=(edge,)),)),))
+    )
+    renderer = renderer_of(project, gl_context, 4)
+    try:
+        for frame in range(3):
+            renderer.render(frame)
+    finally:
+        renderer.close()
+    assert expanded == ["字1", "字2", "字3"]
+
+
 @pytest.mark.parametrize(
     ("step_x", "step_y", "most"),
     [(0.37, 0.0, SUBPIXEL_STEPS), (0.37, 0.61, SUBPIXEL_STEPS**2)],

@@ -656,6 +656,17 @@ class TestExactBoxAfterReshaping:
         exact = self._exact_seen(gl, (spiral, effect), monkeypatch)
         assert exact == pytest.approx(turned_object((37.5, 37.5, 62.5, 62.5)))
 
+    def test_a_corner_pivot_turns_both_boxes_alike(
+        self, gl: OffscreenGLContext, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 描く側は u_object（1/4 画質で 37〜63）から支点を決める 丸める前の範囲（37.5〜62.5）
+        # から支点を別に求めると、左下を支点にした回転で上端が 72.855 と 73.062 にずれ、縁の
+        # 1 画素の行の覆う割合が 1 より小さく出て不透明度が最大 15% ほどずれた（#645 のレビュー）
+        effect, _ = _mapped("エッジ抽出", **DEFAULTS["エッジ抽出"])
+        spiral = registry.require("spiral").create(angle=30.0, pivot_h="left", pivot_v="bottom")
+        exact = self._exact_seen(gl, (spiral, effect), monkeypatch)
+        assert exact == pytest.approx(turned_object((37.5, 37.5, 62.5, 62.5), (37.0, 37.0)))
+
     def test_an_expanded_square_lines_like_the_export_shrunk(self, gl: OffscreenGLContext) -> None:
         # 広げた入れ物の縁の画素は半ばだけ入れ物に掛かるので、線もその割合で薄める 等倍を
         # 縮めた絵と明るさの合計を比べる 四角の縁は 1/4 画質で合成の画素の真ん中に乗り、

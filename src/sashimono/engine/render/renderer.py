@@ -509,6 +509,12 @@ _EXACT_KINDS: frozenset[tuple[str, str]] = frozenset({("edge_detect", "aviutl")}
 _EXACT_LIMIT = 64
 
 
+def _text_of(source: GeneratedSource) -> str | None:
+    """テキストの本文（埋め込みの Lua を走らせた後の物） テキストでなければ ``None``"""
+    text = source.params.get("text") if source.kind == "text" else None
+    return text if isinstance(text, str) else None
+
+
 def _needs_exact(effect: Effect) -> bool:
     """丸める前の入れ物を要る効果か（:data:`_EXACT_KINDS`）"""
     manner = effect.params.get("manner")
@@ -533,6 +539,10 @@ class _Made:
     #: 位置だけが動くテキスト（:meth:`FrameRenderer._moving_text`）で、字の絵を置いた所
     #: （左, 上, 幅, 高さ） 次のコマはこの所だけを消して絵を使い回す それ以外の絵は ``None``
     sprite_at: tuple[int, int, int, int] | None = None
+    #: 描いた本文（埋め込みの Lua を走らせた後） 丸める前の入れ物を測る絵
+    #: （:meth:`FrameRenderer._exact_box`）は Lua を走らせ直さずこれを使う
+    #: テキストでなければ ``None``
+    text: str | None = None
 
 
 class FrameRenderer:
@@ -1559,7 +1569,12 @@ class FrameRenderer:
             box = hit[1]
         else:
             screen = self._generate(
-                clip, clip.timeline_start + local_frame, self._project.rate, screen=True, keep=False
+                clip,
+                clip.timeline_start + local_frame,
+                self._project.rate,
+                screen=True,
+                keep=False,
+                text=made.text,
             )
             box = None
             if screen is not None:
@@ -2586,6 +2601,7 @@ class FrameRenderer:
         screen: bool = False,
         gpu: bool = True,
         keep: bool = True,
+        text: str | None = None,
     ) -> np.ndarray | None:
         """素材を持たないクリップ（テキスト・図形）の絵を作る
 
@@ -2601,19 +2617,26 @@ class FrameRenderer:
         ``keep`` が偽なら覚えた絵を読みも書きもしない（範囲を測るだけの絵 :meth:`_exact_box`）
         覚えた絵は 1 クリップに 1 枚なので、測る絵で置き換えると表示の絵を毎フレーム作り直す
         位置だけが動くテキストの字は、測る側の棚（:attr:`_measured_sprites`）に取り置く
+        本文に埋め込みの Lua があっても走らせ直さず、表示の絵を描いたときの本文 ``text`` を使う
+        Lua の状態は描く物すべてで共有なので、走らせ直すと測った本文が表示と違ったり、走らせた
+        跡が後のクリップに見えたりする 本文が無ければ測らない（``None``）
         """
         source = clip.source
         if source is None:
             return None
         local_frame = frame - clip.timeline_start
-        text = source.params.get("text") if source.kind == "text" else None
-        if isinstance(text, str) and has_embedded(text):
+        spoken = source.params.get("text") if source.kind == "text" else None
+        if isinstance(spoken, str) and has_embedded(spoken) and not keep:
+            if text is None:
+                return None
+            source = source.with_param("text", text)
+        elif isinstance(spoken, str) and has_embedded(spoken):
             # 埋め込んだ Lua は描くたびに走らせる 時刻で数え上げる字幕のように、
             # フレームごとに文字が変わるため
             stage = self._script_stage()
             if stage is not None:
                 expanded = stage.expand_text(
-                    text,
+                    spoken,
                     frame=local_frame,
                     fps=float(rate.fps),
                     duration=clip.duration,
@@ -2693,7 +2716,7 @@ class FrameRenderer:
             self._generated.pop(clip.id, None)
             screen_width, screen_height = self._project.settings.resolution
             _make_room(self._generated, image, screen_width * screen_height * 4)
-            self._generated[clip.id] = _Made(key, image, framed)
+            self._generated[clip.id] = _Made(key, image, framed, text=_text_of(source))
         return image
 
     def _moving_text(
@@ -2788,6 +2811,7 @@ class FrameRenderer:
             box=box,
             scanned=known,
             sprite_at=(*spot.offset, *size),
+            text=_text_of(source),
         )
         return image
 
