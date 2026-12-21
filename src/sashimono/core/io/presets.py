@@ -71,6 +71,8 @@ FORMAT_NAME = "sashimono-preset"
 #: 版 4 でエフェクトの効き方の欄（``manner`` #597 #598 #602）を足した 0.2.9 までの本体は
 #: 欄を知らずに捨て、AviUtl2 と同じ効き方のグローやノイズを標準の効き方で黙って当てる
 #: 標準でない効き方を選んだエフェクトを持つ物だけ版 4 で書く 版 3 は 0.2.9 が書いたので足さない
+#: 同じ 4 で四隅の変形の AviUtl2 の読み方と、反転の 透明度を反転（``alpha`` #594）も足した
+#: 4 はまだどの公開版も書いていないので版を分けない 前の版は欄を捨てて違う絵を黙って当てる
 FORMAT_VERSION = 4
 #: グラデーションを使う（効き方は標準の）プリセットを書く版
 _GRADIENT_VERSION = 3
@@ -314,7 +316,10 @@ def _version_of(source: GeneratedSource | None, effects: tuple[Effect, ...] = ()
     版 2 までの本体は項目を知らず、図形を単色で、エフェクトを前からの 2 色や「色 1」… で塗る
     """
     held = (*effects, *(e for stroke in (source.strokes if source else ()) for e in stroke.effects))
-    if any(_has_manner(effect) or _has_aviutl_mesh(effect) for effect in held):
+    if any(
+        _has_manner(effect) or _has_aviutl_mesh(effect) or _has_alpha_flip(effect)
+        for effect in held
+    ):
         return FORMAT_VERSION
     if any(_has_stops(effect) for effect in held):
         return _GRADIENT_VERSION
@@ -362,6 +367,13 @@ def _has_aviutl_mesh(effect: Effect) -> bool:
         or _moved_amount(effect.params.get("amount"))
         or _whole(effect.params.get("triangles")) > 0
     )
+
+
+def _has_alpha_flip(effect: Effect) -> bool:
+    """透明度を反転 を入れた反転か（#594） 0.2.9 までの本体は欄を知らずに捨て、透明な所と
+    不透明な所を入れ替えないまま黙って当てる
+    """
+    return effect.kind == "flip" and _checked(effect.params.get("alpha"))
 
 
 def _checked(value: object) -> bool:

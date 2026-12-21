@@ -785,30 +785,23 @@ class ObjApi:
         if in_place is not None:
             # その場で絵を変えるフィルタ 先に積んだ効果は変える前の絵へ掛ける（ぼかしてから
             # 切る・広げる） 掛けられなければ、これも積んで描くときへ回し順を守る（そのときの
-            # 大きさは変える前のまま 透明度反転 は描くときに落ち、互換性レポートに出る）
+            # 大きさは変える前のまま 透明度反転 は GPU の 反転 の 透明度を反転 で掛かる）
             self._settle_effects(f"obj.effect({original})")
-            if not self.state.effects and not self._behind_boundary(original):
+            if not self.state.effects and not self._behind_boundary():
                 in_place(params)
                 return
         self._stack(EffectRequest(kind=kind, params=params, original=original))
 
-    def _behind_boundary(self, original: str) -> bool:
+    def _behind_boundary(self) -> bool:
         """これから積む効果が、まだ掛けていないオフスクリーン描画の後ろか
 
-        後ろなら、その場で絵を変えるフィルタ（クリッピング・領域拡張・リサイズ）も画面へ
-        置いた後の絵に掛ける約束（:attr:`ObjectState.settle_limit`） 置く前の絵をここで
-        切ると、画面の端ではなく絵の端から数えて切る 画面の上では GPU の同じ効果が掛かる
-        （オフスクリーン描画の後ろの効果は画面の大きさの絵を相手にし、端も画面の端）
-        透明度反転 は GPU の 反転 が持たないので、前と同じくここで掛け、順の違いを記録する
+        後ろなら、その場で絵を変えるフィルタ（クリッピング・領域拡張・透明度反転・リサイズ）も
+        画面へ置いた後の絵に掛ける約束（:attr:`ObjectState.settle_limit`） 置く前の絵をここで
+        切ると、画面の端ではなく絵の端から数えて切る 透明度反転 も絵の外（画面の残り）まで
+        入れ替わらない 画面の上では GPU の同じ効果が掛かる（オフスクリーン描画の後ろの効果は
+        画面の大きさの絵を相手にし、端も画面の端）
         """
-        if self.state.settle_limit is None:
-            return False
-        if original == INVERT_EFFECT:
-            self._report.note_missing(
-                "obj.effect(反転) の 透明度反転（オフスクリーン描画の後ろでも画面へ置く前に掛けた）"
-            )
-            return False
-        return True
+        return self.state.settle_limit is not None
 
     def _stack(self, request: EffectRequest) -> None:
         """要求を積む 積める数の上限（:data:`MAX_STACKED_EFFECTS`）を越えたら捨てて記録する"""
@@ -831,7 +824,7 @@ class ObjApi:
         """その場で CPU が掛けるフィルタ 描くときの GPU に任せる物は ``None``
 
         クリッピング と 領域拡張 は、sigma と PSDToolKit が直後に ``obj.w`` や ``obj.getpixel()``
-        で大きさを読む 透明度反転 は GPU の 反転 が持たない
+        で大きさを読む 透明度反転 は sigma が直後に ``alpha_add`` などで重ねて形を作る
         """
         if original == CLIP_EFFECT:
             return self._clip
@@ -966,7 +959,7 @@ class ObjApi:
         # 後の絵から測る AviUtl のぼかしは絵を広げるので、拡大率は広がった絵に掛かる
         self._settle_effects("obj.effect(リサイズ)")
         state = self.state
-        if self._behind_boundary(RESIZE_EFFECT):
+        if self._behind_boundary():
             # 置く前の絵で大きさを変えると、画面の上の効果がその大きさを相手にしてしまう
             # 積んで描くときに掛ける（:meth:`_queued_resize`）
             self._queued_resize(values)

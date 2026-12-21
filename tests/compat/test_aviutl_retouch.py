@@ -712,7 +712,7 @@ class TestReviewedAgain:
         後ろに空の Lua があっても無くても同じ 片方だけ直すと、空の Lua を足すと色が変わる
         """
         tint = registry.require(SCRIPT_CONTROL_KIND).create(
-            source='obj.effect("単色化", "色", 0xff0000, "強さ", 100)'
+            source='obj.effect("単色化", "色", 0xff0000, "強さ", 100, "輝度を保持する", 0)'
         )
         invert = registry.require("invert").create()
         empty = registry.require(SCRIPT_CONTROL_KIND).create(source="obj.ox = 0")
@@ -812,7 +812,9 @@ class TestReviewedThird:
     ) -> None:
         """Lua が効果を付けて描いた絵へ、並びで後ろの反転は後から掛かる 先に掛けると赤のまま"""
         drawn = registry.require(SCRIPT_CONTROL_KIND).create(
-            source='obj.effect("単色化", "色", 0xff0000, "強さ", 100)\nobj.draw()'
+            source=(
+                'obj.effect("単色化", "色", 0xff0000, "強さ", 100, "輝度を保持する", 0)\nobj.draw()'
+            )
         )
         invert = registry.require("invert").create()
         colour = _mean_colour(draw(_square(drawn, invert)))
@@ -892,7 +894,10 @@ class TestReviewedFourth:
         first = registry.require(SCRIPT_CONTROL_KIND).create(source="obj.draw(-100, 0)")
         invert = registry.require("invert").create()
         second = registry.require(SCRIPT_CONTROL_KIND).create(
-            source='obj.effect("単色化", "色", 0xff0000, "強さ", 100)\nobj.draw(100, 0)'
+            source=(
+                'obj.effect("単色化", "色", 0xff0000, "強さ", 100, "輝度を保持する", 0)'
+                "\nobj.draw(100, 0)"
+            )
         )
         colour = _mean_colour(draw(_square(first, invert, second)))
         assert colour[0] > 200 and colour[1] < 60 and colour[2] < 60
@@ -966,14 +971,17 @@ class TestReviewedFifth:
 
         monkeypatch.setattr(scripts_module, "id", lambda value: 1, raising=False)
         first = registry.require(SCRIPT_CONTROL_KIND).create(
-            source='obj.effect("単色化", "色", 0xff0000, "強さ", 100)'
+            source='obj.effect("単色化", "色", 0xff0000, "強さ", 100, "輝度を保持する", 0)'
         )
         second = registry.require(SCRIPT_CONTROL_KIND).create(
             source='obj.load("figure", "四角形", 0xffffff, 100)\nobj.draw(-100, 0)'
         )
         invert = registry.require("invert").create()
         third = registry.require(SCRIPT_CONTROL_KIND).create(
-            source='obj.effect("単色化", "色", 0x0000ff, "強さ", 100)\nobj.draw(100, 0)'
+            source=(
+                'obj.effect("単色化", "色", 0x0000ff, "強さ", 100, "輝度を保持する", 0)'
+                "\nobj.draw(100, 0)"
+            )
         )
         colour = _mean_colour(draw(_square(first, second, invert, third)))
         assert colour[0] < 60 and colour[1] < 60 and colour[2] > 200
@@ -1225,3 +1233,98 @@ class TestReviewedSixth:
         missing, _, _ = global_report.records()
         names = [name for name, _ in missing if "画素 6594" in name]
         assert names == [FIELD_LUA_TAG + "debug_print: 画素 6594"]
+
+
+def _over_white(*effects: Effect) -> Project:
+    """白い画面の上に四角（``effects`` を積む）を重ねた作品 透明な所と黒い所を見分ける"""
+    project = Project.create(ProjectSettings(width=WIDTH, height=HEIGHT, frame_rate=FrameRate(30)))
+    ground = Clip(
+        timeline_start=0,
+        duration=30,
+        source=SHAPE.create(width=float(WIDTH), height=float(HEIGHT), color=(1.0, 1.0, 1.0, 1.0)),
+    )
+    square = Clip(
+        timeline_start=0,
+        duration=30,
+        source=SHAPE.create(width=100.0, height=100.0, color=(1.0, 0.0, 0.0, 1.0)),
+        effects=effects,
+    )
+    tracks = (
+        Track(kind=TrackKind.VIDEO, clips=(ground,)),
+        Track(kind=TrackKind.VIDEO, clips=(square,)),
+    )
+    return project.with_timeline(project.timeline.__class__(rate=project.rate, tracks=tracks))
+
+
+class TestReviewedSixthFollowUp:
+    """PR #649 の 6 回目のレビューの後に残した物"""
+
+    def test_a_flip_given_only_vertical_does_not_flip_sideways(self) -> None:
+        """obj.effect("反転","上下反転",1) は上下だけ 渡さなかった 左右反転 は AviUtl2 の既定の 0
+
+        こちらの効果の既定（左右 真）で埋めると、左右にも裏返る
+        """
+        (effect,) = script_filter_effects("反転", {"上下反転": 1.0})
+        assert effect.params["vertical"] is True
+        assert effect.params["horizontal"] is False
+
+    @pytest.mark.parametrize(
+        ("name", "field", "expected"),
+        [
+            # AviUtl2 v2.1.6a が保存した初期値 範囲 5・輝度を保持する 1・サイズ 12・強さ 40
+            ("ぼかし", "radius", 5.0),
+            ("単色化", "keep_luma", True),
+            ("モザイク", "size", 12.0),
+            ("グロー", "intensity", 40.0),
+        ],
+    )
+    def test_items_not_given_take_the_aviutl2_defaults(
+        self, name: str, field: str, expected: float | bool
+    ) -> None:
+        """渡さなかった項目は AviUtl2 の初期値で掛かる こちらの既定とは数が違う"""
+        (effect,) = script_filter_effects(name, {})[:1]
+        value = effect.params[field]
+        assert (value.static if isinstance(value, AnimatedValue) else value) == expected
+
+    def test_the_alias_alpha_inversion_is_read(self) -> None:
+        """エイリアスの 反転 の 透明度反転 は 反転 の 透明度を反転 へ写る 前は記録に回って落ちた"""
+        effect, report = _one("反転\n上下反転=0\n左右反転=0\n輝度反転=0\n色相反転=0\n透明度反転=1")
+        assert effect.kind == "flip"
+        assert effect.params["alpha"] is True
+        assert effect.params["horizontal"] is False
+        assert not any("透明度反転" in line for line in report.lines())
+
+    def test_a_preset_with_alpha_inversion_is_refused_by_older_versions(self) -> None:
+        """透明度を反転 を入れた反転は版 4 で書く 前の版は欄を捨て、入れ替えないまま当てる"""
+        definition = registry.require("flip")
+        inverted = Preset(name="反転", effects=(definition.create(alpha=True),)).to_dict()
+        plain = Preset(name="反転", effects=(definition.create(),)).to_dict()
+        assert inverted["version"] == PRESET_VERSION
+        assert plain["version"] == 1
+
+    def test_alpha_inversion_after_offscreen_turns_the_rest_of_the_screen(
+        self, draw: Callable[[Project], np.ndarray]
+    ) -> None:
+        """オフスクリーン描画の後ろの Lua の 透明度反転 は、画面へ置いた後の絵に GPU で掛かる
+
+        置く前の絵に掛けると四角の大きさの中だけが入れ替わり、絵の外の白い地が見えたまま残る
+        画面の大きさの入れ物に掛かれば、透明だった画面の残りが黒く不透明になり地を隠す
+        """
+        offscreen = registry.require(OFFSCREEN_KIND).create()
+        lua = _field('obj.effect("反転", "透明度反転", 1)')
+        image = draw(_over_white(offscreen, lua)).astype(int)
+        corner = image[10, 10, :3]
+        middle = image[HEIGHT // 2, WIDTH // 2, :3]
+        assert corner.max() < 30
+        # 四角は不透明だったので透明になり、白い地が見える
+        assert middle.min() > 225
+
+    def test_the_effect_list_for_ai_shows_alpha_inversion(self) -> None:
+        """AI が読むエフェクトの一覧に 反転 の 透明度を反転 が出る 出ないと AI が掛けられない"""
+        from sashimono.ai.operations import _list_effects
+
+        listed = _list_effects(None, {"kind": "flip"})  # type: ignore[arg-type]
+        assert isinstance(listed, dict)
+        (row,) = listed["effects"]
+        names = {parameter["name"]: parameter for parameter in row["parameters"]}
+        assert names["alpha"]["type"] == "check"

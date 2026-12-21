@@ -980,6 +980,7 @@ _FLIP = _shader(
     """
 uniform bool horizontal;
 uniform bool vertical;
+uniform bool alpha;
 
 void main() {
     // 絵の中心を軸に裏返す
@@ -987,7 +988,12 @@ void main() {
     vec2 p = v_uv * u_size - centre;
     if (horizontal) p.x = -p.x;
     if (vertical) p.y = -p.y;
-    frag_color = sample_pixel(centre + p);
+    vec4 colour = sample_pixel(centre + p);
+    // 透明度だけを入れ替え、色はそのまま残す（AviUtl の 透明度反転） 透明だった所は持っていた
+    // 色（何も無い所なら黒）で不透明になる オフスクリーン描画の後ろでは画面の大きさの入れ物に
+    // 掛かるので、絵の外も含めて入れ替わる
+    if (alpha) colour.a = 1.0 - colour.a;
+    frag_color = colour;
 }
 """
 )
@@ -1280,6 +1286,9 @@ def register_optics_effects() -> None:
             parameters=(
                 CheckSpec("horizontal", tr_later("左右"), True),
                 CheckSpec("vertical", tr_later("上下"), False),
+                # 既定は切 AviUtl2 の 反転 の 透明度反転 を写す先（#594） 足す前の作品と
+                # クリップが最初から持つ左右反転は、この欄を持たないまま前と同じ絵で描く
+                CheckSpec("alpha", tr_later("透明度を反転"), False),
             ),
             fragment_shader=_FLIP,
             moves_edges=flipped_edges,
@@ -1287,7 +1296,7 @@ def register_optics_effects() -> None:
             screen_before=flipped_edges,
             # どちらも裏返さなければ絵は変わらない クリップが最初から持つ左右反転は
             # この値で付く（:mod:`sashimono.core.commands.fixed`）
-            idle_when=(("horizontal", False), ("vertical", False)),
+            idle_when=(("horizontal", False), ("vertical", False), ("alpha", False)),
         ),
         EffectDefinition(
             kind="after_image",

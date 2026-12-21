@@ -1002,6 +1002,9 @@ SIXTH_DEFAULTS: dict[str, list[str]] = {
         "クリッピング", 上="0", 下="0", 左="0", 右="0", 中心の位置を変更="0"
     ),
     "縁取り": filter_block("縁取り", サイズ="5", ぼかし="5", 縁色="ffffff", パターン画像=""),
+    "反転": filter_block(
+        "反転", 上下反転="0", 左右反転="0", 輝度反転="0", 色相反転="0", 透明度反転="0"
+    ),
 }
 
 
@@ -1201,8 +1204,18 @@ def probes_sixth(folder: Path) -> tuple[Probe, ...]:
         ("f6sc05_draw", "obj.draw(-300,0) obj.draw(300,0)"),
         ("f6sc06_lines", "obj.ox=100\\nobj.oy=-100"),
         ("f6sc07_track", "obj.ox=obj.x+obj.w"),
+        # 渡さなかった項目の既定（PR #649 の 6 回目の後） 上下だけを渡した 反転 と、何も渡さない
+        # ぼかし 上下だけなら左右は裏返らず、ぼかしは 範囲 5 で掛かるかを読む
+        ("f6sc08_flip_v", 'obj.effect("反転","上下反転",1)'),
+        ("f6sc09_blur_default", 'obj.effect("ぼかし")'),
     ):
-        add(name, white, _with(sc, スクリプト=script))
+        add(name, patches if name == "f6sc08_flip_v" else white, _with(sc, スクリプト=script))
+    # 透明度反転 を オフスクリーン描画 の後ろで掛けると、絵の外（画面の残り）も入れ替わるか
+    alpha = _with(sc, スクリプト='obj.effect("反転","透明度反転",1)')
+    add("f6sc10_off_alpha", white, of, alpha)
+    add("f6sc11_alpha", white, alpha)
+    add("f6iv01_alpha", white, _with(d["反転"], 透明度反転="1"))
+    add("f6iv02_off_alpha", white, of, _with(d["反転"], 透明度反転="1"))
     return tuple(found)
 
 
