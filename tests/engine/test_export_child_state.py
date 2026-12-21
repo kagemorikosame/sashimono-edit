@@ -252,7 +252,6 @@ MODULE_GLOBALS = {
     ("compat/aviutl/catalog.py", "_builtin_enabled"): "渡す",
     ("compat/aviutl/catalog.py", "_user_shaders"): "渡す",
     # 一覧と設定が変わった回数 そのプロセスの中で比べるだけで、子は子で数える
-    ("compat/aviutl/catalog.py", "_generation"): "要らない",
     # スクリプトの一覧 置き場は設定に依らないので、子は :meth:`AviUtlRuntime.apply` で読み直す
     ("compat/aviutl/catalog.py", "_catalog"): "子で読む",
     # 見本の設定を試すときだけ指す置き場 アプリは書き換えない

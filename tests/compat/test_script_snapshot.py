@@ -1,0 +1,372 @@
+"""書き出しが描く台本の写し（#593 :mod:`sashimono.compat.aviutl.snapshot`）
+
+書き出しは始めに台本・モジュール・設定の写しを取り、描く間はそれだけを見る 試験は、プレビューで
+走らせた時の記録と写しの比べ方、写しで走らせた時にファイルや一覧を読み直さないことを確かめる
+"""
+
+from __future__ import annotations
+
+import hashlib
+import pickle
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from sashimono.compat.aviutl import catalog as catalog_module
+from sashimono.compat.aviutl import native, plugin
+from sashimono.compat.aviutl import runtime as runtime_module
+from sashimono.compat.aviutl import snapshot as snapshot_module
+from sashimono.compat.aviutl.catalog import (
+    ScriptCatalog,
+    script_catalog,
+    set_script_catalog,
+    set_user_shader_setting,
+)
+from sashimono.compat.aviutl.objapi import ObjectState
+from sashimono.compat.aviutl.report import CompatibilityReport
+from sashimono.compat.aviutl.runtime import LuaScriptRuntime, blank_image
+from sashimono.compat.aviutl.snapshot import (
+    ScriptSnapshot,
+    entry_digest,
+    file_digest,
+    take_snapshot,
+)
+from sashimono.effects.definition import registry
+
+KIND = "aviutl:写す.anm2:0"
+OTHER = "aviutl:ほか.anm2:0"
+USES_HELPER = 'local h = require("helper")\nobj.alpha = h.alpha\n'
+
+
+@pytest.fixture
+def shared(monkeypatch: pytest.MonkeyPatch) -> Callable[..., ScriptCatalog]:
+    """共有の一覧を差し替える口 試験の後で一覧・登録簿・設定を戻す"""
+    monkeypatch.setattr(catalog_module, "_catalog", catalog_module._catalog)
+    monkeypatch.setattr(catalog_module, "_user_shaders", catalog_module._user_shaders)
+    monkeypatch.setattr(registry, "_definitions", dict(registry._definitions))
+
+    def use(*, roots: tuple[Path, ...] = (), **bodies: str) -> ScriptCatalog:
+        catalog = ScriptCatalog(roots=roots)
+        names = {"main": KIND, "other": OTHER}
+        for key, body in bodies.items():
+            catalog.add_text(names[key], body)
+        set_script_catalog(catalog)
+        return catalog
+
+    return use
+
+
+def _run(runtime: LuaScriptRuntime, source: str, kind: str, folder: Path | None = None) -> float:
+    """台本を走らせ、``obj.alpha`` を返す 失敗したら落とす"""
+    state = ObjectState(image=blank_image(4, 4))
+    result = runtime.run(source, state, folder=folder, kind=kind)
+    assert not result.failed, result.message
+    return state.alpha
+
+
+def _preview(roots: tuple[Path, ...]) -> LuaScriptRuntime:
+    """プレビューの描画係と同じく、写しを持たないランタイム"""
+    runtime = LuaScriptRuntime(report=CompatibilityReport())
+    runtime.set_roots(roots)
+    return runtime
+
+
+def _drawing(snapshot: ScriptSnapshot) -> LuaScriptRuntime:
+    """書き出しの描画係と同じく、写しで走らせるランタイム"""
+    runtime = LuaScriptRuntime(report=CompatibilityReport())
+    runtime.set_roots(snapshot.roots)
+    runtime.use_snapshot(snapshot)
+    return runtime
+
+
+class TestDigest:
+    def test_a_file_is_hashed_in_pieces(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """壊れると、大きい DLL の要約を作るたびに丸ごとメモリへ読む
+        （上限で切ると変化に気付かない）"""
+        data = bytes(range(256)) * 41
+        target = tmp_path / "big.mod2"
+        target.write_bytes(data)
+        monkeypatch.setattr(snapshot_module, "_CHUNK", 1000)
+
+        def whole(*_args: object) -> bytes:
+            raise AssertionError("丸ごと読んだ")
+
+        monkeypatch.setattr(Path, "read_bytes", whole)
+        assert file_digest(target) == hashlib.sha256(data).hexdigest()
+        target.write_bytes(data[:-1] + b"\0")
+        assert file_digest(target) != hashlib.sha256(data).hexdigest()
+
+    def test_an_oversized_lua_module_is_not_copied(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """壊れると、上限を超えたモジュールを写しへ丸ごと読み、子へ送るのにメモリを使い切る"""
+        (tmp_path / "helper.lua").write_text("return { alpha = 0.5 }\n", "utf-8")
+        monkeypatch.setattr(snapshot_module, "FILE_LIMIT", 8)
+        copied = snapshot_module.read_module(tmp_path / "helper.lua", native=False)
+        assert copied.data is None
+        # 要約は大きさに関わらず作る 後で中身が変わったことには気付ける
+        assert copied.digest == file_digest(tmp_path / "helper.lua")
+        snapshot = ScriptSnapshot({}, roots=(tmp_path,))
+        runtime = _drawing(snapshot)
+        assert _run(
+            runtime, 'local h = require("helper")\nobj.alpha = h and 0.1 or 0.9\n', KIND
+        ) == (pytest.approx(0.9))
+        assert any("helper.lua" in name for name in runtime._report.failures)
+
+    def test_the_digest_of_a_script_covers_body_and_trust(
+        self, shared: Callable[..., ScriptCatalog]
+    ) -> None:
+        """壊れると、本文や本体の印（シェーダを走らせるか）が変わっても同じ台本と見なす"""
+        catalog = shared(main="obj.draw()\n")
+        entry = catalog.get(KIND)
+        assert entry is not None
+        assert entry_digest(entry) == entry_digest(entry)
+        assert entry_digest(entry) != entry_digest(catalog.add_text(KIND, "obj.alpha = 0\n"))
+        from dataclasses import replace
+
+        assert entry_digest(entry) != entry_digest(replace(entry, trusted=not entry.trusted))
+
+
+class TestPreviewRecords:
+    def test_a_cached_module_brings_its_own_reads(
+        self, tmp_path: Path, shared: Callable[..., ScriptCatalog]
+    ) -> None:
+        """壊れると、控えから返したモジュールの先（leaf）を後の台本が使った物として覚えず、
+        leaf だけを書き換えた後の書き出しを断らない"""
+        (tmp_path / "mid.lua").write_text(
+            'local leaf = require("leaf")\nreturn { alpha = leaf.alpha }\n', "utf-8"
+        )
+        (tmp_path / "leaf.lua").write_text("return { alpha = 0.5 }\n", "utf-8")
+        shared(main="obj.draw()\n", other="obj.draw()\n")
+        runtime = _preview((tmp_path,))
+        body = 'local m = require("mid")\nobj.alpha = m.alpha\n'
+        assert _run(runtime, body, KIND) == pytest.approx(0.5)
+        assert _run(runtime, body, OTHER) == pytest.approx(0.5)
+        leaf = str((tmp_path / "leaf.lua").resolve())
+        assert leaf in snapshot_module._runs[OTHER].files
+        (tmp_path / "leaf.lua").write_text("return { alpha = 1.0 }\n", "utf-8")
+        assert take_snapshot([OTHER]).differs_from_preview()
+
+    def test_the_digest_is_of_the_bytes_that_ran(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shared: Callable[..., ScriptCatalog]
+    ) -> None:
+        """壊れると、走らせた後に読み直して要約を作り、間に保存された新しい本文の要約が付く
+        プレビューは古い本文で描いたのに、写しの新しい本文と同じに見えて断らない"""
+        helper = tmp_path / "helper.lua"
+        helper.write_text("return { alpha = 0.5 }\n", "utf-8")
+        shared(main="obj.draw()\n")
+        original = snapshot_module.read_module
+
+        def saved_right_after(path: Path, *, native: bool) -> Any:
+            copied = original(path, native=native)
+            helper.write_text("return { alpha = 1.0 }\n", "utf-8")
+            return copied
+
+        monkeypatch.setattr(runtime_module, "read_module", saved_right_after)
+        assert _run(_preview((tmp_path,)), USES_HELPER, KIND) == pytest.approx(0.5)
+        assert take_snapshot([KIND]).differs_from_preview()
+
+    def test_a_plugin_module_is_recorded(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shared: Callable[..., ScriptCatalog]
+    ) -> None:
+        """壊れると、汎用プラグインの DLL を差し替えても、プレビューと違う DLL で書き上げる"""
+        library = tmp_path / "fake.aux2"
+        library.write_bytes(b"MZ first")
+        monkeypatch.setattr(native, "enabled", lambda: True)
+        monkeypatch.setattr(
+            plugin, "script_module", lambda name, **_: SimpleNamespace(path=library, names=())
+        )
+        shared(main="obj.draw()\n")
+        _run(_preview(()), 'local m = obj.module("fake")\nobj.alpha = m and 0.5 or 0.1\n', KIND)
+        assert not take_snapshot([KIND]).differs_from_preview()
+        library.write_bytes(b"MZ second")
+        assert take_snapshot([KIND]).differs_from_preview()
+
+    def test_unused_scripts_do_not_refuse(
+        self, tmp_path: Path, shared: Callable[..., ScriptCatalog]
+    ) -> None:
+        """壊れると、作品が描かない台本の読んだモジュールが変わっただけで書き出しを断る"""
+        (tmp_path / "helper.lua").write_text("return { alpha = 0.5 }\n", "utf-8")
+        shared(main="obj.draw()\n", other="obj.draw()\n")
+        _run(_preview((tmp_path,)), USES_HELPER, OTHER)
+        (tmp_path / "helper.lua").write_text("return { alpha = 1.0 }\n", "utf-8")
+        assert not take_snapshot([KIND]).differs_from_preview()
+        assert take_snapshot([KIND, OTHER]).differs_from_preview()
+
+    def test_a_changed_body_is_found_once_at_the_start(
+        self, shared: Callable[..., ScriptCatalog]
+    ) -> None:
+        """壊れると、プレビューの後に台本の本文が入れ替わっても、確かめた絵と別の絵を書き出す"""
+        catalog = shared(main="obj.draw()\n")
+        entry = catalog.get(KIND)
+        assert entry is not None
+        snapshot_module.note_run(KIND, entry)
+        assert not take_snapshot([KIND]).differs_from_preview()
+        script_catalog().add_text(KIND, "obj.alpha = 0.5\nobj.draw()\n")
+        assert take_snapshot([KIND]).differs_from_preview()
+
+
+class TestDrawingFromTheSnapshot:
+    def test_a_module_changed_during_export_is_not_seen(
+        self, tmp_path: Path, shared: Callable[..., ScriptCatalog]
+    ) -> None:
+        """壊れると、書き出しの途中でモジュールを書き換えた（そして戻した）時、前と後の
+        本文で描いたコマが混ざる 写しで描けば、終わりに比べなくても最初の本文のまま"""
+        helper = tmp_path / "helper.lua"
+        helper.write_text("return { alpha = 0.5 }\n", "utf-8")
+        shared(main="obj.draw()\n", roots=(tmp_path,))
+        _run(_preview((tmp_path,)), USES_HELPER, KIND)
+        snapshot = take_snapshot([KIND])
+        helper.write_text("return { alpha = 1.0 }\n", "utf-8")
+        runtime = _drawing(snapshot)
+        assert _run(runtime, USES_HELPER, KIND, folder=tmp_path) == pytest.approx(0.5)
+        runtime.reset()
+        runtime.use_snapshot(snapshot)
+        helper.write_text("return { alpha = 0.5 }\n", "utf-8")
+        assert _run(runtime, USES_HELPER, KIND, folder=tmp_path) == pytest.approx(0.5)
+        assert snapshot.refused is None
+
+    def test_the_child_does_not_look_the_name_up_again(
+        self, tmp_path: Path, shared: Callable[..., ScriptCatalog]
+    ) -> None:
+        """壊れると、子が名前を探し直し、後から台本の隣に置かれた同じ名前のモジュールを選ぶ"""
+        root = tmp_path / "root"
+        own = tmp_path / "own"
+        root.mkdir()
+        own.mkdir()
+        (root / "helper.lua").write_text("return { alpha = 0.5 }\n", "utf-8")
+        shared(main="obj.draw()\n", roots=(root,))
+        _run(_preview((root,)), USES_HELPER, KIND, folder=own)
+        # 子へ渡すのと同じく、いったんバイト列にして戻す
+        snapshot = pickle.loads(pickle.dumps(take_snapshot([KIND])))
+        (own / "helper.lua").write_text("return { alpha = 1.0 }\n", "utf-8")
+        assert _run(_drawing(snapshot), USES_HELPER, KIND, folder=own) == pytest.approx(0.5)
+        # 写しが無ければ、先に見る台本の隣の物を選ぶ（試験が探し方の向きを取り違えていない）
+        assert _run(_preview((root,)), USES_HELPER, KIND, folder=own) == pytest.approx(1.0)
+
+    def test_settings_are_taken_at_the_start(self, shared: Callable[..., ScriptCatalog]) -> None:
+        """壊れると、書き出しの途中で設定画面のシェーダの許可を変えた所から別の描き方になる"""
+        from sashimono.engine.render.scripts import ScriptStage
+
+        shared(main="obj.draw()\n")
+        set_user_shader_setting(False)
+        snapshot = take_snapshot([KIND])
+        stage = ScriptStage(snapshot, screen=(16, 16))
+        try:
+            set_user_shader_setting(True)
+            assert stage._user_shaders() is False
+        finally:
+            stage.close()
+
+    def test_a_replaced_plugin_refuses_the_export(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shared: Callable[..., ScriptCatalog]
+    ) -> None:
+        """壊れると、写しを取った後に差し替えた汎用プラグインの DLL で黙って描く"""
+        library = tmp_path / "fake.aux2"
+        library.write_bytes(b"MZ first")
+        monkeypatch.setattr(native, "enabled", lambda: True)
+        monkeypatch.setattr(
+            plugin, "script_module", lambda name, **_: SimpleNamespace(path=library, names=())
+        )
+        shared(main="obj.draw()\n")
+        body = 'local m = obj.module("fake")\nobj.alpha = m and 0.5 or 0.1\n'
+        _run(_preview(()), body, KIND)
+        snapshot = take_snapshot([KIND])
+        library.write_bytes(b"MZ second")
+        assert _run(_drawing(snapshot), body, KIND) == pytest.approx(0.1)
+        assert snapshot.refused is not None
+
+    def test_a_plugin_that_appears_later_is_not_used(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shared: Callable[..., ScriptCatalog]
+    ) -> None:
+        """壊れると、プレビューではファイルの .mod2 を使った台本が、
+        後から置かれたプラグインで描く"""
+        found: list[Any] = [None]
+        monkeypatch.setattr(native, "enabled", lambda: True)
+        monkeypatch.setattr(plugin, "script_module", lambda name, **_: found[0])
+        (tmp_path / "fake.lua").write_text("return { alpha = 0.5 }\n", "utf-8")
+        shared(main="obj.draw()\n", roots=(tmp_path,))
+        body = 'local m = obj.module("fake")\nobj.alpha = m.alpha or 0.1\n'
+        _run(_preview((tmp_path,)), body, KIND)
+        snapshot = take_snapshot([KIND])
+        found[0] = SimpleNamespace(path=tmp_path / "fake.aux2", names=())
+        assert _run(_drawing(snapshot), body, KIND) == pytest.approx(0.5)
+        assert snapshot.refused is None
+
+
+class TestIndependentScan:
+    def test_an_independent_scan_keeps_the_shared_definitions(
+        self, tmp_path: Path, shared: Callable[..., ScriptCatalog]
+    ) -> None:
+        """壊れると、別の置き場を単独で走査しただけで、共有の一覧の有効な定義が登録簿から消える"""
+        good = tmp_path / "good"
+        bad = tmp_path / "bad"
+        good.mkdir()
+        bad.mkdir()
+        (good / "同じ.anm2").write_text("--track0:量,0,10,5\nobj.draw()\n", "utf-8")
+        (bad / "同じ.anm2").write_text(
+            "--track0:量,0,10,5\n--track0:量,0,10,5\nobj.draw()\n", "utf-8"
+        )
+        shared_catalog = ScriptCatalog(roots=(good,))
+        shared_catalog.scan()
+        set_script_catalog(shared_catalog)
+        (identifier,) = shared_catalog.entries()
+        assert registry.get(identifier) is not None
+        alone = ScriptCatalog(roots=(bad,))
+        alone.scan()
+        assert identifier not in alone.entries()
+        assert registry.get(identifier) is not None
+
+
+@pytest.fixture(autouse=True)
+def _no_snapshot_left() -> Iterator[None]:
+    """使い回すランタイムに写しを残したまま、ほかの試験へ渡さない"""
+    yield
+    with runtime_module._IDLE_LOCK:
+        for runtime in runtime_module._IDLE_RUNTIMES:
+            assert runtime._snapshot is None
+
+
+def test_only_drawn_scripts_are_taken() -> None:
+    """壊れると、切った効果や置いていないシーンの台本まで写しへ入れ、描かない台本が
+    プレビューの後に変わっただけで書き出しを断る"""
+    from dataclasses import replace
+
+    from sashimono.core.model import Clip, Effect, Project, ProjectSettings
+    from sashimono.core.model.project import Scene
+    from sashimono.core.model.timeline import Track, TrackKind
+    from sashimono.core.timebase import FrameRate
+    from sashimono.engine.package.plan import drawn_script_kinds
+
+    def kind(name: str) -> str:
+        return f"aviutl:{name}.anm2:0"
+
+    def clip(*names: str, enabled: bool = True) -> Clip:
+        effects = tuple(
+            Effect(kind=kind(name), params={}, enabled=name != "切った") for name in names
+        )
+        return Clip(timeline_start=0, duration=30, effects=effects, enabled=enabled)
+
+    def timeline_of(project: Project, *clips: Clip) -> object:
+        tracks = tuple(
+            Track(kind=TrackKind.MIXED, name=f"レイヤー {index}", clips=(each,))
+            for index, each in enumerate(clips)
+        )
+        return replace(project.timeline, tracks=tracks)
+
+    project = Project.create(ProjectSettings(frame_rate=FrameRate(30)))
+    placed = Scene(name="置いた", timeline=timeline_of(project, clip("中")))  # type: ignore[arg-type]
+    unplaced = Scene(name="置かない", timeline=timeline_of(project, clip("外")))  # type: ignore[arg-type]
+    main = timeline_of(
+        project,
+        clip("本編", "切った"),
+        clip("切ったクリップ", enabled=False),
+        Clip(timeline_start=30, duration=30, scene_id=placed.id),
+    )
+    project = replace(project, timeline=main, scenes=(placed, unplaced))  # type: ignore[arg-type]
+    assert drawn_script_kinds(project) == (kind("本編"), kind("中"))

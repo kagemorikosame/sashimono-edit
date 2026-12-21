@@ -46,6 +46,7 @@ __all__ = [
     "REENCODE_NOTE",
     "REENCODE_NOTE_TEMPLATE",
     "Usage",
+    "drawn_script_kinds",
     "editing_media",
     "file_fields",
     "file_paths",
@@ -53,7 +54,6 @@ __all__ = [
     "fonts_used",
     "map_paths",
     "media_spans",
-    "script_kinds",
     "scripts_used",
     "unknown_kinds",
     "usage",
@@ -263,15 +263,48 @@ def _note_fonts(
                 seen.setdefault(value, None)
 
 
-def script_kinds(project: Project) -> tuple[str, ...]:
-    """作品が使う AviUtl のスクリプトの種類の名前（重なりを除いて出てきた順）
+def drawn_script_kinds(project: Project) -> tuple[str, ...]:
+    """書き出しが実際に描く AviUtl のスクリプトの種類の名前（重なりを除いて出てきた順）
 
-    :func:`scripts_used` はファイルごとにまとめるが、こちらは効果ごと（``aviutl:…:名前``）
-    書き出しの子が親と同じ台本を読んだかを比べるのに使う（``export_job.AviUtlRuntime``）
+    本編から、置いたシーンのクリップをたどって数える 切った効果・切ったクリップ・どこにも
+    置いていないシーンは描かないので数えない 書き出しの写し
+    （:mod:`sashimono.compat.aviutl.snapshot`）に入れる台本で、数え過ぎると描かない台本の
+    書き換えで書き出しを断る
     """
-    kinds = [effect.kind for effect in _all_effects(project)]
-    kinds += [source.kind for source in _sources(project)]
-    return tuple(dict.fromkeys(kind for kind in kinds if kind.startswith(SCRIPT_PREFIX)))
+    seen: dict[str, None] = {}
+    visited: set[object] = set()
+
+    def note(kind: str) -> None:
+        if kind.startswith(SCRIPT_PREFIX):
+            seen.setdefault(kind, None)
+
+    def walk(timeline: Timeline) -> None:
+        for track in timeline.tracks:
+            for effect in track.effects:
+                if effect.enabled:
+                    note(effect.kind)
+            for clip in track.clips:
+                if not clip.enabled:
+                    continue
+                for effect in (*clip.effects, *clip.after_effects):
+                    if effect.enabled:
+                        note(effect.kind)
+                if clip.source is not None:
+                    note(clip.source.kind)
+                    for stroke in clip.source.strokes:
+                        if not stroke.enabled:
+                            continue
+                        for effect in stroke.effects:
+                            if effect.enabled:
+                                note(effect.kind)
+                if clip.scene_id is not None and clip.scene_id not in visited:
+                    visited.add(clip.scene_id)
+                    scene = project.find_scene(clip.scene_id)
+                    if scene is not None:
+                        walk(scene.timeline)
+
+    walk(project.timeline)
+    return tuple(seen)
 
 
 def scripts_used(project: Project) -> tuple[str, ...]:

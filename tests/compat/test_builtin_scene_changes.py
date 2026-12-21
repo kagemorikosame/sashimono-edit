@@ -21,8 +21,6 @@ from sashimono.compat.aviutl.catalog import (
     builtin_script_folder,
     is_aviutl2_install,
     script_catalog,
-    script_digests,
-    script_generation,
     set_builtin_script_setting,
     set_script_catalog,
     set_user_shader_setting,
@@ -188,18 +186,6 @@ class TestRescan:
         catalog.scan()
         assert seen and all(count == 2 for count in seen)
         assert catalog._entries is not held
-
-    def test_the_shared_list_counts_its_changes(self, install: Path) -> None:
-        # 同じプロセスの書き出しは、この数が変わったら途中で台本が入れ替わったと分かる
-        catalog = ScriptCatalog(roots=(), builtin=install)
-        set_script_catalog(catalog)
-        before = script_generation()
-        catalog.scan()
-        assert script_generation() > before
-        other = ScriptCatalog(roots=(), builtin=install)
-        settled = script_generation()
-        other.scan()
-        assert script_generation() == settled
 
 
 def _recording(seen: list[dict[str, object]]) -> Callable[..., ScriptResult]:
@@ -389,44 +375,6 @@ class TestRegister:
         assert catalog_module._catalog is None
 
 
-class TestModules:
-    """``require`` で読むモジュールも、台本と同じく書き換わったかを比べる"""
-
-    @pytest.fixture(autouse=True)
-    def _forget(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """覚えたモジュールをほかの試験へ持ち越さない"""
-        monkeypatch.setattr(catalog_module, "_module_reads", {})
-
-    def test_a_module_read_is_kept_for_the_script(self, tmp_path: Path) -> None:
-        # 壊れると、モジュールだけを書き換えても要約が同じで、子が別の値で描いても気付かない
-        (tmp_path / "helper.lua").write_text("return { alpha = 0.5 }\n", "utf-8")
-        runtime = LuaScriptRuntime(report=CompatibilityReport())
-        runtime.set_roots((tmp_path,))
-        kind = "aviutl:モジュールを読む.anm2:0"
-        result = runtime.run(
-            'local h = require("helper")\nobj.alpha = h.alpha\n',
-            ObjectState(image=blank_image(4, 4)),
-            folder=tmp_path,
-            kind=kind,
-        )
-        assert not result.failed, result.message
-        ((path, digest),) = catalog_module.module_digests([kind])
-        assert Path(path) == (tmp_path / "helper.lua").resolve() and digest
-        used = catalog_module.UsedScripts(scripts=((kind, "x"),), modules=((path, digest),))
-        assert not catalog_module.changed_modules(used.modules)
-        (tmp_path / "helper.lua").write_text("return { alpha = 1.0 }\n", "utf-8")
-        assert catalog_module.changed_modules(used.modules) == (path,)
-
-    def test_rescanning_forgets_the_modules(self, install: Path) -> None:
-        # 読み直した後も前に読んだ中身を覚えていると、書き換えたモジュールを読み直しても
-        # 書き出しが断り続ける
-        catalog_module.note_module_read("aviutl:覚えた.anm2:0", install / "m.lua", "x")
-        shared = ScriptCatalog(roots=(), builtin=install)
-        set_script_catalog(shared)
-        shared.scan()
-        assert catalog_module.module_digests(["aviutl:覚えた.anm2:0"]) == ()
-
-
 class TestPublish:
     def test_a_shared_rescan_registers_before_it_is_seen(self, install: Path) -> None:
         # 壊れると、一覧と数を入れ替えた後で定義を入れるので、その間に描くと新しい本文に
@@ -455,44 +403,6 @@ class TestPublish:
         finally:
             stage.close()
         assert [round(call.alpha, 3) for call in draws] == [0.7]
-
-
-class TestDigests:
-    def test_the_same_scripts_give_the_same_digest(self, install: Path) -> None:
-        # 読み直すたびに要約が変わると、書き出しの子が毎回断る
-        first = ScriptCatalog(roots=(), builtin=install)
-        first.scan()
-        set_script_catalog(first)
-        kinds = [entry.identifier for entry in first.all()] + ["aviutl:無い.anm2:0"]
-        before = script_digests(kinds)
-        second = ScriptCatalog(roots=(), builtin=install)
-        second.scan()
-        set_script_catalog(second)
-        assert script_digests(kinds) == before
-        assert before[-1] == ("aviutl:無い.anm2:0", "")
-        assert all(value for _, value in before[:-1])
-
-    def test_a_changed_body_or_trust_changes_the_digest(self, install: Path) -> None:
-        # 本文が書き換わる・本体の印が外れる（シェーダを走らせるかが変わる）と絵が変わりうる
-        first = ScriptCatalog(roots=(), builtin=install)
-        first.scan()
-        set_script_catalog(first)
-        kinds = [entry.identifier for entry in first.all()]
-        before = script_digests(kinds)
-        (install / "aviutl2.txt").unlink()
-        untrusted = ScriptCatalog(roots=(), builtin=install)
-        untrusted.scan()
-        set_script_catalog(untrusted)
-        assert script_digests(kinds) != before
-        _mark_install(install)
-        (install / "script.scn2").write_text(BUILTIN.replace("0.5", "0.25"), "utf-8")
-        edited = ScriptCatalog(roots=(), builtin=install)
-        edited.scan()
-        set_script_catalog(edited)
-        changed = dict(script_digests(kinds))
-        assert [kind for kind, value in before if changed[kind] != value] == [
-            kind for kind in kinds if kind.endswith(":塗る(シーンチェンジ)")
-        ]
 
 
 class TestMapping:

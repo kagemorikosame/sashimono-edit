@@ -134,7 +134,7 @@
     "先読みの深さは 0 から {limit} までの整数: {value}": "Prefetch depth must be an integer from 0 to {limit}: {value}",
     "書き出しを中止した": "Export was cancelled",
     "色のタグは BT.709 に固定している オプションでは変えられない: {names}": "Color tags are fixed to BT.709 and can't be changed with options: {names}",
-    "書き出しの途中で AviUtl の台本の一覧か設定が変わった もう一度書き出してください": "The AviUtl script list or its settings changed during the export. Please export again.",
-    "プレビューの後に AviUtl の台本が書き換わった 台本を読み直してから書き出してください": "The AviUtl scripts changed after the preview. Rescan the scripts and export again."
+    "プレビューの後に AviUtl の台本が書き換わった 台本を読み直してから書き出してください": "The AviUtl scripts changed after the preview. Rescan the scripts and export again.",
+    "書き出しに使う AviUtl の DLL が書き出しの始めと違う もう一度書き出してください: {reason}": "An AviUtl DLL used by the export differs from the one at the start of the export. Export again: {reason}"
   }
 }

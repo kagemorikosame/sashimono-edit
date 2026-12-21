@@ -19,9 +19,11 @@ from OpenGL import GL
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage
 
+from sashimono.compat.aviutl.catalog import ScriptCatalog
 from sashimono.compat.aviutl.embedded import has_embedded
 from sashimono.compat.aviutl.objapi import DrawCall
 from sashimono.compat.aviutl.report import global_report
+from sashimono.compat.aviutl.snapshot import ScriptSnapshot
 from sashimono.core.commands.fixed import PICTURE_FIXED
 from sashimono.core.model import (
     AnimatedValue,
@@ -542,9 +544,13 @@ class FrameRenderer:
         quality: RenderQuality = FULL_QUALITY,
         proxies: ProxyStore | None = None,
         decode_threads: int = DEFAULT_DECODE_THREADS,
+        scripts: ScriptSnapshot | None = None,
     ) -> None:
         self._project = project
         self._quality = quality
+        #: 書き出しが描く台本の写し（:mod:`sashimono.compat.aviutl.snapshot`） あれば共有の
+        #: 一覧ではなくこれだけで描く プレビューは ``None``（変えた所で描き直す）
+        self._script_snapshot = scripts
         #: 使えないので捨てた控えの素材 作り直しを頼む側が拾う
         self._discarded: set[MediaId] = set()
         #: プレビュー用の控えの置き場 既定は使わない
@@ -1103,7 +1109,7 @@ class FrameRenderer:
             # 素通しになったのかを、スクリプトの名前で数えて残す 何本も積んだときも数えるのは
             # 走らなかった物だけ 走った物まで数えると、どれを直せばよいか分からない
             for effect in failed:
-                entry = script_catalog().get(effect.kind)
+                entry = self._script_source().get(effect.kind)
                 label = entry.label if entry is not None else effect.kind
                 global_report.note_missing(
                     f"シーンチェンジのスクリプトが走らない（素通し）: {label}"
@@ -2376,6 +2382,12 @@ class FrameRenderer:
             blend=blend,
         )
 
+    def _script_source(self) -> ScriptCatalog | ScriptSnapshot:
+        """台本を引く所 書き出しは写し、プレビューは共有の一覧"""
+        if self._script_snapshot is not None:
+            return self._script_snapshot
+        return script_catalog()
+
     def _script_stage(self) -> ScriptStage | None:
         """スクリプトを走らせる係 初めて必要になったときに作る
 
@@ -2384,7 +2396,7 @@ class FrameRenderer:
         """
         if self._scripts is None:
             self._scripts = ScriptStage(
-                script_catalog(),
+                self._script_source(),
                 screen=self._project.settings.resolution,
                 apply_effects=self._script_baker.apply,
                 run_shader=self._script_shader.run,

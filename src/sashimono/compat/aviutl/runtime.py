@@ -15,6 +15,7 @@ from __future__ import annotations
 import ctypes
 import re
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -22,10 +23,10 @@ from typing import Any
 import numpy as np
 
 from sashimono.compat.aviutl import native, plugin
-from sashimono.compat.aviutl.catalog import file_digest, note_module_read
+from sashimono.compat.aviutl import snapshot as scripts_snapshot
 from sashimono.compat.aviutl.control import ScriptHeader
 from sashimono.compat.aviutl.embedded import EMIT, build_source, has_embedded, literal_text
-from sashimono.compat.aviutl.encoding import read_text
+from sashimono.compat.aviutl.encoding import decode_bytes
 from sashimono.compat.aviutl.hlsl import shader_blocks
 from sashimono.compat.aviutl.objapi import (
     LUA_ENCODING,
@@ -37,6 +38,7 @@ from sashimono.compat.aviutl.objapi import (
     rgb_to_number,
 )
 from sashimono.compat.aviutl.report import CompatibilityReport, global_report
+from sashimono.compat.aviutl.snapshot import LookupKey, ScriptSnapshot, file_digest, read_module
 
 __all__ = ["LuaError", "LuaScriptRuntime", "ScriptResult", "lua_available"]
 
@@ -405,10 +407,18 @@ class LuaScriptRuntime:
         self._injected: set[str] = set()
         #: いま走らせているスクリプトのフォルダ モジュールの探索に使う
         self._folder: Path | None = None
-        #: いま走らせている台本の種類 読んだモジュールを覚えるのに使う
+        #: いま走らせている台本の種類 プレビューで見たモジュールを台本ごとに覚えるのに使う
         self._kind = ""
-        #: 読んだモジュールのファイルの、読んだ時の中身の要約 控えから返す時も同じ物を覚える
-        self._module_digests: dict[Path, str] = {}
+        #: 書き出しの写し（:mod:`sashimono.compat.aviutl.snapshot`） あればモジュールの場所と
+        #: 本文、DLL の要約、設定をここから取り、ファイルを読み直さない
+        self._snapshot: ScriptSnapshot | None = None
+        #: 初めて読んだ時に、そのモジュールが探して読んだ物（控えから返す時に、今の台本の物として
+        #: 覚え直す 覚え直さないと、間に挟んだモジュールの先の書き換えに気付かない）
+        self._deps: dict[Path, list[tuple[Any, ...]]] = {}
+        #: いま読んでいる最中のモジュールが探して読んだ物（入れ子になる）
+        self._loading: list[list[tuple[Any, ...]]] = []
+        #: 汎用プラグインの DLL の要約 毎コマ読み直さない
+        self._plugin_digests: dict[Path, str] = {}
         #: モジュールを探すフォルダ
         self._roots: tuple[Path, ...] = ()
         #: 読み込み済みのモジュール 名前ごとに 1 度だけ実行する
@@ -486,12 +496,12 @@ class LuaScriptRuntime:
             }
             self._found.clear()
             self._deep.clear()
-            # 走り直すモジュールは読み直した時の中身で覚え直す 残す DLL は読んだ時の物のまま
+            # 走り直すモジュールは読み直した時の物で覚え直す 残す DLL は読んだ時の物のまま
             kept = {key[1] for key in self._modules if len(key) > 1}
-            self._module_digests = {
-                path: digest for path, digest in self._module_digests.items() if path in kept
-            }
+            self._deps = {path: deps for path, deps in self._deps.items() if path in kept}
+            self._loading.clear()
             self._kind = ""
+            self._snapshot = None
 
     # --- 準備 ---
 
@@ -726,12 +736,72 @@ class LuaScriptRuntime:
         self._found.clear()
         self._deep.clear()
 
+    def use_snapshot(self, snapshot: ScriptSnapshot | None) -> None:
+        """書き出しの写しで走らせる（``None`` で戻す） 探した場所と本文を写しから取る
+
+        Lua のモジュールの控えと探した場所の控えは捨てる 残すと、写しを取る前に共有のファイルから
+        読んだ物を写しの代わりに使う DLL の表は残す（手放せない :meth:`reset` と同じ）
+        """
+        with self._lock:
+            self._snapshot = snapshot
+            self._modules = {
+                key: value for key, value in self._modules.items() if _keeps_dll_table(key)
+            }
+            self._found.clear()
+            self._deep.clear()
+
+    def _native_enabled(self) -> bool:
+        """DLL のモジュールを読むか 写しがあれば写しを取った時の設定"""
+        return self._snapshot.native_modules if self._snapshot is not None else native.enabled()
+
+    def _record(self, event: tuple[Any, ...]) -> None:
+        """プレビューで見た物（モジュールの場所・中身・汎用プラグイン）を今の台本の物として覚える
+
+        読んでいる最中のモジュールの控えにも入れる 写しで走らせているときは覚えない
+        （写しが同じ物を持っている）
+        """
+        if self._snapshot is not None:
+            return
+        for deps in self._loading:
+            deps.append(event)
+        kind = self._kind
+        match event:
+            case ("lookup", key, path):
+                scripts_snapshot.note_lookup(kind, key, path)
+            case ("file", path, digest, is_native):
+                scripts_snapshot.note_file(kind, path, digest, native=is_native)
+            case ("plugin", name, path, digest):
+                scripts_snapshot.note_plugin(kind, name, path, digest)
+
+    def _replay(self, path: Path) -> None:
+        """控えから返すモジュールが初めて読んだ時に見た物を、今の台本の物として覚え直す"""
+        for event in self._deps.get(path, ()):
+            self._record(event)
+
+    def _first_load(self, path: Path, load: Callable[[], Any]) -> Any:
+        """モジュールを初めて読む 読む間に探して読んだ物を控える（:meth:`_replay`）"""
+        deps: list[tuple[Any, ...]] = []
+        self._loading.append(deps)
+        try:
+            return load()
+        finally:
+            self._loading.pop()
+            self._deps[path] = deps
+
     def _locate(self, name: str, suffixes: tuple[str, ...]) -> Path | None:
-        """モジュールの場所 スクリプトのフォルダと名前ごとに 1 度だけ探す"""
-        key = (self._folder, name, suffixes)
-        if key not in self._found:
-            self._found[key] = self._find_module(name, suffixes=suffixes)
-        return self._found[key]
+        """モジュールの場所 スクリプトのフォルダと名前ごとに 1 度だけ探す
+
+        写しがあれば写しの場所を使い、名前を探し直さない（子がプレビューと別の物を選ばない）
+        """
+        key: LookupKey = (str(self._folder) if self._folder is not None else "", name, suffixes)
+        if self._snapshot is not None:
+            return self._snapshot.lookup(key, lambda: self._find_module(name, suffixes=suffixes))
+        cached = (self._folder, name, suffixes)
+        if cached not in self._found:
+            self._found[cached] = self._find_module(name, suffixes=suffixes)
+        path = self._found[cached]
+        self._record(("lookup", key, path))
+        return path
 
     def load_module(self, name: str = "") -> Any:
         """``obj.module`` と ``require`` の実体
@@ -754,9 +824,10 @@ class LuaScriptRuntime:
                 self._modules[missing] = None
             return None
 
-        cache = ("lua", path.resolve())
+        resolved = path.resolve()
+        cache = ("lua", resolved)
         if cache in self._modules:
-            self._note_module(path)
+            self._replay(resolved)
             return self._modules[cache]
 
         value = None
@@ -768,21 +839,9 @@ class LuaScriptRuntime:
                 "（obj.module で読む）"
             )
         else:
-            value = self._run_file(path)
+            value = self._first_load(resolved, lambda: self._run_file(resolved))
         self._modules[cache] = value
-        self._note_module(path)
         return value
-
-    def _note_module(self, path: Path) -> None:
-        """いまの台本が ``path`` のモジュールを使ったと覚える 中身の要約は初めて読んだ時の物
-
-        控えから返す時も覚える 同じモジュールを別の台本が使うと、後の台本の要約にも入る
-        """
-        resolved = path.resolve()
-        digest = self._module_digests.get(resolved)
-        if digest is None:
-            digest = self._module_digests[resolved] = file_digest(resolved)
-        note_module_read(self._kind, resolved, digest)
 
     def _unloadable(self, name: str) -> str:
         """``require`` で読めなかったモジュールの記録の文
@@ -813,9 +872,22 @@ class LuaScriptRuntime:
         return f'モジュール "{name}" は Lua の C モジュールの DLL（{library.name}）で、読めない'
 
     def _run_file(self, path: Path) -> Any:
-        """Lua のモジュールのファイルを走らせ、返した値を受け取る 読めなければ ``nil``"""
+        """Lua のモジュールのファイルを走らせ、返した値を受け取る 読めなければ ``nil``
+
+        本文は写し（あれば）か、今 1 度だけ読んだバイト列から取り、要約も同じバイト列で作る
+        走らせた後に読み直して要約を作ると、間に保存された別の本文の要約が付く
+        """
+        if self._snapshot is not None:
+            copied = self._snapshot.module(path, native=False)
+        else:
+            copied = read_module(path, native=False)
+        self._record(("file", str(path), copied.digest, False))
+        if copied.data is None:
+            # 上限（64 MiB）を超えたか開けない 今までどおり読まずに記録する
+            self._report.note_failure(path.name, "モジュールを読めない: 開けないか大きすぎる")
+            return None
         try:
-            text, _ = read_text(path)
+            text, _ = decode_bytes(copied.data)
             # 上限の包みの中で走らせる Python から直に実行すると命令数のフックが
             # 掛からず、モジュールの無限ループで固まる
             return self._call_guarded(self._compile(text, path.name))
@@ -848,15 +920,27 @@ class LuaScriptRuntime:
 
         # 設定の入り切りも鍵に入れる 入れないと、切ったあとも読んであった DLL の
         # 関数が返り続け、切った意味が無い
-        cache = ("mod2", path.resolve(), native.enabled())
+        resolved = path.resolve()
+        cache = ("mod2", resolved, self._native_enabled())
         if cache in self._modules:
-            self._note_module(path)
+            # 前の描画で読んだ DLL の表を使い回す時も、写しと同じファイルかを見る
+            # （1 度同じと分かれば読み直さない）
+            snapshot = self._snapshot
+            if (
+                snapshot is not None
+                and _keeps_dll_table(cache)
+                and not snapshot.check_native(resolved)
+            ):
+                return None
+            self._replay(resolved)
             return self._modules[cache]
 
         # 見つけた .mod2 そのものを読む 名前で探し直すと、同じ名前の .lua を拾う
-        value = self._native_module(path, key) if _is_native(path) else self._run_file(path)
+        if _is_native(resolved):
+            value = self._first_load(resolved, lambda: self._native_module(resolved, key))
+        else:
+            value = self._first_load(resolved, lambda: self._run_file(resolved))
         self._modules[cache] = value
-        self._note_module(path)
         return value
 
     def _note_unsearched_plugins(self, name: str) -> None:
@@ -870,7 +954,7 @@ class LuaScriptRuntime:
         if marker in self._modules:
             return
         self._modules[marker] = None
-        if not native.enabled() or self._locate(name, MODULE_SUFFIXES) is not None:
+        if not self._native_enabled() or self._locate(name, MODULE_SUFFIXES) is not None:
             return
         if plugin.may_provide(name):
             self._report.note_missing(
@@ -886,7 +970,13 @@ class LuaScriptRuntime:
         プラグインを読まない設定のときと、AviUtl2 が入っていないときは ``None``
         で、ファイルを探す従来の道へ落ちる
         """
-        if not native.enabled():
+        if not self._native_enabled():
+            return None
+        snapshot = self._snapshot
+        if snapshot is not None and not snapshot.check_plugin(name):
+            # 写しではこの名前を出すプラグインが無かったか、写しを取った時の DLL が書き換わった
+            # どちらも読まない（後者は書き出しを断る） 新しく置かれたプラグインを読むと、
+            # プレビューで .mod2 のファイルを使った台本が書き出しで別の物を使う
             return None
         try:
             # 名前を渡して、その名前を出すプラグインだけを読ませる 全部を読むと、
@@ -899,8 +989,21 @@ class LuaScriptRuntime:
             self._report.note_missing(f"汎用プラグインを読めない: {exc}")
             return None
         if module is None:
+            if snapshot is not None:
+                snapshot.keep_plugin(name, None)
+            else:
+                self._record(("plugin", name, None, ""))
             return None
-        cache = ("aux2", module.path.resolve(), name)
+        resolved = module.path.resolve()
+        if snapshot is not None:
+            if not snapshot.keep_plugin(name, resolved):
+                return None
+        else:
+            digest = self._plugin_digests.get(resolved)
+            if digest is None:
+                digest = self._plugin_digests[resolved] = file_digest(resolved)
+            self._record(("plugin", name, str(resolved), digest))
+        cache = ("aux2", resolved, name)
         if cache not in self._modules:
             functions = {
                 function: self._native_function(module, function) for function in module.names
@@ -909,12 +1012,21 @@ class LuaScriptRuntime:
         return self._modules[cache]
 
     def _native_module(self, path: Path, name: str) -> Any:
-        """DLL のモジュールを読み、Lua から呼べる表にする 読めなければ ``nil``"""
-        if not native.enabled():
+        """DLL のモジュールを読み、Lua から呼べる表にする 読めなければ ``nil``
+
+        写しがあれば、読む前に今のファイルが写しの要約と同じかを見る 違えば読まずに書き出しを
+        断る（DLL は写せないので、場所と中身の要約だけを持つ）
+        """
+        if not self._native_enabled():
             self._report.note_missing(
                 f'モジュール "{name}" は DLL（{path.name}）で、読まない設定になっている'
             )
             return None
+        if self._snapshot is not None:
+            if not self._snapshot.check_native(path):
+                return None
+        else:
+            self._record(("file", str(path), file_digest(path), True))
         try:
             module = native.load(path)
         except (native.NativeModuleError, OSError, ValueError, ctypes.ArgumentError) as exc:
@@ -941,7 +1053,7 @@ class LuaScriptRuntime:
         def call(*args: Any) -> Any:
             # 呼ぶたびに設定を見る スクリプトが関数の表を大域変数へ取っておくと、
             # 設定を切ったあとも同じ表から DLL を呼べてしまう
-            if not native.enabled():
+            if not self._native_enabled():
                 raise LuaError(f"{module.path.name} の {name}: DLL のモジュールを読まない設定")
             converted = [self._from_lua(value) for value in args]
             try:

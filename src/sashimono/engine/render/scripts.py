@@ -27,6 +27,7 @@ from sashimono.compat.aviutl.control import lua_value
 from sashimono.compat.aviutl.mapping import script_filter_effects
 from sashimono.compat.aviutl.objapi import DrawCall, EffectRequest, ObjectState
 from sashimono.compat.aviutl.runtime import acquire_runtime, blank_image, release_runtime
+from sashimono.compat.aviutl.snapshot import ScriptSnapshot, note_run
 from sashimono.core.commands.fixed import TRANSFORM_EFFECT_KIND
 from sashimono.core.model import AnimatedValue, Clip, Effect, GeneratedSource, ParamValue
 from sashimono.effects.definition import registry
@@ -98,7 +99,7 @@ class ScriptStage:
 
     def __init__(
         self,
-        catalog: ScriptCatalog,
+        catalog: ScriptCatalog | ScriptSnapshot,
         *,
         screen: tuple[int, int],
         apply_effects: ApplyEffects | None = None,
@@ -120,6 +121,15 @@ class ScriptStage:
         self._closed = False
         # 共通処理のファイル（.mod2）はスクリプトと同じ場所に置かれている
         self._runtime.set_roots(catalog.roots)
+        #: 書き出しの写し あれば台本・モジュール・設定をここから取り、共有の一覧を見ない
+        self._snapshot = catalog if isinstance(catalog, ScriptSnapshot) else None
+        self._runtime.use_snapshot(self._snapshot)
+
+    def _user_shaders(self) -> bool:
+        """利用者の台本のシェーダを走らせるか 写しがあれば写しを取った時の設定"""
+        if self._snapshot is not None:
+            return self._snapshot.user_shaders
+        return user_shader_setting()
 
     def set_screen(self, width: int, height: int) -> None:
         self._screen = (width, height)
@@ -129,6 +139,8 @@ class ScriptStage:
         if self._closed:
             return
         self._closed = True
+        # 使い回すランタイムに写しを残さない 次の描画係が前の書き出しの写しで描く
+        self._runtime.use_snapshot(None)
         release_runtime(self._runtime)
 
     def run(
@@ -245,9 +257,12 @@ class ScriptStage:
                 folder=None if entry.builtin else entry.folder,
                 # 本体の印を確かめた本体の台本だけをいつも走らせる 場所を見つけただけの
                 # フォルダの台本は、利用者の台本と同じく設定に従う
-                allow_shaders=entry.trusted or user_shader_setting(),
+                allow_shaders=entry.trusted or self._user_shaders(),
                 kind=effect.kind,
             )
+            if self._snapshot is None:
+                # プレビューで走らせた本文を覚える 書き出しの始めに写しと比べる
+                note_run(effect.kind, entry)
             if result.failed or (scenechange is not None and result.shader_refused):
                 # シェーダを飛ばした（走らせない設定・定義が無い・移せない・通らない）
                 # シーンチェンジは描くはずの物を描いていない 描かなかった物として通すと、

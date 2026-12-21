@@ -32,7 +32,7 @@ import av.video.stream
 import numpy as np
 from OpenGL.error import Error as GLLibraryError
 
-from sashimono.compat.aviutl.catalog import UsedScripts, script_catalog, used_scripts
+from sashimono.compat.aviutl.snapshot import ScriptSnapshot, take_snapshot
 from sashimono.core.chapters import chapters_of
 from sashimono.core.i18n import fill_later, tr_later
 from sashimono.core.model import Project, SceneId, Timeline, TrackKind
@@ -189,8 +189,8 @@ _DEPTH_RANGE = fill_later("先読みの深さは 0 から {limit} までの整�
 _THREADS_RANGE = fill_later("デコードの並列数は 1 から {limit} までの整数: {value}")
 #: 書き出しを止めたときの文 呼ぶ側はこの文で中止を見分ける 訳すのは出す所だけ
 CANCELLED_MESSAGE = tr_later("書き出しを中止した")
-_SCRIPTS_CHANGED = tr_later(
-    "書き出しの途中で AviUtl の台本の一覧か設定が変わった もう一度書き出してください"
+_SCRIPTS_REFUSED = fill_later(
+    "書き出しに使う AviUtl の DLL が書き出しの始めと違う もう一度書き出してください: {reason}"
 )
 #: プレビューで使った台本と、書き出しが読む台本が違うときの文（書き出しの子も使う）
 SCRIPTS_DIFFER = tr_later(
@@ -552,6 +552,7 @@ def export_project(
     progress: Callable[[float], None] | None = None,
     should_cancel: Callable[[], bool] | None = None,
     notice: Callable[[str], None] | None = None,
+    scripts: ScriptSnapshot | None = None,
 ) -> Path:
     """プロジェクトを 1 本の動画（音声だけの形式なら音声）ファイルへ書き出す
 
@@ -578,6 +579,7 @@ def export_project(
             progress=progress,
             should_cancel=should_cancel,
             notice=notice,
+            scripts=scripts,
         )
         place_export(scratch, target, should_cancel)
     except BaseException:
@@ -611,12 +613,20 @@ def place_export(scratch: Path, target: Path, should_cancel: Callable[[], bool] 
         raise ExportError(_REPLACE_FAILED.format(target=target, error=exc)) from exc
 
 
-def _used_scripts(project: Project) -> UsedScripts:
-    """作品が使う台本の今の要約（:class:`UsedScripts`）"""
-    # plan は書き出しの部品を頭で読むので、使う所で読む（輪にしない）
-    from sashimono.engine.package.plan import script_kinds
+def export_snapshot(project: Project) -> ScriptSnapshot:
+    """書き出しが描く台本の写しを取る（:mod:`sashimono.compat.aviutl.snapshot`）
 
-    return used_scripts(script_kinds(project))
+    プレビューで走らせた時の物と違えば（プレビューの後に台本やモジュールを書き換えた）、
+    確かめた絵と別の絵を書き出すことになるので、ここで 1 度だけ比べて断る 描く間はこの写しだけで
+    描くので、途中で台本や設定が変わっても書き出しの絵は混ざらない
+    """
+    # plan は書き出しの部品を頭で読むので、使う所で読む（輪にしない）
+    from sashimono.engine.package.plan import drawn_script_kinds
+
+    snapshot = take_snapshot(drawn_script_kinds(project))
+    if snapshot.differs_from_preview():
+        raise ExportError(SCRIPTS_DIFFER)
+    return snapshot
 
 
 def write_export(
@@ -626,8 +636,11 @@ def write_export(
     progress: Callable[[float], None] | None = None,
     should_cancel: Callable[[], bool] | None = None,
     notice: Callable[[str], None] | None = None,
+    scripts: ScriptSnapshot | None = None,
 ) -> Path:
     """``settings.path`` へ直に書き出す 普通は :func:`export_project` を使う
+
+    ``scripts`` は描く台本の写し（:func:`export_snapshot`） 省けばここで取る
 
     ``settings.path`` は呼んだ側が用意した仮のファイル（:func:`scratch_beside`）
     中止や失敗のときは書きかけを消してから投げる 書き上げた物の付け替えは呼んだ側
@@ -690,19 +703,18 @@ def write_export(
         raise ExportError(_THREADS_RANGE.format(limit=MAX_DECODE_THREADS, value=repr(threads)))
 
     settings.path.parent.mkdir(parents=True, exist_ok=True)
-    # 書き出しの間に AviUtl の台本やモジュールが書き換わったら、前と後の台本で描いた絵が
-    # 混ざる プレビューは変えた所で描き直すが、書き出しは描き直さないので、終わりに比べて断る
-    # 比べるのは作品が使う台本だけ 一覧全体の変わった回数を比べると、台本を使わない作品まで
-    # 別の作業で一覧を読み直しただけで断る 一覧をまだ読んでいないプロセス（書き出しの子や
-    # 道具）は、ここで読み終えてから要約を取る GL や描く係を作るより前に読む 読み込みで
-    # 落ちたとき、作った物を片付けずに抜けない
-    script_catalog()
-    scripts = _used_scripts(project)
-    if scripts.differs():
-        # プレビューで読んだモジュールが、もう別の中身になっている
-        raise ExportError(SCRIPTS_DIFFER)
+    # 描く台本の写しを取り、描く間はそれだけで描く（:func:`export_snapshot`） 別のプロセスの
+    # 子は親が取った写しを受け取る GL や描く係を作るより前に取る 一覧の読み込みで落ちたとき、
+    # 作った物を片付けずに抜けない
+    snapshot = scripts if scripts is not None else export_snapshot(project)
     context = OffscreenGLContext()
-    renderer = FrameRenderer(project, context=context, quality=FULL_QUALITY, decode_threads=threads)
+    renderer = FrameRenderer(
+        project,
+        context=context,
+        quality=FULL_QUALITY,
+        decode_threads=threads,
+        scripts=snapshot,
+    )
     mixer = AudioMixer(project, smooth_history=settings.smooth_history)
     #: 書けなかったコーデックと理由 次の候補で書き上げたときに、何で書いたかと一緒に知らせる
     refused: list[tuple[str, _EncoderError]] = []
@@ -749,8 +761,9 @@ def write_export(
                         shown.start_again()
                     continue
             else:
-                if scripts.differs():
-                    raise ExportError(_SCRIPTS_CHANGED)
+                if snapshot.refused is not None:
+                    # 読む前に比べた DLL が写しと違い、読まずに描いた 書き上げない
+                    raise ExportError(_SCRIPTS_REFUSED.format(reason=snapshot.refused))
                 if notice is not None:
                     told = _probe_notice(settings, codec)
                     if refused or gpu_failure is not None:
@@ -767,8 +780,13 @@ def write_export(
             # 使い回すと、書き直した頭に前の試みの途中の音や絵が混ざる
             renderer.close()
             mixer.close()
+            # 書き直しも同じ写しで描く 一覧から取り直すと、前の候補で描いた絵と台本が変わりうる
             renderer = FrameRenderer(
-                project, context=context, quality=FULL_QUALITY, decode_threads=threads
+                project,
+                context=context,
+                quality=FULL_QUALITY,
+                decode_threads=threads,
+                scripts=snapshot,
             )
             mixer = AudioMixer(project, smooth_history=settings.smooth_history)
     except BaseException:

@@ -19,26 +19,24 @@ import contextlib
 import dataclasses
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 from sashimono.compat.aviutl import native, plugin
 from sashimono.compat.aviutl.catalog import (
-    UsedScripts,
     builtin_script_setting,
     script_catalog,
     set_builtin_script_setting,
     set_user_shader_setting,
-    used_scripts,
     user_shader_setting,
 )
 from sashimono.compat.aviutl.report import NO_RECORDS, ReportRecords, global_report
+from sashimono.compat.aviutl.snapshot import ScriptSnapshot
 from sashimono.core.i18n import fill_later
 from sashimono.core.model import Project
 from sashimono.engine.encode import exporter
 from sashimono.engine.encode.exporter import (
     CANCELLED_MESSAGE,
-    SCRIPTS_DIFFER,
     ExportError,
     ExportSettings,
     export_project,
@@ -113,22 +111,15 @@ class AviUtlRuntime:
     builtin_scripts: bool = True
     #: 利用者の台本の obj.pixelshader を走らせるか（:func:`user_shader_setting`）
     user_shaders: bool = False
-    #: 作品が使う台本と、プレビューで読んだモジュールの要約（:class:`UsedScripts`）
-    #: 子は一覧とモジュールを自分で読み直すので、プレビューの後に台本やモジュールが
-    #: 書き換わると、黙って別の絵を描く 子は描く前に比べ、違えば断る（:meth:`check_scripts`）
-    #: 空なら比べない（作品を知らない呼び出し）
-    scripts: UsedScripts = field(default_factory=UsedScripts)
+    #: 書き出しが描く台本の写し（:func:`~sashimono.engine.encode.exporter.export_snapshot`）
+    #: 子は一覧もモジュールも読み直さず、親が取ったこの写しで描く ``None`` は子で取る
+    #: （作品を知らない呼び出しと、台本を描かない音声だけの書き出し）
+    scripts: ScriptSnapshot | None = None
 
     @classmethod
-    def capture(cls, project: Project | None = None) -> AviUtlRuntime:
-        """このプロセスの今の値を写す ``project`` を渡すと、使う台本の要約も写す"""
+    def capture(cls, scripts: ScriptSnapshot | None = None) -> AviUtlRuntime:
+        """このプロセスの今の値を写す ``scripts`` は親が取った台本の写し"""
         folder, enabled = builtin_script_setting()
-        scripts = UsedScripts()
-        if project is not None:
-            # 書き出しの部品を読む前から plan を頭で読むと輪になりうるので、使う所で読む
-            from sashimono.engine.package.plan import script_kinds
-
-            scripts = used_scripts(script_kinds(project))
         return cls(
             native_modules=native.enabled(),
             all_plugins=plugin.scan_all(),
@@ -151,15 +142,6 @@ class AviUtlRuntime:
         set_builtin_script_setting(self.builtin_folder, enabled=self.builtin_scripts)
         set_user_shader_setting(self.user_shaders)
         script_catalog()
-
-    def check_scripts(self) -> None:
-        """子が読み直した台本と、プレビューで読んだモジュールの今の中身が親の物と同じか
-
-        違えば、確かめた絵と別の絵を書き上げることになる 子の読み直しは止められないので、
-        描く前に断る 映像を描くときだけ呼ぶ 音声だけの書き出しは台本を使わない
-        """
-        if self.scripts.differs():
-            raise ExportError(SCRIPTS_DIFFER)
 
 
 @dataclass(frozen=True, slots=True)
@@ -202,9 +184,6 @@ def export_job(
     if probes is not None:
         remember(probes)
     if not _audio_only(settings):
-        # 台本を比べるのは映像を描くときだけ 音声だけの書き出しは台本を使わないので、
-        # 使わない映像の台本が変わっていても断らない
-        runtime.check_scripts()
         # GL を作れるかを先に確かめる 書き出しの途中で作れないと分かると、どこまで書いたかの
         # 後片付けまで子の中で済ませてから親が頭からやり直すことになり、時間が倍かかる
         # 音声だけの書き出し（#527）は GL を使わないので確かめない 作れない機械で
@@ -225,6 +204,8 @@ def export_job(
             progress=progress,
             should_cancel=should_cancel,
             notice=notes.append,
+            # 親が取った写しで描く 子は一覧もモジュールの名前も探し直さない
+            scripts=runtime.scripts,
         )
     except Exception as exc:
         records = global_report.records()
@@ -291,6 +272,10 @@ def export_anywhere(
             if named:
                 names.append(named)
             probes = probe_and_remember(names)
+        # 描く台本の写しは親が取って子へ渡す 子が自分の一覧とファイルから取ると、プレビューの後に
+        # 書き換わった物や、子が別に選んだモジュールで描く 子へ渡せずにスレッドで書くときも同じ
+        # 写しを使う 音声だけの書き出しは台本を描かないので取らない
+        scripts = None if chosen.audio_only else exporter.export_snapshot(project)
         target = settings.path
         # 子は書き出し先へ直には書かない 子が落ちた・取り消しの猶予を過ぎて止めたときは子の中の
         # 後片付けが走らないので、直に書くと途中で切れた動画が利用者の選んだ場所に残る 親が
@@ -302,7 +287,7 @@ def export_anywhere(
                 {
                     "project": project,
                     "settings": dataclasses.replace(settings, path=scratch),
-                    "runtime": AviUtlRuntime.capture(project),
+                    "runtime": AviUtlRuntime.capture(scripts),
                     "probes": probes,
                 },
                 progress=progress,
@@ -349,6 +334,13 @@ def export_anywhere(
                 for note in outcome.notes:
                     notice(note)
             return target
+    else:
+        scripts = None
     return export_project(
-        project, settings, progress=progress, should_cancel=should_cancel, notice=notice
+        project,
+        settings,
+        progress=progress,
+        should_cancel=should_cancel,
+        notice=notice,
+        scripts=scripts,
     )

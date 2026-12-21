@@ -230,17 +230,50 @@ class TestExport:
         assert (stream.width, stream.height) == (320, 240)
         assert stream.frame_rate == FrameRate(30)
 
-    def test_a_script_change_during_export_is_refused(
+    def test_a_script_change_during_export_draws_the_first_scripts(
         self, monkeypatch: pytest.MonkeyPatch, ready_project: Project, tmp_path: Path
     ) -> None:
-        # 書き出しの途中で作品が使う台本が書き換わると、前と後の台本で描いた絵が混ざる
-        # プレビューは描き直すが書き出しは描き直さないので、書き上げずに断る
+        # 壊れると、書き出しの途中で作品が使う台本が書き換わった所から新しい本文で描き、
+        # 前と後の台本で描いたコマが混ざる 始めに取った写しで描けば、終わりに比べて断らなくても
+        # 最初の本文のまま書き上がる
+        from sashimono.compat.aviutl.runtime import LuaScriptRuntime
+
         used = _with_script(ready_project, monkeypatch, "obj.draw()\n")
         _swap_scripts_while_drawing(monkeypatch, "obj.alpha = 0.5\nobj.draw()\n")
+        ran: list[str] = []
+        original = LuaScriptRuntime.run
+
+        def spy(self: LuaScriptRuntime, source: str, *args: Any, **kwargs: Any) -> Any:
+            ran.append(source)
+            return original(self, source, *args, **kwargs)
+
+        monkeypatch.setattr(LuaScriptRuntime, "run", spy)
         output = tmp_path / "out.mp4"
-        with pytest.raises(exporter.ExportError, match="台本"):
+        export_project(used, ExportSettings(path=output, frame_range=(0, 3)))
+        assert output.exists()
+        assert len(ran) >= 2
+        assert {source.strip() for source in ran} == {"obj.draw()"}
+
+    def test_a_script_changed_after_the_preview_is_refused_at_the_start(
+        self, monkeypatch: pytest.MonkeyPatch, ready_project: Project, tmp_path: Path
+    ) -> None:
+        # 壊れると、プレビューで確かめた後に台本が入れ替わっても、確かめていない絵を書き出す
+        # 比べるのは始めの 1 回だけで、GL を作る前に断る
+        from sashimono.compat.aviutl.catalog import script_catalog
+        from sashimono.compat.aviutl.snapshot import note_run
+
+        used = _with_script(ready_project, monkeypatch, "obj.draw()\n")
+        entry = script_catalog().get(_SCRIPT_KIND)
+        assert entry is not None
+        note_run(_SCRIPT_KIND, entry)
+        script_catalog().add_text(_SCRIPT_KIND, "obj.alpha = 0.5\nobj.draw()\n")
+        made: list[object] = []
+        monkeypatch.setattr(exporter, "OffscreenGLContext", lambda *_args: made.append(1))
+        output = tmp_path / "out.mp4"
+        with pytest.raises(exporter.ExportError, match="プレビューの後"):
             export_project(used, ExportSettings(path=output, frame_range=(0, 3)))
         assert not output.exists()
+        assert made == []
 
     def test_a_script_change_does_not_stop_a_project_without_scripts(
         self, monkeypatch: pytest.MonkeyPatch, ready_project: Project, tmp_path: Path
@@ -296,7 +329,9 @@ class TestExport:
             raise RuntimeError("一覧を読めない")
 
         monkeypatch.setattr(exporter, "OffscreenGLContext", Recording)
-        monkeypatch.setattr(exporter, "script_catalog", broken)
+        from sashimono.compat.aviutl import snapshot
+
+        monkeypatch.setattr(snapshot, "script_catalog", broken)
         with pytest.raises(RuntimeError, match="一覧を読めない"):
             export_project(ready_project, ExportSettings(path=tmp_path / "out.mp4"))
         assert made == []

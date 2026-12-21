@@ -21,10 +21,9 @@ AviUtl2 世代では末尾に ``2`` が付く（``.anm2`` など） 読み方は
 
 from __future__ import annotations
 
-import hashlib
 import os
 import threading
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -42,22 +41,14 @@ __all__ = [
     "SCRIPT_SUFFIXES",
     "ScriptCatalog",
     "ScriptEntry",
-    "UsedScripts",
     "builtin_script_folder",
     "builtin_script_setting",
-    "changed_modules",
     "default_script_roots",
-    "file_digest",
     "is_aviutl2_install",
-    "module_digests",
-    "note_module_read",
     "script_catalog",
-    "script_digests",
-    "script_generation",
     "set_builtin_script_setting",
     "set_script_catalog",
     "set_user_shader_setting",
-    "used_scripts",
     "user_shader_setting",
 ]
 
@@ -174,64 +165,9 @@ _builtin_enabled = True
 #: 利用者の台本の ``obj.pixelshader`` を GPU で走らせるか 既定は切
 #: （:func:`set_user_shader_setting`）
 _user_shaders = False
-#: 台本の一覧か、その設定が変わった回数（:func:`script_generation`）
-_generation = 0
-#: 共有の一覧の中身・登録簿の定義・変わった回数をまとめて入れ替える錠
+#: 共有の一覧の中身と登録簿の定義をまとめて入れ替える錠
 #: 別々に入れ替えると、描く側が新しい本文に古い設定欄の定義を合わせて描きうる
 _PUBLISH_LOCK = threading.RLock()
-#: 台本ごとに、走らせたときに読んだモジュールのファイルとその中身の要約
-#: （種類 → 場所 → sha256 :func:`note_module_read`） 書き出しの子と書き出しの終わりに、
-#: プレビューで読んだ物と今のファイルが同じかを比べる
-_module_reads: dict[str, dict[str, str]] = {}
-_MODULE_LOCK = threading.Lock()
-
-
-def file_digest(path: Path) -> str:
-    """ファイルの中身の sha256 読めなければ空の文字"""
-    try:
-        return hashlib.sha256(path.read_bytes()).hexdigest()
-    except OSError:
-        return ""
-
-
-def note_module_read(kind: str, path: Path, digest: str) -> None:
-    """台本 ``kind`` が ``path`` のモジュールを、中身が ``digest`` の時に読んだと覚える
-
-    ``require`` と ``obj.module`` で読むモジュールは台本の本文に入らない モジュールだけを
-    書き換えると、台本の要約（:func:`script_digests`）が同じまま別の絵を描く
-    """
-    if not kind:
-        return
-    with _MODULE_LOCK:
-        _module_reads.setdefault(kind, {})[str(path)] = digest
-
-
-def module_digests(kinds: Iterable[str]) -> tuple[tuple[str, str], ...]:
-    """``kinds`` の台本が読んだモジュールの（場所, 要約） 場所の順に並べる"""
-    found: dict[str, str] = {}
-    with _MODULE_LOCK:
-        for kind in kinds:
-            found.update(_module_reads.get(kind, {}))
-    return tuple(sorted(found.items()))
-
-
-def changed_modules(pairs: Iterable[tuple[str, str]]) -> tuple[str, ...]:
-    """覚えた要約と今のファイルの中身が違うモジュールの場所（消えた物も含む）"""
-    return tuple(path for path, digest in pairs if file_digest(Path(path)) != digest)
-
-
-def script_generation() -> int:
-    """台本の一覧かその設定が変わるたびに増える数
-
-    同じプロセスの書き出しは、始めと終わりでこの数を比べ、途中で台本が入れ替わった絵を
-    混ぜたまま書き上げない プレビューは設定を変えた所で描き直すが、書き出しは描き直さない
-    """
-    return _generation
-
-
-def _changed() -> None:
-    global _generation
-    _generation += 1
 
 
 def set_user_shader_setting(enabled: bool) -> None:
@@ -242,9 +178,7 @@ def set_user_shader_setting(enabled: bool) -> None:
     走らせる 切っている間は理由を添えて数え、シェーダの所を飛ばして描く
     """
     global _user_shaders
-    if _user_shaders != enabled:
-        _user_shaders = enabled
-        _changed()
+    _user_shaders = enabled
 
 
 def user_shader_setting() -> bool:
@@ -259,8 +193,6 @@ def set_builtin_script_setting(folder: str, *, enabled: bool) -> None:
     書き出しの子は別のプロセスなので、親が値を写して渡す（``export_job.AviUtlRuntime``）
     """
     global _builtin_folder, _builtin_enabled
-    if (_builtin_folder, _builtin_enabled) != (folder, enabled):
-        _changed()
     _builtin_folder = folder
     _builtin_enabled = enabled
 
@@ -326,6 +258,18 @@ def _builtin_files(folder: Path) -> list[Path]:
     )
 
 
+def _publish(before: Mapping[str, ScriptEntry], after: Mapping[str, ScriptEntry]) -> None:
+    """``after`` の定義を登録簿へ入れ、``before`` にあって ``after`` に無い物を外す
+
+    定義を作れずに外した台本の古い定義が残ると、画面や AI が使える効果として見せるのに、
+    描く側には走らせる本文が無い :data:`_PUBLISH_LOCK` の中で呼ぶ
+    """
+    for entry in after.values():
+        registry.register(entry.definition(), replace=True)
+    for gone in set(before) - set(after):
+        registry.unregister(gone)
+
+
 class ScriptCatalog:
     """スクリプトを探して覚えておく"""
 
@@ -384,13 +328,12 @@ class ScriptCatalog:
             # 描く側が引く共有の一覧は、定義の登録・中身の入れ替え・数えるのを 1 つの錠の中で
             # 済ませる 道具や試験が作る別の一覧は登録簿へ入れない（呼ぶ側が決める）
             # 読み直したので、前に読んだモジュールの控えも捨てる（次に走らせた時に覚え直す）
+            from sashimono.compat.aviutl.snapshot import forget_runs
+
             with _PUBLISH_LOCK:
-                for entry in entries.values():
-                    registry.register(entry.definition(), replace=True)
+                _publish(self._entries, entries)
                 self._entries = entries
-                with _MODULE_LOCK:
-                    _module_reads.clear()
-                _changed()
+            forget_runs()
         else:
             self._entries = entries
         return self.all()
@@ -406,10 +349,11 @@ class ScriptCatalog:
             try:
                 entry.definition()
             except ValueError as exc:
+                # 確かめて記録するだけ 共有の登録簿は変えない（独立に走査した一覧が、共有の
+                # 一覧の有効な定義を消さない） 外すのは公開する所（:func:`_publish`）
                 self._report.note_failure(
                     f"{entry.path.name}@{entry.label}", f"設定欄を作れない: {exc}"
                 )
-                registry.unregister(entry.identifier)
                 continue
             kept[key] = entry
         return kept
@@ -433,8 +377,7 @@ class ScriptCatalog:
         """
         with _PUBLISH_LOCK:
             kept = self._usable(self._entries)
-            for entry in kept.values():
-                registry.register(entry.definition(), replace=True)
+            _publish(self._entries, kept)
             self._entries = kept
             return len(kept)
 
@@ -550,68 +493,21 @@ def script_catalog() -> ScriptCatalog:
             if _catalog is None:
                 created.register_all()
                 _catalog = created
-                _changed()
     return _catalog
-
-
-def script_digests(kinds: Iterable[str]) -> tuple[tuple[str, str], ...]:
-    """共有の一覧で ``kinds`` の台本を引いた結果の要約（種類, 要約） 無い物は空の文字
-
-    書き出しの子は台本を自分で読み直す 親がプレビューに使った物と比べ、間に本体や利用者の
-    台本が入れ替わっていたら断るのに使う（:class:`~sashimono.engine.encode.export_job.AviUtlRuntime`）
-    本文・見出し・信じるかを混ぜる どれが変わっても描く絵が変わりうる
-    """
-    catalog = script_catalog()
-    result: list[tuple[str, str]] = []
-    for kind in dict.fromkeys(kinds):
-        entry = catalog.get(kind)
-        if entry is None:
-            result.append((kind, ""))
-            continue
-        text = "\0".join((entry.source, repr(entry.header), str(entry.builtin), str(entry.trusted)))
-        result.append((kind, hashlib.sha256(text.encode("utf-8")).hexdigest()))
-    return tuple(result)
 
 
 def set_script_catalog(catalog: ScriptCatalog) -> None:
     """一覧を差し替える 試験と、フォルダを変えたときに使う"""
+    from sashimono.compat.aviutl.snapshot import forget_runs
+
     global _catalog
-    # 定義を入れてから一覧を差し替えて数える（:data:`_PUBLISH_LOCK`）
+    # 定義を入れてから一覧を差し替える（:data:`_PUBLISH_LOCK`） 前の一覧にあって新しい一覧に
+    # 無い定義も外す 残すと、走らせる本文の無い効果を使える物として見せる
     with _PUBLISH_LOCK:
+        before = _catalog.entries() if _catalog is not None else {}
         catalog.register_all()
+        for gone in set(before) - set(catalog.entries()):
+            registry.unregister(gone)
         _catalog = catalog
-        _changed()
-
-
-@dataclass(frozen=True, slots=True)
-class UsedScripts:
-    """作品が使う台本と、それが読んだモジュールの要約（:func:`used_scripts`）
-
-    プレビューで確かめた絵と別の台本で書き上げないために、書き出しの始めに取り、子へ渡し、
-    描く前と書き上げる前に :meth:`differs` で比べる 作品が使わない台本は入れない（別の作業で
-    一覧を読み直しても、台本を使わない作品の書き出しは断らない）
-    """
-
-    #: （種類, 本文・見出し・信じるかの要約）（:func:`script_digests`）
-    scripts: tuple[tuple[str, str], ...] = ()
-    #: 読んだモジュールの（場所, 中身の要約）（:func:`module_digests`）
-    modules: tuple[tuple[str, str], ...] = ()
-
-    def differs(self) -> bool:
-        """今の台本かモジュールのファイルが、取った時と違うか
-
-        モジュールは取った時に覚えていた物と、それから後に読んだ物の両方を今のファイルと比べる
-        書き出しの描く係は自分でモジュールを読み直すので、途中で書き換わると後の物を覚える
-        """
-        kinds = [kind for kind, _ in self.scripts]
-        if not kinds:
-            return False
-        if script_digests(kinds) != self.scripts:
-            return True
-        return bool(changed_modules(self.modules) or changed_modules(module_digests(kinds)))
-
-
-def used_scripts(kinds: Iterable[str]) -> UsedScripts:
-    """``kinds`` の台本の今の要約"""
-    chosen = tuple(dict.fromkeys(kinds))
-    return UsedScripts(scripts=script_digests(chosen), modules=module_digests(chosen))
+    # プレビューで見た物は前の一覧の物 新しい一覧と比べて書き出しを断らない
+    forget_runs()
