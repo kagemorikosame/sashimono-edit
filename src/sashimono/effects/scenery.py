@@ -16,6 +16,7 @@ AviUtl2 の本体にある同じ名前の物を .aup2 から読めるように�
 from __future__ import annotations
 
 import functools
+import logging
 import math
 from collections.abc import Mapping
 from dataclasses import replace
@@ -25,7 +26,13 @@ from sashimono.core.model import AnimatedValue, Clip, Effect, EffectId, ParamVal
 from sashimono.effects.builtin import PRELUDE
 from sashimono.effects.definition import EffectDefinition, registry
 from sashimono.effects.sources import SourceDefinition, source_registry
-from sashimono.effects.spec import CheckSpec, ColorSpec, ParameterSpec, TrackSpec
+from sashimono.effects.spec import (
+    GPU_FLOAT_LIMIT,
+    CheckSpec,
+    ColorSpec,
+    ParameterSpec,
+    TrackSpec,
+)
 
 __all__ = [
     "CLOUDS",
@@ -42,6 +49,8 @@ __all__ = [
     "register_scenery",
     "with_scenery",
 ]
+
+_log = logging.getLogger(__name__)
 
 #: 周辺ボケ光量のエフェクトの種類 下の絵に掛けるのでフィルタのクリップに積む
 VIGNETTE = "vignette"
@@ -187,6 +196,12 @@ void main() {
 
 _RAIN_LAYERS = 10
 
+#: 雨の項目の上限 項目の範囲（:data:`RAIN`）とシェーダの収め方で同じ数を使う
+_RAIN_COUNT_MAX = 20000.0
+_RAIN_SPEED_MAX = 100.0
+_RAIN_LENGTH_MAX = 100.0
+_RAIN_DEPTH_MAX = 100.0
+
 #: 雨の筋を傾きで分ける組の数の上限 組ごとに、組の真ん中の傾きへ回した座標で升目を切る
 #: 組の数を増やすと 1 組の傾きの幅が狭まり、粒の減った組の升目は横に広がるので、筋が升目から
 #: 横へはみ出す分が組の数の 2 乗で減る 項目の上限（速さ 100・長さ 100）の筋まで届く数にする
@@ -200,14 +215,18 @@ _RAIN_DEV_CAP = math.radians(180.0) * 0.175
 #: 1 回で調べすぎると、1 枚が GPU の待ちの上限（Windows は 2 秒）を越えて落ちる
 _RAIN_COLUMNS = 1024
 
-#: 描画を分ける回数の上限 項目の上限の雨（速さ 100・長さ 100・個数 20000・1920x1080）が収まる数
-_RAIN_PASS_LIMIT = 4096
+#: 描画を分ける回数の上限 越える雨は升目を広げて収める（:func:`rain_cell_scale`）
+#: 項目の上限の雨（速さ 100・長さ 100・個数 20000・拡散 180）は 1920x1080 で 200 回、192x108 で
+#: 7000 回 小さい絵の 1 回は軽いので、192x108 の 7000 回でも 1 枚数秒で描ける
+#: 上限を置くのは、2x2 のような絵では 3500 万回になり、書き出しが終わらないため
+_RAIN_PASS_CEILING = 16384
 
 #: 風景の描き方に渡す画面の大きさ（プロジェクトの画素） 描画を分ける回数を決めるのに使う
 SCREEN_WIDTH = "_screen_width"
 SCREEN_HEIGHT = "_screen_height"
 
-#: 雨の組の数を決める拡散 クリップの中で一番大きい拡散（:func:`with_scenery` が入れる）
+#: 雨の組の数を決める拡散 クリップで描くフレームの拡散の一番大きい値（:func:`with_scenery`）
+#: 補間の行き過ぎでキーの外へ出た値も入る キーの値だけで決めると、行き過ぎた所で組の数が変わる
 #: 動く拡散の今の値で決めると、組の数が変わって升目と乱数が入れ替わり、筋が跳ぶ
 #: 一番大きい値で決めれば、拡散 0 の雨まで 180 度の組の数で描く重さも負わない
 SPREAD_PEAK = "spread_peak"
@@ -224,11 +243,20 @@ PASS_LIMIT = "_pass_limit"
 PREVIEW_RAIN_PASSES = 2
 _SPREAD_PEAK_SPEC = TrackSpec(SPREAD_PEAK, tr_later("拡散"), 0, 180, 180, pixels=False)
 
+#: 雨の升目を広げる面積の倍率（:func:`rain_cell_scale` が入れる） 描く回数が上限を越える雨だけ
+#: 1 より大きい クリップの間は変えない
+CELL_SCALE = "cell_scale"
+_CELL_SCALE_SPEC = TrackSpec(CELL_SCALE, tr_later("升目"), 1, 1e12, 1, pixels=False)
+
 _RAIN = _shader(
     f"const int LAYERS = {_RAIN_LAYERS};\n"
     f"const int BUCKET_LIMIT = {_RAIN_BUCKETS};\n"
     f"const float DEV_CAP = {_RAIN_DEV_CAP!r};\n"
     f"const int COLUMNS = {_RAIN_COLUMNS};\n"
+    f"const float COUNT_MAX = {_RAIN_COUNT_MAX!r};\n"
+    f"const float SPEED_MAX = {_RAIN_SPEED_MAX!r};\n"
+    f"const float LENGTH_MAX = {_RAIN_LENGTH_MAX!r};\n"
+    f"const float DEPTH_MAX = {_RAIN_DEPTH_MAX!r};\n"
     + """
 uniform float count;
 uniform float speed;
@@ -238,7 +266,15 @@ uniform float depth;
 uniform float streak_length;
 uniform float spread_peak;
 uniform float spread_limit;
+uniform float cell_scale;
 uniform vec4 color;
+
+// 項目の範囲へ収めた値（:func:`_tidy` と同じ） 描く回数の見積もりは範囲の中の値で数えるので、
+// 範囲の外の値をそのまま使うと、見積もりより多い列を調べることになり筋が欠ける
+float rain_count;
+float rain_speed;
+float rain_length;
+float rain_depth;
 
 // 角度 a だけ戻した座標（a の向きがまっすぐ下になる）
 vec2 rain_turn(vec2 v, float a) {
@@ -261,11 +297,11 @@ struct RainLayer {
 RainLayer rain_layer(int layer, float area, float dev, float dev_peak) {
     RainLayer l;
     float z = (float(layer) + 0.5) / float(LAYERS);
-    l.scale = 1.0 / (1.0 + max(depth, 0.0) * z);
+    l.scale = 1.0 / (1.0 + rain_depth * z);
     // 速度 4 で奥行き 0 の筋が 1 フレーム 112 画素動いた（60fps grn05）
-    l.velocity = speed * 1680.0 * l.scale;
+    l.velocity = rain_speed * 1680.0 * l.scale;
     // 長さ 4 の筋は 1 フレームに動く距離の 2.2 倍（grn05 の縦の筋の長さ 246 画素）
-    l.reach = max(streak_length * 0.55 * l.velocity / 60.0, 2.0 * l.scale + 1.0);
+    l.reach = max(rain_length * 0.55 * l.velocity / 60.0, 2.0 * l.scale + 1.0);
     l.width = 0.8 + 1.2 * l.scale;
     // 組の数はクリップの中で一番大きい拡散で決める（拡散を動かしても升目と乱数が変わらない）
     // 調べる升目の数（組の数 x 横の升目の数）が一番少ない物を 2 の累乗から選ぶ
@@ -295,17 +331,23 @@ void main() {
     float alpha = u_pass == 0 ? 0.0 : texture(u_texture, v_uv).a;
     vec2 p = scenery_point();
     vec2 half_size = scenery_half();
-    float per_layer = max(count, 0.0) / float(LAYERS);
+    rain_count = clamp(count, 0.0, COUNT_MAX);
+    rain_speed = clamp(speed, 0.0, SPEED_MAX);
+    rain_length = clamp(streak_length, 0.0, LENGTH_MAX);
+    rain_depth = clamp(depth, 0.0, DEPTH_MAX);
+    float per_layer = rain_count / float(LAYERS);
     if (per_layer < 0.01) { frag_color = vec4(color.rgb, alpha); return; }
     // AviUtl2 の方向 40 は縦から 16 度ほどの傾きの筋になった（grn01）
     float lean = atan(tan(radians(clamp(direction, -89.0, 89.0))) * 0.35);
     // 拡散は 1 本ずつの傾きを lean の周りに一様に散らす（片側の幅 dev）
     // プレビューで軽く描くときは、拡散を spread_limit で止める（書き出しは 180 で止めない）
-    float limit = abs(spread_limit);
-    float wanted = min(abs(spread), limit);
-    float dev_peak = min(radians(min(max(abs(spread_peak), abs(spread)), limit)) * 0.175, DEV_CAP);
+    float limit = min(abs(spread_limit), 180.0);
+    float wanted = min(min(abs(spread), 180.0), limit);
+    float peak = min(max(min(abs(spread_peak), 180.0), wanted), limit);
+    float dev_peak = min(radians(peak) * 0.175, DEV_CAP);
     float dev = min(radians(wanted) * 0.175, dev_peak);
-    float area = 4.0 * half_size.x * half_size.y / per_layer;
+    // 描く回数が上限を越える雨は升目を広げて描く（:func:`rain_cell_scale`）
+    float area = 4.0 * half_size.x * half_size.y / per_layer * max(cell_scale, 1.0);
     float diagonal = length(half_size) * 2.0;
     // この描画が受け持つ升目の列（層・組・横の位置を通しで数えた番号）
     int first = u_pass * COLUMNS;
@@ -363,37 +405,105 @@ void main() {
 )
 
 
-def _peak(value: ParamValue | None, default: float, *, lowest: bool = False) -> float:
-    """項目の値 動くならキーフレームのうち一番大きい（``lowest`` なら小さい）値"""
+def _tidy(number: float, spec: TrackSpec, *, sign_free: bool = False) -> float:
+    """``number`` を、シェーダが受け取って使う値に整える（:meth:`TrackSpec.scaled_at` と、雨の
+    シェーダの頭で範囲へ収める所）
+
+    壊れた数と GPU の float に収まらない大きさは既定へ戻し、項目の範囲へ収める ファイルの値は
+    変えない 収めないと、速さ 1e308 のような値で見積もりの途中が無限大や 0 割りになって止まる
+    ``sign_free`` の項目（拡散）は向きを持たないので、絶対値で読む
+    """
+    if not math.isfinite(number) or abs(number) > GPU_FLOAT_LIMIT:
+        number = spec.default
+    if sign_free:
+        number = abs(number)
+    return min(max(number, spec.minimum), spec.maximum)
+
+
+@functools.lru_cache(maxsize=1024)
+def _extreme(
+    value: AnimatedValue, spec: TrackSpec, lowest: bool, sign_free: bool, span: tuple[int, int]
+) -> float:
+    """``span``（クリップの頭からのフレーム 両端を含む）で描く値のうち一番大きい（``lowest`` なら
+    小さい）物 補間はフレームごとに読むので、行き過ぎて戻る曲線の山や谷まで入る
+
+    キーの値だけを見ると、行き過ぎの曲線（``back``）でキーの外へ出た値を見落とし、組の数や
+    描く回数の見積もりが描くフレームと食い違う 描くのは整数のフレームだけなので、それで足りる
+    同じ値と区間では毎フレーム同じ答えなので覚えておく
+    """
+    if not value.keyframes:
+        return _tidy(value.static, spec, sign_free=sign_free)
+    start, end = span
+    frames = {start, end}
+    # キーの外は端の値のまま動かないので、読むのはキーの間とクリップの重なりだけでよい
+    first = max(start, value.keyframes[0].frame)
+    last = min(end, value.keyframes[-1].frame)
+    frames.update(range(first, last + 1))
+    values = [_tidy(value.at(frame), spec, sign_free=sign_free) for frame in frames]
+    return min(values) if lowest else max(values)
+
+
+def _rain_spec(name: str) -> TrackSpec:
+    for spec in (*RAIN.parameters, _SPREAD_PEAK_SPEC, _SPREAD_LIMIT_SPEC, _CELL_SCALE_SPEC):
+        if spec.name == name and isinstance(spec, TrackSpec):
+            return spec
+    raise KeyError(name)
+
+
+def _read(
+    params: Mapping[str, ParamValue],
+    name: str,
+    *,
+    lowest: bool = False,
+    sign_free: bool = False,
+    span: tuple[int, int] | None = None,
+) -> float:
+    """雨の項目の値 描くフレームの値（:meth:`EffectDefinition.passes_for` がフレームで読んで
+    渡す）ならそのまま整え、動く値なら ``span`` の中の一番大きい（小さい）値を読む
+
+    ``span`` を渡さないときはキーの間を全部読む（フレームを知らない呼び出し）
+    """
+    spec = _rain_spec(name)
+    value = params.get(name)
     if isinstance(value, AnimatedValue):
-        if not value.keyframes:
-            return value.static
-        values = [key.value for key in value.keyframes]
-        return min(values) if lowest else max(values)
+        if span is None:
+            keys = value.keyframes
+            span = (keys[0].frame, keys[-1].frame) if keys else (0, 0)
+        return _extreme(value, spec, lowest, sign_free, span)
     if isinstance(value, int | float) and not isinstance(value, bool):
-        return float(value)
+        return _tidy(float(value), spec, sign_free=sign_free)
+    return _tidy(spec.default, spec, sign_free=sign_free)
+
+
+def _screen(params: Mapping[str, ParamValue], name: str, default: int) -> int:
+    value = params.get(name)
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 1:
+        return value
     return default
 
 
-@functools.lru_cache(maxsize=256)
-def _rain_passes_of(
-    width: float,
-    height: float,
+@functools.lru_cache(maxsize=1024)
+def _rain_columns_of(
+    width: int,
+    height: int,
     count: float,
     speed: float,
     length: float,
     depth: float,
     spread: float,
     peak: float,
-    animated: bool,
+    cell_scale: float,
 ) -> int:
-    """:func:`rain_passes` の数え方 数だけを受けるので覚えておける（毎フレーム呼ばれる）"""
-    per_layer = max(count, 0.0) / _RAIN_LAYERS
+    """雨を描くのに 1 画素が調べる升目の列の数 シェーダの ``rain_layer`` と同じ式
+
+    値は :func:`_tidy` で整えた物を受ける どれも有限で、範囲の中に収まっている
+    """
+    per_layer = count / _RAIN_LAYERS
     if per_layer < 0.01:
-        return 1
+        return 0
     dev = min(math.radians(spread) * 0.175, _RAIN_DEV_CAP)
     dev_peak = min(math.radians(max(peak, spread)) * 0.175, _RAIN_DEV_CAP)
-    area = width * height / per_layer
+    area = width * height / per_layer * max(cell_scale, 1.0)
     total = 0
     for layer in range(_RAIN_LAYERS):
         scale = 1.0 / (1.0 + depth * (layer + 0.5) / _RAIN_LAYERS)
@@ -412,43 +522,50 @@ def _rain_passes_of(
             )
             if cost < best:
                 best = cost
+                # シェーダは +1 で数える 1 つ多く取るのは、float の丸めで境目の列が
+                # 1 つ増えたときに受け持ちの無い列を作らないため
                 need = math.floor((reach * math.sin(dev / k) + line + 1.0) / cell_w) + 2
                 columns = k * (2 * need + 1)
             k *= 2
         total += columns
-    if animated:
-        total = math.ceil(total * 1.5)
-    return min(max(math.ceil(total / _RAIN_COLUMNS), 1), _RAIN_PASS_LIMIT)
+    return total
 
 
-def _rain_numbers(params: Mapping[str, ParamValue]) -> tuple[float, ...]:
-    """描く回数を決める数 項目が動くときは、列が一番多くなる側の値（個数・速さ・長さ・拡散は
-    大きい方、奥行きは小さい方）"""
-    spread = abs(_peak(params.get("spread"), 20.0))
-    limit = abs(_peak(params.get(SPREAD_LIMIT), 180.0))
-    peak = abs(_peak(params.get(SPREAD_PEAK), 180.0))
+def _passes_of_columns(columns: int) -> int:
+    return max(math.ceil(columns / _RAIN_COLUMNS), 1)
+
+
+def _rain_numbers(
+    params: Mapping[str, ParamValue], span: tuple[int, int] | None = None
+) -> tuple[int, int, float, float, float, float, float, float, float]:
+    """描く回数を決める数 :func:`_rain_columns_of` の引数の並び
+
+    描くフレームの値なら、そのフレームでシェーダが使う値そのもの 動く値なら、列が一番
+    多くなる側（個数・速さ・長さ・拡散は大きい方、奥行きは小さい方）
+    """
+    limit = _read(params, SPREAD_LIMIT, sign_free=True, span=span)
+    spread = min(_read(params, "spread", sign_free=True, span=span), limit)
+    peak = min(max(_read(params, SPREAD_PEAK, sign_free=True, span=span), spread), limit)
     return (
-        _peak(params.get(SCREEN_WIDTH), 1920.0),
-        _peak(params.get(SCREEN_HEIGHT), 1080.0),
-        _peak(params.get("count"), 1200.0),
-        max(_peak(params.get("speed"), 4.0), 0.0),
-        max(_peak(params.get("streak_length"), 4.0), 0.0),
-        max(_peak(params.get("depth"), 10.0, lowest=True), 0.0),
-        min(spread, limit),
-        min(max(peak, spread), limit),
+        _screen(params, SCREEN_WIDTH, 1920),
+        _screen(params, SCREEN_HEIGHT, 1080),
+        _read(params, "count", span=span),
+        _read(params, "speed", span=span),
+        _read(params, "streak_length", span=span),
+        _read(params, "depth", lowest=True, span=span),
+        spread,
+        peak,
+        _read(params, CELL_SCALE, span=span),
     )
 
 
 def rain_passes(params: Mapping[str, ParamValue]) -> int:
     """雨を描く回数 シェーダ（``rain_layer``）と同じ式で、調べる升目の列を数えて分ける
 
-    項目が動くときは、組の数の選び方の差を見込んで多めに取る 多すぎた回は何も足さずに
-    前の絵を写すだけ 少なすぎると、受け持ちの無い列の筋が欠ける
+    描くときは :meth:`EffectDefinition.passes_for` が描くフレームの値で呼ぶので、そのフレームで
+    シェーダが調べる列の数そのものから決まる 動く値の見込みの倍率に頼らない
     """
-    animated = any(
-        isinstance(value, AnimatedValue) and value.is_animated for value in params.values()
-    )
-    passes = _rain_passes_of(*_rain_numbers(params), animated)
+    passes = _passes_of_columns(_rain_columns_of(*_rain_numbers(params)))
     limit = params.get(PASS_LIMIT)
     if isinstance(limit, int) and not isinstance(limit, bool) and limit >= 1:
         # 拡散 0 まで狭めても収まらない雨（粒が多く長い筋）は、回数で切る 後ろの回が受け持つ
@@ -458,33 +575,90 @@ def rain_passes(params: Mapping[str, ParamValue]) -> int:
 
 
 @functools.lru_cache(maxsize=256)
-def _spread_limit_of(numbers: tuple[float, ...], animated: bool, passes: int) -> float:
-    width, height, count, speed, length, depth, spread, peak = numbers
-    if _rain_passes_of(*numbers, animated) <= passes:
+def _spread_limit_of(
+    numbers: tuple[int, int, float, float, float, float, float, float, float], passes: int
+) -> float:
+    width, height, count, speed, length, depth, spread, peak, cell_scale = numbers
+    if _passes_of_columns(_rain_columns_of(*numbers)) <= passes:
         return 180.0
     low, high = 0.0, max(peak, spread)
     # 描く回数は拡散について単調に増えるので、半分ずつ狭めて収まる一番広い角を探す
     for _ in range(24):
         middle = (low + high) / 2.0
-        fits = _rain_passes_of(
-            width, height, count, speed, length, depth, min(spread, middle), middle, animated
+        narrowed = (
+            width,
+            height,
+            count,
+            speed,
+            length,
+            depth,
+            min(spread, middle),
+            min(peak, middle),
+            cell_scale,
         )
-        if fits <= passes:
+        if _passes_of_columns(_rain_columns_of(*narrowed)) <= passes:
             low = middle
         else:
             high = middle
     return low
 
 
-def rain_spread_limit(params: Mapping[str, ParamValue], passes: int) -> float:
+def rain_spread_limit(
+    params: Mapping[str, ParamValue], passes: int, span: tuple[int, int] | None = None
+) -> float:
     """描く回数を ``passes`` に収める拡散の上限（度） 狭めなくて済むなら 180
 
+    ``span`` はクリップの頭からのフレーム（両端を含む） その中で一番重いフレームで決める
     拡散 0 でも収まらない雨（粒が多く長い筋）は 0 を返す そのときの回数は収まらないまま
     """
-    animated = any(
-        isinstance(value, AnimatedValue) and value.is_animated for value in params.values()
+    return _spread_limit_of(_rain_numbers(params, span), passes)
+
+
+@functools.lru_cache(maxsize=256)
+def _cell_scale_of(
+    numbers: tuple[int, int, float, float, float, float, float, float, float],
+) -> float:
+    """描く回数を :data:`_RAIN_PASS_CEILING` に収める升目の広げ方（面積の倍率） 収まるなら 1
+
+    広げた升目にも粒は 1 つなので、広げた分だけ粒が減る 筋が欠けたり升目の境で切れたりはしない
+    """
+    if _passes_of_columns(_rain_columns_of(*numbers)) <= _RAIN_PASS_CEILING:
+        return 1.0
+    head = numbers[:-1]
+    low, high = 1.0, 2.0
+    while _passes_of_columns(_rain_columns_of(*head, high)) > _RAIN_PASS_CEILING:
+        low, high = high, high * 2.0
+    # 列の数は升目を広げるほど減る 収まる一番小さい倍率を、半分ずつ狭めて探す
+    for _ in range(40):
+        middle = (low + high) / 2.0
+        if _passes_of_columns(_rain_columns_of(*head, middle)) <= _RAIN_PASS_CEILING:
+            high = middle
+        else:
+            low = middle
+    width, height, count, speed, length, _, spread, _, _ = numbers
+    _log.warning(
+        "雨の描く回数が上限 %d 回を越えるので、升目を %.3g 倍に広げて描く"
+        "（画面 %dx%d・個数 %g・速度 %g・長さ %g・拡散 %g）",
+        _RAIN_PASS_CEILING,
+        high,
+        width,
+        height,
+        count,
+        speed,
+        length,
+        spread,
     )
-    return _spread_limit_of(_rain_numbers(params), animated, passes)
+    return high
+
+
+def rain_cell_scale(params: Mapping[str, ParamValue], span: tuple[int, int] | None = None) -> float:
+    """``span`` の中のどのフレームも :data:`_RAIN_PASS_CEILING` 回で描ける升目の広げ方
+
+    クリップの中で一番重いフレームで決めて、クリップの間は変えない フレームごとに変えると、
+    升目と乱数が入れ替わって筋が跳ぶ
+    """
+    numbers = _rain_numbers({**params, CELL_SCALE: AnimatedValue(1.0)}, span)
+    return _cell_scale_of(numbers)
 
 
 #: 空の板と水の板に共通の、画面の行から板の上の位置を求める部品
@@ -878,12 +1052,12 @@ RAIN = SourceDefinition(
     kind="rain",
     label=tr_later("雨"),
     parameters=(
-        _number("count", tr_later("個数"), 0, 20000, 1200, step=1),
-        _number("speed", tr_later("速度"), 0, 100, 4),
+        _number("count", tr_later("個数"), 0, _RAIN_COUNT_MAX, 1200, step=1),
+        _number("speed", tr_later("速度"), 0, _RAIN_SPEED_MAX, 4),
         _number("direction", tr_later("方向"), -89, 89, 40, unit=_DEGREE),
         _number("spread", tr_later("拡散"), 0, 180, 20, unit=_DEGREE),
-        _number("depth", tr_later("奥行き"), 0, 100, 10),
-        _number("streak_length", tr_later("長さ"), 0, 100, 4),
+        _number("depth", tr_later("奥行き"), 0, _RAIN_DEPTH_MAX, 10),
+        _number("streak_length", tr_later("長さ"), 0, _RAIN_LENGTH_MAX, 4),
         _color("color", tr_later("色"), (255, 255, 255)),
     ),
 )
@@ -1012,12 +1186,17 @@ def register_scenery() -> None:
                 kind=drawing_kind(source.kind),
                 label=source.label,
                 category=tr_later("生成"),
-                parameters=(*source.parameters, _SPREAD_PEAK_SPEC, _SPREAD_LIMIT_SPEC)
+                parameters=(
+                    *source.parameters,
+                    _SPREAD_PEAK_SPEC,
+                    _SPREAD_LIMIT_SPEC,
+                    _CELL_SCALE_SPEC,
+                )
                 if source is RAIN
                 else source.parameters,
                 fragment_shader=shader,
                 # 雨は調べる升目が多いときに描画を分けて重ねる（:func:`rain_passes`）
-                passes=_RAIN_PASS_LIMIT if source is RAIN else 1,
+                passes=_RAIN_PASS_CEILING if source is RAIN else 1,
                 pass_count=rain_passes if source is RAIN else None,
                 # 生成物の中から呼ぶ物 エフェクトの一覧に出すと、ふつうのクリップに掛けて
                 # 絵が消える（描く物は自分の絵を読まずに上書きする）
@@ -1057,10 +1236,16 @@ def with_scenery(
     params[SCREEN_WIDTH] = int(screen[0])
     params[SCREEN_HEIGHT] = int(screen[1])
     if source.kind == RAIN.kind:
-        params[SPREAD_PEAK] = AnimatedValue(abs(_peak(source.params.get("spread"), 20.0)))
+        # クリップの中で描くフレームを全部見る 補間の行き過ぎ（back の曲線）でキーの外へ出た
+        # 値も入れないと、そのフレームで組の数や升目が変わり、筋が跳ぶ
+        span = (0, max(clip.duration - 1, 0))
+        params[SPREAD_PEAK] = AnimatedValue(
+            _read(source.params, "spread", sign_free=True, span=span)
+        )
+        params[CELL_SCALE] = AnimatedValue(rain_cell_scale(params, span))
         if rain_passes_limit is not None:
             # プレビューで軽く描く 描く回数が上限を越える雨は拡散を狭める
-            params[SPREAD_LIMIT] = AnimatedValue(rain_spread_limit(params, rain_passes_limit))
+            params[SPREAD_LIMIT] = AnimatedValue(rain_spread_limit(params, rain_passes_limit, span))
             params[PASS_LIMIT] = int(rain_passes_limit)
     drawing = Effect(
         kind=drawing_kind(source.kind),

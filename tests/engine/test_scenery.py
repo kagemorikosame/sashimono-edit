@@ -7,9 +7,10 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterator
 from dataclasses import replace
-from typing import ClassVar
+from typing import Any, ClassVar
 
 import numpy as np
 import pytest
@@ -20,6 +21,7 @@ from sashimono.core.model import (
     Clip,
     Effect,
     GeneratedSource,
+    Interpolation,
     Keyframe,
     Project,
     ProjectSettings,
@@ -28,6 +30,7 @@ from sashimono.core.model import (
 )
 from sashimono.core.timebase import FrameRate
 from sashimono.effects import registry
+from sashimono.effects.definition import EffectDefinition
 from sashimono.effects.scenery import (
     FLARE,
     LENS_FLARE,
@@ -37,6 +40,7 @@ from sashimono.effects.scenery import (
     SCENERY,
     SNOW,
     SPREAD_LIMIT,
+    SPREAD_PEAK,
     VIGNETTE,
     drawing_kind,
     rain_passes,
@@ -375,6 +379,102 @@ class TestLightRainPreview:
         finally:
             exact.close()
             light.close()
+
+
+def _overshooting(start: float, end: float) -> AnimatedValue:
+    """0F の ``start`` から 60F の ``end`` へ、行き過ぎて戻る曲線（back）で動く値"""
+    return AnimatedValue(
+        keyframes=(
+            Keyframe(frame=0, value=start, interpolation=Interpolation.EASE_IN, curve="back"),
+            Keyframe(frame=60, value=end),
+        )
+    )
+
+
+def _rain_drawing(rain: GeneratedSource, screen: tuple[int, int] = (192, 108)) -> Effect:
+    return with_scenery(_clip(rain), screen).effects[0]
+
+
+class TestEstimateFromTheFrame:
+    """雨の描く回数と組の数は、描くフレームの値から決める（PR #652 の 6 回目の指摘）"""
+
+    def test_the_peak_spread_takes_the_overshoot(self) -> None:
+        """キーの値だけで一番大きい拡散を決めると、行き過ぎた所で組の数が変わって筋が跳ぶ"""
+        rain = RAIN.create(spread=0.0)
+        rain = replace(rain, params={**rain.params, "spread": _overshooting(170.0, 20.0)})
+        spread = rain.params["spread"]
+        assert isinstance(spread, AnimatedValue)
+        # back の曲線で 170 から 20 へ下げると、動き出しに一度 170 より上へ振れる
+        # シェーダは項目の上限 180 で止めるので、見込みも 180 までで足りる
+        overshoot = max(spread.at(frame) for frame in range(120))
+        peak = _rain_drawing(rain).params[SPREAD_PEAK]
+        assert isinstance(peak, AnimatedValue)
+        assert peak.static >= min(overshoot, 180.0)
+        assert peak.static > 170.0
+
+    def test_an_overshooting_depth_gets_enough_passes(
+        self, gl_context: OffscreenGLContext, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """奥行き 10 から 100 へ back で動かすと 24F は 1.06 ほどになる キーの小さい方（10）で
+        見積もると回数が足りず、受け持ちの無い列の筋が欠ける
+
+        描いたときの回数が、24F の奥行きを止めた値で数えた回数に届いているかを見る
+        """
+        rain = RAIN.create(count=150.0, speed=20.0, streak_length=20.0, spread=180.0)
+        depth = _overshooting(10.0, 100.0)
+        moving = replace(rain, params={**rain.params, "depth": depth})
+        held = replace(rain, params={**rain.params, "depth": AnimatedValue(depth.at(24))})
+        assert depth.at(24) < 2.0
+        wanted = rain_passes(_rain_drawing(held).params)
+        drawn: list[int] = []
+        original = EffectDefinition.passes_for
+
+        def spying(self: EffectDefinition, *args: Any, **kwargs: Any) -> int:
+            passes = original(self, *args, **kwargs)
+            if self.kind == drawing_kind(RAIN.kind):
+                drawn.append(passes)
+            return passes
+
+        monkeypatch.setattr(EffectDefinition, "passes_for", spying)
+        _render(_project(_clip(moving)), gl_context, 24)
+        assert drawn
+        assert min(drawn) >= wanted
+
+    def test_the_export_draws_every_column(self) -> None:
+        """4096 回で切ると、項目の範囲の中の雨（192x108・個数 20000・速度 100・長さ 100・
+        拡散 180）で残りの列を受け持つ回が無く、書き出しでも雨が欠ける"""
+        rain = RAIN.create(count=20000.0, speed=100.0, streak_length=100.0, depth=0.0, spread=180.0)
+        effect = _rain_drawing(rain)
+        definition = registry.require(effect.kind)
+        passes = definition.passes_for(effect.params)
+        assert passes > 4096
+        assert passes == rain_passes(effect.params)
+
+    def test_a_tiny_screen_widens_the_cells_and_says_so(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """2x2 の絵では 3500 万回になり、書き出しが終わらない 升目を広げて上限に収め、記録に残す"""
+        rain = RAIN.create(count=20000.0, speed=100.0, streak_length=100.0, depth=0.0, spread=180.0)
+        with caplog.at_level(logging.WARNING, logger="sashimono.effects.scenery"):
+            effect = _rain_drawing(rain, (3, 2))
+        definition = registry.require(effect.kind)
+        passes = definition.passes_for(effect.params)
+        assert passes == rain_passes(effect.params) <= definition.passes
+        assert "升目" in caplog.text
+
+    @pytest.mark.parametrize("speed", (1e308, 1e300, float("inf"), 1e20))
+    def test_a_huge_speed_is_counted_within_the_range(self, speed: float) -> None:
+        """速度 1e308 をそのまま数えると、途中が無限大と 0 割りになって描く前に止まる
+        保存の値は変えず、数えるときだけシェーダと同じ形に整える GPU の float に収まらない数は
+        既定（4）、収まる数は項目の上限（100）"""
+        rain = RAIN.create(count=300.0)
+        rain = replace(rain, params={**rain.params, "speed": AnimatedValue(speed)})
+        effect = with_scenery(_clip(rain), (192, 108), PREVIEW_RAIN_PASSES).effects[0]
+        assert rain.params["speed"] == AnimatedValue(speed)
+        assert effect.params[SPREAD_LIMIT] is not None
+        used = 4.0 if speed > 1e30 else 100.0
+        expected = rain_passes(_rain_drawing(RAIN.create(count=300.0, speed=used)).params)
+        assert rain_passes(_rain_drawing(rain).params) == expected
 
 
 def test_the_light_rain_preference_defaults_on() -> None:

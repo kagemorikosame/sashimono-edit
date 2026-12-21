@@ -169,10 +169,20 @@ class EffectDefinition:
         """``params`` のときに設定パネルへ出さない項目 :attr:`unused` が無ければ空"""
         return self.unused(params) if self.unused is not None else frozenset()
 
-    def passes_for(self, params: Mapping[str, ParamValue]) -> int:
-        """``params`` のときに通すパスの数 1 から :attr:`passes` の間に収める"""
+    def passes_for(self, params: Mapping[str, ParamValue], frame: int | None = None) -> int:
+        """``params`` のときに通すパスの数 1 から :attr:`passes` の間に収める
+
+        ``frame`` を渡すと、動く値をそのフレームの値へ読んでから :attr:`pass_count` へ渡す
+        描くフレームの値で数えれば、補間の行き過ぎ（back の曲線）でキーの外へ出たフレームでも
+        シェーダが使う値と同じ数え方になる キーの値から見込むと、そこで足りずに絵が欠ける
+        """
         if self.pass_count is None:
             return self.passes
+        if frame is not None:
+            params = {
+                name: AnimatedValue(value.at(frame)) if isinstance(value, AnimatedValue) else value
+                for name, value in params.items()
+            }
         return min(max(self.pass_count(params), 1), self.passes)
 
     def __post_init__(self) -> None:
