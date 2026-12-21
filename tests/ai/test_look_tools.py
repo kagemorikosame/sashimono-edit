@@ -637,6 +637,21 @@ class TestImportObjects:
         result = run(_empty_host(), "import_objects", path=str(source))
         assert result["too_large_to_save"] is True
 
+    def test_an_import_of_curves_alone_also_checks_the_size(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 補間移動の曲線も作品を大きくする 焼いた点が無いからと確かめないと、保存で初めて断られる
+        from sashimono.core.io import serialize
+
+        source = tmp_path / "曲線.object"
+        source.write_text(
+            "[Object]\nframe=0,30,59\n[Object.0]\neffect.name=テキスト\nサイズ=64.00\nテキスト=あ\n"
+            "[Object.1]\neffect.name=標準描画\nX=0,100,0,補間移動,0\n合成モード=通常\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(serialize, "PROJECT_SIZE_LIMIT", 1000)
+        assert run(_empty_host(), "import_objects", path=str(source))["too_large_to_save"] is True
+
     def test_media_and_clips_undo_together(self, tmp_path: Path) -> None:
         # 壊れると、戻したときに使われていない素材だけが素材一覧に残る
         host = _empty_host()

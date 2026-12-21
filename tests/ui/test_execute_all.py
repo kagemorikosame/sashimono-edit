@@ -343,3 +343,20 @@ def test_an_import_that_makes_the_project_too_large_to_save_says_so(
     monkeypatch.setattr(serialize, "PROJECT_SIZE_LIMIT", 1000)
     window.import_exo()
     assert "保存できる大きさを越えました" in window.statusBar().currentMessage()
+
+
+def test_an_import_of_curves_alone_also_checks_the_size(
+    window: MainWindow, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # 補間移動の曲線も作品を大きくする 焼いた点が無いからと確かめないと、保存で初めて断られる
+    from sashimono.core.io import serialize
+
+    source = _write_exo(
+        tmp_path / "曲線.object",
+        "[Object]\nframe=0,30,59\n[Object.0]\neffect.name=テキスト\nサイズ=64.00\nテキスト=あ\n"
+        "[Object.1]\neffect.name=標準描画\nX=0,100,0,補間移動,0\n合成モード=通常\n",
+    )
+    _chosen_file(monkeypatch, source)
+    monkeypatch.setattr(serialize, "PROJECT_SIZE_LIMIT", 1000)
+    window.import_exo()
+    assert "保存できる大きさを越えました" in window.statusBar().currentMessage()

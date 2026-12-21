@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import itertools
+import math
 from fractions import Fraction
 from pathlib import Path
 
@@ -14,7 +15,14 @@ import pytest
 
 from sashimono.compat.aviutl.exo import parse_exo
 from sashimono.compat.aviutl.mapping import _spec_value, map_object
-from sashimono.compat.aviutl.motion import Motion, animated_value, parse_motion, retimed_line
+from sashimono.compat.aviutl.motion import (
+    BakeTally,
+    Motion,
+    animated_value,
+    bake_budget,
+    parse_motion,
+    retimed_line,
+)
 from sashimono.compat.aviutl.report import CompatibilityReport
 from sashimono.compat.mapped import MappedObject
 from sashimono.core.model import AnimatedValue, Interpolation
@@ -415,33 +423,6 @@ class TestTurnedEdges:
             assert len(value.keyframes) == room, line
             assert not any("焼く点が多すぎる" in entry for entry in report.lines())
 
-    def test_a_partner_is_worked_out_once_per_import(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        # X と Y の両方が (回転) なら同じ Z を読む 読むたびに長い反復移動を作り直すと、
-        # 読み込みの時間が行の数だけ増える
-        from sashimono.compat.aviutl import motion
-        from sashimono.compat.aviutl.motion import bake_budget
-
-        made: list[str] = []
-        real = motion._scripted
-
-        def counted(*args: object, **kwargs: object) -> object:
-            made.append("z")
-            return real(*args, **kwargs)  # type: ignore[arg-type]
-
-        monkeypatch.setattr(motion, "_scripted", counted)
-        group = ("0,60,直線移動(回転),0", "0,90,直線移動(回転),0", "0,30,反復移動,0|15")
-        with bake_budget():
-            for axis in (0, 1):
-                animated_value(
-                    group[axis],
-                    points=(0, 59),
-                    log=CompatibilityReport(),
-                    label="",
-                    group=group,
-                    axis=axis,
-                )
-        assert made == ["z"]
-
     def test_a_huge_spin_setting_is_recorded_not_raised(self) -> None:
         # 設定値は有限でも区間の長さを掛けると無限になり、三角関数の例外で読み込みごと止まる
         report = CompatibilityReport()
@@ -463,17 +444,6 @@ class TestTurnedEdges:
         assert catalog.TemplateEntry(name="spin", path=path).load(report=report)
         assert any("焼く点が多すぎる" in line for line in report.lines())
 
-    def test_partners_are_kept_only_for_the_object_being_read(self) -> None:
-        # 相手の値を読み込みの終わりまで全部残すと、オブジェクトの数だけ相手の点がたまる
-        # （PR #647 の CodeRabbit の指摘 200 個で 2000 万点）
-        from sashimono.compat.aviutl.motion import bake_budget
-
-        with bake_budget() as tally:
-            for index in range(20):
-                body = _object(f"X=0,60,直線移動(回転),0\nY=0\nZ=0,{index + 1},反復移動,0|1")
-                map_object(parse_exo(body).objects[0], RATE, report=CompatibilityReport())
-            assert len(tally.partners) <= 3
-
     def test_a_turn_that_cannot_fit_skips_its_partners(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -494,43 +464,6 @@ class TestTurnedEdges:
             )
         assert not value.is_animated
         assert any("焼く点が多すぎる" in line for line in report.lines())
-
-    def test_partners_have_their_own_limit(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        # 相手の点は出力の枠に数えないが、上限が無いと、読み込みの中で何度でも作れる
-        # 一時の計算の枠が尽きたら、その相手を使う (回転) の行を止める
-        from sashimono.compat.aviutl import motion
-        from sashimono.compat.aviutl.motion import bake_budget
-
-        monkeypatch.setattr(motion, "_SCRATCH_BUDGET", 10)
-        group = ("0,60,直線移動(回転),0", "0", "0,30,反復移動,0|15")
-        report = CompatibilityReport()
-        with bake_budget() as tally:
-            value = animated_value(
-                group[0], points=(0, 59), log=report, label="X", group=group, axis=0
-            )
-        assert not value.is_animated
-        assert tally.stopped == 1
-
-    def test_a_spinning_pair_is_kept_or_held_together(self) -> None:
-        # X だけ回って Y が止まると、円にも止まった組にもならない 組で丸ごと決める
-        from sashimono.compat.aviutl.motion import bake_budget
-
-        group = ("0,100,回転,0|360", "0,100,回転,0|360", "0")
-        for room, moving in ((119, False), (120, True)):
-            values = []
-            with bake_budget(room):
-                for axis in (0, 1):
-                    values.append(
-                        animated_value(
-                            group[axis],
-                            points=(0, 59),
-                            log=CompatibilityReport(),
-                            label="",
-                            group=group,
-                            axis=axis,
-                        )
-                    )
-            assert [value.is_animated for value in values] == [moving, moving], room
 
     def test_an_endless_partner_is_recorded_not_raised(self) -> None:
         # 移動量指定 の相手は有限の入力から無限の値を作りうる そのまま角度に使うと
@@ -560,6 +493,135 @@ class TestTurnedEdges:
         monkeypatch.undo()
         assert not value.is_animated
         assert any("焼く点が多すぎる" in entry for entry in report.lines())
+
+
+def _in_budget(room: int | None, body: str) -> tuple[MappedObject, CompatibilityReport, BakeTally]:
+    """1 つのオブジェクトを、焼く枠 ``room`` の読み込みとして写す"""
+    report = CompatibilityReport()
+    with bake_budget(room) as tally:
+        item = map_object(parse_exo(body).objects[0], RATE, report=report)
+    assert item is not None
+    return item, report, tally
+
+
+def _param(item: MappedObject, name: str) -> AnimatedValue:
+    """写した項目の値 止まって既定値のままの項目は効果ごと省かれるので、動かない値として返す"""
+    for effect in item.clip.effects:
+        if name in effect.params:
+            return _animated(effect.params[name])
+    return AnimatedValue(0.0)
+
+
+def _spin_filter(line: str) -> str:
+    """X Y Z のすべてが ``line`` の 回転 フィルタを持つオブジェクト"""
+    return _object("X=0") + f"[Object.2]\neffect.name=回転\nX={line}\nY={line}\nZ={line}\n"
+
+
+class TestObjectBaking:
+    """焼く点の枠は、オブジェクトを丸ごと焼いてみて実際に残る点で決める（PR #647 のレビュー）"""
+
+    def test_an_axis_that_is_not_drawn_is_not_counted(self) -> None:
+        # 描画設定は Z を出力しない 角度に使うだけの Z を数えると、枠に入る X が止まる
+        body = _object("X=0,100,回転,0|360\nY=0\nZ=0,60,直線移動(回転),0")
+        item, _, tally = _in_budget(60, body)
+        assert len(_param(item, "pos_x").keyframes) == 60
+        assert tally.stopped == 0
+
+    def test_the_frames_actually_used_are_counted(self) -> None:
+        # 値が 2 つの行は区切りの両端だけを使う 区切りを全部数えると、枠に入る動きが止まる
+        body = _object("X=0,0.1,直線移動(回転),0", frame="0,1,2,3")
+        item, _, tally = _in_budget(3, body)
+        assert len(_param(item, "pos_x").keyframes) == 3
+        assert tally.stopped == 0
+
+    @pytest.mark.parametrize(("room", "kept"), [(121, False), (122, True)])
+    def test_every_axis_of_a_spin_filter_is_counted(self, room: int, kept: bool) -> None:
+        # 回転 フィルタは X Y Z を全部出す 3 番目の 2 点を数えずに採ると、枠を越えて残る
+        item, _, tally = _in_budget(room, _spin_filter("0,100,回転,0|360"))
+        counts = [
+            len(_param(item, name).keyframes) for name in ("rotation_x", "rotation_y", "rotation")
+        ]
+        assert counts == ([60, 60, 2] if kept else [0, 0, 0])
+        assert tally.stopped == (0 if kept else 3)
+
+    @pytest.mark.parametrize(("room", "kept"), [(119, False), (120, True)])
+    def test_a_spinning_pair_is_kept_or_held_together(self, room: int, kept: bool) -> None:
+        # X だけ回って Y が止まると、円にも止まった組にもならない
+        item, _, _ = _in_budget(room, _object("X=0,100,回転,0|360\nY=0,100,回転,0|360"))
+        moving = [_param(item, name).is_animated for name in ("pos_x", "pos_y")]
+        assert moving == [kept, kept]
+
+    def test_a_held_object_holds_its_partner_too(self) -> None:
+        # (回転) の X は Y の反復移動を前提に回る Y だけが枠に入らずに止まると、X は止まった
+        # Y と食い違う動きをする オブジェクトを丸ごと止める
+        body = _object("X=0,60,直線移動(回転),0\nY=-300,300,反復移動,0|15")
+        _, _, roomy = _in_budget(None, body)
+        item, report, tally = _in_budget(roomy.baked - 1, body)
+        assert not _param(item, "pos_x").is_animated
+        assert not _param(item, "pos_y").is_animated
+        assert tally.stopped == 2
+        assert sum("焼く点が多すぎる" in line for line in report.lines()) == 2
+
+    def test_a_partner_is_worked_out_once_per_object(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # X と Y の両方が (回転) なら同じ Z を読む 読むたびに作り直すと時間が行の数だけ増え、
+        # 読み込みの終わりまで取っておくと、オブジェクトの数だけ相手の点がたまる
+        from sashimono.compat.aviutl import motion
+
+        made: list[str] = []
+        real = motion._scripted
+
+        def counted(*args: object, **kwargs: object) -> object:
+            made.append("z")
+            return real(*args, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(motion, "_scripted", counted)
+        body = _object("X=0,60,直線移動(回転),0\nY=0,90,直線移動(回転),0\nZ=0,30,反復移動,0|15")
+        report = CompatibilityReport()
+        with bake_budget():
+            for _ in range(2):
+                map_object(parse_exo(body).objects[0], RATE, report=report)
+        assert made == ["z", "z"]
+
+    def test_trials_have_their_own_limit(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # 相手の点と捨てる試しの点は出力の枠に数えないが、上限が無いと何度でも作れる
+        # 焼いてみる枠が尽きたら焼かずに止める
+        from sashimono.compat.aviutl import motion
+
+        monkeypatch.setattr(motion, "_SCRATCH_BUDGET", 10)
+        body = _object("X=0,60,直線移動(回転),0\nZ=0,30,反復移動,0|15")
+        item, _, tally = _in_budget(None, body)
+        assert not _param(item, "pos_x").is_animated
+        assert tally.stopped == 1
+
+    def test_a_random_partner_uses_the_same_seed_as_its_output(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # ランダム移動 は項目名を乱数の種に使う 相手として作る名前が出力と違うと、(回転) の X が
+        # 前提にした Y の動きと、出力された Y の動きが食い違う
+        from sashimono.compat.aviutl import motion
+
+        seen: list[str] = []
+        real = motion._scripted
+
+        def watched(motion_: object, points: object, log: object, label: str) -> object:
+            seen.append(label)
+            return real(motion_, points, log, label)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(motion, "_scripted", watched)
+        _in_budget(None, _object("X=0,60,直線移動(回転),0\nY=-300,300,ランダム移動,0|15"))
+        assert len(seen) == 2
+        assert len(set(seen)) == 1
+
+    def test_an_endless_curve_handle_becomes_a_line(self) -> None:
+        # 値がすべて有限でも、ごく小さい差で割ると制御点が無限になる 作品を開くときは無限の
+        # 制御点を断るので、そのまま置くと保存できた作品を開き直せない
+        tiny = "0." + "0" * 323 + "5"
+        report = CompatibilityReport()
+        value = animated_value(f"0,{tiny},1,補間移動,0", points=(0, 1, 2), log=report, label="X")
+        for keyframe in value.keyframes:
+            if keyframe.control_points is not None:
+                assert all(math.isfinite(part) for part in keyframe.control_points)
+        assert any("直線にした" in line for line in report.lines())
 
 
 class TestMeasuredScriptMoves:

@@ -1271,14 +1271,17 @@ def save_project(
     write_atomic(path, text, durable=True, expect=expect)
 
 
-def too_large_to_save(project: Project) -> bool:
+def too_large_to_save(project: Project, *, saved_at: Path | None = None) -> bool:
     """作品が保存の上限（:data:`PROJECT_SIZE_LIMIT`）を越えて、:func:`save_project` が断るか
 
+    ``saved_at`` は作品のファイルの場所 通常の保存と同じく、そこから見た素材の相対の場所も
+    足した形で数える 足さないと、上限の近くで「収まる」と答えた作品が保存で断られる
+    （PR #647 の CodeRabbit の指摘） まだ名前の無い作品は保存先が分からないので足さない
     書き出す文字を作って数えるので、作品の大きさに比例して時間が掛かる 大きく増えうる所
-    （AviUtl の回る動きを焼いた読み込み）の後でだけ呼ぶ 素材の相対の場所は数えないので、
-    保存のときより少し小さく出る
+    （AviUtl の回る動きや補間移動の曲線を足した読み込み）の後でだけ呼ぶ
     """
-    text = json_text(project_to_dict(project))
+    base = saved_at.parent.resolve() if saved_at is not None else None
+    text = json_text(project_to_dict(project, base=base))
     return len(text.encode("utf-8", "surrogatepass")) > PROJECT_SIZE_LIMIT
 
 

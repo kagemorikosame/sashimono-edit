@@ -28,7 +28,7 @@ from sashimono.compat.aviutl.motion import (
     Motion,
     animated_value,
     bake_budget,
-    next_object,
+    baked_object,
     parse_motion,
 )
 from sashimono.compat.aviutl.report import CompatibilityReport, global_report
@@ -973,10 +973,17 @@ def _heard(item: MappedObject) -> bool:
 def map_object(
     obj: ExoObject, rate: FrameRate, *, report: CompatibilityReport | None = None
 ) -> MappedObject | None:
-    """1 オブジェクトをクリップへ 写せなければ ``None``"""
+    """1 オブジェクトをクリップへ 写せなければ ``None``
+
+    回る動きとスクリプトの移動方法は、オブジェクトを丸ごと焼いてみて、残る点が読み込みの枠に
+    入るかで採るか止めるかを決める（:func:`~sashimono.compat.aviutl.motion.baked_object`）
+    """
     log = report if report is not None else global_report
-    # 組の相手の値と組の決めは、このオブジェクトの軸の組を解く間だけ持つ（:func:`next_object`）
-    next_object()
+    return baked_object(lambda notes: _map_object(obj, rate, notes), log)
+
+
+def _map_object(obj: ExoObject, rate: FrameRate, log: CompatibilityReport) -> MappedObject | None:
+    """:func:`map_object` の中身 ``log`` は焼いてみる間は仮の記録先"""
     content = obj.content
     if content is None:
         return None
@@ -1331,6 +1338,15 @@ _DRAW_GROUPS: tuple[tuple[tuple[str, ...], ...], ...] = (
 _ANGULAR_GROUP = 2
 
 
+def _drawn_label(names: tuple[str, ...]) -> str:
+    """描画設定の項目を出力するときの名前 :func:`_placement` が渡す名前とそろえる
+
+    組の相手の ランダム移動 は、この名前を乱数の種に使う 出力と違う名前で相手を作ると、回る軸が
+    前提にした相手の動きと、出力された相手の動きが食い違う（PR #647 の CodeRabbit の指摘）
+    """
+    return "描画設定の回転" if "回転" in names else f"描画設定の {names[0]}"
+
+
 def _drawn(
     entry: ExoEntry,
     key: str,
@@ -1372,6 +1388,7 @@ def _drawn(
                     group=lines,
                     axis=axis,
                     angular=number == _ANGULAR_GROUP,
+                    labels=tuple(_drawn_label(each) for each in group),
                 )
     return animated_value(
         entry.params.get(key),
@@ -1505,20 +1522,24 @@ def _varies(motion: Motion) -> bool:
     return motion.moves or bool(motion.flags & (FLAG_EXPRESSION | FLAG_SCRIPT))
 
 
-def _axis_group(params: dict[str, str], key: str) -> tuple[tuple[str | None, ...] | None, int]:
-    """``key`` の属する X Y Z の組の行の並びと、その中で何番目か 組でなければ ``(None, 0)``
+def _axis_group(
+    params: dict[str, str], key: str
+) -> tuple[tuple[str | None, ...] | None, int, tuple[str, ...]]:
+    """``key`` の属する X Y Z の組の行の並びと、その中で何番目かと、組の項目の名前
+
+    組でなければ ``(None, 0, ())``
 
     AviUtl2 の 回転 と (回転) の付く移動方法は組の相手の値も使う（#606） 組は名前の頭か末尾の
     X Y Z だけが違う項目（``中心X`` ``中心Y`` ``中心Z`` ``X軸回転`` ``Y軸回転`` ``Z軸回転``）
     """
     if not key:
-        return None, 0
+        return None, 0, ()
     for head, letter, tail in ((key[:-1], key[-1], ""), ("", key[0], key[1:])):
         if letter in "XYZ":
             names = [head + each + tail for each in "XYZ"]
             if sum(name in params for name in names) >= 2:
-                return tuple(params.get(name) for name in names), "XYZ".index(letter)
-    return None, 0
+                return tuple(params.get(name) for name in names), "XYZ".index(letter), tuple(names)
+    return None, 0, ()
 
 
 def _spec_value(
@@ -1531,6 +1552,7 @@ def _spec_value(
     group: tuple[str | None, ...] | None = None,
     axis: int = 0,
     angular: bool = False,
+    labels: tuple[str, ...] | None = None,
 ) -> ParamInput:
     """仕様に合わせて値を渡す形へ
 
@@ -1565,6 +1587,7 @@ def _spec_value(
             group=group,
             axis=axis,
             angular=angular,
+            labels=labels,
         )
     if isinstance(spec, ColorSpec):
         # エイリアスの色は ``ffd400`` のような 16 進の文字 そのまま渡すと
@@ -2568,7 +2591,7 @@ def _put_raw(
     raw = entry.params.get(source)
     if spec is None or raw is None:
         return False
-    group, axis = _axis_group(entry.params, source)
+    group, axis, members = _axis_group(entry.params, source)
     params[spec.name] = spec.coerce(
         _spec_value(
             spec,
@@ -2580,6 +2603,7 @@ def _put_raw(
             group=group,
             axis=axis,
             angular="回転" in source,
+            labels=tuple(f"{entry.name}の{member}" for member in members),
         )
     )
     return True
@@ -2644,7 +2668,7 @@ def _filter(
         target = names.get(source_name)
         if target is not None:
             handled.add(source_name)
-            group, axis = _axis_group(entry.params, source_name)
+            group, axis, members = _axis_group(entry.params, source_name)
             for field in (target.name, target.also):
                 spec = definition.spec(field) if field is not None else None
                 if spec is not None:
@@ -2659,6 +2683,7 @@ def _filter(
                             group=group,
                             axis=axis,
                             angular="回転" in source_name,
+                            labels=tuple(f"{entry.name}の{member}" for member in members),
                         )
                     )
             continue
