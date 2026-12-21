@@ -506,15 +506,19 @@ class EffectProcessor:
             # 所で例外になると、ブラーだけでなくフレームの描画ごと止まる 何も見えない動き
             # なので、止まった絵と同じに扱って掛けない
             return
-        wanted = min(
-            max(math.ceil(gap * (count - 1) / MOTION_GAP), math.ceil(length / MOTION_GAP)) + 1,
-            MOTION_SAMPLES,
-        )
+        wanted = _sample_count(gap, length, count)
         if wanted > count:
             steps = self._motion_steps(path, frame_of, _even_moments(frame, shutter, wanted))
         if all(_still(step, corners, later) for step in steps):
-            # 動きが 2 画素より小さく、描く時刻ではどれも止まっている 重ねても同じ絵になる
-            return
+            if complete and all(_still(step, corners, later) for step in probes):
+                # 動きが 2 画素より小さく、描く時刻ではどれも止まっている 重ねても同じ絵になる
+                return
+            # 調べた時刻では動いたのに、等しく分けた時刻（64 まで）がその短い間を外した
+            # 長い窓の中の短い行き来や、調べきれずに動きの大きい区間へ寄せて調べた時に起きる
+            # 調べた時刻を上限まで間引いて描く（時刻の間は等しくないが、動いた所が尾に出る）
+            steps = self._motion_steps(path, frame_of, _thinned(moments, MOTION_SAMPLES))
+            if all(_still(step, corners, later) for step in steps):
+                return
         program = compiled.program
         source_buffer = self._buffers[self._front]
         target = self._buffers[1 - self._front]
@@ -985,7 +989,8 @@ def _probe_moments(
     if shutter <= 0:
         return [float(frame)], True
     start = frame - shutter
-    keys = {float(frame), start}
+    #: 窓の中の動くキー区間（窓で切った両端）と、その区間で値がどれだけ変わるか
+    spans: dict[tuple[float, float], float] = {}
     for move in path.moves:
         for value in move.effect.params.values():
             if not isinstance(value, AnimatedValue):
@@ -993,7 +998,11 @@ def _probe_moments(
             for left, right in itertools.pairwise(value.keyframes):
                 if left.value == right.value or right.frame <= start or left.frame >= frame:
                     continue
-                keys.update(float(key) for key in (left.frame, right.frame) if start < key < frame)
+                span = (max(float(left.frame), start), min(float(right.frame), float(frame)))
+                spans[span] = max(spans.get(span, 0.0), abs(right.value - left.value))
+    keys = {float(frame), start}
+    for span in spans:
+        keys.update(span)
     bounds = sorted(keys)
     # 区切りと区間の真ん中は先に残す 等しく間引くと、キーが詰まった所で 1 つの区間の
     # 内側がすべて落ち、その区間だけで行き過ぎて戻る動きを見落とす
@@ -1009,12 +1018,27 @@ def _probe_moments(
     # キーの多い並びで調べる時刻を減らす 1 つの時刻ごとに並びの変形をすべて読むので、
     # 数に上限が無いと、ブラーを飛ばすフレームでも前の計算だけで待たされる
     # 区切りと真ん中が上限に収まれば、残りだけを等しく間引く（どの区間も内側を調べる）
-    # 収まらない（窓の中に動くキー区間が 63 より多い）時は、区切りと真ん中を等しく間引き、
-    # 調べきれなかったと返す 呼ぶ側はその時、止まりと決めずに描く
+    # 収まらない（窓の中に動くキー区間が 63 より多い）時は、値の変わる量の大きい区間から
+    # 端と真ん中を残し、調べきれなかったと返す 等しく間引くと、わずかに動く区間が並ぶ中の
+    # 大きな行き来を落とす 呼ぶ側はその時、止まりと決めずに、調べた時刻でも描く
+    # 変わる量は欄ごとに単位が違う（画素・%・度）が、どの区間を先に見るかの目安にだけ使う
     if len(kept) >= MOTION_PROBES:
-        return _thinned(sorted(kept, reverse=True), MOTION_PROBES), False
+        return _heavy_spans(spans, frame, start), False
     kept.update(_thinned(sorted(rest), MOTION_PROBES - len(kept)))
     return sorted(kept, reverse=True), True
+
+
+def _heavy_spans(
+    spans: dict[tuple[float, float], float], frame: float, start: float
+) -> list[float]:
+    """値の変わる量の大きいキー区間から、端と真ん中を上限まで集めた時刻（今から過去へ）"""
+    chosen = {float(frame), start}
+    for (first, second), _ in sorted(spans.items(), key=lambda item: -item[1]):
+        added = {first, second, (first + second) * 0.5} - chosen
+        if len(chosen) + len(added) > MOTION_PROBES:
+            break
+        chosen |= added
+    return sorted(chosen, reverse=True)
 
 
 def _thinned(moments: list[float], limit: int) -> list[float]:
@@ -1039,6 +1063,20 @@ MOTION_PROBES = 128
 
 #: モーションブラーで重ねた絵の間をどこまで開けてよいか（合成の画素）
 MOTION_GAP = 2.0
+
+
+def _sample_count(gap: float, length: float, count: int) -> int:
+    """重ねる数 隣の絵の間 ``gap`` と道のり ``length`` を 2 画素ずつで埋める（上限まで）
+
+    掛けたり割ったりする前に上限と比べる 有限でも大きな ``gap`` に ``count - 1`` を
+    掛けると無限大になり、整数へ切り上げる所で例外になって描画が止まる
+    """
+    most = MOTION_SAMPLES - 1
+    if gap >= most * MOTION_GAP / (count - 1) or length >= most * MOTION_GAP:
+        return MOTION_SAMPLES
+    by_gap = math.ceil(gap * (count - 1) / MOTION_GAP)
+    by_length = math.ceil(length / MOTION_GAP)
+    return min(max(by_gap, by_length) + 1, MOTION_SAMPLES)
 
 
 def _moved(move: Affine, point: tuple[float, float]) -> tuple[float, float]:

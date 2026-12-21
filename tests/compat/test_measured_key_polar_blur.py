@@ -727,6 +727,50 @@ class TestMotionBlur:
         held = _render(gl, _shape(source, self._region(0.0, 4000), grow, zoom, blur), 20)
         assert np.abs(alone.astype(int) - held.astype(int)).max() <= 2
 
+    def test_a_big_move_among_many_small_keys_is_blurred(self, gl: OffscreenGLContext) -> None:
+        # シャッター 1000 の窓に、わずかに動く Y のキーが 1 フレームごとにあり、X は 1〜7 で
+        # 100 画素行って戻る 調べる時刻の上限で X の行き来を落とし、等しく分けた 2 枚も
+        # 止まっていて、前は何も描かなかった 値の大きく変わる区間を先に調べ、調べた時刻でも描く
+        blur = registry.require("motion_blur").create(
+            shutter=AnimatedValue(static=1000.0), samples=2
+        )
+        moving = registry.require("transform").create(
+            pos_x=AnimatedValue(
+                keyframes=(
+                    Keyframe(frame=1, value=0.0),
+                    Keyframe(frame=4, value=100.0),
+                    Keyframe(frame=7, value=0.0),
+                )
+            ),
+            pos_y=AnimatedValue(
+                keyframes=tuple(Keyframe(frame=key, value=key * 1e-9) for key in range(1001))
+            ),
+        )
+        source = _square((255, 255, 255), 60)
+
+        def drawn(*effects: Effect) -> np.ndarray:
+            clip = Clip(timeline_start=0, duration=1100, source=source, effects=effects)
+            return _render(gl, _one_clip(clip), 1000)
+
+        sharp = drawn(moving)
+        blurred = drawn(blur, moving)
+        right = np.nonzero(sharp[HEIGHT // 2, :, 0] > 8)[0][-1]
+        # 尾は右（100 画素先まで行って戻った道）へ薄く伸びる 窓の 1000 フレームのうち動くのは
+        # 6 フレームだけなので、尾はごく薄い
+        assert int(blurred[HEIGHT // 2, right + 25, 0]) > 0
+
+    def test_a_huge_gap_keeps_the_sample_count_in_range(self) -> None:
+        # 有限でも大きな間（float の上限の 1/63 より大きい）に重ねる数を掛けると無限大になり、
+        # 前は整数へ切り上げる所で例外になってフレームの描画ごと止まった
+        from sashimono.effects.optics import MOTION_SAMPLES
+        from sashimono.engine.gpu.effects import _sample_count
+
+        assert _sample_count(3e306, 0.0, 64) == MOTION_SAMPLES
+        assert _sample_count(0.0, 1.7e308, 2) == MOTION_SAMPLES
+        # 上限に届かない所は前と同じ数
+        assert _sample_count(10.0, 0.0, 2) == 6
+        assert _sample_count(0.0, 40.0, 2) == 21
+
     def test_an_overflowing_move_is_drawn_without_the_blur(
         self, gl: OffscreenGLContext, monkeypatch: pytest.MonkeyPatch
     ) -> None:
