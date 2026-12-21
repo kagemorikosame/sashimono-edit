@@ -2657,9 +2657,22 @@ class FrameRenderer:
         width, height = source_canvas(
             source, *canvas, frame=local_frame, scale=scale, fps=float(rate.fps)
         )
+        # 測る絵で縁取りの層のエフェクトを掛けきれなかった印（:meth:`_stroke_baker`）
+        # 表示の絵とは違う層で求めた範囲を使わないよう、立ったら測らない（``None``）
+        failed: list[bool] | None = None if keep else []
         moved = self._moving_text(
-            clip, source, local_frame, rate, (width, height), scale, gpu=gpu, keep=keep
+            clip,
+            source,
+            local_frame,
+            rate,
+            (width, height),
+            scale,
+            gpu=gpu,
+            keep=keep,
+            failed=failed,
         )
+        if failed:
+            return None
         if moved is not None:
             return moved
         # 同じ絵をもう一度作らない テキストは 1 枚で数ミリ秒かかり、動かない字幕を
@@ -2695,7 +2708,7 @@ class FrameRenderer:
         baked = has_stroke_effects(source)
         stroke_effects = None
         if baked and gpu:
-            stroke_effects = self._stroke_baker(clip, local_frame, rate, scale)
+            stroke_effects = self._stroke_baker(clip, local_frame, rate, scale, failed=failed)
         heard = self._waveform_audio(clip, source, local_frame, rate)
         image, framed = render_source_framed(
             source,
@@ -2710,6 +2723,8 @@ class FrameRenderer:
             scale=scale,
             stroke_effects=stroke_effects,
         )
+        if failed:
+            return None
         if image is not None and ((baked and not gpu) or not keep):
             return image
         if image is not None:
@@ -2730,6 +2745,7 @@ class FrameRenderer:
         *,
         gpu: bool,
         keep: bool = True,
+        failed: list[bool] | None = None,
     ) -> np.ndarray | None:
         """位置だけが動くテキストの ``canvas`` の大きさの絵 当てはまらなければ ``None``（#295）
 
@@ -2742,7 +2758,8 @@ class FrameRenderer:
         覚えると、その端数の位置へ来るたびに縁のエフェクトが抜けた字が出る
 
         ``keep`` が偽（範囲を測るだけ :meth:`_generate`）なら、覚えた絵を読みも書きもせず、
-        字は表示と別の棚（:attr:`_measured_sprites`）に取り置く
+        字は表示と別の棚（:attr:`_measured_sprites`）に取り置く ``failed`` は
+        :meth:`_stroke_baker` へ渡す印 立ったら字を取り置かずに ``None`` を返す
         """
         still = _still_text(source)
         if still is None:
@@ -2783,10 +2800,12 @@ class FrameRenderer:
                 duration=clip.duration,
                 scale=scale,
                 stroke_effects=(
-                    self._stroke_baker(clip, local_frame, rate, scale) if baked else None
+                    self._stroke_baker(clip, local_frame, rate, scale, failed=failed)
+                    if baked
+                    else None
                 ),
             )
-            if drawn is None:
+            if drawn is None or failed:
                 return None
             sprite = Sprite(drawn, framed, _content_box(drawn))
             screen_width, screen_height = self._project.settings.resolution
@@ -2816,14 +2835,25 @@ class FrameRenderer:
         return image
 
     def _stroke_baker(
-        self, clip: Clip, local_frame: int, rate: FrameRate, scale: tuple[float, float]
+        self,
+        clip: Clip,
+        local_frame: int,
+        rate: FrameRate,
+        scale: tuple[float, float],
+        *,
+        failed: list[bool] | None = None,
     ) -> StrokeEffects:
         """縁取りの層の絵に、その層のエフェクトを GPU で掛ける手（#273）
 
         掛ける係はスクリプトの焼き込みと同じ物を使う 描画の作業場を使うと、描いている
         途中のクリップの絵を壊す 画質を落としたプレビューでは、画素で決める設定を合成の
         画素へ縮めて掛ける（層の絵も縮めて描いてある）
+
+        ``failed`` を渡すと（範囲を測る絵 :meth:`_exact_box`）、層が作業場の上限を超えて
+        掛けられなかったときにレポートへ残さず ``failed`` へ印を足す 縮めた表示の絵は上限に
+        収まって掛けられているので、残すと利用者へ「掛けられなかった」と誤って知らせる
         """
+        too_large = None if failed is None else (lambda: failed.append(True))
 
         def bake(image: np.ndarray, effects: tuple[Effect, ...]) -> np.ndarray:
             with self._context:
@@ -2834,6 +2864,7 @@ class FrameRenderer:
                     fps=float(rate.fps),
                     duration=clip.duration,
                     pixel_scale=scale[0],
+                    too_large=too_large,
                 )
 
         return bake

@@ -533,3 +533,52 @@ def test_a_preview_edge_reaches_the_zoomed_shadow_of_a_layer(
     light = outside(rendered(source, (edge,), divisor), divisor)
     assert full > 255 * 1000
     assert light == pytest.approx(full, rel=0.25)
+
+
+def test_a_layer_too_large_only_for_measuring_is_not_reported(
+    gl_context: OffscreenGLContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 1/4 画質の表示の層は作業場に収まるのに、範囲を測る等倍の層だけが上限を超えることがある
+    # 測る側がレポートへ「掛けられなかった」と残すと、掛けられた表示を見ている利用者に誤った
+    # 知らせが出て、掛けていない層で求めた範囲がエッジ抽出に渡った（#645 のレビュー）
+    # 測る側は残さず、測るのを止めて表示の範囲を使う
+    from sashimono.compat.aviutl.report import global_report
+    from sashimono.engine.render import FrameRenderer, RenderQuality, script_bake
+
+    require_font()
+    width, height = 480, 240
+    source = text(replace(layer(6.0, RED), effects=(blur(4.0),)), size=AnimatedValue(80.0))
+    edge = registry.require("edge_detect").create(manner="aviutl")
+    project = Project.create(ProjectSettings(width=width, height=height, frame_rate=FrameRate(30)))
+    track = Track(kind=TrackKind.VIDEO, name="V1")
+    for command in (
+        AddTrack(track),
+        AddClip(track.id, Clip(0, 10, source=source, effects=(edge,))),
+    ):
+        project = command.apply(project)
+    # 縮めた層（一辺 70 画素ほど）は収まり、等倍の層（一辺 280 画素ほど）は超える上限
+    monkeypatch.setattr(script_bake, "BAKE_CANVAS_LIMIT", 150)
+    measured: list[object] = []
+    measure = FrameRenderer._exact_box
+
+    def recorded(
+        self: FrameRenderer,
+        clip: Clip,
+        image: np.ndarray,
+        effects: tuple[Effect, ...],
+        frame: int,
+    ) -> object:
+        box = measure(self, clip, image, effects, frame)
+        measured.append(box)
+        return box
+
+    monkeypatch.setattr(FrameRenderer, "_exact_box", recorded)
+    before = sum(count for name, count in global_report.missing.items() if "縁取りの層" in name)
+    renderer = FrameRenderer(project, context=gl_context, quality=RenderQuality(4))
+    try:
+        renderer.render(0)
+    finally:
+        renderer.close()
+    after = sum(count for name, count in global_report.missing.items() if "縁取りの層" in name)
+    assert after == before
+    assert measured == [None]

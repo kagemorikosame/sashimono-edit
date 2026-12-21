@@ -334,6 +334,16 @@ def test_measuring_the_exact_box_does_not_run_the_embedded_lua_again(
         return result
 
     monkeypatch.setattr(ScriptStage, "expand_text", counted)
+    # 測らずに None を返す後戻りでも本文の数は合うので、測った範囲も記録して確かめる
+    measured: list[object] = []
+    measure = FrameRenderer._exact_box
+
+    def recorded(self: FrameRenderer, *args: Any) -> object:
+        box = measure(self, *args)
+        measured.append(box)
+        return box
+
+    monkeypatch.setattr(FrameRenderer, "_exact_box", recorded)
     edge = registry.require("edge_detect").create(manner="aviutl")
     source = text(text="字<?count = (count or 0) + 1; mes(count)?>")
     project, clip = project_of(source)
@@ -348,6 +358,8 @@ def test_measuring_the_exact_box_does_not_run_the_embedded_lua_again(
     finally:
         renderer.close()
     assert expanded == ["字1", "字2", "字3"]
+    assert len(measured) == 3
+    assert all(box is not None for box in measured)
 
 
 @pytest.mark.parametrize(

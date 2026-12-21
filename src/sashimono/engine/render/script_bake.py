@@ -12,6 +12,7 @@ AviUtl の ``obj.effect`` は呼んだ所で絵を変える こちらの効果�
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 
 import numpy as np
 
@@ -130,6 +131,7 @@ class ScriptEffectBaker:
         fps: float,
         duration: int,
         pixel_scale: float = 1.0,
+        too_large: Callable[[], None] | None = None,
     ) -> np.ndarray:
         """``image`` と同じ大きさのまま ``effects`` を掛けた絵 縁取りの層の絵に使う（#273）
 
@@ -145,6 +147,10 @@ class ScriptEffectBaker:
         テロップでは一辺 8000 近くになり、全体を作業場にすると字幕 1 本ごとに画面何枚ぶんも
         GPU を通す 作業場が GPU の作れる大きさを超えるときは、掛けずにそのまま返す
         （互換性レポートに残す）
+
+        ``too_large`` を渡すと、超えたときにレポートへ残さずそれを呼ぶ 表示の絵とは別に掛ける
+        所（画質を落としたプレビューで範囲を測る等倍の絵）が使う 表示の絵は掛けられているので、
+        レポートに残すと利用者へ誤った知らせを出す 呼ぶ側は掛けられなかったと知って測るのを止める
         """
         height, width = image.shape[:2]
         alpha = image[..., 3] > 0
@@ -170,6 +176,9 @@ class ScriptEffectBaker:
         margin = fitted_margin(piece_w, piece_h, max(reach_x, reach_y))
         canvas_w, canvas_h = piece_w + 2 * margin, piece_h + 2 * margin
         if max(piece_w, piece_h) > BAKE_CANVAS_LIMIT or max(canvas_w, canvas_h) > self._gpu_limit():
+            if too_large is not None:
+                too_large()
+                return image
             global_report.note_missing(
                 f"縁取りの層のエフェクト（絵 {piece_w}x{piece_h} が作業場の上限を超える）"
             )
