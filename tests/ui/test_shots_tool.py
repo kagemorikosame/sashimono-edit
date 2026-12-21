@@ -674,7 +674,11 @@ def _restored_scripts() -> Iterator[None]:
         for definition in registry.all():
             if definition.kind not in kinds:
                 registry.unregister(definition.kind)
-        # 前の一覧の定義は基準を取る前から登録されているので、差し戻すだけでよい
+        # 空の一覧へ差し替えた時に、前の一覧にしか無い定義は登録簿から外れる（set_script_catalog
+        # は消えた台本の定義を外す #593） 差し戻すときに入れ直さないと、前の試験が残した一覧の
+        # 定義がこの試験の間に消え、試験の前と登録簿が変わる
+        if previous is not None:
+            previous.register_all()
         catalog_module._catalog = previous
 
 
