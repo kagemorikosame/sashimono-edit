@@ -662,6 +662,7 @@ class TestObjectBaking:
         assert any("値が大きすぎる" in line for line in report.lines())
 
     def test_an_overflowing_axis_holds_its_first_value(self) -> None:
+        # 回した X の途中が無限になる 止めずに渡すと、作品の読み込みが無限の値で断る
         start = "17" + "0" * 307
         end = "1" + "0" * 308
         report = CompatibilityReport()
