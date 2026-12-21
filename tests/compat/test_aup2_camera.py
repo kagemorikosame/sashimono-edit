@@ -103,6 +103,34 @@ def test_camera_control_becomes_a_camera_clip(tmp_path: Path) -> None:
     assert params["manner"] == "aviutl"
 
 
+def test_the_camera_position_moves_as_a_group(tmp_path: Path) -> None:
+    # カメラ制御の位置と目標も X Y Z の組 AviUtl2 に 回転 と 直線移動(回転) を描かせて、組の相手を
+    # 使う動きと画素まで重なった（#592 の probe10） 組にしないと 回転 の Z が -1024 から -500 へ
+    # 回り、カメラが別の所から撮る（差 138）
+    moving = (
+        CAMERA.replace("Y=50.00", "Y=0.00,100.00,回転,0|360")
+        .replace("Z=-800.00", "Z=-1024.00,-500.00,回転,0|360")
+        .replace("目標X=10.00", "目標X=-200.00,200.00,直線移動(回転),0")
+        .replace("目標Y=20.00", "目標Y=-100.00,100.00,直線移動(回転),0")
+    )
+    text = HEAD + f"[0]\nlayer=0\nframe=0,29\n[0.0]\n{moving}" + _text_object(1, layer=1)
+    project = place(text, project_with(LayerMode.MIXED), tmp_path)
+    camera = next(clip for clip in _clips(project) if clip.is_camera)
+    assert camera.source is not None
+    params = camera.source.params
+    depth = params["pos_z"]
+    assert isinstance(depth, AnimatedValue)
+    # 回転 の 3 番目は 0 のまま 2 番目は相手の X（止まった 100）を使わず自分の差で回る
+    assert all(depth.at(frame) == 0.0 for frame in range(30))
+    rise = params["pos_y"]
+    assert isinstance(rise, AnimatedValue)
+    assert rise.is_animated
+    # 直線移動(回転) は組を角度と見て回すので、目標 X は真っ直ぐには進まない
+    aim = params["target_x"]
+    assert isinstance(aim, AnimatedValue)
+    assert aim.at(15) != 0.0
+
+
 def test_a_used_depth_blur_is_counted(tmp_path: Path) -> None:
     # 黙って捨てると、ぼけの無い絵が出たことに気付けない（深度ぼけは次の段で写す）
     from sashimono.compat.aviutl.aup2 import load_aup2

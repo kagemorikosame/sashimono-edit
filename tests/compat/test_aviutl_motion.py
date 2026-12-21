@@ -269,6 +269,12 @@ class TestDrawingGroups:
         depth = self._drawn("Z=0,300,回転,0|360", "Z")
         assert all(float(depth.at(frame)) == 0.0 for frame in range(60))
 
+    def test_spin_puts_the_depth_at_zero(self) -> None:
+        # 始めの値が 0 でなくても 0 になる（Z 200 から 500 と -300 から 200 #592 の probe11）
+        # 始めの値のまま残すと、奥や手前に置いたままの大きさで出る
+        depth = self._drawn("Z=200,500,回転,0|360", "Z")
+        assert all(float(depth.at(frame)) == 0.0 for frame in range(60))
+
     def test_a_turned_position_moves_the_depth_too(self) -> None:
         # X Y Z が (回転) なら Z も角度の組から戻した値で動く AviUtl2 は絵の大きさが
         # 1.21 倍（Z -180）から 0.86 倍（Z 167）まで変わった（m7lr01）

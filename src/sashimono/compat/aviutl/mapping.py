@@ -1388,12 +1388,17 @@ def _drawn(
     label: str | None = None,
     convert: Callable[[float], float] | None = None,
     default: float = 0.0,
+    groups: tuple[tuple[tuple[str, ...], ...], ...] = _DRAW_GROUPS,
+    angular_group: int | None = _ANGULAR_GROUP,
+    label_of: Callable[[tuple[str, ...]], str] = _drawn_label,
 ) -> AnimatedValue:
     """描画設定の 1 項目を、組の相手の行も添えて読む
 
     描画設定の項目は、どれもここを通して読む 組を添えずに :func:`animated_value` を呼ぶと、
     回転 と (回転) の付く移動方法が組の何番目か分からず、1 つ目の決まりで動く（回転 の Z が
     0 から 300 へ動いて縮んだ AviUtl2 は Z を始めの値のまま動かさない #606 の m7rt03）
+    描画設定のほかに同じ組を持つ物（カメラ制御の位置と目標）は ``groups`` に組を、
+    ``label_of`` に出力の名前の決め方を渡す ``angular_group`` は角度として描く組の番号
     """
 
     def raw(names: tuple[str, ...]) -> str | None:
@@ -1406,7 +1411,7 @@ def _drawn(
                 return found
         return present[0] if present else None
 
-    for number, group in enumerate(_DRAW_GROUPS):
+    for number, group in enumerate(groups):
         for axis, names in enumerate(group):
             if key in names:
                 lines = tuple(raw(each) for each in group)
@@ -1419,8 +1424,8 @@ def _drawn(
                     default=default,
                     group=lines,
                     axis=axis,
-                    angular=number == _ANGULAR_GROUP,
-                    labels=tuple(_drawn_label(each) for each in group),
+                    angular=number == angular_group,
+                    labels=tuple(label_of(each) for each in group),
                 )
     return animated_value(
         entry.params.get(key),
@@ -1751,6 +1756,11 @@ def _content(
 
 #: AviUtl2 のカメラ制御（#592）
 _CAMERA = "カメラ制御"
+#: カメラ制御の組 位置と目標は .aup2 で Group の行に区切られた X Y Z の組
+_CAMERA_GROUPS: tuple[tuple[tuple[str, ...], ...], ...] = (
+    (("X",), ("Y",), ("Z",)),
+    (("目標X",), ("目標Y",), ("目標Z",)),
+)
 
 
 def _camera(entry: ExoEntry, points: tuple[int, ...], log: CompatibilityReport) -> GeneratedSource:
@@ -1762,13 +1772,21 @@ def _camera(entry: ExoEntry, points: tuple[int, ...], log: CompatibilityReport) 
     """
 
     def value(key: str, label: str, *, flip: bool = False, default: float = 0.0) -> AnimatedValue:
-        return animated_value(
-            entry.params.get(key),
-            points=points,
-            log=log,
+        # 位置と目標は描画設定と同じ X Y Z の組として読む AviUtl2 に 回転 と 直線移動(回転) を
+        # 掛けた見本を描かせ、組の相手の行を使う動きと画素まで重なった（.work/aviutl-592/probe10
+        # 回転 の Z は始めの値のまま動かず、組にしないと差が 138 だった） 組の無い項目
+        # （傾き・視野角など）は組に当たらないので、そのまま 1 行で読む
+        return _drawn(
+            entry,
+            key,
+            points,
+            log,
             label=f"カメラ制御の{label}",
             default=default,
             convert=(lambda number: -number) if flip else None,
+            groups=_CAMERA_GROUPS,
+            angular_group=None,
+            label_of=lambda names: f"カメラ制御の{names[0]}",
         )
 
     params: dict[str, ParamValue] = {
