@@ -178,6 +178,7 @@ from sashimono.compat.aviutl import is_script_effect
 from sashimono.compat.aviutl.catalog import ScriptEntry
 from sashimono.compat.aviutl.custom_object import custom_object_clip
 from sashimono.compat.aviutl.exo import ExoParseError
+from sashimono.compat.aviutl.motion import bake_budget
 from sashimono.compat.aviutl.report import is_known_record
 from sashimono.compat.catalog import TemplateEntry, TemplateError, restyle
 from sashimono.compat.looks import (
@@ -338,7 +339,7 @@ from sashimono.core.io.atomic import (
 )
 from sashimono.core.io.folder_pin import folder_of, verify_pinned
 from sashimono.core.io.presets import Preset
-from sashimono.core.io.serialize import SUFFIX, json_text
+from sashimono.core.io.serialize import SUFFIX, json_text, too_large_to_save
 from sashimono.core.io.subtitles import SUBTITLE_SUFFIXES, subtitles_in_range
 from sashimono.core.jetcut import cut_targets, merge_ranges, plan_cuts
 from sashimono.core.material_library import (
@@ -12565,7 +12566,11 @@ def _import_objects(host: EditorHost, arguments: dict[str, Any]) -> object:
         # 当てると、ルートの物がそのシーンの中へ入る（PR #590 の CodeRabbit の指摘）
         raise ToolError(tr_later("AviUtl2 のプロジェクトはメインを開いてから読み込んでください"))
     try:
-        found, commands, _count = aviutl_file_commands(source, _project(host), _probe_quietly(host))
+        # 焼く枠を外で開いて、この読み込みで止めた数を受け取る（中の枠はこれを使う）
+        with bake_budget() as tally:
+            found, commands, _count = aviutl_file_commands(
+                source, _project(host), _probe_quietly(host)
+            )
     except ExoParseError as exc:
         raise ToolError(fill_later("読み込めません: {exc}", exc=exc)) from exc
     if not commands:
@@ -12580,11 +12585,26 @@ def _import_objects(host: EditorHost, arguments: dict[str, Any]) -> object:
         for c in commands
         if isinstance(inner := c.command if isinstance(c, InScene) else c, AddClip)
     ]
-    return {
+    result: dict[str, object] = {
         "placed": len(placed),
         "clip_ids": [str(clip_id) for clip_id in placed],
         "missing_media": len(found.missing),
     }
+    if tally.stopped:
+        # 動くはずの物が止まって入ったことを AI に伝える 伝えないと、AI は読み込めたと答える
+        # 止めた物が無ければ足さない（PR #647）
+        result["stopped_motions"] = tally.stopped
+    too_large: bool | None = False
+    if tally.grew:
+        too_large = too_large_to_save(host.document.project, saved_at=host.project_path)
+    if too_large:
+        # 回る動きを焼いた点や補間移動の曲線で保存の上限を越えると、読み込めたと答えた後で
+        # 保存が断られる
+        result["too_large_to_save"] = True
+    elif too_large is None:
+        # 測れなくても置けてはいる 置いた結果は返し、保存できるか分からないことだけ添える
+        result["size_unchecked"] = True
+    return result
 
 
 #: 道具の結果に入りうる物の組（:attr:`Operation.sends`） 位置・長さ・ID だけを返す組と、
@@ -15247,7 +15267,10 @@ OPERATIONS: tuple[Operation, ...] = (
             ".aup2 はルートのシーンをメインへ置き、ほかのシーンはシーンとして足す "
             "元のレイヤーの並びのまま頭から置き、"
             "指している素材も登録する 元のレイヤーの所が埋まっていれば、全部を一番手前の新しい"
-            "トラックへ上下の並びのまま置く 取り消し 1 回で素材ごと戻る"
+            "トラックへ上下の並びのまま置く 取り消し 1 回で素材ごと戻る "
+            "動きの点が多すぎて先頭の値で止めた項目があれば stopped_motions にその数を返す "
+            "回る動きや補間移動の曲線を足して作品が保存できる大きさを越えれば "
+            "too_large_to_save を返す 大きさを測れなかったときは size_unchecked を返す"
         ),
         schema=_schema({"path": _string("読み込むファイルの場所")}, ["path"]),
         handler=_import_objects,
