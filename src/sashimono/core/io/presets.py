@@ -351,19 +351,33 @@ _NEW_FIELDS: dict[str, dict[str, float]] = {
     "region_blur": {"feather_aspect": 100.0},
 }
 
+#: 版 4 で足した欄が絵に効くのに要る欄 この欄が 0 の間は、新しい欄をどう動かしても絵は同じ
+#: 縦の倍率は境目のぼかしの幅に掛かるので、ぼかしが 0 なら縦も横も 0 のまま
+#: （AviUtl2 から読んだぼかし 0 の長方形でも、縦横比から倍率だけは入る）
+_NEW_FIELD_NEEDS: dict[str, str] = {"feather_aspect": "feather"}
+
+
+def _moved(value: ParamValue | None, plain: float) -> bool:
+    """``value`` が ``plain`` から動いているか 動く値はいつでも動いている扱い"""
+    if isinstance(value, AnimatedValue):
+        return value.is_animated or value.static != plain
+    return isinstance(value, int | float) and not isinstance(value, bool) and value != plain
+
 
 def _has_new_field(effect: Effect) -> bool:
     """版 4 で足した欄を、前の版と違う絵になる値にしたエフェクトか
 
     種類だけで決めると、前の版でも同じに描ける部分フィルタまで前の版で読めなくなる
+    欄が効くのに要る欄（:data:`_NEW_FIELD_NEEDS`）が 0 なら、前の版でも同じ絵になる
     """
     for name, plain in _NEW_FIELDS.get(effect.kind, {}).items():
-        value = effect.params.get(name)
-        if isinstance(value, AnimatedValue):
-            if value.is_animated or value.static != plain:
-                return True
-        elif isinstance(value, int | float) and not isinstance(value, bool) and value != plain:
-            return True
+        if not _moved(effect.params.get(name), plain):
+            continue
+        needed = _NEW_FIELD_NEEDS.get(name)
+        # 要る欄が無い（既定の 0）か 0 のままなら、版を上げなくても同じに描ける
+        if needed is not None and not _moved(effect.params.get(needed), 0.0):
+            continue
+        return True
     return False
 
 

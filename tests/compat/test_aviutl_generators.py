@@ -16,7 +16,7 @@ from sashimono.compat.aviutl.mapping import map_object
 from sashimono.compat.aviutl.report import CompatibilityReport
 from sashimono.core.io.presets import FORMAT_VERSION as PRESET_VERSION
 from sashimono.core.io.presets import Preset
-from sashimono.core.model import AnimatedValue, Clip, Effect, ParamValue
+from sashimono.core.model import AnimatedValue, Clip, Effect, Keyframe, ParamValue
 from sashimono.core.model.timeline import GROUP_LAYERS
 from sashimono.core.timebase import FrameRate
 from sashimono.effects.scenery import VIGNETTE
@@ -292,6 +292,34 @@ class TestPresetVersion:
         """種類だけで版を上げると、前の版で同じに描ける部分フィルタまで前の版で読めなくなる"""
         effect = Effect(kind="partial_filter", params={"feather_aspect": value})
         assert Preset(name="前と同じ", effects=(effect,)).to_dict()["version"] == 1
+
+    def test_a_sharp_rectangle_keeps_the_old_version(self) -> None:
+        """ぼかし 0 の長方形でも縦横比から倍率は入る 倍率は境目のぼかしの幅に掛かるだけなので
+        絵は前の版と同じ 倍率だけで版を上げると、前の版で同じに描けるプリセットまで読めない"""
+        clip, _ = _map(
+            "部分フィルタ\nサイズ=400.0\n縦横比=50.0\nぼかし=0.0\nマスクの種類=四角形",
+            "単色化\n強さ=100.0",
+        )
+        assert clip is not None
+        (region,) = (effect for effect in clip.effects if effect.kind == "partial_filter")
+        assert _value(region.params, "feather_aspect") != 100.0
+        assert Preset(name="ぼかし無し", effects=(region,)).to_dict()["version"] == 1
+
+    @pytest.mark.parametrize(
+        "feather",
+        [
+            AnimatedValue(static=0.5),
+            AnimatedValue(keyframes=(Keyframe(0, 0.0), Keyframe(30, 10.0))),
+        ],
+        ids=["still", "moving"],
+    )
+    def test_a_soft_edge_with_the_ratio_needs_the_new_version(self, feather: ParamValue) -> None:
+        """ぼかしが少しでも効く間は、縦の倍率で絵が変わる"""
+        effect = Effect(
+            kind="region_blur",
+            params={"feather": feather, "feather_aspect": AnimatedValue(static=200.0)},
+        )
+        assert Preset(name="ぼかし有り", effects=(effect,)).to_dict()["version"] == 4
 
 
 class TestPeak:

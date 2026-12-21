@@ -412,6 +412,83 @@ class TestEstimateFromTheFrame:
         assert peak.static >= min(overshoot, 180.0)
         assert peak.static > 170.0
 
+    @pytest.mark.parametrize(
+        ("keys", "length", "interpolation", "curve"),
+        [
+            (301, 18000, Interpolation.LINEAR, ""),
+            (601, 36000, Interpolation.EASE_IN_OUT, "back"),
+        ],
+        ids=["linear", "back"],
+    )
+    def test_the_peak_is_found_without_reading_every_frame(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        keys: int,
+        length: int,
+        interpolation: Interpolation,
+        curve: str,
+    ) -> None:
+        """フレームごとに at() で読むと、フレームの数 x キーの数の手間になり、長い雨の初めの
+        プレビューが待たされる 読む回数はキーの数と曲線の形の数で決まり、区間の長さによらない"""
+        step = length // (keys - 1)
+        spread = AnimatedValue(
+            keyframes=tuple(
+                Keyframe(
+                    frame=index * step,
+                    value=float(index % 7) * 20.0,
+                    interpolation=interpolation,
+                    curve=curve,
+                )
+                for index in range(keys)
+            )
+        )
+        rain = RAIN.create(count=300.0)
+        rain = replace(rain, params={**rain.params, "spread": spread})
+        clip = Clip(timeline_start=0, duration=length, source=rain)
+        reads = [0]
+        original = AnimatedValue.at
+
+        def counting(self: AnimatedValue, frame: float) -> float:
+            reads[0] += 1
+            return original(self, frame)
+
+        monkeypatch.setattr(AnimatedValue, "at", counting)
+        peak = with_scenery(clip, (192, 108), PREVIEW_RAIN_PASSES).effects[0].params[SPREAD_PEAK]
+        monkeypatch.setattr(AnimatedValue, "at", original)
+        # 両端を読む数回と、曲線の形を 1 度だけ調べる 1025 回 フレームごとなら 1 万回を越える
+        assert reads[0] <= 16 + 1025
+        assert isinstance(peak, AnimatedValue)
+        assert peak.static >= max(spread.at(frame) for frame in range(0, length, 7))
+
+    @pytest.mark.parametrize(
+        "curve", ["back", "elastic", "bounce", "sine"], ids=lambda curve: str(curve)
+    )
+    @pytest.mark.parametrize(
+        "interpolation",
+        [Interpolation.EASE_IN, Interpolation.EASE_OUT, Interpolation.EASE_IN_OUT],
+        ids=lambda interpolation: str(interpolation.value),
+    )
+    def test_the_peak_covers_every_frame(self, interpolation: Interpolation, curve: str) -> None:
+        """区間を辿って出した山と谷が、フレームごとに読んだ値をどれも外さない"""
+        depth = AnimatedValue(
+            keyframes=(
+                Keyframe(frame=0, value=40.0, interpolation=interpolation, curve=curve),
+                Keyframe(frame=37, value=60.0, interpolation=interpolation, curve=curve),
+                Keyframe(frame=50, value=45.0),
+            )
+        )
+        rain = replace(RAIN.create(), params={**RAIN.create().params, "depth": depth})
+        clip = Clip(timeline_start=0, duration=60, source=rain)
+        effect = with_scenery(clip, (192, 108)).effects[0]
+        from sashimono.effects import scenery
+
+        spec = scenery._rain_spec("depth")
+        low = scenery._read(effect.params, "depth", lowest=True, span=(0, 59))
+        high = scenery._read(effect.params, "depth", span=(0, 59))
+        values = [scenery._tidy(depth.at(frame), spec) for frame in range(60)]
+        assert low <= min(values)
+        assert high >= max(values)
+
     def test_an_overshooting_depth_gets_enough_passes(
         self, gl_context: OffscreenGLContext, monkeypatch: pytest.MonkeyPatch
     ) -> None:
