@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import pickle
 from collections.abc import Callable, Iterator
@@ -459,7 +460,7 @@ class TestOnlyTheSnapshot:
         monkeypatch.setattr(native, "enabled", lambda: True)
         monkeypatch.setattr(native, "load", lambda path: SimpleNamespace(path=path, names=()))
         monkeypatch.setattr(runtime_module, "_PINNED_RUNTIMES", [])
-        monkeypatch.setattr(runtime_module.ctypes.pythonapi, "Py_IncRef", lambda _obj: None)
+        monkeypatch.setattr(ctypes.pythonapi, "Py_IncRef", lambda _obj: None)
         shared(main="obj.draw()\n", roots=(tmp_path,))
         body = 'local m = obj.module("dll")\nobj.alpha = m and 0.5 or 0.1\n'
         snapshot = take_snapshot([KIND])
