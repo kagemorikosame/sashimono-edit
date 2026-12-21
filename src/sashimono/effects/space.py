@@ -103,13 +103,19 @@ def _corner(index: int, x: float, y: float) -> tuple[TrackSpec, ...]:
     )
 
 
-def _zoom_size() -> CheckSpec:
-    """拡大率をサイズにも掛けるか（AviUtl2 と同じ効き方） 既定は掛けない
+def _manner() -> SelectSpec:
+    """効き方 AviUtl2 と同じは拡大率をサイズにも掛ける 既定は標準（掛けない）
 
     AviUtl2 は拡大率 50 で サイズ 200 の立方体を 1 辺 100 画素に描いた（拡大率が 2 回掛かる）
-    .aup2 から読んだ物だけが立てる 立てない今の効き方は、拡大率どおりに 1 回だけ縮む
+    .aup2 から読んだ物だけが AviUtl2 と同じを選ぶ 標準は拡大率どおりに 1 回だけ縮む
+    欄の名前と値はグローやノイズの効き方（``manner``）とそろえる
     """
-    return CheckSpec("zoom_size", tr_later("拡大率をサイズにも掛ける（AviUtl2 と同じ）"), False)
+    return SelectSpec(
+        "manner",
+        tr_later("効き方"),
+        (("native", tr_later("標準")), ("aviutl", tr_later("AviUtl2 と同じ"))),
+        "native",
+    )
 
 
 def register_space_effects() -> None:
@@ -241,7 +247,7 @@ def register_space_effects() -> None:
                 TrackSpec(
                     "size", tr_later("サイズ（1 辺の半分）"), 0, 10000, 100, step=1, unit="px"
                 ),
-                _zoom_size(),
+                _manner(),
             ),
         ),
         EffectDefinition(
@@ -250,7 +256,7 @@ def register_space_effects() -> None:
             category=_CATEGORY,
             parameters=(
                 TrackSpec("size", tr_later("サイズ（半径）"), 0, 10000, 100, step=1, unit="px"),
-                _zoom_size(),
+                _manner(),
             ),
         ),
         # 絵を四隅へ引き伸ばす 角の位置は絵の大きさに依らない画素（AviUtl2 の 座標 と同じ）

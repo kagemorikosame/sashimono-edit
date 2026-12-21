@@ -1889,7 +1889,7 @@ class FrameRenderer:
         stage.finish(
             nested,
             view,
-            mix=camera.source.params.get("same_depth") == "mix",
+            mix=camera.source.params.get("manner") == "aviutl",
             lighting=scene_lighting(camera.effects, local),
             bloom=scene_bloom(camera.effects, local),
             depth_blur=max(blur.at(local), 0.0) if isinstance(blur, AnimatedValue) else 0.0,

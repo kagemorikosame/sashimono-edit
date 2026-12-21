@@ -220,6 +220,8 @@ class CameraStage:
         meshes = self._meshes
         self._planes = []
         self._meshes = []
+        # ブルームは光が 1 を超えた所だけをにじませる 光源が無ければ何もにじまない（AviUtl2）
+        glowing = bloom is not None and lighting is not None
         self._scene.render(
             target.canvas,
             planes,
@@ -230,6 +232,8 @@ class CameraStage:
             shadow_size=shadow_size,
             shadow_reach=shadow_reach,
             meshes=meshes,
+            glow=glowing,
+            soft_depth=depth_blur > 0.0,
         )
         scale = target.height / max(resolution[1], 1)
         if depth_blur > 0.0:
@@ -245,18 +249,23 @@ class CameraStage:
             ] + [float((to_view @ np.array([*mesh.centre(), 1.0]))[2]) for mesh in meshes]
             self._finish.depth_blur(
                 target.canvas,
-                self._scene.depth_texture,
+                self._scene.soft_depth_texture,
                 far=FAR,
                 focus=focus,
                 strength=strength,
                 radius=blur_reach(strength, focus, depths),
                 samples=samples,
             )
-        if bloom is not None:
+        if bloom is not None and glowing:
             if self._finish is None:
                 self._finish = SceneFinish()
             self._finish.bloom(
-                target.canvas, strength=bloom.strength, spread=bloom.spread, scale=scale
+                target.canvas,
+                self._scene.glow_texture,
+                strength=bloom.strength,
+                spread=bloom.spread,
+                scale=scale,
+                linear=not target.encoded,
             )
 
     def release(self) -> None:

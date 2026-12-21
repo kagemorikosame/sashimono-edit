@@ -95,9 +95,9 @@ def stands_in_3d(clip: Clip) -> bool:
 
 
 def _size(effect: Effect, frame: int, placing: Sequence[Effect]) -> float:
-    """立方体・球体のサイズ 拡大率をサイズにも掛ける設定なら、クリップの変形の拡大率を掛ける"""
+    """立方体・球体のサイズ 効き方が AviUtl2 と同じなら、クリップの変形の拡大率も掛ける"""
     size = max(0.0, _number(effect.params, "size", frame, 100.0))
-    if effect.params.get("zoom_size") is True and placing:
+    if effect.params.get("manner") == "aviutl" and placing:
         size *= max(0.0, _number(placing[0].params, "scale", frame, 100.0)) / 100.0
     return size
 

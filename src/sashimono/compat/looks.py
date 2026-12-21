@@ -36,7 +36,7 @@ from sashimono.compat.aviutl.catalog import KIND_LABELS
 from sashimono.compat.aviutl.custom_object import custom_object_script
 from sashimono.compat.aviutl.exo import ExoFile, ExoObject, load_exo
 from sashimono.compat.aviutl.mapping import map_exo, media_paths
-from sashimono.compat.aviutl.motion import retimed_line
+from sashimono.compat.aviutl.motion import bake_budget, retimed_line
 from sashimono.compat.aviutl.report import CompatibilityReport, global_report
 from sashimono.compat.catalog import MediaPlan, Probe, gather_media, place
 
@@ -476,6 +476,24 @@ def aup2_commands(
         added.append(AddScene(created))
         inner.append((scene, created))
 
+    # 全部のシーンで焼くキーフレームを 1 つの枠に収める シーンごとの枠では、シーンが多いと
+    # 合わせた量が保存の上限を越えうる（PR #647 の CodeRabbit の指摘）
+    with bake_budget():
+        placed = _placed_scenes(inner, scenes, project, found, made, log)
+    if not any(isinstance(_inner_command(command), AddClip) for command in placed):
+        return found, []
+    return found, [*found.commands, *added, *placed]
+
+
+def _placed_scenes(
+    inner: list[tuple[Aup2Scene, Scene]],
+    scenes: tuple[Aup2Scene, ...],
+    project: Project,
+    found: ExoMedia,
+    made: dict[int, SceneId],
+    log: CompatibilityReport,
+) -> list[Command]:
+    """シーンの中とルートのシーンを置くコマンド :func:`aup2_commands` から"""
     placed: list[Command] = []
     for scene, created in inner:
         # シーンの中のコマンドは中のタイムラインを相手に作る 素材と設定は作品のまま
@@ -501,9 +519,7 @@ def aup2_commands(
             scenes=made,
             layer_settings=root.layers,
         )
-    if not any(isinstance(_inner_command(command), AddClip) for command in placed):
-        return found, []
-    return found, [*found.commands, *added, *placed]
+    return placed
 
 
 def _inner_command(command: Command) -> Command:

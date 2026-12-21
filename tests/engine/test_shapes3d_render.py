@@ -183,3 +183,14 @@ def test_garbage_lines_are_skipped() -> None:
         b"v 0 0 0\nv 1 0 0\nv x y z\nv 0 1 0\nf 1 2 3\n# c\n\xff\xfe\n"
     )
     assert parsed.triangles == 1
+
+@pytest.mark.parametrize(("manner", "half"), [("native", 100.0), ("aviutl", 50.0)])
+def test_the_aviutl_manner_zooms_the_size_too(manner: str, half: float) -> None:
+    # AviUtl2 は拡大率 50 の立方体を、置いたときの縮みに加えてサイズでも 1/2 にした（#592）
+    # 標準は拡大率どおりに 1 回だけ縮むので、形の大きさはサイズのまま
+    transform = registry.get("transform")
+    assert transform is not None
+    placing = (transform.create(scale=50.0),)
+    cube = Effect("shape_cube_3d", params={"size": AnimatedValue(100.0), "manner": manner})
+    vertices = shapes3d.shape_vertices(cube, 0, placing)
+    assert float(np.abs(vertices[:, :3]).max()) == pytest.approx(half)

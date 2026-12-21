@@ -194,3 +194,17 @@ class TestFoundHoles:
             save_project(rich_project.renamed("大きくした"), path)
         assert path.read_bytes() == before
         assert [item.name for item in tmp_path.iterdir()] == ["作品.sme"]
+
+    def test_the_size_check_counts_what_saving_writes(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rich_project: Project
+    ) -> None:
+        """保存は素材ごとの相対の場所も書く それを数えずに測ると、上限の近くで「収まる」と答えた
+        作品が保存で断られる（PR #647 の CodeRabbit の指摘） 保存と同じ大きさで比べる
+        """
+        path = tmp_path / "作品.sme"
+        save_project(rich_project, path)
+        written = len(path.read_bytes())
+        monkeypatch.setattr(serialize, "PROJECT_SIZE_LIMIT", written - 1)
+        assert serialize.too_large_to_save(rich_project, saved_at=path)
+        monkeypatch.setattr(serialize, "PROJECT_SIZE_LIMIT", written)
+        assert not serialize.too_large_to_save(rich_project, saved_at=path)

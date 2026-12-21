@@ -12,8 +12,9 @@
   1 回目の深さで試すので、不透明な物の後ろへ回った半透明は隠れる
 
 同じ奥行きの不透明な 2 枚は、既定では後のレイヤーが前（深さの比べを「以下」にして後から
-描く） AviUtl2 は半分ずつ混ぜる（3 枚なら後の物ほど半分ずつ重なる） ``mix`` を選ぶと、
-1 回目に 1 枚描くたびに深さを写し取り、前の物と同じ奥行きの画素だけを半分の濃さで重ねる
+描く） AviUtl2 は半分ずつ混ぜる（3 枚なら後の物ほど半分ずつ重なる） カメラ制御の効き方で
+AviUtl2 と同じを選ぶと、1 回目に 1 枚描くたびに深さを写し取り、前の物と同じ奥行きの画素
+だけを半分の濃さで重ねる
 写し取りは 1 枚ごとに要るので、.aup2 から読んだ物だけが使う
 
 深さは線形の奥行き（カメラからの距離を :data:`~sashimono.engine.camera3d.FAR` で割った値）で
@@ -40,6 +41,15 @@ __all__ = ["DepthScene", "Mesh", "Plane"]
 
 #: 不透明と見なす下限 8 ビットに書き出したとき 255 に丸まる幅
 _OPAQUE = 254.5 / 255.0
+
+#: 深度ぼけの奥行きに入れる濃さの下限 8 ビットで 0 に丸まる所は入れない
+_VISIBLE = 0.5 / 255.0
+
+#: ブルームの元にする光の余り（明るさ − 1）の上限とべき
+#: AviUtl2 で平行光源の明るさを 20・35・50 と上げると、にじみは余りの 1.3 乗ほどで強まり、
+#: 65 から上（余りが 0.57 ほど）では変わらなかった
+GLOW_CAP = 0.57
+GLOW_POWER = 1.3
 
 #: 影を落とせる光の数（シェーダの配列の長さ）
 MAX_SHADOWS = 4
@@ -119,11 +129,19 @@ in float v_depth;
 in vec3 v_world;
 in vec3 v_normal;
 in vec4 v_color;
-out vec4 frag_color;
+layout(location = 0) out vec4 frag_color;
+// ライトブルームの元 光が 1 を超えた分（事前乗算 a は覆う割合）
+layout(location = 1) out vec4 glow_color;
 uniform sampler2D u_texture;
-// 0 不透明な所だけ（深さを作る） 1 半透明な所だけ
+// 0 不透明な所だけ（深さを作る） 1 半透明な所だけ 2 色の付いた所すべての奥行き（深度ぼけ用）
 uniform int u_pass;
 uniform float u_opaque;
+// 2 回目で奥行きに入れる濃さの下限
+uniform float u_visible;
+// ブルームの元を作るか 光の余りの上限とべき
+uniform bool u_glow;
+uniform float u_glow_cap;
+uniform float u_glow_power;
 uniform float u_far;
 // 同じ奥行きの物を半分ずつ混ぜる（AviUtl2 の決まり） u_previous は前までの深さの写し
 uniform bool u_mix;
@@ -246,7 +264,10 @@ void main() {
     vec3 tint = u_linear ? decode(v_color.rgb) : v_color.rgb;
     vec4 color = texture(u_texture, v_uv) * vec4(tint * v_color.a, v_color.a);
     bool opaque = color.a >= u_opaque;
-    if (u_pass == 0 ? !opaque : (opaque || color.a <= 0.0)) discard;
+    bool skip = u_pass == 0 ? !opaque
+        : u_pass == 1 ? (opaque || color.a <= 0.0)
+        : color.a < u_visible;
+    if (skip) discard;
     vec3 view = normalize(u_eye.xyz - v_world);
     vec3 normal = normalize(v_normal);
     if (dot(normal, view) < 0.0) {
@@ -255,10 +276,26 @@ void main() {
     }
     float depth = v_depth / u_far;
     gl_FragDepth = depth;
+    if (u_pass == 2) {
+        frag_color = vec4(0.0);
+        glow_color = vec4(0.0);
+        return;
+    }
+    // 覆う所は奥のブルームの元を隠す 光が 1 を超えなければ色は 0 のまま
+    vec4 glow = vec4(0.0, 0.0, 0.0, color.a);
     if (u_lit && color.a > 0.0) {
         vec3 straight = color.rgb / color.a;
         if (u_linear) straight = encode(straight);
-        straight = min(straight * light_at(v_world, normal, view), vec3(1.0));
+        vec3 lit = straight * light_at(v_world, normal, view);
+        straight = min(lit, vec3(1.0));
+        if (u_glow) {
+            // AviUtl2 は明るさ（sRGB の値の輝度）が 1 を超えた分だけをにじませる
+            // 光の無い板・光沢度 0・灰色の板・赤い板はにじまなかった
+            float over = dot(lit, vec3(0.299, 0.587, 0.114)) - 1.0;
+            if (over > 0.0) {
+                glow.rgb = straight * pow(min(over, u_glow_cap), u_glow_power) * color.a;
+            }
+        }
         if (u_linear) straight = decode(straight);
         color.rgb = straight * color.a;
     }
@@ -270,9 +307,13 @@ void main() {
     }
     if (u_pass == 0 && u_mix) {
         float before = texelFetch(u_previous, ivec2(gl_FragCoord.xy), 0).r;
-        if (before < 1.0 && abs(before - depth) * u_far <= u_same) color *= 0.5;
+        if (before < 1.0 && abs(before - depth) * u_far <= u_same) {
+            color *= 0.5;
+            glow *= 0.5;
+        }
     }
     frag_color = color;
+    glow_color = glow;
 }
 """
     )
@@ -461,6 +502,12 @@ class DepthScene:
         self._depth = 0
         self._copy_framebuffer = 0
         self._copy = 0
+        #: ブルームの元（色の 2 つ目の書き先） 使うときだけ作る
+        self._glow = 0
+        self._glow_attached = False
+        #: 深度ぼけ用の奥行き 半透明の所も入る
+        self._soft_framebuffer = 0
+        self._soft = 0
         self._size = (0, 0)
         self._color = 0
         #: 影の絵（光ごと） 大きさは品質で変わる
@@ -470,6 +517,21 @@ class DepthScene:
     def depth_texture(self) -> int:
         """最後に描いた絵の、不透明な所の奥行き（カメラからの距離 / FAR 何も無い所は 1）"""
         return self._depth
+
+    @property
+    def soft_depth_texture(self) -> int:
+        """最後に ``soft_depth`` を付けて描いた絵の、色の付いた所すべての奥行き
+
+        半透明の板も入る（いちばん手前の物） 前後の判定に使う :attr:`depth_texture` は
+        不透明な所だけなので、半透明の板だけの場面では何も無いのと同じになる
+        深度ぼけはこちらで半径を決める
+        """
+        return self._soft
+
+    @property
+    def glow_texture(self) -> int:
+        """最後に ``glow`` を付けて描いた絵の、ブルームの元（事前乗算 a は覆う割合）"""
+        return self._glow
 
     def _prepare(self, canvas: Framebuffer) -> None:
         """``canvas`` の色へ深さを添えた描画先を用意する 大きさか色が変われば作り直す"""
@@ -487,6 +549,33 @@ class DepthScene:
         GL.glFramebufferTexture2D(
             GL.GL_FRAMEBUFFER, GL.GL_DEPTH_ATTACHMENT, GL.GL_TEXTURE_2D, self._depth, 0
         )
+        _check_complete()
+        GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
+
+    def _prepare_glow(self) -> None:
+        """ブルームの元を色の 2 つ目の書き先として結ぶ 結んだあとは描く前に 0 で埋める"""
+        if not self._glow:
+            self._glow = _color_texture(*self._size)
+        if not self._glow_attached:
+            GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, self._framebuffer)
+            GL.glFramebufferTexture2D(
+                GL.GL_FRAMEBUFFER, GL.GL_COLOR_ATTACHMENT1, GL.GL_TEXTURE_2D, self._glow, 0
+            )
+            _check_complete()
+            self._glow_attached = True
+
+    def _prepare_soft(self) -> None:
+        """深度ぼけ用の奥行きの書き先"""
+        if self._soft_framebuffer:
+            return
+        self._soft = _depth_texture(*self._size)
+        self._soft_framebuffer = int(GL.glGenFramebuffers(1))
+        GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, self._soft_framebuffer)
+        GL.glFramebufferTexture2D(
+            GL.GL_FRAMEBUFFER, GL.GL_DEPTH_ATTACHMENT, GL.GL_TEXTURE_2D, self._soft, 0
+        )
+        GL.glDrawBuffer(GL.GL_NONE)
+        GL.glReadBuffer(GL.GL_NONE)
         _check_complete()
         GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
 
@@ -517,11 +606,15 @@ class DepthScene:
         shadow_size: int = 2048,
         shadow_reach: int = 1,
         meshes: Sequence[Mesh] = (),
+        glow: bool = False,
+        soft_depth: bool = False,
     ) -> None:
         """``planes`` と ``meshes`` を ``view`` から撮って ``canvas``（透明から始めた物）へ描く
 
         ``lighting`` が無ければ光を当てない ``linear`` はキャンバスがリニアの値を持つか
         ``shadow_size`` は影の絵の 1 辺、``shadow_reach`` は影の縁をならす幅（画素）
+        ``glow`` はブルームの元（:attr:`glow_texture`）も描くか ``soft_depth`` は深度ぼけ用の
+        奥行き（:attr:`soft_depth_texture`）も描くか どちらも使うときだけ描く
         """
         if not planes and not meshes:
             return
@@ -555,10 +648,18 @@ class DepthScene:
                 )
         shadows = self._render_shadows(planes, view, lighting, shadow_size, meshes)
 
+        glow = glow and lighting is not None
+        if glow:
+            self._prepare_glow()
         GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, self._framebuffer)
         GL.glViewport(0, 0, width, height)
         GL.glClearDepth(1.0)
         GL.glClear(GL.GL_DEPTH_BUFFER_BIT)
+        if glow:
+            GL.glDrawBuffers(2, [GL.GL_COLOR_ATTACHMENT0, GL.GL_COLOR_ATTACHMENT1])
+            GL.glClearBufferfv(GL.GL_COLOR, 1, [0.0, 0.0, 0.0, 0.0])
+        else:
+            GL.glDrawBuffers(1, [GL.GL_COLOR_ATTACHMENT0])
         GL.glEnable(GL.GL_DEPTH_TEST)
         GL.glDisable(GL.GL_CULL_FACE)
         GL.glEnable(GL.GL_BLEND)
@@ -573,6 +674,10 @@ class DepthScene:
             program.set_float("u_opaque", _OPAQUE)
             program.set_float("u_far", FAR)
             program.set_float("u_same", _SAME_DEPTH)
+            program.set_float("u_visible", _VISIBLE)
+            program.set_bool("u_glow", glow)
+            program.set_float("u_glow_cap", GLOW_CAP)
+            program.set_float("u_glow_power", GLOW_POWER)
             program.set_bool("u_mix", mix)
             program.set_vec4("u_eye", (*view.eye, 0.0))
             self._set_lighting(program, lighting, linear, shadows, shadow_reach)
@@ -598,11 +703,43 @@ class DepthScene:
                 program.set_int("u_pass", 1)
             for _order, _depth, draw in sorted(items, key=lambda item: (-item[1], item[0])):
                 draw()
+            if soft_depth:
+                self._render_soft_depth(programs, [draw for _order, _depth, draw in items])
         finally:
+            # 色の書き先を 1 つに戻す ブルームの元を結んだままでも、次に使わない描画で書かない
+            GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, self._framebuffer)
+            GL.glDrawBuffers(1, [GL.GL_COLOR_ATTACHMENT0])
             GL.glDepthMask(GL.GL_TRUE)
             GL.glDisable(GL.GL_DEPTH_TEST)
             GL.glActiveTexture(GL.GL_TEXTURE0)
             GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
+
+    def _render_soft_depth(
+        self, programs: Sequence[Program], draws: Sequence[Callable[[], None]]
+    ) -> None:
+        """色の付いた所すべての、いちばん手前の奥行きを描く（深度ぼけ用）
+
+        前後を決める深さは不透明な所だけで作る 半透明の板はそこへ入らないので、
+        不透明度 99% 以下の板だけの場面では深度ぼけが掛からなくなる 立体も板と同じく入れる
+        （入れないと、立体だけの場面で深度ぼけが掛からない）
+        """
+        self._prepare_soft()
+        GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, self._soft_framebuffer)
+        # 消す前に書けるようにする 半透明の 2 回目で深さを書かない設定のままだと消えない
+        GL.glDepthMask(GL.GL_TRUE)
+        GL.glClear(GL.GL_DEPTH_BUFFER_BIT)
+        GL.glDepthFunc(GL.GL_LESS)
+        GL.glDisable(GL.GL_BLEND)
+        try:
+            for program in programs:
+                program.use()
+                program.set_int("u_pass", 2)
+                program.set_bool("u_lit", False)
+            for draw in draws:
+                draw()
+        finally:
+            GL.glEnable(GL.GL_BLEND)
+            GL.glDepthFunc(GL.GL_LEQUAL)
 
     def _set_lighting(
         self,
@@ -823,14 +960,15 @@ class DepthScene:
         self._quad.draw()
 
     def _release_targets(self) -> None:
-        for framebuffer in (self._framebuffer, self._copy_framebuffer):
+        for framebuffer in (self._framebuffer, self._copy_framebuffer, self._soft_framebuffer):
             if framebuffer:
                 GL.glDeleteFramebuffers(1, [framebuffer])
-        for texture in (self._depth, self._copy):
+        for texture in (self._depth, self._copy, self._glow, self._soft):
             if texture:
                 GL.glDeleteTextures([texture])
-        self._framebuffer = self._copy_framebuffer = 0
-        self._depth = self._copy = 0
+        self._framebuffer = self._copy_framebuffer = self._soft_framebuffer = 0
+        self._depth = self._copy = self._glow = self._soft = 0
+        self._glow_attached = False
         self._size = (0, 0)
         self._color = 0
 
@@ -877,6 +1015,21 @@ def _set_matrix(program: Program, name: str, matrix: np.ndarray) -> None:
     location = program.location(name)
     if location >= 0:
         GL.glUniformMatrix4fv(location, 1, GL.GL_TRUE, np.asarray(matrix, dtype=np.float32))
+
+
+def _color_texture(width: int, height: int) -> int:
+    """浮動小数の色の絵 ブルームの元は 1 を超えないが、縮めて読むので線形で拾う"""
+    texture = int(GL.glGenTextures(1))
+    GL.glBindTexture(GL.GL_TEXTURE_2D, texture)
+    GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR)
+    GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MAG_FILTER, GL.GL_LINEAR)
+    GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_S, GL.GL_CLAMP_TO_EDGE)
+    GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_T, GL.GL_CLAMP_TO_EDGE)
+    GL.glTexImage2D(
+        GL.GL_TEXTURE_2D, 0, GL.GL_RGBA16F, width, height, 0, GL.GL_RGBA, GL.GL_FLOAT, None
+    )
+    GL.glBindTexture(GL.GL_TEXTURE_2D, 0)
+    return texture
 
 
 def _depth_texture(width: int, height: int) -> int:

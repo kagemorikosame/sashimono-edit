@@ -17,7 +17,8 @@ import pytest
 from sashimono.core.model import AnimatedValue, Clip, Effect, MediaItem
 from sashimono.effects import registry
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
-from tests.engine.test_camera_render import _at, _camera, _image, _object, _render
+from sashimono.engine.render import FrameRenderer
+from tests.engine.test_camera_render import _at, _camera, _image, _object, _project, _render
 
 
 @pytest.fixture(scope="module")
@@ -148,13 +149,60 @@ def test_depth_blur_softens_far_planes(gl_context: OffscreenGLContext, red: Medi
     assert edge(20.0) > edge(0.0) + 6
 
 
+def test_depth_blur_reaches_translucent_planes(
+    gl_context: OffscreenGLContext, red: MediaItem
+) -> None:
+    # 前後を決める深さは不透明な所だけで作る それで半径を決めると、不透明度 99% 以下の
+    # 板だけの場面でぼけが消える（ぼけ用の奥行きには半透明の所も入れる）
+    def edge(blur: float) -> int:
+        far = replace(_object(red, scale=200.0, pos_z=600.0), opacity=AnimatedValue(0.5))
+        seen = _render(gl_context, (red,), _camera(depth_blur=blur), far)
+        row = seen[90, :, 0]
+        # 黒の上の半分の赤は 128 前後 ぼけた縁はそれより暗い所が増える
+        return int(((row > 15) & (row < 110)).sum())
+
+    assert edge(20.0) > edge(0.0) + 6
+
+
 def test_bloom_spreads_light_outside(gl_context: OffscreenGLContext, white: MediaItem) -> None:
     # 壊れると、ライトブルームを積んでも明るい所がにじまない
-    camera = _camera()
+    camera = _with(_camera(), _effect("light_directional", brightness=50.0, shadow=False))
     plain = _render(gl_context, (white,), camera, _object(white))
     bloomed = _render(gl_context, (white,), _with(camera, _effect("light_bloom")), _object(white))
-    # 板（40 画素）の外 10 画素の所が明るくなる
+    # 照り返しで 1 を超えた白い板（40 画素）の外 10 画素の所が明るくなる
     assert _at(bloomed, 160 + 30, 90)[0] > _at(plain, 160 + 30, 90)[0] + 20
+
+
+def test_bloom_needs_light_over_one(
+    gl_context: OffscreenGLContext, white: MediaItem, red: MediaItem
+) -> None:
+    # AviUtl2 では光源の無い板と、光を当てても 1 を超えない板（赤）はにじまなかった
+    bloom = _effect("light_bloom")
+    unlit = _render(gl_context, (white,), _with(_camera(), bloom), _object(white))
+    assert _at(unlit, 160 + 30, 90)[0] < 5
+    light = _effect("light_directional", brightness=50.0, shadow=False)
+    dim = _render(gl_context, (red,), _with(_camera(), light, bloom), _object(red))
+    assert _at(dim, 160 + 30, 90)[0] < 5
+
+
+def test_bloom_keeps_the_alpha_within_one(gl_context: OffscreenGLContext, white: MediaItem) -> None:
+    # にじみの透明度まで足すと 1 を超えた透明度が残り、カメラ制御の不透明度を 25% に
+    # しても板が薄くならない
+    camera = _with(
+        _camera(),
+        _effect("light_directional", brightness=50.0, shadow=False),
+        _effect("light_bloom"),
+    )
+    camera = replace(camera, opacity=AnimatedValue(0.25))
+    renderer = FrameRenderer(_project((white,), (camera, _object(white))), context=gl_context)
+    renderer.set_camera_view(True)
+    try:
+        seen = renderer.render(0, transparent=True).astype(np.int16)
+    finally:
+        renderer.close()
+    assert abs(int(seen[90, 160, 3]) - 64) <= 6
+    # 板の外のにじみも薄くなる
+    assert seen[90, 160 + 30, 3] < 40
 
 
 def test_planes_larger_than_the_screen_are_not_cut(
