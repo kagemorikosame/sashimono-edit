@@ -20,7 +20,13 @@ from sashimono.core.commands.fixed import PICTURE_FIXED
 from sashimono.core.model import Effect, ParamValue
 from sashimono.effects import EffectDefinition, registry
 from sashimono.effects.definition import object_pivot, turned_object
-from sashimono.effects.edges import EdgeStep, PictureEdges, placed_edges
+from sashimono.effects.edges import (
+    EdgeStep,
+    PictureEdges,
+    cropped_edges,
+    placed_edges,
+    staying_edges,
+)
 from sashimono.effects.retouch import OFFSCREEN_KIND
 from sashimono.effects.sampling import AREA_SAMPLING
 from sashimono.effects.spec import (
@@ -117,6 +123,10 @@ class EffectProcessor:
         #: 画面がバッファのどこか（u_screen）と、絵の縁（u_edges 追えなくなったら None）
         self._screen: tuple[float, float, float, float] = self._object
         self._edges: PictureEdges | None = None
+        #: 置いた板の四隅（画素、GL の向き 左上・右上・右下・左下） 回した板の縁の内外を形で
+        #: 見分ける（u_quad） 縁（u_edges）は外接の四角なので、斜めの板の角の外も縁の中になる
+        #: 板を動かす物の後は追わない（None）
+        self._board: tuple[tuple[float, float], ...] | None = None
         #: 画面の大きさを知らない絵（:data:`OFF_SCREEN`）か 印の (0, 0) は空の画面ではない
         #: 空の四角として扱うと、オフスクリーン描画が画面の外としてバッファをすべて消す
         self._unscreened = False
@@ -179,6 +189,7 @@ class EffectProcessor:
         origin: tuple[float, float] | None = None,
         premultiplied: bool = False,
         screen: tuple[float, float] | None = None,
+        quad: tuple[tuple[float, float], ...] | None = None,
     ) -> Framebuffer:
         """``source`` にエフェクトを掛けた結果のバッファを返す
 
@@ -197,6 +208,9 @@ class EffectProcessor:
 
         ``screen`` は画面の大きさ（合成の画素） 画面はバッファの中心に重なる 省くとバッファが
         そのまま画面 画面の端に掛かった縁を変形が見分けるのに使う（:data:`OFF_SCREEN`）
+
+        ``quad`` は置いた板の四隅（画素、左上が原点 左上・右上・右下・左下） 回して置いた絵だけが
+        渡す 透明度を反転するとき、斜めの板の角の外（何も無い所）を板の中と取り違えない
         """
         self._front = 0
         self._draw_source(source, source_rect, flip_source, premultiplied)
@@ -233,6 +247,7 @@ class EffectProcessor:
             (height + seen_height) * 0.5,
         )
         self._edges = placed_edges(self._object, placed, (source.width, source.height))
+        self._board = None if quad is None else tuple((x, height - y) for x, y in quad)
 
         #: 開いている部分フィルタ 後ろのエフェクトはこの範囲の中だけに効く
         scope: tuple[_Compiled, Effect] | None = None
@@ -470,6 +485,13 @@ class EffectProcessor:
         self._move_edges(definition, effect, frame)
         self._picture_box = moved_picture
         self._grow_object(definition, effect, frame)
+        if not definition.keeps_content and definition.moves_edges not in (
+            staying_edges,
+            cropped_edges,
+        ):
+            # 板を動かす物（変形・裏返し・透明度の反転）の後の四隅は追わない 切るだけなら
+            # 板の形の中で縁（u_edges）が狭まるので、両方で見ればよい
+            self._board = None
         if not definition.keeps_content:
             if self._edges is not None and definition.moves_edges is None:
                 # 縁をどう動かしたか分からない物（粒・ぼかし）の後の縁は、当てにしない
@@ -550,6 +572,11 @@ class EffectProcessor:
         program.set_vec4("u_edges", whole if edges is None else edges.box)
         program.set_vec4("u_edge_soft", (0.5,) * 4 if edges is None else edges.soft)
         program.set_bool("u_edge_known", edges is not None and edges.known)
+        board = self._board
+        program.set_bool("u_quad_known", board is not None)
+        if board is not None:
+            program.set_vec4("u_quad_a", (*board[0], *board[1]))
+            program.set_vec4("u_quad_b", (*board[2], *board[3]))
 
     def _screen_before(
         self, later: tuple[Effect, ...], frame: int

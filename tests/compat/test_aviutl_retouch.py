@@ -1872,3 +1872,30 @@ class TestReviewedEighth:
             stage.close()
         (call,) = calls
         assert call.x == 1
+
+    @pytest.mark.parametrize("angle", [0, 90, 45])
+    def test_the_outside_of_a_turned_square_turns_white(
+        self, draw: Callable[[Project], np.ndarray], monkeypatch: pytest.MonkeyPatch, angle: int
+    ) -> None:
+        """回さない・90 度・45 度の白い四角に、オフスクリーン描画の後ろの透明度反転 外は同じ白
+
+        外接の四角だけで縁を見ると、45 度の板の角の外（外接の四角の中）が黒のまま残った
+        """
+        from sashimono.compat.aviutl import catalog as catalog_module
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+
+        catalog = ScriptCatalog(roots=())
+        monkeypatch.setattr(catalog_module, "_catalog", catalog)
+        entry = catalog.add_text("aviutl:試験/回す角度.anm:0", f"obj.rz = {angle}")
+        image = draw(
+            _square(
+                Effect(kind=entry.identifier, params={}),
+                registry.require(OFFSCREEN_KIND).create(),
+                registry.require("flip").create(horizontal=False, alpha=True),
+            )
+        ).astype(int)
+        centre_y, centre_x = HEIGHT // 2, WIDTH // 2
+        # 真ん中から斜めに 60 画素 どの角度でも板の外で、45 度の板では外接の四角の中
+        for at in ((10, 10), (centre_y + 60, centre_x + 60), (centre_y - 60, centre_x - 60)):
+            assert image[at][:3].min() > 250, at
+        assert image[centre_y, centre_x, :3].max() < 5

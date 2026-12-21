@@ -984,6 +984,24 @@ uniform bool alpha;
 uniform vec4 u_edges;
 uniform bool u_edge_known;
 uniform vec4 u_picture;
+uniform bool u_quad_known;
+uniform vec4 u_quad_a;  // 置いた板の四隅 1 つ目と 2 つ目（画素）
+uniform vec4 u_quad_b;  // 3 つ目と 4 つ目
+
+// 点が四隅の四角形の中か 辺を横切る数の偶奇で見る（向きによらない）
+bool in_quad(vec2 p) {
+    vec2 corners[4] = vec2[4](u_quad_a.xy, u_quad_a.zw, u_quad_b.xy, u_quad_b.zw);
+    bool inside = false;
+    for (int i = 0, j = 3; i < 4; j = i++) {
+        vec2 a = corners[i];
+        vec2 b = corners[j];
+        if ((a.y > p.y) != (b.y > p.y)
+            && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x) {
+            inside = !inside;
+        }
+    }
+    return inside;
+}
 
 void main() {
     // 絵の中心を軸に裏返す
@@ -1014,8 +1032,10 @@ void main() {
     // 後ろに掛けると、200 px の白い四角の外の画面が白く、四角の所が抜けた（f6sc10 f6iv02）
     // 黒にすると画面が黒く覆われる 縁の中の透明な所は持っていた色のまま（2 回入れ替えると
     // 元の色に戻る）
+    // 回して置いた板は、外接の四角（u_edges）の中でも板の形（u_quad）の外は何も無い所
     bool outside = u_edge_known
-        && (at.x < u_edges.x || at.y < u_edges.y || at.x > u_edges.z || at.y > u_edges.w);
+        && (at.x < u_edges.x || at.y < u_edges.y || at.x > u_edges.z || at.y > u_edges.w
+            || (u_quad_known && !in_quad(at)));
     vec4 colour = outside ? vec4(1.0, 1.0, 1.0, 0.0)
         : (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) ? vec4(0.0)
         : texture(u_texture, uv);

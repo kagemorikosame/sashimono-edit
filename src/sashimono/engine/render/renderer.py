@@ -524,6 +524,23 @@ class _Made:
     sprite_at: tuple[int, int, int, int] | None = None
 
 
+def _extent(
+    corners: tuple[tuple[float, float], ...] | None, target: Compositor
+) -> tuple[float, float, float, float] | None:
+    """四隅の外接の範囲（左・上・右・下） 合成の外へ出た所は切る 写せなければ ``None``"""
+    if corners is None:
+        return None
+    xs = [x for x, _ in corners]
+    ys = [y for _, y in corners]
+    left = max(0.0, min(xs))
+    top = max(0.0, min(ys))
+    right = min(float(target.width), max(xs))
+    bottom = min(float(target.height), max(ys))
+    if right <= left or bottom <= top:
+        return None
+    return (left, top, right, bottom)
+
+
 def _call_transform(call: DrawCall, offset: tuple[float, float]) -> Transform:
     """スクリプトの描画 1 つの置き方（画面の画素）"""
     return Transform(
@@ -2287,6 +2304,7 @@ class FrameRenderer:
         """
         layer = self._layer("placed_first", 0)
         outer = self._compositor
+        corners = self._placed_corners(texture, call, offset)
         self._compositor = layer
         try:
             layer.begin((0.0, 0.0, 0.0, 0.0))
@@ -2316,7 +2334,9 @@ class FrameRenderer:
             duration=clip.duration,
             # 置いた絵が載る範囲を絵の縁として渡す 渡さないと縁が画面全体になり、後ろの
             # 透明度の反転が絵の外の何も無い所を縁の中と見て、白でなく黒で不透明にする
-            bounds=self._placed_extent(texture, call, offset, outer),
+            # 斜めの板は外接の四角の角が板の外なので、四隅も渡して形で見分けさせる
+            bounds=_extent(corners, outer),
+            quad=corners,
             premultiplied=True,
         )
         outer.draw_handle(
@@ -2327,13 +2347,10 @@ class FrameRenderer:
             blend=clip.blend_mode,
         )
 
-    def _placed_extent(
-        self, texture: Texture, call: DrawCall, offset: tuple[float, float], target: Compositor
-    ) -> tuple[float, float, float, float] | None:
-        """描画が置かれる範囲（合成の画素、左・上・右・下、左上が原点） 写せなければ ``None``
-
-        回した板や四隅の板は四角の外接の範囲 斜めに回した板の角の外は範囲の中に入る
-        """
+    def _placed_corners(
+        self, texture: Texture, call: DrawCall, offset: tuple[float, float]
+    ) -> tuple[tuple[float, float], ...] | None:
+        """描画が置かれる板の四隅（合成の画素、左上が原点） 写せなければ ``None``"""
         scale_x, scale_y = self._scale
         screen_width, screen_height = self._project.settings.resolution
         if call.quad is not None:
@@ -2347,15 +2364,7 @@ class FrameRenderer:
         placed = [point for point in points if point is not None]
         if len(placed) != 4:
             return None
-        xs = [x * scale_x for x, _ in placed]
-        ys = [y * scale_y for _, y in placed]
-        left = max(0.0, min(xs))
-        top = max(0.0, min(ys))
-        right = min(float(target.width), max(xs))
-        bottom = min(float(target.height), max(ys))
-        if right <= left or bottom <= top:
-            return None
-        return (left, top, right, bottom)
+        return tuple((x * scale_x, y * scale_y) for x, y in placed)
 
     def _layer_number(self, clip: Clip, track: Track | None = None) -> int:
         """スクリプトへ渡す ``obj.layer`` 絵を描くトラックの奥から何本目か（1 から）
