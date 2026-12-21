@@ -12,12 +12,12 @@ from __future__ import annotations
 import itertools
 import logging
 import math
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, replace
 
 from OpenGL import GL
 
-from sashimono.core.model import AnimatedValue, Effect, ParamValue
+from sashimono.core.model import AnimatedValue, Effect, Interpolation, Keyframe, ParamValue
 from sashimono.effects import EffectDefinition, registry
 from sashimono.effects.definition import object_pivot, turned_object
 from sashimono.effects.edges import (
@@ -481,14 +481,19 @@ class EffectProcessor:
             _moved(before, point)
             for point in ((left, bottom), (right, bottom), (left, top), (right, top))
         ]
+        spans = _moving_spans(path, frame, shutter)
+        if spans is None:
+            # キーの時刻が float に直せない（ファイルに書かれた桁外れの整数） 動きを測れないので
+            # 掛けずに描く 例外のままだと、ブラーだけでなくフレームの描画ごと止まる
+            return
         steps = self._motion_steps(path, frame_of, _even_moments(frame, shutter, count))
         # 等しく分けた時刻だけでは、間のキーで動いて戻る動き（0→100→0）や、制御点が
-        # 0..1 の外のベジェで窓の両端だけ同じ所にいる動きを見落とす 間のキーの時刻と、
-        # キーの間を細かく分けた時刻も見て、どこでも動かないときだけ掛けない
-        moments, complete = _probe_moments(path, frame, shutter, count)
+        # 0..1 の外のベジェで窓の両端だけ同じ所にいる動きを見落とす 動くキー区間の端と
+        # 真ん中と曲線の山の時刻も見て、どこでも動かないときだけ掛けない
+        moments, complete = _probe_moments(spans, frame, shutter, count)
         probes = self._motion_steps(path, frame_of, moments)
         if complete and all(_still(step, corners, later) for step in probes):
-            # 間引いた時は止まりと決めない 落とした区間の中だけで動いているかもしれない
+            # 調べきれなかった時は止まりと決めない 落とした区間の中だけで動いているかもしれない
             return
         # 重ねた絵の間が 2 画素より開くと、ぼけではなく何枚もの絵に見える 速い動きでは
         # 決めた数より多く重ねる（上限まで） 遅い動きを数だけ重ねても読む量が増えるだけ
@@ -497,7 +502,6 @@ class EffectProcessor:
             default=0.0,
         )
         # 道のりの全体（キーの時刻を含めて測った長さ）も、2 画素ずつで埋まる数にする
-        # 間で動いて戻る動きも、ここで重ねる数が増えて、等しく分けた時刻で描かれる
         length = sum(
             _travel(first, second, corners, later) for first, second in itertools.pairwise(probes)
         )
@@ -506,19 +510,24 @@ class EffectProcessor:
             # 所で例外になると、ブラーだけでなくフレームの描画ごと止まる 何も見えない動き
             # なので、止まった絵と同じに扱って掛けない
             return
-        wanted = _sample_count(gap, length, count)
-        if wanted > count:
-            steps = self._motion_steps(path, frame_of, _even_moments(frame, shutter, wanted))
+
+        def strongest(span: _Span) -> tuple[float, float]:
+            """区間を受け持つ時刻（区間の中で今の位置から一番離れた所）と、その離れ方"""
+            best, far = span.points[0], -1.0
+            for point in span.points:
+                found = self._motion_steps(path, frame_of, [point])
+                distance = _travel(IDENTITY, found[0], corners, later) if found else 0.0
+                if distance > far:
+                    best, far = point, distance
+            return best, far
+
+        times, widths = _drawn_moments(
+            spans, frame, shutter, max(count, _sample_count(gap, length, count)), strongest
+        )
+        steps, weights = self._weighted_steps(path, frame_of, times, widths)
         if all(_still(step, corners, later) for step in steps):
-            if complete and all(_still(step, corners, later) for step in probes):
-                # 動きが 2 画素より小さく、描く時刻ではどれも止まっている 重ねても同じ絵になる
-                return
-            # 調べた時刻では動いたのに、等しく分けた時刻（64 まで）がその短い間を外した
-            # 長い窓の中の短い行き来や、調べきれずに動きの大きい区間へ寄せて調べた時に起きる
-            # 調べた時刻を上限まで間引いて描く（時刻の間は等しくないが、動いた所が尾に出る）
-            steps = self._motion_steps(path, frame_of, _thinned(moments, MOTION_SAMPLES))
-            if all(_still(step, corners, later) for step in steps):
-                return
+            # 描く時刻ではどれも止まっている 重ねても同じ絵になる
+            return
         program = compiled.program
         source_buffer = self._buffers[self._front]
         target = self._buffers[1 - self._front]
@@ -533,6 +542,7 @@ class EffectProcessor:
         program.set_int("u_motion_count", len(steps))
         program.set_vec4_array("u_motion_linear", [step[:4] for step in steps])
         program.set_vec2_array("u_motion_shift", [(step[4], step[5]) for step in steps])
+        program.set_float_array("u_motion_weight", weights)
         self._quad.draw()
         self._front = 1 - self._front
         if self._edges is not None:
@@ -556,6 +566,25 @@ class EffectProcessor:
                 continue
             steps.append(then(then(then(frame_of.undo, frame_of.now), back), frame_of.before))
         return steps
+
+    def _weighted_steps(
+        self, path: _Path, frame_of: _Frame, times: list[float], widths: list[float]
+    ) -> tuple[list[Affine], list[float]]:
+        """描く時刻ごとの動きと、足して 1 になる重み（受け持つ時間の幅の割合）
+
+        潰れて戻せない時刻は :meth:`_motion_steps` と同じく飛ばし、残りの幅で割る
+        """
+        steps: list[Affine] = []
+        kept: list[float] = []
+        for moment, width in zip(times, widths, strict=True):
+            found = self._motion_steps(path, frame_of, [moment])
+            if found:
+                steps.append(found[0])
+                kept.append(width)
+        total = sum(kept)
+        if total <= 0:
+            return steps, [1.0 / len(steps)] * len(steps) if steps else []
+        return steps, [width / total for width in kept]
 
     def _placement_at(self, path: _Path, moment: float, upto: int | None = None) -> Affine:
         """並びの変形を ``upto`` 個目の手前まで（省けば全部）掛けた、``moment`` での動き
@@ -973,24 +1002,34 @@ def _even_moments(frame: float, shutter: float, count: int) -> list[float]:
     return [frame - shutter * index / (count - 1) for index in range(count)]
 
 
-def _probe_moments(
-    path: _Path, frame: float, shutter: float, count: int
-) -> tuple[list[float], bool]:
-    """動いたかを調べる時刻（今から過去へ）と、すべての区間を調べられたか
+@dataclass(frozen=True, slots=True)
+class _Span:
+    """窓の中で値の動くキー区間 1 つ（窓で切った両端）"""
 
-    窓の両端と、間にある動くキー区間の端で区切り、区切りの間を
-    :data:`MOTION_PROBE_SPLIT` 個に分ける キーの時刻だけでは、制御点の y が 0..1 の外の
-    ベジェ（行き過ぎて戻る）が窓の両端で同じ所にいる時に、間の動きを見落とす
-    等しく分けた時刻も足す
-    両端の値が同じキー区間は区切りにしない 補間は両端の値の差に進み具合を掛けるので、
-    差が無ければ区間の中でも動かない 1 フレームごとに同じ値のキーを打った並びで、
-    区切りが増えて上限を越えるのを防ぐ
+    start: float
+    end: float
+    #: 区間の両端で値がどれだけ変わるか どの区間を先に見るかの目安 欄ごとに単位が違う
+    #: （画素・%・度）が、並べる順にだけ使う
+    size: float
+    #: 区間を受け持てる時刻（始まり・真ん中・曲線の山 保持の区間は終わりを含めない
+    #: 終わりの時刻には次の値へ移っている）
+    points: tuple[float, ...]
+    #: 動いたかを調べる時刻（端と真ん中と曲線の山）
+    probes: tuple[float, ...]
+
+
+def _moving_spans(path: _Path, frame: float, shutter: float) -> list[_Span] | None:
+    """窓（``frame - shutter`` から ``frame``）の中の動くキー区間 変わる量の大きい順
+
+    窓は動く区間と止まる区間に分かれる 両端の値が同じ区間は止まる（補間は両端の値の差に
+    進み具合を掛けるので、差が無ければ中でも動かない） 保持の区間も中では止まるが、終わりで
+    次の値へ跳ぶので、値が違えば動く区間に数える（跳んだ先と前で絵の位置が違う）
+    キーの時刻が float に直せない時は None（呼ぶ側はブラーを掛けない）
     """
     if shutter <= 0:
-        return [float(frame)], True
+        return []
     start = frame - shutter
-    #: 窓の中の動くキー区間（窓で切った両端）と、その区間で値がどれだけ変わるか
-    spans: dict[tuple[float, float], float] = {}
+    spans: list[_Span] = []
     for move in path.moves:
         for value in move.effect.params.values():
             if not isinstance(value, AnimatedValue):
@@ -998,47 +1037,147 @@ def _probe_moments(
             for left, right in itertools.pairwise(value.keyframes):
                 if left.value == right.value or right.frame <= start or left.frame >= frame:
                     continue
-                span = (max(float(left.frame), start), min(float(right.frame), float(frame)))
-                spans[span] = max(spans.get(span, 0.0), abs(right.value - left.value))
-    keys = {float(frame), start}
+                try:
+                    first, last = float(left.frame), float(right.frame)
+                except OverflowError:
+                    return None
+                if not (math.isfinite(first) and math.isfinite(last)):
+                    return None
+                low, high = max(first, start), min(last, float(frame))
+                if high <= low:
+                    continue
+                inside = [(low + high) * 0.5]
+                inside.extend(t for t in _turning_times(left, first, last) if low < t < high)
+                held = left.interpolation is Interpolation.HOLD
+                spans.append(
+                    _Span(
+                        start=low,
+                        end=high,
+                        size=abs(right.value - left.value),
+                        points=(low, *inside) if held else (low, *inside, high),
+                        probes=(low, high, *inside),
+                    )
+                )
+    spans.sort(key=lambda span: -span.size)
+    return spans
+
+
+def _turning_times(left: Keyframe, first: float, last: float) -> list[float]:
+    """キー区間の中で、値が向きを変えうる時刻（曲線の山と谷）
+
+    ベジェは制御点から山の位置を出す（y の 3 次式の傾きが 0 になる所を x へ移す）
+    直線と CSS のイージング（制御点の y が 0..1 の中）は山を持たない 名前の付いた曲線
+    （Back・Elastic など）は形から出せないので、区間を :data:`MOTION_PROBE_SPLIT` 個に分ける
+    """
+    span = last - first
+    if left.curve:
+        return [first + span * index / MOTION_PROBE_SPLIT for index in range(1, MOTION_PROBE_SPLIT)]
+    if left.interpolation is not Interpolation.BEZIER or left.control_points is None:
+        return []
+    x1, y1, x2, y2 = left.control_points
+    # y(s) = 3 y1 s (1-s)^2 + 3 y2 s^2 (1-s) + s^3 の傾き a s^2 + b s + c
+    a = 3.0 * (3.0 * y1 - 3.0 * y2 + 1.0)
+    b = 2.0 * (3.0 * y2 - 6.0 * y1)
+    c = 3.0 * y1
+    roots: list[float] = []
+    if abs(a) < 1e-12:
+        if abs(b) > 1e-12:
+            roots.append(-c / b)
+    else:
+        found = b * b - 4.0 * a * c
+        if found >= 0.0:
+            root = math.sqrt(found)
+            roots.extend(((-b - root) / (2.0 * a), (-b + root) / (2.0 * a)))
+    times: list[float] = []
+    for s in roots:
+        if 0.0 < s < 1.0 and math.isfinite(s):
+            inv = 1.0 - s
+            progress = 3.0 * x1 * s * inv * inv + 3.0 * x2 * s * s * inv + s * s * s
+            times.append(first + span * progress)
+    return times
+
+
+def _probe_moments(
+    spans: list[_Span], frame: float, shutter: float, count: int
+) -> tuple[list[float], bool]:
+    """動いたかを調べる時刻（今から過去へ）と、すべての区間を調べられたか
+
+    窓の両端・動くキー区間の端と真ん中と曲線の山・等しく分けた時刻
+    1 つの時刻ごとに並びの変形をすべて読むので、:data:`MOTION_PROBES` までにする
+    区間の時刻が上限を越える時は、変わる量の大きい区間から残し、調べきれなかったと返す
+    """
+    if shutter <= 0:
+        return [float(frame)], True
+    start = frame - shutter
+    kept = {float(frame), start}
     for span in spans:
-        keys.update(span)
-    bounds = sorted(keys)
-    # 区切りと区間の真ん中は先に残す 等しく間引くと、キーが詰まった所で 1 つの区間の
-    # 内側がすべて落ち、その区間だけで行き過ぎて戻る動きを見落とす
-    kept = set(bounds)
-    kept.update((first + second) * 0.5 for first, second in itertools.pairwise(bounds))
-    rest = set(_even_moments(frame, shutter, count))
-    for first, second in itertools.pairwise(bounds):
-        rest.update(
-            first + (second - first) * index / MOTION_PROBE_SPLIT
-            for index in range(1, MOTION_PROBE_SPLIT)
-        )
-    rest -= kept
-    # キーの多い並びで調べる時刻を減らす 1 つの時刻ごとに並びの変形をすべて読むので、
-    # 数に上限が無いと、ブラーを飛ばすフレームでも前の計算だけで待たされる
-    # 区切りと真ん中が上限に収まれば、残りだけを等しく間引く（どの区間も内側を調べる）
-    # 収まらない（窓の中に動くキー区間が 63 より多い）時は、値の変わる量の大きい区間から
-    # 端と真ん中を残し、調べきれなかったと返す 等しく間引くと、わずかに動く区間が並ぶ中の
-    # 大きな行き来を落とす 呼ぶ側はその時、止まりと決めずに、調べた時刻でも描く
-    # 変わる量は欄ごとに単位が違う（画素・%・度）が、どの区間を先に見るかの目安にだけ使う
-    if len(kept) >= MOTION_PROBES:
-        return _heavy_spans(spans, frame, start), False
-    kept.update(_thinned(sorted(rest), MOTION_PROBES - len(kept)))
+        kept.update(span.probes)
+    if len(kept) > MOTION_PROBES:
+        chosen = {float(frame), start}
+        for span in spans:
+            added = set(span.probes) - chosen
+            if len(chosen) + len(added) > MOTION_PROBES:
+                break
+            chosen |= added
+        return sorted(chosen, reverse=True), False
+    rest = sorted(set(_even_moments(frame, shutter, count)) - kept)
+    kept.update(_thinned(rest, MOTION_PROBES - len(kept)))
     return sorted(kept, reverse=True), True
 
 
-def _heavy_spans(
-    spans: dict[tuple[float, float], float], frame: float, start: float
-) -> list[float]:
-    """値の変わる量の大きいキー区間から、端と真ん中を上限まで集めた時刻（今から過去へ）"""
-    chosen = {float(frame), start}
-    for (first, second), _ in sorted(spans.items(), key=lambda item: -item[1]):
-        added = {first, second, (first + second) * 0.5} - chosen
-        if len(chosen) + len(added) > MOTION_PROBES:
-            break
-        chosen |= added
-    return sorted(chosen, reverse=True)
+def _drawn_moments(
+    spans: list[_Span],
+    frame: float,
+    shutter: float,
+    count: int,
+    strongest: Callable[[_Span], tuple[float, float]],
+) -> tuple[list[float], list[float]]:
+    """描く時刻と、それぞれが受け持つ時間の幅
+
+    窓を ``count`` 個に等しく分けた時刻が、同じ幅ずつ受け持つ（区間の時間の長さに比べて
+    割り振る形 今までの描き方と同じ絵） その時刻が中に 1 つも入らない動く区間（等しく
+    分けた間より短い行き来や跳び）には、変わる量の大きい区間から 1 枚ずつ足す 足した時刻は
+    区間の中で今の位置から一番離れた所で、区間の長さの分を受け持ち、その分を一番近い
+    等しく分けた時刻から移す（シャッターが開いた間のどの時刻も、写る長さに比べて重なる）
+    足すのは見える動き（1/100 画素以上）の区間だけ 見えない動きに枠を使わない
+    :data:`MOTION_SAMPLES` に収まらない時は、等しく分けた数を減らして足す枠を空ける
+    （等しく分けた数は 2 まで） 区間の動きを測る数は :data:`MOTION_PROBES` まで
+    """
+    found: dict[tuple[float, float], tuple[float, float]] = {}
+
+    def extras(times: list[float], room: int) -> list[tuple[_Span, float]]:
+        picked: list[tuple[_Span, float]] = []
+        for span in spans:
+            if len(picked) >= room:
+                break
+            if any(span.start < moment < span.end for moment in times):
+                continue
+            key = (span.start, span.end)
+            if key not in found:
+                if len(found) >= MOTION_PROBES:
+                    break
+                found[key] = strongest(span)
+            moment, far = found[key]
+            if far >= STILL_PIXELS:
+                picked.append((span, moment))
+        return picked
+
+    times = _even_moments(frame, shutter, count)
+    added = extras(times, MOTION_SAMPLES - 2)
+    if not added:
+        return times, [1.0] * len(times)
+    if count + len(added) > MOTION_SAMPLES:
+        count = max(2, MOTION_SAMPLES - len(added))
+        times = _even_moments(frame, shutter, count)
+        added = extras(times, MOTION_SAMPLES - count)
+    widths = [shutter / count] * count
+    for span, moment in added:
+        nearest = min(range(count), key=lambda index: abs(times[index] - moment))
+        taken = min(span.end - span.start, widths[nearest])
+        widths[nearest] -= taken
+        times.append(moment)
+        widths.append(taken)
+    return times, widths
 
 
 def _thinned(moments: list[float], limit: int) -> list[float]:
@@ -1053,8 +1192,8 @@ def _thinned(moments: list[float], limit: int) -> list[float]:
     return [moments[round(index * last / (limit - 1))] for index in range(limit)]
 
 
-#: キーの間を動いたか調べるために分ける数 制御点が 0..1 の外のベジェは 1 区間に山を
-#: 1 つまでしか作らない（3 次の曲線） 8 つに分ければ、両端が同じでも山の側の時刻に当たる
+#: 名前の付いた曲線（Back・Elastic など）のキー区間を、動いたか調べるために分ける数
+#: 曲線の形から山の位置を出せないので、決まった数の時刻で見る
 MOTION_PROBE_SPLIT = 8
 #: 1 つのブラーが 1 フレームで動きを調べる時刻の上限 1 時刻ごとに並びの変形をすべて読む
 #: 描く絵の数の上限（:data:`MOTION_SAMPLES` の 64）の 2 倍にして、キーの時刻をほぼ残す
@@ -1103,9 +1242,13 @@ def _travel(
     return far
 
 
+#: 見えない動きの大きさ（仕上がりの画素） これより小さく動いても絵は変わらない
+STILL_PIXELS = 0.01
+
+
 def _still(move: Affine, corners: list[tuple[float, float]], later: Affine) -> bool:
     """仕上がりの画素で動かないか 1/100 画素より小さい動きは見えない"""
-    return _travel(IDENTITY, move, corners, later) < 0.01
+    return _travel(IDENTITY, move, corners, later) < STILL_PIXELS
 
 
 def _number(

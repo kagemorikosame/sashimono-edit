@@ -755,9 +755,55 @@ class TestMotionBlur:
         sharp = drawn(moving)
         blurred = drawn(blur, moving)
         right = np.nonzero(sharp[HEIGHT // 2, :, 0] > 8)[0][-1]
-        # 尾は右（100 画素先まで行って戻った道）へ薄く伸びる 窓の 1000 フレームのうち動くのは
-        # 6 フレームだけなので、尾はごく薄い
-        assert int(blurred[HEIGHT // 2, right + 25, 0]) > 0
+        # 尾は右の 100 画素先に出る 窓の 1000 フレームのうち動くのは 6 フレームだけなので、
+        # 写る長さに比べた重みでごく薄い（255 の 6/1000 で 2 まで） 調べた時刻を等しい重みで
+        # 重ねると、短い動きが 2/64 も写って 8 になっていた
+        tail = int(blurred[HEIGHT // 2, right + 70, 0])
+        assert 0 < tail <= 4
+
+    def test_a_curve_returning_inside_a_long_window_is_blurred(
+        self, gl: OffscreenGLContext
+    ) -> None:
+        # X はベジェで 0・50・100 フレームに同じ所へ戻り、20 と 80 では 60 画素ずれる 小さく
+        # 動く Y のキーが 1 フレームごとにあり、調べる時刻の上限に届く 前は X の区間の端と
+        # 真ん中だけを見て止まりと決め、何も描かなかった 曲線の山の時刻も調べる
+        blur = registry.require("motion_blur").create(
+            shutter=AnimatedValue(static=1000.0), samples=2
+        )
+        curve = Keyframe(
+            frame=-100,
+            value=-3750.0,
+            interpolation=Interpolation.BEZIER,
+            control_points=(1 / 3, 13 / 9, 2 / 3, 8 / 9),
+        )
+        moving = registry.require("transform").create(
+            pos_x=AnimatedValue(keyframes=(curve, Keyframe(frame=100, value=0.0))),
+            pos_y=AnimatedValue(
+                keyframes=tuple(Keyframe(frame=key, value=key * 1e-9) for key in range(1001))
+            ),
+        )
+        source = _square((255, 255, 255), 60)
+
+        def drawn(*effects: Effect) -> np.ndarray:
+            clip = Clip(timeline_start=0, duration=1100, source=source, effects=effects)
+            return _render(gl, _one_clip(clip), 1000)
+
+        sharp = drawn(moving)
+        blurred = drawn(blur, moving)
+        right = np.nonzero(sharp[HEIGHT // 2, :, 0] > 8)[0][-1]
+        assert int(blurred[HEIGHT // 2, right + 20, 0]) > 0
+
+    def test_a_key_too_far_for_a_float_draws_without_the_blur(self, gl: OffscreenGLContext) -> None:
+        # ファイルに書かれた桁外れのキーの時刻（float にできない整数） 保持の区間なので今の
+        # 値は読めるが、前は動きを調べる所で float へ直して例外になり、描画ごと止まった
+        far = Keyframe(frame=-(10**400), value=0.0, interpolation=Interpolation.HOLD)
+        moving = registry.require("transform").create(
+            pos_x=AnimatedValue(keyframes=(far, Keyframe(frame=20, value=100.0)))
+        )
+        blur = registry.require("motion_blur").create(shutter=2.0, samples=10)
+        source = _square((255, 255, 255), 60)
+        sharp = _render(gl, _shape(source, moving), 20)
+        assert np.array_equal(_render(gl, _shape(source, blur, moving), 20), sharp)
 
     def test_a_huge_gap_keeps_the_sample_count_in_range(self) -> None:
         # 有限でも大きな間（float の上限の 1/63 より大きい）に重ねる数を掛けると無限大になり、

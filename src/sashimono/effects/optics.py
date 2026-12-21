@@ -1152,11 +1152,14 @@ uniform int u_motion_count;
 // （平面の動きの 2x2 の部分と、ずらし 合成の画素 Y は上が正）
 uniform vec4 u_motion_linear[MOTION_SAMPLES];
 uniform vec2 u_motion_shift[MOTION_SAMPLES];
+// 各時刻の重み（その時刻が受け持つシャッターの時間の割合 足して 1）
+uniform float u_motion_weight[MOTION_SAMPLES];
 
 void main() {
     // ゲームのモーションブラーと同じく、動きを速度として持ち、今の絵 1 枚をその道筋に沿って
     // 読んで重ねる 時刻ごとに絵を描き直さないので、重ねる数を増やしても読む量しか増えない
-    // 重みは平ら（シャッターが開いている間どの時刻も同じだけ写る）
+    // 重みはその時刻が受け持つ時間の幅（シャッターが開いている間どの時刻も写る長さだけ写る）
+    // 等しく分けた時刻だけなら平らになる
     vec2 here = v_uv * u_size;
     if (u_motion_count < 1) {
         frag_color = texelFetch(u_texture, ivec2(gl_FragCoord.xy), 0);
@@ -1168,9 +1171,8 @@ void main() {
         vec2 at = mat2(m.x, m.z, m.y, m.w) * here + u_motion_shift[i];
         // バッファの外は透明 端の画素を引き伸ばすと、画面の端を横切る絵に帯が付く
         if (any(lessThan(at, vec2(0.0))) || any(greaterThan(at, u_size))) continue;
-        sum += bilinear_premul(u_texture, at, false);
+        sum += u_motion_weight[i] * bilinear_premul(u_texture, at, false);
     }
-    sum /= float(u_motion_count);
     frag_color = sum.a > 0.0001 ? vec4(sum.rgb / sum.a, sum.a) : vec4(0.0);
 }
 """

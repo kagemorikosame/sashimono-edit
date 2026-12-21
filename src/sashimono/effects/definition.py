@@ -118,7 +118,8 @@ class EffectDefinition:
     #:
     #: 真のとき、エンジンは並び全体の変形から動きを求め、シェーダに ``u_motion_count``
     #: ``u_motion_linear`` ``u_motion_shift``（今の絵のどこを読むか シャッターが開いていた間の
-    #: 時刻ごと）を渡す 項目 ``shutter``（フレーム）と ``samples``（重ねる数）を持つこと
+    #: 時刻ごと）と ``u_motion_weight``（その時刻が受け持つ時間の割合 足して 1）を渡す
+    #: 項目 ``shutter``（フレーム）と ``samples``（重ねる数）を持つこと
     #: 変形は AviUtl の 標準描画 のように並びの後ろに来ることが多い 置いた所で掛け、後ろの
     #: 変形の動きは今の絵の向きと大きさへ直して渡す（部分フィルタの範囲も並びのとおりに効く）
     blurs_motion: bool = False
