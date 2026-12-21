@@ -358,10 +358,19 @@ _NEW_FIELD_NEEDS: dict[str, str] = {"feather_aspect": "feather"}
 
 
 def _moved(value: ParamValue | None, plain: float) -> bool:
-    """``value`` が ``plain`` から動いているか 動く値はいつでも動いている扱い"""
+    """``value`` を描くときに ``plain`` と違う値になる所があるか
+
+    描く側（``TrackSpec.coerce``）と同じに読む 真偽は 1 と 0（読み込んだ ``feather=True`` は
+    ぼかし 1 で描かれる） キーのある値は ``static`` を使わずキーの値を見る キーが全部
+    ``plain`` なら、動く値でも前の版と同じ絵になる
+    """
     if isinstance(value, AnimatedValue):
-        return value.is_animated or value.static != plain
-    return isinstance(value, int | float) and not isinstance(value, bool) and value != plain
+        if value.keyframes:
+            return any(key.value != plain for key in value.keyframes)
+        return value.static != plain
+    if isinstance(value, bool | int | float):
+        return float(value) != plain
+    return False
 
 
 def _has_new_field(effect: Effect) -> bool:

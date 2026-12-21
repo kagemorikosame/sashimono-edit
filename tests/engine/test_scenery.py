@@ -455,8 +455,8 @@ class TestEstimateFromTheFrame:
         monkeypatch.setattr(AnimatedValue, "at", counting)
         peak = with_scenery(clip, (192, 108), PREVIEW_RAIN_PASSES).effects[0].params[SPREAD_PEAK]
         monkeypatch.setattr(AnimatedValue, "at", original)
-        # 両端を読む数回と、曲線の形を 1 度だけ調べる 1025 回 フレームごとなら 1 万回を越える
-        assert reads[0] <= 16 + 1025
+        # 曲線の山は式から出すので at() は読まない フレームごとなら 1 万回を越える
+        assert reads[0] <= 16
         assert isinstance(peak, AnimatedValue)
         assert peak.static >= max(spread.at(frame) for frame in range(0, length, 7))
 
@@ -488,6 +488,40 @@ class TestEstimateFromTheFrame:
         values = [scenery._tidy(depth.at(frame), spec) for frame in range(60)]
         assert low <= min(values)
         assert high >= max(values)
+
+    def test_a_bezier_peak_between_samples_sets_the_peak_spread(self) -> None:
+        """制御点 (0, -1, 0, 0) で拡散を 100 から 0 へ 6000F 掛けると、151F が 141.42134 ほど
+        決まった点で曲線を読むと点の間の山を逃し、そのフレームで組の数が変わる"""
+        spread = AnimatedValue(
+            keyframes=(
+                Keyframe(0, 100.0, Interpolation.BEZIER, (0.0, -1.0, 0.0, 0.0)),
+                Keyframe(6000, 0.0),
+            )
+        )
+        rain = replace(RAIN.create(), params={**RAIN.create().params, "spread": spread})
+        clip = Clip(timeline_start=0, duration=6001, source=rain)
+        peak = with_scenery(clip, (192, 108)).effects[0].params[SPREAD_PEAK]
+        assert isinstance(peak, AnimatedValue)
+        assert peak.static >= spread.at(151) > 141.4213
+
+    def test_a_held_depth_beyond_the_clip_does_not_narrow_the_preview(self) -> None:
+        """120F のクリップで奥行きを 0F:100 から 200F:0 へ保持 見えている 0〜119F はずっと 100
+        クリップの外の 0 まで入れると、浅い雨として数えてプレビューの拡散を要らないのに狭める"""
+        heavy = {"count": 20000.0, "speed": 100.0, "streak_length": 100.0, "spread": 180.0}
+        depth = AnimatedValue(
+            keyframes=(Keyframe(0, 100.0, Interpolation.HOLD), Keyframe(200, 0.0)),
+        )
+        held = RAIN.create(**heavy, depth=100.0)
+        moving = replace(held, params={**held.params, "depth": depth})
+
+        def limit(rain: GeneratedSource) -> float:
+            clip = Clip(timeline_start=0, duration=120, source=rain)
+            value = with_scenery(clip, (1920, 1080), PREVIEW_RAIN_PASSES).effects[0].params
+            narrowed = value[SPREAD_LIMIT]
+            assert isinstance(narrowed, AnimatedValue)
+            return narrowed.static
+
+        assert limit(moving) == limit(held)
 
     def test_an_overshooting_depth_gets_enough_passes(
         self, gl_context: OffscreenGLContext, monkeypatch: pytest.MonkeyPatch

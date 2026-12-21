@@ -7,10 +7,13 @@
 
 from __future__ import annotations
 
+import functools
+import itertools
+import math
 from dataclasses import dataclass, field, replace
 from enum import Enum
 
-from sashimono.core.model.easing import CURVES, ease
+from sashimono.core.model.easing import CURVES, ease, ease_range
 from sashimono.core.model.ids import EffectId, new_effect_id
 
 __all__ = [
@@ -125,6 +128,59 @@ class AnimatedValue:
         progress = (frame - left.frame) / span
         eased = _ease(progress, left.interpolation, left.control_points, left.curve)
         return left.value + (right.value - left.value) * eased
+
+    def bounds(self, start: int, end: int) -> tuple[float, float]:
+        """``start`` から ``end`` まで（両端を含む整数のフレーム）で取る値の一番小さい物と大きい物
+
+        補間の行き過ぎ（back の曲線や、制御点が 0..1 の外のベジェ）でキーの外へ出た値も囲む
+        区間の外のキーの値は入れない（クリップの外で動く値で、見えている所の幅を広げない）
+        手間はキーの数に比例し、フレームの数によらない フレームごとに :meth:`at` で読むと、
+        長いクリップに多くのキーがあるとき フレームの数 x キーの数 の手間になる
+        曲線の山は式から出すので、点の間の山も取り逃さない 返す幅は整数のフレームの値より
+        わずかに広いことがある（連続した曲線の幅で囲むため）
+        """
+        if not self.keyframes:
+            return self.static, self.static
+        first, last = self.keyframes[0], self.keyframes[-1]
+        found: list[float] = []
+        # キーの外は端のキーの値のまま
+        if start < first.frame:
+            found.append(first.value)
+        if end > last.frame:
+            found.append(last.value)
+        if len(self.keyframes) == 1:
+            found.append(first.value)
+        for left, right in itertools.pairwise(self.keyframes):
+            low_frame, high_frame = max(start, left.frame), min(end, right.frame)
+            if low_frame > high_frame:
+                continue
+            span = right.frame - left.frame
+            change = right.value - left.value
+            eased = _eased_range(
+                left.interpolation,
+                left.control_points,
+                left.curve,
+                (low_frame - left.frame) / span,
+                (high_frame - left.frame) / span,
+            )
+            if eased is None:
+                # x が t について増えないベジェは、解き方の返す t が 0..1 の外へ出ることがあり、
+                # 式で囲めない フレームごとに同じ式で読む（手間はこの区間のフレームの数だけ）
+                found.extend(
+                    left.value
+                    + change
+                    * _ease(
+                        (frame - left.frame) / span,
+                        left.interpolation,
+                        left.control_points,
+                        left.curve,
+                    )
+                    for frame in range(low_frame, high_frame + 1)
+                )
+                continue
+            low, high = eased
+            found.extend((left.value + change * low, left.value + change * high))
+        return min(found), max(found)
 
     def with_keyframe_at(self, frame: int) -> AnimatedValue:
         """``frame`` に点を足し、どのフレームの値も足す前と変えない値
@@ -319,6 +375,75 @@ def _split_segment(left: Keyframe, added: Keyframe, progress: float) -> tuple[Ke
         replace(left, interpolation=Interpolation.BEZIER, control_points=first, curve=""),
         replace(added, interpolation=Interpolation.BEZIER, control_points=second),
     )
+
+
+#: 曲線で囲んだ幅を広げる量（0..1 の進み具合で） :meth:`AnimatedValue.at` はベジェの t を
+#: 1e-7 の誤差で解くので、端のフレームが山の向こう側をわずかに読むことがある
+_RANGE_SLACK = 1e-6
+
+
+@functools.lru_cache(maxsize=1024)
+def _eased_range(
+    interpolation: Interpolation,
+    control_points: tuple[float, float, float, float] | None,
+    curve: str,
+    low: float,
+    high: float,
+) -> tuple[float, float] | None:
+    """進み具合 ``low`` から ``high`` までで、この補間が取る値（0 から 1 へ動くとき）の幅
+
+    曲線の形と進み具合の幅ごとに覚える クリップの中に収まる区間は、どれも 0..1 で同じ答え
+    式で囲めない曲線（x が t について増えないベジェ）は ``None``
+    """
+    if interpolation is Interpolation.HOLD:
+        # 右のキーの所でだけ右の値になる
+        values = [0.0] if low < 1.0 else []
+        if high >= 1.0:
+            values.append(1.0)
+        return min(values), max(values)
+    if interpolation is Interpolation.LINEAR:
+        return low, high
+    mode = _CURVE_MODES.get(interpolation)
+    if curve and mode is not None:
+        bottom, top = ease_range(curve, mode, low, high)
+        return bottom - _RANGE_SLACK, top + _RANGE_SLACK
+    if interpolation is Interpolation.BEZIER:
+        if control_points is None:
+            raise ValueError("BEZIER には control_points が必要")
+        x1, y1, x2, y2 = control_points
+    else:
+        x1, y1, x2, y2 = _EASING_CONTROL_POINTS[interpolation]
+    # x が t について増えない（制御点の x が 0..1 の外）と、解き方がどの t を返すか決まらない
+    if not (0.0 <= x1 <= 1.0 and 0.0 <= x2 <= 1.0):
+        return None
+    # 端は :meth:`AnimatedValue.at` と同じ解き方で読む
+    values = [_cubic_bezier(low, x1, y1, x2, y2), _cubic_bezier(high, x1, y1, x2, y2)]
+    # y(t) の傾きが 0 になる t は 2 次式の根 x(t) は t について増えるので、その t の x が
+    # 幅の中にある根だけが幅の中の山や谷
+    for t in _bezier_turns(y1, y2):
+        if low <= _bezier_axis(t, x1, x2) <= high:
+            values.append(_bezier_axis(t, y1, y2))
+    return min(values) - _RANGE_SLACK, max(values) + _RANGE_SLACK
+
+
+def _bezier_turns(p1: float, p2: float) -> list[float]:
+    """(0, p1, p2, 1) の 3 次ベジェの傾きが 0 になる 0..1 の t
+
+    傾きは 3 (a t^2 + b t + c) の形 a = 3 p1 - 3 p2 + 1、b = 2 (p2 - 2 p1)、c = p1
+    """
+    a = 3.0 * p1 - 3.0 * p2 + 1.0
+    b = 2.0 * (p2 - 2.0 * p1)
+    c = p1
+    roots: list[float] = []
+    if abs(a) < 1e-12:
+        if abs(b) > 1e-12:
+            roots.append(-c / b)
+    else:
+        discriminant = b * b - 4.0 * a * c
+        if discriminant >= 0.0:
+            root = math.sqrt(discriminant)
+            roots.extend(((-b + root) / (2.0 * a), (-b - root) / (2.0 * a)))
+    return [t for t in roots if 0.0 <= t <= 1.0]
 
 
 def _bezier_axis_derivative(t: float, p1: float, p2: float) -> float:

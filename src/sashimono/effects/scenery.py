@@ -16,7 +16,6 @@ AviUtl2 の本体にある同じ名前の物を .aup2 から読めるように�
 from __future__ import annotations
 
 import functools
-import itertools
 import logging
 import math
 from collections.abc import Mapping
@@ -28,8 +27,6 @@ from sashimono.core.model import (
     Clip,
     Effect,
     EffectId,
-    Interpolation,
-    Keyframe,
     ParamValue,
 )
 from sashimono.effects.builtin import PRELUDE
@@ -429,43 +426,6 @@ def _tidy(number: float, spec: TrackSpec, *, sign_free: bool = False) -> float:
     return min(max(number, spec.minimum), spec.maximum)
 
 
-#: 行き過ぎる曲線の形を調べる点の数 曲線の形ごとに 1 度だけ調べて覚える
-_CURVE_SAMPLES = 1024
-_CURVE_SLACK = 1e-6
-
-
-@functools.lru_cache(maxsize=256)
-def _curve_range(
-    interpolation: Interpolation,
-    control_points: tuple[float, float, float, float] | None,
-    curve: str,
-) -> tuple[float, float]:
-    """この補間で 0 から 1 へ動くときに取る値の幅（行き過ぎを含む）
-
-    曲線の形はキーの値や区間の長さによらないので、形ごとに 1 度だけ調べて覚える
-    直線と保持は端の値の間に収まる 曲線（``back`` ``elastic`` やベジェ）は決まった数の点で
-    読み、端の 0 と 1 も入れる
-    """
-    if interpolation in (Interpolation.LINEAR, Interpolation.HOLD):
-        return 0.0, 1.0
-    shape = AnimatedValue(
-        keyframes=(
-            Keyframe(
-                frame=0,
-                value=0.0,
-                interpolation=interpolation,
-                control_points=control_points,
-                curve=curve,
-            ),
-            Keyframe(frame=_CURVE_SAMPLES, value=1.0),
-        )
-    )
-    values = [shape.at(step) for step in range(_CURVE_SAMPLES + 1)]
-    # 点の間の山は、どの曲線でも 1e-7 より低い（20 万点で読んだ山と比べた） 少し広げて
-    # 整数のフレームがたまたま山の頂に当たっても幅の外へ出ないようにする
-    return min(0.0, *values) - _CURVE_SLACK, max(1.0, *values) + _CURVE_SLACK
-
-
 def _bound(low: float, high: float, spec: TrackSpec, lowest: bool, sign_free: bool) -> float:
     """``low`` から ``high`` まで動く値を :func:`_tidy` で整えたときの一番大きい（小さい）値"""
     if sign_free:
@@ -490,28 +450,11 @@ def _extreme(
     小さい）物 行き過ぎて戻る曲線の山や谷まで入る
 
     キーの値だけを見ると、行き過ぎの曲線（``back``）でキーの外へ出た値を見落とし、組の数が
-    描くフレームと食い違う フレームごとに読むと、長いクリップに多くのキーがあるときに
-    フレームの数 x キーの数の手間になり、プレビューの初めの 1 枚が待たされる
-    キーの区間を 1 度ずつ辿り、区間ごとに曲線の形の幅（:func:`_curve_range`）から端を出す
-    手間はキーの数に比例し、区間の長さによらない 曲線の幅は連続した曲線の幅なので、
-    整数のフレームで描く値はその中に収まる
+    描くフレームと食い違う 幅は :meth:`AnimatedValue.bounds` が、``span`` に重なるキーの区間
+    だけから式で出す（手間はキーの数に比例し、クリップの長さによらない）
     """
-    if not value.keyframes:
-        return _tidy(value.static, spec, sign_free=sign_free)
-    start, end = span
-    # キーの外は端の値のまま動かない クリップの両端の値で、キーの外の分を受け持つ
-    found = [
-        _bound(value.at(start), value.at(start), spec, lowest, sign_free),
-        _bound(value.at(end), value.at(end), spec, lowest, sign_free),
-    ]
-    for left, right in itertools.pairwise(value.keyframes):
-        if right.frame < start or left.frame > end:
-            continue
-        bottom, top = _curve_range(left.interpolation, left.control_points, left.curve)
-        change = right.value - left.value
-        ends = (left.value + change * bottom, left.value + change * top)
-        found.append(_bound(min(ends), max(ends), spec, lowest, sign_free))
-    return min(found) if lowest else max(found)
+    low, high = value.bounds(*span)
+    return _bound(low, high, spec, lowest, sign_free)
 
 
 def _rain_spec(name: str) -> TrackSpec:

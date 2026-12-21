@@ -293,6 +293,43 @@ class TestPresetVersion:
         effect = Effect(kind="partial_filter", params={"feather_aspect": value})
         assert Preset(name="前と同じ", effects=(effect,)).to_dict()["version"] == 1
 
+    @pytest.mark.parametrize(
+        ("feather", "version"),
+        [(True, 4), (False, 1), (1, 4), (0.0, 1)],
+        ids=["true", "false", "one", "zero"],
+    )
+    def test_the_softness_is_read_like_the_drawing(self, feather: ParamValue, version: int) -> None:
+        """描く側は真偽を 1 と 0 で読む ``feather=True`` は幅 1 のぼかしで、縦の倍率が効く"""
+        effect = Effect(
+            kind="partial_filter",
+            params={"feather": feather, "feather_aspect": AnimatedValue(static=200.0)},
+        )
+        assert Preset(name="真偽", effects=(effect,)).to_dict()["version"] == version
+
+    @pytest.mark.parametrize(
+        "params",
+        [
+            {
+                "feather": AnimatedValue(keyframes=(Keyframe(0, 0.0), Keyframe(30, 0.0))),
+                "feather_aspect": AnimatedValue(static=200.0),
+            },
+            {
+                "feather": AnimatedValue(static=10.0),
+                "feather_aspect": AnimatedValue(
+                    keyframes=(Keyframe(0, 100.0), Keyframe(30, 100.0))
+                ),
+            },
+        ],
+        ids=["still-softness", "plain-ratio"],
+    )
+    def test_keys_that_never_leave_the_plain_value_keep_the_old_version(
+        self, params: dict[str, ParamValue]
+    ) -> None:
+        """キーがあっても値が全部前の版と同じなら、絵も前の版と同じ キーがあるだけで版を
+        上げると、前の版の一覧から外れる"""
+        effect = Effect(kind="partial_filter", params=params)
+        assert Preset(name="キーだけ", effects=(effect,)).to_dict()["version"] == 1
+
     def test_a_sharp_rectangle_keeps_the_old_version(self) -> None:
         """ぼかし 0 の長方形でも縦横比から倍率は入る 倍率は境目のぼかしの幅に掛かるだけなので
         絵は前の版と同じ 倍率だけで版を上げると、前の版で同じに描けるプリセットまで読めない"""
