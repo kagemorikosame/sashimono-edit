@@ -88,6 +88,7 @@ __all__ = [
     "source_to_json",
     "style_guide_from_json",
     "style_guide_to_json",
+    "too_large_to_save",
 ]
 
 #: 対になっていない代用符号 1 文字
@@ -163,7 +164,13 @@ FORMAT_NAME = "sashimono-project"
 #: 決めたときだけ書く 9 までのファイルと方針の無いファイルは、空の方針（決めていない）で読む
 #: 同じ 10 で作った声の表記（``credits`` #335）も足した 同じ理由で版を分けない 声を作ったとき
 #: だけ書く 9 までのファイルと表記の無いファイルは、表記なしで読む
-FORMAT_VERSION = 10
+#: 11 で AviUtl2 から読んだ効果の「効き方」の欄（グロー・発光・ノイズ・色ずれの ``manner``
+#: #597 #598 #602）を足した 10 までの本体は欄を知らずに標準の効き方で描くので、AviUtl2 から
+#: 読んだ作品が黙って違う見た目で開き、そのまま書き出せてしまう 3 と同じく「更新してください」
+#: で止める 10 までのファイルは欄を持たないので、何も直さずに読める（欄の無い効果は標準の
+#: 効き方で、前と同じ絵で描く） エイリアスのクリップも同じ版で書くので、前の版は読まずに断る
+#: 0.2.10 で同じ形の欄を足すほかの効果も、11 はまだどの公開版も書いていないので版を分けない
+FORMAT_VERSION = 11
 
 #: 映像の終わり（``end_time``）を素材の頭から数え始めた版 これより前の値は捨てる
 MEDIA_CLOCK_VERSION = 5
@@ -252,7 +259,12 @@ def _get_float(data: dict[str, Any], key: str, default: float) -> float:
     value = data.get(key, default)
     if isinstance(value, bool) or not isinstance(value, int | float):
         raise ProjectFileError(f"{key} が数値ではない: {value!r}")
-    result = float(value)
+    try:
+        result = float(value)
+    except OverflowError:
+        # float に収まらない桁の整数 OverflowError のまま返すと、壊れたファイルとして
+        # 断らずに開く所ごと落ちる
+        raise ProjectFileError(f"{key} が大きすぎる数") from None
     if not math.isfinite(result):
         # JSON の読み込みは NaN と Infinity を受けてしまう 通すと描画や音の計算が壊れる
         raise ProjectFileError(f"{key} が有限の数ではない: {value!r}")
@@ -336,15 +348,30 @@ def _param_to_json(value: ParamValue) -> Any:
     return value
 
 
+def _fits_float(value: int) -> bool:
+    """float に収まる整数か 収まらない桁は float() が OverflowError を投げる"""
+    try:
+        float(value)
+    except OverflowError:
+        return False
+    return True
+
+
 def _param_from_json(raw: object) -> ParamValue:
     if isinstance(raw, dict):
         keyframes = tuple(_keyframe_from_json(k) for k in _get_list(raw, "keyframes"))
         return AnimatedValue(static=_get_float(raw, "static", 0.0), keyframes=keyframes)
     if isinstance(raw, list):
-        values = tuple(float(v) for v in raw)
+        try:
+            values = tuple(float(v) for v in raw)
+        except OverflowError:
+            raise ProjectFileError("パラメータに大きすぎる数がある") from None
         if not all(math.isfinite(v) for v in values):
             raise ProjectFileError(f"パラメータに有限でない数がある: {raw!r}")
         return values
+    if isinstance(raw, int) and not isinstance(raw, bool) and not _fits_float(raw):
+        # 素の整数も float に収まらない桁なら断る 描く所で数の欄として読むと例外で止まる
+        raise ProjectFileError("パラメータが大きすぎる数")
     if isinstance(raw, bool | int | str):
         return raw
     raise ProjectFileError(f"パラメータとして読めない値: {raw!r}")
@@ -1242,6 +1269,28 @@ def save_project(
             str(path),
         )
     write_atomic(path, text, durable=True, expect=expect)
+
+
+def too_large_to_save(project: Project, *, saved_at: Path | None = None) -> bool | None:
+    """作品が保存の上限（:data:`PROJECT_SIZE_LIMIT`）を越えて、:func:`save_project` が断るか
+
+    測れなかったときは ``None`` 測るのは置き終えた後の知らせのためで、測るのに失敗して
+    （メモリが足りない など）例外を投げると、置けたのに完了の知らせもクリップの ID も返らず、
+    やり直すと二重に置く（PR #647 の CodeRabbit の指摘） 置いた結果は壊さずに、測れなかったと返す
+
+    ``saved_at`` は作品のファイルの場所 通常の保存と同じく、そこから見た素材の相対の場所も
+    足した形で数える 足さないと、上限の近くで「収まる」と答えた作品が保存で断られる
+    （PR #647 の CodeRabbit の指摘） まだ名前の無い作品は保存先が分からないので足さない
+    書き出す文字を作って数えるので、作品の大きさに比例して時間が掛かる 大きく増えうる所
+    （AviUtl の回る動きや補間移動の曲線を足した読み込み）の後でだけ呼ぶ
+    """
+    try:
+        base = saved_at.parent.resolve() if saved_at is not None else None
+        text = json_text(project_to_dict(project, base=base))
+        return len(text.encode("utf-8", "surrogatepass")) > PROJECT_SIZE_LIMIT
+    except Exception:
+        # どの失敗でも、置いた結果を返す方を採る
+        return None
 
 
 #: 形式を上げる前の写しに足す尻（``名前.sme.bak``）

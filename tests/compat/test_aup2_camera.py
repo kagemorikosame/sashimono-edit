@@ -100,7 +100,7 @@ def test_camera_control_becomes_a_camera_clip(tmp_path: Path) -> None:
     assert _number(params["roll"]) == 15.0
     assert _number(params["fov"]) == 60.0
     # 同じ奥行きの 2 枚は AviUtl2 と同じく半分ずつ混ぜる（読んだ物だけ）
-    assert params["same_depth"] == "mix"
+    assert params["manner"] == "aviutl"
 
 
 def test_a_used_depth_blur_is_counted(tmp_path: Path) -> None:
@@ -134,7 +134,7 @@ def test_depth_and_tilts_are_read(tmp_path: Path) -> None:
     assert _number(params["rotation_x"]) == -30.0
     assert _number(params["rotation_y"]) == -40.0
     # 3 軸を回すと、AviUtl2 は Y 軸から先に傾ける
-    assert params["tilt_order"] == "yx"
+    assert params["manner"] == "aviutl"
 
 
 def test_the_centre_moves_the_picture(tmp_path: Path) -> None:

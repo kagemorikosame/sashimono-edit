@@ -300,3 +300,85 @@ def test_an_aup2_is_read_from_the_same_entrance(
     clips = [clip for track in window.document.project.timeline.tracks for clip in track.clips]
     assert len(clips) == 1
     assert "作品.aup2 から 1 個を読み込んだ" in window.statusBar().currentMessage()
+
+
+def test_an_import_says_how_many_motions_were_held_still(
+    window: MainWindow, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # 焼く点が多すぎて止めた物を知らせないと、互換性レポートを開くまで、動くはずの物が
+    # 止まって入ったことに気付けない 止めた物が無ければ何も足さない
+    from sashimono.compat.aviutl import motion
+
+    source = _write_exo(
+        tmp_path / "回る.object",
+        "[Object]\nframe=0,59\n[Object.0]\neffect.name=テキスト\nサイズ=64.00\nテキスト=あ\n"
+        "[Object.1]\neffect.name=標準描画\nX=0,100,回転,0|360\n合成モード=通常\n",
+    )
+    _chosen_file(monkeypatch, source)
+    window.import_exo()
+    assert "止めました" not in window.statusBar().currentMessage()
+
+    monkeypatch.setattr(motion, "_BAKE_BUDGET", 3)
+    window.import_exo()
+    message = window.statusBar().currentMessage()
+    assert "読み込んだ" in message
+    assert "1 項目を止めました" in message
+
+
+def test_an_import_that_makes_the_project_too_large_to_save_says_so(
+    window: MainWindow, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # 回る動きを焼いた点で保存の上限を越えると、読み込めたと出た後で保存が断られる
+    from sashimono.core.io import serialize
+
+    source = _write_exo(
+        tmp_path / "回る.object",
+        "[Object]\nframe=0,59\n[Object.0]\neffect.name=テキスト\nサイズ=64.00\nテキスト=あ\n"
+        "[Object.1]\neffect.name=標準描画\nX=0,100,回転,0|360\n合成モード=通常\n",
+    )
+    _chosen_file(monkeypatch, source)
+    window.import_exo()
+    assert "保存できる大きさ" not in window.statusBar().currentMessage()
+
+    monkeypatch.setattr(serialize, "PROJECT_SIZE_LIMIT", 1000)
+    window.import_exo()
+    assert "保存できる大きさを越えました" in window.statusBar().currentMessage()
+
+
+def test_an_import_whose_size_cannot_be_measured_still_says_it_was_placed(
+    window: MainWindow, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # 大きさを測るのに失敗して例外を投げると、置けたのに完了の知らせが出ず、やり直すと二重に置く
+    from sashimono.core.io import serialize
+
+    def exhausted(*_args: object, **_kwargs: object) -> str:
+        raise MemoryError
+
+    source = _write_exo(
+        tmp_path / "回る.object",
+        "[Object]\nframe=0,59\n[Object.0]\neffect.name=テキスト\nサイズ=64.00\nテキスト=あ\n"
+        "[Object.1]\neffect.name=標準描画\nX=0,100,回転,0|360\n合成モード=通常\n",
+    )
+    _chosen_file(monkeypatch, source)
+    monkeypatch.setattr(serialize, "json_text", exhausted)
+    window.import_exo()
+    message = window.statusBar().currentMessage()
+    assert "読み込んだ" in message
+    assert "測れませんでした" in message
+
+
+def test_an_import_of_curves_alone_also_checks_the_size(
+    window: MainWindow, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # 補間移動の曲線も作品を大きくする 焼いた点が無いからと確かめないと、保存で初めて断られる
+    from sashimono.core.io import serialize
+
+    source = _write_exo(
+        tmp_path / "曲線.object",
+        "[Object]\nframe=0,30,59\n[Object.0]\neffect.name=テキスト\nサイズ=64.00\nテキスト=あ\n"
+        "[Object.1]\neffect.name=標準描画\nX=0,100,0,補間移動,0\n合成モード=通常\n",
+    )
+    _chosen_file(monkeypatch, source)
+    monkeypatch.setattr(serialize, "PROJECT_SIZE_LIMIT", 1000)
+    window.import_exo()
+    assert "保存できる大きさを越えました" in window.statusBar().currentMessage()

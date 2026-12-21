@@ -126,7 +126,7 @@ def test_the_default_camera_looks_like_the_flat_picture() -> None:
     params = CAMERA.create().params
     assert params["pos_z"].at(0) == -1024.0  # type: ignore[union-attr]
     assert params["fov"].at(0) == 0.0  # type: ignore[union-attr]
-    assert params["same_depth"] == "later"
+    assert params["manner"] == "native"
 
 
 def test_the_transform_gains_depth_with_old_defaults() -> None:
@@ -136,4 +136,4 @@ def test_the_transform_gains_depth_with_old_defaults() -> None:
     created = transform.create()
     assert created.params["pos_z"].at(0) == 0.0  # type: ignore[union-attr]
     assert created.params["anchor_z"].at(0) == 0.0  # type: ignore[union-attr]
-    assert created.params["tilt_order"] == "xy"
+    assert created.params["manner"] == "native"

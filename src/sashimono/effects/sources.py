@@ -722,8 +722,8 @@ CAMERA_DISTANCE = 1024.0
 #: #592） 自分では何も描かない 撮り方は :mod:`sashimono.engine.render.camera`
 #: 位置と目標は画面の中央が原点で、Y は上が正、Z は奥が正（変形の Z と同じ）
 #: 視野角 0 は既定の遠近（画面から 1024 画素） 0 より大きいと画面の高さに対する縦の視野角
-#: 同じ奥行きの重なり方の既定は、後のレイヤーが前（タイムラインの重なり順と同じ）
-#: AviUtl2 は半分ずつ混ぜる .aup2 から読んだ物だけがそちらを使う
+#: 効き方は同じ奥行きの重なり方 標準は後のレイヤーが前（タイムラインの重なり順と同じ）
+#: AviUtl2 と同じは半分ずつ混ぜる .aup2 から読んだ物だけがそちらを使う
 CAMERA = SourceDefinition(
     kind=CAMERA_KIND,
     label=tr_later("カメラ制御"),
@@ -741,14 +741,12 @@ CAMERA = SourceDefinition(
         TrackSpec("target_z", tr_later("目標 Z"), -100000, 100000, 0, step=1, unit="px"),
         TrackSpec("roll", tr_later("傾き"), -3600, 3600, 0, unit=tr_later("度")),
         TrackSpec("fov", tr_later("視野角（0 で標準）"), 0, 179, 0, unit=tr_later("度")),
+        # 欄の名前と値はグローやノイズの効き方（``manner``）とそろえる
         SelectSpec(
-            "same_depth",
-            tr_later("同じ奥行きの重なり"),
-            (
-                ("later", tr_later("後のレイヤーが前")),
-                ("mix", tr_later("半分ずつ混ぜる（AviUtl2 と同じ）")),
-            ),
-            "later",
+            "manner",
+            tr_later("効き方"),
+            (("native", tr_later("標準")), ("aviutl", tr_later("AviUtl2 と同じ"))),
+            "native",
         ),
     ),
 )

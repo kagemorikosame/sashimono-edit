@@ -1787,7 +1787,7 @@ class FrameRenderer:
             stage.add(layer, placing, frame - clip.timeline_start, resolution, order)
         nested = self._nested_layer(depth + 1)
         nested.begin((0.0, 0.0, 0.0, 0.0))
-        stage.finish(nested, view, mix=camera.source.params.get("same_depth") == "mix")
+        stage.finish(nested, view, mix=camera.source.params.get("manner") == "aviutl")
         self._draw_nested(track, camera, nested, local, rate)
 
     def _draw_nested(

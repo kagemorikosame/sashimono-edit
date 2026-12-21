@@ -163,9 +163,7 @@ def test_the_same_depth_can_mix_like_aviutl2(
     gl_context: OffscreenGLContext, red: MediaItem, green: MediaItem
 ) -> None:
     # .aup2 から読んだ物は AviUtl2 と同じく半分ずつ混ぜる（probe1 c47 で (128, 128, 0)）
-    seen = _render(
-        gl_context, (red, green), _camera(same_depth="mix"), _object(red), _object(green)
-    )
+    seen = _render(gl_context, (red, green), _camera(manner="aviutl"), _object(red), _object(green))
     r, g, _ = _at(seen, 160, 90)
     assert abs(r - 128) <= 3 and abs(g - 128) <= 3
 
