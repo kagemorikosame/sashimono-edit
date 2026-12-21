@@ -39,6 +39,7 @@ from sashimono.effects.scenery import (
     SPREAD_LIMIT,
     VIGNETTE,
     drawing_kind,
+    rain_passes,
     with_scenery,
 )
 from sashimono.effects.sources import FILTER, SourceDefinition, source_registry
@@ -251,14 +252,17 @@ class TestReach:
     def test_very_long_spread_rain_keeps_its_tails(self, gl_context: OffscreenGLContext) -> None:
         """速く長い筋を大きく散らすと横へ 1 万画素ほど伸びる 96 升で止めると筋が見えない
 
-        速さ 50・長さ 30・拡散 180・個数 1500 は、どれも項目の範囲の中
+        速さ 50・長さ 30・拡散 180・個数 300 は、どれも項目の範囲の中
+        小さい絵で描くのは、CI の llvmpipe で 640x360 だと 1 本 70 秒を超え、並んで走る
+        時間に敏い試験（外の AI の通り道など）まで遅らせるため 筋は升目の何百倍も伸びるので、
+        小さい絵でも 96 升で止めた作りなら筋が見えない
         """
 
         def lit(spread: float) -> float:
             rain = RAIN.create(
-                count=1500.0, speed=50.0, streak_length=30.0, spread=spread, depth=0.0
+                count=300.0, speed=50.0, streak_length=30.0, spread=spread, depth=0.0
             )
-            (image,) = _render(_project(_clip(rain), settings=SMALL), gl_context, 20)
+            (image,) = _render(_project(_clip(rain)), gl_context, 20)
             return float(image[:, :, 0].mean())
 
         straight, spread = lit(0.0), lit(180.0)
@@ -357,8 +361,11 @@ class TestLightRainPreview:
 
     def test_the_renderer_passes_its_limit(self, gl_context: OffscreenGLContext) -> None:
         """設定を切ったプレビュー（上限なし）は書き出しと同じ絵 入れたままなら軽く描く"""
-        rain = RAIN.create(count=1500.0, speed=50.0, streak_length=30.0, spread=180.0, depth=0.0)
-        project = _project(_clip(rain), settings=SMALL)
+        # 何回かに分けて描く雨なら足りる 重い雨にすると CI の llvmpipe で 1 本 100 秒を超え、
+        # 並んで走る時間に敏い試験まで遅らせる
+        rain = RAIN.create(count=200.0, speed=20.0, streak_length=20.0, spread=90.0, depth=0.0)
+        project = _project(_clip(rain))
+        assert rain_passes(with_scenery(_clip(rain), (192, 108)).effects[0].params) > 1
         exact = FrameRenderer(project, context=gl_context)
         light = FrameRenderer(project, context=gl_context, rain_passes=1)
         try:
