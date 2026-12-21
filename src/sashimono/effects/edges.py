@@ -58,6 +58,8 @@ class EdgeStep:
     placed: _Box
     #: エフェクトが書くバッファ全体 省くと置かれた範囲（バッファを知らない試験や道具）
     buffer: _Box | None = None
+    #: いまの絵の入れ物（``u_picture``） オフスクリーン描画の後は画面 省くとバッファ全体
+    picture: _Box | None = None
 
     @property
     def center(self) -> tuple[float, float]:
@@ -113,16 +115,17 @@ def cropped_edges(edges: PictureEdges, step: EdgeStep) -> PictureEdges:
 
 
 def inverted_edges(edges: PictureEdges, step: EdgeStep) -> PictureEdges:
-    """反転の後の縁 透明度を反転したら、バッファ全体が絵になる
+    """反転の後の縁 透明度を反転したら、入れ物（``u_picture``）全体が絵になる
 
-    透明だった所（絵の外・切った所）が不透明に変わるので、前の縁のままだと後ろの効果が
+    入れ物の中の透明だった所（絵の外）が不透明に変わるので、前の縁のままだと後ろの効果が
     入れ物を前の絵の大きさと取り違える ノイズ除去 と インターレース解除 は前の範囲の外を
-    読まずに端の画素を読み直し、変形は前の縁の外を透明として扱う 裏返すだけなら
+    読まずに端の画素を読み直し、変形は前の縁の外を透明として扱う 入れ物の外は絵ではないので
+    透明のまま（:data:`sashimono.effects.optics` の 反転） 裏返すだけなら
     :func:`flipped_edges` と同じ
     """
     if not step.checked("alpha"):
         return flipped_edges(edges, step)
-    whole = step.buffer if step.buffer is not None else step.placed
+    whole = next(box for box in (step.picture, step.buffer, step.placed) if box is not None)
     # バッファの端は四角で切れるのでなまらない シェーダはバッファの画素を全部書き換えている
     return PictureEdges(whole, (0.5, 0.5, 0.5, 0.5))
 

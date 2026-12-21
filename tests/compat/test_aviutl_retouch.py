@@ -1308,15 +1308,14 @@ class TestReviewedSixthFollowUp:
         """オフスクリーン描画の後ろの Lua の 透明度反転 は、画面へ置いた後の絵に GPU で掛かる
 
         置く前の絵に掛けると四角の大きさの中だけが入れ替わり、絵の外の白い地が見えたまま残る
-        画面の大きさの入れ物に掛かれば、透明だった画面の残りが黒く不透明になり地を隠す
+        画面の大きさの入れ物に掛かれば、透明だった画面の残りが白く不透明になる（AviUtl2 の f6sc10）
         """
         offscreen = registry.require(OFFSCREEN_KIND).create()
         lua = _field('obj.effect("反転", "透明度反転", 1)')
         image = draw(_over_white(offscreen, lua)).astype(int)
-        corner = image[10, 10, :3]
         middle = image[HEIGHT // 2, WIDTH // 2, :3]
-        assert corner.max() < 30
-        # 四角は不透明だったので透明になり、白い地が見える
+        # 四角は不透明だったので透明になり、白い地が見える 画面の残りは白く不透明になる
+        # （AviUtl2 の f6sc10 黒の地の上の試験は TestReviewedSeventh）
         assert middle.min() > 225
 
     def test_the_effect_list_for_ai_shows_alpha_inversion(self) -> None:
@@ -1356,13 +1355,14 @@ class TestAlphaInversionEdges:
         assert turned is not None
         assert turned.box == (0.0, 0.0, 24.0, 32.0)
 
-    def test_a_crop_then_alpha_inversion_makes_the_whole_buffer_the_picture(
+    def test_a_crop_then_alpha_inversion_makes_the_whole_picture_opaque(
         self, gl: OffscreenGLContext
     ) -> None:
-        """切った後で透明度を反転すると、後ろの効果が読む入れ物（u_picture）はバッファ全体
+        """切った後で透明度を反転すると、絵の縁は入れ物（u_picture 切った後の範囲）全体になる
 
-        切った範囲のままだと、ノイズ除去 と インターレース解除 が不透明になった切り口の外を
-        読まずに切り口の画素を読み直し、変形は縁の外を透明として扱う
+        AviUtl2 の クリッピング は絵を小さくするので、切った所は入れ物の外で、反転しても
+        透明のまま 入れ物の中は全部不透明になるので、縁が前のままだと ノイズ除去 と
+        インターレース解除 が縁の外を読まずに端の画素を読み直し、変形は縁の外を透明として扱う
         """
         from sashimono.engine.gpu.effects import EffectProcessor
         from sashimono.engine.gpu.glutil import ScreenQuad, Texture
@@ -1383,9 +1383,9 @@ class TestAlphaInversionEdges:
                     frame=0,
                     fps=30.0,
                 )
-                assert processor._picture() == (0.0, 0.0, 32.0, 32.0)
+                assert processor._picture() == (8.0, 0.0, 32.0, 32.0)
                 assert processor._edges is not None
-                assert processor._edges.box == (0.0, 0.0, 32.0, 32.0)
+                assert processor._edges.box == (8.0, 0.0, 32.0, 32.0)
             finally:
                 texture.release()
                 processor.release()
@@ -1602,3 +1602,32 @@ class TestReviewedSeventh:
         merged = CompatibilityReport()
         merged.merge(report.records())
         assert OVERFLOW not in {name for name, _ in merged.records()[0]}
+
+    @pytest.mark.parametrize("lua", [True, False])
+    def test_alpha_inversion_after_offscreen_whitens_the_screen(
+        self, draw: Callable[[Project], np.ndarray], lua: bool
+    ) -> None:
+        """f6sc10 f6iv02: オフスクリーン描画の後ろの 透明度反転 で、四角の外の画面が白く不透明になる
+
+        AviUtl2 は 200 px の白い四角の所が抜け、画面の残りが白になった 黒のままだと画面が黒く
+        覆われ、黒の地の上では何も描かれていないように見えた
+        """
+        invert = (
+            _field('obj.effect("反転", "透明度反転", 1)')
+            if lua
+            else registry.require("flip").create(horizontal=False, alpha=True)
+        )
+        image = draw(_square(registry.require(OFFSCREEN_KIND).create(), invert)).astype(int)
+        assert image[10, 10, :3].min() > 250
+        assert image[HEIGHT // 2, WIDTH // 2, :3].max() < 5
+
+    def test_alpha_inversion_without_offscreen_leaves_the_outside_empty(
+        self, draw: Callable[[Project], np.ndarray]
+    ) -> None:
+        """f6iv01: オフスクリーン描画が無ければ、四角の外は絵ではないので何も出ない
+
+        白い地の上で見る 入れ物の外まで不透明にすると、四角の周りのバッファが地を覆う
+        """
+        invert = registry.require("flip").create(horizontal=False, alpha=True)
+        image = draw(_over_white(invert)).astype(int)
+        assert image[..., :3].min() > 225

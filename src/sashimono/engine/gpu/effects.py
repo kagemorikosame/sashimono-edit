@@ -595,6 +595,7 @@ class EffectProcessor:
             pivot=lambda: self._pivot(definition, effect, frame),
             placed=self._object,
             buffer=(0.0, 0.0, float(self.width), float(self.height)),
+            picture=self._picture(),
         )
 
     def _pivot(

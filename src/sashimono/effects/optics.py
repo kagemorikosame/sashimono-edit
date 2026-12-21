@@ -981,6 +981,9 @@ _FLIP = _shader(
 uniform bool horizontal;
 uniform bool vertical;
 uniform bool alpha;
+uniform vec4 u_edges;
+uniform bool u_edge_known;
+uniform vec4 u_picture;
 
 void main() {
     // 絵の中心を軸に裏返す
@@ -993,14 +996,27 @@ void main() {
         return;
     }
     // 透明度だけを入れ替え、色はそのまま残す（AviUtl の 透明度反転） 透明だった所は持っていた
-    // 色（何も無い所なら黒）で不透明になる オフスクリーン描画の後ろでは画面の大きさの入れ物に
-    // 掛かるので、絵の外も含めて入れ替わる
+    // 色で不透明になる オフスクリーン描画の後ろでは画面の大きさの入れ物に掛かるので、絵の外も
+    // 含めて入れ替わる
     // 透明な画素の色も読む sample_pixel は透明な画素を黒（vec4(0)）にするので、2 回入れ替えると
     // 元の色に戻らず黒くなる 裏返しは画素の真ん中どうしを写すので、補間で色がにじむ所は無い
     vec2 at = centre + p;
     vec2 uv = at / u_size;
-    vec4 colour = (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0)
-        ? vec4(0.0)
+    // 入れ物（u_picture オフスクリーン描画の後は画面）の外は絵ではないので透明のまま
+    // AviUtl2 で四角へそのまま掛けると、四角の外は何も出なかった（f6iv01）
+    vec2 here = v_uv * u_size;
+    if (any(lessThan(here, u_picture.xy)) || any(greaterThan(here, u_picture.zw))) {
+        frag_color = vec4(0.0);
+        return;
+    }
+    // 入れ物の中で絵の縁の外（何も無い所）は白で不透明になる AviUtl2 でオフスクリーン描画の
+    // 後ろに掛けると、200 px の白い四角の外の画面が白く、四角の所が抜けた（f6sc10 f6iv02）
+    // 黒にすると画面が黒く覆われる 縁の中の透明な所は持っていた色のまま（2 回入れ替えると
+    // 元の色に戻る）
+    bool outside = u_edge_known
+        && (at.x < u_edges.x || at.y < u_edges.y || at.x > u_edges.z || at.y > u_edges.w);
+    vec4 colour = outside ? vec4(1.0, 1.0, 1.0, 0.0)
+        : (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) ? vec4(0.0)
         : texture(u_texture, uv);
     colour.a = 1.0 - colour.a;
     frag_color = colour;
