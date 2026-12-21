@@ -2297,7 +2297,10 @@ class FrameRenderer:
                 (),
                 local_frame,
                 rate,
-                opacity,
+                # クリップの不透明度は後ろの効果を掛けた後に重ねるときに掛ける 先に掛けると、
+                # 透明度の反転が薄めた（0 なら透明な）層を不透明にして、画面を覆う
+                # 描画ごとの不透明度（call.alpha）は内側の描画で掛かる
+                1.0,
                 offset,
                 orders=(head,),
             )
@@ -2313,7 +2316,7 @@ class FrameRenderer:
             duration=clip.duration,
             premultiplied=True,
         )
-        outer.draw_handle(result.color, full, flip=False, blend=clip.blend_mode)
+        outer.draw_handle(result.color, full, opacity=opacity, flip=False, blend=clip.blend_mode)
 
     def _layer_number(self, clip: Clip, track: Track | None = None) -> int:
         """スクリプトへ渡す ``obj.layer`` 絵を描くトラックの奥から何本目か（1 から）

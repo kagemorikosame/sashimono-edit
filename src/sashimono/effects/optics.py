@@ -988,11 +988,21 @@ void main() {
     vec2 p = v_uv * u_size - centre;
     if (horizontal) p.x = -p.x;
     if (vertical) p.y = -p.y;
-    vec4 colour = sample_pixel(centre + p);
+    if (!alpha) {
+        frag_color = sample_pixel(centre + p);
+        return;
+    }
     // 透明度だけを入れ替え、色はそのまま残す（AviUtl の 透明度反転） 透明だった所は持っていた
     // 色（何も無い所なら黒）で不透明になる オフスクリーン描画の後ろでは画面の大きさの入れ物に
     // 掛かるので、絵の外も含めて入れ替わる
-    if (alpha) colour.a = 1.0 - colour.a;
+    // 透明な画素の色も読む sample_pixel は透明な画素を黒（vec4(0)）にするので、2 回入れ替えると
+    // 元の色に戻らず黒くなる 裏返しは画素の真ん中どうしを写すので、補間で色がにじむ所は無い
+    vec2 at = centre + p;
+    vec2 uv = at / u_size;
+    vec4 colour = (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0)
+        ? vec4(0.0)
+        : texture(u_texture, uv);
+    colour.a = 1.0 - colour.a;
     frag_color = colour;
 }
 """

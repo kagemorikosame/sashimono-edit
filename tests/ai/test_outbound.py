@@ -41,7 +41,7 @@ from sashimono.ai.outbound import (
     secret_pairs,
     text_secrets,
 )
-from sashimono.compat.aviutl.report import CompatibilityReport, FieldLuaReport
+from sashimono.compat.aviutl.report import CompatibilityReport, field_lua_origin
 from sashimono.compat.catalog import TemplateEntry
 from sashimono.compat.subtitle_looks import template_choice
 from sashimono.core.commands import (
@@ -1564,11 +1564,11 @@ class TestUntypedTextIsHidden:
         送らない人の所でも AI へ届く 字幕と文字を許していれば文も伏せられない（#594）"""
         recorded = CompatibilityReport()
         recorded.note_missing("obj.getpixeldata")
-        field = FieldLuaReport(recorded)
-        field.note_missing("debug_print: 画素 6594")
-        for _ in range(37):
-            field.note_missing("obj.getpixel")
-        field.note_failure("スクリプト制御", "画素 4959")
+        with field_lua_origin():
+            recorded.note_missing("debug_print: 画素 6594")
+            for _ in range(37):
+                recorded.note_missing("obj.getpixel")
+            recorded.note_failure("スクリプト制御", "画素 4959")
         host.compat = CompatReport.of(recorded, scripts=1, folders=())
         bridge = EditorBridge(host)
         bridge.set_send_choices(dict.fromkeys(ASKED, SendChoice.ALLOW) | {Outbound.FRAMES: frames})

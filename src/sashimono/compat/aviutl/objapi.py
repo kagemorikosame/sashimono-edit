@@ -20,7 +20,7 @@ import math
 import random
 import re
 from collections.abc import Buffer, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import numpy as np
@@ -28,7 +28,12 @@ import numpy as np
 from sashimono.compat.aviutl import raster
 from sashimono.compat.aviutl.mapping import script_filter_kind
 from sashimono.compat.aviutl.native import PixelData
-from sashimono.compat.aviutl.report import CompatibilityReport, global_report
+from sashimono.compat.aviutl.report import (
+    FIELD_LUA_UNKNOWN_FILTER,
+    CompatibilityReport,
+    from_field_lua,
+    global_report,
+)
 
 __all__ = [
     "LUA_ENCODING",
@@ -114,6 +119,10 @@ class EffectRequest:
     params: dict[str, float | str]
     #: AviUtl での呼ばれ方 記録に残すため
     original: str = ""
+    #: 作品の欄の Lua が積んだ要求か 後で効果へ写すときの記録も同じ出どころで書く
+    #: （:func:`~sashimono.compat.aviutl.report.field_lua_origin`） 写すのは欄の Lua の
+    #: 実行が終わった後（描くとき）なので、実行の中の出どころはもう残っていない
+    field_lua: bool = False
 
 
 @dataclass(slots=True)
@@ -775,7 +784,10 @@ class ObjApi:
         # 描けるフィルタがスクリプトからは呼べない（斜めクリッピング・単色化がそうだった）
         kind = script_filter_kind(original)
         if kind is None:
-            self._report.note_missing(f"obj.effect({original})")
+            # 欄の Lua は名前を組み立てられる（読んだ画素の値を入れられる）ので、名前を書かない
+            self._report.note_missing(
+                FIELD_LUA_UNKNOWN_FILTER if from_field_lua() else f"obj.effect({original})"
+            )
             return
 
         params: dict[str, float | str] = {}
@@ -790,7 +802,9 @@ class ObjApi:
             if not self.state.effects and not self._behind_boundary():
                 in_place(params)
                 return
-        self._stack(EffectRequest(kind=kind, params=params, original=original))
+        self._stack(
+            EffectRequest(kind=kind, params=params, original=original, field_lua=from_field_lua())
+        )
 
     def _behind_boundary(self) -> bool:
         """これから積む効果が、まだ掛けていないオフスクリーン描画の後ろか
@@ -1012,7 +1026,11 @@ class ObjApi:
         if kind is None:  # pragma: no cover - 対応表に入っている名前
             return
         params: dict[str, float | str] = {"X": x, "Y": y}
-        self._stack(EffectRequest(kind=kind, params=params, original=RESIZE_EFFECT))
+        self._stack(
+            EffectRequest(
+                kind=kind, params=params, original=RESIZE_EFFECT, field_lua=from_field_lua()
+            )
+        )
 
     def _settle_effects(self, caller: str, *, note: bool = True) -> bool:
         """積んだ効果をいまの絵へ掛けてしまう その場で絵を読む・変える呼び出しの前に呼ぶ
@@ -1762,7 +1780,7 @@ def bake_segment(
         # サイズ固定 はここで扱う 写す先の ぼかし へ渡すと、扱えた物まで未対応と記録される
         last = requests[-1]
         kept = {name: value for name, value in last.params.items() if name != FIXED_SIZE}
-        requests = (EffectRequest(kind=last.kind, params=kept, original=last.original),)
+        requests = (replace(last, params=kept),)
     baked = apply(image, requests)
     if baked is not None and fixed:
         baked = _centre_crop(baked, image.shape[0], image.shape[1])

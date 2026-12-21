@@ -229,6 +229,16 @@ def _rest(value: float) -> float:
     return 100.0 - value
 
 
+def _luma_percent(value: float) -> float:
+    """AviUtl の輝度（0〜4096）を、こちらの輝度キーの百分率へ
+
+    AviUtl2 が保存した ルミナンスキー の初期値は 基準輝度 2048・輝度範囲 512 で、0〜100 の
+    百分率では読めない AviUtl1 から輝度は 12 ビット（0〜4096）で持ち、2048 が真ん中の灰
+    値のまま入れると百分率の上限で切られ、しきい値 100（白も半分透ける）になっていた
+    """
+    return value * 100.0 / 4096.0
+
+
 def _turn(one: int, other: int) -> int:
     """2 つの角度の近さ 1 周でつながっているので短い側を見る"""
     gap = abs(one - other) % 360
@@ -442,7 +452,11 @@ _PARAMS: dict[str, dict[str, _Param]] = {
     "レンズブラー": {"範囲": _Param("radius"), "サイズ固定": _Param("fixed_size")},
     "色ずれ": {"ずれ幅": _Param("shift"), "角度": _Param("angle"), "強さ": _Param("strength")},
     "カラーキー": {"色差範囲": _Param("tolerance"), "境界補正": _Param("feather")},
-    "ルミナンスキー": {"基準輝度": _Param("threshold"), "輝度範囲": _Param("smoothness")},
+    # 輝度は 0〜4096 で持つ（:func:`_luma_percent`）
+    "ルミナンスキー": {
+        "基準輝度": _Param("threshold", _luma_percent),
+        "輝度範囲": _Param("smoothness", _luma_percent),
+    },
     # 斜めクリッピング は線の片側を切り落とす（:data:`_FILTERS` の crop_slant）
     # AviUtl2 に描かせて向きを確かめた 角度 0 で下を消し、30 と -30 と 90 も線の向きどおり
     # 幅 は正で線を真ん中にした帯だけを残し、負で帯を消す（#188）
@@ -2762,8 +2776,12 @@ def script_filter_effects(
                 params[field] = str(value)
             continue
         params[key] = _number_text(value)
+    # 写す先がもう決まっている項目は埋めない 別名（発光の 範囲 と 拡散 はどちらも spread）を
+    # 渡したのに既定の 拡散 を足すと、後から読んだ既定が渡した値を上書きする
+    given = {field for key in params for field in _script_targets(name, key)}
     for key, text in _SCRIPT_DEFAULTS.get(name, {}).items():
-        params.setdefault(key, text)
+        if key not in params and not (_script_targets(name, key) & given):
+            params[key] = text
     if name == "クリッピング":
         # 読み込みの _clip_recentre は 4 辺が揃っている前提（エイリアスは全部書く）
         # スクリプトは渡した辺しか書かないので、渡さなかった辺は切らない
@@ -2778,6 +2796,20 @@ def script_filter_effects(
         if recentred is not None:
             return (effect, recentred)
     return (effect,)
+
+
+def _script_targets(name: str, key: str) -> frozenset[str]:
+    """フィルタ ``name`` の項目 ``key`` を写す先のエフェクトの項目名 写さない項目は空"""
+    target = _PARAMS.get(name, {}).get(key)
+    if target is not None:
+        return frozenset(field for field in (target.name, target.also) if field is not None)
+    colour = _COLOR_PARAMS.get(name, {}).get(key)
+    if colour is not None:
+        return frozenset({colour})
+    choice = _SELECT_PARAMS.get(name, {}).get(key)
+    if choice is not None:
+        return frozenset({choice[0]})
+    return frozenset()
 
 
 def _number_text(value: float | str) -> str:

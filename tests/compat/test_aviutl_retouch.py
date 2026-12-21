@@ -1155,7 +1155,7 @@ class TestReviewedSixth:
         from sashimono.compat.aviutl.objapi import ObjectState
         from sashimono.compat.aviutl.runtime import LuaScriptRuntime, blank_image
 
-        runtime = LuaScriptRuntime(report=CompatibilityReport(), allow_dll=False, expire_obj=True)
+        runtime = LuaScriptRuntime(report=CompatibilityReport(), allow_dll=False, isolate_runs=True)
         first = ObjectState(image=blank_image(8, 8))
         assert not runtime.run("saved = obj\nread = obj.getpixel", first).failed
         second = ObjectState(image=blank_image(4, 4))
@@ -1390,3 +1390,215 @@ class TestAlphaInversionEdges:
                 texture.release()
                 processor.release()
                 quad.release()
+
+
+class TestReviewedSeventh:
+    """PR #649 の 7 回目のレビュー"""
+
+    def test_the_luminance_key_reads_twelve_bit_luma(self) -> None:
+        """ルミナンスキー の 基準輝度 と 輝度範囲 は 0〜4096 2048 は真ん中の灰（しきい値 50）
+
+        百分率のまま入れると上限の 100 で切られ、白まで半分透ける
+        """
+        (effect,) = script_filter_effects("ルミナンスキー", {})
+        assert _static(effect, "threshold") == 50.0
+        assert _static(effect, "smoothness") == 12.5
+        read, _ = _one("ルミナンスキー\n基準輝度=2048\n輝度範囲=512\nモード=暗い部分を透過")
+        assert _static(read, "threshold") == 50.0
+        assert _static(read, "smoothness") == 12.5
+
+    def test_a_default_does_not_override_an_alias_given(self) -> None:
+        """発光 の 範囲 を渡したら、同じ所へ写る 拡散 の初期値で上書きしない"""
+        (effect,) = script_filter_effects("発光", {"範囲": 10.0})
+        assert _static(effect, "spread") == 10.0
+
+    def test_a_field_lua_cannot_load_a_dll_through_a_saved_loader(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """配布スクリプトが置いた obj.module を、作品の欄の Lua から呼んでも DLL を読まない
+
+        読むときに DLL は初期化まで走るので、呼ぶときに断っても遅い
+        """
+        from sashimono.compat.aviutl import native
+        from sashimono.compat.aviutl import runtime as runtime_module
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+        from sashimono.engine.render.scripts import ScriptStage
+
+        (tmp_path / "板.mod2").write_bytes(b"MZ")
+        loaded: list[Path] = []
+
+        class Fake:
+            names = ("scan",)
+            path = tmp_path / "板.mod2"
+
+            def call(self, name: str, args: list[Any]) -> list[Any]:
+                return [1]
+
+        def load(path: Path) -> Fake:
+            loaded.append(path)
+            return Fake()
+
+        monkeypatch.setattr(native, "load", load)
+        monkeypatch.setattr(runtime_module, "_IDLE_RUNTIMES", [])
+        native.set_enabled(True)
+        catalog = ScriptCatalog(roots=(tmp_path,))
+        entry = catalog.add_text(
+            "aviutl:試験/ローダー置き.anm:0", 'obj.setoption("loader", obj.module)'
+        )
+        field = _field('local loader = obj.getoption("loader")\nif loader then loader("板") end')
+        clip = Clip(timeline_start=0, duration=30, source=SHAPE.create(), effects=())
+        stage = ScriptStage(catalog, screen=(64, 64))
+        try:
+            stage.run_ordered(
+                clip,
+                (Effect(kind=entry.identifier, params={}), field),
+                np.zeros((8, 8, 4), dtype=np.uint8),
+                frame=0,
+                fps=30.0,
+            )
+            assert loaded == []
+            # 配布スクリプトからは今までどおり読める
+            reader = catalog.add_text("aviutl:試験/読む.anm:0", 'obj.module("板")')
+            stage.run_ordered(
+                clip,
+                (Effect(kind=reader.identifier, params={}),),
+                np.zeros((8, 8, 4), dtype=np.uint8),
+                frame=0,
+                fps=30.0,
+            )
+            assert loaded != []
+        finally:
+            stage.close()
+
+    def test_inverting_alpha_twice_keeps_the_colour(self, gl: OffscreenGLContext) -> None:
+        """不透明な赤へ 透明度を反転 を 2 回掛けると赤に戻る 透明な画素の色を黒にすると黒になる"""
+        from OpenGL import GL
+
+        from sashimono.engine.gpu.effects import EffectProcessor
+        from sashimono.engine.gpu.glutil import ScreenQuad, Texture
+
+        image = np.zeros((16, 16, 4), dtype=np.uint8)
+        image[..., 0] = 255
+        image[..., 3] = 255
+        invert = registry.require("flip").create(horizontal=False, alpha=True)
+        with gl:
+            quad = ScreenQuad()
+            processor = EffectProcessor(16, 16, quad)
+            texture = Texture(16, 16)
+            try:
+                texture.upload(image)
+                result = processor.apply(texture, (invert, invert), frame=0, fps=30.0)
+                result.bind()
+                data = GL.glReadPixels(0, 0, 16, 16, GL.GL_RGBA, GL.GL_FLOAT)
+                pixels = np.frombuffer(data, dtype=np.float32).reshape(16, 16, 4) * 255.0
+                GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
+            finally:
+                texture.release()
+                processor.release()
+                quad.release()
+        centre = pixels[8, 8].astype(int)
+        assert centre[3] > 250
+        assert centre[0] > 250
+        assert centre[1] < 5
+
+    def test_clip_opacity_comes_after_the_alpha_inversion(
+        self, draw: Callable[[Project], np.ndarray], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """回す配布スクリプト・オフスクリーン描画・透明度を反転 不透明度 0 のクリップは見えない
+
+        先に不透明度を掛けると、透明になった層を反転が不透明な黒にし、白い地を覆う
+        """
+        from sashimono.compat.aviutl import catalog as catalog_module
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+
+        catalog = ScriptCatalog(roots=())
+        entry = catalog.add_text("aviutl:試験/回す.anm:0", "obj.rz = 90")
+        monkeypatch.setattr(catalog_module, "_catalog", catalog)
+        project = _over_white(
+            Effect(kind=entry.identifier, params={}),
+            registry.require(OFFSCREEN_KIND).create(),
+            registry.require("flip").create(horizontal=False, alpha=True),
+        )
+        square = project.timeline.tracks[1].clips[0]
+        hidden = replace(square, opacity=AnimatedValue(0.0))
+        tracks = (
+            project.timeline.tracks[0],
+            replace(project.timeline.tracks[1], clips=(hidden,)),
+        )
+        image = draw(project.with_timeline(replace(project.timeline, tracks=tracks))).astype(int)
+        assert image[10, 10, :3].min() > 225
+        assert image[HEIGHT // 2, WIDTH // 2, :3].min() > 225
+
+    def test_a_field_lua_starts_with_fresh_globals(self) -> None:
+        """作品の欄の Lua の大域変数は次の実行へ持ち越さない 読んだ画素を後の欄やコマで使えない"""
+        from sashimono.compat.aviutl.objapi import ObjectState
+        from sashimono.compat.aviutl.runtime import LuaScriptRuntime, blank_image
+
+        runtime = LuaScriptRuntime(report=CompatibilityReport(), allow_dll=False, isolate_runs=True)
+        first = ObjectState(image=blank_image(8, 8))
+        assert not runtime.run("kept = obj.getpixel(0, 0)", first).failed
+        second = ObjectState(image=blank_image(8, 8))
+        assert not runtime.run("if kept ~= nil then obj.ox = 5 end", second).failed
+        assert second.ox == 0
+
+    def test_a_request_of_a_field_lua_is_recorded_with_the_tag_when_drawn(self) -> None:
+        """欄の Lua が積んだ obj.effect を描くときに写した記録にも印が付き、項目の名前は書かない
+
+        画素の値を項目名へ入れると、印の無い記録（ぼかしの項目: 画素の値）で AI へ届いていた
+        """
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+        from sashimono.compat.aviutl.report import FIELD_LUA_TAG, global_report
+        from sashimono.engine.render.scripts import ScriptStage, requested_effects
+
+        global_report.clear()
+        clip = Clip(timeline_start=0, duration=30, source=SHAPE.create(), effects=())
+        stage = ScriptStage(ScriptCatalog(roots=()), screen=(64, 64))
+        image = np.zeros((8, 8, 4), dtype=np.uint8)
+        image[..., 3] = 255
+        try:
+            calls, _ = stage.run_ordered(
+                clip,
+                (_field('obj.effect("ぼかし", "画素 6594", 1)\nobj.effect("画素 4959")'),),
+                image,
+                frame=0,
+                fps=30.0,
+            )
+            for call in calls:
+                requested_effects(call)
+        finally:
+            stage.close()
+        missing, controls, failures = global_report.records()
+        text = repr((missing, controls, failures))
+        assert "6594" not in text
+        assert "4959" not in text
+        assert missing
+        assert all(name.startswith(FIELD_LUA_TAG) for name, _ in missing)
+
+    def test_the_overflow_line_keeps_the_origin(self) -> None:
+        """記録の種類の上限を越えた欄の Lua の記録は、印の付いた省略の行へ入る
+
+        印の無い省略の行へ入ると、欄の Lua が数を埋めた行が絵を送らない人の所でも AI へ渡る
+        配布スクリプトの記録は、欄の Lua が種類を使い切っても名前のまま残る
+        """
+        from sashimono.compat.aviutl.report import (
+            FIELD_LUA_TAG,
+            MAX_KINDS,
+            OVERFLOW,
+            field_lua_origin,
+        )
+
+        report = CompatibilityReport()
+        with field_lua_origin():
+            for index in range(MAX_KINDS + 5):
+                report.note_missing(f"debug_print: {index}")
+                report.note_control(f"<#{index}>")
+        report.note_missing("obj.getpixeldata")
+        missing, controls, _ = report.records()
+        names = {name for name, _ in missing}
+        assert OVERFLOW not in names
+        assert FIELD_LUA_TAG + OVERFLOW in names
+        assert "obj.getpixeldata" in names
+        assert OVERFLOW not in {line for line, _ in controls}
+        merged = CompatibilityReport()
+        merged.merge(report.records())
+        assert OVERFLOW not in {name for name, _ in merged.records()[0]}

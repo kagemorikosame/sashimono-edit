@@ -29,7 +29,12 @@ from sashimono.compat.aviutl.objapi import (
     bake_segment,
     first_segment,
 )
-from sashimono.compat.aviutl.report import FieldLuaReport, global_report
+from sashimono.compat.aviutl.report import (
+    CompatibilityReport,
+    field_lua_item_record,
+    field_lua_origin,
+    global_report,
+)
 from sashimono.compat.aviutl.runtime import (
     LuaScriptRuntime,
     acquire_runtime,
@@ -175,11 +180,12 @@ class ScriptStage:
             runtime = LuaScriptRuntime(
                 render_source=self._render_source,
                 apply_effects=self._apply_requested if self._apply_effects is not None else None,
-                # 欄の Lua は画面の画素を読める 書いた記録に印を付け、絵を送らない人の所では
-                # AI へ渡さない（:data:`~sashimono.compat.aviutl.report.FIELD_LUA_TAG`）
-                report=FieldLuaReport(global_report),
+                # 欄の Lua は画面の画素を読める 実行の中で書いた記録には印が付き、絵を送らない
+                # 人の所では AI へ渡さない（:func:`~sashimono.compat.aviutl.report.field_lua_origin`
+                # ``isolate_runs`` のランタイムの実行が出どころを決める）
+                report=global_report,
                 allow_dll=False,
-                expire_obj=True,
+                isolate_runs=True,
             )
             runtime.set_roots(self._catalog.roots)
             self._field_runtime = runtime
@@ -720,7 +726,26 @@ def _to_effects(request: EffectRequest) -> tuple[Effect, ...]:
     Y の向きも直していなかった 1 つの頼みが 2 つになることがある（クリッピング の
     中心の位置を変更 は切った後の平行移動が続く）
     """
-    effects = script_filter_effects(request.original, request.params)
+    if request.field_lua:
+        effects = _field_lua_effects(request)
+    else:
+        effects = script_filter_effects(request.original, request.params)
     if not effects:  # pragma: no cover - 対応表にある名前しか頼まれない
         return (Effect(kind=request.kind, params={}),)
+    return effects
+
+
+def _field_lua_effects(request: EffectRequest) -> tuple[Effect, ...]:
+    """作品の欄の Lua が積んだ要求を写す 記録は欄の Lua の出どころで、決まった文だけを書く
+
+    写すのは欄の Lua の実行が終わった後（描くとき・焼き込むとき）なので、実行の中の出どころは
+    もう無い 要求が持つ出どころで書き直す 項目の名前や値は Lua が組み立てられる（読んだ画素の
+    値を入れられる）ので、写したときの記録の文（``ぼかしの項目: …``）は書かず、表にある
+    フィルタ名だけの決まった文にする
+    """
+    scratch = CompatibilityReport()
+    with field_lua_origin():
+        effects = script_filter_effects(request.original, request.params, report=scratch)
+        if not scratch.is_empty:
+            global_report.note_missing(field_lua_item_record(request.original))
     return effects

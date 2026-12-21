@@ -12,17 +12,23 @@ from __future__ import annotations
 
 import threading
 from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 
 __all__ = [
     "AVIUTL_OBJ_NAMES",
     "FIELD_LUA_TAG",
+    "FIELD_LUA_UNKNOWN_FILTER",
     "KNOWN_RECORDS",
     "NO_RECORDS",
     "CompatibilityReport",
-    "FieldLuaReport",
     "ReportRecords",
     "ScriptFailure",
+    "field_lua_item_record",
+    "field_lua_origin",
+    "from_field_lua",
     "global_report",
     "is_field_lua_record",
     "is_known_record",
@@ -66,15 +72,21 @@ class CompatibilityReport:
     cleared: int = 0
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
+    # 書く所では出どころ（:func:`field_lua_origin`）を見て印を付ける 呼ぶ所ごとに印を
+    # 付けると、付け忘れた所（後で効果へ写すときの記録など）から印の無い記録が漏れる
+
     def note_missing(self, name: str) -> None:
+        name = _tagged(name)
         with self._lock:
             self.missing[_bounded(self.missing, name)] += 1
 
     def note_control(self, line: str) -> None:
+        line = _tagged(line)
         with self._lock:
             self.controls[_bounded(self.controls, line)] += 1
 
     def note_failure(self, script: str, message: str) -> None:
+        script = _tagged(script)
         with self._lock:
             self.failures.setdefault(script, ScriptFailure(script, message))
 
@@ -100,6 +112,8 @@ class CompatibilityReport:
         別のプロセスで書き出した子の記録を親へ戻すのに使う（#453） 子の記録は子が終わると
         消えるので、足し込まないと書き出しで素通しになった効果の原因が親の一覧に残らない
         上限（:data:`MAX_KINDS`）はここでも守る 子と親の種類を合わせると上限を超えうる
+        印（:data:`FIELD_LUA_TAG`）は文字に入っているので、そのまま足せば出どころも残る
+        ここでは出どころを見て足さない 子の記録の出どころは子が書いたときに決まっている
         """
         missing, controls, failures = records
         with self._lock:
@@ -249,31 +263,58 @@ def summary_of(missing: int, controls: int, failures: int) -> str:
 FIELD_LUA_TAG = "［作品の欄の Lua］"
 
 
+#: 作品の欄の Lua が ``obj.effect`` へ表に無いフィルタの名前を渡したときの記録
+#: 名前は Lua が組み立てられる（読んだ画素の値を入れられる）ので、決まった文だけを書く
+FIELD_LUA_UNKNOWN_FILTER = "obj.effect（欄の Lua の未対応のフィルタ）"
+
+#: いま書く記録の出どころが作品の欄の Lua か 描画のスレッドごとに分かれる
+_FIELD_LUA: ContextVar[bool] = ContextVar("field_lua", default=False)
+
+
+@contextmanager
+def field_lua_origin(active: bool = True) -> Iterator[None]:
+    """この中で書く記録の出どころを作品の欄の Lua にする（``active`` が偽なら変えない）
+
+    別の記録へ分けず、同じ記録へ印を付けて書く 書き出しの子のプロセスの記録は文字と数だけで
+    親へ戻る（:meth:`CompatibilityReport.merge`）ので、印も文字に入れておけば戻った後も
+    見分けられる 人が見る一覧にも、どの記録が欄の Lua の物かが出る
+    欄の Lua の実行の中（:meth:`~sashimono.compat.aviutl.runtime.LuaScriptRuntime.run`）と、
+    欄の Lua が積んだ ``obj.effect`` の要求を後で効果へ写すとき（``EffectRequest.field_lua``）に使う
+    """
+    if not active:
+        yield
+        return
+    token = _FIELD_LUA.set(True)
+    try:
+        yield
+    finally:
+        _FIELD_LUA.reset(token)
+
+
+def from_field_lua() -> bool:
+    """いま書く記録の出どころが作品の欄の Lua か（:func:`field_lua_origin`）"""
+    return _FIELD_LUA.get()
+
+
+def field_lua_item_record(name: str) -> str:
+    """作品の欄の Lua が積んだ要求を写すときに書く、決まった記録 ``name`` は表にあるフィルタ名
+
+    項目の名前や値は Lua が組み立てられるので、写したときの記録の文（``ぼかしの項目: …``）を
+    そのまま書かない 印があっても、映像の絵を送ってよい人の所では AI へ渡るため
+    """
+    return f"obj.effect({name})（欄の Lua の未対応の項目）"
+
+
 def is_field_lua_record(text: str) -> bool:
     """作品の欄の Lua が書いた記録か（:data:`FIELD_LUA_TAG`）"""
     return text.startswith(FIELD_LUA_TAG)
 
 
-class FieldLuaReport(CompatibilityReport):
-    """作品の欄の Lua の記録を、印（:data:`FIELD_LUA_TAG`）を付けて ``base`` へ書く
-
-    別の記録へ分けず、同じ記録へ印を付けて書く 書き出しの子のプロセスの記録は文字と数だけで
-    親へ戻る（:meth:`CompatibilityReport.merge`）ので、印も文字に入れておけば戻った後も
-    見分けられる 人が見る一覧にも、どの記録が欄の Lua の物かが出る
-    """
-
-    def __init__(self, base: CompatibilityReport) -> None:
-        super().__init__()
-        self._base = base
-
-    def note_missing(self, name: str) -> None:
-        self._base.note_missing(FIELD_LUA_TAG + name)
-
-    def note_control(self, line: str) -> None:
-        self._base.note_control(FIELD_LUA_TAG + line)
-
-    def note_failure(self, script: str, message: str) -> None:
-        self._base.note_failure(FIELD_LUA_TAG + script, message)
+def _tagged(text: str) -> str:
+    """出どころが作品の欄の Lua なら印を付ける 2 重には付けない"""
+    if from_field_lua() and not is_field_lua_record(text):
+        return FIELD_LUA_TAG + text
+    return text
 
 
 def is_known_record(text: str) -> bool:
@@ -291,10 +332,21 @@ OVERFLOW = "（記録の種類が多すぎるため、ほかは省略）"
 
 
 def _bounded(counter: Counter[str], name: str) -> str:
+    """上限の中の名前 越えたら出どころごとの省略の行
+
+    上限は出どころ（:data:`FIELD_LUA_TAG`）ごとに数える 1 つに数えると、欄の Lua が種類を
+    使い切って配布スクリプトの記録まで省略の行に入る 省略の行にも印を付ける 付けないと、
+    欄の Lua が数を埋めた行が絵を送らない人の所でも AI へ渡る
+    """
     name = name[:MAX_NAME]
-    if name in counter or len(counter) < MAX_KINDS:
+    if name in counter:
         return name
-    return OVERFLOW
+    field_lua = is_field_lua_record(name)
+    if len(counter) >= MAX_KINDS:
+        same = sum(1 for key in counter if is_field_lua_record(key) == field_lua)
+        if same >= MAX_KINDS:
+            return FIELD_LUA_TAG + OVERFLOW if field_lua else OVERFLOW
+    return name
 
 
 #: アプリ全体で 1 つ スクリプトはどこから走っても同じ場所へ記録する

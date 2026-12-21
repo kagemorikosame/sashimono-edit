@@ -35,7 +35,7 @@ from sashimono.compat.aviutl.objapi import (
     lua_text,
     rgb_to_number,
 )
-from sashimono.compat.aviutl.report import CompatibilityReport, global_report
+from sashimono.compat.aviutl.report import CompatibilityReport, field_lua_origin, global_report
 
 __all__ = ["LuaError", "LuaScriptRuntime", "ScriptResult", "lua_available"]
 
@@ -289,6 +289,16 @@ def _running_allows_dll() -> bool:
     return bool(_RUNNING.stack) and _RUNNING.stack[-1]
 
 
+def _running_forbids_dll() -> bool:
+    """いま走っている実行が DLL を読ませない物か（作品の欄の Lua）
+
+    読み込みで見る 呼ぶとき（:func:`_running_allows_dll`）と違い、何も走っていなければ
+    作ったランタイムの決まりだけで読む Python から先に読んでおく所（試験や控え）を止めない
+    欄の Lua の関数は欄の実行の中でしか呼ばれないので、ここで断れる
+    """
+    return bool(_RUNNING.stack) and not _RUNNING.stack[-1]
+
+
 _IDLE_LOCK = threading.Lock()
 
 
@@ -367,10 +377,11 @@ class LuaScriptRuntime:
         instruction_limit: int = INSTRUCTION_LIMIT,
         apply_effects: Any = None,
         allow_dll: bool = True,
-        expire_obj: bool = False,
+        isolate_runs: bool = False,
     ) -> None:
         """``allow_dll`` が偽なら DLL のモジュールと汎用プラグインを読まず、呼ばない
-        ``expire_obj`` が真なら、走り終えた ``obj`` とその関数を使えなくする（:meth:`run`）
+        ``isolate_runs`` が真なら、走り終えた ``obj`` とその関数を使えなくし、大域変数を
+        用意したてに戻す（:meth:`run`）
 
         作品の欄に書いた Lua（スクリプト制御 #594）はこれを偽にした別のランタイムで走らせる
         作品のファイルは人から受け取る物で、開いただけで手元の DLL を走らせる先を選べてしまう
@@ -407,8 +418,8 @@ class LuaScriptRuntime:
         self._folder: Path | None = None
         #: DLL のモジュールと汎用プラグインを読んで呼んでよいランタイムか（作品の欄の Lua 用は偽）
         self._allow_dll = allow_dll
-        #: 走り終えた ``obj`` を使えなくするか（作品の欄の Lua 用は真）
-        self._expire_obj = expire_obj
+        #: 実行ごとに ``obj`` と大域変数を区切るか（作品の欄の Lua 用は真）
+        self._isolate_runs = isolate_runs
         #: モジュールを探すフォルダ
         self._roots: tuple[Path, ...] = ()
         #: 読み込み済みのモジュール 名前ごとに 1 度だけ実行する
@@ -542,6 +553,22 @@ class LuaScriptRuntime:
         ``emit`` を渡すと ``obj.mes`` が絵ではなく本文を書き出す
         テキスト欄に埋め込んだ Lua（:meth:`expand_text`）だけが使う
         """
+        # 作品の欄の Lua の実行の中で書く記録は、すべて欄の Lua の出どころにする 配布スクリプトが
+        # 置いた関数やローダーを欄の Lua から呼んで書かれた記録も、ここで印が付く
+        with field_lua_origin(self._isolate_runs):
+            return self._run(source, state, header=header, script=script, folder=folder, emit=emit)
+
+    def _run(
+        self,
+        source: str,
+        state: ObjectState,
+        *,
+        header: ScriptHeader | None,
+        script: str,
+        folder: Path | None,
+        emit: Any,
+    ) -> ScriptResult:
+        """:meth:`run` の中身"""
         api = ObjApi(
             state,
             report=self._report,
@@ -551,7 +578,7 @@ class LuaScriptRuntime:
             load_script_module=self.load_script_module,
             emit=emit,
             apply_effects=self._apply_effects,
-            expires=self._expire_obj,
+            expires=self._isolate_runs,
         )
         with self._lock:
             self._folder = folder
@@ -567,12 +594,17 @@ class LuaScriptRuntime:
                 )
             finally:
                 _RUNNING.stack.pop()
-                if self._expire_obj:
-                    # 大域変数は次のコマへ持ち越す（AviUtl2 と同じ）ので、``saved = obj`` や
-                    # ``f = obj.getpixel`` と取っておけば、後の実行から前の ``obj`` を呼べる
-                    # 前の ``obj`` は別のクリップや別の時刻の状態と画面（frm）を読む口を
-                    # 握っている 成功でも失敗でも、走り終えたら使えなくする
+                if self._isolate_runs:
+                    # 作品の欄の Lua は人から受け取った作品が持つ台本で、画面（frm）の画素を
+                    # 読める 取っておいた ``obj`` や関数（``saved = obj`` ``f = obj.getpixel``）は
+                    # 別のクリップや別の時刻の状態と画面を読む口を握っている 成功でも失敗でも、
+                    # 走り終えたら使えなくする
                     api.expire()
+                    # 読んだ画素や絵の写しを大域変数に残すと、後の欄や後のコマが使え、描画係が
+                    # 閉じるまで溜まる（Lua のメモリの上限は Python の配列を数えない） 実行ごとに
+                    # 用意したての大域へ戻す AviUtl2 は大域を次のコマへ持ち越すので、持ち越しに
+                    # 頼る欄の Lua は AviUtl2 と違う絵になる（決めた理由は docs の 6 回目）
+                    self.reset()
         return ScriptResult(draws=state.result(), state=state)
 
     def _dll_allowed(self) -> bool:
@@ -810,8 +842,9 @@ class LuaScriptRuntime:
             return self.load_module(key)
 
         # 設定の入り切りも鍵に入れる 入れないと、切ったあとも読んであった DLL の
-        # 関数が返り続け、切った意味が無い
-        cache = ("mod2", path.resolve(), self._dll_allowed())
+        # 関数が返り続け、切った意味が無い いま走っている実行の決まりも入れる 作品の欄の Lua が
+        # 置かれたローダーを通して読んで断った印を、後の配布スクリプトに返さないため
+        cache = ("mod2", path.resolve(), self._dll_allowed() and not _running_forbids_dll())
         if cache in self._modules:
             return self._modules[cache]
 
@@ -848,7 +881,10 @@ class LuaScriptRuntime:
         プラグインを読まない設定のときと、AviUtl2 が入っていないときは ``None``
         で、ファイルを探す従来の道へ落ちる 作品の欄に書いた Lua からも読まない
         """
-        if not self._dll_allowed():
+        # 作ったランタイムに加えて、いま走っている実行の決まりも見る 配布スクリプトが
+        # ``obj.module`` を ``obj.setoption`` へ置くと、作品の欄の Lua がそれを通して読める
+        # 読む時に DLL は初期化まで走るので、呼ぶ時（:meth:`_native_function`）に断っても遅い
+        if not self._dll_allowed() or _running_forbids_dll():
             return None
         try:
             # 名前を渡して、その名前を出すプラグインだけを読ませる 全部を読むと、
@@ -872,7 +908,8 @@ class LuaScriptRuntime:
 
     def _native_module(self, path: Path, name: str) -> Any:
         """DLL のモジュールを読み、Lua から呼べる表にする 読めなければ ``nil``"""
-        if not self._allow_dll:
+        # いま走っている実行の決まりも見る（:meth:`_plugin_module` と同じ理由）
+        if not self._allow_dll or _running_forbids_dll():
             self._report.note_missing(
                 f'モジュール "{name}" は DLL（{path.name}）で、作品の欄に書いた Lua からは読まない'
             )
