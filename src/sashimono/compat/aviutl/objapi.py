@@ -352,8 +352,9 @@ class ObjApi:
         self._shaders = shaders or {}
         #: ``run_shader`` が無いときに記録へ残す理由
         self._shader_refusal = shader_refusal
-        #: ``obj.pixelshader`` を走らせずに飛ばしたか 呼ぶ側が、わざと何も描かない台本と
-        #: 描くはずの物を描けなかった台本を見分ける（シーンチェンジは前の形へ戻す）
+        #: ``obj.pixelshader`` を描かずに飛ばしたか（:meth:`_shader_failed`） 呼ぶ側が、
+        #: わざと何も描かない台本と描くはずの物を描けなかった台本を見分ける
+        #: （シーンチェンジは前の形へ戻す）
         self.shader_refused = False
         #: この実行で焼き込んだ回数（:data:`MAX_BAKES`）
         self._bakes = 0
@@ -1604,16 +1605,15 @@ class ObjApi:
         if hlsl is None:
             # ``登録名@スクリプト名`` で別のスクリプトのシェーダを借りる形は探さない 本体の台本は
             # 自分の頭に書いた物しか使わず、借りる形の実物を持っていない
-            self._report.note_missing(f"obj.pixelshader（シェーダ {label} が見つからない）")
+            self._shader_failed(f"シェーダ {label} が見つからない")
             return
         if self._run_shader is None:
-            self._report.note_missing(f"obj.pixelshader（{self._shader_refusal}）")
-            self.shader_refused = True
+            self._shader_failed(self._shader_refusal)
             return
         try:
             shader = _translated(hlsl, label)
         except HlslError as exc:
-            self._report.note_missing(f"obj.pixelshader（HLSL を移せない: {exc}）")
+            self._shader_failed(f"HLSL を移せない: {exc}")
             return
         names = (
             [str(item) for item in _table_items(resources)]
@@ -1624,13 +1624,13 @@ class ObjApi:
         for resource in names:
             image = self._shader_resource(resource)
             if image is None:
-                self._report.note_missing(f'obj.pixelshader（資源 "{resource}" を読めない）')
+                self._shader_failed(f'資源 "{resource}" を読めない')
                 return
             images.append(image)
         destination = _buffer_name(str(target))
         size = self._shader_target_size(destination)
         if size is None:
-            self._report.note_missing(f'obj.pixelshader（出力先 "{target}"）')
+            self._shader_failed(f'出力先 "{target}"')
             return
         if (
             destination.startswith("cache:")
@@ -1639,21 +1639,32 @@ class ObjApi:
         ):
             # 名前は台本が決める 毎回違う名前へ描かれると画面 1 枚ぶんずつ溜まる
             # （:meth:`lua_copybuffer` と同じ上限） GPU に描かせる前に断る
-            self._report.note_missing("obj.pixelshader（バッファの数が上限を超えた）")
+            self._shader_failed("バッファの数が上限を超えた")
             return
         mode = str(blend or "copy")
         if mode != "copy" and not self._settle_target(destination):
             # 重ねる先に積んだ効果を先に掛けられない 掛ける前の絵へ重ねて効果を捨てると、
             # 積んだぼかしが黙って消える 効果は残し、描いた物は捨てて数える
-            self._report.note_missing("obj.pixelshader（重ねる先の効果を先に掛けられない）")
+            self._shader_failed("重ねる先の効果を先に掛けられない")
             return
         numbers = _table_values(constants) if _is_table(constants) else []
         try:
             result = self._run_shader(shader, images, size, numbers)
         except Exception as exc:  # 移した GLSL が通らない 描画ごと止めずに数えて残す
-            self._report.note_missing(f"obj.pixelshader（GLSL が通らない: {type(exc).__name__}）")
+            self._shader_failed(f"GLSL が通らない: {type(exc).__name__}")
             return
         self._put_shader_result(destination, result, mode)
+
+    def _shader_failed(self, reason: str) -> None:
+        """``obj.pixelshader`` を描かずに飛ばしたことを数え、呼ぶ側へ伝える印を立てる
+
+        シェーダだけで描く台本は、飛ばすと何も描かない台本と見分けが付かない シーンチェンジで
+        それを通すと区間の頭から後の場面になるので、失敗として切り替え方どおりに描き直してもらう
+        （:class:`~sashimono.engine.render.scripts.ScriptStage`） 走らせない設定・定義が無い・
+        HLSL を移せない・GLSL が通らないなど、描くはずの物を描けなかった所はどれもここを通る
+        """
+        self._report.note_missing(f"obj.pixelshader（{reason}）")
+        self.shader_refused = True
 
     def _settle_target(self, destination: str) -> bool:
         """``obj.pixelshader`` の重ねる先に積んだ効果を先に掛ける 残らなければ真

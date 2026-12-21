@@ -6,16 +6,21 @@
 
 from __future__ import annotations
 
+import dataclasses
+from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from sashimono.compat.aviutl import native, plugin
+from sashimono.compat.aviutl.catalog import ScriptCatalog, script_digests, set_script_catalog
 from sashimono.compat.aviutl.report import CompatibilityReport
 from sashimono.core.commands import Document, insert_media
-from sashimono.core.model import Project, ProjectSettings
+from sashimono.core.model import Effect, Project, ProjectSettings
 from sashimono.core.timebase import FrameRate
+from sashimono.effects.definition import registry
 from sashimono.engine.decode import probe_media
 from sashimono.engine.encode import ExportError, ExportSettings
 from sashimono.engine.encode import export_job as job_module
@@ -372,3 +377,74 @@ def test_the_child_applies_the_settings_before_drawing(
         runtime=AviUtlRuntime(native_modules=False, all_plugins=True),
     )
     assert seen == [(False, True)]
+
+
+#: 子が同じ台本を読んだかを比べる試験の台本
+SCRIPT_KIND = "aviutl:比べる.anm2:0"
+
+
+@pytest.fixture
+def scripts_restored(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """共有の台本の一覧と本体の設定を試験の後で戻す"""
+    from sashimono.compat.aviutl import catalog as catalog_module
+
+    monkeypatch.setattr(catalog_module, "_catalog", catalog_module._catalog)
+    monkeypatch.setattr(catalog_module, "_builtin_folder", catalog_module._builtin_folder)
+    monkeypatch.setattr(catalog_module, "_builtin_enabled", catalog_module._builtin_enabled)
+    monkeypatch.setattr(catalog_module, "_user_shaders", catalog_module._user_shaders)
+    yield
+    registry.unregister(SCRIPT_KIND)
+
+
+def _use_script(text: str) -> None:
+    catalog = ScriptCatalog(roots=())
+    catalog.add_text(SCRIPT_KIND, text)
+    set_script_catalog(catalog)
+
+
+@pytest.mark.usefixtures("runtime_restored", "scripts_restored")
+def test_the_child_gets_the_scripts_this_process_used(
+    project: Project, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """壊れると、親がプレビューに使った台本を子へ伝えず、子が別の本文で描いても気付かない"""
+    _use_script("obj.draw()\n")
+    track = project.timeline.tracks[0]
+    clip = replace(track.clips[0], effects=(Effect(kind=SCRIPT_KIND, params={}),))
+    tracks = (replace(track, clips=(clip, *track.clips[1:])), *project.timeline.tracks[1:])
+    used = project.with_timeline(replace(project.timeline, tracks=tracks))
+    sent: list[AviUtlRuntime] = []
+
+    def run(_job: object, options: dict[str, Any], **_kwargs: object) -> object:
+        sent.append(options["runtime"])
+        Path(options["settings"].path).write_bytes(b"done")
+        return ExportOutcome(path="", notes=())
+
+    monkeypatch.setattr(job_module, "run_in_process", run)
+    export_anywhere(used, ExportSettings(path=tmp_path / "x.mp4"), separate_process=True)
+    (runtime,) = sent
+    assert runtime.scripts == script_digests([SCRIPT_KIND])
+    assert runtime.scripts[0][1]
+
+
+@pytest.mark.usefixtures("runtime_restored", "scripts_restored")
+def test_the_child_refuses_scripts_that_changed_after_the_preview(
+    project: Project, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """壊れると、プレビューの後に台本が書き換わっても、子が新しい本文で描いて書き上げる"""
+    _use_script("obj.draw()\n")
+    runtime = dataclasses.replace(AviUtlRuntime.capture(), scripts=script_digests([SCRIPT_KIND]))
+    _use_script("obj.alpha = 0.5\nobj.draw()\n")
+    drawn: list[object] = []
+    monkeypatch.setattr(job_module, "write_export", lambda *args, **kwargs: drawn.append(args))
+    with pytest.raises(ExportError, match="台本が書き換わった"):
+        job_module.export_job(
+            progress=lambda _value: None,
+            should_cancel=lambda: False,
+            project=project,
+            settings=ExportSettings(path=tmp_path / "x.mp4"),
+            runtime=runtime,
+        )
+    assert drawn == []
+    # 同じ台本なら断らない
+    _use_script("obj.draw()\n")
+    runtime.apply()

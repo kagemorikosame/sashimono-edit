@@ -267,6 +267,29 @@ class TestExport:
         export_project(ready_project, ExportSettings(path=output, frame_range=(0, 3)))
         assert output.exists()
 
+    def test_a_failed_read_of_the_scripts_leaves_no_gl_behind(
+        self, monkeypatch: pytest.MonkeyPatch, ready_project: Project, tmp_path: Path
+    ) -> None:
+        # 一覧の読み込みは GL や描く係を作るより前 後で読んで落ちると、作った GL と描く係を
+        # 片付けずに抜け、書き出しを繰り返すたびに GL の資源が溜まる
+        made: list[object] = []
+
+        from sashimono.engine.gpu import OffscreenGLContext
+
+        class Recording(OffscreenGLContext):
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                made.append(self)
+                super().__init__(*args, **kwargs)
+
+        def broken() -> None:
+            raise RuntimeError("一覧を読めない")
+
+        monkeypatch.setattr(exporter, "OffscreenGLContext", Recording)
+        monkeypatch.setattr(exporter, "script_catalog", broken)
+        with pytest.raises(RuntimeError, match="一覧を読めない"):
+            export_project(ready_project, ExportSettings(path=tmp_path / "out.mp4"))
+        assert made == []
+
     def test_the_default_codec_skips_a_qsv_that_does_not_open(
         self, probed: list[str], ready_project: Project, tmp_path: Path
     ) -> None:

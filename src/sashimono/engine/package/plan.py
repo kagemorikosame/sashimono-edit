@@ -53,6 +53,7 @@ __all__ = [
     "fonts_used",
     "map_paths",
     "media_spans",
+    "script_kinds",
     "scripts_used",
     "unknown_kinds",
     "usage",
@@ -260,6 +261,17 @@ def _note_fonts(
             value = params.get(spec.name, spec.default)
             if isinstance(value, str) and value:
                 seen.setdefault(value, None)
+
+
+def script_kinds(project: Project) -> tuple[str, ...]:
+    """作品が使う AviUtl のスクリプトの種類の名前（重なりを除いて出てきた順）
+
+    :func:`scripts_used` はファイルごとにまとめるが、こちらは効果ごと（``aviutl:…:名前``）
+    書き出しの子が親と同じ台本を読んだかを比べるのに使う（``export_job.AviUtlRuntime``）
+    """
+    kinds = [effect.kind for effect in _all_effects(project)]
+    kinds += [source.kind for source in _sources(project)]
+    return tuple(dict.fromkeys(kind for kind in kinds if kind.startswith(SCRIPT_PREFIX)))
 
 
 def scripts_used(project: Project) -> tuple[str, ...]:

@@ -238,12 +238,15 @@ class ScriptStage:
                 # しない 本体の隣は利用者の置き場ではなく、そこまで信じる所を広げない
                 # 本体の台本は共通処理を使わない 探すのは利用者の置き場だけ
                 folder=None if entry.builtin else entry.folder,
-                allow_shaders=entry.builtin or user_shader_setting(),
+                # 本体の印を確かめた本体の台本だけをいつも走らせる 場所を見つけただけの
+                # フォルダの台本は、利用者の台本と同じく設定に従う
+                allow_shaders=entry.trusted or user_shader_setting(),
             )
             if result.failed or (scenechange is not None and result.shader_refused):
-                # シェーダを飛ばしたシーンチェンジは描くはずの物を描いていない 描かなかった
-                # 物として通すと、obj.pixelshader だけで描く台本が区間の頭から後の場面に
-                # なる 失敗と同じく切り替え方どおり（真ん中で入れ替える）に描き直してもらう
+                # シェーダを飛ばした（走らせない設定・定義が無い・移せない・通らない）
+                # シーンチェンジは描くはずの物を描いていない 描かなかった物として通すと、
+                # obj.pixelshader だけで描く台本が区間の頭から後の場面になる 失敗と同じく
+                # 切り替え方どおり（真ん中で入れ替える）に描き直してもらう
                 failed.append(effect)
 
         if scenechange is not None:

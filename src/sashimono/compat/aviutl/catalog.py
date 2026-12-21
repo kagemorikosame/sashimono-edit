@@ -21,8 +21,9 @@ AviUtl2 世代では末尾に ``2`` が付く（``.anm2`` など） 読み方は
 
 from __future__ import annotations
 
+import hashlib
 import os
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -43,7 +44,9 @@ __all__ = [
     "builtin_script_folder",
     "builtin_script_setting",
     "default_script_roots",
+    "is_aviutl2_install",
     "script_catalog",
+    "script_digests",
     "script_generation",
     "set_builtin_script_setting",
     "set_script_catalog",
@@ -101,6 +104,10 @@ class ScriptEntry:
     #: .aup2 から名前だけで引けるか 本体の物と、本体の物を利用者が同じ所へ置いて差し替えた物
     #: 差し替えた物は本体の物ではない（:attr:`builtin` は偽）が、.aup2 には名前だけで書かれる
     by_name: bool = False
+    #: 本体の印（:func:`is_aviutl2_install`）を確かめたフォルダから読んだ本体の台本か
+    #: ``obj.pixelshader`` を利用者の設定によらず走らせるのはこれだけ 場所を関連付けや
+    #: 環境変数から見つけただけでは信じない（別のアプリのフォルダかもしれない）
+    trusted: bool = False
 
     @property
     def label(self) -> str:
@@ -233,6 +240,28 @@ def builtin_script_folder() -> Path | None:
     return installed_aviutl2()
 
 
+#: AviUtl2 の本体に添えてある説明の頭に必ずある文字 v2.1.6a で確かめた
+_INSTALL_NOTE_MARK = b"AviUtl ExEdit2"
+
+
+def is_aviutl2_install(folder: Path) -> bool:
+    """``folder`` が AviUtl2 本体のフォルダと確かめられるか
+
+    本体の exe（``aviutl2.exe`` 頭が ``MZ``）と、本体に添えた説明（``aviutl2.txt`` の頭に
+    ``AviUtl ExEdit2``）の両方を見る 本体の exe に版の情報は入っていない（v2.1.6a で確かめた）
+    関連付けや ``AVIUTL2_EXE`` が別のアプリを指していても、その隣の台本を本体の物として
+    信じて GPU で走らせない
+    """
+    try:
+        with (folder / "aviutl2.exe").open("rb") as exe:
+            if exe.read(2) != b"MZ":
+                return False
+        with (folder / "aviutl2.txt").open("rb") as note:
+            return _INSTALL_NOTE_MARK in note.read(1024)
+    except OSError:
+        return False
+
+
 def _builtin_files(folder: Path) -> list[Path]:
     """本体の隣の ``script.*2`` 本体の物は 1 段目にしか無いので下のフォルダは見ない
 
@@ -282,10 +311,15 @@ class ScriptCatalog:
         # 描画（プレビューの裏の描画係）が、走査の間だけ前にも後にもある台本を見失う
         entries: dict[str, ScriptEntry] = {}
         if self.builtin is not None:
+            # 本体の印が無いフォルダの台本も名前で引けるようにはするが、信じない
+            # （利用者の台本と同じく、設定で入れたときだけシェーダを走らせる）
+            trusted = is_aviutl2_install(self.builtin)
             # 本体の物をいちばん先に読む 同じ識別子は後に読んだ利用者の物が勝つ
             for path in _builtin_files(self.builtin):
                 for entry in self._read(self.builtin, path):
-                    entries[entry.identifier] = replace(entry, builtin=True, by_name=True)
+                    entries[entry.identifier] = replace(
+                        entry, builtin=True, by_name=True, trusted=trusted
+                    )
         for root in self.roots:
             if not root.exists():
                 continue
@@ -308,11 +342,24 @@ class ScriptCatalog:
 
         すでにある同名の定義は差し替える スクリプトは編集されうるもので、
         走査し直したときに古い設定欄が残る方が困る
+        定義を作れない台本（同じ名前の欄を 2 つ書いた物など）は記録して一覧から外し、次へ進む
+        1 本のせいで止めると、台本を使わない作品の書き出しまで毎回止まる（走査で読めない
+        ファイルを飛ばすのと同じ）
         """
         count = 0
-        for entry in self._entries.values():
-            registry.register(entry.definition(), replace=True)
+        kept: dict[str, ScriptEntry] = {}
+        for key, entry in self._entries.items():
+            try:
+                registry.register(entry.definition(), replace=True)
+            except ValueError as exc:
+                self._report.note_failure(
+                    f"{entry.path.name}@{entry.label}", f"設定欄を作れない: {exc}"
+                )
+                registry.unregister(entry.identifier)
+                continue
+            kept[key] = entry
             count += 1
+        self._entries = kept
         return count
 
     def rescan_builtin(self, folder: Path | None) -> int:
@@ -417,10 +464,33 @@ def script_catalog() -> ScriptCatalog:
     """共有のスクリプト一覧 初めて呼ばれたときに走査する"""
     global _catalog
     if _catalog is None:
-        _catalog = ScriptCatalog()
-        _catalog.scan()
-        _catalog.register_all()
+        # 読み終えてから入れる 先に入れると、途中で落ちたときに読みかけの一覧が残り、
+        # 次に引いた所がそれを使う
+        created = ScriptCatalog()
+        created.scan()
+        created.register_all()
+        _catalog = created
+        _changed()
     return _catalog
+
+
+def script_digests(kinds: Iterable[str]) -> tuple[tuple[str, str], ...]:
+    """共有の一覧で ``kinds`` の台本を引いた結果の要約（種類, 要約） 無い物は空の文字
+
+    書き出しの子は台本を自分で読み直す 親がプレビューに使った物と比べ、間に本体や利用者の
+    台本が入れ替わっていたら断るのに使う（:class:`~sashimono.engine.encode.export_job.AviUtlRuntime`）
+    本文・見出し・信じるかを混ぜる どれが変わっても描く絵が変わりうる
+    """
+    catalog = script_catalog()
+    result: list[tuple[str, str]] = []
+    for kind in dict.fromkeys(kinds):
+        entry = catalog.get(kind)
+        if entry is None:
+            result.append((kind, ""))
+            continue
+        text = "\0".join((entry.source, repr(entry.header), str(entry.builtin), str(entry.trusted)))
+        result.append((kind, hashlib.sha256(text.encode("utf-8")).hexdigest()))
+    return tuple(result)
 
 
 def set_script_catalog(catalog: ScriptCatalog) -> None:

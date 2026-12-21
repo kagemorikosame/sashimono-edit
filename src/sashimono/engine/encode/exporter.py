@@ -678,6 +678,13 @@ def write_export(
         raise ExportError(_THREADS_RANGE.format(limit=MAX_DECODE_THREADS, value=repr(threads)))
 
     settings.path.parent.mkdir(parents=True, exist_ok=True)
+    # 書き出しの間に AviUtl の台本の一覧や設定が変わったら、前と後の台本で描いた絵が混ざる
+    # プレビューは変えた所で描き直すが、書き出しは描き直さないので、終わりに比べて断る
+    # 一覧をまだ読んでいないプロセス（書き出しの子や道具）は、ここで読み終えてから数を覚える
+    # 描く途中で初めて読むと数が変わり、何も変えていないのに断ることになる
+    # GL や描く係を作るより前に読む 読み込みで落ちたとき、作った物を片付けずに抜けない
+    script_catalog()
+    scripts = script_generation()
     context = OffscreenGLContext()
     renderer = FrameRenderer(project, context=context, quality=FULL_QUALITY, decode_threads=threads)
     mixer = AudioMixer(project, smooth_history=settings.smooth_history)
@@ -687,12 +694,6 @@ def write_export(
     gpu_failure: _GpuColorError | None = None
     # 書き直しても進み具合を戻さない（#365 戻ると窓のバーや AI の export_status が下がる）
     shown = MonotonicProgress(progress) if progress is not None else None
-    # 書き出しの間に AviUtl の台本の一覧や設定が変わったら、前と後の台本で描いた絵が混ざる
-    # プレビューは変えた所で描き直すが、書き出しは描き直さないので、終わりに比べて断る
-    # 一覧をまだ読んでいないプロセス（書き出しの子や道具）は、ここで読み終えてから数を覚える
-    # 描く途中で初めて読むと数が変わり、何も変えていないのに断ることになる
-    script_catalog()
-    scripts = script_generation()
 
     try:
         index = 0

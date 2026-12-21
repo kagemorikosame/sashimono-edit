@@ -19,6 +19,9 @@ from sashimono.compat.aviutl.catalog import (
     ScriptCatalog,
     ScriptEntry,
     builtin_script_folder,
+    is_aviutl2_install,
+    script_catalog,
+    script_digests,
     script_generation,
     set_builtin_script_setting,
     set_script_catalog,
@@ -80,11 +83,18 @@ def gl() -> Iterator[OffscreenGLContext]:
     context.release()
 
 
+def _mark_install(folder: Path) -> None:
+    """本体の印（:func:`is_aviutl2_install`）を置く 中身は試験のために書いた"""
+    (folder / "aviutl2.exe").write_bytes(b"MZ" + bytes(62))
+    (folder / "aviutl2.txt").write_text("AviUtl ExEdit2 version 0\n", encoding="utf-8")
+
+
 @pytest.fixture
 def install(tmp_path: Path) -> Iterator[Path]:
     """本体のフォルダをまねた所 試験の後で設定と一覧を元へ戻す"""
     folder = tmp_path / "aviutl2"
     folder.mkdir()
+    _mark_install(folder)
     (folder / "script.scn2").write_text(BUILTIN, encoding="utf-8")
     (folder / "data").mkdir()
     (folder / "data" / "script.scn2").write_text(NESTED, encoding="utf-8")
@@ -274,6 +284,147 @@ class TestBuiltinTrust:
             allow_shaders=False,
         )
         assert report.missing.get("obj.pixelshader（利用者の台本のシェーダを走らせない設定）") == 1
+
+
+class TestInstallMarks:
+    """場所を見つけるのと、本体の台本として信じるのを分ける
+
+    関連付けや ``AVIUTL2_EXE`` が別のアプリを指していても、その隣の ``script.*2`` を本体の
+    物として信じると、利用者の台本のシェーダを切っていても GPU で走らせる
+    """
+
+    def test_a_folder_with_the_marks_is_trusted(self, install: Path) -> None:
+        # 壊れると、本物の本体の台本まで信じず、図形ワイプ などが設定を入れるまで素通しになる
+        catalog = ScriptCatalog(roots=(), builtin=install)
+        catalog.scan()
+        assert is_aviutl2_install(install)
+        assert all(entry.trusted for entry in catalog.of_kind("scn"))
+
+    @pytest.mark.parametrize("missing", ["aviutl2.exe", "aviutl2.txt"])
+    def test_a_folder_without_the_marks_is_found_but_not_trusted(
+        self, install: Path, missing: str
+    ) -> None:
+        # 壊れると、印の無いフォルダの台本を本体の物として GPU で走らせるか、名前で引けなくなる
+        (install / missing).unlink()
+        catalog = ScriptCatalog(roots=(), builtin=install)
+        catalog.scan()
+        entries = catalog.of_kind("scn")
+        # 名前で引けるまま（.aup2 は読める）で、信じないだけ
+        assert entries and all(entry.by_name and not entry.trusted for entry in entries)
+        assert not is_aviutl2_install(install)
+
+    def test_another_app_beside_the_scripts_is_not_trusted(self, install: Path) -> None:
+        # 名前だけ同じ別の物（exe でない・説明が違う）は信じない
+        (install / "aviutl2.txt").write_text("別のアプリ\n", encoding="utf-8")
+        assert not is_aviutl2_install(install)
+        _mark_install(install)
+        (install / "aviutl2.exe").write_bytes(b"#!/bin/sh\n")
+        assert not is_aviutl2_install(install)
+
+    def test_untrusted_builtin_scripts_follow_the_user_setting(self, install: Path) -> None:
+        # 壊れると、関連付けが別のアプリを指しただけで、切った利用者のシェーダの設定を越えて走る
+        from sashimono.engine.render.scripts import ScriptStage
+
+        (install / "aviutl2.txt").unlink()
+        catalog = ScriptCatalog(roots=(), builtin=install)
+        catalog.scan()
+        stage = ScriptStage(catalog, screen=(64, 64))
+        seen: list[dict[str, object]] = []
+        stage._runtime.run = _recording(seen)  # type: ignore[method-assign]
+        (entry,) = [e for e in catalog.of_kind("scn") if e.label == "塗る(シーンチェンジ)"]
+        clip = Clip(timeline_start=0, duration=30, source=GeneratedSource(kind="shape"))
+        saved = user_shader_setting()
+        try:
+            for enabled in (False, True):
+                set_user_shader_setting(enabled)
+                stage.run_scene_change(
+                    clip,
+                    (Effect(kind=entry.identifier, params={}),),
+                    blank_image(64, 64),
+                    blank_image(64, 64),
+                    frame=0,
+                    fps=30.0,
+                    progress=0.5,
+                )
+        finally:
+            set_user_shader_setting(saved)
+            stage.close()
+        assert [call["allow_shaders"] for call in seen] == [False, True]
+        # 共通処理を探さないのは見つけた本体のフォルダのまま
+        assert seen[0]["folder"] is None
+
+
+class TestRegister:
+    def test_a_script_with_a_repeated_field_is_left_out(self, tmp_path: Path) -> None:
+        # 同じ名前の欄を 2 つ書いた台本 1 本で登録ごと落ちると、台本を使わない作品の
+        # 書き出しまで毎回止まる 記録して外し、ほかの台本は使えるままにする
+        root = tmp_path / "scripts"
+        root.mkdir()
+        (root / "良い.anm2").write_text("--track0:量,0,10,1\nobj.draw()\n", "utf-8")
+        (root / "悪い.anm2").write_text(
+            "--track0:量,0,10,1\n--track0:量,0,10,1\nobj.draw()\n", "utf-8"
+        )
+        report = CompatibilityReport()
+        catalog = ScriptCatalog(roots=(root,), report=report)
+        catalog.scan()
+        try:
+            assert catalog.register_all() == 1
+            assert [entry.path.name for entry in catalog.all()] == ["良い.anm2"]
+            assert [name for name in report.failures if name.startswith("悪い.anm2")]
+            bad = f"{catalog_module.PREFIX}悪い.anm2:0"
+            assert registry.get(bad) is None
+        finally:
+            for entry in catalog.all():
+                registry.unregister(entry.identifier)
+
+    def test_a_failed_first_read_leaves_no_half_list(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # 読みかけの一覧を共有の一覧に残すと、次に引いた所が一部の台本だけで描く
+        def broken(self: ScriptCatalog) -> int:
+            raise RuntimeError("登録できない")
+
+        monkeypatch.setattr(catalog_module, "_catalog", None)
+        monkeypatch.setattr(ScriptCatalog, "register_all", broken)
+        with pytest.raises(RuntimeError):
+            script_catalog()
+        assert catalog_module._catalog is None
+
+
+class TestDigests:
+    def test_the_same_scripts_give_the_same_digest(self, install: Path) -> None:
+        # 読み直すたびに要約が変わると、書き出しの子が毎回断る
+        first = ScriptCatalog(roots=(), builtin=install)
+        first.scan()
+        set_script_catalog(first)
+        kinds = [entry.identifier for entry in first.all()] + ["aviutl:無い.anm2:0"]
+        before = script_digests(kinds)
+        second = ScriptCatalog(roots=(), builtin=install)
+        second.scan()
+        set_script_catalog(second)
+        assert script_digests(kinds) == before
+        assert before[-1] == ("aviutl:無い.anm2:0", "")
+        assert all(value for _, value in before[:-1])
+
+    def test_a_changed_body_or_trust_changes_the_digest(self, install: Path) -> None:
+        # 本文が書き換わる・本体の印が外れる（シェーダを走らせるかが変わる）と絵が変わりうる
+        first = ScriptCatalog(roots=(), builtin=install)
+        first.scan()
+        set_script_catalog(first)
+        kinds = [entry.identifier for entry in first.all()]
+        before = script_digests(kinds)
+        (install / "aviutl2.txt").unlink()
+        untrusted = ScriptCatalog(roots=(), builtin=install)
+        untrusted.scan()
+        set_script_catalog(untrusted)
+        assert script_digests(kinds) != before
+        _mark_install(install)
+        (install / "script.scn2").write_text(BUILTIN.replace("0.5", "0.25"), "utf-8")
+        edited = ScriptCatalog(roots=(), builtin=install)
+        edited.scan()
+        set_script_catalog(edited)
+        changed = dict(script_digests(kinds))
+        assert [kind for kind, value in before if changed[kind] != value] == [
+            kind for kind in kinds if kind.endswith(":塗る(シーンチェンジ)")
+        ]
 
 
 class TestMapping:
@@ -483,6 +634,55 @@ class TestShaderOutputs:
         api.lua_pixelshader("paint", "object", "framebuffer", None, "mask")
         assert len(state.effects) == 1
         assert report.missing["obj.pixelshader（重ねる先の効果を先に掛けられない）"] == 1
+
+
+class TestShaderFailures:
+    """描くはずの物を描けなかった ``obj.pixelshader`` は、走らせない設定と同じく印を立てる
+
+    印が立たないと、シーンチェンジはわざと何も描かない台本と見分けられず、区間の頭から
+    後の場面になる（切り替え方どおりに描き直さない）
+    """
+
+    def test_a_missing_shader_is_marked(self) -> None:
+        # 壊れると、定義の無いシェーダで描く台本が区間の頭から後の場面になる
+        api = _shader_api(ObjectState(image=blank_image(4, 4)), CompatibilityReport())
+        api.lua_pixelshader("無い", "object", None)
+        assert api.shader_refused
+
+    def test_hlsl_that_cannot_be_moved_is_marked(self) -> None:
+        # 壊れると、移せない HLSL で描く台本が区間の頭から後の場面になる
+        state = ObjectState(image=blank_image(4, 4))
+        report = CompatibilityReport()
+
+        def run(*args: object) -> np.ndarray:
+            return blank_image(4, 4)
+
+        broken = {"p": "float4 p(float4 q : SV_Position) : SV_Target { for (;;) {} }"}
+        api = ObjApi(state, report=report, run_shader=run, shaders=broken)
+        api.lua_pixelshader("p", "object", None)
+        assert api.shader_refused
+        assert [line for line in report.missing if "HLSL を移せない" in line]
+
+    def test_glsl_that_does_not_compile_is_marked(self) -> None:
+        # 壊れると、GLSL が通らない台本が区間の頭から後の場面になる
+        state = ObjectState(image=blank_image(4, 4))
+        state.framebuffer = lambda: blank_image(4, 4)
+        report = CompatibilityReport()
+
+        def run(*args: object) -> np.ndarray:
+            raise RuntimeError("通らない")
+
+        api = ObjApi(state, report=report, run_shader=run, shaders=shader_blocks(BUILTIN))
+        api.lua_pixelshader("paint", "framebuffer", None, None, "draw")
+        assert api.shader_refused
+        assert report.missing["obj.pixelshader（GLSL が通らない: RuntimeError）"] == 1
+
+    def test_a_drawn_shader_is_not_marked(self) -> None:
+        # 描けた物まで印を立てると、シェーダで描く本体の台本がどれも素通しになる
+        state = ObjectState(image=blank_image(4, 4), screen_w=8, screen_h=6)
+        api = _shader_api(state, CompatibilityReport())
+        api.lua_pixelshader("paint", "framebuffer", None, None, "draw")
+        assert not api.shader_refused
 
 
 class TestEmbeddedText:

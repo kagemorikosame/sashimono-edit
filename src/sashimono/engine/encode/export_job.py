@@ -26,12 +26,13 @@ from sashimono.compat.aviutl import native, plugin
 from sashimono.compat.aviutl.catalog import (
     builtin_script_setting,
     script_catalog,
+    script_digests,
     set_builtin_script_setting,
     set_user_shader_setting,
     user_shader_setting,
 )
 from sashimono.compat.aviutl.report import NO_RECORDS, ReportRecords, global_report
-from sashimono.core.i18n import fill_later
+from sashimono.core.i18n import fill_later, tr_later
 from sashimono.core.model import Project
 from sashimono.engine.encode import exporter
 from sashimono.engine.encode.exporter import (
@@ -84,6 +85,11 @@ MEASURED_EXPORT_SPEED = (1.1, 2.2)
 #: 書き出しの失敗は利用者にそのまま見せる文なので、型の名前は外す
 _EXPORT_ERROR_PREFIX = f"{ExportError.__name__}: "
 
+#: 子が読んだ台本が、親がプレビューに使った物と違ったときの文
+_SCRIPTS_DIFFER = tr_later(
+    "プレビューの後に AviUtl の台本が書き換わった 台本を読み直してから書き出してください"
+)
+
 #: 子で GL を作れなかったときの文の頭 親はこれで、スレッドへ戻してよい失敗かを見分ける
 #: 例外の型は管を越えない（子の例外は文で渡す :mod:`sashimono.engine.worker`）ので、文で印を付ける
 GL_UNAVAILABLE_MARK = "子のプロセスで GL を作れない"
@@ -110,17 +116,28 @@ class AviUtlRuntime:
     builtin_scripts: bool = True
     #: 利用者の台本の obj.pixelshader を走らせるか（:func:`user_shader_setting`）
     user_shaders: bool = False
+    #: 作品が使う台本の、親が読んだ物の要約（:func:`script_digests`） 子は一覧を自分で
+    #: 読み直すので、プレビューの後に本体や利用者の台本が書き換わると、黙って別の本文で描く
+    #: 子は描く前に自分の読んだ物と比べ、違えば断る 空なら比べない（作品を知らない呼び出し）
+    scripts: tuple[tuple[str, str], ...] = ()
 
     @classmethod
-    def capture(cls) -> AviUtlRuntime:
-        """このプロセスの今の値を写す"""
+    def capture(cls, project: Project | None = None) -> AviUtlRuntime:
+        """このプロセスの今の値を写す ``project`` を渡すと、使う台本の要約も写す"""
         folder, enabled = builtin_script_setting()
+        scripts: tuple[tuple[str, str], ...] = ()
+        if project is not None:
+            # 書き出しの部品を読む前から plan を頭で読むと輪になりうるので、使う所で読む
+            from sashimono.engine.package.plan import script_kinds
+
+            scripts = script_digests(script_kinds(project))
         return cls(
             native_modules=native.enabled(),
             all_plugins=plugin.scan_all(),
             builtin_folder=folder,
             builtin_scripts=enabled,
             user_shaders=user_shader_setting(),
+            scripts=scripts,
         )
 
     def apply(self) -> None:
@@ -136,6 +153,10 @@ class AviUtlRuntime:
         set_builtin_script_setting(self.builtin_folder, enabled=self.builtin_scripts)
         set_user_shader_setting(self.user_shaders)
         script_catalog()
+        if self.scripts and script_digests(kind for kind, _ in self.scripts) != self.scripts:
+            # 親の一覧はプレビューで使った物 子が読み直した物が違えば、確かめた絵と別の絵を
+            # 書き上げることになる 子の読み直しは止められないので、描く前に断る
+            raise ExportError(_SCRIPTS_DIFFER)
 
 
 @dataclass(frozen=True, slots=True)
@@ -275,7 +296,7 @@ def export_anywhere(
                 {
                     "project": project,
                     "settings": dataclasses.replace(settings, path=scratch),
-                    "runtime": AviUtlRuntime.capture(),
+                    "runtime": AviUtlRuntime.capture(project),
                     "probes": probes,
                 },
                 progress=progress,

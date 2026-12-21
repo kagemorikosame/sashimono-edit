@@ -31,6 +31,10 @@ BY_RUNTIME = {
     "aviutl_user_pixelshader": "user_shaders",
 }
 
+#: :class:`AviUtlRuntime` の欄のうち設定の項目ではない物
+#: ``scripts`` は親が読んだ台本の要約で、子が同じ台本を読んだかを比べるのに使う（#593）
+RUNTIME_NOT_PREFERENCES = frozenset({"scripts"})
+
 #: 書き出しの窓が :class:`ExportSettings` に入れて渡す設定（子へは書き出しの設定ごと届く）
 #: ``export_process`` は子を使うかそのもの ``export_folder`` は書き出し先の既定の置き場
 #: ``export_format`` は窓の初めの形式で、子へは書き出し先の名前の拡張子として届く
@@ -280,7 +284,8 @@ def test_every_preference_is_decided_for_the_export_child() -> None:
 
 def test_the_runtime_carries_exactly_the_process_wide_preferences() -> None:
     """壊れると、プロセスごとに当てる設定を足しても子へ運ぶ欄が無いか、運ぶ欄だけ残る"""
-    assert set(BY_RUNTIME.values()) == {f.name for f in dataclasses.fields(AviUtlRuntime)}
+    fields = {f.name for f in dataclasses.fields(AviUtlRuntime)}
+    assert set(BY_RUNTIME.values()) == fields - RUNTIME_NOT_PREFERENCES
 
 
 def test_export_settings_keep_their_fields() -> None:
