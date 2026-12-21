@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
@@ -669,20 +670,30 @@ class TestMotionBlur:
         _render(gl, _shape(_square((255, 255, 255), 2), blur, creep, zoom(), zoom(), zoom()), 20)
         assert "u_motion_count" in names
 
-    def test_a_short_move_among_many_keys_is_blurred(self, gl: OffscreenGLContext) -> None:
-        # キーで動かすシャッターは欄の上限で切られずに届く 窓が 1000 フレームあり、1 フレーム
-        # ごとにキーがあると、前は調べる時刻を等しく間引いて 15〜17 の行き来を落とし、
-        # 止まっていると決めて何も描かなかった
-        shutter = AnimatedValue(
-            keyframes=(Keyframe(frame=0, value=1000.0), Keyframe(frame=40, value=1000.0))
+    def test_a_long_shutter_from_a_file_is_kept(self, gl: OffscreenGLContext) -> None:
+        # キーで持つ値は欄の上限（10）で切られずに届く 1 フレームに 10 画素動く絵を
+        # シャッター 20 でぶらすと尾は 200 画素 前は 10 で切って 100 画素に縮めていた
+        blur = registry.require("motion_blur").create(
+            shutter=AnimatedValue(static=20.0), samples=16
         )
-        blur = registry.require("motion_blur").create(shutter=shutter, samples=2)
+        sharp = _render(gl, self._moving(), 20)
+        blurred = _render(gl, self._moving(blur), 20)
+        left = np.nonzero(sharp[HEIGHT // 2, :, 0] > 8)[0][0]
+        lit = np.nonzero(blurred[HEIGHT // 2, :, 0] > 8)[0]
+        # 尾の端は重ねた 1 枚分の薄さなので、数画素は閾値の下に沈む
+        assert lit[0] == pytest.approx(left - 200, abs=8)
+
+    def test_a_short_move_among_many_keys_is_blurred(self, gl: OffscreenGLContext) -> None:
+        # 1 フレームごとに同じ値のキーがある並びでも、シャッター 20 の窓の古い側（最後の
+        # 10 フレームより前）の 3〜5 の行き来をぶらす 前はシャッターを 10 で切って窓から
+        # 落とし、止まっていると決めて何も描かなかった
+        blur = registry.require("motion_blur").create(shutter=AnimatedValue(static=20.0), samples=2)
         spike = registry.require("transform").create(
             pos_x=AnimatedValue(
                 keyframes=(
-                    Keyframe(frame=15, value=0.0),
-                    Keyframe(frame=16, value=100.0),
-                    Keyframe(frame=17, value=0.0),
+                    Keyframe(frame=3, value=0.0),
+                    Keyframe(frame=4, value=100.0),
+                    Keyframe(frame=5, value=0.0),
                 )
             ),
             pos_y=AnimatedValue(
@@ -694,6 +705,40 @@ class TestMotionBlur:
         blurred = _render(gl, _shape(source, blur, spike), 20)
         right = np.nonzero(sharp[HEIGHT // 2, :, 0] > 8)[0][-1]
         assert int(blurred[HEIGHT // 2, right + 50, 0]) > 8
+
+    def test_an_area_grown_in_a_filter_still_moves_the_pivot(self, gl: OffscreenGLContext) -> None:
+        # 部分フィルタの中で左へ広げた範囲は、範囲を閉じても残り、後ろの配置の左端を支点に
+        # した拡大の支点を左へずらす 前は広げた分も動きから抜き、元の範囲の左端を支点に
+        # ぶらして尾が 7 画素ずれた
+        # 絵の全体を覆う範囲なので、部分フィルタの無い並びと同じ絵になる
+        grow = registry.require("expand_area").create(left=100.0)
+        zoom = replace(
+            registry.require("transform").create(
+                scale=AnimatedValue(
+                    keyframes=(Keyframe(frame=0, value=100.0), Keyframe(frame=40, value=200.0))
+                ),
+                pivot_h="left",
+            ),
+            fixed=True,
+        )
+        blur = registry.require("motion_blur").create(shutter=4.0, samples=16)
+        source = _square((255, 255, 255), 60)
+        alone = _render(gl, _shape(source, grow, zoom, blur), 20)
+        held = _render(gl, _shape(source, self._region(0.0, 4000), grow, zoom, blur), 20)
+        assert np.abs(alone.astype(int) - held.astype(int)).max() <= 2
+
+    def test_an_overflowing_move_is_drawn_without_the_blur(
+        self, gl: OffscreenGLContext, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 1 つずつの値は有限でも、掛け合わせた動きの長さが float に収まらないことがある
+        # 前は整数へ切り上げる所で例外になり、フレームの描画ごと止まった
+        # 作るには極端な値の変形を何段も重ねる要があるので、長さを測る所を無限大にして見る
+        import sashimono.engine.gpu.effects as processing
+
+        blur = registry.require("motion_blur").create(shutter=2.0, samples=10)
+        sharp = _render(gl, self._moving(), 20)
+        monkeypatch.setattr(processing, "_travel", lambda *_: math.inf)
+        assert np.array_equal(_render(gl, self._moving(blur), 20), sharp)
 
     def test_a_move_held_in_an_earlier_filter_does_not_blur_outside_it(
         self, gl: OffscreenGLContext

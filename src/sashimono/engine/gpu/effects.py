@@ -259,8 +259,8 @@ class EffectProcessor:
             if compiled.definition.blurs_motion:
                 # ブラーは並びの今の所で掛ける（部分フィルタの範囲もそのまま効く） 後ろの
                 # 変形の動きは、今の絵の向きと大きさへ直してから重ねる
-                seen, seen_passed = path.seen_from(passed, planned.scope)
-                self._blur_motion(compiled, effect, seen, seen_passed, frame=frame)
+                seen = path.seen_from(planned.scope)
+                self._blur_motion(compiled, effect, seen, passed, frame=frame)
                 continue
             if planned.closes and scope is not None:
                 self._close_scope(*scope, frame=frame, fps=fps)
@@ -453,13 +453,10 @@ class EffectProcessor:
         最後の絵の上の動きを、今の絵の向きと大きさへ直して渡す（後ろの変形で挟む）
         """
         definition = compiled.definition
+        # 欄の上限（10）を越える値も切らない 読み込んだ作品は表示の範囲を越える値を正しく
+        # 使っていることがある（:meth:`TrackSpec.scaled_at`） 重さは調べる時刻と重ねる数の
+        # 上限（:data:`MOTION_PROBES` :data:`MOTION_SAMPLES`）で抑える
         shutter = max(_number(definition, effect, "shutter", frame, 1.0), 0.0)
-        limit = definition.spec("shutter")
-        if isinstance(limit, TrackSpec):
-            # キーで動かす値は欄の上限で切られずに届く（決まった値は読み込みで切られる）
-            # 窓が長いほど間のキーが増え、調べる時刻が上限を越えて間引かれる 上限で切ると
-            # 窓の中のキーは 9 つまでになり、どのキー区間の内側も必ず調べられる
-            shutter = min(shutter, limit.maximum)
         spec = definition.spec("samples")
         raw = effect.params.get("samples")
         count = (
@@ -488,8 +485,10 @@ class EffectProcessor:
         # 等しく分けた時刻だけでは、間のキーで動いて戻る動き（0→100→0）や、制御点が
         # 0..1 の外のベジェで窓の両端だけ同じ所にいる動きを見落とす 間のキーの時刻と、
         # キーの間を細かく分けた時刻も見て、どこでも動かないときだけ掛けない
-        probes = self._motion_steps(path, frame_of, _probe_moments(path, frame, shutter, count))
-        if all(_still(step, corners, later) for step in probes):
+        moments, complete = _probe_moments(path, frame, shutter, count)
+        probes = self._motion_steps(path, frame_of, moments)
+        if complete and all(_still(step, corners, later) for step in probes):
+            # 間引いた時は止まりと決めない 落とした区間の中だけで動いているかもしれない
             return
         # 重ねた絵の間が 2 画素より開くと、ぼけではなく何枚もの絵に見える 速い動きでは
         # 決めた数より多く重ねる（上限まで） 遅い動きを数だけ重ねても読む量が増えるだけ
@@ -502,6 +501,11 @@ class EffectProcessor:
         length = sum(
             _travel(first, second, corners, later) for first, second in itertools.pairwise(probes)
         )
+        if not (math.isfinite(gap) and math.isfinite(length)):
+            # 1 つずつの値は有限でも、掛け合わせた動きが float に収まらない 整数へ切り上げる
+            # 所で例外になると、ブラーだけでなくフレームの描画ごと止まる 何も見えない動き
+            # なので、止まった絵と同じに扱って掛けない
+            return
         wanted = min(
             max(math.ceil(gap * (count - 1) / MOTION_GAP), math.ceil(length / MOTION_GAP)) + 1,
             MOTION_SAMPLES,
@@ -560,10 +564,12 @@ class EffectProcessor:
         box = path.start
         for move in path.moves[:upto]:
             definition = move.definition
-            if definition.moves_edges is flipped_edges:
+            if move.places and definition.moves_edges is flipped_edges:
                 placed = then(placed, flip_affine(self._move_step(move, moment, box)))
-            elif definition.moves_edges is transformed_edges:
+            elif move.places and definition.moves_edges is transformed_edges:
                 placed = then(placed, transform_affine(self._move_step(move, moment, box)))
+            # 数えない動きでも、範囲を広げたり回したりした分は描く側に残る（
+            # :meth:`_grow_object` は部分フィルタの中でも範囲を変え、閉じても戻さない）
             box = self._grown_box(move, moment, box)
         return placed
 
@@ -906,6 +912,8 @@ class _Move:
     effect: Effect
     #: 中にある部分フィルタの並びの番号 範囲の外なら None
     scope: int | None = None
+    #: 動きに数えるか 偽なら範囲を広げたり回したりした分だけ追う（:meth:`_Path.seen_from`）
+    places: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -924,25 +932,27 @@ class _Path:
     moves: list[_Move]
     start: tuple[float, float, float, float]
 
-    def seen_from(self, passed: int, scope: int | None) -> tuple[_Path, int]:
-        """``passed`` 個目の後ろに置いたブラー（部分フィルタ ``scope`` の中）から見た並び
+    def seen_from(self, scope: int | None) -> _Path:
+        """部分フィルタ ``scope`` の中（範囲の外なら None）に置いたブラーから見た並び
 
-        返すのは並びと、そのうちブラーより前にある動きの数
-        ブラーと違う部分フィルタの中の動きは、前でも後ろでも除く その動きは範囲の中の絵
-        だけを動かす 範囲がどこを選ぶか（形や縁のぼかし）は画素ごとに決まり、絵全体を
-        1 つの動きでぶらすブラーからは分けられないので、数えると範囲の外の止まった絵まで
-        ぶれる 除いた動きで動いた絵は、その動きの分はぶれない
+        ブラーと違う部分フィルタの中の動きは、前でも後ろでも動きに数えない その動きは
+        範囲の中の絵だけを動かす 範囲がどこを選ぶか（形や縁のぼかし）は画素ごとに決まり、
+        絵全体を 1 つの動きでぶらすブラーからは分けられないので、数えると範囲の外の
+        止まった絵までぶれる 数えない動きで動いた絵は、その動きの分はぶれない
+        ただし並びからは抜かない 範囲を広げたり回したりした分は、描く側で範囲を閉じても
+        残り、後ろの変形の支点を動かす（:attr:`_Move.places` を偽にして範囲だけ追う）
         どの範囲にも入らない動きと、ブラーと同じ範囲の中の動きは数える（範囲の外の絵には
         ブラーも掛からない）
         """
-
-        def counted(move: _Move) -> bool:
-            return move.scope is None or move.scope == scope
-
-        if all(counted(move) for move in self.moves):
-            return self, passed
-        seen = sum(1 for move in self.moves[:passed] if counted(move))
-        return _Path([move for move in self.moves if counted(move)], self.start), seen
+        if all(move.scope is None or move.scope == scope for move in self.moves):
+            return self
+        return _Path(
+            [
+                move if move.scope is None or move.scope == scope else replace(move, places=False)
+                for move in self.moves
+            ],
+            self.start,
+        )
 
 
 def _counts_for_motion(definition: EffectDefinition) -> bool:
@@ -959,23 +969,31 @@ def _even_moments(frame: float, shutter: float, count: int) -> list[float]:
     return [frame - shutter * index / (count - 1) for index in range(count)]
 
 
-def _probe_moments(path: _Path, frame: float, shutter: float, count: int) -> list[float]:
-    """動いたかを調べる時刻（今から過去へ）
+def _probe_moments(
+    path: _Path, frame: float, shutter: float, count: int
+) -> tuple[list[float], bool]:
+    """動いたかを調べる時刻（今から過去へ）と、すべての区間を調べられたか
 
-    窓の両端と間にあるキーの時刻で区切り、区切りの間を :data:`MOTION_PROBE_SPLIT` 個に
-    分ける キーの時刻だけでは、制御点の y が 0..1 の外のベジェ（行き過ぎて戻る）が
-    窓の両端で同じ所にいる時に、間の動きを見落とす 等しく分けた時刻も足す
+    窓の両端と、間にある動くキー区間の端で区切り、区切りの間を
+    :data:`MOTION_PROBE_SPLIT` 個に分ける キーの時刻だけでは、制御点の y が 0..1 の外の
+    ベジェ（行き過ぎて戻る）が窓の両端で同じ所にいる時に、間の動きを見落とす
+    等しく分けた時刻も足す
+    両端の値が同じキー区間は区切りにしない 補間は両端の値の差に進み具合を掛けるので、
+    差が無ければ区間の中でも動かない 1 フレームごとに同じ値のキーを打った並びで、
+    区切りが増えて上限を越えるのを防ぐ
     """
     if shutter <= 0:
-        return [float(frame)]
+        return [float(frame)], True
     start = frame - shutter
     keys = {float(frame), start}
     for move in path.moves:
         for value in move.effect.params.values():
-            if isinstance(value, AnimatedValue):
-                keys.update(
-                    float(key.frame) for key in value.keyframes if start < key.frame < frame
-                )
+            if not isinstance(value, AnimatedValue):
+                continue
+            for left, right in itertools.pairwise(value.keyframes):
+                if left.value == right.value or right.frame <= start or left.frame >= frame:
+                    continue
+                keys.update(float(key) for key in (left.frame, right.frame) if start < key < frame)
     bounds = sorted(keys)
     # 区切りと区間の真ん中は先に残す 等しく間引くと、キーが詰まった所で 1 つの区間の
     # 内側がすべて落ち、その区間だけで行き過ぎて戻る動きを見落とす
@@ -990,13 +1008,13 @@ def _probe_moments(path: _Path, frame: float, shutter: float, count: int) -> lis
     rest -= kept
     # キーの多い並びで調べる時刻を減らす 1 つの時刻ごとに並びの変形をすべて読むので、
     # 数に上限が無いと、ブラーを飛ばすフレームでも前の計算だけで待たされる
-    # キーは整数のフレームで、シャッターは欄の上限 10 で切るので、区切りは 11 まで
-    # 区切りと真ん中（21 まで）は上限に届かず、残りだけを等しく間引けばよい
+    # 区切りと真ん中が上限に収まれば、残りだけを等しく間引く（どの区間も内側を調べる）
+    # 収まらない（窓の中に動くキー区間が 63 より多い）時は、区切りと真ん中を等しく間引き、
+    # 調べきれなかったと返す 呼ぶ側はその時、止まりと決めずに描く
     if len(kept) >= MOTION_PROBES:
-        # 上の決まりが変わって区切りが増えたときの備え 区切りと真ん中を等しく間引く
-        return _thinned(sorted(kept, reverse=True), MOTION_PROBES)
+        return _thinned(sorted(kept, reverse=True), MOTION_PROBES), False
     kept.update(_thinned(sorted(rest), MOTION_PROBES - len(kept)))
-    return sorted(kept, reverse=True)
+    return sorted(kept, reverse=True), True
 
 
 def _thinned(moments: list[float], limit: int) -> list[float]:
@@ -1038,7 +1056,12 @@ def _travel(
     far = 0.0
     for point in corners:
         a, b = _moved(then(first, later), point), _moved(then(second, later), point)
-        far = max(far, math.hypot(a[0] - b[0], a[1] - b[1]))
+        distance = math.hypot(a[0] - b[0], a[1] - b[1])
+        if not math.isfinite(distance):
+            # 掛け合わせた動きが float に収まらない NaN は max で読み飛ばされ、止まりに
+            # 見えてしまうので、無限大として返す（呼ぶ側はブラーを掛けない）
+            return math.inf
+        far = max(far, distance)
     return far
 
 
