@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterator
 from dataclasses import replace
 
@@ -535,13 +536,24 @@ def test_a_preview_edge_reaches_the_zoomed_shadow_of_a_layer(
     assert light == pytest.approx(full, rel=0.25)
 
 
+@pytest.mark.parametrize(
+    "limit",
+    [
+        # 等倍の層（一辺 200 画素 余白 6 画素）が絵だけで上限を超える
+        150,
+        # 等倍の層の絵は収まり、余白を縮めないと収まらない
+        205,
+    ],
+    ids=["絵が超える", "余白だけ縮む"],
+)
 def test_a_layer_too_large_only_for_measuring_is_not_reported(
-    gl_context: OffscreenGLContext, monkeypatch: pytest.MonkeyPatch
+    gl_context: OffscreenGLContext, monkeypatch: pytest.MonkeyPatch, limit: int
 ) -> None:
-    # 1/4 画質の表示の層は作業場に収まるのに、範囲を測る等倍の層だけが上限を超えることがある
-    # 測る側がレポートへ「掛けられなかった」と残すと、掛けられた表示を見ている利用者に誤った
-    # 知らせが出て、掛けていない層で求めた範囲がエッジ抽出に渡った（#645 のレビュー）
-    # 測る側は残さず、測るのを止めて表示の範囲を使う
+    # 1/4 画質の表示の層（一辺 53 画素 余白 3 画素）は作業場に収まるのに、範囲を測る等倍の層
+    # だけが上限を超えるか、余白を縮めないと収まらないことがある 測る側がレポートへ
+    # 「掛けられなかった」「余白を縮めた」と残すと、掛けられた表示を見ている利用者に誤った
+    # 知らせが出る 余白を縮めた層は外側が欠けうるのに、その範囲をエッジ抽出に渡していた
+    # （#645 のレビュー） 測る側は何も残さず、測るのを止めて表示の範囲を使う
     from sashimono.compat.aviutl.report import global_report
     from sashimono.engine.render import FrameRenderer, RenderQuality, script_bake
 
@@ -556,8 +568,7 @@ def test_a_layer_too_large_only_for_measuring_is_not_reported(
         AddClip(track.id, Clip(0, 10, source=source, effects=(edge,))),
     ):
         project = command.apply(project)
-    # 縮めた層（一辺 70 画素ほど）は収まり、等倍の層（一辺 280 画素ほど）は超える上限
-    monkeypatch.setattr(script_bake, "BAKE_CANVAS_LIMIT", 150)
+    monkeypatch.setattr(script_bake, "BAKE_CANVAS_LIMIT", limit)
     measured: list[object] = []
     measure = FrameRenderer._exact_box
 
@@ -573,12 +584,11 @@ def test_a_layer_too_large_only_for_measuring_is_not_reported(
         return box
 
     monkeypatch.setattr(FrameRenderer, "_exact_box", recorded)
-    before = sum(count for name, count in global_report.missing.items() if "縁取りの層" in name)
+    before = Counter(global_report.missing)
     renderer = FrameRenderer(project, context=gl_context, quality=RenderQuality(4))
     try:
         renderer.render(0)
     finally:
         renderer.close()
-    after = sum(count for name, count in global_report.missing.items() if "縁取りの層" in name)
-    assert after == before
+    assert Counter(global_report.missing) == before
     assert measured == [None]

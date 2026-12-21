@@ -148,9 +148,11 @@ class ScriptEffectBaker:
         GPU を通す 作業場が GPU の作れる大きさを超えるときは、掛けずにそのまま返す
         （互換性レポートに残す）
 
-        ``too_large`` を渡すと、超えたときにレポートへ残さずそれを呼ぶ 表示の絵とは別に掛ける
-        所（画質を落としたプレビューで範囲を測る等倍の絵）が使う 表示の絵は掛けられているので、
-        レポートに残すと利用者へ誤った知らせを出す 呼ぶ側は掛けられなかったと知って測るのを止める
+        ``too_large`` を渡すと、掛けきれないとき（作業場が上限を超える・余白を縮めないと
+        収まらない）はレポートへ何も残さずそれを呼び、掛けずに返す 表示の絵とは別に掛ける所
+        （画質を落としたプレビューで範囲を測る等倍の絵）が使う 表示の絵は掛けられているので、
+        レポートに残すと利用者へ誤った知らせを出す 余白を縮めて掛けた層は外側が欠けうるので、
+        それも掛けきれなかったと見る 呼ぶ側は知らされたら測るのを止め、表示の範囲を使う
         """
         height, width = image.shape[:2]
         alpha = image[..., 3] > 0
@@ -173,12 +175,19 @@ class ScriptEffectBaker:
         right = min(width, int(columns[-1]) + 1 + reach_x)
         piece = np.ascontiguousarray(image[top:bottom, left:right])
         piece_h, piece_w = piece.shape[:2]
-        margin = fitted_margin(piece_w, piece_h, max(reach_x, reach_y))
-        canvas_w, canvas_h = piece_w + 2 * margin, piece_h + 2 * margin
-        if max(piece_w, piece_h) > BAKE_CANVAS_LIMIT or max(canvas_w, canvas_h) > self._gpu_limit():
-            if too_large is not None:
+        needed = max(reach_x, reach_y)
+        if too_large is not None:
+            # 余白を縮める前に決める fitted_margin は縮めた事をレポートへ残すので、先に呼ぶと
+            # 掛けないのに知らせだけが出る
+            side = max(piece_w, piece_h) + 2 * needed
+            if side > BAKE_CANVAS_LIMIT or side > self._gpu_limit():
                 too_large()
                 return image
+            margin = needed
+        else:
+            margin = fitted_margin(piece_w, piece_h, needed)
+        canvas_w, canvas_h = piece_w + 2 * margin, piece_h + 2 * margin
+        if max(piece_w, piece_h) > BAKE_CANVAS_LIMIT or max(canvas_w, canvas_h) > self._gpu_limit():
             global_report.note_missing(
                 f"縁取りの層のエフェクト（絵 {piece_w}x{piece_h} が作業場の上限を超える）"
             )
