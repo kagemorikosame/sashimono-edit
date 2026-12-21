@@ -748,7 +748,10 @@ vec4 reel_aviutl() {
     float extent = sideways ? size.x : size.y;
     float reach = rotation * 0.01 * 2.0 * extent;
     // AviUtl2 は画素の刻みで送っていた（4 色の境が補われずにくっきり残った）
-    float shift = floor(reach * reel_progress(u_time) + 0.5);
+    // 刻みは画面の画素で取る 合成の画素（画質を落としたプレビューで縮めた長さ）のまま丸めると、
+    // 等倍で 1 画素動くフレームが 1/4 画質では 0 に丸まって止まる
+    float scale = max(u_pixel_scale, 1e-3);
+    float shift = floor(reach * reel_progress(u_time) / scale + 0.5) * scale;
     float step_ = reach * (reel_progress(u_time) - reel_progress(u_time - 1.0 / max(u_fps, 1.0)));
     float spread = abs(step_) * 0.6 * max(blur, 0.0) * 0.01;
     if (spread < 0.5) return sample_pixel(corner + mod(p - d * shift, size));

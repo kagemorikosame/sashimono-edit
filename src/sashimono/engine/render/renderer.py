@@ -6,11 +6,12 @@
 
 from __future__ import annotations
 
+import itertools
 import math
 from collections import OrderedDict
 from collections.abc import Collection, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from pathlib import Path
 
@@ -509,6 +510,12 @@ _EXACT_KINDS: frozenset[tuple[str, str]] = frozenset({("edge_detect", "aviutl")}
 _EXACT_LIMIT = 64
 
 
+def _touches_edge(box: _Box, image: np.ndarray) -> bool:
+    """色の付いた範囲が絵の 4 辺のどれかに触れているか"""
+    height, width = int(image.shape[0]), int(image.shape[1])
+    return box[0] <= 0 or box[1] <= 0 or box[2] >= width or box[3] >= height
+
+
 def _text_of(source: GeneratedSource) -> str | None:
     """テキストの本文（埋め込みの Lua を走らせた後の物） テキストでなければ ``None``"""
     text = source.params.get("text") if source.kind == "text" else None
@@ -519,6 +526,10 @@ def _needs_exact(effect: Effect) -> bool:
     """丸める前の入れ物を要る効果か（:data:`_EXACT_KINDS`）"""
     manner = effect.params.get("manner")
     return effect.enabled and isinstance(manner, str) and (effect.kind, manner) in _EXACT_KINDS
+
+
+#: 作った絵の番号（:attr:`_Made.serial`）
+_MADE_SERIALS = itertools.count(1)
 
 
 @dataclass(slots=True)
@@ -543,6 +554,10 @@ class _Made:
     #: （:meth:`FrameRenderer._exact_box`）は Lua を走らせ直さずこれを使う
     #: テキストでなければ ``None``
     text: str | None = None
+    #: 作った順の番号 丸める前の入れ物の覚え（:meth:`FrameRenderer._exact_box`）の鍵
+    #: 鍵（設定とフレーム）が同じでも、作り直した絵（音声の素材を復旧した波形など）は別の番号に
+    #: なり、前の絵で測った範囲を使い続けない
+    serial: int = field(default_factory=lambda: next(_MADE_SERIALS))
 
 
 class FrameRenderer:
@@ -608,8 +623,8 @@ class FrameRenderer:
         self._grab: Framebuffer | None = None
         #: クリップごとに作った絵 同じ設定と同じフレームなら作り直さない
         self._generated: OrderedDict[ClipId, _Made] = OrderedDict()
-        #: 丸める前の入れ物（:meth:`_exact_bounds`） 縮めた絵の鍵ごとに 1 つ
-        self._exact: OrderedDict[ClipId, tuple[object, Frame | None]] = OrderedDict()
+        #: 丸める前の入れ物（:meth:`_exact_box`） 縮めた絵（:attr:`_Made.serial`）ごとに 1 つ
+        self._exact: OrderedDict[ClipId, tuple[int, Frame | None]] = OrderedDict()
         #: 位置だけが動くテキストの、位置を 0 にして描いた字の絵（#295 :meth:`_moving_text`）
         self._sprites = SpriteShelf()
         #: 丸める前の入れ物を測るための、画面の画素で描いた字の絵（:meth:`_exact_box`）
@@ -1565,7 +1580,7 @@ class FrameRenderer:
         if made is None or made.image is not image:
             return None
         hit = self._exact.get(clip.id)
-        if hit is not None and hit[0] == made.key:
+        if hit is not None and hit[0] == made.serial:
             box = hit[1]
         else:
             screen = self._generate(
@@ -1579,6 +1594,12 @@ class FrameRenderer:
             box = None
             if screen is not None:
                 content = _content_box(screen)
+                # 範囲が絵の端に触れたら測らない 画面の画素の絵は一辺 MAX_CANVAS（8192）で切れる
+                # ので、切れた縁を範囲にすると、表示の絵には無い境をエッジ抽出が読む（解像度は
+                # 設定の画面で 8192 までだが、ファイルから読んだ作品は上限を通らない） 触れただけで
+                # 切れていない絵（画面いっぱいの図形）も、表示の範囲で読むのと同じ絵になる
+                if content is not None and _touches_edge(content, screen):
+                    content = None
                 if content is not None:
                     # 2 つの絵は同じ所を真ん中に作る 大きさの比で割ると、はみ出す物に足す余白
                     # （縮めても同じ画素数）のぶん範囲がずれるので、真ん中からの距離を縮める
@@ -1594,7 +1615,7 @@ class FrameRenderer:
                         ),
                         made.framed,
                     )
-            self._exact[clip.id] = (made.key, box)
+            self._exact[clip.id] = (made.serial, box)
             while len(self._exact) > _EXACT_LIMIT:
                 self._exact.popitem(last=False)
         return box

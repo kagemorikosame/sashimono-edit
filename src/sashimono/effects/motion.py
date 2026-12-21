@@ -165,6 +165,13 @@ float tremble_value(float salt, float reach) {
     float b = (hash(vec2((k + 1.0) * 0.731 + float(seed) * 13.1, salt)) * 2.0 - 1.0) * reach;
     return mix(a, b, 0.5 - 0.5 * cos(PI * w));
 }
+// 位置のずれは画面の画素で整数を選んでから合成の画素へ縮める 振幅（px）は画質を落とした
+// プレビューでは縮めて届くので、そのまま整数を選ぶと振幅 1 が 1/4 画質で 0 に丸まって止まる
+// 角度は画素の長さでないので縮めない（:func:`tremble_value` をそのまま使う）
+float tremble_shift(float salt, float reach) {
+    float scale = max(u_pixel_scale, 1e-3);
+    return tremble_value(salt, reach / scale) * scale;
+}
 
 void main() {
     vec2 pixel = v_uv * u_size;
@@ -175,7 +182,7 @@ void main() {
         return;
     }
     if (manner == 2) {
-        vec2 offset = vec2(tremble_value(21.0, range_x), -tremble_value(22.0, range_y));
+        vec2 offset = vec2(tremble_shift(21.0, range_x), -tremble_shift(22.0, range_y));
         float turn_ = radians(tremble_value(23.0, angle));
         vec2 centre = object_center() + offset;
         vec2 p = pixel - centre;

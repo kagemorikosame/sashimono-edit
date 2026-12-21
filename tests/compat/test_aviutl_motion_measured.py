@@ -508,6 +508,9 @@ class TestDissolveAtPreviewQuality:
         # 書き出しより 4 分の 1 ほど減った（#645 のレビュー） 直した後は 1/4 画質の丸めで 1.6 割ほど
         full_sum, full_area = self._stats(gl, 1)
         light_sum, light_area = self._stats(gl, divisor)
+        # 粒子化が何も描かなくなると両方 0 で比べが成り立つので、等倍に絵があるかを先に見る
+        assert full_sum > 0
+        assert full_area > 0
         assert light_sum == pytest.approx(full_sum, rel=0.1)
         assert light_area == pytest.approx(full_area, rel=0.2)
 
@@ -678,6 +681,105 @@ class TestExactBoxAfterReshaping:
         light = _render_at(gl, (expand, effect), 0, 4)
         assert full.max() > 200
         assert light.sum() * 16 == pytest.approx(full.sum(), rel=0.3)
+
+
+def _centroid(image: np.ndarray, axis: int) -> float:
+    """明るさで重みを付けた重心（画素 ``axis`` が 0 なら縦、1 なら横）"""
+    weight = image[..., 0]
+    where = np.arange(weight.shape[axis], dtype=float)
+    where = where[:, None] if axis == 0 else where[None, :]
+    return float((weight * where).sum() / weight.sum())
+
+
+class TestStepsAtPreviewQuality:
+    """画素の刻みで動く物（震える・リール回転）を、画面の画素で刻んでから縮める"""
+
+    def test_a_tremble_of_one_pixel_still_moves(self, gl: OffscreenGLContext) -> None:
+        # 振幅（px）は縮めて届く 縮めたまま整数を選ぶと、振幅 1 が 1/4 画質で 0 に丸まり、
+        # 等倍で -1〜1 画素揺れる絵が止まった（#645 のレビュー）
+        effect, _ = _mapped("震える", 振幅="1.0", 角度="0.0", 間隔="0.0")
+        xs = [_centroid(_render_at(gl, (effect,), frame, 4), 1) for frame in range(8)]
+        assert max(xs) - min(xs) >= 0.2
+
+    def test_the_reel_steps_like_the_export_shrunk(self, gl: OffscreenGLContext) -> None:
+        # 送りを合成の画素で丸めると、等倍で 1 画素送るフレームが 1/4 画質では 0 に丸まり、
+        # 等倍を縮めた絵から合成の 0.25〜0.5 画素ずれた（#645 のレビュー） 直した後は手元の GPU で
+        # 0.06、llvmpipe で 0.12 まで
+        effect, _ = _mapped("リール回転", 回転数="1", ブラー="0.0", 横回転="0")
+        clip_top = registry.require("crop").create(bottom=50.0)
+        for frame in (8, 9, 10, 11):
+            full = _render_at(gl, (clip_top, effect), frame, 1)
+            light = _render_at(gl, (clip_top, effect), frame, 4)
+            shrunk = _shrunk(full, 4)
+            assert _centroid(light, 0) == pytest.approx(_centroid(shrunk, 0), abs=0.15), frame
+
+
+class TestExactBoxGuards:
+    """丸める前の入れ物を測れないときは測らず、測った物は作り直した絵ごとに測り直す"""
+
+    @staticmethod
+    def _recording(monkeypatch: pytest.MonkeyPatch) -> list[object]:
+        measured: list[object] = []
+        measure = FrameRenderer._exact_box
+
+        def recorded(
+            self: FrameRenderer,
+            clip: Clip,
+            image: np.ndarray,
+            effects: tuple[Effect, ...],
+            frame: int,
+        ) -> object:
+            box = measure(self, clip, image, effects, frame)
+            measured.append(box)
+            return box
+
+        monkeypatch.setattr(FrameRenderer, "_exact_box", recorded)
+        return measured
+
+    def test_a_cut_measuring_picture_is_not_used(
+        self, gl: OffscreenGLContext, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 画面の画素の絵は一辺 MAX_CANVAS で切れる 切れた縁を範囲にすると、表示の絵には無い境を
+        # エッジ抽出が読んだ（#645 のレビュー） 上限を 600 に下げ、800 四方の図形の等倍の絵
+        # だけを切る（1/4 画質の表示の絵は 200 四方で切れない）
+        from sashimono.engine import sources
+
+        monkeypatch.setattr(sources, "MAX_CANVAS", 600)
+        measured = self._recording(monkeypatch)
+        effect, _ = _mapped("エッジ抽出", **DEFAULTS["エッジ抽出"])
+        _render_at(gl, (effect,), 0, 4, size=800)
+        assert measured == [None]
+
+    def test_a_remade_picture_is_measured_again(
+        self, gl: OffscreenGLContext, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 音声の素材を復旧すると、鍵（設定とフレーム）が同じまま表示の絵を作り直す 測った覚えを
+        # 鍵で引くと、作り直す前に測れなかった None を使い続けた（#645 のレビュー）
+        # 測れない時を作るため、1 回目だけ範囲が絵の端に触れたと見なす
+        import sashimono.engine.render.renderer as renderer_module
+
+        measured = self._recording(monkeypatch)
+        monkeypatch.setattr(renderer_module, "_touches_edge", lambda box, image: True)
+        effect, _ = _mapped("エッジ抽出", **DEFAULTS["エッジ抽出"])
+        project = Project.create(
+            ProjectSettings(width=WIDTH, height=HEIGHT, frame_rate=FrameRate(RATE))
+        )
+        clip = Clip(timeline_start=0, duration=60, source=_square(), effects=(effect,))
+        track = Track(kind=TrackKind.VIDEO, clips=(clip,))
+        project = project.with_timeline(
+            project.timeline.__class__(rate=project.rate, tracks=(track,))
+        )
+        renderer = FrameRenderer(project, context=gl, quality=RenderQuality(4))
+        try:
+            renderer.render(0)
+            monkeypatch.undo()
+            measured = self._recording(monkeypatch)
+            # 復旧したときと同じく、表示の絵だけを捨てて作り直させる
+            renderer._generated.pop(clip.id, None)
+            renderer.render(0)
+        finally:
+            renderer.close()
+        assert measured == [pytest.approx((37.5, 37.5, 62.5, 62.5))]
 
 
 class TestDissolveGrainFloor:
