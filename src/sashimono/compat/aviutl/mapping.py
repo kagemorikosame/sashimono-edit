@@ -27,7 +27,10 @@ from sashimono.compat.aviutl.motion import (
     FLAG_SCRIPT,
     Motion,
     animated_value,
+    bake_budget,
+    baked_object,
     parse_motion,
+    unkept,
 )
 from sashimono.compat.aviutl.report import CompatibilityReport, global_report
 from sashimono.compat.aviutl.text_fill import text_gradient_fill
@@ -708,10 +711,12 @@ def map_exo(
     from sashimono.compat.catalog import _layer_clip, _split_sound, _tracks_for
 
     log = report if report is not None else global_report
-    written = [
-        _bind_scene(map_object(obj, project.rate, report=log), scenes or {}, log)
-        for obj in exo.objects
-    ]
+    # 焼くキーフレームの合計を 1 回の読み込みで枠に収める（:func:`motion.bake_budget`）
+    with bake_budget():
+        written = [
+            _bind_scene(map_object(obj, project.rate, report=log), scenes or {}, log)
+            for obj in exo.objects
+        ]
     known = media or {}
     mixed = places_mixed(project)
     library = {item.id: item for item in (*project.media, *items)}
@@ -969,8 +974,17 @@ def _heard(item: MappedObject) -> bool:
 def map_object(
     obj: ExoObject, rate: FrameRate, *, report: CompatibilityReport | None = None
 ) -> MappedObject | None:
-    """1 オブジェクトをクリップへ 写せなければ ``None``"""
+    """1 オブジェクトをクリップへ 写せなければ ``None``
+
+    回る動きとスクリプトの移動方法は、オブジェクトを丸ごと焼いてみて、残る点が読み込みの枠に
+    入るかで採るか止めるかを決める（:func:`~sashimono.compat.aviutl.motion.baked_object`）
+    """
     log = report if report is not None else global_report
+    return baked_object(lambda notes: _map_object(obj, rate, notes), log)
+
+
+def _map_object(obj: ExoObject, rate: FrameRate, log: CompatibilityReport) -> MappedObject | None:
+    """:func:`map_object` の中身 ``log`` は焼いてみる間は仮の記録先"""
     content = obj.content
     if content is None:
         return None
@@ -1289,10 +1303,13 @@ def _placement(
     rate = animated_value(
         entry.params.get("拡大率"), points=points, log=log, label="描画設定の拡大率", default=100.0
     )
-    aspect = animated_value(
-        entry.params.get("縦横比"), points=points, log=log, label="描画設定の縦横比"
-    )
-    if aspect.is_animated:
+    with unkept() as stopped:
+        # 縦横比は先頭の値だけを使う 動きの点は作品に残らないので、残る点に数えない
+        aspect = animated_value(
+            entry.params.get("縦横比"), points=points, log=log, label="描画設定の縦横比"
+        )
+    # 止めて写し直したときは値に動きが残らない 止めたかどうかも見ないと、動きを捨てた記録が消える
+    if aspect.is_animated or stopped.held:
         log.note_missing("描画設定の縦横比が動く（最初の値で止める）")
     # 縦横比は正で横を、負で縦を縮める（AviUtl2 v2.1.6a で 200x200 の四角が 50 で 100x200、
     # -50 で 200x100 拡大率 200 と 50 を重ねると 200x400 だった Issue #167）
@@ -1305,26 +1322,86 @@ def _placement(
         log,
     )
     return {
-        "pos_x": animated_value(
-            entry.params.get("X"), points=points, log=log, label="描画設定の X"
-        ),
+        "pos_x": _drawn(entry, "X", points, log),
         # Y は AviUtl が下向き正 こちらは上向き正なので符号を反転する
-        "pos_y": animated_value(
-            entry.params.get("Y"),
-            points=points,
-            log=log,
-            label="描画設定の Y",
-            convert=lambda value: -value,
-        ),
+        "pos_y": _drawn(entry, "Y", points, log, convert=lambda value: -value),
         "scale": scale,
         "scale_y": scale_y,
-        "rotation": animated_value(
-            entry.params.get("回転") or entry.params.get("Z軸回転"),
-            points=points,
-            log=log,
-            label="描画設定の回転",
-        ),
+        "rotation": _drawn(entry, "Z軸回転", points, log, label="描画設定の回転"),
     }
+
+
+#: 描画設定の組 回転 と (回転) の付く移動方法は、組の相手の行も使う（#606）
+#: 1 つ目の版の 回転 は Z軸回転 の古い名前
+_DRAW_GROUPS: tuple[tuple[tuple[str, ...], ...], ...] = (
+    (("X",), ("Y",), ("Z",)),
+    (("中心X",), ("中心Y",), ("中心Z",)),
+    (("X軸回転",), ("Y軸回転",), ("回転", "Z軸回転")),
+)
+#: 角度として描く組（:data:`_DRAW_GROUPS` の何番目か） 焼いた角度を ±180 で折り返さずにつなぐ
+_ANGULAR_GROUP = 2
+
+
+def _drawn_label(names: tuple[str, ...]) -> str:
+    """描画設定の項目を出力するときの名前 :func:`_placement` が渡す名前とそろえる
+
+    組の相手の ランダム移動 は、この名前を乱数の種に使う 出力と違う名前で相手を作ると、回る軸が
+    前提にした相手の動きと、出力された相手の動きが食い違う（PR #647 の CodeRabbit の指摘）
+    """
+    return "描画設定の回転" if "回転" in names else f"描画設定の {names[0]}"
+
+
+def _drawn(
+    entry: ExoEntry,
+    key: str,
+    points: tuple[int, ...],
+    log: CompatibilityReport,
+    *,
+    label: str | None = None,
+    convert: Callable[[float], float] | None = None,
+    default: float = 0.0,
+) -> AnimatedValue:
+    """描画設定の 1 項目を、組の相手の行も添えて読む
+
+    描画設定の項目は、どれもここを通して読む 組を添えずに :func:`animated_value` を呼ぶと、
+    回転 と (回転) の付く移動方法が組の何番目か分からず、1 つ目の決まりで動く（回転 の Z が
+    0 から 300 へ動いて縮んだ AviUtl2 は Z を始めの値のまま動かさない #606 の m7rt03）
+    """
+
+    def raw(names: tuple[str, ...]) -> str | None:
+        # 前の名前（回転）に値があればそちらを使い、無いか空なら新しい名前を見る
+        # 空の新しい名前が値のある前の名前を隠すと、読めない値として 0 度になる
+        # （PR #647 の CodeRabbit の指摘）
+        present = [entry.params[name] for name in names if name in entry.params]
+        for found in present:
+            if found.strip():
+                return found
+        return present[0] if present else None
+
+    for number, group in enumerate(_DRAW_GROUPS):
+        for axis, names in enumerate(group):
+            if key in names:
+                lines = tuple(raw(each) for each in group)
+                return animated_value(
+                    lines[axis],
+                    points=points,
+                    log=log,
+                    label=label or f"描画設定の {key}",
+                    convert=convert,
+                    default=default,
+                    group=lines,
+                    axis=axis,
+                    angular=number == _ANGULAR_GROUP,
+                    labels=tuple(_drawn_label(each) for each in group),
+                )
+    return animated_value(
+        entry.params.get(key),
+        points=points,
+        log=log,
+        label=label or f"描画設定の {key}",
+        convert=convert,
+        default=default,
+    )
 
 
 #: 横の拡大率が 0 のときに割る数 AviUtl2 では幅が無くなって何も映らない 変形の縦の比を
@@ -1338,6 +1415,8 @@ def _axis_scales(
     tall: AnimatedValue,
     label: str,
     log: CompatibilityReport,
+    *,
+    wide_held: bool = False,
 ) -> tuple[AnimatedValue, AnimatedValue]:
     """拡大率と縦横別の拡大率（どれも %）を、変形の ``scale`` と ``scale_y`` へ
 
@@ -1347,9 +1426,10 @@ def _axis_scales(
     こちらは 400x800 だった Issue #167 YMM4 の #166 と同じ誤り）
 
     ``scale_y`` は縦と横の比なので、横が動くと 1 本の値で表せない 横が動くときは最初の値で
-    止めて記録に残す 拡大率と縦は動いたまま写せる
+    止めて記録に残す 拡大率と縦は動いたまま写せる ``wide_held`` は横の動きを焼かずに止めたか
+    （:class:`~sashimono.compat.aviutl.motion.Unkept`） 止めた値には動きが残らない
     """
-    if wide.is_animated:
+    if wide.is_animated or wide_held:
         log.note_missing(f"{label}の横の拡大率が動く（最初の値で止める）")
     across = wide.static / 100.0
     if any(_turns_negative(value) for value in (rate, wide, tall)):
@@ -1391,7 +1471,11 @@ def _zoom_filter(
             default=100.0,
         )
 
-    scale, scale_y = _axis_scales(read("拡大率"), read("X"), read("Y"), entry.name, log)
+    rate = read("拡大率")
+    with unkept() as stopped:
+        # 横の拡大率は先頭の値だけを使う（:func:`_axis_scales`） 動きの点は作品に残らない
+        wide = read("X")
+    scale, scale_y = _axis_scales(rate, wide, read("Y"), entry.name, log, wide_held=stopped.held)
     handled = {"拡大率", "X", "Y"}
     # Z は奥行きの拡大 板のままの絵には効かない 100 のままなら写せたことにする
     # （実物の配布物の 拡大率 は X Y Z がどれも 100 で書かれていた）
@@ -1424,10 +1508,12 @@ def _clip_recentre(
         return None
     amounts: dict[str, float] = {}
     for key in ("上", "下", "左", "右"):
-        value = animated_value(
-            entry.params.get(key), points=points, log=log, label=f"{entry.name}の{key}"
-        )
-        if value.is_animated:
+        with unkept() as stopped:
+            # 切る量は先頭の値だけを使う 動きの点は作品に残らない
+            value = animated_value(
+                entry.params.get(key), points=points, log=log, label=f"{entry.name}の{key}"
+            )
+        if value.is_animated or stopped.held:
             log.note_missing(f"{entry.name}の中心の位置を変更で切る量が動く（最初の値で止める）")
         amounts[key] = value.static
     transform = registry.get("transform")
@@ -1449,6 +1535,48 @@ def _varies(motion: Motion) -> bool:
     return motion.moves or bool(motion.flags & (FLAG_EXPRESSION | FLAG_SCRIPT))
 
 
+#: 項目の組が決まっているフィルタ 書かれていない軸があっても、残りの軸は組の中の位置で動く
+#: 書かれた項目の数で組を見分けると、回転 の Z だけが書かれたときに組にならず、Z が組の
+#: 1 つ目の決まりで回る（PR #647 の CodeRabbit の指摘） 書かれていない軸は 0 と見る
+_FILTER_AXES: dict[str, tuple[str, ...]] = {
+    "回転": ("X", "Y", "Z"),
+    "座標": ("X", "Y", "Z"),
+}
+
+#: 項目がどれも角度のフィルタ 項目の名前に 回転 が入っていなくても角度として描く
+#: （回転 の Z を 170 から 190 へ 直線移動(回転) にすると、180 を越えて -180 へ折り返さずに
+#: 回る PR #647 の CodeRabbit の指摘）
+_ANGULAR_FILTERS = frozenset({"回転"})
+
+
+def _angular(entry: ExoEntry, source: str) -> bool:
+    """フィルタの項目が角度か フィルタの意味か項目の名前で決める"""
+    return entry.name in _ANGULAR_FILTERS or "回転" in source
+
+
+def _axis_group(
+    params: dict[str, str], key: str, known: tuple[str, ...] = ()
+) -> tuple[tuple[str | None, ...] | None, int, tuple[str, ...]]:
+    """``key`` の属する X Y Z の組の行の並びと、その中で何番目かと、組の項目の名前
+
+    組でなければ ``(None, 0, ())`` ``known`` はフィルタの決まった組（:data:`_FILTER_AXES`）
+    ``key`` がその中にあれば、書かれた軸の数によらず組にする 書かれていない軸は ``None``
+
+    AviUtl2 の 回転 と (回転) の付く移動方法は組の相手の値も使う（#606） 組は名前の頭か末尾の
+    X Y Z だけが違う項目（``中心X`` ``中心Y`` ``中心Z`` ``X軸回転`` ``Y軸回転`` ``Z軸回転``）
+    """
+    if key in known:
+        return tuple(params.get(name) for name in known), known.index(key), known
+    if not key:
+        return None, 0, ()
+    for head, letter, tail in ((key[:-1], key[-1], ""), ("", key[0], key[1:])):
+        if letter in "XYZ":
+            names = [head + each + tail for each in "XYZ"]
+            if sum(name in params for name in names) >= 2:
+                return tuple(params.get(name) for name in names), "XYZ".index(letter), tuple(names)
+    return None, 0, ()
+
+
 def _spec_value(
     spec: ParameterSpec,
     raw: str,
@@ -1456,6 +1584,10 @@ def _spec_value(
     log: CompatibilityReport,
     label: str,
     convert: Callable[[float], float] | None = None,
+    group: tuple[str | None, ...] | None = None,
+    axis: int = 0,
+    angular: bool = False,
+    labels: tuple[str, ...] | None = None,
 ) -> ParamInput:
     """仕様に合わせて値を渡す形へ
 
@@ -1463,6 +1595,7 @@ def _spec_value(
     :class:`AnimatedValue` に包むと、``coerce`` が型違いとして既定値へ落とす
 
     ``convert`` は対応表が持つ値の直し（Y の向きなど） 直してから範囲へ収める
+    ``group`` と ``axis`` は :func:`_axis_group` が返す組 ``angular`` は角度として描く項目か
     """
     motion = parse_motion(raw)
     if isinstance(spec, TrackSpec | ValueSpec):
@@ -1480,7 +1613,16 @@ def _spec_value(
             return value
         adjust = spec.clamp if convert is None else (lambda value: spec.clamp(convert(value)))
         return animated_value(
-            raw, points=points, log=log, label=label, convert=adjust, default=spec.default
+            raw,
+            points=points,
+            log=log,
+            label=label,
+            convert=adjust,
+            default=spec.default,
+            group=group,
+            axis=axis,
+            angular=angular,
+            labels=labels,
         )
     if isinstance(spec, ColorSpec):
         # エイリアスの色は ``ffd400`` のような 16 進の文字 そのまま渡すと
@@ -2419,8 +2561,11 @@ def _appearance_extras(
         return
 
     if entry.name == "起き上がって登場":
-        if entry.number("勢い") != 0.0:
-            log.note_missing("起き上がって登場の勢い")
+        # 奥へ寝かせて、勢い で行き過ぎて揺れる AviUtl2 の動き（#606） 時間の曲線も自前で持つ
+        # 書かれていなければ AviUtl2 の既定（勢い 2）で動く 0 にすると揺れが消える
+        params["manner"] = "aviutl"
+        if not _put_raw(definition, params, "force", entry, "勢い", points, log):
+            _put(definition, params, "force", 2.0)
         return
 
     if entry.name == "弾んで登場":
@@ -2432,10 +2577,12 @@ def _appearance_extras(
         return
 
     if entry.name == "何処からともなく登場":
+        # フレームごとにばらばらの帯が出る AviUtl2 の動き（#606） ぼかし は帯に沿うぶれの長さ
+        params["manner"] = "aviutl"
         _put_raw(definition, params, "radius", entry, "ぼかし", points, log)
-        if entry.number("位置") != 0.0:
-            log.note_missing("何処からともなく登場の位置（ずれながら出る）")
-        del points
+        # 位置 が書かれていなければ AviUtl2 の既定（1.5）でずれる
+        if not _put_raw(definition, params, "spread", entry, "位置", points, log):
+            _put(definition, params, "spread", 1.5)
         return
 
 
@@ -2479,8 +2626,20 @@ def _put_raw(
     raw = entry.params.get(source)
     if spec is None or raw is None:
         return False
+    group, axis, members = _axis_group(entry.params, source, _FILTER_AXES.get(entry.name, ()))
     params[spec.name] = spec.coerce(
-        _spec_value(spec, raw, points, log, f"{entry.name}の{source}", convert=convert)
+        _spec_value(
+            spec,
+            raw,
+            points,
+            log,
+            f"{entry.name}の{source}",
+            convert=convert,
+            group=group,
+            axis=axis,
+            angular=_angular(entry, source),
+            labels=tuple(f"{entry.name}の{member}" for member in members),
+        )
     )
     return True
 
@@ -2544,6 +2703,9 @@ def _filter(
         target = names.get(source_name)
         if target is not None:
             handled.add(source_name)
+            group, axis, members = _axis_group(
+                entry.params, source_name, _FILTER_AXES.get(entry.name, ())
+            )
             for field in (target.name, target.also):
                 spec = definition.spec(field) if field is not None else None
                 if spec is not None:
@@ -2555,6 +2717,10 @@ def _filter(
                             log,
                             f"{entry.name}の{source_name}",
                             convert=target.convert,
+                            group=group,
+                            axis=axis,
+                            angular=_angular(entry, source_name),
+                            labels=tuple(f"{entry.name}の{member}" for member in members),
                         )
                     )
             continue

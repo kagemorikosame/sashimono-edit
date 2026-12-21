@@ -568,6 +568,20 @@ class TestShelf:
         )
 
 
+#: 回転 で動く 1 つ 枠を小さくすると、焼く点が多すぎて止まる（PR #647）
+_OBJECT_SPIN = """[Object]
+frame=0,59
+[Object.0]
+effect.name=テキスト
+サイズ=64.00
+テキスト=あ
+[Object.1]
+effect.name=標準描画
+X=0,100,回転,0|360
+合成モード=通常
+"""
+
+
 class TestImportObjects:
     def test_a_crowded_layer_goes_to_new_tracks_in_front(
         self, host: FakeHost, tmp_path: Path
@@ -594,6 +608,69 @@ class TestImportObjects:
         assert _sizes_in_new_tracks(host, before) == [40.0, 80.0]
         run(host, "undo")
         assert host.document.project == before
+
+    def test_motions_held_still_by_the_budget_are_counted(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 焼く点が多すぎて止めた物を返さないと、AI は動くはずの物が止まったまま読み込めたと答える
+        # 止めた物が無ければ返さない
+        from sashimono.compat.aviutl import motion
+
+        source = tmp_path / "回る.object"
+        source.write_text(_OBJECT_SPIN, encoding="utf-8")
+        assert "stopped_motions" not in run(_empty_host(), "import_objects", path=str(source))
+        monkeypatch.setattr(motion, "_BAKE_BUDGET", 3)
+        result = run(_empty_host(), "import_objects", path=str(source))
+        assert result["placed"] == 1
+        assert result["stopped_motions"] == 1
+
+    def test_an_import_too_large_to_save_is_reported(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 回る動きを焼いて保存の上限を越えたのに返さないと、AI は読み込めたと答え、保存で断られる
+        from sashimono.core.io import serialize
+
+        source = tmp_path / "回る.object"
+        source.write_text(_OBJECT_SPIN, encoding="utf-8")
+        assert "too_large_to_save" not in run(_empty_host(), "import_objects", path=str(source))
+        monkeypatch.setattr(serialize, "PROJECT_SIZE_LIMIT", 1000)
+        result = run(_empty_host(), "import_objects", path=str(source))
+        assert result["too_large_to_save"] is True
+
+    def test_an_import_whose_size_cannot_be_measured_still_returns_its_clips(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 大きさを測るのに失敗して例外を返すと、置けたのにクリップの ID が返らず、やり直すと
+        # 二重に置く 置いた結果は返し、測れなかったことだけ添える
+        from sashimono.core.io import serialize
+
+        def exhausted(*_args: object, **_kwargs: object) -> str:
+            raise MemoryError
+
+        source = tmp_path / "回る.object"
+        source.write_text(_OBJECT_SPIN, encoding="utf-8")
+        monkeypatch.setattr(serialize, "json_text", exhausted)
+        host = _empty_host()
+        result = run(host, "import_objects", path=str(source))
+        assert result["placed"] == 1
+        assert result["size_unchecked"] is True
+        assert "too_large_to_save" not in result
+        assert len(result["clip_ids"]) == 1
+
+    def test_an_import_of_curves_alone_also_checks_the_size(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 補間移動の曲線も作品を大きくする 焼いた点が無いからと確かめないと、保存で初めて断られる
+        from sashimono.core.io import serialize
+
+        source = tmp_path / "曲線.object"
+        source.write_text(
+            "[Object]\nframe=0,30,59\n[Object.0]\neffect.name=テキスト\nサイズ=64.00\nテキスト=あ\n"
+            "[Object.1]\neffect.name=標準描画\nX=0,100,0,補間移動,0\n合成モード=通常\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(serialize, "PROJECT_SIZE_LIMIT", 1000)
+        assert run(_empty_host(), "import_objects", path=str(source))["too_large_to_save"] is True
 
     def test_media_and_clips_undo_together(self, tmp_path: Path) -> None:
         # 壊れると、戻したときに使われていない素材だけが素材一覧に残る
