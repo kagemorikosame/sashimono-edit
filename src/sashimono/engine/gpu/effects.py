@@ -594,6 +594,7 @@ class EffectProcessor:
             checked=lambda name: _checked(definition, effect, name),
             pivot=lambda: self._pivot(definition, effect, frame),
             placed=self._object,
+            buffer=(0.0, 0.0, float(self.width), float(self.height)),
         )
 
     def _pivot(

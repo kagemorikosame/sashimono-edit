@@ -1328,3 +1328,65 @@ class TestReviewedSixthFollowUp:
         (row,) = listed["effects"]
         names = {parameter["name"]: parameter for parameter in row["parameters"]}
         assert names["alpha"]["type"] == "check"
+
+
+class TestAlphaInversionEdges:
+    """透明度を反転した後の入れ物の範囲（PR #649 の 6 回目の後に残した物）"""
+
+    def test_the_edges_after_alpha_inversion_are_the_whole_buffer(self) -> None:
+        """透明度を反転したらバッファ全体が絵になる 裏返すだけなら前と同じく縁を裏返す"""
+        from sashimono.effects.edges import EdgeStep, PictureEdges
+
+        flip = registry.require("flip")
+        assert flip.moves_edges is not None
+        checks = {"alpha": True}
+        step = EdgeStep(
+            number=lambda name: 0.0,
+            checked=lambda name: checks.get(name, False),
+            pivot=lambda: (16.0, 16.0),
+            placed=(0.0, 0.0, 32.0, 32.0),
+            buffer=(0.0, 0.0, 48.0, 40.0),
+        )
+        cropped = PictureEdges((8.0, 0.0, 32.0, 32.0), (0.5, 0.5, 0.5, 0.5))
+        moved = flip.moves_edges(cropped, step)
+        assert moved is not None
+        assert moved.box == (0.0, 0.0, 48.0, 40.0)
+        checks.update(alpha=False, horizontal=True)
+        turned = flip.moves_edges(cropped, step)
+        assert turned is not None
+        assert turned.box == (0.0, 0.0, 24.0, 32.0)
+
+    def test_a_crop_then_alpha_inversion_makes_the_whole_buffer_the_picture(
+        self, gl: OffscreenGLContext
+    ) -> None:
+        """切った後で透明度を反転すると、後ろの効果が読む入れ物（u_picture）はバッファ全体
+
+        切った範囲のままだと、ノイズ除去 と インターレース解除 が不透明になった切り口の外を
+        読まずに切り口の画素を読み直し、変形は縁の外を透明として扱う
+        """
+        from sashimono.engine.gpu.effects import EffectProcessor
+        from sashimono.engine.gpu.glutil import ScreenQuad, Texture
+
+        image = np.full((32, 32, 4), 255, dtype=np.uint8)
+        with gl:
+            quad = ScreenQuad()
+            processor = EffectProcessor(32, 32, quad)
+            texture = Texture(32, 32)
+            try:
+                texture.upload(image)
+                processor.apply(
+                    texture,
+                    (
+                        registry.require("crop").create(left=8.0),
+                        registry.require("flip").create(horizontal=False, alpha=True),
+                    ),
+                    frame=0,
+                    fps=30.0,
+                )
+                assert processor._picture() == (0.0, 0.0, 32.0, 32.0)
+                assert processor._edges is not None
+                assert processor._edges.box == (0.0, 0.0, 32.0, 32.0)
+            finally:
+                texture.release()
+                processor.release()
+                quad.release()

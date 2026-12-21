@@ -21,6 +21,7 @@ __all__ = [
     "PictureEdges",
     "cropped_edges",
     "flipped_edges",
+    "inverted_edges",
     "placed_edges",
     "staying_edges",
     "transformed_edges",
@@ -55,6 +56,8 @@ class EdgeStep:
     pivot: Callable[[], tuple[float, float]]
     #: 絵の置かれた範囲（``u_object``） 変形では動かない
     placed: _Box
+    #: エフェクトが書くバッファ全体 省くと置かれた範囲（バッファを知らない試験や道具）
+    buffer: _Box | None = None
 
     @property
     def center(self) -> tuple[float, float]:
@@ -107,6 +110,21 @@ def cropped_edges(edges: PictureEdges, step: EdgeStep) -> PictureEdges:
     return replace(
         edges, box=(box[0], box[1], box[2], box[3]), soft=(soft[0], soft[1], soft[2], soft[3])
     )
+
+
+def inverted_edges(edges: PictureEdges, step: EdgeStep) -> PictureEdges:
+    """反転の後の縁 透明度を反転したら、バッファ全体が絵になる
+
+    透明だった所（絵の外・切った所）が不透明に変わるので、前の縁のままだと後ろの効果が
+    入れ物を前の絵の大きさと取り違える ノイズ除去 と インターレース解除 は前の範囲の外を
+    読まずに端の画素を読み直し、変形は前の縁の外を透明として扱う 裏返すだけなら
+    :func:`flipped_edges` と同じ
+    """
+    if not step.checked("alpha"):
+        return flipped_edges(edges, step)
+    whole = step.buffer if step.buffer is not None else step.placed
+    # バッファの端は四角で切れるのでなまらない シェーダはバッファの画素を全部書き換えている
+    return PictureEdges(whole, (0.5, 0.5, 0.5, 0.5))
 
 
 def staying_edges(edges: PictureEdges, _step: EdgeStep) -> PictureEdges:
