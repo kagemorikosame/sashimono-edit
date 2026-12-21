@@ -2254,6 +2254,7 @@ _FIXED_PARAMS: dict[str, dict[str, ParamValue]] = {
     "発光": {"manner": "aviutl_light"},
     "色ずれ": {"manner": "aviutl"},
     "ノイズ": {"manner": "aviutl"},
+    "ルミナンスキー": {"manner": "aviutl"},
 }
 
 #: AviUtl2 のグローの 形状 の名前（本体の文字列から拾い、1 つずつ描かせて確かめた #597）

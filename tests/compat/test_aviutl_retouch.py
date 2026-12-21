@@ -1631,3 +1631,58 @@ class TestReviewedSeventh:
         invert = registry.require("flip").create(horizontal=False, alpha=True)
         image = draw(_over_white(invert)).astype(int)
         assert image[..., :3].min() > 225
+
+
+class TestCheckedInAviUtl2:
+    """PR #649 の 7 回目の後に AviUtl2 で確かめた物（f6lk01〜05）"""
+
+    @pytest.mark.parametrize(
+        ("values", "expected"),
+        [
+            # 白・128 の灰・40 の灰の不透明度 AviUtl2 が描いた色（黒の地）を元の値で割った物
+            ({}, (1.0, 1.0, 0.0)),
+            ({"基準輝度": 1024.0}, (1.0, 1.0, 0.25)),
+            ({"輝度範囲": 2048.0}, (1.0, 1.0, 0.31)),
+            ({"モード": "明るい部分を透過"}, (0.0, 0.98, 1.0)),
+        ],
+    )
+    def test_the_luminance_key_cuts_like_aviutl2(
+        self, gl: OffscreenGLContext, values: dict[str, float | str], expected: tuple[float, ...]
+    ) -> None:
+        """ルミナンスキー は sRGB の値で見て、基準輝度は残し、抜く側へ 輝度範囲 の幅で薄くする
+
+        標準の輝度キーの効き方（線形の明るさで基準の前後をなめらかに）では、128 の灰が消えた
+        """
+        from OpenGL import GL
+
+        from sashimono.engine.gpu.effects import EffectProcessor
+        from sashimono.engine.gpu.glutil import ScreenQuad, Texture
+
+        image = np.zeros((8, 24, 4), dtype=np.uint8)
+        for column, value in enumerate((255, 128, 40)):
+            image[:, column * 8 : column * 8 + 8, :3] = value
+        image[..., 3] = 255
+        effects = script_filter_effects("ルミナンスキー", dict(values))
+        with gl:
+            quad = ScreenQuad()
+            processor = EffectProcessor(24, 8, quad)
+            texture = Texture(24, 8)
+            try:
+                texture.upload(image)
+                result = processor.apply(texture, effects, frame=0, fps=30.0)
+                result.bind()
+                data = GL.glReadPixels(0, 0, 24, 8, GL.GL_RGBA, GL.GL_FLOAT)
+                pixels = np.frombuffer(data, dtype=np.float32).reshape(8, 24, 4)
+                GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
+            finally:
+                texture.release()
+                processor.release()
+                quad.release()
+        alphas = tuple(float(pixels[4, column * 8 + 4, 3]) for column in range(3))
+        assert alphas == pytest.approx(expected, abs=0.02)
+
+    def test_a_luminance_key_placed_by_hand_keeps_the_native_manner(self) -> None:
+        """手で置いた輝度キーは前からの効き方 読み込んだ ルミナンスキー だけが AviUtl2 の効き方"""
+        assert registry.require("luminance_key").create().params["manner"] == "native"
+        (effect,) = script_filter_effects("ルミナンスキー", {})
+        assert effect.params["manner"] == "aviutl"

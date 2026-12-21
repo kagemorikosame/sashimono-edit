@@ -1005,6 +1005,9 @@ SIXTH_DEFAULTS: dict[str, list[str]] = {
     "反転": filter_block(
         "反転", 上下反転="0", 左右反転="0", 輝度反転="0", 色相反転="0", 透明度反転="0"
     ),
+    "ルミナンスキー": filter_block(
+        "ルミナンスキー", 基準輝度="2048", 輝度範囲="512", モード="暗い部分を透過"
+    ),
 }
 
 
@@ -1038,6 +1041,7 @@ def probes_sixth(folder: Path) -> tuple[Probe, ...]:
     steps = image((folder / "steps.png").resolve())
     impulse = image((folder / "impulse.png").resolve())
     fields = image((folder / "fields.png").resolve())
+    luma = image((folder / "luma.png").resolve())
     grey = square(300, "808080")
     white = square(200)
     found: list[Probe] = []
@@ -1216,6 +1220,26 @@ def probes_sixth(folder: Path) -> tuple[Probe, ...]:
     add("f6sc11_alpha", white, alpha)
     add("f6iv01_alpha", white, _with(d["反転"], 透明度反転="1"))
     add("f6iv02_off_alpha", white, of, _with(d["反転"], 透明度反転="1"))
+    # クリッピング の後ろの 透明度反転（PR #649 の 7 回目の後） 切った所が透明のままか、
+    # 白く不透明になるか（オフスクリーン描画の後ろの画面の残りと同じか）を読む
+    cut = _with(clip, 上="0", 左="60")
+    add("f6ci01_crop_alpha", white, cut, _with(d["反転"], 透明度反転="1"))
+    add("f6ci02_crop_lua_alpha", white, cut, alpha)
+    add(
+        "f6ci03_lua_crop_alpha",
+        white,
+        _with(
+            sc, スクリプト='obj.effect("クリッピング","左",60) obj.effect("反転","透明度反転",1)'
+        ),
+    )
+    # ルミナンスキー の 基準輝度 と 輝度範囲 の単位 白・中間の灰・暗い灰の升で抜け方を読む
+    # 黒の地へ書き出すので、黒の升は抜けても残っても同じに見える 暗い升は 40 にした
+    lk = d["ルミナンスキー"]
+    add("f6lk01_default", luma, lk)
+    add("f6lk02_lua_default", luma, _with(sc, スクリプト='obj.effect("ルミナンスキー")'))
+    add("f6lk03_bright_out", luma, _with(lk, モード="明るい部分を透過"))
+    add("f6lk04_low", luma, _with(lk, 基準輝度="1024"))
+    add("f6lk05_wide", luma, _with(lk, 輝度範囲="2048"))
     return tuple(found)
 
 
@@ -1323,10 +1347,14 @@ PATCH_COLOURS = ((128, 128, 128), (200, 100, 50), (50, 150, 220))
 PATCH = 100
 
 
-def patches_png() -> bytes:
+#: ルミナンスキー の見本の升（白・中間の灰・暗い灰） 升の場所は :data:`PATCH_COLOURS` と同じ
+LUMA_COLOURS = ((255, 255, 255), (128, 128, 128), (40, 40, 40))
+
+
+def patches_png(colours: tuple[tuple[int, int, int], ...] = PATCH_COLOURS) -> bytes:
     rows = []
     for _ in range(PATCH):
-        row = b"".join(bytes(colour) * PATCH for colour in PATCH_COLOURS)
+        row = b"".join(bytes(colour) * PATCH for colour in colours)
         rows.append(b"\x00" + row)
     return _png(PATCH * len(PATCH_COLOURS), PATCH, b"".join(rows))
 
@@ -1439,6 +1467,7 @@ def command_build(
     folder = work / "probes"
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "patches.png").write_bytes(patches_png())
+    (folder / "luma.png").write_bytes(patches_png(LUMA_COLOURS))
     (folder / "dots.png").write_bytes(dots_png())
     (folder / "blue.png").write_bytes(blue_png())
     (folder / "greys.png").write_bytes(greys_png())
