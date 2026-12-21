@@ -517,6 +517,26 @@ def _spin_filter(line: str) -> str:
     return _object("X=0") + f"[Object.2]\neffect.name=回転\nX={line}\nY={line}\nZ={line}\n"
 
 
+class TestSpinFilterAxes:
+    """回転 フィルタの X Y Z は、書かれた数によらず決まった組の角度（PR #647 のレビュー）"""
+
+    def test_z_alone_stays_the_third_axis(self) -> None:
+        # Z だけが書かれても組の 3 番目 組にしないと、Z が 1 つ目の決まりで 0 と 100 の間を回る
+        body = _object("X=0") + "[Object.2]\neffect.name=回転\nZ=0,100,回転,0|360\n"
+        item, _, _ = _in_budget(None, body)
+        turn = _param(item, "rotation")
+        assert [turn.at(frame) for frame in (0, 15, 30, 45, 59)] == [0.0] * 5
+
+    def test_every_axis_is_an_angle(self) -> None:
+        # 回転 フィルタの項目は名前に 回転 が無くても角度 170 から 190 は 180 を越えて回る
+        # 角度として描かないと、180 から -180 へ折り返して途中が 0 になる
+        body = _object("X=0") + (
+            "[Object.2]\neffect.name=回転\nX=0\nY=0\nZ=170,190,直線移動(回転),0\n"
+        )
+        item, _, _ = _in_budget(None, body)
+        assert abs(_param(item, "rotation").at(29.5)) == pytest.approx(180.0, abs=1.0)
+
+
 class TestObjectBaking:
     """焼く点の枠は、オブジェクトを丸ごと焼いてみて実際に残る点で決める（PR #647 のレビュー）"""
 
@@ -611,6 +631,43 @@ class TestObjectBaking:
         _in_budget(None, _object("X=0,60,直線移動(回転),0\nY=-300,300,ランダム移動,0|15"))
         assert len(seen) == 2
         assert len(set(seen)) == 1
+
+    def test_values_kept_only_for_their_first_value_are_not_counted(self) -> None:
+        # 縦横比 は先頭の値だけを使う 捨てる点を残る点に数えると、枠に入る X まで止まる
+        body = _object("X=0,0.1,直線移動(回転),0\n縦横比=0,100,回転,0|360")
+        item, _, tally = _in_budget(3, body)
+        assert len(_param(item, "pos_x").keyframes) == 3
+        assert tally.stopped == 0
+        assert tally.baked == 3
+
+    def test_a_zoom_filter_width_is_not_counted(self) -> None:
+        # 拡大率 の X も先頭の値だけを使う（横が動くと 1 本の値で表せない）
+        body = _object("X=0,0.1,直線移動(回転),0") + (
+            "[Object.2]\neffect.name=拡大率\n拡大率=100\nX=0,100,回転,0|360\nY=100\nZ=100\n"
+        )
+        item, _, tally = _in_budget(3, body)
+        # 拡大率 も変形で写すので、描画設定の変形（後ろ）の X を見る
+        assert len(_animated(item.clip.effects[-1].params["pos_x"]).keyframes) == 3
+        assert tally.stopped == 0
+
+    def test_a_turn_that_overflows_holds_its_first_value(self) -> None:
+        # 値と差が有限でも、回して中心を足すと無限になりうる 作品の読み込みは無限を断るので、
+        # そのまま置くと保存できた作品を開き直せない 透明度 は範囲を確かめずにクリップへ渡る
+        start = "17" + "0" * 307
+        end = "1" + "0" * 308
+        item, report, _ = _in_budget(None, _object(f"透明度={start},{end},回転,0|360"))
+        opacity = item.clip.opacity
+        assert math.isfinite(opacity.static)
+        assert all(math.isfinite(keyframe.value) for keyframe in opacity.keyframes)
+        assert any("値が大きすぎる" in line for line in report.lines())
+
+    def test_an_overflowing_axis_holds_its_first_value(self) -> None:
+        start = "17" + "0" * 307
+        end = "1" + "0" * 308
+        report = CompatibilityReport()
+        value = animated_value(f"{start},{end},回転,0|360", points=(0, 59), log=report, label="X")
+        assert value == AnimatedValue(float(start))
+        assert any("値が大きすぎる" in line for line in report.lines())
 
     def test_an_endless_curve_handle_becomes_a_line(self) -> None:
         # 値がすべて有限でも、ごく小さい差で割ると制御点が無限になる 作品を開くときは無限の

@@ -51,6 +51,7 @@ __all__ = [
     "baked_object",
     "from_aviutl1",
     "parse_motion",
+    "unkept",
 ]
 
 #: ``値,値,…[,移動方法,旗[|設定値]]``
@@ -303,6 +304,10 @@ def animated_value(
 
     if motion.method in _SCRIPTED and not motion.flags & FLAG_EXPRESSION:
         scripted = _scripted(motion, points, log, label)
+        if scripted is not None and not _finite(
+            [scale(value) for _frame, value, _how in scripted], log, label
+        ):
+            scripted = None
         if scripted is not None and not _take(len(scripted)):
             # 数えた後で枠が減ることは無いが、取るのはここ 数え方と作り方が食い違っても越えない
             _too_many(log, label)
@@ -320,7 +325,7 @@ def animated_value(
         if not spun:
             # 写せない（``None``）か、焼く枠に入らずに断った（空）
             return AnimatedValue(scale(motion.first))
-        return _baked(spun, scale, log, label)
+        return _baked(spun, scale, log, label, motion.first)
 
     # 写せるかどうかは先に見る 値が動かなくても、参照式やスクリプトなら
     # 時間で変わりうる 記録に残さないと、静止したことに気付けない
@@ -334,7 +339,7 @@ def animated_value(
             if not turned:
                 # 焼く枠に入らずに断った 記録は済んでいる
                 return AnimatedValue(scale(motion.first))
-            return _baked(turned, scale, log, label)
+            return _baked(turned, scale, log, label, motion.first)
     if not motion.moves or not usable:
         return AnimatedValue(scale(motion.first))
 
@@ -740,6 +745,10 @@ _budget: ContextVar[BakeTally | None] = ContextVar("aviutl_bake_budget", default
 _trial: ContextVar[_Trial | None] = ContextVar("aviutl_bake_trial", default=None)
 #: 焼かずに止めるオブジェクトを写している間は真
 _holding: ContextVar[bool] = ContextVar("aviutl_bake_holding", default=False)
+#: 先頭の値だけを使い、作品に残さない値を出している間は真（:func:`unkept`）
+_unkept: ContextVar[bool] = ContextVar("aviutl_bake_unkept", default=False)
+#: 組の相手の値を出している間は真（:func:`_member_values`）
+_partnering: ContextVar[bool] = ContextVar("aviutl_bake_partnering", default=False)
 
 
 @contextmanager
@@ -799,6 +808,32 @@ def baked_object[T](build: Callable[[CompatibilityReport], T], log: Compatibilit
         _holding.reset(held)
 
 
+@contextmanager
+def unkept() -> Iterator[None]:
+    """この中で出す値は先頭の値（``static``）だけを使い、作品に残さない
+
+    縦横比 や 拡大率 の X のように、動いても最初の値で止める項目は、値を出しても点が作品に残らない
+    残る点に数えると、捨てる点のせいでオブジェクトが枠に入らずに止まる（PR #647 の CodeRabbit の
+    指摘） 計算の手間は焼いてみる枠で抑えるので、焼いてみている間は枠から取るが残る点には数えない
+    止めて写し直している間は、止めた数にも記録にも足さない（どのみち先頭の値しか使わない）
+    """
+    trial = _trial.get()
+    before = trial.counting if trial is not None else True
+    if trial is not None:
+        trial.counting = False
+    # 焼いてみていない読み込みの中では、出力の枠から取らない
+    budget = _budget.set(None) if trial is None else None
+    token = _unkept.set(True)
+    try:
+        yield
+    finally:
+        _unkept.reset(token)
+        if budget is not None:
+            _budget.reset(budget)
+        if trial is not None:
+            trial.counting = before
+
+
 def _room(count: int) -> bool:
     """焼く枠に ``count`` 個が入るか 取りはしない 値を出す前に見て、入らない物の計算を省く"""
     trial = _trial.get()
@@ -854,6 +889,9 @@ def _too_many(log: CompatibilityReport, label: str) -> None:
     if trial is not None:
         trial.failed = True
         return
+    if _unkept.get():
+        # 作品に残らない値（:func:`unkept`） 止めても写す物は変わらない
+        return
     log.note_missing(f"AviUtl の回る動きを焼く点が多すぎる（先頭の値で止めた）: {label}")
     tally = _budget.get()
     if tally is not None:
@@ -865,16 +903,38 @@ def _baked(
     scale: Callable[[float], float],
     log: CompatibilityReport,
     label: str,
+    first: float,
 ) -> AnimatedValue:
-    """測った決まりで出した値を、直線で結ぶキーフレームへ 焼く枠を越えたら先頭の値で止める"""
+    """測った決まりで出した値を、直線で結ぶキーフレームへ 焼く枠を越えたら先頭の値で止める
+
+    ``first`` は行の先頭の値 点の値が数でなくなったときに止める値で、読み込んだ数なので有限
+    """
+    values = [scale(value) for _frame, value in samples]
+    if not _finite(values, log, label):
+        return AnimatedValue(scale(first))
     if not _take(len(samples)):
         _too_many(log, label)
-        return AnimatedValue(scale(samples[0][1]))
+        return AnimatedValue(values[0])
     keyframes = tuple(
-        Keyframe(frame=frame, value=scale(value), interpolation=Interpolation.LINEAR)
-        for frame, value in samples
+        Keyframe(frame=frame, value=value, interpolation=Interpolation.LINEAR)
+        for (frame, _raw), value in zip(samples, values, strict=True)
     )
     return AnimatedValue(keyframes[0].value, keyframes)
+
+
+def _finite(values: Iterable[float], log: CompatibilityReport, label: str) -> bool:
+    """作品へ渡す値がどれも有限か 有限でなければ記録して偽
+
+    入力の値と差が有限でも、回した後に中心（終わりの値）を足した値や、変換（透明度の割合など）を
+    掛けた値は無限になりうる 作品の読み込みは有限でない値を断るので、そのまま渡すと、保存は
+    できても開けない作品になる（PR #647 の CodeRabbit の指摘）
+    """
+    if _partnering.get() or all(math.isfinite(value) for value in values):
+        # 組の相手の値は作品へ渡さない 先頭の値へ置き換えると、無限の相手を前提に回る軸が
+        # 0 の相手で回ったまま記録も残らないので、そのまま返して :func:`_turn_plan` に断らせる
+        return True
+    log.note_missing(f"AviUtl の動きの値が大きすぎる（先頭の値で止めた）: {label}")
+    return False
 
 
 def _sample_count(length: int, degrees: float) -> int:
@@ -1131,6 +1191,21 @@ def _member_values(
         return lambda frame: values[0] if frame == 0 else values[-1]
     quiet = CompatibilityReport()
     trial = _trial.get()
+    partnering = _partnering.set(True)
+    try:
+        return _partner_values(raw, points, label, quiet, trial)
+    finally:
+        _partnering.reset(partnering)
+
+
+def _partner_values(
+    raw: str | None,
+    points: tuple[int, ...],
+    label: str,
+    quiet: CompatibilityReport,
+    trial: _Trial | None,
+) -> Callable[[int], float] | None:
+    """:func:`_member_values` の、行を値へする所 焼いてみている間は作った相手を取っておく"""
     if trial is None:
         # 焼いてみていない（:func:`bake_budget` の外か、直に呼ばれた） 相手の点は残さないので、
         # 出力の枠から取らない
@@ -1145,11 +1220,12 @@ def _member_values(
         trial.partners.move_to_end(key)
         return kept
     # 相手の点は焼いてみる枠から取るが、出力に残る点には数えない
+    before = trial.counting
     trial.counting = False
     try:
         animated = animated_value(raw, points=points, log=quiet, label=label)
     finally:
-        trial.counting = True
+        trial.counting = before
     if trial.failed:
         return None
     trial.partners[key] = animated.at

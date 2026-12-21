@@ -345,6 +345,28 @@ def test_an_import_that_makes_the_project_too_large_to_save_says_so(
     assert "保存できる大きさを越えました" in window.statusBar().currentMessage()
 
 
+def test_an_import_whose_size_cannot_be_measured_still_says_it_was_placed(
+    window: MainWindow, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # 大きさを測るのに失敗して例外を投げると、置けたのに完了の知らせが出ず、やり直すと二重に置く
+    from sashimono.core.io import serialize
+
+    def exhausted(*_args: object, **_kwargs: object) -> str:
+        raise MemoryError
+
+    source = _write_exo(
+        tmp_path / "回る.object",
+        "[Object]\nframe=0,59\n[Object.0]\neffect.name=テキスト\nサイズ=64.00\nテキスト=あ\n"
+        "[Object.1]\neffect.name=標準描画\nX=0,100,回転,0|360\n合成モード=通常\n",
+    )
+    _chosen_file(monkeypatch, source)
+    monkeypatch.setattr(serialize, "json_text", exhausted)
+    window.import_exo()
+    message = window.statusBar().currentMessage()
+    assert "読み込んだ" in message
+    assert "測れませんでした" in message
+
+
 def test_an_import_of_curves_alone_also_checks_the_size(
     window: MainWindow, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

@@ -1271,8 +1271,12 @@ def save_project(
     write_atomic(path, text, durable=True, expect=expect)
 
 
-def too_large_to_save(project: Project, *, saved_at: Path | None = None) -> bool:
+def too_large_to_save(project: Project, *, saved_at: Path | None = None) -> bool | None:
     """作品が保存の上限（:data:`PROJECT_SIZE_LIMIT`）を越えて、:func:`save_project` が断るか
+
+    測れなかったときは ``None`` 測るのは置き終えた後の知らせのためで、測るのに失敗して
+    （メモリが足りない など）例外を投げると、置けたのに完了の知らせもクリップの ID も返らず、
+    やり直すと二重に置く（PR #647 の CodeRabbit の指摘） 置いた結果は壊さずに、測れなかったと返す
 
     ``saved_at`` は作品のファイルの場所 通常の保存と同じく、そこから見た素材の相対の場所も
     足した形で数える 足さないと、上限の近くで「収まる」と答えた作品が保存で断られる
@@ -1280,9 +1284,13 @@ def too_large_to_save(project: Project, *, saved_at: Path | None = None) -> bool
     書き出す文字を作って数えるので、作品の大きさに比例して時間が掛かる 大きく増えうる所
     （AviUtl の回る動きや補間移動の曲線を足した読み込み）の後でだけ呼ぶ
     """
-    base = saved_at.parent.resolve() if saved_at is not None else None
-    text = json_text(project_to_dict(project, base=base))
-    return len(text.encode("utf-8", "surrogatepass")) > PROJECT_SIZE_LIMIT
+    try:
+        base = saved_at.parent.resolve() if saved_at is not None else None
+        text = json_text(project_to_dict(project, base=base))
+        return len(text.encode("utf-8", "surrogatepass")) > PROJECT_SIZE_LIMIT
+    except Exception:
+        # どの失敗でも、置いた結果を返す方を採る
+        return None
 
 
 #: 形式を上げる前の写しに足す尻（``名前.sme.bak``）

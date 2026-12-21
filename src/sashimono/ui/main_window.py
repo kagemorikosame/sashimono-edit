@@ -4695,11 +4695,17 @@ class MainWindow(QMainWindow):
                 "（動きの点が多すぎて {count} 項目を止めました 詳しくは互換性レポート）",
                 count=tally.stopped,
             )
-        if tally.grew and too_large_to_save(self.document.project, saved_at=self._path):
+        too_large: bool | None = False
+        if tally.grew:
+            too_large = too_large_to_save(self.document.project, saved_at=self._path)
+        if too_large:
             # 回る動きを焼いた点や補間移動の曲線で作品が保存の上限を越えると、読み込めたのに
             # 保存で断られる
             # 読み込みの終わりに伝えて、減らすか取り消すかを選べるようにする（PR #647）
             note += tr("（作品が保存できる大きさを越えました 減らすか取り消してください）")
+        elif too_large is None:
+            # 測れなくても置けてはいる 置けたことを伝えたうえで、保存できるか分からないと添える
+            note += tr("（作品が保存できる大きさか測れませんでした）")
         self.statusBar().showMessage(note, 6000)
 
     def show_library(self) -> None:

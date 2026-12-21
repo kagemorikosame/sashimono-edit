@@ -12568,10 +12568,16 @@ def _import_objects(host: EditorHost, arguments: dict[str, Any]) -> object:
         # 動くはずの物が止まって入ったことを AI に伝える 伝えないと、AI は読み込めたと答える
         # 止めた物が無ければ足さない（PR #647）
         result["stopped_motions"] = tally.stopped
-    if tally.grew and too_large_to_save(host.document.project, saved_at=host.project_path):
+    too_large: bool | None = False
+    if tally.grew:
+        too_large = too_large_to_save(host.document.project, saved_at=host.project_path)
+    if too_large:
         # 回る動きを焼いた点や補間移動の曲線で保存の上限を越えると、読み込めたと答えた後で
         # 保存が断られる
         result["too_large_to_save"] = True
+    elif too_large is None:
+        # 測れなくても置けてはいる 置いた結果は返し、保存できるか分からないことだけ添える
+        result["size_unchecked"] = True
     return result
 
 
@@ -15212,7 +15218,7 @@ OPERATIONS: tuple[Operation, ...] = (
             "トラックへ上下の並びのまま置く 取り消し 1 回で素材ごと戻る "
             "動きの点が多すぎて先頭の値で止めた項目があれば stopped_motions にその数を返す "
             "回る動きや補間移動の曲線を足して作品が保存できる大きさを越えれば "
-            "too_large_to_save を返す"
+            "too_large_to_save を返す 大きさを測れなかったときは size_unchecked を返す"
         ),
         schema=_schema({"path": _string("読み込むファイルの場所")}, ["path"]),
         handler=_import_objects,

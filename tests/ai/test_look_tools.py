@@ -637,6 +637,26 @@ class TestImportObjects:
         result = run(_empty_host(), "import_objects", path=str(source))
         assert result["too_large_to_save"] is True
 
+    def test_an_import_whose_size_cannot_be_measured_still_returns_its_clips(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 大きさを測るのに失敗して例外を返すと、置けたのにクリップの ID が返らず、やり直すと
+        # 二重に置く 置いた結果は返し、測れなかったことだけ添える
+        from sashimono.core.io import serialize
+
+        def exhausted(*_args: object, **_kwargs: object) -> str:
+            raise MemoryError
+
+        source = tmp_path / "回る.object"
+        source.write_text(_OBJECT_SPIN, encoding="utf-8")
+        monkeypatch.setattr(serialize, "json_text", exhausted)
+        host = _empty_host()
+        result = run(host, "import_objects", path=str(source))
+        assert result["placed"] == 1
+        assert result["size_unchecked"] is True
+        assert "too_large_to_save" not in result
+        assert len(result["clip_ids"]) == 1
+
     def test_an_import_of_curves_alone_also_checks_the_size(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

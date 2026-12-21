@@ -30,6 +30,7 @@ from sashimono.compat.aviutl.motion import (
     bake_budget,
     baked_object,
     parse_motion,
+    unkept,
 )
 from sashimono.compat.aviutl.report import CompatibilityReport, global_report
 from sashimono.compat.aviutl.text_fill import text_gradient_fill
@@ -1302,9 +1303,11 @@ def _placement(
     rate = animated_value(
         entry.params.get("拡大率"), points=points, log=log, label="描画設定の拡大率", default=100.0
     )
-    aspect = animated_value(
-        entry.params.get("縦横比"), points=points, log=log, label="描画設定の縦横比"
-    )
+    with unkept():
+        # 縦横比は先頭の値だけを使う 動きの点は作品に残らないので、残る点に数えない
+        aspect = animated_value(
+            entry.params.get("縦横比"), points=points, log=log, label="描画設定の縦横比"
+        )
     if aspect.is_animated:
         log.note_missing("描画設定の縦横比が動く（最初の値で止める）")
     # 縦横比は正で横を、負で縦を縮める（AviUtl2 v2.1.6a で 200x200 の四角が 50 で 100x200、
@@ -1464,7 +1467,11 @@ def _zoom_filter(
             default=100.0,
         )
 
-    scale, scale_y = _axis_scales(read("拡大率"), read("X"), read("Y"), entry.name, log)
+    rate = read("拡大率")
+    with unkept():
+        # 横の拡大率は先頭の値だけを使う（:func:`_axis_scales`） 動きの点は作品に残らない
+        wide = read("X")
+    scale, scale_y = _axis_scales(rate, wide, read("Y"), entry.name, log)
     handled = {"拡大率", "X", "Y"}
     # Z は奥行きの拡大 板のままの絵には効かない 100 のままなら写せたことにする
     # （実物の配布物の 拡大率 は X Y Z がどれも 100 で書かれていた）
@@ -1497,9 +1504,11 @@ def _clip_recentre(
         return None
     amounts: dict[str, float] = {}
     for key in ("上", "下", "左", "右"):
-        value = animated_value(
-            entry.params.get(key), points=points, log=log, label=f"{entry.name}の{key}"
-        )
+        with unkept():
+            # 切る量は先頭の値だけを使う 動きの点は作品に残らない
+            value = animated_value(
+                entry.params.get(key), points=points, log=log, label=f"{entry.name}の{key}"
+            )
         if value.is_animated:
             log.note_missing(f"{entry.name}の中心の位置を変更で切る量が動く（最初の値で止める）")
         amounts[key] = value.static
@@ -1522,16 +1531,38 @@ def _varies(motion: Motion) -> bool:
     return motion.moves or bool(motion.flags & (FLAG_EXPRESSION | FLAG_SCRIPT))
 
 
+#: 項目の組が決まっているフィルタ 書かれていない軸があっても、残りの軸は組の中の位置で動く
+#: 書かれた項目の数で組を見分けると、回転 の Z だけが書かれたときに組にならず、Z が組の
+#: 1 つ目の決まりで回る（PR #647 の CodeRabbit の指摘） 書かれていない軸は 0 と見る
+_FILTER_AXES: dict[str, tuple[str, ...]] = {
+    "回転": ("X", "Y", "Z"),
+    "座標": ("X", "Y", "Z"),
+}
+
+#: 項目がどれも角度のフィルタ 項目の名前に 回転 が入っていなくても角度として描く
+#: （回転 の Z を 170 から 190 へ 直線移動(回転) にすると、180 を越えて -180 へ折り返さずに
+#: 回る PR #647 の CodeRabbit の指摘）
+_ANGULAR_FILTERS = frozenset({"回転"})
+
+
+def _angular(entry: ExoEntry, source: str) -> bool:
+    """フィルタの項目が角度か フィルタの意味か項目の名前で決める"""
+    return entry.name in _ANGULAR_FILTERS or "回転" in source
+
+
 def _axis_group(
-    params: dict[str, str], key: str
+    params: dict[str, str], key: str, known: tuple[str, ...] = ()
 ) -> tuple[tuple[str | None, ...] | None, int, tuple[str, ...]]:
     """``key`` の属する X Y Z の組の行の並びと、その中で何番目かと、組の項目の名前
 
-    組でなければ ``(None, 0, ())``
+    組でなければ ``(None, 0, ())`` ``known`` はフィルタの決まった組（:data:`_FILTER_AXES`）
+    ``key`` がその中にあれば、書かれた軸の数によらず組にする 書かれていない軸は ``None``
 
     AviUtl2 の 回転 と (回転) の付く移動方法は組の相手の値も使う（#606） 組は名前の頭か末尾の
     X Y Z だけが違う項目（``中心X`` ``中心Y`` ``中心Z`` ``X軸回転`` ``Y軸回転`` ``Z軸回転``）
     """
+    if key in known:
+        return tuple(params.get(name) for name in known), known.index(key), known
     if not key:
         return None, 0, ()
     for head, letter, tail in ((key[:-1], key[-1], ""), ("", key[0], key[1:])):
@@ -2591,7 +2622,7 @@ def _put_raw(
     raw = entry.params.get(source)
     if spec is None or raw is None:
         return False
-    group, axis, members = _axis_group(entry.params, source)
+    group, axis, members = _axis_group(entry.params, source, _FILTER_AXES.get(entry.name, ()))
     params[spec.name] = spec.coerce(
         _spec_value(
             spec,
@@ -2602,7 +2633,7 @@ def _put_raw(
             convert=convert,
             group=group,
             axis=axis,
-            angular="回転" in source,
+            angular=_angular(entry, source),
             labels=tuple(f"{entry.name}の{member}" for member in members),
         )
     )
@@ -2668,7 +2699,9 @@ def _filter(
         target = names.get(source_name)
         if target is not None:
             handled.add(source_name)
-            group, axis, members = _axis_group(entry.params, source_name)
+            group, axis, members = _axis_group(
+                entry.params, source_name, _FILTER_AXES.get(entry.name, ())
+            )
             for field in (target.name, target.also):
                 spec = definition.spec(field) if field is not None else None
                 if spec is not None:
@@ -2682,7 +2715,7 @@ def _filter(
                             convert=target.convert,
                             group=group,
                             axis=axis,
-                            angular="回転" in source_name,
+                            angular=_angular(entry, source_name),
                             labels=tuple(f"{entry.name}の{member}" for member in members),
                         )
                     )
