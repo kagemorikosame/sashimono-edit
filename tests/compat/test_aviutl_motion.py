@@ -6,13 +6,23 @@
 
 from __future__ import annotations
 
+import itertools
+import math
 from fractions import Fraction
+from pathlib import Path
 
 import pytest
 
 from sashimono.compat.aviutl.exo import parse_exo
 from sashimono.compat.aviutl.mapping import _spec_value, map_object
-from sashimono.compat.aviutl.motion import Motion, animated_value, parse_motion, retimed_line
+from sashimono.compat.aviutl.motion import (
+    BakeTally,
+    Motion,
+    animated_value,
+    bake_budget,
+    parse_motion,
+    retimed_line,
+)
 from sashimono.compat.aviutl.report import CompatibilityReport
 from sashimono.compat.mapped import MappedObject
 from sashimono.core.model import AnimatedValue, Interpolation
@@ -127,32 +137,58 @@ class TestKeyframes:
         assert _animated(params["pos_x"]) == AnimatedValue(50.0)
 
 
-class TestAcceleration:
-    """加速と減速は旗で付く 補間移動でだけ選べる"""
+class TestInterpolatedMove:
+    """補間移動の曲線 AviUtl2 v2.1.6a に描かせた 1 フレームずつの位置と比べる（#605 の m6hk m7hk）
+
+    数は ``tools/aviutl_motion_probes.py`` で 600 動かした四角の真ん中を測った物
+    """
 
     @pytest.mark.parametrize(
-        ("flags", "expected"),
+        ("flags", "measured"),
         [
-            (0, Interpolation.LINEAR),
-            (1, Interpolation.EASE_IN),
-            (2, Interpolation.EASE_OUT),
-            (3, Interpolation.EASE_IN_OUT),
+            # フレーム 10 20 30 40 50 での X
+            (0, (-203.0, -99.0, 5.0, 110.0, 213.0)),
+            (1, (-261.0, -170.0, -54.0, 75.0, 202.0)),
+            (2, (-190.0, -62.0, 66.0, 181.0, 268.0)),
+            (3, (-248.0, -133.0, 7.0, 146.0, 257.0)),
         ],
     )
-    def test_the_flags_choose_the_curve(self, flags: int, expected: Interpolation) -> None:
-        # 旗を取り違えると、AviUtl で減速して止まる動きが加速して止まるなど、緩急が逆になる
-        params, _ = _transform(f"X=0,300,補間移動,{flags}")
-        assert _animated(params["pos_x"]).keyframes[0].interpolation is expected
+    def test_two_values_follow_the_measured_curve(
+        self, flags: int, measured: tuple[float, ...]
+    ) -> None:
+        # 旗 0 でも直線ではなく、両端が少し遅い 旗を取り違えると緩急が逆になる
+        params, report = _transform(f"X=-300,300,補間移動,{flags}")
+        moving = _animated(params["pos_x"])
+        for frame, expected in zip((10, 20, 30, 40, 50), measured, strict=True):
+            assert float(moving.at(frame)) == pytest.approx(expected, abs=3.0)
+        assert not any("補間移動" in line for line in report.lines())
+
+    def test_the_curve_is_a_bezier_the_editor_can_change(self) -> None:
+        # 焼いた値にすると、読み込んだ後に Sashimono の画面から曲線を直せない
+        params, _ = _transform("X=-300,300,補間移動,0")
+        first = _animated(params["pos_x"]).keyframes[0]
+        assert first.interpolation is Interpolation.BEZIER
+
+    def test_mid_points_come_close_and_say_so(self) -> None:
+        # 中間点のある物は測った形に寄せた近似 折り返す中間点で止まり、前後は 20 画素ほどまで寄る
+        params, report = _transform("X=-300,300,-300,補間移動,0", frame="0,20,59")
+        moving = _animated(params["pos_x"])
+        assert len(moving.keyframes) == 3
+        # 測った値 フレーム 10 で 108、40 で 32（中間点のある物は 20 画素の内）
+        assert float(moving.at(10)) == pytest.approx(108.0, abs=20.0)
+        assert float(moving.at(20)) == pytest.approx(300.0)
+        assert float(moving.at(40)) == pytest.approx(32.0, abs=20.0)
+        assert any("補間移動の中間点" in line for line in report.lines())
+
+    def test_a_flat_segment_stays_flat(self) -> None:
+        # AviUtl2 は値の同じ区間で 1 画素も動かなかった 曲線にすると行き過ぎて戻る
+        params, _ = _transform("X=-300,-300,300,補間移動,0", frame="0,20,59")
+        moving = _animated(params["pos_x"])
+        stop = moving.keyframes[1].frame
+        assert all(float(moving.at(frame)) == -300.0 for frame in range(stop + 1))
 
 
 class TestWhatCannotBeCopied:
-    def test_a_rotating_move_is_recorded_and_frozen(self) -> None:
-        # 回転 は値の並びが回転として効き、決まりを突き止めていない 直線で動かすと実物と違う
-        # 動きが出たまま気付けない
-        params, report = _transform("X=10,300,回転,0|360")
-        assert _animated(params["pos_x"]) == AnimatedValue(10.0)
-        assert any("回転" in line for line in report.lines())
-
     def test_an_expression_is_recorded_and_frozen(self) -> None:
         # 参照式を値の並びのまま動かすと、AviUtl と違う動きが出たまま
         # 互換性レポートにも残らない
@@ -180,10 +216,539 @@ class TestWhatCannotBeCopied:
         assert _animated(params["pos_x"]) == AnimatedValue(10.0)
         assert any("未知の移動" in line for line in report.lines())
 
-    def test_a_spline_says_it_is_an_approximation(self) -> None:
-        # 補間移動をイージングで近似していることが互換性レポートに出ず、曲線の違いに気付けない
-        _, report = _transform("X=0,300,補間移動,3")
-        assert any("補間移動" in line for line in report.lines())
+
+class TestSpinAndTurn:
+    """回転 と (回転) の付く移動方法
+
+    AviUtl2 v2.1.6a に描かせて測った（#606 の m6rt m6lr m7rt m7lr）
+    """
+
+    def test_spin_turns_the_start_around_the_end(self) -> None:
+        # X だけ 回転 なら e + (s - e)(cos - sin) 止めると画面の外まで回る動きが消える
+        params, report = _transform("X=0,100,回転,0|360")
+        moving = _animated(params["pos_x"])
+        # 測った値 フレーム 15 で 203、59 で 0 へ戻る
+        assert float(moving.at(0)) == pytest.approx(0.0)
+        assert float(moving.at(15)) == pytest.approx(203.0, abs=1.5)
+        assert float(moving.at(59)) == pytest.approx(0.0, abs=1e-6)
+        assert not any("回転" in line for line in report.lines())
+
+    def test_spin_on_both_axes_draws_a_circle(self) -> None:
+        # X と Y が両方 回転 なら、始めの点を終わりの点の周りに回す（m7rt02 で 0.5 画素以内）
+        params, _ = _transform("X=0,100,回転,0|360\nY=0,50,回転,0|360")
+        x = _animated(params["pos_x"])
+        y = _animated(params["pos_y"])
+        assert float(x.at(23)) == pytest.approx(209.0, abs=1.5)
+        assert float(y.at(23)) == pytest.approx(-25.0, abs=1.5)
+
+    def test_turned_positions_go_the_short_way_round(self) -> None:
+        # 直線移動(回転) は X Y Z を角度の組と見て短い向きで回す X は -120 から ±180 をまたいで 120
+        params, _ = _transform(
+            "X=-300,300,直線移動(回転),0\nY=-150,150,直線移動(回転),0\nZ=0,0,直線移動(回転),0"
+        )
+        x = _animated(params["pos_x"])
+        y = _animated(params["pos_y"])
+        assert float(x.at(5)) == pytest.approx(-131.5, abs=1.0)
+        assert float(x.at(45)) == pytest.approx(151.0, abs=1.0)
+        assert float(y.at(45)) == pytest.approx(-18.0, abs=1.0)
+
+
+class TestDrawingGroups:
+    """描画設定の項目は組の相手と一緒に読む（#606） 組を添えないと 1 つ目の決まりで動く"""
+
+    @staticmethod
+    def _drawn(lines: str, key: str) -> AnimatedValue:
+        from sashimono.compat.aviutl.mapping import _drawn
+
+        entry = parse_exo(_object(lines)).objects[0].entries[1]
+        return _drawn(entry, key, (0, 59), CompatibilityReport())
+
+    def test_spin_leaves_the_depth_alone(self) -> None:
+        # AviUtl2 は Z を 0 から 300 の 回転 にしても面積が 20000 のまま（m7rt03）
+        # 組の 1 つ目として回すと、奥へ動いて縮む
+        depth = self._drawn("Z=0,300,回転,0|360", "Z")
+        assert all(float(depth.at(frame)) == 0.0 for frame in range(60))
+
+    def test_a_turned_position_moves_the_depth_too(self) -> None:
+        # X Y Z が (回転) なら Z も角度の組から戻した値で動く AviUtl2 は絵の大きさが
+        # 1.21 倍（Z -180）から 0.86 倍（Z 167）まで変わった（m7lr01）
+        lines = "X=-300,300,直線移動(回転),0\nY=-150,150,直線移動(回転),0\nZ=0,0,直線移動(回転),0"
+        depth = self._drawn(lines, "Z")
+        assert abs(float(depth.at(0))) == pytest.approx(180.0, abs=0.5)
+        assert float(depth.at(29)) == pytest.approx(162.4, abs=1.0)
+
+
+class TestTurnedEdges:
+    """(回転) と 回転 の端の扱い（PR #647 のレビュー）"""
+
+    def test_a_turned_value_jumps_at_the_fold(self) -> None:
+        # AviUtl2 は X 170 から 190 の (回転) で 180 から -180 へ 1 フレームで飛んだ（m8lr02）
+        # 間を空けて打った点を直線で結ぶと、途中のフレームだけ 0 付近へ寄る
+        group = ("170,190,直線移動(回転),0", "0", "0")
+        x = animated_value(
+            group[0], points=(0, 7200), log=CompatibilityReport(), label="", group=group, axis=0
+        )
+        assert float(x.at(3599)) == pytest.approx(180.0, abs=0.1)
+        assert float(x.at(3601)) == pytest.approx(-180.0, abs=0.1)
+        assert all(abs(float(x.at(frame))) > 169.0 for frame in range(0, 7201, 37))
+
+    def test_a_turned_angle_keeps_going_the_same_way(self) -> None:
+        # 角度として描く項目は ±180 で戻さない 戻すと 1 周逆へ回る
+        # （m8lr03 は 170 から 190 へ回った）
+        group = ("0", "0", "170,190,直線移動(回転),0")
+        z = animated_value(
+            group[2],
+            points=(0, 59),
+            log=CompatibilityReport(),
+            label="",
+            group=group,
+            axis=2,
+            angular=True,
+        )
+        values = [float(z.at(frame)) for frame in range(60)]
+        assert values[0] == pytest.approx(170.0) and values[-1] == pytest.approx(190.0)
+        assert all(b >= a - 1e-6 for a, b in itertools.pairwise(values))
+
+    def test_a_turn_without_a_group_moves_straight(self) -> None:
+        # AviUtl2 は組の無い 拡大率 の (回転) を 100 から 200 へまっすぐ大きくした（m8lr01）
+        params, _ = _transform("拡大率=100,200,直線移動(回転),0")
+        assert float(_animated(params["scale"]).at(59)) == pytest.approx(200.0)
+
+    def test_straight_up_keeps_its_direction(self) -> None:
+        # Y が 90 度では X と Z が同じ軸になる 丸めの残りから解くと別の向きになる
+        from sashimono.compat.aviutl.motion import _angles, _quaternion
+
+        back = _angles(_quaternion(0.0, 90.0, 45.0))
+        assert back == pytest.approx((0.0, 90.0, 45.0), abs=1e-6)
+
+    def test_too_few_values_for_the_points_are_recorded(self) -> None:
+        # 中間点の値を落として両端で回すのに記録しないと、違う動きに気付けない
+        params, report = _transform(
+            "X=0,60,直線移動(回転),0\nY=0,0,直線移動(回転),0", frame="0,20,59"
+        )
+        assert _animated(params["pos_x"]).is_animated
+        assert any("中間点より値が少ない" in line for line in report.lines())
+
+    def test_an_expression_partner_does_not_swing_the_spin(self) -> None:
+        # 参照式の Y は先頭の値で止める その値の並びで X の振れ幅を変えると、止めた Y と食い違う
+        params, _ = _transform("X=0,100,回転,0|360\nY=0,180,回転,8|式")
+        alone, _ = _transform("X=0,100,回転,0|360")
+        assert float(_animated(params["pos_x"]).at(15)) == pytest.approx(
+            float(_animated(alone["pos_x"]).at(15))
+        )
+
+    def test_an_empty_new_name_does_not_hide_the_old_one(self) -> None:
+        # 空の Z軸回転 が 回転=45 を隠すと、読めない値として 0 度になる
+        params, _ = _transform("回転=45\nZ軸回転=")
+        assert float(_animated(params["rotation"]).at(0)) == pytest.approx(45.0)
+
+    def test_baking_stays_within_one_import(self) -> None:
+        # 焼く点の合計に枠が無いと、読み込みは通るのに保存で作品ごと断られうる
+        from sashimono.compat.aviutl.motion import bake_budget
+
+        report = CompatibilityReport()
+        with bake_budget(10):
+            value = animated_value("0,100,回転,0|3600", points=(0, 600), log=report, label="X")
+        assert not value.is_animated
+        assert any("焼く点が多すぎる" in line for line in report.lines())
+
+    def test_a_partner_read_for_the_angle_is_not_charged(self) -> None:
+        # X の角度に使う Y の値は保存しない それを枠から取ると、枠に入るはずの Y が止まる
+        from sashimono.compat.aviutl.motion import bake_budget
+
+        group = ("0,60,直線移動(回転),0", "0,90,反復移動,0|15", "0")
+        kept = animated_value(
+            group[0], points=(0, 3), log=CompatibilityReport(), label="X", group=group, axis=0
+        ).keyframes
+        report = CompatibilityReport()
+        with bake_budget(len(kept) + 4):
+            x = animated_value(group[0], points=(0, 3), log=report, label="X", group=group, axis=0)
+            y = animated_value(group[1], points=(0, 3), log=report, label="Y", group=group, axis=1)
+        assert x.is_animated and y.is_animated
+        assert not any("焼く点が多すぎる" in line for line in report.lines())
+
+    def test_a_fold_right_after_a_middle_point_is_split(self) -> None:
+        # 中間点の 180 の直後に -180 へ飛ぶ 区間の頭を除いてから調べると、180 から次の点までを
+        # 直線で結び、途中のフレームが 0 付近へ寄る
+        group = ("170,180,190,直線移動(回転),0", "0", "0")
+        x = animated_value(
+            group[0],
+            points=(0, 3600, 7200),
+            log=CompatibilityReport(),
+            label="",
+            group=group,
+            axis=0,
+        )
+        assert all(abs(float(x.at(frame))) > 169.0 for frame in range(0, 7201, 7))
+
+    @pytest.mark.parametrize(
+        ("line", "group"),
+        [
+            ("0,100,回転,0|36000", ("0,100,回転,0|36000", "0", "0")),
+            ("0,170,直線移動(回転),0", ("0,170,直線移動(回転),0", "0,170", "0")),
+        ],
+    )
+    def test_a_turn_over_the_budget_is_refused_before_working_it_out(
+        self, line: str, group: tuple[str, ...], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 値を出してから数えると、捨てる点のために読み込みの時間とメモリを使う
+        # 枠に入らない物は、区間の点を出す前に断る
+        from sashimono.compat.aviutl import motion
+        from sashimono.compat.aviutl.motion import bake_budget
+
+        def no_work(*_args: object) -> list[tuple[int, float]]:
+            raise AssertionError("枠に入らないのに区間の点を出した")
+
+        monkeypatch.setattr(motion, "_segment", no_work)
+        report = CompatibilityReport()
+        with bake_budget(10):
+            value = animated_value(
+                line, points=(0, 600), log=report, label="X", group=group, axis=0
+            )
+        assert not value.is_animated
+        assert any("焼く点が多すぎる" in entry for entry in report.lines())
+
+    def test_a_move_that_just_fits_is_kept(self) -> None:
+        # 点の数を多めに数えると、枠にちょうど入る動きまで止まる 4 フレームの 回転 は 4 点、
+        # 7200 フレームを周期 30 で往復する 反復移動 は 241 点（PR #647 の CodeRabbit の指摘）
+        from sashimono.compat.aviutl.motion import bake_budget
+
+        for line, points, room in (
+            ("0,100,回転,0|360", (0, 3), 4),
+            ("0,100,反復移動,0|30", (0, 7200), 241),
+        ):
+            report = CompatibilityReport()
+            with bake_budget(room):
+                value = animated_value(line, points=points, log=report, label="X")
+            assert len(value.keyframes) == room, line
+            assert not any("焼く点が多すぎる" in entry for entry in report.lines())
+
+    def test_a_huge_spin_setting_is_recorded_not_raised(self) -> None:
+        # 設定値は有限でも区間の長さを掛けると無限になり、三角関数の例外で読み込みごと止まる
+        report = CompatibilityReport()
+        value = animated_value("0,100,回転,0|1e308", points=(0, 600), log=report, label="X")
+        assert not value.is_animated
+        assert any("大きすぎる" in entry for entry in report.lines())
+
+    def test_a_template_preview_bakes_within_the_budget(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 棚で選んで見るだけでも 回転 を焼く 取り込みと同じ枠で囲まないと点の数に上限が無い
+        from sashimono.compat import catalog
+        from sashimono.compat.aviutl import motion
+
+        monkeypatch.setattr(motion, "_BAKE_BUDGET", 3)
+        path = tmp_path / "spin.exo"
+        path.write_text(_object("X=0,100,回転,0|360"), encoding="utf-8")
+        report = CompatibilityReport()
+        assert catalog.TemplateEntry(name="spin", path=path).load(report=report)
+        assert any("焼く点が多すぎる" in line for line in report.lines())
+
+    def test_a_turn_that_cannot_fit_skips_its_partners(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 枠に入らない (回転) のために相手の長い反復移動を作ると、捨てる計算で読み込みが遅くなる
+        # 自分の点の数（区切りごとに 1 点）だけで越えるなら、相手を作る前に止める
+        from sashimono.compat.aviutl import motion
+        from sashimono.compat.aviutl.motion import bake_budget
+
+        def no_work(*_args: object) -> object:
+            raise AssertionError("枠に入らないのに相手の値を作った")
+
+        monkeypatch.setattr(motion, "_scripted", no_work)
+        group = ("0,60,直線移動(回転),0", "0", "0,30,反復移動,0|1")
+        report = CompatibilityReport()
+        with bake_budget(1):
+            value = animated_value(
+                group[0], points=(0, 3600), log=report, label="X", group=group, axis=0
+            )
+        assert not value.is_animated
+        assert any("焼く点が多すぎる" in line for line in report.lines())
+
+    @pytest.mark.parametrize("angular", [False, True])
+    def test_a_flip_through_ninety_degrees_is_not_drawn_as_a_line(self, angular: bool) -> None:
+        # Y が 90 度を越える所で X はちょうど 180 飛ぶ 180 を越える飛びだけを見ると、
+        # 3467 と 3733 を直線で結び、3601 の X が -90 前後になる
+        group = ("0,0,直線移動(回転),0", "80,100,直線移動(回転),0", "0")
+        report = CompatibilityReport()
+        value = animated_value(
+            group[0],
+            points=(0, 7200),
+            log=report,
+            label="X",
+            group=group,
+            axis=0,
+            angular=angular,
+        )
+        assert value.at(3600) == pytest.approx(0.0, abs=1e-6)
+        assert abs(value.at(3601)) == pytest.approx(180.0, abs=1e-6)
+
+    def test_an_endless_partner_is_recorded_not_raised(self) -> None:
+        # 移動量指定 の相手は有限の入力から無限の値を作りうる そのまま角度に使うと
+        # 三角関数の例外で読み込みごと止まる
+        # 行の値は指数を書けないので桁を並べる（1e307 を 59 フレーム進むと無限）
+        group = ("0,60,直線移動(回転),0", "0", f"0,1{'0' * 307},移動量指定,0")
+        report = CompatibilityReport()
+        value = animated_value(group[0], points=(0, 59), log=report, label="X", group=group, axis=0)
+        assert not value.is_animated
+        assert any("大きすぎる" in line for line in report.lines())
+
+    def test_a_script_move_over_the_budget_is_refused_before_working_it_out(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 反復移動も、枠に入らなければ折り返し点を作る前に断る
+        import math
+
+        from sashimono.compat.aviutl.motion import bake_budget
+
+        def no_work(*_args: object) -> float:
+            raise AssertionError("枠に入らないのに折り返し点を作った")
+
+        monkeypatch.setattr(math, "cos", no_work)
+        report = CompatibilityReport()
+        with bake_budget(10):
+            value = animated_value("0,100,反復移動,0|15", points=(0, 600), log=report, label="X")
+        monkeypatch.undo()
+        assert not value.is_animated
+        assert any("焼く点が多すぎる" in entry for entry in report.lines())
+
+
+def _in_budget(room: int | None, body: str) -> tuple[MappedObject, CompatibilityReport, BakeTally]:
+    """1 つのオブジェクトを、焼く枠 ``room`` の読み込みとして写す"""
+    report = CompatibilityReport()
+    with bake_budget(room) as tally:
+        item = map_object(parse_exo(body).objects[0], RATE, report=report)
+    assert item is not None
+    return item, report, tally
+
+
+def _param(item: MappedObject, name: str) -> AnimatedValue:
+    """写した項目の値 止まって既定値のままの項目は効果ごと省かれるので、動かない値として返す"""
+    for effect in item.clip.effects:
+        if name in effect.params:
+            return _animated(effect.params[name])
+    return AnimatedValue(0.0)
+
+
+def _spin_filter(line: str) -> str:
+    """X Y Z のすべてが ``line`` の 回転 フィルタを持つオブジェクト"""
+    return _object("X=0") + f"[Object.2]\neffect.name=回転\nX={line}\nY={line}\nZ={line}\n"
+
+
+class TestSpinFilterAxes:
+    """回転 フィルタの X Y Z は、書かれた数によらず決まった組の角度（PR #647 のレビュー）"""
+
+    def test_z_alone_stays_the_third_axis(self) -> None:
+        # Z だけが書かれても組の 3 番目 組にしないと、Z が 1 つ目の決まりで 0 と 100 の間を回る
+        body = _object("X=0") + "[Object.2]\neffect.name=回転\nZ=0,100,回転,0|360\n"
+        item, _, _ = _in_budget(None, body)
+        turn = _param(item, "rotation")
+        assert [turn.at(frame) for frame in (0, 15, 30, 45, 59)] == [0.0] * 5
+
+    def test_every_axis_is_an_angle(self) -> None:
+        # 回転 フィルタの項目は名前に 回転 が無くても角度 170 から 190 は 180 を越えて回る
+        # 角度として描かないと、180 から -180 へ折り返して途中が 0 になる
+        body = _object("X=0") + (
+            "[Object.2]\neffect.name=回転\nX=0\nY=0\nZ=170,190,直線移動(回転),0\n"
+        )
+        item, _, _ = _in_budget(None, body)
+        assert abs(_param(item, "rotation").at(29.5)) == pytest.approx(180.0, abs=1.0)
+
+
+class TestObjectBaking:
+    """焼く点の枠は、オブジェクトを丸ごと焼いてみて実際に残る点で決める（PR #647 のレビュー）"""
+
+    def test_an_axis_that_is_not_drawn_is_not_counted(self) -> None:
+        # 描画設定は Z を出力しない 角度に使うだけの Z を数えると、枠に入る X が止まる
+        body = _object("X=0,100,回転,0|360\nY=0\nZ=0,60,直線移動(回転),0")
+        item, _, tally = _in_budget(60, body)
+        assert len(_param(item, "pos_x").keyframes) == 60
+        assert tally.stopped == 0
+
+    def test_the_frames_actually_used_are_counted(self) -> None:
+        # 値が 2 つの行は区切りの両端だけを使う 区切りを全部数えると、枠に入る動きが止まる
+        body = _object("X=0,0.1,直線移動(回転),0", frame="0,1,2,3")
+        item, _, tally = _in_budget(3, body)
+        assert len(_param(item, "pos_x").keyframes) == 3
+        assert tally.stopped == 0
+
+    @pytest.mark.parametrize(("room", "kept"), [(121, False), (122, True)])
+    def test_every_axis_of_a_spin_filter_is_counted(self, room: int, kept: bool) -> None:
+        # 回転 フィルタは X Y Z を全部出す 3 番目の 2 点を数えずに採ると、枠を越えて残る
+        item, _, tally = _in_budget(room, _spin_filter("0,100,回転,0|360"))
+        counts = [
+            len(_param(item, name).keyframes) for name in ("rotation_x", "rotation_y", "rotation")
+        ]
+        assert counts == ([60, 60, 2] if kept else [0, 0, 0])
+        assert tally.stopped == (0 if kept else 3)
+
+    @pytest.mark.parametrize(("room", "kept"), [(119, False), (120, True)])
+    def test_a_spinning_pair_is_kept_or_held_together(self, room: int, kept: bool) -> None:
+        # X だけ回って Y が止まると、円にも止まった組にもならない
+        item, _, _ = _in_budget(room, _object("X=0,100,回転,0|360\nY=0,100,回転,0|360"))
+        moving = [_param(item, name).is_animated for name in ("pos_x", "pos_y")]
+        assert moving == [kept, kept]
+
+    def test_a_held_object_holds_its_partner_too(self) -> None:
+        # (回転) の X は Y の反復移動を前提に回る Y だけが枠に入らずに止まると、X は止まった
+        # Y と食い違う動きをする オブジェクトを丸ごと止める
+        body = _object("X=0,60,直線移動(回転),0\nY=-300,300,反復移動,0|15")
+        _, _, roomy = _in_budget(None, body)
+        item, report, tally = _in_budget(roomy.baked - 1, body)
+        assert not _param(item, "pos_x").is_animated
+        assert not _param(item, "pos_y").is_animated
+        assert tally.stopped == 2
+        assert sum("焼く点が多すぎる" in line for line in report.lines()) == 2
+
+    def test_a_partner_is_worked_out_once_per_object(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # X と Y の両方が (回転) なら同じ Z を読む 読むたびに作り直すと時間が行の数だけ増え、
+        # 読み込みの終わりまで取っておくと、オブジェクトの数だけ相手の点がたまる
+        from sashimono.compat.aviutl import motion
+
+        made: list[str] = []
+        real = motion._scripted
+
+        def counted(*args: object, **kwargs: object) -> object:
+            made.append("z")
+            return real(*args, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(motion, "_scripted", counted)
+        body = _object("X=0,60,直線移動(回転),0\nY=0,90,直線移動(回転),0\nZ=0,30,反復移動,0|15")
+        report = CompatibilityReport()
+        with bake_budget():
+            for _ in range(2):
+                map_object(parse_exo(body).objects[0], RATE, report=report)
+        assert made == ["z", "z"]
+
+    def test_trials_have_their_own_limit(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # 相手の点と捨てる試しの点は出力の枠に数えないが、上限が無いと何度でも作れる
+        # 焼いてみる枠が尽きたら焼かずに止める
+        from sashimono.compat.aviutl import motion
+
+        monkeypatch.setattr(motion, "_SCRATCH_BUDGET", 10)
+        body = _object("X=0,60,直線移動(回転),0\nZ=0,30,反復移動,0|15")
+        item, _, tally = _in_budget(None, body)
+        assert not _param(item, "pos_x").is_animated
+        assert tally.stopped == 1
+
+    def test_a_random_partner_uses_the_same_seed_as_its_output(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # ランダム移動 は項目名を乱数の種に使う 相手として作る名前が出力と違うと、(回転) の X が
+        # 前提にした Y の動きと、出力された Y の動きが食い違う
+        from sashimono.compat.aviutl import motion
+
+        seen: list[str] = []
+        real = motion._scripted
+
+        def watched(motion_: object, points: object, log: object, label: str) -> object:
+            seen.append(label)
+            return real(motion_, points, log, label)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(motion, "_scripted", watched)
+        _in_budget(None, _object("X=0,60,直線移動(回転),0\nY=-300,300,ランダム移動,0|15"))
+        assert len(seen) == 2
+        assert len(set(seen)) == 1
+
+    def test_values_kept_only_for_their_first_value_are_not_counted(self) -> None:
+        # 縦横比 は先頭の値だけを使う 捨てる点を残る点に数えると、枠に入る X まで止まる
+        body = _object("X=0,0.1,直線移動(回転),0\n縦横比=0,100,回転,0|360")
+        item, _, tally = _in_budget(3, body)
+        assert len(_param(item, "pos_x").keyframes) == 3
+        assert tally.stopped == 0
+        assert tally.baked == 3
+
+    def test_a_zoom_filter_width_is_not_counted(self) -> None:
+        # 拡大率 の X も先頭の値だけを使う（横が動くと 1 本の値で表せない）
+        body = _object("X=0,0.1,直線移動(回転),0") + (
+            "[Object.2]\neffect.name=拡大率\n拡大率=100\nX=0,100,回転,0|360\nY=100\nZ=100\n"
+        )
+        item, _, tally = _in_budget(3, body)
+        # 拡大率 も変形で写すので、描画設定の変形（後ろ）の X を見る
+        assert len(_animated(item.clip.effects[-1].params["pos_x"]).keyframes) == 3
+        assert tally.stopped == 0
+
+    def test_a_turn_that_overflows_holds_its_first_value(self) -> None:
+        # 値と差が有限でも、回して中心を足すと無限になりうる 作品の読み込みは無限を断るので、
+        # そのまま置くと保存できた作品を開き直せない 透明度 は範囲を確かめずにクリップへ渡る
+        start = "17" + "0" * 307
+        end = "1" + "0" * 308
+        item, report, _ = _in_budget(None, _object(f"透明度={start},{end},回転,0|360"))
+        opacity = item.clip.opacity
+        assert math.isfinite(opacity.static)
+        assert all(math.isfinite(keyframe.value) for keyframe in opacity.keyframes)
+        assert any("値が大きすぎる" in line for line in report.lines())
+
+    def test_an_overflowing_axis_holds_its_first_value(self) -> None:
+        # 回した X の途中が無限になる 止めずに渡すと、作品の読み込みが無限の値で断る
+        start = "17" + "0" * 307
+        end = "1" + "0" * 308
+        report = CompatibilityReport()
+        value = animated_value(f"{start},{end},回転,0|360", points=(0, 59), log=report, label="X")
+        assert value == AnimatedValue(float(start))
+        assert any("値が大きすぎる" in line for line in report.lines())
+
+    def test_a_held_object_still_records_a_dropped_aspect_motion(self) -> None:
+        # 止めて写し直すと縦横比の値にキーが残らない キーの有無で決めると、縦横比の動きを
+        # 捨てた記録が消え、互換性レポートから写せなかった所が分からなくなる
+        body = _object("X=0,0.1,直線移動(回転),0\n縦横比=0,100,回転,0|360")
+        item, report, tally = _in_budget(2, body)
+        assert not _param(item, "pos_x").is_animated
+        assert tally.stopped == 1
+        assert any("縦横比が動く" in line for line in report.lines())
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "17" + "0" * 307 + ",1" + "0" * 308 + ",回転,0|360",
+            "0,1" + "0" * 307 + ",移動量指定,0",
+        ],
+        ids=["spin", "script"],
+    )
+    def test_points_thrown_away_still_use_the_trial_room(self, line: str) -> None:
+        # 有限でない点は作品へ渡さずに捨てるが、作る手間は掛かっている 焼いてみる枠から
+        # 引かないと、捨てる点を何度作っても手間の上限にならない
+        from sashimono.compat.aviutl import motion
+
+        _, _, tally = _in_budget(None, _object(f"透明度={line}"))
+        assert tally.scratch < motion._SCRATCH_BUDGET
+        assert tally.baked == 0
+
+    def test_a_still_third_axis_does_not_hold_the_others(self) -> None:
+        # 組の 3 番目の 回転 は 2 点しか出さない 回るときの点の数で枠を見ると、枠が 2 点しか
+        # 無いときに止まる必要の無い軸まで止まる
+        line = "0,100,回転,0|360"
+        report = CompatibilityReport()
+        with bake_budget(2) as tally:
+            value = animated_value(
+                line, points=(0, 59), log=report, label="Z", group=("0", "0", line), axis=2
+            )
+        assert len(value.keyframes) == 2
+        assert tally.stopped == 0
+
+    def test_a_spin_filter_fits_its_exact_trial_room(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # X と Y で 120 点、Z で 2 点 Z を回るときの 60 点で確かめると、焼いてみる枠が
+        # ちょうどのときに止まらなくてよいオブジェクトまで止まる
+        from sashimono.compat.aviutl import motion
+
+        monkeypatch.setattr(motion, "_SCRATCH_BUDGET", 122)
+        item, _, tally = _in_budget(None, _spin_filter("0,100,回転,0|360"))
+        counts = [
+            len(_param(item, name).keyframes) for name in ("rotation_x", "rotation_y", "rotation")
+        ]
+        assert counts == [60, 60, 2]
+        assert tally.stopped == 0
+
+    def test_an_endless_curve_handle_becomes_a_line(self) -> None:
+        # 値がすべて有限でも、ごく小さい差で割ると制御点が無限になる 作品を開くときは無限の
+        # 制御点を断るので、そのまま置くと保存できた作品を開き直せない
+        tiny = "0." + "0" * 323 + "5"
+        report = CompatibilityReport()
+        value = animated_value(f"0,{tiny},1,補間移動,0", points=(0, 1, 2), log=report, label="X")
+        for keyframe in value.keyframes:
+            if keyframe.control_points is not None:
+                assert all(math.isfinite(part) for part in keyframe.control_points)
+        assert any("直線にした" in line for line in report.lines())
 
 
 class TestMeasuredScriptMoves:
