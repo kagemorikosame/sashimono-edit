@@ -82,17 +82,22 @@ def has_lua_script(effects: tuple[Effect, ...]) -> bool:
     return any(e.kind == SCRIPT_CONTROL_KIND and e.enabled for e in effects)
 
 
-def _snapshot(state: ObjectState) -> dict[str, Any]:
+def _snapshot(state: ObjectState, copy_value: Callable[[Any], Any]) -> dict[str, Any]:
     """走らせる前の ``obj`` の写し 入れ物（並び・辞書・絵）は複製して、後の書き換えから守る
 
     退避バッファ（``buffers``）は中の絵も複製する 辞書だけ写すと、バッファへの描画は
     同じ配列を書き換えるので、止まった Lua が描きかけた画素を後ろの Lua が読み戻す
+    ``obj.setoption`` で置いた値（``options``）は、Lua の表なら中身ごと写す（``copy_value``）
+    辞書だけ写すと、止まった Lua が ``obj.getoption("saved").x = 2`` と表の中を書き換えた分が
+    後ろの欄に残る
     """
     copied: dict[str, Any] = {}
     for item in fields(state):
         value = getattr(state, item.name)
         if item.name == "buffers":
             value = {name: image.copy() for name, image in value.items()}
+        elif item.name == "options":
+            value = {key: copy_value(each) for key, each in value.items()}
         elif isinstance(value, np.ndarray | list | dict):
             value = value.copy()
         copied[item.name] = value
@@ -175,6 +180,14 @@ class ScriptStage:
         release_runtime(self._runtime)
         # DLL を読まないので手放してよい 描画係の手を握ったまま残さない
         self._field_runtime = None
+
+    def _copy_lua_value(self, value: Any) -> Any:
+        """Lua の表なら、持ち主のランタイム（欄の Lua か配布スクリプト）で中身ごと写す"""
+        for runtime in (self._field_lua(), self._runtime):
+            copied = runtime.copy_table(value)
+            if copied is not value:
+                return copied
+        return value
 
     def _field_lua(self) -> LuaScriptRuntime:
         """作品の欄に書いた Lua を走らせるランタイム DLL のモジュールを読まない"""
@@ -338,7 +351,7 @@ class ScriptStage:
                 # 欄に書いた Lua 置き場のスクリプトと同じく 1 つの obj を渡していく
                 # 走らせる前の obj を写しておく 途中で止まった（誤り・命令数の上限）ときに、
                 # 動かしかけた位置や積みかけた描画を後ろへ渡さず、前の状態のまま続ける
-                before = _snapshot(state)
+                before = _snapshot(state, self._copy_lua_value)
                 _apply_params(state, effect, frame)
                 written = effect.params.get(SCRIPT_SOURCE, "")
                 state.settle_limit = _settle_limit(state, pending, slots)

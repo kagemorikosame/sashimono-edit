@@ -87,6 +87,48 @@ function(sink, limit)
 end
 """
 
+#: 標準の表を用意したてへ戻す関数と、表のメタテーブルを読む関数（:meth:`LuaScriptRuntime.reset`）
+#:
+#: 戻すときにメタメソッドを通さない（``rawset`` ``next`` ``debug.setmetatable``） 通常の代入で
+#: 戻すと、スクリプトが標準の表へ付けたメタテーブルの ``__newindex`` が呼ばれ、命令数の上限と Lua の
+#: 誤りの受け口の外で例外が出る（PR #649 の CodeRabbit の指摘） 使う関数はスクリプトが走る前に
+#: ここで取っておく 後で引くと差し替えた物を使う ``debug`` は上限の包み（_GUARD）が絞る前に取る
+_RAW_RESTORE = """
+(function()
+  local rawset, rawget, next = rawset, rawget, next
+  local setmeta, getmeta = debug.setmetatable, debug.getmetatable
+  local function restore(target, contents, meta)
+    -- 先にメタテーブルを戻す ``__metatable`` で守られていても debug の方は差し替えられる
+    setmeta(target, meta)
+    local stale, count = {}, 0
+    for key in next, target do
+      if rawget(contents, key) == nil then
+        count = count + 1
+        stale[count] = key
+      end
+    end
+    for index = 1, count do rawset(target, stale[index], nil) end
+    for key, value in next, contents do rawset(target, key, value) end
+  end
+  local type = type
+  -- 表を中身ごと写す 入れ子の表も写し、同じ表を指す所は同じ写しを指す メタテーブルは同じ物
+  local function deep(source, seen)
+    local found = seen[source]
+    if found then return found end
+    local copy = {}
+    seen[source] = copy
+    for key, value in next, source do
+      if type(value) == "table" then value = deep(value, seen) end
+      rawset(copy, key, value)
+    end
+    setmeta(copy, getmeta(source))
+    return copy
+  end
+  local function copy(source) return deep(source, {}) end
+  return restore, getmeta, copy
+end)()
+"""
+
 #: 命令数に上限を掛けて呼ぶための包み 無限ループを書いたスクリプトは実在する
 #:
 #: フックはコルーチンごとに掛かる スクリプトが自分で作ったコルーチンに掛けないと、
@@ -407,6 +449,7 @@ class LuaScriptRuntime:
         # どちらも 1 度だけ組み立てる フレームごとに作り直すと、
         # コンパイルの時間がそのまま描画の遅れになる
         self._bind_obj = self._lua.eval(_BIND_OBJ)
+        self._raw_restore, get_metatable, self._raw_copy = self._lua.eval(_RAW_RESTORE)
         self._guard = self._lua.eval(_GUARD)
         self._limit_emit = self._lua.eval(_LIMIT_EMIT)
         #: Lua の ``tostring`` いま取っておく スクリプトが差し替えたあとに引くと、
@@ -434,13 +477,19 @@ class LuaScriptRuntime:
         self._deep: dict[Path, dict[tuple[str, str], Path]] = {}
         #: 用意したての大域変数 使い回すとき（:meth:`reset`）にここへ戻す
         self._baseline: dict[Any, Any] = dict(self._lua.globals().items())
-        #: 用意したての標準の表の中身（``string`` ``math`` など） スクリプトが標準の表へ
-        #: 関数を足すと、大域変数を戻すだけでは次の描画に残る
-        self._baseline_tables: dict[Any, dict[Any, Any]] = {
-            key: dict(value.items())
-            for key, value in self._baseline.items()
-            if self._lua_type(value) == "table"
-        }
+        # 用意したての標準の表（``string`` ``math`` など _G も入る） スクリプトが標準の表へ
+        # 関数を足すと、大域変数を戻すだけでは次の描画に残る 文字列のメタテーブル
+        # （``getmetatable("")`` の ``__index``）も、書き換えると後の実行のすべての文字列に
+        # 効くので戻す
+        tables = [value for value in self._baseline.values() if self._lua_type(value) == "table"]
+        strings = get_metatable("")
+        if self._lua_type(strings) == "table":
+            tables.append(strings)
+        #: 戻す表と、用意したての中身（Lua の表）とメタテーブル（:data:`_RAW_RESTORE`）
+        self._raw_baseline: list[tuple[Any, Any, Any]] = [
+            (table, self._lua.table_from(dict(table.items())), get_metatable(table))
+            for table in tables
+        ]
 
     # --- 使い回し ---
 
@@ -470,14 +519,9 @@ class LuaScriptRuntime:
         """
         with self._lock:
             # 大域変数の表そのもの（_G）も用意したての表に入っているので、足された
-            # 大域変数もここで消える
-            for name, contents in self._baseline_tables.items():
-                table = self._baseline[name]
-                for key in list(table.keys()):
-                    if key not in contents:
-                        table[key] = None
-                for key, value in contents.items():
-                    table[key] = value
+            # 大域変数もここで消える メタメソッドを通さずに戻し、メタテーブルも戻す（_RAW_RESTORE）
+            for table, contents, metatable in self._raw_baseline:
+                self._raw_restore(table, contents, metatable)
             # 中身を足された package は作り直す（:meth:`_install_globals` と同じ形）
             self._lua.execute("package = { loaded = {} }")
             self._injected.clear()
@@ -606,6 +650,20 @@ class LuaScriptRuntime:
                     # 頼る欄の Lua は AviUtl2 と違う絵になる（決めた理由は docs の 6 回目）
                     self.reset()
         return ScriptResult(draws=state.result(), state=state)
+
+    def copy_table(self, value: Any) -> Any:
+        """このランタイムの Lua の表なら中身ごと写した表 ほかはそのまま（:data:`_RAW_RESTORE`）
+
+        メタメソッドを通さずに写すので、スクリプトの関数は走らない 別のランタイムの表は
+        写せないので、そのまま返す
+        """
+        if self._lua_type(value) != "table":
+            return value
+        try:
+            with self._lock:
+                return self._raw_copy(value)
+        except Exception:
+            return value
 
     def _dll_allowed(self) -> bool:
         """DLL のモジュールを読んで呼んでよいか 設定で切っていず、作品の欄の Lua 用でない"""

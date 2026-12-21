@@ -2293,13 +2293,13 @@ class FrameRenderer:
             self._draw_calls(
                 texture,
                 replace(clip, blend_mode=BlendMode.NORMAL),
-                (call,),
+                # クリップの不透明度と描画ごとの不透明度（call.alpha）は、後ろの効果を掛けた後に
+                # 重ねるときに掛ける 回さずに描く道と同じ 先に掛けると、透明度の反転が薄めた
+                # （0 なら透明な）層を不透明にして画面を覆い、回したときだけ違う絵になる
+                (replace(call, alpha=1.0),),
                 (),
                 local_frame,
                 rate,
-                # クリップの不透明度は後ろの効果を掛けた後に重ねるときに掛ける 先に掛けると、
-                # 透明度の反転が薄めた（0 なら透明な）層を不透明にして、画面を覆う
-                # 描画ごとの不透明度（call.alpha）は内側の描画で掛かる
                 1.0,
                 offset,
                 orders=(head,),
@@ -2314,9 +2314,48 @@ class FrameRenderer:
             fps=float(rate.fps),
             flip_source=False,
             duration=clip.duration,
+            # 置いた絵が載る範囲を絵の縁として渡す 渡さないと縁が画面全体になり、後ろの
+            # 透明度の反転が絵の外の何も無い所を縁の中と見て、白でなく黒で不透明にする
+            bounds=self._placed_extent(texture, call, offset, outer),
             premultiplied=True,
         )
-        outer.draw_handle(result.color, full, opacity=opacity, flip=False, blend=clip.blend_mode)
+        outer.draw_handle(
+            result.color,
+            full,
+            opacity=opacity * call.alpha,
+            flip=False,
+            blend=clip.blend_mode,
+        )
+
+    def _placed_extent(
+        self, texture: Texture, call: DrawCall, offset: tuple[float, float], target: Compositor
+    ) -> tuple[float, float, float, float] | None:
+        """描画が置かれる範囲（合成の画素、左・上・右・下、左上が原点） 写せなければ ``None``
+
+        回した板や四隅の板は四角の外接の範囲 斜めに回した板の角の外は範囲の中に入る
+        """
+        scale_x, scale_y = self._scale
+        screen_width, screen_height = self._project.settings.resolution
+        if call.quad is not None:
+            shifted = [(x + offset[0], y + offset[1], z) for x, y, z in call.quad]
+            points = [project(point, screen_width, screen_height) for point in shifted]
+        else:
+            corners = _call_transform(call, offset).corners(
+                texture.width, texture.height, screen_width, screen_height
+            )
+            points = list(corners) if corners is not None else []
+        placed = [point for point in points if point is not None]
+        if len(placed) != 4:
+            return None
+        xs = [x * scale_x for x, _ in placed]
+        ys = [y * scale_y for _, y in placed]
+        left = max(0.0, min(xs))
+        top = max(0.0, min(ys))
+        right = min(float(target.width), max(xs))
+        bottom = min(float(target.height), max(ys))
+        if right <= left or bottom <= top:
+            return None
+        return (left, top, right, bottom)
 
     def _layer_number(self, clip: Clip, track: Track | None = None) -> int:
         """スクリプトへ渡す ``obj.layer`` 絵を描くトラックの奥から何本目か（1 から）

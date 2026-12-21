@@ -1004,8 +1004,9 @@ void main() {
     vec2 uv = at / u_size;
     // 入れ物（u_picture オフスクリーン描画の後は画面）の外は絵ではないので透明のまま
     // AviUtl2 で四角へそのまま掛けると、四角の外は何も出なかった（f6iv01）
-    vec2 here = v_uv * u_size;
-    if (any(lessThan(here, u_picture.xy)) || any(greaterThan(here, u_picture.zw))) {
+    // 入れ物も縁と同じく裏返した後の読む位置（at）で見る 書く位置で見ると、片側を切って
+    // 裏返した絵で、裏返した後の入れ物の外（切った側の反対）が白く不透明になる
+    if (any(lessThan(at, u_picture.xy)) || any(greaterThan(at, u_picture.zw))) {
         frag_color = vec4(0.0);
         return;
     }

@@ -126,8 +126,10 @@ def inverted_edges(edges: PictureEdges, step: EdgeStep) -> PictureEdges:
     if not step.checked("alpha"):
         return flipped_edges(edges, step)
     whole = next(box for box in (step.picture, step.buffer, step.placed) if box is not None)
-    # バッファの端は四角で切れるのでなまらない シェーダはバッファの画素を全部書き換えている
-    return PictureEdges(whole, (0.5, 0.5, 0.5, 0.5))
+    # 入れ物の端は四角で切れるのでなまらない 一緒に裏返すなら入れ物も裏返す ``step.picture`` は
+    # 掛ける前の入れ物（入れ物と縁の両方を、同じ前の入れ物から動かす
+    # :mod:`sashimono.engine.gpu.effects`）
+    return flipped_edges(PictureEdges(whole, (0.5, 0.5, 0.5, 0.5)), step)
 
 
 def staying_edges(edges: PictureEdges, _step: EdgeStep) -> PictureEdges:

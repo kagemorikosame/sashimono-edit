@@ -459,9 +459,16 @@ class EffectProcessor:
             self._quad.draw()
             self._front = 1 - self._front
 
-        if not definition.keeps_content:
-            self._picture_box = self._moved_picture(definition, effect, frame)
+        # 入れ物を動かしてから縁を動かすと、縁を動かす関数が見る入れ物（``EdgeStep.picture``）が
+        # もう動いた後になり、透明度を反転して裏返す 反転 で入れ物を 2 度裏返す どちらも掛ける
+        # 前の入れ物から動かし、縁を動かした後で入れ物を替える
+        moved_picture = (
+            self._moved_picture(definition, effect, frame)
+            if not definition.keeps_content
+            else self._picture_box
+        )
         self._move_edges(definition, effect, frame)
+        self._picture_box = moved_picture
         self._grow_object(definition, effect, frame)
         if not definition.keeps_content:
             if self._edges is not None and definition.moves_edges is None:

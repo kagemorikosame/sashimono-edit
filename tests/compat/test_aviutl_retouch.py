@@ -1743,3 +1743,132 @@ class TestCheckedInAviUtl2:
                 quad.release()
         alphas = tuple(float(pixels[4, column * 8 + 4, 3]) for column in range(3))
         assert alphas == pytest.approx(expected, abs=0.01)
+
+
+class TestReviewedEighth:
+    """PR #649 の 8 回目のレビュー"""
+
+    def test_cleaning_up_a_field_lua_does_not_call_its_metamethods(self) -> None:
+        """欄の Lua が標準の表へ付けたメタテーブルを、終わりの片付けで呼ばない
+
+        通常の代入で戻すと ``__newindex`` が走り、命令数の上限と Lua の誤りの受け口の外で
+        例外が出る 次の実行では math.sin が元に戻り、メタテーブルも外れている
+        """
+        from sashimono.compat.aviutl.objapi import ObjectState
+        from sashimono.compat.aviutl.runtime import LuaScriptRuntime, blank_image
+
+        runtime = LuaScriptRuntime(report=CompatibilityReport(), allow_dll=False, isolate_runs=True)
+        first = runtime.run(
+            "math.sin = nil\n"
+            'setmetatable(math, {__newindex = function() error("cleanup callback") end})\n'
+            'setmetatable(string, {__newindex = function() error("cleanup callback") end})\n'
+            "string.upper = nil",
+            ObjectState(image=blank_image(4, 4)),
+        )
+        assert not first.failed
+        state = ObjectState(image=blank_image(4, 4))
+        second = runtime.run(
+            'math.extra = 1\nobj.ox = math.sin(0) + math.extra + #string.upper("ab")', state
+        )
+        assert not second.failed, second.message
+        assert state.ox == 3
+
+    @pytest.mark.parametrize(
+        ("crop", "flip"),
+        [
+            ({"left": 8.0}, {"horizontal": True}),
+            ({"top": 8.0}, {"horizontal": False, "vertical": True}),
+        ],
+    )
+    def test_a_flip_with_alpha_inversion_keeps_the_cut_side_transparent(
+        self, gl: OffscreenGLContext, crop: dict[str, float], flip: dict[str, bool]
+    ) -> None:
+        """片側を切ってから、裏返しと透明度の反転を一緒に掛けても全部透明（切った所は入れ物の外）
+
+        入れ物を書く位置で見ると、裏返した先の 8 画素が白く不透明になった
+        """
+        from OpenGL import GL
+
+        from sashimono.engine.gpu.effects import EffectProcessor
+        from sashimono.engine.gpu.glutil import ScreenQuad, Texture
+
+        image = np.full((32, 32, 4), 255, dtype=np.uint8)
+        effects = (
+            registry.require("crop").create(**crop),
+            registry.require("flip").create(alpha=True, **flip),
+        )
+        with gl:
+            quad = ScreenQuad()
+            processor = EffectProcessor(32, 32, quad)
+            texture = Texture(32, 32)
+            try:
+                texture.upload(image)
+                result = processor.apply(texture, effects, frame=0, fps=30.0)
+                result.bind()
+                data = GL.glReadPixels(0, 0, 32, 32, GL.GL_RGBA, GL.GL_FLOAT)
+                pixels = np.frombuffer(data, dtype=np.float32).reshape(32, 32, 4)
+                GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
+            finally:
+                texture.release()
+                processor.release()
+                quad.release()
+        assert float(pixels[..., 3].max()) < 0.01
+
+    def test_a_turned_square_inverted_after_offscreen_matches_the_plain_one(
+        self, draw: Callable[[Project], np.ndarray], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """回しても回さなくても、オフスクリーン描画の後ろの透明度反転は同じ絵になる
+
+        回す道だけ、四角の外を黒で不透明にし（絵の縁が画面全体）、obj.alpha を反転の前に
+        掛けて真ん中を半透明に残していた
+        """
+        from sashimono.compat.aviutl import catalog as catalog_module
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+
+        catalog = ScriptCatalog(roots=())
+        monkeypatch.setattr(catalog_module, "_catalog", catalog)
+
+        def drawn(turn: str) -> np.ndarray:
+            entry = catalog.add_text(f"aviutl:試験/薄く{len(turn)}.anm:0", turn + "obj.alpha = 0.5")
+            return draw(
+                _square(
+                    Effect(kind=entry.identifier, params={}),
+                    registry.require(OFFSCREEN_KIND).create(),
+                    registry.require("flip").create(horizontal=False, alpha=True),
+                )
+            ).astype(int)
+
+        plain = drawn("")
+        turned = drawn("obj.rz = 90\n")
+        for at in ((10, 10), (HEIGHT // 2, WIDTH // 2)):
+            assert np.abs(plain[at][:3] - turned[at][:3]).max() <= 2, at
+        # 四角の外は白く不透明になってから半分に薄まる 四角は透明になる
+        assert plain[10, 10, :3].min() > 120
+        assert plain[HEIGHT // 2, WIDTH // 2, :3].max() < 5
+
+    def test_a_failed_field_lua_does_not_keep_changes_inside_an_option(self) -> None:
+        """止まった欄の Lua が obj.getoption の表の中を書き換えても、後ろの欄には前の中身が渡る
+
+        辞書だけを写して戻すと、表は同じ物なので書き換えが残る 成功した欄の設定は渡る
+        """
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+        from sashimono.engine.render.scripts import ScriptStage
+
+        clip = Clip(timeline_start=0, duration=30, source=SHAPE.create(), effects=())
+        stage = ScriptStage(ScriptCatalog(roots=()), screen=(64, 64))
+        try:
+            calls, _ = stage.run_ordered(
+                clip,
+                (
+                    _field('obj.setoption("saved", {x = 1})'),
+                    _field('obj.getoption("saved").x = 2\nerror("x")'),
+                    _field('obj.ox = obj.getoption("saved").x'),
+                ),
+                np.zeros((8, 8, 4), dtype=np.uint8),
+                frame=0,
+                fps=30.0,
+            )
+        finally:
+            stage.close()
+        (call,) = calls
+        assert call.x == 1
