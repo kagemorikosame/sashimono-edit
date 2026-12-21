@@ -649,6 +649,8 @@ class TestExactBoxAfterReshaping:
     def test_the_exact_box_turns_with_a_spiral(
         self, gl: OffscreenGLContext, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        # 回して収まる範囲を丸めた範囲から作ると、支点と半径が丸めたぶんずれ、縁の画素の
+        # 覆う割合が丸めた箱の値になる 丸める前の範囲を同じ決まりで回した値と同じか見る
         effect, _ = _mapped("エッジ抽出", **DEFAULTS["エッジ抽出"])
         spiral = registry.require("spiral").create(angle=30.0)
         exact = self._exact_seen(gl, (spiral, effect), monkeypatch)
