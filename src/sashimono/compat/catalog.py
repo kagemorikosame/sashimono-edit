@@ -24,6 +24,7 @@ from pathlib import Path, PureWindowsPath
 
 from sashimono.compat.aviutl.exo import ExoParseError, load_exo
 from sashimono.compat.aviutl.mapping import SILENT_SOUND, map_object
+from sashimono.compat.aviutl.motion import bake_budget
 from sashimono.compat.aviutl.report import CompatibilityReport, global_report
 from sashimono.compat.layers import Spans, crowded, heard_stream, in_front, layer_tracks
 from sashimono.compat.mapped import MappedObject, fitted_effect, fitted_value
@@ -156,7 +157,10 @@ class TemplateEntry:
             return map_template(list(template.items), report=log)
 
         exo = load_exo(self.path)
-        mapped = [map_object(obj, FrameRate(30, 1), report=log) for obj in exo.objects]
+        # 棚で選んで見るだけでも 回転 や (回転) を焼く 取り込み（``map_exo``）と同じ枠で囲まないと、
+        # 軸・区間・オブジェクトをまたいだ点の数に上限が無い（PR #647 の CodeRabbit の指摘）
+        with bake_budget():
+            mapped = [map_object(obj, FrameRate(30, 1), report=log) for obj in exo.objects]
         return [item for item in mapped if item is not None]
 
 

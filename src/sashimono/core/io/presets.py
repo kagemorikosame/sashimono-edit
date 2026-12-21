@@ -332,6 +332,8 @@ _MANNERS: dict[str, frozenset[str]] = {
     "noise": frozenset({"aviutl"}),
     "color_shift": frozenset({"aviutl"}),
     "fill": frozenset({"aviutl"}),
+    "inout_getup": frozenset({"aviutl"}),
+    "inout_blur": frozenset({"aviutl"}),
 }
 
 

@@ -577,6 +577,8 @@
     "角数": "Sides",
     "透明度": "Transparency",
     "領域外を透過": "Transparent outside",
+    "位置のずれ": "Position scatter",
+    "勢い": "Momentum",
     "光成分のみ": "Light only",
     "効き方": "Behavior",
     "周期X": "Period X",
