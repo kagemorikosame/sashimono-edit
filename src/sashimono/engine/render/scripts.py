@@ -29,6 +29,7 @@ from sashimono.compat.aviutl.objapi import (
     bake_segment,
     first_segment,
 )
+from sashimono.compat.aviutl.report import FieldLuaReport, global_report
 from sashimono.compat.aviutl.runtime import (
     LuaScriptRuntime,
     acquire_runtime,
@@ -174,7 +175,11 @@ class ScriptStage:
             runtime = LuaScriptRuntime(
                 render_source=self._render_source,
                 apply_effects=self._apply_requested if self._apply_effects is not None else None,
+                # 欄の Lua は画面の画素を読める 書いた記録に印を付け、絵を送らない人の所では
+                # AI へ渡さない（:data:`~sashimono.compat.aviutl.report.FIELD_LUA_TAG`）
+                report=FieldLuaReport(global_report),
                 allow_dll=False,
+                expire_obj=True,
             )
             runtime.set_roots(self._catalog.roots)
             self._field_runtime = runtime
@@ -410,12 +415,14 @@ class ScriptStage:
         前の Lua が ``obj.effect`` で積んだ要求と混ぜ、並びどおりに頭から掛ける 要求を残した
         まま後ろの効果を掛けると、要求は描くときに掛かり順が入れ替わる
         保存した描画（``obj.draw``）があれば掛けない 保存した描画は今の絵と別の絵なので、
-        掛けた印だけが付いて効果が消える
+        掛けた印だけが付いて効果が消える 退避したバッファ（``obj.copybuffer("tmp", "obj")``）が
+        あるときも同じ 前の効果の後で退避した絵は、効果を掛けずに退避してある（効果は描くときに
+        掛ける約束） 今の絵にだけ掛けて並びから除くと、後でバッファを読み戻したときに効果が消える
         オフスクリーン描画に着いたら止める ここは画面を知らない作業場で、オフスクリーン
         描画とその後ろの物（効果も要求も）は画面の座標で掛ける約束を守れない 後へ回して
         画面の上で掛ける 掛けられなかった物も前と同じく後へ回す
         """
-        if self._apply_effects is None or state.draws:
+        if self._apply_effects is None or state.draws or state.buffers:
             return
         while pending or state.effects:
             effect_key = float(pending[0][1]) if pending else math.inf
@@ -441,14 +448,14 @@ class ScriptStage:
                     state.image_shared = False
                 del state.effects[:count]
                 continue
-            if pending[0][0].kind == OFFSCREEN_KIND:
+            if _is_offscreen(pending[0][0]):
                 return
             # GPU の効果の続きのうち、次の要求とオフスクリーン描画より前の物を 1 度に掛ける
             count = 0
             while (
                 count < len(pending)
                 and pending[count][1] < request_key
-                and pending[count][0].kind != OFFSCREEN_KIND
+                and not _is_offscreen(pending[count][0])
             ):
                 count += 1
             group = [effect for effect, _ in pending[:count]]
@@ -646,7 +653,7 @@ def _settle_limit(
     オフスクリーン描画より前に積んだ要求だけを掛けてよい その後ろの要求とこれから積む要求は、
     画面へ置いた後の絵に掛ける約束（:attr:`ObjectState.settle_limit`）
     """
-    boundary = next((slot for effect, slot in pending if effect.kind == OFFSCREEN_KIND), None)
+    boundary = next((slot for effect, slot in pending if _is_offscreen(effect)), None)
     if boundary is None:
         return None
     count = 0
@@ -655,6 +662,15 @@ def _settle_limit(
             break
         count += 1
     return count
+
+
+def _is_offscreen(effect: Effect) -> bool:
+    """画面へ置く境目になるオフスクリーン描画か 切ってある物は境目にしない
+
+    切ってある物を境目にすると、掛からない効果のために後ろの要求が画面の上へ回り、
+    置く前の絵に掛けるはずの物まで画面の端から数えて掛かる
+    """
+    return effect.enabled and effect.kind == OFFSCREEN_KIND
 
 
 def _slot_of(request: EffectRequest, slots: _Slots) -> int | None:

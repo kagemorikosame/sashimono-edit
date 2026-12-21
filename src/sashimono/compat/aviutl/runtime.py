@@ -28,6 +28,7 @@ from sashimono.compat.aviutl.encoding import read_text
 from sashimono.compat.aviutl.objapi import (
     LUA_ENCODING,
     DrawCall,
+    LuaError,
     ObjApi,
     ObjectState,
     hsv_to_number,
@@ -248,10 +249,6 @@ def _new_runtime(module: Any) -> Any:
         raise LuaError(f"メモリの上限を付けられない Lua です: {exc}") from exc
 
 
-class LuaError(RuntimeError):
-    """スクリプトの読み込みか実行に失敗した"""
-
-
 @dataclass(frozen=True, slots=True)
 class ScriptResult:
     """1 回の実行の結果"""
@@ -270,6 +267,28 @@ _PINNED_RUNTIMES: list[LuaScriptRuntime] = []
 #: 使い回さないと、書き出し・静止画・見本の描画係を作るたびに 1 つずつ積み上がる
 #: （描画係ごと握られて 1 つ 300MB 近く 書き出し 20 回で 5.9GB 増えた）
 _IDLE_RUNTIMES: list[LuaScriptRuntime] = []
+
+
+class _Running(threading.local):
+    """スレッドごとの、いま走っているランタイムの DLL の決まり（入れ子で積む）"""
+
+    def __init__(self) -> None:
+        self.stack: list[bool] = []
+
+
+#: :meth:`LuaScriptRuntime.run` の間だけ積む 描画の裏のスレッドと編集画面のスレッドで別に持つ
+_RUNNING = _Running()
+
+
+def _running_allows_dll() -> bool:
+    """いま走っているランタイムが DLL を呼んでよいか 何も走っていなければ偽
+
+    Lua の関数は走らせている間にしか呼ばれない 何も走っていないのに呼ばれたなら、
+    どの決まりで呼ばれたかが分からないので呼ばない
+    """
+    return bool(_RUNNING.stack) and _RUNNING.stack[-1]
+
+
 _IDLE_LOCK = threading.Lock()
 
 
@@ -348,8 +367,10 @@ class LuaScriptRuntime:
         instruction_limit: int = INSTRUCTION_LIMIT,
         apply_effects: Any = None,
         allow_dll: bool = True,
+        expire_obj: bool = False,
     ) -> None:
         """``allow_dll`` が偽なら DLL のモジュールと汎用プラグインを読まず、呼ばない
+        ``expire_obj`` が真なら、走り終えた ``obj`` とその関数を使えなくする（:meth:`run`）
 
         作品の欄に書いた Lua（スクリプト制御 #594）はこれを偽にした別のランタイムで走らせる
         作品のファイルは人から受け取る物で、開いただけで手元の DLL を走らせる先を選べてしまう
@@ -386,6 +407,8 @@ class LuaScriptRuntime:
         self._folder: Path | None = None
         #: DLL のモジュールと汎用プラグインを読んで呼んでよいランタイムか（作品の欄の Lua 用は偽）
         self._allow_dll = allow_dll
+        #: 走り終えた ``obj`` を使えなくするか（作品の欄の Lua 用は真）
+        self._expire_obj = expire_obj
         #: モジュールを探すフォルダ
         self._roots: tuple[Path, ...] = ()
         #: 読み込み済みのモジュール 名前ごとに 1 度だけ実行する
@@ -528,9 +551,11 @@ class LuaScriptRuntime:
             load_script_module=self.load_script_module,
             emit=emit,
             apply_effects=self._apply_effects,
+            expires=self._expire_obj,
         )
         with self._lock:
             self._folder = folder
+            _RUNNING.stack.append(self._allow_dll)
             try:
                 self._prepare(api, header, state)
                 function = self._compile(self._with_locals(source, state, header), script)
@@ -540,6 +565,14 @@ class LuaScriptRuntime:
                 return ScriptResult(
                     draws=(state.snapshot(),), failed=True, message=str(exc), state=state
                 )
+            finally:
+                _RUNNING.stack.pop()
+                if self._expire_obj:
+                    # 大域変数は次のコマへ持ち越す（AviUtl2 と同じ）ので、``saved = obj`` や
+                    # ``f = obj.getpixel`` と取っておけば、後の実行から前の ``obj`` を呼べる
+                    # 前の ``obj`` は別のクリップや別の時刻の状態と画面（frm）を読む口を
+                    # 握っている 成功でも失敗でも、走り終えたら使えなくする
+                    api.expire()
         return ScriptResult(draws=state.result(), state=state)
 
     def _dll_allowed(self) -> bool:
@@ -877,6 +910,13 @@ class LuaScriptRuntime:
             # 設定を切ったあとも同じ表から DLL を呼べてしまう
             if not native.enabled():
                 raise LuaError(f"{module.path.name} の {name}: DLL のモジュールを読まない設定")
+            # 作ったランタイムではなく、いま走っているランタイムの決まりで見る 配布スクリプトが
+            # 関数を ``obj.setoption`` へ置くと、作品の欄の Lua（DLL を読まないランタイム）が
+            # ``obj.getoption`` で受け取って呼べる 呼ぶ側を見ないと、読まない決まりを回って届く
+            if not _running_allows_dll():
+                raise LuaError(
+                    f"{module.path.name} の {name}: 作品の欄に書いた Lua からは DLL を呼ばない"
+                )
             converted = [self._from_lua(value) for value in args]
             try:
                 results = module.call(name, converted)

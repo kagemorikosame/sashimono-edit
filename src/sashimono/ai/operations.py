@@ -178,7 +178,7 @@ from sashimono.compat.aviutl import is_script_effect
 from sashimono.compat.aviutl.catalog import ScriptEntry
 from sashimono.compat.aviutl.custom_object import custom_object_clip
 from sashimono.compat.aviutl.exo import ExoParseError
-from sashimono.compat.aviutl.report import is_known_record
+from sashimono.compat.aviutl.report import is_field_lua_record, is_known_record, summary_of
 from sashimono.compat.catalog import TemplateEntry, TemplateError, restyle
 from sashimono.compat.looks import (
     aviutl_file_commands,
@@ -2158,9 +2158,19 @@ _CLIP_NOTE = (
 
 def _get_compat_report(host: EditorHost, arguments: dict[str, Any]) -> object:
     report = host.compat_report()
+    missing, controls, failures = report.missing, report.controls, report.failures
+    summary = report.summary
+    if not sendable_now(Outbound.FRAMES):
+        # 作品の欄の Lua が書いた記録は、絵を送らない人の所では行ごと除く（#594） 欄の Lua は
+        # 画面の画素を読めるので、読んだ値を記録の文にも回数にも埋められる 文を伏せても
+        # 回数と種類の数は残るので、行ごと除いて要約も除いた後の数で作り直す
+        missing = tuple(row for row in missing if not is_field_lua_record(row[0]))
+        controls = tuple(row for row in controls if not is_field_lua_record(row[0]))
+        failures = tuple(row for row in failures if not is_field_lua_record(row[0]))
+        summary = summary_of(len(missing), len(controls), len(failures))
     head: dict[str, Any] = {
         # 要約は種類ごとの数だけ（「未実装 API 3 種」） 記録の文は入らない
-        "summary": report.summary,
+        "summary": summary,
         "scripts": report.scripts,
         "script_folders": [masked_value(folder, _PLACE_ONLY) for folder in report.folders],
     }
@@ -2176,11 +2186,11 @@ def _get_compat_report(host: EditorHost, arguments: dict[str, Any]) -> object:
             "name": name if is_known_record(name) else masked_value(name, UNKNOWN_FIELD_SENDS),
             "count": count,
         }
-        for name, count in report.missing
+        for name, count in missing
     ]
     rows += [
         {"kind": "control", "name": masked_value(line, UNKNOWN_FIELD_SENDS), "count": count}
-        for line, count in report.controls
+        for line, count in controls
     ]
     rows += [
         {
@@ -2188,7 +2198,7 @@ def _get_compat_report(host: EditorHost, arguments: dict[str, Any]) -> object:
             "name": masked_value(script, UNKNOWN_FIELD_SENDS),
             "message": masked_value(message, UNKNOWN_FIELD_SENDS),
         }
-        for script, message in report.failures
+        for script, message in failures
     ]
     note = (
         "人が 互換 → 互換性レポート… で見る物と同じ 多い物から並ぶ missing_api は AviUtl の"

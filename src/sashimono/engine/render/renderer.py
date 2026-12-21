@@ -2144,8 +2144,14 @@ class FrameRenderer:
             combined = ahead + placing
             alpha = opacity * call.alpha
             transform = _call_transform(call, offset)
+            # 切ってあるオフスクリーン描画は境目にしない 境目にすると、掛からない効果のために
+            # 後ろの効果が画面の上へ回り、画面の端から数えて切る
             cut = next(
-                (at for at, effect in enumerate(combined) if effect.kind == OFFSCREEN_KIND),
+                (
+                    at
+                    for at, effect in enumerate(combined)
+                    if effect.enabled and effect.kind == OFFSCREEN_KIND
+                ),
                 None,
             )
             plain = (

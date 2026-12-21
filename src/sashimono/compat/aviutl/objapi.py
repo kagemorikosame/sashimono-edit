@@ -30,7 +30,22 @@ from sashimono.compat.aviutl.mapping import script_filter_kind
 from sashimono.compat.aviutl.native import PixelData
 from sashimono.compat.aviutl.report import CompatibilityReport, global_report
 
-__all__ = ["LUA_ENCODING", "DrawCall", "EffectRequest", "ObjApi", "ObjectState", "lua_text"]
+__all__ = [
+    "LUA_ENCODING",
+    "DrawCall",
+    "EffectRequest",
+    "LuaError",
+    "ObjApi",
+    "ObjectState",
+    "lua_text",
+]
+
+
+class LuaError(RuntimeError):
+    """スクリプトの読み込みか実行に失敗した
+
+    ``obj`` の窓口（:class:`ObjApi`）も投げるので、ランタイムではなくこちらに置く
+    """
 
 
 #: Lua とやり取りする文字の符号化の名前 lupa のランタイムにこの名前を渡す
@@ -329,6 +344,7 @@ class ObjApi:
         load_script_module: Any = None,
         emit: Any = None,
         apply_effects: Any = None,
+        expires: bool = False,
     ) -> None:
         self.state = state
         self._report = report if report is not None else global_report
@@ -355,11 +371,28 @@ class ObjApi:
         #: 積んだ効果の数が上限（:data:`MAX_STACKED_EFFECTS`）を越えたことを記録済みか
         self._effects_overflowed = False
         self._random = random.Random(0)
+        #: 走り終えたら使えなくするか（:meth:`expire`） 真なら関数も呼ぶたびに見る
+        self._expires = expires
+        #: 走り終えて使えなくした印
+        self._expired = False
+
+    def expire(self) -> None:
+        """この ``obj`` を使えなくする 後から読み書きや関数の呼び出しが来たら :class:`LuaError`
+
+        作品の欄の Lua は大域変数を次のコマへ持ち越すので、``obj`` や ``obj.getpixel`` を取って
+        おくと後の実行から呼べる 呼べると、別のクリップや別の時刻の状態と画面を読める
+        """
+        self._expired = True
+
+    def _alive(self) -> None:
+        if self._expired:
+            raise LuaError("走り終えた obj は使えません（取っておいた obj を後の実行で使った）")
 
     # --- 値の読み書き ---
 
     def get(self, name: str) -> Any:
         """``obj.名前`` の読み出し"""
+        self._alive()
         state = self.state
         if name in _WRITABLE:
             return getattr(state, name)
@@ -385,13 +418,29 @@ class ObjApi:
 
         method = getattr(self, f"lua_{name}", None)
         if method is not None:
-            return method
+            # 関数そのものも取っておける（``f = obj.getpixel``） 呼ぶときにも使えるかを見る
+            return self._checked(method)
 
         self._report.note_missing(f"obj.{name}")
         return None
 
+    def _checked(self, method: Callable[..., Any]) -> Callable[..., Any]:
+        """呼ぶ前に使えるかを見る関数 使えなくしない ``obj`` では包まずに返す
+
+        配布スクリプトは ``obj.getpixel`` をループで何万回も引く 包むと引くたびに関数を作る
+        """
+        if not self._expires:
+            return method
+
+        def call(*args: Any) -> Any:
+            self._alive()
+            return method(*args)
+
+        return call
+
     def set(self, name: str, value: Any) -> None:
         """``obj.名前 = 値`` の代入"""
+        self._alive()
         if name in _WRITABLE:
             setattr(self.state, name, _as_float(value))
             return
@@ -738,9 +787,32 @@ class ObjApi:
             # 切る・広げる） 掛けられなければ、これも積んで描くときへ回し順を守る（そのときの
             # 大きさは変える前のまま 透明度反転 は描くときに落ち、互換性レポートに出る）
             self._settle_effects(f"obj.effect({original})")
-            if not self.state.effects:
+            if not self.state.effects and not self._behind_boundary(original):
                 in_place(params)
                 return
+        self._stack(EffectRequest(kind=kind, params=params, original=original))
+
+    def _behind_boundary(self, original: str) -> bool:
+        """これから積む効果が、まだ掛けていないオフスクリーン描画の後ろか
+
+        後ろなら、その場で絵を変えるフィルタ（クリッピング・領域拡張・リサイズ）も画面へ
+        置いた後の絵に掛ける約束（:attr:`ObjectState.settle_limit`） 置く前の絵をここで
+        切ると、画面の端ではなく絵の端から数えて切る 画面の上では GPU の同じ効果が掛かる
+        （オフスクリーン描画の後ろの効果は画面の大きさの絵を相手にし、端も画面の端）
+        透明度反転 は GPU の 反転 が持たないので、前と同じくここで掛け、順の違いを記録する
+        """
+        if self.state.settle_limit is None:
+            return False
+        if original == INVERT_EFFECT:
+            self._report.note_missing(
+                "obj.effect(反転) の 透明度反転（オフスクリーン描画の後ろでも画面へ置く前に掛けた）"
+            )
+            return False
+        return True
+
+    def _stack(self, request: EffectRequest) -> None:
+        """要求を積む 積める数の上限（:data:`MAX_STACKED_EFFECTS`）を越えたら捨てて記録する"""
+        original = request.original
         if len(self.state.effects) >= MAX_STACKED_EFFECTS:
             # 積んだ効果は描くときに 1 つずつ GPU のパスになる 焼き込みの上限を越えた後や、
             # 焼き込まずに積み続けるスクリプトでは列が命令数の上限まで伸び、1 コマが止まる
@@ -751,7 +823,7 @@ class ObjApi:
                     f"obj.effect({original})（積んだ効果が {MAX_STACKED_EFFECTS} 個を越えた）"
                 )
             return
-        self.state.effects.append(EffectRequest(kind=kind, params=params, original=original))
+        self.state.effects.append(request)
 
     def _in_place(
         self, original: str, params: dict[str, float | str]
@@ -894,6 +966,11 @@ class ObjApi:
         # 後の絵から測る AviUtl のぼかしは絵を広げるので、拡大率は広がった絵に掛かる
         self._settle_effects("obj.effect(リサイズ)")
         state = self.state
+        if self._behind_boundary(RESIZE_EFFECT):
+            # 置く前の絵で大きさを変えると、画面の上の効果がその大きさを相手にしてしまう
+            # 積んで描くときに掛ける（:meth:`_queued_resize`）
+            self._queued_resize(values)
+            return
         if values.get("ドット数でサイズ指定", 0.0):
             width = values.get("X", float(state.width))
             height = values.get("Y", float(state.height))
@@ -917,6 +994,32 @@ class ObjApi:
         )
         state.image = raster.resize(state.image, *size, smooth=not values.get("補間なし", 0.0))
         state.image_shared = False
+
+    def _queued_resize(self, values: dict[str, float]) -> None:
+        """リサイズ を画面へ置いた後に掛ける要求として積む
+
+        画面の上で掛けるときの絵は画面の大きさ（オフスクリーン描画が画面へ置いた絵）なので、
+        ドット数の指定はここで画面の大きさに対する百分率へ直す 写し方（:mod:`mapping`）は
+        X と Y を百分率として読む ``補間なし`` は GPU の拡大縮小が持たないので記録する
+        """
+        state = self.state
+        if values.get("ドット数でサイズ指定", 0.0):
+            x = values.get("X", float(state.screen_w)) / max(1, state.screen_w) * 100.0
+            y = values.get("Y", float(state.screen_h)) / max(1, state.screen_h) * 100.0
+        else:
+            zoom = values.get("拡大率", 100.0)
+            x = zoom * values.get("X", 100.0) / 100.0
+            y = zoom * values.get("Y", 100.0) / 100.0
+        if not (math.isfinite(x) and math.isfinite(y)):
+            self._report.note_missing("obj.effect(リサイズ) の大きさ（数ではない）")
+            return
+        if values.get("補間なし", 0.0):
+            self._report.note_missing("obj.effect(リサイズ) の 補間なし（画面へ置いた後に掛けた）")
+        kind = script_filter_kind(RESIZE_EFFECT)
+        if kind is None:  # pragma: no cover - 対応表に入っている名前
+            return
+        params: dict[str, float | str] = {"X": x, "Y": y}
+        self._stack(EffectRequest(kind=kind, params=params, original=RESIZE_EFFECT))
 
     def _settle_effects(self, caller: str, *, note: bool = True) -> bool:
         """積んだ効果をいまの絵へ掛けてしまう その場で絵を読む・変える呼び出しの前に呼ぶ
@@ -1024,12 +1127,21 @@ class ObjApi:
         # 掛ける側が断った（GPU の作れる大きさを超える）ときも None 理由は掛ける側が記録に残す
         return bake_segment(image, effects, apply)
 
-    def _drop_effects(self) -> None:
+    def _drop_effects(self, *, keep_held: bool = False) -> None:
         """絵を差し替える呼び出しの前に、積んだ効果を捨てる
 
         AviUtl では効果は差し替える前の絵に掛かって、絵ごと消える 残すと、差し替えた後の
         絵へ描くときに掛かり、読み込んだ図形や文字が前の絵のためのぼかしでぼける
+
+        ``keep_held`` が真なら、オフスクリーン描画の後ろに積んだ要求は残す 読んだ画素を
+        書き戻すとき（``obj.putpixeldata``）に使う 読んだ画素は後ろの要求を掛ける前の絵
+        （画面へ置いた後に掛ける約束）なので、書き戻した絵にもまだ掛かっていない
         """
+        state = self.state
+        if keep_held and state.settle_limit is not None:
+            del state.effects[: state.settle_limit]
+            state.settle_limit = 0
+            return
         self.state.effects.clear()
         # 掛けてよい数は捨てた要求の数 残すと、後から積んだオフスクリーン描画の後ろの要求まで
         # その数の内に入り、先に掛かる 差し替えた後に積み直す要求も、どちら側か分からないので
@@ -1195,6 +1307,16 @@ class ObjApi:
         stored = state.buffers.get(name)
         if not effects or stored is None or name in self._unsettled:
             return
+        if state.settle_limit is not None:
+            # まだ掛けていないオフスクリーン描画があるときに持ち運んだ効果は、その後ろの物
+            # （前の物は写す前に掛け終えている :meth:`lua_copybuffer`） 画面へ置いた後に掛ける
+            # 約束なので、ここで掛けずに読み戻すまで持っておく 掛けずに重ねた物にも、読み戻した
+            # 後で同じ効果が掛かるので記録に残す
+            self._unsettled.add(name)
+            self._report.note_missing(
+                f"{caller}（オフスクリーン描画の後ろの効果は、バッファを読み戻すまで掛けない）"
+            )
+            return
         remaining = list(effects)
         state.buffers[name] = self._apply_segments(caller, stored, remaining, note=False)
         self._carry(name, tuple(remaining))
@@ -1358,13 +1480,16 @@ class ObjApi:
         key = _buffer_name(name)
         if key == "obj":
             # 書き戻す絵は getpixeldata で効果を掛け終えた物 残した効果をもう 1 度掛けない
-            self._drop_effects()
+            # オフスクリーン描画の後ろの要求は読む前にも掛けていないので残す
+            self._drop_effects(keep_held=True)
             self.state.image = np.ascontiguousarray(pixels.copy())
             self.state.image_shared = False
         elif key == "tmp" or key.startswith("cache:"):
             self.state.buffers[key] = np.ascontiguousarray(pixels.copy())
-            # 絵を差し替えたので、前の絵と一緒に持ち運んできた効果は掛けない
-            self._carry(key, ())
+            # 絵を差し替えたので、前の絵と一緒に持ち運んできた効果は掛けない ただしオフスクリーン
+            # 描画の後ろの要求は読む前にも掛けずに持っておいた（:meth:`_settle_buffer`）ので残す
+            held = self.state.buffer_effects.get(key, ())
+            self._carry(key, held if self.state.settle_limit is not None else ())
         else:
             self._report.note_missing(f'obj.putpixeldata("{name}")')
 

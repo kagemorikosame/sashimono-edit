@@ -1000,3 +1000,228 @@ class TestReviewedFifth:
         offscreen = registry.require(OFFSCREEN_KIND).create()
         crop = registry.require("crop").create(left=160.0)
         assert _painted(draw(_square(script, offscreen, crop)))[0] == left
+
+
+def _field(source: str) -> Effect:
+    """作品の欄に書いた Lua（スクリプト制御）"""
+    return registry.require(SCRIPT_CONTROL_KIND).create(source=source)
+
+
+class TestReviewedSixth:
+    """PR #649 の 6 回目のレビューで見つかった食い違い"""
+
+    def test_a_crop_after_offscreen_from_lua_counts_from_the_screen(
+        self, draw: Callable[[Project], np.ndarray]
+    ) -> None:
+        """オフスクリーン描画の後ろの Lua の クリッピング も、欄の物と同じく画面の端から切る
+
+        置く前の絵をその場で切ると、幅 100 の絵を左から 160 切って何も残らない
+        """
+        offscreen = registry.require(OFFSCREEN_KIND).create()
+        expected = _painted(draw(_square(offscreen, registry.require("crop").create(left=160.0))))
+        lua = _field('obj.effect("クリッピング", "左", 160)')
+        actual = draw(_square(offscreen, lua))
+        assert expected[0] == 160
+        assert _painted(actual) == expected
+
+    def test_a_resize_after_offscreen_from_lua_shrinks_the_screen(
+        self, draw: Callable[[Project], np.ndarray]
+    ) -> None:
+        """オフスクリーン描画の後ろの リサイズ は、画面へ置いた絵を画面の真ん中を中心に縮める
+
+        置く前の絵を縮めると、X 100 に置いた四角が X 100 のまま小さくなるだけで、真ん中へ寄らない
+        """
+        offscreen = registry.require(OFFSCREEN_KIND).create()
+        lua = _field('obj.effect("リサイズ", "拡大率", 50)')
+        left, _, right, _ = _painted(draw(_fixed_square(offscreen, lua, x=100.0)))
+        assert right - left == pytest.approx(50, abs=2)
+        assert (left + right) / 2 == pytest.approx(WIDTH / 2 + 50, abs=2)
+
+    def test_writing_back_the_read_pixels_keeps_the_later_blur(
+        self, draw: Callable[[Project], np.ndarray]
+    ) -> None:
+        """getpixeldata で読んで putpixeldata で書き戻しても、オフスクリーン描画の後ろのぼかしは残る
+
+        書き戻すときに積んだ要求を捨てると、ぼかしが消える
+        """
+        offscreen = registry.require(OFFSCREEN_KIND).create()
+        plain = _field('obj.effect("ぼかし", "範囲", 20)')
+        round_trip = _field(
+            'obj.effect("ぼかし", "範囲", 20)\n'
+            "local data, w, h = obj.getpixeldata()\n"
+            'obj.putpixeldata("object", data, w, h)'
+        )
+        expected = draw(_fixed_square(offscreen, plain, scale=50.0)).astype(int)
+        actual = draw(_fixed_square(offscreen, round_trip, scale=50.0)).astype(int)
+        assert np.abs(expected - actual).max() <= 2
+
+    def test_a_buffer_keeps_the_later_blur_until_it_is_read_back(
+        self, draw: Callable[[Project], np.ndarray]
+    ) -> None:
+        """退避したバッファの画素を読んでも、オフスクリーン描画の後ろのぼかしは縮めた後に掛かる
+
+        読むときにバッファの絵へ先に掛けると、50% へ縮める前にぼかし、ぼけ幅が倍になる
+        """
+        offscreen = registry.require(OFFSCREEN_KIND).create()
+        plain = _field('obj.effect("ぼかし", "範囲", 20)')
+        buffered = _field(
+            'obj.effect("ぼかし", "範囲", 20)\n'
+            'obj.copybuffer("tmp", "obj")\n'
+            'local data = obj.getpixeldata("tmp")\n'
+            'obj.copybuffer("obj", "tmp")'
+        )
+        expected = draw(_fixed_square(offscreen, plain, scale=50.0)).astype(int)
+        actual = draw(_fixed_square(offscreen, buffered, scale=50.0)).astype(int)
+        assert np.abs(expected - actual).max() <= 2
+
+    def test_a_disabled_offscreen_does_not_cut_at_the_screen(
+        self, draw: Callable[[Project], np.ndarray], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """切ってあるオフスクリーン描画は、回して描く配布スクリプトの後ろでも境目にならない
+
+        境目にすると、後ろの クリッピング が画面の端から数えて切り、置く前の絵を切らなくなる
+        """
+        from sashimono.compat.aviutl import catalog as catalog_module
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+
+        catalog = ScriptCatalog(roots=())
+        entry = catalog.add_text("aviutl:試験/回す.anm:0", "obj.rz = 90")
+        monkeypatch.setattr(catalog_module, "_catalog", catalog)
+        script = Effect(kind=entry.identifier, params={})
+        disabled = replace(registry.require(OFFSCREEN_KIND).create(), enabled=False)
+        crop = registry.require("crop").create(left=30.0)
+        expected = _painted(draw(_square(script, crop)))
+        assert _painted(draw(_square(script, disabled, crop))) == expected
+
+    def test_a_field_lua_cannot_call_a_dll_function_left_in_an_option(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """配布スクリプトが obj.setoption へ置いた DLL の関数を、作品の欄の Lua から呼べない
+
+        作ったランタイム（DLL を読む方）の決まりで見ると、欄の Lua が受け取って呼べる
+        """
+        from sashimono.compat.aviutl import native
+        from sashimono.compat.aviutl import runtime as runtime_module
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+        from sashimono.engine.render.scripts import ScriptStage
+
+        (tmp_path / "板.mod2").write_bytes(b"MZ")
+        calls: list[str] = []
+
+        class Fake:
+            names = ("scan",)
+            path = tmp_path / "板.mod2"
+
+            def call(self, name: str, args: list[Any]) -> list[Any]:
+                calls.append(name)
+                return [1]
+
+        monkeypatch.setattr(native, "load", lambda path: Fake())
+        monkeypatch.setattr(runtime_module, "_IDLE_RUNTIMES", [])
+        native.set_enabled(True)
+        catalog = ScriptCatalog(roots=(tmp_path,))
+        entry = catalog.add_text(
+            "aviutl:試験/板置き.anm:0", 'obj.setoption("板", obj.module("板").scan)'
+        )
+        field = _field('local scan = obj.getoption("板")\nif scan then scan() end')
+        clip = Clip(timeline_start=0, duration=30, source=SHAPE.create(), effects=())
+        stage = ScriptStage(catalog, screen=(64, 64))
+        try:
+            stage.run_ordered(
+                clip,
+                (Effect(kind=entry.identifier, params={}), field),
+                np.zeros((8, 8, 4), dtype=np.uint8),
+                frame=0,
+                fps=30.0,
+            )
+            assert calls == []
+        finally:
+            stage.close()
+            native.set_enabled(True)
+
+    def test_an_obj_kept_by_a_field_lua_expires(self) -> None:
+        """作品の欄の Lua が大域変数へ取っておいた obj と関数は、次の実行から使えない
+
+        使えると、前のクリップの状態や画面を読む口を後から呼べる
+        """
+        from sashimono.compat.aviutl.objapi import ObjectState
+        from sashimono.compat.aviutl.runtime import LuaScriptRuntime, blank_image
+
+        runtime = LuaScriptRuntime(report=CompatibilityReport(), allow_dll=False, expire_obj=True)
+        first = ObjectState(image=blank_image(8, 8))
+        assert not runtime.run("saved = obj\nread = obj.getpixel", first).failed
+        second = ObjectState(image=blank_image(4, 4))
+        assert runtime.run("local w = saved.w", second).failed
+        assert runtime.run("read(0, 0)", second).failed
+        assert runtime.run("saved.ox = 5", second).failed
+        assert first.ox == 0
+        # 今の obj はそのまま使える
+        assert not runtime.run("obj.ox = obj.w", second).failed
+        assert second.ox == 4
+
+    def test_a_field_lua_does_not_bake_past_a_saved_buffer(self) -> None:
+        """退避したバッファがあれば、欄の Lua の前の効果を今の絵へ掛けない
+
+        掛けて並びから除くと、効果の前に退避した絵を後で読み戻したときに、その効果が掛からない
+        """
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+        from sashimono.engine.render.scripts import ScriptStage
+
+        def apply(image: np.ndarray, effects: tuple[Effect, ...], *rest: Any) -> np.ndarray | None:
+            out = image.copy()
+            for effect in effects:
+                if effect.kind == "invert":
+                    out[..., :3] = 255 - out[..., :3]
+            return out
+
+        catalog = ScriptCatalog(roots=())
+        save = catalog.add_text("aviutl:試験/退避.anm:0", 'obj.copybuffer("tmp", "obj")')
+        restore = catalog.add_text("aviutl:試験/戻す.anm:0", 'obj.copybuffer("obj", "tmp")')
+        invert = registry.require("invert").create()
+        clip = Clip(timeline_start=0, duration=30, source=SHAPE.create(), effects=())
+        stage = ScriptStage(catalog, screen=(64, 64), apply_effects=apply)
+        image = np.zeros((8, 8, 4), dtype=np.uint8)
+        image[..., 3] = 255
+        try:
+            calls, orders = stage.run_ordered(
+                clip,
+                (
+                    Effect(kind=save.identifier, params={}),
+                    invert,
+                    _field("obj.ox = 0"),
+                    Effect(kind=restore.identifier, params={}),
+                ),
+                image,
+                frame=0,
+                fps=30.0,
+            )
+        finally:
+            stage.close()
+        (call,) = calls
+        inverted = int(call.image[0, 0, 0]) == 255
+        assert inverted or any(effect.kind == "invert" for effect in orders[0])
+
+    def test_records_of_a_field_lua_are_tagged(self) -> None:
+        """作品の欄の Lua が書いた記録には印が付く 絵を送らない人の所で AI へ渡す前に除く目印
+
+        印が無いと、欄の Lua が読んだ画素を debug_print の文へ埋めて AI へ渡せる
+        """
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+        from sashimono.compat.aviutl.report import FIELD_LUA_TAG, global_report
+        from sashimono.engine.render.scripts import ScriptStage
+
+        clip = Clip(timeline_start=0, duration=30, source=SHAPE.create(), effects=())
+        stage = ScriptStage(ScriptCatalog(roots=()), screen=(64, 64))
+        try:
+            stage.run_ordered(
+                clip,
+                (_field('debug_print("画素 6594")'),),
+                np.zeros((8, 8, 4), dtype=np.uint8),
+                frame=0,
+                fps=30.0,
+            )
+        finally:
+            stage.close()
+        missing, _, _ = global_report.records()
+        names = [name for name, _ in missing if "画素 6594" in name]
+        assert names == [FIELD_LUA_TAG + "debug_print: 画素 6594"]

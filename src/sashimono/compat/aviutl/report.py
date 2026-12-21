@@ -16,13 +16,17 @@ from dataclasses import dataclass, field
 
 __all__ = [
     "AVIUTL_OBJ_NAMES",
+    "FIELD_LUA_TAG",
     "KNOWN_RECORDS",
     "NO_RECORDS",
     "CompatibilityReport",
+    "FieldLuaReport",
     "ReportRecords",
     "ScriptFailure",
     "global_report",
+    "is_field_lua_record",
     "is_known_record",
+    "summary_of",
 ]
 
 
@@ -87,16 +91,8 @@ class CompatibilityReport:
 
     def summary(self) -> str:
         """1 行の要約 ステータスバーに出す"""
-        if self.is_empty:
-            return "未対応の呼び出しはありません"
-        parts = []
-        if self.missing:
-            parts.append(f"未実装 API {len(self.missing)} 種")
-        if self.controls:
-            parts.append(f"未対応の制御文字 {len(self.controls)} 種")
-        if self.failures:
-            parts.append(f"失敗 {len(self.failures)} 件")
-        return "、".join(parts)
+        with self._lock:
+            return summary_of(len(self.missing), len(self.controls), len(self.failures))
 
     def merge(self, records: ReportRecords) -> None:
         """:meth:`records` の写しを足し込む
@@ -224,6 +220,60 @@ KNOWN_RECORDS: frozenset[str] = frozenset(
     {f"obj.{name}" for name in AVIUTL_OBJ_NAMES}
     | {f"obj.{name} への代入" for name in AVIUTL_OBJ_NAMES}
 )
+
+
+def summary_of(missing: int, controls: int, failures: int) -> str:
+    """記録の種類の数から作る 1 行の要約（:meth:`CompatibilityReport.summary`）
+
+    AI へ渡す前に一部の行を除いたとき（:func:`is_field_lua_record`）も同じ形で作り直す
+    除く前の要約を渡すと、除いた行の種類の数がそこから読める
+    """
+    if not (missing or controls or failures):
+        return "未対応の呼び出しはありません"
+    parts = []
+    if missing:
+        parts.append(f"未実装 API {missing} 種")
+    if controls:
+        parts.append(f"未対応の制御文字 {controls} 種")
+    if failures:
+        parts.append(f"失敗 {failures} 件")
+    return "、".join(parts)
+
+
+#: 作品の欄に書いた Lua（スクリプト制御 #594）が書いた記録の頭に付ける印
+#: 欄の Lua は ``obj.getpixel`` や ``obj.copybuffer(…, "frm")`` で画面の画素を読める 読んだ値を
+#: ``debug_print`` や ``error`` の文、``obj`` の名前、呼ぶ回数へ埋めると、記録を通って AI へ
+#: 絵が届く 印を付けておけば、絵を送らない人の所では AI へ渡す前に行ごと除ける
+#: （:mod:`sashimono.ai.operations` の互換性レポート） 名前と回数の両方に埋められるので、
+#: 決まった形の記録だけに絞っても回数から漏れる
+FIELD_LUA_TAG = "［作品の欄の Lua］"
+
+
+def is_field_lua_record(text: str) -> bool:
+    """作品の欄の Lua が書いた記録か（:data:`FIELD_LUA_TAG`）"""
+    return text.startswith(FIELD_LUA_TAG)
+
+
+class FieldLuaReport(CompatibilityReport):
+    """作品の欄の Lua の記録を、印（:data:`FIELD_LUA_TAG`）を付けて ``base`` へ書く
+
+    別の記録へ分けず、同じ記録へ印を付けて書く 書き出しの子のプロセスの記録は文字と数だけで
+    親へ戻る（:meth:`CompatibilityReport.merge`）ので、印も文字に入れておけば戻った後も
+    見分けられる 人が見る一覧にも、どの記録が欄の Lua の物かが出る
+    """
+
+    def __init__(self, base: CompatibilityReport) -> None:
+        super().__init__()
+        self._base = base
+
+    def note_missing(self, name: str) -> None:
+        self._base.note_missing(FIELD_LUA_TAG + name)
+
+    def note_control(self, line: str) -> None:
+        self._base.note_control(FIELD_LUA_TAG + line)
+
+    def note_failure(self, script: str, message: str) -> None:
+        self._base.note_failure(FIELD_LUA_TAG + script, message)
 
 
 def is_known_record(text: str) -> bool:
