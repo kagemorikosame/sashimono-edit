@@ -184,6 +184,7 @@ def test_garbage_lines_are_skipped() -> None:
     )
     assert parsed.triangles == 1
 
+
 @pytest.mark.parametrize(("manner", "half"), [("native", 100.0), ("aviutl", 50.0)])
 def test_the_aviutl_manner_zooms_the_size_too(manner: str, half: float) -> None:
     # AviUtl2 は拡大率 50 の立方体を、置いたときの縮みに加えてサイズでも 1/2 にした（#592）
