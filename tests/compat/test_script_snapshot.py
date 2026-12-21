@@ -370,3 +370,160 @@ def test_only_drawn_scripts_are_taken() -> None:
     )
     project = replace(project, timeline=main, scenes=(placed, unplaced))  # type: ignore[arg-type]
     assert drawn_script_kinds(project) == (kind("本編"), kind("中"))
+
+
+class TestOnlyTheSnapshot:
+    """写しがある間は写しに記録した物だけを使い、今のファイル・設定・名前の探索へ行かない"""
+
+    def test_a_changed_dll_setting_refuses(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """壊れると、写しを取った後に DLL を読む設定を切ると、DLL の関数が無いまま書き上げる"""
+        monkeypatch.setattr(native, "enabled", lambda: False)
+        snapshot = ScriptSnapshot({}, roots=(tmp_path,), native_modules=True)
+        _run(_drawing(snapshot), 'local m = obj.module("dll")\nobj.alpha = 0.5\n', KIND)
+        assert snapshot.refused is not None
+
+    @pytest.mark.parametrize("call", ["require", "obj.module"])
+    def test_the_format_comes_from_the_snapshot(
+        self, tmp_path: Path, shared: Callable[..., ScriptCatalog], call: str
+    ) -> None:
+        """壊れると、写した Lua のモジュールを DLL の頭へ書き換えただけで、写した本文を使わずに
+        nil で描き上げる"""
+        name = "helper.lua" if call == "require" else "helper.mod2"
+        (tmp_path / name).write_text("return { alpha = 0.5 }\n", "utf-8")
+        shared(main="obj.draw()\n", roots=(tmp_path,))
+        body = f'local h = {call}("helper")\nobj.alpha = h and h.alpha or 0.9\n'
+        assert _run(_preview((tmp_path,)), body, KIND) == pytest.approx(0.5)
+        snapshot = take_snapshot([KIND])
+        (tmp_path / name).write_bytes(b"MZ\x90\x00 not lua any more")
+        assert _run(_drawing(snapshot), body, KIND) == pytest.approx(0.5)
+        assert snapshot.refused is None
+
+    def test_a_recorded_plugin_is_read_from_its_path(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shared: Callable[..., ScriptCatalog]
+    ) -> None:
+        """壊れると、写しに記録したプラグインを名前で探し直し、後から置かれた別のプラグインまで
+        初期化する（その副作用は書き出しを断っても戻らない）"""
+        library = tmp_path / "fake.aux2"
+        library.write_bytes(b"MZ first")
+        monkeypatch.setattr(native, "enabled", lambda: True)
+        fake = SimpleNamespace(path=library, names=())
+        monkeypatch.setattr(plugin, "script_module", lambda name, **_: fake)
+        shared(main="obj.draw()\n")
+        body = 'local m = obj.module("fake")\nobj.alpha = m and 0.5 or 0.1\n'
+        _run(_preview(()), body, KIND)
+        snapshot = take_snapshot([KIND])
+        searched: list[str] = []
+        read: list[Path] = []
+
+        def search(name: str, **_: object) -> object:
+            searched.append(name)
+            return fake
+
+        def at(path: Path, name: str, **_: object) -> object:
+            read.append(path)
+            return fake
+
+        monkeypatch.setattr(plugin, "script_module", search)
+        monkeypatch.setattr(plugin, "script_module_at", at)
+        assert _run(_drawing(snapshot), body, KIND) == pytest.approx(0.5)
+        assert searched == []
+        assert read == [library.resolve()]
+        assert snapshot.refused is None
+
+    def test_reading_at_a_path_stays_in_the_plugin_folder(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """壊れると、写しに書かれた場所なら置き場の外の DLL でも読み込んで走らせる"""
+        outside = tmp_path / "outside.aux2"
+        outside.write_bytes(b"MZ")
+        monkeypatch.setattr(native, "enabled", lambda: True)
+        monkeypatch.setattr(plugin, "default_plugin_roots", lambda: (tmp_path / "Plugin",))
+
+        def never(_path: Path) -> dict[str, object]:
+            raise AssertionError("置き場の外を読んだ")
+
+        monkeypatch.setattr(plugin, "_load", never)
+        report = CompatibilityReport()
+        assert plugin.script_module_at(outside, "fake", report=report) is None
+        assert report.missing
+
+    def test_a_dll_read_from_the_snapshot_is_recorded_later(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shared: Callable[..., ScriptCatalog]
+    ) -> None:
+        """壊れると、書き出しで読んだ DLL の表を後のプレビューが使い回した時に記録せず、
+        その DLL を差し替えても次の書き出しの始めに気付かない"""
+        library = tmp_path / "dll.mod2"
+        library.write_bytes(b"MZ the library")
+        monkeypatch.setattr(native, "enabled", lambda: True)
+        monkeypatch.setattr(native, "load", lambda path: SimpleNamespace(path=path, names=()))
+        monkeypatch.setattr(runtime_module, "_PINNED_RUNTIMES", [])
+        monkeypatch.setattr(runtime_module.ctypes.pythonapi, "Py_IncRef", lambda _obj: None)
+        shared(main="obj.draw()\n", roots=(tmp_path,))
+        body = 'local m = obj.module("dll")\nobj.alpha = m and 0.5 or 0.1\n'
+        snapshot = take_snapshot([KIND])
+        runtime = _drawing(snapshot)
+        assert _run(runtime, body, KIND) == pytest.approx(0.5)
+        assert KIND not in snapshot_module._runs
+        runtime.use_snapshot(None)
+        runtime.set_roots((tmp_path,))
+        assert _run(runtime, body, KIND) == pytest.approx(0.5)
+        assert str(library.resolve()) in snapshot_module._runs[KIND].files
+        library.write_bytes(b"MZ another library")
+        assert take_snapshot([KIND]).differs_from_preview()
+
+    def test_repeated_requires_do_not_multiply_the_records(self, tmp_path: Path) -> None:
+        """壊れると、前の段を 2 度 require するモジュールを重ねるだけで、控えが段の数だけ
+        倍々に増え、Lua の命令数の上限の効かない所で固まる"""
+        (tmp_path / "m0.lua").write_text("return {}\n", "utf-8")
+        for level in range(1, 13):
+            (tmp_path / f"m{level}.lua").write_text(
+                f'require("m{level - 1}")\nrequire("m{level - 1}")\nreturn {{}}\n', "utf-8"
+            )
+        runtime = _preview((tmp_path,))
+        _run(runtime, 'require("m12")\nobj.alpha = 0.5\n', KIND)
+        top = runtime._deps[(tmp_path / "m12.lua").resolve()]
+        assert len(top) <= 2 * 13
+
+    def test_the_preview_records_are_copied_with_the_list(
+        self, tmp_path: Path, shared: Callable[..., ScriptCatalog]
+    ) -> None:
+        """壊れると、写しの後にプレビューが書き足した記録や、読み直しで消えた記録で比べる
+        書き足しの最中なら辞書の大きさが変わって書き出しの始めが落ち、消えれば比べずに通す"""
+        helper = tmp_path / "helper.lua"
+        helper.write_text("return { alpha = 0.5 }\n", "utf-8")
+        shared(main="obj.draw()\n")
+        _run(_preview((tmp_path,)), USES_HELPER, KIND)
+        helper.write_text("return { alpha = 1.0 }\n", "utf-8")
+        snapshot = take_snapshot([KIND])
+        snapshot_module.note_file(KIND, tmp_path / "later.lua", "後から", native=False)
+        assert str(tmp_path / "later.lua") not in snapshot._preview[KIND].files
+        snapshot_module.forget_runs()
+        assert snapshot.differs_from_preview()
+        # 子へは記録を渡さない（子は比べない）
+        assert pickle.loads(pickle.dumps(snapshot))._preview == {}
+
+
+def test_muted_tracks_and_track_effects_are_not_taken() -> None:
+    """壊れると、ミュートしたトラックや、描く側が読まないトラック全体の効果の台本まで写しへ入れ、
+    描かない台本の書き換えで書き出しを断る"""
+    from dataclasses import replace
+
+    from sashimono.core.model import Clip, Effect, Project, ProjectSettings
+    from sashimono.core.model.timeline import Track, TrackKind
+    from sashimono.core.timebase import FrameRate
+    from sashimono.engine.package.plan import drawn_script_kinds
+
+    def clip(name: str) -> Clip:
+        effect = Effect(kind=f"aviutl:{name}.anm2:0", params={})
+        return Clip(timeline_start=0, duration=30, effects=(effect,))
+
+    track_effect = Effect(kind="aviutl:トラック.anm2:0", params={})
+    tracks = (
+        Track(kind=TrackKind.MIXED, name="映る", clips=(clip("映る"),), effects=(track_effect,)),
+        Track(kind=TrackKind.MIXED, name="消音", clips=(clip("消音"),), muted=True),
+    )
+    project = Project.create(ProjectSettings(frame_rate=FrameRate(30)))
+    project = project.with_timeline(replace(project.timeline, tracks=tracks))
+    assert drawn_script_kinds(project) == ("aviutl:映る.anm2:0",)

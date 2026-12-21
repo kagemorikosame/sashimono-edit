@@ -196,8 +196,13 @@ class ScriptSnapshot:
         lookups: Mapping[LookupKey, str | None] | None = None,
         files: Mapping[str, ModuleFile] | None = None,
         plugins: Mapping[str, tuple[str, str] | None] | None = None,
+        preview: Mapping[str, _Run] | None = None,
     ) -> None:
         self._entries = dict(entries)
+        #: 写しを取った時に、一覧と同じ錠の中で写したプレビューの記録
+        #: （:meth:`differs_from_preview`）
+        #: 子へは渡さない（子は比べない）
+        self._preview: dict[str, _Run] = dict(preview or {})
         #: モジュールを探すフォルダ（台本の置き場）
         self.roots = roots
         #: 利用者の台本の ``obj.pixelshader`` を走らせるか
@@ -215,6 +220,7 @@ class ScriptSnapshot:
 
     def __getstate__(self) -> dict[str, Any]:
         state = {name: value for name, value in vars(self).items() if name != "_lock"}
+        state["_preview"] = {}
         return state
 
     def __setstate__(self, state: dict[str, Any]) -> None:
@@ -243,14 +249,19 @@ class ScriptSnapshot:
             chosen = self._lookups.setdefault(key, str(path) if path is not None else None)
         return Path(chosen) if chosen is not None else None
 
-    def module(self, path: Path, *, native: bool) -> ModuleFile:
-        """``path`` のモジュールの写し 写しに無ければ 1 度だけ読んで入れる"""
+    def module(self, path: Path, probe: Callable[[], bool]) -> ModuleFile:
+        """``path`` のモジュールの写し 写しに無ければ 1 度だけ読んで入れる
+
+        Lua か DLL かは写しの :attr:`ModuleFile.native` で決める 写しにある物は今のファイルの
+        頭を見ない（写しの後に別の形式へ書き換えられても、写した本文で描くか、DLL なら比べて断る）
+        写しに無い物だけ ``probe`` で今のファイルの形式を見る
+        """
         name = str(path)
         with self._lock:
             known = self._files.get(name)
         if known is not None:
             return known
-        copied = read_module(path, native=native)
+        copied = read_module(path, native=probe())
         with self._lock:
             return self._files.setdefault(name, copied)
 
@@ -267,23 +278,30 @@ class ScriptSnapshot:
 
     def check_native(self, path: Path) -> bool:
         """DLL を読む前に、今のファイルが写しと同じか 違えば :attr:`refused` を立てる"""
-        copied = self.module(path, native=True)
+        copied = self.module(path, lambda: True)
         if self._same_file(str(path), copied.digest):
             return True
         self.refuse(f"{path.name} が書き出しの始めから書き換わった")
         return False
 
-    def check_plugin(self, name: str) -> bool:
-        """モジュール ``name`` を汎用プラグインに探させてよいか 読む前に呼ぶ
+    def plugin(self, name: str) -> tuple[bool, tuple[str, str] | None]:
+        """モジュール ``name`` を出す汎用プラグインの記録
 
-        写しに「出すプラグインは無い」とあれば探さない（後から置かれたプラグインを使わない）
-        写しにプラグインがあれば、今の DLL が写しと同じかを見る 違えば :attr:`refused` を立てる
-        写しに無い名前は探してよい（読んだ後に :meth:`keep_plugin` で入れる）
+        （写しにあるか, （場所, 要約） か ``None``）を返す
+
+        ``None`` は「出すプラグインは無かった」 写しにある名前は名前で探し直さず、記録した場所の
+        DLL だけを読む（探すと、後から置かれた別のプラグインまで初期化する）
         """
         with self._lock:
-            if name not in self._plugins:
-                return True
-            known = self._plugins[name]
+            return name in self._plugins, self._plugins.get(name)
+
+    def check_plugin(self, name: str) -> bool:
+        """写しに記録した汎用プラグイン ``name`` の DLL が今も同じか
+
+        違えば :attr:`refused` を立てる
+        """
+        with self._lock:
+            known = self._plugins.get(name)
         if known is None:
             return False
         if self._same_file(*known):
@@ -329,9 +347,9 @@ class ScriptSnapshot:
 
         走らせていない台本とモジュールは比べない（比べる相手が無い） 書き出しの始めに 1 度だけ
         """
-        with _RUNS_LOCK:
-            runs = {kind: _runs[kind] for kind in self._entries if kind in _runs}
-        for kind, run in runs.items():
+        # 記録は写しを取った時に一覧と同じ錠の中で写した物 今の記録を読むと、その間に一覧の
+        # 読み直しで記録が消えたとき、比べずに通してしまう
+        for kind, run in self._preview.items():
             if run.entry and run.entry != entry_digest(self._entries[kind]):
                 return True
             for key, path in run.lookups.items():
@@ -347,31 +365,48 @@ class ScriptSnapshot:
         return False
 
 
+def _copy_run(run: _Run) -> _Run:
+    """記録 1 つの値の写し 中の辞書も写す（プレビューが書き足す辞書を、錠の外で読まない）"""
+    return _Run(
+        entry=run.entry,
+        lookups=dict(run.lookups),
+        files=dict(run.files),
+        plugins=dict(run.plugins),
+    )
+
+
 def take_snapshot(kinds: Iterable[str]) -> ScriptSnapshot:
     """``kinds`` の台本の写しを今の一覧と設定から取る
 
     プレビューで走らせた台本は、その時に探したモジュールの場所を引き継ぎ、ファイルを今読んで
     写す（プレビューと同じ物を選ぶ 子も名前を探し直さない） DLL は要約だけ
+    一覧とプレビューの記録は、一覧を入れ替える錠（:data:`~sashimono.compat.aviutl.catalog._PUBLISH_LOCK`）
+    の中で一緒に写す 別々に読むと、間に読み直しが入ったとき、新しい一覧を前の記録と比べるか、
+    記録が消えて比べずに通す
     """
     from sashimono.compat.aviutl import native
+    from sashimono.compat.aviutl.catalog import _PUBLISH_LOCK
 
-    catalog = script_catalog()
-    current = catalog.entries()
-    entries = {kind: current[kind] for kind in dict.fromkeys(kinds) if kind in current}
+    with _PUBLISH_LOCK:
+        catalog = script_catalog()
+        current = catalog.entries()
+        entries = {kind: current[kind] for kind in dict.fromkeys(kinds) if kind in current}
+        with _RUNS_LOCK:
+            preview = {kind: _copy_run(_runs[kind]) for kind in entries if kind in _runs}
     lookups: dict[LookupKey, str | None] = {}
     sources: dict[str, bool] = {}
-    plugins: dict[str, tuple[str, str] | None] = {}
-    with _RUNS_LOCK:
-        for kind in entries:
-            run = _runs.get(kind)
-            if run is None:
-                continue
-            lookups.update(run.lookups)
-            for name, (_digest, is_native) in run.files.items():
-                sources[name] = is_native
-            for name, used in run.plugins.items():
-                plugins[name] = (used[0], file_digest(Path(used[0]))) if used is not None else None
+    used_plugins: dict[str, str | None] = {}
+    for run in preview.values():
+        lookups.update(run.lookups)
+        for name, (_digest, is_native) in run.files.items():
+            sources[name] = is_native
+        for name, used in run.plugins.items():
+            used_plugins[name] = used[0] if used is not None else None
     files = {name: read_module(Path(name), native=is_native) for name, is_native in sources.items()}
+    plugins = {
+        name: (path, file_digest(Path(path))) if path is not None else None
+        for name, path in used_plugins.items()
+    }
     return ScriptSnapshot(
         entries,
         roots=catalog.roots,
@@ -380,4 +415,5 @@ def take_snapshot(kinds: Iterable[str]) -> ScriptSnapshot:
         lookups=lookups,
         files=files,
         plugins=plugins,
+        preview=preview,
     )

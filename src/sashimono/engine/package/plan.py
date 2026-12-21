@@ -266,7 +266,8 @@ def _note_fonts(
 def drawn_script_kinds(project: Project) -> tuple[str, ...]:
     """書き出しが実際に描く AviUtl のスクリプトの種類の名前（重なりを除いて出てきた順）
 
-    本編から、置いたシーンのクリップをたどって数える 切った効果・切ったクリップ・どこにも
+    本編から、置いたシーンのクリップをたどって数える 切った効果・切ったクリップ・映らない
+    トラック（ミュート・ソロの外・音声）・絵を描かないクリップ・トラック全体の効果・どこにも
     置いていないシーンは描かないので数えない 書き出しの写し
     （:mod:`sashimono.compat.aviutl.snapshot`）に入れる台本で、数え過ぎると描かない台本の
     書き換えで書き出しを断る
@@ -279,12 +280,13 @@ def drawn_script_kinds(project: Project) -> tuple[str, ...]:
             seen.setdefault(kind, None)
 
     def walk(timeline: Timeline) -> None:
-        for track in timeline.tracks:
-            for effect in track.effects:
-                if effect.enabled:
-                    note(effect.kind)
+        # 描く側（renderer の重ね）と同じく、映るトラック（ミュート・ソロ・音声のトラックを除く）
+        # の、絵を描くクリップだけを数える トラック全体の効果（Track.effects）は今の描く側が
+        # 読まないので数えない 読むようにしたときは、ここも合わせて数える
+        # （engine/render/invalidate.py の _visual_track に書いた）
+        for track in timeline.active_picture_tracks():
             for clip in track.clips:
-                if not clip.enabled:
+                if not clip.enabled or not project.draws_picture(track, clip):
                     continue
                 for effect in (*clip.effects, *clip.after_effects):
                     if effect.enabled:

@@ -84,6 +84,7 @@ __all__ = [
     "plugin_files",
     "scan_all",
     "script_module",
+    "script_module_at",
     "script_modules",
     "set_app_data_path",
     "set_scan_all",
@@ -391,6 +392,32 @@ def script_module(name: str, *, report: CompatibilityReport | None = None) -> Na
             _searched.add(wanted)
         _tell(target)
         return _modules.get(key)
+
+
+def script_module_at(
+    path: Path, name: str, *, report: CompatibilityReport | None = None
+) -> NativeModule | None:
+    """``path`` の汎用プラグインだけを読み、それが出すモジュール ``name`` を返す
+
+    書き出しの写しに記録したプラグインを読むのに使う（#593） 名前で探すと、記録に無い別の
+    プラグインまで初期化し、その副作用は書き出しを断っても戻らない 読むのは利用者の AviUtl2 の
+    置き場（:func:`default_plugin_roots`）にあるプラグインだけで、それ以外の場所は読まない
+    """
+    target = report if report is not None else global_report
+    if not enabled():
+        return None
+    resolved = Path(path).resolve()
+    allowed = {each.resolve() for root in default_plugin_roots() for each in plugin_files(root)}
+    if resolved not in allowed:
+        target.note_missing(f"汎用プラグイン {resolved.name} は置き場に無いので読まない")
+        return None
+    with _lock:
+        try:
+            loaded = _load(resolved)
+        except (NativeModuleError, OSError, ValueError, ctypes.ArgumentError) as exc:
+            target.note_missing(f"汎用プラグイン {resolved.name} を読めない: {exc}")
+            return None
+        return loaded.get(str(name))
 
 
 def _tell(target: CompatibilityReport) -> None:

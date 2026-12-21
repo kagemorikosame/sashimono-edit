@@ -325,15 +325,16 @@ class ScriptCatalog:
                     entries[entry.identifier] = replace(entry, by_name=by_name)
         entries = self._usable(entries)
         if self is _catalog:
-            # 描く側が引く共有の一覧は、定義の登録・中身の入れ替え・数えるのを 1 つの錠の中で
-            # 済ませる 道具や試験が作る別の一覧は登録簿へ入れない（呼ぶ側が決める）
-            # 読み直したので、前に読んだモジュールの控えも捨てる（次に走らせた時に覚え直す）
+            # 描く側が引く共有の一覧は、定義の登録・中身の入れ替え・プレビューの記録を捨てるのを
+            # 1 つの錠の中で済ませる 書き出しの写しも同じ錠の中で一覧と記録を写すので、新しい
+            # 一覧を前の記録と比べることも、記録が消えた所で比べずに通すことも無い
+            # 道具や試験が作る別の一覧は登録簿へ入れない（呼ぶ側が決める）
             from sashimono.compat.aviutl.snapshot import forget_runs
 
             with _PUBLISH_LOCK:
                 _publish(self._entries, entries)
                 self._entries = entries
-            forget_runs()
+                forget_runs()
         else:
             self._entries = entries
         return self.all()
@@ -509,5 +510,6 @@ def set_script_catalog(catalog: ScriptCatalog) -> None:
         for gone in set(before) - set(catalog.entries()):
             registry.unregister(gone)
         _catalog = catalog
-    # プレビューで見た物は前の一覧の物 新しい一覧と比べて書き出しを断らない
-    forget_runs()
+        # プレビューで見た物は前の一覧の物 新しい一覧と比べて書き出しを断らない
+        # 一覧と同じ錠の中で捨てる（scan と同じ理由）
+        forget_runs()
