@@ -27,6 +27,7 @@ from sashimono.compat.aviutl.objapi import (
     EffectRequest,
     ObjectState,
     bake_segment,
+    clip_state,
     first_segment,
 )
 from sashimono.compat.aviutl.report import (
@@ -46,6 +47,7 @@ from sashimono.core.model import AnimatedValue, Clip, Effect, GeneratedSource, P
 from sashimono.effects.definition import registry
 from sashimono.effects.retouch import OFFSCREEN_KIND
 from sashimono.effects.script_control import SCRIPT_CONTROL_KIND, SCRIPT_SOURCE
+from sashimono.effects.spec import TrackSpec
 from sashimono.engine.sources import drawn_bold_italic, render_source
 
 __all__ = [
@@ -456,12 +458,22 @@ class ScriptStage:
                 continue
             if _is_offscreen(pending[0][0]):
                 return
-            # GPU の効果の続きのうち、次の要求とオフスクリーン描画より前の物を 1 度に掛ける
+            sides = _cut_sides(pending[0][0], frame)
+            if sides is not None:
+                # クリッピングは絵を小さくして掛ける（AviUtl2 と同じ） GPU で掛けると大きさは
+                # そのままで切った所が透明になり、続く欄の Lua の 透明度反転 がそこを不透明に
+                # する（AviUtl2 の f6ci02 は切った所も透明のまま） obj.w も切った後の大きさになる
+                clip_state(state, sides)
+                del pending[0]
+                continue
+            # GPU の効果の続きのうち、次の要求とオフスクリーン描画とクリッピングより前の物を
+            # 1 度に掛ける
             count = 0
             while (
                 count < len(pending)
                 and pending[count][1] < request_key
                 and not _is_offscreen(pending[count][0])
+                and _cut_sides(pending[count][0], frame) is None
             ):
                 count += 1
             group = [effect for effect, _ in pending[:count]]
@@ -733,6 +745,32 @@ def _to_effects(request: EffectRequest) -> tuple[Effect, ...]:
     if not effects:  # pragma: no cover - 対応表にある名前しか頼まれない
         return (Effect(kind=request.kind, params={}),)
     return effects
+
+
+def _cut_sides(effect: Effect, frame: int) -> tuple[int, int, int, int] | None:
+    """絵を小さくして掛けられる クリッピング なら、切る 上・下・左・右 の画素 ほかは ``None``
+
+    縁をぼかす物は GPU に任せる（切り口のぼかしは CPU で描かない）
+    """
+    if not effect.enabled or effect.kind != "crop":
+        return None
+    definition = registry.require("crop")
+    values = []
+    for name in ("top", "bottom", "left", "right", "feather"):
+        spec = definition.spec(name)
+        raw = effect.params.get(name)
+        if not isinstance(spec, TrackSpec):  # pragma: no cover - 定義が持つ数の欄
+            return None
+        value = float(
+            spec.scaled_at(spec.coerce(spec.default_value() if raw is None else raw), frame, 1.0)
+        )
+        if not math.isfinite(value):
+            return None
+        values.append(value)
+    if values[4] > 0.0:
+        return None
+    top, bottom, left, right = (max(0, round(value)) for value in values[:4])
+    return (top, bottom, left, right)
 
 
 def _field_lua_effects(request: EffectRequest) -> tuple[Effect, ...]:

@@ -1686,3 +1686,60 @@ class TestCheckedInAviUtl2:
         assert registry.require("luminance_key").create().params["manner"] == "native"
         (effect,) = script_filter_effects("ルミナンスキー", {})
         assert effect.params["manner"] == "aviutl"
+
+    @pytest.mark.parametrize("form", ["effect", "lua", "lua_both"])
+    def test_a_crop_then_alpha_inversion_leaves_everything_transparent(
+        self, draw: Callable[[Project], np.ndarray], form: str
+    ) -> None:
+        """f6ci01〜03: クリッピングの後の透明度反転は、切った所も四角も透明 AviUtl2 の PNG の
+        アルファはどこも 0 だった
+
+        白い地の上で見る 切った所や絵の周りを不透明にすると、地が隠れる
+        """
+        crop = registry.require("crop").create(left=30.0)
+        invert = registry.require("flip").create(horizontal=False, alpha=True)
+        lua = _field('obj.effect("反転", "透明度反転", 1)')
+        both = _field('obj.effect("クリッピング", "左", 30)\nobj.effect("反転", "透明度反転", 1)')
+        effects = {"effect": (crop, invert), "lua": (crop, lua), "lua_both": (both,)}[form]
+        image = draw(_over_white(*effects)).astype(int)
+        assert image[..., :3].min() > 225
+
+    @pytest.mark.parametrize(
+        ("values", "expected"),
+        [
+            # 赤・緑・青の升の不透明度 AviUtl2 が透明色ありの PNG へ書いたアルファ（f6lk06 f6lk07）
+            ({"輝度範囲": 2048.0}, (0.596, 1.0, 0.227)),
+            ({"基準輝度": 4096.0, "輝度範囲": 4096.0}, (0.298, 0.588, 0.114)),
+        ],
+    )
+    def test_the_luminance_key_weighs_colours_by_bt601(
+        self, gl: OffscreenGLContext, values: dict[str, float | str], expected: tuple[float, ...]
+    ) -> None:
+        """ルミナンスキー の輝度は BT.601 の重み Rec.709 なら緑が 0.72 残る"""
+        from OpenGL import GL
+
+        from sashimono.engine.gpu.effects import EffectProcessor
+        from sashimono.engine.gpu.glutil import ScreenQuad, Texture
+
+        image = np.zeros((8, 24, 4), dtype=np.uint8)
+        for column in range(3):
+            image[:, column * 8 : column * 8 + 8, column] = 255
+        image[..., 3] = 255
+        effects = script_filter_effects("ルミナンスキー", dict(values))
+        with gl:
+            quad = ScreenQuad()
+            processor = EffectProcessor(24, 8, quad)
+            texture = Texture(24, 8)
+            try:
+                texture.upload(image)
+                result = processor.apply(texture, effects, frame=0, fps=30.0)
+                result.bind()
+                data = GL.glReadPixels(0, 0, 24, 8, GL.GL_RGBA, GL.GL_FLOAT)
+                pixels = np.frombuffer(data, dtype=np.float32).reshape(8, 24, 4)
+                GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
+            finally:
+                texture.release()
+                processor.release()
+                quad.release()
+        alphas = tuple(float(pixels[4, column * 8 + 4, 3]) for column in range(3))
+        assert alphas == pytest.approx(expected, abs=0.01)

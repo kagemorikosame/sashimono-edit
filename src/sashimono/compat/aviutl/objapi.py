@@ -870,21 +870,11 @@ class ObjApi:
         top, bottom, left, right = (
             max(0, round(amounts[name])) for name in ("上", "下", "左", "右")
         )
-        height, width = state.image.shape[:2]
-        if top + bottom >= height or left + right >= width:
-            # 全部切った AviUtl でも何も描かれない 0 画素の絵は作れないので透明な 1 画素
-            state.image = np.zeros((1, 1, 4), dtype=np.uint8)
-        else:
-            # 切り口だけを見る形のままだと、元の絵（描画の記録やバッファと共有している
-            # ことがある）と画素を分け合い、後の putpixel が記録済みの絵まで書き換える
-            state.image = state.image[top : height - bottom, left : width - right].copy()
-        state.image_shared = False
-        if not _as_float(values.get("中心の位置を変更", 0.0)):
-            shift_x, shift_y = (left - right) / 2.0, (top - bottom) / 2.0
-            state.ox += shift_x
-            state.oy += shift_y
-            state.cx -= shift_x
-            state.cy -= shift_y
+        clip_state(
+            state,
+            (top, bottom, left, right),
+            recentre=bool(_as_float(values.get("中心の位置を変更", 0.0))),
+        )
 
     def _expand(self, values: dict[str, float | str]) -> None:
         """``obj.effect("領域拡張", "上", 10, "下", 0, "左", 0, "右", 0, "塗りつぶし", 0)``
@@ -1749,6 +1739,34 @@ _BLEND_NUMBERS = (
 #: ``obj.load("figure")`` の線の太さがこれ以上なら塗りつぶし 図形オブジェクトの読み込み
 #: （:mod:`sashimono.compat.aviutl.mapping`）と同じ決まり AviUtl2 の既定値がこの値
 FILLED_LINE = 4000.0
+
+
+def clip_state(
+    state: ObjectState, sides: tuple[int, int, int, int], *, recentre: bool = False
+) -> None:
+    """絵を 上・下・左・右 の画素だけ切って小さくする（AviUtl の クリッピング）
+
+    ``recentre`` が偽なら、残った所は元の場所に留まる（切って真ん中がずれた分だけ位置と
+    回転の中心を戻す） スクリプトの ``obj.effect("クリッピング")``（:meth:`ObjApi._clip`）と、作品の
+    欄の Lua の前に置いた クリッピング を焼き込むとき（:mod:`sashimono.engine.render.scripts`）
+    が使う
+    """
+    top, bottom, left, right = sides
+    height, width = state.image.shape[:2]
+    if top + bottom >= height or left + right >= width:
+        # 全部切った AviUtl でも何も描かれない 0 画素の絵は作れないので透明な 1 画素
+        state.image = np.zeros((1, 1, 4), dtype=np.uint8)
+    else:
+        # 切り口だけを見る形のままだと、元の絵（描画の記録やバッファと共有している
+        # ことがある）と画素を分け合い、後の putpixel が記録済みの絵まで書き換える
+        state.image = state.image[top : height - bottom, left : width - right].copy()
+    state.image_shared = False
+    if not recentre:
+        shift_x, shift_y = (left - right) / 2.0, (top - bottom) / 2.0
+        state.ox += shift_x
+        state.oy += shift_y
+        state.cx -= shift_x
+        state.cy -= shift_y
 
 
 def _is_fixed_blur(request: EffectRequest) -> bool:

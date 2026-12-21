@@ -1042,6 +1042,7 @@ def probes_sixth(folder: Path) -> tuple[Probe, ...]:
     impulse = image((folder / "impulse.png").resolve())
     fields = image((folder / "fields.png").resolve())
     luma = image((folder / "luma.png").resolve())
+    primaries = image((folder / "primaries.png").resolve())
     grey = square(300, "808080")
     white = square(200)
     found: list[Probe] = []
@@ -1240,6 +1241,10 @@ def probes_sixth(folder: Path) -> tuple[Probe, ...]:
     add("f6lk03_bright_out", luma, _with(lk, モード="明るい部分を透過"))
     add("f6lk04_low", luma, _with(lk, 基準輝度="1024"))
     add("f6lk05_wide", luma, _with(lk, 輝度範囲="2048"))
+    # 色の重み 赤・緑・青の升 抜ける幅を広げ、残る量が輝度にまっすぐ比べられる所で読む
+    # 範囲 2048 なら 輝度 / 2048、基準と範囲が 4096 なら 輝度 / 4096 だけ残る
+    add("f6lk06_rgb_wide", primaries, _with(lk, 輝度範囲="2048"))
+    add("f6lk07_rgb_full", primaries, _with(lk, 基準輝度="4096", 輝度範囲="4096"))
     return tuple(found)
 
 
@@ -1349,6 +1354,8 @@ PATCH = 100
 
 #: ルミナンスキー の見本の升（白・中間の灰・暗い灰） 升の場所は :data:`PATCH_COLOURS` と同じ
 LUMA_COLOURS = ((255, 255, 255), (128, 128, 128), (40, 40, 40))
+#: ルミナンスキー の色の重みを読む升（赤・緑・青）
+PRIMARY_COLOURS = ((255, 0, 0), (0, 255, 0), (0, 0, 255))
 
 
 def patches_png(colours: tuple[tuple[int, int, int], ...] = PATCH_COLOURS) -> bytes:
@@ -1468,6 +1475,7 @@ def command_build(
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "patches.png").write_bytes(patches_png())
     (folder / "luma.png").write_bytes(patches_png(LUMA_COLOURS))
+    (folder / "primaries.png").write_bytes(patches_png(PRIMARY_COLOURS))
     (folder / "dots.png").write_bytes(dots_png())
     (folder / "blue.png").write_bytes(blue_png())
     (folder / "greys.png").write_bytes(greys_png())
