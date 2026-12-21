@@ -265,15 +265,15 @@ def _axis_turn(axis: int, degrees: float) -> np.ndarray:
     return np.array([rotate(v, *angles) for v in basis], dtype=np.float64).T
 
 
-def _rotation(rx: float, ry: float, rz: float, tilt_order: str) -> np.ndarray:
+def _rotation(rx: float, ry: float, rz: float, manner: str) -> np.ndarray:
     """板を回す 3x3 平面の回転（Z）を先に掛け、そのあと傾ける
 
-    傾ける順は変形の「傾ける順」の欄（``tilt_order``）で選ぶ 既定は X → Y で、平らに描く
-    変形のシェーダ（``_TRANSFORM``）と同じ AviUtl2 は Y → X（3 軸とも 30 度の四角を
+    傾ける順は変形の効き方の欄（``manner``）で決まる 標準は X → Y で、平らに描く
+    変形のシェーダ（``_TRANSFORM``）と同じ AviUtl2 と同じは Y → X（3 軸とも 30 度の四角を
     描かせて、この順だけが画素まで重なった）
     """
     turn = _axis_turn(2, rz)
-    order = (1, 0) if tilt_order == "yx" else (0, 1)
+    order = (1, 0) if manner == "aviutl" else (0, 1)
     for axis in order:
         turn = _axis_turn(axis, (rx, ry)[axis]) @ turn
     return turn
@@ -324,12 +324,12 @@ def _transform_matrix(
             1.0,
         ]
     )
-    order = params.get("tilt_order")
+    manner = params.get("manner")
     turn = _rotation(
         read("rotation_x", 0.0),
         read("rotation_y", 0.0),
         read("rotation", 0.0),
-        order if isinstance(order, str) else "xy",
+        manner if isinstance(manner, str) else "native",
     )
     linear = turn @ scale
     matrix = np.eye(4)

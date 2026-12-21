@@ -17,6 +17,19 @@ from sashimono.core.model import ParamValue
 from sashimono.effects.blending import BLEND_FUNCTIONS, BLEND_MODES
 from sashimono.effects.definition import EffectDefinition, registry
 from sashimono.effects.edges import cropped_edges, staying_edges, transformed_edges
+from sashimono.effects.glow import (
+    GLOW_MANNERS,
+    GLOW_SHADER,
+    GLOW_SHAPES,
+    LIGHT_STEPS,
+    glow_passes,
+)
+from sashimono.effects.noise_aviutl import (
+    NOISE_BLENDS,
+    NOISE_KINDS,
+    NOISE_MANNERS,
+    NOISE_SHADER_AVIUTL,
+)
 from sashimono.effects.sampling import AREA_SAMPLING
 from sashimono.effects.spec import (
     GRADIENT_MIXINGS,
@@ -396,56 +409,8 @@ void main() {
 """)
 
 
-_GLOW = _shader("""
-uniform float threshold;
-uniform float intensity;
-uniform float radius;
-uniform bool tinted;
-uniform vec4 tint;
-
-void main() {
-    vec2 direction = u_pass == 0 ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
-
-    if (u_pass == 0) {
-        // 明るい部分だけを抜き出してから、横方向にぼかす
-        float sigma = max(radius * 0.5, 0.5);
-        vec2 step = direction / u_size;
-        vec4 sum = vec4(0.0);
-        float total = 0.0;
-        int taps = int(min(radius, 96.0));
-        for (int i = -taps; i <= taps; ++i) {
-            float w = exp(-0.5 * float(i * i) / (sigma * sigma));
-            vec4 c = texture(u_texture, v_uv + step * float(i));
-            float luma = dot(c.rgb, LUMA);
-            float keep = smoothstep(threshold, threshold + 0.1, luma);
-            sum += vec4(c.rgb * c.a * keep, c.a * keep) * w;
-            total += w;
-        }
-        frag_color = sum / max(total, 0.0001);
-        return;
-    }
-
-    // 縦方向にぼかしてから、元の絵へ加算する
-    float sigma = max(radius * 0.5, 0.5);
-    vec2 step = direction / u_size;
-    vec4 sum = vec4(0.0);
-    float total = 0.0;
-    int taps = int(min(radius, 96.0));
-    for (int i = -taps; i <= taps; ++i) {
-        float w = exp(-0.5 * float(i * i) / (sigma * sigma));
-        sum += texture(u_texture, v_uv + step * float(i)) * w;
-        total += w;
-    }
-    vec4 halo = sum / max(total, 0.0001);
-    // 色付けは光の明るさだけを残して色を塗り替える（YMM4 のブルームの色付け）
-    if (tinted) halo.rgb = tint.rgb * dot(halo.rgb, LUMA);
-
-    vec4 base = texture(u_source, v_uv);
-    vec3 lit = base.rgb * base.a + halo.rgb * (intensity / 100.0);
-    float alpha = clamp(base.a + halo.a * (intensity / 100.0), 0.0, 1.0);
-    frag_color = unpremul(vec4(lit, alpha));
-}
-""")
+#: グロー 標準の効き方と、AviUtl2 のグロー・発光と同じ効き方（:mod:`sashimono.effects.glow`）
+_GLOW = _shader(GLOW_SHADER)
 
 
 _CHROMA_KEY = _shader("""
@@ -481,6 +446,13 @@ void main() {
 """)
 
 
+#: 変形の効き方 番号をシェーダへ渡すので、足すときは後ろへ（AviUtl2 と同じは 1）
+TRANSFORM_MANNERS: tuple[tuple[str, str], ...] = (
+    ("native", tr_later("標準")),
+    ("aviutl", tr_later("AviUtl2 と同じ")),
+)
+
+
 _TRANSFORM = _shader("""
 uniform float pos_x;
 uniform float pos_y;
@@ -494,7 +466,7 @@ uniform float anchor_x;
 uniform float anchor_y;
 uniform float pos_z;
 uniform float anchor_z;
-uniform int tilt_order;
+uniform int manner;
 uniform int pivot_h;
 uniform int pivot_v;
 uniform bool move_to_pivot;
@@ -617,7 +589,7 @@ void main() {
     // 奥行き 支点が中心 Z だけ奥にある板を傾けると、支点の周りで回るので板の中心が
     // 前後と上下左右へずれる そのずれを先に足しておく（Y は下が正の 3D で求めて上向きへ直す）
     // 中心を寄せるときは、中心 Z の点が奥行き 0 の所へ来るので、板は中心 Z だけ手前にある
-    mat3 tilt = tilt3(vec2(rotation_x, rotation_y), tilt_order == 1);
+    mat3 tilt = tilt3(vec2(rotation_x, rotation_y), manner == 1);
     vec3 lean = vec3(0.0, 0.0, move_to_pivot ? 0.0 : anchor_z) - tilt * vec3(0.0, 0.0, anchor_z);
     float depth = pos_z + lean.z;
     if (depth != 0.0) {
@@ -936,11 +908,15 @@ void main() {
 """)
 
 
-_NOISE = _shader("""
+_NOISE = _shader(
+    """
 uniform float strength;
 uniform bool monochrome;
 uniform int seed;
 uniform bool animate;
+"""
+    + NOISE_SHADER_AVIUTL
+    + """
 
 vec3 grain(vec2 p) {
     p += float(seed) * 17.0;
@@ -959,6 +935,10 @@ vec3 decode(vec3 c) {
 
 void main() {
     vec4 color = texture(u_texture, v_uv);
+    if (manner == 1) {
+        frag_color = aviutl_noise(color);
+        return;
+    }
     // 粒は画面の 1 画素 画質を落とした合成の 1 画素は画面の数画素ぶんなので、座標を
     // pixel_scale で割って画面の画素へ戻し、覆う画面の画素の粒を平均する
     // 合成の画素ごとに 1 粒を置くと、粒が 2 倍・4 倍の大きさで濃いまま出て、書き出しを
@@ -983,7 +963,8 @@ void main() {
     }
     frag_color = vec4(decode(sum / (count.x * count.y)), color.a);
 }
-""")
+"""
+)
 
 
 _MOSAIC = _shader("""
@@ -1285,6 +1266,34 @@ void main() {
 """)
 
 
+#: AviUtl2 の効き方だけが使う欄 標準の効き方では設定パネルに出さない
+_GLOW_AVIUTL_ONLY = frozenset({"shape", "angle", "ratio", "blur", "light_only", "spread"})
+#: AviUtl2 の発光が使う欄 広がりは 拡散 で決まり、標準の 範囲 は使わない
+_LIGHT_USED = frozenset({"spread"})
+
+
+def _glow_unused(params: Mapping[str, ParamValue]) -> frozenset[str]:
+    """グローの効き方で使わない欄 発光は形を持たず、標準は AviUtl2 の欄を使わない"""
+    manner = params.get("manner", "native")
+    if manner == "aviutl_glow":
+        return frozenset({"radius"})
+    if manner == "aviutl_light":
+        return (_GLOW_AVIUTL_ONLY - _LIGHT_USED) | {"radius"}
+    return _GLOW_AVIUTL_ONLY
+
+
+#: ノイズの AviUtl2 と同じ効き方だけが使う欄と、標準だけが使う欄
+_NOISE_AVIUTL_ONLY = frozenset({"period_x", "period_y", "noise_type", "blend", "threshold"})
+_NOISE_NATIVE_ONLY = frozenset({"monochrome", "animate"})
+
+
+def _noise_unused(params: Mapping[str, ParamValue]) -> frozenset[str]:
+    """ノイズの効き方で使わない欄"""
+    if params.get("manner", "native") == "aviutl":
+        return _NOISE_NATIVE_ONLY
+    return _NOISE_AVIUTL_ONLY
+
+
 def register_builtin_effects() -> None:
     """標準エフェクトを一覧へ登録する 読み込み時に 1 度だけ呼ばれる"""
     if "color" in registry:
@@ -1335,9 +1344,34 @@ def register_builtin_effects() -> None:
                 TrackSpec("radius", tr_later("範囲"), 0, 96, 24, unit="px"),
                 CheckSpec("tinted", tr_later("光に色を付ける"), False),
                 ColorSpec("tint", tr_later("光の色"), (1.0, 1.0, 1.0, 1.0)),
+                # ここから下は AviUtl2 と同じ効き方の欄（#597） 前の版の作品は持たないので
+                # 既定（標準の効き方）で開き、見た目は変わらない 並びの末尾に足したのは、
+                # 保存した値の並びと既存の項目の位置を動かさないため
+                SelectSpec(
+                    "manner",
+                    tr_later("効き方"),
+                    GLOW_MANNERS,
+                    "native",
+                ),
+                SelectSpec(
+                    "shape",
+                    tr_later("形状"),
+                    tuple((key, label) for key, label, _ in GLOW_SHAPES),
+                    "cross4",
+                ),
+                TrackSpec("angle", tr_later("角度"), -3600, 3600, 25, unit=tr_later("度")),
+                TrackSpec("ratio", tr_later("比率"), 0, 100, 100, unit="%"),
+                TrackSpec("blur", tr_later("ぼかし"), 0, 200, 1, step=1, unit="px"),
+                CheckSpec("light_only", tr_later("光成分のみ"), False),
+                # AviUtl2 の 拡散 範囲（radius）と分けたのは、上限が違うため（発光の既定は 250）
+                # 範囲の上限を広げると、標準の効き方で読む 拡散光 の値が 96 で切られなくなり、
+                # 前の版と見た目が変わる
+                TrackSpec("spread", tr_later("拡散"), 0, 1000, 50, unit="px"),
             ),
             fragment_shader=_GLOW,
-            passes=2,
+            passes=2 * len(LIGHT_STEPS),
+            pass_count=glow_passes,
+            unused=_glow_unused,
         )
     )
 
@@ -1379,17 +1413,11 @@ def register_builtin_effects() -> None:
                 # 0 で開き、見た目は変わらない カメラ制御の中では 3D の位置として使う（#592）
                 TrackSpec("pos_z", "Z", -100000, 100000, 0, step=1, unit="px"),
                 TrackSpec("anchor_z", tr_later("中心 Z"), -100000, 100000, 0, step=1, unit="px"),
-                # X 軸と Y 軸の両方で傾けるときの順 平面の回転はいつも先 既定は今までの順
-                # AviUtl2 は Y 軸が先（.aup2 から読んだ物だけがそちらを使う #592）
-                SelectSpec(
-                    "tilt_order",
-                    tr_later("傾ける順"),
-                    (
-                        ("xy", tr_later("X 軸 → Y 軸")),
-                        ("yx", tr_later("Y 軸 → X 軸（AviUtl2 と同じ）")),
-                    ),
-                    "xy",
-                ),
+                # 効き方は X 軸と Y 軸の両方で傾けるときの順 平面の回転はいつも先
+                # 標準は今までの X 軸 → Y 軸 AviUtl2 と同じは Y 軸 → X 軸（3 軸とも 30 度の
+                # 四角を描かせて、この順だけが画素まで重なった） .aup2 から読んだ物だけが
+                # AviUtl2 と同じを使う（#592） 欄の名前と値はグローやノイズの効き方とそろえる
+                SelectSpec("manner", tr_later("効き方"), TRANSFORM_MANNERS, "native"),
                 SelectSpec(
                     "pivot_h",
                     tr_later("中心の横"),
@@ -1614,8 +1642,17 @@ def register_builtin_effects() -> None:
                 CheckSpec("monochrome", tr_later("白黒"), True),
                 CheckSpec("animate", tr_later("時間で変化"), True),
                 ValueSpec("seed", tr_later("シード"), 0, 0, 9999),
+                # ここから下は AviUtl2 と同じ効き方の欄（#598） 前の版の作品は持たないので
+                # 標準の効き方で開き、見た目は変わらない
+                SelectSpec("manner", tr_later("効き方"), NOISE_MANNERS, "native"),
+                TrackSpec("period_x", tr_later("周期X"), 0, 100, 1, step=0.01),
+                TrackSpec("period_y", tr_later("周期Y"), 0, 100, 1, step=0.01),
+                SelectSpec("noise_type", tr_later("ノイズの種類"), NOISE_KINDS, "type1"),
+                SelectSpec("blend", tr_later("合成モード"), NOISE_BLENDS, "alpha"),
+                TrackSpec("threshold", tr_later("しきい値"), 0, 100, 0, unit="%"),
             ),
             fragment_shader=_NOISE,
+            unused=_noise_unused,
         )
     )
 

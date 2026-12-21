@@ -98,12 +98,12 @@ def test_position_is_up_positive_and_depth_goes_away() -> None:
 def test_the_tilt_order_of_aviutl2_is_y_first() -> None:
     # 3 軸とも 30 度の四角は、Y → X の順に傾けたときだけ AviUtl2 と画素まで重なった（probe3 e03）
     ours = plane_pose((_transform(rotation_x=30.0, rotation_y=30.0),), 0)
-    theirs = plane_pose((_transform(rotation_x=30.0, rotation_y=30.0, tilt_order="yx"),), 0)
+    theirs = plane_pose((_transform(rotation_x=30.0, rotation_y=30.0, manner="aviutl"),), 0)
     corner = (50.0, 50.0)
     assert not np.allclose(_point(ours, *corner), _point(theirs, *corner))
     # 片方の軸だけなら順は関係ない
     one = plane_pose((_transform(rotation_x=30.0),), 0)
-    other = plane_pose((_transform(rotation_x=30.0, tilt_order="yx"),), 0)
+    other = plane_pose((_transform(rotation_x=30.0, manner="aviutl"),), 0)
     assert np.allclose(one, other)
 
 

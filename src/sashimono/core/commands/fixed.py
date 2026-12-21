@@ -81,7 +81,7 @@ _DEFAULTS: dict[str, tuple[tuple[str, float | bool | str], ...]] = {
         ("anchor_y", 0.0),
         ("pos_z", 0.0),
         ("anchor_z", 0.0),
-        ("tilt_order", "xy"),
+        ("manner", "native"),
         ("pivot_h", "screen"),
         ("pivot_v", "screen"),
         ("move_to_pivot", False),
