@@ -46,6 +46,7 @@ from sashimono.core.model import AnimatedValue, Interpolation, Keyframe
 __all__ = [
     "BakeTally",
     "Motion",
+    "Unkept",
     "animated_value",
     "bake_budget",
     "baked_object",
@@ -307,6 +308,7 @@ def animated_value(
         if scripted is not None and not _finite(
             [scale(value) for _frame, value, _how in scripted], log, label
         ):
+            _scrap(len(scripted))
             scripted = None
         if scripted is not None and not _take(len(scripted)):
             # 数えた後で枠が減ることは無いが、取るのはここ 数え方と作り方が食い違っても越えない
@@ -746,7 +748,7 @@ _trial: ContextVar[_Trial | None] = ContextVar("aviutl_bake_trial", default=None
 #: 焼かずに止めるオブジェクトを写している間は真
 _holding: ContextVar[bool] = ContextVar("aviutl_bake_holding", default=False)
 #: 先頭の値だけを使い、作品に残さない値を出している間は真（:func:`unkept`）
-_unkept: ContextVar[bool] = ContextVar("aviutl_bake_unkept", default=False)
+_unkept: ContextVar[Unkept | None] = ContextVar("aviutl_bake_unkept", default=None)
 #: 組の相手の値を出している間は真（:func:`_member_values`）
 _partnering: ContextVar[bool] = ContextVar("aviutl_bake_partnering", default=False)
 
@@ -808,14 +810,24 @@ def baked_object[T](build: Callable[[CompatibilityReport], T], log: Compatibilit
         _holding.reset(held)
 
 
+@dataclass
+class Unkept:
+    """:func:`unkept` の中で出した値のうち、焼かずに止めた物があったか"""
+
+    #: 止めて写し直している間に、動く行を先頭の値で止めた 値には動きが残らないので、
+    #: 呼ぶ側は ``is_animated`` だけでなくこれも見て、動きを捨てた記録を残す
+    held: bool = False
+
+
 @contextmanager
-def unkept() -> Iterator[None]:
+def unkept() -> Iterator[Unkept]:
     """この中で出す値は先頭の値（``static``）だけを使い、作品に残さない
 
     縦横比 や 拡大率 の X のように、動いても最初の値で止める項目は、値を出しても点が作品に残らない
     残る点に数えると、捨てる点のせいでオブジェクトが枠に入らずに止まる（PR #647 の CodeRabbit の
     指摘） 計算の手間は焼いてみる枠で抑えるので、焼いてみている間は枠から取るが残る点には数えない
     止めて写し直している間は、止めた数にも記録にも足さない（どのみち先頭の値しか使わない）
+    止めたことは返す :class:`Unkept` に残す 動きを捨てた記録は呼ぶ側が書く
     """
     trial = _trial.get()
     before = trial.counting if trial is not None else True
@@ -823,9 +835,10 @@ def unkept() -> Iterator[None]:
         trial.counting = False
     # 焼いてみていない読み込みの中では、出力の枠から取らない
     budget = _budget.set(None) if trial is None else None
-    token = _unkept.set(True)
+    mark = Unkept()
+    token = _unkept.set(mark)
     try:
-        yield
+        yield mark
     finally:
         _unkept.reset(token)
         if budget is not None:
@@ -868,6 +881,23 @@ def _take(count: int) -> bool:
     return True
 
 
+def _scrap(count: int) -> None:
+    """作って捨てた ``count`` 個を、焼いてみる枠からだけ引く 出力に残る点には数えない
+
+    有限でない値を捨てても、作る手間は掛かっている 引かないと、捨てる点を何度作っても
+    焼いてみる枠が減らず、手間の上限にならない（PR #647 の CodeRabbit の指摘）
+    焼いてみていないときは、出力の枠から取らない（点は残らない）
+    """
+    trial = _trial.get()
+    if trial is None:
+        return
+    if trial.room < count:
+        trial.failed = True
+        trial.room = 0
+        return
+    trial.room -= count
+
+
 def _curved(count: int) -> None:
     """補間移動で足したベジェの点を数える 保存の大きさを確かめるきっかけにする"""
     trial = _trial.get()
@@ -889,8 +919,11 @@ def _too_many(log: CompatibilityReport, label: str) -> None:
     if trial is not None:
         trial.failed = True
         return
-    if _unkept.get():
-        # 作品に残らない値（:func:`unkept`） 止めても写す物は変わらない
+    mark = _unkept.get()
+    if mark is not None:
+        # 作品に残らない値（:func:`unkept`） 止めても写す物は変わらないので数えない
+        # 動きを捨てたことは呼ぶ側が記録する（キーが無くなるので、呼ぶ側は値からは分からない）
+        mark.held = True
         return
     log.note_missing(f"AviUtl の回る動きを焼く点が多すぎる（先頭の値で止めた）: {label}")
     tally = _budget.get()
@@ -911,6 +944,7 @@ def _baked(
     """
     values = [scale(value) for _frame, value in samples]
     if not _finite(values, log, label):
+        _scrap(len(samples))
         return AnimatedValue(scale(first))
     if not _take(len(samples)):
         _too_many(log, label)
@@ -1053,13 +1087,15 @@ def _spun(
         # 値どうしの差が無限になると、点の値が数でなくなる（PR #647 の CodeRabbit の指摘）
         log.note_missing(f"AviUtl の回る動きの値が大きすぎる（先頭の値で止めた）: {label}")
         return None
+    if group is not None and axis >= 2:
+        # 組の 3 番目は回らない（Z軸回転 を 0 から 90 へ 回転 にしても 0 のままだった m6rt06）
+        # 回るときの点の数で枠を確かめると、2 点しか出さない軸のせいでほかの動きまで止まる
+        # ので、枠を見る前に返す（PR #647 の CodeRabbit の指摘）
+        return [(0, start), (points[-1] - points[0], start)]
     if not _fits((left, right, degrees) for left, right in itertools.pairwise(points)):
         # 値を出す前に断る（:func:`_fits`）
         _too_many(log, label)
         return []
-    if group is not None and axis >= 2:
-        # 組の 3 番目は回らない（Z軸回転 を 0 から 90 へ 回転 にしても 0 のままだった m6rt06）
-        return [(0, start), (points[-1] - points[0], start)]
     samples: list[tuple[int, float]] = []
     origin = points[0]
     for index, (left, right) in enumerate(itertools.pairwise(points)):

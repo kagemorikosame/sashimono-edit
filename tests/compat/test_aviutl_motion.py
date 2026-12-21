@@ -670,6 +670,57 @@ class TestObjectBaking:
         assert value == AnimatedValue(float(start))
         assert any("値が大きすぎる" in line for line in report.lines())
 
+    def test_a_held_object_still_records_a_dropped_aspect_motion(self) -> None:
+        # 止めて写し直すと縦横比の値にキーが残らない キーの有無で決めると、縦横比の動きを
+        # 捨てた記録が消え、互換性レポートから写せなかった所が分からなくなる
+        body = _object("X=0,0.1,直線移動(回転),0\n縦横比=0,100,回転,0|360")
+        item, report, tally = _in_budget(2, body)
+        assert not _param(item, "pos_x").is_animated
+        assert tally.stopped == 1
+        assert any("縦横比が動く" in line for line in report.lines())
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "17" + "0" * 307 + ",1" + "0" * 308 + ",回転,0|360",
+            "0,1" + "0" * 307 + ",移動量指定,0",
+        ],
+        ids=["spin", "script"],
+    )
+    def test_points_thrown_away_still_use_the_trial_room(self, line: str) -> None:
+        # 有限でない点は作品へ渡さずに捨てるが、作る手間は掛かっている 焼いてみる枠から
+        # 引かないと、捨てる点を何度作っても手間の上限にならない
+        from sashimono.compat.aviutl import motion
+
+        _, _, tally = _in_budget(None, _object(f"透明度={line}"))
+        assert tally.scratch < motion._SCRATCH_BUDGET
+        assert tally.baked == 0
+
+    def test_a_still_third_axis_does_not_hold_the_others(self) -> None:
+        # 組の 3 番目の 回転 は 2 点しか出さない 回るときの点の数で枠を見ると、枠が 2 点しか
+        # 無いときに止まる必要の無い軸まで止まる
+        line = "0,100,回転,0|360"
+        report = CompatibilityReport()
+        with bake_budget(2) as tally:
+            value = animated_value(
+                line, points=(0, 59), log=report, label="Z", group=("0", "0", line), axis=2
+            )
+        assert len(value.keyframes) == 2
+        assert tally.stopped == 0
+
+    def test_a_spin_filter_fits_its_exact_trial_room(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # X と Y で 120 点、Z で 2 点 Z を回るときの 60 点で確かめると、焼いてみる枠が
+        # ちょうどのときに止まらなくてよいオブジェクトまで止まる
+        from sashimono.compat.aviutl import motion
+
+        monkeypatch.setattr(motion, "_SCRATCH_BUDGET", 122)
+        item, _, tally = _in_budget(None, _spin_filter("0,100,回転,0|360"))
+        counts = [
+            len(_param(item, name).keyframes) for name in ("rotation_x", "rotation_y", "rotation")
+        ]
+        assert counts == [60, 60, 2]
+        assert tally.stopped == 0
+
     def test_an_endless_curve_handle_becomes_a_line(self) -> None:
         # 値がすべて有限でも、ごく小さい差で割ると制御点が無限になる 作品を開くときは無限の
         # 制御点を断るので、そのまま置くと保存できた作品を開き直せない

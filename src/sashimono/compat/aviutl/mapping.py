@@ -1303,12 +1303,13 @@ def _placement(
     rate = animated_value(
         entry.params.get("拡大率"), points=points, log=log, label="描画設定の拡大率", default=100.0
     )
-    with unkept():
+    with unkept() as stopped:
         # 縦横比は先頭の値だけを使う 動きの点は作品に残らないので、残る点に数えない
         aspect = animated_value(
             entry.params.get("縦横比"), points=points, log=log, label="描画設定の縦横比"
         )
-    if aspect.is_animated:
+    # 止めて写し直したときは値に動きが残らない 止めたかどうかも見ないと、動きを捨てた記録が消える
+    if aspect.is_animated or stopped.held:
         log.note_missing("描画設定の縦横比が動く（最初の値で止める）")
     # 縦横比は正で横を、負で縦を縮める（AviUtl2 v2.1.6a で 200x200 の四角が 50 で 100x200、
     # -50 で 200x100 拡大率 200 と 50 を重ねると 200x400 だった Issue #167）
@@ -1414,6 +1415,8 @@ def _axis_scales(
     tall: AnimatedValue,
     label: str,
     log: CompatibilityReport,
+    *,
+    wide_held: bool = False,
 ) -> tuple[AnimatedValue, AnimatedValue]:
     """拡大率と縦横別の拡大率（どれも %）を、変形の ``scale`` と ``scale_y`` へ
 
@@ -1423,9 +1426,10 @@ def _axis_scales(
     こちらは 400x800 だった Issue #167 YMM4 の #166 と同じ誤り）
 
     ``scale_y`` は縦と横の比なので、横が動くと 1 本の値で表せない 横が動くときは最初の値で
-    止めて記録に残す 拡大率と縦は動いたまま写せる
+    止めて記録に残す 拡大率と縦は動いたまま写せる ``wide_held`` は横の動きを焼かずに止めたか
+    （:class:`~sashimono.compat.aviutl.motion.Unkept`） 止めた値には動きが残らない
     """
-    if wide.is_animated:
+    if wide.is_animated or wide_held:
         log.note_missing(f"{label}の横の拡大率が動く（最初の値で止める）")
     across = wide.static / 100.0
     if any(_turns_negative(value) for value in (rate, wide, tall)):
@@ -1468,10 +1472,10 @@ def _zoom_filter(
         )
 
     rate = read("拡大率")
-    with unkept():
+    with unkept() as stopped:
         # 横の拡大率は先頭の値だけを使う（:func:`_axis_scales`） 動きの点は作品に残らない
         wide = read("X")
-    scale, scale_y = _axis_scales(rate, wide, read("Y"), entry.name, log)
+    scale, scale_y = _axis_scales(rate, wide, read("Y"), entry.name, log, wide_held=stopped.held)
     handled = {"拡大率", "X", "Y"}
     # Z は奥行きの拡大 板のままの絵には効かない 100 のままなら写せたことにする
     # （実物の配布物の 拡大率 は X Y Z がどれも 100 で書かれていた）
@@ -1504,12 +1508,12 @@ def _clip_recentre(
         return None
     amounts: dict[str, float] = {}
     for key in ("上", "下", "左", "右"):
-        with unkept():
+        with unkept() as stopped:
             # 切る量は先頭の値だけを使う 動きの点は作品に残らない
             value = animated_value(
                 entry.params.get(key), points=points, log=log, label=f"{entry.name}の{key}"
             )
-        if value.is_animated:
+        if value.is_animated or stopped.held:
             log.note_missing(f"{entry.name}の中心の位置を変更で切る量が動く（最初の値で止める）")
         amounts[key] = value.static
     transform = registry.get("transform")
