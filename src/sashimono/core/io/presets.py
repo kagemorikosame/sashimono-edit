@@ -339,6 +339,9 @@ _MANNERS: dict[str, frozenset[str]] = {
     "crash": frozenset({"aviutl"}),
     "reel_spin": frozenset({"aviutl"}),
     "edge_detect": frozenset({"aviutl"}),
+    # #605 #606 起き上がって登場・何処からともなく登場
+    "inout_getup": frozenset({"aviutl"}),
+    "inout_blur": frozenset({"aviutl"}),
 }
 
 #: 版 4 で足したエフェクトの種類 0.2.9 までの本体は知らない種類を黙って描かないので、
@@ -347,7 +350,7 @@ _NEW_KINDS = frozenset({"dissolve"})
 
 
 def _has_manner(effect: Effect) -> bool:
-    """標準でない効き方（AviUtl2 と同じ効き方 #597 #598 #602 #600 #604）を選んだエフェクトか
+    """標準でない効き方（AviUtl2 と同じ効き方 #597〜#606）を選んだエフェクトか
     版 4 で足した種類（:data:`_NEW_KINDS`）も同じく版 4 で書く
 
     前の版は ``manner`` を知らずに捨て、標準の効き方で違う絵を黙って当てる

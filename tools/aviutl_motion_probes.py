@@ -1,23 +1,19 @@
-r"""粒子化と動きの効果の効き方を AviUtl2 に描かせて測る（#600 #604）
+r"""移動方法と登場の効果を AviUtl2 に描かせ、1 フレームずつの位置と向きを測る（#605 #606）
 
-    .venv\Scripts\python.exe tools\aviutl_motion_probes.py --work .work\aviutl-600 build
-    .venv\Scripts\python.exe tools\aviutl2_export.py --project .work\aviutl-600\compare.aup2 ^
-        --output .work\aviutl-600\aviutl --aviutl2 J:\aviutl2_v2.1.6a\aviutl2.exe
-    .venv\Scripts\python.exe tools\aviutl_motion_probes.py --work .work\aviutl-600 measure
+    .venv\Scripts\python.exe tools\aviutl_motion_probes.py --work .work\aviutl-605 build
+    .venv\Scripts\python.exe tools\aviutl2_export.py --project .work\aviutl-605\compare.aup2 ^
+        --output .work\aviutl-605\aviutl --aviutl2 J:\aviutl2_v2.1.6a\aviutl2.exe
+    .venv\Scripts\python.exe tools\aviutl_motion_probes.py --work .work\aviutl-605 measure
 
 測るもの
 
-- 点滅 の 速さ・点滅割合・点灯速度・消灯速度（白い四角の明るさの合計をフレームごとに）
-- 振動 の 周期・ランダムに強さを変える と 震える の 振幅・角度・間隔（ずれと傾きの統計）
-- 砕け散る の破片の落ち方（重力・ランダム回転・ランダム方向・再生速度）
-- リール回転 の回り方とブラー（4 色の升の絵で、色の並びがどこまでずれたか）
-- エッジ抽出 の 輝度エッジ と 透明度エッジ（升の絵・白い点・H の字）
-- 粒子化 の崩れ方（穴の広がり・明るさの合計・粒の行き先）
+- 補間移動 中間点の数と間隔を変えた X の動き（曲線の形を突き止める）
+- 回転 と (回転) の付く移動方法 横長の四角の位置と向き
+- 起き上がって登場 の 勢い と 何処からともなく登場 の 位置
 
-乱数で動く物は画素ではなく統計で比べる
-（docs/development.md の「乱数ものは画素ではなく統計で合わせる」）
-見本の並べ方と書き出しの読み方は ``tools/aviutl_filter_probes.py`` の物を借りる 5 回目の見本と
-混ぜないのは、ほかの効果を合わせる作業と見本の名前や引数がぶつからないようにするため
+並べ方と Sashimono の側の写し方は ``tools/aviutl_filter_probes.py`` を借りる こちらは
+どの見本も 1 フレームずつ追う（明るい所の真ん中・面積・向き・外形の幅と高さ）
+見本は白い図形だけで、配布物は使わない
 """
 
 from __future__ import annotations
@@ -25,6 +21,7 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import math
 import sys
 from pathlib import Path
 from typing import Any
@@ -36,269 +33,391 @@ sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "src"))
 
 import aviutl_compare  # noqa: E402
-import aviutl_filter_probes as base  # noqa: E402
-from aviutl_filter_probes import FIFTH_DEFAULTS as D  # noqa: E402
-from aviutl_filter_probes import Probe, _with, draw, image, single, square, text  # noqa: E402
+import aviutl_filter_probes as filters  # noqa: E402
 
 from sashimono.compat.aviutl.report import CompatibilityReport  # noqa: E402
 from sashimono.core.timebase import FrameRate  # noqa: E402
 
-#: 4 色の升 左上 白・右上 赤・左下 緑・右下 青 リール回転のずれを色の並びで読む
-QUAD_COLOURS = ((255, 255, 255), (255, 0, 0), (0, 255, 0), (0, 0, 255))
-#: 升の絵の一辺
-QUAD = 100
+if isinstance(sys.stdout, io.TextIOWrapper):
+    # 記録の文言に cp932 で出せない字が混じると、測り終えた結果を書く前に落ちる
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+#: 見本の長さ（フレーム 60fps で 1 秒）
+LENGTH = 60
+#: 回転を長く見る見本の長さ 1 周が秒で決まるのかフレームで決まるのかを分ける
+LONG = 180
 
 
-def quad_png() -> bytes:
-    half = QUAD // 2
-    pixels = np.zeros((QUAD, QUAD, 3), np.uint8)
-    pixels[:half, :half] = QUAD_COLOURS[0]
-    pixels[:half, half:] = QUAD_COLOURS[1]
-    pixels[half:, :half] = QUAD_COLOURS[2]
-    pixels[half:, half:] = QUAD_COLOURS[3]
-    rows = [b"\x00" + pixels[y].tobytes() for y in range(QUAD)]
-    return base._png(QUAD, QUAD, b"".join(rows))
+def rectangle(width_ratio: str = "-50.00") -> list[str]:
+    """横長の四角 向きを 2 次のモーメントで読むので正方形にしない"""
+    return filters._with(filters.square(200), 縦横比=width_ratio)
 
 
-def bar_png(width: int = 300, height: int = 20) -> bytes:
-    """白い横長の棒 震える の傾きを、長い辺の傾きから読む"""
-    row = b"\x00" + b"\xff" * (width * 3)
-    return base._png(width, height, row * height)
+def moved(**lines: str) -> list[str]:
+    """標準描画の項目を差し替えた写し ``X=-300.00,300.00,補間移動,0`` の形で渡す"""
+    return filters._with(filters.draw(), **lines)
 
 
-def probes(folder: Path) -> tuple[Probe, ...]:
-    quad = (folder / "quad.png").resolve()
-    bar = (folder / "bar.png").resolve()
-    patches = (folder / "patches.png").resolve()
-    dot = (folder / "dot.png").resolve()
-    found: list[Probe] = []
+#: 補間移動の見本 名前・X の行・中間点（見本の中のフレーム）・ほかの項目
+INTERPOLATED: tuple[tuple[str, str, str, dict[str, str]], ...] = (
+    ("m6hk01_two", "-300.00,300.00,補間移動,0", "0,59", {}),
+    ("m6hk02_f5mv03", "-300.00,300.00,-300.00,補間移動,0", "0,20,59", {}),
+    ("m6hk03_line_even", "-300.00,0.00,300.00,補間移動,0", "0,30,59", {}),
+    ("m6hk04_line_uneven", "-300.00,0.00,300.00,補間移動,0", "0,10,59", {}),
+    ("m6hk05_zigzag4", "-300.00,300.00,-300.00,300.00,補間移動,0", "0,20,40,59", {}),
+    ("m6hk06_rise4", "-300.00,-100.00,200.00,300.00,補間移動,0", "0,15,30,59", {}),
+    ("m6hk07_wave5", "0.00,300.00,0.00,-300.00,0.00,補間移動,0", "0,15,30,45,59", {}),
+    ("m6hk08_hold_then", "-300.00,-300.00,300.00,補間移動,0", "0,20,59", {}),
+    ("m6hk09_flags3", "-300.00,300.00,-300.00,補間移動,3", "0,20,59", {}),
+    ("m6hk10_half", "-150.00,150.00,-150.00,補間移動,0", "0,20,59", {}),
+    (
+        "m6hk11_xy",
+        "-300.00,0.00,300.00,補間移動,0",
+        "0,40,59",
+        {"Y": "0.00,200.00,0.00,補間移動,0"},
+    ),
+    ("m6hk12_late_mid", "-300.00,300.00,-300.00,補間移動,0", "0,40,59", {}),
+    ("m6hk13_flags1", "-300.00,300.00,-300.00,補間移動,1", "0,20,59", {}),
+    ("m6hk14_two_flags1", "-300.00,300.00,補間移動,1", "0,59", {}),
+    ("m6hk15_y_only", "0.00", "0,20,59", {"Y": "-200.00,200.00,-200.00,補間移動,0"}),
+)
 
-    def add(name: str, subject: list[str], block: list[str], length: int) -> None:
-        found.append(Probe(name, single(subject, block, draw()), length))
+#: 回転 と (回転) の付く移動方法の見本 名前・標準描画の差し替え・中間点・長さ
+ROTATING: tuple[tuple[str, dict[str, str], str, int], ...] = (
+    ("m6rt01_x_wide", {"X": "-300.00,300.00,回転,0|360"}, "0,59", LENGTH),
+    ("m6rt02_x_0_100", {"X": "0.00,100.00,回転,0|360"}, "0,59", LENGTH),
+    ("m6rt03_x_set180", {"X": "0.00,100.00,回転,0|180"}, "0,59", LENGTH),
+    ("m6rt04_x_same", {"X": "100.00,100.00,回転,0|360"}, "0,59", LENGTH),
+    (
+        "m6rt05_xy",
+        {"X": "0.00,100.00,回転,0|360", "Y": "0.00,100.00,回転,0|360"},
+        "0,59",
+        LENGTH,
+    ),
+    ("m6rt06_angle", {"Z軸回転": "0.00,90.00,回転,0|360"}, "0,59", LENGTH),
+    ("m6rt07_f5mv07", {"X": "-300.00,300.00,回転,0"}, "0,59", LENGTH),
+    ("m6rt08_mid", {"X": "0.00,100.00,200.00,回転,0|360"}, "0,30,59", LENGTH),
+    ("m6rt09_long", {"X": "0.00,100.00,回転,0|360"}, f"0,{LONG - 1}", LONG),
+    ("m6rt10_set90", {"X": "0.00,100.00,回転,0|90"}, "0,59", LENGTH),
+    ("m6rt11_zoom", {"拡大率": "100.000,200.000,回転,0|360"}, "0,59", LENGTH),
+    ("m6lr01_line_x", {"X": "-300.00,300.00,直線移動(回転),0"}, "0,59", LENGTH),
+    (
+        "m6lr02_line_xy",
+        {"X": "-300.00,300.00,直線移動(回転),0", "Y": "-150.00,150.00,直線移動(回転),0"},
+        "0,59",
+        LENGTH,
+    ),
+    ("m6lr03_line_angle", {"Z軸回転": "0.00,350.00,直線移動(回転),0"}, "0,59", LENGTH),
+    ("m6lr04_plain_angle", {"Z軸回転": "0.00,350.00,直線移動,0"}, "0,59", LENGTH),
+    ("m6lr05_hokan_mid", {"X": "-300.00,300.00,-300.00,補間移動(回転),0"}, "0,20,59", LENGTH),
+    ("m6lr06_hokan_x", {"X": "-300.00,300.00,補間移動(回転),0"}, "0,59", LENGTH),
+    ("m6lr07_line_y", {"Y": "-200.00,200.00,直線移動(回転),0"}, "0,59", LENGTH),
+    (
+        "m6lr08_line_x_only",
+        {"X": "-300.00,300.00,直線移動(回転),0", "Y": "-150.00,150.00,直線移動,0"},
+        "0,59",
+        LENGTH,
+    ),
+    ("m6lr09_line_x_0_100", {"X": "0.00,100.00,直線移動(回転),0"}, "0,59", LENGTH),
+    ("m6lr10_line_mid", {"X": "-300.00,300.00,-300.00,直線移動(回転),0"}, "0,20,59", LENGTH),
+)
 
-    blink = D["点滅"]
-    add(
-        "m6bl01_speed2", square(100), _with(blink, 速さ="2.00", 点灯速度="0.0", 消灯速度="0.0"), 120
-    )
-    add(
-        "m6bl02_ratio25",
-        square(100),
-        _with(blink, 点滅割合="25.0", 点灯速度="50.0", 消灯速度="50.0"),
-        120,
-    )
-    add(
-        "m6bl03_ratio75",
-        square(100),
-        _with(blink, 点滅割合="75.0", 点灯速度="0.0", 消灯速度="100.0"),
-        120,
-    )
-    add("m6bl04_default", square(100), blink, 120)
+#: 登場の効果の見本 名前・効果の項目
+APPEARING: tuple[tuple[str, list[str]], ...] = (
+    ("m6gu01_force0", ["effect.name=起き上がって登場", "時間=0.6", "勢い=0.0"]),
+    ("m6gu02_force2", ["effect.name=起き上がって登場", "時間=0.6", "勢い=2.0"]),
+    ("m6gu03_force5", ["effect.name=起き上がって登場", "時間=0.6", "勢い=5.0"]),
+    ("m6gu04_force1", ["effect.name=起き上がって登場", "時間=0.6", "勢い=1.0"]),
+    ("m6gu05_force_neg", ["effect.name=起き上がって登場", "時間=0.6", "勢い=-2.0"]),
+    ("m6ap01_pos0", ["effect.name=何処からともなく登場", "時間=0.6", "ぼかし=0.0", "位置=0.0"]),
+    ("m6ap02_pos15", ["effect.name=何処からともなく登場", "時間=0.6", "ぼかし=0.0", "位置=1.5"]),
+    ("m6ap03_pos4", ["effect.name=何処からともなく登場", "時間=0.6", "ぼかし=0.0", "位置=4.0"]),
+    ("m6ap04_default", ["effect.name=何処からともなく登場", "時間=0.3", "ぼかし=1.0", "位置=1.5"]),
+    (
+        "m6ap05_blur_only",
+        ["effect.name=何処からともなく登場", "時間=0.6", "ぼかし=1.0", "位置=0.0"],
+    ),
+    ("m6ap06_pos_neg", ["effect.name=何処からともなく登場", "時間=0.6", "ぼかし=0.0", "位置=-1.5"]),
+)
 
-    shake = D["振動"]
-    add("m6sh01_period4", square(100), _with(shake, 周期="4"), 60)
-    add("m6sh02_fixed", square(100), _with(shake, ランダムに強さを変える="0"), 60)
-    add("m6sh03_fixed4", square(100), _with(shake, 周期="4", ランダムに強さを変える="0"), 60)
-    add("m6sh04_complex", square(100), _with(shake, 複雑に振動="1"), 60)
-    add("m6sh05_default", square(100), shake, 60)
 
-    tremble = D["震える"]
-    add("m6tr01_angle30", image(bar), _with(tremble, 振幅="0.0", 角度="30.0"), 60)
-    add("m6tr02_interval3", square(100), _with(tremble, 角度="0.0", 間隔="3.0"), 60)
-    add("m6tr03_amp20", square(100), _with(tremble, 振幅="20.0", 角度="0.0"), 60)
-    add("m6tr04_default", image(bar), tremble, 60)
+#: 2 回目の見本 1 回目で分かった決まりが、長さ・振れ幅・相手の項目を変えても崩れないかを見る
+#: 名前・標準描画の差し替え・中間点・長さ・横長の四角で描くか
+SECOND: tuple[tuple[str, dict[str, str], str, int, bool], ...] = (
+    ("m7hk01_two_30", {"X": "-300.00,300.00,補間移動,0"}, "0,29", 30, False),
+    ("m7hk02_two_120", {"X": "-300.00,300.00,補間移動,0"}, "0,119", 120, False),
+    ("m7hk03_two_small", {"X": "0.00,100.00,補間移動,0"}, "0,59", LENGTH, False),
+    ("m7hk04_two_flags2", {"X": "-300.00,300.00,補間移動,2"}, "0,59", LENGTH, False),
+    ("m7hk05_two_flags3", {"X": "-300.00,300.00,補間移動,3"}, "0,59", LENGTH, False),
+    ("m7rt01_y_alone", {"Y": "0.00,100.00,回転,0|360"}, "0,59", LENGTH, True),
+    (
+        "m7rt02_xy_unequal",
+        {"X": "0.00,100.00,回転,0|360", "Y": "0.00,50.00,回転,0|360"},
+        "0,59",
+        LENGTH,
+        True,
+    ),
+    ("m7rt03_z_alone", {"Z": "0.00,300.00,回転,0|360"}, "0,59", LENGTH, True),
+    ("m7rt04_centre_x", {"中心X": "0.00,100.00,回転,0|360"}, "0,59", LENGTH, True),
+    ("m7rt05_xrot", {"X軸回転": "0.00,60.00,回転,0|360"}, "0,59", LENGTH, True),
+    (
+        "m7lr01_xyz",
+        {
+            "X": "-300.00,300.00,直線移動(回転),0",
+            "Y": "-150.00,150.00,直線移動(回転),0",
+            "Z": "0.00,0.00,直線移動(回転),0",
+        },
+        "0,59",
+        LENGTH,
+        True,
+    ),
+    (
+        "m7lr02_angles",
+        {
+            "X軸回転": "0.00,60.00,直線移動(回転),0",
+            "Y軸回転": "0.00,60.00,直線移動(回転),0",
+            "Z軸回転": "0.00,60.00,直線移動(回転),0",
+        },
+        "0,59",
+        LENGTH,
+        True,
+    ),
+    ("m7lr03_y_only_value", {"Y": "-50.00,120.00,直線移動(回転),0"}, "0,59", LENGTH, True),
+)
 
-    crash = D["砕け散る"]
-    add("m6cr01_default", square(200), crash, 120)
-    add("m6cr02_nogravity", square(200), _with(crash, 重力="0.0"), 120)
-    add("m6cr03_norandom", square(200), _with(crash, ランダム回転="0.0", ランダム方向="0.0"), 120)
-    add("m6cr04_speed2", square(200), _with(crash, 再生速度="2.00"), 120)
-    add("m6cr05_size25", square(200), _with(crash, 破片サイズ="25.0"), 120)
-    add("m6cr06_nospeed", square(200), _with(crash, 速度="0.0", ランダム方向="0.0"), 120)
+#: 2 回目の登場の効果 勢いの効く速さが 時間 に比べてか、フレームの数でかを分ける
+SECOND_APPEARING: tuple[tuple[str, list[str]], ...] = (
+    ("m7gu01_long_force2", ["effect.name=起き上がって登場", "時間=1.2", "勢い=2.0"]),
+    ("m7gu02_force3", ["effect.name=起き上がって登場", "時間=0.6", "勢い=3.0"]),
+)
 
-    reel = D["リール回転"]
-    add("m6re01_noblur", image(quad), _with(reel, ブラー="0.0"), 60)
-    add("m6re02_twice", image(quad), _with(reel, 回転数="2", ブラー="0.0"), 120)
-    add("m6re03_blur", image(quad), reel, 60)
-    add("m6re04_side", image(quad), _with(reel, 横回転="1", ブラー="0.0"), 60)
 
-    edge = D["エッジ抽出"]
-    add("m6ed01_patches", image(patches), edge, 6)
-    add("m6ed02_dot", image(dot), edge, 6)
-    add(
-        "m6ed03_text_alpha", text("H"), _with(edge, 輝度エッジを抽出="0", 透明度エッジを抽出="1"), 6
-    )
-    add("m6ed04_text_luma", text("H"), edge, 6)
-    add("m6ed05_threshold", image(patches), _with(edge, しきい値="50.00"), 6)
-    add("m6ed06_strength", image(patches), _with(edge, 強さ="50.0"), 6)
-    add("m6ed07_quad", image(quad), edge, 6)
+#: 3 回目の見本（PR #647 のレビュー） 組の無い項目の (回転)・±180 をまたぐ (回転)
+THIRD: tuple[tuple[str, dict[str, str], str, int, bool], ...] = (
+    ("m8lr01_zoom_alone", {"拡大率": "100.00,200.00,直線移動(回転),0"}, "0,59", LENGTH, True),
+    ("m8lr02_x_wrap", {"X": "170.00,190.00,直線移動(回転),0"}, "0,59", LENGTH, True),
+    ("m8lr03_angle_wrap", {"Z軸回転": "170.00,190.00,直線移動(回転),0"}, "0,59", LENGTH, True),
+    (
+        "m8lr04_y_wrap",
+        {"X": "0.00,0.00,直線移動(回転),0", "Y": "60.00,120.00,直線移動(回転),0"},
+        "0,59",
+        LENGTH,
+        True,
+    ),
+)
 
-    particles = D["粒子化"]
-    add("m6pa01_default", square(100), particles, 240)
-    add("m6pa02_front100", square(100), _with(particles, 速度="100.0"), 240)
-    add("m6pa03_play2", square(100), _with(particles, 再生速度="2.00"), 240)
-    add("m6pa04_fly3", square(100), _with(particles, 速度="100.0", 粒子速度="3.00"), 240)
-    add("m6pa05_grow3", square(100), _with(particles, 速度="100.0", 拡大速度="3.00"), 240)
-    add(
-        "m6pa06_clean",
-        square(100),
-        _with(particles, 速度="100.0", ゆらぎ="0", ゆがみ="0", ぼかし="0"),
-        240,
-    )
-    add("m6pa07_angle90", square(100), _with(particles, 速度="100.0", 角度="90.0"), 240)
-    add("m6pa08_origin", square(100), _with(particles, 速度="100.0", 起点X="50.0"), 240)
-    add("m6pa09_start", square(100), _with(particles, 速度="100.0", 開始時間="1.00"), 240)
+
+def probes_third() -> tuple[filters.Probe, ...]:
+    found: list[filters.Probe] = []
+    for name, lines, frames, length, _ in THIRD:
+        found.append(
+            filters.Probe(
+                name,
+                ([[filters.HEADER, f"#frames={frames}"], rectangle(), moved(**lines)],),
+                length,
+            )
+        )
     return tuple(found)
 
 
-def command_build(work: Path, only: str) -> int:
-    folder = work / "probes"
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / "quad.png").write_bytes(quad_png())
-    (folder / "bar.png").write_bytes(bar_png())
-    (folder / "patches.png").write_bytes(base.patches_png())
-    (folder / "dot.png").write_bytes(base.dots_png(200, 200, 200, 6))
-    picked = base.chosen(probes(folder), only)
+def probes_second() -> tuple[filters.Probe, ...]:
+    found: list[filters.Probe] = []
+    for name, lines, frames, length, wide in SECOND:
+        shape = rectangle() if wide else filters.square(60)
+        found.append(
+            filters.Probe(
+                name, ([[filters.HEADER, f"#frames={frames}"], shape, moved(**lines)],), length
+            )
+        )
+    for name, effect in SECOND_APPEARING:
+        found.append(filters.Probe(name, filters.single(rectangle(), filters.draw(), effect), 90))
+    return tuple(found)
+
+
+def probes() -> tuple[filters.Probe, ...]:
+    found: list[filters.Probe] = []
+    for name, x, frames, extra in INTERPOLATED:
+        block = moved(X=x, **extra)
+        found.append(
+            filters.Probe(
+                name,
+                ([[filters.HEADER, f"#frames={frames}"], filters.square(60), block],),
+                LENGTH,
+            )
+        )
+    for name, lines, frames, length in ROTATING:
+        found.append(
+            filters.Probe(
+                name,
+                ([[filters.HEADER, f"#frames={frames}"], rectangle(), moved(**lines)],),
+                length,
+            )
+        )
+    for name, effect in APPEARING:
+        found.append(
+            filters.Probe(name, filters.single(rectangle(), filters.draw(), effect), LENGTH)
+        )
+    return tuple(found)
+
+
+def trace(image: np.ndarray) -> dict[str, float] | None:
+    """明るい所の真ん中・面積・向き・外形 何も無ければ ``None``
+
+    X は右が正 Y は上が正 画面の真ん中が 0 向きは長い辺の向き（度 反時計回りが正 -90〜90）
+    明るさの合計は、ぼかしで広がっても変わらない量として持つ
+    """
+    lit = image.max(axis=2) >= 64
+    if not lit.any():
+        return None
+    height, width = image.shape[:2]
+    ys, xs = np.nonzero(lit)
+    cx = float(xs.mean())
+    cy = float(ys.mean())
+    dx = xs - cx
+    dy = cy - ys
+    xx = float((dx * dx).mean())
+    yy = float((dy * dy).mean())
+    xy = float((dx * dy).mean())
+    angle = 0.5 * math.degrees(math.atan2(2.0 * xy, xx - yy))
+    return {
+        "x": round(cx - width / 2, 2),
+        "y": round(height / 2 - cy, 2),
+        "area": float(lit.sum()),
+        "angle": round(angle, 2),
+        "w": float(xs.max() - xs.min() + 1),
+        "h": float(ys.max() - ys.min() + 1),
+        "sum": round(float(image.astype(float).sum() / 255.0), 1),
+    }
+
+
+def command_build(work: Path, only: str, second: bool = False, third: bool = False) -> int:
+    chosen = probes_third() if third else probes_second() if second else probes()
+    picked = filters.chosen(chosen, only)
     if not picked:
         print(f"--only {only} に当たる見本がありません")
         return 1
-    manifest = base.write_project(work, picked)
-    print(f"{len(picked)} 本を並べた（{base.frame_count(manifest)} フレーム）")
+    manifest = filters.write_project(work, picked)
+    print(f"{len(picked)} 本を並べた（{filters.frame_count(manifest)} フレーム）")
     print(
         f"AviUtl2 で {work / 'compare.aup2'} を開き、{work / aviutl_compare.PNG_FOLDER} へ書き出す"
     )
     return 0
 
 
-def stats(image: np.ndarray) -> list[float]:
-    """1 フレームの数 明るい所の真ん中（右と上が正）・面積・明るさの合計・外形の幅と高さ・下端"""
-    lit = image.max(axis=2) >= 64
-    height, width = image.shape[:2]
-    total = round(float(image.astype(float).sum() / 255.0), 1)
-    if not lit.any():
-        return [0.0, 0.0, 0.0, total, 0.0, 0.0, 0.0]
-    ys, xs = np.nonzero(lit)
-    return [
-        round(float(xs.mean()) - width / 2, 1),
-        round(height / 2 - float(ys.mean()), 1),
-        float(lit.sum()),
-        total,
-        float(xs.max() - xs.min() + 1),
-        float(ys.max() - ys.min() + 1),
-        round(height / 2 - float(ys.max()), 1),
-    ]
+def command_measure(work: Path, sashimono: bool, only: str = "") -> int:
+    """AviUtl2 の書き出しを 1 フレームずつ数へ直し、Sashimono の絵も同じに数える
 
-
-def command_measure(work: Path, only: str = "") -> int:
-    """見本ごとに、AviUtl2 と Sashimono のフレームごとの数を並べて ``measure.json`` へ書く
-
-    絵そのものは見本の真ん中と 4 分の 1 ごとのフレームだけ ``measure.npz`` に残す
+    ``only`` で名前の頭を選ぶと、その見本だけを数え、前に数えた残りの見本は ``measure.json``
+    に残す 描き直しは見本ごとに数十秒かかるので、直した所だけを測り直せるようにする
     """
     from sashimono.core.model import ProjectSettings
     from sashimono.engine.render import FrameRenderer
 
     manifest = json.loads((work / "manifest.json").read_text(encoding="utf-8"))
-    cases: list[dict[str, Any]] = manifest["cases"]
     heads = tuple(head.strip() for head in only.split(",") if head.strip())
-    if heads:
-        cases = [case for case in cases if str(case["name"]).startswith(heads)]
-        if not cases:
-            # 名前を打ち間違えると空の結果を書いて 0 で終わり、測った物と区別できない
-            print(f"--only {only} に当たる見本がありません")
-            return 1
+    cases: list[dict[str, Any]] = [
+        case for case in manifest["cases"] if not heads or str(case["name"]).startswith(heads)
+    ]
+    if not cases:
+        # 何も測らずに 0 で終わると、前の measure.json がそのまま残り、測り直した物と見分けられない
+        print(
+            f"選んだ見本がありません（{only or '全部'}） 作業フォルダの見本の名前を確かめてください"
+        )
+        return 1
     spans = {
         str(case["name"]): range(int(case["start"]), int(case["start"]) + int(case["length"]))
         for case in cases
-    }
-    kept = {
-        span.start + (len(span) - 1) * part // 4 for span in spans.values() for part in range(5)
     }
     wanted = {frame for span in spans.values() for frame in span}
     stream = aviutl_compare.each_reference_frame(work, wanted)
     if stream is None:
         print(f"{work / aviutl_compare.PNG_FOLDER} に書き出しがありません 先に書き出してください")
         return 1
-    theirs: dict[int, list[float]] = {}
-    pictures: dict[str, np.ndarray] = {}
-    for index, picture in stream:
-        rgb = np.asarray(picture)[..., :3]
-        theirs[index] = stats(rgb)
-        if index in kept:
-            pictures[f"f{index}_aviutl"] = rgb
-    for name, span in spans.items():
-        missing = sorted(set(span) - set(theirs))
-        if missing:
-            print(f"{name}: 書き出しにフレーム {missing[0]} がありません（欠け {len(missing)} 枚）")
-            return 1
-    settings = ProjectSettings(
-        width=aviutl_compare.WIDTH,
-        height=aviutl_compare.HEIGHT,
-        frame_rate=FrameRate(aviutl_compare.FPS),
-        sample_rate=aviutl_compare.AUDIO_RATE,
+    traced = {index: trace(np.asarray(image)[..., :3]) for index, image in stream}
+    missing = sorted(wanted - set(traced))
+    if missing:
+        print(f"書き出しにフレーム {missing[0]} がありません（欠け {len(missing)} 枚）")
+        return 1
+    previous = work / "measure.json"
+    rows: dict[str, dict[str, Any]] = (
+        json.loads(previous.read_text(encoding="utf-8")) if heads and previous.is_file() else {}
     )
-    report = CompatibilityReport()
-    scratch = work / "objects"
-    scratch.mkdir(exist_ok=True)
-    rows: list[dict[str, object]] = []
-    renderer: FrameRenderer | None = None
-    try:
-        for case in cases:
-            name = str(case["name"])
-            objects = base.layer_objects(case, scratch, settings.frame_rate, report)
-            project, lacking = aviutl_compare.placed_project(objects, settings, int(case["start"]))
-            if lacking:
-                # 素材の無い絵を比べると、差だけ大きい測りを正しい結果として残してしまう
-                print(aviutl_compare.lacking_note(name, lacking))
-                return 1
-            if renderer is None:
-                renderer = FrameRenderer(project)
-            else:
-                renderer.set_project(project)
-            ours: list[list[float]] = []
-            diffs: list[float] = []
-            for frame in spans[name]:
-                rgb = np.asarray(renderer.render(frame))[..., :3]
-                ours.append(stats(rgb))
-                if frame in kept:
-                    pictures[f"f{frame}_sashimono"] = rgb
-                    reference = pictures[f"f{frame}_aviutl"]
-                    diffs.append(float(np.abs(reference.astype(int) - rgb.astype(int)).mean()))
-            rows.append(
-                {
-                    "name": name,
-                    "start": spans[name].start,
-                    "aviutl": [theirs[frame] for frame in spans[name]],
-                    "sashimono": ours,
-                    "diff": round(float(np.mean(diffs)), 3),
-                }
-            )
-            print(f"{name}  差 {rows[-1]['diff']}")
-    finally:
-        if renderer is not None:
-            renderer.close()
-    # 絞って測ったときは名前を分け、全部を測った結果を上書きしない（絵も同じ名前で分ける）
-    stem = "measure" if not heads else f"measure_{'_'.join(heads)}"
-    (work / f"{stem}.json").write_text(json.dumps(rows, ensure_ascii=False, indent=1), "utf-8")
-    arrays: dict[str, Any] = dict(pictures)
-    np.savez_compressed(work / f"{stem}.npz", **arrays)
-    for line in report.lines():
-        print(f"  記録: {line}")
+    for name, span in spans.items():
+        rows[name] = {"aviutl": [traced[frame] for frame in span]}
+    if sashimono:
+        settings = ProjectSettings(
+            width=aviutl_compare.WIDTH,
+            height=aviutl_compare.HEIGHT,
+            frame_rate=FrameRate(aviutl_compare.FPS),
+            sample_rate=aviutl_compare.AUDIO_RATE,
+        )
+        report = CompatibilityReport()
+        scratch = work / "objects"
+        scratch.mkdir(exist_ok=True)
+        renderer: FrameRenderer | None = None
+        try:
+            for case in cases:
+                name = str(case["name"])
+                objects = filters.layer_objects(case, scratch, settings.frame_rate, report)
+                project, _ = aviutl_compare.placed_project(objects, settings, int(case["start"]))
+                if renderer is None:
+                    renderer = FrameRenderer(project)
+                else:
+                    renderer.set_project(project)
+                rows[name]["sashimono"] = [
+                    trace(np.asarray(renderer.render(frame))[..., :3]) for frame in spans[name]
+                ]
+                print(name, summary(rows[name]))
+        finally:
+            if renderer is not None:
+                renderer.close()
+        for line in report.lines():
+            print(f"  記録: {line}")
+    (work / "measure.json").write_text(json.dumps(rows, ensure_ascii=False, indent=1), "utf-8")
     return 0
+
+
+def summary(row: dict[str, Any]) -> str:
+    """位置・向き・面積の差の最大 比べる相手が無ければ空"""
+    theirs, ours = row.get("aviutl"), row.get("sashimono")
+    if not theirs or not ours:
+        return ""
+    worst = {"x": 0.0, "y": 0.0, "angle": 0.0, "area": 0.0}
+    for left, right in zip(theirs, ours, strict=True):
+        if left is None or right is None:
+            if left is not right:
+                worst["area"] = math.inf
+            continue
+        for key in worst:
+            gap = abs(float(left[key]) - float(right[key]))
+            if key == "angle":
+                gap = min(gap, 180.0 - gap)
+            worst[key] = max(worst[key], gap)
+    return " ".join(f"{key}={value:.1f}" for key, value in worst.items())
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--work", type=Path, required=True, help="作業フォルダ")
     parser.add_argument("command", choices=("build", "measure"))
-    parser.add_argument("--only", default="", help="並べる見本の名前の頭（, で区切る）")
+    parser.add_argument("--only", default="", help="並べる見本の名前の頭（m6hk,m6rt）")
+    parser.add_argument(
+        "--aviutl-only",
+        action="store_true",
+        help="AviUtl2 の書き出しだけを数へ直す（Sashimono の絵は描かない）",
+    )
+    parser.add_argument(
+        "--second", action="store_true", help="2 回目の見本（長さと相手の項目を変えた物）を並べる"
+    )
+    parser.add_argument(
+        "--third", action="store_true", help="3 回目の見本（組の無い (回転) と ±180 の折り返し）"
+    )
     arguments = parser.parse_args(argv)
-    # 記録の文言には cp932 に無い字（— など）が混ざる 黙って落ちると測った数を書いた後で失敗に見える
-    if isinstance(sys.stdout, io.TextIOWrapper):
-        sys.stdout.reconfigure(errors="replace")
     work: Path = arguments.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
     if arguments.command == "build":
-        return command_build(work, arguments.only)
-    return command_measure(work, arguments.only)
+        return command_build(work, arguments.only, arguments.second, arguments.third)
+    return command_measure(work, not arguments.aviutl_only, arguments.only)
 
 
 if __name__ == "__main__":

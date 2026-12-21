@@ -732,7 +732,7 @@ uniform int manner;
 
 // AviUtl2 の リール回転 回転数 1 で絵の高さ（横回転なら幅）の 2 つ分を下（右）へ送る
 // 送り方はオブジェクトの長さの頭と終わりの 5% を止めた 3 次の加減速 ブラーは 1 フレームに
-// 進む長さの 0.6 倍（ブラー 100）を前後へ均して読む（#604 ``tools/aviutl_motion_probes.py``
+// 進む長さの 0.6 倍（ブラー 100）を前後へ均して読む（#604 ``tools/aviutl_motion_effect_probes.py``
 // の m6re 4 色の升の並びから読んだ 白い四角では送っても絵が変わらず決まりを読めなかった）
 float reel_progress(float time) {
     float u = clamp((time / max(u_duration, 1e-4) - 0.05) / 0.9, 0.0, 1.0);
