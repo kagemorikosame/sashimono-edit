@@ -19,24 +19,26 @@ import contextlib
 import dataclasses
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from sashimono.compat.aviutl import native, plugin
 from sashimono.compat.aviutl.catalog import (
+    UsedScripts,
     builtin_script_setting,
     script_catalog,
-    script_digests,
     set_builtin_script_setting,
     set_user_shader_setting,
+    used_scripts,
     user_shader_setting,
 )
 from sashimono.compat.aviutl.report import NO_RECORDS, ReportRecords, global_report
-from sashimono.core.i18n import fill_later, tr_later
+from sashimono.core.i18n import fill_later
 from sashimono.core.model import Project
 from sashimono.engine.encode import exporter
 from sashimono.engine.encode.exporter import (
     CANCELLED_MESSAGE,
+    SCRIPTS_DIFFER,
     ExportError,
     ExportSettings,
     export_project,
@@ -85,11 +87,6 @@ MEASURED_EXPORT_SPEED = (1.1, 2.2)
 #: 書き出しの失敗は利用者にそのまま見せる文なので、型の名前は外す
 _EXPORT_ERROR_PREFIX = f"{ExportError.__name__}: "
 
-#: 子が読んだ台本が、親がプレビューに使った物と違ったときの文
-_SCRIPTS_DIFFER = tr_later(
-    "プレビューの後に AviUtl の台本が書き換わった 台本を読み直してから書き出してください"
-)
-
 #: 子で GL を作れなかったときの文の頭 親はこれで、スレッドへ戻してよい失敗かを見分ける
 #: 例外の型は管を越えない（子の例外は文で渡す :mod:`sashimono.engine.worker`）ので、文で印を付ける
 GL_UNAVAILABLE_MARK = "子のプロセスで GL を作れない"
@@ -116,21 +113,22 @@ class AviUtlRuntime:
     builtin_scripts: bool = True
     #: 利用者の台本の obj.pixelshader を走らせるか（:func:`user_shader_setting`）
     user_shaders: bool = False
-    #: 作品が使う台本の、親が読んだ物の要約（:func:`script_digests`） 子は一覧を自分で
-    #: 読み直すので、プレビューの後に本体や利用者の台本が書き換わると、黙って別の本文で描く
-    #: 子は描く前に自分の読んだ物と比べ、違えば断る 空なら比べない（作品を知らない呼び出し）
-    scripts: tuple[tuple[str, str], ...] = ()
+    #: 作品が使う台本と、プレビューで読んだモジュールの要約（:class:`UsedScripts`）
+    #: 子は一覧とモジュールを自分で読み直すので、プレビューの後に台本やモジュールが
+    #: 書き換わると、黙って別の絵を描く 子は描く前に比べ、違えば断る（:meth:`check_scripts`）
+    #: 空なら比べない（作品を知らない呼び出し）
+    scripts: UsedScripts = field(default_factory=UsedScripts)
 
     @classmethod
     def capture(cls, project: Project | None = None) -> AviUtlRuntime:
         """このプロセスの今の値を写す ``project`` を渡すと、使う台本の要約も写す"""
         folder, enabled = builtin_script_setting()
-        scripts: tuple[tuple[str, str], ...] = ()
+        scripts = UsedScripts()
         if project is not None:
             # 書き出しの部品を読む前から plan を頭で読むと輪になりうるので、使う所で読む
             from sashimono.engine.package.plan import script_kinds
 
-            scripts = script_digests(script_kinds(project))
+            scripts = used_scripts(script_kinds(project))
         return cls(
             native_modules=native.enabled(),
             all_plugins=plugin.scan_all(),
@@ -153,10 +151,15 @@ class AviUtlRuntime:
         set_builtin_script_setting(self.builtin_folder, enabled=self.builtin_scripts)
         set_user_shader_setting(self.user_shaders)
         script_catalog()
-        if self.scripts and script_digests(kind for kind, _ in self.scripts) != self.scripts:
-            # 親の一覧はプレビューで使った物 子が読み直した物が違えば、確かめた絵と別の絵を
-            # 書き上げることになる 子の読み直しは止められないので、描く前に断る
-            raise ExportError(_SCRIPTS_DIFFER)
+
+    def check_scripts(self) -> None:
+        """子が読み直した台本と、プレビューで読んだモジュールの今の中身が親の物と同じか
+
+        違えば、確かめた絵と別の絵を書き上げることになる 子の読み直しは止められないので、
+        描く前に断る 映像を描くときだけ呼ぶ 音声だけの書き出しは台本を使わない
+        """
+        if self.scripts.differs():
+            raise ExportError(SCRIPTS_DIFFER)
 
 
 @dataclass(frozen=True, slots=True)
@@ -199,6 +202,9 @@ def export_job(
     if probes is not None:
         remember(probes)
     if not _audio_only(settings):
+        # 台本を比べるのは映像を描くときだけ 音声だけの書き出しは台本を使わないので、
+        # 使わない映像の台本が変わっていても断らない
+        runtime.check_scripts()
         # GL を作れるかを先に確かめる 書き出しの途中で作れないと分かると、どこまで書いたかの
         # 後片付けまで子の中で済ませてから親が頭からやり直すことになり、時間が倍かかる
         # 音声だけの書き出し（#527）は GL を使わないので確かめない 作れない機械で

@@ -30,6 +30,7 @@ from sashimono.compat.aviutl.runtime import acquire_runtime, blank_image, releas
 from sashimono.core.commands.fixed import TRANSFORM_EFFECT_KIND
 from sashimono.core.model import AnimatedValue, Clip, Effect, GeneratedSource, ParamValue
 from sashimono.effects.definition import registry
+from sashimono.effects.spec import ParameterSpec
 from sashimono.engine.sources import drawn_bold_italic, render_source
 
 __all__ = [
@@ -221,14 +222,18 @@ class ScriptStage:
         state.base_x, state.base_y = _placed_at(clip, frame)
 
         failed: list[Effect] = []
+        # 一覧はこのコマの頭で 1 つ取る 途中で読み直されても、前と後の台本を 1 つのコマに混ぜない
+        entries = self._catalog.entries()
         for effect in effects:
-            entry = self._catalog.get(effect.kind)
+            entry = entries.get(effect.kind)
             if entry is None:
                 # 手元に無いスクリプトは走らせていない シーンチェンジでは、失敗と同じく
                 # 切り替え方どおりに描き直してもらう
                 failed.append(effect)
                 continue
-            _apply_params(state, effect, frame)
+            # 欄は本文と同じ時に読んだ見出しから取る 登録簿の定義は読み直しの途中で
+            # 本文より先や後に入れ替わりうる
+            _apply_params(state, effect, frame, entry.header.parameters)
             result = self._runtime.run(
                 entry.source,
                 state,
@@ -241,6 +246,7 @@ class ScriptStage:
                 # 本体の印を確かめた本体の台本だけをいつも走らせる 場所を見つけただけの
                 # フォルダの台本は、利用者の台本と同じく設定に従う
                 allow_shaders=entry.trusted or user_shader_setting(),
+                kind=effect.kind,
             )
             if result.failed or (scenechange is not None and result.shader_refused):
                 # シェーダを飛ばした（走らせない設定・定義が無い・移せない・通らない）
@@ -391,14 +397,21 @@ def _placed_at(clip: Clip, frame: int) -> tuple[float, float]:
     return number("pos_x"), -number("pos_y")
 
 
-def _apply_params(state: ObjectState, effect: Effect, frame: int) -> None:
+def _apply_params(
+    state: ObjectState,
+    effect: Effect,
+    frame: int,
+    specs: tuple[ParameterSpec, ...] | None = None,
+) -> None:
     """設定欄の値を ``obj`` から見える形へ移す
 
     ``track0``…``track3`` と ``check0`` は AviUtl の決まった名前へ、それ以外は
     名前付きの値として置く スクリプトはどちらの書き方もする
+    ``specs`` は走らせる本文と同じ時に読んだ欄（:attr:`ScriptEntry.header`） 省くと登録簿から引く
     """
-    definition = registry.get(effect.kind)
-    specs = definition.parameters if definition is not None else ()
+    if specs is None:
+        definition = registry.get(effect.kind)
+        specs = definition.parameters if definition is not None else ()
 
     # 設定欄は効果ごとの物 トラックバーと同じくチェックも戻す 戻さないと、チェックを持たない
     # 後のスクリプトが、前のスクリプトで入れたチェックを自分の物として読む

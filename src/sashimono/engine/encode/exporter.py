@@ -32,7 +32,7 @@ import av.video.stream
 import numpy as np
 from OpenGL.error import Error as GLLibraryError
 
-from sashimono.compat.aviutl.catalog import script_catalog, script_generation
+from sashimono.compat.aviutl.catalog import UsedScripts, script_catalog, used_scripts
 from sashimono.core.chapters import chapters_of
 from sashimono.core.i18n import fill_later, tr_later
 from sashimono.core.model import Project, SceneId, Timeline, TrackKind
@@ -191,6 +191,10 @@ _THREADS_RANGE = fill_later("デコードの並列数は 1 から {limit} まで
 CANCELLED_MESSAGE = tr_later("書き出しを中止した")
 _SCRIPTS_CHANGED = tr_later(
     "書き出しの途中で AviUtl の台本の一覧か設定が変わった もう一度書き出してください"
+)
+#: プレビューで使った台本と、書き出しが読む台本が違うときの文（書き出しの子も使う）
+SCRIPTS_DIFFER = tr_later(
+    "プレビューの後に AviUtl の台本が書き換わった 台本を読み直してから書き出してください"
 )
 
 
@@ -607,6 +611,14 @@ def place_export(scratch: Path, target: Path, should_cancel: Callable[[], bool] 
         raise ExportError(_REPLACE_FAILED.format(target=target, error=exc)) from exc
 
 
+def _used_scripts(project: Project) -> UsedScripts:
+    """作品が使う台本の今の要約（:class:`UsedScripts`）"""
+    # plan は書き出しの部品を頭で読むので、使う所で読む（輪にしない）
+    from sashimono.engine.package.plan import script_kinds
+
+    return used_scripts(script_kinds(project))
+
+
 def write_export(
     project: Project,
     settings: ExportSettings,
@@ -678,13 +690,17 @@ def write_export(
         raise ExportError(_THREADS_RANGE.format(limit=MAX_DECODE_THREADS, value=repr(threads)))
 
     settings.path.parent.mkdir(parents=True, exist_ok=True)
-    # 書き出しの間に AviUtl の台本の一覧や設定が変わったら、前と後の台本で描いた絵が混ざる
-    # プレビューは変えた所で描き直すが、書き出しは描き直さないので、終わりに比べて断る
-    # 一覧をまだ読んでいないプロセス（書き出しの子や道具）は、ここで読み終えてから数を覚える
-    # 描く途中で初めて読むと数が変わり、何も変えていないのに断ることになる
-    # GL や描く係を作るより前に読む 読み込みで落ちたとき、作った物を片付けずに抜けない
+    # 書き出しの間に AviUtl の台本やモジュールが書き換わったら、前と後の台本で描いた絵が
+    # 混ざる プレビューは変えた所で描き直すが、書き出しは描き直さないので、終わりに比べて断る
+    # 比べるのは作品が使う台本だけ 一覧全体の変わった回数を比べると、台本を使わない作品まで
+    # 別の作業で一覧を読み直しただけで断る 一覧をまだ読んでいないプロセス（書き出しの子や
+    # 道具）は、ここで読み終えてから要約を取る GL や描く係を作るより前に読む 読み込みで
+    # 落ちたとき、作った物を片付けずに抜けない
     script_catalog()
-    scripts = script_generation()
+    scripts = _used_scripts(project)
+    if scripts.differs():
+        # プレビューで読んだモジュールが、もう別の中身になっている
+        raise ExportError(SCRIPTS_DIFFER)
     context = OffscreenGLContext()
     renderer = FrameRenderer(project, context=context, quality=FULL_QUALITY, decode_threads=threads)
     mixer = AudioMixer(project, smooth_history=settings.smooth_history)
@@ -733,7 +749,7 @@ def write_export(
                         shown.start_again()
                     continue
             else:
-                if script_generation() != scripts:
+                if scripts.differs():
                     raise ExportError(_SCRIPTS_CHANGED)
                 if notice is not None:
                     told = _probe_notice(settings, codec)

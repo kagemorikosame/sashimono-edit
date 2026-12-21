@@ -233,14 +233,25 @@ class TestExport:
     def test_a_script_change_during_export_is_refused(
         self, monkeypatch: pytest.MonkeyPatch, ready_project: Project, tmp_path: Path
     ) -> None:
-        # 書き出しの途中で AviUtl の台本の一覧や設定が変わると、前と後の台本で描いた絵が
-        # 混ざる プレビューは描き直すが書き出しは描き直さないので、書き上げずに断る
-        counts = iter((0, 1))
-        monkeypatch.setattr(exporter, "script_generation", lambda: next(counts, 1))
+        # 書き出しの途中で作品が使う台本が書き換わると、前と後の台本で描いた絵が混ざる
+        # プレビューは描き直すが書き出しは描き直さないので、書き上げずに断る
+        used = _with_script(ready_project, monkeypatch, "obj.draw()\n")
+        _swap_scripts_while_drawing(monkeypatch, "obj.alpha = 0.5\nobj.draw()\n")
         output = tmp_path / "out.mp4"
         with pytest.raises(exporter.ExportError, match="台本"):
-            export_project(ready_project, ExportSettings(path=output, frame_range=(0, 3)))
+            export_project(used, ExportSettings(path=output, frame_range=(0, 3)))
         assert not output.exists()
+
+    def test_a_script_change_does_not_stop_a_project_without_scripts(
+        self, monkeypatch: pytest.MonkeyPatch, ready_project: Project, tmp_path: Path
+    ) -> None:
+        # 台本を使わない作品まで一覧全体の変わった回数で比べると、別の作業で一覧を読み直した
+        # だけで、符号化を終えた書き出しを断ってやり直させる
+        _with_script(ready_project, monkeypatch, "obj.draw()\n")
+        _swap_scripts_while_drawing(monkeypatch, "obj.alpha = 0.5\nobj.draw()\n")
+        output = tmp_path / "out.mp4"
+        export_project(ready_project, ExportSettings(path=output, frame_range=(0, 3)))
+        assert output.exists()
 
     def test_the_first_read_of_the_scripts_is_not_a_change(
         self, monkeypatch: pytest.MonkeyPatch, ready_project: Project, tmp_path: Path
@@ -906,3 +917,55 @@ class TestBlending:
         assert image is not None
         # 灰色は行列に左右されない 残るのは limited への変換と圧縮の丸めだけ
         assert abs(int(image[32, 32, 0]) - expected) <= 3
+
+
+#: 書き出しの途中で台本を書き換える試験の台本
+_SCRIPT_KIND = "aviutl:書き出し.anm2:0"
+
+
+def _with_script(project: Project, monkeypatch: pytest.MonkeyPatch, body: str) -> Project:
+    """共有の一覧を ``body`` の台本 1 本にし、最初のクリップへ掛けた作品を返す"""
+    from dataclasses import replace
+
+    from sashimono.compat.aviutl import catalog as catalog_module
+    from sashimono.compat.aviutl.catalog import ScriptCatalog, set_script_catalog
+    from sashimono.core.model import Effect
+    from sashimono.effects.definition import registry
+
+    monkeypatch.setattr(catalog_module, "_catalog", catalog_module._catalog)
+    monkeypatch.setattr(registry, "_definitions", dict(registry._definitions))
+    catalog = ScriptCatalog(roots=())
+    catalog.add_text(_SCRIPT_KIND, body)
+    set_script_catalog(catalog)
+    track = project.timeline.tracks[0]
+    clip = replace(track.clips[0], effects=(Effect(kind=_SCRIPT_KIND, params={}),))
+    tracks = (replace(track, clips=(clip, *track.clips[1:])), *project.timeline.tracks[1:])
+    return project.with_timeline(replace(project.timeline, tracks=tracks))
+
+
+def _swap_scripts_while_drawing(monkeypatch: pytest.MonkeyPatch, body: str) -> None:
+    """書き出しが 1 コマ目を描いた所で、共有の一覧を ``body`` の台本に差し替える"""
+    from sashimono.compat.aviutl.catalog import ScriptCatalog, set_script_catalog
+    from sashimono.engine.render import FrameRenderer
+
+    swapped: list[bool] = []
+
+    def swap() -> None:
+        if not swapped:
+            swapped.append(True)
+            catalog = ScriptCatalog(roots=())
+            catalog.add_text(_SCRIPT_KIND, body)
+            set_script_catalog(catalog)
+
+    class Swapping(FrameRenderer):
+        def render(self, frame: int, *args: Any, **kwargs: Any) -> Any:
+            drawn = super().render(frame, *args, **kwargs)
+            swap()
+            return drawn
+
+        def compose(self, frame: int, *args: Any, **kwargs: Any) -> Any:
+            drawn = super().compose(frame, *args, **kwargs)
+            swap()
+            return drawn
+
+    monkeypatch.setattr(exporter, "FrameRenderer", Swapping)

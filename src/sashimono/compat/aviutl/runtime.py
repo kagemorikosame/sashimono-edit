@@ -22,6 +22,7 @@ from typing import Any
 import numpy as np
 
 from sashimono.compat.aviutl import native, plugin
+from sashimono.compat.aviutl.catalog import file_digest, note_module_read
 from sashimono.compat.aviutl.control import ScriptHeader
 from sashimono.compat.aviutl.embedded import EMIT, build_source, has_embedded, literal_text
 from sashimono.compat.aviutl.encoding import read_text
@@ -404,6 +405,10 @@ class LuaScriptRuntime:
         self._injected: set[str] = set()
         #: いま走らせているスクリプトのフォルダ モジュールの探索に使う
         self._folder: Path | None = None
+        #: いま走らせている台本の種類 読んだモジュールを覚えるのに使う
+        self._kind = ""
+        #: 読んだモジュールのファイルの、読んだ時の中身の要約 控えから返す時も同じ物を覚える
+        self._module_digests: dict[Path, str] = {}
         #: モジュールを探すフォルダ
         self._roots: tuple[Path, ...] = ()
         #: 読み込み済みのモジュール 名前ごとに 1 度だけ実行する
@@ -481,6 +486,12 @@ class LuaScriptRuntime:
             }
             self._found.clear()
             self._deep.clear()
+            # 走り直すモジュールは読み直した時の中身で覚え直す 残す DLL は読んだ時の物のまま
+            kept = {key[1] for key in self._modules if len(key) > 1}
+            self._module_digests = {
+                path: digest for path, digest in self._module_digests.items() if path in kept
+            }
+            self._kind = ""
 
     # --- 準備 ---
 
@@ -536,6 +547,7 @@ class LuaScriptRuntime:
         folder: Path | None = None,
         emit: Any = None,
         allow_shaders: bool = True,
+        kind: str = "",
     ) -> ScriptResult:
         """スクリプトを 1 回走らせる
 
@@ -546,6 +558,8 @@ class LuaScriptRuntime:
         テキスト欄に埋め込んだ Lua（:meth:`expand_text`）だけが使う
         ``allow_shaders`` が偽なら ``obj.pixelshader`` を GPU で走らせない（利用者の台本で
         設定が切のとき :func:`~sashimono.compat.aviutl.catalog.set_user_shader_setting`）
+        ``kind`` は台本の種類 読んだモジュールをその台本の物として覚える
+        （:func:`~sashimono.compat.aviutl.catalog.note_module_read`）
         """
         shaders_on = allow_shaders and emit is None
         api = ObjApi(
@@ -567,6 +581,7 @@ class LuaScriptRuntime:
         )
         with self._lock:
             self._folder = folder
+            self._kind = kind
             try:
                 self._prepare(api, header, state)
                 function = self._compile(self._with_locals(source, state, header), script)
@@ -741,6 +756,7 @@ class LuaScriptRuntime:
 
         cache = ("lua", path.resolve())
         if cache in self._modules:
+            self._note_module(path)
             return self._modules[cache]
 
         value = None
@@ -754,7 +770,19 @@ class LuaScriptRuntime:
         else:
             value = self._run_file(path)
         self._modules[cache] = value
+        self._note_module(path)
         return value
+
+    def _note_module(self, path: Path) -> None:
+        """いまの台本が ``path`` のモジュールを使ったと覚える 中身の要約は初めて読んだ時の物
+
+        控えから返す時も覚える 同じモジュールを別の台本が使うと、後の台本の要約にも入る
+        """
+        resolved = path.resolve()
+        digest = self._module_digests.get(resolved)
+        if digest is None:
+            digest = self._module_digests[resolved] = file_digest(resolved)
+        note_module_read(self._kind, resolved, digest)
 
     def _unloadable(self, name: str) -> str:
         """``require`` で読めなかったモジュールの記録の文
@@ -822,11 +850,13 @@ class LuaScriptRuntime:
         # 関数が返り続け、切った意味が無い
         cache = ("mod2", path.resolve(), native.enabled())
         if cache in self._modules:
+            self._note_module(path)
             return self._modules[cache]
 
         # 見つけた .mod2 そのものを読む 名前で探し直すと、同じ名前の .lua を拾う
         value = self._native_module(path, key) if _is_native(path) else self._run_file(path)
         self._modules[cache] = value
+        self._note_module(path)
         return value
 
     def _note_unsearched_plugins(self, name: str) -> None:

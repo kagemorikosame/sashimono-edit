@@ -23,7 +23,8 @@ from __future__ import annotations
 
 import hashlib
 import os
-from collections.abc import Iterable, Iterator
+import threading
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -41,16 +42,22 @@ __all__ = [
     "SCRIPT_SUFFIXES",
     "ScriptCatalog",
     "ScriptEntry",
+    "UsedScripts",
     "builtin_script_folder",
     "builtin_script_setting",
+    "changed_modules",
     "default_script_roots",
+    "file_digest",
     "is_aviutl2_install",
+    "module_digests",
+    "note_module_read",
     "script_catalog",
     "script_digests",
     "script_generation",
     "set_builtin_script_setting",
     "set_script_catalog",
     "set_user_shader_setting",
+    "used_scripts",
     "user_shader_setting",
 ]
 
@@ -169,6 +176,48 @@ _builtin_enabled = True
 _user_shaders = False
 #: 台本の一覧か、その設定が変わった回数（:func:`script_generation`）
 _generation = 0
+#: 共有の一覧の中身・登録簿の定義・変わった回数をまとめて入れ替える錠
+#: 別々に入れ替えると、描く側が新しい本文に古い設定欄の定義を合わせて描きうる
+_PUBLISH_LOCK = threading.RLock()
+#: 台本ごとに、走らせたときに読んだモジュールのファイルとその中身の要約
+#: （種類 → 場所 → sha256 :func:`note_module_read`） 書き出しの子と書き出しの終わりに、
+#: プレビューで読んだ物と今のファイルが同じかを比べる
+_module_reads: dict[str, dict[str, str]] = {}
+_MODULE_LOCK = threading.Lock()
+
+
+def file_digest(path: Path) -> str:
+    """ファイルの中身の sha256 読めなければ空の文字"""
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return ""
+
+
+def note_module_read(kind: str, path: Path, digest: str) -> None:
+    """台本 ``kind`` が ``path`` のモジュールを、中身が ``digest`` の時に読んだと覚える
+
+    ``require`` と ``obj.module`` で読むモジュールは台本の本文に入らない モジュールだけを
+    書き換えると、台本の要約（:func:`script_digests`）が同じまま別の絵を描く
+    """
+    if not kind:
+        return
+    with _MODULE_LOCK:
+        _module_reads.setdefault(kind, {})[str(path)] = digest
+
+
+def module_digests(kinds: Iterable[str]) -> tuple[tuple[str, str], ...]:
+    """``kinds`` の台本が読んだモジュールの（場所, 要約） 場所の順に並べる"""
+    found: dict[str, str] = {}
+    with _MODULE_LOCK:
+        for kind in kinds:
+            found.update(_module_reads.get(kind, {}))
+    return tuple(sorted(found.items()))
+
+
+def changed_modules(pairs: Iterable[tuple[str, str]]) -> tuple[str, ...]:
+    """覚えた要約と今のファイルの中身が違うモジュールの場所（消えた物も含む）"""
+    return tuple(path for path, digest in pairs if file_digest(Path(path)) != digest)
 
 
 def script_generation() -> int:
@@ -330,12 +379,48 @@ class ScriptCatalog:
                     # 外すと .aup2 の読み込みで見つからず、真ん中で入れ替える
                     by_name = replaced is not None and replaced.by_name
                     entries[entry.identifier] = replace(entry, by_name=by_name)
-        self._entries = entries
+        entries = self._usable(entries)
         if self is _catalog:
-            # 描く側が引く共有の一覧だけを数える 道具や試験が作る別の一覧を読み直しても、
-            # 書き出しの絵は変わらない
-            _changed()
+            # 描く側が引く共有の一覧は、定義の登録・中身の入れ替え・数えるのを 1 つの錠の中で
+            # 済ませる 道具や試験が作る別の一覧は登録簿へ入れない（呼ぶ側が決める）
+            # 読み直したので、前に読んだモジュールの控えも捨てる（次に走らせた時に覚え直す）
+            with _PUBLISH_LOCK:
+                for entry in entries.values():
+                    registry.register(entry.definition(), replace=True)
+                self._entries = entries
+                with _MODULE_LOCK:
+                    _module_reads.clear()
+                _changed()
+        else:
+            self._entries = entries
         return self.all()
+
+    def _usable(self, entries: dict[str, ScriptEntry]) -> dict[str, ScriptEntry]:
+        """定義を作れる台本だけを残す 作れない物（同じ名前の欄を 2 つ書いた物など）は記録する
+
+        1 本のせいで止めると、台本を使わない作品の書き出しまで毎回止まる（走査で読めない
+        ファイルを飛ばすのと同じ）
+        """
+        kept: dict[str, ScriptEntry] = {}
+        for key, entry in entries.items():
+            try:
+                entry.definition()
+            except ValueError as exc:
+                self._report.note_failure(
+                    f"{entry.path.name}@{entry.label}", f"設定欄を作れない: {exc}"
+                )
+                registry.unregister(entry.identifier)
+                continue
+            kept[key] = entry
+        return kept
+
+    def entries(self) -> Mapping[str, ScriptEntry]:
+        """いま公開している一覧 入れ替えるときは丸ごと差し替えるので、取った物は変わらない
+
+        描く側はコマの頭で 1 つ取り、そのコマの中では同じ物を引く 途中で読み直されても、
+        前と後の台本が 1 つのコマに混ざらない
+        """
+        return self._entries
 
     def register_all(self) -> int:
         """一覧をエフェクトの登録簿へ入れる 戻り値は登録した数
@@ -346,21 +431,12 @@ class ScriptCatalog:
         1 本のせいで止めると、台本を使わない作品の書き出しまで毎回止まる（走査で読めない
         ファイルを飛ばすのと同じ）
         """
-        count = 0
-        kept: dict[str, ScriptEntry] = {}
-        for key, entry in self._entries.items():
-            try:
+        with _PUBLISH_LOCK:
+            kept = self._usable(self._entries)
+            for entry in kept.values():
                 registry.register(entry.definition(), replace=True)
-            except ValueError as exc:
-                self._report.note_failure(
-                    f"{entry.path.name}@{entry.label}", f"設定欄を作れない: {exc}"
-                )
-                registry.unregister(entry.identifier)
-                continue
-            kept[key] = entry
-            count += 1
-        self._entries = kept
-        return count
+            self._entries = kept
+            return len(kept)
 
     def rescan_builtin(self, folder: Path | None) -> int:
         """本体の台本の置き場を ``folder`` に替えて読み直す
@@ -400,7 +476,8 @@ class ScriptCatalog:
             source=section.source,
             header=section.header,
         )
-        self._entries[identifier] = entry
+        # 丸ごと差し替える 取った一覧（:meth:`entries`）を描いている所を変えない
+        self._entries = {**self._entries, identifier: entry}
         return entry
 
     def _read(self, root: Path, path: Path) -> Iterator[ScriptEntry]:
@@ -468,9 +545,12 @@ def script_catalog() -> ScriptCatalog:
         # 次に引いた所がそれを使う
         created = ScriptCatalog()
         created.scan()
-        created.register_all()
-        _catalog = created
-        _changed()
+        with _PUBLISH_LOCK:
+            # 並んで初めて引いた所が先に入れていれば、そちらを使う
+            if _catalog is None:
+                created.register_all()
+                _catalog = created
+                _changed()
     return _catalog
 
 
@@ -496,6 +576,42 @@ def script_digests(kinds: Iterable[str]) -> tuple[tuple[str, str], ...]:
 def set_script_catalog(catalog: ScriptCatalog) -> None:
     """一覧を差し替える 試験と、フォルダを変えたときに使う"""
     global _catalog
-    _catalog = catalog
-    _changed()
-    catalog.register_all()
+    # 定義を入れてから一覧を差し替えて数える（:data:`_PUBLISH_LOCK`）
+    with _PUBLISH_LOCK:
+        catalog.register_all()
+        _catalog = catalog
+        _changed()
+
+
+@dataclass(frozen=True, slots=True)
+class UsedScripts:
+    """作品が使う台本と、それが読んだモジュールの要約（:func:`used_scripts`）
+
+    プレビューで確かめた絵と別の台本で書き上げないために、書き出しの始めに取り、子へ渡し、
+    描く前と書き上げる前に :meth:`differs` で比べる 作品が使わない台本は入れない（別の作業で
+    一覧を読み直しても、台本を使わない作品の書き出しは断らない）
+    """
+
+    #: （種類, 本文・見出し・信じるかの要約）（:func:`script_digests`）
+    scripts: tuple[tuple[str, str], ...] = ()
+    #: 読んだモジュールの（場所, 中身の要約）（:func:`module_digests`）
+    modules: tuple[tuple[str, str], ...] = ()
+
+    def differs(self) -> bool:
+        """今の台本かモジュールのファイルが、取った時と違うか
+
+        モジュールは取った時に覚えていた物と、それから後に読んだ物の両方を今のファイルと比べる
+        書き出しの描く係は自分でモジュールを読み直すので、途中で書き換わると後の物を覚える
+        """
+        kinds = [kind for kind, _ in self.scripts]
+        if not kinds:
+            return False
+        if script_digests(kinds) != self.scripts:
+            return True
+        return bool(changed_modules(self.modules) or changed_modules(module_digests(kinds)))
+
+
+def used_scripts(kinds: Iterable[str]) -> UsedScripts:
+    """``kinds`` の台本の今の要約"""
+    chosen = tuple(dict.fromkeys(kinds))
+    return UsedScripts(scripts=script_digests(chosen), modules=module_digests(chosen))

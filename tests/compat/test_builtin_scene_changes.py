@@ -31,7 +31,7 @@ from sashimono.compat.aviutl.catalog import (
 from sashimono.compat.aviutl.control import lua_value, parse_control
 from sashimono.compat.aviutl.hlsl import HlslError, shader_blocks, translate_pixel_shader
 from sashimono.compat.aviutl.mapping import _number_text, map_object, script_filter_effects
-from sashimono.compat.aviutl.objapi import FRAMEBUFFER, MAX_BUFFERS, ObjApi, ObjectState
+from sashimono.compat.aviutl.objapi import FRAMEBUFFER, MAX_BAKES, MAX_BUFFERS, ObjApi, ObjectState
 from sashimono.compat.aviutl.report import CompatibilityReport
 from sashimono.compat.aviutl.runtime import LuaScriptRuntime, ScriptResult, blank_image
 from sashimono.core.model import AnimatedValue, Clip, Effect, GeneratedSource
@@ -389,6 +389,74 @@ class TestRegister:
         assert catalog_module._catalog is None
 
 
+class TestModules:
+    """``require`` で読むモジュールも、台本と同じく書き換わったかを比べる"""
+
+    @pytest.fixture(autouse=True)
+    def _forget(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """覚えたモジュールをほかの試験へ持ち越さない"""
+        monkeypatch.setattr(catalog_module, "_module_reads", {})
+
+    def test_a_module_read_is_kept_for_the_script(self, tmp_path: Path) -> None:
+        # 壊れると、モジュールだけを書き換えても要約が同じで、子が別の値で描いても気付かない
+        (tmp_path / "helper.lua").write_text("return { alpha = 0.5 }\n", "utf-8")
+        runtime = LuaScriptRuntime(report=CompatibilityReport())
+        runtime.set_roots((tmp_path,))
+        kind = "aviutl:モジュールを読む.anm2:0"
+        result = runtime.run(
+            'local h = require("helper")\nobj.alpha = h.alpha\n',
+            ObjectState(image=blank_image(4, 4)),
+            folder=tmp_path,
+            kind=kind,
+        )
+        assert not result.failed, result.message
+        ((path, digest),) = catalog_module.module_digests([kind])
+        assert Path(path) == (tmp_path / "helper.lua").resolve() and digest
+        used = catalog_module.UsedScripts(scripts=((kind, "x"),), modules=((path, digest),))
+        assert not catalog_module.changed_modules(used.modules)
+        (tmp_path / "helper.lua").write_text("return { alpha = 1.0 }\n", "utf-8")
+        assert catalog_module.changed_modules(used.modules) == (path,)
+
+    def test_rescanning_forgets_the_modules(self, install: Path) -> None:
+        # 読み直した後も前に読んだ中身を覚えていると、書き換えたモジュールを読み直しても
+        # 書き出しが断り続ける
+        catalog_module.note_module_read("aviutl:覚えた.anm2:0", install / "m.lua", "x")
+        shared = ScriptCatalog(roots=(), builtin=install)
+        set_script_catalog(shared)
+        shared.scan()
+        assert catalog_module.module_digests(["aviutl:覚えた.anm2:0"]) == ()
+
+
+class TestPublish:
+    def test_a_shared_rescan_registers_before_it_is_seen(self, install: Path) -> None:
+        # 壊れると、一覧と数を入れ替えた後で定義を入れるので、その間に描くと新しい本文に
+        # 古い設定欄で描く 共有の一覧の走査は定義まで入れてから見せる
+        shared = ScriptCatalog(roots=(), builtin=install)
+        set_script_catalog(shared)
+        for entry in shared.all():
+            registry.unregister(entry.identifier)
+        shared.scan()
+        assert all(registry.get(entry.identifier) is not None for entry in shared.all())
+
+    def test_the_fields_come_from_the_body_that_runs(self) -> None:
+        # 壊れると、登録簿の定義が本文より遅れて入れ替わった間に、欄の既定値を読めない
+        from sashimono.engine.render.scripts import ScriptStage
+
+        kind = "aviutl:欄.anm2:0"
+        catalog = ScriptCatalog(roots=())
+        catalog.add_text(kind, "--track0:量,0,10,7\nobj.alpha = obj.track0 / 10\n")
+        registry.unregister(kind)
+        stage = ScriptStage(catalog, screen=(64, 64))
+        clip = Clip(timeline_start=0, duration=30, source=GeneratedSource(kind="shape"))
+        image = blank_image(4, 4)
+        image[..., 3] = 255
+        try:
+            draws = stage.run(clip, (Effect(kind=kind, params={}),), image, frame=0, fps=30.0)
+        finally:
+            stage.close()
+        assert [round(call.alpha, 3) for call in draws] == [0.7]
+
+
 class TestDigests:
     def test_the_same_scripts_give_the_same_digest(self, install: Path) -> None:
         # 読み直すたびに要約が変わると、書き出しの子が毎回断る
@@ -683,6 +751,73 @@ class TestShaderFailures:
         api = _shader_api(state, CompatibilityReport())
         api.lua_pixelshader("paint", "framebuffer", None, None, "draw")
         assert not api.shader_refused
+
+
+class TestShaderSettle:
+    """``obj.pixelshader`` の資源と出力先に積んだ効果を先に掛けてから描く"""
+
+    @staticmethod
+    def _api(
+        state: ObjectState, sizes: list[tuple[int, int]], *, bake: bool = True
+    ) -> tuple[ObjApi, CompatibilityReport]:
+        def run(
+            shader: object, images: list[object], size: tuple[int, int], numbers: object
+        ) -> np.ndarray:
+            del shader, images, numbers
+            sizes.append(size)
+            return blank_image(*size)
+
+        def grow(image: np.ndarray, effects: tuple[object, ...]) -> np.ndarray:
+            # ぼかしと同じく周りを 2 画素ずつ広げる
+            del effects
+            return np.pad(image, ((2, 2), (2, 2), (0, 0)))
+
+        report = CompatibilityReport()
+        api = ObjApi(
+            state,
+            report=report,
+            run_shader=run,
+            shaders=shader_blocks(BUILTIN),
+            apply_effects=grow if bake else None,
+        )
+        return api, report
+
+    def test_the_target_size_is_taken_after_its_effects(self) -> None:
+        # 壊れると、広がる前の大きさで描き、重ねるときに形が合わず下の絵を捨てる
+        state = ObjectState(image=blank_image(4, 4), screen_w=8, screen_h=6)
+        state.framebuffer = lambda: blank_image(8, 6)
+        sizes: list[tuple[int, int]] = []
+        api, report = self._api(state, sizes)
+        api.lua_effect("ぼかし", "範囲", 4)
+        api.lua_pixelshader("paint", "object", "framebuffer", None, "mask")
+        assert sizes == [(8, 8)]
+        assert state.image.shape[:2] == (8, 8)
+        assert not api.shader_refused, report.missing
+
+    def test_a_resource_whose_effects_cannot_be_applied_is_refused(self) -> None:
+        # 壊れると、ぼかす前の絵をシェーダへ渡し、入れる所でぼかしを捨てる 印も立たない
+        state = ObjectState(image=blank_image(4, 4), screen_w=8, screen_h=6)
+        sizes: list[tuple[int, int]] = []
+        api, report = self._api(state, sizes)
+        api._bakes = MAX_BAKES
+        api.lua_effect("ぼかし", "範囲", 4)
+        api.lua_pixelshader("paint", "object", "object", None, "copy")
+        assert sizes == []
+        assert api.shader_refused
+        assert len(state.effects) == 1
+        assert report.missing['obj.pixelshader（資源 "object" を読めない）'] == 1
+
+    def test_a_buffer_whose_effects_cannot_be_applied_is_refused(self) -> None:
+        # 名前付きのバッファも同じ 持ち運んだぼかしを掛けずに渡さない
+        state = ObjectState(image=blank_image(4, 4), screen_w=8, screen_h=6)
+        sizes: list[tuple[int, int]] = []
+        api, _report = self._api(state, sizes, bake=False)
+        api.lua_effect("ぼかし", "範囲", 4)
+        api.lua_copybuffer("cache:a", "obj")
+        assert state.buffer_effects.get("cache:a")
+        api.lua_pixelshader("paint", "framebuffer", "cache:a", None, "draw")
+        assert sizes == []
+        assert api.shader_refused
 
 
 class TestEmbeddedText:

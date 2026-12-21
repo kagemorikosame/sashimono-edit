@@ -15,7 +15,13 @@ from typing import Any
 import pytest
 
 from sashimono.compat.aviutl import native, plugin
-from sashimono.compat.aviutl.catalog import ScriptCatalog, script_digests, set_script_catalog
+from sashimono.compat.aviutl.catalog import (
+    ScriptCatalog,
+    file_digest,
+    note_module_read,
+    set_script_catalog,
+    used_scripts,
+)
 from sashimono.compat.aviutl.report import CompatibilityReport
 from sashimono.core.commands import Document, insert_media
 from sashimono.core.model import Effect, Project, ProjectSettings
@@ -392,6 +398,7 @@ def scripts_restored(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(catalog_module, "_builtin_folder", catalog_module._builtin_folder)
     monkeypatch.setattr(catalog_module, "_builtin_enabled", catalog_module._builtin_enabled)
     monkeypatch.setattr(catalog_module, "_user_shaders", catalog_module._user_shaders)
+    monkeypatch.setattr(catalog_module, "_module_reads", {})
     yield
     registry.unregister(SCRIPT_KIND)
 
@@ -422,8 +429,19 @@ def test_the_child_gets_the_scripts_this_process_used(
     monkeypatch.setattr(job_module, "run_in_process", run)
     export_anywhere(used, ExportSettings(path=tmp_path / "x.mp4"), separate_process=True)
     (runtime,) = sent
-    assert runtime.scripts == script_digests([SCRIPT_KIND])
-    assert runtime.scripts[0][1]
+    assert runtime.scripts == used_scripts([SCRIPT_KIND])
+    assert runtime.scripts.scripts[0][1]
+
+
+@pytest.mark.usefixtures("runtime_restored", "scripts_restored")
+def _job(project: Project, target: Path, runtime: AviUtlRuntime) -> None:
+    job_module.export_job(
+        progress=lambda _value: None,
+        should_cancel=lambda: False,
+        project=project,
+        settings=ExportSettings(path=target),
+        runtime=runtime,
+    )
 
 
 @pytest.mark.usefixtures("runtime_restored", "scripts_restored")
@@ -432,19 +450,45 @@ def test_the_child_refuses_scripts_that_changed_after_the_preview(
 ) -> None:
     """壊れると、プレビューの後に台本が書き換わっても、子が新しい本文で描いて書き上げる"""
     _use_script("obj.draw()\n")
-    runtime = dataclasses.replace(AviUtlRuntime.capture(), scripts=script_digests([SCRIPT_KIND]))
+    runtime = dataclasses.replace(AviUtlRuntime.capture(), scripts=used_scripts([SCRIPT_KIND]))
     _use_script("obj.alpha = 0.5\nobj.draw()\n")
     drawn: list[object] = []
     monkeypatch.setattr(job_module, "write_export", lambda *args, **kwargs: drawn.append(args))
     with pytest.raises(ExportError, match="台本が書き換わった"):
-        job_module.export_job(
-            progress=lambda _value: None,
-            should_cancel=lambda: False,
-            project=project,
-            settings=ExportSettings(path=tmp_path / "x.mp4"),
-            runtime=runtime,
-        )
+        _job(project, tmp_path / "x.mp4", runtime)
     assert drawn == []
     # 同じ台本なら断らない
     _use_script("obj.draw()\n")
-    runtime.apply()
+    _job(project, tmp_path / "x.mp4", runtime)
+    assert len(drawn) == 1
+
+
+@pytest.mark.usefixtures("runtime_restored", "scripts_restored")
+def test_the_child_refuses_a_module_that_changed_after_the_preview(
+    project: Project, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """壊れると、台本が require で読むモジュールだけを書き換えても、子が新しい値で描く"""
+    helper = tmp_path / "helper.lua"
+    helper.write_text("return { alpha = 0.5 }\n", "utf-8")
+    _use_script("obj.draw()\n")
+    note_module_read(SCRIPT_KIND, helper.resolve(), file_digest(helper))
+    runtime = dataclasses.replace(AviUtlRuntime.capture(), scripts=used_scripts([SCRIPT_KIND]))
+    assert runtime.scripts.modules
+    helper.write_text("return { alpha = 1.0 }\n", "utf-8")
+    monkeypatch.setattr(job_module, "write_export", lambda *args, **kwargs: None)
+    with pytest.raises(ExportError, match="台本が書き換わった"):
+        _job(project, tmp_path / "x.mp4", runtime)
+
+
+@pytest.mark.usefixtures("runtime_restored", "scripts_restored")
+def test_an_audio_only_child_does_not_compare_the_scripts(
+    project: Project, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """壊れると、音声だけの書き出しが、使わない映像の台本が変わっただけで断られる"""
+    _use_script("obj.draw()\n")
+    runtime = dataclasses.replace(AviUtlRuntime.capture(), scripts=used_scripts([SCRIPT_KIND]))
+    _use_script("obj.alpha = 0.5\nobj.draw()\n")
+    drawn: list[object] = []
+    monkeypatch.setattr(job_module, "write_export", lambda *args, **kwargs: drawn.append(args))
+    _job(project, tmp_path / "x.wav", runtime)
+    assert len(drawn) == 1

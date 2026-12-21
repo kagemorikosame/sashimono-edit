@@ -1628,8 +1628,7 @@ class ObjApi:
                 return
             images.append(image)
         destination = _buffer_name(str(target))
-        size = self._shader_target_size(destination)
-        if size is None:
+        if self._shader_target_size(destination) is None:
             self._shader_failed(f'出力先 "{target}"')
             return
         if (
@@ -1646,6 +1645,12 @@ class ObjApi:
             # 重ねる先に積んだ効果を先に掛けられない 掛ける前の絵へ重ねて効果を捨てると、
             # 積んだぼかしが黙って消える 効果は残し、描いた物は捨てて数える
             self._shader_failed("重ねる先の効果を先に掛けられない")
+            return
+        # 大きさは重ねる先の効果を掛けた後に取る 先に取ると、大きさを広げるぼかしを積んだ
+        # 先へ古い大きさで描き、重ねるときに形が合わず下の絵を捨てる
+        size = self._shader_target_size(destination)
+        if size is None:  # pragma: no cover - 上で確かめた出力先は消えない
+            self._shader_failed(f'出力先 "{target}"')
             return
         numbers = _table_values(constants) if _is_table(constants) else []
         try:
@@ -1680,22 +1685,28 @@ class ObjApi:
         return True
 
     def _shader_resource(self, name: str) -> np.ndarray | None:
-        """``obj.pixelshader`` の資源の絵（ストレートの RGBA）"""
+        """``obj.pixelshader`` の資源の絵（ストレートの RGBA） 読めなければ ``None``
+
+        積んだ効果を掛けられなければ読めない物とする 掛ける前の絵をシェーダへ渡すと、
+        出力を入れる所で効果を捨てる（:meth:`_put_shader_result`）ので、積んだぼかしが黙って消える
+        """
         state = self.state
         buffer = _buffer_name(name)
         if buffer == "obj":
-            self._settle_effects("obj.pixelshader")
-            return state.image
+            return state.image if self._settle_effects("obj.pixelshader") else None
         if buffer == FRAMEBUFFER:
             if state.draws:
                 # こちらは描いた物を後でまとめて合成するので、この時点の画面には後の場面しか無い
                 self._report.note_missing("obj.pixelshader（描いた後のフレームバッファを読む）")
             return state.framebuffer() if state.framebuffer is not None else None
         if buffer == "tmp":
-            return self._tempbuffer()
+            image = self._tempbuffer()
+            return None if state.buffer_effects.get("tmp") else image
         stored = state.buffers.get(buffer)
         if stored is not None:
             self._settle_buffer(buffer, "obj.pixelshader")
+            if state.buffer_effects.get(buffer):
+                return None
             return state.buffers.get(buffer)
         return None
 
