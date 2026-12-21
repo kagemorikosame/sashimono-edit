@@ -1343,8 +1343,7 @@ def _turned(
         # 前の区間の終わりから次の点までの飛びを調べず、直線でつないでしまう
         # （PR #647 の CodeRabbit の指摘 170 180 190 の X は 180 の中間点の直後で -180 へ飛ぶ）
         part = _segment(left, right, _between(a, b), turn_at, True)
-        if not angular:
-            part = _split_jumps(part, turn_at)
+        part = _split_jumps(part, turn_at, wraps=angular)
         if index > 0:
             part = part[1:]
         samples.extend((frame - origin, value) for frame, value in part)
@@ -1399,20 +1398,41 @@ def _between(a: Quaternion, b: Quaternion) -> float:
     return 4.0 * math.degrees(2.0 * math.acos(dot))
 
 
+#: 飛ぶと見る差（度） Y が ±90 をまたぐと X と Z がちょうど 180 飛ぶ 180 を越える物だけを
+#: 見ると、この飛びを直線で結んで途中が -90 になる（PR #647 の Codex の指摘） 点は回る量
+#: 3 度ごとに打つので、滑らかな動きの隣どうしはこれに届かない 届いても前後を打つだけで、
+#: 動きは変わらない
+_JUMP = 179.0
+
+
+def _jumps(low: float, high: float, wraps: bool) -> bool:
+    """``low`` から ``high`` の間で値が飛ぶか ``wraps`` の角度は 360 の倍数の差を飛びと見ない"""
+    change = high - low
+    if wraps:
+        # 179 から -179 は同じ周へそろえれば 2 度（:func:`_unwrapped`） 飛ぶのは周をそろえても
+        # 残る 180 の飛び（Y が ±90 をまたぐ所）だけ
+        change -= 360.0 * round(change / 360.0)
+    return abs(change) >= _JUMP
+
+
 def _split_jumps(
-    part: list[tuple[int, float]], value: Callable[[int], float]
+    part: list[tuple[int, float]], value: Callable[[int], float], *, wraps: bool = False
 ) -> list[tuple[int, float]]:
-    """±180 の折り返しをまたぐ点の間に、飛ぶ所の前後のフレームを足す"""
+    """値が飛ぶ所をまたぐ点の間に、飛ぶ所の前後のフレームを足す
+
+    飛ぶのは ±180 の折り返しと、Y が ±90 をまたぐときの X と Z の 180 の飛び ``wraps`` は
+    角度として描く項目で、折り返しは :func:`_unwrapped` がそろえるので 180 の飛びだけを見る
+    """
     found: list[tuple[int, float]] = []
     for (left, low), (right, high) in itertools.pairwise(part):
         if not found:
             found.append((left, low))
-        if abs(high - low) > 180.0 and right - left > 1:
+        if _jumps(low, high, wraps) and right - left > 1:
             # 飛ぶ所を半分ずつ狭めて探す 値は区間の中で滑らかなので、飛ぶのはここだけ
             begin, stop = left, right
             while stop - begin > 1:
                 middle = (begin + stop) // 2
-                if abs(value(middle) - low) > 180.0:
+                if _jumps(low, value(middle), wraps):
                     stop = middle
                 else:
                     begin = middle

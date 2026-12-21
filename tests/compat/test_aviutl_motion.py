@@ -465,6 +465,24 @@ class TestTurnedEdges:
         assert not value.is_animated
         assert any("焼く点が多すぎる" in line for line in report.lines())
 
+    @pytest.mark.parametrize("angular", [False, True])
+    def test_a_flip_through_ninety_degrees_is_not_drawn_as_a_line(self, angular: bool) -> None:
+        # Y が 90 度を越える所で X はちょうど 180 飛ぶ 180 を越える飛びだけを見ると、
+        # 3467 と 3733 を直線で結び、3601 の X が -90 前後になる
+        group = ("0,0,直線移動(回転),0", "80,100,直線移動(回転),0", "0")
+        report = CompatibilityReport()
+        value = animated_value(
+            group[0],
+            points=(0, 7200),
+            log=report,
+            label="X",
+            group=group,
+            axis=0,
+            angular=angular,
+        )
+        assert value.at(3600) == pytest.approx(0.0, abs=1e-6)
+        assert abs(value.at(3601)) == pytest.approx(180.0, abs=1e-6)
+
     def test_an_endless_partner_is_recorded_not_raised(self) -> None:
         # 移動量指定 の相手は有限の入力から無限の値を作りうる そのまま角度に使うと
         # 三角関数の例外で読み込みごと止まる
