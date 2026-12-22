@@ -30,7 +30,7 @@ from sashimono.core.commands import (
     reorder_group,
 )
 from sashimono.core.io import ProjectFileError, project_from_dict, project_to_dict
-from sashimono.core.io.serialize import FORMAT_VERSION
+from sashimono.core.io.serialize import FORMAT_VERSION, NEWEST_FORMAT_VERSION
 from sashimono.core.model import (
     Clip,
     GeneratedSource,
@@ -465,7 +465,7 @@ class TestSaving:
     def test_a_newer_file_asks_for_an_update(self, mixed_project: Project) -> None:
         # 開けてしまうと、形式 8 の知らない項目を黙って落とし、保存し直すと中身が消える
         data = project_to_dict(mixed_project)
-        data["version"] = FORMAT_VERSION + 1
+        data["version"] = NEWEST_FORMAT_VERSION + 1
         with pytest.raises(ProjectFileError, match="更新"):
             project_from_dict(data)
 

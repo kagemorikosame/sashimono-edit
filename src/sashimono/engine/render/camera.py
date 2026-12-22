@@ -29,7 +29,7 @@ from sashimono.engine.lighting import Bloom, Lighting
 #: 標準は影の絵を半分の細かさにして、縁が倍ほど柔らかく粗くなる
 QUALITY = {"standard": (1024, 0, 48), "high": (2048, 0, 160)}
 
-__all__ = ["CameraStage"]
+__all__ = ["CameraStage", "screen_box"]
 
 
 class CameraStage:
@@ -40,43 +40,20 @@ class CameraStage:
         self._finish: SceneFinish | None = None
         self._buffers: list[Framebuffer] = []
         self._planes: list[Plane] = []
+        #: このカメラで写し取った絵の数（置き場を使う数）
+        self._captured = 0
 
     def begin(self) -> None:
         """1 つのカメラの板を集め始める"""
         self._planes = []
+        self._captured = 0
 
-    def add(
-        self,
-        layer: Compositor,
-        placing: Sequence[Effect],
-        frame: int,
-        resolution: tuple[int, int],
-        order: int,
-        *,
-        view: CameraView | None = None,
-        shrink: float = 1.0,
-        facing: str = "standard",
-        gloss: float = 70.0,
-        cull: bool = False,
-        box: tuple[int, int, int, int] | None = None,
-    ) -> None:
-        """``layer`` に描いた 1 本の絵を板にする ``placing`` は固定の変形（近い物から）
-
-        ``shrink`` は絵を縮めて描いた倍率（置くときに同じだけ広げる）
-        ``facing`` はカメラの方を向くか（カメラ制御オプション 向かせるには ``view`` が要る）
-        ``gloss`` は光沢度、``cull`` は裏から見える所を描かないか
-        ``box`` は呼ぶ側が測った中身の範囲 測り直すと GPU を待つ読み戻しが板ごとにもう 1 回入る
-
-        ``layer`` は合成の画素（画質を落としたプレビューでは小さい） 板の大きさと位置は
-        画面の画素で決める カメラの遠近は画面の画素で決まっている
-        """
-        if box is None:
-            box = layer.content_box()
-        if box is None:
-            return
+    def _capture(self, layer: Compositor, box: tuple[int, int, int, int]) -> Framebuffer:
+        """``layer`` の ``box``（合成の画素 左上が原点）を写し取った絵"""
         left, top, right, bottom = box
         width, height = right - left, bottom - top
-        index = len(self._planes)
+        index = self._captured
+        self._captured += 1
         while len(self._buffers) <= index:
             self._buffers.append(Framebuffer(1, 1))
         buffer = self._buffers[index]
@@ -102,24 +79,52 @@ class CameraStage:
         GL.glGenerateMipmap(GL.GL_TEXTURE_2D)
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR_MIPMAP_LINEAR)
         GL.glBindTexture(GL.GL_TEXTURE_2D, 0)
+        return buffer
 
-        screen_width, screen_height = resolution
-        scale_x = layer.width / max(screen_width, 1)
-        scale_y = layer.height / max(screen_height, 1)
+    def add(
+        self,
+        layer: Compositor,
+        placing: Sequence[Effect],
+        frame: int,
+        resolution: tuple[int, int],
+        order: int,
+        *,
+        view: CameraView | None = None,
+        shrink: float = 1.0,
+        facing: str = "standard",
+        gloss: float = 70.0,
+        cull: bool = False,
+        box: tuple[int, int, int, int] | None = None,
+        pivot: tuple[float, float, float, float] | None = None,
+    ) -> None:
+        """``layer`` に描いた 1 本の絵を板にする ``placing`` は固定の変形（近い物から）
 
-        def centred(x: float, y: float) -> tuple[float, float]:
-            # 合成の画素（左上が原点）を、画面の中央が原点の画面の画素へ
-            return (
-                (x / scale_x - screen_width / 2.0) / shrink,
-                (y / scale_y - screen_height / 2.0) / shrink,
-            )
+        ``shrink`` は絵を縮めて描いた倍率（置くときに同じだけ広げる）
+        ``facing`` はカメラの方を向くか（カメラ制御オプション 向かせるには ``view`` が要る）
+        ``gloss`` は光沢度、``cull`` は裏から見える所を描かないか
+        ``box`` は呼ぶ側が測った中身の範囲 測り直すと GPU を待つ読み戻しが板ごとにもう 1 回入る
+        ``pivot`` は変形の支点を決める絵の入れ物（``u_object`` 画面の画素 画面の中央が原点）
+        切り抜きは中身の範囲だけを狭め、入れ物は変えない 中身の範囲で支点を決めると、
+        左半分を切った四角を真ん中を支点に回したとき、残った右半分がその場で回ってしまう
+        （いつもの重ねでは元の四角の真ん中の周りで左へ回る） 省けば中身の範囲
 
-        x0, y0 = centred(left, top)
-        x1, y1 = centred(right, bottom)
-        placed_box = (x0, y0, x1, y1)
+        ``layer`` は合成の画素（画質を落としたプレビューでは小さい） 板の大きさと位置は
+        画面の画素で決める カメラの遠近は画面の画素で決まっている
+        """
+        if box is None:
+            box = layer.content_box()
+        if box is None:
+            return
+        buffer = self._capture(layer, box)
+        placed_box = screen_box(layer, box, resolution, shrink)
+        x0, y0, x1, y1 = placed_box
         turned = facing != "standard" and view is not None
         # カメラの方を向かせるときは、傾き（X 軸と Y 軸）を外して置いてから向きを決める
-        pose = plane_pose(_untilted(placing) if turned else placing, frame, placed_box)
+        pose = plane_pose(
+            _untilted(placing) if turned else placing,
+            frame,
+            pivot if pivot is not None else placed_box,
+        )
         # 左下・右下・左上・右上（Y 下向きの空間なので下は y1）
         flat = ((x0, y1), (x1, y1), (x0, y0), (x1, y0))
         points = [pose @ np.array([x, y, 0.0, 1.0]) for x, y in flat]
@@ -244,3 +249,22 @@ def _facing(facing: str, view: CameraView, centre: np.ndarray) -> np.ndarray:
     right /= float(np.linalg.norm(right))
     down = np.cross(forward, right)
     return np.stack([right, down, forward], axis=1)
+
+
+def screen_box(
+    layer: Compositor,
+    box: tuple[float, float, float, float],
+    resolution: tuple[int, int],
+    shrink: float = 1.0,
+) -> tuple[float, float, float, float]:
+    """合成の画素の範囲を、画面の中央が原点の画面の画素へ（縮めて描いた分は戻す）"""
+    screen_width, screen_height = resolution
+    scale_x = layer.width / max(screen_width, 1)
+    scale_y = layer.height / max(screen_height, 1)
+    left, top, right, bottom = box
+    return (
+        (left / scale_x - screen_width / 2.0) / shrink,
+        (top / scale_y - screen_height / 2.0) / shrink,
+        (right / scale_x - screen_width / 2.0) / shrink,
+        (bottom / scale_y - screen_height / 2.0) / shrink,
+    )

@@ -140,7 +140,9 @@ def region_frame(
                 continue
         if reached and current.kind == TRANSFORM_EFFECT_KIND:
             values = transform_values(current, local, scale)
-            points, _, tilted = _transform(points, values, space, obj)
+            # 値は画質の割合で縮めてある 奥行きの遠近の距離も同じだけ縮めないと、1/2 画質で
+            # Z 1024 の枠が描く絵より大きくなる（描く側の CAMERA は合成の画素）
+            points, _, tilted = _transform(points, values, space, obj, scale)
             approximate = approximate or tilted
             continue
         if reached and current.kind == FLIP_EFFECT_KIND:

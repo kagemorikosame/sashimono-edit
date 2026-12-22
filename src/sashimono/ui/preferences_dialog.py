@@ -1024,8 +1024,11 @@ class PreferencesDialog(QDialog):
             max(0, self._keyframe_drag.findData(preferences.keyframe_drag))
         )
         form.addRow(tr("キーフレームのある値を動かしたとき"), self._keyframe_drag)
-        self._preview_handles.toggled.connect(self._keyframe_drag.setEnabled)
-        self._keyframe_drag.setEnabled(preferences.preview_handles)
+        # 外枠の取っ手とカメラのドラッグは同じ方針で値を書く どちらか一方でも使うなら選べる
+        # ようにする 外枠だけで決めると、カメラだけを使う人が方針を変えられない
+        self._preview_handles.toggled.connect(self._update_keyframe_drag)
+        self._camera_handles.toggled.connect(self._update_keyframe_drag)
+        self._update_keyframe_drag()
 
         self._value_lines = QCheckBox(tr("タイムラインのクリップに不透明度・音量の線を出す"), self)
         self._value_lines.setChecked(preferences.value_lines)
@@ -2347,6 +2350,12 @@ class PreferencesDialog(QDialog):
             if answer != QMessageBox.StandardButton.Yes:
                 return
         self.http_api_token.setText(new_api_token())
+
+    def _update_keyframe_drag(self) -> None:
+        """キーフレームの方針の欄は、外枠の取っ手かカメラのドラッグのどちらかを使うときに選べる"""
+        self._keyframe_drag.setEnabled(
+            self._preview_handles.isChecked() or self._camera_handles.isChecked()
+        )
 
     def preferences(self) -> Preferences:
         """画面で選ばれた設定

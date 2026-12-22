@@ -157,3 +157,34 @@ def test_a_filter_clip_region(gl_context: OffscreenGLContext, white: MediaItem) 
     background = np.zeros(image.shape[:2], dtype=bool)
     background[10:170] = True
     _compare(image, frame.corners, background)
+
+
+def test_a_region_on_a_deep_picture_shrinks_with_the_preview_quality(white: MediaItem) -> None:
+    """画質を落とした合成でも、奥へ置いた絵の範囲の枠は書き出しの枠を縮めただけになる
+
+    値は画質の割合で縮めてある 遠近の距離を縮めないと、1/2 画質で Z 1024 の縮みが 1/2 ではなく
+    2/3 になり、枠が描いた絵より大きくなる（つまむ所の換算もずれる）
+    """
+    effects = (
+        _region(center_x=8.0, center_y=4.0, region_width=24.0, region_height=12.0),
+        registry.require("invert").create(),
+    )
+    clip = with_fixed_items(
+        Clip(timeline_start=0, duration=10, media_id=white.id, native_size=True, effects=effects),
+        picture=True,
+    )
+    clip = replace(
+        clip,
+        effects=tuple(
+            e.with_param("pos_z", AnimatedValue(1024.0))
+            if e.fixed and e.kind == TRANSFORM_EFFECT_KIND
+            else e
+            for e in clip.effects
+        ),
+    )
+    project = _project(clip, media=white)
+    full = region_frame(project, clip, clip.effects[0].id, 0)
+    half = region_frame(project, clip, clip.effects[0].id, 0, canvas=(160, 90))
+    assert full is not None and half is not None
+    for big, small in zip(full.corners, half.corners, strict=True):
+        assert small == pytest.approx((big[0] / 2.0, big[1] / 2.0), abs=0.01)

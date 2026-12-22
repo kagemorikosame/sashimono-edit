@@ -138,7 +138,12 @@ def transformed_edges(edges: PictureEdges, step: EdgeStep) -> PictureEdges | Non
     """
     if step.number("rotation_x") != 0.0 or step.number("rotation_y") != 0.0:
         return None
-    if step.number("pos_z") != 0.0:
+    # 中心を寄せるときは中心 Z の点が奥行き 0 へ来るので、板は中心 Z だけ手前にある
+    # （シェーダの depth） 位置の Z だけを見ると、Z 0・中心 Z 512 で 2 倍になった絵を追ってしまう
+    depth = step.number("pos_z")
+    if step.checked("move_to_pivot"):
+        depth -= step.number("anchor_z")
+    if depth != 0.0:
         return None
     angle = math.radians(-step.number("rotation"))
     c, s = math.cos(angle), math.sin(angle)

@@ -1869,11 +1869,10 @@ def _camera(entry: ExoEntry, points: tuple[int, ...], log: CompatibilityReport) 
         "傾き",
         "視野角",
     }
-    # 目標レイヤー・焦点レイヤーは既定（0）のときだけ写せたことにする
-    # 使われていれば _note_dropped が項目の名前で数える
-    for key in ("目標レイヤー", "焦点レイヤー"):
-        if entry.integer(key, 0) == 0:
-            handled.add(key)
+    # 深度ぼけは写す（上の depth_blur 参照式は _drawn が数える） 目標レイヤー・焦点レイヤーは
+    # 写さない 処理済みに入れず _note_dropped へ渡す（生の値が動かない 0 の物だけを _is_off が
+    # 外す） 読んだ数で 0 かを見ると、0 から始まる参照式や読めない値（読めないと 0 になる）まで
+    # 写せたことになり、記録から消える
     handled.add("深度ぼけ")
     _note_dropped(entry, handled, log)
     source = CAMERA.create()
