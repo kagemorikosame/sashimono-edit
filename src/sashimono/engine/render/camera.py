@@ -22,7 +22,7 @@ from sashimono.engine.camera3d import CameraView, plane_pose
 from sashimono.engine.gpu import Compositor, Framebuffer
 from sashimono.engine.gpu.scene3d import DepthScene, Plane
 
-__all__ = ["CameraStage"]
+__all__ = ["CameraStage", "screen_box"]
 
 
 class CameraStage:
@@ -32,30 +32,20 @@ class CameraStage:
         self._scene: DepthScene | None = None
         self._buffers: list[Framebuffer] = []
         self._planes: list[Plane] = []
+        #: このカメラで写し取った絵の数（置き場を使う数）
+        self._captured = 0
 
     def begin(self) -> None:
         """1 つのカメラの板を集め始める"""
         self._planes = []
+        self._captured = 0
 
-    def add(
-        self,
-        layer: Compositor,
-        placing: Sequence[Effect],
-        frame: int,
-        resolution: tuple[int, int],
-        order: int,
-    ) -> None:
-        """``layer`` に描いた 1 本の絵を板にする ``placing`` は固定の変形（近い物から）
-
-        ``layer`` は合成の画素（画質を落としたプレビューでは小さい） 板の大きさと位置は
-        画面の画素で決める カメラの遠近は画面の画素で決まっている
-        """
-        box = layer.content_box()
-        if box is None:
-            return
+    def _capture(self, layer: Compositor, box: tuple[int, int, int, int]) -> Framebuffer:
+        """``layer`` の ``box``（合成の画素 左上が原点）を写し取った絵"""
         left, top, right, bottom = box
         width, height = right - left, bottom - top
-        index = len(self._planes)
+        index = self._captured
+        self._captured += 1
         while len(self._buffers) <= index:
             self._buffers.append(Framebuffer(1, 1))
         buffer = self._buffers[index]
@@ -81,18 +71,40 @@ class CameraStage:
         GL.glGenerateMipmap(GL.GL_TEXTURE_2D)
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR_MIPMAP_LINEAR)
         GL.glBindTexture(GL.GL_TEXTURE_2D, 0)
+        return buffer
 
-        screen_width, screen_height = resolution
-        scale_x = layer.width / max(screen_width, 1)
-        scale_y = layer.height / max(screen_height, 1)
+    def add(
+        self,
+        layer: Compositor,
+        placing: Sequence[Effect],
+        frame: int,
+        resolution: tuple[int, int],
+        order: int,
+        *,
+        shrink: float = 1.0,
+        box: tuple[int, int, int, int] | None = None,
+        pivot: tuple[float, float, float, float] | None = None,
+    ) -> None:
+        """``layer`` に描いた 1 本の絵を板にする ``placing`` は固定の変形（近い物から）
 
-        def centred(x: float, y: float) -> tuple[float, float]:
-            # 合成の画素（左上が原点）を、画面の中央が原点の画面の画素へ
-            return x / scale_x - screen_width / 2.0, y / scale_y - screen_height / 2.0
+        ``shrink`` は絵を縮めて描いた倍率（置くときに同じだけ広げる）
+        ``box`` は呼ぶ側が測った中身の範囲 測り直すと GPU を待つ読み戻しが板ごとにもう 1 回入る
+        ``pivot`` は変形の支点を決める絵の入れ物（``u_object`` 画面の画素 画面の中央が原点）
+        切り抜きは中身の範囲だけを狭め、入れ物は変えない 中身の範囲で支点を決めると、
+        左半分を切った四角を真ん中を支点に回したとき、残った右半分がその場で回ってしまう
+        （いつもの重ねでは元の四角の真ん中の周りで左へ回る） 省けば中身の範囲
 
-        x0, y0 = centred(left, top)
-        x1, y1 = centred(right, bottom)
-        pose = plane_pose(placing, frame, (x0, y0, x1, y1))
+        ``layer`` は合成の画素（画質を落としたプレビューでは小さい） 板の大きさと位置は
+        画面の画素で決める カメラの遠近は画面の画素で決まっている
+        """
+        if box is None:
+            box = layer.content_box()
+        if box is None:
+            return
+        buffer = self._capture(layer, box)
+        placed_box = screen_box(layer, box, resolution, shrink)
+        x0, y0, x1, y1 = placed_box
+        pose = plane_pose(placing, frame, pivot if pivot is not None else placed_box)
         # 左下・右下・左上・右上（Y 下向きの空間なので下は y1）
         flat = ((x0, y1), (x1, y1), (x0, y0), (x1, y0))
         corners: list[tuple[float, float, float]] = []
@@ -117,3 +129,22 @@ class CameraStage:
         if self._scene is not None:
             self._scene.release()
             self._scene = None
+
+
+def screen_box(
+    layer: Compositor,
+    box: tuple[float, float, float, float],
+    resolution: tuple[int, int],
+    shrink: float = 1.0,
+) -> tuple[float, float, float, float]:
+    """合成の画素の範囲を、画面の中央が原点の画面の画素へ（縮めて描いた分は戻す）"""
+    screen_width, screen_height = resolution
+    scale_x = layer.width / max(screen_width, 1)
+    scale_y = layer.height / max(screen_height, 1)
+    left, top, right, bottom = box
+    return (
+        (left / scale_x - screen_width / 2.0) / shrink,
+        (top / scale_y - screen_height / 2.0) / shrink,
+        (right / scale_x - screen_width / 2.0) / shrink,
+        (bottom / scale_y - screen_height / 2.0) / shrink,
+    )

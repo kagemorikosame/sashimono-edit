@@ -140,7 +140,9 @@ class TestApply:
 
     def test_the_camera_depth_stays_unless_the_position_is_applied(self) -> None:
         # カメラ制御の中身の Z も位置 守らないと、置いたカメラの距離が保存した物へ戻る
-        saved = Preset.capture("カメラ", Clip(timeline_start=0, duration=30, source=CAMERA.create()))
+        saved = Preset.capture(
+            "カメラ", Clip(timeline_start=0, duration=30, source=CAMERA.create())
+        )
         target = Clip(
             timeline_start=0,
             duration=30,

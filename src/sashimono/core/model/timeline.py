@@ -693,13 +693,21 @@ def camera_layers(clip: Clip) -> int:
 
 
 def controlling_camera(
-    tracks: Sequence[Track], track_id: TrackId, frame: int
+    tracks: Sequence[Track],
+    track_id: TrackId,
+    frame: int,
+    *,
+    drawn: Collection[TrackId] | None = None,
 ) -> tuple[Track, Clip] | None:
     """``track_id`` のトラックの ``frame`` の絵を撮るカメラ制御 無ければ ``None``
 
     ``tracks`` は :func:`controlling_groups` と同じ並び（描かない物も含む）
     近い物から探し、最初に見つかったカメラ制御だけを見る 届かなければ、その奥の
     カメラ制御も見ない 手前のカメラ制御が範囲を切るので、奥のカメラは越えて届かない
+
+    ``drawn`` を渡すと、その中のトラックのカメラ制御だけを候補にする（描く物 ミュートや
+    ソロで外れた物を除く） 本数は ``tracks`` の並びのまま数える 描かないカメラを選ぶと、
+    その奥の描くカメラも撮らず、絵が平らなまま出る
     """
     position = next((index for index, track in enumerate(tracks) if track.id == track_id), None)
     if position is None:
@@ -709,6 +717,8 @@ def controlling_camera(
         clip = track.clip_at(frame)
         if clip is None or not clip.enabled or not clip.is_camera:
             continue
+        if drawn is not None and track.id not in drawn:
+            continue
         reach = camera_layers(clip)
         if reach == 0 or position - index <= reach:
             return track, clip
@@ -717,10 +727,18 @@ def controlling_camera(
 
 
 def camera_reaches(
-    tracks: Sequence[Track], camera_track: TrackId, frame: int, track_id: TrackId
+    tracks: Sequence[Track],
+    camera_track: TrackId,
+    frame: int,
+    track_id: TrackId,
+    *,
+    drawn: Collection[TrackId] | None = None,
 ) -> bool:
-    """``camera_track`` に置いたカメラ制御が、``frame`` で ``track_id`` のトラックを撮るか"""
-    found = controlling_camera(tracks, track_id, frame)
+    """``camera_track`` に置いたカメラ制御が、``frame`` で ``track_id`` のトラックを撮るか
+
+    ``drawn`` は :func:`controlling_camera` と同じ
+    """
+    found = controlling_camera(tracks, track_id, frame, drawn=drawn)
     return found is not None and found[0].id == camera_track
 
 
