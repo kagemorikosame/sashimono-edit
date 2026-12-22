@@ -1071,9 +1071,11 @@ void main() {
     // 黒にすると画面が黒く覆われる 縁の中の透明な所は持っていた色のまま（2 回入れ替えると
     // 元の色に戻る）
     // 回して置いた板は、外接の四角（u_edges）の中でも板の形（u_quad）の外は何も無い所
-    bool outside = u_edge_known
-        && (at.x < u_edges.x || at.y < u_edges.y || at.x > u_edges.z || at.y > u_edges.w
-            || (u_quad_known && !in_quad(at)));
+    // 縁（四角）と四隅はそれぞれの既知で見る 斜めに回す変形の後は縁を追えない（四角でない）が、
+    // 四隅は運べる 縁の既知で四隅まで止めると、回した板の外が黒で不透明になる
+    bool outside = (u_edge_known
+            && (at.x < u_edges.x || at.y < u_edges.y || at.x > u_edges.z || at.y > u_edges.w))
+        || (u_quad_known && !in_quad(at));
     // 板の外でも入力の透明度は読む 回して描いた板の輪郭は外へ半透明の画素がはみ出すので、
     // 不透明の白にすると輪郭の外に白い線が付く 白にするのは色だけで、透明度は 1 - 入力
     // 入力が読めない所（uv がバッファの外）は何も無い所なので、透明として読む

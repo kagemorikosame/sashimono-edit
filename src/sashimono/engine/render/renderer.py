@@ -65,7 +65,7 @@ from sashimono.engine.gpu import (
     Transform,
     fit_placement,
 )
-from sashimono.engine.gpu.projection import project
+from sashimono.engine.gpu.projection import homography, project
 from sashimono.engine.motion_shapes import TrailPaths
 from sashimono.engine.render.backdrop import BLACK, CHECKER_ROWS, Backdrop
 from sashimono.engine.render.groups import grouped
@@ -669,6 +669,9 @@ class FrameRenderer:
         #: 表示の棚と分ける 字の鍵は大きさの比を含むので、同じ棚に入れると縮めた字と等倍の字が
         #: 毎フレーム入れ替わり、どちらも描き直しになる
         self._measured_sprites = SpriteShelf()
+        #: このフレームで作品の欄の Lua を持つクリップを描いたか 描いた後の画面を読む配布
+        #: スクリプトの記録は欄の Lua の出どころにする（:meth:`ScriptStage.run`）
+        self._field_lua_drawn = False
         #: 入れ子のシーンを描く合成先 深さごとに 1 つ 使うまで作らない
         self._nested: dict[int, Compositor] = {}
         #: クリップを下のクリップの形で切り抜くときに使う合成先（役目と深さごと）
@@ -817,6 +820,7 @@ class FrameRenderer:
         # 下に何も無い所でも黒と混ざる（YMM4 は透明な所では上の絵をそのまま出す）
         # 写し取る絵（フレームバッファ）は、写すときに黒を敷く（YMM4 と同じ）
         self._compositor.begin((0.0, 0.0, 0.0, 0.0))
+        self._field_lua_drawn = False
         try:
             self._compose_timeline(self._project.timeline, frame, depth=0)
         except BaseException:
@@ -1169,6 +1173,7 @@ class FrameRenderer:
             frame=local_frame,
             fps=float(rate.fps),
             progress=progress,
+            screen_from_field_lua=self._field_lua_drawn,
         )
         if failed:
             # ffi が要るスクリプト（sigma のディザ 4 本）はここへ来る 利用者の決定で ffi は
@@ -2233,8 +2238,11 @@ class FrameRenderer:
                 fps=float(rate.fps),
                 layer=self._layer_number(clip, track),
                 framebuffer=lambda: self._screen_picture(below),
+                screen_from_field_lua=self._field_lua_drawn,
             )
             gpu_effects = tuple(effect for effect in gpu_effects if effect.fixed)
+            # これより上のクリップが読む画面には、欄の Lua が描いた絵（読んだ画素から作れる）が入る
+            self._field_lua_drawn = True
         else:
             calls = stage.run(
                 clip,
@@ -2244,6 +2252,7 @@ class FrameRenderer:
                 fps=float(rate.fps),
                 layer=self._layer_number(clip, track),
                 framebuffer=lambda: self._screen_picture(below),
+                screen_from_field_lua=self._field_lua_drawn,
             )
         self._draw_calls(
             self._texture_for(track.id),
@@ -2437,7 +2446,7 @@ class FrameRenderer:
         """
         layer = self._layer("placed_first", 0)
         outer = self._compositor
-        corners = self._placed_corners(texture, call, offset)
+        moved = self._effects.has_work(head)
         self._compositor = layer
         try:
             layer.begin((0.0, 0.0, 0.0, 0.0))
@@ -2457,6 +2466,14 @@ class FrameRenderer:
             )
         finally:
             self._compositor = outer
+        # 四隅は描いた後に求める 絵は描くときに板の絵へ送るので、前に求めると前の描画の
+        # 絵の大きさで写す
+        corners = self._placed_corners(texture, call, offset)
+        if moved:
+            # 前の効果は絵を動かし、広げ、切りうる 掛けた後の絵の範囲を、置いたときと同じ
+            # 写し方で画面へ写して後ろへ渡す 置く前の板のままだと、動いた絵の抜けた所が
+            # 板の中と見られ、透明度の反転で黒く不透明になる
+            corners = self._moved_corners(texture, call, offset, corners)
         full = Placement(0.0, 0.0, float(outer.width), float(outer.height))
         result = self._effects.apply(
             layer.canvas,
@@ -2479,6 +2496,64 @@ class FrameRenderer:
             flip=False,
             blend=clip.blend_mode,
         )
+
+    def _moved_corners(
+        self,
+        texture: Texture,
+        call: DrawCall,
+        offset: tuple[float, float],
+        corners: tuple[tuple[float, float], ...] | None,
+    ) -> tuple[tuple[float, float], ...] | None:
+        """前の効果を掛けた後の絵の範囲を、置いた板と同じ写し方で写した四隅（合成の画素）
+
+        効果は合成の大きさのバッファの中で、置き場（:meth:`_draw_calls` と同じ）へ置いた絵に
+        掛かり、置き場の四角から板の四隅への写しで画面へ貼られる 写せなければ ``None``
+        （後ろは範囲を知らずに掛ける）
+        """
+        if corners is None or (call.quad is not None and call.uv is not None):
+            # 絵の一部を切り出して貼る板は、バッファの位置と板の位置が四角どうしで対応しない
+            return None
+        width, height = self._compositor.width, self._compositor.height
+        transform = _call_transform(call, offset)
+        if call.quad is not None or not transform.is_flat:
+            scale_x, scale_y = self._scale
+            placed_width, placed_height = texture.width * scale_x, texture.height * scale_y
+            anchor = Placement(
+                (width - placed_width) / 2.0,
+                (height - placed_height) / 2.0,
+                placed_width,
+                placed_height,
+            )
+        else:
+            screen_width, screen_height = self._project.settings.resolution
+            placed = transform.placement(texture.width, texture.height, screen_width, screen_height)
+            scale_x, scale_y = self._scale
+            anchor = Placement(
+                placed.left * scale_x,
+                placed.top * scale_y,
+                placed.width * scale_x,
+                placed.height * scale_y,
+            )
+        right, bottom = anchor.left + anchor.width, anchor.top + anchor.height
+        rows = homography(
+            (
+                (anchor.left, anchor.top),
+                (right, anchor.top),
+                (right, bottom),
+                (anchor.left, bottom),
+            ),
+            (corners[0], corners[1], corners[2], corners[3]),
+        )
+        if rows is None:
+            return None
+        left, top, right, bottom = self._effects.picture_extent()
+        moved: list[tuple[float, float]] = []
+        for x, y in ((left, top), (right, top), (right, bottom), (left, bottom)):
+            u, v, w = rows @ np.array((x, y, 1.0))
+            if abs(w) < 1e-9:
+                return None
+            moved.append((float(u / w), float(v / w)))
+        return tuple(moved)
 
     def _placed_corners(
         self, texture: Texture, call: DrawCall, offset: tuple[float, float]

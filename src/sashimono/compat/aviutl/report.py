@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import threading
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -34,6 +34,7 @@ __all__ = [
     "global_report",
     "is_field_lua_record",
     "is_known_record",
+    "start_field_lua_origin",
     "summary_of",
 ]
 
@@ -298,6 +299,17 @@ def field_lua_origin(active: bool = True) -> Iterator[None]:
         yield
     finally:
         _FIELD_LUA.reset(token)
+
+
+def start_field_lua_origin() -> Callable[[], None]:
+    """ここから後に書く記録の出どころを作品の欄の Lua にする 返す関数で元へ戻す
+
+    実行の途中から出どころを変えるとき（欄の Lua が描いた画面を配布スクリプトが読んだ所から）
+    に使う ``with`` で包めない所のための :func:`field_lua_origin` 戻すのは同じスレッドで、
+    後に始めた物から先に戻す
+    """
+    token = _FIELD_LUA.set(True)
+    return lambda: _FIELD_LUA.reset(token)
 
 
 def from_field_lua() -> bool:

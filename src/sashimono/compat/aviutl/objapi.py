@@ -384,14 +384,26 @@ class ObjApi:
         self._expires = expires
         #: 走り終えて使えなくした印
         self._expired = False
+        #: 使えなくする ``obj`` が ``obj.getpixeldata`` で渡した画素の置き場と、その大きさの和
+        #: 走り終えたら中身を手放す（:meth:`expire`）
+        self._handed_pixels: list[PixelData] = []
+        self._handed_bytes = 0
 
     def expire(self) -> None:
         """この ``obj`` を使えなくする 後から読み書きや関数の呼び出しが来たら :class:`LuaError`
 
         作品の欄の Lua は大域変数を次のコマへ持ち越すので、``obj`` や ``obj.getpixel`` を取って
         おくと後の実行から呼べる 呼べると、別のクリップや別の時刻の状態と画面を読める
+
+        ``obj.getpixeldata`` で渡した画素の置き場も空にする ``obj.setoption`` に入れておくと
+        後の欄やコマへ持ち越せ、Lua のメモリの上限は Python の配列を数えないので、描くたびに
+        絵の写しが溜まる 欄の Lua は DLL を呼べないので、走り終えた後に中身を使う所は無い
         """
         self._expired = True
+        for data in self._handed_pixels:
+            data.pixels = np.zeros((0, 0, 4), dtype=np.uint8)
+        self._handed_pixels.clear()
+        self._handed_bytes = 0
 
     def _alive(self) -> None:
         if self._expired:
@@ -1459,8 +1471,15 @@ class ObjApi:
         image = self._pixel_source(str(target))
         if image is None:
             return (None, 0, 0)
+        if self._expires and self._handed_bytes + image.nbytes > MAX_HANDED_PIXEL_BYTES:
+            # 1 回の実行の中でも、表に溜めれば走り終えるまで絵の写しが積み上がる
+            self._report.note_missing("obj.getpixeldata（作品の欄の Lua が持てる量を越えた）")
+            return (None, 0, 0)
         pixels = image[..., [2, 1, 0, 3]] if str(order).lower() == "bgra" else image
         data = PixelData(pixels.copy(), "bgra" if str(order).lower() == "bgra" else "rgba")
+        if self._expires:
+            self._handed_pixels.append(data)
+            self._handed_bytes += data.pixels.nbytes
         return (data, data.width, data.height)
 
     def lua_putpixeldata(
@@ -1683,6 +1702,10 @@ MAX_FIGURE_SIZE = 4096
 
 #: 名前付きバッファの数の上限 AviUtl の配布スクリプトが使うのは tmp と数個の cache だけ
 MAX_BUFFERS = 16
+
+#: 作品の欄の Lua が 1 回の実行で ``obj.getpixeldata`` から持てる画素の量（バイト）
+#: 4K の絵（約 32 MiB）で 8 枚 欄の Lua は DLL を呼べないので、使う所は書き戻しだけ
+MAX_HANDED_PIXEL_BYTES = 256 * 1024 * 1024
 
 #: 1 回の実行で積んだ効果を焼き込む回数の上限（:meth:`ObjApi._settle_effects`）
 #: 実物の配布物は 1 つの処理で数回（sigma の 縁取り → 写す → 単色化 → 写す など）

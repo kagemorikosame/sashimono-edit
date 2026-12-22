@@ -344,6 +344,9 @@ class EffectProcessor:
             self._clear_outside_screen()
             screen = self._screen
         self._object = screen
+        # 丸める前の範囲も画面へそろえる 前の絵の範囲のまま残すと、後ろの AviUtl2 と同じ
+        # エッジ抽出が前の絵の外を読まず、画面に置いた絵の輪郭が消える
+        self._exact = screen
         self._origin = ((screen[0] + screen[2]) * 0.5, (screen[1] + screen[3]) * 0.5)
         self._content = screen
         self._picture_box = screen
@@ -377,6 +380,19 @@ class EffectProcessor:
                 GL.glClear(GL.GL_COLOR_BUFFER_BIT)
         finally:
             GL.glDisable(GL.GL_SCISSOR_TEST)
+
+    def picture_extent(self) -> tuple[float, float, float, float]:
+        """最後に掛けた並びの後の絵の範囲（画素、左・上・右・下、左上が原点）
+
+        縁を追えていれば縁、追えなければ入れ物 前の効果を掛けた絵を後で置き直す描き方
+        （:meth:`~sashimono.engine.render.renderer.FrameRenderer._draw_placed_first`）が、
+        動いた後の絵の形を後ろの効果へ渡すのに使う
+        """
+        edges = self._edges
+        left, bottom, right, top = (
+            edges.box if edges is not None and edges.known else self._picture()
+        )
+        return (left, float(self.height) - top, right, float(self.height) - bottom)
 
     def release(self) -> None:
         for buffer in (*self._buffers, self._source):

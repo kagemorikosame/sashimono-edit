@@ -2111,13 +2111,13 @@ class TestReviewedTenth:
         写しかけの表も後の値へ渡った
         """
         from sashimono.compat.aviutl.catalog import ScriptCatalog
-        from sashimono.compat.aviutl.report import FIELD_LUA_UNCOPIED
+        from sashimono.compat.aviutl.report import FIELD_LUA_TAG, FIELD_LUA_UNCOPIED
         from sashimono.engine.render.scripts import ScriptStage
 
         def broken(*_args: Any) -> Any:
             raise RuntimeError("not enough memory")
 
-        before = _recorded(FIELD_LUA_UNCOPIED)
+        before = _recorded(FIELD_LUA_TAG + FIELD_LUA_UNCOPIED)
         clip = Clip(timeline_start=0, duration=30, source=SHAPE.create(), effects=())
         stage = ScriptStage(ScriptCatalog(roots=()), screen=(64, 64))
         stage._field_lua()._raw_copy = broken
@@ -2137,7 +2137,9 @@ class TestReviewedTenth:
         (call,) = calls
         assert call.x == 0
         assert len(failed) == 1
-        assert _recorded(FIELD_LUA_UNCOPIED) == before + 1
+        # 写せるかは前の欄の値で決まるので、欄の Lua の印を付ける
+        assert _recorded(FIELD_LUA_TAG + FIELD_LUA_UNCOPIED) == before + 1
+        assert _recorded(FIELD_LUA_UNCOPIED) == 0
 
     def test_a_board_is_forgotten_after_alpha_inversion(self, gl: OffscreenGLContext) -> None:
         """透明度の反転の後に塗った色は、次の反転で白に替わらない（板の外も絵になった）
@@ -2184,9 +2186,9 @@ class TestReviewedTenth:
 
         関数の上値は写せないので、戻した後も進んだ状態が後ろの欄へ渡る 記録が無いと気付けない
         """
-        from sashimono.compat.aviutl.report import FIELD_LUA_KEPT_STATE
+        from sashimono.compat.aviutl.report import FIELD_LUA_KEPT_STATE, FIELD_LUA_TAG
 
-        before = _recorded(FIELD_LUA_KEPT_STATE)
+        before = _recorded(FIELD_LUA_TAG + FIELD_LUA_KEPT_STATE)
         call = _staged(
             _field('local n = 0\nobj.setoption("count", function() n = n + 1 return n end)'),
             _field('obj.getoption("count")()\nerror("x")'),
@@ -2194,12 +2196,217 @@ class TestReviewedTenth:
         )
         # 止まった欄が進めた 1 回は戻らない（AviUtl2 も戻さない） 外さず記録にとどめる
         assert call.x == 2
-        assert _recorded(FIELD_LUA_KEPT_STATE) == before + 1
+        # 止まった所は欄の Lua が決めるので、欄の Lua の印を付ける
+        assert _recorded(FIELD_LUA_TAG + FIELD_LUA_KEPT_STATE) == before + 1
+        assert _recorded(FIELD_LUA_KEPT_STATE) == 0
 
     def test_a_failed_field_lua_without_functions_is_not_recorded(self) -> None:
         """options に関数が無ければ、戻せない物の記録は書かない"""
-        from sashimono.compat.aviutl.report import FIELD_LUA_KEPT_STATE
+        from sashimono.compat.aviutl.report import FIELD_LUA_KEPT_STATE, FIELD_LUA_TAG
 
-        before = _recorded(FIELD_LUA_KEPT_STATE)
+        before = _recorded(FIELD_LUA_TAG + FIELD_LUA_KEPT_STATE)
         _staged(_field('obj.setoption("saved", {x = 1})'), _field('error("x")'))
-        assert _recorded(FIELD_LUA_KEPT_STATE) == before
+        assert _recorded(FIELD_LUA_TAG + FIELD_LUA_KEPT_STATE) == before
+
+
+def _two_layers(lower: tuple[Effect, ...], upper: tuple[Effect, ...]) -> Project:
+    """下と上に白い四角を重ねた作品 下の効果を描いた後の画面を上の効果が読める"""
+    project = Project.create(ProjectSettings(width=WIDTH, height=HEIGHT, frame_rate=FrameRate(30)))
+    tracks = tuple(
+        Track(
+            kind=TrackKind.VIDEO,
+            clips=(
+                Clip(
+                    timeline_start=0,
+                    duration=30,
+                    source=SHAPE.create(width=100.0, height=100.0, color=(1.0, 1.0, 1.0, 1.0)),
+                    effects=effects,
+                ),
+            ),
+        )
+        for effects in (lower, upper)
+    )
+    return project.with_timeline(project.timeline.__class__(rate=project.rate, tracks=tracks))
+
+
+class TestReviewedEleventh:
+    """PR #649 の 11 回目のレビュー"""
+
+    @pytest.mark.parametrize(("name", "item"), [("砕け散る", "再生速度"), ("粒子化", "粒子速度")])
+    def test_a_script_omitting_the_speed_moves_at_the_usual_speed(
+        self, name: str, item: str
+    ) -> None:
+        """obj.effect で速さを省くと、前の写し方の単位（%）で等速の 100 になる 渡した値はそのまま
+
+        AviUtl2 の初期値 1.00 をそのまま前の写し方へ通すと、% の欄へ 1 が入り 1% の速さだった
+        """
+        (omitted,) = script_filter_effects(name, {})
+        (given,) = script_filter_effects(name, {item: 2.0})
+        assert _static(omitted, "speed") == 100.0
+        assert _static(given, "speed") == 2.0
+
+    def test_the_board_is_judged_even_when_the_edges_are_lost(self, gl: OffscreenGLContext) -> None:
+        """斜めに回す変形の後は縁（四角）を追えないが、四隅で板の外を白にする
+
+        縁の既知で四隅の判定まで止めると、回した板の外が黒で不透明になった
+        """
+        with gl:
+            pixels = _diamond_flip(
+                _diamond(),
+                registry.require(TRANSFORM_EFFECT_KIND).create(rotation=45.0),
+                registry.require("flip").create(horizontal=False, alpha=True),
+            )
+        for at in _CORNERS:
+            assert pixels[at][:3].min() > 0.99, at
+            assert pixels[at][3] > 0.99, at
+        # 板の中（不透明な白）は透明になる
+        assert pixels[16, 16][3] < 0.01
+
+    def test_an_aviutl_edge_detect_after_offscreen_finds_the_outline(
+        self, gl: OffscreenGLContext
+    ) -> None:
+        """オフスクリーン描画の後ろの AviUtl2 と同じエッジ抽出は、画面に置いた四角の輪郭を描く
+
+        丸める前の範囲（u_object_exact）を前の四角のまま残すと、四角の外を読めず輪郭が消えた
+        """
+        from OpenGL import GL
+
+        from sashimono.engine.gpu.effects import EffectProcessor
+        from sashimono.engine.gpu.glutil import ScreenQuad, Texture
+
+        image = np.zeros((32, 32, 4), dtype=np.uint8)
+        image[8:24, 8:24] = 255
+        effects = (
+            registry.require(OFFSCREEN_KIND).create(),
+            registry.require("edge_detect").create(manner="aviutl"),
+        )
+        with gl:
+            quad = ScreenQuad()
+            processor = EffectProcessor(32, 32, quad)
+            texture = Texture(32, 32)
+            try:
+                texture.upload(image)
+                result = processor.apply(
+                    texture,
+                    effects,
+                    frame=0,
+                    fps=30.0,
+                    bounds=(8.0, 8.0, 24.0, 24.0),
+                    exact_bounds=(8.0, 8.0, 24.0, 24.0),
+                )
+                result.bind()
+                data = GL.glReadPixels(0, 0, 32, 32, GL.GL_RGBA, GL.GL_FLOAT)
+                pixels = np.frombuffer(data, dtype=np.float32).reshape(32, 32, 4)[::-1]
+                GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
+            finally:
+                texture.release()
+                processor.release()
+                quad.release()
+        # 左右の辺の上に輪郭が出る 真ん中と四角の外の遠い所には出ない
+        assert pixels[16, 7:9, 3].max() > 0.5
+        assert pixels[16, 23:25, 3].max() > 0.5
+        assert pixels[16, 16, 3] < 0.01
+        assert pixels[16, 1, 3] < 0.01
+
+    def test_a_turned_square_moved_before_offscreen_whitens_where_it_left(
+        self, draw: Callable[[Project], np.ndarray], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """回した板を前の効果で動かしてからオフスクリーン描画と透明度の反転 動いた跡は白
+
+        置く前の板のままだと、動いた絵の抜けた所を板の中と見て、黒で不透明にした
+        """
+        from sashimono.compat.aviutl import catalog as catalog_module
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+
+        catalog = ScriptCatalog(roots=())
+        monkeypatch.setattr(catalog_module, "_catalog", catalog)
+        entry = catalog.add_text("aviutl:試験/回して動かす.anm:0", "obj.rz = 90")
+        image = draw(
+            _square(
+                Effect(kind=entry.identifier, params={}),
+                registry.require(TRANSFORM_EFFECT_KIND).create(pos_x=80.0),
+                registry.require(OFFSCREEN_KIND).create(),
+                registry.require("flip").create(horizontal=False, alpha=True),
+            )
+        ).astype(int)
+        centre_y, centre_x = HEIGHT // 2, WIDTH // 2
+        # 置いた所（真ん中）は絵が去った後なので白
+        assert image[centre_y, centre_x, :3].min() > 250
+        # 動いた先（回したので縦に 80）の絵は透明になる
+        moved = [image[centre_y + dy, centre_x, :3].max() for dy in (-80, 80)]
+        assert min(moved) < 5
+
+    def test_a_script_reading_a_screen_drawn_by_a_field_lua_writes_tagged_records(
+        self, draw: Callable[[Project], np.ndarray], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """欄の Lua が描いた画面を読んだ配布スクリプトの、読んだ後の記録に欄の Lua の印が付く
+
+        クリップごとに出どころを決めると、上の別のクリップが下の欄の Lua の描いた画素で
+        診断を出し分け、印の無い記録で AI へ渡せた 読む前の記録は印が無いまま
+        """
+        from sashimono.compat.aviutl import catalog as catalog_module
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+        from sashimono.compat.aviutl.report import FIELD_LUA_TAG, global_report
+
+        catalog = ScriptCatalog(roots=())
+        monkeypatch.setattr(catalog_module, "_catalog", catalog)
+        entry = catalog.add_text(
+            "aviutl:試験/画面を読む.anm:0",
+            'debug_print("前 6598")\nobj.copybuffer("obj", "frm")\ndebug_print("後 6598")',
+        )
+        draw(_two_layers((_field("obj.ox = 0"),), (Effect(kind=entry.identifier, params={}),)))
+        missing, _, _ = global_report.records()
+        names = sorted(name for name, _ in missing if "6598" in name)
+        assert names == sorted(["debug_print: 前 6598", FIELD_LUA_TAG + "debug_print: 後 6598"])
+
+    def test_a_script_reading_a_screen_without_field_lua_writes_plain_records(
+        self, draw: Callable[[Project], np.ndarray], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """欄の Lua の無い作品では、画面を読んだ配布スクリプトの記録はこれまでどおり印が無い"""
+        from sashimono.compat.aviutl import catalog as catalog_module
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+        from sashimono.compat.aviutl.report import global_report
+
+        catalog = ScriptCatalog(roots=())
+        monkeypatch.setattr(catalog_module, "_catalog", catalog)
+        entry = catalog.add_text(
+            "aviutl:試験/画面だけ読む.anm:0",
+            'obj.copybuffer("obj", "frm")\ndebug_print("後 6599")',
+        )
+        draw(_two_layers((), (Effect(kind=entry.identifier, params={}),)))
+        missing, _, _ = global_report.records()
+        assert [name for name, _ in missing if "6599" in name] == ["debug_print: 後 6599"]
+
+    def test_pixel_data_kept_by_a_field_lua_is_emptied_after_the_run(self) -> None:
+        """欄の Lua が obj.setoption に入れた getpixeldata の値は、走り終えたら中身が空になる
+
+        中身を持ったまま持ち越すと、描くたびに絵の写しが溜まって描画の記憶を使い切れた
+        """
+        from sashimono.compat.aviutl.report import FIELD_LUA_TAG
+
+        name = FIELD_LUA_TAG + "obj.putpixeldata（受けたときと違う大きさ）"
+        before = _recorded(name)
+        _staged(
+            _field('obj.setoption("kept", (obj.getpixeldata()))'),
+            _field('obj.putpixeldata("obj", obj.getoption("kept"), obj.w, obj.h)'),
+        )
+        assert _recorded(name) == before + 1
+
+    def test_a_field_lua_cannot_hold_pixel_data_past_the_limit(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """欄の Lua が 1 回の実行で getpixeldata から持てる量には上限がある 越えた分は nil"""
+        from sashimono.compat.aviutl import objapi
+
+        # 8x8 の絵は 256 バイト 2 枚までに絞る
+        monkeypatch.setattr(objapi, "MAX_HANDED_PIXEL_BYTES", 600, raising=False)
+        call = _staged(
+            _field(
+                "local n = 0\nlocal kept = {}\n"
+                "for i = 1, 5 do\n"
+                "  local data = obj.getpixeldata()\n"
+                "  if data then n = n + 1 kept[i] = data end\n"
+                "end\nobj.ox = n"
+            )
+        )
+        assert call.x == 2
