@@ -289,7 +289,7 @@ class TestPreference:
 
         from sashimono.core.io.presets import Preset
         from sashimono.effects.sources import TEXT
-        from tests.waiting import GUARD_SECONDS
+        from tests.waiting import wait_until
 
         thumbs = LookThumbnails(tmp_path / "cache", mode=THUMBNAILS_SIMPLE)
         started = threading.Event()
@@ -305,7 +305,7 @@ class TestPreference:
 
             worker.drawn.connect(hold, Qt.ConnectionType.DirectConnection)
             thumbs.request(Preset(name="字", source=TEXT.create(text="字")))
-            assert started.wait(GUARD_SECONDS)
+            wait_until(started.is_set, "描きかけの 1 枚")
             began = time.monotonic()
             thumbs.set_light_rain(False)
             assert time.monotonic() - began < 5.0
@@ -322,7 +322,7 @@ class TestPreference:
 
         from sashimono.core.io.presets import Preset
         from sashimono.effects.sources import TEXT
-        from tests.waiting import GUARD_SECONDS
+        from tests.waiting import wait_until
 
         thumbs = LookThumbnails(tmp_path / "cache", mode=THUMBNAILS_SIMPLE)
         started = threading.Event()
@@ -336,14 +336,18 @@ class TestPreference:
 
             worker.drawn.connect(hold, Qt.ConnectionType.DirectConnection)
             thumbs.request(Preset(name="一", source=TEXT.create(text="一")))
-            assert started.wait(GUARD_SECONDS)
+            wait_until(started.is_set, "描きかけの 1 枚")
             thumbs.set_light_rain(False)
             key = thumbs.request(Preset(name="二", source=TEXT.create(text="二")))
             assert key is not None
             assert thumbs._worker is None
             release.set()
-            _wait(lambda: thumbs.thumbnail(key) is not None, GUARD_SECONDS)
-            assert thumbs.thumbnail(key) is not None
+            # 前の係の終わりの知らせは画面のスレッドで受けるので、待つ間も画面の仕事を拾う
+            wait_until(
+                lambda: thumbs.thumbnail(key) is not None,
+                "次の係の見本",
+                step=QApplication.processEvents,
+            )
             assert not thumbs._retired
         finally:
             release.set()

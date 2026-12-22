@@ -11,7 +11,6 @@ import pytest
 from sashimono.compat.aviutl.exo import parse_exo
 from sashimono.compat.aviutl.mapping import map_object
 from sashimono.compat.aviutl.report import CompatibilityReport
-from sashimono.core.io.presets import FORMAT_VERSION as PRESET_VERSION
 from sashimono.core.io.presets import Preset
 from sashimono.core.io.serialize import effect_from_json, effect_to_json
 from sashimono.core.model import AnimatedValue, Effect, Interpolation, Keyframe
@@ -259,7 +258,7 @@ class TestAppearance:
     def test_a_preset_with_the_aviutl_manner_needs_the_new_version(self, lines: str) -> None:
         # 0.2.9 までの本体は効き方の欄を捨てて今までの動きで黙って当てる（#643 と同じ決まり）
         effect = _one(lines)
-        assert Preset(name="互換", effects=(effect,)).to_dict()["version"] == PRESET_VERSION == 4
+        assert Preset(name="互換", effects=(effect,)).to_dict()["version"] == 4
         native = registry.require(effect.kind).create()
         assert Preset(name="標準", effects=(native,)).to_dict()["version"] == 1
 

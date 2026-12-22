@@ -301,7 +301,7 @@ class TestPresetVersion:
         params = _partial("四角形")
         effect = Effect(kind="partial_filter", params=dict(params))
         written = Preset(name="互換", effects=(effect,)).to_dict()
-        assert written["version"] == PRESET_VERSION == 4
+        assert written["version"] == PRESET_VERSION == 5
 
     @pytest.mark.parametrize("value", [100.0, AnimatedValue(static=100.0)], ids=["number", "still"])
     def test_the_plain_vertical_softness_keeps_the_old_version(self, value: ParamValue) -> None:
@@ -311,7 +311,7 @@ class TestPresetVersion:
 
     @pytest.mark.parametrize(
         ("feather", "version"),
-        [(True, 4), (False, 1), (1, 4), (0.0, 1)],
+        [(True, 5), (False, 1), (1, 5), (0.0, 1)],
         ids=["true", "false", "one", "zero"],
     )
     def test_the_softness_is_read_like_the_drawing(self, feather: ParamValue, version: int) -> None:
@@ -372,7 +372,102 @@ class TestPresetVersion:
             kind="region_blur",
             params={"feather": feather, "feather_aspect": AnimatedValue(static=200.0)},
         )
-        assert Preset(name="ぼかし有り", effects=(effect,)).to_dict()["version"] == 4
+        assert (
+            Preset(name="ぼかし有り", effects=(effect,)).to_dict()["version"] == PRESET_VERSION == 5
+        )
+
+    @pytest.mark.parametrize("kind", ["source", "vignette"])
+    def test_scenery_needs_the_new_version(self, kind: str) -> None:
+        """版 4 を読む本体は風景を描かず、周辺ボケ光量も掛けずに黙って当てる"""
+        from sashimono.effects import registry
+        from sashimono.effects.scenery import SNOW
+
+        if kind == "source":
+            preset = Preset(name="雪", source=SNOW.create())
+        else:
+            preset = Preset(name="周辺", effects=(registry.require(VIGNETTE).create(),))
+        assert preset.to_dict()["version"] == PRESET_VERSION == 5
+
+    def test_a_manner_alone_stays_at_version_4(self) -> None:
+        """版 5 の物を使わない効き方のプリセットまで 5 にすると、版 4 を読む本体で開けなくなる"""
+        effect = Effect(kind="noise", params={"manner": "aviutl"})
+        assert Preset(name="効き方", effects=(effect,)).to_dict()["version"] == 4
+
+
+class TestProjectVersion:
+    """作品は使った物で決まる一番低い版で書く
+
+    風景と周辺ボケ光量と縦のぼかしは 12（11 を読む本体は止まらずに欠けた絵で開く）
+    """
+
+    @staticmethod
+    def _written(*clips: Clip) -> dict[str, object]:
+        from sashimono.core.commands import AddClip, AddTrack
+        from sashimono.core.io.serialize import project_to_dict
+        from sashimono.core.model import Project, Track, TrackKind
+
+        track = Track(TrackKind.VIDEO, "V1")
+        project = AddTrack(track).apply(Project.create())
+        for clip in clips:
+            project = AddClip(track.id, clip).apply(project)
+        return project_to_dict(project)
+
+    def test_scenery_is_written_as_12_and_read_back(self) -> None:
+        """11 を読む本体は雪を描く定義を知らず、黙って欠けた絵で開く 12 なら更新を求めて止まる"""
+        from sashimono.core.io.serialize import NEWEST_FORMAT_VERSION, project_from_dict
+        from sashimono.effects.scenery import SNOW
+
+        written = self._written(Clip(timeline_start=0, duration=60, source=SNOW.create()))
+        assert written["version"] == NEWEST_FORMAT_VERSION == 12
+        project = project_from_dict(written)
+        assert project.timeline.tracks[0].clips[0].source is not None
+
+    def test_a_vignette_is_written_as_12(self) -> None:
+        """11 を読む本体は周辺ボケ光量を知らず、掛けないまま黙って開く"""
+        from sashimono.effects import registry
+        from sashimono.effects.sources import FILTER as FILTER_SOURCE
+
+        clip = Clip(
+            timeline_start=0,
+            duration=60,
+            source=FILTER_SOURCE.create(),
+            effects=(registry.require(VIGNETTE).create(),),
+        )
+        assert self._written(clip)["version"] == 12
+
+    @pytest.mark.parametrize(("feather", "version"), [(50.0, 12), (0.0, 11)])
+    def test_a_squeezed_soft_edge_is_written_as_12(self, feather: float, version: int) -> None:
+        """縦の倍率はぼかしが効くときだけ絵を変える ぼかし 0 の長方形は 11 のまま"""
+        from sashimono.effects.sources import TEXT
+
+        region = Effect(
+            kind="partial_filter",
+            params={
+                "feather": AnimatedValue(feather),
+                "feather_aspect": AnimatedValue(200.0),
+            },
+        )
+        clip = Clip(timeline_start=0, duration=60, source=TEXT.create(text="字"), effects=(region,))
+        assert self._written(clip)["version"] == version
+
+    def test_a_plain_work_stays_at_11(self) -> None:
+        """使わない作品まで 12 にすると、11 を読む版で同じ絵になる作品まで開けなくなる"""
+        from sashimono.effects.sources import TEXT
+
+        clip = Clip(timeline_start=0, duration=60, source=TEXT.create(text="字"))
+        assert self._written(clip)["version"] == 11
+
+    def test_an_alias_of_scenery_needs_the_new_clip_version(self) -> None:
+        """エイリアスのクリップも作品と同じ決まり 11 のままだと前の本体が雨の無いクリップを置く"""
+        from sashimono.core.io.aliases import Alias
+        from sashimono.effects.scenery import RAIN
+        from sashimono.effects.sources import TEXT
+
+        rain = Alias.of("雨", Clip(timeline_start=0, duration=60, source=RAIN.create()))
+        plain = Alias.of("字", Clip(timeline_start=0, duration=60, source=TEXT.create(text="字")))
+        assert rain.to_dict()["clip_version"] == 12
+        assert plain.to_dict()["clip_version"] == 11
+        assert Alias.from_dict(rain.to_dict()).clip.source is not None
 
 
 class TestPeak:

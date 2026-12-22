@@ -68,6 +68,9 @@ __all__ = [
     "FORMAT_NAME",
     "FORMAT_VERSION",
     "LEGACY_SUFFIXES",
+    "NEWER_FIELDS",
+    "NEWER_KINDS",
+    "NEWEST_FORMAT_VERSION",
     "PRE_UPGRADE_SUFFIX",
     "ProjectFileError",
     "checked_older_format",
@@ -89,6 +92,7 @@ __all__ = [
     "style_guide_from_json",
     "style_guide_to_json",
     "too_large_to_save",
+    "written_version",
 ]
 
 #: 対になっていない代用符号 1 文字
@@ -173,7 +177,37 @@ FORMAT_NAME = "sashimono-project"
 #: （``manner`` #600 #604）と、新しい効果の粒子化（``dissolve``）も足した 11 はまだどの公開版も
 #: 書いていないので版を分けない 10 までの本体は知らない効果を黙って描かないので、粒子化を持つ
 #: 作品も「更新してください」で止める
+#: 使った物で決まる一番低い版で書く（:func:`written_version`） 新しい物を使わない作品はこの版
 FORMAT_VERSION = 11
+
+#: 12 で風景の生成物（雪・雨・雲・水面・フレア・レンズフレア・走査線）と周辺ボケ光量
+#: （``vignette``）、部分フィルタの縦の境目のぼかし（``feather_aspect``）を足した（#595）
+#: 11 を読む本体（#643 の後の開発版）は描く定義を知らず、風景を黙って描かず、周辺ボケ光量を
+#: 掛けず、縦のぼかしを横と同じ幅で描くので、「更新してください」で止める
+#: **使った作品だけ** 12 で書く 使わない作品まで 12 にすると、11 を読む版で同じ絵になる作品まで
+#: 開けなくなる（プリセットの版と同じ考え） 11 までのファイルは何も直さずに読める
+#: 0.2.10 のほかの物（カメラ制御 #592・単色化の効き方 #593）も同じ 12 の段に入れる
+NEWEST_FORMAT_VERSION = 12
+
+#: 版 12 で足した生成物とエフェクトの種類（#595） 11 を読む本体は知らずに描かない
+NEWER_KINDS: frozenset[str] = frozenset(
+    {
+        "snow",
+        "rain",
+        "clouds",
+        "water_surface",
+        "flare",
+        "lens_flare",
+        "scanlines",
+        "vignette",
+    }
+)
+#: 版 12 で足した欄と、11 を読む本体と同じ絵になる値 エフェクトの種類ごと
+#: 縦の倍率は境目のぼかしに掛かるので、ぼかし（``feather``）が 0 の間は 100 でなくても同じ絵
+NEWER_FIELDS: dict[str, dict[str, float]] = {
+    "partial_filter": {"feather_aspect": 100.0},
+    "region_blur": {"feather_aspect": 100.0},
+}
 
 #: 映像の終わり（``end_time``）を素材の頭から数え始めた版 これより前の値は捨てる
 MEDIA_CLOCK_VERSION = 5
@@ -1074,7 +1108,7 @@ def project_to_dict(project: Project, *, base: Path | None = None) -> dict[str, 
     if project.credits:
         # 表記（#335）も作ったときだけ書く 声を作らない作品のファイルは前と同じ中身のまま
         extra["credits"] = list(project.credits)
-    return {
+    written: dict[str, Any] = {
         "format": FORMAT_NAME,
         "version": FORMAT_VERSION,
         "name": project.name,
@@ -1096,6 +1130,71 @@ def project_to_dict(project: Project, *, base: Path | None = None) -> dict[str, 
         ],
         **extra,
     }
+    written["version"] = written_version(written)
+    return written
+
+
+def _json_number(raw: object) -> list[float]:
+    """書いた欄の値（素の数・真偽・``{"static", "keyframes"}``）が描くときに取る数
+
+    キーがあれば静止の値は使われないのでキーの値だけ 真偽は描く側と同じく 1 と 0
+    """
+    if isinstance(raw, bool | int | float):
+        return [float(raw)]
+    if isinstance(raw, dict):
+        keys = raw.get("keyframes")
+        if isinstance(keys, list) and keys:
+            return [
+                float(key["value"])
+                for key in keys
+                if isinstance(key, dict) and isinstance(key.get("value"), int | float)
+            ]
+        static = raw.get("static")
+        if isinstance(static, int | float):
+            return [float(static)]
+    return []
+
+
+def _uses_newer(entry: dict[str, Any]) -> bool:
+    """書いた辞書 1 つ（エフェクトか生成物）が版 12 で足した物を使うか"""
+    kind = entry.get("kind")
+    if not isinstance(kind, str):
+        return False
+    # 風景を描く内部のエフェクト（``scenery.`` で始まる）は描くときに外すが、書かれていれば
+    # 11 を読む本体はそのまま描きうる
+    if kind in NEWER_KINDS or kind.startswith("scenery."):
+        return True
+    fields = NEWER_FIELDS.get(kind)
+    params = entry.get("params")
+    if not fields or not isinstance(params, dict):
+        return False
+    for name, plain in fields.items():
+        if not any(value != plain for value in _json_number(params.get(name))):
+            continue
+        # 縦の倍率はぼかしが効くときだけ絵を変える
+        if any(value != 0.0 for value in _json_number(params.get("feather"))):
+            return True
+    return False
+
+
+def written_version(written: object) -> int:
+    """書いた中身（JSON にする辞書）を読める一番低い版
+
+    版 12 で足した物（:data:`NEWER_KINDS`・:data:`NEWER_FIELDS`）を使う所が 1 つでもあれば
+    :data:`NEWEST_FORMAT_VERSION`、無ければ :data:`FORMAT_VERSION` 書いた辞書をたどって探す
+    モデルをたどると、エフェクトを持つ所（シーン・縁取りの層・後の場面）を足した時に数え忘れ、
+    11 を読む本体が黙って欠けた絵で開く
+    """
+    stack = [written]
+    while stack:
+        value = stack.pop()
+        if isinstance(value, dict):
+            if _uses_newer(value):
+                return NEWEST_FORMAT_VERSION
+            stack.extend(value.values())
+        elif isinstance(value, list):
+            stack.extend(value)
+    return FORMAT_VERSION
 
 
 #: 型を 1 つずつ確かめる検査をすり抜けた壊れた値が、モデルの検査や数の変換で出す例外
@@ -1141,12 +1240,12 @@ def _project_from_dict(data: object, base: Path | None, relative_first: bool) ->
     if format_name not in (FORMAT_NAME, *LEGACY_FORMAT_NAMES):
         raise ProjectFileError(f"Sashimono のプロジェクトファイルではない: format={format_name!r}")
     version = _get_int(root, "version", 0)
-    if version > FORMAT_VERSION:
+    if version > NEWEST_FORMAT_VERSION:
         # 壊れているのではなく、こちらが古い 直す手立てを言う
         # 自動更新を入れたあとは、ここが「更新してください」の入口になる
         raise ProjectFileError(
             f"新しい形式のプロジェクトファイル (version {version})"
-            f"このバージョンが対応しているのは {FORMAT_VERSION} までです"
+            f"このバージョンが対応しているのは {NEWEST_FORMAT_VERSION} までです"
             "Sashimono を新しい版に更新してください"
         )
 
