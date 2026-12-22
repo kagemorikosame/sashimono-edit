@@ -235,6 +235,16 @@ class TestParticleLimits:
         _, report = _particles(speed="400.0")
         assert not report.missing
 
+    def test_a_life_longer_than_the_limit_is_counted(self) -> None:
+        """寿命は 120 秒までしか持てない 200 秒を黙って切ると、古い粒が早く消えたのに気付けない
+        範囲の中の寿命は記録しない"""
+        clip, report = _particles(rate="1.0", speed="1.0", life="200.0")
+        assert any("パーティクル出力の生存時間（120 秒より" in line for line in report.missing)
+        (particles,) = (effect for effect in clip.effects if effect.kind == "particles")
+        assert _value(particles.params, "lifetime") == 120.0
+        _, report = _particles(rate="1.0", speed="400.0", life="100.0")
+        assert not report.missing
+
     def test_moving_speed_and_gravity_are_held_at_their_first_value(self) -> None:
         """記録は「最初の値で止める」なのに動きを残すと、記録と違う絵になる"""
         clip, report = _particles(speed="400.0,800.0,直線移動,0", gravity="0.0,50.0,直線移動,0")

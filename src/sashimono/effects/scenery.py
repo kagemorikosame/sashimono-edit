@@ -51,6 +51,7 @@ __all__ = [
     "VIGNETTE",
     "WATER",
     "drawing_kind",
+    "is_drawing",
     "is_scenery",
     "register_scenery",
     "with_scenery",
@@ -1176,6 +1177,8 @@ _DRAWN: tuple[tuple[SourceDefinition, str], ...] = (
 SCENERY: tuple[SourceDefinition, ...] = tuple(source for source, _ in _DRAWN)
 
 _KINDS = frozenset(source.kind for source in SCENERY)
+#: 生成物の種類ごとの、利用者が決める欄の名前 描くエフェクトへはこれだけを写す
+_PUBLIC = {source.kind: frozenset(spec.name for spec in source.parameters) for source in SCENERY}
 
 
 def drawing_kind(source_kind: str) -> str:
@@ -1183,7 +1186,8 @@ def drawing_kind(source_kind: str) -> str:
     return _DRAW_PREFIX + source_kind
 
 
-def _is_drawing(effect: Effect) -> bool:
+def is_drawing(effect: Effect) -> bool:
+    """風景を描く内部のエフェクトか 保存された物は描かない（:func:`with_scenery`）"""
     return effect.kind.startswith(_DRAW_PREFIX)
 
 
@@ -1256,17 +1260,23 @@ def with_scenery(
     消える 雨なら描く回数の上限も付かず、プレビューを軽くする設定も効かない 描く所はここで
     足す物だけにする（書き出し・プレビュー・見本のどの道もここを通る）
     """
-    if any(_is_drawing(e) for e in (*clip.effects, *clip.after_effects)):
+    if any(is_drawing(e) for e in (*clip.effects, *clip.after_effects)):
         clip = replace(
             clip,
-            effects=tuple(e for e in clip.effects if not _is_drawing(e)),
-            after_effects=tuple(e for e in clip.after_effects if not _is_drawing(e)),
+            effects=tuple(e for e in clip.effects if not is_drawing(e)),
+            after_effects=tuple(e for e in clip.after_effects if not is_drawing(e)),
         )
     source = clip.source
     if source is None or source.kind not in _KINDS:
         return clip
+    # 写すのは利用者が決める欄だけ 描く回数の上限や拡散の山などの内部の欄は、書き出しか
+    # プレビューかで描く側がここで決める ファイルに書かれた物を写すと、軽くする指定の無い
+    # 書き出しでも保存された上限で雨の一部が描かれない
+    public = _PUBLIC[source.kind]
+    params: dict[str, ParamValue] = {
+        name: value for name, value in source.params.items() if name in public
+    }
     # 画面の大きさは雨の描画を分ける回数に使う 描く側の欄には無いので絵には効かない
-    params: dict[str, ParamValue] = dict(source.params)
     params[SCREEN_WIDTH] = int(screen[0])
     params[SCREEN_HEIGHT] = int(screen[1])
     if source.kind == RAIN.kind:

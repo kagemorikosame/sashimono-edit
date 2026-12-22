@@ -2225,6 +2225,16 @@ def _particle_output(entry: ExoEntry, points: tuple[int, ...], log: Compatibilit
                 f"{entry.name}の生存時間 0（遅い粒は {_PARTICLE_LIFE_LIMIT:g} 秒で消える）"
             )
         lifetime = min(_PARTICLE_LIFE_LIMIT, reach)
+    else:
+        spec = registry.require("particles").spec("lifetime")
+        longest = spec.maximum if isinstance(spec, TrackSpec) else lifetime
+        if lifetime > longest:
+            # 描く側の寿命の上限で切られ、古い粒が AviUtl2 より早く消える 黙って切ると
+            # 同時に居る粒の数の記録も出ず、写せなかった所に気付けない
+            log.note_missing(
+                f"{entry.name}の生存時間（{longest:g} 秒より長い粒は {longest:g} 秒で消える）"
+            )
+            lifetime = longest
     rate = track("出力頻度", 20.0)
     # 同時に居る粒は 1 秒の数 x 寿命 描く側は MAX_PARTICLES を超えた古い粒を描かないので、
     # 黙って消さずに記録する 頻度が動くなら、いちばん多い所で数える（YMM4 の読み込みと同じ）

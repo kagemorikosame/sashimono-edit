@@ -295,9 +295,8 @@ class TestPreference:
         started = threading.Event()
         release = threading.Event()
         try:
-            thumbs.request(Preset(name="字", source=TEXT.create(text="字")))
-            worker = thumbs._worker
-            assert worker is not None
+            # 頼む前に止める線をつなぐ 頼んでからつなぐと、つなぐ前に描き終えて止まらない
+            worker = thumbs._ensure_worker()
 
             def hold(_key: str, _result: object) -> None:
                 started.set()
@@ -305,6 +304,7 @@ class TestPreference:
                 release.wait(15.0)
 
             worker.drawn.connect(hold, Qt.ConnectionType.DirectConnection)
+            thumbs.request(Preset(name="字", source=TEXT.create(text="字")))
             assert started.wait(GUARD_SECONDS)
             began = time.monotonic()
             thumbs.set_light_rain(False)
@@ -314,6 +314,40 @@ class TestPreference:
             release.set()
             thumbs.release()
         assert not thumbs._retired
+
+    def test_the_next_worker_waits_for_the_one_let_go(self, tmp_path: Path) -> None:
+        # 前の係が走り終える前に次の係を立てると、設定を変えるたびに GPU の描く係が増える
+        # 前の係が描いている間に頼んだ物は、前の係が走り終えてから次の係が描く
+        import threading
+
+        from sashimono.core.io.presets import Preset
+        from sashimono.effects.sources import TEXT
+        from tests.waiting import GUARD_SECONDS
+
+        thumbs = LookThumbnails(tmp_path / "cache", mode=THUMBNAILS_SIMPLE)
+        started = threading.Event()
+        release = threading.Event()
+        try:
+            worker = thumbs._ensure_worker()
+
+            def hold(_key: str, _result: object) -> None:
+                started.set()
+                release.wait(15.0)
+
+            worker.drawn.connect(hold, Qt.ConnectionType.DirectConnection)
+            thumbs.request(Preset(name="一", source=TEXT.create(text="一")))
+            assert started.wait(GUARD_SECONDS)
+            thumbs.set_light_rain(False)
+            key = thumbs.request(Preset(name="二", source=TEXT.create(text="二")))
+            assert key is not None
+            assert thumbs._worker is None
+            release.set()
+            _wait(lambda: thumbs.thumbnail(key) is not None, GUARD_SECONDS)
+            assert thumbs.thumbnail(key) is not None
+            assert not thumbs._retired
+        finally:
+            release.set()
+            thumbs.release()
 
 
 #: 見本を描いて係を手放し、ごみ集めを回して終わる台本 引数は置き場と、棚の置き場（省略可）

@@ -26,6 +26,7 @@ from dataclasses import replace
 
 from sashimono.core.commands.fixed import loose_slot
 from sashimono.core.model import AnimatedValue, Clip, Effect, ParamValue, Track
+from sashimono.effects.scenery import is_drawing
 
 __all__ = ["grouped"]
 
@@ -43,7 +44,9 @@ def grouped(clip: Clip, groups: Sequence[tuple[Track, Clip]], frame: int) -> Cli
     for _, group in groups:
         local = frame - group.timeline_start
         for effect in group.effects:
-            if not effect.enabled:
+            # 風景を描く内部のエフェクトは、グループ制御に書かれていても当てない 当てると対象の
+            # クリップの絵を読まずに上書きし、元の絵が消える（クリップの物は with_scenery が外す）
+            if not effect.enabled or is_drawing(effect):
                 continue
             frozen = replace(effect, params=_frozen(effect.params, local))
             # 反転と配置は固定の欄のまま足す 部分フィルタの範囲は固定の欄の手前で閉じるので、

@@ -45,7 +45,7 @@ from sashimono.core.model import (
 from sashimono.core.relink import moved_media
 from sashimono.core.timebase import FrameRate, seconds_to_frame
 from sashimono.effects.easing import ease
-from sashimono.effects.scenery import is_scenery, with_scenery
+from sashimono.effects.scenery import is_drawing, is_scenery, with_scenery
 from sashimono.effects.sources import PREVIOUS_OBJECT
 from sashimono.engine.audio_shapes import spectrum_window
 from sashimono.engine.cache.proxy import ProxyStore
@@ -1311,6 +1311,9 @@ class FrameRenderer:
         local_frame = frame - clip.timeline_start
         opacity = clip.opacity.at(local_frame)
         gpu_effects, scripts = split_effects(clip.effects)
+        if scripts and is_scenery(clip):
+            self._draw_scripted_scenery(track, clip, gpu_effects, frame, rate, depth, below)
+            return
         # スクリプトは画面の画素で数える（:meth:`_draw_scripted`） 画質を落としていても
         # 書き出しと同じ大きさの絵を渡す 縮めた絵を渡すと obj.w から決める位置や大きさがずれる
         image = (
@@ -1405,6 +1408,48 @@ class FrameRenderer:
             opacity=opacity,
             flip=False,
             blend=clip.blend_mode,
+        )
+
+    def _draw_scripted_scenery(
+        self,
+        track: Track,
+        clip: Clip,
+        gpu_effects: tuple[Effect, ...],
+        frame: int,
+        rate: FrameRate,
+        depth: int,
+        below: Compositor | None,
+    ) -> None:
+        """スクリプトを積んだ風景の生成物を描く 風景を先に絵にしてからスクリプトへ渡す
+
+        風景は描くエフェクト（:func:`~sashimono.effects.scenery.with_scenery` が先頭に足す）が
+        GPU で描くので、CPU で作る絵は透明のまま 渡すとスクリプトは透明な画素を読み、描く
+        エフェクトを後から掛けるとスクリプトの書き換えを上書きする 描くエフェクトだけで 1 枚
+        描いて読み戻し、残りのエフェクトはスクリプトの後に掛ける（シーンや写しと同じ形）
+        """
+        drawings = tuple(effect for effect in gpu_effects if is_drawing(effect))
+        rest = tuple(effect for effect in gpu_effects if not is_drawing(effect))
+        bare = replace(clip, effects=drawings, opacity=AnimatedValue(1.0), blend_mode="normal")
+        layer = self._layer("scenery_scripted", depth)
+        outer = self._compositor
+        self._compositor = layer
+        try:
+            layer.begin((0.0, 0.0, 0.0, 0.0))
+            self._draw_clip(track, bare, frame, rate, depth, below=below)
+        finally:
+            self._compositor = outer
+        local_frame = frame - clip.timeline_start
+        # ストレートアルファで読む 事前乗算のまま渡すと、半透明の粒が暗くなる
+        self._draw_scripted(
+            track,
+            clip,
+            layer.read(straight=True),
+            rest,
+            local_frame,
+            rate,
+            clip.opacity.at(local_frame),
+            on_canvas=True,
+            below=below,
         )
 
     def _draw_spilling(

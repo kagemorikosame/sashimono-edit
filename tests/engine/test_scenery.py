@@ -32,6 +32,7 @@ from sashimono.core.timebase import FrameRate
 from sashimono.effects import registry
 from sashimono.effects.definition import EffectDefinition
 from sashimono.effects.scenery import (
+    CLOUDS,
     FLARE,
     LENS_FLARE,
     PREVIEW_RAIN_PASSES,
@@ -622,6 +623,42 @@ class TestStoredDrawings:
         assert [effect.kind for effect in drawn.effects] == ["blur"]
         assert drawn.after_effects == ()
 
+    def test_a_drawing_stored_in_a_group_control_is_not_handed_down(self) -> None:
+        """グループ制御は元のトラックの物を当てるので with_scenery を通らない 当てると対象の
+        クリップの絵を読まずに上書きし、元の絵が消える"""
+        from sashimono.effects.sources import GROUP, TEXT
+        from sashimono.engine.render.groups import grouped
+
+        blur = registry.require("blur").create()
+        stored = Effect(kind=drawing_kind(SNOW.kind), params=dict(SNOW.create().params))
+        group = Clip(timeline_start=0, duration=120, source=GROUP.create(), effects=(stored, blur))
+        target = Clip(timeline_start=0, duration=120, source=TEXT.create(text="字"))
+        track = Track(kind=TrackKind.VIDEO, clips=(group,))
+        handed = grouped(target, [(track, group)], 10)
+        assert [effect.kind for effect in handed.effects] == ["blur"]
+
+    def test_saved_limits_do_not_thin_the_export(self) -> None:
+        """描く回数の上限と拡散の上限は描く側が決める ファイルの生成物に書かれた物を写すと、
+        軽くする指定の無い書き出しでも雨の一部が描かれない"""
+        from sashimono.effects import scenery
+
+        clean = RAIN.create(count=20000.0, spread=180.0)
+        saved = replace(
+            clean,
+            params={
+                **clean.params,
+                SPREAD_LIMIT: AnimatedValue(0.0),
+                scenery.PASS_LIMIT: 1,
+                scenery.CELL_SCALE: AnimatedValue(4.0),
+            },
+        )
+        exported = with_scenery(_clip(saved), (192, 108)).effects[0]
+        assert SPREAD_LIMIT not in exported.params
+        assert scenery.PASS_LIMIT not in exported.params
+        expected = with_scenery(_clip(clean), (192, 108)).effects[0]
+        assert exported.params == expected.params
+        assert rain_passes(exported.params) == rain_passes(expected.params)
+
     def test_a_scenery_clip_draws_only_its_own_drawing(self) -> None:
         """保存された描くエフェクトを残すと、上限の付かない雨がもう 1 枚重なる"""
         stored = Effect(kind=drawing_kind(RAIN.kind), params=dict(RAIN.create().params))
@@ -629,6 +666,42 @@ class TestStoredDrawings:
         drawings = [effect for effect in drawn.effects if effect.kind == drawing_kind(RAIN.kind)]
         assert len(drawings) == 1
         assert drawings[0].params[SPREAD_LIMIT] is not None
+
+
+def test_a_script_on_scenery_moves_the_drawn_picture(gl_context: OffscreenGLContext) -> None:
+    """風景に積んだスクリプトは、描いた風景を受け取る 透明な絵を渡して後から風景を描くと、
+    スクリプトが画素を読めず、動かした結果も描く所が上書きして消す"""
+    from sashimono.compat.aviutl import catalog as catalog_module
+    from sashimono.compat.aviutl.catalog import ScriptCatalog, set_script_catalog
+    from sashimono.core.commands import AddClip, AddTrack
+
+    saved = catalog_module._catalog
+    catalog = ScriptCatalog(roots=())
+    catalog.add_text("aviutl:試験.anm:寄せる", "obj.ox = 40")
+    set_script_catalog(catalog)
+    try:
+        pictures = []
+        for effects in ((), (registry.require("aviutl:試験.anm:寄せる").create(),)):
+            clip = Clip(timeline_start=0, duration=30, source=CLOUDS.create(), effects=effects)
+            track = Track(TrackKind.VIDEO, "V1")
+            settings = ProjectSettings(width=96, height=96, frame_rate=FrameRate(30))
+            project = AddTrack(track).apply(Project.create(settings))
+            project = AddClip(track.id, clip).apply(project)
+            renderer = FrameRenderer(project, context=gl_context)
+            try:
+                pictures.append(renderer.render(5).astype(int))
+            finally:
+                renderer.close()
+    finally:
+        # 戻さないと、後の試験の script_catalog() が試験用の空の一覧を返す
+        catalog_module._catalog = saved
+        if saved is not None:
+            saved.register_all()
+    still, moved = pictures
+    assert still[:, :56, :3].any()
+    # 右へ 40 画素寄せた絵 左の 40 列は何も無く、残りは元の絵の左側
+    assert not moved[:, :40, :3].any()
+    assert np.abs(moved[:, 40:, :3] - still[:, :56, :3]).max() <= 1
 
 
 def test_the_light_rain_preference_defaults_on() -> None:

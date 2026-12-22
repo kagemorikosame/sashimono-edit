@@ -134,6 +134,10 @@ class LookThumbnails(QObject):
         #: 止めの合図を入れたが、まだ描きかけの 1 枚を描いている走り係
         #: 走っている QThread を捨てると落ちるので、走り終えるまで持っておく
         self._retired: set[LookWorker] = set()
+        #: 手放した走り係が走り終えるまで預かる頼み（鍵, 描く物）
+        #: 待たずに次の走り係を立てると、設定を変えるたびに GPU のコンテキストと描画係が
+        #: 1 組ずつ増え、同じ棚が描く係を幾つも抱える 走っている係は 1 つに保つ
+        self._queued: list[tuple[str, Item]] = []
 
     # --- 外から ---
 
@@ -203,9 +207,11 @@ class LookThumbnails(QObject):
         key = self.key_for(item)
         if key in self._pending or self.cached(item) is not None:
             return key
-        worker = self._ensure_worker()
         self._pending[key] = self.simple
-        worker.submit(key, item)
+        if self._retired:
+            self._queued.append((key, item))
+            return key
+        self._ensure_worker().submit(key, item)
         return key
 
     def release(self) -> None:
@@ -217,6 +223,7 @@ class LookThumbnails(QObject):
         worker = self._worker
         self._worker = None
         self._pending.clear()
+        self._queued.clear()
         if worker is not None:
             worker.drawn.disconnect(self._on_drawn)
             worker.gpu_failed.disconnect(self._on_gpu_failed)
@@ -236,6 +243,8 @@ class LookThumbnails(QObject):
         worker = self._worker
         self._worker = None
         self._pending.clear()
+        # 預かっていた頼みの鍵は前の描き方の物 次に見えたときに今の鍵で頼み直される
+        self._queued.clear()
         if worker is None:
             return
         worker.drawn.disconnect(self._on_drawn)
@@ -251,6 +260,13 @@ class LookThumbnails(QObject):
             # finished は run を抜ける所で出る スレッドが閉じ切るまでの短い間だけ待つ
             worker.wait()
             self._forget_retired(worker)
+            if not self._retired and self._queued:
+                # 前の係が走り終えたので、預かった頼みを次の係へ渡す
+                queued, self._queued = self._queued, []
+                successor = self._ensure_worker()
+                for key, item in queued:
+                    if key in self._pending:
+                        successor.submit(key, item)
 
     def _forget_retired(self, worker: LookWorker) -> None:
         if worker not in self._retired:
