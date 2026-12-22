@@ -15,8 +15,10 @@
 1 枚にすると、グループの中でぼかしを掛けたときに隣り合う物の境目がにじみ合い、合成モードや
 上のクリップの切り抜き（``clip_to_below``）の相手も変わる
 
-グループ制御の値はグループ制御の時刻で読み、その時刻の止まった値にして当てる
-クリップの時刻で読むと、グループ制御の頭とクリップの頭がずれているときに動きがずれる
+グループ制御の値はグループ制御の時刻で読む キーフレームは、グループ制御の頭とクリップの頭の
+差だけずらしてクリップの時刻に直して当てる ずらさずにクリップの時刻で読むと、頭がずれている
+ときに動きがずれる 今の時刻の止まった値にすると、前の時刻を読むモーションブラーがグループの
+動きを見られず、グループだけを動かした物がぶれない
 """
 
 from __future__ import annotations
@@ -42,13 +44,14 @@ def grouped(clip: Clip, groups: Sequence[tuple[Track, Clip]], frame: int) -> Cli
     factor = 1.0
     for _, group in groups:
         local = frame - group.timeline_start
+        shift = group.timeline_start - clip.timeline_start
         for effect in group.effects:
             if not effect.enabled:
                 continue
-            frozen = replace(effect, params=_frozen(effect.params, local))
+            moved = replace(effect, params=_shifted(effect.params, shift))
             # 反転と配置は固定の欄のまま足す 部分フィルタの範囲は固定の欄の手前で閉じるので、
             # ふつうのエフェクトとして足すと、クリップの部分フィルタの中でだけ動く
-            (placements if effect.fixed else loose).append(frozen)
+            (placements if effect.fixed else loose).append(moved)
         factor *= group.opacity.at(local)
     effects = list(clip.effects)
     at = loose_slot(effects)
@@ -58,9 +61,20 @@ def grouped(clip: Clip, groups: Sequence[tuple[Track, Clip]], frame: int) -> Cli
     return replace(clip, effects=tuple(effects), opacity=_scaled(clip.opacity, factor))
 
 
-def _frozen(params: dict[str, ParamValue], local: int) -> dict[str, ParamValue]:
+def _shifted(params: dict[str, ParamValue], shift: int) -> dict[str, ParamValue]:
+    """キーフレームを ``shift`` フレーム後ろへずらした欄（グループの時刻からクリップの時刻へ）
+
+    どの時刻で読んでも、グループ制御の時刻で読んだ値と同じ キーの無い値はそのまま
+    """
+    if shift == 0:
+        return params
     return {
-        name: AnimatedValue(value.at(local)) if isinstance(value, AnimatedValue) else value
+        name: replace(
+            value,
+            keyframes=tuple(replace(key, frame=key.frame + shift) for key in value.keyframes),
+        )
+        if isinstance(value, AnimatedValue) and value.keyframes
+        else value
         for name, value in params.items()
     }
 

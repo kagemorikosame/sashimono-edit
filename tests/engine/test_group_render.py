@@ -243,3 +243,33 @@ def test_an_outer_group_moves_an_as_one_group(
     )
     direct = _render(gl_context, picture, _object(picture, pos_x=50.0))
     _same(nested, direct)
+
+
+def test_the_motion_blur_sees_the_group_moving(
+    gl_context: OffscreenGLContext, picture: MediaItem
+) -> None:
+    # グループだけを動かしてもクリップのモーションブラーでぶれる 前はグループの欄を今の時刻の
+    # 止まった値にして当てていて、前の時刻を読むブラーが止まっていると決め、何も描かなかった
+    # クリップはグループより 3 フレーム遅く始める（頭の差だけキーをずらして読む）
+    blur = registry.require("motion_blur").create(shutter=2.0, samples=16)
+    own = replace(_object(picture), timeline_start=3, duration=7)
+    own = replace(own, effects=(blur, *own.effects))
+    grouped = _render(gl_context, picture, _moving_x(_group()), own, frame=7)
+    motion = AnimatedValue(
+        keyframes=(Keyframe(frame=-3, value=-80.0), Keyframe(frame=6, value=80.0))
+    )
+    direct_clip = replace(
+        own,
+        effects=tuple(
+            effect.with_param("pos_x", motion)
+            if effect.fixed and effect.kind == TRANSFORM_EFFECT_KIND
+            else effect
+            for effect in own.effects
+        ),
+    )
+    direct = _render(gl_context, picture, direct_clip, frame=7)
+    _same(grouped, direct)
+    sharp = _render(
+        gl_context, picture, _moving_x(_group()), replace(own, effects=own.effects[1:]), frame=7
+    )
+    assert np.abs(grouped - sharp).max() > 20
