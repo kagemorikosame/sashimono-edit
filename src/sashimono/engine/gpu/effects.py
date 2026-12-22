@@ -29,6 +29,7 @@ from sashimono.effects.edges import (
     flip_affine,
     flipped_edges,
     inverse,
+    moves_picture,
     placed_edges,
     then,
     transform_affine,
@@ -1032,11 +1033,7 @@ class _Path:
 
 def _counts_for_motion(definition: EffectDefinition) -> bool:
     """モーションブラーの動きと支点に関わるエフェクトか"""
-    return (
-        definition.moves_edges in (transformed_edges, flipped_edges)
-        or definition.expands_object is not None
-        or definition.turns_object
-    )
+    return moves_picture(definition)
 
 
 def _even_moments(frame: float, shutter: float, count: int) -> list[float]:

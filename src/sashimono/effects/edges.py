@@ -14,6 +14,10 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from sashimono.effects.definition import EffectDefinition
 
 __all__ = [
     "EdgeStep",
@@ -21,6 +25,7 @@ __all__ = [
     "PictureEdges",
     "cropped_edges",
     "flipped_edges",
+    "moves_picture",
     "placed_edges",
     "staying_edges",
     "transformed_edges",
@@ -249,3 +254,16 @@ def inverse(move: Affine) -> Affine | None:
 def _clear_of(edge: float, soft: float) -> float:
     """縁から、混ざっていない最初の画素の真ん中までの長さ（大きい方が内）"""
     return math.ceil(edge + soft - 0.5 - _SLACK) + 0.5 - edge
+
+
+def moves_picture(definition: EffectDefinition) -> bool:
+    """絵の置き場所を動かすエフェクトか（配置・反転・範囲を広げる物・回す物）
+
+    モーションブラーはこれらの前の時刻の値から動きを求める グループ制御もこれらだけは
+    キーフレームのまま渡す（:mod:`sashimono.engine.render.groups`）
+    """
+    return (
+        definition.moves_edges in (transformed_edges, flipped_edges)
+        or definition.expands_object is not None
+        or definition.turns_object
+    )

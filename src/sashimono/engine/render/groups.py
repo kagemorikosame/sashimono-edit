@@ -15,10 +15,13 @@
 1 枚にすると、グループの中でぼかしを掛けたときに隣り合う物の境目がにじみ合い、合成モードや
 上のクリップの切り抜き（``clip_to_below``）の相手も変わる
 
-グループ制御の値はグループ制御の時刻で読む キーフレームは、グループ制御の頭とクリップの頭の
-差だけずらしてクリップの時刻に直して当てる ずらさずにクリップの時刻で読むと、頭がずれている
-ときに動きがずれる 今の時刻の止まった値にすると、前の時刻を読むモーションブラーがグループの
-動きを見られず、グループだけを動かした物がぶれない
+グループ制御の値はグループ制御の時刻で読み、その時刻の止まった値にして当てる
+クリップの時刻で読むと、グループ制御の頭とクリップの頭がずれているときに動きがずれる
+絵の置き場所を動かすエフェクト（:func:`~sashimono.effects.edges.moves_picture` 配置・反転・
+範囲を広げる物・回す物）だけは止めず、キーフレームを頭の差だけずらしてクリップの時刻に直す
+止めると前の時刻を読むモーションブラーがグループの動きを見られず、グループだけを動かした物が
+ぶれない ほかのエフェクトは止めたまま（キーの付いた値を一度に読む所 前からの色の位置や、
+何もしない値を飛ばす判定が、前と同じ絵を出す）
 """
 
 from __future__ import annotations
@@ -28,6 +31,8 @@ from dataclasses import replace
 
 from sashimono.core.commands.fixed import loose_slot
 from sashimono.core.model import AnimatedValue, Clip, Effect, ParamValue, Track
+from sashimono.effects import registry
+from sashimono.effects.edges import moves_picture
 
 __all__ = ["grouped"]
 
@@ -48,10 +53,16 @@ def grouped(clip: Clip, groups: Sequence[tuple[Track, Clip]], frame: int) -> Cli
         for effect in group.effects:
             if not effect.enabled:
                 continue
-            moved = replace(effect, params=_shifted(effect.params, shift))
+            definition = registry.get(effect.kind)
+            params = (
+                _shifted(effect.params, shift)
+                if definition is not None and moves_picture(definition)
+                else _frozen(effect.params, local)
+            )
+            applied = replace(effect, params=params)
             # 反転と配置は固定の欄のまま足す 部分フィルタの範囲は固定の欄の手前で閉じるので、
             # ふつうのエフェクトとして足すと、クリップの部分フィルタの中でだけ動く
-            (placements if effect.fixed else loose).append(moved)
+            (placements if effect.fixed else loose).append(applied)
         factor *= group.opacity.at(local)
     effects = list(clip.effects)
     at = loose_slot(effects)
@@ -59,6 +70,13 @@ def grouped(clip: Clip, groups: Sequence[tuple[Track, Clip]], frame: int) -> Cli
     # 近いグループから足す 内側のグループで動かした物を、外側のグループがさらに動かす
     effects.extend(placements)
     return replace(clip, effects=tuple(effects), opacity=_scaled(clip.opacity, factor))
+
+
+def _frozen(params: dict[str, ParamValue], local: int) -> dict[str, ParamValue]:
+    return {
+        name: AnimatedValue(value.at(local)) if isinstance(value, AnimatedValue) else value
+        for name, value in params.items()
+    }
 
 
 def _shifted(params: dict[str, ParamValue], shift: int) -> dict[str, ParamValue]:
