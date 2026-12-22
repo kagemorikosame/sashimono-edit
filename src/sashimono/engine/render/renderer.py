@@ -6,11 +6,12 @@
 
 from __future__ import annotations
 
+import itertools
 import math
 from collections import OrderedDict
 from collections.abc import Collection, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from pathlib import Path
 
@@ -501,6 +502,36 @@ class RenderQuality:
 FULL_QUALITY = RenderQuality(1)
 
 
+#: 丸める前の入れ物を要る効果（種類と効き方） AviUtl2 と同じエッジ抽出は、縁の画素を絵が
+#: どれだけ覆うかで不透明度を割り戻してから境を読む
+_EXACT_KINDS: frozenset[tuple[str, str]] = frozenset({("edge_detect", "aviutl")})
+
+#: 丸める前の入れ物を覚えておく本数
+_EXACT_LIMIT = 64
+
+
+def _touches_edge(box: _Box, image: np.ndarray) -> bool:
+    """色の付いた範囲が絵の 4 辺のどれかに触れているか"""
+    height, width = int(image.shape[0]), int(image.shape[1])
+    return box[0] <= 0 or box[1] <= 0 or box[2] >= width or box[3] >= height
+
+
+def _text_of(source: GeneratedSource) -> str | None:
+    """テキストの本文（埋め込みの Lua を走らせた後の物） テキストでなければ ``None``"""
+    text = source.params.get("text") if source.kind == "text" else None
+    return text if isinstance(text, str) else None
+
+
+def _needs_exact(effect: Effect) -> bool:
+    """丸める前の入れ物を要る効果か（:data:`_EXACT_KINDS`）"""
+    manner = effect.params.get("manner")
+    return effect.enabled and isinstance(manner, str) and (effect.kind, manner) in _EXACT_KINDS
+
+
+#: 作った絵の番号（:attr:`_Made.serial`）
+_MADE_SERIALS = itertools.count(1)
+
+
 @dataclass(slots=True)
 class _Made:
     """作って覚えた絵 1 枚ぶん（:meth:`FrameRenderer._generate`）"""
@@ -519,6 +550,14 @@ class _Made:
     #: 位置だけが動くテキスト（:meth:`FrameRenderer._moving_text`）で、字の絵を置いた所
     #: （左, 上, 幅, 高さ） 次のコマはこの所だけを消して絵を使い回す それ以外の絵は ``None``
     sprite_at: tuple[int, int, int, int] | None = None
+    #: 描いた本文（埋め込みの Lua を走らせた後） 丸める前の入れ物を測る絵
+    #: （:meth:`FrameRenderer._exact_box`）は Lua を走らせ直さずこれを使う
+    #: テキストでなければ ``None``
+    text: str | None = None
+    #: 作った順の番号 丸める前の入れ物の覚え（:meth:`FrameRenderer._exact_box`）の鍵
+    #: 鍵（設定とフレーム）が同じでも、作り直した絵（音声の素材を復旧した波形など）は別の番号に
+    #: なり、前の絵で測った範囲を使い続けない
+    serial: int = field(default_factory=lambda: next(_MADE_SERIALS))
 
 
 class FrameRenderer:
@@ -584,8 +623,14 @@ class FrameRenderer:
         self._grab: Framebuffer | None = None
         #: クリップごとに作った絵 同じ設定と同じフレームなら作り直さない
         self._generated: OrderedDict[ClipId, _Made] = OrderedDict()
+        #: 丸める前の入れ物（:meth:`_exact_box`） 縮めた絵（:attr:`_Made.serial`）ごとに 1 つ
+        self._exact: OrderedDict[ClipId, tuple[int, Frame | None]] = OrderedDict()
         #: 位置だけが動くテキストの、位置を 0 にして描いた字の絵（#295 :meth:`_moving_text`）
         self._sprites = SpriteShelf()
+        #: 丸める前の入れ物を測るための、画面の画素で描いた字の絵（:meth:`_exact_box`）
+        #: 表示の棚と分ける 字の鍵は大きさの比を含むので、同じ棚に入れると縮めた字と等倍の字が
+        #: 毎フレーム入れ替わり、どちらも描き直しになる
+        self._measured_sprites = SpriteShelf()
         #: 入れ子のシーンを描く合成先 深さごとに 1 つ 使うまで作らない
         self._nested: dict[int, Compositor] = {}
         #: クリップを下のクリップの形で切り抜くときに使う合成先（役目と深さごと）
@@ -1194,6 +1239,7 @@ class FrameRenderer:
         # 覚えた移動軌跡の道も手放す 閉じたレンダラのぶんを次のプロジェクトまで残さない
         self._trail_paths.clear()
         self._sprites.clear()
+        self._measured_sprites.clear()
         for decoder in self._decoders.values():
             decoder.close()
         self._decoders.clear()
@@ -1282,13 +1328,18 @@ class FrameRenderer:
             )
             return
 
+        # 丸める前の入れ物は送る前に測る 測るときに縁取りの層のエフェクトを GPU で掛けるので、
+        # 送った後に測ると、この後に読むテクスチャの結び付きを変えうる
+        exact = self._exact_box(clip, image, gpu_effects, local_frame)
         texture = self._texture_for(track.id)
         texture.upload(image)
 
         screen_width, screen_height = self._compositor.width, self._compositor.height
         if _is_generated(clip) and (texture.width > screen_width or texture.height > screen_height):
             # 画面より大きく作った生成オブジェクト 縮めて収めず、画面の中心に等倍で置く
-            self._draw_oversized(texture, image, clip, gpu_effects, local_frame, rate, opacity)
+            self._draw_oversized(
+                texture, image, clip, gpu_effects, local_frame, rate, opacity, exact=exact
+            )
             return
 
         placement = self._media_placement(clip, texture)
@@ -1309,7 +1360,16 @@ class FrameRenderer:
             )
         if buffer is not None:
             self._draw_spilling(
-                texture, image, clip, gpu_effects, local_frame, rate, opacity, placement, buffer
+                texture,
+                image,
+                clip,
+                gpu_effects,
+                local_frame,
+                rate,
+                opacity,
+                placement,
+                buffer,
+                exact=exact,
             )
             return
 
@@ -1321,6 +1381,7 @@ class FrameRenderer:
             source_rect=placement.to_clip(self._compositor.width, self._compositor.height),
             duration=clip.duration,
             bounds=_placed_bounds(self._object_box_of(clip, image), image, placement),
+            exact_bounds=_placed_bounds(exact, image, placement),
         )
         # エフェクトを通した結果は画面いっぱいで GL の向き 収め直しも反転も要らない
         self._compositor.draw_handle(
@@ -1342,6 +1403,8 @@ class FrameRenderer:
         opacity: float,
         placement: Placement,
         buffer: tuple[int, int],
+        *,
+        exact: Frame | None = None,
     ) -> None:
         """画面からはみ出す大きさに置いた素材（画素で置いた 4K を 1080p の作品に置いた物、
         縦の作品に作り替えた横の動画 #334）を、はみ出した所ごとエフェクトに通して置く
@@ -1368,6 +1431,7 @@ class FrameRenderer:
             source_rect=inner.to_clip(width, height),
             duration=clip.duration,
             bounds=_placed_bounds(self._object_box_of(clip, image), image, inner),
+            exact_bounds=_placed_bounds(exact, image, inner),
             # 画面はバッファの真ん中 バッファの端を画面の端と見ると、縮めて画面に収めた絵の
             # 外周が暗いまま残る（#493）
             screen=(float(screen_width), float(screen_height)),
@@ -1490,6 +1554,72 @@ class FrameRenderer:
             return None
         return box, (int(image.shape[1]), int(image.shape[0]))
 
+    def _exact_box(
+        self,
+        clip: Clip,
+        image: np.ndarray,
+        gpu_effects: tuple[Effect, ...],
+        local_frame: int,
+    ) -> Frame | None:
+        """画質を落としたプレビューで、生成オブジェクトの入れ物を画素の格子へ丸める前の値
+        （``image`` の画素 左・上・右・下）
+
+        縮めて作った絵の色の付いた範囲は、縁の画素が半ば覆われていても丸ごと入れる 画面の画素で
+        作った絵の範囲を縮めれば、縁の画素を絵がどれだけ覆うかが分かる（:data:`_EXACT_KINDS`
+        の効果だけが使う） 画面の画素の絵は縮めた絵が変わったときだけ作り直す（動かない図形や
+        字幕なら 1 回） 要らないときは ``None``（``bounds`` と同じ）
+
+        画面の画素の絵は表示の絵と同じく縁取りの層のエフェクトまで掛けて作る（広げた影の分も
+        範囲に入れる） 覚えた絵と字の取り置きは変えない（:meth:`_generate` の ``keep``）
+        """
+        if self._scale == (1.0, 1.0) or not _is_generated(clip):
+            return None
+        if not any(_needs_exact(effect) for effect in gpu_effects):
+            return None
+        made = self._generated.get(clip.id)
+        if made is None or made.image is not image:
+            return None
+        hit = self._exact.get(clip.id)
+        if hit is not None and hit[0] == made.serial:
+            box = hit[1]
+        else:
+            screen = self._generate(
+                clip,
+                clip.timeline_start + local_frame,
+                self._project.rate,
+                screen=True,
+                keep=False,
+                text=made.text,
+            )
+            box = None
+            if screen is not None:
+                content = _content_box(screen)
+                # 範囲が絵の端に触れたら測らない 画面の画素の絵は一辺 MAX_CANVAS（8192）で切れる
+                # ので、切れた縁を範囲にすると、表示の絵には無い境をエッジ抽出が読む（解像度は
+                # 設定の画面で 8192 までだが、ファイルから読んだ作品は上限を通らない） 触れただけで
+                # 切れていない絵（画面いっぱいの図形）も、表示の範囲で読むのと同じ絵になる
+                if content is not None and _touches_edge(content, screen):
+                    content = None
+                if content is not None:
+                    # 2 つの絵は同じ所を真ん中に作る 大きさの比で割ると、はみ出す物に足す余白
+                    # （縮めても同じ画素数）のぶん範囲がずれるので、真ん中からの距離を縮める
+                    scale_x, scale_y = self._scale
+                    middle_x, middle_y = screen.shape[1] / 2.0, screen.shape[0] / 2.0
+                    to_x, to_y = image.shape[1] / 2.0, image.shape[0] / 2.0
+                    box = _merged_box(
+                        (
+                            to_x + (content[0] - middle_x) * scale_x,
+                            to_y + (content[1] - middle_y) * scale_y,
+                            to_x + (content[2] - middle_x) * scale_x,
+                            to_y + (content[3] - middle_y) * scale_y,
+                        ),
+                        made.framed,
+                    )
+            self._exact[clip.id] = (made.serial, box)
+            while len(self._exact) > _EXACT_LIMIT:
+                self._exact.popitem(last=False)
+        return box
+
     def _screen_extent(
         self, clip: Clip, frame: int
     ) -> tuple[tuple[float, float, float, float], tuple[int, int]] | None:
@@ -1591,6 +1721,8 @@ class FrameRenderer:
         local_frame: int,
         rate: FrameRate,
         opacity: float,
+        *,
+        exact: Frame | None = None,
     ) -> None:
         """画面より大きい絵を、画面の中心に等倍で置く
 
@@ -1619,6 +1751,7 @@ class FrameRenderer:
                 # 画面に収まる絵と同じ入れ物（AviUtl2 の組み方のテキストなら文字の枠も入れる）
                 # 色の付いた範囲だけにすると、はみ出す長さの字だけ効果の基準が変わる
                 bounds=self._object_box_of(clip, image),
+                exact_bounds=exact,
                 screen=(float(screen_width), float(screen_height)),
             )
             self._compositor.draw_handle(
@@ -2481,7 +2614,15 @@ class FrameRenderer:
         return self._decode(clip, frame, rate)
 
     def _generate(
-        self, clip: Clip, frame: int, rate: FrameRate, *, screen: bool = False, gpu: bool = True
+        self,
+        clip: Clip,
+        frame: int,
+        rate: FrameRate,
+        *,
+        screen: bool = False,
+        gpu: bool = True,
+        keep: bool = True,
+        text: str | None = None,
     ) -> np.ndarray | None:
         """素材を持たないクリップ（テキスト・図形）の絵を作る
 
@@ -2493,19 +2634,30 @@ class FrameRenderer:
         GL のコンテキストの外から呼ばれる :meth:`object_extent`）なら、描いて覚えた絵があれば
         それを返し、無ければ層のエフェクトを掛けずに作る（覚えない 覚えると、次に描くときに
         掛けた絵を作り直すことになり、選んでいる間は描くたびに 2 回作る）
+
+        ``keep`` が偽なら覚えた絵を読みも書きもしない（範囲を測るだけの絵 :meth:`_exact_box`）
+        覚えた絵は 1 クリップに 1 枚なので、測る絵で置き換えると表示の絵を毎フレーム作り直す
+        位置だけが動くテキストの字は、測る側の棚（:attr:`_measured_sprites`）に取り置く
+        本文に埋め込みの Lua があっても走らせ直さず、表示の絵を描いたときの本文 ``text`` を使う
+        Lua の状態は描く物すべてで共有なので、走らせ直すと測った本文が表示と違ったり、走らせた
+        跡が後のクリップに見えたりする 本文が無ければ測らない（``None``）
         """
         source = clip.source
         if source is None:
             return None
         local_frame = frame - clip.timeline_start
-        text = source.params.get("text") if source.kind == "text" else None
-        if isinstance(text, str) and has_embedded(text):
+        spoken = source.params.get("text") if source.kind == "text" else None
+        if isinstance(spoken, str) and has_embedded(spoken) and not keep:
+            if text is None:
+                return None
+            source = source.with_param("text", text)
+        elif isinstance(spoken, str) and has_embedded(spoken):
             # 埋め込んだ Lua は描くたびに走らせる 時刻で数え上げる字幕のように、
             # フレームごとに文字が変わるため
             stage = self._script_stage()
             if stage is not None:
                 expanded = stage.expand_text(
-                    text,
+                    spoken,
                     frame=local_frame,
                     fps=float(rate.fps),
                     duration=clip.duration,
@@ -2526,7 +2678,22 @@ class FrameRenderer:
         width, height = source_canvas(
             source, *canvas, frame=local_frame, scale=scale, fps=float(rate.fps)
         )
-        moved = self._moving_text(clip, source, local_frame, rate, (width, height), scale, gpu=gpu)
+        # 測る絵で縁取りの層のエフェクトを掛けきれなかった印（:meth:`_stroke_baker`）
+        # 表示の絵とは違う層で求めた範囲を使わないよう、立ったら測らない（``None``）
+        failed: list[bool] | None = None if keep else []
+        moved = self._moving_text(
+            clip,
+            source,
+            local_frame,
+            rate,
+            (width, height),
+            scale,
+            gpu=gpu,
+            keep=keep,
+            failed=failed,
+        )
+        if failed:
+            return None
         if moved is not None:
             return moved
         # 同じ絵をもう一度作らない テキストは 1 枚で数ミリ秒かかり、動かない字幕を
@@ -2556,13 +2723,13 @@ class FrameRenderer:
             else None,
             _fingerprint(source.params),
         )
-        cached = self._generated.get(clip.id)
+        cached = self._generated.get(clip.id) if keep else None
         if cached is not None and cached.key == key:
             return cached.image
         baked = has_stroke_effects(source)
         stroke_effects = None
         if baked and gpu:
-            stroke_effects = self._stroke_baker(clip, local_frame, rate, scale)
+            stroke_effects = self._stroke_baker(clip, local_frame, rate, scale, failed=failed)
         heard = self._waveform_audio(clip, source, local_frame, rate)
         image, framed = render_source_framed(
             source,
@@ -2577,13 +2744,15 @@ class FrameRenderer:
             scale=scale,
             stroke_effects=stroke_effects,
         )
-        if image is not None and baked and not gpu:
+        if failed:
+            return None
+        if image is not None and ((baked and not gpu) or not keep):
             return image
         if image is not None:
             self._generated.pop(clip.id, None)
             screen_width, screen_height = self._project.settings.resolution
             _make_room(self._generated, image, screen_width * screen_height * 4)
-            self._generated[clip.id] = _Made(key, image, framed)
+            self._generated[clip.id] = _Made(key, image, framed, text=_text_of(source))
         return image
 
     def _moving_text(
@@ -2596,6 +2765,8 @@ class FrameRenderer:
         scale: tuple[float, float],
         *,
         gpu: bool,
+        keep: bool = True,
+        failed: list[bool] | None = None,
     ) -> np.ndarray | None:
         """位置だけが動くテキストの ``canvas`` の大きさの絵 当てはまらなければ ``None``（#295）
 
@@ -2606,6 +2777,10 @@ class FrameRenderer:
         層のエフェクトを持つ字で ``gpu`` が偽（:meth:`_generate`）なら、覚えた絵が無ければ
         描かずに ``None`` を返す（呼ぶ側が今までどおり掛けずに作る） 掛けずに描いた絵を
         覚えると、その端数の位置へ来るたびに縁のエフェクトが抜けた字が出る
+
+        ``keep`` が偽（範囲を測るだけ :meth:`_generate`）なら、覚えた絵を読みも書きもせず、
+        字は表示と別の棚（:attr:`_measured_sprites`）に取り置く ``failed`` は
+        :meth:`_stroke_baker` へ渡す印 立ったら字を取り置かずに ``None`` を返す
         """
         still = _still_text(source)
         if still is None:
@@ -2626,10 +2801,11 @@ class FrameRenderer:
         # 読む音の所（:data:`_HEARD_AT`）は空にしておく 字は音を読まないので、音の無い波形が
         # あっても捨てない
         key = ("moving", sprite_key, spot, canvas, None, ())
-        cached = self._generated.get(clip.id)
+        cached = self._generated.get(clip.id) if keep else None
         if cached is not None and cached.key == key:
             return cached.image
-        sprite = self._sprites.get(clip.id, sprite_key, spot.cell)
+        shelf = self._sprites if keep else self._measured_sprites
+        sprite = shelf.get(clip.id, sprite_key, spot.cell)
         if sprite is None:
             baked = has_stroke_effects(still)
             if baked and not gpu:
@@ -2645,20 +2821,24 @@ class FrameRenderer:
                 duration=clip.duration,
                 scale=scale,
                 stroke_effects=(
-                    self._stroke_baker(clip, local_frame, rate, scale) if baked else None
+                    self._stroke_baker(clip, local_frame, rate, scale, failed=failed)
+                    if baked
+                    else None
                 ),
             )
-            if drawn is None:
+            if drawn is None or failed:
                 return None
             sprite = Sprite(drawn, framed, _content_box(drawn))
             screen_width, screen_height = self._project.settings.resolution
             budget = screen_width * screen_height * 4 * MAX_SPRITE_SCREENS
-            self._sprites.put(clip.id, sprite_key, spot.cell, sprite, budget)
+            shelf.put(clip.id, sprite_key, spot.cell, sprite, budget)
         # 前のコマに置いた絵があれば、置いた所だけを消して使い回す
         reuse = None
         if cached is not None and cached.sprite_at is not None:
             reuse = (cached.image, cached.sprite_at)
         image, framed, box, known = sprite.placed(spot.offset, canvas, reuse)
+        if not keep:
+            return image
         self._generated.pop(clip.id, None)
         screen_width, screen_height = self._project.settings.resolution
         _make_room(self._generated, image, screen_width * screen_height * 4)
@@ -2671,18 +2851,30 @@ class FrameRenderer:
             box=box,
             scanned=known,
             sprite_at=(*spot.offset, *size),
+            text=_text_of(source),
         )
         return image
 
     def _stroke_baker(
-        self, clip: Clip, local_frame: int, rate: FrameRate, scale: tuple[float, float]
+        self,
+        clip: Clip,
+        local_frame: int,
+        rate: FrameRate,
+        scale: tuple[float, float],
+        *,
+        failed: list[bool] | None = None,
     ) -> StrokeEffects:
         """縁取りの層の絵に、その層のエフェクトを GPU で掛ける手（#273）
 
         掛ける係はスクリプトの焼き込みと同じ物を使う 描画の作業場を使うと、描いている
         途中のクリップの絵を壊す 画質を落としたプレビューでは、画素で決める設定を合成の
         画素へ縮めて掛ける（層の絵も縮めて描いてある）
+
+        ``failed`` を渡すと（範囲を測る絵 :meth:`_exact_box`）、層を掛けきれないとき（作業場の
+        上限を超える・余白を縮めないと収まらない）はレポートへ何も残さず ``failed`` へ印を足す
+        縮めた表示の絵は上限に収まって掛けられているので、残すと利用者へ誤って知らせる
         """
+        too_large = None if failed is None else (lambda: failed.append(True))
 
         def bake(image: np.ndarray, effects: tuple[Effect, ...]) -> np.ndarray:
             with self._context:
@@ -2693,6 +2885,7 @@ class FrameRenderer:
                     fps=float(rate.fps),
                     duration=clip.duration,
                     pixel_scale=scale[0],
+                    too_large=too_large,
                 )
 
         return bake

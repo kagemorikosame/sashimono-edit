@@ -70,6 +70,8 @@ FORMAT_NAME = "sashimono-preset"
 #: 版 4 でエフェクトの効き方の欄（``manner`` #597 #598 #602）を足した 0.2.9 までの本体は
 #: 欄を知らずに捨て、AviUtl2 と同じ効き方のグローやノイズを標準の効き方で黙って当てる
 #: 標準でない効き方を選んだエフェクトを持つ物だけ版 4 で書く 版 3 は 0.2.9 が書いたので足さない
+#: 同じ版 4 で点滅・振動・震える・砕け散る・リール回転・エッジ抽出の効き方と
+#: 粒子化（#600 #604）も足した
 FORMAT_VERSION = 4
 #: グラデーションを使う（効き方は標準の）プリセットを書く版
 _GRADIENT_VERSION = 3
@@ -331,16 +333,30 @@ _MANNERS: dict[str, frozenset[str]] = {
     "glow": frozenset({"aviutl_glow", "aviutl_light"}),
     "noise": frozenset({"aviutl"}),
     "color_shift": frozenset({"aviutl"}),
+    # #600 #604 点滅・振動と震える・砕け散る・リール回転・エッジ抽出
+    "repeat_opacity": frozenset({"aviutl"}),
+    "random_move": frozenset({"aviutl", "aviutl_tremble"}),
+    "crash": frozenset({"aviutl"}),
+    "reel_spin": frozenset({"aviutl"}),
+    "edge_detect": frozenset({"aviutl"}),
+    # #605 #606 起き上がって登場・何処からともなく登場
     "inout_getup": frozenset({"aviutl"}),
     "inout_blur": frozenset({"aviutl"}),
 }
 
+#: 版 4 で足したエフェクトの種類 0.2.9 までの本体は知らない種類を黙って描かないので、
+#: 持つプリセットは版 4 で書き、前の版には新しい形式として読ませない（粒子化 #600）
+_NEW_KINDS = frozenset({"dissolve"})
+
 
 def _has_manner(effect: Effect) -> bool:
-    """標準でない効き方（AviUtl2 と同じ効き方 #597 #598 #602）を選んだエフェクトか
+    """標準でない効き方（AviUtl2 と同じ効き方 #597〜#606）を選んだエフェクトか
+    版 4 で足した種類（:data:`_NEW_KINDS`）も同じく版 4 で書く
 
     前の版は ``manner`` を知らずに捨て、標準の効き方で違う絵を黙って当てる
     """
+    if effect.kind in _NEW_KINDS:
+        return True
     manner = effect.params.get("manner")
     return isinstance(manner, str) and manner in _MANNERS.get(effect.kind, frozenset())
 
