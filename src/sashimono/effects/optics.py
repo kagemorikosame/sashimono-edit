@@ -1036,9 +1036,12 @@ void main() {
     bool outside = u_edge_known
         && (at.x < u_edges.x || at.y < u_edges.y || at.x > u_edges.z || at.y > u_edges.w
             || (u_quad_known && !in_quad(at)));
-    vec4 colour = outside ? vec4(1.0, 1.0, 1.0, 0.0)
-        : (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) ? vec4(0.0)
+    // 板の外でも入力の透明度は読む 回して描いた板の輪郭は外へ半透明の画素がはみ出すので、
+    // 不透明の白にすると輪郭の外に白い線が付く 白にするのは色だけで、透明度は 1 - 入力
+    // 入力が読めない所（uv がバッファの外）は何も無い所なので、透明として読む
+    vec4 colour = (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) ? vec4(0.0)
         : texture(u_texture, uv);
+    if (outside) colour.rgb = vec3(1.0);
     colour.a = 1.0 - colour.a;
     frag_color = colour;
 }

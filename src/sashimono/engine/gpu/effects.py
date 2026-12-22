@@ -23,9 +23,8 @@ from sashimono.effects.definition import object_pivot, turned_object
 from sashimono.effects.edges import (
     EdgeStep,
     PictureEdges,
-    cropped_edges,
+    moved_board,
     placed_edges,
-    staying_edges,
 )
 from sashimono.effects.retouch import OFFSCREEN_KIND
 from sashimono.effects.sampling import AREA_SAMPLING
@@ -125,7 +124,7 @@ class EffectProcessor:
         self._edges: PictureEdges | None = None
         #: 置いた板の四隅（画素、GL の向き 左上・右上・右下・左下） 回した板の縁の内外を形で
         #: 見分ける（u_quad） 縁（u_edges）は外接の四角なので、斜めの板の角の外も縁の中になる
-        #: 板を動かす物の後は追わない（None）
+        #: 板を運べない物（粒・ぼかし・奥への傾き）の後は追わない（None :func:`moved_board`）
         self._board: tuple[tuple[float, float], ...] | None = None
         #: 画面の大きさを知らない絵（:data:`OFF_SCREEN`）か 印の (0, 0) は空の画面ではない
         #: 空の四角として扱うと、オフスクリーン描画が画面の外としてバッファをすべて消す
@@ -482,16 +481,13 @@ class EffectProcessor:
             if not definition.keeps_content
             else self._picture_box
         )
-        self._move_edges(definition, effect, frame)
+        step = self._edge_step(definition, effect, frame)
+        self._move_edges(definition, step)
+        if self._board is not None and not definition.keeps_content:
+            # 縁と同じ手掛かり（掛ける前の入れ物と置いた範囲）で四隅も運ぶ
+            self._board = moved_board(definition.moves_edges, self._board, step)
         self._picture_box = moved_picture
         self._grow_object(definition, effect, frame)
-        if not definition.keeps_content and definition.moves_edges not in (
-            staying_edges,
-            cropped_edges,
-        ):
-            # 板を動かす物（変形・裏返し・透明度の反転）の後の四隅は追わない 切るだけなら
-            # 板の形の中で縁（u_edges）が狭まるので、両方で見ればよい
-            self._board = None
         if not definition.keeps_content:
             if self._edges is not None and definition.moves_edges is None:
                 # 縁をどう動かしたか分からない物（粒・ぼかし）の後の縁は、当てにしない
@@ -607,14 +603,14 @@ class EffectProcessor:
             screen = definition.screen_before(screen, self._edge_step(definition, effect, frame))
         return (0.0, 0.0, 0.0, 0.0) if screen is None else screen.box
 
-    def _move_edges(self, definition: EffectDefinition, effect: Effect, frame: int) -> None:
+    def _move_edges(self, definition: EffectDefinition, step: EdgeStep) -> None:
         """縁を動かすエフェクトの後で、絵の縁を動かす
 
         ``u_object`` が広がる前に呼ぶ シェーダは広がる前の範囲で支点を決めている
         """
         if definition.moves_edges is None or self._edges is None:
             return
-        moved = definition.moves_edges(self._edges, self._edge_step(definition, effect, frame))
+        moved = definition.moves_edges(self._edges, step)
         # 桁の外の値（壊れたファイル）は掛け算で無限になる 次の変形が画素へ丸めるときに
         # 例外になり、そのコマの描画が止まるので、追うのをやめる
         if moved is not None and not all(map(math.isfinite, (*moved.box, *moved.soft))):

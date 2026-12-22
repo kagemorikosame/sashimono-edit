@@ -22,12 +22,15 @@ __all__ = [
     "cropped_edges",
     "flipped_edges",
     "inverted_edges",
+    "moved_board",
     "placed_edges",
     "staying_edges",
     "transformed_edges",
 ]
 
 _Box = tuple[float, float, float, float]
+#: 置いた板の四隅（合成の画素 Y は上が正）
+_Corners = tuple[tuple[float, float], ...]
 
 #: 画素の真ん中に乗ったかを見るときの遊び 計算の誤差で 1 画素隣を縁と取り違えないため
 _SLACK = 0.001
@@ -160,25 +163,10 @@ def transformed_edges(edges: PictureEdges, step: EdgeStep) -> PictureEdges | Non
     """
     if step.number("rotation_x") != 0.0 or step.number("rotation_y") != 0.0:
         return None
-    angle = math.radians(-step.number("rotation"))
-    c, s = math.cos(angle), math.sin(angle)
+    moved, zoom, (c, s) = _transform(step)
     if min(abs(c), abs(s)) > 1e-5:
         return None
     sideways = abs(c) <= 1e-5
-
-    whole = max(step.number("scale") / 100.0, 0.0001)
-    zoom = (
-        max(step.number("scale_x") / 100.0, 0.0001) * whole,
-        max(step.number("scale_y") / 100.0, 0.0001) * whole,
-    )
-    anchor = step.pivot()
-    shift = [step.number("pos_x"), step.number("pos_y")]
-    if step.checked("move_to_pivot"):
-        shift = [shift[axis] - (anchor[axis] - step.center[axis]) for axis in (0, 1)]
-
-    def moved(x: float, y: float) -> tuple[float, float]:
-        x, y = (x - anchor[0]) * zoom[0], (y - anchor[1]) * zoom[1]
-        return (anchor[0] + shift[0] + c * x - s * y, anchor[1] + shift[1] + s * x + c * y)
 
     first, second = moved(*edges.box[:2]), moved(*edges.box[2:])
     box = (
@@ -203,6 +191,56 @@ def transformed_edges(edges: PictureEdges, step: EdgeStep) -> PictureEdges | Non
         lands = across + 2 if high == forward else across
         soft[lands] = max((reach + spread) * zoom[axis], 0.5)
     return replace(edges, box=box, soft=(soft[0], soft[1], soft[2], soft[3]))
+
+
+def _transform(
+    step: EdgeStep,
+) -> tuple[Callable[[float, float], tuple[float, float]], tuple[float, float], tuple[float, float]]:
+    """変形が点を運ぶ先を返す関数と、拡大率（横・縦）と、回転の cos・sin 傾けない変形だけ"""
+    angle = math.radians(-step.number("rotation"))
+    c, s = math.cos(angle), math.sin(angle)
+    whole = max(step.number("scale") / 100.0, 0.0001)
+    zoom = (
+        max(step.number("scale_x") / 100.0, 0.0001) * whole,
+        max(step.number("scale_y") / 100.0, 0.0001) * whole,
+    )
+    anchor = step.pivot()
+    shift = [step.number("pos_x"), step.number("pos_y")]
+    if step.checked("move_to_pivot"):
+        shift = [shift[axis] - (anchor[axis] - step.center[axis]) for axis in (0, 1)]
+
+    def moved(x: float, y: float) -> tuple[float, float]:
+        x, y = (x - anchor[0]) * zoom[0], (y - anchor[1]) * zoom[1]
+        return (anchor[0] + shift[0] + c * x - s * y, anchor[1] + shift[1] + s * x + c * y)
+
+    return moved, zoom, (c, s)
+
+
+def moved_board(moves: MoveEdges | None, board: _Corners, step: EdgeStep) -> _Corners | None:
+    """縁を ``moves`` で動かすエフェクトの後の、置いた板の四隅 追えなければ ``None``
+
+    四隅は透明度の反転が板の形の外を白にするのに使う（:data:`sashimono.effects.optics` の 反転）
+    捨てると斜めの板の角の外が外接の四角の中で黒くなるので、運べる物は運ぶ
+    """
+    if moves is staying_edges or moves is cropped_edges:
+        # 切るだけなら板は動かない 切った側は縁（外接の四角）が狭まるので両方で見ればよい
+        return board
+    if moves is flipped_edges or moves is inverted_edges:
+        # 裏返す軸はシェーダと同じ置いた範囲の中央 透明度だけの反転は板を動かさない
+        x, y = step.center
+        horizontal, vertical = step.checked("horizontal"), step.checked("vertical")
+        return tuple(
+            (2.0 * x - px if horizontal else px, 2.0 * y - py if vertical else py)
+            for px, py in board
+        )
+    if moves is transformed_edges:
+        # 縁（外接の四角）と違い、四隅は斜めに回しても運べる 奥へ傾けると平らな四角形でなくなる
+        if step.number("rotation_x") != 0.0 or step.number("rotation_y") != 0.0:
+            return None
+        moved = _transform(step)[0]
+        return tuple(moved(px, py) for px, py in board)
+    # 動かし方の分からない物（粒・ぼかし・揺れ）の後は追わない
+    return None
 
 
 def _clear_of(edge: float, soft: float) -> float:

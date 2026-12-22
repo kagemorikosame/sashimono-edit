@@ -111,21 +111,27 @@ _RAW_RESTORE = """
     for key, value in next, contents do rawset(target, key, value) end
   end
   local type = type
-  -- 表を中身ごと写す 入れ子の表も写し、同じ表を指す所は同じ写しを指す メタテーブルは同じ物
+  -- 表を中身ごと写す 入れ子の表もキーの表もメタテーブルも、同じ覚え（seen）で写す
+  -- 同じ表を指す所は同じ写しを指すので、自分をキーにする表（t[t]）や、2 か所から指す表の
+  -- 同じさ（rawequal）が写した後も保たれる 覚えは呼ぶ側が options 全体で 1 つ渡す
+  -- メタテーブルも写すのは、止まった欄が中身を書き換えても戻すため 中の関数は写せないので
+  -- 上値は元と共有のまま 関数の外から上値を書き換える手段（debug.setupvalue）は上限の包み
+  -- （_GUARD）が隠すので、止まった欄が残せるのは関数が自分で持つ状態の書き換えだけ
   local function deep(source, seen)
     local found = seen[source]
     if found then return found end
     local copy = {}
     seen[source] = copy
     for key, value in next, source do
+      if type(key) == "table" then key = deep(key, seen) end
       if type(value) == "table" then value = deep(value, seen) end
       rawset(copy, key, value)
     end
-    setmeta(copy, getmeta(source))
+    local meta = getmeta(source)
+    setmeta(copy, meta and deep(meta, seen) or nil)
     return copy
   end
-  local function copy(source) return deep(source, {}) end
-  return restore, getmeta, copy
+  return restore, getmeta, deep
 end)()
 """
 
@@ -651,19 +657,25 @@ class LuaScriptRuntime:
                     self.reset()
         return ScriptResult(draws=state.result(), state=state)
 
-    def copy_table(self, value: Any) -> Any:
-        """このランタイムの Lua の表なら中身ごと写した表 ほかはそのまま（:data:`_RAW_RESTORE`）
+    def copy_tables(self, values: list[Any]) -> list[Any]:
+        """このランタイムの Lua の表を中身ごと写した並び ほかはそのまま（:data:`_RAW_RESTORE`）
 
+        すべてを 1 つの覚えで写すので、2 つの値が同じ表を指していれば写しも同じ表を指す
+        値ごとに写すと、``obj.setoption("a", t)`` と ``("b", t)`` が別の表に分かれる
         メタメソッドを通さずに写すので、スクリプトの関数は走らない 別のランタイムの表は
         写せないので、そのまま返す
         """
-        if self._lua_type(value) != "table":
-            return value
-        try:
-            with self._lock:
-                return self._raw_copy(value)
-        except Exception:
-            return value
+        copied = list(values)
+        with self._lock:
+            seen = self._lua.table()
+            for index, value in enumerate(values):
+                if self._lua_type(value) != "table":
+                    continue
+                try:
+                    copied[index] = self._raw_copy(value, seen)
+                except Exception:
+                    continue
+        return copied
 
     def _dll_allowed(self) -> bool:
         """DLL のモジュールを読んで呼んでよいか 設定で切っていず、作品の欄の Lua 用でない"""

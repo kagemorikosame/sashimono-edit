@@ -1899,3 +1899,187 @@ class TestReviewedEighth:
         for at in ((10, 10), (centre_y + 60, centre_x + 60), (centre_y - 60, centre_x - 60)):
             assert image[at][:3].min() > 250, at
         assert image[centre_y, centre_x, :3].max() < 5
+
+
+def _staged(*effects: Effect, catalog: Any = None) -> Any:
+    """欄の Lua と配布スクリプトを並べて 1 回走らせた描画（1 つ）"""
+    from sashimono.compat.aviutl.catalog import ScriptCatalog
+    from sashimono.engine.render.scripts import ScriptStage
+
+    clip = Clip(timeline_start=0, duration=30, source=SHAPE.create(), effects=())
+    stage = ScriptStage(catalog or ScriptCatalog(roots=()), screen=(64, 64))
+    try:
+        calls, _ = stage.run_ordered(
+            clip, effects, np.zeros((8, 8, 4), dtype=np.uint8), frame=0, fps=30.0
+        )
+    finally:
+        stage.close()
+    (call,) = calls
+    return call
+
+
+def _diamond_flip(image: np.ndarray, *effects: Effect) -> np.ndarray:
+    """32 画素の絵を 45 度の板（四隅）として効果へ渡した結果（RGBA の 0〜1 上が 0 行目）"""
+    from OpenGL import GL
+
+    from sashimono.engine.gpu.effects import EffectProcessor
+    from sashimono.engine.gpu.glutil import ScreenQuad, Texture
+
+    corners = ((16.0, 0.0), (32.0, 16.0), (16.0, 32.0), (0.0, 16.0))
+    quad = ScreenQuad()
+    processor = EffectProcessor(32, 32, quad)
+    texture = Texture(32, 32)
+    try:
+        texture.upload(image)
+        result = processor.apply(
+            texture,
+            effects,
+            frame=0,
+            fps=30.0,
+            bounds=(0.0, 0.0, 32.0, 32.0),
+            quad=corners,
+        )
+        result.bind()
+        data = GL.glReadPixels(0, 0, 32, 32, GL.GL_RGBA, GL.GL_FLOAT)
+        pixels = np.frombuffer(data, dtype=np.float32).reshape(32, 32, 4)[::-1]
+        GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
+    finally:
+        texture.release()
+        processor.release()
+        quad.release()
+    return pixels
+
+
+def _diamond(outside_alpha: int = 0) -> np.ndarray:
+    """45 度の白い板の絵 板の外は ``outside_alpha`` の白（0 なら何も無い）"""
+    ys, xs = np.mgrid[0:32, 0:32] + 0.5
+    inside = np.abs(xs - 16.0) + np.abs(ys - 16.0) <= 16.0
+    image = np.zeros((32, 32, 4), dtype=np.uint8)
+    image[inside] = 255
+    if outside_alpha:
+        image[~inside] = (255, 255, 255, outside_alpha)
+    return image
+
+
+#: 32 画素の 45 度の板の外で、外接の四角の中の点（行・列）
+_CORNERS = ((1, 1), (1, 30), (30, 1), (30, 30))
+
+
+class TestReviewedNinth:
+    """PR #649 の 9 回目のレビュー"""
+
+    def test_a_table_keyed_by_itself_is_restored(self) -> None:
+        """自分をキーにした表（t[t]）を写して戻しても、写しを自分で引ける
+
+        値だけを写すと、写しのキーが元の表のままで、写しで引くと見つからなかった
+        """
+        call = _staged(
+            _field('local t = {}\nt[t] = 7\nobj.setoption("saved", t)'),
+            _field('error("x")'),
+            _field('local t = obj.getoption("saved")\nobj.ox = t[t] or 0'),
+        )
+        assert call.x == 7
+
+    def test_two_options_sharing_a_table_still_share_it(self) -> None:
+        """2 つの名前で置いた同じ表は、戻した後も同じ表（rawequal が真）
+
+        値ごとに写すと別々の表に分かれた
+        """
+        call = _staged(
+            _field('local t = {}\nobj.setoption("a", t)\nobj.setoption("b", t)'),
+            _field('error("x")'),
+            _field('obj.ox = rawequal(obj.getoption("a"), obj.getoption("b")) and 1 or 0'),
+        )
+        assert call.x == 1
+
+    def test_a_metatable_changed_by_a_failed_field_lua_is_restored(self) -> None:
+        """止まった欄の Lua がメタテーブルの中を書き換えても、後ろの欄には前の中身が渡る
+
+        メタテーブルを元と共有すると、書き換えが残った
+        """
+        call = _staged(
+            _field('obj.setoption("saved", setmetatable({}, {__index = {x = 1}}))'),
+            _field('getmetatable(obj.getoption("saved")).__index = {x = 2}\nerror("x")'),
+            _field('obj.ox = obj.getoption("saved").x'),
+        )
+        assert call.x == 1
+
+    def test_a_script_given_field_lua_options_writes_tagged_records(self) -> None:
+        """欄の Lua が置いた値を受け取った配布スクリプトの記録には、欄の Lua の印が付く
+
+        印が無いと、値（画素から作れる）を診断に混ぜる配布スクリプトを通して、絵を送らない人の
+        所でも AI へ渡った
+        """
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+        from sashimono.compat.aviutl.report import FIELD_LUA_TAG, global_report
+
+        catalog = ScriptCatalog(roots=())
+        entry = catalog.add_text(
+            "aviutl:試験/値を出す.anm:0", 'debug_print("値 " .. tostring(obj.getoption("v")))'
+        )
+        _staged(
+            _field('obj.setoption("v", 6595)'),
+            Effect(kind=entry.identifier, params={}),
+            catalog=catalog,
+        )
+        missing, _, _ = global_report.records()
+        names = [name for name, _ in missing if "値 6595" in name]
+        assert names == [FIELD_LUA_TAG + "debug_print: 値 6595"]
+
+    def test_a_script_without_field_lua_options_writes_plain_records(self) -> None:
+        """欄の Lua が値を置いていなければ、配布スクリプトの記録はこれまでどおり印が無い"""
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+        from sashimono.compat.aviutl.report import global_report
+
+        catalog = ScriptCatalog(roots=())
+        entry = catalog.add_text("aviutl:試験/印なし.anm:0", 'debug_print("印なし 6596")')
+        _staged(_field("obj.ox = 1"), Effect(kind=entry.identifier, params={}), catalog=catalog)
+        missing, _, _ = global_report.records()
+        names = [name for name, _ in missing if "印なし 6596" in name]
+        assert names == ["debug_print: 印なし 6596"]
+
+    def test_a_half_clear_pixel_outside_the_board_inverts_to_its_complement(
+        self, gl: OffscreenGLContext
+    ) -> None:
+        """板の外の半透明な画素（回した輪郭のはみ出し）は、反転で 1 - 入力の透明度の白になる
+
+        板の外を入力を読まずに白で不透明にすると、輪郭の外に白い線が付いた
+        """
+        with gl:
+            pixels = _diamond_flip(
+                _diamond(outside_alpha=128),
+                registry.require("flip").create(horizontal=False, alpha=True),
+            )
+        for at in _CORNERS:
+            assert pixels[at][:3].min() > 0.99, at
+            assert pixels[at][3] == pytest.approx(1.0 - 128 / 255, abs=0.01), at
+
+    @pytest.mark.parametrize(
+        "before",
+        [
+            {"kind": "flip", "horizontal": True},
+            {"kind": "flip", "horizontal": False, "vertical": True},
+            {"kind": TRANSFORM_EFFECT_KIND, "pos_x": 4.0},
+        ],
+    )
+    def test_the_board_follows_a_flip_or_move_before_alpha_inversion(
+        self, gl: OffscreenGLContext, before: dict[str, Any]
+    ) -> None:
+        """回した板を裏返すか動かしてから透明度を反転しても、板の外は白で不透明
+
+        裏返しや変形の後で四隅を捨てると、板の外が外接の四角の中で黒く不透明になった
+        """
+        params = {key: value for key, value in before.items() if key != "kind"}
+        with gl:
+            pixels = _diamond_flip(
+                _diamond(),
+                registry.require(before["kind"]).create(**params),
+                registry.require("flip").create(horizontal=False, alpha=True),
+            )
+        # 変形は入れ物も右へ運ぶので、左の 4 画素は入れ物の外で透明のまま 右の角だけを見る
+        shifted = before["kind"] == TRANSFORM_EFFECT_KIND
+        for at in _CORNERS:
+            if shifted and at[1] < 4:
+                continue
+            assert pixels[at][:3].min() > 0.99, at
+            assert pixels[at][3] > 0.99, at

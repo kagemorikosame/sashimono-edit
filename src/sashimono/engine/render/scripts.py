@@ -82,12 +82,14 @@ def has_lua_script(effects: tuple[Effect, ...]) -> bool:
     return any(e.kind == SCRIPT_CONTROL_KIND and e.enabled for e in effects)
 
 
-def _snapshot(state: ObjectState, copy_value: Callable[[Any], Any]) -> dict[str, Any]:
+def _snapshot(
+    state: ObjectState, copy_options: Callable[[dict[str, Any]], dict[str, Any]]
+) -> dict[str, Any]:
     """走らせる前の ``obj`` の写し 入れ物（並び・辞書・絵）は複製して、後の書き換えから守る
 
     退避バッファ（``buffers``）は中の絵も複製する 辞書だけ写すと、バッファへの描画は
     同じ配列を書き換えるので、止まった Lua が描きかけた画素を後ろの Lua が読み戻す
-    ``obj.setoption`` で置いた値（``options``）は、Lua の表なら中身ごと写す（``copy_value``）
+    ``obj.setoption`` で置いた値（``options``）は、Lua の表なら中身ごと写す（``copy_options``）
     辞書だけ写すと、止まった Lua が ``obj.getoption("saved").x = 2`` と表の中を書き換えた分が
     後ろの欄に残る
     """
@@ -97,7 +99,7 @@ def _snapshot(state: ObjectState, copy_value: Callable[[Any], Any]) -> dict[str,
         if item.name == "buffers":
             value = {name: image.copy() for name, image in value.items()}
         elif item.name == "options":
-            value = {key: copy_value(each) for key, each in value.items()}
+            value = copy_options(value)
         elif isinstance(value, np.ndarray | list | dict):
             value = value.copy()
         copied[item.name] = value
@@ -181,13 +183,21 @@ class ScriptStage:
         # DLL を読まないので手放してよい 描画係の手を握ったまま残さない
         self._field_runtime = None
 
-    def _copy_lua_value(self, value: Any) -> Any:
-        """Lua の表なら、持ち主のランタイム（欄の Lua か配布スクリプト）で中身ごと写す"""
+    def _copy_options(self, options: dict[str, Any]) -> dict[str, Any]:
+        """Lua の表の値を、持ち主のランタイム（欄の Lua か配布スクリプト）で中身ごと写す
+
+        ランタイムごとに options 全体を 1 度で写す 値ごとに写すと、2 つの名前で置いた同じ表が
+        戻した後に別の表になる
+        """
+        keys = list(options)
+        values = [options[key] for key in keys]
         for runtime in (self._field_lua(), self._runtime):
-            copied = runtime.copy_table(value)
-            if copied is not value:
-                return copied
-        return value
+            # 前のランタイムが写した物は渡さない 写しはもう前のランタイムの表
+            left = [index for index, value in enumerate(values) if value is options[keys[index]]]
+            copied = runtime.copy_tables([values[index] for index in left])
+            for index, value in zip(left, copied, strict=True):
+                values[index] = value
+        return dict(zip(keys, values, strict=True))
 
     def _field_lua(self) -> LuaScriptRuntime:
         """作品の欄に書いた Lua を走らせるランタイム DLL のモジュールを読まない"""
@@ -340,6 +350,9 @@ class ScriptStage:
         #: バッファへ同じ物が写されて渡るので、物で引ける
         slots: _Slots = []
         ran = 0
+        #: 欄の Lua が置いた値（``obj.setoption``）を後ろの配布スクリプトが受け取るか
+        #: 欄の Lua は画面の画素を読めるので、値に画素から作った物が入りうる
+        handed = False
         for effect in effects:
             if not is_scripted_kind(effect.kind):
                 pending.append((effect, ran))
@@ -351,7 +364,7 @@ class ScriptStage:
                 # 欄に書いた Lua 置き場のスクリプトと同じく 1 つの obj を渡していく
                 # 走らせる前の obj を写しておく 途中で止まった（誤り・命令数の上限）ときに、
                 # 動かしかけた位置や積みかけた描画を後ろへ渡さず、前の状態のまま続ける
-                before = _snapshot(state, self._copy_lua_value)
+                before = _snapshot(state, self._copy_options)
                 _apply_params(state, effect, frame)
                 written = effect.params.get(SCRIPT_SOURCE, "")
                 state.settle_limit = _settle_limit(state, pending, slots)
@@ -363,6 +376,8 @@ class ScriptStage:
                 if result.failed:
                     _restore(state, before)
                     failed.append(effect)
+                # 中身の書き換えは表の中でも起きるので、置いた値が残っていれば渡ったと見る
+                handed = handed or bool(state.options)
                 state.settle_limit = None
                 _note_requests(state, slots, ran)
                 continue
@@ -374,13 +389,17 @@ class ScriptStage:
                 continue
             _apply_params(state, effect, frame)
             state.settle_limit = _settle_limit(state, pending, slots)
-            result = self._runtime.run(
-                entry.source,
-                state,
-                header=entry.header,
-                script=entry.label,
-                folder=entry.folder,
-            )
+            # 欄の Lua の値を受け取った配布スクリプトの記録は欄の Lua の出どころにする 値を診断へ
+            # 出す（未対応の呼び出しの名前や回数に混ぜる）スクリプトがあると、絵を送らない人の所
+            # でも画素から作った物が普通の記録として AI へ渡る 記録の文では見分けられない
+            with field_lua_origin(handed):
+                result = self._runtime.run(
+                    entry.source,
+                    state,
+                    header=entry.header,
+                    script=entry.label,
+                    folder=entry.folder,
+                )
             state.settle_limit = None
             if result.failed:
                 failed.append(effect)
