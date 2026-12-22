@@ -102,6 +102,26 @@ class TestReading:
         assert _value(effect.params["twist"]) == 360.0
         assert not report.lines()
 
+    @pytest.mark.parametrize("name", ["カラーキー", "極座標変換", "レンズブラー"])
+    def test_script_requests_keep_the_previous_mapping(self, name: str) -> None:
+        # スクリプトの obj.effect は描くたびに写す AviUtl2 と同じ効き方を選ぶと、保存済みの
+        # 作品のスクリプトの見た目まで変わる（#645 の点滅などと同じ決まり）
+        from sashimono.compat.aviutl.mapping import script_filter_effects
+
+        (effect,) = script_filter_effects(name, {}, report=CompatibilityReport())
+        assert effect.params.get("manner", "native") == "native"
+
+    def test_script_requests_keep_the_previous_polar_twist_and_motion_blur(self) -> None:
+        # 渦巻 は前のまま度として写し、拡大率は写さない モーションブラーは前のまま残像
+        from sashimono.compat.aviutl.mapping import script_filter_effects
+
+        report = CompatibilityReport()
+        (polar,) = script_filter_effects("極座標変換", {"渦巻": 1.0, "拡大率": 2.0}, report=report)
+        assert _value(polar.params["twist"]) == 1.0
+        assert _value(polar.params["zoom"]) == 100.0
+        (blur,) = script_filter_effects("モーションブラー", {}, report=report)
+        assert blur.kind == "after_image"
+
     def test_a_polar_zoom_is_read_as_it_is(self) -> None:
         # 100 より下を 100 にするのは描く側 読み込みで切ると、動く値のキーの間がずれる
         effect, _ = _mapped("極座標変換", 拡大率="50.00")

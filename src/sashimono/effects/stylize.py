@@ -16,6 +16,7 @@ from sashimono.core.model import ParamValue
 from sashimono.effects.blending import BLEND_FUNCTIONS, BLEND_MODES
 from sashimono.effects.builtin import PRELUDE
 from sashimono.effects.definition import EffectDefinition, registry
+from sashimono.effects.manner import manner_spec
 from sashimono.effects.spec import CheckSpec, ColorSpec, SelectSpec, TrackSpec
 
 __all__ = ["register_stylize_effects"]
@@ -839,11 +840,75 @@ void main() {
 }
 """)
 
-_EDGE_DETECT = _shader("""
+_EDGE_DETECT = _shader(
+    _SRGB
+    + """
 uniform float strength;
 uniform float radius;
 uniform int mode;
 uniform bool overlay;
+uniform vec4 color;
+uniform float threshold;
+uniform bool luma_edges;
+uniform bool alpha_edges;
+uniform int manner;
+uniform vec4 u_object_exact;
+
+// AviUtl2 の エッジ抽出 絵の範囲の外は端の画素を読み直す（白い四角は何も残さなかった）
+// 輝度は sRGB の値の BT.601 に不透明度を掛けた物 ソーベルの大きさを √2 で割り、強さを
+// 掛けた値をそのまま 色 の不透明度にする 灰 128 と橙の升の境が 2 画素幅の 11、強さ 50 で 6
+// しきい値（%）以下の所は残さない 50 で升の境が消えた
+// （#604 ``tools/aviutl_motion_effect_probes.py`` の m6ed 4 色の升の境は 2 画素幅の 255）
+// 縁の画素を絵がどれだけ覆うか（0..1） 絵の範囲は画素の格子へ丸める前の値（u_object_exact）
+// 等倍と画面いっぱいの絵は範囲が格子の上にあるので、どの画素も 1
+float edge_coverage(ivec2 at) {
+    vec2 lo = vec2(at);
+    vec2 span = clamp(min(lo + 1.0, u_object_exact.zw) - max(lo, u_object_exact.xy), 0.0, 1.0);
+    return span.x * span.y;
+}
+
+vec2 edge_texel(ivec2 offset) {
+    // 読むのは丸める前の絵の範囲に掛かる画素 範囲の外は端の画素で読み直す（白い四角は何も残さない）
+    // バッファの外を texelFetch で読むと値が決まらない（GL 4.3）ので、バッファの大きさでも切る
+    // 画質を落としたプレビューでは縁の画素が半ば覆われ、そのぶん透けて届く 覆う割合で不透明度を
+    // 割り戻し、等倍の絵の縁の画素と同じ値にしてから読む 割り戻さないと等倍では出ない枠の線が
+    // 外形に出る 覆う割合が 1 の画素（等倍・画面いっぱいの絵・内側）は何も変えない
+    vec2 last = vec2(textureSize(u_texture, 0)) - 1.0;
+    vec2 low = clamp(floor(u_object_exact.xy + 1e-3), vec2(0.0), last);
+    vec2 high = clamp(max(ceil(u_object_exact.zw - 1e-3) - 1.0, low), low, last);
+    ivec2 at = ivec2(clamp(floor(gl_FragCoord.xy) + vec2(offset), low, high));
+    vec4 c = texelFetch(u_texture, at, 0);
+    float covered = edge_coverage(at);
+    if (covered > 1e-3 && covered < 0.999) c.a = min(c.a / covered, 1.0);
+    float luma = dot(to_srgb(max(c.rgb, 0.0)), vec3(0.299, 0.587, 0.114)) * c.a;
+    return vec2(luma, c.a);
+}
+
+void aviutl_edge() {
+    vec2 here = gl_FragCoord.xy;
+    if (here.x < u_object.x || here.y < u_object.y || here.x > u_object.z || here.y > u_object.w) {
+        frag_color = vec4(0.0);
+        return;
+    }
+    vec2 gx = edge_texel(ivec2(1, 1)) + 2.0 * edge_texel(ivec2(1, 0)) + edge_texel(ivec2(1, -1))
+            - edge_texel(ivec2(-1, 1)) - 2.0 * edge_texel(ivec2(-1, 0)) - edge_texel(ivec2(-1, -1));
+    vec2 gy = edge_texel(ivec2(-1, 1)) + 2.0 * edge_texel(ivec2(0, 1)) + edge_texel(ivec2(1, 1))
+            - edge_texel(ivec2(-1, -1)) - 2.0 * edge_texel(ivec2(0, -1)) - edge_texel(ivec2(1, -1));
+    float luma = luma_edges ? length(vec2(gx.x, gy.x)) / sqrt(2.0) : 0.0;
+    float alpha = alpha_edges ? length(vec2(gx.y, gy.y)) / sqrt(2.0) : 0.0;
+    float edge = max(luma, alpha);
+    if (edge <= threshold / 100.0) {
+        frag_color = vec4(0.0);
+        return;
+    }
+    // 線は境の前後 1 テクセルずつ 画質を落とした合成でも 1 テクセルで読むので、そのままだと
+    // 1/4 画質で画面の 8 画素幅になる 等倍の 2 画素幅の線を縮めたときと同じ覆い方になるよう、
+    // 濃さを縮めた割合で薄める（しきい値は薄める前の値で比べる 画質で残る線が変わらない）
+    float coverage = min(u_pixel_scale, 1.0);
+    // 縁の画素は線も覆う割合ぶんだけ（等倍の線を縮めたときと同じ）
+    coverage *= edge_coverage(ivec2(floor(gl_FragCoord.xy)));
+    frag_color = vec4(color.rgb, clamp(edge * strength / 100.0, 0.0, 1.0) * coverage * color.a);
+}
 
 float luma_at(vec2 offset) {
     vec4 c = texture(u_texture, v_uv + offset / u_size);
@@ -851,6 +916,10 @@ float luma_at(vec2 offset) {
 }
 
 void main() {
+    if (manner == 1) {
+        aviutl_edge();
+        return;
+    }
     // 明るさの変わり目を線にする ソーベルとプレウィットは重みだけが違う
     float d = max(radius, 1.0);
     float w = mode == 0 ? 2.0 : 1.0;
@@ -866,7 +935,8 @@ void main() {
         frag_color = vec4(vec3(edge), base.a);
     }
 }
-""")
+"""
+)
 
 
 _EMBOSS = _shader(
@@ -1389,6 +1459,12 @@ def register_stylize_effects() -> None:
                     "sobel",
                 ),
                 CheckSpec("overlay", tr_later("元の絵に重ねる"), False),
+                # 下の 4 つは AviUtl2 と同じ効き方のときだけ使う
+                ColorSpec("color", tr_later("線の色"), (1.0, 1.0, 1.0, 1.0)),
+                TrackSpec("threshold", tr_later("しきい値"), 0, 100, 0, unit="%"),
+                CheckSpec("luma_edges", tr_later("明るさの境を拾う"), True),
+                CheckSpec("alpha_edges", tr_later("不透明度の境を拾う"), False),
+                manner_spec(),
             ),
             fragment_shader=_EDGE_DETECT,
         ),

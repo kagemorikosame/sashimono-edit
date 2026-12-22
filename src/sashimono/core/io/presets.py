@@ -70,11 +70,14 @@ FORMAT_NAME = "sashimono-preset"
 #: 版 4 でエフェクトの効き方の欄（``manner`` #597 #598 #602）を足した 0.2.9 までの本体は
 #: 欄を知らずに捨て、AviUtl2 と同じ効き方のグローやノイズを標準の効き方で黙って当てる
 #: 標準でない効き方を選んだエフェクトを持つ物だけ版 4 で書く 版 3 は 0.2.9 が書いたので足さない
+#: 同じ版 4 で点滅・振動・震える・砕け散る・リール回転・エッジ抽出の効き方と
+#: 粒子化（#600 #604）も足した
 #: 版 5 でカラーキー・極座標・レンズブラーの効き方（#599 #601）と、極座標の拡大率と回転、
 #: モーションブラー（#603）を足した 版 4 を読む本体もこれらの欄と種類を知らずに捨て、前の
 #: 描き方で黙って当てる 同じ版 4 のまま書くと、その本体は断らずに読んでしまう
 FORMAT_VERSION = 5
-#: グロー・ノイズ・色ずれ・登場の効き方（版 4 で足した物）だけを使うプリセットを書く版
+#: グロー・ノイズ・色ずれ・点滅・振動・砕け散る・登場などの効き方と粒子化（版 4 で足した物）
+#: だけを使うプリセットを書く版
 _MANNER_VERSION = 4
 #: グラデーションを使う（効き方は標準の）プリセットを書く版
 _GRADIENT_VERSION = 3
@@ -338,16 +341,30 @@ _MANNERS: dict[str, frozenset[str]] = {
     "glow": frozenset({"aviutl_glow", "aviutl_light"}),
     "noise": frozenset({"aviutl"}),
     "color_shift": frozenset({"aviutl"}),
+    # #600 #604 点滅・振動と震える・砕け散る・リール回転・エッジ抽出
+    "repeat_opacity": frozenset({"aviutl"}),
+    "random_move": frozenset({"aviutl", "aviutl_tremble"}),
+    "crash": frozenset({"aviutl"}),
+    "reel_spin": frozenset({"aviutl"}),
+    "edge_detect": frozenset({"aviutl"}),
+    # #605 #606 起き上がって登場・何処からともなく登場
     "inout_getup": frozenset({"aviutl"}),
     "inout_blur": frozenset({"aviutl"}),
 }
 
+#: 版 4 で足したエフェクトの種類 0.2.9 までの本体は知らない種類を黙って描かないので、
+#: 持つプリセットは版 4 で書き、前の版には新しい形式として読ませない（粒子化 #600）
+_NEW_KINDS = frozenset({"dissolve"})
+
 
 def _has_manner(effect: Effect) -> bool:
-    """標準でない効き方（AviUtl2 と同じ効き方 #597 #598 #602 #605 #606）を選んだエフェクトか
+    """標準でない効き方（AviUtl2 と同じ効き方 #597〜#606）を選んだエフェクトか
+    版 4 で足した種類（:data:`_NEW_KINDS`）も同じく版 4 で書く
 
     前の版は ``manner`` を知らずに捨て、標準の効き方で違う絵を黙って当てる
     """
+    if effect.kind in _NEW_KINDS:
+        return True
     manner = effect.params.get("manner")
     return isinstance(manner, str) and manner in _MANNERS.get(effect.kind, frozenset())
 
@@ -360,7 +377,7 @@ def _is_newer(effect: Effect) -> bool:
     """
     # 前の版は種類の名前を文字列のまま読んで描けず、黙って無い物として当てる
     # （モーションブラーならぶれない絵）
-    if effect.kind in _NEW_KINDS:
+    if effect.kind in _NEWER_KINDS:
         return True
     manner = effect.params.get("manner")
     if isinstance(manner, str) and manner in _NEW_MANNERS.get(effect.kind, frozenset()):
@@ -370,8 +387,8 @@ def _is_newer(effect: Effect) -> bool:
     return any(_differs(effect.params.get(name), default) for name, default in defaults.items())
 
 
-#: 版 5 で足したエフェクトの種類 #645 の同じ名前の表と、main で 1 つにまとめる
-_NEW_KINDS: frozenset[str] = frozenset({"motion_blur"})
+#: 版 5 で足したエフェクトの種類（版 4 の :data:`_NEW_KINDS` とは段が違う）
+_NEWER_KINDS: frozenset[str] = frozenset({"motion_blur"})
 
 #: 版 5 で既知の種類に足した、標準でない効き方の名前
 #: カラーキーの輝度範囲と色差範囲、レンズブラーの光の強さと形はこの効き方の時だけ描くので、

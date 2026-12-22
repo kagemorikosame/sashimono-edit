@@ -127,6 +127,10 @@ class EffectProcessor:
         self._origin: tuple[float, float] = (float(width) * 0.5, float(height) * 0.5)
         #: 絵の中身が載りうる範囲（u_content） 素材を置いた直後は u_object と同じ
         self._content: tuple[float, float, float, float] = self._object
+        #: 絵の範囲を画素の格子へ丸める前の値（u_object_exact） 画質を落としたプレビューの
+        #: 生成オブジェクトでだけ u_object と違い、縁の画素を絵がどれだけ覆うかが分かる
+        #: 入れ物を変えるエフェクト（回す・広げる）は u_object と同じ変形をこちらにも掛けて追う
+        self._exact: tuple[float, float, float, float] = self._object
         #: 画面がバッファのどこか（u_screen）と、絵の縁（u_edges 追えなくなったら None）
         self._screen: tuple[float, float, float, float] = self._object
         self._edges: PictureEdges | None = None
@@ -183,6 +187,7 @@ class EffectProcessor:
         origin: tuple[float, float] | None = None,
         premultiplied: bool = False,
         screen: tuple[float, float] | None = None,
+        exact_bounds: tuple[float, float, float, float] | None = None,
     ) -> Framebuffer:
         """``source`` にエフェクトを掛けた結果のバッファを返す
 
@@ -201,6 +206,11 @@ class EffectProcessor:
 
         ``screen`` は画面の大きさ（合成の画素） 画面はバッファの中心に重なる 省くとバッファが
         そのまま画面 画面の端に掛かった縁を変形が見分けるのに使う（:data:`OFF_SCREEN`）
+
+        ``exact_bounds`` は ``bounds`` を画素の格子へ丸める前の範囲（同じ向き） 画質を落とした
+        プレビューの生成オブジェクトは縮めた絵の色の付いた画素から範囲を取るので、縁の画素が
+        半ば覆われていても丸ごと絵の中に入る 縁の画素の覆う割合を要るエフェクト（AviUtl2 と
+        同じエッジ抽出）だけが ``u_object_exact`` で読む 省くと ``bounds`` と同じ
         """
         self._front = 0
         self._draw_source(source, source_rect, flip_source, premultiplied)
@@ -218,6 +228,11 @@ class EffectProcessor:
             self._object = (left_px, height - bottom_px, right_px, height - top_px)
         else:
             self._object = placed
+        if exact_bounds is not None:
+            left_px, top_px, right_px, bottom_px = exact_bounds
+            self._exact = (left_px, height - bottom_px, right_px, height - top_px)
+        else:
+            self._exact = self._object
         if origin is not None:
             self._origin = (origin[0], height - origin[1])
         else:
@@ -369,6 +384,7 @@ class EffectProcessor:
             program.set_float("u_fps", fps)
             program.set_float("u_duration", float(self._duration) / fps if fps else 0.0)
             program.set_vec4("u_object", self._object)
+            program.set_vec4("u_object_exact", self._exact)
             program.set_vec2("u_origin", self._origin)
             program.set_vec4("u_content", self._content)
             if edge_aware:
@@ -780,7 +796,14 @@ class EffectProcessor:
         AviUtl の 領域拡張 → ミラー は、広げたぶんだけ鏡像が離れる並べ方
         """
         if definition.turns_object:
-            self._object = turned_object(self._object, self._pivot(definition, effect, frame))
+            # 丸める前の範囲にも同じ支点で同じ変形を掛けて追う 丸めた範囲で置き換えると、縁の
+            # 画素の覆う割合が 1 になり、縮めたプレビューだけ外形に枠の線が出る 支点は描く側
+            # （シェーダは u_object から決める）と同じ物を 1 回だけ求めて両方に使う 丸める前の
+            # 範囲から別に求めると、端を支点にしたとき回した範囲が描いた絵とずれ、縁の 1 画素の
+            # 行の覆う割合が 1 より小さく出て不透明度がずれる
+            pivot = self._pivot(definition, effect, frame)
+            self._object = turned_object(self._object, pivot)
+            self._exact = turned_object(self._exact, pivot)
         if definition.expands_object is None:
             return
         top, bottom, left, right = (
@@ -792,6 +815,12 @@ class EffectProcessor:
             self._object[1] - bottom,
             self._object[2] + right,
             self._object[3] + top,
+        )
+        self._exact = (
+            self._exact[0] - left,
+            self._exact[1] - bottom,
+            self._exact[2] + right,
+            self._exact[3] + top,
         )
 
     def _set_parameters(
