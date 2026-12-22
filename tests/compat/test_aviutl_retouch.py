@@ -2339,10 +2339,11 @@ class TestReviewedEleventh:
     def test_a_script_reading_a_screen_drawn_by_a_field_lua_writes_tagged_records(
         self, draw: Callable[[Project], np.ndarray], monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """欄の Lua が描いた画面を読んだ配布スクリプトの、読んだ後の記録に欄の Lua の印が付く
+        """欄の Lua が描いた画面を読んだ配布スクリプトの記録に欄の Lua の印が付く
 
         クリップごとに出どころを決めると、上の別のクリップが下の欄の Lua の描いた画素で
-        診断を出し分け、印の無い記録で AI へ渡せた 読む前の記録は印が無いまま
+        診断を出し分け、印の無い記録で AI へ渡せた 12 回目のレビューからは、欄の Lua を
+        走らせた後のフレームの記録をまとめて印にするので、読む前の行にも付く
         """
         from sashimono.compat.aviutl import catalog as catalog_module
         from sashimono.compat.aviutl.catalog import ScriptCatalog
@@ -2357,7 +2358,9 @@ class TestReviewedEleventh:
         draw(_two_layers((_field("obj.ox = 0"),), (Effect(kind=entry.identifier, params={}),)))
         missing, _, _ = global_report.records()
         names = sorted(name for name, _ in missing if "6598" in name)
-        assert names == sorted(["debug_print: 前 6598", FIELD_LUA_TAG + "debug_print: 後 6598"])
+        assert names == sorted(
+            [FIELD_LUA_TAG + "debug_print: 前 6598", FIELD_LUA_TAG + "debug_print: 後 6598"]
+        )
 
     def test_a_script_reading_a_screen_without_field_lua_writes_plain_records(
         self, draw: Callable[[Project], np.ndarray], monkeypatch: pytest.MonkeyPatch
@@ -2410,3 +2413,185 @@ class TestReviewedEleventh:
             )
         )
         assert call.x == 2
+
+
+def _drawn_with(
+    draw: Callable[[Project], np.ndarray],
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    source: str,
+    *effects: Effect,
+) -> np.ndarray:
+    """白い四角に配布スクリプト ``source`` と ``effects`` を積んで描いた絵（RGB の int）"""
+    from sashimono.compat.aviutl import catalog as catalog_module
+    from sashimono.compat.aviutl.catalog import ScriptCatalog
+
+    catalog = ScriptCatalog(roots=())
+    monkeypatch.setattr(catalog_module, "_catalog", catalog)
+    entry = catalog.add_text(f"aviutl:試験/{name}.anm:0", source)
+    return draw(_square(Effect(kind=entry.identifier, params={}), *effects)).astype(int)
+
+
+#: 画像全体を指す UV で、真ん中に 40 画素の四角を描く drawpoly
+_POLY = (
+    "obj.drawpoly(-20, -20, 0, 20, -20, 0, 20, 20, 0, -20, 20, 0,"
+    " 0, 0, obj.w, 0, obj.w, obj.h, 0, obj.h)"
+)
+
+
+class TestReviewedTwelfth:
+    """PR #649 の 12 回目のレビュー"""
+
+    def test_a_colour_only_effect_keeps_the_board_of_a_uv_poly(
+        self, draw: Callable[[Project], np.ndarray], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """UV を付けた drawpoly に、形を変えない効果 → オフスクリーン描画 → 透明度の反転 外は白
+
+        UV があるだけで四隅を捨てると、画面全体を板の中と見て外を黒で不透明にした
+        """
+        image = _drawn_with(
+            draw,
+            monkeypatch,
+            "塗ってから反転",
+            _POLY,
+            registry.require("fill").create(),
+            registry.require(OFFSCREEN_KIND).create(),
+            registry.require("flip").create(horizontal=False, alpha=True),
+        )
+        assert image[10, 10, :3].min() > 250
+        assert image[HEIGHT // 2, WIDTH // 2, :3].max() < 5
+
+    def test_a_moving_effect_moves_the_board_of_a_uv_poly(
+        self, draw: Callable[[Project], np.ndarray], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """UV を付けた drawpoly を前の効果で動かすと、動いた後の範囲を UV の対応で写して渡す
+
+        動いた跡（もとの四角の左の端）は白、動いた先（四角の中）は透明
+        """
+        image = _drawn_with(
+            draw,
+            monkeypatch,
+            "動かしてから反転",
+            _POLY,
+            registry.require(TRANSFORM_EFFECT_KIND).create(pos_x=30.0),
+            registry.require(OFFSCREEN_KIND).create(),
+            registry.require("flip").create(horizontal=False, alpha=True),
+        )
+        centre_y, centre_x = HEIGHT // 2, WIDTH // 2
+        assert image[10, 10, :3].min() > 250
+        assert image[centre_y, centre_x - 17, :3].min() > 250
+        assert image[centre_y, centre_x + 5, :3].max() < 5
+
+    def test_a_frame_with_a_field_lua_tags_every_later_record(
+        self, draw: Callable[[Project], np.ndarray], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """欄の Lua を走らせた後のフレームの記録は、画面を読まない配布スクリプトの物も印付き
+
+        道（画面・場面・素通しの数・持ち越した値）ごとに見分けず、走らせた所から後をまとめる
+        """
+        from sashimono.compat.aviutl import catalog as catalog_module
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+        from sashimono.compat.aviutl.report import FIELD_LUA_TAG, global_report
+
+        catalog = ScriptCatalog(roots=())
+        monkeypatch.setattr(catalog_module, "_catalog", catalog)
+        entry = catalog.add_text("aviutl:試験/読まずに出す.anm:0", 'debug_print("後 6600")')
+        draw(_two_layers((_field("obj.ox = 0"),), (Effect(kind=entry.identifier, params={}),)))
+        missing, _, _ = global_report.records()
+        assert [name for name, _ in missing if "6600" in name] == [
+            FIELD_LUA_TAG + "debug_print: 後 6600"
+        ]
+
+    def test_a_runtime_run_under_a_field_lua_keeps_the_tag_until_reset(self) -> None:
+        """欄の Lua の出どころで走ったランタイムは、大域を消すまで後の実行の記録にも印を付ける
+
+        持ち越した大域に画素から作った値を残し、次のフレームで診断に出せた
+        """
+        from sashimono.compat.aviutl.objapi import ObjectState
+        from sashimono.compat.aviutl.report import FIELD_LUA_TAG, field_lua_origin
+        from sashimono.compat.aviutl.runtime import LuaScriptRuntime, blank_image
+
+        report = CompatibilityReport()
+        runtime = LuaScriptRuntime(report=report, allow_dll=False)
+        with field_lua_origin():
+            runtime.run("saved = 6601", ObjectState(image=blank_image(4, 4)))
+        runtime.run('debug_print("持ち越し " .. saved)', ObjectState(image=blank_image(4, 4)))
+        runtime.reset()
+        runtime.run('debug_print("消した後 6601")', ObjectState(image=blank_image(4, 4)))
+        missing, _, _ = report.records()
+        names = sorted(name for name, _ in missing if "6601" in name)
+        assert names == sorted(
+            [FIELD_LUA_TAG + "debug_print: 持ち越し 6601", "debug_print: 消した後 6601"]
+        )
+
+    def test_draws_of_a_field_lua_count_toward_the_pixel_limit(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """欄の Lua の描画の絵も、getpixeldata と同じ持てる量に数える 越えた描画は描かない
+
+        描くたびに画素を変えて描くと、描画の記録だけで絵の写しを幾らでも持てた
+        """
+        from sashimono.compat.aviutl import objapi
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+        from sashimono.engine.render.scripts import ScriptStage
+
+        # 8x8 の絵は 256 バイト 2 枚までに絞る
+        monkeypatch.setattr(objapi, "MAX_HANDED_PIXEL_BYTES", 600)
+        clip = Clip(timeline_start=0, duration=30, source=SHAPE.create(), effects=())
+        stage = ScriptStage(ScriptCatalog(roots=()), screen=(64, 64))
+        try:
+            calls, _ = stage.run_ordered(
+                clip,
+                (_field("for i = 1, 5 do\n  obj.putpixel(0, 0, i, 1)\n  obj.draw()\nend"),),
+                np.zeros((8, 8, 4), dtype=np.uint8),
+                frame=0,
+                fps=30.0,
+            )
+        finally:
+            stage.close()
+        assert len(calls) == 2
+
+    def test_a_pixel_reader_handed_by_a_script_is_counted_and_emptied(self) -> None:
+        """配布スクリプトが options に置いた getpixeldata を欄の Lua が呼んでも、欄の実行の分に
+        数えて、走り終えたら置き場を空にする
+
+        数えるのを obj ごとにすると、配布側の obj の関数を通して上限と空にするのを逃れられた
+        """
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+        from sashimono.compat.aviutl.report import FIELD_LUA_TAG
+
+        catalog = ScriptCatalog(roots=())
+        entry = catalog.add_text(
+            "aviutl:試験/読む口を渡す.anm:0", 'obj.setoption("grab", obj.getpixeldata)'
+        )
+        name = FIELD_LUA_TAG + "obj.putpixeldata（受けたときと違う大きさ）"
+        before = _recorded(name)
+        _staged(
+            Effect(kind=entry.identifier, params={}),
+            _field('obj.setoption("kept", (obj.getoption("grab")()))'),
+            _field('obj.putpixeldata("obj", obj.getoption("kept"), obj.w, obj.h)'),
+            catalog=catalog,
+        )
+        assert _recorded(name) == before + 1
+
+    def test_a_failed_field_lua_does_not_change_an_earlier_draw(self) -> None:
+        """止まった欄が仮想バッファへ描いても、前の欄がその仮想バッファを描いた記録は変わらない
+
+        控えに写しを入れて走らせる方へ元の絵を渡すと、元の絵を指す描画の記録まで書き換わった
+        """
+        call = _staged(
+            _field(
+                'obj.setoption("drawtarget", "tempbuffer", 8, 8)\n'
+                "obj.draw()\n"
+                'obj.load("tempbuffer")\n'
+                'obj.setoption("drawtarget", "framebuffer")\n'
+                "obj.draw()"
+            ),
+            _field(
+                "obj.putpixel(4, 4, 0xffffff, 1)\n"
+                'obj.setoption("drawtarget", "tempbuffer")\n'
+                "obj.draw()\n"
+                'error("x")'
+            ),
+        )
+        assert int(call.image[..., 3].max()) == 0

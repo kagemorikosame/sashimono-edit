@@ -36,9 +36,7 @@ from sashimono.compat.aviutl.report import (
     CompatibilityReport,
     field_lua_item_record,
     field_lua_origin,
-    from_field_lua,
     global_report,
-    start_field_lua_origin,
 )
 from sashimono.compat.aviutl.runtime import (
     LuaScriptRuntime,
@@ -91,8 +89,9 @@ def _snapshot(
 ) -> dict[str, Any] | None:
     """走らせる前の ``obj`` の写し 入れ物（並び・辞書・絵）は複製して、後の書き換えから守る
 
-    退避バッファ（``buffers``）は中の絵も複製する 辞書だけ写すと、バッファへの描画は
-    同じ配列を書き換えるので、止まった Lua が描きかけた画素を後ろの Lua が読み戻す
+    退避バッファ（``buffers``）は中の絵も複製し、走らせる方が写しを使う 辞書だけ写すと、
+    バッファへの描画は同じ配列を書き換えるので、止まった Lua が描きかけた画素を後ろの Lua が
+    読み戻し、同じ配列を指す描画の記録の絵も変わる
     ``obj.setoption`` で置いた値（``options``）は、Lua の表なら中身ごと写す（``copy_options``）
     辞書だけ写すと、止まった Lua が ``obj.getoption("saved").x = 2`` と表の中を書き換えた分が
     後ろの欄に残る 写せなければ ``None``
@@ -101,7 +100,11 @@ def _snapshot(
     for item in fields(state):
         value = getattr(state, item.name)
         if item.name == "buffers":
-            value = {name: image.copy() for name, image in value.items()}
+            # 走らせる方へ写しを渡し、控えには元の絵を残す 描画の記録（``DrawCall.image``）は
+            # 元の絵を指すことがある（読み戻した仮想バッファを描いた物） 控えの方を写すと、
+            # 止まった Lua が仮想バッファへ描いた画素が、同じ絵を指す前の欄の描画にまで残る
+            # 成功したときも、描き終えた描画の絵は後の書き換えで変わらない方が正しい
+            state.buffers = {name: image.copy() for name, image in value.items()}
         elif item.name == "options":
             value = copy_options(value)
             if value is None:
@@ -189,22 +192,6 @@ class ScriptStage:
         # DLL を読まないので手放してよい 描画係の手を握ったまま残さない
         self._field_runtime = None
 
-    @staticmethod
-    def _tainting(
-        framebuffer: Callable[[], np.ndarray | None], undo: list[Callable[[], None]]
-    ) -> Callable[[], np.ndarray | None]:
-        """読んだ所から後の記録を欄の Lua の出どころにする ``framebuffer``
-
-        1 回の実行で 1 度だけ変える 戻すのは実行の後（``undo``）
-        """
-
-        def read() -> np.ndarray | None:
-            if not undo and not from_field_lua():
-                undo.append(start_field_lua_origin())
-            return framebuffer()
-
-        return read
-
     def _note_kept_state(self, options: dict[str, Any]) -> None:
         """止まった欄を戻した後の options に、戻せない物（関数・コルーチン）があれば記録する
 
@@ -263,7 +250,6 @@ class ScriptStage:
         fps: float,
         layer: int = 0,
         framebuffer: Callable[[], np.ndarray | None] | None = None,
-        screen_from_field_lua: bool = False,
     ) -> tuple[DrawCall, ...]:
         """スクリプトを順に走らせ、描画の一覧を返す
 
@@ -281,7 +267,6 @@ class ScriptStage:
             fps=fps,
             layer=layer,
             framebuffer=framebuffer,
-            screen_from_field_lua=screen_from_field_lua,
         )
         return draws
 
@@ -295,7 +280,6 @@ class ScriptStage:
         fps: float,
         layer: int = 0,
         framebuffer: Callable[[], np.ndarray | None] | None = None,
-        screen_from_field_lua: bool = False,
     ) -> tuple[tuple[DrawCall, ...], tuple[tuple[Effect, ...], ...]]:
         """GPU の効果も並びのまま渡して走らせ、描画の一覧と、描画ごとに掛ける効果の並びを返す
 
@@ -313,7 +297,6 @@ class ScriptStage:
             fps=fps,
             layer=layer,
             framebuffer=framebuffer,
-            screen_from_field_lua=screen_from_field_lua,
         )
         return draws, orders
 
@@ -327,7 +310,6 @@ class ScriptStage:
         frame: int,
         fps: float,
         progress: float,
-        screen_from_field_lua: bool = False,
     ) -> tuple[tuple[DrawCall, ...], tuple[Effect, ...]]:
         """シーンチェンジのスクリプトを積んだ順に走らせ、描画の一覧と走らなかった効果を返す
 
@@ -355,7 +337,6 @@ class ScriptStage:
             fps=fps,
             framebuffer=lambda: after,
             scenechange=progress,
-            screen_from_field_lua=screen_from_field_lua,
         )
         return draws, failed
 
@@ -370,7 +351,6 @@ class ScriptStage:
         layer: int = 0,
         framebuffer: Callable[[], np.ndarray | None] | None = None,
         scenechange: float | None = None,
-        screen_from_field_lua: bool = False,
     ) -> tuple[tuple[DrawCall, ...], tuple[Effect, ...], tuple[tuple[Effect, ...], ...]]:
         """スクリプトを順に走らせ、描画の一覧と、走らなかった効果と、描画ごとの効果の並びを返す
 
@@ -378,15 +358,7 @@ class ScriptStage:
 
         ``effects`` に GPU の効果が混ざっていれば、欄に書いた Lua の前で今の絵へ掛ける
         掛けられない（GPU を持たない）ときと、配布スクリプトの前の物は後へ回す
-
-        ``screen_from_field_lua`` は、下に重ねた画面（``framebuffer``）に作品の欄の Lua が描いた
-        絵が入っているか 入っていれば、配布スクリプトが画面を読んだ所から後の記録を欄の Lua の
-        出どころにする 欄の Lua が描いた画素で診断を出し分けると、記録の有無や回数で画素が運べる
         """
-        #: 配布スクリプトが欄の Lua の描いた画面を読んだ所で変えた出どころを戻す関数
-        undo: list[Callable[[], None]] = []
-        if framebuffer is not None and screen_from_field_lua:
-            framebuffer = self._tainting(framebuffer, undo)
         state = ObjectState(
             image=image,
             screen_w=self._screen[0],
@@ -461,20 +433,13 @@ class ScriptStage:
             # 出す（未対応の呼び出しの名前や回数に混ぜる）スクリプトがあると、絵を送らない人の所
             # でも画素から作った物が普通の記録として AI へ渡る 記録の文では見分けられない
             with field_lua_origin(handed):
-                try:
-                    result = self._runtime.run(
-                        entry.source,
-                        state,
-                        header=entry.header,
-                        script=entry.label,
-                        folder=entry.folder,
-                    )
-                finally:
-                    if undo:
-                        # 読んだ画面の画素は state に残りうるので、後ろの配布スクリプトも印を付ける
-                        handed = True
-                    while undo:
-                        undo.pop()()
+                result = self._runtime.run(
+                    entry.source,
+                    state,
+                    header=entry.header,
+                    script=entry.label,
+                    folder=entry.folder,
+                )
             state.settle_limit = None
             if result.failed:
                 failed.append(effect)

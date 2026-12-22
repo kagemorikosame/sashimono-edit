@@ -19,7 +19,9 @@ import codecs
 import math
 import random
 import re
-from collections.abc import Buffer, Callable
+from collections.abc import Buffer, Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -384,26 +386,14 @@ class ObjApi:
         self._expires = expires
         #: 走り終えて使えなくした印
         self._expired = False
-        #: 使えなくする ``obj`` が ``obj.getpixeldata`` で渡した画素の置き場と、その大きさの和
-        #: 走り終えたら中身を手放す（:meth:`expire`）
-        self._handed_pixels: list[PixelData] = []
-        self._handed_bytes = 0
 
     def expire(self) -> None:
         """この ``obj`` を使えなくする 後から読み書きや関数の呼び出しが来たら :class:`LuaError`
 
         作品の欄の Lua は大域変数を次のコマへ持ち越すので、``obj`` や ``obj.getpixel`` を取って
         おくと後の実行から呼べる 呼べると、別のクリップや別の時刻の状態と画面を読める
-
-        ``obj.getpixeldata`` で渡した画素の置き場も空にする ``obj.setoption`` に入れておくと
-        後の欄やコマへ持ち越せ、Lua のメモリの上限は Python の配列を数えないので、描くたびに
-        絵の写しが溜まる 欄の Lua は DLL を呼べないので、走り終えた後に中身を使う所は無い
         """
         self._expired = True
-        for data in self._handed_pixels:
-            data.pixels = np.zeros((0, 0, 4), dtype=np.uint8)
-        self._handed_pixels.clear()
-        self._handed_bytes = 0
 
     def _alive(self) -> None:
         if self._expired:
@@ -507,7 +497,7 @@ class ObjApi:
             call.ry = _as_float(ry)
         if rz is not None:
             call.rz = _as_float(rz)
-        state.draws.append(call)
+        self._keep_draw(call)
 
     def lua_drawpoly(self, *args: Any) -> None:
         """四隅を指定して描く
@@ -570,7 +560,20 @@ class ObjApi:
         call.quad = quad
         call.uv = uv
         call.alpha = state.alpha * alpha
-        state.draws.append(call)
+        self._keep_draw(call)
+
+    def _keep_draw(self, call: DrawCall) -> None:
+        """描画を記録に足す 作品の欄の Lua の実行が持てる絵の量（:func:`holding_pixels`）を
+        越える絵は描かずに記録に残す
+
+        描画は絵を持ったまま描く側へ渡るので、描くたびに画素を変えて描く欄の Lua は、
+        名前付きのバッファを使わなくても絵の写しを幾らでも持てる
+        """
+        held = _HELD.get()
+        if held is not None and not held.take(call.image):
+            self._report.note_missing("obj.draw（作品の欄の Lua が持てる量を越えた）")
+            return
+        self.state.draws.append(call)
 
     # --- 仮想バッファ ---
 
@@ -736,7 +739,7 @@ class ObjApi:
             (vertex[3] * image.shape[1], vertex[4] * image.shape[0]) for vertex in vertices
         )
         call.alpha = state.alpha * alpha
-        state.draws.append(call)
+        self._keep_draw(call)
 
     def _fill_polygon(
         self,
@@ -1471,15 +1474,14 @@ class ObjApi:
         image = self._pixel_source(str(target))
         if image is None:
             return (None, 0, 0)
-        if self._expires and self._handed_bytes + image.nbytes > MAX_HANDED_PIXEL_BYTES:
-            # 1 回の実行の中でも、表に溜めれば走り終えるまで絵の写しが積み上がる
+        held = _HELD.get()
+        if held is not None and not held.fits(image.nbytes):
             self._report.note_missing("obj.getpixeldata（作品の欄の Lua が持てる量を越えた）")
             return (None, 0, 0)
         pixels = image[..., [2, 1, 0, 3]] if str(order).lower() == "bgra" else image
         data = PixelData(pixels.copy(), "bgra" if str(order).lower() == "bgra" else "rgba")
-        if self._expires:
-            self._handed_pixels.append(data)
-            self._handed_bytes += data.pixels.nbytes
+        if held is not None:
+            held.hand(data)
         return (data, data.width, data.height)
 
     def lua_putpixeldata(
@@ -1706,6 +1708,68 @@ MAX_BUFFERS = 16
 #: 作品の欄の Lua が 1 回の実行で ``obj.getpixeldata`` から持てる画素の量（バイト）
 #: 4K の絵（約 32 MiB）で 8 枚 欄の Lua は DLL を呼べないので、使う所は書き戻しだけ
 MAX_HANDED_PIXEL_BYTES = 256 * 1024 * 1024
+
+
+@dataclass(slots=True)
+class _HeldPixels:
+    """作品の欄の Lua の実行 1 回が持つ絵の量（:func:`holding_pixels`）
+
+    数えるのは、走り終えても残る絵（描画の記録の絵と ``obj.getpixeldata`` の置き場）
+    名前付きのバッファは数に上限（:data:`MAX_BUFFERS`）があるので数えない
+    """
+
+    limit: int
+    used: int = 0
+    #: 数えた絵（同じ絵を何度も描いた物は 1 度だけ数える）
+    seen: set[int] = field(default_factory=set)
+    #: 走り終えたら中身を空にする置き場
+    handed: list[PixelData] = field(default_factory=list)
+
+    def fits(self, size: int) -> bool:
+        return self.used + size <= self.limit
+
+    def take(self, image: np.ndarray) -> bool:
+        """``image`` を持つ分に数える 上限を越えるなら数えずに偽"""
+        if id(image) in self.seen:
+            return True
+        if not self.fits(image.nbytes):
+            return False
+        self.seen.add(id(image))
+        self.used += image.nbytes
+        return True
+
+    def hand(self, data: PixelData) -> None:
+        self.seen.add(id(data.pixels))
+        self.used += data.pixels.nbytes
+        self.handed.append(data)
+
+
+#: いま走っている作品の欄の Lua の実行が持つ絵の量 欄の Lua の実行の外では ``None``
+_HELD: ContextVar[_HeldPixels | None] = ContextVar("held_pixels", default=None)
+
+
+@contextmanager
+def holding_pixels(active: bool = True) -> Iterator[None]:
+    """この中を作品の欄の Lua の実行 1 回として、持てる絵の量を数え、終わりに置き場を空にする
+
+    数えるのは ``obj`` ではなく実行 配布スクリプトが ``obj.setoption`` に置いた
+    ``obj.getpixeldata`` や ``obj.draw`` を欄の Lua が呼んでも、いま走っている欄の Lua の
+    実行の分に入り、走り終えたら同じく空になる 置き場を空にするのは、``obj.setoption`` に
+    入れて持ち越すと描くたびに絵の写しが溜まるため（Lua のメモリの上限は Python の配列を
+    数えない） 欄の Lua は DLL を呼べないので、走り終えた後に中身を使う所は無い
+    """
+    if not active:
+        yield
+        return
+    held = _HeldPixels(MAX_HANDED_PIXEL_BYTES)
+    token = _HELD.set(held)
+    try:
+        yield
+    finally:
+        _HELD.reset(token)
+        for data in held.handed:
+            data.pixels = np.zeros((0, 0, 4), dtype=np.uint8)
+
 
 #: 1 回の実行で積んだ効果を焼き込む回数の上限（:meth:`ObjApi._settle_effects`）
 #: 実物の配布物は 1 つの処理で数回（sigma の 縁取り → 写す → 単色化 → 写す など）

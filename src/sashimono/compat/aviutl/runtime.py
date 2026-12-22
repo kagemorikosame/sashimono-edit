@@ -31,11 +31,17 @@ from sashimono.compat.aviutl.objapi import (
     LuaError,
     ObjApi,
     ObjectState,
+    holding_pixels,
     hsv_to_number,
     lua_text,
     rgb_to_number,
 )
-from sashimono.compat.aviutl.report import CompatibilityReport, field_lua_origin, global_report
+from sashimono.compat.aviutl.report import (
+    CompatibilityReport,
+    field_lua_origin,
+    from_field_lua,
+    global_report,
+)
 
 __all__ = ["LuaError", "LuaScriptRuntime", "ScriptResult", "lua_available"]
 
@@ -487,6 +493,10 @@ class LuaScriptRuntime:
         self._tostring = self._lua.eval("tostring")
         #: 前回置いた大域変数 次の実行で消すために覚えておく
         self._injected: set[str] = set()
+        #: 作品の欄の Lua の出どころの中で走ったことがあるか 走った台本は読んだ画素から作った値を
+        #: 大域やモジュールに残せ、ランタイムは次の実行へ持ち越されるので、それを消すまで
+        #: （:meth:`reset`）後の実行の記録も欄の Lua の出どころにする
+        self._carries_field_lua = False
         #: いま走らせているスクリプトのフォルダ モジュールの探索に使う
         self._folder: Path | None = None
         #: DLL のモジュールと汎用プラグインを読んで呼んでよいランタイムか（作品の欄の Lua 用は偽）
@@ -569,6 +579,10 @@ class LuaScriptRuntime:
             }
             self._found.clear()
             self._deep.clear()
+            # 残した値を消したので、欄の Lua の出どころも外す ただし DLL の関数の表を残した
+            # ランタイムは外さない DLL は渡した値を自分の中に持ちうるが、それは消せない
+            if not self._modules:
+                self._carries_field_lua = False
 
     # --- 準備 ---
 
@@ -629,7 +643,12 @@ class LuaScriptRuntime:
         """
         # 作品の欄の Lua の実行の中で書く記録は、すべて欄の Lua の出どころにする 配布スクリプトが
         # 置いた関数やローダーを欄の Lua から呼んで書かれた記録も、ここで印が付く
-        with field_lua_origin(self._isolate_runs):
+        if from_field_lua():
+            self._carries_field_lua = True
+        with (
+            field_lua_origin(self._isolate_runs or self._carries_field_lua),
+            holding_pixels(self._isolate_runs),
+        ):
             return self._run(source, state, header=header, script=script, folder=folder, emit=emit)
 
     def _run(

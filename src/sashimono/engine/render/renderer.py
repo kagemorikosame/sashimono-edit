@@ -9,7 +9,7 @@ from __future__ import annotations
 import itertools
 import math
 from collections import OrderedDict
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
@@ -22,7 +22,7 @@ from PySide6.QtGui import QImage
 
 from sashimono.compat.aviutl.embedded import has_embedded
 from sashimono.compat.aviutl.objapi import DrawCall
-from sashimono.compat.aviutl.report import global_report
+from sashimono.compat.aviutl.report import global_report, start_field_lua_origin
 from sashimono.core.commands.fixed import PICTURE_FIXED
 from sashimono.core.model import (
     AnimatedValue,
@@ -44,6 +44,7 @@ from sashimono.core.model import (
 )
 from sashimono.core.relink import moved_media
 from sashimono.core.timebase import FrameRate, seconds_to_frame
+from sashimono.effects.definition import registry as effect_registry
 from sashimono.effects.easing import ease
 from sashimono.effects.retouch import OFFSCREEN_KIND
 from sashimono.effects.sources import PREVIOUS_OBJECT
@@ -563,6 +564,27 @@ class _Made:
     serial: int = field(default_factory=lambda: next(_MADE_SERIALS))
 
 
+def _rect_points(rect: Placement) -> tuple[tuple[float, float], ...]:
+    """四角の四隅 左上・右上・右下・左下"""
+    right, bottom = rect.left + rect.width, rect.top + rect.height
+    return ((rect.left, rect.top), (right, rect.top), (right, bottom), (rect.left, bottom))
+
+
+def _keeps_shape(effects: tuple[Effect, ...]) -> bool:
+    """効果の並びが絵の形（どこに絵があるか）を変えないか 色だけを変える物（塗る・色調）だけ
+
+    中身を動かさない物（``keeps_content``）でも、縁を削る物（``moves_edges`` を持つ切り抜き）は
+    形を変える 分からない種類は変えると見る（範囲を写し直す方へ倒す）
+    """
+    for effect in effects:
+        if not effect.enabled:
+            continue
+        definition = effect_registry.get(effect.kind)
+        if definition is None or not definition.keeps_content or definition.moves_edges is not None:
+            return False
+    return True
+
+
 def _extent(
     corners: tuple[tuple[float, float], ...] | None, target: Compositor
 ) -> tuple[float, float, float, float] | None:
@@ -669,9 +691,9 @@ class FrameRenderer:
         #: 表示の棚と分ける 字の鍵は大きさの比を含むので、同じ棚に入れると縮めた字と等倍の字が
         #: 毎フレーム入れ替わり、どちらも描き直しになる
         self._measured_sprites = SpriteShelf()
-        #: このフレームで作品の欄の Lua を持つクリップを描いたか 描いた後の画面を読む配布
-        #: スクリプトの記録は欄の Lua の出どころにする（:meth:`ScriptStage.run`）
-        self._field_lua_drawn = False
+        #: このフレームで作品の欄の Lua を走らせたときに変えた記録の出どころを戻す関数
+        #: 走らせていなければ ``None``（:meth:`_note_field_lua`）
+        self._field_lua_undo: Callable[[], None] | None = None
         #: 入れ子のシーンを描く合成先 深さごとに 1 つ 使うまで作らない
         self._nested: dict[int, Compositor] = {}
         #: クリップを下のクリップの形で切り抜くときに使う合成先（役目と深さごと）
@@ -820,7 +842,6 @@ class FrameRenderer:
         # 下に何も無い所でも黒と混ざる（YMM4 は透明な所では上の絵をそのまま出す）
         # 写し取る絵（フレームバッファ）は、写すときに黒を敷く（YMM4 と同じ）
         self._compositor.begin((0.0, 0.0, 0.0, 0.0))
-        self._field_lua_drawn = False
         try:
             self._compose_timeline(self._project.timeline, frame, depth=0)
         except BaseException:
@@ -828,6 +849,12 @@ class FrameRenderer:
             # ここで先読みの失敗を投げ直すと、本当の原因がそれに置き換わって消える
             self._settle_decodes()
             raise
+        finally:
+            # 欄の Lua の出どころはこのフレームの中だけ 次のフレームは走らせるまで元のまま
+            # （持ち越す配布スクリプトのランタイムは、ランタイムの方で持ち越す）
+            if self._field_lua_undo is not None:
+                self._field_lua_undo()
+                self._field_lua_undo = None
         # 使われなかった先読みを必ず回収する 置き去りにすると、次のフレームで
         # 同じデコーダへ頼んだときに前の走りと重なり、例外も誰も受け取らない
         self._drain_decodes()
@@ -1165,6 +1192,8 @@ class FrameRenderer:
         stage = self._script_stage()
         if stage is None:  # pragma: no cover - 係は必ず作れる
             return False
+        if has_lua_script(effects):
+            self._note_field_lua()
         calls, failed = stage.run_scene_change(
             clip,
             effects,
@@ -1173,7 +1202,6 @@ class FrameRenderer:
             frame=local_frame,
             fps=float(rate.fps),
             progress=progress,
-            screen_from_field_lua=self._field_lua_drawn,
         )
         if failed:
             # ffi が要るスクリプト（sigma のディザ 4 本）はここへ来る 利用者の決定で ffi は
@@ -2218,6 +2246,7 @@ class FrameRenderer:
         #: 描画ごとに掛ける効果の並び（配置の固定の欄より前） 無ければ前と同じ組み方
         orders: tuple[tuple[Effect, ...], ...] | None = None
         if has_lua_script(clip.effects):
+            self._note_field_lua()
             # 欄に書いた Lua（#594）の前の GPU の効果は、Lua を走らせる前の絵へ掛ける
             # 並びのまま渡し、掛けずに残った物だけを後で掛ける
             wanted = {id(effect) for effect in gpu_effects if not effect.fixed}
@@ -2238,11 +2267,8 @@ class FrameRenderer:
                 fps=float(rate.fps),
                 layer=self._layer_number(clip, track),
                 framebuffer=lambda: self._screen_picture(below),
-                screen_from_field_lua=self._field_lua_drawn,
             )
             gpu_effects = tuple(effect for effect in gpu_effects if effect.fixed)
-            # これより上のクリップが読む画面には、欄の Lua が描いた絵（読んだ画素から作れる）が入る
-            self._field_lua_drawn = True
         else:
             calls = stage.run(
                 clip,
@@ -2252,7 +2278,6 @@ class FrameRenderer:
                 fps=float(rate.fps),
                 layer=self._layer_number(clip, track),
                 framebuffer=lambda: self._screen_picture(below),
-                screen_from_field_lua=self._field_lua_drawn,
             )
         self._draw_calls(
             self._texture_for(track.id),
@@ -2446,7 +2471,9 @@ class FrameRenderer:
         """
         layer = self._layer("placed_first", 0)
         outer = self._compositor
-        moved = self._effects.has_work(head)
+        # 形を変えない効果（塗る・色を変える）だけなら置いた板のまま 掛けた後の範囲を写し直すと、
+        # 絵の一部を切り出して貼る板で、貼った所と範囲が食い違う
+        moved = self._effects.has_work(head) and not _keeps_shape(head)
         self._compositor = layer
         try:
             layer.begin((0.0, 0.0, 0.0, 0.0))
@@ -2510,11 +2537,11 @@ class FrameRenderer:
         掛かり、置き場の四角から板の四隅への写しで画面へ貼られる 写せなければ ``None``
         （後ろは範囲を知らずに掛ける）
         """
-        if corners is None or (call.quad is not None and call.uv is not None):
-            # 絵の一部を切り出して貼る板は、バッファの位置と板の位置が四角どうしで対応しない
+        if corners is None:
             return None
         width, height = self._compositor.width, self._compositor.height
         transform = _call_transform(call, offset)
+        source: tuple[tuple[float, float], ...]
         if call.quad is not None or not transform.is_flat:
             scale_x, scale_y = self._scale
             placed_width, placed_height = texture.width * scale_x, texture.height * scale_y
@@ -2524,6 +2551,18 @@ class FrameRenderer:
                 placed_width,
                 placed_height,
             )
+            if call.quad is not None and call.uv is not None:
+                # 絵の一部を切り出して貼る板 切り出した四隅（バッファの中の位置）が板の四隅へ
+                # 写る（:meth:`_draw_on_quad` と同じ対応）
+                source = tuple(
+                    (
+                        anchor.left + u / max(texture.width, 1) * anchor.width,
+                        anchor.top + v / max(texture.height, 1) * anchor.height,
+                    )
+                    for u, v in call.uv
+                )
+            else:
+                source = _rect_points(anchor)
         else:
             screen_width, screen_height = self._project.settings.resolution
             placed = transform.placement(texture.width, texture.height, screen_width, screen_height)
@@ -2534,14 +2573,9 @@ class FrameRenderer:
                 placed.width * scale_x,
                 placed.height * scale_y,
             )
-        right, bottom = anchor.left + anchor.width, anchor.top + anchor.height
+            source = _rect_points(anchor)
         rows = homography(
-            (
-                (anchor.left, anchor.top),
-                (right, anchor.top),
-                (right, bottom),
-                (anchor.left, bottom),
-            ),
+            (source[0], source[1], source[2], source[3]),
             (corners[0], corners[1], corners[2], corners[3]),
         )
         if rows is None:
@@ -2573,6 +2607,20 @@ class FrameRenderer:
         if len(placed) != 4:
             return None
         return tuple((x * scale_x, y * scale_y) for x, y in placed)
+
+    def _note_field_lua(self) -> None:
+        """このフレームで作品の欄の Lua を走らせる ここから後にこのフレームで書く記録は、
+        すべて欄の Lua の出どころにする（絵を送らない人の所では AI へ渡さない）
+
+        欄の Lua は画面の画素を読み、描いた絵・置いた値・数のどれにも画素から作った物を入れて
+        後ろへ渡せる 受け取る道（上のクリップが読む画面・場面切り替えの前後の場面・失敗した
+        ときの素通しの数・スクリプトが診断に混ぜた値）を 1 本ずつ見分けると、見分けていない道が
+        残る そこで、走らせた所から後は道を問わずにまとめて印を付ける 走らせる前に書いた記録は
+        このフレームの欄の Lua の画素を知りえない 前のフレームから持ち越す物は配布スクリプトの
+        ランタイムだけで、そちらはランタイムが印を持ち越す（:class:`LuaScriptRuntime`）
+        """
+        if self._field_lua_undo is None:
+            self._field_lua_undo = start_field_lua_origin()
 
     def _layer_number(self, clip: Clip, track: Track | None = None) -> int:
         """スクリプトへ渡す ``obj.layer`` 絵を描くトラックの奥から何本目か（1 から）
