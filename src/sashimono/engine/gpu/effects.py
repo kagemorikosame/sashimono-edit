@@ -1011,10 +1011,10 @@ class _Span:
     #: 区間の両端で値がどれだけ変わるか どの区間を先に見るかの目安 欄ごとに単位が違う
     #: （画素・%・度）が、並べる順にだけ使う
     size: float
-    #: 区間を受け持てる時刻（始まり・真ん中・曲線の山 保持の区間は終わりを含めない
-    #: 終わりの時刻には次の値へ移っている）
+    #: 区間を受け持てる時刻（始まり・真ん中・区間を等しく分けた時刻・曲線の山）
+    #: 保持の区間は終わりを含めない 終わりの時刻には次の値へ移っている
     points: tuple[float, ...]
-    #: 動いたかを調べる時刻（端と真ん中と曲線の山）
+    #: 動いたかを調べる時刻（端と真ん中と区間を等しく分けた時刻と曲線の山）
     probes: tuple[float, ...]
 
 
@@ -1029,7 +1029,7 @@ def _moving_spans(path: _Path, frame: float, shutter: float) -> list[_Span] | No
     if shutter <= 0:
         return []
     start = frame - shutter
-    spans: list[_Span] = []
+    merged: dict[tuple[float, float], _Span] = {}
     for move in path.moves:
         for value in move.effect.params.values():
             if not isinstance(value, AnimatedValue):
@@ -1046,19 +1046,35 @@ def _moving_spans(path: _Path, frame: float, shutter: float) -> list[_Span] | No
                 low, high = max(first, start), min(last, float(frame))
                 if high <= low:
                     continue
-                inside = [(low + high) * 0.5]
-                inside.extend(t for t in _turning_times(left, first, last) if low < t < high)
                 held = left.interpolation is Interpolation.HOLD
-                spans.append(
-                    _Span(
-                        start=low,
-                        end=high,
-                        size=abs(right.value - left.value),
-                        points=(low, *inside) if held else (low, *inside, high),
-                        probes=(low, high, *inside),
+                inside = {(low + high) * 0.5}
+                if not held:
+                    # 1 つの欄が単調でも、ほかの欄（支点・拡大率など）と合わせた後の位置は
+                    # 区間の中で行って戻りうる（直線の X と、同じ端のベジェの支点など）
+                    # 端と真ん中と山だけでは合わせた動きが 0 に見えるので、区間を等しく分けた
+                    # 時刻も見る
+                    inside.update(
+                        low + (high - low) * index / MOTION_PROBE_SPLIT
+                        for index in range(1, MOTION_PROBE_SPLIT)
                     )
+                inside.update(t for t in _turning_times(left, first, last) if low < t < high)
+                points = {low, *inside} if held else {low, *inside, high}
+                size = abs(right.value - left.value)
+                # 同じ時間の範囲は 1 つにまとめる 欄ごとに別の区間にすると、描く時に同じ時間を
+                # 2 度受け持ち、露光の重みを二重に数える（斜めの動きなど、同じ時刻のキー）
+                same = merged.get((low, high))
+                if same is not None:
+                    size = max(size, same.size)
+                    points |= set(same.points)
+                    inside |= set(same.probes)
+                merged[(low, high)] = _Span(
+                    start=low,
+                    end=high,
+                    size=size,
+                    points=tuple(sorted(points)),
+                    probes=tuple(sorted({low, high, *inside})),
                 )
-    spans.sort(key=lambda span: -span.size)
+    spans = sorted(merged.values(), key=lambda span: -span.size)
     return spans
 
 
@@ -1102,7 +1118,7 @@ def _probe_moments(
 ) -> tuple[list[float], bool]:
     """動いたかを調べる時刻（今から過去へ）と、すべての区間を調べられたか
 
-    窓の両端・動くキー区間の端と真ん中と曲線の山・等しく分けた時刻
+    窓の両端・動くキー区間の端と真ん中と区間を等しく分けた時刻と曲線の山・窓を等しく分けた時刻
     1 つの時刻ごとに並びの変形をすべて読むので、:data:`MOTION_PROBES` までにする
     区間の時刻が上限を越える時は、変わる量の大きい区間から残し、調べきれなかったと返す
     """
@@ -1145,8 +1161,11 @@ def _drawn_moments(
     """
     found: dict[tuple[float, float], tuple[float, float]] = {}
 
-    def extras(times: list[float], room: int) -> list[tuple[_Span, float]]:
-        picked: list[tuple[_Span, float]] = []
+    def extras(times: list[float], room: int) -> list[tuple[float, float]]:
+        """足す時刻と、それが受け持つ時間の幅"""
+        picked: list[tuple[float, float]] = []
+        #: 足した区間の時間の範囲 重なる所を 2 度受け持たない（露光の重みを二重に数えない）
+        taken: list[tuple[float, float]] = []
         for span in spans:
             if len(picked) >= room:
                 break
@@ -1158,8 +1177,10 @@ def _drawn_moments(
                     break
                 found[key] = strongest(span)
             moment, far = found[key]
-            if far >= STILL_PIXELS:
-                picked.append((span, moment))
+            width = _uncovered(span.start, span.end, taken)
+            if far >= STILL_PIXELS and width > 0.0:
+                picked.append((moment, width))
+                taken.append(key)
         return picked
 
     times = _even_moments(frame, shutter, count)
@@ -1171,13 +1192,25 @@ def _drawn_moments(
         times = _even_moments(frame, shutter, count)
         added = extras(times, MOTION_SAMPLES - count)
     widths = [shutter / count] * count
-    for span, moment in added:
+    for moment, width in added:
         nearest = min(range(count), key=lambda index: abs(times[index] - moment))
-        taken = min(span.end - span.start, widths[nearest])
-        widths[nearest] -= taken
+        moved = min(width, widths[nearest])
+        widths[nearest] -= moved
         times.append(moment)
-        widths.append(taken)
+        widths.append(moved)
     return times, widths
+
+
+def _uncovered(start: float, end: float, taken: list[tuple[float, float]]) -> float:
+    """``start`` から ``end`` のうち、``taken`` の範囲のどれにも入らない長さ"""
+    covered = 0.0
+    edge = start
+    for low, high in sorted(taken):
+        low, high = max(low, edge), min(high, end)
+        if high > low:
+            covered += high - low
+            edge = high
+    return max(end - start - covered, 0.0)
 
 
 def _thinned(moments: list[float], limit: int) -> list[float]:
@@ -1192,8 +1225,8 @@ def _thinned(moments: list[float], limit: int) -> list[float]:
     return [moments[round(index * last / (limit - 1))] for index in range(limit)]
 
 
-#: 名前の付いた曲線（Back・Elastic など）のキー区間を、動いたか調べるために分ける数
-#: 曲線の形から山の位置を出せないので、決まった数の時刻で見る
+#: 動くキー区間を、動いたか調べるために等しく分ける数 欄ごとの山は形から出せても、ほかの欄と
+#: 合わせた後の行き来は出せない 名前の付いた曲線（Back・Elastic など）も形から山を出せない
 MOTION_PROBE_SPLIT = 8
 #: 1 つのブラーが 1 フレームで動きを調べる時刻の上限 1 時刻ごとに並びの変形をすべて読む
 #: 描く絵の数の上限（:data:`MOTION_SAMPLES` の 64）の 2 倍にして、キーの時刻をほぼ残す

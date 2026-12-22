@@ -761,6 +761,60 @@ class TestMotionBlur:
         tail = int(blurred[HEIGHT // 2, right + 70, 0])
         assert 0 < tail <= 4
 
+    def test_a_move_cancelled_at_the_probed_times_is_blurred(self, gl: OffscreenGLContext) -> None:
+        # 2 倍の絵で、X は 0〜4 フレームに 0→100 の直線、支点の X は同じ端のベジェ（制御点
+        # (1/3,1,2/3,0)） 合わせた位置は 0・2・4 フレームでずれが 0 になり、1 と 3 で
+        # 18.75 画素ずれる 前は欄ごとの端と真ん中と山だけを見て止まりと決め、何も描かなかった
+        def line() -> AnimatedValue:
+            return AnimatedValue(
+                keyframes=(Keyframe(frame=0, value=0.0), Keyframe(frame=4, value=100.0))
+            )
+
+        curve = Keyframe(
+            frame=0,
+            value=0.0,
+            interpolation=Interpolation.BEZIER,
+            control_points=(1 / 3, 1.0, 2 / 3, 0.0),
+        )
+        moving = registry.require("transform").create(
+            scale=200.0,
+            pos_x=line(),
+            anchor_x=AnimatedValue(keyframes=(curve, Keyframe(frame=4, value=100.0))),
+        )
+        blur = registry.require("motion_blur").create(shutter=4.0, samples=2)
+        source = _square((255, 255, 255), 60)
+        sharp = _render(gl, _shape(source, moving), 4)
+        assert not np.array_equal(_render(gl, _shape(source, blur, moving), 4), sharp)
+
+    def test_keys_at_the_same_times_are_exposed_once(self, gl: OffscreenGLContext) -> None:
+        # X と同じ時刻に、見えないほど小さく動く Y のキーを足しても、ぶれの濃さは変わらない
+        # 前は同じ時間の範囲を欄ごとに足し、動いた 6 フレームを 2 度受け持って濃くなった
+        def drawn(*keys_y: Keyframe) -> np.ndarray:
+            moving = registry.require("transform").create(
+                pos_x=AnimatedValue(
+                    keyframes=(
+                        Keyframe(frame=1, value=0.0),
+                        Keyframe(frame=4, value=100.0),
+                        Keyframe(frame=7, value=0.0),
+                    )
+                ),
+                pos_y=AnimatedValue(keyframes=keys_y) if keys_y else 0.0,
+            )
+            blur = registry.require("motion_blur").create(
+                shutter=AnimatedValue(static=1000.0), samples=2
+            )
+            source = _square((255, 255, 255), 60)
+            clip = Clip(timeline_start=0, duration=1100, source=source, effects=(blur, moving))
+            return _render(gl, _one_clip(clip), 1000)
+
+        alone = drawn()
+        both = drawn(
+            Keyframe(frame=1, value=0.0),
+            Keyframe(frame=4, value=1e-9),
+            Keyframe(frame=7, value=0.0),
+        )
+        assert np.array_equal(alone, both)
+
     def test_a_curve_returning_inside_a_long_window_is_blurred(
         self, gl: OffscreenGLContext
     ) -> None:
