@@ -1282,6 +1282,7 @@ class Preferences:
             confirm_delete=self.library_confirm_delete,
             shelf=self.shelf_thumbnails,
             overwrite_without_asking=self.save_overwrite_without_asking,
+            light_rain=self.light_rain_preview,
         )
 
     def prefetch_bytes(self) -> int:

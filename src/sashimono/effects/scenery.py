@@ -453,6 +453,10 @@ def _extreme(
     描くフレームと食い違う 幅は :meth:`AnimatedValue.bounds` が、``span`` に重なるキーの区間
     だけから式で出す（手間はキーの数に比例し、クリップの長さによらない）
     """
+    if not value.keyframes:
+        # キーの無い値は 1 つに決まる GPU へ渡す時と同じく既定へ戻してから収める
+        # 幅として読むと、収まらない値で既定と上限の両方が候補に入り、描かない上限で見積もる
+        return _tidy(value.static, spec, sign_free=sign_free)
     low, high = value.bounds(*span)
     return _bound(low, high, spec, lowest, sign_free)
 

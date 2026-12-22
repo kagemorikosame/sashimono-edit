@@ -72,6 +72,8 @@ class LibraryOptions:
     shelf: bool = True
     #: 保存するとき、同じ名前なら確認せず上書きする（保存の窓の上書きの印を最初から入れる）
     overwrite_without_asking: bool = False
+    #: 見本の雨を軽く描く（設定の「プレビューでは雨を軽く描く」をタイムラインと共にする）
+    light_rain: bool = True
 
 
 #: 見えている項目の見本を頼むまで待つ長さ（ミリ秒）
@@ -94,13 +96,14 @@ def set_library_options(options: LibraryOptions) -> None:
     _options = options
     if _thumbnails is not None:
         _thumbnails.set_mode(options.thumbnails)
+        _thumbnails.set_light_rain(options.light_rain)
 
 
 def shared_thumbnails() -> LookThumbnails:
     """見本の絵の係 窓を開くたびに作ると、覚えた絵を毎回置き場から読み直す"""
     global _thumbnails
     if _thumbnails is None:
-        _thumbnails = LookThumbnails(mode=_options.thumbnails)
+        _thumbnails = LookThumbnails(mode=_options.thumbnails, light_rain=_options.light_rain)
         application = QCoreApplication.instance()
         if application is not None:
             # 走り係が動いたままプロセスを閉じると、スレッドごと壊れて落ちる

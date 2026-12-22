@@ -309,6 +309,20 @@ class TestPlacingFilters:
         with pytest.raises(ToolError, match="整数のフレーム"):
             run(host, "add_scenery", kind="snow", **bad)
 
+    @pytest.mark.parametrize(
+        ("tool", "extra"),
+        [("add_filter", {}), ("add_group_control", {}), ("add_scenery", {"kind": "snow"})],
+    )
+    def test_a_whole_number_sent_as_a_float_is_placed(
+        self, host: FakeHost, tool: str, extra: dict[str, object]
+    ) -> None:
+        """JSON の 120.0 は整数の 120 と同じ位置 書き方だけで断ると、前は置けた呼び方が通らない"""
+        result = run(host, tool, at_frame=120.0, duration=30.0, **extra)
+        located = host.document.project.timeline.locate_clip(ClipId(result["clip_id"]))
+        assert located is not None
+        assert located[1].timeline_start == 120
+        assert located[1].duration == 30
+
 
 class TestEffects:
     def test_an_effect_is_removed_moved_and_switched(self, host: FakeHost) -> None:

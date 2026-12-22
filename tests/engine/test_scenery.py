@@ -587,6 +587,19 @@ class TestEstimateFromTheFrame:
         expected = rain_passes(_rain_drawing(RAIN.create(count=300.0, speed=used)).params)
         assert rain_passes(_rain_drawing(rain).params) == expected
 
+    def test_a_huge_static_speed_narrows_like_the_default(self) -> None:
+        """キーの無い速度 1e308 は GPU が既定の 4 で描く 幅として読むと上限の 100 も候補に入り、
+        1920x1080・個数 20000・長さ 4・奥行き 10・拡散 180 の軽いプレビューで
+        拡散を要らないのに狭める"""
+
+        def limit(speed: AnimatedValue) -> object:
+            rain = RAIN.create(count=20000.0, length=4.0, depth=10.0, spread=180.0)
+            rain = replace(rain, params={**rain.params, "speed": speed})
+            effect = with_scenery(_clip(rain), (1920, 1080), PREVIEW_RAIN_PASSES).effects[0]
+            return effect.params[SPREAD_LIMIT]
+
+        assert limit(AnimatedValue(1e308)) == limit(AnimatedValue(4.0))
+
 
 def test_the_light_rain_preference_defaults_on() -> None:
     """既定で切ると、知らない人のプレビューが重い雨で固まる 保存して読み直しても残る"""

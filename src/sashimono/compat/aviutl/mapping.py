@@ -2019,16 +2019,21 @@ def _partial_filter(entry: ExoEntry, points: tuple[int, ...], log: Compatibility
     - マスクの反転 で範囲の外に掛かる
     """
     track = _tracks_of(entry, points, log)
-    size = track("サイズ", 100.0)
-    aspect = animated_value(
-        entry.params.get("縦横比"), points=points, log=log, label="部分フィルタの縦横比"
-    )
-    if aspect.is_animated or size.is_animated:
+    with unkept() as sized:
+        # サイズ・縦横比・ぼかしは先頭の値だけを使う 動きの点は作品に残らないので、残る点に
+        # 数えない 数えると、捨てる点のせいで残せる X や Y の動きまで止まる
+        size = track("サイズ", 100.0)
+        aspect = animated_value(
+            entry.params.get("縦横比"), points=points, log=log, label="部分フィルタの縦横比"
+        )
+    # 止めて写し直したときは値に動きが残らない 止めたかどうかも見ないと、動きを捨てた記録が消える
+    if aspect.is_animated or size.is_animated or sized.held:
         log.note_missing("部分フィルタの大きさが動く（最初の値で止める）")
     ratio = min(max(aspect.static, -100.0), 100.0) / 100.0
     across, down = 1.0 - max(ratio, 0.0), 1.0 - max(-ratio, 0.0)
-    blur = track("ぼかし", 0.0)
-    if blur.is_animated:
+    with unkept() as blurred:
+        blur = track("ぼかし", 0.0)
+    if blur.is_animated or blurred.held:
         log.note_missing("部分フィルタのぼかしが動く（最初の値で止める）")
     # AviUtl2 は ぼかし を境目の内と外へ同じだけ広げ（サイズ 400 の円の ぼかし 50 は半径 150〜250 で
     # 移った）、縦横比で縮めると、ぼけ幅も同じ向きに縮んだ（``opf05`` 横 ±25・縦 ±50）
@@ -2147,8 +2152,10 @@ def _particle_output(entry: ExoEntry, points: tuple[int, ...], log: Compatibilit
     track = _tracks_of(entry, points, log)
     held: dict[str, float] = {}
     for key, default in (("生存時間", 0.0), ("出力速度", 400.0), ("重力", 0.0)):
-        moving = track(key, default)
-        if moving.is_animated:
+        with unkept() as stopped:
+            # 先頭の値だけを使うので、動きの点は作品に残らない 残る点に数えない
+            moving = track(key, default)
+        if moving.is_animated or stopped.held:
             log.note_missing(f"{entry.name}の{key}が動く（最初の値で止める）")
         # 3 つとも最初の値で止める 寿命だけ止めて速さと重力を動かすと、画面の外へ出るまでの
         # 寿命を、測っていない速さで決めることになる（記録の文言とも合わなくなる）
@@ -2217,13 +2224,15 @@ def _particle_output(entry: ExoEntry, points: tuple[int, ...], log: Compatibilit
 def _peak(value: AnimatedValue) -> float:
     """動く値のいちばん大きい所
 
-    AviUtl2 の移動方法から作るキーフレームは、どの補間でも両端の値の間に収まる（行き過ぎて
-    戻る曲線を作らない） そのため一番大きいのはキーフレームの値のどれか フレームごとに
-    ``at`` で引くと、長い尺や中間点の多い物（反復移動で 3601 キー）で読み込みが返らなくなる
+    補間移動 のベジェはキーの値の外へ出る（``400,399,0`` でも 600F は 440 ほど） キーの値だけ
+    見ると、その行き過ぎで超える数を見落とす 曲線の山は :meth:`AnimatedValue.bounds` が式から
+    出す フレームごとに ``at`` で引くと、長い尺や中間点の多い物（反復移動で 3601 キー）で
+    読み込みが返らなくなる
     """
     if not value.is_animated:
         return value.static
-    return max(key.value for key in value.keyframes)
+    keys = value.keyframes
+    return value.bounds(keys[0].frame, keys[-1].frame)[1]
 
 
 def _vignette(entry: ExoEntry, points: tuple[int, ...], log: CompatibilityReport) -> Effect:

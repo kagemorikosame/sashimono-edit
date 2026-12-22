@@ -4666,6 +4666,10 @@ def _frame_argument(arguments: dict[str, Any], key: str, default: int) -> int:
     value = arguments.get(key)
     if value is None:
         return default
+    # JSON では 2 と 2.0 の区別が送る側の道具で変わる 整数に等しい小数まで断ると、同じ位置を
+    # 頼んだのに書き方だけで置けなくなる 端数・文字列・真偽は断る（黙って丸めると違う所へ置く）
+    if isinstance(value, float) and math.isfinite(value) and value.is_integer():
+        return int(value)
     if isinstance(value, bool) or not isinstance(value, int):
         raise ToolError(
             fill_later(

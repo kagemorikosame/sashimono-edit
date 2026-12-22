@@ -233,6 +233,53 @@ class TestPreference:
         finally:
             shiboken6.delete(dialog)
 
+    @pytest.mark.parametrize("light", [True, False])
+    def test_the_light_rain_setting_reaches_the_shelf(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, light: bool
+    ) -> None:
+        # 渡さないと、タイムラインで雨を軽くしていても、棚の雨の見本は書き出しと同じ重さで描く
+        from sashimono.effects.scenery import PREVIEW_RAIN_PASSES
+        from sashimono.ui import library_thumbnails
+
+        made: list[int | None] = []
+
+        class Worker:
+            def __init__(self, *, gpu: bool, rain_passes: int | None = None) -> None:
+                made.append(rain_passes)
+                self.drawn = self.gpu_failed = self
+
+            def connect(self, _slot: object) -> None:
+                pass
+
+            disconnect = connect
+
+            def start(self) -> None:
+                pass
+
+            def stop(self) -> None:
+                pass
+
+            def deleteLater(self) -> None:  # noqa: N802 - Qt の名前に合わせる
+                pass
+
+        monkeypatch.setattr(library_thumbnails, "LookWorker", Worker)
+        options = Preferences(light_rain_preview=light).library_options
+        assert options.light_rain is light
+        thumbs = LookThumbnails(tmp_path / "cache", light_rain=options.light_rain)
+        thumbs._ensure_worker()
+        thumbs.release()
+        assert made == [PREVIEW_RAIN_PASSES if light else None]
+
+    def test_pictures_with_light_rain_are_kept_apart(self, tmp_path: Path) -> None:
+        # 鍵が同じだと、設定を切った後も軽く描いた雨の見本が置き場から出続ける
+        from sashimono.core.io.presets import Preset
+        from sashimono.effects.scenery import RAIN
+
+        item = Preset(name="雨", source=RAIN.create())
+        light = LookThumbnails(tmp_path / "cache", light_rain=True)
+        full = LookThumbnails(tmp_path / "cache", light_rain=False)
+        assert light.key_for(item) != full.key_for(item)
+
 
 #: 見本を描いて係を手放し、ごみ集めを回して終わる台本 引数は置き場と、棚の置き場（省略可）
 _EXIT_SCRIPT = """

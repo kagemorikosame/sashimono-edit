@@ -30,6 +30,7 @@ from sashimono.core.io.aliases import Alias
 from sashimono.core.io.atomic import write_atomic, write_atomic_bytes
 from sashimono.core.io.library import look_fingerprint
 from sashimono.core.io.presets import Preset
+from sashimono.effects.scenery import PREVIEW_RAIN_PASSES
 from sashimono.engine.cache.store import default_cache_root
 from sashimono.engine.render.look_preview import (
     LookFailure,
@@ -115,11 +116,14 @@ class LookThumbnails(QObject):
         root: Path | None = None,
         *,
         mode: str = THUMBNAILS_FULL,
+        light_rain: bool = True,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
         self._root = root
         self._mode = mode
+        #: 雨を軽く描く（タイムラインと同じ設定「プレビューでは雨を軽く描く」）
+        self._light_rain = light_rain
         self._memory: OrderedDict[str, Thumbnail] = OrderedDict()
         #: 頼んで描いている途中の鍵と、頼んだときに簡易の描き方だったか
         self._pending: dict[str, bool] = {}
@@ -142,6 +146,17 @@ class LookThumbnails(QObject):
         self._mode = mode
 
     @property
+    def light_rain(self) -> bool:
+        return self._light_rain
+
+    def set_light_rain(self, light: bool) -> None:
+        if light == self._light_rain:
+            return
+        # 描く回数の上限は走り係の描画係が持つ 作り直さないと前の重さのまま描く
+        self.release()
+        self._light_rain = light
+
+    @property
     def simple(self) -> bool:
         """エフェクトを描かない描き方か 一覧の窓が「エフェクトは出ていない」と書くのに使う"""
         return self._mode == THUMBNAILS_SIMPLE or self._gpu_unavailable
@@ -152,6 +167,9 @@ class LookThumbnails(QObject):
 
     def key_for(self, item: Item) -> str:
         drawing = "cpu" if self.simple else "gpu"
+        if not self.simple and self._light_rain:
+            # 軽く描いた雨の絵を、設定を切った後（書き出しと同じ雨）の見本に使い回さない
+            drawing = "gpu-light-rain"
         fingerprint = item.fingerprint if isinstance(item, SampleSource) else look_fingerprint(item)
         text = f"{_FORMAT}|{__version__}|{drawing}|{fingerprint}"
         return hashlib.sha256(text.encode("utf-8")).hexdigest()[:32]
@@ -211,7 +229,9 @@ class LookThumbnails(QObject):
             from sashimono.engine.gpu import GLContextError
 
             try:
-                worker = LookWorker(gpu=True)
+                worker = LookWorker(
+                    gpu=True, rain_passes=PREVIEW_RAIN_PASSES if self._light_rain else None
+                )
             except GLContextError:
                 # サーフェスも作れない機械 簡易の描き方に切り替え、一覧の窓はその旨を書く
                 self._gpu_unavailable = True

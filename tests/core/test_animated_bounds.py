@@ -121,3 +121,34 @@ def test_the_work_does_not_grow_with_the_clip() -> None:
         patch.setattr(AnimatedValue, "at", counting)
         value.bounds(0, 36000)
     assert reads[0] == 0
+
+
+def test_a_bezier_with_huge_control_points_keeps_its_peak() -> None:
+    """0F:0 から 60F:1e-16 へ制御点 (1/3, 1e18, 2/3, 1e18) で動かすと 30F は 75 になる
+    根の公式をそのまま使うと 1 と 1e18 の桁の差で 0.5 の根が 0 に丸まり、山を取り逃す"""
+    value = AnimatedValue(
+        keyframes=(
+            Keyframe(0, 0.0, Interpolation.BEZIER, (1.0 / 3.0, 1e18, 2.0 / 3.0, 1e18)),
+            Keyframe(60, 1e-16),
+        )
+    )
+    low, high = value.bounds(0, 60)
+    values = _values(value, 0, 60)
+    assert value.at(30) == pytest.approx(75.0)
+    assert low <= min(values)
+    assert high >= max(values)
+
+
+@pytest.mark.parametrize(
+    "points",
+    [(0.25, 0.1, 0.25, 1.0), (0.42, 0.0, 0.58, 1.0), (0.3, -0.8, 0.7, 1.9), (0.1, 2.0, 0.9, -1.0)],
+)
+def test_an_ordinary_bezier_is_enclosed(points: tuple[float, float, float, float]) -> None:
+    """ふだんの制御点でも、桁をそろえて解いた後に幅がどのフレームの値も囲む"""
+    value = AnimatedValue(
+        keyframes=(Keyframe(0, 10.0, Interpolation.BEZIER, points), Keyframe(90, 50.0)),
+    )
+    low, high = value.bounds(0, 90)
+    values = _values(value, 0, 90)
+    assert low <= min(values)
+    assert high >= max(values)

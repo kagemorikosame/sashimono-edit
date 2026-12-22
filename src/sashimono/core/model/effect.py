@@ -434,6 +434,12 @@ def _bezier_turns(p1: float, p2: float) -> list[float]:
     a = 3.0 * p1 - 3.0 * p2 + 1.0
     b = 2.0 * (p2 - 2.0 * p1)
     c = p1
+    # 制御点はファイルから来るので桁が極端になりうる 一番大きい係数で割ってから解く
+    # 割らないと b * b が溢れ、1 と 1e18 のような桁の違う項を足すところで 1 が消える
+    scale = max(abs(a), abs(b), abs(c))
+    if scale == 0.0 or not math.isfinite(scale):
+        return []
+    a, b, c = a / scale, b / scale, c / scale
     roots: list[float] = []
     if abs(a) < 1e-12:
         if abs(b) > 1e-12:
@@ -441,8 +447,12 @@ def _bezier_turns(p1: float, p2: float) -> list[float]:
     else:
         discriminant = b * b - 4.0 * a * c
         if discriminant >= 0.0:
-            root = math.sqrt(discriminant)
-            roots.extend(((-b + root) / (2.0 * a), (-b - root) / (2.0 * a)))
+            # 根の公式をそのまま使うと -b と sqrt が打ち消し合う側の根が 0 に丸まる
+            # 符号のそろう側で q を作り、もう 1 つは根の積 c / a から出す
+            q = -0.5 * (b + math.copysign(math.sqrt(discriminant), b))
+            roots.append(q / a)
+            if q != 0.0:
+                roots.append(c / q)
     return [t for t in roots if 0.0 <= t <= 1.0]
 
 
