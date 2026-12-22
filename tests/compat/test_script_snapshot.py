@@ -180,6 +180,8 @@ class TestPreviewRecords:
         library = tmp_path / "fake.aux2"
         library.write_bytes(b"MZ first")
         monkeypatch.setattr(native, "enabled", lambda: True)
+        # 置き場の表に無いプラグインを選べるのは、全部を読んで探す設定の時だけ
+        monkeypatch.setattr(plugin, "_scan_all", True)
         monkeypatch.setattr(
             plugin, "script_module", lambda name, **_: SimpleNamespace(path=library, names=())
         )
@@ -272,6 +274,8 @@ class TestDrawingFromTheSnapshot:
         library = tmp_path / "fake.aux2"
         library.write_bytes(b"MZ first")
         monkeypatch.setattr(native, "enabled", lambda: True)
+        # 置き場の表に無いプラグインを選べるのは、全部を読んで探す設定の時だけ
+        monkeypatch.setattr(plugin, "_scan_all", True)
         monkeypatch.setattr(
             plugin, "script_module", lambda name, **_: SimpleNamespace(path=library, names=())
         )
@@ -410,6 +414,8 @@ class TestOnlyTheSnapshot:
         library = tmp_path / "fake.aux2"
         library.write_bytes(b"MZ first")
         monkeypatch.setattr(native, "enabled", lambda: True)
+        # 置き場の表に無いプラグインを選べるのは、全部を読んで探す設定の時だけ
+        monkeypatch.setattr(plugin, "_scan_all", True)
         fake = SimpleNamespace(path=library, names=())
         monkeypatch.setattr(plugin, "script_module", lambda name, **_: fake)
         shared(main="obj.draw()\n")
@@ -661,11 +667,18 @@ def test_only_scripts_drawn_in_the_range_are_compared() -> None:
     # シーンの 0〜30 と 60〜90 に台本 置いたクリップは頭を 2 秒（60 コマ）進めて 30 コマだけ見せる
     scene = Scene(name="場面", timeline=timeline_of(project, clip("前半", 0), clip("後半", 60)))
     placed = Clip(timeline_start=0, duration=30, scene_id=scene.id, source_in=Fraction(2))
-    main = timeline_of(project, placed, clip("範囲の外", 100))
+    main = timeline_of(project, placed, clip("範囲の外", 100), clip("範囲の中", 10))
     project = replace(project, timeline=main, scenes=(scene,))
-    assert drawn_script_kinds(project, (0, 30)) == (kind("後半"),)
+    # 描き始める前に比べるのは、範囲に重なる本編のクリップの台本だけ シーンの中は描く側が
+    # 走らせる所で見る（置いた区間から数えると、倍速で飛ばすコマの台本まで数える）
+    assert drawn_script_kinds(project, (0, 30)) == (kind("範囲の中"),)
     # 範囲を渡さなければ時刻では絞らない（写しに入れる台本）
-    assert set(drawn_script_kinds(project)) == {kind("前半"), kind("後半"), kind("範囲の外")}
+    assert set(drawn_script_kinds(project)) == {
+        kind("前半"),
+        kind("後半"),
+        kind("範囲の外"),
+        kind("範囲の中"),
+    }
 
 
 class TestNinthReview:
@@ -865,3 +878,198 @@ def test_a_scene_reached_deep_first_is_walked_again_from_a_shallow_place() -> No
     main = timeline_of(placing(chain[-1]), placing(middle))
     project = replace(project, timeline=main, scenes=(inner, *chain))
     assert drawn_script_kinds(project) == ("aviutl:奥.anm2:0",)
+
+
+class TestTenthReview:
+    """前の写し方・読み込み済みの要約・埋め込みの Lua・範囲の目安・記録の残し方（10 回目）"""
+
+    def test_an_old_script_keeps_the_old_fill(self) -> None:
+        """壊れると、前からある台本の obj.effect("単色化") が AviUtl2 の効き方と省略値（明るさを
+        保つ）で塗られ、保存済みの作品が台本を変えずに淡い色へ変わる"""
+        from sashimono.compat.aviutl.mapping import script_filter_effects
+
+        (old,) = script_filter_effects("単色化", {"color": 0xFF0000})
+        assert old.params.get("keep_luma") is False
+        assert old.params.get("manner", "native") == "native"
+        (kept,) = script_filter_effects("単色化", {"color": 0xFF0000, "輝度を保持する": 1})
+        assert kept.params.get("keep_luma") is True
+        assert kept.params.get("manner", "native") == "native"
+        (builtin,) = script_filter_effects("単色化", {"color": 0xFF0000}, aviutl_manner=True)
+        assert builtin.params.get("keep_luma") is True
+        assert builtin.params.get("manner") == "aviutl"
+
+    def test_only_a_builtin_script_asks_for_the_aviutl_manner(self) -> None:
+        """壊れると、本体の台本の単色化 も前の写し方になり、本体のシーンチェンジが AviUtl2 と
+        違う色で塗る（前からある台本は前の写し方のまま）"""
+        body = 'obj.effect("単色化", "color", 0xff0000)\nobj.effect("単色化", "color", 0x00ff00)\n'
+        for builtin in (False, True):
+            state = ObjectState(image=blank_image(4, 4))
+            runtime = LuaScriptRuntime(report=CompatibilityReport())
+            assert not runtime.run(body, state, builtin=builtin).failed
+            assert {request.aviutl_manner for request in state.effects} == {builtin}
+            # 重ねた 単色化 を後の物だけにするのも本体の台本だけ
+            assert len(state.effects) == (1 if builtin else 2)
+
+    def test_the_preview_records_the_loaded_dll(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shared: Callable[..., ScriptCatalog]
+    ) -> None:
+        """壊れると、差し替えた後に別の描画係が読み込み済みの DLL を使った時、前の中身で描いた
+        結果に新しいファイルの要約を記録し、書き出しの始めに違いを見逃す"""
+        library = tmp_path / "dll.mod2"
+        library.write_bytes(b"MZ the new library")
+        monkeypatch.setattr(native, "enabled", lambda: True)
+        monkeypatch.setattr(native, "load", lambda path: SimpleNamespace(path=path, names=()))
+        monkeypatch.setattr(native, "_loaded_digests", {library.resolve(): "読み込んだ時の中身"})
+        monkeypatch.setattr(runtime_module, "_PINNED_RUNTIMES", [])
+        monkeypatch.setattr(ctypes.pythonapi, "Py_IncRef", lambda _obj: None)
+        shared(main="obj.draw()\n", roots=(tmp_path,))
+        body = 'local m = obj.module("dll")\nobj.alpha = m and 0.5 or 0.1\n'
+        assert _run(_preview((tmp_path,)), body, KIND) == pytest.approx(0.5)
+        digest, is_native = snapshot_module._runs[KIND].files[str(library.resolve())]
+        assert (digest, is_native) == ("読み込んだ時の中身", True)
+        assert take_snapshot([KIND]).differs_from_preview()
+
+    def test_a_module_read_from_text_lua_is_taken(
+        self, tmp_path: Path, shared: Callable[..., ScriptCatalog]
+    ) -> None:
+        """壊れると、テキストに埋め込んだ Lua が読んだモジュールを記録も写しもせず、プレビューの
+        後に書き換えたモジュールで字幕を書き出す Lua を使わない作品には何も足さない"""
+        from dataclasses import replace
+
+        from sashimono.compat.aviutl.snapshot import embedded_kind
+        from sashimono.core.model import Clip, GeneratedSource, Project
+        from sashimono.core.model.timeline import Track, TrackKind
+        from sashimono.engine.package.plan import drawn_script_kinds
+
+        helper = tmp_path / "helper.lua"
+        helper.write_text('return { text = "旧" }\n', "utf-8")
+        shared(main="obj.draw()\n", roots=(tmp_path,))
+        text = '<?mes(require("helper").text)?>'
+        kind = embedded_kind(text)
+        state = ObjectState(image=blank_image(1, 1))
+        assert _preview((tmp_path,)).expand_text(text, state) == "旧"
+        assert str(helper.resolve()) in snapshot_module._runs[kind].files
+
+        def project_with(words: str) -> Project:
+            source = GeneratedSource(kind="text", params={"text": words})
+            clip = Clip(timeline_start=0, duration=10, source=source)
+            base = Project.create()
+            tracks = (Track(kind=TrackKind.VIDEO, clips=(clip,)),)
+            return base.with_timeline(replace(base.timeline, tracks=tracks))
+
+        assert drawn_script_kinds(project_with(text)) == (kind,)
+        assert drawn_script_kinds(project_with("Lua の無い字幕")) == ()
+        snapshot = take_snapshot(drawn_script_kinds(project_with(text)))
+        assert not snapshot.differs_from_preview()
+        assert _drawing(snapshot).expand_text(text, ObjectState(image=blank_image(1, 1))) == "旧"
+        helper.write_text('return { text = "新" }\n', "utf-8")
+        assert take_snapshot([kind]).differs_from_preview()
+
+    def test_a_fill_manner_that_is_not_a_word_is_saved(self) -> None:
+        """壊れると、効き方の欄が文字でない（アニメーションの値・数の並び）作品を保存し直す時に
+        hash できずに落ち、前は保存できた作品が保存できない"""
+        from sashimono.core.io.serialize import BASE_FORMAT_VERSION, written_version
+
+        for manner in ({"static": 0}, [1, 2]):
+            effect = {"kind": "fill", "params": {"manner": manner}}
+            assert written_version({"effects": [effect]}) == BASE_FORMAT_VERSION
+
+    def test_the_range_check_leaves_scenes_and_groups_to_the_drawing(self) -> None:
+        """壊れると、倍速のシーンで飛ばすコマだけにある台本や、当てる相手の無い所のグループ制御の
+        台本まで描き始める前に比べ、描かない台本の書き換えで書き出しを断る"""
+        from dataclasses import replace
+        from fractions import Fraction
+
+        from sashimono.core.model import Clip, Effect, GeneratedSource, Project
+        from sashimono.core.model.project import Scene
+        from sashimono.core.model.timeline import GROUP_KIND, Track, TrackKind
+
+        def kind(name: str) -> str:
+            return f"aviutl:{name}.anm2:0"
+
+        def clip(name: str, start: int, duration: int, **fields: Any) -> Clip:
+            effect = Effect(kind=kind(name), params={})
+            return Clip(timeline_start=start, duration=duration, effects=(effect,), **fields)
+
+        base = Project.create()
+
+        def timeline_of(*clips: Clip) -> Any:
+            tracks = tuple(
+                Track(kind=TrackKind.VIDEO, name=f"レイヤー {index}", clips=(each,))
+                for index, each in enumerate(clips)
+            )
+            return replace(base.timeline, tracks=tracks)
+
+        from sashimono.engine.package.plan import drawn_script_kinds
+
+        scene = Scene(name="倍速", timeline=timeline_of(clip("飛ばす", 1, 1)))
+        placed = Clip(timeline_start=0, duration=2, scene_id=scene.id, speed=Fraction(2))
+        group = clip("グループ", 0, 30, source=GeneratedSource(kind=GROUP_KIND, params={}))
+        project = replace(
+            base, timeline=timeline_of(placed, group, clip("本編", 10, 10)), scenes=(scene,)
+        )
+        assert drawn_script_kinds(project, (0, 2)) == ()
+        assert drawn_script_kinds(project, (15, 30)) == (kind("本編"),)
+        # 写しに入れる数え方（範囲なし）は、シーンの中もグループの台本も数える
+        assert set(drawn_script_kinds(project)) == {kind("飛ばす"), kind("グループ"), kind("本編")}
+
+    def test_a_plugin_chosen_by_the_full_search_is_checked_at_the_start(
+        self, shared: Callable[..., ScriptCatalog], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """壊れると、全部を読んで探すのを切った後の書き出しが、前のプレビューで全部を読んで選んだ
+        プラグインを写しへ引き継いで初期化する"""
+        catalog = shared(main="obj.draw()\n")
+        entry = catalog.get(KIND)
+        assert entry is not None
+        monkeypatch.setattr(plugin, "_scan_all", False)
+        snapshot_module.note_plugin(KIND, "未知", "C:/Plugin/ほか.aux2", "要約")
+        snapshot_module.note_run(KIND, entry)
+        snapshot = take_snapshot([KIND])
+        assert snapshot.plugin("未知") == (True, None)
+        assert snapshot.differs_from_preview()
+
+    def test_a_second_reload_keeps_the_last_finished_record(
+        self, shared: Callable[..., ScriptCatalog]
+    ) -> None:
+        """壊れると、読み直しを続けた時、描きかけの新しい記録で前に描き終えた記録を上書きし、
+        利用者が最後に確かめた物と比べずに書き出す"""
+        catalog = shared(main="obj.draw()\n")
+        entry = catalog.get(KIND)
+        assert entry is not None
+        snapshot_module.note_run(KIND, entry)
+        snapshot_module.forget_runs()
+        key: snapshot_module.LookupKey = ("", "helper", (".lua",))
+        snapshot_module.note_lookup(KIND, key, None, snapshot_module.run_epoch())
+        snapshot_module.forget_runs()
+        script_catalog().add_text(KIND, "obj.alpha = 0.5\nobj.draw()\n")
+        assert take_snapshot([KIND]).differs_from_preview()
+
+    def test_the_fallback_drawn_for_a_removed_script_can_be_exported(
+        self, shared: Callable[..., ScriptCatalog]
+    ) -> None:
+        """壊れると、前に描けた台本が無くなった後、代わりの描き方をプレビューで確かめ直しても
+        記録する道が無く、いつまでも書き出せない 台本が戻れば違う物として断る"""
+        from sashimono.core.model import Clip, Effect
+        from sashimono.engine.render.scripts import ScriptStage
+
+        catalog = shared(main="obj.draw()\n")
+        entry = catalog.get(KIND)
+        assert entry is not None
+        snapshot_module.note_run(KIND, entry)
+        shared(other="obj.draw()\n")
+        snapshot_module.forget_runs()
+        assert take_snapshot([KIND]).differs_from_preview()
+        stage = ScriptStage(script_catalog(), screen=(8, 8))
+        try:
+            stage.run(
+                Clip(timeline_start=0, duration=10),
+                (Effect(kind=KIND, params={}),),
+                blank_image(4, 4),
+                frame=0,
+                fps=30.0,
+            )
+        finally:
+            stage.close()
+        assert not take_snapshot([KIND]).differs_from_preview()
+        script_catalog().add_text(KIND, "obj.draw()\n")
+        assert take_snapshot([KIND]).differs_from_preview()

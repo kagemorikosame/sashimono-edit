@@ -568,6 +568,7 @@ class LuaScriptRuntime:
         allow_shaders: bool = True,
         kind: str = "",
         epoch: int | None = None,
+        builtin: bool = False,
     ) -> ScriptResult:
         """スクリプトを 1 回走らせる
 
@@ -581,6 +582,8 @@ class LuaScriptRuntime:
         ``kind`` は台本の種類 読んだモジュールをその台本の物としてプレビューの記録へ覚える
         ``epoch`` は台本の一覧を取った時の記録の世代（:func:`snapshot.run_epoch`） 一覧を
         読み直した後は、古い一覧で走らせた物を記録しない 省けば走らせ始めた時の世代
+        ``builtin`` は AviUtl2 本体の台本か ``obj.effect`` を AviUtl2 と同じ効き方と省略値で
+        写すのは本体の台本だけ（前からある台本は前の写し方のまま）
         """
         shaders_on = allow_shaders and emit is None
         api = ObjApi(
@@ -599,6 +602,7 @@ class LuaScriptRuntime:
             shader_refusal=(
                 "GPU で走らせる係が無い" if shaders_on else "利用者の台本のシェーダを走らせない設定"
             ),
+            builtin=builtin,
         )
         with self._lock:
             self._folder = folder
@@ -659,8 +663,23 @@ class LuaScriptRuntime:
                 emit(self._tostring(value))
 
             globals_table[EMIT] = self._limit_emit(emit, EMBEDDED_TEXT_LIMIT * 4)
+            # 埋め込みの Lua にも本文ごとの名前を付け、読んだモジュールをプレビューの記録と
+            # 書き出しの写しへ入れる 付けないと、プレビューの後に書き換えたモジュールで書き出す
+            kind = scripts_snapshot.embedded_kind(text)
+            epoch = scripts_snapshot.run_epoch()
+            if self._snapshot is not None:
+                self._snapshot.note_drawn(kind)
             try:
-                result = self.run(build_source(text), state, script=script, emit=emit_value)
+                result = self.run(
+                    build_source(text),
+                    state,
+                    script=script,
+                    emit=emit_value,
+                    kind=kind,
+                    epoch=epoch,
+                )
+                if self._snapshot is None:
+                    scripts_snapshot.note_seen(kind, epoch)
             finally:
                 # 残すと、次に走るスクリプトの ``mes`` がテキストの書き出しを呼ぶ
                 globals_table[EMIT] = None
@@ -1064,7 +1083,9 @@ class LuaScriptRuntime:
             _, kept = snapshot.plugin(name)
             digest = kept[1] if kept is not None else ""
         else:
-            digest = self._plugin_digests.get(resolved, "")
+            # 読み込み済みの中身の要約を使う 今のファイルの要約を付けると、差し替えた後に別の
+            # 描画係が同じ DLL を使った時、前の中身で描いた結果に新しい中身の要約が付く
+            digest = native.loaded_digest(resolved) or self._plugin_digests.get(resolved, "")
             if not digest:
                 digest = self._plugin_digests[resolved] = file_digest(resolved)
         self._record(("plugin", name, str(resolved), digest))
@@ -1095,15 +1116,20 @@ class LuaScriptRuntime:
             # 書き出しの始めで気付けない）
             digest = self._snapshot.module(path, lambda: True).digest
         else:
-            digest = file_digest(path)
-        self._record(("file", str(path), digest, True))
+            digest = ""
         try:
             module = native.load(path)
         except (native.NativeModuleError, OSError, ValueError, ctypes.ArgumentError) as exc:
             # 関数の一覧が壊れている DLL もある 投げ返すとスクリプトごと落ちるので、
             # 読めなかったこととして記録して nil を返す
+            self._record(("file", str(path), digest or file_digest(path), True))
             self._report.note_missing(f'モジュール "{name}" を読めない: {exc}')
             return None
+        # プレビューは読み込み済みの中身の要約を記録する 今のファイルの要約を付けると、差し替えた
+        # 後に別の描画係が同じ DLL を使った時、前の中身で描いた結果に新しい中身の要約が付く
+        if not digest:
+            digest = native.loaded_digest(path) or file_digest(path)
+        self._record(("file", str(path), digest, True))
         functions = {function: self._native_function(module, function) for function in module.names}
         # DLL のモジュールを読んだランタイムは、プロセスが終わるまで手放さない
         # 手放すと Lua の片付けの中で落ちる（アクセス違反 描画係を閉じた後のごみ集めで

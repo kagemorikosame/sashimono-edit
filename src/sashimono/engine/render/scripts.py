@@ -27,7 +27,7 @@ from sashimono.compat.aviutl.control import lua_value
 from sashimono.compat.aviutl.mapping import script_filter_effects
 from sashimono.compat.aviutl.objapi import DrawCall, EffectRequest, ObjectState
 from sashimono.compat.aviutl.runtime import acquire_runtime, blank_image, release_runtime
-from sashimono.compat.aviutl.snapshot import ScriptSnapshot, note_run, run_epoch
+from sashimono.compat.aviutl.snapshot import ScriptSnapshot, note_missing, note_run, run_epoch
 from sashimono.core.commands.fixed import TRANSFORM_EFFECT_KIND
 from sashimono.core.model import AnimatedValue, Clip, Effect, GeneratedSource, ParamValue
 from sashimono.effects.definition import registry
@@ -248,7 +248,10 @@ class ScriptStage:
             entry = entries.get(effect.kind)
             if entry is None:
                 # 手元に無いスクリプトは走らせていない シーンチェンジでは、失敗と同じく
-                # 切り替え方どおりに描き直してもらう
+                # 切り替え方どおりに描き直してもらう プレビューでは、代わりの描き方を
+                # 確かめた事として覚える（覚えないと、消えた台本の前の記録と比べ続けて書き出せない）
+                if self._snapshot is None:
+                    note_missing(effect.kind, epoch)
                 failed.append(effect)
                 continue
             # 欄は本文と同じ時に読んだ見出しから取る 登録簿の定義は読み直しの途中で
@@ -268,6 +271,7 @@ class ScriptStage:
                 allow_shaders=entry.trusted or self._user_shaders(),
                 kind=effect.kind,
                 epoch=epoch,
+                builtin=entry.builtin,
             )
             if self._snapshot is None:
                 # プレビューで走らせた本文を覚える 書き出しの始めに写しと比べる
@@ -487,7 +491,9 @@ def _to_effects(request: EffectRequest) -> tuple[Effect, ...]:
     Y の向きも直していなかった 1 つの頼みが 2 つになることがある（クリッピング の
     中心の位置を変更 は切った後の平行移動が続く）
     """
-    effects = script_filter_effects(request.original, request.params)
+    effects = script_filter_effects(
+        request.original, request.params, aviutl_manner=request.aviutl_manner
+    )
     if not effects:  # pragma: no cover - 対応表にある名前しか頼まれない
         return (Effect(kind=request.kind, params={}),)
     return effects

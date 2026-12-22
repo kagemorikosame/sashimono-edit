@@ -155,6 +155,9 @@ _AVIUTL_MANNER: dict[str, str] = {
     "砕け散る": AVIUTL,
     "リール回転": AVIUTL,
     "エッジ抽出": AVIUTL,
+    # 輝度を保持する の明るさのそろえ方（#593 灰色の階調に 6 色を掛けさせて測った）
+    # 台本の obj.effect では本体の台本だけ（:func:`script_filter_effects`）
+    "単色化": AVIUTL,
 }
 
 #: 中身として扱う要素の名前 これ以外はフィルタ
@@ -2422,8 +2425,6 @@ _FIXED_PARAMS: dict[str, dict[str, ParamValue]] = {
     "発光": {"manner": "aviutl_light"},
     "色ずれ": {"manner": "aviutl"},
     "ノイズ": {"manner": "aviutl"},
-    # 輝度を保持する の明るさのそろえ方（#593 灰色の階調に 6 色を掛けさせて測った）
-    "単色化": {"manner": "aviutl"},
 }
 
 #: AviUtl2 のグローの 形状 の名前（本体の文字列から拾い、1 つずつ描かせて確かめた #597）
@@ -2950,7 +2951,11 @@ def _full_fill(effect: Effect) -> bool:
 
 
 def script_filter_effects(
-    name: str, values: dict[str, float | str], *, report: CompatibilityReport | None = None
+    name: str,
+    values: dict[str, float | str],
+    *,
+    report: CompatibilityReport | None = None,
+    aviutl_manner: bool = False,
 ) -> tuple[Effect, ...]:
     """``obj.effect(名前, 項目, 値, …)`` をエフェクトにする 写せなければ空
 
@@ -2961,6 +2966,10 @@ def script_filter_effects(
     クリッピング の 中心の位置を変更 は、読み込みと同じく切った後の平行移動を続けて返す
     （:func:`_clip_recentre`） 返さないと、先に効果を積んでから切るスクリプトで、
     残りを真ん中へ戻す動きだけが落ちる
+
+    ``aviutl_manner`` は AviUtl2 本体の台本が頼んだか 本体の台本だけ AviUtl2 と同じ効き方と、
+    渡さなかった項目の AviUtl2 の省略値（:data:`_SCRIPT_FILTER_DEFAULTS`）で写す 前からある
+    台本は前の写し方のまま（変えると保存済みの作品の見た目が変わる）
     """
     if name not in _FILTERS:
         return ()
@@ -2979,8 +2988,9 @@ def script_filter_effects(
                 params[next(iter(colours))] = str(value)
             continue
         params[key] = _number_text(value)
-    for key, value in _SCRIPT_FILTER_DEFAULTS.get(name, {}).items():
-        params.setdefault(key, value)
+    if aviutl_manner:
+        for key, value in _SCRIPT_FILTER_DEFAULTS.get(name, {}).items():
+            params.setdefault(key, value)
     if name == "クリッピング":
         # 読み込みの _clip_recentre は 4 辺が揃っている前提（エイリアスは全部書く）
         # スクリプトは渡した辺しか書かないので、渡さなかった辺は切らない
@@ -2991,6 +3001,11 @@ def script_filter_effects(
     effect = _filter(entry, (), log, names=_SCRIPT_PARAMS.get(name), aviutl_manner=False)
     if effect is None:
         return ()
+    manner = _BUILTIN_SCRIPT_MANNERS.get(name)
+    if aviutl_manner and manner is not None:
+        # 本体の台本だけ AviUtl2 と同じ効き方にする ほかの効果の効き方（#600 #604）は本体の台本でも
+        # 前の写し方のまま（本体の台本の測り #593 は単色化だけを合わせた）
+        effect = replace(effect, params={**effect.params, MANNER: manner})
     if name == "クリッピング":
         recentred = _clip_recentre(entry, (), log)
         if recentred is not None:
@@ -2998,8 +3013,12 @@ def script_filter_effects(
     return (effect,)
 
 
+#: 本体の台本の ``obj.effect`` で選ぶ AviUtl2 と同じ効き方 効果の名前 → 効き方
+_BUILTIN_SCRIPT_MANNERS: dict[str, str] = {"単色化": AVIUTL}
+
 #: ``obj.effect`` で渡さなかった項目の AviUtl2 の既定 こちらの既定と違う物だけ
 #: AviUtl2 v2.1.6a に既定のまま保存させた .aup2（``tools/aup2_probes.py save``）から読んだ
+#: 当てるのは本体の台本だけ 前からある台本は前の省略値（切）のまま
 #: 単色化 は 輝度を保持する が入りで、本体の 図形で隠す(シーンチェンジ) は色だけを渡して
 #: 白い図形を淡い色にする こちらの既定（切）のままだと濃い原色になった（#593）
 _SCRIPT_FILTER_DEFAULTS: dict[str, dict[str, str]] = {

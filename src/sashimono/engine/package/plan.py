@@ -12,6 +12,8 @@ from fractions import Fraction
 from pathlib import Path
 
 from sashimono.compat.aviutl.catalog import PREFIX as SCRIPT_PREFIX
+from sashimono.compat.aviutl.embedded import has_embedded
+from sashimono.compat.aviutl.snapshot import embedded_kind
 from sashimono.core.i18n import tr_later
 from sashimono.core.model import (
     Clip,
@@ -27,7 +29,6 @@ from sashimono.core.model import (
 )
 from sashimono.core.packed import read_windows
 from sashimono.core.projection import MAX_SCENE_DEPTH
-from sashimono.core.timebase import seconds_to_frame
 from sashimono.effects import registry
 from sashimono.effects.sources import source_registry
 from sashimono.effects.spec import FileSpec, FontSpec
@@ -274,38 +275,25 @@ def drawn_script_kinds(
     トラック（ミュート・ソロの外・音声）・絵を描かないクリップ・トラック全体の効果・どこにも
     置いていないシーンは描かないので数えない 書き出しの写し
     （:mod:`sashimono.compat.aviutl.snapshot`）に入れる台本で、数え過ぎると描かない台本の
-    書き換えで書き出しを断る
+    書き換えで書き出しを断る テキストに埋め込んだ Lua も、本文ごとの種類
+    （:func:`~sashimono.compat.aviutl.snapshot.embedded_kind`）で数える（使うモジュールを写すため）
 
-    ``frame_range`` を渡すと、その範囲（本編のコマ ``[頭, 尻)``）に重なるクリップだけを数える
-    シーンの中は、置いたクリップの区間を描く側と同じ式（:meth:`Clip.picture_time`）でシーンの
-    コマへ換え、その区間に重なるクリップだけを数える 同じシーンでも区間ごとにたどる
-    渡さなければ時刻では絞らない（置いたシーンはまるごと数える）
-    範囲で数えた物は、描き始める前に断るための目安（:func:`~sashimono.engine.encode.exporter.export_snapshot`）
-    範囲の外のコマ（切り替えの前の場面・残像）で描く台本は数えないが、描く側が走らせる所で
-    見る（:meth:`~sashimono.compat.aviutl.snapshot.ScriptSnapshot.note_drawn`）
+    ``frame_range`` を渡すと、描き始める前に断るための目安として、その範囲（本編のコマ
+    ``[頭, 尻)``）に重なる本編のクリップが自分で走らせる台本だけを数える シーンの中と
+    グループ制御の効果は数えず、描く側が走らせる所で見る
+    （:meth:`~sashimono.compat.aviutl.snapshot.ScriptSnapshot.note_drawn`） 置いた区間から数えると、
+    倍速で飛ばすコマや、グループの当てる相手の無い所の台本まで数え、描かない台本で断る
     """
     seen: dict[str, None] = {}
-    #: たどったシーンと区間 → たどった深さ 深い所で先にたどると、上限で中のシーンを数えずに
-    #: 終える 後から浅い所でたどり直さないと、描く側が浅い所から描くシーンの台本を数え落とす
-    visited: dict[tuple[object, int | None, int | None], int] = {}
+    #: たどったシーン → たどった深さ 深い所で先にたどると、上限で中のシーンを数えずに終える
+    #: 後から浅い所でたどり直さないと、描く側が浅い所から描くシーンの台本を数え落とす
+    visited: dict[object, int] = {}
 
     def note(kind: str) -> None:
         if kind.startswith(SCRIPT_PREFIX):
             seen.setdefault(kind, None)
 
-    def inner_span(clip: Clip, start: int, end: int) -> tuple[int, int]:
-        """本編側の区間 ``[start, end)`` のうちクリップに重なる所を、シーンのコマの区間にする"""
-        first = max(start, clip.timeline_start) - clip.timeline_start
-        last = min(end, clip.timeline_end) - 1 - clip.timeline_start
-        rate = project.rate
-        ends = (
-            seconds_to_frame(clip.picture_time(first, rate), rate),
-            seconds_to_frame(clip.picture_time(last, rate), rate),
-        )
-        # 速さが負でも区間になるよう、小さい方から大きい方まで（絵を止めた所は越えない）
-        return min(ends), max(ends) + 1
-
-    def walk(timeline: Timeline, start: int | None, end: int | None, depth: int) -> None:
+    def walk(timeline: Timeline, depth: int, span: tuple[int, int] | None) -> None:
         # 描く側（renderer の重ね）と同じく、映るトラック（ミュート・ソロ・音声のトラックを除く）
         # の、絵を描くクリップだけを数える トラック全体の効果（Track.effects）は今の描く側が
         # 読まないので数えない 読むようにしたときは、ここも合わせて数える
@@ -314,37 +302,31 @@ def drawn_script_kinds(
             for clip in track.clips:
                 if not clip.enabled or not project.draws_picture(track, clip):
                     continue
-                if start is not None and end is not None and not clip.overlaps(start, end):
+                if span is not None and (clip.is_group or not clip.overlaps(*span)):
                     continue
                 for effect in (*clip.effects, *clip.after_effects):
                     if effect.enabled:
                         note(effect.kind)
                 if clip.source is not None:
                     note(clip.source.kind)
+                    text = clip.source.params.get("text") if clip.source.kind == "text" else None
+                    if isinstance(text, str) and has_embedded(text):
+                        seen.setdefault(embedded_kind(text), None)
                     for stroke in clip.source.strokes:
                         if not stroke.enabled:
                             continue
                         for effect in stroke.effects:
                             if effect.enabled:
                                 note(effect.kind)
-                if clip.scene_id is None or depth >= MAX_SCENE_DEPTH:
+                if span is not None or clip.scene_id is None or depth >= MAX_SCENE_DEPTH:
                     continue
                 scene = project.find_scene(clip.scene_id)
-                if scene is None:
+                if scene is None or visited.get(clip.scene_id, MAX_SCENE_DEPTH + 1) <= depth + 1:
                     continue
-                span: tuple[int | None, int | None] = (None, None)
-                if start is not None and end is not None:
-                    span = inner_span(clip, start, end)
-                key = (clip.scene_id, *span)
-                if visited.get(key, MAX_SCENE_DEPTH + 1) <= depth + 1:
-                    continue
-                visited[key] = depth + 1
-                walk(scene.timeline, span[0], span[1], depth + 1)
+                visited[clip.scene_id] = depth + 1
+                walk(scene.timeline, depth + 1, None)
 
-    if frame_range is None:
-        walk(project.timeline, None, None, 0)
-    else:
-        walk(project.timeline, frame_range[0], frame_range[1], 0)
+    walk(project.timeline, 0, frame_range)
     return tuple(seen)
 
 

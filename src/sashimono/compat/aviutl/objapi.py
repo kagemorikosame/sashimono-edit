@@ -100,6 +100,9 @@ class EffectRequest:
     params: dict[str, float | str]
     #: AviUtl での呼ばれ方 記録に残すため
     original: str = ""
+    #: AviUtl2 本体の台本が頼んだか 本体の台本だけ AviUtl2 と同じ効き方と省略値で写す
+    #: 前からある台本（利用者の物）は前の写し方のまま 変えると保存済みの作品の見た目が変わる
+    aviutl_manner: bool = False
 
 
 @dataclass(slots=True)
@@ -329,8 +332,11 @@ class ObjApi:
         run_shader: Any = None,
         shaders: dict[str, str] | None = None,
         shader_refusal: str = "GPU で走らせる係が無い",
+        builtin: bool = False,
     ) -> None:
         self.state = state
+        #: AviUtl2 本体の台本を走らせているか（:attr:`EffectRequest.aviutl_manner`）
+        self._builtin = builtin
         self._report = report if report is not None else global_report
         self._script = script
         #: テキストや図形を絵にする関数 Qt に依存するので外から渡す
@@ -762,11 +768,15 @@ class ObjApi:
                 in_place(params)
                 return
         effects = self.state.effects
-        if effects and _replaces_fill(effects[-1], original, params):
+        if self._builtin and effects and _replaces_fill(effects[-1], original, params):
             # 明るさを保つ 単色化 を重ねても、AviUtl2 は後の色だけで塗る（:func:`_replaces_fill`）
             # 本体の 図形で隠す(シーンチェンジ) は図形を描くたびに積み、1 コマで 2700 回の
             # GPU のパスになっていた（1 コマ 128ms） 前の物を差し替えて 1 回にする（#593）
-            effects[-1] = EffectRequest(kind=kind, params=params, original=original)
+            # 本体の台本だけ（AviUtl2 の効き方と省略値で写すのは本体の台本だけ） 前からある台本は
+            # 前の写し方のまま重ねる
+            effects[-1] = EffectRequest(
+                kind=kind, params=params, original=original, aviutl_manner=self._builtin
+            )
             return
         if len(self.state.effects) >= MAX_STACKED_EFFECTS:
             # 先に積んだ分を絵へ焼き込んで列を空ける AviUtl の obj.effect はその場で絵を変える
@@ -783,7 +793,9 @@ class ObjApi:
                     f"obj.effect({original})（積んだ効果が {MAX_STACKED_EFFECTS} 個を越えた）"
                 )
             return
-        self.state.effects.append(EffectRequest(kind=kind, params=params, original=original))
+        self.state.effects.append(
+            EffectRequest(kind=kind, params=params, original=original, aviutl_manner=self._builtin)
+        )
 
     def _in_place(
         self, original: str, params: dict[str, float | str]
@@ -1045,7 +1057,14 @@ class ObjApi:
             # サイズ固定 はここで扱う 写す先の ぼかし へ渡すと、扱えた物まで未対応と記録される
             last = requests[-1]
             kept = {name: value for name, value in last.params.items() if name != FIXED_SIZE}
-            requests = (EffectRequest(kind=last.kind, params=kept, original=last.original),)
+            requests = (
+                EffectRequest(
+                    kind=last.kind,
+                    params=kept,
+                    original=last.original,
+                    aviutl_manner=last.aviutl_manner,
+                ),
+            )
         # 掛ける側が断った（GPU の作れる大きさを超える）ときも None 理由は掛ける側が記録に残す
         baked: np.ndarray | None = apply(image, requests)
         if baked is not None and fixed:

@@ -37,16 +37,20 @@ from sashimono.compat.aviutl.catalog import ScriptEntry, script_catalog, user_sh
 from sashimono.compat.limits import FILE_LIMIT, read_limited
 
 __all__ = [
+    "EMBEDDED_PREFIX",
     "LookupKey",
     "ModuleFile",
     "ScriptSnapshot",
+    "embedded_kind",
     "entry_digest",
     "file_digest",
     "forget_runs",
     "note_file",
     "note_lookup",
+    "note_missing",
     "note_plugin",
     "note_run",
+    "note_seen",
     "take_snapshot",
 ]
 
@@ -111,11 +115,29 @@ def read_module(path: Path, *, native: bool) -> ModuleFile:
     return ModuleFile(str(path), bytes_digest(data), data, native=False)
 
 
+#: テキストに埋め込んだ Lua の種類の名前の頭 本文ごとに 1 つ（:func:`embedded_kind`）
+EMBEDDED_PREFIX = "aviutl-text:"
+#: 一覧に無い台本を、代わりの描き方で描いた印（:attr:`_Run.entry`）
+_MISSING = "-"
+
+
+def embedded_kind(text: str) -> str:
+    """テキストに埋め込んだ Lua の、プレビューの記録と写しの種類の名前
+
+    埋め込みの Lua は一覧の台本ではないので、本文の要約で名前を付ける 名前が無いと、それが
+    読んだモジュールを記録も写しもせず、プレビューの後に書き換えたモジュールで書き出す
+    """
+    return EMBEDDED_PREFIX + hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 @dataclass(slots=True)
 class _Run:
     """プレビューで台本 1 本を走らせた時に見た物"""
 
+    #: 走らせた本文の要約 一覧に無くて代わりの描き方で描いたら :data:`_MISSING`
     entry: str = ""
+    #: その世代で描き終えたか 描き終えていない記録は、読み直す前の記録の代わりにしない
+    done: bool = False
     #: 要約を作った本文 同じ物なら毎コマ作り直さない
     source: ScriptEntry | None = None
     lookups: dict[LookupKey, str | None] = field(default_factory=dict)
@@ -166,9 +188,39 @@ def note_run(kind: str, entry: ScriptEntry, epoch: int | None = None) -> None:
         # 今の世代で描いたので、読み直す前の記録ではなく今の記録と比べる
         _stale_runs.pop(kind, None)
         run = _run_of(kind)
+        run.done = True
         if run.source is not entry:
             run.source = entry
             run.entry = entry_digest(entry)
+
+
+def note_seen(kind: str, epoch: int | None = None) -> None:
+    """一覧の台本ではない Lua（テキストに埋め込んだ物 :func:`embedded_kind`）を描き終えた"""
+    if not kind:
+        return
+    with _RUNS_LOCK:
+        if not _current(epoch):
+            return
+        _stale_runs.pop(kind, None)
+        _run_of(kind).done = True
+
+
+def note_missing(kind: str, epoch: int | None = None) -> None:
+    """台本 ``kind`` が一覧に無く、代わりの描き方（走らせない）で描いた
+
+    代わりの描き方もプレビューで確かめた事として覚える 覚えないと、消えた台本の前の記録と
+    比べ続け、代わりの絵を確かめ直しても書き出せない 後で台本が戻れば違う物として断る
+    """
+    if not kind:
+        return
+    with _RUNS_LOCK:
+        if not _current(epoch):
+            return
+        _stale_runs.pop(kind, None)
+        run = _run_of(kind)
+        run.done = True
+        run.source = None
+        run.entry = _MISSING
 
 
 def note_lookup(kind: str, key: LookupKey, path: Path | None, epoch: int | None = None) -> None:
@@ -223,7 +275,9 @@ def forget_runs() -> None:
     """
     global _epoch
     with _RUNS_LOCK:
-        _stale_runs.update(_runs)
+        # 描き終えた記録だけを移す 描きかけの記録（本文をまだ覚えていない物）で、前に描き終えた
+        # 記録を上書きすると、利用者が最後に確かめた物を失い、次の書き出しが違いを見逃す
+        _stale_runs.update({kind: run for kind, run in _runs.items() if run.done})
         _runs.clear()
         _epoch += 1
 
@@ -448,9 +502,14 @@ class ScriptSnapshot:
 
     def _differs(self, kind: str, run: _Run) -> bool:
         entry = self._entries.get(kind)
+        if run.entry == _MISSING:
+            # 代わりの描き方を確かめた 台本が戻っていれば違う物
+            return entry is not None
         if entry is None:
-            return bool(run.entry)
-        if run.entry and run.entry != entry_digest(entry):
+            # 一覧の台本が消えた テキストに埋め込んだ Lua（本文を持たない）は読んだ物だけ比べる
+            if run.entry:
+                return True
+        elif run.entry and run.entry != entry_digest(entry):
             return True
         for key, path in run.lookups.items():
             if self._lookups.get(key, path) != path:
@@ -490,7 +549,7 @@ def _last_seen(kind: str) -> _Run | None:
     今の世代で描き終えた記録があればそれ、無ければ読み直す前の記録
     """
     run = _runs.get(kind)
-    if (run is None or not run.entry) and kind in _stale_runs:
+    if (run is None or not run.done) and kind in _stale_runs:
         return _stale_runs[kind]
     return run
 
@@ -499,6 +558,7 @@ def _copy_run(run: _Run) -> _Run:
     """記録 1 つの値の写し 中の辞書も写す（プレビューが書き足す辞書を、錠の外で読まない）"""
     return _Run(
         entry=run.entry,
+        done=run.done,
         lookups=dict(run.lookups),
         files=dict(run.files),
         plugins=dict(run.plugins),
@@ -539,8 +599,13 @@ def take_snapshot(kinds: Iterable[str]) -> ScriptSnapshot:
         for name, used in run.plugins.items():
             used_plugins[name] = used[0] if used is not None else None
     files = {name: read_module(Path(name), native=is_native) for name, is_native in sources.items()}
+    every = plugin.scan_all()
+    # 前のプレビューで選んだプラグインも、写しを取る時の探す設定で選べる物だけを引き継ぐ 選べない
+    # 物は「出すプラグインは無い」とする（プレビューと違うので、その台本を描けば断る）
     plugins = {
-        name: (path, file_digest(Path(path))) if path is not None else None
+        name: (path, file_digest(Path(path)))
+        if path is not None and plugin.permits(name, Path(path), all_plugins=every)
+        else None
         for name, path in used_plugins.items()
     }
     return ScriptSnapshot(
@@ -548,7 +613,7 @@ def take_snapshot(kinds: Iterable[str]) -> ScriptSnapshot:
         roots=catalog.roots,
         user_shaders=user_shader_setting(),
         native_modules=native.enabled(),
-        all_plugins=plugin.scan_all(),
+        all_plugins=every,
         lookups=lookups,
         files=files,
         plugins=plugins,

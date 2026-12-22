@@ -1127,7 +1127,10 @@ def written_version(written: object) -> int:
             kind = value.get("kind")
             manners = NEWER_MANNERS.get(kind) if isinstance(kind, str) else None
             params = value.get("params")
-            if manners and isinstance(params, dict) and params.get("manner") in manners:
+            manner = params.get("manner") if isinstance(params, dict) else None
+            # 文字の時だけ照らす 辞書（アニメーションの値）や数の並びは描く側が標準の効き方へ
+            # 戻すので前の版でも同じ絵 集合へ照らすと hash できずに保存ごと落ちる
+            if manners and isinstance(manner, str) and manner in manners:
                 return FORMAT_VERSION
             stack.extend(value.values())
         elif isinstance(value, list):

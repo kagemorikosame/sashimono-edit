@@ -81,6 +81,7 @@ __all__ = [
     "default_plugin_roots",
     "forget",
     "may_provide",
+    "permits",
     "plugin_files",
     "scan_all",
     "script_module",
@@ -359,6 +360,18 @@ def set_scan_all(value: bool) -> None:
         if _scan_all != bool(value):
             _scan_all = bool(value)
             forget()
+
+
+def permits(name: str, path: Path, *, all_plugins: bool) -> bool:
+    """モジュール ``name`` を出すプラグインに ``path`` を選んでよいか（``all_plugins`` は探す設定）
+
+    全部を読んで探さない設定では、その名前を出すと分かっているプラグイン（:data:`KNOWN_PROVIDERS`）
+    だけ 書き出しの写しへ前のプレビューで選んだプラグインを引き継ぐ時に照らす 照らさないと、
+    設定を切った後も、全部を読んだ時に選んだプラグインを書き出しが初期化する
+    """
+    if all_plugins:
+        return True
+    return Path(path).name.lower() in KNOWN_PROVIDERS.get(str(name), ())
 
 
 def may_provide(name: str) -> bool:

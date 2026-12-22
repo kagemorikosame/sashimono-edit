@@ -473,7 +473,8 @@ class TestValues:
     def test_monochrome_keeps_luma_the_aviutl_way(self) -> None:
         # 本体の 図形で隠す は色だけを渡す 輝度を保持する が既定で入り、明るさのそろえ方も
         # AviUtl2 の物にする 切れていると原色に、そろえ方が違うと淡い色になる
-        (effect,) = script_filter_effects("単色化", {"color": 0xCE9500})
+        # 本体の台本だけの写し方（前からある台本は前の写し方のまま）
+        (effect,) = script_filter_effects("単色化", {"color": 0xCE9500}, aviutl_manner=True)
         assert effect.params["keep_luma"] is True
         assert effect.params["manner"] == "aviutl"
 
