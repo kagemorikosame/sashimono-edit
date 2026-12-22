@@ -766,7 +766,10 @@ def _camera_track(project: Project, start: int, end: int, commands: list[Command
     track = Track(
         kind=kind,
         name=default_track_name(kind, count + 1, taken),
-        solo=solo_for_new_track(project, kind),
+        # ソロは絵の役割の全体から引き継ぐ 種類の中だけを見ると、混合のレイヤーをソロにした後で
+        # 分ける方式へ切り替えた作品では映像トラックにソロが無いので付かず、足したカメラが
+        # 映る物から外れて動かしても絵が変わらない 音だけのソロは絵の役割に入らないので見ない
+        solo=any(t.solo and not t.muted for t in timeline.picture_tracks()),
     )
     commands.append(AddTrack(track, index=0))
     return track

@@ -190,6 +190,7 @@ from sashimono.core.io.serialize import (
     PRE_UPGRADE_SUFFIX,
     PROJECT_SIZE_LIMIT,
     keep_pre_upgrade_copy,
+    project_version,
 )
 from sashimono.core.material_library import (
     LibraryFolder,
@@ -3721,7 +3722,9 @@ class MainWindow(QMainWindow):
             save_project(self._document.project, path)
         else:
             approved = replace(expect, keep=self._preferences.backup_generations)
-            copy = keep_pre_upgrade_of_approved(path, approved)
+            copy = keep_pre_upgrade_of_approved(
+                path, approved, writing=project_version(self._document.project)
+            )
             try:
                 # 親フォルダは作らない 確かめて押さえた既存のフォルダにだけ書く
                 save_project(self._document.project, path, expect=approved, make_parents=False)
@@ -3836,7 +3839,7 @@ class MainWindow(QMainWindow):
         # 前の版へ戻した人が、上げる前の作品を開けるように（前の版は新しい形式を読めない）
         if pre_upgrade:
             try:
-                keep_pre_upgrade_copy(path, source)
+                keep_pre_upgrade_copy(path, source, writing=project_version(self._document.project))
             except OSError as exc:
                 note = tr("（前の版で開ける写しは作れなかった: {error}）", error=exc)
         try:

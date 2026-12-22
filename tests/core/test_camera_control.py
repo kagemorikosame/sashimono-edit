@@ -22,16 +22,21 @@ from sashimono.core.io.aliases import Alias
 from sashimono.core.io.serialize import (
     CAMERA_FORMAT_VERSION,
     FORMAT_VERSION,
+    PRE_UPGRADE_SUFFIX,
+    keep_pre_upgrade_copy,
     load_project,
     project_from_dict,
     project_to_dict,
+    project_version,
     save_project,
 )
 from sashimono.core.model import (
     CAMERA_KIND,
     CAMERA_LAYERS,
+    AnimatedValue,
     Clip,
     GeneratedSource,
+    Keyframe,
     LayerMode,
     Project,
     ProjectSettings,
@@ -229,3 +234,77 @@ def test_text_still_goes_in_front_and_a_chosen_track_is_kept() -> None:
     assert _placed(project, TEXT.create()) == 2
     chosen = project.timeline.tracks[2].id
     assert _placed(project, CAMERA.create(), chosen) == 2
+
+
+def test_a_new_camera_track_keeps_the_solo_of_every_picture_track() -> None:
+    # 混合のレイヤーをソロにした後で分ける方式へ切り替えた作品 映像トラックの中だけでソロを
+    # 見ると、足したカメラにソロが付かず、映る物から外れて動かしても絵が変わらない
+    project = Project.create(ProjectSettings(layer_mode=LayerMode.SEPARATED))
+    layer = Track(TrackKind.MIXED, "L1", solo=True)
+    project = AddTrack(layer).apply(project)
+    project = AddClip(layer.id, _text()).apply(project)
+    commands = insert_generated(project, CAMERA.create(), at_frame=0)
+    for command in commands:
+        project = command.apply(project)
+    added = next(c for c in commands if isinstance(c, AddClip))
+    assert added.track_id in {t.id for t in project.timeline.active_picture_tracks()}
+    # 音だけのソロは絵の役割に入らない 付けると、ほかの映像がすべて消える
+    sound = Project.create(ProjectSettings(layer_mode=LayerMode.SEPARATED))
+    picture = Track(TrackKind.VIDEO, "V1")
+    sound = AddTrack(picture).apply(sound)
+    sound = AddClip(picture.id, _text()).apply(sound)
+    sound = AddTrack(Track(TrackKind.AUDIO, "A1", solo=True)).apply(sound)
+    commands = insert_generated(sound, CAMERA.create(), at_frame=0)
+    added_track = next(c for c in commands if isinstance(c, AddTrack))
+    assert not added_track.track.solo
+
+
+def _transformed(**values: float | str | AnimatedValue) -> Clip:
+    transform = registry.require("transform").create()
+    for name, value in values.items():
+        transform = transform.with_param(
+            name, AnimatedValue(value) if isinstance(value, float) else value
+        )
+    return replace(_text(), effects=(transform,))
+
+
+def _version_of(clip: Clip) -> int:
+    base = Project.create(ProjectSettings(layer_mode=LayerMode.MIXED))
+    project = base.with_timeline(replace(base.timeline, tracks=_layers(clip)))
+    version = project_to_dict(project)["version"]
+    assert version == project_version(project)
+    return int(version)
+
+
+def test_depth_without_a_camera_is_written_with_the_next_version() -> None:
+    # 11 を読む前の本体は変形の奥行きを知らず、奥へ置いた絵を画面の面に描く カメラが無くても
+    # 既定の外の奥行きを使う作品は 12 で書き、前の本体では「更新してください」で止める
+    assert _version_of(_text()) == FORMAT_VERSION
+    assert _version_of(_transformed()) == FORMAT_VERSION
+    assert _version_of(_transformed(pos_z=300.0)) == CAMERA_FORMAT_VERSION
+    assert _version_of(_transformed(anchor_z=-50.0)) == CAMERA_FORMAT_VERSION
+    moving = AnimatedValue(0.0, (Keyframe(0, 0.0), Keyframe(30, 200.0)))
+    assert _version_of(_transformed(pos_z=moving)) == CAMERA_FORMAT_VERSION
+    # 傾ける順は X 軸と Y 軸の両方で傾けるときだけ絵を変える AviUtl2 から読んだ物はどれも
+    # aviutl を持つので、傾けない物まで 12 にすると、前の本体で同じ絵になる作品も開けない
+    assert _version_of(_transformed(manner="aviutl")) == FORMAT_VERSION
+    assert _version_of(_transformed(manner="aviutl", rotation_x=30.0)) == FORMAT_VERSION
+    tilted = _transformed(manner="aviutl", rotation_x=30.0, rotation_y=40.0)
+    assert _version_of(tilted) == CAMERA_FORMAT_VERSION
+    assert _version_of(_transformed(rotation_x=30.0, rotation_y=40.0)) == FORMAT_VERSION
+    # エイリアスのクリップも同じ決まり
+    assert Alias.of("奥", _transformed(pos_z=300.0)).to_dict()["clip_version"] == 12
+
+
+def test_raising_eleven_to_twelve_keeps_a_copy_for_the_older_version(tmp_path: Path) -> None:
+    # 11 の作品にカメラを足して上書きすると 12 になる 写しを 11 未満の時だけ取ると、11 を読む版で
+    # 開ける最後の中身が残らない 11 のまま上書きするときは取らない
+    base = Project.create(ProjectSettings(layer_mode=LayerMode.MIXED))
+    plain = base.with_timeline(replace(base.timeline, tracks=_layers(_text())))
+    path = tmp_path / "作品.sme"
+    save_project(plain, path)
+    shot = base.with_timeline(replace(base.timeline, tracks=_layers(_camera(), _text())))
+    assert keep_pre_upgrade_copy(path, writing=project_version(plain)) is None
+    copy = keep_pre_upgrade_copy(path, writing=project_version(shot))
+    assert copy == path.with_name(path.name + PRE_UPGRADE_SUFFIX)
+    assert copy.read_bytes() == path.read_bytes()

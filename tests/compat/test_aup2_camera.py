@@ -137,10 +137,13 @@ def test_the_camera_position_moves_as_a_group(tmp_path: Path) -> None:
     rise = params["pos_y"]
     assert isinstance(rise, AnimatedValue)
     assert rise.is_animated
-    # 直線移動(回転) は組を角度と見て回すので、目標 X は真っ直ぐには進まない
-    aim = params["target_x"]
-    assert isinstance(aim, AnimatedValue)
-    assert aim.at(15) != 0.0
+    # 直線移動(回転) は組を角度と見て回すので、目標は真っ直ぐには進まない 同じ行を AviUtl2 に
+    # 描かせた見本（probe10 q08_tgt_xy_linerot）と画素の差 0.08 で重なった値 組を失って 1 行ずつ
+    # 直線で進むと、15 フレームで X は -200 + 400 * 15 / 29 = 6.90、Y は -3.45 になる
+    aim_x, aim_y = params["target_x"], params["target_y"]
+    assert isinstance(aim_x, AnimatedValue) and isinstance(aim_y, AnimatedValue)
+    assert aim_x.at(15) == pytest.approx(0.1675, abs=0.01)
+    assert aim_y.at(15) == pytest.approx(-2.7746, abs=0.01)
 
 
 def test_a_used_depth_blur_is_counted(tmp_path: Path) -> None:
@@ -200,6 +203,37 @@ def test_only_a_still_zero_is_left_out_of_the_report(
         report=report,
     )
     assert any(f"カメラ制御の項目: {name}" in line for line in report.missing) is counted
+
+
+@pytest.mark.parametrize(
+    ("value", "layers", "counted"),
+    [("x", 0, True), ("", 0, False), ("3", 3, False), ("-2", 0, False)],
+)
+def test_an_unreadable_reach_is_counted(
+    tmp_path: Path, value: str, layers: int, counted: bool
+) -> None:
+    # 読めない対象レイヤー数は 0（手前の全部）にする 黙って 0 にすると、限った範囲の外の物まで
+    # カメラで撮った絵になったことに気付けない
+    from sashimono.compat.aviutl.aup2 import load_aup2
+    from sashimono.compat.aviutl.report import CompatibilityReport
+    from sashimono.compat.looks import aup2_commands
+
+    text = (HEAD + _camera_object(0) + _text_object(1, layer=1)).replace(
+        "対象レイヤー数=2", f"対象レイヤー数={value}"
+    )
+    source = tmp_path / "範囲.aup2"
+    source.write_text(text, encoding="utf-8")
+    report = CompatibilityReport()
+    project = project_with(LayerMode.MIXED)
+    _, commands = aup2_commands(
+        load_aup2(source), source, project, lambda _path: None, report=report
+    )
+    for command in commands:
+        project = command.apply(project)
+    camera = next(clip for clip in _clips(project) if clip.is_camera)
+    assert camera.source is not None
+    assert camera.source.params[CAMERA_LAYERS] == layers
+    assert any("対象レイヤー数" in line for line in report.missing) is counted
 
 
 @pytest.mark.parametrize("mode", [LayerMode.MIXED, LayerMode.SEPARATED])
