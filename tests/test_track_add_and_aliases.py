@@ -11,7 +11,7 @@ import pytest
 from sashimono.core.commands import AddClip, Command, insert_filter, insert_generated
 from sashimono.core.commands.insert import is_effect_track, new_track
 from sashimono.core.io.aliases import Alias, AliasStore, alias_refusal, reserved_name
-from sashimono.core.io.serialize import FORMAT_VERSION, ProjectFileError
+from sashimono.core.io.serialize import NEWEST_FORMAT_VERSION, ProjectFileError
 from sashimono.core.model import (
     AnimatedValue,
     Clip,
@@ -211,7 +211,7 @@ class TestAliases:
     def test_a_newer_alias_is_not_read(self, tmp_path: Path) -> None:
         # 新しい版の項目を読み飛ばして置き直すと、作った物が黙って変わる
         data = Alias.of("新", _styled_text()).to_dict()
-        for key, value in (("version", 99), ("clip_version", FORMAT_VERSION + 1)):
+        for key, value in (("version", 99), ("clip_version", NEWEST_FORMAT_VERSION + 1)):
             with pytest.raises(ProjectFileError):
                 Alias.from_dict({**data, key: value})
 

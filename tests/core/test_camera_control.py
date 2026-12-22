@@ -10,8 +10,23 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 
-from sashimono.core.commands import AddClip, AddTrack, insert_generated
-from sashimono.core.io.serialize import load_project, save_project
+from sashimono.core.commands import (
+    AddClip,
+    AddScene,
+    AddTrack,
+    InScene,
+    insert_generated,
+    new_scene,
+)
+from sashimono.core.io.aliases import Alias
+from sashimono.core.io.serialize import (
+    CAMERA_FORMAT_VERSION,
+    FORMAT_VERSION,
+    load_project,
+    project_from_dict,
+    project_to_dict,
+    save_project,
+)
 from sashimono.core.model import (
     CAMERA_KIND,
     CAMERA_LAYERS,
@@ -21,6 +36,7 @@ from sashimono.core.model import (
     Project,
     ProjectSettings,
     Track,
+    TrackId,
     TrackKind,
     camera_layers,
     camera_reaches,
@@ -119,6 +135,27 @@ def test_it_survives_saving(tmp_path: Path) -> None:
     assert loaded.is_camera
     assert camera_layers(loaded) == 3
     assert loaded.source == camera.source
+
+
+def test_a_project_with_a_camera_is_written_with_the_next_version() -> None:
+    # 11 を読む前の本体はカメラを知らず、受け持つ物を平らに並べて描く 同じ 11 で書くと黙って
+    # 開いて違う絵を書き出せてしまう カメラを持つ作品だけ 12 で書き、前の本体は断る
+    # カメラの無い作品は 11 のまま（前の本体でも開ける） シーンの中のカメラも数える
+    base = Project.create(ProjectSettings(layer_mode=LayerMode.MIXED))
+    plain = base.with_timeline(replace(base.timeline, tracks=_layers(_text())))
+    assert project_to_dict(plain)["version"] == FORMAT_VERSION == 11
+    shot = base.with_timeline(replace(base.timeline, tracks=_layers(_camera(), _text())))
+    assert project_to_dict(shot)["version"] == CAMERA_FORMAT_VERSION == 12
+    scene = new_scene(base, "中")
+    nested = AddScene(scene).apply(base)
+    track = Track(TrackKind.MIXED, "S1")
+    nested = InScene(scene.id, AddTrack(track)).apply(nested)
+    nested = InScene(scene.id, AddClip(track.id, _camera())).apply(nested)
+    assert project_to_dict(nested)["version"] == CAMERA_FORMAT_VERSION
+    assert project_from_dict(project_to_dict(shot)).timeline.tracks[0].clips[0].is_camera
+    alias = Alias.of("カメラ", _camera()).to_dict()
+    assert alias["clip_version"] == CAMERA_FORMAT_VERSION
+    assert Alias.from_dict(alias).clip.is_camera
 
 
 def test_the_default_camera_looks_like_the_flat_picture() -> None:

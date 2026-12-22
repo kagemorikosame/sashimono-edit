@@ -22,6 +22,7 @@ from sashimono.core.io.presets import FORMAT_VERSION as PRESET_VERSION
 from sashimono.core.io.presets import Preset
 from sashimono.core.io.serialize import FORMAT_VERSION as PROJECT_VERSION
 from sashimono.core.io.serialize import (
+    NEWEST_FORMAT_VERSION,
     ProjectFileError,
     effect_from_json,
     effect_to_json,
@@ -523,7 +524,7 @@ class TestKeepingNativeLooks:
         back = project_from_dict(json.loads(json.dumps(written)))
         assert back.timeline.tracks[0].clips[0].effects[0].params == aviutl.params
         with pytest.raises(ProjectFileError, match="更新"):
-            project_from_dict({**written, "version": PROJECT_VERSION + 1})
+            project_from_dict({**written, "version": NEWEST_FORMAT_VERSION + 1})
 
     def test_an_alias_with_an_aviutl_manner_is_refused_by_older_versions(self) -> None:
         # エイリアスのクリップも作品と同じ版で書く 10 までの本体は clip_version 11 を読まずに断る
@@ -535,7 +536,7 @@ class TestKeepingNativeLooks:
             aviutl.params
         )
         with pytest.raises(ProjectFileError, match="新しい版"):
-            Alias.from_dict({**written, "clip_version": PROJECT_VERSION + 1})
+            Alias.from_dict({**written, "clip_version": NEWEST_FORMAT_VERSION + 1})
 
 
 def _unused(kind: str, **params: Any) -> frozenset[str]:
