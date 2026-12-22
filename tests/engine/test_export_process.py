@@ -490,7 +490,7 @@ def test_the_parent_refuses_a_module_that_changed_after_the_preview(
     )
     helper.write_text("return { alpha = 1.0 }\n", "utf-8")
     sent = _sending(monkeypatch)
-    with pytest.raises(ExportError, match="プレビューの後"):
+    with pytest.raises(ExportError, match="プレビューで確かめた後"):
         export_anywhere(
             _with_script(project), ExportSettings(path=tmp_path / "x.mp4"), separate_process=True
         )

@@ -495,6 +495,37 @@ class NativeModule:
 
 _loaded: dict[Path, NativeModule] = {}
 _loading = threading.Lock()
+#: このプロセスへ読み込んだ DLL（モジュールと汎用プラグイン）の、読み込んだ時の中身の要約
+#: 読み込んだ DLL は放さず使い回すので、後でファイルを差し替えても走るのは前の中身のまま
+#: 書き出しの写しは今のファイルと比べるので、これと比べないと、写しと同じと見て前の中身で描く
+#: （子は新しく読むので、同じ写しでも親と子で絵が変わる #593）
+_loaded_digests: dict[Path, str] = {}
+_DIGESTS_LOCK = threading.Lock()
+
+
+def digest_before_load(resolved: Path) -> str:
+    """DLL ``resolved``（実パス）を読み込む直前の中身の要約 読み込めたら :func:`remember_loaded` へ
+
+    読み込んだ後に作ると、間に差し替えられた新しい中身の要約が付く
+    """
+    from sashimono.compat.aviutl.snapshot import file_digest
+
+    return file_digest(resolved)
+
+
+def remember_loaded(resolved: Path, digest: str) -> None:
+    """DLL ``resolved`` を読み込めた 読み込めなかった物は覚えない（直した後に読み直せる）
+
+    最初に読み込めた物を残す 同じ実パスを読み直しても、Windows は読み込み済みの物を返す
+    """
+    with _DIGESTS_LOCK:
+        _loaded_digests.setdefault(resolved, digest)
+
+
+def loaded_digest(path: Path) -> str | None:
+    """``path`` の DLL をこのプロセスへ読み込んだ時の中身の要約 読み込んでいなければ ``None``"""
+    with _DIGESTS_LOCK:
+        return _loaded_digests.get(Path(path).resolve())
 
 
 def is_native_x64(path: Path) -> bool:
@@ -534,10 +565,12 @@ def load(path: Path) -> NativeModule:
             # 上の supported() と同じ判定だが mypy は関数の戻り値では型を絞らず、
             # ほかの OS の型の検査で WinDLL が無いと落ちる ここで sys.platform を直に見せる
             raise NativeModuleError(f"{path.name} は {WINDOWS_ONLY}")
+        digest = digest_before_load(resolved)
         try:
             library = ctypes.WinDLL(str(resolved))
         except OSError as exc:
             raise NativeModuleError(f"{path.name} を読めない: {exc}") from exc
+        remember_loaded(resolved, digest)
         _initialize(library, path)
         getter = getattr(library, "GetScriptModuleTable", None)
         if getter is None:

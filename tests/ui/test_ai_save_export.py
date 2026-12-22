@@ -41,7 +41,7 @@ from sashimono.core.io import pre_upgrade as pre_upgrade_module
 from sashimono.core.io import subtitles as subtitles_module
 from sashimono.core.io.atomic import CopiedOut, copy_atomic
 from sashimono.core.io.serialize import (
-    FORMAT_VERSION,
+    BASE_FORMAT_VERSION,
     PRE_UPGRADE_SUFFIX,
     load_project,
     save_project,
@@ -668,7 +668,7 @@ class TestTheTargetChangingAfterApproval:
         # また AI の保存が親フォルダを作り直すと、押さえた後に上のフォルダを差し替えられたとき、
         # 許した範囲の外にフォルダを作る
         project_file = folder / "作品.sme"
-        old_format = json.dumps({"format": "sashimono-project", "version": FORMAT_VERSION - 1})
+        old_format = json.dumps({"format": "sashimono-project", "version": BASE_FORMAT_VERSION - 1})
         project_file.write_text(old_format, encoding="utf-8")
         pre_upgrade = folder / f"作品.sme{PRE_UPGRADE_SUFFIX}"
         seen: list[tuple[str | None, object]] = []
@@ -698,7 +698,9 @@ class TestTheTargetChangingAfterApproval:
         assert box.get("error") is None
         pre_upgrade = folder / f"作品.sme{PRE_UPGRADE_SUFFIX}"
         assert pre_upgrade.read_text(encoding="utf-8") == old_format
-        assert json.loads(project_file.read_text(encoding="utf-8"))["version"] == FORMAT_VERSION
+        assert (
+            json.loads(project_file.read_text(encoding="utf-8"))["version"] == BASE_FORMAT_VERSION
+        )
 
     def test_a_screen_save_keeps_the_generation_backup_without_the_bak(
         self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
@@ -760,7 +762,7 @@ class TestTheTargetChangingAfterApproval:
         # 作品を開けない 同じ保存を繰り返しても新しい形式からは写しが作られない
         # （PR #638 の CodeRabbit の指摘）
         project_file = folder / "作品.sme"
-        old_format = json.dumps({"format": "sashimono-project", "version": FORMAT_VERSION - 1})
+        old_format = json.dumps({"format": "sashimono-project", "version": BASE_FORMAT_VERSION - 1})
         project_file.write_text(old_format, encoding="utf-8")
 
         def cannot_copy(*args: Any, **options: Any) -> os.stat_result:
@@ -778,7 +780,7 @@ class TestTheTargetChangingAfterApproval:
         # 壊れると、読めない作品を「古くない」と読み、前の版で開ける写しを取らずに古い形式の
         # 作品を上書きしうる（PR #638 の CodeRabbit の指摘）
         project_file = folder / "作品.sme"
-        old_format = json.dumps({"format": "sashimono-project", "version": FORMAT_VERSION - 1})
+        old_format = json.dumps({"format": "sashimono-project", "version": BASE_FORMAT_VERSION - 1})
         project_file.write_text(old_format, encoding="utf-8")
 
         def cannot_read(*args: Any, **options: Any) -> None:
@@ -799,7 +801,7 @@ class TestTheTargetChangingAfterApproval:
         # 潰す 自分が作っていない物は上書きも削除もせず、新しい名前で写しを置く
         # （PR #638 の CodeRabbit の指摘）
         project_file = folder / "作品.sme"
-        old_format = json.dumps({"format": "sashimono-project", "version": FORMAT_VERSION - 1})
+        old_format = json.dumps({"format": "sashimono-project", "version": BASE_FORMAT_VERSION - 1})
         project_file.write_text(old_format, encoding="utf-8")
         pre_upgrade_copy = folder / f"作品.sme{PRE_UPGRADE_SUFFIX}"
         pre_upgrade_copy.write_text("前の控え", encoding="utf-8")
@@ -818,7 +820,7 @@ class TestTheTargetChangingAfterApproval:
         # 形式なので写しを作り直さない PR #638 の CodeRabbit の指摘）
         window._preferences = replace(window._preferences, backup_generations=1)
         project_file = folder / "作品.sme"
-        old_format = json.dumps({"format": "sashimono-project", "version": FORMAT_VERSION - 1})
+        old_format = json.dumps({"format": "sashimono-project", "version": BASE_FORMAT_VERSION - 1})
         project_file.write_text(old_format, encoding="utf-8")
         (folder / f"作品.sme{PRE_UPGRADE_SUFFIX}").write_text("前の控え", encoding="utf-8")
         for _round in range(3):
@@ -835,7 +837,7 @@ class TestTheTargetChangingAfterApproval:
         # 壊れると、本体の保存が断られたときに写しを戻そうとして、ほかの書き手の物と競り合う
         # 写しは変わっていない本体の写しなので、残して害は無い
         project_file = folder / "作品.sme"
-        old_format = json.dumps({"format": "sashimono-project", "version": FORMAT_VERSION - 1})
+        old_format = json.dumps({"format": "sashimono-project", "version": BASE_FORMAT_VERSION - 1})
         project_file.write_text(old_format, encoding="utf-8")
         pre_upgrade_copy = folder / f"作品.sme{PRE_UPGRADE_SUFFIX}"
 
@@ -876,7 +878,7 @@ class TestTheTargetChangingAfterApproval:
         # 保存そのものは断られても、許していない中身から控え（.bak と世代のバックアップ）を
         # 作り、前の控えと古い世代を失う（Codex の P2）
         project_file = folder / "作品.sme"
-        old_format = json.dumps({"format": "sashimono-project", "version": FORMAT_VERSION - 1})
+        old_format = json.dumps({"format": "sashimono-project", "version": BASE_FORMAT_VERSION - 1})
         project_file.write_text(old_format, encoding="utf-8")
         pre_upgrade = folder / f"作品.sme{PRE_UPGRADE_SUFFIX}"
         pre_upgrade.write_text("前の控え", encoding="utf-8")
@@ -896,7 +898,7 @@ class TestTheTargetChangingAfterApproval:
             outside = json.dumps(
                 {
                     "format": "sashimono-project",
-                    "version": FORMAT_VERSION - 1,
+                    "version": BASE_FORMAT_VERSION - 1,
                     "外": "許していない",
                 },
                 ensure_ascii=False,

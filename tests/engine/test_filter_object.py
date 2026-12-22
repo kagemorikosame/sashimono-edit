@@ -29,6 +29,7 @@ from sashimono.core.commands import (
     new_scene,
 )
 from sashimono.core.io import (
+    BASE_FORMAT_VERSION,
     FORMAT_VERSION,
     load_project,
     project_from_dict,
@@ -352,7 +353,7 @@ class TestModel:
         # 5 までの本体はフィルタを知らず、下の絵に掛かるはずのエフェクトを黙って落とす
         # 版を上げておけば「新しい形式」で止まる
         assert FORMAT_VERSION >= 6
-        assert project_to_dict(_project(filter_clip=_filter()))["version"] == FORMAT_VERSION
+        assert project_to_dict(_project(filter_clip=_filter()))["version"] == BASE_FORMAT_VERSION
 
     def test_a_version_5_file_still_opens(self) -> None:
         # 版を上げたせいで、フィルタを持たない前の版のファイルが「新しい形式」や読み違いで

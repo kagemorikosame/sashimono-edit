@@ -65,9 +65,11 @@ from sashimono.core.model.easing import CURVES
 from sashimono.core.timebase import FrameRate
 
 __all__ = [
+    "BASE_FORMAT_VERSION",
     "FORMAT_NAME",
     "FORMAT_VERSION",
     "LEGACY_SUFFIXES",
+    "NEWER_MANNERS",
     "PRE_UPGRADE_SUFFIX",
     "ProjectFileError",
     "checked_older_format",
@@ -89,6 +91,7 @@ __all__ = [
     "style_guide_from_json",
     "style_guide_to_json",
     "too_large_to_save",
+    "written_version",
 ]
 
 #: 対になっていない代用符号 1 文字
@@ -173,7 +176,13 @@ FORMAT_NAME = "sashimono-project"
 #: 12 で単色化の明るさのそろえ方（``fill`` の ``manner`` #593）を足した 11 を読む本体（#643 の
 #: 後の開発版）は fill の効き方を知らずに標準の単色化で黙って描くので、「更新してください」で
 #: 止める 11 までのファイルは何も直さずに読める（fill の効き方の無い単色化は前と同じ絵）
+#: 12 で書くのは fill の効き方（:data:`NEWER_MANNERS`）を使った作品だけ（:func:`written_version`）
+#: 使わない作品まで 12 で書くと、11 を読む本体で開けなくなる（プリセットの版と同じ考え）
 FORMAT_VERSION = 12
+#: 作品とエイリアスのクリップを書く一番低い版 :data:`NEWER_MANNERS` を使わない物はこの版で書く
+BASE_FORMAT_VERSION = 11
+#: 版 12 で足した効き方 種類 → 効き方の名前 11 を読む本体は知らずに標準の効き方で描く
+NEWER_MANNERS: dict[str, frozenset[str]] = {"fill": frozenset({"aviutl"})}
 
 #: 映像の終わり（``end_time``）を素材の頭から数え始めた版 これより前の値は捨てる
 MEDIA_CLOCK_VERSION = 5
@@ -1074,9 +1083,9 @@ def project_to_dict(project: Project, *, base: Path | None = None) -> dict[str, 
     if project.credits:
         # 表記（#335）も作ったときだけ書く 声を作らない作品のファイルは前と同じ中身のまま
         extra["credits"] = list(project.credits)
-    return {
+    written: dict[str, Any] = {
         "format": FORMAT_NAME,
-        "version": FORMAT_VERSION,
+        "version": BASE_FORMAT_VERSION,
         "name": project.name,
         "settings": {
             "width": settings.width,
@@ -1096,6 +1105,30 @@ def project_to_dict(project: Project, *, base: Path | None = None) -> dict[str, 
         ],
         **extra,
     }
+    written["version"] = written_version(written)
+    return written
+
+
+def written_version(written: object) -> int:
+    """書いた中身（JSON にする辞書）を読める一番低い版
+
+    版 12 で足した効き方（:data:`NEWER_MANNERS`）を使う所が 1 つでもあれば 12、無ければ 11
+    書いた辞書をたどって探す モデルをたどると、エフェクトを持つ所（シーン・縁取りの層・後の
+    場面）を足した時に数え忘れ、11 を読む本体が黙って違う絵で開く
+    """
+    stack = [written]
+    while stack:
+        value = stack.pop()
+        if isinstance(value, dict):
+            kind = value.get("kind")
+            manners = NEWER_MANNERS.get(kind) if isinstance(kind, str) else None
+            params = value.get("params")
+            if manners and isinstance(params, dict) and params.get("manner") in manners:
+                return FORMAT_VERSION
+            stack.extend(value.values())
+        elif isinstance(value, list):
+            stack.extend(value)
+    return BASE_FORMAT_VERSION
 
 
 #: 型を 1 つずつ確かめる検査をすり抜けた壊れた値が、モデルの検査や数の変換で出す例外
@@ -1334,8 +1367,13 @@ def checked_older_format(path: Path) -> bool:
     # 版の番号が無い作品は、開く所（:func:`_project_from_dict`）と同じく版 0 として読む
     # 整数が書いてあるときだけ古いとみなすと、版の番号の無い作品を AI が上書きしたときに
     # 前の版で開ける写しを取らずに今の形式で置き、前の版へ戻した人が開けなくなる（#639）
+    # 今の本体が書く一番低い版（:data:`BASE_FORMAT_VERSION`）より前の物だけが古い 11 の作品は
+    # fill の効き方を使わなければ 11 のまま書くので、写しは要らない 11 から 12 へ上がるのは
+    # fill の効き方を使った時だけで、11 と 12 はどちらもまだどの公開版も書いていない
     version = root.get("version", 0)
-    return isinstance(version, int) and not isinstance(version, bool) and version < FORMAT_VERSION
+    return (
+        isinstance(version, int) and not isinstance(version, bool) and version < BASE_FORMAT_VERSION
+    )
 
 
 def keep_pre_upgrade_copy(path: Path, source: Path | None = None) -> Path | None:

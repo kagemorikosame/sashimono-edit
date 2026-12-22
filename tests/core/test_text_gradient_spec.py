@@ -15,6 +15,7 @@ from sashimono.core.io import ProjectFileError
 from sashimono.core.io.presets import FORMAT_VERSION as PRESET_VERSION
 from sashimono.core.io.presets import Preset
 from sashimono.core.io.serialize import (
+    BASE_FORMAT_VERSION,
     FORMAT_VERSION,
     project_from_dict,
     project_to_dict,
@@ -188,7 +189,7 @@ class TestSaving:
         # 11 は別の理由（効き方の欄 #597 #598 #602 #600 #604）で上げた 10 より下へ戻らなければよい
         assert FORMAT_VERSION >= 10
         written = project_to_dict(Project.create())
-        assert written["version"] == FORMAT_VERSION
+        assert written["version"] == BASE_FORMAT_VERSION
         with pytest.raises(ProjectFileError, match="更新"):
             project_from_dict({**written, "version": FORMAT_VERSION + 1})
 

@@ -15,9 +15,13 @@
   読む前に今のファイルと比べ、違えば読まずに書き出しを断る（:attr:`ScriptSnapshot.refused`）
 - 利用者の台本のシェーダを走らせるか・DLL を読むかの設定
 
-プレビューで見た物と書き出す物が違うこと（プレビューの後に台本を書き換えた）は、書き出しの
-始めに 1 度だけ、写しとプレビューで走らせた時の要約（:func:`note_run` などで覚えた物）を比べて
-知らせる（:func:`take_snapshot`）
+プレビューで見た物と書き出す物が違うこと（プレビューの後に台本を書き換えた）は、写しを取る時に
+1 度だけ、写しとプレビューで走らせた時の要約（:func:`note_run` などで覚えた物）を台本ごとに
+比べて決める（:attr:`ScriptSnapshot.stale`） 違う台本を描く側が走らせようとしたら書き出しを
+断る（:meth:`ScriptSnapshot.note_drawn`） どのコマでどの台本を描くかは描く側だけが決める
+（切り替えの前の場面・残像・シーンの時刻） 書き出しの側で数え直すと、数え方のずれで漏れるか、
+描かない台本の書き換えで断る 書き出す範囲で描くと分かっている台本が違えば、描き始める前に断る
+（:meth:`ScriptSnapshot.differs_from_preview`）
 """
 
 from __future__ import annotations
@@ -159,6 +163,8 @@ def note_run(kind: str, entry: ScriptEntry, epoch: int | None = None) -> None:
     with _RUNS_LOCK:
         if not _current(epoch):
             return
+        # 今の世代で描いたので、読み直す前の記録ではなく今の記録と比べる
+        _stale_runs.pop(kind, None)
         run = _run_of(kind)
         if run.source is not entry:
             run.source = entry
@@ -202,13 +208,22 @@ def note_plugin(
         _run_of(kind).plugins[name] = (path, digest) if path is not None else None
 
 
-def forget_runs() -> None:
-    """覚えたプレビューの記録を捨てる 共有の一覧を読み直した時に呼ぶ
+#: 共有の一覧を読み直す前のプレビューの記録 読み直した後にまだプレビューで描いていない台本の物
+#: 読み直しは新しい絵を見たことにはならない 捨てると、利用者が前の絵しか見ていない台本を
+#: 比べずに書き出す 新しい世代で描いたら外す（:func:`note_run`） それまでは利用者が最後に見た
+#: 物として比べる 同じなら通し、違えばプレビューで描き直すまで断る
+_stale_runs: dict[str, _Run] = {}
 
-    捨てないと、書き換えたモジュールを読み直した後も、前の中身と比べて断り続ける
+
+def forget_runs() -> None:
+    """覚えたプレビューの記録を、読み直す前の物（:data:`_stale_runs`）へ移す
+
+    共有の一覧を読み直した時に呼ぶ 今の記録のまま書き足すと、読み直した後のプレビューが
+    もう読まないモジュールの記録が残り続け、プレビューで描き直しても断り続ける
     """
     global _epoch
     with _RUNS_LOCK:
+        _stale_runs.update(_runs)
         _runs.clear()
         _epoch += 1
 
@@ -253,6 +268,11 @@ class ScriptSnapshot:
         self._plugins: dict[str, tuple[str, str] | None] = dict(plugins or {})
         #: 読む前に比べた DLL が写しと違った理由 立ったら書き出しは書き上げずに断る
         self.refused: str | None = None
+        #: プレビューで見た物と違う台本（写しを取った時に 1 度だけ決める） 子へも渡す
+        #: （子の描く側が走らせようとした時に断る）
+        self.stale: frozenset[str] = frozenset(self._stale_kinds())
+        #: 描く側が走らせようとした、プレビューと違う台本 立ったら書き出しは書き上げずに断る
+        self.differed: str | None = None
         #: 読む前に比べて同じだった DLL の場所 毎コマ読み直して比べない
         self._checked: set[str] = set()
         self._lock = threading.Lock()
@@ -315,13 +335,37 @@ class ScriptSnapshot:
             self._checked.add(path)
         return True
 
+    def _loaded_differs(self, path: str, digest: str) -> bool:
+        """``path`` の DLL をこのプロセスへ前に読み込み、その中身が ``digest`` と違うか
+
+        読み込んだ DLL は放さないので、ファイルを差し替えても走るのは前の中身 今のファイルが
+        写しと同じでも、前の中身で描くと、新しく読む子とは違う絵になる 違えば断る（立ち上げ
+        直すか、別のプロセスで書き出せば今のファイルを読む）
+        """
+        from sashimono.compat.aviutl import native
+
+        loaded = native.loaded_digest(Path(path))
+        return loaded is not None and loaded != digest
+
+    def _refuse_stale_load(self, path: str) -> None:
+        self.refuse(
+            f"読み込み済みの {Path(path).name} が今のファイルと違う（読み込んだ後に差し替えた）"
+            " アプリを起動し直してから書き出してください"
+        )
+
     def check_native(self, path: Path) -> bool:
-        """DLL を読む前に、今のファイルが写しと同じか 違えば :attr:`refused` を立てる"""
+        """DLL を読む前に、今のファイルが写しと同じか 違えば :attr:`refused` を立てる
+
+        前に読み込んだ DLL を使い回す時は、読み込んだ時の中身も写しと比べる
+        """
         copied = self.module(path, lambda: True)
-        if self._same_file(str(path), copied.digest):
-            return True
-        self.refuse(f"{path.name} が書き出しの始めから書き換わった")
-        return False
+        if not self._same_file(str(path), copied.digest):
+            self.refuse(f"{path.name} が書き出しの始めから書き換わった")
+            return False
+        if self._loaded_differs(str(path), copied.digest):
+            self._refuse_stale_load(str(path))
+            return False
+        return True
 
     def plugin(self, name: str) -> tuple[bool, tuple[str, str] | None]:
         """モジュール ``name`` を出す汎用プラグインの記録
@@ -343,10 +387,13 @@ class ScriptSnapshot:
             known = self._plugins.get(name)
         if known is None:
             return False
-        if self._same_file(*known):
-            return True
-        self.refuse(f"汎用プラグイン {Path(known[0]).name} が書き出しの始めから書き換わった")
-        return False
+        if not self._same_file(*known):
+            self.refuse(f"汎用プラグイン {Path(known[0]).name} が書き出しの始めから書き換わった")
+            return False
+        if self._loaded_differs(*known):
+            self._refuse_stale_load(known[0])
+            return False
+        return True
 
     def keep_plugin(self, name: str, path: Path | None) -> bool:
         """モジュール ``name`` を出す汎用プラグインが ``path`` だった（無ければ ``None``）
@@ -370,6 +417,9 @@ class ScriptSnapshot:
             and known[0] == str(path)
             and self._same_file(*known)
         ):
+            if self._loaded_differs(*known):
+                self._refuse_stale_load(known[0])
+                return False
             return True
         self.refuse(f"モジュール {name} を出す汎用プラグインが書き出しの始めと違う")
         return False
@@ -379,29 +429,70 @@ class ScriptSnapshot:
             if self.refused is None:
                 self.refused = reason
 
+    def stopped(self) -> bool:
+        """書き出しを書き上げずに断ることが決まったか（DLL が違う・プレビューと違う台本を描く）"""
+        with self._lock:
+            return self.refused is not None or self.differed is not None
+
     # --- 比べる ---
 
-    def differs_from_preview(self) -> bool:
-        """プレビューで走らせた時に見た物と、この写しが違うか
+    def _stale_kinds(self) -> list[str]:
+        """プレビューで走らせた時に見た物と、この写しが違う台本
 
-        走らせていない台本とモジュールは比べない（比べる相手が無い） 書き出しの始めに 1 度だけ
+        走らせていない台本とモジュールは比べない（比べる相手が無い） プレビューで走らせたのに
+        一覧から消えた台本も違う物に数える（描く側は走らせずに失敗として描く）
         """
         # 記録は写しを取った時に一覧と同じ錠の中で写した物 今の記録を読むと、その間に一覧の
         # 読み直しで記録が消えたとき、比べずに通してしまう
-        for kind, run in self._preview.items():
-            if run.entry and run.entry != entry_digest(self._entries[kind]):
+        return [kind for kind, run in self._preview.items() if self._differs(kind, run)]
+
+    def _differs(self, kind: str, run: _Run) -> bool:
+        entry = self._entries.get(kind)
+        if entry is None:
+            return bool(run.entry)
+        if run.entry and run.entry != entry_digest(entry):
+            return True
+        for key, path in run.lookups.items():
+            if self._lookups.get(key, path) != path:
                 return True
-            for key, path in run.lookups.items():
-                if self._lookups.get(key, path) != path:
-                    return True
-            for name, (digest, _native) in run.files.items():
-                copied = self._files.get(name)
-                if copied is not None and copied.digest != digest:
-                    return True
-            for name, known in run.plugins.items():
-                if self._plugins.get(name, known) != known:
-                    return True
-        return False
+        for name, (digest, _native) in run.files.items():
+            copied = self._files.get(name)
+            if copied is not None and copied.digest != digest:
+                return True
+        return any(self._plugins.get(name, known) != known for name, known in run.plugins.items())
+
+    def differs_from_preview(self, kinds: Iterable[str] | None = None) -> bool:
+        """``kinds`` の台本（省けば写しの全部）に、プレビューで見た物と違う物があるか
+
+        書き出す範囲で描くと分かっている台本を渡し、描き始める前に断るのに使う 渡した物の外でも
+        描く側が走らせれば断る（:meth:`note_drawn`）
+        """
+        if kinds is None:
+            return bool(self.stale)
+        return not self.stale.isdisjoint(kinds)
+
+    def note_drawn(self, kind: str) -> None:
+        """描く側が台本 ``kind`` を走らせようとした プレビューと違う台本なら書き出しを断る
+
+        どのコマで何を描くか（切り替えの前の場面・残像・シーンの時刻）は描く側だけが知る
+        描く側が実際に走らせる所で見れば、数え方のずれで漏れず、描かない台本で断らない
+        """
+        if kind not in self.stale:
+            return
+        with self._lock:
+            if self.differed is None:
+                self.differed = kind
+
+
+def _last_seen(kind: str) -> _Run | None:
+    """台本 ``kind`` を利用者が最後に見た時の記録 ``_RUNS_LOCK`` の中で呼ぶ
+
+    今の世代で描き終えた記録があればそれ、無ければ読み直す前の記録
+    """
+    run = _runs.get(kind)
+    if (run is None or not run.entry) and kind in _stale_runs:
+        return _stale_runs[kind]
+    return run
 
 
 def _copy_run(run: _Run) -> _Run:
@@ -414,7 +505,7 @@ def _copy_run(run: _Run) -> _Run:
     )
 
 
-def take_snapshot(kinds: Iterable[str], compared: Iterable[str] | None = None) -> ScriptSnapshot:
+def take_snapshot(kinds: Iterable[str]) -> ScriptSnapshot:
     """``kinds`` の台本の写しを今の一覧と設定から取る
 
     プレビューで走らせた台本は、その時に探したモジュールの場所を引き継ぎ、ファイルを今読んで
@@ -422,8 +513,8 @@ def take_snapshot(kinds: Iterable[str], compared: Iterable[str] | None = None) -
     一覧とプレビューの記録は、一覧を入れ替える錠（:data:`~sashimono.compat.aviutl.catalog._PUBLISH_LOCK`）
     の中で一緒に写す 別々に読むと、間に読み直しが入ったとき、新しい一覧を前の記録と比べるか、
     記録が消えて比べずに通す
-    ``compared`` はプレビューの記録と比べる台本（書き出しの範囲で描く物） 省けば ``kinds`` と同じ
-    写しに入れる台本（``kinds``）は範囲で絞らない 絞り過ぎると、描くのに写しに無い台本が出る
+    一覧を読み直した後にまだプレビューで描いていない台本は、読み直す前の記録（:data:`_stale_runs`）
+    と比べる 読み直しは新しい絵を見たことにならない（同じ物なら通す）
     """
     from sashimono.compat.aviutl import native, plugin
     from sashimono.compat.aviutl.catalog import _PUBLISH_LOCK
@@ -431,14 +522,17 @@ def take_snapshot(kinds: Iterable[str], compared: Iterable[str] | None = None) -
     with _PUBLISH_LOCK:
         catalog = script_catalog()
         current = catalog.entries()
-        entries = {kind: current[kind] for kind in dict.fromkeys(kinds) if kind in current}
-        checked = entries if compared is None else set(compared) & set(entries)
+        wanted = list(dict.fromkeys(kinds))
+        entries = {kind: current[kind] for kind in wanted if kind in current}
         with _RUNS_LOCK:
-            preview = {kind: _copy_run(_runs[kind]) for kind in checked if kind in _runs}
+            seen = {kind: run for kind in wanted if (run := _last_seen(kind)) is not None}
+            preview = {kind: _copy_run(run) for kind, run in seen.items()}
+            fresh = {kind for kind, run in seen.items() if _runs.get(kind) is run}
     lookups: dict[LookupKey, str | None] = {}
     sources: dict[str, bool] = {}
     used_plugins: dict[str, str | None] = {}
-    for run in preview.values():
+    # 読み直す前の記録を先に、今の記録を後に入れる 同じ名前を両方で探していたら、今の方を使う
+    for _kind, run in sorted(preview.items(), key=lambda item: item[0] in fresh):
         lookups.update(run.lookups)
         for name, (_digest, is_native) in run.files.items():
             sources[name] = is_native

@@ -11,6 +11,7 @@ import pytest
 
 from sashimono.core.commands import AddScene, Document, InScene, SetBlending, new_scene
 from sashimono.core.io import (
+    BASE_FORMAT_VERSION,
     FORMAT_VERSION,
     ProjectFileError,
     project_from_dict,
@@ -74,7 +75,7 @@ class TestFile:
         """
         data = _saved(Blending.SRGB)
         assert FORMAT_VERSION >= 3
-        assert data["version"] == FORMAT_VERSION
+        assert data["version"] == BASE_FORMAT_VERSION
 
     def test_a_broken_blending_is_a_file_error(self) -> None:
         # 素の ValueError で漏れると、壊れたファイル 1 つで起動ごと落ちる

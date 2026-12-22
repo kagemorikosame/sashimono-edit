@@ -17,6 +17,7 @@ import pytest
 
 from sashimono.core.commands import AddClip, RippleCut, SetClipProperty, SplitClips, TrimClip
 from sashimono.core.io import (
+    BASE_FORMAT_VERSION,
     FORMAT_VERSION,
     ProjectFileError,
     project_from_dict,
@@ -167,7 +168,7 @@ class TestFile:
     def test_the_format_version_says_the_hold_is_there(self, held: Project) -> None:
         # 版を上げないと、3 までの本体が項目を黙って捨て、保存し直すと止め方ごと消える
         assert FORMAT_VERSION >= 4
-        assert project_to_dict(held)["version"] == FORMAT_VERSION
+        assert project_to_dict(held)["version"] == BASE_FORMAT_VERSION
 
     def test_the_later_half_of_a_split_keeps_its_hold_after_saving(self, held: Project) -> None:
         # 割った後半も保存して開き直せる（別の ID でも止める位置を持つ）
@@ -239,7 +240,7 @@ class TestFile:
     def test_the_format_version_says_media_are_timed_from_their_head(self, held: Project) -> None:
         # 版を上げないと、版 4 の値（PTS そのまま）と今の値（頭から）を見分けられない
         assert FORMAT_VERSION >= 5
-        assert project_to_dict(held)["version"] == FORMAT_VERSION
+        assert project_to_dict(held)["version"] == BASE_FORMAT_VERSION
 
 
 class TestCommand:

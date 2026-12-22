@@ -28,6 +28,7 @@ from sashimono.core import userdirs
 from sashimono.core.io.atomic import write_atomic
 from sashimono.core.io.serialize import (
     BROKEN_VALUE_ERRORS,
+    NEWER_MANNERS,
     ProjectFileError,
     effect_from_json,
     effect_to_json,
@@ -345,7 +346,9 @@ _MANNERS: dict[str, frozenset[str]] = {
 
 
 #: 版 5 で足した効き方を持つ種類 版 4 を読む本体はこの種類の効き方を知らない
-_NEWER_MANNERS = frozenset({"fill"})
+#: 作品の版 12 と同じ物（:data:`~sashimono.core.io.serialize.NEWER_MANNERS`） 別々に持つと、
+#: 片方だけ足して、プリセットか作品の一方が前の版へ黙って届く
+_NEWER_MANNERS = frozenset(NEWER_MANNERS)
 
 
 def _has_manner(effect: Effect) -> bool:

@@ -666,3 +666,202 @@ def test_only_scripts_drawn_in_the_range_are_compared() -> None:
     assert drawn_script_kinds(project, (0, 30)) == (kind("後半"),)
     # 範囲を渡さなければ時刻では絞らない（写しに入れる台本）
     assert set(drawn_script_kinds(project)) == {kind("前半"), kind("後半"), kind("範囲の外")}
+
+
+class TestNinthReview:
+    """描く側で比べる・読み直しの後・探した結果の分け方・読み込み済みの DLL（9 回目）"""
+
+    def test_a_script_drawn_only_for_the_transition_is_refused(
+        self, shared: Callable[..., ScriptCatalog]
+    ) -> None:
+        """壊れると、範囲の外の台本を切り替えの前の場面のために描き直す時、プレビューの後に
+        書き換わった台本で書き出す（範囲で数えた台本だけを比べるため）"""
+        from dataclasses import replace
+
+        from sashimono.core.model import (
+            Clip,
+            Effect,
+            GeneratedSource,
+            Project,
+            ProjectSettings,
+            Track,
+            TrackKind,
+        )
+        from sashimono.core.timebase import FrameRate
+        from sashimono.effects.sources import TRANSITION
+        from sashimono.engine.gpu import GLContextError, OffscreenGLContext
+        from sashimono.engine.package.plan import drawn_script_kinds
+        from sashimono.engine.render import FrameRenderer
+
+        catalog = shared(main="obj.draw()\n")
+        entry = catalog.get(KIND)
+        assert entry is not None
+        snapshot_module.note_run(KIND, entry)
+        script_catalog().add_text(KIND, "obj.alpha = 0.5\nobj.draw()\n")
+
+        def fill(color: tuple[float, ...]) -> GeneratedSource:
+            return GeneratedSource(kind="shape", params={"shape": "background", "color": color})
+
+        effect = Effect(kind=KIND, params={})
+        scenes = Track(
+            TrackKind.VIDEO,
+            "V1",
+            (
+                Clip(timeline_start=0, duration=15, source=fill((1, 0, 0, 1)), effects=(effect,)),
+                Clip(timeline_start=15, duration=15, source=fill((0, 0, 1, 1))),
+            ),
+        )
+        change = Clip(timeline_start=10, duration=10, source=TRANSITION.create(style="fade"))
+        base = Project.create(ProjectSettings(width=32, height=18, frame_rate=FrameRate(30)))
+        tracks = (scenes, Track(TrackKind.VIDEO, "V2", (change,)))
+        project = base.with_timeline(replace(base.timeline, tracks=tracks))
+        snapshot = take_snapshot(drawn_script_kinds(project))
+        # 範囲の 15〜20 に重なるクリップは X を持たない 描き始める前には断らない
+        assert not snapshot.differs_from_preview(drawn_script_kinds(project, (15, 20)))
+        try:
+            context = OffscreenGLContext()
+        except GLContextError as exc:
+            pytest.skip(f"OpenGL コンテキストを作れない: {exc}")
+        renderer = FrameRenderer(project, context=context, scripts=snapshot)
+        try:
+            renderer.render(17)
+        finally:
+            renderer.close()
+            context.release()
+        # 前の場面を 14 コマ目で描き直すので X を走らせる そこで断る
+        assert snapshot.differed == KIND
+        assert snapshot.stopped()
+
+    def test_a_reload_is_not_the_same_as_seeing_the_new_picture(
+        self, shared: Callable[..., ScriptCatalog]
+    ) -> None:
+        """壊れると、台本を読み直しただけで前の記録が消え、新しい絵を一度もプレビューで見ずに
+        書き出せる 同じ物なら通し、プレビューで描き直せば通す"""
+        catalog = shared(main="obj.draw()\n")
+        entry = catalog.get(KIND)
+        assert entry is not None
+        snapshot_module.note_run(KIND, entry)
+        snapshot_module.forget_runs()
+        assert not take_snapshot([KIND]).differs_from_preview()
+        changed = script_catalog().add_text(KIND, "obj.alpha = 0.5\nobj.draw()\n")
+        snapshot_module.forget_runs()
+        assert take_snapshot([KIND]).differs_from_preview()
+        snapshot_module.note_run(KIND, changed, snapshot_module.run_epoch())
+        assert not take_snapshot([KIND]).differs_from_preview()
+
+    def test_a_previewed_script_that_was_removed_is_refused(
+        self, shared: Callable[..., ScriptCatalog]
+    ) -> None:
+        """壊れると、プレビューで描いた台本が一覧から消えても比べずに通し、走らない台本の代わりの
+        絵で書き出す"""
+        catalog = shared(main="obj.draw()\n")
+        entry = catalog.get(KIND)
+        assert entry is not None
+        snapshot_module.note_run(KIND, entry)
+        shared(other="obj.draw()\n")
+        snapshot_module.forget_runs()
+        assert take_snapshot([KIND]).differs_from_preview()
+
+    def test_the_plugin_search_is_kept_apart_by_its_setting(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """壊れると、全部を読んで探した結果を、全部を読まない設定の写しの書き出しが返し、
+        同じ写しの子（自分では全部を読まない）と違う物で描く"""
+        root = tmp_path / "Plugin"
+        root.mkdir()
+        (root / "ほか.aux2").write_bytes(b"MZ")
+        found: Any = SimpleNamespace(path=root / "ほか.aux2", names=())
+        monkeypatch.setattr(plugin, "enabled", lambda: True)
+        monkeypatch.setattr(native, "supported", lambda: True)
+        monkeypatch.setattr(plugin, "default_plugin_roots", lambda: (root,))
+        monkeypatch.setattr(plugin, "_load", lambda _path: {"未知": found})
+        plugin.forget()
+        try:
+            assert plugin.script_module("未知", all_plugins=True) is found
+            assert plugin.script_module("未知", all_plugins=False) is None
+        finally:
+            plugin.forget()
+
+    def test_problems_are_told_when_reading_at_a_path(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """壊れると、写しに記録したプラグインを場所で読む時に、使えなかった登録の理由が記録に
+        残らない 同じ器へは重ねない"""
+        root = tmp_path / "Plugin"
+        root.mkdir()
+        library = root / "板.aux2"
+        library.write_bytes(b"MZ")
+        found: Any = SimpleNamespace(path=library, names=())
+
+        def load(path: Path) -> dict[str, object]:
+            plugin._problems[path.resolve()] = ["名前の無い登録は使わない"]
+            return {"板": found}
+
+        monkeypatch.setattr(plugin, "enabled", lambda: True)
+        monkeypatch.setattr(plugin, "default_plugin_roots", lambda: (root,))
+        monkeypatch.setattr(plugin, "_load", load)
+        monkeypatch.setattr(plugin, "_problems", {})
+        report = CompatibilityReport()
+        assert plugin.script_module_at(library, "板", report=report) is found
+        assert plugin.script_module_at(library, "板", report=report) is found
+        assert report.missing["名前の無い登録は使わない"] == 1
+        other = CompatibilityReport()
+        plugin.script_module_at(library, "板", report=other)
+        assert other.missing["名前の無い登録は使わない"] == 1
+
+    def test_a_loaded_dll_that_differs_from_the_file_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """壊れると、読み込んだ後に差し替えた DLL を、今のファイルが写しと同じなので通し、
+        このプロセスに残る前の中身で描く（新しく読む子とは違う絵になる）"""
+        library = tmp_path / "板.mod2"
+        library.write_bytes(b"MZ new")
+        copied = snapshot_module.read_module(library, native=True)
+        snapshot = ScriptSnapshot({}, files={str(library): copied})
+        monkeypatch.setattr(native, "_loaded_digests", {library.resolve(): "前の中身"})
+        assert not snapshot.check_native(library)
+        assert snapshot.refused is not None and "読み込み済み" in snapshot.refused
+        plugged = ScriptSnapshot({}, plugins={"板": (str(library), copied.digest)})
+        assert not plugged.check_plugin("板")
+        assert plugged.refused is not None and "読み込み済み" in plugged.refused
+        # 読み込んだ時と同じ中身なら通す
+        monkeypatch.setattr(native, "_loaded_digests", {library.resolve(): copied.digest})
+        assert ScriptSnapshot({}, files={str(library): copied}).check_native(library)
+
+
+def test_a_scene_reached_deep_first_is_walked_again_from_a_shallow_place() -> None:
+    """壊れると、同じシーンへ先に深い所から着いて中のシーンを数えずに終えた後、浅い所から
+    着いても数え直さず、描く側が浅い所から描く台本を写しに入れない"""
+    from dataclasses import replace
+
+    from sashimono.core.model import Clip, Effect, Project, ProjectSettings
+    from sashimono.core.model.project import Scene
+    from sashimono.core.model.timeline import Track, TrackKind
+    from sashimono.core.projection import MAX_SCENE_DEPTH
+    from sashimono.core.timebase import FrameRate
+    from sashimono.engine.package.plan import drawn_script_kinds
+
+    project = Project.create(ProjectSettings(frame_rate=FrameRate(30)))
+
+    def timeline_of(*clips: Clip) -> Any:
+        tracks = tuple(
+            Track(kind=TrackKind.MIXED, name=f"レイヤー {index}", clips=(each,))
+            for index, each in enumerate(clips)
+        )
+        return replace(project.timeline, tracks=tracks)
+
+    def placing(scene: Scene) -> Clip:
+        return Clip(timeline_start=0, duration=30, scene_id=scene.id)
+
+    effect = Effect(kind="aviutl:奥.anm2:0", params={})
+    inner = Scene(
+        name="奥", timeline=timeline_of(Clip(timeline_start=0, duration=30, effects=(effect,)))
+    )
+    middle = Scene(name="中", timeline=timeline_of(placing(inner)))
+    chain = [middle]
+    # 本編 → 1 → … → 中 が深さの上限ちょうどになるよう、間にシーンを挟む
+    for index in range(MAX_SCENE_DEPTH - 1):
+        chain.append(Scene(name=f"間 {index}", timeline=timeline_of(placing(chain[-1]))))
+    main = timeline_of(placing(chain[-1]), placing(middle))
+    project = replace(project, timeline=main, scenes=(inner, *chain))
+    assert drawn_script_kinds(project) == ("aviutl:奥.anm2:0",)

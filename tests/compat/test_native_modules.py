@@ -615,3 +615,24 @@ class TestKeepingTheRuntime:
         runtime = LuaScriptRuntime(instruction_limit=200_000)
         runtime.run("x = 1", _state())
         assert runtime not in runtime_module._PINNED_RUNTIMES
+
+
+class TestNinthReview:
+    """#646 の 9 回目のレビュー 直す前の作りで落ちることを確かめた"""
+
+    def test_a_dll_that_could_not_be_read_is_not_kept_as_a_dll_table(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、読めなかった（None の）表まで DLL の表として残り、写しへ切り替えた後も
+        # 読み直さずに nil を返し続ける
+        _pe(tmp_path / "板.mod2", 0x8664)
+
+        def refused(_path: Path) -> Any:
+            raise NativeModuleError("読めない")
+
+        monkeypatch.setattr(native, "load", refused)
+        runtime = LuaScriptRuntime(instruction_limit=200_000)
+        runtime.set_roots((tmp_path,))
+        runtime.run('m = obj.module("板")', _state())
+        assert runtime._lua.globals()["m"] is None
+        assert not runtime._dll_keys

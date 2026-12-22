@@ -287,11 +287,15 @@ def app_data_path() -> Path | None:
 
 
 #: 既定の置き場で見つけたモジュール 探した名前の分だけ増える
-_modules: dict[str, NativeModule] = {}
-#: 既定の置き場で探し終えた名前 ``None`` は「全部を読んだ」
+#: 全部を読んで探したか（:func:`script_module` の ``all_plugins``）ごとに分ける 分けないと、
+#: 全部を読む設定のプレビューが見つけた物を、全部を読まない設定で写しを取った書き出しが返し、
+#: 同じ写しの子（自分では全部を読まない）と違う物で描く 読んだ DLL（:data:`_loaded`）は分けない
+#: （同じ DLL を 2 度初期化しない）
+_modules: dict[bool, dict[str, NativeModule]] = {False: {}, True: {}}
+#: 既定の置き場で探し終えた名前 ``None`` は「全部を読んだ」 分け方は :data:`_modules` と同じ
 #: 名前ごとに覚えないと、見つからない名前を引くたびに探し直し、壊れた
 #: プラグインの読み込みを毎コマ繰り返す
-_searched: set[str | None] = set()
+_searched: dict[bool, set[str | None]] = {False: set(), True: set()}
 #: 全部を読んで探すか 既定は切 理由はモジュールの説明を見る
 _scan_all = False
 #: 読んだときに記録した「読めなかった理由」と回数 読み結果と一緒に覚えておく
@@ -311,6 +315,12 @@ _loaded: dict[Path, Any] = {}
 #: 読めたが一部を使えなかった理由 プラグインごと（実体のパス）に覚える
 #: `_register` からは記録の器に触れないので、ここへ置いて `_scan` が記録する
 _problems: dict[Path, list[str]] = {}
+#: 場所を指して読んだ道（:func:`script_module_at`）で、:data:`_problems` を伝えた器と、
+#: そのときの器の「消した回数」と伝えたプラグイン 持ち方は :data:`_told` と同じ
+_problems_targets: weakref.WeakValueDictionary[int, CompatibilityReport] = (
+    weakref.WeakValueDictionary()
+)
+_problems_told: dict[int, tuple[int, frozenset[Path]]] = {}
 _lock = threading.RLock()
 
 
@@ -321,11 +331,15 @@ def forget() -> None:
     プラグインの中の状態が二重になる
     """
     with _lock:
-        _modules.clear()
-        _searched.clear()
+        for found in _modules.values():
+            found.clear()
+        for searched in _searched.values():
+            searched.clear()
         _diagnostics.clear()
         _told.clear()
         _told_at.clear()
+        _problems_targets.clear()
+        _problems_told.clear()
 
 
 def scan_all() -> bool:
@@ -385,18 +399,20 @@ def script_module(
         # 読めない OS では全部を読む設定でも名前ごとに探す 全部（None）で 1 度探して終えると、
         # 置き場の無い OS では何も挙がらず、求められた名前を出すと分かっているプラグインまで
         # 「Windows だけの機能」と残らない
-        every = _scan_all if all_plugins is None else all_plugins
+        every = bool(_scan_all if all_plugins is None else all_plugins)
         wanted: str | None = None if every and native.supported() else key
-        if None not in _searched and wanted not in _searched:
+        modules = _modules[every]
+        searched = _searched[every]
+        if None not in searched and wanted not in searched:
             collector = CompatibilityReport()
             for found_name, module in _scan(default_plugin_roots(), collector, wanted).items():
                 # 先に見つけた物を残す 名前ごとに探すので、全部を読んだ後に
                 # 同じ名前を別のプラグインから拾い直すことはない
-                _modules.setdefault(found_name, module)
+                modules.setdefault(found_name, module)
             _diagnostics.extend(collector.missing.items())
-            _searched.add(wanted)
+            searched.add(wanted)
         _tell(target)
-        return _modules.get(key)
+        return modules.get(key)
 
 
 def script_module_at(
@@ -422,7 +438,30 @@ def script_module_at(
         except (NativeModuleError, OSError, ValueError, ctypes.ArgumentError) as exc:
             target.note_missing(f"汎用プラグイン {resolved.name} を読めない: {exc}")
             return None
+        _tell_problems(target, resolved)
         return loaded.get(str(name))
+
+
+def _tell_problems(target: CompatibilityReport, resolved: Path) -> None:
+    """プラグイン ``resolved`` を読んだ時に使えなかった登録の理由を、器へ 1 度だけ書く
+
+    名前で探す道（:func:`_scan`）は書くが、場所を指して読む道で書かないと、使える登録と名前の
+    無い登録を持つ DLL で書き出しは進み、使えなかった理由が記録に残らない 覚えから読んだ時も
+    書く 同じ器へは重ねない（描くたびに書くと回数が膨らむ） 器が消されたら書き直す
+    """
+    key = id(target)
+    known = _problems_targets.get(key) is target
+    cleared, told = _problems_told.get(key, (-1, frozenset())) if known else (-1, frozenset())
+    if cleared != target.cleared:
+        told = frozenset()
+    if resolved in told:
+        return
+    for line in _problems.get(resolved, ()):
+        target.note_missing(line)
+    if not known:
+        weakref.finalize(target, _problems_told.pop, key, None)
+    _problems_targets[key] = target
+    _problems_told[key] = (target.cleared, told | {resolved})
 
 
 def _tell(target: CompatibilityReport) -> None:
@@ -574,10 +613,12 @@ def _load(path: Path) -> dict[str, NativeModule]:
             # native.supported() と同じ判定だが mypy は関数の戻り値では型を絞らず、
             # ほかの OS の型の検査で WinDLL が無いと落ちる ここで sys.platform を直に見せる
             raise NativeModuleError(f"{path.name} は {WINDOWS_ONLY}")
+        digest = native.digest_before_load(resolved)
         try:
             library = ctypes.WinDLL(str(resolved))
         except OSError as exc:
             raise NativeModuleError(f"{path.name} を読めない: {exc}") from exc
+        native.remember_loaded(resolved, digest)
         modules = _register(library, path, _problems.setdefault(resolved, []))
         _loaded[resolved] = modules
         return dict(modules)

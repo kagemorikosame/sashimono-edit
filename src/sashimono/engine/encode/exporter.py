@@ -193,8 +193,10 @@ _SCRIPTS_REFUSED = fill_later(
     "書き出しに使う AviUtl の DLL が書き出しの始めと違う もう一度書き出してください: {reason}"
 )
 #: プレビューで使った台本と、書き出しが読む台本が違うときの文（書き出しの子も使う）
+#: 台本を読み直しただけでは新しい絵を見たことにならないので、プレビューで描き直すまで断る
 SCRIPTS_DIFFER = tr_later(
-    "プレビューの後に AviUtl の台本が書き換わった 台本を読み直してから書き出してください"
+    "プレビューで確かめた後に AviUtl の台本が書き換わった"
+    " 台本を読み直し、書き換わった所をプレビューで描いてから書き出してください"
 )
 
 
@@ -619,17 +621,28 @@ def export_snapshot(project: Project, frame_range: tuple[int, int] | None = None
     プレビューで走らせた時の物と違えば（プレビューの後に台本やモジュールを書き換えた）、
     確かめた絵と別の絵を書き出すことになるので、ここで 1 度だけ比べて断る 描く間はこの写しだけで
     描くので、途中で台本や設定が変わっても書き出しの絵は混ざらない
-    比べるのは書き出す範囲（``frame_range`` 省けば作品の全体）で描く台本だけ 範囲の外にしか
-    無い台本の書き換えでは断らない
+    ここで断るのは、書き出す範囲（``frame_range`` 省けば作品の全体）で描くと分かっている台本が
+    違う時 範囲の外の台本を、切り替えの前の場面や残像のために描く時は、描く側が走らせる所で
+    断る（:meth:`ScriptSnapshot.note_drawn`） どちらにも当たらない台本の書き換えでは断らない
     """
     # plan は書き出しの部品を頭で読むので、使う所で読む（輪にしない）
     from sashimono.engine.package.plan import drawn_script_kinds
 
     span = frame_range or (0, project.duration)
-    snapshot = take_snapshot(drawn_script_kinds(project), drawn_script_kinds(project, span))
-    if snapshot.differs_from_preview():
+    snapshot = take_snapshot(drawn_script_kinds(project))
+    if snapshot.differs_from_preview(drawn_script_kinds(project, span)):
         raise ExportError(SCRIPTS_DIFFER)
     return snapshot
+
+
+def _raise_if_stopped(snapshot: ScriptSnapshot) -> None:
+    """描く間に、書き上げずに断ると決まったら（:meth:`ScriptSnapshot.stopped`）断る"""
+    if snapshot.refused is not None:
+        # 読む前に比べた DLL が写しと違い、読まずに描いた
+        raise ExportError(_SCRIPTS_REFUSED.format(reason=snapshot.refused))
+    if snapshot.differed is not None:
+        # プレビューと違う台本を描こうとした
+        raise ExportError(SCRIPTS_DIFFER)
 
 
 def write_export(
@@ -726,6 +739,11 @@ def write_export(
     # 書き直しても進み具合を戻さない（#365 戻ると窓のバーや AI の export_status が下がる）
     shown = MonotonicProgress(progress) if progress is not None else None
 
+    def stop() -> bool:
+        # 断ると決まったら残りを描かずに止める 書き上げない物を最後まで描くと、長い書き出しで
+        # 断られるまで待たされる 止めた理由は下で断る文にする（中止の文にしない）
+        return snapshot.stopped() or (should_cancel is not None and should_cancel())
+
     try:
         index = 0
         while True:
@@ -740,7 +758,7 @@ def write_export(
                     renderer,
                     mixer,
                     shown.report if shown is not None else None,
-                    should_cancel,
+                    stop,
                 )
             except _GpuColorError as exc:
                 # 同じコーデックのまま、色変換だけ CPU にして頭から書き直す（#372）
@@ -763,10 +781,14 @@ def write_export(
                     if shown is not None:
                         shown.start_again()
                     continue
+            except ExportError:
+                # 断ると決まって止めた（上の stop）なら、中止ではなく断る理由を返す
+                # 書き直しの候補（上の 2 つ）より後に受ける 先に受けると書き直さなくなる
+                _raise_if_stopped(snapshot)
+                raise
             else:
-                if snapshot.refused is not None:
-                    # 読む前に比べた DLL が写しと違い、読まずに描いた 書き上げない
-                    raise ExportError(_SCRIPTS_REFUSED.format(reason=snapshot.refused))
+                # 書き上げない
+                _raise_if_stopped(snapshot)
                 if notice is not None:
                     told = _probe_notice(settings, codec)
                     if refused or gpu_failure is not None:

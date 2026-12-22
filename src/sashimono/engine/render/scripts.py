@@ -240,6 +240,11 @@ class ScriptStage:
         epoch = run_epoch()
         entries = self._catalog.entries()
         for effect in effects:
+            if self._snapshot is not None:
+                # 書き出しで、プレビューと違う台本を描こうとしたら断る どのコマで何を描くかは
+                # ここだけが知る（切り替えの前の場面・残像・シーンの時刻） 一覧から消えた台本も
+                # 失敗として描く前に見る
+                self._snapshot.note_drawn(effect.kind)
             entry = entries.get(effect.kind)
             if entry is None:
                 # 手元に無いスクリプトは走らせていない シーンチェンジでは、失敗と同じく

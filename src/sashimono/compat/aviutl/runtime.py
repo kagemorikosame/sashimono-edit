@@ -986,7 +986,10 @@ class LuaScriptRuntime:
         # 見つけた .mod2 そのものを読む 名前で探し直すと、同じ名前の .lua を拾う
         if self._module_is_native(resolved):
             value = self._first_load(resolved, lambda: self._native_module(resolved, key))
-            self._dll_keys.add(cache)
+            if value is not None:
+                # 読めた表だけを DLL の表として残す 断った・読めなかった物（None）まで残すと、
+                # 写しへ切り替えた後も読まずに None を返し続け、写しで読み直す機会が無い
+                self._dll_keys.add(cache)
         else:
             value = self._first_load(resolved, lambda: self._run_file(resolved))
         self._modules[cache] = value

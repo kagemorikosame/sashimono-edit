@@ -276,13 +276,18 @@ def drawn_script_kinds(
     （:mod:`sashimono.compat.aviutl.snapshot`）に入れる台本で、数え過ぎると描かない台本の
     書き換えで書き出しを断る
 
-    ``frame_range`` を渡すと、その範囲（本編のコマ ``[頭, 尻)``）で描くクリップだけを数える
+    ``frame_range`` を渡すと、その範囲（本編のコマ ``[頭, 尻)``）に重なるクリップだけを数える
     シーンの中は、置いたクリップの区間を描く側と同じ式（:meth:`Clip.picture_time`）でシーンの
-    コマへ換え、その区間で描くクリップだけを数える 同じシーンでも区間ごとにたどる
+    コマへ換え、その区間に重なるクリップだけを数える 同じシーンでも区間ごとにたどる
     渡さなければ時刻では絞らない（置いたシーンはまるごと数える）
+    範囲で数えた物は、描き始める前に断るための目安（:func:`~sashimono.engine.encode.exporter.export_snapshot`）
+    範囲の外のコマ（切り替えの前の場面・残像）で描く台本は数えないが、描く側が走らせる所で
+    見る（:meth:`~sashimono.compat.aviutl.snapshot.ScriptSnapshot.note_drawn`）
     """
     seen: dict[str, None] = {}
-    visited: set[tuple[object, int | None, int | None]] = set()
+    #: たどったシーンと区間 → たどった深さ 深い所で先にたどると、上限で中のシーンを数えずに
+    #: 終える 後から浅い所でたどり直さないと、描く側が浅い所から描くシーンの台本を数え落とす
+    visited: dict[tuple[object, int | None, int | None], int] = {}
 
     def note(kind: str) -> None:
         if kind.startswith(SCRIPT_PREFIX):
@@ -330,9 +335,10 @@ def drawn_script_kinds(
                 span: tuple[int | None, int | None] = (None, None)
                 if start is not None and end is not None:
                     span = inner_span(clip, start, end)
-                if (clip.scene_id, *span) in visited:
+                key = (clip.scene_id, *span)
+                if visited.get(key, MAX_SCENE_DEPTH + 1) <= depth + 1:
                     continue
-                visited.add((clip.scene_id, *span))
+                visited[key] = depth + 1
                 walk(scene.timeline, span[0], span[1], depth + 1)
 
     if frame_range is None:

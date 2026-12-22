@@ -270,10 +270,33 @@ class TestExport:
         made: list[object] = []
         monkeypatch.setattr(exporter, "OffscreenGLContext", lambda *_args: made.append(1))
         output = tmp_path / "out.mp4"
-        with pytest.raises(exporter.ExportError, match="プレビューの後"):
+        with pytest.raises(exporter.ExportError, match="プレビューで確かめた後"):
             export_project(used, ExportSettings(path=output, frame_range=(0, 3)))
         assert not output.exists()
         assert made == []
+
+    def test_a_changed_script_drawn_while_exporting_stops_the_export(
+        self, monkeypatch: pytest.MonkeyPatch, ready_project: Project, tmp_path: Path
+    ) -> None:
+        # 壊れると、始めに数えなかった所（切り替えの前の場面・残像）でプレビューの後に書き換わった
+        # 台本を描いても、そのまま書き上げる 描く側が走らせる所で断り、中止の文にしない
+        from sashimono.compat.aviutl.catalog import script_catalog
+        from sashimono.compat.aviutl.snapshot import note_run, take_snapshot
+
+        used = _with_script(ready_project, monkeypatch, "obj.draw()\n")
+        entry = script_catalog().get(_SCRIPT_KIND)
+        assert entry is not None
+        note_run(_SCRIPT_KIND, entry)
+        script_catalog().add_text(_SCRIPT_KIND, "obj.alpha = 0.5\nobj.draw()\n")
+        # 始めに比べる所を通った写し（範囲で数えた台本には入っていなかった時と同じ）
+        snapshot = take_snapshot([_SCRIPT_KIND])
+        output = tmp_path / "out.mp4"
+        with pytest.raises(exporter.ExportError, match="プレビューで確かめた後"):
+            exporter.write_export(
+                used, ExportSettings(path=output, frame_range=(0, 3)), scripts=snapshot
+            )
+        assert snapshot.differed == _SCRIPT_KIND
+        assert not output.exists()
 
     def test_a_script_change_does_not_stop_a_project_without_scripts(
         self, monkeypatch: pytest.MonkeyPatch, ready_project: Project, tmp_path: Path
