@@ -2841,9 +2841,10 @@ def _filter(
         # 元の角度を挟んで振れる（片側だけに振れるのではない）
         params["centering"] = True
     enabled = True
-    if entry.name == "カラーキー" and not entry.params.get("基準色", "").strip():
+    if aviutl_manner and entry.name == "カラーキー" and not entry.params.get("基準色", "").strip():
         # 基準色を選んでいないカラーキーは何も抜かない（AviUtl2 で 3 色の升が全部残った）
         # 色を読めないまま白で抜くと白い所が消えるので、効果は置いて切っておく
+        # スクリプトの obj.effect は前の写し方のまま（有効で既定の色を抜く 今の見た目を残す）
         enabled = False
     if entry.name == "クリッピング":
         # 中心の位置を変更 は切った後に続ける変形で写す（:func:`_clip_recentre`）

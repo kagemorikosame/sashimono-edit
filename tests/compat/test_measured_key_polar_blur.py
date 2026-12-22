@@ -111,6 +111,16 @@ class TestReading:
         (effect,) = script_filter_effects(name, {}, report=CompatibilityReport())
         assert effect.params.get("manner", "native") == "native"
 
+    def test_a_script_colour_key_without_a_colour_stays_on(self) -> None:
+        # 読み込みでは基準色の無いカラーキーを切るが、スクリプトの obj.effect は前どおり
+        # 有効なまま既定の色を抜く 切ると保存済みの作品のスクリプトの見た目が変わる
+        from sashimono.compat.aviutl.mapping import script_filter_effects
+
+        (effect,) = script_filter_effects("カラーキー", {}, report=CompatibilityReport())
+        assert effect.enabled
+        loaded, _ = _mapped("カラーキー")
+        assert not loaded.enabled
+
     def test_script_requests_keep_the_previous_polar_twist_and_motion_blur(self) -> None:
         # 渦巻 は前のまま度として写し、拡大率は写さない モーションブラーは前のまま残像
         from sashimono.compat.aviutl.mapping import script_filter_effects
@@ -962,6 +972,19 @@ class TestMotionBlur:
         # 測りきって止まっていた区間は足さない
         known = replace(still, measured=frozenset({span.key}))
         assert _drawn_moments([span], 10.0, 10.0, 2, known)[0] == [10.0, 0.0]
+
+    def test_an_unmeasured_span_seen_still_at_its_ends_is_drawn_inside(self) -> None:
+        # 枠が尽きて区間の端だけを調べ、どちらも止まって見えた 前は止まった端を代表にして
+        # 足し、同じ止まった絵が増えるだけで区間の内側の動きを描かなかった
+        from sashimono.engine.gpu.effects import _drawn_moments, _Probed, _Span
+
+        span = _Span(start=3.0, end=4.0, size=1.0, held=False, essential=(3.0, 3.5, 4.0), splits=())
+        ends = _Probed(distances=[(3.0, 0.0), (4.0, 0.0)], measured=frozenset())
+        times, _ = _drawn_moments([span], 10.0, 10.0, 2, ends)
+        assert len(times) == 3 and 3.0 < times[-1] < 4.0
+        # 調べた時刻の間の一番広い所の真ん中を選ぶ（調べていない所）
+        some = _Probed(distances=[(3.0, 0.0), (3.2, 0.0), (4.0, 0.0)], measured=frozenset())
+        assert _drawn_moments([span], 10.0, 10.0, 2, some)[0][-1] == pytest.approx(3.6)
 
     def test_an_added_span_takes_its_full_width(self) -> None:
         # 窓 0〜10 を 2 枚（10 と 0 が 5 ずつ受け持つ）で描き、0.5〜3 と 3.1〜7 の動きを足す

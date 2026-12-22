@@ -1233,16 +1233,28 @@ class _Probed:
 
     def strongest(self, span: _Span) -> tuple[float, float, bool]:
         """区間を受け持つ時刻（調べた中で今の位置から一番離れた所）と、その離れ方と、
-        区間の動きを測りきったか 1 つも調べていなければ真ん中の時刻と 0
+        区間の動きを測りきったか
+
+        測りきっていない区間で、調べた時刻がどれも止まって見えた時は、調べた時刻の間の一番
+        広い所の真ん中を返す（離れ方は 0） 止まった時刻を返すと、足しても同じ止まった絵に
+        なり、調べなかった区間の内側の動きを描けない
         """
         at = bisect.bisect_left(self.distances, (span.start, -math.inf))
+        seen: list[float] = []
         best, far = (span.start + span.end) * 0.5, -1.0
         for moment, distance in itertools.islice(self.distances, at, None):
             if moment > span.end:
                 break
-            if span.owns(moment) and distance > far:
-                best, far = moment, distance
-        return best, max(far, 0.0), span.key in self.measured
+            if span.owns(moment):
+                seen.append(moment)
+                if distance > far:
+                    best, far = moment, distance
+        measured = span.key in self.measured
+        if not measured and far < STILL_PIXELS:
+            edges = sorted({span.start, span.end, *seen})
+            low, high = max(itertools.pairwise(edges), key=lambda pair: pair[1] - pair[0])
+            best = (low + high) * 0.5
+        return best, max(far, 0.0), measured
 
 
 def _drawn_moments(
