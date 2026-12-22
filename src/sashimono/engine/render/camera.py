@@ -84,6 +84,7 @@ class CameraStage:
         shrink: float = 1.0,
         box: tuple[int, int, int, int] | None = None,
         pivot: tuple[float, float, float, float] | None = None,
+        mirror: tuple[float, float, float, float] | None = None,
     ) -> None:
         """``layer`` に描いた 1 本の絵を板にする ``placing`` は固定の変形（近い物から）
 
@@ -93,6 +94,8 @@ class CameraStage:
         切り抜きは中身の範囲だけを狭め、入れ物は変えない 中身の範囲で支点を決めると、
         左半分を切った四角を真ん中を支点に回したとき、残った右半分がその場で回ってしまう
         （いつもの重ねでは元の四角の真ん中の周りで左へ回る） 省けば中身の範囲
+        ``mirror`` はエフェクトを掛けた後の入れ物（同じ座標） 反転はこの中心で裏返す 領域拡張が
+        入れ物を広げると、いつもの重ねの反転は広げた入れ物の中心が軸になる 省けば ``pivot``
 
         ``layer`` は合成の画素（画質を落としたプレビューでは小さい） 板の大きさと位置は
         画面の画素で決める カメラの遠近は画面の画素で決まっている
@@ -104,7 +107,8 @@ class CameraStage:
         buffer = self._capture(layer, box)
         placed_box = screen_box(layer, box, resolution, shrink)
         x0, y0, x1, y1 = placed_box
-        pose = plane_pose(placing, frame, pivot if pivot is not None else placed_box)
+        turning = pivot if pivot is not None else placed_box
+        pose = plane_pose(placing, frame, turning, mirror if mirror is not None else turning)
         # 左下・右下・左上・右上（Y 下向きの空間なので下は y1）
         flat = ((x0, y1), (x1, y1), (x0, y0), (x1, y0))
         corners: list[tuple[float, float, float]] = []

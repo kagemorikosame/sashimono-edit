@@ -173,6 +173,32 @@ class TestNew:
         assert kept[0].read_bytes() == before
         assert outcome.project is not None and outcome.project["kept"] == str(kept[0])
 
+    def test_overwriting_an_older_project_stops_without_the_copy(
+        self, cli: Run, work: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 古い形式の作品を上書きするときは、前の版で開ける写しを本体を置く前に取る（画面と AI の
+        # 保存と同じ） 取れないのに上書きを済ませると、前の版へ戻した人が開ける写しが残らない
+        # （#650 の CodeRabbit の指摘）
+        from sashimono.core.io import pre_upgrade
+
+        path = work / "古い.sme"
+        old_format = json.dumps({"format": "sashimono-project"})
+        path.write_text(old_format, encoding="utf-8")
+
+        def cannot_place(*_args: object, **_options: object) -> None:
+            raise OSError(36, "名前が長すぎる")
+
+        monkeypatch.setattr(pre_upgrade, "copy_atomic", cannot_place)
+        outcome = cli("new", path, "--overwrite")
+        assert outcome.status != "ok"
+        assert "前の版で開ける写し" in outcome.message
+        assert path.read_text(encoding="utf-8") == old_format
+        monkeypatch.undo()
+        outcome = cli("new", path, "--overwrite")
+        assert outcome.status == "ok", outcome.message
+        copy = path.with_name(path.name + serialize.PRE_UPGRADE_SUFFIX)
+        assert copy.read_text(encoding="utf-8") == old_format
+
     def test_a_dry_run_writes_nothing(self, cli: Run, work: Path) -> None:
         # 試しに打っただけでファイルができると、次の本番の new が上書きで断られる
         path = work / "試し.sme"
