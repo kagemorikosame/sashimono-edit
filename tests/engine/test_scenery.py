@@ -601,6 +601,36 @@ class TestEstimateFromTheFrame:
         assert limit(AnimatedValue(1e308)) == limit(AnimatedValue(4.0))
 
 
+class TestStoredDrawings:
+    """一覧に出さない描くエフェクトは、ファイルに書かれていても描かない（PR #652 の 10 回目）"""
+
+    def test_a_stored_drawing_is_dropped_from_an_ordinary_clip(self) -> None:
+        """配布のエイリアスに書かれた描くエフェクトがそのまま走ると、下の絵を読まずに上書きし、
+        元の絵が消える 雨なら描く回数の上限も付かない"""
+        from sashimono.effects.sources import TEXT
+
+        blur = registry.require("blur").create()
+        stored = Effect(kind=drawing_kind(RAIN.kind), params=dict(RAIN.create().params))
+        clip = Clip(
+            timeline_start=0,
+            duration=120,
+            source=TEXT.create(text="字"),
+            effects=(stored, blur),
+            after_effects=(stored,),
+        )
+        drawn = with_scenery(clip, (192, 108), PREVIEW_RAIN_PASSES)
+        assert [effect.kind for effect in drawn.effects] == ["blur"]
+        assert drawn.after_effects == ()
+
+    def test_a_scenery_clip_draws_only_its_own_drawing(self) -> None:
+        """保存された描くエフェクトを残すと、上限の付かない雨がもう 1 枚重なる"""
+        stored = Effect(kind=drawing_kind(RAIN.kind), params=dict(RAIN.create().params))
+        drawn = with_scenery(_clip(RAIN.create(), effects=(stored,)), (192, 108), 2)
+        drawings = [effect for effect in drawn.effects if effect.kind == drawing_kind(RAIN.kind)]
+        assert len(drawings) == 1
+        assert drawings[0].params[SPREAD_LIMIT] is not None
+
+
 def test_the_light_rain_preference_defaults_on() -> None:
     """既定で切ると、知らない人のプレビューが重い雨で固まる 保存して読み直しても残る"""
     from sashimono.ui.workspace import Preferences, PreferenceStore

@@ -131,6 +131,9 @@ class LookThumbnails(QObject):
         #: GPU のコンテキストを作れなかった このプロセスの間は簡易の描き方にする
         self._gpu_unavailable = False
         self._pruned = False
+        #: 止めの合図を入れたが、まだ描きかけの 1 枚を描いている走り係
+        #: 走っている QThread を捨てると落ちるので、走り終えるまで持っておく
+        self._retired: set[LookWorker] = set()
 
     # --- 外から ---
 
@@ -142,7 +145,7 @@ class LookThumbnails(QObject):
         if mode == self._mode:
             return
         # 描き方が変わると鍵も変わる 走り係も作り直す（GPU を使うかが変わる）
-        self.release()
+        self._retire_worker()
         self._mode = mode
 
     @property
@@ -153,7 +156,8 @@ class LookThumbnails(QObject):
         if light == self._light_rain:
             return
         # 描く回数の上限は走り係の描画係が持つ 作り直さないと前の重さのまま描く
-        self.release()
+        # 描きかけの 1 枚は待たない 重い雨の見本だと、設定を決めた後に画面が止まる
+        self._retire_worker()
         self._light_rain = light
 
     @property
@@ -218,6 +222,42 @@ class LookThumbnails(QObject):
             worker.gpu_failed.disconnect(self._on_gpu_failed)
             worker.stop()
             worker.deleteLater()
+        # 設定を変えて止めた走り係も、閉じるときは走り終えるのを待つ 待たずにプロセスを
+        # 閉じると、スレッドごと壊れて落ちる
+        for retired in list(self._retired):
+            retired.wait()
+            self._forget_retired(retired)
+
+    def _retire_worker(self) -> None:
+        """走り係に止めの合図だけ入れて手放す 描きかけの 1 枚が終わるのを待たない
+
+        描きかけの物は鍵が前の描き方の物なので、届いても使わない（知らせの線を先に切る）
+        """
+        worker = self._worker
+        self._worker = None
+        self._pending.clear()
+        if worker is None:
+            return
+        worker.drawn.disconnect(self._on_drawn)
+        worker.gpu_failed.disconnect(self._on_gpu_failed)
+        self._retired.add(worker)
+        # 走り係のスレッドから知らされるので、この係のいる画面のスレッドへ回して受ける
+        worker.finished.connect(self._on_retired_finished, Qt.ConnectionType.QueuedConnection)
+        worker.stop(wait=False)
+
+    def _on_retired_finished(self) -> None:
+        worker = self.sender()
+        if isinstance(worker, LookWorker):
+            # finished は run を抜ける所で出る スレッドが閉じ切るまでの短い間だけ待つ
+            worker.wait()
+            self._forget_retired(worker)
+
+    def _forget_retired(self, worker: LookWorker) -> None:
+        if worker not in self._retired:
+            return
+        self._retired.discard(worker)
+        worker.release_context()
+        worker.deleteLater()
 
     # --- 中の手順 ---
 

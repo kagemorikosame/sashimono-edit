@@ -309,11 +309,15 @@ class LookWorker(QThread):
     def submit(self, key: str, item: Item) -> None:
         self._requests.put((key, item))
 
-    def stop(self) -> None:
+    def stop(self, *, wait: bool = True) -> None:
         """描きかけの 1 枚を終えて止まる 頼んだまま描いていない物は捨てる
 
         止まれの合図を列の末尾に入れるだけだと、数百件頼んだ後に設定を変えたり閉じたり
         すると、残りを全部描き終えるまで画面のスレッドが止まる 先に列を空にする
+
+        ``wait`` が偽なら合図だけ入れて戻る 設定を変えたときは描きかけの 1 枚（書き出しと
+        同じ重さの雨など）を待つと画面が止まるので待たない 走り終えた後に
+        :meth:`release_context` を呼ぶのは呼ぶ側の受け持ち
         """
         while True:
             try:
@@ -321,7 +325,13 @@ class LookWorker(QThread):
             except queue.Empty:
                 break
         self._requests.put(None)
+        if not wait:
+            return
         self.wait()
+        self.release_context()
+
+    def release_context(self) -> None:
+        """コンテキストを手放す 走り終えて、画面のスレッドへ戻った後に呼ぶ"""
         if self._context is not None:
             self._context.release()
             self._context = None

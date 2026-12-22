@@ -719,11 +719,15 @@ class TestObjectBaking:
         self, room: int, kept: bool
     ) -> None:
         # 生存時間・出力速度・重力 も先頭の値だけを使う 捨てる点を数えると、枠に入る X が止まる
-        body = _object("X=0,0.1,直線移動(回転),0") + (
-            "[Object.2]\neffect.name=パーティクル出力\nX=0\nY=0\n出力頻度=20\n"
-            "生存時間=1,5,反復移動,0|15\n出力速度=400,800,反復移動,0|15\n重力=0,50,反復移動,0|15\n"
+        # 動かすのはパーティクル出力の X 標準描画の X を動かしても後ろの X=0 で上書きされ、
+        # 残る X が無いまま数えの合計だけで通ってしまう
+        body = _object("X=0") + (
+            "[Object.2]\neffect.name=パーティクル出力\nX=0,0.1,直線移動(回転),0\nY=0\n"
+            "出力頻度=20\n生存時間=1,5,反復移動,0|15\n出力速度=400,800,反復移動,0|15\n"
+            "重力=0,50,反復移動,0|15\n"
         )
-        _, report, tally = _in_budget(room, body)
+        item, report, tally = _in_budget(room, body)
+        assert len(_param(item, "pos_x").keyframes) == (3 if kept else 0)
         assert tally.stopped == (0 if kept else 1)
         assert tally.baked == (3 if kept else 0)
         for key in ("生存時間", "出力速度", "重力"):

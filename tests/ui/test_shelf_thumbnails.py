@@ -280,6 +280,41 @@ class TestPreference:
         full = LookThumbnails(tmp_path / "cache", light_rain=False)
         assert light.key_for(item) != full.key_for(item)
 
+    def test_changing_the_setting_does_not_wait_for_the_picture_being_drawn(
+        self, tmp_path: Path
+    ) -> None:
+        # 待つと、重い雨の見本を描いている間に設定を決めた人が、描き終わるまで画面で待たされる
+        # 描いている 1 枚は止めておき、設定を変える呼び出しがその前に戻るかを見る
+        import threading
+
+        from sashimono.core.io.presets import Preset
+        from sashimono.effects.sources import TEXT
+        from tests.waiting import GUARD_SECONDS
+
+        thumbs = LookThumbnails(tmp_path / "cache", mode=THUMBNAILS_SIMPLE)
+        started = threading.Event()
+        release = threading.Event()
+        try:
+            thumbs.request(Preset(name="字", source=TEXT.create(text="字")))
+            worker = thumbs._worker
+            assert worker is not None
+
+            def hold(_key: str, _result: object) -> None:
+                started.set()
+                # 止めるのは 15 秒まで 待つ作りでも試験がそこで戻り、かかった時間で落ちる
+                release.wait(15.0)
+
+            worker.drawn.connect(hold, Qt.ConnectionType.DirectConnection)
+            assert started.wait(GUARD_SECONDS)
+            began = time.monotonic()
+            thumbs.set_light_rain(False)
+            assert time.monotonic() - began < 5.0
+            assert not release.is_set()
+        finally:
+            release.set()
+            thumbs.release()
+        assert not thumbs._retired
+
 
 #: 見本を描いて係を手放し、ごみ集めを回して終わる台本 引数は置き場と、棚の置き場（省略可）
 _EXIT_SCRIPT = """

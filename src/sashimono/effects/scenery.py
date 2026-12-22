@@ -1183,6 +1183,10 @@ def drawing_kind(source_kind: str) -> str:
     return _DRAW_PREFIX + source_kind
 
 
+def _is_drawing(effect: Effect) -> bool:
+    return effect.kind.startswith(_DRAW_PREFIX)
+
+
 _VIGNETTE_PARAMETERS: tuple[ParameterSpec, ...] = (
     _number("blur", tr_later("ボケ"), 0, 500, 60),
     _number("light", tr_later("光量"), 0, 100, 90, unit="%"),
@@ -1245,7 +1249,19 @@ def with_scenery(
     描く所をエフェクトにするのは、生成物の絵をシェーダで作る道がエフェクトにしか無いため
     先頭に置くので、利用者が積んだエフェクトは描いた絵に掛かる 種類が違えばそのまま返す
     識別子はクリップから決める 毎回変わると、エフェクトごとに覚えた物を作り直す
+
+    クリップに保存されていた描くエフェクトは、どのクリップからも外す 一覧に出さない内部の
+    描き方で、直接は足させない（AI の add_effect も断る） 配布のエイリアスやプリセットの中に
+    書かれていると、読み込みや見本の配置ではそのまま入り、下の絵を読まずに上書きして元の絵が
+    消える 雨なら描く回数の上限も付かず、プレビューを軽くする設定も効かない 描く所はここで
+    足す物だけにする（書き出し・プレビュー・見本のどの道もここを通る）
     """
+    if any(_is_drawing(e) for e in (*clip.effects, *clip.after_effects)):
+        clip = replace(
+            clip,
+            effects=tuple(e for e in clip.effects if not _is_drawing(e)),
+            after_effects=tuple(e for e in clip.after_effects if not _is_drawing(e)),
+        )
     source = clip.source
     if source is None or source.kind not in _KINDS:
         return clip
