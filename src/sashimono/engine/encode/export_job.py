@@ -275,7 +275,9 @@ def export_anywhere(
         # 描く台本の写しは親が取って子へ渡す 子が自分の一覧とファイルから取ると、プレビューの後に
         # 書き換わった物や、子が別に選んだモジュールで描く 子へ渡せずにスレッドで書くときも同じ
         # 写しを使う 音声だけの書き出しは台本を描かないので取らない
-        scripts = None if chosen.audio_only else exporter.export_snapshot(project)
+        scripts = (
+            None if chosen.audio_only else exporter.export_snapshot(project, settings.frame_range)
+        )
         target = settings.path
         # 子は書き出し先へ直には書かない 子が落ちた・取り消しの猶予を過ぎて止めたときは子の中の
         # 後片付けが走らないので、直に書くと途中で切れた動画が利用者の選んだ場所に残る 親が

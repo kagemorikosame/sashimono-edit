@@ -26,6 +26,8 @@ from sashimono.core.model import (
     Track,
 )
 from sashimono.core.packed import read_windows
+from sashimono.core.projection import MAX_SCENE_DEPTH
+from sashimono.core.timebase import seconds_to_frame
 from sashimono.effects import registry
 from sashimono.effects.sources import source_registry
 from sashimono.effects.spec import FileSpec, FontSpec
@@ -263,7 +265,9 @@ def _note_fonts(
                 seen.setdefault(value, None)
 
 
-def drawn_script_kinds(project: Project) -> tuple[str, ...]:
+def drawn_script_kinds(
+    project: Project, frame_range: tuple[int, int] | None = None
+) -> tuple[str, ...]:
     """書き出しが実際に描く AviUtl のスクリプトの種類の名前（重なりを除いて出てきた順）
 
     本編から、置いたシーンのクリップをたどって数える 切った効果・切ったクリップ・映らない
@@ -271,15 +275,32 @@ def drawn_script_kinds(project: Project) -> tuple[str, ...]:
     置いていないシーンは描かないので数えない 書き出しの写し
     （:mod:`sashimono.compat.aviutl.snapshot`）に入れる台本で、数え過ぎると描かない台本の
     書き換えで書き出しを断る
+
+    ``frame_range`` を渡すと、その範囲（本編のコマ ``[頭, 尻)``）で描くクリップだけを数える
+    シーンの中は、置いたクリップの区間を描く側と同じ式（:meth:`Clip.picture_time`）でシーンの
+    コマへ換え、その区間で描くクリップだけを数える 同じシーンでも区間ごとにたどる
+    渡さなければ時刻では絞らない（置いたシーンはまるごと数える）
     """
     seen: dict[str, None] = {}
-    visited: set[object] = set()
+    visited: set[tuple[object, int | None, int | None]] = set()
 
     def note(kind: str) -> None:
         if kind.startswith(SCRIPT_PREFIX):
             seen.setdefault(kind, None)
 
-    def walk(timeline: Timeline) -> None:
+    def inner_span(clip: Clip, start: int, end: int) -> tuple[int, int]:
+        """本編側の区間 ``[start, end)`` のうちクリップに重なる所を、シーンのコマの区間にする"""
+        first = max(start, clip.timeline_start) - clip.timeline_start
+        last = min(end, clip.timeline_end) - 1 - clip.timeline_start
+        rate = project.rate
+        ends = (
+            seconds_to_frame(clip.picture_time(first, rate), rate),
+            seconds_to_frame(clip.picture_time(last, rate), rate),
+        )
+        # 速さが負でも区間になるよう、小さい方から大きい方まで（絵を止めた所は越えない）
+        return min(ends), max(ends) + 1
+
+    def walk(timeline: Timeline, start: int | None, end: int | None, depth: int) -> None:
         # 描く側（renderer の重ね）と同じく、映るトラック（ミュート・ソロ・音声のトラックを除く）
         # の、絵を描くクリップだけを数える トラック全体の効果（Track.effects）は今の描く側が
         # 読まないので数えない 読むようにしたときは、ここも合わせて数える
@@ -287,6 +308,8 @@ def drawn_script_kinds(project: Project) -> tuple[str, ...]:
         for track in timeline.active_picture_tracks():
             for clip in track.clips:
                 if not clip.enabled or not project.draws_picture(track, clip):
+                    continue
+                if start is not None and end is not None and not clip.overlaps(start, end):
                     continue
                 for effect in (*clip.effects, *clip.after_effects):
                     if effect.enabled:
@@ -299,13 +322,23 @@ def drawn_script_kinds(project: Project) -> tuple[str, ...]:
                         for effect in stroke.effects:
                             if effect.enabled:
                                 note(effect.kind)
-                if clip.scene_id is not None and clip.scene_id not in visited:
-                    visited.add(clip.scene_id)
-                    scene = project.find_scene(clip.scene_id)
-                    if scene is not None:
-                        walk(scene.timeline)
+                if clip.scene_id is None or depth >= MAX_SCENE_DEPTH:
+                    continue
+                scene = project.find_scene(clip.scene_id)
+                if scene is None:
+                    continue
+                span: tuple[int | None, int | None] = (None, None)
+                if start is not None and end is not None:
+                    span = inner_span(clip, start, end)
+                if (clip.scene_id, *span) in visited:
+                    continue
+                visited.add((clip.scene_id, *span))
+                walk(scene.timeline, span[0], span[1], depth + 1)
 
-    walk(project.timeline)
+    if frame_range is None:
+        walk(project.timeline, None, None, 0)
+    else:
+        walk(project.timeline, frame_range[0], frame_range[1], 0)
     return tuple(seen)
 
 

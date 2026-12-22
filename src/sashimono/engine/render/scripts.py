@@ -27,7 +27,7 @@ from sashimono.compat.aviutl.control import lua_value
 from sashimono.compat.aviutl.mapping import script_filter_effects
 from sashimono.compat.aviutl.objapi import DrawCall, EffectRequest, ObjectState
 from sashimono.compat.aviutl.runtime import acquire_runtime, blank_image, release_runtime
-from sashimono.compat.aviutl.snapshot import ScriptSnapshot, note_run
+from sashimono.compat.aviutl.snapshot import ScriptSnapshot, note_run, run_epoch
 from sashimono.core.commands.fixed import TRANSFORM_EFFECT_KIND
 from sashimono.core.model import AnimatedValue, Clip, Effect, GeneratedSource, ParamValue
 from sashimono.effects.definition import registry
@@ -235,6 +235,9 @@ class ScriptStage:
 
         failed: list[Effect] = []
         # 一覧はこのコマの頭で 1 つ取る 途中で読み直されても、前と後の台本を 1 つのコマに混ぜない
+        # 記録の世代は一覧より先に取る 間に読み直されたら、古い一覧に古い世代が付いて記録されない
+        # （読み直した後に終わった古いプレビューが、捨てた記録を作り直さない）
+        epoch = run_epoch()
         entries = self._catalog.entries()
         for effect in effects:
             entry = entries.get(effect.kind)
@@ -259,10 +262,11 @@ class ScriptStage:
                 # フォルダの台本は、利用者の台本と同じく設定に従う
                 allow_shaders=entry.trusted or self._user_shaders(),
                 kind=effect.kind,
+                epoch=epoch,
             )
             if self._snapshot is None:
                 # プレビューで走らせた本文を覚える 書き出しの始めに写しと比べる
-                note_run(effect.kind, entry)
+                note_run(effect.kind, entry, epoch)
             if result.failed or (scenechange is not None and result.shader_refused):
                 # シェーダを飛ばした（走らせない設定・定義が無い・移せない・通らない）
                 # シーンチェンジは描くはずの物を描いていない 描かなかった物として通すと、

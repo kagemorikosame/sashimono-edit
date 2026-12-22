@@ -579,18 +579,23 @@ class TestKeepingTheRuntime:
 
     def test_dll_tables_stay_and_lua_sources_go_on_reset(self, tmp_path: Path) -> None:
         # 手放してはいけないのは DLL の関数の表だけ ほかの控えと印は捨てて読み直させる
+        # DLL かは読んだ時に DLL として読んだか（dll_keys）で決め、今のファイルの頭は見ない
         from sashimono.compat.aviutl.runtime import _keeps_dll_table
 
         dll = tmp_path / "本物.mod2"
         dll.write_bytes(b"MZ" + bytes(62))
         lua = tmp_path / "ソース.mod2"
         lua.write_text("return {}", "utf-8")
-        assert _keeps_dll_table(("mod2", dll.resolve(), True))
-        assert _keeps_dll_table(("aux2", tmp_path / "x.aux2", "名前"))
-        assert not _keeps_dll_table(("mod2", lua.resolve(), True))
-        assert not _keeps_dll_table(("lua", lua.resolve()))
-        assert not _keeps_dll_table(("missing", None, "名前"))
-        assert not _keeps_dll_table(("unsearched", None, "名前"))
+        read_as_dll = {("mod2", dll.resolve(), True)}
+        assert _keeps_dll_table(("mod2", dll.resolve(), True), read_as_dll)
+        assert _keeps_dll_table(("aux2", tmp_path / "x.aux2", "名前"), read_as_dll)
+        assert not _keeps_dll_table(("mod2", lua.resolve(), True), read_as_dll)
+        # Lua として読んだ後で DLL の頭へ書き換えても、Lua の表は残さない
+        lua.write_bytes(b"MZ" + bytes(62))
+        assert not _keeps_dll_table(("mod2", lua.resolve(), True), read_as_dll)
+        assert not _keeps_dll_table(("lua", lua.resolve()), read_as_dll)
+        assert not _keeps_dll_table(("missing", None, "名前"), read_as_dll)
+        assert not _keeps_dll_table(("unsearched", None, "名前"), read_as_dll)
 
     def test_a_plain_runtime_is_not_kept_for_reuse(self, tmp_path: Path) -> None:
         # DLL を読まないランタイムは手放せる 取っておくと、使わない Lua が残り続ける

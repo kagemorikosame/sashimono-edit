@@ -9,6 +9,7 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import pickle
+import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -528,3 +529,140 @@ def test_muted_tracks_and_track_effects_are_not_taken() -> None:
     project = Project.create(ProjectSettings(frame_rate=FrameRate(30)))
     project = project.with_timeline(replace(project.timeline, tracks=tracks))
     assert drawn_script_kinds(project) == ("aviutl:映る.anm2:0",)
+
+
+class TestEighthReview:
+    """写しに切り替える時の表・古いプレビューの記録・実パス・範囲・探す設定（8 回目）"""
+
+    def test_a_lua_table_is_not_kept_as_a_dll(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shared: Callable[..., ScriptCatalog]
+    ) -> None:
+        """壊れると、Lua として読んだ .mod2 を DLL へ書き換えた後も、写しで描く時に古い Lua の
+        表を返し、写しに記録した DLL ではなく前の Lua の結果で描く"""
+        module = tmp_path / "helper.mod2"
+        module.write_text("return { alpha = 0.5 }\n", "utf-8")
+        monkeypatch.setattr(native, "enabled", lambda: True)
+        monkeypatch.setattr(native, "load", lambda path: SimpleNamespace(path=path, names=()))
+        monkeypatch.setattr(runtime_module, "_PINNED_RUNTIMES", [])
+        monkeypatch.setattr(ctypes.pythonapi, "Py_IncRef", lambda _obj: None)
+        shared(main="obj.draw()\n", roots=(tmp_path,))
+        body = 'local h = obj.module("helper")\nobj.alpha = h and h.alpha or 0.9\n'
+        runtime = _preview((tmp_path,))
+        assert _run(runtime, body, KIND) == pytest.approx(0.5)
+        module.write_bytes(b"MZ now a library")
+        snapshot_module.forget_runs()
+        snapshot = take_snapshot([KIND])
+        runtime.use_snapshot(snapshot)
+        assert _run(runtime, body, KIND) == pytest.approx(0.9)
+
+    def test_a_stale_preview_does_not_record_again(
+        self, tmp_path: Path, shared: Callable[..., ScriptCatalog]
+    ) -> None:
+        """壊れると、一覧を読み直した後に終わった古いプレビューが、捨てた記録を古い本文と
+        モジュールで作り直し、次の書き出しが描かない古い物と比べて断る"""
+        (tmp_path / "helper.lua").write_text("return { alpha = 0.5 }\n", "utf-8")
+        catalog = shared(main="obj.draw()\n")
+        entry = catalog.get(KIND)
+        assert entry is not None
+        old = snapshot_module.run_epoch()
+        snapshot_module.forget_runs()
+        snapshot_module.note_run(KIND, entry, old)
+        runtime = _preview((tmp_path,))
+        state = ObjectState(image=blank_image(4, 4))
+        assert not runtime.run(USES_HELPER, state, kind=KIND, epoch=old).failed
+        assert KIND not in snapshot_module._runs
+        # 今の世代で走らせた物は記録する
+        _run(runtime, USES_HELPER, KIND)
+        assert KIND in snapshot_module._runs
+
+    def test_the_lookup_keeps_the_real_path(
+        self, tmp_path: Path, shared: Callable[..., ScriptCatalog]
+    ) -> None:
+        """壊れると、写しの後にモジュールの置き場のリンクを付け替えた時、写した本文の代わりに
+        付け替えた先を読んで描く"""
+        first = tmp_path / "first"
+        second = tmp_path / "second"
+        for folder, alpha in ((first, "0.5"), (second, "1.0")):
+            folder.mkdir()
+            (folder / "helper.lua").write_text(f"return {{ alpha = {alpha} }}\n", "utf-8")
+        link = tmp_path / "link"
+        _link(link, first)
+        shared(main="obj.draw()\n", roots=(link,))
+        _run(_preview((link,)), USES_HELPER, KIND)
+        snapshot = pickle.loads(pickle.dumps(take_snapshot([KIND])))
+        _unlink(link)
+        _link(link, second)
+        assert _run(_drawing(snapshot), USES_HELPER, KIND) == pytest.approx(0.5)
+
+    def test_the_search_setting_is_taken_at_the_start(
+        self, monkeypatch: pytest.MonkeyPatch, shared: Callable[..., ScriptCatalog]
+    ) -> None:
+        """壊れると、書き出しを始めた後に「全部を読んで探す」を入れた時、同じプロセスの書き出し
+        だけが、始めには読まなかった汎用プラグインを初期化する"""
+        monkeypatch.setattr(native, "enabled", lambda: True)
+        monkeypatch.setattr(plugin, "_scan_all", False)
+        asked: list[object] = []
+
+        def search(name: str, **kwargs: object) -> None:
+            asked.append(kwargs.get("all_plugins"))
+
+        monkeypatch.setattr(plugin, "script_module", search)
+        shared(main="obj.draw()\n")
+        snapshot = take_snapshot([KIND])
+        plugin.set_scan_all(True)
+        _run(_drawing(snapshot), 'local m = obj.module("未知")\nobj.alpha = 0.5\n', KIND)
+        assert asked == [False]
+
+
+def _link(link: Path, target: Path) -> None:
+    """フォルダのリンクを作る Windows は権限の要らないジャンクションで作る"""
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+        return
+    link.symlink_to(target, target_is_directory=True)
+
+
+def _unlink(link: Path) -> None:
+    if sys.platform == "win32":
+        link.rmdir()
+        return
+    link.unlink()
+
+
+def test_only_scripts_drawn_in_the_range_are_compared() -> None:
+    """壊れると、書き出す範囲の外や、シーンの置いた区間の外にしか無い台本まで比べ、描かない
+    台本の書き換えで書き出しを断る"""
+    from dataclasses import replace
+    from fractions import Fraction
+
+    from sashimono.core.model import Clip, Effect, Project, ProjectSettings
+    from sashimono.core.model.project import Scene
+    from sashimono.core.model.timeline import Track, TrackKind
+    from sashimono.core.timebase import FrameRate
+    from sashimono.engine.package.plan import drawn_script_kinds
+
+    def kind(name: str) -> str:
+        return f"aviutl:{name}.anm2:0"
+
+    def clip(name: str, start: int) -> Clip:
+        effect = Effect(kind=kind(name), params={})
+        return Clip(timeline_start=start, duration=30, effects=(effect,))
+
+    def timeline_of(project: Project, *clips: Clip) -> Any:
+        tracks = tuple(
+            Track(kind=TrackKind.MIXED, name=f"レイヤー {index}", clips=(each,))
+            for index, each in enumerate(clips)
+        )
+        return replace(project.timeline, tracks=tracks)
+
+    project = Project.create(ProjectSettings(frame_rate=FrameRate(30)))
+    # シーンの 0〜30 と 60〜90 に台本 置いたクリップは頭を 2 秒（60 コマ）進めて 30 コマだけ見せる
+    scene = Scene(name="場面", timeline=timeline_of(project, clip("前半", 0), clip("後半", 60)))
+    placed = Clip(timeline_start=0, duration=30, scene_id=scene.id, source_in=Fraction(2))
+    main = timeline_of(project, placed, clip("範囲の外", 100))
+    project = replace(project, timeline=main, scenes=(scene,))
+    assert drawn_script_kinds(project, (0, 30)) == (kind("後半"),)
+    # 範囲を渡さなければ時刻では絞らない（写しに入れる台本）
+    assert set(drawn_script_kinds(project)) == {kind("前半"), kind("後半"), kind("範囲の外")}

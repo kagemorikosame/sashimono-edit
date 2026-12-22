@@ -613,17 +613,20 @@ def place_export(scratch: Path, target: Path, should_cancel: Callable[[], bool] 
         raise ExportError(_REPLACE_FAILED.format(target=target, error=exc)) from exc
 
 
-def export_snapshot(project: Project) -> ScriptSnapshot:
+def export_snapshot(project: Project, frame_range: tuple[int, int] | None = None) -> ScriptSnapshot:
     """書き出しが描く台本の写しを取る（:mod:`sashimono.compat.aviutl.snapshot`）
 
     プレビューで走らせた時の物と違えば（プレビューの後に台本やモジュールを書き換えた）、
     確かめた絵と別の絵を書き出すことになるので、ここで 1 度だけ比べて断る 描く間はこの写しだけで
     描くので、途中で台本や設定が変わっても書き出しの絵は混ざらない
+    比べるのは書き出す範囲（``frame_range`` 省けば作品の全体）で描く台本だけ 範囲の外にしか
+    無い台本の書き換えでは断らない
     """
     # plan は書き出しの部品を頭で読むので、使う所で読む（輪にしない）
     from sashimono.engine.package.plan import drawn_script_kinds
 
-    snapshot = take_snapshot(drawn_script_kinds(project))
+    span = frame_range or (0, project.duration)
+    snapshot = take_snapshot(drawn_script_kinds(project), drawn_script_kinds(project, span))
     if snapshot.differs_from_preview():
         raise ExportError(SCRIPTS_DIFFER)
     return snapshot
@@ -706,7 +709,7 @@ def write_export(
     # 描く台本の写しを取り、描く間はそれだけで描く（:func:`export_snapshot`） 別のプロセスの
     # 子は親が取った写しを受け取る GL や描く係を作るより前に取る 一覧の読み込みで落ちたとき、
     # 作った物を片付けずに抜けない
-    snapshot = scripts if scripts is not None else export_snapshot(project)
+    snapshot = scripts if scripts is not None else export_snapshot(project, (start, end))
     context = OffscreenGLContext()
     renderer = FrameRenderer(
         project,

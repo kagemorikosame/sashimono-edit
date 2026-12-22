@@ -364,7 +364,9 @@ def may_provide(name: str) -> bool:
     )
 
 
-def script_module(name: str, *, report: CompatibilityReport | None = None) -> NativeModule | None:
+def script_module(
+    name: str, *, report: CompatibilityReport | None = None, all_plugins: bool | None = None
+) -> NativeModule | None:
     """利用者の AviUtl2 の汎用プラグインが、その名前で登録したスクリプトモジュール
 
     既定では、その名前を出すと分かっているプラグイン（:data:`KNOWN_PROVIDERS`）
@@ -374,6 +376,8 @@ def script_module(name: str, *, report: CompatibilityReport | None = None) -> Na
     全部を読んで探すのは :func:`set_scan_all` で入れたときだけ
 
     名前ごとに 1 度だけ探す 無ければ ``None`` で、呼ぶ側はファイルを探す道へ進む
+    ``all_plugins`` は全部を読んで探すかの指定 省けば今の設定（:func:`set_scan_all`）
+    書き出しは写しを取った時の設定を渡す（途中で設定を変えても探す範囲を変えない #593）
     """
     key = str(name)
     target = report if report is not None else global_report
@@ -381,7 +385,8 @@ def script_module(name: str, *, report: CompatibilityReport | None = None) -> Na
         # 読めない OS では全部を読む設定でも名前ごとに探す 全部（None）で 1 度探して終えると、
         # 置き場の無い OS では何も挙がらず、求められた名前を出すと分かっているプラグインまで
         # 「Windows だけの機能」と残らない
-        wanted: str | None = None if _scan_all and native.supported() else key
+        every = _scan_all if all_plugins is None else all_plugins
+        wanted: str | None = None if every and native.supported() else key
         if None not in _searched and wanted not in _searched:
             collector = CompatibilityReport()
             for found_name, module in _scan(default_plugin_roots(), collector, wanted).items():

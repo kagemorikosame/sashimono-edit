@@ -131,34 +131,65 @@ def _run_of(kind: str) -> _Run:
     return _runs.setdefault(kind, _Run())
 
 
-def note_run(kind: str, entry: ScriptEntry) -> None:
-    """台本 ``kind`` を ``entry`` の本文で走らせた"""
+#: プレビューの記録の世代 共有の一覧を読み直して記録を捨てるたびに増える（:func:`forget_runs`）
+_epoch = 0
+
+
+def run_epoch() -> int:
+    """今の記録の世代 描く側は一覧を取る**前**に取り、記録するときに添える
+
+    一覧を読み直した後に終わった古いプレビューが、古い一覧の本文や、それが読んだモジュールで
+    記録を作り直さないため 一覧より先に取れば、古い一覧には必ず古い世代が付く
+    """
+    return _epoch
+
+
+def _current(epoch: int | None) -> bool:
+    """``epoch`` が今の世代か ``_RUNS_LOCK`` の中で呼ぶ
+
+    ``None`` は世代を見ない（世代を持たない呼び手）
+    """
+    return epoch is None or epoch == _epoch
+
+
+def note_run(kind: str, entry: ScriptEntry, epoch: int | None = None) -> None:
+    """台本 ``kind`` を ``entry`` の本文で走らせた ``epoch`` は一覧を取った時の世代"""
     if not kind:
         return
     with _RUNS_LOCK:
+        if not _current(epoch):
+            return
         run = _run_of(kind)
         if run.source is not entry:
             run.source = entry
             run.entry = entry_digest(entry)
 
 
-def note_lookup(kind: str, key: LookupKey, path: Path | None) -> None:
+def note_lookup(kind: str, key: LookupKey, path: Path | None, epoch: int | None = None) -> None:
     """台本 ``kind`` がモジュールを ``key`` で探し、``path`` を選んだ（無ければ ``None``）"""
     if not kind:
         return
     with _RUNS_LOCK:
+        if not _current(epoch):
+            return
         _run_of(kind).lookups[key] = str(path) if path is not None else None
 
 
-def note_file(kind: str, path: Path, digest: str, *, native: bool) -> None:
+def note_file(
+    kind: str, path: Path, digest: str, *, native: bool, epoch: int | None = None
+) -> None:
     """台本 ``kind`` が、中身が ``digest`` の ``path`` のモジュールを使った"""
     if not kind:
         return
     with _RUNS_LOCK:
+        if not _current(epoch):
+            return
         _run_of(kind).files[str(path)] = (digest, native)
 
 
-def note_plugin(kind: str, name: str, path: str | None, digest: str) -> None:
+def note_plugin(
+    kind: str, name: str, path: str | None, digest: str, epoch: int | None = None
+) -> None:
     """台本 ``kind`` が、汎用プラグイン ``path`` の出すモジュール ``name`` を使った
 
     ``path`` が ``None`` は、その名前を出すプラグインが無かった（ファイルを探す道へ進んだ）
@@ -166,6 +197,8 @@ def note_plugin(kind: str, name: str, path: str | None, digest: str) -> None:
     if not kind:
         return
     with _RUNS_LOCK:
+        if not _current(epoch):
+            return
         _run_of(kind).plugins[name] = (path, digest) if path is not None else None
 
 
@@ -174,8 +207,10 @@ def forget_runs() -> None:
 
     捨てないと、書き換えたモジュールを読み直した後も、前の中身と比べて断り続ける
     """
+    global _epoch
     with _RUNS_LOCK:
         _runs.clear()
+        _epoch += 1
 
 
 class ScriptSnapshot:
@@ -193,6 +228,7 @@ class ScriptSnapshot:
         roots: tuple[Path, ...] = (),
         user_shaders: bool = False,
         native_modules: bool = True,
+        all_plugins: bool = False,
         lookups: Mapping[LookupKey, str | None] | None = None,
         files: Mapping[str, ModuleFile] | None = None,
         plugins: Mapping[str, tuple[str, str] | None] | None = None,
@@ -209,6 +245,9 @@ class ScriptSnapshot:
         self.user_shaders = user_shaders
         #: DLL のモジュールと汎用プラグインを読むか
         self.native_modules = native_modules
+        #: 写しに無い名前を探す時に、汎用プラグインを全部読んで探すか（写しを取った時の設定）
+        #: 書き出しの途中で設定を変えても、同じプロセスと子で探す範囲が同じになる
+        self.all_plugins = all_plugins
         self._lookups: dict[LookupKey, str | None] = dict(lookups or {})
         self._files: dict[str, ModuleFile] = dict(files or {})
         self._plugins: dict[str, tuple[str, str] | None] = dict(plugins or {})
@@ -375,7 +414,7 @@ def _copy_run(run: _Run) -> _Run:
     )
 
 
-def take_snapshot(kinds: Iterable[str]) -> ScriptSnapshot:
+def take_snapshot(kinds: Iterable[str], compared: Iterable[str] | None = None) -> ScriptSnapshot:
     """``kinds`` の台本の写しを今の一覧と設定から取る
 
     プレビューで走らせた台本は、その時に探したモジュールの場所を引き継ぎ、ファイルを今読んで
@@ -383,16 +422,19 @@ def take_snapshot(kinds: Iterable[str]) -> ScriptSnapshot:
     一覧とプレビューの記録は、一覧を入れ替える錠（:data:`~sashimono.compat.aviutl.catalog._PUBLISH_LOCK`）
     の中で一緒に写す 別々に読むと、間に読み直しが入ったとき、新しい一覧を前の記録と比べるか、
     記録が消えて比べずに通す
+    ``compared`` はプレビューの記録と比べる台本（書き出しの範囲で描く物） 省けば ``kinds`` と同じ
+    写しに入れる台本（``kinds``）は範囲で絞らない 絞り過ぎると、描くのに写しに無い台本が出る
     """
-    from sashimono.compat.aviutl import native
+    from sashimono.compat.aviutl import native, plugin
     from sashimono.compat.aviutl.catalog import _PUBLISH_LOCK
 
     with _PUBLISH_LOCK:
         catalog = script_catalog()
         current = catalog.entries()
         entries = {kind: current[kind] for kind in dict.fromkeys(kinds) if kind in current}
+        checked = entries if compared is None else set(compared) & set(entries)
         with _RUNS_LOCK:
-            preview = {kind: _copy_run(_runs[kind]) for kind in entries if kind in _runs}
+            preview = {kind: _copy_run(_runs[kind]) for kind in checked if kind in _runs}
     lookups: dict[LookupKey, str | None] = {}
     sources: dict[str, bool] = {}
     used_plugins: dict[str, str | None] = {}
@@ -412,6 +454,7 @@ def take_snapshot(kinds: Iterable[str]) -> ScriptSnapshot:
         roots=catalog.roots,
         user_shaders=user_shader_setting(),
         native_modules=native.enabled(),
+        all_plugins=plugin.scan_all(),
         lookups=lookups,
         files=files,
         plugins=plugins,

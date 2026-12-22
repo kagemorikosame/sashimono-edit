@@ -70,7 +70,12 @@ FORMAT_NAME = "sashimono-preset"
 #: 版 4 でエフェクトの効き方の欄（``manner`` #597 #598 #602）を足した 0.2.9 までの本体は
 #: 欄を知らずに捨て、AviUtl2 と同じ効き方のグローやノイズを標準の効き方で黙って当てる
 #: 標準でない効き方を選んだエフェクトを持つ物だけ版 4 で書く 版 3 は 0.2.9 が書いたので足さない
-FORMAT_VERSION = 4
+#: 版 5 で単色化の明るさのそろえ方（``fill`` の ``manner`` #593）を足した 版 4 を読む本体
+#: （#643 の後の開発版）は fill の効き方を知らずに標準の単色化で黙って当てる fill の効き方を
+#: 選んだ物だけ版 5 で書き、ほかの効き方は版 4 のまま（版 4 を読む本体で同じ絵になる）
+FORMAT_VERSION = 5
+#: fill 以外の標準でない効き方を選んだプリセットを書く版
+_MANNER_VERSION = 4
 #: グラデーションを使う（効き方は標準の）プリセットを書く版
 _GRADIENT_VERSION = 3
 #: 縁取りの層を持つ（グラデーションは使わない）プリセットを書く版
@@ -313,8 +318,10 @@ def _version_of(source: GeneratedSource | None, effects: tuple[Effect, ...] = ()
     版 2 までの本体は項目を知らず、図形を単色で、エフェクトを前からの 2 色や「色 1」… で塗る
     """
     held = (*effects, *(e for stroke in (source.strokes if source else ()) for e in stroke.effects))
-    if any(_has_manner(effect) for effect in held):
+    if any(_has_manner(effect) and effect.kind in _NEWER_MANNERS for effect in held):
         return FORMAT_VERSION
+    if any(_has_manner(effect) for effect in held):
+        return _MANNER_VERSION
     if any(_has_stops(effect) for effect in held):
         return _GRADIENT_VERSION
     if source is None:
@@ -335,6 +342,10 @@ _MANNERS: dict[str, frozenset[str]] = {
     "inout_getup": frozenset({"aviutl"}),
     "inout_blur": frozenset({"aviutl"}),
 }
+
+
+#: 版 5 で足した効き方を持つ種類 版 4 を読む本体はこの種類の効き方を知らない
+_NEWER_MANNERS = frozenset({"fill"})
 
 
 def _has_manner(effect: Effect) -> bool:

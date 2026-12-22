@@ -464,13 +464,14 @@ class TestKeepingNativeLooks:
         # 0.2.9 までの本体は効き方の欄を捨てて標準の効き方で黙って当てるので、新しい版で書く
         aviutl, _ = _mapped("グロー", GLOW)
         written = Preset(name="互換", effects=(aviutl,)).to_dict()
-        assert written["version"] == PRESET_VERSION == 4
+        assert written["version"] == PRESET_VERSION - 1 == 4
         assert Preset.from_dict(json.loads(json.dumps(written))).effects == (aviutl,)
         # 標準の効き方だけの物は前と同じ版 前の版でもこれまでどおり読める
         assert Preset(name="標準", effects=(Effect("glow"),)).to_dict()["version"] == 1
         # 単色化 の明るさのそろえ方（#593）も同じ 前の版は Rec.709 でそろえて淡い色にする
+        # 版 4 を読む本体（#643 の後）も fill の効き方を知らないので、fill は版 5 で書く
         fill = Effect("fill", params={"keep_luma": True, "manner": "aviutl"})
-        assert Preset(name="互換", effects=(fill,)).to_dict()["version"] == 4
+        assert Preset(name="互換", effects=(fill,)).to_dict()["version"] == PRESET_VERSION == 5
         native_noise = Effect("noise", params={"manner": "native"})
         assert Preset(name="標準", effects=(native_noise,)).to_dict()["version"] == 1
 
@@ -512,7 +513,7 @@ class TestKeepingNativeLooks:
             )
         )
         written = project_to_dict(project)
-        assert written["version"] == PROJECT_VERSION == 11
+        assert written["version"] == PROJECT_VERSION == 12
         back = project_from_dict(json.loads(json.dumps(written)))
         assert back.timeline.tracks[0].clips[0].effects[0].params == aviutl.params
         with pytest.raises(ProjectFileError, match="更新"):
@@ -523,7 +524,7 @@ class TestKeepingNativeLooks:
         aviutl, _ = _mapped("ノイズ", NOISE)
         clip = Clip(timeline_start=0, duration=10, source=_square(100), effects=(aviutl,))
         written = Alias.of("互換のノイズ", clip).to_dict()
-        assert written["clip_version"] == PROJECT_VERSION == 11
+        assert written["clip_version"] == PROJECT_VERSION == 12
         assert Alias.from_dict(json.loads(json.dumps(written))).clip.effects[0].params == (
             aviutl.params
         )

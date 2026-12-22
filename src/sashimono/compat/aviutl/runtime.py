@@ -15,7 +15,7 @@ from __future__ import annotations
 import ctypes
 import re
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -295,16 +295,17 @@ _IDLE_RUNTIMES: list[LuaScriptRuntime] = []
 _IDLE_LOCK = threading.Lock()
 
 
-def _keeps_dll_table(key: tuple[object, ...]) -> bool:
-    """使い回すときに残すモジュールの控えか DLL の関数の表だけ（:meth:`LuaScriptRuntime.reset`）"""
+def _keeps_dll_table(key: tuple[Any, ...], dll_keys: Collection[tuple[Any, ...]]) -> bool:
+    """使い回すときに残すモジュールの控えか DLL の関数の表だけ（:meth:`LuaScriptRuntime.reset`）
+
+    ``.mod2`` は DLL のことも Lua のソースのこともある 残すかは読んだ時に DLL として読んだか
+    （``dll_keys``）で決め、今のファイルの頭は見ない 見ると、Lua として読んだ後で DLL へ
+    書き換えられた時に、古い Lua の表を DLL の表として残し、写しで描く時にも返す
+    """
     kind = key[0] if key else None
     if kind == "aux2":
         return True
-    if kind == "mod2":
-        # .mod2 は DLL のことも Lua のソースのこともある 鍵は（種類, 場所, 設定）
-        location = key[1]
-        return isinstance(location, Path) and _is_native(location)
-    return False
+    return kind == "mod2" and key in dll_keys
 
 
 def acquire_runtime(
@@ -409,6 +410,12 @@ class LuaScriptRuntime:
         self._folder: Path | None = None
         #: いま走らせている台本の種類 プレビューで見たモジュールを台本ごとに覚えるのに使う
         self._kind = ""
+        #: いま走らせている台本の一覧を取った時の記録の世代（:meth:`run` の ``epoch``）
+        self._epoch: int | None = None
+        #: DLL として読んだ表の控えの鍵 写しへ切り替える時と使い回す時に残すのはこれだけ
+        #: 今のファイルの頭で決めると、Lua として読んだ後で DLL へ書き換えられた時に古い Lua の
+        #: 表を DLL の表として残す
+        self._dll_keys: set[tuple[Any, ...]] = set()
         #: 書き出しの写し（:mod:`sashimono.compat.aviutl.snapshot`） あればモジュールの場所と
         #: 本文、DLL の要約、設定をここから取り、ファイルを読み直さない
         self._snapshot: ScriptSnapshot | None = None
@@ -492,7 +499,9 @@ class LuaScriptRuntime:
             # 控えの値だけを返すと、上で消した大域の関数が無いままになる
             # 見つからない・探さなかった印も捨てる（記録は描画係ごとに 1 度に戻る）
             self._modules = {
-                key: value for key, value in self._modules.items() if _keeps_dll_table(key)
+                key: value
+                for key, value in self._modules.items()
+                if _keeps_dll_table(key, self._dll_keys)
             }
             self._found.clear()
             self._deep.clear()
@@ -558,6 +567,7 @@ class LuaScriptRuntime:
         emit: Any = None,
         allow_shaders: bool = True,
         kind: str = "",
+        epoch: int | None = None,
     ) -> ScriptResult:
         """スクリプトを 1 回走らせる
 
@@ -568,8 +578,9 @@ class LuaScriptRuntime:
         テキスト欄に埋め込んだ Lua（:meth:`expand_text`）だけが使う
         ``allow_shaders`` が偽なら ``obj.pixelshader`` を GPU で走らせない（利用者の台本で
         設定が切のとき :func:`~sashimono.compat.aviutl.catalog.set_user_shader_setting`）
-        ``kind`` は台本の種類 読んだモジュールをその台本の物として覚える
-        （:func:`~sashimono.compat.aviutl.catalog.note_module_read`）
+        ``kind`` は台本の種類 読んだモジュールをその台本の物としてプレビューの記録へ覚える
+        ``epoch`` は台本の一覧を取った時の記録の世代（:func:`snapshot.run_epoch`） 一覧を
+        読み直した後は、古い一覧で走らせた物を記録しない 省けば走らせ始めた時の世代
         """
         shaders_on = allow_shaders and emit is None
         api = ObjApi(
@@ -592,6 +603,7 @@ class LuaScriptRuntime:
         with self._lock:
             self._folder = folder
             self._kind = kind
+            self._epoch = epoch if epoch is not None else scripts_snapshot.run_epoch()
             try:
                 self._prepare(api, header, state)
                 function = self._compile(self._with_locals(source, state, header), script)
@@ -745,7 +757,9 @@ class LuaScriptRuntime:
         with self._lock:
             self._snapshot = snapshot
             self._modules = {
-                key: value for key, value in self._modules.items() if _keeps_dll_table(key)
+                key: value
+                for key, value in self._modules.items()
+                if _keeps_dll_table(key, self._dll_keys)
             }
             self._found.clear()
             self._deep.clear()
@@ -788,13 +802,14 @@ class LuaScriptRuntime:
         if self._snapshot is not None:
             return
         kind = self._kind
+        epoch = self._epoch
         match event:
             case ("lookup", key, path):
-                scripts_snapshot.note_lookup(kind, key, path)
+                scripts_snapshot.note_lookup(kind, key, path, epoch)
             case ("file", path, digest, is_native):
-                scripts_snapshot.note_file(kind, path, digest, native=is_native)
+                scripts_snapshot.note_file(kind, path, digest, native=is_native, epoch=epoch)
             case ("plugin", name, path, digest):
-                scripts_snapshot.note_plugin(kind, name, path, digest)
+                scripts_snapshot.note_plugin(kind, name, path, digest, epoch)
 
     def _replay(self, path: Path) -> None:
         """控えから返すモジュールが初めて読んだ時に見た物を、今の台本の物として覚え直す"""
@@ -818,14 +833,23 @@ class LuaScriptRuntime:
         """
         key: LookupKey = (str(self._folder) if self._folder is not None else "", name, suffixes)
         if self._snapshot is not None:
-            path = self._snapshot.lookup(key, lambda: self._find_module(name, suffixes=suffixes))
+            path = self._snapshot.lookup(key, lambda: self._resolved_module(name, suffixes))
         else:
             cached = (self._folder, name, suffixes)
             if cached not in self._found:
-                self._found[cached] = self._find_module(name, suffixes=suffixes)
+                self._found[cached] = self._resolved_module(name, suffixes)
             path = self._found[cached]
         self._record(("lookup", key, path))
         return path
+
+    def _resolved_module(self, name: str, suffixes: tuple[str, ...]) -> Path | None:
+        """モジュールを探し、見つけた所を実パス（リンクをたどった先）で返す
+
+        探した結果と本文の鍵（写しの ``files``）を同じ実パスで持つ 探した結果をリンクのまま
+        持つと、写しの後にリンクを付け替えた時、書き出しが写した本文の代わりに付け替えた先を読む
+        """
+        found = self._find_module(name, suffixes=suffixes)
+        return found.resolve() if found is not None else None
 
     def load_module(self, name: str = "") -> Any:
         """``obj.module`` と ``require`` の実体
@@ -952,7 +976,7 @@ class LuaScriptRuntime:
             snapshot = self._snapshot
             if (
                 snapshot is not None
-                and self._module_is_native(resolved)
+                and cache in self._dll_keys
                 and not snapshot.check_native(resolved)
             ):
                 return None
@@ -962,6 +986,7 @@ class LuaScriptRuntime:
         # 見つけた .mod2 そのものを読む 名前で探し直すと、同じ名前の .lua を拾う
         if self._module_is_native(resolved):
             value = self._first_load(resolved, lambda: self._native_module(resolved, key))
+            self._dll_keys.add(cache)
         else:
             value = self._first_load(resolved, lambda: self._run_file(resolved))
         self._modules[cache] = value
@@ -1013,7 +1038,12 @@ class LuaScriptRuntime:
                 # 名前を渡して、その名前を出すプラグインだけを読ませる 全部を読むと、
                 # テレビ字幕（中身は .mod2 のファイル）を描くだけで関係の無い
                 # プラグインが初期化され、本人の AviUtl2 の置き場へ書く（Issue #135）
-                module = plugin.script_module(name, report=self._report)
+                module = plugin.script_module(
+                    name,
+                    report=self._report,
+                    # 写しがあれば、写しを取った時の「全部を読んで探す」の設定で探す
+                    all_plugins=snapshot.all_plugins if snapshot is not None else None,
+                )
         except Exception as exc:  # pragma: no cover - 読み込みは実物が要る
             # プラグインの読み込みは他人の DLL を走らせる 何が出てくるか
             # 分からないので、ここで止めてスクリプト側は素の道へ進ませる
