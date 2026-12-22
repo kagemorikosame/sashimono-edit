@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 
+from sashimono.core.commands import AddClip, AddTrack, insert_generated
 from sashimono.core.io.serialize import load_project, save_project
 from sashimono.core.model import (
     CAMERA_KIND,
@@ -137,3 +138,57 @@ def test_the_transform_gains_depth_with_old_defaults() -> None:
     assert created.params["pos_z"].at(0) == 0.0  # type: ignore[union-attr]
     assert created.params["anchor_z"].at(0) == 0.0  # type: ignore[union-attr]
     assert created.params["manner"] == "native"
+
+
+def test_a_hidden_camera_is_not_chosen() -> None:
+    # 奥から「動かしたカメラ A」「ミュートしたカメラ B」「文字 C」 B を選ぶと、A も C を撮らず
+    # C が平らなまま出る 本数は B も数える（対象 2 の A は C まで届く）
+    tracks = _layers(a := _camera(layers=2), _camera(), _text())
+    shown = {tracks[0].id, tracks[2].id}
+    found = controlling_camera(tracks, tracks[2].id, 0, drawn=shown)
+    assert found is not None and found[1].id == a.id
+    assert camera_reaches(tracks, tracks[0].id, 0, tracks[2].id, drawn=shown)
+    # 本数は描かないカメラも数える 対象 1 の A は 2 つ先の C へ届かない
+    short = _layers(_camera(layers=1), _camera(), _text())
+    assert controlling_camera(short, short[2].id, 0, drawn={short[0].id, short[2].id}) is None
+
+
+def _placed(project: Project, source: GeneratedSource, track_id: TrackId | None = None) -> int:
+    """置いたトラックの並びの位置（奥が 0）"""
+    commands = insert_generated(project, source, at_frame=0, track_id=track_id)
+    for command in commands:
+        project = command.apply(project)
+    added = next(c for c in commands if isinstance(c, AddClip))
+    return next(
+        index for index, track in enumerate(project.timeline.tracks) if track.id == added.track_id
+    )
+
+
+def _with_text_on(mode: str, *layers: bool) -> Project:
+    project = Project.create(ProjectSettings(layer_mode=mode))
+    kind = TrackKind.MIXED if mode == LayerMode.MIXED else TrackKind.VIDEO
+    for number, filled in enumerate(layers):
+        track = Track(kind, f"T{number + 1}")
+        project = AddTrack(track).apply(project)
+        if filled:
+            project = AddClip(track.id, _text()).apply(project)
+    return project
+
+
+def test_a_camera_goes_behind_the_pictures_it_shoots() -> None:
+    # 絵より手前に入れたカメラは下の絵を撮らない（手前の物しか撮らない） 空いた奥へ置く
+    for mode in (LayerMode.MIXED, LayerMode.SEPARATED):
+        project = _with_text_on(mode, False, True, False)
+        assert _placed(project, CAMERA.create()) == 0
+        # 奥に空きが無ければ一番奥へ足す
+        full = _with_text_on(mode, True, False)
+        assert _placed(full, CAMERA.create()) == 0
+        assert len(full.timeline.tracks) == 2
+
+
+def test_text_still_goes_in_front_and_a_chosen_track_is_kept() -> None:
+    # 置き方を変えたのはカメラ制御だけ テキストは今までどおり絵より手前 選んだ所はそのまま
+    project = _with_text_on(LayerMode.MIXED, False, True, False)
+    assert _placed(project, TEXT.create()) == 2
+    chosen = project.timeline.tracks[2].id
+    assert _placed(project, CAMERA.create(), chosen) == 2
