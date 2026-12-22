@@ -9,7 +9,19 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from sashimono.core.model import CAMERA_LAYERS, AnimatedValue, Clip, LayerMode, Project
+import pytest
+
+from sashimono.core.commands import AddClip, AddTrack
+from sashimono.core.model import (
+    CAMERA_LAYERS,
+    AnimatedValue,
+    Clip,
+    LayerMode,
+    Project,
+    Track,
+    TrackKind,
+    controlling_camera,
+)
 from tests.compat.test_aup2 import HEAD, TEXT, place, project_with
 
 CAMERA = """effect.name=カメラ制御
@@ -151,6 +163,70 @@ def test_a_used_depth_blur_is_counted(tmp_path: Path) -> None:
         report=report,
     )
     assert any("深度ぼけ" in name for name in report.missing)
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "counted"),
+    [
+        ("深度ぼけ", "0,0,瞬間移動,8|time", True),
+        ("深度ぼけ", "0.00", False),
+        ("目標レイヤー", "あ", True),
+        ("目標レイヤー", "0,0,瞬間移動,8|time", True),
+        ("焦点レイヤー", "x", True),
+        ("焦点レイヤー", "0", False),
+    ],
+)
+def test_only_a_still_zero_is_left_out_of_the_report(
+    tmp_path: Path, name: str, value: str, counted: bool
+) -> None:
+    # 0 から始まる参照式は時間で 0 でなくなる 読めない値は数にすると 0 になる どちらも写せて
+    # いないのに処理済みにすると、記録から消えて違う絵に気付けない 動かない 0 だけを外す
+    from sashimono.compat.aviutl.aup2 import load_aup2
+    from sashimono.compat.aviutl.report import CompatibilityReport
+    from sashimono.compat.looks import aup2_commands
+
+    original = next(line for line in CAMERA.splitlines() if line.startswith(f"{name}="))
+    text = (HEAD + _camera_object(0) + _text_object(1, layer=1)).replace(
+        original, f"{name}={value}"
+    )
+    source = tmp_path / "項目.aup2"
+    source.write_text(text, encoding="utf-8")
+    report = CompatibilityReport()
+    aup2_commands(
+        load_aup2(source),
+        source,
+        project_with(LayerMode.MIXED),
+        lambda _path: None,
+        report=report,
+    )
+    assert any(f"カメラ制御の項目: {name}" in line for line in report.missing) is counted
+
+
+@pytest.mark.parametrize("mode", [LayerMode.MIXED, LayerMode.SEPARATED])
+def test_the_gap_to_what_the_camera_shoots_stays_on_a_busy_project(
+    tmp_path: Path, mode: str
+) -> None:
+    # 対象 1 のカメラを元のレイヤー 2、文字を 4 に置き、3 を空ける 埋まった作品へ読むと手前の
+    # 新しいトラックへ並べる 間を詰めると文字がカメラの隣へ来て、撮らないはずの文字まで撮る
+    # 空の作品へ読んだときと同じ間隔を残す
+    kind = TrackKind.MIXED if mode == LayerMode.MIXED else TrackKind.VIDEO
+    busy = project_with(mode)
+    for number in (1, 2, 3, 4):
+        track = Track(kind, f"T{number}")
+        busy = AddTrack(track).apply(busy)
+        busy = AddClip(track.id, Clip(timeline_start=0, duration=60)).apply(busy)
+    camera = _camera_object(0, layer=1).replace("対象レイヤー数=2", "対象レイヤー数=1")
+    text = HEAD + camera + _text_object(1, layer=3)
+    project = place(text, busy, tmp_path)
+    tracks = project.timeline.picture_tracks()
+    at = {
+        ("camera" if clip.is_camera else "text"): index
+        for index, track in enumerate(tracks)
+        for clip in track.clips
+        if clip.source is not None
+    }
+    assert at["text"] - at["camera"] == 2
+    assert controlling_camera(tracks, tracks[at["text"]].id, 0) is None
 
 
 def test_depth_and_tilts_are_read(tmp_path: Path) -> None:
