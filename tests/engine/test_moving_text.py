@@ -292,6 +292,76 @@ def test_whole_pixel_motion_draws_the_text_once(
     assert len(made) == 1
 
 
+def test_measuring_the_exact_box_keeps_the_preview_sprite(
+    gl_context: OffscreenGLContext, made: list[tuple[int, int]]
+) -> None:
+    # 1/4 画質で AviUtl2 と同じエッジ抽出を掛けると、丸める前の入れ物を画面の画素の字で測る
+    # 測る字を表示の字と同じ棚に入れると、字の鍵の大きさの比が違うので棚の中で毎フレーム
+    # 入れ替わり、縮めた字と等倍の字の両方を毎フレーム描き直した（#645 のレビュー）
+    # 位置は 1 コマに画面の 4 画素（合成の 1 画素）ずつ進むので、端数の升はどちらも変わらない
+    edge = registry.require("edge_detect").create(manner="aviutl")
+    source = text(pos_x=moving(-100.0, 4.0))
+    project, clip = project_of(source)
+    track = project.timeline.tracks[0]
+    moved = replace(clip, effects=(edge,))
+    project = project.with_timeline(
+        replace(project.timeline, tracks=(replace(track, clips=(moved,)),))
+    )
+    renderer = renderer_of(project, gl_context, 4)
+    try:
+        for frame in range(8):
+            renderer.render(frame)
+    finally:
+        renderer.close()
+    # 縮めた字と、測るための等倍の字を 1 回ずつ
+    assert len(made) == 2
+
+
+def test_measuring_the_exact_box_does_not_run_the_embedded_lua_again(
+    gl_context: OffscreenGLContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 本文の Lua の状態は描く物すべてで共有 範囲を測るために同じフレームの本文を走らせ直すと、
+    # 数え上げる字幕が 1 つ進んで測った本文が表示と違い、進んだ数が後のクリップにも見えた
+    # （#645 のレビュー） 1 フレームに 1 回だけ走らせ、表示の本文で測る
+    from sashimono.engine.render.scripts import ScriptStage
+
+    expanded: list[str] = []
+    original = ScriptStage.expand_text
+
+    def counted(self: ScriptStage, text: str, **options: Any) -> str:
+        result = original(self, text, **options)
+        expanded.append(result)
+        return result
+
+    monkeypatch.setattr(ScriptStage, "expand_text", counted)
+    # 測らずに None を返す後戻りでも本文の数は合うので、測った範囲も記録して確かめる
+    measured: list[object] = []
+    measure = FrameRenderer._exact_box
+
+    def recorded(self: FrameRenderer, *args: Any) -> object:
+        box = measure(self, *args)
+        measured.append(box)
+        return box
+
+    monkeypatch.setattr(FrameRenderer, "_exact_box", recorded)
+    edge = registry.require("edge_detect").create(manner="aviutl")
+    source = text(text="字<?count = (count or 0) + 1; mes(count)?>")
+    project, clip = project_of(source)
+    track = project.timeline.tracks[0]
+    project = project.with_timeline(
+        replace(project.timeline, tracks=(replace(track, clips=(replace(clip, effects=(edge,)),)),))
+    )
+    renderer = renderer_of(project, gl_context, 4)
+    try:
+        for frame in range(3):
+            renderer.render(frame)
+    finally:
+        renderer.close()
+    assert expanded == ["字1", "字2", "字3"]
+    assert len(measured) == 3
+    assert all(box is not None for box in measured)
+
+
 @pytest.mark.parametrize(
     ("step_x", "step_y", "most"),
     [(0.37, 0.0, SUBPIXEL_STEPS), (0.37, 0.61, SUBPIXEL_STEPS**2)],
