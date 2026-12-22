@@ -282,11 +282,8 @@ def test_the_front_view_keeps_the_cut_across_the_camera(
     _same(front, flat)
 
 
-def test_a_large_picture_shrunk_into_the_screen_is_not_cut(
-    gl_context: OffscreenGLContext, tmp_path: Path
-) -> None:
-    # 素材の画素で置いた画面の 2 倍の絵を 50% で置く 先に画面の大きさで切ってから板を
-    # 縮めると、外周が欠けて真ん中にしか出ない
+def _large(tmp_path: Path) -> MediaItem:
+    """画面の 2 倍の絵（640x360 赤 上の 20 画素だけ青）"""
     from PySide6.QtGui import QImage
 
     pixels = np.zeros((360, 640, 4), dtype=np.uint8)
@@ -296,7 +293,15 @@ def test_a_large_picture_shrunk_into_the_screen_is_not_cut(
     image = QImage(data.tobytes(), 640, 360, 640 * 4, QImage.Format.Format_RGBA8888)
     path = tmp_path / "大.png"
     assert image.save(str(path))
-    large = probe_media(path)
+    return probe_media(path)
+
+
+def test_a_large_picture_shrunk_into_the_screen_is_not_cut(
+    gl_context: OffscreenGLContext, tmp_path: Path
+) -> None:
+    # 素材の画素で置いた画面の 2 倍の絵を 50% で置く 先に画面の大きさで切ってから板を
+    # 縮めると、外周が欠けて真ん中にしか出ない
+    large = _large(tmp_path)
     flat = _render(gl_context, (large,), None, _object(large, scale=50.0))
     seen = _render(gl_context, (large,), _camera(), _object(large, scale=50.0))
     _same(seen, flat)
@@ -392,3 +397,88 @@ def test_a_cut_picture_turns_around_its_whole_box(
     _same(seen, flat)
     assert _at(seen, 150, 90)[0] > 200
     assert _at(seen, 170, 90)[0] < 50
+
+
+def test_a_large_picture_with_a_partial_filter_is_not_cut(
+    gl_context: OffscreenGLContext, tmp_path: Path
+) -> None:
+    # 縮めて描き直す変形がふつうの効果だと、部分フィルタの範囲の中でだけ縮み、範囲の外の
+    # 外周（上の青い帯）は画面の端で切れたまま板になる
+    large = _large(tmp_path)
+    partial = registry.require("partial_filter").create(
+        region_width=AnimatedValue(20.0), region_height=AnimatedValue(20.0)
+    )
+    placed = _object(large, scale=50.0)
+    placed = replace(placed, effects=(partial, *placed.effects))
+    flat = _render(gl_context, (large,), None, placed)
+    seen = _render(gl_context, (large,), _camera(), placed)
+    _same(seen, flat)
+    assert _at(seen, 160, 3)[2] > 200
+
+
+def test_a_camera_left_out_of_the_scene_before_does_not_take_the_reach(
+    gl_context: OffscreenGLContext, red: MediaItem
+) -> None:
+    # 奥から 動かしたカメラ A・カメラ B・赤 C・場面切り替え B と切り替えは 10 から 前の場面に
+    # B は入らない B を候補にすると C を A の範囲から外し、B も描かないので C が正面のまま出る
+    moved = replace(_camera(pos_x=100.0, target_x=100.0), duration=30)
+    late = replace(_camera(), timeline_start=10, duration=20)
+    early = replace(_object(red), duration=30)
+    switch = Clip(timeline_start=10, duration=20, source=TRANSITION.create(style="switch"))
+    seen = _render(gl_context, (red,), moved, late, early, switch, frame=10)
+    shifted = _render(gl_context, (red,), _object(red, pos_x=-100.0), frame=0)
+    _same(seen, shifted)
+    assert _at(seen, 160, 90)[0] < 50
+
+
+def _flipped_group() -> Clip:
+    group = _group()
+    return replace(
+        group,
+        effects=tuple(
+            e.with_param("horizontal", True) if e.fixed and e.kind == "flip" else e
+            for e in group.effects
+        ),
+    )
+
+
+def test_a_group_flip_turns_the_placed_child_over(
+    gl_context: OffscreenGLContext, red: MediaItem
+) -> None:
+    # 1 本ずつに掛けるグループ制御の左右反転は、子を右へ 80 置いた後に裏返す いつもの重ねでは
+    # 子が左へ 80 移る 反転を板の絵に残すと、子を置く前に裏返して右に残る
+    flat = _render(gl_context, (red,), None, _flipped_group(), _object(red, pos_x=80.0))
+    seen = _render(gl_context, (red,), _camera(), _flipped_group(), _object(red, pos_x=80.0))
+    _same(seen, flat)
+    assert _at(seen, 80, 90)[0] > 200
+    assert _at(seen, 240, 90)[0] < 50
+
+
+def test_a_cut_at_the_edge_of_the_reach_keeps_the_shape_below_the_camera(
+    gl_context: OffscreenGLContext, red: MediaItem, green: MediaItem
+) -> None:
+    # 奥から 緑・対象 1 のカメラ・緑の形で切り抜く大きな赤 赤はカメラが撮り、形はカメラの外
+    # 範囲の中だけから相手を探すと、赤はどちらの道でも描かれない 正面の表示と同じ形で切る
+    cut = replace(_object(red, scale=400.0), clip_to_below=True)
+    front = _render(
+        gl_context, (red, green), _object(green), _camera(layers=1), cut, camera_view=False
+    )
+    seen = _render(gl_context, (red, green), _object(green), _camera(layers=1), cut)
+    _same(seen, front)
+    assert _at(seen, 160, 90)[0] > 200
+    assert _at(seen, 20, 20) == (0, 0, 0)
+
+
+def test_a_cut_just_past_the_reach_keeps_the_shape_the_camera_shot(
+    gl_context: OffscreenGLContext, red: MediaItem, green: MediaItem
+) -> None:
+    # 奥から 対象 1 のカメラ・緑・緑の形で切り抜く大きな赤 緑はカメラが撮り、赤は範囲の外
+    # 板にした緑を相手から外すと、赤は形を失って何も描かれない
+    cut = replace(_object(red, scale=400.0), clip_to_below=True)
+    front = _render(
+        gl_context, (red, green), _camera(layers=1), _object(green), cut, camera_view=False
+    )
+    seen = _render(gl_context, (red, green), _camera(layers=1), _object(green), cut)
+    _same(seen, front)
+    assert _at(seen, 160, 90)[0] > 200
+    assert _at(seen, 20, 20) == (0, 0, 0)

@@ -201,7 +201,14 @@ class CameraStage:
             points = [np.array([*(centre + turn @ (p[:3] - centre)), 1.0]) for p in points]
         corners = tuple((float(p[0]), float(p[1]), float(p[2])) for p in points)
         self._planes.append(
-            Plane(texture=buffer.color, corners=corners, order=order, gloss=gloss, cull=cull)
+            Plane(
+                texture=buffer.color,
+                corners=corners,
+                order=order,
+                gloss=gloss,
+                cull=cull,
+                mirrored=bool(np.linalg.det(pose[:3, :3]) < 0.0),
+            )
         )
 
     def finish(
@@ -309,10 +316,15 @@ def screen_box(
 
 
 def _untilted(placing: Sequence[Effect]) -> tuple[Effect, ...]:
-    """固定の変形から X 軸と Y 軸の傾きを外した物 カメラの方を向かせるときに使う"""
+    """固定の変形から X 軸と Y 軸の傾きを外した物 カメラの方を向かせるときに使う
+    置き方に入る反転（:func:`~sashimono.engine.camera3d.flat_effects`）はそのまま
+    """
     flat = AnimatedValue(0.0)
     return tuple(
-        effect.with_param("rotation_x", flat).with_param("rotation_y", flat) for effect in placing
+        effect.with_param("rotation_x", flat).with_param("rotation_y", flat)
+        if effect.kind == "transform"
+        else effect
+        for effect in placing
     )
 
 

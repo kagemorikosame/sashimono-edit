@@ -9,7 +9,7 @@ from __future__ import annotations
 import itertools
 import math
 from collections import OrderedDict
-from collections.abc import Callable, Collection, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
@@ -380,7 +380,9 @@ def _shrunk(scale: float) -> Effect:
     definition = registry.get("transform")
     params = definition.default_params() if definition is not None else {}
     params["scale"] = AnimatedValue(scale * 100.0)
-    return Effect(kind="transform", params=params)
+    # 固定の欄にする 部分フィルタは固定の欄の手前で範囲を閉じる ふつうの効果にすると範囲の
+    # 中でだけ縮み、範囲の外の絵は画面の端で切れたまま板になる
+    return Effect(kind="transform", params=params, fixed=True)
 
 
 def _fitting_shrink(layer: Compositor, box: _Box, shrink: float) -> float:
@@ -964,6 +966,12 @@ class FrameRenderer:
             visible = [entry for entry in visible if not entry[2].is_camera]
         below: Compositor | None = None
         drawn_tracks = {track.id for track in tracks}
+        # カメラ制御の候補は今回描く物（``visible``）の中のカメラだけ トラックの並び全部から選ぶと、
+        # 場面切り替えの前の場面で外した後のカメラが手前の範囲を切り、奥のカメラが撮るはずの物が
+        # どちらにも撮られず正面のまま出る 本数を数える並びはトラックのまま
+        # （:attr:`_picture_order`）
+        cameras = {track.id for _, track, clip in visible if clip.is_camera}
+        partners = self._cut_partners(visible)
         #: 1 枚の絵にまとめて描いたトラック 外の重ねでは描かない
         bundled: set[TrackId] = set()
         for position, (index, track, clip) in enumerate(visible):
@@ -972,7 +980,7 @@ class FrameRenderer:
             if clip.is_camera:
                 # カメラ制御は自分では描かない 受け持つトラックの絵を板にして 3D に置き、
                 # ここで 1 枚の絵として重ねる
-                shots = self._camera_targets(track, frame, visible, drawn_tracks)
+                shots = self._camera_targets(track, frame, visible, cameras, partners)
                 for shot in shots:
                     bundled.add(shot.track.id)
                     bundled.update(member.id for member in shot.members)
@@ -1023,6 +1031,15 @@ class FrameRenderer:
             if groups:
                 clip = grouped(original, groups, frame)
             if clip.clip_to_below:
+                if below is None and position in partners:
+                    # すぐ下の相手をカメラが板にした・間にカメラ制御がある（範囲の境をまたぐ）
+                    # ときは、ここで相手の形だけを平らに描く 正面から見る表示（カメラを
+                    # 並びから外す）と同じ相手で切る
+                    partner_track, partner = partners[position]
+                    partner_groups = self._applied_groups(partner_track.id, frame, drawn_tracks)
+                    if partner_groups:
+                        partner = grouped(partner, partner_groups, frame)
+                    below = self._capture(partner_track, partner, frame, rate, depth)
                 self._draw_clipped(track, clip, frame, rate, depth, below)
             else:
                 self._draw_trail(track, original, frame, rate, depth, groups)
@@ -1984,12 +2001,53 @@ class FrameRenderer:
         group = grouped(group, groups, frame)
         self._draw_nested(track, group, nested, frame - group.timeline_start, rate)
 
+    def _cut_partners(
+        self, visible: list[tuple[int, Track, Clip]]
+    ) -> dict[int, tuple[Track, Clip]]:
+        """``visible`` の何番目の切り抜く物（``clip_to_below``）が、どのクリップの形で切るか
+
+        相手は並びのすぐ下に描く物 カメラ制御は間に挟まっても数えない（正面から見る表示で
+        カメラを並びから外したときと同じ相手） 相手がカメラの範囲の内でも外でも同じ物を使う
+        範囲の中だけから探すと、範囲の端の切り抜く物が相手を失い、カメラの絵でも平らな絵でも
+        描かれなくなる すぐ下が下の絵へ掛ける物（フィルタ・場面切り替え）・グループ制御・
+        1 枚にまとめるグループの受け持つ物なら、いつもの重ねと同じく相手は無い
+        """
+        order = self._picture_order
+        bundled: set[TrackId] = set()
+        for _, track, clip in visible:
+            if clip.is_group and group_as_one(clip):
+                bundled.update(
+                    other.id
+                    for _, other, _ in visible
+                    if group_reaches(order, track.id, clip, other.id)
+                )
+        partners: dict[int, tuple[Track, Clip]] = {}
+        for position, (_, _, clip) in enumerate(visible):
+            if not clip.clip_to_below:
+                continue
+            earlier = next(
+                (entry for entry in reversed(visible[:position]) if not entry[2].is_camera), None
+            )
+            if earlier is None:
+                continue
+            _, other, partner = earlier
+            if (
+                partner.is_group
+                or partner.is_filter
+                or (partner.source is not None and partner.source.kind == "transition")
+                or other.id in bundled
+            ):
+                continue
+            partners[position] = (other, partner)
+        return partners
+
     def _camera_targets(
         self,
         camera: Track,
         frame: int,
         visible: list[tuple[int, Track, Clip]],
-        drawn: Collection[TrackId],
+        cameras: Collection[TrackId],
+        partners: Mapping[int, tuple[Track, Clip]],
     ) -> list[_Shot]:
         """カメラ制御が板にして撮る物 下から
 
@@ -2000,6 +2058,8 @@ class FrameRenderer:
         カメラ制御は板にしない それらはいつもの重ねの道で、カメラの絵を含む下の絵へ掛かる
         1 枚にまとめるグループ制御は、受け持つトラックごと 1 枚の板にする 受け持つ物を
         別々に撮ると、外の重ねでグループがもう 1 度描き、動かしたカメラの絵に正面の絵が重なる
+        ``cameras`` は今回描くカメラ制御のトラック（:meth:`_compose_visible`）
+        ``partners`` は切り抜く物の相手（:meth:`_cut_partners`）
         """
         order = self._picture_order
         members: dict[TrackId, tuple[Track, ...]] = {}
@@ -2014,30 +2074,20 @@ class FrameRenderer:
                 members[track.id] = inside
                 held.update(other.id for other in inside)
         shots: list[_Shot] = []
-        previous = -2
         for position, (_, other, clip) in enumerate(visible):
             if (
                 other.id == camera.id
                 or other.id in held
-                or not camera_reaches(order, camera.id, frame, other.id, drawn=drawn)
+                or not camera_reaches(order, camera.id, frame, other.id, drawn=cameras)
             ):
                 continue
             if clip.is_filter or (clip.controls_others and other.id not in members):
                 continue
             if clip.source is not None and clip.source.kind == "transition":
                 continue
-            # 切り抜く相手は、いつもの重ねと同じく並びのすぐ下に描いた物 間にフィルタや
-            # まとめた絵があれば、いつもの重ねでも相手は無い（何も描かない）
-            below = (
-                (shots[-1].track, shots[-1].clip)
-                if clip.clip_to_below
-                and shots
-                and previous == position - 1
-                and not shots[-1].members
-                else None
-            )
-            shots.append(_Shot(other, clip, members.get(other.id, ()), below))
-            previous = position
+            # 切り抜く相手は、いつもの重ねと同じく並びのすぐ下に描いた物（:meth:`_cut_partners`）
+            # 範囲の外の物でもよい 間にフィルタやまとめた絵があれば相手は無い（何も描かない）
+            shots.append(_Shot(other, clip, members.get(other.id, ()), partners.get(position)))
         return shots
 
     def _camera_stage(self, depth: int) -> CameraStage:

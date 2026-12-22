@@ -37,6 +37,7 @@ from sashimono.core.io.serialize import (
     load_project,
     project_from_dict,
     project_to_dict,
+    project_version,
     save_project,
 )
 from sashimono.core.io.subtitles import (
@@ -84,6 +85,7 @@ __all__ = [
     "project_from_dict",
     "project_presence_dir",
     "project_to_dict",
+    "project_version",
     "remember_root",
     "remembered_roots",
     "save_project",

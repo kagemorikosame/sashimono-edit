@@ -711,7 +711,7 @@ class TestTheTargetChangingAfterApproval:
         project_file.write_text(old_format, encoding="utf-8")
         window._preferences = replace(window._preferences, backup=True, backup_generations=3)
 
-        def cannot_place(*_args: Any) -> Path | None:
+        def cannot_place(*_args: Any, **_options: Any) -> Path | None:
             raise OSError(36, "名前が長すぎる")
 
         monkeypatch.setattr(main_window, "keep_pre_upgrade_copy", cannot_place)

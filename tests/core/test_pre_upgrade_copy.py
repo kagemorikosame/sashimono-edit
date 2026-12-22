@@ -189,6 +189,19 @@ class TestTheCopyTakenBeforeAnAiSave:
         assert atomic._tidy_kept(path, 0) == []
         assert placed.exists()
 
+    def test_eleven_raised_to_twelve_is_copied_before_an_ai_save(self, tmp_path: Path) -> None:
+        # カメラを足した作品は 12 で書く 書く版でなく 11 と比べると、11 の作品を AI が 12 で
+        # 上書きするときに 11 を読む版で開ける写しを取らない 11 のまま書くときは取らない
+        path = tmp_path / "作品.sme"
+        text = _written(path, FORMAT_VERSION)
+        with pin_folder(tmp_path.resolve()):
+            assert keep_pre_upgrade_of_approved(path, expect_now(path)) is None
+            placed = keep_pre_upgrade_of_approved(
+                path, expect_now(path), writing=serialize.CAMERA_FORMAT_VERSION
+            )
+        assert placed == tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}"
+        assert placed.read_text(encoding="utf-8") == text
+
     def test_a_copy_with_the_same_content_is_not_made_again(self, tmp_path: Path) -> None:
         # 壊れると、本体の保存が断られるたびに作品の大きさの写しが増え続ける
         path, copy, text = self._old(tmp_path)

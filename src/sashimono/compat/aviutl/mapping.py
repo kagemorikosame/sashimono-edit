@@ -2011,7 +2011,7 @@ def _camera(entry: ExoEntry, points: tuple[int, ...], log: CompatibilityReport) 
         )
 
     params: dict[str, ParamValue] = {
-        CAMERA_LAYERS: max(0, entry.integer("対象レイヤー数", 0)),
+        CAMERA_LAYERS: _camera_layers(entry, log),
         "pos_x": value("X", "X"),
         "pos_y": value("Y", "Y", flip=True),
         "pos_z": value("Z", "Z", default=-1024.0),
@@ -2042,6 +2042,22 @@ def _camera(entry: ExoEntry, points: tuple[int, ...], log: CompatibilityReport) 
     _note_dropped(entry, handled, log)
     source = CAMERA.create()
     return GeneratedSource(kind=CAMERA_KIND, params={**source.params, **params})
+
+
+def _camera_layers(entry: ExoEntry, log: CompatibilityReport) -> int:
+    """カメラ制御の対象レイヤー数 無い・空なら 0（手前の全部）
+
+    数として読めない値も 0 にするが、記録に残す 0 は手前の全部を撮る値なので、黙って 0 に
+    すると、限った範囲の外の物までカメラで撮った絵になったことに気付けない
+    """
+    raw = entry.params.get("対象レイヤー数", "").strip()
+    if not raw:
+        return 0
+    number = _as_number(raw)
+    if number is None:
+        log.note_missing("AviUtl の数として読めない値: カメラ制御の対象レイヤー数")
+        return 0
+    return max(0, int(number))
 
 
 def _scene_change(entry: ExoEntry, log: CompatibilityReport) -> GeneratedSource:

@@ -378,6 +378,9 @@ class Plane:
     ``texture`` は板の絵（事前乗算 GL の向き）、``corners`` は四隅の空間の位置
     （左下・右下・左上・右上 Y 下向きの空間 画素） ``order`` はレイヤーの順（奥の物ほど小さい）
     ``gloss`` は光沢度（0..100 材質設定）、``cull`` は裏から見える所を描かないか
+    ``mirrored`` は置き方に反転を含む板（当てたグループ制御の左右・上下反転） 四隅の並びが
+    裏返るので、表の向きを戻す 戻さないと、反転しただけの板が裏から見えたことになり、
+    裏面を描かない設定で消え、光も裏から当たる
     """
 
     texture: int
@@ -385,11 +388,14 @@ class Plane:
     order: int
     gloss: float = 70.0
     cull: bool = False
+    mirrored: bool = False
 
     def normal(self) -> np.ndarray:
         """表の向き 何も回していない板はカメラ（Z の負）を向く"""
         points = np.asarray(self.corners, dtype=np.float64)
         normal = np.cross(points[1] - points[0], points[2] - points[0])
+        if self.mirrored:
+            normal = -normal
         length = float(np.linalg.norm(normal))
         return np.array([0.0, 0.0, -1.0]) if length < 1e-12 else normal / length
 

@@ -192,3 +192,21 @@ class TestDraggingOnThePreview:
         _send(widget, QEvent.Type.MouseButtonRelease, (200, 90))
         assert seen.committed == []
         assert seen.previewed[-1] == []
+
+
+def test_the_outline_follows_the_camera_that_draws(make_widget: MakeWidget) -> None:
+    # 奥から 動かしたカメラ A・ミュートしたカメラ B・文字 描く側は B を飛ばして A で撮る
+    # 近いカメラを選んでから映るかを見ると、B が A を隠し、描いた絵と違う平らな枠が出る
+    from sashimono.effects.sources import TEXT
+
+    moved = Clip(timeline_start=0, duration=60, source=CAMERA.create())
+    muted = Clip(timeline_start=0, duration=60, source=CAMERA.create())
+    text = Clip(timeline_start=0, duration=60, source=TEXT.create())
+    project = Project.create()
+    for index, (clip, silent) in enumerate(((moved, False), (muted, True), (text, False))):
+        track = Track(kind=TrackKind.VIDEO, name=f"V{index + 1}", muted=silent)
+        project = AddClip(track.id, clip).apply(AddTrack(track).apply(project))
+    widget = make_widget(project)
+    widget.set_camera_view(True)
+    found = widget._camera_of(text)
+    assert found is not None and found.id == moved.id
