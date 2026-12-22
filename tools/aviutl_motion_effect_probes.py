@@ -106,6 +106,14 @@ def probes(folder: Path) -> tuple[Probe, ...]:
     add("m6tr02_interval3", square(100), _with(tremble, 角度="0.0", 間隔="3.0"), 60)
     add("m6tr03_amp20", square(100), _with(tremble, 振幅="20.0", 角度="0.0"), 60)
     add("m6tr04_default", image(bar), tremble, 60)
+    # 間隔のあるときに、選んだ点と間の位置・角度が整数の画素・度かを見る（#645 のレビュー）
+    add("m6tr05_interval1", square(100), _with(tremble, 角度="0.0", 間隔="1.0"), 60)
+    add(
+        "m6tr06_angle_interval3",
+        image(bar),
+        _with(tremble, 振幅="0.0", 角度="30.0", 間隔="3.0"),
+        60,
+    )
 
     crash = D["砕け散る"]
     add("m6cr01_default", square(200), crash, 120)

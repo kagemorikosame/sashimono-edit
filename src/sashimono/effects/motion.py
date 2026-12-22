@@ -150,9 +150,13 @@ vec3 shake_offset() {
     return vec3(v.x * range_x, -v.y * range_y, v.z * range_z);
 }
 
-// AviUtl2 の 震える 一様に選んだ整数の画素だけずらし、整数の度だけ回す 間隔（フレーム）が
-// 0 なら毎フレーム選び直し、それより長ければ間隔ごとに選んだ点を余弦の形で結ぶ
-// 間隔 3 では 3 フレーム離れたずれの相関がほぼ 0 だった（#604 m6tr）
+// AviUtl2 の 震える 間隔（フレーム）が 0 なら、毎フレーム一様に選んだ整数の画素だけずらし、
+// 整数の度だけ回す それより長ければ間隔ごとに選んだ点を余弦の形で結ぶ 間隔 3 では 3 フレーム
+// 離れたずれの相関がほぼ 0 だった（#604 m6tr）
+// 間隔のあるときも、位置はどのフレームも整数の画素だった（間隔 1 と 3 の 120 フレームすべて）
+// 角度は整数の度にならなかった（間隔 3・角度 30 で 21.14 や 22.71 間隔 0 は同じ測り方で
+// 0.01 度以内に整数） 位置だけを結んだ後に画素へ丸め、角度は結んだ値のまま使う
+// （#645 のレビュー ``tools/aviutl_motion_effect_probes.py`` の m6tr02 m6tr05 m6tr06）
 float tremble_pick(float k, float salt, float reach) {
     float r = hash(vec2(k * 0.731 + float(seed) * 13.1, salt));
     return floor(r * (2.0 * floor(reach + 0.5) + 1.0)) - floor(reach + 0.5);
@@ -165,12 +169,12 @@ float tremble_value(float salt, float reach) {
     float b = (hash(vec2((k + 1.0) * 0.731 + float(seed) * 13.1, salt)) * 2.0 - 1.0) * reach;
     return mix(a, b, 0.5 - 0.5 * cos(PI * w));
 }
-// 位置のずれは画面の画素で整数を選んでから合成の画素へ縮める 振幅（px）は画質を落とした
-// プレビューでは縮めて届くので、そのまま整数を選ぶと振幅 1 が 1/4 画質で 0 に丸まって止まる
-// 角度は画素の長さでないので縮めない（:func:`tremble_value` をそのまま使う）
+// 位置のずれは画面の画素で整数にしてから合成の画素へ縮める 振幅（px）は画質を落とした
+// プレビューでは縮めて届くので、そのまま整数にすると振幅 1 が 1/4 画質で 0 に丸まって止まる
+// 角度は画素の長さでなく、AviUtl2 でも丸めないので :func:`tremble_value` をそのまま使う
 float tremble_shift(float salt, float reach) {
     float scale = max(u_pixel_scale, 1e-3);
-    return tremble_value(salt, reach / scale) * scale;
+    return floor(tremble_value(salt, reach / scale) + 0.5) * scale;
 }
 
 void main() {

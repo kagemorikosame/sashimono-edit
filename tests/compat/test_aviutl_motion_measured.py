@@ -399,6 +399,19 @@ class TestTremble:
         lag1 = float((xs[:-1] * xs[1:]).mean() / (xs * xs).mean())
         assert lag1 > 0.4
 
+    @pytest.mark.parametrize("interval", ["1.0", "3.0"])
+    def test_linked_offsets_stay_whole_pixels(self, draw: Draw, interval: str) -> None:
+        # AviUtl2 は間隔のあるときも、間隔ごとの点も間のフレームも整数の画素だけずらした
+        # （m6tr02 m6tr05 の 120 フレームすべて） 結んだ値のまま置くと端数の位置へ動き、
+        # くっきりした縁がぼやけて揺れた（#645 のレビュー）
+        effect, _ = _mapped("震える", 振幅="5.0", 角度="0.0", 間隔=interval)
+        centres = [_centre(image) for image in draw(_square(), (effect,), range(12))]
+        xs = np.array([x for x, _ in centres])
+        ys = np.array([y for _, y in centres])
+        assert np.allclose(xs, np.round(xs), atol=0.05)
+        assert np.allclose(ys, np.round(ys), atol=0.05)
+        assert np.ptp(xs) > 0
+
 
 class TestReel:
     """リール回転 の送り方（4 色の升の左上の白がどこまで下へ動いたか m6re）"""
