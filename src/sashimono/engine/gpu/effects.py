@@ -138,6 +138,17 @@ class EffectProcessor:
     def height(self) -> int:
         return self._buffers[0].height
 
+    @property
+    def object_box(self) -> tuple[float, float, float, float]:
+        """最後に掛けた並びの後の入れ物（``u_object`` 画素 左・上・右・下 左上が原点）
+
+        領域拡張は入れ物を広げ、その後の反転はこの広げた入れ物の中心で裏返す カメラ制御の
+        板へ反転を後から掛けるとき（#592）、掛ける前の入れ物で裏返すと広げた分だけずれる
+        """
+        height = float(self.height)
+        left, bottom, right, top = self._object
+        return (left, height - top, right, height - bottom)
+
     def resize(self, width: int, height: int) -> None:
         for buffer in (*self._buffers, self._source):
             buffer.resize(width, height)

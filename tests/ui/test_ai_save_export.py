@@ -700,26 +700,30 @@ class TestTheTargetChangingAfterApproval:
         assert pre_upgrade.read_text(encoding="utf-8") == old_format
         assert json.loads(project_file.read_text(encoding="utf-8"))["version"] == FORMAT_VERSION
 
-    def test_a_screen_save_keeps_the_generation_backup_without_the_bak(
+    def test_a_screen_save_stops_when_the_bak_cannot_be_placed(
         self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # 壊れると、版の番号の無い作品で .bak を置けない（名前の長さの上限など）とき、同じ例外の
-        # 受け口で世代の控えも取らずに本体を上書きし、保存の直前の版がどちらの控えにも残らない
-        # （PR #640 の CodeRabbit の指摘）
+        # 壊れると、版の番号の無い作品で .bak を置けない（名前の長さの上限など）ときも上書きを
+        # 済ませ、世代の控えを取らない設定なら前の版で開ける最後の中身がどこにも残らない
+        # （#650 の CodeRabbit の指摘） 止めて理由を出し、作業は保存していないまま残す
         project_file = folder / "作品.sme"
         old_format = json.dumps({"format": "sashimono-project"})
         project_file.write_text(old_format, encoding="utf-8")
-        window._preferences = replace(window._preferences, backup=True, backup_generations=3)
+        window._preferences = replace(window._preferences, backup=False)
 
         def cannot_place(*_args: Any, **_options: Any) -> Path | None:
             raise OSError(36, "名前が長すぎる")
 
         monkeypatch.setattr(main_window, "keep_pre_upgrade_copy", cannot_place)
-        note = window._write_project_file(project_file)
-        assert "前の版で開ける写しは作れなかった" in note
-        backups = state_root_for(window._preferences) / "backups"
-        made = [path.read_text(encoding="utf-8") for path in backups.rglob("*") if path.is_file()]
-        assert made == [old_format]
+        with pytest.raises(OSError, match="名前を付けて保存") as caught:
+            window._write_project_file(project_file)
+        assert "名前が長すぎる" in str(caught.value)
+        assert project_file.read_text(encoding="utf-8") == old_format
+        # 別の名前（上書きする古い形式が無い）なら写しは要らず、そのまま保存できる
+        monkeypatch.undo()
+        other = folder / "別の名前.sme"
+        window._write_project_file(other)
+        assert json.loads(other.read_text(encoding="utf-8"))["version"] == FORMAT_VERSION
 
     @HELD_WRITES
     @pytest.mark.skipif(sys.platform == "win32", reason="POSIX の権限の話")

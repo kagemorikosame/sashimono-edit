@@ -62,13 +62,13 @@ from sashimono.core.io.atomic import (
 )
 from sashimono.core.io.bounded import read_bounded
 from sashimono.core.io.locks import HeldLock, hold_new, others_holding
+from sashimono.core.io.pre_upgrade import keep_pre_upgrade_of_approved
 from sashimono.core.io.recovery import project_presence_dir, restore_unplaced, unplaced
 from sashimono.core.io.serialize import (
     LEGACY_SUFFIXES,
     SUFFIX,
     ProjectFileError,
     json_text,
-    keep_pre_upgrade_copy,
     load_project,
     project_version,
     save_project,
@@ -417,6 +417,20 @@ def _plan_target_checked(raw: Path, *, overwrite: bool, dry_run: bool) -> _Targe
 def _write(host: HeadlessHost, target: _Target) -> None:
     """画面の保存と同じ書き方（書いてから名前を付ける）で書く 前の作品は横に残す"""
     expect = Expected(target.expect.identity, keep=KEPT_GENERATIONS)
+    # 古い形式の作品を今の形式で上書きするときは、前の版で開ける写しを本体を置く前に取る
+    # （画面と AI の保存と同じ） 取れなければ書かない 書いた後に取って失敗を黙ると、前の版へ
+    # 戻した人が開ける写しの無いまま上書きを済ませる
+    try:
+        keep_pre_upgrade_of_approved(
+            target.path, expect, writing=project_version(host.document.project)
+        )
+    except TargetChangedError as exc:
+        raise RefusalError(f"読んだ後に書く先が変わったので書きませんでした: {exc}") from exc
+    except OSError as exc:
+        raise InputError(
+            f"前の版で開ける写しを作れないので上書きしませんでした: {target.path} ({exc})"
+            " -o で別の名前に書けます"
+        ) from exc
     try:
         save_project(host.document.project, target.path, expect=expect)
     except TargetChangedError as exc:
@@ -426,12 +440,6 @@ def _write(host: HeadlessHost, target: _Target) -> None:
     target.tidied = expect
     if expect.kept:
         target.kept = expect.kept[-1]
-        # 古い形式の作品を今の形式で上書きしたら、上げる前の写しも残す（画面の保存と同じ）
-        # 前の版へ戻した人が開けるように 写せなくても保存は止めない（前の作品は残してある）
-        with contextlib.suppress(OSError):
-            keep_pre_upgrade_copy(
-                target.path, target.kept, writing=project_version(host.document.project)
-            )
     target.written = True
     host.mark_saved(target.path)
 

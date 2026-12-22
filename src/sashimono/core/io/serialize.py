@@ -18,6 +18,7 @@ import re
 from collections.abc import Callable, Iterable
 from dataclasses import replace
 from fractions import Fraction
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -1097,9 +1098,10 @@ def _uses_depth(effect: Effect) -> bool:
     """版 12 で描くようになった変形の欄（:data:`_DEPTH_PARAMS` と傾ける順）を既定の外で使うか
 
     切った効果も数える 11 までの本体で開いて入れ直すと、奥行きを無視した絵になる
-    傾ける順（``manner``）は X 軸と Y 軸の両方で傾けるときだけ絵を変えるので、そのときだけ
-    数える AviUtl2 から読んだ物はどれも ``aviutl`` を持ち、傾けない物まで 12 にすると、
-    11 を読む版で同じ絵になる作品まで開けなくなる
+    傾ける順（``manner``）は X 軸と Y 軸の両方で**同時に**傾けるときだけ絵を変えるので、
+    そのときだけ数える AviUtl2 から読んだ物はどれも ``aviutl`` を持ち、傾けない物まで 12 に
+    すると、11 を読む版で同じ絵になる作品まで開けなくなる 両方の欄がどこかで 0 でないだけで
+    数えると、X で傾けてから戻し、その後に Y で傾ける動き（どの時刻も 1 軸だけ）まで 12 になる
     """
     if effect.kind != "transform":
         return False
@@ -1109,9 +1111,64 @@ def _uses_depth(effect: Effect) -> bool:
     return (
         isinstance(manner, str)
         and manner != "native"
-        and _nonzero(effect.params.get("rotation_x"))
-        and _nonzero(effect.params.get("rotation_y"))
+        and _both_nonzero(effect.params.get("rotation_x"), effect.params.get("rotation_y"))
     )
+
+
+def _both_nonzero(first: ParamValue | None, second: ParamValue | None) -> bool:
+    """2 つの数の欄が同じ時刻に両方 0 でないことがあるか
+
+    両方のキーフレームの位置で区切り、区切りの点と、点の間（どちらの欄も 1 つの区間の中）を
+    1 つずつ見る 点の間の値は区間の両端の値から決まる 間で 0 を横切る曲線は 0 でないと見る
+    （横切る 1 点だけ 1 軸になっても、その前後は 2 軸なので数えて困らない）
+    """
+    if not (_nonzero(first) and _nonzero(second)):
+        return False
+    frames = sorted(
+        {
+            keyframe.frame
+            for value in (first, second)
+            if isinstance(value, AnimatedValue)
+            for keyframe in value.keyframes
+        }
+    )
+    if not frames:
+        return True
+    if any(_value_at(first, frame) != 0.0 and _value_at(second, frame) != 0.0 for frame in frames):
+        return True
+    return any(
+        _may_be_nonzero(first, start, end) and _may_be_nonzero(second, start, end)
+        for start, end in pairwise(frames)
+    )
+
+
+def _value_at(value: ParamValue | None, frame: int) -> float:
+    """数の欄の ``frame`` での値 数でない物は 0"""
+    if isinstance(value, AnimatedValue):
+        return value.at(frame)
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        return float(value)
+    return 0.0
+
+
+def _may_be_nonzero(value: ParamValue | None, start: int, end: int) -> bool:
+    """``start`` と ``end`` の間（両端を除く）で 0 でない値を取りうるか
+
+    間にキーフレームが無いことを呼ぶ側が決めている 瞬間移動の区間は左の値のまま 動く区間は
+    両端が 0 のときだけ間も 0（どの曲線も両端の差を掛けて動く）
+    """
+    if not isinstance(value, AnimatedValue) or not value.keyframes:
+        return _value_at(value, start) != 0.0
+    keyframes = value.keyframes
+    if end <= keyframes[0].frame:
+        return keyframes[0].value != 0.0
+    if start >= keyframes[-1].frame:
+        return keyframes[-1].value != 0.0
+    left = max((k for k in keyframes if k.frame <= start), key=lambda k: k.frame)
+    right = min((k for k in keyframes if k.frame >= end), key=lambda k: k.frame)
+    if left.interpolation is Interpolation.HOLD:
+        return left.value != 0.0
+    return left.value != 0.0 or right.value != 0.0
 
 
 def written_version(clips: Iterable[Clip]) -> int:

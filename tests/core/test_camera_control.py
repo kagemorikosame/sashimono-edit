@@ -36,6 +36,7 @@ from sashimono.core.model import (
     AnimatedValue,
     Clip,
     GeneratedSource,
+    Interpolation,
     Keyframe,
     LayerMode,
     Project,
@@ -294,6 +295,30 @@ def test_depth_without_a_camera_is_written_with_the_next_version() -> None:
     assert _version_of(_transformed(rotation_x=30.0, rotation_y=40.0)) == FORMAT_VERSION
     # エイリアスのクリップも同じ決まり
     assert Alias.of("奥", _transformed(pos_z=300.0)).to_dict()["clip_version"] == 12
+
+
+def test_tilting_one_axis_at_a_time_stays_with_eleven() -> None:
+    # 傾ける順が絵を変えるのは X と Y で同時に傾ける時だけ X で傾けて戻してから Y で傾ける
+    # 動き（瞬間移動）はどの時刻も 1 軸なので 11 のまま 両方の欄がどこかで 0 でないだけで
+    # 数えると、前の本体で同じ絵になる作品まで開けなくなる
+    hold = Interpolation.HOLD
+    x_first = AnimatedValue(0.0, (Keyframe(0, 30.0, hold), Keyframe(30, 0.0, hold)))
+    y_after = AnimatedValue(0.0, (Keyframe(0, 0.0, hold), Keyframe(30, 40.0, hold)))
+    taking_turns = _transformed(manner="aviutl", rotation_x=x_first, rotation_y=y_after)
+    assert _version_of(taking_turns) == FORMAT_VERSION
+    # 直線で動くと、0 から 30 の間は X が戻りきる前に Y が傾き始めるので両方で傾く
+    x_line = AnimatedValue(0.0, (Keyframe(0, 30.0), Keyframe(30, 0.0)))
+    y_line = AnimatedValue(0.0, (Keyframe(0, 0.0), Keyframe(30, 40.0)))
+    crossing = _transformed(manner="aviutl", rotation_x=x_line, rotation_y=y_line)
+    assert _version_of(crossing) == CAMERA_FORMAT_VERSION
+    # 片方が止まった値でも、もう片方が 0 でない時があれば同時に傾く
+    steady = _transformed(manner="aviutl", rotation_x=10.0, rotation_y=y_after)
+    assert _version_of(steady) == CAMERA_FORMAT_VERSION
+    # 区切りの点の上だけで両方 0 でない時も数える
+    late = AnimatedValue(0.0, (Keyframe(0, 0.0, hold), Keyframe(30, 30.0, hold)))
+    assert _version_of(_transformed(manner="aviutl", rotation_x=late, rotation_y=y_after)) == (
+        CAMERA_FORMAT_VERSION
+    )
 
 
 def test_raising_eleven_to_twelve_keeps_a_copy_for_the_older_version(tmp_path: Path) -> None:

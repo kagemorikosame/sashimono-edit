@@ -372,15 +372,18 @@ def plane_pose(
     placing: Sequence[Effect],
     frame: int,
     box: tuple[float, float, float, float] | None = None,
+    mirror: tuple[float, float, float, float] | None = None,
 ) -> np.ndarray:
     """固定の変形の並び（グループ制御の物を含む 近い物から）を 1 つの 4x4 にまとめる
 
     1 つ目がクリップ自身の変形で、後ろほど外側（グループ制御）から掛かる
+    ``box`` は変形の支点を決める入れ物 ``mirror`` は反転の軸を決める入れ物で、エフェクトを
+    掛けた後の物（領域拡張で広がる） 省けば ``box``
     """
     pose = np.eye(4)
     for effect in placing:
         step = (
-            _flip_matrix(effect.params, box)
+            _flip_matrix(effect.params, mirror if mirror is not None else box)
             if effect.kind == _FLIP
             else _transform_matrix(effect.params, frame, box)
         )
