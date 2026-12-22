@@ -714,8 +714,10 @@ class FrameRenderer:
         self._cameras: dict[int, CameraStage] = {}
         #: カメラ制御の板を描いている間に、描いたクリップの入れ物（``u_object`` 合成の画素）
         #: を覚える 板の変形の支点を、切り抜いた後の中身ではなく元の入れ物で決めるため
+        #: 2 つ目はエフェクトを掛ける前の入れ物（変形の支点） 3 つ目は掛けた後の入れ物で、
+        #: 領域拡張が広げた分を含む（反転の軸 いつもの重ねの反転は広げた入れ物の中心で裏返す）
         self._seeing_objects = False
-        self._object_seen: tuple[ClipId, tuple[float, float, float, float] | None] | None = None
+        self._object_seen: tuple[ClipId, Frame | None, Frame | None] | None = None
         #: カメラ制御で撮るか 偽ならカメラ制御を無いものとして、受け持つ物を平らに描く
         #: （プレビューの「正面から見た絵」） 書き出しは作り直さずに使うので必ず真
         self._camera_view = True
@@ -946,9 +948,11 @@ class FrameRenderer:
         depth: int,
     ) -> None:
         """:meth:`_compose_tracks` が選んだクリップを下から重ねる"""
-        if not self._camera_view:
+        if not self._camera_view or depth >= MAX_SCENE_DEPTH:
             # 正面から見る表示ではカメラ制御を無いものとして通す 並びから外しておけば、
             # カメラを挟んだ切り抜き（下の形と上のクリップ）もいつもどおりつながる
+            # 入れ子の上限の深さでもカメラは撮れない（板を重ねる合成先が 1 段深い） 受け持つ物を
+            # 束ねて外の重ねから外したままにすると、どちらの道でも描かれず素材が消える
             visible = [entry for entry in visible if not entry[2].is_camera]
         below: Compositor | None = None
         drawn_tracks = {track.id for track in tracks}
@@ -1521,6 +1525,7 @@ class FrameRenderer:
             bounds=_placed_bounds(self._object_box_of(clip, image), image, placement),
             exact_bounds=_placed_bounds(exact, image, placement),
         )
+        self._see_grown(clip, self._effects, 0.0, 0.0)
         # エフェクトを通した結果は画面いっぱいで GL の向き 収め直しも反転も要らない
         self._compositor.draw_handle(
             result.color,
@@ -1574,6 +1579,7 @@ class FrameRenderer:
             # 外周が暗いまま残る（#493）
             screen=(float(screen_width), float(screen_height)),
         )
+        self._see_grown(clip, effects, (screen_width - width) / 2.0, (screen_height - height) / 2.0)
         self._compositor.draw_handle(
             result.color,
             Placement(
@@ -1893,6 +1899,7 @@ class FrameRenderer:
                 exact_bounds=exact,
                 screen=(float(screen_width), float(screen_height)),
             )
+            self._see_grown(clip, self._effects, placed.left, placed.top)
             self._compositor.draw_handle(
                 result.color, placed, opacity=opacity, flip=False, blend=clip.blend_mode
             )
@@ -2088,15 +2095,11 @@ class FrameRenderer:
         layer = self._layer("camera", depth)
         stage = self._camera_stage(depth)
         stage.begin()
-        # 直前オブジェクトが写す「すぐ下に描いた物」は板の中でも数える 板を描き終えたら
-        # 外の一覧へ戻す（カメラより下に描いた物から続けて数える）
-        outer_drawn = self._drawn
-        self._drawn = list(outer_drawn)
-        try:
-            for order, shot in enumerate(shots):
-                self._shoot(stage, layer, shot, order, frame, rate, depth, drawn, view)
-        finally:
-            self._drawn = outer_drawn
+        # 直前オブジェクトが写す「すぐ下に描いた物」は板の中でも数え、描き終えた後も残す
+        # （いつもの重ねで描いた物と同じ） 外の一覧へ戻すと、カメラの範囲の外のすぐ上に置いた
+        # 直前オブジェクトが、カメラの撮った物を写せずに何も描かない
+        for order, shot in enumerate(shots):
+            self._shoot(stage, layer, shot, order, frame, rate, depth, drawn, view)
         nested = self._nested_layer(depth + 1)
         nested.begin((0.0, 0.0, 0.0, 0.0))
         blur = camera.source.params.get("depth_blur")
@@ -2239,11 +2242,12 @@ class FrameRenderer:
             return
         # 入れ物は縮める前の値（変形より前に決まる） 自分の絵の物だけを使う 入れ子のシーンや
         # スクリプトの中で描いた別のクリップの入れ物を使うと、支点が中の物の所になる
-        pivot = (
-            screen_box(layer, seen[1], resolution)
-            if seen is not None and seen[0] == picture.id and seen[1] is not None
-            else None
-        )
+        pivot = mirror = None
+        if seen is not None and seen[0] == picture.id:
+            if seen[1] is not None:
+                pivot = screen_box(layer, seen[1], resolution)
+            if seen[2] is not None:
+                mirror = screen_box(layer, seen[2], resolution)
         own = frame - picture.timeline_start
         # カメラ制御オプションと材質設定は板の絵を作る側（固定の変形でない物）に残っている
         facing, cull = plane_option(picture.effects, own)
@@ -2260,6 +2264,7 @@ class FrameRenderer:
             gloss=gloss_of(picture.effects, own),
             box=box,
             pivot=pivot,
+            mirror=mirror,
         )
 
     def _paint(self, layer: Compositor, draw: Callable[[], None]) -> None:
@@ -2280,7 +2285,20 @@ class FrameRenderer:
             return
         if bounds is None:
             bounds = _placed_bounds(self._object_box_of(clip, image), image, placement)
-        self._object_seen = (clip.id, bounds)
+        # エフェクトが無ければ入れ物は変わらない 掛けたときは :meth:`_see_grown` が書き換える
+        self._object_seen = (clip.id, bounds, bounds)
+
+    def _see_grown(self, clip: Clip, effects: EffectProcessor, left: float, top: float) -> None:
+        """エフェクトを掛けた後の入れ物を覚える ``left``・``top`` はバッファを置いた所（合成の画素）
+
+        領域拡張の後の反転は広げた入れ物の中心で裏返す 掛ける前の入れ物だけを覚えると、
+        カメラ制御の板へ後から掛ける反転が広げた分だけずれる
+        """
+        seen = self._object_seen
+        if not self._seeing_objects or seen is None or seen[0] != clip.id:
+            return
+        x0, y0, x1, y1 = effects.object_box
+        self._object_seen = (clip.id, seen[1], (x0 + left, y0 + top, x1 + left, y1 + top))
 
     def _draw_nested(
         self, track: Track, clip: Clip, nested: Compositor, local_frame: int, rate: FrameRate

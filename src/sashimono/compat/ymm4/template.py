@@ -380,7 +380,25 @@ def map_template(
         # ここで記録するのは、AI の道具や試験が列を直に渡したときの分
         for note in skipped_notes(list(items)):
             log.note_missing(note)
-        return _map_items([item for item in items if isinstance(item, dict)], log)
+        return _map_items(
+            _within_limit([item for item in items if isinstance(item, dict)], log), log
+        )
+
+
+def _within_limit(items: list[dict[str, Any]], log: CompatibilityReport) -> list[dict[str, Any]]:
+    """レイヤーの番号が上限（:data:`LAYER_LIMIT`）を超える物を除いて数える
+
+    合成するグループは中身をまとめてから置き場を決めるので、1 つずつの物を読む所
+    （:func:`_map_item`）の上限を通らない まとめる前に除かないと、上限の外のグループの
+    シーンを遠い番号へ置こうとし、間の番号の数だけ空のトラックを作る
+    """
+    kept = []
+    for item in items:
+        if whole(item.get("Layer"), 0) + 1 > LAYER_LIMIT:
+            log.note_missing(f"YMM4 のレイヤーの番号が大きすぎる（{LAYER_LIMIT} まで）")
+            continue
+        kept.append(item)
+    return kept
 
 
 def _map_items(items: list[dict[str, Any]], log: CompatibilityReport) -> list[MappedObject]:

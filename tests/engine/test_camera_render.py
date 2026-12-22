@@ -37,6 +37,7 @@ from sashimono.effects.sources import CAMERA, PREVIOUS_OBJECT, TRANSITION
 from sashimono.engine.decode import probe_media
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.render import FrameRenderer
+from sashimono.engine.render.renderer import MAX_SCENE_DEPTH
 
 SETTINGS = ProjectSettings(width=320, height=180, frame_rate=FrameRate(30))
 
@@ -345,6 +346,47 @@ def test_the_previous_object_copies_a_picture_the_camera_shot(
     assert _at(seen, 260, 90)[0] > 200
 
 
+def test_the_previous_object_past_the_reach_copies_what_the_camera_shot(
+    gl_context: OffscreenGLContext, red: MediaItem
+) -> None:
+    # 対象 1 のカメラが赤を撮り、そのすぐ上（範囲の外）の直前オブジェクトが赤を写す いつもの
+    # 重ねで描いた物と同じく、カメラの中で描いた物も外の一覧に残す 残さないと写しが消える
+    copy = _placed(
+        Clip(timeline_start=0, duration=10, source=PREVIOUS_OBJECT.create()), pos_x=100.0
+    )
+    flat = _render(gl_context, (red,), None, _object(red), copy)
+    seen = _render(gl_context, (red,), _camera(layers=1), _object(red), copy)
+    _same(seen, flat)
+    assert _at(seen, 260, 90)[0] > 200
+
+
+def test_a_camera_at_the_deepest_scene_leaves_its_pictures_drawn(
+    gl_context: OffscreenGLContext, red: MediaItem
+) -> None:
+    # 入れ子の上限の深さではカメラは撮れない 受け持つ赤を束ねたままにすると、どちらの道でも
+    # 描かれずに消える いつもの重ねへ戻して正面の絵で描く
+    project = _project((red,), ())
+    inner = None
+    for level in range(MAX_SCENE_DEPTH):
+        scene = new_scene(project, f"段{level}")
+        project = AddScene(scene).apply(project)
+        clips = (
+            (_camera(), _object(red))
+            if inner is None
+            else (Clip(timeline_start=0, duration=10, scene_id=inner),)
+        )
+        for index, clip in enumerate(clips):
+            track = Track(TrackKind.VIDEO, f"S{index + 1}")
+            project = InScene(scene.id, AddTrack(track)).apply(project)
+            project = InScene(scene.id, AddClip(track.id, clip)).apply(project)
+        inner = scene.id
+    track = Track(TrackKind.VIDEO, "V1")
+    project = AddTrack(track).apply(project)
+    project = AddClip(track.id, Clip(timeline_start=0, duration=10, scene_id=inner)).apply(project)
+    seen = _draw(gl_context, project)
+    assert _at(seen, 160, 90)[0] > 200
+
+
 def test_a_camera_inside_a_scene_keeps_the_outer_planes(
     gl_context: OffscreenGLContext, red: MediaItem, green: MediaItem
 ) -> None:
@@ -452,6 +494,21 @@ def test_a_group_flip_turns_the_placed_child_over(
     _same(seen, flat)
     assert _at(seen, 80, 90)[0] > 200
     assert _at(seen, 240, 90)[0] < 50
+
+
+def test_a_group_flip_turns_over_the_box_grown_by_the_effects(
+    gl_context: OffscreenGLContext, red: MediaItem
+) -> None:
+    # 領域拡張で右へ 40 広げた赤を、グループ制御の左右反転で裏返す いつもの重ねは広げた入れ物
+    # （140〜220）の中心で裏返し、赤は右半分へ移る 広げる前の入れ物で裏返すとその場に残る
+    grow = registry.require("expand_area").create(right=AnimatedValue(40.0))
+    grown = _object(red)
+    grown = replace(grown, effects=(grow, *grown.effects))
+    flat = _render(gl_context, (red,), None, _flipped_group(), grown)
+    seen = _render(gl_context, (red,), _camera(), _flipped_group(), grown)
+    _same(seen, flat)
+    assert _at(seen, 200, 90)[0] > 200
+    assert _at(seen, 160, 90)[0] < 50
 
 
 def test_a_cut_at_the_edge_of_the_reach_keeps_the_shape_below_the_camera(
