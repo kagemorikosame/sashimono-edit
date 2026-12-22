@@ -2038,12 +2038,15 @@ class FrameRenderer:
                     break
                 if shrink <= _SMALLEST_PLANE or not _touches_edge(layer, box):
                     # 半分ずつ縮めると、ちょうど収まる大きさより小さく描いてから広げることが
-                    # ある（画面の 2 倍の絵は 1/4 で描いて 4 倍に広げ、ぼやける） 収まった範囲から
-                    # ちょうど収まる倍率を出して、もう 1 度だけ描く
+                    # ある（画面の 2 倍の絵は 1/2 でちょうど端に触れ、1/4 で描いて 4 倍に広げて
+                    # ぼやける） 収まった範囲から、1 つ前の倍率でちょうど収まっていたと分かれば
+                    # そこへ戻して、もう 1 度だけ描く 2 のべき乗でない倍率（ちょうど収まる倍率）
+                    # にすると、画素が半端に混ざって AviUtl2 との差が増えた（probe9 m_big400_ref
+                    # 0.00 → 0.25）
                     fit = _fitting_shrink(layer, box, shrink) if shrink < 1.0 else shrink
-                    if fit <= shrink * 1.01:
+                    if fit < shrink * 2.0 * 0.999:
                         break
-                    shrink, fitted = fit, True
+                    shrink, fitted = shrink * 2.0, True
                     continue
                 shrink /= 2.0
             seen = self._object_seen
