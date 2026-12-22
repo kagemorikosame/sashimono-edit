@@ -440,6 +440,29 @@ def test_the_width_of_each_side_turns_with_it(
     assert moved.soft == expected
 
 
+@pytest.mark.parametrize(
+    ("anchor_z", "move_to_pivot", "tracked"),
+    [(512.0, True, False), (512.0, False, True), (0.0, True, True)],
+)
+def test_the_depth_from_the_centre_z_is_not_tracked(
+    anchor_z: float, move_to_pivot: bool, tracked: bool
+) -> None:
+    """中心を寄せると中心 Z だけ手前に置かれて絵が大きくなる（シェーダの depth）
+
+    位置の Z だけを見ると、Z 0・中心 Z 512 の 2 倍の絵を元の縁のまま追ってしまう
+    寄せないときは中心 Z だけでは大きさが変わらないので、今までどおり追う
+    """
+    values = {"scale": 100.0, "scale_x": 100.0, "scale_y": 100.0, "anchor_z": anchor_z}
+    step = EdgeStep(
+        number=lambda name: values.get(name, 0.0),
+        checked=lambda name: name == "move_to_pivot" and move_to_pivot,
+        pivot=lambda: (200.0, 200.0),
+        placed=(150.0, 150.0, 250.0, 250.0),
+    )
+    edges = PictureEdges((150.0, 150.0, 250.0, 250.0), (0.5, 0.5, 0.5, 0.5))
+    assert (transformed_edges(edges, step) is not None) is tracked
+
+
 @pytest.mark.parametrize("outer", [100.0, 50.0])
 @pytest.mark.parametrize("nesting", ["scene", "group"])
 def test_a_filled_scene_is_the_same_as_one_with_a_full_size_picture(
