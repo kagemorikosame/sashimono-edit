@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterator
 from dataclasses import replace
 
@@ -487,3 +488,107 @@ def test_a_layer_effect_without_change_matches_the_plain_layer(
         text(replace(layer(12.0, RED), effects=(blur(0.0),)), layer(4.0, WHITE)), gl_context
     )
     assert np.abs(plain - passed).max() <= 2
+
+
+@pytest.mark.parametrize("divisor", [2, 4])
+def test_a_preview_edge_reaches_the_zoomed_shadow_of_a_layer(
+    gl_context: OffscreenGLContext, divisor: int
+) -> None:
+    # 画質を落としたエッジ抽出（AviUtl2 と同じ効き方）は、丸める前の入れ物を画面の画素で
+    # 作った字で測る 層のエフェクトを掛けずに測ると、広げた影が入れ物の外になり、縮めた
+    # プレビューだけ影の輪郭の線が 1 本も出なかった（#645 のレビュー）
+    from sashimono.engine.render import FrameRenderer, RenderQuality
+
+    require_font()
+    width, height = 480, 240
+    shadow = registry.require("shadow").create(zoom=200.0, blur=0)
+    source = text(replace(layer(6.0, RED), effects=(shadow,)), size=AnimatedValue(80.0))
+    plain = text(layer(6.0, RED), size=AnimatedValue(80.0))
+    edge = registry.require("edge_detect").create(manner="aviutl", alpha_edges=True)
+
+    def rendered(placed: GeneratedSource, effects: tuple[Effect, ...], scale: int) -> np.ndarray:
+        project = Project.create(
+            ProjectSettings(width=width, height=height, frame_rate=FrameRate(30))
+        )
+        track = Track(kind=TrackKind.VIDEO, name="V1")
+        clip = Clip(0, 10, source=placed, effects=effects)
+        for command in (AddTrack(track), AddClip(track.id, clip)):
+            project = command.apply(project)
+        renderer = FrameRenderer(project, context=gl_context, quality=RenderQuality(scale))
+        try:
+            return renderer.render(0)[..., :3].astype(np.float64)
+        finally:
+            renderer.close()
+
+    # 影の無い字（と縁）の範囲の外にある線だけを比べる 字の中の線は縮めると画素の中の位置が
+    # 分からなくなり、この直しと関わりなく等倍とずれる
+    ys, xs = np.nonzero(rendered(plain, (), 1).max(axis=2) > 0)
+    left, top, right, bottom = xs.min() - 8, ys.min() - 8, xs.max() + 9, ys.max() + 9
+
+    def outside(image: np.ndarray, scale: int) -> float:
+        keep = np.ones(image.shape[:2], dtype=bool)
+        keep[top // scale : -(-bottom // scale), left // scale : -(-right // scale)] = False
+        return float(image[keep].sum()) * scale * scale
+
+    full = outside(rendered(source, (edge,), 1), 1)
+    light = outside(rendered(source, (edge,), divisor), divisor)
+    assert full > 255 * 1000
+    assert light == pytest.approx(full, rel=0.25)
+
+
+@pytest.mark.parametrize(
+    "limit",
+    [
+        # 等倍の層（一辺 200 画素 余白 6 画素）が絵だけで上限を超える
+        150,
+        # 等倍の層の絵は収まり、余白を縮めないと収まらない
+        205,
+    ],
+    ids=["絵が超える", "余白だけ縮む"],
+)
+def test_a_layer_too_large_only_for_measuring_is_not_reported(
+    gl_context: OffscreenGLContext, monkeypatch: pytest.MonkeyPatch, limit: int
+) -> None:
+    # 1/4 画質の表示の層（一辺 53 画素 余白 3 画素）は作業場に収まるのに、範囲を測る等倍の層
+    # だけが上限を超えるか、余白を縮めないと収まらないことがある 測る側がレポートへ
+    # 「掛けられなかった」「余白を縮めた」と残すと、掛けられた表示を見ている利用者に誤った
+    # 知らせが出る 余白を縮めた層は外側が欠けうるのに、その範囲をエッジ抽出に渡していた
+    # （#645 のレビュー） 測る側は何も残さず、測るのを止めて表示の範囲を使う
+    from sashimono.compat.aviutl.report import global_report
+    from sashimono.engine.render import FrameRenderer, RenderQuality, script_bake
+
+    require_font()
+    width, height = 480, 240
+    source = text(replace(layer(6.0, RED), effects=(blur(4.0),)), size=AnimatedValue(80.0))
+    edge = registry.require("edge_detect").create(manner="aviutl")
+    project = Project.create(ProjectSettings(width=width, height=height, frame_rate=FrameRate(30)))
+    track = Track(kind=TrackKind.VIDEO, name="V1")
+    for command in (
+        AddTrack(track),
+        AddClip(track.id, Clip(0, 10, source=source, effects=(edge,))),
+    ):
+        project = command.apply(project)
+    monkeypatch.setattr(script_bake, "BAKE_CANVAS_LIMIT", limit)
+    measured: list[object] = []
+    measure = FrameRenderer._exact_box
+
+    def recorded(
+        self: FrameRenderer,
+        clip: Clip,
+        image: np.ndarray,
+        effects: tuple[Effect, ...],
+        frame: int,
+    ) -> object:
+        box = measure(self, clip, image, effects, frame)
+        measured.append(box)
+        return box
+
+    monkeypatch.setattr(FrameRenderer, "_exact_box", recorded)
+    before = Counter(global_report.missing)
+    renderer = FrameRenderer(project, context=gl_context, quality=RenderQuality(4))
+    try:
+        renderer.render(0)
+    finally:
+        renderer.close()
+    assert Counter(global_report.missing) == before
+    assert measured == [None]

@@ -133,6 +133,7 @@
     "手ぶれ": "Camera shake",
     "材質設定": "Material",
     "目標サイズ固定視野角": "Dolly zoom (keep target size)",
-    "目標中心回転": "Orbit around target"
+    "目標中心回転": "Orbit around target",
+    "粒子化": "Disintegrate"
   }
 }

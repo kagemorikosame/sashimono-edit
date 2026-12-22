@@ -345,9 +345,10 @@ class TestTheThingsReviewFound:
         assert value.is_animated
 
     def test_a_dropped_setting_is_recorded(self) -> None:
-        # 効果を写せても、項目を落とせば見た目は変わる（震えるの角度）
-        _, report = _effects("震える\n振幅=8\n角度=45\n間隔=2")
-        assert any("震えるの項目: 角度" in line for line in report.lines())
+        # 効果を写せても、項目を落とせば見た目は変わる
+        # （振動の 複雑に振動 #604 で決まりを突き止めていない）
+        _, report = _effects("振動\nX=10\nY=10\nZ=0\n周期=1\n複雑に振動=1")
+        assert any("振動の項目: 複雑に振動" in line for line in report.lines())
 
     def test_structural_keys_are_not_recorded(self) -> None:
         # Group は並びの区切りで、値ではない 記録に出すと本当の穴が埋もれる
