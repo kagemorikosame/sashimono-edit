@@ -18,7 +18,15 @@ from sashimono.core.model import AnimatedValue, Clip, Effect, MediaItem
 from sashimono.effects import registry
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.render import FrameRenderer
-from tests.engine.test_camera_render import _at, _camera, _image, _object, _project, _render
+from tests.engine.test_camera_render import (
+    _at,
+    _camera,
+    _flipped_group,
+    _image,
+    _object,
+    _project,
+    _render,
+)
 
 
 @pytest.fixture(scope="module")
@@ -214,3 +222,16 @@ def test_planes_larger_than_the_screen_are_not_cut(
     width = int((seen[90, :, 0] > 128).sum())
     # 480 画素の板を 1024 / 3072 倍で撮ると 160 画素
     assert 150 <= width <= 170
+
+
+def test_cull_keeps_a_picture_flipped_by_its_group(
+    gl_context: OffscreenGLContext, red: MediaItem
+) -> None:
+    # グループ制御の左右反転は板の置き方に入る 四隅の並びが裏返ったまま表の向きを決めると、
+    # 反転しただけの正面の板が裏を向いたことになり、裏面を表示しないで消える
+    option = _effect("camera_option", cull=True)
+    child = _with(_object(red, scale=200.0, pos_x=40.0), option)
+    flat = _render(gl_context, (red,), None, _flipped_group(), child)
+    seen = _render(gl_context, (red,), _camera(), _flipped_group(), child)
+    assert _at(flat, 120, 90)[0] > 200
+    assert _at(seen, 120, 90)[0] > 200

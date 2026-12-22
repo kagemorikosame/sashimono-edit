@@ -47,6 +47,9 @@ _NARROWEST = 0.1
 #: 変形（固定の配置）のエフェクトの種類
 _TRANSFORM = "transform"
 
+#: 反転の効果の種類（固定の欄の 1 つ）
+_FLIP = "flip"
+
 
 def _number(params: Mapping[str, ParamValue], name: str, frame: int, default: float) -> float:
     value = params.get(name)
@@ -339,14 +342,27 @@ def _transform_matrix(
 
 
 def flat_effects(effects: Sequence[Effect]) -> tuple[tuple[Effect, ...], tuple[Effect, ...]]:
-    """エフェクトの並びを、板の絵を作る物と、板を 3D に置く物（固定の変形）に分ける
+    """エフェクトの並びを、板の絵を作る物と、板を 3D に置く物（固定の変形と、その後の反転）に分ける
 
     固定の変形は並びの最後（反転の後）に掛かり、絵を画面の中で動かすだけ 3D に置くときは
     その値を板の置き方に使い、絵からは外す 外さないと、動かした絵をもう一度動かす
     利用者が足した変形（固定でない物）は絵の中の動きとして残す
+
+    最初の固定の変形より後ろの固定の反転（当てたグループ制御の物）も、掛ける順のまま置き方に
+    回す 絵に残すと、子の配置より先にグループの反転が掛かり、右へ置いた子が左へ移らない
+    （いつもの重ねでは、子を置いた後に絵の入れ物の中心を軸に裏返す）
     """
-    flat = tuple(e for e in effects if not (e.fixed and e.kind == _TRANSFORM))
-    placing = tuple(e for e in effects if e.fixed and e.kind == _TRANSFORM and e.enabled)
+    first = next(
+        (index for index, e in enumerate(effects) if e.fixed and e.kind == _TRANSFORM), len(effects)
+    )
+
+    def placed(index: int, effect: Effect) -> bool:
+        return effect.fixed and (
+            effect.kind == _TRANSFORM or (effect.kind == _FLIP and index > first)
+        )
+
+    flat = tuple(e for index, e in enumerate(effects) if not placed(index, e))
+    placing = tuple(e for index, e in enumerate(effects) if placed(index, e) and e.enabled)
     return flat, placing
 
 
@@ -361,8 +377,31 @@ def plane_pose(
     """
     pose = np.eye(4)
     for effect in placing:
-        pose = _transform_matrix(effect.params, frame, box) @ pose
+        step = (
+            _flip_matrix(effect.params, box)
+            if effect.kind == _FLIP
+            else _transform_matrix(effect.params, frame, box)
+        )
+        pose = step @ pose
     return pose
+
+
+def _flip_matrix(
+    params: Mapping[str, ParamValue], box: tuple[float, float, float, float] | None
+) -> np.ndarray:
+    """反転 1 つを 4x4 の行列へ 絵の入れ物の中心を軸に裏返す（反転のシェーダと同じ）
+
+    入れ物は変形で動かない（いつもの重ねでも、置いた後の反転は元の入れ物の中心で裏返す）
+    """
+    left, top, right, bottom = box if box is not None else (0.0, 0.0, 0.0, 0.0)
+    matrix = np.eye(4)
+    if params.get("horizontal") is True:
+        matrix[0, 0] = -1.0
+        matrix[0, 3] = left + right
+    if params.get("vertical") is True:
+        matrix[1, 1] = -1.0
+        matrix[1, 3] = top + bottom
+    return matrix
 
 
 def plane_option(effects: Sequence[Effect], frame: int) -> tuple[str, bool]:

@@ -33,6 +33,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
+from sashimono.compat.aviutl.exo import LAYER_LIMIT
 from sashimono.compat.aviutl.report import CompatibilityReport, global_report
 from sashimono.compat.limits import read_limited, read_member
 from sashimono.compat.mapped import MappedObject, fitted_effect
@@ -835,6 +836,12 @@ def _map_item(item: dict[str, Any], log: CompatibilityReport) -> MappedObject | 
     keyframes = item.get("KeyFrames")
 
     if _preview_only(item):
+        return None
+    if whole(item.get("Layer"), 0) + 1 > LAYER_LIMIT:
+        # 置く側は番号の数だけトラックを作る（間の空いた番号も空のトラックにする） 上限が無いと
+        # Layer=999999999 の 1 つで 10 億本のトラックを作ろうとして止まる AviUtl の読み込み
+        # （exo.LAYER_LIMIT）と同じ上限で、その物だけを読まずに数える
+        log.note_missing(f"YMM4 のレイヤーの番号が大きすぎる（{LAYER_LIMIT} まで）")
         return None
     if name == "TransitionItem":
         return _transition(item, length, keyframes, log)

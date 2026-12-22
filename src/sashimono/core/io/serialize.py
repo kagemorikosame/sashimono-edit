@@ -85,6 +85,7 @@ __all__ = [
     "media_defaults_to_json",
     "project_from_dict",
     "project_to_dict",
+    "project_version",
     "save_project",
     "source_from_json",
     "source_to_json",
@@ -184,6 +185,10 @@ FORMAT_VERSION = 11
 #: 気付けるよう、**カメラ制御を持つ作品だけ** 12 で書いて「更新してください」で止める
 #: カメラの無い作品は 11 のまま書く（11 を読む版で開ける） 11 までのファイルはカメラを
 #: 持たないので、何も直さずに読める エイリアスのクリップも同じ決まりで版を選ぶ
+#: 同じ 12 で、変形の奥行き（Z・中心 Z）と傾ける順の効き方（``manner`` 同じく #592）も
+#: 描くようになった 11 までの本体はこの欄を知らずに奥行きを無視して描くので、カメラが無くても
+#: 既定の外の値（0 でない Z・中心 Z、標準でない効き方）を使う作品は 12 で書く
+#: （:func:`written_version`）
 CAMERA_FORMAT_VERSION = 12
 
 #: 読める一番新しい版
@@ -1075,11 +1080,68 @@ def style_guide_from_json(raw: object) -> StyleGuide:
     )
 
 
-def written_version(clips: Iterable[Clip]) -> int:
-    """``clips`` を書く版 カメラ制御があれば :data:`CAMERA_FORMAT_VERSION`、無ければ
-    :data:`FORMAT_VERSION`（:data:`CAMERA_FORMAT_VERSION` の説明）
+#: 版 12 で描くようになった変形の欄（#592） 0 でなければ 11 までの本体と違う絵になる
+_DEPTH_PARAMS = ("pos_z", "anchor_z")
+
+
+def _nonzero(value: ParamValue | None) -> bool:
+    """数の欄が 0 でない値を持つか キーフレームがあれば静止の値は使われないので見ない"""
+    if isinstance(value, AnimatedValue):
+        if value.keyframes:
+            return any(keyframe.value != 0.0 for keyframe in value.keyframes)
+        return value.static != 0.0
+    return isinstance(value, int | float) and not isinstance(value, bool) and value != 0
+
+
+def _uses_depth(effect: Effect) -> bool:
+    """版 12 で描くようになった変形の欄（:data:`_DEPTH_PARAMS` と傾ける順）を既定の外で使うか
+
+    切った効果も数える 11 までの本体で開いて入れ直すと、奥行きを無視した絵になる
+    傾ける順（``manner``）は X 軸と Y 軸の両方で傾けるときだけ絵を変えるので、そのときだけ
+    数える AviUtl2 から読んだ物はどれも ``aviutl`` を持ち、傾けない物まで 12 にすると、
+    11 を読む版で同じ絵になる作品まで開けなくなる
     """
-    return CAMERA_FORMAT_VERSION if any(clip.is_camera for clip in clips) else FORMAT_VERSION
+    if effect.kind != "transform":
+        return False
+    if any(_nonzero(effect.params.get(name)) for name in _DEPTH_PARAMS):
+        return True
+    manner = effect.params.get("manner")
+    return (
+        isinstance(manner, str)
+        and manner != "native"
+        and _nonzero(effect.params.get("rotation_x"))
+        and _nonzero(effect.params.get("rotation_y"))
+    )
+
+
+def written_version(clips: Iterable[Clip]) -> int:
+    """``clips`` を書く版 使った物で決まる一番低い版にする
+
+    カメラ制御か、変形の奥行きと傾ける順（:func:`_uses_depth`）を使えば
+    :data:`CAMERA_FORMAT_VERSION`、無ければ :data:`FORMAT_VERSION`
+    （:data:`CAMERA_FORMAT_VERSION` の説明） カメラの有無だけを見ると、カメラの無い作品で
+    奥へ置いた絵が 11 のまま書かれ、11 を読む版が奥行きを無視した絵を黙って書き出す
+    """
+    for clip in clips:
+        if clip.is_camera or any(
+            _uses_depth(effect) for effect in (*clip.effects, *clip.after_effects)
+        ):
+            return CAMERA_FORMAT_VERSION
+    return FORMAT_VERSION
+
+
+def project_version(project: Project) -> int:
+    """``project`` を書く版（:func:`written_version` 入れ子のシーンのクリップも見る）
+
+    保存の前に、上書きする作品が書く版より古いかを見る所（:func:`keep_pre_upgrade_copy`）も
+    使う 11 の作品にカメラを足して 12 で上書きするときも、前の版で開ける写しを残すため
+    """
+    return written_version(
+        clip
+        for timeline in (project.timeline, *(scene.timeline for scene in project.scenes))
+        for track in timeline.tracks
+        for clip in track.clips
+    )
 
 
 def project_to_dict(project: Project, *, base: Path | None = None) -> dict[str, Any]:
@@ -1097,12 +1159,7 @@ def project_to_dict(project: Project, *, base: Path | None = None) -> dict[str, 
         extra["credits"] = list(project.credits)
     return {
         "format": FORMAT_NAME,
-        "version": written_version(
-            clip
-            for timeline in (project.timeline, *(scene.timeline for scene in project.scenes))
-            for track in timeline.tracks
-            for clip in track.clips
-        ),
+        "version": project_version(project),
         "name": project.name,
         "settings": {
             "width": settings.width,
@@ -1326,16 +1383,20 @@ def too_large_to_save(project: Project, *, saved_at: Path | None = None) -> bool
 PRE_UPGRADE_SUFFIX = ".bak"
 
 
-def is_older_format(path: Path) -> bool:
-    """``path`` が今より古い形式の作品か 読めない・大きすぎる・作品でない物は偽"""
+def is_older_format(path: Path, writing: int = FORMAT_VERSION) -> bool:
+    """``path`` が ``writing`` の版より古い形式の作品か 読めない・大きすぎる・作品でない物は偽"""
     try:
-        return checked_older_format(path)
+        return checked_older_format(path, writing)
     except OSError:
         return False
 
 
-def checked_older_format(path: Path) -> bool:
-    """``path`` が今より古い形式の作品か 作品でない物（JSON でない など）は偽
+def checked_older_format(path: Path, writing: int = FORMAT_VERSION) -> bool:
+    """``path`` が書く版 ``writing``（:func:`project_version`）より古い形式の作品か
+    作品でない物（JSON でない など）は偽
+
+    書く版で比べる 今の一番低い版（:data:`FORMAT_VERSION`）とだけ比べると、11 の作品に
+    カメラを足して 12 で上書きするときに前の版で開ける写しを取らない
 
     読めなければ ``OSError``、作品の上限（:data:`PROJECT_SIZE_LIMIT`）を超えていれば
     ``OSError``（EFBIG） 読めないのを「古くない」と読むと、AI の保存が前の版で開ける写しを
@@ -1361,11 +1422,14 @@ def checked_older_format(path: Path) -> bool:
     # 整数が書いてあるときだけ古いとみなすと、版の番号の無い作品を AI が上書きしたときに
     # 前の版で開ける写しを取らずに今の形式で置き、前の版へ戻した人が開けなくなる（#639）
     version = root.get("version", 0)
-    return isinstance(version, int) and not isinstance(version, bool) and version < FORMAT_VERSION
+    return isinstance(version, int) and not isinstance(version, bool) and version < writing
 
 
-def keep_pre_upgrade_copy(path: Path, source: Path | None = None) -> Path | None:
-    """上書きしようとしているファイルが古い形式なら、横に ``名前.sme.bak`` として写しを残す
+def keep_pre_upgrade_copy(
+    path: Path, source: Path | None = None, *, writing: int = FORMAT_VERSION
+) -> Path | None:
+    """上書きしようとしているファイルが書く版 ``writing`` より古い形式なら、横に
+    ``名前.sme.bak`` として写しを残す ``writing`` は書く作品の版（:func:`project_version`）
 
     写した場所を返す 古い形式でない・読めない・無いなら何もしない
     自動更新で新しい版にしたあと、前の版へ戻した人のため 古い版は新しい形式を開けない
@@ -1378,7 +1442,7 @@ def keep_pre_upgrade_copy(path: Path, source: Path | None = None) -> Path | None
     """
     path = Path(path)
     origin = Path(source) if source is not None else path
-    if not is_older_format(origin):
+    if not is_older_format(origin, writing):
         return None
     copy = path.with_name(path.name + PRE_UPGRADE_SUFFIX)
     # 新しく作った仮のファイルへ写して名前を付け替える（#327） copy2 は写す先を開いて

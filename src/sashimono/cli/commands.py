@@ -70,6 +70,7 @@ from sashimono.core.io.serialize import (
     json_text,
     keep_pre_upgrade_copy,
     load_project,
+    project_version,
     save_project,
 )
 from sashimono.core.relink import missing_media
@@ -428,7 +429,9 @@ def _write(host: HeadlessHost, target: _Target) -> None:
         # 古い形式の作品を今の形式で上書きしたら、上げる前の写しも残す（画面の保存と同じ）
         # 前の版へ戻した人が開けるように 写せなくても保存は止めない（前の作品は残してある）
         with contextlib.suppress(OSError):
-            keep_pre_upgrade_copy(target.path, target.kept)
+            keep_pre_upgrade_copy(
+                target.path, target.kept, writing=project_version(host.document.project)
+            )
     target.written = True
     host.mark_saved(target.path)
 

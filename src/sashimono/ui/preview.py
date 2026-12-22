@@ -1020,11 +1020,14 @@ class PreviewWidget(QOpenGLWidget):
         located = timeline.locate_clip(clip.id)
         if located is None:
             return None
-        found = controlling_camera(timeline.picture_tracks(), located[0].id, self._frame)
-        if found is None:
-            return None
+        # 描く側と同じく、映るカメラだけを候補にする（本数は並びのまま数える） 近いカメラを
+        # 選んでから映るかを見ると、手前のミュートしたカメラが奥の撮るカメラを隠し、描いた絵と
+        # 違う平らな枠が出る
         drawn = {track.id for track in timeline.active_picture_tracks()}
-        return found[1] if found[0].id in drawn else None
+        found = controlling_camera(
+            timeline.picture_tracks(), located[0].id, self._frame, drawn=drawn
+        )
+        return None if found is None else found[1]
 
     def _camera_outline(
         self,
