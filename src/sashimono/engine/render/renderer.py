@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import math
 from collections import OrderedDict
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from fractions import Fraction
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -49,7 +50,7 @@ from sashimono.effects.easing import ease
 from sashimono.effects.sources import CAMERA, PREVIOUS_OBJECT, PROPS_KIND
 from sashimono.engine.audio_shapes import spectrum_window
 from sashimono.engine.cache.proxy import ProxyStore
-from sashimono.engine.camera3d import camera_view, flat_effects, plane_option
+from sashimono.engine.camera3d import CameraView, camera_view, flat_effects, plane_option
 from sashimono.engine.decode import AudioDecoder, ProbeError, VideoDecoder
 from sashimono.engine.decode.image import read_image
 from sashimono.engine.gpu import (
@@ -71,7 +72,7 @@ from sashimono.engine.gpu.projection import project
 from sashimono.engine.lighting import gloss_of, scene_bloom, scene_lighting
 from sashimono.engine.motion_shapes import TrailPaths
 from sashimono.engine.render.backdrop import BLACK, CHECKER_ROWS, Backdrop
-from sashimono.engine.render.camera import CameraStage
+from sashimono.engine.render.camera import CameraStage, screen_box
 from sashimono.engine.render.groups import grouped
 from sashimono.engine.render.invalidate import image_paths
 from sashimono.engine.render.moving_text import MAX_SPRITE_SCREENS, Sprite, SpriteShelf, spot_of
@@ -369,6 +370,41 @@ _CLOCK_SHAPES = frozenset({"concentration", "starfield", "motion_trail", "wavefo
 _is_generated = is_generated
 
 
+#: 画面より大きな板の絵を縮めて描き直す下限 これより大きな物は端が切れたまま板にする
+_SMALLEST_PLANE = 1.0 / 8.0
+
+
+def _shrunk(scale: float) -> Effect:
+    """画面の中央を支点に ``scale`` 倍へ縮める変形（板の絵を合成先へ収めるため）"""
+    definition = registry.get("transform")
+    params = definition.default_params() if definition is not None else {}
+    params["scale"] = AnimatedValue(scale * 100.0)
+    return Effect(kind="transform", params=params)
+
+
+def _fitting_shrink(layer: Compositor, box: _Box, shrink: float) -> float:
+    """``shrink`` 倍で描いて端に掛からなかった中身（``box``）が、ちょうど収まる倍率
+
+    縮める変形は画面の中央を支点にするので、中央から各辺までの長さは倍率に比例する
+    """
+    centre_x, centre_y = layer.width / 2.0, layer.height / 2.0
+    left, top, right, bottom = box
+    reach = max(
+        (centre_x - left) / centre_x,
+        (right - centre_x) / centre_x,
+        (centre_y - top) / centre_y,
+        (bottom - centre_y) / centre_y,
+        1e-6,
+    )
+    return min(shrink / reach, 1.0)
+
+
+def _touches_edge(layer: Compositor, box: _Box) -> bool:
+    """描いた絵（中身の範囲 ``box``）が合成先の端に掛かったか（切れているかもしれない）"""
+    left, top, right, bottom = box
+    return left <= 0 or top <= 0 or right >= layer.width or bottom >= layer.height
+
+
 def _source_time(clip: Clip, media: MediaItem, frame: int, rate: FrameRate) -> Fraction:
     """``clip`` を ``frame`` に描くとき、素材のどの時刻を読むか
 
@@ -515,6 +551,18 @@ class RenderQuality:
 FULL_QUALITY = RenderQuality(1)
 
 
+@dataclass(frozen=True, slots=True)
+class _Shot:
+    """カメラ制御が板にする物 1 つ（:meth:`FrameRenderer._camera_targets`）"""
+
+    track: Track
+    clip: Clip
+    #: 1 枚にまとめるグループ制御が受け持つトラック（グループごと 1 枚の板にする）
+    members: tuple[Track, ...]
+    #: 切り抜く形にする、並びのすぐ下の物（``clip_to_below`` のときだけ）
+    below: tuple[Track, Clip] | None
+
+
 @dataclass(slots=True)
 class _Made:
     """作って覚えた絵 1 枚ぶん（:meth:`FrameRenderer._generate`）"""
@@ -623,13 +671,18 @@ class FrameRenderer:
         self._trail_paths = TrailPaths()
         #: クリップごとのレイヤー番号（スクリプトの ``obj.layer``） プロジェクトごとに 1 度数える
         self._layer_numbers: tuple[Project, dict[int, int], dict[ClipId, int]] | None = None
-        #: カメラ制御の板を集めて奥行きで描く係（#592） 使うまで GL の物を作らない
-        self._camera = CameraStage()
         #: 読んだモデルファイル（#592） 同じファイルをコマごとに読み直さない
         self._models = ModelStore()
         #: モデルの材質の絵（パスと合成の符号化ごと）と、絵を持たない立体に貼る白
         self._solid_textures: dict[tuple[str, bool], Texture] = {}
         self._white: Texture | None = None
+        #: カメラ制御の板を集めて奥行きで描く係（#592） 入れ子の深さごとに持つ
+        #: 1 つを使い回すと、板にしたシーンの中のカメラが外のカメラの集めた板と置き場を消す
+        self._cameras: dict[int, CameraStage] = {}
+        #: カメラ制御の板を描いている間に、描いたクリップの入れ物（``u_object`` 合成の画素）
+        #: を覚える 板の変形の支点を、切り抜いた後の中身ではなく元の入れ物で決めるため
+        self._seeing_objects = False
+        self._object_seen: tuple[ClipId, tuple[float, float, float, float] | None] | None = None
         #: カメラ制御で撮るか 偽ならカメラ制御を無いものとして、受け持つ物を平らに描く
         #: （プレビューの「正面から見た絵」） 書き出しは作り直さずに使うので必ず真
         self._camera_view = True
@@ -860,6 +913,10 @@ class FrameRenderer:
         depth: int,
     ) -> None:
         """:meth:`_compose_tracks` が選んだクリップを下から重ねる"""
+        if not self._camera_view:
+            # 正面から見る表示ではカメラ制御を無いものとして通す 並びから外しておけば、
+            # カメラを挟んだ切り抜き（下の形と上のクリップ）もいつもどおりつながる
+            visible = [entry for entry in visible if not entry[2].is_camera]
         below: Compositor | None = None
         drawn_tracks = {track.id for track in tracks}
         #: 1 枚の絵にまとめて描いたトラック 外の重ねでは描かない
@@ -869,17 +926,26 @@ class FrameRenderer:
                 continue
             if clip.is_camera:
                 # カメラ制御は自分では描かない 受け持つトラックの絵を板にして 3D に置き、
-                # ここで 1 枚の絵として重ねる 正面から見る表示では無いものとして通す
-                if self._camera_view:
-                    targets = self._camera_targets(tracks, track, frame)
-                    bundled.update(other.id for other in targets)
-                    self._draw_camera(track, clip, targets, frame, rate, depth)
+                # ここで 1 枚の絵として重ねる
+                shots = self._camera_targets(track, frame, visible, drawn_tracks)
+                for shot in shots:
+                    bundled.add(shot.track.id)
+                    bundled.update(member.id for member in shot.members)
+                self._draw_camera(track, clip, shots, frame, rate, depth, drawn_tracks)
                 below = None
                 continue
             if stands_in_3d(clip):
                 # 立体（立方体・球体・簡易変形・小物・モデル）はカメラ制御が無くても、
                 # 既定のカメラで撮った絵にする（AviUtl2 もカメラ制御の無いレイヤーで立体に描いた）
-                self._draw_camera(track, _lone_camera(clip), [track], frame, rate, depth)
+                self._draw_camera(
+                    track,
+                    _lone_camera(clip),
+                    [_Shot(track, clip, (), None)],
+                    frame,
+                    rate,
+                    depth,
+                    drawn_tracks,
+                )
                 below = None
                 continue
             if clip.is_group:
@@ -892,13 +958,7 @@ class FrameRenderer:
                         for other in tracks
                         if group_reaches(self._picture_order, track.id, clip, other.id)
                     ]
-                    groups = [
-                        (group_track, group)
-                        for group_track, group in controlling_groups(
-                            self._picture_order, track.id, frame
-                        )
-                        if group_track.id in drawn_tracks and not group_as_one(group)
-                    ]
+                    groups = self._applied_groups(track.id, frame, drawn_tracks)
                     bundled.update(other.id for other in targets)
                     self._draw_group(track, clip, targets, groups, frame, rate, depth)
                 below = None
@@ -913,11 +973,7 @@ class FrameRenderer:
                 self._draw_filter(track, clip, frame, rate, depth)
                 below = None
                 continue
-            groups = [
-                (group_track, group)
-                for group_track, group in controlling_groups(self._picture_order, track.id, frame)
-                if group_track.id in drawn_tracks and not group_as_one(group)
-            ]
+            groups = self._applied_groups(track.id, frame, drawn_tracks)
             original = clip
             if groups:
                 clip = grouped(original, groups, frame)
@@ -937,6 +993,23 @@ class FrameRenderer:
             # それらを挟んだときに AviUtl がどれを写すかは測っていない
             self._drawn.append((track, clip))
 
+    def _applied_groups(
+        self, track_id: TrackId, frame: int, drawn: Collection[TrackId]
+    ) -> list[tuple[Track, Clip]]:
+        """``track_id`` の絵へ 1 本ずつ掛けるグループ制御 近い物から
+
+        受け持つ本数は描かない物も含めた並び（``_picture_order``）で数え、当てるのは
+        ``drawn``（描くトラック ミュートやソロで外れた物を除く）の制御だけ 1 枚にまとめる
+        物はここでは当てない（受け持つトラックを 1 枚に描いてから掛ける :meth:`_draw_group`）
+        いつもの重ねもカメラ制御の板もここを通る 片方だけで絞ると、ミュートしたグループ制御が
+        カメラの中でだけ効く
+        """
+        return [
+            (group_track, group)
+            for group_track, group in controlling_groups(self._picture_order, track_id, frame)
+            if group_track.id in drawn and not group_as_one(group)
+        ]
+
     def _draw_trail(
         self,
         track: Track,
@@ -950,6 +1023,16 @@ class FrameRenderer:
 
         1 フレーム前ほど濃く、強さの累乗で薄れる クリップの頭より前は描かない
         エフェクトはフレームごとに独立して描けるので、前のフレームを描き直せば済む
+        """
+        for earlier, faded in self._trail_samples(clip, groups, frame):
+            self._draw_clip(track, faded, earlier, rate, depth)
+
+    def _trail_samples(
+        self, clip: Clip, groups: Sequence[tuple[Track, Clip]], frame: int
+    ) -> Iterator[tuple[int, Clip]]:
+        """残像の前のフレームの絵（時刻と、そのときの置き方で薄くしたクリップ） 古い物から
+
+        カメラ制御の板も同じ物を使う 板では前のフレームの絵をそのときの置き方で別の板にする
         """
         current = grouped(clip, groups, frame)
         trail = next((e for e in current.effects if e.enabled and e.kind == "after_image"), None)
@@ -972,7 +1055,7 @@ class FrameRenderer:
                 effects=tuple(e for e in sample.effects if e.kind != "after_image"),
                 opacity=AnimatedValue(sample.opacity.at(earlier - sample.timeline_start) * weight),
             )
-            self._draw_clip(track, faded, earlier, rate, depth)
+            yield earlier, faded
 
     def _draw_transition(
         self, tracks: list[Track], clip: Clip, frame: int, rate: FrameRate, depth: int
@@ -1273,13 +1356,15 @@ class FrameRenderer:
             self._script_baker.release()
             if self._grab is not None:
                 self._grab.release()
-            self._camera.release()
             for texture in self._solid_textures.values():
                 texture.release()
             self._solid_textures.clear()
             if self._white is not None:
                 self._white.release()
                 self._white = None
+            for stage in self._cameras.values():
+                stage.release()
+            self._cameras.clear()
             for nested in (*self._nested.values(), *self._layers.values()):
                 nested.release()
             self._nested.clear()
@@ -1361,6 +1446,7 @@ class FrameRenderer:
             return
 
         placement = self._media_placement(clip, texture)
+        self._see_object(clip, image, placement)
         if not self._effects.has_work(gpu_effects):
             # エフェクトが無ければ中間バッファを通さない 全画面のパスが 1 回
             # 増えるだけで、エフェクト無しのクリップでも再生の余裕が削られる
@@ -1674,6 +1760,7 @@ class FrameRenderer:
             float(texture.width),
             float(texture.height),
         )
+        self._see_object(clip, image, placed)
         if not self._effects.has_work(gpu_effects):
             self._compositor.draw(texture, placement=placed, opacity=opacity, blend=clip.blend_mode)
             return
@@ -1764,36 +1851,79 @@ class FrameRenderer:
         group = grouped(group, groups, frame)
         self._draw_nested(track, group, nested, frame - group.timeline_start, rate)
 
-    def _camera_targets(self, tracks: list[Track], camera: Track, frame: int) -> list[Track]:
-        """カメラ制御が板にして撮るトラック
+    def _camera_targets(
+        self,
+        camera: Track,
+        frame: int,
+        visible: list[tuple[int, Track, Clip]],
+        drawn: Collection[TrackId],
+    ) -> list[_Shot]:
+        """カメラ制御が板にして撮る物 下から
 
-        下の絵へ掛ける物（フィルタ・場面切り替え）と、ほかの物を受け持つ制御は板にしない
-        それらはいつもの重ねの道で、カメラの絵を含む下の絵へ掛かる
+        選ぶのは ``visible``（いつもの重ねが描く物 場面切り替えの前の場面では、頭より前に
+        始まった物だけ）から いつもの重ねとカメラで描く物の条件を分けると、前の場面に後の
+        場面の絵が入るような食い違いが出る
+        下の絵へ掛ける物（フィルタ・場面切り替え）と、1 本ずつに掛けるグループ制御・ほかの
+        カメラ制御は板にしない それらはいつもの重ねの道で、カメラの絵を含む下の絵へ掛かる
+        1 枚にまとめるグループ制御は、受け持つトラックごと 1 枚の板にする 受け持つ物を
+        別々に撮ると、外の重ねでグループがもう 1 度描き、動かしたカメラの絵に正面の絵が重なる
         """
-        found: list[Track] = []
-        for other in tracks:
-            if other.id == camera.id or not camera_reaches(
-                self._picture_order, camera.id, frame, other.id
+        order = self._picture_order
+        members: dict[TrackId, tuple[Track, ...]] = {}
+        held: set[TrackId] = set()
+        for _, track, clip in visible:
+            if clip.is_group and group_as_one(clip) and track.id not in held:
+                inside = tuple(
+                    other
+                    for _, other, _ in visible
+                    if group_reaches(order, track.id, clip, other.id)
+                )
+                members[track.id] = inside
+                held.update(other.id for other in inside)
+        shots: list[_Shot] = []
+        previous = -2
+        for position, (_, other, clip) in enumerate(visible):
+            if (
+                other.id == camera.id
+                or other.id in held
+                or not camera_reaches(order, camera.id, frame, other.id, drawn=drawn)
             ):
                 continue
-            clip = other.clip_at(frame)
-            if clip is None or not clip.enabled or not self._project.draws_picture(other, clip):
-                continue
-            if clip.is_filter or clip.controls_others:
+            if clip.is_filter or (clip.controls_others and other.id not in members):
                 continue
             if clip.source is not None and clip.source.kind == "transition":
                 continue
-            found.append(other)
-        return found
+            # 切り抜く相手は、いつもの重ねと同じく並びのすぐ下に描いた物 間にフィルタや
+            # まとめた絵があれば、いつもの重ねでも相手は無い（何も描かない）
+            below = (
+                (shots[-1].track, shots[-1].clip)
+                if clip.clip_to_below
+                and shots
+                and previous == position - 1
+                and not shots[-1].members
+                else None
+            )
+            shots.append(_Shot(other, clip, members.get(other.id, ()), below))
+            previous = position
+        return shots
+
+    def _camera_stage(self, depth: int) -> CameraStage:
+        """入れ子の深さ ``depth`` のカメラ制御が板を集める係"""
+        stage = self._cameras.get(depth)
+        if stage is None:
+            stage = CameraStage()
+            self._cameras[depth] = stage
+        return stage
 
     def _draw_camera(
         self,
         track: Track,
         camera: Clip,
-        targets: list[Track],
+        shots: list[_Shot],
         frame: int,
         rate: FrameRate,
         depth: int,
+        drawn: Collection[TrackId],
     ) -> None:
         """カメラ制御 受け持つトラックの絵を 1 本ずつ板にし、3D に置いて撮ってから重ねる
 
@@ -1807,82 +1937,17 @@ class FrameRenderer:
         local = frame - camera.timeline_start
         view = camera_view(camera.source.params, local, resolution, camera.effects)
         layer = self._layer("camera", depth)
-        stage = self._camera
+        stage = self._camera_stage(depth)
         stage.begin()
-        for order, target in enumerate(targets):
-            clip = target.clip_at(frame)
-            if clip is None:
-                continue
-            groups = [
-                (group_track, group)
-                for group_track, group in controlling_groups(self._picture_order, target.id, frame)
-                if not group_as_one(group)
-            ]
-            if groups:
-                clip = grouped(clip, groups, frame)
-            flat, placing = flat_effects(clip.effects)
-            own = frame - clip.timeline_start
-            facing, cull = plane_option(clip.effects, own)
-            gloss = gloss_of(clip.effects, own)
-            if solid_kind(clip) is not None:
-                solid = self._solid(clip, own, rate)
-                if solid is not None:
-                    vertices, parts = solid
-                    stage.add_solid(
-                        placing,
-                        own,
-                        order,
-                        vertices,
-                        parts,
-                        gloss=gloss,
-                        cull=cull,
-                        self_lit=_self_lit(clip),
-                    )
-                continue
-            shape = shape_of(clip.effects)
-            picture = replace(clip, effects=flat, blend_mode=BlendMode.NORMAL, clip_to_below=False)
-            # 板の絵は画面の大きさの合成先に描く 画面より大きな物（奥へ置いて小さく撮る大きな
-            # 板など）は端で切れるので、切れたら縮めて描き直し、置くときに同じだけ広げる
-            # 中身の範囲は 1 回だけ測り、板にする所へ渡す（測るたびに GPU を待つ）
-            shrink = 1.0
-            while True:
-                drawn = (
-                    picture if shrink == 1.0 else replace(picture, effects=(*flat, _shrunk(shrink)))
-                )
-                self._draw_into(layer, target, drawn, frame, rate, depth)
-                box = layer.content_box()
-                if box is None or shrink <= _SMALLEST_PLANE or not _touches_edge(layer, box):
-                    break
-                shrink /= 2.0
-            if box is None:
-                continue
-            if shape is not None:
-                stage.add_shape(
-                    layer,
-                    placing,
-                    own,
-                    resolution,
-                    order,
-                    shape_vertices(shape, own, placing),
-                    box=box,
-                    shrink=shrink,
-                    gloss=gloss,
-                    cull=cull,
-                )
-                continue
-            stage.add(
-                layer,
-                placing,
-                own,
-                resolution,
-                order,
-                view=view,
-                shrink=shrink,
-                facing=facing,
-                cull=cull,
-                gloss=gloss,
-                box=box,
-            )
+        # 直前オブジェクトが写す「すぐ下に描いた物」は板の中でも数える 板を描き終えたら
+        # 外の一覧へ戻す（カメラより下に描いた物から続けて数える）
+        outer_drawn = self._drawn
+        self._drawn = list(outer_drawn)
+        try:
+            for order, shot in enumerate(shots):
+                self._shoot(stage, layer, shot, order, frame, rate, depth, drawn, view)
+        finally:
+            self._drawn = outer_drawn
         nested = self._nested_layer(depth + 1)
         nested.begin((0.0, 0.0, 0.0, 0.0))
         blur = camera.source.params.get("depth_blur")
@@ -1949,6 +2014,209 @@ class FrameRenderer:
             )
             self._solid_textures[key] = texture
         return texture.handle
+
+    def _shoot(
+        self,
+        stage: CameraStage,
+        layer: Compositor,
+        shot: _Shot,
+        order: int,
+        frame: int,
+        rate: FrameRate,
+        depth: int,
+        drawn: Collection[TrackId],
+        view: CameraView,
+    ) -> None:
+        """カメラが撮る物 1 つを板にする いつもの重ねと同じ条件（当てるグループ制御・
+        切り抜き・残像・1 枚にまとめるグループ）をここで板の作り方へ移す
+        """
+        resolution = self._project.settings.resolution
+        target = shot.track
+        groups = self._applied_groups(target.id, frame, drawn)
+        clip = grouped(shot.clip, groups, frame) if groups else shot.clip
+        if shot.clip.clip_to_below:
+            if shot.below is None:
+                return
+            # 切り抜く形は下の絵の形 いつもの重ねと同じく、下も上も描画の欄まで当てた平らな絵で
+            # 切り、画面の面（奥行き 0）の板にする 既定のカメラならいつもの絵と同じになる
+            # 固定の変形を外して切ると、下と上で置き方が違うときに切る所がずれる
+            below_track, below_clip = shot.below
+            below_groups = self._applied_groups(below_track.id, frame, drawn)
+            if below_groups:
+                below_clip = grouped(below_clip, below_groups, frame)
+            shape = self._capture(below_track, below_clip, frame, rate, depth)
+            self._paint(layer, lambda: self._draw_clipped(target, clip, frame, rate, depth, shape))
+            stage.add(layer, (), 0, resolution, order)
+            self._drawn.append((target, clip))
+            return
+        if not shot.members and solid_kind(clip) is not None:
+            # 自分で形を持つ物（ランダム小物配置・モデルファイル）は絵を描かずに頂点で置く
+            own = frame - clip.timeline_start
+            solid = self._solid(clip, own, rate)
+            if solid is not None:
+                _, placing = flat_effects(clip.effects)
+                _, cull = plane_option(clip.effects, own)
+                vertices, parts = solid
+                stage.add_solid(
+                    placing,
+                    own,
+                    order,
+                    vertices,
+                    parts,
+                    gloss=gloss_of(clip.effects, own),
+                    cull=cull,
+                    self_lit=_self_lit(clip),
+                )
+                self._drawn.append((target, clip))
+            return
+        if not shot.members:
+            # 残像は前のフレームの絵を、そのときの置き方で別の板にする（いつもの重ねと同じく
+            # 自分より先に描く） 今の置き方の板に重ねると、動いた跡が残らない
+            for earlier, faded in self._trail_samples(shot.clip, groups, frame):
+                flat, placing = flat_effects(faded.effects)
+                self._plane(
+                    stage,
+                    layer,
+                    target,
+                    replace(faded, effects=flat, blend_mode=BlendMode.NORMAL),
+                    placing,
+                    earlier,
+                    rate,
+                    depth,
+                    order,
+                    view,
+                )
+        flat, placing = flat_effects(clip.effects)
+        picture = replace(clip, effects=flat, blend_mode=BlendMode.NORMAL)
+        self._plane(
+            stage, layer, target, picture, placing, frame, rate, depth, order, view, shot.members
+        )
+        if not shot.members:
+            self._drawn.append((target, clip))
+
+    def _plane(
+        self,
+        stage: CameraStage,
+        layer: Compositor,
+        track: Track,
+        picture: Clip,
+        placing: Sequence[Effect],
+        frame: int,
+        rate: FrameRate,
+        depth: int,
+        order: int,
+        view: CameraView,
+        members: tuple[Track, ...] = (),
+    ) -> None:
+        """固定の変形を外した ``picture`` を ``layer`` に描き、``placing`` で置く板にする
+
+        ``members`` があれば 1 枚にまとめるグループ制御で、受け持つトラックを 1 枚に描く
+        板の絵は画面の大きさの合成先に描く 画面より大きな物（素材の画素で置いた大きな絵を
+        縮めて置く物・奥へ置いて小さく撮る大きな板など）は端で切れるので、切れたら縮めて
+        描き直し、置くときに同じだけ広げる 中身の範囲は 1 回だけ測り、板にする所へ渡す
+        （測るたびに GPU を待つ）
+        """
+        resolution = self._project.settings.resolution
+        shrink = 1.0
+        # 板の中の入れ子のシーンにもカメラがあると、そちらもここを通る 外の覚えを戻す
+        outer_seeing, outer_seen = self._seeing_objects, self._object_seen
+        self._seeing_objects = True
+        try:
+            fitted = False
+            while True:
+                drawn = (
+                    picture
+                    if shrink == 1.0
+                    else replace(picture, effects=(*picture.effects, _shrunk(shrink)))
+                )
+                self._object_seen = None
+                if members:
+                    self._paint(
+                        layer,
+                        partial(
+                            self._draw_group, track, drawn, list(members), [], frame, rate, depth
+                        ),
+                    )
+                else:
+                    self._draw_into(layer, track, drawn, frame, rate, depth)
+                box = layer.content_box()
+                if fitted or box is None:
+                    break
+                if shrink <= _SMALLEST_PLANE or not _touches_edge(layer, box):
+                    # 半分ずつ縮めると、ちょうど収まる大きさより小さく描いてから広げることが
+                    # ある（画面の 2 倍の絵は 1/4 で描いて 4 倍に広げ、ぼやける） 収まった範囲から
+                    # ちょうど収まる倍率を出して、もう 1 度だけ描く
+                    fit = _fitting_shrink(layer, box, shrink) if shrink < 1.0 else shrink
+                    if fit <= shrink * 1.01:
+                        break
+                    shrink, fitted = fit, True
+                    continue
+                shrink /= 2.0
+            seen = self._object_seen
+        finally:
+            self._seeing_objects, self._object_seen = outer_seeing, outer_seen
+        if box is None:
+            return
+        # 入れ物は縮める前の値（変形より前に決まる） 自分の絵の物だけを使う 入れ子のシーンや
+        # スクリプトの中で描いた別のクリップの入れ物を使うと、支点が中の物の所になる
+        pivot = (
+            screen_box(layer, seen[1], resolution)
+            if seen is not None and seen[0] == picture.id and seen[1] is not None
+            else None
+        )
+        own = frame - picture.timeline_start
+        # カメラ制御オプションと材質設定は板の絵を作る側（固定の変形でない物）に残っている
+        facing, cull = plane_option(picture.effects, own)
+        shape = shape_of(picture.effects)
+        if shape is not None:
+            # 立方体・球体・簡易変形は描いた絵を形の面に貼る
+            stage.add_shape(
+                layer,
+                placing,
+                own,
+                resolution,
+                order,
+                shape_vertices(shape, own, placing),
+                box=box,
+                shrink=shrink,
+                gloss=gloss_of(picture.effects, own),
+                cull=cull,
+            )
+            return
+        stage.add(
+            layer,
+            placing,
+            own,
+            resolution,
+            order,
+            view=view,
+            shrink=shrink,
+            facing=facing,
+            cull=cull,
+            gloss=gloss_of(picture.effects, own),
+            box=box,
+            pivot=pivot,
+        )
+
+    def _paint(self, layer: Compositor, draw: Callable[[], None]) -> None:
+        """空にした ``layer`` を合成先にして ``draw`` を描く"""
+        outer = self._compositor
+        self._compositor = layer
+        try:
+            layer.begin((0.0, 0.0, 0.0, 0.0))
+            draw()
+        finally:
+            self._compositor = outer
+
+    def _see_object(
+        self, clip: Clip, image: np.ndarray, placement: Placement, bounds: Frame | None = None
+    ) -> None:
+        """カメラ制御の板を描いている間だけ、``clip`` の入れ物（合成の画素）を覚える"""
+        if not self._seeing_objects:
+            return
+        if bounds is None:
+            bounds = _placed_bounds(self._object_box_of(clip, image), image, placement)
+        self._object_seen = (clip.id, bounds)
 
     def _draw_nested(
         self, track: Track, clip: Clip, nested: Compositor, local_frame: int, rate: FrameRate
@@ -3342,18 +3610,6 @@ class FrameRenderer:
         return texture
 
 
-#: 板の絵を縮めて描くときの下限（1/8 まで 画面の 8 倍の物まで切らずに撮れる）
-_SMALLEST_PLANE = 1.0 / 8.0
-
-
-def _shrunk(scale: float) -> Effect:
-    """画面の中央を支点に ``scale`` 倍へ縮める変形（板の絵を合成先へ収めるため）"""
-    definition = registry.get("transform")
-    params = definition.default_params() if definition is not None else {}
-    params["scale"] = AnimatedValue(scale * 100.0)
-    return Effect(kind="transform", params=params)
-
-
 def _self_lit(clip: Clip) -> bool:
     """光源が無くても陰を付けるか ランダム小物配置の球形だけ（AviUtl2 の見え方）"""
     source = clip.source
@@ -3377,9 +3633,3 @@ def _lone_camera(clip: Clip) -> Clip:
         effects=(),
         opacity=AnimatedValue(1.0),
     )
-
-
-def _touches_edge(layer: Compositor, box: tuple[int, int, int, int]) -> bool:
-    """描いた絵（中身の範囲 ``box``）が合成先の端に掛かったか（切れているかもしれない）"""
-    left, top, right, bottom = box
-    return left <= 0 or top <= 0 or right >= layer.width or bottom >= layer.height

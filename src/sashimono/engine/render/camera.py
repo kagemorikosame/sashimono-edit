@@ -29,7 +29,7 @@ from sashimono.engine.lighting import Bloom, Lighting
 #: 標準は影の絵を半分の細かさにして、縁が倍ほど柔らかく粗くなる
 QUALITY = {"standard": (1024, 0, 48), "high": (2048, 0, 160)}
 
-__all__ = ["CameraStage"]
+__all__ = ["CameraStage", "screen_box"]
 
 
 class CameraStage:
@@ -102,7 +102,7 @@ class CameraStage:
         ``vertices`` は形の座標（絵の中央が原点）の頂点 置き方は板と同じ固定の変形で決める
         """
         buffer = self._capture(layer, box)
-        placed_box = _placed_box(layer, box, resolution, shrink)
+        placed_box = screen_box(layer, box, resolution, shrink)
         centre = np.eye(4)
         centre[0, 3] = (placed_box[0] + placed_box[2]) / 2.0
         centre[1, 3] = (placed_box[1] + placed_box[3]) / 2.0
@@ -162,6 +162,7 @@ class CameraStage:
         gloss: float = 70.0,
         cull: bool = False,
         box: tuple[int, int, int, int] | None = None,
+        pivot: tuple[float, float, float, float] | None = None,
     ) -> None:
         """``layer`` に描いた 1 本の絵を板にする ``placing`` は固定の変形（近い物から）
 
@@ -169,6 +170,10 @@ class CameraStage:
         ``facing`` はカメラの方を向くか（カメラ制御オプション 向かせるには ``view`` が要る）
         ``gloss`` は光沢度、``cull`` は裏から見える所を描かないか
         ``box`` は呼ぶ側が測った中身の範囲 測り直すと GPU を待つ読み戻しが板ごとにもう 1 回入る
+        ``pivot`` は変形の支点を決める絵の入れ物（``u_object`` 画面の画素 画面の中央が原点）
+        切り抜きは中身の範囲だけを狭め、入れ物は変えない 中身の範囲で支点を決めると、
+        左半分を切った四角を真ん中を支点に回したとき、残った右半分がその場で回ってしまう
+        （いつもの重ねでは元の四角の真ん中の周りで左へ回る） 省けば中身の範囲
 
         ``layer`` は合成の画素（画質を落としたプレビューでは小さい） 板の大きさと位置は
         画面の画素で決める カメラの遠近は画面の画素で決まっている
@@ -178,11 +183,15 @@ class CameraStage:
         if box is None:
             return
         buffer = self._capture(layer, box)
-        placed_box = _placed_box(layer, box, resolution, shrink)
+        placed_box = screen_box(layer, box, resolution, shrink)
         x0, y0, x1, y1 = placed_box
         turned = facing != "standard" and view is not None
         # カメラの方を向かせるときは、傾き（X 軸と Y 軸）を外して置いてから向きを決める
-        pose = plane_pose(_untilted(placing) if turned else placing, frame, placed_box)
+        pose = plane_pose(
+            _untilted(placing) if turned else placing,
+            frame,
+            pivot if pivot is not None else placed_box,
+        )
         # 左下・右下・左上・右上（Y 下向きの空間なので下は y1）
         flat = ((x0, y1), (x1, y1), (x0, y0), (x1, y0))
         points = [pose @ np.array([x, y, 0.0, 1.0]) for x, y in flat]
@@ -280,11 +289,11 @@ class CameraStage:
             self._finish = None
 
 
-def _placed_box(
+def screen_box(
     layer: Compositor,
-    box: tuple[int, int, int, int],
+    box: tuple[float, float, float, float],
     resolution: tuple[int, int],
-    shrink: float,
+    shrink: float = 1.0,
 ) -> tuple[float, float, float, float]:
     """合成の画素の範囲を、画面の中央が原点の画面の画素へ（縮めて描いた分は戻す）"""
     screen_width, screen_height = resolution

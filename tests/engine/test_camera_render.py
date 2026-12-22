@@ -14,12 +14,17 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from sashimono.core.commands import AddClip, AddMedia, AddTrack
+from sashimono.core.commands import AddClip, AddMedia, AddScene, AddTrack, InScene, new_scene
 from sashimono.core.commands.fixed import TRANSFORM_EFFECT_KIND, with_fixed_items
 from sashimono.core.model import (
     CAMERA_LAYERS,
+    GROUP_AS_ONE,
+    GROUP_KIND,
+    GROUP_LAYERS,
     AnimatedValue,
     Clip,
+    GeneratedSource,
+    Keyframe,
     MediaItem,
     Project,
     ProjectSettings,
@@ -27,7 +32,8 @@ from sashimono.core.model import (
     TrackKind,
 )
 from sashimono.core.timebase import FrameRate
-from sashimono.effects.sources import CAMERA
+from sashimono.effects import registry
+from sashimono.effects.sources import CAMERA, PREVIOUS_OBJECT, TRANSITION
 from sashimono.engine.decode import probe_media
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.render import FrameRenderer
@@ -94,12 +100,16 @@ def _camera(layers: int = 0, **values: float | str) -> Clip:
     return Clip(timeline_start=0, duration=10, source=source)
 
 
-def _project(media: tuple[MediaItem, ...], clips: tuple[Clip | None, ...]) -> Project:
+def _project(
+    media: tuple[MediaItem, ...],
+    clips: tuple[Clip | None, ...],
+    muted: frozenset[int] = frozenset(),
+) -> Project:
     project = Project.create(SETTINGS)
     for item in media:
         project = AddMedia(item).apply(project)
     for index, clip in enumerate(clips):
-        track = Track(kind=TrackKind.VIDEO, name=f"V{index + 1}")
+        track = Track(kind=TrackKind.VIDEO, name=f"V{index + 1}", muted=index in muted)
         project = AddTrack(track).apply(project)
         if clip is not None:
             project = AddClip(track.id, clip).apply(project)
@@ -111,11 +121,19 @@ def _render(
     media: tuple[MediaItem, ...],
     *clips: Clip | None,
     camera_view: bool = True,
+    muted: frozenset[int] = frozenset(),
+    frame: int = 0,
 ) -> np.ndarray:
-    renderer = FrameRenderer(_project(media, clips), context=context)
+    return _draw(context, _project(media, clips, muted), camera_view=camera_view, frame=frame)
+
+
+def _draw(
+    context: OffscreenGLContext, project: Project, *, camera_view: bool = True, frame: int = 0
+) -> np.ndarray:
+    renderer = FrameRenderer(project, context=context)
     renderer.set_camera_view(camera_view)
     try:
-        return renderer.render(0).astype(np.int16)
+        return renderer.render(frame).astype(np.int16)
     finally:
         renderer.close()
 
@@ -199,3 +217,178 @@ def test_moving_the_camera_moves_the_picture_the_other_way(
     seen = _render(gl_context, (red,), _camera(pos_x=100.0, target_x=100.0), _object(red))
     flat = _render(gl_context, (red,), _object(red, pos_x=-100.0))
     _same(seen, flat)
+
+
+# --- いつもの重ねと同じ条件をカメラの板でも守る（PR #650 のレビュー） ---
+
+
+def _group(as_one: bool = False, **values: float | str) -> Clip:
+    source = GeneratedSource(kind=GROUP_KIND, params={GROUP_LAYERS: 0, GROUP_AS_ONE: as_one})
+    return _placed(Clip(timeline_start=0, duration=10, source=source), **values)
+
+
+def test_a_muted_group_does_not_move_what_the_camera_shoots(
+    gl_context: OffscreenGLContext, red: MediaItem
+) -> None:
+    # ミュートしたグループ制御はいつもの重ねでは効かない カメラの中でだけ効くと、
+    # カメラを置いただけで絵が右へずれる
+    flat = _render(gl_context, (red,), None, _group(pos_x=80.0), _object(red), muted=frozenset({1}))
+    seen = _render(
+        gl_context, (red,), _camera(), _group(pos_x=80.0), _object(red), muted=frozenset({1})
+    )
+    _same(seen, flat)
+
+
+def test_a_muted_camera_hands_the_picture_to_the_camera_below(
+    gl_context: OffscreenGLContext, red: MediaItem
+) -> None:
+    # 手前のミュートしたカメラを選ぶと、奥の動かしたカメラも撮らず、絵が平らなまま真ん中に出る
+    moved = _camera(pos_x=100.0, target_x=100.0)
+    seen = _render(gl_context, (red,), moved, _camera(), _object(red), muted=frozenset({1}))
+    alone = _render(gl_context, (red,), moved, None, _object(red))
+    _same(seen, alone)
+    assert _at(seen, 160, 90)[0] < 50
+
+
+def test_an_as_one_group_is_one_plane_and_is_not_drawn_again(
+    gl_context: OffscreenGLContext, red: MediaItem
+) -> None:
+    # 受け持つ物を別に撮ると、外の重ねでグループがもう 1 度描き、絵が 2 枚出る
+    flat = _render(gl_context, (red,), None, _group(as_one=True, pos_x=80.0), _object(red))
+    seen = _render(gl_context, (red,), _camera(), _group(as_one=True, pos_x=80.0), _object(red))
+    _same(seen, flat)
+    assert _at(seen, 160, 90)[0] < 50
+
+
+def test_a_clip_cut_by_the_one_below_stays_cut(
+    gl_context: OffscreenGLContext, red: MediaItem, green: MediaItem
+) -> None:
+    # 切り抜きを外して板にすると、下の小さな形の外まで大きな絵が出る
+    cut = replace(_object(red, scale=400.0), clip_to_below=True)
+    flat = _render(gl_context, (red, green), None, _object(green), cut)
+    seen = _render(gl_context, (red, green), _camera(), _object(green), cut)
+    _same(seen, flat)
+    assert _at(seen, 20, 20) == (0, 0, 0)
+
+
+def test_the_front_view_keeps_the_cut_across_the_camera(
+    gl_context: OffscreenGLContext, red: MediaItem, green: MediaItem
+) -> None:
+    # 正面から見る表示ではカメラが無いのと同じ 形と切り抜く物の間のカメラで形を捨てると、
+    # 切り抜く物が何も描かれない
+    cut = replace(_object(red, scale=400.0), clip_to_below=True)
+    flat = _render(gl_context, (red, green), _object(green), None, cut)
+    front = _render(gl_context, (red, green), _object(green), _camera(), cut, camera_view=False)
+    _same(front, flat)
+
+
+def test_a_large_picture_shrunk_into_the_screen_is_not_cut(
+    gl_context: OffscreenGLContext, tmp_path: Path
+) -> None:
+    # 素材の画素で置いた画面の 2 倍の絵を 50% で置く 先に画面の大きさで切ってから板を
+    # 縮めると、外周が欠けて真ん中にしか出ない
+    from PySide6.QtGui import QImage
+
+    pixels = np.zeros((360, 640, 4), dtype=np.uint8)
+    pixels[:, :] = (255, 0, 0, 255)
+    pixels[:20, :] = (0, 0, 255, 255)
+    data = np.ascontiguousarray(pixels)
+    image = QImage(data.tobytes(), 640, 360, 640 * 4, QImage.Format.Format_RGBA8888)
+    path = tmp_path / "大.png"
+    assert image.save(str(path))
+    large = probe_media(path)
+    flat = _render(gl_context, (large,), None, _object(large, scale=50.0))
+    seen = _render(gl_context, (large,), _camera(), _object(large, scale=50.0))
+    _same(seen, flat)
+    assert _at(seen, 160, 3)[2] > 200
+
+
+def test_the_after_image_trails_inside_the_camera(
+    gl_context: OffscreenGLContext, red: MediaItem
+) -> None:
+    # 残像は前のフレームの絵を描き直す 板の道で抜けると、カメラを置いた時だけ跡が消える
+    trail = registry.require("after_image").create(strength=90.0, samples=10)
+    moving = _object(red)
+    moving = replace(
+        moving,
+        effects=(
+            trail,
+            *(
+                e.with_param("pos_x", AnimatedValue(0.0, (Keyframe(0, -100.0), Keyframe(9, 80.0))))
+                if e.fixed and e.kind == TRANSFORM_EFFECT_KIND
+                else e
+                for e in moving.effects
+            ),
+        ),
+    )
+    flat = _render(gl_context, (red,), None, moving, frame=9)
+    seen = _render(gl_context, (red,), _camera(), moving, frame=9)
+    _same(seen, flat)
+    assert _at(seen, 160, 90)[0] > 20
+
+
+def test_the_previous_object_copies_a_picture_the_camera_shot(
+    gl_context: OffscreenGLContext, red: MediaItem
+) -> None:
+    # 板を描いた物も「すぐ下に描いた物」に数える 数えないと直前オブジェクトの写しが消える
+    copy = _placed(
+        Clip(timeline_start=0, duration=10, source=PREVIOUS_OBJECT.create()), pos_x=100.0
+    )
+    flat = _render(gl_context, (red,), None, _object(red), copy)
+    seen = _render(gl_context, (red,), _camera(), _object(red), copy)
+    _same(seen, flat)
+    assert _at(seen, 260, 90)[0] > 200
+
+
+def test_a_camera_inside_a_scene_keeps_the_outer_planes(
+    gl_context: OffscreenGLContext, red: MediaItem, green: MediaItem
+) -> None:
+    # 外のカメラが赤とシーンを撮り、シーンの中にもカメラがある 同じ係を使い回すと、中の
+    # カメラが外の集めた板を消して赤が消える
+    project = _project((red, green), (_camera(), _object(red, pos_x=-80.0)))
+    scene = new_scene(project, "中")
+    project = AddScene(scene).apply(project)
+    for index, clip in enumerate((_camera(), _object(green, pos_x=80.0))):
+        track = Track(TrackKind.VIDEO, f"S{index + 1}")
+        project = InScene(scene.id, AddTrack(track)).apply(project)
+        project = InScene(scene.id, AddClip(track.id, clip)).apply(project)
+    track = Track(TrackKind.VIDEO, "V3")
+    project = AddTrack(track).apply(project)
+    project = AddClip(track.id, Clip(timeline_start=0, duration=10, scene_id=scene.id)).apply(
+        project
+    )
+    seen = _draw(gl_context, project)
+    front = _draw(gl_context, project, camera_view=False)
+    _same(seen, front)
+    assert _at(seen, 80, 90)[0] > 200
+    assert _at(seen, 240, 90)[1] > 200
+
+
+def test_the_scene_before_a_transition_leaves_out_later_pictures(
+    gl_context: OffscreenGLContext, red: MediaItem, green: MediaItem
+) -> None:
+    # 前の場面は切り替えの頭より前に始まった物だけ カメラが全部の並びから撮ると、
+    # 後から始まった緑まで前の場面に入る
+    late = replace(_object(green), timeline_start=10, duration=20)
+    switch = Clip(timeline_start=10, duration=20, source=TRANSITION.create(style="switch"))
+    early = replace(_object(red), duration=30)
+    camera = replace(_camera(), duration=30)
+    flat = _render(gl_context, (red, green), None, early, late, switch, frame=10)
+    seen = _render(gl_context, (red, green), camera, early, late, switch, frame=10)
+    _same(seen, flat)
+    assert _at(seen, 160, 90)[0] > 200
+
+
+def test_a_cut_picture_turns_around_its_whole_box(
+    gl_context: OffscreenGLContext, red: MediaItem
+) -> None:
+    # 左半分を切った四角を真ん中を支点に 180 度回す いつもの重ねでは残った右半分が左へ回る
+    # 切った後の中身の範囲で支点を決めると、右半分がその場で回って右に残る
+    crop = registry.require("crop").create(left=AnimatedValue(20.0))
+    cut = _object(red, pivot_h="center", pivot_v="middle", rotation=180.0)
+    cut = replace(cut, effects=(crop, *cut.effects))
+    flat = _render(gl_context, (red,), None, cut)
+    seen = _render(gl_context, (red,), _camera(), cut)
+    _same(seen, flat)
+    assert _at(seen, 150, 90)[0] > 200
+    assert _at(seen, 170, 90)[0] < 50

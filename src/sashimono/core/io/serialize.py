@@ -15,7 +15,7 @@ import json
 import math
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
@@ -65,9 +65,11 @@ from sashimono.core.model.easing import CURVES
 from sashimono.core.timebase import FrameRate
 
 __all__ = [
+    "CAMERA_FORMAT_VERSION",
     "FORMAT_NAME",
     "FORMAT_VERSION",
     "LEGACY_SUFFIXES",
+    "NEWEST_FORMAT_VERSION",
     "PRE_UPGRADE_SUFFIX",
     "ProjectFileError",
     "checked_older_format",
@@ -89,6 +91,7 @@ __all__ = [
     "style_guide_from_json",
     "style_guide_to_json",
     "too_large_to_save",
+    "written_version",
 ]
 
 #: 対になっていない代用符号 1 文字
@@ -171,6 +174,17 @@ FORMAT_NAME = "sashimono-project"
 #: 効き方で、前と同じ絵で描く） エイリアスのクリップも同じ版で書くので、前の版は読まずに断る
 #: 0.2.10 で同じ形の欄を足すほかの効果も、11 はまだどの公開版も書いていないので版を分けない
 FORMAT_VERSION = 11
+
+#: 12 でカメラ制御（生成オブジェクト ``camera`` #592）を足した 11 までの本体はカメラを知らず、
+#: 受け持つ物を平らに並べて描くので、3D に置いた作品が黙って違う見た目で開き、そのまま
+#: 書き出せてしまう 11 はまだどの公開版も書いていないが、11 を読む開発の版へ戻した人が
+#: 気付けるよう、**カメラ制御を持つ作品だけ** 12 で書いて「更新してください」で止める
+#: カメラの無い作品は 11 のまま書く（11 を読む版で開ける） 11 までのファイルはカメラを
+#: 持たないので、何も直さずに読める エイリアスのクリップも同じ決まりで版を選ぶ
+CAMERA_FORMAT_VERSION = 12
+
+#: 読める一番新しい版
+NEWEST_FORMAT_VERSION = CAMERA_FORMAT_VERSION
 
 #: 映像の終わり（``end_time``）を素材の頭から数え始めた版 これより前の値は捨てる
 MEDIA_CLOCK_VERSION = 5
@@ -1058,6 +1072,13 @@ def style_guide_from_json(raw: object) -> StyleGuide:
     )
 
 
+def written_version(clips: Iterable[Clip]) -> int:
+    """``clips`` を書く版 カメラ制御があれば :data:`CAMERA_FORMAT_VERSION`、無ければ
+    :data:`FORMAT_VERSION`（:data:`CAMERA_FORMAT_VERSION` の説明）
+    """
+    return CAMERA_FORMAT_VERSION if any(clip.is_camera for clip in clips) else FORMAT_VERSION
+
+
 def project_to_dict(project: Project, *, base: Path | None = None) -> dict[str, Any]:
     """プロジェクトを JSON にできる辞書へ ``base`` は作品のファイルを置くフォルダ
 
@@ -1073,7 +1094,12 @@ def project_to_dict(project: Project, *, base: Path | None = None) -> dict[str, 
         extra["credits"] = list(project.credits)
     return {
         "format": FORMAT_NAME,
-        "version": FORMAT_VERSION,
+        "version": written_version(
+            clip
+            for timeline in (project.timeline, *(scene.timeline for scene in project.scenes))
+            for track in timeline.tracks
+            for clip in track.clips
+        ),
         "name": project.name,
         "settings": {
             "width": settings.width,
@@ -1138,12 +1164,12 @@ def _project_from_dict(data: object, base: Path | None, relative_first: bool) ->
     if format_name not in (FORMAT_NAME, *LEGACY_FORMAT_NAMES):
         raise ProjectFileError(f"Sashimono のプロジェクトファイルではない: format={format_name!r}")
     version = _get_int(root, "version", 0)
-    if version > FORMAT_VERSION:
+    if version > NEWEST_FORMAT_VERSION:
         # 壊れているのではなく、こちらが古い 直す手立てを言う
         # 自動更新を入れたあとは、ここが「更新してください」の入口になる
         raise ProjectFileError(
             f"新しい形式のプロジェクトファイル (version {version})"
-            f"このバージョンが対応しているのは {FORMAT_VERSION} までです"
+            f"このバージョンが対応しているのは {NEWEST_FORMAT_VERSION} までです"
             "Sashimono を新しい版に更新してください"
         )
 

@@ -12,7 +12,7 @@ import pytest
 from sashimono.core.commands import SetTranscript
 from sashimono.core.io import (
     FORMAT_NAME,
-    FORMAT_VERSION,
+    NEWEST_FORMAT_VERSION,
     ProjectFileError,
     load_project,
     project_from_dict,
@@ -172,7 +172,7 @@ class TestValidation:
         # 新しい版の作品を古い本体で開けると、知らない項目を捨てたまま開き、上書き保存で
         # 新しい版で付けた編集が消える
         with pytest.raises(ProjectFileError, match="新しい形式"):
-            project_from_dict({"format": FORMAT_NAME, "version": FORMAT_VERSION + 1})
+            project_from_dict({"format": FORMAT_NAME, "version": NEWEST_FORMAT_VERSION + 1})
 
     def test_rejects_rate_mismatch(self, rich_project: Project) -> None:
         # 手で直して設定とタイムラインのフレームレートが食い違ったファイルを、どこが悪いか

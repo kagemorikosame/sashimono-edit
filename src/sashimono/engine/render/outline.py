@@ -363,6 +363,10 @@ def _transform(
     pivot = (anchor[0] + shift[0], anchor[1] + shift[1])
     tilted = number("rotation_x", 0.0) != 0.0 or number("rotation_y", 0.0) != 0.0
     depth = number("pos_z", 0.0)
+    if values.get("move_to_pivot") is True:
+        # 中心を寄せるときは中心 Z の点が奥行き 0 へ来るので、板は中心 Z だけ手前にある
+        # （シェーダの depth） 寄せないときは中心 Z だけでは大きさが変わらない
+        depth -= number("anchor_z", 0.0)
     if depth != 0.0 and not tilted:
         # 奥行きは置いた支点を中心に縮める（シェーダと同じ） 傾けた板は四隅の
         # 遠近がそろわないので、傾きと同じく近い形のまま返す（tilted で知らせる）

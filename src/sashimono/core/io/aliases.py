@@ -32,13 +32,12 @@ from sashimono.core.i18n import tr_later
 from sashimono.core.io.atomic import write_atomic
 from sashimono.core.io.serialize import (
     BROKEN_VALUE_ERRORS,
+    NEWEST_FORMAT_VERSION,
     ProjectFileError,
     clip_from_json,
     clip_to_json,
     json_text,
-)
-from sashimono.core.io.serialize import (
-    FORMAT_VERSION as CLIP_FORMAT_VERSION,
+    written_version,
 )
 from sashimono.core.model import Clip, Effect, new_clip_id
 
@@ -132,7 +131,8 @@ class Alias:
         return {
             "format": FORMAT_NAME,
             "version": FORMAT_VERSION,
-            "clip_version": CLIP_FORMAT_VERSION,
+            # カメラ制御のクリップは作品と同じく新しい版で書く（:func:`written_version`）
+            "clip_version": written_version((self.clip,)),
             "name": self.name,
             # 項目を足しただけなので版は上げない 前の版の本体は読み飛ばして置ける
             "category": self.category,
@@ -149,7 +149,7 @@ class Alias:
         clip_version = data.get("clip_version", 0)
         # 新しい本体が足した項目は、この本体では読み飛ばされる 置き直して上書きすると
         # 消えるので、新しい物は読まずに断る
-        if not isinstance(clip_version, int) or clip_version > CLIP_FORMAT_VERSION:
+        if not isinstance(clip_version, int) or clip_version > NEWEST_FORMAT_VERSION:
             raise ProjectFileError(f"新しい版で保存したエイリアス (clip_version {clip_version})")
         try:
             clip = clip_from_json(data.get("clip"))
