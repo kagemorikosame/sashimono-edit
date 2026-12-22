@@ -57,6 +57,7 @@ from sashimono.core.model import (
 )
 from sashimono.core.timebase import FrameRate
 from sashimono.effects.definition import EffectDefinition, registry
+from sashimono.effects.manner import AVIUTL, AVIUTL_TREMBLE, MANNER
 from sashimono.effects.optics import MAX_PARTICLES
 from sashimono.effects.region import FEATHER_ASPECT_LIMIT, PARTIAL_FILTER
 from sashimono.effects.scenery import (
@@ -162,6 +163,18 @@ _SAME_CHOICES: dict[str, dict[str, frozenset[str]]] = {
     "ディスプレイスメントマップ": {"変形方法": frozenset({"移動変形"})},
     # 光を絵の前へ重ねる こちらの flash の重ね方 X Y を写さない訳は上の _PARAMS の 閃光
     "閃光": {"合成モード": frozenset({"前方に合成"})},
+}
+
+#: 写し先の効果に AviUtl2 と同じ効き方（:mod:`sashimono.effects.manner`）を選ばせるフィルタ
+#: 写し先の今の効き方は AviUtl2 と違うが、変えると今までの作品の見た目が変わるので欄で分ける
+#: （本人の決定 2026-12-19 #600 #604）
+_AVIUTL_MANNER: dict[str, str] = {
+    "点滅": AVIUTL,
+    "振動": AVIUTL,
+    "震える": AVIUTL_TREMBLE,
+    "砕け散る": AVIUTL,
+    "リール回転": AVIUTL,
+    "エッジ抽出": AVIUTL,
 }
 
 #: 中身として扱う要素の名前 これ以外はフィルタ
@@ -412,6 +425,11 @@ def _quarter(value: float) -> float:
     return value * 90.0
 
 
+def _hundredfold(value: float) -> float:
+    """AviUtl の倍率（1.00 で等倍）を % へ"""
+    return value * 100.0
+
+
 def _percent(value: float) -> float:
     """0..100 の割合を 0..1 へ"""
     return value / 100.0
@@ -600,7 +618,14 @@ _PARAMS: dict[str, dict[str, _Param]] = {
         "右": _Param("right"),
     },
     "境界ぼかし": {"範囲": _Param("blur")},
-    "エッジ抽出": {"強さ": _Param("strength"), "しきい値": _Param("radius")},
+    # エッジ抽出 は AviUtl2 と同じ効き方（:data:`_AVIUTL_MANNER`）で描く しきい値 は残す境の
+    # 下限（%） 輝度エッジ と 透明度エッジ はどちらの境を拾うか（#604 の m6ed）
+    "エッジ抽出": {
+        "強さ": _Param("strength"),
+        "しきい値": _Param("threshold"),
+        "輝度エッジを抽出": _Param("luma_edges"),
+        "透明度エッジを抽出": _Param("alpha_edges"),
+    },
     "凸エッジ": {"幅": _Param("thickness"), "高さ": _Param("elevation"), "角度": _Param("azimuth")},
     "方向ブラー": {"範囲": _Param("radius"), "角度": _Param("angle")},
     "放射ブラー": {
@@ -638,36 +663,65 @@ _PARAMS: dict[str, dict[str, _Param]] = {
         "周期": _Param("period"),
     },
     "極座標変換": {"中心幅": _Param("core"), "渦巻": _Param("twist")},
-    "リール回転": {"回転数": _Param("rotation")},
+    # リール回転 回転数 は回す数（写し先は 100% で 1 回） 横回転 で横に送る ブラー は送る速さに
+    # 比べた均しの長さ（#604 の m6re）
+    "リール回転": {
+        "回転数": _Param("rotation", _hundredfold),
+        "ブラー": _Param("blur"),
+        "横回転": _Param("sideways"),
+    },
+    # 砕け散る 再生速度 は倍率（1.00 で等速 写し先は %） 1.00 をそのまま入れると 1% の速さで
+    # 崩れ、AviUtl2 では 1 秒で 390 画素落ちる破片が元の位置に残っていた（#604 の f5an03）
     "砕け散る": {
         "開始時間": _Param("start"),
-        "再生速度": _Param("speed"),
+        "再生速度": _Param("speed", _hundredfold),
         "破片サイズ": _Param("size"),
         "速度": _Param("fly"),
         "重力": _Param("fall"),
         "時間差": _Param("delay"),
         "距離影響": _Param("impact"),
+        "ランダム回転": _Param("spin"),
+        "ランダム方向": _Param("spread"),
     },
+    # 粒子化 は YMM4 のパーティクルとは別の効果（起点から崩れて散る）で、写し先は ``dissolve``
+    # 倍率の項目（再生速度・粒子速度・拡大速度）は % へ、起点Y は上を正へ直す（#600 の m6pa）
     "粒子化": {
-        "開始時間": _Param("preroll"),
+        "開始時間": _Param("start"),
+        "再生速度": _Param("play", _hundredfold),
         "起点X": _Param("emitter_x"),
-        # 放つ位置の Y は YMM4 に合わせて下が正のまま持つ（表示名にも書いてある）
-        "起点Y": _Param("emitter_y"),
-        "粒子速度": _Param("speed"),
-        "角度": _Param("emit_angle"),
-        "ゆらぎ": _Param("turbulence"),
+        "起点Y": _Param("emitter_y", _flip),
+        "速度": _Param("speed"),
+        "角度": _Param("angle"),
+        "粒子速度": _Param("fly", _hundredfold),
+        "拡大速度": _Param("grow", _hundredfold),
+        "ゆらぎ": _Param("wobble"),
+        "ゆがみ": _Param("distortion"),
+        "ぼかし": _Param("blur"),
     },
+    # 振動 周期 はフレーム数（半周期で向きを裏返す） 秒として読むと 1 秒に 1 度しか動かず、
+    # AviUtl2 で毎フレーム跳ねる四角が止まって見えていた（#604 の f5an01 m6sh）
     "振動": {
         "X": _Param("range_x"),
         "Y": _Param("range_y"),
         "Z": _Param("range_z"),
-        "周期": _Param("interval"),
+        "周期": _Param("period"),
+        "ランダムに強さを変える": _Param("random_strength"),
     },
     # 震える は縦横をまとめて 1 つの振幅で持つ 本人の回答（2026-09-19）で
-    # 手ぶれ・振動・震えるは 1 つにまとめる
-    "震える": {"振幅": _Param("range_x", also="range_y"), "間隔": _Param("interval")},
+    # 手ぶれ・振動・震えるは 1 つにまとめる 間隔 はフレーム数 角度 は回す幅（度）
+    "震える": {
+        "振幅": _Param("range_x", also="range_y"),
+        "間隔": _Param("period"),
+        "角度": _Param("angle"),
+    },
     "反復移動": {"距離": _Param("move_x"), "速さ": _Param("interval")},
-    "点滅": {"速さ": _Param("interval"), "点滅割合": _Param("opacity")},
+    # 点滅 速さ は 1 秒に点く回数 回数のまま写し、描くときに逆数にする（#604 の m6bl）
+    "点滅": {
+        "速さ": _Param("rate"),
+        "点滅割合": _Param("duty"),
+        "点灯速度": _Param("rise"),
+        "消灯速度": _Param("fall"),
+    },
     "弾む": {"速さ": _Param("period"), "高さ": _Param("height")},
     "円形配置": {
         "円周": _Param("circumference"),
@@ -780,7 +834,7 @@ _FILTERS: dict[str, str] = {
     "極座標変換": "polar",
     "リール回転": "reel_spin",
     "砕け散る": "crash",
-    "粒子化": "particles",
+    "粒子化": "dissolve",
     "振動": "random_move",
     "震える": "random_move",
     "反復移動": "repeat_move",
@@ -3179,16 +3233,58 @@ def _put_raw(
     return True
 
 
+#: スクリプトの ``obj.effect`` で頼まれたときの、#600 #604 より前の写し方
+#: スクリプトは描くたびに写すので、写し方を変えると保存済みの作品の見た目まで変わる
+#: スクリプトの道には読み込み元が届かないので、前の写し方のままにして今の見た目を残す
+#: （今の見た目を残すのは本人の決定 2026-12-19）
+_LEGACY_PARAMS: dict[str, dict[str, _Param]] = {
+    "エッジ抽出": {"強さ": _Param("strength"), "しきい値": _Param("radius")},
+    "リール回転": {"回転数": _Param("rotation")},
+    "砕け散る": {
+        "開始時間": _Param("start"),
+        "再生速度": _Param("speed"),
+        "破片サイズ": _Param("size"),
+        "速度": _Param("fly"),
+        "重力": _Param("fall"),
+        "時間差": _Param("delay"),
+        "距離影響": _Param("impact"),
+    },
+    "粒子化": {
+        "開始時間": _Param("preroll"),
+        "起点X": _Param("emitter_x"),
+        # 放つ位置の Y は YMM4 に合わせて下が正のまま持つ（表示名にも書いてある）
+        "起点Y": _Param("emitter_y"),
+        "粒子速度": _Param("speed"),
+        "角度": _Param("emit_angle"),
+        "ゆらぎ": _Param("turbulence"),
+    },
+    "振動": {
+        "X": _Param("range_x"),
+        "Y": _Param("range_y"),
+        "Z": _Param("range_z"),
+        "周期": _Param("interval"),
+    },
+    "震える": {"振幅": _Param("range_x", also="range_y"), "間隔": _Param("interval")},
+    "点滅": {"速さ": _Param("interval"), "点滅割合": _Param("opacity")},
+}
+
+#: 前の写し方での写し先が今と違うフィルタ
+_LEGACY_FILTERS: dict[str, str] = {"粒子化": "particles"}
+
+
 def _filter(
     entry: ExoEntry,
     points: tuple[int, ...],
     log: CompatibilityReport,
     *,
     names: dict[str, _Param] | None = None,
+    aviutl_manner: bool = True,
 ) -> Effect | None:
     """フィルタをエフェクトへ
 
     ``names`` は項目の対応を差し替えるとき（:func:`script_filter_effects`）
+    ``aviutl_manner`` を外すと、AviUtl2 と同じ効き方を選ばず #600 #604 より前の写し方にする
+    （:data:`_LEGACY_PARAMS`）
     """
     if entry.name == "アニメーション効果":
         return _animation(entry, points, log)
@@ -3205,12 +3301,17 @@ def _filter(
     if kind is None:
         log.note_missing(f"フィルタ: {entry.name}")
         return None
+    if not aviutl_manner:
+        kind = _LEGACY_FILTERS.get(entry.name, kind)
 
     definition = registry.get(kind)
     if definition is None:  # pragma: no cover - 対応表の種別は必ずある
         return None
 
     params = definition.default_params()
+    manner = _AVIUTL_MANNER.get(entry.name)
+    if manner is not None and aviutl_manner:
+        params[MANNER] = manner
     for name, fixed in _FIXED_PARAMS.get(entry.name, {}).items():
         _put_fixed(definition, params, name, fixed)
     if entry.name == "扇クリッピング":
@@ -3224,6 +3325,8 @@ def _filter(
         handled_extra: tuple[str, ...] = ("中心の位置を変更",)
     else:
         handled_extra = ()
+    if names is None and not aviutl_manner:
+        names = _LEGACY_PARAMS.get(entry.name)
     if names is None:
         names = _PARAMS.get(entry.name, {})
     colours = _COLOR_PARAMS.get(entry.name, {})
@@ -3366,7 +3469,8 @@ def script_filter_effects(
         for side in ("上", "下", "左", "右"):
             params.setdefault(side, "0")
     entry = ExoEntry(name=name, params=params)
-    effect = _filter(entry, (), log, names=_SCRIPT_PARAMS.get(name))
+    # スクリプトの道には読み込み元が届かない 保存済みの作品の見た目を変えないよう前の写し方にする
+    effect = _filter(entry, (), log, names=_SCRIPT_PARAMS.get(name), aviutl_manner=False)
     if effect is None:
         return ()
     if name == "クリッピング":
