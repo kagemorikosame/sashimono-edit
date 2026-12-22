@@ -70,7 +70,12 @@ FORMAT_NAME = "sashimono-preset"
 #: 版 4 でエフェクトの効き方の欄（``manner`` #597 #598 #602）を足した 0.2.9 までの本体は
 #: 欄を知らずに捨て、AviUtl2 と同じ効き方のグローやノイズを標準の効き方で黙って当てる
 #: 標準でない効き方を選んだエフェクトを持つ物だけ版 4 で書く 版 3 は 0.2.9 が書いたので足さない
-FORMAT_VERSION = 4
+#: 版 5 でカラーキー・極座標・レンズブラーの効き方（#599 #601）と、極座標の拡大率と回転、
+#: モーションブラー（#603）を足した 版 4 を読む本体もこれらの欄と種類を知らずに捨て、前の
+#: 描き方で黙って当てる 同じ版 4 のまま書くと、その本体は断らずに読んでしまう
+FORMAT_VERSION = 5
+#: グロー・ノイズ・色ずれ・登場の効き方（版 4 で足した物）だけを使うプリセットを書く版
+_MANNER_VERSION = 4
 #: グラデーションを使う（効き方は標準の）プリセットを書く版
 _GRADIENT_VERSION = 3
 #: 縁取りの層を持つ（グラデーションは使わない）プリセットを書く版
@@ -313,8 +318,10 @@ def _version_of(source: GeneratedSource | None, effects: tuple[Effect, ...] = ()
     版 2 までの本体は項目を知らず、図形を単色で、エフェクトを前からの 2 色や「色 1」… で塗る
     """
     held = (*effects, *(e for stroke in (source.strokes if source else ()) for e in stroke.effects))
-    if any(_has_manner(effect) for effect in held):
+    if any(_is_newer(effect) for effect in held):
         return FORMAT_VERSION
+    if any(_has_manner(effect) for effect in held):
+        return _MANNER_VERSION
     if any(_has_stops(effect) for effect in held):
         return _GRADIENT_VERSION
     if source is None:
@@ -331,36 +338,51 @@ _MANNERS: dict[str, frozenset[str]] = {
     "glow": frozenset({"aviutl_glow", "aviutl_light"}),
     "noise": frozenset({"aviutl"}),
     "color_shift": frozenset({"aviutl"}),
-    "color_key": frozenset({"aviutl"}),
-    "polar": frozenset({"aviutl"}),
-    "lens_blur": frozenset({"aviutl"}),
     "inout_getup": frozenset({"aviutl"}),
     "inout_blur": frozenset({"aviutl"}),
 }
 
 
 def _has_manner(effect: Effect) -> bool:
-    """標準でない効き方（AviUtl2 と同じ効き方 #597 #598 #602）を選んだエフェクトか
+    """標準でない効き方（AviUtl2 と同じ効き方 #597 #598 #602 #605 #606）を選んだエフェクトか
 
     前の版は ``manner`` を知らずに捨て、標準の効き方で違う絵を黙って当てる
     """
-    # 0.2.10 で足した種類 0.2.9 は種類の名前を文字列のまま読んで描けず、黙って無い物として
-    # 当てる（モーションブラーならぶれない絵）
+    manner = effect.params.get("manner")
+    return isinstance(manner, str) and manner in _MANNERS.get(effect.kind, frozenset())
+
+
+def _is_newer(effect: Effect) -> bool:
+    """版 4 を読む本体が知らない描き方を使うエフェクトか（版 5 で書く物）
+
+    足した種類・既知の種類に足した効き方・標準の効き方でも絵を変える足した欄の 3 つを見る
+    種類だけを見ると、知っている種類の足した欄を前の版が捨てて違う絵を当てるのを見落とす
+    """
+    # 前の版は種類の名前を文字列のまま読んで描けず、黙って無い物として当てる
+    # （モーションブラーならぶれない絵）
     if effect.kind in _NEW_KINDS:
         return True
     manner = effect.params.get("manner")
-    if isinstance(manner, str) and manner in _MANNERS.get(effect.kind, frozenset()):
+    if isinstance(manner, str) and manner in _NEW_MANNERS.get(effect.kind, frozenset()):
         return True
-    # 極座標の拡大率と回転は標準の効き方でも絵を変える 0.2.9 は欄を知らずに捨て、拡大も回転も
-    # 無い絵を黙って当てる 既定のまま（100 と 0）なら前と同じ絵なので版を上げない
+    # 既定のまま（極座標なら拡大率 100 と回転 0）なら前と同じ絵なので版を上げない
     defaults = _NEW_VALUES.get(effect.kind, {})
     return any(_differs(effect.params.get(name), default) for name, default in defaults.items())
 
 
-#: 0.2.10 で足したエフェクトの種類 #645 の同じ名前の表と、main で 1 つにまとめる
+#: 版 5 で足したエフェクトの種類 #645 の同じ名前の表と、main で 1 つにまとめる
 _NEW_KINDS: frozenset[str] = frozenset({"motion_blur"})
 
-#: 0.2.10 で足した、標準の効き方でも絵を変える欄と、前と同じ絵になる既定 ``種類 -> {欄: 既定}``
+#: 版 5 で既知の種類に足した、標準でない効き方の名前
+#: カラーキーの輝度範囲と色差範囲、レンズブラーの光の強さと形はこの効き方の時だけ描くので、
+#: 効き方を見れば足りる（標準の効き方では前と同じ絵）
+_NEW_MANNERS: dict[str, frozenset[str]] = {
+    "color_key": frozenset({"aviutl"}),
+    "polar": frozenset({"aviutl"}),
+    "lens_blur": frozenset({"aviutl"}),
+}
+
+#: 版 5 で足した、標準の効き方でも絵を変える欄と、前と同じ絵になる既定 ``種類 -> {欄: 既定}``
 _NEW_VALUES: dict[str, dict[str, float]] = {
     "polar": {"zoom": 100.0, "rotation": 0.0},
 }

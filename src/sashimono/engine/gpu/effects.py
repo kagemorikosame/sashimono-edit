@@ -9,10 +9,11 @@
 
 from __future__ import annotations
 
+import bisect
 import itertools
 import logging
 import math
-from collections.abc import Callable, Collection
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, replace
 
 from OpenGL import GL
@@ -490,8 +491,10 @@ class EffectProcessor:
         # 等しく分けた時刻だけでは、間のキーで動いて戻る動き（0→100→0）や、制御点が
         # 0..1 の外のベジェで窓の両端だけ同じ所にいる動きを見落とす 動くキー区間の端と
         # 真ん中と曲線の山の時刻も見て、どこでも動かないときだけ掛けない
-        moments, complete = _probe_moments(spans, frame, shutter, count)
-        probes = self._motion_steps(path, frame_of, moments)
+        moments, measured = _probe_moments(spans, frame, shutter, count)
+        probed = self._motion_at(path, frame_of, moments)
+        probes = [step for _, step in probed]
+        complete = len(measured) == len(spans)
         if complete and all(_still(step, corners, later) for step in probes):
             # 調べきれなかった時は止まりと決めない 落とした区間の中だけで動いているかもしれない
             return
@@ -511,18 +514,17 @@ class EffectProcessor:
             # なので、止まった絵と同じに扱って掛けない
             return
 
-        def strongest(span: _Span) -> tuple[float, float]:
-            """区間を受け持つ時刻（区間の中で今の位置から一番離れた所）と、その離れ方"""
-            best, far = span.points[0], -1.0
-            for point in span.points:
-                found = self._motion_steps(path, frame_of, [point])
-                distance = _travel(IDENTITY, found[0], corners, later) if found else 0.0
-                if distance > far:
-                    best, far = point, distance
-            return best, far
-
+        # 区間を受け持つ時刻は、調べた時刻の中から選ぶ 区間ごとに改めて並びを読むと、読む数が
+        # 調べる時刻の上限の外で増える（変形の数に比べて 2 乗に）
+        distances = sorted(
+            (moment, _travel(IDENTITY, step, corners, later)) for moment, step in probed
+        )
         times, widths = _drawn_moments(
-            spans, frame, shutter, max(count, _sample_count(gap, length, count)), strongest
+            spans,
+            frame,
+            shutter,
+            max(count, _sample_count(gap, length, count)),
+            _Probed(distances, measured),
         )
         steps, weights = self._weighted_steps(path, frame_of, times, widths)
         if all(_still(step, corners, later) for step in steps):
@@ -549,6 +551,17 @@ class EffectProcessor:
             # ぶれた裾は縁ではない 後ろで縁を当てにして硬くしない
             self._edges = replace(self._edges, known=False)
         self._content = (0.0, 0.0, float(self.width), float(self.height))
+
+    def _motion_at(
+        self, path: _Path, frame_of: _Frame, moments: list[float]
+    ) -> list[tuple[float, Affine]]:
+        """:meth:`_motion_steps` と同じ動きを、どの時刻の物かと組にして返す"""
+        found: list[tuple[float, Affine]] = []
+        for moment in moments:
+            step = self._motion_steps(path, frame_of, [moment])
+            if step:
+                found.append((moment, step[0]))
+        return found
 
     def _motion_steps(self, path: _Path, frame_of: _Frame, moments: list[float]) -> list[Affine]:
         """``moments`` の時刻ごとに、今の絵のどこを読むかの動き
@@ -1004,18 +1017,36 @@ def _even_moments(frame: float, shutter: float, count: int) -> list[float]:
 
 @dataclass(frozen=True, slots=True)
 class _Span:
-    """窓の中で値の動くキー区間 1 つ（窓で切った両端）"""
+    """窓の中で値の動くキー区間 1 つ（窓で切った両端） 同じ時間の範囲の欄はまとめる"""
 
     start: float
     end: float
     #: 区間の両端で値がどれだけ変わるか どの区間を先に見るかの目安 欄ごとに単位が違う
     #: （画素・%・度）が、並べる順にだけ使う
     size: float
-    #: 区間を受け持てる時刻（始まり・真ん中・区間を等しく分けた時刻・曲線の山）
-    #: 保持の区間は終わりを含めない 終わりの時刻には次の値へ移っている
-    points: tuple[float, ...]
-    #: 動いたかを調べる時刻（端と真ん中と区間を等しく分けた時刻と曲線の山）
-    probes: tuple[float, ...]
+    #: まとめた欄がどれも保持か 保持の区間は中で止まり、終わりの時刻には次の値へ移っている
+    held: bool
+    #: 先に調べる時刻（端と真ん中と曲線の山） 山は :data:`MOTION_TURNS` 個まで
+    essential: tuple[float, ...]
+    #: 区間を等しく分けた時刻 :attr:`essential` を全区間ぶん取った残りの枠でだけ調べる
+    splits: tuple[float, ...]
+
+    @property
+    def key(self) -> tuple[float, float]:
+        return (self.start, self.end)
+
+    def owns(self, moment: float) -> bool:
+        """``moment`` で描いた絵がこの区間を受け持てるか（保持は終わりを含めない）"""
+        return self.start <= moment < self.end if self.held else self.start <= moment <= self.end
+
+
+@dataclass
+class _Gathered:
+    """:func:`_moving_spans` で同じ時間の範囲の欄を集める途中"""
+
+    size: float
+    held: bool
+    turns: set[float]
 
 
 def _moving_spans(path: _Path, frame: float, shutter: float) -> list[_Span] | None:
@@ -1029,7 +1060,9 @@ def _moving_spans(path: _Path, frame: float, shutter: float) -> list[_Span] | No
     if shutter <= 0:
         return []
     start = frame - shutter
-    merged: dict[tuple[float, float], _Span] = {}
+    # 同じ時間の範囲は 1 つにまとめる 欄ごとに別の区間にすると、描く時に同じ時間を
+    # 2 度受け持ち、露光の重みを二重に数える（斜めの動きなど、同じ時刻のキー）
+    gathered: dict[tuple[float, float], _Gathered] = {}
     for move in path.moves:
         for value in move.effect.params.values():
             if not isinstance(value, AnimatedValue):
@@ -1047,34 +1080,48 @@ def _moving_spans(path: _Path, frame: float, shutter: float) -> list[_Span] | No
                 if high <= low:
                     continue
                 held = left.interpolation is Interpolation.HOLD
-                inside = {(low + high) * 0.5}
-                if not held:
-                    # 1 つの欄が単調でも、ほかの欄（支点・拡大率など）と合わせた後の位置は
-                    # 区間の中で行って戻りうる（直線の X と、同じ端のベジェの支点など）
-                    # 端と真ん中と山だけでは合わせた動きが 0 に見えるので、区間を等しく分けた
-                    # 時刻も見る
-                    inside.update(
-                        low + (high - low) * index / MOTION_PROBE_SPLIT
-                        for index in range(1, MOTION_PROBE_SPLIT)
-                    )
-                inside.update(t for t in _turning_times(left, first, last) if low < t < high)
-                points = {low, *inside} if held else {low, *inside, high}
                 size = abs(right.value - left.value)
-                # 同じ時間の範囲は 1 つにまとめる 欄ごとに別の区間にすると、描く時に同じ時間を
-                # 2 度受け持ち、露光の重みを二重に数える（斜めの動きなど、同じ時刻のキー）
-                same = merged.get((low, high))
-                if same is not None:
-                    size = max(size, same.size)
-                    points |= set(same.points)
-                    inside |= set(same.probes)
-                merged[(low, high)] = _Span(
-                    start=low,
-                    end=high,
-                    size=size,
-                    points=tuple(sorted(points)),
-                    probes=tuple(sorted({low, high, *inside})),
+                turns = [t for t in _turning_times(left, first, last) if low < t < high]
+                same = gathered.get((low, high))
+                if same is None:
+                    gathered[(low, high)] = _Gathered(size=size, held=held, turns=set(turns))
+                else:
+                    same.size = max(same.size, size)
+                    same.held = same.held and held
+                    same.turns.update(turns)
+    spans = []
+    for (low, high), found in gathered.items():
+        middle = (low + high) * 0.5
+        # 制御点の違う欄をまとめると、山の時刻は欄の数だけ増える 等しく選んで数を抑える
+        # （まとめた後の 1 区間を調べる数が変形の数に比べて増えない）
+        chosen = _thinned(sorted(found.turns - {low, middle, high}), MOTION_TURNS)
+        essential = tuple(sorted({low, middle, high, *chosen}))
+        # 1 つの欄が単調でも、ほかの欄（支点・拡大率など）と合わせた後の位置は区間の中で
+        # 行って戻りうる（直線の X と、同じ端のベジェの支点など） 端と真ん中と山だけでは
+        # 合わせた動きが 0 に見えるので、区間を等しく分けた時刻も見る 保持は中で止まる
+        splits = (
+            ()
+            if found.held
+            else tuple(
+                t
+                for t in (
+                    low + (high - low) * index / MOTION_PROBE_SPLIT
+                    for index in range(1, MOTION_PROBE_SPLIT)
                 )
-    spans = sorted(merged.values(), key=lambda span: -span.size)
+                if t not in essential
+            )
+        )
+        spans.append(
+            _Span(
+                start=low,
+                end=high,
+                size=found.size,
+                held=found.held,
+                essential=essential,
+                splits=splits,
+            )
+        )
+    spans.sort(key=lambda span: -span.size)
     return spans
 
 
@@ -1115,51 +1162,76 @@ def _turning_times(left: Keyframe, first: float, last: float) -> list[float]:
 
 def _probe_moments(
     spans: list[_Span], frame: float, shutter: float, count: int
-) -> tuple[list[float], bool]:
-    """動いたかを調べる時刻（今から過去へ）と、すべての区間を調べられたか
+) -> tuple[list[float], frozenset[tuple[float, float]]]:
+    """動いたかを調べる時刻（今から過去へ）と、調べるはずの時刻をすべて調べた区間
 
-    窓の両端・動くキー区間の端と真ん中と区間を等しく分けた時刻と曲線の山・窓を等しく分けた時刻
     1 つの時刻ごとに並びの変形をすべて読むので、:data:`MOTION_PROBES` までにする
-    区間の時刻が上限を越える時は、変わる量の大きい区間から残し、調べきれなかったと返す
+    枠は次の順に埋め、入りきらない段は等しく選ぶ（区間ごとには変わる量の大きい順）
+    1. 窓の両端
+    2. 区間の端と真ん中と曲線の山（全区間ぶん）
+    3. 区間を等しく分けた時刻
+    4. 窓を等しく分けた時刻
+    区間を等しく分けた時刻を区間ごとに先に入れると、区間が 15 ほどで枠が尽き、後の区間を
+    1 つも調べられなかった
     """
     if shutter <= 0:
-        return [float(frame)], True
-    start = frame - shutter
-    kept = {float(frame), start}
+        return [float(frame)], frozenset(span.key for span in spans)
+    kept = {float(frame), frame - shutter}
+
+    def take(moments: Iterable[float]) -> bool:
+        """枠の残りへ入れ、すべて入ったかを返す"""
+        new = sorted(set(moments) - kept)
+        room = MOTION_PROBES - len(kept)
+        kept.update(_thinned(new, room))
+        return len(new) <= room
+
+    whole = {span.key: take(span.essential) for span in spans}
     for span in spans:
-        kept.update(span.probes)
-    if len(kept) > MOTION_PROBES:
-        chosen = {float(frame), start}
-        for span in spans:
-            added = set(span.probes) - chosen
-            if len(chosen) + len(added) > MOTION_PROBES:
+        whole[span.key] = take(span.splits) and whole[span.key]
+    take(_even_moments(frame, shutter, count))
+    measured = frozenset(key for key, done in whole.items() if done)
+    return sorted(kept, reverse=True), measured
+
+
+@dataclass(frozen=True, slots=True)
+class _Probed:
+    """調べた時刻ごとの、今の位置からの離れ方（仕上がりの画素）"""
+
+    #: ``(時刻, 離れ方)`` 時刻の早い順
+    distances: list[tuple[float, float]]
+    #: 調べるはずの時刻をすべて調べた区間（:func:`_probe_moments`）
+    measured: frozenset[tuple[float, float]]
+
+    def strongest(self, span: _Span) -> tuple[float, float, bool]:
+        """区間を受け持つ時刻（調べた中で今の位置から一番離れた所）と、その離れ方と、
+        区間の動きを測りきったか 1 つも調べていなければ真ん中の時刻と 0
+        """
+        at = bisect.bisect_left(self.distances, (span.start, -math.inf))
+        best, far = (span.start + span.end) * 0.5, -1.0
+        for moment, distance in itertools.islice(self.distances, at, None):
+            if moment > span.end:
                 break
-            chosen |= added
-        return sorted(chosen, reverse=True), False
-    rest = sorted(set(_even_moments(frame, shutter, count)) - kept)
-    kept.update(_thinned(rest, MOTION_PROBES - len(kept)))
-    return sorted(kept, reverse=True), True
+            if span.owns(moment) and distance > far:
+                best, far = moment, distance
+        return best, max(far, 0.0), span.key in self.measured
 
 
 def _drawn_moments(
-    spans: list[_Span],
-    frame: float,
-    shutter: float,
-    count: int,
-    strongest: Callable[[_Span], tuple[float, float]],
+    spans: list[_Span], frame: float, shutter: float, count: int, probed: _Probed
 ) -> tuple[list[float], list[float]]:
     """描く時刻と、それぞれが受け持つ時間の幅
 
     窓を ``count`` 個に等しく分けた時刻が、同じ幅ずつ受け持つ（区間の時間の長さに比べて
     割り振る形 今までの描き方と同じ絵） その時刻が中に 1 つも入らない動く区間（等しく
     分けた間より短い行き来や跳び）には、変わる量の大きい区間から 1 枚ずつ足す 足した時刻は
-    区間の中で今の位置から一番離れた所で、区間の長さの分を受け持ち、その分を一番近い
-    等しく分けた時刻から移す（シャッターが開いた間のどの時刻も、写る長さに比べて重なる）
-    足すのは見える動き（1/100 画素以上）の区間だけ 見えない動きに枠を使わない
+    調べた時刻のうち区間の中で今の位置から一番離れた所で、区間の長さの分を受け持つ
+    その分は近い等しく分けた時刻から順に、残りの幅のある所から移す（シャッターが開いた間の
+    どの時刻も、写る長さに比べて重なる）
+    足さないのは、測りきって見える動き（1/100 画素以上）が無かった区間だけ 調べる枠から
+    あふれた区間は、測った所が止まっていても足す（測らなかった所で動いているかもしれない）
     :data:`MOTION_SAMPLES` に収まらない時は、等しく分けた数を減らして足す枠を空ける
-    （等しく分けた数は 2 まで） 区間の動きを測る数は :data:`MOTION_PROBES` まで
+    （等しく分けた数は 2 まで）
     """
-    found: dict[tuple[float, float], tuple[float, float]] = {}
 
     def extras(times: list[float], room: int) -> list[tuple[float, float]]:
         """足す時刻と、それが受け持つ時間の幅"""
@@ -1171,16 +1243,13 @@ def _drawn_moments(
                 break
             if any(span.start < moment < span.end for moment in times):
                 continue
-            key = (span.start, span.end)
-            if key not in found:
-                if len(found) >= MOTION_PROBES:
-                    break
-                found[key] = strongest(span)
-            moment, far = found[key]
+            moment, far, measured = probed.strongest(span)
+            if measured and far < STILL_PIXELS:
+                continue
             width = _uncovered(span.start, span.end, taken)
-            if far >= STILL_PIXELS and width > 0.0:
+            if width > 0.0:
                 picked.append((moment, width))
-                taken.append(key)
+                taken.append(span.key)
         return picked
 
     times = _even_moments(frame, shutter, count)
@@ -1193,9 +1262,15 @@ def _drawn_moments(
         added = extras(times, MOTION_SAMPLES - count)
     widths = [shutter / count] * count
     for moment, width in added:
-        nearest = min(range(count), key=lambda index: abs(times[index] - moment))
-        moved = min(width, widths[nearest])
-        widths[nearest] -= moved
+        # 一番近い時刻の残りだけで打ち切ると、同じ時刻の近くに足した区間が集まった時に
+        # 後の区間の重みが 0 になる 足りない分は次に近い時刻から移す（重みの総和は同じ）
+        moved = 0.0
+        for index in sorted(range(count), key=lambda index: abs(times[index] - moment)):
+            if moved >= width:
+                break
+            part = min(width - moved, widths[index])
+            widths[index] -= part
+            moved += part
         times.append(moment)
         widths.append(moved)
     return times, widths
@@ -1228,6 +1303,9 @@ def _thinned(moments: list[float], limit: int) -> list[float]:
 #: 動くキー区間を、動いたか調べるために等しく分ける数 欄ごとの山は形から出せても、ほかの欄と
 #: 合わせた後の行き来は出せない 名前の付いた曲線（Back・Elastic など）も形から山を出せない
 MOTION_PROBE_SPLIT = 8
+#: 同じ時間の範囲にまとめた 1 区間で調べる曲線の山の数の上限 制御点の違う欄をまとめると
+#: 山は欄の数だけ増える（256 の変形で 500 を越える）
+MOTION_TURNS = MOTION_PROBE_SPLIT - 1
 #: 1 つのブラーが 1 フレームで動きを調べる時刻の上限 1 時刻ごとに並びの変形をすべて読む
 #: 描く絵の数の上限（:data:`MOTION_SAMPLES` の 64）の 2 倍にして、キーの時刻をほぼ残す
 MOTION_PROBES = 128

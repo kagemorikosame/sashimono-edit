@@ -24,6 +24,7 @@ from sashimono.core.commands import AddMedia
 from sashimono.core.commands.fixed import with_fixed_items
 from sashimono.core.io.presets import FORMAT_VERSION as PRESET_VERSION
 from sashimono.core.io.presets import Preset
+from sashimono.core.io.serialize import ProjectFileError
 from sashimono.core.model import (
     AnimatedValue,
     Clip,
@@ -107,15 +108,16 @@ class TestReading:
         assert _value(effect.params["zoom"]) == 50.0
 
     def test_a_preset_with_a_motion_blur_is_refused_by_older_versions(self) -> None:
-        # 0.2.9 はモーションブラーの種類を知らず、ぶれない絵を黙って当てるので版 4 で書く
+        # 版 4 までを読む本体はモーションブラーの種類を知らず、ぶれない絵を黙って当てるので
+        # 版 5 で書く
         blur = registry.require("motion_blur").create()
         written = Preset(name="ぶれ", effects=(blur,)).to_dict()
-        assert written["version"] == 4
+        assert written["version"] == PRESET_VERSION == 5
         assert Preset.from_dict(json.loads(json.dumps(written))).effects == (blur,)
 
     def test_a_native_polar_with_a_new_value_is_refused_by_older_versions(self) -> None:
-        # 拡大率と回転は標準の効き方でも絵を変える 0.2.9 は欄を捨てて拡大も回転も無い絵を
-        # 黙って当てるので版 4 で書く 既定のままなら前の版でも同じ絵なので版 1
+        # 拡大率と回転は標準の効き方でも絵を変える 版 4 までを読む本体は欄を捨てて拡大も回転も
+        # 無い絵を黙って当てるので版 5 で書く 既定のままなら前の版でも同じ絵なので版 1
         zoomed = registry.require("polar").create(zoom=200.0)
         turned = registry.require("polar").create(
             rotation=AnimatedValue(
@@ -123,9 +125,33 @@ class TestReading:
             )
         )
         for effect in (zoomed, turned):
-            assert Preset(name="新しい", effects=(effect,)).to_dict()["version"] == 4
+            assert Preset(name="新しい", effects=(effect,)).to_dict()["version"] == 5
         plain = registry.require("polar").create(zoom=100.0, rotation=0.0)
         assert Preset(name="前と同じ", effects=(plain,)).to_dict()["version"] == 1
+
+    def test_a_reader_of_version_4_refuses_what_it_would_draw_differently(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 版 4 を読む本体（グローなどの効き方まで知る）も、この版で足した種類・効き方・欄は
+        # 知らずに捨てる 版 4 のまま書くと断らずに前の描き方で当てる（PR #644 の指摘）
+        from sashimono.core.io import presets
+
+        newer = (
+            registry.require("motion_blur").create(),
+            registry.require("polar").create(zoom=200.0),
+            registry.require("polar").create(manner="aviutl"),
+            registry.require("color_key").create(manner="aviutl"),
+            registry.require("lens_blur").create(manner="aviutl"),
+        )
+        glow = registry.require("glow").create(manner="aviutl_glow")
+        written = [Preset(name="新しい", effects=(effect, glow)).to_dict() for effect in newer]
+        known = Preset(name="版 4", effects=(glow,)).to_dict()
+        monkeypatch.setattr(presets, "FORMAT_VERSION", 4)
+        for data in written:
+            with pytest.raises(ProjectFileError, match="新しい形式"):
+                Preset.from_dict(data)
+        # 版 4 で足した効き方だけの物は、版 4 を読む本体でもこれまでどおり読める
+        assert Preset.from_dict(known).effects == (glow,)
 
     def test_the_lens_blur_reads_the_light_and_the_shape(self) -> None:
         # 光の強さを落とすと明るい点が 151 のところ 64 ほどに沈み、形は円のままになる
@@ -161,11 +187,11 @@ class TestReading:
     def test_a_preset_with_the_aviutl2_way_is_refused_by_older_versions(
         self, name: str, params: dict[str, str]
     ) -> None:
-        # 0.2.9 までの本体は足した欄を捨てて前の描き方で黙って当てるので、版 4 で書く
+        # 版 4 までを読む本体は足した欄を捨てて前の描き方で黙って当てるので、版 5 で書く
         # 前の描き方のままの物は前と同じ版で、前の版でもこれまでどおり読める
         effect, _ = _mapped(name, **params)
         written = Preset(name="互換", effects=(effect,)).to_dict()
-        assert written["version"] == PRESET_VERSION == 4
+        assert written["version"] == PRESET_VERSION == 5
         assert Preset.from_dict(json.loads(json.dumps(written))).effects == (effect,)
         plain = Preset(name="前と同じ", effects=(Effect(effect.kind),)).to_dict()
         assert plain["version"] == 1
@@ -174,10 +200,10 @@ class TestReading:
     def test_an_old_project_keeps_the_old_look(self, kind: str) -> None:
         # 足した欄の無い前の .sme は、前からの描き方（標準の効き方）で開く 選んだ効き方を
         # 前の版へ黙って渡さない表（presets._MANNERS）も、この 3 つを知っている
-        from sashimono.core.io.presets import _MANNERS
+        from sashimono.core.io.presets import _NEW_MANNERS
 
         assert registry.require(kind).normalize({})["manner"] == "native"
-        assert _MANNERS[kind] == frozenset({"aviutl"})
+        assert _NEW_MANNERS[kind] == frozenset({"aviutl"})
 
 
 # --- 描き方 --------------------------------------------------------------------------------
@@ -883,6 +909,96 @@ class TestMotionBlur:
         sharp = _render(gl, self._moving(), 20)
         monkeypatch.setattr(processing, "_travel", lambda *_: math.inf)
         assert np.array_equal(_render(gl, self._moving(blur), 20), sharp)
+
+    def test_the_ends_of_every_span_are_probed_before_the_splits(self) -> None:
+        # X が 2 フレームごとに向きを変え、窓に 20 の動く区間がある 前は区間を等しく分けた
+        # 時刻を区間ごとに先に入れ、15 区間ほどで調べる時刻の上限（128）を使い切って、後の
+        # 区間は端も真ん中も調べなかった
+        from types import SimpleNamespace
+
+        from sashimono.engine.gpu.effects import MOTION_PROBES, _moving_spans, _probe_moments
+
+        keys = tuple(Keyframe(frame=2 * k, value=float(k % 2) * (k + 1)) for k in range(21))
+        moving = registry.require("transform").create(pos_x=AnimatedValue(keyframes=keys))
+        path = SimpleNamespace(moves=[SimpleNamespace(effect=moving)])
+        spans = _moving_spans(path, 40.0, 40.0)  # type: ignore[arg-type]
+        assert spans is not None and len(spans) == 20
+        moments, measured = _probe_moments(spans, 40.0, 40.0, 2)
+        assert len(moments) <= MOTION_PROBES
+        for span in spans:
+            assert {span.start, (span.start + span.end) * 0.5, span.end} <= set(moments)
+        # 等しく分けた時刻は残りの枠にだけ入る 入りきらなかった区間は測りきっていない
+        assert len(measured) < len(spans)
+
+    def test_a_span_beyond_the_probes_is_drawn_even_if_it_looked_still(self) -> None:
+        # 調べる枠からあふれた区間は、調べた所で止まっていても足す 前は測っていない区間も
+        # 止まっていると決めて飛ばし、その区間の中の動きを描かなかった
+        from sashimono.engine.gpu.effects import _drawn_moments, _Probed, _Span
+
+        span = _Span(start=3.0, end=4.0, size=1.0, held=False, essential=(3.0, 3.5, 4.0), splits=())
+        still = _Probed(distances=[(3.0, 0.0), (3.5, 0.0), (4.0, 0.0)], measured=frozenset())
+        times, widths = _drawn_moments([span], 10.0, 10.0, 2, still)
+        assert len(times) == 3 and widths[-1] == pytest.approx(1.0)
+        # 測りきって止まっていた区間は足さない
+        known = replace(still, measured=frozenset({span.key}))
+        assert _drawn_moments([span], 10.0, 10.0, 2, known)[0] == [10.0, 0.0]
+
+    def test_an_added_span_takes_its_full_width(self) -> None:
+        # 窓 0〜10 を 2 枚（10 と 0 が 5 ずつ受け持つ）で描き、0.5〜3 と 3.1〜7 の動きを足す
+        # どちらも 0 の時刻に近い所を描くので、前は 0 の残りの 2.5 で打ち切って、後の区間が
+        # 長さ 3.9 の所を 2.5 しか受け持たなかった 足りない分は 10 の時刻から移す
+        from sashimono.engine.gpu.effects import _drawn_moments, _Probed, _Span
+
+        first = _Span(start=0.5, end=3.0, size=2.0, held=False, essential=(0.5, 3.0), splits=())
+        second = _Span(start=3.1, end=7.0, size=1.0, held=False, essential=(3.1, 7.0), splits=())
+        probed = _Probed(
+            distances=[(1.0, 50.0), (3.5, 50.0)], measured=frozenset({first.key, second.key})
+        )
+        times, widths = _drawn_moments([first, second], 10.0, 10.0, 2, probed)
+        assert times == [10.0, 0.0, 1.0, 3.5]
+        assert widths[2:] == pytest.approx([2.5, 3.9])
+        assert sum(widths) == pytest.approx(10.0)
+        assert min(widths) >= 0.0
+
+    def test_many_curves_at_the_same_times_are_read_within_the_probes(
+        self, gl: OffscreenGLContext, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 128 の変形が同じ 14〜15 フレームに X を 0→1/128 動かし、制御点 (1/3, 1.1+j/128,
+        # 2/3, -1) で山の時刻がそれぞれ違う 同じ時間の区間にまとめた後の山は 257 になり、
+        # 前は受け持つ時刻を選ぶ所でそのすべてに並びを読んでいた（変形の数に比べて 2 乗）
+        from sashimono.effects.optics import MOTION_SAMPLES
+        from sashimono.engine.gpu.effects import MOTION_PROBES, EffectProcessor
+
+        n = 128
+        moves = [
+            registry.require("transform").create(
+                pos_x=AnimatedValue(
+                    keyframes=(
+                        Keyframe(
+                            frame=14,
+                            value=0.0,
+                            interpolation=Interpolation.BEZIER,
+                            control_points=(1 / 3, 1.1 + j / n, 2 / 3, -1.0),
+                        ),
+                        Keyframe(frame=15, value=1.0 / n),
+                    )
+                )
+            )
+            for j in range(n)
+        ]
+        blur = registry.require("motion_blur").create(shutter=10.0, samples=2)
+        calls = 0
+        original = EffectProcessor._placement_at
+
+        def spy(self: EffectProcessor, *args: object, **kwargs: object) -> object:
+            nonlocal calls
+            calls += 1
+            return original(self, *args, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(EffectProcessor, "_placement_at", spy)
+        _render(gl, _shape(_square((255, 255, 255), 60), blur, *moves), 20)
+        # 調べる時刻と描く時刻（等しく分けた時刻を含む）と、今と前の配置の分まで
+        assert 0 < calls <= MOTION_PROBES + 2 * MOTION_SAMPLES + 2
 
     def test_a_move_held_in_an_earlier_filter_does_not_blur_outside_it(
         self, gl: OffscreenGLContext
