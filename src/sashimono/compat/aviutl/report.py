@@ -19,7 +19,9 @@ from dataclasses import dataclass, field
 
 __all__ = [
     "AVIUTL_OBJ_NAMES",
+    "FIELD_LUA_KEPT_STATE",
     "FIELD_LUA_TAG",
+    "FIELD_LUA_UNCOPIED",
     "FIELD_LUA_UNKNOWN_FILTER",
     "KNOWN_RECORDS",
     "NO_RECORDS",
@@ -228,6 +230,13 @@ AVIUTL_OBJ_NAMES: frozenset[str] = frozenset(
         "objectindex",
     }
 )
+#: 作品の欄の Lua を、走らせる前の ``obj`` の控えを写せず（Lua のメモリや深さの上限）走らせなかった
+#: 控えが無いまま走らせると、止まったときに戻せない
+FIELD_LUA_UNCOPIED = "スクリプト制御（控えを写せず走らせなかった）"
+#: 止まった欄の Lua を戻した後も、``obj.setoption`` の値に関数かコルーチンが残る その中の状態
+#: （上値・止まった所）は写せないので、止まった欄が進めた分は後ろの欄へそのまま渡る
+FIELD_LUA_KEPT_STATE = "スクリプト制御（止まった欄が obj.setoption の関数の中を変えた分は戻らない）"
+
 #: 記録の文のうち、決まった名前だけで組み立てた物（``obj.名前`` と ``obj.名前 への代入``
 #: :mod:`~sashimono.compat.aviutl.objapi` が書く形）
 KNOWN_RECORDS: frozenset[str] = frozenset(

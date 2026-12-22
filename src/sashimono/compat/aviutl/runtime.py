@@ -131,7 +131,25 @@ _RAW_RESTORE = """
     setmeta(copy, meta and deep(meta, seen) or nil)
     return copy
   end
-  return restore, getmeta, deep
+  -- 写しても戻せない物（関数とコルーチン）を表の中に持つか 中の状態（上値・止まった所）は
+  -- 写せないので、止まった欄が進めた状態は戻した後の options にも残る
+  local function holds(source, seen)
+    if seen[source] then return false end
+    seen[source] = true
+    for key, value in next, source do
+      local kind, held = type(key), type(value)
+      if kind == "function" or kind == "thread" or held == "function" or held == "thread" then
+        return true
+      end
+      if kind == "table" and holds(key, seen) then return true end
+      if held == "table" and holds(value, seen) then return true end
+    end
+    local meta = getmeta(source)
+    return meta ~= nil and holds(meta, seen)
+  end
+  -- このランタイムの物か見るための何もしない関数 別のランタイムの物を渡すと lupa が断る
+  local function own(value) return value end
+  return restore, getmeta, deep, holds, own
 end)()
 """
 
@@ -455,7 +473,13 @@ class LuaScriptRuntime:
         # どちらも 1 度だけ組み立てる フレームごとに作り直すと、
         # コンパイルの時間がそのまま描画の遅れになる
         self._bind_obj = self._lua.eval(_BIND_OBJ)
-        self._raw_restore, get_metatable, self._raw_copy = self._lua.eval(_RAW_RESTORE)
+        (
+            self._raw_restore,
+            get_metatable,
+            self._raw_copy,
+            self._raw_holds,
+            self._raw_own,
+        ) = self._lua.eval(_RAW_RESTORE)
         self._guard = self._lua.eval(_GUARD)
         self._limit_emit = self._lua.eval(_LIMIT_EMIT)
         #: Lua の ``tostring`` いま取っておく スクリプトが差し替えたあとに引くと、
@@ -657,25 +681,58 @@ class LuaScriptRuntime:
                     self.reset()
         return ScriptResult(draws=state.result(), state=state)
 
-    def copy_tables(self, values: list[Any]) -> list[Any]:
+    def copy_tables(self, values: list[Any]) -> list[Any] | None:
         """このランタイムの Lua の表を中身ごと写した並び ほかはそのまま（:data:`_RAW_RESTORE`）
 
         すべてを 1 つの覚えで写すので、2 つの値が同じ表を指していれば写しも同じ表を指す
         値ごとに写すと、``obj.setoption("a", t)`` と ``("b", t)`` が別の表に分かれる
         メタメソッドを通さずに写すので、スクリプトの関数は走らない 別のランタイムの表は
         写せないので、そのまま返す
+
+        途中で写せなかった（Lua のメモリや深さの上限）ら ``None`` 覚えには写しかけの表が
+        残るので、そのまま続けると同じ表を指す後の値がその欠けた写しを受け取る
         """
         copied = list(values)
         with self._lock:
             seen = self._lua.table()
             for index, value in enumerate(values):
-                if self._lua_type(value) != "table":
+                if not self._owns_table(value):
                     continue
                 try:
                     copied[index] = self._raw_copy(value, seen)
                 except Exception:
-                    continue
+                    return None
         return copied
+
+    def holds_state(self, values: list[Any]) -> bool:
+        """このランタイムの値に、写しても戻せない物（関数・コルーチン）があるか
+
+        表の中（キー・値・メタテーブル）まで見る 見られなかったら有ると答える
+        """
+        with self._lock:
+            seen = self._lua.table()
+            for value in values:
+                kind = self._lua_type(value)
+                if kind in ("function", "thread"):
+                    return True
+                if not self._owns_table(value):
+                    continue
+                try:
+                    if self._raw_holds(value, seen):
+                        return True
+                except Exception:
+                    return True
+        return False
+
+    def _owns_table(self, value: Any) -> bool:
+        """このランタイムの Lua の表か 別のランタイムの表は lupa が渡すときに断る"""
+        if self._lua_type(value) != "table":
+            return False
+        try:
+            self._raw_own(value)
+        except Exception:
+            return False
+        return True
 
     def _dll_allowed(self) -> bool:
         """DLL のモジュールを読んで呼んでよいか 設定で切っていず、作品の欄の Lua 用でない"""

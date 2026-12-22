@@ -225,8 +225,12 @@ def moved_board(moves: MoveEdges | None, board: _Corners, step: EdgeStep) -> _Co
     if moves is staying_edges or moves is cropped_edges:
         # 切るだけなら板は動かない 切った側は縁（外接の四角）が狭まるので両方で見ればよい
         return board
+    if moves is inverted_edges and step.checked("alpha"):
+        # 透明度を反転した後は入れ物全体が絵になる（:func:`inverted_edges`） 前の板の形で
+        # 見続けると、後で塗った板の外の色を次の反転が白に替える
+        return None
     if moves is flipped_edges or moves is inverted_edges:
-        # 裏返す軸はシェーダと同じ置いた範囲の中央 透明度だけの反転は板を動かさない
+        # 裏返す軸はシェーダと同じ置いた範囲の中央
         x, y = step.center
         horizontal, vertical = step.checked("horizontal"), step.checked("vertical")
         return tuple(

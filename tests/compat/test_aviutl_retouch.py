@@ -2026,14 +2026,14 @@ class TestReviewedNinth:
         names = [name for name, _ in missing if "値 6595" in name]
         assert names == [FIELD_LUA_TAG + "debug_print: 値 6595"]
 
-    def test_a_script_without_field_lua_options_writes_plain_records(self) -> None:
-        """欄の Lua が値を置いていなければ、配布スクリプトの記録はこれまでどおり印が無い"""
+    def test_a_script_before_any_field_lua_writes_plain_records(self) -> None:
+        """欄の Lua より前に走る配布スクリプトの記録は、これまでどおり印が無い"""
         from sashimono.compat.aviutl.catalog import ScriptCatalog
         from sashimono.compat.aviutl.report import global_report
 
         catalog = ScriptCatalog(roots=())
         entry = catalog.add_text("aviutl:試験/印なし.anm:0", 'debug_print("印なし 6596")')
-        _staged(_field("obj.ox = 1"), Effect(kind=entry.identifier, params={}), catalog=catalog)
+        _staged(Effect(kind=entry.identifier, params={}), _field("obj.ox = 1"), catalog=catalog)
         missing, _, _ = global_report.records()
         names = [name for name, _ in missing if "印なし 6596" in name]
         assert names == ["debug_print: 印なし 6596"]
@@ -2083,3 +2083,115 @@ class TestReviewedNinth:
                 continue
             assert pixels[at][:3].min() > 0.99, at
             assert pixels[at][3] > 0.99, at
+
+
+def _recorded(name: str) -> int:
+    """互換性レポートに ``name`` の記録が何回あるか"""
+    from sashimono.compat.aviutl.report import global_report
+
+    missing, _, _ = global_report.records()
+    return sum(count for text, count in missing if text == name)
+
+
+class TestReviewedTenth:
+    """PR #649 の 10 回目のレビュー"""
+
+    def test_a_field_lua_whose_backup_cannot_be_copied_does_not_run(self) -> None:
+        """控え（options の写し）が途中で写せなければ、その欄は走らせず記録に残す
+
+        写せなかった値を元のまま控えに入れて走らせると、止まったときに書きかけを戻せず、
+        写しかけの表も後の値へ渡った
+        """
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+        from sashimono.compat.aviutl.report import FIELD_LUA_UNCOPIED
+        from sashimono.engine.render.scripts import ScriptStage
+
+        def broken(*_args: Any) -> Any:
+            raise RuntimeError("not enough memory")
+
+        before = _recorded(FIELD_LUA_UNCOPIED)
+        clip = Clip(timeline_start=0, duration=30, source=SHAPE.create(), effects=())
+        stage = ScriptStage(ScriptCatalog(roots=()), screen=(64, 64))
+        stage._field_lua()._raw_copy = broken
+        try:
+            calls, failed = stage.run_ordered(
+                clip,
+                (
+                    _field('obj.setoption("saved", {x = 1})'),
+                    _field("obj.ox = 5"),
+                ),
+                np.zeros((8, 8, 4), dtype=np.uint8),
+                frame=0,
+                fps=30.0,
+            )
+        finally:
+            stage.close()
+        (call,) = calls
+        assert call.x == 0
+        assert len(failed) == 1
+        assert _recorded(FIELD_LUA_UNCOPIED) == before + 1
+
+    def test_a_board_is_forgotten_after_alpha_inversion(self, gl: OffscreenGLContext) -> None:
+        """透明度の反転の後に塗った色は、次の反転で白に替わらない（板の外も絵になった）
+
+        反転の後も元の板の四隅で見ると、赤く塗った板の外を次の反転が白にした
+        """
+        with gl:
+            pixels = _diamond_flip(
+                _diamond(),
+                registry.require("flip").create(horizontal=False, alpha=True),
+                registry.require("fill").create(color=(1.0, 0.0, 0.0, 1.0)),
+                registry.require("opacity").create(amount=50.0),
+                registry.require("flip").create(horizontal=False, alpha=True),
+            )
+        for at in _CORNERS:
+            assert pixels[at][0] > 0.99, at
+            assert pixels[at][1:3].max() < 0.01, at
+            assert pixels[at][3] == pytest.approx(0.5, abs=0.02), at
+
+    def test_a_script_after_a_field_lua_painting_pixels_writes_tagged_records(self) -> None:
+        """欄の Lua が絵の画素だけを書き換えた後の配布スクリプトの記録にも、欄の Lua の印が付く
+
+        options の有無だけで見ると、画素に埋めた値を後ろの配布スクリプトが読んで診断に出せた
+        """
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+        from sashimono.compat.aviutl.report import FIELD_LUA_TAG, global_report
+
+        catalog = ScriptCatalog(roots=())
+        entry = catalog.add_text(
+            "aviutl:試験/画素を出す.anm:0",
+            'local c = obj.getpixel(0, 0)\ndebug_print("画素 " .. c)',
+        )
+        _staged(
+            _field("obj.putpixel(0, 0, 6597, 1)"),
+            Effect(kind=entry.identifier, params={}),
+            catalog=catalog,
+        )
+        missing, _, _ = global_report.records()
+        names = [name for name, _ in missing if "画素 6597" in name]
+        assert names == [FIELD_LUA_TAG + "debug_print: 画素 6597"]
+
+    def test_a_failed_field_lua_that_moved_a_kept_function_is_recorded(self) -> None:
+        """止まった欄が options の関数の中の状態を進めたら、戻らないことを記録に残す
+
+        関数の上値は写せないので、戻した後も進んだ状態が後ろの欄へ渡る 記録が無いと気付けない
+        """
+        from sashimono.compat.aviutl.report import FIELD_LUA_KEPT_STATE
+
+        before = _recorded(FIELD_LUA_KEPT_STATE)
+        call = _staged(
+            _field('local n = 0\nobj.setoption("count", function() n = n + 1 return n end)'),
+            _field('obj.getoption("count")()\nerror("x")'),
+            _field('obj.ox = obj.getoption("count")()'),
+        )
+        # 止まった欄が進めた 1 回は戻らない（AviUtl2 も戻さない） 外さず記録にとどめる
+        assert call.x == 2
+        assert _recorded(FIELD_LUA_KEPT_STATE) == before + 1
+
+    def test_a_failed_field_lua_without_functions_is_not_recorded(self) -> None:
+        """options に関数が無ければ、戻せない物の記録は書かない"""
+        from sashimono.compat.aviutl.report import FIELD_LUA_KEPT_STATE
+
+        before = _recorded(FIELD_LUA_KEPT_STATE)
+        _staged(_field('obj.setoption("saved", {x = 1})'), _field('error("x")'))
+        assert _recorded(FIELD_LUA_KEPT_STATE) == before

@@ -124,7 +124,8 @@ class EffectProcessor:
         self._edges: PictureEdges | None = None
         #: 置いた板の四隅（画素、GL の向き 左上・右上・右下・左下） 回した板の縁の内外を形で
         #: 見分ける（u_quad） 縁（u_edges）は外接の四角なので、斜めの板の角の外も縁の中になる
-        #: 板を運べない物（粒・ぼかし・奥への傾き）の後は追わない（None :func:`moved_board`）
+        #: 板を運べない物（粒・ぼかし・奥への傾き）と透明度の反転の後は追わない（None）
+        #: 運び方は :func:`moved_board`
         self._board: tuple[tuple[float, float], ...] | None = None
         #: 画面の大きさを知らない絵（:data:`OFF_SCREEN`）か 印の (0, 0) は空の画面ではない
         #: 空の四角として扱うと、オフスクリーン描画が画面の外としてバッファをすべて消す

@@ -31,6 +31,8 @@ from sashimono.compat.aviutl.objapi import (
     first_segment,
 )
 from sashimono.compat.aviutl.report import (
+    FIELD_LUA_KEPT_STATE,
+    FIELD_LUA_UNCOPIED,
     CompatibilityReport,
     field_lua_item_record,
     field_lua_origin,
@@ -83,15 +85,15 @@ def has_lua_script(effects: tuple[Effect, ...]) -> bool:
 
 
 def _snapshot(
-    state: ObjectState, copy_options: Callable[[dict[str, Any]], dict[str, Any]]
-) -> dict[str, Any]:
+    state: ObjectState, copy_options: Callable[[dict[str, Any]], dict[str, Any] | None]
+) -> dict[str, Any] | None:
     """走らせる前の ``obj`` の写し 入れ物（並び・辞書・絵）は複製して、後の書き換えから守る
 
     退避バッファ（``buffers``）は中の絵も複製する 辞書だけ写すと、バッファへの描画は
     同じ配列を書き換えるので、止まった Lua が描きかけた画素を後ろの Lua が読み戻す
     ``obj.setoption`` で置いた値（``options``）は、Lua の表なら中身ごと写す（``copy_options``）
     辞書だけ写すと、止まった Lua が ``obj.getoption("saved").x = 2`` と表の中を書き換えた分が
-    後ろの欄に残る
+    後ろの欄に残る 写せなければ ``None``
     """
     copied: dict[str, Any] = {}
     for item in fields(state):
@@ -100,6 +102,8 @@ def _snapshot(
             value = {name: image.copy() for name, image in value.items()}
         elif item.name == "options":
             value = copy_options(value)
+            if value is None:
+                return None
         elif isinstance(value, np.ndarray | list | dict):
             value = value.copy()
         copied[item.name] = value
@@ -183,11 +187,21 @@ class ScriptStage:
         # DLL を読まないので手放してよい 描画係の手を握ったまま残さない
         self._field_runtime = None
 
-    def _copy_options(self, options: dict[str, Any]) -> dict[str, Any]:
+    def _note_kept_state(self, options: dict[str, Any]) -> None:
+        """止まった欄を戻した後の options に、戻せない物（関数・コルーチン）があれば記録する
+
+        外さずに記録にとどめる 外すと成功した前の欄が渡した関数を後ろの欄が呼べず、何も
+        戻さない AviUtl2 よりも絵が大きく変わる 記録なら、戻らなかったことが利用者に分かる
+        """
+        values = list(options.values())
+        if any(runtime.holds_state(values) for runtime in (self._field_lua(), self._runtime)):
+            global_report.note_missing(FIELD_LUA_KEPT_STATE)
+
+    def _copy_options(self, options: dict[str, Any]) -> dict[str, Any] | None:
         """Lua の表の値を、持ち主のランタイム（欄の Lua か配布スクリプト）で中身ごと写す
 
         ランタイムごとに options 全体を 1 度で写す 値ごとに写すと、2 つの名前で置いた同じ表が
-        戻した後に別の表になる
+        戻した後に別の表になる どこかで写せなければ ``None``（欠けた写しは使わない）
         """
         keys = list(options)
         values = [options[key] for key in keys]
@@ -195,6 +209,8 @@ class ScriptStage:
             # 前のランタイムが写した物は渡さない 写しはもう前のランタイムの表
             left = [index for index, value in enumerate(values) if value is options[keys[index]]]
             copied = runtime.copy_tables([values[index] for index in left])
+            if copied is None:
+                return None
             for index, value in zip(left, copied, strict=True):
                 values[index] = value
         return dict(zip(keys, values, strict=True))
@@ -350,8 +366,9 @@ class ScriptStage:
         #: バッファへ同じ物が写されて渡るので、物で引ける
         slots: _Slots = []
         ran = 0
-        #: 欄の Lua が置いた値（``obj.setoption``）を後ろの配布スクリプトが受け取るか
-        #: 欄の Lua は画面の画素を読めるので、値に画素から作った物が入りうる
+        #: 欄の Lua が走った後か 後ろの配布スクリプトの記録は欄の Lua の出どころにする
+        #: 欄の Lua は画面の画素を読めるので、置いた値（``obj.setoption``）・書き換えた絵や
+        #: バッファ・位置などの数のどれにも画素から作った物を入れて後ろへ渡せる
         handed = False
         for effect in effects:
             if not is_scripted_kind(effect.kind):
@@ -365,6 +382,12 @@ class ScriptStage:
                 # 走らせる前の obj を写しておく 途中で止まった（誤り・命令数の上限）ときに、
                 # 動かしかけた位置や積みかけた描画を後ろへ渡さず、前の状態のまま続ける
                 before = _snapshot(state, self._copy_options)
+                if before is None:
+                    # 控えが無いまま走らせると、止まったときに書きかけを戻せない 走らせずに
+                    # 止まった欄と同じく扱う
+                    global_report.note_missing(FIELD_LUA_UNCOPIED)
+                    failed.append(effect)
+                    continue
                 _apply_params(state, effect, frame)
                 written = effect.params.get(SCRIPT_SOURCE, "")
                 state.settle_limit = _settle_limit(state, pending, slots)
@@ -376,8 +399,9 @@ class ScriptStage:
                 if result.failed:
                     _restore(state, before)
                     failed.append(effect)
-                # 中身の書き換えは表の中でも起きるので、置いた値が残っていれば渡ったと見る
-                handed = handed or bool(state.options)
+                    self._note_kept_state(state.options)
+                # 止まった欄も、戻せない関数の中の状態へ書けるので同じに見る
+                handed = True
                 state.settle_limit = None
                 _note_requests(state, slots, ran)
                 continue
