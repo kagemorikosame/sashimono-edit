@@ -1302,6 +1302,14 @@ class TestReviewedSixthFollowUp:
         assert inverted["version"] == PRESET_VERSION
         assert plain["version"] == 1
 
+    @pytest.mark.parametrize(
+        "kind", ["light", "noise_reduction", "deinterlace", OFFSCREEN_KIND, SCRIPT_CONTROL_KIND]
+    )
+    def test_a_preset_with_a_new_kind_is_written_as_version_4(self, kind: str) -> None:
+        """0.2.10 で足した効果を持つプリセットは版 4 で書く 前の版は知らない種類を黙って描かない"""
+        effect = registry.require(kind).create()
+        assert Preset(name="新しい", effects=(effect,)).to_dict()["version"] == PRESET_VERSION == 4
+
     def test_alpha_inversion_after_offscreen_turns_the_rest_of_the_screen(
         self, draw: Callable[[Project], np.ndarray]
     ) -> None:

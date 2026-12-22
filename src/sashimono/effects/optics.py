@@ -14,6 +14,7 @@ from sashimono.effects.blending import BLEND_FUNCTIONS, BLEND_MODES
 from sashimono.effects.builtin import PRELUDE
 from sashimono.effects.definition import EffectDefinition, registry
 from sashimono.effects.edges import flipped_edges, inverted_edges
+from sashimono.effects.manner import manner_spec
 from sashimono.effects.motion import _IN_OUT, _JUMP_SHAPE, _WAVE, _easing, _in_out_specs
 from sashimono.effects.spec import CheckSpec, ColorSpec, SelectSpec, TrackSpec, ValueSpec
 
@@ -725,8 +726,45 @@ _REEL_SPIN = _shader(
     """
 uniform float rotation;
 uniform float direction;
+uniform float blur;
+uniform bool sideways;
+uniform int manner;
+
+// AviUtl2 の リール回転 回転数 1 で絵の高さ（横回転なら幅）の 2 つ分を下（右）へ送る
+// 送り方はオブジェクトの長さの頭と終わりの 5% を止めた 3 次の加減速 ブラーは 1 フレームに
+// 進む長さの 0.6 倍（ブラー 100）を前後へ均して読む（#604 ``tools/aviutl_motion_effect_probes.py``
+// の m6re 4 色の升の並びから読んだ 白い四角では送っても絵が変わらず決まりを読めなかった）
+float reel_progress(float time) {
+    float u = clamp((time / max(u_duration, 1e-4) - 0.05) / 0.9, 0.0, 1.0);
+    return u < 0.5 ? 4.0 * u * u * u : 1.0 - pow(-2.0 * u + 2.0, 3.0) * 0.5;
+}
+
+vec4 reel_aviutl() {
+    vec2 size = object_size();
+    vec2 corner = object_center() - size * 0.5;
+    vec2 p = v_uv * u_size - corner;
+    if (p.x < 0.0 || p.y < 0.0 || p.x > size.x || p.y > size.y) return vec4(0.0);
+    vec2 d = sideways ? vec2(1.0, 0.0) : vec2(0.0, -1.0);
+    float extent = sideways ? size.x : size.y;
+    float reach = rotation * 0.01 * 2.0 * extent;
+    // AviUtl2 は画素の刻みで送っていた（4 色の境が補われずにくっきり残った）
+    // 刻みは画面の画素で取る 合成の画素（画質を落としたプレビューで縮めた長さ）のまま丸めると、
+    // 等倍で 1 画素動くフレームが 1/4 画質では 0 に丸まって止まる
+    float scale = max(u_pixel_scale, 1e-3);
+    float shift = floor(reach * reel_progress(u_time) / scale + 0.5) * scale;
+    float step_ = reach * (reel_progress(u_time) - reel_progress(u_time - 1.0 / max(u_fps, 1.0)));
+    float spread = abs(step_) * 0.6 * max(blur, 0.0) * 0.01;
+    if (spread < 0.5) return sample_pixel(corner + mod(p - d * shift, size));
+    vec4 sum = vec4(0.0);
+    for (int i = 0; i < 8; ++i) {
+        float s = shift + spread * ((float(i) + 0.5) / 8.0 - 0.5);
+        sum += premul(sample_pixel(corner + mod(p - d * s, size)));
+    }
+    return unpremul(sum / 8.0);
+}
 
 void main() {
+    if (manner == 1) { frag_color = reel_aviutl(); return; }
     // 絵の範囲の中で、向きに沿ってずらして折り返す（リールが回るように） 100% で 1 周
     vec2 size = object_size();
     vec2 corner = object_center() - size * 0.5;
@@ -1181,6 +1219,11 @@ def register_optics_effects() -> None:
             parameters=(
                 TrackSpec("rotation", tr_later("回転"), -10000, 10000, 0, unit="%"),
                 TrackSpec("direction", tr_later("向き"), -360, 360, 0, unit=tr_later("度")),
+                # 下の 2 つは AviUtl2 と同じ効き方のときだけ使う
+                # 回転 はそのとき回す数（100% で 1 回）
+                TrackSpec("blur", tr_later("ブラー"), 0, 100, 0, unit="%"),
+                CheckSpec("sideways", tr_later("横に回す"), False),
+                manner_spec(),
             ),
             fragment_shader=_REEL_SPIN,
         ),
