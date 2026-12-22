@@ -146,7 +146,7 @@ class TestApply:
         target = Clip(
             timeline_start=0,
             duration=30,
-            source=CAMERA.create(pos_z=AnimatedValue(-3000.0)),  # type: ignore[arg-type]
+            source=CAMERA.create(pos_z=AnimatedValue(-3000.0)),
         )
         after = _applied(target, saved)
         assert after.source is not None
