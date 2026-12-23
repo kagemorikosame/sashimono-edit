@@ -20,10 +20,11 @@ from collections.abc import Callable
 from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
+from sashimono import native
 from sashimono.core.i18n import tr
-from sashimono.core.io.atomic import CopiedOut, Expected, copy_atomic, write_atomic
+from sashimono.core.io.atomic import CopiedOut, Expected, TargetChangedError, write_atomic
 from sashimono.core.io.bounded import read_bounded
 from sashimono.core.io.folder_pin import is_pinned
 from sashimono.core.model import (
@@ -1435,9 +1436,27 @@ def checked_older_format(path: Path, writing: int = FORMAT_VERSION) -> bool:
     ファイルの形式を確かめるだけでメモリを使い切る（PR #638 の CodeRabbit の指摘）
     """
     path = Path(path)
-    with path.open("rb") as reader:
+    with open_regular(path) as reader:
         raw = read_bounded(reader, PROJECT_SIZE_LIMIT)
     return older_format_in(raw, path, writing)
+
+
+def open_regular(path: Path) -> BinaryIO:
+    """``path`` を待たずに（``O_NONBLOCK``）読むために開き、普通のファイルでなければ ``OSError``
+
+    名前で普通に開くと、作品の場所が書き手のいない FIFO のとき、書き手が現れるまで開く所で
+    止まり、画面の保存が戻らない（承認付きの保存は押さえたフォルダから同じく待たずに開く
+    :mod:`sashimono.core.io.pre_upgrade`） リンクは辿る（画面の保存はリンクの先の中身を写す）
+    Windows には名前の付いた FIFO を置けないので、待たない印は無くてよい
+    """
+    number = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0))
+    try:
+        if not stat.S_ISREG(os.fstat(number).st_mode):
+            raise OSError(errno.EINVAL, "普通のファイルではないので読みません", str(path))
+        return os.fdopen(number, "rb")
+    except BaseException:
+        os.close(number)
+        raise
 
 
 def older_format_in(
@@ -1472,7 +1491,11 @@ def older_format_in(
 
 
 def keep_pre_upgrade_copy(
-    path: Path, source: Path | None = None, *, writing: int = FORMAT_VERSION
+    path: Path,
+    source: Path | None = None,
+    *,
+    writing: int = FORMAT_VERSION,
+    expect: Expected | None = None,
 ) -> Path | None:
     """上書きしようとしているファイルが書く版 ``writing`` より古い形式なら、横に
     ``名前.sme.bak`` として写しを残す ``writing`` は書く作品の版（:func:`project_version`）
@@ -1491,29 +1514,49 @@ def keep_pre_upgrade_copy(
     """
     path = Path(path)
     origin = Path(source) if source is not None else path
+    # リンクなら行き先を 1 度だけ解き、その行き先から中身・権限・アクセス制御を読み、隣へ置く写しの
+    # 権限を絞るかもその行き先で決める 決める所で名前を読み直すと、その間だけ同じフォルダの囮へ
+    # 差し替えられたとき、絞るべき写しを元の権限のまま置く（#652 の CodeRabbit の指摘 #646 も同じ）
+    linked = source is None and path.is_symlink()
+    target = path.resolve() if linked else origin
     try:
-        older = checked_older_format(origin, writing)
+        with open_regular(target) as reader:
+            status = os.fstat(reader.fileno())
+            raw = read_bounded(reader, PROJECT_SIZE_LIMIT)
+            # 読んだのと同じ手から読める人も覚える（Windows のアクセス制御 ほかの OS は None）
+            access = native.safe_io_read_access(reader.fileno())
     except FileNotFoundError:
-        # 新しく保存する先 上書きする物が無いので写しは要らない
+        # 新しく保存する先・行き先の無いリンク 上書きする物が無いので写しは要らない 置く前に
+        # 行き先が現れていれば、本体の保存が断る（``expect.pointed``）
+        if expect is not None and linked:
+            expect.pointed[:] = [None]
         return None
-    if not older:
+    found = (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns)
+    if expect is not None:
+        # 版を確かめた物の身元を、本体を置く所へ渡す 渡さないと、写しが要らないと見た後に
+        # 書く先やリンクの行き先が古い形式へ替わっても、写し無しで置き換える（承認付きと同じ照らし）
+        if linked:
+            expect.pointed[:] = [found]
+        elif source is None and found != expect.identity:
+            raise TargetChangedError(f"確かめた後に書く先が変わったので保存しません: {path}")
+    if not older_format_in(raw, origin, writing):
         return None
-    copy = path.with_name(path.name + PRE_UPGRADE_SUFFIX)
     # 書く先が別のフォルダを指すリンクなら、承認付きの保存と同じく読める人を広げない
-    elsewhere = linked_elsewhere(path)
-    # 新しく作った仮のファイルへ写して名前を付け替える（#327） copy2 は写す先を開いて
-    # その場で上書きし、リンクなら辿った先へ書く 写しの名前が元の素材へのハードリンクや
-    # 外へのリンクだと、保存のたびに素材や外のファイルが作品の中身に変わる
-    # 時刻は元に合わせる 写しがいつの中身かを、ファイルの時刻で見分けられるように
-    # 中身を書き切ってから名前を付ける（承認付きの保存と同じ :mod:`sashimono.core.io.pre_upgrade`）
-    copy_atomic(
-        origin,
-        copy,
-        durable=True,
-        keep_stat=True,
-        origin=LINKED_COPY if elsewhere else None,
+    elsewhere = linked and target_elsewhere(path, target)
+    like = CopiedOut(
+        b"",
+        LINKED_COPY.mode if elsewhere else status.st_mode,
+        status.st_uid,
+        status.st_gid,
+        None if elsewhere else access,
     )
-    return copy
+    # 循環を避けてここで読む（pre_upgrade はこのモジュールの版の照合を使う）
+    from sashimono.core.io.pre_upgrade import place_read_copy
+
+    # 置き方は承認付きの保存と同じ 人が残した .bak を上書きせず、別の中身なら新しい名前へ置き、
+    # 同じ中身で広すぎない写しは使い回す 写しの名前の先（元の素材へのハードリンクや外へのリンク）
+    # へは書かない 時刻は元に合わせる（写しがいつの中身かを、ファイルの時刻で見分けられるように）
+    return place_read_copy(raw, status, path, like)
 
 
 #: 別のフォルダを指すリンクの隣へ置く写しの権限の元（持ち主の読み書きだけ）
@@ -1522,19 +1565,17 @@ def keep_pre_upgrade_copy(
 LINKED_COPY = CopiedOut(b"", stat.S_IFREG | stat.S_IRUSR | stat.S_IWUSR)
 
 
-def linked_elsewhere(path: Path) -> bool:
-    """``path`` が別のフォルダの物を指すリンクか そうなら前の版で開ける写しは持ち主だけに絞る
+def target_elsewhere(link: Path, target: Path) -> bool:
+    """リンク（``link``）の解いた行き先 ``target`` が、リンクと別のフォルダにあるか そうなら
+    前の版で開ける写しは持ち主だけに絞る
 
-    写しはリンクの隣に置くので、指す先のフォルダの権限（通れる人を絞る など）が効かない 元の
+    写しはリンクの隣に置くので、行き先のフォルダの権限（通れる人を絞る など）が効かない 元の
     ファイルの権限をそのまま付けると、元のフォルダを通れなかった人が写しを読める Windows は
-    写しが置く所のフォルダのアクセス制御を受け継ぎ、元のファイルの物を写せないので、読める人を
-    元と同じに絞れない そこで ``OSError`` で写しを断り、呼ぶ側は上書きを止める
+    行き先のフォルダが受け継がせていた許しまでは写せないので、読める人を元と同じに絞れない
+    そこで ``OSError`` で写しを断り、呼ぶ側は上書きを止める 行き先は呼ぶ側が 1 度だけ解いて、
+    中身を読んだのと同じ物を渡す（ここでリンクを読み直さない）
     """
-    path = Path(path)
-    if not path.is_symlink():
-        return False
-    target = path.resolve(strict=True)
-    if target.parent == path.parent.resolve(strict=True):
+    if target.parent == Path(link).parent.resolve(strict=True):
         return False
     if os.name == "nt":
         raise OSError(

@@ -11,11 +11,13 @@ import os
 import stat
 import sys
 import threading
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from sashimono import native
 from sashimono.core.io import atomic, pre_upgrade, serialize
 from sashimono.core.io.atomic import (
     CopiedOut,
@@ -141,7 +143,8 @@ class TestTheVersionBeingWritten:
 
         壊れると、11 と比べて「古くない」と読み、写しを取らずに 12 で上書きする 11 を読む版へ
         戻した人は「更新してください」で止まり、上げる前の中身へ戻れない 11 のまま書く時は
-        前に上げたときの写しを潰さない
+        前に上げたときの写しを潰さない 12 へ上げる時も、別の中身の .bak は人の物として残し、
+        写しは新しい名前へ置く（承認付きの保存と同じ置き方）
         """
         path = tmp_path / "作品.sme"
         copy_name = tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}"
@@ -151,8 +154,9 @@ class TestTheVersionBeingWritten:
         assert keep_pre_upgrade_copy(path, writing=plain) is None
         assert copy_name.read_text(encoding="utf-8") == "もっと前"
         copy = keep_pre_upgrade_copy(path, writing=project_version(_with_rain()))
-        assert copy == copy_name
-        assert copy_name.read_text(encoding="utf-8") == text
+        assert copy is not None and copy.name.startswith("作品.pre-upgrade-")
+        assert copy.read_text(encoding="utf-8") == text
+        assert copy_name.read_text(encoding="utf-8") == "もっと前"
 
     def test_a_file_that_cannot_be_read_stops_the_overwrite(self, tmp_path: Path) -> None:
         """既にあるのに読めない物は、古くないとみなさず ``OSError`` で上書きを止める
@@ -277,6 +281,206 @@ class TestTheVersionBeingWritten:
             worker.join(10)
             pytest.fail("FIFO の作品の版を確かめる所で待ち続けた")
         assert outcome and isinstance(outcome[0], OSError)
+
+    def test_a_link_whose_target_is_missing_needs_no_copy_but_is_watched(
+        self, tmp_path: Path
+    ) -> None:
+        """行き先の無いリンクは写しが要らない 確かめた後に行き先が現れたら、置かずに断る
+
+        読めない時と同じに断ると、行き先の無いリンクへの明示した上書きが通らない 現れた行き先を
+        照らさないと、古い形式の作品を写し無しで置き換えうる
+        """
+        link = tmp_path / "作品.sme"
+        try:
+            link.symlink_to(tmp_path / "本物.sme")
+        except OSError:
+            pytest.skip("この機械ではリンクを作れない")
+        expect = expect_now(link)
+        with pin_folder(tmp_path.resolve()):
+            assert keep_pre_upgrade_of_approved(link, expect, writing=NEWEST_FORMAT_VERSION) is None
+            _written(tmp_path / "本物.sme", FORMAT_VERSION - 1)
+            with pytest.raises(TargetChangedError):
+                save_project(Project.create(), link, expect=expect, make_parents=False)
+        assert link.is_symlink()
+
+    def test_the_narrowing_is_decided_on_the_target_that_is_copied(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """写しの権限を絞るかは、写すのと同じ 1 度だけ解いた行き先で決める
+
+        決める所でリンクを読み直すと、その間だけ同じフォルダの囮へ差し替えて戻されたとき、閉じた
+        フォルダの物の写しを元の権限（0644）のままリンクの隣へ置く 試験は決める所でリンクを
+        解く時だけ囮を指させて、すぐ戻す（リンクの身元は名前の付け替えで保つ）
+        """
+        if sys.platform == "win32":
+            pytest.skip("POSIX の権限の話")
+        inner = tmp_path / "閉じた所"
+        inner.mkdir()
+        real = inner / "本物.sme"
+        _written(real, FORMAT_VERSION - 1)
+        real.chmod(0o644)
+        decoy = tmp_path / "囮.sme"
+        _written(decoy, FORMAT_VERSION - 1)
+        link = tmp_path / "作品.sme"
+        link.symlink_to(real)
+        original = Path.resolve
+
+        def swapped(self: Path, strict: bool = False) -> Path:
+            if self == link and sys._getframe(1).f_code.co_name in (
+                "linked_elsewhere",
+                "target_elsewhere",
+            ):
+                aside = tmp_path / "退けたリンク"
+                link.rename(aside)
+                link.symlink_to(decoy)
+                try:
+                    return original(self, strict=strict)
+                finally:
+                    link.unlink()
+                    aside.rename(link)
+            return original(self, strict=strict)
+
+        monkeypatch.setattr(Path, "resolve", swapped)
+        with pin_folder(tmp_path.resolve()):
+            placed = keep_pre_upgrade_of_approved(link, expect_now(link))
+        monkeypatch.undo()
+        assert placed is not None
+        assert stat.S_IMODE(placed.stat().st_mode) & 0o077 == 0
+
+    def test_a_plain_save_waits_for_no_fifo(self, tmp_path: Path) -> None:
+        """承認の無い画面の保存も、作品の場所が書き手のいない FIFO なら待たずに断る
+
+        名前で普通に開いて版を読むと、書き手が現れるまで開く所で止まり、画面の保存が戻らない
+        """
+        if sys.platform == "win32":
+            pytest.skip("FIFO は POSIX の物")
+        path = tmp_path / "作品.sme"
+        # mypy は Windows として読み、Windows に無い os.mkfifo と O_NONBLOCK を断る
+        # 区切った中は Unix だけと読ませる
+        if sys.platform != "win32":
+            os.mkfifo(path)
+        outcome: list[BaseException | None] = []
+
+        def check() -> None:
+            try:
+                keep_pre_upgrade_copy(path, writing=NEWEST_FORMAT_VERSION)
+            except BaseException as exc:
+                outcome.append(exc)
+            else:
+                outcome.append(None)
+
+        worker = threading.Thread(target=check, daemon=True)
+        worker.start()
+        # 直した後は開いてすぐ断るので待たない 待つ上限は、壊れたときに試験を止めるためだけ
+        worker.join(10)
+        if worker.is_alive():
+            if sys.platform != "win32":
+                os.close(os.open(path, os.O_WRONLY | os.O_NONBLOCK))
+            worker.join(10)
+            pytest.fail("FIFO の作品の版を確かめる所で待ち続けた")
+        assert outcome and isinstance(outcome[0], OSError)
+
+    def test_a_plain_save_stops_when_the_file_turned_old_after_the_check(
+        self, tmp_path: Path
+    ) -> None:
+        """承認の無い保存も、写しが要らないと見た後に書く先が古い形式へ替われば置かずに断る
+
+        確かめた物の身元を本体を置く所へ渡さないと、写しを作らないまま古い作品を新しい形式で
+        置き換える 置き換えた前のファイルは隣に残さない（前と同じ）
+        """
+        path = tmp_path / "作品.sme"
+        _written(path, FORMAT_VERSION)
+        guard = replace(expect_now(path), keep_aside=False)
+        assert keep_pre_upgrade_copy(path, writing=FORMAT_VERSION, expect=guard) is None
+        path.write_text(
+            json.dumps({"format": "sashimono-project", "version": 1, "marker": "替えた古い物"}),
+            encoding="utf-8",
+        )
+        with pytest.raises(TargetChangedError):
+            save_project(Project.create(), path, expect=guard)
+        assert json.loads(path.read_text(encoding="utf-8"))["marker"] == "替えた古い物"
+        again = replace(expect_now(path), keep_aside=False)
+        assert keep_pre_upgrade_copy(path, writing=FORMAT_VERSION, expect=again) is not None
+        save_project(Project.create(), path, expect=again)
+        assert not list(tmp_path.glob("作品.before-*"))
+
+    def test_a_plain_save_through_a_link_stops_when_the_target_turned_old(
+        self, tmp_path: Path
+    ) -> None:
+        """承認の無い保存でリンクの行き先が確かめた後に古い形式へ替われば、置かずに断る
+
+        リンクそのものだけを照らすと、写しを作らないまま古い作品を新しい形式で置き換える
+        """
+        real, link = self._linked_current(tmp_path)
+        guard = replace(expect_now(link), keep_aside=False)
+        assert keep_pre_upgrade_copy(link, writing=FORMAT_VERSION, expect=guard) is None
+        real.write_text(
+            json.dumps({"format": "sashimono-project", "version": 1, "marker": "替えた古い物"}),
+            encoding="utf-8",
+        )
+        with pytest.raises(TargetChangedError):
+            save_project(Project.create(), link, expect=guard)
+        assert link.is_symlink()
+
+    def test_a_wider_copy_with_the_same_content_is_not_reused(self, tmp_path: Path) -> None:
+        """同じ中身でも、新しく作る写しより書ける人が広い写しは使い回さず、新しい名前で作る
+
+        使い回すと、元の作品を書き換えられない人が、保存の後に戻る写しを書き換えられる
+        """
+        if sys.platform == "win32":
+            pytest.skip("POSIX の権限の話")
+        path = tmp_path / "作品.sme"
+        text = _written(path, FORMAT_VERSION - 1)
+        path.chmod(0o644)
+        bak = tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}"
+        bak.write_text(text, encoding="utf-8")
+        bak.chmod(0o666)
+        with pin_folder(tmp_path.resolve()):
+            placed = keep_pre_upgrade_of_approved(path, expect_now(path))
+        assert placed is not None and placed != bak
+        assert placed.read_text(encoding="utf-8") == text
+        assert stat.S_IMODE(placed.stat().st_mode) == 0o644
+        plain = keep_pre_upgrade_copy(path, writing=NEWEST_FORMAT_VERSION)
+        assert plain is not None and plain != bak
+
+    def test_the_copy_keeps_the_readers_of_the_original_on_windows(self, tmp_path: Path) -> None:
+        """Windows の前の版で開ける写しは、元の作品のアクセス制御（読める人）をそのまま持つ
+
+        写さないと、写しは置く所のフォルダから広い読み取りを受け継ぎ、自分だけ読めるよう絞った
+        作品の前の中身を、隣の写しなら誰でも読める 画面の保存と AI の保存の両方を見る
+        """
+        if sys.platform != "win32":
+            pytest.skip("Windows のアクセス制御の話")
+        import subprocess
+
+        user = os.environ.get("USERNAME")
+        if not user:
+            pytest.skip("今のユーザーの名前が分からない")
+        path = tmp_path / "作品.sme"
+        screen = tmp_path / "画面.sme"
+        for project in (path, screen):
+            _written(project, FORMAT_VERSION - 1)
+            # 親から受け継がず、今のユーザーだけに許す（自分だけ読める作品）
+            done = subprocess.run(
+                ["icacls", str(project), "/inheritance:r", "/grant:r", f"{user}:F"],
+                capture_output=True,
+                check=False,
+            )
+            if done.returncode != 0:
+                pytest.skip("アクセス制御を変えられない")
+        with path.open("rb") as reader:
+            wanted = native.safe_io_read_access(reader.fileno())
+        if wanted is None:
+            pytest.skip("アクセス制御の無いファイルシステム")
+        with pin_folder(tmp_path.resolve()):
+            approved = keep_pre_upgrade_of_approved(path, expect_now(path))
+        plain = keep_pre_upgrade_copy(screen, writing=NEWEST_FORMAT_VERSION)
+        assert approved is not None and plain is not None
+        for copy in (approved, plain):
+            with copy.open("rb") as reader:
+                found = native.safe_io_read_access(reader.fileno())
+            assert found is not None
+            assert atomic._access_entries(found) == atomic._access_entries(wanted)
 
     def _linked_current(self, tmp_path: Path) -> tuple[Path, Path]:
         real = tmp_path / "本物.sme"

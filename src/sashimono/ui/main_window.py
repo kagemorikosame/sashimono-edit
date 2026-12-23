@@ -176,6 +176,7 @@ from sashimono.core.io import (
 from sashimono.core.io.atomic import (
     CopiedOut,
     Expected,
+    TargetChangedError,
     copy_out_of_folder,
     expect_now,
     write_atomic_bytes,
@@ -3717,8 +3718,13 @@ class MainWindow(QMainWindow):
         """
         kept: Path | None = None
         if expect is None:
-            note = self._back_up_before(path, path)
-            save_project(self._document.project, path)
+            # 前の版で開ける写しが要るかを確かめた物の身元を、本体を置く所まで渡す（承認付きと
+            # 同じ照らし） 渡さないと、写しが要らないと見た後に書く先やリンクの行き先が古い形式へ
+            # 替わっても、写し無しで置き換える（#652 の CodeRabbit の指摘） 置き換えた前の
+            # ファイルは隣に残さない（前の作品は控えの置き場に取る）
+            guard = replace(expect_now(path), keep_aside=False)
+            note = self._back_up_before(path, path, expect=guard)
+            save_project(self._document.project, path, expect=guard)
         else:
             approved = replace(expect, keep=self._preferences.backup_generations)
             copy = keep_pre_upgrade_of_approved(
@@ -3826,8 +3832,12 @@ class MainWindow(QMainWindow):
         *,
         pre_upgrade: bool = True,
         copied: CopiedOut | None = None,
+        expect: Expected | None = None,
     ) -> str:
         """上書きする前の中身（``source``）から、形式を上げる前の写しと世代の控えを取る
+
+        ``expect`` は本体を置く所へ渡す覚え 版を確かめた物の身元を入れる
+        （:func:`~sashimono.core.io.serialize.keep_pre_upgrade_copy`）
 
         前の版で開ける写し（.bak）を置けなければ ``OSError`` で上書きを止める（AI の保存と CLI も
         同じ） 世代の控えを取らない設定や、控えの置き場の古い世代の入れ替えでは、前の版で開ける
@@ -3837,9 +3847,17 @@ class MainWindow(QMainWindow):
         # 書く版より古い形式のファイルを上書きする前に、横へ写しを残す 自動更新の後で
         # 前の版へ戻した人が、上げる前の作品を開けるように（前の版は新しい形式を読めない）
         # 書く版で比べるので、11 の作品に風景を足して 12 で書くときも写しを取る（#595）
+        copy_note = ""
         if pre_upgrade:
             try:
-                keep_pre_upgrade_copy(path, source, writing=project_version(self._document.project))
+                copy = keep_pre_upgrade_copy(
+                    path,
+                    source,
+                    writing=project_version(self._document.project),
+                    expect=expect,
+                )
+            except TargetChangedError:
+                raise
             except OSError as exc:
                 raise OSError(
                     exc.errno,
@@ -3850,12 +3868,14 @@ class MainWindow(QMainWindow):
                         error=exc,
                     ),
                 ) from exc
+            # 人の .bak を残して新しい名前へ置いた時は、場所を知らせる（AI の保存と同じ）
+            copy_note = _copy_note(path, copy)
         try:
-            return self._back_up(path, source, copied=copied)
+            return copy_note + self._back_up(path, source, copied=copied)
         except OSError as exc:
             # 控えが取れなくても保存は止めない 止めると、控えのために
             # いまの作業のほうを失う
-            return tr("（バックアップは作れなかった: {error}）", error=exc)
+            return copy_note + tr("（バックアップは作れなかった: {error}）", error=exc)
 
     def _back_up(
         self, target: Path, source: Path | None = None, *, copied: CopiedOut | None = None

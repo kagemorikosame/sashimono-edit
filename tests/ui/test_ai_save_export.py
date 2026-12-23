@@ -729,6 +729,31 @@ class TestTheTargetChangingAfterApproval:
         window._write_project_file(other)
         assert json.loads(other.read_text(encoding="utf-8"))["version"] == FORMAT_VERSION
 
+    def test_a_screen_save_stops_when_the_file_turned_old_after_the_check(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """画面の保存も、写しが要らないと見た後に書く先が古い形式へ替われば置かずに断る
+
+        壊れると、写しを作らないまま、別の書き手が置いた古い形式の作品を新しい形式で置き換え、
+        前の版で開ける物がどこにも残らない（#652 の CodeRabbit の指摘 承認付きと同じ照らし）
+        """
+        project_file = folder / "作品.sme"
+        save_project(window._document.project, project_file)
+        window._preferences = replace(window._preferences, backup=False)
+        older = json.dumps({"format": "sashimono-project", "version": 1, "marker": "替えた古い物"})
+        from sashimono.core.io.serialize import keep_pre_upgrade_copy as original
+
+        def then_changed(*args: Any, **options: Any) -> Path | None:
+            found = original(*args, **options)
+            project_file.write_text(older, encoding="utf-8")
+            return found
+
+        with monkeypatch.context() as changing:
+            changing.setattr(main_window, "keep_pre_upgrade_copy", then_changed)
+            with pytest.raises(OSError):
+                window._write_project_file(project_file)
+        assert project_file.read_text(encoding="utf-8") == older
+
     def test_a_screen_save_stops_when_the_old_file_cannot_be_read(
         self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -748,7 +773,7 @@ class TestTheTargetChangingAfterApproval:
             raise PermissionError(13, "読む権限が無い")
 
         with monkeypatch.context() as failing:
-            failing.setattr(serialize_module, "checked_older_format", unreadable)
+            failing.setattr(serialize_module, "open_regular", unreadable)
             with pytest.raises(OSError, match="名前を付けて保存"):
                 window._write_project_file(project_file)
         assert project_file.read_text(encoding="utf-8") == old_format
@@ -760,7 +785,8 @@ class TestTheTargetChangingAfterApproval:
 
         壊れると、一番低い版（11）とだけ比べて写しを取らずに 12 で上書きし、11 を読む版へ
         戻した人が作品を開けない 11 のまま上書きする時は前の写しを潰さない
-        （#652 の CodeRabbit の指摘）
+        （#652 の CodeRabbit の指摘） 12 へ上げる時も、別の中身の .bak は人の物として残し、写しは
+        新しい名前へ置く（承認付きの保存と同じ置き方）
         """
         del qt_application
         from sashimono.effects.scenery import RAIN
@@ -788,7 +814,9 @@ class TestTheTargetChangingAfterApproval:
         finally:
             created.close()
             created.deleteLater()
-        assert pre_upgrade.read_text(encoding="utf-8") == eleven
+        assert pre_upgrade.read_text(encoding="utf-8") == "もっと前"
+        beside = list(folder.glob("作品.pre-upgrade-*.sme"))
+        assert len(beside) == 1 and beside[0].read_text(encoding="utf-8") == eleven
         assert json.loads(project_file.read_text(encoding="utf-8"))["version"] == 12
 
     @HELD_WRITES

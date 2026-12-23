@@ -223,6 +223,23 @@ class TestNew:
         copy = link.with_name(link.name + serialize.PRE_UPGRADE_SUFFIX)
         assert copy.read_text(encoding="utf-8") == old_format
 
+    def test_overwriting_a_link_to_nothing_replaces_the_link(self, cli: Run, work: Path) -> None:
+        """行き先の無いリンクへ --overwrite で明示して上書きする時は、前のように通す
+
+        守る中身が無いので写しは要らない 読めない（権限が無い など）のと同じに扱うと、行き先の
+        無いリンクへの上書きがどれも断られる
+        """
+        link = work / "作品.sme"
+        try:
+            link.symlink_to(work / "無い.sme")
+        except OSError:
+            pytest.skip("この機械ではリンクを作れない")
+        outcome = cli("new", link, "--overwrite")
+        assert outcome.status == "ok", outcome.message
+        assert not link.is_symlink()
+        assert json.loads(link.read_text(encoding="utf-8"))["version"] == serialize.FORMAT_VERSION
+        assert not (work / "無い.sme").exists()
+
     def test_overwriting_without_raising_the_version_needs_no_scratch_space(
         self, cli: Run, made: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
