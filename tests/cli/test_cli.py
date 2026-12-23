@@ -226,15 +226,16 @@ class TestNew:
     def test_overwriting_without_raising_the_version_needs_no_scratch_space(
         self, cli: Run, made: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # 版を上げない上書きは前の版で開ける写しが要らない 使い捨ての所へ作品を先に写すと、
-        # そこに空きが無いだけで保存が止まる
-        from sashimono.core.io import pre_upgrade
+        """版を上げない上書きは、使い捨ての所へ作品を写さない
+
+        先に写すと、使い捨ての所に空きが無いだけで、写しの要らない保存まで止まる
+        """
 
         def full(*_args: object, **_options: object) -> object:
             raise OSError(28, "空きが無い")
 
         with monkeypatch.context() as failing:
-            failing.setattr(pre_upgrade.tempfile, "TemporaryDirectory", full)
+            failing.setattr("sashimono.core.io.pre_upgrade.tempfile.TemporaryDirectory", full)
             outcome = cli("new", made, "--overwrite", "--width", "640", "--height", "480")
         assert outcome.status == "ok", outcome.message
         assert load_project(made).settings.width == 640

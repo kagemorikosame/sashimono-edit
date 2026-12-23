@@ -222,7 +222,7 @@ class TestTheVersionBeingWritten:
             raise OSError(28, "空きが無い")
 
         with monkeypatch.context() as failing:
-            failing.setattr(pre_upgrade.tempfile, "TemporaryDirectory", full)
+            failing.setattr("sashimono.core.io.pre_upgrade.tempfile.TemporaryDirectory", full)
             with pin_folder(tmp_path.resolve()):
                 assert keep_pre_upgrade_of_approved(path, expect_now(path)) is None
                 with pytest.raises(OSError):
