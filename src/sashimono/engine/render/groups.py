@@ -17,6 +17,12 @@
 
 グループ制御の値はグループ制御の時刻で読み、その時刻の止まった値にして当てる
 クリップの時刻で読むと、グループ制御の頭とクリップの頭がずれているときに動きがずれる
+モーションブラーを持つクリップでは、絵の置き場所を動かすエフェクト
+（:func:`~sashimono.effects.edges.moves_picture` 配置・反転・範囲を広げる物・回す物）だけは
+止めず、キーフレームを頭の差だけずらしてクリップの時刻に直す 止めると前の時刻を読む
+モーションブラーがグループの動きを見られず、グループだけを動かした物がぶれない
+ほかのエフェクトと、ブラーの無いクリップは止めたまま（キーの付いた値を一度に読む所 前からの
+色の位置や、何もしない値を飛ばす判定が前と同じ絵を出し、キーを写し直す重さも増えない）
 """
 
 from __future__ import annotations
@@ -26,6 +32,8 @@ from dataclasses import replace
 
 from sashimono.core.commands.fixed import loose_slot
 from sashimono.core.model import AnimatedValue, Clip, Effect, ParamValue, Track
+from sashimono.effects import registry
+from sashimono.effects.edges import moves_picture
 
 __all__ = ["grouped"]
 
@@ -40,15 +48,25 @@ def grouped(clip: Clip, groups: Sequence[tuple[Track, Clip]], frame: int) -> Cli
     loose: list[Effect] = []
     placements: list[Effect] = []
     factor = 1.0
+    # キーをずらして渡すのは、前の時刻を読むモーションブラーがある時だけ ずらすと読む側が
+    # キーを全部写して並びを確かめ直すので、無い時は止めた値のまま渡す（前と同じ重さ）
+    moving = _blurs_motion(clip.effects) or any(_blurs_motion(group.effects) for _, group in groups)
     for _, group in groups:
         local = frame - group.timeline_start
+        shift = group.timeline_start - clip.timeline_start
         for effect in group.effects:
             if not effect.enabled:
                 continue
-            frozen = replace(effect, params=_frozen(effect.params, local))
+            definition = registry.get(effect.kind)
+            params = (
+                _shifted(effect.params, shift)
+                if moving and definition is not None and moves_picture(definition)
+                else _frozen(effect.params, local)
+            )
+            applied = replace(effect, params=params)
             # 反転と配置は固定の欄のまま足す 部分フィルタの範囲は固定の欄の手前で閉じるので、
             # ふつうのエフェクトとして足すと、クリップの部分フィルタの中でだけ動く
-            (placements if effect.fixed else loose).append(frozen)
+            (placements if effect.fixed else loose).append(applied)
         factor *= group.opacity.at(local)
     effects = list(clip.effects)
     at = loose_slot(effects)
@@ -58,9 +76,36 @@ def grouped(clip: Clip, groups: Sequence[tuple[Track, Clip]], frame: int) -> Cli
     return replace(clip, effects=tuple(effects), opacity=_scaled(clip.opacity, factor))
 
 
+def _blurs_motion(effects: Sequence[Effect]) -> bool:
+    """前の時刻の値を読むモーションブラーを、切らずに持つか"""
+    for effect in effects:
+        definition = registry.get(effect.kind) if effect.enabled else None
+        if definition is not None and definition.blurs_motion:
+            return True
+    return False
+
+
 def _frozen(params: dict[str, ParamValue], local: int) -> dict[str, ParamValue]:
     return {
         name: AnimatedValue(value.at(local)) if isinstance(value, AnimatedValue) else value
+        for name, value in params.items()
+    }
+
+
+def _shifted(params: dict[str, ParamValue], shift: int) -> dict[str, ParamValue]:
+    """キーフレームを ``shift`` フレーム後ろへずらした欄（グループの時刻からクリップの時刻へ）
+
+    どの時刻で読んでも、グループ制御の時刻で読んだ値と同じ キーの無い値はそのまま
+    """
+    if shift == 0:
+        return params
+    return {
+        name: replace(
+            value,
+            keyframes=tuple(replace(key, frame=key.frame + shift) for key in value.keyframes),
+        )
+        if isinstance(value, AnimatedValue) and value.keyframes
+        else value
         for name, value in params.items()
     }
 
