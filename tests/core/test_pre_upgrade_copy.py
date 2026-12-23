@@ -686,8 +686,13 @@ class TestTheCopyAfterTheNinthLook:
         with pytest.raises(OSError):
             serialize.target_elsewhere(link, real)
 
-    def test_a_real_looping_link_refuses_the_save(self, tmp_path: Path) -> None:
-        """本当に循環するリンクへ版を上げて保存する時も、例外で落ちずに断る（3.12 で落ちていた）"""
+    def test_a_real_looping_link_does_not_break_the_save(self, tmp_path: Path) -> None:
+        """本当に循環するリンクへ版を上げて保存する時も、例外（``RuntimeError``）で落ちない
+
+        3.12 では解く所で落ちていた Linux と macOS は開く所で ELOOP になって断り、Windows は
+        解けない行き先を、行き先の無いリンクと同じく守る中身の無い物と読む（写しを作らない）
+        どちらも保存を受ける所が扱える形
+        """
         link = tmp_path / "作品.sme"
         other = tmp_path / "向こう.sme"
         try:
@@ -695,8 +700,15 @@ class TestTheCopyAfterTheNinthLook:
             other.symlink_to(link)
         except OSError:
             pytest.skip("この機械ではリンクを作れない")
-        with pin_folder(tmp_path.resolve()), pytest.raises(OSError):
-            keep_pre_upgrade_of_approved(link, expect_now(link), writing=NEWEST_FORMAT_VERSION)
+        with pin_folder(tmp_path.resolve()):
+            try:
+                placed = keep_pre_upgrade_of_approved(
+                    link, expect_now(link), writing=NEWEST_FORMAT_VERSION
+                )
+            except OSError:
+                return
+        assert placed is None
+        assert not (tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}").exists()
 
 
 def _restricted(tmp_path: Path) -> Path:
