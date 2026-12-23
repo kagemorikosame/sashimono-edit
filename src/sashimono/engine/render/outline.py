@@ -63,6 +63,10 @@ class Outline:
     #: 近い値でしかない 固定の配置より後ろに絵を変えるエフェクトがある、奥行きの回転がある、
     #: スクリプトを積んでいる、のどれか 枠を点線にして、ぴったりではないと分かるようにする
     approximate: bool
+    #: エフェクトを辿った後の絵の入れ物（``u_object`` 左・上・右・下 角と同じ座標） 領域拡張で
+    #: 広がる カメラ制御の板へ後から掛ける反転は、描く側と同じくこの中心で裏返す
+    #: （:func:`seen_by_camera`） 省けば角の範囲
+    box: tuple[float, float, float, float] | None = None
 
 
 def canvas_scale(resolution: tuple[int, int], canvas: tuple[int, int]) -> tuple[float, float]:
@@ -298,10 +302,12 @@ def _follow_effects(
     def screen(point: Point) -> Point:
         return (point[0] + offset[0], space_height - point[1] + offset[1])
 
+    low, high = screen((obj[0], obj[3])), screen((obj[2], obj[1]))
     return Outline(
         corners=(screen(points[0]), screen(points[1]), screen(points[2]), screen(points[3])),
         pivot=screen(pivot),
         approximate=approximate,
+        box=(low[0], low[1], high[0], high[1]),
     )
 
 
@@ -477,7 +483,15 @@ def seen_by_camera(
     points = [centred(point) for point in flat.corners]
     xs = [x for x, _ in points]
     ys = [y for _, y in points]
-    pose = plane_pose(placing, local_frame, (min(xs), min(ys), max(xs), max(ys)))
+    turning = (min(xs), min(ys), max(xs), max(ys))
+    # 反転の軸は描く側と同じく、エフェクトを掛けた後の入れ物（領域拡張で広がる）の中心
+    # 角の範囲で裏返すと、広げた絵を反転したときに外枠が描いた絵から広げた分だけずれる
+    mirror = turning
+    if flat.box is not None:
+        x0, y0 = centred((flat.box[0], flat.box[1]))
+        x1, y1 = centred((flat.box[2], flat.box[3]))
+        mirror = (x0, y0, x1, y1)
+    pose = plane_pose(placing, local_frame, turning, mirror)
     seen: list[Point] = []
     for x, y in [*points, centred(flat.pivot)]:
         placed = pose @ (x, y, 0.0, 1.0)
