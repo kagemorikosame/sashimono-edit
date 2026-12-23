@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -355,21 +356,7 @@ class TestTheCopyOfAnApprovedSave:
         """
         if sys.platform != "win32":
             pytest.skip("Windows のアクセス制御の話")
-        import subprocess
-
-        user = os.environ.get("USERNAME")
-        if not user:
-            pytest.skip("今のユーザーの名前が分からない")
-        path = tmp_path / "作品.sme"
-        _written(path, FORMAT_VERSION - 1)
-        # 親から受け継がず、今のユーザーだけに許す（自分だけ読める作品）
-        done = subprocess.run(
-            ["icacls", str(path), "/inheritance:r", "/grant:r", f"{user}:F"],
-            capture_output=True,
-            check=False,
-        )
-        if done.returncode != 0:
-            pytest.skip("アクセス制御を変えられない")
+        path = _restricted(tmp_path)
         with path.open("rb") as reader:
             wanted = native.safe_io_read_access(reader.fileno())
         if wanted is None:
@@ -485,6 +472,165 @@ class TestTheCopyOfAnApprovedSave:
             save_project(Project.create(), link, expect=expect, make_parents=False)
         assert not link.is_symlink()
         assert real.read_text(encoding="utf-8")
+
+
+class TestTheCopyAfterTheEighthLook:
+    """#646 の CodeRabbit で見つかったアクセス制御の穴を 3D にも入れた所（#650 の 8 回目）"""
+
+    def test_a_save_that_keeps_the_version_does_not_ask_for_access(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """版を上げない保存と世代の控えは、読める人（Windows のアクセス制御）を問い合わせない
+
+        壊れると、問い合わせを受けない所（SMB の一部など）で、写しの要らないいつもの保存や
+        控えまで止まる
+        """
+
+        def refused(*_args: object) -> bytes:
+            raise OSError(50, "問い合わせを受けない")
+
+        path = tmp_path / "作品.sme"
+        _written(path, FORMAT_VERSION)
+        monkeypatch.setattr(native, "safe_io_read_access", refused)
+        expect = expect_now(path)
+        with pin_folder(tmp_path.resolve()):
+            assert keep_pre_upgrade_of_approved(path, expect) is None
+        # 画面の手動の保存が世代の控えに使う写しも問い合わせない
+        scratch = tmp_path / "控え"
+        scratch.mkdir()
+        assert pre_upgrade.snapshot_of(path, expect, scratch / "作品.sme").access is None
+        copy_out_of_folder(path, scratch / "使い捨て.sme")
+
+    def test_the_copy_is_placed_only_in_the_checked_folder(self, tmp_path: Path) -> None:
+        """上書きを確かめた時のフォルダと違えば、前の版で開ける写しを置かない
+
+        壊れると、確かめた後に親の行き先を替えられた時、別のフォルダに写しを置き、本体の保存が
+        断られても写しだけが残る（CLI も画面も同じ置き方を通る）
+        """
+        path = tmp_path / "作品.sme"
+        text = _written(path, FORMAT_VERSION - 1)
+        snapshot = tmp_path / "使い捨て.sme"
+        snapshot.write_text(text, encoding="utf-8")
+        origin = CopiedOut(b"", snapshot.stat().st_mode)
+        with pytest.raises(TargetChangedError):
+            pre_upgrade.place_pre_upgrade_copy(
+                snapshot, path, b"", len(text.encode("utf-8")), origin, folder=(0, 0)
+            )
+        assert not (tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}").exists()
+        assert list(tmp_path.glob("作品.pre-upgrade-*.sme")) == []
+
+    def test_a_changed_folder_is_told_as_a_change(self, tmp_path: Path) -> None:
+        """置く所でフォルダが替わったのは、写しを作れないのではなく変わった事として上げる
+
+        作れない事（``OSError``）に包むと、CLI は「写しを作れない」と言い、変わった事を言わない
+        """
+        path = tmp_path / "作品.sme"
+        _written(path, FORMAT_VERSION - 1)
+        expect = expect_now(path)
+        with pin_folder(tmp_path.resolve()):
+            real_place = pre_upgrade.place_pre_upgrade_copy
+
+            def moved(*args: Any, **options: Any) -> Path:
+                return real_place(*args, **{**options, "folder": (0, 0)})
+
+            with pytest.MonkeyPatch.context() as patched:
+                patched.setattr(pre_upgrade, "place_pre_upgrade_copy", moved)
+                with pytest.raises(TargetChangedError):
+                    keep_pre_upgrade_of_approved(path, expect)
+
+    def test_a_narrower_copy_with_the_same_content_is_not_reused(self, tmp_path: Path) -> None:
+        """同じ中身でも、新しく作る写しより狭い権限の写しは使い回さない
+
+        壊れると、保存する人には読めても前の版で戻す人には読めない写しを使い回し、新しい写しを
+        作らずに本体を上げる（戻す人は元の作品も写しも開けない）
+        """
+        if sys.platform == "win32":
+            pytest.skip("POSIX の権限の話")
+        path = tmp_path / "作品.sme"
+        text = _written(path, FORMAT_VERSION - 1)
+        path.chmod(0o644)
+        bak = tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}"
+        bak.write_text(text, encoding="utf-8")
+        bak.chmod(0o600)
+        with pin_folder(tmp_path.resolve()):
+            placed = keep_pre_upgrade_of_approved(path, expect_now(path))
+        assert placed is not None and placed != bak
+        assert stat.S_IMODE(placed.stat().st_mode) == 0o644
+        assert stat.S_IMODE(bak.stat().st_mode) == 0o600
+
+    def test_the_scratch_file_is_narrow_from_the_start(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Windows の写しの仮のファイルは、作る時から元の作品のアクセス制御を持つ
+
+        壊れると、作った直後の仮のファイルが置き場の誰でも読める許しを持ち、絞る前に開かれた
+        ハンドルで、後から書いた前の作品の中身を読まれる（許しは開く時に決まる）
+        """
+        if sys.platform != "win32":
+            pytest.skip("Windows のアクセス制御の話")
+        from sashimono.core.io import folder_pin
+
+        path = _restricted(tmp_path)
+        seen: list[str] = []
+        real_create = folder_pin.Folder.create
+
+        def watching(self: Any, name: str, **options: Any) -> Any:
+            handle = real_create(self, name, **options)
+            if options.get("access") is not None or (
+                options.get("private") and Path(self.path) == tmp_path.resolve()
+            ):
+                seen.append(_access(Path(self.path) / name))
+            return handle
+
+        monkeypatch.setattr(folder_pin.Folder, "create", watching)
+        with pin_folder(tmp_path.resolve()):
+            assert keep_pre_upgrade_of_approved(path, expect_now(path)) is not None
+        assert seen
+        assert all("Everyone" not in found for found in seen)
+
+    def test_a_wider_copy_is_not_reused_on_windows(self, tmp_path: Path) -> None:
+        """同じ中身でも、元と許しの並びが違う写し（置き場から誰でも読める許しを受け継いだ物）は
+        使い回さない 壊れると、新しく作る写しより広く読める物を前の版の写しとして案内する
+        """
+        if sys.platform != "win32":
+            pytest.skip("Windows のアクセス制御の話")
+        path = _restricted(tmp_path)
+        bak = tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}"
+        bak.write_bytes(path.read_bytes())
+        assert "Everyone" in _access(bak)
+        with pin_folder(tmp_path.resolve()):
+            copy = keep_pre_upgrade_of_approved(path, expect_now(path))
+        assert copy is not None and copy != bak
+        assert "Everyone" not in _access(copy)
+
+
+def _restricted(tmp_path: Path) -> Path:
+    """置き場は誰でも読める許しを中の物へ受け継がせ、作品だけは自分だけが読めるよう絞る（Windows）
+
+    変えられなければ試験を落とす 黙って飛ばすと、確かめたつもりで何も見ていない
+    """
+    subprocess.run(
+        ["icacls", str(tmp_path), "/grant", "*S-1-1-0:(OI)(R)"], check=True, capture_output=True
+    )
+    path = tmp_path / "作品.sme"
+    _written(path, FORMAT_VERSION - 1)
+    subprocess.run(
+        ["icacls", str(path), "/inheritance:r", "/grant:r", f"{os.environ['USERNAME']}:F"],
+        check=True,
+        capture_output=True,
+    )
+    assert "Everyone" not in _access(path)
+    return path
+
+
+def _access(path: Path) -> str:
+    """icacls が出すアクセス制御の一覧（Everyone は日本語の Windows でも同じ名前で出る）"""
+    # 取れなければ試験を落とす 空の出力を「Everyone が無い」と読むと、読めないのに通る
+    found = subprocess.run(
+        ["icacls", str(path)], capture_output=True, text=True, encoding="mbcs", check=True
+    )
+    assert found.stdout.strip(), "アクセス制御を読めなかった"
+    return found.stdout
 
 
 class TestCheckingTheFormat:

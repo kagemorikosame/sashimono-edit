@@ -342,6 +342,34 @@ class TestNew:
         assert link.is_symlink()
         assert real.read_bytes() == before
 
+    def test_the_copy_and_the_save_are_bound_to_the_checked_folder(
+        self, cli: Run, work: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 写しを置く所も本体を置く所も、上書きを確かめた時のフォルダの身元で照らす 壊れると、
+        # 確かめた後に親の行き先を替えられた時、別のフォルダへ写しや本体を置く（#646 と同じ）
+        path = work / "十.sme"
+        path.write_bytes(json.dumps({"format": "sashimono-project", "version": 10}).encode())
+        folders: list[object] = []
+        real_keep = commands.keep_pre_upgrade_of_approved
+        real_save = commands.save_project
+
+        def keeping(target: Path, approved: atomic.Expected, **options: object) -> Path | None:
+            folders.append(("写し", approved.folder))
+            return real_keep(target, approved, **options)  # type: ignore[arg-type]
+
+        def saving(project: object, target: Path, **options: object) -> None:
+            expect = options["expect"]
+            assert isinstance(expect, atomic.Expected)
+            folders.append(("本体", expect.folder))
+            real_save(project, target, **options)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(commands, "keep_pre_upgrade_of_approved", keeping)
+        monkeypatch.setattr(commands, "save_project", saving)
+        outcome = cli("new", path, "--overwrite")
+        assert outcome.status == "ok", outcome.message
+        assert [kind for kind, _ in folders] == ["写し", "本体"]
+        assert all(folder is not None for _, folder in folders)
+
     def test_a_dry_run_writes_nothing(self, cli: Run, work: Path) -> None:
         # 試しに打っただけでファイルができると、次の本番の new が上書きで断られる
         path = work / "試し.sme"
