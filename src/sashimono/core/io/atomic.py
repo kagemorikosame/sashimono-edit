@@ -852,13 +852,16 @@ def _keep_beside(aside: Path, path: Path) -> Path:
     return aside
 
 
-def copy_beside(source: Path, path: Path, *, origin: CopiedOut | None = None) -> Path:
+def copy_beside(
+    source: Path, path: Path, *, origin: CopiedOut | None = None, durable: bool = False
+) -> Path:
     """``source`` の写しを、``path`` の隣に前の版で開ける写しの名前の形で新しく置く
 
     名前は ``<名前の頭>.pre-upgrade-<時刻>-<連番><元の後ろ>``（:data:`_PRE_UPGRADE`） 連番の
     決まりは :func:`_keep_beside` と同じ 置き換えない付け方で、空いている名前にだけ置く
     世代の片付けにはかけない（人が消すまで残る） 置いた場所を返す 時刻と権限は ``source`` に
-    合わせる ``origin`` を渡すと権限は元の作品の物にする（:func:`copy_atomic`）
+    合わせる ``origin`` を渡すと権限は元の作品の物にする（:func:`copy_atomic`） ``durable`` も
+    :func:`copy_atomic` と同じ
     """
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     stem, suffix = _kept_parts(path)
@@ -866,7 +869,14 @@ def copy_beside(source: Path, path: Path, *, origin: CopiedOut | None = None) ->
         name = _PRE_UPGRADE.format(stem=stem, stamp=f"{stamp}-{number:03d}", suffix=suffix)
         target = path.with_name(name)
         try:
-            copy_atomic(source, target, keep_stat=True, expect=Expected(None), origin=origin)
+            copy_atomic(
+                source,
+                target,
+                durable=durable,
+                keep_stat=True,
+                expect=Expected(None),
+                origin=origin,
+            )
         except TargetChangedError:
             continue
         return target

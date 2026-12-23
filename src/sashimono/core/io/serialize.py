@@ -1505,7 +1505,14 @@ def keep_pre_upgrade_copy(
     # その場で上書きし、リンクなら辿った先へ書く 写しの名前が元の素材へのハードリンクや
     # 外へのリンクだと、保存のたびに素材や外のファイルが作品の中身に変わる
     # 時刻は元に合わせる 写しがいつの中身かを、ファイルの時刻で見分けられるように
-    copy_atomic(origin, copy, keep_stat=True, origin=LINKED_COPY if elsewhere else None)
+    # 中身を書き切ってから名前を付ける（承認付きの保存と同じ :mod:`sashimono.core.io.pre_upgrade`）
+    copy_atomic(
+        origin,
+        copy,
+        durable=True,
+        keep_stat=True,
+        origin=LINKED_COPY if elsewhere else None,
+    )
     return copy
 
 

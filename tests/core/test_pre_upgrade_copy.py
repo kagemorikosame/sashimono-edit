@@ -413,6 +413,38 @@ class TestTheCopyTakenBeforeAnAiSave:
         text = _written(path, FORMAT_VERSION - 1)
         return path, tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}", text
 
+    def test_every_copy_is_written_out_before_it_is_named(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """前の版で開ける写しは、中身を書き切って（fsync）から名前を付ける
+
+        書き切らずに付けると、本体を新しい形式で置いた直後に電源が落ちたとき、名前だけで中身の
+        無い写しが残り、前の版で開ける物が無くなる 空いた .bak・新しい名前・承認の無い保存の
+        3 つの置き方を見る
+        """
+        flushed: set[int] = set()
+        original = os.fsync
+
+        def watched(descriptor: int) -> None:
+            flushed.add(os.fstat(descriptor).st_ino)
+            original(descriptor)
+
+        monkeypatch.setattr(os, "fsync", watched)
+        path, copy, _text = self._old(tmp_path)
+        with pin_folder(tmp_path.resolve()):
+            first = keep_pre_upgrade_of_approved(path, expect_now(path))
+            assert first == copy
+            assert copy.stat().st_ino in flushed
+            copy.write_text("人が残した別の中身", encoding="utf-8")
+            beside = keep_pre_upgrade_of_approved(path, expect_now(path))
+        assert beside is not None and beside != copy
+        plain = tmp_path / "画面.sme"
+        _written(plain, FORMAT_VERSION - 1)
+        screen = keep_pre_upgrade_copy(plain, writing=NEWEST_FORMAT_VERSION)
+        assert screen is not None
+        assert beside.stat().st_ino in flushed
+        assert screen.stat().st_ino in flushed
+
     def test_the_copy_goes_to_the_free_bak_name(self, tmp_path: Path) -> None:
         # 壊れると、前の版で開ける写しが案内どおりの名前に無い
         path, copy, text = self._old(tmp_path)

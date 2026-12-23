@@ -183,12 +183,23 @@ def keep_pre_upgrade_of_approved(
         # 権限は使い捨ての写し（持ち主の読み書きを足した物）ではなく、元の作品の物を改めて付ける
         # 付けないと、作品の隣に残る写しの権限が作品と食い違い、作品では断っていた書き換えを
         # 写しでは許す（#639）
+        # 中身を書き切って（fsync）から名前を付ける 書き切らずに付けると、本体を置いた直後に
+        # 電源が落ちたとき、名前だけで中身の無い写しと新しい形式の本体が残り、前の版で開ける物が
+        # 無くなる 付けた名前のフォルダの書き切りは、本体の保存（``save_project``）と同じく求めない
+        # （Rust の守りにフォルダを書き切る手が無い）
         try:
             try:
-                copy_atomic(snapshot, copy, keep_stat=True, expect=Expected(None), origin=copied)
+                copy_atomic(
+                    snapshot,
+                    copy,
+                    durable=True,
+                    keep_stat=True,
+                    expect=Expected(None),
+                    origin=copied,
+                )
             except TargetChangedError:
                 # 前の写しがある 上書きせず、新しい名前で置く
-                return copy_beside(snapshot, path, origin=copied)
+                return copy_beside(snapshot, path, origin=copied, durable=True)
         except OSError as exc:
             raise OSError(
                 exc.errno,
