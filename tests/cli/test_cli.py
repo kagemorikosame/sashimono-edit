@@ -26,10 +26,11 @@ from sashimono.cli import commands
 from sashimono.cli import host as host_module
 from sashimono.cli.commands import Context, Exit, Outcome, execute, main, refusal_for
 from sashimono.cli.host import HEADLESS_REFUSAL
-from sashimono.core.io import atomic, serialize
+from sashimono.core.io import atomic, pre_upgrade, serialize
 from sashimono.core.io.locks import hold_new
 from sashimono.core.io.recovery import project_presence_dir
 from sashimono.core.io.serialize import load_project
+from sashimono.core.model import Project
 from sashimono.core.timebase import FrameRate
 from sashimono.engine.cache.store import CacheStore
 from sashimono.engine.decode import probe_media
@@ -349,19 +350,17 @@ class TestNew:
         # 確かめた後に親の行き先を替えられた時、別のフォルダへ写しや本体を置く（#646 と同じ）
         path = work / "十.sme"
         path.write_bytes(json.dumps({"format": "sashimono-project", "version": 10}).encode())
-        folders: list[object] = []
-        real_keep = commands.keep_pre_upgrade_of_approved
-        real_save = commands.save_project
+        folders: list[tuple[str, tuple[int, int] | None]] = []
+        real_keep = pre_upgrade.keep_pre_upgrade_of_approved
+        real_save = serialize.save_project
 
-        def keeping(target: Path, approved: atomic.Expected, **options: object) -> Path | None:
+        def keeping(target: Path, approved: atomic.Expected, *, writing: int) -> Path | None:
             folders.append(("写し", approved.folder))
-            return real_keep(target, approved, **options)  # type: ignore[arg-type]
+            return real_keep(target, approved, writing=writing)
 
-        def saving(project: object, target: Path, **options: object) -> None:
-            expect = options["expect"]
-            assert isinstance(expect, atomic.Expected)
+        def saving(project: Project, target: Path, *, expect: atomic.Expected) -> None:
             folders.append(("本体", expect.folder))
-            real_save(project, target, **options)  # type: ignore[arg-type]
+            real_save(project, target, expect=expect)
 
         monkeypatch.setattr(commands, "keep_pre_upgrade_of_approved", keeping)
         monkeypatch.setattr(commands, "save_project", saving)
