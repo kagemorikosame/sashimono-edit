@@ -3025,14 +3025,11 @@ _SCRIPT_PARAMS: dict[str, dict[str, _Param]] = {}
 #: 裏返っていた） 値は AviUtl2 v2.1.6a に全部のフィルタを 1 つずつ置かせて保存させた .aup2
 #: （``tools/aup2_probes.py`` の ``saved.aup2``）が書いた初期値 載せるのは、こちらの効果の
 #: 既定と読み方が違う項目だけ（その項目を足すか除くかで写した効果が変わる物）
-#: 前の写し方（:data:`_LEGACY_PARAMS`）で写す物は、その写し方の単位で書く 砕け散る と 粒子化 の
-#: 速さは倍率（1.00 で等速）だが、前の写し方は値をそのまま % の欄へ入れるので 100 と書く
-#: 1.00 のままだと、渡さなかっただけで 1% の速さになり、破片も粒子もほとんど動かない
-#: カラーキー と ルミナンスキー の範囲と輝度は 0〜4096 で、前の写し方の百分率では書けないので
-#: 載せない（色差範囲 400 を % へ入れると上限に張り付き、絵が全部抜ける）
+#: 書くのは AviUtl2 の書き方の値 前の写し方で写すときは :data:`_LEGACY_DEFAULTS` で差し替える
 _SCRIPT_DEFAULTS: dict[str, dict[str, str]] = {
     "ぼかし": {"範囲": "5"},
     "エッジ抽出": {"強さ": "100.0"},
+    "カラーキー": {"色差範囲": "400", "基準色": ""},
     "グラデーション": {"角度": "0.00", "終了色": ""},
     "グロー": {"強さ": "40.00", "しきい値": "80.0"},
     "シャープ": {"強さ": "50.0"},
@@ -3042,6 +3039,7 @@ _SCRIPT_DEFAULTS: dict[str, dict[str, str]] = {
     "モザイク": {"サイズ": "12"},
     "ラスター": {"高さ": "100"},
     "ランダム配置": {"数": "50", "範囲": "800.0"},
+    "ルミナンスキー": {"基準輝度": "2048", "輝度範囲": "512"},
     "レンズブラー": {"範囲": "5"},
     "万華鏡": {"繰り返し回数": "2"},
     "凸エッジ": {"幅": "4", "高さ": "1.00", "角度": "45.00"},
@@ -3062,13 +3060,35 @@ _SCRIPT_DEFAULTS: dict[str, dict[str, str]] = {
     "特定色域変換": {"色相範囲": "16", "彩度範囲": "96", "変換前の色": ""},
     "画像ループ": {"横回数": "1", "縦回数": "1"},
     "発光": {"拡散": "250", "しきい値": "80.0"},
-    "砕け散る": {"再生速度": "100"},
-    "粒子化": {"角度": "0.0", "粒子速度": "100", "ゆらぎ": "100"},
+    "砕け散る": {"再生速度": "1.00"},
+    "粒子化": {"角度": "0.0", "粒子速度": "1.00", "ゆらぎ": "100"},
     "縁取り": {"サイズ": "5", "ぼかし": "5"},
     "色ずれ": {"ずれ幅": "5.0", "角度": "90.00"},
     "震える": {"振幅": "5.0"},
     "音量フェード": {"イン": "0.50", "アウト": "0.50"},
 }
+
+#: 前の写し方（:data:`_LEGACY_PARAMS`）で写すときに :data:`_SCRIPT_DEFAULTS` を差し替える値
+#: ``None`` は埋めない 前の写し方はその単位で書く 砕け散る と 粒子化 の速さは倍率（1.00 で等速）
+#: だが、前の写し方は値をそのまま % の欄へ入れるので 100 と書く 1.00 のままだと、渡さなかった
+#: だけで 1% の速さになり、破片も粒子もほとんど動かない カラーキー と ルミナンスキー の範囲と
+#: 輝度は 0〜4096 で、前の写し方の百分率では書けない（色差範囲 400 を % へ入れると上限に張り付き、
+#: 絵が全部抜ける）
+_LEGACY_DEFAULTS: dict[str, dict[str, str | None]] = {
+    "砕け散る": {"再生速度": "100"},
+    "粒子化": {"粒子速度": "100"},
+    "カラーキー": {"色差範囲": None, "基準色": None},
+    "ルミナンスキー": {"基準輝度": None, "輝度範囲": None},
+}
+
+
+def _script_defaults(name: str, *, aviutl_manner: bool) -> dict[str, str]:
+    """``obj.effect`` で渡さなかった項目を埋める値 写し方の単位で返す"""
+    defaults: dict[str, str | None] = dict(_SCRIPT_DEFAULTS.get(name, {}))
+    if not aviutl_manner:
+        defaults |= _LEGACY_DEFAULTS.get(name, {})
+    return {key: text for key, text in defaults.items() if text is not None}
+
 
 #: ``obj.effect`` で色を渡すときの項目名 ダイアログの名前（``色``）ではなくこれで渡す
 _SCRIPT_COLOR = "color"
@@ -3080,7 +3100,11 @@ def script_filter_kind(name: str) -> str | None:
 
 
 def script_filter_effects(
-    name: str, values: dict[str, float | str], *, report: CompatibilityReport | None = None
+    name: str,
+    values: dict[str, float | str],
+    *,
+    report: CompatibilityReport | None = None,
+    aviutl_manner: bool = False,
 ) -> tuple[Effect, ...]:
     """``obj.effect(名前, 項目, 値, …)`` をエフェクトにする 写せなければ空
 
@@ -3091,6 +3115,11 @@ def script_filter_effects(
     クリッピング の 中心の位置を変更 は、読み込みと同じく切った後の平行移動を続けて返す
     （:func:`_clip_recentre`） 返さないと、先に効果を積んでから切るスクリプトで、
     残りを真ん中へ戻す動きだけが落ちる
+
+    ``aviutl_manner`` は作品の欄の Lua が頼んだか 欄の Lua だけ読み込みと同じ AviUtl2 の
+    効き方（:data:`_AVIUTL_MANNER`）と単位で写す 配布のスクリプトは前の写し方のまま
+    （:data:`_LEGACY_PARAMS` 変えると 0.2.9 までに保存した作品の見た目が変わる 欄の Lua は
+    まだ保存された作品が無い）
     """
     if name not in _FILTERS:
         return ()
@@ -3116,7 +3145,7 @@ def script_filter_effects(
     # 写す先がもう決まっている項目は埋めない 別名（発光の 範囲 と 拡散 はどちらも spread）を
     # 渡したのに既定の 拡散 を足すと、後から読んだ既定が渡した値を上書きする
     given = {field for key in params for field in _script_targets(name, key)}
-    for key, text in _SCRIPT_DEFAULTS.get(name, {}).items():
+    for key, text in _script_defaults(name, aviutl_manner=aviutl_manner).items():
         if key not in params and not (_script_targets(name, key) & given):
             params[key] = text
     if name == "クリッピング":
@@ -3125,8 +3154,9 @@ def script_filter_effects(
         for side in ("上", "下", "左", "右"):
             params.setdefault(side, "0")
     entry = ExoEntry(name=name, params=params)
-    # スクリプトの道には読み込み元が届かない 保存済みの作品の見た目を変えないよう前の写し方にする
-    effect = _filter(entry, (), log, names=_SCRIPT_PARAMS.get(name), aviutl_manner=False)
+    # 配布のスクリプトの道には読み込み元が届かない 保存済みの作品の見た目を変えないよう
+    # 前の写し方にする
+    effect = _filter(entry, (), log, names=_SCRIPT_PARAMS.get(name), aviutl_manner=aviutl_manner)
     if effect is None:
         return ()
     if name == "クリッピング":

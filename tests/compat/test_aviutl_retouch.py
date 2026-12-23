@@ -2628,3 +2628,63 @@ class TestReviewedTwelfth:
             ),
         )
         assert int(call.image[..., 3].max()) == 0
+
+
+class TestFieldLuaFollowsAviUtl2:
+    """作品の欄の Lua の obj.effect は AviUtl2 の効き方 配布のスクリプトは前の写し方（f6lk02）
+
+    欄の Lua は 0.2.10 で足した物で、保存された作品がまだ無い 前の写し方に合わせる理由が無く、
+    合わせると AviUtl2 の書き出しで残る 128 の灰が消える
+    """
+
+    @staticmethod
+    def _grey(*effects: Effect) -> Project:
+        grey = 128.0 / 255.0
+        return _project(
+            SHAPE.create(width=100.0, height=100.0, color=(grey, grey, grey, 1.0)), effects
+        )
+
+    def test_a_field_lua_luminance_key_keeps_the_mid_grey_like_aviutl2(
+        self, draw: Callable[[Project], np.ndarray]
+    ) -> None:
+        """f6lk02: 既定（2048・512 暗い部分を透過）で 128 の灰（2056）は残る"""
+        image = draw(self._grey(_field('obj.effect("ルミナンスキー")'))).astype(int)
+        assert image[HEIGHT // 2, WIDTH // 2, :3].min() > 110
+
+    def test_a_distributed_script_luminance_key_keeps_the_previous_mapping(
+        self, draw: Callable[[Project], np.ndarray], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """配布のスクリプトの obj.effect は前の写し方と同じ絵 0.2.9 までの作品が変わらない"""
+        from sashimono.compat.aviutl import catalog as catalog_module
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+
+        catalog = ScriptCatalog(roots=())
+        monkeypatch.setattr(catalog_module, "_catalog", catalog)
+        entry = catalog.add_text("aviutl:試験/輝度.anm:0", 'obj.effect("ルミナンスキー")')
+        script = draw(self._grey(Effect(kind=entry.identifier, params={}))).astype(int)
+        legacy = draw(self._grey(*script_filter_effects("ルミナンスキー", {}))).astype(int)
+        assert np.abs(script - legacy).max() <= 2
+        # 前の写し方は AviUtl2 と違う絵になる（同じなら上の比べが何も見ていない）
+        field = draw(self._grey(_field('obj.effect("ルミナンスキー")'))).astype(int)
+        assert np.abs(field - legacy).max() > 40
+
+    def test_a_field_lua_request_is_mapped_with_aviutl2_units_and_defaults(self) -> None:
+        """欄の Lua だけ 0〜4096 を換算し、AviUtl2 の初期値で埋める 速さの倍率も AviUtl2 の書き方"""
+        from sashimono.compat.aviutl.objapi import DrawCall, EffectRequest
+        from sashimono.engine.render.scripts import requested_effects
+
+        def mapped(name: str, *, field: bool) -> Effect:
+            request = EffectRequest(
+                kind="", params={}, original=name, field_lua=field, aviutl_manner=field
+            )
+            call = DrawCall(image=np.zeros((1, 1, 4), np.uint8), effects=(request,))
+            (effect,) = requested_effects(call)
+            return effect
+
+        key = mapped("ルミナンスキー", field=True)
+        assert key.params["manner"] == "aviutl"
+        assert _static(key, "threshold") == 50.0
+        assert mapped("ルミナンスキー", field=False).params["manner"] == "native"
+        # 砕け散る の 再生速度 の初期値 1.00 は等速（100%） 前の写し方は 100 と書いて同じ速さ
+        assert _static(mapped("砕け散る", field=True), "speed") == 100.0
+        assert _static(mapped("砕け散る", field=False), "speed") == 100.0

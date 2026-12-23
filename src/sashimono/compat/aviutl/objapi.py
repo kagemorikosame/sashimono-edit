@@ -125,6 +125,10 @@ class EffectRequest:
     #: （:func:`~sashimono.compat.aviutl.report.field_lua_origin`） 写すのは欄の Lua の
     #: 実行が終わった後（描くとき）なので、実行の中の出どころはもう残っていない
     field_lua: bool = False
+    #: AviUtl2 と同じ効き方と初期値で写すか 作品の欄の Lua（0.2.10 で足した物）だけが立てる
+    #: 配布のスクリプトは前の写し方のまま 0.2.9 までに保存した作品の見た目を変えない
+    #: 欄の Lua はまだ保存された作品が無いので、AviUtl2 に合わせても変わる絵が無い
+    aviutl_manner: bool = False
 
 
 @dataclass(slots=True)
@@ -817,8 +821,11 @@ class ObjApi:
             if not self.state.effects and not self._behind_boundary():
                 in_place(params)
                 return
+        field = from_field_lua()
         self._stack(
-            EffectRequest(kind=kind, params=params, original=original, field_lua=from_field_lua())
+            EffectRequest(
+                kind=kind, params=params, original=original, field_lua=field, aviutl_manner=field
+            )
         )
 
     def _behind_boundary(self) -> bool:
@@ -1031,9 +1038,14 @@ class ObjApi:
         if kind is None:  # pragma: no cover - 対応表に入っている名前
             return
         params: dict[str, float | str] = {"X": x, "Y": y}
+        field = from_field_lua()
         self._stack(
             EffectRequest(
-                kind=kind, params=params, original=RESIZE_EFFECT, field_lua=from_field_lua()
+                kind=kind,
+                params=params,
+                original=RESIZE_EFFECT,
+                field_lua=field,
+                aviutl_manner=field,
             )
         )
 

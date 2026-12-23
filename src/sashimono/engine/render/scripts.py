@@ -813,7 +813,9 @@ def _to_effects(request: EffectRequest) -> tuple[Effect, ...]:
     if request.field_lua:
         effects = _field_lua_effects(request)
     else:
-        effects = script_filter_effects(request.original, request.params)
+        effects = script_filter_effects(
+            request.original, request.params, aviutl_manner=request.aviutl_manner
+        )
     if not effects:  # pragma: no cover - 対応表にある名前しか頼まれない
         return (Effect(kind=request.kind, params={}),)
     return effects
@@ -855,7 +857,9 @@ def _field_lua_effects(request: EffectRequest) -> tuple[Effect, ...]:
     """
     scratch = CompatibilityReport()
     with field_lua_origin():
-        effects = script_filter_effects(request.original, request.params, report=scratch)
+        effects = script_filter_effects(
+            request.original, request.params, report=scratch, aviutl_manner=request.aviutl_manner
+        )
         if not scratch.is_empty:
             global_report.note_missing(field_lua_item_record(request.original))
     return effects
