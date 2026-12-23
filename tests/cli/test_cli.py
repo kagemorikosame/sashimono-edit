@@ -290,11 +290,12 @@ class TestNew:
         copy = link.with_name(link.name + serialize.PRE_UPGRADE_SUFFIX)
         assert stat.S_IMODE(copy.stat().st_mode) == 0o600
 
-    def test_a_copy_placed_for_a_refused_save_is_taken_back(
+    def test_a_refused_save_leaves_the_copy_and_tells_where_it_is(
         self, cli: Run, work: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # 写しを置いた後に本体の保存が断られたら、今回置いた写しだけを片付ける 人が前から残して
-        # いた .bak には触らない（#646 と同じ振る舞い）
+        # 写しを置いた後に本体の保存が断られても、写しは残して断りの文に場所を出す（PR #638 で
+        # 決めた形 画面・AI と同じ） 黙ると、断られるたびに人の知らない写しが隣に増えたように
+        # 見え、どれが前の版で開ける物かも分からない 人が前から残していた .bak には触らない
         path = work / "十.sme"
         before = json.dumps({"format": "sashimono-project", "version": 10}).encode()
         path.write_bytes(before)
@@ -303,17 +304,43 @@ class TestNew:
             raise OSError(28, "空きが無い")
 
         monkeypatch.setattr(commands, "save_project", refused)
+        copy = path.with_name(path.name + serialize.PRE_UPGRADE_SUFFIX)
         outcome = cli("new", path, "--overwrite")
         assert outcome.status != "ok"
         assert path.read_bytes() == before
-        assert sorted(entry.name for entry in work.iterdir()) == ["十.sme"]
-        # 前からある人の .bak は残す（新しい名前の写しだけを片付ける）
-        human = path.with_name(path.name + serialize.PRE_UPGRADE_SUFFIX)
-        human.write_text("人の控え", encoding="utf-8")
+        assert copy.read_bytes() == before
+        assert str(copy) in outcome.message
+        # 人の .bak があれば新しい名前で置き、その場所を出す 人の .bak は書き換えない
+        copy.write_text("人の控え", encoding="utf-8")
         outcome = cli("new", path, "--overwrite")
         assert outcome.status != "ok"
-        assert sorted(entry.name for entry in work.iterdir()) == sorted([human.name, "十.sme"])
-        assert human.read_text(encoding="utf-8") == "人の控え"
+        assert copy.read_text(encoding="utf-8") == "人の控え"
+        beside = [entry for entry in work.iterdir() if entry.name not in {path.name, copy.name}]
+        assert len(beside) == 1
+        assert beside[0].read_bytes() == before
+        assert str(beside[0]) in outcome.message
+
+    def test_a_refused_save_through_a_link_leaves_the_copy_and_tells_where_it_is(
+        self, cli: Run, work: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # リンクの道でも同じ 指す先の中身の写しを残して場所を出し、リンクと指す先はそのまま
+        real = work / "本物.sme"
+        before = json.dumps({"format": "sashimono-project", "version": 10}).encode()
+        real.write_bytes(before)
+        link = work / "リンク.sme"
+        _link_or_skip(link, real.name)
+
+        def refused(*_args: object, **_options: object) -> None:
+            raise OSError(28, "空きが無い")
+
+        monkeypatch.setattr(commands, "save_project", refused)
+        outcome = cli("new", link, "--overwrite")
+        assert outcome.status != "ok"
+        copy = link.with_name(link.name + serialize.PRE_UPGRADE_SUFFIX)
+        assert copy.read_bytes() == before
+        assert str(copy) in outcome.message
+        assert link.is_symlink()
+        assert real.read_bytes() == before
 
     def test_a_dry_run_writes_nothing(self, cli: Run, work: Path) -> None:
         # 試しに打っただけでファイルができると、次の本番の new が上書きで断られる

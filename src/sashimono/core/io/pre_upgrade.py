@@ -24,11 +24,9 @@
 
 from __future__ import annotations
 
-import contextlib
 import stat
 import tempfile
 from pathlib import Path
-from typing import NamedTuple
 
 from sashimono.core.i18n import tr
 from sashimono.core.io.atomic import (
@@ -41,7 +39,7 @@ from sashimono.core.io.atomic import (
     find_same_copy,
     verify_folder,
 )
-from sashimono.core.io.folder_pin import folder_of, verify_pinned
+from sashimono.core.io.folder_pin import verify_pinned
 from sashimono.core.io.serialize import (
     FORMAT_VERSION,
     LINKED_COPY,
@@ -55,23 +53,10 @@ from sashimono.core.io.serialize import (
 _Identity = tuple[int, int, int, int]
 
 __all__ = [
-    "PlacedCopy",
     "keep_pre_upgrade_of_approved",
-    "keep_pre_upgrade_placed",
     "place_pre_upgrade_copy",
     "snapshot_of",
-    "withdraw_pre_upgrade_copy",
 ]
-
-
-class PlacedCopy(NamedTuple):
-    """置いた前の版で開ける写し（:func:`place_pre_upgrade_copy`）"""
-
-    #: 写しの場所
-    path: Path
-    #: 今回新しく置いた物の身元（装置・番号） 隣にもうあった同じ中身の写しを使ったなら ``None``
-    #: 本体の保存が断られたときに、自分の置いた物だけを片付けるのに使う
-    placed: tuple[int, int] | None
 
 
 def _is_approved_link(path: Path, approved: Expected) -> bool:
@@ -123,7 +108,7 @@ def snapshot_of(path: Path, approved: Expected, snapshot: Path) -> CopiedOut:
 
 def place_pre_upgrade_copy(
     snapshot: Path, path: Path, digest: bytes, size: int, origin: CopiedOut
-) -> PlacedCopy:
+) -> Path:
     """作品（``path``）の使い捨ての写し ``snapshot`` を、作品の隣へ前の版で開ける写しとして置く
 
     ``digest``（sha256）と ``size`` は ``snapshot`` の中身 同じ中身の写しが隣にもうあれば新しく
@@ -133,23 +118,23 @@ def place_pre_upgrade_copy(
     写しは中身を書き切って（fsync）から名前を付ける 書き切らずに付けると、本体を置いた直後に
     電源が落ちたとき、名前だけあって中身の無い写しと新しい形式の本体が残り、前の版で開ける物が
     無くなる 名前を付けたフォルダの書き切りは、本体の保存（``save_project``）と同じく求めない
-    置けなければ ``OSError`` 呼ぶ側は保存を断る
+    置いた（使い回した）写しの場所を返す 置けなければ ``OSError`` 呼ぶ側は保存を断る
     """
     copy = path.with_name(path.name + PRE_UPGRADE_SUFFIX)
     same = find_same_copy(path, [copy.name], digest, size)
     if same is not None:
-        return PlacedCopy(same, None)
+        return same
     # 権限は使い捨ての写し（持ち主の読み書きを足した物）ではなく、元の作品の物を改めて付ける
     # 付けないと、作品の隣に残る写しの権限が作品と食い違い、作品では断っていた書き換えを
     # 写しでは許す（#639）
     try:
         try:
-            written = copy_atomic(
+            copy_atomic(
                 snapshot, copy, durable=True, keep_stat=True, expect=Expected(None), origin=origin
             )
         except TargetChangedError:
             # 前の写しがある 上書きせず、新しい名前で置く
-            copy, written = copy_beside(snapshot, path, origin=origin, durable=True)
+            copy, _ = copy_beside(snapshot, path, origin=origin, durable=True)
     except OSError as exc:
         raise OSError(
             exc.errno,
@@ -159,28 +144,22 @@ def place_pre_upgrade_copy(
                 error=exc,
             ),
         ) from exc
-    return PlacedCopy(copy, (written.st_dev, written.st_ino))
+    return copy
 
 
-def withdraw_pre_upgrade_copy(placed: PlacedCopy) -> None:
-    """本体の保存が断られたときに、今回新しく置いた写し（``placed``）だけを片付ける
-
-    前からあった写しや、置いた後に別の物へ替わった名前には触らない（身元で照らす） 片付けられ
-    なくても黙る 残っても今の本体と同じ中身の写しで、次の保存で同じ中身として使い回す
-    """
-    if placed.placed is None:
-        return
-    with contextlib.suppress(OSError), folder_of(placed.path.parent) as folder:
-        found = folder.stat(placed.path.name)
-        if (found.device, found.inode) == placed.placed:
-            folder.unlink(placed.path.name)
-
-
-def keep_pre_upgrade_placed(
+def keep_pre_upgrade_of_approved(
     path: Path, approved: Expected, *, writing: int = FORMAT_VERSION
-) -> PlacedCopy | None:
-    """:func:`keep_pre_upgrade_of_approved` と同じ 置いた写しの身元も返す（本体の保存が断られた
-    ときに :func:`withdraw_pre_upgrade_copy` で片付けるため）
+) -> Path | None:
+    """許した作品（``path``）が書く版 ``writing`` より古い形式なら、本体を置く前に前の版で開ける
+    写しを置く ``writing`` は書く作品の版（:func:`~sashimono.core.io.serialize.project_version`）
+
+    写しの場所を返す 要らなければ ``None`` 同じ中身の写しが隣にもうあれば新しく作らず、
+    その場所を返す（本体の保存が断られるたびに、作品の大きさの写しが増えない）
+    許した後に作品やフォルダが変われば :class:`~sashimono.core.io.atomic.TargetChangedError`
+    形式を確かめられない・写しを作れなければ ``OSError`` どれも保存を断る
+    ``path`` がリンクなら指す先の中身を写す（:func:`_snapshot_of`）
+    本体の保存が後で断られても写しは片付けない 今の本体と同じ中身なので残して害は無く、
+    呼ぶ側が場所を知らせる（PR #638 で決めた形 画面・AI・CLI とも同じ）
     """
     if approved.identity is None:
         return None
@@ -211,19 +190,3 @@ def keep_pre_upgrade_placed(
         return place_pre_upgrade_copy(
             snapshot, path, copied.digest, snapshot.stat().st_size, copied
         )
-
-
-def keep_pre_upgrade_of_approved(
-    path: Path, approved: Expected, *, writing: int = FORMAT_VERSION
-) -> Path | None:
-    """許した作品（``path``）が書く版 ``writing`` より古い形式なら、本体を置く前に前の版で開ける
-    写しを置く ``writing`` は書く作品の版（:func:`~sashimono.core.io.serialize.project_version`）
-
-    写しの場所を返す 要らなければ ``None`` 同じ中身の写しが隣にもうあれば新しく作らず、
-    その場所を返す（本体の保存が断られるたびに、作品の大きさの写しが増えない）
-    許した後に作品やフォルダが変われば :class:`~sashimono.core.io.atomic.TargetChangedError`
-    形式を確かめられない・写しを作れなければ ``OSError`` どれも保存を断る
-    ``path`` がリンクなら指す先の中身を写す（:func:`_snapshot_of`）
-    """
-    placed = keep_pre_upgrade_placed(path, approved, writing=writing)
-    return placed.path if placed is not None else None
