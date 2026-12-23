@@ -26,11 +26,9 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import errno
 import functools
 import json
 import os
-import stat
 import sys
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
@@ -42,7 +40,6 @@ from typing import Any, NoReturn
 from PySide6.QtCore import QCoreApplication
 from PySide6.QtGui import QGuiApplication
 
-from sashimono import native
 from sashimono.ai.contract import (
     Continue,
     ImageResult,
@@ -57,7 +54,6 @@ from sashimono.cli.host import HeadlessHost, blank_project
 from sashimono.core.i18n import fill_later
 from sashimono.core.io.atomic import (
     KEPT_GENERATIONS,
-    CopiedOut,
     Expected,
     TargetChangedError,
     describe_waiting,
@@ -67,17 +63,14 @@ from sashimono.core.io.atomic import (
 from sashimono.core.io.bounded import read_bounded
 from sashimono.core.io.folder_pin import folder_of
 from sashimono.core.io.locks import HeldLock, hold_new, others_holding
-from sashimono.core.io.pre_upgrade import keep_pre_upgrade_of_approved, place_read_copy
+from sashimono.core.io.pre_upgrade import keep_pre_upgrade_by_name, keep_pre_upgrade_of_approved
 from sashimono.core.io.recovery import project_presence_dir, restore_unplaced, unplaced
 from sashimono.core.io.serialize import (
-    FORMAT_VERSION,
     LEGACY_SUFFIXES,
-    PROJECT_SIZE_LIMIT,
     SUFFIX,
     ProjectFileError,
     json_text,
     load_project,
-    older_format_in,
     project_version,
     save_project,
 )
@@ -439,50 +432,15 @@ def _keep_pre_upgrade_of_link(path: Path, expect: Expected, writing: int) -> Pat
     --overwrite はリンクを辿らずにリンクごと替える（行き先のファイルには書かない） 許した物と
     同じ物の手から写す道（:func:`keep_pre_upgrade_of_approved`）はリンクを開かずに断るので、
     そのままではリンクの書く先を上書きできなくなる 前の CLI と同じく、写しはリンクの行き先の
-    中身（その名前で開いていた作品）から取る 許した後にリンクが替わっていれば断る 行き先の無い
-    リンクは守る中身が無いので写さない
-
-    行き先が別のフォルダにあると、そのフォルダの権限で読める人を絞っていたかもしれない 元の
-    ファイルの権限のまま隣へ置くと絞りが外れるので、写しは持ち主の読み書きだけにする（持ち主は
-    行き先を読めた自分なので広げない） Windows は写しが置く所のフォルダのアクセス制御を受け継ぎ、
-    権限を絞れないので、写しを作らずに断る（#652 の ``pre_upgrade._snapshot_of`` と同じ振る舞い）
-    版を上げない上書きでは何も写さない 一番低い版で書く時は、行き先を読めなくても前のように
-    写さずに置き換える 置き方は通常の道と同じ（:func:`place_read_copy` 人の ``.bak`` を上書き
-    しない） 置いた写しの場所を返す（要らなければ ``None``）
+    中身（その名前で開いていた作品）から取る 許した後にリンクが替わっていれば断る
+    読み方・置き方・別のフォルダの扱いは画面の保存と同じ（:func:`keep_pre_upgrade_by_name`）
+    写しは上書きを確かめた時のフォルダ（``expect.folder``）にだけ置く 確かめた後に親の行き先を
+    替えられると、別のフォルダに写しを置き、本体の保存が断られても写しだけが残る（PR #646 の
+    CodeRabbit の講評）
     """
     if expect_now(path).identity != expect.identity:
         raise TargetChangedError(f"許した後に書く先が変わったので写しません: {path}")
-    try:
-        # 行き先は 1 度だけ解き、解いた行き先をそのフォルダの手から（リンクを辿らずに）開いて、
-        # 中身・権限・アクセス制御を同じ手から読む 名前で読んでから解き直すと、その間にリンクを
-        # 差し替えられた時、読んだ中身に別の行き先の権限や置き場の判定を組み合わせ、元より広く
-        # 読める写しを置きうる（PR #646 の CodeRabbit の指摘） 解いた後の差し替えは、開く所で
-        # 別の物を読むだけで、本体の保存がリンクの身元を照らして断る
-        target = path.resolve(strict=True)
-        with folder_of(target.parent) as folder, folder.open_read(target.name) as reader:
-            status = os.fstat(reader.fileno())
-            raw = read_bounded(reader, PROJECT_SIZE_LIMIT)
-            access = native.safe_io_read_access(reader.fileno())
-        older = older_format_in(raw, writing, path, PROJECT_SIZE_LIMIT)
-    except FileNotFoundError:
-        return None
-    except OSError:
-        if writing <= FORMAT_VERSION:
-            return None
-        raise
-    if not older:
-        return None
-    elsewhere = target.parent != path.parent.resolve(strict=True)
-    if elsewhere and os.name == "nt":
-        raise OSError(
-            errno.EPERM,
-            "リンクの指す先が別のフォルダにあり、前の版で開ける写しを読める人を元と同じに"
-            f"絞れません: {target}",
-        )
-    # 同じフォルダなら元の権限（持ち主やグループが違えば持ち主だけ :func:`placed_mode`）
-    mode = stat.S_IFREG | 0o600 if elsewhere else status.st_mode
-    origin = CopiedOut(b"", mode, status.st_uid, status.st_gid, access)
-    return place_read_copy(raw, status, path, origin)
+    return keep_pre_upgrade_by_name(path, writing, folder=expect.folder)
 
 
 def _copy_left(copy: Path | None) -> str:
@@ -505,7 +463,10 @@ def _copy_left(copy: Path | None) -> str:
 
 def _write(host: HeadlessHost, target: _Target) -> None:
     """画面の保存と同じ書き方（書いてから名前を付ける）で書く 前の作品は横に残す"""
-    expect = Expected(target.expect.identity, keep=KEPT_GENERATIONS)
+    # 上書きを確かめた時のフォルダの身元も持ち回る 写しを置く所と本体を置く所の両方で照らし、
+    # 確かめた後に親の行き先を替えられていれば断る（落とすと、別のフォルダへ写しや本体を置く
+    # PR #646 の CodeRabbit の講評）
+    expect = Expected(target.expect.identity, keep=KEPT_GENERATIONS, folder=target.expect.folder)
     # 書く版より古い形式の作品を上書きするときは、前の版で開ける写しを本体を置く前に取る
     # （画面と AI の保存と同じ） 取れなければ書かない 書いた後に取って失敗を黙ると、前の版へ
     # 戻した人が開ける写しの無いまま上書きを済ませる 書く版で比べるので、11 の作品に fill の

@@ -27,7 +27,7 @@ from sashimono.cli import commands
 from sashimono.cli import host as host_module
 from sashimono.cli.commands import Context, Exit, Outcome, execute, main, refusal_for
 from sashimono.cli.host import HEADLESS_REFUSAL
-from sashimono.core.io import atomic, bounded, locks, serialize
+from sashimono.core.io import atomic, bounded, locks, pre_upgrade, serialize
 from sashimono.core.io.locks import hold_new
 from sashimono.core.io.recovery import project_presence_dir
 from sashimono.core.io.serialize import load_project
@@ -319,7 +319,9 @@ class TestNew:
             return read
 
         with monkeypatch.context() as patched:
-            patched.setattr(commands, "read_bounded", swapping)
+            # 読むのは pre_upgrade（前は commands） どちらで読んでも差し替える
+            patched.setattr(commands, "read_bounded", swapping, raising=False)
+            patched.setattr(pre_upgrade, "read_bounded", swapping)
             cli("new", link, "--overwrite")
         copy = link.with_name(link.name + serialize.PRE_UPGRADE_SUFFIX)
         assert copy.read_text(encoding="utf-8") == old_format
@@ -346,6 +348,24 @@ class TestNew:
         assert outcome.status == "ok", outcome.message
         assert copy.read_text(encoding="utf-8") == old_format
         assert asked == [True]
+
+    def test_the_save_is_bound_to_the_checked_folder(
+        self, cli: Run, made: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 本体を置く所も、上書きを確かめた時のフォルダの身元で照らす 壊れると、確かめた後に親の
+        # 行き先を替えられた時、別のフォルダへ書き、そこへ置いた前の版の写しだけが残る
+        folders: list[object] = []
+        real_save = serialize.save_project
+
+        def recording(project: Any, path: Path, **options: Any) -> None:
+            folders.append(options["expect"].folder)
+            real_save(project, path, **options)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(commands, "save_project", recording)
+            outcome = cli("new", made, "--overwrite")
+        assert outcome.status == "ok", outcome.message
+        assert folders and folders[0] is not None
 
     def test_a_lock_taken_meanwhile_is_seen_after_taking_ours(
         self, cli: Run, made: Path, monkeypatch: pytest.MonkeyPatch

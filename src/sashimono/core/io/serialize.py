@@ -21,8 +21,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
-from sashimono import native
-from sashimono.core.io.atomic import CopiedOut, Expected, write_atomic
+from sashimono.core.io.atomic import Expected, write_atomic
 from sashimono.core.io.bounded import read_bounded
 from sashimono.core.io.folder_pin import is_pinned
 from sashimono.core.model import (
@@ -1428,11 +1427,9 @@ def older_format_in(raw: bytes, writing: int, path: Path, limit: int | None = No
     return isinstance(version, int) and not isinstance(version, bool) and version < writing
 
 
-def keep_pre_upgrade_copy(
-    path: Path, source: Path | None = None, *, writing: int = FORMAT_VERSION
-) -> Path | None:
-    """上書きしようとしているファイルが書く版 ``writing`` より古い形式なら、横に
-    ``名前.sme.bak`` として写しを残す ``writing`` は書く作品の版（:func:`project_version`）
+def keep_pre_upgrade_copy(path: Path, *, writing: int = FORMAT_VERSION) -> Path | None:
+    """上書きしようとしているファイルが書く版 ``writing`` より古い形式なら、横に前の版で開ける
+    写しを残す（画面の保存） ``writing`` は書く作品の版（:func:`project_version`）
 
     写した場所を返す 古い形式でない・無い（新しい保存・行き先の無いリンク）なら何もしない
     版を上げる（``writing`` が一番低い版より上）のに、在る物を読めない・大きすぎて形式を
@@ -1441,44 +1438,18 @@ def keep_pre_upgrade_copy(
     書く時は、読めなければ前のように写さずに置き換える
     自動更新で新しい版にしたあと、前の版へ戻した人のため 古い版は新しい形式を開けない
     （「更新してください」で止まる）ので、上げる前の写しが無いと、保存し直した作品へ戻る道が無い
-    置き方は AI と CLI の保存と同じ（:func:`~sashimono.core.io.pre_upgrade.place_pre_upgrade_copy`）
-    ``.bak`` が空いていればそこへ、別の中身で埋まっていれば上書きせずに
-    ``名前.pre-upgrade-<時刻>-<連番>.sme`` へ置き、同じ中身の写しがあれば使い回す 前に上げた
-    ときの写しや人が残した物を上書きすると、本体の保存が後で断られた時にそれだけを失う
-    版の照合と写しは 1 度読んだ同じ中身から取る 読める人は元の作品にそろえる
 
-    ``source`` を渡すと、中身はそこから取る（写しの名前は ``path`` から作る） AI の保存は
-    置き換えた後に、人が許した前のファイル（残した物）から写す（#327） 置き換える前に
-    ``path`` から写すと、照らす前に外のアプリが書き換えた中身で前の写しを潰す
+    読み方・置き方・読める人の合わせ方は CLI でリンクへ書く時と同じ
+    （:func:`~sashimono.core.io.pre_upgrade.keep_pre_upgrade_by_name`） ``.bak`` が空いていれば
+    そこへ、別の中身で埋まっていれば上書きせずに ``名前.pre-upgrade-<時刻>-<連番>.sme`` へ置き、
+    読める人の同じ中身の写しがあれば使い回す リンクの名前のまま保存する時は行き先を 1 度だけ
+    解き、行き先が別のフォルダなら Linux と macOS は持ち主だけが読める写しにし、Windows は
+    写しを作らずに止める（PR #646 の CodeRabbit の講評）
     """
-    path = Path(path)
-    origin = Path(source) if source is not None else path
-    try:
-        with origin.open("rb") as reader:
-            status = os.fstat(reader.fileno())
-            raw = read_bounded(reader, PROJECT_SIZE_LIMIT)
-            # 読んだのと同じ手から読める人も覚える（Windows のアクセス制御 ほかの OS は None）
-            access = native.safe_io_read_access(reader.fileno())
-        older = older_format_in(raw, writing, origin)
-    except FileNotFoundError:
-        # 無い所（新しい保存・行き先の無いリンク）は守る中身が無い 開いた後に消えた物も同じ
-        return None
-    except OSError:
-        # 一番低い版で書く時は、前のように読めなくても置き換える 止めるのは版を上げる時だけ
-        # 止めると、読む権限を足せない人が同じ名前へ保存できなくなる
-        if writing <= FORMAT_VERSION:
-            return None
-        raise
-    if not older:
-        return None
     # 循環を避けてここで読む（pre_upgrade はこのモジュールの版の照合を使う）
-    from sashimono.core.io.pre_upgrade import place_read_copy
+    from sashimono.core.io.pre_upgrade import keep_pre_upgrade_by_name
 
-    # 新しく作った仮のファイルへ写して名前を付ける（#327） 写しの名前の先（元の素材への
-    # ハードリンクや外へのリンク）へは書かない 時刻は元に合わせる 写しがいつの中身かを、
-    # ファイルの時刻で見分けられるように
-    like = CopiedOut(b"", status.st_mode, status.st_uid, status.st_gid, access)
-    return place_read_copy(raw, status, path, like)
+    return keep_pre_upgrade_by_name(Path(path), writing)
 
 
 #: 作品のファイルの大きさの上限 作品はまるごと読んで JSON にするので、上限が無いと

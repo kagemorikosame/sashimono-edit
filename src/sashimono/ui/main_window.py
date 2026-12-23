@@ -3858,7 +3858,7 @@ class MainWindow(QMainWindow):
         # 書く版で比べるので、11 の作品に fill の効き方を足して 12 で書くときも写しを取る（#593）
         if pre_upgrade:
             try:
-                keep_pre_upgrade_copy(path, source, writing=project_version(self._document.project))
+                keep_pre_upgrade_copy(path, writing=project_version(self._document.project))
             except OSError as exc:
                 raise OSError(
                     exc.errno,

@@ -737,6 +737,7 @@ class TestTheTargetChangingAfterApproval:
         いつもの保存まで、読む権限を足せない人は同じ名前へ書けなくなる
         """
         del qt_application
+        from sashimono.core.io import pre_upgrade as pre_upgrade_module
         from sashimono.core.io import serialize as serialize_module
         from sashimono.core.model import Effect
 
@@ -759,6 +760,7 @@ class TestTheTargetChangingAfterApproval:
             try:
                 with monkeypatch.context() as patched:
                     patched.setattr(serialize_module, "read_bounded", unreadable)
+                    patched.setattr(pre_upgrade_module, "read_bounded", unreadable)
                     if stops:
                         with pytest.raises(OSError, match="名前を付けて保存"):
                             opened._write_project_file(project_file)
