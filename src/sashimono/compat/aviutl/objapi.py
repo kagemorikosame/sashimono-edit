@@ -1746,7 +1746,7 @@ MAX_HANDED_PIXEL_BYTES = 256 * 1024 * 1024
 
 @dataclass(slots=True)
 class _HeldPixels:
-    """作品の欄の Lua の実行 1 回が持つ絵の量（:func:`holding_pixels`）
+    """作品の欄の Lua が持つ絵の量（:func:`holding_pixels`）
 
     数えるのは、走り終えても残る絵（描画の記録の絵と ``obj.getpixeldata`` の置き場）
     名前付きのバッファは数に上限（:data:`MAX_BUFFERS`）があるので数えない
@@ -1754,8 +1754,9 @@ class _HeldPixels:
 
     limit: int
     used: int = 0
-    #: 数えた絵（同じ絵を何度も描いた物は 1 度だけ数える）
-    seen: set[int] = field(default_factory=set)
+    #: 数えた絵（同じ絵を何度も描いた物は 1 度だけ数える） 絵を持っておくのは、止まった欄の
+    #: 描画を戻して絵が消えたあとに、同じ番号（``id``）の別の絵を数え済みと見誤らないため
+    seen: dict[int, np.ndarray] = field(default_factory=dict)
     #: 走り終えたら中身を空にする置き場
     handed: list[PixelData] = field(default_factory=list)
 
@@ -1768,18 +1769,50 @@ class _HeldPixels:
             return True
         if not self.fits(image.nbytes):
             return False
-        self.seen.add(id(image))
+        self.seen[id(image)] = image
         self.used += image.nbytes
         return True
 
     def hand(self, data: PixelData) -> None:
-        self.seen.add(id(data.pixels))
+        self.seen[id(data.pixels)] = data.pixels
         self.used += data.pixels.nbytes
         self.handed.append(data)
+
+    def empty_handed(self) -> None:
+        """置き場の中身を空にして、その分を持つ量から外す
+
+        外さないと、同じフレームの次の欄の Lua が、もう持っていない絵の分だけ持てなくなる
+        """
+        for data in self.handed:
+            if self.seen.pop(id(data.pixels), None) is not None:
+                self.used -= data.pixels.nbytes
+            data.pixels = np.zeros((0, 0, 4), dtype=np.uint8)
+        self.handed.clear()
 
 
 #: いま走っている作品の欄の Lua の実行が持つ絵の量 欄の Lua の実行の外では ``None``
 _HELD: ContextVar[_HeldPixels | None] = ContextVar("held_pixels", default=None)
+
+#: :func:`sharing_pixels` の中で、欄の Lua の実行どうしが分け合う持てる絵の量
+_SHARED: ContextVar[_HeldPixels | None] = ContextVar("shared_pixels", default=None)
+
+
+@contextmanager
+def sharing_pixels() -> Iterator[None]:
+    """この中で走る作品の欄の Lua の実行すべてで、持てる絵の量を 1 つにする
+
+    1 つのクリップの 1 つのフレームを描く間（効果の欄に積んだ欄の Lua を順に走らせる間）を
+    囲む 欄の Lua の描画は走り終えても記録に残って次の欄へ渡るので、実行ごとに数え直すと、
+    欄を並べた数だけ上限を越えて絵を持てる
+
+    止まった欄の描画は記録から戻しても数えたまま 持つ量を少なく見誤る方へは倒さない
+    配布スクリプトの実行は数えない（:func:`holding_pixels` に入らない）
+    """
+    token = _SHARED.set(_HeldPixels(MAX_HANDED_PIXEL_BYTES))
+    try:
+        yield
+    finally:
+        _SHARED.reset(token)
 
 
 @contextmanager
@@ -1791,18 +1824,22 @@ def holding_pixels(active: bool = True) -> Iterator[None]:
     実行の分に入り、走り終えたら同じく空になる 置き場を空にするのは、``obj.setoption`` に
     入れて持ち越すと描くたびに絵の写しが溜まるため（Lua のメモリの上限は Python の配列を
     数えない） 欄の Lua は DLL を呼べないので、走り終えた後に中身を使う所は無い
+
+    :func:`sharing_pixels` の中では、その量を前の実行から引き継ぐ（描画の分は残し、空にした
+    置き場の分だけ外す）
     """
-    if not active:
+    # 欄の Lua の実行の中から入り直したときは外の実行の分に入れる 入り直しで新しく数え始めると
+    # 上限を逃れられ、終わりに外の実行がまだ使う置き場まで空にする
+    if not active or _HELD.get() is not None:
         yield
         return
-    held = _HeldPixels(MAX_HANDED_PIXEL_BYTES)
+    held = _SHARED.get() or _HeldPixels(MAX_HANDED_PIXEL_BYTES)
     token = _HELD.set(held)
     try:
         yield
     finally:
         _HELD.reset(token)
-        for data in held.handed:
-            data.pixels = np.zeros((0, 0, 4), dtype=np.uint8)
+        held.empty_handed()
 
 
 #: 1 回の実行で積んだ効果を焼き込む回数の上限（:meth:`ObjApi._settle_effects`）

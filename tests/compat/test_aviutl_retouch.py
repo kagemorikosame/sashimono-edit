@@ -17,6 +17,7 @@ import pytest
 
 from sashimono.compat.aviutl.exo import parse_exo
 from sashimono.compat.aviutl.mapping import map_object, script_filter_effects
+from sashimono.compat.aviutl.objapi import DrawCall
 from sashimono.compat.aviutl.report import CompatibilityReport
 from sashimono.core.commands.fixed import TRANSFORM_EFFECT_KIND, with_fixed_items
 from sashimono.core.io.presets import FORMAT_VERSION as PRESET_VERSION
@@ -2671,7 +2672,7 @@ class TestFieldLuaFollowsAviUtl2:
 
     def test_a_field_lua_request_is_mapped_with_aviutl2_units_and_defaults(self) -> None:
         """欄の Lua だけ 0〜4096 を換算し、AviUtl2 の初期値で埋める 速さの倍率も AviUtl2 の書き方"""
-        from sashimono.compat.aviutl.objapi import DrawCall, EffectRequest
+        from sashimono.compat.aviutl.objapi import EffectRequest
         from sashimono.engine.render.scripts import requested_effects
 
         def mapped(name: str, *, field: bool) -> Effect:
@@ -2863,3 +2864,67 @@ class TestReviewedThirteenth:
         ).astype(int)
         left, _, right, _ = _painted(image)
         assert (left + right) / 2 == pytest.approx(WIDTH / 2 + 60, abs=2)
+
+
+def _field_draws(*sources: str) -> tuple[DrawCall, ...]:
+    """8x8 の絵に欄の Lua ``sources`` を順に積んで 1 フレーム走らせた描画"""
+    from sashimono.compat.aviutl.catalog import ScriptCatalog
+    from sashimono.engine.render.scripts import ScriptStage
+
+    clip = Clip(timeline_start=0, duration=30, source=SHAPE.create(), effects=())
+    stage = ScriptStage(ScriptCatalog(roots=()), screen=(64, 64))
+    try:
+        calls, _ = stage.run_ordered(
+            clip,
+            tuple(_field(source) for source in sources),
+            np.zeros((8, 8, 4), dtype=np.uint8),
+            frame=0,
+            fps=30.0,
+        )
+    finally:
+        stage.close()
+    return calls
+
+
+#: 画素を変えて 2 回描く欄の Lua 8x8 の絵は 256 バイトなので 512 バイト持つ
+_DRAW_TWICE = "for i = 1, 2 do\n  obj.putpixel(0, 0, i, 1)\n  obj.draw()\nend"
+
+
+class TestPixelsSharedAcrossFieldLuas:
+    """持てる絵の量は、1 つのクリップの 1 つのフレームの欄の Lua 全部で 1 つ"""
+
+    def test_draws_of_several_field_luas_share_one_limit(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """欄の Lua を 2 つ積んでも、合わせて上限（2 枚）までしか描かない
+
+        実行ごとに数え直していたので、欄を並べた数だけ上限を越えて絵を溜められた
+        """
+        from sashimono.compat.aviutl import objapi
+
+        monkeypatch.setattr(objapi, "MAX_HANDED_PIXEL_BYTES", 600)
+        assert len(_field_draws(_DRAW_TWICE, _DRAW_TWICE)) == 2
+
+    def test_emptied_pixel_data_frees_the_shared_limit(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """前の欄が getpixeldata で持った分は、走り終えて空にしたら次の欄が使える
+
+        外さないと、もう持っていない絵の分だけ後ろの欄が描けなくなる
+        """
+        from sashimono.compat.aviutl import objapi
+
+        monkeypatch.setattr(objapi, "MAX_HANDED_PIXEL_BYTES", 600)
+        grab = 'obj.setoption("a", (obj.getpixeldata()))\nobj.setoption("b", (obj.getpixeldata()))'
+        assert len(_field_draws(grab, _DRAW_TWICE)) == 2
+
+    def test_each_frame_starts_with_a_fresh_limit(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """フレームが変われば数え直す 前のフレームの描画は残らないので持ち越さない
+
+        持ち越すと、上限まで描いた欄の Lua が次のフレームから何も描けなくなる
+        """
+        from sashimono.compat.aviutl import objapi
+
+        monkeypatch.setattr(objapi, "MAX_HANDED_PIXEL_BYTES", 600)
+        assert len(_field_draws(_DRAW_TWICE)) == 2
+        assert len(_field_draws(_DRAW_TWICE)) == 2

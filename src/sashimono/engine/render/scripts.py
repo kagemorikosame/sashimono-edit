@@ -29,6 +29,7 @@ from sashimono.compat.aviutl.objapi import (
     bake_segment,
     clip_state,
     first_segment,
+    sharing_pixels,
 )
 from sashimono.compat.aviutl.report import (
     FIELD_LUA_KEPT_STATE,
@@ -411,81 +412,85 @@ class ScriptStage:
         #: 欄の Lua は画面の画素を読めるので、置いた値（``obj.setoption``）・書き換えた絵や
         #: バッファ・位置などの数のどれにも画素から作った物を入れて後ろへ渡せる
         handed = False
-        for effect in effects:
-            if not is_scripted_kind(effect.kind):
-                pending.append((effect, ran))
-                continue
-            ran += 1
-            if effect.kind == SCRIPT_CONTROL_KIND:
-                if pending:
-                    self._bake_pending(state, pending, slots, frame, fps, max(1, clip.duration))
-                # 欄に書いた Lua 置き場のスクリプトと同じく 1 つの obj を渡していく
-                # 走らせる前の obj を写しておく 途中で止まった（誤り・命令数の上限）ときに、
-                # 動かしかけた位置や積みかけた描画を後ろへ渡さず、前の状態のまま続ける
-                before = _snapshot(state, self._copy_options)
-                if before is None:
-                    # 控えが無いまま走らせると、止まったときに書きかけを戻せない 走らせずに
-                    # 止まった欄と同じく扱う
-                    # 写せるかは前の欄が置いた値の大きさで決まる（画素で決められる）
-                    with field_lua_origin():
-                        global_report.note_missing(FIELD_LUA_UNCOPIED)
+        # 持てる絵の量は、このクリップのこのフレームの欄の Lua 全部で 1 つ 欄の Lua の描画は
+        # 記録に残って次の欄へ渡るので、欄ごとに数え直すと欄の数だけ上限を越えて溜まる
+        with sharing_pixels():
+            for effect in effects:
+                if not is_scripted_kind(effect.kind):
+                    pending.append((effect, ran))
+                    continue
+                ran += 1
+                if effect.kind == SCRIPT_CONTROL_KIND:
+                    if pending:
+                        self._bake_pending(state, pending, slots, frame, fps, max(1, clip.duration))
+                    # 欄に書いた Lua 置き場のスクリプトと同じく 1 つの obj を渡していく
+                    # 走らせる前の obj を写しておく 途中で止まった（誤り・命令数の上限）ときに、
+                    # 動かしかけた位置や積みかけた描画を後ろへ渡さず、前の状態のまま続ける
+                    before = _snapshot(state, self._copy_options)
+                    if before is None:
+                        # 控えが無いまま走らせると、止まったときに書きかけを戻せない 走らせずに
+                        # 止まった欄と同じく扱う
+                        # 写せるかは前の欄が置いた値の大きさで決まる（画素で決められる）
+                        with field_lua_origin():
+                            global_report.note_missing(FIELD_LUA_UNCOPIED)
+                        failed.append(effect)
+                        continue
+                    hidden = self._hand_options(state, self._field_lua())
+                    if hidden is None:
+                        with field_lua_origin():
+                            global_report.note_missing(FIELD_LUA_UNCOPIED)
+                        failed.append(effect)
+                        continue
+                    _apply_params(state, effect, frame)
+                    written = effect.params.get(SCRIPT_SOURCE, "")
+                    state.settle_limit = _settle_limit(state, pending, slots)
+                    result = self._field_lua().run(
+                        written if isinstance(written, str) else "",
+                        state,
+                        script=_SCRIPT_CONTROL_LABEL,
+                    )
+                    self._put_back(state, hidden)
+                    if result.failed:
+                        _restore(state, before)
+                        failed.append(effect)
+                        self._note_kept_state(state.options)
+                    # 止まった欄も、戻せない関数の中の状態へ書けるので同じに見る
+                    handed = True
+                    state.settle_limit = None
+                    _note_requests(state, slots, ran)
+                    continue
+                entry = self._catalog.get(effect.kind)
+                if entry is None:
+                    # 手元に無いスクリプトは走らせていない シーンチェンジでは、失敗と同じく
+                    # 切り替え方どおりに描き直してもらう
                     failed.append(effect)
                     continue
-                hidden = self._hand_options(state, self._field_lua())
+                hidden = self._hand_options(state, self._runtime)
                 if hidden is None:
-                    with field_lua_origin():
+                    # 欄の Lua が置いた表を写せなかった 欠けた値で走らせない
+                    with field_lua_origin(handed):
                         global_report.note_missing(FIELD_LUA_UNCOPIED)
                     failed.append(effect)
                     continue
                 _apply_params(state, effect, frame)
-                written = effect.params.get(SCRIPT_SOURCE, "")
                 state.settle_limit = _settle_limit(state, pending, slots)
-                result = self._field_lua().run(
-                    written if isinstance(written, str) else "",
-                    state,
-                    script=_SCRIPT_CONTROL_LABEL,
-                )
-                self._put_back(state, hidden)
-                if result.failed:
-                    _restore(state, before)
-                    failed.append(effect)
-                    self._note_kept_state(state.options)
-                # 止まった欄も、戻せない関数の中の状態へ書けるので同じに見る
-                handed = True
-                state.settle_limit = None
-                _note_requests(state, slots, ran)
-                continue
-            entry = self._catalog.get(effect.kind)
-            if entry is None:
-                # 手元に無いスクリプトは走らせていない シーンチェンジでは、失敗と同じく
-                # 切り替え方どおりに描き直してもらう
-                failed.append(effect)
-                continue
-            hidden = self._hand_options(state, self._runtime)
-            if hidden is None:
-                # 欄の Lua が置いた表を写せなかった 欠けた値で走らせない
+                # 欄の Lua の値を受け取った配布スクリプトの記録は欄の Lua の出どころにする
+                # 値を診断へ出す（未対応の呼び出しの名前や回数に混ぜる）スクリプトがあると、
+                # 絵を送らない人の所でも画素から作った物が普通の記録として AI へ渡る
+                # 記録の文では見分けられない
                 with field_lua_origin(handed):
-                    global_report.note_missing(FIELD_LUA_UNCOPIED)
-                failed.append(effect)
-                continue
-            _apply_params(state, effect, frame)
-            state.settle_limit = _settle_limit(state, pending, slots)
-            # 欄の Lua の値を受け取った配布スクリプトの記録は欄の Lua の出どころにする 値を診断へ
-            # 出す（未対応の呼び出しの名前や回数に混ぜる）スクリプトがあると、絵を送らない人の所
-            # でも画素から作った物が普通の記録として AI へ渡る 記録の文では見分けられない
-            with field_lua_origin(handed):
-                result = self._runtime.run(
-                    entry.source,
-                    state,
-                    header=entry.header,
-                    script=entry.label,
-                    folder=entry.folder,
-                )
-            self._put_back(state, hidden)
-            state.settle_limit = None
-            if result.failed:
-                failed.append(effect)
-            _note_requests(state, slots, ran)
+                    result = self._runtime.run(
+                        entry.source,
+                        state,
+                        header=entry.header,
+                        script=entry.label,
+                        folder=entry.folder,
+                    )
+                self._put_back(state, hidden)
+                state.settle_limit = None
+                if result.failed:
+                    failed.append(effect)
+                _note_requests(state, slots, ran)
 
         draws = state.result()
         orders = tuple(_ordered(pending, call.effects, slots) for call in draws)
