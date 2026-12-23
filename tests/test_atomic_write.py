@@ -132,7 +132,9 @@ class TestLongNames:
         # 壊れると、題の長いプロジェクトや設定は仮のファイルを作れず、保存そのものができない
         opened: list[str] = []
 
-        def record(self: Folder, name: str, *, private: bool = False) -> BinaryIO:
+        def record(
+            self: Folder, name: str, *, private: bool = False, access: bytes | None = None
+        ) -> BinaryIO:
             opened.append(name)
             raise OSError("名前だけを見る")
 
@@ -151,7 +153,9 @@ class TestLongNames:
         # 壊れると、切った名前の書きかけが片付けから漏れて積もるか、引き継ぎで完成品として移る
         opened: list[str] = []
 
-        def record(self: Folder, name: str, *, private: bool = False) -> BinaryIO:
+        def record(
+            self: Folder, name: str, *, private: bool = False, access: bytes | None = None
+        ) -> BinaryIO:
             opened.append(name)
             raise OSError("名前だけを見る")
 
