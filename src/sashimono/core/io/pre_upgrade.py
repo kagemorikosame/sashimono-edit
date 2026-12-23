@@ -24,11 +24,11 @@
 
 from __future__ import annotations
 
-import contextlib
+import hashlib
 import os
 import tempfile
 from pathlib import Path
-from typing import BinaryIO, NamedTuple
+from typing import BinaryIO
 
 from sashimono.core.i18n import tr
 from sashimono.core.io.atomic import (
@@ -51,78 +51,61 @@ from sashimono.core.io.serialize import (
     older_format_in,
 )
 
-__all__ = [
-    "PlacedCopy",
-    "keep_pre_upgrade_of_approved",
-    "place_pre_upgrade_copy",
-    "withdraw_pre_upgrade_copy",
-]
-
-
-class PlacedCopy(NamedTuple):
-    """置いた前の版で開ける写し（:func:`place_pre_upgrade_copy`）"""
-
-    #: 写しの場所
-    path: Path
-    #: 今回新しく置いた物の身元（装置・番号） 隣にもうあった同じ中身の写しを使ったなら ``None``
-    #: 本体の保存が断られたときに、自分の置いた物だけを片付けるのに使う
-    placed: tuple[int, int] | None
+__all__ = ["keep_pre_upgrade_of_approved", "place_pre_upgrade_copy", "place_read_copy"]
 
 
 def place_pre_upgrade_copy(
     snapshot: Path, path: Path, digest: bytes, size: int, origin: CopiedOut
-) -> PlacedCopy:
+) -> Path:
     """作品（``path``）の使い捨ての写し ``snapshot`` を、作品の隣へ前の版で開ける写しとして置く
 
-    ``digest``（sha256）と ``size`` は ``snapshot`` の中身 同じ中身の写しが隣にもうあれば新しく
-    作らない ``名前.sme.bak`` が空いていればそこへ、埋まっていれば置き換えずに新しい名前
-    （:func:`~sashimono.core.io.atomic.copy_beside`）へ置く 人が残していた ``.bak`` を上書きすると、
-    本体の保存が後で断られたときに、その人の写しだけが失われる
+    画面・AI・CLI のどの保存もこの置き方を通す ``digest``（sha256）と ``size`` は ``snapshot`` の
+    中身 同じ中身の写しが隣にもうあれば新しく作らずにその場所を返す ``名前.sme.bak`` が空いて
+    いればそこへ、埋まっていれば置き換えずに新しい名前（:func:`~sashimono.core.io.atomic.copy_beside`）
+    へ置く 人が残していた ``.bak`` を上書きすると、本体の保存が後で断られたときに、その人の写し
+    だけが失われる 置いた写しは本体の保存が断られても残す（今の本体の写しなので害は無く、呼ぶ側が
+    場所を知らせる）
     写しは中身を書き切って（fsync）から名前を付ける 書き切らずに付けると、本体を置いた直後に
     電源が落ちたとき、名前だけあって中身の無い写しと新しい形式の本体が残り、前の版で開ける物が
     無くなる 名前を付けたフォルダの書き切りは、本体の保存（``save_project``）と同じく求めない
     （Rust の守りにフォルダを書き切る手が無い）
+    読める人は元の作品にそろえる（``origin`` の権限 Windows はアクセス制御）
     置けなければ ``OSError`` 呼ぶ側は保存を断る
     """
     copy = path.with_name(path.name + PRE_UPGRADE_SUFFIX)
     same = find_same_copy(path, [copy.name], digest, size)
     if same is not None:
-        return PlacedCopy(same, None)
+        return same
     # 権限は使い捨ての写し（持ち主の読み書きを足した物）ではなく、元の作品の物を改めて付ける
     # 付けないと、作品の隣に残る写しの権限が作品と食い違い、作品では断っていた書き換えを
     # 写しでは許す（#639）
     try:
-        try:
-            written = copy_atomic(
-                snapshot, copy, durable=True, keep_stat=True, expect=Expected(None), origin=origin
-            )
-        except TargetChangedError:
-            # 前の写しがある 上書きせず、新しい名前で置く
-            copy, written = copy_beside(snapshot, path, origin=origin, durable=True)
-    except OSError as exc:
-        raise OSError(
-            exc.errno,
-            tr(
-                "前の版で開ける写し（{name}）を作れないので、新しい形式では保存しません: {error}",
-                name=copy.name,
-                error=exc,
-            ),
-        ) from exc
-    return PlacedCopy(copy, (written.st_dev, written.st_ino))
+        copy_atomic(
+            snapshot, copy, durable=True, keep_stat=True, expect=Expected(None), origin=origin
+        )
+    except TargetChangedError:
+        # 前の写しがある 上書きせず、新しい名前で置く
+        return copy_beside(snapshot, path, origin=origin, durable=True)
+    return copy
 
 
-def withdraw_pre_upgrade_copy(placed: PlacedCopy) -> None:
-    """本体の保存が断られたときに、今回新しく置いた写し（``placed``）だけを片付ける
+def place_read_copy(raw: bytes, status: os.stat_result, path: Path, origin: CopiedOut) -> Path:
+    """読んだ作品の中身 ``raw`` を、作品（``path``）の隣へ前の版で開ける写しとして置く
 
-    前からあった写しや、置いた後に別の物へ替わった名前には触らない（身元で照らす） 片付けられ
-    なくても黙る 残っても今の本体と同じ中身の写しで、次の保存で同じ中身として使い回す
+    ``status`` は読んだ物の ``fstat``（写しの時刻にする） 版を照らしたのと同じ中身を写す 名前で
+    読み直すと、照らした物と写した物が違いうる 中身は呼ぶ側だけの使い捨ての所へ一度置いてから
+    :func:`place_pre_upgrade_copy` で置く 時刻は元の作品の物にする（写しの時刻は、前の版の作品が
+    いつの物かを人が見分ける手がかり）
     """
-    if placed.placed is None:
-        return
-    with contextlib.suppress(OSError), folder_of(placed.path.parent) as folder:
-        found = folder.stat(placed.path.name)
-        if (found.device, found.inode) == placed.placed:
-            folder.unlink(placed.path.name)
+    with tempfile.TemporaryDirectory(
+        prefix="sashimono-before-", ignore_cleanup_errors=True
+    ) as scratch:
+        snapshot = Path(scratch) / path.name
+        snapshot.write_bytes(raw)
+        os.utime(snapshot, ns=(status.st_atime_ns, status.st_mtime_ns))
+        return place_pre_upgrade_copy(
+            snapshot, path, hashlib.sha256(raw).digest(), len(raw), origin
+        )
 
 
 def _approved_is_older(path: Path, approved: Expected, writing: int) -> bool:
@@ -208,6 +191,18 @@ def keep_pre_upgrade_of_approved(
             ) from exc
         if not older:
             return None
-        return place_pre_upgrade_copy(
-            snapshot, path, copied.digest, approved.identity[2], copied
-        ).path
+        copy = path.with_name(path.name + PRE_UPGRADE_SUFFIX)
+        try:
+            return place_pre_upgrade_copy(
+                snapshot, path, copied.digest, approved.identity[2], copied
+            )
+        except OSError as exc:
+            raise OSError(
+                exc.errno,
+                tr(
+                    "前の版で開ける写し（{name}）を作れないので、新しい形式では保存しません:"
+                    " {error}",
+                    name=copy.name,
+                    error=exc,
+                ),
+            ) from exc

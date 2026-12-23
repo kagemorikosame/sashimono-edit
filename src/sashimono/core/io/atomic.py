@@ -138,6 +138,8 @@ def copy_atomic(
     元の作品の権限は呼ぶ側が覚えて渡す（#639）
     ``keep_stat`` のときは、仮のファイルを持ち主だけが読み書きできる権限で作り、書き終えてから
     権限を付ける 普通の権限で作って後から絞ると、書いている間に開いた人は絞った後も読める
+    Windows は権限の代わりに、元の作品のアクセス制御（``CopiedOut.access``）を作った直後の
+    仮のファイルへ写す（:func:`sashimono.native.safe_io_write_access`） 写せなければ ``OSError``
     """
     source = Path(source)
     with source.open("rb") as reader:
@@ -145,7 +147,13 @@ def copy_atomic(
         # ``origin`` が無ければ ``source`` 自身を元の作品として :func:`placed_mode` の決まりを
         # 通す 数字の権限をそのまま付けると、持ち主やグループの違う写しで、元を読めなかった人が
         # 写しなら読める（画面と CLI の .bak PR #640 の CodeRabbit の指摘）
-        like = origin or CopiedOut(b"", status.st_mode, status.st_uid, status.st_gid)
+        like = origin or CopiedOut(
+            b"",
+            status.st_mode,
+            status.st_uid,
+            status.st_gid,
+            native.safe_io_read_access(reader.fileno()) if keep_stat else None,
+        )
         return _fill(
             Path(path),
             lambda handle: shutil.copyfileobj(reader, handle, _COPY_CHUNK),
@@ -153,6 +161,7 @@ def copy_atomic(
             expect,
             _stat_like(status, like) if keep_stat else None,
             private=keep_stat,
+            access=like.access if keep_stat else None,
         )
 
 
@@ -215,6 +224,10 @@ class CopiedOut(NamedTuple):
     #: 元の持ち主とグループ 置いた物と違えば、元の権限を広げて付けない
     uid: int = 0
     gid: int = 0
+    #: 元のアクセス制御（Windows だけ :func:`sashimono.native.safe_io_read_access`） Windows の
+    #: 写しは置く所のフォルダから読み書きの許しを受け継ぐので、元の作品が自分だけ読めるよう
+    #: 絞っていても、写しは親の広い読み取りで読める 前の版で開ける写しへは、これを写す
+    access: bytes | None = None
 
 
 def copy_out_of_folder(
@@ -309,7 +322,9 @@ def copy_out_of_folder(
             if made:
                 destination.unlink(missing_ok=True)
             raise
-    return CopiedOut(copied.digest.digest(), status.st_mode, status.st_uid, status.st_gid)
+        # 読んだのと同じ手から元のアクセス制御も覚える（名前で読み直すと、別の物の許しを写す）
+        access = native.safe_io_read_access(reader.fileno())
+    return CopiedOut(copied.digest.digest(), status.st_mode, status.st_uid, status.st_gid, access)
 
 
 def fill_atomic(
@@ -441,11 +456,14 @@ def _fill(
     finish: Callable[[BinaryIO], object] | None = None,
     *,
     private: bool = False,
+    access: bytes | None = None,
 ) -> os.stat_result:
     """仮のファイルを新しく作って ``fill`` で中身を入れ、``path`` の名前を付ける
 
     ``finish`` は書き終えた仮のファイル（開いたまま）を受け取る（時刻を合わせる など）
     ``private`` が真なら、仮のファイルを持ち主だけが読み書きできる権限で作る（:func:`copy_atomic`）
+    ``access`` を渡すと（Windows）、作った直後の仮のファイルへそのアクセス制御を写す 中身を書く
+    前に写すので、親から受け継いだ広い読み取りのまま中身を読まれる間が無い
     書いた後に呼ぶので、閉じるときに残りを書いて時刻が進むことは無い
 
     ``expect`` を渡すと、名前を付ける所で書く先が覚えたときのままかを照らす
@@ -465,6 +483,8 @@ def _fill(
         handle = folder.create(temporary.name, private=private)
         try:
             with handle:
+                if access is not None:
+                    native.safe_io_write_access(handle.fileno(), access)
                 fill(handle)
                 handle.flush()
                 if finish is not None:
@@ -833,13 +853,12 @@ def _keep_beside(aside: Path, path: Path) -> Path:
 
 def copy_beside(
     source: Path, path: Path, *, origin: CopiedOut | None = None, durable: bool = False
-) -> tuple[Path, os.stat_result]:
+) -> Path:
     """``source`` の写しを、``path`` の隣に前の版で開ける写しの名前の形で新しく置く
 
     名前は ``<名前の頭>.pre-upgrade-<時刻>-<連番><元の後ろ>``（:data:`_PRE_UPGRADE`） 連番の
     決まりは :func:`_keep_beside` と同じ 置き換えない付け方で、空いている名前にだけ置く
-    世代の片付けにはかけない（人が消すまで残る） 置いた場所と、置いた物の身元を返す 身元は
-    本体の保存が断られたときに、自分の置いた物だけを片付けるのに使う 時刻と権限は ``source`` に
+    世代の片付けにはかけない（人が消すまで残る） 置いた場所を返す 時刻と権限は ``source`` に
     合わせる ``origin`` を渡すと権限は元の作品の物にする ``durable`` は :func:`copy_atomic` と同じ
     """
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
@@ -848,7 +867,7 @@ def copy_beside(
         name = _PRE_UPGRADE.format(stem=stem, stamp=f"{stamp}-{number:03d}", suffix=suffix)
         target = path.with_name(name)
         try:
-            written = copy_atomic(
+            copy_atomic(
                 source,
                 target,
                 durable=durable,
@@ -858,7 +877,7 @@ def copy_beside(
             )
         except TargetChangedError:
             continue
-        return target, written
+        return target
     raise FileExistsError(errno.EEXIST, "写しを置く名前が空いていません", str(path))
 
 

@@ -15,6 +15,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -26,7 +27,7 @@ from sashimono.cli import commands
 from sashimono.cli import host as host_module
 from sashimono.cli.commands import Context, Exit, Outcome, execute, main, refusal_for
 from sashimono.cli.host import HEADLESS_REFUSAL
-from sashimono.core.io import atomic, serialize
+from sashimono.core.io import atomic, bounded, locks, serialize
 from sashimono.core.io.locks import hold_new
 from sashimono.core.io.recovery import project_presence_dir
 from sashimono.core.io.serialize import load_project
@@ -270,29 +271,59 @@ class TestNew:
         beside = list(work.glob("リンク.pre-upgrade-*.sme"))
         assert [item.read_text(encoding="utf-8") for item in beside] == [old_format]
 
-    def test_a_refused_save_through_a_link_takes_back_its_copy(
+    def test_a_refused_save_through_a_link_leaves_the_copy_and_tells_where(
         self, cli: Run, work: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # 本体の保存が断られたら、リンクの道で今回置いた写しを片付け、人の .bak は残す 壊れると、
-        # 上書きが成り立たないのに人の .bak が先に置き換わるか、断られるたびに写しが増える
-        link, copy, _old_format = self._old_link(work)
+        # 本体の保存が断られても、リンクの道で置いた写しは残し、断りの文に場所を出す（画面と AI と
+        # #652 と同じ） 人の .bak は置き換えない 壊れると、上書きが成り立たないのに人の .bak が
+        # 先に置き換わるか、どれが前の版で開ける写しかが分からない
+        link, copy, old_format = self._old_link(work)
 
         def refused(*_args: object, **_options: object) -> None:
             raise OSError(28, "空きが無い")
 
-        for kept in (None, "人の控え"):
-            if kept is not None:
-                copy.write_text(kept, encoding="utf-8")
-            with monkeypatch.context() as patched:
-                patched.setattr(commands, "save_project", refused)
-                outcome = cli("new", link, "--overwrite")
-            assert outcome.status != "ok"
-            assert link.is_symlink()
-            if kept is None:
-                assert not copy.exists()
-            else:
-                assert copy.read_text(encoding="utf-8") == kept
-            assert list(work.glob("リンク.pre-upgrade-*.sme")) == []
+        copy.write_text("人の控え", encoding="utf-8")
+        with monkeypatch.context() as patched:
+            patched.setattr(commands, "save_project", refused)
+            outcome = cli("new", link, "--overwrite")
+        assert outcome.status != "ok"
+        assert link.is_symlink()
+        assert copy.read_text(encoding="utf-8") == "人の控え"
+        beside = list(work.glob("リンク.pre-upgrade-*.sme"))
+        assert [item.read_text(encoding="utf-8") for item in beside] == [old_format]
+        assert str(beside[0]) in outcome.message
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX の権限の話")
+    def test_the_link_is_resolved_once_for_the_content_and_the_mode(
+        self, cli: Run, work: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 読んだ中身と写しの権限は、1 度だけ解いた同じ行き先から決める 壊れると、読んでいる間に
+        # リンクを同じフォルダの別の作品へ差し替えられた時、絞った所の中身に広い権限を付けて置く
+        hidden = work / "隠した所"
+        hidden.mkdir()
+        real = hidden / "本物.sme"
+        old_format = json.dumps({"format": "sashimono-project", "version": 10})
+        real.write_text(old_format, encoding="utf-8")
+        real.chmod(0o644)
+        hidden.chmod(0o700)
+        beside = work / "隣.sme"
+        beside.write_text(old_format, encoding="utf-8")
+        link = work / "リンク.sme"
+        link.symlink_to(real)
+        real_read = bounded.read_bounded
+
+        def swapping(*args: Any, **options: Any) -> bytes:
+            read = real_read(*args, **options)
+            link.unlink()
+            link.symlink_to(beside)
+            return read
+
+        with monkeypatch.context() as patched:
+            patched.setattr(commands, "read_bounded", swapping)
+            cli("new", link, "--overwrite")
+        copy = link.with_name(link.name + serialize.PRE_UPGRADE_SUFFIX)
+        assert copy.read_text(encoding="utf-8") == old_format
+        assert stat.S_IMODE(copy.stat().st_mode) == 0o600
 
     def test_the_copy_from_a_link_is_synced_before_it_is_named(
         self, cli: Run, work: Path, monkeypatch: pytest.MonkeyPatch
@@ -315,6 +346,33 @@ class TestNew:
         assert outcome.status == "ok", outcome.message
         assert copy.read_text(encoding="utf-8") == old_format
         assert asked == [True]
+
+    def test_a_lock_taken_meanwhile_is_seen_after_taking_ours(
+        self, cli: Run, made: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 錠を取った後にもう一度相手の錠を見る 壊れると、見てから取るまでの間に同じ作品へ書く
+        # 別の CLI が錠を取った時、両方が通り抜けて同じ作品を書き、片方が置いた写しを相手が
+        # 使い回す
+        real_hold = locks.hold_new
+        others: list[Any] = []
+
+        def racing(folder: Path) -> Any:
+            others.append(real_hold(folder))
+            return real_hold(folder)
+
+        before = made.read_bytes()
+        with monkeypatch.context() as patched:
+            patched.setattr(commands, "hold_new", racing)
+            outcome = cli("new", made, "--overwrite")
+        try:
+            assert outcome.status == "refused", outcome.message
+            assert made.read_bytes() == before
+            # 断った側は自分の錠を残さない（相手の錠だけが残る）
+            folder = project_presence_dir(made)
+            assert sorted(folder.glob("*.lock")) == [others[0].path]
+        finally:
+            for lock in others:
+                lock.release()
 
     @pytest.mark.skipif(sys.platform == "win32", reason="POSIX の権限の話")
     def test_the_copy_from_a_link_is_only_for_the_owner(self, cli: Run, work: Path) -> None:

@@ -42,10 +42,12 @@ __all__ = [
     "safe_io_lock_release",
     "safe_io_open_folder",
     "safe_io_open_read",
+    "safe_io_read_access",
     "safe_io_rename",
     "safe_io_set_stat",
     "safe_io_stat",
     "safe_io_unlink",
+    "safe_io_write_access",
 ]
 
 #: 拡張のモジュール名 :func:`_loading` は ModuleNotFoundError の ``name`` がこれと同じときだけ
@@ -198,6 +200,20 @@ def safe_io_set_stat(descriptor: int, mode: int, accessed_ns: int, written_ns: i
     with _loading():
         import sashimono.native._ext as _ext
     _ext.safe_io_set_stat(descriptor, mode, accessed_ns, written_ns)
+
+
+def safe_io_read_access(descriptor: int) -> bytes | None:
+    """開いたファイル（記述子）のアクセス制御を読む Windows だけ ほかの OS は ``None``"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    return _ext.safe_io_read_access(descriptor)
+
+
+def safe_io_write_access(descriptor: int, access: bytes) -> None:
+    """持ち主だけの権限で作った記述子へ、:func:`safe_io_read_access` で読んだ物を付ける"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    _ext.safe_io_write_access(descriptor, access)
 
 
 def safe_io_rename(handle: int, folder: str, source: str, target: str, replace: bool) -> None:

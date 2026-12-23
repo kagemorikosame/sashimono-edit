@@ -743,7 +743,7 @@ class TestTheTargetChangingAfterApproval:
         project_file = folder / "作品.sme"
         old_format = json.dumps({"format": "sashimono-project"})
 
-        def unreadable(*_args: Any, **_options: Any) -> bool:
+        def unreadable(*_args: Any, **_options: Any) -> bytes:
             raise PermissionError(13, "読めない")
 
         track = Track(TrackKind.VIDEO, "V2")
@@ -758,7 +758,7 @@ class TestTheTargetChangingAfterApproval:
             opened._preferences = replace(opened._preferences, backup=False)
             try:
                 with monkeypatch.context() as patched:
-                    patched.setattr(serialize_module, "checked_older_format", unreadable)
+                    patched.setattr(serialize_module, "read_bounded", unreadable)
                     if stops:
                         with pytest.raises(OSError, match="名前を付けて保存"):
                             opened._write_project_file(project_file)
@@ -777,7 +777,8 @@ class TestTheTargetChangingAfterApproval:
         写しを残す
 
         壊れると、一番低い版（11）とだけ比べて写しを取らずに 12 で上書きし、11 を読む版へ
-        戻した人が作品を開けない 11 のまま上書きする時は前の写しを潰さない（#650 #652 と同じ所）
+        戻した人が作品を開けない 前の写し（人の .bak）はどちらの時も潰さず、12 で上書きする時の
+        写しは新しい名前へ置く（#650 #652 と同じ所）
         """
         del qt_application
         from sashimono.core.model import Effect
@@ -806,7 +807,9 @@ class TestTheTargetChangingAfterApproval:
         finally:
             created.close()
             created.deleteLater()
-        assert pre_upgrade.read_text(encoding="utf-8") == eleven
+        assert pre_upgrade.read_text(encoding="utf-8") == "もっと前"
+        beside = list(folder.glob("作品.pre-upgrade-*.sme"))
+        assert [item.read_text(encoding="utf-8") for item in beside] == [eleven]
         assert json.loads(project_file.read_text(encoding="utf-8"))["version"] == 12
 
     @HELD_WRITES

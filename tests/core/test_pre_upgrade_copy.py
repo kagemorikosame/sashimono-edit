@@ -6,10 +6,10 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import stat
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -49,7 +49,8 @@ class TestThePreUpgradeCopy:
         assert copy.read_text(encoding="utf-8") == text
 
     def test_the_copy_is_the_last_one_before_the_upgrade(self, tmp_path: Path) -> None:
-        """前に上げたときの写しは古すぎる 上げる直前の中身で書き直す"""
+        """前に上げたときの写しは古すぎる 上げる直前の中身の写しを返す（前の写しは上書きせずに
+        残し、新しい名前へ置く） 壊れると、前の版で開ける最後の中身が残らない"""
         path = tmp_path / "作品.sme"
         (tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}").write_text("もっと前", encoding="utf-8")
         text = _written(path, FORMAT_VERSION - 1)
@@ -215,7 +216,7 @@ class TestTheVersionBeingWritten:
 
         壊れると、11 と比べて「古くない」と読み、写しを取らずに 12 で上書きする 11 を読む版へ
         戻した人は「更新してください」で止まり、上げる前の中身へ戻れない 11 のまま書く時は
-        前に上げたときの写しを潰さない
+        前に上げたときの写しを潰さない 12 で上書きする時も前の写しは潰さず、新しい名前へ置く
         """
         path = tmp_path / "作品.sme"
         copy_name = tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}"
@@ -224,8 +225,9 @@ class TestTheVersionBeingWritten:
         assert keep_pre_upgrade_copy(path, writing=project_version(Project.create())) is None
         assert copy_name.read_text(encoding="utf-8") == "もっと前"
         copy = keep_pre_upgrade_copy(path, writing=project_version(_with_fill()))
-        assert copy == copy_name
-        assert copy_name.read_text(encoding="utf-8") == text
+        assert copy is not None and ".pre-upgrade-" in copy.name
+        assert copy.read_text(encoding="utf-8") == text
+        assert copy_name.read_text(encoding="utf-8") == "もっと前"
 
     def test_eleven_raised_to_twelve_is_copied_before_an_ai_save(self, tmp_path: Path) -> None:
         """AI の保存（本体より先に置く写し）も書く版で比べる
@@ -280,9 +282,10 @@ class TestTheCopyDoesNotWriteThroughLinks:
             copy_name.symlink_to(outside)
         except OSError as exc:
             pytest.skip(f"リンクを作れない: {exc}")
-        keep_pre_upgrade_copy(path)
+        copy = keep_pre_upgrade_copy(path)
         assert outside.read_bytes() == b"outside"
-        assert not copy_name.is_symlink()
+        # 写しの名前の物は置き換えず（リンクのまま）、写しは新しい名前へ置く
+        assert copy is not None and copy != copy_name and not copy.is_symlink()
 
 
 class TestTheCopyTakenBeforeAnAiSave:
@@ -461,32 +464,100 @@ class TestTheCopyIsWrittenThrough:
         assert placed is not None and placed.exists()
         assert asked and all(asked)
 
-    def test_withdrawing_removes_only_what_was_placed(self, tmp_path: Path) -> None:
-        # 壊れると、本体の保存が断られた後の片付けで、置いた後に別の物へ替わった名前や、前から
-        # あった同じ中身の写しまで消し、人の写しを失う
-        path, copy = self._old(tmp_path)
-        source = tmp_path / "使い捨て.sme"
-        source.write_bytes(path.read_bytes())
-        digest = hashlib.sha256(source.read_bytes()).digest()
-        origin = CopiedOut(digest, source.stat().st_mode)
-        size = source.stat().st_size
-        placed = pre_upgrade.place_pre_upgrade_copy(source, path, digest, size, origin)
-        assert placed.path == copy and placed.placed is not None
-        reused = pre_upgrade.place_pre_upgrade_copy(source, path, digest, size, origin)
-        assert reused == pre_upgrade.PlacedCopy(copy, None)
-        pre_upgrade.withdraw_pre_upgrade_copy(reused)
-        assert copy.exists()
-        # 置いた物が残っている間に別の物を作って差し替える 先に消してから作ると、消した番号を
-        # 使い回して同じ身元に見えることがある（Linux）
-        other = tmp_path / "別の物.txt"
-        other.write_text("別の物", encoding="utf-8")
-        other.replace(copy)
-        pre_upgrade.withdraw_pre_upgrade_copy(placed)
-        assert copy.read_text(encoding="utf-8") == "別の物"
-        copy.unlink()
-        placed = pre_upgrade.place_pre_upgrade_copy(source, path, digest, size, origin)
-        pre_upgrade.withdraw_pre_upgrade_copy(placed)
-        assert not copy.exists()
+    def test_the_screen_copy_is_synced_before_it_is_named(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 画面の保存の写しも書き切ってから名前を付ける 壊れると、本体を置いた直後に電源が落ちた
+        # とき、名前だけあって中身の無い写しと新しい形式の本体が残る
+        path, _copy = self._old(tmp_path)
+        asked: list[bool] = []
+        real = atomic.copy_atomic
+
+        def recording(*args: Any, **options: Any) -> os.stat_result:
+            asked.append(bool(options.get("durable")))
+            return real(*args, **options)
+
+        monkeypatch.setattr(pre_upgrade, "copy_atomic", recording)
+        monkeypatch.setattr(serialize, "copy_atomic", recording, raising=False)
+        assert keep_pre_upgrade_copy(path) is not None
+        assert asked == [True]
+
+
+class TestTheScreenCopyKeepsTheUsersBak:
+    """画面の保存の写しも AI と CLI と同じ置き方にする（PR #646 の CodeRabbit の講評）"""
+
+    def test_a_bak_with_other_content_is_left(self, tmp_path: Path) -> None:
+        # 壊れると、画面の保存が人の .bak を今の作品の写しで置き換え、本体の保存が後で断られた
+        # 時に、その人の写しだけを失う
+        path = tmp_path / "作品.sme"
+        text = _written(path, FORMAT_VERSION - 1)
+        bak = tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}"
+        bak.write_text("人の控え", encoding="utf-8")
+        copy = keep_pre_upgrade_copy(path)
+        assert bak.read_text(encoding="utf-8") == "人の控え"
+        assert copy is not None and ".pre-upgrade-" in copy.name
+        assert copy.read_text(encoding="utf-8") == text
+
+    def test_the_same_content_is_not_copied_again(self, tmp_path: Path) -> None:
+        # 壊れると、本体の保存が断られるたびに作品の大きさの写しが隣に増える
+        path = tmp_path / "作品.sme"
+        _written(path, FORMAT_VERSION - 1)
+        bak = tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}"
+        bak.write_text("人の控え", encoding="utf-8")
+        first = keep_pre_upgrade_copy(path)
+        assert keep_pre_upgrade_copy(path) == first
+        assert len(list(tmp_path.glob("作品.pre-upgrade-*.sme"))) == 1
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows のアクセス制御の話")
+class TestTheCopyKeepsTheAccessOnWindows:
+    """Windows の写しへ元の作品のアクセス制御を写す（PR #646 の CodeRabbit の講評）"""
+
+    def _restricted(self, tmp_path: Path) -> Path:
+        # 置き場は誰でも読める許しを中の物へ受け継がせ、作品だけは自分だけが読めるよう絞る
+        subprocess.run(
+            ["icacls", str(tmp_path), "/grant", "*S-1-1-0:(OI)(R)"],
+            check=True,
+            capture_output=True,
+        )
+        path = tmp_path / "作品.sme"
+        _written(path, FORMAT_VERSION - 1)
+        subprocess.run(
+            [
+                "icacls",
+                str(path),
+                "/inheritance:r",
+                "/grant:r",
+                f"{os.environ['USERNAME']}:F",
+            ],
+            check=True,
+            capture_output=True,
+        )
+        assert "Everyone" not in _access(path)
+        return path
+
+    def test_the_screen_copy_is_not_readable_by_everyone(self, tmp_path: Path) -> None:
+        # 壊れると、自分だけが読めるよう絞った作品の写しが、置き場から誰でも読める許しを
+        # 受け継ぎ、元の作品を読めなかった人が前の版の写しなら読める
+        path = self._restricted(tmp_path)
+        copy = keep_pre_upgrade_copy(path)
+        assert copy is not None
+        assert "Everyone" not in _access(copy)
+
+    def test_the_ai_copy_is_not_readable_by_everyone(self, tmp_path: Path) -> None:
+        # 壊れると、AI の保存の写しも置き場の広い読み取りを受け継ぐ（使い捨ての写しを通すので、
+        # 元の作品から読んだアクセス制御を持ち回る）
+        path = self._restricted(tmp_path)
+        with pin_folder(tmp_path.resolve()):
+            copy = keep_pre_upgrade_of_approved(path, expect_now(path))
+        assert copy is not None
+        assert "Everyone" not in _access(copy)
+
+
+def _access(path: Path) -> str:
+    """icacls が出すアクセス制御の一覧（Everyone は日本語の Windows でも同じ名前で出る）"""
+    found = subprocess.run(["icacls", str(path)], capture_output=True, text=True, encoding="mbcs")
+    return found.stdout
 
 
 class TestCheckingTheFormat:

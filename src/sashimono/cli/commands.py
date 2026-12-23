@@ -28,12 +28,10 @@ import argparse
 import contextlib
 import errno
 import functools
-import hashlib
 import json
 import os
 import stat
 import sys
-import tempfile
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from enum import IntEnum
@@ -44,6 +42,7 @@ from typing import Any, NoReturn
 from PySide6.QtCore import QCoreApplication
 from PySide6.QtGui import QGuiApplication
 
+from sashimono import native
 from sashimono.ai.contract import (
     Continue,
     ImageResult,
@@ -66,13 +65,9 @@ from sashimono.core.io.atomic import (
     write_atomic,
 )
 from sashimono.core.io.bounded import read_bounded
+from sashimono.core.io.folder_pin import folder_of
 from sashimono.core.io.locks import HeldLock, hold_new, others_holding
-from sashimono.core.io.pre_upgrade import (
-    PlacedCopy,
-    keep_pre_upgrade_of_approved,
-    place_pre_upgrade_copy,
-    withdraw_pre_upgrade_copy,
-)
+from sashimono.core.io.pre_upgrade import keep_pre_upgrade_of_approved, place_read_copy
 from sashimono.core.io.recovery import project_presence_dir, restore_unplaced, unplaced
 from sashimono.core.io.serialize import (
     FORMAT_VERSION,
@@ -424,10 +419,21 @@ def _plan_target_checked(raw: Path, *, overwrite: bool, dry_run: bool) -> _Targe
             target.lock = hold_new(folder)
         except OSError as exc:
             raise InputError(f"作品の錠を置けません: {folder} ({exc})") from exc
+        # 錠を取った後にもう一度、相手の錠を見る 見てから取るまでの間に、同じ作品へ書く別の
+        # CLI や窓が錠を取っていれば、どちらも先の見る所を通り抜けて同じ作品を書く 取った後に
+        # 見れば、取り終えた両方が互いの錠を見るので、少なくとも片方は断る（PR #646 の
+        # CodeRabbit の指摘）
+        if others_holding(folder, mine=target.lock.path):
+            target.lock.release()
+            target.lock = None
+            raise RefusalError(
+                f"{path.name} は Sashimono の窓かほかの CLI が開いています"
+                " 閉じるのを待つか、-o で別の名前にします"
+            )
     return target
 
 
-def _keep_pre_upgrade_of_link(path: Path, expect: Expected, writing: int) -> PlacedCopy | None:
+def _keep_pre_upgrade_of_link(path: Path, expect: Expected, writing: int) -> Path | None:
     """書く先がリンクのとき、前の版で開ける写しを、リンクの行き先の中身から本体より先に取る
 
     --overwrite はリンクを辿らずにリンクごと替える（行き先のファイルには書かない） 許した物と
@@ -440,20 +446,23 @@ def _keep_pre_upgrade_of_link(path: Path, expect: Expected, writing: int) -> Pla
     ファイルの権限のまま隣へ置くと絞りが外れるので、写しは持ち主の読み書きだけにする（持ち主は
     行き先を読めた自分なので広げない） Windows は写しが置く所のフォルダのアクセス制御を受け継ぎ、
     権限を絞れないので、写しを作らずに断る（#652 の ``pre_upgrade._snapshot_of`` と同じ振る舞い）
-    版は 1 度だけ読んだ中身で照らし、写すのも同じ中身にする 名前で読み直すと、照らした物と
-    写した物が違いうる 版を上げない上書きでは何も写さない 一番低い版で書く時は、行き先を
-    読めなくても前のように写さずに置き換える
-
-    置き方は通常の道と同じ（:func:`place_pre_upgrade_copy`） 人が残していた ``.bak`` を上書き
-    せず、別の中身なら新しい名前へ置く 置いた写しを返す（要らなければ ``None``） 本体の保存が
-    断られたら、呼ぶ側が今回置いた写しを片付ける
+    版を上げない上書きでは何も写さない 一番低い版で書く時は、行き先を読めなくても前のように
+    写さずに置き換える 置き方は通常の道と同じ（:func:`place_read_copy` 人の ``.bak`` を上書き
+    しない） 置いた写しの場所を返す（要らなければ ``None``）
     """
     if expect_now(path).identity != expect.identity:
         raise TargetChangedError(f"許した後に書く先が変わったので写しません: {path}")
     try:
-        with path.open("rb") as reader:
+        # 行き先は 1 度だけ解き、解いた行き先をそのフォルダの手から（リンクを辿らずに）開いて、
+        # 中身・権限・アクセス制御を同じ手から読む 名前で読んでから解き直すと、その間にリンクを
+        # 差し替えられた時、読んだ中身に別の行き先の権限や置き場の判定を組み合わせ、元より広く
+        # 読める写しを置きうる（PR #646 の CodeRabbit の指摘） 解いた後の差し替えは、開く所で
+        # 別の物を読むだけで、本体の保存がリンクの身元を照らして断る
+        target = path.resolve(strict=True)
+        with folder_of(target.parent) as folder, folder.open_read(target.name) as reader:
             status = os.fstat(reader.fileno())
             raw = read_bounded(reader, PROJECT_SIZE_LIMIT)
+            access = native.safe_io_read_access(reader.fileno())
         older = older_format_in(raw, writing, path, PROJECT_SIZE_LIMIT)
     except FileNotFoundError:
         return None
@@ -463,7 +472,6 @@ def _keep_pre_upgrade_of_link(path: Path, expect: Expected, writing: int) -> Pla
         raise
     if not older:
         return None
-    target = path.resolve(strict=True)
     elsewhere = target.parent != path.parent.resolve(strict=True)
     if elsewhere and os.name == "nt":
         raise OSError(
@@ -473,26 +481,26 @@ def _keep_pre_upgrade_of_link(path: Path, expect: Expected, writing: int) -> Pla
         )
     # 同じフォルダなら元の権限（持ち主やグループが違えば持ち主だけ :func:`placed_mode`）
     mode = stat.S_IFREG | 0o600 if elsewhere else status.st_mode
-    origin = CopiedOut(b"", mode, status.st_uid, status.st_gid)
-    with tempfile.TemporaryDirectory(
-        prefix="sashimono-before-", ignore_cleanup_errors=True
-    ) as scratch:
-        # 読んだ中身を使い捨ての所へ置き、そこから隣へ写す 時刻は元の作品の物にする（写しの
-        # 時刻は前の版の作品がいつの物かを人が見分ける手がかり）
-        snapshot = Path(scratch) / path.name
-        snapshot.write_bytes(raw)
-        os.utime(snapshot, ns=(status.st_atime_ns, status.st_mtime_ns))
-        return place_pre_upgrade_copy(
-            snapshot, path, hashlib.sha256(raw).digest(), len(raw), origin
-        )
+    origin = CopiedOut(b"", mode, status.st_uid, status.st_gid, access)
+    return place_read_copy(raw, status, path, origin)
 
 
-def _unchanged(path: Path, expect: Expected) -> bool:
-    """書く先が覚えた身元のままか 確かめられなければ偽（変わったかもしれない物として扱う）"""
+def _copy_left(copy: Path | None) -> str:
+    """本体の保存が断られた時に、前の版で開ける写しの場所を添える文 無ければ空
+
+    写しは片付けずに残し、場所を知らせる（画面と AI の保存と同じ PR #638 の CodeRabbit の指摘
+    #652 と同じ形） 片付けると、同じ作品へ並べて書いた相手が使い回した写しまで消しうる 黙ると、
+    断られるたびに人の知らない写しが隣に増えたように見え、どれが前の版で開ける物かも分からない
+    知らせるのは今ある物だけ（書く先のフォルダの手から見る）
+    """
+    if copy is None:
+        return ""
     try:
-        return expect_now(path).identity == expect.identity
+        with folder_of(copy.parent) as folder:
+            folder.stat(copy.name)
     except OSError:
-        return False
+        return ""
+    return f" 前の版で開ける写しは {copy} にある"
 
 
 def _write(host: HeadlessHost, target: _Target) -> None:
@@ -503,12 +511,11 @@ def _write(host: HeadlessHost, target: _Target) -> None:
     # 戻した人が開ける写しの無いまま上書きを済ませる 書く版で比べるので、11 の作品に fill の
     # 効き方を足して 12 で書くときも取る（#593）
     writing = project_version(host.document.project)
-    placed: PlacedCopy | None = None
     try:
         if target.path.is_symlink():
-            placed = _keep_pre_upgrade_of_link(target.path, expect, writing)
+            copy = _keep_pre_upgrade_of_link(target.path, expect, writing)
         else:
-            keep_pre_upgrade_of_approved(target.path, expect, writing=writing, strict=False)
+            copy = keep_pre_upgrade_of_approved(target.path, expect, writing=writing, strict=False)
     except TargetChangedError as exc:
         raise RefusalError(f"読んだ後に書く先が変わったので書きませんでした: {exc}") from exc
     except OSError as exc:
@@ -518,19 +525,12 @@ def _write(host: HeadlessHost, target: _Target) -> None:
         ) from exc
     try:
         save_project(host.document.project, target.path, expect=expect)
-    except BaseException as exc:
-        # 本体を置けなければ、リンクの道で今回置いた写しを片付ける 本体は前の形式のままなので
-        # 写しは要らず、残すと断られるたびに人の知らない写しが隣に増えたように見える 前からあった
-        # .bak や同じ中身の写しには触らない（:func:`withdraw_pre_upgrade_copy`） 本体を置いた後の
-        # 照らしや片付けで断られた時は、書く先がもう前の物ではないので残す 片付けると、新しい
-        # 形式の本体だけが残り、前の版で開ける物を失う
-        if placed is not None and _unchanged(target.path, target.expect):
-            withdraw_pre_upgrade_copy(placed)
-        if isinstance(exc, TargetChangedError):
-            raise RefusalError(f"読んだ後に書く先が変わったので書きませんでした: {exc}") from exc
-        if isinstance(exc, OSError):
-            raise InputError(f"保存できませんでした: {target.path} ({exc})") from exc
-        raise
+    except TargetChangedError as exc:
+        raise RefusalError(
+            f"読んだ後に書く先が変わったので書きませんでした: {exc}{_copy_left(copy)}"
+        ) from exc
+    except OSError as exc:
+        raise InputError(f"保存できませんでした: {target.path} ({exc}){_copy_left(copy)}") from exc
     target.tidied = expect
     if expect.kept:
         target.kept = expect.kept[-1]
