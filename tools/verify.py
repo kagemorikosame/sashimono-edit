@@ -147,6 +147,20 @@ def _run_tests(root: Path, arguments: list[str], base: dict[str, str]) -> int:
     )
     print(completed.stdout, end="")
     print(completed.stderr, end="", file=sys.stderr)
+    returncode = completed.returncode
+    if not any(_COUNTS.search(line) for line in completed.stdout.splitlines()):
+        # 集計の行が無い回は、通ったのか落ちたのかを件数で読めない pytest が途中で止まった
+        # （プロセスごと落ちた・止められた）か、``-q`` を重ねて集計を消した（pyproject の
+        # addopts が ``-q`` なので、もう 1 つ足すと -qq になり集計の行が出ない） 終了コードが 0 でも
+        # 通ったとは言わない 終了コードは落ち方を見分けるのに要るので出しておく
+        print(
+            f"pytest の集計の行が無い（終了コード {returncode}）"
+            " 途中で止まったか、-q を重ねて集計を消した",
+            file=sys.stderr,
+        )
+        returncode = returncode or 1
+    elif returncode != 0:
+        print(f"pytest の終了コード {returncode}", file=sys.stderr)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         version = f"{sys.version_info.major}.{sys.version_info.minor}"
@@ -158,7 +172,7 @@ def _run_tests(root: Path, arguments: list[str], base: dict[str, str]) -> int:
                     handle.write(line + "\n")
         except OSError as exc:
             print(f"CI の要約に書けなかった: {exc}", file=sys.stderr)
-    return completed.returncode
+    return returncode
 
 
 #: pytest の集計の行 通ったものが無くても（飛ばしただけ、集め損ねただけ、1 本も
