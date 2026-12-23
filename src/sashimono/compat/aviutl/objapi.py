@@ -361,8 +361,12 @@ class ObjApi:
         apply_effects: Any = None,
         expires: bool = False,
         aviutl_manner: bool = False,
+        keep: Callable[[Any], Any] | None = None,
     ) -> None:
         self.state = state
+        #: 走り終えた後も持つ Lua の値を、ランタイムの元の状態から引き直す関数
+        #: （:meth:`~sashimono.compat.aviutl.runtime.LuaScriptRuntime.kept_value`）
+        self._keep = keep
         self._report = report if report is not None else global_report
         self._script = script
         #: テキストや図形を絵にする関数 Qt に依存するので外から渡す
@@ -1597,7 +1601,12 @@ class ObjApi:
                 drawtarget = "framebuffer" if target == FRAMEBUFFER else "tempbuffer"
                 self.lua_setoption("drawtarget", drawtarget, *values[1:])
                 return
-        self.state.options[key] = values[0] if values else True
+        value = values[0] if values else True
+        if self._keep is not None:
+            # 台本はコルーチンの中で走るので、ここで受けた表や関数はそのコルーチンの状態を指す
+            # 走り終えてコルーチンが片付くと、後で中を読んだり手放したりしたときに落ちる
+            value = self._keep(value)
+        self.state.options[key] = value
         if key == "drawtarget" and values and str(values[0]) == "tempbuffer" and len(values) >= 3:
             # 大きさを渡されたら、その大きさの透明な物で作り直す（仕様書どおり）
             asked = (_as_float(values[1]), _as_float(values[2]))

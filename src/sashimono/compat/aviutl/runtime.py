@@ -768,6 +768,7 @@ class LuaScriptRuntime:
             expires=self._isolate_runs,
             # 作品の欄の Lua のランタイムだけが isolate_runs で走る
             aviutl_manner=self._isolate_runs,
+            keep=self.kept_value,
         )
         with self._lock:
             self._folder = folder
@@ -795,6 +796,23 @@ class LuaScriptRuntime:
                     # 頼る欄の Lua は AviUtl2 と違う絵になる（決めた理由は docs の 6 回目）
                     self.reset()
         return ScriptResult(draws=state.result(), state=state)
+
+    def kept_value(self, value: Any) -> Any:
+        """台本から受けた Lua の値を、走り終えた後も持てる物にする（Lua の値でなければそのまま）
+
+        lupa は Python へ渡した Lua の値に、渡したときの Lua の状態（スレッド）を覚えさせる 台本は
+        命令数の上限を掛けるためにコルーチンの中で走る（:data:`_GUARD`）ので、``obj.setoption``
+        で受けた表はそのコルーチンの状態を指す 走り終えてコルーチンが Lua のごみ集めで片付くと、
+        その値の中を読む・値を手放すときに片付いた状態を触って落ちる（Linux で表が多いと落ちた）
+        元の状態で作った関数に通して返させると、元の状態を指す値になる 同じ表のまま変わらない
+        """
+        if self._lua_type(value) is None:
+            return value
+        try:
+            return self._raw_own(value)
+        except Exception:
+            # 別のランタイムの物 引き直せないので受けたまま持つ
+            return value
 
     @property
     def carries_field_lua(self) -> bool:

@@ -3293,3 +3293,26 @@ class TestReviewedSixteenth:
         read = _field('obj.ox = obj.getoption("saved").any')
         result = _staged(put, middle, _field('error("止める")'), read, catalog=catalog)
         assert result.x == 5
+
+    def test_an_option_table_outlives_the_script_coroutine(self) -> None:
+        """``obj.setoption`` で受けた表は、台本を走らせたコルーチンが片付いた後も読める
+
+        受けた値がコルーチンの Lua の状態を指したままで、ごみ集めの後に中を読むと片付いた
+        状態を触り、Linux では表の多い試験が落ちた（CI の Segmentation fault）
+        """
+        from sashimono.compat.aviutl.objapi import ObjectState
+        from sashimono.compat.aviutl.runtime import LuaScriptRuntime
+
+        runtime = LuaScriptRuntime(instruction_limit=1_000_000)
+        state = ObjectState(image=np.zeros((4, 4, 4), np.uint8))
+        result = runtime.run(
+            "local t = {}\nfor i = 1, 300 do t[i] = {i} end\n"
+            'obj.setoption("saved", t)\nobj.setoption("f", function() return 3 end)',
+            state,
+        )
+        assert not result.failed
+        for _ in range(3):
+            runtime._lua.execute("collectgarbage('collect')")
+        saved = state.options["saved"]
+        assert sum(len(list(item.values())) for _, item in saved.items()) == 300
+        assert state.options["f"]() == 3
