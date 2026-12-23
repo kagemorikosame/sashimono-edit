@@ -212,10 +212,38 @@ class TestNew:
         def cannot_read(*_args: object, **_options: object) -> None:
             raise PermissionError(13, "読めない")
 
+        # 形式を確かめる所も読めない（読めないが置き換えられる出力先）
+        monkeypatch.setattr(serialize, "checked_older_format", cannot_read)
         monkeypatch.setattr(pre_upgrade, "copy_out_of_folder", cannot_read)
         outcome = cli("new", path, "--overwrite")
         assert outcome.status == "ok", outcome.message
         assert json.loads(path.read_bytes())["version"] == serialize.FORMAT_VERSION
+
+    def test_raising_ten_to_eleven_stops_without_the_copy(
+        self, cli: Run, work: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 10 の作品を 11 で上書きするときも、前の版で開ける写しを本体を置く前に取る 書いた後に
+        # 取って失敗を黙ると、上げる前の中身は片付けにかかる前の作品（.before-）にしか残らない
+        # （#650 の CodeRabbit の 5 回目の指摘）
+        from sashimono.core.io import pre_upgrade
+
+        path = work / "十.sme"
+        before = json.dumps({"format": "sashimono-project", "version": 10}).encode()
+        path.write_bytes(before)
+
+        def cannot_place(*_args: object, **_options: object) -> None:
+            raise OSError(36, "名前が長すぎる")
+
+        monkeypatch.setattr(pre_upgrade, "copy_atomic", cannot_place)
+        outcome = cli("new", path, "--overwrite")
+        assert outcome.status != "ok"
+        assert "前の版で開ける写し" in outcome.message
+        assert path.read_bytes() == before
+        monkeypatch.undo()
+        outcome = cli("new", path, "--overwrite")
+        assert outcome.status == "ok", outcome.message
+        assert json.loads(path.read_bytes())["version"] == serialize.FORMAT_VERSION
+        assert path.with_name(path.name + serialize.PRE_UPGRADE_SUFFIX).read_bytes() == before
 
     def test_a_dry_run_writes_nothing(self, cli: Run, work: Path) -> None:
         # 試しに打っただけでファイルができると、次の本番の new が上書きで断られる

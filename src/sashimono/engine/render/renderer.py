@@ -200,16 +200,22 @@ def _merged_box(box: _Box | None, framed: Frame | None) -> Frame | None:
 def _split_at_filters(
     visible: Sequence[tuple[int, Track, Clip]], camera: int, shots: Sequence[_Shot]
 ) -> tuple[list[_Shot], dict[int, list[_Shot]]]:
-    """カメラ制御（並びの位置 ``camera``）が撮る物を、間にあるフィルタで分ける
+    """カメラ制御（並びの位置 ``camera``）が撮る物を、間にあるフィルタと場面切り替えで分ける
 
-    返すのは、すぐ撮る物と、フィルタの位置ごとの「そのフィルタを描いた後に撮る物」
+    返すのは、すぐ撮る物と、境の位置ごとの「その境を描いた後に撮る物」
     フィルタは下に重ねた絵へ掛かる 撮る物を 1 枚にまとめて重ねてからフィルタを描くと、
-    フィルタより上の物にまで掛かる（赤・反転・緑で緑まで反転する）
+    フィルタより上の物にまで掛かる（赤・反転・緑で緑まで反転する） 場面切り替えも下に重ねた
+    絵を後の場面として取り込むので、上の物を先に重ねると切り替えで動いたり消えたりする
+    1 枚にまとめるグループが受け持つフィルタは境にしない グループの板の中で掛かり、外の重ねでは
+    描かれない（境にすると、その上の物を撮る時が来ずに消える）
     """
+    inside = {member.id for shot in shots for member in shot.members}
     filters = [
         position
-        for position, (_, _, clip) in enumerate(visible)
-        if position > camera and clip.is_filter
+        for position, (_, track, clip) in enumerate(visible)
+        if position > camera
+        and track.id not in inside
+        and (clip.is_filter or (clip.source is not None and clip.source.kind == "transition"))
     ]
     if not filters:
         return list(shots), {}
@@ -224,13 +230,6 @@ def _split_at_filters(
         else:
             later.setdefault(after, []).append(shot)
     return now, later
-
-
-def _reads_screen(clip: Clip) -> bool:
-    """``clip`` がそれまでに重ねた画面を写すか（フレームバッファ・スクリプトの画面）"""
-    if clip.source is not None and clip.source.kind == "framebuffer":
-        return True
-    return any(effect.enabled for effect in split_effects(clip.effects)[1])
 
 
 def _placed_bounds(
@@ -759,6 +758,9 @@ class FrameRenderer:
         #: カメラ制御で撮っている間の、それまでに撮った絵を重ねた画面を作る物
         #: フレームバッファとスクリプトの画面が、カメラより下の絵と先に撮った板を写す
         self._camera_screen: Callable[[], Compositor] | None = None
+        #: カメラ制御の板の絵を描いている間の、スクリプトが画面を読む時に作る絵（クリップと作る物）
+        #: 読まれる時まで作らない（:meth:`_screen_of`）
+        self._screen_later: tuple[ClipId, Callable[[], Compositor]] | None = None
         #: カメラ制御で撮るか 偽ならカメラ制御を無いものとして、受け持つ物を平らに描く
         #: （プレビューの「正面から見た絵」） 書き出しは作り直さずに使うので必ず真
         self._camera_view = True
@@ -1029,6 +1031,9 @@ class FrameRenderer:
                 continue
             if clip.source is not None and clip.source.kind == "transition":
                 self._draw_transition(tracks[:index], clip, frame, rate, depth)
+                # 場面切り替えより上でカメラが撮る物は、切り替えを描いた後に撮る（フィルタと同じ）
+                for camera_track, camera, part in later_shots.pop(position, ()):
+                    self._draw_camera(camera_track, camera, part, frame, rate, depth, drawn_tracks)
                 below = None
                 continue
             if clip.is_filter:
@@ -2256,13 +2261,28 @@ class FrameRenderer:
         # 板の中の入れ子のシーンにもカメラがあると、そちらもここを通る 外の覚えを戻す
         outer_seeing, outer_seen = self._seeing_objects, self._object_seen
         outer_placing = self._placing_now
+        outer_later = self._screen_later
         # フレームバッファとスクリプトの画面は、カメラより下の絵と先に撮った板を写す 板を描く
-        # 合成先の外側（カメラより下の絵だけ）を写すと、先に撮った物が入らない
+        # 合成先の外側（カメラより下の絵だけ）を写すと、先に撮った物が入らない 作るのは
+        # 先に撮った板をすべて描き直す重い仕事なので、読まれる時まで待つ（位置を動かすだけの
+        # スクリプトを積んだ絵が並ぶと、読まないのに板の数の二乗だけ描き直す） いつも読む
+        # フレームバッファだけは先に作る
+        made: list[Compositor] = []
+
+        def screen_now() -> Compositor:
+            if not made and self._camera_screen is not None:
+                made.append(self._camera_screen())
+            return made[0] if made else self._compositor
+
         screen = (
-            self._camera_screen()
-            if self._camera_screen is not None and _reads_screen(picture)
+            screen_now()
+            if self._camera_screen is not None
+            and picture.source is not None
+            and picture.source.kind == "framebuffer"
             else None
         )
+        if self._camera_screen is not None:
+            self._screen_later = (picture.id, screen_now)
         self._seeing_objects = True
         try:
             fitted = False
@@ -2308,6 +2328,7 @@ class FrameRenderer:
         finally:
             self._seeing_objects, self._object_seen = outer_seeing, outer_seen
             self._placing_now = outer_placing
+            self._screen_later = outer_later
         if box is None:
             return
         # 入れ物は縮める前の値（変形より前に決まる） 自分の絵の物だけを使う 入れ子のシーンや
@@ -2417,6 +2438,7 @@ class FrameRenderer:
             flip_source=False,
             duration=clip.duration,
             premultiplied=True,
+            following=self._following(clip),
         )
         outer.draw_handle(result.color, full, opacity=opacity, flip=False, blend=clip.blend_mode)
 
@@ -2504,6 +2526,7 @@ class FrameRenderer:
                     flip_source=False,
                     duration=clip.duration,
                     premultiplied=True,
+                    following=self._following(clip),
                 )
             self._compositor.draw_handle(
                 source.color,
@@ -2609,6 +2632,7 @@ class FrameRenderer:
             flip_source=False,
             duration=clip.duration,
             premultiplied=True,
+            following=self._following(clip),
         )
         self._compositor.draw_handle(
             result.color, full, opacity=opacity, flip=False, blend=clip.blend_mode
@@ -2726,7 +2750,7 @@ class FrameRenderer:
             frame=local_frame,
             fps=float(rate.fps),
             layer=self._layer_number(clip, track),
-            framebuffer=lambda: self._screen_picture(below),
+            framebuffer=lambda: self._screen_picture(self._screen_of(clip, below)),
         )
         self._draw_calls(
             self._texture_for(track.id),
@@ -2915,6 +2939,16 @@ class FrameRenderer:
         if track is not None and id(track) in by_object:
             return by_object[id(track)]
         return by_object.get(id(clip), by_id.get(clip.id, 1))
+
+    def _screen_of(self, clip: Clip, below: Compositor | None) -> Compositor | None:
+        """スクリプトを積んだ ``clip`` が画面として読む合成先
+
+        カメラ制御の板の絵なら、ここで初めて先に撮った板を重ねた絵を作る（:meth:`_plane`）
+        """
+        later = self._screen_later
+        if later is not None and later[0] == clip.id:
+            return later[1]()
+        return below
 
     def _screen_picture(self, below: Compositor | None = None) -> np.ndarray:
         """それまでに重ねた画面を、スクリプトへ渡す絵にする（``obj.copybuffer`` の ``frm``）

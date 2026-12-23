@@ -69,8 +69,8 @@ from sashimono.core.io.serialize import (
     LEGACY_SUFFIXES,
     SUFFIX,
     ProjectFileError,
+    is_older_format,
     json_text,
-    keep_pre_upgrade_copy,
     load_project,
     project_version,
     save_project,
@@ -420,11 +420,15 @@ def _write(host: HeadlessHost, target: _Target) -> None:
     """画面の保存と同じ書き方（書いてから名前を付ける）で書く 前の作品は横に残す"""
     expect = Expected(target.expect.identity, keep=KEPT_GENERATIONS)
     writing = project_version(host.document.project)
-    if writing > FORMAT_VERSION:
-        # 版を上げる（カメラ制御などで 12 にする）ときだけ、前の版で開ける写しを本体を置く前に
-        # 取る（画面と AI の保存と同じ） 取れなければ書かない 書いた後に取って失敗を黙ると、
-        # 11 を読む版へ戻した人が開ける写しの無いまま上書きを済ませる 版を上げない出力まで
-        # 先に写すと、前は置き換えられたリンクや読めない出力先を --overwrite でも断る
+    # 写しが要るかは「既にある作品の版 < 書く版」で決める（10 を 11 で上書きするときも同じ）
+    # 要るときは前の版で開ける写しを本体を置く前に取り（画面と AI の保存と同じ）、取れなければ
+    # 書かない 書いた後に取って失敗を黙ると、写しは片付けにかかる前の作品（.before-）にしか
+    # 残らない 形式を読めない出力先は前と同じく置き換える（リンクや読めないが置き換えられる物を
+    # --overwrite でも断らない） ただし 12 に上げるときは、読めない物も写しが要るかもしれない
+    # ので断る
+    if target.expect.identity is not None and (
+        writing > FORMAT_VERSION or is_older_format(target.path, writing)
+    ):
         try:
             keep_pre_upgrade_of_approved(target.path, expect, writing=writing)
         except TargetChangedError as exc:
@@ -443,12 +447,6 @@ def _write(host: HeadlessHost, target: _Target) -> None:
     target.tidied = expect
     if expect.kept:
         target.kept = expect.kept[-1]
-        if writing <= FORMAT_VERSION:
-            # 版を上げない出力で、10 以前の作品を 11 で上書きしたときの写しは、前からの形の
-            # まま書いた後に残した前の作品から取る 写せなくても保存は止めない（前の作品は
-            # 残してある）
-            with contextlib.suppress(OSError):
-                keep_pre_upgrade_copy(target.path, target.kept, writing=writing)
     target.written = True
     host.mark_saved(target.path)
 
