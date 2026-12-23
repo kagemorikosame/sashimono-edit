@@ -24,6 +24,7 @@ import pytest
 from sashimono.compat.aviutl.exo import ExoEntry
 from sashimono.compat.aviutl.mapping import _filter, script_filter_effects
 from sashimono.compat.aviutl.report import CompatibilityReport
+from sashimono.core.io.presets import FORMAT_VERSION as PRESET_VERSION
 from sashimono.core.io.presets import Preset
 from sashimono.core.io.serialize import FORMAT_VERSION, project_from_dict, project_to_dict
 from sashimono.core.model import (
@@ -292,7 +293,7 @@ class TestSavedManner:
         # 0.2.9 までの本体は効き方の欄を捨てて標準の効き方で黙って当てるので、新しい版で書く
         effect, _ = _mapped(name, **DEFAULTS[name])
         written = Preset(name="互換", effects=(effect,)).to_dict()
-        assert written["version"] == 4
+        assert written["version"] == 4 < PRESET_VERSION
         assert Preset.from_dict(json.loads(json.dumps(written))).effects == (effect,)
 
     def test_a_preset_with_the_dissolve_is_written_as_version_4(self) -> None:

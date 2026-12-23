@@ -18,6 +18,7 @@ from sashimono.compat.aviutl.exo import ExoEntry
 from sashimono.compat.aviutl.mapping import _filter
 from sashimono.compat.aviutl.report import CompatibilityReport
 from sashimono.core.io.aliases import Alias
+from sashimono.core.io.presets import FORMAT_VERSION as PRESET_VERSION
 from sashimono.core.io.presets import Preset
 from sashimono.core.io.serialize import FORMAT_VERSION as PROJECT_VERSION
 from sashimono.core.io.serialize import (
@@ -464,7 +465,7 @@ class TestKeepingNativeLooks:
         # 0.2.9 までの本体は効き方の欄を捨てて標準の効き方で黙って当てるので、新しい版で書く
         aviutl, _ = _mapped("グロー", GLOW)
         written = Preset(name="互換", effects=(aviutl,)).to_dict()
-        assert written["version"] == 4
+        assert written["version"] == 4 < PRESET_VERSION
         assert Preset.from_dict(json.loads(json.dumps(written))).effects == (aviutl,)
         # 標準の効き方だけの物は前と同じ版 前の版でもこれまでどおり読める
         assert Preset(name="標準", effects=(Effect("glow"),)).to_dict()["version"] == 1
