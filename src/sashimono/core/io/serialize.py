@@ -1499,10 +1499,25 @@ def checked_older_format(path: Path, writing: int = FORMAT_VERSION) -> bool:
     path = Path(path)
     with path.open("rb") as reader:
         raw = read_bounded(reader, PROJECT_SIZE_LIMIT)
-    if len(raw) > PROJECT_SIZE_LIMIT:
+    return older_format_in(raw, path, writing)
+
+
+def older_format_in(
+    raw: bytes, path: Path, writing: int = FORMAT_VERSION, *, limit: int | None = None
+) -> bool:
+    """読んだ作品の中身（``raw`` 上限の 1 バイト先まで）が書く版 ``writing`` より古い形式か
+
+    :func:`checked_older_format` の中身の判定 開き方を呼ぶ側が選べるよう分けてある（承認付きの
+    保存は押さえたフォルダから開く :mod:`sashimono.core.io.pre_upgrade` #652 と同じ名前）
+    ``path`` は断りの文に入れるだけ ``limit`` は読んだ上限（読む所と同じ値を渡す 省けば
+    :data:`PROJECT_SIZE_LIMIT`）
+    """
+    if limit is None:
+        limit = PROJECT_SIZE_LIMIT
+    if len(raw) > limit:
         raise OSError(
             errno.EFBIG,
-            f"作品が大きすぎるので形式を確かめません（{PROJECT_SIZE_LIMIT >> 20} MB まで）",
+            f"作品が大きすぎるので形式を確かめません（{limit >> 20} MB まで）",
             str(path),
         )
     try:
@@ -1547,23 +1562,21 @@ def keep_pre_upgrade_copy(
 
 
 #: リンクの指す先が別のフォルダにあるときの、前の版で開ける写しの権限（持ち主の読み書きだけ）
-#: :func:`linked_elsewhere` が真のとき、元の権限の代わりに付ける
+#: :func:`target_elsewhere` が真のとき、元の権限の代わりに付ける
 LINKED_COPY = CopiedOut(b"", stat.S_IFREG | stat.S_IRUSR | stat.S_IWUSR)
 
 
-def linked_elsewhere(path: Path) -> bool:
-    """``path`` が別のフォルダの物を指すリンクか そうなら前の版で開ける写しは持ち主だけに絞る
+def target_elsewhere(link: Path, target: Path) -> bool:
+    """リンク（``link``）の解いた行き先 ``target`` が、リンクと別のフォルダにあるか そうなら
+    前の版で開ける写しは持ち主だけに絞る（#652 と同じ名前と形）
 
-    写しはリンクの隣に置くので、指す先のフォルダの権限（通れる人を絞る など）が効かない 元の
+    写しはリンクの隣に置くので、行き先のフォルダの権限（通れる人を絞る など）が効かない 元の
     ファイルの権限をそのまま付けると、元のフォルダを通れなかった人が写しを読める Windows は
-    写しが置く所のフォルダのアクセス制御を受け継ぎ、元のファイルの物を写せないので、読める人を
-    元と同じに絞れない そこで ``OSError`` で写しを断り、呼ぶ側は上書きを止める
+    行き先のフォルダが受け継がせていた許しまでは写せないので、読める人を元と同じに絞れない
+    そこで ``OSError`` で写しを断り、呼ぶ側は上書きを止める 呼ぶのは写しが要る時だけ
+    行き先は呼ぶ側が 1 度だけ解いて、中身を読んだのと同じ物を渡す（ここでリンクを読み直さない）
     """
-    path = Path(path)
-    if not path.is_symlink():
-        return False
-    target = path.resolve(strict=True)
-    if target.parent == path.parent.resolve(strict=True):
+    if target.parent == Path(link).parent.resolve(strict=True):
         return False
     if os.name == "nt":
         raise OSError(

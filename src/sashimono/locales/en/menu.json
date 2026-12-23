@@ -289,6 +289,7 @@
     "（保存した場所は設定に書けなかったので覚えていません: {error}）": " (the location was not remembered because it could not be written to the settings: {error})",
     "（元の退避は消せなかったので、次の起動でもう 1 度尋ねます）": " (The original autosave could not be deleted, so you will be asked again at next launch.)",
     "（古いバックアップ {count} 本は消せなかったので残した）": " ({count} old backup(s) could not be deleted and were kept)",
+    "（古いバックアップを入れ替えられなかった: {error}）": " (old backups could not be rotated: {error})",
     "（抑えた後は約 {lufs:.1f} LUFS）": " (about {lufs:.1f} LUFS after limiting).",
     "（書けないときは {place}）": " (when not writable: {place})",
     "（素材 {count} 件が見つからないか開けません）": " ({count} media file(s) missing or could not be opened)",
