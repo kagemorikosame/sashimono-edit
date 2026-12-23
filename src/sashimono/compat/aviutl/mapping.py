@@ -2270,6 +2270,19 @@ def _particle_output(entry: ExoEntry, points: tuple[int, ...], log: Compatibilit
                 f"{entry.name}の生存時間（{longest:g} 秒より長い粒は {longest:g} 秒で消える）"
             )
             lifetime = longest
+    held["生存時間"] = lifetime
+    particles = registry.require("particles")
+    for key, name in (("生存時間", "lifetime"), ("出力速度", "speed"), ("重力", "gravity")):
+        # 止めた値は素の数で渡すので、作る所（TrackSpec.coerce）が項目の範囲へ黙って収める
+        # 収めた値は AviUtl2 と違う速さ・重さ・寿命で描くので、記録してから先へ進む
+        limits = particles.spec(name)
+        if not isinstance(limits, TrackSpec):
+            continue
+        kept = limits.clamp(held[key])
+        if kept != held[key]:
+            log.note_missing(f"{entry.name}の{key}（{held[key]:g} は {kept:g} で描く）")
+    speed = held["出力速度"]
+    lifetime = held["生存時間"]
     rate = track("出力頻度", 20.0)
     # 同時に居る粒は 1 秒の数 x 寿命 描く側は MAX_PARTICLES を超えた古い粒を描かないので、
     # 黙って消さずに記録する 頻度が動くなら、いちばん多い所で数える（YMM4 の読み込みと同じ）

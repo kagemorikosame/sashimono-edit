@@ -714,16 +714,44 @@ class TestTheTargetChangingAfterApproval:
         def cannot_place(*_args: Any, **_options: Any) -> Path | None:
             raise OSError(36, "名前が長すぎる")
 
-        monkeypatch.setattr(main_window, "keep_pre_upgrade_copy", cannot_place)
-        with pytest.raises(OSError, match="名前を付けて保存") as caught:
-            window._write_project_file(project_file)
+        # 差し替えは失敗させる所だけ戻す ``undo()`` で戻すと、試験の置き場へ向けた APPDATA などの
+        # 差し替えまで戻り、続く保存が開発機の本物の控えの置き場へ書く
+        isolated = {name: os.environ.get(name) for name in ("APPDATA", "LOCALAPPDATA")}
+        with monkeypatch.context() as failing:
+            failing.setattr(main_window, "keep_pre_upgrade_copy", cannot_place)
+            with pytest.raises(OSError, match="名前を付けて保存") as caught:
+                window._write_project_file(project_file)
         assert "名前が長すぎる" in str(caught.value)
         assert project_file.read_text(encoding="utf-8") == old_format
+        assert {name: os.environ.get(name) for name in isolated} == isolated
         # 別の名前（上書きする古い形式が無い）なら写しは要らず、そのまま保存できる
-        monkeypatch.undo()
         other = folder / "別の名前.sme"
         window._write_project_file(other)
         assert json.loads(other.read_text(encoding="utf-8"))["version"] == FORMAT_VERSION
+
+    def test_a_screen_save_stops_when_the_old_file_cannot_be_read(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """上書きする作品の形式を読めなければ、写しを取れないので上書きを止める
+
+        壊れると、11 の作品を開いた後に読む権限を失ったとき、読めないのを「古くない」と読んで
+        写しを取らずに上書きする（フォルダへ書ければ置き換えは通る）
+        """
+        from sashimono.core.io import serialize as serialize_module
+
+        project_file = folder / "作品.sme"
+        old_format = json.dumps({"format": "sashimono-project", "version": FORMAT_VERSION - 1})
+        project_file.write_text(old_format, encoding="utf-8")
+        window._preferences = replace(window._preferences, backup=False)
+
+        def unreadable(*_args: Any, **_options: Any) -> bool:
+            raise PermissionError(13, "読む権限が無い")
+
+        with monkeypatch.context() as failing:
+            failing.setattr(serialize_module, "checked_older_format", unreadable)
+            with pytest.raises(OSError, match="名前を付けて保存"):
+                window._write_project_file(project_file)
+        assert project_file.read_text(encoding="utf-8") == old_format
 
     def test_a_screen_save_raising_eleven_to_twelve_keeps_the_copy(
         self, qt_application: QApplication, folder: Path

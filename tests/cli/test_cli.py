@@ -188,15 +188,39 @@ class TestNew:
         def cannot_place(*_args: object, **_options: object) -> None:
             raise OSError(36, "名前が長すぎる")
 
-        monkeypatch.setattr(pre_upgrade, "copy_atomic", cannot_place)
-        outcome = cli("new", path, "--overwrite")
+        # 差し替えは失敗させる所だけ戻す ``undo()`` で戻すと、試験の置き場へ向けた APPDATA などの
+        # 差し替えまで戻り、続く保存が開発機の本物の退避の覚えを書き換える
+        isolated = {name: os.environ.get(name) for name in ("APPDATA", "LOCALAPPDATA")}
+        with monkeypatch.context() as failing:
+            failing.setattr(pre_upgrade, "copy_atomic", cannot_place)
+            outcome = cli("new", path, "--overwrite")
         assert outcome.status != "ok"
         assert "前の版で開ける写し" in outcome.message
         assert path.read_text(encoding="utf-8") == old_format
-        monkeypatch.undo()
+        assert {name: os.environ.get(name) for name in isolated} == isolated
         outcome = cli("new", path, "--overwrite")
         assert outcome.status == "ok", outcome.message
         copy = path.with_name(path.name + serialize.PRE_UPGRADE_SUFFIX)
+        assert copy.read_text(encoding="utf-8") == old_format
+
+    def test_overwriting_a_link_replaces_the_link_and_keeps_the_copy(
+        self, cli: Run, work: Path
+    ) -> None:
+        # リンクへの new --overwrite はリンクそのものを置き換える（指す先は触らない） 前の版で
+        # 開ける写しを取る所がリンクを辿らずに開くと、そこで断られて上書きできない
+        real = work / "本物.sme"
+        old_format = json.dumps({"format": "sashimono-project"})
+        real.write_text(old_format, encoding="utf-8")
+        link = work / "作品.sme"
+        try:
+            link.symlink_to(real)
+        except OSError:
+            pytest.skip("この機械ではリンクを作れない")
+        outcome = cli("new", link, "--overwrite")
+        assert outcome.status == "ok", outcome.message
+        assert not link.is_symlink()
+        assert real.read_text(encoding="utf-8") == old_format
+        copy = link.with_name(link.name + serialize.PRE_UPGRADE_SUFFIX)
         assert copy.read_text(encoding="utf-8") == old_format
 
     def test_raising_eleven_to_twelve_keeps_the_copy(self, cli: Run, made: Path) -> None:

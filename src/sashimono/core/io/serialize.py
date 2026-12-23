@@ -1460,7 +1460,10 @@ def keep_pre_upgrade_copy(
     """上書きしようとしているファイルが書く版 ``writing`` より古い形式なら、横に
     ``名前.sme.bak`` として写しを残す ``writing`` は書く作品の版（:func:`project_version`）
 
-    写した場所を返す 古い形式でない・読めない・無いなら何もしない
+    写した場所を返す 古い形式でない・無い（新しく保存する）なら何もしない
+    既にあるのに読めない（権限が無い・作品の上限を超える など）なら ``OSError`` で、呼ぶ側は
+    上書きを止める 読めないのを「古くない」と読むと、11 の作品を開いた後に読む権限を失ったまま
+    12 で上書きし、前の版で開ける中身をどこにも残さない（フォルダへ書ければ置き換えは通る）
     自動更新で新しい版にしたあと、前の版へ戻した人のため 古い版は新しい形式を開けない
     （「更新してください」で止まる）ので、上げる前の写しが無いと、保存し直した作品へ戻る道が無い
     写しは上げるたびに書き直す 上げる前の最後の中身が要るので、前に上げたときの写しは古すぎる
@@ -1471,7 +1474,12 @@ def keep_pre_upgrade_copy(
     """
     path = Path(path)
     origin = Path(source) if source is not None else path
-    if not is_older_format(origin, writing):
+    try:
+        older = checked_older_format(origin, writing)
+    except FileNotFoundError:
+        # 新しく保存する先 上書きする物が無いので写しは要らない
+        return None
+    if not older:
         return None
     copy = path.with_name(path.name + PRE_UPGRADE_SUFFIX)
     # 新しく作った仮のファイルへ写して名前を付け替える（#327） copy2 は写す先を開いて

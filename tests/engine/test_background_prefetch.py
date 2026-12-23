@@ -573,10 +573,14 @@ class TestLifecycle:
         レンダラを画面のスレッドで閉じると、走り係のデコーダを別のスレッドから触る
         待ったかは、閉じ終えた時に描き終わりの印が立っているかで見る 掛かった時間で見ると、
         混んだ機械では閉じ始めるのが遅れ、描きかけの残りが短くなって正しい作りでも落ちる
+        描きかけを放すのは、閉じる所が走り係の終わりを待ち始めた（``QThread.wait`` を呼んだ）時
+        決まった時間で放すと、閉じ始めるのが遅れた時に先に描き終わり、待たない作りでも通る
         """
         started = threading.Event()
         resume = threading.Event()
         finished = threading.Event()
+        joining = threading.Event()
+        original_wait = _Worker.wait
         closed_on: list[threading.Thread] = []
         original_compose = FrameRenderer.compose
         original_close = FrameRenderer.close
@@ -592,20 +596,31 @@ class TestLifecycle:
             closed_on.append(threading.current_thread())
             original_close(renderer)
 
+        def joined(worker: _Worker, *args: Any) -> bool:
+            joining.set()
+            return bool(original_wait(worker, *args))
+
+        def release_when_joining() -> None:
+            if joining.wait(GUARD_SECONDS):
+                resume.set()
+
         monkeypatch.setattr(FrameRenderer, "compose", slow)
         monkeypatch.setattr(FrameRenderer, "close", recorded)
+        monkeypatch.setattr(_Worker, "wait", joined)
         background = _start(_gray_project(), screen_context, 4)
         assert started.wait(GUARD_SECONDS)
-        # 閉じる間に別のスレッドから放す 閉じる所が走り係を待っていれば、放すまで戻らない
-        releaser = threading.Timer(0.05, resume.set)
+        # 閉じる所が走り係を待ち始めたら、別のスレッドから放す 待っていれば、放すまで戻らない
+        releaser = threading.Thread(target=release_when_joining)
         releaser.start()
         try:
             background.close()
+            hooked = joining.is_set()
             closed_before_release = not resume.is_set()
         finally:
+            joining.set()
             resume.set()
-            releaser.cancel()
-        assert not closed_before_release, "描いている最中の走り係を待たずに戻った"
+            releaser.join()
+        assert hooked and not closed_before_release, "描いている最中の走り係を待たずに戻った"
         assert finished.is_set(), "描いている最中の走り係を待たずに戻った"
         assert not background.running
         assert len(closed_on) == 1

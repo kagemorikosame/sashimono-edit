@@ -152,3 +152,54 @@ def test_an_ordinary_bezier_is_enclosed(points: tuple[float, float, float, float
     values = _values(value, 0, 90)
     assert low <= min(values)
     assert high >= max(values)
+
+
+def test_a_wild_bezier_is_not_read_frame_by_frame() -> None:
+    """x の制御点が 0..1 の外のベジェも、区間のフレームの数だけ曲線を読まない
+
+    雨の見積もりはクリップ全体で幅を取る フレームごとに読むと、長い雨のクリップで描く前の
+    見積もりが返らず、読んだ値を全部持つのでメモリも増える 返す幅はどのフレームの値も外さない
+    """
+    from sashimono.core.model import effect as effect_module
+
+    value = AnimatedValue(
+        keyframes=(
+            Keyframe(0, 10.0, Interpolation.BEZIER, (-0.6, 1.8, 1.7, -0.9)),
+            Keyframe(20000, 90.0),
+        )
+    )
+    reads = [0]
+    original = effect_module._ease
+
+    def counting(*args: object) -> float:
+        reads[0] += 1
+        return original(*args)  # type: ignore[arg-type]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(effect_module, "_ease", counting)
+        low, high = value.bounds(0, 20000)
+    assert reads[0] < 100
+    values = [value.at(frame) for frame in range(0, 20001, 7)]
+    assert low <= min(values) and high >= max(values)
+
+
+def test_the_key_at_the_end_of_the_range_is_read_as_is() -> None:
+    """1e20 から 1 へ動く直線の終わり（60F）は 1 補間の式で組み直すと丸めで 0 になる"""
+    value = AnimatedValue(keyframes=(Keyframe(0, 1e20), Keyframe(60, 1.0)))
+    assert value.at(60) == 1.0
+    assert value.bounds(60, 60) == (1.0, 1.0)
+
+
+def test_huge_control_points_with_a_tiny_change_keep_their_peak() -> None:
+    """制御点の y が 1e308 だと、桁をそろえずに係数を作ると溢れて山を捨てる
+
+    0 から 1e-305 へ動く値の 30F は 750 ほど 山を捨てると上の端が 1e-305 ほどになる
+    """
+    value = AnimatedValue(
+        keyframes=(
+            Keyframe(0, 0.0, Interpolation.BEZIER, (1 / 3, 1e308, 2 / 3, 1e308)),
+            Keyframe(60, 1e-305),
+        )
+    )
+    _, high = value.bounds(0, 60)
+    assert high >= value.at(30) > 700.0

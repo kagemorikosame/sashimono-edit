@@ -24,11 +24,13 @@
 
 from __future__ import annotations
 
+import stat
 import tempfile
 from pathlib import Path
 
 from sashimono.core.i18n import tr
 from sashimono.core.io.atomic import (
+    CopiedOut,
     Expected,
     TargetChangedError,
     copy_atomic,
@@ -46,6 +48,41 @@ from sashimono.core.io.serialize import (
 )
 
 __all__ = ["keep_pre_upgrade_of_approved"]
+
+
+def _snapshot_of(path: Path, approved: Expected, snapshot: Path) -> CopiedOut:
+    """許した作品（``path``）の中身を ``snapshot`` へ写す 写す前は許したときの大きさで、写す間も
+    作品の上限で止める
+
+    ``path`` がリンクなら、指す先の中身を写す 本体の保存はリンクそのものを置き換えるので、上書きで
+    前の版から開けなくなるのは、その名前で開いていた指す先の中身 リンクを辿らずに開く所
+    （``O_NOFOLLOW``）で読むと開けずに、リンクへの上書きがどれも断られる 許した身元はリンク
+    そのものの物なので、写す前と後にリンクの身元を照らし、指す先は写す間の書き換えを見る
+    （身元を写す前に覚え、写した後に同じかを照らす）
+    """
+    assert approved.identity is not None
+    if not _is_approved_link(path, approved):
+        return copy_out_of_folder(
+            path, snapshot, identity=approved.identity, limit=PROJECT_SIZE_LIMIT
+        )
+    target = path.resolve(strict=True)
+    status = target.stat()
+    pointed = (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns)
+    copied = copy_out_of_folder(target, snapshot, identity=pointed, limit=PROJECT_SIZE_LIMIT)
+    # 写している間にリンクを付け替えられていれば、許していない物の写しになる
+    if not _is_approved_link(path, approved) or path.resolve(strict=True) != target:
+        raise TargetChangedError(f"許した後にリンクが変わったので写しません: {path}")
+    return copied
+
+
+def _is_approved_link(path: Path, approved: Expected) -> bool:
+    """``path`` が、許したときと同じ身元のリンクか"""
+    try:
+        status = path.lstat()
+    except OSError:
+        return False
+    found = (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns)
+    return stat.S_ISLNK(status.st_mode) and found == approved.identity
 
 
 def keep_pre_upgrade_of_approved(
@@ -69,10 +106,7 @@ def keep_pre_upgrade_of_approved(
     ) as scratch:
         snapshot = Path(scratch) / path.name
         try:
-            # 写す前は許したときの大きさで、写す間も作品の上限で止める
-            copied = copy_out_of_folder(
-                path, snapshot, identity=approved.identity, limit=PROJECT_SIZE_LIMIT
-            )
+            copied = _snapshot_of(path, approved, snapshot)
             older = checked_older_format(snapshot, writing)
         except TargetChangedError:
             raise
@@ -88,7 +122,8 @@ def keep_pre_upgrade_of_approved(
         if not older:
             return None
         copy = path.with_name(path.name + PRE_UPGRADE_SUFFIX)
-        same = find_same_copy(path, [copy.name], copied.digest, approved.identity[2])
+        # 大きさは写した中身の物 許した身元の大きさは、リンクならリンクそのものの大きさ
+        same = find_same_copy(path, [copy.name], copied.digest, snapshot.stat().st_size)
         if same is not None:
             return same
         # 権限は使い捨ての写し（持ち主の読み書きを足した物）ではなく、元の作品の物を改めて付ける

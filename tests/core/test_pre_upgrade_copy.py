@@ -148,6 +148,37 @@ class TestTheVersionBeingWritten:
         assert copy == copy_name
         assert copy_name.read_text(encoding="utf-8") == text
 
+    def test_a_file_that_cannot_be_read_stops_the_overwrite(self, tmp_path: Path) -> None:
+        """既にあるのに読めない物は、古くないとみなさず ``OSError`` で上書きを止める
+
+        読めないのを「古くない」と読むと、11 の作品を開いた後に読む権限を失ったとき、写しを
+        取らずに 12 で上書きする 無い（新しく保存する）なら写しは要らない
+        """
+        unreadable = tmp_path / "作品.sme"
+        unreadable.mkdir()
+        with pytest.raises(OSError):
+            keep_pre_upgrade_copy(unreadable, writing=NEWEST_FORMAT_VERSION)
+        assert keep_pre_upgrade_copy(tmp_path / "新しい.sme", writing=NEWEST_FORMAT_VERSION) is None
+
+    def test_an_old_project_behind_a_link_is_copied(self, tmp_path: Path) -> None:
+        """リンクへの上書きでも、指す先の中身の写しを取る
+
+        本体の保存はリンクそのものを置き換えるので、その名前で開いていた中身は前の版から開けなく
+        なる リンクを辿らずに開く所で読むと開けず、リンクへの上書きがどれも断られる
+        """
+        real = tmp_path / "本物.sme"
+        text = _written(real, FORMAT_VERSION - 1)
+        link = tmp_path / "作品.sme"
+        try:
+            link.symlink_to(real)
+        except OSError:
+            pytest.skip("この機械ではリンクを作れない")
+        with pin_folder(tmp_path.resolve()):
+            placed = keep_pre_upgrade_of_approved(link, expect_now(link))
+        assert placed == tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}"
+        assert placed.read_text(encoding="utf-8") == text
+        assert not placed.is_symlink()
+
     def test_eleven_raised_to_twelve_is_copied_before_an_ai_save(self, tmp_path: Path) -> None:
         """AI の保存（本体より先に置く写し）も書く版で比べる
 

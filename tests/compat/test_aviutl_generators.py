@@ -245,6 +245,22 @@ class TestParticleLimits:
         _, report = _particles(rate="1.0", speed="400.0", life="100.0")
         assert not report.missing
 
+    def test_held_values_outside_the_range_are_counted(self) -> None:
+        """止めた出力速度・重力・生存時間が項目の範囲の外なら、収めたことを記録する
+
+        作る所が黙って範囲へ収めるので、記録しないと AviUtl2 と違う速さで描いたのに気付けない
+        """
+        clip, report = _particles(rate="1.0", speed="20000.0", life="1.0")
+        assert any("パーティクル出力の出力速度（20000 は" in line for line in report.missing)
+        (particles,) = (effect for effect in clip.effects if effect.kind == "particles")
+        assert _value(particles.params, "speed") < 20000.0
+        _, report = _particles(rate="1.0", speed="400.0", gravity="200000.0", life="1.0")
+        assert any("パーティクル出力の重力（200000 は" in line for line in report.missing)
+        _, report = _particles(rate="1.0", speed="400.0", life="0.001")
+        assert any("パーティクル出力の生存時間（0.001 は" in line for line in report.missing)
+        _, report = _particles(rate="1.0", speed="400.0", life="1.0")
+        assert not report.missing
+
     def test_moving_speed_and_gravity_are_held_at_their_first_value(self) -> None:
         """記録は「最初の値で止める」なのに動きを残すと、記録と違う絵になる"""
         clip, report = _particles(speed="400.0,800.0,直線移動,0", gravity="0.0,50.0,直線移動,0")
