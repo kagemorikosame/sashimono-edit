@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import NamedTuple
 
 import numpy as np
 from OpenGL import GL
@@ -29,7 +30,18 @@ from sashimono.engine.lighting import Bloom, Lighting
 #: 標準は影の絵を半分の細かさにして、縁が倍ほど柔らかく粗くなる
 QUALITY = {"standard": (1024, 0, 48), "high": (2048, 0, 160)}
 
-__all__ = ["CameraStage", "screen_box"]
+__all__ = ["CameraStage", "StageMark", "screen_box"]
+
+
+class StageMark(NamedTuple):
+    """それまでに集めた板と立体の数（:attr:`CameraStage.count`）
+
+    板と立体は別の一覧に積むので、片方の数だけを印にすると、直前オブジェクトが画面を
+    作り直すとき、印より後に置いた立体まで写るか、前に置いた立体が写らない
+    """
+
+    planes: int
+    meshes: int
 
 
 class CameraStage:
@@ -216,6 +228,11 @@ class CameraStage:
             )
         )
 
+    @property
+    def count(self) -> StageMark:
+        """これまでに集めた板と立体の数（:meth:`finish` の ``upto`` に渡す印）"""
+        return StageMark(len(self._planes), len(self._meshes))
+
     def finish(
         self,
         target: Compositor,
@@ -228,21 +245,24 @@ class CameraStage:
         quality: str = "high",
         resolution: tuple[int, int] = (1920, 1080),
         keep: bool = False,
+        upto: StageMark | None = None,
     ) -> None:
         """集めた板を ``target``（透明から始めた合成先）へ描く
 
         ``depth_blur`` はカメラ制御の深度ぼけ、``quality`` は 3D の品質（standard / high）
         ``keep`` なら描いた後も板を残す 撮る途中で、それまでに撮った絵を画面として読む物
-        （フレームバッファ・スクリプトの画面）に渡すために使う
+        （フレームバッファ・スクリプトの画面）に渡すために使う ``upto`` を渡すと、その数
+        （:attr:`count`）までに集めた板と立体だけを描く（どちらも残す） 直前オブジェクトが
+        下の物を描き直すとき、下の物を撮った時の画面を作り直すため
         """
-        if not self._planes and not self._meshes:
+        planes = self._planes if upto is None else self._planes[: upto.planes]
+        meshes = self._meshes if upto is None else self._meshes[: upto.meshes]
+        if not planes and not meshes:
             return
         if self._scene is None:
             self._scene = DepthScene()
         shadow_size, shadow_reach, samples = QUALITY.get(quality, QUALITY["high"])
-        planes = self._planes
-        meshes = self._meshes
-        if not keep:
+        if not keep and upto is None:
             self._planes = []
             self._meshes = []
         # ブルームは光が 1 を超えた所だけをにじませる 光源が無ければ何もにじまない（AviUtl2）

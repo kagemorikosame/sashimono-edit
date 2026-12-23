@@ -39,7 +39,7 @@ from sashimono.core.commands import AddClip, AddTrack, SetTrackState
 from sashimono.core.io import atomic as atomic_module
 from sashimono.core.io import pre_upgrade as pre_upgrade_module
 from sashimono.core.io import subtitles as subtitles_module
-from sashimono.core.io.atomic import CopiedOut, copy_atomic
+from sashimono.core.io.atomic import CopiedOut, copy_atomic, expect_now
 from sashimono.core.io.serialize import (
     FORMAT_VERSION,
     PRE_UPGRADE_SUFFIX,
@@ -785,6 +785,41 @@ class TestTheTargetChangingAfterApproval:
         backups = state_root_for(window._preferences) / "backups"
         assert [path.read_bytes() for path in backups.rglob("*") if path.is_file()] == [before]
         assert sorted(path.name for path in folder.iterdir()) == ["作品.sme"]
+
+    def test_a_screen_save_does_not_leave_the_name_empty_while_replacing(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、手動の保存が前の本体を退けてから新しい本体を置き、その間だけ名前が空く 同じ
+        # 作品を開いた別の窓が、空いた名前へ写し無しで新しい形式を置ける（#650 の CodeRabbit の
+        # 6 回目の講評） 退けずに、照らしてすぐ名前ごと置き換える
+        project_file = folder / "作品.sme"
+        save_project(window._document.project, project_file)
+        window._preferences = replace(window._preferences, backup=True, backup_generations=3)
+
+        def emptied(*_args: Any, **_options: Any) -> None:
+            raise AssertionError("前の本体を退けて名前を空けた")
+
+        monkeypatch.setattr(atomic_module, "_replace_expected", emptied)
+        window._write_project_file(project_file)
+        assert json.loads(project_file.read_text(encoding="utf-8"))["version"] == FORMAT_VERSION
+
+    def test_a_screen_save_does_not_tidy_the_projects_kept_beside(
+        self, window: MainWindow, folder: Path
+    ) -> None:
+        # 壊れると、手動の保存も作品の隣に残した前の作品を世代数で片付け、世代の控えに失敗して
+        # 残した唯一の写しまで消しうる（#650 の CodeRabbit の 6 回目の講評）
+        project_file = folder / "作品.sme"
+        save_project(window._document.project, project_file)
+        # AI の保存などで退けて残した前の作品
+        save_project(
+            window._document.project, project_file, expect=replace(expect_now(project_file), keep=5)
+        )
+        kept = sorted(path.name for path in folder.iterdir() if ".before-" in path.name)
+        assert len(kept) == 1
+        window._preferences = replace(window._preferences, backup=True, backup_generations=1)
+        for _ in range(2):
+            window._write_project_file(project_file)
+        assert sorted(path.name for path in folder.iterdir() if ".before-" in path.name) == kept
 
     def test_a_screen_save_stops_when_another_window_wrote_after_the_check(
         self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch

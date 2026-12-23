@@ -19,10 +19,18 @@ import pytest
 from sashimono import native
 from sashimono.core.model import AnimatedValue, Clip, Effect, GeneratedSource, MediaItem
 from sashimono.effects import registry
-from sashimono.effects.sources import MODEL, PROPS
+from sashimono.effects.sources import MODEL, PREVIOUS_OBJECT, PROPS
 from sashimono.engine import shapes3d
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
-from tests.engine.test_camera_render import _at, _camera, _image, _object, _placed, _render
+from tests.engine.test_camera_render import (
+    _at,
+    _camera,
+    _image,
+    _object,
+    _placed,
+    _render,
+    _screen_copier,
+)
 
 BACKGROUND = 10
 
@@ -75,6 +83,29 @@ def test_a_cube_shows_its_side_when_turned(gl_context: OffscreenGLContext, red: 
     assert _at(flat, 160 + 34, 90)[0] <= BACKGROUND
     # 回すと横と上の面が加わり、正面から見た四角より広く描かれる
     assert _drawn(turned) > _drawn(flat) * 1.2
+
+
+def test_the_previous_object_redraws_a_screen_with_the_shapes_shot_before_it(
+    gl_context: OffscreenGLContext, red: MediaItem
+) -> None:
+    # 直前オブジェクトが画面を写すスクリプトの物を描き直すとき、その物を撮る前に置いた立体も
+    # 画面に入れる 立体は板と別の一覧に積むので、板の数だけで画面を作り直すと立方体が抜ける
+    with _screen_copier() as copier:
+        copy = _placed(
+            Clip(timeline_start=0, duration=10, source=PREVIOUS_OBJECT.create()), pos_x=100.0
+        )
+        cube = _with(_object(red, pos_x=-100.0), _effect("shape_cube_3d", size=30.0))
+        alone = _render(gl_context, (red,), _camera(), cube, copier)
+        seen = _render(gl_context, (red,), _camera(), cube, copier, copy)
+
+    # 左 100 の立方体は左寄りに描かれ、写す物が写した立方体もそこへ重なる 写しはそれを右へ
+    # 100 ずらすので、真ん中より右に立方体の赤が出る（写す物だけの時は右に何も無い）
+    def red_right(picture: np.ndarray) -> int:
+        right = picture[:, picture.shape[1] // 2 - 40 :]
+        return int(((right[:, :, 0] > 100) & (right[:, :, 1] < 80)).sum())
+
+    assert red_right(alone) == 0
+    assert red_right(seen) > 100
 
 
 def test_a_sphere_is_round(gl_context: OffscreenGLContext, red: MediaItem) -> None:

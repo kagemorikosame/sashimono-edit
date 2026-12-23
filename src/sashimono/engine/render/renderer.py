@@ -73,7 +73,7 @@ from sashimono.engine.gpu.projection import project
 from sashimono.engine.lighting import gloss_of, scene_bloom, scene_lighting
 from sashimono.engine.motion_shapes import TrailPaths
 from sashimono.engine.render.backdrop import BLACK, CHECKER_ROWS, Backdrop
-from sashimono.engine.render.camera import CameraStage, screen_box
+from sashimono.engine.render.camera import CameraStage, StageMark, screen_box
 from sashimono.engine.render.groups import grouped
 from sashimono.engine.render.invalidate import image_paths
 from sashimono.engine.render.moving_text import MAX_SPRITE_SCREENS, Sprite, SpriteShelf, spot_of
@@ -205,6 +205,18 @@ def _merged_box(box: _Box | None, framed: Frame | None) -> Frame | None:
         max(framed[2], box[2]),
         max(framed[3], box[3]),
     )
+
+
+@dataclass(slots=True)
+class _CameraScreen:
+    """カメラ制御で撮っている間の、それまでに撮った絵を重ねた画面を作る物（:meth:`_draw_camera`）"""
+
+    #: 板を ``upto`` 枚まで撮って、カメラより下の絵の上へ重ねた画面を作る 2 つ目は置き場の役目
+    make: Callable[[StageMark, str], Compositor]
+    #: 今までに撮った板と立体の数
+    count: Callable[[], StageMark]
+    #: 撮った絵ごとの、撮る前の板と立体の数 直前オブジェクトが描き直すときに同じ画面を作る
+    marks: dict[ClipId, StageMark] = field(default_factory=dict)
 
 
 def _split_at_filters(
@@ -772,7 +784,7 @@ class FrameRenderer:
         self._placing_now: tuple[ClipId, tuple[Effect, ...]] | None = None
         #: カメラ制御で撮っている間の、それまでに撮った絵を重ねた画面を作る物
         #: フレームバッファとスクリプトの画面が、カメラより下の絵と先に撮った板を写す
-        self._camera_screen: Callable[[], Compositor] | None = None
+        self._camera_screen: _CameraScreen | None = None
         #: カメラ制御の板の絵を描いている間の、スクリプトが画面を読む時に作る絵（クリップと作る物）
         #: 読まれる時まで作らない（:meth:`_screen_of`）
         self._screen_later: tuple[ClipId, Callable[[], Compositor]] | None = None
@@ -2027,12 +2039,20 @@ class FrameRenderer:
 
         nested = self._nested_layer(depth + 1)
         outer = self._compositor
+        # カメラの板の絵として描いている間の覚え（画面を遅らせて作る物と板の置き方）は、シーンの
+        # 中へ持ち込まない 覚えはクリップの ID で照らすので、シーンの中に外のシーンのクリップと
+        # 同じ ID の物があると、中のスクリプトが外の撮った画面を読み、中の絵が外の置き方でぶれる
+        # （シーンをまたぐ ID の重なりは断っていない） シーンの絵そのもののブラーと画面は、戻した
+        # 後の :meth:`_draw_nested` が使う
+        held = self._screen_later, self._placing_now
+        self._screen_later = self._placing_now = None
         self._compositor = nested
         try:
             nested.begin((0.0, 0.0, 0.0, 0.0))
             self._compose_timeline(scene.timeline, scene_frame, depth=depth + 1)
         finally:
             self._compositor = outer
+            self._screen_later, self._placing_now = held
         self._draw_nested(track, clip, nested, local_frame, rate)
 
     def _nested_layer(self, depth: int) -> Compositor:
@@ -2202,7 +2222,7 @@ class FrameRenderer:
         depth_blur = max(blur.at(local), 0.0) if isinstance(blur, AnimatedValue) else 0.0
         outer = self._compositor
 
-        def finish(target: Compositor, *, keep: bool) -> None:
+        def finish(target: Compositor, *, keep: bool, upto: StageMark | None = None) -> None:
             stage.finish(
                 target,
                 view,
@@ -2213,16 +2233,19 @@ class FrameRenderer:
                 quality=self._scene_quality,
                 resolution=resolution,
                 keep=keep,
+                upto=upto,
             )
 
-        def screen_so_far() -> Compositor:
-            # カメラより下に重ねた絵の上へ、それまでに撮った板を撮って重ねる 板だけを
-            # 写すと、先に撮った赤の上のフレームバッファが黒い画面を写す 光と深度ぼけも
-            # 撮り終えた絵と同じに当てる
+        def screen_so_far(upto: StageMark, role: str) -> Compositor:
+            # カメラより下に重ねた絵の上へ、それまでに撮った板と立体（``upto`` まで）を撮って
+            # 重ねる 板だけを写すと、先に撮った赤の上のフレームバッファが黒い画面を写す
+            # 光と深度ぼけも撮り終えた絵と同じに当てる
             shot_so_far = self._layer("camera_so_far", depth)
             shot_so_far.begin((0.0, 0.0, 0.0, 0.0))
-            finish(shot_so_far, keep=True)
-            shown = self._layer("camera_screen", depth)
+            finish(shot_so_far, keep=True, upto=upto)
+            # 置き場は役目（``role``）ごとに分ける 直前オブジェクトが下の物の画面を作り直しても、
+            # 自分の画面を上書きしない
+            shown = self._layer(role, depth)
             shown.begin((0.0, 0.0, 0.0, 0.0))
             whole = Placement(0.0, 0.0, float(shown.width), float(shown.height))
             for picture in (outer, shot_so_far):
@@ -2230,7 +2253,7 @@ class FrameRenderer:
             return shown
 
         outer_screen = self._camera_screen
-        self._camera_screen = screen_so_far
+        self._camera_screen = _CameraScreen(screen_so_far, lambda: stage.count)
         try:
             # 直前オブジェクトが写す「すぐ下に描いた物」は板の中でも数え、描き終えた後も残す
             # （いつもの重ねで描いた物と同じ） 外の一覧へ戻すと、カメラの範囲の外のすぐ上に
@@ -2408,21 +2431,26 @@ class FrameRenderer:
         # 先に撮った板をすべて描き直す重い仕事なので、読まれる時まで待つ（位置を動かすだけの
         # スクリプトを積んだ絵が並ぶと、読まないのに板の数の二乗だけ描き直す） いつも読む
         # フレームバッファだけは先に作る
+        camera = self._camera_screen
         made: list[Compositor] = []
+        # この絵を撮る前の板と立体の数 直前オブジェクトが後でこの絵を描き直すときも、同じ画面を作る
+        upto = camera.count() if camera is not None else StageMark(0, 0)
+        if camera is not None:
+            camera.marks[picture.id] = upto
 
         def screen_now() -> Compositor:
-            if not made and self._camera_screen is not None:
-                made.append(self._camera_screen())
+            if not made and camera is not None:
+                made.append(camera.make(upto, "camera_screen"))
             return made[0] if made else self._compositor
 
         screen = (
             screen_now()
-            if self._camera_screen is not None
+            if camera is not None
             and picture.source is not None
             and picture.source.kind == "framebuffer"
             else None
         )
-        if self._camera_screen is not None:
+        if camera is not None:
             self._screen_later = (picture.id, screen_now)
         self._seeing_objects = True
         try:
@@ -2752,12 +2780,24 @@ class FrameRenderer:
         else:
             # 下のクリップにとっての「すぐ下」は、自分より 1 つ前まで
             self._drawn = before[:-1]
+            # カメラの中では、下の物のスクリプトが読む画面を、下の物を撮った時の画面にする
+            # （:meth:`_plane` と同じく読まれる時に作る） 描き直す合成先は空の板なので、そのまま
+            # では写しだけが空の画面を読む
+            camera = self._camera_screen
+            outer_later = self._screen_later
+            if camera is not None and below_clip.id in camera.marks:
+                upto = camera.marks[below_clip.id]
+                self._screen_later = (
+                    below_clip.id,
+                    lambda: camera.make(upto, f"camera_screen_previous{len(before)}"),
+                )
             try:
                 # 残像は本体とは別に前のフレームを描いて作る ここで描かないと、下のクリップには
                 # 付いている残像が写しにだけ無い
                 self._draw_into(layer, below_track, picture, frame, rate, depth, trail=True)
             finally:
                 self._drawn = before
+                self._screen_later = outer_later
 
         local_frame = frame - clip.timeline_start
         opacity = clip.opacity.at(local_frame)
