@@ -240,3 +240,29 @@ class TestRender:
         assert early[18, 32, 0] > 200 and early[18, 32, 2] < 30, early[18, 32]
         assert late[18, 32, 2] > 200 and late[18, 32, 0] < 30, late[18, 32]
         assert "場面切り替えに積んだ AviUtl スクリプト" not in report.missing
+
+
+def test_a_failure_carried_from_a_field_lua_is_marked(
+    scripts: ScriptCatalog, gl_context: OffscreenGLContext
+) -> None:
+    """前のフレームの欄の Lua の出どころを持ち越した配布スクリプトが走らなかった数は、
+    欄の Lua の印を付けて記録する 絵を送らない人の所では AI へ渡さない
+
+    ランタイムの印が外れた後に書いていたので、画素で決められる数が普通の記録として残った
+    """
+    from sashimono.compat.aviutl.report import FIELD_LUA_TAG
+
+    project = _project(scripts, "落ちる")
+    before = Counter(global_report.missing)
+    renderer = FrameRenderer(project, context=gl_context)
+    try:
+        stage = renderer._script_stage()
+        assert stage is not None
+        stage._runtime._carries_field_lua = True
+        renderer.render(25)
+    finally:
+        renderer.close()
+    report = Counter(global_report.missing) - before
+    name = "シーンチェンジのスクリプトが走らない（素通し）: 落ちる"
+    assert report[FIELD_LUA_TAG + name] == 1
+    assert report[name] == 0

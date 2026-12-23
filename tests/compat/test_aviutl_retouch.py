@@ -3212,3 +3212,84 @@ class TestReviewedFifteenth:
         put = _scripted(catalog, "置く", 'obj.setoption("saved", {x = 3})')
         call = _scripted(catalog, "読む", 'obj.ox = obj.getoption("saved").x')
         assert _staged(put, call, catalog=catalog).x == 3
+
+
+class TestReviewedSixteenth:
+    """PR #649 の 16 回目のレビュー"""
+
+    def test_a_shared_metatable_stays_shared(self) -> None:
+        """同じメタテーブルを分け合う 2 つの表は、欄の Lua を挟んで付け替えた後も分け合う
+
+        表ごとに付け替えた新しいメタテーブルを作っていたので、片方の ``__index`` を替えても
+        もう片方は前の子を読んだ
+        """
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+
+        catalog = ScriptCatalog(roots=())
+        put = _scripted(
+            catalog,
+            "分け合うメタテーブル",
+            "local c = {v = 1}\nlocal m = {__index = c}\n"
+            'obj.setoption("saved", {c = c, a = setmetatable({}, m), b = setmetatable({}, m)})',
+        )
+        call = _scripted(
+            catalog,
+            "片方を替える",
+            'local t = obj.getoption("saved")\ngetmetatable(t.a).__index = {v = 9}\nobj.ox = t.b.v',
+        )
+        assert _staged(put, _field(""), call, catalog=catalog).x == 9
+
+    def test_remapping_after_a_stop_grows_with_the_tables(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """止まった欄を戻すときの付け替えは、表の数に比例する回数で済む（2 千個の子の表）
+
+        記録ごとに分け合う一覧をすべて付け替えていたので、表の数の 2 乗の回数だけ引いた
+        """
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+        from sashimono.engine.render import scripts
+
+        count = 2000
+        calls = 0
+        copied = scripts._copied
+
+        def counted(table: Any, seens: list[Any]) -> Any:
+            nonlocal calls
+            calls += 1
+            return copied(table, seens)
+
+        monkeypatch.setattr(scripts, "_copied", counted)
+        catalog = ScriptCatalog(roots=())
+        put = _scripted(
+            catalog,
+            "子の多い表",
+            "local m = {__index = function() return 1 end}\nlocal t = {}\n"
+            f"for i = 1, {count} do t[i] = setmetatable({{}}, m) end\n"
+            'obj.setoption("saved", t)',
+        )
+        call = _scripted(
+            catalog,
+            "子を読む",
+            'local t = obj.getoption("saved")\nobj.ox = #t + t[1].any',
+        )
+        result = _staged(put, _field(""), _field('error("止める")'), call, catalog=catalog)
+        assert result.x == count + 1
+        assert 0 < calls <= 4 * count
+
+    def test_a_field_table_keeps_its_metatable_after_a_stopped_field_lua(self) -> None:
+        """欄の Lua の表を配布スクリプトが引き取った後、次の欄が止まっても、その次の欄は
+        元のメタテーブルの付いた表を受け取る
+
+        止まった欄の引き取りで返す記録を使い切ったまま控えへ戻したので、その次の欄には
+        関数やメタテーブルが落ちた表が渡った
+        """
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+
+        catalog = ScriptCatalog(roots=())
+        middle = _scripted(catalog, "間の配布", "obj.oy = 1")
+        put = _field(
+            'obj.setoption("saved", setmetatable({}, {__index = function() return 5 end}))'
+        )
+        read = _field('obj.ox = obj.getoption("saved").any')
+        result = _staged(put, middle, _field('error("止める")'), read, catalog=catalog)
+        assert result.x == 5

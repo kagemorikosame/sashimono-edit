@@ -22,7 +22,11 @@ from PySide6.QtGui import QImage
 
 from sashimono.compat.aviutl.embedded import has_embedded
 from sashimono.compat.aviutl.objapi import DrawCall
-from sashimono.compat.aviutl.report import global_report, start_field_lua_origin
+from sashimono.compat.aviutl.report import (
+    field_lua_origin,
+    global_report,
+    start_field_lua_origin,
+)
 from sashimono.core.commands.fixed import PICTURE_FIXED
 from sashimono.core.model import (
     AnimatedValue,
@@ -1250,12 +1254,16 @@ class FrameRenderer:
             # 許さない（配布スクリプトから任意のメモリや DLL に触れられるため） 何が走らずに
             # 素通しになったのかを、スクリプトの名前で数えて残す 何本も積んだときも数えるのは
             # 走らなかった物だけ 走った物まで数えると、どれを直せばよいか分からない
-            for effect in failed:
-                entry = script_catalog().get(effect.kind)
-                label = entry.label if entry is not None else effect.kind
-                global_report.note_missing(
-                    f"シーンチェンジのスクリプトが走らない（素通し）: {label}"
-                )
+            # 前のフレームの欄の Lua の値を持ち越した配布スクリプトは、走らないかを画素で
+            # 決められる 走らなかった数も欄の Lua の出どころにし、絵を送らない人の所では
+            # ほかの道と同じく AI へ渡さない
+            with field_lua_origin(stage.ran_from_field_lua):
+                for effect in failed:
+                    entry = script_catalog().get(effect.kind)
+                    label = entry.label if entry is not None else effect.kind
+                    global_report.note_missing(
+                        f"シーンチェンジのスクリプトが走らない（素通し）: {label}"
+                    )
             return False
         outer = self._compositor
         full = Placement(0.0, 0.0, float(outer.width), float(outer.height))

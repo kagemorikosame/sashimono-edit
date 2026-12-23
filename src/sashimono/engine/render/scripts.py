@@ -48,6 +48,7 @@ from sashimono.compat.aviutl.runtime import (
     acquire_runtime,
     blank_image,
     release_runtime,
+    remap_dropped,
 )
 from sashimono.core.commands.fixed import TRANSFORM_EFFECT_KIND
 from sashimono.core.model import AnimatedValue, Clip, Effect, GeneratedSource, ParamValue
@@ -202,6 +203,8 @@ class ScriptStage:
         #: 関数を後の配布スクリプトが呼び、DLL を読まない決まりを回って届く 分けても欄の Lua
         #: どうしは同じランタイムなので、AviUtl2 と同じく大域変数を次のコマへ持ち越せる
         self._field_runtime: LuaScriptRuntime | None = None
+        #: 前の 1 回（:meth:`_run`）の結果が欄の Lua の影響を受けたか（:attr:`ran_from_field_lua`）
+        self._ran_from_field_lua = False
         self._closed = False
         # 共通処理のファイル（.mod2）はスクリプトと同じ場所に置かれている
         self._runtime.set_roots(catalog.roots)
@@ -290,6 +293,15 @@ class ScriptStage:
         """外した物を戻す 走った方が同じ名前へ置き直した物は、そちらを残す"""
         for key, value in hidden.items():
             state.options.setdefault(key, value)
+
+    @property
+    def ran_from_field_lua(self) -> bool:
+        """前に走らせた 1 回の結果（走らなかった効果を含む）が作品の欄の Lua の影響を受けたか
+
+        呼ぶ側が走らなかった物を記録に書くときに、欄の Lua の出どころにするかを決める
+        ランタイムの中の出どころは走り終えると外れるので、ここで覚えて渡す
+        """
+        return self._ran_from_field_lua
 
     def _field_lua(self) -> LuaScriptRuntime:
         """作品の欄に書いた Lua を走らせるランタイム DLL のモジュールを読まない"""
@@ -479,6 +491,8 @@ class ScriptStage:
                             global_report.note_missing(FIELD_LUA_UNCOPIED)
                         failed.append(effect)
                         continue
+                    #: 引き取る前の落とした物の記録 止まったら控えと一緒に戻す
+                    kept = list(dropped)
                     hidden = self._hand_options(state, self._field_lua(), dropped)
                     if hidden is None:
                         with field_lua_origin():
@@ -500,8 +514,10 @@ class ScriptStage:
                         # options は控えの写しに替わった 落とした物の記録が指す表も写しへ
                         # 付け替える 元の表のままだと、写し戻すときに対応する表が見つからず、
                         # 配布スクリプトが置いた関数を足し直せない
-                        for record in dropped:
-                            record.remap(partial(_copied, seens=seens))
+                        # 走らせる前に引き取った記録も戻す 写し戻したときに使い切った記録が
+                        # 無いと、戻した表を次の欄が引き取っても関数やメタテーブルを足せない
+                        dropped[:] = kept
+                        remap_dropped(dropped, partial(_copied, seens=seens))
                         # 戻して手放した描画の絵は持つ量から外す 戻した後も持つ絵は外さない
                         release_pixels(dropped_images, _held_images(state))
                         failed.append(effect)
@@ -544,6 +560,9 @@ class ScriptStage:
                     failed.append(effect)
                 _note_requests(state, slots, ran)
 
+        # 欄の Lua を走らせたか、配布スクリプトのランタイムが前のフレームの欄の Lua の出どころを
+        # 持ち越していれば、どれが走らなかったかも画素で決められる
+        self._ran_from_field_lua = handed or self._runtime.carries_field_lua
         draws = state.result()
         orders = tuple(_ordered(pending, call.effects, slots) for call in draws)
         return draws, tuple(failed), orders

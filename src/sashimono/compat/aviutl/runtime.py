@@ -44,7 +44,15 @@ from sashimono.compat.aviutl.report import (
     global_report,
 )
 
-__all__ = ["FOREIGN", "Dropped", "LuaError", "LuaScriptRuntime", "ScriptResult", "lua_available"]
+__all__ = [
+    "FOREIGN",
+    "Dropped",
+    "LuaError",
+    "LuaScriptRuntime",
+    "ScriptResult",
+    "lua_available",
+    "remap_dropped",
+]
 
 #: 1 回の実行に許す命令数 超えたら打ち切る
 #:
@@ -129,10 +137,21 @@ class Dropped:
     #: 食い違う
     links: list[tuple[Any, Any]]
 
-    def remap(self, mapping: Callable[[Any], Any]) -> None:
-        """受け取った側の写しを ``mapping`` で置き換える（止まった欄を控えへ戻したとき）"""
-        self.copy = mapping(self.copy)
-        self.links[:] = [(original, mapping(copy)) for original, copy in self.links]
+
+def remap_dropped(dropped: list[Dropped], mapping: Callable[[Any], Any]) -> None:
+    """記録の受け取った側の写しを ``mapping`` で置き換える（止まった欄を控えへ戻したとき）
+
+    同じ写しの記録は ``links`` を分け合うので、``links`` は一覧ごとに 1 度だけ付け替える
+    記録ごとに付け替えると、記録の数と一覧の長さの積だけ引き、子の表の多い options で
+    止まった欄を戻すたびに遅くなる
+    """
+    done: set[int] = set()
+    for record in dropped:
+        record.copy = mapping(record.copy)
+        if id(record.links) in done:
+            continue
+        done.add(id(record.links))
+        record.links[:] = [(original, mapping(copy)) for original, copy in record.links]
 
 
 #: 表の同じさで番号を引く関数を作る関数と、メタテーブルを通さずに読み書きする関数
@@ -777,6 +796,11 @@ class LuaScriptRuntime:
                     self.reset()
         return ScriptResult(draws=state.result(), state=state)
 
+    @property
+    def carries_field_lua(self) -> bool:
+        """作品の欄の Lua の出どころを持ち越しているか（:meth:`reset` まで後の実行に印を付ける）"""
+        return self._carries_field_lua
+
     def copy_tables(self, values: list[Any], seens: list[Any] | None = None) -> list[Any] | None:
         """このランタイムの Lua の表を中身ごと写した並び ほかはそのまま（:data:`_RAW_RESTORE`）
 
@@ -835,9 +859,13 @@ class LuaScriptRuntime:
                     self._adopt(value, source, numbering, memo, found, links, 0) for value in values
                 ]
                 returned = [record for record in dropped if record.owner is self]
-                resolve = self._resolver(numbering, memo)
+                own = self._numbering()
+                resolve = self._resolver(numbering, memo, own)
+                #: 付け替えたメタテーブル（元のメタテーブルの番号ごと） 同じメタテーブルを
+                #: 分け合う表どうしは、付け替えた後も 1 つのメタテーブルを分け合う
+                metatables: dict[int, Any] = {}
                 for record in returned:
-                    self._refill(record, numbering, memo, resolve)
+                    self._refill(record, numbering, memo, resolve, (own, metatables))
             except Exception:
                 # 深さ（:class:`_TooDeepError`）や Lua のメモリの上限 欠けた写しは渡さない
                 return None
@@ -846,13 +874,13 @@ class LuaScriptRuntime:
         return adopted
 
     def _resolver(
-        self, numbering: Any, memo: dict[int, Any]
+        self, numbering: Any, memo: dict[int, Any], own: Any
     ) -> Callable[[Any, list[tuple[Any, Any]]], Any]:
         """元の表を、いま写し戻した先の表へ引く関数 写し戻していない物は元のまま返す
 
         元の表 → 前に写した写し（``links``） → いまの写しの覚え（``memo``）の順に引く
+        ``own`` はこのランタイムの表に番号を振る関数（:data:`_IDENTITY`）
         """
-        own = self._numbering()
         tables: dict[int, dict[int, Any]] = {}
 
         def resolve(value: Any, links: list[tuple[Any, Any]]) -> Any:
@@ -884,10 +912,12 @@ class LuaScriptRuntime:
         numbering: Any,
         memo: dict[int, Any],
         resolve: Callable[[Any, list[tuple[Any, Any]]], Any],
+        metatables: tuple[Any, dict[int, Any]],
     ) -> None:
         """前に落とした物を、写し戻した表へ足し直す 写し戻していない表なら何もしない
 
-        対のキーと値、メタテーブルの中の表は、写し戻した先の表へ付け替える
+        対のキーと値、メタテーブルの中の表は、写し戻した先の表へ付け替える ``metatables`` は
+        このランタイムの表に番号を振る関数と、付け替えたメタテーブルの覚え
         """
         try:
             number = numbering(record.copy)
@@ -902,7 +932,13 @@ class LuaScriptRuntime:
             if self._raw_get(target, key) is None:
                 self._raw_set(target, key, resolve(item, record.links))
         if record.metatable is not None and self._get_metatable(target) is None:
-            self._set_metatable(target, self._remapped_metatable(record, resolve))
+            own, remapped = metatables
+            number = own(record.metatable)
+            metatable = remapped.get(number)
+            if metatable is None:
+                metatable = self._remapped_metatable(record, resolve)
+                remapped[number] = metatable
+            self._set_metatable(target, metatable)
 
     def _remapped_metatable(
         self, record: Dropped, resolve: Callable[[Any, list[tuple[Any, Any]]], Any]
@@ -912,6 +948,7 @@ class LuaScriptRuntime:
         付け替える物が無ければ元のメタテーブルのまま（ほかの表と分け合うメタテーブルの同じさを
         保つ） 付け替えるときは浅く写した新しい表にする 元を書き換えると、同じメタテーブルを
         持つ写し戻していない表まで指す先が変わる 付け替えるのはメタテーブルの直下だけ
+        同じ元のメタテーブルは 1 度だけ付け替え、結果を分け合う（:meth:`_refill`）
         """
         metatable = record.metatable
         entries = [
