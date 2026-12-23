@@ -517,6 +517,24 @@ class EditorHost(Protocol):
         ...
 
     @property
+    def allows_field_lua(self) -> bool:
+        """道具が作品の欄の Lua（``lua_script``）の本文を置く・書き換えるのを許すか（#594）
+
+        画面は本人の設定（:attr:`~sashimono.ui.workspace.Preferences.ai_field_lua` 既定は切）、
+        CLI は打った人が ``--allow-field-lua`` を付けたときだけ 許しても、置いた本文は
+        :mod:`sashimono.ai.field_lua` の記録に残る
+        """
+        ...
+
+    @property
+    def field_lua_refusal(self) -> str:
+        """許さないときの断りの文（``tr_later`` の印付き） 許し方を受け口ごとに案内する
+
+        画面は設定の項目、CLI は引数 同じ文にすると、CLI を打つ人が設定画面を探し回る
+        """
+        ...
+
+    @property
     def splits_media(self) -> bool:
         """動画の映像と音声を別のトラックへ分けて置くか 音声が何本もあれば音ごとに分ける
         （本人の設定 :attr:`~sashimono.ui.workspace.Preferences.media_split`）

@@ -170,6 +170,8 @@
     "8 枚（場面の中の動きを拾う）": "8 frames (catches motion within a scene)",
     "AI が {destination} へ送るたびに、いつ・どの道具で・何を何件送ったかをこの機械に残す 中身（字幕の文・絵・場所）は残さない 残すのは {keep_days} 日まで 最後に送った物の中身は、アプリを閉じるまで下の「送った物を見る」で確かめられる": "Each time the AI sends data to {destination}, this machine records when, with which tool, and what kind and how many items were sent. Contents (subtitle text, images, locations) are not recorded. Records are kept for {keep_days} days. The contents of the last send can be checked with \"View sent data\" below until you close the app.",
     "AI がグループを解く前に聞く": "Ask before the AI ungroups",
+    "AI が作品の欄の Lua を書くのを許す": "Allow AI to write field Lua in the project",
+    "AI アシスタントと外の AI（MCP・HTTP）が、スクリプト制御（lua_script）の本文を置いたり書き換えたりするのを許す 欄の Lua は合成した画面の画素を読めるコードで、描くたびに走る 切のときは、本文は人が設定パネルで書き、AI は人が書いた本文を写す・動かす・切り替えるだけにする 入れても、AI が置いた本文は設定の置き場の ai_field_lua.json に日時と一緒に残る": "Let the AI assistant and external AI (MCP, HTTP) place or rewrite the body of a script control (lua_script). Field Lua is code that can read the pixels of the composited picture and runs on every frame drawn. When off, a person writes the body in the settings panel, and the AI can only copy, move or toggle bodies a person wrote. Even when on, every body the AI places is recorded with the time in ai_field_lua.json in the settings folder.",
     "AI がナレーションに使う声 〔声の一覧を読む〕でエンジンの声を並べてから選ぶ 声ごとに規約が違う（企業での利用や非商用だけの声がある）ので〔規約を見る〕で確かめる": "Voice the AI uses for narration. Click [Load Voice List] to list the engine's voices, then choose one. Terms differ by voice (some cover corporate use, some are non-commercial only), so check them with [View Terms].",
     "AI がナレーションの声を選んでよい": "Let the AI choose the narration voice",
     "AI が仕上がりを直す回数": "Times the AI fixes the result",

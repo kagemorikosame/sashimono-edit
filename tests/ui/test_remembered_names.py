@@ -151,6 +151,9 @@ PROJECT_SIDE = {
     "splits_media",
     # 詰めるときの本人の設定（#413） 返すのは真偽だけ
     "ripple_follows_layers",
+    # 欄の Lua を許すか（#594） 返すのは真偽と、決まった断りの文だけ
+    "allows_field_lua",
+    "field_lua_refusal",
     # 起こしの様子（#413） 返すのは真偽と待つ関数だけで、名前は transcription_status の知らせに出る
     "transcribing",
     "transcription_waiter",

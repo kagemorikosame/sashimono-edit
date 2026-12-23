@@ -22,6 +22,7 @@ from typing import NoReturn
 
 import av
 
+from sashimono.ai.field_lua import REFUSED_WITHOUT_FLAG
 from sashimono.ai.host import CompatReport, ToolError, ViewState, reason_of
 from sashimono.ai.sheet import SheetLayout
 from sashimono.ai.sound_graph import SoundGraph
@@ -98,8 +99,12 @@ class HeadlessHost:
         path: Path | None = None,
         preferences: Preferences | None = None,
         cache: CacheStore | None = None,
+        allow_field_lua: bool = False,
     ) -> None:
         self._preferences = preferences if preferences is not None else Preferences()
+        #: 打った人が ``--allow-field-lua`` を付けたか 画面の設定（``ai_field_lua``）は見ない
+        #: CLI は人が打つ事も多く、設定を入れた機械では、引数の JSON に紛れた本文まで黙って通る
+        self._allow_field_lua = allow_field_lua
         self._document = Document(project, sound_history=history_seconds)
         #: 開いた（か作った）ときの作品 変えたかはこれと同一性で比べる（画面と同じ）
         self._saved = project
@@ -319,6 +324,14 @@ class HeadlessHost:
     @property
     def ripple_follows_layers(self) -> bool:
         return self._preferences.ripple_layers
+
+    @property
+    def allows_field_lua(self) -> bool:
+        return self._allow_field_lua
+
+    @property
+    def field_lua_refusal(self) -> str:
+        return REFUSED_WITHOUT_FLAG
 
     @property
     def splits_media(self) -> bool:

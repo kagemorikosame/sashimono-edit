@@ -77,6 +77,7 @@ from sashimono.ai.auto_fix import (
     raise_cap,
     redoable_limiters,
 )
+from sashimono.ai.field_lua import REFUSED_BY_PREFERENCE
 from sashimono.ai.host import (
     UNSAVED_REFUSAL,
     CompatReport,
@@ -5170,6 +5171,14 @@ class MainWindow(QMainWindow):
     @property
     def ripple_follows_layers(self) -> bool:
         return self._preferences.ripple_layers
+
+    @property
+    def allows_field_lua(self) -> bool:
+        return self._preferences.ai_field_lua
+
+    @property
+    def field_lua_refusal(self) -> str:
+        return REFUSED_BY_PREFERENCE
 
     @property
     def splits_media(self) -> bool:

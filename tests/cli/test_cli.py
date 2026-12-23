@@ -735,3 +735,44 @@ class TestTheTwoEntrances:
         monkeypatch.setattr(cli_package, "main", wrong)
         monkeypatch.setattr(mcp_relay, "main", lambda: 7)
         assert app.main(["Sashimono.exe", app.MCP_FLAG]) == 7
+
+
+class TestFieldLuaFlag:
+    """CLI は --allow-field-lua を付けたときだけ欄の Lua の本文を置く（#594 PR #649）"""
+
+    #: 画面の画素を読む欄の Lua
+    READER = 'local c = obj.getpixel(0, 0, "frm")\nobj.ox = c'
+
+    def _add(self, cli: Run, path: Path, *extra: str) -> Outcome:
+        listed = cli("run", path, "list_clips")
+        assert listed.status == "ok", listed.message
+        assert isinstance(listed.value, dict)
+        clip = str(listed.value["clips"][0]["clip_id"])
+        arguments = {"clip_id": clip, "kind": "lua_script", "params": {"source": self.READER}}
+        return cli("run", path, "add_effect", "--args", json.dumps(arguments), *extra)
+
+    def test_without_the_flag_it_refuses_and_names_the_flag(self, cli: Run, with_gap: Path) -> None:
+        """付けずに打つと断り、作品は書かない 断りの文に付ける引数を書く
+
+        書かないと、打った人は設定画面を探し回るか、AI 向けの断りだと思って諦める
+        """
+        before = with_gap.read_bytes()
+        outcome = self._add(cli, with_gap, "--overwrite")
+        assert outcome.status != "ok"
+        assert "--allow-field-lua" in outcome.message
+        assert with_gap.read_bytes() == before
+
+    def test_with_the_flag_it_places_the_body_and_records_it(
+        self, cli: Run, with_gap: Path
+    ) -> None:
+        """付けて打つと置いて書き、置いた本文を記録に残す
+
+        通らないと CLI から欄の Lua を置く手が無く、記録が無いと誰が本文を書いたかを後で追えない
+        """
+        from sashimono.ai.field_lua import field_lua_records, field_lua_sources
+
+        outcome = self._add(cli, with_gap, "--overwrite", "--allow-field-lua")
+        assert outcome.status == "ok", outcome.message
+        assert field_lua_sources(load_project(with_gap)) == {self.READER}
+        (entry,) = field_lua_records()
+        assert [body["text"] for body in entry["bodies"]] == [self.READER]

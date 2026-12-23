@@ -6,11 +6,12 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import pytest
 
-from sashimono.ai.field_lua import field_lua_sources
+from sashimono.ai.field_lua import field_lua_records, field_lua_sources, record_field_lua
 from sashimono.ai.host import ToolError
 from sashimono.ai.operations import find_operation
 from sashimono.core.commands import AddEffect
@@ -72,3 +73,59 @@ def test_ai_can_copy_a_body_the_person_placed(host: FakeHost) -> None:
     run(host, "duplicate_clips", clip_ids=[str(clip.id)], at_frame=400)
     run(host, "set_effect_enabled", clip_id=str(clip.id), effect_id=str(effect.id), enabled=False)
     assert field_lua_sources(host.document.project) == {_READER}
+
+
+def test_the_refusal_tells_how_to_allow_it(host: FakeHost) -> None:
+    """断りの文に設定の項目の名前を書く 書かないと、AI に Lua を書かせたい人が許し方を探せない"""
+    clip = str(_clip(host.document.project).id)
+    with pytest.raises(ToolError, match="AI が作品の欄の Lua を書くのを許す"):
+        run(host, "add_effect", clip_id=clip, kind=SCRIPT_CONTROL_KIND, params={"source": _READER})
+    assert not field_lua_records()
+
+
+def test_when_allowed_the_ai_places_a_body_and_it_is_recorded(host: FakeHost) -> None:
+    """設定で許した受け口では置ける 置いた本文と書き換えた本文は記録に残る
+
+    置けないと AI に Lua を任せたい人が使えず、記録が無いと誰が本文を書いたかを後で追えない
+    """
+    host.field_lua = True
+    clip = str(_clip(host.document.project).id)
+    added = run(
+        host, "add_effect", clip_id=clip, kind=SCRIPT_CONTROL_KIND, params={"source": _READER}
+    )
+    rewritten = _READER + "\nobj.oy = 1"
+    run(
+        host,
+        "set_param",
+        clip_id=clip,
+        effect_id=added["effect_id"],
+        name="source",
+        value=rewritten,
+    )
+    assert field_lua_sources(host.document.project) == {rewritten}
+    records = field_lua_records()
+    assert [[body["text"] for body in entry["bodies"]] for entry in records] == [
+        [_READER],
+        [rewritten],
+    ]
+    assert all(entry["at"] and entry["label"] for entry in records)
+
+
+def test_copying_a_body_is_not_recorded(host: FakeHost) -> None:
+    """許したときも、作品に既にある本文を写すだけなら記録に足さない 足すと記録が写しで埋まる"""
+    host.field_lua = True
+    clip = _clip(host.document.project)
+    host.document.execute(
+        AddEffect(clip.id, registry.require(SCRIPT_CONTROL_KIND).create(source=_READER))
+    )
+    run(host, "duplicate_clips", clip_ids=[str(clip.id)], at_frame=400)
+    assert not field_lua_records()
+
+
+def test_a_record_that_cannot_be_written_does_not_stop_the_edit(
+    host: FakeHost, tmp_path: Path
+) -> None:
+    """記録を書けなくても編集は通す 当てた後に止めると、変わった作品を道具が失敗と返す"""
+    blocked = tmp_path / "置けない"
+    blocked.write_text("ファイル", encoding="utf-8")
+    assert record_field_lua("ラベル", [_READER], path=blocked / "記録.json") is False

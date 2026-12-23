@@ -4,7 +4,8 @@
   "name": "English",
   "version": "0.2.9",
   "messages": {
-    "欄の Lua（lua_script）の本文は AI からは置けません 画面の画素を読めるコードなので、本文は人が設定パネルで書いてください": "The body of a field Lua (lua_script) can't be placed by AI. It is code that can read the picture on screen, so please write the body yourself in the settings panel",
+    "欄の Lua（lua_script）の本文は AI からは置けません 画面の画素を読めるコードなので、本文は人が設定パネルで書いてください AI に書かせるときは、本人が 表示 → 設定… の「AI が作品の欄の Lua を書くのを許す」を入れます": "The body of a field Lua (lua_script) can't be placed by AI. It is code that can read the picture on screen, so please write the body yourself in the settings panel. To let AI write it, turn on \"Allow AI to write field Lua in the project\" under View → Settings…",
+    "欄の Lua（lua_script）の本文は --allow-field-lua を付けたときだけ置けます 画面の画素を読めるコードなので、置いてよい本文かを確かめてから付けて打ち直してください": "The body of a field Lua (lua_script) can be placed only with --allow-field-lua. It is code that can read the picture on screen, so check that the body is safe to place, then run the command again with that option",
     "ナレーションの録音は効果音に使えません 効果音の素材を選んでください": "Narration recordings can't be used as sound effects. Choose sound effect media",
     "効果音に使えるのは {seconds} 秒以下の音です": "Sound effects must be {seconds} s or shorter",
     "映像のある素材は効果音に使えません 音だけの素材を選んでください": "Media with video can't be used as sound effects. Choose audio-only media",

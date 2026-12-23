@@ -1562,6 +1562,19 @@ class PreferencesDialog(QDialog):
         )
         form.addRow(self._ai_ask_before_ungroup)
 
+        self._ai_field_lua = QCheckBox(tr("AI が作品の欄の Lua を書くのを許す"), self)
+        self._ai_field_lua.setChecked(preferences.ai_field_lua)
+        self._ai_field_lua.setToolTip(
+            tr(
+                "AI アシスタントと外の AI（MCP・HTTP）が、スクリプト制御（lua_script）の本文を"
+                "置いたり書き換えたりするのを許す 欄の Lua は合成した画面の画素を読めるコードで、"
+                "描くたびに走る 切のときは、本文は人が設定パネルで書き、AI は人が書いた本文を"
+                "写す・動かす・切り替えるだけにする 入れても、AI が置いた本文は設定の置き場の "
+                "ai_field_lua.json に日時と一緒に残る"
+            )
+        )
+        form.addRow(self._ai_field_lua)
+
         self._ai_auto_approve = QCheckBox(tr("〔変更を自動で承認〕を入れた状態で始める"), self)
         self._ai_auto_approve.setChecked(preferences.ai_auto_approve)
         self._ai_auto_approve.setToolTip(
@@ -2428,6 +2441,7 @@ class PreferencesDialog(QDialog):
             ai_ask_questions=self._ai_ask_questions.isChecked(),
             ai_plan_first=self._ai_plan_first.isChecked(),
             ai_ask_before_ungroup=self._ai_ask_before_ungroup.isChecked(),
+            ai_field_lua=self._ai_field_lua.isChecked(),
             ai_auto_approve=self._ai_auto_approve.isChecked(),
             ai_external_access=self._ai_external_access.isChecked(),
             ai_external_auto_approve=self._ai_external_auto_approve.isChecked(),
