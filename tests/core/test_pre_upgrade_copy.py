@@ -97,9 +97,10 @@ class TestThePreUpgradeCopy:
             status = real_fstat(descriptor)
             return _OtherGroup(status) if status.st_ino == inode else status
 
-        monkeypatch.setattr(os, "fstat", other_group)
-        copy = keep_pre_upgrade_copy(path)
-        monkeypatch.undo()
+        # 差し替えはこの中だけ戻す undo() は利用者の置き場を一時の所へ向けた設定まで戻す
+        with monkeypatch.context() as patched:
+            patched.setattr(os, "fstat", other_group)
+            copy = keep_pre_upgrade_copy(path)
         assert copy is not None
         assert stat.S_IMODE(copy.stat().st_mode) == 0o600
         assert copy.read_text(encoding="utf-8") == text
@@ -124,6 +125,24 @@ def _with_fill() -> Project:
 
 class TestTheVersionBeingWritten:
     """写しが要るかは、一番低い版でなく書く版と比べて決める（#593 #650 #652 と同じ所）"""
+
+    def test_an_unreadable_project_is_not_taken_as_new(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """壊れると、在る作品の形式を読めない時に「古くない」と読み、写しを取らずに 12 で上書き
+        する 無い所（新しい保存）だけが写しの要らない所"""
+        path = tmp_path / "作品.sme"
+        assert keep_pre_upgrade_copy(path, writing=project_version(_with_fill())) is None
+        _written(path, FORMAT_VERSION)
+
+        def unreadable(*_args: object, **_options: object) -> bytes:
+            raise PermissionError(13, "読めない")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(serialize, "read_bounded", unreadable)
+            with pytest.raises(PermissionError):
+                keep_pre_upgrade_copy(path, writing=project_version(_with_fill()))
+        assert not (tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}").exists()
 
     def test_the_version_follows_what_the_project_uses(self) -> None:
         """壊れると、単色化の効き方を足した作品を書く版が分からず、11 を 12 で上書きする時を
@@ -321,10 +340,10 @@ class TestTheCopyTakenBeforeAnAiSave:
             status = real_fstat(descriptor)
             return _GroupOnly(status) if status.st_ino == inode else status
 
-        monkeypatch.setattr(os, "fstat", group_only)
-        with pin_folder(tmp_path.resolve()):
+        # 差し替えはこの中だけ戻す undo() は利用者の置き場を一時の所へ向けた設定まで戻す
+        with monkeypatch.context() as patched, pin_folder(tmp_path.resolve()):
+            patched.setattr(os, "fstat", group_only)
             placed = keep_pre_upgrade_of_approved(path, expect_now(path))
-        monkeypatch.undo()
         assert placed == copy
         # 置いた写しの権限は、使い捨ての写しの物ではなく元の作品の物
         assert stat.S_IMODE(copy.stat().st_mode) == 0o040

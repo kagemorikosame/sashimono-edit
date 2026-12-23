@@ -69,6 +69,7 @@ from sashimono.core.io.serialize import (
     SUFFIX,
     ProjectFileError,
     json_text,
+    keep_pre_upgrade_copy,
     load_project,
     project_version,
     save_project,
@@ -414,6 +415,20 @@ def _plan_target_checked(raw: Path, *, overwrite: bool, dry_run: bool) -> _Targe
     return target
 
 
+def _keep_pre_upgrade_of_link(path: Path, expect: Expected, writing: int) -> None:
+    """書く先がリンクのとき、前の版で開ける写しを、リンクの行き先の中身から本体より先に取る
+
+    --overwrite はリンクを辿らずにリンクごと替える（行き先のファイルには書かない） 許した物と
+    同じ物の手から写す道（:func:`keep_pre_upgrade_of_approved`）はリンクを開かずに断るので、
+    そのままではリンクの書く先を上書きできなくなる 前の CLI と同じく、写しはリンクの行き先の
+    中身（その名前で開いていた作品）から取る 許した後にリンクが替わっていれば断る 行き先の無い
+    リンクは守る中身が無いので写さない
+    """
+    if expect_now(path).identity != expect.identity:
+        raise TargetChangedError(f"許した後に書く先が変わったので写しません: {path}")
+    keep_pre_upgrade_copy(path, writing=writing)
+
+
 def _write(host: HeadlessHost, target: _Target) -> None:
     """画面の保存と同じ書き方（書いてから名前を付ける）で書く 前の作品は横に残す"""
     expect = Expected(target.expect.identity, keep=KEPT_GENERATIONS)
@@ -421,10 +436,12 @@ def _write(host: HeadlessHost, target: _Target) -> None:
     # （画面と AI の保存と同じ） 取れなければ書かない 書いた後に取って失敗を黙ると、前の版へ
     # 戻した人が開ける写しの無いまま上書きを済ませる 書く版で比べるので、11 の作品に fill の
     # 効き方を足して 12 で書くときも取る（#593）
+    writing = project_version(host.document.project)
     try:
-        keep_pre_upgrade_of_approved(
-            target.path, expect, writing=project_version(host.document.project)
-        )
+        if target.path.is_symlink():
+            _keep_pre_upgrade_of_link(target.path, expect, writing)
+        else:
+            keep_pre_upgrade_of_approved(target.path, expect, writing=writing)
     except TargetChangedError as exc:
         raise RefusalError(f"読んだ後に書く先が変わったので書きませんでした: {exc}") from exc
     except OSError as exc:

@@ -188,13 +188,15 @@ class TestNew:
         def cannot_place(*_args: object, **_options: object) -> None:
             raise OSError(36, "名前が長すぎる")
 
-        monkeypatch.setattr(pre_upgrade, "copy_atomic", cannot_place)
-        outcome = cli("new", path, "--overwrite")
+        # 差し替えはこの中だけ戻す undo() は利用者の置き場を一時の所へ向けた設定まで戻し、
+        # 後の保存が本物の置き場へ書く
+        with monkeypatch.context() as patched:
+            patched.setattr(pre_upgrade, "copy_atomic", cannot_place)
+            outcome = cli("new", path, "--overwrite")
         assert outcome.status != "ok"
         assert "前の版で開ける写し" in outcome.message
         assert "-o" in outcome.message
         assert path.read_text(encoding="utf-8") == old_format
-        monkeypatch.undo()
         outcome = cli("new", path, "--overwrite")
         assert outcome.status == "ok", outcome.message
         copy = path.with_name(path.name + serialize.PRE_UPGRADE_SUFFIX)
@@ -223,6 +225,27 @@ class TestNew:
         assert json.loads(made.read_text(encoding="utf-8"))["version"] == 12
         copy = made.with_name(made.name + serialize.PRE_UPGRADE_SUFFIX)
         assert copy.read_text(encoding="utf-8") == eleven
+
+    def test_overwriting_a_link_keeps_the_copy_and_replaces_the_link(
+        self, cli: Run, work: Path
+    ) -> None:
+        # --overwrite はリンクを辿らずにリンクごと替える 壊れると、写しを取る所でリンクを開けずに
+        # 断り、前は上書きできたリンクの書く先へ書けなくなる 写しはリンクの行き先の中身から取る
+        real = work / "本物.sme"
+        old_format = json.dumps({"format": "sashimono-project", "version": 10})
+        real.write_text(old_format, encoding="utf-8")
+        link = work / "リンク.sme"
+        try:
+            link.symlink_to(real)
+        except OSError:
+            pytest.skip("リンクを作れない（Windows の権限）")
+        outcome = cli("new", link, "--overwrite")
+        assert outcome.status == "ok", outcome.message
+        assert not link.is_symlink()
+        assert json.loads(link.read_text(encoding="utf-8"))["version"] == serialize.FORMAT_VERSION
+        assert real.read_text(encoding="utf-8") == old_format
+        copy = link.with_name(link.name + serialize.PRE_UPGRADE_SUFFIX)
+        assert copy.read_text(encoding="utf-8") == old_format
 
     def test_a_dry_run_writes_nothing(self, cli: Run, work: Path) -> None:
         # 試しに打っただけでファイルができると、次の本番の new が上書きで断られる
