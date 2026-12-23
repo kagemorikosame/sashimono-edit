@@ -126,6 +126,28 @@ def _with_fill() -> Project:
 class TestTheVersionBeingWritten:
     """写しが要るかは、一番低い版でなく書く版と比べて決める（#593 #650 #652 と同じ所）"""
 
+    def test_an_overwrite_that_keeps_the_version_needs_no_scratch_space(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """壊れると、版を上げない上書き（いつもの保存）でも先に一時の所へ作品を丸ごと写し、一時の
+        所に空きが無いだけで AI と CLI の保存が止まる 版を上げる時は写せなければ止める"""
+        import errno
+
+        path = tmp_path / "作品.sme"
+        _written(path, FORMAT_VERSION)
+
+        def no_space(*_args: object, **_options: object) -> None:
+            raise OSError(errno.ENOSPC, "空きが無い")
+
+        with monkeypatch.context() as patched, pin_folder(tmp_path.resolve()):
+            patched.setattr(pre_upgrade, "copy_out_of_folder", no_space)
+            assert keep_pre_upgrade_of_approved(path, expect_now(path)) is None
+            with pytest.raises(OSError, match="空きが無い"):
+                keep_pre_upgrade_of_approved(
+                    path, expect_now(path), writing=project_version(_with_fill())
+                )
+        assert not (tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}").exists()
+
     def test_an_unreadable_project_is_not_taken_as_new(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -285,7 +307,8 @@ class TestTheCopyTakenBeforeAnAiSave:
     def test_a_project_over_the_limit_is_refused_before_copying(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # 壊れると、作品と名乗る巨大なファイルを丸ごと使い捨ての所へ写してから断る
+        # 壊れると、作品と名乗る巨大なファイルを丸ごと使い捨ての所へ写してから断る 版の照合を
+        # 写す前にするので、上限を超えた物は使い捨ての所へ何も写さずに断る
         path, copy, _text = self._old(tmp_path)
         monkeypatch.setattr(pre_upgrade, "PROJECT_SIZE_LIMIT", 8)
         copied: list[Path] = []
@@ -298,8 +321,7 @@ class TestTheCopyTakenBeforeAnAiSave:
         monkeypatch.setattr(pre_upgrade, "copy_out_of_folder", watched)
         with pin_folder(tmp_path.resolve()), pytest.raises(OSError, match="形式"):
             keep_pre_upgrade_of_approved(path, expect_now(path))
-        assert copied
-        assert not any(item.exists() for item in copied)
+        assert copied == []
         assert not copy.exists()
 
     def test_a_project_without_a_version_gets_the_copy(self, tmp_path: Path) -> None:

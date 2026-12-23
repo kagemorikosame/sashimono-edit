@@ -24,8 +24,10 @@
 
 from __future__ import annotations
 
+import os
 import tempfile
 from pathlib import Path
+from typing import BinaryIO
 
 from sashimono.core.i18n import tr
 from sashimono.core.io.atomic import (
@@ -37,15 +39,39 @@ from sashimono.core.io.atomic import (
     find_same_copy,
     verify_folder,
 )
-from sashimono.core.io.folder_pin import verify_pinned
+from sashimono.core.io.bounded import read_bounded
+from sashimono.core.io.folder_pin import folder_of, verify_pinned
 from sashimono.core.io.serialize import (
     FORMAT_VERSION,
     PRE_UPGRADE_SUFFIX,
     PROJECT_SIZE_LIMIT,
     checked_older_format,
+    older_format_in,
 )
 
 __all__ = ["keep_pre_upgrade_of_approved"]
+
+
+def _approved_is_older(path: Path, approved: Expected, writing: int) -> bool:
+    """許した作品（``path``）が書く版 ``writing`` より古い形式か 一時の所を使わずに確かめる
+
+    押さえたフォルダの手から開き、読む前と読んだ後の身元が許した物と同じかを照らす 違えば
+    :class:`~sashimono.core.io.atomic.TargetChangedError`
+    """
+    with folder_of(path.parent) as folder, folder.open_read(path.name) as reader:
+        _check_same(reader, approved, path)
+        raw = read_bounded(reader, PROJECT_SIZE_LIMIT)
+        # 読んでいる間の書き換えも見る 読んだ後に照らさないと、書き換えた別の版で決める
+        _check_same(reader, approved, path)
+    return older_format_in(raw, writing, path, PROJECT_SIZE_LIMIT)
+
+
+def _check_same(reader: BinaryIO, approved: Expected, path: Path) -> None:
+    """開いた物の身元が許した物と同じか 違えば :class:`TargetChangedError`"""
+    status = os.fstat(reader.fileno())
+    found = (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns)
+    if found != approved.identity:
+        raise TargetChangedError(f"許した後に中身が変わったので保存しません: {path}")
 
 
 def keep_pre_upgrade_of_approved(
@@ -64,6 +90,23 @@ def keep_pre_upgrade_of_approved(
     # 許したときのフォルダと、押さえたフォルダが同じか 違えば写しにも触らない
     verify_folder(path, approved)
     verify_pinned(path.parent)
+    # 版の照合を先にする 上げない上書き（いつもの保存）でも一時の所へ作品を丸ごと写すと、一時の所に
+    # 空きが無いだけで保存が止まる 照合は許した物と同じ物を押さえたフォルダの手から読む（名前で
+    # 読むと、差し替えた別の物の版で決める） 上げる時は下で写した中身でもう一度確かめる
+    try:
+        if not _approved_is_older(path, approved, writing):
+            return None
+    except TargetChangedError:
+        raise
+    except OSError as exc:
+        raise OSError(
+            exc.errno,
+            tr(
+                "作品の形式を確かめるために読めないので保存しません 形式が分からないと、"
+                "前の版で開ける写しが要るかを決められません: {error}",
+                error=exc,
+            ),
+        ) from exc
     with tempfile.TemporaryDirectory(
         prefix="sashimono-before-", ignore_cleanup_errors=True
     ) as scratch:

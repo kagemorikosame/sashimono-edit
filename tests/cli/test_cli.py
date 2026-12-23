@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
@@ -246,6 +247,25 @@ class TestNew:
         assert real.read_text(encoding="utf-8") == old_format
         copy = link.with_name(link.name + serialize.PRE_UPGRADE_SUFFIX)
         assert copy.read_text(encoding="utf-8") == old_format
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX の権限の話")
+    def test_the_copy_from_a_link_is_only_for_the_owner(self, cli: Run, work: Path) -> None:
+        # 壊れると、親のフォルダの権限で読める人を絞っていた行き先の作品を、元のファイルの権限の
+        # まま（ほかの人も読める）リンクの隣へ写し、絞りが外れて読めてしまう
+        hidden = work / "隠した所"
+        hidden.mkdir()
+        real = hidden / "本物.sme"
+        old_format = json.dumps({"format": "sashimono-project", "version": 10})
+        real.write_text(old_format, encoding="utf-8")
+        real.chmod(0o644)
+        hidden.chmod(0o700)
+        link = work / "リンク.sme"
+        link.symlink_to(real)
+        outcome = cli("new", link, "--overwrite")
+        assert outcome.status == "ok", outcome.message
+        copy = link.with_name(link.name + serialize.PRE_UPGRADE_SUFFIX)
+        assert copy.read_text(encoding="utf-8") == old_format
+        assert stat.S_IMODE(copy.stat().st_mode) == 0o600
 
     def test_a_dry_run_writes_nothing(self, cli: Run, work: Path) -> None:
         # 試しに打っただけでファイルができると、次の本番の new が上書きで断られる

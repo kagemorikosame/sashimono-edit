@@ -29,6 +29,7 @@ import contextlib
 import functools
 import json
 import os
+import stat
 import sys
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
@@ -54,8 +55,10 @@ from sashimono.cli.host import HeadlessHost, blank_project
 from sashimono.core.i18n import fill_later
 from sashimono.core.io.atomic import (
     KEPT_GENERATIONS,
+    CopiedOut,
     Expected,
     TargetChangedError,
+    copy_atomic,
     describe_waiting,
     expect_now,
     write_atomic,
@@ -66,10 +69,11 @@ from sashimono.core.io.pre_upgrade import keep_pre_upgrade_of_approved
 from sashimono.core.io.recovery import project_presence_dir, restore_unplaced, unplaced
 from sashimono.core.io.serialize import (
     LEGACY_SUFFIXES,
+    PRE_UPGRADE_SUFFIX,
     SUFFIX,
     ProjectFileError,
+    checked_older_format,
     json_text,
-    keep_pre_upgrade_copy,
     load_project,
     project_version,
     save_project,
@@ -423,10 +427,25 @@ def _keep_pre_upgrade_of_link(path: Path, expect: Expected, writing: int) -> Non
     そのままではリンクの書く先を上書きできなくなる 前の CLI と同じく、写しはリンクの行き先の
     中身（その名前で開いていた作品）から取る 許した後にリンクが替わっていれば断る 行き先の無い
     リンクは守る中身が無いので写さない
+
+    写しは持ち主だけが読み書きできる権限で置く 行き先の作品は、親のフォルダの権限で読める人を
+    絞っていたかもしれない 元のファイルの権限のまま隣へ置くと、その絞りが外れて読めてしまう
+    （持ち主は行き先を読めた自分なので、持ち主の読み書きだけなら広げない）
+    写す前に版を照らすので、版を上げない上書きでは何も読み写ししない
     """
     if expect_now(path).identity != expect.identity:
         raise TargetChangedError(f"許した後に書く先が変わったので写しません: {path}")
-    keep_pre_upgrade_copy(path, writing=writing)
+    try:
+        older = checked_older_format(path, writing)
+    except FileNotFoundError:
+        return
+    if not older:
+        return
+    status = path.stat()
+    owner_only = CopiedOut(b"", stat.S_IFREG | 0o600, status.st_uid, status.st_gid)
+    copy = path.with_name(path.name + PRE_UPGRADE_SUFFIX)
+    # 新しく作った仮のファイルへ写して名前を付け替える（写しの名前のリンクの先へは書かない）
+    copy_atomic(path, copy, keep_stat=True, origin=owner_only)
 
 
 def _write(host: HeadlessHost, target: _Target) -> None:

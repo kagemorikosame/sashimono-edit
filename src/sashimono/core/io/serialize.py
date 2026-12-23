@@ -84,6 +84,7 @@ __all__ = [
     "load_project",
     "media_defaults_from_json",
     "media_defaults_to_json",
+    "older_format_in",
     "project_from_dict",
     "project_to_dict",
     "project_version",
@@ -1395,10 +1396,22 @@ def checked_older_format(path: Path, writing: int = FORMAT_VERSION) -> bool:
     path = Path(path)
     with path.open("rb") as reader:
         raw = read_bounded(reader, PROJECT_SIZE_LIMIT)
-    if len(raw) > PROJECT_SIZE_LIMIT:
+    return older_format_in(raw, writing, path)
+
+
+def older_format_in(raw: bytes, writing: int, path: Path, limit: int | None = None) -> bool:
+    """読んだ中身 ``raw``（``path`` から :func:`read_bounded` で上限の 1 つ先まで読んだ物）が、
+    書く版 ``writing`` より古い形式の作品か（:func:`checked_older_format`）
+
+    作品の上限 ``limit`` を超えていれば ``OSError``（EFBIG） 読む所を呼ぶ側が選べるように分けた
+    （押さえたフォルダの手から読む AI と CLI の保存 :mod:`sashimono.core.io.pre_upgrade`）
+    """
+    if limit is None:
+        limit = PROJECT_SIZE_LIMIT
+    if len(raw) > limit:
         raise OSError(
             errno.EFBIG,
-            f"作品が大きすぎるので形式を確かめません（{PROJECT_SIZE_LIMIT >> 20} MB まで）",
+            f"作品が大きすぎるので形式を確かめません（{limit >> 20} MB まで）",
             str(path),
         )
     try:
