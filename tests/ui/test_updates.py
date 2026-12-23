@@ -21,7 +21,7 @@ from PySide6.QtWidgets import QApplication, QMainWindow
 from sashimono import __version__
 from sashimono.core.io import load_project, save_project
 from sashimono.core.io.locks import HeldLock, is_held, try_hold
-from sashimono.core.io.serialize import BASE_FORMAT_VERSION, PRE_UPGRADE_SUFFIX
+from sashimono.core.io.serialize import FORMAT_VERSION, PRE_UPGRADE_SUFFIX
 from sashimono.core.model import Project
 from sashimono.ui import updates as updates_module
 from sashimono.ui.main_window import MainWindow
@@ -958,7 +958,7 @@ class TestTheEditor:
         path = tmp_path / "作品.sme"
         save_project(Project.create(), path)
         data = json.loads(path.read_text(encoding="utf-8"))
-        data["version"] = BASE_FORMAT_VERSION - 1
+        data["version"] = FORMAT_VERSION - 1
         path.write_text(json.dumps(data), encoding="utf-8")
         window = MainWindow(load_project(path), path=path, confirm_unsaved=False)
         try:
@@ -966,8 +966,8 @@ class TestTheEditor:
         finally:
             window.close()
         copy = tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}"
-        assert json.loads(copy.read_text(encoding="utf-8"))["version"] == BASE_FORMAT_VERSION - 1
-        assert json.loads(path.read_text(encoding="utf-8"))["version"] == BASE_FORMAT_VERSION
+        assert json.loads(copy.read_text(encoding="utf-8"))["version"] == FORMAT_VERSION - 1
+        assert json.loads(path.read_text(encoding="utf-8"))["version"] == FORMAT_VERSION
 
 
 def _put_script(install: Path, relative: str, text: str = "@揺れ\n--track0:量,0,100,0\n") -> Path:

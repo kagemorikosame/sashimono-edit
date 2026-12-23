@@ -14,8 +14,8 @@ import pytest
 
 from sashimono.core.commands import Author, Document, SetStyleGuide
 from sashimono.core.io.serialize import (
-    BASE_FORMAT_VERSION,
     FORMAT_VERSION,
+    NEWEST_FORMAT_VERSION,
     ProjectFileError,
     load_project,
     project_from_dict,
@@ -158,13 +158,13 @@ class TestFile:
         （効き方の欄 #597 #598 #602 #600 #604）で上げた
         """
         data = _written(SetStyleGuide(GUIDE).apply(Project.create()))
-        assert data["version"] == BASE_FORMAT_VERSION
+        assert data["version"] == FORMAT_VERSION
         assert FORMAT_VERSION >= 10
 
     def test_a_newer_file_is_still_refused(self) -> None:
         """方針を足しても、知らない版を開かない決まりは変わらない"""
         data = _written(SetStyleGuide(GUIDE).apply(Project.create()))
-        data["version"] = FORMAT_VERSION + 1
+        data["version"] = NEWEST_FORMAT_VERSION + 1
         with pytest.raises(ProjectFileError, match="更新"):
             project_from_dict(data)
 

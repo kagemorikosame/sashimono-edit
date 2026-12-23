@@ -20,14 +20,16 @@ from sashimono.compat.aviutl.report import CompatibilityReport
 from sashimono.core.io.aliases import Alias
 from sashimono.core.io.presets import FORMAT_VERSION as PRESET_VERSION
 from sashimono.core.io.presets import Preset
-from sashimono.core.io.serialize import FORMAT_VERSION as PROJECT_VERSION
 from sashimono.core.io.serialize import (
+    FILL_FORMAT_VERSION,
+    NEWEST_FORMAT_VERSION,
     ProjectFileError,
     effect_from_json,
     effect_to_json,
     project_from_dict,
     project_to_dict,
 )
+from sashimono.core.io.serialize import FORMAT_VERSION as PROJECT_VERSION
 from sashimono.core.model import (
     AnimatedValue,
     Clip,
@@ -464,7 +466,7 @@ class TestKeepingNativeLooks:
         # 0.2.9 までの本体は効き方の欄を捨てて標準の効き方で黙って当てるので、新しい版で書く
         aviutl, _ = _mapped("グロー", GLOW)
         written = Preset(name="互換", effects=(aviutl,)).to_dict()
-        assert written["version"] == PRESET_VERSION - 1 == 4
+        assert written["version"] == 4 < PRESET_VERSION
         assert Preset.from_dict(json.loads(json.dumps(written))).effects == (aviutl,)
         # 標準の効き方だけの物は前と同じ版 前の版でもこれまでどおり読める
         assert Preset(name="標準", effects=(Effect("glow"),)).to_dict()["version"] == 1
@@ -513,11 +515,11 @@ class TestKeepingNativeLooks:
             )
         )
         written = project_to_dict(project)
-        assert written["version"] == PROJECT_VERSION - 1 == 11
+        assert written["version"] == PROJECT_VERSION == 11
         back = project_from_dict(json.loads(json.dumps(written)))
         assert back.timeline.tracks[0].clips[0].effects[0].params == aviutl.params
         with pytest.raises(ProjectFileError, match="更新"):
-            project_from_dict({**written, "version": PROJECT_VERSION + 1})
+            project_from_dict({**written, "version": NEWEST_FORMAT_VERSION + 1})
 
     def test_only_a_project_with_the_fill_manner_is_written_as_twelve(self) -> None:
         """壊れると、単色化 の AviUtl2 の効き方を使わない作品まで版 12 で書き、11 を読む本体
@@ -537,7 +539,7 @@ class TestKeepingNativeLooks:
         assert project_to_dict(holding(native_fill))["version"] == 11
         aviutl_fill = Effect("fill", params={"keep_luma": True, "manner": "aviutl"})
         written = project_to_dict(holding(aviutl_fill))
-        assert written["version"] == PROJECT_VERSION == 12
+        assert written["version"] == FILL_FORMAT_VERSION == NEWEST_FORMAT_VERSION == 12
         assert (
             project_from_dict(json.loads(json.dumps(written)))
             .scenes[0]
@@ -555,12 +557,12 @@ class TestKeepingNativeLooks:
         aviutl, _ = _mapped("ノイズ", NOISE)
         clip = Clip(timeline_start=0, duration=10, source=_square(100), effects=(aviutl,))
         written = Alias.of("互換のノイズ", clip).to_dict()
-        assert written["clip_version"] == PROJECT_VERSION - 1 == 11
+        assert written["clip_version"] == PROJECT_VERSION == 11
         assert Alias.from_dict(json.loads(json.dumps(written))).clip.effects[0].params == (
             aviutl.params
         )
         with pytest.raises(ProjectFileError, match="新しい版"):
-            Alias.from_dict({**written, "clip_version": PROJECT_VERSION + 1})
+            Alias.from_dict({**written, "clip_version": NEWEST_FORMAT_VERSION + 1})
 
 
 def _unused(kind: str, **params: Any) -> frozenset[str]:

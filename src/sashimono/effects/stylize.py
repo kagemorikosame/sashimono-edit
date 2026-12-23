@@ -577,8 +577,52 @@ uniform vec4 key_color;
 uniform float tolerance;
 uniform bool feather;
 uniform bool invert;
+uniform int manner;
+uniform float luma_range;
+uniform float chroma_range;
+
+// 輝度と色差で測るとき（AviUtl2 のカラーキー）に、その画素を抜くか
+// AviUtl2 に輝度と Cb Cr を 5 段ずつずらした升を描かせて測った（#599） 8 ビットの値を
+// 0..4096 に引き伸ばした BT.601 の Y Cb Cr で、輝度の差が 輝度範囲 より小さく、Cb と Cr の差の
+// 大きい方が 色差範囲 より小さい所だけが抜けた 範囲 0 では基準色そのものも残る（未満で比べる）
+// 色差を 2 つの差の長さで測ると、両方を同じだけずらした行が測った絵より狭く抜ける
+bool keyed(vec3 linear_rgb) {
+    vec3 c = to_srgb(linear_rgb) * 4096.0;
+    vec3 k = to_srgb(key_color.rgb) * 4096.0;
+    const vec3 Y = vec3(0.299, 0.587, 0.114);
+    float dy = dot(c - k, Y);
+    float dcb = ((c.b - k.b) - dy) / 1.772;
+    float dcr = ((c.r - k.r) - dy) / 1.402;
+    return abs(dy) < luma_range && max(abs(dcb), abs(dcr)) < chroma_range;
+}
+
+// 抜いた後の不透明度 抜いた所は 0
+float keyed_alpha(ivec2 at) {
+    ivec2 last = textureSize(u_texture, 0) - 1;
+    if (any(lessThan(at, ivec2(0))) || any(greaterThan(at, last))) return 0.0;
+    vec4 c = texelFetch(u_texture, at, 0);
+    bool removed = keyed(c.rgb);
+    if (invert) removed = !removed;
+    return removed ? 0.0 : c.a;
+}
 
 void main() {
+    if (manner == 1) {
+        // 境界補正は、残った画素の不透明度を周り 3x3 の平均にする 抜いた所と絵の外は 0 で数える
+        // AviUtl2 では直線の境の内側の 1 列が 6/9（170）、角が 4/9・7/9・8/9 になった
+        // 抜いた画素は 0 のまま（外へはにじまない）
+        ivec2 here = ivec2(gl_FragCoord.xy);
+        vec4 base = texelFetch(u_texture, here, 0);
+        float alpha = keyed_alpha(here);
+        if (feather && alpha > 0.0) {
+            float sum = 0.0;
+            for (int y = -1; y <= 1; ++y)
+                for (int x = -1; x <= 1; ++x) sum += keyed_alpha(here + ivec2(x, y));
+            alpha = sum / 9.0;
+        }
+        frag_color = vec4(base.rgb, alpha);
+        return;
+    }
     // 指定の色に近い所を抜く 近さは sRGB の 3 色の差の大きさ（0〜100）
     vec4 base = texture(u_texture, v_uv);
     float distance = length(to_srgb(base.rgb) - to_srgb(key_color.rgb)) / sqrt(3.0) * 100.0;
@@ -950,6 +994,16 @@ void main() {
 }
 """
 )
+
+
+def _color_key_unused(params: Mapping[str, ParamValue]) -> frozenset[str]:
+    """「色で抜く」の欄で出さない項目 選んだ測り方で使わない範囲は隠す
+
+    両方を出すと、どちらを動かせば抜け方が変わるのかが分からない
+    """
+    if params.get("manner") == "aviutl":
+        return frozenset({"tolerance"})
+    return frozenset({"luma_range", "chroma_range"})
 
 
 def register_stylize_effects() -> None:
@@ -1345,11 +1399,24 @@ def register_stylize_effects() -> None:
             category=tr_later("合成"),
             parameters=(
                 ColorSpec("key_color", tr_later("抜く色"), (0.0, 0.0, 0.0, 1.0)),
+                # 効き方 標準は前からの色の差（今までの作品の見た目を変えない） AviUtl2 と同じ
+                # 効き方は輝度と色差で測り、.aup2 と .exo から読んだ物が使う（#599）
+                SelectSpec(
+                    "manner",
+                    tr_later("効き方"),
+                    (("native", tr_later("標準")), ("aviutl", tr_later("AviUtl2 と同じ"))),
+                    "native",
+                ),
                 TrackSpec("tolerance", tr_later("許容範囲"), 0, 100, 10, unit="%"),
+                # 輝度と色差で測るときの範囲 8 ビットの値を 0〜4096 に引き伸ばした段で数える
+                # （AviUtl2 の 輝度範囲 と 色差範囲 と同じ数）
+                TrackSpec("luma_range", tr_later("輝度範囲"), 0, 4096, 400, step=1),
+                TrackSpec("chroma_range", tr_later("色差範囲"), 0, 4096, 400, step=1),
                 CheckSpec("feather", tr_later("境界をぼかす"), True),
                 CheckSpec("invert", tr_later("反転"), False),
             ),
             fragment_shader=_COLOR_KEY,
+            unused=_color_key_unused,
         ),
         EffectDefinition(
             kind="linear_transfer",

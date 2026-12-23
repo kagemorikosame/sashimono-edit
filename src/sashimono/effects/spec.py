@@ -135,7 +135,7 @@ class TrackSpec:
             return self.pixels
         return self.unit in PIXEL_UNITS
 
-    def scaled_at(self, value: AnimatedValue, frame: int, scale: float) -> float:
+    def scaled_at(self, value: AnimatedValue, frame: float, scale: float) -> float:
         """``frame`` の値を、合成の画素 1 つが画面の画素 ``1 / scale`` つに当たる所で使う形で返す
 
         壊れた数（NaN や無限大）は既定へ戻す 範囲では切らない 読み込んだテンプレートは

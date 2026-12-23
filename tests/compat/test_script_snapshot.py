@@ -968,11 +968,19 @@ class TestTenthReview:
     def test_a_fill_manner_that_is_not_a_word_is_saved(self) -> None:
         """壊れると、効き方の欄が文字でない（アニメーションの値・数の並び）作品を保存し直す時に
         hash できずに落ち、前は保存できた作品が保存できない"""
-        from sashimono.core.io.serialize import BASE_FORMAT_VERSION, written_version
+        from dataclasses import replace
+
+        from sashimono.core.io.serialize import FORMAT_VERSION, project_to_dict
+        from sashimono.core.model import Clip, Effect, Project
+        from sashimono.core.model.timeline import Track, TrackKind
 
         for manner in ({"static": 0}, [1, 2]):
-            effect = {"kind": "fill", "params": {"manner": manner}}
-            assert written_version({"effects": [effect]}) == BASE_FORMAT_VERSION
+            effect = Effect(kind="fill", params={"manner": manner})
+            clip = Clip(timeline_start=0, duration=10, effects=(effect,))
+            base = Project.create()
+            tracks = (Track(kind=TrackKind.VIDEO, clips=(clip,)),)
+            project = base.with_timeline(replace(base.timeline, tracks=tracks))
+            assert project_to_dict(project)["version"] == FORMAT_VERSION == 11
 
     def test_the_range_check_leaves_scenes_and_groups_to_the_drawing(self) -> None:
         """壊れると、倍速のシーンで飛ばすコマだけにある台本や、当てる相手の無い所のグループ制御の

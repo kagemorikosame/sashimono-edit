@@ -20,7 +20,6 @@ from sashimono.core.io.atomic import CopiedOut, copy_out_of_folder, expect_now
 from sashimono.core.io.folder_pin import pin_folder
 from sashimono.core.io.pre_upgrade import keep_pre_upgrade_of_approved
 from sashimono.core.io.serialize import (
-    BASE_FORMAT_VERSION,
     FORMAT_VERSION,
     PRE_UPGRADE_SUFFIX,
     checked_older_format,
@@ -42,7 +41,7 @@ class TestThePreUpgradeCopy:
         # 写しが残らないと、更新の後で前の版へ戻した人は、新しい形で上書き保存した作品を
         # 前の版で開けず、更新前の中身へも戻せない
         path = tmp_path / "作品.sme"
-        text = _written(path, BASE_FORMAT_VERSION - 1)
+        text = _written(path, FORMAT_VERSION - 1)
         copy = keep_pre_upgrade_copy(path)
         assert copy == tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}"
         assert copy.read_text(encoding="utf-8") == text
@@ -51,7 +50,7 @@ class TestThePreUpgradeCopy:
         """前に上げたときの写しは古すぎる 上げる直前の中身で書き直す"""
         path = tmp_path / "作品.sme"
         (tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}").write_text("もっと前", encoding="utf-8")
-        text = _written(path, BASE_FORMAT_VERSION - 1)
+        text = _written(path, FORMAT_VERSION - 1)
         copy = keep_pre_upgrade_copy(path)
         assert copy is not None and copy.read_text(encoding="utf-8") == text
 
@@ -79,7 +78,7 @@ class TestThePreUpgradeCopy:
         # （PR #640 の CodeRabbit の指摘） 同じ利用者ではグループの違う作品を作れないので、
         # 作品のグループだけを違うと見せて確かめる
         path = tmp_path / "作品.sme"
-        text = _written(path, BASE_FORMAT_VERSION - 1)
+        text = _written(path, FORMAT_VERSION - 1)
         path.chmod(0o644)
         inode = path.stat().st_ino
         real_fstat = os.fstat
@@ -122,7 +121,7 @@ class TestTheCopyDoesNotWriteThroughLinks:
         original = tmp_path / "素材.mp4"
         original.write_bytes(b"original")
         path = tmp_path / "作品.sme"
-        text = _written(path, BASE_FORMAT_VERSION - 1)
+        text = _written(path, FORMAT_VERSION - 1)
         copy_name = tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}"
         try:
             os.link(original, copy_name)
@@ -140,7 +139,7 @@ class TestTheCopyDoesNotWriteThroughLinks:
         folder = tmp_path / "作品"
         folder.mkdir()
         path = folder / "作品.sme"
-        _written(path, BASE_FORMAT_VERSION - 1)
+        _written(path, FORMAT_VERSION - 1)
         copy_name = folder / f"作品.sme{PRE_UPGRADE_SUFFIX}"
         try:
             copy_name.symlink_to(outside)
@@ -156,7 +155,7 @@ class TestTheCopyTakenBeforeAnAiSave:
 
     def _old(self, tmp_path: Path) -> tuple[Path, Path, str]:
         path = tmp_path / "作品.sme"
-        text = _written(path, BASE_FORMAT_VERSION - 1)
+        text = _written(path, FORMAT_VERSION - 1)
         return path, tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}", text
 
     def test_the_copy_goes_to_the_free_bak_name(self, tmp_path: Path) -> None:
@@ -310,7 +309,7 @@ class TestCheckingTheFormat:
     ) -> None:
         # 壊れると、作品と名乗る巨大なファイルの形式を確かめるだけでメモリを使い切る
         path = tmp_path / "作品.sme"
-        _written(path, BASE_FORMAT_VERSION - 1)
+        _written(path, FORMAT_VERSION - 1)
         monkeypatch.setattr(serialize, "PROJECT_SIZE_LIMIT", 8)
         with pytest.raises(OSError, match="大きすぎる"):
             checked_older_format(path)

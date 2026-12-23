@@ -24,7 +24,7 @@ from sashimono.core.commands.fixed import with_fixed_items
 from sashimono.core.commands.preset import PresetOptions
 from sashimono.core.io.aliases import Alias
 from sashimono.core.io.presets import FORMAT_VERSION, Preset
-from sashimono.core.io.serialize import BASE_FORMAT_VERSION as PROJECT_FORMAT_VERSION
+from sashimono.core.io.serialize import FORMAT_VERSION as PROJECT_FORMAT_VERSION
 from sashimono.core.model import (
     AnimatedValue,
     Clip,
