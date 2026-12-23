@@ -748,6 +748,68 @@ class TestTheTargetChangingAfterApproval:
         window._write_project_file(other)
         assert json.loads(other.read_text(encoding="utf-8"))["version"] == FORMAT_VERSION
 
+    def test_a_screen_save_that_fails_keeps_the_oldest_generation(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、本体を書く前に世代の控えを回し、上限を超えた一番古い控えを消してから本体の
+        # 保存が断られ、過去の戻り先だけを失う（#650 の CodeRabbit の 5 回目の指摘）
+        project_file = folder / "作品.sme"
+        save_project(window._document.project, project_file)
+        window._preferences = replace(window._preferences, backup=True, backup_generations=1)
+        window._back_up(project_file)
+        backups = state_root_for(window._preferences) / "backups"
+
+        def snapshot() -> dict[str, bytes]:
+            return {str(path): path.read_bytes() for path in backups.rglob("*") if path.is_file()}
+
+        before = snapshot()
+        assert before
+
+        def refused(*_args: Any, **_options: Any) -> None:
+            raise OSError(27, "作品が大きすぎる")
+
+        monkeypatch.setattr(main_window, "save_project", refused)
+        with pytest.raises(OSError, match="大きすぎる"):
+            window._write_project_file(project_file)
+        assert snapshot() == before
+
+    def test_a_screen_save_takes_the_generation_from_the_replaced_project(
+        self, window: MainWindow, folder: Path
+    ) -> None:
+        # 世代の控えは置き換えた前の中身から取り、退けた前の作品は横に残さない（前と同じ見た目）
+        project_file = folder / "作品.sme"
+        save_project(window._document.project, project_file)
+        before = project_file.read_bytes()
+        window._preferences = replace(window._preferences, backup=True, backup_generations=3)
+        window._write_project_file(project_file)
+        backups = state_root_for(window._preferences) / "backups"
+        assert [path.read_bytes() for path in backups.rglob("*") if path.is_file()] == [before]
+        assert sorted(path.name for path in folder.iterdir()) == ["作品.sme"]
+
+    def test_a_screen_save_stops_when_another_window_wrote_after_the_check(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、写しが要らないと判定した後に別の窓が同じ作品を書き直しても、身元を照らさずに
+        # 置き換える（#650 の CodeRabbit の 5 回目の指摘）
+        project_file = folder / "作品.sme"
+        save_project(window._document.project, project_file)
+        window._preferences = replace(window._preferences, backup=False)
+        real = pre_upgrade_module.keep_pre_upgrade_of_approved
+        meanwhile = json.dumps(
+            {"format": "sashimono-project", "version": FORMAT_VERSION - 1, "name": "別の窓"}
+        )
+
+        def then_written(*args: Any, **options: Any) -> Path | None:
+            copy = real(*args, **options)
+            assert copy is None
+            project_file.write_text(meanwhile, encoding="utf-8")
+            return copy
+
+        monkeypatch.setattr(main_window, "keep_pre_upgrade_of_approved", then_written)
+        with pytest.raises(OSError):
+            window._write_project_file(project_file)
+        assert project_file.read_text(encoding="utf-8") == meanwhile
+
     def test_a_screen_save_stops_when_another_window_wrote_after_the_copy(
         self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -379,6 +380,77 @@ def test_a_filter_inside_the_reach_leaves_the_pictures_above_it(
     assert _at(seen, 160 + 60, 90) == pytest.approx((0, 255, 0), abs=8), "緑は反転しない"
 
 
+def test_a_filter_inside_a_group_drawn_as_one_does_not_hold_back_the_pictures_above(
+    gl_context: OffscreenGLContext, red: MediaItem, green: MediaItem
+) -> None:
+    # 1 枚にまとめるグループが緑とフィルタを受け持ち、その上に赤がある グループの中のフィルタは
+    # グループの板の中で掛かり、外の重ねでは描かれない 境に数えると赤を撮る時が来ずに消える
+    source = GeneratedSource(kind=GROUP_KIND, params={GROUP_LAYERS: 2, GROUP_AS_ONE: True})
+    group = _placed(Clip(timeline_start=0, duration=10, source=source))
+    invert = Clip(
+        timeline_start=0,
+        duration=10,
+        source=GeneratedSource(kind=FILTER_KIND),
+        effects=(registry.require("invert").create(),),
+    )
+    clips = (group, _object(green, pos_x=-60.0), invert, _object(red, pos_x=60.0))
+    flat = _render(gl_context, (red, green), None, *clips)
+    seen = _render(gl_context, (red, green), _camera(), *clips)
+    _same(seen, flat)
+    assert _at(seen, 160 + 60, 90)[0] > 200, "赤が描かれる"
+
+
+def test_a_transition_inside_the_reach_takes_only_the_pictures_below_it(
+    gl_context: OffscreenGLContext, red: MediaItem, green: MediaItem
+) -> None:
+    # 場面切り替えは下に重ねた絵を後の場面として取り込む 上の赤を先に重ねると、切り替えの
+    # 対象外として上に置いた赤まで切り替えで動く（いつもの重ねでは切り替えの後に描く）
+    switch = Clip(timeline_start=0, duration=10, source=TRANSITION.create(style="push"))
+    clips = (_object(green, pos_x=-60.0), switch, _object(red, pos_x=60.0))
+    flat = _render(gl_context, (red, green), None, *clips, frame=5)
+    seen = _render(gl_context, (red, green), _camera(), *clips, frame=5)
+    _same(seen, flat)
+
+
+def test_a_script_that_does_not_read_the_screen_does_not_shoot_the_planes_again(
+    gl_context: OffscreenGLContext, red: MediaItem, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 先に撮った板を重ねた画面は、スクリプトが読む時まで作らない 位置を動かすだけのスクリプトを
+    # 積んだ絵が並ぶと、読まないのに板の数の二乗だけ描き直す
+    from sashimono.compat.aviutl import catalog as catalog_module
+    from sashimono.compat.aviutl.catalog import ScriptCatalog, set_script_catalog
+    from sashimono.engine.render.camera import CameraStage
+
+    saved = catalog_module._catalog
+    catalog = ScriptCatalog(roots=())
+    catalog.add_text("aviutl:試験.anm:動かす", "obj.ox = obj.ox + 1")
+    set_script_catalog(catalog)
+    kept: list[bool] = []
+    real = CameraStage.finish
+
+    def counted(self: CameraStage, *args: Any, keep: bool = False, **options: Any) -> None:
+        kept.append(keep)
+        real(self, *args, keep=keep, **options)
+
+    monkeypatch.setattr(CameraStage, "finish", counted)
+    try:
+        definition = registry.get("aviutl:試験.anm:動かす")
+        assert definition is not None
+        moved = tuple(
+            replace(
+                _object(red, pos_x=x), effects=(*_object(red, pos_x=x).effects, definition.create())
+            )
+            for x in (-80.0, 0.0, 80.0)
+        )
+        seen = _render(gl_context, (red,), _camera(), *moved)
+    finally:
+        catalog_module._catalog = saved
+        if saved is not None:
+            saved.register_all()
+    assert _at(seen, 161, 90)[0] > 200
+    assert True not in kept, "読まないのに先に撮った板を描き直した"
+
+
 def test_a_framebuffer_inside_the_reach_copies_the_pictures_shot_before_it(
     gl_context: OffscreenGLContext, red: MediaItem
 ) -> None:
@@ -393,6 +465,66 @@ def test_a_framebuffer_inside_the_reach_copies_the_pictures_shot_before_it(
     clips = (_object(red, pos_x=-60.0), grab)
     flat = _render(gl_context, (red,), None, *clips)
     seen = _render(gl_context, (red,), _camera(), *clips)
+    _same(seen, flat)
+
+
+def _blurred_and_moving(clip: Clip) -> Clip:
+    """固定の変形で 1 フレームに 20 動かし、モーションブラー（シャッター 1）を掛ける"""
+    blur = registry.require("motion_blur").create(shutter=AnimatedValue(1.0))
+    clip = _placed(clip)
+    return replace(
+        clip,
+        effects=(
+            blur,
+            *(
+                e.with_param("pos_x", AnimatedValue(0.0, (Keyframe(0, -100.0), Keyframe(9, 80.0))))
+                if e.fixed and e.kind == TRANSFORM_EFFECT_KIND
+                else e
+                for e in clip.effects
+            ),
+        ),
+    )
+
+
+def test_a_moving_previous_object_blurs_inside_the_camera(
+    gl_context: OffscreenGLContext, red: MediaItem
+) -> None:
+    # 直前オブジェクトの写しも、板の置き方の動きをブラーへ渡す 渡さないとカメラの中だけぶれない
+    copy = _blurred_and_moving(Clip(timeline_start=0, duration=10, source=PREVIOUS_OBJECT.create()))
+    clips = (_object(red, pos_y=50.0), copy)
+    flat = _render(gl_context, (red,), None, *clips, frame=5)
+    seen = _render(gl_context, (red,), _camera(), *clips, frame=5)
+    _same(seen, flat)
+
+
+def test_a_moving_framebuffer_blurs_inside_the_camera(
+    gl_context: OffscreenGLContext, red: MediaItem
+) -> None:
+    # フレームバッファも同じ 写した画面ごと置き方で動く絵がぶれる
+    source = GeneratedSource(kind="framebuffer", params={"transparent": True})
+    grab = _blurred_and_moving(Clip(timeline_start=0, duration=10, source=source))
+    clips = (_object(red), grab)
+    flat = _render(gl_context, (red,), None, *clips, frame=5)
+    seen = _render(gl_context, (red,), _camera(), *clips, frame=5)
+    _same(seen, flat)
+
+
+def test_a_moving_scene_blurs_inside_the_camera(
+    gl_context: OffscreenGLContext, red: MediaItem
+) -> None:
+    # 入れ子のシーンも同じ シーンの絵へ掛けるブラーが置き方の動きを数える
+    project = _project((red,), (_camera(),))
+    scene = new_scene(project, "中")
+    project = AddScene(scene).apply(project)
+    track = Track(TrackKind.VIDEO, "S1")
+    project = InScene(scene.id, AddTrack(track)).apply(project)
+    project = InScene(scene.id, AddClip(track.id, _object(red))).apply(project)
+    track = Track(TrackKind.VIDEO, "V2")
+    project = AddTrack(track).apply(project)
+    moving = _blurred_and_moving(Clip(timeline_start=0, duration=10, scene_id=scene.id))
+    project = AddClip(track.id, moving).apply(project)
+    seen = _draw(gl_context, project, frame=5)
+    flat = _draw(gl_context, project, camera_view=False, frame=5)
     _same(seen, flat)
 
 
