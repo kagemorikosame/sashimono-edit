@@ -301,8 +301,9 @@ def test_a_moving_group_passing_its_rest_draws_the_same_picture(
 
 
 def test_only_the_moving_effects_keep_their_keys() -> None:
-    # キーのまま渡すのは置き場所を動かすエフェクトだけ ほかは今の時刻の止まった値のまま
-    # （前からの色の位置を一度に読む所や、何もしない値を飛ばす判定が前と同じ絵を出す）
+    # モーションブラーを持つクリップへキーのまま渡すのは置き場所を動かすエフェクトだけ
+    # ほかは今の時刻の止まった値のまま（前からの色の位置を一度に読む所や、何もしない値を
+    # 飛ばす判定が前と同じ絵を出す）
     from sashimono.engine.render.groups import grouped
 
     blur = registry.require("blur").create(
@@ -314,7 +315,7 @@ def test_only_the_moving_effects_keep_their_keys() -> None:
     group = replace(group, effects=(blur, *group.effects))
     clip = replace(
         Clip(timeline_start=0, duration=20, source=GeneratedSource(kind="shape", params={})),
-        effects=(),
+        effects=(registry.require("motion_blur").create(),),
     )
     track = Track(kind=TrackKind.VIDEO, name="G")
     shown = grouped(clip, [(track, group)], 4)
@@ -331,6 +332,37 @@ def test_only_the_moving_effects_keep_their_keys() -> None:
     assert x.at(4) == pytest.approx(-48.0)
 
 
+@pytest.mark.parametrize("blurred", ["none", "off", "group"])
+def test_keys_are_shifted_only_for_a_motion_blur(blurred: str) -> None:
+    # ブラーが無い（切ってある）クリップには、配置も今の時刻の止まった値で渡す キーを
+    # ずらして渡すと、読む側が対象ごとにキーを全部写して確かめ直し、ブラーを使わない作品の
+    # プレビューと書き出しまで重くなる グループが足したブラーはクリップのブラーと同じ扱い
+    from sashimono.engine.render.groups import grouped
+
+    blur = registry.require("motion_blur").create()
+    group = _moving_group(start=2)
+    own: tuple[Effect, ...] = ()
+    if blurred == "off":
+        own = (replace(blur, enabled=False),)
+    elif blurred == "group":
+        group = replace(group, effects=(blur, *group.effects))
+    clip = Clip(
+        timeline_start=0,
+        duration=20,
+        source=GeneratedSource(kind="shape", params={}),
+        effects=own,
+    )
+    shown = grouped(clip, [(Track(kind=TrackKind.VIDEO, name="G"), group)], 4)
+    placed = next(effect for effect in shown.effects if effect.kind == TRANSFORM_EFFECT_KIND)
+    x = placed.params["pos_x"]
+    assert isinstance(x, AnimatedValue)
+    if blurred == "group":
+        assert [key.frame for key in x.keyframes] == [2, 12]
+    else:
+        assert not x.keyframes
+        assert x.static == pytest.approx(-48.0)
+
+
 def test_the_outline_of_a_moving_group_is_the_frozen_one(
     gl_context: OffscreenGLContext, picture: MediaItem
 ) -> None:
@@ -342,6 +374,8 @@ def test_the_outline_of_a_moving_group_is_the_frozen_one(
     project = AddMedia(picture).apply(Project.create(SETTINGS))
     group = _moving_group(start=2)
     clip = _object(picture)
+    # キーのまま渡すのはモーションブラーを持つクリップだけ
+    clip = replace(clip, effects=(registry.require("motion_blur").create(), *clip.effects))
     track = Track(kind=TrackKind.VIDEO, name="G")
     for frame in (2, 5, 7, 9):
         shown = grouped(clip, [(track, group)], frame)

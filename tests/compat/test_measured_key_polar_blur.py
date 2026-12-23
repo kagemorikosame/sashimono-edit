@@ -915,6 +915,21 @@ class TestMotionBlur:
         sharp = _render(gl, _shape(source, moving), 20)
         assert np.array_equal(_render(gl, _shape(source, blur, moving), 20), sharp)
 
+    def test_keys_too_far_apart_for_a_float_are_read_between_frames(
+        self, gl: OffscreenGLContext
+    ) -> None:
+        # 両端の時刻は float に収まっても、差（10 の 308 乗の 2 倍）が収まらない区間 ブラーは
+        # 端数の時刻で配置を読むので、前は引く所で整数が float へ直されて溢れ、フレームの
+        # 描画ごと止まった 整数の時刻での読みは前と同じ（整数どうしの割り算）
+        keys = (Keyframe(frame=-(10**308), value=0.0), Keyframe(frame=10**308, value=100.0))
+        moving = registry.require("transform").create(pos_x=AnimatedValue(keyframes=keys))
+        assert AnimatedValue(keyframes=keys).at(20.5) == pytest.approx(50.0)
+        assert AnimatedValue(keyframes=keys).at(20) == pytest.approx(50.0)
+        blur = registry.require("motion_blur").create(shutter=2.0, samples=10)
+        source = _square((255, 255, 255), 60)
+        sharp = _render(gl, _shape(source, moving), 20)
+        assert np.array_equal(_render(gl, _shape(source, blur, moving), 20), sharp)
+
     def test_a_huge_gap_keeps_the_sample_count_in_range(self) -> None:
         # 有限でも大きな間（float の上限の 1/63 より大きい）に重ねる数を掛けると無限大になり、
         # 前は整数へ切り上げる所で例外になってフレームの描画ごと止まった

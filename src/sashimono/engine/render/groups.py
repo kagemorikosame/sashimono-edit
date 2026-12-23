@@ -17,11 +17,12 @@
 
 グループ制御の値はグループ制御の時刻で読み、その時刻の止まった値にして当てる
 クリップの時刻で読むと、グループ制御の頭とクリップの頭がずれているときに動きがずれる
-絵の置き場所を動かすエフェクト（:func:`~sashimono.effects.edges.moves_picture` 配置・反転・
-範囲を広げる物・回す物）だけは止めず、キーフレームを頭の差だけずらしてクリップの時刻に直す
-止めると前の時刻を読むモーションブラーがグループの動きを見られず、グループだけを動かした物が
-ぶれない ほかのエフェクトは止めたまま（キーの付いた値を一度に読む所 前からの色の位置や、
-何もしない値を飛ばす判定が、前と同じ絵を出す）
+モーションブラーを持つクリップでは、絵の置き場所を動かすエフェクト
+（:func:`~sashimono.effects.edges.moves_picture` 配置・反転・範囲を広げる物・回す物）だけは
+止めず、キーフレームを頭の差だけずらしてクリップの時刻に直す 止めると前の時刻を読む
+モーションブラーがグループの動きを見られず、グループだけを動かした物がぶれない
+ほかのエフェクトと、ブラーの無いクリップは止めたまま（キーの付いた値を一度に読む所 前からの
+色の位置や、何もしない値を飛ばす判定が前と同じ絵を出し、キーを写し直す重さも増えない）
 """
 
 from __future__ import annotations
@@ -47,6 +48,9 @@ def grouped(clip: Clip, groups: Sequence[tuple[Track, Clip]], frame: int) -> Cli
     loose: list[Effect] = []
     placements: list[Effect] = []
     factor = 1.0
+    # キーをずらして渡すのは、前の時刻を読むモーションブラーがある時だけ ずらすと読む側が
+    # キーを全部写して並びを確かめ直すので、無い時は止めた値のまま渡す（前と同じ重さ）
+    moving = _blurs_motion(clip.effects) or any(_blurs_motion(group.effects) for _, group in groups)
     for _, group in groups:
         local = frame - group.timeline_start
         shift = group.timeline_start - clip.timeline_start
@@ -56,7 +60,7 @@ def grouped(clip: Clip, groups: Sequence[tuple[Track, Clip]], frame: int) -> Cli
             definition = registry.get(effect.kind)
             params = (
                 _shifted(effect.params, shift)
-                if definition is not None and moves_picture(definition)
+                if moving and definition is not None and moves_picture(definition)
                 else _frozen(effect.params, local)
             )
             applied = replace(effect, params=params)
@@ -70,6 +74,15 @@ def grouped(clip: Clip, groups: Sequence[tuple[Track, Clip]], frame: int) -> Cli
     # 近いグループから足す 内側のグループで動かした物を、外側のグループがさらに動かす
     effects.extend(placements)
     return replace(clip, effects=tuple(effects), opacity=_scaled(clip.opacity, factor))
+
+
+def _blurs_motion(effects: Sequence[Effect]) -> bool:
+    """前の時刻の値を読むモーションブラーを、切らずに持つか"""
+    for effect in effects:
+        definition = registry.get(effect.kind) if effect.enabled else None
+        if definition is not None and definition.blurs_motion:
+            return True
+    return False
 
 
 def _frozen(params: dict[str, ParamValue], local: int) -> dict[str, ParamValue]:
