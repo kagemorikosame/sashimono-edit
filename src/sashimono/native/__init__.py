@@ -30,6 +30,7 @@ __all__ = [
     "memory_usage",
     "safe_io_close_folder",
     "safe_io_create",
+    "safe_io_current_owners",
     "safe_io_delete_if_unheld",
     "safe_io_folder_identity",
     "safe_io_folder_is",
@@ -177,6 +178,13 @@ def safe_io_read_access(descriptor: int) -> bytes | None:
     with _loading():
         import sashimono.native._ext as _ext
     return _ext.safe_io_read_access(descriptor)
+
+
+def safe_io_current_owners() -> list[bytes]:
+    """自分が作る物に付く持ち主の SID（Windows 今の利用者と既定の持ち主） ほかの OS は空"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    return _ext.safe_io_current_owners()
 
 
 def safe_io_rename(handle: int, folder: str, source: str, target: str, replace: bool) -> None:
