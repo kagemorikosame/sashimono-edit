@@ -1518,7 +1518,7 @@ def keep_pre_upgrade_copy(
     # 権限を絞るかもその行き先で決める 決める所で名前を読み直すと、その間だけ同じフォルダの囮へ
     # 差し替えられたとき、絞るべき写しを元の権限のまま置く（#652 の CodeRabbit の指摘 #646 も同じ）
     linked = source is None and path.is_symlink()
-    target = path.resolve() if linked else origin
+    target = resolve_link(path) if linked else origin
     try:
         with open_regular(target) as reader:
             status = os.fstat(reader.fileno())
@@ -1569,6 +1569,19 @@ def keep_pre_upgrade_copy(
 LINKED_COPY = CopiedOut(b"", stat.S_IFREG | stat.S_IRUSR | stat.S_IWUSR)
 
 
+def resolve_link(path: Path, *, strict: bool = False) -> Path:
+    """``path`` のリンクを解く 循環したリンクは ``OSError``（``ELOOP``）
+
+    Python 3.12 の :meth:`Path.resolve` は循環したリンクで ``RuntimeError`` を上げる（3.13 から
+    ``OSError``） そのまま通すと、保存の所の ``OSError`` の受け止めを抜けて、断る理由を出さずに
+    画面や CLI ごと落ちる（PR #646 の CodeRabbit の指摘）
+    """
+    try:
+        return path.resolve(strict=strict)
+    except RuntimeError as exc:
+        raise OSError(errno.ELOOP, f"リンクが循環しています: {exc}", str(path)) from exc
+
+
 def target_elsewhere(link: Path, target: Path) -> bool:
     """リンク（``link``）の解いた行き先 ``target`` が、リンクと別のフォルダにあるか そうなら
     前の版で開ける写しは持ち主だけに絞る
@@ -1579,7 +1592,7 @@ def target_elsewhere(link: Path, target: Path) -> bool:
     そこで ``OSError`` で写しを断り、呼ぶ側は上書きを止める 行き先は呼ぶ側が 1 度だけ解いて、
     中身を読んだのと同じ物を渡す（ここでリンクを読み直さない）
     """
-    if target.parent == Path(link).parent.resolve(strict=True):
+    if target.parent == resolve_link(Path(link).parent, strict=True):
         return False
     if os.name == "nt":
         raise OSError(

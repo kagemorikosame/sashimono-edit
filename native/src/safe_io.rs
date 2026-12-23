@@ -266,6 +266,11 @@ mod os {
         Ok(None)
     }
 
+    /// 持ち主は uid で比べる（Python の os.geteuid）ので、ここでは何も返さない
+    pub fn current_owners() -> io::Result<Vec<Vec<u8>>> {
+        Ok(Vec::new())
+    }
+
     fn spec(nanoseconds: i64) -> libc::timespec {
         libc::timespec {
             tv_sec: nanoseconds.div_euclid(1_000_000_000) as libc::time_t,
@@ -839,6 +844,10 @@ mod os {
     const DELETE: u32 = 0x0001_0000;
     const SE_FILE_OBJECT: i32 = 1;
     const DACL_SECURITY_INFORMATION: u32 = 0x4;
+    const OWNER_SECURITY_INFORMATION: u32 = 0x1;
+    const TOKEN_QUERY: u32 = 0x0008;
+    const TOKEN_USER: i32 = 1;
+    const TOKEN_OWNER: i32 = 4;
     const SE_DACL_PROTECTED: u16 = 0x1000;
     const SECURITY_DESCRIPTOR_REVISION: u32 = 1;
     const ERROR_INVALID_FUNCTION: u32 = 1;
@@ -950,6 +959,7 @@ mod os {
             written: *const FileTime,
         ) -> i32;
         fn LocalFree(memory: *mut c_void) -> *mut c_void;
+        fn GetCurrentProcess() -> RawHandle;
     }
 
     #[link(name = "advapi32")]
@@ -980,6 +990,16 @@ mod os {
             dacl: *mut *mut c_void,
             defaulted: *mut i32,
         ) -> i32;
+        fn OpenProcessToken(process: RawHandle, access: u32, token: *mut RawHandle) -> i32;
+        fn GetTokenInformation(
+            token: RawHandle,
+            class: i32,
+            information: *mut c_void,
+            length: u32,
+            returned: *mut u32,
+        ) -> i32;
+        fn IsValidSid(sid: *const c_void) -> i32;
+        fn GetLengthSid(sid: *const c_void) -> u32;
     }
 
     fn wide(text: &OsStr) -> Vec<u16> {
@@ -1211,8 +1231,11 @@ mod os {
         )
     }
 
-    /// 開いたファイルのアクセス制御（DACL だけの自己相対の記述子）を読む 読むのは開いた
+    /// 開いたファイルのアクセス制御（持ち主と DACL の自己相対の記述子）を読む 読むのは開いた
     /// ハンドルからで、名前は通さない（読んだ物と写す中身が同じファイルの物になる）
+    /// 持ち主も読むのは、使い回す写しの持ち主を照らすため 持ち主は許しの並びに関わらず
+    /// DACL を書き換えられるので、別の人の写しを使い回すと、その人が後から広げられる
+    /// （PR #646 の CodeRabbit の指摘） 作る所（[`create`]）は DACL だけを使う
     /// 制限が無い物は None 読む所がアクセス制御を持たない（FAT・exFAT は DACL の無い記述子を
     /// 返し、問い合わせ自体を受けないファイルシステムは「対応しない」で断る）か、誰でも何でも
     /// できる空の DACL の時で、どちらも写す物が無い（写しは置く所から受け継ぐ方が広くならない）
@@ -1227,7 +1250,7 @@ mod os {
             GetSecurityInfo(
                 descriptor,
                 SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION,
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
                 &mut dacl,
@@ -1252,6 +1275,62 @@ mod os {
             return Ok(None);
         }
         Ok(Some(bytes))
+    }
+
+    /// 今の利用者が新しく作る物の持ち主になりうる SID（トークンの利用者と、既定の持ち主）
+    /// 管理者として動く時は既定の持ち主が Administrators になるので、両方を返す 片方だけで
+    /// 比べると、自分で作った写しを他人の物と見て、断られた保存のたびに写しが増える
+    pub fn current_owners() -> io::Result<Vec<Vec<u8>>> {
+        let mut token: RawHandle = 0;
+        // SAFETY: GetCurrentProcess は閉じなくてよい疑似ハンドル token は書ける場所
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let found = token_sids(token);
+        // SAFETY: token は上で開いたハンドル
+        unsafe { CloseHandle(token) };
+        found
+    }
+
+    fn token_sids(token: RawHandle) -> io::Result<Vec<Vec<u8>>> {
+        let mut sids: Vec<Vec<u8>> = Vec::new();
+        for class in [TOKEN_USER, TOKEN_OWNER] {
+            let mut needed = 0u32;
+            // SAFETY: 大きさだけを聞く（入れ物は渡さない）
+            unsafe { GetTokenInformation(token, class, std::ptr::null_mut(), 0, &mut needed) };
+            if needed == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // TOKEN_USER と TOKEN_OWNER はどちらも SID への位置で始まる 揃えた入れ物に受ける
+            let mut buffer = vec![0u64; (needed as usize).div_ceil(8)];
+            // SAFETY: buffer は needed バイト以上の書ける場所
+            if unsafe {
+                GetTokenInformation(
+                    token,
+                    class,
+                    buffer.as_mut_ptr() as *mut c_void,
+                    needed,
+                    &mut needed,
+                )
+            } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: 先頭は SID への位置で、指す先は buffer の中にある
+            let sid = unsafe { *(buffer.as_ptr() as *const *const c_void) };
+            // SAFETY: sid は上で取った位置 形を確かめてから長さを見る
+            if sid.is_null() || unsafe { IsValidSid(sid) } == 0 {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "SID の形が違う"));
+            }
+            // SAFETY: sid は長さの分だけ buffer の中にある
+            let bytes = unsafe {
+                std::slice::from_raw_parts(sid as *const u8, GetLengthSid(sid) as usize).to_vec()
+            };
+            if !sids.contains(&bytes) {
+                sids.push(bytes);
+            }
+        }
+        Ok(sids)
     }
 
     /// 時刻を、作ったハンドルへ合わせる 名前で合わせない理由は Linux と同じ 同じハンドルで
@@ -1623,6 +1702,14 @@ fn safe_io_read_access(py: Python<'_>, descriptor: i64) -> PyResult<Option<Vec<u
         .map_err(|error| os_error(error, Path::new(&format!("<記述子 {descriptor}>"))))
 }
 
+/// 今の利用者が新しく作る物の持ち主になりうる SID の並び Windows だけ ほかの OS は空
+/// 使い回す写しの持ち主を照らすため（[`safe_io_read_access`] が持ち主も返す）
+#[pyfunction]
+fn safe_io_current_owners(py: Python<'_>) -> PyResult<Vec<Vec<u8>>> {
+    py.detach(os::current_owners)
+        .map_err(|error| os_error(error, Path::new("<今の利用者>")))
+}
+
 #[cfg(unix)]
 fn handle_of(_py: Python<'_>, descriptor: i64) -> PyResult<i64> {
     Ok(descriptor)
@@ -1775,6 +1862,7 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(safe_io_open_read, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_set_stat, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_read_access, module)?)?;
+    module.add_function(wrap_pyfunction!(safe_io_current_owners, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_rename, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_unlink, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_stat, module)?)?;

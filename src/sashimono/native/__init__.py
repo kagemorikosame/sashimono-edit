@@ -30,6 +30,7 @@ __all__ = [
     "memory_usage",
     "safe_io_close_folder",
     "safe_io_create",
+    "safe_io_current_owners",
     "safe_io_delete_if_unheld",
     "safe_io_folder_identity",
     "safe_io_folder_is",
@@ -173,10 +174,18 @@ def safe_io_set_stat(descriptor: int, mode: int, accessed_ns: int, written_ns: i
 
 
 def safe_io_read_access(descriptor: int) -> bytes | None:
-    """開いたファイル（記述子）のアクセス制御を読む Windows だけ ほかの OS は ``None``"""
+    """開いたファイル（記述子）のアクセス制御（持ち主と DACL）を読む Windows だけ
+    ほかの OS は ``None``"""
     with _loading():
         import sashimono.native._ext as _ext
     return _ext.safe_io_read_access(descriptor)
+
+
+def safe_io_current_owners() -> list[bytes]:
+    """今の利用者が新しく作る物の持ち主になりうる SID（Windows だけ ほかの OS は空）"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    return _ext.safe_io_current_owners()
 
 
 def safe_io_rename(handle: int, folder: str, source: str, target: str, replace: bool) -> None:

@@ -463,6 +463,78 @@ class TestTheVersionBeingWritten:
         assert stat.S_IMODE(placed.stat().st_mode) == 0o644
         assert stat.S_IMODE(bak.stat().st_mode) == 0o600
 
+    def test_a_copy_of_another_group_is_not_reused(self, tmp_path: Path) -> None:
+        """同じ中身でも、新しく作る写しとグループの違う写しは使い回さず、同じグループの正しい写しは
+        使い回す
+
+        候補のグループを基準にすると、別のグループの持ち主だけの写しを正しいと見て使い回し、
+        元のグループの人が前の版で戻す時に読めない（#646 と同じ）
+        """
+        if sys.platform == "win32":
+            pytest.skip("POSIX の権限の話")
+        path = tmp_path / "作品.sme"
+        text = _written(path, FORMAT_VERSION - 1)
+        path.chmod(0o644)
+        group = path.stat().st_gid
+        others = [found for found in os.getgroups() if found != group]
+        if not others:
+            pytest.skip("ほかのグループに入っていない")
+        bak = tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}"
+        bak.write_text(text, encoding="utf-8")
+        os.chown(bak, -1, others[0])
+        bak.chmod(0o600)
+        with pin_folder(tmp_path.resolve()):
+            placed = keep_pre_upgrade_of_approved(path, expect_now(path))
+        assert placed is not None and placed != bak
+        assert placed.stat().st_gid == group
+        assert stat.S_IMODE(placed.stat().st_mode) == 0o644
+        # 今置いた物は新しく作る写しと同じ属性なので、次は使い回す
+        with pin_folder(tmp_path.resolve()):
+            assert keep_pre_upgrade_of_approved(path, expect_now(path)) == placed
+
+    def test_a_copy_owned_by_someone_else_is_not_reused_on_windows(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Windows で同じ中身と許しの写しでも、持ち主が今の利用者でなければ使い回さない
+
+        持ち主は許しの並びに関わらず許しを書き換えられるので、別の人の写しを使い回すと、その人が
+        後から前の版の写しを広げたり書き換えたりできる（#646 と同じ）
+        """
+        if sys.platform != "win32":
+            pytest.skip("Windows のアクセス制御の話")
+        path = self._restricted(tmp_path / "作品.sme")
+        first = keep_pre_upgrade_copy(path, writing=NEWEST_FORMAT_VERSION)
+        assert first is not None
+        with first.open("rb") as reader:
+            access = native.safe_io_read_access(reader.fileno())
+        assert access is not None
+        # 自分で置いた写しの持ち主は、今の利用者の物と見る（見なければ写しが毎回増える）
+        assert atomic._owner_of(access) in native.safe_io_current_owners()
+        assert keep_pre_upgrade_copy(path, writing=NEWEST_FORMAT_VERSION) == first
+        monkeypatch.setattr(native, "safe_io_current_owners", lambda: [])
+        other = keep_pre_upgrade_copy(path, writing=NEWEST_FORMAT_VERSION)
+        assert other is not None and other != first
+
+    def test_a_looping_link_is_refused_as_an_os_error(self, tmp_path: Path) -> None:
+        """循環したリンクへの保存は OSError で断る
+
+        Python 3.12 の Path.resolve は循環で RuntimeError を上げる そのまま通すと保存の所の
+        OSError の受け止めを抜け、断る理由を出さずに画面や CLI ごと落ちる（#646 と同じ）
+        """
+        first = tmp_path / "作品.sme"
+        second = tmp_path / "向こう.sme"
+        try:
+            first.symlink_to(second)
+            second.symlink_to(first)
+        except OSError as exc:
+            pytest.skip(f"リンクを作れない: {exc}")
+        with pytest.raises(OSError):
+            keep_pre_upgrade_copy(first, writing=NEWEST_FORMAT_VERSION)
+        with pin_folder(tmp_path.resolve()), pytest.raises(OSError):
+            keep_pre_upgrade_of_approved(first, expect_now(first), writing=NEWEST_FORMAT_VERSION)
+        with pytest.raises(OSError):
+            serialize.resolve_link(first, strict=True)
+
     def test_a_save_that_keeps_the_version_does_not_ask_for_access(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

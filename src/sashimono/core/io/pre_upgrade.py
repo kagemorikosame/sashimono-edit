@@ -51,6 +51,7 @@ from sashimono.core.io.serialize import (
     PROJECT_SIZE_LIMIT,
     checked_older_format,
     older_format_in,
+    resolve_link,
     target_elsewhere,
 )
 
@@ -144,7 +145,7 @@ def _read_approved(path: Path, approved: Expected) -> _Read:
             if found != approved.identity:
                 raise TargetChangedError(f"許した後に中身が変わったので書きません: {path}")
             return _Read(read_bounded(reader, PROJECT_SIZE_LIMIT), None, None)
-    target = path.resolve()
+    target = resolve_link(path)
     try:
         with folder_of(target.parent) as folder, folder.open_read(target.name) as reader:
             status = os.fstat(reader.fileno())
@@ -178,7 +179,7 @@ def _snapshot_of(path: Path, approved: Expected, snapshot: Path, read: _Read) ->
         target, snapshot, identity=read.pointed, limit=PROJECT_SIZE_LIMIT, with_access=True
     )
     # 写している間にリンクを付け替えられていれば、許していない物の写しになる
-    if not _is_approved_link(path, approved) or path.resolve(strict=True) != target:
+    if not _is_approved_link(path, approved) or resolve_link(path, strict=True) != target:
         raise TargetChangedError(f"許した後にリンクが変わったので写しません: {path}")
     if elsewhere:
         # 行き先のフォルダの権限（通れる人を絞る など）は、リンクの隣へ写すと効かない 写しは
