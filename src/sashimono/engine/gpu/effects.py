@@ -200,6 +200,7 @@ class EffectProcessor:
         premultiplied: bool = False,
         screen: tuple[float, float] | None = None,
         exact_bounds: tuple[float, float, float, float] | None = None,
+        following: tuple[Effect, ...] = (),
     ) -> Framebuffer:
         """``source`` にエフェクトを掛けた結果のバッファを返す
 
@@ -223,6 +224,10 @@ class EffectProcessor:
         プレビューの生成オブジェクトは縮めた絵の色の付いた画素から範囲を取るので、縁の画素が
         半ば覆われていても丸ごと絵の中に入る 縁の画素の覆う割合を要るエフェクト（AviUtl2 と
         同じエッジ抽出）だけが ``u_object_exact`` で読む 省くと ``bounds`` と同じ
+
+        ``following`` は並びの後ろで、ここでは描かずに外で掛ける固定の変形（カメラ制御の板の
+        置き方 #592） 描かないが、モーションブラーの動きには並びの続きとして数える 数えないと、
+        板を置く変形だけで動く絵がカメラの中でぶれない
         """
         self._front = 0
         self._draw_source(source, source_rect, flip_source, premultiplied)
@@ -265,12 +270,15 @@ class EffectProcessor:
 
         #: 部分フィルタの範囲をどこで開け閉めするか 描くのも動きを数えるのもこの 1 つに従う
         #: 別々に数えると、範囲の中だけの動きを絵全体の動きに数える（またはその逆）
-        plan = self._scope_plan(effects)
+        whole = (*effects, *following)
+        planned_whole = self._scope_plan(whole)
+        plan = planned_whole[: len(effects)]
         #: 開いている部分フィルタ 後ろのエフェクトはこの範囲の中だけに効く
         scope: tuple[_Compiled, Effect] | None = None
         #: モーションブラーが動きを求める並び（変形と反転、支点の決まる範囲を変える物）
-        #: ブラーより後ろの変形の動きも要るので、描く前に並び全体を拾っておく
-        path = _Path(self._motion_moves(effects, plan), self._object)
+        #: ブラーより後ろの変形の動きも要るので、描く前に並び全体を拾っておく 外で掛ける
+        #: 置き方（``following``）も続きとして入れる
+        path = _Path(self._motion_moves(whole, planned_whole), self._object)
         #: 並びのうち、今のエフェクトより前にある動きの数
         passed = 0
         for index, effect in enumerate(effects):

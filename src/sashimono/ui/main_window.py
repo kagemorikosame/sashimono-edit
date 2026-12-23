@@ -189,7 +189,6 @@ from sashimono.core.io.recovery import TrimItem, restore_unplaced
 from sashimono.core.io.serialize import (
     PRE_UPGRADE_SUFFIX,
     PROJECT_SIZE_LIMIT,
-    keep_pre_upgrade_copy,
     project_version,
 )
 from sashimono.core.material_library import (
@@ -3718,8 +3717,7 @@ class MainWindow(QMainWindow):
         """
         kept: Path | None = None
         if expect is None:
-            note = self._back_up_before(path, path)
-            save_project(self._document.project, path)
+            note = self._save_by_hand(path)
         else:
             approved = replace(expect, keep=self._preferences.backup_generations)
             copy = keep_pre_upgrade_of_approved(
@@ -3816,40 +3814,53 @@ class MainWindow(QMainWindow):
                 # 控えの権限は使い捨ての写しの物ではなく、元の作品の物にする（PR #640 の
                 # CodeRabbit の指摘） 写しには持ち主の読み書きを足してあり、そのまま写すと
                 # 作品より広い権限の控えができる
-                return self._back_up_before(path, snapshot, pre_upgrade=False, copied=copied)
+                return self._back_up_before(path, snapshot, copied=copied)
         except OSError as exc:
             return tr("（バックアップは作れなかった: {error}）", error=exc)
 
-    def _back_up_before(
-        self,
-        path: Path,
-        source: Path,
-        *,
-        pre_upgrade: bool = True,
-        copied: CopiedOut | None = None,
-    ) -> str:
-        """上書きする前の中身（``source``）から、形式を上げる前の写しと世代の控えを取る
+    def _save_by_hand(self, path: Path) -> str:
+        """画面の〔保存〕で ``path`` へ書く 知らせに添える言葉を返す 書けなければ ``OSError``
 
-        前の版で開ける写し（.bak）を置けなければ ``OSError`` で上書きを止める（AI の保存と CLI も
-        同じ） 世代の控えを取らない設定や、控えの置き場の古い世代の入れ替えでは、前の版で開ける
-        最後の中身が残らない 止めても作業は窓に残り、〔名前を付けて保存〕で別の名前に書ける
-        （新しい名前には上書きする古い形式が無いので写しは要らない）
+        古い形式の作品を新しい形式で上書きするときは、前の版で開ける写し（.bak）を本体を置く
+        前に、今の身元と照らした中身から取る（AI の保存と CLI と同じ
+        :func:`keep_pre_upgrade_of_approved`） 形式を確かめるために読めない・写しを置けない
+        ときは上書きしない 読めないのを古い形式でないと見ると、版 11 の作品を読めないまま
+        版 12 で置き換え、世代の控えを取らない設定では前の版で開ける中身が残らない 無い保存先
+        （新しく書く・別の名前）は写しが要らないので、そのまま書ける
+        写しを取ったときは本体も同じ身元と照らして置く 写した後に別の窓が同じ作品を版 11 で
+        書き直すと、写しはその前の中身なので、気付かずに置き換えると前の版で開ける最後の中身を
+        失う 変わっていれば止める（TargetChangedError）
         """
-        # 古い形式のファイルを今の形式で上書きする前に、横へ写しを残す 自動更新の後で
-        # 前の版へ戻した人が、上げる前の作品を開けるように（前の版は新しい形式を読めない）
-        if pre_upgrade:
-            try:
-                keep_pre_upgrade_copy(path, source, writing=project_version(self._document.project))
-            except OSError as exc:
-                raise OSError(
-                    exc.errno,
-                    tr(
-                        "前の版で開ける写し（{name}）を作れないので上書きしなかった"
-                        " 〔名前を付けて保存〕なら別の名前で保存できる: {error}",
-                        name=path.name + PRE_UPGRADE_SUFFIX,
-                        error=exc,
-                    ),
-                ) from exc
+        approved = replace(expect_now(path), keep=self._preferences.backup_generations)
+        try:
+            copy = keep_pre_upgrade_of_approved(
+                path, approved, writing=project_version(self._document.project)
+            )
+        except OSError as exc:
+            raise OSError(
+                exc.errno,
+                tr(
+                    "前の版で開ける写し（{name}）を作れないので上書きしなかった"
+                    " 〔名前を付けて保存〕なら別の名前で保存できる: {error}",
+                    name=path.name + PRE_UPGRADE_SUFFIX,
+                    error=exc,
+                ),
+            ) from exc
+        note = self._back_up_before(path, path)
+        if copy is None:
+            save_project(self._document.project, path)
+            return note
+        save_project(self._document.project, path, expect=approved)
+        note += _copy_note(path, copy)
+        if approved.kept:
+            note += tr("（置き換える前の作品は {name} として残した）", name=approved.kept[-1].name)
+        return note
+
+    def _back_up_before(self, path: Path, source: Path, *, copied: CopiedOut | None = None) -> str:
+        """上書きする前の中身（``source``）から世代の控えを取る 知らせに添える言葉を返す
+
+        前の版で開ける写しは呼ぶ側が先に取る（:meth:`_save_by_hand` と AI の保存）
+        """
         try:
             return self._back_up(path, source, copied=copied)
         except OSError as exc:

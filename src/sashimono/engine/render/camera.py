@@ -117,14 +117,21 @@ class CameraStage:
             corners.append((float(placed[0]), float(placed[1]), float(placed[2])))
         self._planes.append(Plane(texture=buffer.color, corners=tuple(corners), order=order))
 
-    def finish(self, target: Compositor, view: CameraView, *, mix: bool) -> None:
-        """集めた板を ``target``（透明から始めた合成先）へ描く"""
+    def finish(
+        self, target: Compositor, view: CameraView, *, mix: bool, keep: bool = False
+    ) -> None:
+        """集めた板を ``target``（透明から始めた合成先）へ描く
+
+        ``keep`` なら描いた後も板を残す 撮る途中で、それまでに撮った絵を画面として読む物
+        （フレームバッファ・スクリプトの画面）に渡すために使う
+        """
         if not self._planes:
             return
         if self._scene is None:
             self._scene = DepthScene()
         self._scene.render(target.canvas, self._planes, view, mix=mix)
-        self._planes = []
+        if not keep:
+            self._planes = []
 
     def release(self) -> None:
         for buffer in self._buffers:

@@ -173,11 +173,14 @@ def _transform_matrix(
     params: Mapping[str, ParamValue],
     frame: int,
     box: tuple[float, float, float, float] | None,
+    origin: tuple[float, float] | None = None,
 ) -> np.ndarray:
     """変形 1 つを 4x4 の行列へ 板の上の点（Y 下向き 画面の中央が原点）を空間へ
 
     シェーダ（``_TRANSFORM``）と同じ値の意味で、支点を引く → 拡大 → 回す → 支点と位置を足す
-    ``box`` は絵が置かれた範囲（左・上・右・下 同じ座標） 支点を絵の端へ寄せる設定で使う
+    ``box`` は絵が置かれた範囲（左・上・右・下 同じ座標 ``u_object`` 領域拡張で広がる） 中央や
+    端を選ぶ支点と「中心を絵の中央の位置へ寄せる」で使う ``origin`` は原点を選ぶ支点
+    （``u_origin`` 広げても動かない） 省けば ``box`` の中央
     """
 
     def read(name: str, default: float) -> float:
@@ -189,11 +192,12 @@ def _transform_matrix(
 
     left, top, right, bottom = box if box is not None else (0.0, 0.0, 0.0, 0.0)
     centre = ((left + right) / 2.0, (top + bottom) / 2.0)
-    base_x = {"left": left, "right": right, "center": centre[0], "origin": centre[0]}.get(
+    root = origin if origin is not None else centre
+    base_x = {"left": left, "right": right, "center": centre[0], "origin": root[0]}.get(
         choice("pivot_h"), 0.0
     )
     # 縦の選択肢は上向きの言葉（上端は Y の小さい側 = 下向きの空間では top）
-    base_y = {"top": top, "bottom": bottom, "middle": centre[1], "origin": centre[1]}.get(
+    base_y = {"top": top, "bottom": bottom, "middle": centre[1], "origin": root[1]}.get(
         choice("pivot_v"), 0.0
     )
     anchor = np.array(
@@ -262,15 +266,19 @@ def plane_pose(
     """固定の変形の並び（グループ制御の物を含む 近い物から）を 1 つの 4x4 にまとめる
 
     1 つ目がクリップ自身の変形で、後ろほど外側（グループ制御）から掛かる
-    ``box`` は変形の支点を決める入れ物 ``mirror`` は反転の軸を決める入れ物で、エフェクトを
-    掛けた後の物（領域拡張で広がる） 省けば ``box``
+    ``box`` はエフェクトを掛ける前の入れ物で、原点を選ぶ支点（その中央 ``u_origin``）を決める
+    ``mirror`` はエフェクトを掛けた後の入れ物（領域拡張で広がる ``u_object``）で、中央や端を
+    選ぶ支点と反転の軸を決める 省けば ``box`` いつもの重ねのシェーダと同じ分け方 前の入れ物で
+    中央を決めると、右へ広げて 180 度回した絵が広げた分だけずれる
     """
+    grown = mirror if mirror is not None else box
+    origin = ((box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0) if box is not None else None
     pose = np.eye(4)
     for effect in placing:
         step = (
-            _flip_matrix(effect.params, mirror if mirror is not None else box)
+            _flip_matrix(effect.params, grown)
             if effect.kind == _FLIP
-            else _transform_matrix(effect.params, frame, box)
+            else _transform_matrix(effect.params, frame, grown, origin)
         )
         pose = step @ pose
     return pose

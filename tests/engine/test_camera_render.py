@@ -18,6 +18,7 @@ from sashimono.core.commands import AddClip, AddMedia, AddScene, AddTrack, InSce
 from sashimono.core.commands.fixed import TRANSFORM_EFFECT_KIND, with_fixed_items
 from sashimono.core.model import (
     CAMERA_LAYERS,
+    FILTER_KIND,
     GROUP_AS_ONE,
     GROUP_KIND,
     GROUP_LAYERS,
@@ -333,6 +334,68 @@ def test_the_after_image_trails_inside_the_camera(
     assert _at(seen, 160, 90)[0] > 20
 
 
+def test_the_after_image_of_a_blurred_picture_blurs_inside_the_camera(
+    gl_context: OffscreenGLContext, red: MediaItem
+) -> None:
+    # 残像の板もそのときの置き方で置く 置き方の動きをブラーへ渡さないと、残像の 1 枚ずつが
+    # カメラの中だけぶれない
+    trail = registry.require("after_image").create(strength=90.0, samples=4)
+    blur = registry.require("motion_blur").create(shutter=AnimatedValue(1.0))
+    moving = _object(red)
+    moving = replace(
+        moving,
+        effects=(
+            trail,
+            blur,
+            *(
+                e.with_param("pos_x", AnimatedValue(0.0, (Keyframe(0, -100.0), Keyframe(9, 80.0))))
+                if e.fixed and e.kind == TRANSFORM_EFFECT_KIND
+                else e
+                for e in moving.effects
+            ),
+        ),
+    )
+    flat = _render(gl_context, (red,), None, moving, frame=9)
+    seen = _render(gl_context, (red,), _camera(), moving, frame=9)
+    _same(seen, flat)
+
+
+def test_a_filter_inside_the_reach_leaves_the_pictures_above_it(
+    gl_context: OffscreenGLContext, red: MediaItem, green: MediaItem
+) -> None:
+    # 赤・反転のフィルタ・緑をカメラが撮る フィルタは下に重ねた絵へ掛かるので、反転するのは
+    # 赤だけ 撮った絵をまとめて重ねてからフィルタを描くと、緑まで反転する（赤紫になる）
+    invert = Clip(
+        timeline_start=0,
+        duration=10,
+        source=GeneratedSource(kind=FILTER_KIND),
+        effects=(registry.require("invert").create(),),
+    )
+    clips = (_object(red, pos_x=-60.0), invert, _object(green, pos_x=60.0))
+    flat = _render(gl_context, (red, green), None, *clips)
+    seen = _render(gl_context, (red, green), _camera(), *clips)
+    _same(seen, flat)
+    assert _at(seen, 160 - 60, 90)[0] < 60, "赤は反転する"
+    assert _at(seen, 160 + 60, 90) == pytest.approx((0, 255, 0), abs=8), "緑は反転しない"
+
+
+def test_a_framebuffer_inside_the_reach_copies_the_pictures_shot_before_it(
+    gl_context: OffscreenGLContext, red: MediaItem
+) -> None:
+    # フレームバッファはそれまでに重ねた画面を写す カメラの中でも先に撮った赤を写す 板を
+    # 描く合成先の外側（カメラより下の絵だけ）を写すと、黒い画面が赤を覆う
+    grab = Clip(
+        timeline_start=0,
+        duration=10,
+        source=GeneratedSource(kind="framebuffer"),
+        effects=(registry.require("invert").create(),),
+    )
+    clips = (_object(red, pos_x=-60.0), grab)
+    flat = _render(gl_context, (red,), None, *clips)
+    seen = _render(gl_context, (red,), _camera(), *clips)
+    _same(seen, flat)
+
+
 def test_the_previous_object_copies_a_picture_the_camera_shot(
     gl_context: OffscreenGLContext, red: MediaItem
 ) -> None:
@@ -532,6 +595,48 @@ def test_a_moving_group_flip_reaches_a_blurred_child_at_its_own_time(
     flat = _render(gl_context, (red,), None, group, child, frame=6)
     seen = _render(gl_context, (red,), _camera(), group, child, frame=6)
     _same(seen, flat)
+
+
+@pytest.mark.parametrize(("pivot_h", "pivot_v"), [("center", "middle"), ("origin", "origin")])
+def test_a_grown_picture_turns_around_the_same_pivot_as_flat(
+    gl_context: OffscreenGLContext, red: MediaItem, pivot_h: str, pivot_v: str
+) -> None:
+    # 右へ 40 広げた 40x40 の赤を 180 度回す 絵の中央を選ぶ支点は広げた入れ物の中央（X 180）、
+    # 原点を選ぶ支点は広げる前の原点（X 160）で、いつもの重ねと同じ所に回る 板の支点を広げる前の
+    # 入れ物だけで決めると、中央を選んだ物が 40 ずれる
+    grow = registry.require("expand_area").create(right=AnimatedValue(40.0))
+    turned = _object(red, pivot_h=pivot_h, pivot_v=pivot_v, rotation=180.0)
+    turned = replace(turned, effects=(grow, *turned.effects))
+    flat = _render(gl_context, (red,), None, turned)
+    seen = _render(gl_context, (red,), _camera(), turned)
+    _same(seen, flat)
+
+
+def test_a_picture_moved_by_its_placing_blurs_inside_the_camera(
+    gl_context: OffscreenGLContext, red: MediaItem
+) -> None:
+    # 固定の変形で 1 フレームに 20 動く赤にモーションブラー（シャッター 1）を掛ける 置き方は
+    # 板の外にあるので、渡さないと板の絵に掛けるブラーからは動きが見えず、カメラの中だけぶれない
+    blur = registry.require("motion_blur").create(shutter=AnimatedValue(1.0))
+    moving = _object(red)
+    moving = replace(
+        moving,
+        effects=(
+            blur,
+            *(
+                e.with_param("pos_x", AnimatedValue(0.0, (Keyframe(0, -100.0), Keyframe(9, 80.0))))
+                if e.fixed and e.kind == TRANSFORM_EFFECT_KIND
+                else e
+                for e in moving.effects
+            ),
+        ),
+    )
+    flat = _render(gl_context, (red,), None, moving, frame=5)
+    seen = _render(gl_context, (red,), _camera(), moving, frame=5)
+    _same(seen, flat)
+    # ぶれた裾は半ば透ける（ぶれなければ赤が縁まで同じ濃さ）
+    row = seen[90, :, 0]
+    assert ((row > 30) & (row < 220)).sum() >= 10
 
 
 def test_a_cut_at_the_edge_of_the_reach_keeps_the_shape_below_the_camera(

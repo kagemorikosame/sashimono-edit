@@ -75,9 +75,10 @@ FORMAT_NAME = "sashimono-preset"
 #: 版 5 でカラーキー・極座標・レンズブラーの効き方（#599 #601）と、極座標の拡大率と回転、
 #: モーションブラー（#603）を足した 版 4 を読む本体もこれらの欄と種類を知らずに捨て、前の
 #: 描き方で黙って当てる 同じ版 4 のまま書くと、その本体は断らずに読んでしまう
+#: 同じ版 5 でカメラ制御と、変形の Z・中心 Z・AviUtl2 と同じ傾ける順（#592）も足した
 FORMAT_VERSION = 5
-#: グロー・ノイズ・色ずれ・点滅・振動・砕け散る・登場・変形の傾ける順・カメラ制御などの効き方と
-#: 粒子化（版 4 で足した物）だけを使うプリセットを書く版
+#: グロー・ノイズ・色ずれ・点滅・振動・砕け散る・登場などの効き方と粒子化（版 4 で足した物）
+#: だけを使うプリセットを書く版
 _MANNER_VERSION = 4
 #: グラデーションを使う（効き方は標準の）プリセットを書く版
 _GRADIENT_VERSION = 3
@@ -321,9 +322,11 @@ def _version_of(source: GeneratedSource | None, effects: tuple[Effect, ...] = ()
     版 2 までの本体は項目を知らず、図形を単色で、エフェクトを前からの 2 色や「色 1」… で塗る
     """
     held = (*effects, *(e for stroke in (source.strokes if source else ()) for e in stroke.effects))
-    if any(_is_newer(effect) for effect in held):
+    if any(_is_newer(effect) for effect in held) or (
+        source is not None and source.kind in _NEWER_SOURCES
+    ):
         return FORMAT_VERSION
-    if any(_has_manner(effect) for effect in (*held, *((source,) if source else ()))):
+    if any(_has_manner(effect) for effect in held):
         return _MANNER_VERSION
     if any(_has_stops(effect) for effect in held):
         return _GRADIENT_VERSION
@@ -350,10 +353,6 @@ _MANNERS: dict[str, frozenset[str]] = {
     # #605 #606 起き上がって登場・何処からともなく登場
     "inout_getup": frozenset({"aviutl"}),
     "inout_blur": frozenset({"aviutl"}),
-    # 傾ける順を Y 軸から先にする（#592） 前の版は X 軸から先に傾けて黙って違う絵にする
-    "transform": frozenset({"aviutl"}),
-    # 同じ奥行きの 2 枚を半分ずつ混ぜる（#592 生成オブジェクトのカメラ制御）
-    "camera_control": frozenset({"aviutl"}),
 }
 
 #: 版 4 で足したエフェクトの種類 0.2.9 までの本体は知らない種類を黙って描かないので、
@@ -361,8 +360,8 @@ _MANNERS: dict[str, frozenset[str]] = {
 _NEW_KINDS = frozenset({"dissolve"})
 
 
-def _has_manner(effect: Effect | GeneratedSource) -> bool:
-    """標準でない効き方（AviUtl2 と同じ効き方 #592 #597〜#606）を選んだ効果か生成オブジェクトか
+def _has_manner(effect: Effect) -> bool:
+    """標準でない効き方（AviUtl2 と同じ効き方 #597〜#606）を選んだエフェクトか
     版 4 で足した種類（:data:`_NEW_KINDS`）も同じく版 4 で書く
 
     前の版は ``manner`` を知らずに捨て、標準の効き方で違う絵を黙って当てる
@@ -401,11 +400,21 @@ _NEW_MANNERS: dict[str, frozenset[str]] = {
     "color_key": frozenset({"aviutl"}),
     "polar": frozenset({"aviutl"}),
     "lens_blur": frozenset({"aviutl"}),
+    # 傾ける順を Y 軸から先にする（#592） 0.2.9 は欄を知らず X 軸から先に傾けて黙って違う絵にする
+    # 段は 0.2.9 が読めない一番低い物を守るためにあり、作りかけの 0.2.10 どうしは分けない
+    # ので、main にある一番新しい段（版 5）へ足す
+    "transform": frozenset({"aviutl"}),
 }
+
+#: 版 5 で足した生成オブジェクトの種類 カメラ制御（#592）は 0.2.9 が知らず、受け持つ物を
+#: 撮らずに平らなまま当てる 効き方が標準でも違う絵になる
+_NEWER_SOURCES = frozenset({"camera_control"})
 
 #: 版 5 で足した、標準の効き方でも絵を変える欄と、前と同じ絵になる既定 ``種類 -> {欄: 既定}``
 _NEW_VALUES: dict[str, dict[str, float]] = {
     "polar": {"zoom": 100.0, "rotation": 0.0},
+    # 変形の Z と中心 Z（#592） 0.2.9 の変形は欄を持たず、奥へ置いた絵を画面の面に描く
+    "transform": {"pos_z": 0.0, "anchor_z": 0.0},
 }
 
 
