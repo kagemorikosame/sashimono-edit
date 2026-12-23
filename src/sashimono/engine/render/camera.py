@@ -227,10 +227,13 @@ class CameraStage:
         depth_blur: float = 0.0,
         quality: str = "high",
         resolution: tuple[int, int] = (1920, 1080),
+        keep: bool = False,
     ) -> None:
         """集めた板を ``target``（透明から始めた合成先）へ描く
 
         ``depth_blur`` はカメラ制御の深度ぼけ、``quality`` は 3D の品質（standard / high）
+        ``keep`` なら描いた後も板を残す 撮る途中で、それまでに撮った絵を画面として読む物
+        （フレームバッファ・スクリプトの画面）に渡すために使う
         """
         if not self._planes and not self._meshes:
             return
@@ -239,8 +242,9 @@ class CameraStage:
         shadow_size, shadow_reach, samples = QUALITY.get(quality, QUALITY["high"])
         planes = self._planes
         meshes = self._meshes
-        self._planes = []
-        self._meshes = []
+        if not keep:
+            self._planes = []
+            self._meshes = []
         # ブルームは光が 1 を超えた所だけをにじませる 光源が無ければ何もにじまない（AviUtl2）
         glowing = bloom is not None and lighting is not None
         self._scene.render(

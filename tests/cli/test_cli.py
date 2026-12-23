@@ -173,31 +173,49 @@ class TestNew:
         assert kept[0].read_bytes() == before
         assert outcome.project is not None and outcome.project["kept"] == str(kept[0])
 
-    def test_overwriting_an_older_project_stops_without_the_copy(
-        self, cli: Run, work: Path, monkeypatch: pytest.MonkeyPatch
+    def test_raising_the_version_stops_without_the_copy(
+        self, cli: Run, made: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # 古い形式の作品を上書きするときは、前の版で開ける写しを本体を置く前に取る（画面と AI の
-        # 保存と同じ） 取れないのに上書きを済ませると、前の版へ戻した人が開ける写しが残らない
-        # （#650 の CodeRabbit の指摘）
+        # 11 の作品をカメラ制御で 12 に上げて上書きするときは、前の版で開ける写しを本体を置く
+        # 前に取る（画面と AI の保存と同じ） 取れないのに上書きを済ませると、11 を読む版へ戻した
+        # 人が開ける写しが残らない（#650 の CodeRabbit の指摘）
         from sashimono.core.io import pre_upgrade
 
-        path = work / "古い.sme"
-        old_format = json.dumps({"format": "sashimono-project"})
-        path.write_text(old_format, encoding="utf-8")
+        before = made.read_bytes()
+        assert json.loads(before)["version"] == serialize.FORMAT_VERSION
 
         def cannot_place(*_args: object, **_options: object) -> None:
             raise OSError(36, "名前が長すぎる")
 
         monkeypatch.setattr(pre_upgrade, "copy_atomic", cannot_place)
-        outcome = cli("new", path, "--overwrite")
+        outcome = cli("run", made, "add_camera_control", "--overwrite")
         assert outcome.status != "ok"
         assert "前の版で開ける写し" in outcome.message
-        assert path.read_text(encoding="utf-8") == old_format
+        assert made.read_bytes() == before
         monkeypatch.undo()
+        outcome = cli("run", made, "add_camera_control", "--overwrite")
+        assert outcome.status == "ok", outcome.message
+        assert json.loads(made.read_bytes())["version"] == serialize.CAMERA_FORMAT_VERSION
+        copy = made.with_name(made.name + serialize.PRE_UPGRADE_SUFFIX)
+        assert copy.read_bytes() == before
+
+    def test_an_output_that_keeps_the_version_is_replaced_without_reading_it(
+        self, cli: Run, work: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 版を上げない出力は、前と同じく既にある出力先を退けて置く 先に一時の所へ写そうとすると、
+        # 読めないが置き換えられる出力先やリンクを --overwrite でも断る（#650 の CodeRabbit の指摘）
+        from sashimono.core.io import pre_upgrade
+
+        path = work / "古い.sme"
+        path.write_text(json.dumps({"format": "sashimono-project"}), encoding="utf-8")
+
+        def cannot_read(*_args: object, **_options: object) -> None:
+            raise PermissionError(13, "読めない")
+
+        monkeypatch.setattr(pre_upgrade, "copy_out_of_folder", cannot_read)
         outcome = cli("new", path, "--overwrite")
         assert outcome.status == "ok", outcome.message
-        copy = path.with_name(path.name + serialize.PRE_UPGRADE_SUFFIX)
-        assert copy.read_text(encoding="utf-8") == old_format
+        assert json.loads(path.read_bytes())["version"] == serialize.FORMAT_VERSION
 
     def test_a_dry_run_writes_nothing(self, cli: Run, work: Path) -> None:
         # 試しに打っただけでファイルができると、次の本番の new が上書きで断られる

@@ -714,7 +714,7 @@ class TestTheTargetChangingAfterApproval:
         def cannot_place(*_args: Any, **_options: Any) -> Path | None:
             raise OSError(36, "名前が長すぎる")
 
-        monkeypatch.setattr(main_window, "keep_pre_upgrade_copy", cannot_place)
+        monkeypatch.setattr(pre_upgrade_module, "copy_atomic", cannot_place)
         with pytest.raises(OSError, match="名前を付けて保存") as caught:
             window._write_project_file(project_file)
         assert "名前が長すぎる" in str(caught.value)
@@ -724,6 +724,54 @@ class TestTheTargetChangingAfterApproval:
         other = folder / "別の名前.sme"
         window._write_project_file(other)
         assert json.loads(other.read_text(encoding="utf-8"))["version"] == FORMAT_VERSION
+
+    def test_a_screen_save_stops_when_the_format_cannot_be_read(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、形式を確かめるために読めない作品（読む権限を失った物など）を古い形式でない
+        # と見て、前の版で開ける写しを取らずに新しい形式で置き換える（#650 の CodeRabbit の指摘）
+        project_file = folder / "作品.sme"
+        old_format = json.dumps({"format": "sashimono-project", "version": FORMAT_VERSION - 1})
+        project_file.write_text(old_format, encoding="utf-8")
+        window._preferences = replace(window._preferences, backup=False)
+
+        def cannot_read(*_args: Any, **_options: Any) -> CopiedOut:
+            raise PermissionError(13, "読めない")
+
+        monkeypatch.setattr(pre_upgrade_module, "copy_out_of_folder", cannot_read)
+        with pytest.raises(OSError, match="名前を付けて保存") as caught:
+            window._write_project_file(project_file)
+        assert "読めない" in str(caught.value)
+        assert project_file.read_text(encoding="utf-8") == old_format
+        # 無い保存先（別の名前）は写しが要らないので、読めなくても書ける
+        other = folder / "別の名前.sme"
+        window._write_project_file(other)
+        assert json.loads(other.read_text(encoding="utf-8"))["version"] == FORMAT_VERSION
+
+    def test_a_screen_save_stops_when_another_window_wrote_after_the_copy(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、写しを取った後に別の窓が同じ作品を古い形式のまま書き直しても気付かず、新しい
+        # 形式で置き換える 写しは書き直す前の中身なので、前の版で開ける最後の中身を失う
+        # （#650 の CodeRabbit の指摘） 写しを取った身元と照らして、変わっていれば止める
+        project_file = folder / "作品.sme"
+        old_format = json.dumps({"format": "sashimono-project", "version": FORMAT_VERSION - 1})
+        project_file.write_text(old_format, encoding="utf-8")
+        window._preferences = replace(window._preferences, backup=False)
+        real = pre_upgrade_module.keep_pre_upgrade_of_approved
+        meanwhile = json.dumps(
+            {"format": "sashimono-project", "version": FORMAT_VERSION - 1, "name": "別の窓"}
+        )
+
+        def then_written(*args: Any, **options: Any) -> Path | None:
+            copy = real(*args, **options)
+            project_file.write_text(meanwhile, encoding="utf-8")
+            return copy
+
+        monkeypatch.setattr(main_window, "keep_pre_upgrade_of_approved", then_written)
+        with pytest.raises(OSError):
+            window._write_project_file(project_file)
+        assert project_file.read_text(encoding="utf-8") == meanwhile
 
     @HELD_WRITES
     @pytest.mark.skipif(sys.platform == "win32", reason="POSIX の権限の話")

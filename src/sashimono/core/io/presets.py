@@ -72,7 +72,14 @@ FORMAT_NAME = "sashimono-preset"
 #: 標準でない効き方を選んだエフェクトを持つ物だけ版 4 で書く 版 3 は 0.2.9 が書いたので足さない
 #: 同じ版 4 で点滅・振動・震える・砕け散る・リール回転・エッジ抽出の効き方と
 #: 粒子化（#600 #604）も足した
-FORMAT_VERSION = 4
+#: 版 5 でカラーキー・極座標・レンズブラーの効き方（#599 #601）と、極座標の拡大率と回転、
+#: モーションブラー（#603）を足した 版 4 を読む本体もこれらの欄と種類を知らずに捨て、前の
+#: 描き方で黙って当てる 同じ版 4 のまま書くと、その本体は断らずに読んでしまう
+#: 同じ版 5 でカメラ制御と、変形の Z・中心 Z・AviUtl2 と同じ傾ける順（#592）も足した
+FORMAT_VERSION = 5
+#: グロー・ノイズ・色ずれ・点滅・振動・砕け散る・登場などの効き方と粒子化（版 4 で足した物）
+#: だけを使うプリセットを書く版
+_MANNER_VERSION = 4
 #: グラデーションを使う（効き方は標準の）プリセットを書く版
 _GRADIENT_VERSION = 3
 #: 縁取りの層を持つ（グラデーションは使わない）プリセットを書く版
@@ -315,8 +322,12 @@ def _version_of(source: GeneratedSource | None, effects: tuple[Effect, ...] = ()
     版 2 までの本体は項目を知らず、図形を単色で、エフェクトを前からの 2 色や「色 1」… で塗る
     """
     held = (*effects, *(e for stroke in (source.strokes if source else ()) for e in stroke.effects))
-    if any(_has_manner(effect) for effect in (*held, *((source,) if source else ()))):
+    if any(_is_newer(effect) for effect in held) or (
+        source is not None and source.kind in _NEWER_SOURCES
+    ):
         return FORMAT_VERSION
+    if any(_has_manner(effect) for effect in held):
+        return _MANNER_VERSION
     if any(_has_stops(effect) for effect in held):
         return _GRADIENT_VERSION
     if source is None:
@@ -342,13 +353,6 @@ _MANNERS: dict[str, frozenset[str]] = {
     # #605 #606 起き上がって登場・何処からともなく登場
     "inout_getup": frozenset({"aviutl"}),
     "inout_blur": frozenset({"aviutl"}),
-    # 傾ける順を Y 軸から先にする（#592） 前の版は X 軸から先に傾けて黙って違う絵にする
-    "transform": frozenset({"aviutl"}),
-    # 同じ奥行きの 2 枚を半分ずつ混ぜる（#592 生成オブジェクトのカメラ制御）
-    "camera_control": frozenset({"aviutl"}),
-    # 立方体と球体で拡大率をサイズにも掛ける（#592） 前の版は 1 回だけ縮めて黙って大きく描く
-    "shape_cube_3d": frozenset({"aviutl"}),
-    "shape_sphere_3d": frozenset({"aviutl"}),
 }
 
 #: 版 4 で足したエフェクトの種類 0.2.9 までの本体は知らない種類を黙って描かないので、
@@ -356,8 +360,8 @@ _MANNERS: dict[str, frozenset[str]] = {
 _NEW_KINDS = frozenset({"dissolve"})
 
 
-def _has_manner(effect: Effect | GeneratedSource) -> bool:
-    """標準でない効き方（AviUtl2 と同じ効き方 #592 #597〜#606）を選んだ効果か生成オブジェクトか
+def _has_manner(effect: Effect) -> bool:
+    """標準でない効き方（AviUtl2 と同じ効き方 #597〜#606）を選んだエフェクトか
     版 4 で足した種類（:data:`_NEW_KINDS`）も同じく版 4 で書く
 
     前の版は ``manner`` を知らずに捨て、標準の効き方で違う絵を黙って当てる
@@ -366,6 +370,84 @@ def _has_manner(effect: Effect | GeneratedSource) -> bool:
         return True
     manner = effect.params.get("manner")
     return isinstance(manner, str) and manner in _MANNERS.get(effect.kind, frozenset())
+
+
+def _is_newer(effect: Effect) -> bool:
+    """版 4 を読む本体が知らない描き方を使うエフェクトか（版 5 で書く物）
+
+    足した種類・既知の種類に足した効き方・標準の効き方でも絵を変える足した欄の 3 つを見る
+    種類だけを見ると、知っている種類の足した欄を前の版が捨てて違う絵を当てるのを見落とす
+    """
+    # 前の版は種類の名前を文字列のまま読んで描けず、黙って無い物として当てる
+    # （モーションブラーならぶれない絵）
+    if effect.kind in _NEWER_KINDS:
+        return True
+    manner = effect.params.get("manner")
+    if isinstance(manner, str) and manner in _NEW_MANNERS.get(effect.kind, frozenset()):
+        return True
+    # 既定のまま（極座標なら拡大率 100 と回転 0）なら前と同じ絵なので版を上げない
+    defaults = _NEW_VALUES.get(effect.kind, {})
+    return any(_differs(effect.params.get(name), default) for name, default in defaults.items())
+
+
+#: 版 5 で足したエフェクトの種類（版 4 の :data:`_NEW_KINDS` とは段が違う）
+#: 3D の光・カメラの動き・材質・立体と変形（#592）も 0.2.9 は知らず、光の無い平らな絵を黙って
+#: 当てる 段は 0.2.9 が読めない一番低い物を守るためにあり、作りかけの 0.2.10 どうしは分けない
+_NEWER_KINDS: frozenset[str] = frozenset(
+    {
+        "motion_blur",
+        "light_directional",
+        "light_spot",
+        "light_point",
+        "light_ambient",
+        "light_bloom",
+        "camera_shake",
+        "camera_orbit",
+        "camera_dolly_zoom",
+        "material_3d",
+        "camera_option",
+        "shape_cube_3d",
+        "shape_sphere_3d",
+        "deform_3d",
+    }
+)
+
+#: 版 5 で既知の種類に足した、標準でない効き方の名前
+#: カラーキーの輝度範囲と色差範囲、レンズブラーの光の強さと形はこの効き方の時だけ描くので、
+#: 効き方を見れば足りる（標準の効き方では前と同じ絵）
+_NEW_MANNERS: dict[str, frozenset[str]] = {
+    "color_key": frozenset({"aviutl"}),
+    "polar": frozenset({"aviutl"}),
+    "lens_blur": frozenset({"aviutl"}),
+    # 傾ける順を Y 軸から先にする（#592） 0.2.9 は欄を知らず X 軸から先に傾けて黙って違う絵にする
+    # 段は 0.2.9 が読めない一番低い物を守るためにあり、作りかけの 0.2.10 どうしは分けない
+    # ので、main にある一番新しい段（版 5）へ足す
+    "transform": frozenset({"aviutl"}),
+}
+
+#: 版 5 で足した生成オブジェクトの種類 カメラ制御（#592）は 0.2.9 が知らず、受け持つ物を
+#: 撮らずに平らなまま当てる 効き方が標準でも違う絵になる
+_NEWER_SOURCES = frozenset({"camera_control"})
+
+#: 版 5 で足した、標準の効き方でも絵を変える欄と、前と同じ絵になる既定 ``種類 -> {欄: 既定}``
+_NEW_VALUES: dict[str, dict[str, float]] = {
+    "polar": {"zoom": 100.0, "rotation": 0.0},
+    # 変形の Z と中心 Z（#592） 0.2.9 の変形は欄を持たず、奥へ置いた絵を画面の面に描く
+    "transform": {"pos_z": 0.0, "anchor_z": 0.0},
+}
+
+
+def _differs(value: object, default: float) -> bool:
+    """欄の値が既定と違うか 動く値はどこかで違えば違う扱い（キーの値を見る）"""
+    if value is None:
+        return False
+    if isinstance(value, AnimatedValue):
+        points = [key.value for key in value.keyframes] if value.keyframes else [value.static]
+        return any(float(point) != default for point in points)
+    if isinstance(value, (int, float)):
+        return float(value) != default
+    # 数でない値は描く側が既定へ戻すので、前の版と同じ絵になる
+    return False
 
 
 def _has_stops(effect: Effect) -> bool:

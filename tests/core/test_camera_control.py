@@ -10,6 +10,8 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 
+import pytest
+
 from sashimono.core.commands import (
     AddClip,
     AddScene,
@@ -319,6 +321,31 @@ def test_tilting_one_axis_at_a_time_stays_with_eleven() -> None:
     assert _version_of(_transformed(manner="aviutl", rotation_x=late, rotation_y=y_after)) == (
         CAMERA_FORMAT_VERSION
     )
+
+
+def test_the_tilt_check_does_not_search_every_key_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 保存と自動退避のたびに見る 区切りごとに値を先頭から引くと、X が前半だけ Y が後半だけ
+    # 傾く多くのキーを持つ作品で 2 乗の時間になる 区切りを前から 1 度なめ、引くのは挟む 2 つ
+    # だけにする 結果は前と同じ（瞬間移動で持ち替える物は 11）
+    hold = Interpolation.HOLD
+    count = 400
+    x_keys = tuple(Keyframe(i, 30.0 if i < count else 0.0, hold) for i in range(2 * count))
+    y_keys = tuple(Keyframe(i, 0.0 if i < count else 40.0, hold) for i in range(2 * count))
+    looked: list[int] = []
+    real_at = AnimatedValue.at
+
+    def counting(self: AnimatedValue, frame: float) -> float:
+        looked.append(len(self.keyframes))
+        return real_at(self, frame)
+
+    monkeypatch.setattr(AnimatedValue, "at", counting)
+    taking_turns = _transformed(
+        manner="aviutl",
+        rotation_x=AnimatedValue(0.0, x_keys),
+        rotation_y=AnimatedValue(0.0, y_keys),
+    )
+    assert _version_of(taking_turns) == FORMAT_VERSION
+    assert max(looked, default=0) <= 2
 
 
 def test_raising_eleven_to_twelve_keeps_a_copy_for_the_older_version(tmp_path: Path) -> None:
