@@ -592,6 +592,7 @@ class TestTheCopyDoesNotWriteThroughLinks:
 
     def test_a_symbolic_link_at_the_copy_name_keeps_the_outside_file(self, tmp_path: Path) -> None:
         # 壊れると、写しの名前に置かれたリンクを辿って、作品のフォルダの外のファイルを上書きする
+        # 埋まった .bak は人の物として触らず、写しは新しい名前へ置く（承認付きと同じ置き方）
         outside = tmp_path / "外" / "大事.txt"
         outside.parent.mkdir()
         outside.write_bytes(b"outside")
@@ -604,9 +605,11 @@ class TestTheCopyDoesNotWriteThroughLinks:
             copy_name.symlink_to(outside)
         except OSError as exc:
             pytest.skip(f"リンクを作れない: {exc}")
-        keep_pre_upgrade_copy(path)
+        text = path.read_text(encoding="utf-8")
+        copy = keep_pre_upgrade_copy(path)
         assert outside.read_bytes() == b"outside"
-        assert not copy_name.is_symlink()
+        assert copy is not None and copy != copy_name and not copy.is_symlink()
+        assert copy.read_text(encoding="utf-8") == text
 
 
 class TestTheCopyTakenBeforeAnAiSave:
