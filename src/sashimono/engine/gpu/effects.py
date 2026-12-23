@@ -153,6 +153,10 @@ class EffectProcessor:
         #: オフスクリーン描画の後に余白だけを切ると、画面ではなく素材の端から数え直す
         #: 範囲の数の一致でも見分けない 全画面の絵を動かした後は数が同じでも元の範囲ではない
         self._picture_box: tuple[float, float, float, float] | None = self._object
+        #: インターレース解除が行を数える基準の範囲（u_row_top） 入れ物と同じく動かすが、
+        #: モーションブラーで入れ物を裾まで広げても広げない 広げた上の端から数えると、後ろで
+        #: 拡大したときに広げた幅も拡大されて、残す行の偶奇がぼかしの有無で入れ替わる
+        self._row_box: tuple[float, float, float, float] | None = self._object
         self._duration = 0
         #: 事前乗算で渡される絵（合成先のキャンバス）が sRGB で符号化した値か
         #: 重ね合わせを sRGB で行うプロジェクトで真にする（:class:`Compositor` の ``encoded``）
@@ -265,6 +269,7 @@ class EffectProcessor:
         self._duration = max(duration, 0)
         self._content = self._object
         self._picture_box = self._object
+        self._row_box = self._object
         self._unscreened = screen == OFF_SCREEN
         seen_width, seen_height = screen or (width, height)
         self._screen = (
@@ -379,6 +384,7 @@ class EffectProcessor:
         self._origin = ((screen[0] + screen[2]) * 0.5, (screen[1] + screen[3]) * 0.5)
         self._content = screen
         self._picture_box = screen
+        self._row_box = screen
         return placed
 
     def _clear_outside_screen(self) -> None:
@@ -521,6 +527,7 @@ class EffectProcessor:
             program.set_vec4("u_content", self._content)
             # 使うシェーダだけが受け取る（無い uniform への設定は GL が黙って捨てる）
             program.set_vec4("u_picture", self._picture())
+            program.set_float("u_row_top", self._row_top())
             if edge_aware:
                 self._set_edges(program, screen)
             program.set_float("u_pixel_scale", self.pixel_scale)
@@ -538,9 +545,14 @@ class EffectProcessor:
         # もう動いた後になり、透明度を反転して裏返す 反転 で入れ物を 2 度裏返す どちらも掛ける
         # 前の入れ物から動かし、縁を動かした後で入れ物を替える
         moved_picture = (
-            self._moved_picture(definition, effect, frame)
+            self._moved_picture(definition, effect, frame, self._picture_box)
             if not definition.keeps_content
             else self._picture_box
+        )
+        moved_rows = (
+            self._moved_picture(definition, effect, frame, self._row_box)
+            if not definition.keeps_content
+            else self._row_box
         )
         step = self._edge_step(definition, effect, frame)
         self._move_edges(definition, step)
@@ -548,6 +560,7 @@ class EffectProcessor:
             # 縁と同じ手掛かり（掛ける前の入れ物と置いた範囲）で四隅も運ぶ
             self._board = moved_board(definition.moves_edges, self._board, step)
         self._picture_box = moved_picture
+        self._row_box = moved_rows
         self._grow_object(definition, effect, frame)
         if not definition.keeps_content:
             if self._edges is not None and definition.moves_edges is None:
@@ -717,15 +730,13 @@ class EffectProcessor:
         if self._picture_box is not None:
             # ぶれた裾は入れ物の外へ伸びる 前の範囲のままだと、後ろのインターレース解除や
             # ノイズ除去が裾を絵の外として素通しする 裾はどこまで伸びたか追わずバッファ全体まで
-            # 広げる ただし上の端は偶数の画素だけ上げる インターレース解除は行を絵の上の端から
-            # 数えるので、奇数だけずらすと残す行と埋める行が入れ替わる
+            # 広げる 行を数える基準（``_row_box``）は広げない
             left, bottom, right, top = self._picture_box
-            rise = 2.0 * math.ceil(max(float(self.height) - top, 0.0) / 2.0)
             self._picture_box = (
                 min(left, 0.0),
                 min(bottom, 0.0),
                 max(right, float(self.width)),
-                top + rise,
+                max(top, float(self.height)),
             )
 
     def _motion_at(
@@ -883,17 +894,28 @@ class EffectProcessor:
             return self._picture_box
         return self._content
 
+    def _row_top(self) -> float:
+        """インターレース解除が行を数え始める上の端 追えていなければ入れ物の上の端"""
+        if self._row_box is not None:
+            return self._row_box[3]
+        return self._picture()[3]
+
     def _moved_picture(
-        self, definition: EffectDefinition, effect: Effect, frame: int
+        self,
+        definition: EffectDefinition,
+        effect: Effect,
+        frame: int,
+        box: tuple[float, float, float, float] | None,
     ) -> tuple[float, float, float, float] | None:
-        """中身を動かすエフェクトの後の入れ物の範囲 縁と同じ動かし方で動かす 分からなければ None
+        """中身を動かすエフェクトの後の範囲 ``box``（入れ物か行の基準）を縁と同じ動かし方で
+        動かす 分からなければ None
 
         ``u_object`` が広がる前に呼ぶ（:meth:`_move_edges` と同じ）
         """
-        if definition.moves_edges is None or self._picture_box is None:
+        if definition.moves_edges is None or box is None:
             return None
         moved = definition.moves_edges(
-            PictureEdges(self._picture_box, (0.5, 0.5, 0.5, 0.5)),
+            PictureEdges(box, (0.5, 0.5, 0.5, 0.5)),
             self._edge_step(definition, effect, frame),
         )
         if moved is None or not all(map(math.isfinite, moved.box)):

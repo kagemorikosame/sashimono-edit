@@ -179,6 +179,8 @@ _DEINTERLACE = _shader(
 uniform int field;
 // いまの絵の範囲（画素、左・下・右・上） 前の変形で動いた後の範囲を渡す
 uniform vec4 u_picture;
+// 行を数え始める上の端 モーションブラーで入れ物を裾まで広げても、広げる前の上の端のまま
+uniform float u_row_top;
 
 // 行の色 sRGB の値で平均するので、ここで符号化しておく
 vec4 row_at(vec2 pixel) {
@@ -205,7 +207,7 @@ void main() {
     }
     float step_y = 1.0;
     // 行は絵の上から数える
-    int row = int(floor(u_picture.w - pixel.y));
+    int row = int(floor(u_row_top - pixel.y));
     vec4 here = row_at(pixel);
     // Y は上が正 上の行は Y が大きい
     vec4 above = row_at(pixel + vec2(0.0, step_y));
@@ -213,7 +215,8 @@ void main() {
     if (pixel.y + step_y > u_picture.w) above = here;
     if (pixel.y - step_y < u_picture.y) below = here;
     vec4 result = here;
-    bool even_row = (row % 2) == 0;
+    // 広げた裾は行の基準より上にあり負の行になる 負の数の % は GLSL で決まっていないので & で見る
+    bool even_row = (row & 1) == 0;
     if (field == 2) {
         result = (above + 2.0 * here + below) * 0.25;
     } else if ((field == 0) != even_row) {

@@ -29,6 +29,7 @@ from sashimono.compat.aviutl.objapi import (
     bake_segment,
     clip_state,
     first_segment,
+    release_pixels,
     sharing_pixels,
 )
 from sashimono.compat.aviutl.report import (
@@ -41,6 +42,7 @@ from sashimono.compat.aviutl.report import (
 )
 from sashimono.compat.aviutl.runtime import (
     FOREIGN,
+    Dropped,
     LuaScriptRuntime,
     acquire_runtime,
     blank_image,
@@ -120,6 +122,11 @@ def _snapshot(
 def _restore(state: ObjectState, copied: dict[str, Any]) -> None:
     for name, value in copied.items():
         setattr(state, name, value)
+
+
+def _held_images(state: ObjectState) -> list[np.ndarray]:
+    """``state`` が持つ絵（記録の絵・いまの絵・バッファ）"""
+    return [call.image for call in state.draws] + [state.image, *state.buffers.values()]
 
 
 def split_effects(effects: tuple[Effect, ...]) -> tuple[tuple[Effect, ...], tuple[Effect, ...]]:
@@ -225,16 +232,20 @@ class ScriptStage:
                 values[index] = value
         return dict(zip(keys, values, strict=True))
 
-    def _hand_options(self, state: ObjectState, runtime: LuaScriptRuntime) -> dict[str, Any] | None:
+    def _hand_options(
+        self, state: ObjectState, runtime: LuaScriptRuntime, dropped: list[Dropped]
+    ) -> dict[str, Any] | None:
         """``runtime`` を走らせる前に、別のランタイムが options へ置いた物をその側へ写す
 
         表はこのランタイムの表へ写して置き直す（:meth:`LuaScriptRuntime.adopt_values`） 渡せない
         物（別のランタイムの関数など）は走る間だけ外し、外した物を返す 走り終えたら
         :meth:`_put_back` で、その名前を走った方が使わなかったときだけ戻す 写せなければ ``None``
+        表の中で落とした物は ``dropped`` に覚え、その表が元のランタイムへ戻るときに足し直す
         """
         options = state.options
         keys = list(options)
-        adopted = runtime.adopt_values([options[key] for key in keys])
+        other = self._runtime if runtime is self._field_runtime else self._field_lua()
+        adopted = runtime.adopt_values([options[key] for key in keys], other, dropped)
         if adopted is None:
             return None
         hidden: dict[str, Any] = {}
@@ -412,6 +423,8 @@ class ScriptStage:
         #: 欄の Lua は画面の画素を読めるので、置いた値（``obj.setoption``）・書き換えた絵や
         #: バッファ・位置などの数のどれにも画素から作った物を入れて後ろへ渡せる
         handed = False
+        #: ランタイムをまたいで写すときに表の中で落とした物（:meth:`_hand_options`）
+        dropped: list[Dropped] = []
         # 持てる絵の量は、このクリップのこのフレームの欄の Lua 全部で 1 つ 欄の Lua の描画は
         # 記録に残って次の欄へ渡るので、欄ごとに数え直すと欄の数だけ上限を越えて溜まる
         with sharing_pixels():
@@ -435,7 +448,7 @@ class ScriptStage:
                             global_report.note_missing(FIELD_LUA_UNCOPIED)
                         failed.append(effect)
                         continue
-                    hidden = self._hand_options(state, self._field_lua())
+                    hidden = self._hand_options(state, self._field_lua(), dropped)
                     if hidden is None:
                         with field_lua_origin():
                             global_report.note_missing(FIELD_LUA_UNCOPIED)
@@ -451,7 +464,10 @@ class ScriptStage:
                     )
                     self._put_back(state, hidden)
                     if result.failed:
+                        dropped_images = [call.image for call in state.draws]
                         _restore(state, before)
+                        # 戻して手放した描画の絵は持つ量から外す 戻した後も持つ絵は外さない
+                        release_pixels(dropped_images, _held_images(state))
                         failed.append(effect)
                         self._note_kept_state(state.options)
                     # 止まった欄も、戻せない関数の中の状態へ書けるので同じに見る
@@ -465,7 +481,7 @@ class ScriptStage:
                     # 切り替え方どおりに描き直してもらう
                     failed.append(effect)
                     continue
-                hidden = self._hand_options(state, self._runtime)
+                hidden = self._hand_options(state, self._runtime, dropped)
                 if hidden is None:
                     # 欄の Lua が置いた表を写せなかった 欠けた値で走らせない
                     with field_lua_origin(handed):

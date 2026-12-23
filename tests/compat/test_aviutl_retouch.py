@@ -2928,3 +2928,194 @@ class TestPixelsSharedAcrossFieldLuas:
         monkeypatch.setattr(objapi, "MAX_HANDED_PIXEL_BYTES", 600)
         assert len(_field_draws(_DRAW_TWICE)) == 2
         assert len(_field_draws(_DRAW_TWICE)) == 2
+
+
+class TestReviewedFourteenth:
+    """PR #649 の 14 回目のレビュー"""
+
+    def test_a_script_after_a_field_lua_keeps_the_previous_mapping(self) -> None:
+        """欄の Lua の後ろの配布スクリプトの obj.effect も前の写し方 記録の出どころだけ欄の Lua
+
+        出どころの印で写し方まで決めていたので、空の欄の Lua を前に置くだけで配布スクリプトの
+        ルミナンスキー が AviUtl2 の効き方になり、128 の灰が残るなど見た目が変わった
+        """
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+
+        catalog = ScriptCatalog(roots=())
+        entry = catalog.add_text("aviutl:試験/輝度.anm:0", 'obj.effect("ルミナンスキー")')
+        script = Effect(kind=entry.identifier, params={})
+        (request,) = _staged(_field(""), script, catalog=catalog).effects
+        assert request.field_lua
+        assert not request.aviutl_manner
+        (alone,) = _staged(script, catalog=catalog).effects
+        assert not alone.aviutl_manner
+        (field,) = _staged(_field('obj.effect("ルミナンスキー")')).effects
+        assert field.aviutl_manner
+
+    def test_a_self_referencing_table_from_a_field_lua_reaches_the_script(self) -> None:
+        """欄の Lua が置いた自分を指す表を写しても、後ろの配布スクリプトは走る
+
+        同じ表かを Python の id で見ていたので、自分を指す所を同じ表と分からず深さの上限で
+        写すのに失敗し、後ろの配布スクリプトを走らせなかった
+        """
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+
+        catalog = ScriptCatalog(roots=())
+        entry = catalog.add_text(
+            "aviutl:試験/自分を指す.anm:0",
+            'local t = obj.getoption("saved")\nif t.self == t then obj.ox = 20 end',
+        )
+        call = _staged(
+            _field('local t = {}\nt.self = t\nobj.setoption("saved", t)'),
+            Effect(kind=entry.identifier, params={}),
+            catalog=catalog,
+        )
+        assert call.x == 20
+
+    def test_a_shared_child_table_stays_one_table(self) -> None:
+        """2 か所から指す表は、写した後も 1 つの表 別々に写すと片方を書き換えても他方が古い"""
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+
+        catalog = ScriptCatalog(roots=())
+        entry = catalog.add_text(
+            "aviutl:試験/同じ子.anm:0",
+            'local t = obj.getoption("saved")\nif rawequal(t.a, t.b) then obj.ox = 5 end',
+        )
+        call = _staged(
+            _field('local c = {}\nobj.setoption("saved", {a = c, b = c})'),
+            Effect(kind=entry.identifier, params={}),
+            catalog=catalog,
+        )
+        assert call.x == 5
+
+    def test_functions_in_a_table_come_back_to_the_scripts(self) -> None:
+        """配布スクリプトの表の中の関数は、欄の Lua を挟んでも後ろの配布スクリプトへ戻る
+
+        欄の Lua へ渡すときに落とした関数を戻していなかったので、空の欄の Lua を挟むだけで
+        後ろの配布スクリプトの ``obj.getoption("saved").g()`` が止まった 欄の Lua が書き換えた
+        普通の値は後ろへ渡る
+        """
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+
+        catalog = ScriptCatalog(roots=())
+        put = catalog.add_text(
+            "aviutl:試験/関数を入れた表.anm:0",
+            'obj.setoption("saved", {g = function() return 40 end, x = 20})',
+        )
+        call = catalog.add_text(
+            "aviutl:試験/表の関数を呼ぶ.anm:0",
+            'local t = obj.getoption("saved")\nobj.ox = t.g() + t.x',
+        )
+        scripts = (Effect(kind=put.identifier, params={}), Effect(kind=call.identifier, params={}))
+        assert _staged(scripts[0], _field(""), scripts[1], catalog=catalog).x == 60
+        changed = _field('local t = obj.getoption("saved")\nif t.g == nil then t.x = 30 end')
+        assert _staged(scripts[0], changed, scripts[1], catalog=catalog).x == 70
+
+    def test_a_metatable_comes_back_to_the_scripts(self) -> None:
+        """表のメタテーブルも、欄の Lua を挟んで配布スクリプトへ戻る 欄の Lua へは渡さない"""
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+
+        catalog = ScriptCatalog(roots=())
+        put = catalog.add_text(
+            "aviutl:試験/メタテーブルの表.anm:0",
+            'obj.setoption("saved", setmetatable({}, {__index = function() return 7 end}))',
+        )
+        call = catalog.add_text(
+            "aviutl:試験/メタテーブルを読む.anm:0", 'obj.ox = obj.getoption("saved").any'
+        )
+        hidden = _field('if obj.getoption("saved").any == nil then obj.oy = 3 end')
+        result = _staged(
+            Effect(kind=put.identifier, params={}),
+            hidden,
+            Effect(kind=call.identifier, params={}),
+            catalog=catalog,
+        )
+        assert (result.x, result.y) == (7, 3)
+
+    def test_a_motion_blur_then_zoom_keeps_the_deinterlaced_rows(
+        self, gl: OffscreenGLContext, tmp_path: Path
+    ) -> None:
+        """motion_blur → 変形（150%）→ インターレース解除 絵の中はぶらさない時と同じ行を残す
+
+        ぼかしで広げた入れ物の上の端から行を数えていたので、広げた幅（118 画素）が拡大で
+        奇数（177 画素）になり、横へぶらしただけで残す行が逆になった
+        """
+        stripes = np.zeros((64, 60), dtype=np.uint8)
+        stripes[::2] = 255
+        media = _png(tmp_path / "stripes.png", stripes)
+        moving = registry.require("transform").create(
+            pos_x=AnimatedValue(
+                keyframes=(Keyframe(frame=0, value=-40.0), Keyframe(frame=40, value=40.0))
+            ),
+            scale=150.0,
+        )
+        deinterlace = registry.require("deinterlace").create(field="odd")
+        blur = registry.require("motion_blur").create(shutter=2.0, samples=10)
+
+        def at_twenty(project: Project) -> np.ndarray:
+            renderer = FrameRenderer(project, context=gl)
+            try:
+                return np.asarray(renderer.render(20)).astype(int)
+            finally:
+                renderer.close()
+
+        sharp = at_twenty(_project(None, (moving, deinterlace), media))
+        blurred = at_twenty(_project(None, (blur, moving, deinterlace), media))
+        rows = slice(HEIGHT // 2 - 30, HEIGHT // 2 + 30)
+        centre = WIDTH // 2
+        # 横へぶらしても横に一様な縞の中は変わらない 行の偶奇が同じなら同じ絵
+        assert sharp[rows, centre, 0].max() - sharp[rows, centre, 0].min() < 250
+        assert np.abs(blurred[rows, centre, 0] - sharp[rows, centre, 0]).max() <= 2
+
+    def test_a_cut_uv_poly_moved_off_its_cut_turns_the_screen_white(
+        self, draw: Callable[[Project], np.ndarray], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """UV で真ん中を切り出して貼った板の絵を、切り出した所の外まで動かす → オフスクリーン
+        描画 → 透明度の反転 板に何も描いていないので画面全体が白
+
+        重ならない時を範囲が分からない時と同じに渡していたので、縁が画面全体になり、何も無い
+        画面を板の中と見て黒で不透明にした
+        """
+        cut = (
+            "obj.drawpoly(-20, -20, 0, 20, -20, 0, 20, 20, 0, -20, 20, 0,"
+            " obj.w * 0.25, obj.h * 0.25, obj.w * 0.75, obj.h * 0.25,"
+            " obj.w * 0.75, obj.h * 0.75, obj.w * 0.25, obj.h * 0.75)"
+        )
+        image = _drawn_with(
+            draw,
+            monkeypatch,
+            "切り出しの外へ動かす",
+            cut,
+            registry.require(TRANSFORM_EFFECT_KIND).create(pos_x=100.0),
+            registry.require(OFFSCREEN_KIND).create(),
+            registry.require("flip").create(horizontal=False, alpha=True),
+        )
+        centre_y, centre_x = HEIGHT // 2, WIDTH // 2
+        for x in (centre_x, centre_x + 100, 20):
+            assert image[centre_y, x, :3].min() > 250
+
+    def test_draws_of_a_stopped_field_lua_free_the_shared_limit(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """止まった欄の Lua の描画は戻すので、その分は後ろの欄が使える
+
+        戻しても数えたままだったので、本当には持っていない絵の分で後ろの欄の描画を断った
+        """
+        from sashimono.compat.aviutl import objapi
+
+        monkeypatch.setattr(objapi, "MAX_HANDED_PIXEL_BYTES", 600)
+        stopped = _DRAW_TWICE + '\nerror("止める")'
+        assert len(_field_draws(stopped, _DRAW_TWICE)) == 2
+
+    def test_an_image_still_held_after_a_stop_stays_counted(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """止まった欄が前の欄と同じ絵を描いていたら、戻した後も持つのでその分は外さない
+
+        外すと持つ量を少なく見誤り、後ろの欄が上限（2 枚）を越えて描ける
+        """
+        from sashimono.compat.aviutl import objapi
+
+        monkeypatch.setattr(objapi, "MAX_HANDED_PIXEL_BYTES", 600)
+        calls = _field_draws("obj.draw()", 'obj.draw()\nerror("止める")', _DRAW_TWICE)
+        assert len(calls) == 2

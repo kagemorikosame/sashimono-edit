@@ -19,7 +19,7 @@ import codecs
 import math
 import random
 import re
-from collections.abc import Buffer, Callable, Iterator
+from collections.abc import Buffer, Callable, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -360,6 +360,7 @@ class ObjApi:
         emit: Any = None,
         apply_effects: Any = None,
         expires: bool = False,
+        aviutl_manner: bool = False,
     ) -> None:
         self.state = state
         self._report = report if report is not None else global_report
@@ -388,6 +389,11 @@ class ObjApi:
         self._random = random.Random(0)
         #: 走り終えたら使えなくするか（:meth:`expire`） 真なら関数も呼ぶたびに見る
         self._expires = expires
+        #: ``obj.effect`` を AviUtl2 の効き方で写すか 作品の欄の Lua の実行だけが立てる
+        #: 記録の出どころ（:func:`from_field_lua`）とは別に持つ 出どころは欄の Lua が走った後の
+        #: 配布スクリプトにも立つので、それで決めると配布スクリプトの見た目が前の欄の Lua の
+        #: 有無で変わる
+        self._aviutl_manner = aviutl_manner
         #: 走り終えて使えなくした印
         self._expired = False
 
@@ -821,10 +827,13 @@ class ObjApi:
             if not self.state.effects and not self._behind_boundary():
                 in_place(params)
                 return
-        field = from_field_lua()
         self._stack(
             EffectRequest(
-                kind=kind, params=params, original=original, field_lua=field, aviutl_manner=field
+                kind=kind,
+                params=params,
+                original=original,
+                field_lua=from_field_lua(),
+                aviutl_manner=self._aviutl_manner,
             )
         )
 
@@ -1041,14 +1050,13 @@ class ObjApi:
         if kind is None:  # pragma: no cover - 対応表に入っている名前
             return
         params: dict[str, float | str] = {"X": x, "Y": y}
-        field = from_field_lua()
         self._stack(
             EffectRequest(
                 kind=kind,
                 params=params,
                 original=RESIZE_EFFECT,
-                field_lua=field,
-                aviutl_manner=field,
+                field_lua=from_field_lua(),
+                aviutl_manner=self._aviutl_manner,
             )
         )
 
@@ -1754,8 +1762,8 @@ class _HeldPixels:
 
     limit: int
     used: int = 0
-    #: 数えた絵（同じ絵を何度も描いた物は 1 度だけ数える） 絵を持っておくのは、止まった欄の
-    #: 描画を戻して絵が消えたあとに、同じ番号（``id``）の別の絵を数え済みと見誤らないため
+    #: 数えた絵（同じ絵を何度も描いた物は 1 度だけ数える） 絵を持っておくのは、外すまでに
+    #: 絵が消えて同じ番号（``id``）の別の絵が来たときに、数え済みと見誤らないため
     seen: dict[int, np.ndarray] = field(default_factory=dict)
     #: 走り終えたら中身を空にする置き場
     handed: list[PixelData] = field(default_factory=list)
@@ -1805,7 +1813,7 @@ def sharing_pixels() -> Iterator[None]:
     囲む 欄の Lua の描画は走り終えても記録に残って次の欄へ渡るので、実行ごとに数え直すと、
     欄を並べた数だけ上限を越えて絵を持てる
 
-    止まった欄の描画は記録から戻しても数えたまま 持つ量を少なく見誤る方へは倒さない
+    止まった欄の描画を記録から戻したときは :func:`release_pixels` で外す
     配布スクリプトの実行は数えない（:func:`holding_pixels` に入らない）
     """
     token = _SHARED.set(_HeldPixels(MAX_HANDED_PIXEL_BYTES))
@@ -1813,6 +1821,25 @@ def sharing_pixels() -> Iterator[None]:
         yield
     finally:
         _SHARED.reset(token)
+
+
+def release_pixels(dropped: Iterable[np.ndarray], kept: Iterable[np.ndarray]) -> None:
+    """止まった欄の Lua を戻して記録から外した描画の絵 ``dropped`` を、持つ量から外す
+
+    外さないと、もう持っていない絵の分で同じフレームの後ろの欄の描画を断る 外すのは、
+    戻した後の ``obj`` が持つ絵 ``kept``（記録の絵・いまの絵・バッファ）のどれでもなく、
+    数えたときと同じ物の時だけ 戻した後もどこかで持つ絵を外すと、持つ量を少なく見誤り、
+    上限を越えて溜められる :func:`sharing_pixels` の外では何もしない
+    """
+    shared = _SHARED.get()
+    if shared is None:
+        return
+    keep = {id(image) for image in kept}
+    for image in dropped:
+        if id(image) in keep or shared.seen.get(id(image)) is not image:
+            continue
+        del shared.seen[id(image)]
+        shared.used -= image.nbytes
 
 
 @contextmanager

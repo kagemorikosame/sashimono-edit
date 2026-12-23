@@ -43,7 +43,7 @@ from sashimono.compat.aviutl.report import (
     global_report,
 )
 
-__all__ = ["FOREIGN", "LuaError", "LuaScriptRuntime", "ScriptResult", "lua_available"]
+__all__ = ["FOREIGN", "Dropped", "LuaError", "LuaScriptRuntime", "ScriptResult", "lua_available"]
 
 #: 1 回の実行に許す命令数 超えたら打ち切る
 #:
@@ -93,12 +93,6 @@ function(sink, limit)
 end
 """
 
-#: 標準の表を用意したてへ戻す関数と、表のメタテーブルを読む関数（:meth:`LuaScriptRuntime.reset`）
-#:
-#: 戻すときにメタメソッドを通さない（``rawset`` ``next`` ``debug.setmetatable``） 通常の代入で
-#: 戻すと、スクリプトが標準の表へ付けたメタテーブルの ``__newindex`` が呼ばれ、命令数の上限と Lua の
-#: 誤りの受け口の外で例外が出る（PR #649 の CodeRabbit の指摘） 使う関数はスクリプトが走る前に
-#: ここで取っておく 後で引くと差し替えた物を使う ``debug`` は上限の包み（_GUARD）が絞る前に取る
 #: :meth:`LuaScriptRuntime.adopt_values` が渡せない物（別のランタイムの関数など）に返す印
 FOREIGN = object()
 
@@ -111,6 +105,57 @@ class _TooDeepError(Exception):
     """写す表が :data:`_ADOPT_DEPTH` より深い"""
 
 
+@dataclass(slots=True)
+class Dropped:
+    """別のランタイムへ表を写すときに落とした物 元のランタイムへ写し戻すときに足し直す
+
+    落とすのは関数などを持つ対とメタテーブル（受け取る側へ渡せない） 写した表が後で元の
+    ランタイムへ戻ったとき、足し直さないと配布スクリプトが置いた関数が消え、空の欄の Lua を
+    挟むだけで後ろの配布スクリプトが止まる
+    """
+
+    #: 受け取った側のランタイムの写し
+    copy: Any
+    #: 元の表を持つランタイム
+    owner: LuaScriptRuntime
+    #: 落とした対（元のランタイムの物のまま）
+    pairs: list[tuple[Any, Any]]
+    #: 元の表のメタテーブル 無ければ ``None``
+    metatable: Any
+
+
+#: 表の同じさで番号を引く関数を作る関数と、メタテーブルを通さずに読み書きする関数
+#:
+#: lupa は同じ Lua の表を取り出すたびに別の Python の物を返すので、``id`` では同じ表と分からない
+#: 自分を指す表は覚えで止まらずに深さの上限に届き、2 か所から指す表は別々の表に写る 番号は表を
+#: 持つランタイムの中で表をキーにして振る（Lua の表のキーは表の同じさで引く） 使う関数は
+#: スクリプトが走る前に取っておく（後で引くと差し替えた物を使う）
+_IDENTITY = """
+(function()
+  local rawget, rawset, setmeta = rawget, rawset, debug.setmetatable
+  local function numbering()
+    local ids, count = {}, 0
+    return function(value)
+      local found = rawget(ids, value)
+      if found == nil then
+        count = count + 1
+        found = count
+        rawset(ids, value, found)
+      end
+      return found
+    end
+  end
+  return numbering, rawget, rawset, setmeta
+end)()
+"""
+
+
+#: 標準の表を用意したてへ戻す関数と、表のメタテーブルを読む関数（:meth:`LuaScriptRuntime.reset`）
+#:
+#: 戻すときにメタメソッドを通さない（``rawset`` ``next`` ``debug.setmetatable``） 通常の代入で
+#: 戻すと、スクリプトが標準の表へ付けたメタテーブルの ``__newindex`` が呼ばれ、命令数の上限と Lua の
+#: 誤りの受け口の外で例外が出る（PR #649 の CodeRabbit の指摘） 使う関数はスクリプトが走る前に
+#: ここで取っておく 後で引くと差し替えた物を使う ``debug`` は上限の包み（_GUARD）が絞る前に取る
 _RAW_RESTORE = """
 (function()
   local rawset, rawget, next = rawset, rawget, next
@@ -498,6 +543,13 @@ class LuaScriptRuntime:
             self._raw_holds,
             self._raw_own,
         ) = self._lua.eval(_RAW_RESTORE)
+        self._get_metatable = get_metatable
+        (
+            self._numbering,
+            self._raw_get,
+            self._raw_set,
+            self._set_metatable,
+        ) = self._lua.eval(_IDENTITY)
         self._guard = self._lua.eval(_GUARD)
         self._limit_emit = self._lua.eval(_LIMIT_EMIT)
         #: Lua の ``tostring`` いま取っておく スクリプトが差し替えたあとに引くと、
@@ -684,6 +736,8 @@ class LuaScriptRuntime:
             emit=emit,
             apply_effects=self._apply_effects,
             expires=self._isolate_runs,
+            # 作品の欄の Lua のランタイムだけが isolate_runs で走る
+            aviutl_manner=self._isolate_runs,
         )
         with self._lock:
             self._folder = folder
@@ -735,8 +789,10 @@ class LuaScriptRuntime:
                     return None
         return copied
 
-    def adopt_values(self, values: list[Any]) -> list[Any] | None:
-        """別のランタイムの Lua の表を、このランタイムの表へ中身ごと写した並び
+    def adopt_values(
+        self, values: list[Any], source: LuaScriptRuntime, dropped: list[Dropped]
+    ) -> list[Any] | None:
+        """``source`` の Lua の表を、このランタイムの表へ中身ごと写した並び
 
         lupa はランタイムをまたいで表や関数を渡すと断る 配布スクリプトが ``obj.setoption`` へ
         置いた表を欄の Lua が読むと、読んだ所で止まる（逆も同じ） ランタイムは分けたまま、
@@ -745,20 +801,57 @@ class LuaScriptRuntime:
         表の中の物は対ごと落とし、そのものは :data:`FOREIGN` にする メタテーブルも写さない
         （中の関数を渡せない）
 
-        すべてを 1 つの覚えで写すので、同じ表を指す 2 つの値は写しでも同じ表を指す このランタイム
-        の物と Lua の値でない物はそのまま 写せなかった（深さやメモリの上限）ら ``None``
+        落とした物は ``dropped`` に足す 前にこのランタイムから ``source`` へ写した表が戻って
+        きたら、そのとき落とした物を写しへ足し直し、``dropped`` から外す（走った側が同じ
+        キーへ置き直した物はそちらを残す）
+
+        同じ表かは ``source`` の中の表の同じさで見るので、同じ表を指す 2 つの値は写しでも
+        同じ表を指し、自分を指す表も写せる このランタイムの物と Lua の値でない物はそのまま
+        写せなかった（深さやメモリの上限）ら ``None``
         """
-        with self._lock:
+        with self._lock, source._lock:
             memo: dict[int, Any] = {}
-            #: 覚えの鍵は id なので、写し終えるまで元の物を握っておく
-            held: list[Any] = []
+            numbering = source._numbering()
+            found: list[Dropped] = []
             try:
-                return [self._adopt(value, memo, held, 0) for value in values]
+                adopted = [
+                    self._adopt(value, source, numbering, memo, found, 0) for value in values
+                ]
+                returned = [record for record in dropped if record.owner is self]
+                for record in returned:
+                    self._refill(record, numbering, memo)
             except Exception:
                 # 深さ（:class:`_TooDeepError`）や Lua のメモリの上限 欠けた写しは渡さない
                 return None
+        dropped[:] = [record for record in dropped if record.owner is not self]
+        dropped.extend(found)
+        return adopted
 
-    def _adopt(self, value: Any, memo: dict[int, Any], held: list[Any], depth: int) -> Any:
+    def _refill(self, record: Dropped, numbering: Any, memo: dict[int, Any]) -> None:
+        """前に落とした物を、写し戻した表へ足し直す 写し戻していない表なら何もしない"""
+        try:
+            number = numbering(record.copy)
+        except Exception:
+            # 写しを持つランタイムがもう違う（作り直した）
+            return
+        target = memo.get(number)
+        if target is None:
+            return
+        for key, item in record.pairs:
+            if self._raw_get(target, key) is None:
+                self._raw_set(target, key, item)
+        if record.metatable is not None and self._get_metatable(target) is None:
+            self._set_metatable(target, record.metatable)
+
+    def _adopt(
+        self,
+        value: Any,
+        source: LuaScriptRuntime,
+        numbering: Any,
+        memo: dict[int, Any],
+        found: list[Dropped],
+        depth: int,
+    ) -> Any:
         kind = self._lua_type(value)
         if kind is None:
             return value
@@ -771,20 +864,25 @@ class LuaScriptRuntime:
             except Exception:
                 return FOREIGN
             return value
-        found = memo.get(id(value))
-        if found is not None:
-            return found
+        number = numbering(value)
+        copy = memo.get(number)
+        if copy is not None:
+            return copy
         if depth >= _ADOPT_DEPTH:
             raise _TooDeepError
         copy = self._lua.table()
-        memo[id(value)] = copy
-        held.append(value)
+        memo[number] = copy
+        lost: list[tuple[Any, Any]] = []
         for key, item in list(value.items()):
-            key = self._adopt(key, memo, held, depth + 1)
-            item = self._adopt(item, memo, held, depth + 1)
-            if key is FOREIGN or item is FOREIGN:
+            moved = self._adopt(key, source, numbering, memo, found, depth + 1)
+            placed = self._adopt(item, source, numbering, memo, found, depth + 1)
+            if moved is FOREIGN or placed is FOREIGN:
+                lost.append((key, item))
                 continue
-            copy[key] = item
+            copy[moved] = placed
+        metatable = source._get_metatable(value)
+        if lost or metatable is not None:
+            found.append(Dropped(copy=copy, owner=source, pairs=lost, metatable=metatable))
         return copy
 
     def holds_state(self, values: list[Any]) -> bool:

@@ -567,14 +567,24 @@ class _Made:
 #: :func:`_clip_to_cut` の答え 範囲が切り出した所を丸ごと含む（板の四隅のままでよい）
 _WHOLE_CUT = (0.0, 0.0, 0.0, 0.0)
 
+#: :func:`_clip_to_cut` の答え 範囲と切り出した所が重ならない（板に何も描いていない）
+#: :data:`_WHOLE_CUT` と違う値にする 同じ値の組は 1 つの物にまとめられ、``is`` で見分けられない
+_NO_OVERLAP = (0.0, 0.0, -1.0, -1.0)
+
+#: :meth:`FrameRenderer._moved_corners` の答え 板に何も描いていないと分かっている
+#: 範囲が分からない（``None``）とは分ける 分からないときは縁を画面全体にするので、何も無い画面を
+#: 板の中と見て、後ろの透明度の反転が白ではなく黒で不透明にする
+_NOTHING_DRAWN: tuple[tuple[float, float], ...] = ()
+
 
 def _clip_to_cut(
     cut: tuple[tuple[float, float], ...], extent: tuple[float, float, float, float]
 ) -> tuple[float, float, float, float] | None:
-    """動いた後の範囲（左・上・右・下）と切り出した所（四隅）を重ねた範囲 無ければ ``None``
+    """動いた後の範囲（左・上・右・下）と切り出した所（四隅）を重ねた範囲
 
     切り出した所が軸に沿った四角なら重ねた四角 斜めの切り出しは重ねた所が四角にならないので、
     範囲が切り出した所を丸ごと含むときだけ :data:`_WHOLE_CUT`（板の四隅のまま）を返す
+    重ならなければ :data:`_NO_OVERLAP` 斜めの切り出しを一部だけ含むときは分からないので ``None``
     """
     left, top, right, bottom = extent
     xs = sorted({round(x, 6) for x, _ in cut})
@@ -585,10 +595,12 @@ def _clip_to_cut(
         left, right = max(left, low_x), min(right, high_x)
         top, bottom = max(top, low_y), min(bottom, high_y)
         if left >= right or top >= bottom:
-            return None
+            return _NO_OVERLAP
         return (left, top, right, bottom)
     if left <= low_x and right >= high_x and top <= low_y and bottom >= high_y:
         return _WHOLE_CUT
+    if right <= low_x or left >= high_x or bottom <= low_y or top >= high_y:
+        return _NO_OVERLAP
     return None
 
 
@@ -616,8 +628,10 @@ def _keeps_shape(effects: tuple[Effect, ...]) -> bool:
 def _extent(
     corners: tuple[tuple[float, float], ...] | None, target: Compositor
 ) -> tuple[float, float, float, float] | None:
-    """四隅の外接の範囲（左・上・右・下） 合成の外へ出た所は切る 写せなければ ``None``"""
-    if corners is None:
+    """四隅の外接の範囲（左・上・右・下） 合成の外へ出た所は切る 写せないか、何も描いていない
+    （:data:`_NOTHING_DRAWN`）か、合成の外なら ``None``
+    """
+    if not corners:
         return None
     xs = [x for x, _ in corners]
     ys = [y for _, y in corners]
@@ -2530,6 +2544,14 @@ class FrameRenderer:
             # 板の中と見られ、透明度の反転で黒く不透明になる
             corners = self._moved_corners(texture, call, offset, corners)
         full = Placement(0.0, 0.0, float(outer.width), float(outer.height))
+        bounds = _extent(corners, outer)
+        if corners is not None and bounds is None:
+            # 板に何も描いていないか、板が合成の外 範囲が分からないときと違い、縁を画面の
+            # 真ん中の大きさの無い四角にして渡す 後ろの透明度の反転は画面全体を板の外として
+            # 白にする 描画ごと省くと、その白い画面まで消える
+            middle_x, middle_y = outer.width * 0.5, outer.height * 0.5
+            bounds = (middle_x, middle_y, middle_x, middle_y)
+            corners = None
         result = self._effects.apply(
             layer.canvas,
             tail,
@@ -2540,7 +2562,7 @@ class FrameRenderer:
             # 置いた絵が載る範囲を絵の縁として渡す 渡さないと縁が画面全体になり、後ろの
             # 透明度の反転が絵の外の何も無い所を縁の中と見て、白でなく黒で不透明にする
             # 斜めの板は外接の四角の角が板の外なので、四隅も渡して形で見分けさせる
-            bounds=_extent(corners, outer),
+            bounds=bounds,
             quad=corners,
             premultiplied=True,
         )
@@ -2614,6 +2636,8 @@ class FrameRenderer:
             # 範囲を切り出した所の外まで写すと、何も描いていない板の外を板の中と取り違え、
             # 透明度の反転がそこを黒で不透明にする 切り出した所と重ねた所までにする
             clipped = _clip_to_cut(source, (left, top, right, bottom))
+            if clipped is _NO_OVERLAP:
+                return _NOTHING_DRAWN
             if clipped is None:
                 return None
             if clipped is _WHOLE_CUT:
