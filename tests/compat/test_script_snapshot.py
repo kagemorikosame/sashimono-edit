@@ -971,10 +971,11 @@ class TestTenthReview:
         from dataclasses import replace
 
         from sashimono.core.io.serialize import FORMAT_VERSION, project_to_dict
-        from sashimono.core.model import Clip, Effect, Project
+        from sashimono.core.model import AnimatedValue, Clip, Effect, ParamValue, Project
         from sashimono.core.model.timeline import Track, TrackKind
 
-        for manner in ({"static": 0}, [1, 2]):
+        manners: tuple[ParamValue, ...] = (AnimatedValue(0.0), (1.0, 2.0))
+        for manner in manners:
             effect = Effect(kind="fill", params={"manner": manner})
             clip = Clip(timeline_start=0, duration=10, effects=(effect,))
             base = Project.create()
