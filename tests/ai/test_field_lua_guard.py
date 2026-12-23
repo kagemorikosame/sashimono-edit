@@ -6,16 +6,18 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from sashimono.ai.field_lua import field_lua_records, field_lua_sources, record_field_lua
+from sashimono.ai import field_lua
+from sashimono.ai.field_lua import field_lua_records, field_lua_sources
 from sashimono.ai.host import ToolError
 from sashimono.ai.operations import find_operation
 from sashimono.core.commands import AddEffect
-from sashimono.core.model import Clip, Project
+from sashimono.core.model import Clip, Effect, Project
 from sashimono.effects import registry
 from sashimono.effects.script_control import SCRIPT_CONTROL_KIND
 from tests.ai.conftest import FakeHost
@@ -61,18 +63,53 @@ def test_ai_cannot_write_a_body_into_an_empty_field_lua(host: FakeHost) -> None:
     assert not field_lua_sources(host.document.project)
 
 
-def test_ai_can_copy_a_body_the_person_placed(host: FakeHost) -> None:
-    """人が置いた本文の欄の Lua は、AI がクリップごと写しても切り替えてもよい
-
-    人が書いた本文まで断ると、欄の Lua を持つ作品で AI の編集が何もできなくなる
-    """
-    project = host.document.project
-    clip = _clip(project)
-    effect = registry.require(SCRIPT_CONTROL_KIND).create(source=_READER)
+def _placed(host: FakeHost, *, enabled: bool = True) -> tuple[Clip, Effect]:
+    """人が設定パネルで置いた欄の Lua（AI の道具を通さずに当てる）"""
+    clip = _clip(host.document.project)
+    effect = replace(registry.require(SCRIPT_CONTROL_KIND).create(source=_READER), enabled=enabled)
     host.document.execute(AddEffect(clip.id, effect))
-    run(host, "duplicate_clips", clip_ids=[str(clip.id)], at_frame=400)
+    return clip, effect
+
+
+def test_ai_can_move_trim_split_and_turn_off_a_body_the_person_placed(host: FakeHost) -> None:
+    """人が置いた欄の Lua を、同じクリップのまま動かす・長さを変える・割る・切るのは通す
+
+    断ると、欄の Lua を持つ作品で AI のカットや並べ替えが何もできなくなる 走る相手は変わらない
+    """
+    clip, effect = _placed(host)
+    run(host, "move_clip", clip_id=str(clip.id), timeline_start=30)
+    run(host, "trim_clip", clip_id=str(clip.id), tail_delta=-30)
+    run(host, "split_clip", clip_id=str(clip.id), frame=120)
     run(host, "set_effect_enabled", clip_id=str(clip.id), effect_id=str(effect.id), enabled=False)
     assert field_lua_sources(host.document.project) == {_READER}
+    assert len(host.document.project.timeline.tracks[0].clips) == 2
+    assert not field_lua_records()
+
+
+def test_ai_cannot_run_a_person_s_body_on_another_clip(host: FakeHost) -> None:
+    """人が置いた本文でも、写したクリップで走らせるのは断る（PR #649 の 18 回目のレビュー）
+
+    通すと、本文を書けない AI でも、人の本文を別の素材の上へ写して別の画素を読ませられる
+    """
+    clip, _ = _placed(host)
+    before = host.document.project
+    with pytest.raises(ToolError, match="別のクリップへ写す"):
+        run(host, "duplicate_clips", clip_ids=[str(clip.id)], at_frame=400)
+    run(host, "copy_clips", clip_ids=[str(clip.id)])
+    with pytest.raises(ToolError, match="別のクリップへ写す"):
+        run(host, "paste_clips", at_frame=400)
+    assert host.document.project is before
+
+
+def test_ai_cannot_turn_on_a_field_lua_that_was_off(host: FakeHost) -> None:
+    """人が切っておいた欄の Lua を AI が入れるのは断る 入れると、人が止めた本文が走り出す"""
+    clip, effect = _placed(host, enabled=False)
+    with pytest.raises(ToolError, match="切ってある物を入れる"):
+        run(
+            host, "set_effect_enabled", clip_id=str(clip.id), effect_id=str(effect.id), enabled=True
+        )
+    (kept,) = host.document.project.timeline.tracks[0].clips[0].effects
+    assert kept.enabled is False
 
 
 def test_the_refusal_tells_how_to_allow_it(host: FakeHost) -> None:
@@ -111,21 +148,44 @@ def test_when_allowed_the_ai_places_a_body_and_it_is_recorded(host: FakeHost) ->
     assert all(entry["at"] and entry["label"] for entry in records)
 
 
-def test_copying_a_body_is_not_recorded(host: FakeHost) -> None:
-    """許したときも、作品に既にある本文を写すだけなら記録に足さない 足すと記録が写しで埋まる"""
+def test_when_allowed_a_copied_body_is_recorded(host: FakeHost) -> None:
+    """許したときは写して走らせるのも通し、記録に残す
+
+    残さないと、写した本文がどこで走るかを後で追えない
+    """
     host.field_lua = True
-    clip = _clip(host.document.project)
-    host.document.execute(
-        AddEffect(clip.id, registry.require(SCRIPT_CONTROL_KIND).create(source=_READER))
-    )
-    run(host, "duplicate_clips", clip_ids=[str(clip.id)], at_frame=400)
+    clip, _ = _placed(host)
+    run(host, "move_clip", clip_id=str(clip.id), timeline_start=30)
     assert not field_lua_records()
+    run(host, "duplicate_clips", clip_ids=[str(clip.id)], at_frame=400)
+    (entry,) = field_lua_records()
+    assert [body["text"] for body in entry["bodies"]] == [_READER]
 
 
 def test_a_record_that_cannot_be_written_does_not_stop_the_edit(
-    host: FakeHost, tmp_path: Path
+    host: FakeHost, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """記録を書けなくても編集は通す 当てた後に止めると、変わった作品を道具が失敗と返す"""
     blocked = tmp_path / "置けない"
     blocked.write_text("ファイル", encoding="utf-8")
-    assert record_field_lua("ラベル", [_READER], path=blocked / "記録.json") is False
+    monkeypatch.setattr(field_lua, "_record_path", lambda: blocked / "記録.json")
+    host.field_lua = True
+    clip = str(_clip(host.document.project).id)
+    run(host, "add_effect", clip_id=clip, kind=SCRIPT_CONTROL_KIND, params={"source": _READER})
+    assert field_lua_sources(host.document.project) == {_READER}
+
+
+def test_a_deeply_nested_record_is_read_as_empty(host: FakeHost) -> None:
+    """深すぎる入れ子の記録は空として読み、編集は通す
+
+    RecursionError を漏らすと、ファイルが残る間は本文を置くたびに道具が失敗を返す
+    """
+    path = field_lua._record_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('{"entries": ' + "[" * 100_000 + "]" * 100_000 + "}", encoding="utf-8")
+    assert field_lua_records() == []
+    host.field_lua = True
+    clip = str(_clip(host.document.project).id)
+    run(host, "add_effect", clip_id=clip, kind=SCRIPT_CONTROL_KIND, params={"source": _READER})
+    (entry,) = field_lua_records()
+    assert [body["text"] for body in entry["bodies"]] == [_READER]

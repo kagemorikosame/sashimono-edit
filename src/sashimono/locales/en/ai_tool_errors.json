@@ -4,8 +4,8 @@
   "name": "English",
   "version": "0.2.9",
   "messages": {
-    "欄の Lua（lua_script）の本文は AI からは置けません 画面の画素を読めるコードなので、本文は人が設定パネルで書いてください AI に書かせるときは、本人が 表示 → 設定… の「AI が作品の欄の Lua を書くのを許す」を入れます": "The body of a field Lua (lua_script) can't be placed by AI. It is code that can read the picture on screen, so please write the body yourself in the settings panel. To let AI write it, turn on \"Allow AI to write field Lua in the project\" under View → Settings…",
-    "欄の Lua（lua_script）の本文は --allow-field-lua を付けたときだけ置けます 画面の画素を読めるコードなので、置いてよい本文かを確かめてから付けて打ち直してください": "The body of a field Lua (lua_script) can be placed only with --allow-field-lua. It is code that can read the picture on screen, so check that the body is safe to place, then run the command again with that option",
+    "欄の Lua（lua_script）の本文を置く・書き換える・別のクリップへ写す・切ってある物を入れるのは AI からはできません 画面の画素を読めるコードなので、人が設定パネルで行ってください AI に任せるときは、本人が 表示 → 設定… の「AI が作品の欄の Lua を書くのを許す」を入れます": "Placing, rewriting, copying to another clip or turning on a field Lua (lua_script) can't be done by AI. It is code that can read the picture on screen, so please do it yourself in the settings panel. To let AI do it, turn on \"Allow AI to write field Lua in the project\" under View → Settings…",
+    "欄の Lua（lua_script）の本文を置く・書き換える・別のクリップへ写す・切ってある物を入れるのは --allow-field-lua を付けたときだけできます 画面の画素を読めるコードなので、走らせてよい本文かを確かめてから付けて打ち直してください": "Placing, rewriting, copying to another clip or turning on a field Lua (lua_script) needs --allow-field-lua. It is code that can read the picture on screen, so check that the body is safe to run, then run the command again with that option",
     "ナレーションの録音は効果音に使えません 効果音の素材を選んでください": "Narration recordings can't be used as sound effects. Choose sound effect media",
     "効果音に使えるのは {seconds} 秒以下の音です": "Sound effects must be {seconds} s or shorter",
     "映像のある素材は効果音に使えません 音だけの素材を選んでください": "Media with video can't be used as sound effects. Choose audio-only media",
