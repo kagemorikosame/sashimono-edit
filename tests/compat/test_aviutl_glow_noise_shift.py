@@ -465,7 +465,7 @@ class TestKeepingNativeLooks:
         # 0.2.9 までの本体は効き方の欄を捨てて標準の効き方で黙って当てるので、新しい版で書く
         aviutl, _ = _mapped("グロー", GLOW)
         written = Preset(name="互換", effects=(aviutl,)).to_dict()
-        assert written["version"] == PRESET_VERSION == 4
+        assert written["version"] == 4 < PRESET_VERSION
         assert Preset.from_dict(json.loads(json.dumps(written))).effects == (aviutl,)
         # 標準の効き方だけの物は前と同じ版 前の版でもこれまでどおり読める
         assert Preset(name="標準", effects=(Effect("glow"),)).to_dict()["version"] == 1
@@ -474,10 +474,11 @@ class TestKeepingNativeLooks:
 
     def test_a_preset_with_an_aviutl_3d_manner_is_refused_by_older_versions(self) -> None:
         # 変形の傾ける順とカメラ制御の同じ奥行きの重なり（#592）も、前の版は黙って標準で描く
+        # 版 4 の段（ほかの効き方と同じ） 版 5 は #644 の種類と効き方だけの段
         transform = Effect("transform", params={"manner": "aviutl"})
-        assert Preset(name="互換", effects=(transform,)).to_dict()["version"] == PRESET_VERSION
+        assert Preset(name="互換", effects=(transform,)).to_dict()["version"] == 4 < PRESET_VERSION
         camera = GeneratedSource(kind="camera_control", params={"manner": "aviutl"})
-        assert Preset(name="互換", source=camera).to_dict()["version"] == PRESET_VERSION
+        assert Preset(name="互換", source=camera).to_dict()["version"] == 4
         plain = GeneratedSource(kind="camera_control", params={"manner": "native"})
         assert Preset(name="標準", source=plain).to_dict()["version"] == 1
 

@@ -243,3 +243,153 @@ def test_an_outer_group_moves_an_as_one_group(
     )
     direct = _render(gl_context, picture, _object(picture, pos_x=50.0))
     _same(nested, direct)
+
+
+def test_the_motion_blur_sees_the_group_moving(
+    gl_context: OffscreenGLContext, picture: MediaItem
+) -> None:
+    # グループだけを動かしてもクリップのモーションブラーでぶれる 前はグループの欄を今の時刻の
+    # 止まった値にして当てていて、前の時刻を読むブラーが止まっていると決め、何も描かなかった
+    # クリップはグループより 3 フレーム遅く始める（頭の差だけキーをずらして読む）
+    blur = registry.require("motion_blur").create(shutter=2.0, samples=16)
+    own = replace(_object(picture), timeline_start=3, duration=7)
+    own = replace(own, effects=(blur, *own.effects))
+    grouped = _render(gl_context, picture, _moving_x(_group()), own, frame=7)
+    motion = AnimatedValue(
+        keyframes=(Keyframe(frame=-3, value=-80.0), Keyframe(frame=6, value=80.0))
+    )
+    direct_clip = replace(
+        own,
+        effects=tuple(
+            effect.with_param("pos_x", motion)
+            if effect.fixed and effect.kind == TRANSFORM_EFFECT_KIND
+            else effect
+            for effect in own.effects
+        ),
+    )
+    direct = _render(gl_context, picture, direct_clip, frame=7)
+    _same(grouped, direct)
+    sharp = _render(
+        gl_context, picture, _moving_x(_group()), replace(own, effects=own.effects[1:]), frame=7
+    )
+    assert np.abs(grouped - sharp).max() > 20
+
+
+def _moving_group(start: int = 0) -> Clip:
+    """X が 0〜10 フレームに -80→80 動くグループ（5 フレームで 0 を通る）"""
+    group = _group()
+    motion = AnimatedValue(
+        keyframes=(Keyframe(frame=0, value=-80.0), Keyframe(frame=10, value=80.0))
+    )
+    effects = tuple(
+        effect.with_param("pos_x", motion)
+        if effect.fixed and effect.kind == TRANSFORM_EFFECT_KIND
+        else effect
+        for effect in group.effects
+    )
+    return replace(group, timeline_start=start, effects=effects)
+
+
+def test_a_moving_group_passing_its_rest_draws_the_same_picture(
+    gl_context: OffscreenGLContext, picture: MediaItem
+) -> None:
+    # 動くグループの配置はキーのまま渡すので、何もしない値の時刻でも飛ばさずに掛ける
+    # （クリップ自身のキーの付いた配置と同じ扱い） 前は止めた値で飛ばしていた 絵は同じ
+    grouped = _render(gl_context, picture, _moving_group(), _object(picture), frame=5)
+    plain = _render(gl_context, picture, _object(picture), frame=5)
+    _same(grouped, plain)
+
+
+def test_only_the_moving_effects_keep_their_keys() -> None:
+    # モーションブラーを持つクリップへキーのまま渡すのは置き場所を動かすエフェクトだけ
+    # ほかは今の時刻の止まった値のまま（前からの色の位置を一度に読む所や、何もしない値を
+    # 飛ばす判定が前と同じ絵を出す）
+    from sashimono.engine.render.groups import grouped
+
+    blur = registry.require("blur").create(
+        radius=AnimatedValue(
+            keyframes=(Keyframe(frame=0, value=0.0), Keyframe(frame=10, value=10.0))
+        )
+    )
+    group = _moving_group(start=2)
+    group = replace(group, effects=(blur, *group.effects))
+    clip = replace(
+        Clip(timeline_start=0, duration=20, source=GeneratedSource(kind="shape", params={})),
+        effects=(registry.require("motion_blur").create(),),
+    )
+    track = Track(kind=TrackKind.VIDEO, name="G")
+    shown = grouped(clip, [(track, group)], 4)
+    loose = next(effect for effect in shown.effects if effect.kind == "blur")
+    radius = loose.params["radius"]
+    assert isinstance(radius, AnimatedValue) and not radius.keyframes
+    assert radius.static == pytest.approx(2.0)
+    placed = next(effect for effect in shown.effects if effect.kind == TRANSFORM_EFFECT_KIND)
+    x = placed.params["pos_x"]
+    assert isinstance(x, AnimatedValue)
+    # グループは 2 フレーム遅く始まる クリップの時刻 2〜12 へずらしたキー
+    assert [key.frame for key in x.keyframes] == [2, 12]
+    # どの時刻で読んでも、グループの時刻で読んだ値と同じ
+    assert x.at(4) == pytest.approx(-48.0)
+
+
+@pytest.mark.parametrize("blurred", ["none", "off", "group"])
+def test_keys_are_shifted_only_for_a_motion_blur(blurred: str) -> None:
+    # ブラーが無い（切ってある）クリップには、配置も今の時刻の止まった値で渡す キーを
+    # ずらして渡すと、読む側が対象ごとにキーを全部写して確かめ直し、ブラーを使わない作品の
+    # プレビューと書き出しまで重くなる グループが足したブラーはクリップのブラーと同じ扱い
+    from sashimono.engine.render.groups import grouped
+
+    blur = registry.require("motion_blur").create()
+    group = _moving_group(start=2)
+    own: tuple[Effect, ...] = ()
+    if blurred == "off":
+        own = (replace(blur, enabled=False),)
+    elif blurred == "group":
+        group = replace(group, effects=(blur, *group.effects))
+    clip = Clip(
+        timeline_start=0,
+        duration=20,
+        source=GeneratedSource(kind="shape", params={}),
+        effects=own,
+    )
+    shown = grouped(clip, [(Track(kind=TrackKind.VIDEO, name="G"), group)], 4)
+    placed = next(effect for effect in shown.effects if effect.kind == TRANSFORM_EFFECT_KIND)
+    x = placed.params["pos_x"]
+    assert isinstance(x, AnimatedValue)
+    if blurred == "group":
+        assert [key.frame for key in x.keyframes] == [2, 12]
+    else:
+        assert not x.keyframes
+        assert x.static == pytest.approx(-48.0)
+
+
+def test_the_outline_of_a_moving_group_is_the_frozen_one(
+    gl_context: OffscreenGLContext, picture: MediaItem
+) -> None:
+    # プレビューの枠とはみ出しの検査は、グループを当てたクリップの外枠を測る キーのまま
+    # 渡しても、その時刻で止めた値で測った枠と同じ所に出る
+    from sashimono.engine.render.groups import _frozen, grouped
+    from sashimono.engine.render.outline import clip_outline
+
+    project = AddMedia(picture).apply(Project.create(SETTINGS))
+    group = _moving_group(start=2)
+    clip = _object(picture)
+    # キーのまま渡すのはモーションブラーを持つクリップだけ
+    clip = replace(clip, effects=(registry.require("motion_blur").create(), *clip.effects))
+    track = Track(kind=TrackKind.VIDEO, name="G")
+    for frame in (2, 5, 7, 9):
+        shown = grouped(clip, [(track, group)], frame)
+        local = frame - group.timeline_start
+        frozen = replace(
+            clip,
+            effects=(
+                *clip.effects,
+                *(replace(e, params=_frozen(e.params, local)) for e in group.effects),
+            ),
+        )
+        first = clip_outline(project, shown, frame)
+        second = clip_outline(project, frozen, frame)
+        assert first is not None and second is not None
+        assert [c for point in first.corners for c in point] == pytest.approx(
+            [c for point in second.corners for c in point]
+        )

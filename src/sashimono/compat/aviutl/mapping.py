@@ -157,6 +157,10 @@ _AVIUTL_MANNER: dict[str, str] = {
     "砕け散る": AVIUTL,
     "リール回転": AVIUTL,
     "エッジ抽出": AVIUTL,
+    # AviUtl2 に描かせた絵で決まりを測った（#599 #601 ``aviutl_filter_probes.py --key-polar-blur``）
+    "カラーキー": AVIUTL,
+    "極座標変換": AVIUTL,
+    "レンズブラー": AVIUTL,
 }
 
 #: 中身として扱う要素の名前 これ以外はフィルタ
@@ -248,6 +252,11 @@ def _turn(one: int, other: int) -> int:
 def _quarter(value: float) -> float:
     """90 度単位の回し方（0〜3）を角度へ"""
     return value * 90.0
+
+
+def _turns(value: float) -> float:
+    """周の数を角度へ"""
+    return value * 360.0
 
 
 def _hundredfold(value: float) -> float:
@@ -458,12 +467,23 @@ _PARAMS: dict[str, dict[str, _Param]] = {
         "X": _Param("center_x"),
         "Y": _Param("center_y", _flip),
     },
-    # 光の強さ は写さない（0 でなければ記録に残る） 写し先の brightness は 100% が
-    # 元のままの倍率で、光の強さ（0 が既定）をそのまま入れると真っ黒になる
-    # 単純図形σ の 磨りガラス矩形 は 32 を渡し、暗い板になっていた（#170）
-    "レンズブラー": {"範囲": _Param("radius"), "サイズ固定": _Param("fixed_size")},
+    # 光の強さ は明るさの倍率（brightness 100% が元のまま）ではなく、明るい所を強めてぼかす
+    # 強さ（light） 倍率へ入れると、既定の 32 で暗い板になっていた（#170） 読んだ物は
+    # AviUtl2 と同じ効き方（method の aviutl2）で描く（:func:`_filter` #603）
+    "レンズブラー": {
+        "範囲": _Param("radius"),
+        "光の強さ": _Param("light"),
+        "サイズ固定": _Param("fixed_size"),
+    },
     "色ずれ": {"ずれ幅": _Param("shift"), "角度": _Param("angle"), "強さ": _Param("strength")},
-    "カラーキー": {"色差範囲": _Param("tolerance"), "境界補正": _Param("feather")},
+    # 範囲はどちらも 8 ビットの値を 0〜4096 に引き伸ばした段 AviUtl2 と同じ測り方
+    # （manner の aviutl）で抜く 前は 色差範囲 を色の差の % へ入れ、既定の 400 が上限の
+    # 100% に張り付いて絵が全部抜けていた（#599）
+    "カラーキー": {
+        "輝度範囲": _Param("luma_range"),
+        "色差範囲": _Param("chroma_range"),
+        "境界補正": _Param("feather"),
+    },
     "ルミナンスキー": {"基準輝度": _Param("threshold"), "輝度範囲": _Param("smoothness")},
     # 斜めクリッピング は線の片側を切り落とす（:data:`_FILTERS` の crop_slant）
     # AviUtl2 に描かせて向きを確かめた 角度 0 で下を消し、30 と -30 と 90 も線の向きどおり
@@ -487,7 +507,19 @@ _PARAMS: dict[str, dict[str, _Param]] = {
         "高さ": _Param("amplitude"),
         "周期": _Param("period"),
     },
-    "極座標変換": {"中心幅": _Param("core"), "渦巻": _Param("twist")},
+    # 外形の大きさは周の長さで決める（manner の aviutl :func:`_filter` #601）
+    # 拡大率 は 50 でも 100 と 1 画素も違わなかった 100 より下を 100 にするのは描く側
+    # （AviUtl2 の効き方の極座標）で、キーの間を補間した後に切る
+    # 渦巻 は外の端で何周ねじるか 1 で外の端が反時計回りに 1 周ずれた（AviUtl2 で測った）
+    # 回転 は正で時計回り
+    "極座標変換": {
+        "中心幅": _Param("core"),
+        "拡大率": _Param("zoom"),
+        "回転": _Param("rotation"),
+        "渦巻": _Param("twist", _turns),
+    },
+    # 間隔 はぶらす時間の長さ（フレーム） 分解能 は重ねる枚数（#603）
+    "モーションブラー": {"間隔": _Param("shutter"), "分解能": _Param("samples")},
     # リール回転 回転数 は回す数（写し先は 100% で 1 回） 横回転 で横に送る ブラー は送る速さに
     # 比べた均しの長さ（#604 の m6re）
     "リール回転": {
@@ -644,7 +676,10 @@ _FILTERS: dict[str, str] = {
     "方向ブラー": "directional_blur",
     "放射ブラー": "radial_blur",
     "レンズブラー": "lens_blur",
-    "モーションブラー": "after_image",
+    # 前は 残像（after_image）へ写していた AviUtl2 の絵は前のフレームの絵を積んで指数で
+    # 薄れる尾だったが、本人の決め（#603）で AviUtl2 の再現ではなく、シャッターが開いている
+    # 間の動きを重ねる本来のモーションブラー（motion_blur）へ写す
+    "モーションブラー": "motion_blur",
     "色ずれ": "color_shift",
     # 単色化は「色」と「強さ」を持つ 単色塗り（fill）がそのまま当たる
     "単色化": "fill",
@@ -2528,6 +2563,20 @@ _GLOW_SHAPE_NAMES = {
 
 #: 選択肢として読むパラメータ ``元の名前 -> (こちらの名前, 表示名の対応)``
 _SELECT_PARAMS: dict[str, dict[str, tuple[str, dict[str, str]]]] = {
+    # 形状 の名前は AviUtl2 に描かせて、円と違う形になった物だけ（八角形 は円のまま描かれた）
+    "レンズブラー": {
+        "形状": (
+            "shape",
+            {
+                "円": "circle",
+                "四角形": "square",
+                "六角形": "hexagon",
+                "五角形": "pentagon",
+                "三角形": "triangle",
+                "星型": "star",
+            },
+        )
+    },
     "グロー": {"形状": ("shape", _GLOW_SHAPE_NAMES)},
     # ノイズ の種類と合成モード 本体の文字列にある名前を 1 つずつ描かせた（#598）
     "ノイズ": {
@@ -2848,10 +2897,16 @@ _LEGACY_PARAMS: dict[str, dict[str, _Param]] = {
     },
     "震える": {"振幅": _Param("range_x", also="range_y"), "間隔": _Param("interval")},
     "点滅": {"速さ": _Param("interval"), "点滅割合": _Param("opacity")},
+    # #599 #601 #603 より前の写し方 光の強さ・輝度範囲・拡大率・回転は写さず、渦巻 は度のまま
+    "レンズブラー": {"範囲": _Param("radius"), "サイズ固定": _Param("fixed_size")},
+    "カラーキー": {"色差範囲": _Param("tolerance"), "境界補正": _Param("feather")},
+    "極座標変換": {"中心幅": _Param("core"), "渦巻": _Param("twist")},
+    # 前は残像へ写し、間隔 と 分解能 は写していなかった
+    "モーションブラー": {},
 }
 
 #: 前の写し方での写し先が今と違うフィルタ
-_LEGACY_FILTERS: dict[str, str] = {"粒子化": "particles"}
+_LEGACY_FILTERS: dict[str, str] = {"粒子化": "particles", "モーションブラー": "after_image"}
 
 
 def _filter(
@@ -2902,6 +2957,12 @@ def _filter(
     if entry.name == "振り子":
         # 元の角度を挟んで振れる（片側だけに振れるのではない）
         params["centering"] = True
+    enabled = True
+    if aviutl_manner and entry.name == "カラーキー" and not entry.params.get("基準色", "").strip():
+        # 基準色を選んでいないカラーキーは何も抜かない（AviUtl2 で 3 色の升が全部残った）
+        # 色を読めないまま白で抜くと白い所が消えるので、効果は置いて切っておく
+        # スクリプトの obj.effect は前の写し方のまま（有効で既定の色を抜く 今の見た目を残す）
+        enabled = False
     if entry.name == "クリッピング":
         # 中心の位置を変更 は切った後に続ける変形で写す（:func:`_clip_recentre`）
         handled_extra: tuple[str, ...] = ("中心の位置を変更",)
@@ -2973,7 +3034,7 @@ def _filter(
         handled.add("ぼかし")
     _check_images(entry, definition, params, handled, log)
     _note_dropped(entry, handled, log)
-    return Effect(kind=kind, params=params)
+    return Effect(kind=kind, params=params, enabled=enabled)
 
 
 def _border_blur(entry: ExoEntry, params: dict[str, ParamValue]) -> bool:

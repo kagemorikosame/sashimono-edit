@@ -511,6 +511,29 @@ def test_a_group_flip_turns_over_the_box_grown_by_the_effects(
     assert _at(seen, 160, 90)[0] < 50
 
 
+def test_a_moving_group_flip_reaches_a_blurred_child_at_its_own_time(
+    gl_context: OffscreenGLContext, red: MediaItem
+) -> None:
+    # モーションブラーを持つ子には、グループの配置をキーごと子の時刻へずらして渡す（#644）
+    # 板の置き方も子の時刻で読み、反転も子を置いた後に掛ける どちらかがずれると、頭のずれた
+    # 子の板がグループの動きの別の時刻の所に出る シャッター 0 でぶらさずに平らな絵と比べる
+    group = _flipped_group()
+    moving = AnimatedValue(0.0, (Keyframe(0, -80.0), Keyframe(9, 80.0)))
+    group = replace(
+        group,
+        effects=tuple(
+            e.with_param("pos_x", moving) if e.fixed and e.kind == TRANSFORM_EFFECT_KIND else e
+            for e in group.effects
+        ),
+    )
+    blur = registry.require("motion_blur").create(shutter=AnimatedValue(0.0))
+    child = _object(red, pos_x=40.0)
+    child = replace(child, timeline_start=3, duration=7, effects=(blur, *child.effects))
+    flat = _render(gl_context, (red,), None, group, child, frame=6)
+    seen = _render(gl_context, (red,), _camera(), group, child, frame=6)
+    _same(seen, flat)
+
+
 def test_a_cut_at_the_edge_of_the_reach_keeps_the_shape_below_the_camera(
     gl_context: OffscreenGLContext, red: MediaItem, green: MediaItem
 ) -> None:

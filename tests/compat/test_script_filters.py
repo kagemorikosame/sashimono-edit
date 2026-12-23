@@ -216,7 +216,7 @@ class TestFilters:
         assert effect.kind == "lens_blur"
         assert _value(effect, "radius") == 16.0
         assert _value(effect, "brightness") == 100.0
-        # 写せない値は、描くときに記録へ残る
+        # スクリプトの道は前の写し方のまま（今の見た目を残す） 写せない値は描くときに記録へ残る
         report = CompatibilityReport()
         script_filter_effects("レンズブラー", {"範囲": 16.0, "光の強さ": 32.0}, report=report)
         assert any("レンズブラーの項目: 光の強さ" in line for line in report.lines())

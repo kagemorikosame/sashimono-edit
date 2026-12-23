@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from enum import Enum
+from fractions import Fraction
 
 from sashimono.core.model.easing import CURVES, ease
 from sashimono.core.model.ids import EffectId, new_effect_id
@@ -122,7 +123,13 @@ class AnimatedValue:
             return left.value
 
         span = right.frame - left.frame
-        progress = (frame - left.frame) / span
+        try:
+            progress = (frame - left.frame) / span
+        except OverflowError:
+            # 保存形式はキーの時刻に大きな整数を許す 端数の時刻（モーションブラーが読む）と
+            # 引くと整数が浮動小数点へ直され、両端は有限でも差が範囲を超えて溢れる
+            # 分数で引けば溢れない 溢れない区間の値は上の式のまま変えない
+            progress = float((Fraction(frame) - left.frame) / span)
         eased = _ease(progress, left.interpolation, left.control_points, left.curve)
         return left.value + (right.value - left.value) * eased
 
