@@ -584,9 +584,15 @@ class ObjApi:
         名前付きのバッファを使わなくても絵の写しを幾らでも持てる
         """
         held = _HELD.get()
+        if held is not None and held.draws >= MAX_FIELD_LUA_DRAWS:
+            # 描く側の仕事の上限 記録して止める 止まった欄は描画ごと戻る
+            self._report.note_missing("obj.draw（作品の欄の Lua の描画の数が上限を越えた）")
+            raise LuaError("作品の欄の Lua の描画の数が上限を越えた")
         if held is not None and not held.take(call.image):
             self._report.note_missing("obj.draw（作品の欄の Lua が持てる量を越えた）")
             return
+        if held is not None:
+            held.draws += 1
         self.state.draws.append(call)
 
     # --- 仮想バッファ ---
@@ -1760,6 +1766,12 @@ MAX_BUFFERS = 16
 #: 4K の絵（約 32 MiB）で 8 枚 欄の Lua は DLL を呼べないので、使う所は書き戻しだけ
 MAX_HANDED_PIXEL_BYTES = 256 * 1024 * 1024
 
+#: 1 つのクリップの 1 つのフレームで、作品の欄の Lua 全部が積める描画の数
+#: 同じ絵を何度描いても絵の量（:data:`MAX_HANDED_PIXEL_BYTES`）は 1 度しか数えないが、描画は
+#: 1 回ごとに記録に残り、描く側が 1 つずつ絵を送って描く 命令数の上限は実行ごとに掛かるので、
+#: 欄を並べると描く側の仕事を幾らでも積めた 粒を散らす台本でも 1 コマに数千ほど
+MAX_FIELD_LUA_DRAWS = 20_000
+
 
 @dataclass(slots=True)
 class _HeldPixels:
@@ -1771,6 +1783,8 @@ class _HeldPixels:
 
     limit: int
     used: int = 0
+    #: 積んだ描画の数（:data:`MAX_FIELD_LUA_DRAWS`）
+    draws: int = 0
     #: 数えた絵（同じ絵を何度も描いた物は 1 度だけ数える） 絵を持っておくのは、外すまでに
     #: 絵が消えて同じ番号（``id``）の別の絵が来たときに、数え済みと見誤らないため
     seen: dict[int, np.ndarray] = field(default_factory=dict)
@@ -1832,17 +1846,21 @@ def sharing_pixels() -> Iterator[None]:
         _SHARED.reset(token)
 
 
-def release_pixels(dropped: Iterable[np.ndarray], kept: Iterable[np.ndarray]) -> None:
+def release_pixels(
+    dropped: Iterable[np.ndarray], kept: Iterable[np.ndarray], draws: int = 0
+) -> None:
     """止まった欄の Lua を戻して記録から外した描画の絵 ``dropped`` を、持つ量から外す
 
     外さないと、もう持っていない絵の分で同じフレームの後ろの欄の描画を断る 外すのは、
     戻した後の ``obj`` が持つ絵 ``kept``（記録の絵・いまの絵・バッファ）のどれでもなく、
     数えたときと同じ物の時だけ 戻した後もどこかで持つ絵を外すと、持つ量を少なく見誤り、
     上限を越えて溜められる :func:`sharing_pixels` の外では何もしない
+    ``draws`` は記録から外した描画の数 描画の数の上限（:data:`MAX_FIELD_LUA_DRAWS`）から外す
     """
     shared = _SHARED.get()
     if shared is None:
         return
+    shared.draws = max(0, shared.draws - draws)
     keep = {id(image) for image in kept}
     for image in dropped:
         if id(image) in keep or shared.seen.get(id(image)) is not image:

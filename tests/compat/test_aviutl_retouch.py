@@ -3316,3 +3316,45 @@ class TestReviewedSixteenth:
         saved = state.options["saved"]
         assert sum(len(list(item.values())) for _, item in saved.items()) == 300
         assert state.options["f"]() == 3
+
+
+class TestReviewedSeventeenth:
+    """PR #649 の 17 回目のレビュー"""
+
+    def test_a_metatable_kept_in_a_field_is_the_same_table(self) -> None:
+        """普通の欄にも置いたメタテーブルは、写し戻した後もその欄の表と同じ表
+
+        メタテーブル用に別の表を作っていたので、``getmetatable(t.a).__index`` を替えても
+        ``t.m.__index`` は前のままだった
+        """
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+
+        catalog = ScriptCatalog(roots=())
+        put = _scripted(
+            catalog,
+            "欄にも置くメタテーブル",
+            "local m = {__index = {v = 1}}\n"
+            'obj.setoption("saved", {m = m, a = setmetatable({}, m)})',
+        )
+        call = _scripted(
+            catalog,
+            "メタテーブルを替える",
+            'local t = obj.getoption("saved")\n'
+            "getmetatable(t.a).__index = {v = 9}\nobj.ox = t.m.__index.v",
+        )
+        assert _staged(put, _field(""), call, catalog=catalog).x == 9
+
+    def test_field_lua_draws_per_frame_have_a_limit(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """同じ絵を何度描いても、欄の Lua 全部の描画の数は上限まで 越えた欄は記録して止める
+
+        同じ絵は絵の量に 1 度しか数えないので、描画の数だけで描く側の仕事を幾らでも積めた
+        """
+        from sashimono.compat.aviutl import objapi
+        from sashimono.compat.aviutl.report import FIELD_LUA_TAG
+
+        monkeypatch.setattr(objapi, "MAX_FIELD_LUA_DRAWS", 3)
+        name = FIELD_LUA_TAG + "obj.draw（作品の欄の Lua の描画の数が上限を越えた）"
+        before = _recorded(name)
+        draw_twice = "obj.draw()\nobj.draw()"
+        assert len(_field_draws(draw_twice, draw_twice)) == 2
+        assert _recorded(name) == before + 1

@@ -510,6 +510,7 @@ class ScriptStage:
                     self._put_back(state, hidden)
                     if result.failed:
                         dropped_images = [call.image for call in state.draws]
+                        dropped_draws = len(state.draws) - len(before["draws"])
                         _restore(state, before)
                         # options は控えの写しに替わった 落とした物の記録が指す表も写しへ
                         # 付け替える 元の表のままだと、写し戻すときに対応する表が見つからず、
@@ -519,7 +520,7 @@ class ScriptStage:
                         dropped[:] = kept
                         remap_dropped(dropped, partial(_copied, seens=seens))
                         # 戻して手放した描画の絵は持つ量から外す 戻した後も持つ絵は外さない
-                        release_pixels(dropped_images, _held_images(state))
+                        release_pixels(dropped_images, _held_images(state), dropped_draws)
                         failed.append(effect)
                         self._note_kept_state(state.options)
                     # 止まった欄も、戻せない関数の中の状態へ書けるので同じに見る

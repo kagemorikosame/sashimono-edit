@@ -954,6 +954,13 @@ class LuaScriptRuntime:
             number = own(record.metatable)
             metatable = remapped.get(number)
             if metatable is None:
+                # 普通の欄にも置いたメタテーブルは、その欄と一緒に写し戻した表を使う 別に作ると
+                # ``t.m`` と ``getmetatable(t.a)`` が別の表になり、片方を替えても他方が古い
+                moved = resolve(record.metatable, record.links)
+                if moved is not record.metatable:
+                    metatable = moved
+                    remapped[number] = metatable
+            if metatable is None:
                 metatable = self._remapped_metatable(record, resolve)
                 remapped[number] = metatable
             self._set_metatable(target, metatable)
