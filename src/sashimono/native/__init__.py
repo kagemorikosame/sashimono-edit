@@ -47,7 +47,6 @@ __all__ = [
     "safe_io_set_stat",
     "safe_io_stat",
     "safe_io_unlink",
-    "safe_io_write_access",
 ]
 
 #: 拡張のモジュール名 :func:`_loading` は ModuleNotFoundError の ``name`` がこれと同じときだけ
@@ -153,14 +152,17 @@ def safe_io_folder_real_path(handle: int) -> str | None:
     return _ext.safe_io_folder_real_path(handle)
 
 
-def safe_io_create(handle: int, folder: str, name: str, mode: int = 0o666) -> int:
+def safe_io_create(
+    handle: int, folder: str, name: str, mode: int = 0o666, access: bytes | None = None
+) -> int:
     """フォルダの中に ``name`` を新しく作り、書くための記述子を返す あれば ``FileExistsError``
 
-    ``mode`` は作るときの権限（Linux と macOS だけ umask が引かれる）
+    ``mode`` は作るときの権限（Linux と macOS だけ umask が引かれる） ``access`` は Windows で
+    作る時から持たせるアクセス制御（:func:`safe_io_read_access` で読んだ物）
     """
     with _loading():
         import sashimono.native._ext as _ext
-    return _ext.safe_io_create(handle, folder, name, mode)
+    return _ext.safe_io_create(handle, folder, name, mode, access)
 
 
 def safe_io_set_stat(descriptor: int, mode: int, accessed_ns: int, written_ns: int) -> None:
@@ -175,13 +177,6 @@ def safe_io_read_access(descriptor: int) -> bytes | None:
     with _loading():
         import sashimono.native._ext as _ext
     return _ext.safe_io_read_access(descriptor)
-
-
-def safe_io_write_access(descriptor: int, access: bytes) -> None:
-    """持ち主だけの権限で作った記述子へ、:func:`safe_io_read_access` で読んだ物を付ける"""
-    with _loading():
-        import sashimono.native._ext as _ext
-    _ext.safe_io_write_access(descriptor, access)
 
 
 def safe_io_rename(handle: int, folder: str, source: str, target: str, replace: bool) -> None:

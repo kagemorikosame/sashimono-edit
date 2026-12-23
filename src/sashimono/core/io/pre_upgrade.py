@@ -60,23 +60,36 @@ __all__ = ["keep_pre_upgrade_of_approved", "place_pre_upgrade_copy", "snapshot_o
 
 
 def place_pre_upgrade_copy(
-    snapshot: Path, path: Path, digest: bytes, size: int, origin: CopiedOut
+    snapshot: Path,
+    path: Path,
+    digest: bytes,
+    size: int,
+    origin: CopiedOut,
+    *,
+    folder: tuple[int, int] | None = None,
 ) -> Path:
     """作品（``path``）の使い捨ての写し ``snapshot`` を、作品の隣へ前の版で開ける写しとして置く
 
     画面・AI・CLI のどの保存もこの置き方を通す（#646 #652 と同じ名前と形） ``digest``（sha256）と
     ``size`` は ``snapshot`` の中身 同じ中身の写しが隣にもうあれば新しく作らずにその場所を返す
-    ただし元の作品（``origin``）から新しく作る写しより書ける人や読める人が広い物は使い回さない
-    （:func:`~sashimono.core.io.atomic.find_same_copy`） 使い回すと、元の作品を書き換えられない人が
-    保存の後に戻る写しを書き換えられる ``名前.sme.bak`` が空いていればそこへ、埋まっていれば
+    ただし元の作品（``origin``）から新しく作る写しと、読める人や書ける人が違う物は使い回さない
+    （:func:`~sashimono.core.io.atomic.find_same_copy`） 広い物を使い回すと、元の作品を書き換え
+    られない人が保存の後に戻る写しを書き換えられ、狭い物を使い回すと、前の版で戻す人が写しを
+    開けない ``名前.sme.bak`` が空いていればそこへ、埋まっていれば
     置き換えずに新しい名前（:func:`~sashimono.core.io.atomic.copy_beside`）へ置く 人が残していた
     ``.bak`` を上書きすると、本体の保存が後で断られたときに、その人の写しだけが失われる
     置いた写しは本体の保存が断られても残す（今の本体の写しなので害は無く、呼ぶ側が場所を知らせる）
     写しは中身を書き切って（fsync）から名前を付ける 書き切らずに付けると、本体を置いた直後に
     電源が落ちたとき、名前だけで中身の無い写しと新しい形式の本体が残り、前の版で開ける物が
-    無くなる 読める人は元の作品にそろえる（``origin`` の権限 Windows はアクセス制御）
+    無くなる 読める人は元の作品にそろえる（``origin`` の権限 Windows は作る時から持たせる
+    アクセス制御）
+    ``folder`` は上書きを確かめた時の作品のフォルダの身元 渡すと、置く所がそのフォルダかを照らし、
+    違えば :class:`~sashimono.core.io.atomic.TargetChangedError` 照らさないと、確かめた後に親の
+    行き先を替えられた時、別のフォルダに写しを置く（#646 と同じ）
     置けなければ ``OSError`` 呼ぶ側は保存を断る
     """
+    expect = Expected(None, folder=folder)
+    verify_folder(path, expect)
     copy = path.with_name(path.name + PRE_UPGRADE_SUFFIX)
     same = find_same_copy(path, [copy.name], digest, size, origin)
     if same is not None:
@@ -85,12 +98,12 @@ def place_pre_upgrade_copy(
     # 付けないと、作品の隣に残る写しの権限が作品と食い違い、作品では断っていた書き換えを
     # 写しでは許す（#639）
     try:
-        copy_atomic(
-            snapshot, copy, durable=True, keep_stat=True, expect=Expected(None), origin=origin
-        )
+        copy_atomic(snapshot, copy, durable=True, keep_stat=True, expect=expect, origin=origin)
     except TargetChangedError:
+        # 照らしたフォルダが替わっていれば新しい名前でも置けない 上げて断る
+        verify_folder(path, expect)
         # 前の写しがある 上書きせず、新しい名前で置く
-        return copy_beside(snapshot, path, origin=origin, durable=True)
+        return copy_beside(snapshot, path, origin=origin, durable=True, folder=folder)
     return copy
 
 
@@ -132,7 +145,9 @@ def _read_approved(path: Path, approved: Expected) -> _Read:
     return _Read(raw, target, (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns))
 
 
-def _copy_target(path: Path, approved: Expected, snapshot: Path, read: _Read) -> CopiedOut:
+def _copy_target(
+    path: Path, approved: Expected, snapshot: Path, read: _Read, *, with_access: bool = False
+) -> CopiedOut:
     """許した作品の中身を ``snapshot`` へ写す 写す物が版を確かめた物（``read``）と違えば
     :class:`TargetChangedError`
 
@@ -141,16 +156,24 @@ def _copy_target(path: Path, approved: Expected, snapshot: Path, read: _Read) ->
     :func:`~sashimono.core.io.atomic.copy_out_of_folder`）
     身元を渡さないと、写す間に行き先を書き換えられたとき、前後の混じった中身を写しとして
     受け取る（#650 の CodeRabbit の 7 回目の指摘） 写した後にリンクの身元と行き先も照らす
+    ``with_access`` は :func:`~sashimono.core.io.atomic.copy_out_of_folder` と同じ（読める人を
+    問い合わせるのは前の版で開ける写しを作る時だけ）
     """
     assert approved.identity is not None
     if read.target is None:
         return copy_out_of_folder(
-            path, snapshot, identity=approved.identity, limit=PROJECT_SIZE_LIMIT
+            path,
+            snapshot,
+            identity=approved.identity,
+            limit=PROJECT_SIZE_LIMIT,
+            with_access=with_access,
         )
     target = read.target
     if read.pointed is None:
         raise TargetChangedError(f"許した後にリンクの行き先が変わったので写しません: {path}")
-    copied = copy_out_of_folder(target, snapshot, identity=read.pointed, limit=PROJECT_SIZE_LIMIT)
+    copied = copy_out_of_folder(
+        target, snapshot, identity=read.pointed, limit=PROJECT_SIZE_LIMIT, with_access=with_access
+    )
     # 写している間にリンクを付け替えられていれば、許していない物の写しになる
     if not _is_approved_link(path, approved) or path.resolve(strict=True) != target:
         raise TargetChangedError(f"許した後にリンクが変わったので写しません: {path}")
@@ -167,7 +190,10 @@ def _snapshot_of(path: Path, approved: Expected, snapshot: Path, read: _Read) ->
     写しが要る時だけ 版を上げない上書きは、写しを作らないので断らない（#650 の 7 回目の講評）
     """
     elsewhere = read.target is not None and target_elsewhere(path, read.target)
-    copied = _copy_target(path, approved, snapshot, read)
+    # ここへは版を上げて写しが要る時だけ来るので、読める人（Windows のアクセス制御）も同じ手から
+    # 覚える 世代の控え（:func:`snapshot_of`）でも問い合わせると、アクセス制御を返さない所への
+    # 版を上げない保存まで止まる（#646 と同じ）
+    copied = _copy_target(path, approved, snapshot, read, with_access=True)
     if elsewhere:
         # 行き先のフォルダの権限（通れる人を絞る など）は、リンクの隣へ写すと効かない 写しは
         # 持ち主（自分 元を読めた人）だけが読み書きできる物にする 元の権限をそのまま付けると、
@@ -270,9 +296,19 @@ def keep_pre_upgrade_of_approved(
         copy = path.with_name(path.name + PRE_UPGRADE_SUFFIX)
         try:
             # 大きさは写した中身の物 許した身元の大きさは、リンクならリンクそのものの大きさ
+            # 置く所も許した時のフォルダと照らす（CLI は上書きを確かめた時の身元を渡す）
             return place_pre_upgrade_copy(
-                snapshot, path, copied.digest, snapshot.stat().st_size, copied
+                snapshot,
+                path,
+                copied.digest,
+                snapshot.stat().st_size,
+                copied,
+                folder=approved.folder,
             )
+        except TargetChangedError:
+            # フォルダが替わったのは作れないのとは違う 呼ぶ側が「変わったので書かない」と言えるよう
+            # そのまま上げる
+            raise
         except OSError as exc:
             raise OSError(
                 exc.errno,
