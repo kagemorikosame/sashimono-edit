@@ -267,6 +267,28 @@ class TestNew:
         assert copy.read_text(encoding="utf-8") == old_format
         assert stat.S_IMODE(copy.stat().st_mode) == 0o600
 
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows のアクセス制御の話")
+    def test_a_link_into_another_folder_is_refused_on_windows(self, cli: Run, work: Path) -> None:
+        # Windows の写しは置く所のフォルダのアクセス制御を受け継ぎ、権限を絞れない 壊れると、
+        # 別のフォルダで読む人を絞っていた作品の写しをリンクの隣へ置き、読める人が広がる
+        # 写しを作らずに断り、リンクも行き先も触らない（#652 と同じ振る舞い）
+        elsewhere = work / "別の所"
+        elsewhere.mkdir()
+        real = elsewhere / "本物.sme"
+        old_format = json.dumps({"format": "sashimono-project", "version": 10})
+        real.write_text(old_format, encoding="utf-8")
+        link = work / "リンク.sme"
+        try:
+            link.symlink_to(real)
+        except OSError:
+            pytest.skip("リンクを作れない（管理者か開発者モードが要る）")
+        outcome = cli("new", link, "--overwrite")
+        assert outcome.status != "ok"
+        assert "別のフォルダ" in outcome.message
+        assert link.is_symlink()
+        assert real.read_text(encoding="utf-8") == old_format
+        assert not link.with_name(link.name + serialize.PRE_UPGRADE_SUFFIX).exists()
+
     def test_a_dry_run_writes_nothing(self, cli: Run, work: Path) -> None:
         # 試しに打っただけでファイルができると、次の本番の new が上書きで断られる
         path = work / "試し.sme"

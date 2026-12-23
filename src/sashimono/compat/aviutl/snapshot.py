@@ -82,9 +82,18 @@ def bytes_digest(data: bytes) -> str:
 
 
 def entry_digest(entry: ScriptEntry) -> str:
-    """台本 1 本の要約 本文・見出し・本体の物か・信じるかを混ぜる どれが変わっても絵が変わりうる"""
-    text = "\0".join((entry.source, repr(entry.header), str(entry.builtin), str(entry.trusted)))
-    return bytes_digest(text.encode("utf-8"))
+    """台本 1 本の要約 本文・見出し・本体の物か・信じるか・共通処理を探すフォルダを混ぜる
+    どれが変わっても絵が変わりうる
+
+    探すフォルダ（描く側が渡す物 本体の台本は探さない）を混ぜないと、同じ名前と本文の台本が
+    別の置き場から選ばれた時に違いを見逃し、プレビューと違うフォルダの共通処理で書き出す
+    単独の代用符号は ``surrogatepass`` で写す（:func:`embedded_kind` と同じ）
+    """
+    folder = "" if entry.builtin or entry.folder is None else str(entry.folder)
+    text = "\0".join(
+        (entry.source, repr(entry.header), str(entry.builtin), str(entry.trusted), folder)
+    )
+    return bytes_digest(text.encode("utf-8", "surrogatepass"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,8 +135,11 @@ def embedded_kind(text: str) -> str:
 
     埋め込みの Lua は一覧の台本ではないので、本文の要約で名前を付ける 名前が無いと、それが
     読んだモジュールを記録も写しもせず、プレビューの後に書き換えたモジュールで書き出す
+    単独の代用符号は ``surrogatepass`` で写す（作品の保存と同じ） そのまま UTF-8 にすると
+    例外で書き出しの始めごと落ちる 別々のバイト列に写すので、名前は重ならない
     """
-    return EMBEDDED_PREFIX + hashlib.sha256(text.encode("utf-8")).hexdigest()
+    data = text.encode("utf-8", "surrogatepass")
+    return EMBEDDED_PREFIX + hashlib.sha256(data).hexdigest()
 
 
 @dataclass(slots=True)

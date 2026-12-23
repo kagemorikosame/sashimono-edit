@@ -164,7 +164,41 @@ class TestTheVersionBeingWritten:
             patched.setattr(serialize, "read_bounded", unreadable)
             with pytest.raises(PermissionError):
                 keep_pre_upgrade_copy(path, writing=project_version(_with_fill()))
+            # 一番低い版で書く時は前のように読めなくても置き換える（写しは要らない）
+            assert keep_pre_upgrade_copy(path, writing=FORMAT_VERSION) is None
         assert not (tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}").exists()
+
+    def test_the_cli_overwrites_an_unreadable_project_written_as_eleven(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """CLI（``strict`` を偽）は、一番低い版で書く時は形式を読めなくても写さずに置き換える
+        版を上げる時と AI の保存は止める
+
+        壊れると、版を上げない CLI の上書きまで、読む権限を足せない人は同じ名前へ書けなくなる
+        """
+        path = tmp_path / "作品.sme"
+        _written(path, FORMAT_VERSION - 1)
+
+        def unreadable(*_args: object, **_options: object) -> bytes:
+            raise PermissionError(13, "読めない")
+
+        with monkeypatch.context() as patched, pin_folder(tmp_path.resolve()):
+            patched.setattr(pre_upgrade, "read_bounded", unreadable)
+            assert (
+                keep_pre_upgrade_of_approved(
+                    path, expect_now(path), writing=FORMAT_VERSION, strict=False
+                )
+                is None
+            )
+            with pytest.raises(OSError, match="形式"):
+                keep_pre_upgrade_of_approved(
+                    path,
+                    expect_now(path),
+                    writing=project_version(_with_fill()),
+                    strict=False,
+                )
+            with pytest.raises(OSError, match="形式"):
+                keep_pre_upgrade_of_approved(path, expect_now(path), writing=FORMAT_VERSION)
 
     def test_the_version_follows_what_the_project_uses(self) -> None:
         """壊れると、単色化の効き方を足した作品を書く版が分からず、11 を 12 で上書きする時を

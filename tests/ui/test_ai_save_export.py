@@ -728,25 +728,47 @@ class TestTheTargetChangingAfterApproval:
         assert json.loads(other.read_text(encoding="utf-8"))["version"] == FORMAT_VERSION
 
     def test_a_screen_save_stops_when_the_project_cannot_be_read(
-        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+        self, qt_application: QApplication, folder: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # 壊れると、在る作品の形式を読めない時に「古くない」と読み、写しを取らずに上書きする
-        # 止めて理由を出し、作業は保存していないまま残す
+        """版を上げる（12 で書く）時に在る作品の形式を読めなければ止める 一番低い版（11）で
+        書く時は前のように読めなくても置き換える
+
+        壊れると、12 で書く時に「古くない」と読んで写しを取らずに上書きするか、11 で書くだけの
+        いつもの保存まで、読む権限を足せない人は同じ名前へ書けなくなる
+        """
+        del qt_application
         from sashimono.core.io import serialize as serialize_module
+        from sashimono.core.model import Effect
 
         project_file = folder / "作品.sme"
         old_format = json.dumps({"format": "sashimono-project"})
-        project_file.write_text(old_format, encoding="utf-8")
-        window._preferences = replace(window._preferences, backup=False)
 
         def unreadable(*_args: Any, **_options: Any) -> bool:
             raise PermissionError(13, "読めない")
 
-        with monkeypatch.context() as patched:
-            patched.setattr(serialize_module, "checked_older_format", unreadable)
-            with pytest.raises(OSError, match="名前を付けて保存"):
-                window._write_project_file(project_file)
-        assert project_file.read_text(encoding="utf-8") == old_format
+        track = Track(TrackKind.VIDEO, "V2")
+        filled = AddTrack(track).apply(_small_project())
+        effect = Effect("fill", params={"manner": "aviutl"})
+        filled = AddClip(track.id, Clip(timeline_start=0, duration=30, effects=(effect,))).apply(
+            filled
+        )
+        for project, stops in ((filled, True), (_small_project(), False)):
+            project_file.write_text(old_format, encoding="utf-8")
+            opened = _open(project, folder)
+            opened._preferences = replace(opened._preferences, backup=False)
+            try:
+                with monkeypatch.context() as patched:
+                    patched.setattr(serialize_module, "checked_older_format", unreadable)
+                    if stops:
+                        with pytest.raises(OSError, match="名前を付けて保存"):
+                            opened._write_project_file(project_file)
+                    else:
+                        opened._write_project_file(project_file)
+            finally:
+                opened.close()
+                opened.deleteLater()
+            written = project_file.read_text(encoding="utf-8")
+            assert (written == old_format) is stops
 
     def test_a_screen_save_raising_eleven_to_twelve_keeps_the_copy(
         self, qt_application: QApplication, folder: Path

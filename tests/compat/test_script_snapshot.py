@@ -880,6 +880,40 @@ def test_a_scene_reached_deep_first_is_walked_again_from_a_shallow_place() -> No
     assert drawn_script_kinds(project) == ("aviutl:奥.anm2:0",)
 
 
+class TestEleventhReview:
+    """探すフォルダの要約と、単独の代用符号（f1e6c8c3 へのレビュー）"""
+
+    def test_the_folder_searched_for_modules_is_in_the_digest(
+        self, shared: Callable[..., ScriptCatalog], tmp_path: Path
+    ) -> None:
+        """壊れると、同じ名前と本文の台本が別の置き場から選ばれた時に違いを見逃し、プレビューと
+        違うフォルダの共通処理で書き出す 本体の台本は探さないのでフォルダを見ない"""
+        from dataclasses import replace
+
+        from sashimono.compat.aviutl.snapshot import entry_digest
+
+        catalog = shared(main="obj.draw()\n")
+        entry = catalog.get(KIND)
+        assert entry is not None
+        moved = replace(entry, folder=tmp_path / "別の置き場")
+        assert entry_digest(moved) != entry_digest(replace(entry, folder=tmp_path / "置き場"))
+        builtin = replace(entry, builtin=True)
+        assert entry_digest(replace(builtin, folder=tmp_path / "a")) == entry_digest(
+            replace(builtin, folder=tmp_path / "b")
+        )
+
+    def test_a_lone_surrogate_in_text_lua_does_not_stop_the_export(self) -> None:
+        """壊れると、単独の代用符号を含む字幕に埋め込んだ Lua があるだけで、書き出しの始めが
+        例外で落ちる 違う符号は違う名前になる"""
+        from sashimono.compat.aviutl.snapshot import embedded_kind
+
+        first = embedded_kind('\ud800<?mes("a")?>')
+        second = embedded_kind('\ud801<?mes("a")?>')
+        assert first.startswith("aviutl-text:") and first != second
+        state = ObjectState(image=blank_image(1, 1))
+        LuaScriptRuntime(report=CompatibilityReport()).expand_text('\ud800<?mes("a")?>', state)
+
+
 class TestTenthReview:
     """前の写し方・読み込み済みの要約・埋め込みの Lua・範囲の目安・記録の残し方（10 回目）"""
 

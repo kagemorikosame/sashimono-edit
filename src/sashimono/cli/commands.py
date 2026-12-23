@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import errno
 import functools
 import json
 import os
@@ -68,6 +69,7 @@ from sashimono.core.io.locks import HeldLock, hold_new, others_holding
 from sashimono.core.io.pre_upgrade import keep_pre_upgrade_of_approved
 from sashimono.core.io.recovery import project_presence_dir, restore_unplaced, unplaced
 from sashimono.core.io.serialize import (
+    FORMAT_VERSION,
     LEGACY_SUFFIXES,
     PRE_UPGRADE_SUFFIX,
     SUFFIX,
@@ -428,10 +430,12 @@ def _keep_pre_upgrade_of_link(path: Path, expect: Expected, writing: int) -> Non
     中身（その名前で開いていた作品）から取る 許した後にリンクが替わっていれば断る 行き先の無い
     リンクは守る中身が無いので写さない
 
-    写しは持ち主だけが読み書きできる権限で置く 行き先の作品は、親のフォルダの権限で読める人を
-    絞っていたかもしれない 元のファイルの権限のまま隣へ置くと、その絞りが外れて読めてしまう
-    （持ち主は行き先を読めた自分なので、持ち主の読み書きだけなら広げない）
-    写す前に版を照らすので、版を上げない上書きでは何も読み写ししない
+    行き先が別のフォルダにあると、そのフォルダの権限で読める人を絞っていたかもしれない 元の
+    ファイルの権限のまま隣へ置くと絞りが外れるので、写しは持ち主の読み書きだけにする（持ち主は
+    行き先を読めた自分なので広げない） Windows は写しが置く所のフォルダのアクセス制御を受け継ぎ、
+    権限を絞れないので、写しを作らずに断る（#652 の ``pre_upgrade._snapshot_of`` と同じ振る舞い）
+    写す前に版を照らすので、版を上げない上書きでは何も読み写ししない 一番低い版で書く時は、
+    行き先を読めなくても前のように写さずに置き換える
     """
     if expect_now(path).identity != expect.identity:
         raise TargetChangedError(f"許した後に書く先が変わったので写しません: {path}")
@@ -439,13 +443,27 @@ def _keep_pre_upgrade_of_link(path: Path, expect: Expected, writing: int) -> Non
         older = checked_older_format(path, writing)
     except FileNotFoundError:
         return
+    except OSError:
+        if writing <= FORMAT_VERSION:
+            return
+        raise
     if not older:
         return
-    status = path.stat()
-    owner_only = CopiedOut(b"", stat.S_IFREG | 0o600, status.st_uid, status.st_gid)
+    target = path.resolve(strict=True)
+    elsewhere = target.parent != path.parent.resolve(strict=True)
+    if elsewhere and os.name == "nt":
+        raise OSError(
+            errno.EPERM,
+            "リンクの指す先が別のフォルダにあり、前の版で開ける写しを読める人を元と同じに"
+            f"絞れません: {target}",
+        )
+    status = target.stat()
+    # 同じフォルダなら元の権限（持ち主やグループが違えば持ち主だけ :func:`placed_mode`）
+    mode = stat.S_IFREG | 0o600 if elsewhere else status.st_mode
+    origin = CopiedOut(b"", mode, status.st_uid, status.st_gid)
     copy = path.with_name(path.name + PRE_UPGRADE_SUFFIX)
     # 新しく作った仮のファイルへ写して名前を付け替える（写しの名前のリンクの先へは書かない）
-    copy_atomic(path, copy, keep_stat=True, origin=owner_only)
+    copy_atomic(path, copy, keep_stat=True, origin=origin)
 
 
 def _write(host: HeadlessHost, target: _Target) -> None:
@@ -460,7 +478,7 @@ def _write(host: HeadlessHost, target: _Target) -> None:
         if target.path.is_symlink():
             _keep_pre_upgrade_of_link(target.path, expect, writing)
         else:
-            keep_pre_upgrade_of_approved(target.path, expect, writing=writing)
+            keep_pre_upgrade_of_approved(target.path, expect, writing=writing, strict=False)
     except TargetChangedError as exc:
         raise RefusalError(f"読んだ後に書く先が変わったので書きませんでした: {exc}") from exc
     except OSError as exc:

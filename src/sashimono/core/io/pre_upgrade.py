@@ -75,7 +75,7 @@ def _check_same(reader: BinaryIO, approved: Expected, path: Path) -> None:
 
 
 def keep_pre_upgrade_of_approved(
-    path: Path, approved: Expected, *, writing: int = FORMAT_VERSION
+    path: Path, approved: Expected, *, writing: int = FORMAT_VERSION, strict: bool = True
 ) -> Path | None:
     """許した作品（``path``）が書く版 ``writing`` より古い形式なら、本体を置く前に前の版で開ける
     写しを置く ``writing`` は書く作品の版（:func:`~sashimono.core.io.serialize.project_version`）
@@ -84,6 +84,9 @@ def keep_pre_upgrade_of_approved(
     その場所を返す（本体の保存が断られるたびに、作品の大きさの写しが増えない）
     許した後に作品やフォルダが変われば :class:`~sashimono.core.io.atomic.TargetChangedError`
     形式を確かめられない・写しを作れなければ ``OSError`` どれも保存を断る
+    ``strict`` を偽にすると（CLI）、一番低い版で書く時は形式を読めなくても写さずに ``None``
+    CLI は前から読めない作品も置き換えていた 止めると、読む権限を足せない人が同じ名前へ書けない
+    AI は人が許した物だけを書くので、読めなければこれまでどおり断る
     """
     if approved.identity is None:
         return None
@@ -99,6 +102,8 @@ def keep_pre_upgrade_of_approved(
     except TargetChangedError:
         raise
     except OSError as exc:
+        if not strict and writing <= FORMAT_VERSION:
+            return None
         raise OSError(
             exc.errno,
             tr(
