@@ -14,7 +14,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import numpy as np
 import pytest
@@ -45,10 +45,13 @@ from sashimono.core.timebase import FrameRate
 from sashimono.engine.decode import VideoDecoder, probe_media
 from sashimono.engine.gpu import Framebuffer, OffscreenGLContext
 from sashimono.engine.render import FULL_QUALITY, FrameRenderer, Invalidation
+from sashimono.engine.render import background as background_module
 from sashimono.engine.render.background import WAIT_FOR_WORKER_S, BackgroundPrefetch, _Worker
 from sashimono.engine.render.prefetch import PreviewCache
+from sashimono.ui.preview import SLOW_FRAME_MS
 from tests.media_fixtures import make_sample
 from tests.platform_skips import SLOW, require_hardware_gl
+from tests.waiting import GUARD_SECONDS, wait_until
 
 pytestmark = pytest.mark.usefixtures("gpu")
 
@@ -94,14 +97,43 @@ def _start(
     )
 
 
-def _wait_until(condition: Callable[[], bool], timeout: float = 10.0) -> None:
-    """走り係からの合図は画面のスレッドのイベントループで届くので、回しながら待つ"""
-    deadline = time.perf_counter() + timeout
-    while not condition():
-        if time.perf_counter() > deadline:
-            raise AssertionError("待っても終わらなかった")
-        QCoreApplication.processEvents()
-        time.sleep(0.005)
+def _wait_until(condition: Callable[[], bool]) -> None:
+    """走り係からの合図は画面のスレッドのイベントループで届くので、回しながら待つ
+
+    上限は止まったままの崩れを見つけるためだけ（:data:`~tests.waiting.GUARD_SECONDS`）
+    10 秒のように区切ると、混んだ機械で中身が正しくても落ちる
+    """
+    wait_until(condition, "走り係の仕事", step=QCoreApplication.processEvents)
+
+
+_T = TypeVar("_T")
+
+
+class _WatchedChange(threading.Condition):
+    """画面の側が走り係を待ち始めたことと、待つ上限を知らせる（貯めた絵の一覧の ``changed``）
+
+    待ち始めたことを出来事で受け取れば、走り係を「画面の側が待っている間に描き終える」所へ
+    確かに置ける 時間で並べると、混んだ機械では待つ前に描き終えたり、待ちの上限を越えたりする
+    """
+
+    def __init__(self, lock: threading.Lock, waiting: threading.Event) -> None:
+        super().__init__(lock)
+        self.waiting = waiting
+        self.timeouts: list[float | None] = []
+
+    def wait_for(self, predicate: Callable[[], _T], timeout: float | None = None) -> _T:
+        self.timeouts.append(timeout)
+        self.waiting.set()
+        return super().wait_for(predicate, timeout)
+
+
+def _watch_waiting(background: BackgroundPrefetch, waiting: threading.Event) -> _WatchedChange:
+    """``background`` の一覧の ``changed`` を見張る物に替える 同じ鍵を使うので中身は同じ"""
+    shelf = background._shelf
+    watched = _WatchedChange(shelf.lock, waiting)
+    with shelf.lock:
+        shelf.changed = watched
+    return watched
 
 
 def _read(surface: Framebuffer) -> np.ndarray:
@@ -217,7 +249,7 @@ class TestWhatItHandsOver:
         def held(renderer: FrameRenderer, frame: int, **options: Any) -> None:
             if threading.current_thread() is not threading.main_thread() and not resume.is_set():
                 started.set()
-                resume.wait(10)
+                resume.wait(GUARD_SECONDS)
             original(renderer, frame, **options)
 
         # 描き終えて載せるかどうか決めた直後で走り係を止める 止めないと、次に受け取る
@@ -230,17 +262,17 @@ class TestWhatItHandsOver:
             original_publish(worker, frame, cache)
             if not published.is_set():
                 published.set()
-                proceed.wait(10)
+                proceed.wait(GUARD_SECONDS)
 
         monkeypatch.setattr(FrameRenderer, "compose", held)
         monkeypatch.setattr(_Worker, "_publish", paused)
         background = _start(_gray_project(0.5), screen_context, 1)
         try:
-            assert started.wait(10)
+            assert started.wait(GUARD_SECONDS)
             edited = _gray_project(0.8)
             background.set_project(edited, Invalidation.all())
             resume.set()
-            assert published.wait(10)
+            assert published.wait(GUARD_SECONDS)
             stale = screen.shown(background, 0)
             proceed.set()
             _wait_until(lambda: background.cached == frozenset({0}))
@@ -264,25 +296,38 @@ class TestWaitingForTheWorker:
         """走り係がすぐ描き終えるコマは待って受け取る
 
         待たずに画面の側でも描くと、同じコマを 2 つのスレッドで描いて取り合う
+        走り係は描き終えた後、画面の側が待ち始めるまで載せずにおく 時間（描く前に 0.05 秒
+        眠る）で並べると、混んだ機械では描き終わりが待ちの上限（0.2 秒）を越え、待つ作りでも
+        落ちた（#646 #649 #652） 待ちの上限は、ここでは止まったままの崩れを見る長さにする
+        上限で諦めることは :meth:`test_a_slow_worker_is_not_waited_for_past_the_frame_budget` が見る
         """
         require_hardware_gl(SLOW)
         started = threading.Event()
+        waiting = threading.Event()
         original = FrameRenderer.compose
 
-        def quick(renderer: FrameRenderer, frame: int, **options: Any) -> None:
-            if threading.current_thread() is not threading.main_thread():
-                started.set()
-                time.sleep(0.05)
+        def finishing(renderer: FrameRenderer, frame: int, **options: Any) -> None:
+            if threading.current_thread() is threading.main_thread():
+                original(renderer, frame, **options)
+                return
+            started.set()
             original(renderer, frame, **options)
+            # 描き終えた 載せるのは画面の側が待ち始めてから（待たない作りなら、ここで止まった
+            # まま画面の側が諦め、試験の終わりに ``waiting`` を立てて放す）
+            waiting.wait(GUARD_SECONDS)
 
-        monkeypatch.setattr(FrameRenderer, "compose", quick)
+        monkeypatch.setattr(FrameRenderer, "compose", finishing)
+        monkeypatch.setattr(background_module, "WAIT_FOR_WORKER_S", GUARD_SECONDS)
         background = _start(_gray_project(), screen_context, 1)
+        watched = _watch_waiting(background, waiting)
         try:
-            assert started.wait(10)
+            assert started.wait(GUARD_SECONDS)
             shown = screen.shown(background, 0)
         finally:
+            waiting.set()
             background.close()
         assert shown is not None, "描き終わる直前のコマを待たずに諦めた"
+        assert watched.timeouts, "走り係が描いている最中のコマを待たなかった"
 
     def test_a_slow_worker_is_not_waited_for_past_the_frame_budget(
         self,
@@ -294,6 +339,9 @@ class TestWaitingForTheWorker:
 
         待つ間は画面のスレッドが止まり、クリックもキーも受け付けない 上限が
         長いと、走り係が固まったときに操作がその間ずっと止まる
+        上限は待つ所へ渡した値で見る 掛かった時間の上で見ると、混んだ機械ではスレッドが
+        起きるのが遅れて越え、正しい作りでも落ちる 待ったことは時間の下で見る（混むと
+        延びるだけで縮まない）
         """
         started = threading.Event()
         resume = threading.Event()
@@ -302,13 +350,14 @@ class TestWaitingForTheWorker:
         def stuck(renderer: FrameRenderer, frame: int, **options: Any) -> None:
             if threading.current_thread() is not threading.main_thread() and not resume.is_set():
                 started.set()
-                resume.wait(10)
+                resume.wait(GUARD_SECONDS)
             original(renderer, frame, **options)
 
         monkeypatch.setattr(FrameRenderer, "compose", stuck)
         background = _start(_gray_project(), screen_context, 1)
+        watched = _watch_waiting(background, threading.Event())
         try:
-            assert started.wait(10)
+            assert started.wait(GUARD_SECONDS)
             began = time.perf_counter()
             shown = screen.shown(background, 0)
             waited = time.perf_counter() - began
@@ -316,7 +365,10 @@ class TestWaitingForTheWorker:
             resume.set()
             background.close()
         assert shown is None, "描けていないコマを出したことになっている"
-        assert waited < 0.5, f"画面のスレッドを {waited:.1f} 秒止めた"
+        assert watched.timeouts == [WAIT_FOR_WORKER_S], "走り係を上限なしか別の上限で待った"
+        # 上限は先読みをやめる目安の 1 コマ（画面の側）に収める 越えると、固まった走り係を
+        # 待つ間に、先読みを切ったときより長く操作が止まる
+        assert WAIT_FOR_WORKER_S * 1000 <= SLOW_FRAME_MS
         assert waited >= WAIT_FOR_WORKER_S * 0.9, "走り係を待たずに諦めた"
 
 
@@ -519,16 +571,22 @@ class TestLifecycle:
 
         待たずに戻ると、画面の側がコンテキストを捨てた後に走り係が GL を触る
         レンダラを画面のスレッドで閉じると、走り係のデコーダを別のスレッドから触る
+        待ったかは、閉じ終えた時に描き終わりの印が立っているかで見る 掛かった時間で見ると、
+        混んだ機械では閉じ始めるのが遅れ、描きかけの残りが短くなって正しい作りでも落ちる
         """
         started = threading.Event()
+        resume = threading.Event()
+        finished = threading.Event()
         closed_on: list[threading.Thread] = []
         original_compose = FrameRenderer.compose
         original_close = FrameRenderer.close
 
         def slow(renderer: FrameRenderer, frame: int, **options: Any) -> None:
             started.set()
-            time.sleep(0.2)
+            # 閉じる頼みを出した後に放す 放す前に閉じ終えていれば、待たずに戻った
+            resume.wait(GUARD_SECONDS)
             original_compose(renderer, frame)
+            finished.set()
 
         def recorded(renderer: FrameRenderer) -> None:
             closed_on.append(threading.current_thread())
@@ -537,10 +595,18 @@ class TestLifecycle:
         monkeypatch.setattr(FrameRenderer, "compose", slow)
         monkeypatch.setattr(FrameRenderer, "close", recorded)
         background = _start(_gray_project(), screen_context, 4)
-        assert started.wait(10)
-        began = time.perf_counter()
-        background.close()
-        assert time.perf_counter() - began > 0.05, "描いている最中の走り係を待たずに戻った"
+        assert started.wait(GUARD_SECONDS)
+        # 閉じる間に別のスレッドから放す 閉じる所が走り係を待っていれば、放すまで戻らない
+        releaser = threading.Timer(0.05, resume.set)
+        releaser.start()
+        try:
+            background.close()
+            closed_before_release = not resume.is_set()
+        finally:
+            resume.set()
+            releaser.cancel()
+        assert not closed_before_release, "描いている最中の走り係を待たずに戻った"
+        assert finished.is_set(), "描いている最中の走り係を待たずに戻った"
         assert not background.running
         assert len(closed_on) == 1
         assert closed_on[0] is not threading.main_thread(), "レンダラを画面のスレッドで閉じた"
