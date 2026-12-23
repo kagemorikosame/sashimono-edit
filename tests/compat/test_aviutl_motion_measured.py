@@ -293,7 +293,7 @@ class TestSavedManner:
         # 0.2.9 までの本体は効き方の欄を捨てて標準の効き方で黙って当てるので、新しい版で書く
         effect, _ = _mapped(name, **DEFAULTS[name])
         written = Preset(name="互換", effects=(effect,)).to_dict()
-        assert written["version"] == PRESET_VERSION == 4
+        assert written["version"] == 4 < PRESET_VERSION
         assert Preset.from_dict(json.loads(json.dumps(written))).effects == (effect,)
 
     def test_a_preset_with_the_dissolve_is_written_as_version_4(self) -> None:

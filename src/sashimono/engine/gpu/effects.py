@@ -9,17 +9,33 @@
 
 from __future__ import annotations
 
+import bisect
+import itertools
 import logging
 import math
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, replace
 
 from OpenGL import GL
 
-from sashimono.core.model import Effect, ParamValue
+from sashimono.core.model import AnimatedValue, Effect, Interpolation, Keyframe, ParamValue
 from sashimono.effects import EffectDefinition, registry
 from sashimono.effects.definition import object_pivot, turned_object
-from sashimono.effects.edges import EdgeStep, PictureEdges, placed_edges
+from sashimono.effects.edges import (
+    IDENTITY,
+    Affine,
+    EdgeStep,
+    PictureEdges,
+    flip_affine,
+    flipped_edges,
+    inverse,
+    moves_picture,
+    placed_edges,
+    then,
+    transform_affine,
+    transformed_edges,
+)
+from sashimono.effects.optics import MOTION_SAMPLES
 from sashimono.effects.sampling import AREA_SAMPLING
 from sashimono.effects.spec import (
     CheckSpec,
@@ -184,6 +200,7 @@ class EffectProcessor:
         premultiplied: bool = False,
         screen: tuple[float, float] | None = None,
         exact_bounds: tuple[float, float, float, float] | None = None,
+        following: tuple[Effect, ...] = (),
     ) -> Framebuffer:
         """``source`` にエフェクトを掛けた結果のバッファを返す
 
@@ -207,6 +224,10 @@ class EffectProcessor:
         プレビューの生成オブジェクトは縮めた絵の色の付いた画素から範囲を取るので、縁の画素が
         半ば覆われていても丸ごと絵の中に入る 縁の画素の覆う割合を要るエフェクト（AviUtl2 と
         同じエッジ抽出）だけが ``u_object_exact`` で読む 省くと ``bounds`` と同じ
+
+        ``following`` は並びの後ろで、ここでは描かずに外で掛ける固定の変形（カメラ制御の板の
+        置き方 #592） 描かないが、モーションブラーの動きには並びの続きとして数える 数えないと、
+        板を置く変形だけで動く絵がカメラの中でぶれない
         """
         self._front = 0
         self._draw_source(source, source_rect, flip_source, premultiplied)
@@ -247,25 +268,40 @@ class EffectProcessor:
         )
         self._edges = placed_edges(self._object, placed, (source.width, source.height))
 
+        #: 部分フィルタの範囲をどこで開け閉めするか 描くのも動きを数えるのもこの 1 つに従う
+        #: 別々に数えると、範囲の中だけの動きを絵全体の動きに数える（またはその逆）
+        whole = (*effects, *following)
+        planned_whole = self._scope_plan(whole)
+        plan = planned_whole[: len(effects)]
         #: 開いている部分フィルタ 後ろのエフェクトはこの範囲の中だけに効く
         scope: tuple[_Compiled, Effect] | None = None
+        #: モーションブラーが動きを求める並び（変形と反転、支点の決まる範囲を変える物）
+        #: ブラーより後ろの変形の動きも要るので、描く前に並び全体を拾っておく 外で掛ける
+        #: 置き方（``following``）も続きとして入れる
+        path = _Path(self._motion_moves(whole, planned_whole), self._object)
+        #: 並びのうち、今のエフェクトより前にある動きの数
+        passed = 0
         for index, effect in enumerate(effects):
+            planned = plan[index]
+            if planned is None:
+                continue
+            compiled = planned.compiled
+            if _counts_for_motion(compiled.definition):
+                passed += 1
             # 何もしない値の物はパスを通さない 通すと 1 回ごとに画素を読み直すだけ遅くなる
-            if not effect.enabled or _idle(effect):
+            # ただし変形は止まっている時刻でも、ぶらす時刻に動いていれば動きに数える
+            if planned.idle:
                 continue
-            compiled = self._compile(effect)
-            if compiled is None:
+            if compiled.definition.blurs_motion:
+                # ブラーは並びの今の所で掛ける（部分フィルタの範囲もそのまま効く） 後ろの
+                # 変形の動きは、今の絵の向きと大きさへ直してから重ねる
+                seen = path.seen_from(planned.scope)
+                self._blur_motion(compiled, effect, seen, passed, frame=frame)
                 continue
-            if effect.fixed and scope is not None:
-                # クリップが最初から持つ欄（配置・反転）は範囲の外にある 閉じずに掛けると、
-                # 部分フィルタを足したクリップの X を動かしたとき、範囲の中の絵だけが動く
+            if planned.closes and scope is not None:
                 self._close_scope(*scope, frame=frame, fps=fps)
                 scope = None
-            if compiled.definition.scopes_following:
-                # 次の部分フィルタで前の範囲を閉じる 入れ子にしないのは AviUtl の
-                # 部分フィルタと同じ 入れ子にすると、並びだけ見てどこまで効くか読めない
-                if scope is not None:
-                    self._close_scope(*scope, frame=frame, fps=fps)
+            if planned.opens:
                 self._copy(self._buffers[self._front], self._held_buffer())
                 scope = (compiled, effect)
                 continue
@@ -394,6 +430,272 @@ class EffectProcessor:
             # エフェクトにはバッファ全体を中身の範囲として渡す u_object で決めると、
             # 前の変形で広げた絵の粒や欠片が元の大きさで切れる（#199）
             self._content = (0.0, 0.0, float(self.width), float(self.height))
+
+    def _scope_plan(self, effects: tuple[Effect, ...]) -> list[_Placed | None]:
+        """並びの 1 つずつが、どの部分フィルタの範囲で効くか（描けない物は None）
+
+        描く :meth:`apply` と動きを数える :meth:`_motion_moves` の両方がこれに従う
+        """
+        plan: list[_Placed | None] = []
+        scope: int | None = None
+        for index, effect in enumerate(effects):
+            compiled = self._compile(effect)
+            if compiled is None or not effect.enabled:
+                plan.append(None)
+                continue
+            definition = compiled.definition
+            idle = _idle(effect)
+            closes = opens = False
+            # 描かない物（何もしない値・その場で掛けるブラー）は範囲を開け閉めしない
+            if not idle and not definition.blurs_motion:
+                # クリップが最初から持つ欄（配置・反転）は範囲の外にある 閉じずに掛けると、
+                # 部分フィルタを足したクリップの X を動かしたとき、範囲の中の絵だけが動く
+                # 次の部分フィルタでも前の範囲を閉じる 入れ子にしないのは AviUtl の
+                # 部分フィルタと同じ 入れ子にすると、並びだけ見てどこまで効くか読めない
+                closes = scope is not None and (effect.fixed or definition.scopes_following)
+                if closes:
+                    scope = None
+                if definition.scopes_following:
+                    opens = True
+                    scope = index
+            plan.append(_Placed(compiled, idle, closes, opens, scope))
+        return plan
+
+    def _motion_moves(self, effects: tuple[Effect, ...], plan: list[_Placed | None]) -> list[_Move]:
+        """並びのうち、モーションブラーの動きと支点に関わる物（並びの順）
+
+        反転も動きに数える 右へ動く絵を左右反転すると、画面では左へ動く 範囲を広げる物と
+        回す物は、後ろの変形の支点を時刻ごとに動かすので一緒に並べる
+        ブラーが無ければ拾わない（描くたびに並びを 2 度なめない）
+        どの部分フィルタの中にあるかは、描くのと同じ ``plan`` から取る
+        """
+        if not any(effect.kind == "motion_blur" and effect.enabled for effect in effects):
+            return []
+        return [
+            _Move(placed.compiled.definition, effect, placed.scope)
+            for effect, placed in zip(effects, plan, strict=True)
+            if placed is not None and _counts_for_motion(placed.compiled.definition)
+        ]
+
+    def _blur_motion(
+        self, compiled: _Compiled, effect: Effect, path: _Path, passed: int, *, frame: int
+    ) -> None:
+        """並びの変形の動きに沿って、今の絵をぶらす（:attr:`EffectDefinition.blurs_motion`）
+
+        シャッターが開いていた ``frame - shutter`` から ``frame`` までを等しく分けた時刻ごとに、
+        変形を掛け合わせた動きを求め、今の位置からその時刻の位置への動きをシェーダへ渡す
+        どの時刻でも動かなければ掛けない（止まった絵を読み直すだけ遅くなる）
+
+        ``passed`` は並びのうちブラーより前にある動きの数 後ろの変形を掛ける前の絵をぶらすので、
+        最後の絵の上の動きを、今の絵の向きと大きさへ直して渡す（後ろの変形で挟む）
+        """
+        definition = compiled.definition
+        # 欄の上限（10）を越える値も切らない 読み込んだ作品は表示の範囲を越える値を正しく
+        # 使っていることがある（:meth:`TrackSpec.scaled_at`） 重さは調べる時刻と重ねる数の
+        # 上限（:data:`MOTION_PROBES` :data:`MOTION_SAMPLES`）で抑える
+        shutter = max(_number(definition, effect, "shutter", frame, 1.0), 0.0)
+        spec = definition.spec("samples")
+        raw = effect.params.get("samples")
+        count = (
+            spec.coerce(spec.default_value() if raw is None else raw)
+            if isinstance(spec, ValueSpec)
+            else 2
+        )
+        count = min(max(int(count), 2), MOTION_SAMPLES)
+        before = self._placement_at(path, frame, passed)
+        undo = inverse(before)
+        if undo is None:
+            # 前の変形で潰れた絵（拡大率 0）は何も写っていない
+            return
+        now = self._placement_at(path, frame)
+        frame_of = _Frame(now=now, before=before, undo=undo)
+        # 動きの大きさは仕上がりの画素で測る 後ろで拡大すると、今の絵の上の 2 画素が
+        # 仕上がりで拡大率の倍に開き段に見える 止まりの判定も、今の絵の上で小さすぎる動きが
+        # 拡大で見える大きさになるので仕上がりで比べる（描く動きは今の絵の上のまま）
+        later = then(undo, now)
+        left, bottom, right, top = self._object
+        corners = [
+            _moved(before, point)
+            for point in ((left, bottom), (right, bottom), (left, top), (right, top))
+        ]
+        spans = _moving_spans(path, frame, shutter)
+        if spans is None:
+            # キーの時刻が float に直せない（ファイルに書かれた桁外れの整数） 動きを測れないので
+            # 掛けずに描く 例外のままだと、ブラーだけでなくフレームの描画ごと止まる
+            return
+        steps = self._motion_steps(path, frame_of, _even_moments(frame, shutter, count))
+        # 等しく分けた時刻だけでは、間のキーで動いて戻る動き（0→100→0）や、制御点が
+        # 0..1 の外のベジェで窓の両端だけ同じ所にいる動きを見落とす 動くキー区間の端と
+        # 真ん中と曲線の山の時刻も見て、どこでも動かないときだけ掛けない
+        moments, measured = _probe_moments(spans, frame, shutter, count)
+        probed = self._motion_at(path, frame_of, moments)
+        probes = [step for _, step in probed]
+        complete = len(measured) == len(spans)
+        if complete and all(_still(step, corners, later) for step in probes):
+            # 調べきれなかった時は止まりと決めない 落とした区間の中だけで動いているかもしれない
+            return
+        # 重ねた絵の間が 2 画素より開くと、ぼけではなく何枚もの絵に見える 速い動きでは
+        # 決めた数より多く重ねる（上限まで） 遅い動きを数だけ重ねても読む量が増えるだけ
+        gap = max(
+            (_travel(first, second, corners, later) for first, second in itertools.pairwise(steps)),
+            default=0.0,
+        )
+        # 道のりの全体（キーの時刻を含めて測った長さ）も、2 画素ずつで埋まる数にする
+        length = sum(
+            _travel(first, second, corners, later) for first, second in itertools.pairwise(probes)
+        )
+        if not (math.isfinite(gap) and math.isfinite(length)):
+            # 1 つずつの値は有限でも、掛け合わせた動きが float に収まらない 整数へ切り上げる
+            # 所で例外になると、ブラーだけでなくフレームの描画ごと止まる 何も見えない動き
+            # なので、止まった絵と同じに扱って掛けない
+            return
+
+        # 区間を受け持つ時刻は、調べた時刻の中から選ぶ 区間ごとに改めて並びを読むと、読む数が
+        # 調べる時刻の上限の外で増える（変形の数に比べて 2 乗に）
+        distances = sorted(
+            (moment, _travel(IDENTITY, step, corners, later)) for moment, step in probed
+        )
+        times, widths = _drawn_moments(
+            spans,
+            frame,
+            shutter,
+            max(count, _sample_count(gap, length, count)),
+            _Probed(distances, measured),
+        )
+        steps, weights = self._weighted_steps(path, frame_of, times, widths)
+        if all(_still(step, corners, later) for step in steps):
+            # 描く時刻ではどれも止まっている 重ねても同じ絵になる
+            return
+        program = compiled.program
+        source_buffer = self._buffers[self._front]
+        target = self._buffers[1 - self._front]
+        target.bind(clear=(0.0, 0.0, 0.0, 0.0))
+        GL.glDisable(GL.GL_BLEND)
+        program.use()
+        program.set_vec4("u_rect", FULL_RECT)
+        program.set_bool("u_flip", False)
+        program.set_vec2("u_size", (float(target.width), float(target.height)))
+        program.set_float("u_pixel_scale", self.pixel_scale)
+        program.bind_texture("u_texture", source_buffer.color, unit=0)
+        program.set_int("u_motion_count", len(steps))
+        program.set_vec4_array("u_motion_linear", [step[:4] for step in steps])
+        program.set_vec2_array("u_motion_shift", [(step[4], step[5]) for step in steps])
+        program.set_float_array("u_motion_weight", weights)
+        self._quad.draw()
+        self._front = 1 - self._front
+        if self._edges is not None:
+            # ぶれた裾は縁ではない 後ろで縁を当てにして硬くしない
+            self._edges = replace(self._edges, known=False)
+        self._content = (0.0, 0.0, float(self.width), float(self.height))
+
+    def _motion_at(
+        self, path: _Path, frame_of: _Frame, moments: list[float]
+    ) -> list[tuple[float, Affine]]:
+        """:meth:`_motion_steps` と同じ動きを、どの時刻の物かと組にして返す"""
+        found: list[tuple[float, Affine]] = []
+        for moment in moments:
+            step = self._motion_steps(path, frame_of, [moment])
+            if step:
+                found.append((moment, step[0]))
+        return found
+
+    def _motion_steps(self, path: _Path, frame_of: _Frame, moments: list[float]) -> list[Affine]:
+        """``moments`` の時刻ごとに、今の絵のどこを読むかの動き
+
+        最後の絵の上では、今の位置から時刻 ``moment`` の位置へ戻す動き（今の配置の後に
+        その時刻の配置の逆） ブラーは後ろの変形を掛ける前の絵に掛けるので、前の変形の逆で
+        今の絵から最後の絵へ上げ、最後の絵の上で動かし、前の変形で今の絵へ下ろす
+        後ろに変形が無ければ、上げて下ろす分は打ち消し合う
+        """
+        steps: list[Affine] = []
+        for moment in moments:
+            back = inverse(self._placement_at(path, moment))
+            if back is None:
+                # 潰れて戻せない時刻（拡大率 0）は何も写らない その時刻は数えずに飛ばす
+                continue
+            steps.append(then(then(then(frame_of.undo, frame_of.now), back), frame_of.before))
+        return steps
+
+    def _weighted_steps(
+        self, path: _Path, frame_of: _Frame, times: list[float], widths: list[float]
+    ) -> tuple[list[Affine], list[float]]:
+        """描く時刻ごとの動きと、足して 1 になる重み（受け持つ時間の幅の割合）
+
+        潰れて戻せない時刻は :meth:`_motion_steps` と同じく飛ばし、残りの幅で割る
+        """
+        steps: list[Affine] = []
+        kept: list[float] = []
+        for moment, width in zip(times, widths, strict=True):
+            found = self._motion_steps(path, frame_of, [moment])
+            if found:
+                steps.append(found[0])
+                kept.append(width)
+        total = sum(kept)
+        if total <= 0:
+            return steps, [1.0 / len(steps)] * len(steps) if steps else []
+        return steps, [width / total for width in kept]
+
+    def _placement_at(self, path: _Path, moment: float, upto: int | None = None) -> Affine:
+        """並びの変形を ``upto`` 個目の手前まで（省けば全部）掛けた、``moment`` での動き
+
+        ``moment`` はフレーム（端数も可） 支点を決める範囲も、その時刻の値で並びの順に
+        広げたり回したりしながら求める 今の範囲を使うと、範囲を広げる量が動く並びで、
+        過去の時刻の支点がずれる
+        """
+        placed = IDENTITY
+        box = path.start
+        for move in path.moves[:upto]:
+            definition = move.definition
+            if move.places and definition.moves_edges is flipped_edges:
+                placed = then(placed, flip_affine(self._move_step(move, moment, box)))
+            elif move.places and definition.moves_edges is transformed_edges:
+                placed = then(placed, transform_affine(self._move_step(move, moment, box)))
+            # 数えない動きでも、範囲を広げたり回したりした分は描く側に残る（
+            # :meth:`_grow_object` は部分フィルタの中でも範囲を変え、閉じても戻さない）
+            box = self._grown_box(move, moment, box)
+        return placed
+
+    def _grown_box(
+        self, move: _Move, moment: float, box: tuple[float, float, float, float]
+    ) -> tuple[float, float, float, float]:
+        """``moment`` での :meth:`_grow_object` と同じ決まりで広げた範囲"""
+        definition = move.definition
+        # 描くときに飛ばす物（何も変えない値）は範囲も変えない :meth:`apply` と同じ決まり
+        if definition.is_idle(move.effect):
+            return box
+        if definition.turns_object:
+            box = turned_object(box, self._move_step(move, moment, box).pivot())
+        if definition.expands_object is None:
+            return box
+        top, bottom, left, right = (
+            _number(definition, move.effect, name, moment, self.pixel_scale)
+            for name in definition.expands_object
+        )
+        return (box[0] - left, box[1] - bottom, box[2] + right, box[3] + top)
+
+    def _move_step(
+        self, move: _Move, moment: float, box: tuple[float, float, float, float]
+    ) -> EdgeStep:
+        """変形 1 つの ``moment`` での手掛かり 支点はその時刻に変形を掛ける時の範囲で決める"""
+        scale = self.pixel_scale
+
+        def number(name: str) -> float:
+            return _number(move.definition, move.effect, name, moment, scale)
+
+        def checked(name: str) -> bool:
+            return _checked(move.definition, move.effect, name)
+
+        def pivot() -> tuple[float, float]:
+            return object_pivot(
+                _choice(move.definition, move.effect, "pivot_h"),
+                _choice(move.definition, move.effect, "pivot_v"),
+                (number("anchor_x"), number("anchor_y")),
+                box,
+                (float(self.width), float(self.height)),
+                self._origin,
+            )
+
+        return EdgeStep(number=number, checked=checked, pivot=pivot, placed=box)
 
     def _draw_pieces(
         self,
@@ -682,8 +984,443 @@ def _idle(effect: Effect) -> bool:
     return definition is not None and definition.is_idle(effect)
 
 
+@dataclass(frozen=True, slots=True)
+class _Placed:
+    """並びの 1 つの描き方 :meth:`EffectProcessor._scope_plan` が決める"""
+
+    compiled: _Compiled
+    #: 何もしない値で、パスを通さない
+    idle: bool
+    #: 掛ける前に、開いている部分フィルタの範囲を閉じる
+    closes: bool
+    #: 部分フィルタで、後ろの範囲を開く
+    opens: bool
+    #: 効く範囲（開いた部分フィルタの並びの番号） 範囲の外なら None
+    scope: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class _Move:
+    """モーションブラーの動きに数えるエフェクト 1 つ（変形・反転・範囲を広げる物と回す物）"""
+
+    definition: EffectDefinition
+    effect: Effect
+    #: 中にある部分フィルタの並びの番号 範囲の外なら None
+    scope: int | None = None
+    #: 動きに数えるか 偽なら範囲を広げたり回したりした分だけ追う（:meth:`_Path.seen_from`）
+    places: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class _Frame:
+    """ブラーを掛ける時の配置 最後の配置・ブラーの前までの配置とその逆"""
+
+    now: Affine
+    before: Affine
+    undo: Affine
+
+
+@dataclass(frozen=True)
+class _Path:
+    """動きを求める並びと、その前の絵の置かれた範囲"""
+
+    moves: list[_Move]
+    start: tuple[float, float, float, float]
+
+    def seen_from(self, scope: int | None) -> _Path:
+        """部分フィルタ ``scope`` の中（範囲の外なら None）に置いたブラーから見た並び
+
+        ブラーと違う部分フィルタの中の動きは、前でも後ろでも動きに数えない その動きは
+        範囲の中の絵だけを動かす 範囲がどこを選ぶか（形や縁のぼかし）は画素ごとに決まり、
+        絵全体を 1 つの動きでぶらすブラーからは分けられないので、数えると範囲の外の
+        止まった絵までぶれる 数えない動きで動いた絵は、その動きの分はぶれない
+        ただし並びからは抜かない 範囲を広げたり回したりした分は、描く側で範囲を閉じても
+        残り、後ろの変形の支点を動かす（:attr:`_Move.places` を偽にして範囲だけ追う）
+        どの範囲にも入らない動きと、ブラーと同じ範囲の中の動きは数える（範囲の外の絵には
+        ブラーも掛からない）
+        """
+        if all(move.scope is None or move.scope == scope for move in self.moves):
+            return self
+        return _Path(
+            [
+                move if move.scope is None or move.scope == scope else replace(move, places=False)
+                for move in self.moves
+            ],
+            self.start,
+        )
+
+
+def _counts_for_motion(definition: EffectDefinition) -> bool:
+    """モーションブラーの動きと支点に関わるエフェクトか"""
+    return moves_picture(definition)
+
+
+def _even_moments(frame: float, shutter: float, count: int) -> list[float]:
+    """シャッターが開いていた間を ``count`` 個に等しく分けた時刻（今から過去へ）"""
+    return [frame - shutter * index / (count - 1) for index in range(count)]
+
+
+@dataclass(frozen=True, slots=True)
+class _Span:
+    """窓の中で値の動くキー区間 1 つ（窓で切った両端） 同じ時間の範囲の欄はまとめる"""
+
+    start: float
+    end: float
+    #: 区間の両端で値がどれだけ変わるか どの区間を先に見るかの目安 欄ごとに単位が違う
+    #: （画素・%・度）が、並べる順にだけ使う
+    size: float
+    #: まとめた欄がどれも保持か 保持の区間は中で止まり、終わりの時刻には次の値へ移っている
+    held: bool
+    #: 先に調べる時刻（端と真ん中と曲線の山） 山は :data:`MOTION_TURNS` 個まで
+    essential: tuple[float, ...]
+    #: 区間を等しく分けた時刻 :attr:`essential` を全区間ぶん取った残りの枠でだけ調べる
+    splits: tuple[float, ...]
+
+    @property
+    def key(self) -> tuple[float, float]:
+        return (self.start, self.end)
+
+    def owns(self, moment: float) -> bool:
+        """``moment`` で描いた絵がこの区間を受け持てるか（保持は終わりを含めない）"""
+        return self.start <= moment < self.end if self.held else self.start <= moment <= self.end
+
+
+@dataclass
+class _Gathered:
+    """:func:`_moving_spans` で同じ時間の範囲の欄を集める途中"""
+
+    size: float
+    held: bool
+    turns: set[float]
+
+
+def _moving_spans(path: _Path, frame: float, shutter: float) -> list[_Span] | None:
+    """窓（``frame - shutter`` から ``frame``）の中の動くキー区間 変わる量の大きい順
+
+    窓は動く区間と止まる区間に分かれる 両端の値が同じ区間は止まる（補間は両端の値の差に
+    進み具合を掛けるので、差が無ければ中でも動かない） 保持の区間も中では止まるが、終わりで
+    次の値へ跳ぶので、値が違えば動く区間に数える（跳んだ先と前で絵の位置が違う）
+    キーの時刻が float に直せない時は None（呼ぶ側はブラーを掛けない）
+    """
+    if shutter <= 0:
+        return []
+    start = frame - shutter
+    # 同じ時間の範囲は 1 つにまとめる 欄ごとに別の区間にすると、描く時に同じ時間を
+    # 2 度受け持ち、露光の重みを二重に数える（斜めの動きなど、同じ時刻のキー）
+    gathered: dict[tuple[float, float], _Gathered] = {}
+    for move in path.moves:
+        for value in move.effect.params.values():
+            if not isinstance(value, AnimatedValue):
+                continue
+            for left, right in itertools.pairwise(value.keyframes):
+                if left.value == right.value or right.frame <= start or left.frame >= frame:
+                    continue
+                try:
+                    first, last = float(left.frame), float(right.frame)
+                except OverflowError:
+                    return None
+                if not (math.isfinite(first) and math.isfinite(last)):
+                    return None
+                low, high = max(first, start), min(last, float(frame))
+                if high <= low:
+                    continue
+                held = left.interpolation is Interpolation.HOLD
+                size = abs(right.value - left.value)
+                turns = [t for t in _turning_times(left, first, last) if low < t < high]
+                same = gathered.get((low, high))
+                if same is None:
+                    gathered[(low, high)] = _Gathered(size=size, held=held, turns=set(turns))
+                else:
+                    same.size = max(same.size, size)
+                    same.held = same.held and held
+                    same.turns.update(turns)
+    spans = []
+    for (low, high), found in gathered.items():
+        middle = (low + high) * 0.5
+        # 制御点の違う欄をまとめると、山の時刻は欄の数だけ増える 等しく選んで数を抑える
+        # （まとめた後の 1 区間を調べる数が変形の数に比べて増えない）
+        chosen = _thinned(sorted(found.turns - {low, middle, high}), MOTION_TURNS)
+        essential = tuple(sorted({low, middle, high, *chosen}))
+        # 1 つの欄が単調でも、ほかの欄（支点・拡大率など）と合わせた後の位置は区間の中で
+        # 行って戻りうる（直線の X と、同じ端のベジェの支点など） 端と真ん中と山だけでは
+        # 合わせた動きが 0 に見えるので、区間を等しく分けた時刻も見る 保持は中で止まる
+        splits = (
+            ()
+            if found.held
+            else tuple(
+                t
+                for t in (
+                    low + (high - low) * index / MOTION_PROBE_SPLIT
+                    for index in range(1, MOTION_PROBE_SPLIT)
+                )
+                if t not in essential
+            )
+        )
+        spans.append(
+            _Span(
+                start=low,
+                end=high,
+                size=found.size,
+                held=found.held,
+                essential=essential,
+                splits=splits,
+            )
+        )
+    spans.sort(key=lambda span: -span.size)
+    return spans
+
+
+def _turning_times(left: Keyframe, first: float, last: float) -> list[float]:
+    """キー区間の中で、値が向きを変えうる時刻（曲線の山と谷）
+
+    ベジェは制御点から山の位置を出す（y の 3 次式の傾きが 0 になる所を x へ移す）
+    直線と CSS のイージング（制御点の y が 0..1 の中）は山を持たない 名前の付いた曲線
+    （Back・Elastic など）は形から出せないので、区間を :data:`MOTION_PROBE_SPLIT` 個に分ける
+    """
+    span = last - first
+    if left.curve:
+        return [first + span * index / MOTION_PROBE_SPLIT for index in range(1, MOTION_PROBE_SPLIT)]
+    if left.interpolation is not Interpolation.BEZIER or left.control_points is None:
+        return []
+    x1, y1, x2, y2 = left.control_points
+    # y(s) = 3 y1 s (1-s)^2 + 3 y2 s^2 (1-s) + s^3 の傾き a s^2 + b s + c
+    a = 3.0 * (3.0 * y1 - 3.0 * y2 + 1.0)
+    b = 2.0 * (3.0 * y2 - 6.0 * y1)
+    c = 3.0 * y1
+    roots: list[float] = []
+    if abs(a) < 1e-12:
+        if abs(b) > 1e-12:
+            roots.append(-c / b)
+    else:
+        found = b * b - 4.0 * a * c
+        if found >= 0.0:
+            root = math.sqrt(found)
+            roots.extend(((-b - root) / (2.0 * a), (-b + root) / (2.0 * a)))
+    times: list[float] = []
+    for s in roots:
+        if 0.0 < s < 1.0 and math.isfinite(s):
+            inv = 1.0 - s
+            progress = 3.0 * x1 * s * inv * inv + 3.0 * x2 * s * s * inv + s * s * s
+            times.append(first + span * progress)
+    return times
+
+
+def _probe_moments(
+    spans: list[_Span], frame: float, shutter: float, count: int
+) -> tuple[list[float], frozenset[tuple[float, float]]]:
+    """動いたかを調べる時刻（今から過去へ）と、調べるはずの時刻をすべて調べた区間
+
+    1 つの時刻ごとに並びの変形をすべて読むので、:data:`MOTION_PROBES` までにする
+    枠は次の順に埋め、入りきらない段は等しく選ぶ（区間ごとには変わる量の大きい順）
+    1. 窓の両端
+    2. 区間の端と真ん中と曲線の山（全区間ぶん）
+    3. 区間を等しく分けた時刻
+    4. 窓を等しく分けた時刻
+    区間を等しく分けた時刻を区間ごとに先に入れると、区間が 15 ほどで枠が尽き、後の区間を
+    1 つも調べられなかった
+    """
+    if shutter <= 0:
+        return [float(frame)], frozenset(span.key for span in spans)
+    kept = {float(frame), frame - shutter}
+
+    def take(moments: Iterable[float]) -> bool:
+        """枠の残りへ入れ、すべて入ったかを返す"""
+        new = sorted(set(moments) - kept)
+        room = MOTION_PROBES - len(kept)
+        kept.update(_thinned(new, room))
+        return len(new) <= room
+
+    whole = {span.key: take(span.essential) for span in spans}
+    for span in spans:
+        whole[span.key] = take(span.splits) and whole[span.key]
+    take(_even_moments(frame, shutter, count))
+    measured = frozenset(key for key, done in whole.items() if done)
+    return sorted(kept, reverse=True), measured
+
+
+@dataclass(frozen=True, slots=True)
+class _Probed:
+    """調べた時刻ごとの、今の位置からの離れ方（仕上がりの画素）"""
+
+    #: ``(時刻, 離れ方)`` 時刻の早い順
+    distances: list[tuple[float, float]]
+    #: 調べるはずの時刻をすべて調べた区間（:func:`_probe_moments`）
+    measured: frozenset[tuple[float, float]]
+
+    def strongest(self, span: _Span) -> tuple[float, float, bool]:
+        """区間を受け持つ時刻（調べた中で今の位置から一番離れた所）と、その離れ方と、
+        区間の動きを測りきったか
+
+        測りきっていない区間で、調べた時刻がどれも止まって見えた時は、調べた時刻の間の一番
+        広い所の真ん中を返す（離れ方は 0） 止まった時刻を返すと、足しても同じ止まった絵に
+        なり、調べなかった区間の内側の動きを描けない
+        """
+        at = bisect.bisect_left(self.distances, (span.start, -math.inf))
+        seen: list[float] = []
+        best, far = (span.start + span.end) * 0.5, -1.0
+        for moment, distance in itertools.islice(self.distances, at, None):
+            if moment > span.end:
+                break
+            if span.owns(moment):
+                seen.append(moment)
+                if distance > far:
+                    best, far = moment, distance
+        measured = span.key in self.measured
+        if not measured and far < STILL_PIXELS:
+            edges = sorted({span.start, span.end, *seen})
+            low, high = max(itertools.pairwise(edges), key=lambda pair: pair[1] - pair[0])
+            best = (low + high) * 0.5
+        return best, max(far, 0.0), measured
+
+
+def _drawn_moments(
+    spans: list[_Span], frame: float, shutter: float, count: int, probed: _Probed
+) -> tuple[list[float], list[float]]:
+    """描く時刻と、それぞれが受け持つ時間の幅
+
+    窓を ``count`` 個に等しく分けた時刻が、同じ幅ずつ受け持つ（区間の時間の長さに比べて
+    割り振る形 今までの描き方と同じ絵） その時刻が中に 1 つも入らない動く区間（等しく
+    分けた間より短い行き来や跳び）には、変わる量の大きい区間から 1 枚ずつ足す 足した時刻は
+    調べた時刻のうち区間の中で今の位置から一番離れた所で、区間の長さの分を受け持つ
+    その分は近い等しく分けた時刻から順に、残りの幅のある所から移す（シャッターが開いた間の
+    どの時刻も、写る長さに比べて重なる）
+    足さないのは、測りきって見える動き（1/100 画素以上）が無かった区間だけ 調べる枠から
+    あふれた区間は、測った所が止まっていても足す（測らなかった所で動いているかもしれない）
+    :data:`MOTION_SAMPLES` に収まらない時は、等しく分けた数を減らして足す枠を空ける
+    （等しく分けた数は 2 まで）
+    """
+
+    def extras(times: list[float], room: int) -> list[tuple[float, float]]:
+        """足す時刻と、それが受け持つ時間の幅"""
+        picked: list[tuple[float, float]] = []
+        #: 足した区間の時間の範囲 重なる所を 2 度受け持たない（露光の重みを二重に数えない）
+        taken: list[tuple[float, float]] = []
+        for span in spans:
+            if len(picked) >= room:
+                break
+            if any(span.start < moment < span.end for moment in times):
+                continue
+            moment, far, measured = probed.strongest(span)
+            if measured and far < STILL_PIXELS:
+                continue
+            width = _uncovered(span.start, span.end, taken)
+            if width > 0.0:
+                picked.append((moment, width))
+                taken.append(span.key)
+        return picked
+
+    times = _even_moments(frame, shutter, count)
+    added = extras(times, MOTION_SAMPLES - 2)
+    if not added:
+        return times, [1.0] * len(times)
+    if count + len(added) > MOTION_SAMPLES:
+        count = max(2, MOTION_SAMPLES - len(added))
+        times = _even_moments(frame, shutter, count)
+        added = extras(times, MOTION_SAMPLES - count)
+    widths = [shutter / count] * count
+    for moment, width in added:
+        # 一番近い時刻の残りだけで打ち切ると、同じ時刻の近くに足した区間が集まった時に
+        # 後の区間の重みが 0 になる 足りない分は次に近い時刻から移す（重みの総和は同じ）
+        moved = 0.0
+        for index in sorted(range(count), key=lambda index: abs(times[index] - moment)):
+            if moved >= width:
+                break
+            part = min(width - moved, widths[index])
+            widths[index] -= part
+            moved += part
+        times.append(moment)
+        widths.append(moved)
+    return times, widths
+
+
+def _uncovered(start: float, end: float, taken: list[tuple[float, float]]) -> float:
+    """``start`` から ``end`` のうち、``taken`` の範囲のどれにも入らない長さ"""
+    covered = 0.0
+    edge = start
+    for low, high in sorted(taken):
+        low, high = max(low, edge), min(high, end)
+        if high > low:
+            covered += high - low
+            edge = high
+    return max(end - start - covered, 0.0)
+
+
+def _thinned(moments: list[float], limit: int) -> list[float]:
+    """並んだ時刻から ``limit`` 個を等しく選ぶ（2 個以上なら両端を残す）"""
+    if len(moments) <= limit:
+        return moments
+    if limit <= 0:
+        return []
+    if limit == 1:
+        return [moments[len(moments) // 2]]
+    last = len(moments) - 1
+    return [moments[round(index * last / (limit - 1))] for index in range(limit)]
+
+
+#: 動くキー区間を、動いたか調べるために等しく分ける数 欄ごとの山は形から出せても、ほかの欄と
+#: 合わせた後の行き来は出せない 名前の付いた曲線（Back・Elastic など）も形から山を出せない
+MOTION_PROBE_SPLIT = 8
+#: 同じ時間の範囲にまとめた 1 区間で調べる曲線の山の数の上限 制御点の違う欄をまとめると
+#: 山は欄の数だけ増える（256 の変形で 500 を越える）
+MOTION_TURNS = MOTION_PROBE_SPLIT - 1
+#: 1 つのブラーが 1 フレームで動きを調べる時刻の上限 1 時刻ごとに並びの変形をすべて読む
+#: 描く絵の数の上限（:data:`MOTION_SAMPLES` の 64）の 2 倍にして、キーの時刻をほぼ残す
+MOTION_PROBES = 128
+
+
+#: モーションブラーで重ねた絵の間をどこまで開けてよいか（合成の画素）
+MOTION_GAP = 2.0
+
+
+def _sample_count(gap: float, length: float, count: int) -> int:
+    """重ねる数 隣の絵の間 ``gap`` と道のり ``length`` を 2 画素ずつで埋める（上限まで）
+
+    掛けたり割ったりする前に上限と比べる 有限でも大きな ``gap`` に ``count - 1`` を
+    掛けると無限大になり、整数へ切り上げる所で例外になって描画が止まる
+    """
+    most = MOTION_SAMPLES - 1
+    if gap >= most * MOTION_GAP / (count - 1) or length >= most * MOTION_GAP:
+        return MOTION_SAMPLES
+    by_gap = math.ceil(gap * (count - 1) / MOTION_GAP)
+    by_length = math.ceil(length / MOTION_GAP)
+    return min(max(by_gap, by_length) + 1, MOTION_SAMPLES)
+
+
+def _moved(move: Affine, point: tuple[float, float]) -> tuple[float, float]:
+    x, y = point
+    return (move[0] * x + move[1] * y + move[4], move[2] * x + move[3] * y + move[5])
+
+
+def _travel(
+    first: Affine, second: Affine, corners: list[tuple[float, float]], later: Affine
+) -> float:
+    """今の絵の四隅を 2 つの動きで運んだ先が、仕上がりでどれだけ離れるか（一番離れる隅）
+
+    ``later`` はブラーより後ろの変形 運んだ先をそれで仕上がりの画素へ移してから測る
+    """
+    far = 0.0
+    for point in corners:
+        a, b = _moved(then(first, later), point), _moved(then(second, later), point)
+        distance = math.hypot(a[0] - b[0], a[1] - b[1])
+        if not math.isfinite(distance):
+            # 掛け合わせた動きが float に収まらない NaN は max で読み飛ばされ、止まりに
+            # 見えてしまうので、無限大として返す（呼ぶ側はブラーを掛けない）
+            return math.inf
+        far = max(far, distance)
+    return far
+
+
+#: 見えない動きの大きさ（仕上がりの画素） これより小さく動いても絵は変わらない
+STILL_PIXELS = 0.01
+
+
+def _still(move: Affine, corners: list[tuple[float, float]], later: Affine) -> bool:
+    """仕上がりの画素で動かないか 1/100 画素より小さい動きは見えない"""
+    return _travel(IDENTITY, move, corners, later) < STILL_PIXELS
+
+
 def _number(
-    definition: EffectDefinition, effect: Effect, name: str, frame: int, scale: float
+    definition: EffectDefinition, effect: Effect, name: str, frame: float, scale: float
 ) -> float:
     """エフェクトの数の項目を 1 つ、シェーダへ渡すのと同じ形で読む 読めなければ 0
 

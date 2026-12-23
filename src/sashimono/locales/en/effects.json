@@ -134,6 +134,7 @@
     "材質設定": "Material",
     "目標サイズ固定視野角": "Dolly zoom (keep target size)",
     "目標中心回転": "Orbit around target",
+    "モーションブラー": "Motion blur",
     "粒子化": "Disintegrate"
   }
 }

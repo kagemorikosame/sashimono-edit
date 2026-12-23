@@ -97,6 +97,7 @@ NEEDS_INPUT: dict[str, str] = {
     "image_blend": "重ねる絵を選ぶまで何もしない",
     "partial_filter": "後ろに積んだエフェクトを範囲だけに掛ける物 後ろに何も無ければ何もしない",
     "after_image": "動いた跡を残す物 止まった物には跡が無い",
+    "motion_blur": "動きに沿ってぶらす物 止まった物はぶれない",
 }
 
 
@@ -273,6 +274,19 @@ def test_an_after_image_trails_a_moving_object(renderer: FrameRenderer, picture:
     without = _frames(renderer, _project("shape", (moving,), picture))
     with_trail = _frames(renderer, _project("shape", (moving, trail), picture))
     assert _changed(without, with_trail) >= CHANGED_PIXELS
+
+
+def test_a_motion_blur_smears_a_moving_object(renderer: FrameRenderer, picture: MediaItem) -> None:
+    # 動く物は動きに沿ってぶれる ぶらさない同じ動きの絵と比べる
+    moving = registry.require("transform").create(
+        pos_x=AnimatedValue(
+            keyframes=(Keyframe(frame=0, value=-80.0), Keyframe(frame=29, value=80.0))
+        )
+    )
+    blur = registry.require("motion_blur").create(shutter=2.0)
+    without = _frames(renderer, _project("shape", (moving,), picture))
+    blurred = _frames(renderer, _project("shape", (blur, moving), picture))
+    assert _changed(without, blurred) >= CHANGED_PIXELS
 
 
 @pytest.mark.usefixtures("gpu")

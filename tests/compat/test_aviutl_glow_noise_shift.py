@@ -465,7 +465,7 @@ class TestKeepingNativeLooks:
         # 0.2.9 までの本体は効き方の欄を捨てて標準の効き方で黙って当てるので、新しい版で書く
         aviutl, _ = _mapped("グロー", GLOW)
         written = Preset(name="互換", effects=(aviutl,)).to_dict()
-        assert written["version"] == PRESET_VERSION == 4
+        assert written["version"] == 4 < PRESET_VERSION
         assert Preset.from_dict(json.loads(json.dumps(written))).effects == (aviutl,)
         # 標準の効き方だけの物は前と同じ版 前の版でもこれまでどおり読める
         assert Preset(name="標準", effects=(Effect("glow"),)).to_dict()["version"] == 1
@@ -473,13 +473,22 @@ class TestKeepingNativeLooks:
         assert Preset(name="標準", effects=(native_noise,)).to_dict()["version"] == 1
 
     def test_a_preset_with_an_aviutl_3d_manner_is_refused_by_older_versions(self) -> None:
-        # 変形の傾ける順とカメラ制御の同じ奥行きの重なり（#592）も、前の版は黙って標準で描く
+        # 変形の傾ける順・奥行きとカメラ制御（#592）も、0.2.9 は黙って標準の平らな絵で描く
+        # 段は 0.2.9 が読めない一番低い物を守るためなので、main の一番新しい段（版 5）で書く
         transform = Effect("transform", params={"manner": "aviutl"})
         assert Preset(name="互換", effects=(transform,)).to_dict()["version"] == PRESET_VERSION
         camera = GeneratedSource(kind="camera_control", params={"manner": "aviutl"})
         assert Preset(name="互換", source=camera).to_dict()["version"] == PRESET_VERSION
         plain = GeneratedSource(kind="camera_control", params={"manner": "native"})
-        assert Preset(name="標準", source=plain).to_dict()["version"] == 1
+        assert Preset(name="標準", source=plain).to_dict()["version"] == PRESET_VERSION
+        # 標準の傾ける順で奥へ置いた変形も、0.2.9 は Z を知らずに画面の面へ描く
+        deep = Effect("transform", params={"manner": "native", "pos_z": AnimatedValue(300.0)})
+        assert Preset(name="奥", effects=(deep,)).to_dict()["version"] == PRESET_VERSION
+        centred = Effect("transform", params={"anchor_z": AnimatedValue(-50.0)})
+        assert Preset(name="奥", effects=(centred,)).to_dict()["version"] == PRESET_VERSION
+        # 普通の変形は前の版のまま
+        flat = Effect("transform", params={"manner": "native", "pos_z": AnimatedValue(0.0)})
+        assert Preset(name="平ら", effects=(flat,)).to_dict()["version"] == 1
 
     @pytest.mark.parametrize(
         "effect",

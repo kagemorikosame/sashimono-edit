@@ -18,7 +18,6 @@ import re
 from collections.abc import Callable, Iterable
 from dataclasses import replace
 from fractions import Fraction
-from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -1121,6 +1120,8 @@ def _both_nonzero(first: ParamValue | None, second: ParamValue | None) -> bool:
     両方のキーフレームの位置で区切り、区切りの点と、点の間（どちらの欄も 1 つの区間の中）を
     1 つずつ見る 点の間の値は区間の両端の値から決まる 間で 0 を横切る曲線は 0 でないと見る
     （横切る 1 点だけ 1 軸になっても、その前後は 2 軸なので数えて困らない）
+    区切りは前から 1 度だけなめ、各軸の今いる区間も一緒に進める 区切りごとに値を先頭から
+    引くと、キーの多い作品で保存と自動退避のたびに 2 乗の時間が掛かる
     """
     if not (_nonzero(first) and _nonzero(second)):
         return False
@@ -1134,12 +1135,65 @@ def _both_nonzero(first: ParamValue | None, second: ParamValue | None) -> bool:
     )
     if not frames:
         return True
-    if any(_value_at(first, frame) != 0.0 and _value_at(second, frame) != 0.0 for frame in frames):
-        return True
-    return any(
-        _may_be_nonzero(first, start, end) and _may_be_nonzero(second, start, end)
-        for start, end in pairwise(frames)
-    )
+    one, other = _Axis(first), _Axis(second)
+    for index, frame in enumerate(frames):
+        one.reach(frame)
+        other.reach(frame)
+        if one.at(frame) != 0.0 and other.at(frame) != 0.0:
+            return True
+        if index + 1 < len(frames):
+            following = frames[index + 1]
+            if one.between(frame, following) and other.between(frame, following):
+                return True
+    return False
+
+
+class _Axis:
+    """:func:`_both_nonzero` が区切りを前から進めながら見る 1 つの欄
+
+    ``reach`` で今の区切りを含む区間（左のキー）まで進める 戻らないので、区切りは小さい順に渡す
+    """
+
+    def __init__(self, value: ParamValue | None) -> None:
+        self._value = value
+        self._keys = value.keyframes if isinstance(value, AnimatedValue) else ()
+        self._left = 0
+
+    def reach(self, frame: int) -> None:
+        keys = self._keys
+        while self._left + 1 < len(keys) and keys[self._left + 1].frame <= frame:
+            self._left += 1
+
+    def at(self, frame: int) -> float:
+        """区切り ``frame`` での値（:meth:`AnimatedValue.at` と同じ値）"""
+        keys = self._keys
+        if not keys:
+            return _value_at(self._value, frame)
+        if frame <= keys[0].frame:
+            return keys[0].value
+        if frame >= keys[-1].frame:
+            return keys[-1].value
+        # 挟む 2 つだけの値にして引く 先頭から区間を探し直さない
+        pair = AnimatedValue(0.0, (keys[self._left], keys[self._left + 1]))
+        return pair.at(frame)
+
+    def between(self, start: int, end: int) -> bool:
+        """``start`` と ``end`` の間（両端を除く 間にキーは無い）で 0 でない値を取りうるか
+
+        瞬間移動の区間は左の値のまま 動く区間は両端が 0 のときだけ間も 0（どの曲線も両端の
+        差を掛けて動く）
+        """
+        keys = self._keys
+        if not keys:
+            return _value_at(self._value, start) != 0.0
+        if end <= keys[0].frame:
+            return keys[0].value != 0.0
+        if start >= keys[-1].frame:
+            return keys[-1].value != 0.0
+        left, right = keys[self._left], keys[self._left + 1]
+        if left.interpolation is Interpolation.HOLD:
+            return left.value != 0.0
+        return left.value != 0.0 or right.value != 0.0
 
 
 def _value_at(value: ParamValue | None, frame: int) -> float:
@@ -1149,26 +1203,6 @@ def _value_at(value: ParamValue | None, frame: int) -> float:
     if isinstance(value, int | float) and not isinstance(value, bool):
         return float(value)
     return 0.0
-
-
-def _may_be_nonzero(value: ParamValue | None, start: int, end: int) -> bool:
-    """``start`` と ``end`` の間（両端を除く）で 0 でない値を取りうるか
-
-    間にキーフレームが無いことを呼ぶ側が決めている 瞬間移動の区間は左の値のまま 動く区間は
-    両端が 0 のときだけ間も 0（どの曲線も両端の差を掛けて動く）
-    """
-    if not isinstance(value, AnimatedValue) or not value.keyframes:
-        return _value_at(value, start) != 0.0
-    keyframes = value.keyframes
-    if end <= keyframes[0].frame:
-        return keyframes[0].value != 0.0
-    if start >= keyframes[-1].frame:
-        return keyframes[-1].value != 0.0
-    left = max((k for k in keyframes if k.frame <= start), key=lambda k: k.frame)
-    right = min((k for k in keyframes if k.frame >= end), key=lambda k: k.frame)
-    if left.interpolation is Interpolation.HOLD:
-        return left.value != 0.0
-    return left.value != 0.0 or right.value != 0.0
 
 
 def written_version(clips: Iterable[Clip]) -> int:
