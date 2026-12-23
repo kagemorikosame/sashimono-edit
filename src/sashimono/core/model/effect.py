@@ -172,6 +172,11 @@ class AnimatedValue:
                 high_frame -= 1
                 if high_frame < low_frame:
                     continue
+            if left.interpolation is Interpolation.HOLD:
+                # 右のキーの手前は、:meth:`at` と同じく左の値を保つ 進み具合へ直すと、遠いキーから
+                # の区間では丸めで 1 になり、保っている間を右の値と読んで実際の値を外す
+                found.append(left.value)
+                continue
             span = right.frame - left.frame
             low, high = _eased_range(
                 left.interpolation,
@@ -415,11 +420,9 @@ def _eased_range(
     x が t について増えないベジェは、実際の値を必ず含む広めの幅（:func:`_loose_bezier_range`）
     """
     if interpolation is Interpolation.HOLD:
-        # 右のキーの所でだけ右の値になる
-        values = [0.0] if low < 1.0 else []
-        if high >= 1.0:
-            values.append(1.0)
-        return min(values), max(values)
+        # 呼ぶ所（:meth:`AnimatedValue.bounds`）は右のキーの手前だけを渡すので、ずっと左の値
+        # 進み具合では見ない 丸めで 1 になっても、まだ保っている間
+        return 0.0, 0.0
     if interpolation is Interpolation.LINEAR:
         return low, high
     mode = _CURVE_MODES.get(interpolation)

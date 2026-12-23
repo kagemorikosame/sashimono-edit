@@ -15,13 +15,15 @@ import json
 import math
 import os
 import re
+import stat
 from collections.abc import Callable
 from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
-from sashimono.core.io.atomic import Expected, copy_atomic, write_atomic
+from sashimono.core.i18n import tr
+from sashimono.core.io.atomic import CopiedOut, Expected, copy_atomic, write_atomic
 from sashimono.core.io.bounded import read_bounded
 from sashimono.core.io.folder_pin import is_pinned
 from sashimono.core.model import (
@@ -1435,10 +1437,25 @@ def checked_older_format(path: Path, writing: int = FORMAT_VERSION) -> bool:
     path = Path(path)
     with path.open("rb") as reader:
         raw = read_bounded(reader, PROJECT_SIZE_LIMIT)
-    if len(raw) > PROJECT_SIZE_LIMIT:
+    return older_format_in(raw, path, writing)
+
+
+def older_format_in(
+    raw: bytes, path: Path, writing: int = FORMAT_VERSION, *, limit: int | None = None
+) -> bool:
+    """読んだ作品の中身（``raw`` 上限の 1 バイト先まで）が書く版 ``writing`` より古い形式か
+
+    :func:`checked_older_format` の中身の判定 開き方を呼ぶ側が選べるよう分けてある（承認付きの
+    保存は押さえたフォルダから、待たずに普通のファイルだけを開く
+    :mod:`sashimono.core.io.pre_upgrade`） ``path`` は断りの文に入れるだけ ``limit`` は読んだ
+    上限（読む所と同じ値を渡す 省けば :data:`PROJECT_SIZE_LIMIT`）
+    """
+    if limit is None:
+        limit = PROJECT_SIZE_LIMIT
+    if len(raw) > limit:
         raise OSError(
             errno.EFBIG,
-            f"作品が大きすぎるので形式を確かめません（{PROJECT_SIZE_LIMIT >> 20} MB まで）",
+            f"作品が大きすぎるので形式を確かめません（{limit >> 20} MB まで）",
             str(path),
         )
     try:
@@ -1482,12 +1499,46 @@ def keep_pre_upgrade_copy(
     if not older:
         return None
     copy = path.with_name(path.name + PRE_UPGRADE_SUFFIX)
+    # 書く先が別のフォルダを指すリンクなら、承認付きの保存と同じく読める人を広げない
+    elsewhere = linked_elsewhere(path)
     # 新しく作った仮のファイルへ写して名前を付け替える（#327） copy2 は写す先を開いて
     # その場で上書きし、リンクなら辿った先へ書く 写しの名前が元の素材へのハードリンクや
     # 外へのリンクだと、保存のたびに素材や外のファイルが作品の中身に変わる
     # 時刻は元に合わせる 写しがいつの中身かを、ファイルの時刻で見分けられるように
-    copy_atomic(origin, copy, keep_stat=True)
+    copy_atomic(origin, copy, keep_stat=True, origin=LINKED_COPY if elsewhere else None)
     return copy
+
+
+#: 別のフォルダを指すリンクの隣へ置く写しの権限の元（持ち主の読み書きだけ）
+#: :func:`~sashimono.core.io.atomic.placed_mode` は持ち主とグループが違っても持ち主の分だけを
+#: 残すので、どちらでもこの権限になる
+LINKED_COPY = CopiedOut(b"", stat.S_IFREG | stat.S_IRUSR | stat.S_IWUSR)
+
+
+def linked_elsewhere(path: Path) -> bool:
+    """``path`` が別のフォルダの物を指すリンクか そうなら前の版で開ける写しは持ち主だけに絞る
+
+    写しはリンクの隣に置くので、指す先のフォルダの権限（通れる人を絞る など）が効かない 元の
+    ファイルの権限をそのまま付けると、元のフォルダを通れなかった人が写しを読める Windows は
+    写しが置く所のフォルダのアクセス制御を受け継ぎ、元のファイルの物を写せないので、読める人を
+    元と同じに絞れない そこで ``OSError`` で写しを断り、呼ぶ側は上書きを止める
+    """
+    path = Path(path)
+    if not path.is_symlink():
+        return False
+    target = path.resolve(strict=True)
+    if target.parent == path.parent.resolve(strict=True):
+        return False
+    if os.name == "nt":
+        raise OSError(
+            errno.EPERM,
+            tr(
+                "リンクの指す先が別のフォルダにあり、前の版で開ける写しを読める人を元と同じに"
+                "絞れません: {target}",
+                target=target,
+            ),
+        )
+    return True
 
 
 #: 作品のファイルの大きさの上限 作品はまるごと読んで JSON にするので、上限が無いと

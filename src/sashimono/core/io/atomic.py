@@ -367,6 +367,11 @@ class Expected:
     #: 残したが、アプリが残した物として覚えられなかった前のファイル（覚えの置き場が読めない・
     #: 書けない） 片付けで消さないので、呼んだ側が知らせる（:func:`describe_waiting` #639）
     unremembered: list[Path] = field(default_factory=list, compare=False)
+    #: 書く先がリンクのとき、前の版で開ける写しが要るかを決めた時の指す先の身元（装置・番号・
+    #: 大きさ・更新時刻 :mod:`sashimono.core.io.pre_upgrade` が入れる） 置き換える前に指す先も
+    #: 照らす 照らさないと、写しが要らないと見た後に指す先が古い形式へ替わっても写し無しで
+    #: 置き、写した後に替わっても写しと最後に開いた作品が食い違う 照らす身元ではないので比べない
+    pointed: list[tuple[int, int, int, int]] = field(default_factory=list, compare=False)
 
 
 class TargetChangedError(FileExistsError):
@@ -420,6 +425,18 @@ def verify_folder(path: Path, expect: Expected) -> None:
         return
     with folder_of(Path(path).parent) as folder:
         _verify_folder_of(folder, path, expect)
+
+
+def _pointed_now(link: Path) -> tuple[int, int, int, int] | None:
+    """リンク（``link``）の今の指す先の身元 辿れなければ ``None``
+
+    退けたリンクは同じフォルダの中で名前を変えただけなので、相対の指す先も同じ物を指す
+    """
+    try:
+        status = link.stat()
+    except OSError:
+        return None
+    return (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns)
 
 
 def _verify_folder_of(folder: Folder, path: Path, expect: Expected) -> None:
@@ -529,6 +546,10 @@ def _replace_expected(temporary: Path, path: Path, expect: Expected) -> None:
         if _expect_in(aside) != expect:
             raise TargetChangedError(
                 f"書く先が許した後に変わったので、前のファイルを残しました: {path}"
+            )
+        if expect.pointed and _pointed_now(aside) != expect.pointed[-1]:
+            raise TargetChangedError(
+                f"リンクの指す先が写しを決めた後に変わったので、前のファイルを残しました: {path}"
             )
         _place_new(temporary, path)
     except TargetChangedError as exc:

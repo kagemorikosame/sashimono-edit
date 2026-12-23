@@ -217,3 +217,19 @@ def test_a_progress_rounded_to_one_inside_the_span_keeps_the_real_value() -> Non
     assert low <= min(values) and high >= max(values)
     assert value.at(60) == 1.0
     assert value.bounds(60, 60) == (1.0, 1.0)
+
+
+def test_a_hold_far_from_its_key_keeps_the_left_value() -> None:
+    """-1e20F から 60F まで保つ 100 は、0〜59F の進み具合が丸めで 1 になっても 100 のまま
+
+    :meth:`AnimatedValue.at` は保っている間は左の値を返す 進み具合で保つかを決めると、幅が
+    右の値 0 だけになり、雨の筋の山を取り逃す 本当のキーの時刻（60F）は右の値 0
+    """
+    value = AnimatedValue(
+        keyframes=(Keyframe(-(10**20), 100.0, Interpolation.HOLD), Keyframe(60, 0.0))
+    )
+    assert _values(value, 0, 59) == [100.0] * 60
+    assert value.bounds(0, 59) == (100.0, 100.0)
+    assert value.at(60) == 0.0
+    assert value.bounds(60, 60) == (0.0, 0.0)
+    assert value.bounds(0, 60) == (0.0, 100.0)

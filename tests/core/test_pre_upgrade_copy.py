@@ -10,13 +10,19 @@ import json
 import os
 import stat
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from sashimono.core.io import atomic, pre_upgrade, serialize
-from sashimono.core.io.atomic import CopiedOut, copy_out_of_folder, expect_now
+from sashimono.core.io.atomic import (
+    CopiedOut,
+    TargetChangedError,
+    copy_out_of_folder,
+    expect_now,
+)
 from sashimono.core.io.folder_pin import pin_folder
 from sashimono.core.io.pre_upgrade import keep_pre_upgrade_of_approved
 from sashimono.core.io.serialize import (
@@ -208,6 +214,117 @@ class TestTheVersionBeingWritten:
         assert placed == copy_name
         assert stat.S_IMODE(placed.stat().st_mode) & 0o077 == 0
 
+    def test_a_link_into_another_folder_is_not_widened_by_a_plain_save(
+        self, tmp_path: Path
+    ) -> None:
+        """承認の無い画面の保存でも、別のフォルダを指すリンクの隣の写しを読める人を広げない
+
+        承認付きの保存と同じく、POSIX は持ち主だけが読める写しにし、Windows は写さずに断る
+        そろえないと、画面の〔保存〕だけ、元のフォルダを通れなかった人が写しを読める
+        """
+        inner = tmp_path / "閉じた所"
+        inner.mkdir()
+        real = inner / "本物.sme"
+        _written(real, FORMAT_VERSION - 1)
+        real.chmod(0o644)
+        link = tmp_path / "作品.sme"
+        try:
+            link.symlink_to(real)
+        except OSError:
+            pytest.skip("この機械ではリンクを作れない")
+        copy_name = tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}"
+        if sys.platform == "win32":
+            with pytest.raises(OSError, match="読める人"):
+                keep_pre_upgrade_copy(link, writing=NEWEST_FORMAT_VERSION)
+            assert not copy_name.exists()
+            return
+        placed = keep_pre_upgrade_copy(link, writing=NEWEST_FORMAT_VERSION)
+        assert placed == copy_name
+        assert stat.S_IMODE(placed.stat().st_mode) & 0o077 == 0
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="FIFO は POSIX の物")
+    def test_a_fifo_in_place_of_the_project_is_refused_without_waiting(
+        self, tmp_path: Path
+    ) -> None:
+        """作品の名前が書き手のいない FIFO なら、版を確かめる所で待たずに断る
+
+        名前で開いて版を読むと、開く所で書き手を待ち続け、CLI の上書きが戻らない
+        """
+        path = tmp_path / "作品.sme"
+        # mypy は Windows として読み、Windows に無い os.mkfifo と O_NONBLOCK を断る
+        # 区切った中は Unix だけと読ませる
+        if sys.platform != "win32":
+            os.mkfifo(path)
+        outcome: list[BaseException | None] = []
+
+        def check() -> None:
+            try:
+                with pin_folder(tmp_path.resolve()):
+                    keep_pre_upgrade_of_approved(path, expect_now(path))
+            except BaseException as exc:
+                outcome.append(exc)
+            else:
+                outcome.append(None)
+
+        worker = threading.Thread(target=check, daemon=True)
+        worker.start()
+        # 直した後は開いてすぐ断るので待たない 待つ上限は、壊れたときに試験を止めるためだけ
+        worker.join(10)
+        if worker.is_alive():
+            # 書き手として開いて、待っている読み手を放す
+            if sys.platform != "win32":
+                os.close(os.open(path, os.O_WRONLY | os.O_NONBLOCK))
+            worker.join(10)
+            pytest.fail("FIFO の作品の版を確かめる所で待ち続けた")
+        assert outcome and isinstance(outcome[0], OSError)
+
+    def _linked_current(self, tmp_path: Path) -> tuple[Path, Path]:
+        real = tmp_path / "本物.sme"
+        _written(real, FORMAT_VERSION)
+        link = tmp_path / "作品.sme"
+        try:
+            link.symlink_to(real)
+        except OSError:
+            pytest.skip("この機械ではリンクを作れない")
+        return real, link
+
+    def test_a_link_target_turned_old_after_the_check_stops_the_save(self, tmp_path: Path) -> None:
+        """写しが要らないと見た後にリンクの指す先が古い形式へ替われば、置かずに断る
+
+        確定する所がリンクそのものだけを照らすと、前の版で開ける写しを作らないまま古い作品を
+        新しい形式で置き換える
+        """
+        real, link = self._linked_current(tmp_path)
+        expect = expect_now(link)
+        with pin_folder(tmp_path.resolve()):
+            assert keep_pre_upgrade_of_approved(link, expect) is None
+            real.write_text(
+                json.dumps({"format": "sashimono-project", "version": 1, "marker": "替えた古い物"}),
+                encoding="utf-8",
+            )
+            with pytest.raises(TargetChangedError):
+                save_project(Project.create(), link, expect=expect, make_parents=False)
+        assert link.is_symlink()
+
+    def test_a_link_target_changed_after_the_copy_stops_the_save(self, tmp_path: Path) -> None:
+        """写しを取った後にリンクの指す先が替われば、置かずに断る
+
+        確定する所がリンクそのものだけを照らすと、写しと最後にその名前で開けた作品が食い違う
+        """
+        real, link = self._linked_current(tmp_path)
+        _written(real, FORMAT_VERSION - 1)
+        expect = expect_now(link)
+        with pin_folder(tmp_path.resolve()):
+            placed = keep_pre_upgrade_of_approved(link, expect, writing=NEWEST_FORMAT_VERSION)
+            assert placed is not None
+            real.write_text(
+                json.dumps({"format": "sashimono-project", "version": 1, "marker": "後から替えた"}),
+                encoding="utf-8",
+            )
+            with pytest.raises(TargetChangedError):
+                save_project(Project.create(), link, expect=expect, make_parents=False)
+        assert link.is_symlink()
+
     def test_a_save_that_keeps_the_version_needs_no_scratch_space(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -345,7 +462,8 @@ class TestTheCopyTakenBeforeAnAiSave:
     def test_a_project_over_the_limit_is_refused_before_copying(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # 壊れると、作品と名乗る巨大なファイルを丸ごと使い捨ての所へ写してから断る
+        # 壊れると、作品と名乗る巨大なファイルを丸ごと使い捨ての所へ写してから断る 版は写す前に
+        # 押さえたフォルダから上限まで読んで確かめるので、使い捨ての所へは何も写さない
         path, copy, _text = self._old(tmp_path)
         monkeypatch.setattr(pre_upgrade, "PROJECT_SIZE_LIMIT", 8)
         copied: list[Path] = []
@@ -358,8 +476,7 @@ class TestTheCopyTakenBeforeAnAiSave:
         monkeypatch.setattr(pre_upgrade, "copy_out_of_folder", watched)
         with pin_folder(tmp_path.resolve()), pytest.raises(OSError, match="形式"):
             keep_pre_upgrade_of_approved(path, expect_now(path))
-        assert copied
-        assert not any(item.exists() for item in copied)
+        assert not copied
         assert not copy.exists()
 
     def test_a_project_without_a_version_gets_the_copy(self, tmp_path: Path) -> None:

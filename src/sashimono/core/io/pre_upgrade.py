@@ -24,7 +24,6 @@
 
 from __future__ import annotations
 
-import errno
 import os
 import stat
 import tempfile
@@ -41,18 +40,47 @@ from sashimono.core.io.atomic import (
     find_same_copy,
     verify_folder,
 )
-from sashimono.core.io.folder_pin import verify_pinned
+from sashimono.core.io.bounded import read_bounded
+from sashimono.core.io.folder_pin import folder_of, verify_pinned
 from sashimono.core.io.serialize import (
     FORMAT_VERSION,
+    LINKED_COPY,
     PRE_UPGRADE_SUFFIX,
     PROJECT_SIZE_LIMIT,
     checked_older_format,
+    linked_elsewhere,
+    older_format_in,
 )
+
+#: 身元（装置・番号・大きさ・更新時刻）
+_Identity = tuple[int, int, int, int]
 
 __all__ = ["keep_pre_upgrade_of_approved"]
 
 
-def _snapshot_of(path: Path, approved: Expected, snapshot: Path) -> CopiedOut:
+def _read_approved(path: Path, approved: Expected) -> tuple[bytes, _Identity | None]:
+    """許した作品（``path``）の中身を作品の上限の 1 バイト先まで読む 指す先の身元も返す
+    （リンクでなければ ``None``）
+
+    押さえたフォルダの手から、待たずに（``O_NONBLOCK``）普通のファイルだけを開く 名前で開くと、
+    書き手のいない FIFO に置き換えられていたとき、版を確かめるだけで待ち続ける リンクでなければ
+    開いた物の身元を許した物と照らす 違えば :class:`TargetChangedError`
+    """
+    assert approved.identity is not None
+    linked = _is_approved_link(path, approved)
+    source = path.resolve(strict=True) if linked else path
+    with folder_of(source.parent) as folder, folder.open_read(source.name) as reader:
+        status = os.fstat(reader.fileno())
+        found = (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns)
+        if not linked and found != approved.identity:
+            raise TargetChangedError(f"許した後に中身が変わったので書きません: {path}")
+        raw = read_bounded(reader, PROJECT_SIZE_LIMIT)
+    return raw, found if linked else None
+
+
+def _snapshot_of(
+    path: Path, approved: Expected, snapshot: Path, pointed: _Identity | None
+) -> CopiedOut:
     """許した作品（``path``）の中身を ``snapshot`` へ写す 写す前は許したときの大きさで、写す間も
     作品の上限で止める
 
@@ -60,28 +88,17 @@ def _snapshot_of(path: Path, approved: Expected, snapshot: Path) -> CopiedOut:
     前の版から開けなくなるのは、その名前で開いていた指す先の中身 リンクを辿らずに開く所
     （``O_NOFOLLOW``）で読むと開けずに、リンクへの上書きがどれも断られる 許した身元はリンク
     そのものの物なので、写す前と後にリンクの身元を照らし、指す先は写す間の書き換えを見る
-    （身元を写す前に覚え、写した後に同じかを照らす）
+    （身元を写す前に覚え、写した後に同じかを照らす） ``pointed`` は版を確かめた時の指す先の
+    身元 写す物がそれと違えば :class:`TargetChangedError`（確かめた物と写した物を食い違わせない）
     """
     assert approved.identity is not None
-    if not _is_approved_link(path, approved):
+    if pointed is None:
         return copy_out_of_folder(
             path, snapshot, identity=approved.identity, limit=PROJECT_SIZE_LIMIT
         )
     target = path.resolve(strict=True)
-    elsewhere = target.parent != path.parent.resolve(strict=True)
-    if elsewhere and os.name == "nt":
-        # Windows の写しは置く所のフォルダのアクセス制御を受け継ぎ、元のファイルの物は写せない
-        # 指す先のフォルダで読む人を絞っていても、リンクの隣の写しはその外の人が読めうる
-        raise OSError(
-            errno.EPERM,
-            tr(
-                "リンクの指す先が別のフォルダにあり、前の版で開ける写しを読める人を元と同じに"
-                "絞れません: {target}",
-                target=target,
-            ),
-        )
-    status = target.stat()
-    pointed = (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns)
+    # Windows は読める人を元と同じに絞れないので断る（:func:`linked_elsewhere`）
+    elsewhere = linked_elsewhere(path)
     copied = copy_out_of_folder(target, snapshot, identity=pointed, limit=PROJECT_SIZE_LIMIT)
     # 写している間にリンクを付け替えられていれば、許していない物の写しになる
     if not _is_approved_link(path, approved) or path.resolve(strict=True) != target:
@@ -90,7 +107,7 @@ def _snapshot_of(path: Path, approved: Expected, snapshot: Path) -> CopiedOut:
         # 指す先のフォルダの権限（通れる人を絞る など）は、リンクの隣へ写すと効かない 写しは
         # 持ち主（自分 元を読めた人）だけが読み書きできる物にする 元の権限をそのまま付けると、
         # 元のフォルダを通れなかった人がリンクの隣の写しを読める
-        copied = copied._replace(mode=stat.S_IFREG | stat.S_IRUSR | stat.S_IWUSR)
+        copied = copied._replace(mode=LINKED_COPY.mode)
     return copied
 
 
@@ -133,19 +150,24 @@ def keep_pre_upgrade_of_approved(
     verify_folder(path, approved)
     verify_pinned(path.parent)
     # 版を先に照らす 使い捨ての所へ作品を丸ごと写すのは、版を上げて写しが要る時だけ 先に写すと、
-    # 版を上げない上書きまで、使い捨ての所に空きが無いだけで止まる ここで読んだ物が許した物と
-    # 違っていても、本体の保存が身元を照らして断る 版を上げる時は、写した中身で改めて照らす
+    # 版を上げない上書きまで、使い捨ての所に空きが無いだけで止まる 版を上げる時は、写した中身で
+    # 改めて照らす リンクなら確かめた指す先の身元を覚え、本体を置く前に照らす（:class:`Expected`）
     try:
-        if not checked_older_format(path, writing):
-            return None
+        raw, pointed = _read_approved(path, approved)
+        older = older_format_in(raw, path, writing, limit=PROJECT_SIZE_LIMIT)
+    except TargetChangedError:
+        raise
     except OSError as exc:
         raise _unreadable(exc) from exc
+    approved.pointed[:] = [] if pointed is None else [pointed]
+    if not older:
+        return None
     with tempfile.TemporaryDirectory(
         prefix="sashimono-before-", ignore_cleanup_errors=True
     ) as scratch:
         snapshot = Path(scratch) / path.name
         try:
-            copied = _snapshot_of(path, approved, snapshot)
+            copied = _snapshot_of(path, approved, snapshot, pointed)
             older = checked_older_format(snapshot, writing)
         except TargetChangedError:
             raise
