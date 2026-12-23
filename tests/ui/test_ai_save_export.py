@@ -771,7 +771,10 @@ class TestTheTargetChangingAfterApproval:
         monkeypatch.setattr(main_window, "save_project", refused)
         with pytest.raises(OSError, match="大きすぎる"):
             window._write_project_file(project_file)
-        assert snapshot() == before
+        # 直前の版の控えは置く前に足すが、古い控えは消さない
+        after = snapshot()
+        assert before.items() <= after.items()
+        assert len(after) == len(before) + 1
 
     def test_a_screen_save_takes_the_generation_from_the_replaced_project(
         self, window: MainWindow, folder: Path
@@ -786,22 +789,81 @@ class TestTheTargetChangingAfterApproval:
         assert [path.read_bytes() for path in backups.rglob("*") if path.is_file()] == [before]
         assert sorted(path.name for path in folder.iterdir()) == ["作品.sme"]
 
-    def test_a_screen_save_does_not_leave_the_name_empty_while_replacing(
+    def test_a_screen_save_backs_up_the_previous_version_before_replacing(
         self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # 壊れると、手動の保存が前の本体を退けてから新しい本体を置き、その間だけ名前が空く 同じ
-        # 作品を開いた別の窓が、空いた名前へ写し無しで新しい形式を置ける（#650 の CodeRabbit の
-        # 6 回目の講評） 退けずに、照らしてすぐ名前ごと置き換える
+        # 壊れると、世代の控えを本体を置き換えた後に取り、置き換えた直後に止まると直前の版が
+        # 控えに残らない（#650 の CodeRabbit の 7 回目の講評） 置き換える前に書き切る
         project_file = folder / "作品.sme"
         save_project(window._document.project, project_file)
+        before = project_file.read_bytes()
         window._preferences = replace(window._preferences, backup=True, backup_generations=3)
+        backups = state_root_for(window._preferences) / "backups"
+        real = save_project
+        seen: list[list[bytes]] = []
 
-        def emptied(*_args: Any, **_options: Any) -> None:
-            raise AssertionError("前の本体を退けて名前を空けた")
+        def watched(*args: Any, **options: Any) -> None:
+            seen.append([path.read_bytes() for path in backups.rglob("*") if path.is_file()])
+            real(*args, **options)
 
-        monkeypatch.setattr(atomic_module, "_replace_expected", emptied)
+        monkeypatch.setattr(main_window, "save_project", watched)
         window._write_project_file(project_file)
-        assert json.loads(project_file.read_text(encoding="utf-8"))["version"] == FORMAT_VERSION
+        assert seen == [[before]]
+
+    def test_a_screen_save_does_not_replace_what_another_window_saved_after_the_check(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、名前で身元を照らした後、置き換えるまでの間に別の窓が保存した物を、照らさずに
+        # 置き換えて消す（#650 の CodeRabbit の 7 回目の指摘） 照らすのは置き換える物そのもの
+        project_file = folder / "作品.sme"
+        save_project(window._document.project, project_file)
+        window._preferences = replace(window._preferences, backup=False)
+        meanwhile = json.dumps(
+            {"format": "sashimono-project", "version": FORMAT_VERSION, "name": "別の窓"}
+        )
+        real_save = save_project
+        real_expect_in = atomic_module._expect_in
+        saving: list[bool] = []
+
+        def checked_then_written(path: Path) -> atomic_module.Expected:
+            found = real_expect_in(path)
+            if saving and saving.pop():
+                # 照らした直後に、別の窓が同じ名前へ保存する
+                project_file.write_text(meanwhile, encoding="utf-8")
+            return found
+
+        def watched(*args: Any, **options: Any) -> None:
+            saving.append(True)
+            real_save(*args, **options)
+
+        monkeypatch.setattr(atomic_module, "_expect_in", checked_then_written)
+        monkeypatch.setattr(main_window, "save_project", watched)
+        with pytest.raises(OSError):
+            window._write_project_file(project_file)
+        assert project_file.read_text(encoding="utf-8") == meanwhile
+
+    def test_a_refused_screen_save_tells_where_the_copy_is(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、前の版で開ける写しを置いた後に本体の保存が断られても、断りの文に写しの場所が
+        # 出ず、新しい名前へ置いた写しを人が見つけられない（#650 の CodeRabbit の 7 回目の指摘）
+        project_file = folder / "作品.sme"
+        older = {"format": "sashimono-project", "version": FORMAT_VERSION - 1, "name": "前"}
+        project_file.write_text(json.dumps(older), encoding="utf-8")
+        human = project_file.with_name(project_file.name + ".bak")
+        human.write_text("人の控え", encoding="utf-8")
+        window._preferences = replace(window._preferences, backup=False)
+
+        def refused(*_args: Any, **_options: Any) -> None:
+            raise OSError(28, "空きが無い")
+
+        monkeypatch.setattr(main_window, "save_project", refused)
+        with pytest.raises(OSError, match="空きが無い") as raised:
+            window._write_project_file(project_file)
+        copies = [path for path in folder.iterdir() if ".pre-upgrade-" in path.name]
+        assert len(copies) == 1
+        assert copies[0].name in str(raised.value)
+        assert human.read_text(encoding="utf-8") == "人の控え"
 
     def test_a_screen_save_does_not_tidy_the_projects_kept_beside(
         self, window: MainWindow, folder: Path

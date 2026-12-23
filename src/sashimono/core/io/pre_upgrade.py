@@ -24,9 +24,11 @@
 
 from __future__ import annotations
 
+import os
 import stat
 import tempfile
 from pathlib import Path
+from typing import NamedTuple
 
 from sashimono.core.i18n import tr
 from sashimono.core.io.atomic import (
@@ -39,24 +41,171 @@ from sashimono.core.io.atomic import (
     find_same_copy,
     verify_folder,
 )
-from sashimono.core.io.folder_pin import verify_pinned
+from sashimono.core.io.bounded import read_bounded
+from sashimono.core.io.folder_pin import folder_of, verify_pinned
 from sashimono.core.io.serialize import (
     FORMAT_VERSION,
     LINKED_COPY,
     PRE_UPGRADE_SUFFIX,
     PROJECT_SIZE_LIMIT,
     checked_older_format,
-    linked_elsewhere,
+    older_format_in,
+    target_elsewhere,
 )
 
 #: 身元（装置・番号・大きさ・更新時刻）
 _Identity = tuple[int, int, int, int]
 
-__all__ = [
-    "keep_pre_upgrade_of_approved",
-    "place_pre_upgrade_copy",
-    "snapshot_of",
-]
+__all__ = ["keep_pre_upgrade_of_approved", "place_pre_upgrade_copy", "snapshot_of"]
+
+
+def place_pre_upgrade_copy(
+    snapshot: Path, path: Path, digest: bytes, size: int, origin: CopiedOut
+) -> Path:
+    """作品（``path``）の使い捨ての写し ``snapshot`` を、作品の隣へ前の版で開ける写しとして置く
+
+    画面・AI・CLI のどの保存もこの置き方を通す（#646 #652 と同じ名前と形） ``digest``（sha256）と
+    ``size`` は ``snapshot`` の中身 同じ中身の写しが隣にもうあれば新しく作らずにその場所を返す
+    ただし元の作品（``origin``）から新しく作る写しより書ける人や読める人が広い物は使い回さない
+    （:func:`~sashimono.core.io.atomic.find_same_copy`） 使い回すと、元の作品を書き換えられない人が
+    保存の後に戻る写しを書き換えられる ``名前.sme.bak`` が空いていればそこへ、埋まっていれば
+    置き換えずに新しい名前（:func:`~sashimono.core.io.atomic.copy_beside`）へ置く 人が残していた
+    ``.bak`` を上書きすると、本体の保存が後で断られたときに、その人の写しだけが失われる
+    置いた写しは本体の保存が断られても残す（今の本体の写しなので害は無く、呼ぶ側が場所を知らせる）
+    写しは中身を書き切って（fsync）から名前を付ける 書き切らずに付けると、本体を置いた直後に
+    電源が落ちたとき、名前だけで中身の無い写しと新しい形式の本体が残り、前の版で開ける物が
+    無くなる 読める人は元の作品にそろえる（``origin`` の権限 Windows はアクセス制御）
+    置けなければ ``OSError`` 呼ぶ側は保存を断る
+    """
+    copy = path.with_name(path.name + PRE_UPGRADE_SUFFIX)
+    same = find_same_copy(path, [copy.name], digest, size, origin)
+    if same is not None:
+        return same
+    # 権限は使い捨ての写し（持ち主の読み書きを足した物）ではなく、元の作品の物を改めて付ける
+    # 付けないと、作品の隣に残る写しの権限が作品と食い違い、作品では断っていた書き換えを
+    # 写しでは許す（#639）
+    try:
+        copy_atomic(
+            snapshot, copy, durable=True, keep_stat=True, expect=Expected(None), origin=origin
+        )
+    except TargetChangedError:
+        # 前の写しがある 上書きせず、新しい名前で置く
+        return copy_beside(snapshot, path, origin=origin, durable=True)
+    return copy
+
+
+class _Read(NamedTuple):
+    """版を確かめるために読んだ物（:func:`_read_approved`）"""
+
+    #: 中身（作品の上限の 1 バイト先まで） リンクの行き先が無ければ ``None``
+    raw: bytes | None
+    #: リンクなら 1 度だけ解いた行き先 リンクでなければ ``None``
+    target: Path | None
+    #: 読んだ行き先の身元 行き先が無い・リンクでなければ ``None``
+    pointed: _Identity | None
+
+
+def _read_approved(path: Path, approved: Expected) -> _Read:
+    """許した作品（``path``）の中身を作品の上限の 1 バイト先まで読む
+
+    押さえたフォルダの手から開く リンクでなければ開いた物の身元を許した物と照らす 違えば
+    :class:`TargetChangedError` リンクなら行き先をここで 1 度だけ解き、写すのも権限を絞るかを
+    決めるのもその行き先で行う 行き先が無ければ（行き先の無いリンクへ明示して上書きする）
+    写しは要らない 読めない（権限が無い など）のとは分ける 分けないと、行き先の無いリンクへの
+    上書きが断られる
+    """
+    assert approved.identity is not None
+    if not _is_approved_link(path, approved):
+        with folder_of(path.parent) as folder, folder.open_read(path.name) as reader:
+            status = os.fstat(reader.fileno())
+            found = (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns)
+            if found != approved.identity:
+                raise TargetChangedError(f"許した後に中身が変わったので書きません: {path}")
+            return _Read(read_bounded(reader, PROJECT_SIZE_LIMIT), None, None)
+    target = path.resolve()
+    try:
+        with folder_of(target.parent) as folder, folder.open_read(target.name) as reader:
+            status = os.fstat(reader.fileno())
+            raw = read_bounded(reader, PROJECT_SIZE_LIMIT)
+    except FileNotFoundError:
+        return _Read(None, target, None)
+    return _Read(raw, target, (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns))
+
+
+def _copy_target(path: Path, approved: Expected, snapshot: Path, read: _Read) -> CopiedOut:
+    """許した作品の中身を ``snapshot`` へ写す 写す物が版を確かめた物（``read``）と違えば
+    :class:`TargetChangedError`
+
+    リンクなら、版を確かめた時に解いた行き先の中身を、確かめた時の身元（``read.pointed``）と
+    照らしながら写す（写す前後の身元と中身の要約
+    :func:`~sashimono.core.io.atomic.copy_out_of_folder`）
+    身元を渡さないと、写す間に行き先を書き換えられたとき、前後の混じった中身を写しとして
+    受け取る（#650 の CodeRabbit の 7 回目の指摘） 写した後にリンクの身元と行き先も照らす
+    """
+    assert approved.identity is not None
+    if read.target is None:
+        return copy_out_of_folder(
+            path, snapshot, identity=approved.identity, limit=PROJECT_SIZE_LIMIT
+        )
+    target = read.target
+    if read.pointed is None:
+        raise TargetChangedError(f"許した後にリンクの行き先が変わったので写しません: {path}")
+    copied = copy_out_of_folder(target, snapshot, identity=read.pointed, limit=PROJECT_SIZE_LIMIT)
+    # 写している間にリンクを付け替えられていれば、許していない物の写しになる
+    if not _is_approved_link(path, approved) or path.resolve(strict=True) != target:
+        raise TargetChangedError(f"許した後にリンクが変わったので写しません: {path}")
+    return copied
+
+
+def _snapshot_of(path: Path, approved: Expected, snapshot: Path, read: _Read) -> CopiedOut:
+    """前の版で開ける写しのために、許した作品（``path``）の中身を ``snapshot`` へ写す
+
+    ``path`` がリンクなら、版を確かめた時に解いた行き先（``read.target``）の中身を写す 本体の
+    保存はリンクそのものを置き換えるので、上書きで前の版から開けなくなるのは、その名前で開いて
+    いた行き先の中身 行き先が別のフォルダなら、写しは持ち主だけが読み書きできる物にする
+    （Windows は断る :func:`~sashimono.core.io.serialize.target_elsewhere`） 絞るかを決めるのは
+    写しが要る時だけ 版を上げない上書きは、写しを作らないので断らない（#650 の 7 回目の講評）
+    """
+    elsewhere = read.target is not None and target_elsewhere(path, read.target)
+    copied = _copy_target(path, approved, snapshot, read)
+    if elsewhere:
+        # 行き先のフォルダの権限（通れる人を絞る など）は、リンクの隣へ写すと効かない 写しは
+        # 持ち主（自分 元を読めた人）だけが読み書きできる物にする 元の権限をそのまま付けると、
+        # 元のフォルダを通れなかった人がリンクの隣の写しを読める
+        copied = copied._replace(mode=LINKED_COPY.mode, access=None)
+    return copied
+
+
+def snapshot_of(path: Path, approved: Expected, snapshot: Path) -> CopiedOut:
+    """許した作品（``path``）の中身を ``snapshot`` へ写す 画面の手動の保存が世代の控えのために
+    使う（控えの置き場へ写すので、行き先のフォルダの権限の話は無く、Windows でも断らない）
+
+    リンクなら行き先の中身を写す 前の版で開ける写しが要るかを決めた時の行き先の身元
+    （``approved.pointed`` :func:`keep_pre_upgrade_of_approved` が入れる）があれば、それと
+    照らしながら写す 行き先が無ければ ``FileNotFoundError``
+    """
+    assert approved.identity is not None
+    if not _is_approved_link(path, approved):
+        return _copy_target(path, approved, snapshot, _Read(None, None, None))
+    target = path.resolve()
+    if approved.pointed:
+        pointed = approved.pointed[-1]
+    else:
+        status = target.stat()
+        pointed = (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns)
+    return _copy_target(path, approved, snapshot, _Read(None, target, pointed))
+
+
+def _unreadable(exc: OSError) -> OSError:
+    """形式を確かめるために読めなかった時に、保存を断る理由"""
+    return OSError(
+        exc.errno,
+        tr(
+            "作品の形式を確かめるために読めないので保存しません 形式が分からないと、"
+            "前の版で開ける写しが要るかを決められません: {error}",
+            error=exc,
+        ),
+    )
 
 
 def _is_approved_link(path: Path, approved: Expected) -> bool:
@@ -69,84 +218,6 @@ def _is_approved_link(path: Path, approved: Expected) -> bool:
     return stat.S_ISLNK(status.st_mode) and found == approved.identity
 
 
-def _snapshot_of(path: Path, approved: Expected, snapshot: Path) -> CopiedOut:
-    """許した作品（``path``）の中身を ``snapshot`` へ写す 写す前は許したときの大きさで、写す間も
-    作品の上限で止める
-
-    ``path`` がリンクなら、指す先の中身を写す 本体の保存はリンクそのものを置き換えるので、上書きで
-    前の版から開けなくなるのは、その名前で開いていた指す先の中身 リンクを辿らずに開く所
-    （``O_NOFOLLOW``）で読むと開けずに、リンクへの上書きがどれも断られる 許した身元はリンク
-    そのものの物なので、写す前と後にリンクの身元と指す先を照らす（写す間に付け替えられていれば
-    :class:`TargetChangedError`） 指す先が別のフォルダなら、写しは持ち主だけが読み書きできる
-    物にする（Windows は断る :func:`linked_elsewhere`）
-    """
-    assert approved.identity is not None
-    if not _is_approved_link(path, approved):
-        return copy_out_of_folder(
-            path, snapshot, identity=approved.identity, limit=PROJECT_SIZE_LIMIT
-        )
-    target = path.resolve(strict=True)
-    elsewhere = linked_elsewhere(path)
-    copied = copy_out_of_folder(target, snapshot, limit=PROJECT_SIZE_LIMIT)
-    # 写している間にリンクを付け替えられていれば、許していない物の写しになる
-    if not _is_approved_link(path, approved) or path.resolve(strict=True) != target:
-        raise TargetChangedError(f"許した後にリンクが変わったので写しません: {path}")
-    if elsewhere:
-        # 指す先のフォルダの権限（通れる人を絞る など）は、リンクの隣へ写すと効かない 元の権限を
-        # そのまま付けると、元のフォルダを通れなかった人がリンクの隣の写しを読める
-        copied = copied._replace(mode=LINKED_COPY.mode)
-    return copied
-
-
-def snapshot_of(path: Path, approved: Expected, snapshot: Path) -> CopiedOut:
-    """許した作品（``path``）の中身を ``snapshot`` へ写す（:func:`_snapshot_of`）
-
-    画面の手動の保存が、世代の控えのために本体を置く前の中身を押さえるのに使う
-    """
-    return _snapshot_of(path, approved, snapshot)
-
-
-def place_pre_upgrade_copy(
-    snapshot: Path, path: Path, digest: bytes, size: int, origin: CopiedOut
-) -> Path:
-    """作品（``path``）の使い捨ての写し ``snapshot`` を、作品の隣へ前の版で開ける写しとして置く
-
-    ``digest``（sha256）と ``size`` は ``snapshot`` の中身 同じ中身の写しが隣にもうあれば新しく
-    作らない ``名前.sme.bak`` が空いていればそこへ、埋まっていれば置き換えずに新しい名前
-    （:func:`~sashimono.core.io.atomic.copy_beside`）へ置く 人が残していた ``.bak`` を上書きすると、
-    本体の保存が後で断られたときに、その人の写しだけが失われる
-    写しは中身を書き切って（fsync）から名前を付ける 書き切らずに付けると、本体を置いた直後に
-    電源が落ちたとき、名前だけあって中身の無い写しと新しい形式の本体が残り、前の版で開ける物が
-    無くなる 名前を付けたフォルダの書き切りは、本体の保存（``save_project``）と同じく求めない
-    置いた（使い回した）写しの場所を返す 置けなければ ``OSError`` 呼ぶ側は保存を断る
-    """
-    copy = path.with_name(path.name + PRE_UPGRADE_SUFFIX)
-    same = find_same_copy(path, [copy.name], digest, size)
-    if same is not None:
-        return same
-    # 権限は使い捨ての写し（持ち主の読み書きを足した物）ではなく、元の作品の物を改めて付ける
-    # 付けないと、作品の隣に残る写しの権限が作品と食い違い、作品では断っていた書き換えを
-    # 写しでは許す（#639）
-    try:
-        try:
-            copy_atomic(
-                snapshot, copy, durable=True, keep_stat=True, expect=Expected(None), origin=origin
-            )
-        except TargetChangedError:
-            # 前の写しがある 上書きせず、新しい名前で置く
-            copy, _ = copy_beside(snapshot, path, origin=origin, durable=True)
-    except OSError as exc:
-        raise OSError(
-            exc.errno,
-            tr(
-                "前の版で開ける写し（{name}）を作れないので、新しい形式では保存しません: {error}",
-                name=copy.name,
-                error=exc,
-            ),
-        ) from exc
-    return copy
-
-
 def keep_pre_upgrade_of_approved(
     path: Path, approved: Expected, *, writing: int = FORMAT_VERSION
 ) -> Path | None:
@@ -157,7 +228,9 @@ def keep_pre_upgrade_of_approved(
     その場所を返す（本体の保存が断られるたびに、作品の大きさの写しが増えない）
     許した後に作品やフォルダが変われば :class:`~sashimono.core.io.atomic.TargetChangedError`
     形式を確かめられない・写しを作れなければ ``OSError`` どれも保存を断る
-    ``path`` がリンクなら指す先の中身を写す（:func:`_snapshot_of`）
+    リンクなら確かめた行き先の身元（無ければ無い事）を ``approved.pointed`` に覚え、本体を
+    置く所で照らす（:class:`~sashimono.core.io.atomic.Expected`） 照らさないと、写しが要らないと
+    見た後に行き先が古い形式へ替わっても、写し無しで置き換える
     本体の保存が後で断られても写しは片付けない 今の本体と同じ中身なので残して害は無く、
     呼ぶ側が場所を知らせる（PR #638 で決めた形 画面・AI・CLI とも同じ）
     """
@@ -166,27 +239,47 @@ def keep_pre_upgrade_of_approved(
     # 許したときのフォルダと、押さえたフォルダが同じか 違えば写しにも触らない
     verify_folder(path, approved)
     verify_pinned(path.parent)
+    # 版を先に照らす 使い捨ての所へ作品を丸ごと写すのは、版を上げて写しが要る時だけ 先に写すと、
+    # 版を上げない上書きまで、使い捨ての所に空きが無いだけで止まる 版を上げる時は、写した中身で
+    # 改めて照らす
+    try:
+        read = _read_approved(path, approved)
+        older = read.raw is not None and older_format_in(
+            read.raw, path, writing, limit=PROJECT_SIZE_LIMIT
+        )
+    except TargetChangedError:
+        raise
+    except OSError as exc:
+        raise _unreadable(exc) from exc
+    approved.pointed[:] = [] if read.target is None else [read.pointed]
+    if not older:
+        return None
     with tempfile.TemporaryDirectory(
         prefix="sashimono-before-", ignore_cleanup_errors=True
     ) as scratch:
         snapshot = Path(scratch) / path.name
         try:
-            copied = _snapshot_of(path, approved, snapshot)
+            copied = _snapshot_of(path, approved, snapshot, read)
             older = checked_older_format(snapshot, writing)
         except TargetChangedError:
             raise
         except OSError as exc:
+            raise _unreadable(exc) from exc
+        if not older:
+            return None
+        copy = path.with_name(path.name + PRE_UPGRADE_SUFFIX)
+        try:
+            # 大きさは写した中身の物 許した身元の大きさは、リンクならリンクそのものの大きさ
+            return place_pre_upgrade_copy(
+                snapshot, path, copied.digest, snapshot.stat().st_size, copied
+            )
+        except OSError as exc:
             raise OSError(
                 exc.errno,
                 tr(
-                    "作品の形式を確かめるために読めないので保存しません 形式が分からないと、"
-                    "前の版で開ける写しが要るかを決められません: {error}",
+                    "前の版で開ける写し（{name}）を作れないので、新しい形式では保存しません:"
+                    " {error}",
+                    name=copy.name,
                     error=exc,
                 ),
             ) from exc
-        if not older:
-            return None
-        # 大きさは写した中身の物 許した身元の大きさは、リンクならリンクそのものの大きさ
-        return place_pre_upgrade_copy(
-            snapshot, path, copied.digest, snapshot.stat().st_size, copied
-        )
