@@ -79,6 +79,18 @@ def _one(*filters: str) -> tuple[Effect, CompatibilityReport]:
     return effects[0], report
 
 
+def _luma_key(values: dict[str, float | str]) -> Effect:
+    """読み込んだ ルミナンスキー AviUtl2 が保存した初期値に ``values`` を重ねる"""
+    fields = {"基準輝度": "2048", "輝度範囲": "512", "モード": "暗い部分を透過"}
+    fields |= {
+        key: value if isinstance(value, str) else f"{value:g}" for key, value in values.items()
+    }
+    effect, _ = _one(
+        "ルミナンスキー\n" + "\n".join(f"{key}={value}" for key, value in fields.items())
+    )
+    return effect
+
+
 def _static(effect: Effect, name: str) -> float:
     value = effect.params[name]
     assert isinstance(value, AnimatedValue)
@@ -313,7 +325,7 @@ class TestSaved:
         definition = registry.require("mesh_deform")
         for changes in ({"absolute": True}, {"amount": 50.0}, {"triangles": 2}):
             written = Preset(name="互換", effects=(definition.create(**changes),)).to_dict()
-            assert written["version"] == PRESET_VERSION
+            assert written["version"] == 4 < PRESET_VERSION
         plain = Preset(name="標準", effects=(definition.create(point0_x=10.0),)).to_dict()
         assert plain["version"] == 1
 
@@ -499,7 +511,7 @@ class TestReviewed:
         """``"amount": 50`` や ``"absolute": "1"`` も描く側は同じ絵にする 版も同じにする"""
         for params in ({"amount": 50}, {"absolute": "1"}, {"triangles": 2.0}):
             effect = Effect(kind="mesh_deform", params=params)  # type: ignore[arg-type]
-            assert Preset(name="互換", effects=(effect,)).to_dict()["version"] == PRESET_VERSION
+            assert Preset(name="互換", effects=(effect,)).to_dict()["version"] == 4 < PRESET_VERSION
         for params in ({"amount": 100}, {"absolute": 0}, {"triangles": 0}):
             effect = Effect(kind="mesh_deform", params=params)  # type: ignore[arg-type]
             assert Preset(name="標準", effects=(effect,)).to_dict()["version"] == 1
@@ -651,7 +663,7 @@ class TestReviewedAgain:
         100 へ収めて版 1 で書くと、前の版が変形率を知らずに違う絵を描く
         """
         effect = Effect(kind="mesh_deform", params={"amount": AnimatedValue(150.0)})
-        assert Preset(name="互換", effects=(effect,)).to_dict()["version"] == PRESET_VERSION
+        assert Preset(name="互換", effects=(effect,)).to_dict()["version"] == 4 < PRESET_VERSION
 
     @pytest.mark.parametrize(
         "corners",
@@ -756,7 +768,7 @@ class TestReviewedThird:
             effect = Effect(kind="mesh_deform", params={"amount": AnimatedValue(static)})
             assert Preset(name="標準", effects=(effect,)).to_dict()["version"] == 1
         effect = Effect(kind="mesh_deform", params={"amount": AnimatedValue(150.0)})
-        assert Preset(name="互換", effects=(effect,)).to_dict()["version"] == PRESET_VERSION
+        assert Preset(name="互換", effects=(effect,)).to_dict()["version"] == 4 < PRESET_VERSION
         # 境の数はコア層が写して持つ 描く側と食い違うと、また版が描き方とずれる
         from sashimono.core.io.presets import _GPU_FLOAT_LIMIT
         from sashimono.effects.spec import GPU_FLOAT_LIMIT
@@ -1299,7 +1311,7 @@ class TestReviewedSixthFollowUp:
         definition = registry.require("flip")
         inverted = Preset(name="反転", effects=(definition.create(alpha=True),)).to_dict()
         plain = Preset(name="反転", effects=(definition.create(),)).to_dict()
-        assert inverted["version"] == PRESET_VERSION
+        assert inverted["version"] == 4 < PRESET_VERSION
         assert plain["version"] == 1
 
     @pytest.mark.parametrize(
@@ -1308,7 +1320,7 @@ class TestReviewedSixthFollowUp:
     def test_a_preset_with_a_new_kind_is_written_as_version_4(self, kind: str) -> None:
         """0.2.10 で足した効果を持つプリセットは版 4 で書く 前の版は知らない種類を黙って描かない"""
         effect = registry.require(kind).create()
-        assert Preset(name="新しい", effects=(effect,)).to_dict()["version"] == PRESET_VERSION == 4
+        assert Preset(name="新しい", effects=(effect,)).to_dict()["version"] == 4 < PRESET_VERSION
 
     def test_alpha_inversion_after_offscreen_turns_the_rest_of_the_screen(
         self, draw: Callable[[Project], np.ndarray]
@@ -1408,12 +1420,30 @@ class TestReviewedSeventh:
 
         百分率のまま入れると上限の 100 で切られ、白まで半分透ける
         """
-        (effect,) = script_filter_effects("ルミナンスキー", {})
-        assert _static(effect, "threshold") == 50.0
-        assert _static(effect, "smoothness") == 12.5
         read, _ = _one("ルミナンスキー\n基準輝度=2048\n輝度範囲=512\nモード=暗い部分を透過")
         assert _static(read, "threshold") == 50.0
         assert _static(read, "smoothness") == 12.5
+
+    def test_a_script_luminance_key_keeps_the_previous_mapping(self) -> None:
+        """スクリプトの obj.effect は前の写し方のまま（#644 の決まり） 描くたびに写すので、
+        直すと保存済みの作品のスクリプトの見た目まで変わる 渡さなかった項目も前と同じ既定
+        """
+        defaults = registry.require("luminance_key").create().params
+        (effect,) = script_filter_effects("ルミナンスキー", {})
+        assert effect.params["threshold"] == defaults["threshold"]
+        assert effect.params["smoothness"] == defaults["smoothness"]
+        assert effect.params["manner"] == "native"
+        (given,) = script_filter_effects("ルミナンスキー", {"基準輝度": 30.0})
+        assert _static(given, "threshold") == 30.0
+
+    def test_a_script_colour_key_is_not_filled_with_twelve_bit_ranges(self) -> None:
+        """前の写し方の カラーキー は 色差範囲 を % で読む AviUtl2 の初期値 400 で埋めると
+        上限の 100 に張り付き、渡さなかっただけで絵が全部抜ける
+        """
+        defaults = registry.require("color_key").create().params
+        (effect,) = script_filter_effects("カラーキー", {})
+        assert effect.params["tolerance"] == defaults["tolerance"]
+        assert effect.params["key_color"] == defaults["key_color"]
 
     def test_a_default_does_not_override_an_alias_given(self) -> None:
         """発光 の 範囲 を渡したら、同じ所へ写る 拡散 の初期値で上書きしない"""
@@ -1670,7 +1700,7 @@ class TestCheckedInAviUtl2:
         for column, value in enumerate((255, 128, 40)):
             image[:, column * 8 : column * 8 + 8, :3] = value
         image[..., 3] = 255
-        effects = script_filter_effects("ルミナンスキー", dict(values))
+        effects = (_luma_key(values),)
         with gl:
             quad = ScreenQuad()
             processor = EffectProcessor(24, 8, quad)
@@ -1690,10 +1720,13 @@ class TestCheckedInAviUtl2:
         assert alphas == pytest.approx(expected, abs=0.02)
 
     def test_a_luminance_key_placed_by_hand_keeps_the_native_manner(self) -> None:
-        """手で置いた輝度キーは前からの効き方 読み込んだ ルミナンスキー だけが AviUtl2 の効き方"""
+        """手で置いた輝度キーは前からの効き方 読み込んだ ルミナンスキー だけが AviUtl2 の効き方
+        スクリプトの obj.effect も前の写し方のまま（#644 の決まり）
+        """
         assert registry.require("luminance_key").create().params["manner"] == "native"
+        assert _luma_key({}).params["manner"] == "aviutl"
         (effect,) = script_filter_effects("ルミナンスキー", {})
-        assert effect.params["manner"] == "aviutl"
+        assert effect.params["manner"] == "native"
 
     @pytest.mark.parametrize("form", ["effect", "lua", "lua_both"])
     def test_a_crop_then_alpha_inversion_leaves_everything_transparent(
@@ -1733,7 +1766,7 @@ class TestCheckedInAviUtl2:
         for column in range(3):
             image[:, column * 8 : column * 8 + 8, column] = 255
         image[..., 3] = 255
-        effects = script_filter_effects("ルミナンスキー", dict(values))
+        effects = (_luma_key(values),)
         with gl:
             quad = ScreenQuad()
             processor = EffectProcessor(24, 8, quad)

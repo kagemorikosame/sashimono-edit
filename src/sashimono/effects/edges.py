@@ -14,6 +14,10 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from sashimono.effects.definition import EffectDefinition
 
 __all__ = [
     "EdgeStep",
@@ -23,6 +27,7 @@ __all__ = [
     "flipped_edges",
     "inverted_edges",
     "moved_board",
+    "moves_picture",
     "placed_edges",
     "staying_edges",
     "transformed_edges",
@@ -163,10 +168,16 @@ def transformed_edges(edges: PictureEdges, step: EdgeStep) -> PictureEdges | Non
     """
     if step.number("rotation_x") != 0.0 or step.number("rotation_y") != 0.0:
         return None
-    moved, zoom, (c, s) = _transform(step)
+    angle = math.radians(-step.number("rotation"))
+    c, s = math.cos(angle), math.sin(angle)
     if min(abs(c), abs(s)) > 1e-5:
         return None
     sideways = abs(c) <= 1e-5
+    zoom = _zooms(step)
+    a, b, cc, d, tx, ty = transform_affine(step)
+
+    def moved(x: float, y: float) -> tuple[float, float]:
+        return (a * x + b * y + tx, cc * x + d * y + ty)
 
     first, second = moved(*edges.box[:2]), moved(*edges.box[2:])
     box = (
@@ -193,27 +204,77 @@ def transformed_edges(edges: PictureEdges, step: EdgeStep) -> PictureEdges | Non
     return replace(edges, box=box, soft=(soft[0], soft[1], soft[2], soft[3]))
 
 
-def _transform(
-    step: EdgeStep,
-) -> tuple[Callable[[float, float], tuple[float, float]], tuple[float, float], tuple[float, float]]:
-    """変形が点を運ぶ先を返す関数と、拡大率（横・縦）と、回転の cos・sin 傾けない変形だけ"""
-    angle = math.radians(-step.number("rotation"))
-    c, s = math.cos(angle), math.sin(angle)
+#: 平面の動き ``(a, b, c, d, x, y)`` 点 ``(px, py)`` を
+#: ``(a px + b py + x, c px + d py + y)`` へ運ぶ
+Affine = tuple[float, float, float, float, float, float]
+
+#: 何も動かさない :data:`Affine`
+IDENTITY: Affine = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+
+
+def _zooms(step: EdgeStep) -> tuple[float, float]:
     whole = max(step.number("scale") / 100.0, 0.0001)
-    zoom = (
+    return (
         max(step.number("scale_x") / 100.0, 0.0001) * whole,
         max(step.number("scale_y") / 100.0, 0.0001) * whole,
     )
+
+
+def transform_affine(step: EdgeStep) -> Affine:
+    """変形（``_TRANSFORM``）が入力の点を出力のどこへ運ぶか 合成の画素 Y は上が正
+
+    X 軸回転と Y 軸回転（板の傾き）は平面の動きでは表せないので入れない 縁を追う所はその
+    ときは追うのをやめ、モーションブラーは傾きの動きをぶらさない（平面の動きの分だけ）
+    """
+    angle = math.radians(-step.number("rotation"))
+    c, s = math.cos(angle), math.sin(angle)
+    zoom = _zooms(step)
     anchor = step.pivot()
     shift = [step.number("pos_x"), step.number("pos_y")]
     if step.checked("move_to_pivot"):
         shift = [shift[axis] - (anchor[axis] - step.center[axis]) for axis in (0, 1)]
+    a, b = c * zoom[0], -s * zoom[1]
+    cc, d = s * zoom[0], c * zoom[1]
+    return (
+        a,
+        b,
+        cc,
+        d,
+        anchor[0] + shift[0] - a * anchor[0] - b * anchor[1],
+        anchor[1] + shift[1] - cc * anchor[0] - d * anchor[1],
+    )
 
-    def moved(x: float, y: float) -> tuple[float, float]:
-        x, y = (x - anchor[0]) * zoom[0], (y - anchor[1]) * zoom[1]
-        return (anchor[0] + shift[0] + c * x - s * y, anchor[1] + shift[1] + s * x + c * y)
 
-    return moved, zoom, (c, s)
+def flip_affine(step: EdgeStep) -> Affine:
+    """反転（``_FLIP``）が入力の点を出力のどこへ運ぶか 絵の中心を軸に裏返す"""
+    x, y = step.center
+    sx = -1.0 if step.checked("horizontal") else 1.0
+    sy = -1.0 if step.checked("vertical") else 1.0
+    return (sx, 0.0, 0.0, sy, x - sx * x, y - sy * y)
+
+
+def then(first: Affine, second: Affine) -> Affine:
+    """``first`` で運んでから ``second`` で運ぶ動き"""
+    a1, b1, c1, d1, x1, y1 = first
+    a2, b2, c2, d2, x2, y2 = second
+    return (
+        a2 * a1 + b2 * c1,
+        a2 * b1 + b2 * d1,
+        c2 * a1 + d2 * c1,
+        c2 * b1 + d2 * d1,
+        a2 * x1 + b2 * y1 + x2,
+        c2 * x1 + d2 * y1 + y2,
+    )
+
+
+def inverse(move: Affine) -> Affine | None:
+    """逆の動き 潰れて戻せない（拡大率がほぼ 0）なら ``None``"""
+    a, b, c, d, x, y = move
+    det = a * d - b * c
+    if abs(det) < 1e-12 or not math.isfinite(det):
+        return None
+    ia, ib, ic, id_ = d / det, -b / det, -c / det, a / det
+    return (ia, ib, ic, id_, -(ia * x + ib * y), -(ic * x + id_ * y))
 
 
 def moved_board(moves: MoveEdges | None, board: _Corners, step: EdgeStep) -> _Corners | None:
@@ -241,8 +302,8 @@ def moved_board(moves: MoveEdges | None, board: _Corners, step: EdgeStep) -> _Co
         # 縁（外接の四角）と違い、四隅は斜めに回しても運べる 奥へ傾けると平らな四角形でなくなる
         if step.number("rotation_x") != 0.0 or step.number("rotation_y") != 0.0:
             return None
-        moved = _transform(step)[0]
-        return tuple(moved(px, py) for px, py in board)
+        a, b, c, d, x, y = transform_affine(step)
+        return tuple((a * px + b * py + x, c * px + d * py + y) for px, py in board)
     # 動かし方の分からない物（粒・ぼかし・揺れ）の後は追わない
     return None
 
@@ -250,3 +311,17 @@ def moved_board(moves: MoveEdges | None, board: _Corners, step: EdgeStep) -> _Co
 def _clear_of(edge: float, soft: float) -> float:
     """縁から、混ざっていない最初の画素の真ん中までの長さ（大きい方が内）"""
     return math.ceil(edge + soft - 0.5 - _SLACK) + 0.5 - edge
+
+
+def moves_picture(definition: EffectDefinition) -> bool:
+    """絵の置き場所を動かすエフェクトか（配置・反転・範囲を広げる物・回す物）
+
+    モーションブラーはこれらの前の時刻の値から動きを求める グループ制御もこれらだけは
+    キーフレームのまま渡す（:mod:`sashimono.engine.render.groups`）
+    """
+    return (
+        # 反転（透明度の反転を持つので縁は :func:`inverted_edges` で動かす）も裏返して動かす
+        definition.moves_edges in (transformed_edges, flipped_edges, inverted_edges)
+        or definition.expands_object is not None
+        or definition.turns_object
+    )

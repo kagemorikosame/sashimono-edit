@@ -259,7 +259,7 @@ class TestAppearance:
     def test_a_preset_with_the_aviutl_manner_needs_the_new_version(self, lines: str) -> None:
         # 0.2.9 までの本体は効き方の欄を捨てて今までの動きで黙って当てる（#643 と同じ決まり）
         effect = _one(lines)
-        assert Preset(name="互換", effects=(effect,)).to_dict()["version"] == PRESET_VERSION == 4
+        assert Preset(name="互換", effects=(effect,)).to_dict()["version"] == 4 < PRESET_VERSION
         native = registry.require(effect.kind).create()
         assert Preset(name="標準", effects=(native,)).to_dict()["version"] == 1
 
@@ -412,12 +412,13 @@ class TestTheLeftoverSettings:
         """レンズブラー の 光の強さ を明るさの倍率へ入れない（#170）
 
         写し先は 100% が元のままの倍率で、光の強さ 0（既定）を入れると真っ黒になる
-        写せない値は記録に残す
+        光の強さは AviUtl2 と同じ効き方の光の強さ（light）へ写す（#603）
         """
         effect, report = _effects("レンズブラー\n範囲=16\n光の強さ=32\nサイズ固定=0")
         assert effect[0].kind == "lens_blur"
         assert _value(effect[0], "brightness") == 100.0
-        assert any("レンズブラーの項目: 光の強さ" in line for line in report.lines())
+        assert _value(effect[0], "light") == 32.0
+        assert not any("レンズブラーの項目: 光の強さ" in line for line in report.lines())
 
     def test_the_flip_filter_reads_both_axes(self) -> None:
         # 旗を取り違えると、上下だけ反転させたつもりが左右にひっくり返る
@@ -460,9 +461,10 @@ class TestTheLeftoverSettings:
     def test_a_setting_in_use_is_still_recorded(self) -> None:
         # 使っている設定まで数えるのをやめると、落とした所が記録から消えて
         # 「写せたつもりで違う絵」に気付けなくなる
-        # 縁取りのぼかしは #192 で写すようになったので、まだ写さないレンズブラーの光の強さで見る
-        _, report = _effects("レンズブラー\n範囲=16\n光の強さ=32")
-        assert any("レンズブラーの項目: 光の強さ" in line for line in report.lines())
+        # 縁取りのぼかしは #192 で、レンズブラーの光の強さは #603 で写すようになったので、
+        # まだ写さないモーションブラーの残像で見る
+        _, report = _effects("モーションブラー\n間隔=1.00\n分解能=10\n残像=1")
+        assert any("モーションブラーの項目: 残像" in line for line in report.lines())
 
     def test_a_zero_that_moves_is_still_in_use(self) -> None:
         # 0 から動く値を「使っていない」と数えると、動きを落としたことが記録から消える
