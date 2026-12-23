@@ -61,6 +61,7 @@ from sashimono.core.io.atomic import (
     write_atomic,
 )
 from sashimono.core.io.bounded import read_bounded
+from sashimono.core.io.folder_pin import folder_of
 from sashimono.core.io.locks import HeldLock, hold_new, others_holding
 from sashimono.core.io.pre_upgrade import keep_pre_upgrade_of_approved
 from sashimono.core.io.recovery import project_presence_dir, restore_unplaced, unplaced
@@ -414,6 +415,23 @@ def _plan_target_checked(raw: Path, *, overwrite: bool, dry_run: bool) -> _Targe
     return target
 
 
+def _copy_left(copy: Path | None) -> str:
+    """本体の保存が断られた時に、前の版で開ける写しの場所を添える文 無ければ空
+
+    写しは片付けずに残し、場所を知らせる（画面と AI の保存と同じ PR #638 の CodeRabbit の指摘）
+    黙ると、断られるたびに人の知らない写しが隣に増えたように見え、どれが前の版で開ける物かも
+    分からない 知らせるのは今ある物だけ（書く先のフォルダの手から見る）
+    """
+    if copy is None:
+        return ""
+    try:
+        with folder_of(copy.parent) as folder:
+            folder.stat(copy.name)
+    except OSError:
+        return ""
+    return f" 前の版で開ける写しは {copy} にある"
+
+
 def _write(host: HeadlessHost, target: _Target) -> None:
     """画面の保存と同じ書き方（書いてから名前を付ける）で書く 前の作品は横に残す"""
     expect = Expected(target.expect.identity, keep=KEPT_GENERATIONS)
@@ -422,7 +440,7 @@ def _write(host: HeadlessHost, target: _Target) -> None:
     # 戻した人が開ける写しの無いまま上書きを済ませる 書く版で比べるので、11 の作品に風景を
     # 足して 12 で書くときも取る（#595）
     try:
-        keep_pre_upgrade_of_approved(
+        copy = keep_pre_upgrade_of_approved(
             target.path, expect, writing=project_version(host.document.project)
         )
     except TargetChangedError as exc:
@@ -435,9 +453,11 @@ def _write(host: HeadlessHost, target: _Target) -> None:
     try:
         save_project(host.document.project, target.path, expect=expect)
     except TargetChangedError as exc:
-        raise RefusalError(f"読んだ後に書く先が変わったので書きませんでした: {exc}") from exc
+        raise RefusalError(
+            f"読んだ後に書く先が変わったので書きませんでした: {exc}{_copy_left(copy)}"
+        ) from exc
     except OSError as exc:
-        raise InputError(f"保存できませんでした: {target.path} ({exc})") from exc
+        raise InputError(f"保存できませんでした: {target.path} ({exc}){_copy_left(copy)}") from exc
     target.tidied = expect
     if expect.kept:
         target.kept = expect.kept[-1]

@@ -253,6 +253,30 @@ class TestNew:
         copy = made.with_name(made.name + serialize.PRE_UPGRADE_SUFFIX)
         assert copy.read_text(encoding="utf-8") == eleven
 
+    def test_a_refused_save_tells_where_the_copy_is(
+        self, cli: Run, made: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """本体の保存が断られても、置いた前の版で開ける写しは残し、断りの文に場所を出す
+
+        黙ると、断られるたびに人の知らない写しが隣に増えたように見え、どれが前の版で開ける物かも
+        分からない（画面と AI の保存は PR #638 から知らせている）
+        """
+        from sashimono.cli import commands
+
+        def refused(*_args: object, **_options: object) -> None:
+            raise OSError(28, "空きが無い")
+
+        eleven = made.read_text(encoding="utf-8")
+        copy = made.with_name(made.name + serialize.PRE_UPGRADE_SUFFIX)
+        arguments = json.dumps({"kind": "rain"})
+        with monkeypatch.context() as failing:
+            failing.setattr(commands, "save_project", refused)
+            outcome = cli("run", made, "add_scenery", "--args", arguments, "--overwrite")
+        assert outcome.status != "ok"
+        assert copy.read_text(encoding="utf-8") == eleven
+        assert str(copy) in outcome.message
+        assert made.read_text(encoding="utf-8") == eleven
+
     def test_a_dry_run_writes_nothing(self, cli: Run, work: Path) -> None:
         # 試しに打っただけでファイルができると、次の本番の new が上書きで断られる
         path = work / "試し.sme"
