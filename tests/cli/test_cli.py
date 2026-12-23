@@ -248,6 +248,74 @@ class TestNew:
         copy = link.with_name(link.name + serialize.PRE_UPGRADE_SUFFIX)
         assert copy.read_text(encoding="utf-8") == old_format
 
+    def _old_link(self, work: Path) -> tuple[Path, Path, str]:
+        real = work / "本物.sme"
+        old_format = json.dumps({"format": "sashimono-project", "version": 10})
+        real.write_text(old_format, encoding="utf-8")
+        link = work / "リンク.sme"
+        try:
+            link.symlink_to(real)
+        except OSError:
+            pytest.skip("リンクを作れない（Windows の権限）")
+        return link, link.with_name(link.name + serialize.PRE_UPGRADE_SUFFIX), old_format
+
+    def test_a_link_leaves_the_users_bak_and_copies_beside(self, cli: Run, work: Path) -> None:
+        # リンクの書く先でも、人が残していた別の中身の .bak は上書きせず、新しい名前へ写す（通常の
+        # 道と同じ） 壊れると、本体を書く前に人の .bak を今の作品の写しで置き換えて失う
+        link, copy, old_format = self._old_link(work)
+        copy.write_text("人の控え", encoding="utf-8")
+        outcome = cli("new", link, "--overwrite")
+        assert outcome.status == "ok", outcome.message
+        assert copy.read_text(encoding="utf-8") == "人の控え"
+        beside = list(work.glob("リンク.pre-upgrade-*.sme"))
+        assert [item.read_text(encoding="utf-8") for item in beside] == [old_format]
+
+    def test_a_refused_save_through_a_link_takes_back_its_copy(
+        self, cli: Run, work: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 本体の保存が断られたら、リンクの道で今回置いた写しを片付け、人の .bak は残す 壊れると、
+        # 上書きが成り立たないのに人の .bak が先に置き換わるか、断られるたびに写しが増える
+        link, copy, _old_format = self._old_link(work)
+
+        def refused(*_args: object, **_options: object) -> None:
+            raise OSError(28, "空きが無い")
+
+        for kept in (None, "人の控え"):
+            if kept is not None:
+                copy.write_text(kept, encoding="utf-8")
+            with monkeypatch.context() as patched:
+                patched.setattr(commands, "save_project", refused)
+                outcome = cli("new", link, "--overwrite")
+            assert outcome.status != "ok"
+            assert link.is_symlink()
+            if kept is None:
+                assert not copy.exists()
+            else:
+                assert copy.read_text(encoding="utf-8") == kept
+            assert list(work.glob("リンク.pre-upgrade-*.sme")) == []
+
+    def test_the_copy_from_a_link_is_synced_before_it_is_named(
+        self, cli: Run, work: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、本体を置いた直後に電源が落ちたとき、名前だけあって中身の無い写しと新しい
+        # 形式の本体が残り、前の版で開ける物が無くなる
+        from sashimono.core.io import pre_upgrade
+
+        link, copy, old_format = self._old_link(work)
+        asked: list[bool] = []
+        real = atomic.copy_atomic
+
+        def recording(*args: object, **options: object) -> os.stat_result:
+            asked.append(bool(options.get("durable")))
+            return real(*args, **options)  # type: ignore[arg-type]
+
+        with monkeypatch.context() as patched:
+            patched.setattr(pre_upgrade, "copy_atomic", recording)
+            outcome = cli("new", link, "--overwrite")
+        assert outcome.status == "ok", outcome.message
+        assert copy.read_text(encoding="utf-8") == old_format
+        assert asked == [True]
+
     @pytest.mark.skipif(sys.platform == "win32", reason="POSIX の権限の話")
     def test_the_copy_from_a_link_is_only_for_the_owner(self, cli: Run, work: Path) -> None:
         # 壊れると、親のフォルダの権限で読める人を絞っていた行き先の作品を、元のファイルの権限の

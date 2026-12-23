@@ -24,13 +24,15 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import tempfile
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, NamedTuple
 
 from sashimono.core.i18n import tr
 from sashimono.core.io.atomic import (
+    CopiedOut,
     Expected,
     TargetChangedError,
     copy_atomic,
@@ -49,7 +51,78 @@ from sashimono.core.io.serialize import (
     older_format_in,
 )
 
-__all__ = ["keep_pre_upgrade_of_approved"]
+__all__ = [
+    "PlacedCopy",
+    "keep_pre_upgrade_of_approved",
+    "place_pre_upgrade_copy",
+    "withdraw_pre_upgrade_copy",
+]
+
+
+class PlacedCopy(NamedTuple):
+    """置いた前の版で開ける写し（:func:`place_pre_upgrade_copy`）"""
+
+    #: 写しの場所
+    path: Path
+    #: 今回新しく置いた物の身元（装置・番号） 隣にもうあった同じ中身の写しを使ったなら ``None``
+    #: 本体の保存が断られたときに、自分の置いた物だけを片付けるのに使う
+    placed: tuple[int, int] | None
+
+
+def place_pre_upgrade_copy(
+    snapshot: Path, path: Path, digest: bytes, size: int, origin: CopiedOut
+) -> PlacedCopy:
+    """作品（``path``）の使い捨ての写し ``snapshot`` を、作品の隣へ前の版で開ける写しとして置く
+
+    ``digest``（sha256）と ``size`` は ``snapshot`` の中身 同じ中身の写しが隣にもうあれば新しく
+    作らない ``名前.sme.bak`` が空いていればそこへ、埋まっていれば置き換えずに新しい名前
+    （:func:`~sashimono.core.io.atomic.copy_beside`）へ置く 人が残していた ``.bak`` を上書きすると、
+    本体の保存が後で断られたときに、その人の写しだけが失われる
+    写しは中身を書き切って（fsync）から名前を付ける 書き切らずに付けると、本体を置いた直後に
+    電源が落ちたとき、名前だけあって中身の無い写しと新しい形式の本体が残り、前の版で開ける物が
+    無くなる 名前を付けたフォルダの書き切りは、本体の保存（``save_project``）と同じく求めない
+    （Rust の守りにフォルダを書き切る手が無い）
+    置けなければ ``OSError`` 呼ぶ側は保存を断る
+    """
+    copy = path.with_name(path.name + PRE_UPGRADE_SUFFIX)
+    same = find_same_copy(path, [copy.name], digest, size)
+    if same is not None:
+        return PlacedCopy(same, None)
+    # 権限は使い捨ての写し（持ち主の読み書きを足した物）ではなく、元の作品の物を改めて付ける
+    # 付けないと、作品の隣に残る写しの権限が作品と食い違い、作品では断っていた書き換えを
+    # 写しでは許す（#639）
+    try:
+        try:
+            written = copy_atomic(
+                snapshot, copy, durable=True, keep_stat=True, expect=Expected(None), origin=origin
+            )
+        except TargetChangedError:
+            # 前の写しがある 上書きせず、新しい名前で置く
+            copy, written = copy_beside(snapshot, path, origin=origin, durable=True)
+    except OSError as exc:
+        raise OSError(
+            exc.errno,
+            tr(
+                "前の版で開ける写し（{name}）を作れないので、新しい形式では保存しません: {error}",
+                name=copy.name,
+                error=exc,
+            ),
+        ) from exc
+    return PlacedCopy(copy, (written.st_dev, written.st_ino))
+
+
+def withdraw_pre_upgrade_copy(placed: PlacedCopy) -> None:
+    """本体の保存が断られたときに、今回新しく置いた写し（``placed``）だけを片付ける
+
+    前からあった写しや、置いた後に別の物へ替わった名前には触らない（身元で照らす） 片付けられ
+    なくても黙る 残っても今の本体と同じ中身の写しで、次の保存で同じ中身として使い回す
+    """
+    if placed.placed is None:
+        return
+    with contextlib.suppress(OSError), folder_of(placed.path.parent) as folder:
+        found = folder.stat(placed.path.name)
+        if (found.device, found.inode) == placed.placed:
+            folder.unlink(placed.path.name)
 
 
 def _approved_is_older(path: Path, approved: Expected, writing: int) -> bool:
@@ -135,27 +208,6 @@ def keep_pre_upgrade_of_approved(
             ) from exc
         if not older:
             return None
-        copy = path.with_name(path.name + PRE_UPGRADE_SUFFIX)
-        same = find_same_copy(path, [copy.name], copied.digest, approved.identity[2])
-        if same is not None:
-            return same
-        # 権限は使い捨ての写し（持ち主の読み書きを足した物）ではなく、元の作品の物を改めて付ける
-        # 付けないと、作品の隣に残る写しの権限が作品と食い違い、作品では断っていた書き換えを
-        # 写しでは許す（#639）
-        try:
-            try:
-                copy_atomic(snapshot, copy, keep_stat=True, expect=Expected(None), origin=copied)
-            except TargetChangedError:
-                # 前の写しがある 上書きせず、新しい名前で置く
-                return copy_beside(snapshot, path, origin=copied)
-        except OSError as exc:
-            raise OSError(
-                exc.errno,
-                tr(
-                    "前の版で開ける写し（{name}）を作れないので、新しい形式では保存しません:"
-                    " {error}",
-                    name=copy.name,
-                    error=exc,
-                ),
-            ) from exc
-    return copy
+        return place_pre_upgrade_copy(
+            snapshot, path, copied.digest, approved.identity[2], copied
+        ).path

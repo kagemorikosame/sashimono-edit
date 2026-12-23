@@ -28,10 +28,12 @@ import argparse
 import contextlib
 import errno
 import functools
+import hashlib
 import json
 import os
 import stat
 import sys
+import tempfile
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from enum import IntEnum
@@ -59,24 +61,28 @@ from sashimono.core.io.atomic import (
     CopiedOut,
     Expected,
     TargetChangedError,
-    copy_atomic,
     describe_waiting,
     expect_now,
     write_atomic,
 )
 from sashimono.core.io.bounded import read_bounded
 from sashimono.core.io.locks import HeldLock, hold_new, others_holding
-from sashimono.core.io.pre_upgrade import keep_pre_upgrade_of_approved
+from sashimono.core.io.pre_upgrade import (
+    PlacedCopy,
+    keep_pre_upgrade_of_approved,
+    place_pre_upgrade_copy,
+    withdraw_pre_upgrade_copy,
+)
 from sashimono.core.io.recovery import project_presence_dir, restore_unplaced, unplaced
 from sashimono.core.io.serialize import (
     FORMAT_VERSION,
     LEGACY_SUFFIXES,
-    PRE_UPGRADE_SUFFIX,
+    PROJECT_SIZE_LIMIT,
     SUFFIX,
     ProjectFileError,
-    checked_older_format,
     json_text,
     load_project,
+    older_format_in,
     project_version,
     save_project,
 )
@@ -421,7 +427,7 @@ def _plan_target_checked(raw: Path, *, overwrite: bool, dry_run: bool) -> _Targe
     return target
 
 
-def _keep_pre_upgrade_of_link(path: Path, expect: Expected, writing: int) -> None:
+def _keep_pre_upgrade_of_link(path: Path, expect: Expected, writing: int) -> PlacedCopy | None:
     """書く先がリンクのとき、前の版で開ける写しを、リンクの行き先の中身から本体より先に取る
 
     --overwrite はリンクを辿らずにリンクごと替える（行き先のファイルには書かない） 許した物と
@@ -434,21 +440,29 @@ def _keep_pre_upgrade_of_link(path: Path, expect: Expected, writing: int) -> Non
     ファイルの権限のまま隣へ置くと絞りが外れるので、写しは持ち主の読み書きだけにする（持ち主は
     行き先を読めた自分なので広げない） Windows は写しが置く所のフォルダのアクセス制御を受け継ぎ、
     権限を絞れないので、写しを作らずに断る（#652 の ``pre_upgrade._snapshot_of`` と同じ振る舞い）
-    写す前に版を照らすので、版を上げない上書きでは何も読み写ししない 一番低い版で書く時は、
-    行き先を読めなくても前のように写さずに置き換える
+    版は 1 度だけ読んだ中身で照らし、写すのも同じ中身にする 名前で読み直すと、照らした物と
+    写した物が違いうる 版を上げない上書きでは何も写さない 一番低い版で書く時は、行き先を
+    読めなくても前のように写さずに置き換える
+
+    置き方は通常の道と同じ（:func:`place_pre_upgrade_copy`） 人が残していた ``.bak`` を上書き
+    せず、別の中身なら新しい名前へ置く 置いた写しを返す（要らなければ ``None``） 本体の保存が
+    断られたら、呼ぶ側が今回置いた写しを片付ける
     """
     if expect_now(path).identity != expect.identity:
         raise TargetChangedError(f"許した後に書く先が変わったので写しません: {path}")
     try:
-        older = checked_older_format(path, writing)
+        with path.open("rb") as reader:
+            status = os.fstat(reader.fileno())
+            raw = read_bounded(reader, PROJECT_SIZE_LIMIT)
+        older = older_format_in(raw, writing, path, PROJECT_SIZE_LIMIT)
     except FileNotFoundError:
-        return
+        return None
     except OSError:
         if writing <= FORMAT_VERSION:
-            return
+            return None
         raise
     if not older:
-        return
+        return None
     target = path.resolve(strict=True)
     elsewhere = target.parent != path.parent.resolve(strict=True)
     if elsewhere and os.name == "nt":
@@ -457,13 +471,28 @@ def _keep_pre_upgrade_of_link(path: Path, expect: Expected, writing: int) -> Non
             "リンクの指す先が別のフォルダにあり、前の版で開ける写しを読める人を元と同じに"
             f"絞れません: {target}",
         )
-    status = target.stat()
     # 同じフォルダなら元の権限（持ち主やグループが違えば持ち主だけ :func:`placed_mode`）
     mode = stat.S_IFREG | 0o600 if elsewhere else status.st_mode
     origin = CopiedOut(b"", mode, status.st_uid, status.st_gid)
-    copy = path.with_name(path.name + PRE_UPGRADE_SUFFIX)
-    # 新しく作った仮のファイルへ写して名前を付け替える（写しの名前のリンクの先へは書かない）
-    copy_atomic(path, copy, keep_stat=True, origin=origin)
+    with tempfile.TemporaryDirectory(
+        prefix="sashimono-before-", ignore_cleanup_errors=True
+    ) as scratch:
+        # 読んだ中身を使い捨ての所へ置き、そこから隣へ写す 時刻は元の作品の物にする（写しの
+        # 時刻は前の版の作品がいつの物かを人が見分ける手がかり）
+        snapshot = Path(scratch) / path.name
+        snapshot.write_bytes(raw)
+        os.utime(snapshot, ns=(status.st_atime_ns, status.st_mtime_ns))
+        return place_pre_upgrade_copy(
+            snapshot, path, hashlib.sha256(raw).digest(), len(raw), origin
+        )
+
+
+def _unchanged(path: Path, expect: Expected) -> bool:
+    """書く先が覚えた身元のままか 確かめられなければ偽（変わったかもしれない物として扱う）"""
+    try:
+        return expect_now(path).identity == expect.identity
+    except OSError:
+        return False
 
 
 def _write(host: HeadlessHost, target: _Target) -> None:
@@ -474,9 +503,10 @@ def _write(host: HeadlessHost, target: _Target) -> None:
     # 戻した人が開ける写しの無いまま上書きを済ませる 書く版で比べるので、11 の作品に fill の
     # 効き方を足して 12 で書くときも取る（#593）
     writing = project_version(host.document.project)
+    placed: PlacedCopy | None = None
     try:
         if target.path.is_symlink():
-            _keep_pre_upgrade_of_link(target.path, expect, writing)
+            placed = _keep_pre_upgrade_of_link(target.path, expect, writing)
         else:
             keep_pre_upgrade_of_approved(target.path, expect, writing=writing, strict=False)
     except TargetChangedError as exc:
@@ -488,10 +518,19 @@ def _write(host: HeadlessHost, target: _Target) -> None:
         ) from exc
     try:
         save_project(host.document.project, target.path, expect=expect)
-    except TargetChangedError as exc:
-        raise RefusalError(f"読んだ後に書く先が変わったので書きませんでした: {exc}") from exc
-    except OSError as exc:
-        raise InputError(f"保存できませんでした: {target.path} ({exc})") from exc
+    except BaseException as exc:
+        # 本体を置けなければ、リンクの道で今回置いた写しを片付ける 本体は前の形式のままなので
+        # 写しは要らず、残すと断られるたびに人の知らない写しが隣に増えたように見える 前からあった
+        # .bak や同じ中身の写しには触らない（:func:`withdraw_pre_upgrade_copy`） 本体を置いた後の
+        # 照らしや片付けで断られた時は、書く先がもう前の物ではないので残す 片付けると、新しい
+        # 形式の本体だけが残り、前の版で開ける物を失う
+        if placed is not None and _unchanged(target.path, target.expect):
+            withdraw_pre_upgrade_copy(placed)
+        if isinstance(exc, TargetChangedError):
+            raise RefusalError(f"読んだ後に書く先が変わったので書きませんでした: {exc}") from exc
+        if isinstance(exc, OSError):
+            raise InputError(f"保存できませんでした: {target.path} ({exc})") from exc
+        raise
     target.tidied = expect
     if expect.kept:
         target.kept = expect.kept[-1]

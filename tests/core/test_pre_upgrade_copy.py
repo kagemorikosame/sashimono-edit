@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import stat
@@ -426,6 +427,65 @@ class TestTheCopyTakenBeforeAnAiSave:
         monkeypatch.setattr(pre_upgrade, "checked_older_format", cannot_read)
         with pin_folder(tmp_path.resolve()), pytest.raises(OSError, match="形式"):
             keep_pre_upgrade_of_approved(path, expect_now(path))
+        assert not copy.exists()
+
+
+class TestTheCopyIsWrittenThrough:
+    """写しは中身を書き切ってから名前を付け、断られた保存の後は自分の置いた物だけを片付ける"""
+
+    def _old(self, tmp_path: Path) -> tuple[Path, Path]:
+        path = tmp_path / "作品.sme"
+        _written(path, FORMAT_VERSION - 1)
+        return path, tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}"
+
+    @pytest.mark.parametrize("taken", [False, True])
+    def test_the_copy_is_synced_before_it_is_named(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, taken: bool
+    ) -> None:
+        # 壊れると、本体を置いた直後に電源が落ちたとき、名前だけあって中身の無い写しと新しい
+        # 形式の本体が残り、前の版で開ける物が無くなる .bak と新しい名前の両方を見る
+        path, copy = self._old(tmp_path)
+        if taken:
+            copy.write_text("前の控え", encoding="utf-8")
+        asked: list[bool] = []
+        real = atomic.copy_atomic
+
+        def recording(*args: Any, **options: Any) -> os.stat_result:
+            asked.append(bool(options.get("durable")))
+            return real(*args, **options)
+
+        monkeypatch.setattr(pre_upgrade, "copy_atomic", recording)
+        monkeypatch.setattr(atomic, "copy_atomic", recording)
+        with pin_folder(tmp_path.resolve()):
+            placed = keep_pre_upgrade_of_approved(path, expect_now(path))
+        assert placed is not None and placed.exists()
+        assert asked and all(asked)
+
+    def test_withdrawing_removes_only_what_was_placed(self, tmp_path: Path) -> None:
+        # 壊れると、本体の保存が断られた後の片付けで、置いた後に別の物へ替わった名前や、前から
+        # あった同じ中身の写しまで消し、人の写しを失う
+        path, copy = self._old(tmp_path)
+        source = tmp_path / "使い捨て.sme"
+        source.write_bytes(path.read_bytes())
+        digest = hashlib.sha256(source.read_bytes()).digest()
+        origin = CopiedOut(digest, source.stat().st_mode)
+        size = source.stat().st_size
+        placed = pre_upgrade.place_pre_upgrade_copy(source, path, digest, size, origin)
+        assert placed.path == copy and placed.placed is not None
+        reused = pre_upgrade.place_pre_upgrade_copy(source, path, digest, size, origin)
+        assert reused == pre_upgrade.PlacedCopy(copy, None)
+        pre_upgrade.withdraw_pre_upgrade_copy(reused)
+        assert copy.exists()
+        # 置いた物が残っている間に別の物を作って差し替える 先に消してから作ると、消した番号を
+        # 使い回して同じ身元に見えることがある（Linux）
+        other = tmp_path / "別の物.txt"
+        other.write_text("別の物", encoding="utf-8")
+        other.replace(copy)
+        pre_upgrade.withdraw_pre_upgrade_copy(placed)
+        assert copy.read_text(encoding="utf-8") == "別の物"
+        copy.unlink()
+        placed = pre_upgrade.place_pre_upgrade_copy(source, path, digest, size, origin)
+        pre_upgrade.withdraw_pre_upgrade_copy(placed)
         assert not copy.exists()
 
 
