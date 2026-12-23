@@ -758,7 +758,7 @@ class TestTheTargetChangingAfterApproval:
         old_format = json.dumps({"format": "sashimono-project", "version": FORMAT_VERSION - 1})
         project_file.write_text(old_format, encoding="utf-8")
         window._preferences = replace(window._preferences, backup=False)
-        real = main_window.keep_pre_upgrade_of_approved
+        real = pre_upgrade_module.keep_pre_upgrade_of_approved
         meanwhile = json.dumps(
             {"format": "sashimono-project", "version": FORMAT_VERSION - 1, "name": "別の窓"}
         )
