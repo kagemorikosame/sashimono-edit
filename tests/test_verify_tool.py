@@ -298,6 +298,7 @@ class TestAMissingSummary:
         monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
+        """集計の行が無い回は終了コード 0 でも落ちた扱い 通ったと数えると止まった回を見落とす"""
         assert self._run(verify, monkeypatch, 0, "....  [100%]\n") == 1
         assert "集計の行が無い（終了コード 0）" in capsys.readouterr().err
 
@@ -314,6 +315,7 @@ class TestAMissingSummary:
     def test_a_run_with_the_summary_is_read_by_its_exit_code(
         self, verify: ModuleType, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        """集計の行がある回は今までどおり終了コードで決める 変えると通った回まで落ちる"""
         assert self._run(verify, monkeypatch, 0, "..\n2 passed in 0.10s\n") == 0
         assert self._run(verify, monkeypatch, 1, "F.\n1 failed, 1 passed in 0.10s\n") == 1
 
