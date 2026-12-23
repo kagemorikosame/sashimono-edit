@@ -436,7 +436,10 @@ def _copy_left(copy: Path | None) -> str:
 
 def _write(host: HeadlessHost, target: _Target) -> None:
     """画面の保存と同じ書き方（書いてから名前を付ける）で書く 前の作品は横に残す"""
-    expect = Expected(target.expect.identity, keep=KEPT_GENERATIONS)
+    # 上書きを確かめた時のフォルダの身元も持ち回る 写しを置く所と本体を置く所の両方で照らし、
+    # 確かめた後に親の行き先を替えられていれば断る（落とすと、別のフォルダへ写しや本体を置く
+    # PR #646 の CodeRabbit の講評と同じ）
+    expect = Expected(target.expect.identity, keep=KEPT_GENERATIONS, folder=target.expect.folder)
     writing = project_version(host.document.project)
     # 写しが要るかは「既にある作品の版 < 書く版」で決める（10 を 11 で上書きするときも同じ）
     # 要るときは前の版で開ける写しを本体を置く前に取り（画面と AI の保存と同じ）、取れなければ

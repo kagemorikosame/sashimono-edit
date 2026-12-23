@@ -26,10 +26,11 @@ from sashimono.cli import commands
 from sashimono.cli import host as host_module
 from sashimono.cli.commands import Context, Exit, Outcome, execute, main, refusal_for
 from sashimono.cli.host import HEADLESS_REFUSAL
-from sashimono.core.io import atomic, serialize
+from sashimono.core.io import atomic, pre_upgrade, serialize
 from sashimono.core.io.locks import hold_new
 from sashimono.core.io.recovery import project_presence_dir
 from sashimono.core.io.serialize import load_project
+from sashimono.core.model import Project
 from sashimono.core.timebase import FrameRate
 from sashimono.engine.cache.store import CacheStore
 from sashimono.engine.decode import probe_media
@@ -341,6 +342,32 @@ class TestNew:
         assert str(copy) in outcome.message
         assert link.is_symlink()
         assert real.read_bytes() == before
+
+    def test_the_copy_and_the_save_are_bound_to_the_checked_folder(
+        self, cli: Run, work: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 写しを置く所も本体を置く所も、上書きを確かめた時のフォルダの身元で照らす 壊れると、
+        # 確かめた後に親の行き先を替えられた時、別のフォルダへ写しや本体を置く（#646 と同じ）
+        path = work / "十.sme"
+        path.write_bytes(json.dumps({"format": "sashimono-project", "version": 10}).encode())
+        folders: list[tuple[str, tuple[int, int] | None]] = []
+        real_keep = pre_upgrade.keep_pre_upgrade_of_approved
+        real_save = serialize.save_project
+
+        def keeping(target: Path, approved: atomic.Expected, *, writing: int) -> Path | None:
+            folders.append(("写し", approved.folder))
+            return real_keep(target, approved, writing=writing)
+
+        def saving(project: Project, target: Path, *, expect: atomic.Expected) -> None:
+            folders.append(("本体", expect.folder))
+            real_save(project, target, expect=expect)
+
+        monkeypatch.setattr(commands, "keep_pre_upgrade_of_approved", keeping)
+        monkeypatch.setattr(commands, "save_project", saving)
+        outcome = cli("new", path, "--overwrite")
+        assert outcome.status == "ok", outcome.message
+        assert [kind for kind, _ in folders] == ["写し", "本体"]
+        assert all(folder is not None for _, folder in folders)
 
     def test_a_dry_run_writes_nothing(self, cli: Run, work: Path) -> None:
         # 試しに打っただけでファイルができると、次の本番の new が上書きで断られる
