@@ -167,14 +167,16 @@ def _snapshot_of(path: Path, approved: Expected, snapshot: Path, read: _Read) ->
     assert approved.identity is not None
     if read.target is None:
         return copy_out_of_folder(
-            path, snapshot, identity=approved.identity, limit=PROJECT_SIZE_LIMIT
+            path, snapshot, identity=approved.identity, limit=PROJECT_SIZE_LIMIT, with_access=True
         )
     target = read.target
     # 権限を絞るかは、写すのと同じ解いた行き先で決める ここでリンクを読み直すと、その間だけ同じ
     # フォルダの囮へ差し替えて戻されたとき、絞るべき写しを元の権限のまま置く（#652 の
     # CodeRabbit の指摘 #646 も同じ所を直した） Windows は読める人を元と同じに絞れないので断る
     elsewhere = target_elsewhere(path, target)
-    copied = copy_out_of_folder(target, snapshot, identity=read.pointed, limit=PROJECT_SIZE_LIMIT)
+    copied = copy_out_of_folder(
+        target, snapshot, identity=read.pointed, limit=PROJECT_SIZE_LIMIT, with_access=True
+    )
     # 写している間にリンクを付け替えられていれば、許していない物の写しになる
     if not _is_approved_link(path, approved) or path.resolve(strict=True) != target:
         raise TargetChangedError(f"許した後にリンクが変わったので写しません: {path}")

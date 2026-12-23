@@ -443,6 +443,124 @@ class TestTheVersionBeingWritten:
         plain = keep_pre_upgrade_copy(path, writing=NEWEST_FORMAT_VERSION)
         assert plain is not None and plain != bak
 
+    def test_a_narrower_copy_with_the_same_content_is_not_reused(self, tmp_path: Path) -> None:
+        """同じ中身でも、新しく作る写しより読める人が狭い写しも使い回さず、新しい名前で作る
+
+        使い回すと、保存する人には読めても前の版で戻す人（グループの人）には読めない写しを案内し、
+        新しい写しを作らずに本体を上げるので、戻す人は元の作品も写しも開けない（#646 と同じ）
+        """
+        if sys.platform == "win32":
+            pytest.skip("POSIX の権限の話")
+        path = tmp_path / "作品.sme"
+        text = _written(path, FORMAT_VERSION - 1)
+        path.chmod(0o644)
+        bak = tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}"
+        bak.write_text(text, encoding="utf-8")
+        bak.chmod(0o600)
+        with pin_folder(tmp_path.resolve()):
+            placed = keep_pre_upgrade_of_approved(path, expect_now(path))
+        assert placed is not None and placed != bak
+        assert stat.S_IMODE(placed.stat().st_mode) == 0o644
+        assert stat.S_IMODE(bak.stat().st_mode) == 0o600
+
+    def test_a_save_that_keeps_the_version_does_not_ask_for_access(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """版を上げない保存と世代の控えは、読める人（Windows のアクセス制御）を問い合わせない
+
+        問い合わせると、問い合わせを受けない所（SMB の一部など）で、写しの要らないいつもの保存や
+        控えまで止まる（#646 と同じ）
+        """
+
+        def refused(*_args: object) -> bytes:
+            raise OSError(50, "問い合わせを受けない")
+
+        path = tmp_path / "作品.sme"
+        _written(path, NEWEST_FORMAT_VERSION)
+        monkeypatch.setattr(native, "safe_io_read_access", refused)
+        assert keep_pre_upgrade_copy(path, writing=NEWEST_FORMAT_VERSION) is None
+        with pin_folder(tmp_path.resolve()):
+            assert (
+                keep_pre_upgrade_of_approved(path, expect_now(path), writing=NEWEST_FORMAT_VERSION)
+                is None
+            )
+        copy_out_of_folder(path, tmp_path / "使い捨て.sme")
+
+    def test_access_that_cannot_be_read_stops_the_copy(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """写しが要る時にアクセス制御を読めなければ、写しを作らずに保存を断る
+
+        読めないのを「制限が無い」と読むと、Windows では置く所から広い読み取りを受け継いだ写しを
+        作り、絞っていた作品の前の中身を誰でも読める
+        """
+
+        def refused(*_args: object) -> bytes:
+            raise PermissionError(5, "読めない")
+
+        path = tmp_path / "作品.sme"
+        _written(path, FORMAT_VERSION - 1)
+        monkeypatch.setattr(native, "safe_io_read_access", refused)
+        with pytest.raises(OSError):
+            keep_pre_upgrade_copy(path, writing=NEWEST_FORMAT_VERSION)
+        with pin_folder(tmp_path.resolve()), pytest.raises(OSError):
+            keep_pre_upgrade_of_approved(path, expect_now(path), writing=NEWEST_FORMAT_VERSION)
+        assert sorted(found.name for found in tmp_path.iterdir()) == ["作品.sme"]
+
+    def test_the_scratch_file_has_the_readers_of_the_original_from_the_start(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Windows の写しの仮のファイルは、作った時から元の作品のアクセス制御を持つ
+
+        作った後に絞ると、絞る前に開かれたハンドルで、後から書いた前の作品の中身を読まれる
+        （Windows は許しをハンドルを開く時に決める #646 と同じ）
+        """
+        if sys.platform != "win32":
+            pytest.skip("Windows のアクセス制御の話")
+        from sashimono.core.io import folder_pin
+
+        path = self._restricted(tmp_path / "作品.sme")
+        with path.open("rb") as reader:
+            wanted = native.safe_io_read_access(reader.fileno())
+        assert wanted is not None, "アクセス制御を読めなかった"
+        seen: list[bytes | None] = []
+        real_create = folder_pin.Folder.create
+
+        def watching(self: Any, name: str, **options: Any) -> Any:
+            handle = real_create(self, name, **options)
+            if options.get("private"):
+                with (self.path / name).open("rb") as made:
+                    seen.append(native.safe_io_read_access(made.fileno()))
+            return handle
+
+        monkeypatch.setattr(folder_pin.Folder, "create", watching)
+        assert keep_pre_upgrade_copy(path, writing=NEWEST_FORMAT_VERSION) is not None
+        assert seen
+        for found in seen:
+            assert found is not None
+            assert atomic._access_entries(found) == atomic._access_entries(wanted)
+
+    @staticmethod
+    def _restricted(project: Path) -> Path:
+        """11 の作品を書き、親から受け継がず今のユーザーだけに許す（自分だけ読める作品）"""
+        import subprocess
+
+        user = os.environ.get("USERNAME")
+        if not user:
+            pytest.skip("今のユーザーの名前が分からない")
+        _written(project, FORMAT_VERSION - 1)
+        # 変えられなければ試験を落とす 飛ばすと、絞れない機械で写しの許しを見ないまま通る
+        subprocess.run(
+            ["icacls", str(project), "/inheritance:r", "/grant:r", f"{user}:F"],
+            capture_output=True,
+            check=True,
+        )
+        shown = subprocess.run(
+            ["icacls", str(project)], capture_output=True, text=True, encoding="mbcs", check=True
+        )
+        assert shown.stdout.strip(), "アクセス制御を読めなかった"
+        return project
+
     def test_the_copy_keeps_the_readers_of_the_original_on_windows(self, tmp_path: Path) -> None:
         """Windows の前の版で開ける写しは、元の作品のアクセス制御（読める人）をそのまま持つ
 
@@ -451,27 +569,12 @@ class TestTheVersionBeingWritten:
         """
         if sys.platform != "win32":
             pytest.skip("Windows のアクセス制御の話")
-        import subprocess
-
-        user = os.environ.get("USERNAME")
-        if not user:
-            pytest.skip("今のユーザーの名前が分からない")
-        path = tmp_path / "作品.sme"
-        screen = tmp_path / "画面.sme"
-        for project in (path, screen):
-            _written(project, FORMAT_VERSION - 1)
-            # 親から受け継がず、今のユーザーだけに許す（自分だけ読める作品）
-            done = subprocess.run(
-                ["icacls", str(project), "/inheritance:r", "/grant:r", f"{user}:F"],
-                capture_output=True,
-                check=False,
-            )
-            if done.returncode != 0:
-                pytest.skip("アクセス制御を変えられない")
+        path = self._restricted(tmp_path / "作品.sme")
+        screen = self._restricted(tmp_path / "画面.sme")
         with path.open("rb") as reader:
             wanted = native.safe_io_read_access(reader.fileno())
-        if wanted is None:
-            pytest.skip("アクセス制御の無いファイルシステム")
+        # 読めなければ落とす 飛ばすと、許しを比べないまま通る
+        assert wanted is not None, "アクセス制御を読めなかった"
         with pin_folder(tmp_path.resolve()):
             approved = keep_pre_upgrade_of_approved(path, expect_now(path))
         plain = keep_pre_upgrade_copy(screen, writing=NEWEST_FORMAT_VERSION)

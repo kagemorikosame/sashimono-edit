@@ -1523,8 +1523,11 @@ def keep_pre_upgrade_copy(
         with open_regular(target) as reader:
             status = os.fstat(reader.fileno())
             raw = read_bounded(reader, PROJECT_SIZE_LIMIT)
+            older = older_format_in(raw, origin, writing)
             # 読んだのと同じ手から読める人も覚える（Windows のアクセス制御 ほかの OS は None）
-            access = native.safe_io_read_access(reader.fileno())
+            # 問い合わせるのは版を上げて写しが要る時だけ いつも問い合わせると、アクセス制御の
+            # 問い合わせを受けない所（SMB の一部など）で、写しの要らない保存まで止まる（#646 と同じ）
+            access = native.safe_io_read_access(reader.fileno()) if older else None
     except FileNotFoundError:
         # 新しく保存する先・行き先の無いリンク 上書きする物が無いので写しは要らない 置く前に
         # 行き先が現れていれば、本体の保存が断る（``expect.pointed``）
@@ -1539,7 +1542,7 @@ def keep_pre_upgrade_copy(
             expect.pointed[:] = [found]
         elif source is None and found != expect.identity:
             raise TargetChangedError(f"確かめた後に書く先が変わったので保存しません: {path}")
-    if not older_format_in(raw, origin, writing):
+    if not older:
         return None
     # 書く先が別のフォルダを指すリンクなら、承認付きの保存と同じく読める人を広げない
     elsewhere = linked and target_elsewhere(path, target)
