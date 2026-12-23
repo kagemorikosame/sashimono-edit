@@ -959,7 +959,8 @@ mod os {
             written: *const FileTime,
         ) -> i32;
         fn LocalFree(memory: *mut c_void) -> *mut c_void;
-        fn GetCurrentProcess() -> RawHandle;
+        // 戻りの型は memory.rs と ipc の宣言と合わせる（同じ関数を違う形で宣言すると clippy が断る）
+        fn GetCurrentProcess() -> *mut c_void;
     }
 
     #[link(name = "advapi32")]
@@ -1283,7 +1284,9 @@ mod os {
     pub fn current_owners() -> io::Result<Vec<Vec<u8>>> {
         let mut token: RawHandle = 0;
         // SAFETY: GetCurrentProcess は閉じなくてよい疑似ハンドル token は書ける場所
-        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        if unsafe { OpenProcessToken(GetCurrentProcess() as RawHandle, TOKEN_QUERY, &mut token) }
+            == 0
+        {
             return Err(io::Error::last_os_error());
         }
         let found = token_sids(token);

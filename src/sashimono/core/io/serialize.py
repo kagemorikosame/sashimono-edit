@@ -1575,11 +1575,18 @@ def resolve_link(path: Path, *, strict: bool = False) -> Path:
     Python 3.12 の :meth:`Path.resolve` は循環したリンクで ``RuntimeError`` を上げる（3.13 から
     ``OSError``） そのまま通すと、保存の所の ``OSError`` の受け止めを抜けて、断る理由を出さずに
     画面や CLI ごと落ちる（PR #646 の CodeRabbit の指摘）
+    3.13 からの解き方（``strict`` が偽）は、循環でも上げずに解けた所までを返す 返した物がまだ
+    リンクなら循環として断る Windows はリンクを辿らずに開く所（:meth:`Folder.open_read`）が
+    リンクそのもの（中身の無い物）を読むので、断らないと古い形式かを空の中身で決めてしまい、
+    写しを作らずにリンクを置き換える
     """
     try:
-        return path.resolve(strict=strict)
+        found = path.resolve(strict=strict)
     except RuntimeError as exc:
         raise OSError(errno.ELOOP, f"リンクが循環しています: {exc}", str(path)) from exc
+    if found.is_symlink():
+        raise OSError(errno.ELOOP, f"リンクが循環しています: {found}", str(path))
+    return found
 
 
 def target_elsewhere(link: Path, target: Path) -> bool:
