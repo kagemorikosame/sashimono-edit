@@ -1526,7 +1526,8 @@ def keep_pre_upgrade_copy(
             older = older_format_in(raw, origin, writing)
             # 読んだのと同じ手から読める人も覚える（Windows のアクセス制御 ほかの OS は None）
             # 問い合わせるのは版を上げて写しが要る時だけ いつも問い合わせると、アクセス制御の
-            # 問い合わせを受けない所（SMB の一部など）で、写しの要らない保存まで止まる（#646 と同じ）
+            # 問い合わせを受けない所（SMB の一部など）で、写しの要らない保存まで止まる
+            # （#646 と同じ）
             access = native.safe_io_read_access(reader.fileno()) if older else None
     except FileNotFoundError:
         # 新しく保存する先・行き先の無いリンク 上書きする物が無いので写しは要らない 置く前に
