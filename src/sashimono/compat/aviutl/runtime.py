@@ -15,6 +15,7 @@ from __future__ import annotations
 import ctypes
 import re
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -122,6 +123,16 @@ class Dropped:
     pairs: list[tuple[Any, Any]]
     #: 元の表のメタテーブル 無ければ ``None``
     metatable: Any
+    #: 同じ写しで写した表の組（元の表・受け取った側の写し） 同じ写しの記録どうしで 1 つを使う
+    #: 足し直す対やメタテーブルの中の表を、写し戻した先の表へ対応付けるのに使う 元の表のまま
+    #: 足すと、``t[t]`` のように自分を指すキーや、``__index`` が指す子の表が写し戻した表と
+    #: 食い違う
+    links: list[tuple[Any, Any]]
+
+    def remap(self, mapping: Callable[[Any], Any]) -> None:
+        """受け取った側の写しを ``mapping`` で置き換える（止まった欄を控えへ戻したとき）"""
+        self.copy = mapping(self.copy)
+        self.links[:] = [(original, mapping(copy)) for original, copy in self.links]
 
 
 #: 表の同じさで番号を引く関数を作る関数と、メタテーブルを通さずに読み書きする関数
@@ -766,7 +777,7 @@ class LuaScriptRuntime:
                     self.reset()
         return ScriptResult(draws=state.result(), state=state)
 
-    def copy_tables(self, values: list[Any]) -> list[Any] | None:
+    def copy_tables(self, values: list[Any], seens: list[Any] | None = None) -> list[Any] | None:
         """このランタイムの Lua の表を中身ごと写した並び ほかはそのまま（:data:`_RAW_RESTORE`）
 
         すべてを 1 つの覚えで写すので、2 つの値が同じ表を指していれば写しも同じ表を指す
@@ -776,10 +787,15 @@ class LuaScriptRuntime:
 
         途中で写せなかった（Lua のメモリや深さの上限）ら ``None`` 覚えには写しかけの表が
         残るので、そのまま続けると同じ表を指す後の値がその欠けた写しを受け取る
+
+        ``seens`` を渡すと、元の表から写しを引ける覚え（Lua の表）を足す 写しを options へ
+        戻したときに、元の表を指していた記録（:class:`Dropped`）を写しへ付け替えるため
         """
         copied = list(values)
         with self._lock:
             seen = self._lua.table()
+            if seens is not None:
+                seens.append(seen)
             for index, value in enumerate(values):
                 if not self._owns_table(value):
                     continue
@@ -813,13 +829,15 @@ class LuaScriptRuntime:
             memo: dict[int, Any] = {}
             numbering = source._numbering()
             found: list[Dropped] = []
+            links: list[tuple[Any, Any]] = []
             try:
                 adopted = [
-                    self._adopt(value, source, numbering, memo, found, 0) for value in values
+                    self._adopt(value, source, numbering, memo, found, links, 0) for value in values
                 ]
                 returned = [record for record in dropped if record.owner is self]
+                resolve = self._resolver(numbering, memo)
                 for record in returned:
-                    self._refill(record, numbering, memo)
+                    self._refill(record, numbering, memo, resolve)
             except Exception:
                 # 深さ（:class:`_TooDeepError`）や Lua のメモリの上限 欠けた写しは渡さない
                 return None
@@ -827,8 +845,50 @@ class LuaScriptRuntime:
         dropped.extend(found)
         return adopted
 
-    def _refill(self, record: Dropped, numbering: Any, memo: dict[int, Any]) -> None:
-        """前に落とした物を、写し戻した表へ足し直す 写し戻していない表なら何もしない"""
+    def _resolver(
+        self, numbering: Any, memo: dict[int, Any]
+    ) -> Callable[[Any, list[tuple[Any, Any]]], Any]:
+        """元の表を、いま写し戻した先の表へ引く関数 写し戻していない物は元のまま返す
+
+        元の表 → 前に写した写し（``links``） → いまの写しの覚え（``memo``）の順に引く
+        """
+        own = self._numbering()
+        tables: dict[int, dict[int, Any]] = {}
+
+        def resolve(value: Any, links: list[tuple[Any, Any]]) -> Any:
+            if self._lua_type(value) != "table":
+                return value
+            known = tables.get(id(links))
+            if known is None:
+                known = {own(original): copy for original, copy in links}
+                tables[id(links)] = known
+            try:
+                copy = known.get(own(value))
+            except Exception:
+                # このランタイムの表でない（足し直す物は元のランタイムの物だけのはず）
+                return value
+            if copy is None:
+                return value
+            try:
+                found = memo.get(numbering(copy))
+            except Exception:
+                # 写しがもうこのとき写したランタイムの物でない
+                return value
+            return value if found is None else found
+
+        return resolve
+
+    def _refill(
+        self,
+        record: Dropped,
+        numbering: Any,
+        memo: dict[int, Any],
+        resolve: Callable[[Any, list[tuple[Any, Any]]], Any],
+    ) -> None:
+        """前に落とした物を、写し戻した表へ足し直す 写し戻していない表なら何もしない
+
+        対のキーと値、メタテーブルの中の表は、写し戻した先の表へ付け替える
+        """
         try:
             number = numbering(record.copy)
         except Exception:
@@ -838,10 +898,33 @@ class LuaScriptRuntime:
         if target is None:
             return
         for key, item in record.pairs:
+            key = resolve(key, record.links)
             if self._raw_get(target, key) is None:
-                self._raw_set(target, key, item)
+                self._raw_set(target, key, resolve(item, record.links))
         if record.metatable is not None and self._get_metatable(target) is None:
-            self._set_metatable(target, record.metatable)
+            self._set_metatable(target, self._remapped_metatable(record, resolve))
+
+    def _remapped_metatable(
+        self, record: Dropped, resolve: Callable[[Any, list[tuple[Any, Any]]], Any]
+    ) -> Any:
+        """メタテーブルの中で写し戻した表を指す所を付け替えたメタテーブル
+
+        付け替える物が無ければ元のメタテーブルのまま（ほかの表と分け合うメタテーブルの同じさを
+        保つ） 付け替えるときは浅く写した新しい表にする 元を書き換えると、同じメタテーブルを
+        持つ写し戻していない表まで指す先が変わる 付け替えるのはメタテーブルの直下だけ
+        """
+        metatable = record.metatable
+        entries = [
+            (key, item, resolve(key, record.links), resolve(item, record.links))
+            for key, item in list(metatable.items())
+        ]
+        if all(key is moved and item is placed for key, item, moved, placed in entries):
+            return metatable
+        remapped = self._lua.table()
+        for _, _, moved, placed in entries:
+            self._raw_set(remapped, moved, placed)
+        self._set_metatable(remapped, self._get_metatable(metatable))
+        return remapped
 
     def _adopt(
         self,
@@ -850,6 +933,7 @@ class LuaScriptRuntime:
         numbering: Any,
         memo: dict[int, Any],
         found: list[Dropped],
+        links: list[tuple[Any, Any]],
         depth: int,
     ) -> Any:
         kind = self._lua_type(value)
@@ -872,17 +956,20 @@ class LuaScriptRuntime:
             raise _TooDeepError
         copy = self._lua.table()
         memo[number] = copy
+        links.append((value, copy))
         lost: list[tuple[Any, Any]] = []
         for key, item in list(value.items()):
-            moved = self._adopt(key, source, numbering, memo, found, depth + 1)
-            placed = self._adopt(item, source, numbering, memo, found, depth + 1)
+            moved = self._adopt(key, source, numbering, memo, found, links, depth + 1)
+            placed = self._adopt(item, source, numbering, memo, found, links, depth + 1)
             if moved is FOREIGN or placed is FOREIGN:
                 lost.append((key, item))
                 continue
             copy[moved] = placed
         metatable = source._get_metatable(value)
         if lost or metatable is not None:
-            found.append(Dropped(copy=copy, owner=source, pairs=lost, metatable=metatable))
+            found.append(
+                Dropped(copy=copy, owner=source, pairs=lost, metatable=metatable, links=links)
+            )
         return copy
 
     def holds_state(self, values: list[Any]) -> bool:

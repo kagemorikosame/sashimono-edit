@@ -357,5 +357,7 @@ class TestAMissingSummary:
             cwd=tmp_path,
             env=environment,
         )
+        # 子が正しく走り終えたうえで集計が無いことを見る 落ちて何も出さない回を数えない
+        assert doubled.returncode == 0, doubled.stderr
         # -qq では集計の行が消える（verify が -q を足してはいけない理由）
         assert "1 passed" not in doubled.stdout

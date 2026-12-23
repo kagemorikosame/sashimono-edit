@@ -14,6 +14,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Mapping
 from dataclasses import fields
+from functools import partial
 from typing import Any
 
 import numpy as np
@@ -124,6 +125,22 @@ def _restore(state: ObjectState, copied: dict[str, Any]) -> None:
         setattr(state, name, value)
 
 
+def _copied(table: Any, seens: list[Any]) -> Any:
+    """``table`` の控えの写し（:meth:`LuaScriptRuntime.copy_tables` の覚えで引く）
+
+    無ければ元のまま
+    """
+    for seen in seens:
+        try:
+            found = seen[table]
+        except Exception:
+            # 覚えと違うランタイムの表 lupa はランタイムをまたぐ表を断る
+            continue
+        if found is not None:
+            return found
+    return table
+
+
 def _held_images(state: ObjectState) -> list[np.ndarray]:
     """``state`` が持つ絵（記録の絵・いまの絵・バッファ）"""
     return [call.image for call in state.draws] + [state.image, *state.buffers.values()]
@@ -214,18 +231,22 @@ class ScriptStage:
             with field_lua_origin():
                 global_report.note_missing(FIELD_LUA_KEPT_STATE)
 
-    def _copy_options(self, options: dict[str, Any]) -> dict[str, Any] | None:
+    def _copy_options(
+        self, options: dict[str, Any], seens: list[Any] | None = None
+    ) -> dict[str, Any] | None:
         """Lua の表の値を、持ち主のランタイム（欄の Lua か配布スクリプト）で中身ごと写す
 
         ランタイムごとに options 全体を 1 度で写す 値ごとに写すと、2 つの名前で置いた同じ表が
         戻した後に別の表になる どこかで写せなければ ``None``（欠けた写しは使わない）
+        ``seens`` には、元の表から写しを引ける覚えをランタイムごとに足す
+        （:meth:`LuaScriptRuntime.copy_tables`）
         """
         keys = list(options)
         values = [options[key] for key in keys]
         for runtime in (self._field_lua(), self._runtime):
             # 前のランタイムが写した物は渡さない 写しはもう前のランタイムの表
             left = [index for index, value in enumerate(values) if value is options[keys[index]]]
-            copied = runtime.copy_tables([values[index] for index in left])
+            copied = runtime.copy_tables([values[index] for index in left], seens)
             if copied is None:
                 return None
             for index, value in zip(left, copied, strict=True):
@@ -244,7 +265,15 @@ class ScriptStage:
         """
         options = state.options
         keys = list(options)
-        other = self._runtime if runtime is self._field_runtime else self._field_lua()
+        if runtime is self._field_runtime:
+            other = self._runtime
+        elif self._field_runtime is None:
+            # 欄の Lua をまだ走らせていない 欄の Lua の物は options に無いので写す物も無い
+            # ここで欄の Lua のランタイムを作ると、欄の Lua を持たない作品まで、作れない環境で
+            # 配布スクリプトが走らなくなる
+            return {}
+        else:
+            other = self._field_runtime
         adopted = runtime.adopt_values([options[key] for key in keys], other, dropped)
         if adopted is None:
             return None
@@ -439,7 +468,9 @@ class ScriptStage:
                     # 欄に書いた Lua 置き場のスクリプトと同じく 1 つの obj を渡していく
                     # 走らせる前の obj を写しておく 途中で止まった（誤り・命令数の上限）ときに、
                     # 動かしかけた位置や積みかけた描画を後ろへ渡さず、前の状態のまま続ける
-                    before = _snapshot(state, self._copy_options)
+                    #: 控えの写しを元の表から引く覚え 止まって控えへ戻したときに使う
+                    seens: list[Any] = []
+                    before = _snapshot(state, partial(self._copy_options, seens=seens))
                     if before is None:
                         # 控えが無いまま走らせると、止まったときに書きかけを戻せない 走らせずに
                         # 止まった欄と同じく扱う
@@ -466,6 +497,11 @@ class ScriptStage:
                     if result.failed:
                         dropped_images = [call.image for call in state.draws]
                         _restore(state, before)
+                        # options は控えの写しに替わった 落とした物の記録が指す表も写しへ
+                        # 付け替える 元の表のままだと、写し戻すときに対応する表が見つからず、
+                        # 配布スクリプトが置いた関数を足し直せない
+                        for record in dropped:
+                            record.remap(partial(_copied, seens=seens))
                         # 戻して手放した描画の絵は持つ量から外す 戻した後も持つ絵は外さない
                         release_pixels(dropped_images, _held_images(state))
                         failed.append(effect)

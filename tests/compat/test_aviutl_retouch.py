@@ -3119,3 +3119,96 @@ class TestReviewedFourteenth:
         monkeypatch.setattr(objapi, "MAX_HANDED_PIXEL_BYTES", 600)
         calls = _field_draws("obj.draw()", 'obj.draw()\nerror("止める")', _DRAW_TWICE)
         assert len(calls) == 2
+
+
+def _scripted(catalog: Any, name: str, source: str) -> Effect:
+    """``catalog`` に足した配布スクリプト ``source`` の効果"""
+    entry = catalog.add_text(f"aviutl:試験/{name}.anm:0", source)
+    return Effect(kind=entry.identifier, params={})
+
+
+class TestReviewedFifteenth:
+    """PR #649 の 15 回目のレビュー"""
+
+    def test_a_table_keyed_by_itself_keeps_its_function(self) -> None:
+        """``t[t]`` に置いた関数は、欄の Lua を挟んでも写し戻した ``t`` のキーで引ける
+
+        足し直す対のキーを元の表のまま入れたので、写し戻した ``t`` では ``t[t]`` が nil になった
+        """
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+
+        catalog = ScriptCatalog(roots=())
+        put = _scripted(
+            catalog,
+            "自分をキーにする",
+            'local t = {}\nt[t] = function() return 7 end\nobj.setoption("saved", t)',
+        )
+        call = _scripted(
+            catalog, "自分のキーで引く", 'local t = obj.getoption("saved")\nobj.ox = t[t]()'
+        )
+        assert _staged(put, _field(""), call, catalog=catalog).x == 7
+
+    def test_a_metatable_follows_the_changed_child(self) -> None:
+        """``__index`` が指す子の表も写し戻した子へ付け替える 欄の Lua が子を書き換えても、
+        じかに読んだ値と継承で読んだ値が同じになる 関数のメタメソッドも戻る
+
+        元のメタテーブルのまま付け直したので、``__index`` だけが書き換える前の子を指した
+        """
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+
+        catalog = ScriptCatalog(roots=())
+        put = _scripted(
+            catalog,
+            "子を継ぐ",
+            "local c = {v = 1}\n"
+            "local t = setmetatable({child = c}, {__index = c, __call = function() return 4 end})\n"
+            'obj.setoption("saved", t)',
+        )
+        call = _scripted(
+            catalog,
+            "継いだ値を読む",
+            'local t = obj.getoption("saved")\n'
+            "if t.v == t.child.v then obj.ox = t.v end\nobj.oy = t()",
+        )
+        changed = _field('obj.getoption("saved").child.v = 9')
+        result = _staged(put, changed, call, catalog=catalog)
+        assert (result.x, result.y) == (9, 4)
+
+    def test_functions_come_back_after_a_stopped_field_lua(self) -> None:
+        """止まった欄の Lua を控えへ戻した後も、表の中の関数は後ろの配布スクリプトへ戻る
+
+        控えの写しへ戻しても落とした物の記録が元の表を指したままで、足し直せなかった
+        """
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+
+        catalog = ScriptCatalog(roots=())
+        put = _scripted(
+            catalog,
+            "関数の表",
+            'obj.setoption("saved", {g = function() return 40 end, x = 2})',
+        )
+        call = _scripted(
+            catalog, "関数を呼ぶ", 'local t = obj.getoption("saved")\nobj.ox = t.g() + t.x'
+        )
+        stopped = _field('obj.getoption("saved").x = 5\nerror("止める")')
+        assert _staged(put, _field(""), stopped, call, catalog=catalog).x == 42
+
+    def test_scripts_run_without_making_the_field_lua_runtime(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """欄の Lua を持たない作品では欄の Lua のランタイムを作らない 作れない環境でも
+        配布スクリプトは前のように走る
+
+        受け渡し元を選ぶ所で作っていたので、作るのに失敗すると配布スクリプトまで描けなかった
+        """
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+        from sashimono.engine.render.scripts import ScriptStage
+
+        def refuse(self: ScriptStage) -> None:
+            raise RuntimeError("欄の Lua のランタイムを作れない")
+
+        monkeypatch.setattr(ScriptStage, "_field_lua", refuse)
+        catalog = ScriptCatalog(roots=())
+        put = _scripted(catalog, "置く", 'obj.setoption("saved", {x = 3})')
+        call = _scripted(catalog, "読む", 'obj.ox = obj.getoption("saved").x')
+        assert _staged(put, call, catalog=catalog).x == 3
