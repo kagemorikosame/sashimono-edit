@@ -266,6 +266,11 @@ mod os {
         Ok(None)
     }
 
+    /// 持ち主は uid で照らすので、アクセス制御の持ち主（SID）は持たない
+    pub fn current_owners() -> io::Result<Vec<Vec<u8>>> {
+        Ok(Vec::new())
+    }
+
     fn spec(nanoseconds: i64) -> libc::timespec {
         libc::timespec {
             tv_sec: nanoseconds.div_euclid(1_000_000_000) as libc::time_t,
@@ -838,7 +843,11 @@ mod os {
     const GENERIC_WRITE: u32 = 0x4000_0000;
     const DELETE: u32 = 0x0001_0000;
     const SE_FILE_OBJECT: i32 = 1;
+    const OWNER_SECURITY_INFORMATION: u32 = 0x1;
     const DACL_SECURITY_INFORMATION: u32 = 0x4;
+    const TOKEN_QUERY: u32 = 0x8;
+    const TOKEN_USER_CLASS: i32 = 1;
+    const TOKEN_OWNER_CLASS: i32 = 4;
     const SE_DACL_PROTECTED: u16 = 0x1000;
     const SECURITY_DESCRIPTOR_REVISION: u32 = 1;
     const ERROR_INVALID_FUNCTION: u32 = 1;
@@ -933,6 +942,7 @@ mod os {
             template: RawHandle,
         ) -> RawHandle;
         fn CloseHandle(handle: RawHandle) -> i32;
+        fn GetCurrentProcess() -> *mut c_void;
         fn GetFinalPathNameByHandleW(
             handle: RawHandle,
             buffer: *mut u16,
@@ -973,6 +983,16 @@ mod os {
         ) -> i32;
         fn SetSecurityDescriptorControl(descriptor: *mut c_void, mask: u16, bits: u16) -> i32;
         fn GetSecurityDescriptorLength(descriptor: *const c_void) -> u32;
+        fn OpenProcessToken(process: RawHandle, access: u32, token: *mut RawHandle) -> i32;
+        fn GetTokenInformation(
+            token: RawHandle,
+            class: i32,
+            information: *mut c_void,
+            length: u32,
+            returned: *mut u32,
+        ) -> i32;
+        fn IsValidSid(sid: *const c_void) -> i32;
+        fn GetLengthSid(sid: *const c_void) -> u32;
         fn IsValidSecurityDescriptor(descriptor: *const c_void) -> i32;
         fn GetSecurityDescriptorDacl(
             descriptor: *const c_void,
@@ -1211,8 +1231,11 @@ mod os {
         )
     }
 
-    /// 開いたファイルのアクセス制御（DACL だけの自己相対の記述子）を読む 読むのは開いた
+    /// 開いたファイルのアクセス制御（持ち主と DACL の自己相対の記述子）を読む 読むのは開いた
     /// ハンドルからで、名前は通さない（読んだ物と写す中身が同じファイルの物になる）
+    /// 持ち主も読むのは、前の版で開ける写しを使い回す前に持ち主を照らすため 持ち主は DACL に
+    /// かかわらず許しを書き換えられるので、別の人が持つ写しを使い回すと、その人が後から写しを
+    /// 書き換えられる（PR #646 の CodeRabbit の指摘） 写しを作る時に持たせるのは DACL だけ
     /// 制限が無い物は None 読む所がアクセス制御を持たない（FAT・exFAT は DACL の無い記述子を
     /// 返し、問い合わせ自体を受けないファイルシステムは「対応しない」で断る）か、誰でも何でも
     /// できる空の DACL の時で、どちらも写す物が無い（写しは置く所から受け継ぐ方が広くならない）
@@ -1227,7 +1250,7 @@ mod os {
             GetSecurityInfo(
                 descriptor,
                 SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION,
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
                 &mut dacl,
@@ -1252,6 +1275,58 @@ mod os {
             return Ok(None);
         }
         Ok(Some(bytes))
+    }
+
+    /// 今の利用者の SID と、新しく作る物に付く既定の持ち主の SID（管理者として動かすと
+    /// Administrators になる）を読む 自分が作った写しの持ち主はこのどちらか 前の版で開ける
+    /// 写しを使い回す前に、写しの持ち主をこれと照らす
+    pub fn current_owners() -> io::Result<Vec<Vec<u8>>> {
+        let mut token: RawHandle = 0;
+        // SAFETY: token は書ける場所 GetCurrentProcess は閉じなくてよい疑似ハンドル
+        if unsafe { OpenProcessToken(GetCurrentProcess() as RawHandle, TOKEN_QUERY, &mut token) }
+            == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let read = |class: i32| -> io::Result<Vec<u8>> {
+            let mut wanted = 0u32;
+            // SAFETY: 大きさを問うだけ（入れ物は null で 0 バイト）
+            unsafe { GetTokenInformation(token, class, std::ptr::null_mut(), 0, &mut wanted) };
+            if wanted == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // 中の SID を指す位置は揃えを前提にするので、揃えた入れ物へ受ける
+            let mut buffer = vec![0u64; (wanted as usize).div_ceil(8)];
+            // SAFETY: buffer は wanted バイト以上の書ける場所
+            if unsafe {
+                GetTokenInformation(
+                    token,
+                    class,
+                    buffer.as_mut_ptr() as *mut c_void,
+                    wanted,
+                    &mut wanted,
+                )
+            } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            // TOKEN_USER と TOKEN_OWNER はどちらも先頭が SID を指す位置
+            // SAFETY: 先頭は GetTokenInformation が入れた、buffer の中の SID を指す位置
+            let sid = unsafe { *(buffer.as_ptr() as *const *const c_void) };
+            // SAFETY: sid は buffer の中を指す 形を確かめてから長さの分だけ写す
+            unsafe {
+                if sid.is_null() || IsValidSid(sid) == 0 {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "SID の形が違う"));
+                }
+                let length = GetLengthSid(sid) as usize;
+                Ok(std::slice::from_raw_parts(sid as *const u8, length).to_vec())
+            }
+        };
+        let found =
+            read(TOKEN_USER_CLASS).and_then(|user| Ok(vec![user, read(TOKEN_OWNER_CLASS)?]));
+        // SAFETY: token は OpenProcessToken が開いた物
+        unsafe { CloseHandle(token) };
+        found
     }
 
     /// 時刻を、作ったハンドルへ合わせる 名前で合わせない理由は Linux と同じ 同じハンドルで
@@ -1623,6 +1698,13 @@ fn safe_io_read_access(py: Python<'_>, descriptor: i64) -> PyResult<Option<Vec<u
         .map_err(|error| os_error(error, Path::new(&format!("<記述子 {descriptor}>"))))
 }
 
+/// 自分が作る物に付く持ち主の SID（Windows 今の利用者と既定の持ち主） ほかの OS は空
+/// 前の版で開ける写しを使い回す前に、写しの持ち主を照らすため
+#[pyfunction]
+fn safe_io_current_owners() -> PyResult<Vec<Vec<u8>>> {
+    os::current_owners().map_err(|error| PyOSError::new_err(error.to_string()))
+}
+
 #[cfg(unix)]
 fn handle_of(_py: Python<'_>, descriptor: i64) -> PyResult<i64> {
     Ok(descriptor)
@@ -1775,6 +1857,7 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(safe_io_open_read, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_set_stat, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_read_access, module)?)?;
+    module.add_function(wrap_pyfunction!(safe_io_current_owners, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_rename, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_unlink, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_stat, module)?)?;

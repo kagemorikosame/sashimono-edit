@@ -25,7 +25,7 @@ from typing import Any
 from sashimono.core.i18n import tr
 from sashimono.core.io.atomic import CopiedOut, Expected, copy_atomic, write_atomic
 from sashimono.core.io.bounded import read_bounded
-from sashimono.core.io.folder_pin import is_pinned
+from sashimono.core.io.folder_pin import is_pinned, resolved
 from sashimono.core.model import (
     AnimatedValue,
     AudioStreamInfo,
@@ -1576,7 +1576,7 @@ def target_elsewhere(link: Path, target: Path) -> bool:
     そこで ``OSError`` で写しを断り、呼ぶ側は上書きを止める 呼ぶのは写しが要る時だけ
     行き先は呼ぶ側が 1 度だけ解いて、中身を読んだのと同じ物を渡す（ここでリンクを読み直さない）
     """
-    if target.parent == Path(link).parent.resolve(strict=True):
+    if target.parent == resolved(Path(link).parent, strict=True):
         return False
     if os.name == "nt":
         raise OSError(

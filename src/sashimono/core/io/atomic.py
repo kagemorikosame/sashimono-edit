@@ -979,12 +979,15 @@ def _no_wider(reader: BinaryIO, origin: CopiedOut) -> bool:
     """開いた写し（``reader``）を読める人と書ける人が、元の作品 ``origin`` から新しく作る写しと
     同じ範囲か（広くも狭くもないか）
 
-    Linux と macOS は持ち主が自分で、権限が新しく作る時に付ける物（:func:`placed_mode`）を越え
-    ない物だけ 持ち主が別の人なら、その人は権限を変えて書き換えられる 狭い権限（グループに読めない
-    など）は持ち主が自分なら直せるが、戻す人が読めない時があるので同じ物だけにする Windows は元の
-    作品のアクセス制御と同じ許しの並び（親から受け継いだ印は見ない 写しには明示の許しとして写る
-    :func:`_access_entries`）の物だけ 元がアクセス制御を持たない所（FAT など）は誰でも読み書き
-    できるので比べない
+    Linux と macOS は持ち主が自分で、グループが元の作品と同じで、権限が新しく作る時に付ける物
+    （:func:`placed_mode`）と同じ物だけ 持ち主が別の人なら、その人は権限を変えて書き換えられる
+    狭い権限（グループに読めない など）は持ち主が自分なら直せるが、戻す人が読めない時があるので
+    同じ物だけにする 権限は候補のグループではなく元の作品のグループで決める 候補のグループで
+    決めると、グループの違う候補には持ち主だけの権限を求め、元のグループの人が読めない写しを
+    使い回す（PR #646 の CodeRabbit の指摘） Windows は持ち主が自分（:func:`_mine`）で、元の作品の
+    アクセス制御と同じ許しの並び（親から受け継いだ印は見ない 写しには明示の許しとして写る
+    :func:`_access_entries`）の物だけ 持ち主は許しの並びにかかわらず許しを書き換えられる 元が
+    アクセス制御を持たない所（FAT など）は誰でも読み書きできるので比べない
     """
     found = os.fstat(reader.fileno())
     # mypy が Windows に無い os.geteuid を断らないよう、sys.platform で分ける
@@ -993,10 +996,43 @@ def _no_wider(reader: BinaryIO, origin: CopiedOut) -> bool:
             return True
         access = native.safe_io_read_access(reader.fileno())
         wanted = _access_entries(origin.access)
-        return access is not None and wanted is not None and _access_entries(access) == wanted
-    if found.st_uid != os.geteuid():
+        return (
+            access is not None
+            and wanted is not None
+            and _mine(access)
+            and _access_entries(access) == wanted
+        )
+    if found.st_uid != os.geteuid() or found.st_gid != origin.gid:
         return False
     return stat.S_IMODE(found.st_mode) == placed_mode(origin, found)
+
+
+def _mine(descriptor: bytes) -> bool:
+    """自己相対のセキュリティ記述子（Windows）の持ち主が、自分が作る物に付く持ち主か
+
+    自分が作った写しの持ち主は、今の利用者か既定の持ち主（管理者として動かすと Administrators）の
+    どちらか（:func:`sashimono.native.safe_io_current_owners`） 持ち主の無い記述子や読めない形は
+    自分の物と見ない
+    """
+    owner = _owner_of(descriptor)
+    return owner is not None and owner in native.safe_io_current_owners()
+
+
+def _owner_of(descriptor: bytes) -> bytes | None:
+    """自己相対のセキュリティ記述子（Windows）から持ち主の SID を取り出す
+
+    持ち主の無い記述子や読めない形は ``None``
+    """
+    if len(descriptor) < 20:
+        return None
+    offset = int.from_bytes(descriptor[4:8], "little")
+    # SID は版（1）・下位の数・識別子（6 バイト）・下位の数だけの 4 バイトの並び
+    if offset == 0 or offset + 8 > len(descriptor):
+        return None
+    end = offset + 8 + 4 * descriptor[offset + 1]
+    if end > len(descriptor):
+        return None
+    return descriptor[offset:end]
 
 
 #: 許しの印のうち、親から受け継いだ事を表す物（INHERITED_ACE） 元の作品の許しは親から受け継いで

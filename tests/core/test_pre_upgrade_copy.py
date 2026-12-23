@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 
 from sashimono import native
-from sashimono.core.io import atomic, pre_upgrade, serialize
+from sashimono.core.io import atomic, folder_pin, pre_upgrade, serialize
 from sashimono.core.io.atomic import (
     CopiedOut,
     TargetChangedError,
@@ -602,6 +602,101 @@ class TestTheCopyAfterTheEighthLook:
             copy = keep_pre_upgrade_of_approved(path, expect_now(path))
         assert copy is not None and copy != bak
         assert "Everyone" not in _access(copy)
+
+
+class TestTheCopyAfterTheNinthLook:
+    """#646 の 6f8e6e79 へのレビューで見つかった同じ作りの穴を 3D にも入れた所
+
+    #650 の 8 回目の続き
+    """
+
+    def test_a_copy_owned_by_someone_else_is_not_reused_on_windows(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Windows で同じ中身と同じ許しの並びでも、持ち主が自分でない写しは使い回さない
+
+        壊れると、別の人が持つ写しを前の版の写しとして案内し、持ち主はいつでも許しを書き換えて
+        前の版へ戻る中身を差し替えられる 持ち主を別の人にするには特権が要るので、自分の持ち主の
+        一覧を別の SID に差し替えて、今ある写しを他人の物と見させる
+        """
+        if sys.platform != "win32":
+            pytest.skip("Windows のアクセス制御の話")
+        path = _restricted(tmp_path)
+        with pin_folder(tmp_path.resolve()):
+            first = keep_pre_upgrade_of_approved(path, expect_now(path))
+            assert first is not None
+            # 自分の写しなら使い回す（持ち主の照らしが自分の物まで断らない）
+            assert keep_pre_upgrade_of_approved(path, expect_now(path)) == first
+            monkeypatch.setattr(
+                native, "safe_io_current_owners", lambda: [b"\x01\x01" + b"\0" * 10]
+            )
+            again = keep_pre_upgrade_of_approved(path, expect_now(path))
+        assert again is not None and again != first
+
+    def test_a_copy_of_another_group_is_not_reused(self, tmp_path: Path) -> None:
+        """POSIX で同じ中身でも、グループが元の作品と違う写しは使い回さない
+
+        候補のグループで権限を決めると、グループの違う候補には持ち主だけの権限を求めるので、
+        持ち主だけが読める候補を使い回し、元のグループの人が前の版で戻せない
+        """
+        if sys.platform == "win32":
+            pytest.skip("POSIX の権限の話")
+        path = tmp_path / "作品.sme"
+        text = _written(path, FORMAT_VERSION - 1)
+        path.chmod(0o640)
+        bak = tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}"
+        bak.write_text(text, encoding="utf-8")
+        own = path.stat().st_gid
+        other = next((group for group in os.getgroups() if group != own), None)
+        if other is None:
+            pytest.skip("ほかのグループに入っていない")
+        os.chown(bak, -1, other)
+        bak.chmod(0o600)
+        with pin_folder(tmp_path.resolve()):
+            placed = keep_pre_upgrade_of_approved(path, expect_now(path))
+        assert placed is not None and placed != bak
+        assert placed.stat().st_gid == own
+        assert stat.S_IMODE(placed.stat().st_mode) == 0o640
+
+    def test_a_looping_link_is_an_os_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """リンクを解く所の循環は ``OSError``（ELOOP）にして保存を断る
+
+        Python 3.12 の ``Path.resolve`` は循環を ``RuntimeError`` で上げる 直さないと、保存を
+        断る所（``OSError`` を受ける所）を素通りし、保存そのものが例外で落ちる 3.12 の振る舞いを
+        どの版でも見るため、解く所を差し替えて循環させる
+        """
+        import errno
+
+        real, link = TestTheCopyOfAnApprovedSave()._linked_current(tmp_path)
+        _written(real, FORMAT_VERSION - 1)
+        expect = expect_now(link)
+
+        def looping(self: Path, strict: bool = False) -> Path:
+            raise RuntimeError(f"Symlink loop from {self!r}")
+
+        monkeypatch.setattr(Path, "resolve", looping)
+        with pin_folder(tmp_path.parent / tmp_path.name), pytest.raises(OSError) as raised:
+            keep_pre_upgrade_of_approved(link, expect, writing=NEWEST_FORMAT_VERSION)
+        assert not isinstance(raised.value, TargetChangedError)
+        with pytest.raises(OSError) as strict:
+            folder_pin.resolved(link, strict=True)
+        assert strict.value.errno == errno.ELOOP
+        with pytest.raises(OSError):
+            serialize.target_elsewhere(link, real)
+
+    def test_a_real_looping_link_refuses_the_save(self, tmp_path: Path) -> None:
+        """本当に循環するリンクへ版を上げて保存する時も、例外で落ちずに断る（3.12 で落ちていた）"""
+        link = tmp_path / "作品.sme"
+        other = tmp_path / "向こう.sme"
+        try:
+            link.symlink_to(other)
+            other.symlink_to(link)
+        except OSError:
+            pytest.skip("この機械ではリンクを作れない")
+        with pin_folder(tmp_path.resolve()), pytest.raises(OSError):
+            keep_pre_upgrade_of_approved(link, expect_now(link), writing=NEWEST_FORMAT_VERSION)
 
 
 def _restricted(tmp_path: Path) -> Path:
