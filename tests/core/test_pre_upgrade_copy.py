@@ -15,12 +15,19 @@ from typing import Any
 
 import pytest
 
+from sashimono import native
 from sashimono.core.io import atomic, pre_upgrade, serialize
-from sashimono.core.io.atomic import CopiedOut, copy_out_of_folder, expect_now
+from sashimono.core.io.atomic import (
+    CopiedOut,
+    TargetChangedError,
+    copy_out_of_folder,
+    expect_now,
+)
 from sashimono.core.io.folder_pin import pin_folder
 from sashimono.core.io.pre_upgrade import keep_pre_upgrade_of_approved
 from sashimono.core.io.serialize import (
     FORMAT_VERSION,
+    NEWEST_FORMAT_VERSION,
     PRE_UPGRADE_SUFFIX,
     checked_older_format,
     is_older_format,
@@ -220,7 +227,8 @@ class TestTheCopyTakenBeforeAnAiSave:
     def test_a_project_over_the_limit_is_refused_before_copying(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # 壊れると、作品と名乗る巨大なファイルを丸ごと使い捨ての所へ写してから断る
+        # 壊れると、作品と名乗る巨大なファイルを丸ごと使い捨ての所へ写してから断る 版は写す前に
+        # 押さえたフォルダから上限まで読んで確かめるので、使い捨ての所へは何も写さない
         path, copy, _text = self._old(tmp_path)
         monkeypatch.setattr(pre_upgrade, "PROJECT_SIZE_LIMIT", 8)
         copied: list[Path] = []
@@ -233,8 +241,7 @@ class TestTheCopyTakenBeforeAnAiSave:
         monkeypatch.setattr(pre_upgrade, "copy_out_of_folder", watched)
         with pin_folder(tmp_path.resolve()), pytest.raises(OSError, match="形式"):
             keep_pre_upgrade_of_approved(path, expect_now(path))
-        assert copied
-        assert not any(item.exists() for item in copied)
+        assert not copied
         assert not copy.exists()
 
     def test_a_project_without_a_version_gets_the_copy(self, tmp_path: Path) -> None:
@@ -306,6 +313,178 @@ class TestTheCopyTakenBeforeAnAiSave:
         with pin_folder(tmp_path.resolve()), pytest.raises(OSError, match="形式"):
             keep_pre_upgrade_of_approved(path, expect_now(path))
         assert not copy.exists()
+
+
+class TestTheCopyOfAnApprovedSave:
+    """写しの置き方と、置く前に照らす物（#646 #652 と同じ名前と振る舞い #650 の 7 回目）"""
+
+    def _linked_current(self, tmp_path: Path) -> tuple[Path, Path]:
+        real = tmp_path / "本物.sme"
+        _written(real, FORMAT_VERSION)
+        link = tmp_path / "作品.sme"
+        try:
+            link.symlink_to(real)
+        except OSError:
+            pytest.skip("この機械ではリンクを作れない")
+        return real, link
+
+    def test_a_wider_copy_with_the_same_content_is_not_reused(self, tmp_path: Path) -> None:
+        """同じ中身でも、新しく作る写しより書ける人が広い写しは使い回さず、新しい名前で作る
+
+        使い回すと、元の作品を書き換えられない人が、保存の後に戻る写しを書き換えられる
+        """
+        if sys.platform == "win32":
+            pytest.skip("POSIX の権限の話")
+        path = tmp_path / "作品.sme"
+        text = _written(path, FORMAT_VERSION - 1)
+        path.chmod(0o644)
+        bak = tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}"
+        bak.write_text(text, encoding="utf-8")
+        bak.chmod(0o666)
+        with pin_folder(tmp_path.resolve()):
+            placed = keep_pre_upgrade_of_approved(path, expect_now(path))
+        assert placed is not None and placed != bak
+        assert placed.read_text(encoding="utf-8") == text
+        assert stat.S_IMODE(placed.stat().st_mode) == 0o644
+
+    def test_the_copy_keeps_the_readers_of_the_original_on_windows(self, tmp_path: Path) -> None:
+        """Windows の前の版で開ける写しは、元の作品のアクセス制御（読める人）をそのまま持つ
+
+        写さないと、写しは置く所のフォルダから広い読み取りを受け継ぎ、自分だけ読めるよう絞った
+        作品の前の中身を、隣の写しなら誰でも読める（画面・AI・CLI の保存はどれもここを通る）
+        """
+        if sys.platform != "win32":
+            pytest.skip("Windows のアクセス制御の話")
+        import subprocess
+
+        user = os.environ.get("USERNAME")
+        if not user:
+            pytest.skip("今のユーザーの名前が分からない")
+        path = tmp_path / "作品.sme"
+        _written(path, FORMAT_VERSION - 1)
+        # 親から受け継がず、今のユーザーだけに許す（自分だけ読める作品）
+        done = subprocess.run(
+            ["icacls", str(path), "/inheritance:r", "/grant:r", f"{user}:F"],
+            capture_output=True,
+            check=False,
+        )
+        if done.returncode != 0:
+            pytest.skip("アクセス制御を変えられない")
+        with path.open("rb") as reader:
+            wanted = native.safe_io_read_access(reader.fileno())
+        if wanted is None:
+            pytest.skip("アクセス制御の無いファイルシステム")
+        with pin_folder(tmp_path.resolve()):
+            copy = keep_pre_upgrade_of_approved(path, expect_now(path))
+        assert copy is not None
+        with copy.open("rb") as reader:
+            found = native.safe_io_read_access(reader.fileno())
+        assert found is not None
+        assert atomic._access_entries(found) == atomic._access_entries(wanted)
+
+    def test_a_link_target_turned_old_after_the_check_stops_the_save(self, tmp_path: Path) -> None:
+        """写しが要らないと見た後にリンクの指す先が古い形式へ替われば、置かずに断る
+
+        確定する所がリンクそのものだけを照らすと、前の版で開ける写しを作らないまま古い作品を
+        新しい形式で置き換える（#650 の CodeRabbit の 7 回目の講評）
+        """
+        real, link = self._linked_current(tmp_path)
+        expect = expect_now(link)
+        with pin_folder(tmp_path.resolve()):
+            assert keep_pre_upgrade_of_approved(link, expect) is None
+            real.write_text(
+                json.dumps({"format": "sashimono-project", "version": 1, "marker": "替えた古い物"}),
+                encoding="utf-8",
+            )
+            with pytest.raises(TargetChangedError):
+                save_project(Project.create(), link, expect=expect, make_parents=False)
+        assert link.is_symlink()
+
+    def test_a_link_target_changed_after_the_copy_stops_the_save(self, tmp_path: Path) -> None:
+        """写しを取った後にリンクの指す先が替われば、置かずに断る
+
+        確定する所がリンクそのものだけを照らすと、写しと最後にその名前で開けた作品が食い違う
+        """
+        real, link = self._linked_current(tmp_path)
+        _written(real, FORMAT_VERSION - 1)
+        expect = expect_now(link)
+        with pin_folder(tmp_path.resolve()):
+            placed = keep_pre_upgrade_of_approved(link, expect, writing=NEWEST_FORMAT_VERSION)
+            assert placed is not None
+            real.write_text(
+                json.dumps({"format": "sashimono-project", "version": 1, "marker": "後から替えた"}),
+                encoding="utf-8",
+            )
+            with pytest.raises(TargetChangedError):
+                save_project(Project.create(), link, expect=expect, make_parents=False)
+        assert link.is_symlink()
+
+    def test_a_link_whose_target_is_missing_needs_no_copy_but_is_watched(
+        self, tmp_path: Path
+    ) -> None:
+        """行き先の無いリンクは写しが要らない 確かめた後に行き先が現れたら、置かずに断る"""
+        link = tmp_path / "作品.sme"
+        try:
+            link.symlink_to(tmp_path / "本物.sme")
+        except OSError:
+            pytest.skip("この機械ではリンクを作れない")
+        expect = expect_now(link)
+        with pin_folder(tmp_path.resolve()):
+            assert keep_pre_upgrade_of_approved(link, expect, writing=NEWEST_FORMAT_VERSION) is None
+            _written(tmp_path / "本物.sme", FORMAT_VERSION - 1)
+            with pytest.raises(TargetChangedError):
+                save_project(Project.create(), link, expect=expect, make_parents=False)
+        assert link.is_symlink()
+
+    def test_a_link_target_written_while_copying_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """版を確かめた後、写す間にリンクの指す先が書き換えられたら、写しを受け取らずに断る
+
+        写す所へ確かめた時の身元を渡さないと、前後の混じった中身を前の版で開ける写しとして
+        受け取る（#650 の CodeRabbit の 7 回目の指摘）
+        """
+        real, link = self._linked_current(tmp_path)
+        _written(real, FORMAT_VERSION - 1)
+        original = copy_out_of_folder
+
+        def written_meanwhile(source: Path, destination: Path, **options: Any) -> CopiedOut:
+            real.write_text(
+                json.dumps({"format": "sashimono-project", "version": 1, "marker": "写す間に"}),
+                encoding="utf-8",
+            )
+            return original(source, destination, **options)
+
+        monkeypatch.setattr(pre_upgrade, "copy_out_of_folder", written_meanwhile)
+        with pin_folder(tmp_path.resolve()), pytest.raises(TargetChangedError):
+            keep_pre_upgrade_of_approved(link, expect_now(link), writing=NEWEST_FORMAT_VERSION)
+        assert not (tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}").exists()
+
+    def test_a_link_into_another_folder_is_saved_when_no_copy_is_needed(
+        self, tmp_path: Path
+    ) -> None:
+        """別のフォルダを指すリンクでも、版を上げない（写しが要らない）保存は断らない
+
+        読める人を絞れないのは写しを作る時の話 写しの要否を決める前に断ると、Windows で版 11 の
+        リンクを 11 のまま保存できない（#650 の CodeRabbit の 7 回目の講評）
+        """
+        elsewhere = tmp_path / "別の所"
+        elsewhere.mkdir()
+        real = elsewhere / "本物.sme"
+        _written(real, FORMAT_VERSION)
+        here = tmp_path / "ここ"
+        here.mkdir()
+        link = here / "作品.sme"
+        try:
+            link.symlink_to(real)
+        except OSError:
+            pytest.skip("この機械ではリンクを作れない")
+        expect = expect_now(link)
+        with pin_folder(here.resolve()):
+            assert keep_pre_upgrade_of_approved(link, expect) is None
+            save_project(Project.create(), link, expect=expect, make_parents=False)
+        assert not link.is_symlink()
+        assert real.read_text(encoding="utf-8")
 
 
 class TestCheckingTheFormat:

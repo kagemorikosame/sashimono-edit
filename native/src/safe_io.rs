@@ -18,6 +18,10 @@
 //!   いないかを見る（破られていれば元の名前へ戻す） macOS は開いている人を確かめる手段が無いので
 //!   消さない
 //!
+//! - 読める人の写し（Windows） 前の版で開ける写しへ、元の作品のアクセス制御（DACL）をそのまま
+//!   写す 写さないと、写しは置く所のフォルダから広い読み取りを受け継ぎうる Linux と macOS は
+//!   権限（`fchmod`）で同じ事をするので、ここでは何もしない
+//!
 //! Python の側（`core/io/folder_pin.py` `atomic.py` `locks.py`）は OS で分かれずにここを呼ぶ
 //! 渡す手（handle）は Windows ではフォルダのハンドル、ほかは記述子 押さえない Windows の手は 0
 //! （何も開かない 名前で扱っても、押さえていないのは前と同じ）
@@ -253,6 +257,18 @@ mod os {
         // SAFETY: times は timespec 2 つ分
         check(unsafe { libc::futimens(created, times.as_ptr()) })?;
         Ok(())
+    }
+
+    /// 読める人は権限（[`set_stat`]）で合わせるので、アクセス制御は持たない
+    pub fn read_access(_descriptor: i64) -> io::Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+
+    pub fn write_access(_descriptor: i64, _access: &[u8]) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "アクセス制御を写すのは Windows だけ",
+        ))
     }
 
     fn spec(nanoseconds: i64) -> libc::timespec {
@@ -826,6 +842,11 @@ mod os {
     const GENERIC_READ: u32 = 0x8000_0000;
     const GENERIC_WRITE: u32 = 0x4000_0000;
     const DELETE: u32 = 0x0001_0000;
+    const WRITE_DAC: u32 = 0x0004_0000;
+    const SE_FILE_OBJECT: i32 = 1;
+    const DACL_SECURITY_INFORMATION: u32 = 0x4;
+    const PROTECTED_DACL_SECURITY_INFORMATION: u32 = 0x8000_0000;
+    const FILE_PERSISTENT_ACLS: u32 = 0x8;
     const FILE_LIST_DIRECTORY: u32 = 0x0001;
     const FILE_READ_ATTRIBUTES: u32 = 0x0080;
     const FILE_SHARE_READ: u32 = 0x1;
@@ -923,6 +944,48 @@ mod os {
             created: *const FileTime,
             accessed: *const FileTime,
             written: *const FileTime,
+        ) -> i32;
+        fn LocalFree(memory: *mut c_void) -> *mut c_void;
+        fn GetVolumeInformationByHandleW(
+            handle: RawHandle,
+            name: *mut u16,
+            name_size: u32,
+            serial: *mut u32,
+            component_length: *mut u32,
+            flags: *mut u32,
+            system_name: *mut u16,
+            system_name_size: u32,
+        ) -> i32;
+    }
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn GetSecurityInfo(
+            handle: RawHandle,
+            kind: i32,
+            information: u32,
+            owner: *mut *mut c_void,
+            group: *mut *mut c_void,
+            dacl: *mut *mut c_void,
+            sacl: *mut *mut c_void,
+            descriptor: *mut *mut c_void,
+        ) -> u32;
+        fn SetSecurityInfo(
+            handle: RawHandle,
+            kind: i32,
+            information: u32,
+            owner: *mut c_void,
+            group: *mut c_void,
+            dacl: *const c_void,
+            sacl: *const c_void,
+        ) -> u32;
+        fn GetSecurityDescriptorLength(descriptor: *const c_void) -> u32;
+        fn IsValidSecurityDescriptor(descriptor: *const c_void) -> i32;
+        fn GetSecurityDescriptorDacl(
+            descriptor: *const c_void,
+            present: *mut i32,
+            dacl: *mut *mut c_void,
+            defaulted: *mut i32,
         ) -> i32;
     }
 
@@ -1061,15 +1124,129 @@ mod os {
     }
 
     /// 新しく作る（CREATE_NEW） 共有は Python の open と同じ読み書きだけ ハンドルを返す
-    /// 権限（`_mode`）は見ない Windows の読み書きの許しはフォルダから受け継ぐ
-    pub fn create(_handle: Handle, folder: &Path, name: &OsStr, _mode: u32) -> io::Result<isize> {
+    /// 読み書きの許しはフォルダから受け継ぐ 持ち主だけの権限（`mode` がグループとほかに何も
+    /// 許さない 控えの写し）で作る時は、アクセス制御を書き換える権利（WRITE_DAC）も付けて開く
+    /// 元の作品のアクセス制御を写す（[`write_access`]）のは名前を付ける前の同じハンドルなので、
+    /// 開き直さずに済み、写す前の広い読み取りのまま名前が付く隙が無い
+    pub fn create(_handle: Handle, folder: &Path, name: &OsStr, mode: u32) -> io::Result<isize> {
+        let access = if mode & 0o077 == 0 {
+            GENERIC_WRITE | WRITE_DAC
+        } else {
+            GENERIC_WRITE
+        };
         open(
             &folder.join(name),
-            GENERIC_WRITE,
+            access,
             FILE_SHARE_READ | FILE_SHARE_WRITE,
             CREATE_NEW,
             FILE_ATTRIBUTE_NORMAL,
         )
+    }
+
+    /// 開いたファイルのアクセス制御（DACL だけの自己相対の記述子）を読む 読むのは開いた
+    /// ハンドルからで、名前は通さない（読んだ物と写す中身が同じファイルの物になる）
+    /// アクセス制御を持たないファイルシステム（FAT・exFAT の USB など）では None 誰でも読める
+    /// 所なので写す物が無く、写そうとして断ると、そこへの保存が前の版の写しの所で止まる
+    pub fn read_access(descriptor: isize) -> io::Result<Option<Vec<u8>>> {
+        let mut flags = 0u32;
+        // SAFETY: descriptor は開いているハンドル 名前の入れ物は渡さない（0 の大きさ）
+        if unsafe {
+            GetVolumeInformationByHandleW(
+                descriptor,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut flags,
+                std::ptr::null_mut(),
+                0,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        if flags & FILE_PERSISTENT_ACLS == 0 {
+            return Ok(None);
+        }
+        let mut dacl: *mut c_void = std::ptr::null_mut();
+        let mut found: *mut c_void = std::ptr::null_mut();
+        // SAFETY: descriptor は呼んだ側が開いているハンドル 返る記述子は LocalFree で放す
+        let status = unsafe {
+            GetSecurityInfo(
+                descriptor,
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut dacl,
+                std::ptr::null_mut(),
+                &mut found,
+            )
+        };
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        // SAFETY: found は GetSecurityInfo が返した自己相対の記述子 長さの分だけ写して放す
+        let bytes = unsafe {
+            let length = GetSecurityDescriptorLength(found) as usize;
+            let copied = std::slice::from_raw_parts(found as *const u8, length).to_vec();
+            LocalFree(found);
+            copied
+        };
+        Ok(Some(bytes))
+    }
+
+    /// [`read_access`] で読んだアクセス制御を、作ったハンドルへそのまま付ける 親から受け継ぐ
+    /// 許しは混ぜない（保護の印） 混ぜると、元の作品が親より狭く絞っていた時に、写しだけ親の
+    /// 広い読み取りで読める 元が受け継いでいた許しは、写しでは明示の許しとして同じ形で残る
+    pub fn write_access(created: isize, access: &[u8]) -> io::Result<()> {
+        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "アクセス制御の形が違う");
+        // 記述子の中の位置は 4 バイトの揃えを前提にする Python の bytes は揃えを約束しないので、
+        // 揃えた入れ物へ写してから読む
+        let mut aligned = vec![0u64; access.len().div_ceil(8)];
+        // SAFETY: aligned は access の長さ以上の書ける場所
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                access.as_ptr(),
+                aligned.as_mut_ptr() as *mut u8,
+                access.len(),
+            );
+        }
+        let descriptor = aligned.as_ptr() as *const c_void;
+        // SAFETY: descriptor は access の長さ分を持つ 形を確かめてから長さを見る
+        if unsafe { IsValidSecurityDescriptor(descriptor) } == 0
+            || (unsafe { GetSecurityDescriptorLength(descriptor) } as usize) > access.len()
+        {
+            return Err(invalid());
+        }
+        let (mut present, mut defaulted) = (0i32, 0i32);
+        let mut dacl: *mut c_void = std::ptr::null_mut();
+        // SAFETY: どれも書ける場所 dacl は descriptor の中を指す（aligned が生きている間だけ使う）
+        if unsafe { GetSecurityDescriptorDacl(descriptor, &mut present, &mut dacl, &mut defaulted) }
+            == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        if present == 0 {
+            return Err(invalid());
+        }
+        // SAFETY: created は WRITE_DAC 付きで開いたハンドル dacl は上で引いた物（空なら全員に
+        // 許す空の DACL で、元と同じ）
+        let status = unsafe {
+            SetSecurityInfo(
+                created,
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                dacl,
+                std::ptr::null(),
+            )
+        };
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        Ok(())
     }
 
     /// 時刻を、作ったハンドルへ合わせる 名前で合わせない理由は Linux と同じ 同じハンドルで
@@ -1430,6 +1607,24 @@ fn safe_io_set_stat(
         .map_err(|error| os_error(error, Path::new(&format!("<記述子 {descriptor}>"))))
 }
 
+/// 開いたファイル（記述子）のアクセス制御を読む Windows だけ ほかの OS は None
+/// 前の版で開ける写しへ元の作品の読める人を写すため（[`safe_io_write_access`]）
+#[pyfunction]
+fn safe_io_read_access(py: Python<'_>, descriptor: i64) -> PyResult<Option<Vec<u8>>> {
+    let opened = handle_of(py, descriptor)?;
+    py.detach(|| os::read_access(opened))
+        .map_err(|error| os_error(error, Path::new(&format!("<記述子 {descriptor}>"))))
+}
+
+/// [`safe_io_create`] で持ち主だけの権限で作った記述子へ、[`safe_io_read_access`] で読んだ
+/// アクセス制御を付ける 付けられなければ OSError（呼ぶ側は写しを作らずに断る）
+#[pyfunction]
+fn safe_io_write_access(py: Python<'_>, descriptor: i64, access: Vec<u8>) -> PyResult<()> {
+    let created = handle_of(py, descriptor)?;
+    py.detach(|| os::write_access(created, &access))
+        .map_err(|error| os_error(error, Path::new(&format!("<記述子 {descriptor}>"))))
+}
+
 #[cfg(unix)]
 fn handle_of(_py: Python<'_>, descriptor: i64) -> PyResult<i64> {
     Ok(descriptor)
@@ -1581,6 +1776,8 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(safe_io_list, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_open_read, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_set_stat, module)?)?;
+    module.add_function(wrap_pyfunction!(safe_io_read_access, module)?)?;
+    module.add_function(wrap_pyfunction!(safe_io_write_access, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_rename, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_unlink, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_stat, module)?)?;

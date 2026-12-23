@@ -2039,20 +2039,22 @@ class FrameRenderer:
 
         nested = self._nested_layer(depth + 1)
         outer = self._compositor
-        # カメラの板の絵として描いている間の覚え（画面を遅らせて作る物と板の置き方）は、シーンの
-        # 中へ持ち込まない 覚えはクリップの ID で照らすので、シーンの中に外のシーンのクリップと
-        # 同じ ID の物があると、中のスクリプトが外の撮った画面を読み、中の絵が外の置き方でぶれる
-        # （シーンをまたぐ ID の重なりは断っていない） シーンの絵そのもののブラーと画面は、戻した
-        # 後の :meth:`_draw_nested` が使う
-        held = self._screen_later, self._placing_now
-        self._screen_later = self._placing_now = None
+        # カメラの板の絵として描いている間の覚え（画面を遅らせて作る物・板の置き方・撮った画面を
+        # 作る物）は、シーンの中へ持ち込まない 覚えはクリップの ID で照らすので、シーンの中に外の
+        # シーンのクリップと同じ ID の物があると、中のスクリプトが外の撮った画面を読み、中の絵が
+        # 外の置き方でぶれる（シーンをまたぐ ID の重なりは断っていない） 撮った画面を作る物を
+        # 持ち込むと、シーンの中のフレームバッファや直前オブジェクトの描き直しが、シーンの絵では
+        # なく外のカメラの画面を写す シーンの絵そのもののブラーと画面は、戻した後の
+        # :meth:`_draw_nested` が使う
+        held = self._screen_later, self._placing_now, self._camera_screen
+        self._screen_later = self._placing_now = self._camera_screen = None
         self._compositor = nested
         try:
             nested.begin((0.0, 0.0, 0.0, 0.0))
             self._compose_timeline(scene.timeline, scene_frame, depth=depth + 1)
         finally:
             self._compositor = outer
-            self._screen_later, self._placing_now = held
+            self._screen_later, self._placing_now, self._camera_screen = held
         self._draw_nested(track, clip, nested, local_frame, rate)
 
     def _nested_layer(self, depth: int) -> Compositor:

@@ -494,6 +494,35 @@ def test_a_scene_inside_the_camera_does_not_read_the_outer_screen(
     _same(seen, flat)
 
 
+def test_a_previous_object_inside_a_scene_does_not_redraw_with_the_outer_screen(
+    gl_context: OffscreenGLContext, red: MediaItem
+) -> None:
+    # シーンの中の直前オブジェクトが、外で 2 枚目に撮った物と同じ ID の画面を写すスクリプトを
+    # 描き直す 外のカメラの撮った画面を作る物をシーンの中へ持ち込むと、ID で照らして外の画面
+    # （先に撮った赤）を渡し、写しだけが外の赤を写す（#650 の CodeRabbit の 7 回目の指摘）
+    with _screen_copier() as copier:
+        below = _object(red, pos_x=-100.0)
+        project = _project((red,), (_camera(), _object(red, pos_x=-100.0), below))
+        scene = new_scene(project, "中")
+        project = AddScene(scene).apply(project)
+        track = Track(TrackKind.VIDEO, "S1")
+        project = InScene(scene.id, AddTrack(track)).apply(project)
+        project = InScene(scene.id, AddClip(track.id, replace(copier, id=below.id))).apply(project)
+        copy = _placed(
+            Clip(timeline_start=0, duration=10, source=PREVIOUS_OBJECT.create()), pos_x=100.0
+        )
+        track = Track(TrackKind.VIDEO, "S2")
+        project = InScene(scene.id, AddTrack(track)).apply(project)
+        project = InScene(scene.id, AddClip(track.id, copy)).apply(project)
+        track = Track(TrackKind.VIDEO, "V3")
+        project = AddTrack(track).apply(project)
+        outer = Clip(timeline_start=0, duration=10, scene_id=scene.id)
+        project = AddClip(track.id, _placed(outer, pos_x=100.0)).apply(project)
+        seen = _draw(gl_context, project)
+        flat = _draw(gl_context, project, camera_view=False)
+    _same(seen, flat)
+
+
 def test_the_previous_object_redraws_a_screen_reading_picture_with_its_screen(
     gl_context: OffscreenGLContext, red: MediaItem
 ) -> None:

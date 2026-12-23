@@ -16,6 +16,7 @@ import os
 import re
 import shutil
 import stat
+import sys
 import time
 import uuid
 from collections.abc import Callable, Iterable, Iterator
@@ -138,6 +139,9 @@ def copy_atomic(
     元の作品の権限は呼ぶ側が覚えて渡す（#639）
     ``keep_stat`` のときは、仮のファイルを持ち主だけが読み書きできる権限で作り、書き終えてから
     権限を付ける 普通の権限で作って後から絞ると、書いている間に開いた人は絞った後も読める
+    Windows は権限の代わりに、元の作品のアクセス制御（``CopiedOut.access``）を作った直後の
+    仮のファイルへ写す（:func:`sashimono.native.safe_io_write_access` #646 と同じ） 写せなければ
+    ``OSError``
     """
     source = Path(source)
     with source.open("rb") as reader:
@@ -145,7 +149,13 @@ def copy_atomic(
         # ``origin`` が無ければ ``source`` 自身を元の作品として :func:`placed_mode` の決まりを
         # 通す 数字の権限をそのまま付けると、持ち主やグループの違う写しで、元を読めなかった人が
         # 写しなら読める（画面と CLI の .bak PR #640 の CodeRabbit の指摘）
-        like = origin or CopiedOut(b"", status.st_mode, status.st_uid, status.st_gid)
+        like = origin or CopiedOut(
+            b"",
+            status.st_mode,
+            status.st_uid,
+            status.st_gid,
+            native.safe_io_read_access(reader.fileno()) if keep_stat else None,
+        )
         return _fill(
             Path(path),
             lambda handle: shutil.copyfileobj(reader, handle, _COPY_CHUNK),
@@ -153,6 +163,7 @@ def copy_atomic(
             expect,
             _stat_like(status, like) if keep_stat else None,
             private=keep_stat,
+            access=like.access if keep_stat else None,
         )
 
 
@@ -215,6 +226,10 @@ class CopiedOut(NamedTuple):
     #: 元の持ち主とグループ 置いた物と違えば、元の権限を広げて付けない
     uid: int = 0
     gid: int = 0
+    #: 元のアクセス制御（Windows だけ :func:`sashimono.native.safe_io_read_access`） Windows の
+    #: 写しは置く所のフォルダから読み書きの許しを受け継ぐので、元の作品が自分だけ読めるよう
+    #: 絞っていても、写しは親の広い読み取りで読める 前の版で開ける写しへは、これを写す
+    access: bytes | None = None
 
 
 def copy_out_of_folder(
@@ -309,7 +324,9 @@ def copy_out_of_folder(
             if made:
                 destination.unlink(missing_ok=True)
             raise
-    return CopiedOut(copied.digest.digest(), status.st_mode, status.st_uid, status.st_gid)
+        # 読んだのと同じ手から元のアクセス制御も覚える（名前で読み直すと、別の物の許しを写す）
+        access = native.safe_io_read_access(reader.fileno())
+    return CopiedOut(copied.digest.digest(), status.st_mode, status.st_uid, status.st_gid, access)
 
 
 def fill_atomic(
@@ -367,10 +384,16 @@ class Expected:
     #: 残したが、アプリが残した物として覚えられなかった前のファイル（覚えの置き場が読めない・
     #: 書けない） 片付けで消さないので、呼んだ側が知らせる（:func:`describe_waiting` #639）
     unremembered: list[Path] = field(default_factory=list, compare=False)
-    #: 真なら、前のファイルを退けずに、身元を照らしてすぐ名前を付け替える（:func:`_swap_expected`）
-    #: 画面の手動の保存が使う 退けると、その間だけ名前が空き、同じ作品を開いた別の窓が写し無しで
-    #: 新しい形式を置ける 前のファイルは残さない（世代の控えは呼ぶ側が置く前に写した物から取る）
-    swap: bool = field(default=False, compare=False)
+    #: 書く先がリンクのとき、前の版で開ける写しが要るかを決めた時の指す先の身元（装置・番号・
+    #: 大きさ・更新時刻 :mod:`sashimono.core.io.pre_upgrade` が入れる） 置き換える前に指す先も
+    #: 照らす 照らさないと、写しが要らないと見た後に指す先が古い形式へ替わっても写し無しで
+    #: 置き、写した後に替わっても写しと最後に開いた作品が食い違う 照らす身元ではないので比べない
+    #: 指す先が無かった時は ``None`` を入れ、置く前に指す先が現れていれば断る
+    pointed: list[tuple[int, int, int, int] | None] = field(default_factory=list, compare=False)
+    #: 置き換えた前のファイルを隣に残すか 偽なら、照らして置き換えた後に退けた物を消す（画面の
+    #: 承認の無い保存 前の作品の控えは控えの置き場に取るので、隣に ``.before-`` を増やさない）
+    #: 照らす所（身元・指す先）は残すときと同じ 照らす身元ではないので比べない
+    keep_aside: bool = field(default=True, compare=False)
 
 
 class TargetChangedError(FileExistsError):
@@ -426,6 +449,18 @@ def verify_folder(path: Path, expect: Expected) -> None:
         _verify_folder_of(folder, path, expect)
 
 
+def _pointed_now(link: Path) -> tuple[int, int, int, int] | None:
+    """リンク（``link``）の今の指す先の身元 辿れなければ ``None``
+
+    退けたリンクは同じフォルダの中で名前を変えただけなので、相対の指す先も同じ物を指す
+    """
+    try:
+        status = link.stat()
+    except OSError:
+        return None
+    return (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns)
+
+
 def _verify_folder_of(folder: Folder, path: Path, expect: Expected) -> None:
     if expect.folder is not None and folder.identity() != expect.folder:
         raise TargetChangedError(
@@ -445,11 +480,14 @@ def _fill(
     finish: Callable[[BinaryIO], object] | None = None,
     *,
     private: bool = False,
+    access: bytes | None = None,
 ) -> os.stat_result:
     """仮のファイルを新しく作って ``fill`` で中身を入れ、``path`` の名前を付ける
 
     ``finish`` は書き終えた仮のファイル（開いたまま）を受け取る（時刻を合わせる など）
     ``private`` が真なら、仮のファイルを持ち主だけが読み書きできる権限で作る（:func:`copy_atomic`）
+    ``access`` を渡すと（Windows）、作った直後の仮のファイルへそのアクセス制御を写す 中身を書く
+    前に写すので、親から受け継いだ広い読み取りのまま中身を読まれる間が無い
     書いた後に呼ぶので、閉じるときに残りを書いて時刻が進むことは無い
 
     ``expect`` を渡すと、名前を付ける所で書く先が覚えたときのままかを照らす
@@ -469,6 +507,8 @@ def _fill(
         handle = folder.create(temporary.name, private=private)
         try:
             with handle:
+                if access is not None:
+                    native.safe_io_write_access(handle.fileno(), access)
                 fill(handle)
                 handle.flush()
                 if finish is not None:
@@ -480,8 +520,6 @@ def _fill(
                 _replace(temporary, path)
             elif expect.identity is None:
                 _place_new(temporary, path)
-            elif expect.swap:
-                _swap_expected(temporary, path, expect)
             else:
                 _replace_expected(temporary, path, expect)
         except BaseException:
@@ -500,19 +538,6 @@ def _fill(
 #: 置き換える前のファイルを退ける名前の後ろ 書きかけ（``.writing``）と分けるのは、古い
 #: 書きかけの片付け（:func:`_sweep_stale`）で消させないため 戻せずに残した物は人が見て決める
 ASIDE_SUFFIX = ".replaced"
-
-
-def _swap_expected(temporary: Path, path: Path, expect: Expected) -> None:
-    """許した前のファイル（``expect``）と照らしてから、新しいファイルで名前ごと置き換える
-
-    :func:`_replace_expected` と違い、前のファイルを退けない 名前はいつも埋まったままなので、
-    置き換える間に別の書き手が空いた名前へ置く隙が無い 照らしと付け替えの間の割り込みは防げ
-    ないが、その間は 1 回の名前の確かめの分だけ 名前が無くなっていれば（消された・退けられた）
-    置かずに断る
-    """
-    if _expect_in(path) != expect:
-        raise TargetChangedError(f"書く先が許した後に変わったので、何も置きませんでした: {path}")
-    _replace(temporary, path)
 
 
 def _replace_expected(temporary: Path, path: Path, expect: Expected) -> None:
@@ -549,6 +574,10 @@ def _replace_expected(temporary: Path, path: Path, expect: Expected) -> None:
             raise TargetChangedError(
                 f"書く先が許した後に変わったので、前のファイルを残しました: {path}"
             )
+        if expect.pointed and _pointed_now(aside) != expect.pointed[-1]:
+            raise TargetChangedError(
+                f"リンクの指す先が写しを決めた後に変わったので、前のファイルを残しました: {path}"
+            )
         _place_new(temporary, path)
     except TargetChangedError as exc:
         raise TargetChangedError(f"{exc}{_put_back(aside, path)}") from exc
@@ -558,6 +587,15 @@ def _replace_expected(temporary: Path, path: Path, expect: Expected) -> None:
         # 中断など 戻すだけ試して、元の理由のまま上げる
         _put_back(aside, path)
         raise
+    if not expect.keep_aside:
+        # 置き換えは済んだ 退けた物は、照らさずに置き換えていた前と同じく残さない 消せなければ
+        # 退けた名前のまま残し、呼ぶ側が知らせられるよう覚える
+        try:
+            with folder_of(path.parent) as folder:
+                folder.unlink(aside.name)
+        except OSError:
+            expect.kept.append(aside)
+        return
     try:
         kept = _keep_beside(aside, path)
     except Exception:
@@ -852,14 +890,14 @@ def _keep_beside(aside: Path, path: Path) -> Path:
 
 def copy_beside(
     source: Path, path: Path, *, origin: CopiedOut | None = None, durable: bool = False
-) -> tuple[Path, os.stat_result]:
+) -> Path:
     """``source`` の写しを、``path`` の隣に前の版で開ける写しの名前の形で新しく置く
 
     名前は ``<名前の頭>.pre-upgrade-<時刻>-<連番><元の後ろ>``（:data:`_PRE_UPGRADE`） 連番の
     決まりは :func:`_keep_beside` と同じ 置き換えない付け方で、空いている名前にだけ置く
-    世代の片付けにはかけない（人が消すまで残る） 置いた場所と、置いた物の身元を返す 身元は
-    本体の保存が断られたときに、自分の置いた物だけを片付けるのに使う 時刻と権限は ``source`` に
-    合わせる ``origin`` を渡すと権限は元の作品の物にする ``durable`` は :func:`copy_atomic` と同じ
+    世代の片付けにはかけない（人が消すまで残る） 置いた場所を返す 時刻と権限は ``source`` に
+    合わせる ``origin`` を渡すと権限は元の作品の物にする（:func:`copy_atomic`） ``durable`` も
+    :func:`copy_atomic` と同じ
     """
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     stem, suffix = _kept_parts(path)
@@ -867,7 +905,7 @@ def copy_beside(
         name = _PRE_UPGRADE.format(stem=stem, stamp=f"{stamp}-{number:03d}", suffix=suffix)
         target = path.with_name(name)
         try:
-            written = copy_atomic(
+            copy_atomic(
                 source,
                 target,
                 durable=durable,
@@ -877,15 +915,24 @@ def copy_beside(
             )
         except TargetChangedError:
             continue
-        return target, written
+        return target
     raise FileExistsError(errno.EEXIST, "写しを置く名前が空いていません", str(path))
 
 
-def find_same_copy(path: Path, names: list[str], digest: bytes, size: int) -> Path | None:
+def find_same_copy(
+    path: Path,
+    names: list[str],
+    digest: bytes,
+    size: int,
+    origin: CopiedOut | None = None,
+) -> Path | None:
     """``path`` の隣で、中身が ``digest``（sha256）と同じ写しを探す 無ければ ``None``
 
     見るのは ``names`` と、前の版で開ける写しの名前の形（:func:`copy_beside`）の物 押さえた
     手から開いて比べる 同じ写しを何度も置くと、保存が断られるたびに作品の大きさの写しが増える
+    ``origin`` を渡すと、新しく作る写し（元の作品 ``origin`` の権限やアクセス制御）より書ける人や
+    読める人が広い物は使い回さない（:func:`_no_wider`） 使い回すと、元の作品を書き換えられない人が
+    前の版で開ける写し（保存の後に戻る所）を書き換えられる
     """
     stem, suffix = _kept_parts(path)
     shape = re.compile(
@@ -903,6 +950,8 @@ def find_same_copy(path: Path, names: list[str], digest: bytes, size: int) -> Pa
                     if not found.regular or found.size != size:
                         continue
                     with folder.open_read(name) as reader:
+                        if origin is not None and not _no_wider(reader, origin):
+                            continue
                         seen = hashlib.sha256()
                         left = size + 1
                         while left > 0 and (chunk := reader.read(min(_COPY_CHUNK, left))):
@@ -915,6 +964,64 @@ def find_same_copy(path: Path, names: list[str], digest: bytes, size: int) -> Pa
     except OSError:
         return None
     return None
+
+
+def _no_wider(reader: BinaryIO, origin: CopiedOut) -> bool:
+    """開いた写し（``reader``）を書ける人と読める人が、元の作品 ``origin`` から新しく作る写しより
+    広くないか
+
+    Linux と macOS は持ち主が自分で、権限が新しく作る時に付ける物（:func:`placed_mode`）を越え
+    ない物だけ 持ち主が別の人なら、その人は権限を変えて書き換えられる Windows は元の作品の
+    アクセス制御と同じ許しの並び（親から受け継いだ印は見ない 写しには明示の許しとして写る
+    :func:`_access_entries`）の物だけ 元がアクセス制御を持たない所（FAT など）は誰でも書けるので
+    比べない
+    """
+    found = os.fstat(reader.fileno())
+    # mypy が Windows に無い os.geteuid を断らないよう、sys.platform で分ける
+    if sys.platform == "win32":
+        if origin.access is None:
+            return True
+        access = native.safe_io_read_access(reader.fileno())
+        wanted = _access_entries(origin.access)
+        return access is not None and wanted is not None and _access_entries(access) == wanted
+    if found.st_uid != os.geteuid():
+        return False
+    return stat.S_IMODE(found.st_mode) & ~placed_mode(origin, found) == 0
+
+
+#: 許しの印のうち、親から受け継いだ事を表す物（INHERITED_ACE） 元の作品の許しは親から受け継いで
+#: いても、写しには受け継がない明示の許しとして写る（:func:`sashimono.native.safe_io_write_access`）
+_INHERITED_ACE = 0x10
+
+
+def _access_entries(descriptor: bytes) -> list[tuple[int, int, bytes]] | None:
+    """自己相対のセキュリティ記述子（Windows）から、DACL の許しの並びを取り出す
+
+    並びは許しの種類・印（受け継いだ印は除く）・中身（権利と SID） 読めない形や DACL の無い
+    記述子は ``None`` 同じ並びなら、読める人と書ける人は同じ
+    """
+    if len(descriptor) < 20:
+        return None
+    control = int.from_bytes(descriptor[2:4], "little")
+    offset = int.from_bytes(descriptor[16:20], "little")
+    # DACL が無い（SE_DACL_PRESENT が無い）物は、誰でも何でもできる
+    if not control & 0x4 or offset == 0 or offset + 8 > len(descriptor):
+        return None
+    count = int.from_bytes(descriptor[offset + 4 : offset + 6], "little")
+    position = offset + 8
+    entries: list[tuple[int, int, bytes]] = []
+    for _ in range(count):
+        if position + 4 > len(descriptor):
+            return None
+        kind, flags = descriptor[position], descriptor[position + 1]
+        length = int.from_bytes(descriptor[position + 2 : position + 4], "little")
+        if length < 4 or position + length > len(descriptor):
+            return None
+        entries.append(
+            (kind, flags & ~_INHERITED_ACE, descriptor[position + 4 : position + length])
+        )
+        position += length
+    return entries
 
 
 def _next_number(path: Path, stamp: str, *, kind: str = "before") -> int:
