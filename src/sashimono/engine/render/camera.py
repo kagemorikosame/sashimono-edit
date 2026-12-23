@@ -117,20 +117,34 @@ class CameraStage:
             corners.append((float(placed[0]), float(placed[1]), float(placed[2])))
         self._planes.append(Plane(texture=buffer.color, corners=tuple(corners), order=order))
 
+    @property
+    def count(self) -> int:
+        """これまでに集めた板の数（:meth:`finish` の ``upto`` に渡す印）"""
+        return len(self._planes)
+
     def finish(
-        self, target: Compositor, view: CameraView, *, mix: bool, keep: bool = False
+        self,
+        target: Compositor,
+        view: CameraView,
+        *,
+        mix: bool,
+        keep: bool = False,
+        upto: int | None = None,
     ) -> None:
         """集めた板を ``target``（透明から始めた合成先）へ描く
 
         ``keep`` なら描いた後も板を残す 撮る途中で、それまでに撮った絵を画面として読む物
-        （フレームバッファ・スクリプトの画面）に渡すために使う
+        （フレームバッファ・スクリプトの画面）に渡すために使う ``upto`` を渡すと、その数
+        （:attr:`count`）までに集めた板だけを描く（板は残す） 直前オブジェクトが下の物を描き
+        直すとき、下の物を撮った時の画面を作り直すため
         """
-        if not self._planes:
+        planes = self._planes if upto is None else self._planes[:upto]
+        if not planes:
             return
         if self._scene is None:
             self._scene = DepthScene()
-        self._scene.render(target.canvas, self._planes, view, mix=mix)
-        if not keep:
+        self._scene.render(target.canvas, planes, view, mix=mix)
+        if not keep and upto is None:
             self._planes = []
 
     def release(self) -> None:
