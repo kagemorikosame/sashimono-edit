@@ -21,13 +21,15 @@ from sashimono.core.io.folder_pin import pin_folder
 from sashimono.core.io.pre_upgrade import keep_pre_upgrade_of_approved
 from sashimono.core.io.serialize import (
     FORMAT_VERSION,
+    NEWEST_FORMAT_VERSION,
     PRE_UPGRADE_SUFFIX,
     checked_older_format,
     is_older_format,
     keep_pre_upgrade_copy,
+    project_version,
     save_project,
 )
-from sashimono.core.model import Project
+from sashimono.core.model import Clip, Project, Track, TrackKind
 
 
 def _written(path: Path, version: int) -> str:
@@ -106,6 +108,60 @@ class TestThePreUpgradeCopy:
         copy.unlink()
         same = keep_pre_upgrade_copy(path)
         assert same is not None and stat.S_IMODE(same.stat().st_mode) == 0o644
+
+
+def _with_rain() -> Project:
+    """雨を 1 本置いた作品 版 12 で書く（#595）"""
+    from sashimono.core.commands import AddClip, AddTrack
+    from sashimono.effects.scenery import RAIN
+
+    track = Track(TrackKind.VIDEO, "V1")
+    project = AddTrack(track).apply(Project.create())
+    return AddClip(track.id, Clip(timeline_start=0, duration=30, source=RAIN.create())).apply(
+        project
+    )
+
+
+class TestTheVersionBeingWritten:
+    """写しが要るかは、一番低い版でなく書く版と比べて決める（#595 #652 の CodeRabbit の指摘）"""
+
+    def test_the_version_follows_what_the_project_uses(self) -> None:
+        """壊れると、雨を足した作品を書く版が分からず、11 を 12 で上書きする時を見分けられない"""
+        assert project_version(Project.create()) == FORMAT_VERSION
+        assert project_version(_with_rain()) == NEWEST_FORMAT_VERSION
+
+    def test_eleven_raised_to_twelve_keeps_the_copy(self, tmp_path: Path) -> None:
+        """11 の作品に雨を足して 12 で上書きする時も、11 を読む版で開ける写しを残す
+
+        壊れると、11 と比べて「古くない」と読み、写しを取らずに 12 で上書きする 11 を読む版へ
+        戻した人は「更新してください」で止まり、上げる前の中身へ戻れない 11 のまま書く時は
+        前に上げたときの写しを潰さない
+        """
+        path = tmp_path / "作品.sme"
+        copy_name = tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}"
+        copy_name.write_text("もっと前", encoding="utf-8")
+        text = _written(path, FORMAT_VERSION)
+        plain = project_version(Project.create())
+        assert keep_pre_upgrade_copy(path, writing=plain) is None
+        assert copy_name.read_text(encoding="utf-8") == "もっと前"
+        copy = keep_pre_upgrade_copy(path, writing=project_version(_with_rain()))
+        assert copy == copy_name
+        assert copy_name.read_text(encoding="utf-8") == text
+
+    def test_eleven_raised_to_twelve_is_copied_before_an_ai_save(self, tmp_path: Path) -> None:
+        """AI の保存（本体より先に置く写し）も書く版で比べる
+
+        壊れると、11 の作品を AI が 12 で上書きする時に 11 を読む版で開ける写しを取らない
+        """
+        path = tmp_path / "作品.sme"
+        text = _written(path, FORMAT_VERSION)
+        with pin_folder(tmp_path.resolve()):
+            assert keep_pre_upgrade_of_approved(path, expect_now(path)) is None
+            placed = keep_pre_upgrade_of_approved(
+                path, expect_now(path), writing=NEWEST_FORMAT_VERSION
+            )
+        assert placed == tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}"
+        assert placed.read_text(encoding="utf-8") == text
 
 
 class TestTheCopyDoesNotWriteThroughLinks:

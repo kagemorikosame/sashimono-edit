@@ -86,6 +86,7 @@ __all__ = [
     "media_defaults_to_json",
     "project_from_dict",
     "project_to_dict",
+    "project_version",
     "save_project",
     "source_from_json",
     "source_to_json",
@@ -1197,6 +1198,17 @@ def written_version(written: object) -> int:
     return FORMAT_VERSION
 
 
+def project_version(project: Project) -> int:
+    """``project`` を書く版（:func:`project_to_dict` が書く ``version``）
+
+    保存の前に、上書きする作品が書く版より古いかを見る所（:func:`keep_pre_upgrade_copy`）も
+    これで比べる 一番低い版（:data:`FORMAT_VERSION`）とだけ比べると、11 の作品に風景を足して
+    12 で上書きするときに前の版で開ける写しを取らない
+    """
+    version = project_to_dict(project)["version"]
+    return version if isinstance(version, int) else FORMAT_VERSION
+
+
 #: 型を 1 つずつ確かめる検査をすり抜けた壊れた値が、モデルの検査や数の変換で出す例外
 #: 作品・プリセット・エイリアスの読み込みは、どれもこれを ProjectFileError に変える
 #: 所ごとに一覧を持つと、片方だけ足りずに壊れた 1 つで一覧全体が出なくなる（#515 で
@@ -1399,16 +1411,21 @@ def too_large_to_save(project: Project, *, saved_at: Path | None = None) -> bool
 PRE_UPGRADE_SUFFIX = ".bak"
 
 
-def is_older_format(path: Path) -> bool:
-    """``path`` が今より古い形式の作品か 読めない・大きすぎる・作品でない物は偽"""
+def is_older_format(path: Path, writing: int = FORMAT_VERSION) -> bool:
+    """``path`` が ``writing`` の版より古い形式の作品か 読めない・大きすぎる・作品でない物は偽"""
     try:
-        return checked_older_format(path)
+        return checked_older_format(path, writing)
     except OSError:
         return False
 
 
-def checked_older_format(path: Path) -> bool:
-    """``path`` が今より古い形式の作品か 作品でない物（JSON でない など）は偽
+def checked_older_format(path: Path, writing: int = FORMAT_VERSION) -> bool:
+    """``path`` が書く版 ``writing``（:func:`project_version`）より古い形式の作品か
+    作品でない物（JSON でない など）は偽
+
+    書く版で比べる 一番低い版（:data:`FORMAT_VERSION`）とだけ比べると、11 の作品に風景を
+    足して 12 で上書きするときに前の版で開ける写しを取らない 11 のまま書くときは 11 の作品を
+    古いとみなさない（前に上げたときの写しを、上げない保存で潰さない）
 
     読めなければ ``OSError``、作品の上限（:data:`PROJECT_SIZE_LIMIT`）を超えていれば
     ``OSError``（EFBIG） 読めないのを「古くない」と読むと、AI の保存が前の版で開ける写しを
@@ -1434,11 +1451,14 @@ def checked_older_format(path: Path) -> bool:
     # 整数が書いてあるときだけ古いとみなすと、版の番号の無い作品を AI が上書きしたときに
     # 前の版で開ける写しを取らずに今の形式で置き、前の版へ戻した人が開けなくなる（#639）
     version = root.get("version", 0)
-    return isinstance(version, int) and not isinstance(version, bool) and version < FORMAT_VERSION
+    return isinstance(version, int) and not isinstance(version, bool) and version < writing
 
 
-def keep_pre_upgrade_copy(path: Path, source: Path | None = None) -> Path | None:
-    """上書きしようとしているファイルが古い形式なら、横に ``名前.sme.bak`` として写しを残す
+def keep_pre_upgrade_copy(
+    path: Path, source: Path | None = None, *, writing: int = FORMAT_VERSION
+) -> Path | None:
+    """上書きしようとしているファイルが書く版 ``writing`` より古い形式なら、横に
+    ``名前.sme.bak`` として写しを残す ``writing`` は書く作品の版（:func:`project_version`）
 
     写した場所を返す 古い形式でない・読めない・無いなら何もしない
     自動更新で新しい版にしたあと、前の版へ戻した人のため 古い版は新しい形式を開けない
@@ -1451,7 +1471,7 @@ def keep_pre_upgrade_copy(path: Path, source: Path | None = None) -> Path | None
     """
     path = Path(path)
     origin = Path(source) if source is not None else path
-    if not is_older_format(origin):
+    if not is_older_format(origin, writing):
         return None
     copy = path.with_name(path.name + PRE_UPGRADE_SUFFIX)
     # 新しく作った仮のファイルへ写して名前を付け替える（#327） copy2 は写す先を開いて

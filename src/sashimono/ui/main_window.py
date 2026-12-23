@@ -189,6 +189,7 @@ from sashimono.core.io.serialize import (
     PRE_UPGRADE_SUFFIX,
     PROJECT_SIZE_LIMIT,
     keep_pre_upgrade_copy,
+    project_version,
 )
 from sashimono.core.material_library import (
     LibraryFolder,
@@ -3720,7 +3721,9 @@ class MainWindow(QMainWindow):
             save_project(self._document.project, path)
         else:
             approved = replace(expect, keep=self._preferences.backup_generations)
-            copy = keep_pre_upgrade_of_approved(path, approved)
+            copy = keep_pre_upgrade_of_approved(
+                path, approved, writing=project_version(self._document.project)
+            )
             try:
                 # 親フォルダは作らない 確かめて押さえた既存のフォルダにだけ書く
                 save_project(self._document.project, path, expect=approved, make_parents=False)
@@ -3826,24 +3829,33 @@ class MainWindow(QMainWindow):
     ) -> str:
         """上書きする前の中身（``source``）から、形式を上げる前の写しと世代の控えを取る
 
-        前の版で開ける写し（.bak）を置けなくても、世代の控えは必ず取る 同じ例外の受け口で
-        まとめて戻ると、.bak を置けない（名前の長さの上限など）ときに世代の控えも取らずに本体を
-        上書きし、保存の直前の版がどちらの控えにも残らない（PR #640 の CodeRabbit の指摘）
+        前の版で開ける写し（.bak）を置けなければ ``OSError`` で上書きを止める（AI の保存と CLI も
+        同じ） 世代の控えを取らない設定や、控えの置き場の古い世代の入れ替えでは、前の版で開ける
+        最後の中身が残らない 止めても作業は窓に残り、〔名前を付けて保存〕で別の名前に書ける
+        （新しい名前には上書きする古い形式が無いので写しは要らない）
         """
-        note = ""
-        # 古い形式のファイルを今の形式で上書きする前に、横へ写しを残す 自動更新の後で
+        # 書く版より古い形式のファイルを上書きする前に、横へ写しを残す 自動更新の後で
         # 前の版へ戻した人が、上げる前の作品を開けるように（前の版は新しい形式を読めない）
+        # 書く版で比べるので、11 の作品に風景を足して 12 で書くときも写しを取る（#595）
         if pre_upgrade:
             try:
-                keep_pre_upgrade_copy(path, source)
+                keep_pre_upgrade_copy(path, source, writing=project_version(self._document.project))
             except OSError as exc:
-                note = tr("（前の版で開ける写しは作れなかった: {error}）", error=exc)
+                raise OSError(
+                    exc.errno,
+                    tr(
+                        "前の版で開ける写し（{name}）を作れないので上書きしなかった"
+                        " 〔名前を付けて保存〕なら別の名前で保存できる: {error}",
+                        name=path.name + PRE_UPGRADE_SUFFIX,
+                        error=exc,
+                    ),
+                ) from exc
         try:
-            return note + self._back_up(path, source, copied=copied)
+            return self._back_up(path, source, copied=copied)
         except OSError as exc:
             # 控えが取れなくても保存は止めない 止めると、控えのために
             # いまの作業のほうを失う
-            return note + tr("（バックアップは作れなかった: {error}）", error=exc)
+            return tr("（バックアップは作れなかった: {error}）", error=exc)
 
     def _back_up(
         self, target: Path, source: Path | None = None, *, copied: CopiedOut | None = None

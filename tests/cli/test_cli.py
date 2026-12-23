@@ -173,6 +173,45 @@ class TestNew:
         assert kept[0].read_bytes() == before
         assert outcome.project is not None and outcome.project["kept"] == str(kept[0])
 
+    def test_overwriting_an_older_project_stops_without_the_copy(
+        self, cli: Run, work: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 古い形式の作品を上書きするときは、前の版で開ける写しを本体を置く前に取る（画面と AI の
+        # 保存と同じ） 取れないのに上書きを済ませると、前の版へ戻した人が開ける写しが残らない
+        # （#652 の CodeRabbit の指摘 #650 と同じ）
+        from sashimono.core.io import pre_upgrade
+
+        path = work / "古い.sme"
+        old_format = json.dumps({"format": "sashimono-project"})
+        path.write_text(old_format, encoding="utf-8")
+
+        def cannot_place(*_args: object, **_options: object) -> None:
+            raise OSError(36, "名前が長すぎる")
+
+        monkeypatch.setattr(pre_upgrade, "copy_atomic", cannot_place)
+        outcome = cli("new", path, "--overwrite")
+        assert outcome.status != "ok"
+        assert "前の版で開ける写し" in outcome.message
+        assert path.read_text(encoding="utf-8") == old_format
+        monkeypatch.undo()
+        outcome = cli("new", path, "--overwrite")
+        assert outcome.status == "ok", outcome.message
+        copy = path.with_name(path.name + serialize.PRE_UPGRADE_SUFFIX)
+        assert copy.read_text(encoding="utf-8") == old_format
+
+    def test_raising_eleven_to_twelve_keeps_the_copy(self, cli: Run, made: Path) -> None:
+        # 11 の作品に雨を足して 12 で上書きする時も、11 を読む版で開ける写しを残す 壊れると、
+        # 一番低い版（11）とだけ比べて写しを取らず、11 を読む版へ戻した人が開けない
+        # （#652 の CodeRabbit の指摘）
+        eleven = made.read_text(encoding="utf-8")
+        assert json.loads(eleven)["version"] == serialize.FORMAT_VERSION
+        arguments = json.dumps({"kind": "rain"})
+        outcome = cli("run", made, "add_scenery", "--args", arguments, "--overwrite")
+        assert outcome.status == "ok", outcome.message
+        assert json.loads(made.read_text(encoding="utf-8"))["version"] == 12
+        copy = made.with_name(made.name + serialize.PRE_UPGRADE_SUFFIX)
+        assert copy.read_text(encoding="utf-8") == eleven
+
     def test_a_dry_run_writes_nothing(self, cli: Run, work: Path) -> None:
         # 試しに打っただけでファイルができると、次の本番の new が上書きで断られる
         path = work / "試し.sme"

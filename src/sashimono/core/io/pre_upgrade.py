@@ -39,6 +39,7 @@ from sashimono.core.io.atomic import (
 )
 from sashimono.core.io.folder_pin import verify_pinned
 from sashimono.core.io.serialize import (
+    FORMAT_VERSION,
     PRE_UPGRADE_SUFFIX,
     PROJECT_SIZE_LIMIT,
     checked_older_format,
@@ -47,8 +48,11 @@ from sashimono.core.io.serialize import (
 __all__ = ["keep_pre_upgrade_of_approved"]
 
 
-def keep_pre_upgrade_of_approved(path: Path, approved: Expected) -> Path | None:
-    """許した作品（``path``）が古い形式なら、本体を置く前に前の版で開ける写しを置く
+def keep_pre_upgrade_of_approved(
+    path: Path, approved: Expected, *, writing: int = FORMAT_VERSION
+) -> Path | None:
+    """許した作品（``path``）が書く版 ``writing`` より古い形式なら、本体を置く前に前の版で開ける
+    写しを置く ``writing`` は書く作品の版（:func:`~sashimono.core.io.serialize.project_version`）
 
     写しの場所を返す 要らなければ ``None`` 同じ中身の写しが隣にもうあれば新しく作らず、
     その場所を返す（本体の保存が断られるたびに、作品の大きさの写しが増えない）
@@ -69,7 +73,7 @@ def keep_pre_upgrade_of_approved(path: Path, approved: Expected) -> Path | None:
             copied = copy_out_of_folder(
                 path, snapshot, identity=approved.identity, limit=PROJECT_SIZE_LIMIT
             )
-            older = checked_older_format(snapshot)
+            older = checked_older_format(snapshot, writing)
         except TargetChangedError:
             raise
         except OSError as exc:
