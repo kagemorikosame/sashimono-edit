@@ -283,6 +283,7 @@
     "（バックアップは作れなかった: {error}）": " (could not create a backup: {error})",
     "（前の版で開ける写しは {name} にある）": " (the copy for older versions is at {name})",
     "（前の版で開ける写しは {name} に置いた {bak} は前の写しのまま）": " (the copy for older versions was placed at {name}; {bak} is left as the earlier copy)",
+    "リンクの指す先が別のフォルダにあり、前の版で開ける写しを読める人を元と同じに絞れません: {target}": "The link points into another folder, so the copy for older versions could not be limited to the same readers as the original: {target}",
     "作品の形式を確かめるために読めないので保存しません 形式が分からないと、前の版で開ける写しが要るかを決められません: {error}": "Not saving because the project could not be read to check its format. Without knowing the format, it cannot be decided whether a copy for older versions is needed: {error}",
     "前の版で開ける写し（{name}）を作れないので、新しい形式では保存しません: {error}": "Not saving in the new format because the copy for older versions ({name}) could not be made: {error}",
     "（保存した場所は設定に書けなかったので覚えていません: {error}）": " (the location was not remembered because it could not be written to the settings: {error})",

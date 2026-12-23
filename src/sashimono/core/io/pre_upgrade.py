@@ -24,6 +24,8 @@
 
 from __future__ import annotations
 
+import errno
+import os
 import stat
 import tempfile
 from pathlib import Path
@@ -66,13 +68,42 @@ def _snapshot_of(path: Path, approved: Expected, snapshot: Path) -> CopiedOut:
             path, snapshot, identity=approved.identity, limit=PROJECT_SIZE_LIMIT
         )
     target = path.resolve(strict=True)
+    elsewhere = target.parent != path.parent.resolve(strict=True)
+    if elsewhere and os.name == "nt":
+        # Windows の写しは置く所のフォルダのアクセス制御を受け継ぎ、元のファイルの物は写せない
+        # 指す先のフォルダで読む人を絞っていても、リンクの隣の写しはその外の人が読めうる
+        raise OSError(
+            errno.EPERM,
+            tr(
+                "リンクの指す先が別のフォルダにあり、前の版で開ける写しを読める人を元と同じに"
+                "絞れません: {target}",
+                target=target,
+            ),
+        )
     status = target.stat()
     pointed = (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns)
     copied = copy_out_of_folder(target, snapshot, identity=pointed, limit=PROJECT_SIZE_LIMIT)
     # 写している間にリンクを付け替えられていれば、許していない物の写しになる
     if not _is_approved_link(path, approved) or path.resolve(strict=True) != target:
         raise TargetChangedError(f"許した後にリンクが変わったので写しません: {path}")
+    if elsewhere:
+        # 指す先のフォルダの権限（通れる人を絞る など）は、リンクの隣へ写すと効かない 写しは
+        # 持ち主（自分 元を読めた人）だけが読み書きできる物にする 元の権限をそのまま付けると、
+        # 元のフォルダを通れなかった人がリンクの隣の写しを読める
+        copied = copied._replace(mode=stat.S_IFREG | stat.S_IRUSR | stat.S_IWUSR)
     return copied
+
+
+def _unreadable(exc: OSError) -> OSError:
+    """形式を確かめるために読めなかった時に、保存を断る理由"""
+    return OSError(
+        exc.errno,
+        tr(
+            "作品の形式を確かめるために読めないので保存しません 形式が分からないと、"
+            "前の版で開ける写しが要るかを決められません: {error}",
+            error=exc,
+        ),
+    )
 
 
 def _is_approved_link(path: Path, approved: Expected) -> bool:
@@ -101,6 +132,14 @@ def keep_pre_upgrade_of_approved(
     # 許したときのフォルダと、押さえたフォルダが同じか 違えば写しにも触らない
     verify_folder(path, approved)
     verify_pinned(path.parent)
+    # 版を先に照らす 使い捨ての所へ作品を丸ごと写すのは、版を上げて写しが要る時だけ 先に写すと、
+    # 版を上げない上書きまで、使い捨ての所に空きが無いだけで止まる ここで読んだ物が許した物と
+    # 違っていても、本体の保存が身元を照らして断る 版を上げる時は、写した中身で改めて照らす
+    try:
+        if not checked_older_format(path, writing):
+            return None
+    except OSError as exc:
+        raise _unreadable(exc) from exc
     with tempfile.TemporaryDirectory(
         prefix="sashimono-before-", ignore_cleanup_errors=True
     ) as scratch:
@@ -111,14 +150,7 @@ def keep_pre_upgrade_of_approved(
         except TargetChangedError:
             raise
         except OSError as exc:
-            raise OSError(
-                exc.errno,
-                tr(
-                    "作品の形式を確かめるために読めないので保存しません 形式が分からないと、"
-                    "前の版で開ける写しが要るかを決められません: {error}",
-                    error=exc,
-                ),
-            ) from exc
+            raise _unreadable(exc) from exc
         if not older:
             return None
         copy = path.with_name(path.name + PRE_UPGRADE_SUFFIX)

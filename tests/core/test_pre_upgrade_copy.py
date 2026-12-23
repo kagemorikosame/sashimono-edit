@@ -179,6 +179,57 @@ class TestTheVersionBeingWritten:
         assert placed.read_text(encoding="utf-8") == text
         assert not placed.is_symlink()
 
+    def test_a_link_into_another_folder_does_not_widen_who_reads_the_copy(
+        self, tmp_path: Path
+    ) -> None:
+        """リンクの指す先が別のフォルダなら、隣に置く写しを読める人を元より広げない
+
+        指す先のフォルダの権限（通れる人を絞る）はリンクの隣では効かない POSIX は持ち主だけが
+        読める写しにする Windows は元のアクセス制御を写せないので、写さずに保存を断る
+        """
+        inner = tmp_path / "閉じた所"
+        inner.mkdir()
+        real = inner / "本物.sme"
+        _written(real, FORMAT_VERSION - 1)
+        real.chmod(0o644)
+        link = tmp_path / "作品.sme"
+        try:
+            link.symlink_to(real)
+        except OSError:
+            pytest.skip("この機械ではリンクを作れない")
+        copy_name = tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}"
+        with pin_folder(tmp_path.resolve()):
+            if sys.platform == "win32":
+                with pytest.raises(OSError, match="読める人"):
+                    keep_pre_upgrade_of_approved(link, expect_now(link))
+                assert not copy_name.exists()
+                return
+            placed = keep_pre_upgrade_of_approved(link, expect_now(link))
+        assert placed == copy_name
+        assert stat.S_IMODE(placed.stat().st_mode) & 0o077 == 0
+
+    def test_a_save_that_keeps_the_version_needs_no_scratch_space(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """版を上げない上書きは、使い捨ての所へ作品を写さない
+
+        先に写すと、使い捨ての所に空きが無いだけで、写しの要らない保存まで止まる
+        """
+        path = tmp_path / "作品.sme"
+        _written(path, FORMAT_VERSION)
+
+        def full(*_args: object, **_options: object) -> object:
+            raise OSError(28, "空きが無い")
+
+        with monkeypatch.context() as failing:
+            failing.setattr(pre_upgrade.tempfile, "TemporaryDirectory", full)
+            with pin_folder(tmp_path.resolve()):
+                assert keep_pre_upgrade_of_approved(path, expect_now(path)) is None
+                with pytest.raises(OSError):
+                    keep_pre_upgrade_of_approved(
+                        path, expect_now(path), writing=NEWEST_FORMAT_VERSION
+                    )
+
     def test_eleven_raised_to_twelve_is_copied_before_an_ai_save(self, tmp_path: Path) -> None:
         """AI の保存（本体より先に置く写し）も書く版で比べる
 

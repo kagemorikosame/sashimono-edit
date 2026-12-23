@@ -167,6 +167,11 @@ class AnimatedValue:
                 found.append(left.value)
             if high_frame == right.frame:
                 found.append(right.value)
+                # 右のキーの所は :meth:`at` もキーの値を返す 式はその手前のフレームまでで囲む
+                # 進み具合 1 を式で読むと、丸めで実際には取らない値（上の 0）が幅に入る
+                high_frame -= 1
+                if high_frame < low_frame:
+                    continue
             span = right.frame - left.frame
             low, high = _eased_range(
                 left.interpolation,
@@ -378,13 +383,13 @@ def _split_segment(left: Keyframe, added: Keyframe, progress: float) -> tuple[Ke
 def _blend(start: float, end: float, eased: float) -> float:
     """``start`` から ``end`` へ ``eased`` だけ進んだ値（:meth:`AnimatedValue.at` と同じ式）
 
-    端（0 と 1）はキーの値をそのまま返す 差が 0 なら掛けない 無限大の幅（囲めない曲線）と
-    0 を掛けると NaN になり、幅の比べがどれも偽になって山を落とす
+    進み具合が 1 でもキーの値に置き換えない 区間の中のフレームの進み具合が丸めで 1 になった
+    時も、:meth:`AnimatedValue.at` は式の値（1e20 から 1 へなら 0）を返す 本当のキーの時刻の
+    値は呼ぶ側がキーから足す 0 と差が 0 の所は掛けない 無限大の幅（囲めない曲線）と 0 を
+    掛けると NaN になり、幅の比べがどれも偽になって山を落とす
     """
     if eased == 0.0:
         return start
-    if eased == 1.0:
-        return end
     change = end - start
     if change == 0.0:
         return start

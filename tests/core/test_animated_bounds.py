@@ -203,3 +203,17 @@ def test_huge_control_points_with_a_tiny_change_keep_their_peak() -> None:
     )
     _, high = value.bounds(0, 60)
     assert high >= value.at(30) > 700.0
+
+
+def test_a_progress_rounded_to_one_inside_the_span_keeps_the_real_value() -> None:
+    """-1e20F の 1e20 から 60F の 1 への直線は、0〜59F の進み具合が丸めで 1 になる
+
+    :meth:`AnimatedValue.at` はその所で式の値（0）を返す 進み具合が 1 ならキーの値と読むと、
+    幅が (1, 1) になって実際の 0 を外す 本当のキーの時刻（60F）はキーの値 1 のまま
+    """
+    value = AnimatedValue(keyframes=(Keyframe(-(10**20), 1e20), Keyframe(60, 1.0)))
+    values = _values(value, 0, 59)
+    low, high = value.bounds(0, 59)
+    assert low <= min(values) and high >= max(values)
+    assert value.at(60) == 1.0
+    assert value.bounds(60, 60) == (1.0, 1.0)

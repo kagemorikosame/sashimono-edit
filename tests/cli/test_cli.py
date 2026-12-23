@@ -223,6 +223,22 @@ class TestNew:
         copy = link.with_name(link.name + serialize.PRE_UPGRADE_SUFFIX)
         assert copy.read_text(encoding="utf-8") == old_format
 
+    def test_overwriting_without_raising_the_version_needs_no_scratch_space(
+        self, cli: Run, made: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 版を上げない上書きは前の版で開ける写しが要らない 使い捨ての所へ作品を先に写すと、
+        # そこに空きが無いだけで保存が止まる
+        from sashimono.core.io import pre_upgrade
+
+        def full(*_args: object, **_options: object) -> object:
+            raise OSError(28, "空きが無い")
+
+        with monkeypatch.context() as failing:
+            failing.setattr(pre_upgrade.tempfile, "TemporaryDirectory", full)
+            outcome = cli("new", made, "--overwrite", "--width", "640", "--height", "480")
+        assert outcome.status == "ok", outcome.message
+        assert load_project(made).settings.width == 640
+
     def test_raising_eleven_to_twelve_keeps_the_copy(self, cli: Run, made: Path) -> None:
         # 11 の作品に雨を足して 12 で上書きする時も、11 を読む版で開ける写しを残す 壊れると、
         # 一番低い版（11）とだけ比べて写しを取らず、11 を読む版へ戻した人が開けない
