@@ -1021,10 +1021,13 @@ class ObjApi:
         ドット数の指定はここで画面の大きさに対する百分率へ直す 写し方（:mod:`mapping`）は
         X と Y を百分率として読む ``補間なし`` は GPU の拡大縮小が持たないので記録する
         """
-        state = self.state
         if values.get("ドット数でサイズ指定", 0.0):
-            x = values.get("X", float(state.screen_w)) / max(1, state.screen_w) * 100.0
-            y = values.get("Y", float(state.screen_h)) / max(1, state.screen_h) * 100.0
+            # 積んだ要求は前の入れ物に対する百分率なので、ドット数は今の入れ物（前に積んだ
+            # リサイズ と クリッピング を当てた後）で割る 画面の大きさで割ると、同じ大きさを
+            # 2 回頼んだ 2 回目がまた半分に縮む
+            width, height = self._queued_box()
+            x = values.get("X", width) / max(1.0, width) * 100.0
+            y = values.get("Y", height) / max(1.0, height) * 100.0
         else:
             zoom = values.get("拡大率", 100.0)
             x = zoom * values.get("X", 100.0) / 100.0
@@ -1048,6 +1051,25 @@ class ObjApi:
                 aviutl_manner=field,
             )
         )
+
+    def _queued_box(self) -> tuple[float, float]:
+        """オフスクリーン描画の後ろに積んだ要求を当てた後の入れ物の大きさ（画素）
+
+        入れ物は画面の大きさから始まり、積んだ リサイズ（百分率）と クリッピング（画素）で
+        変わる ほかの要求は大きさを変えない
+        """
+        state = self.state
+        width, height = float(state.screen_w), float(state.screen_h)
+        for request in state.effects[state.settle_limit or 0 :]:
+            params = request.params
+            if request.original == RESIZE_EFFECT:
+                width *= _finite(params.get("X"), 100.0) / 100.0
+                height *= _finite(params.get("Y"), 100.0) / 100.0
+            elif request.original == "クリッピング":
+                width -= _finite(params.get("左"), 0.0) + _finite(params.get("右"), 0.0)
+                height -= _finite(params.get("上"), 0.0) + _finite(params.get("下"), 0.0)
+            width, height = max(width, 0.0), max(height, 0.0)
+        return width, height
 
     def _settle_effects(self, caller: str, *, note: bool = True) -> bool:
         """積んだ効果をいまの絵へ掛けてしまう その場で絵を読む・変える呼び出しの前に呼ぶ
@@ -1989,6 +2011,14 @@ def _buffer_name(name: str) -> str:
 def _inside(image: np.ndarray, position: tuple[int, int]) -> bool:
     row, column = position
     return bool(0 <= row < image.shape[0] and 0 <= column < image.shape[1])
+
+
+def _finite(value: float | str | None, default: float) -> float:
+    """積んだ要求の数の値 数でない・有限でない物は ``default``"""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return default
+    number = float(value)
+    return number if math.isfinite(number) else default
 
 
 def _same_parity(canvas: int, figure: int) -> int:

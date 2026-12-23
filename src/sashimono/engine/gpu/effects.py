@@ -714,6 +714,19 @@ class EffectProcessor:
             # ぶれた裾は縁ではない 後ろで縁を当てにして硬くしない
             self._edges = replace(self._edges, known=False)
         self._content = (0.0, 0.0, float(self.width), float(self.height))
+        if self._picture_box is not None:
+            # ぶれた裾は入れ物の外へ伸びる 前の範囲のままだと、後ろのインターレース解除や
+            # ノイズ除去が裾を絵の外として素通しする 裾はどこまで伸びたか追わずバッファ全体まで
+            # 広げる ただし上の端は偶数の画素だけ上げる インターレース解除は行を絵の上の端から
+            # 数えるので、奇数だけずらすと残す行と埋める行が入れ替わる
+            left, bottom, right, top = self._picture_box
+            rise = 2.0 * math.ceil(max(float(self.height) - top, 0.0) / 2.0)
+            self._picture_box = (
+                min(left, 0.0),
+                min(bottom, 0.0),
+                max(right, float(self.width)),
+                top + rise,
+            )
 
     def _motion_at(
         self, path: _Path, frame_of: _Frame, moments: list[float]

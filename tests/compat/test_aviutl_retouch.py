@@ -27,6 +27,7 @@ from sashimono.core.model import (
     Clip,
     Effect,
     GeneratedSource,
+    Keyframe,
     MediaItem,
     Project,
     ProjectSettings,
@@ -2688,3 +2689,177 @@ class TestFieldLuaFollowsAviUtl2:
         # 砕け散る の 再生速度 の初期値 1.00 は等速（100%） 前の写し方は 100 と書いて同じ速さ
         assert _static(mapped("砕け散る", field=True), "speed") == 100.0
         assert _static(mapped("砕け散る", field=False), "speed") == 100.0
+
+
+class TestReviewedThirteenth:
+    """PR #649 の 13 回目のレビュー"""
+
+    def test_a_dot_resize_after_offscreen_counts_from_the_resized_container(
+        self, draw: Callable[[Project], np.ndarray]
+    ) -> None:
+        """画面の大きさの絵に オフスクリーン描画 → 欄の Lua で 200x150 のドット指定を 2 回
+
+        2 回目も 200x150 画面の大きさで割ると、2 回目がまた半分に縮めて 100x75 になる
+        """
+        project = _project(
+            SHAPE.create(width=float(WIDTH), height=float(HEIGHT), color=(1.0, 1.0, 1.0, 1.0)),
+            (
+                registry.require(OFFSCREEN_KIND).create(),
+                _field(
+                    'obj.effect("リサイズ", "X", 200, "Y", 150, "ドット数でサイズ指定", 1)\n'
+                    'obj.effect("リサイズ", "X", 200, "Y", 150, "ドット数でサイズ指定", 1)'
+                ),
+            ),
+        )
+        left, top, right, bottom = _painted(draw(project))
+        assert right - left == pytest.approx(200, abs=2)
+        assert bottom - top == pytest.approx(150, abs=2)
+
+    def test_a_percent_resize_after_offscreen_still_stacks(
+        self, draw: Callable[[Project], np.ndarray]
+    ) -> None:
+        """拡大率 50 を 2 回は 4 分の 1（重ね掛けは前のまま）"""
+        project = _project(
+            SHAPE.create(width=float(WIDTH), height=float(HEIGHT), color=(1.0, 1.0, 1.0, 1.0)),
+            (
+                registry.require(OFFSCREEN_KIND).create(),
+                _field(
+                    'obj.effect("リサイズ", "拡大率", 50)\nobj.effect("リサイズ", "拡大率", 50)'
+                ),
+            ),
+        )
+        left, _, right, _ = _painted(draw(project))
+        assert right - left == pytest.approx(WIDTH / 4, abs=2)
+
+    def test_a_motion_blur_tail_is_deinterlaced_too(
+        self, gl: OffscreenGLContext, tmp_path: Path
+    ) -> None:
+        """motion_blur → 変形 → インターレース解除 ぶれた裾も解除する 行の偶奇は絵の上の端から
+
+        前の範囲のままだと、裾は絵の外として素通しされ、明るい行と暗い行が交互に残った
+        """
+        stripes = np.zeros((60, 60), dtype=np.uint8)
+        stripes[::2] = 255
+        media = _png(tmp_path / "stripes.png", stripes)
+        moving = registry.require("transform").create(
+            pos_x=AnimatedValue(
+                keyframes=(Keyframe(frame=0, value=-200.0), Keyframe(frame=40, value=200.0))
+            )
+        )
+        deinterlace = registry.require("deinterlace").create(field="odd")
+        blur = registry.require("motion_blur").create(shutter=2.0, samples=10)
+
+        def at_twenty(project: Project) -> np.ndarray:
+            renderer = FrameRenderer(project, context=gl)
+            try:
+                return np.asarray(renderer.render(20)).astype(int)
+            finally:
+                renderer.close()
+
+        sharp = at_twenty(_project(None, (moving, deinterlace), media))
+        blurred = at_twenty(_project(None, (blur, moving, deinterlace), media))
+        rows = slice(HEIGHT // 2 - 20, HEIGHT // 2 + 20)
+        lit = np.nonzero(sharp[HEIGHT // 2, :, 0] > 8)[0]
+        tail = blurred[rows, lit[0] - 8, 0]
+        assert tail.max() > 20
+        assert np.abs(np.diff(tail)).max() < 8
+        # 裾から遠い絵の中は、ぶらさない時と同じ行を残す（偶奇が入れ替わらない）
+        inside = lit[0] + 30
+        assert np.abs(blurred[rows, inside, 0] - sharp[rows, inside, 0]).max() <= 2
+
+    def test_a_cut_uv_poly_keeps_the_moved_board_inside_the_drawn_quad(
+        self, draw: Callable[[Project], np.ndarray], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """UV で真ん中を切り出して 40 画素の板へ貼り、動かす → オフスクリーン描画 → 透明度の反転
+
+        絵全体が動いた範囲を UV の対応で写すと、板の外（何も描いていない所）まで板の中と見て、
+        透明度の反転がそこを黒で不透明にした 板の外は白
+        """
+        cut = (
+            "obj.drawpoly(-20, -20, 0, 20, -20, 0, 20, 20, 0, -20, 20, 0,"
+            " obj.w * 0.25, obj.h * 0.25, obj.w * 0.75, obj.h * 0.25,"
+            " obj.w * 0.75, obj.h * 0.75, obj.w * 0.25, obj.h * 0.75)"
+        )
+        image = _drawn_with(
+            draw,
+            monkeypatch,
+            "切り出して動かす",
+            cut,
+            registry.require(TRANSFORM_EFFECT_KIND).create(pos_x=10.0),
+            registry.require(OFFSCREEN_KIND).create(),
+            registry.require("flip").create(horizontal=False, alpha=True),
+        )
+        centre_y, centre_x = HEIGHT // 2, WIDTH // 2
+        # 板（動いた後は 190〜230）の外は白 前は 168〜248 を板の中と見た
+        assert image[centre_y, centre_x - 30, :3].min() > 250
+        assert image[centre_y, centre_x + 45, :3].min() > 250
+        assert image[centre_y, centre_x + 10, :3].max() < 5
+
+    def test_a_table_set_by_a_distributed_script_reaches_the_field_lua(
+        self, draw: Callable[[Project], np.ndarray], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """配布スクリプトが obj.setoption へ置いた表を、別のランタイムの欄の Lua が読める
+
+        そのまま渡すと lupa がランタイムをまたぐ表を断り、欄の Lua が止まって動かない
+        """
+        image = _drawn_with(
+            draw,
+            monkeypatch,
+            "表を置く",
+            'obj.setoption("saved", {x = 60})',
+            _field('obj.ox = obj.getoption("saved").x'),
+        )
+        left, _, right, _ = _painted(image)
+        assert (left + right) / 2 == pytest.approx(WIDTH / 2 + 60, abs=2)
+
+    def test_a_table_set_by_the_field_lua_reaches_a_distributed_script(
+        self, draw: Callable[[Project], np.ndarray], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """逆向き 欄の Lua が置いた表を後ろの配布スクリプトが読める"""
+        from sashimono.compat.aviutl import catalog as catalog_module
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+
+        catalog = ScriptCatalog(roots=())
+        monkeypatch.setattr(catalog_module, "_catalog", catalog)
+        entry = catalog.add_text("aviutl:試験/表を読む.anm:0", 'obj.ox = obj.getoption("saved").x')
+        image = draw(
+            _square(
+                _field('obj.setoption("saved", {x = -60})'),
+                Effect(kind=entry.identifier, params={}),
+            )
+        ).astype(int)
+        left, _, right, _ = _painted(image)
+        assert (left + right) / 2 == pytest.approx(WIDTH / 2 - 60, abs=2)
+
+    def test_a_function_is_not_handed_across_runtimes(
+        self, draw: Callable[[Project], np.ndarray], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """関数は渡さない 欄の Lua からは見えず（表の中の関数も落ちる）、配布スクリプトには戻る
+
+        欄の Lua へ配布スクリプトの上値や DLL の口を渡さないため ランタイムを分けた理由そのもの
+        """
+        from sashimono.compat.aviutl import catalog as catalog_module
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+
+        catalog = ScriptCatalog(roots=())
+        monkeypatch.setattr(catalog_module, "_catalog", catalog)
+        put = catalog.add_text(
+            "aviutl:試験/関数を置く.anm:0",
+            'obj.setoption("f", function() return 40 end)\n'
+            'obj.setoption("t", {g = function() return 1 end, x = 20})',
+        )
+        call = catalog.add_text(
+            "aviutl:試験/関数を呼ぶ.anm:0", 'obj.ox = obj.ox + obj.getoption("f")()'
+        )
+        image = draw(
+            _square(
+                Effect(kind=put.identifier, params={}),
+                _field(
+                    'local t = obj.getoption("t")\n'
+                    'if obj.getoption("f") == nil and t.g == nil then obj.ox = t.x end'
+                ),
+                Effect(kind=call.identifier, params={}),
+            )
+        ).astype(int)
+        left, _, right, _ = _painted(image)
+        assert (left + right) / 2 == pytest.approx(WIDTH / 2 + 60, abs=2)

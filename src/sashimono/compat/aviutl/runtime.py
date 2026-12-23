@@ -43,7 +43,7 @@ from sashimono.compat.aviutl.report import (
     global_report,
 )
 
-__all__ = ["LuaError", "LuaScriptRuntime", "ScriptResult", "lua_available"]
+__all__ = ["FOREIGN", "LuaError", "LuaScriptRuntime", "ScriptResult", "lua_available"]
 
 #: 1 回の実行に許す命令数 超えたら打ち切る
 #:
@@ -99,6 +99,18 @@ end
 #: 戻すと、スクリプトが標準の表へ付けたメタテーブルの ``__newindex`` が呼ばれ、命令数の上限と Lua の
 #: 誤りの受け口の外で例外が出る（PR #649 の CodeRabbit の指摘） 使う関数はスクリプトが走る前に
 #: ここで取っておく 後で引くと差し替えた物を使う ``debug`` は上限の包み（_GUARD）が絞る前に取る
+#: :meth:`LuaScriptRuntime.adopt_values` が渡せない物（別のランタイムの関数など）に返す印
+FOREIGN = object()
+
+#: 別のランタイムの表を写すときに潜る深さの上限 自分を指す表は覚えで止まるが、深く入れ子に
+#: した表は Python の再帰の上限に届く
+_ADOPT_DEPTH = 64
+
+
+class _TooDeepError(Exception):
+    """写す表が :data:`_ADOPT_DEPTH` より深い"""
+
+
 _RAW_RESTORE = """
 (function()
   local rawset, rawget, next = rawset, rawget, next
@@ -722,6 +734,58 @@ class LuaScriptRuntime:
                 except Exception:
                     return None
         return copied
+
+    def adopt_values(self, values: list[Any]) -> list[Any] | None:
+        """別のランタイムの Lua の表を、このランタイムの表へ中身ごと写した並び
+
+        lupa はランタイムをまたいで表や関数を渡すと断る 配布スクリプトが ``obj.setoption`` へ
+        置いた表を欄の Lua が読むと、読んだ所で止まる（逆も同じ） ランタイムは分けたまま、
+        受け取る側の表へ写して渡す 関数・コルーチン・ユーザーデータは渡さない（ランタイムを
+        分けた理由そのもので、DLL の口や配布スクリプトの上値を欄の Lua へ渡さない）
+        表の中の物は対ごと落とし、そのものは :data:`FOREIGN` にする メタテーブルも写さない
+        （中の関数を渡せない）
+
+        すべてを 1 つの覚えで写すので、同じ表を指す 2 つの値は写しでも同じ表を指す このランタイム
+        の物と Lua の値でない物はそのまま 写せなかった（深さやメモリの上限）ら ``None``
+        """
+        with self._lock:
+            memo: dict[int, Any] = {}
+            #: 覚えの鍵は id なので、写し終えるまで元の物を握っておく
+            held: list[Any] = []
+            try:
+                return [self._adopt(value, memo, held, 0) for value in values]
+            except Exception:
+                # 深さ（:class:`_TooDeepError`）や Lua のメモリの上限 欠けた写しは渡さない
+                return None
+
+    def _adopt(self, value: Any, memo: dict[int, Any], held: list[Any], depth: int) -> Any:
+        kind = self._lua_type(value)
+        if kind is None:
+            return value
+        if kind == "table":
+            if self._owns_table(value):
+                return value
+        else:
+            try:
+                self._raw_own(value)
+            except Exception:
+                return FOREIGN
+            return value
+        found = memo.get(id(value))
+        if found is not None:
+            return found
+        if depth >= _ADOPT_DEPTH:
+            raise _TooDeepError
+        copy = self._lua.table()
+        memo[id(value)] = copy
+        held.append(value)
+        for key, item in list(value.items()):
+            key = self._adopt(key, memo, held, depth + 1)
+            item = self._adopt(item, memo, held, depth + 1)
+            if key is FOREIGN or item is FOREIGN:
+                continue
+            copy[key] = item
+        return copy
 
     def holds_state(self, values: list[Any]) -> bool:
         """このランタイムの値に、写しても戻せない物（関数・コルーチン）があるか

@@ -613,8 +613,10 @@ def probes_fourth(folder: Path) -> tuple[Probe, ...]:
     return tuple(found)
 
 
-#: 5 回目（#460）で時間を追って測る見本の名前の頭 1 フレームずつ外形の真ん中と面積を読む
-TRACKED_PROBES = ("f5mv", "f5an")
+#: 時間を追って測る見本の名前の頭 1 フレームずつ外形の真ん中と面積を読む
+#: 5 回目（#460）の動きと登場、6 回目（#594）の 簡易変形 の 時間経過（f6sd10〜14 60 フレーム）
+#: 6 回目は番号まで書く ``f6sd1`` で切ると 1 枚で足りる f6sd15 f6sd16 まで 60 倍の枚数を描く
+TRACKED_PROBES = ("f5mv", "f5an", *(f"f6sd1{digit}_" for digit in range(5)))
 #: 5 回目の時間で変わる見本の長さ
 FIFTH_LENGTH = 60
 

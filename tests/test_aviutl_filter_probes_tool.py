@@ -160,3 +160,18 @@ def test_the_key_polar_blur_round_writes_its_pictures(tool: ModuleType, tmp_path
     project = (tmp_path / "compare.aup2").read_text(encoding="utf-8-sig")
     assert "effect.name=カラーキー" in project
     assert "effect.name=極座標変換" in project
+
+
+def test_every_long_sixth_probe_is_traced_frame_by_frame(tool: ModuleType, tmp_path: Path) -> None:
+    """6 回目の 60 フレームの見本（簡易変形 の 時間経過 f6sd10〜14）はコマごとに外形を追う
+
+    追う見本に入れないと measure は真ん中の 1 枚だけを読み、時間経過 の効き方を読めない
+    """
+    assert tool.command_build(tmp_path, "f6sd", sixth=True) == 0
+    manifest = json.loads((tmp_path / "manifest.json").read_text(encoding="utf-8"))
+    long = {case["name"] for case in manifest["cases"] if case["length"] > tool.LENGTH}
+    assert {name[:6] for name in long} == {f"f6sd1{digit}" for digit in range(5)}
+    assert all(name.startswith(tool.TRACKED_PROBES) for name in long)
+    # 1 枚で足りる見本まで追うと、measure が 60 倍の枚数を描く
+    short = {case["name"] for case in manifest["cases"]} - long
+    assert not any(name.startswith(tool.TRACKED_PROBES) for name in short)

@@ -39,6 +39,7 @@ from sashimono.compat.aviutl.report import (
     global_report,
 )
 from sashimono.compat.aviutl.runtime import (
+    FOREIGN,
     LuaScriptRuntime,
     acquire_runtime,
     blank_image,
@@ -223,6 +224,32 @@ class ScriptStage:
                 values[index] = value
         return dict(zip(keys, values, strict=True))
 
+    def _hand_options(self, state: ObjectState, runtime: LuaScriptRuntime) -> dict[str, Any] | None:
+        """``runtime`` を走らせる前に、別のランタイムが options へ置いた物をその側へ写す
+
+        表はこのランタイムの表へ写して置き直す（:meth:`LuaScriptRuntime.adopt_values`） 渡せない
+        物（別のランタイムの関数など）は走る間だけ外し、外した物を返す 走り終えたら
+        :meth:`_put_back` で、その名前を走った方が使わなかったときだけ戻す 写せなければ ``None``
+        """
+        options = state.options
+        keys = list(options)
+        adopted = runtime.adopt_values([options[key] for key in keys])
+        if adopted is None:
+            return None
+        hidden: dict[str, Any] = {}
+        for key, value in zip(keys, adopted, strict=True):
+            if value is FOREIGN:
+                hidden[key] = options.pop(key)
+            elif value is not options[key]:
+                options[key] = value
+        return hidden
+
+    @staticmethod
+    def _put_back(state: ObjectState, hidden: dict[str, Any]) -> None:
+        """外した物を戻す 走った方が同じ名前へ置き直した物は、そちらを残す"""
+        for key, value in hidden.items():
+            state.options.setdefault(key, value)
+
     def _field_lua(self) -> LuaScriptRuntime:
         """作品の欄に書いた Lua を走らせるランタイム DLL のモジュールを読まない"""
         if self._field_runtime is None:
@@ -404,6 +431,12 @@ class ScriptStage:
                         global_report.note_missing(FIELD_LUA_UNCOPIED)
                     failed.append(effect)
                     continue
+                hidden = self._hand_options(state, self._field_lua())
+                if hidden is None:
+                    with field_lua_origin():
+                        global_report.note_missing(FIELD_LUA_UNCOPIED)
+                    failed.append(effect)
+                    continue
                 _apply_params(state, effect, frame)
                 written = effect.params.get(SCRIPT_SOURCE, "")
                 state.settle_limit = _settle_limit(state, pending, slots)
@@ -412,6 +445,7 @@ class ScriptStage:
                     state,
                     script=_SCRIPT_CONTROL_LABEL,
                 )
+                self._put_back(state, hidden)
                 if result.failed:
                     _restore(state, before)
                     failed.append(effect)
@@ -427,6 +461,13 @@ class ScriptStage:
                 # 切り替え方どおりに描き直してもらう
                 failed.append(effect)
                 continue
+            hidden = self._hand_options(state, self._runtime)
+            if hidden is None:
+                # 欄の Lua が置いた表を写せなかった 欠けた値で走らせない
+                with field_lua_origin(handed):
+                    global_report.note_missing(FIELD_LUA_UNCOPIED)
+                failed.append(effect)
+                continue
             _apply_params(state, effect, frame)
             state.settle_limit = _settle_limit(state, pending, slots)
             # 欄の Lua の値を受け取った配布スクリプトの記録は欄の Lua の出どころにする 値を診断へ
@@ -440,6 +481,7 @@ class ScriptStage:
                     script=entry.label,
                     folder=entry.folder,
                 )
+            self._put_back(state, hidden)
             state.settle_limit = None
             if result.failed:
                 failed.append(effect)

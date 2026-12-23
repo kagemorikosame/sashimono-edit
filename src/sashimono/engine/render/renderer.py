@@ -564,6 +564,34 @@ class _Made:
     serial: int = field(default_factory=lambda: next(_MADE_SERIALS))
 
 
+#: :func:`_clip_to_cut` の答え 範囲が切り出した所を丸ごと含む（板の四隅のままでよい）
+_WHOLE_CUT = (0.0, 0.0, 0.0, 0.0)
+
+
+def _clip_to_cut(
+    cut: tuple[tuple[float, float], ...], extent: tuple[float, float, float, float]
+) -> tuple[float, float, float, float] | None:
+    """動いた後の範囲（左・上・右・下）と切り出した所（四隅）を重ねた範囲 無ければ ``None``
+
+    切り出した所が軸に沿った四角なら重ねた四角 斜めの切り出しは重ねた所が四角にならないので、
+    範囲が切り出した所を丸ごと含むときだけ :data:`_WHOLE_CUT`（板の四隅のまま）を返す
+    """
+    left, top, right, bottom = extent
+    xs = sorted({round(x, 6) for x, _ in cut})
+    ys = sorted({round(y, 6) for _, y in cut})
+    low_x, high_x = min(x for x, _ in cut), max(x for x, _ in cut)
+    low_y, high_y = min(y for _, y in cut), max(y for _, y in cut)
+    if len(xs) <= 2 and len(ys) <= 2:
+        left, right = max(left, low_x), min(right, high_x)
+        top, bottom = max(top, low_y), min(bottom, high_y)
+        if left >= right or top >= bottom:
+            return None
+        return (left, top, right, bottom)
+    if left <= low_x and right >= high_x and top <= low_y and bottom >= high_y:
+        return _WHOLE_CUT
+    return None
+
+
 def _rect_points(rect: Placement) -> tuple[tuple[float, float], ...]:
     """四角の四隅 左上・右上・右下・左下"""
     right, bottom = rect.left + rect.width, rect.top + rect.height
@@ -2581,6 +2609,17 @@ class FrameRenderer:
         if rows is None:
             return None
         left, top, right, bottom = self._effects.picture_extent()
+        if call.quad is not None and call.uv is not None:
+            # 切り出して貼る板は、切り出した所の外を描かない（:meth:`_draw_on_quad`） 動いた後の
+            # 範囲を切り出した所の外まで写すと、何も描いていない板の外を板の中と取り違え、
+            # 透明度の反転がそこを黒で不透明にする 切り出した所と重ねた所までにする
+            clipped = _clip_to_cut(source, (left, top, right, bottom))
+            if clipped is None:
+                return None
+            if clipped is _WHOLE_CUT:
+                # 範囲が斜めの切り出しを丸ごと含む 描いたのは板の中だけなので板の四隅のまま
+                return corners
+            left, top, right, bottom = clipped
         moved: list[tuple[float, float]] = []
         for x, y in ((left, top), (right, top), (right, bottom), (left, bottom)):
             u, v, w = rows @ np.array((x, y, 1.0))
