@@ -162,7 +162,7 @@ def keep_pre_upgrade_by_name(
     path = Path(path)
     with contextlib.ExitStack() as stack:
         try:
-            target = path.resolve(strict=True)
+            target = _resolved(path)
             opened = stack.enter_context(folder_of(target.parent))
             reader = stack.enter_context(opened.open_read(target.name))
             status = os.fstat(reader.fileno())
@@ -177,7 +177,7 @@ def keep_pre_upgrade_by_name(
         if not older:
             return None
         access = native.safe_io_read_access(reader.fileno())
-    elsewhere = target.parent != path.parent.resolve(strict=True)
+    elsewhere = target.parent != _resolved(path.parent)
     if elsewhere and os.name == "nt":
         raise OSError(
             errno.EPERM,
@@ -191,6 +191,19 @@ def keep_pre_upgrade_by_name(
     mode = stat.S_IFREG | 0o600 if elsewhere else status.st_mode
     origin = CopiedOut(b"", mode, status.st_uid, status.st_gid, access)
     return place_read_copy(raw, status, path, origin, folder=folder)
+
+
+def _resolved(path: Path) -> Path:
+    """``path`` の実の場所 回るリンクは ``OSError``（``ELOOP``）にする
+
+    Python 3.12 の ``Path.resolve(strict=True)`` は回るリンクで ``RuntimeError`` を上げる（3.13 から
+    ``OSError``） そのまま上げると、版を上げない保存で写さずに続ける道（``OSError`` を拾う所）を
+    通らず、保存ごと落ちる 解決の失敗だけを直し、ほかの ``RuntimeError`` は変えない
+    """
+    try:
+        return path.resolve(strict=True)
+    except RuntimeError as exc:
+        raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), str(path)) from exc
 
 
 def _approved_is_older(path: Path, approved: Expected, writing: int) -> bool:

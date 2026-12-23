@@ -433,6 +433,18 @@ class ScriptSnapshot:
             return False
         return True
 
+    def check_loaded(self, path: Path) -> bool:
+        """読み込んだ DLL ``path`` の中身が写しと同じか 違えば :attr:`refused` を立てる
+
+        読む前の照らし（:meth:`check_native`）の後に読み込んだ物も見る 読み込む間は実体を
+        留めて要約を作る（``native.held_for_load``）ので、要約は読み込んだ中身の物
+        """
+        copied = self.module(path, lambda: True)
+        if self._loaded_differs(str(path), copied.digest):
+            self._refuse_stale_load(str(path))
+            return False
+        return True
+
     def plugin(self, name: str) -> tuple[bool, tuple[str, str] | None]:
         """モジュール ``name`` を出す汎用プラグインの記録
 

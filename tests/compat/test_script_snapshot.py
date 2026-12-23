@@ -841,6 +841,48 @@ class TestNinthReview:
         monkeypatch.setattr(native, "_loaded_digests", {library.resolve(): copied.digest})
         assert ScriptSnapshot({}, files={str(library): copied}).check_native(library)
 
+    def test_a_dll_swapped_between_the_check_and_the_load_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """壊れると、読む前の照らしの後、読み込むまでの間に差し替えた DLL を読み込み、写しと違う
+        中身で描く（読み込んだ時の要約は覚えるのに、写しと比べ直さない）"""
+        library = tmp_path / "板.mod2"
+        library.write_bytes(b"MZ copied")
+        copied = snapshot_module.read_module(library, native=True)
+        snapshot = ScriptSnapshot({}, files={str(library): copied})
+        loaded: dict[Path, str] = {}
+        monkeypatch.setattr(native, "_loaded_digests", loaded)
+        monkeypatch.setattr(native, "enabled", lambda: True)
+
+        def load(path: Path) -> SimpleNamespace:
+            # 照らした後に差し替わり、読み込んだのは別の中身だった
+            loaded[Path(path).resolve()] = "差し替えた中身"
+            return SimpleNamespace(path=path, names=())
+
+        monkeypatch.setattr(native, "load", load)
+        monkeypatch.setattr(runtime_module, "_PINNED_RUNTIMES", [])
+        runtime = LuaScriptRuntime(report=CompatibilityReport())
+        runtime._snapshot = snapshot
+        assert runtime._native_module(library, "板") is None
+        assert snapshot.refused is not None and "読み込み済み" in snapshot.refused
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="DLL を読み込むのは Windows だけ")
+    def test_the_dll_cannot_be_rewritten_while_it_is_loaded(self, tmp_path: Path) -> None:
+        """壊れると、要約を作ってから読み込むまでの間に別のプロセスが DLL を書き換えられ、
+        覚えた要約と読み込んだ中身が違う"""
+        library = tmp_path / "板.mod2"
+        library.write_bytes(b"MZ held")
+        with native.held_for_load(library.resolve()) as digest:
+            with pytest.raises(PermissionError):
+                library.write_bytes(b"MZ swapped")
+            with pytest.raises(PermissionError):
+                library.replace(tmp_path / "退けた.mod2")
+            # 読み込む側（読むだけの共有）は開ける
+            assert library.read_bytes() == b"MZ held"
+        assert digest == hashlib.sha256(b"MZ held").hexdigest()
+        # 読み込み終えたら放す
+        library.write_bytes(b"MZ swapped")
+
 
 def test_a_scene_reached_deep_first_is_walked_again_from_a_shallow_place() -> None:
     """壊れると、同じシーンへ先に深い所から着いて中のシーンを数えずに終えた後、浅い所から

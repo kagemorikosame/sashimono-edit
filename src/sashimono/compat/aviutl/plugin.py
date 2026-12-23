@@ -626,9 +626,10 @@ def _load(path: Path) -> dict[str, NativeModule]:
             # native.supported() と同じ判定だが mypy は関数の戻り値では型を絞らず、
             # ほかの OS の型の検査で WinDLL が無いと落ちる ここで sys.platform を直に見せる
             raise NativeModuleError(f"{path.name} は {WINDOWS_ONLY}")
-        digest = native.digest_before_load(resolved)
         try:
-            library = ctypes.WinDLL(str(resolved))
+            # 要約を作ってから読み込み終えるまで、ファイルの実体を留める（native.held_for_load）
+            with native.held_for_load(resolved) as digest:
+                library = ctypes.WinDLL(str(resolved))
         except OSError as exc:
             raise NativeModuleError(f"{path.name} を読めない: {exc}") from exc
         native.remember_loaded(resolved, digest)

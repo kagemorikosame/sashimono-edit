@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import stat
@@ -111,6 +112,62 @@ class TestThePreUpgradeCopy:
         copy.unlink()
         same = keep_pre_upgrade_copy(path)
         assert same is not None and stat.S_IMODE(same.stat().st_mode) == 0o644
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX の権限の話")
+class TestReusingACopyByItsGroup:
+    """使い回す写しは、新しく作る写しのグループ（元の作品のグループ）で照らす（PR #646 の
+    CodeRabbit の指摘）"""
+
+    def _other_group_bak(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: int
+    ) -> tuple[Path, Path]:
+        # 同じ利用者ではグループの違う写しを作れないので、写しのグループだけを違うと見せる
+        path = tmp_path / "作品.sme"
+        _written(path, FORMAT_VERSION - 1)
+        path.chmod(0o644)
+        bak = tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}"
+        bak.write_bytes(path.read_bytes())
+        bak.chmod(mode)
+        inode = bak.stat().st_ino
+        real_fstat = os.fstat
+
+        class _OtherGroup:
+            def __init__(self, status: os.stat_result) -> None:
+                self._status = status
+
+            def __getattr__(self, name: str) -> Any:
+                if name == "st_gid":
+                    return self._status.st_gid + 1
+                return getattr(self._status, name)
+
+        def other_group(descriptor: int) -> Any:
+            status = real_fstat(descriptor)
+            return _OtherGroup(status) if status.st_ino == inode else status
+
+        monkeypatch.setattr(os, "fstat", other_group)
+        return path, bak
+
+    def test_a_copy_of_another_group_is_not_reused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、グループの違う 0600 の写しを、候補のグループで決めた権限（持ち主だけ）と
+        # 同じと見て使い回し、元の作品を読めた元のグループの人が前の版の写しを読めない
+        with monkeypatch.context() as patched:
+            path, bak = self._other_group_bak(tmp_path, patched, 0o600)
+            copy = keep_pre_upgrade_copy(path)
+        assert copy is not None and copy != bak
+        assert stat.S_IMODE(copy.stat().st_mode) == 0o644
+
+    def test_a_copy_of_the_same_group_is_reused(self, tmp_path: Path) -> None:
+        # 壊れると、グループを照らす所が正しい写しまで断り、写しが増え続ける
+        path = tmp_path / "作品.sme"
+        _written(path, FORMAT_VERSION - 1)
+        path.chmod(0o644)
+        bak = tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}"
+        bak.write_bytes(path.read_bytes())
+        bak.chmod(0o644)
+        assert keep_pre_upgrade_copy(path) == bak
 
 
 def _with_fill() -> Project:
@@ -634,6 +691,58 @@ class TestTheCopyAfterTheTwelfthLook:
         assert stat.S_IMODE(copy.stat().st_mode) == 0o600
 
 
+class TestALinkThatLoops:
+    """回るリンクは、どの版の Python でも OSError として扱う（PR #646 の CodeRabbit の指摘）"""
+
+    def _loop(self, tmp_path: Path) -> Path:
+        first = tmp_path / "回る.sme"
+        second = tmp_path / "戻る.sme"
+        try:
+            first.symlink_to(second)
+            second.symlink_to(first)
+        except OSError as exc:
+            pytest.skip(f"リンクを作れない: {exc}")
+        return first
+
+    def test_a_save_that_keeps_the_version_goes_on(self, tmp_path: Path) -> None:
+        # 壊れると、Python 3.12 では解決が RuntimeError を上げ、版を上げない保存で写さずに続ける
+        # 道を通らず、保存ごと落ちる
+        loop = self._loop(tmp_path)
+        assert pre_upgrade.keep_pre_upgrade_by_name(loop, FORMAT_VERSION) is None
+
+    def test_a_save_that_raises_the_version_is_refused_as_an_os_error(self, tmp_path: Path) -> None:
+        # 壊れると、版を上げる保存で RuntimeError が上がり、断った理由を伝える所（OSError を
+        # 拾う所）を通らずに不具合として落ちる
+        loop = self._loop(tmp_path)
+        with pytest.raises(OSError):
+            pre_upgrade.keep_pre_upgrade_by_name(loop, NEWEST_FORMAT_VERSION + 1)
+
+    def test_only_the_resolving_turns_into_an_os_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 3.12 の振る舞いをどの版でも見る 壊れると、解決の RuntimeError をそのまま上げる・
+        # 解決の外の RuntimeError まで OSError に変えて不具合を隠す
+        path = tmp_path / "作品.sme"
+        _written(path, FORMAT_VERSION - 1)
+
+        def loops(self: Path, strict: bool = False) -> Path:
+            raise RuntimeError(f"Symlink loop from {self!r}")
+
+        monkeypatch.setattr(Path, "resolve", loops)
+        assert pre_upgrade.keep_pre_upgrade_by_name(path, FORMAT_VERSION) is None
+        with pytest.raises(OSError) as caught:
+            pre_upgrade.keep_pre_upgrade_by_name(path, FORMAT_VERSION + 1)
+        assert caught.value.errno == errno.ELOOP
+        monkeypatch.undo()
+
+        def broken(*_args: object, **_kwargs: object) -> bool:
+            raise RuntimeError("解決の外")
+
+        monkeypatch.setattr(pre_upgrade, "older_format_in", broken)
+        with pytest.raises(RuntimeError, match="解決の外"):
+            pre_upgrade.keep_pre_upgrade_by_name(path, FORMAT_VERSION + 1)
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows のアクセス制御の話")
 class TestTheWindowsCopyFromTheStart:
     """Windows の写しは作る時から元のアクセス制御を持つ（PR #646 の CodeRabbit の指摘）"""
@@ -670,6 +779,49 @@ class TestTheWindowsCopyFromTheStart:
         copy = keep_pre_upgrade_copy(path)
         assert copy is not None and copy != bak
         assert "Everyone" not in _access(copy)
+
+    def _same_access_bak(self, tmp_path: Path) -> tuple[Path, Path]:
+        path = TestTheCopyKeepsTheAccessOnWindows()._restricted(tmp_path)
+        bak = tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}"
+        bak.write_bytes(path.read_bytes())
+        subprocess.run(
+            ["icacls", str(bak), "/inheritance:r", "/grant:r", f"{os.environ['USERNAME']}:F"],
+            check=True,
+            capture_output=True,
+        )
+        return path, bak
+
+    def test_a_copy_of_ours_with_the_same_access_is_reused(self, tmp_path: Path) -> None:
+        # 壊れると、持ち主を照らす所が自分で作った写しまで断り、保存が断られるたびに作品の
+        # 大きさの写しが増える
+        path, bak = self._same_access_bak(tmp_path)
+        assert keep_pre_upgrade_copy(path) == bak
+
+    def test_a_copy_owned_by_someone_else_is_not_reused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 許しの並びが同じでも、持ち主が新しく作る写しの持ち主と違う物は使い回さない 壊れると、
+        # 持ち主が後から許しを足して書き換えられる写しを、前の版の写しとして案内する
+        # （PR #646 の CodeRabbit の指摘） 持ち主を変えるには特権が要るので、新しく作る写しの
+        # 持ち主の方を、よく知られた別の SID（Administrators）と見せて確かめる
+        from sashimono import native
+
+        path, bak = self._same_access_bak(tmp_path)
+        administrators = bytes([1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 32, 2, 0, 0])
+        monkeypatch.setattr(native, "safe_io_creator_owner", lambda: administrators, raising=False)
+        copy = keep_pre_upgrade_copy(path)
+        assert copy is not None and copy != bak
+        assert copy.read_bytes() == path.read_bytes()
+
+    def test_a_copy_given_to_another_owner_is_not_reused(self, tmp_path: Path) -> None:
+        # 実際に持ち主を変えた写し（管理者で動く CI の機械だけで変えられる） 壊れると、別の
+        # 持ち主の写しを使い回す
+        path, bak = self._same_access_bak(tmp_path)
+        given = subprocess.run(["icacls", str(bak), "/setowner", "*S-1-5-18"], capture_output=True)
+        if given.returncode != 0:
+            pytest.skip("持ち主を変える特権が無い")
+        copy = keep_pre_upgrade_copy(path)
+        assert copy is not None and copy != bak
 
 
 def _access(path: Path) -> str:

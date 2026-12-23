@@ -394,6 +394,31 @@ class TestNew:
             for lock in others:
                 lock.release()
 
+    def test_our_lock_is_let_go_when_the_second_look_fails(
+        self, cli: Run, made: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 錠を取った後の見直しが入出力の失敗で落ちても、自分の錠を放す 壊れると、呼ぶ側は錠を
+        # 受け取らないまま上がり、残った自分の錠で同じプロセスの次の保存が断られる
+        real_holding = locks.others_holding
+        looks: list[int] = []
+
+        def failing(folder: Path, *, mine: Path | None = None) -> bool:
+            looks.append(1)
+            if len(looks) == 2:
+                raise PermissionError("錠のフォルダを見られない")
+            return real_holding(folder, mine=mine)
+
+        before = made.read_bytes()
+        with monkeypatch.context() as patched:
+            patched.setattr(commands, "others_holding", failing)
+            outcome = cli("new", made, "--overwrite")
+        assert len(looks) == 2
+        assert outcome.status != "ok", outcome.message
+        assert made.read_bytes() == before
+        assert list(project_presence_dir(made).glob("*.lock")) == []
+        # 次の保存は残った錠に止められない
+        assert cli("new", made, "--overwrite").status == "ok"
+
     @pytest.mark.skipif(sys.platform == "win32", reason="POSIX の権限の話")
     def test_the_copy_from_a_link_is_only_for_the_owner(self, cli: Run, work: Path) -> None:
         # 壊れると、親のフォルダの権限で読める人を絞っていた行き先の作品を、元のファイルの権限の

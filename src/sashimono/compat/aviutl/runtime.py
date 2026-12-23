@@ -1125,6 +1125,11 @@ class LuaScriptRuntime:
             self._record(("file", str(path), digest or file_digest(path), True))
             self._report.note_missing(f'モジュール "{name}" を読めない: {exc}')
             return None
+        # 写しで描く時は、読み込んだ中身（読み込む間に留めた実体の要約）も写しと比べる 読む前の
+        # 照らし（check_native）から読み込むまでの間に差し替えられると、照らした物と違う DLL で
+        # 描く（PR #646 の CodeRabbit の講評） 読み込んだ DLL は放せないので、ここで描くのを断る
+        if self._snapshot is not None and not self._snapshot.check_loaded(path):
+            return None
         # プレビューは読み込み済みの中身の要約を記録する 今のファイルの要約を付けると、差し替えた
         # 後に別の描画係が同じ DLL を使った時、前の中身で描いた結果に新しい中身の要約が付く
         if not digest:

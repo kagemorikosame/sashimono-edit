@@ -266,6 +266,11 @@ mod os {
         Ok(None)
     }
 
+    /// 持ち主は uid（`geteuid`）で比べるので、SID は持たない
+    pub fn creator_owner() -> io::Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+
     fn spec(nanoseconds: i64) -> libc::timespec {
         libc::timespec {
             tv_sec: nanoseconds.div_euclid(1_000_000_000) as libc::time_t,
@@ -838,7 +843,10 @@ mod os {
     const GENERIC_WRITE: u32 = 0x4000_0000;
     const DELETE: u32 = 0x0001_0000;
     const SE_FILE_OBJECT: i32 = 1;
+    const OWNER_SECURITY_INFORMATION: u32 = 0x1;
     const DACL_SECURITY_INFORMATION: u32 = 0x4;
+    const TOKEN_QUERY: u32 = 0x0008;
+    const TOKEN_OWNER: i32 = 4;
     const SE_DACL_PROTECTED: u16 = 0x1000;
     const SECURITY_DESCRIPTOR_REVISION: u32 = 1;
     const ERROR_INVALID_FUNCTION: u32 = 1;
@@ -950,10 +958,21 @@ mod os {
             written: *const FileTime,
         ) -> i32;
         fn LocalFree(memory: *mut c_void) -> *mut c_void;
+        // 戻りの型は memory.rs と ipc の宣言と合わせる（違う形で宣言すると clippy が断る）
+        fn GetCurrentProcess() -> *mut c_void;
     }
 
     #[link(name = "advapi32")]
     unsafe extern "system" {
+        fn OpenProcessToken(process: RawHandle, access: u32, token: *mut RawHandle) -> i32;
+        fn GetTokenInformation(
+            token: RawHandle,
+            class: i32,
+            information: *mut c_void,
+            length: u32,
+            returned: *mut u32,
+        ) -> i32;
+        fn GetLengthSid(sid: *mut c_void) -> u32;
         fn GetSecurityInfo(
             handle: RawHandle,
             kind: i32,
@@ -1227,7 +1246,10 @@ mod os {
             GetSecurityInfo(
                 descriptor,
                 SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION,
+                // 持ち主も読む 写しを使い回す時に、持ち主が今の利用者かを照らす（持ち主は許しの
+                // 並びを書き換えられるので、別の持ち主の写しは後から書き換えられる PR #646 の
+                // CodeRabbit の指摘） 作る時（create）は DACL だけを使うので、持ち主は写らない
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
                 &mut dacl,
@@ -1251,6 +1273,48 @@ mod os {
         if dacl.is_null() {
             return Ok(None);
         }
+        Ok(Some(bytes))
+    }
+
+    /// 今のプロセスが新しく作るファイルの持ち主の SID（トークンの既定の持ち主）
+    /// 写しの持ち主と比べる 利用者の SID ではなくこちらと比べるのは、管理者のグループを既定の
+    /// 持ち主にする設定の機械では、作った写しの持ち主が利用者でなくそのグループになるため
+    /// （利用者の SID と比べると、自分で作った写しを毎回使い回せず、写しが増え続ける）
+    pub fn creator_owner() -> io::Result<Option<Vec<u8>>> {
+        let mut token: RawHandle = 0;
+        // SAFETY: 自分のプロセスの擬似ハンドルを、問い合わせの権限だけで開く
+        if unsafe { OpenProcessToken(GetCurrentProcess() as RawHandle, TOKEN_QUERY, &mut token) }
+            == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let mut size = 0_u32;
+        // SAFETY: 大きさだけを問う（受け皿は無し）
+        unsafe { GetTokenInformation(token, TOKEN_OWNER, std::ptr::null_mut(), 0, &mut size) };
+        // TOKEN_OWNER の頭は SID への指し先なので、指し先の並びにそろえた受け皿で受ける
+        let mut buffer = vec![0_usize; (size as usize).div_ceil(size_of::<usize>()).max(1)];
+        // SAFETY: 受け皿は size バイト以上ある
+        let read = unsafe {
+            GetTokenInformation(
+                token,
+                TOKEN_OWNER,
+                buffer.as_mut_ptr().cast(),
+                size,
+                &mut size,
+            )
+        };
+        let failure = io::Error::last_os_error();
+        // SAFETY: 上で開いたトークン 1 度だけ閉じる
+        unsafe { CloseHandle(token) };
+        if read == 0 {
+            return Err(failure);
+        }
+        let sid = buffer[0] as *mut c_void;
+        // SAFETY: sid は受け皿の中を指す（受け皿はこの関数の終わりまで生きている）
+        let bytes = unsafe {
+            let length = GetLengthSid(sid) as usize;
+            std::slice::from_raw_parts(sid as *const u8, length).to_vec()
+        };
         Ok(Some(bytes))
     }
 
@@ -1614,6 +1678,14 @@ fn safe_io_set_stat(
         .map_err(|error| os_error(error, Path::new(&format!("<記述子 {descriptor}>"))))
 }
 
+/// 今のプロセスが新しく作るファイルの持ち主の SID Windows だけ ほかの OS は None
+/// 前の版で開ける写しを使い回す前に、写しの持ち主と比べるため
+#[pyfunction]
+fn safe_io_creator_owner(py: Python<'_>) -> PyResult<Option<Vec<u8>>> {
+    py.detach(os::creator_owner)
+        .map_err(|error| os_error(error, Path::new("<プロセスのトークン>")))
+}
+
 /// 開いたファイル（記述子）のアクセス制御を読む Windows だけ ほかの OS は None
 /// 前の版で開ける写しを、元の作品の読める人で作るため（[`safe_io_create`] の `access`）
 #[pyfunction]
@@ -1775,6 +1847,7 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(safe_io_open_read, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_set_stat, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_read_access, module)?)?;
+    module.add_function(wrap_pyfunction!(safe_io_creator_owner, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_rename, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_unlink, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_stat, module)?)?;

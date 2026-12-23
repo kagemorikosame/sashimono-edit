@@ -944,10 +944,13 @@ def _no_wider(reader: BinaryIO, origin: CopiedOut) -> bool:
     """開いた写し（``reader``）を読める人と書ける人が、元の作品 ``origin`` から新しく作る写しと
     同じ範囲か（広くも狭くもないか）
 
-    Linux と macOS は持ち主が自分で、権限が新しく作る時に付ける物（:func:`placed_mode`）を越え
-    ない物だけ 持ち主が別の人なら、その人は権限を変えて書き換えられる 狭い権限（グループに読めない
-    など）は持ち主が自分なら直せるが、戻す人が読めない時があるので同じ物だけにする Windows は元の
-    作品のアクセス制御と同じ許しの並び（親から受け継いだ印は見ない 写しには明示の許しとして写る
+    どの OS も、持ち主が新しく作る写しの持ち主（自分）と同じ物だけ 持ち主が別の人なら、その人は
+    権限やアクセス制御を変えて、後から書き換えられる Linux と macOS は、さらにグループが元の作品と
+    同じで、権限が元のグループで新しく作る時に付ける物（:func:`placed_mode`）と同じ物だけ 候補の
+    グループで決めると、グループの違う候補には持ち主だけの権限が正しく見え、元のグループの人が
+    読めない写しを使い回す（PR #646 の CodeRabbit の指摘） 狭い権限（グループに読めないなど）は
+    戻す人が読めない時があるので同じ物だけにする Windows は持ち主に加えて、元の作品のアクセス
+    制御と同じ許しの並び（親から受け継いだ印は見ない 写しには明示の許しとして写る
     :func:`_access_entries`）の物だけ 元がアクセス制御を持たない所（FAT など）は誰でも読み書き
     できるので比べない
     """
@@ -958,10 +961,27 @@ def _no_wider(reader: BinaryIO, origin: CopiedOut) -> bool:
             return True
         access = native.safe_io_read_access(reader.fileno())
         wanted = _access_entries(origin.access)
-        return access is not None and wanted is not None and _access_entries(access) == wanted
-    if found.st_uid != os.geteuid():
+        if access is None or wanted is None or _access_entries(access) != wanted:
+            return False
+        owner = _owner_of(access)
+        return owner is not None and owner == native.safe_io_creator_owner()
+    if found.st_uid != os.geteuid() or found.st_gid != origin.gid:
         return False
     return stat.S_IMODE(found.st_mode) == placed_mode(origin, found)
+
+
+def _owner_of(descriptor: bytes) -> bytes | None:
+    """自己相対のセキュリティ記述子（Windows）の持ち主の SID 無いか読めない形なら ``None``"""
+    if len(descriptor) < 20:
+        return None
+    offset = int.from_bytes(descriptor[4:8], "little")
+    # SID は版・下位の数・権威（6 バイト）・下位の値（4 バイトずつ）
+    if offset == 0 or offset + 8 > len(descriptor):
+        return None
+    end = offset + 8 + 4 * descriptor[offset + 1]
+    if end > len(descriptor):
+        return None
+    return descriptor[offset:end]
 
 
 #: 許しの印のうち、親から受け継いだ事を表す物（INHERITED_ACE） 元の作品の許しは親から受け継いで
