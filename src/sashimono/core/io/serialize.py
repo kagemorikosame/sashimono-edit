@@ -86,6 +86,7 @@ __all__ = [
     "media_defaults_to_json",
     "project_from_dict",
     "project_to_dict",
+    "project_version",
     "save_project",
     "source_from_json",
     "source_to_json",
@@ -1115,13 +1116,31 @@ def project_to_dict(project: Project, *, base: Path | None = None) -> dict[str, 
         ],
         **extra,
     }
-    written["version"] = _json_version(written)
+    # 版は書いた本編とシーンのタイムラインで決める（:func:`project_version` と同じ物を見る）
+    written["version"] = _json_version(
+        [written["timeline"], *(scene["timeline"] for scene in written["scenes"])]
+    )
     return written
 
 
 def written_version(clips: Iterable[Clip]) -> int:
     """``clips`` を書く版 使った物で決まる一番低い版にする（:func:`_json_version`）"""
     return max((_json_version(clip_to_json(clip)) for clip in clips), default=FORMAT_VERSION)
+
+
+def project_version(project: Project) -> int:
+    """``project`` を書く版（:func:`project_to_dict` が書く ``version`` と同じ）
+
+    保存の前に、上書きする作品が書く版より古いかを見る所（:func:`keep_pre_upgrade_copy`）も
+    使う 11 の作品に fill の効き方を足して 12 で上書きするときも、前の版で開ける写しを残すため
+    本編とシーンのタイムラインを書いてたどる（トラックの効果・縁取りの層・後の場面も数える）
+    """
+    return _json_version(
+        [
+            _timeline_to_json(timeline)
+            for timeline in (project.timeline, *(scene.timeline for scene in project.scenes))
+        ]
+    )
 
 
 def _json_version(written: object) -> int:
@@ -1351,16 +1370,22 @@ def too_large_to_save(project: Project, *, saved_at: Path | None = None) -> bool
 PRE_UPGRADE_SUFFIX = ".bak"
 
 
-def is_older_format(path: Path) -> bool:
-    """``path`` が今より古い形式の作品か 読めない・大きすぎる・作品でない物は偽"""
+def is_older_format(path: Path, writing: int = FORMAT_VERSION) -> bool:
+    """``path`` が ``writing`` の版より古い形式の作品か 読めない・大きすぎる・作品でない物は偽"""
     try:
-        return checked_older_format(path)
+        return checked_older_format(path, writing)
     except OSError:
         return False
 
 
-def checked_older_format(path: Path) -> bool:
-    """``path`` が今より古い形式の作品か 作品でない物（JSON でない など）は偽
+def checked_older_format(path: Path, writing: int = FORMAT_VERSION) -> bool:
+    """``path`` が書く版 ``writing``（:func:`project_version`）より古い形式の作品か
+    作品でない物（JSON でない など）は偽
+
+    書く版で比べる 今の一番低い版（:data:`FORMAT_VERSION`）とだけ比べると、11 の作品に
+    fill の効き方を足して 12 で上書きするときに前の版で開ける写しを取らない 世代の控えを
+    切っている人は、前の版で開ける中身を失う 11 のまま書くときは 11 の作品を古いと見ないので、
+    既にある写しには触らない
 
     読めなければ ``OSError``、作品の上限（:data:`PROJECT_SIZE_LIMIT`）を超えていれば
     ``OSError``（EFBIG） 読めないのを「古くない」と読むと、AI の保存が前の版で開ける写しを
@@ -1385,15 +1410,15 @@ def checked_older_format(path: Path) -> bool:
     # 版の番号が無い作品は、開く所（:func:`_project_from_dict`）と同じく版 0 として読む
     # 整数が書いてあるときだけ古いとみなすと、版の番号の無い作品を AI が上書きしたときに
     # 前の版で開ける写しを取らずに今の形式で置き、前の版へ戻した人が開けなくなる（#639）
-    # 今の本体が書く一番低い版（:data:`FORMAT_VERSION`）より前の物だけが古い 11 の作品は
-    # fill の効き方を使わなければ 11 のまま書くので、写しは要らない 11 から 12 へ上がるのは
-    # fill の効き方を使った時だけで、11 と 12 はどちらもまだどの公開版も書いていない
     version = root.get("version", 0)
-    return isinstance(version, int) and not isinstance(version, bool) and version < FORMAT_VERSION
+    return isinstance(version, int) and not isinstance(version, bool) and version < writing
 
 
-def keep_pre_upgrade_copy(path: Path, source: Path | None = None) -> Path | None:
-    """上書きしようとしているファイルが古い形式なら、横に ``名前.sme.bak`` として写しを残す
+def keep_pre_upgrade_copy(
+    path: Path, source: Path | None = None, *, writing: int = FORMAT_VERSION
+) -> Path | None:
+    """上書きしようとしているファイルが書く版 ``writing`` より古い形式なら、横に
+    ``名前.sme.bak`` として写しを残す ``writing`` は書く作品の版（:func:`project_version`）
 
     写した場所を返す 古い形式でない・読めない・無いなら何もしない
     自動更新で新しい版にしたあと、前の版へ戻した人のため 古い版は新しい形式を開けない
@@ -1406,7 +1431,7 @@ def keep_pre_upgrade_copy(path: Path, source: Path | None = None) -> Path | None
     """
     path = Path(path)
     origin = Path(source) if source is not None else path
-    if not is_older_format(origin):
+    if not is_older_format(origin, writing):
         return None
     copy = path.with_name(path.name + PRE_UPGRADE_SUFFIX)
     # 新しく作った仮のファイルへ写して名前を付け替える（#327） copy2 は写す先を開いて
