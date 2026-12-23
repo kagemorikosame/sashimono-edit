@@ -62,7 +62,7 @@ from sashimono.core.io.atomic import (
 )
 from sashimono.core.io.bounded import read_bounded
 from sashimono.core.io.locks import HeldLock, hold_new, others_holding
-from sashimono.core.io.pre_upgrade import keep_pre_upgrade_of_approved
+from sashimono.core.io.pre_upgrade import keep_pre_upgrade_placed, withdraw_pre_upgrade_copy
 from sashimono.core.io.recovery import project_presence_dir, restore_unplaced, unplaced
 from sashimono.core.io.serialize import (
     FORMAT_VERSION,
@@ -426,11 +426,13 @@ def _write(host: HeadlessHost, target: _Target) -> None:
     # 残らない 形式を読めない出力先は前と同じく置き換える（リンクや読めないが置き換えられる物を
     # --overwrite でも断らない） ただし 12 に上げるときは、読めない物も写しが要るかもしれない
     # ので断る
+    placed = None
     if target.expect.identity is not None and (
         writing > FORMAT_VERSION or is_older_format(target.path, writing)
     ):
         try:
-            keep_pre_upgrade_of_approved(target.path, expect, writing=writing)
+            # リンクなら指す先の中身を写す（:func:`~sashimono.core.io.pre_upgrade._snapshot_of`）
+            placed = keep_pre_upgrade_placed(target.path, expect, writing=writing)
         except TargetChangedError as exc:
             raise RefusalError(f"読んだ後に書く先が変わったので書きませんでした: {exc}") from exc
         except OSError as exc:
@@ -440,9 +442,13 @@ def _write(host: HeadlessHost, target: _Target) -> None:
             ) from exc
     try:
         save_project(host.document.project, target.path, expect=expect)
-    except TargetChangedError as exc:
-        raise RefusalError(f"読んだ後に書く先が変わったので書きませんでした: {exc}") from exc
     except OSError as exc:
+        # 本体が断られたら、今回新しく置いた写しだけを片付ける 前からあった .bak や同じ中身の
+        # 写しには触らない 残すと、書かなかった保存の写しが作品の隣に溜まる
+        if placed is not None:
+            withdraw_pre_upgrade_copy(placed)
+        if isinstance(exc, TargetChangedError):
+            raise RefusalError(f"読んだ後に書く先が変わったので書きませんでした: {exc}") from exc
         raise InputError(f"保存できませんでした: {target.path} ({exc})") from exc
     target.tidied = expect
     if expect.kept:

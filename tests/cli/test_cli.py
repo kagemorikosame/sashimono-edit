@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
@@ -62,6 +63,14 @@ def work(tmp_path: Path) -> Path:
 def gap(media_dir: Path) -> Path:
     """前後に音があり真ん中が 2 秒無音の 6 秒の WAV 無音カットの相手"""
     return make_silent_gap(media_dir, "cli_gap.wav")
+
+
+def _link_or_skip(link: Path, target: str) -> None:
+    """``link`` を ``target`` へのシンボリックリンクにする 作れない所（Windows の権限）では飛ばす"""
+    try:
+        link.symlink_to(target)
+    except OSError as exc:
+        pytest.skip(f"シンボリックリンクを作れない: {exc}")
 
 
 @pytest.fixture
@@ -244,6 +253,67 @@ class TestNew:
         assert outcome.status == "ok", outcome.message
         assert json.loads(path.read_bytes())["version"] == serialize.FORMAT_VERSION
         assert path.with_name(path.name + serialize.PRE_UPGRADE_SUFFIX).read_bytes() == before
+
+    def test_a_link_to_an_older_project_is_overwritten_with_a_copy_of_what_it_pointed_to(
+        self, cli: Run, work: Path
+    ) -> None:
+        # 版 10 の作品へのリンクを --overwrite で 11 にするときは、指す先の中身から前の版で開ける
+        # 写しを取る リンクを辿らずに開く所で読むと開けずに、リンクへの上書きがどれも断られた
+        # （#650 の CodeRabbit の 6 回目の指摘）
+        real = work / "本物.sme"
+        before = json.dumps({"format": "sashimono-project", "version": 10}).encode()
+        real.write_bytes(before)
+        link = work / "リンク.sme"
+        _link_or_skip(link, real.name)
+        outcome = cli("new", link, "--overwrite")
+        assert outcome.status == "ok", outcome.message
+        assert not link.is_symlink()
+        assert json.loads(link.read_bytes())["version"] == serialize.FORMAT_VERSION
+        assert link.with_name(link.name + serialize.PRE_UPGRADE_SUFFIX).read_bytes() == before
+        assert real.read_bytes() == before
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX の権限の話")
+    def test_a_copy_of_a_project_linked_from_elsewhere_is_only_for_the_owner(
+        self, cli: Run, work: Path, tmp_path: Path
+    ) -> None:
+        # 指す先が別のフォルダなら、そのフォルダの権限はリンクの隣の写しに効かない 元の権限の
+        # まま置くと、元のフォルダを通れなかった人が写しを読める 持ち主だけに絞る
+        elsewhere = tmp_path / "別の所"
+        elsewhere.mkdir()
+        real = elsewhere / "本物.sme"
+        real.write_bytes(json.dumps({"format": "sashimono-project", "version": 10}).encode())
+        real.chmod(0o644)
+        link = work / "リンク.sme"
+        link.symlink_to(real)
+        outcome = cli("new", link, "--overwrite")
+        assert outcome.status == "ok", outcome.message
+        copy = link.with_name(link.name + serialize.PRE_UPGRADE_SUFFIX)
+        assert stat.S_IMODE(copy.stat().st_mode) == 0o600
+
+    def test_a_copy_placed_for_a_refused_save_is_taken_back(
+        self, cli: Run, work: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 写しを置いた後に本体の保存が断られたら、今回置いた写しだけを片付ける 人が前から残して
+        # いた .bak には触らない（#646 と同じ振る舞い）
+        path = work / "十.sme"
+        before = json.dumps({"format": "sashimono-project", "version": 10}).encode()
+        path.write_bytes(before)
+
+        def refused(*_args: object, **_options: object) -> None:
+            raise OSError(28, "空きが無い")
+
+        monkeypatch.setattr(commands, "save_project", refused)
+        outcome = cli("new", path, "--overwrite")
+        assert outcome.status != "ok"
+        assert path.read_bytes() == before
+        assert sorted(entry.name for entry in work.iterdir()) == ["十.sme"]
+        # 前からある人の .bak は残す（新しい名前の写しだけを片付ける）
+        human = path.with_name(path.name + serialize.PRE_UPGRADE_SUFFIX)
+        human.write_text("人の控え", encoding="utf-8")
+        outcome = cli("new", path, "--overwrite")
+        assert outcome.status != "ok"
+        assert sorted(entry.name for entry in work.iterdir()) == sorted([human.name, "十.sme"])
+        assert human.read_text(encoding="utf-8") == "人の控え"
 
     def test_a_dry_run_writes_nothing(self, cli: Run, work: Path) -> None:
         # 試しに打っただけでファイルができると、次の本番の new が上書きで断られる

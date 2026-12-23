@@ -15,13 +15,15 @@ import json
 import math
 import os
 import re
+import stat
 from collections.abc import Callable, Iterable
 from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
-from sashimono.core.io.atomic import Expected, copy_atomic, write_atomic
+from sashimono.core.i18n import tr
+from sashimono.core.io.atomic import CopiedOut, Expected, copy_atomic, write_atomic
 from sashimono.core.io.bounded import read_bounded
 from sashimono.core.io.folder_pin import is_pinned
 from sashimono.core.model import (
@@ -1542,6 +1544,37 @@ def keep_pre_upgrade_copy(
     # 時刻は元に合わせる 写しがいつの中身かを、ファイルの時刻で見分けられるように
     copy_atomic(origin, copy, keep_stat=True)
     return copy
+
+
+#: リンクの指す先が別のフォルダにあるときの、前の版で開ける写しの権限（持ち主の読み書きだけ）
+#: :func:`linked_elsewhere` が真のとき、元の権限の代わりに付ける
+LINKED_COPY = CopiedOut(b"", stat.S_IFREG | stat.S_IRUSR | stat.S_IWUSR)
+
+
+def linked_elsewhere(path: Path) -> bool:
+    """``path`` が別のフォルダの物を指すリンクか そうなら前の版で開ける写しは持ち主だけに絞る
+
+    写しはリンクの隣に置くので、指す先のフォルダの権限（通れる人を絞る など）が効かない 元の
+    ファイルの権限をそのまま付けると、元のフォルダを通れなかった人が写しを読める Windows は
+    写しが置く所のフォルダのアクセス制御を受け継ぎ、元のファイルの物を写せないので、読める人を
+    元と同じに絞れない そこで ``OSError`` で写しを断り、呼ぶ側は上書きを止める
+    """
+    path = Path(path)
+    if not path.is_symlink():
+        return False
+    target = path.resolve(strict=True)
+    if target.parent == path.parent.resolve(strict=True):
+        return False
+    if os.name == "nt":
+        raise OSError(
+            errno.EPERM,
+            tr(
+                "リンクの指す先が別のフォルダにあり、前の版で開ける写しを読める人を元と同じに"
+                "絞れません: {target}",
+                target=target,
+            ),
+        )
+    return True
 
 
 #: 作品のファイルの大きさの上限 作品はまるごと読んで JSON にするので、上限が無いと

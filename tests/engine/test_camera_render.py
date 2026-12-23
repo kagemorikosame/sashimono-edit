@@ -7,6 +7,7 @@ PR に表で書く（実物の絵はリポジトリに入れない）
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
@@ -449,6 +450,63 @@ def test_a_script_that_does_not_read_the_screen_does_not_shoot_the_planes_again(
             saved.register_all()
     assert _at(seen, 161, 90)[0] > 200
     assert True not in kept, "読まないのに先に撮った板を描き直した"
+
+
+@contextlib.contextmanager
+def _screen_copier() -> Iterator[Clip]:
+    """画面（``frm``）を丸ごと写すスクリプトのカスタムオブジェクト"""
+    from sashimono.compat.aviutl import catalog as catalog_module
+    from sashimono.compat.aviutl.catalog import ScriptCatalog, set_script_catalog
+    from sashimono.compat.aviutl.custom_object import custom_object_clip
+
+    saved = catalog_module._catalog
+    catalog = ScriptCatalog(roots=())
+    catalog.add_text("aviutl:試験/@写す.obj:画面", 'obj.copybuffer("obj", "frm")', kind="obj")
+    set_script_catalog(catalog)
+    try:
+        definition = registry.get("aviutl:試験/@写す.obj:画面")
+        assert definition is not None
+        yield _placed(custom_object_clip(definition.create(), duration=10), zoom=50.0)
+    finally:
+        catalog_module._catalog = saved
+        if saved is not None:
+            saved.register_all()
+
+
+def test_a_scene_inside_the_camera_does_not_read_the_outer_screen(
+    gl_context: OffscreenGLContext, red: MediaItem
+) -> None:
+    # シーンの中に、外のシーンのクリップと同じ ID の画面を写すスクリプトがある 画面を遅らせて
+    # 作る覚えを ID で照らすので、シーンの中へ持ち込むと中のスクリプトが外の撮った画面（赤）を読む
+    with _screen_copier() as copier:
+        project = _project((red,), (_camera(), _object(red, pos_x=-100.0)))
+        scene = new_scene(project, "中")
+        project = AddScene(scene).apply(project)
+        outer = Clip(timeline_start=0, duration=10, scene_id=scene.id)
+        track = Track(TrackKind.VIDEO, "S1")
+        project = InScene(scene.id, AddTrack(track)).apply(project)
+        project = InScene(scene.id, AddClip(track.id, replace(copier, id=outer.id))).apply(project)
+        track = Track(TrackKind.VIDEO, "V3")
+        project = AddTrack(track).apply(project)
+        project = AddClip(track.id, _placed(outer, pos_x=100.0)).apply(project)
+        seen = _draw(gl_context, project)
+        flat = _draw(gl_context, project, camera_view=False)
+    _same(seen, flat)
+
+
+def test_the_previous_object_redraws_a_screen_reading_picture_with_its_screen(
+    gl_context: OffscreenGLContext, red: MediaItem
+) -> None:
+    # 直前オブジェクトが、画面を写すスクリプトの物を描き直す カメラの中では描き直す合成先が空の
+    # 板なので、下の物を撮った時の画面を渡さないと写しだけが空の画面を写す
+    with _screen_copier() as copier:
+        copy = _placed(
+            Clip(timeline_start=0, duration=10, source=PREVIOUS_OBJECT.create()), pos_x=100.0
+        )
+        clips = (_object(red, pos_x=-100.0), copier, copy)
+        flat = _render(gl_context, (red,), None, *clips)
+        seen = _render(gl_context, (red,), _camera(), *clips)
+    _same(seen, flat)
 
 
 def test_a_framebuffer_inside_the_reach_copies_the_pictures_shot_before_it(

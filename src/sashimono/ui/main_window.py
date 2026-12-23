@@ -177,6 +177,7 @@ from sashimono.core.io import (
 from sashimono.core.io.atomic import (
     CopiedOut,
     Expected,
+    TargetChangedError,
     copy_out_of_folder,
     expect_now,
     write_atomic_bytes,
@@ -184,7 +185,7 @@ from sashimono.core.io.atomic import (
 from sashimono.core.io.folder_pin import folder_of, verify_pinned
 from sashimono.core.io.library import Library
 from sashimono.core.io.media_memory import MediaMemory, fingerprint, with_remembered
-from sashimono.core.io.pre_upgrade import keep_pre_upgrade_of_approved
+from sashimono.core.io.pre_upgrade import keep_pre_upgrade_of_approved, snapshot_of
 from sashimono.core.io.recovery import TrimItem, restore_unplaced
 from sashimono.core.io.serialize import (
     PRE_UPGRADE_SUFFIX,
@@ -3788,7 +3789,7 @@ class MainWindow(QMainWindow):
         self._update_title()
         return note
 
-    def _back_up_kept(self, path: Path, kept: Path, *, failed: list[OSError] | None = None) -> str:
+    def _back_up_kept(self, path: Path, kept: Path) -> str:
         """AI の保存で退けて残した前の作品（``kept``）から控えを取る
 
         控えを作る前に、押さえたフォルダが差し替えられていないかを照らす 差し替えられていれば
@@ -3816,10 +3817,8 @@ class MainWindow(QMainWindow):
                 # 控えの権限は使い捨ての写しの物ではなく、元の作品の物にする（PR #640 の
                 # CodeRabbit の指摘） 写しには持ち主の読み書きを足してあり、そのまま写すと
                 # 作品より広い権限の控えができる
-                return self._back_up_before(path, snapshot, copied=copied, failed=failed)
+                return self._back_up_before(path, snapshot, copied=copied)
         except OSError as exc:
-            if failed is not None:
-                failed.append(exc)
             return tr("（バックアップは作れなかった: {error}）", error=exc)
 
     def _save_by_hand(self, path: Path) -> str:
@@ -3834,13 +3833,13 @@ class MainWindow(QMainWindow):
         本体はいつも判定した身元（``Expected``）と照らして置く 判定や写しの後に別の窓が同じ
         作品を書き直すと（版 11 の作品を書き戻すなど）、気付かずに置き換えて前の版で開ける最後の
         中身を失う 変わっていれば止める（TargetChangedError） 無い保存先に後から現れた物も
-        置き換えない
-        世代の控えは本体を置けた後に、退けた前の作品から取る 置く前に取ると、上限を超えた一番
-        古い控えを消してから本体の保存が断られ、過去の戻り先だけを失う 写しの要らない保存では、
-        控えを取れた後に退けた前の作品を片付ける（前と同じく作品の横に物を増やさない） 控えを
-        取れなかったときは残して知らせる
+        置き換えない 前の本体は退けずに、照らしてすぐ名前ごと置き換える（``Expected.swap``）
+        退けるとその間だけ名前が空き、同じ作品を開いた別の窓が写し無しで新しい形式を置ける
+        前の本体を作品の横に残さないので、世代の片付けもかけない（前に残した物を消さない）
+        世代の控えは、置く前に使い捨ての所へ写した前の中身から、本体を置けた後に取る 置く前に
+        取ると、上限を超えた一番古い控えを消してから本体の保存が断られ、過去の戻り先だけを失う
         """
-        approved = replace(expect_now(path), keep=self._preferences.backup_generations)
+        approved = replace(expect_now(path), swap=True)
         try:
             copy = keep_pre_upgrade_of_approved(
                 path, approved, writing=project_version(self._document.project)
@@ -3855,46 +3854,36 @@ class MainWindow(QMainWindow):
                     error=exc,
                 ),
             ) from exc
-        save_project(self._document.project, path, expect=approved)
-        if not approved.kept:
-            return _copy_note(path, copy) if copy is not None else ""
-        kept = approved.kept[-1]
-        failed: list[OSError] = []
-        note = self._back_up_kept(path, kept, failed=failed)
-        if copy is None and not failed:
-            try:
-                kept.unlink()
-            except FileNotFoundError:
-                pass
-            except OSError as exc:
-                note += tr(
-                    "（置き換える前の作品 {name} を片付けられなかった: {error}）",
-                    name=kept.name,
-                    error=exc,
-                )
+        note = _copy_note(path, copy) if copy is not None else ""
+        if approved.identity is None or not self._preferences.backup:
+            save_project(self._document.project, path, expect=approved)
             return note
-        if copy is not None:
-            note += _copy_note(path, copy)
-        return note + tr("（置き換える前の作品は {name} として残した）", name=kept.name)
+        with tempfile.TemporaryDirectory(
+            prefix="sashimono-before-", ignore_cleanup_errors=True
+        ) as scratch:
+            snapshot = Path(scratch) / path.name
+            copied: CopiedOut | None = None
+            try:
+                # 許した身元の物だけを写す リンクなら指す先の中身（前の版で開ける写しと同じ）
+                copied = snapshot_of(path, approved, snapshot)
+            except TargetChangedError:
+                raise
+            except OSError as exc:
+                # 控えのために今の作業のほうを失わない（:meth:`_back_up_before` と同じ）
+                note = tr("（バックアップは作れなかった: {error}）", error=exc) + note
+            save_project(self._document.project, path, expect=approved)
+            if copied is not None:
+                note = self._back_up_before(path, snapshot, copied=copied) + note
+        return note
 
-    def _back_up_before(
-        self,
-        path: Path,
-        source: Path,
-        *,
-        copied: CopiedOut | None = None,
-        failed: list[OSError] | None = None,
-    ) -> str:
+    def _back_up_before(self, path: Path, source: Path, *, copied: CopiedOut | None = None) -> str:
         """上書きする前の中身（``source``）から世代の控えを取る 知らせに添える言葉を返す
 
         前の版で開ける写しは呼ぶ側が先に取る（:meth:`_save_by_hand` と AI の保存）
-        取れなかった理由は ``failed`` に足す（呼ぶ側が、退けた前の作品を残すかを決める）
         """
         try:
             return self._back_up(path, source, copied=copied)
         except OSError as exc:
-            if failed is not None:
-                failed.append(exc)
             # 控えが取れなくても保存は止めない 止めると、控えのために
             # いまの作業のほうを失う
             return tr("（バックアップは作れなかった: {error}）", error=exc)

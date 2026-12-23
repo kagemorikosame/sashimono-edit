@@ -149,6 +149,11 @@ class CameraStage:
             )
         )
 
+    @property
+    def count(self) -> int:
+        """これまでに集めた板の数（:meth:`finish` の ``upto`` に渡す印）"""
+        return len(self._planes)
+
     def finish(
         self,
         target: Compositor,
@@ -161,20 +166,23 @@ class CameraStage:
         quality: str = "high",
         resolution: tuple[int, int] = (1920, 1080),
         keep: bool = False,
+        upto: int | None = None,
     ) -> None:
         """集めた板を ``target``（透明から始めた合成先）へ描く
 
         ``depth_blur`` はカメラ制御の深度ぼけ、``quality`` は 3D の品質（standard / high）
         ``keep`` なら描いた後も板を残す 撮る途中で、それまでに撮った絵を画面として読む物
-        （フレームバッファ・スクリプトの画面）に渡すために使う
+        （フレームバッファ・スクリプトの画面）に渡すために使う ``upto`` を渡すと、その数
+        （:attr:`count`）までに集めた板だけを描く（板は残す） 直前オブジェクトが下の物を描き
+        直すとき、下の物を撮った時の画面を作り直すため
         """
-        if not self._planes:
+        planes = self._planes if upto is None else self._planes[:upto]
+        if not planes:
             return
         if self._scene is None:
             self._scene = DepthScene()
         shadow_size, shadow_reach, samples = QUALITY.get(quality, QUALITY["high"])
-        planes = self._planes
-        if not keep:
+        if not keep and upto is None:
             self._planes = []
         # ブルームは光が 1 を超えた所だけをにじませる 光源が無ければ何もにじまない（AviUtl2）
         glowing = bloom is not None and lighting is not None

@@ -367,6 +367,10 @@ class Expected:
     #: 残したが、アプリが残した物として覚えられなかった前のファイル（覚えの置き場が読めない・
     #: 書けない） 片付けで消さないので、呼んだ側が知らせる（:func:`describe_waiting` #639）
     unremembered: list[Path] = field(default_factory=list, compare=False)
+    #: 真なら、前のファイルを退けずに、身元を照らしてすぐ名前を付け替える（:func:`_swap_expected`）
+    #: 画面の手動の保存が使う 退けると、その間だけ名前が空き、同じ作品を開いた別の窓が写し無しで
+    #: 新しい形式を置ける 前のファイルは残さない（世代の控えは呼ぶ側が置く前に写した物から取る）
+    swap: bool = field(default=False, compare=False)
 
 
 class TargetChangedError(FileExistsError):
@@ -476,6 +480,8 @@ def _fill(
                 _replace(temporary, path)
             elif expect.identity is None:
                 _place_new(temporary, path)
+            elif expect.swap:
+                _swap_expected(temporary, path, expect)
             else:
                 _replace_expected(temporary, path, expect)
         except BaseException:
@@ -494,6 +500,19 @@ def _fill(
 #: 置き換える前のファイルを退ける名前の後ろ 書きかけ（``.writing``）と分けるのは、古い
 #: 書きかけの片付け（:func:`_sweep_stale`）で消させないため 戻せずに残した物は人が見て決める
 ASIDE_SUFFIX = ".replaced"
+
+
+def _swap_expected(temporary: Path, path: Path, expect: Expected) -> None:
+    """許した前のファイル（``expect``）と照らしてから、新しいファイルで名前ごと置き換える
+
+    :func:`_replace_expected` と違い、前のファイルを退けない 名前はいつも埋まったままなので、
+    置き換える間に別の書き手が空いた名前へ置く隙が無い 照らしと付け替えの間の割り込みは防げ
+    ないが、その間は 1 回の名前の確かめの分だけ 名前が無くなっていれば（消された・退けられた）
+    置かずに断る
+    """
+    if _expect_in(path) != expect:
+        raise TargetChangedError(f"書く先が許した後に変わったので、何も置きませんでした: {path}")
+    _replace(temporary, path)
 
 
 def _replace_expected(temporary: Path, path: Path, expect: Expected) -> None:
@@ -831,13 +850,16 @@ def _keep_beside(aside: Path, path: Path) -> Path:
     return aside
 
 
-def copy_beside(source: Path, path: Path, *, origin: CopiedOut | None = None) -> Path:
+def copy_beside(
+    source: Path, path: Path, *, origin: CopiedOut | None = None, durable: bool = False
+) -> tuple[Path, os.stat_result]:
     """``source`` の写しを、``path`` の隣に前の版で開ける写しの名前の形で新しく置く
 
     名前は ``<名前の頭>.pre-upgrade-<時刻>-<連番><元の後ろ>``（:data:`_PRE_UPGRADE`） 連番の
     決まりは :func:`_keep_beside` と同じ 置き換えない付け方で、空いている名前にだけ置く
-    世代の片付けにはかけない（人が消すまで残る） 置いた場所を返す 時刻と権限は ``source`` に
-    合わせる ``origin`` を渡すと権限は元の作品の物にする（:func:`copy_atomic`）
+    世代の片付けにはかけない（人が消すまで残る） 置いた場所と、置いた物の身元を返す 身元は
+    本体の保存が断られたときに、自分の置いた物だけを片付けるのに使う 時刻と権限は ``source`` に
+    合わせる ``origin`` を渡すと権限は元の作品の物にする ``durable`` は :func:`copy_atomic` と同じ
     """
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     stem, suffix = _kept_parts(path)
@@ -845,10 +867,17 @@ def copy_beside(source: Path, path: Path, *, origin: CopiedOut | None = None) ->
         name = _PRE_UPGRADE.format(stem=stem, stamp=f"{stamp}-{number:03d}", suffix=suffix)
         target = path.with_name(name)
         try:
-            copy_atomic(source, target, keep_stat=True, expect=Expected(None), origin=origin)
+            written = copy_atomic(
+                source,
+                target,
+                durable=durable,
+                keep_stat=True,
+                expect=Expected(None),
+                origin=origin,
+            )
         except TargetChangedError:
             continue
-        return target
+        return target, written
     raise FileExistsError(errno.EEXIST, "写しを置く名前が空いていません", str(path))
 
 
