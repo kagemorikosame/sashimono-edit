@@ -4392,7 +4392,11 @@ AviUtl2 のカメラ制御と同じ考えの生成オブジェクト（`CAMERA_K
   持ち主だけが読める写し Windows は断る 断るのは写しが要る時だけで、版を上げない保存は通す）
   写しは書き切ってから名前を付ける 人の `.bak` は置き換えず、同じ中身でも読める人や書ける人が
   新しく作る写しと違う物は使い回さない（`find_same_copy` に元の作品を渡す Linux と macOS は
-  持ち主が自分で権限が同じ Windows は親から受け継いだ印を除いた許しの並びが同じ） Windows は
+  持ち主が自分でグループが元の作品と同じで権限が同じ 権限は元の作品のグループで決める Windows は
+  持ち主が自分（`safe_io_current_owners` の今の利用者か既定の持ち主）で親から受け継いだ印を除いた
+  許しの並びが同じ `safe_io_read_access` は持ち主と DACL を読む） リンクを解く所は
+  `folder_pin.resolved` を通す（Python 3.12 の循環の `RuntimeError` を `OSError` の ELOOP に直す
+  直さないと保存を断る所を素通りして落ちる） Windows は
   元の作品のアクセス制御（DACL）を、保護の印を付けて仮のファイルを作る時から持たせる
   （`safe_io_read_access` で読み `safe_io_create` の `access` で渡す 作った後に絞ると、絞る前に
   開いたハンドルで中身を読まれる） 問い合わせるのは写しが要る時だけ（`copy_out_of_folder` の
