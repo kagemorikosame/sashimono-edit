@@ -29,6 +29,7 @@ from sashimono.core.io import (
     backup_folder,
     default_state_root,
     find_orphans,
+    folder_pin,
 )
 from sashimono.core.io import recovery as recovery_module
 from sashimono.core.io.recovery import TrimItem
@@ -293,6 +294,15 @@ def _refuse(monkeypatch: pytest.MonkeyPatch, *blocked: Path) -> None:
         plain(self, missing_ok=missing_ok)
 
     monkeypatch.setattr(Path, "unlink", unlink)
+    # 控えの世代は棚を開いた手から消す（:func:`recovery.trim_backups`）
+    held_unlink = folder_pin.Folder.unlink
+
+    def unlink_held(self: folder_pin.Folder, name: str) -> None:
+        if os.path.normcase(str(self.path / name)) in keys:
+            raise PermissionError(f"使用中: {self.path / name}")
+        held_unlink(self, name)
+
+    monkeypatch.setattr(folder_pin.Folder, "unlink", unlink_held)
 
 
 def _crash_in(root: Path, name: str, days_ago: int) -> Path:

@@ -155,7 +155,6 @@ from sashimono.core.io import (
     RecoveryEntry,
     RecoverySession,
     UnavailableRecovery,
-    backup_before_save,
     default_state_root,
     discard,
     discard_items,
@@ -189,8 +188,8 @@ from sashimono.core.io.pre_upgrade import keep_pre_upgrade_of_approved
 from sashimono.core.io.recovery import (
     BackupShelf,
     TrimItem,
+    backup_with_shelf,
     restore_unplaced,
-    shelf_of,
     trim_backups,
 )
 from sashimono.core.io.serialize import (
@@ -3945,9 +3944,13 @@ class MainWindow(QMainWindow):
         stuck: list[Path] = []
         # 入れ替えを置けた後へ回す保存（``most=0``）は、同じ中身の控えを使い回す 断られ続けると、
         # 古い戻り先を守ったまま同じ中身の控えが積もる（#652 の CodeRabbit の講評）
+        # 〔バックアップのフォルダを開く〕が見る置き場をすべて渡し、ほかの棚の方が新しければ
+        # 使い回さない 使い回した控えは名前の時刻が進まず、開くのが直前の保存の控えの無い棚に
+        # なる（#652 の CodeRabbit の指摘）
         reuse = most == 0
+        others = recovery_roots(preferences) if reuse else []
         try:
-            made = backup_before_save(
+            made = backup_with_shelf(
                 target,
                 root,
                 keep=keep,
@@ -3956,11 +3959,12 @@ class MainWindow(QMainWindow):
                 source=source,
                 copied=copied,
                 reuse=reuse,
+                others=others,
             )
         except OSError as exc:
             if root == default:
                 raise
-            made = backup_before_save(
+            made = backup_with_shelf(
                 target,
                 default,
                 keep=keep,
@@ -3969,6 +3973,7 @@ class MainWindow(QMainWindow):
                 source=source,
                 copied=copied,
                 reuse=reuse,
+                others=others,
             )
             note = tr(
                 "（{place} に書けないので、バックアップは既定の置き場 {default} へ: {error}）",
@@ -3982,8 +3987,10 @@ class MainWindow(QMainWindow):
             # 決め直すと、リンクの行き先から決めた棚と違う棚を入れ替える
             # （#652 の CodeRabbit の指摘）
             # 棚の身元も覚え、置けた後に同じ棚かを照らしてから入れ替える（:func:`trim_backups`）
+            # 身元は控えを置いた手で見た物（:func:`backup_with_shelf`） 置いた後に名前で親を
+            # 見ると、その間に替えられた控えの無い棚を覚える（#652 の CodeRabbit の講評）
             if backed is not None and made is not None:
-                backed.append(shelf_of(made))
+                backed.append(made.shelf)
             return note
         return note + self._backups_settled(stuck)
 

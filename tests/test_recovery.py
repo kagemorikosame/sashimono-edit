@@ -29,6 +29,7 @@ from sashimono.core.io import (
     discard_items,
     find_orphans,
     find_orphans_in,
+    folder_pin,
     folder_problem,
     forget_empty_roots,
     latest_backup_folder,
@@ -47,6 +48,7 @@ from sashimono.core.io.atomic import copy_out_of_folder
 from sashimono.core.io.folder_pin import Folder
 from sashimono.core.io.locks import try_hold
 from sashimono.core.io.recovery import TrimItem
+from sashimono.core.io.serialize import SUFFIX
 from sashimono.core.model import Project
 
 
@@ -196,6 +198,53 @@ class TestBackup:
         again = backup_before_save(target, tmp_path / "state", reuse=True)
         assert again is not None and again != first
         assert not again.is_symlink() and again.read_text("utf-8") == "同じ中身"
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="開いた棚の手と名前の身元を比べる（POSIX）")
+    def test_a_shelf_swapped_after_the_check_is_not_trimmed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、棚の身元を照らした後に名前で並べて消すので、その間に同じ場所の別の棚へ
+        # 替えられたとき、照らしていない（今回の控えの無い）棚の古い世代を消す（#652 の
+        # CodeRabbit の講評） 照らした手から並べて消せば、替えた後の棚には触らない
+        target = tmp_path / "本編.sme"
+        state = tmp_path / "state"
+        for number in range(3):
+            target.write_bytes(bytes([number]) * 10)
+            backup_before_save(target, state, keep=200)
+        shelf = backup_folder(target, state)
+        found = shelf.stat()
+        others: list[Path] = []
+
+        def swap_once() -> None:
+            if others:
+                return
+            shelf.rename(shelf.with_name(shelf.name + "-退けた"))
+            shelf.mkdir()
+            for number in range(3):
+                other = shelf / f"20200101-000000-00000{number}-000{SUFFIX}"
+                other.write_bytes(b"x")
+                others.append(other)
+
+        # 直す前は名前で並べる所、直した後は手で並べる所の手前で替える
+        plain_usable = recovery._usable_generations
+
+        def usable_after_swap(folder: Path) -> list[Path]:
+            swap_once()
+            return plain_usable(folder)
+
+        plain_held = getattr(recovery, "_held_generations", None)
+
+        def held_after_swap(held: Folder) -> list[str]:
+            swap_once()
+            assert plain_held is not None
+            result: list[str] = plain_held(held)
+            return result
+
+        monkeypatch.setattr(recovery, "_usable_generations", usable_after_swap)
+        monkeypatch.setattr(recovery, "_held_generations", held_after_swap, raising=False)
+        shelved = recovery.BackupShelf(shelf, found.st_dev, found.st_ino)
+        recovery.trim_backups(target, state, keep=1, shelf=shelved)
+        assert others and all(other.exists() for other in others)
 
     def test_saves_within_the_same_instant_keep_every_copy(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -807,6 +856,15 @@ def _refuse(monkeypatch: pytest.MonkeyPatch, *blocked: Path) -> None:
         plain(self, missing_ok=missing_ok)
 
     monkeypatch.setattr(Path, "unlink", unlink)
+    # 控えの世代は棚を開いた手から消す（:func:`recovery.trim_backups`）
+    held_unlink = folder_pin.Folder.unlink
+
+    def unlink_held(self: folder_pin.Folder, name: str) -> None:
+        if os.path.normcase(str(self.path / name)) in keys:
+            raise PermissionError(f"使用中: {self.path / name}")
+        held_unlink(self, name)
+
+    monkeypatch.setattr(folder_pin.Folder, "unlink", unlink_held)
 
 
 class TestAFailureMidwayDoesNotHideWhatWent:
