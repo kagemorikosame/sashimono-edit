@@ -376,9 +376,22 @@ mod os {
         if acl_of(inside.0)? || default_acl_of(inside.0)? {
             return Err(io::Error::from_raw_os_error(libc::EPERM));
         }
-        // ACL を外すと、Linux はグループの分に ACL の上限（mask）が残る 持ち主だけに戻す
-        // SAFETY: inside は上で開いた記述子
-        check(unsafe { libc::fchmod(inside.0, 0o700) })?;
+        // ACL を外すと、Linux はグループの分に ACL の上限（mask）が残りうる 持ち主だけに戻す
+        // 親の setgid（中に作る物が親のグループを受け継ぐ印）は残す 落とすと、写しのグループが
+        // 保存した人の実効グループになり、持ち主やグループが元と違う写しとして権限が持ち主だけに
+        // 絞られ、元の作品を読めたグループの人が写しを読めない（#652 の CodeRabbit の指摘）
+        // Linux の mkdirat は親の setgid を受け継ぐので、印が既に合っていれば chmod しない
+        // グループの外の人の chmod は setgid を黙って落とすため、要らない chmod で消さない
+        let inherit = status(folder)?.st_mode & libc::S_ISGID as libc::mode_t;
+        let wanted = 0o700 | inherit;
+        let now = status(inside.0)?.st_mode & 0o7777;
+        if now != wanted {
+            // SAFETY: inside は上で開いた記述子
+            check(unsafe { libc::fchmod(inside.0, wanted) })?;
+        }
+        if status(inside.0)?.st_mode & 0o077 != 0 {
+            return Err(io::Error::from_raw_os_error(libc::EPERM));
+        }
         let flags =
             libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
         // SAFETY: SHELTERED は NUL で終わる
