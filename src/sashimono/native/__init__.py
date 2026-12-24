@@ -43,6 +43,7 @@ __all__ = [
     "safe_io_lock_create",
     "safe_io_lock_held",
     "safe_io_lock_release",
+    "safe_io_narrow_shelter",
     "safe_io_open_folder",
     "safe_io_open_read",
     "safe_io_read_access",
@@ -232,6 +233,19 @@ def safe_io_remove_shelter(handle: int, folder: str, shelter: str) -> None:
     with _loading():
         import sashimono.native._ext as _ext
     _ext.safe_io_remove_shelter(handle, folder, shelter)
+
+
+def safe_io_narrow_shelter(
+    handle: int, folder: str, shelter: str, device: int, inode: int, mode: int
+) -> None:
+    """前に見た身元の仮のフォルダ ``shelter`` の権限を ``mode`` にする（Linux と macOS）
+
+    見た後に名前をリンクや別のフォルダへ替えられたら、替えた先を変えずに断る（``OSError``）
+    見てから当てるまでの間の差し替えを、試験で決まった順に作るために出す
+    """
+    with _loading():
+        import sashimono.native._ext as _ext
+    _ext.safe_io_narrow_shelter(handle, folder, shelter, device, inode, mode)
 
 
 def safe_io_has_acl(descriptor: int) -> bool:

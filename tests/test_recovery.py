@@ -177,6 +177,26 @@ class TestBackup:
         kept = sorted(backup_folder(target, tmp_path / "state").iterdir())
         assert [path.read_text("utf-8") for path in kept] == ["2", "3"]
 
+    def test_a_newest_backup_swapped_for_a_link_is_not_reused(self, tmp_path: Path) -> None:
+        # 壊れると、一番新しい控えの名前を同じ中身の別の物へのリンクに替えられた時、控えの無い
+        # まま控えたと見て使い回し、その後の入れ替えで本物の古い控えを刈る（PR #646 の 787abf7f
+        # への CodeRabbit の指摘） 使い回すのは、リンクを辿らずに開いた普通のファイルだけ
+        target = tmp_path / "本編.sme"
+        target.write_text("同じ中身", "utf-8")
+        first = backup_before_save(target, tmp_path / "state", reuse=True)
+        assert first is not None
+        assert backup_before_save(target, tmp_path / "state", reuse=True) == first
+        elsewhere = tmp_path / "よその物.sme"
+        elsewhere.write_text("同じ中身", "utf-8")
+        first.unlink()
+        try:
+            first.symlink_to(elsewhere)
+        except OSError as exc:
+            pytest.skip(f"リンクを作れない: {exc}")
+        again = backup_before_save(target, tmp_path / "state", reuse=True)
+        assert again is not None and again != first
+        assert not again.is_symlink() and again.read_text("utf-8") == "同じ中身"
+
     def test_saves_within_the_same_instant_keep_every_copy(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

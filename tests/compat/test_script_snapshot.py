@@ -1393,20 +1393,33 @@ class TestADllThatCannotBeLoadedWhileExporting:
     """書き出しで読めなかった DLL のモジュール（PR #646 の CodeRabbit の講評）"""
 
     def _load(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, snapshot: ScriptSnapshot
-    ) -> None:
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        snapshot: ScriptSnapshot,
+        *,
+        kind: str = "台本",
+        loads: bool = False,
+    ) -> Any:
         path = tmp_path / "部品.mod2"
         path.write_bytes(b"MZ" + b"\0" * 64)
 
-        def cannot(_path: Path) -> Any:
+        class Loaded:
+            names: tuple[str, ...] = ()
+
+        def load(_path: Path) -> Any:
+            if loads:
+                return Loaded()
             raise native.NativeModuleError("読めない")
 
-        monkeypatch.setattr(native, "load", cannot)
+        monkeypatch.setattr(native, "load", load)
+        monkeypatch.setattr(native, "loaded_digest", lambda _path: None)
         monkeypatch.setattr(native, "enabled", lambda: True)
         runtime = LuaScriptRuntime(report=CompatibilityReport())
         runtime.use_snapshot(snapshot)
+        runtime._kind = kind
         try:
-            assert runtime._native_module(path, "部品") is None
+            return runtime._native_module(path, "部品")
         finally:
             runtime.use_snapshot(None)
 
@@ -1416,7 +1429,7 @@ class TestADllThatCannotBeLoadedWhileExporting:
         """壊れると、プレビューで読めた DLL が書き出しで読めない時に値なしで描き続け、代わりの
         描き方で描ける台本はプレビューと違う絵を完成品として渡す"""
         snapshot = ScriptSnapshot({}, native_modules=True)
-        self._load(tmp_path, monkeypatch, snapshot)
+        assert self._load(tmp_path, monkeypatch, snapshot) is None
         assert snapshot.refused is not None and "部品.mod2" in snapshot.refused
 
     def test_a_dll_that_failed_in_the_preview_too_is_not_refused(
@@ -1426,6 +1439,46 @@ class TestADllThatCannotBeLoadedWhileExporting:
         出すたびに断る"""
         path = tmp_path / "部品.mod2"
         snapshot = ScriptSnapshot({}, native_modules=True)
-        snapshot.unloadable = frozenset({str(path)})
-        self._load(tmp_path, monkeypatch, snapshot)
+        snapshot.unloadable = {"台本": frozenset({str(path)})}
+        assert self._load(tmp_path, monkeypatch, snapshot) is None
         assert snapshot.refused is None
+
+    def test_a_dll_that_failed_only_for_another_script_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """壊れると、別の台本がプレビューで読めなかっただけの DLL を、プレビューで読めていた
+        この台本が書き出しで読めなくても通し、値なしの違う絵を完成品として渡す（PR #646 の
+        787abf7f への CodeRabbit の指摘）"""
+        path = tmp_path / "部品.mod2"
+        snapshot = ScriptSnapshot({}, native_modules=True)
+        snapshot.unloadable = {"別の台本": frozenset({str(path)})}
+        assert self._load(tmp_path, monkeypatch, snapshot, kind="台本") is None
+        assert snapshot.refused is not None and "部品.mod2" in snapshot.refused
+
+    def test_a_dll_that_failed_in_the_preview_but_loads_while_exporting_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """壊れると、プレビューで読めずに値なしで描いた台本が、書き出しでは DLL の値で描き、
+        確かめた絵と違う物を完成品として渡す（PR #646 の 787abf7f への CodeRabbit の指摘）"""
+        path = tmp_path / "部品.mod2"
+        snapshot = ScriptSnapshot({}, native_modules=True)
+        snapshot.unloadable = {"台本": frozenset({str(path)})}
+        assert self._load(tmp_path, monkeypatch, snapshot, loads=True) is None
+        assert snapshot.refused is not None and "部品.mod2" in snapshot.refused
+
+    def test_a_dll_that_loads_in_both_is_not_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """壊れると、プレビューでも書き出しでも読めた DLL の台本まで断り、書き出せない"""
+        snapshot = ScriptSnapshot({}, native_modules=True)
+        assert self._load(tmp_path, monkeypatch, snapshot, loads=True) is not None
+        assert snapshot.refused is None
+
+    def test_failures_are_kept_for_each_script(self) -> None:
+        """壊れると、プレビューで読めなかった DLL を台本を分けずにまとめ、別の台本の失敗で
+        この台本の書き出しの失敗を通す"""
+        failed = snapshot_module._Run(unloadable={"部品.mod2"})
+        snapshot = ScriptSnapshot({}, preview={"台本A": failed, "台本B": snapshot_module._Run()})
+        assert snapshot.unloadable_in_preview("台本A", Path("部品.mod2"))
+        assert not snapshot.unloadable_in_preview("台本B", Path("部品.mod2"))
+        assert pickle.loads(pickle.dumps(snapshot)).unloadable == snapshot.unloadable

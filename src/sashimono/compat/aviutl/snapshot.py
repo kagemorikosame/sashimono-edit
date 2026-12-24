@@ -305,8 +305,7 @@ def note_unloadable(kind: str, path: str, *, failed: bool, epoch: int | None = N
     """台本 ``kind`` が DLL のモジュール ``path`` を読み込もうとし、読めなかった（``failed``）か
     読めた
 
-    書き出しで読めなかった DLL は、プレビューでも読めなかった物の時だけ通す
-    （:meth:`ScriptSnapshot.unloadable_in_preview`）
+    書き出しで読めたかがプレビューと同じ台本だけ通す（:meth:`ScriptSnapshot.unloadable_in_preview`）
     """
     if not kind:
         return
@@ -427,11 +426,12 @@ class ScriptSnapshot:
         self.shader_outcomes: dict[str, dict[ShaderCondition, tuple[str, ...]]] = {
             kind: dict(run.shaders) for kind, run in self._preview.items() if run.shaders
         }
-        #: プレビューで読み込めなかった DLL のモジュールの場所 子へも渡す
-        #: （:meth:`unloadable_in_preview`）
-        self.unloadable: frozenset[str] = frozenset(
-            found for run in self._preview.values() for found in run.unloadable
-        )
+        #: プレビューで読み込めなかった DLL のモジュールの場所 台本ごと 子へも渡す
+        #: （:meth:`unloadable_in_preview`） 台本を分けないと、別の台本がプレビューで読めなかった
+        #: だけの DLL を、この台本が書き出しで読めなくても通す（PR #646 の 787abf7f への講評）
+        self.unloadable: dict[str, frozenset[str]] = {
+            kind: frozenset(run.unloadable) for kind, run in self._preview.items() if run.unloadable
+        }
         #: 描く側が走らせようとした、プレビューと違う台本 立ったら書き出しは書き上げずに断る
         self.differed: str | None = None
         #: 読む前に比べて同じだった DLL の場所 毎コマ読み直して比べない
@@ -528,13 +528,14 @@ class ScriptSnapshot:
             return False
         return True
 
-    def unloadable_in_preview(self, path: Path) -> bool:
-        """DLL のモジュール ``path`` を、プレビューでも読み込めなかったか
+    def unloadable_in_preview(self, kind: str, path: Path) -> bool:
+        """台本 ``kind`` が DLL のモジュール ``path`` を、プレビューで読み込めなかったか
 
-        偽なら、書き出しで読めないのはプレビューと違う描き方になるので、呼ぶ側は書き出しを断る
-        （プレビューで描いていない台本の DLL も、確かめた絵が無いので断る）
+        呼ぶ側は、書き出しで読めたかがこれと食い違えば書き出しを断る 読めなかった時は値なしで
+        描き、読めた時は DLL の値で描くので、どちらへ食い違ってもプレビューと違う絵になる
+        （プレビューで描いていない台本の DLL が読めない時も、確かめた絵が無いので断る）
         """
-        return str(path) in self.unloadable
+        return str(path) in self.unloadable.get(kind, frozenset())
 
     def check_loaded(self, path: Path) -> bool:
         """読み込んだ DLL ``path`` の中身が写しと同じか 違えば :attr:`refused` を立てる

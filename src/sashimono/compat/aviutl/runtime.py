@@ -1162,17 +1162,26 @@ class LuaScriptRuntime:
             self._record(("file", str(path), digest or file_digest(path), True))
             self._record(("unloadable", str(path), True))
             self._report.note_missing(f'モジュール "{name}" を読めない: {exc}')
-            # 書き出しで読めなかった DLL は、プレビューでも読めなかった物でなければ書き出しを断る
-            # 値なしのまま描き続けると、代わりの描き方で描ける台本はプレビューと違う絵を完成品と
-            # して渡す（Windows は読み込みに写しの照らしの外の共有の条件が要る PR #646 の
-            # CodeRabbit の講評）
-            if self._snapshot is not None and not self._snapshot.unloadable_in_preview(path):
+            # 書き出しで読めなかった DLL は、同じ台本がプレビューでも読めなかった物でなければ書き
+            # 出しを断る 値なしのまま描き続けると、代わりの描き方で描ける台本はプレビューと違う
+            # 絵を完成品として渡す（Windows は読み込みに写しの照らしの外の共有の条件が要る PR #646
+            # の CodeRabbit の講評） 台本を見ないと、別の台本が読めなかっただけで通す
+            if self._snapshot is not None and not self._snapshot.unloadable_in_preview(
+                self._kind, path
+            ):
                 self._snapshot.refuse(f"DLL のモジュール {path.name} を書き出しで読めない: {exc}")
             return None
         # 写しで描く時は、読み込んだ中身（読み込む間に留めた実体の要約）も写しと比べる 読む前の
         # 照らし（check_native）から読み込むまでの間に差し替えられると、照らした物と違う DLL で
         # 描く（PR #646 の CodeRabbit の講評） 読み込んだ DLL は放せないので、ここで描くのを断る
         if self._snapshot is not None and not self._snapshot.check_loaded(path):
+            return None
+        # 同じ台本がプレビューで読めなかった DLL が書き出しで読めた時も断る プレビューは値なしで
+        # 描いたので、DLL の値で描くと確かめた絵と違う（PR #646 の 787abf7f への CodeRabbit の指摘）
+        if self._snapshot is not None and self._snapshot.unloadable_in_preview(self._kind, path):
+            self._snapshot.refuse(
+                f"DLL のモジュール {path.name} をプレビューで読めなかったのに書き出しで読めた"
+            )
             return None
         # プレビューは読み込み済みの中身の要約を記録する 今のファイルの要約を付けると、差し替えた
         # 後に別の描画係が同じ DLL を使った時、前の中身で描いた結果に新しい中身の要約が付く
