@@ -1218,6 +1218,40 @@ class TestTheCopyAfterTheEleventhLook:
             if left.exists():
                 left.chmod(0o700)
 
+    def test_a_shelter_swapped_for_a_link_after_being_seen_keeps_the_link_target(
+        self, tmp_path: Path
+    ) -> None:
+        """仮のフォルダの権限を整える時は、見た物と同じ実体へ当て、名前で辿り直さない
+
+        壊れると、見た後に名前を自分の別のフォルダへのリンクへ替えられた時、リンクの先の権限を
+        変えてしまう（#646 と同じ） 見た物のままなら持ち主の rwx に整える
+        """
+        if sys.platform == "win32":
+            pytest.skip("仮のフォルダは Linux と macOS だけで作る")
+        shelter = tmp_path / "作品.sme.0123.private"
+        shelter.mkdir()
+        shelter.chmod(0o300)
+        seen = shelter.stat()
+        other = tmp_path / "他の物"
+        other.mkdir()
+        other.chmod(0o300)
+        handle = os.open(tmp_path, os.O_RDONLY)
+        try:
+            native.safe_io_narrow_shelter(
+                handle, str(tmp_path), shelter.name, seen.st_dev, seen.st_ino, 0o700
+            )
+            assert stat.S_IMODE(shelter.stat().st_mode) == 0o700
+            shelter.rename(tmp_path / "退けた物")
+            shelter.symlink_to(other, target_is_directory=True)
+            with pytest.raises(OSError):
+                native.safe_io_narrow_shelter(
+                    handle, str(tmp_path), shelter.name, seen.st_dev, seen.st_ino, 0o700
+                )
+            assert stat.S_IMODE(other.stat().st_mode) == 0o300
+        finally:
+            os.close(handle)
+            other.chmod(0o700)
+
     def test_a_shelter_left_by_a_crashed_writer_is_swept(self, tmp_path: Path) -> None:
         """控えの写しを作る途中で落ちた書き手の仮のフォルダは、古ければ次の書き込みで片付ける
 
