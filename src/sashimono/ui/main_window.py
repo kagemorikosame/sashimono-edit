@@ -3873,8 +3873,14 @@ class MainWindow(QMainWindow):
         if backed:
             note += self._settle_backups(path, backed[0])
         if approved.kept:
-            # 退けた前の本体を消せずに残した 黙ると、作品の横に知らない物が残る
-            note += tr("（置き換える前の作品は {name} として残した）", name=approved.kept[-1].name)
+            # 退けた前の本体を消せずに残した（``keep_aside`` が偽でも、消せなければ残す） 保存は
+            # 済んでいるので断らない 黙ると、書きかけの片付けにもかからない物が作品の横に知らない
+            # まま溜まる（#652 と同じ文言）
+            note += tr(
+                "（置き換える前の作品を消せなかったので {name} として残した 要らなければ"
+                "消してください）",
+                name=approved.kept[-1].name,
+            )
         return note + _copy_note(path, copy)
 
     def _back_up_now(self, path: Path, approved: Expected, backed: list[Path]) -> str:

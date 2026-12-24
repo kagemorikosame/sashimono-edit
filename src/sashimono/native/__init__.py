@@ -44,6 +44,7 @@ __all__ = [
     "safe_io_folder_identity",
     "safe_io_folder_is",
     "safe_io_folder_real_path",
+    "safe_io_has_acl",
     "safe_io_hold_problem",
     "safe_io_list",
     "safe_io_lock_abandon",
@@ -272,6 +273,13 @@ def safe_io_read_access(descriptor: int) -> bytes | None:
     with _loading():
         import sashimono.native._ext as _ext
     return _ext.safe_io_read_access(descriptor)
+
+
+def safe_io_has_acl(descriptor: int) -> bool:
+    """開いたファイルが権限の数字の外の許し（macOS と Linux の ACL）を持つか Windows は偽"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    return _ext.safe_io_has_acl(descriptor)
 
 
 def safe_io_current_owners() -> list[bytes]:

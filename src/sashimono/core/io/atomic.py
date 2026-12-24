@@ -45,6 +45,7 @@ __all__ = [
     "fill_atomic",
     "find_aside",
     "find_same_copy",
+    "fits_name_limit",
     "held_for_update",
     "restore_aside",
     "verify_folder",
@@ -933,6 +934,8 @@ def find_same_copy(
     digest: bytes,
     size: int,
     origin: CopiedOut | None = None,
+    *,
+    durable: bool = False,
 ) -> Path | None:
     """``path`` の隣で、中身が ``digest``（sha256）と同じ写しを探す 無ければ ``None``
 
@@ -942,6 +945,10 @@ def find_same_copy(
     読める人や書ける人が違う物は使い回さない（:func:`_no_wider` #652 と同じ） 保存する人には
     読めても、前の版で戻す人には読めない写しを使い回すと、新しい写しを作らずに本体を上げ、戻す
     人は元の作品も写しも開けない 広すぎる物を使い回すと、元を書き換えられない人が写しを書き換える
+    ``durable`` なら、使い回す前にその写しを書き切る（:func:`_flush_found`） 書き切れない物は
+    使い回さない 前の版の書き手は写しを書き切らずに名前を付けていたので、同じ中身の写しでも
+    ディスクに無い事がある 書き切らずに本体を上げると、直後に電源が落ちた時に前の版で開ける
+    物が残らない（#652 の CodeRabbit の指摘）
     """
     stem, suffix = _kept_parts(path)
     shape = re.compile(
@@ -968,7 +975,7 @@ def find_same_copy(
                             left -= len(chunk)
                 except OSError:
                     continue
-                if seen.digest() == digest:
+                if seen.digest() == digest and (not durable or _flush_found(path.with_name(name))):
                     return path.with_name(name)
     except OSError:
         return None
@@ -1003,7 +1010,40 @@ def _no_wider(reader: BinaryIO, origin: CopiedOut) -> bool:
         return _owner_of(access) in native.safe_io_current_owners()
     if found.st_uid != os.geteuid() or found.st_gid != origin.gid:
         return False
+    # 権限の数字の外の許し（macOS の拡張の ACL・Linux の POSIX ACL）は数字では見えず、持ち主だけの
+    # 権限でも別の人に書かせうる 新しく作る写しには付けないので、付いている物は使い回さない
+    # （#652 の CodeRabbit の講評）
+    if native.safe_io_has_acl(reader.fileno()):
+        return False
     return stat.S_IMODE(found.st_mode) == placed_mode(origin, found)
+
+
+def _flush_found(found: Path) -> bool:
+    """使い回す写し ``found`` の中身をディスクへ書き切る 書き切れたら真
+
+    Linux と macOS は読むために開いた手でも書き切れる Windows は書き込みの手でしか書き切れない
+    （FlushFileBuffers） 読むだけの印や許しで書く手を開けなければ偽で、呼ぶ側は新しく書き切った
+    写しを作る 開くのは名前で、開いた物が見た物（同じ身元）かを照らしてから書き切る 中身は
+    書かない（開くだけでは時刻も中身も変わらない）
+    """
+    flags = os.O_WRONLY if sys.platform == "win32" else os.O_RDONLY
+    try:
+        before = found.stat(follow_symlinks=False)
+        if not stat.S_ISREG(before.st_mode):
+            return False
+        handle = os.open(found, flags | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        return False
+    try:
+        opened = os.fstat(handle)
+        if (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino):
+            return False
+        os.fsync(handle)
+    except OSError:
+        return False
+    finally:
+        os.close(handle)
+    return True
 
 
 def _owner_of(descriptor: bytes) -> bytes | None:
@@ -1341,6 +1381,18 @@ def _is_file_in(folder: Folder, name: str) -> bool:
 _KEPT_TAIL = len(".before-") + 26 + 1 + 1 + 30 + len(".deleting")
 #: 残す名前に付ける後ろ（拡張子）の上限 これより長い後ろは付けない（:func:`_kept_parts`）
 _KEPT_SUFFIX_MAX = 32
+
+
+def fits_name_limit(name: str) -> bool:
+    """ファイルの名前 ``name`` が名前の長さの上限に収まるか
+
+    Windows は UTF-16 の 255 字、Linux などは UTF-8 の 255 バイト（:data:`_NAME_MAX`）まで
+    Windows でバイトで数えると、日本語の題では収まる名前まで越えると見て、前の版で開ける写しの
+    名前（``名前.bak``）を使わなくなる
+    """
+    if sys.platform == "win32":
+        return len(name.encode("utf-16-le")) // 2 <= _NAME_MAX
+    return len(name.encode("utf-8")) <= _NAME_MAX
 
 
 def _kept_parts(path: Path) -> tuple[str, str]:
