@@ -271,6 +271,64 @@ mod os {
         Ok(Vec::new())
     }
 
+    /// 開いたファイルが、権限の数字の外の許し（拡張の ACL）を持つか
+    /// macOS は `acl_get_fd` が許しを 1 つでも返すか Linux は POSIX ACL（`system.posix_acl_access`）
+    /// があるか 持たない所（ACL を受けないファイルシステム）は偽 それ以外の失敗は OSError
+    pub fn has_acl(opened: i64) -> io::Result<bool> {
+        let opened = descriptor(opened)?;
+        acl_of(opened)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn acl_of(opened: libc::c_int) -> io::Result<bool> {
+        unsafe extern "C" {
+            fn acl_get_fd(fd: libc::c_int) -> *mut std::ffi::c_void;
+            fn acl_get_entry(
+                acl: *mut std::ffi::c_void,
+                entry: libc::c_int,
+                found: *mut *mut std::ffi::c_void,
+            ) -> libc::c_int;
+            fn acl_free(object: *mut std::ffi::c_void) -> libc::c_int;
+        }
+        const ACL_FIRST_ENTRY: libc::c_int = 0;
+        // SAFETY: opened は呼んだ側が開いている記述子 返る ACL は acl_free で放す
+        let acl = unsafe { acl_get_fd(opened) };
+        if acl.is_null() {
+            let error = io::Error::last_os_error();
+            // 許しが無い（ENOENT）・ACL を受けない所（ENOTSUP）は持たないと見る
+            return match error.raw_os_error() {
+                Some(libc::ENOENT) | Some(libc::ENOTSUP) => Ok(false),
+                _ => Err(error),
+            };
+        }
+        let mut entry: *mut std::ffi::c_void = std::ptr::null_mut();
+        // SAFETY: acl は上で取った物 entry は書ける場所
+        let found = unsafe { acl_get_entry(acl, ACL_FIRST_ENTRY, &mut entry) } == 0;
+        // SAFETY: acl は acl_get_fd が返した物
+        unsafe { acl_free(acl) };
+        Ok(found)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn acl_of(opened: libc::c_int) -> io::Result<bool> {
+        let name = c"system.posix_acl_access";
+        // SAFETY: 大きさだけを聞く（入れ物は渡さない）
+        let size = unsafe { libc::fgetxattr(opened, name.as_ptr(), std::ptr::null_mut(), 0) };
+        if size >= 0 {
+            return Ok(true);
+        }
+        let error = io::Error::last_os_error();
+        match error.raw_os_error() {
+            Some(libc::ENODATA) | Some(libc::ENOTSUP) => Ok(false),
+            _ => Err(error),
+        }
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    fn acl_of(_opened: libc::c_int) -> io::Result<bool> {
+        Ok(false)
+    }
+
     fn spec(nanoseconds: i64) -> libc::timespec {
         libc::timespec {
             tv_sec: nanoseconds.div_euclid(1_000_000_000) as libc::time_t,
@@ -1278,6 +1336,11 @@ mod os {
         Ok(Some(bytes))
     }
 
+    /// 許しは DACL（[`read_access`]）で比べるので、ここでは持たないと見る
+    pub fn has_acl(_opened: isize) -> io::Result<bool> {
+        Ok(false)
+    }
+
     /// 今の利用者が新しく作る物の持ち主になりうる SID（トークンの利用者と、既定の持ち主）
     /// 管理者として動く時は既定の持ち主が Administrators になるので、両方を返す 片方だけで
     /// 比べると、自分で作った写しを他人の物と見て、断られた保存のたびに写しが増える
@@ -1713,6 +1776,16 @@ fn safe_io_current_owners(py: Python<'_>) -> PyResult<Vec<Vec<u8>>> {
         .map_err(|error| os_error(error, Path::new("<今の利用者>")))
 }
 
+/// 開いたファイル（記述子）が、権限の数字の外の許し（macOS の拡張の ACL・Linux の POSIX ACL）を
+/// 持つか Windows は偽（許しは [`safe_io_read_access`] の DACL で比べる）
+/// 使い回す写しが、権限の数字では見えない許しで別の人に書かせていないかを見るため
+#[pyfunction]
+fn safe_io_has_acl(py: Python<'_>, descriptor: i64) -> PyResult<bool> {
+    let opened = handle_of(py, descriptor)?;
+    py.detach(|| os::has_acl(opened))
+        .map_err(|error| os_error(error, Path::new(&format!("<記述子 {descriptor}>"))))
+}
+
 #[cfg(unix)]
 fn handle_of(_py: Python<'_>, descriptor: i64) -> PyResult<i64> {
     Ok(descriptor)
@@ -1866,6 +1939,7 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(safe_io_set_stat, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_read_access, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_current_owners, module)?)?;
+    module.add_function(wrap_pyfunction!(safe_io_has_acl, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_rename, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_unlink, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_stat, module)?)?;

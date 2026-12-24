@@ -39,6 +39,7 @@ from sashimono.core.io.atomic import (
     copy_beside,
     copy_out_of_folder,
     find_same_copy,
+    fits_name_limit,
     verify_folder,
 )
 from sashimono.core.io.bounded import read_bounded
@@ -92,9 +93,16 @@ def place_pre_upgrade_copy(
     expect = Expected(None, folder=folder)
     verify_folder(path, expect)
     copy = path.with_name(path.name + PRE_UPGRADE_SUFFIX)
-    same = find_same_copy(path, [copy.name], digest, size, origin)
+    # 使い回す写しも書き切ってから返す 書き切れなければ新しく書き切った写しを作る（人の .bak は
+    # 置き換えずに新しい名前へ置く）
+    same = find_same_copy(path, [copy.name], digest, size, origin, durable=True)
     if same is not None:
         return same
+    if not fits_name_limit(copy.name):
+        # 長い題の作品は「名前.bak」だけが名前の長さの上限を越える 越えたまま作ると保存ごと断られ、
+        # 同じ題では二度と新しい形式へ上げられない 頭を短くできる別名（``pre-upgrade-<時刻>-<連番>``
+        # :func:`~sashimono.core.io.atomic.copy_beside`）へ置く
+        return copy_beside(snapshot, path, origin=origin, durable=True, folder=folder)
     # 権限は使い捨ての写し（持ち主の読み書きを足した物）ではなく、元の作品の物を改めて付ける
     # 付けないと、作品の隣に残る写しの権限が作品と食い違い、作品では断っていた書き換えを
     # 写しでは許す（#639）
