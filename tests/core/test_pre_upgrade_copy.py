@@ -779,7 +779,7 @@ class TestReusingACopySafely:
         # 新しい名前で作る 前の写しは上書きしない 壊れると、書き切れない写しを頼りに本体を上げる
         path, bak = self._same_bak(tmp_path)
         before = bak.read_bytes()
-        monkeypatch.setattr(atomic, "_synced", lambda _reader, _path: False)
+        monkeypatch.setattr(atomic, "_flush_found", lambda _found: False)
         copy = keep_pre_upgrade_copy(path)
         assert copy is not None and copy != bak
         assert copy.read_bytes() == path.read_bytes()
@@ -792,12 +792,15 @@ class TestReusingACopySafely:
         # 権限の数字が同じでも、拡張のアクセス制御で別の人に書き込みを許す写しは使い回さない
         # 壊れると、元を書き換えられない人が書き換えられる写しを前の版の写しとして案内する
         path, bak = self._same_bak(tmp_path)
+        from sashimono import native
+
         inode = bak.stat().st_ino
-        real = atomic._extended_access
+        real = native.safe_io_has_acl
         monkeypatch.setattr(
-            atomic,
-            "_extended_access",
+            native,
+            "safe_io_has_acl",
             lambda descriptor: os.fstat(descriptor).st_ino == inode or real(descriptor),
+            raising=False,
         )
         copy = keep_pre_upgrade_copy(path)
         assert copy is not None and copy != bak
@@ -817,13 +820,15 @@ class TestReusingACopySafely:
             pytest.skip(f"ACL を付ける道具が無い: {exc}")
         if given.returncode != 0:
             pytest.skip(f"ACL を付けられない: {given.stderr!r}")
+        from sashimono import native
+
         with bak.open("rb") as reader:
-            assert atomic._extended_access(reader.fileno())
+            assert native.safe_io_has_acl(reader.fileno())
         copy = keep_pre_upgrade_copy(path)
         assert copy is not None and copy != bak
         # 付いていない写しは見ない
         with copy.open("rb") as reader:
-            assert not atomic._extended_access(reader.fileno())
+            assert not native.safe_io_has_acl(reader.fileno())
 
 
 class TestALongName:

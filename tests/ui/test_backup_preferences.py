@@ -342,7 +342,7 @@ class TestTheBackups:
         self, qt_application: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # 壊れると、本体を置けなかった画面の保存のために古い世代を消し（入れ替えの 1 本）、
-        # 今の本体と同じ控えだけが増える 置けた保存では今まで通り世代を入れ替える
+        # 過去の戻り先だけを失う 置けた保存では今まで通り世代を入れ替える
         del qt_application
         root = tmp_path / "退避" / STATE_SUBFOLDER
         created = _window(Preferences(state_folder=_setting(root), backup_generations=2))
@@ -365,10 +365,13 @@ class TestTheBackups:
                     patched.setattr(QMessageBox, name, lambda *args, **_k: warned.append(args))
                 assert not created.save_project()
             assert warned
-            assert sorted(backup_folder(created._path, root).iterdir()) == before
+            # 古い世代は消さない（置く前に書き切った今の本体の控えは残る）
+            refused_left = sorted(backup_folder(created._path, root).iterdir())
+            assert set(before) <= set(refused_left) and len(refused_left) == 3
             assert created.save_project()
             after = sorted(backup_folder(created._path, root).iterdir())
-            assert len(after) == 2 and after[0] == before[1]
+            # 置けた保存は 1 本だけ入れ替える
+            assert len(after) == 3 and before[0] not in after
         finally:
             created.close()
 

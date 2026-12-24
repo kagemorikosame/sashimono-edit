@@ -649,7 +649,6 @@ def backup_before_save(
     failed: list[Path] | None = None,
     source: Path | None = None,
     copied: CopiedOut | None = None,
-    trim: bool = True,
 ) -> Path | None:
     """上書きする前の中身を控える ``target`` がまだ無ければ何もしない
 
@@ -666,8 +665,6 @@ def backup_before_save(
     世代の入れ替え（1 本作って 1 本消す）は決まりとして消してよいが、それより多く
     消すのは、本人に見せて確かめた時（:func:`plan_prune`）だけにするため 置き場を
     変えた先や別の窓の設定のせいで ``keep`` を超えていても、保存のたびに黙ってまとめて消さない
-    ``trim`` を偽にすると古い世代を消さない 本体を置けた後に :func:`trim_backups` で消す
-    （置けなかった保存のために古い世代を消さない #652 の CodeRabbit の指摘）
     """
     target = Path(target)
     origin = Path(source) if source is not None else target
@@ -729,18 +726,26 @@ def backup_before_save(
                 folder.rmdir()
         raise
 
-    if trim:
-        trim_backups(folder, keep=keep, most=most, failed=failed)
+    trim_backups(target, root, keep=keep, most=most, failed=failed)
     return candidate
 
 
 def trim_backups(
-    folder: Path, *, keep: int, most: int | None = None, failed: list[Path] | None = None
+    target: Path,
+    root: Path | None = None,
+    *,
+    keep: int = BACKUP_GENERATIONS,
+    most: int | None = None,
+    failed: list[Path] | None = None,
 ) -> None:
-    """控えの棚 ``folder`` の古い世代を消して ``keep`` 本に保つ（:func:`backup_before_save`）
+    """``target`` の控えを古いものから消して ``keep`` 本に保つ（:func:`backup_before_save` の後半）
 
-    ``most`` と ``failed`` は :func:`backup_before_save` と同じ
+    ``most`` と ``failed`` も :func:`backup_before_save` と同じ 画面の普通の保存は、控えを
+    ``most=0``（消さない）で本体を置く前に取り、置けた後にこれで入れ替える 置く前に入れ替えると、
+    本体の保存が断られたときに過去の戻り先だけを失い、置いた後に控えを取ると、置いた直後に
+    止まったときに直前の版が控えに残らない（#652 の CodeRabbit の講評 #650 と同じ形）
     """
+    folder = backup_folder(Path(target), root)
     # 旧い拡張子の控えも世代に数える 数えないと、改名前の控えはいつまでも消えずに残り、
     # 20 本に保つ約束が崩れる 名前は時刻から始まるので、拡張子が混ざっても古い順に並ぶ
     # 中身の無い控え（壊れて残った物）は数えない（:func:`_usable_generations`）

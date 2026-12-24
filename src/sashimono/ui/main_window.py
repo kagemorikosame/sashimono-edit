@@ -589,36 +589,6 @@ def _copy_note(path: Path, copy: Path | None) -> str:
     )
 
 
-@dataclass
-class _PendingBackup:
-    """画面の保存で足した世代の控え 古い世代を消すのは本体を置けた後（:meth:`finish`）
-
-    置けなければ :meth:`withdraw` で今足した控えを引っ込める 引っ込めないと、置けなかった保存の
-    たびに今の本体と同じ控えが溜まる
-    """
-
-    #: 足した控え 世代の控えを取らない設定や、元が無い時は ``None``
-    added: Path | None = None
-    keep: int = 0
-
-    def withdraw(self) -> None:
-        if self.added is not None:
-            with contextlib.suppress(OSError):
-                self.added.unlink(missing_ok=True)
-            self.added = None
-
-    def finish(self, window: MainWindow) -> str:
-        """古い世代を消し、消せなかった物と置き場の片付けの知らせを返す"""
-        if self.added is None:
-            return ""
-        stuck: list[Path] = []
-        try:
-            trim_backups(self.added.parent, keep=self.keep, most=1, failed=stuck)
-        except OSError as exc:
-            return tr("（古いバックアップを片付けられなかった: {error}）", error=exc)
-        return window._after_backup(stuck)
-
-
 class MainWindow(QMainWindow):
     """編集画面"""
 
@@ -3765,18 +3735,14 @@ class MainWindow(QMainWindow):
         世代を消さない）
         """
         kept: Path | None = None
+        # 本体を置く前に書いた世代の控えの置き場 古い控えの入れ替えは置けた後に行う
+        backed: list[Path] = []
         if expect is None:
-            # 世代の控えは足すだけにし、古い世代を消すのは本体を置けた後 先に消すと、置けなかった
-            # 保存のために正しい古い世代を失う 置けなければ今足した控え（今の本体と同じ中身）を
-            # 引っ込め、保存の前と同じ控えに戻す（#652 の CodeRabbit の指摘）
-            pending = _PendingBackup()
-            note = self._back_up_before(path, path, pending=pending)
-            try:
-                save_project(self._document.project, path)
-            except BaseException:
-                pending.withdraw()
-                raise
-            note += pending.finish(self)
+            # 世代の控えは置き換える前に書き切り、一番古い控えは消さない（``most=0``） 置く前に
+            # 入れ替えると、本体の保存が断られたときに過去の戻り先だけを失う（#652 の CodeRabbit の
+            # 講評 #650 と同じ形）
+            note = self._back_up_before(path, path, most=0, backed=backed)
+            save_project(self._document.project, path)
         else:
             approved = replace(expect, keep=self._preferences.backup_generations)
             copy = keep_pre_upgrade_of_approved(
@@ -3841,6 +3807,8 @@ class MainWindow(QMainWindow):
         # 放すまでの間にフォルダを移される場合は守る範囲の外（docs/development.md の「守る範囲」）
         if kept is not None:
             note += self._back_up_kept(path, kept)
+        if backed:
+            note += self._settle_backups(path, backed[0])
         self._mark_saved()
         self._update_title()
         return note
@@ -3884,11 +3852,12 @@ class MainWindow(QMainWindow):
         *,
         pre_upgrade: bool = True,
         copied: CopiedOut | None = None,
-        pending: _PendingBackup | None = None,
+        most: int | None = 1,
+        backed: list[Path] | None = None,
     ) -> str:
         """上書きする前の中身（``source``）から、形式を上げる前の写しと世代の控えを取る
 
-        ``pending`` を渡すと古い世代はまだ消さず、本体を置けた後に ``pending.finish`` で消す
+        ``most`` と ``backed`` は :meth:`_back_up` と同じ
 
         前の版で開ける写し（.bak）を置けなければ ``OSError`` で上書きを止める（AI の保存と CLI も
         同じ） 世代の控えを取らない設定や、控えの置き場の古い世代の入れ替えでは、前の版で開ける
@@ -3912,7 +3881,7 @@ class MainWindow(QMainWindow):
                     ),
                 ) from exc
         try:
-            return self._back_up(path, source, copied=copied, pending=pending)
+            return self._back_up(path, source, copied=copied, most=most, backed=backed)
         except OSError as exc:
             # 控えが取れなくても保存は止めない 止めると、控えのために
             # いまの作業のほうを失う
@@ -3924,13 +3893,16 @@ class MainWindow(QMainWindow):
         source: Path | None = None,
         *,
         copied: CopiedOut | None = None,
-        pending: _PendingBackup | None = None,
+        most: int | None = 1,
+        backed: list[Path] | None = None,
     ) -> str:
         """上書きする前の中身を、設定の置き場と世代数で控える 知らせる言葉を返す（無ければ空）
 
         設定の置き場へ書けなければ既定の置き場へ控え、そのことを保存の知らせに添える
         書けないまま黙ると、本人はバックアップがあると思ったまま無い
         既定の置き場にも書けなければ ``OSError`` をそのまま上げる（呼ぶ側が知らせる）
+        ``most`` は 1 回で消す古い控えの数 ``0`` なら消さず、書いた置き場を ``backed`` に入れる
+        （入れ替えは :meth:`_settle_backups` が本体を置けた後に行う #650 と同じ）
         """
         preferences = self._preferences
         if not preferences.backup:
@@ -3943,44 +3915,46 @@ class MainWindow(QMainWindow):
         # 確かめたときにだけ詰める（置き場を変えた先や、別の窓の設定で超えていても黙って消さない）
         # 入れ替えで消せなかった古い控え 黙らない決まりで、保存の知らせに添える
         stuck: list[Path] = []
-        trim = pending is None
+        used = root
         try:
-            added = backup_before_save(
-                target,
-                root,
-                keep=keep,
-                most=1,
-                failed=stuck,
-                source=source,
-                copied=copied,
-                trim=trim,
+            backup_before_save(
+                target, root, keep=keep, most=most, failed=stuck, source=source, copied=copied
             )
         except OSError as exc:
             if root == default:
                 raise
-            added = backup_before_save(
-                target,
-                default,
-                keep=keep,
-                most=1,
-                failed=stuck,
-                source=source,
-                copied=copied,
-                trim=trim,
+            backup_before_save(
+                target, default, keep=keep, most=most, failed=stuck, source=source, copied=copied
             )
+            used = default
             note = tr(
                 "（{place} に書けないので、バックアップは既定の置き場 {default} へ: {error}）",
                 place=root,
                 default=default,
                 error=exc,
             )
-        if pending is not None:
-            pending.added, pending.keep = added, keep
+        if most == 0:
+            if backed is not None:
+                backed.append(used)
             return note
-        return note + self._after_backup(stuck)
+        return note + self._backups_settled(stuck)
 
-    def _after_backup(self, stuck: list[Path]) -> str:
-        """控えを足した後の片付けの知らせ（消せなかった古い控えと、置き場の上限の片付け）"""
+    def _settle_backups(self, target: Path, root: Path) -> str:
+        """本体を置けた後に、控えの置き場 ``root`` の古い控えを入れ替える（1 本まで）
+
+        知らせに添える言葉を返す 消せなくても保存は済んでいるので警告にする
+        """
+        stuck: list[Path] = []
+        try:
+            trim_backups(
+                target, root, keep=self._preferences.backup_generations, most=1, failed=stuck
+            )
+        except OSError as exc:
+            return tr("（古いバックアップを入れ替えられなかった: {error}）", error=exc)
+        return self._backups_settled(stuck)
+
+    def _backups_settled(self, stuck: list[Path]) -> str:
+        """控えの入れ替えの後に知らせる言葉 消せなかった控えと、上限を超えて片付けた物"""
         note = ""
         if stuck:
             note += tr("（古いバックアップ {count} 本は消せなかったので残した）", count=len(stuck))

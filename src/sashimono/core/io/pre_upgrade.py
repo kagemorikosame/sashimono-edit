@@ -102,7 +102,9 @@ def place_pre_upgrade_copy(
     # 置く 置かずに断ると、普通の保存はできる長さの作品が、初めて上げる時だけ同じ名前で保存できない
     # （PR #646 の CodeRabbit の講評）
     fits = name_fits(copy.name)
-    same = find_same_copy(path, [copy.name] if fits else [], digest, size, origin)
+    # 使い回す写しも書き切ってから返す 書き切れなければ新しく書き切った写しを作る（人の .bak は
+    # 置き換えずに新しい名前へ置く）
+    same = find_same_copy(path, [copy.name] if fits else [], digest, size, origin, durable=True)
     if same is not None:
         return same
     if not fits:
