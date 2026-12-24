@@ -1008,7 +1008,7 @@ class TestTheCopyAfterTheEleventhLook:
         link = tmp_path / "作品.sme"
         link.symlink_to(real)
         expect = expect_now(link)
-        real_resolve = pre_upgrade.resolve_link
+        real_resolve = serialize.resolve_link
 
         def then_swapped(found: Path, **options: Any) -> Path:
             target = real_resolve(found, **options)
