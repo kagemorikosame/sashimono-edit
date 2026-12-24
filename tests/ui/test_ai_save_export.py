@@ -1047,6 +1047,32 @@ class TestTheTargetChangingAfterApproval:
                     window._write_project_file(project_file)
         assert sorted(shelf.glob(f"*{SUFFIX}")) == before
 
+    def test_a_reused_backup_does_not_rotate_the_generations(
+        self, window: MainWindow, folder: Path
+    ) -> None:
+        """一番新しい控えを使い回した保存では、古い世代を入れ替えない
+
+        使い回しは控えを足していないので、入れ替えると、保存が済んだだけで世代の総数が減る
+        （別の窓の設定などで世代数を超えている棚で起きる #652 の CodeRabbit の講評）
+        """
+        from sashimono.core.io.recovery import backup_folder
+
+        project_file = folder / "作品.sme"
+        save_project(window._document.project, project_file)
+        window._preferences = replace(window._preferences, backup=True, backup_generations=5)
+        base = project_file.read_bytes()
+        for extra in (b"\n", b"\n\n"):
+            project_file.write_bytes(base + extra)
+            window._back_up(project_file)
+        project_file.write_bytes(base)
+        window._back_up(project_file)
+        shelf = backup_folder(project_file, state_root_for(window._preferences))
+        before = sorted(shelf.glob(f"*{SUFFIX}"))
+        assert len(before) == 3
+        window._preferences = replace(window._preferences, backup_generations=1)
+        window._write_project_file(project_file)
+        assert sorted(shelf.glob(f"*{SUFFIX}")) == before
+
     def test_a_reused_backup_keeps_its_shelf_the_one_to_open(
         self, window: MainWindow, folder: Path, tmp_path: Path
     ) -> None:
