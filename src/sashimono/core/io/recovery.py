@@ -25,7 +25,7 @@ import stat
 import threading
 import time
 import uuid
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -42,7 +42,7 @@ from sashimono.core.io.atomic import (
     restore_aside,
     write_atomic,
 )
-from sashimono.core.io.folder_pin import folder_of
+from sashimono.core.io.folder_pin import Folder, folder_of
 from sashimono.core.io.locks import HeldLock, is_held, others_holding, try_hold
 from sashimono.core.io.serialize import LEGACY_SUFFIXES, SUFFIX, save_project
 from sashimono.core.model import Project
@@ -50,12 +50,14 @@ from sashimono.core.model import Project
 __all__ = [
     "BACKUP_GENERATIONS",
     "BackupShelf",
+    "MadeBackup",
     "RecoveryEntry",
     "RecoverySession",
     "TrimItem",
     "UnavailableRecovery",
     "backup_before_save",
     "backup_folder",
+    "backup_with_shelf",
     "backups_over",
     "default_state_root",
     "discard",
@@ -72,7 +74,6 @@ __all__ = [
     "remember_root",
     "remembered_roots",
     "restore_unplaced",
-    "shelf_of",
     "state_usage",
     "tidy_orphans",
     "trim_backups",
@@ -645,17 +646,23 @@ def _copy_into(origin: Path, temporary: Path) -> os.stat_result:
 
 
 class BackupShelf(NamedTuple):
-    """控えを書いた棚と、書いた時のその棚の身元（装置・番号）"""
+    """控えを書いた棚と、書いた時に押さえたその棚の手で見た身元（:meth:`Folder.identity`）
+
+    身元は控えを置いた手から取る 置いた後に名前で親を見ると、その間に棚を同じ場所の別の棚へ
+    替えられたとき、控えの無い棚の身元を覚え、後の整理がその棚の古い世代を消す（#652 の
+    CodeRabbit の講評）
+    """
 
     path: Path
     device: int
     inode: int
 
 
-def shelf_of(made: Path) -> BackupShelf:
-    """書いた控え ``made`` の棚と、今のその棚の身元 控えを書いた直後に呼ぶ"""
-    found = made.parent.stat()
-    return BackupShelf(made.parent, found.st_dev, found.st_ino)
+class MadeBackup(NamedTuple):
+    """書いた（または使い回した）控えと、それを置いた棚"""
+
+    path: Path
+    shelf: BackupShelf
 
 
 def backup_before_save(
@@ -669,6 +676,32 @@ def backup_before_save(
     copied: CopiedOut | None = None,
     reuse: bool = False,
 ) -> Path | None:
+    """上書きする前の中身を控え、控えの場所を返す 棚も要るなら :func:`backup_with_shelf`"""
+    made = backup_with_shelf(
+        target,
+        root,
+        keep=keep,
+        most=most,
+        failed=failed,
+        source=source,
+        copied=copied,
+        reuse=reuse,
+    )
+    return None if made is None else made.path
+
+
+def backup_with_shelf(
+    target: Path,
+    root: Path | None = None,
+    *,
+    keep: int = BACKUP_GENERATIONS,
+    most: int | None = None,
+    failed: list[Path] | None = None,
+    source: Path | None = None,
+    copied: CopiedOut | None = None,
+    reuse: bool = False,
+    others: Sequence[Path] = (),
+) -> MadeBackup | None:
     """上書きする前の中身を控える ``target`` がまだ無ければ何もしない
 
     ``source`` を渡すと、中身はそこから取る（控えの棚は ``target`` で決める） AI の保存は
@@ -689,6 +722,14 @@ def backup_before_save(
     画面の普通の保存は控えを本体を置く前に取り、入れ替えは置けた後に回す（古い戻り先を守る）
     ので、断られ続けると同じ中身の控えが積もり、世代数も容量の上限も効かない（#652 の
     CodeRabbit の講評） 断られた保存の後の元は、その時に取った控えと同じ中身のまま
+    ``others`` はほかの置き場（:func:`latest_backup_folder` が見る置き場） そのどれかの棚に、
+    使い回す控えと同じか新しい名前の控えがあれば使い回さずに新しく書く 使い回した控えは名前の
+    時刻が進まないので、〔バックアップのフォルダを開く〕が直前の保存の控えの無い棚を開く
+    （#652 の CodeRabbit の指摘） 同じ棚で断られ続けるときは、その棚の控えが一番新しいまま
+    なので使い回し、積もらない
+
+    棚は 1 度開いた手（:func:`folder_of`）で押さえ、使い回す控えを探す・控えを置く・世代を
+    整理するのも、返す棚の身元（:class:`BackupShelf`）も、その手から取る
     """
     target = Path(target)
     origin = Path(source) if source is not None else target
@@ -698,8 +739,38 @@ def backup_before_save(
     existed = folder.is_dir()
     folder.mkdir(parents=True, exist_ok=True)
     _clear_stale_copies(folder)
-    if reuse and (same := _same_as_newest(folder, origin)) is not None:
-        return same
+    with folder_of(folder) as held:
+        device, inode = held.identity()
+        shelf = BackupShelf(folder, device, inode)
+        same = _same_as_newest(held, origin) if reuse else None
+        if same is not None and not _newer_elsewhere(target, folder, same, others):
+            return MadeBackup(folder / same, shelf)
+        made = _write_backup(held, folder, existed, origin, copied)
+        trim_backups(target, root, keep=keep, most=most, failed=failed, shelf=shelf)
+    return MadeBackup(made, shelf)
+
+
+def _newer_elsewhere(target: Path, folder: Path, name: str, roots: Sequence[Path]) -> bool:
+    """``roots`` のどれかの棚（``folder`` は除く）に、``name`` と同じか新しい名前の控えがあるか
+
+    :func:`latest_backup_folder` と同じく名前で比べる 同じ名前なら置き場の並びで決まるので、
+    使い回すと別の棚を開きうる
+    """
+    here = os.path.normcase(str(Path(folder).absolute()))
+    for root in roots:
+        other = backup_folder(target, root)
+        if os.path.normcase(str(other.absolute())) == here:
+            continue
+        usable = _usable_generations(other)
+        if usable and usable[-1].name >= name:
+            return True
+    return False
+
+
+def _write_backup(
+    held: Folder, folder: Path, existed: bool, origin: Path, copied: CopiedOut | None
+) -> Path:
+    """元 ``origin`` を、押さえた棚 ``held`` へ新しい控えとして置く 置いた場所を返す"""
     # 時刻が同じなら連番を足す Windows の Python 3.12 は時刻の刻みが約 15ms と粗く、
     # 続けて保存すると同じ名前になって前の控えを上書きしていた（CI で 3.12 だけ落ちた）
     # 連番は時刻の後ろに付けるので、名前で並べれば古い順のまま
@@ -737,7 +808,7 @@ def backup_before_save(
         number = 0
         while True:
             candidate = folder / f"{stamp}-{number:03d}{SUFFIX}"
-            if _place_exclusive(temporary, candidate):
+            if _place_exclusive(held, temporary.name, candidate.name):
                 break
             number += 1
     except OSError:
@@ -751,29 +822,45 @@ def backup_before_save(
             with contextlib.suppress(OSError):
                 folder.rmdir()
         raise
-
-    trim_backups(target, root, keep=keep, most=most, failed=failed, shelf=folder)
     return candidate
 
 
-def _same_as_newest(folder: Path, origin: Path) -> Path | None:
-    """棚 ``folder`` の一番新しい控えが ``origin`` と同じ中身ならその控え 違えば ``None``"""
-    generations = _usable_generations(folder)
-    if not generations:
-        return None
-    newest = generations[-1]
+def _held_generations(held: Folder) -> list[str]:
+    """押さえた棚 ``held`` の、戻すのに使える控えの名前 古い順
+
+    名前を並べるのも身元を見るのも押さえた手から行う 名前で並べると、照らした後に棚を替え
+    られたとき、照らしていない棚の控えを数えて消す（#652 の CodeRabbit の講評）
+    数えるのは中身のある普通のファイルだけ リンクは数えない（辿った先の別の物を控えと見ない）
+    並べられなければ ``OSError``
+    """
+    usable: list[str] = []
+    for name in sorted(held.names()):
+        if not _is_generation(Path(name)):
+            continue
+        try:
+            found = held.stat(name)
+        except OSError:
+            continue
+        if found.regular and not found.link and found.size > 0:
+            usable.append(name)
+    return usable
+
+
+def _same_as_newest(held: Folder, origin: Path) -> str | None:
+    """押さえた棚 ``held`` の一番新しい控えが ``origin`` と同じ中身ならその名前 違えば ``None``"""
     try:
-        # 使い回すのは、リンクを辿らずに見て開いた普通のファイルの控えだけ 名前で比べると、一番
-        # 新しい控えの名前を同じ中身の別の物へのリンクに替えられた時、控えの無いまま控えたと見て
-        # 古い控えを刈る（PR #646 の 787abf7f への CodeRabbit の指摘）
-        seen = newest.lstat()
-        if not stat.S_ISREG(seen.st_mode):
+        generations = _held_generations(held)
+        if not generations:
             return None
-        with _open_without_link(newest) as reader:
+        newest = generations[-1]
+        # 使い回すのは、押さえた棚の中のリンクでない普通のファイルの控えだけ 名前で比べると、一番
+        # 新しい控えの名前を同じ中身の別の物へのリンクに替えられた時、控えの無いまま控えたと見て
+        # 古い控えを刈る（PR #646 の 787abf7f への CodeRabbit の指摘） 開くのもリンクを辿らない
+        # 手（:meth:`Folder.open_read`）から 見てから開くまでにリンクへ替えられても、開いた物が
+        # 普通のファイルでなければ使い回さない
+        with held.open_read(newest) as reader:
             opened = os.fstat(reader.fileno())
-            # 見てから開くまでにリンクへ替えられると、Windows は辿って開く 開いた物が見た物と同じ
-            # 実体かを照らす（Linux と macOS は O_NOFOLLOW でリンクを開かない）
-            if (opened.st_dev, opened.st_ino) != (seen.st_dev, seen.st_ino):
+            if not stat.S_ISREG(opened.st_mode) or _is_reparse_point(opened):
                 return None
             if opened.st_size != origin.stat().st_size:
                 return None
@@ -783,10 +870,10 @@ def _same_as_newest(folder: Path, origin: Path) -> Path | None:
         return None
 
 
-def _open_without_link(path: Path) -> BinaryIO:
-    """``path`` をリンクを辿らずに読むために開く（O_NOFOLLOW の無い Windows は辿る）"""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
-    return os.fdopen(os.open(path, flags), "rb")
+def _is_reparse_point(found: os.stat_result) -> bool:
+    """Windows のリンク（リパースポイント）そのものを開いた物か ほかの OS は常に偽"""
+    attributes = getattr(found, "st_file_attributes", 0)
+    return bool(attributes & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
 
 
 def _digest_of(path: Path) -> bytes:
@@ -824,46 +911,52 @@ def trim_backups(
     :class:`BackupShelf` を渡すと、棚が書いた時の身元のままかを照らし、違えば（同じ場所の別の
     棚へ替わった・無くなった）何も消さない 照らさないと、控えを書いてから本体を置くまでの間に
     棚を替えられたとき、今回の控えが無い棚の古い世代を消す（#652 の CodeRabbit の講評）
+    照らすのも並べるのも消すのも、1 度開いた棚の手から行う 照らした後に名前で並べて消すと、
+    その間に棚を替えられたとき、照らしていない棚の世代を消す（#652 の CodeRabbit の講評）
     """
     if isinstance(shelf, BackupShelf):
-        try:
-            found = shelf.path.stat()
-        except OSError:
-            return
-        if (found.st_dev, found.st_ino) != (shelf.device, shelf.inode):
-            return
         folder = shelf.path
     else:
         folder = shelf if shelf is not None else backup_folder(Path(target), root)
-    # 旧い拡張子の控えも世代に数える 数えないと、改名前の控えはいつまでも消えずに残り、
-    # 20 本に保つ約束が崩れる 名前は時刻から始まるので、拡張子が混ざっても古い順に並ぶ
-    # 中身の無い控え（壊れて残った物）は数えない（:func:`_usable_generations`）
-    generations = _usable_generations(folder)
-    doomed = generations[: max(0, len(generations) - keep)]
-    if most is not None:
-        doomed = doomed[:most]
-    for old in doomed:
-        # 入れ替えで古い 1 本を消せなくても、新しい控えは書けている 上げると保存の知らせが
-        # 「バックアップは作れなかった」になり、作れた控えが無いことにされる
-        # 消せなかった物は ``failed`` へ足し、呼ぶ側が保存の知らせに添える（黙らない）
+    with contextlib.ExitStack() as stack:
         try:
-            old.unlink(missing_ok=True)
+            held = stack.enter_context(folder_of(folder))
+            if isinstance(shelf, BackupShelf) and held.identity() != (shelf.device, shelf.inode):
+                return
+            # 旧い拡張子の控えも世代に数える 数えないと、改名前の控えはいつまでも消えずに残り、
+            # 20 本に保つ約束が崩れる 名前は時刻から始まるので、拡張子が混ざっても古い順に並ぶ
+            # 中身の無い控え（壊れて残った物）は数えない（:func:`_held_generations`）
+            generations = _held_generations(held)
         except OSError:
-            if failed is not None:
-                failed.append(old)
+            # 棚が無い・開けない・並べられない 消す物は分からないので何もしない
+            return
+        doomed = generations[: max(0, len(generations) - keep)]
+        if most is not None:
+            doomed = doomed[:most]
+        for old in doomed:
+            # 入れ替えで古い 1 本を消せなくても、新しい控えは書けている 上げると保存の知らせが
+            # 「バックアップは作れなかった」になり、作れた控えが無いことにされる
+            # 消せなかった物は ``failed`` へ足し、呼ぶ側が保存の知らせに添える（黙らない）
+            try:
+                held.unlink(old)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                if failed is not None:
+                    failed.append(folder / old)
 
 
-def _place_exclusive(temporary: Path, final: Path) -> bool:
-    """写し終えた一時の控えを最後の名前へ置く その名前が既にあれば置かずに偽
+def _place_exclusive(held: Folder, temporary: str, final: str) -> bool:
+    """押さえた棚 ``held`` の中で、写し終えた一時の控えを最後の名前へ置く 既にあれば置かずに偽
 
     置き換えない改名で置く（OS ごとの手段は Rust の拡張が選ぶ :func:`folder_of`）
-    ``rename`` は Windows 以外では黙って上書きするので使わない
+    ``rename`` は Windows 以外では黙って上書きするので使わない 置くのは身元を取った手の中
+    名前で開き直すと、その間に棚を替えられたとき、覚えた身元と違う棚へ置く
     """
-    with folder_of(temporary.parent) as folder:
-        try:
-            folder.rename(temporary.name, final.name, replace=False)
-        except FileExistsError:
-            return False
+    try:
+        held.rename(temporary, final, replace=False)
+    except FileExistsError:
+        return False
     return True
 
 
