@@ -21,6 +21,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import threading
 import time
 import uuid
@@ -28,7 +29,7 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import NamedTuple
+from typing import BinaryIO, NamedTuple
 
 from sashimono.core import userdirs
 from sashimono.core.io.atomic import (
@@ -762,19 +763,42 @@ def _same_as_newest(folder: Path, origin: Path) -> Path | None:
         return None
     newest = generations[-1]
     try:
-        if newest.stat().st_size != origin.stat().st_size:
+        # 使い回すのは、リンクを辿らずに見て開いた普通のファイルの控えだけ 名前で比べると、一番
+        # 新しい控えの名前を同じ中身の別の物へのリンクに替えられた時、控えの無いまま控えたと見て
+        # 古い控えを刈る（PR #646 の 787abf7f への CodeRabbit の指摘）
+        seen = newest.lstat()
+        if not stat.S_ISREG(seen.st_mode):
             return None
-        return newest if _digest_of(newest) == _digest_of(origin) else None
+        with _open_without_link(newest) as reader:
+            opened = os.fstat(reader.fileno())
+            # 見てから開くまでにリンクへ替えられると、Windows は辿って開く 開いた物が見た物と同じ
+            # 実体かを照らす（Linux と macOS は O_NOFOLLOW でリンクを開かない）
+            if (opened.st_dev, opened.st_ino) != (seen.st_dev, seen.st_ino):
+                return None
+            if opened.st_size != origin.stat().st_size:
+                return None
+            ours = _digest_from(reader)
+        return newest if ours == _digest_of(origin) else None
     except OSError:
         return None
 
 
+def _open_without_link(path: Path) -> BinaryIO:
+    """``path`` をリンクを辿らずに読むために開く（O_NOFOLLOW の無い Windows は辿る）"""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    return os.fdopen(os.open(path, flags), "rb")
+
+
 def _digest_of(path: Path) -> bytes:
     """``path`` の中身の sha256 大きな物も手元へ丸ごと読まずに少しずつ"""
-    seen = hashlib.sha256()
     with path.open("rb") as reader:
-        while chunk := reader.read(1 << 20):
-            seen.update(chunk)
+        return _digest_from(reader)
+
+
+def _digest_from(reader: BinaryIO) -> bytes:
+    seen = hashlib.sha256()
+    while chunk := reader.read(1 << 20):
+        seen.update(chunk)
     return seen.digest()
 
 
