@@ -200,6 +200,91 @@ class TestBackup:
         assert again is not None and again != first
         assert not again.is_symlink() and again.read_text("utf-8") == "同じ中身"
 
+    def test_a_shelf_moved_after_placing_is_not_reported_as_the_backup(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、Linux と macOS では開いた棚を改名されても手で書けるので、控えの無い場所を
+        # 控えとして返し、画面は既定の置き場へ控え直さない（#652 の CodeRabbit の指摘） 返す前に
+        # 棚がまだその場所にあるかを照らし、違えば OSError
+        target = tmp_path / "本編.sme"
+        target.write_text("中身", "utf-8")
+        state = tmp_path / "state"
+        shelf = backup_folder(target, state)
+        plain_place = recovery._place_exclusive
+
+        def placed_then_moved(*args: Any) -> bool:
+            placed: bool = plain_place(*args)
+            try:
+                shelf.rename(shelf.with_name(shelf.name + "-移した"))
+            except PermissionError as exc:
+                pytest.skip(f"押さえた棚は移せない（Windows）: {exc}")
+            return placed
+
+        monkeypatch.setattr(recovery, "_place_exclusive", placed_then_moved)
+        with pytest.raises(OSError):
+            backup_before_save(target, state)
+
+    def test_a_shelf_moved_before_reusing_is_not_reported_as_the_backup(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 使い回す時も同じ 照らさないと、移した棚の控えの名前を、今の場所の控えとして返す
+        target = tmp_path / "本編.sme"
+        target.write_text("中身", "utf-8")
+        state = tmp_path / "state"
+        assert backup_before_save(target, state, reuse=True) is not None
+        shelf = backup_folder(target, state)
+        plain_same = recovery._same_as_newest
+
+        def same_then_moved(*args: Any) -> str | None:
+            found: str | None = plain_same(*args)
+            try:
+                shelf.rename(shelf.with_name(shelf.name + "-移した"))
+            except PermissionError as exc:
+                pytest.skip(f"押さえた棚は移せない（Windows）: {exc}")
+            return found
+
+        monkeypatch.setattr(recovery, "_same_as_newest", same_then_moved)
+        with pytest.raises(OSError):
+            backup_before_save(target, state, reuse=True)
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX の権限の話")
+    def test_a_backup_with_other_permissions_is_not_reused(self, tmp_path: Path) -> None:
+        # 壊れると、中身だけで使い回すので、作品の共有を狭めた後の保存でも、前のグループに
+        # 読める控えが残る（#652 の CodeRabbit の講評） 新しく作るなら付く権限と同じ物だけ
+        target = tmp_path / "本編.sme"
+        target.write_text("中身", "utf-8")
+        target.chmod(0o640)
+        state = tmp_path / "state"
+        first = backup_before_save(target, state, reuse=True)
+        assert first is not None
+        assert stat.S_IMODE(first.stat().st_mode) == 0o640
+        target.chmod(0o600)
+        again = backup_before_save(target, state, reuse=True)
+        assert again is not None and again != first
+        assert stat.S_IMODE(again.stat().st_mode) == 0o600
+
+    def test_the_folder_menu_skips_a_shelf_with_only_a_link(self, tmp_path: Path) -> None:
+        # 壊れると、〔バックアップのフォルダを開く〕だけがリンクを控えと数え、使い回した控えの
+        # ある棚ではなく、より新しい名前のリンクが残る棚を開く（#652 の CodeRabbit の講評）
+        target = tmp_path / "本編.sme"
+        target.write_text("中身", "utf-8")
+        chosen = tmp_path / "選んだ置き場"
+        default = tmp_path / "既定の置き場"
+        roots = [chosen, default]
+        first = recovery.backup_with_shelf(target, chosen, reuse=True, others=roots)
+        assert first is not None
+        other = backup_folder(target, default)
+        other.mkdir(parents=True)
+        elsewhere = tmp_path / "よその物.sme"
+        elsewhere.write_text("よその中身", "utf-8")
+        try:
+            (other / f"29991231-000000-000000-000{SUFFIX}").symlink_to(elsewhere)
+        except OSError as exc:
+            pytest.skip(f"リンクを作れない: {exc}")
+        again = recovery.backup_with_shelf(target, chosen, reuse=True, others=roots)
+        assert again is not None and not again.added
+        assert latest_backup_folder(target, roots) == backup_folder(target, chosen)
+
     def test_a_shelf_reached_through_a_link_is_the_same_shelf(self, tmp_path: Path) -> None:
         # 壊れると、既定の置き場の backups が選んだ置き場の backups へのリンクの時に、同じ棚を
         # 別の棚と見て使い回さず、断られた保存のたびに同じ中身の控えが積もる（#652 の

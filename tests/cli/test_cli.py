@@ -324,6 +324,24 @@ class TestNew:
         assert beside[0].read_bytes() == before
         assert str(beside[0]) in outcome.message
 
+    def test_the_result_tells_where_a_copy_under_a_new_name_is(self, cli: Run, work: Path) -> None:
+        """別の中身の .bak があり新しい名前へ写しを置いたら、成功の結果にその場所を入れる
+
+        黙ると、人は古い .bak を今回の写しと取り違える（#652 と同じ）
+        """
+        path = work / "十.sme"
+        before = json.dumps({"format": "sashimono-project", "version": 10}).encode()
+        path.write_bytes(before)
+        bak = path.with_name(path.name + serialize.PRE_UPGRADE_SUFFIX)
+        bak.write_text("前の写し", encoding="utf-8")
+        outcome = cli("new", path, "--overwrite")
+        assert outcome.status == "ok", outcome.message
+        assert outcome.project is not None
+        placed = outcome.project.get("pre_upgrade_copy")
+        assert isinstance(placed, str) and Path(placed) != bak
+        assert Path(placed).read_bytes() == before
+        assert bak.read_text(encoding="utf-8") == "前の写し"
+
     def test_a_refused_save_through_a_link_leaves_the_copy_and_tells_where_it_is(
         self, cli: Run, work: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

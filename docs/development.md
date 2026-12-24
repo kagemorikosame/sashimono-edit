@@ -748,7 +748,7 @@ Sashimono-cli.exe run 作品.sme jet_cut --args-file 引数.json --overwrite
 
 結果は標準出力へ JSON の object を 1 つ（UTF-8 端末の cp932 に任せない） `--json-out` でファイルにも
 書く 形は `status` `command` `operation` `value` `message` `project`（`input` `output` `written`
-`kept` `changed`） `dry_run`
+`kept` `kept_waiting` `pre_upgrade_copy` `changed`） `dry_run`
 
 | 終了コード | `status` | 意味 |
 |---|---|---|
@@ -4390,8 +4390,20 @@ AviUtl2 のカメラ制御と同じ考えの生成オブジェクト（`CAMERA_K
   `_clear_stale_copies(held)`）、今作った空の棚は手を閉じた後に、開いた手で見た身元のままの時だけ消す
   （`Folder.remove_empty` Rust の `safe_io_remove_empty_folder`） Windows の手は名前で作る・消す・
   並べるので、控えを置く間と整理の間は棚と上のフォルダの改名を断る手で開く（`folder_of(steady=True)`）
+  残る隙間 棚がジャンクションの先にある時、ジャンクションそのものの付け替えまでは止めない
+  本当の場所を照らすと、リンクの下へ正当に置き場を置いた人の控えまで断るので、守る範囲の外に置く
   棚の一番新しい控えと同じ中身なら新しく控えない（断られ続けても積もらない `reuse` 画面の普通の
   保存だけ） 使い回した時は世代の整理をしない（`MadeBackup.added` 画面は足した時だけ入れ替える）
+  容量の上限の整理は使い回した時も置けた後に行う（画面の `backed` は `MadeBackup` の並び）
+  使い回すのは、新しく作るなら付く権限（`placed_mode` 持ち主は保存する人 Windows は読むだけの印
+  アクセス制御はどちらも棚から受け継ぐ `_permission_source` `_same_permissions`）と同じ控えだけ
+  使い回して返す前と、新しく置いた後の整理の前に、棚がまだその場所にあるかを照らす（`Folder.verify`
+  違えば OSError で既定の置き場へ控え直す） 〔バックアップのフォルダを開く〕も、使い回すかを決める
+  所と同じ決まり（`_shelf_generations` リンクを外して普通のファイルだけ）で棚の控えを拾う
+  今作った空の棚を消す所は、置き換えない改名（renameat2 の NOREPLACE・renameatx_np の EXCL）が
+  使える時だけ動く 使えない所ではフォルダを戻せないので片付けを見送る
+  CLI は成功の結果の `project.pre_upgrade_copy` に、置いた（または使い回した）写しの場所を入れる
+  （今ある物だけ 無ければ `null` 断られた時は今までどおり `message` に添える #652 と同じ）
   〔バックアップのフォルダを開く〕が見るほかの置き場の棚（同じ棚かは場所の文字でなく開いた手の
   身元で見る）に同じか新しい名前の控えがあれば使い回さず新しく控える（`others` `_newer_elsewhere`
   使い回した控えは名前の時刻が進まず、開く棚が直前の保存の控えの無い方になる #652 と同じ）
