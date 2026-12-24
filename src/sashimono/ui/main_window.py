@@ -3885,7 +3885,7 @@ class MainWindow(QMainWindow):
 
     def _back_up_now(self, path: Path, approved: Expected, backed: list[Path]) -> str:
         """手動の保存で、置き換える前の作品（``approved`` と照らした中身）を控えの置き場へ書く
-        一番古い控えは消さない 書いた置き場を ``backed`` に入れる 知らせに添える言葉を返す
+        一番古い控えは消さない 書いた棚を ``backed`` に入れる 知らせに添える言葉を返す
 
         許した身元と違えば ``TargetChangedError`` で保存を止める 写せない・書けないときは
         保存は止めずに警告にする（控えのためにいまの作業のほうを失わない）
@@ -3938,8 +3938,8 @@ class MainWindow(QMainWindow):
         設定の置き場へ書けなければ既定の置き場へ控え、そのことを保存の知らせに添える
         書けないまま黙ると、本人はバックアップがあると思ったまま無い
         既定の置き場にも書けなければ ``OSError`` をそのまま上げる（呼ぶ側が知らせる）
-        ``most`` は 1 回で消す古い控えの数 ``0`` なら消さず、書いた置き場を ``backed`` に入れる
-        （入れ替えは :meth:`_settle_backups` が本体を置けた後に行う）
+        ``most`` は 1 回で消す古い控えの数 ``0`` なら消さず、控えを書けたらその棚を ``backed``
+        に入れる（入れ替えは :meth:`_settle_backups` が本体を置けた後に行う）
         """
         preferences = self._preferences
         if not preferences.backup:
@@ -3952,18 +3952,16 @@ class MainWindow(QMainWindow):
         # 確かめたときにだけ詰める（置き場を変えた先や、別の窓の設定で超えていても黙って消さない）
         # 入れ替えで消せなかった古い控え 黙らない決まりで、保存の知らせに添える
         stuck: list[Path] = []
-        used = root
         try:
-            backup_before_save(
+            made = backup_before_save(
                 target, root, keep=keep, most=most, failed=stuck, source=source, copied=copied
             )
         except OSError as exc:
             if root == default:
                 raise
-            backup_before_save(
+            made = backup_before_save(
                 target, default, keep=keep, most=most, failed=stuck, source=source, copied=copied
             )
-            used = default
             note = tr(
                 "（{place} に書けないので、バックアップは既定の置き場 {default} へ: {error}）",
                 place=root,
@@ -3971,20 +3969,28 @@ class MainWindow(QMainWindow):
                 error=exc,
             )
         if most == 0:
-            if backed is not None:
-                backed.append(used)
+            # 入れ替えるのは控えを書けた時だけ、書いた棚（控えの親）を 書けなかった（前の作品が
+            # 無い）のに入れ替えると、新しい控えが無いまま古い控えを 1 本消す 棚を書く先から
+            # 決め直すと、リンクの行き先から決めた棚と違う棚を入れ替える
+            # （#652 の CodeRabbit の指摘）
+            if backed is not None and made is not None:
+                backed.append(made.parent)
             return note
         return note + self._backups_settled(stuck)
 
-    def _settle_backups(self, target: Path, root: Path) -> str:
-        """本体を置けた後に、控えの置き場 ``root`` の古い控えを入れ替える（1 本まで）
+    def _settle_backups(self, target: Path, shelf: Path) -> str:
+        """本体を置けた後に、控えを書いた棚 ``shelf`` の古い控えを入れ替える（1 本まで）
 
         知らせに添える言葉を返す 消せなくても保存は済んでいるので警告にする
         """
         stuck: list[Path] = []
         try:
             trim_backups(
-                target, root, keep=self._preferences.backup_generations, most=1, failed=stuck
+                target,
+                keep=self._preferences.backup_generations,
+                most=1,
+                failed=stuck,
+                shelf=shelf,
             )
         except OSError as exc:
             return tr("（古いバックアップを入れ替えられなかった: {error}）", error=exc)

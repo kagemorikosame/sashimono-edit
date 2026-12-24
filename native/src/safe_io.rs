@@ -329,6 +329,58 @@ mod os {
         Ok(false)
     }
 
+    /// 開いたファイルから、権限の数字の外の許し（置き場から受け継いだ ACL）を外す
+    /// 持たない・ACL を受けない所では何もしない 外せなければ OSError
+    pub fn clear_acl(opened: i64) -> io::Result<()> {
+        let opened = descriptor(opened)?;
+        drop_acl(opened)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn drop_acl(opened: libc::c_int) -> io::Result<()> {
+        unsafe extern "C" {
+            fn acl_init(count: libc::c_int) -> *mut std::ffi::c_void;
+            fn acl_set_fd(fd: libc::c_int, acl: *mut std::ffi::c_void) -> libc::c_int;
+            fn acl_free(object: *mut std::ffi::c_void) -> libc::c_int;
+        }
+        // SAFETY: 空の ACL を作る 返る物は acl_free で放す
+        let empty = unsafe { acl_init(0) };
+        if empty.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: opened は呼んだ側が開いている記述子 empty は上で作った物
+        let result = unsafe { acl_set_fd(opened, empty) };
+        let error = io::Error::last_os_error();
+        // SAFETY: empty は acl_init が返した物
+        unsafe { acl_free(empty) };
+        if result == 0 {
+            return Ok(());
+        }
+        match error.raw_os_error() {
+            Some(libc::ENOTSUP) => Ok(()),
+            _ => Err(error),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn drop_acl(opened: libc::c_int) -> io::Result<()> {
+        let name = c"system.posix_acl_access";
+        // SAFETY: opened は呼んだ側が開いている記述子 name は 0 で終わる
+        if unsafe { libc::fremovexattr(opened, name.as_ptr()) } == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        match error.raw_os_error() {
+            Some(libc::ENODATA) | Some(libc::ENOTSUP) => Ok(()),
+            _ => Err(error),
+        }
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    fn drop_acl(_opened: libc::c_int) -> io::Result<()> {
+        Ok(())
+    }
+
     fn spec(nanoseconds: i64) -> libc::timespec {
         libc::timespec {
             tv_sec: nanoseconds.div_euclid(1_000_000_000) as libc::time_t,
@@ -1341,6 +1393,11 @@ mod os {
         Ok(false)
     }
 
+    /// 写しの許しは作る時に元の DACL を持たせる（[`create`]）ので、ここでは何もしない
+    pub fn clear_acl(_opened: isize) -> io::Result<()> {
+        Ok(())
+    }
+
     /// 今の利用者が新しく作る物の持ち主になりうる SID（トークンの利用者と、既定の持ち主）
     /// 管理者として動く時は既定の持ち主が Administrators になるので、両方を返す 片方だけで
     /// 比べると、自分で作った写しを他人の物と見て、断られた保存のたびに写しが増える
@@ -1786,6 +1843,16 @@ fn safe_io_has_acl(py: Python<'_>, descriptor: i64) -> PyResult<bool> {
         .map_err(|error| os_error(error, Path::new(&format!("<記述子 {descriptor}>"))))
 }
 
+/// 開いたファイル（記述子）から、置き場から受け継いだ権限の数字の外の許し（macOS の拡張の ACL・
+/// Linux の POSIX ACL）を外す Windows は何もしない 外せなければ OSError
+/// 新しく作る前の版の写しを、置き場の許しで元の作品より広く読ませないため
+#[pyfunction]
+fn safe_io_clear_acl(py: Python<'_>, descriptor: i64) -> PyResult<()> {
+    let opened = handle_of(py, descriptor)?;
+    py.detach(|| os::clear_acl(opened))
+        .map_err(|error| os_error(error, Path::new(&format!("<記述子 {descriptor}>"))))
+}
+
 #[cfg(unix)]
 fn handle_of(_py: Python<'_>, descriptor: i64) -> PyResult<i64> {
     Ok(descriptor)
@@ -1940,6 +2007,7 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(safe_io_read_access, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_current_owners, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_has_acl, module)?)?;
+    module.add_function(wrap_pyfunction!(safe_io_clear_acl, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_rename, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_unlink, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_stat, module)?)?;

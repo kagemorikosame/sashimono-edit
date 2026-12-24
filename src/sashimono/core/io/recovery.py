@@ -726,7 +726,7 @@ def backup_before_save(
                 folder.rmdir()
         raise
 
-    trim_backups(target, root, keep=keep, most=most, failed=failed)
+    trim_backups(target, root, keep=keep, most=most, failed=failed, shelf=folder)
     return candidate
 
 
@@ -737,6 +737,7 @@ def trim_backups(
     keep: int = BACKUP_GENERATIONS,
     most: int | None = None,
     failed: list[Path] | None = None,
+    shelf: Path | None = None,
 ) -> None:
     """``target`` の控えを古いものから消して ``keep`` 本に保つ（:func:`backup_before_save` の後半）
 
@@ -744,8 +745,12 @@ def trim_backups(
     ``most=0``（消さない）で本体を置く前に取り、置けた後にこれで入れ替える 置く前に入れ替えると、
     本体の保存が断られたときに過去の戻り先だけを失い、置いた後に控えを取ると、置いた直後に
     止まったときに直前の版が控えに残らない（#650 の CodeRabbit の 7 回目の講評）
+    ``shelf`` を渡すと、``target`` から決め直さずにその棚を入れ替える 控えを書いた時の棚
+    （書いた控えの親）を渡す 書く先がリンクだと、控えはリンクの行き先から決めた棚へ入るが、
+    本体の保存はリンクをファイルに置き換えるので、置けた後に決め直すと別の棚を入れ替え、今回
+    足した棚は詰まらず、足していない棚の古い控えを消す（#652 の CodeRabbit の指摘）
     """
-    folder = backup_folder(Path(target), root)
+    folder = shelf if shelf is not None else backup_folder(Path(target), root)
     # 旧い拡張子の控えも世代に数える 数えないと、改名前の控えはいつまでも消えずに残り、
     # 20 本に保つ約束が崩れる 名前は時刻から始まるので、拡張子が混ざっても古い順に並ぶ
     # 中身の無い控え（壊れて残った物）は数えない（:func:`_usable_generations`）
