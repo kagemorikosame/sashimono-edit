@@ -368,10 +368,16 @@ class TestTheBackups:
             # 古い世代は消さない（置く前に書き切った今の本体の控えは残る）
             refused_left = sorted(backup_folder(created._path, root).iterdir())
             assert set(before) <= set(refused_left) and len(refused_left) == 3
+            # 置けた保存は、控えを足した時に、上限を超えた一番古い控えを 1 本だけ入れ替える 断られた
+            # 保存と同じ中身のままだと、その時の控えを使い回して足さないので入れ替えない（#652）
+            # 控えるのは置き換える前の作品なので、置き場の作品の中身を変えてから保存する
+            on_disk = created._path.read_text(encoding="utf-8")
+            created._path.write_text(on_disk + "\n", encoding="utf-8")
             assert created.save_project()
             after = sorted(backup_folder(created._path, root).iterdir())
-            # 置けた保存は、断られた時の控え（同じ中身）を使い回し、1 本だけ入れ替える
-            assert set(after) == {before[1], refused_left[-1]}
+            added = set(after) - set(refused_left)
+            assert len(added) == 1
+            assert set(after) == {before[1], refused_left[-1], *added}
         finally:
             created.close()
 
