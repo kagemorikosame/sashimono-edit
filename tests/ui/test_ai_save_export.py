@@ -884,7 +884,7 @@ class TestTheTargetChangingAfterApproval:
         save_project(window._document.project, project_file)
         window._preferences = replace(window._preferences, backup=True, backup_generations=1)
         shelf = backup_folder(project_file, state_root_for(window._preferences))
-        real_save = main_window.save_project
+        real_save = save_project
         others: list[Path] = []
 
         def swapping(*args: Any, **options: Any) -> None:
