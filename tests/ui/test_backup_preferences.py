@@ -338,6 +338,40 @@ class TestTheBackups:
         finally:
             created.close()
 
+    def test_a_refused_save_keeps_the_old_generations(
+        self, qt_application: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、本体を置けなかった画面の保存のために古い世代を消し（入れ替えの 1 本）、
+        # 今の本体と同じ控えだけが増える 置けた保存では今まで通り世代を入れ替える
+        del qt_application
+        root = tmp_path / "退避" / STATE_SUBFOLDER
+        created = _window(Preferences(state_folder=_setting(root), backup_generations=2))
+        try:
+            created._path = tmp_path / "本編.sme"
+            for number in range(3):
+                created.execute(RenameProject(f"{number} 回目"))
+                assert created.save_project()
+            before = sorted(backup_folder(created._path, root).iterdir())
+            assert len(before) == 2
+
+            def refused(*_args: object, **_options: object) -> None:
+                raise PermissionError("置けない")
+
+            created.execute(RenameProject("断られる回"))
+            warned: list[object] = []
+            with monkeypatch.context() as patched:
+                patched.setattr(main_window, "save_project", refused)
+                for name in ("warning", "critical"):
+                    patched.setattr(QMessageBox, name, lambda *args, **_k: warned.append(args))
+                assert not created.save_project()
+            assert warned
+            assert sorted(backup_folder(created._path, root).iterdir()) == before
+            assert created.save_project()
+            after = sorted(backup_folder(created._path, root).iterdir())
+            assert len(after) == 2 and after[0] == before[1]
+        finally:
+            created.close()
+
     def test_turning_them_off_makes_none(
         self, qt_application: QApplication, tmp_path: Path
     ) -> None:

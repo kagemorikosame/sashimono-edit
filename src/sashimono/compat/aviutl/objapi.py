@@ -362,6 +362,9 @@ class ObjApi:
         #: わざと何も描かない台本と描くはずの物を描けなかった台本を見分ける
         #: （シーンチェンジは前の形へ戻す）
         self.shader_refused = False
+        #: ``obj.pixelshader`` を GPU で走らせて描いたか プレビューで GPU で描いたのか代わりの
+        #: 描き方（飛ばした）だったのかを、書き出しと比べるのに使う
+        self.shader_ran = False
         #: この実行で焼き込んだ回数（:data:`MAX_BAKES`）
         self._bakes = 0
         #: 持ち運んだ効果を掛けられなかったバッファ 同じ絵と同じ効果では掛けられない条件
@@ -1678,6 +1681,7 @@ class ObjApi:
             self._shader_failed(f"GLSL が通らない: {type(exc).__name__}")
             return
         self._put_shader_result(destination, result, mode)
+        self.shader_ran = True
 
     def _shader_failed(self, reason: str) -> None:
         """``obj.pixelshader`` を描かずに飛ばしたことを数え、呼ぶ側へ伝える印を立てる

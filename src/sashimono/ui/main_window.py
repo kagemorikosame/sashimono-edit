@@ -190,7 +190,7 @@ from sashimono.core.io.folder_pin import folder_of, verify_pinned
 from sashimono.core.io.library import Library
 from sashimono.core.io.media_memory import MediaMemory, fingerprint, with_remembered
 from sashimono.core.io.pre_upgrade import keep_pre_upgrade_of_approved
-from sashimono.core.io.recovery import TrimItem, restore_unplaced
+from sashimono.core.io.recovery import TrimItem, restore_unplaced, trim_backups
 from sashimono.core.io.serialize import (
     PRE_UPGRADE_SUFFIX,
     PROJECT_SIZE_LIMIT,
@@ -587,6 +587,36 @@ def _copy_note(path: Path, copy: Path | None) -> str:
         name=copy.name,
         bak=bak.name,
     )
+
+
+@dataclass
+class _PendingBackup:
+    """画面の保存で足した世代の控え 古い世代を消すのは本体を置けた後（:meth:`finish`）
+
+    置けなければ :meth:`withdraw` で今足した控えを引っ込める 引っ込めないと、置けなかった保存の
+    たびに今の本体と同じ控えが溜まる
+    """
+
+    #: 足した控え 世代の控えを取らない設定や、元が無い時は ``None``
+    added: Path | None = None
+    keep: int = 0
+
+    def withdraw(self) -> None:
+        if self.added is not None:
+            with contextlib.suppress(OSError):
+                self.added.unlink(missing_ok=True)
+            self.added = None
+
+    def finish(self, window: MainWindow) -> str:
+        """古い世代を消し、消せなかった物と置き場の片付けの知らせを返す"""
+        if self.added is None:
+            return ""
+        stuck: list[Path] = []
+        try:
+            trim_backups(self.added.parent, keep=self.keep, most=1, failed=stuck)
+        except OSError as exc:
+            return tr("（古いバックアップを片付けられなかった: {error}）", error=exc)
+        return window._after_backup(stuck)
 
 
 class MainWindow(QMainWindow):
@@ -3736,8 +3766,17 @@ class MainWindow(QMainWindow):
         """
         kept: Path | None = None
         if expect is None:
-            note = self._back_up_before(path, path)
-            save_project(self._document.project, path)
+            # 世代の控えは足すだけにし、古い世代を消すのは本体を置けた後 先に消すと、置けなかった
+            # 保存のために正しい古い世代を失う 置けなければ今足した控え（今の本体と同じ中身）を
+            # 引っ込め、保存の前と同じ控えに戻す（#652 の CodeRabbit の指摘）
+            pending = _PendingBackup()
+            note = self._back_up_before(path, path, pending=pending)
+            try:
+                save_project(self._document.project, path)
+            except BaseException:
+                pending.withdraw()
+                raise
+            note += pending.finish(self)
         else:
             approved = replace(expect, keep=self._preferences.backup_generations)
             copy = keep_pre_upgrade_of_approved(
@@ -3845,8 +3884,11 @@ class MainWindow(QMainWindow):
         *,
         pre_upgrade: bool = True,
         copied: CopiedOut | None = None,
+        pending: _PendingBackup | None = None,
     ) -> str:
         """上書きする前の中身（``source``）から、形式を上げる前の写しと世代の控えを取る
+
+        ``pending`` を渡すと古い世代はまだ消さず、本体を置けた後に ``pending.finish`` で消す
 
         前の版で開ける写し（.bak）を置けなければ ``OSError`` で上書きを止める（AI の保存と CLI も
         同じ） 世代の控えを取らない設定や、控えの置き場の古い世代の入れ替えでは、前の版で開ける
@@ -3870,14 +3912,19 @@ class MainWindow(QMainWindow):
                     ),
                 ) from exc
         try:
-            return self._back_up(path, source, copied=copied)
+            return self._back_up(path, source, copied=copied, pending=pending)
         except OSError as exc:
             # 控えが取れなくても保存は止めない 止めると、控えのために
             # いまの作業のほうを失う
             return tr("（バックアップは作れなかった: {error}）", error=exc)
 
     def _back_up(
-        self, target: Path, source: Path | None = None, *, copied: CopiedOut | None = None
+        self,
+        target: Path,
+        source: Path | None = None,
+        *,
+        copied: CopiedOut | None = None,
+        pending: _PendingBackup | None = None,
     ) -> str:
         """上書きする前の中身を、設定の置き場と世代数で控える 知らせる言葉を返す（無ければ空）
 
@@ -3896,15 +3943,30 @@ class MainWindow(QMainWindow):
         # 確かめたときにだけ詰める（置き場を変えた先や、別の窓の設定で超えていても黙って消さない）
         # 入れ替えで消せなかった古い控え 黙らない決まりで、保存の知らせに添える
         stuck: list[Path] = []
+        trim = pending is None
         try:
-            backup_before_save(
-                target, root, keep=keep, most=1, failed=stuck, source=source, copied=copied
+            added = backup_before_save(
+                target,
+                root,
+                keep=keep,
+                most=1,
+                failed=stuck,
+                source=source,
+                copied=copied,
+                trim=trim,
             )
         except OSError as exc:
             if root == default:
                 raise
-            backup_before_save(
-                target, default, keep=keep, most=1, failed=stuck, source=source, copied=copied
+            added = backup_before_save(
+                target,
+                default,
+                keep=keep,
+                most=1,
+                failed=stuck,
+                source=source,
+                copied=copied,
+                trim=trim,
             )
             note = tr(
                 "（{place} に書けないので、バックアップは既定の置き場 {default} へ: {error}）",
@@ -3912,6 +3974,14 @@ class MainWindow(QMainWindow):
                 default=default,
                 error=exc,
             )
+        if pending is not None:
+            pending.added, pending.keep = added, keep
+            return note
+        return note + self._after_backup(stuck)
+
+    def _after_backup(self, stuck: list[Path]) -> str:
+        """控えを足した後の片付けの知らせ（消せなかった古い控えと、置き場の上限の片付け）"""
+        note = ""
         if stuck:
             note += tr("（古いバックアップ {count} 本は消せなかったので残した）", count=len(stuck))
         # 控えを足したぶん上限を超えうる 超えたら古い物から片付けて、何を消したかを添える

@@ -1158,3 +1158,80 @@ class TestTenthReview:
         assert not take_snapshot([KIND]).differs_from_preview()
         script_catalog().add_text(KIND, "obj.draw()\n")
         assert take_snapshot([KIND]).differs_from_preview()
+
+
+#: 頭にピクセルシェーダを持ち、obj.pixelshader で描く利用者の台本
+SHADED = """--[[pixelshader@paint:
+Texture2D before : register(t0);
+float4 paint(float4 pos : SV_Position) : SV_Target {
+    return before[int2(pos.xy)];
+}
+]]
+obj.pixelshader("paint","object",{"object"},{},"copy")
+"""
+
+
+class TestTheGpuSeenInThePreview:
+    """プレビューで描いた時の GPU の描き方を、書き出しと比べる（PR #646 の CodeRabbit の講評）"""
+
+    def _preview_once(self) -> None:
+        from sashimono.core.model import Clip, Effect
+        from sashimono.engine.render.scripts import ScriptStage
+
+        stage = ScriptStage(script_catalog(), screen=(8, 8))
+        try:
+            stage.run(
+                Clip(timeline_start=0, duration=10),
+                (Effect(kind=KIND, params={}),),
+                blank_image(4, 4),
+                frame=0,
+                fps=30.0,
+            )
+        finally:
+            stage.close()
+
+    def test_changing_the_gpu_setting_after_the_preview_is_refused(
+        self, shared: Callable[..., ScriptCatalog]
+    ) -> None:
+        """壊れると、利用者の台本の GPU の設定を変えた直後に、プレビューで確かめた代わりの
+        描き方の絵ではなく GPU で描いた絵（台本は同じ）を書き出す"""
+        shared(main=SHADED)
+        catalog_module.set_user_shader_setting(False)
+        self._preview_once()
+        assert not take_snapshot([KIND]).differs_from_preview()
+        catalog_module.set_user_shader_setting(True)
+        assert take_snapshot([KIND]).differs_from_preview()
+        # 新しい設定でプレビューを描き直せば通す
+        self._preview_once()
+        assert not take_snapshot([KIND]).differs_from_preview()
+
+    def test_a_script_without_shaders_is_not_refused_by_the_setting(
+        self, shared: Callable[..., ScriptCatalog]
+    ) -> None:
+        """壊れると、シェーダを呼ばない台本まで GPU の設定を変えるたびに断り、描き直すまで
+        書き出せない"""
+        shared(main="obj.draw()\n")
+        catalog_module.set_user_shader_setting(False)
+        self._preview_once()
+        catalog_module.set_user_shader_setting(True)
+        assert not take_snapshot([KIND]).differs_from_preview()
+
+    def test_a_different_outcome_while_exporting_is_refused(
+        self, shared: Callable[..., ScriptCatalog]
+    ) -> None:
+        """壊れると、許しは同じでも、プレビューは GPU で描き書き出しは代わりの描き方（GPU で
+        走らせる係が無い など）になった映像を、確かめた物として書き上げる"""
+        catalog = shared(main=SHADED)
+        entry = catalog.get(KIND)
+        assert entry is not None
+        snapshot_module.note_run(KIND, entry, shader="gpu", allowed=True)
+        catalog_module.set_user_shader_setting(True)
+        snapshot = take_snapshot([KIND])
+        assert not snapshot.differs_from_preview()
+        # 子へ渡した写しでも比べる
+        child = pickle.loads(pickle.dumps(snapshot))
+        child.note_shader(KIND, "gpu")
+        child.note_shader(KIND, None)
+        assert child.differed is None
+        child.note_shader(KIND, "fallback")
+        assert child.differed == KIND

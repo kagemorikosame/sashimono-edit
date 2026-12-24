@@ -157,6 +157,12 @@ class _Run:
     files: dict[str, tuple[str, bool]] = field(default_factory=dict)
     #: モジュールの名前 → （汎用プラグインの場所, 要約） 出すプラグインが無ければ ``None``
     plugins: dict[str, tuple[str, str] | None] = field(default_factory=dict)
+    #: ``obj.pixelshader`` を走らせてよかったか（本体の台本か、利用者の台本で設定が入か）
+    #: シェーダを呼んだ時だけ覚える 呼ばない台本は設定を変えても絵が変わらない
+    allowed: bool | None = None
+    #: その許しで見た描き方（``"gpu"`` か代わりの描き方 ``"fallback"``）
+    #: :attr:`~sashimono.compat.aviutl.runtime.ScriptResult.shader_outcome`
+    shaders: set[str] = field(default_factory=set)
 
 
 #: 台本の種類ごとに、プレビュー（写しを持たずに走らせた所）で見た物
@@ -190,8 +196,20 @@ def _current(epoch: int | None) -> bool:
     return epoch is None or epoch == _epoch
 
 
-def note_run(kind: str, entry: ScriptEntry, epoch: int | None = None) -> None:
-    """台本 ``kind`` を ``entry`` の本文で走らせた ``epoch`` は一覧を取った時の世代"""
+def note_run(
+    kind: str,
+    entry: ScriptEntry,
+    epoch: int | None = None,
+    *,
+    shader: str | None = None,
+    allowed: bool = True,
+) -> None:
+    """台本 ``kind`` を ``entry`` の本文で走らせた ``epoch`` は一覧を取った時の世代
+
+    ``shader`` は ``obj.pixelshader`` の描き方（呼ばなければ ``None``） ``allowed`` はその時の
+    GPU の許し 覚えないと、利用者の台本の GPU の設定を変えた直後に、確かめたプレビュー（GPU で
+    描いた絵や代わりの描き方の絵）と違う映像を書き出す（PR #646 の CodeRabbit の講評）
+    """
     if not kind:
         return
     with _RUNS_LOCK:
@@ -204,6 +222,14 @@ def note_run(kind: str, entry: ScriptEntry, epoch: int | None = None) -> None:
         if run.source is not entry:
             run.source = entry
             run.entry = entry_digest(entry)
+            run.allowed = None
+            run.shaders = set()
+        if shader is not None:
+            # 許しが変わったら前の許しで見た描き方は捨てる 今の許しで見た絵だけを確かめた事にする
+            if run.allowed != allowed:
+                run.allowed = allowed
+                run.shaders = set()
+            run.shaders.add(shader)
 
 
 def note_seen(kind: str, epoch: int | None = None) -> None:
@@ -337,6 +363,11 @@ class ScriptSnapshot:
         #: プレビューで見た物と違う台本（写しを取った時に 1 度だけ決める） 子へも渡す
         #: （子の描く側が走らせようとした時に断る）
         self.stale: frozenset[str] = frozenset(self._stale_kinds())
+        #: プレビューで見た ``obj.pixelshader`` の描き方 台本ごと 子へも渡す（子の描く側が
+        #: 違う描き方で描いた時に断る :meth:`note_shader`）
+        self.shader_outcomes: dict[str, frozenset[str]] = {
+            kind: frozenset(run.shaders) for kind, run in self._preview.items() if run.shaders
+        }
         #: 描く側が走らせようとした、プレビューと違う台本 立ったら書き出しは書き上げずに断る
         self.differed: str | None = None
         #: 読む前に比べて同じだった DLL の場所 毎コマ読み直して比べない
@@ -535,6 +566,14 @@ class ScriptSnapshot:
                 return True
         elif run.entry and run.entry != entry_digest(entry):
             return True
+        # プレビューの後に GPU の許しが変わった（利用者の台本の設定を変えた） 書き出しは新しい
+        # 許しで描くので、プレビューの絵と違う描き方になる
+        if (
+            run.allowed is not None
+            and entry is not None
+            and run.allowed != (entry.trusted or self.user_shaders)
+        ):
+            return True
         for key, path in run.lookups.items():
             if self._lookups.get(key, path) != path:
                 return True
@@ -553,6 +592,20 @@ class ScriptSnapshot:
         if kinds is None:
             return bool(self.stale)
         return not self.stale.isdisjoint(kinds)
+
+    def note_shader(self, kind: str, outcome: str | None) -> None:
+        """描く側が台本 ``kind`` の ``obj.pixelshader`` を ``outcome`` の描き方で描いた
+
+        プレビューで見た描き方と違えば書き出しを断る 許しが同じでも、GPU で走らせる係が無い・
+        シェーダが通らないなどで、プレビューは GPU で描き書き出しは代わりの描き方になりうる
+        プレビューで呼ばなかった台本と、呼ばなかった描画（``None``）は比べない
+        """
+        seen = self.shader_outcomes.get(kind)
+        if outcome is None or not seen or outcome in seen:
+            return
+        with self._lock:
+            if self.differed is None:
+                self.differed = kind
 
     def note_drawn(self, kind: str) -> None:
         """描く側が台本 ``kind`` を走らせようとした プレビューと違う台本なら書き出しを断る
@@ -586,6 +639,8 @@ def _copy_run(run: _Run) -> _Run:
         lookups=dict(run.lookups),
         files=dict(run.files),
         plugins=dict(run.plugins),
+        allowed=run.allowed,
+        shaders=set(run.shaders),
     )
 
 

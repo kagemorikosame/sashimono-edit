@@ -257,6 +257,7 @@ class ScriptStage:
             # 欄は本文と同じ時に読んだ見出しから取る 登録簿の定義は読み直しの途中で
             # 本文より先や後に入れ替わりうる
             _apply_params(state, effect, frame, entry.header.parameters)
+            allowed = entry.trusted or self._user_shaders()
             result = self._runtime.run(
                 entry.source,
                 state,
@@ -268,14 +269,17 @@ class ScriptStage:
                 folder=None if entry.builtin else entry.folder,
                 # 本体の印を確かめた本体の台本だけをいつも走らせる 場所を見つけただけの
                 # フォルダの台本は、利用者の台本と同じく設定に従う
-                allow_shaders=entry.trusted or self._user_shaders(),
+                allow_shaders=allowed,
                 kind=effect.kind,
                 epoch=epoch,
                 builtin=entry.builtin,
             )
             if self._snapshot is None:
-                # プレビューで走らせた本文を覚える 書き出しの始めに写しと比べる
-                note_run(effect.kind, entry, epoch)
+                # プレビューで走らせた本文と GPU の描き方を覚える 書き出しの始めに写しと比べる
+                note_run(effect.kind, entry, epoch, shader=result.shader_outcome, allowed=allowed)
+            else:
+                # 書き出しで、プレビューと違う描き方（GPU か代わりの描き方か）になったら断る
+                self._snapshot.note_shader(effect.kind, result.shader_outcome)
             if result.failed or (scenechange is not None and result.shader_refused):
                 # シェーダを飛ばした（走らせない設定・定義が無い・移せない・通らない）
                 # シーンチェンジは描くはずの物を描いていない 描かなかった物として通すと、

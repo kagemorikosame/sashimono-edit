@@ -43,6 +43,8 @@ from sashimono.core.io.atomic import (
     copy_beside,
     copy_out_of_folder,
     find_same_copy,
+    name_fits,
+    name_too_long,
     verify_folder,
 )
 from sashimono.core.io.bounded import read_bounded
@@ -95,9 +97,16 @@ def place_pre_upgrade_copy(
     expect = Expected(None, folder=folder)
     verify_folder(path, expect)
     copy = path.with_name(path.name + PRE_UPGRADE_SUFFIX)
-    same = find_same_copy(path, [copy.name], digest, size, origin)
+    # 作品の名前が上限に近いと ``名前.sme.bak`` だけが上限を越える その時は短くできる別名
+    # （``copy_beside`` 頭を切った時は名前全体から作る印を足し、何の写しか分かる形に残す）へ
+    # 置く 置かずに断ると、普通の保存はできる長さの作品が、初めて上げる時だけ同じ名前で保存できない
+    # （PR #646 の CodeRabbit の講評）
+    fits = name_fits(copy.name)
+    same = find_same_copy(path, [copy.name] if fits else [], digest, size, origin)
     if same is not None:
         return same
+    if not fits:
+        return copy_beside(snapshot, path, origin=origin, durable=True, folder=folder)
     # 権限は使い捨ての写し（持ち主の読み書きを足した物）ではなく、元の作品の物を改めて付ける
     # 付けないと、作品の隣に残る写しの権限が作品と食い違い、作品では断っていた書き換えを
     # 写しでは許す（#639）
@@ -107,6 +116,12 @@ def place_pre_upgrade_copy(
         # 照らしたフォルダが替わっていれば新しい名前でも置けない 上げて断る
         verify_folder(path, expect)
         # 前の写しがある 上書きせず、新しい名前で置く
+        return copy_beside(snapshot, path, origin=origin, durable=True, folder=folder)
+    except OSError as exc:
+        # 上限が 255 より短いファイルシステムでも同じに、短くできる別名へ切り替える
+        if not name_too_long(exc):
+            raise
+        verify_folder(path, expect)
         return copy_beside(snapshot, path, origin=origin, durable=True, folder=folder)
     return copy
 

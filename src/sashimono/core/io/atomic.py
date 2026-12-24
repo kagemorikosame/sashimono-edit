@@ -46,6 +46,8 @@ __all__ = [
     "find_aside",
     "find_same_copy",
     "held_for_update",
+    "name_fits",
+    "name_too_long",
     "restore_aside",
     "verify_folder",
     "write_atomic",
@@ -61,6 +63,30 @@ _MARK = re.compile(r"[0-9a-f]{8}")
 
 #: ファイルの名前の長さの上限（Windows は UTF-16 の 255 字 Linux などは 255 バイト）
 _NAME_MAX = 255
+
+
+def name_fits(name: str) -> bool:
+    """ファイルの名前 ``name`` が名前の長さの上限（:data:`_NAME_MAX`）に収まるか
+
+    Windows は UTF-16 の字数、ほかの OS は UTF-8 のバイト数で数える Windows でバイトで数えると、
+    収まる日本語の名前まで長すぎると見る
+    """
+    if sys.platform == "win32":
+        return len(name.encode("utf-16-le")) // 2 <= _NAME_MAX
+    return len(name.encode("utf-8")) <= _NAME_MAX
+
+
+#: 名前が長すぎる時に Windows が返す失敗（ERROR_FILENAME_EXCED_RANGE）
+_ERROR_FILENAME_EXCED_RANGE = 206
+
+
+def name_too_long(error: OSError) -> bool:
+    """``error`` が名前の長さの上限を越えた失敗か（ファイルシステムの上限が 255 より短い所）"""
+    return (
+        error.errno == errno.ENAMETOOLONG
+        or getattr(error, "winerror", None) == _ERROR_FILENAME_EXCED_RANGE
+    )
+
 
 #: 仮のファイルの名前で、元の名前の頭の後ろに足す長さ（``.<印 8 桁>.writing``）
 _SCRATCH_TAIL = len(".") + 8 + len(WRITING_SUFFIX)
@@ -931,13 +957,41 @@ def find_same_copy(
                         while left > 0 and (chunk := reader.read(min(_COPY_CHUNK, left))):
                             seen.update(chunk)
                             left -= len(chunk)
+                        if seen.digest() != digest:
+                            continue
+                        # 使い回す前に中身を書き切る 前の版の書き手は書き切らずに置いていたので、
+                        # 本体を新しい形式で置いた直後に電源が落ちると、使い回した写しの中身が
+                        # 失われ、前の版で開ける物が残らない 書き切れなければ使い回さず、呼ぶ側が
+                        # 書き切った写しを新しく作る（#652 の CodeRabbit の指摘）
+                        if not _synced(reader, path.with_name(name)):
+                            continue
                 except OSError:
                     continue
-                if seen.digest() == digest:
-                    return path.with_name(name)
+                return path.with_name(name)
     except OSError:
         return None
     return None
+
+
+def _synced(reader: BinaryIO, path: Path) -> bool:
+    """開いた写し（``reader`` 名前は ``path``）の中身を書き切る 書き切れたら真
+
+    Linux と macOS は読む手で書き切れる Windows は書ける手でしか書き切れない（``FlushFileBuffers``）
+    ので名前で開き直し、読む手と同じ物（身元）かを照らしてから書き切る 違う物や開けない物
+    （読むだけの印・権限が無い）は偽
+    """
+    try:
+        if sys.platform != "win32":
+            os.fsync(reader.fileno())
+            return True
+        with path.open("r+b") as writer:
+            found, held = os.fstat(writer.fileno()), os.fstat(reader.fileno())
+            if (found.st_dev, found.st_ino) != (held.st_dev, held.st_ino):
+                return False
+            os.fsync(writer.fileno())
+        return True
+    except OSError:
+        return False
 
 
 def _no_wider(reader: BinaryIO, origin: CopiedOut) -> bool:
@@ -967,7 +1021,60 @@ def _no_wider(reader: BinaryIO, origin: CopiedOut) -> bool:
         return _owner_of(access) in native.safe_io_current_owners()
     if found.st_uid != os.geteuid() or found.st_gid != origin.gid:
         return False
-    return stat.S_IMODE(found.st_mode) == placed_mode(origin, found)
+    if stat.S_IMODE(found.st_mode) != placed_mode(origin, found):
+        return False
+    # 権限の数字が同じでも、拡張のアクセス制御（macOS の ACL・Linux の POSIX ACL）がほかの人に
+    # 書き込みや読み取りを許していることがある 新しく作る写しには付かないので、付いた物は
+    # 使い回さない（#652 の CodeRabbit の指摘）
+    return not _extended_access(reader.fileno())
+
+
+#: macOS の拡張 ACL の種類（``ACL_TYPE_EXTENDED``）と、最初の許しを引く印（``ACL_FIRST_ENTRY``）
+_ACL_TYPE_EXTENDED = 0x100
+_ACL_FIRST_ENTRY = 0
+#: Linux の POSIX ACL を持つ拡張属性 基の権限だけの物は属性を持たない
+_POSIX_ACL = "system.posix_acl_access"
+
+
+def _extended_access(descriptor: int) -> bool:
+    """開いたファイル（``descriptor``）に拡張のアクセス制御が付いているか
+
+    確かめられない時は付いている物とする（使い回さず、新しく作る方が広げない） Windows と
+    ほかの OS は偽（Windows は許しの並びで比べる :func:`_no_wider`）
+    """
+    if sys.platform == "darwin":
+        return _darwin_acl(descriptor)
+    if sys.platform.startswith("linux"):
+        try:
+            return _POSIX_ACL in os.listxattr(descriptor)
+        except OSError as exc:
+            # 拡張属性を持たないファイルシステムには ACL も無い
+            return exc.errno not in (errno.ENOTSUP, errno.EOPNOTSUPP)
+    return False
+
+
+def _darwin_acl(descriptor: int) -> bool:
+    """macOS で ``descriptor`` に許しを 1 つ以上持つ拡張 ACL があるか（``acl_get_fd_np``）"""
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    get = libc.acl_get_fd_np
+    get.argtypes = [ctypes.c_int, ctypes.c_int]
+    get.restype = ctypes.c_void_p
+    acl = get(descriptor, _ACL_TYPE_EXTENDED)
+    if not acl:
+        # 無い時は ENOENT ほかの失敗は確かめられないので付いている物とする
+        return ctypes.get_errno() != errno.ENOENT
+    try:
+        entry = ctypes.c_void_p()
+        first = libc.acl_get_entry
+        first.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)]
+        first.restype = ctypes.c_int
+        return bool(first(ctypes.c_void_p(acl), _ACL_FIRST_ENTRY, ctypes.byref(entry)) == 0)
+    finally:
+        free = libc.acl_free
+        free.argtypes = [ctypes.c_void_p]
+        free(ctypes.c_void_p(acl))
 
 
 def _owner_of(descriptor: bytes) -> bytes | None:

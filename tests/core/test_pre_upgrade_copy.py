@@ -743,6 +743,143 @@ class TestALinkThatLoops:
             pre_upgrade.keep_pre_upgrade_by_name(path, FORMAT_VERSION + 1)
 
 
+class TestReusingACopySafely:
+    """使い回す写しは書き切ってから使い、拡張のアクセス制御が付いた物は使わない（#652 の
+    CodeRabbit の指摘）"""
+
+    def _same_bak(self, tmp_path: Path) -> tuple[Path, Path]:
+        path = tmp_path / "作品.sme"
+        _written(path, FORMAT_VERSION - 1)
+        bak = tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}"
+        bak.write_bytes(path.read_bytes())
+        if sys.platform != "win32":
+            path.chmod(0o644)
+            bak.chmod(0o644)
+        return path, bak
+
+    def test_a_reused_copy_is_synced(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        # 壊れると、前の版の書き手が書き切らずに置いた写しを、そのまま前の版の写しとして使い、
+        # 本体を置いた直後に電源が落ちると写しの中身が失われる
+        path, bak = self._same_bak(tmp_path)
+        synced: list[int] = []
+        real_fsync = os.fsync
+
+        def fsync(descriptor: int) -> None:
+            synced.append(os.fstat(descriptor).st_ino)
+            real_fsync(descriptor)
+
+        monkeypatch.setattr(os, "fsync", fsync)
+        assert keep_pre_upgrade_copy(path) == bak
+        assert bak.stat().st_ino in synced
+
+    def test_a_copy_that_cannot_be_synced_is_not_reused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 書き切れない写し（Windows で書ける手を開けない など）は使い回さず、書き切った写しを
+        # 新しい名前で作る 前の写しは上書きしない 壊れると、書き切れない写しを頼りに本体を上げる
+        path, bak = self._same_bak(tmp_path)
+        before = bak.read_bytes()
+        monkeypatch.setattr(atomic, "_synced", lambda _reader, _path: False)
+        copy = keep_pre_upgrade_copy(path)
+        assert copy is not None and copy != bak
+        assert copy.read_bytes() == path.read_bytes()
+        assert bak.read_bytes() == before
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX の拡張のアクセス制御の話")
+    def test_a_copy_with_extended_access_is_not_reused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 権限の数字が同じでも、拡張のアクセス制御で別の人に書き込みを許す写しは使い回さない
+        # 壊れると、元を書き換えられない人が書き換えられる写しを前の版の写しとして案内する
+        path, bak = self._same_bak(tmp_path)
+        inode = bak.stat().st_ino
+        real = atomic._extended_access
+        monkeypatch.setattr(
+            atomic,
+            "_extended_access",
+            lambda descriptor: os.fstat(descriptor).st_ino == inode or real(descriptor),
+        )
+        copy = keep_pre_upgrade_copy(path)
+        assert copy is not None and copy != bak
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX の拡張のアクセス制御の話")
+    def test_a_real_acl_on_the_copy_is_seen(self, tmp_path: Path) -> None:
+        # 実物の ACL を付けた写し（macOS は chmod +a Linux は setfacl） 壊れると、ACL を
+        # 見落として使い回す 付ける道具が無い・付けられない所では飛ばす
+        path, bak = self._same_bak(tmp_path)
+        if sys.platform == "darwin":
+            command = ["chmod", "+a", "everyone allow write", str(bak)]
+        else:
+            command = ["setfacl", "-m", "u:nobody:rw", str(bak)]
+        try:
+            given = subprocess.run(command, capture_output=True)
+        except OSError as exc:
+            pytest.skip(f"ACL を付ける道具が無い: {exc}")
+        if given.returncode != 0:
+            pytest.skip(f"ACL を付けられない: {given.stderr!r}")
+        with bak.open("rb") as reader:
+            assert atomic._extended_access(reader.fileno())
+        copy = keep_pre_upgrade_copy(path)
+        assert copy is not None and copy != bak
+        # 付いていない写しは見ない
+        with copy.open("rb") as reader:
+            assert not atomic._extended_access(reader.fileno())
+
+
+class TestALongName:
+    """名前が上限に近い作品の写し（PR #646 の CodeRabbit の講評）"""
+
+    def _long(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, str]:
+        # 名前は上限に収まるが、``.bak`` を足すと越える長さ 置き場は短い所にする（Windows は
+        # 長いパスを読めない設定の機械がある）
+        monkeypatch.chdir(tmp_path)
+        name = "長" * 60 + "a" * 70 + ".sme"
+        if sys.platform == "win32":
+            name = "a" * 249 + ".sme"
+        path = Path(name).absolute()
+        try:
+            text = _written(path, FORMAT_VERSION - 1)
+        except OSError as exc:
+            pytest.skip(f"長い名前を作れない: {exc}")
+        assert atomic.name_fits(path.name)
+        assert not atomic.name_fits(path.name + PRE_UPGRADE_SUFFIX)
+        return path, text
+
+    def test_the_copy_takes_a_shorter_name(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、普通の保存はできる長さの作品が、初めて上げる時だけ ``名前.sme.bak`` を作れずに
+        # 同じ名前で保存できない
+        path, text = self._long(tmp_path, monkeypatch)
+        copy = keep_pre_upgrade_copy(path)
+        assert copy is not None and copy.parent == path.parent
+        assert copy.read_text(encoding="utf-8") == text
+        # 何の写しか分かる形（切った頭と、名前全体から作る印）
+        assert ".pre-upgrade-" in copy.name and copy.name.endswith(".sme")
+        assert copy.name.startswith(path.name[:40])
+        assert atomic.name_fits(copy.name)
+        # 同じ中身の写しは使い回す（断られるたびに増えない）
+        assert keep_pre_upgrade_copy(path) == copy
+
+    def test_a_short_limit_of_the_file_system_also_switches(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 上限が 255 より短い所は、置く時の「名前が長い」の失敗で別名へ切り替える 壊れると、その
+        # 失敗で保存ごと断る
+        path = tmp_path / "作品.sme"
+        _written(path, FORMAT_VERSION - 1)
+        real_copy = pre_upgrade.copy_atomic
+
+        def short_limit(source: Path, target: Path, **options: Any) -> Any:
+            if target.name.endswith(PRE_UPGRADE_SUFFIX):
+                raise OSError(errno.ENAMETOOLONG, "File name too long", str(target))
+            return real_copy(source, target, **options)
+
+        monkeypatch.setattr(pre_upgrade, "copy_atomic", short_limit)
+        copy = keep_pre_upgrade_copy(path)
+        assert copy is not None and ".pre-upgrade-" in copy.name
+
+
 def test_a_link_left_unresolved_is_refused_as_a_loop(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
