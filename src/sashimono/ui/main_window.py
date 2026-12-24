@@ -185,7 +185,7 @@ from sashimono.core.io.folder_pin import folder_of, verify_pinned
 from sashimono.core.io.library import Library
 from sashimono.core.io.media_memory import MediaMemory, fingerprint, with_remembered
 from sashimono.core.io.pre_upgrade import keep_pre_upgrade_of_approved
-from sashimono.core.io.recovery import TrimItem, restore_unplaced
+from sashimono.core.io.recovery import TrimItem, restore_unplaced, trim_backups
 from sashimono.core.io.serialize import (
     PRE_UPGRADE_SUFFIX,
     PROJECT_SIZE_LIMIT,
@@ -3717,14 +3717,27 @@ class MainWindow(QMainWindow):
         世代を消さない）
         """
         kept: Path | None = None
+        # 本体を置く前に書いた世代の控えの置き場 古い控えの入れ替えは置けた後に行う
+        backed: list[Path] = []
         if expect is None:
             # 前の版で開ける写しが要るかを確かめた物の身元を、本体を置く所まで渡す（承認付きと
             # 同じ照らし） 渡さないと、写しが要らないと見た後に書く先やリンクの行き先が古い形式へ
             # 替わっても、写し無しで置き換える（#652 の CodeRabbit の指摘） 置き換えた前の
             # ファイルは隣に残さない（前の作品は控えの置き場に取る）
             guard = replace(expect_now(path), keep_aside=False)
-            note = self._back_up_before(path, path, expect=guard)
+            # 世代の控えは置き換える前に書き切り、一番古い控えは消さない（``most=0``） 置く前に
+            # 入れ替えると、本体の最後の照らしで保存が断られたときに過去の戻り先だけを失う
+            # （#652 の CodeRabbit の講評 #650 と同じ形）
+            note = self._back_up_before(path, path, expect=guard, most=0, backed=backed)
             save_project(self._document.project, path, expect=guard)
+            if guard.kept:
+                # 退けた前の本体を消せずに残した（``keep_aside`` が偽でも、消せなければ残す）
+                # 黙ると、作品の横に書きかけの片付けにもかからない物が知らないまま残る
+                note += tr(
+                    "（置き換える前の作品を消せなかったので {name} として残した 要らなければ"
+                    "消してください）",
+                    name=guard.kept[-1].name,
+                )
         else:
             approved = replace(expect, keep=self._preferences.backup_generations)
             copy = keep_pre_upgrade_of_approved(
@@ -3789,6 +3802,8 @@ class MainWindow(QMainWindow):
         # 放すまでの間にフォルダを移される場合は守る範囲の外（docs/development.md の「守る範囲」）
         if kept is not None:
             note += self._back_up_kept(path, kept)
+        if backed:
+            note += self._settle_backups(path, backed[0])
         self._mark_saved()
         self._update_title()
         return note
@@ -3833,11 +3848,14 @@ class MainWindow(QMainWindow):
         pre_upgrade: bool = True,
         copied: CopiedOut | None = None,
         expect: Expected | None = None,
+        most: int | None = 1,
+        backed: list[Path] | None = None,
     ) -> str:
         """上書きする前の中身（``source``）から、形式を上げる前の写しと世代の控えを取る
 
         ``expect`` は本体を置く所へ渡す覚え 版を確かめた物の身元を入れる
         （:func:`~sashimono.core.io.serialize.keep_pre_upgrade_copy`）
+        ``most`` と ``backed`` は :meth:`_back_up` と同じ
 
         前の版で開ける写し（.bak）を置けなければ ``OSError`` で上書きを止める（AI の保存と CLI も
         同じ） 世代の控えを取らない設定や、控えの置き場の古い世代の入れ替えでは、前の版で開ける
@@ -3871,20 +3889,28 @@ class MainWindow(QMainWindow):
             # 人の .bak を残して新しい名前へ置いた時は、場所を知らせる（AI の保存と同じ）
             copy_note = _copy_note(path, copy)
         try:
-            return copy_note + self._back_up(path, source, copied=copied)
+            return copy_note + self._back_up(path, source, copied=copied, most=most, backed=backed)
         except OSError as exc:
             # 控えが取れなくても保存は止めない 止めると、控えのために
             # いまの作業のほうを失う
             return copy_note + tr("（バックアップは作れなかった: {error}）", error=exc)
 
     def _back_up(
-        self, target: Path, source: Path | None = None, *, copied: CopiedOut | None = None
+        self,
+        target: Path,
+        source: Path | None = None,
+        *,
+        copied: CopiedOut | None = None,
+        most: int | None = 1,
+        backed: list[Path] | None = None,
     ) -> str:
         """上書きする前の中身を、設定の置き場と世代数で控える 知らせる言葉を返す（無ければ空）
 
         設定の置き場へ書けなければ既定の置き場へ控え、そのことを保存の知らせに添える
         書けないまま黙ると、本人はバックアップがあると思ったまま無い
         既定の置き場にも書けなければ ``OSError`` をそのまま上げる（呼ぶ側が知らせる）
+        ``most`` は 1 回で消す古い控えの数 ``0`` なら消さず、書いた置き場を ``backed`` に入れる
+        （入れ替えは :meth:`_settle_backups` が本体を置けた後に行う #650 と同じ）
         """
         preferences = self._preferences
         if not preferences.backup:
@@ -3897,22 +3923,47 @@ class MainWindow(QMainWindow):
         # 確かめたときにだけ詰める（置き場を変えた先や、別の窓の設定で超えていても黙って消さない）
         # 入れ替えで消せなかった古い控え 黙らない決まりで、保存の知らせに添える
         stuck: list[Path] = []
+        used = root
         try:
             backup_before_save(
-                target, root, keep=keep, most=1, failed=stuck, source=source, copied=copied
+                target, root, keep=keep, most=most, failed=stuck, source=source, copied=copied
             )
         except OSError as exc:
             if root == default:
                 raise
             backup_before_save(
-                target, default, keep=keep, most=1, failed=stuck, source=source, copied=copied
+                target, default, keep=keep, most=most, failed=stuck, source=source, copied=copied
             )
+            used = default
             note = tr(
                 "（{place} に書けないので、バックアップは既定の置き場 {default} へ: {error}）",
                 place=root,
                 default=default,
                 error=exc,
             )
+        if most == 0:
+            if backed is not None:
+                backed.append(used)
+            return note
+        return note + self._backups_settled(stuck)
+
+    def _settle_backups(self, target: Path, root: Path) -> str:
+        """本体を置けた後に、控えの置き場 ``root`` の古い控えを入れ替える（1 本まで）
+
+        知らせに添える言葉を返す 消せなくても保存は済んでいるので警告にする
+        """
+        stuck: list[Path] = []
+        try:
+            trim_backups(
+                target, root, keep=self._preferences.backup_generations, most=1, failed=stuck
+            )
+        except OSError as exc:
+            return tr("（古いバックアップを入れ替えられなかった: {error}）", error=exc)
+        return self._backups_settled(stuck)
+
+    def _backups_settled(self, stuck: list[Path]) -> str:
+        """控えの入れ替えの後に知らせる言葉 消せなかった控えと、上限を超えて片付けた物"""
+        note = ""
         if stuck:
             note += tr("（古いバックアップ {count} 本は消せなかったので残した）", count=len(stuck))
         # 控えを足したぶん上限を超えうる 超えたら古い物から片付けて、何を消したかを添える

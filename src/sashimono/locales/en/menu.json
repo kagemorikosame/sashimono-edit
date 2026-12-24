@@ -298,6 +298,8 @@
     "（作品が保存できる大きさか測れませんでした）": " (could not measure whether the project can still be saved)",
     "（素材のファイルを読めないので、ほかの作品には覚えていない）": " (not remembered for other projects because the media file cannot be read)",
     "（置き換える前の作品は {name} として残した）": " (the project before replacement was kept as {name})",
+    "（置き換える前の作品を消せなかったので {name} として残した 要らなければ消してください）": " (the project before replacement could not be deleted and was kept as {name}; delete it if not needed)",
+    "（古いバックアップを入れ替えられなかった: {error}）": " (could not rotate old backups: {error})",
     "（前の作品を片付けるためにフォルダを並べられなかった 要らない物が溜まっていないか見てください）": " (could not list the folder to tidy earlier projects; check that unneeded ones are not piling up)",
     "（前の作品 {name} を、このアプリが残した物として覚えられなかったので片付けません 要らなければ消してください）": " (Could not record the earlier project {name} as one this app kept, so it will not be tidied away; delete it if not needed)",
     "（前の作品が世代の数を {count} 本超えて残っている 要らなければ消してください: {oldest}）": " ({count} earlier projects beyond the kept generations remain because they are open or cannot be checked; delete them if not needed: {oldest})",

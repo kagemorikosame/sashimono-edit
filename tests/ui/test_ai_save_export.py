@@ -43,6 +43,7 @@ from sashimono.core.io.atomic import CopiedOut, copy_atomic
 from sashimono.core.io.serialize import (
     FORMAT_VERSION,
     PRE_UPGRADE_SUFFIX,
+    SUFFIX,
     load_project,
     save_project,
 )
@@ -753,6 +754,69 @@ class TestTheTargetChangingAfterApproval:
             with pytest.raises(OSError):
                 window._write_project_file(project_file)
         assert project_file.read_text(encoding="utf-8") == older
+
+    def test_a_screen_save_tells_the_old_file_it_could_not_delete(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """画面の普通の保存で、置き換えた前の本体を消せずに残したら、保存は済ませて場所を知らせる
+
+        黙ると、書きかけの片付けにもかからない前の本体（``.replaced``）が、知らないまま作品の横に
+        溜まる（#652 の CodeRabbit の指摘）
+        """
+        from sashimono.core.io import folder_pin
+
+        project_file = folder / "作品.sme"
+        save_project(window._document.project, project_file)
+        window._preferences = replace(window._preferences, backup=False)
+        real_unlink = folder_pin.Folder.unlink
+
+        def stuck(self: Any, name: str) -> None:
+            if name.endswith(atomic_module.ASIDE_SUFFIX):
+                raise PermissionError(13, "消せない", name)
+            real_unlink(self, name)
+
+        monkeypatch.setattr(folder_pin.Folder, "unlink", stuck)
+        note = window._write_project_file(project_file)
+        left = list(folder.glob(f"*{atomic_module.ASIDE_SUFFIX}"))
+        assert len(left) == 1
+        assert left[0].name in note
+        assert json.loads(project_file.read_text(encoding="utf-8"))["version"] == FORMAT_VERSION
+
+    def test_a_refused_screen_save_keeps_the_oldest_backup(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """画面の普通の保存が最後の照らしで断られたら、古い世代の控えを消さない
+
+        控えの入れ替えを本体を置く前にすると、断られた保存のために過去の戻り先だけを失う
+        （#652 の CodeRabbit の講評 #650 と同じ形） 置けた保存では入れ替える
+        """
+        project_file = folder / "作品.sme"
+        save_project(window._document.project, project_file)
+        window._preferences = replace(window._preferences, backup=True, backup_generations=1)
+        window._back_up(project_file)
+        backups = state_root_for(window._preferences) / "backups"
+
+        def generations() -> list[Path]:
+            return sorted(path for path in backups.rglob(f"*{SUFFIX}") if path.is_file())
+
+        first = generations()
+        assert len(first) == 1
+        changed = json.dumps({"format": "sashimono-project", "version": FORMAT_VERSION, "外": 1})
+        from sashimono.core.io.serialize import keep_pre_upgrade_copy as original
+
+        def then_changed(*args: Any, **options: Any) -> Path | None:
+            found = original(*args, **options)
+            project_file.write_text(changed, encoding="utf-8")
+            return found
+
+        with monkeypatch.context() as changing:
+            changing.setattr(main_window, "keep_pre_upgrade_copy", then_changed)
+            with pytest.raises(OSError):
+                window._write_project_file(project_file)
+        assert set(first) <= set(generations())
+        # 置けた保存は、上限を超えた一番古い控えを 1 本だけ入れ替える
+        window._write_project_file(project_file)
+        assert not set(first) & set(generations())
 
     def test_a_screen_save_stops_when_the_old_file_cannot_be_read(
         self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch

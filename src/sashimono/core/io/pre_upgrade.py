@@ -81,7 +81,9 @@ def place_pre_upgrade_copy(
     Windows はアクセス制御） 置けなければ ``OSError`` 呼ぶ側は保存を断る
     """
     copy = path.with_name(path.name + PRE_UPGRADE_SUFFIX)
-    same = find_same_copy(path, [copy.name], digest, size, origin)
+    # 使い回す写しも書き切ってから返す 書き切れなければ新しく書き切った写しを作る（人の .bak は
+    # 置き換えずに新しい名前へ置く）
+    same = find_same_copy(path, [copy.name], digest, size, origin, durable=True)
     if same is not None:
         return same
     # 権限は使い捨ての写し（持ち主の読み書きを足した物）ではなく、元の作品の物を改めて付ける
