@@ -208,6 +208,15 @@ class Project:
             return draws_picture(track, clip, None)
         return draws_picture(track, clip, self.find_media(clip.media_id))
 
+    def draws_clip(self, track: Track, clip: Clip) -> bool:
+        """描く側が ``track`` の ``clip`` を重ねに入れるか 有効で、絵を描くクリップ
+
+        トラックが映るか（ミュート・ソロ）は :meth:`Timeline.active_picture_tracks` が決める
+        描く側と、欄の Lua が走る所を数える所（:mod:`sashimono.ai.field_lua`）が同じ判定を
+        使う 別々に書くと、描かないと数えた欄の Lua を、描く側が走らせる
+        """
+        return clip.enabled and self.draws_picture(track, clip)
+
     def plays_sound(self, track: Track, clip: Clip) -> bool:
         """``track`` の ``clip`` の音を鳴らすか（:func:`~sashimono.core.model.plays_sound`）"""
         if track.kind is not TrackKind.MIXED or clip.media_id is None:

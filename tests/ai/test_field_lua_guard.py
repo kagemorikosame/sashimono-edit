@@ -189,3 +189,56 @@ def test_a_deeply_nested_record_is_read_as_empty(host: FakeHost) -> None:
     run(host, "add_effect", clip_id=clip, kind=SCRIPT_CONTROL_KIND, params={"source": _READER})
     (entry,) = field_lua_records()
     assert [body["text"] for body in entry["bodies"]] == [_READER]
+
+
+def test_ai_cannot_turn_on_a_disabled_clip_with_a_field_lua(host: FakeHost) -> None:
+    """無効のクリップを AI が有効に戻すのは断る（PR #649 の 19 回目のレビュー）
+
+    描く側は無効のクリップを描かないので、有効に戻すと人が止めた欄の Lua が走り出す
+    """
+    clip, _ = _placed(host)
+    run(host, "set_clip_property", clip_id=str(clip.id), name="enabled", value=False)
+    with pytest.raises(ToolError, match="切ってある物を入れる"):
+        run(host, "set_clip_property", clip_id=str(clip.id), name="enabled", value=True)
+    assert host.document.project.timeline.tracks[0].clips[0].enabled is False
+
+
+def test_ai_cannot_unmute_a_track_with_a_field_lua(host: FakeHost) -> None:
+    """映らないトラック（ミュート）を AI が映すのは断る 描く側はミュートのトラックを描かない"""
+    _placed(host)
+    track = str(host.document.project.timeline.tracks[0].id)
+    run(host, "set_track_state", track_id=track, muted=True)
+    with pytest.raises(ToolError, match="切ってある物を入れる"):
+        run(host, "set_track_state", track_id=track, muted=False)
+    assert host.document.project.timeline.tracks[0].muted is True
+
+
+def test_ai_cannot_insert_paste_a_copy_into_the_place_it_came_from(host: FakeHost) -> None:
+    """挿入貼り付けで元の置き場に入った写しも、新しく走る所として断る
+
+    置き場に収まるかで割った片を見分けると、元を押し出して空いた所へ写しを置くだけで、
+    同じ本文が別の物の上で走る
+    """
+    clip, _ = _placed(host)
+    before = host.document.project
+    run(host, "copy_clips", clip_ids=[str(clip.id)])
+    with pytest.raises(ToolError, match="別のクリップへ写す"):
+        run(host, "paste_clips", at_frame=0, insert=True)
+    assert host.document.project is before
+
+
+def test_ai_can_insert_a_plain_clip_into_a_clip_with_a_field_lua(host: FakeHost) -> None:
+    """欄の Lua を足さない挿入で、欄付きのクリップを割って後ろを動かすのは通す
+
+    後ろの片は割る命令が作った片なので、元の終わりを越えて動いても割った元と同じに数える
+    断ると、欄の Lua を持つ作品で挿入の編集が何もできなくなる
+    """
+    clip = _clip(host.document.project)
+    run(host, "copy_clips", clip_ids=[str(clip.id)])
+    _placed(host)
+    run(host, "paste_clips", at_frame=150, insert=True)
+    clips = host.document.project.timeline.tracks[0].clips
+    assert len(clips) == 3
+    assert clips[-1].timeline_end > 300
+    assert field_lua_sources(host.document.project) == {_READER}
+    assert not field_lua_records()

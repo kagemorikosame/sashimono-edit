@@ -9,7 +9,9 @@ from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from itertools import accumulate
@@ -1016,6 +1018,33 @@ def locked_groups(timeline: Timeline, clip_ids: Iterable[ClipId]) -> set[GroupId
     }
 
 
+#: 割る命令が作った後ろの片と割った元の ID（:func:`noting_pieces` の中だけ集める）
+_PIECES: ContextVar[dict[ClipId, ClipId] | None] = ContextVar("_PIECES", default=None)
+
+
+@contextmanager
+def noting_pieces() -> Iterator[dict[ClipId, ClipId]]:
+    """この中で割る命令（分割・挿入・範囲の切り取り）が作った後ろの片と、割った元の ID を集める
+
+    AI の道具が欄の Lua を新しい所で走らせないかを見る所（:mod:`sashimono.ai.field_lua`）が
+    使う 割った片は元のクリップが走っていたフレームの続きで、写した物とは中身で見分けられない
+    （素材の時間を持たないクリップは割っても読み始めが動かない） 割った所でだけ分かるので、
+    割る所で印を残す 命令は作品を写して返すだけなので、集めるのは呼び手が頼んだ間だけ
+    """
+    noted: dict[ClipId, ClipId] = {}
+    token = _PIECES.set(noted)
+    try:
+        yield noted
+    finally:
+        _PIECES.reset(token)
+
+
+def _note_piece(piece: ClipId, origin: ClipId) -> None:
+    noted = _PIECES.get()
+    if noted is not None:
+        noted[piece] = origin
+
+
 def _halves(
     project: Project,
     target: Clip,
@@ -1047,6 +1076,7 @@ def _halves(
         link_group=link_group,
         group_id=group_id,
     )
+    _note_piece(right.id, target.id)
     return left, right
 
 
@@ -2012,6 +2042,7 @@ def _cut_clip(
     )
     if head <= 0:
         return [right]
+    _note_piece(right.id, clip.id)
     return [replace(_split_animation(clip, head)[0], duration=head), right]
 
 

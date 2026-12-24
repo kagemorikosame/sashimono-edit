@@ -950,9 +950,8 @@ class FrameRenderer:
             (index, track, clip)
             for index, track in enumerate(tracks)
             if (clip := track.clip_at(frame)) is not None
-            and clip.enabled
             and (started_before is None or clip.timeline_start < started_before)
-            and self._project.draws_picture(track, clip)
+            and self._project.draws_clip(track, clip)
         ]
         # 描き始める前に、この段のクリップぶんのデコードを走らせておく
         # 描きながら 1 本ずつデコードすると、重ねた枚数だけ待ちが直列に並ぶ

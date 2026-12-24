@@ -39,6 +39,7 @@ from sashimono.core.commands.edit import (
     TrimRoom,
     head_room,
     locked_groups,
+    noting_pieces,
     tail_room,
     trimmable,
 )
@@ -237,6 +238,7 @@ __all__ = [
     "marker_at",
     "match_commands",
     "new_scene",
+    "noting_pieces",
     "place_media",
     "place_media_spans",
     "placed_offset",

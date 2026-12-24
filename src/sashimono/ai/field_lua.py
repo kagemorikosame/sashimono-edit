@@ -8,8 +8,9 @@
 ``set_param``・プリセット・貼り付け・読み込み）を道具ごとに見分けず、当てる前の作品と試しに
 当てた作品の本文を比べて根で閉じる 空の本文は何も走らせないので比べない
 人が置いた本文でも、欄の Lua が新しく走る所が増える編集（別のクリップ・トラックへ写す・貼る、
-切ってあった物を入れる）は断る 同じ本文を別の素材の上で走らせれば、新しい本文と同じく別の画素を
-読める 同じクリップのまま動かす・長さを変える・割る・切るのは、走る相手が変わらないので通す
+切ってあった物を入れる、無効のクリップを有効にする、映らないトラックを映す）は断る 同じ本文を
+別の素材の上で走らせれば、新しい本文と同じく別の画素を読める 走る所は描く側と同じ判定で数える
+同じクリップのまま動かす・長さを変える・割る・切るのは、走る相手が変わらないので通す
 （線の引き方は :func:`new_runs`） 本文を置くのは人が設定パネルで行う
 
 AI に Lua を書かせたい人もいるので、許すかは受け口ごとに切り替えられる
@@ -23,18 +24,17 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections import Counter
-from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from sashimono.ai.host import EditorHost, ToolError
-from sashimono.core.commands import Command, InScene
+from sashimono.core.commands import Command, InScene, noting_pieces
 from sashimono.core.i18n import tr_later
 from sashimono.core.io.atomic import held_for_update, write_atomic
-from sashimono.core.model import Effect, Project, SceneId, TrackId
+from sashimono.core.model import ClipId, Effect, Project, SceneId, Timeline
+from sashimono.core.projection import MAX_SCENE_DEPTH
 from sashimono.core.userdirs import config_root
 from sashimono.effects.script_control import SCRIPT_CONTROL_KIND, SCRIPT_SOURCE
 
@@ -97,101 +97,101 @@ def field_lua_sources(project: Project) -> set[str]:
     return found
 
 
-@dataclass(frozen=True, slots=True)
-class _Run:
-    """欄の Lua が走る所 1 つ（有効な本文 1 つと、それを持つ物）"""
-
-    #: 場面の中なら場面 本編は ``None``
-    scene: SceneId | None
-    #: 持つ物の種類（``clip``・``after``・``stroke``・``track``）
-    kind: str
-    #: 持つ物の ID（縁取りの層はクリップと層の組）
-    owner: str
-    track: TrackId
-    #: クリップの置き場（始まりと終わりのフレーム） トラックは ``None``
-    span: tuple[int, int] | None
-    source: str
-
-    @property
-    def key(self) -> tuple[SceneId | None, str, str, str]:
-        return self.scene, self.kind, self.owner, self.source
-
-    def within(self, other: _Run) -> bool:
-        """``other`` を割った片か
-
-        同じ場面・同じトラックで、同じ本文を持つ同じ種類の物の置き場の中に収まる
-        """
-        if (self.scene, self.kind, self.track, self.source) != (
-            other.scene,
-            other.kind,
-            other.track,
-            other.source,
-        ):
-            return False
-        if self.span is None or other.span is None:
-            return False
-        return other.span[0] <= self.span[0] and self.span[1] <= other.span[1]
+#: 走る所の鍵 （作品の根, 入れ子のシーンのクリップと持つ物の ID の並び, 持つ物の種類, 本文）
+#: 根は本編（``None``）か、開いて見られる場面（場面だけを開くとその場面が根になって描かれる）
+_RunKey = tuple[SceneId | None, tuple[str, ...], str, str]
 
 
-def _running(
-    effects: Iterable[Effect],
-    scene: SceneId | None,
-    kind: str,
-    owner: str,
-    track: TrackId,
-    span: tuple[int, int] | None,
-) -> Iterator[_Run]:
+def _running(effects: Iterable[Effect]) -> Iterator[str]:
+    """有効な欄の Lua の本文（空でない物）"""
     for effect in effects:
         if not effect.enabled or effect.kind != SCRIPT_CONTROL_KIND:
             continue
         source = effect.params.get(SCRIPT_SOURCE, "")
         if isinstance(source, str) and source.strip():
-            yield _Run(scene, kind, owner, track, span, source)
+            yield source
 
 
-def _runs(project: Project) -> Iterator[_Run]:
-    """作品の中で欄の Lua が走る所すべて 切ってある物（エフェクトと縁取りの層）は数えない"""
-    timelines = (
-        (None, project.timeline),
-        *((scene.id, scene.timeline) for scene in project.scenes),
-    )
-    for scene, timeline in timelines:
-        for track in timeline.tracks:
-            yield from _running(track.effects, scene, "track", str(track.id), track.id, None)
-            for clip in track.clips:
-                span = (clip.timeline_start, clip.timeline_start + clip.duration)
-                owner = str(clip.id)
-                yield from _running(clip.effects, scene, "clip", owner, track.id, span)
-                yield from _running(clip.after_effects, scene, "after", owner, track.id, span)
-                if clip.source is None:
-                    continue
+def _timeline_runs(
+    project: Project,
+    timeline: Timeline,
+    root: SceneId | None,
+    path: tuple[str, ...],
+    scenes: frozenset[SceneId],
+    canonical: Callable[[ClipId], ClipId],
+) -> Iterator[_RunKey]:
+    # 描く側（:meth:`Renderer._compose_timeline`）と同じく、映るトラックの描くクリップだけを
+    # 見る 描かない物まで数えると、表示に戻す・有効にする編集が新しく走る所に見えない
+    for track in timeline.active_picture_tracks():
+        for source in _running(track.effects):
+            yield root, (*path, f"track:{track.id}"), "track", source
+        for clip in track.clips:
+            if not project.draws_clip(track, clip):
+                continue
+            here = (*path, str(canonical(clip.id)))
+            for source in _running(clip.effects):
+                yield root, here, "clip", source
+            for source in _running(clip.after_effects):
+                yield root, here, "after", source
+            if clip.source is not None:
                 for stroke in clip.source.strokes:
                     if stroke.enabled:
-                        yield from _running(
-                            stroke.effects, scene, "stroke", f"{owner}/{stroke.id}", track.id, span
-                        )
+                        for source in _running(stroke.effects):
+                            yield root, (*here, f"stroke:{stroke.id}"), "stroke", source
+            if (
+                clip.scene_id is not None
+                and clip.scene_id not in scenes
+                and len(scenes) < MAX_SCENE_DEPTH
+                and (inner := project.find_scene(clip.scene_id)) is not None
+            ):
+                # 入れ子のシーンの中の欄の Lua は、置いたシーンのクリップの上で走る 同じ場面を
+                # 別のクリップで置けば、別の素材の上で走る所が増える
+                yield from _timeline_runs(
+                    project, inner.timeline, root, here, scenes | {clip.scene_id}, canonical
+                )
 
 
-def new_runs(before: Project, after: Project) -> list[_Run]:
-    """``after`` で欄の Lua が新しく走る所 本文が前から作品にあっても、走る相手が増えれば入る
+def _runs(
+    project: Project, canonical: Callable[[ClipId], ClipId] = lambda clip: clip
+) -> set[_RunKey]:
+    """作品の中で欄の Lua が走る所すべて
 
-    線は「同じ物（クリップ・トラック・縁取りの層）が同じ本文を持ち続けるか」で引く 同じクリップを
-    動かす・長さを変える・別のトラックへ移すのは、走る相手が同じなので入れない 写す・貼る・別の物へ
-    移す・切ってあった物を入れるのは入る 割った片（同じトラックで元の置き場に収まる物）は、元の
-    クリップが走っていたフレームの中なので入れない 入れると、欄の Lua を持つ作品でカットの道具が
-    何もできなくなる
+    描く側と同じ判定（:meth:`Project.draws_clip` と :meth:`Timeline.active_picture_tracks`）で
+    数える 切ってある物（エフェクト・縁取りの層・無効のクリップ）と映らないトラック（ミュート・
+    ほかのソロ）の欄の Lua は走らないので入れない ``canonical`` は割った片を割った元の ID へ
+    戻す（:func:`new_runs`）
     """
-    earlier = list(_runs(before))
-    left = Counter(run.key for run in earlier)
-    found: list[_Run] = []
-    for run in _runs(after):
-        if left[run.key] > 0:
-            left[run.key] -= 1
-            continue
-        if any(run.within(old) for old in earlier):
-            continue
-        found.append(run)
+    found: set[_RunKey] = set()
+    found.update(_timeline_runs(project, project.timeline, None, (), frozenset(), canonical))
+    for scene in project.scenes:
+        found.update(
+            _timeline_runs(project, scene.timeline, scene.id, (), frozenset({scene.id}), canonical)
+        )
     return found
+
+
+def new_runs(before: Project, after: Project, pieces: Mapping[ClipId, ClipId]) -> set[str]:
+    """``after`` で欄の Lua が新しく走る所の本文 本文が前から作品にあっても、走る所が増えれば入る
+
+    線は「同じ物（クリップ・トラック・縁取りの層）が同じ有効な本文を、描かれる所で持ち続けるか」で
+    引く 同じクリップを動かす・長さを変える・別のトラックへ移す・切る・ミュートするのは、走る所が
+    増えないので入れない 写す・貼る・別の物へ移す・切ってあった物を入れる・無効のクリップを有効に
+    する・映らないトラックを映すのは入る
+
+    割った片は ``pieces``（割る命令が作った片と元 :func:`~sashimono.core.commands.noting_pieces`）
+    で割った元の ID へ戻して比べる 割った片は元のクリップが走っていたフレームの続きで、断ると
+    欄の Lua を持つ作品でカットや挿入の道具が使えない 置き場で見分けると、挿入貼り付けで元の
+    置き場へ入った写しまで片に見える（PR #649 の 19 回目のレビュー）
+    """
+
+    def canonical(clip: ClipId) -> ClipId:
+        seen: set[ClipId] = set()
+        while clip in pieces and clip not in seen:
+            seen.add(clip)
+            clip = pieces[clip]
+        return clip
+
+    return {key[3] for key in _runs(after, canonical) - _runs(before)}
 
 
 def _step_name(host: EditorHost, label: str) -> str:
@@ -227,18 +227,19 @@ class FieldLuaGuard:
         scene = self._host.active_scene
         tried = project
         try:
-            for command in commands:
-                # 編集画面と同じく、開いているシーンの中で当てる（包まないと別の所へ当たる）
-                if scene is not None and not isinstance(command, InScene):
-                    command = InScene(scene, command)
-                tried = command.apply(tried)
+            with noting_pieces() as pieces:
+                for command in commands:
+                    # 編集画面と同じく、開いているシーンの中で当てる（包まないと別の所へ当たる）
+                    if scene is not None and not isinstance(command, InScene):
+                        command = InScene(scene, command)
+                    tried = command.apply(tried)
         except (ValueError, KeyError):
             self._host.apply_commands(commands, label)
             return
         placed = field_lua_sources(tried) - field_lua_sources(project)
         # 本文の一致だけで通すと、人が置いた本文を別のクリップへ写す・切ってあった物を入れるだけで、
         # 別の素材の上で画素を読ませられる（PR #649 の 18 回目のレビュー）
-        started = {run.source for run in new_runs(project, tried)}
+        started = new_runs(project, tried, pieces)
         if (placed or started) and not self._host.allows_field_lua:
             raise ToolError(self._host.field_lua_refusal)
         self._host.apply_commands(commands, label)
