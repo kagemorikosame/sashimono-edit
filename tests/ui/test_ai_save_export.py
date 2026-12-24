@@ -837,6 +837,8 @@ class TestTheTargetChangingAfterApproval:
         assert written_shelf != plain_shelf
         first = sorted(written_shelf.glob(f"*{SUFFIX}"))
         assert len(first) == 1
+        # 控えの後に行き先の中身が変わった（同じ中身なら控えを使い回し、入れ替えが起きない）
+        real.write_text(real.read_text(encoding="utf-8") + "\n", encoding="utf-8")
         window._preferences = replace(window._preferences, backup_generations=1)
         window._write_project_file(link)
         assert not link.is_symlink()
