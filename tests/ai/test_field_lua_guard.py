@@ -1067,3 +1067,34 @@ def test_ai_can_relink_media_under_a_field_lua_to_a_missing_file_and_undo_it(
     found = host.document.project.find_media(item.id)
     assert found is not None
     assert Path(found.path) == first
+
+
+# --- PR #649 の 28 回目のレビュー ---
+
+
+def _scene_under_a_field_lua(host: FakeHost) -> tuple[Scene, Track]:
+    """下のトラックにシーンのクリップ（中に絵を 1 つ） 上のトラックに人が置いた欄の Lua"""
+    inner = Track(kind=TrackKind.VIDEO, name="中", clips=(_text_clip(),))
+    rate = host.document.project.rate
+    scene = Scene(name="下の場面", timeline=Timeline(rate=rate, tracks=(inner,)))
+    host.document.execute(AddScene(scene))
+    placed = Clip(timeline_start=0, duration=60, scene_id=scene.id)
+    for clip in (placed, _text_clip(effects=(_lua(),))):
+        host.document.execute(AddTrack(Track(kind=TrackKind.VIDEO, clips=(clip,))))
+    return scene, inner
+
+
+def test_ai_cannot_add_a_picture_inside_a_scene_under_a_person_s_field_lua(host: FakeHost) -> None:
+    """人の欄の Lua の下に描くシーンの中へ、AI が絵を足すのは断る 中の絵を消すのは通す
+
+    シーンのクリップの ID と印だけを背景の組に入れていたので、シーンの中へ足した絵を
+    外の欄の Lua が読んでも背景の組が同じに見えて通った（PR #649 の 28 回目のレビュー）
+    """
+    scene, inner = _scene_under_a_field_lua(host)
+    guard = field_lua.guarded(host)
+    added = _text_clip(100)
+    before = host.document.project
+    with pytest.raises(ToolError, match="lua_script"):
+        guard.apply_commands([InScene(scene.id, AddClip(inner.id, added))], "場面へ足す")
+    assert host.document.project is before
+    guard.apply_commands([InScene(scene.id, RemoveClip(inner.clips[0].id))], "場面から消す")

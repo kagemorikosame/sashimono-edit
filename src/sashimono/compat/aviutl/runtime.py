@@ -961,39 +961,69 @@ class LuaScriptRuntime:
         中身へ戻してから投げ直す 途中までの書き換えを元の表に残さない（27 回目）
         """
         with self._lock:
-            mapping = self._lua.table()
-            for original, copy in pairs:
-                self._raw_set(mapping, original, copy)
-            home, plans = self._settle_plan(mapping)
-            steps = [plans[index] for index in range(1, len(plans) + 1)]
-            written: list[Any] = []
-            try:
-                for step in steps:
-                    original = step[1]
-                    written.append(step)
-                    self._set_metatable(original, step[3])
-                    stale = step[4]
-                    for index in range(1, len(stale) + 1):
-                        self._raw_set(original, stale[index], None)
-                    for key, value in list(step[2].items()):
-                        self._raw_set(original, key, value)
-            except BaseException:
-                for step in reversed(written):
-                    self._put_back(step)
-                raise
+            home, steps = self._plan_settle(pairs)
+            self._commit_settle(steps)
             return home
+
+    def _plan_settle(self, pairs: list[tuple[Any, Any]]) -> tuple[Any, list[Any]]:
+        """書き戻しの段取りを作る（:data:`_SETTLE_PLAN`） 元の表はまだ触らない"""
+        mapping = self._lua.table()
+        for original, copy in pairs:
+            self._raw_set(mapping, original, copy)
+        home, plans = self._settle_plan(mapping)
+        # 段取りの中身（書く中身・消す鍵・控え）もここで Python の並びへ引いておく 書く途中で
+        # 読み出しに失敗すると、書きかけのまま戻す物も分からない
+        steps = []
+        for index in range(1, len(plans) + 1):
+            plan = plans[index]
+            stale = plan[4]
+            steps.append(
+                (
+                    plan[1],
+                    list(plan[2].items()),
+                    plan[3],
+                    [stale[number] for number in range(1, len(stale) + 1)],
+                    list(plan[5].items()),
+                    plan[6],
+                )
+            )
+        return home, steps
+
+    def _commit_settle(self, steps: list[Any]) -> None:
+        """段取りどおりに元の表を書き換える 途中で落ちたら、書いた表を控えの中身へ戻して投げ直す"""
+        written: list[Any] = []
+        try:
+            for step in steps:
+                original, contents, metatable, stale, _, _ = step
+                written.append(step)
+                self._set_metatable(original, metatable)
+                for key in stale:
+                    self._raw_set(original, key, None)
+                for key, value in contents:
+                    self._raw_set(original, key, value)
+        except BaseException:
+            self._undo_settle(written)
+            raise
+
+    def _undo_settle(self, steps: list[Any]) -> None:
+        """書いた表を控えの中身へ戻す 後に書いた物から戻す"""
+        for step in reversed(steps):
+            self._put_back(step)
 
     def _put_back(self, step: Any) -> None:
         """書きかけた元の表を控えの中身へ戻す（:meth:`settle_tables`） 戻すのも落ちうるので、
         1 つの表で落ちても残りの表は戻す
         """
-        original, contents, backup = step[1], step[2], step[5]
+        original, contents, _, _, backup, metatable = step
         try:
-            self._set_metatable(original, step[6])
-            for key, _ in list(contents.items()):
-                if self._raw_get(backup, key) is None:
+            self._set_metatable(original, metatable)
+            kept = self._lua.table()
+            for key, value in backup:
+                self._raw_set(kept, key, value)
+            for key, _ in contents:
+                if self._raw_get(kept, key) is None:
                     self._raw_set(original, key, None)
-            for key, value in list(backup.items()):
+            for key, value in backup:
                 self._raw_set(original, key, value)
         except Exception:
             # 戻すのに要る物は作ってあるので、ここで落ちるのはメモリの上限だけ 他の表を戻し続ける
@@ -1023,7 +1053,7 @@ class LuaScriptRuntime:
             for metatable in {own(table): table for table in metatables.values()}.values()
             if self._lua_type(metatable) == "table" and own(metatable) not in homed
         )
-        home = self.settle_tables(pairs)
+        home, steps = self._plan_settle(pairs)
 
         def swap(value: Any) -> Any:
             if self._lua_type(value) != "table":
@@ -1031,11 +1061,22 @@ class LuaScriptRuntime:
             original = self._raw_get(home, value)
             return value if original is None else original
 
-        for record in found:
-            record.copy = swap(record.copy)
-        for record_links in {id(record.links): record.links for record in found}.values():
-            record_links[:] = [(original, swap(copy)) for original, copy in record_links]
-        return [swap(value) for value in adopted]
+        # 付け替えと結果の並びは書く前に作り終える 書いた後に落ちると、受け取る側は写しを
+        # 飛ばすのに元の表だけが書き換わって残る（PR #649 の 28 回目のレビュー）
+        copies = [swap(record.copy) for record in found]
+        shared = {id(record.links): record.links for record in found}
+        links = {
+            key: [(original, swap(copy)) for original, copy in record_links]
+            for key, record_links in shared.items()
+        }
+        result = [swap(value) for value in adopted]
+        # 書くのが最後の 1 歩 後は Python の値を置き換えるだけで落ちない
+        self._commit_settle(steps)
+        for record, copy in zip(found, copies, strict=True):
+            record.copy = copy
+        for key, record_links in shared.items():
+            record_links[:] = links[key]
+        return result
 
     def _resolver(
         self, numbering: Any, memo: dict[int, Any], own: Any

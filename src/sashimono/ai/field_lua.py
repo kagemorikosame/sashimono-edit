@@ -356,7 +356,7 @@ def _scan(
     scene: SceneId | None,
     timeline: Timeline,
     canonical: Callable[[ClipId], ClipId],
-    marks: Callable[[Clip], str | None],
+    marks: _Marks,
 ) -> _Local:
     """1 本のタイムラインの走る所 描く側と同じく、映るトラック
     （:meth:`Timeline.active_picture_tracks`）の描くクリップ（:meth:`Project.draws_clip`）だけ
@@ -400,32 +400,75 @@ def _scan(
     return local
 
 
-def _media_marks(project: Project) -> Callable[[Clip], str | None]:
-    """クリップの素材の中身の印（:data:`_Backdrop`） 見つからない素材は ``None``
+class _Marks:
+    """クリップの素材の中身の印（:data:`_Backdrop`）と、シーンのクリップが描く中身
 
-    ファイルの有無は素材ごとに 1 度だけ調べる（作品を 1 度見る間だけ覚える）
-    持ち出し用に作品へ入れた素材（``packed``）は、ファイルが無くても読める
+    ファイルの有無は素材ごとに、シーンの中身はシーンごとに 1 度だけ作る（作品を 1 度見る間だけ
+    覚える） 持ち出し用に作品へ入れた素材（``packed``）は、ファイルが無くても読める
     """
-    media = {item.id: item for item in project.media}
-    known: dict[MediaId, str | None] = {}
 
-    def mark(clip: Clip) -> str | None:
+    def __init__(self, project: Project, canonical: Callable[[ClipId], ClipId]) -> None:
+        self._project = project
+        self._canonical = canonical
+        self._media = {item.id: item for item in project.media}
+        self._known: dict[MediaId, str | None] = {}
+        self._scenes: dict[SceneId, _Backdrop] = {}
+
+    def __call__(self, clip: Clip) -> str | None:
+        """素材の印 素材を持たないクリップは空 見つからない素材は ``None``"""
         if clip.media_id is None:
             return ""
-        if clip.media_id not in known:
-            item = media.get(clip.media_id)
+        if clip.media_id not in self._known:
+            item = self._media.get(clip.media_id)
             if item is None:
-                known[clip.media_id] = None
+                self._known[clip.media_id] = None
             else:
                 place = Path(item.path)
                 try:
                     present = bool(item.packed) or place.is_file()
                 except OSError:
                     present = False
-                known[clip.media_id] = str(place) if present else None
-        return known[clip.media_id]
+                self._known[clip.media_id] = str(place) if present else None
+        return self._known[clip.media_id]
 
-    return mark
+    def inside(self, clip: Clip) -> _Backdrop:
+        """シーンのクリップが描く中身（クリップと素材の印 入れ子のシーンも
+        :data:`MAX_SCENE_DEPTH` まで） シーンでなければ空
+
+        シーンのクリップの ID と印だけを見ると、AI がシーンの中へ素材を置いても背景の組が同じに
+        見え、外の欄の Lua が読む画素が増えても通った（PR #649 の 28 回目のレビュー）
+        中の時刻は見ずにシーン全体で数える（置いた所の時刻へ写すと、シーンごとに 1 度で済まない）
+        """
+        if clip.scene_id is None:
+            return ()
+        return self._scene(clip.scene_id, ())
+
+    def _scene(self, scene_id: SceneId, stack: tuple[SceneId, ...]) -> _Backdrop:
+        known = self._scenes.get(scene_id)
+        if known is not None:
+            return known
+        scene = self._project.find_scene(scene_id)
+        # 描く側は深さの上限で中を描かない 循環も同じ所で止まる
+        if scene is None or scene_id in stack or len(stack) >= MAX_SCENE_DEPTH:
+            return ()
+        entries: dict[tuple[ClipId, str], None] = {}
+        for track in scene.timeline.active_picture_tracks():
+            for clip in track.clips:
+                if not self._project.draws_clip(track, clip):
+                    continue
+                if clip.is_group or clip.is_transition or clip.is_filter:
+                    continue
+                mark = self(clip)
+                if mark is None:
+                    continue
+                entries[(self._canonical(clip.id), mark)] = None
+                if clip.scene_id is not None:
+                    entries.update(dict.fromkeys(self._scene(clip.scene_id, (*stack, scene_id))))
+        found = tuple(entries)
+        if not stack:
+            # 上から入った時だけ覚える 途中で深さや循環で切った中身は、入り方で変わる
+            self._scenes[scene_id] = found
+        return found
 
 
 def _backdrops(
@@ -433,7 +476,7 @@ def _backdrops(
     tracks: list[Track],
     anchors: Mapping[_RunKey, set[_Anchor]],
     canonical: Callable[[ClipId], ClipId],
-    marks: Callable[[Clip], str | None],
+    marks: _Marks,
 ) -> dict[_RunKey, _Backdrop]:
     """走る所ごとの背景の組 足場（:data:`_Anchor`）の合成の範囲の中で、測る絵より先に描かれ、
     時間の重なる絵のクリップ（描く順）
@@ -445,6 +488,7 @@ def _backdrops(
         return {}
     order = {track.id: index for index, track in enumerate(tracks)}
     imprints: dict[ClipId, str | None] = {}
+    insides: dict[ClipId, _Backdrop] = {}
     pictures = []
     for track in tracks:
         for clip in track.clips:
@@ -452,6 +496,8 @@ def _backdrops(
                 continue
             owner = canonical(clip.id)
             imprints[owner] = marks(clip)
+            if clip.scene_id is not None:
+                insides[owner] = marks.inside(clip)
             if not (clip.is_group or clip.is_transition or clip.is_filter):
                 pictures.append(
                     (order[track.id], clip.timeline_start, clip.timeline_end, track.id, owner)
@@ -471,10 +517,13 @@ def _backdrops(
             imprint = imprints.get(owner)
             if imprint is not None and start < stop and begin < end:
                 seen[(owner, imprint)] = None
-        # 欄を持つクリップ自身の素材 付け替えれば同じ列が別の画素の上で走る
+                # シーンのクリップは中で描く物も読む
+                seen.update(dict.fromkeys(insides.get(owner, ())))
+        # 欄を持つクリップ自身の素材と、シーンなら中身 替われば同じ列が別の画素の上で走る
         own = imprints.get(self_id)
         if own:
             seen[(self_id, own)] = None
+        seen.update(dict.fromkeys(insides.get(self_id, ())))
         return tuple(seen)
 
     found: dict[_RunKey, _Backdrop] = {}
@@ -525,7 +574,7 @@ def _run_view(
     """
     timelines: dict[SceneId | None, Timeline] = {None: project.timeline}
     timelines.update((scene.id, scene.timeline) for scene in project.scenes)
-    marks = _media_marks(project)
+    marks = _Marks(project, canonical)
     scans = {
         key: _scan(project, key, timeline, canonical, marks) for key, timeline in timelines.items()
     }

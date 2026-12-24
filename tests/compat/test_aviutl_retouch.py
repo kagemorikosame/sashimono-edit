@@ -3105,6 +3105,34 @@ class TestReviewedFourteenth:
         assert dict(original.items()).keys() == {"a", "b", "child"}
         assert (original["a"], original["b"], original["child"]["v"]) == (1, 2, 1)
 
+    def test_a_write_back_is_the_last_step_after_the_links_are_made(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """欄の Lua から戻った表の付け替え（写しを元の表へ引く所）で落ちたら、元の表は書き戻す前の
+        中身のまま 受け取る側は写せなかったとして走らせない
+
+        元の表へ書いてから付け替えていたので、付け替えで落ちると、受け取る側は飛ばすのに
+        元の表だけが書き換わって残った（PR #649 の 28 回目のレビュー）
+        """
+        from sashimono.compat.aviutl.runtime import Dropped, LuaScriptRuntime
+
+        scripts = LuaScriptRuntime(allow_dll=False)
+        field = LuaScriptRuntime(allow_dll=False, isolate_runs=True)
+        original = scripts._lua.eval("{a = 1, b = 2}")
+        dropped: list[Dropped] = []
+        handed = field.adopt_values([original], scripts, dropped)
+        assert handed is not None
+        (copy,) = handed
+        copy["a"] = 10
+        copy["b"] = None
+
+        def fails(table: Any, key: Any) -> Any:
+            raise MemoryError("付け替えの途中で落ちる")
+
+        monkeypatch.setattr(scripts, "_raw_get", fails)
+        assert scripts.adopt_values([copy], field, dropped) is None
+        assert (original["a"], original["b"]) == (1, 2)
+
     def test_a_metatable_comes_back_to_the_scripts(self) -> None:
         """表のメタテーブルも、欄の Lua を挟んで配布スクリプトへ戻る 欄の Lua へは渡さない"""
         from sashimono.compat.aviutl.catalog import ScriptCatalog
