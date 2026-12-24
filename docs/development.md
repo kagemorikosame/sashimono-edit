@@ -4395,8 +4395,9 @@ AviUtl2 のカメラ制御と同じ考えの生成オブジェクト（`CAMERA_K
   許しの並びが同じ `safe_io_read_access` は持ち主と DACL を読む 権限の数字の外の許し（macOS の
   拡張の ACL・Linux の POSIX ACL `safe_io_has_acl`）が付いた物も使わない 使い回す前に書き切り
   （Windows は書く手を開いて fsync）、書き切れなければ人の `.bak` は置き換えずに新しく書き切った写しを
-  作る） 長い題で `名前.bak` だけが名前の長さの上限（`fits_name_limit` Windows は UTF-16 の字数）を
-  越える時は、頭を短くできる `pre-upgrade-<時刻>-<連番>` へ置く リンクを解く所は
+  作る） 長い題で `名前.bak` だけが名前の長さの上限（`name_fits` Windows は UTF-16 の字数）を
+  越える時と、上限の短い所で置く時に名前が長いと断られた時（`name_too_long`）は、頭を短くできる
+  `pre-upgrade-<時刻>-<連番>` へ置く（#652 と同じ） リンクを解く所は
   `serialize.resolve_link` を通す（Python 3.12 の循環の `RuntimeError` を `OSError` の ELOOP に直し、
   3.13 からの解き切れずにリンクのまま返る循環も ELOOP で断る 直さないと保存を断る所を素通りして
   落ちるか、Windows はリンクそのものの空の中身で形式を決めて写しを作らない #652 と同じ） Windows は

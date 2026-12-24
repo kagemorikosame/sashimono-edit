@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import os
 import stat
@@ -713,12 +714,13 @@ class TestTheTargetChangingAfterApproval:
         window._preferences = replace(window._preferences, backup=False)
 
         def cannot_place(*_args: Any, **_options: Any) -> Path | None:
-            raise OSError(36, "名前が長すぎる")
+            # 名前が長い失敗（ENAMETOOLONG）は短い別名へ切り替えるので、空きが無い失敗で断らせる
+            raise OSError(errno.ENOSPC, "空きが無い")
 
         monkeypatch.setattr(pre_upgrade_module, "copy_atomic", cannot_place)
         with pytest.raises(OSError, match="名前を付けて保存") as caught:
             window._write_project_file(project_file)
-        assert "名前が長すぎる" in str(caught.value)
+        assert "空きが無い" in str(caught.value)
         assert project_file.read_text(encoding="utf-8") == old_format
         # 別の名前（上書きする古い形式が無い）なら写しは要らず、そのまま保存できる
         monkeypatch.undo()

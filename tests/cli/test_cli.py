@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shutil
@@ -195,7 +196,8 @@ class TestNew:
         assert json.loads(before)["version"] == serialize.FORMAT_VERSION
 
         def cannot_place(*_args: object, **_options: object) -> None:
-            raise OSError(36, "名前が長すぎる")
+            # 名前が長い失敗（ENAMETOOLONG）は短い別名へ切り替えるので、空きが無い失敗で断らせる
+            raise OSError(errno.ENOSPC, "空きが無い")
 
         monkeypatch.setattr(pre_upgrade, "copy_atomic", cannot_place)
         outcome = cli("run", made, "add_camera_control", "--overwrite")
@@ -242,7 +244,8 @@ class TestNew:
         path.write_bytes(before)
 
         def cannot_place(*_args: object, **_options: object) -> None:
-            raise OSError(36, "名前が長すぎる")
+            # 名前が長い失敗（ENAMETOOLONG）は短い別名へ切り替えるので、空きが無い失敗で断らせる
+            raise OSError(errno.ENOSPC, "空きが無い")
 
         monkeypatch.setattr(pre_upgrade, "copy_atomic", cannot_place)
         outcome = cli("new", path, "--overwrite")
