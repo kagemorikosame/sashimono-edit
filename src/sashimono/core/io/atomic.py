@@ -536,6 +536,8 @@ def _fill(
         handle = folder.create(temporary.name, private=private, access=access)
         try:
             with handle:
+                if private:
+                    _drop_inherited_acl(handle)
                 fill(handle)
                 handle.flush()
                 if finish is not None:
@@ -560,6 +562,23 @@ def _fill(
         folder.verify()
         _sweep_stale(path)
     return written
+
+
+def _drop_inherited_acl(handle: BinaryIO) -> None:
+    """作ったばかりの控えの写しから、置き場から受け継いだ ACL を中身を書く前に外す
+
+    写しを読める人と書ける人は権限の数字（元の作品から決める :func:`placed_mode`）だけで決める
+    置き場に受け継がせる ACL（macOS の継承の許し・Linux の既定の ACL）があると、写しは作った時
+    からそれを持ち、別のフォルダを指すリンクの持ち主だけの写しや、元の作品を読めない人にも
+    読める写しになる（#652 の CodeRabbit の講評） 外せなければ写しを作らずに断る 元の作品が
+    持つ ACL は写さない（写しの方が狭くなりうるが、広くはならない） Windows は作る時に元の
+    アクセス制御を持たせる（:func:`sashimono.native.safe_io_create`）ので、ここでは何もしない
+    """
+    if sys.platform == "win32":
+        return
+    native.safe_io_clear_acl(handle.fileno())
+    if native.safe_io_has_acl(handle.fileno()):
+        raise OSError(errno.EPERM, "置き場から受け継いだ許しを写しから外せないので写しを作りません")
 
 
 #: 置き換える前のファイルを退ける名前の後ろ 書きかけ（``.writing``）と分けるのは、古い
@@ -991,10 +1010,19 @@ def find_same_copy(
                         while left > 0 and (chunk := reader.read(min(_COPY_CHUNK, left))):
                             seen.update(chunk)
                             left -= len(chunk)
+                        if seen.digest() != digest:
+                            continue
+                        # 確かめた手を閉じずに書き切り、名前がまだその実体を指すかを照らす 名前で
+                        # 開き直すと、確かめた後に名前を別の普通のファイルへ替えられた時に、中身も
+                        # 権限も確かめていない物を前の版の写しとして案内する（#652 の CodeRabbit の
+                        # 講評）
+                        if durable and not _flush_found(folder, name, reader):
+                            continue
+                        if not _still_named(folder, name, reader):
+                            continue
                 except OSError:
                     continue
-                if seen.digest() == digest and (not durable or _flush_found(path.with_name(name))):
-                    return path.with_name(name)
+                return path.with_name(name)
     except OSError:
         return None
     return None
@@ -1036,25 +1064,25 @@ def _no_wider(reader: BinaryIO, origin: CopiedOut) -> bool:
     return stat.S_IMODE(found.st_mode) == placed_mode(origin, found)
 
 
-def _flush_found(found: Path) -> bool:
-    """使い回す写し ``found`` の中身をディスクへ書き切る 書き切れたら真
+def _flush_found(folder: Folder, name: str, reader: BinaryIO) -> bool:
+    """使い回す写し（確かめた手 ``reader``）の中身をディスクへ書き切る 書き切れたら真
 
-    Linux と macOS は読むために開いた手でも書き切れる Windows は書き込みの手でしか書き切れない
-    （FlushFileBuffers） 読むだけの印や許しで書く手を開けなければ偽で、呼ぶ側は新しく書き切った
-    写しを作る 開くのは名前で、開いた物が見た物（同じ身元）かを照らしてから書き切る 中身は
-    書かない（開くだけでは時刻も中身も変わらない）
+    Linux と macOS は確かめた読む手のまま書き切る Windows は書き込みの手でしか書き切れない
+    （FlushFileBuffers）ので書く手を開くが、開いた物が確かめた手と同じ実体（身元）の時だけ
+    書き切る 読むだけの印や許しで書く手を開けなければ偽で、呼ぶ側は新しく書き切った写しを作る
+    中身は書かない（開くだけでは時刻も中身も変わらない）
     """
-    flags = os.O_WRONLY if sys.platform == "win32" else os.O_RDONLY
     try:
-        before = found.stat(follow_symlinks=False)
-        if not stat.S_ISREG(before.st_mode):
-            return False
-        handle = os.open(found, flags | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0))
+        if sys.platform != "win32":
+            os.fsync(reader.fileno())
+            return True
+        checked = os.fstat(reader.fileno())
+        handle = os.open(folder.path / name, os.O_WRONLY | getattr(os, "O_BINARY", 0))
     except OSError:
         return False
     try:
         opened = os.fstat(handle)
-        if (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino):
+        if (opened.st_dev, opened.st_ino) != (checked.st_dev, checked.st_ino):
             return False
         os.fsync(handle)
     except OSError:
@@ -1062,6 +1090,19 @@ def _flush_found(found: Path) -> bool:
     finally:
         os.close(handle)
     return True
+
+
+def _still_named(folder: Folder, name: str, reader: BinaryIO) -> bool:
+    """名前 ``name`` が、まだ確かめた手 ``reader`` の実体（リンクでない普通のファイル）を指すか"""
+    try:
+        checked = os.fstat(reader.fileno())
+        now = (folder.path / name).stat(follow_symlinks=False)
+    except OSError:
+        return False
+    return stat.S_ISREG(now.st_mode) and (now.st_dev, now.st_ino) == (
+        checked.st_dev,
+        checked.st_ino,
+    )
 
 
 def _owner_of(descriptor: bytes) -> bytes | None:

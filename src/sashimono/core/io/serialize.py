@@ -1441,15 +1441,20 @@ def checked_older_format(path: Path, writing: int = FORMAT_VERSION) -> bool:
     return older_format_in(raw, path, writing)
 
 
-def open_regular(path: Path) -> BinaryIO:
+def open_regular(path: Path, *, follow: bool = True) -> BinaryIO:
     """``path`` を待たずに（``O_NONBLOCK``）読むために開き、普通のファイルでなければ ``OSError``
 
     名前で普通に開くと、作品の場所が書き手のいない FIFO のとき、書き手が現れるまで開く所で
     止まり、画面の保存が戻らない（承認付きの保存は押さえたフォルダから同じく待たずに開く
     :mod:`sashimono.core.io.pre_upgrade`） リンクは辿る（画面の保存はリンクの先の中身を写す）
     Windows には名前の付いた FIFO を置けないので、待たない印は無くてよい
+    ``follow`` が偽なら、最後の名前がリンクの時は辿らずに断る（Linux と macOS の ``O_NOFOLLOW``
+    Windows は呼ぶ側が開いた手の身元を名前と照らす）
     """
-    number = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0))
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+    if not follow:
+        flags |= getattr(os, "O_NOFOLLOW", 0)
+    number = os.open(path, flags)
     try:
         if not stat.S_ISREG(os.fstat(number).st_mode):
             raise OSError(errno.EINVAL, "普通のファイルではないので読みません", str(path))
@@ -1526,8 +1531,18 @@ def keep_pre_upgrade_copy(
     linked = source is None and path.is_symlink()
     target = resolve_link(path) if linked else origin
     try:
-        with open_regular(target) as reader:
+        # 解いた行き先は辿り直さない 解いた後に行き先の名前を別のリンクへ替えられた時に辿ると、
+        # 権限を決めたのとは別のフォルダの作品を写し、同じフォルダの写しとして広く置く（#652 の
+        # CodeRabbit の講評） 開いた手の身元が、名前の今の実体（リンクでない物）と同じかも照らす
+        with open_regular(target, follow=not linked) as reader:
             status = os.fstat(reader.fileno())
+            if linked:
+                now = target.stat(follow_symlinks=False)
+                if stat.S_ISLNK(now.st_mode) or (now.st_dev, now.st_ino) != (
+                    status.st_dev,
+                    status.st_ino,
+                ):
+                    raise OSError(f"リンクの行き先を確かめた後に替わったので写しません: {path}")
             raw = read_bounded(reader, PROJECT_SIZE_LIMIT)
             older = older_format_in(raw, origin, writing)
             # 読んだのと同じ手から読める人も覚える（Windows のアクセス制御 ほかの OS は None）

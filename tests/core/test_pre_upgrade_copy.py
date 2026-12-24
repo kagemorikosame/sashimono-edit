@@ -14,7 +14,7 @@ import sys
 import threading
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 import pytest
 
@@ -544,6 +544,117 @@ class TestTheVersionBeingWritten:
         assert placed.read_text(encoding="utf-8") == text
         assert first.read_text(encoding="utf-8") == text
         assert first.stat().st_ino == bak.st_ino
+
+    def test_a_copy_swapped_after_the_check_is_not_reused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """中身と権限を確かめた写しの名前が、書き切る間に別のファイルへ替わったら使い回さない
+
+        名前で開き直すと、確かめていない物を前の版で開ける写しとして案内する（#652 の CodeRabbit
+        の講評）
+        """
+        if sys.platform == "win32":
+            pytest.skip(
+                "Windows は確かめた手を開いている間、その名前を別のファイルで置き換えられない"
+            )
+        path = tmp_path / "作品.sme"
+        text = _written(path, FORMAT_VERSION - 1)
+        first = keep_pre_upgrade_copy(path, writing=NEWEST_FORMAT_VERSION)
+        assert first is not None
+        decoy = tmp_path / "囮.txt"
+        decoy.write_text("確かめていない中身", encoding="utf-8")
+        real_no_wider = atomic._no_wider
+        swapped: list[bool] = []
+
+        def swapping(reader: BinaryIO, origin: Any) -> bool:
+            # 確かめた手を開いたまま名前だけを囮へ替える
+            fine = real_no_wider(reader, origin)
+            if not swapped:
+                swapped.append(True)
+                decoy.replace(first)
+            return fine
+
+        monkeypatch.setattr(atomic, "_no_wider", swapping)
+        placed = keep_pre_upgrade_copy(path, writing=NEWEST_FORMAT_VERSION)
+        assert swapped
+        assert placed is not None and placed != first
+        assert placed.read_text(encoding="utf-8") == text
+
+    def test_a_link_target_swapped_for_a_link_after_resolving_is_not_followed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """画面の普通の保存で、解いた行き先の名前が別のリンクに替わっても辿り直さない
+
+        辿ると、権限を決めたのとは別のフォルダの作品を写し、同じフォルダの写しとして元の権限の
+        まま置く（#652 の CodeRabbit の講評）
+        """
+        if sys.platform == "win32":
+            pytest.skip("POSIX の権限の話")
+        hidden = tmp_path / "閉じた所"
+        hidden.mkdir()
+        secret = hidden / "秘密.sme"
+        secret.write_text(
+            json.dumps({"format": "sashimono-project", "version": 1, "marker": "秘密"}),
+            encoding="utf-8",
+        )
+        secret.chmod(0o644)
+        real = tmp_path / "本物.sme"
+        _written(real, FORMAT_VERSION - 1)
+        real.chmod(0o644)
+        link = tmp_path / "作品.sme"
+        link.symlink_to(real)
+        real_resolve = serialize.resolve_link
+
+        def then_swapped(found: Path, **options: Any) -> Path:
+            target = real_resolve(found, **options)
+            if found == link:
+                target.unlink()
+                target.symlink_to(secret)
+            return target
+
+        monkeypatch.setattr(serialize, "resolve_link", then_swapped)
+        with pytest.raises(OSError):
+            keep_pre_upgrade_copy(link, link, writing=NEWEST_FORMAT_VERSION)
+        for placed in tmp_path.glob("作品.*"):
+            if placed != link:
+                assert "秘密" not in placed.read_text(encoding="utf-8")
+
+    def test_a_new_copy_does_not_keep_an_acl_from_its_folder(self, tmp_path: Path) -> None:
+        """置き場が受け継がせる ACL（macOS の継承の許し・Linux の既定の ACL）を新しい写しから外す
+
+        外さないと、写しは作った時から置き場の許しを持ち、元の作品を読めない人にも読める写しに
+        なる（#652 の CodeRabbit の講評）
+        """
+        import shutil
+        import subprocess
+
+        if sys.platform == "win32":
+            pytest.skip("Windows の許しは DACL で写す")
+        place = tmp_path / "置き場"
+        place.mkdir()
+        if sys.platform == "darwin":
+            command = ["chmod", "+a", "everyone allow read,write,file_inherit", str(place)]
+        else:
+            if shutil.which("setfacl") is None:
+                pytest.skip("setfacl が無い")
+            command = ["setfacl", "-d", "-m", "u:nobody:rw", str(place)]
+        done = subprocess.run(command, capture_output=True, text=True, check=False)
+        if done.returncode != 0:
+            pytest.skip(f"ACL を付けられない: {done.stderr}")
+        probe = place / "試し.txt"
+        probe.write_text("", encoding="utf-8")
+        with probe.open("rb") as reader:
+            if not native.safe_io_has_acl(reader.fileno()):
+                pytest.skip("置き場の ACL が受け継がれない")
+        probe.unlink()
+        path = place / "作品.sme"
+        text = _written(path, FORMAT_VERSION - 1)
+        path.chmod(0o600)
+        copy = keep_pre_upgrade_copy(path, writing=NEWEST_FORMAT_VERSION)
+        assert copy is not None and copy.read_text(encoding="utf-8") == text
+        with copy.open("rb") as reader:
+            assert not native.safe_io_has_acl(reader.fileno())
+        assert stat.S_IMODE(copy.stat().st_mode) == 0o600
 
     def test_a_copy_with_an_extra_acl_is_not_reused(self, tmp_path: Path) -> None:
         """同じ中身と権限でも、権限の数字の外の許し（macOS の拡張の ACL・Linux の POSIX ACL）が

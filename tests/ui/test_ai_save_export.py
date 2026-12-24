@@ -782,6 +782,68 @@ class TestTheTargetChangingAfterApproval:
         assert left[0].name in note
         assert json.loads(project_file.read_text(encoding="utf-8"))["version"] == FORMAT_VERSION
 
+    def test_a_save_without_a_previous_file_does_not_rotate_backups(
+        self, window: MainWindow, folder: Path
+    ) -> None:
+        """前の作品が無い（控えを作らなかった）保存では、古い控えを入れ替えない
+
+        控えを書いたかを見ずに入れ替えると、新しい控えが無いまま、世代数を超えた古い控えを 1 本
+        消す（#652 の CodeRabbit の指摘）
+        """
+        from sashimono.core.io.recovery import backup_folder
+
+        project_file = folder / "作品.sme"
+        save_project(window._document.project, project_file)
+        window._preferences = replace(window._preferences, backup=True, backup_generations=5)
+        for _round in range(3):
+            window._back_up(project_file)
+        shelf = backup_folder(project_file, state_root_for(window._preferences))
+        before = sorted(shelf.glob(f"*{SUFFIX}"))
+        assert len(before) == 3
+        project_file.unlink()
+        window._preferences = replace(window._preferences, backup_generations=1)
+        window._write_project_file(project_file)
+        assert sorted(shelf.glob(f"*{SUFFIX}")) == before
+
+    def test_a_save_through_a_link_rotates_the_shelf_it_wrote_to(
+        self, window: MainWindow, folder: Path
+    ) -> None:
+        """リンクの名前で保存したら、控えを書いた棚（行き先から決めた棚）の古い控えを入れ替える
+
+        置けた後に書く先から棚を決め直すと、本体の保存でリンクがファイルに替わった後の別の棚を
+        入れ替え、今回足した棚は詰まらず、足していない棚の古い控えを消す
+        （#652 の CodeRabbit の指摘）
+        """
+        from sashimono.core.io.recovery import backup_folder
+
+        root = state_root_for(window._preferences)
+        window._preferences = replace(window._preferences, backup=True, backup_generations=5)
+        link = folder / "作品.sme"
+        # リンクがファイルに替わった後の棚に、世代数を超える控えを置いておく
+        save_project(window._document.project, link)
+        window._back_up(link)
+        window._back_up(link)
+        plain_shelf = backup_folder(link, root)
+        plain = sorted(plain_shelf.glob(f"*{SUFFIX}"))
+        link.unlink()
+        real = folder / "本物.sme"
+        save_project(window._document.project, real)
+        try:
+            link.symlink_to(real)
+        except OSError as exc:
+            pytest.skip(f"リンクを作れない: {exc}")
+        window._back_up(link)
+        written_shelf = backup_folder(link, root)
+        assert written_shelf != plain_shelf
+        first = sorted(written_shelf.glob(f"*{SUFFIX}"))
+        assert len(first) == 1
+        window._preferences = replace(window._preferences, backup_generations=1)
+        window._write_project_file(link)
+        assert not link.is_symlink()
+        after = sorted(written_shelf.glob(f"*{SUFFIX}"))
+        assert len(after) == 1 and after != first
+        assert sorted(plain_shelf.glob(f"*{SUFFIX}")) == plain
+
     def test_a_refused_screen_save_keeps_the_oldest_backup(
         self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
