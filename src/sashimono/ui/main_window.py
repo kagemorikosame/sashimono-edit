@@ -3989,7 +3989,9 @@ class MainWindow(QMainWindow):
             # 棚の身元も覚え、置けた後に同じ棚かを照らしてから入れ替える（:func:`trim_backups`）
             # 身元は控えを置いた手で見た物（:func:`backup_with_shelf`） 置いた後に名前で親を
             # 見ると、その間に替えられた控えの無い棚を覚える（#652 の CodeRabbit の講評）
-            if backed is not None and made is not None:
+            # 一番新しい控えを使い回した（足していない）時は入れ替えない 入れ替えると、保存が
+            # 済んだだけで世代の総数が減る（#652 の CodeRabbit の講評）
+            if backed is not None and made is not None and made.added:
                 backed.append(made.shelf)
             return note
         return note + self._backups_settled(stuck)

@@ -76,10 +76,13 @@ class Folder:
     名前はフォルダの中の 1 つの名前だけ 区切りを含む名前は ``ValueError``
     """
 
-    def __init__(self, path: Path, handle: int) -> None:
+    def __init__(self, path: Path, handle: int, *, steady: bool = False) -> None:
         #: 開いたときの場所
         self.path = path
         self._handle = handle
+        #: 開いている間、このフォルダと上のフォルダの改名と削除を断る手か（Windows で押さえた手）
+        #: Linux と macOS は手を基準に書くので、改名されても書く先は変わらない（常に偽）
+        self.steady = steady
         #: 開いたスレッド :func:`folder_of` はほかのスレッドの手を貸さない（下の説明）
         self._thread = threading.get_ident()
         #: 閉じたら偽 閉じた手の番号は、次に開いた別の物に使い回される
@@ -128,6 +131,14 @@ class Folder:
     def unlink(self, name: str) -> None:
         """``name`` を消す 無ければ ``FileNotFoundError``"""
         native.safe_io_unlink(self._handle, str(self.path), name)
+
+    def remove_empty(self, name: str, identity: tuple[int, int]) -> bool:
+        """中の空のフォルダ ``name`` を、身元（:meth:`identity` と同じ形）が ``identity`` なら消す
+
+        消せたら真 違う物なら消さずに偽 名前で照らしてから名前で消すと、その間に替えられた別の
+        空のフォルダを消す（:func:`sashimono.native.safe_io_remove_empty_folder`）
+        """
+        return native.safe_io_remove_empty_folder(self._handle, str(self.path), name, identity)
 
     def names(self) -> list[str]:
         """中の名前を、開いたフォルダから並べる 並べられなければ ``OSError``
@@ -179,7 +190,7 @@ class PinnedFolder(Folder):
     """開いたまま持っているフォルダ :func:`pin_folder` が渡す"""
 
     def __init__(self, path: Path, handle: int, real: Path | None) -> None:
-        super().__init__(path, handle)
+        super().__init__(path, handle, steady=sys.platform == "win32")
         self._real = real
 
     def verify(self) -> None:
@@ -223,25 +234,37 @@ def pin_folder(path: Path) -> Iterator[PinnedFolder]:
 
 
 @contextlib.contextmanager
-def folder_of(path: Path) -> Iterator[Folder]:
+def folder_of(path: Path, *, steady: bool = False) -> Iterator[Folder]:
     """``path`` のフォルダの手を渡す 押さえていればその手を、無ければ開いて抜けるときに閉じる
 
     書く側は、名前で書かずにここで受け取った手を通して書く 押さえた手を通さないと、
     Linux と macOS では、押さえている間に差し替えられた先へ書く
+
+    ``steady`` を真にすると、Windows では開いている間このフォルダと上のフォルダの改名と削除を
+    断る手で開く（:func:`pin_folder` と同じ開き方 リンクの照らしはしない） Windows の手は名前で
+    作る・消す・並べるので、改名を止めないと、途中で差し替えた先を消す（控えの棚の整理
+    #652 の CodeRabbit の指摘） Linux と macOS は手を基準にするので今までどおり開く
     """
     path = Path(path)
     key = _key(path)
     thread = threading.get_ident()
+    hold = steady and sys.platform == "win32"
     for folder in reversed(_OPEN.get()):
         # 閉じた手とほかのスレッドの手は使わない スレッドが中身を引き継ぐ Python（3.14 の
         # 引き継ぐ設定など）では、押さえた手が子のスレッドに見え、親が閉じた後も使われうる
         # 閉じた番号は別のファイルやフォルダに使い回されるので、そこを書く先と取り違える
-        if folder._open and folder._thread == thread and _key(folder.path) == key:
+        # 改名を断る手を求められたら、改名を止めない手は使い回さない
+        if (
+            folder._open
+            and folder._thread == thread
+            and _key(folder.path) == key
+            and (folder.steady or not hold)
+        ):
             yield folder
             return
-    handle = native.safe_io_open_folder(str(path), False)
+    handle = native.safe_io_open_folder(str(path), hold)
     try:
-        opened = Folder(path, handle)
+        opened = Folder(path, handle, steady=hold)
         token = _OPEN.set((*_OPEN.get(), opened))
         try:
             yield opened

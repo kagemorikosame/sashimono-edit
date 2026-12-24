@@ -548,6 +548,42 @@ mod os {
         Ok(())
     }
 
+    /// 開いたフォルダ `handle` の中の空のフォルダ `name` を、身元が `expected` の時だけ消す
+    /// 消せたら真 違う物なら消さずに偽
+    ///
+    /// 名前で照らしてから消すと、その間に同じ名前へ替えられた別の空のフォルダを消す 名前に今
+    /// ある物を自分だけが知る名前へ 1 度に移してから照らし、違えば元の名前へ戻す（元の名前に
+    /// 先に何か置かれていれば戻さずに残す 消しはしない）
+    pub fn remove_empty_folder(
+        handle: Handle,
+        _folder: &Path,
+        name: &OsStr,
+        expected: (u64, u64),
+    ) -> io::Result<bool> {
+        let folder = descriptor(handle)?;
+        let name = c_text(name)?;
+        let hidden = c_text(OsStr::new(&format!(".sashimono-{}.emptied", unique())))?;
+        // SAFETY: どちらの名前も NUL で終わる 移す先は自分だけが知る名前なので何も上書きしない
+        check(unsafe { libc::renameat(folder, name.as_ptr(), folder, hidden.as_ptr()) })?;
+        #[allow(clippy::unnecessary_cast)] // 型の幅は OS ごとに違う
+        let matched = status_at(folder, &hidden, libc::AT_SYMLINK_NOFOLLOW).is_ok_and(|found| {
+            found.st_mode & libc::S_IFMT == libc::S_IFDIR
+                && (found.st_dev as u64, found.st_ino as u64) == expected
+        });
+        if matched {
+            // SAFETY: hidden は NUL で終わる 空でなければ断られる
+            if unsafe { libc::unlinkat(folder, hidden.as_ptr(), libc::AT_REMOVEDIR) } == 0 {
+                return Ok(true);
+            }
+            let error = io::Error::last_os_error();
+            // 戻せなくても中身は隠れた名前のまま残る（消さない）
+            let _ = rename_new(folder, &hidden, folder, &name);
+            return Err(error);
+        }
+        let _ = rename_new(folder, &hidden, folder, &name);
+        Ok(false)
+    }
+
     /// フォルダが、中に作る物へ受け継がせる ACL（Linux の既定の ACL）を持つか
     /// macOS は継承の許しも [`acl_of`] が見る許しの 1 つなので、ここでは見ない
     #[cfg(target_os = "linux")]
@@ -1640,6 +1676,54 @@ mod os {
         Err(io::Error::from(io::ErrorKind::Unsupported))
     }
 
+    /// フォルダ `folder` の中の空のフォルダ `name` を、身元が `expected` の時だけ消す 消せたら真
+    ///
+    /// 消す印は開いた物そのものに付ける 名前で照らしてから名前で消すと、その間に替えられた
+    /// 別の空のフォルダを消す リンク（ジャンクション）は辿らずにリンクそのものを開くので、
+    /// 身元が合わず消さない
+    pub fn remove_empty_folder(
+        _handle: Handle,
+        folder: &Path,
+        name: &OsStr,
+        expected: (u64, u64),
+    ) -> io::Result<bool> {
+        let handle = open(
+            &folder.join(name),
+            DELETE | FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+        )?;
+        let result = information(handle).and_then(|found| {
+            let directory = found.attributes & FILE_ATTRIBUTE_DIRECTORY != 0
+                && found.attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0;
+            let identity = (
+                u64::from(found.volume),
+                (u64::from(found.index_high) << 32) | u64::from(found.index_low),
+            );
+            if !directory || identity != expected {
+                return Ok(false);
+            }
+            let disposition = FileDisposition { delete: 1 };
+            // SAFETY: 自分で開いたハンドルへ、大きさを合わせた構造体を渡す 空でなければ断られる
+            let marked = unsafe {
+                SetFileInformationByHandle(
+                    handle,
+                    FILE_DISPOSITION_INFO_CLASS,
+                    (&raw const disposition).cast(),
+                    size_of::<FileDisposition>() as u32,
+                ) != 0
+            };
+            if marked {
+                Ok(true)
+            } else {
+                Err(io::Error::last_os_error())
+            }
+        });
+        close(handle);
+        result
+    }
+
     /// 仮のフォルダは作らないので、権限を整える物も無い
     pub fn narrow_shelter(
         _handle: Handle,
@@ -2129,6 +2213,21 @@ fn safe_io_remove_shelter(
         .map_err(|error| os_error(error, &folder.join(&shelter)))
 }
 
+/// フォルダの中の空のフォルダ `name` を、身元（[`safe_io_folder_identity`] と同じ値）が
+/// `expected` の時だけ消す 消せたら真 違う物なら消さずに偽
+#[pyfunction]
+fn safe_io_remove_empty_folder(
+    py: Python<'_>,
+    handle: Handle,
+    folder: PathBuf,
+    name: OsString,
+    expected: (u64, u64),
+) -> PyResult<bool> {
+    checked(&name)?;
+    py.detach(|| os::remove_empty_folder(handle, &folder, &name, expected))
+        .map_err(|error| os_error(error, &folder.join(&name)))
+}
+
 /// 前に見た身元（`device` と `inode`）の仮のフォルダ `shelter` の権限を `mode` にする（Linux と
 /// macOS） 見た後に名前をリンクや別のフォルダへ替えられたら、替えた先を変えずに断る 試験で
 /// 見てから当てるまでの間の差し替えを決まった順で作るために出す
@@ -2303,6 +2402,7 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(safe_io_has_acl, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_create_private, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_remove_shelter, module)?)?;
+    module.add_function(wrap_pyfunction!(safe_io_remove_empty_folder, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_narrow_shelter, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_rename, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_unlink, module)?)?;
