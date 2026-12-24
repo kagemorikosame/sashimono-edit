@@ -138,6 +138,10 @@ class _Local:
     #: 描くシーンのクリップが置く場面 → 置くクリップ → タイムラインの深さから足す段の数
     #: （1 枚の絵にまとめるグループ制御の中なら、まとめる段の数だけ深い）
     placements: dict[SceneId, dict[ClipId, int]]
+    #: 列を走らせるクリップ → その下に先に描かれ、時間の重なる絵のクリップ（背景の組 描く順）
+    #: 欄の Lua は下に描いた絵（frm）を読むので、背景の組が替われば同じ列でも別の入力になる
+    #: （PR #649 の 23 回目のレビュー） 割った片は割った元の ID で、片の分を合わせる
+    backdrops: dict[ClipId, tuple[ClipId, ...]] = field(default_factory=dict)
 
 
 def _keys(
@@ -342,13 +346,76 @@ def _scan(
             at = bisect_right(starts, frame) - 1
             if at >= 0 and frame < groups[at][1]:
                 walk.frame(tracks, frame, 0)
-    return walk.local
+    local = walk.local
+    local.backdrops = _backdrops(project, tracks, {run[5] for run in local.runs}, canonical)
+    return local
+
+
+def _backdrops(
+    project: Project,
+    tracks: list[Track],
+    targets: set[ClipId],
+    canonical: Callable[[ClipId], ClipId],
+) -> dict[ClipId, tuple[ClipId, ...]]:
+    """``targets`` のクリップごとの背景の組 下のトラック（先に描く）で時間の重なる絵のクリップ
+
+    クリップごとに 1 度だけ作る（フレームごとに作ると重い） 絵を持たないクリップ
+    （グループ制御・場面切り替え・フィルタ）は素材ではないので入れない
+    """
+    if not targets:
+        return {}
+    spans: dict[ClipId, list[tuple[int, int, int]]] = {}
+    pictures: list[tuple[int, int, int, int, ClipId]] = []
+    for index, track in enumerate(tracks):
+        for clip in track.clips:
+            if not project.draws_clip(track, clip):
+                continue
+            owner = canonical(clip.id)
+            span = (index, clip.timeline_start, clip.timeline_end)
+            if owner in targets:
+                spans.setdefault(owner, []).append(span)
+            if not (clip.is_group or clip.is_transition or clip.is_filter):
+                pictures.append((index, clip.timeline_start, clip.timeline_end, 0, owner))
+    pictures.sort()
+    found: dict[ClipId, tuple[ClipId, ...]] = {}
+    for target, own in spans.items():
+        seen: dict[ClipId, None] = {}
+        for index, start, end, _, owner in pictures:
+            if owner == target or owner in seen:
+                continue
+            if any(index < at and start < stop and begin < end for at, begin, stop in own):
+                seen[owner] = None
+        found[target] = tuple(seen)
+    return found
+
+
+def _grows(before: tuple[ClipId, ...], after: tuple[ClipId, ...]) -> bool:
+    """背景の組が ``before`` から増えたか、残った物の順が替わったか 減るだけなら増えていない
+
+    減るだけ（下のクリップを消す・欄のクリップを縮める）は読む素材が増えないので通す
+    """
+    known = set(before)
+    if any(owner not in known for owner in after):
+        return True
+    kept = set(after)
+    return [owner for owner in before if owner in kept] != list(after)
+
+
+#: 作品の中の走る所の見え方 （走る所ごとの道の数, 走る所ごとの背景の組）
+_RunView = tuple[Counter[_RunKey], dict[_RunKey, tuple[ClipId, ...]]]
 
 
 def _run_counts(
     project: Project, canonical: Callable[[ClipId], ClipId] = lambda clip: clip
 ) -> Counter[_RunKey]:
-    """作品の中で欄の Lua が走る所ごとの、描く側がそこを走らせる道の数
+    """作品の中で欄の Lua が走る所ごとの、描く側がそこを走らせる道の数（:func:`_run_view`）"""
+    return _run_view(project, canonical)[0]
+
+
+def _run_view(
+    project: Project, canonical: Callable[[ClipId], ClipId] = lambda clip: clip
+) -> _RunView:
+    """作品の中で欄の Lua が走る所ごとの、描く側がそこを走らせる道の数と背景の組
 
     根は本編と、開いて見られる場面（場面を開くと、その場面を根にして深さ 0 から描く）
     深さは描く側と同じ値（:data:`MAX_SCENE_DEPTH`）と同じ数え方 シーンと 1 枚にまとめる
@@ -384,7 +451,8 @@ def _run_counts(
                 for extra in owners.values():
                     if depth + extra < MAX_SCENE_DEPTH:
                         layers.setdefault(depth + extra + 1, Counter())[scene] += ways
-    return counts
+    backdrops = {run: scans[run[0]].backdrops.get(run[5], ()) for run in counts}
+    return counts, backdrops
 
 
 def _canonical(pieces: Mapping[ClipId, ClipId]) -> Callable[[ClipId], ClipId]:
@@ -423,17 +491,38 @@ def _increased(
     before: Project,
     after: Project,
     canonical: Callable[[ClipId], ClipId],
-    allowed: Mapping[_RunKey, int] | None = None,
+    allowed: _Allowance | None = None,
 ) -> Counter[_RunKey]:
-    """``after`` で道の数が増えた走る所と、増えた後の数 ``allowed`` の数までは増えても入れない"""
-    earlier = _run_counts(before, canonical)
-    return Counter(
-        {
-            key: ways
-            for key, ways in _run_counts(after, canonical).items()
-            if ways > earlier[key] and (allowed is None or ways > allowed.get(key, 0))
-        }
-    )
+    """``after`` で新しく走る所と、その道の数（:func:`_compared`）"""
+    return _compared(_run_view(before, canonical), _run_view(after, canonical), allowed)
+
+
+#: 人が置いた走る所 （走る所ごとの道の数の一番多い物, 走る所ごとの見た背景の組）
+_Allowance = tuple[Mapping[_RunKey, int], Mapping[_RunKey, set[tuple[ClipId, ...]]]]
+
+
+def _compared(
+    earlier: _RunView, later: _RunView, allowed: _Allowance | None = None
+) -> Counter[_RunKey]:
+    """``later`` で道の数が増えたか、背景の組が増えた・順が替わった走る所と、その道の数
+
+    ``allowed`` に入る物（人が置いた数までで、人の段で見た背景の組から増えていない）は入れない
+    """
+    counts, backdrops = earlier
+    found: Counter[_RunKey] = Counter()
+    for key, ways in later[0].items():
+        backdrop = later[1].get(key, ())
+        grown = ways > counts[key] or _grows(backdrops.get(key, ()), backdrop)
+        if not grown:
+            continue
+        if (
+            allowed is not None
+            and ways <= allowed[0].get(key, 0)
+            and any(not _grows(seen, backdrop) for seen in allowed[1].get(key, ()))
+        ):
+            continue
+        found[key] = ways
+    return found
 
 
 def _sources(runs: Iterable[_RunKey]) -> set[str]:
@@ -534,7 +623,7 @@ class FieldLuaGuard:
             return
         placed = field_lua_sources(target) - field_lua_sources(project) - ledger.sources
         started = _sources(
-            _increased(project, target, _canonical(ledger.lineage), allowed=ledger.runs)
+            _increased(project, target, _canonical(ledger.lineage), allowed=ledger.allowance())
         )
         if (placed or started) and not self._host.allows_field_lua:
             raise ToolError(self._host.field_lua_refusal)
@@ -546,10 +635,21 @@ class FieldLuaGuard:
         return getattr(self._host, name)
 
 
-#: 人の段の前後を覚えておく数の上限 守りが呼ばれるまで溜め、呼ばれた時にまとめて数える
-#: 越えたら古い方の 2 段を 1 段にまとめる（:meth:`_Ledger.take`） 上限を置かないと、AI を
-#: 呼ばずに長く編集する間に古い作品を抱え続ける
+#: 人の段の前後を溜めておく数の上限 守りが呼ばれるまで溜め、呼ばれた時にまとめて数える
+#: 越えたら古い段からその場で数えて人の物へ畳む（捨てると人の物が減り、人の欄を AI が消した
+#: 段を取り消せなくなる） 上限を置かないと、AI を呼ばずに長く編集する間に古い作品を抱え続ける
 KEEP_STEPS = 200
+
+
+@dataclass(slots=True)
+class _Credit:
+    """人の段 1 つが人の物へ足した分（:class:`_Ledger`）"""
+
+    #: 段の番号（:meth:`Document.watch_steps`） 戻された段の分を後で外すのに使う
+    serial: int
+    runs: Counter[_RunKey]
+    backdrops: dict[_RunKey, tuple[ClipId, ...]]
+    sources: set[str]
 
 
 @dataclass(slots=True)
@@ -562,7 +662,9 @@ class _Ledger:
     すると、人が名前を変えただけで前に許して AI が置いた物まで人の物になる（PR #649 の 21 回目の
     レビュー） 人の取り消し・やり直しは段を積まないので、人が履歴から AI の物を戻しても人の物に
     ならない 前に見た作品と比べると、戻した後の人の別の編集でまとめて人の物になる（22 回目）
-    守りが自分で当てた段も印によらず数えない（CLI は打った人の印で当てる）
+    守りが自分で当てた段も印によらず数えない（CLI は打った人の印で当てる） 途中で落ちて
+    段ごと戻されたまとめ（:meth:`Document.checkpoint`）の中の段の分は外す（23 回目） 戻された
+    段の作品は履歴に残らないので、人の物に残すと、その本文を戻す AI の取り消しが通る
 
     守りが最初に見た作品は前が無いので、中の物をすべて人の物にする 作品のファイルを開くのは
     利用者で、中にある欄の Lua は取り込んだ台本と同じく利用者の物として走る 作品を開き直した
@@ -572,47 +674,83 @@ class _Ledger:
     #: AI の道具が当てた編集で割った片と割った元（:func:`noting_pieces`） 取り消し・やり直しで
     #: 戻る作品の片を、割った元へ戻して比べるのに使う ID は振り直さないので持ち続けてよい
     lineage: dict[ClipId, ClipId] = field(default_factory=dict)
-    #: 人の段が増やした走る所ごとの、増やした後の道の数の一番多い物
-    runs: Counter[_RunKey] = field(default_factory=Counter)
-    #: 人の段が足した本文と、人の段が増やした走る所の本文（前から作品にあった物も）
-    #: 本文だけを足した物で見ると、人が切ってあった AI の欄を入れた後、AI がその欄を消して
-    #: 取り消すと、戻る本文を新しい本文と見て断る
-    sources: set[str] = field(default_factory=set)
-    #: まだ数えていない人の段の前後
-    pending: list[tuple[Project, Project]] = field(default_factory=list)
+    #: 人の段ごとの足した分 何も足さなかった段は持たない
+    credits: list[_Credit] = field(default_factory=list)
+    #: まだ数えていない人の段（番号, 前, 後）
+    pending: list[tuple[int, Project, Project]] = field(default_factory=list)
     #: 守りが当てている間か（:meth:`applying`）
     busy: bool = False
 
-    def take(self, before: Project, after: Project) -> None:
-        """人の段の前後を足す まとめて数えるのは守りが呼ばれた時（人の手ごとに数えると重い）"""
-        self.pending.append((before, after))
-        if len(self.pending) > KEEP_STEPS:
-            (first, joint), (start, last) = self.pending[0], self.pending[1]
-            # 続いた 2 段だけをまとめる 間に取り消しを挟んだ段をまとめると、取り消しで戻った
-            # 物まで人の段の差に入る 続いていなければ古い方を捨てる（人の物が減るだけで、
-            # 断る側へ寄る）
-            self.pending[:2] = [(first, last)] if joint is start else [self.pending[1]]
+    @property
+    def runs(self) -> Counter[_RunKey]:
+        """人の段が増やした走る所ごとの、増やした後の道の数の一番多い物"""
+        found: Counter[_RunKey] = Counter()
+        for credit in self.credits:
+            for key, ways in credit.runs.items():
+                found[key] = max(found[key], ways)
+        return found
+
+    @property
+    def backdrops(self) -> dict[_RunKey, set[tuple[ClipId, ...]]]:
+        """人の段で走る所が見た背景の組"""
+        found: dict[_RunKey, set[tuple[ClipId, ...]]] = {}
+        for credit in self.credits:
+            for key, backdrop in credit.backdrops.items():
+                found.setdefault(key, set()).add(backdrop)
+        return found
+
+    @property
+    def sources(self) -> set[str]:
+        """人の段が足した本文と、人の段が増やした走る所の本文（前から作品にあった物も）
+
+        本文だけを足した物で見ると、人が切ってあった AI の欄を入れた後、AI がその欄を消して
+        取り消すと、戻る本文を新しい本文と見て断る
+        """
+        return {source for credit in self.credits for source in credit.sources}
+
+    def allowance(self) -> _Allowance:
+        return self.runs, self.backdrops
+
+    def stepped(
+        self, serial: int, before: Project, after: Project, by: Author, replaced: bool
+    ) -> None:
+        """文書が積んだ段（:meth:`Document.watch_steps`） 人の段だけを溜める"""
+        # 守りが当てている段と、AI の段（画面の AI・外の AI）は人の物にしない
+        if self.busy or by is not Author.PERSON:
+            return
+        if replaced:
+            self.pending.clear()
+            self.everything(after, serial)
+            return
+        # まとめて数えるのは守りが呼ばれた時（人の手ごとに数えると重い）
+        self.pending.append((serial, before, after))
+        while len(self.pending) > KEEP_STEPS:
+            self._count(*self.pending.pop(0))
+
+    def rolled_back(self, since: int) -> None:
+        """番号 ``since`` より後の段が戻された その段の分を外す"""
+        self.pending = [step for step in self.pending if step[0] <= since]
+        self.credits = [credit for credit in self.credits if credit.serial <= since]
 
     def settle(self) -> None:
-        """溜めた人の段の前後を比べて、増えた走る所と本文を人の物へ足す"""
-        if not self.pending:
-            return
-        canonical = _canonical(self.lineage)
+        """溜めた人の段の前後を 1 段ずつ比べて、増えた走る所と本文を人の物へ足す"""
         steps, self.pending = self.pending, []
-        for before, after in steps:
-            grown = _increased(before, after, canonical)
-            for key, ways in grown.items():
-                if ways > self.runs[key]:
-                    self.runs[key] = ways
-            self.sources |= _sources(grown)
-            self.sources |= field_lua_sources(after) - field_lua_sources(before)
+        for step in steps:
+            self._count(*step)
 
-    def everything(self, project: Project) -> None:
+    def _count(self, serial: int, before: Project, after: Project) -> None:
+        canonical = _canonical(self.lineage)
+        later = _run_view(after, canonical)
+        grown = _compared(_run_view(before, canonical), later)
+        sources = _sources(grown) | (field_lua_sources(after) - field_lua_sources(before))
+        if grown or sources:
+            backdrops = {key: later[1].get(key, ()) for key in grown}
+            self.credits.append(_Credit(serial, grown, backdrops, sources))
+
+    def everything(self, project: Project, serial: int = 0) -> None:
         """``project`` の中の物をすべて人の物にする（最初に見た作品・開き直した作品）"""
-        for key, ways in _run_counts(project, _canonical(self.lineage)).items():
-            if ways > self.runs[key]:
-                self.runs[key] = ways
-        self.sources |= field_lua_sources(project)
+        counts, backdrops = _run_view(project, _canonical(self.lineage))
+        self.credits.append(_Credit(serial, counts, dict(backdrops), field_lua_sources(project)))
 
     @contextmanager
     def applying(self) -> Iterator[None]:
@@ -632,20 +770,8 @@ def _observed(document: Document) -> _Ledger:
     ledger = _LEDGERS.get(document)
     if ledger is None:
         ledger = _LEDGERS[document] = _Ledger()
-        ledger.everything(document.project)
-        held = ledger
-
-        def watch(before: Project, after: Project, by: Author, replaced: bool) -> None:
-            # 守りが当てている段と、AI の段（画面の AI・外の AI）は人の物にしない
-            if held.busy or by is not Author.PERSON:
-                return
-            if replaced:
-                held.pending.clear()
-                held.everything(after)
-                return
-            held.take(before, after)
-
-        document.watch_steps(watch)
+        ledger.everything(document.project, document.step_serial)
+        document.watch_steps(ledger)
     ledger.settle()
     return ledger
 

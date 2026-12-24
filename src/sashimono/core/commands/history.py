@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+from typing import Protocol
 
 from sashimono.core.commands.base import Command
 from sashimono.core.i18n import fill_later, tr_later
@@ -47,8 +48,16 @@ class Author(Enum):
     EXTERNAL = "external"
 
 
-#: :meth:`Document.watch_steps` が呼ぶ物 （変える前, 変えた後, 誰の段か, 作品を差し替えたか）
-StepWatcher = Callable[[Project, Project, Author, bool], None]
+class StepWatcher(Protocol):
+    """:meth:`Document.watch_steps` へ渡す物"""
+
+    def stepped(
+        self, serial: int, before: Project, after: Project, by: Author, replaced: bool
+    ) -> None:
+        """段を積んだ 番号・変える前・変えた後・誰の段か・作品を差し替えたか"""
+
+    def rolled_back(self, since: int) -> None:
+        """途中で落ちたまとめが作品を戻した 番号 ``since`` より後の段は無かった事になった"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,6 +104,8 @@ class Document:
         self._listeners: list[Callable[[Project], None]] = []
         #: 積んだ段ごとに前後と誰の段かを受け取る物（:meth:`watch_steps`）
         self._step_watchers: list[StepWatcher] = []
+        #: 最後に渡した段の番号（:attr:`step_serial`）
+        self._step_serial = 0
         self._checkpoint_depth = 0
         self._checkpoint_label = ""
         self._checkpoint_before: Project | None = None
@@ -189,7 +200,9 @@ class Document:
         return unsubscribe
 
     def watch_steps(self, watcher: StepWatcher) -> Callable[[], None]:
-        """コマンドで作品を変えるたびに、変える前と後の作品・誰の段か・作品を差し替えたかを渡す
+        """コマンドで作品を変えるたびに、段の番号・変える前と後の作品・誰の段か・作品を差し替えたかを
+        渡す（:meth:`StepWatcher.stepped`） 途中で落ちたまとめが作品を戻した時は、まとめを始めた
+        時の番号を渡す（:meth:`StepWatcher.rolled_back`） 戻された段の作品は履歴に残らない
 
         取り消し・やり直しでは呼ばない（新しい段を積まない 前の段の形へ戻るだけ） 作品を
         差し替えた時（:meth:`reset`）は人の段として、差し替えたと添えて渡す
@@ -206,9 +219,19 @@ class Document:
 
         return unwatch
 
+    @property
+    def step_serial(self) -> int:
+        """最後に :meth:`watch_steps` へ渡した段の番号 まだ無ければ 0"""
+        return self._step_serial
+
     def _tell_step(self, before: Project, after: Project, by: Author, *, replaced: bool) -> None:
+        self._step_serial += 1
         for watcher in list(self._step_watchers):
-            watcher(before, after, by, replaced)
+            watcher.stepped(self._step_serial, before, after, by, replaced)
+
+    def _tell_rollback(self, since: int) -> None:
+        for watcher in list(self._step_watchers):
+            watcher.rolled_back(since)
 
     def execute(self, command: Command, *, by: Author | None = None) -> Project:
         """コマンドを適用し、新しいプロジェクトを返す ``by`` は誰が変えたか
@@ -286,6 +309,7 @@ class Document:
         ``merge`` と ``by`` については :meth:`begin_checkpoint` を参照
         """
         start = self._project
+        serial = self._step_serial
         # 一番外の段なら、始めた時の履歴を覚える 段の途中で別の人の変更を分けると、段を
         # その場で履歴へ積む（_land_other） 断られて形だけ戻すと、戻した後の形に合わない段が残る
         outermost = self._checkpoint_depth == 0
@@ -303,6 +327,10 @@ class Document:
                 self._checkpoint_before = start
             if self._project is not start:
                 self._set_project(start)
+            if self._step_serial != serial:
+                # 戻した段を見ていた物に知らせる 知らせないと、戻した段の前後を人の段として数え、
+                # 履歴に残らない作品の本文まで人の物にする（PR #649 の 23 回目のレビュー）
+                self._tell_rollback(serial)
             raise
         finally:
             self.end_checkpoint()

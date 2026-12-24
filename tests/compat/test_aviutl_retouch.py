@@ -3434,14 +3434,14 @@ class TestReviewedTwentySecond:
     """PR #649 の 22 回目のレビュー"""
 
     def test_a_tangled_uv_cut_is_split_into_convex_pieces_within_the_limit(self) -> None:
-        """凹んだ・辺の交わる UV の切り出しは凸の形に割ってから切る 1 つの形は頂点の上限まで
+        """凹んだ・辺の交わる UV の切り出しは描く側と同じ三角 2 つに割ってから切る 1 つは上限まで
 
         割らずに切ると 11 頂点になり、透明度の反転へ渡す所で上限を越えて描画が止まった
         """
         from sashimono.effects.edges import MASK_PIECES, MASK_POINTS
-        from sashimono.engine.render.renderer import _convex_parts, _cut_polygon
+        from sashimono.engine.render.renderer import _cut_polygon, _drawn_parts
 
-        pieces = [_cut_polygon(part, _TANGLED_EXTENT) for part in _convex_parts(_TANGLED_UV)]
+        pieces = [_cut_polygon(part, _TANGLED_EXTENT) for part, _ in _drawn_parts(_TANGLED_UV)]
         assert len(pieces) <= MASK_PIECES
         assert all(len(piece) <= MASK_POINTS for piece in pieces)
         assert len(_cut_polygon(_TANGLED_UV, _TANGLED_EXTENT)) > MASK_POINTS
@@ -3494,3 +3494,35 @@ class TestReviewedTwentySecond:
         assert pixels[20, 4, :3].min() > 0.99
         assert pixels[20, 4, 3] > 0.99
         assert pixels[8, 8, 3] < 0.01
+
+
+#: 辺の交わる（蝶の形の）UV の四隅 辺が真ん中 (0.5, 0.5) で交わる
+_BOWTIE_UV = ((0.2, 0.25), (0.8, 0.8), (0.85, 0.2), (0.25, 0.75))
+
+
+class TestReviewedTwentyThird:
+    """PR #649 の 23 回目のレビュー"""
+
+    def test_a_bowtie_uv_cut_keeps_its_shape_when_the_crossing_stays_in_range(
+        self, draw: Callable[[Project], np.ndarray], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """辺の交わる UV の切り出しを、交わる点が残るように一部だけ切る → オフスクリーン描画 →
+        透明度の反転 板の中でも描いていない所は白
+
+        切り出しを 1 つの射影で板へ写していたので、交わる点で写せずに形を捨て、板の四隅を
+        範囲にして、描いていない所を黒で不透明にした
+        """
+        coords = ", ".join(f"obj.w * {u}, obj.h * {v}" for u, v in _BOWTIE_UV)
+        image = _drawn_with(
+            draw,
+            monkeypatch,
+            "蝶の形の切り出しを切る",
+            f"obj.drawpoly(-20, -20, 0, 20, -20, 0, 20, 20, 0, -20, 20, 0, {coords})",
+            registry.require("crop").create(left=30),
+            registry.require(OFFSCREEN_KIND).create(),
+            registry.require("flip").create(horizontal=False, alpha=True),
+        )
+        # 板の左の端（切った範囲の外 描いていない所）は白 描いた所は白い絵を反転した黒
+        assert image[140, 182, :3].min() > 250
+        assert image[140, 200, :3].max() < 5
+        assert image[HEIGHT // 2, 20, :3].min() > 250

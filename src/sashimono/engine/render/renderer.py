@@ -650,54 +650,58 @@ def _cut_polygon(
     return points
 
 
+#: 描く側（:data:`~sashimono.engine.gpu.glutil.MAPPED_VERTEX_SHADER` の帯）が板を描く 2 つの三角
+#: （四隅の番号 左上・右上・右下・左下, 板の中の位置 左上が (0, 0) 右下が (1, 1)） 絵の位置
+#: （UV）は三角ごとに板の中の位置へ平らに対応し、板の中の位置が四隅へ射影で写る
+_DRAWN_TRIANGLES: tuple[tuple[tuple[int, int, int], tuple[tuple[float, float], ...]], ...] = (
+    ((3, 2, 0), ((0.0, 1.0), (1.0, 1.0), (0.0, 0.0))),
+    ((2, 0, 1), ((1.0, 1.0), (0.0, 0.0), (1.0, 0.0))),
+)
+#: 板の中の位置の四隅（左上・右上・右下・左下）
+_UNIT_CORNERS = ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0))
+
+
 def _cross(origin: tuple[float, float], a: tuple[float, float], b: tuple[float, float]) -> float:
     return (a[0] - origin[0]) * (b[1] - origin[1]) - (a[1] - origin[1]) * (b[0] - origin[0])
 
 
-def _crossing(
-    a: tuple[float, float],
-    b: tuple[float, float],
-    c: tuple[float, float],
-    d: tuple[float, float],
-) -> tuple[float, float] | None:
-    """辺 ``a``-``b`` と辺 ``c``-``d`` が端でない所で交わる点 交わらなければ ``None``"""
-    first, second = _cross(a, b, c), _cross(a, b, d)
-    third, fourth = _cross(c, d, a), _cross(c, d, b)
-    if first * second >= 0.0 or third * fourth >= 0.0:
-        return None
-    share = first / (first - second)
-    return (c[0] + (d[0] - c[0]) * share, c[1] + (d[1] - c[1]) * share)
+def _on_board(
+    triangle: tuple[tuple[float, float], ...],
+    unit: tuple[tuple[float, float], ...],
+    point: tuple[float, float],
+) -> tuple[float, float]:
+    """絵の位置の三角 ``triangle`` の中の ``point`` が、板の中のどこ（``unit`` の三角の中）に来るか
 
-
-def _convex_parts(
-    cut: tuple[tuple[float, float], ...],
-) -> list[tuple[tuple[float, float], ...]]:
-    """切り出した四角（四隅）を凸の形に分ける 凸ならそのまま 1 つ
-
-    凹んだ四角は凹んだ角から向かいの角への対角線で三角 2 つに、辺の交わる四角（蝶の形）は
-    交わる点で三角 2 つに割る 割らずに範囲で切ると、凹みが範囲の辺と何度も交わって頂点が
-    増え、透明度の反転へ渡す形の頂点の上限（:data:`~sashimono.effects.edges.MASK_POINTS`）を
-    越えて描画が止まる 凸の形の外接で包むと、凹みの所（何も描いていない所）を絵の中と見る
+    描く側は三角ごとに絵の位置を板の中の位置へ平らに割り振る（透視の補正は板の中の位置で
+    平ら） 1 つの射影で写すと、凹んだ・辺の交わる切り出しで写しが壊れ、交わる点の近くで
+    写せなくなる（PR #649 の 23 回目のレビュー）
     """
-    p0, p1, p2, p3 = cut[0], cut[1], cut[2], cut[3]
-    crossed = _crossing(p0, p1, p2, p3)
-    if crossed is not None:
-        return [(crossed, p1, p2), (crossed, p3, p0)]
-    crossed = _crossing(p1, p2, p3, p0)
-    if crossed is not None:
-        return [(crossed, p2, p3), (crossed, p0, p1)]
-    points = (p0, p1, p2, p3)
-    turns = [_cross(points[i - 1], points[i], points[(i + 1) % 4]) for i in range(4)]
-    if all(turn >= 0.0 for turn in turns) or all(turn <= 0.0 for turn in turns):
-        return [points]
-    # 向き（面積の符号）と逆に曲がる角が凹んだ角 辺の交わらない四角では 1 つだけ
-    area = sum(
-        points[i][0] * points[(i + 1) % 4][1] - points[(i + 1) % 4][0] * points[i][1]
-        for i in range(4)
+    a, b, c = triangle
+    whole = _cross(a, b, c)
+    first = _cross(point, b, c) / whole
+    second = _cross(a, point, c) / whole
+    third = 1.0 - first - second
+    return (
+        unit[0][0] * first + unit[1][0] * second + unit[2][0] * third,
+        unit[0][1] * first + unit[1][1] * second + unit[2][1] * third,
     )
-    dent = next(index for index, turn in enumerate(turns) if (turn > 0.0) != (area > 0.0) and turn)
-    a, b, c, d = (points[(dent + step) % 4] for step in range(4))
-    return [(a, b, c), (a, c, d)]
+
+
+def _drawn_parts(
+    cut: tuple[tuple[float, float], ...],
+) -> list[tuple[tuple[tuple[float, float], ...], tuple[tuple[float, float], ...]]]:
+    """切り出した四隅（絵の位置）を、描く側が描く 2 つの三角に分ける（絵の位置の三角, 板の三角）
+
+    形がどうでも（凹んだ四角・辺の交わる四角でも）描く側はこの 2 つの三角を描く 三角は凸なので、
+    範囲で切っても 1 つ 7 頂点まで（:data:`~sashimono.effects.edges.MASK_POINTS` に収まる）
+    面積の無い三角は何も描かないので外す
+    """
+    parts = []
+    for corners, unit in _DRAWN_TRIANGLES:
+        triangle = tuple(cut[index] for index in corners)
+        if abs(_cross(*triangle)) > 1e-9:
+            parts.append((triangle, unit))
+    return parts
 
 
 def _rect_points(rect: Placement) -> tuple[tuple[float, float], ...]:
@@ -2758,13 +2762,19 @@ class FrameRenderer:
                 # 範囲が斜めの切り出しを一部だけ含む 重ねた所は 8 頂点までの多角形で、四隅の
                 # 口へは渡せない 板の四隅のまま、写した多角形を形として別に添える
                 # 範囲を捨てると、後ろの透明度の反転が画面全体を板の中と見て黒で覆う
-                # 凸でない切り出しは凸の形に分けてから切る（:func:`_convex_parts`）
+                # 描く側と同じ 2 つの三角に分けて切り、三角ごとの対応で板へ写す
+                # （:func:`_drawn_parts`）
+                board = homography(_UNIT_CORNERS, (corners[0], corners[1], corners[2], corners[3]))
+                if board is None:
+                    return corners, None
                 pieces: list[tuple[tuple[float, float], ...]] = []
-                for part in _convex_parts(source):
-                    kept = _cut_polygon(part, (left, top, right, bottom))
+                for triangle, unit in _drawn_parts(source):
+                    kept = _cut_polygon(triangle, (left, top, right, bottom))
                     if len(kept) < 3:
                         continue
-                    polygon = self._mapped_polygon(rows, kept)
+                    polygon = self._mapped_polygon(
+                        board, [_on_board(triangle, unit, point) for point in kept]
+                    )
                     if polygon is None:
                         return corners, None
                     pieces.append(polygon)

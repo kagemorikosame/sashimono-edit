@@ -740,3 +740,97 @@ def test_ai_cannot_move_a_track_so_a_one_picture_group_s_field_lua_reads_another
     with pytest.raises(ToolError, match="lua_script"):
         run(host, "move_track", track_id=str(second.id), index=index)
     assert host.document.project.timeline.tracks[index].id == first.id
+
+
+# --- PR #649 の 23 回目のレビュー ---
+
+
+def _over_a_backdrop(host: FakeHost) -> tuple[Clip, Clip]:
+    """下のトラックに絵のクリップ 上のトラックに人が置いた欄の Lua のクリップ 時間は重ならない"""
+    backdrop = Track(kind=TrackKind.VIDEO, name="下", clips=(_text_clip(0),))
+    reader = Track(kind=TrackKind.VIDEO, name="上", clips=(_text_clip(300, effects=(_lua(),)),))
+    host.document.execute(AddTrack(backdrop))
+    host.document.execute(AddTrack(reader))
+    return backdrop.clips[0], reader.clips[0]
+
+
+def test_ai_cannot_move_a_clip_under_a_person_s_field_lua(host: FakeHost) -> None:
+    """人の欄の Lua の下へ、AI が別の絵のクリップを動かして重ねるのは断る
+
+    欄の Lua は下に描いた絵（frm）を読むので、同じ列でも下の絵が替われば別の入力になる
+    通すと、本文を書けない AI でも人の本文に別の素材の画素を読ませられる
+    """
+    below, _ = _over_a_backdrop(host)
+    before = host.document.project
+    with pytest.raises(ToolError, match="lua_script"):
+        run(host, "move_clip", clip_id=str(below.id), timeline_start=300)
+    assert host.document.project is before
+
+
+def test_ai_cannot_move_a_person_s_field_lua_over_another_clip(host: FakeHost) -> None:
+    """人の欄の Lua を持つクリップを、AI が別の絵のクリップの上へ動かすのは断る 許せば通す
+
+    同じクリップを動かすだけでも、下に来る絵が替わると読む物が替わる
+    """
+    _, reader = _over_a_backdrop(host)
+    with pytest.raises(ToolError, match="lua_script"):
+        run(host, "move_clip", clip_id=str(reader.id), timeline_start=0)
+    host.field_lua = True
+    run(host, "move_clip", clip_id=str(reader.id), timeline_start=0)
+
+
+def test_ai_can_take_away_a_backdrop_and_undo_it(host: FakeHost) -> None:
+    """人の欄の Lua の下の絵を AI が消す・その取り消しは通す 人が置いた時の下の絵へ戻るだけ
+
+    断ると、欄の Lua の下にある素材を AI が消せず、消した手も戻せない
+    """
+    backdrop = Track(kind=TrackKind.VIDEO, name="下", clips=(_text_clip(300),))
+    reader = Track(kind=TrackKind.VIDEO, name="上", clips=(_text_clip(300, effects=(_lua(),)),))
+    host.document.execute(AddTrack(backdrop))
+    host.document.execute(AddTrack(reader))
+    run(host, "delete_clip", clip_id=str(backdrop.clips[0].id))
+    run(host, "undo")
+    assert not field_lua_records()
+
+
+def test_a_person_s_rolled_back_bulk_edit_does_not_count_as_the_person_s(host: FakeHost) -> None:
+    """人の一括編集が途中で落ちて作品が戻ったら、その中で人が入れた欄の Lua は人の物に数えない
+
+    数えると、戻されて作品に無い人の段を元に、許しを切った後で AI が切った本文を取り消しで
+    入れ直せた（PR #649 の 23 回目のレビュー）
+    """
+    host.field_lua = True
+    clip = _clip(host.document.project)
+    added = run(
+        host,
+        "add_effect",
+        clip_id=str(clip.id),
+        kind=SCRIPT_CONTROL_KIND,
+        params={"source": _READER},
+    )
+    host.field_lua = False
+    effect = EffectId(added["effect_id"])
+    run(host, "set_effect_enabled", clip_id=str(clip.id), effect_id=str(effect), enabled=False)
+    with pytest.raises(RuntimeError), host.document.checkpoint("人の一括"):
+        host.document.execute(SetEffectEnabled(clip.id, effect, True))
+        raise RuntimeError("落ちた")
+    with pytest.raises(ToolError, match="切ってある物を入れる"):
+        run(host, "undo")
+
+
+def test_many_person_steps_keep_an_old_field_lua_as_the_person_s(host: FakeHost) -> None:
+    """溜めておく数（:data:`KEEP_STEPS`）を越えるほど人が編集しても、古い段で置いた欄の Lua は人の物
+
+    越えた古い段を捨てると、間に人の取り消しを挟んだ（続いていない）段で置いた人の本文が
+    人の物から外れ、AI がそのクリップを消した手を取り消せなかった（PR #649 の 23 回目のレビュー）
+    """
+    clip = _clip(host.document.project)
+    run(host, "move_clip", clip_id=str(clip.id), timeline_start=30)
+    _placed(host)
+    host.document.execute(RenameProject("1"))
+    host.document.undo()
+    for step in range(field_lua.KEEP_STEPS + 1):
+        host.document.execute(RenameProject(f"人 {step}"))
+    run(host, "delete_clip", clip_id=str(clip.id))
+    run(host, "undo")
+    assert field_lua_sources(host.document.project) == {_READER}

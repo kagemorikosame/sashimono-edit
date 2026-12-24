@@ -20,6 +20,24 @@ def _named(document: Document) -> str:
     return document.project.name
 
 
+class _Seen:
+    """渡された段と戻しを覚える"""
+
+    def __init__(self) -> None:
+        self.steps: list[tuple[str, str, Author, bool]] = []
+        self.serials: list[int] = []
+        self.rollbacks: list[int] = []
+
+    def stepped(
+        self, serial: int, before: Project, after: Project, by: Author, replaced: bool
+    ) -> None:
+        self.serials.append(serial)
+        self.steps.append((before.name, after.name, by, replaced))
+
+    def rolled_back(self, since: int) -> None:
+        self.rollbacks.append(since)
+
+
 @pytest.mark.parametrize("inside", [False, True])
 def test_the_targets_match_what_undo_and_redo_land_on(project: Project, inside: bool) -> None:
     """段の外でも、開いた段の中でも、先に見た作品と取り消し・やり直しの後の作品が同じ
@@ -55,10 +73,9 @@ def test_step_watchers_see_each_step_and_who_made_it_but_not_undo(project: Proje
     （PR #649 の 22 回目のレビュー）
     """
     document = Document(project)
-    seen: list[tuple[str, str, Author, bool]] = []
-    document.watch_steps(
-        lambda before, after, by, replaced: seen.append((before.name, after.name, by, replaced))
-    )
+    watcher = _Seen()
+    document.watch_steps(watcher)
+    seen = watcher.steps
     document.execute(RenameProject("人"))
     with document.checkpoint("指示", by=Author.AI):
         document.execute(RenameProject("AI"))
@@ -70,3 +87,25 @@ def test_step_watchers_see_each_step_and_who_made_it_but_not_undo(project: Proje
         ("人", "AI", Author.AI, False),
         ("AI", "開いた", Author.PERSON, True),
     ]
+    assert watcher.serials == [1, 2, 3]
+    assert document.step_serial == 3
+
+
+def test_a_failed_checkpoint_tells_watchers_the_steps_it_rolled_back(project: Project) -> None:
+    """途中で落ちたまとめが作品を戻すと、始めた時の段の番号を渡す 何も積まずに落ちたら渡さない
+
+    渡さないと、守りは戻された段の前後を人の段として数え、履歴に残らない作品の本文まで
+    人の物にする（PR #649 の 23 回目のレビュー）
+    """
+    document = Document(project)
+    watcher = _Seen()
+    document.watch_steps(watcher)
+    document.execute(RenameProject("前"))
+    with pytest.raises(RuntimeError), document.checkpoint("一括"):
+        document.execute(RenameProject("途中"))
+        raise RuntimeError("落ちた")
+    with pytest.raises(RuntimeError), document.checkpoint("何もしない"):
+        raise RuntimeError("落ちた")
+    assert _named(document) == "前"
+    assert watcher.rollbacks == [1]
+    assert watcher.serials == [1, 2]
