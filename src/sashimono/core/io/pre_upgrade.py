@@ -42,7 +42,7 @@ from sashimono.core.io.atomic import (
     verify_folder,
 )
 from sashimono.core.io.bounded import read_bounded
-from sashimono.core.io.folder_pin import folder_of, resolved, verify_pinned
+from sashimono.core.io.folder_pin import folder_of, verify_pinned
 from sashimono.core.io.serialize import (
     FORMAT_VERSION,
     LINKED_COPY,
@@ -50,6 +50,7 @@ from sashimono.core.io.serialize import (
     PROJECT_SIZE_LIMIT,
     checked_older_format,
     older_format_in,
+    resolve_link,
     target_elsewhere,
 )
 
@@ -135,7 +136,7 @@ def _read_approved(path: Path, approved: Expected) -> _Read:
             if found != approved.identity:
                 raise TargetChangedError(f"許した後に中身が変わったので書きません: {path}")
             return _Read(read_bounded(reader, PROJECT_SIZE_LIMIT), None, None)
-    target = resolved(path)
+    target = resolve_link(path)
     try:
         with folder_of(target.parent) as folder, folder.open_read(target.name) as reader:
             status = os.fstat(reader.fileno())
@@ -175,7 +176,7 @@ def _copy_target(
         target, snapshot, identity=read.pointed, limit=PROJECT_SIZE_LIMIT, with_access=with_access
     )
     # 写している間にリンクを付け替えられていれば、許していない物の写しになる
-    if not _is_approved_link(path, approved) or resolved(path, strict=True) != target:
+    if not _is_approved_link(path, approved) or resolve_link(path, strict=True) != target:
         raise TargetChangedError(f"許した後にリンクが変わったので写しません: {path}")
     return copied
 
@@ -213,7 +214,7 @@ def snapshot_of(path: Path, approved: Expected, snapshot: Path) -> CopiedOut:
     assert approved.identity is not None
     if not _is_approved_link(path, approved):
         return _copy_target(path, approved, snapshot, _Read(None, None, None))
-    target = resolved(path)
+    target = resolve_link(path)
     if approved.pointed:
         pointed = approved.pointed[-1]
     else:

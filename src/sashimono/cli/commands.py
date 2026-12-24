@@ -61,7 +61,7 @@ from sashimono.core.io.atomic import (
     write_atomic,
 )
 from sashimono.core.io.bounded import read_bounded
-from sashimono.core.io.folder_pin import folder_of, resolved
+from sashimono.core.io.folder_pin import folder_of
 from sashimono.core.io.locks import HeldLock, hold_new, others_holding
 from sashimono.core.io.pre_upgrade import keep_pre_upgrade_of_approved
 from sashimono.core.io.recovery import project_presence_dir, restore_unplaced, unplaced
@@ -74,6 +74,7 @@ from sashimono.core.io.serialize import (
     json_text,
     load_project,
     project_version,
+    resolve_link,
     save_project,
 )
 from sashimono.core.relink import missing_media
@@ -313,7 +314,7 @@ def _plan_result_checked(options: argparse.Namespace) -> ResultFile | None:
 def _same_place(first: Path, second: Path) -> bool:
     """同じ場所か 大文字と小文字・相対の書き方・リンクの違いで別物と見ない"""
     try:
-        return os.path.normcase(resolved(first)) == os.path.normcase(resolved(second))
+        return os.path.normcase(resolve_link(first)) == os.path.normcase(resolve_link(second))
     except OSError:
         return os.path.normcase(first.absolute()) == os.path.normcase(second.absolute())
 

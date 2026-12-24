@@ -27,7 +27,6 @@ Qt を使わない AI の道具（``ai/safety.py``）と書き出しの片付け
 from __future__ import annotations
 
 import contextlib
-import errno
 import os
 import threading
 from collections.abc import Iterator
@@ -45,7 +44,6 @@ __all__ = [
     "folder_of",
     "is_pinned",
     "pin_folder",
-    "resolved",
     "verify_pinned",
 ]
 
@@ -234,21 +232,6 @@ def folder_of(path: Path) -> Iterator[Folder]:
             opened._open = False
     finally:
         native.safe_io_close_folder(handle)
-
-
-def resolved(path: Path, *, strict: bool = False) -> Path:
-    """``path`` のリンクを解いた場所（:meth:`pathlib.Path.resolve`）
-
-    Python 3.12 の ``resolve`` は循環するリンクを ``RuntimeError`` で上げるので、``OSError`` を
-    受けて保存を断る所を素通りし、保存そのものが例外で落ちる 3.13 からの振る舞いにそろえる
-    ``strict`` なら ``OSError``（ELOOP） そうでなければ解ける所まで解いた場所を返す
-    """
-    try:
-        return Path(path).resolve(strict=strict)
-    except RuntimeError as exc:
-        if not strict:
-            return Path(os.path.realpath(path))
-        raise OSError(errno.ELOOP, f"リンクが循環しています: {path}", str(path)) from exc
 
 
 def is_pinned(path: Path) -> bool:
