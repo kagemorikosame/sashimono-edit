@@ -865,6 +865,9 @@ class TestALongName:
         assert atomic.name_fits(copy.name)
         # 同じ中身の写しは使い回す（断られるたびに増えない）
         assert keep_pre_upgrade_copy(path) == copy
+        # 承認付きの保存も同じ
+        with pin_folder(path.parent.resolve()):
+            assert keep_pre_upgrade_of_approved(path, expect_now(path)) == copy
 
     def test_a_short_limit_of_the_file_system_also_switches(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
