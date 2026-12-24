@@ -133,7 +133,12 @@ class TestLongNames:
         opened: list[str] = []
 
         def record(
-            self: Folder, name: str, *, private: bool = False, access: bytes | None = None
+            self: Folder,
+            name: str,
+            *,
+            private: bool = False,
+            access: bytes | None = None,
+            shelter: str | None = None,
         ) -> BinaryIO:
             opened.append(name)
             raise OSError("名前だけを見る")
@@ -154,7 +159,12 @@ class TestLongNames:
         opened: list[str] = []
 
         def record(
-            self: Folder, name: str, *, private: bool = False, access: bytes | None = None
+            self: Folder,
+            name: str,
+            *,
+            private: bool = False,
+            access: bytes | None = None,
+            shelter: str | None = None,
         ) -> BinaryIO:
             opened.append(name)
             raise OSError("名前だけを見る")
