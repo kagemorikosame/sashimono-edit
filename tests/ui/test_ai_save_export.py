@@ -67,7 +67,7 @@ from sashimono.engine.encode import (
 )
 from sashimono.ui import ai_export, main_window
 from sashimono.ui.ai_export import scratch_folder
-from sashimono.ui.backup_settings import state_root_for
+from sashimono.ui.backup_settings import recovery_roots, state_root_for
 from sashimono.ui.chat.panel import IRREVERSIBLE_ALLOW_TEXT, IRREVERSIBLE_HEAD
 from sashimono.ui.main_window import MainWindow
 from tests.ai.conftest import allow_sending, make_loaded
@@ -1046,6 +1046,78 @@ class TestTheTargetChangingAfterApproval:
                 with pytest.raises(OSError):
                     window._write_project_file(project_file)
         assert sorted(shelf.glob(f"*{SUFFIX}")) == before
+
+    def test_a_reused_backup_keeps_its_shelf_the_one_to_open(
+        self, window: MainWindow, folder: Path, tmp_path: Path
+    ) -> None:
+        """控えを使い回した棚より、ほかの置き場の棚の控えが新しければ、使い回さずに新しく控える
+
+        使い回した控えは名前の時刻が進まないので、〔バックアップのフォルダを開く〕が直前の保存の
+        控えの無い棚を開く（#652 の CodeRabbit の指摘）
+        """
+        from sashimono.core.io.recovery import (
+            backup_before_save,
+            backup_folder,
+            default_state_root,
+            latest_backup_folder,
+        )
+
+        project_file = folder / "作品.sme"
+        save_project(window._document.project, project_file)
+        window._preferences = replace(
+            window._preferences,
+            backup=True,
+            backup_generations=5,
+            state_folder=str(tmp_path / "選んだ置き場"),
+        )
+        chosen = state_root_for(window._preferences)
+        default = default_state_root()
+        assert chosen != default
+        window._back_up(project_file)
+        before = project_file.read_bytes()
+        # 選んだ置き場へ書けずに既定の置き場へ控えた別の中身が、後から既定の側にある
+        project_file.write_bytes(before + b"\n")
+        backup_before_save(project_file, default)
+        project_file.write_bytes(before)
+        window._write_project_file(project_file)
+        roots = recovery_roots(window._preferences)
+        assert latest_backup_folder(project_file, roots) == backup_folder(project_file, chosen)
+
+    def test_the_shelf_is_the_one_the_backup_was_placed_in(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """控えを置いた直後に棚が同じ場所の別の棚へ替わっても、その棚を整理しない
+
+        棚の身元を置いた後に名前で親から取ると、替えた後の控えの無い棚の身元を覚え、本体を
+        置けた後の整理がその棚の古い世代を消す（#652 の CodeRabbit の講評）
+        """
+        from sashimono.core.io import recovery as recovery_module
+        from sashimono.core.io.recovery import backup_folder
+
+        project_file = folder / "作品.sme"
+        save_project(window._document.project, project_file)
+        window._preferences = replace(window._preferences, backup=True, backup_generations=1)
+        shelf = backup_folder(project_file, state_root_for(window._preferences))
+        plain_place = recovery_module._place_exclusive
+        others: list[Path] = []
+
+        def placed_then_swapped(*args: Any) -> bool:
+            placed: bool = plain_place(*args)
+            if placed and not others:
+                try:
+                    shelf.rename(shelf.with_name(shelf.name + "-退けた"))
+                except PermissionError as exc:
+                    pytest.skip(f"控えを置いた手を持つ間は棚を移せない: {exc}")
+                shelf.mkdir()
+                for number in range(2):
+                    other = shelf / f"20200101-000000-00000{number}-000{SUFFIX}"
+                    other.write_text("別の棚の世代", encoding="utf-8")
+                    others.append(other)
+            return placed
+
+        monkeypatch.setattr(recovery_module, "_place_exclusive", placed_then_swapped)
+        window._write_project_file(project_file)
+        assert others and all(other.exists() for other in others)
 
     def test_a_shelf_swapped_during_the_save_is_not_trimmed(
         self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
