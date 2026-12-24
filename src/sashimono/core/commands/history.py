@@ -18,7 +18,7 @@ from sashimono.core.i18n import fill_later, tr_later
 from sashimono.core.model import MediaId, Project
 from sashimono.core.packed import HistoryReader, packed_refusal
 
-__all__ = ["REPLACED_REFUSAL", "Author", "Document", "HistoryEntry", "SeenMedia"]
+__all__ = ["REPLACED_REFUSAL", "Author", "Document", "HistoryEntry", "SeenMedia", "StepWatcher"]
 
 #: 指示の中で作品を開き直した後の AI の編集を断る文（#349 2026-10-20 利用者の決定）
 #: 差し替えた作品を同じ指示のまま編集すると、指示の取り消し（#333）が前の作品の段を指す
@@ -45,6 +45,10 @@ class Author(Enum):
     #: アプリの中の AI の段と分ける 同じ印だと、アプリの中の AI の取り消しが、頼んでいない
     #: 外の AI の編集まで戻す 履歴は作品のファイルに書かないので、保存の形式は変わらない
     EXTERNAL = "external"
+
+
+#: :meth:`Document.watch_steps` が呼ぶ物 （変える前, 変えた後, 誰の段か, 作品を差し替えたか）
+StepWatcher = Callable[[Project, Project, Author, bool], None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,6 +93,8 @@ class Document:
         self._undo: list[HistoryEntry] = []
         self._redo: list[HistoryEntry] = []
         self._listeners: list[Callable[[Project], None]] = []
+        #: 積んだ段ごとに前後と誰の段かを受け取る物（:meth:`watch_steps`）
+        self._step_watchers: list[StepWatcher] = []
         self._checkpoint_depth = 0
         self._checkpoint_label = ""
         self._checkpoint_before: Project | None = None
@@ -182,6 +188,28 @@ class Document:
 
         return unsubscribe
 
+    def watch_steps(self, watcher: StepWatcher) -> Callable[[], None]:
+        """コマンドで作品を変えるたびに、変える前と後の作品・誰の段か・作品を差し替えたかを渡す
+
+        取り消し・やり直しでは呼ばない（新しい段を積まない 前の段の形へ戻るだけ） 作品を
+        差し替えた時（:meth:`reset`）は人の段として、差し替えたと添えて渡す
+        欄の Lua の守り（``sashimono.ai.field_lua``）が、人の段が実際に増やした物だけを
+        人の物として数えるのに使う 作品が変わった事だけで見ると、人の取り消しで戻った AI の
+        物や、人が名前を変えただけの作品の中の AI の物まで人の物になる
+        戻り値を呼ぶと解除される
+        """
+        self._step_watchers.append(watcher)
+
+        def unwatch() -> None:
+            if watcher in self._step_watchers:
+                self._step_watchers.remove(watcher)
+
+        return unwatch
+
+    def _tell_step(self, before: Project, after: Project, by: Author, *, replaced: bool) -> None:
+        for watcher in list(self._step_watchers):
+            watcher(before, after, by, replaced)
+
     def execute(self, command: Command, *, by: Author | None = None) -> Project:
         """コマンドを適用し、新しいプロジェクトを返す ``by`` は誰が変えたか
 
@@ -218,7 +246,11 @@ class Document:
             else:
                 self._push_inner(HistoryEntry(label, self._project, author), merge=False)
 
+        before = self._project
         self._set_project(updated)
+        # まとめ（段の中の段）の中は、まとめの印の段として積む（:meth:`_close_nested`）
+        step_by = self._nested_by if self._checkpoint_depth >= 2 else author
+        self._tell_step(before, updated, step_by, replaced=False)
         return updated
 
     def refusal(self, updated: Project, *, by: Author | None = None) -> str | None:
@@ -828,7 +860,10 @@ class Document:
             self._earlier_steps = []
             self._checkpoint_before = project
             self._replaced = True
+        before = self._project
         self._set_project(project)
+        # 開くのは人（AI の開く・新規でも、開いたファイルの中身は利用者の物）
+        self._tell_step(before, project, Author.PERSON, replaced=True)
 
     @property
     def replaced_in_checkpoint(self) -> bool:

@@ -23,6 +23,7 @@ from sashimono.core.commands import (
     AddTrack,
     Author,
     RenameProject,
+    SetEffectEnabled,
 )
 from sashimono.core.model import (
     GROUP_AS_ONE,
@@ -30,6 +31,7 @@ from sashimono.core.model import (
     GROUP_LAYERS,
     Clip,
     Effect,
+    EffectId,
     GeneratedSource,
     Project,
     Scene,
@@ -515,6 +517,58 @@ def test_a_person_s_unrelated_edit_does_not_make_an_ai_body_the_person_s(
         run(host, "undo")
 
 
+def test_ai_can_undo_its_removal_of_a_field_lua_the_person_turned_on(host: FakeHost) -> None:
+    """人が入れた欄の Lua（本文は前に許して AI が置いた物）を AI が消した段は、取り消しで戻せる
+
+    人の段が増やした走る所の本文を人の物に入れないと、戻る本文を新しい本文と見て断った
+    （PR #649 の 22 回目のレビュー）
+    """
+    host.field_lua = True
+    clip = _clip(host.document.project)
+    added = run(
+        host,
+        "add_effect",
+        clip_id=str(clip.id),
+        kind=SCRIPT_CONTROL_KIND,
+        params={"source": _READER},
+    )
+    run(
+        host,
+        "set_effect_enabled",
+        clip_id=str(clip.id),
+        effect_id=added["effect_id"],
+        enabled=False,
+    )
+    host.field_lua = False
+    host.document.execute(SetEffectEnabled(clip.id, EffectId(added["effect_id"]), True))
+    run(host, "delete_clip", clip_id=str(clip.id))
+    run(host, "undo")
+    assert field_lua_sources(host.document.project) == {_READER}
+
+
+def test_a_person_s_undo_back_to_an_ai_body_is_not_the_person_s_after_another_edit(
+    host: FakeHost,
+) -> None:
+    """人が履歴から AI の欄の Lua を戻した後に別の編集をしても、戻した欄は人の物に数えない
+
+    前に見た作品と比べると、戻した後の人の別の編集でまとめて人の物になり、許しを切った後でも
+    AI が欄を切って取り消すだけで入れ直せた（PR #649 の 22 回目のレビュー）
+    """
+    host.field_lua = True
+    clip = str(_clip(host.document.project).id)
+    added = run(
+        host, "add_effect", clip_id=clip, kind=SCRIPT_CONTROL_KIND, params={"source": _READER}
+    )
+    effect = added["effect_id"]
+    run(host, "set_effect_enabled", clip_id=clip, effect_id=effect, enabled=False)
+    host.field_lua = False
+    host.document.undo()
+    host.document.execute(RenameProject("名前を変えた"))
+    run(host, "set_effect_enabled", clip_id=clip, effect_id=effect, enabled=False)
+    with pytest.raises(ToolError, match="切ってある物を入れる"):
+        run(host, "undo")
+
+
 def test_ai_can_redo_its_own_split_of_a_clip_with_a_field_lua(host: FakeHost) -> None:
     """AI が割った段を取り消してやり直すのは通す 片は割った元と同じに数える
 
@@ -658,6 +712,26 @@ def test_ai_cannot_move_a_track_so_a_per_clip_group_s_field_lua_runs_on_another_
     人の本文を別の素材の上で走らせられた（PR #649 の 21 回目のレビュー）
     """
     group = Track(kind=TrackKind.VIDEO, name="G", clips=(_group(as_one=False, effects=(_lua(),)),))
+    first = Track(kind=TrackKind.VIDEO, name="A", clips=(_text_clip(),))
+    second = Track(kind=TrackKind.VIDEO, name="B", clips=(_text_clip(),))
+    for track in (group, first, second):
+        host.document.execute(AddTrack(track))
+    index = [track.id for track in host.document.project.timeline.tracks].index(first.id)
+    with pytest.raises(ToolError, match="lua_script"):
+        run(host, "move_track", track_id=str(second.id), index=index)
+    assert host.document.project.timeline.tracks[index].id == first.id
+
+
+def test_ai_cannot_move_a_track_so_a_one_picture_group_s_field_lua_reads_another_clip(
+    host: FakeHost,
+) -> None:
+    """1 枚の絵にまとめるグループ制御の欄の Lua は、まとめた絵（受け持つ物の中で描くクリップ）を読む
+    並べ替えで受け持つ相手を別のクリップへ替えるのは断る
+
+    グループ制御の ID だけを鍵にすると、相手が替わっても走る所が同じに見えて通り、人の本文を
+    別の素材の上で走らせられた（PR #649 の 22 回目のレビュー）
+    """
+    group = Track(kind=TrackKind.VIDEO, name="G", clips=(_group(as_one=True, effects=(_lua(),)),))
     first = Track(kind=TrackKind.VIDEO, name="A", clips=(_text_clip(),))
     second = Track(kind=TrackKind.VIDEO, name="B", clips=(_text_clip(),))
     for track in (group, first, second):

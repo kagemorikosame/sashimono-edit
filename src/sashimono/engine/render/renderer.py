@@ -650,6 +650,56 @@ def _cut_polygon(
     return points
 
 
+def _cross(origin: tuple[float, float], a: tuple[float, float], b: tuple[float, float]) -> float:
+    return (a[0] - origin[0]) * (b[1] - origin[1]) - (a[1] - origin[1]) * (b[0] - origin[0])
+
+
+def _crossing(
+    a: tuple[float, float],
+    b: tuple[float, float],
+    c: tuple[float, float],
+    d: tuple[float, float],
+) -> tuple[float, float] | None:
+    """辺 ``a``-``b`` と辺 ``c``-``d`` が端でない所で交わる点 交わらなければ ``None``"""
+    first, second = _cross(a, b, c), _cross(a, b, d)
+    third, fourth = _cross(c, d, a), _cross(c, d, b)
+    if first * second >= 0.0 or third * fourth >= 0.0:
+        return None
+    share = first / (first - second)
+    return (c[0] + (d[0] - c[0]) * share, c[1] + (d[1] - c[1]) * share)
+
+
+def _convex_parts(
+    cut: tuple[tuple[float, float], ...],
+) -> list[tuple[tuple[float, float], ...]]:
+    """切り出した四角（四隅）を凸の形に分ける 凸ならそのまま 1 つ
+
+    凹んだ四角は凹んだ角から向かいの角への対角線で三角 2 つに、辺の交わる四角（蝶の形）は
+    交わる点で三角 2 つに割る 割らずに範囲で切ると、凹みが範囲の辺と何度も交わって頂点が
+    増え、透明度の反転へ渡す形の頂点の上限（:data:`~sashimono.effects.edges.MASK_POINTS`）を
+    越えて描画が止まる 凸の形の外接で包むと、凹みの所（何も描いていない所）を絵の中と見る
+    """
+    p0, p1, p2, p3 = cut[0], cut[1], cut[2], cut[3]
+    crossed = _crossing(p0, p1, p2, p3)
+    if crossed is not None:
+        return [(crossed, p1, p2), (crossed, p3, p0)]
+    crossed = _crossing(p1, p2, p3, p0)
+    if crossed is not None:
+        return [(crossed, p2, p3), (crossed, p0, p1)]
+    points = (p0, p1, p2, p3)
+    turns = [_cross(points[i - 1], points[i], points[(i + 1) % 4]) for i in range(4)]
+    if all(turn >= 0.0 for turn in turns) or all(turn <= 0.0 for turn in turns):
+        return [points]
+    # 向き（面積の符号）と逆に曲がる角が凹んだ角 辺の交わらない四角では 1 つだけ
+    area = sum(
+        points[i][0] * points[(i + 1) % 4][1] - points[(i + 1) % 4][0] * points[i][1]
+        for i in range(4)
+    )
+    dent = next(index for index, turn in enumerate(turns) if (turn > 0.0) != (area > 0.0) and turn)
+    a, b, c, d = (points[(dent + step) % 4] for step in range(4))
+    return [(a, b, c), (a, c, d)]
+
+
 def _rect_points(rect: Placement) -> tuple[tuple[float, float], ...]:
     """四角の四隅 左上・右上・右下・左下"""
     right, bottom = rect.left + rect.width, rect.top + rect.height
@@ -2600,7 +2650,8 @@ class FrameRenderer:
             # 斜めの切り出しと動いた範囲が一部だけ重なる 重ねた所の外接の四角で範囲を狭め、
             # 重ねた所の形も添える 四角だけでは、四角と板の両方に入る交差の外（板の中の三角）を
             # 透明度の反転が絵の中と見て黒で不透明にする 重ならなければ何も描いていない時と同じ
-            xs, ys = [x for x, _ in mask], [y for _, y in mask]
+            xs = [x for piece in mask for x, _ in piece]
+            ys = [y for piece in mask for _, y in piece]
             left, top = max(bounds[0], min(xs)), max(bounds[1], min(ys))
             right, bottom = min(bounds[2], max(xs)), min(bounds[3], max(ys))
             bounds = (left, top, right, bottom) if left < right and top < bottom else None
@@ -2641,9 +2692,12 @@ class FrameRenderer:
         call: DrawCall,
         offset: tuple[float, float],
         corners: tuple[tuple[float, float], ...] | None,
-    ) -> tuple[tuple[tuple[float, float], ...] | None, tuple[tuple[float, float], ...] | None]:
+    ) -> tuple[
+        tuple[tuple[float, float], ...] | None,
+        tuple[tuple[tuple[float, float], ...], ...] | None,
+    ]:
         """前の効果を掛けた後の絵の範囲を、置いた板と同じ写し方で写した四隅（合成の画素）と、
-        板の中で絵を描いた凸の多角形（合成の画素 板の四隅で足りれば ``None``）
+        板の中で絵を描いた凸の多角形の並び（合成の画素 板の四隅で足りれば ``None``）
 
         効果は合成の大きさのバッファの中で、置き場（:meth:`_draw_calls` と同じ）へ置いた絵に
         掛かり、置き場の四角から板の四隅への写しで画面へ貼られる 写せなければ四隅は ``None``
@@ -2704,14 +2758,19 @@ class FrameRenderer:
                 # 範囲が斜めの切り出しを一部だけ含む 重ねた所は 8 頂点までの多角形で、四隅の
                 # 口へは渡せない 板の四隅のまま、写した多角形を形として別に添える
                 # 範囲を捨てると、後ろの透明度の反転が画面全体を板の中と見て黒で覆う
-                polygon = self._mapped_polygon(
-                    rows, _cut_polygon(source, (left, top, right, bottom))
-                )
-                if polygon is None:
-                    return corners, None
-                if len(polygon) < 3:
+                # 凸でない切り出しは凸の形に分けてから切る（:func:`_convex_parts`）
+                pieces: list[tuple[tuple[float, float], ...]] = []
+                for part in _convex_parts(source):
+                    kept = _cut_polygon(part, (left, top, right, bottom))
+                    if len(kept) < 3:
+                        continue
+                    polygon = self._mapped_polygon(rows, kept)
+                    if polygon is None:
+                        return corners, None
+                    pieces.append(polygon)
+                if not pieces:
                     return _NOTHING_DRAWN, None
-                return corners, polygon
+                return corners, tuple(pieces)
             if clipped is _WHOLE_CUT:
                 # 範囲が斜めの切り出しを丸ごと含む 描いたのは板の中だけなので板の四隅のまま
                 return corners, None

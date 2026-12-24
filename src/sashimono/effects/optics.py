@@ -1174,8 +1174,11 @@ uniform bool u_quad_known;
 uniform vec4 u_quad_a;  // 置いた板の四隅 1 つ目と 2 つ目（画素）
 uniform vec4 u_quad_b;  // 3 つ目と 4 つ目
 uniform bool u_mask_known;
-uniform int u_mask_count;
-uniform vec2 u_mask[MASK_POINTS];  // 板の中で絵を描いた多角形（画素） 頂点は u_mask_count まで
+// 板の中で絵を描いた凸の多角形（画素） 凸でない切り出しは割った 2 つ 使わない方は頂点 0
+uniform int u_mask_count_a;
+uniform vec2 u_mask_a[MASK_POINTS];
+uniform int u_mask_count_b;
+uniform vec2 u_mask_b[MASK_POINTS];
 
 // 点が四隅の四角形の中か 辺を横切る数の偶奇で見る（向きによらない）
 bool in_quad(vec2 p) {
@@ -1192,20 +1195,25 @@ bool in_quad(vec2 p) {
     return inside;
 }
 
-// 点が描いた形の多角形の中か in_quad と同じ数え方
-bool in_mask(vec2 p) {
+// 点が多角形の中か in_quad と同じ数え方 頂点が 3 つより少なければ中は無い
+bool in_polygon(vec2 points[MASK_POINTS], int count, vec2 p) {
     bool inside = false;
     for (int i = 0; i < MASK_POINTS; ++i) {
-        if (i >= u_mask_count) break;
-        int j = i == 0 ? u_mask_count - 1 : i - 1;
-        vec2 a = u_mask[i];
-        vec2 b = u_mask[j];
+        if (i >= count) break;
+        int j = i == 0 ? count - 1 : i - 1;
+        vec2 a = points[i];
+        vec2 b = points[j];
         if ((a.y > p.y) != (b.y > p.y)
             && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x) {
             inside = !inside;
         }
     }
-    return inside;
+    return count >= 3 && inside;
+}
+
+// 点が描いた形のどれかの中か
+bool in_mask(vec2 p) {
+    return in_polygon(u_mask_a, u_mask_count_a, p) || in_polygon(u_mask_b, u_mask_count_b, p);
 }
 
 void main() {
@@ -1242,14 +1250,17 @@ void main() {
     // 四隅は運べる 縁の既知で四隅まで止めると、回した板の外が黒で不透明になる
     bool outside = (u_edge_known
             && (at.x < u_edges.x || at.y < u_edges.y || at.x > u_edges.z || at.y > u_edges.w))
-        || (u_quad_known && !in_quad(at))
-        || (u_mask_known && !in_mask(at));
+        || (u_quad_known && !in_quad(at));
     // 板の外でも入力の透明度は読む 回して描いた板の輪郭は外へ半透明の画素がはみ出すので、
     // 不透明の白にすると輪郭の外に白い線が付く 白にするのは色だけで、透明度は 1 - 入力
     // 入力が読めない所（uv がバッファの外）は何も無い所なので、透明として読む
     vec4 colour = (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) ? vec4(0.0)
         : texture(u_texture, uv);
-    if (outside) colour.rgb = vec3(1.0);
+    // 描いた形（u_mask）の外は、入力が透明な所だけを何も無い所として白にする 形は置いた時の
+    // 物で、後ろの効果（モーションブラーの裾）が形の外へ広げた絵は、透明でなければ絵の色のまま
+    // 板と縁の外は前のとおり透明度によらず白（輪郭のはみ出しは板の外の何も無い所の色）
+    bool unmasked = u_mask_known && colour.a <= 0.0 && !in_mask(at);
+    if (outside || unmasked) colour.rgb = vec3(1.0);
     colour.a = 1.0 - colour.a;
     frag_color = colour;
 }

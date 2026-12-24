@@ -3391,3 +3391,106 @@ class TestReviewedSeventeenth:
         draw_twice = "obj.draw()\nobj.draw()"
         assert len(_field_draws(draw_twice, draw_twice)) == 2
         assert _recorded(name) == before + 1
+
+
+#: 凹んで辺の交わる UV の四隅と、それを切る範囲（どちらも絵の幅と高さに対する割合）
+#: 割らずに範囲で切ると 11 頂点になり、透明度の反転へ渡す形の頂点の上限（8）を越える
+_TANGLED_UV = ((0.47, 0.92), (0.86, 0.05), (0.76, 0.87), (0.88, 0.32))
+_TANGLED_EXTENT = (0.59, 0.51, 0.8, 0.73)
+
+
+def _masked_flip(image: np.ndarray, mask: Any) -> np.ndarray:
+    """32 画素の絵を、描いた形 ``mask`` を添えて透明度の反転へ渡した結果（RGBA の 0〜1）"""
+    from OpenGL import GL
+
+    from sashimono.engine.gpu.effects import EffectProcessor
+    from sashimono.engine.gpu.glutil import ScreenQuad, Texture
+
+    quad = ScreenQuad()
+    processor = EffectProcessor(32, 32, quad)
+    texture = Texture(32, 32)
+    try:
+        texture.upload(image)
+        result = processor.apply(
+            texture,
+            (registry.require("flip").create(horizontal=False, alpha=True),),
+            frame=0,
+            fps=30.0,
+            bounds=(0.0, 0.0, 32.0, 32.0),
+            mask=mask,
+        )
+        result.bind()
+        data = GL.glReadPixels(0, 0, 32, 32, GL.GL_RGBA, GL.GL_FLOAT)
+        pixels = np.frombuffer(data, dtype=np.float32).reshape(32, 32, 4)[::-1]
+        GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
+    finally:
+        texture.release()
+        processor.release()
+        quad.release()
+    return pixels
+
+
+class TestReviewedTwentySecond:
+    """PR #649 の 22 回目のレビュー"""
+
+    def test_a_tangled_uv_cut_is_split_into_convex_pieces_within_the_limit(self) -> None:
+        """凹んだ・辺の交わる UV の切り出しは凸の形に割ってから切る 1 つの形は頂点の上限まで
+
+        割らずに切ると 11 頂点になり、透明度の反転へ渡す所で上限を越えて描画が止まった
+        """
+        from sashimono.effects.edges import MASK_PIECES, MASK_POINTS
+        from sashimono.engine.render.renderer import _convex_parts, _cut_polygon
+
+        pieces = [_cut_polygon(part, _TANGLED_EXTENT) for part in _convex_parts(_TANGLED_UV)]
+        assert len(pieces) <= MASK_PIECES
+        assert all(len(piece) <= MASK_POINTS for piece in pieces)
+        assert len(_cut_polygon(_TANGLED_UV, _TANGLED_EXTENT)) > MASK_POINTS
+
+    def test_a_tangled_uv_cut_cropped_part_way_draws_and_keeps_the_outside_white(
+        self, draw: Callable[[Project], np.ndarray], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """凹んで辺の交わる UV で切り出して貼った板の絵を、切り出しに一部だけ掛かるように切る
+        → オフスクリーン描画 → 透明度の反転 止まらずに描き、板から離れた所は白
+
+        割らずに切った形を渡していたので、頂点の上限を越えて描画が例外で止まった
+        """
+        coords = ", ".join(f"obj.w * {u}, obj.h * {v}" for u, v in _TANGLED_UV)
+        left, top, right, bottom = (round(value * 100) for value in _TANGLED_EXTENT)
+        image = _drawn_with(
+            draw,
+            monkeypatch,
+            "絡んだ切り出しを切る",
+            f"obj.drawpoly(-20, -20, 0, 20, -20, 0, 20, 20, 0, -20, 20, 0, {coords})",
+            registry.require("crop").create(
+                left=left, top=top, right=100 - right, bottom=100 - bottom
+            ),
+            registry.require(OFFSCREEN_KIND).create(),
+            registry.require("flip").create(horizontal=False, alpha=True),
+        )
+        # 板の中でも切り出しの外（2 つの三角の間）は白、切り出しの中は描いた絵を反転した黒
+        assert image[135, 184, :3].min() > 250
+        assert image[150, 184, :3].max() < 5
+        centre_y, centre_x = HEIGHT // 2, WIDTH // 2
+        for x in (20, centre_x - 60, centre_x + 60, WIDTH - 20):
+            assert image[centre_y, x, :3].min() > 250
+        assert image[20, centre_x, :3].min() > 250
+
+    def test_a_coloured_pixel_outside_the_mask_keeps_its_colour(
+        self, gl: OffscreenGLContext
+    ) -> None:
+        """描いた形の外でも、透明でない画素（モーションブラーの裾）は反転で色を残す 透明な所だけ白
+
+        形の外をすべて白にすると、形は置いた時の物なので、後ろの効果が形の外へ広げた裾まで白くなった
+        """
+        image = np.zeros((32, 32, 4), dtype=np.uint8)
+        image[:16, :16] = 255
+        image[24:30, 24:30] = (255, 0, 0, 128)
+        mask = (((0.0, 0.0), (16.0, 0.0), (16.0, 16.0), (0.0, 16.0)),)
+        with gl:
+            pixels = _masked_flip(image, mask)
+        assert pixels[27, 27, 0] > 0.99
+        assert pixels[27, 27, 1:3].max() < 0.01
+        assert pixels[27, 27, 3] == pytest.approx(1.0 - 128 / 255, abs=0.01)
+        assert pixels[20, 4, :3].min() > 0.99
+        assert pixels[20, 4, 3] > 0.99
+        assert pixels[8, 8, 3] < 0.01

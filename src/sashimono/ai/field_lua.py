@@ -30,6 +30,7 @@ import json
 from bisect import bisect_right
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -37,7 +38,7 @@ from typing import Any
 from weakref import WeakKeyDictionary
 
 from sashimono.ai.host import EditorHost, ToolError
-from sashimono.core.commands import Command, Document, InScene, noting_pieces
+from sashimono.core.commands import Author, Command, Document, InScene, noting_pieces
 from sashimono.core.i18n import tr_later
 from sashimono.core.io.atomic import held_for_update, write_atomic
 from sashimono.core.model import (
@@ -222,8 +223,10 @@ class _Walk:
             if group_track.id in drawn and not group_as_one(group)
         ]
 
-    def frame(self, tracks: list[Track], frame: int, extra: int) -> None:
-        """``frame`` の絵を、描く側の ``_compose_visible`` と同じ分け方でたどる"""
+    def frame(self, tracks: list[Track], frame: int, extra: int) -> set[ClipId]:
+        """``frame`` の絵を、描く側の ``_compose_visible`` と同じ分け方でたどる 描いたクリップ
+        （割った片は割った元の ID 1 枚にまとめた中の物も）を返す
+        """
         visible = [
             (track, clip)
             for track in tracks
@@ -231,6 +234,7 @@ class _Walk:
         ]
         drawn = {track.id for track in tracks}
         bundled: set[TrackId] = set()
+        painted: set[ClipId] = set()
         for track, clip in visible:
             if track.id in bundled:
                 continue
@@ -247,11 +251,20 @@ class _Walk:
                     limit = MAX_SCENE_DEPTH - extra - 1
                     if targets and limit >= 0:
                         owner = self._canonical(clip.id)
-                        self._note(self._own(clip), owner, limit)
-                        for _, group in self._groups(track, frame, drawn):
-                            self._note(self._own(group), owner, limit)
-                        self.frame(targets, frame, extra + 1)
+                        inner = self.frame(targets, frame, extra + 1)
+                        # まとめた絵は受け持つトラックの中で描いたクリップから作る 並べ替えや
+                        # 足したクリップで中身が替われば、同じ列が別の素材の上で走るので、
+                        # 中で描いたクリップごとに走る所を分ける（PR #649 の 22 回目のレビュー）
+                        lists = [self._own(clip)]
+                        controls = self._groups(track, frame, drawn)
+                        lists.extend(self._own(group) for _, group in controls)
+                        for keys in lists:
+                            for target in (owner, *inner):
+                                self._note(keys, target, limit)
+                        painted.add(owner)
+                        painted |= inner
                 continue
+            painted.add(self._canonical(clip.id))
             if clip.is_transition:
                 self.transition(clip, extra)
             elif clip.is_filter:
@@ -259,6 +272,7 @@ class _Walk:
                 self.picture(clip, extra, ())
             else:
                 self.picture(clip, extra, self._groups(track, frame, drawn))
+        return painted
 
 
 def _spans(intervals: Iterable[tuple[int, int]]) -> list[tuple[int, int]]:
@@ -468,8 +482,8 @@ class FieldLuaGuard:
                         command = InScene(scene, command)
                     tried = command.apply(tried)
         except (ValueError, KeyError):
-            self._host.apply_commands(commands, label)
-            ledger.left_by_ai(document.project)
+            with ledger.applying():
+                self._host.apply_commands(commands, label)
             return
         placed = field_lua_sources(tried) - field_lua_sources(project)
         # 本文の一致だけで通すと、人が置いた本文を別のクリップへ写す・切ってあった物を入れるだけで、
@@ -480,11 +494,10 @@ class FieldLuaGuard:
         # 本当に当てる所でも割った片を覚える 試しに当てた片とは ID が違う（挿入は当てるたびに
         # 新しい ID を振る） 覚えないと、割った段を AI がやり直すとき片が新しい所に見える
         try:
-            with noting_pieces() as real:
+            with noting_pieces() as real, ledger.applying():
                 self._host.apply_commands(commands, label)
         finally:
             ledger.lineage.update(real)
-            ledger.left_by_ai(document.project)
         if placed or started:
             # 当てられた後にだけ残す 当てる所で断られた本文は作品に入っていない
             record_field_lua(_step_name(self._host, label), placed | started)
@@ -518,7 +531,6 @@ class FieldLuaGuard:
         project = document.project
         if target is None or target is project:
             step()
-            ledger.left = document.project
             return
         placed = field_lua_sources(target) - field_lua_sources(project) - ledger.sources
         started = _sources(
@@ -526,11 +538,7 @@ class FieldLuaGuard:
         )
         if (placed or started) and not self._host.allows_field_lua:
             raise ToolError(self._host.field_lua_refusal)
-        try:
-            step()
-        finally:
-            # 戻した先は履歴の段の作品そのもの 人の段の作品なら前に見た時に数えてある
-            ledger.left = document.project
+        step()
         if placed or started:
             record_field_lua(label or "", placed | started)
 
@@ -538,75 +546,107 @@ class FieldLuaGuard:
         return getattr(self._host, name)
 
 
-#: 守りが見た作品を覚える数の上限 履歴の上限（200 段）の倍あれば、履歴に残る段の
-#: 作品はすべて覚えている 上限を置かないと、長く開いた作品で古い作品を抱え続ける
-KEEP_KNOWN = 400
+#: 人の段の前後を覚えておく数の上限 守りが呼ばれるまで溜め、呼ばれた時にまとめて数える
+#: 越えたら古い方の 2 段を 1 段にまとめる（:meth:`_Ledger.take`） 上限を置かないと、AI を
+#: 呼ばずに長く編集する間に古い作品を抱え続ける
+KEEP_STEPS = 200
 
 
 @dataclass(slots=True)
 class _Ledger:
     """作品（:class:`Document`）ごとに守りが覚えておく物
 
-    人が置いた走る所は、人（かアプリ）の編集が実際に増やした走る所と本文だけ 守りが呼ばれた時に、
-    前に守りが置いていった作品から変わっていれば、間の編集は守りを通っていない（AI の道具は
-    すべて守りを通る）ので、その前後を比べて増えた分を足す 作品が変わった事だけで、そこにある
-    物をすべて人の物にすると、人が作品の名前を変えただけで、前に許して AI が置いた物まで人の物に
-    なる（PR #649 の 21 回目のレビュー） AI の取り消し・やり直しは AI の段しか辿らないので、
-    戻る先は AI の段の前か後 AI の段の前は、その段を当てた時に守りが見ている
+    人が置いた走る所は、人の段（:class:`~sashimono.core.commands.Author` が人の段 アプリが
+    自分で当てた変更も人の側）が実際に増やした走る所と本文だけ 履歴の段ごとに前後を比べて
+    増えた分を足す（:meth:`Document.watch_steps`） 作品が変わった事だけで中の物をすべて人の物に
+    すると、人が名前を変えただけで前に許して AI が置いた物まで人の物になる（PR #649 の 21 回目の
+    レビュー） 人の取り消し・やり直しは段を積まないので、人が履歴から AI の物を戻しても人の物に
+    ならない 前に見た作品と比べると、戻した後の人の別の編集でまとめて人の物になる（22 回目）
+    守りが自分で当てた段も印によらず数えない（CLI は打った人の印で当てる）
 
-    最初に見た作品は前が無いので、中の物をすべて人の物にする 人が開いた・作った作品で、
-    この文書の中で AI が置いた物はまだ無い
+    守りが最初に見た作品は前が無いので、中の物をすべて人の物にする 作品のファイルを開くのは
+    利用者で、中にある欄の Lua は取り込んだ台本と同じく利用者の物として走る 作品を開き直した
+    時（:meth:`Document.reset`）も同じ
     """
 
     #: AI の道具が当てた編集で割った片と割った元（:func:`noting_pieces`） 取り消し・やり直しで
     #: 戻る作品の片を、割った元へ戻して比べるのに使う ID は振り直さないので持ち続けてよい
     lineage: dict[ClipId, ClipId] = field(default_factory=dict)
-    #: 守りが最後に置いていった作品 これと違えば、間に人（かアプリ）が変えた
-    left: Project | None = None
-    #: 守りが前に見た作品と、AI が当てて作った作品（``id`` → 作品） 人の取り消し・やり直しや
-    #: 断られた指示の巻き戻しでこの作品へ戻っても、増えた分を人の物にしない 入れると、
-    #: AI の段の後の作品へ人が戻しただけで、AI が置いた物や前に見た物が人の物になる
-    known: dict[int, Project] = field(default_factory=dict)
-    #: 人の編集が増やした走る所ごとの、増やした後の道の数の一番多い物
+    #: 人の段が増やした走る所ごとの、増やした後の道の数の一番多い物
     runs: Counter[_RunKey] = field(default_factory=Counter)
-    #: 人の編集が足した本文
+    #: 人の段が足した本文と、人の段が増やした走る所の本文（前から作品にあった物も）
+    #: 本文だけを足した物で見ると、人が切ってあった AI の欄を入れた後、AI がその欄を消して
+    #: 取り消すと、戻る本文を新しい本文と見て断る
     sources: set[str] = field(default_factory=set)
+    #: まだ数えていない人の段の前後
+    pending: list[tuple[Project, Project]] = field(default_factory=list)
+    #: 守りが当てている間か（:meth:`applying`）
+    busy: bool = False
 
-    def look(self, project: Project) -> None:
-        if project is self.left:
+    def take(self, before: Project, after: Project) -> None:
+        """人の段の前後を足す まとめて数えるのは守りが呼ばれた時（人の手ごとに数えると重い）"""
+        self.pending.append((before, after))
+        if len(self.pending) > KEEP_STEPS:
+            (first, joint), (start, last) = self.pending[0], self.pending[1]
+            # 続いた 2 段だけをまとめる 間に取り消しを挟んだ段をまとめると、取り消しで戻った
+            # 物まで人の段の差に入る 続いていなければ古い方を捨てる（人の物が減るだけで、
+            # 断る側へ寄る）
+            self.pending[:2] = [(first, last)] if joint is start else [self.pending[1]]
+
+    def settle(self) -> None:
+        """溜めた人の段の前後を比べて、増えた走る所と本文を人の物へ足す"""
+        if not self.pending:
             return
-        if self.known.get(id(project)) is not project:
-            canonical = _canonical(self.lineage)
-            previous = self.left
-            earlier = _run_counts(previous, canonical) if previous is not None else Counter()
-            for key, ways in _run_counts(project, canonical).items():
-                if ways > earlier[key] and ways > self.runs[key]:
+        canonical = _canonical(self.lineage)
+        steps, self.pending = self.pending, []
+        for before, after in steps:
+            grown = _increased(before, after, canonical)
+            for key, ways in grown.items():
+                if ways > self.runs[key]:
                     self.runs[key] = ways
-            before = field_lua_sources(previous) if previous is not None else set()
-            self.sources |= field_lua_sources(project) - before
-            self._know(project)
-        self.left = project
+            self.sources |= _sources(grown)
+            self.sources |= field_lua_sources(after) - field_lua_sources(before)
 
-    def left_by_ai(self, project: Project) -> None:
-        if self.left is not project:
-            self._know(project)
-        self.left = project
+    def everything(self, project: Project) -> None:
+        """``project`` の中の物をすべて人の物にする（最初に見た作品・開き直した作品）"""
+        for key, ways in _run_counts(project, _canonical(self.lineage)).items():
+            if ways > self.runs[key]:
+                self.runs[key] = ways
+        self.sources |= field_lua_sources(project)
 
-    def _know(self, project: Project) -> None:
-        self.known[id(project)] = project
-        while len(self.known) > KEEP_KNOWN:
-            del self.known[next(iter(self.known))]
+    @contextmanager
+    def applying(self) -> Iterator[None]:
+        """守りが当てている間の段を、人の段として数えない"""
+        earlier, self.busy = self.busy, True
+        try:
+            yield
+        finally:
+            self.busy = earlier
 
 
 _LEDGERS: WeakKeyDictionary[Document, _Ledger] = WeakKeyDictionary()
 
 
 def _observed(document: Document) -> _Ledger:
-    """``document`` の覚え書き 今の作品を人が変えた後の物なら、人が置いた走る所へ足してから返す"""
+    """``document`` の覚え書き 溜めた人の段を数えてから返す"""
     ledger = _LEDGERS.get(document)
     if ledger is None:
         ledger = _LEDGERS[document] = _Ledger()
-    ledger.look(document.project)
+        ledger.everything(document.project)
+        held = ledger
+
+        def watch(before: Project, after: Project, by: Author, replaced: bool) -> None:
+            # 守りが当てている段と、AI の段（画面の AI・外の AI）は人の物にしない
+            if held.busy or by is not Author.PERSON:
+                return
+            if replaced:
+                held.pending.clear()
+                held.everything(after)
+                return
+            held.take(before, after)
+
+        document.watch_steps(watch)
+    ledger.settle()
     return ledger
 
 

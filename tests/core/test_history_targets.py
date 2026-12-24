@@ -46,3 +46,27 @@ def test_nothing_to_undo_has_no_target(project: Project) -> None:
     document = Document(project)
     assert document.undo_target is None
     assert document.redo_target is None
+
+
+def test_step_watchers_see_each_step_and_who_made_it_but_not_undo(project: Project) -> None:
+    """コマンドで変えた段は前後と誰の段かを渡し、取り消し・やり直しでは呼ばない 開き直しは人の段
+
+    取り消しでも呼ぶと、人が履歴から戻した AI の物を、守りが人の段の差として人の物に数える
+    （PR #649 の 22 回目のレビュー）
+    """
+    document = Document(project)
+    seen: list[tuple[str, str, Author, bool]] = []
+    document.watch_steps(
+        lambda before, after, by, replaced: seen.append((before.name, after.name, by, replaced))
+    )
+    document.execute(RenameProject("人"))
+    with document.checkpoint("指示", by=Author.AI):
+        document.execute(RenameProject("AI"))
+    document.undo()
+    document.redo()
+    document.reset(project.renamed("開いた"))
+    assert seen == [
+        (project.name, "人", Author.PERSON, False),
+        ("人", "AI", Author.AI, False),
+        ("AI", "開いた", Author.PERSON, True),
+    ]

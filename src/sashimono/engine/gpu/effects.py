@@ -24,6 +24,7 @@ from sashimono.effects import EffectDefinition, registry
 from sashimono.effects.definition import object_pivot, turned_object
 from sashimono.effects.edges import (
     IDENTITY,
+    MASK_PIECES,
     MASK_POINTS,
     Affine,
     EdgeStep,
@@ -145,11 +146,11 @@ class EffectProcessor:
         #: 板を運べない物（粒・ぼかし・奥への傾き）と透明度の反転の後は追わない（None）
         #: 運び方は :func:`moved_board`
         self._board: tuple[tuple[float, float], ...] | None = None
-        #: 板の中で絵を描いた形（画素、GL の向き 凸の多角形 頂点は :data:`MASK_POINTS` まで）
-        #: 斜めに切り出した所と動いた範囲を重ねた所は 8 頂点までの多角形になり、四隅（u_quad）
-        #: では持てない 持たないと、外接の四角と板の両方に入る交差の外を絵の中と見て、透明度の
-        #: 反転が黒で不透明にする 運び方は板と同じ（:func:`moved_board`）
-        self._mask: tuple[tuple[float, float], ...] | None = None
+        #: 板の中で絵を描いた形（画素、GL の向き 凸の多角形を :data:`MASK_PIECES` まで 頂点は
+        #: 1 つ :data:`MASK_POINTS` まで） 斜めに切り出した所と動いた範囲を重ねた所は 8 頂点までの
+        #: 多角形になり、四隅（u_quad）では持てない 持たないと、外接の四角と板の両方に入る交差の
+        #: 外を絵の中と見て、透明度の反転が黒で不透明にする 運び方は板と同じ（:func:`moved_board`）
+        self._mask: tuple[tuple[tuple[float, float], ...], ...] | None = None
         #: 画面の大きさを知らない絵（:data:`OFF_SCREEN`）か 印の (0, 0) は空の画面ではない
         #: 空の四角として扱うと、オフスクリーン描画が画面の外としてバッファをすべて消す
         self._unscreened = False
@@ -218,7 +219,7 @@ class EffectProcessor:
         screen: tuple[float, float] | None = None,
         exact_bounds: tuple[float, float, float, float] | None = None,
         quad: tuple[tuple[float, float], ...] | None = None,
-        mask: tuple[tuple[float, float], ...] | None = None,
+        mask: tuple[tuple[tuple[float, float], ...], ...] | None = None,
     ) -> Framebuffer:
         """``source`` にエフェクトを掛けた結果のバッファを返す
 
@@ -244,8 +245,9 @@ class EffectProcessor:
         同じエッジ抽出）だけが ``u_object_exact`` で読む 省くと ``bounds`` と同じ
         ``quad`` は置いた板の四隅（画素、左上が原点 左上・右上・右下・左下） 回して置いた絵だけが
         渡す 透明度を反転するとき、斜めの板の角の外（何も無い所）を板の中と取り違えない
-        ``mask`` は板の中で絵を描いた凸の多角形（同じ向き 頂点は :data:`MASK_POINTS` まで）
-        斜めに切り出して貼った板の、切り出した所の一部だけを描いたときに渡す
+        ``mask`` は板の中で絵を描いた凸の多角形の並び（同じ向き :data:`MASK_PIECES` まで 頂点は
+        1 つ :data:`MASK_POINTS` まで） 斜めに切り出して貼った板の、切り出した所の一部だけを
+        描いたときに渡す 透明度の反転は、どの形にも入らない透明な画素を何も無い所として白にする
         """
         self._front = 0
         self._draw_source(source, source_rect, flip_source, premultiplied)
@@ -289,9 +291,17 @@ class EffectProcessor:
         )
         self._edges = placed_edges(self._object, placed, (source.width, source.height))
         self._board = None if quad is None else tuple((x, height - y) for x, y in quad)
-        if mask is not None and not 3 <= len(mask) <= MASK_POINTS:
-            raise ValueError(f"形の頂点は 3 から {MASK_POINTS} まで: {len(mask)}")
-        self._mask = None if mask is None else tuple((x, height - y) for x, y in mask)
+        if mask is not None and (
+            not 1 <= len(mask) <= MASK_PIECES
+            or any(not 3 <= len(piece) <= MASK_POINTS for piece in mask)
+        ):
+            sizes = [len(piece) for piece in mask]
+            raise ValueError(f"形は {MASK_PIECES} つまで 頂点は 3 から {MASK_POINTS} まで: {sizes}")
+        self._mask = (
+            None
+            if mask is None
+            else tuple(tuple((x, height - y) for x, y in piece) for piece in mask)
+        )
 
         #: 部分フィルタの範囲をどこで開け閉めするか 描くのも動きを数えるのもこの 1 つに従う
         #: 別々に数えると、範囲の中だけの動きを絵全体の動きに数える（またはその逆）
@@ -572,7 +582,13 @@ class EffectProcessor:
             # 縁と同じ手掛かり（掛ける前の入れ物と置いた範囲）で四隅も運ぶ
             self._board = moved_board(definition.moves_edges, self._board, step)
         if self._mask is not None and not definition.keeps_content:
-            self._mask = moved_board(definition.moves_edges, self._mask, step)
+            moved = [moved_board(definition.moves_edges, piece, step) for piece in self._mask]
+            # 1 つでも追えなければ形ごと捨てる 残りだけで見ると、追えない形の所を形の外と取り違える
+            self._mask = (
+                None
+                if any(piece is None for piece in moved)
+                else tuple(piece for piece in moved if piece is not None)
+            )
         self._picture_box = moved_picture
         self._row_box = moved_rows
         self._grow_object(definition, effect, frame)
@@ -953,8 +969,10 @@ class EffectProcessor:
         mask = self._mask
         program.set_bool("u_mask_known", mask is not None)
         if mask is not None:
-            program.set_int("u_mask_count", len(mask))
-            program.set_vec2_array("u_mask", mask)
+            for name, piece in zip(("a", "b"), (*mask, (), ()), strict=False):
+                program.set_int(f"u_mask_count_{name}", len(piece))
+                if piece:
+                    program.set_vec2_array(f"u_mask_{name}", piece)
 
     def _screen_before(
         self, later: tuple[Effect, ...], frame: int
