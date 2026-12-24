@@ -756,6 +756,51 @@ class TestTheVersionBeingWritten:
         assert copy is not None and copy.read_text(encoding="utf-8") == text
         assert stat.S_IMODE(copy.stat().st_mode) & 0o077 == 0
 
+    def test_a_copy_is_made_under_a_umask_without_the_owner_read(self, tmp_path: Path) -> None:
+        """持ち主の読みを落とす umask（0444）でも、画面の保存の写しを作る 権限は元の作品にそろえる
+
+        壊れると、使い捨ての写しや仮のフォルダが持ち主にも読めない権限で作られ、読むために開けずに
+        上書きを止める（PR #646 の CodeRabbit の指摘）
+        """
+        if sys.platform == "win32":
+            pytest.skip("POSIX の umask の話")
+        path = tmp_path / "作品.sme"
+        text = _written(path, FORMAT_VERSION - 1)
+        path.chmod(0o640)
+        before = os.umask(0o444)
+        try:
+            copy = keep_pre_upgrade_copy(path, writing=NEWEST_FORMAT_VERSION)
+        finally:
+            os.umask(before)
+        assert copy is not None and copy.read_text(encoding="utf-8") == text
+        assert stat.S_IMODE(copy.stat().st_mode) == 0o640
+        shelters = [
+            found for found in tmp_path.iterdir() if found.name.endswith(atomic.SHELTER_SUFFIX)
+        ]
+        assert not shelters
+
+    def test_an_approved_copy_is_made_under_a_umask_without_the_owner_read(
+        self, tmp_path: Path
+    ) -> None:
+        """持ち主の読みを落とす umask（0444）でも、承認付きの保存の写しを作る
+
+        使い捨ての所へ写した物（``copy_out_of_folder``）が 0200 で作られると、写した後に自分で
+        読めず、版を確かめられずに保存を止める（PR #646 の CodeRabbit の指摘）
+        """
+        if sys.platform == "win32":
+            pytest.skip("POSIX の umask の話")
+        path = tmp_path / "作品.sme"
+        text = _written(path, FORMAT_VERSION - 1)
+        path.chmod(0o640)
+        before = os.umask(0o444)
+        try:
+            with pin_folder(tmp_path.resolve()):
+                placed = keep_pre_upgrade_of_approved(path, expect_now(path))
+        finally:
+            os.umask(before)
+        assert placed is not None and placed.read_text(encoding="utf-8") == text
+        assert stat.S_IMODE(placed.stat().st_mode) == 0o640
+
     def test_a_shelter_left_by_a_crashed_writer_is_swept(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
