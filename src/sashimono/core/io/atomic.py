@@ -87,6 +87,7 @@ def name_too_long(error: OSError) -> bool:
         or getattr(error, "winerror", None) == _ERROR_FILENAME_EXCED_RANGE
     )
 
+
 #: 仮のファイルの名前で、元の名前の頭の後ろに足す長さ（``.<印 8 桁>.writing``）
 _SCRATCH_TAIL = len(".") + 8 + len(WRITING_SUFFIX)
 
