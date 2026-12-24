@@ -230,6 +230,34 @@ class TestNew:
         copy = made.with_name(made.name + serialize.PRE_UPGRADE_SUFFIX)
         assert copy.read_text(encoding="utf-8") == eleven
 
+    def test_the_result_tells_where_a_copy_under_a_new_name_is(self, cli: Run, work: Path) -> None:
+        """別の中身の .bak があり新しい名前へ写しを置いたら、成功の結果にその場所を入れる
+
+        黙ると、人は古い .bak を今回の写しと取り違える（#652 の CodeRabbit の指摘）
+        """
+        from dataclasses import replace
+
+        from sashimono.core.model import Clip, GeneratedSource, Project, Track, TrackKind
+
+        made = work / "作品.sme"
+        clip = Clip(timeline_start=0, duration=30, source=GeneratedSource(kind="solid", params={}))
+        base = Project.create()
+        tracks = (Track(kind=TrackKind.VIDEO, clips=(clip,)),)
+        serialize.save_project(base.with_timeline(replace(base.timeline, tracks=tracks)), made)
+        eleven = made.read_text(encoding="utf-8")
+        bak = made.with_name(made.name + serialize.PRE_UPGRADE_SUFFIX)
+        bak.write_text("前の写し", encoding="utf-8")
+        arguments = json.dumps(
+            {"clip_id": str(clip.id), "kind": "fill", "params": {"manner": "aviutl"}}
+        )
+        outcome = cli("run", made, "add_effect", "--args", arguments, "--overwrite")
+        assert outcome.status == "ok", outcome.message
+        assert outcome.project is not None
+        placed = outcome.project.get("pre_upgrade_copy")
+        assert isinstance(placed, str) and Path(placed) != bak
+        assert Path(placed).read_text(encoding="utf-8") == eleven
+        assert bak.read_text(encoding="utf-8") == "前の写し"
+
     def test_overwriting_a_link_keeps_the_copy_and_replaces_the_link(
         self, cli: Run, work: Path
     ) -> None:

@@ -1186,6 +1186,28 @@ class TestTheTargetChangingAfterApproval:
         window._write_project_file(project_file)
         assert sorted(shelf.glob(f"*{SUFFIX}")) == before
 
+    def test_a_reused_backup_still_keeps_the_size_limit(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """一番新しい控えを使い回した保存でも、置けた後に容量の上限の整理を行う
+
+        世代の入れ替えと一緒に飛ばすと、ほかの棚や退避で上限を超えていても、使い回しで済む
+        保存では整理されない（#652 の CodeRabbit の講評）
+        """
+        project_file = folder / "作品.sme"
+        save_project(window._document.project, project_file)
+        window._preferences = replace(window._preferences, backup=True, backup_generations=5)
+        window._back_up(project_file)
+        calls: list[int] = []
+
+        def counted() -> str:
+            calls.append(1)
+            return ""
+
+        monkeypatch.setattr(window, "_trim_state", counted)
+        window._write_project_file(project_file)
+        assert calls
+
     def test_a_reused_backup_keeps_its_shelf_the_one_to_open(
         self, window: MainWindow, folder: Path, tmp_path: Path
     ) -> None:

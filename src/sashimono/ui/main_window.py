@@ -192,7 +192,7 @@ from sashimono.core.io.library import Library
 from sashimono.core.io.media_memory import MediaMemory, fingerprint, with_remembered
 from sashimono.core.io.pre_upgrade import keep_pre_upgrade_of_approved
 from sashimono.core.io.recovery import (
-    BackupShelf,
+    MadeBackup,
     TrimItem,
     backup_with_shelf,
     restore_unplaced,
@@ -3743,7 +3743,7 @@ class MainWindow(QMainWindow):
         """
         kept: Path | None = None
         # 本体を置く前に書いた世代の控えの棚 古い控えの入れ替えは置けた後に行う
-        backed: list[BackupShelf] = []
+        backed: list[MadeBackup] = []
         if expect is None:
             # 前の版で開ける写しと世代の控えを取る前の身元を覚え、本体を置く所まで渡す（承認付きと
             # 同じ照らし） 渡さないと、控えを取った後に別の窓が同じ作品を保存した時、控えに無い
@@ -3888,7 +3888,7 @@ class MainWindow(QMainWindow):
         pre_upgrade: bool = True,
         copied: CopiedOut | None = None,
         most: int | None = 1,
-        backed: list[BackupShelf] | None = None,
+        backed: list[MadeBackup] | None = None,
         folder: tuple[int, int] | None = None,
     ) -> str:
         """上書きする前の中身（``source``）から、形式を上げる前の写しと世代の控えを取る
@@ -3933,15 +3933,15 @@ class MainWindow(QMainWindow):
         *,
         copied: CopiedOut | None = None,
         most: int | None = 1,
-        backed: list[BackupShelf] | None = None,
+        backed: list[MadeBackup] | None = None,
     ) -> str:
         """上書きする前の中身を、設定の置き場と世代数で控える 知らせる言葉を返す（無ければ空）
 
         設定の置き場へ書けなければ既定の置き場へ控え、そのことを保存の知らせに添える
         書けないまま黙ると、本人はバックアップがあると思ったまま無い
         既定の置き場にも書けなければ ``OSError`` をそのまま上げる（呼ぶ側が知らせる）
-        ``most`` は 1 回で消す古い控えの数 ``0`` なら消さず、控えを書けたらその棚を ``backed``
-        に入れる
+        ``most`` は 1 回で消す古い控えの数 ``0`` なら消さず、控えを書けたか使い回したらその控え
+        （:class:`MadeBackup`）を ``backed`` に入れる
         （入れ替えは :meth:`_settle_backups` が本体を置けた後に行う #650 と同じ）
         """
         preferences = self._preferences
@@ -4002,29 +4002,34 @@ class MainWindow(QMainWindow):
             # 棚の身元も覚え、置けた後に同じ棚かを照らしてから入れ替える（:func:`trim_backups`）
             # 身元は控えを置いた手で見た物（:func:`backup_with_shelf`） 置いた後に名前で親を
             # 見ると、その間に替えられた控えの無い棚を覚える（#652 の CodeRabbit の講評）
-            # 一番新しい控えを使い回した（足していない）時は入れ替えない 入れ替えると、保存が
-            # 済んだだけで世代の総数が減る（#652 の CodeRabbit の講評）
-            if backed is not None and made is not None and made.added:
-                backed.append(made.shelf)
+            # 一番新しい控えを使い回した（足していない）時も覚える 世代の入れ替えはしないが、
+            # 容量の上限の整理は置けた後に回す（:meth:`_settle_backups`）
+            if backed is not None and made is not None:
+                backed.append(made)
             return note
         return note + self._backups_settled(stuck)
 
-    def _settle_backups(self, target: Path, shelf: BackupShelf) -> str:
-        """本体を置けた後に、控えを書いた棚 ``shelf`` の古い控えを入れ替える（1 本まで）
+    def _settle_backups(self, target: Path, made: MadeBackup) -> str:
+        """本体を置けた後に、控えを書いた棚の古い控えを入れ替え（1 本まで）、容量の上限を整理する
 
+        世代の入れ替えは控えを足した時（``made.added``）だけ 一番新しい控えを使い回した時に
+        入れ替えると、保存が済んだだけで世代の総数が減る（#652 の CodeRabbit の講評） 容量の
+        上限の整理は使い回した時も行う ほかの棚や退避で上限を超えていても、使い回しで済む
+        保存のたびに整理を飛ばすと、上限が効かない（#652 の CodeRabbit の講評）
         知らせに添える言葉を返す 消せなくても保存は済んでいるので警告にする
         """
         stuck: list[Path] = []
-        try:
-            trim_backups(
-                target,
-                keep=self._preferences.backup_generations,
-                most=1,
-                failed=stuck,
-                shelf=shelf,
-            )
-        except OSError as exc:
-            return tr("（古いバックアップを入れ替えられなかった: {error}）", error=exc)
+        if made.added:
+            try:
+                trim_backups(
+                    target,
+                    keep=self._preferences.backup_generations,
+                    most=1,
+                    failed=stuck,
+                    shelf=made.shelf,
+                )
+            except OSError as exc:
+                return tr("（古いバックアップを入れ替えられなかった: {error}）", error=exc)
         return self._backups_settled(stuck)
 
     def _backups_settled(self, stuck: list[Path]) -> str:
