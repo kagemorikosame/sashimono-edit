@@ -28,9 +28,9 @@ __all__ = [
     "limiter_reduction",
     "memory_parse_status",
     "memory_usage",
-    "safe_io_clear_acl",
     "safe_io_close_folder",
     "safe_io_create",
+    "safe_io_create_private",
     "safe_io_current_owners",
     "safe_io_delete_if_unheld",
     "safe_io_folder_identity",
@@ -46,6 +46,7 @@ __all__ = [
     "safe_io_open_folder",
     "safe_io_open_read",
     "safe_io_read_access",
+    "safe_io_remove_shelter",
     "safe_io_rename",
     "safe_io_set_stat",
     "safe_io_stat",
@@ -183,11 +184,22 @@ def safe_io_read_access(descriptor: int) -> bytes | None:
     return _ext.safe_io_read_access(descriptor)
 
 
-def safe_io_clear_acl(descriptor: int) -> None:
-    """開いたファイルから、置き場から受け継いだ ACL を外す（macOS と Linux Windows は何もしない）"""
+def safe_io_create_private(handle: int, folder: str, name: str, shelter: str) -> int:
+    """置き場から受け継ぐ ACL を持たない、持ち主だけの仮のファイル ``name`` を作る（Linux と macOS）
+
+    置き場の中の自分だけのフォルダ ``shelter`` で作り、その ACL を外してから中に作って移す
+    Windows は断る（作る時に元のアクセス制御を持たせる :func:`safe_io_create`）
+    """
     with _loading():
         import sashimono.native._ext as _ext
-    _ext.safe_io_clear_acl(descriptor)
+    return _ext.safe_io_create_private(handle, folder, name, shelter)
+
+
+def safe_io_remove_shelter(handle: int, folder: str, shelter: str) -> None:
+    """落ちた書き手が残した仮のフォルダ ``shelter`` を中ごと消す（Linux と macOS）"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    _ext.safe_io_remove_shelter(handle, folder, shelter)
 
 
 def safe_io_has_acl(descriptor: int) -> bool:

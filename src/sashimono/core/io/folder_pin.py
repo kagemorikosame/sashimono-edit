@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import sys
 import threading
 from collections.abc import Iterator
 from contextvars import ContextVar
@@ -84,14 +85,27 @@ class Folder:
         #: 閉じたら偽 閉じた手の番号は、次に開いた別の物に使い回される
         self._open = True
 
-    def create(self, name: str, *, private: bool = False, access: bytes | None = None) -> BinaryIO:
+    def create(
+        self,
+        name: str,
+        *,
+        private: bool = False,
+        access: bytes | None = None,
+        shelter: str | None = None,
+    ) -> BinaryIO:
         """``name`` を新しく作って書くために開く 同じ名前が既にあれば ``FileExistsError``
 
         リンクでも辿らない 先に置かれていたのが元の素材へのリンクだったときに、素材の
         中身を書き換えない ``private`` が真なら、持ち主だけが読み書きできる権限で作る
         （Linux と macOS 書き終えてから元の権限を付ける控えの写し #639） ``access`` は Windows で
         作る時から持たせるアクセス制御（前の版で開ける写し PR #646）
+        ``shelter`` を渡すと（Linux と macOS の ``private`` だけ）、その名前の自分だけのフォルダの
+        中で作ってから ``name`` へ移す 置き場に受け継がせる ACL があっても、作った時から持たない
+        （:func:`sashimono.native.safe_io_create_private`）
         """
+        if private and shelter is not None and sys.platform != "win32":
+            number = native.safe_io_create_private(self._handle, str(self.path), name, shelter)
+            return os.fdopen(number, "wb")
         mode = 0o600 if private else 0o666
         number = native.safe_io_create(self._handle, str(self.path), name, mode, access)
         return os.fdopen(number, "wb")
@@ -106,6 +120,10 @@ class Folder:
     def stat(self, name: str) -> NameStatus:
         """``name`` の身元（リンクは辿らない） 無ければ ``FileNotFoundError``"""
         return NameStatus(*native.safe_io_stat(self._handle, str(self.path), name))
+
+    def remove_shelter(self, shelter: str) -> None:
+        """落ちた書き手が残した仮のフォルダ ``shelter`` を中ごと消す（Linux と macOS）"""
+        native.safe_io_remove_shelter(self._handle, str(self.path), shelter)
 
     def unlink(self, name: str) -> None:
         """``name`` を消す 無ければ ``FileNotFoundError``"""
