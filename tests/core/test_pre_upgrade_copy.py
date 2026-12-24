@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import stat
@@ -856,6 +857,70 @@ class TestTheVersionBeingWritten:
             )
         assert placed == tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}"
         assert placed.read_text(encoding="utf-8") == text
+
+
+class TestALongName:
+    """名前が上限に近い作品の写し（PR #646 の CodeRabbit の講評 #646 と同じ形）"""
+
+    def _long(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, str]:
+        """名前は上限に収まるが、``.bak`` を足すと越える長さの 11 の作品を書く
+
+        置き場は短い所にする（Windows は長いパスを読めない設定の機械がある）
+        """
+        monkeypatch.chdir(tmp_path)
+        name = "長" * 60 + "a" * 70 + ".sme"
+        if sys.platform == "win32":
+            name = "a" * 249 + ".sme"
+        path = Path(name).absolute()
+        try:
+            text = _written(path, FORMAT_VERSION - 1)
+        except OSError as exc:
+            pytest.skip(f"長い名前を作れない: {exc}")
+        assert atomic.name_fits(path.name)
+        assert not atomic.name_fits(path.name + PRE_UPGRADE_SUFFIX)
+        return path, text
+
+    def test_the_copy_takes_a_shorter_name(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """``名前.sme.bak`` だけが上限を越える時は、短くできる別名へ置く
+
+        壊れると、普通の保存はできる長さの作品が、初めて上げる時だけ ``名前.sme.bak`` を作れずに
+        同じ名前で保存できない
+        """
+        path, text = self._long(tmp_path, monkeypatch)
+        copy = keep_pre_upgrade_copy(path)
+        assert copy is not None and copy.parent == path.parent
+        assert copy.read_text(encoding="utf-8") == text
+        # 何の写しか分かる形（切った頭と、名前全体から作る印）
+        assert ".pre-upgrade-" in copy.name and copy.name.endswith(".sme")
+        assert copy.name.startswith(path.name[:40])
+        assert atomic.name_fits(copy.name)
+        # 同じ中身の写しは使い回す（断られるたびに増えない）
+        assert keep_pre_upgrade_copy(path) == copy
+        # 承認付きの保存も同じ
+        with pin_folder(path.parent.resolve()):
+            assert keep_pre_upgrade_of_approved(path, expect_now(path)) == copy
+
+    def test_a_short_limit_of_the_file_system_also_switches(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """上限が 255 より短い所は、置く時の「名前が長い」の失敗で別名へ切り替える
+
+        壊れると、その失敗で保存ごと断る
+        """
+        path = tmp_path / "作品.sme"
+        _written(path, FORMAT_VERSION - 1)
+        real_copy = atomic.copy_atomic
+
+        def short_limit(source: Path, target: Path, **options: Any) -> Any:
+            if target.name.endswith(PRE_UPGRADE_SUFFIX):
+                raise OSError(errno.ENAMETOOLONG, "File name too long", str(target))
+            return real_copy(source, target, **options)
+
+        monkeypatch.setattr(pre_upgrade, "copy_atomic", short_limit)
+        copy = keep_pre_upgrade_copy(path)
+        assert copy is not None and ".pre-upgrade-" in copy.name
 
 
 class TestTheCopyDoesNotWriteThroughLinks:

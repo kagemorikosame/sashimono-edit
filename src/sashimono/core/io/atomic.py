@@ -46,6 +46,8 @@ __all__ = [
     "find_aside",
     "find_same_copy",
     "held_for_update",
+    "name_fits",
+    "name_too_long",
     "restore_aside",
     "verify_folder",
     "write_atomic",
@@ -61,6 +63,29 @@ _MARK = re.compile(r"[0-9a-f]{8}")
 
 #: ファイルの名前の長さの上限（Windows は UTF-16 の 255 字 Linux などは 255 バイト）
 _NAME_MAX = 255
+
+
+def name_fits(name: str) -> bool:
+    """ファイルの名前 ``name`` が名前の長さの上限（:data:`_NAME_MAX`）に収まるか
+
+    Windows は UTF-16 の字数、ほかの OS は UTF-8 のバイト数で数える Windows でバイトで数えると、
+    収まる日本語の名前まで長すぎると見る
+    """
+    if sys.platform == "win32":
+        return len(name.encode("utf-16-le")) // 2 <= _NAME_MAX
+    return len(name.encode("utf-8")) <= _NAME_MAX
+
+
+#: 名前が長すぎる時に Windows が返す失敗（ERROR_FILENAME_EXCED_RANGE）
+_ERROR_FILENAME_EXCED_RANGE = 206
+
+
+def name_too_long(error: OSError) -> bool:
+    """``error`` が名前の長さの上限を越えた失敗か（ファイルシステムの上限が 255 より短い所）"""
+    return (
+        error.errno == errno.ENAMETOOLONG
+        or getattr(error, "winerror", None) == _ERROR_FILENAME_EXCED_RANGE
+    )
 
 #: 仮のファイルの名前で、元の名前の頭の後ろに足す長さ（``.<印 8 桁>.writing``）
 _SCRATCH_TAIL = len(".") + 8 + len(WRITING_SUFFIX)
