@@ -944,7 +944,8 @@ def _no_wider(reader: BinaryIO, origin: CopiedOut) -> bool:
     """開いた写し（``reader``）を読める人と書ける人が、元の作品 ``origin`` から新しく作る写しと
     同じ範囲か（広くも狭くもないか）
 
-    どの OS も、持ち主が新しく作る写しの持ち主（自分）と同じ物だけ 持ち主が別の人なら、その人は
+    どの OS も、持ち主が今の利用者（Windows は新しく作る物の持ち主になりうる SID
+    :func:`sashimono.native.safe_io_current_owners`）の物だけ 持ち主が別の人なら、その人は
     権限やアクセス制御を変えて、後から書き換えられる Linux と macOS は、さらにグループが元の作品と
     同じで、権限が元のグループで新しく作る時に付ける物（:func:`placed_mode`）と同じ物だけ 候補の
     グループで決めると、グループの違う候補には持ち主だけの権限が正しく見え、元のグループの人が
@@ -963,25 +964,24 @@ def _no_wider(reader: BinaryIO, origin: CopiedOut) -> bool:
         wanted = _access_entries(origin.access)
         if access is None or wanted is None or _access_entries(access) != wanted:
             return False
-        owner = _owner_of(access)
-        return owner is not None and owner == native.safe_io_creator_owner()
+        return _owner_of(access) in native.safe_io_current_owners()
     if found.st_uid != os.geteuid() or found.st_gid != origin.gid:
         return False
     return stat.S_IMODE(found.st_mode) == placed_mode(origin, found)
 
 
 def _owner_of(descriptor: bytes) -> bytes | None:
-    """自己相対のセキュリティ記述子（Windows）の持ち主の SID 無いか読めない形なら ``None``"""
+    """自己相対のセキュリティ記述子（Windows）から持ち主の SID を取り出す 無ければ ``None``"""
     if len(descriptor) < 20:
         return None
     offset = int.from_bytes(descriptor[4:8], "little")
-    # SID は版・下位の数・権威（6 バイト）・下位の値（4 バイトずつ）
     if offset == 0 or offset + 8 > len(descriptor):
         return None
-    end = offset + 8 + 4 * descriptor[offset + 1]
-    if end > len(descriptor):
+    # SID の長さは、下位の権限の数（2 バイト目）から決まる
+    length = 8 + 4 * descriptor[offset + 1]
+    if offset + length > len(descriptor):
         return None
-    return descriptor[offset:end]
+    return descriptor[offset : offset + length]
 
 
 #: 許しの印のうち、親から受け継いだ事を表す物（INHERITED_ACE） 元の作品の許しは親から受け継いで

@@ -743,6 +743,19 @@ class TestALinkThatLoops:
             pre_upgrade.keep_pre_upgrade_by_name(path, FORMAT_VERSION + 1)
 
 
+def test_a_link_left_unresolved_is_refused_as_a_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """壊れると、Python 3.13 からの解き方が循環で上げずにリンクのまま返した物を行き先と見て、
+    Windows はリンクそのもの（中身の無い物）で形式を決め、写しを作らずにリンクを置き換える"""
+    link = tmp_path / "回る.sme"
+    monkeypatch.setattr(Path, "resolve", lambda self, strict=False: self)
+    monkeypatch.setattr(Path, "is_symlink", lambda self: True)
+    with pytest.raises(OSError) as caught:
+        serialize.resolve_link(link, strict=True)
+    assert caught.value.errno == errno.ELOOP
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows のアクセス制御の話")
 class TestTheWindowsCopyFromTheStart:
     """Windows の写しは作る時から元のアクセス制御を持つ（PR #646 の CodeRabbit の指摘）"""
@@ -802,13 +815,15 @@ class TestTheWindowsCopyFromTheStart:
     ) -> None:
         # 許しの並びが同じでも、持ち主が新しく作る写しの持ち主と違う物は使い回さない 壊れると、
         # 持ち主が後から許しを足して書き換えられる写しを、前の版の写しとして案内する
-        # （PR #646 の CodeRabbit の指摘） 持ち主を変えるには特権が要るので、新しく作る写しの
-        # 持ち主の方を、よく知られた別の SID（Administrators）と見せて確かめる
+        # （PR #646 の CodeRabbit の指摘） 持ち主を変えるには特権が要るので、今の利用者の方を、
+        # よく知られた別の SID（Administrators）だけと見せて確かめる
         from sashimono import native
 
         path, bak = self._same_access_bak(tmp_path)
         administrators = bytes([1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 32, 2, 0, 0])
-        monkeypatch.setattr(native, "safe_io_creator_owner", lambda: administrators, raising=False)
+        monkeypatch.setattr(
+            native, "safe_io_current_owners", lambda: [administrators], raising=False
+        )
         copy = keep_pre_upgrade_copy(path)
         assert copy is not None and copy != bak
         assert copy.read_bytes() == path.read_bytes()
