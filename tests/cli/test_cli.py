@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shutil
@@ -187,10 +188,9 @@ class TestNew:
         old_format = json.dumps({"format": "sashimono-project"})
         path.write_text(old_format, encoding="utf-8")
 
-        # 名前の長さの失敗（Linux の 36 ENAMETOOLONG）は短い別名へ切り替えて置くので、ここでは
-        # 置けない失敗に書けない事を使う
         def cannot_place(*_args: object, **_options: object) -> None:
-            raise PermissionError(13, "書けない")
+            # 名前が長い失敗（ENAMETOOLONG）は短い別名へ切り替えるので、空きが無い失敗で断らせる
+            raise OSError(errno.ENOSPC, "空きが無い")
 
         # 差し替えはこの中だけ戻す undo() は利用者の置き場を一時の所へ向けた設定まで戻し、
         # 後の保存が本物の置き場へ書く
