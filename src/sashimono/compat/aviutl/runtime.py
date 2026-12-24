@@ -120,7 +120,7 @@ class Dropped:
 
     落とすのは関数などを持つ対とメタテーブル（受け取る側へ渡せない） 写した表が後で元の
     ランタイムへ戻ったとき、足し直さないと配布スクリプトが置いた関数が消え、空の欄の Lua を
-    挟むだけで後ろの配布スクリプトが止まる
+    挟むだけで後ろの配布スクリプトが止まる 何も落とさなかった表も、元の表へ戻すために記録する
     """
 
     #: 受け取った側のランタイムの写し
@@ -136,6 +136,9 @@ class Dropped:
     #: 足すと、``t[t]`` のように自分を指すキーや、``__index`` が指す子の表が写し戻した表と
     #: 食い違う
     links: list[tuple[Any, Any]]
+    #: 写した元の表（元のランタイムの物） 写しが戻ったら、新しい表を作らずにこの表の中身を
+    #: 写しの中身で置き換える（:meth:`LuaScriptRuntime.adopt_values`）
+    original: Any = None
 
 
 def remap_dropped(dropped: list[Dropped], mapping: Callable[[Any], Any]) -> None:
@@ -861,7 +864,8 @@ class LuaScriptRuntime:
 
         落とした物は ``dropped`` に足す 前にこのランタイムから ``source`` へ写した表が戻って
         きたら、そのとき落とした物を写しへ足し直し、``dropped`` から外す（走った側が同じ
-        キーへ置き直した物はそちらを残す）
+        キーへ置き直した物はそちらを残す） 戻ってきた表は新しい表にせず、写した元の表の中身を
+        戻ってきた中身で置き換える（:meth:`_settle_home`）
 
         同じ表かは ``source`` の中の表の同じさで見るので、同じ表を指す 2 つの値は写しでも
         同じ表を指し、自分を指す表も写せる このランタイムの物と Lua の値でない物はそのまま
@@ -884,12 +888,86 @@ class LuaScriptRuntime:
                 metatables: dict[int, Any] = {}
                 for record in returned:
                     self._refill(record, numbering, memo, resolve, (own, metatables))
+                homes = []
+                for record in returned:
+                    if record.original is None:
+                        continue
+                    try:
+                        fresh = memo.get(numbering(record.copy))
+                    except Exception:
+                        # 写しを持つランタイムがもう違う（作り直した）
+                        continue
+                    if fresh is not None:
+                        homes.append((fresh, record.original))
+                if homes:
+                    adopted = self._settle_home(homes, own, adopted, metatables, found)
             except Exception:
                 # 深さ（:class:`_TooDeepError`）や Lua のメモリの上限 欠けた写しは渡さない
                 return None
         dropped[:] = [record for record in dropped if record.owner is not self]
         dropped.extend(found)
         return adopted
+
+    def _settle_home(
+        self,
+        homes: list[tuple[Any, Any]],
+        own: Any,
+        adopted: list[Any],
+        metatables: dict[int, Any],
+        found: list[Dropped],
+    ) -> list[Any]:
+        """戻ってきた表（新しく作った写し）の中身を、写した元の表へ移し、写しを指す所を元の表へ
+        付け替える 消えた鍵は元の表からも消す 入れ子の表も同じ
+
+        元の表を捕まえた関数（上値）がそのまま戻るので、新しい表を渡すと、受け取った表と関数が
+        別の状態を見る（欄の Lua の書き換えが関数に見えない PR #649 の 25 回目のレビュー）
+        関数を相手のランタイムへ見せない決まりは変わらない（移すのは戻ってきた中身だけ）
+        読む物を先にすべて読んでから書く 読んでいる途中で落ちても元の表は欠けない
+        """
+        homed = {own(fresh): original for fresh, original in homes}
+
+        def swap(value: Any) -> Any:
+            if self._lua_type(value) != "table":
+                return value
+            original = homed.get(own(value))
+            return value if original is None else original
+
+        plans = [
+            (
+                original,
+                [(swap(key), swap(item)) for key, item in list(fresh.items())],
+                self._get_metatable(fresh),
+            )
+            for fresh, original in homes
+        ]
+        remapped = [
+            (metatable, [(swap(key), swap(item)) for key, item in list(metatable.items())])
+            for metatable in {own(table): table for table in metatables.values()}.values()
+            if self._lua_type(metatable) == "table" and own(metatable) not in homed
+        ]
+        for original, entries, metatable in plans:
+            for key, _ in list(original.items()):
+                self._raw_set(original, key, None)
+            for key, item in entries:
+                self._raw_set(original, key, item)
+            self._set_metatable(original, swap(metatable))
+        # 付け替えたメタテーブル（:meth:`_remapped_metatable` が作った物）も写しを指す
+        for metatable, entries in remapped:
+            if any(
+                key is not moved or item is not placed
+                for (key, item), (moved, placed) in zip(
+                    list(metatable.items()), entries, strict=True
+                )
+            ):
+                for key, _ in list(metatable.items()):
+                    self._raw_set(metatable, key, None)
+                for key, item in entries:
+                    self._raw_set(metatable, key, item)
+        for record in found:
+            record.copy = swap(record.copy)
+        for record_links in {id(record.links): record.links for record in found}.values():
+            record_links[:] = [(original, swap(copy)) for original, copy in record_links]
+        return [swap(value) for value in adopted]
 
     def _resolver(
         self, numbering: Any, memo: dict[int, Any], own: Any
@@ -1028,10 +1106,17 @@ class LuaScriptRuntime:
                 continue
             copy[moved] = placed
         metatable = source._get_metatable(value)
-        if lost or metatable is not None:
-            found.append(
-                Dropped(copy=copy, owner=source, pairs=lost, metatable=metatable, links=links)
+        # 何も落とさなかった表も、戻ったときに元の表へ戻すために記録する
+        found.append(
+            Dropped(
+                copy=copy,
+                owner=source,
+                pairs=lost,
+                metatable=metatable,
+                links=links,
+                original=value,
             )
+        )
         return copy
 
     def holds_state(self, values: list[Any]) -> bool:

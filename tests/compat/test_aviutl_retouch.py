@@ -3011,6 +3011,37 @@ class TestReviewedFourteenth:
         changed = _field('local t = obj.getoption("saved")\nif t.g == nil then t.x = 30 end')
         assert _staged(scripts[0], changed, scripts[1], catalog=catalog).x == 70
 
+    def test_a_function_sees_the_table_the_field_lua_changed(self) -> None:
+        """配布スクリプトの関数が捕まえた表と、欄の Lua を挟んで戻った表は同じ値を見る
+        欄の Lua が書き換えた値・消した鍵・入れ子の表の書き換えのどれも、関数から見える
+
+        戻すときに新しい表を作っていたので、関数（上値）は元の表を見続け、受け取った表と
+        食い違った（PR #649 の 25 回目のレビュー）
+        """
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+
+        catalog = ScriptCatalog(roots=())
+        put = catalog.add_text(
+            "aviutl:試験/表を捕まえた関数.anm:0",
+            "local t = {x = 20, y = 5, child = {v = 1}}\n"
+            "t.g = function() return t.x + (t.y or 100) + t.child.v * 1000 end\n"
+            'obj.setoption("saved", t)',
+        )
+        call = catalog.add_text(
+            "aviutl:試験/捕まえた関数を呼ぶ.anm:0",
+            'local t = obj.getoption("saved")\n'
+            "obj.ox = t.g()\n"
+            "obj.oy = t.x + (t.y or 100) + t.child.v * 1000",
+        )
+        changed = _field('local s = obj.getoption("saved")\ns.x = 30\ns.y = nil\ns.child.v = 2')
+        result = _staged(
+            Effect(kind=put.identifier, params={}),
+            changed,
+            Effect(kind=call.identifier, params={}),
+            catalog=catalog,
+        )
+        assert (result.x, result.y) == (2130, 2130)
+
     def test_a_metatable_comes_back_to_the_scripts(self) -> None:
         """表のメタテーブルも、欄の Lua を挟んで配布スクリプトへ戻る 欄の Lua へは渡さない"""
         from sashimono.compat.aviutl.catalog import ScriptCatalog
