@@ -1109,6 +1109,64 @@ class TestTheCopyAfterTheEleventhLook:
         ]
         assert not shelters
 
+    def test_a_copy_in_a_setgid_folder_keeps_the_group(self, tmp_path: Path) -> None:
+        """setgid のフォルダでは、写しも親のグループを受け継ぎ、グループの人が読める権限を保つ
+
+        仮のフォルダの chmod で setgid を落とすと、写しのグループが保存した人の実効グループになり、
+        持ち主の分だけに絞られて、元の作品を読めたグループの人が写しを読めない（#652 と同じ）
+        """
+        if sys.platform == "win32":
+            pytest.skip("POSIX の権限の話")
+        others = [group for group in os.getgroups() if group != os.getegid()]
+        if not others:
+            pytest.skip("実効グループのほかに入っているグループが無い")
+        place = tmp_path / "共有"
+        place.mkdir()
+        os.chown(place, -1, others[0])
+        place.chmod(0o2770)
+        path = place / "作品.sme"
+        text = _written(path, FORMAT_VERSION - 1)
+        path.chmod(0o640)
+        assert path.stat().st_gid == others[0]
+        with pin_folder(place.resolve()):
+            copy = keep_pre_upgrade_of_approved(path, expect_now(path))
+        assert copy is not None and copy.read_text(encoding="utf-8") == text
+        assert copy.stat().st_gid == others[0]
+        assert stat.S_IMODE(copy.stat().st_mode) == 0o640
+
+    def test_a_copy_of_a_file_narrowed_by_an_acl_keeps_only_the_owner(self, tmp_path: Path) -> None:
+        """元の作品が ACL で読める人を絞っていれば、ACL を持たない写しは持ち主の分だけにする
+
+        ACL を持つファイルのグループの欄は ACL の上限で、同じ数字を ACL の無い写しに付けると、
+        元では外されていたグループの人が写しを読める（#652 と同じ） 同じ中身の写しを使い回す
+        照らしも同じ決まりで、広い写しは使い回さない
+        """
+        import shutil
+
+        if sys.platform == "win32":
+            pytest.skip("POSIX の権限の話")
+        path = tmp_path / "作品.sme"
+        text = _written(path, FORMAT_VERSION - 1)
+        path.chmod(0o640)
+        if sys.platform == "darwin":
+            command = ["chmod", "+a", "nobody deny read", str(path)]
+        else:
+            if shutil.which("setfacl") is None:
+                pytest.skip("setfacl が無い")
+            command = ["setfacl", "-m", "u:nobody:r", str(path)]
+        done = subprocess.run(command, capture_output=True, text=True, check=False)
+        if done.returncode != 0:
+            pytest.skip(f"ACL を付けられない: {done.stderr}")
+        # 元と同じ数字の権限を持つ同じ中身の写し 絞った写しを作るべき所では使い回さない
+        wide = tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}"
+        wide.write_text(text, encoding="utf-8")
+        wide.chmod(0o640)
+        with pin_folder(tmp_path.resolve()):
+            copy = keep_pre_upgrade_of_approved(path, expect_now(path))
+        assert copy is not None and copy != wide
+        assert copy.read_text(encoding="utf-8") == text
+        assert stat.S_IMODE(copy.stat().st_mode) & 0o077 == 0
+
     def test_a_shelter_left_by_a_crashed_writer_is_swept(self, tmp_path: Path) -> None:
         """控えの写しを作る途中で落ちた書き手の仮のフォルダは、古ければ次の書き込みで片付ける
 
