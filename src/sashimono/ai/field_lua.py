@@ -129,6 +129,15 @@ _ListKey = tuple[SceneId | None, ClipId, str, str, int]
 _RunKey = tuple[SceneId | None, ClipId, str, str, int, ClipId]
 
 
+#: 背景の組を測る足場 （合成の範囲のトラック（本の並びのまま 外の重ねは ``None``）,
+#: 測る絵のトラック, 頭, 終わり, 測る絵のクリップ（割った片は割った元））
+#: 背景の組は、合成の範囲の中で測る絵のトラックより先に描かれ、時間の重なる絵のクリップ
+#: 1 枚にまとめるグループ制御の中で走る列はまとめる中の重ねだけを読み、グループ制御自身の列は
+#: 外の重ね（グループ制御の下）を読む 範囲を分けないと、中で走る列の背景に外の絵が入り、
+#: 入力の変わらない外の移動まで断る（PR #649 の 24 回目のレビュー）
+_Anchor = tuple[tuple[TrackId, ...] | None, TrackId, int, int, ClipId]
+
+
 @dataclass(slots=True)
 class _Local:
     """1 本のタイムラインの中だけを見た走る所（入れ子のシーンの中は見ない）"""
@@ -138,10 +147,11 @@ class _Local:
     #: 描くシーンのクリップが置く場面 → 置くクリップ → タイムラインの深さから足す段の数
     #: （1 枚の絵にまとめるグループ制御の中なら、まとめる段の数だけ深い）
     placements: dict[SceneId, dict[ClipId, int]]
-    #: 列を走らせるクリップ → その下に先に描かれ、時間の重なる絵のクリップ（背景の組 描く順）
-    #: 欄の Lua は下に描いた絵（frm）を読むので、背景の組が替われば同じ列でも別の入力になる
-    #: （PR #649 の 23 回目のレビュー） 割った片は割った元の ID で、片の分を合わせる
-    backdrops: dict[ClipId, tuple[ClipId, ...]] = field(default_factory=dict)
+    #: 走る所 → 背景の組を測る足場（:data:`_Anchor`） 欄の Lua は下に描いた絵（frm）を読むので、
+    #: 背景の組が替われば同じ列でも別の入力になる（PR #649 の 23 回目のレビュー）
+    anchors: dict[_RunKey, set[_Anchor]] = field(default_factory=dict)
+    #: 走る所 → 背景の組（:func:`_backdrops` が足場から作る）
+    backdrops: dict[_RunKey, tuple[ClipId, ...]] = field(default_factory=dict)
 
 
 def _keys(
@@ -184,17 +194,33 @@ class _Walk:
         self._order = timeline.picture_tracks()
         self.local = _Local({}, {})
 
-    def _note(self, keys: Iterable[_ListKey], target: ClipId, limit: int) -> None:
+    def _note(self, keys: Iterable[_ListKey], target: ClipId, limit: int, anchor: _Anchor) -> None:
         for key in keys:
             slot = (*key, target)
             if limit > self.local.runs.get(slot, -1):
                 self.local.runs[slot] = limit
+            self.local.anchors.setdefault(slot, set()).add(anchor)
+
+    def _anchor(self, scope: tuple[TrackId, ...] | None, track: Track, clip: Clip) -> _Anchor:
+        return (
+            scope,
+            track.id,
+            clip.timeline_start,
+            clip.timeline_end,
+            self._canonical(clip.id),
+        )
 
     def _own(self, clip: Clip, name: str = "clip") -> list[_ListKey]:
         effects = clip.after_effects if name == "after" else clip.effects
         return _keys(self._scene, self._canonical(clip.id), name, effects)
 
-    def picture(self, clip: Clip, extra: int, groups: Iterable[tuple[Track, Clip]]) -> None:
+    def picture(
+        self,
+        clip: Clip,
+        extra: int,
+        groups: Iterable[tuple[Track, Clip]],
+        anchor: _Anchor,
+    ) -> None:
         """絵を描くクリップ（シーン・フィルタ・素材・生成物）を ``extra`` 段深く描く
 
         シーンは描く側の ``_draw_scene`` が深さの上限で止め、止めると自分の列も走らない
@@ -208,16 +234,16 @@ class _Walk:
                 placed[owner] = min(placed.get(owner, extra), extra)
         else:
             limit = MAX_SCENE_DEPTH - extra
-        self._note(self._own(clip), owner, limit)
+        self._note(self._own(clip), owner, limit, anchor)
         for _, group in groups:
-            self._note(self._own(group), owner, limit)
+            self._note(self._own(group), owner, limit, anchor)
 
-    def transition(self, clip: Clip, extra: int) -> None:
+    def transition(self, clip: Clip, extra: int, anchor: _Anchor) -> None:
         """場面切り替え 描く側は深さの上限で何もせずに返す 前の場面と後の場面の列が走る"""
         owner = self._canonical(clip.id)
         limit = MAX_SCENE_DEPTH - extra - 1
-        self._note(self._own(clip), owner, limit)
-        self._note(self._own(clip, "after"), owner, limit)
+        self._note(self._own(clip), owner, limit, anchor)
+        self._note(self._own(clip, "after"), owner, limit, anchor)
 
     def _groups(self, track: Track, frame: int, drawn: set[TrackId]) -> list[tuple[Track, Clip]]:
         """描く側と同じく、1 本ずつに掛けるグループ制御だけ（まとめる物は自分で描く）"""
@@ -227,9 +253,16 @@ class _Walk:
             if group_track.id in drawn and not group_as_one(group)
         ]
 
-    def frame(self, tracks: list[Track], frame: int, extra: int) -> set[ClipId]:
+    def frame(
+        self,
+        tracks: list[Track],
+        frame: int,
+        extra: int,
+        scope: tuple[TrackId, ...] | None = None,
+    ) -> set[ClipId]:
         """``frame`` の絵を、描く側の ``_compose_visible`` と同じ分け方でたどる 描いたクリップ
-        （割った片は割った元の ID 1 枚にまとめた中の物も）を返す
+        （割った片は割った元の ID 1 枚にまとめた中の物も）を返す ``scope`` は合成の範囲
+        （1 枚にまとめる中なら受け持つトラック 外の重ねは ``None``）
         """
         visible = [
             (track, clip)
@@ -255,27 +288,32 @@ class _Walk:
                     limit = MAX_SCENE_DEPTH - extra - 1
                     if targets and limit >= 0:
                         owner = self._canonical(clip.id)
-                        inner = self.frame(targets, frame, extra + 1)
+                        inner = self.frame(
+                            targets, frame, extra + 1, tuple(other.id for other in targets)
+                        )
                         # まとめた絵は受け持つトラックの中で描いたクリップから作る 並べ替えや
                         # 足したクリップで中身が替われば、同じ列が別の素材の上で走るので、
                         # 中で描いたクリップごとに走る所を分ける（PR #649 の 22 回目のレビュー）
                         lists = [self._own(clip)]
                         controls = self._groups(track, frame, drawn)
                         lists.extend(self._own(group) for _, group in controls)
+                        # グループ制御の列はまとめた絵を外の重ねへ置く所で走り、外の下の絵を読む
+                        anchor = self._anchor(scope, track, clip)
                         for keys in lists:
                             for target in (owner, *inner):
-                                self._note(keys, target, limit)
+                                self._note(keys, target, limit, anchor)
                         painted.add(owner)
                         painted |= inner
                 continue
             painted.add(self._canonical(clip.id))
+            anchor = self._anchor(scope, track, clip)
             if clip.is_transition:
-                self.transition(clip, extra)
+                self.transition(clip, extra, anchor)
             elif clip.is_filter:
                 # フィルタにはグループ制御を当てない（描く側も当てる前に分ける）
-                self.picture(clip, extra, ())
+                self.picture(clip, extra, (), anchor)
             else:
-                self.picture(clip, extra, self._groups(track, frame, drawn))
+                self.picture(clip, extra, self._groups(track, frame, drawn), anchor)
         return painted
 
 
@@ -330,10 +368,11 @@ def _scan(
         for clip in track.clips:
             if clip.is_group or not project.draws_clip(track, clip) or not _leaves(clip, groups):
                 continue
+            anchor = walk._anchor(None, track, clip)
             if clip.is_transition:
-                walk.transition(clip, 0)
+                walk.transition(clip, 0, anchor)
             else:
-                walk.picture(clip, 0, ())
+                walk.picture(clip, 0, (), anchor)
     if groups:
         starts = [start for start, _ in groups]
         edges = {
@@ -347,45 +386,55 @@ def _scan(
             if at >= 0 and frame < groups[at][1]:
                 walk.frame(tracks, frame, 0)
     local = walk.local
-    local.backdrops = _backdrops(project, tracks, {run[5] for run in local.runs}, canonical)
+    local.backdrops = _backdrops(project, tracks, local.anchors, canonical)
     return local
 
 
 def _backdrops(
     project: Project,
     tracks: list[Track],
-    targets: set[ClipId],
+    anchors: Mapping[_RunKey, set[_Anchor]],
     canonical: Callable[[ClipId], ClipId],
-) -> dict[ClipId, tuple[ClipId, ...]]:
-    """``targets`` のクリップごとの背景の組 下のトラック（先に描く）で時間の重なる絵のクリップ
+) -> dict[_RunKey, tuple[ClipId, ...]]:
+    """走る所ごとの背景の組 足場（:data:`_Anchor`）の合成の範囲の中で、測る絵より先に描かれ、
+    時間の重なる絵のクリップ（描く順）
 
-    クリップごとに 1 度だけ作る（フレームごとに作ると重い） 絵を持たないクリップ
-    （グループ制御・場面切り替え・フィルタ）は素材ではないので入れない
+    足場ごとに 1 度だけ作る（足場はクリップごとで、フレームごとに作ると重い） 絵を持たない
+    クリップ（グループ制御・場面切り替え・フィルタ）は素材ではないので入れない
     """
-    if not targets:
+    if not anchors:
         return {}
-    spans: dict[ClipId, list[tuple[int, int, int]]] = {}
-    pictures: list[tuple[int, int, int, int, ClipId]] = []
-    for index, track in enumerate(tracks):
-        for clip in track.clips:
-            if not project.draws_clip(track, clip):
-                continue
-            owner = canonical(clip.id)
-            span = (index, clip.timeline_start, clip.timeline_end)
-            if owner in targets:
-                spans.setdefault(owner, []).append(span)
-            if not (clip.is_group or clip.is_transition or clip.is_filter):
-                pictures.append((index, clip.timeline_start, clip.timeline_end, 0, owner))
-    pictures.sort()
-    found: dict[ClipId, tuple[ClipId, ...]] = {}
-    for target, own in spans.items():
+    order = {track.id: index for index, track in enumerate(tracks)}
+    pictures = sorted(
+        (order[track.id], clip.timeline_start, clip.timeline_end, track.id, canonical(clip.id))
+        for track in tracks
+        for clip in track.clips
+        if project.draws_clip(track, clip)
+        and not (clip.is_group or clip.is_transition or clip.is_filter)
+    )
+    measured: dict[_Anchor, tuple[ClipId, ...]] = {}
+
+    def measure(anchor: _Anchor) -> tuple[ClipId, ...]:
+        scope, at, begin, stop, self_id = anchor
+        within = None if scope is None else set(scope)
         seen: dict[ClipId, None] = {}
-        for index, start, end, _, owner in pictures:
-            if owner == target or owner in seen:
+        for index, start, end, track, owner in pictures:
+            if index >= order.get(at, -1):
+                break
+            if owner == self_id or owner in seen or (within is not None and track not in within):
                 continue
-            if any(index < at and start < stop and begin < end for at, begin, stop in own):
+            if start < stop and begin < end:
                 seen[owner] = None
-        found[target] = tuple(seen)
+        return tuple(seen)
+
+    found: dict[_RunKey, tuple[ClipId, ...]] = {}
+    for run, places in anchors.items():
+        merged: dict[ClipId, None] = {}
+        for anchor in sorted(places, key=lambda place: (order.get(place[1], -1), place[2])):
+            if anchor not in measured:
+                measured[anchor] = measure(anchor)
+            merged.update(dict.fromkeys(measured[anchor]))
+        found[run] = tuple(merged)
     return found
 
 
@@ -451,7 +500,7 @@ def _run_view(
                 for extra in owners.values():
                     if depth + extra < MAX_SCENE_DEPTH:
                         layers.setdefault(depth + extra + 1, Counter())[scene] += ways
-    backdrops = {run: scans[run[0]].backdrops.get(run[5], ()) for run in counts}
+    backdrops = {run: scans[run[0]].backdrops.get(run, ()) for run in counts}
     return counts, backdrops
 
 
@@ -497,8 +546,10 @@ def _increased(
     return _compared(_run_view(before, canonical), _run_view(after, canonical), allowed)
 
 
-#: 人が置いた走る所 （走る所ごとの道の数の一番多い物, 走る所ごとの見た背景の組）
-_Allowance = tuple[Mapping[_RunKey, int], Mapping[_RunKey, set[tuple[ClipId, ...]]]]
+#: 人が置いた走る所 人の段ごとの（走る所ごとの道の数, 走る所ごとの背景の組）
+#: 回数と背景の組は同じ段の対で許す 別々に許すと、ある段の多い回数と別の段の背景の組を
+#: 合わせた、人が一度も置いていない走る所が通る（PR #649 の 24 回目のレビュー）
+_Allowance = Iterable[tuple[Mapping[_RunKey, int], Mapping[_RunKey, tuple[ClipId, ...]]]]
 
 
 def _compared(
@@ -506,19 +557,20 @@ def _compared(
 ) -> Counter[_RunKey]:
     """``later`` で道の数が増えたか、背景の組が増えた・順が替わった走る所と、その道の数
 
-    ``allowed`` に入る物（人が置いた数までで、人の段で見た背景の組から増えていない）は入れない
+    ``allowed`` に入る物（人の段のどれか 1 つで、その段が置いた数までで、その段で見た背景の組
+    から増えていない）は入れない
     """
     counts, backdrops = earlier
+    pairs = list(allowed) if allowed is not None else []
     found: Counter[_RunKey] = Counter()
     for key, ways in later[0].items():
         backdrop = later[1].get(key, ())
         grown = ways > counts[key] or _grows(backdrops.get(key, ()), backdrop)
         if not grown:
             continue
-        if (
-            allowed is not None
-            and ways <= allowed[0].get(key, 0)
-            and any(not _grows(seen, backdrop) for seen in allowed[1].get(key, ()))
+        if any(
+            key in runs and ways <= runs[key] and not _grows(seen.get(key, ()), backdrop)
+            for runs, seen in pairs
         ):
             continue
         found[key] = ways
@@ -650,6 +702,8 @@ class _Credit:
     runs: Counter[_RunKey]
     backdrops: dict[_RunKey, tuple[ClipId, ...]]
     sources: set[str]
+    #: 作品を開いた（最初に見た・差し替えた）時の分か ここから後の分だけが今の作品の物
+    opened: bool = False
 
 
 @dataclass(slots=True)
@@ -668,7 +722,11 @@ class _Ledger:
 
     守りが最初に見た作品は前が無いので、中の物をすべて人の物にする 作品のファイルを開くのは
     利用者で、中にある欄の Lua は取り込んだ台本と同じく利用者の物として走る 作品を開き直した
-    時（:meth:`Document.reset`）も同じ
+    時（:meth:`Document.reset`）も同じ 開き直した時は前の作品の分を許しに使わない（24 回目）
+    同じクリップ ID を持つ別の版を開くと、前の作品で人が置いた走る所と本文が、新しい作品で
+    人の置いていない物まで通す 前の分は捨てずに残す（開き直しを含むまとめが途中で落ちて
+    前の作品へ戻ったら、開いた分を外して前の分へ戻る） 開き直す前の溜めた段も数えてから
+    残す（捨てると、戻った前の作品の人の欄を AI の取り消しで戻せない）
     """
 
     #: AI の道具が当てた編集で割った片と割った元（:func:`noting_pieces`） 取り消し・やり直しで
@@ -681,23 +739,12 @@ class _Ledger:
     #: 守りが当てている間か（:meth:`applying`）
     busy: bool = False
 
-    @property
-    def runs(self) -> Counter[_RunKey]:
-        """人の段が増やした走る所ごとの、増やした後の道の数の一番多い物"""
-        found: Counter[_RunKey] = Counter()
-        for credit in self.credits:
-            for key, ways in credit.runs.items():
-                found[key] = max(found[key], ways)
-        return found
-
-    @property
-    def backdrops(self) -> dict[_RunKey, set[tuple[ClipId, ...]]]:
-        """人の段で走る所が見た背景の組"""
-        found: dict[_RunKey, set[tuple[ClipId, ...]]] = {}
-        for credit in self.credits:
-            for key, backdrop in credit.backdrops.items():
-                found.setdefault(key, set()).add(backdrop)
-        return found
+    def _current(self) -> list[_Credit]:
+        """今の作品の分 最後に開いた時の分とその後の分"""
+        start = max(
+            (index for index, credit in enumerate(self.credits) if credit.opened), default=0
+        )
+        return self.credits[start:]
 
     @property
     def sources(self) -> set[str]:
@@ -706,10 +753,11 @@ class _Ledger:
         本文だけを足した物で見ると、人が切ってあった AI の欄を入れた後、AI がその欄を消して
         取り消すと、戻る本文を新しい本文と見て断る
         """
-        return {source for credit in self.credits for source in credit.sources}
+        return {source for credit in self._current() for source in credit.sources}
 
     def allowance(self) -> _Allowance:
-        return self.runs, self.backdrops
+        """人の段ごとの（道の数, 背景の組）の対（:data:`_Allowance`）"""
+        return [(credit.runs, credit.backdrops) for credit in self._current()]
 
     def stepped(
         self, serial: int, before: Project, after: Project, by: Author, replaced: bool
@@ -719,7 +767,7 @@ class _Ledger:
         if self.busy or by is not Author.PERSON:
             return
         if replaced:
-            self.pending.clear()
+            self.settle()
             self.everything(after, serial)
             return
         # まとめて数えるのは守りが呼ばれた時（人の手ごとに数えると重い）
@@ -750,7 +798,9 @@ class _Ledger:
     def everything(self, project: Project, serial: int = 0) -> None:
         """``project`` の中の物をすべて人の物にする（最初に見た作品・開き直した作品）"""
         counts, backdrops = _run_view(project, _canonical(self.lineage))
-        self.credits.append(_Credit(serial, counts, dict(backdrops), field_lua_sources(project)))
+        self.credits.append(
+            _Credit(serial, counts, dict(backdrops), field_lua_sources(project), opened=True)
+        )
 
     @contextmanager
     def applying(self) -> Iterator[None]:

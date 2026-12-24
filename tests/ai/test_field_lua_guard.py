@@ -22,6 +22,9 @@ from sashimono.core.commands import (
     AddScene,
     AddTrack,
     Author,
+    InScene,
+    MoveClip,
+    RemoveClip,
     RenameProject,
     SetEffectEnabled,
 )
@@ -834,3 +837,148 @@ def test_many_person_steps_keep_an_old_field_lua_as_the_person_s(host: FakeHost)
     run(host, "delete_clip", clip_id=str(clip.id))
     run(host, "undo")
     assert field_lua_sources(host.document.project) == {_READER}
+
+
+# --- PR #649 の 24 回目のレビュー ---
+
+
+def _bundled_over_outer(host: FakeHost, *, inside: bool) -> Clip:
+    """外のトラックに絵のクリップ（時間は重ならない） その上に 1 枚にまとめるグループ制御と
+    受け持つトラック 欄の Lua は ``inside`` なら受け持つ中のクリップ、でなければグループ制御が持つ
+    """
+    outer = Track(kind=TrackKind.VIDEO, name="外", clips=(_text_clip(300),))
+    effects = () if inside else (_lua(),)
+    group = Track(kind=TrackKind.VIDEO, name="G", clips=(_group(as_one=True, effects=effects),))
+    inner = Track(
+        kind=TrackKind.VIDEO,
+        name="中",
+        clips=(_text_clip(effects=(_lua(),) if inside else ()),),
+    )
+    for track in (outer, group, inner):
+        host.document.execute(AddTrack(track))
+    return outer.clips[0]
+
+
+def test_ai_can_move_an_outer_clip_under_a_field_lua_inside_a_one_picture_group(
+    host: FakeHost,
+) -> None:
+    """1 枚にまとめる中で走る欄の Lua は中の重ねだけを読む 外の絵をその時刻へ動かすのは通す
+
+    外の絵まで背景の組に入れていたので、欄の Lua の入力が変わらない外の移動まで断った
+    （PR #649 の 24 回目のレビュー）
+    """
+    outer = _bundled_over_outer(host, inside=True)
+    run(host, "move_clip", clip_id=str(outer.id), timeline_start=0)
+    assert host.document.project.timeline.tracks[1].clips[0].timeline_start == 0
+
+
+def test_ai_cannot_move_an_outer_clip_under_a_one_picture_group_s_own_field_lua(
+    host: FakeHost,
+) -> None:
+    """1 枚にまとめるグループ制御自身の欄の Lua は外の重ね（グループ制御の下）を読む
+    外の絵をその時刻へ動かすのは断る
+
+    中の重ねだけで測ると、グループ制御の欄の Lua に別の素材の画素を読ませられる
+    """
+    outer = _bundled_over_outer(host, inside=False)
+    before = host.document.project
+    with pytest.raises(ToolError, match="lua_script"):
+        run(host, "move_clip", clip_id=str(outer.id), timeline_start=0)
+    assert host.document.project is before
+
+
+def test_ai_cannot_redo_a_count_and_a_backdrop_the_person_only_made_apart(
+    host: FakeHost,
+) -> None:
+    """人が別々の段で作った回数（場面を 2 か所で描く）と背景の組（下に絵がある）を、AI が
+    同時に満たした作品へ取り消しで戻すのは断る
+
+    回数の一番多い物と見た背景の組を別々に許していたので、人が一度も置いていない
+    （2 か所で、下に絵がある）走る所が通った（PR #649 の 24 回目のレビュー）
+    """
+    main = _clip(host.document.project)
+    run(host, "move_clip", clip_id=str(main.id), timeline_start=30)
+    below = _text_clip(300)
+    reader = _text_clip(effects=(_lua(),))
+    rate = host.document.project.rate
+    scene = Scene(
+        name="場面",
+        timeline=Timeline(
+            rate=rate,
+            tracks=(
+                Track(kind=TrackKind.VIDEO, name="下", clips=(below,)),
+                Track(kind=TrackKind.VIDEO, name="上", clips=(reader,)),
+            ),
+        ),
+    )
+    track = host.document.project.timeline.tracks[0].id
+    placement = Clip(timeline_start=500, duration=60, scene_id=scene.id)
+    # 人の段 場面を置く（2 か所 下に絵なし） 外す 下の絵を重ねる（1 か所 下に絵あり） 戻す
+    host.document.execute(AddScene(scene))
+    host.document.execute(AddClip(track, placement))
+    host.document.execute(RemoveClip(placement.id))
+    host.document.execute(InScene(scene.id, MoveClip(below.id, 0)))
+    host.document.execute(InScene(scene.id, MoveClip(below.id, 300)))
+    host.field_lua = True
+    run(host, "place_scene", scene_id=str(scene.id), at_frame=500)
+    host.scene = scene.id
+    run(host, "move_clip", clip_id=str(below.id), timeline_start=0)
+    host.scene = None
+    (placed,) = [
+        clip for clip in host.document.project.timeline.tracks[0].clips if clip.scene_id == scene.id
+    ]
+    run(host, "delete_clip", clip_id=str(placed.id))
+    host.field_lua = False
+    with pytest.raises(ToolError, match="lua_script"):
+        run(host, "undo")
+
+
+def test_a_rolled_back_reopen_keeps_the_person_s_earlier_field_lua(host: FakeHost) -> None:
+    """開き直しを含む AI の指示が途中で落ちて前の作品へ戻ったら、開き直す前に人が置いた
+    欄の Lua は人の物のまま AI がそのクリップを消した手を取り消せる
+
+    開き直す時に溜めた人の段を数えずに捨てていたので、戻った作品の人の本文が人の物に
+    入らず、取り消しを断った（PR #649 の 24 回目のレビュー）
+    """
+    clip = _clip(host.document.project)
+    run(host, "move_clip", clip_id=str(clip.id), timeline_start=30)
+    _placed(host)
+    elsewhere = host.document.project.renamed("別")
+    elsewhere = elsewhere.with_timeline(replace(elsewhere.timeline, tracks=()))
+    with pytest.raises(RuntimeError), host.document.checkpoint("開く", by=Author.AI):
+        host.document.reset(elsewhere, within_checkpoint=True)
+        raise RuntimeError("落ちた")
+    assert field_lua_sources(host.document.project) == {_READER}
+    run(host, "delete_clip", clip_id=str(clip.id))
+    run(host, "undo")
+    assert field_lua_sources(host.document.project) == {_READER}
+
+
+def test_a_reopened_project_does_not_inherit_the_earlier_project_s_allowance(
+    host: FakeHost,
+) -> None:
+    """開き直した別の版（同じクリップ ID で欄の Lua が無い）では、前の作品で人が置いた
+    欄の Lua を許しに使わない 許して AI が置いた本文を、許しを切った後でやり直すのは断る
+
+    前の作品の分を持ち越していたので、新しい作品で人が置いていない本文が、前の作品の
+    人の物と同じと見て通った（PR #649 の 24 回目のレビュー）
+    """
+    clip, _ = _placed(host)
+    run(host, "move_clip", clip_id=str(clip.id), timeline_start=0)
+    project = host.document.project
+    (track,) = project.timeline.tracks
+    bare = replace(track, clips=tuple(replace(item, effects=()) for item in track.clips))
+    host.document.reset(project.with_timeline(replace(project.timeline, tracks=(bare,))))
+    host.field_lua = True
+    run(
+        host,
+        "add_effect",
+        clip_id=str(clip.id),
+        kind=SCRIPT_CONTROL_KIND,
+        params={"source": _READER},
+    )
+    run(host, "undo")
+    host.field_lua = False
+    with pytest.raises(ToolError, match="lua_script"):
+        run(host, "redo")
+    assert not field_lua_sources(host.document.project)
