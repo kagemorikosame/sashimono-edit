@@ -257,6 +257,45 @@ end)()
 #:
 #: ``debug.sethook`` はここで取っておき、スクリプトからは見えなくする 見えると
 #: フックを外して上限から逃げられる
+#: 写しの中身を元の表へ書き戻す前に、書く物をすべて作る（:meth:`LuaScriptRuntime.settle_tables`）
+#:
+#: 受け取るのは元の表 → 写しの表 返すのは写し → 元の表と、元の表ごとの段取り
+#: （元の表, 書く中身, 書くメタテーブル, 消す鍵, 控えの中身, 控えのメタテーブル）
+#: 中身とメタテーブルの中で写しを指す所は元の表へ付け替える 書くのは呼ぶ側が最後にまとめて行う
+#: 書いている途中で落ちたら、控えで元の中身へ戻す（作る所で落ちても元の表は触っていない）
+_SETTLE_PLAN = """
+(function()
+  local rawset, rawget, next, type = rawset, rawget, next, type
+  local getmeta = debug.getmetatable
+  return function(map)
+    local home = {}
+    for original, copy in next, map do rawset(home, copy, original) end
+    local function swap(value)
+      if type(value) == "table" then
+        local found = rawget(home, value)
+        if found ~= nil then return found end
+      end
+      return value
+    end
+    local plans, count = {}, 0
+    for original, copy in next, map do
+      local contents, backup, stale, gone = {}, {}, {}, 0
+      for key, value in next, copy do rawset(contents, swap(key), swap(value)) end
+      for key, value in next, original do
+        rawset(backup, key, value)
+        if rawget(contents, key) == nil then
+          gone = gone + 1
+          stale[gone] = key
+        end
+      end
+      count = count + 1
+      plans[count] = {original, contents, swap(getmeta(copy)), stale, backup, getmeta(original)}
+    end
+    return home, plans
+  end
+end)()
+"""
+
 _GUARD = """
 (function()
   local sethook = debug.sethook
@@ -583,6 +622,7 @@ class LuaScriptRuntime:
             self._raw_set,
             self._set_metatable,
         ) = self._lua.eval(_IDENTITY)
+        self._settle_plan = self._lua.eval(_SETTLE_PLAN)
         self._guard = self._lua.eval(_GUARD)
         self._limit_emit = self._lua.eval(_LIMIT_EMIT)
         #: Lua の ``tostring`` いま取っておく スクリプトが差し替えたあとに引くと、
@@ -908,6 +948,57 @@ class LuaScriptRuntime:
         dropped.extend(found)
         return adopted
 
+    def settle_tables(self, pairs: list[tuple[Any, Any]]) -> Any:
+        """写し（``pairs`` の 2 つ目）の中身を元の表（1 つ目）へ書き戻す 写し → 元の表の覚えを返す
+
+        元の表を残して中身だけを替える（消えた鍵も消す メタテーブルも） 中身とメタテーブルの
+        中で写しを指す所は元の表へ付け替える 入れ子の表も ``pairs`` に入っていれば同じ
+        新しい表を渡すと、元の表を捕まえた関数（上値）が元の表を見続け、受け取った表と別の
+        状態を見る（PR #649 の 25 回目と 27 回目のレビュー）
+
+        書く物（付け替えた中身・消す鍵・元の中身の控え）を先にすべて作ってから、置き換えだけを
+        最後にまとめて行う 置き換えの途中で落ちたら（Lua のメモリの上限など）、書いた表を控えの
+        中身へ戻してから投げ直す 途中までの書き換えを元の表に残さない（27 回目）
+        """
+        with self._lock:
+            mapping = self._lua.table()
+            for original, copy in pairs:
+                self._raw_set(mapping, original, copy)
+            home, plans = self._settle_plan(mapping)
+            steps = [plans[index] for index in range(1, len(plans) + 1)]
+            written: list[Any] = []
+            try:
+                for step in steps:
+                    original = step[1]
+                    written.append(step)
+                    self._set_metatable(original, step[3])
+                    stale = step[4]
+                    for index in range(1, len(stale) + 1):
+                        self._raw_set(original, stale[index], None)
+                    for key, value in list(step[2].items()):
+                        self._raw_set(original, key, value)
+            except BaseException:
+                for step in reversed(written):
+                    self._put_back(step)
+                raise
+            return home
+
+    def _put_back(self, step: Any) -> None:
+        """書きかけた元の表を控えの中身へ戻す（:meth:`settle_tables`） 戻すのも落ちうるので、
+        1 つの表で落ちても残りの表は戻す
+        """
+        original, contents, backup = step[1], step[2], step[5]
+        try:
+            self._set_metatable(original, step[6])
+            for key, _ in list(contents.items()):
+                if self._raw_get(backup, key) is None:
+                    self._raw_set(original, key, None)
+            for key, value in list(backup.items()):
+                self._raw_set(original, key, value)
+        except Exception:
+            # 戻すのに要る物は作ってあるので、ここで落ちるのはメモリの上限だけ 他の表を戻し続ける
+            return
+
     def _settle_home(
         self,
         homes: list[tuple[Any, Any]],
@@ -916,53 +1007,30 @@ class LuaScriptRuntime:
         metatables: dict[int, Any],
         found: list[Dropped],
     ) -> list[Any]:
-        """戻ってきた表（新しく作った写し）の中身を、写した元の表へ移し、写しを指す所を元の表へ
-        付け替える 消えた鍵は元の表からも消す 入れ子の表も同じ
+        """戻ってきた表（新しく作った写し）の中身を、写した元の表へ書き戻し
+        （:meth:`settle_tables`）、写しを指す所を元の表へ付け替える
 
         元の表を捕まえた関数（上値）がそのまま戻るので、新しい表を渡すと、受け取った表と関数が
         別の状態を見る（欄の Lua の書き換えが関数に見えない PR #649 の 25 回目のレビュー）
         関数を相手のランタイムへ見せない決まりは変わらない（移すのは戻ってきた中身だけ）
-        読む物を先にすべて読んでから書く 読んでいる途中で落ちても元の表は欠けない
+        付け替えたメタテーブル（:meth:`_remapped_metatable` が作った物）も写しを指すので、
+        自分を元の表として同じく書き戻す
         """
-        homed = {own(fresh): original for fresh, original in homes}
+        homed = {own(fresh) for fresh, _ in homes}
+        pairs = [(original, fresh) for fresh, original in homes]
+        pairs.extend(
+            (metatable, metatable)
+            for metatable in {own(table): table for table in metatables.values()}.values()
+            if self._lua_type(metatable) == "table" and own(metatable) not in homed
+        )
+        home = self.settle_tables(pairs)
 
         def swap(value: Any) -> Any:
             if self._lua_type(value) != "table":
                 return value
-            original = homed.get(own(value))
+            original = self._raw_get(home, value)
             return value if original is None else original
 
-        plans = [
-            (
-                original,
-                [(swap(key), swap(item)) for key, item in list(fresh.items())],
-                self._get_metatable(fresh),
-            )
-            for fresh, original in homes
-        ]
-        remapped = [
-            (metatable, [(swap(key), swap(item)) for key, item in list(metatable.items())])
-            for metatable in {own(table): table for table in metatables.values()}.values()
-            if self._lua_type(metatable) == "table" and own(metatable) not in homed
-        ]
-        for original, entries, metatable in plans:
-            for key, _ in list(original.items()):
-                self._raw_set(original, key, None)
-            for key, item in entries:
-                self._raw_set(original, key, item)
-            self._set_metatable(original, swap(metatable))
-        # 付け替えたメタテーブル（:meth:`_remapped_metatable` が作った物）も写しを指す
-        for metatable, entries in remapped:
-            if any(
-                key is not moved or item is not placed
-                for (key, item), (moved, placed) in zip(
-                    list(metatable.items()), entries, strict=True
-                )
-            ):
-                for key, _ in list(metatable.items()):
-                    self._raw_set(metatable, key, None)
-                for key, item in entries:
-                    self._raw_set(metatable, key, item)
         for record in found:
             record.copy = swap(record.copy)
         for record_links in {id(record.links): record.links for record in found}.values():

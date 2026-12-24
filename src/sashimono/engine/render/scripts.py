@@ -256,6 +256,30 @@ class ScriptStage:
                 values[index] = value
         return dict(zip(keys, values, strict=True))
 
+    def _settle_snapshot(self, state: ObjectState, seens: list[Any]) -> bool:
+        """止まった欄を戻した options（控えの写し）の中身を、走らせる前の元の表へ書き戻し、
+        options を元の表へ戻す 書き戻せなければ偽（options は控えの写しのまま）
+
+        控えの写しを次の台本へ渡すと、元の表を捕まえた関数（上値）が元の表を見続け、受け取った
+        表と別の状態を見る（PR #649 の 27 回目のレビュー 写し戻しの道（25 回目）と同じ
+        :meth:`LuaScriptRuntime.settle_tables` を通す） 止まった欄は元の表を書き換えている事が
+        ある（欄の Lua の表はそのまま渡る）ので、書き戻すのは控えの中身
+        覚え（``seens``）は :meth:`_copy_options` がランタイムの順に 1 つずつ足した物
+        """
+        runtimes = (self._field_lua(), self._runtime)
+        if len(seens) != len(runtimes):
+            return False
+        homes = []
+        try:
+            for runtime, seen in zip(runtimes, seens, strict=True):
+                homes.append(runtime.settle_tables(list(seen.items())))
+        except Exception:
+            # 書きかけた表は settle_tables が元の中身へ戻している 写しのまま続ける
+            return False
+        for key, value in list(state.options.items()):
+            state.options[key] = _copied(value, homes)
+        return True
+
     def _hand_options(
         self, state: ObjectState, runtime: LuaScriptRuntime, dropped: list[Dropped]
     ) -> dict[str, Any] | None:
@@ -512,13 +536,14 @@ class ScriptStage:
                         dropped_images = [call.image for call in state.draws]
                         dropped_draws = len(state.draws) - len(before["draws"])
                         _restore(state, before)
-                        # options は控えの写しに替わった 落とした物の記録が指す表も写しへ
-                        # 付け替える 元の表のままだと、写し戻すときに対応する表が見つからず、
-                        # 配布スクリプトが置いた関数を足し直せない
                         # 走らせる前に引き取った記録も戻す 写し戻したときに使い切った記録が
                         # 無いと、戻した表を次の欄が引き取っても関数やメタテーブルを足せない
                         dropped[:] = kept
-                        remap_dropped(dropped, partial(_copied, seens=seens))
+                        if not self._settle_snapshot(state, seens):
+                            # 元の表へ書き戻せなかった options は控えの写しのまま 落とした物の
+                            # 記録が指す表も写しへ付け替える 元の表のままだと、写し戻すときに
+                            # 対応する表が見つからず、配布スクリプトが置いた関数を足し直せない
+                            remap_dropped(dropped, partial(_copied, seens=seens))
                         # 戻して手放した描画の絵は持つ量から外す 戻した後も持つ絵は外さない
                         release_pixels(dropped_images, _held_images(state), dropped_draws)
                         failed.append(effect)

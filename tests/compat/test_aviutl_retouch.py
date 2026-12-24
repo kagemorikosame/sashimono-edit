@@ -3042,6 +3042,69 @@ class TestReviewedFourteenth:
         )
         assert (result.x, result.y) == (2130, 2130)
 
+    def test_a_function_sees_the_table_after_a_stopped_field_lua(self) -> None:
+        """止まった欄の Lua を戻した後も、配布スクリプトの関数が捕まえた表と次の台本が受け取る表は
+        同じ表 次の台本の書き換えが関数から見える
+
+        戻すときに控えの写しを渡していたので、関数（上値）は元の表を見続け、受け取った表と
+        食い違った（PR #649 の 27 回目のレビュー）
+        """
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+
+        catalog = ScriptCatalog(roots=())
+        put = catalog.add_text(
+            "aviutl:試験/表を捕まえた関数を置く.anm:0",
+            'local t = {x = 20}\nt.g = function() return t.x end\nobj.setoption("saved", t)',
+        )
+        call = catalog.add_text(
+            "aviutl:試験/書き換えてから関数を呼ぶ.anm:0",
+            'local t = obj.getoption("saved")\nt.x = t.x + 30\nobj.ox = t.g()\nobj.oy = t.x',
+        )
+        stopped = _field('obj.getoption("saved").x = 99\nerror("止まる")')
+        result = _staged(
+            Effect(kind=put.identifier, params={}),
+            stopped,
+            Effect(kind=call.identifier, params={}),
+            catalog=catalog,
+        )
+        assert (result.x, result.y) == (50, 50)
+
+    def test_a_write_back_that_fails_halfway_leaves_the_original_table_as_it_was(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """欄の Lua から戻った表を元の表へ書き戻す途中で落ちたら、元の表は書き戻す前の中身のまま
+
+        途中までの書き換えが元の表に残ると、写せなかったので走らせない台本の後ろで、配布
+        スクリプトの表が欠けたまま残った（PR #649 の 27 回目のレビュー）
+        """
+        from sashimono.compat.aviutl.runtime import Dropped, LuaScriptRuntime
+
+        scripts = LuaScriptRuntime(allow_dll=False)
+        field = LuaScriptRuntime(allow_dll=False, isolate_runs=True)
+        original = scripts._lua.eval("{a = 1, b = 2, child = {v = 1}}")
+        dropped: list[Dropped] = []
+        handed = field.adopt_values([original], scripts, dropped)
+        assert handed is not None
+        (copy,) = handed
+        copy["a"] = 10
+        copy["b"] = None
+        copy["c"] = 3
+        copy["child"]["v"] = 2
+        real = scripts._raw_set
+        broken: list[bool] = []
+
+        def fails_once_on_c(table: Any, key: Any, value: Any) -> Any:
+            if key == "c" and not broken:
+                broken.append(True)
+                raise MemoryError("書き戻しの途中で落ちる")
+            return real(table, key, value)
+
+        monkeypatch.setattr(scripts, "_raw_set", fails_once_on_c)
+        assert scripts.adopt_values([copy], field, dropped) is None
+        assert broken
+        assert dict(original.items()).keys() == {"a", "b", "child"}
+        assert (original["a"], original["b"], original["child"]["v"]) == (1, 2, 1)
+
     def test_a_metatable_comes_back_to_the_scripts(self) -> None:
         """表のメタテーブルも、欄の Lua を挟んで配布スクリプトへ戻る 欄の Lua へは渡さない"""
         from sashimono.compat.aviutl.catalog import ScriptCatalog
