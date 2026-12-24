@@ -45,6 +45,7 @@ from sashimono.core.model import (
     Clip,
     ClipId,
     Effect,
+    MediaId,
     Project,
     SceneId,
     Timeline,
@@ -129,6 +130,14 @@ _ListKey = tuple[SceneId | None, ClipId, str, str, int]
 _RunKey = tuple[SceneId | None, ClipId, str, str, int, ClipId]
 
 
+#: 背景の組 描く順の（クリップ（割った片は割った元）, 素材の中身の印） 印は素材の今のファイルの
+#: 場所 素材を持たないクリップ（テキスト・図形）は空 ファイルが見つからない素材のクリップは
+#: 読める絵を持たないので入れない 素材を付け替えると、素材とクリップの ID はそのままで読む画素が
+#: 別のファイルになるので、印が替われば新しく走る所になる 欠けた側へ替わるだけ（読む物が減る）は
+#: 組から抜けるだけなので、減るだけの決まりで通る（PR #649 の 26 回目のレビュー）
+#: 欄を持つクリップ自身の素材も、組の最後に同じ印で入れる
+_Backdrop = tuple[tuple[ClipId, str], ...]
+
 #: 背景の組を測る足場 （合成の範囲のトラック（本の並びのまま 外の重ねは ``None``）,
 #: 測る絵のトラック, 頭, 終わり, 測る絵のクリップ（割った片は割った元））
 #: 背景の組は、合成の範囲の中で測る絵のトラックより先に描かれ、時間の重なる絵のクリップ
@@ -151,7 +160,7 @@ class _Local:
     #: 背景の組が替われば同じ列でも別の入力になる（PR #649 の 23 回目のレビュー）
     anchors: dict[_RunKey, set[_Anchor]] = field(default_factory=dict)
     #: 走る所 → 背景の組（:func:`_backdrops` が足場から作る）
-    backdrops: dict[_RunKey, tuple[ClipId, ...]] = field(default_factory=dict)
+    backdrops: dict[_RunKey, _Backdrop] = field(default_factory=dict)
 
 
 def _keys(
@@ -347,6 +356,7 @@ def _scan(
     scene: SceneId | None,
     timeline: Timeline,
     canonical: Callable[[ClipId], ClipId],
+    marks: Callable[[Clip], str | None],
 ) -> _Local:
     """1 本のタイムラインの走る所 描く側と同じく、映るトラック
     （:meth:`Timeline.active_picture_tracks`）の描くクリップ（:meth:`Project.draws_clip`）だけ
@@ -386,8 +396,36 @@ def _scan(
             if at >= 0 and frame < groups[at][1]:
                 walk.frame(tracks, frame, 0)
     local = walk.local
-    local.backdrops = _backdrops(project, tracks, local.anchors, canonical)
+    local.backdrops = _backdrops(project, tracks, local.anchors, canonical, marks)
     return local
+
+
+def _media_marks(project: Project) -> Callable[[Clip], str | None]:
+    """クリップの素材の中身の印（:data:`_Backdrop`） 見つからない素材は ``None``
+
+    ファイルの有無は素材ごとに 1 度だけ調べる（作品を 1 度見る間だけ覚える）
+    持ち出し用に作品へ入れた素材（``packed``）は、ファイルが無くても読める
+    """
+    media = {item.id: item for item in project.media}
+    known: dict[MediaId, str | None] = {}
+
+    def mark(clip: Clip) -> str | None:
+        if clip.media_id is None:
+            return ""
+        if clip.media_id not in known:
+            item = media.get(clip.media_id)
+            if item is None:
+                known[clip.media_id] = None
+            else:
+                place = Path(item.path)
+                try:
+                    present = bool(item.packed) or place.is_file()
+                except OSError:
+                    present = False
+                known[clip.media_id] = str(place) if present else None
+        return known[clip.media_id]
+
+    return mark
 
 
 def _backdrops(
@@ -395,7 +433,8 @@ def _backdrops(
     tracks: list[Track],
     anchors: Mapping[_RunKey, set[_Anchor]],
     canonical: Callable[[ClipId], ClipId],
-) -> dict[_RunKey, tuple[ClipId, ...]]:
+    marks: Callable[[Clip], str | None],
+) -> dict[_RunKey, _Backdrop]:
     """走る所ごとの背景の組 足場（:data:`_Anchor`）の合成の範囲の中で、測る絵より先に描かれ、
     時間の重なる絵のクリップ（描く順）
 
@@ -405,31 +444,42 @@ def _backdrops(
     if not anchors:
         return {}
     order = {track.id: index for index, track in enumerate(tracks)}
-    pictures = sorted(
-        (order[track.id], clip.timeline_start, clip.timeline_end, track.id, canonical(clip.id))
-        for track in tracks
-        for clip in track.clips
-        if project.draws_clip(track, clip)
-        and not (clip.is_group or clip.is_transition or clip.is_filter)
-    )
-    measured: dict[_Anchor, tuple[ClipId, ...]] = {}
+    imprints: dict[ClipId, str | None] = {}
+    pictures = []
+    for track in tracks:
+        for clip in track.clips:
+            if not project.draws_clip(track, clip):
+                continue
+            owner = canonical(clip.id)
+            imprints[owner] = marks(clip)
+            if not (clip.is_group or clip.is_transition or clip.is_filter):
+                pictures.append(
+                    (order[track.id], clip.timeline_start, clip.timeline_end, track.id, owner)
+                )
+    pictures.sort()
+    measured: dict[_Anchor, _Backdrop] = {}
 
-    def measure(anchor: _Anchor) -> tuple[ClipId, ...]:
+    def measure(anchor: _Anchor) -> _Backdrop:
         scope, at, begin, stop, self_id = anchor
         within = None if scope is None else set(scope)
-        seen: dict[ClipId, None] = {}
+        seen: dict[tuple[ClipId, str], None] = {}
         for index, start, end, track, owner in pictures:
             if index >= order.get(at, -1):
                 break
-            if owner == self_id or owner in seen or (within is not None and track not in within):
+            if owner == self_id or (within is not None and track not in within):
                 continue
-            if start < stop and begin < end:
-                seen[owner] = None
+            imprint = imprints.get(owner)
+            if imprint is not None and start < stop and begin < end:
+                seen[(owner, imprint)] = None
+        # 欄を持つクリップ自身の素材 付け替えれば同じ列が別の画素の上で走る
+        own = imprints.get(self_id)
+        if own:
+            seen[(self_id, own)] = None
         return tuple(seen)
 
-    found: dict[_RunKey, tuple[ClipId, ...]] = {}
+    found: dict[_RunKey, _Backdrop] = {}
     for run, places in anchors.items():
-        merged: dict[ClipId, None] = {}
+        merged: dict[tuple[ClipId, str], None] = {}
         for anchor in sorted(places, key=lambda place: (order.get(place[1], -1), place[2])):
             if anchor not in measured:
                 measured[anchor] = measure(anchor)
@@ -438,7 +488,7 @@ def _backdrops(
     return found
 
 
-def _grows(before: tuple[ClipId, ...], after: tuple[ClipId, ...]) -> bool:
+def _grows(before: _Backdrop, after: _Backdrop) -> bool:
     """背景の組が ``before`` から増えたか、残った物の順が替わったか 減るだけなら増えていない
 
     減るだけ（下のクリップを消す・欄のクリップを縮める）は読む素材が増えないので通す
@@ -451,7 +501,7 @@ def _grows(before: tuple[ClipId, ...], after: tuple[ClipId, ...]) -> bool:
 
 
 #: 作品の中の走る所の見え方 （走る所ごとの道の数, 走る所ごとの背景の組）
-_RunView = tuple[Counter[_RunKey], dict[_RunKey, tuple[ClipId, ...]]]
+_RunView = tuple[Counter[_RunKey], dict[_RunKey, _Backdrop]]
 
 
 def _run_counts(
@@ -475,7 +525,10 @@ def _run_view(
     """
     timelines: dict[SceneId | None, Timeline] = {None: project.timeline}
     timelines.update((scene.id, scene.timeline) for scene in project.scenes)
-    scans = {key: _scan(project, key, timeline, canonical) for key, timeline in timelines.items()}
+    marks = _media_marks(project)
+    scans = {
+        key: _scan(project, key, timeline, canonical, marks) for key, timeline in timelines.items()
+    }
     # 欄の Lua に届く場面 自分の中にあるか、置いた場面が届くか（置き方の向きを逆に辿る）
     reaching = {key for key, local in scans.items() if local.runs and key is not None}
     changed = True
@@ -549,7 +602,7 @@ def _increased(
 #: 人が置いた走る所 人の段ごとの（走る所ごとの道の数, 走る所ごとの背景の組）
 #: 回数と背景の組は同じ段の対で許す 別々に許すと、ある段の多い回数と別の段の背景の組を
 #: 合わせた、人が一度も置いていない走る所が通る（PR #649 の 24 回目のレビュー）
-_Allowance = Iterable[tuple[Mapping[_RunKey, int], Mapping[_RunKey, tuple[ClipId, ...]]]]
+_Allowance = Iterable[tuple[Mapping[_RunKey, int], Mapping[_RunKey, _Backdrop]]]
 
 
 def _compared(
@@ -700,7 +753,7 @@ class _Credit:
     #: 段の番号（:meth:`Document.watch_steps`） 戻された段の分を後で外すのに使う
     serial: int
     runs: Counter[_RunKey]
-    backdrops: dict[_RunKey, tuple[ClipId, ...]]
+    backdrops: dict[_RunKey, _Backdrop]
     sources: set[str]
     #: 作品を開いた（最初に見た・差し替えた）時の分か ここから後の分だけが今の作品の物
     opened: bool = False

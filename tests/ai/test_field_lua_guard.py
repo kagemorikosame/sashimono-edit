@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,7 @@ from sashimono.ai.operations import find_operation
 from sashimono.core.commands import (
     AddClip,
     AddEffect,
+    AddMedia,
     AddScene,
     AddTrack,
     Author,
@@ -36,6 +38,7 @@ from sashimono.core.model import (
     Effect,
     EffectId,
     GeneratedSource,
+    MediaItem,
     Project,
     Scene,
     SubtitleOrigin,
@@ -43,9 +46,11 @@ from sashimono.core.model import (
     Track,
     TrackKind,
 )
+from sashimono.core.relink import RelinkMedia
 from sashimono.effects import registry
 from sashimono.effects.script_control import SCRIPT_CONTROL_KIND
 from tests.ai.conftest import FakeHost
+from tests.conftest import make_clip
 
 #: 画面の画素を読む欄の Lua
 _READER = 'local c = obj.getpixel(0, 0, "frm")\nobj.ox = c'
@@ -982,3 +987,83 @@ def test_a_reopened_project_does_not_inherit_the_earlier_project_s_allowance(
     with pytest.raises(ToolError, match="lua_script"):
         run(host, "redo")
     assert not field_lua_sources(host.document.project)
+
+
+# --- PR #649 の 26 回目のレビュー ---
+
+
+def _media_under_a_field_lua(host: FakeHost, path: Path, *, own: bool) -> MediaItem:
+    """``path`` の素材のクリップの上（``own`` なら素材のクリップ自身）に人が置いた欄の Lua"""
+    item = MediaItem(
+        path=path,
+        duration=Fraction(10),
+        video_streams=host.document.project.media[0].video_streams,
+    )
+    host.document.execute(AddMedia(item))
+    picture = make_clip(0, 60, item)
+    if own:
+        tracks = [replace(picture, effects=(_lua(),))]
+    else:
+        tracks = [picture, _text_clip(effects=(_lua(),))]
+    for clip in tracks:
+        host.document.execute(AddTrack(Track(kind=TrackKind.VIDEO, clips=(clip,))))
+    return item
+
+
+def _relink(host: FakeHost, item: MediaItem, path: Path) -> None:
+    """AI の道具が素材を付け替える（道具と同じく守りを通して当てる）"""
+    field_lua.guarded(host).apply_commands([RelinkMedia(((item.id, path),))], "付け替え")
+
+
+@pytest.mark.parametrize("own", [False, True])
+def test_ai_cannot_relink_the_media_a_person_s_field_lua_reads(
+    host: FakeHost, tmp_path: Path, own: bool
+) -> None:
+    """人の欄の Lua の下の素材（と欄を持つクリップ自身の素材）を、AI が別のファイルへ付け替えるのは
+    断る 許せば通す
+
+    付け替えても素材とクリップの ID は同じなので背景の組が同じに見え、欄の Lua に別の
+    ファイルの画素を読ませられた（PR #649 の 26 回目のレビュー）
+    """
+    first, second = tmp_path / "一.mp4", tmp_path / "二.mp4"
+    first.write_bytes(b"1")
+    second.write_bytes(b"2")
+    item = _media_under_a_field_lua(host, first, own=own)
+    before = host.document.project
+    with pytest.raises(ToolError, match="lua_script"):
+        _relink(host, item, second)
+    assert host.document.project is before
+    host.field_lua = True
+    _relink(host, item, second)
+
+
+def test_ai_cannot_relink_a_missing_media_under_a_field_lua_to_a_file(
+    host: FakeHost, tmp_path: Path
+) -> None:
+    """人の欄の Lua の下の見つからない素材を、AI が有るファイルへ付け替えるのは断る
+
+    見つからない素材は読める画素を持たないので、付け替えると欄の Lua が新しい画素を読む
+    """
+    found = tmp_path / "見つかった.mp4"
+    found.write_bytes(b"1")
+    item = _media_under_a_field_lua(host, tmp_path / "無い.mp4", own=False)
+    with pytest.raises(ToolError, match="lua_script"):
+        _relink(host, item, found)
+
+
+def test_ai_can_relink_media_under_a_field_lua_to_a_missing_file_and_undo_it(
+    host: FakeHost, tmp_path: Path
+) -> None:
+    """人の欄の Lua の下の素材を見つからない所へ付け替えるのと、その取り消しは通す
+
+    読む物が減るだけで、取り消しは人が置いた時の素材へ戻るだけ 断ると、欄の Lua を持つ
+    作品で素材の付け替えを AI が戻せない
+    """
+    first = tmp_path / "一.mp4"
+    first.write_bytes(b"1")
+    item = _media_under_a_field_lua(host, first, own=False)
+    _relink(host, item, tmp_path / "無い.mp4")
+    run(host, "undo")
+    found = host.document.project.find_media(item.id)
+    assert found is not None
+    assert Path(found.path) == first
