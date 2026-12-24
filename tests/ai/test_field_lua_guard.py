@@ -16,8 +16,11 @@ from sashimono.ai import field_lua
 from sashimono.ai.field_lua import field_lua_records, field_lua_sources
 from sashimono.ai.host import ToolError
 from sashimono.ai.operations import find_operation
-from sashimono.core.commands import AddClip, AddEffect, AddScene, AddTrack
+from sashimono.core.commands import AddClip, AddEffect, AddScene, AddTrack, Author
 from sashimono.core.model import (
+    GROUP_AS_ONE,
+    GROUP_KIND,
+    GROUP_LAYERS,
     Clip,
     Effect,
     GeneratedSource,
@@ -385,17 +388,104 @@ def test_ai_cannot_turn_on_a_second_copy_in_the_same_list(host: FakeHost) -> Non
         )
 
 
-def test_ai_cannot_undo_its_own_turning_off_of_a_field_lua(host: FakeHost) -> None:
-    """AI が切った欄の Lua を、AI の取り消しで入れ直すのは、許していない時は断る
+def test_ai_can_undo_its_own_turning_off_of_a_person_s_field_lua(host: FakeHost) -> None:
+    """AI が人の欄の Lua を切った段を、AI の取り消しで戻すのは通す（人が置いた物へ戻すだけ）
 
-    取り消しを通すと、許していない受け口でも段を戻すだけで欄が再び走る
+    断ると、許していない受け口で AI が自分の手を戻せず、人の欄の Lua が切れたまま残る
     """
     clip, effect = _placed(host)
     run(host, "set_effect_enabled", clip_id=str(clip.id), effect_id=str(effect.id), enabled=False)
+    run(host, "undo")
+    (kept,) = host.document.project.timeline.tracks[0].clips[0].effects
+    assert kept.enabled is True
+    assert not field_lua_records()
+
+
+def test_ai_can_undo_its_own_removal_of_a_clip_with_a_person_s_field_lua(host: FakeHost) -> None:
+    """AI が人の欄の Lua を持つクリップを消した段を、AI の取り消しで戻すのは通す
+
+    断ると、消したクリップを AI が戻せず、人が置いた欄の Lua ごと作品から消えたままになる
+    """
+    clip, _ = _placed(host)
+    run(host, "delete_clip", clip_id=str(clip.id))
+    assert not field_lua_sources(host.document.project)
+    run(host, "undo")
+    assert field_lua_sources(host.document.project) == {_READER}
+    assert not field_lua_records()
+
+
+def test_ai_cannot_redo_a_body_it_placed_while_allowed_once_the_allowance_is_off(
+    host: FakeHost,
+) -> None:
+    """許していた時に AI が置いた本文を、許しを切った後の AI のやり直しで戻すのは断る
+
+    人が置いた事の無い本文なので、通すと許しを切った後でも、段を辿るだけで AI の書いた
+    コードが再び走る
+    """
+    host.field_lua = True
+    clip = str(_clip(host.document.project).id)
+    run(host, "add_effect", clip_id=clip, kind=SCRIPT_CONTROL_KIND, params={"source": _READER})
+    run(host, "undo")
+    host.field_lua = False
+    with pytest.raises(ToolError, match="lua_script"):
+        run(host, "redo")
+    assert not field_lua_sources(host.document.project)
+
+
+def test_ai_cannot_undo_back_to_a_body_it_placed_while_allowed(host: FakeHost) -> None:
+    """許していた時に AI が置いて、許しを切った後に AI が切った本文を、取り消しで入れ直すのは断る
+
+    取り消しの先は AI の段の後の作品で、人が置いた走る所ではない
+    """
+    host.field_lua = True
+    clip = str(_clip(host.document.project).id)
+    added = run(
+        host, "add_effect", clip_id=clip, kind=SCRIPT_CONTROL_KIND, params={"source": _READER}
+    )
+    host.field_lua = False
+    run(host, "set_effect_enabled", clip_id=clip, effect_id=added["effect_id"], enabled=False)
     with pytest.raises(ToolError, match="切ってある物を入れる"):
         run(host, "undo")
     (kept,) = host.document.project.timeline.tracks[0].clips[0].effects
     assert kept.enabled is False
+
+
+def test_a_body_the_person_placed_between_ai_steps_counts_as_the_person_s(
+    host: FakeHost,
+) -> None:
+    """AI の段の間に人が置いた欄の Lua も人の物に数える 消した段の取り消しを通す
+
+    守りが最初に見た作品だけを人の物にすると、途中で人が置いた物を AI が消した手を戻せない
+    """
+    clip = _clip(host.document.project)
+    run(host, "move_clip", clip_id=str(clip.id), timeline_start=30)
+    _placed(host)
+    run(host, "delete_clip", clip_id=str(clip.id))
+    run(host, "undo")
+    assert field_lua_sources(host.document.project) == {_READER}
+
+
+def test_going_back_to_an_ai_made_project_does_not_make_its_body_the_person_s(
+    host: FakeHost,
+) -> None:
+    """断られた指示が段ごと戻って、許して AI が置いた後の作品へ戻っても、本文は人の物に数えない
+
+    守りを通らずに作品が変わると人の編集と見るので、AI が作った作品へ戻っただけで人の物に
+    数えると、許しを切った後でも AI が切って取り消すだけで AI の書いた本文を入れ直せる
+    """
+    host.field_lua = True
+    clip = str(_clip(host.document.project).id)
+    added = run(
+        host, "add_effect", clip_id=clip, kind=SCRIPT_CONTROL_KIND, params={"source": _READER}
+    )
+    host.field_lua = False
+    effect = added["effect_id"]
+    with pytest.raises(RuntimeError), host.document.checkpoint("指示", by=Author.AI):
+        run(host, "set_effect_enabled", clip_id=clip, effect_id=effect, enabled=False)
+        raise RuntimeError
+    run(host, "set_effect_enabled", clip_id=clip, effect_id=effect, enabled=False)
+    with pytest.raises(ToolError, match="切ってある物を入れる"):
+        run(host, "undo")
 
 
 def test_ai_can_redo_its_own_split_of_a_clip_with_a_field_lua(host: FakeHost) -> None:
@@ -463,3 +553,70 @@ def test_a_reused_scene_is_not_expanded_per_path(host: FakeHost) -> None:
     counts = field_lua._run_counts(host.document.project)
     (ways,) = [ways for key, ways in counts.items() if key[0] == last.id]
     assert ways == sum(10**level for level in range(7))
+
+
+def _group(*, as_one: bool, effects: tuple[Effect, ...] = ()) -> Clip:
+    """手前の 1 本のトラックを受け持つグループ制御"""
+    return Clip(
+        timeline_start=0,
+        duration=60,
+        source=GeneratedSource(kind=GROUP_KIND, params={GROUP_LAYERS: 1, GROUP_AS_ONE: as_one}),
+        effects=effects,
+    )
+
+
+def test_ai_cannot_show_a_clip_under_a_per_clip_group_with_a_field_lua(host: FakeHost) -> None:
+    """1 本ずつに掛けるグループ制御の欄の Lua は、受け持つクリップ 1 本ずつの上で走る
+    その下のトラックのミュートを外すのも、新しく走る所として断る
+
+    グループ制御の列を 1 度と数えると、受け持つ物を足すだけで人の本文を別の素材の上で走らせられる
+    """
+    group = Track(kind=TrackKind.VIDEO, name="G", clips=(_group(as_one=False, effects=(_lua(),)),))
+    below = Track(kind=TrackKind.VIDEO, name="V3", clips=(_text_clip(),), muted=True)
+    host.document.execute(AddTrack(group))
+    host.document.execute(AddTrack(below))
+    with pytest.raises(ToolError, match="lua_script"):
+        run(host, "set_track_state", track_id=str(below.id), muted=False)
+    assert host.document.project.timeline.tracks[-1].muted is True
+
+
+def test_a_field_lua_inside_a_one_picture_group_counts_one_level_deeper(host: FakeHost) -> None:
+    """1 枚の絵にまとめるグループ制御の中は、描く側と同じく 1 段深く数える
+
+    描く側はまとめた中をシーンと同じく 1 段深く描き、深さの上限で止める 守りが数えないと、
+    描かない所を走る所と数え、走る所の数が描く側と食い違う
+    """
+    rate = host.document.project.rate
+    inner = Scene(
+        name="まとめ",
+        timeline=Timeline(
+            rate=rate,
+            tracks=(
+                Track(kind=TrackKind.VIDEO, clips=(_group(as_one=True),)),
+                Track(kind=TrackKind.VIDEO, clips=(_text_clip(effects=(_lua(),)),)),
+            ),
+        ),
+    )
+    scenes = [inner]
+    for level in range(8):
+        scenes.append(
+            Scene(
+                name=f"段 {level}",
+                timeline=Timeline(
+                    rate=rate,
+                    tracks=(
+                        Track(
+                            kind=TrackKind.VIDEO,
+                            clips=(Clip(timeline_start=0, duration=60, scene_id=scenes[-1].id),),
+                        ),
+                    ),
+                ),
+            )
+        )
+    for scene in scenes:
+        host.document.execute(AddScene(scene))
+    counts = field_lua._run_counts(host.document.project)
+    (ways,) = [ways for key, ways in counts.items() if key[0] == inner.id]
+    # まとめた場面を根にした 1 本と、上の 7 段を根にした 7 本 いちばん上（8 段上）からは
+    # まとめた中が 9 段目になり、描く側は描かない
+    assert ways == 8
