@@ -844,6 +844,62 @@ class TestTheTargetChangingAfterApproval:
         assert len(after) == 1 and after != first
         assert sorted(plain_shelf.glob(f"*{SUFFIX}")) == plain
 
+    def test_refused_screen_saves_do_not_pile_up_backups(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """画面の普通の保存が断られ続けても、同じ中身の控えを積まない（古い世代も消さない）
+
+        入れ替えを置けた後へ回したので、断られるたびに控えを足すと、世代数も容量の上限も効かずに
+        置き場が膨らむ（#652 の CodeRabbit の講評）
+        """
+        from sashimono.core.io.recovery import backup_folder
+
+        project_file = folder / "作品.sme"
+        save_project(window._document.project, project_file)
+        window._preferences = replace(window._preferences, backup=True, backup_generations=5)
+        window._back_up(project_file)
+        shelf = backup_folder(project_file, state_root_for(window._preferences))
+        before = sorted(shelf.glob(f"*{SUFFIX}"))
+
+        def refused(*_args: Any, **_options: Any) -> None:
+            raise OSError("断られた")
+
+        with monkeypatch.context() as refusing:
+            refusing.setattr(main_window, "save_project", refused)
+            for _round in range(3):
+                with pytest.raises(OSError):
+                    window._write_project_file(project_file)
+        assert sorted(shelf.glob(f"*{SUFFIX}")) == before
+
+    def test_a_shelf_swapped_during_the_save_is_not_trimmed(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """控えを書いてから本体を置くまでに棚が同じ場所の別の棚へ替わったら、その棚を整理しない
+
+        照らさずに整理すると、今回の控えが無い棚の古い世代を消す（#652 の CodeRabbit の講評）
+        """
+        from sashimono.core.io.recovery import backup_folder
+
+        project_file = folder / "作品.sme"
+        save_project(window._document.project, project_file)
+        window._preferences = replace(window._preferences, backup=True, backup_generations=1)
+        shelf = backup_folder(project_file, state_root_for(window._preferences))
+        real_save = main_window.save_project
+        others: list[Path] = []
+
+        def swapping(*args: Any, **options: Any) -> None:
+            shelf.rename(shelf.with_name(shelf.name + "-退けた"))
+            shelf.mkdir()
+            for number in range(2):
+                other = shelf / f"20200101-000000-00000{number}-000{SUFFIX}"
+                other.write_text("別の棚の世代", encoding="utf-8")
+                others.append(other)
+            real_save(*args, **options)
+
+        monkeypatch.setattr(main_window, "save_project", swapping)
+        window._write_project_file(project_file)
+        assert others and all(other.exists() for other in others)
+
     def test_a_refused_screen_save_keeps_the_oldest_backup(
         self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

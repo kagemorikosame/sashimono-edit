@@ -24,7 +24,13 @@ from typing import Any, BinaryIO
 
 from sashimono import native
 from sashimono.core.i18n import tr
-from sashimono.core.io.atomic import CopiedOut, Expected, TargetChangedError, write_atomic
+from sashimono.core.io.atomic import (
+    CopiedOut,
+    Expected,
+    TargetChangedError,
+    extended_acl,
+    write_atomic,
+)
 from sashimono.core.io.bounded import read_bounded
 from sashimono.core.io.folder_pin import is_pinned
 from sashimono.core.model import (
@@ -1550,6 +1556,7 @@ def keep_pre_upgrade_copy(
             # 問い合わせを受けない所（SMB の一部など）で、写しの要らない保存まで止まる
             # （#646 と同じ）
             access = native.safe_io_read_access(reader.fileno()) if older else None
+            extended = extended_acl(reader) if older else False
     except FileNotFoundError:
         # 新しく保存する先・行き先の無いリンク 上書きする物が無いので写しは要らない 置く前に
         # 行き先が現れていれば、本体の保存が断る（``expect.pointed``）
@@ -1574,6 +1581,7 @@ def keep_pre_upgrade_copy(
         status.st_uid,
         status.st_gid,
         None if elsewhere else access,
+        extended,
     )
     # 循環を避けてここで読む（pre_upgrade はこのモジュールの版の照合を使う）
     from sashimono.core.io.pre_upgrade import place_read_copy
