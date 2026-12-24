@@ -868,7 +868,7 @@ class TestALongName:
         # 失敗で保存ごと断る
         path = tmp_path / "作品.sme"
         _written(path, FORMAT_VERSION - 1)
-        real_copy = pre_upgrade.copy_atomic
+        real_copy = atomic.copy_atomic
 
         def short_limit(source: Path, target: Path, **options: Any) -> Any:
             if target.name.endswith(PRE_UPGRADE_SUFFIX):
