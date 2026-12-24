@@ -1030,6 +1030,8 @@ def noting_pieces() -> Iterator[dict[ClipId, ClipId]]:
     使う 割った片は元のクリップが走っていたフレームの続きで、写した物とは中身で見分けられない
     （素材の時間を持たないクリップは割っても読み始めが動かない） 割った所でだけ分かるので、
     割る所で印を残す 命令は作品を写して返すだけなので、集めるのは呼び手が頼んだ間だけ
+    新しい ID の片を作るのは :func:`_halves` と :func:`_cut_clip` だけ
+    割る手を足すときはここへ印を残す
     """
     noted: dict[ClipId, ClipId] = {}
     token = _PIECES.set(noted)

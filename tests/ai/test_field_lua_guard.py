@@ -16,8 +16,18 @@ from sashimono.ai import field_lua
 from sashimono.ai.field_lua import field_lua_records, field_lua_sources
 from sashimono.ai.host import ToolError
 from sashimono.ai.operations import find_operation
-from sashimono.core.commands import AddEffect
-from sashimono.core.model import Clip, Effect, Project
+from sashimono.core.commands import AddClip, AddEffect, AddScene, AddTrack
+from sashimono.core.model import (
+    Clip,
+    Effect,
+    GeneratedSource,
+    Project,
+    Scene,
+    SubtitleOrigin,
+    Timeline,
+    Track,
+    TrackKind,
+)
 from sashimono.effects import registry
 from sashimono.effects.script_control import SCRIPT_CONTROL_KIND
 from tests.ai.conftest import FakeHost
@@ -242,3 +252,64 @@ def test_ai_can_insert_a_plain_clip_into_a_clip_with_a_field_lua(host: FakeHost)
     assert clips[-1].timeline_end > 300
     assert field_lua_sources(host.document.project) == {_READER}
     assert not field_lua_records()
+
+
+def test_splitting_a_subtitle_with_a_field_lua_passes(host: FakeHost) -> None:
+    """欄の Lua を付けた焼き込みの字幕があっても、AI が字幕を割る（split_subtitle）のは通す
+
+    字幕を割るのはよく使う道具で、断ると欄付きの字幕を持つ作品で字幕の直しが止まる
+    割るのは素材の起こしの行で、焼き込んだクリップは増えないので走る所も増えない
+    """
+    media = host.document.project.media[0]
+    transcript = media.transcript_for(None)
+    assert transcript is not None
+    segment = transcript.segments[1]
+    text = Clip(
+        timeline_start=120,
+        duration=60,
+        source=GeneratedSource(kind="text", params={"text": segment.text}),
+        effects=(registry.require(SCRIPT_CONTROL_KIND).create(source=_READER),),
+        subtitle_origin=SubtitleOrigin(
+            media_id=media.id, stream=media.transcript_stream(None), segment_id=segment.id
+        ),
+    )
+    track = Track(kind=TrackKind.VIDEO, name="字幕")
+    host.document.execute(AddTrack(track))
+    host.document.execute(AddClip(track.id, text))
+    result = run(
+        host,
+        "split_subtitle",
+        media_id=str(media.id),
+        segment_id=str(segment.id),
+        at_seconds=5,
+    )
+    assert len(result["segment_ids"]) == 2
+    assert field_lua_sources(host.document.project) == {_READER}
+    assert not field_lua_records()
+
+
+def test_ai_cannot_place_a_scene_with_a_field_lua(host: FakeHost) -> None:
+    """欄の Lua を持つ場面を、新しくシーンのクリップとして置くのは断り、設定で許せる事を案内する
+
+    置くと、場面の中の欄の Lua が置いた所の別の素材の上で新しく走る
+    """
+    lua = registry.require(SCRIPT_CONTROL_KIND).create(source=_READER)
+    inner = Track(
+        kind=TrackKind.VIDEO,
+        name="V1",
+        clips=(
+            Clip(
+                timeline_start=0,
+                duration=60,
+                source=GeneratedSource(kind="text", params={"text": "場面"}),
+                effects=(lua,),
+            ),
+        ),
+    )
+    rate = host.document.project.rate
+    scene = Scene(name="場面", timeline=Timeline(rate=rate, tracks=(inner,)))
+    host.document.execute(AddScene(scene))
+    before = host.document.project
+    with pytest.raises(ToolError, match="AI が作品の欄の Lua を書くのを許す"):
+        run(host, "place_scene", scene_id=str(scene.id), at_frame=400)
+    assert host.document.project is before
