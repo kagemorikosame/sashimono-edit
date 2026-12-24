@@ -830,8 +830,8 @@ class TestTheCopyAfterTheTenthLook:
         # Windows は UTF-16 の字数、ほかはバイトで数えるので、どちらでも 252 になる名前にする
         name = "a" * 248 + ".sme" if sys.platform == "win32" else "長" * 80 + "a" * 8 + ".sme"
         path = tmp_path / name
-        assert atomic.fits_name_limit(path.name)
-        assert not atomic.fits_name_limit(path.name + PRE_UPGRADE_SUFFIX)
+        assert atomic.name_fits(path.name)
+        assert not atomic.name_fits(path.name + PRE_UPGRADE_SUFFIX)
         try:
             text = _written(path, FORMAT_VERSION - 1)
         except OSError as exc:
@@ -840,8 +840,35 @@ class TestTheCopyAfterTheTenthLook:
             placed = keep_pre_upgrade_of_approved(path, expect_now(path))
         assert placed is not None
         assert ".pre-upgrade-" in placed.name
-        assert atomic.fits_name_limit(placed.name)
+        assert atomic.name_fits(placed.name)
         assert placed.read_text(encoding="utf-8") == text
+        # 同じ中身の写しは使い回す（断られるたびに増えない）
+        with pin_folder(tmp_path.resolve()):
+            assert keep_pre_upgrade_of_approved(path, expect_now(path)) == placed
+
+    def test_a_short_limit_of_the_file_system_also_switches(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """上限が 255 より短い所は、置く時の「名前が長い」の失敗で別名へ切り替える
+
+        壊れると、その失敗で保存ごと断る（#652 と同じ）
+        """
+        import errno
+
+        path = tmp_path / "作品.sme"
+        text = _written(path, FORMAT_VERSION - 1)
+        real_copy = atomic.copy_atomic
+
+        def short_limit(source: Path, target: Path, **options: Any) -> Any:
+            if target.name.endswith(PRE_UPGRADE_SUFFIX):
+                raise OSError(errno.ENAMETOOLONG, "File name too long", str(target))
+            return real_copy(source, target, **options)
+
+        monkeypatch.setattr(pre_upgrade, "copy_atomic", short_limit)
+        with pin_folder(tmp_path.resolve()):
+            copy = keep_pre_upgrade_of_approved(path, expect_now(path))
+        assert copy is not None and ".pre-upgrade-" in copy.name
+        assert copy.read_text(encoding="utf-8") == text
 
 
 def _restricted(tmp_path: Path) -> Path:
