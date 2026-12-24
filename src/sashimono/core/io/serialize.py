@@ -1589,7 +1589,8 @@ def keep_pre_upgrade_copy(
     # 置き方は承認付きの保存と同じ 人が残した .bak を上書きせず、別の中身なら新しい名前へ置き、
     # 同じ中身で広すぎない写しは使い回す 写しの名前の先（元の素材へのハードリンクや外へのリンク）
     # へは書かない 時刻は元に合わせる（写しがいつの中身かを、ファイルの時刻で見分けられるように）
-    return place_read_copy(raw, status, path, like)
+    # 保存の始めに覚えたフォルダの身元も渡し、写しを置く所がそのフォルダかを照らす（CLI と同じ）
+    return place_read_copy(raw, status, path, like, folder=expect.folder if expect else None)
 
 
 #: 別のフォルダを指すリンクの隣へ置く写しの権限の元（持ち主の読み書きだけ）

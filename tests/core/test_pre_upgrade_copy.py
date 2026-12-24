@@ -801,6 +801,23 @@ class TestTheVersionBeingWritten:
         assert placed is not None and placed.read_text(encoding="utf-8") == text
         assert stat.S_IMODE(placed.stat().st_mode) == 0o640
 
+    def test_the_copy_is_placed_only_in_the_folder_seen_at_the_start(self, tmp_path: Path) -> None:
+        """画面の普通の保存が保存の始めに覚えたフォルダの身元と、写しを置く所が違えば置かずに断る
+
+        照らさないと、確かめた後に親の行き先を替えられた時、本体の置き換えは断れても写しだけを
+        別のフォルダに残す（#646 の CodeRabbit の講評 CLI と同じ照らし）
+        """
+        path = tmp_path / "作品.sme"
+        _written(path, FORMAT_VERSION - 1)
+        elsewhere = replace(expect_now(path), folder=(0, 0))
+        with pytest.raises(atomic.TargetChangedError):
+            keep_pre_upgrade_copy(path, writing=NEWEST_FORMAT_VERSION, expect=elsewhere)
+        assert sorted(item.name for item in tmp_path.iterdir()) == ["作品.sme"]
+        assert (
+            keep_pre_upgrade_copy(path, writing=NEWEST_FORMAT_VERSION, expect=expect_now(path))
+            is not None
+        )
+
     def test_a_shelter_left_by_a_crashed_writer_is_swept(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

@@ -36,6 +36,7 @@ __all__ = [
     "AsideRestoreError",
     "CopiedOut",
     "Expected",
+    "FolderChangedError",
     "TargetChangedError",
     "copy_atomic",
     "copy_beside",
@@ -459,6 +460,14 @@ class TargetChangedError(FileExistsError):
     """書く先が、確かめたときから変わった（名前が現れた・中身が変わった） 何も置いていない"""
 
 
+class FolderChangedError(TargetChangedError):
+    """書く先のフォルダが、確かめたときのフォルダから別のフォルダへ変わった 何も置いていない
+
+    名前が埋まっていた（:class:`TargetChangedError`）のとは分ける 写しを置く所は、名前が
+    埋まっていれば次の名前を試すが、フォルダが替わったなら、どの名前にも置かずに断る
+    """
+
+
 class PlacingError(OSError):
     """許した前のファイルを退けた後、新しいファイルを付けられなかった
 
@@ -522,7 +531,7 @@ def _pointed_now(link: Path) -> tuple[int, int, int, int] | None:
 
 def _verify_folder_of(folder: Folder, path: Path, expect: Expected) -> None:
     if expect.folder is not None and folder.identity() != expect.folder:
-        raise TargetChangedError(
+        raise FolderChangedError(
             f"書く先のフォルダが許した後に別のフォルダへ変わったので書きません: {path}"
         )
 
@@ -973,7 +982,12 @@ def _keep_beside(aside: Path, path: Path) -> Path:
 
 
 def copy_beside(
-    source: Path, path: Path, *, origin: CopiedOut | None = None, durable: bool = False
+    source: Path,
+    path: Path,
+    *,
+    origin: CopiedOut | None = None,
+    durable: bool = False,
+    folder: tuple[int, int] | None = None,
 ) -> Path:
     """``source`` の写しを、``path`` の隣に前の版で開ける写しの名前の形で新しく置く
 
@@ -981,7 +995,8 @@ def copy_beside(
     決まりは :func:`_keep_beside` と同じ 置き換えない付け方で、空いている名前にだけ置く
     世代の片付けにはかけない（人が消すまで残る） 置いた場所を返す 時刻と権限は ``source`` に
     合わせる ``origin`` を渡すと権限は元の作品の物にする（:func:`copy_atomic`） ``durable`` も
-    :func:`copy_atomic` と同じ
+    :func:`copy_atomic` と同じ ``folder`` を渡すと、置く所がその身元のフォルダかを照らし、違えば
+    置かずに :class:`FolderChangedError`（:attr:`Expected.folder` と同じ）
     """
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     stem, suffix = _kept_parts(path)
@@ -994,9 +1009,11 @@ def copy_beside(
                 target,
                 durable=durable,
                 keep_stat=True,
-                expect=Expected(None),
+                expect=Expected(None, folder=folder),
                 origin=origin,
             )
+        except FolderChangedError:
+            raise
         except TargetChangedError:
             continue
         return target
@@ -1011,6 +1028,7 @@ def find_same_copy(
     origin: CopiedOut | None = None,
     *,
     durable: bool = False,
+    folder: tuple[int, int] | None = None,
 ) -> Path | None:
     """``path`` の隣で、中身が ``digest``（sha256）と同じ写しを探す 無ければ ``None``
 
@@ -1024,23 +1042,26 @@ def find_same_copy(
     使い回さない 前の版の書き手は写しを書き切らずに名前を付けていたので、同じ中身の写しでも
     ディスクに無い事がある 書き切らずに本体を上げると、直後に電源が落ちた時に前の版で開ける
     物が残らない（#652 の CodeRabbit の指摘）
+    ``folder`` を渡すと、開いたフォルダがその身元の時だけ探す（違えば ``None`` 置く所が断る）
     """
     stem, suffix = _kept_parts(path)
     shape = re.compile(
         re.escape(f"{stem}.pre-upgrade-") + _BEFORE_STAMP.pattern + re.escape(suffix), re.DOTALL
     )
     try:
-        with folder_of(path.parent) as folder:
-            listed = folder.names()
+        with folder_of(path.parent) as opened:
+            if folder is not None and opened.identity() != folder:
+                return None
+            listed = opened.names()
             copies = sorted(name for name in listed if shape.fullmatch(name))
             for name in [*names, *copies]:
                 if name not in listed:
                     continue
                 try:
-                    found = folder.stat(name)
+                    found = opened.stat(name)
                     if not found.regular or found.size != size:
                         continue
-                    with folder.open_read(name) as reader:
+                    with opened.open_read(name) as reader:
                         if origin is not None and not _no_wider(reader, origin):
                             continue
                         seen = hashlib.sha256()
@@ -1054,9 +1075,9 @@ def find_same_copy(
                         # 開き直すと、確かめた後に名前を別の普通のファイルへ替えられた時に、中身も
                         # 権限も確かめていない物を前の版の写しとして案内する（#652 の CodeRabbit の
                         # 講評）
-                        if durable and not _flush_found(folder, name, reader):
+                        if durable and not _flush_found(opened, name, reader):
                             continue
-                        if not _still_named(folder, name, reader):
+                        if not _still_named(opened, name, reader):
                             continue
                 except OSError:
                     continue

@@ -902,6 +902,22 @@ class TestTheTargetChangingAfterApproval:
         window._write_project_file(project_file)
         assert others and all(other.exists() for other in others)
 
+    def test_a_name_left_empty_by_another_save_is_not_taken(
+        self, window: MainWindow, folder: Path
+    ) -> None:
+        """名前が無く、退けた前の作品が残っていれば、新しく作る保存と見ずに断る
+
+        別の窓が保存の途中で一瞬空けた名前へ新しく置くと、相手は置けずに退けた物が名前の無い
+        まま残り、次の起動の戻しもそれを選ばない（#646 の CodeRabbit の講評）
+        """
+        project_file = folder / "作品.sme"
+        save_project(window._document.project, project_file)
+        aside = folder / f"作品.sme.0123abcd{atomic_module.ASIDE_SUFFIX}"
+        project_file.replace(aside)
+        with pytest.raises(OSError, match=aside.name):
+            window._write_project_file(project_file)
+        assert not project_file.exists() and aside.exists()
+
     def test_a_refused_screen_save_keeps_the_oldest_backup(
         self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

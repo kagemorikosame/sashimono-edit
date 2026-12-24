@@ -179,6 +179,7 @@ from sashimono.core.io.atomic import (
     TargetChangedError,
     copy_out_of_folder,
     expect_now,
+    find_aside,
     write_atomic_bytes,
 )
 from sashimono.core.io.folder_pin import folder_of, verify_pinned
@@ -3731,6 +3732,18 @@ class MainWindow(QMainWindow):
             # 替わっても、写し無しで置き換える（#652 の CodeRabbit の指摘） 置き換えた前の
             # ファイルは隣に残さない（前の作品は控えの置き場に取る）
             guard = replace(expect_now(path), keep_aside=False)
+            if guard.identity is None and (aside := find_aside(path)) is not None:
+                # 名前が無く、退けた前の作品が残っている 別の窓が保存の途中で一瞬空けた名前か、
+                # 落ちて戻せなかった物 新しく作る保存として置くと、相手は置けずに退けた物が
+                # 名前の無いまま残り、次の起動の戻しもそれを選ばない（#646 の CodeRabbit の講評
+                # #646 と同じ）
+                raise TargetChangedError(
+                    tr(
+                        "置き換える前の作品が {name} として退けたまま残っているので保存しなかった"
+                        " 別の窓が保存している途中なら、終わってからもう 1 度保存してください",
+                        name=aside.name,
+                    )
+                )
             # 世代の控えは置き換える前に書き切り、一番古い控えは消さない（``most=0``） 置く前に
             # 入れ替えると、本体の最後の照らしで保存が断られたときに過去の戻り先だけを失う
             # （#652 の CodeRabbit の講評 #650 と同じ形）

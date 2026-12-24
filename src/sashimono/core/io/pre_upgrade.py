@@ -35,6 +35,7 @@ from sashimono.core.i18n import tr
 from sashimono.core.io.atomic import (
     CopiedOut,
     Expected,
+    FolderChangedError,
     TargetChangedError,
     copy_atomic,
     copy_beside,
@@ -64,7 +65,13 @@ __all__ = ["keep_pre_upgrade_of_approved", "place_pre_upgrade_copy", "place_read
 
 
 def place_pre_upgrade_copy(
-    snapshot: Path, path: Path, digest: bytes, size: int, origin: CopiedOut
+    snapshot: Path,
+    path: Path,
+    digest: bytes,
+    size: int,
+    origin: CopiedOut,
+    *,
+    folder: tuple[int, int] | None = None,
 ) -> Path:
     """作品（``path``）の使い捨ての写し ``snapshot`` を、作品の隣へ前の版で開ける写しとして置く
 
@@ -81,6 +88,10 @@ def place_pre_upgrade_copy(
     無くなる 付けた名前のフォルダの書き切りは、本体の保存（``save_project``）と同じく求めない
     （Rust の守りにフォルダを書き切る手が無い） 読める人は元の作品にそろえる（``origin`` の権限
     Windows はアクセス制御） 置けなければ ``OSError`` 呼ぶ側は保存を断る
+    ``folder`` は保存の始めに覚えた作品のフォルダの身元（:attr:`Expected.folder`） 渡すと、写しを
+    置く所がそのフォルダかを照らし、違えば置かずに :class:`FolderChangedError` 照らさないと、
+    確かめた後に親の行き先を替えられた時、本体の置き換えは断れても写しだけを別のフォルダに残す
+    （#646 の CodeRabbit の講評 #646 と同じ）
     """
     copy = path.with_name(path.name + PRE_UPGRADE_SUFFIX)
     # 使い回す写しも書き切ってから返す 書き切れなければ新しく書き切った写しを作る（人の .bak は
@@ -90,36 +101,52 @@ def place_pre_upgrade_copy(
     # 置く 置かずに断ると、普通の保存はできる長さの作品が、初めて上げる時だけ同じ名前で保存できない
     # （PR #646 の CodeRabbit の講評 #646 と同じ形）
     fits = name_fits(copy.name)
-    same = find_same_copy(path, [copy.name] if fits else [], digest, size, origin, durable=True)
+    same = find_same_copy(
+        path, [copy.name] if fits else [], digest, size, origin, durable=True, folder=folder
+    )
     if same is not None:
         return same
     if not fits:
-        return copy_beside(snapshot, path, origin=origin, durable=True)
+        return copy_beside(snapshot, path, origin=origin, durable=True, folder=folder)
     # 権限は使い捨ての写し（持ち主の読み書きを足した物）ではなく、元の作品の物を改めて付ける
     # 付けないと、作品の隣に残る写しの権限が作品と食い違い、作品では断っていた書き換えを
     # 写しでは許す（#639）
     try:
         copy_atomic(
-            snapshot, copy, durable=True, keep_stat=True, expect=Expected(None), origin=origin
+            snapshot,
+            copy,
+            durable=True,
+            keep_stat=True,
+            expect=Expected(None, folder=folder),
+            origin=origin,
         )
+    except FolderChangedError:
+        raise
     except TargetChangedError:
         # 前の写しがある 上書きせず、新しい名前で置く
-        return copy_beside(snapshot, path, origin=origin, durable=True)
+        return copy_beside(snapshot, path, origin=origin, durable=True, folder=folder)
     except OSError as exc:
         # 上限が 255 より短いファイルシステムでも同じに、短くできる別名へ切り替える
         if not name_too_long(exc):
             raise
-        return copy_beside(snapshot, path, origin=origin, durable=True)
+        return copy_beside(snapshot, path, origin=origin, durable=True, folder=folder)
     return copy
 
 
-def place_read_copy(raw: bytes, status: os.stat_result, path: Path, origin: CopiedOut) -> Path:
+def place_read_copy(
+    raw: bytes,
+    status: os.stat_result,
+    path: Path,
+    origin: CopiedOut,
+    *,
+    folder: tuple[int, int] | None = None,
+) -> Path:
     """読んだ作品の中身 ``raw`` を、作品（``path``）の隣へ前の版で開ける写しとして置く
 
     ``status`` は読んだ物の ``fstat``（写しの時刻にする） 版を照らしたのと同じ中身を写す 名前で
     読み直すと、照らした物と写した物が違いうる 中身は呼ぶ側だけの使い捨ての所へ一度置いてから
     :func:`place_pre_upgrade_copy` で置く 時刻は元の作品の物にする（写しの時刻は、前の版の作品が
-    いつの物かを人が見分ける手がかり）
+    いつの物かを人が見分ける手がかり） ``folder`` は :func:`place_pre_upgrade_copy` と同じ
     """
     with tempfile.TemporaryDirectory(
         prefix="sashimono-before-", ignore_cleanup_errors=True
@@ -131,7 +158,7 @@ def place_read_copy(raw: bytes, status: os.stat_result, path: Path, origin: Copi
         snapshot.chmod(0o600)
         os.utime(snapshot, ns=(status.st_atime_ns, status.st_mtime_ns))
         return place_pre_upgrade_copy(
-            snapshot, path, hashlib.sha256(raw).digest(), len(raw), origin
+            snapshot, path, hashlib.sha256(raw).digest(), len(raw), origin, folder=folder
         )
 
 
