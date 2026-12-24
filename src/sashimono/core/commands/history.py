@@ -683,6 +683,34 @@ class Document:
             return None
         return self._redo[-1] if self._redo else None
 
+    @property
+    def undo_target(self) -> Project | None:
+        """次の :meth:`undo` が戻す先の作品 何もしないなら ``None``
+
+        戻す前に、戻した後の作品を確かめるのに使う（AI が欄の Lua を新しく走らせないか
+        :mod:`sashimono.ai.field_lua`） 戻してから見るのでは遅い 画面は戻した所で作品を
+        プレビューへ渡し、欄の Lua が走り始める :meth:`undo` と同じ順で段を選ぶ
+        """
+        if self._applying:
+            return None
+        if self._checkpoint_depth == 1 and self._inner_undo:
+            return self._inner_undo[-1].before
+        return self._undo[-1].before if self._undo else None
+
+    @property
+    def redo_target(self) -> Project | None:
+        """次の :meth:`redo` がやり直す先の作品 何もしないなら ``None``
+
+        戻す前に確かめる訳は :attr:`undo_target` と同じ
+        """
+        if self._applying:
+            return None
+        if self._checkpoint_depth == 1 and self._inner_redo:
+            return self._inner_redo[-1].before
+        if self._next_redo() is None:
+            return None
+        return self._redo[-1].before
+
     def undo(self) -> Project:
         """直前の操作を取り消す 履歴が空なら何もしない
 

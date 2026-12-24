@@ -313,3 +313,153 @@ def test_ai_cannot_place_a_scene_with_a_field_lua(host: FakeHost) -> None:
     with pytest.raises(ToolError, match="AI が作品の欄の Lua を書くのを許す"):
         run(host, "place_scene", scene_id=str(scene.id), at_frame=400)
     assert host.document.project is before
+
+
+# --- 描く側と同じ 1 つの数え方（PR #649 の 20 回目のレビュー） ---
+
+
+def _lua() -> Effect:
+    return registry.require(SCRIPT_CONTROL_KIND).create(source=_READER)
+
+
+def _text_clip(start: int = 0, **changes: Any) -> Clip:
+    clip = Clip(
+        timeline_start=start,
+        duration=60,
+        source=GeneratedSource(kind="text", params={"text": "場面"}),
+    )
+    return replace(clip, **changes)
+
+
+def test_unmuting_a_track_whose_own_list_has_a_field_lua_passes(host: FakeHost) -> None:
+    """トラックの列の欄の Lua は描く側が走らせないので、そのトラックのミュートを外すのは通す
+
+    数えると、走る所の増えない編集を断り、許した所では要らない記録が残る
+    """
+    track = Track(kind=TrackKind.VIDEO, name="V2", effects=(_lua(),), muted=True)
+    host.document.execute(AddTrack(track))
+    run(host, "set_track_state", track_id=str(track.id), muted=False)
+    assert host.document.project.timeline.tracks[-1].muted is False
+    assert not field_lua_records()
+
+
+def test_unmuting_a_plain_clip_with_an_after_list_field_lua_passes(host: FakeHost) -> None:
+    """後の場面の列は場面切り替えのクリップだけが描く 普通のクリップの後の列の欄の Lua を数えない"""
+    track = Track(
+        kind=TrackKind.VIDEO,
+        name="V2",
+        clips=(_text_clip(after_effects=(_lua(),)),),
+        muted=True,
+    )
+    host.document.execute(AddTrack(track))
+    run(host, "set_track_state", track_id=str(track.id), muted=False)
+    assert not field_lua_records()
+
+
+def test_ai_cannot_add_a_second_copy_of_a_body_to_the_same_list(host: FakeHost) -> None:
+    """同じクリップの同じ列に同じ本文の欄をもう 1 つ足すのも断る
+
+    描く側は列を順に走らせるので、2 つ目は前の段で変わった絵と値の上でもう 1 度走る
+    本文と走る所の集合で比べると、増えた事が見えない
+    """
+    clip, _ = _placed(host)
+    with pytest.raises(ToolError, match="lua_script"):
+        run(
+            host,
+            "add_effect",
+            clip_id=str(clip.id),
+            kind=SCRIPT_CONTROL_KIND,
+            params={"source": _READER},
+        )
+    assert len(host.document.project.timeline.tracks[0].clips[0].effects) == 1
+
+
+def test_ai_cannot_turn_on_a_second_copy_in_the_same_list(host: FakeHost) -> None:
+    """同じ列で、同じ本文の欄が 1 つ走っている所へ、切ってある 2 つ目を入れるのも断る"""
+    clip, _ = _placed(host)
+    second = replace(_lua(), enabled=False)
+    host.document.execute(AddEffect(clip.id, second))
+    with pytest.raises(ToolError, match="切ってある物を入れる"):
+        run(
+            host, "set_effect_enabled", clip_id=str(clip.id), effect_id=str(second.id), enabled=True
+        )
+
+
+def test_ai_cannot_undo_its_own_turning_off_of_a_field_lua(host: FakeHost) -> None:
+    """AI が切った欄の Lua を、AI の取り消しで入れ直すのは、許していない時は断る
+
+    取り消しを通すと、許していない受け口でも段を戻すだけで欄が再び走る
+    """
+    clip, effect = _placed(host)
+    run(host, "set_effect_enabled", clip_id=str(clip.id), effect_id=str(effect.id), enabled=False)
+    with pytest.raises(ToolError, match="切ってある物を入れる"):
+        run(host, "undo")
+    (kept,) = host.document.project.timeline.tracks[0].clips[0].effects
+    assert kept.enabled is False
+
+
+def test_ai_can_redo_its_own_split_of_a_clip_with_a_field_lua(host: FakeHost) -> None:
+    """AI が割った段を取り消してやり直すのは通す 片は割った元と同じに数える
+
+    割った片を覚えないと、やり直した片が新しい ID の写しに見え、割る手を戻して進められない
+    """
+    clip, _ = _placed(host)
+    run(host, "split_clip", clip_id=str(clip.id), frame=120)
+    run(host, "undo")
+    run(host, "redo")
+    assert len(host.document.project.timeline.tracks[0].clips) == 2
+    assert not field_lua_records()
+
+
+def _chain(rate: Any, depth: int, fan: int) -> tuple[list[Scene], Scene]:
+    """``depth`` 段の場面の連なり 各段は次の段の場面を ``fan`` 本置く 末端に欄の Lua"""
+    last = Scene(
+        name="末端",
+        timeline=Timeline(
+            rate=rate,
+            tracks=(Track(kind=TrackKind.VIDEO, clips=(_text_clip(effects=(_lua(),)),)),),
+        ),
+    )
+    scenes = [last]
+    for level in range(depth - 1):
+        child = scenes[-1]
+        placed = tuple(
+            Clip(timeline_start=index * 10, duration=10, scene_id=child.id) for index in range(fan)
+        )
+        scenes.append(
+            Scene(
+                name=f"段 {level}",
+                timeline=Timeline(rate=rate, tracks=(Track(kind=TrackKind.VIDEO, clips=placed),)),
+            )
+        )
+    return scenes, last
+
+
+def test_a_scene_root_counts_as_deep_as_the_renderer(host: FakeHost) -> None:
+    """場面を根にしても、描く側と同じく深さ 0 から 8 段先まで数える
+
+    根を循環の見張りに入れて 1 段浅く止めていたので、開いた場面から 8 段先の欄の Lua を
+    描く側は走らせるのに、守りは数えていなかった
+    """
+    rate = host.document.project.rate
+    scenes, last = _chain(rate, 9, 1)
+    for scene in scenes:
+        host.document.execute(AddScene(scene))
+    counts = field_lua._run_counts(host.document.project)
+    (ways,) = [ways for key, ways in counts.items() if key[0] == last.id]
+    # 末端を根にした 1 本と、上の 8 段の場面それぞれを根にした 8 本（いちばん上は 8 段先）
+    assert ways == 9
+
+
+def test_a_reused_scene_is_not_expanded_per_path(host: FakeHost) -> None:
+    """同じ場面を何度も置いても、置いた道ごとに中を展開し直さず、数を掛け合わせる
+
+    道ごとに展開すると、10 本ずつ 6 段置いただけで 100 万回中を見て、AI の編集が止まる
+    """
+    rate = host.document.project.rate
+    scenes, last = _chain(rate, 7, 10)
+    for scene in scenes:
+        host.document.execute(AddScene(scene))
+    counts = field_lua._run_counts(host.document.project)
+    (ways,) = [ways for key, ways in counts.items() if key[0] == last.id]
+    assert ways == sum(10**level for level in range(7))

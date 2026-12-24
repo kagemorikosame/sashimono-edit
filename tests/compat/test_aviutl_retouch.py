@@ -3094,6 +3094,34 @@ class TestReviewedFourteenth:
         for x in (centre_x, centre_x + 100, 20):
             assert image[centre_y, x, :3].min() > 250
 
+    def test_a_slanted_uv_cut_moved_part_way_keeps_the_outside_white(
+        self, draw: Callable[[Project], np.ndarray], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """UV で斜め（ひし形）に切り出して貼った板の絵を、切り出しに一部だけ掛かる所まで動かす
+        → オフスクリーン描画 → 透明度の反転 板から離れた所は白（PR #649 の 20 回目のレビュー）
+
+        重ねた所が四角にならないので範囲を捨てていた 範囲が画面全体になり、何も描いていない
+        板の外まで板の中と見て、透明度の反転が黒で不透明にした
+        """
+        cut = (
+            "obj.drawpoly(-20, -20, 0, 20, -20, 0, 20, 20, 0, -20, 20, 0,"
+            " obj.w * 0.5, obj.h * 0.2, obj.w * 0.8, obj.h * 0.5,"
+            " obj.w * 0.5, obj.h * 0.8, obj.w * 0.2, obj.h * 0.5)"
+        )
+        image = _drawn_with(
+            draw,
+            monkeypatch,
+            "斜めに切り出して少し動かす",
+            cut,
+            registry.require(TRANSFORM_EFFECT_KIND).create(pos_x=50.0),
+            registry.require(OFFSCREEN_KIND).create(),
+            registry.require("flip").create(horizontal=False, alpha=True),
+        )
+        centre_y, centre_x = HEIGHT // 2, WIDTH // 2
+        for x in (20, centre_x - 60, centre_x + 60, WIDTH - 20):
+            assert image[centre_y, x, :3].min() > 250
+        assert image[20, centre_x, :3].min() > 250
+
     def test_draws_of_a_stopped_field_lua_free_the_shared_limit(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

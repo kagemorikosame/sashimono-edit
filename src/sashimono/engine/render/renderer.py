@@ -46,6 +46,7 @@ from sashimono.core.model import (
     group_as_one,
     group_reaches,
 )
+from sashimono.core.projection import MAX_SCENE_DEPTH
 from sashimono.core.relink import moved_media
 from sashimono.core.timebase import FrameRate, seconds_to_frame
 from sashimono.effects.definition import registry as effect_registry
@@ -306,10 +307,10 @@ def _as_corners(points: tuple[tuple[float, float], ...] | None) -> Corners | Non
     return (points[0], points[1], points[2], points[3])
 
 
-#: シーンの入れ子の深さの上限 循環はコマンドとファイルの読み込みで止めてあるが、
-#: 深く積んだだけでも描画の手間が掛け算で増える 画面の外から来た壊れた
-#: プロジェクトで固まらないための最後の歯止め
-MAX_SCENE_DEPTH = 8
+#: シーンの入れ子の深さの上限は :data:`sashimono.core.projection.MAX_SCENE_DEPTH` を使う
+#: 循環はコマンドとファイルの読み込みで止めてあるが、深く積んだだけでも描画の手間が掛け算で
+#: 増える 画面の外から来た壊れたプロジェクトで固まらないための最後の歯止め 欄の Lua が走る所を
+#: 数える所（:mod:`sashimono.ai.field_lua`）も同じ値で降りる 別々に持つと、数えない深さで走る
 
 #: 同時に開いておくデコーダの上限 素材ごとにコンテナとスレッドを抱えるので、
 #: 際限なく開くとファイルハンドルとメモリを食い潰す
@@ -588,7 +589,8 @@ def _clip_to_cut(
 
     切り出した所が軸に沿った四角なら重ねた四角 斜めの切り出しは重ねた所が四角にならないので、
     範囲が切り出した所を丸ごと含むときだけ :data:`_WHOLE_CUT`（板の四隅のまま）を返す
-    重ならなければ :data:`_NO_OVERLAP` 斜めの切り出しを一部だけ含むときは分からないので ``None``
+    重ならなければ :data:`_NO_OVERLAP` 斜めの切り出しを一部だけ含むときは ``None``
+    （重ねた所は :func:`_cut_polygon` で多角形として求める）
     """
     left, top, right, bottom = extent
     xs = sorted({round(x, 6) for x, _ in cut})
@@ -606,6 +608,45 @@ def _clip_to_cut(
     if right <= low_x or left >= high_x or bottom <= low_y or top >= high_y:
         return _NO_OVERLAP
     return None
+
+
+def _cut_polygon(
+    cut: tuple[tuple[float, float], ...], extent: tuple[float, float, float, float]
+) -> list[tuple[float, float]]:
+    """斜めの切り出し（凸の四角）と範囲（左・上・右・下）を重ねた多角形 頂点は最大 8 つ
+
+    四隅の口（板の四隅と描く係）は 4 点しか持てないので、この多角形はそのまま渡さず、
+    写した先の外接の四角を範囲にする（:meth:`FrameRenderer._moved_corners`）
+    """
+    left, top, right, bottom = extent
+    edges: tuple[tuple[int, float, bool], ...] = (
+        (0, left, True),
+        (0, right, False),
+        (1, top, True),
+        (1, bottom, False),
+    )
+    points = list(cut)
+    for axis, limit, low in edges:
+        kept: list[tuple[float, float]] = []
+        for index, current in enumerate(points):
+            previous = points[index - 1]
+            inside_now = current[axis] >= limit if low else current[axis] <= limit
+            inside_before = previous[axis] >= limit if low else previous[axis] <= limit
+            if inside_now != inside_before:
+                span = current[axis] - previous[axis]
+                share = (limit - previous[axis]) / span if span else 0.0
+                kept.append(
+                    (
+                        previous[0] + (current[0] - previous[0]) * share,
+                        previous[1] + (current[1] - previous[1]) * share,
+                    )
+                )
+            if inside_now:
+                kept.append(current)
+        points = kept
+        if not points:
+            break
+    return points
 
 
 def _rect_points(rect: Placement) -> tuple[tuple[float, float], ...]:
@@ -1000,7 +1041,7 @@ class FrameRenderer:
                     self._draw_group(track, clip, targets, groups, frame, rate, depth)
                 below = None
                 continue
-            if clip.source is not None and clip.source.kind == "transition":
+            if clip.is_transition:
                 self._draw_transition(tracks[:index], clip, frame, rate, depth)
                 below = None
                 continue
@@ -2549,9 +2590,17 @@ class FrameRenderer:
             # 前の効果は絵を動かし、広げ、切りうる 掛けた後の絵の範囲を、置いたときと同じ
             # 写し方で画面へ写して後ろへ渡す 置く前の板のままだと、動いた絵の抜けた所が
             # 板の中と見られ、透明度の反転で黒く不透明になる
-            corners = self._moved_corners(texture, call, offset, corners)
+            corners, narrower = self._moved_corners(texture, call, offset, corners)
+        else:
+            narrower = None
         full = Placement(0.0, 0.0, float(outer.width), float(outer.height))
         bounds = _extent(corners, outer)
+        if bounds is not None and narrower is not None:
+            # 斜めの切り出しと動いた範囲が一部だけ重なる 板の四隅で形を見分け、重ねた所の
+            # 外接の四角で範囲を狭める 重ならなければ何も描いていない時と同じに渡す
+            left, top = max(bounds[0], narrower[0]), max(bounds[1], narrower[1])
+            right, bottom = min(bounds[2], narrower[2]), min(bounds[3], narrower[3])
+            bounds = (left, top, right, bottom) if left < right and top < bottom else None
         if corners is not None and bounds is None:
             # 板に何も描いていないか、板が合成の外 範囲が分からないときと違い、縁を画面の
             # 真ん中の大きさの無い四角にして渡す 後ろの透明度の反転は画面全体を板の外として
@@ -2587,15 +2636,16 @@ class FrameRenderer:
         call: DrawCall,
         offset: tuple[float, float],
         corners: tuple[tuple[float, float], ...] | None,
-    ) -> tuple[tuple[float, float], ...] | None:
-        """前の効果を掛けた後の絵の範囲を、置いた板と同じ写し方で写した四隅（合成の画素）
+    ) -> tuple[tuple[tuple[float, float], ...] | None, tuple[float, float, float, float] | None]:
+        """前の効果を掛けた後の絵の範囲を、置いた板と同じ写し方で写した四隅（合成の画素）と、
+        四隅の外接の四角より狭い範囲（左・上・右・下 狭める物が無ければ ``None``）
 
         効果は合成の大きさのバッファの中で、置き場（:meth:`_draw_calls` と同じ）へ置いた絵に
-        掛かり、置き場の四角から板の四隅への写しで画面へ貼られる 写せなければ ``None``
+        掛かり、置き場の四角から板の四隅への写しで画面へ貼られる 写せなければ四隅は ``None``
         （後ろは範囲を知らずに掛ける）
         """
         if corners is None:
-            return None
+            return None, None
         width, height = self._compositor.width, self._compositor.height
         transform = _call_transform(call, offset)
         source: tuple[tuple[float, float], ...]
@@ -2636,7 +2686,7 @@ class FrameRenderer:
             (corners[0], corners[1], corners[2], corners[3]),
         )
         if rows is None:
-            return None
+            return None, None
         left, top, right, bottom = self._effects.picture_extent()
         if call.quad is not None and call.uv is not None:
             # 切り出して貼る板は、切り出した所の外を描かない（:meth:`_draw_on_quad`） 動いた後の
@@ -2644,20 +2694,42 @@ class FrameRenderer:
             # 透明度の反転がそこを黒で不透明にする 切り出した所と重ねた所までにする
             clipped = _clip_to_cut(source, (left, top, right, bottom))
             if clipped is _NO_OVERLAP:
-                return _NOTHING_DRAWN
+                return _NOTHING_DRAWN, None
             if clipped is None:
-                return None
+                # 範囲が斜めの切り出しを一部だけ含む 重ねた所は 8 頂点までの多角形で、四隅の
+                # 口へは渡せない 板の四隅のまま、写した多角形の外接の四角を範囲として添える
+                # 範囲を捨てると、後ろの透明度の反転が画面全体を板の中と見て黒で覆う
+                return corners, self._mapped_box(
+                    rows, _cut_polygon(source, (left, top, right, bottom))
+                )
             if clipped is _WHOLE_CUT:
                 # 範囲が斜めの切り出しを丸ごと含む 描いたのは板の中だけなので板の四隅のまま
-                return corners
+                return corners, None
             left, top, right, bottom = clipped
         moved: list[tuple[float, float]] = []
         for x, y in ((left, top), (right, top), (right, bottom), (left, bottom)):
             u, v, w = rows @ np.array((x, y, 1.0))
             if abs(w) < 1e-9:
-                return None
+                return None, None
             moved.append((float(u / w), float(v / w)))
-        return tuple(moved)
+        return tuple(moved), None
+
+    @staticmethod
+    def _mapped_box(
+        rows: np.ndarray, polygon: list[tuple[float, float]]
+    ) -> tuple[float, float, float, float] | None:
+        """多角形を ``rows`` で写した外接の四角（左・上・右・下） 写せなければ ``None``"""
+        xs: list[float] = []
+        ys: list[float] = []
+        for x, y in polygon:
+            u, v, w = rows @ np.array((x, y, 1.0))
+            if abs(w) < 1e-9:
+                return None
+            xs.append(float(u / w))
+            ys.append(float(v / w))
+        if not xs:
+            return None
+        return (min(xs), min(ys), max(xs), max(ys))
 
     def _placed_corners(
         self, texture: Texture, call: DrawCall, offset: tuple[float, float]
