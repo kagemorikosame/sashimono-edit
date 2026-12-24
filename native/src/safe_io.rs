@@ -554,6 +554,11 @@ mod os {
     /// 名前で照らしてから消すと、その間に同じ名前へ替えられた別の空のフォルダを消す 名前に今
     /// ある物を自分だけが知る名前へ 1 度に移してから照らし、違えば元の名前へ戻す（元の名前に
     /// 先に何か置かれていれば戻さずに残す 消しはしない）
+    ///
+    /// 移すのも戻すのも置き換えない改名（[`exclusive_rename`]）だけで行う 使えない所（古い
+    /// カーネル・印を扱えないファイルシステム・呼び出しを断るコンテナ）では、移す前に分かるので
+    /// 片付けを見送って偽を返す フォルダはハードリンクを張れないので、ファイル用の張って外す
+    /// 改名（[`rename_new`]）へ落ちると戻せず、棚が隠れた名前のまま残る（#652 の CodeRabbit の指摘）
     pub fn remove_empty_folder(
         handle: Handle,
         _folder: &Path,
@@ -563,8 +568,11 @@ mod os {
         let folder = descriptor(handle)?;
         let name = c_text(name)?;
         let hidden = c_text(OsStr::new(&format!(".sashimono-{}.emptied", unique())))?;
-        // SAFETY: どちらの名前も NUL で終わる 移す先は自分だけが知る名前なので何も上書きしない
-        check(unsafe { libc::renameat(folder, name.as_ptr(), folder, hidden.as_ptr()) })?;
+        // 移す先は自分だけが知る名前なので何も上書きしない 移せる事そのものが、戻すのにも同じ
+        // 改名が使える確かめになる
+        if !exclusive_rename(folder, &name, folder, &hidden)? {
+            return Ok(false);
+        }
         #[allow(clippy::unnecessary_cast)] // 型の幅は OS ごとに違う
         let matched = status_at(folder, &hidden, libc::AT_SYMLINK_NOFOLLOW).is_ok_and(|found| {
             found.st_mode & libc::S_IFMT == libc::S_IFDIR
@@ -577,10 +585,10 @@ mod os {
             }
             let error = io::Error::last_os_error();
             // 戻せなくても中身は隠れた名前のまま残る（消さない）
-            let _ = rename_new(folder, &hidden, folder, &name);
+            let _ = exclusive_rename(folder, &hidden, folder, &name);
             return Err(error);
         }
-        let _ = rename_new(folder, &hidden, folder, &name);
+        let _ = exclusive_rename(folder, &hidden, folder, &name);
         Ok(false)
     }
 

@@ -360,6 +360,8 @@ class _Target:
     kept: Path | None = None
     #: 書いたときの片付けの様子（片付けられずに残る前の作品 :func:`describe_waiting`）
     tidied: Expected | None = None
+    #: 書いたときに置いた（または使い回した）前の版で開ける写し 無ければ ``None``
+    copy: Path | None = None
 
 
 def _plan_target(raw: Path, *, overwrite: bool, dry_run: bool) -> _Target:
@@ -418,6 +420,18 @@ def _plan_target_checked(raw: Path, *, overwrite: bool, dry_run: bool) -> _Targe
     return target
 
 
+def _copy_now(copy: Path | None) -> Path | None:
+    """前の版で開ける写し ``copy`` が今あればその場所 無ければ ``None``（フォルダの手から見る）"""
+    if copy is None:
+        return None
+    try:
+        with folder_of(copy.parent) as folder:
+            folder.stat(copy.name)
+    except OSError:
+        return None
+    return copy
+
+
 def _copy_left(copy: Path | None) -> str:
     """本体の保存が断られた時に、前の版で開ける写しの場所を添える文 無ければ空
 
@@ -425,14 +439,8 @@ def _copy_left(copy: Path | None) -> str:
     黙ると、断られるたびに人の知らない写しが隣に増えたように見え、どれが前の版で開ける物かも
     分からない 知らせるのは今ある物だけ（書く先のフォルダの手から見る）
     """
-    if copy is None:
-        return ""
-    try:
-        with folder_of(copy.parent) as folder:
-            folder.stat(copy.name)
-    except OSError:
-        return ""
-    return f" 前の版で開ける写しは {copy} にある"
+    found = _copy_now(copy)
+    return "" if found is None else f" 前の版で開ける写しは {found} にある"
 
 
 def _write(host: HeadlessHost, target: _Target) -> None:
@@ -471,6 +479,7 @@ def _write(host: HeadlessHost, target: _Target) -> None:
     except OSError as exc:
         raise InputError(f"保存できませんでした: {target.path} ({exc}){_copy_left(copy)}") from exc
     target.tidied = expect
+    target.copy = copy
     if expect.kept:
         target.kept = expect.kept[-1]
     target.written = True
@@ -498,6 +507,12 @@ def _project_note(
         # 片付けられずに世代の数を超えて残る前の作品 黙ると、保存のたびに溜まり続ける
         "kept_waiting": (
             describe_waiting(target.tidied) if target is not None and target.tidied else ""
+        ),
+        # 前の版で開ける写しの場所 `.sme.bak` に別の中身があれば `pre-upgrade-<時刻>-<連番>` の
+        # 名前へ置くので、知らせないと人は古い `.bak` を今回の写しと取り違える（#652 の
+        # CodeRabbit の指摘） 知らせるのは今ある物だけ
+        "pre_upgrade_copy": (
+            str(found) if target is not None and (found := _copy_now(target.copy)) else None
         ),
         "changed": changed,
     }
