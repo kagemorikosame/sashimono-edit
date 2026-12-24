@@ -425,6 +425,10 @@ class LuaScriptRuntime:
         #: 今のファイルの頭で決めると、Lua として読んだ後で DLL へ書き換えられた時に古い Lua の
         #: 表を DLL の表として残す
         self._dll_keys: set[tuple[Any, ...]] = set()
+        #: DLL として読もうとして読めなかった（``None`` を控えた）``.mod2`` の控えの鍵
+        #: 控えから返す時も、今の台本のプレビューで読めたかと照らす（:meth:`_cached_dll_agrees`）
+        #: ``None`` の控えは使い回す時と写しへ切り替える時に捨てるので、この印も一緒に捨てる
+        self._dll_failed: set[tuple[Any, ...]] = set()
         #: 書き出しの写し（:mod:`sashimono.compat.aviutl.snapshot`） あればモジュールの場所と
         #: 本文、DLL の要約、設定をここから取り、ファイルを読み直さない
         self._snapshot: ScriptSnapshot | None = None
@@ -512,6 +516,7 @@ class LuaScriptRuntime:
                 for key, value in self._modules.items()
                 if _keeps_dll_table(key, self._dll_keys)
             }
+            self._dll_failed.clear()
             self._found.clear()
             self._deep.clear()
             # 走り直すモジュールは読み直した時の物で覚え直す 残す DLL は読んだ時の物のまま
@@ -805,6 +810,7 @@ class LuaScriptRuntime:
                 for key, value in self._modules.items()
                 if _keeps_dll_table(key, self._dll_keys)
             }
+            self._dll_failed.clear()
             self._found.clear()
             self._deep.clear()
 
@@ -1036,6 +1042,8 @@ class LuaScriptRuntime:
                 and not snapshot.check_native(resolved)
             ):
                 return None
+            if not self._cached_dll_agrees(cache, resolved):
+                return None
             self._replay(resolved)
             return self._modules[cache]
 
@@ -1046,10 +1054,38 @@ class LuaScriptRuntime:
                 # 読めた表だけを DLL の表として残す 断った・読めなかった物（None）まで残すと、
                 # 写しへ切り替えた後も読まずに None を返し続け、写しで読み直す機会が無い
                 self._dll_keys.add(cache)
+            elif cache[2]:
+                self._dll_failed.add(cache)
         else:
             value = self._first_load(resolved, lambda: self._run_file(resolved))
         self._modules[cache] = value
         return value
+
+    def _cached_dll_agrees(self, cache: tuple[Any, ...], path: Path) -> bool:
+        """控えた DLL の ``.mod2`` を返す時に、読めたかが今の台本のプレビューと同じか
+
+        控えは台本をまたいで使い回すので、読む時の照らし（:meth:`_native_module`）は最初に読んだ
+        台本の分しか通らない 台本 A がプレビューで読めずに控えた ``None`` を、プレビューで読めた
+        台本 B へ返すと B は値なしで描き、A が読めた表を、プレビューで読めなかった台本へ返すと
+        確かめていない DLL の値で描く（PR #646 の 25f0c8f5 への CodeRabbit の指摘） 食い違えば
+        書き出しを断る どちらも読めた・どちらも読めなかった時と、プレビュー（写しが無い）は通す
+        """
+        snapshot = self._snapshot
+        if snapshot is None:
+            return True
+        loaded = cache in self._dll_keys
+        if not loaded and cache not in self._dll_failed:
+            # Lua のソースの .mod2 か、読まない設定で読まなかった物
+            return True
+        if snapshot.unloadable_in_preview(self._kind, path) != loaded:
+            return True
+        if loaded:
+            snapshot.refuse(
+                f"DLL のモジュール {path.name} をプレビューで読めなかったのに書き出しで読めた"
+            )
+        else:
+            snapshot.refuse(f"DLL のモジュール {path.name} を書き出しで読めない")
+        return False
 
     def _note_unsearched_plugins(self, name: str) -> None:
         """読まずにおいた汎用プラグインが出しているかもしれない、と 1 度だけ記録する

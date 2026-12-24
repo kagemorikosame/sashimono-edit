@@ -1474,6 +1474,76 @@ class TestADllThatCannotBeLoadedWhileExporting:
         assert self._load(tmp_path, monkeypatch, snapshot, loads=True) is not None
         assert snapshot.refused is None
 
+    def _through_cache(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        unloadable: dict[str, frozenset[str]],
+        *,
+        loads: bool,
+    ) -> tuple[ScriptSnapshot, Any, Any]:
+        """台本 A が先に ``obj.module`` で読み（控えに残る）、続く台本 B が控えから受け取る"""
+        path = tmp_path / "部品.mod2"
+        path.write_bytes(b"MZ" + b"\0" * 64)
+
+        class Loaded:
+            names: tuple[str, ...] = ()
+
+        def load(_path: Path) -> Any:
+            if loads:
+                return Loaded()
+            raise native.NativeModuleError("読めない")
+
+        monkeypatch.setattr(native, "load", load)
+        monkeypatch.setattr(native, "loaded_digest", lambda _path: None)
+        monkeypatch.setattr(native, "enabled", lambda: True)
+        snapshot = ScriptSnapshot({}, native_modules=True)
+        snapshot.unloadable = unloadable
+        runtime = LuaScriptRuntime(report=CompatibilityReport())
+        runtime.use_snapshot(snapshot)
+        runtime._folder = tmp_path
+        try:
+            runtime._kind = "台本A"
+            first = runtime.load_script_module("部品")
+            runtime._kind = "台本B"
+            second = runtime.load_script_module("部品")
+        finally:
+            runtime.use_snapshot(None)
+        return snapshot, first, second
+
+    def test_a_failure_kept_for_one_script_is_not_handed_to_another(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """壊れると、プレビューで読めなかった台本 A が控えた値なしを、プレビューで読めた台本 B
+        へも返し、B は書き出しだけ値なしの違う絵を完成品として渡す（PR #646 の 25f0c8f5 への
+        CodeRabbit の指摘）"""
+        failed = {"台本A": frozenset({str((tmp_path / "部品.mod2").resolve())})}
+        snapshot, first, second = self._through_cache(tmp_path, monkeypatch, failed, loads=False)
+        assert first is None and second is None
+        assert snapshot.refused is not None and "部品.mod2" in snapshot.refused
+
+    def test_a_table_kept_for_one_script_is_not_handed_to_one_that_failed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """壊れると、台本 A が書き出しで読めた表を、プレビューで読めずに値なしで描いた台本 B へ
+        返し、B は確かめていない DLL の値で描く（PR #646 の 25f0c8f5 への CodeRabbit の指摘）"""
+        failed = {"台本B": frozenset({str((tmp_path / "部品.mod2").resolve())})}
+        snapshot, first, second = self._through_cache(tmp_path, monkeypatch, failed, loads=True)
+        assert first is not None and second is None
+        assert snapshot.refused is not None and "部品.mod2" in snapshot.refused
+
+    def test_scripts_that_agree_with_their_previews_share_the_cache(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """壊れると、どちらの台本もプレビューと同じに読めた（読めなかった）DLL の控えを使い回す
+        だけで書き出しを断る"""
+        resolved = str((tmp_path / "部品.mod2").resolve())
+        snapshot, first, second = self._through_cache(tmp_path, monkeypatch, {}, loads=True)
+        assert first is not None and second is first and snapshot.refused is None
+        both = {"台本A": frozenset({resolved}), "台本B": frozenset({resolved})}
+        snapshot, first, second = self._through_cache(tmp_path, monkeypatch, both, loads=False)
+        assert first is None and second is None and snapshot.refused is None
+
     def test_failures_are_kept_for_each_script(self) -> None:
         """壊れると、プレビューで読めなかった DLL を台本を分けずにまとめ、別の台本の失敗で
         この台本の書き出しの失敗を通す"""
