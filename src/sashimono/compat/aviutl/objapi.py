@@ -31,7 +31,21 @@ from sashimono.compat.aviutl.mapping import script_filter_kind
 from sashimono.compat.aviutl.native import PixelData
 from sashimono.compat.aviutl.report import CompatibilityReport, global_report
 
-__all__ = ["LUA_ENCODING", "DrawCall", "EffectRequest", "ObjApi", "ObjectState", "lua_text"]
+__all__ = [
+    "LUA_ENCODING",
+    "SHADER_FALLBACK",
+    "SHADER_GPU",
+    "DrawCall",
+    "EffectRequest",
+    "ObjApi",
+    "ObjectState",
+    "lua_text",
+]
+
+#: ``obj.pixelshader`` 1 回の描き方（:attr:`ObjApi.shader_trace`） GPU で走らせて描いた
+SHADER_GPU = "gpu"
+#: 描かずに飛ばした（走らせない設定・定義が無い・移せない・通らない）
+SHADER_FALLBACK = "fallback"
 
 
 #: Lua とやり取りする文字の符号化の名前 lupa のランタイムにこの名前を渡す
@@ -362,9 +376,11 @@ class ObjApi:
         #: わざと何も描かない台本と描くはずの物を描けなかった台本を見分ける
         #: （シーンチェンジは前の形へ戻す）
         self.shader_refused = False
-        #: ``obj.pixelshader`` を GPU で走らせて描いたか プレビューで GPU で描いたのか代わりの
-        #: 描き方（飛ばした）だったのかを、書き出しと比べるのに使う
-        self.shader_ran = False
+        #: ``obj.pixelshader`` を呼んだ順の描き方（GPU で走らせた :data:`SHADER_GPU` か飛ばした
+        #: :data:`SHADER_FALLBACK` か） プレビューと書き出しで比べる 走った・飛ばしたの 1 語に
+        #: まとめると、一部だけ飛ばした物（走った物の絵は残る）と全部飛ばした物が同じに見え、
+        #: プレビューは赤で書き出しは黒でも気付かない（PR #646 の CodeRabbit の指摘）
+        self.shader_trace: list[str] = []
         #: この実行で焼き込んだ回数（:data:`MAX_BAKES`）
         self._bakes = 0
         #: 持ち運んだ効果を掛けられなかったバッファ 同じ絵と同じ効果では掛けられない条件
@@ -1681,7 +1697,7 @@ class ObjApi:
             self._shader_failed(f"GLSL が通らない: {type(exc).__name__}")
             return
         self._put_shader_result(destination, result, mode)
-        self.shader_ran = True
+        self.shader_trace.append(SHADER_GPU)
 
     def _shader_failed(self, reason: str) -> None:
         """``obj.pixelshader`` を描かずに飛ばしたことを数え、呼ぶ側へ伝える印を立てる
@@ -1693,6 +1709,7 @@ class ObjApi:
         """
         self._report.note_missing(f"obj.pixelshader（{reason}）")
         self.shader_refused = True
+        self.shader_trace.append(SHADER_FALLBACK)
 
     def _settle_target(self, destination: str) -> bool:
         """``obj.pixelshader`` の重ねる先に積んだ効果を先に掛ける 残らなければ真

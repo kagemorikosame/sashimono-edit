@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -27,7 +28,13 @@ from sashimono.compat.aviutl.control import lua_value
 from sashimono.compat.aviutl.mapping import script_filter_effects
 from sashimono.compat.aviutl.objapi import DrawCall, EffectRequest, ObjectState
 from sashimono.compat.aviutl.runtime import acquire_runtime, blank_image, release_runtime
-from sashimono.compat.aviutl.snapshot import ScriptSnapshot, note_missing, note_run, run_epoch
+from sashimono.compat.aviutl.snapshot import (
+    ScriptSnapshot,
+    ShaderCondition,
+    note_missing,
+    note_run,
+    run_epoch,
+)
 from sashimono.core.commands.fixed import TRANSFORM_EFFECT_KIND
 from sashimono.core.model import AnimatedValue, Clip, Effect, GeneratedSource, ParamValue
 from sashimono.effects.definition import registry
@@ -274,12 +281,23 @@ class ScriptStage:
                 epoch=epoch,
                 builtin=entry.builtin,
             )
+            outcome = result.shader_outcome
+            # 描く条件はシェーダを呼んだ時だけ作る 呼ばない台本の毎コマに効果の値の要約を作らない
+            condition = _shader_condition(clip, effect, frame, scenechange) if outcome else None
             if self._snapshot is None:
                 # プレビューで走らせた本文と GPU の描き方を覚える 書き出しの始めに写しと比べる
-                note_run(effect.kind, entry, epoch, shader=result.shader_outcome, allowed=allowed)
-            else:
-                # 書き出しで、プレビューと違う描き方（GPU か代わりの描き方か）になったら断る
-                self._snapshot.note_shader(effect.kind, result.shader_outcome)
+                note_run(
+                    effect.kind,
+                    entry,
+                    epoch,
+                    shader=outcome,
+                    condition=condition,
+                    allowed=allowed,
+                )
+            elif condition is not None:
+                # 書き出しで、同じ条件のプレビューと違う描き方（GPU か代わりの描き方か）に
+                # なったら断る
+                self._snapshot.note_shader(effect.kind, condition, outcome)
             if result.failed or (scenechange is not None and result.shader_refused):
                 # シェーダを飛ばした（走らせない設定・定義が無い・移せない・通らない）
                 # シーンチェンジは描くはずの物を描いていない 描かなかった物として通すと、
@@ -347,6 +365,18 @@ class ScriptStage:
         if drawn is None:  # pragma: no cover - 種類は呼び出し側が決めている
             return np.zeros((max(1, height), max(1, width), 4), dtype=np.uint8)
         return drawn
+
+
+def _shader_condition(
+    clip: Clip, effect: Effect, frame: int, scenechange: float | None
+) -> ShaderCondition:
+    """台本 ``effect`` の ``obj.pixelshader`` の描き方を比べる描く条件
+
+    同じクリップの同じ効果を、同じコマ・同じ値で描いた物どうしだけを比べる 値は並びのまま
+    文字にして要約する（プレビューと書き出しは同じ作品の写しなので、並びも同じ）
+    """
+    values = hashlib.sha256(repr(effect.params).encode("utf-8", "surrogatepass")).hexdigest()
+    return (str(clip.id), str(effect.id), frame, scenechange, values)
 
 
 def text_font(params: Mapping[str, ParamValue], frame: int) -> dict[str, Any]:

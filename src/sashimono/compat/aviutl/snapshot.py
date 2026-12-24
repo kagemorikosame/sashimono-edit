@@ -13,7 +13,8 @@
   Lua のモジュールの本文（実行に使ったのと同じバイト列）
 - DLL（``.mod2`` の DLL と汎用プラグイン）は写せないので、場所と中身の要約だけ
   読む前に今のファイルと比べ、違えば読まずに書き出しを断る（:attr:`ScriptSnapshot.refused`）
-- 利用者の台本のシェーダを走らせるか・DLL を読むかの設定
+- 利用者の台本のシェーダを走らせるか・DLL を読むかの設定（プレビューで台本がその設定で
+  描いた事も覚えて比べる :func:`note_native`）
 
 プレビューで見た物と書き出す物が違うこと（プレビューの後に台本を書き換えた）は、写しを取る時に
 1 度だけ、写しとプレビューで走らせた時の要約（:func:`note_run` などで覚えた物）を台本ごとに
@@ -41,6 +42,7 @@ __all__ = [
     "LookupKey",
     "ModuleFile",
     "ScriptSnapshot",
+    "ShaderCondition",
     "embedded_kind",
     "entry_digest",
     "file_digest",
@@ -48,6 +50,7 @@ __all__ = [
     "note_file",
     "note_lookup",
     "note_missing",
+    "note_native",
     "note_plugin",
     "note_run",
     "note_seen",
@@ -56,6 +59,16 @@ __all__ = [
 
 #: モジュールを探した鍵（台本のフォルダ, 名前, 探した拡張子の並び） フォルダは文字で持つ
 LookupKey = tuple[str, str, tuple[str, ...]]
+
+#: ``obj.pixelshader`` の描き方を比べる描く条件（クリップ, 効果, コマ, シーンチェンジの進み具合,
+#: 効果の値の要約） 同じ条件のプレビューと書き出しだけを比べる 台本の種類だけで比べると、
+#: コマや値でシェーダを呼び分ける台本は、別のコマのプレビューの描き方と比べて、変えていない
+#: 作品の書き出しを断る（PR #646 の CodeRabbit の指摘）
+ShaderCondition = tuple[str, str, int, float | None, str]
+
+#: 台本 1 本ごとに覚える描く条件の数の上限 毎コマ覚えるので、長い作品を流すと際限なく溜まる
+#: 超えたら古い条件から捨てる（捨てた条件は比べる相手が無いので比べない）
+_SHADER_CONDITIONS = 4096
 
 #: 要約を作るときに 1 度に読む大きさ 大きい DLL も、手元に置くのはこれだけ
 _CHUNK = 1 << 20
@@ -160,9 +173,11 @@ class _Run:
     #: ``obj.pixelshader`` を走らせてよかったか（本体の台本か、利用者の台本で設定が入か）
     #: シェーダを呼んだ時だけ覚える 呼ばない台本は設定を変えても絵が変わらない
     allowed: bool | None = None
-    #: その許しで見た描き方（``"gpu"`` か代わりの描き方 ``"fallback"``）
+    #: その許しで見た描き方の並び 描く条件ごと（:data:`ShaderCondition`）
     #: :attr:`~sashimono.compat.aviutl.runtime.ScriptResult.shader_outcome`
-    shaders: set[str] = field(default_factory=set)
+    shaders: dict[ShaderCondition, tuple[str, ...]] = field(default_factory=dict)
+    #: DLL のモジュールを読む設定 台本がその設定を見た時だけ覚える（:func:`note_native`）
+    native: bool | None = None
 
 
 #: 台本の種類ごとに、プレビュー（写しを持たずに走らせた所）で見た物
@@ -201,14 +216,16 @@ def note_run(
     entry: ScriptEntry,
     epoch: int | None = None,
     *,
-    shader: str | None = None,
+    shader: tuple[str, ...] | None = None,
+    condition: ShaderCondition | None = None,
     allowed: bool = True,
 ) -> None:
     """台本 ``kind`` を ``entry`` の本文で走らせた ``epoch`` は一覧を取った時の世代
 
-    ``shader`` は ``obj.pixelshader`` の描き方（呼ばなければ ``None``） ``allowed`` はその時の
-    GPU の許し 覚えないと、利用者の台本の GPU の設定を変えた直後に、確かめたプレビュー（GPU で
-    描いた絵や代わりの描き方の絵）と違う映像を書き出す（PR #646 の CodeRabbit の講評）
+    ``shader`` は ``obj.pixelshader`` の描き方の並び（呼ばなければ ``None``）で、``condition``
+    はその描く条件 ``allowed`` はその時の GPU の許し 覚えないと、利用者の台本の GPU の設定を
+    変えた直後に、確かめたプレビュー（GPU で描いた絵や代わりの描き方の絵）と違う映像を書き出す
+    （PR #646 の CodeRabbit の講評）
     """
     if not kind:
         return
@@ -223,13 +240,18 @@ def note_run(
             run.source = entry
             run.entry = entry_digest(entry)
             run.allowed = None
-            run.shaders = set()
+            run.shaders = {}
         if shader is not None:
             # 許しが変わったら前の許しで見た描き方は捨てる 今の許しで見た絵だけを確かめた事にする
             if run.allowed != allowed:
                 run.allowed = allowed
-                run.shaders = set()
-            run.shaders.add(shader)
+                run.shaders = {}
+            if condition is not None:
+                # 同じ条件は最後に見た描き方にし、並びの後ろへ回す（古い物から捨てるため）
+                run.shaders.pop(condition, None)
+                run.shaders[condition] = shader
+                while len(run.shaders) > _SHADER_CONDITIONS:
+                    del run.shaders[next(iter(run.shaders))]
 
 
 def note_seen(kind: str, epoch: int | None = None) -> None:
@@ -259,6 +281,20 @@ def note_missing(kind: str, epoch: int | None = None) -> None:
         run.done = True
         run.source = None
         run.entry = _MISSING
+
+
+def note_native(kind: str, enabled: bool, epoch: int | None = None) -> None:
+    """台本 ``kind`` が、DLL のモジュールを読む設定 ``enabled`` を見て描いた
+
+    読むか読まないかで、同じ台本・同じモジュールの置き場でも絵が変わる 読まない時は読んだ DLL の
+    記録が残らないので、設定そのものを覚えて書き出しの始めに比べる（PR #646 の CodeRabbit の講評）
+    """
+    if not kind:
+        return
+    with _RUNS_LOCK:
+        if not _current(epoch):
+            return
+        _run_of(kind).native = enabled
 
 
 def note_lookup(kind: str, key: LookupKey, path: Path | None, epoch: int | None = None) -> None:
@@ -363,10 +399,10 @@ class ScriptSnapshot:
         #: プレビューで見た物と違う台本（写しを取った時に 1 度だけ決める） 子へも渡す
         #: （子の描く側が走らせようとした時に断る）
         self.stale: frozenset[str] = frozenset(self._stale_kinds())
-        #: プレビューで見た ``obj.pixelshader`` の描き方 台本ごと 子へも渡す（子の描く側が
-        #: 違う描き方で描いた時に断る :meth:`note_shader`）
-        self.shader_outcomes: dict[str, frozenset[str]] = {
-            kind: frozenset(run.shaders) for kind, run in self._preview.items() if run.shaders
+        #: プレビューで見た ``obj.pixelshader`` の描き方の並び 台本と描く条件ごと 子へも渡す
+        #: （子の描く側が同じ条件で違う描き方になった時に断る :meth:`note_shader`）
+        self.shader_outcomes: dict[str, dict[ShaderCondition, tuple[str, ...]]] = {
+            kind: dict(run.shaders) for kind, run in self._preview.items() if run.shaders
         }
         #: 描く側が走らせようとした、プレビューと違う台本 立ったら書き出しは書き上げずに断る
         self.differed: str | None = None
@@ -574,6 +610,10 @@ class ScriptSnapshot:
             and run.allowed != (entry.trusted or self.user_shaders)
         ):
             return True
+        # プレビューの後に DLL のモジュールを読む設定が変わった 読まない設定で確かめた絵の後に
+        # 読む設定で書き出すと、確かめていない DLL の絵になる（逆は読む所で断る）
+        if run.native is not None and run.native != self.native_modules:
+            return True
         for key, path in run.lookups.items():
             if self._lookups.get(key, path) != path:
                 return True
@@ -593,15 +633,22 @@ class ScriptSnapshot:
             return bool(self.stale)
         return not self.stale.isdisjoint(kinds)
 
-    def note_shader(self, kind: str, outcome: str | None) -> None:
-        """描く側が台本 ``kind`` の ``obj.pixelshader`` を ``outcome`` の描き方で描いた
+    def note_shader(
+        self, kind: str, condition: ShaderCondition, outcome: tuple[str, ...] | None
+    ) -> None:
+        """描く側が台本 ``kind`` の ``obj.pixelshader`` を、描く条件 ``condition`` で ``outcome``
+        の描き方の並びで描いた
 
-        プレビューで見た描き方と違えば書き出しを断る 許しが同じでも、GPU で走らせる係が無い・
-        シェーダが通らないなどで、プレビューは GPU で描き書き出しは代わりの描き方になりうる
-        プレビューで呼ばなかった台本と、呼ばなかった描画（``None``）は比べない
+        同じ条件のプレビューで見た並びと違えば書き出しを断る 許しが同じでも、GPU で走らせる係が
+        無い・シェーダが通らないなどで、プレビューは GPU で描き書き出しは代わりの描き方になりうる
+        別の条件のプレビュー（別のコマ・別の値）とは比べない 台本はコマや値でシェーダを呼び分け
+        られるので、比べると変えていない作品を断る プレビューで描いていない条件と、呼ばなかった
+        描画（``None``）は比べない
         """
-        seen = self.shader_outcomes.get(kind)
-        if outcome is None or not seen or outcome in seen:
+        if outcome is None:
+            return
+        seen = self.shader_outcomes.get(kind, {}).get(condition)
+        if seen is None or seen == outcome:
             return
         with self._lock:
             if self.differed is None:
@@ -640,7 +687,8 @@ def _copy_run(run: _Run) -> _Run:
         files=dict(run.files),
         plugins=dict(run.plugins),
         allowed=run.allowed,
-        shaders=set(run.shaders),
+        shaders=dict(run.shaders),
+        native=run.native,
     )
 
 

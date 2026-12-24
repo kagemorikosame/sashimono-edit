@@ -28,6 +28,7 @@ __all__ = [
     "limiter_reduction",
     "memory_parse_status",
     "memory_usage",
+    "safe_io_clear_acl",
     "safe_io_close_folder",
     "safe_io_create",
     "safe_io_current_owners",
@@ -212,6 +213,13 @@ def safe_io_read_access(descriptor: int) -> bytes | None:
     with _loading():
         import sashimono.native._ext as _ext
     return _ext.safe_io_read_access(descriptor)
+
+
+def safe_io_clear_acl(descriptor: int) -> None:
+    """開いたファイルから、置き場から受け継いだ ACL を外す（macOS と Linux Windows は何もしない）"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    _ext.safe_io_clear_acl(descriptor)
 
 
 def safe_io_has_acl(descriptor: int) -> bool:

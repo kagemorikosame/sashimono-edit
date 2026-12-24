@@ -3735,14 +3735,28 @@ class MainWindow(QMainWindow):
         世代を消さない）
         """
         kept: Path | None = None
-        # 本体を置く前に書いた世代の控えの置き場 古い控えの入れ替えは置けた後に行う
+        # 本体を置く前に書いた世代の控えの棚 古い控えの入れ替えは置けた後に行う
         backed: list[Path] = []
         if expect is None:
+            # 前の版で開ける写しと世代の控えを取る前の身元を覚え、本体を置く所まで渡す（承認付きと
+            # 同じ照らし） 渡さないと、控えを取った後に別の窓が同じ作品を保存した時、控えに無い
+            # 最新の版を黙って置き換え、前の版へ戻す道も、置き換えた版への戻り先も残らない
+            # （PR #646 の CodeRabbit の講評 #652 と同じ形） 置き換えた前のファイルは隣に
+            # 残さない（前の作品は控えの置き場に取る）
+            guard = replace(expect_now(path), keep_aside=False)
             # 世代の控えは置き換える前に書き切り、一番古い控えは消さない（``most=0``） 置く前に
-            # 入れ替えると、本体の保存が断られたときに過去の戻り先だけを失う（#652 の CodeRabbit の
-            # 講評 #650 と同じ形）
+            # 入れ替えると、本体の最後の照らしで保存が断られたときに過去の戻り先だけを失う
+            # （#652 の CodeRabbit の講評 #650 と同じ形）
             note = self._back_up_before(path, path, most=0, backed=backed)
-            save_project(self._document.project, path)
+            save_project(self._document.project, path, expect=guard)
+            if guard.kept:
+                # 退けた前の本体を消せずに残した 黙ると、作品の横に書きかけの片付けにもかからない
+                # 物が知らないまま残る
+                note += tr(
+                    "（置き換える前の作品を消せなかったので {name} として残した 要らなければ"
+                    "消してください）",
+                    name=guard.kept[-1].name,
+                )
         else:
             approved = replace(expect, keep=self._preferences.backup_generations)
             copy = keep_pre_upgrade_of_approved(
@@ -3901,7 +3915,8 @@ class MainWindow(QMainWindow):
         設定の置き場へ書けなければ既定の置き場へ控え、そのことを保存の知らせに添える
         書けないまま黙ると、本人はバックアップがあると思ったまま無い
         既定の置き場にも書けなければ ``OSError`` をそのまま上げる（呼ぶ側が知らせる）
-        ``most`` は 1 回で消す古い控えの数 ``0`` なら消さず、書いた置き場を ``backed`` に入れる
+        ``most`` は 1 回で消す古い控えの数 ``0`` なら消さず、控えを書けたらその棚を ``backed``
+        に入れる
         （入れ替えは :meth:`_settle_backups` が本体を置けた後に行う #650 と同じ）
         """
         preferences = self._preferences
@@ -3915,18 +3930,16 @@ class MainWindow(QMainWindow):
         # 確かめたときにだけ詰める（置き場を変えた先や、別の窓の設定で超えていても黙って消さない）
         # 入れ替えで消せなかった古い控え 黙らない決まりで、保存の知らせに添える
         stuck: list[Path] = []
-        used = root
         try:
-            backup_before_save(
+            made = backup_before_save(
                 target, root, keep=keep, most=most, failed=stuck, source=source, copied=copied
             )
         except OSError as exc:
             if root == default:
                 raise
-            backup_before_save(
+            made = backup_before_save(
                 target, default, keep=keep, most=most, failed=stuck, source=source, copied=copied
             )
-            used = default
             note = tr(
                 "（{place} に書けないので、バックアップは既定の置き場 {default} へ: {error}）",
                 place=root,
@@ -3934,20 +3947,28 @@ class MainWindow(QMainWindow):
                 error=exc,
             )
         if most == 0:
-            if backed is not None:
-                backed.append(used)
+            # 入れ替えるのは控えを書けた時だけ、書いた棚（控えの親）を 書けなかった（前の作品が
+            # 無い）のに入れ替えると、新しい控えが無いまま古い控えを 1 本消す 棚を書く先から
+            # 決め直すと、リンクの行き先から決めた棚と違う棚を入れ替える
+            # （PR #646 の CodeRabbit の指摘 #652 と同じ形）
+            if backed is not None and made is not None:
+                backed.append(made.parent)
             return note
         return note + self._backups_settled(stuck)
 
-    def _settle_backups(self, target: Path, root: Path) -> str:
-        """本体を置けた後に、控えの置き場 ``root`` の古い控えを入れ替える（1 本まで）
+    def _settle_backups(self, target: Path, shelf: Path) -> str:
+        """本体を置けた後に、控えを書いた棚 ``shelf`` の古い控えを入れ替える（1 本まで）
 
         知らせに添える言葉を返す 消せなくても保存は済んでいるので警告にする
         """
         stuck: list[Path] = []
         try:
             trim_backups(
-                target, root, keep=self._preferences.backup_generations, most=1, failed=stuck
+                target,
+                keep=self._preferences.backup_generations,
+                most=1,
+                failed=stuck,
+                shelf=shelf,
             )
         except OSError as exc:
             return tr("（古いバックアップを入れ替えられなかった: {error}）", error=exc)

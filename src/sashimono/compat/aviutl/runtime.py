@@ -272,11 +272,6 @@ class LuaError(RuntimeError):
     """スクリプトの読み込みか実行に失敗した"""
 
 
-#: ``obj.pixelshader`` の描き方（:attr:`ScriptResult.shader_outcome`）
-SHADER_GPU = "gpu"
-SHADER_FALLBACK = "fallback"
-
-
 @dataclass(frozen=True, slots=True)
 class ScriptResult:
     """1 回の実行の結果"""
@@ -289,16 +284,15 @@ class ScriptResult:
     state: ObjectState | None = field(default=None, repr=False)
     #: ``obj.pixelshader`` を走らせずに飛ばしたか（:attr:`ObjApi.shader_refused`）
     shader_refused: bool = False
-    #: ``obj.pixelshader`` を GPU で走らせて描いたか（:attr:`ObjApi.shader_ran`）
-    shader_ran: bool = False
+    #: ``obj.pixelshader`` を呼んだ順の描き方（:attr:`ObjApi.shader_trace`）
+    shader_trace: tuple[str, ...] = ()
 
     @property
-    def shader_outcome(self) -> str | None:
-        """GPU の描き方 飛ばした物があれば ``"fallback"`` 走らせて描いたなら ``"gpu"``
+    def shader_outcome(self) -> tuple[str, ...] | None:
+        """GPU の描き方の並び（呼んだ順に
+        :data:`~sashimono.compat.aviutl.objapi.SHADER_GPU` か ``SHADER_FALLBACK``）
         ``obj.pixelshader`` を呼ばなければ ``None``"""
-        if self.shader_refused:
-            return SHADER_FALLBACK
-        return SHADER_GPU if self.shader_ran else None
+        return self.shader_trace or None
 
 
 #: DLL のモジュールを読んだランタイム 手放さずに持ち続ける（``_native_module`` を参照）
@@ -629,14 +623,22 @@ class LuaScriptRuntime:
                 self._call_guarded(function)
             except LuaError as exc:
                 self._report.note_failure(script or "スクリプト", str(exc))
+                # 途中で止まった時も、それまでのシェーダの描き方を渡す 渡さないと、プレビューは
+                # GPU で描いて通り、書き出しはシェーダを飛ばした後の assert で止まった時に、
+                # 比べずに代わりの描き方で書き上げる（PR #646 の CodeRabbit の指摘）
                 return ScriptResult(
-                    draws=(state.snapshot(),), failed=True, message=str(exc), state=state
+                    draws=(state.snapshot(),),
+                    failed=True,
+                    message=str(exc),
+                    state=state,
+                    shader_refused=api.shader_refused,
+                    shader_trace=tuple(api.shader_trace),
                 )
         return ScriptResult(
             draws=state.result(),
             state=state,
             shader_refused=api.shader_refused,
-            shader_ran=api.shader_ran,
+            shader_trace=tuple(api.shader_trace),
         )
 
     def _shader_blocks(self, source: str) -> dict[str, str]:
@@ -808,14 +810,22 @@ class LuaScriptRuntime:
 
         写しでは読むのに今の設定が切ってあれば、読み込み（:func:`native.load`）は今の設定で断る
         DLL の関数が無いまま黙って描き上げないよう、ここで写しを断る
+
+        見た設定は、今の台本がそれで描いた物として覚える（:func:`snapshot.note_native`）
+        覚えないと、DLL を読まない設定で確かめたプレビューの後に読む設定へ変えた時、確かめて
+        いない DLL の絵を書き出す（読まない時は読んだ DLL の記録が残らないので、ほかの照らしでは
+        気付けない PR #646 の CodeRabbit の講評）
         """
         snapshot = self._snapshot
         if snapshot is None:
-            return native.enabled()
-        if snapshot.native_modules and not native.enabled():
+            enabled = native.enabled()
+        elif snapshot.native_modules and not native.enabled():
             snapshot.refuse("DLL のモジュールを読む設定が書き出しの始めと違う")
-            return False
-        return snapshot.native_modules
+            enabled = False
+        else:
+            enabled = snapshot.native_modules
+        self._record(("native", enabled))
+        return enabled
 
     def _module_is_native(self, path: Path) -> bool:
         """モジュールのファイルが DLL か 写しにある物は写しの形式で決め、今のファイルを見ない
@@ -849,6 +859,8 @@ class LuaScriptRuntime:
                 scripts_snapshot.note_file(kind, path, digest, native=is_native, epoch=epoch)
             case ("plugin", name, path, digest):
                 scripts_snapshot.note_plugin(kind, name, path, digest, epoch)
+            case ("native", enabled):
+                scripts_snapshot.note_native(kind, enabled, epoch)
 
     def _replay(self, path: Path) -> None:
         """控えから返すモジュールが初めて読んだ時に見た物を、今の台本の物として覚え直す"""

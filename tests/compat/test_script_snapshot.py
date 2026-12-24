@@ -15,6 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import numpy as np
 import pytest
 
 from sashimono.compat.aviutl import catalog as catalog_module
@@ -36,7 +37,9 @@ from sashimono.compat.aviutl.snapshot import (
     file_digest,
     take_snapshot,
 )
+from sashimono.core.model import Clip, Effect
 from sashimono.effects.definition import registry
+from sashimono.engine.render.scripts import ScriptStage
 
 KIND = "aviutl:写す.anm2:0"
 OTHER = "aviutl:ほか.anm2:0"
@@ -1171,24 +1174,49 @@ obj.pixelshader("paint","object",{"object"},{},"copy")
 """
 
 
+#: 1 コマ目（frame 0）だけ登録したシェーダを呼び、ほかのコマは登録の無い名前を呼ぶ台本
+#: 名前の無いシェーダは代わりの描き方（飛ばす）になる（PR #646 の CodeRabbit の指摘の例）
+BY_FRAME = SHADED.replace(
+    'obj.pixelshader("paint","object",{"object"},{},"copy")\n',
+    "if obj.frame == 0 then\n"
+    '  obj.pixelshader("paint","object",{"object"},{},"copy")\n'
+    "else\n"
+    '  obj.pixelshader("missing","object",{"object"},{},"copy")\n'
+    "end\n",
+)
+
+
+def _gpu(*args: object) -> np.ndarray:
+    """GPU の代わり 出力先の大きさの不透明な赤を返す"""
+    size = args[2]
+    assert isinstance(size, tuple)
+    image = np.zeros((int(size[1]), int(size[0]), 4), dtype=np.float32)
+    image[..., 0] = 1.0
+    image[..., 3] = 1.0
+    return image
+
+
 class TestTheGpuSeenInThePreview:
     """プレビューで描いた時の GPU の描き方を、書き出しと比べる（PR #646 の CodeRabbit の講評）"""
 
-    def _preview_once(self) -> None:
-        from sashimono.core.model import Clip, Effect
-        from sashimono.engine.render.scripts import ScriptStage
+    CLIP = Clip(timeline_start=0, duration=10)
+    EFFECT = Effect(kind=KIND, params={})
 
-        stage = ScriptStage(script_catalog(), screen=(8, 8))
+    def _draw(
+        self,
+        catalog: ScriptCatalog | ScriptSnapshot,
+        *,
+        frame: int = 0,
+        run_shader: Callable[..., np.ndarray] | None = None,
+    ) -> None:
+        stage = ScriptStage(catalog, screen=(8, 8), run_shader=run_shader)
         try:
-            stage.run(
-                Clip(timeline_start=0, duration=10),
-                (Effect(kind=KIND, params={}),),
-                blank_image(4, 4),
-                frame=0,
-                fps=30.0,
-            )
+            stage.run(self.CLIP, (self.EFFECT,), blank_image(4, 4), frame=frame, fps=30.0)
         finally:
             stage.close()
+
+    def _preview_once(self, **options: Any) -> None:
+        self._draw(script_catalog(), **options)
 
     def test_changing_the_gpu_setting_after_the_preview_is_refused(
         self, shared: Callable[..., ScriptCatalog]
@@ -1208,30 +1236,92 @@ class TestTheGpuSeenInThePreview:
     def test_a_script_without_shaders_is_not_refused_by_the_setting(
         self, shared: Callable[..., ScriptCatalog]
     ) -> None:
-        """壊れると、シェーダを呼ばない台本まで GPU の設定を変えるたびに断り、描き直すまで
-        書き出せない"""
+        """壊れると、シェーダも DLL も使わない台本まで GPU や DLL の設定を変えるたびに断り、
+        描き直すまで書き出せない"""
         shared(main="obj.draw()\n")
         catalog_module.set_user_shader_setting(False)
-        self._preview_once()
-        catalog_module.set_user_shader_setting(True)
-        assert not take_snapshot([KIND]).differs_from_preview()
+        saved = native.enabled()
+        native.set_enabled(False)
+        try:
+            self._preview_once()
+            catalog_module.set_user_shader_setting(True)
+            native.set_enabled(True)
+            assert not take_snapshot([KIND]).differs_from_preview()
+        finally:
+            native.set_enabled(saved)
 
-    def test_a_different_outcome_while_exporting_is_refused(
+    def test_a_partly_refused_run_is_told_from_a_fully_refused_one(self) -> None:
+        """壊れると、走った物の絵が残る一部だけ飛ばした描き方（赤）と、全部飛ばした描き方（黒）が
+        同じ ``fallback`` に見え、プレビューは赤で書き出しは黒の映像を確かめた物として書き上げる"""
+        source = SHADED + 'obj.pixelshader("missing","object",{"object"},{},"copy")\n'
+        runtime = LuaScriptRuntime(report=CompatibilityReport(), run_shader=_gpu)
+        partly = runtime.run(source, ObjectState(image=blank_image(4, 4)))
+        fully = runtime.run(source, ObjectState(image=blank_image(4, 4)), allow_shaders=False)
+        assert partly.shader_outcome == ("gpu", "fallback")
+        assert fully.shader_outcome == ("fallback", "fallback")
+        # シーンチェンジを真ん中で入れ替える形へ戻すのは、どちらも 1 つでも飛ばした時のまま
+        assert partly.shader_refused and fully.shader_refused
+
+    def test_a_lua_error_still_carries_the_shader_outcome(self) -> None:
+        """壊れると、プレビューは GPU で描いて通り、書き出しはシェーダを飛ばした後の assert で
+        止まった時に、描き方を比べずに代わりの描き方で書き上げる"""
+        source = SHADED + 'error("止まる")\n'
+        runtime = LuaScriptRuntime(report=CompatibilityReport(), run_shader=_gpu)
+        ran = runtime.run(source, ObjectState(image=blank_image(4, 4)))
+        refused = runtime.run(source, ObjectState(image=blank_image(4, 4)), allow_shaders=False)
+        assert ran.failed and ran.shader_outcome == ("gpu",)
+        assert refused.failed and refused.shader_outcome == ("fallback",)
+
+    def test_only_the_same_condition_is_compared(
+        self, shared: Callable[..., ScriptCatalog]
+    ) -> None:
+        """壊れると、コマでシェーダを呼び分ける台本で、別のコマのプレビューの描き方と比べて、
+        台本も設定も変えていない作品の書き出しを断る"""
+        shared(main=BY_FRAME)
+        catalog_module.set_user_shader_setting(True)
+        # 2 コマ目（登録の無い名前 代わりの描き方）だけをプレビューで描く
+        self._preview_once(frame=1, run_shader=_gpu)
+        snapshot = take_snapshot([KIND])
+        assert not snapshot.differs_from_preview()
+        child = pickle.loads(pickle.dumps(snapshot))
+        # 1 コマ目はプレビューで描いていない GPU で描いても比べない
+        self._draw(child, frame=0, run_shader=_gpu)
+        self._draw(child, frame=1, run_shader=_gpu)
+        assert child.differed is None
+
+    def test_a_different_outcome_under_the_same_condition_is_refused(
         self, shared: Callable[..., ScriptCatalog]
     ) -> None:
         """壊れると、許しは同じでも、プレビューは GPU で描き書き出しは代わりの描き方（GPU で
         走らせる係が無い など）になった映像を、確かめた物として書き上げる"""
-        catalog = shared(main=SHADED)
-        entry = catalog.get(KIND)
-        assert entry is not None
-        snapshot_module.note_run(KIND, entry, shader="gpu", allowed=True)
+        shared(main=BY_FRAME)
         catalog_module.set_user_shader_setting(True)
+        self._preview_once(frame=0, run_shader=_gpu)
         snapshot = take_snapshot([KIND])
         assert not snapshot.differs_from_preview()
-        # 子へ渡した写しでも比べる
+        # 子へ渡した写しでも比べる 同じ条件で同じ描き方なら通す
         child = pickle.loads(pickle.dumps(snapshot))
-        child.note_shader(KIND, "gpu")
-        child.note_shader(KIND, None)
+        self._draw(child, frame=0, run_shader=_gpu)
         assert child.differed is None
-        child.note_shader(KIND, "fallback")
+        # 同じ条件で GPU で走らせる係が無く、代わりの描き方になった
+        self._draw(child, frame=0)
         assert child.differed == KIND
+
+    def test_changing_the_dll_setting_after_the_preview_is_refused(
+        self, shared: Callable[..., ScriptCatalog]
+    ) -> None:
+        """壊れると、DLL のモジュールを読まない設定で確かめたプレビューの後に読む設定へ変えた時、
+        確かめていない DLL の絵を書き出す（読まない時は読んだ DLL の記録が残らない）"""
+        shared(main='local m = obj.module("どこにも無い")\nobj.draw()\n')
+        saved = native.enabled()
+        native.set_enabled(False)
+        try:
+            self._preview_once()
+            assert not take_snapshot([KIND]).differs_from_preview()
+            native.set_enabled(True)
+            assert take_snapshot([KIND]).differs_from_preview()
+            # 新しい設定でプレビューを描き直せば通す
+            self._preview_once()
+            assert not take_snapshot([KIND]).differs_from_preview()
+        finally:
+            native.set_enabled(saved)
