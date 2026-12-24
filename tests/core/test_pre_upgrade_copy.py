@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 
 from sashimono import native
-from sashimono.core.io import atomic, folder_pin, pre_upgrade, serialize
+from sashimono.core.io import atomic, pre_upgrade, serialize
 from sashimono.core.io.atomic import (
     CopiedOut,
     TargetChangedError,
@@ -681,17 +681,17 @@ class TestTheCopyAfterTheNinthLook:
             keep_pre_upgrade_of_approved(link, expect, writing=NEWEST_FORMAT_VERSION)
         assert not isinstance(raised.value, TargetChangedError)
         with pytest.raises(OSError) as strict:
-            folder_pin.resolved(link, strict=True)
+            serialize.resolve_link(link, strict=True)
         assert strict.value.errno == errno.ELOOP
         with pytest.raises(OSError):
             serialize.target_elsewhere(link, real)
 
-    def test_a_real_looping_link_does_not_break_the_save(self, tmp_path: Path) -> None:
-        """本当に循環するリンクへ版を上げて保存する時も、例外（``RuntimeError``）で落ちない
+    def test_a_real_looping_link_refuses_the_save(self, tmp_path: Path) -> None:
+        """本当に循環するリンクへ版を上げて保存する時も、例外で落ちずに ``OSError`` で断る
 
-        3.12 では解く所で落ちていた Linux と macOS は開く所で ELOOP になって断り、Windows は
-        解けない行き先を、行き先の無いリンクと同じく守る中身の無い物と読む（写しを作らない）
-        どちらも保存を受ける所が扱える形
+        3.12 は解く所が ``RuntimeError`` で落ちていた 3.13 からは解けずにリンクのまま返るので、
+        断らないと Windows はリンクそのもの（中身の無い物）で形式を決め、写しを作らずにリンクを
+        置き換える（#652 の 46b6d950 と同じ）
         """
         link = tmp_path / "作品.sme"
         other = tmp_path / "向こう.sme"
@@ -700,14 +700,9 @@ class TestTheCopyAfterTheNinthLook:
             other.symlink_to(link)
         except OSError:
             pytest.skip("この機械ではリンクを作れない")
-        with pin_folder(tmp_path.resolve()):
-            try:
-                placed = keep_pre_upgrade_of_approved(
-                    link, expect_now(link), writing=NEWEST_FORMAT_VERSION
-                )
-            except OSError:
-                return
-        assert placed is None
+        with pin_folder(tmp_path.resolve()), pytest.raises(OSError) as raised:
+            keep_pre_upgrade_of_approved(link, expect_now(link), writing=NEWEST_FORMAT_VERSION)
+        assert not isinstance(raised.value, TargetChangedError)
         assert not (tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}").exists()
 
 
