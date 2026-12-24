@@ -327,6 +327,10 @@ def copy_out_of_folder(
                 0o600,
             )
             made = True
+            if sys.platform != "win32":
+                # umask が持ち主の読みを落とす（0444 など）と 0200 で作られ、写した後に自分で
+                # 読めない 使い捨ての所の中なので持ち主の読み書きに整える（広げない）
+                os.fchmod(number, 0o600)
             with os.fdopen(number, "wb") as writer:
                 copied = _HashingWriter(writer, limit)
                 shutil.copyfileobj(reader, copied, _COPY_CHUNK)

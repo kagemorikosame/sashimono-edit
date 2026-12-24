@@ -149,6 +149,9 @@ def place_read_copy(
     ) as scratch:
         snapshot = Path(scratch) / path.name
         snapshot.write_bytes(raw)
+        # umask が持ち主の読みを落とす（0444 など）と、書いた使い捨ての写しを自分で読めずに写せない
+        # 使い捨ての所（持ち主だけのフォルダ）の中なので持ち主の読み書きに整える（広げない）
+        snapshot.chmod(0o600)
         os.utime(snapshot, ns=(status.st_atime_ns, status.st_mtime_ns))
         return place_pre_upgrade_copy(
             snapshot, path, hashlib.sha256(raw).digest(), len(raw), origin, folder=folder
