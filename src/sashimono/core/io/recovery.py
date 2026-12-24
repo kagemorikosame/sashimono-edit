@@ -37,6 +37,7 @@ from sashimono.core.io.atomic import (
     STALE_WRITING_SECONDS,
     WRITING_SUFFIX,
     CopiedOut,
+    extended_acl,
     find_aside,
     held_for_update,
     placed_mode,
@@ -652,11 +653,7 @@ def _copy_into(origin: Path, held: Folder, name: str, copied: CopiedOut | None) 
         times = (read.st_atime_ns, read.st_mtime_ns)
         if sys.platform != "win32":
             number = writer.fileno()
-            like = (
-                copied
-                if copied is not None
-                else CopiedOut(b"", read.st_mode, read.st_uid, read.st_gid)
-            )
+            like = _permission_source(copied, reader, read)
             os.utime(number, ns=times)
             os.fchmod(number, placed_mode(like, os.fstat(number)))
             return
@@ -668,6 +665,19 @@ def _copy_into(origin: Path, held: Folder, name: str, copied: CopiedOut | None) 
         shutil.copystat(origin, placed)
     else:
         os.utime(placed, ns=times)
+
+
+def _permission_source(
+    copied: CopiedOut | None, reader: BinaryIO, read: os.stat_result
+) -> CopiedOut:
+    """控えの権限を決める元 使い捨ての写しからなら写した時の覚え、作品から直になら開いた手で見た物
+
+    新しく置く控え（:func:`_copy_into`）と、使い回す控えの照らし（:func:`_same_as_newest`）で
+    同じ物を使う 別々に決めると、使い回す控えが新しく作るなら付かない権限のまま残る
+    """
+    if copied is not None:
+        return copied
+    return CopiedOut(b"", read.st_mode, read.st_uid, read.st_gid, extended=extended_acl(reader))
 
 
 class BackupShelf(NamedTuple):
@@ -775,10 +785,16 @@ def backup_with_shelf(
             identity = held.identity()
             shelf = BackupShelf(folder, *identity)
             _clear_stale_copies(held)
-            same = _same_as_newest(held, origin) if reuse else None
+            same = _same_as_newest(held, origin, copied) if reuse else None
             if same is not None and not _newer_elsewhere(target, identity, same, others):
+                # 返す前に、棚がまだその場所にあるかを照らす Linux と macOS では開いた棚を改名
+                # されても手で読み書きできるので、照らさないと控えの無い場所を控えとして返し、
+                # 画面は既定の置き場へ控え直さない（#652 の CodeRabbit の指摘） 違えば
+                # FolderSwappedError（OSError）で下の失敗の道へ渡す
+                held.verify()
                 return MadeBackup(folder / same, shelf, added=False)
             made = _write_backup(held, folder, origin, copied)
+            held.verify()
             trim_backups(target, root, keep=keep, most=most, failed=failed, shelf=shelf)
     except OSError:
         # 今この場で作った棚が空のまま残ると、〔バックアップのフォルダを開く〕が中身の無い方を
@@ -809,17 +825,28 @@ def _newer_elsewhere(
     そのものを新しい物と取り違え、断られた保存のたびに控えが積もる（#652 の CodeRabbit の指摘）
     """
     for root in roots:
-        try:
-            with folder_of(backup_folder(target, root)) as other:
-                if other.identity() == identity:
-                    continue
-                usable = _held_generations(other)
-        except OSError:
-            # 棚が無い・開けない 新しい控えは無いと見る
+        found = _shelf_generations(backup_folder(target, root))
+        if found is None or found[0] == identity:
             continue
+        usable = found[1]
         if usable and usable[-1] >= name:
             return True
     return False
+
+
+def _shelf_generations(folder: Path) -> tuple[tuple[int, int], list[str]] | None:
+    """棚 ``folder`` の身元と、戻すのに使える控えの名前（古い順） 棚が無い・開けなければ ``None``
+
+    使い回すかを決める所（:func:`_newer_elsewhere`）と〔バックアップのフォルダを開く〕
+    （:func:`latest_backup_folder`）が同じ決まり（:func:`_held_generations` リンクを外して普通の
+    ファイルだけ）で拾う 別々の決まりだと、開く方だけがリンクを控えと数え、使い回した控えの
+    ある棚ではなくリンクの残る棚を開く（#652 の CodeRabbit の講評）
+    """
+    try:
+        with folder_of(folder) as held:
+            return held.identity(), _held_generations(held)
+    except OSError:
+        return None
 
 
 def _write_backup(held: Folder, folder: Path, origin: Path, copied: CopiedOut | None) -> Path:
@@ -877,8 +904,17 @@ def _held_generations(held: Folder) -> list[str]:
     return usable
 
 
-def _same_as_newest(held: Folder, origin: Path) -> str | None:
-    """押さえた棚 ``held`` の一番新しい控えが ``origin`` と同じ中身ならその名前 違えば ``None``"""
+def _same_as_newest(held: Folder, origin: Path, copied: CopiedOut | None = None) -> str | None:
+    """押さえた棚 ``held`` の一番新しい控えが ``origin`` と同じ中身で、新しく作るなら付く権限の
+    ままならその名前 違えば ``None``
+
+    権限も照らす 中身だけで使い回すと、作品の共有を狭めた後の保存で、前の広い権限の控えが
+    グループに読めるまま残り、広げた後の保存では共同作業者の読めない控えを引き継ぐ（#652 の
+    CodeRabbit の講評） 新しく作る控えの決まり（:func:`_permission_source` と
+    :func:`~sashimono.core.io.atomic.placed_mode` 持ち主は保存する人）と同じ物かを見る
+    Windows は時刻と読むだけの印だけを写し、アクセス制御はどちらも棚から受け継ぐので、読むだけの
+    印を照らす
+    """
     try:
         generations = _held_generations(held)
         if not generations:
@@ -889,28 +925,40 @@ def _same_as_newest(held: Folder, origin: Path) -> str | None:
         # 古い控えを刈る（PR #646 の 787abf7f への CodeRabbit の指摘） 開くのもリンクを辿らない
         # 手（:meth:`Folder.open_read`）から 見てから開くまでにリンクへ替えられても、開いた物が
         # 普通のファイルでなければ使い回さない
-        with held.open_read(newest) as reader:
+        with held.open_read(newest) as reader, origin.open("rb") as source:
             opened = os.fstat(reader.fileno())
             if not stat.S_ISREG(opened.st_mode) or _is_reparse_point(opened):
                 return None
-            if opened.st_size != origin.stat().st_size:
+            read = os.fstat(source.fileno())
+            if opened.st_size != read.st_size:
                 return None
-            ours = _digest_from(reader)
-        return newest if ours == _digest_of(origin) else None
+            if not _same_permissions(opened, copied, source, read):
+                return None
+            same = _digest_from(reader) == _digest_from(source)
+        return newest if same else None
     except OSError:
         return None
+
+
+def _same_permissions(
+    kept: os.stat_result, copied: CopiedOut | None, source: BinaryIO, read: os.stat_result
+) -> bool:
+    """控え ``kept`` の権限が、元から今新しく作るなら付く物と同じか（:func:`_same_as_newest`）"""
+    if sys.platform == "win32":
+        # 使い捨ての写しから取る時（``copied``）は印を付けない（:func:`_copy_into`）
+        if copied is not None:
+            return (kept.st_mode & stat.S_IWRITE) != 0
+        return (kept.st_mode & stat.S_IWRITE) == (read.st_mode & stat.S_IWRITE)
+    if kept.st_uid != os.geteuid():
+        return False
+    wanted = placed_mode(_permission_source(copied, source, read), kept)
+    return stat.S_IMODE(kept.st_mode) == wanted
 
 
 def _is_reparse_point(found: os.stat_result) -> bool:
     """Windows のリンク（リパースポイント）そのものを開いた物か ほかの OS は常に偽"""
     attributes = getattr(found, "st_file_attributes", 0)
     return bool(attributes & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
-
-
-def _digest_of(path: Path) -> bytes:
-    """``path`` の中身の sha256 大きな物も手元へ丸ごと読まずに少しずつ"""
-    with path.open("rb") as reader:
-        return _digest_from(reader)
 
 
 def _digest_from(reader: BinaryIO) -> bytes:
@@ -1060,10 +1108,10 @@ def latest_backup_folder(target: Path, roots: list[Path]) -> Path | None:
     best: tuple[str, Path] | None = None
     for root in roots:
         folder = backup_folder(target, root)
-        usable = _usable_generations(folder)
-        if not usable:
+        found = _shelf_generations(folder)
+        if found is None or not found[1]:
             continue
-        name = usable[-1].name
+        name = found[1][-1]
         if best is None or name > best[0]:
             best = (name, folder)
     return best[1] if best is not None else None

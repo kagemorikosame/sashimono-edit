@@ -272,6 +272,23 @@ class TestNew:
         copy = made.with_name(made.name + serialize.PRE_UPGRADE_SUFFIX)
         assert copy.read_text(encoding="utf-8") == eleven
 
+    def test_the_result_tells_where_a_copy_under_a_new_name_is(self, cli: Run, made: Path) -> None:
+        """別の中身の .bak があり新しい名前へ写しを置いたら、成功の結果にその場所を入れる
+
+        黙ると、人は古い .bak を今回の写しと取り違える（#652 の CodeRabbit の指摘）
+        """
+        eleven = made.read_text(encoding="utf-8")
+        bak = made.with_name(made.name + serialize.PRE_UPGRADE_SUFFIX)
+        bak.write_text("前の写し", encoding="utf-8")
+        arguments = json.dumps({"kind": "rain"})
+        outcome = cli("run", made, "add_scenery", "--args", arguments, "--overwrite")
+        assert outcome.status == "ok", outcome.message
+        assert outcome.project is not None
+        placed = outcome.project.get("pre_upgrade_copy")
+        assert isinstance(placed, str) and Path(placed) != bak
+        assert Path(placed).read_text(encoding="utf-8") == eleven
+        assert bak.read_text(encoding="utf-8") == "前の写し"
+
     def test_a_refused_save_tells_where_the_copy_is(
         self, cli: Run, made: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
