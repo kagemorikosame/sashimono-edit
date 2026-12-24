@@ -56,6 +56,7 @@ __all__ = [
     "safe_io_open_folder",
     "safe_io_open_read",
     "safe_io_read_access",
+    "safe_io_remove_empty_folder",
     "safe_io_remove_shelter",
     "safe_io_rename",
     "safe_io_set_stat",
@@ -287,6 +288,15 @@ def safe_io_create_private(handle: int, folder: str, name: str, shelter: str) ->
     with _loading():
         import sashimono.native._ext as _ext
     return _ext.safe_io_create_private(handle, folder, name, shelter)
+
+
+def safe_io_remove_empty_folder(
+    handle: int, folder: str, name: str, expected: tuple[int, int]
+) -> bool:
+    """``folder`` の中の空のフォルダ ``name`` を、身元が ``expected`` の時だけ消す 消せたら真"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    return _ext.safe_io_remove_empty_folder(handle, folder, name, expected)
 
 
 def safe_io_remove_shelter(handle: int, folder: str, shelter: str) -> None:

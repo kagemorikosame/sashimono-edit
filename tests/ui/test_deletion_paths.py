@@ -15,6 +15,7 @@ import re
 from collections.abc import Iterator
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 from PySide6.QtCore import QUrl
@@ -489,11 +490,12 @@ class TestABrokenCopyInTheChosenFolder:
         chosen = tmp_path / "選んだ置き場"
         plain_copy = recovery_module._copy_into
 
-        def copy(source: Path, destination: Path) -> None:
-            if Path(destination).is_relative_to(chosen):
-                Path(destination).write_bytes(b"half")
+        def copy(source: Path, held: folder_pin.Folder, name: str, copied: Any) -> None:
+            if held.path.is_relative_to(chosen):
+                with held.create(name, private=True) as writer:
+                    writer.write(b"half")
                 raise OSError("書いている途中でドライブを抜いた")
-            plain_copy(source, destination)
+            plain_copy(source, held, name, copied)
 
         monkeypatch.setattr(recovery_module, "_copy_into", copy)
         opened: list[QUrl] = []
