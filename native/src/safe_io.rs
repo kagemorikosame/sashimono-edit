@@ -81,7 +81,7 @@ fn os_error(error: io::Error, filename: &Path) -> PyErr {
 mod os {
     //! Linux と macOS 開いたフォルダの記述子を基準に扱う
 
-    use std::ffi::{CString, OsStr, OsString};
+    use std::ffi::{CStr, CString, OsStr, OsString};
     use std::io;
     use std::os::unix::ffi::OsStrExt;
     use std::path::{Component, Path};
@@ -329,11 +329,118 @@ mod os {
         Ok(false)
     }
 
-    /// 開いたファイルから、権限の数字の外の許し（置き場から受け継いだ ACL）を外す
-    /// 持たない・ACL を受けない所では何もしない 外せなければ OSError
-    pub fn clear_acl(opened: i64) -> io::Result<()> {
-        let opened = descriptor(opened)?;
-        drop_acl(opened)
+    /// 仮のファイルを中で作る、自分だけのフォルダの中の名前
+    const SHELTERED: &CStr = c"w";
+
+    /// 置き場から受け継ぐ許し（ACL）を持たない、持ち主だけが読み書きできる仮のファイルを作る
+    ///
+    /// 置き場に受け継がせる ACL（Linux の既定の ACL・macOS の継承の許し）があると、置き場へ
+    /// じかに作ったファイルは作った時からそれを持つ 作った後に外しても、外す前に開かれた手は
+    /// 後から書く中身を読める（#652 の CodeRabbit の講評） そこで置き場の中に自分だけのフォルダ
+    /// `shelter`（0700）を作り、そのフォルダの ACL を外して外れた事を確かめてから、その中に
+    /// ファイルを作り、空のまま置き場の `name` へ置き換えずに移す 外した後のフォルダの中は、前に
+    /// フォルダを開いていた手からでも開けない（中の名前を引く時に今の許しで見られる） 移しても
+    /// ファイルの許しは変わらないので、置き場で ACL を持たない 仮のフォルダは最後に消す
+    /// （消せずに残った物は、Python の古い書きかけの片付けが [`remove_shelter`] で消す）
+    pub fn create_private(
+        handle: Handle,
+        name: &OsStr,
+        shelter: &OsStr,
+    ) -> io::Result<libc::c_int> {
+        let folder = descriptor(handle)?;
+        let (name, shelter) = (c_text(name)?, c_text(shelter)?);
+        // SAFETY: shelter は NUL で終わる
+        check(unsafe { libc::mkdirat(folder, shelter.as_ptr(), 0o700) })?;
+        let made = sheltered(folder, &name, &shelter);
+        // 中は空（移したか、失敗して消した）なので、フォルダごと消す 消せなければ片付けに任せる
+        // SAFETY: shelter は NUL で終わる
+        unsafe { libc::unlinkat(folder, shelter.as_ptr(), libc::AT_REMOVEDIR) };
+        let made = made?;
+        let number = made.0;
+        std::mem::forget(made);
+        Ok(number)
+    }
+
+    fn sheltered(folder: libc::c_int, name: &CString, shelter: &CString) -> io::Result<Owned> {
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        // SAFETY: shelter は NUL で終わる
+        let inside = Owned(check(unsafe {
+            libc::openat(folder, shelter.as_ptr(), flags)
+        })?);
+        // 作ったフォルダが自分の物か（同じ名前の物を先に置かれたなら mkdirat が断る）
+        // SAFETY: 引数を取らない
+        if status(inside.0)?.st_uid != unsafe { libc::geteuid() } {
+            return Err(io::Error::from_raw_os_error(libc::EPERM));
+        }
+        drop_acl(inside.0)?;
+        if acl_of(inside.0)? || default_acl_of(inside.0)? {
+            return Err(io::Error::from_raw_os_error(libc::EPERM));
+        }
+        // ACL を外すと、Linux はグループの分に ACL の上限（mask）が残る 持ち主だけに戻す
+        // SAFETY: inside は上で開いた記述子
+        check(unsafe { libc::fchmod(inside.0, 0o700) })?;
+        let flags =
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        // SAFETY: SHELTERED は NUL で終わる
+        let created = Owned(check(unsafe {
+            libc::openat(inside.0, SHELTERED.as_ptr(), flags, 0o600 as libc::c_uint)
+        })?);
+        let placed = if acl_of(created.0)? {
+            Err(io::Error::from_raw_os_error(libc::EPERM))
+        } else {
+            rename_new(inside.0, &SHELTERED.to_owned(), folder, name)
+        };
+        if let Err(error) = placed {
+            // SAFETY: SHELTERED は NUL で終わる
+            unsafe { libc::unlinkat(inside.0, SHELTERED.as_ptr(), 0) };
+            return Err(error);
+        }
+        Ok(created)
+    }
+
+    /// 落ちた書き手が残した仮のフォルダ `shelter` を、中の仮のファイルごと消す
+    /// フォルダでなければ（リンクも）断る
+    pub fn remove_shelter(handle: Handle, shelter: &OsStr) -> io::Result<()> {
+        let folder = descriptor(handle)?;
+        let shelter = c_text(shelter)?;
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        // SAFETY: shelter は NUL で終わる
+        let inside = Owned(check(unsafe {
+            libc::openat(folder, shelter.as_ptr(), flags)
+        })?);
+        // SAFETY: SHELTERED は NUL で終わる
+        if unsafe { libc::unlinkat(inside.0, SHELTERED.as_ptr(), 0) } != 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() != Some(libc::ENOENT) {
+                return Err(error);
+            }
+        }
+        drop(inside);
+        // SAFETY: shelter は NUL で終わる
+        check(unsafe { libc::unlinkat(folder, shelter.as_ptr(), libc::AT_REMOVEDIR) })?;
+        Ok(())
+    }
+
+    /// フォルダが、中に作る物へ受け継がせる ACL（Linux の既定の ACL）を持つか
+    /// macOS は継承の許しも [`acl_of`] が見る許しの 1 つなので、ここでは見ない
+    #[cfg(target_os = "linux")]
+    fn default_acl_of(opened: libc::c_int) -> io::Result<bool> {
+        let name = c"system.posix_acl_default";
+        // SAFETY: 大きさだけを聞く（入れ物は渡さない）
+        let size = unsafe { libc::fgetxattr(opened, name.as_ptr(), std::ptr::null_mut(), 0) };
+        if size >= 0 {
+            return Ok(true);
+        }
+        let error = io::Error::last_os_error();
+        match error.raw_os_error() {
+            Some(libc::ENODATA) | Some(libc::ENOTSUP) => Ok(false),
+            _ => Err(error),
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn default_acl_of(_opened: libc::c_int) -> io::Result<bool> {
+        Ok(false)
     }
 
     #[cfg(target_os = "macos")]
@@ -362,18 +469,21 @@ mod os {
         }
     }
 
+    /// 開いたフォルダから、読める人の ACL と受け継がせる ACL（既定の ACL）を外す
     #[cfg(target_os = "linux")]
     fn drop_acl(opened: libc::c_int) -> io::Result<()> {
-        let name = c"system.posix_acl_access";
-        // SAFETY: opened は呼んだ側が開いている記述子 name は 0 で終わる
-        if unsafe { libc::fremovexattr(opened, name.as_ptr()) } == 0 {
-            return Ok(());
+        for name in [c"system.posix_acl_access", c"system.posix_acl_default"] {
+            // SAFETY: opened は呼んだ側が開いている記述子 name は 0 で終わる
+            if unsafe { libc::fremovexattr(opened, name.as_ptr()) } == 0 {
+                continue;
+            }
+            let error = io::Error::last_os_error();
+            match error.raw_os_error() {
+                Some(libc::ENODATA) | Some(libc::ENOTSUP) => {}
+                _ => return Err(error),
+            }
         }
-        let error = io::Error::last_os_error();
-        match error.raw_os_error() {
-            Some(libc::ENODATA) | Some(libc::ENOTSUP) => Ok(()),
-            _ => Err(error),
-        }
+        Ok(())
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -1393,9 +1503,14 @@ mod os {
         Ok(false)
     }
 
-    /// 写しの許しは作る時に元の DACL を持たせる（[`create`]）ので、ここでは何もしない
-    pub fn clear_acl(_opened: isize) -> io::Result<()> {
-        Ok(())
+    /// 写しの許しは作る時に元の DACL を持たせる（[`create`]）ので、仮のフォルダは使わない
+    pub fn create_private(_handle: Handle, _name: &OsStr, _shelter: &OsStr) -> io::Result<isize> {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+
+    /// 仮のフォルダは作らないので、消す物も無い
+    pub fn remove_shelter(_handle: Handle, _shelter: &OsStr) -> io::Result<()> {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
     }
 
     /// 今の利用者が新しく作る物の持ち主になりうる SID（トークンの利用者と、既定の持ち主）
@@ -1843,14 +1958,38 @@ fn safe_io_has_acl(py: Python<'_>, descriptor: i64) -> PyResult<bool> {
         .map_err(|error| os_error(error, Path::new(&format!("<記述子 {descriptor}>"))))
 }
 
-/// 開いたファイル（記述子）から、置き場から受け継いだ権限の数字の外の許し（macOS の拡張の ACL・
-/// Linux の POSIX ACL）を外す Windows は何もしない 外せなければ OSError
-/// 新しく作る前の版の写しを、置き場の許しで元の作品より広く読ませないため
+/// 置き場から受け継ぐ ACL を持たない、持ち主だけの仮のファイル `name` を作り、記述子を返す
+/// （Linux と macOS 置き場の中の自分だけのフォルダ `shelter` で作ってから移す Windows は断る）
+/// 控えの写しを、置き場の許しで元の作品を読めない人に開かせないため
 #[pyfunction]
-fn safe_io_clear_acl(py: Python<'_>, descriptor: i64) -> PyResult<()> {
-    let opened = handle_of(py, descriptor)?;
-    py.detach(|| os::clear_acl(opened))
-        .map_err(|error| os_error(error, Path::new(&format!("<記述子 {descriptor}>"))))
+fn safe_io_create_private(
+    py: Python<'_>,
+    handle: Handle,
+    folder: PathBuf,
+    name: OsString,
+    shelter: OsString,
+) -> PyResult<i64> {
+    checked(&name)?;
+    checked(&shelter)?;
+    let created = py
+        .detach(|| os::create_private(handle, &name, &shelter))
+        .map_err(|error| os_error(error, &folder.join(&name)))?;
+    descriptor_for(py, created).inspect_err(|_| {
+        let _ = os::unlink(handle, &folder, &name);
+    })
+}
+
+/// 落ちた書き手が残した仮のフォルダ `shelter` を中ごと消す（Linux と macOS）
+#[pyfunction]
+fn safe_io_remove_shelter(
+    py: Python<'_>,
+    handle: Handle,
+    folder: PathBuf,
+    shelter: OsString,
+) -> PyResult<()> {
+    checked(&shelter)?;
+    py.detach(|| os::remove_shelter(handle, &shelter))
+        .map_err(|error| os_error(error, &folder.join(&shelter)))
 }
 
 #[cfg(unix)]
@@ -2007,7 +2146,8 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(safe_io_read_access, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_current_owners, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_has_acl, module)?)?;
-    module.add_function(wrap_pyfunction!(safe_io_clear_acl, module)?)?;
+    module.add_function(wrap_pyfunction!(safe_io_create_private, module)?)?;
+    module.add_function(wrap_pyfunction!(safe_io_remove_shelter, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_rename, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_unlink, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_stat, module)?)?;

@@ -44,6 +44,29 @@ def _written(path: Path, version: int) -> str:
     return text
 
 
+def _inheriting_place(tmp_path: Path, shutil: Any) -> Path:
+    """中に作る物へ ACL を受け継がせる置き場（macOS の継承の許し・Linux の既定の ACL）を作る"""
+    place = tmp_path / "置き場"
+    place.mkdir()
+    inherit = "file_inherit,directory_inherit"
+    if sys.platform == "darwin":
+        command = ["chmod", "+a", f"everyone allow read,write,execute,{inherit}", str(place)]
+    else:
+        if shutil.which("setfacl") is None:
+            pytest.skip("setfacl が無い")
+        command = ["setfacl", "-d", "-m", "u:nobody:rwx", str(place)]
+    done = subprocess.run(command, capture_output=True, text=True, check=False)
+    if done.returncode != 0:
+        pytest.skip(f"ACL を付けられない: {done.stderr}")
+    probe = place / "試し.txt"
+    probe.write_text("", encoding="utf-8")
+    with probe.open("rb") as reader:
+        if not native.safe_io_has_acl(reader.fileno()):
+            pytest.skip("置き場の ACL が受け継がれない")
+    probe.unlink()
+    return place
+
+
 class TestThePreUpgradeCopy:
     def test_an_older_file_is_copied_beside(self, tmp_path: Path) -> None:
         # 写しが残らないと、更新の後で前の版へ戻した人は、新しい形で上書き保存した作品を
@@ -1034,23 +1057,7 @@ class TestTheCopyAfterTheEleventhLook:
 
         if sys.platform == "win32":
             pytest.skip("Windows の許しは DACL で写す")
-        place = tmp_path / "置き場"
-        place.mkdir()
-        if sys.platform == "darwin":
-            command = ["chmod", "+a", "everyone allow read,write,file_inherit", str(place)]
-        else:
-            if shutil.which("setfacl") is None:
-                pytest.skip("setfacl が無い")
-            command = ["setfacl", "-d", "-m", "u:nobody:rw", str(place)]
-        done = subprocess.run(command, capture_output=True, text=True, check=False)
-        if done.returncode != 0:
-            pytest.skip(f"ACL を付けられない: {done.stderr}")
-        probe = place / "試し.txt"
-        probe.write_text("", encoding="utf-8")
-        with probe.open("rb") as reader:
-            if not native.safe_io_has_acl(reader.fileno()):
-                pytest.skip("置き場の ACL が受け継がれない")
-        probe.unlink()
+        place = _inheriting_place(tmp_path, shutil)
         path = place / "作品.sme"
         text = _written(path, FORMAT_VERSION - 1)
         path.chmod(0o600)
@@ -1060,6 +1067,71 @@ class TestTheCopyAfterTheEleventhLook:
         with copy.open("rb") as reader:
             assert not native.safe_io_has_acl(reader.fileno())
         assert stat.S_IMODE(copy.stat().st_mode) == 0o600
+
+    def test_a_scratch_never_has_the_acl_of_its_folder_even_for_a_moment(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """置き場の既定の ACL の中でも、写しの仮のファイルは置き場に現れた時から ACL を持たない
+
+        置き場へじかに作ってから ACL を外すと、外す前に開かれた手は、後から書く中身（元の作品を
+        読めない人には見せない前の版の作品）を読める（#652 と同じ） 作った手を受け取った時点で
+        ACL を持っていれば、その間に開ける
+        """
+        import shutil
+
+        from sashimono.core.io import folder_pin
+
+        if sys.platform == "win32":
+            pytest.skip("Windows の許しは DACL で写す")
+        place = _inheriting_place(tmp_path, shutil)
+        path = place / "作品.sme"
+        text = _written(path, FORMAT_VERSION - 1)
+        path.chmod(0o600)
+        seen: list[tuple[str, bool]] = []
+        real_create = folder_pin.Folder.create
+
+        def watching(self: Any, name: str, **options: Any) -> Any:
+            handle = real_create(self, name, **options)
+            if options.get("private"):
+                # 置き場の中の名前で開き直して見る（ほかの人が開ける物か）
+                with (self.path / name).open("rb") as made:
+                    seen.append((name, native.safe_io_has_acl(made.fileno())))
+            return handle
+
+        monkeypatch.setattr(folder_pin.Folder, "create", watching)
+        with pin_folder(place.resolve()):
+            copy = keep_pre_upgrade_of_approved(path, expect_now(path))
+        assert copy is not None and copy.read_text(encoding="utf-8") == text
+        assert seen and not any(found for _name, found in seen)
+        # 仮のフォルダは残さない
+        shelters = [
+            found for found in place.iterdir() if found.name.endswith(atomic.SHELTER_SUFFIX)
+        ]
+        assert not shelters
+
+    def test_a_shelter_left_by_a_crashed_writer_is_swept(self, tmp_path: Path) -> None:
+        """控えの写しを作る途中で落ちた書き手の仮のフォルダは、古ければ次の書き込みで片付ける
+
+        片付けないと、落ちるたびに作品の隣へ隠れたフォルダが積もる（#652 と同じ）
+        """
+        if sys.platform == "win32":
+            pytest.skip("仮のフォルダは Linux と macOS だけで作る")
+        path = tmp_path / "作品.sme"
+        _written(path, FORMAT_VERSION - 1)
+        # 写しの仮のファイルは写しの名前（作品.sme.bak）から作る
+        copy_name = path.name + PRE_UPGRADE_SUFFIX
+        left = tmp_path / f"{atomic._scratch_head(copy_name)}.0123abcd{atomic.SHELTER_SUFFIX}"
+        left.mkdir(mode=0o700)
+        (left / "w").write_text("書きかけ", encoding="utf-8")
+        fresh = tmp_path / f"{atomic._scratch_head(copy_name)}.4567cdef{atomic.SHELTER_SUFFIX}"
+        fresh.mkdir(mode=0o700)
+        old = (atomic._wall_clock() - atomic.STALE_WRITING_SECONDS - 60) * 1_000_000_000
+        os.utime(left, ns=(int(old), int(old)))
+        with pin_folder(tmp_path.resolve()):
+            assert keep_pre_upgrade_of_approved(path, expect_now(path)) is not None
+        assert not left.exists()
+        # 今まさに作っている（新しい）物は消さない
+        assert fresh.is_dir()
 
     def test_a_null_dacl_original_reuses_only_a_copy_without_one(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
