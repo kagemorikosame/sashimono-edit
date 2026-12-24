@@ -58,6 +58,11 @@ __all__ = [
 #: これで終わる物を書きかけとして移さない 名前の形を変えるときは、そちらも合わせる
 WRITING_SUFFIX = ".writing"
 
+#: 控えの写しの仮のファイルを作る、自分だけの仮のフォルダの名前の後ろ（Linux と macOS）
+#: 仮のファイルの名前の ``.writing`` と入れ替えるので、名前の長さは変わらない
+#: （:func:`sashimono.native.safe_io_create_private`）
+SHELTER_SUFFIX = ".private"
+
 #: 書き手ごとの印の形（``uuid4`` の頭 8 桁）
 _MARK = re.compile(r"[0-9a-f]{8}")
 
@@ -514,11 +519,13 @@ def _fill(
         # 仮のファイルは必ず新しく作る 同じ名前の物が先に置かれていたら、その中身へは
         # 書かずに断る 開いて上書きすると、置かれていたのが元の素材へのハードリンクだったとき
         # 元の素材の中身を書き換える 断った名前は自分の物ではないので片付けない
-        handle = folder.create(temporary.name, private=private, access=access)
+        handle = folder.create(
+            temporary.name, private=private, access=access, shelter=_shelter_for(temporary.name)
+        )
         try:
             with handle:
                 if private:
-                    _drop_inherited_acl(handle)
+                    _refuse_extra_acl(handle)
                 fill(handle)
                 handle.flush()
                 if finish is not None:
@@ -545,21 +552,27 @@ def _fill(
     return written
 
 
-def _drop_inherited_acl(handle: BinaryIO) -> None:
-    """作ったばかりの控えの写しから、置き場から受け継いだ ACL を中身を書く前に外す
+def _shelter_for(scratch: str) -> str:
+    """仮のファイル ``scratch`` を作る自分だけの仮のフォルダの名前（``.writing`` を入れ替える）"""
+    return scratch.removesuffix(WRITING_SUFFIX) + SHELTER_SUFFIX
+
+
+def _refuse_extra_acl(handle: BinaryIO) -> None:
+    """作った控えの写しが、権限の数字の外の許し（ACL）を持てば、中身を書く前に断る
 
     写しを読める人と書ける人は権限の数字（元の作品から決める :func:`placed_mode`）だけで決める
-    置き場に受け継がせる ACL（macOS の継承の許し・Linux の既定の ACL）があると、写しは作った時
-    からそれを持ち、別のフォルダを指すリンクの持ち主だけの写しや、元の作品を読めない人にも
-    読める写しになる（#652 の CodeRabbit の講評） 外せなければ写しを作らずに断る 元の作品が
-    持つ ACL は写さない（写しの方が狭くなりうるが、広くはならない） Windows は作る時に元の
-    アクセス制御を持たせる（:func:`sashimono.native.safe_io_create`）ので、ここでは何もしない
+    置き場に受け継がせる ACL（macOS の継承の許し・Linux の既定の ACL）があると、置き場へじかに
+    作った写しは作った時からそれを持ち、外す前に開かれた手は後から書く中身を読める（#652 の
+    CodeRabbit の講評） そこで写しは、ACL を外した自分だけの仮のフォルダの中で作ってから置き場へ
+    移す（:meth:`~sashimono.core.io.folder_pin.Folder.create` の ``shelter``） ここはその後の
+    照らしで、それでも持っていれば写しを作らずに断る 元の作品が持つ ACL は写さない（写しの方が
+    狭くなりうるが、広くはならない） Windows は作る時に元のアクセス制御を持たせる
+    （:func:`sashimono.native.safe_io_create`）ので、ここでは何もしない
     """
     if sys.platform == "win32":
         return
-    native.safe_io_clear_acl(handle.fileno())
     if native.safe_io_has_acl(handle.fileno()):
-        raise OSError(errno.EPERM, "置き場から受け継いだ許しを写しから外せないので写しを作りません")
+        raise OSError(errno.EPERM, "置き場から受け継いだ許しが写しに付いたので写しを作りません")
 
 
 #: 置き換える前のファイルを退ける名前の後ろ 書きかけ（``.writing``）と分けるのは、古い
@@ -1388,6 +1401,13 @@ def _sweep_stale(path: Path) -> None:
     try:
         with folder_of(path.parent) as folder:
             for name in folder.names():
+                if _is_leftover_shelter(name, path.name):
+                    # 控えの写しを作る途中で落ちた仮のフォルダ（中は空か仮のファイル 1 つ）
+                    with contextlib.suppress(OSError):
+                        found = folder.stat(name)
+                        if not found.regular and not found.link and found.mtime_ns < limit:
+                            folder.remove_shelter(name)
+                    continue
                 if not _is_leftover(name, path.name):
                     continue
                 with contextlib.suppress(OSError):
@@ -1630,6 +1650,14 @@ def _is_leftover(name: str, target: str) -> bool:
     if not name.startswith(head) or not name.endswith(WRITING_SUFFIX):
         return False
     return _MARK.fullmatch(name[len(head) : -len(WRITING_SUFFIX)]) is not None
+
+
+def _is_leftover_shelter(name: str, target: str) -> bool:
+    """``target`` のファイルの控えを作る仮のフォルダの名前か（:func:`_is_leftover` と同じ形）"""
+    head = f"{_scratch_head(target)}."
+    if not name.startswith(head) or not name.endswith(SHELTER_SUFFIX):
+        return False
+    return _MARK.fullmatch(name[len(head) : -len(SHELTER_SUFFIX)]) is not None
 
 
 @contextlib.contextmanager
