@@ -362,14 +362,17 @@ mod os {
     }
 
     fn sheltered(folder: libc::c_int, name: &CString, shelter: &CString) -> io::Result<Owned> {
+        let made = readable_shelter(folder, shelter)?;
         let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
         // SAFETY: shelter は NUL で終わる
         let inside = Owned(check(unsafe {
             libc::openat(folder, shelter.as_ptr(), flags)
         })?);
-        // 作ったフォルダが自分の物か（同じ名前の物を先に置かれたなら mkdirat が断る）
+        // 作ったフォルダが自分の物か（同じ名前の物を先に置かれたなら mkdirat が断る） 開いた物が
+        // 権限を整えた物と同じ実体か（整えた後に名前を差し替えられていないか）も照らす
+        let opened = status(inside.0)?;
         // SAFETY: 引数を取らない
-        if status(inside.0)?.st_uid != unsafe { libc::geteuid() } {
+        if opened.st_uid != unsafe { libc::geteuid() } || !same(&made, &opened) {
             return Err(io::Error::from_raw_os_error(libc::EPERM));
         }
         drop_acl(inside.0)?;
@@ -411,11 +414,37 @@ mod os {
         Ok(created)
     }
 
+    /// 作ったばかりの仮のフォルダ `shelter` を、持ち主が読める権限にしてから身元を返す
+    ///
+    /// umask が持ち主の読みを落とす（0444 など）と、`mkdirat(…, 0700)` は 0300 のフォルダを作り、
+    /// 読むために開けず（EACCES）、ACL を外す所まで進めない（PR #646 の CodeRabbit の指摘）
+    /// 持ち主の分だけを足し、グループとほかの人の分は落とす（広げない） リンクは辿らずに見て、
+    /// 自分の作ったフォルダの時だけ整える 整えた後に開いた物は、呼ぶ側が同じ実体かを照らす
+    fn readable_shelter(folder: libc::c_int, shelter: &CString) -> io::Result<libc::stat> {
+        let found = status_at(folder, shelter, libc::AT_SYMLINK_NOFOLLOW)?;
+        // SAFETY: 引数を取らない
+        if found.st_mode & libc::S_IFMT != libc::S_IFDIR
+            || found.st_uid != unsafe { libc::geteuid() }
+        {
+            return Err(io::Error::from_raw_os_error(libc::EPERM));
+        }
+        let mode = found.st_mode & 0o7777;
+        if mode & 0o700 == 0o700 {
+            return Ok(found);
+        }
+        let wanted = (mode & !0o077) | 0o700;
+        // SAFETY: shelter は NUL で終わる リンクでないことは上で見た
+        check(unsafe { libc::fchmodat(folder, shelter.as_ptr(), wanted, 0) })?;
+        status_at(folder, shelter, libc::AT_SYMLINK_NOFOLLOW)
+    }
+
     /// 落ちた書き手が残した仮のフォルダ `shelter` を、中の仮のファイルごと消す
     /// フォルダでなければ（リンクも）断る
     pub fn remove_shelter(handle: Handle, shelter: &OsStr) -> io::Result<()> {
         let folder = descriptor(handle)?;
         let shelter = c_text(shelter)?;
+        // 持ち主の読みを落とす umask で作られた物も開けるようにする（[`readable_shelter`]）
+        readable_shelter(folder, &shelter)?;
         let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
         // SAFETY: shelter は NUL で終わる
         let inside = Owned(check(unsafe {
