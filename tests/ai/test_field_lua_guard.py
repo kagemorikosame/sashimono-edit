@@ -16,7 +16,14 @@ from sashimono.ai import field_lua
 from sashimono.ai.field_lua import field_lua_records, field_lua_sources
 from sashimono.ai.host import ToolError
 from sashimono.ai.operations import find_operation
-from sashimono.core.commands import AddClip, AddEffect, AddScene, AddTrack, Author
+from sashimono.core.commands import (
+    AddClip,
+    AddEffect,
+    AddScene,
+    AddTrack,
+    Author,
+    RenameProject,
+)
 from sashimono.core.model import (
     GROUP_AS_ONE,
     GROUP_KIND,
@@ -488,6 +495,26 @@ def test_going_back_to_an_ai_made_project_does_not_make_its_body_the_person_s(
         run(host, "undo")
 
 
+def test_a_person_s_unrelated_edit_does_not_make_an_ai_body_the_person_s(
+    host: FakeHost,
+) -> None:
+    """人が作品の名前を変えただけでは、前に許して AI が置いた本文を人の物に数えない
+
+    作品が変わった事だけで中の物をすべて人の物にすると、許しを切った後でも AI が欄を切って
+    取り消すだけで、AI の書いた本文を入れ直せた（PR #649 の 21 回目のレビュー）
+    """
+    host.field_lua = True
+    clip = str(_clip(host.document.project).id)
+    added = run(
+        host, "add_effect", clip_id=clip, kind=SCRIPT_CONTROL_KIND, params={"source": _READER}
+    )
+    host.document.execute(RenameProject("名前を変えた"))
+    host.field_lua = False
+    run(host, "set_effect_enabled", clip_id=clip, effect_id=added["effect_id"], enabled=False)
+    with pytest.raises(ToolError, match="切ってある物を入れる"):
+        run(host, "undo")
+
+
 def test_ai_can_redo_its_own_split_of_a_clip_with_a_field_lua(host: FakeHost) -> None:
     """AI が割った段を取り消してやり直すのは通す 片は割った元と同じに数える
 
@@ -620,3 +647,22 @@ def test_a_field_lua_inside_a_one_picture_group_counts_one_level_deeper(host: Fa
     # まとめた場面を根にした 1 本と、上の 7 段を根にした 7 本 いちばん上（8 段上）からは
     # まとめた中が 9 段目になり、描く側は描かない
     assert ways == 8
+
+
+def test_ai_cannot_move_a_track_so_a_per_clip_group_s_field_lua_runs_on_another_clip(
+    host: FakeHost,
+) -> None:
+    """1 本ずつのグループ制御が受け持つ相手を、トラックの並べ替えで別のクリップへ替えるのは断る
+
+    走る数だけを比べると、受け持つ相手が 1 本から別の 1 本へ替わっても数が同じで通り、
+    人の本文を別の素材の上で走らせられた（PR #649 の 21 回目のレビュー）
+    """
+    group = Track(kind=TrackKind.VIDEO, name="G", clips=(_group(as_one=False, effects=(_lua(),)),))
+    first = Track(kind=TrackKind.VIDEO, name="A", clips=(_text_clip(),))
+    second = Track(kind=TrackKind.VIDEO, name="B", clips=(_text_clip(),))
+    for track in (group, first, second):
+        host.document.execute(AddTrack(track))
+    index = [track.id for track in host.document.project.timeline.tracks].index(first.id)
+    with pytest.raises(ToolError, match="lua_script"):
+        run(host, "move_track", track_id=str(second.id), index=index)
+    assert host.document.project.timeline.tracks[index].id == first.id

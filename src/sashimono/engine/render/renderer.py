@@ -615,8 +615,9 @@ def _cut_polygon(
 ) -> list[tuple[float, float]]:
     """斜めの切り出し（凸の四角）と範囲（左・上・右・下）を重ねた多角形 頂点は最大 8 つ
 
-    四隅の口（板の四隅と描く係）は 4 点しか持てないので、この多角形はそのまま渡さず、
-    写した先の外接の四角を範囲にする（:meth:`FrameRenderer._moved_corners`）
+    四隅の口（板の四隅と描く係）は 4 点しか持てないので、この多角形は四隅へは渡さず、
+    写した先の外接の四角を範囲にし、形は別の口（効果の係の ``mask``）で渡す
+    （:meth:`FrameRenderer._moved_corners`）
     """
     left, top, right, bottom = extent
     edges: tuple[tuple[int, float, bool], ...] = (
@@ -2590,16 +2591,18 @@ class FrameRenderer:
             # 前の効果は絵を動かし、広げ、切りうる 掛けた後の絵の範囲を、置いたときと同じ
             # 写し方で画面へ写して後ろへ渡す 置く前の板のままだと、動いた絵の抜けた所が
             # 板の中と見られ、透明度の反転で黒く不透明になる
-            corners, narrower = self._moved_corners(texture, call, offset, corners)
+            corners, mask = self._moved_corners(texture, call, offset, corners)
         else:
-            narrower = None
+            mask = None
         full = Placement(0.0, 0.0, float(outer.width), float(outer.height))
         bounds = _extent(corners, outer)
-        if bounds is not None and narrower is not None:
-            # 斜めの切り出しと動いた範囲が一部だけ重なる 板の四隅で形を見分け、重ねた所の
-            # 外接の四角で範囲を狭める 重ならなければ何も描いていない時と同じに渡す
-            left, top = max(bounds[0], narrower[0]), max(bounds[1], narrower[1])
-            right, bottom = min(bounds[2], narrower[2]), min(bounds[3], narrower[3])
+        if bounds is not None and mask is not None:
+            # 斜めの切り出しと動いた範囲が一部だけ重なる 重ねた所の外接の四角で範囲を狭め、
+            # 重ねた所の形も添える 四角だけでは、四角と板の両方に入る交差の外（板の中の三角）を
+            # 透明度の反転が絵の中と見て黒で不透明にする 重ならなければ何も描いていない時と同じ
+            xs, ys = [x for x, _ in mask], [y for _, y in mask]
+            left, top = max(bounds[0], min(xs)), max(bounds[1], min(ys))
+            right, bottom = min(bounds[2], max(xs)), min(bounds[3], max(ys))
             bounds = (left, top, right, bottom) if left < right and top < bottom else None
         if corners is not None and bounds is None:
             # 板に何も描いていないか、板が合成の外 範囲が分からないときと違い、縁を画面の
@@ -2608,6 +2611,7 @@ class FrameRenderer:
             middle_x, middle_y = outer.width * 0.5, outer.height * 0.5
             bounds = (middle_x, middle_y, middle_x, middle_y)
             corners = None
+            mask = None
         result = self._effects.apply(
             layer.canvas,
             tail,
@@ -2620,6 +2624,7 @@ class FrameRenderer:
             # 斜めの板は外接の四角の角が板の外なので、四隅も渡して形で見分けさせる
             bounds=bounds,
             quad=corners,
+            mask=mask,
             premultiplied=True,
         )
         outer.draw_handle(
@@ -2636,9 +2641,9 @@ class FrameRenderer:
         call: DrawCall,
         offset: tuple[float, float],
         corners: tuple[tuple[float, float], ...] | None,
-    ) -> tuple[tuple[tuple[float, float], ...] | None, tuple[float, float, float, float] | None]:
+    ) -> tuple[tuple[tuple[float, float], ...] | None, tuple[tuple[float, float], ...] | None]:
         """前の効果を掛けた後の絵の範囲を、置いた板と同じ写し方で写した四隅（合成の画素）と、
-        四隅の外接の四角より狭い範囲（左・上・右・下 狭める物が無ければ ``None``）
+        板の中で絵を描いた凸の多角形（合成の画素 板の四隅で足りれば ``None``）
 
         効果は合成の大きさのバッファの中で、置き場（:meth:`_draw_calls` と同じ）へ置いた絵に
         掛かり、置き場の四角から板の四隅への写しで画面へ貼られる 写せなければ四隅は ``None``
@@ -2697,11 +2702,16 @@ class FrameRenderer:
                 return _NOTHING_DRAWN, None
             if clipped is None:
                 # 範囲が斜めの切り出しを一部だけ含む 重ねた所は 8 頂点までの多角形で、四隅の
-                # 口へは渡せない 板の四隅のまま、写した多角形の外接の四角を範囲として添える
+                # 口へは渡せない 板の四隅のまま、写した多角形を形として別に添える
                 # 範囲を捨てると、後ろの透明度の反転が画面全体を板の中と見て黒で覆う
-                return corners, self._mapped_box(
+                polygon = self._mapped_polygon(
                     rows, _cut_polygon(source, (left, top, right, bottom))
                 )
+                if polygon is None:
+                    return corners, None
+                if len(polygon) < 3:
+                    return _NOTHING_DRAWN, None
+                return corners, polygon
             if clipped is _WHOLE_CUT:
                 # 範囲が斜めの切り出しを丸ごと含む 描いたのは板の中だけなので板の四隅のまま
                 return corners, None
@@ -2715,21 +2725,20 @@ class FrameRenderer:
         return tuple(moved), None
 
     @staticmethod
-    def _mapped_box(
+    def _mapped_polygon(
         rows: np.ndarray, polygon: list[tuple[float, float]]
-    ) -> tuple[float, float, float, float] | None:
-        """多角形を ``rows`` で写した外接の四角（左・上・右・下） 写せなければ ``None``"""
-        xs: list[float] = []
-        ys: list[float] = []
+    ) -> tuple[tuple[float, float], ...] | None:
+        """多角形を ``rows`` で写した多角形 写せなければ ``None``
+
+        板の写し（射影）は直線を直線へ写すので、頂点だけを写せば凸の形のまま
+        """
+        mapped: list[tuple[float, float]] = []
         for x, y in polygon:
             u, v, w = rows @ np.array((x, y, 1.0))
             if abs(w) < 1e-9:
                 return None
-            xs.append(float(u / w))
-            ys.append(float(v / w))
-        if not xs:
-            return None
-        return (min(xs), min(ys), max(xs), max(ys))
+            mapped.append((float(u / w), float(v / w)))
+        return tuple(mapped)
 
     def _placed_corners(
         self, texture: Texture, call: DrawCall, offset: tuple[float, float]

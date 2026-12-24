@@ -3121,6 +3121,11 @@ class TestReviewedFourteenth:
         for x in (20, centre_x - 60, centre_x + 60, WIDTH - 20):
             assert image[centre_y, x, :3].min() > 250
         assert image[20, centre_x, :3].min() > 250
+        # 板の中でも、切り出しと動いた範囲を重ねた三角の外は何も描いていないので白
+        # 外接の四角だけを渡すと、四角と板の両方に入るこの所が黒で不透明になった（21 回目）
+        assert image[165, 185, :3].min() > 250
+        # 重ねた三角の中は描いた絵（透明な所の無い絵を反転して黒）のまま
+        assert image[135, 215, :3].max() < 5
 
     def test_draws_of_a_stopped_field_lua_free_the_shared_limit(
         self, monkeypatch: pytest.MonkeyPatch

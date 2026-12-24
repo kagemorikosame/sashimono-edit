@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from sashimono.effects.definition import EffectDefinition
 
 __all__ = [
+    "MASK_POINTS",
     "EdgeStep",
     "MoveEdges",
     "PictureEdges",
@@ -36,6 +37,10 @@ __all__ = [
 _Box = tuple[float, float, float, float]
 #: 置いた板の四隅（合成の画素 Y は上が正）
 _Corners = tuple[tuple[float, float], ...]
+
+#: 透明度の反転へ渡す、板の中で絵を描いた形の頂点の上限 斜めの切り出し（凸の四角）を
+#: 四角の範囲で切ると、辺 4 本ずつが交わって最大 8 頂点になる シェーダの配列の長さと同じ
+MASK_POINTS = 8
 
 #: 画素の真ん中に乗ったかを見るときの遊び 計算の誤差で 1 画素隣を縁と取り違えないため
 _SLACK = 0.001

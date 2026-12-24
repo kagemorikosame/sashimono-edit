@@ -15,7 +15,7 @@ from sashimono.core.i18n import tr_later
 from sashimono.effects.blending import BLEND_FUNCTIONS, BLEND_MODES
 from sashimono.effects.builtin import PRELUDE
 from sashimono.effects.definition import EffectDefinition, registry
-from sashimono.effects.edges import flipped_edges, inverted_edges
+from sashimono.effects.edges import MASK_POINTS, flipped_edges, inverted_edges
 from sashimono.effects.manner import manner_spec
 from sashimono.effects.motion import _IN_OUT, _JUMP_SHAPE, _WAVE, _easing, _in_out_specs
 from sashimono.effects.spec import CheckSpec, ColorSpec, SelectSpec, TrackSpec, ValueSpec
@@ -1160,7 +1160,10 @@ void main() {
 )
 
 _FLIP = _shader(
-    """
+    f"""
+const int MASK_POINTS = {MASK_POINTS};
+"""
+    + """
 uniform bool horizontal;
 uniform bool vertical;
 uniform bool alpha;
@@ -1170,6 +1173,9 @@ uniform vec4 u_picture;
 uniform bool u_quad_known;
 uniform vec4 u_quad_a;  // 置いた板の四隅 1 つ目と 2 つ目（画素）
 uniform vec4 u_quad_b;  // 3 つ目と 4 つ目
+uniform bool u_mask_known;
+uniform int u_mask_count;
+uniform vec2 u_mask[MASK_POINTS];  // 板の中で絵を描いた多角形（画素） 頂点は u_mask_count まで
 
 // 点が四隅の四角形の中か 辺を横切る数の偶奇で見る（向きによらない）
 bool in_quad(vec2 p) {
@@ -1178,6 +1184,22 @@ bool in_quad(vec2 p) {
     for (int i = 0, j = 3; i < 4; j = i++) {
         vec2 a = corners[i];
         vec2 b = corners[j];
+        if ((a.y > p.y) != (b.y > p.y)
+            && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x) {
+            inside = !inside;
+        }
+    }
+    return inside;
+}
+
+// 点が描いた形の多角形の中か in_quad と同じ数え方
+bool in_mask(vec2 p) {
+    bool inside = false;
+    for (int i = 0; i < MASK_POINTS; ++i) {
+        if (i >= u_mask_count) break;
+        int j = i == 0 ? u_mask_count - 1 : i - 1;
+        vec2 a = u_mask[i];
+        vec2 b = u_mask[j];
         if ((a.y > p.y) != (b.y > p.y)
             && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x) {
             inside = !inside;
@@ -1220,7 +1242,8 @@ void main() {
     // 四隅は運べる 縁の既知で四隅まで止めると、回した板の外が黒で不透明になる
     bool outside = (u_edge_known
             && (at.x < u_edges.x || at.y < u_edges.y || at.x > u_edges.z || at.y > u_edges.w))
-        || (u_quad_known && !in_quad(at));
+        || (u_quad_known && !in_quad(at))
+        || (u_mask_known && !in_mask(at));
     // 板の外でも入力の透明度は読む 回して描いた板の輪郭は外へ半透明の画素がはみ出すので、
     // 不透明の白にすると輪郭の外に白い線が付く 白にするのは色だけで、透明度は 1 - 入力
     // 入力が読めない所（uv がバッファの外）は何も無い所なので、透明として読む

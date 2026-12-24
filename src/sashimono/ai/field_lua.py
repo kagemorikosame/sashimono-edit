@@ -116,21 +116,24 @@ def field_lua_sources(project: Project) -> set[str]:
     return found
 
 
-#: 走る所の鍵 （入れたタイムライン（本編は ``None``）, 列を持つクリップ, 列, 本文,
+#: 列の中の欄の Lua の鍵 （入れたタイムライン（本編は ``None``）, 列を持つクリップ, 列, 本文,
 #: 列の中で同じ本文の何個目か）
 #: クリップは割った片を割った元へ戻した ID 同じ列に同じ本文の欄をもう 1 つ足す・入れるのも
 #: 新しい鍵になる 描く側は列を順に走らせるので、2 つ目は別の段の絵と値の上でもう 1 度走る
-_RunKey = tuple[SceneId | None, ClipId, str, str, int]
+_ListKey = tuple[SceneId | None, ClipId, str, str, int]
+#: 走る所の鍵 列の中の欄の Lua の鍵と、その列を走らせる絵のクリップ（割った片は割った元の ID）
+#: 走らせるクリップが列を持つクリップと違うのは 1 本ずつに掛けるグループ制御だけ 並べ替えで
+#: 受け持つ相手が替われば、走る数が同じでも別の素材の上で走るので、新しい鍵になる
+#: （PR #649 の 21 回目のレビュー）
+_RunKey = tuple[SceneId | None, ClipId, str, str, int, ClipId]
 
 
 @dataclass(slots=True)
 class _Local:
     """1 本のタイムラインの中だけを見た走る所（入れ子のシーンの中は見ない）"""
 
-    #: （走る所の鍵, 列を走らせる絵のクリップ） → そのタイムラインを描く深さがいくつまでなら走るか
-    #: 列を持つクリップと走らせるクリップが違うのは 1 本ずつに掛けるグループ制御だけ
-    #: （描く側はグループの列を受け持つクリップ 1 本ずつの列へ足す ``grouped``）
-    runs: dict[tuple[_RunKey, ClipId], int]
+    #: 走る所 → そのタイムラインを描く深さがいくつまでなら走るか
+    runs: dict[_RunKey, int]
     #: 描くシーンのクリップが置く場面 → 置くクリップ → タイムラインの深さから足す段の数
     #: （1 枚の絵にまとめるグループ制御の中なら、まとめる段の数だけ深い）
     placements: dict[SceneId, dict[ClipId, int]]
@@ -138,9 +141,9 @@ class _Local:
 
 def _keys(
     scene: SceneId | None, owner: ClipId, name: str, effects: Iterable[Effect]
-) -> list[_RunKey]:
+) -> list[_ListKey]:
     """1 つの列の中で走る欄の Lua の鍵 切った物と空の本文は何も走らせない"""
-    keys: list[_RunKey] = []
+    keys: list[_ListKey] = []
     seen: Counter[str] = Counter()
     for effect in effects:
         if not effect.enabled or effect.kind != SCRIPT_CONTROL_KIND:
@@ -176,13 +179,13 @@ class _Walk:
         self._order = timeline.picture_tracks()
         self.local = _Local({}, {})
 
-    def _note(self, keys: Iterable[_RunKey], target: ClipId, limit: int) -> None:
+    def _note(self, keys: Iterable[_ListKey], target: ClipId, limit: int) -> None:
         for key in keys:
-            slot = (key, target)
+            slot = (*key, target)
             if limit > self.local.runs.get(slot, -1):
                 self.local.runs[slot] = limit
 
-    def _own(self, clip: Clip, name: str = "clip") -> list[_RunKey]:
+    def _own(self, clip: Clip, name: str = "clip") -> list[_ListKey]:
         effects = clip.after_effects if name == "after" else clip.effects
         return _keys(self._scene, self._canonical(clip.id), name, effects)
 
@@ -358,7 +361,7 @@ def _run_counts(
     for depth in range(MAX_SCENE_DEPTH + 1):
         for key, ways in layers.pop(depth, Counter()).items():
             local = scans[key]
-            for (run, _), limit in local.runs.items():
+            for run, limit in local.runs.items():
                 if depth <= limit:
                     counts[run] += ways
             for scene, owners in local.placements.items():
@@ -535,18 +538,24 @@ class FieldLuaGuard:
         return getattr(self._host, name)
 
 
-#: AI が当てて作った作品を覚える数の上限 履歴の上限（200 段）の倍あれば、履歴に残る段の
+#: 守りが見た作品を覚える数の上限 履歴の上限（200 段）の倍あれば、履歴に残る段の
 #: 作品はすべて覚えている 上限を置かないと、長く開いた作品で古い作品を抱え続ける
-KEEP_MADE = 400
+KEEP_KNOWN = 400
 
 
 @dataclass(slots=True)
 class _Ledger:
     """作品（:class:`Document`）ごとに守りが覚えておく物
 
-    人が置いた走る所は、守りが呼ばれた時に、前に守りが置いていった作品から変わっていれば、
-    その作品を人の編集の後の作品として数えて足す AI の取り消し・やり直しは AI の段しか
-    辿らないので、戻る先は AI の段の前か後 AI の段の前は、その段を当てた時に守りが見ている
+    人が置いた走る所は、人（かアプリ）の編集が実際に増やした走る所と本文だけ 守りが呼ばれた時に、
+    前に守りが置いていった作品から変わっていれば、間の編集は守りを通っていない（AI の道具は
+    すべて守りを通る）ので、その前後を比べて増えた分を足す 作品が変わった事だけで、そこにある
+    物をすべて人の物にすると、人が作品の名前を変えただけで、前に許して AI が置いた物まで人の物に
+    なる（PR #649 の 21 回目のレビュー） AI の取り消し・やり直しは AI の段しか辿らないので、
+    戻る先は AI の段の前か後 AI の段の前は、その段を当てた時に守りが見ている
+
+    最初に見た作品は前が無いので、中の物をすべて人の物にする 人が開いた・作った作品で、
+    この文書の中で AI が置いた物はまだ無い
     """
 
     #: AI の道具が当てた編集で割った片と割った元（:func:`noting_pieces`） 取り消し・やり直しで
@@ -554,30 +563,39 @@ class _Ledger:
     lineage: dict[ClipId, ClipId] = field(default_factory=dict)
     #: 守りが最後に置いていった作品 これと違えば、間に人（かアプリ）が変えた
     left: Project | None = None
-    #: AI が当てて作った作品（``id`` → 作品） 人が取り消し・やり直しでこの作品へ戻しても、
-    #: 人が置いた事にしない 入れると、許して AI が置いた物を人が一度戻しただけで、許しを
-    #: 切った後の AI の取り消しで戻せるようになる 断られて段ごと戻した作品も同じ
-    made: dict[int, Project] = field(default_factory=dict)
-    #: 人の編集の後の作品で数えた、走る所ごとの道の数の一番多い物
+    #: 守りが前に見た作品と、AI が当てて作った作品（``id`` → 作品） 人の取り消し・やり直しや
+    #: 断られた指示の巻き戻しでこの作品へ戻っても、増えた分を人の物にしない 入れると、
+    #: AI の段の後の作品へ人が戻しただけで、AI が置いた物や前に見た物が人の物になる
+    known: dict[int, Project] = field(default_factory=dict)
+    #: 人の編集が増やした走る所ごとの、増やした後の道の数の一番多い物
     runs: Counter[_RunKey] = field(default_factory=Counter)
-    #: 人の編集の後の作品にあった本文
+    #: 人の編集が足した本文
     sources: set[str] = field(default_factory=set)
 
     def look(self, project: Project) -> None:
-        if project is self.left or self.made.get(id(project)) is project:
+        if project is self.left:
             return
-        for key, ways in _run_counts(project, _canonical(self.lineage)).items():
-            if ways > self.runs[key]:
-                self.runs[key] = ways
-        self.sources |= field_lua_sources(project)
+        if self.known.get(id(project)) is not project:
+            canonical = _canonical(self.lineage)
+            previous = self.left
+            earlier = _run_counts(previous, canonical) if previous is not None else Counter()
+            for key, ways in _run_counts(project, canonical).items():
+                if ways > earlier[key] and ways > self.runs[key]:
+                    self.runs[key] = ways
+            before = field_lua_sources(previous) if previous is not None else set()
+            self.sources |= field_lua_sources(project) - before
+            self._know(project)
         self.left = project
 
     def left_by_ai(self, project: Project) -> None:
         if self.left is not project:
-            self.made[id(project)] = project
-            while len(self.made) > KEEP_MADE:
-                del self.made[next(iter(self.made))]
+            self._know(project)
         self.left = project
+
+    def _know(self, project: Project) -> None:
+        self.known[id(project)] = project
+        while len(self.known) > KEEP_KNOWN:
+            del self.known[next(iter(self.known))]
 
 
 _LEDGERS: WeakKeyDictionary[Document, _Ledger] = WeakKeyDictionary()
