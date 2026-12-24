@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shutil
@@ -186,7 +187,8 @@ class TestNew:
         path.write_text(old_format, encoding="utf-8")
 
         def cannot_place(*_args: object, **_options: object) -> None:
-            raise OSError(36, "名前が長すぎる")
+            # 名前が長い失敗（ENAMETOOLONG）は短い別名へ切り替えるので、空きが無い失敗で断らせる
+            raise OSError(errno.ENOSPC, "空きが無い")
 
         # 差し替えは失敗させる所だけ戻す ``undo()`` で戻すと、試験の置き場へ向けた APPDATA などの
         # 差し替えまで戻り、続く保存が開発機の本物の退避の覚えを書き換える
