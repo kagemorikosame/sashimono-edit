@@ -744,7 +744,7 @@ class TestTheVersionBeingWritten:
         text = _written(path, FORMAT_VERSION - 1)
         path.chmod(0o640)
         if sys.platform == "darwin":
-            command = ["chmod", "+a", "everyone deny read", str(path)]
+            command = ["chmod", "+a", "nobody deny read", str(path)]
         else:
             if shutil.which("setfacl") is None:
                 pytest.skip("setfacl が無い")
