@@ -1167,6 +1167,57 @@ class TestTheCopyAfterTheEleventhLook:
         assert copy.read_text(encoding="utf-8") == text
         assert stat.S_IMODE(copy.stat().st_mode) & 0o077 == 0
 
+    def test_a_copy_is_made_under_a_umask_without_the_owner_read(self, tmp_path: Path) -> None:
+        """持ち主の読みを落とす umask（0444）でも、写しの仮のフォルダを開けて写しを作る
+
+        壊れると、mkdirat(0700) が 0300 のフォルダを作り、読むために開けずに上書きを止める
+        使い捨ての写しも 0200 で作られ、写した後に読めない（#646 と同じ） 写しの権限は元の作品に
+        そろえ、広げない
+        """
+        if sys.platform == "win32":
+            pytest.skip("仮のフォルダは Linux と macOS だけで作る")
+        path = tmp_path / "作品.sme"
+        text = _written(path, FORMAT_VERSION - 1)
+        path.chmod(0o640)
+        before = os.umask(0o444)
+        try:
+            with pin_folder(tmp_path.resolve()):
+                copy = keep_pre_upgrade_of_approved(path, expect_now(path))
+        finally:
+            os.umask(before)
+        assert copy is not None and copy.read_text(encoding="utf-8") == text
+        assert stat.S_IMODE(copy.stat().st_mode) == 0o640
+        shelters = [
+            found for found in tmp_path.iterdir() if found.name.endswith(atomic.SHELTER_SUFFIX)
+        ]
+        assert not shelters
+
+    def test_a_shelter_left_under_a_umask_without_the_owner_read_is_swept(
+        self, tmp_path: Path
+    ) -> None:
+        """持ち主の読みを落とす umask で作られて残った仮のフォルダ（0300）も片付ける
+
+        開けないまま残すと、落ちるたびに作品の隣へ消せないフォルダが積もる（#646 と同じ）
+        """
+        if sys.platform == "win32":
+            pytest.skip("仮のフォルダは Linux と macOS だけで作る")
+        path = tmp_path / "作品.sme"
+        _written(path, FORMAT_VERSION - 1)
+        copy_name = path.name + PRE_UPGRADE_SUFFIX
+        left = tmp_path / f"{atomic._scratch_head(copy_name)}.89abcdef{atomic.SHELTER_SUFFIX}"
+        left.mkdir(mode=0o700)
+        (left / "w").write_text("書きかけ", encoding="utf-8")
+        left.chmod(0o300)
+        old = (atomic._wall_clock() - atomic.STALE_WRITING_SECONDS - 60) * 1_000_000_000
+        os.utime(left, ns=(int(old), int(old)))
+        try:
+            with pin_folder(tmp_path.resolve()):
+                assert keep_pre_upgrade_of_approved(path, expect_now(path)) is not None
+            assert not left.exists()
+        finally:
+            if left.exists():
+                left.chmod(0o700)
+
     def test_a_shelter_left_by_a_crashed_writer_is_swept(self, tmp_path: Path) -> None:
         """控えの写しを作る途中で落ちた書き手の仮のフォルダは、古ければ次の書き込みで片付ける
 
