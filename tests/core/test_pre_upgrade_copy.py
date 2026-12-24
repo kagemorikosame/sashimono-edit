@@ -706,6 +706,144 @@ class TestTheCopyAfterTheNinthLook:
         assert not (tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}").exists()
 
 
+class TestTheCopyAfterTheTenthLook:
+    """#652 の 20 回目（f0bed516）と #646 の講評に付いた保存の道の穴を 3D にも入れた所
+
+    #650 の 9 回目
+    """
+
+    def test_a_reused_copy_is_written_out_first(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """同じ中身の写しを使い回す前に、その写しを書き切る（fsync）
+
+        前の版の書き手は写しを書き切らずに名前を付けていた 書き切らずに使い回して本体を上げると、
+        直後に電源が落ちた時に前の版で開ける物が残らない（#652 と同じ）
+        """
+        path = tmp_path / "作品.sme"
+        _written(path, FORMAT_VERSION - 1)
+        with pin_folder(tmp_path.resolve()):
+            first = keep_pre_upgrade_of_approved(path, expect_now(path))
+            assert first is not None
+            bak = first.stat()
+            flushed: list[tuple[int, int]] = []
+            real_fsync = os.fsync
+
+            def watching(handle: int) -> None:
+                found = os.fstat(handle)
+                flushed.append((found.st_dev, found.st_ino))
+                real_fsync(handle)
+
+            monkeypatch.setattr(os, "fsync", watching)
+            assert keep_pre_upgrade_of_approved(path, expect_now(path)) == first
+        assert (bak.st_dev, bak.st_ino) in flushed
+
+    def test_a_copy_that_cannot_be_written_out_is_not_reused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """使い回す写しを書き切れなければ、人の .bak は置き換えずに新しく書き切った写しを作る
+
+        書き切れない写しを使い回すと、電源が落ちた時に前の版で開ける物が残らない
+        """
+        path = tmp_path / "作品.sme"
+        text = _written(path, FORMAT_VERSION - 1)
+        with pin_folder(tmp_path.resolve()):
+            first = keep_pre_upgrade_of_approved(path, expect_now(path))
+            assert first is not None
+            bak = first.stat()
+            real_fsync = os.fsync
+
+            def refusing(handle: int) -> None:
+                found = os.fstat(handle)
+                if (found.st_dev, found.st_ino) == (bak.st_dev, bak.st_ino):
+                    raise OSError(5, "書き切れない")
+                real_fsync(handle)
+
+            monkeypatch.setattr(os, "fsync", refusing)
+            placed = keep_pre_upgrade_of_approved(path, expect_now(path))
+        assert placed is not None and placed != first
+        assert placed.read_text(encoding="utf-8") == text
+        assert first.read_text(encoding="utf-8") == text
+        assert first.stat().st_ino == bak.st_ino
+
+    def test_a_read_only_copy_is_not_reused_on_windows(self, tmp_path: Path) -> None:
+        """Windows で読むだけの印が付いた写しは書き切れない（書く手が要る）ので使い回さない
+
+        書き切れたかを見ずに使い回すと、前の版の書き手が書き切らずに置いた写しのまま本体を上げる
+        人の .bak は置き換えず、印も外さない
+        """
+        if sys.platform != "win32":
+            pytest.skip("Windows の書き切り（FlushFileBuffers）の話")
+        path = tmp_path / "作品.sme"
+        text = _written(path, FORMAT_VERSION - 1)
+        bak = tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}"
+        with pin_folder(tmp_path.resolve()):
+            assert keep_pre_upgrade_of_approved(path, expect_now(path)) == bak
+            bak.chmod(stat.S_IREAD)
+            try:
+                placed = keep_pre_upgrade_of_approved(path, expect_now(path))
+                assert placed is not None and placed != bak
+                assert placed.read_text(encoding="utf-8") == text
+                assert not os.access(bak, os.W_OK)
+            finally:
+                bak.chmod(stat.S_IREAD | stat.S_IWRITE)
+
+    def test_a_copy_with_an_extra_acl_is_not_reused(self, tmp_path: Path) -> None:
+        """同じ中身と権限でも、権限の数字の外の許し（macOS の拡張の ACL・Linux の POSIX ACL）が
+        付いた写しは使い回さない
+
+        数字では持ち主だけでも、ACL で別の人に書かせうる 使い回すと、元を書き換えられない人が
+        前の版の写しを書き換えられる（#652 と同じ）
+        """
+        import shutil
+
+        if sys.platform == "win32":
+            pytest.skip("Windows の許しは DACL で比べる")
+        path = tmp_path / "作品.sme"
+        text = _written(path, FORMAT_VERSION - 1)
+        path.chmod(0o644)
+        bak = tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}"
+        bak.write_text(text, encoding="utf-8")
+        bak.chmod(0o644)
+        if sys.platform == "darwin":
+            command = ["chmod", "+a", "everyone allow write", str(bak)]
+        else:
+            if shutil.which("setfacl") is None:
+                pytest.skip("setfacl が無い")
+            # 名前付きの許しは読むだけにし、権限の数字（0644）は変えない
+            command = ["setfacl", "-m", "u:nobody:r", str(bak)]
+        done = subprocess.run(command, capture_output=True, text=True, check=False)
+        if done.returncode != 0:
+            pytest.skip(f"ACL を付けられない: {done.stderr}")
+        with bak.open("rb") as reader:
+            assert native.safe_io_has_acl(reader.fileno())
+        with pin_folder(tmp_path.resolve()):
+            placed = keep_pre_upgrade_of_approved(path, expect_now(path))
+        assert placed is not None and placed != bak
+        assert placed.read_text(encoding="utf-8") == text
+
+    def test_a_long_name_puts_the_copy_under_a_shorter_name(self, tmp_path: Path) -> None:
+        """長い題の作品で「名前.bak」だけが名前の長さの上限を越える時は、短くできる別名へ置く
+
+        越えたまま「名前.bak」を作ろうとすると保存ごと断られ、同じ題では新しい形式へ上げられない
+        """
+        # Windows は UTF-16 の字数、ほかはバイトで数えるので、どちらでも 252 になる名前にする
+        name = "a" * 248 + ".sme" if sys.platform == "win32" else "長" * 80 + "a" * 8 + ".sme"
+        path = tmp_path / name
+        assert atomic.fits_name_limit(path.name)
+        assert not atomic.fits_name_limit(path.name + PRE_UPGRADE_SUFFIX)
+        try:
+            text = _written(path, FORMAT_VERSION - 1)
+        except OSError as exc:
+            pytest.skip(f"長い名前を作れない: {exc}")
+        with pin_folder(tmp_path.resolve()):
+            placed = keep_pre_upgrade_of_approved(path, expect_now(path))
+        assert placed is not None
+        assert ".pre-upgrade-" in placed.name
+        assert atomic.fits_name_limit(placed.name)
+        assert placed.read_text(encoding="utf-8") == text
+
+
 def _restricted(tmp_path: Path) -> Path:
     """置き場は誰でも読める許しを中の物へ受け継がせ、作品だけは自分だけが読めるよう絞る（Windows）
 

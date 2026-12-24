@@ -43,6 +43,7 @@ from sashimono.core.io.atomic import CopiedOut, copy_atomic, expect_now
 from sashimono.core.io.serialize import (
     FORMAT_VERSION,
     PRE_UPGRADE_SUFFIX,
+    SUFFIX,
     load_project,
     save_project,
 )
@@ -864,6 +865,92 @@ class TestTheTargetChangingAfterApproval:
         assert len(copies) == 1
         assert copies[0].name in str(raised.value)
         assert human.read_text(encoding="utf-8") == "人の控え"
+
+    def test_a_screen_save_tells_the_old_file_it_could_not_delete(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、画面の保存で置き換えた前の本体（.replaced）を消せずに残した時に黙り、書きかけの
+        # 片付けにもかからない物が作品の横に知らないまま溜まる 保存そのものは済ませる（#652 と同じ）
+        from sashimono.core.io import folder_pin
+
+        project_file = folder / "作品.sme"
+        save_project(window._document.project, project_file)
+        window._preferences = replace(window._preferences, backup=False)
+        real_unlink = folder_pin.Folder.unlink
+
+        def stuck(self: Any, name: str) -> None:
+            if name.endswith(atomic_module.ASIDE_SUFFIX):
+                raise PermissionError(13, "消せない", name)
+            real_unlink(self, name)
+
+        monkeypatch.setattr(folder_pin.Folder, "unlink", stuck)
+        note = window._write_project_file(project_file)
+        left = list(folder.glob(f"*{atomic_module.ASIDE_SUFFIX}"))
+        assert len(left) == 1
+        assert left[0].name in note
+        assert json.loads(project_file.read_text(encoding="utf-8"))["version"] == FORMAT_VERSION
+
+    def test_a_screen_save_refused_at_the_last_check_keeps_the_oldest_backup(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、画面の保存が最後の照らしで断られた時に古い世代の控えを先に消しており、断られた
+        # 保存のために過去の戻り先だけを失う 置けた保存では 1 本入れ替える（#652 と同じ）
+        project_file = folder / "作品.sme"
+        save_project(window._document.project, project_file)
+        window._preferences = replace(window._preferences, backup=True, backup_generations=1)
+        window._back_up(project_file)
+        backups = state_root_for(window._preferences) / "backups"
+
+        def generations() -> list[Path]:
+            return sorted(path for path in backups.rglob(f"*{SUFFIX}") if path.is_file())
+
+        first = generations()
+        assert len(first) == 1
+        changed = json.dumps({"format": "sashimono-project", "version": FORMAT_VERSION, "外": 1})
+        original = pre_upgrade_module.keep_pre_upgrade_of_approved
+
+        def then_changed(*args: Any, **options: Any) -> Path | None:
+            found = original(*args, **options)
+            project_file.write_text(changed, encoding="utf-8")
+            return found
+
+        with monkeypatch.context() as changing:
+            changing.setattr(main_window, "keep_pre_upgrade_of_approved", then_changed)
+            with pytest.raises(OSError):
+                window._write_project_file(project_file)
+        assert set(first) <= set(generations())
+        window._write_project_file(project_file)
+        assert not set(first) & set(generations())
+
+    def test_a_screen_save_through_a_link_into_another_folder_narrows_the_copy(
+        self, window: MainWindow, folder: Path
+    ) -> None:
+        # 壊れると、画面から別のフォルダを指すリンクの名前のまま版を上げて保存した時に、元の権限の
+        # まま写しをリンクの隣へ置き、元のフォルダへ入れない人が前の版の中身を読める Windows は
+        # 読める人を絞れないので写しを作らずに止める（#652 #646 と同じ）
+        inner = folder / "閉じた所"
+        inner.mkdir()
+        real = inner / "本物.sme"
+        older = {"format": "sashimono-project", "version": FORMAT_VERSION - 1, "name": "前"}
+        real.write_text(json.dumps(older), encoding="utf-8")
+        link = folder / "作品.sme"
+        try:
+            link.symlink_to(real)
+        except OSError:
+            pytest.skip("この機械ではリンクを作れない")
+        window._preferences = replace(window._preferences, backup=False)
+        copy = folder / f"作品.sme{PRE_UPGRADE_SUFFIX}"
+        if sys.platform == "win32":
+            with pytest.raises(OSError, match="別のフォルダ"):
+                window._write_project_file(link)
+            assert not copy.exists()
+            assert link.is_symlink()
+            return
+        real.chmod(0o644)
+        window._write_project_file(link)
+        assert copy.exists()
+        assert stat.S_IMODE(copy.stat().st_mode) & 0o077 == 0
+        assert json.loads(copy.read_text(encoding="utf-8")) == older
 
     def test_a_screen_save_does_not_tidy_the_projects_kept_beside(
         self, window: MainWindow, folder: Path
