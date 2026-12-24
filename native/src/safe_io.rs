@@ -418,24 +418,109 @@ mod os {
     ///
     /// umask が持ち主の読みを落とす（0444 など）と、`mkdirat(…, 0700)` は 0300 のフォルダを作り、
     /// 読むために開けず（EACCES）、ACL を外す所まで進めない（PR #646 の CodeRabbit の指摘）
-    /// 持ち主の分だけを足し、グループとほかの人の分は落とす（広げない） リンクは辿らずに見て、
-    /// 自分の作ったフォルダの時だけ整える 整えた後に開いた物は、呼ぶ側が同じ実体かを照らす
+    /// 持ち主の分だけを足し、グループとほかの人の分は落とす（広げない） 自分の作ったフォルダの
+    /// 時だけ整える 整えた後に開いた物は、呼ぶ側が同じ実体かを照らす
+    ///
+    /// 権限は名前で辿り直さず、リンクを辿らずに見た同じ実体へ当てる（[`narrow_to_owner`]）
+    /// 見た後に名前をリンクへ替えられると、名前で当てる `fchmodat(…, 0)` はリンクの先（別の人が
+    /// 選んだ自分の物）の権限を変えてしまう（PR #646 の 787abf7f への CodeRabbit の指摘）
     fn readable_shelter(folder: libc::c_int, shelter: &CString) -> io::Result<libc::stat> {
         let found = status_at(folder, shelter, libc::AT_SYMLINK_NOFOLLOW)?;
+        own_folder(&found)?;
+        let mode = found.st_mode & 0o7777;
+        if mode & 0o700 == 0o700 {
+            return Ok(found);
+        }
+        narrow_to_owner(folder, shelter, identity(&found), (mode & !0o077) | 0o700)
+    }
+
+    /// 身元（装置と番号）を比べられる形にする 型は OS ごとに違う（macOS の装置は符号付き）
+    #[allow(clippy::unnecessary_cast)]
+    fn identity(found: &libc::stat) -> (u64, u64) {
+        (found.st_dev as u64, found.st_ino as u64)
+    }
+
+    /// 前に見た身元 `seen` の仮のフォルダ `shelter` の権限を `wanted` にする（[`narrow_to_owner`]）
+    /// 見た後に名前を差し替えられた時に、差し替えた先の権限を変えずに断るかを試験で確かめるため
+    /// に外へ出す（見てから当てるまでの間は、外からは決まった順で差し替えられない）
+    pub fn narrow_shelter(
+        handle: Handle,
+        shelter: &OsStr,
+        seen: (u64, u64),
+        wanted: u32,
+    ) -> io::Result<()> {
+        let folder = descriptor(handle)?;
+        let shelter = c_text(shelter)?;
+        let wanted = libc::mode_t::try_from(wanted & 0o7777)
+            .map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
+        narrow_to_owner(folder, &shelter, seen, wanted).map(|_| ())
+    }
+
+    /// 自分の持つフォルダ（リンクでない）か
+    fn own_folder(found: &libc::stat) -> io::Result<()> {
         // SAFETY: 引数を取らない
         if found.st_mode & libc::S_IFMT != libc::S_IFDIR
             || found.st_uid != unsafe { libc::geteuid() }
         {
             return Err(io::Error::from_raw_os_error(libc::EPERM));
         }
-        let mode = found.st_mode & 0o7777;
-        if mode & 0o700 == 0o700 {
-            return Ok(found);
+        Ok(())
+    }
+
+    /// Linux はパスの記述子（O_PATH と O_NOFOLLOW）で開いて身元（装置・番号・持ち主）を照らし、
+    /// その記述子が指す実体へ `/proc/self/fd/N` を通して権限を当てる O_PATH は読む権利も辿る権利も
+    /// 要らないので、持ち主の読みも辿りも落ちたフォルダでも開ける 記述子のリンクは開いた実体その物を
+    /// 指し、名前を差し替えられても動かない O_PATH の記述子へは `fchmod` が当たらず（EBADF）、
+    /// `fchmodat2` の AT_EMPTY_PATH は libc に番号が無い造りがあるので使わない /proc が無ければ
+    /// 写しを作らずに断る
+    #[cfg(target_os = "linux")]
+    fn narrow_to_owner(
+        folder: libc::c_int,
+        shelter: &CString,
+        seen: (u64, u64),
+        wanted: libc::mode_t,
+    ) -> io::Result<libc::stat> {
+        let flags = libc::O_PATH | libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC;
+        // SAFETY: shelter は NUL で終わる
+        let held = Owned(check(unsafe {
+            libc::openat(folder, shelter.as_ptr(), flags)
+        })?);
+        let opened = status(held.0)?;
+        own_folder(&opened)?;
+        if identity(&opened) != seen {
+            return Err(io::Error::from_raw_os_error(libc::EPERM));
         }
-        let wanted = (mode & !0o077) | 0o700;
-        // SAFETY: shelter は NUL で終わる リンクでないことは上で見た
-        check(unsafe { libc::fchmodat(folder, shelter.as_ptr(), wanted, 0) })?;
-        status_at(folder, shelter, libc::AT_SYMLINK_NOFOLLOW)
+        let link = CString::new(format!("/proc/self/fd/{}", held.0))
+            .map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
+        // SAFETY: link は NUL で終わる 辿る先は held が押さえている実体
+        check(unsafe { libc::fchmodat(libc::AT_FDCWD, link.as_ptr(), wanted, 0) })?;
+        let after = status(held.0)?;
+        own_folder(&after)?;
+        Ok(after)
+    }
+
+    /// macOS とそのほかの Unix には O_PATH が無く、O_SEARCH は辿る権利が要る（umask 0177 では
+    /// 0600 になり開けない） `fchmodat` の AT_SYMLINK_NOFOLLOW でリンクを辿らずに当てる 見た後に
+    /// リンクへ替えられても変わるのはリンクその物の権限だけで、先の物は変わらない 自分の物でない
+    /// フォルダへ替えられても持ち主でないので当たらない（EPERM） 当てた後に名前を見直し、見た物と
+    /// 同じ実体のフォルダでなければ断る
+    #[cfg(not(target_os = "linux"))]
+    fn narrow_to_owner(
+        folder: libc::c_int,
+        shelter: &CString,
+        seen: (u64, u64),
+        wanted: libc::mode_t,
+    ) -> io::Result<libc::stat> {
+        // SAFETY: shelter は NUL で終わる
+        check(unsafe {
+            libc::fchmodat(folder, shelter.as_ptr(), wanted, libc::AT_SYMLINK_NOFOLLOW)
+        })?;
+        let after = status_at(folder, shelter, libc::AT_SYMLINK_NOFOLLOW)?;
+        own_folder(&after)?;
+        if identity(&after) != seen {
+            return Err(io::Error::from_raw_os_error(libc::EPERM));
+        }
+        Ok(after)
     }
 
     /// 落ちた書き手が残した仮のフォルダ `shelter` を、中の仮のファイルごと消す
@@ -1555,6 +1640,16 @@ mod os {
         Err(io::Error::from(io::ErrorKind::Unsupported))
     }
 
+    /// 仮のフォルダは作らないので、権限を整える物も無い
+    pub fn narrow_shelter(
+        _handle: Handle,
+        _shelter: &OsStr,
+        _seen: (u64, u64),
+        _wanted: u32,
+    ) -> io::Result<()> {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+
     /// 今の利用者が新しく作る物の持ち主になりうる SID（トークンの利用者と、既定の持ち主）
     /// 管理者として動く時は既定の持ち主が Administrators になるので、両方を返す 片方だけで
     /// 比べると、自分で作った写しを他人の物と見て、断られた保存のたびに写しが増える
@@ -2034,6 +2129,24 @@ fn safe_io_remove_shelter(
         .map_err(|error| os_error(error, &folder.join(&shelter)))
 }
 
+/// 前に見た身元（`device` と `inode`）の仮のフォルダ `shelter` の権限を `mode` にする（Linux と
+/// macOS） 見た後に名前をリンクや別のフォルダへ替えられたら、替えた先を変えずに断る 試験で
+/// 見てから当てるまでの間の差し替えを決まった順で作るために出す
+#[pyfunction]
+fn safe_io_narrow_shelter(
+    py: Python<'_>,
+    handle: Handle,
+    folder: PathBuf,
+    shelter: OsString,
+    device: u64,
+    inode: u64,
+    mode: u32,
+) -> PyResult<()> {
+    checked(&shelter)?;
+    py.detach(|| os::narrow_shelter(handle, &shelter, (device, inode), mode))
+        .map_err(|error| os_error(error, &folder.join(&shelter)))
+}
+
 #[cfg(unix)]
 fn handle_of(_py: Python<'_>, descriptor: i64) -> PyResult<i64> {
     Ok(descriptor)
@@ -2190,6 +2303,7 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(safe_io_has_acl, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_create_private, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_remove_shelter, module)?)?;
+    module.add_function(wrap_pyfunction!(safe_io_narrow_shelter, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_rename, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_unlink, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_stat, module)?)?;
