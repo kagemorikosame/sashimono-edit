@@ -54,17 +54,19 @@ __all__ = [
     "note_plugin",
     "note_run",
     "note_seen",
+    "note_unloadable",
     "take_snapshot",
 ]
 
 #: モジュールを探した鍵（台本のフォルダ, 名前, 探した拡張子の並び） フォルダは文字で持つ
 LookupKey = tuple[str, str, tuple[str, ...]]
 
-#: ``obj.pixelshader`` の描き方を比べる描く条件（クリップ, 効果, コマ, シーンチェンジの進み具合,
-#: 効果の値の要約） 同じ条件のプレビューと書き出しだけを比べる 台本の種類だけで比べると、
+#: ``obj.pixelshader`` の描き方を比べる描く条件（クリップ, 効果, クリップの長さ, コマ,
+#: シーンチェンジの進み具合, 効果の値の要約） 同じ条件のプレビューと書き出しだけを比べる
+#: 台本の種類だけで比べると、
 #: コマや値でシェーダを呼び分ける台本は、別のコマのプレビューの描き方と比べて、変えていない
 #: 作品の書き出しを断る（PR #646 の CodeRabbit の指摘）
-ShaderCondition = tuple[str, str, int, float | None, str]
+ShaderCondition = tuple[str, str, int, int, float | None, str]
 
 #: 台本 1 本ごとに覚える描く条件の数の上限 毎コマ覚えるので、長い作品を流すと際限なく溜まる
 #: 超えたら古い条件から捨てる（捨てた条件は比べる相手が無いので比べない）
@@ -178,6 +180,8 @@ class _Run:
     shaders: dict[ShaderCondition, tuple[str, ...]] = field(default_factory=dict)
     #: DLL のモジュールを読む設定 台本がその設定を見た時だけ覚える（:func:`note_native`）
     native: bool | None = None
+    #: プレビューで読み込めなかった DLL のモジュールの場所（:func:`note_unloadable`）
+    unloadable: set[str] = field(default_factory=set)
 
 
 #: 台本の種類ごとに、プレビュー（写しを持たずに走らせた所）で見た物
@@ -297,6 +301,25 @@ def note_native(kind: str, enabled: bool, epoch: int | None = None) -> None:
         _run_of(kind).native = enabled
 
 
+def note_unloadable(kind: str, path: str, *, failed: bool, epoch: int | None = None) -> None:
+    """台本 ``kind`` が DLL のモジュール ``path`` を読み込もうとし、読めなかった（``failed``）か
+    読めた
+
+    書き出しで読めなかった DLL は、プレビューでも読めなかった物の時だけ通す
+    （:meth:`ScriptSnapshot.unloadable_in_preview`）
+    """
+    if not kind:
+        return
+    with _RUNS_LOCK:
+        if not _current(epoch):
+            return
+        found = _run_of(kind).unloadable
+        if failed:
+            found.add(path)
+        else:
+            found.discard(path)
+
+
 def note_lookup(kind: str, key: LookupKey, path: Path | None, epoch: int | None = None) -> None:
     """台本 ``kind`` がモジュールを ``key`` で探し、``path`` を選んだ（無ければ ``None``）"""
     if not kind:
@@ -404,6 +427,11 @@ class ScriptSnapshot:
         self.shader_outcomes: dict[str, dict[ShaderCondition, tuple[str, ...]]] = {
             kind: dict(run.shaders) for kind, run in self._preview.items() if run.shaders
         }
+        #: プレビューで読み込めなかった DLL のモジュールの場所 子へも渡す
+        #: （:meth:`unloadable_in_preview`）
+        self.unloadable: frozenset[str] = frozenset(
+            found for run in self._preview.values() for found in run.unloadable
+        )
         #: 描く側が走らせようとした、プレビューと違う台本 立ったら書き出しは書き上げずに断る
         self.differed: str | None = None
         #: 読む前に比べて同じだった DLL の場所 毎コマ読み直して比べない
@@ -499,6 +527,14 @@ class ScriptSnapshot:
             self._refuse_stale_load(str(path))
             return False
         return True
+
+    def unloadable_in_preview(self, path: Path) -> bool:
+        """DLL のモジュール ``path`` を、プレビューでも読み込めなかったか
+
+        偽なら、書き出しで読めないのはプレビューと違う描き方になるので、呼ぶ側は書き出しを断る
+        （プレビューで描いていない台本の DLL も、確かめた絵が無いので断る）
+        """
+        return str(path) in self.unloadable
 
     def check_loaded(self, path: Path) -> bool:
         """読み込んだ DLL ``path`` の中身が写しと同じか 違えば :attr:`refused` を立てる
@@ -654,17 +690,19 @@ class ScriptSnapshot:
             if self.differed is None:
                 self.differed = kind
 
-    def note_drawn(self, kind: str) -> None:
+    def note_drawn(self, kind: str) -> bool:
         """描く側が台本 ``kind`` を走らせようとした プレビューと違う台本なら書き出しを断る
 
         どのコマで何を描くか（切り替えの前の場面・残像・シーンの時刻）は描く側だけが知る
         描く側が実際に走らせる所で見れば、数え方のずれで漏れず、描かない台本で断らない
+        断る台本なら真を返す 描く側はそれを走らせない（DLL の初期化などの副作用を起こさない）
         """
         if kind not in self.stale:
-            return
+            return False
         with self._lock:
             if self.differed is None:
                 self.differed = kind
+        return True
 
 
 def _last_seen(kind: str) -> _Run | None:
@@ -689,6 +727,7 @@ def _copy_run(run: _Run) -> _Run:
         allowed=run.allowed,
         shaders=dict(run.shaders),
         native=run.native,
+        unloadable=set(run.unloadable),
     )
 
 

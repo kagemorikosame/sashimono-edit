@@ -370,8 +370,8 @@ class TestTheBackups:
             assert set(before) <= set(refused_left) and len(refused_left) == 3
             assert created.save_project()
             after = sorted(backup_folder(created._path, root).iterdir())
-            # 置けた保存は 1 本だけ入れ替える
-            assert len(after) == 3 and before[0] not in after
+            # 置けた保存は、断られた時の控え（同じ中身）を使い回し、1 本だけ入れ替える
+            assert len(after) == 2 and before[0] not in after and refused_left[-1] in after
         finally:
             created.close()
 

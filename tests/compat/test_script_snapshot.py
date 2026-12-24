@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import ctypes
+import dataclasses
 import hashlib
 import pickle
 import sys
@@ -1186,6 +1187,10 @@ BY_FRAME = SHADED.replace(
 )
 
 
+#: 長さ 10 のクリップでだけ登録したシェーダを呼び、ほかの長さでは登録の無い名前を呼ぶ台本
+BY_LENGTH = BY_FRAME.replace("if obj.frame == 0 then", "if obj.totalframe == 10 then")
+
+
 def _gpu(*args: object) -> np.ndarray:
     """GPU の代わり 出力先の大きさの不透明な赤を返す"""
     size = args[2]
@@ -1208,10 +1213,11 @@ class TestTheGpuSeenInThePreview:
         *,
         frame: int = 0,
         run_shader: Callable[..., np.ndarray] | None = None,
+        clip: Clip | None = None,
     ) -> None:
         stage = ScriptStage(catalog, screen=(8, 8), run_shader=run_shader)
         try:
-            stage.run(self.CLIP, (self.EFFECT,), blank_image(4, 4), frame=frame, fps=30.0)
+            stage.run(clip or self.CLIP, (self.EFFECT,), blank_image(4, 4), frame=frame, fps=30.0)
         finally:
             stage.close()
 
@@ -1325,3 +1331,101 @@ class TestTheGpuSeenInThePreview:
             assert not take_snapshot([KIND]).differs_from_preview()
         finally:
             native.set_enabled(saved)
+
+    def test_a_trimmed_clip_is_not_compared_with_its_old_length(
+        self, shared: Callable[..., ScriptCatalog]
+    ) -> None:
+        """壊れると、台本が ``obj.totalframe`` でシェーダを呼び分ける時、プレビューの後にクリップを
+        詰めただけで、同じコマを違う描き方と見て、変えていない作品の書き出しを断る"""
+        shared(main=BY_LENGTH)
+        catalog_module.set_user_shader_setting(True)
+        self._preview_once(frame=0, run_shader=_gpu)
+        child = pickle.loads(pickle.dumps(take_snapshot([KIND])))
+        # 同じクリップ（同じ id）を長さ 5 に詰めた 長さ 10 で見た描き方とは比べない
+        trimmed = dataclasses.replace(self.CLIP, duration=5)
+        self._draw(child, frame=0, run_shader=_gpu, clip=trimmed)
+        assert child.differed is None
+        # 同じ長さで描き方が変われば今まで通り断る
+        self._draw(child, frame=0)
+        assert child.differed == KIND
+
+
+class TestRefusedScriptsAreNotRun:
+    """書き出しで断る台本は描く側が走らせない（PR #646 の CodeRabbit の講評）"""
+
+    def test_a_stale_script_is_not_run_while_exporting(
+        self, shared: Callable[..., ScriptCatalog], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """壊れると、書き出す範囲の外から間接に描く道（切り替えの前の場面・残像）で、断ると
+        決まった台本を走らせ、確かめていない設定の DLL を初期化する（書き出しは後で断っても、
+        初期化の副作用は戻らない）"""
+        catalog = shared(main="obj.draw()\n")
+        entry = catalog.get(KIND)
+        assert entry is not None
+        snapshot_module.note_run(KIND, entry)
+        script_catalog().add_text(KIND, "obj.alpha = 0.5\nobj.draw()\n")
+        snapshot = take_snapshot([KIND])
+        assert snapshot.differs_from_preview()
+        ran: list[str] = []
+        real_run = LuaScriptRuntime.run
+
+        def watching(self: LuaScriptRuntime, *args: Any, **options: Any) -> Any:
+            ran.append(str(options.get("kind")))
+            return real_run(self, *args, **options)
+
+        monkeypatch.setattr(LuaScriptRuntime, "run", watching)
+        stage = ScriptStage(snapshot, screen=(8, 8))
+        try:
+            stage.run(
+                Clip(timeline_start=0, duration=10),
+                (Effect(kind=KIND, params={}),),
+                blank_image(4, 4),
+                frame=0,
+                fps=30.0,
+            )
+        finally:
+            stage.close()
+        assert snapshot.differed == KIND
+        assert KIND not in ran
+
+
+class TestADllThatCannotBeLoadedWhileExporting:
+    """書き出しで読めなかった DLL のモジュール（PR #646 の CodeRabbit の講評）"""
+
+    def _load(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, snapshot: ScriptSnapshot
+    ) -> None:
+        path = tmp_path / "部品.mod2"
+        path.write_bytes(b"MZ" + b"\0" * 64)
+
+        def cannot(_path: Path) -> Any:
+            raise native.NativeModuleError("読めない")
+
+        monkeypatch.setattr(native, "load", cannot)
+        monkeypatch.setattr(native, "enabled", lambda: True)
+        runtime = LuaScriptRuntime(report=CompatibilityReport())
+        runtime.use_snapshot(snapshot)
+        try:
+            assert runtime._native_module(path, "部品") is None
+        finally:
+            runtime.use_snapshot(None)
+
+    def test_a_dll_loaded_in_the_preview_but_not_while_exporting_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """壊れると、プレビューで読めた DLL が書き出しで読めない時に値なしで描き続け、代わりの
+        描き方で描ける台本はプレビューと違う絵を完成品として渡す"""
+        snapshot = ScriptSnapshot({}, native_modules=True)
+        self._load(tmp_path, monkeypatch, snapshot)
+        assert snapshot.refused is not None and "部品.mod2" in snapshot.refused
+
+    def test_a_dll_that_failed_in_the_preview_too_is_not_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """壊れると、プレビューでも読めなかった（確かめた絵も値なしだった）DLL の台本まで、書き
+        出すたびに断る"""
+        path = tmp_path / "部品.mod2"
+        snapshot = ScriptSnapshot({}, native_modules=True)
+        snapshot.unloadable = frozenset({str(path)})
+        self._load(tmp_path, monkeypatch, snapshot)
+        assert snapshot.refused is None

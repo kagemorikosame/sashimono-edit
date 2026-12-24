@@ -42,6 +42,7 @@ from sashimono.core.io.atomic import (
     copy_atomic,
     copy_beside,
     copy_out_of_folder,
+    extended_acl,
     find_same_copy,
     name_fits,
     name_too_long,
@@ -195,6 +196,9 @@ def keep_pre_upgrade_by_name(
         if not older:
             return None
         access = native.safe_io_read_access(reader.fileno())
+        # 元が ACL で読める人を決めていれば、写しは持ち主の分だけにする（:func:`placed_mode`
+        # #652 と同じ）
+        extended = extended_acl(reader)
     elsewhere = target.parent != resolve_link(path.parent, strict=True)
     if elsewhere and os.name == "nt":
         raise OSError(
@@ -207,7 +211,7 @@ def keep_pre_upgrade_by_name(
         )
     # 同じフォルダなら元の権限（持ち主やグループが違えば持ち主だけ placed_mode）
     mode = stat.S_IFREG | 0o600 if elsewhere else status.st_mode
-    origin = CopiedOut(b"", mode, status.st_uid, status.st_gid, access)
+    origin = CopiedOut(b"", mode, status.st_uid, status.st_gid, access, extended)
     return place_read_copy(raw, status, path, origin, folder=folder)
 
 

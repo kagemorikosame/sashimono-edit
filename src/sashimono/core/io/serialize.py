@@ -1428,7 +1428,9 @@ def older_format_in(raw: bytes, writing: int, path: Path, limit: int | None = No
     return isinstance(version, int) and not isinstance(version, bool) and version < writing
 
 
-def keep_pre_upgrade_copy(path: Path, *, writing: int = FORMAT_VERSION) -> Path | None:
+def keep_pre_upgrade_copy(
+    path: Path, *, writing: int = FORMAT_VERSION, folder: tuple[int, int] | None = None
+) -> Path | None:
     """上書きしようとしているファイルが書く版 ``writing`` より古い形式なら、横に前の版で開ける
     写しを残す（画面の保存） ``writing`` は書く作品の版（:func:`project_version`）
 
@@ -1446,11 +1448,16 @@ def keep_pre_upgrade_copy(path: Path, *, writing: int = FORMAT_VERSION) -> Path 
     読める人の同じ中身の写しがあれば使い回す リンクの名前のまま保存する時は行き先を 1 度だけ
     解き、行き先が別のフォルダなら Linux と macOS は持ち主だけが読める写しにし、Windows は
     写しを作らずに止める（PR #646 の CodeRabbit の講評）
+    ``folder`` は保存の始めに覚えた作品のフォルダの身元
+    （:attr:`~sashimono.core.io.atomic.Expected.folder`） 渡すと、写しを置く所がそのフォルダかを
+    照らし、違えば置かずに断る（CLI と同じ） 照らさないと、確かめた後に親の行き先を替えられた時、
+    本体の置き換えは断れても写しだけを別のフォルダに残す
+    （PR #646 の CodeRabbit の講評）
     """
     # 循環を避けてここで読む（pre_upgrade はこのモジュールの版の照合を使う）
     from sashimono.core.io.pre_upgrade import keep_pre_upgrade_by_name
 
-    return keep_pre_upgrade_by_name(Path(path), writing)
+    return keep_pre_upgrade_by_name(Path(path), writing, folder=folder)
 
 
 def resolve_link(path: Path, *, strict: bool = False) -> Path:

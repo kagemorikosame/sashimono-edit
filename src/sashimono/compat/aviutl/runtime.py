@@ -689,8 +689,11 @@ class LuaScriptRuntime:
             # 書き出しの写しへ入れる 付けないと、プレビューの後に書き換えたモジュールで書き出す
             kind = scripts_snapshot.embedded_kind(text)
             epoch = scripts_snapshot.run_epoch()
-            if self._snapshot is not None:
-                self._snapshot.note_drawn(kind)
+            if self._snapshot is not None and self._snapshot.note_drawn(kind):
+                # 書き出しを断る台本は走らせない（DLL の初期化などの副作用を起こさない
+                # :meth:`ScriptSnapshot.note_drawn`）
+                globals_table[EMIT] = None
+                return literal_text(text)
             try:
                 result = self.run(
                     build_source(text),
@@ -861,6 +864,8 @@ class LuaScriptRuntime:
                 scripts_snapshot.note_plugin(kind, name, path, digest, epoch)
             case ("native", enabled):
                 scripts_snapshot.note_native(kind, enabled, epoch)
+            case ("unloadable", path, failed):
+                scripts_snapshot.note_unloadable(kind, path, failed=failed, epoch=epoch)
 
     def _replay(self, path: Path) -> None:
         """控えから返すモジュールが初めて読んだ時に見た物を、今の台本の物として覚え直す"""
@@ -1155,7 +1160,14 @@ class LuaScriptRuntime:
             # 関数の一覧が壊れている DLL もある 投げ返すとスクリプトごと落ちるので、
             # 読めなかったこととして記録して nil を返す
             self._record(("file", str(path), digest or file_digest(path), True))
+            self._record(("unloadable", str(path), True))
             self._report.note_missing(f'モジュール "{name}" を読めない: {exc}')
+            # 書き出しで読めなかった DLL は、プレビューでも読めなかった物でなければ書き出しを断る
+            # 値なしのまま描き続けると、代わりの描き方で描ける台本はプレビューと違う絵を完成品と
+            # して渡す（Windows は読み込みに写しの照らしの外の共有の条件が要る PR #646 の
+            # CodeRabbit の講評）
+            if self._snapshot is not None and not self._snapshot.unloadable_in_preview(path):
+                self._snapshot.refuse(f"DLL のモジュール {path.name} を書き出しで読めない: {exc}")
             return None
         # 写しで描く時は、読み込んだ中身（読み込む間に留めた実体の要約）も写しと比べる 読む前の
         # 照らし（check_native）から読み込むまでの間に差し替えられると、照らした物と違う DLL で
@@ -1167,6 +1179,7 @@ class LuaScriptRuntime:
         if not digest:
             digest = native.loaded_digest(path) or file_digest(path)
         self._record(("file", str(path), digest, True))
+        self._record(("unloadable", str(path), False))
         functions = {function: self._native_function(module, function) for function in module.names}
         # DLL のモジュールを読んだランタイムは、プロセスが終わるまで手放さない
         # 手放すと Lua の片付けの中で落ちる（アクセス違反 描画係を閉じた後のごみ集めで

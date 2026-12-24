@@ -1010,6 +1010,91 @@ class TestReusingACopySafely:
         ]
         assert not shelters
 
+    def test_a_copy_in_a_setgid_folder_keeps_the_group(self, tmp_path: Path) -> None:
+        """setgid のフォルダでは、写しも親のグループを受け継ぎ、グループの人が読める権限を保つ
+
+        仮のフォルダの chmod で setgid を落とすと、写しのグループが保存した人の実効グループになり、
+        持ち主の分だけに絞られて、元の作品を読めたグループの人が写しを読めない（#652 の
+        CodeRabbit の指摘）
+        """
+        if sys.platform == "win32":
+            pytest.skip("POSIX の権限の話")
+        others = [group for group in os.getgroups() if group != os.getegid()]
+        if not others:
+            pytest.skip("実効グループのほかに入っているグループが無い")
+        place = tmp_path / "共有"
+        place.mkdir()
+        os.chown(place, -1, others[0])
+        place.chmod(0o2770)
+        path = place / "作品.sme"
+        text = _written(path, FORMAT_VERSION - 1)
+        path.chmod(0o640)
+        assert path.stat().st_gid == others[0]
+        copy = keep_pre_upgrade_copy(path, writing=NEWEST_FORMAT_VERSION)
+        assert copy is not None and copy.read_text(encoding="utf-8") == text
+        assert copy.stat().st_gid == others[0]
+        assert stat.S_IMODE(copy.stat().st_mode) == 0o640
+
+    def test_a_copy_of_a_file_narrowed_by_an_acl_keeps_only_the_owner(self, tmp_path: Path) -> None:
+        """元の作品が ACL で読める人を絞っていれば、ACL を持たない写しは持ち主の分だけにする
+
+        ACL を持つファイルのグループの欄は ACL の上限で、同じ数字を ACL の無い写しに付けると、
+        元では外されていたグループの人が写しを読める（#652 の CodeRabbit の講評 #652 と同じ試験）
+        """
+        import shutil
+        import subprocess
+
+        if sys.platform == "win32":
+            pytest.skip("POSIX の権限の話")
+        path = tmp_path / "作品.sme"
+        text = _written(path, FORMAT_VERSION - 1)
+        path.chmod(0o640)
+        if sys.platform == "darwin":
+            command = ["chmod", "+a", "nobody deny read", str(path)]
+        else:
+            if shutil.which("setfacl") is None:
+                pytest.skip("setfacl が無い")
+            command = ["setfacl", "-m", "u:nobody:r", str(path)]
+        done = subprocess.run(command, capture_output=True, text=True, check=False)
+        if done.returncode != 0:
+            pytest.skip(f"ACL を付けられない: {done.stderr}")
+        copy = keep_pre_upgrade_copy(path, writing=NEWEST_FORMAT_VERSION)
+        assert copy is not None and copy.read_text(encoding="utf-8") == text
+        assert stat.S_IMODE(copy.stat().st_mode) & 0o077 == 0
+
+    def test_a_copy_is_made_under_a_umask_without_the_owner_read(self, tmp_path: Path) -> None:
+        # 持ち主の読みを落とす umask（0444）でも写しの仮のフォルダを開けて写しを作る 壊れると、
+        # mkdirat(0700) が 0300 のフォルダを作り、読むために開けずに上書きを止める（PR #646 の
+        # CodeRabbit の指摘） 写しの権限は元の作品にそろえ、広げない
+        if sys.platform == "win32":
+            pytest.skip("仮のフォルダは Linux と macOS だけで作る")
+        path = tmp_path / "作品.sme"
+        text = _written(path, FORMAT_VERSION - 1)
+        path.chmod(0o640)
+        before = os.umask(0o444)
+        try:
+            copy = keep_pre_upgrade_copy(path, writing=NEWEST_FORMAT_VERSION)
+        finally:
+            os.umask(before)
+        assert copy is not None and copy.read_text(encoding="utf-8") == text
+        assert stat.S_IMODE(copy.stat().st_mode) == 0o640
+        shelters = [
+            found for found in tmp_path.iterdir() if found.name.endswith(atomic.SHELTER_SUFFIX)
+        ]
+        assert not shelters
+
+    def test_the_copy_is_placed_only_in_the_folder_seen_at_the_start(self, tmp_path: Path) -> None:
+        # 画面の普通の保存が保存の始めに覚えたフォルダの身元を渡すと、置く所がそのフォルダでなければ
+        # 写しを置かずに断る 壊れると、確かめた後に親の行き先を替えられた時、本体の置き換えは
+        # 断れても写しだけを別のフォルダに残す（PR #646 の CodeRabbit の講評）
+        path = tmp_path / "作品.sme"
+        _written(path, FORMAT_VERSION - 1)
+        with pytest.raises(atomic.TargetChangedError):
+            keep_pre_upgrade_copy(path, writing=NEWEST_FORMAT_VERSION, folder=(0, 0))
+        assert sorted(item.name for item in tmp_path.iterdir()) == ["作品.sme"]
+        seen = expect_now(path).folder
+        assert keep_pre_upgrade_copy(path, writing=NEWEST_FORMAT_VERSION, folder=seen) is not None
+
     def test_a_shelter_left_by_a_crashed_writer_is_swept(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

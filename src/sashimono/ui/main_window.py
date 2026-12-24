@@ -182,15 +182,23 @@ from sashimono.core.io import (
 from sashimono.core.io.atomic import (
     CopiedOut,
     Expected,
+    TargetChangedError,
     copy_out_of_folder,
     expect_now,
+    find_aside,
     write_atomic_bytes,
 )
 from sashimono.core.io.folder_pin import folder_of, verify_pinned
 from sashimono.core.io.library import Library
 from sashimono.core.io.media_memory import MediaMemory, fingerprint, with_remembered
 from sashimono.core.io.pre_upgrade import keep_pre_upgrade_of_approved
-from sashimono.core.io.recovery import TrimItem, restore_unplaced, trim_backups
+from sashimono.core.io.recovery import (
+    BackupShelf,
+    TrimItem,
+    restore_unplaced,
+    shelf_of,
+    trim_backups,
+)
 from sashimono.core.io.serialize import (
     PRE_UPGRADE_SUFFIX,
     PROJECT_SIZE_LIMIT,
@@ -3736,7 +3744,7 @@ class MainWindow(QMainWindow):
         """
         kept: Path | None = None
         # 本体を置く前に書いた世代の控えの棚 古い控えの入れ替えは置けた後に行う
-        backed: list[Path] = []
+        backed: list[BackupShelf] = []
         if expect is None:
             # 前の版で開ける写しと世代の控えを取る前の身元を覚え、本体を置く所まで渡す（承認付きと
             # 同じ照らし） 渡さないと、控えを取った後に別の窓が同じ作品を保存した時、控えに無い
@@ -3744,10 +3752,24 @@ class MainWindow(QMainWindow):
             # （PR #646 の CodeRabbit の講評 #652 と同じ形） 置き換えた前のファイルは隣に
             # 残さない（前の作品は控えの置き場に取る）
             guard = replace(expect_now(path), keep_aside=False)
+            if guard.identity is None and (aside := find_aside(path)) is not None:
+                # 名前が無く、退けた前の作品が残っている 別の窓が保存の途中で一瞬空けた名前か、
+                # 落ちて戻せなかった物 新しく作る保存として置くと、相手は置けずに退けた物が
+                # 名前の無いまま残り、次の起動の戻しもそれを選ばない（PR #646 の CodeRabbit の講評）
+                raise TargetChangedError(
+                    tr(
+                        "置き換える前の作品が {name} として退けたまま残っているので保存しなかった"
+                        " 別の窓が保存している途中なら、終わってからもう 1 度保存してください",
+                        name=aside.name,
+                    )
+                )
             # 世代の控えは置き換える前に書き切り、一番古い控えは消さない（``most=0``） 置く前に
             # 入れ替えると、本体の最後の照らしで保存が断られたときに過去の戻り先だけを失う
             # （#652 の CodeRabbit の講評 #650 と同じ形）
-            note = self._back_up_before(path, path, most=0, backed=backed)
+            # 写しの呼び出しにも同じフォルダの身元を渡す 渡さないと、本体の置き換えは断れても、
+            # 確かめた後に親の行き先を替えられた時に写しだけを別のフォルダに残す（CLI と同じ
+            # PR #646 の CodeRabbit の講評）
+            note = self._back_up_before(path, path, most=0, backed=backed, folder=guard.folder)
             save_project(self._document.project, path, expect=guard)
             if guard.kept:
                 # 退けた前の本体を消せずに残した 黙ると、作品の横に書きかけの片付けにもかからない
@@ -3867,11 +3889,13 @@ class MainWindow(QMainWindow):
         pre_upgrade: bool = True,
         copied: CopiedOut | None = None,
         most: int | None = 1,
-        backed: list[Path] | None = None,
+        backed: list[BackupShelf] | None = None,
+        folder: tuple[int, int] | None = None,
     ) -> str:
         """上書きする前の中身（``source``）から、形式を上げる前の写しと世代の控えを取る
 
-        ``most`` と ``backed`` は :meth:`_back_up` と同じ
+        ``most`` と ``backed`` は :meth:`_back_up` と同じ ``folder`` は保存の始めに覚えた作品の
+        フォルダの身元 写しを置く所がそのフォルダかを照らす（CLI と同じ）
 
         前の版で開ける写し（.bak）を置けなければ ``OSError`` で上書きを止める（AI の保存と CLI も
         同じ） 世代の控えを取らない設定や、控えの置き場の古い世代の入れ替えでは、前の版で開ける
@@ -3883,7 +3907,9 @@ class MainWindow(QMainWindow):
         # 書く版で比べるので、11 の作品に fill の効き方を足して 12 で書くときも写しを取る（#593）
         if pre_upgrade:
             try:
-                keep_pre_upgrade_copy(path, writing=project_version(self._document.project))
+                keep_pre_upgrade_copy(
+                    path, writing=project_version(self._document.project), folder=folder
+                )
             except OSError as exc:
                 raise OSError(
                     exc.errno,
@@ -3908,7 +3934,7 @@ class MainWindow(QMainWindow):
         *,
         copied: CopiedOut | None = None,
         most: int | None = 1,
-        backed: list[Path] | None = None,
+        backed: list[BackupShelf] | None = None,
     ) -> str:
         """上書きする前の中身を、設定の置き場と世代数で控える 知らせる言葉を返す（無ければ空）
 
@@ -3930,15 +3956,32 @@ class MainWindow(QMainWindow):
         # 確かめたときにだけ詰める（置き場を変えた先や、別の窓の設定で超えていても黙って消さない）
         # 入れ替えで消せなかった古い控え 黙らない決まりで、保存の知らせに添える
         stuck: list[Path] = []
+        # 入れ替えを置けた後へ回す保存（``most=0``）は、同じ中身の控えを使い回す 断られ続けると、
+        # 古い戻り先を守ったまま同じ中身の控えが積もる（#652 の CodeRabbit の講評）
+        reuse = most == 0
         try:
             made = backup_before_save(
-                target, root, keep=keep, most=most, failed=stuck, source=source, copied=copied
+                target,
+                root,
+                keep=keep,
+                most=most,
+                failed=stuck,
+                source=source,
+                copied=copied,
+                reuse=reuse,
             )
         except OSError as exc:
             if root == default:
                 raise
             made = backup_before_save(
-                target, default, keep=keep, most=most, failed=stuck, source=source, copied=copied
+                target,
+                default,
+                keep=keep,
+                most=most,
+                failed=stuck,
+                source=source,
+                copied=copied,
+                reuse=reuse,
             )
             note = tr(
                 "（{place} に書けないので、バックアップは既定の置き場 {default} へ: {error}）",
@@ -3951,12 +3994,13 @@ class MainWindow(QMainWindow):
             # 無い）のに入れ替えると、新しい控えが無いまま古い控えを 1 本消す 棚を書く先から
             # 決め直すと、リンクの行き先から決めた棚と違う棚を入れ替える
             # （PR #646 の CodeRabbit の指摘 #652 と同じ形）
+            # 棚の身元も覚え、置けた後に同じ棚かを照らしてから入れ替える（:func:`trim_backups`）
             if backed is not None and made is not None:
-                backed.append(made.parent)
+                backed.append(shelf_of(made))
             return note
         return note + self._backups_settled(stuck)
 
-    def _settle_backups(self, target: Path, shelf: Path) -> str:
+    def _settle_backups(self, target: Path, shelf: BackupShelf) -> str:
         """本体を置けた後に、控えを書いた棚 ``shelf`` の古い控えを入れ替える（1 本まで）
 
         知らせに添える言葉を返す 消せなくても保存は済んでいるので警告にする

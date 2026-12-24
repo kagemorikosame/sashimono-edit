@@ -247,11 +247,14 @@ class ScriptStage:
         epoch = run_epoch()
         entries = self._catalog.entries()
         for effect in effects:
-            if self._snapshot is not None:
+            if self._snapshot is not None and self._snapshot.note_drawn(effect.kind):
                 # 書き出しで、プレビューと違う台本を描こうとしたら断る どのコマで何を描くかは
                 # ここだけが知る（切り替えの前の場面・残像・シーンの時刻） 一覧から消えた台本も
-                # 失敗として描く前に見る
-                self._snapshot.note_drawn(effect.kind)
+                # 失敗として描く前に見る 断る台本は走らせない 走らせると、書き出す範囲の外から
+                # 間接に描く道（切り替えの前の場面・残像）で、確かめていない設定の DLL を初期化する
+                # （書き出しは後で断っても、初期化の副作用は戻らない PR #646 の CodeRabbit の講評）
+                failed.append(effect)
+                continue
             entry = entries.get(effect.kind)
             if entry is None:
                 # 手元に無いスクリプトは走らせていない シーンチェンジでは、失敗と同じく
@@ -372,11 +375,13 @@ def _shader_condition(
 ) -> ShaderCondition:
     """台本 ``effect`` の ``obj.pixelshader`` の描き方を比べる描く条件
 
-    同じクリップの同じ効果を、同じコマ・同じ値で描いた物どうしだけを比べる 値は並びのまま
+    同じクリップの同じ効果を、同じ長さ・同じコマ・同じ値で描いた物どうしだけを比べる 長さは台本の
+    ``obj.totalframe`` で、台本はそれでシェーダを呼び分けられる（入れないと、プレビューの後に
+    クリップを詰めただけで違う描き方と見て断る PR #646 の CodeRabbit の指摘） 値は並びのまま
     文字にして要約する（プレビューと書き出しは同じ作品の写しなので、並びも同じ）
     """
     values = hashlib.sha256(repr(effect.params).encode("utf-8", "surrogatepass")).hexdigest()
-    return (str(clip.id), str(effect.id), frame, scenechange, values)
+    return (str(clip.id), str(effect.id), max(1, clip.duration), frame, scenechange, values)
 
 
 def text_font(params: Mapping[str, ParamValue], frame: int) -> dict[str, Any]:

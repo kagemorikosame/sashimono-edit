@@ -1124,12 +1124,108 @@ class TestTheTargetChangingAfterApproval:
         assert written_shelf != plain_shelf
         first = sorted(written_shelf.glob(f"*{SUFFIX}"))
         assert len(first) == 1
+        # 控えの後に行き先の中身が変わった（同じ中身なら控えを使い回し、入れ替えが起きない）
+        real.write_text(real.read_text(encoding="utf-8") + "\n", encoding="utf-8")
         window._preferences = replace(window._preferences, backup_generations=1)
         window._write_project_file(link)
         assert not link.is_symlink()
         after = sorted(written_shelf.glob(f"*{SUFFIX}"))
         assert len(after) == 1 and after != first
         assert sorted(plain_shelf.glob(f"*{SUFFIX}")) == plain
+
+    def test_refused_screen_saves_do_not_pile_up_backups(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """画面の普通の保存が断られ続けても、同じ中身の控えを積まない（古い世代も消さない）
+
+        入れ替えを置けた後へ回したので、断られるたびに控えを足すと、世代数も容量の上限も効かずに
+        置き場が膨らむ（PR #646 と #652 の CodeRabbit の講評 #652 と同じ試験）
+        """
+        from sashimono.core.io.recovery import backup_folder
+
+        project_file = folder / "作品.sme"
+        save_project(window._document.project, project_file)
+        window._preferences = replace(window._preferences, backup=True, backup_generations=5)
+        window._back_up(project_file)
+        shelf = backup_folder(project_file, state_root_for(window._preferences))
+        before = sorted(shelf.glob(f"*{SUFFIX}"))
+
+        def refused(*_args: Any, **_options: Any) -> None:
+            raise OSError("断られた")
+
+        with monkeypatch.context() as refusing:
+            refusing.setattr(main_window, "save_project", refused)
+            for _round in range(3):
+                with pytest.raises(OSError):
+                    window._write_project_file(project_file)
+        assert sorted(shelf.glob(f"*{SUFFIX}")) == before
+
+    def test_a_shelf_swapped_during_the_save_is_not_trimmed(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """控えを書いてから本体を置くまでに棚が同じ場所の別の棚へ替わったら、その棚を整理しない
+
+        照らさずに整理すると、今回の控えが無い棚の古い世代を消す（#652 の CodeRabbit の講評
+        #652 と同じ試験）
+        """
+        from sashimono.core.io.recovery import backup_folder
+
+        project_file = folder / "作品.sme"
+        save_project(window._document.project, project_file)
+        window._preferences = replace(window._preferences, backup=True, backup_generations=1)
+        shelf = backup_folder(project_file, state_root_for(window._preferences))
+        real_save = save_project
+        others: list[Path] = []
+
+        def swapping(*args: Any, **options: Any) -> None:
+            shelf.rename(shelf.with_name(shelf.name + "-退けた"))
+            shelf.mkdir()
+            for number in range(2):
+                other = shelf / f"20200101-000000-00000{number}-000{SUFFIX}"
+                other.write_text("別の棚の世代", encoding="utf-8")
+                others.append(other)
+            real_save(*args, **options)
+
+        monkeypatch.setattr(main_window, "save_project", swapping)
+        window._write_project_file(project_file)
+        assert others and all(other.exists() for other in others)
+
+    def test_a_name_emptied_by_another_window_saving_is_not_a_new_save(
+        self, window: MainWindow, folder: Path
+    ) -> None:
+        """別の窓が保存の途中で一瞬空けた名前（前の作品は退けた名前にある）を、新しく作る保存と
+        して置かない
+
+        置くと、相手は置けずに退けた物が名前の無いまま残り、次の起動の戻しもそれを選ばない
+        （PR #646 の CodeRabbit の講評）
+        """
+        project_file = folder / "作品.sme"
+        save_project(window._document.project, project_file)
+        aside = folder / f"作品.sme.0123abcd{atomic_module.ASIDE_SUFFIX}"
+        project_file.replace(aside)
+        with pytest.raises(OSError, match=aside.name):
+            window._write_project_file(project_file)
+        assert not project_file.exists() and aside.exists()
+
+    def test_the_copy_is_told_the_folder_seen_at_the_start(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """画面の普通の保存は、保存の始めに覚えた作品のフォルダの身元を写しの呼び出しにも渡す
+
+        渡さないと、確かめた後に親の行き先を替えられた時、本体の置き換えは断れても写しだけを
+        別のフォルダに残す（CLI と同じ照らし PR #646 の CodeRabbit の講評）
+        """
+        project_file = folder / "作品.sme"
+        save_project(window._document.project, project_file)
+        told: list[object] = []
+
+        def keep(_path: Path, **options: Any) -> None:
+            told.append(options.get("folder"))
+
+        monkeypatch.setattr(main_window, "keep_pre_upgrade_copy", keep)
+        window._write_project_file(project_file)
+        assert told == [atomic_module.expect_now(project_file).folder]
+        assert told[0] is not None
 
     def test_a_save_by_another_window_after_the_backup_is_not_replaced(
         self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch

@@ -42,6 +42,7 @@ __all__ = [
     "copy_out_of_folder",
     "describe_waiting",
     "expect_now",
+    "extended_acl",
     "fill_atomic",
     "find_aside",
     "find_same_copy",
@@ -204,11 +205,25 @@ def placed_mode(origin: CopiedOut, placed: os.stat_result) -> int:
     グループとほかの人の分を、持ち主やグループの違う物へそのまま付けると、元の作品を読めなかった
     人（元のグループの外の人や、置いた先のグループの人）が控えなら読める（#639 PR #640 の
     CodeRabbit の指摘） 持ち主は自分で、元を読めた人なので、読み書きを足しても広げない
+    元が ACL で読める人を決めていれば（``origin.extended``）、持ち主の分だけにする ACL を持つ
+    ファイルの数字のグループの欄は ACL の上限（mask）で、グループそのものの許しではない ACL を
+    持たない写しへ同じ数字を付けると、元では ACL で外されていたグループの人が写しを読める
+    （Linux #652 の CodeRabbit の講評） macOS の ACL は断る許しも持てるので同じく絞る
     """
     mode = stat.S_IMODE(origin.mode)
-    if (placed.st_uid, placed.st_gid) != (origin.uid, origin.gid):
+    if origin.extended or (placed.st_uid, placed.st_gid) != (origin.uid, origin.gid):
         mode = (mode & stat.S_IRWXU) | stat.S_IRUSR | stat.S_IWUSR
     return mode
+
+
+def extended_acl(reader: BinaryIO) -> bool:
+    """開いた元の作品が、権限の数字の外の許し（Linux と macOS の ACL）を持つか Windows は偽
+
+    Windows はアクセス制御そのもの（``CopiedOut.access``）を写すので、ここでは見ない
+    """
+    if sys.platform == "win32":
+        return False
+    return native.safe_io_has_acl(reader.fileno())
 
 
 def _stat_like(
@@ -260,6 +275,9 @@ class CopiedOut(NamedTuple):
     #: 写しは置く所のフォルダから読み書きの許しを受け継ぐので、元の作品が自分だけ読めるよう
     #: 絞っていても、写しは親の広い読み取りで読める 前の版で開ける写しへは、これを写す
     access: bytes | None = None
+    #: 元が権限の数字の外の許し（Linux の POSIX ACL・macOS の拡張の ACL）を持つか
+    #: （:func:`extended_acl`） 持てば写しは持ち主の分だけにする（:func:`placed_mode`）
+    extended: bool = False
 
 
 def copy_out_of_folder(
@@ -359,7 +377,10 @@ def copy_out_of_folder(
         # 覚えるのは前の版で開ける写しを作る時だけ（``with_access``） 世代の控えのたびに
         # 問い合わせると、アクセス制御を返さない所への版を上げない保存まで止まる
         access = native.safe_io_read_access(reader.fileno()) if with_access else None
-    return CopiedOut(copied.digest.digest(), status.st_mode, status.st_uid, status.st_gid, access)
+        extended = extended_acl(reader) if with_access else False
+    return CopiedOut(
+        copied.digest.digest(), status.st_mode, status.st_uid, status.st_gid, access, extended
+    )
 
 
 def fill_atomic(

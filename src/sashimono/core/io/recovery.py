@@ -28,6 +28,7 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import NamedTuple
 
 from sashimono.core import userdirs
 from sashimono.core.io.atomic import (
@@ -47,6 +48,7 @@ from sashimono.core.model import Project
 
 __all__ = [
     "BACKUP_GENERATIONS",
+    "BackupShelf",
     "RecoveryEntry",
     "RecoverySession",
     "TrimItem",
@@ -69,6 +71,7 @@ __all__ = [
     "remember_root",
     "remembered_roots",
     "restore_unplaced",
+    "shelf_of",
     "state_usage",
     "tidy_orphans",
     "trim_backups",
@@ -640,6 +643,20 @@ def _copy_into(origin: Path, temporary: Path) -> os.stat_result:
         return os.fstat(reader.fileno())
 
 
+class BackupShelf(NamedTuple):
+    """控えを書いた棚と、書いた時のその棚の身元（装置・番号）"""
+
+    path: Path
+    device: int
+    inode: int
+
+
+def shelf_of(made: Path) -> BackupShelf:
+    """書いた控え ``made`` の棚と、今のその棚の身元 控えを書いた直後に呼ぶ"""
+    found = made.parent.stat()
+    return BackupShelf(made.parent, found.st_dev, found.st_ino)
+
+
 def backup_before_save(
     target: Path,
     root: Path | None = None,
@@ -649,6 +666,7 @@ def backup_before_save(
     failed: list[Path] | None = None,
     source: Path | None = None,
     copied: CopiedOut | None = None,
+    reuse: bool = False,
 ) -> Path | None:
     """上書きする前の中身を控える ``target`` がまだ無ければ何もしない
 
@@ -665,6 +683,11 @@ def backup_before_save(
     世代の入れ替え（1 本作って 1 本消す）は決まりとして消してよいが、それより多く
     消すのは、本人に見せて確かめた時（:func:`plan_prune`）だけにするため 置き場を
     変えた先や別の窓の設定のせいで ``keep`` を超えていても、保存のたびに黙ってまとめて消さない
+
+    ``reuse`` を真にすると、棚の一番新しい控えが元と同じ中身なら、新しく書かずにそれを返す
+    画面の普通の保存は控えを本体を置く前に取り、入れ替えは置けた後に回す（古い戻り先を守る）
+    ので、断られ続けると同じ中身の控えが積もり、世代数も容量の上限も効かない（#652 の
+    CodeRabbit の講評） 断られた保存の後の元は、その時に取った控えと同じ中身のまま
     """
     target = Path(target)
     origin = Path(source) if source is not None else target
@@ -674,6 +697,8 @@ def backup_before_save(
     existed = folder.is_dir()
     folder.mkdir(parents=True, exist_ok=True)
     _clear_stale_copies(folder)
+    if reuse and (same := _same_as_newest(folder, origin)) is not None:
+        return same
     # 時刻が同じなら連番を足す Windows の Python 3.12 は時刻の刻みが約 15ms と粗く、
     # 続けて保存すると同じ名前になって前の控えを上書きしていた（CI で 3.12 だけ落ちた）
     # 連番は時刻の後ろに付けるので、名前で並べれば古い順のまま
@@ -730,6 +755,29 @@ def backup_before_save(
     return candidate
 
 
+def _same_as_newest(folder: Path, origin: Path) -> Path | None:
+    """棚 ``folder`` の一番新しい控えが ``origin`` と同じ中身ならその控え 違えば ``None``"""
+    generations = _usable_generations(folder)
+    if not generations:
+        return None
+    newest = generations[-1]
+    try:
+        if newest.stat().st_size != origin.stat().st_size:
+            return None
+        return newest if _digest_of(newest) == _digest_of(origin) else None
+    except OSError:
+        return None
+
+
+def _digest_of(path: Path) -> bytes:
+    """``path`` の中身の sha256 大きな物も手元へ丸ごと読まずに少しずつ"""
+    seen = hashlib.sha256()
+    with path.open("rb") as reader:
+        while chunk := reader.read(1 << 20):
+            seen.update(chunk)
+    return seen.digest()
+
+
 def trim_backups(
     target: Path,
     root: Path | None = None,
@@ -737,7 +785,7 @@ def trim_backups(
     keep: int = BACKUP_GENERATIONS,
     most: int | None = None,
     failed: list[Path] | None = None,
-    shelf: Path | None = None,
+    shelf: Path | BackupShelf | None = None,
 ) -> None:
     """``target`` の控えを古いものから消して ``keep`` 本に保つ（:func:`backup_before_save` の後半）
 
@@ -749,8 +797,20 @@ def trim_backups(
     （書いた控えの親）を渡す 書く先がリンクだと、控えはリンクの行き先から決めた棚へ入るが、
     本体の保存はリンクをファイルに置き換えるので、置けた後に決め直すと別の棚を入れ替え、今回
     足した棚は詰まらず、足していない棚の古い控えを消す（#652 の CodeRabbit の指摘）
+    :class:`BackupShelf` を渡すと、棚が書いた時の身元のままかを照らし、違えば（同じ場所の別の
+    棚へ替わった・無くなった）何も消さない 照らさないと、控えを書いてから本体を置くまでの間に
+    棚を替えられたとき、今回の控えが無い棚の古い世代を消す（#652 の CodeRabbit の講評）
     """
-    folder = shelf if shelf is not None else backup_folder(Path(target), root)
+    if isinstance(shelf, BackupShelf):
+        try:
+            found = shelf.path.stat()
+        except OSError:
+            return
+        if (found.st_dev, found.st_ino) != (shelf.device, shelf.inode):
+            return
+        folder = shelf.path
+    else:
+        folder = shelf if shelf is not None else backup_folder(Path(target), root)
     # 旧い拡張子の控えも世代に数える 数えないと、改名前の控えはいつまでも消えずに残り、
     # 20 本に保つ約束が崩れる 名前は時刻から始まるので、拡張子が混ざっても古い順に並ぶ
     # 中身の無い控え（壊れて残った物）は数えない（:func:`_usable_generations`）

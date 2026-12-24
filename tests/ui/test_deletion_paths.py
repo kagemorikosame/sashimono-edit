@@ -76,6 +76,9 @@ def _fill(target: Path, count: int, root: Path | None = None) -> list[Path]:
         copied = backup_before_save(target, root, keep=200)
         assert copied is not None
         made.append(copied)
+    # 控えの後にはその保存が新しい中身を書いている 今の中身を一番新しい控えと同じにしておくと、
+    # 画面の保存は断られた後の保存と見て同じ中身の控えを使い回す（#652）
+    target.write_bytes(bytes([count]) * 1000)
     return made
 
 
