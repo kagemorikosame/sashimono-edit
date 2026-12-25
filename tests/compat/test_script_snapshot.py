@@ -1552,3 +1552,106 @@ class TestADllThatCannotBeLoadedWhileExporting:
         assert snapshot.unloadable_in_preview("台本A", Path("部品.mod2"))
         assert not snapshot.unloadable_in_preview("台本B", Path("部品.mod2"))
         assert pickle.loads(pickle.dumps(snapshot)).unloadable == snapshot.unloadable
+
+
+#: 中で DLL を読み、読めたかで値を変える Lua のモジュール（PR #646 の CodeRabbit の講評の例）
+_CHOOSES_BY_DLL = 'local m = obj.module("部品")\nreturn { alpha = m and 0.5 or 0.9 }\n'
+
+#: Lua のモジュールを読む 2 つの道 ``require`` と Lua の本文の ``.mod2``
+_LUA_ROUTES = (
+    pytest.param("helper.lua", 'local h = require("helper")\nobj.alpha = h.alpha\n', id="require"),
+    pytest.param(
+        "helper.mod2", 'local h = obj.module("helper")\nobj.alpha = h.alpha\n', id="lua_mod2"
+    ),
+)
+
+
+class TestADllInsideACachedLuaModule:
+    """控えた Lua のモジュールが中で読んだ DLL の成否も、使い回す台本のプレビューと照らす
+    （PR #646 の CodeRabbit の講評）"""
+
+    def _two_scripts(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        name: str,
+        source: str,
+        unloadable: dict[str, frozenset[str]],
+    ) -> tuple[ScriptSnapshot, float, float | None]:
+        """台本 A が先にモジュールを読み（控えに残る）、続く台本 B が控えから受け取る
+
+        B が控えを受け取れずに走り切れなければ、B の値は ``None``
+        """
+        (tmp_path / name).write_text(_CHOOSES_BY_DLL, "utf-8")
+        (tmp_path / "部品.mod2").write_bytes(b"MZ" + b"\0" * 64)
+
+        def load(_path: Path) -> Any:
+            raise native.NativeModuleError("読めない")
+
+        monkeypatch.setattr(native, "load", load)
+        monkeypatch.setattr(native, "loaded_digest", lambda _path: None)
+        monkeypatch.setattr(native, "enabled", lambda: True)
+        snapshot = ScriptSnapshot({}, native_modules=True)
+        snapshot.unloadable = unloadable
+        runtime = LuaScriptRuntime(report=CompatibilityReport())
+        runtime.use_snapshot(snapshot)
+        try:
+            first = _run(runtime, source, "台本A", folder=tmp_path)
+            state = ObjectState(image=blank_image(4, 4))
+            result = runtime.run(source, state, folder=tmp_path, kind="台本B")
+            second = None if result.failed else state.alpha
+        finally:
+            runtime.use_snapshot(None)
+        return snapshot, first, second
+
+    @pytest.mark.parametrize(("name", "source"), _LUA_ROUTES)
+    def test_a_module_kept_for_one_script_is_not_handed_to_one_that_loaded_the_dll(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, source: str
+    ) -> None:
+        """壊れると、プレビューで DLL を読めなかった台本 A が控えたモジュールの値（0.9）を、
+        プレビューでは DLL を読めて 0.5 で描いた台本 B へも返し、B は確かめていない絵を書き出す"""
+        dll = str((tmp_path / "部品.mod2").resolve())
+        snapshot, first, second = self._two_scripts(
+            tmp_path, monkeypatch, name, source, {"台本A": frozenset({dll})}
+        )
+        assert first == pytest.approx(0.9) and second is None
+        assert snapshot.refused is not None and "部品.mod2" in snapshot.refused
+
+    @pytest.mark.parametrize(("name", "source"), _LUA_ROUTES)
+    def test_scripts_that_agree_on_the_dll_share_the_module(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, source: str
+    ) -> None:
+        """壊れると、どちらの台本もプレビューで DLL を読めなかったのに、控えたモジュールを
+        使い回すだけで書き出しを断る"""
+        dll = str((tmp_path / "部品.mod2").resolve())
+        failed = frozenset({dll})
+        snapshot, first, second = self._two_scripts(
+            tmp_path, monkeypatch, name, source, {"台本A": failed, "台本B": failed}
+        )
+        assert first == pytest.approx(0.9) and second == pytest.approx(0.9)
+        assert snapshot.refused is None
+
+
+class TestAModuleSwappedForALinkAfterTheSnapshot:
+    """写しを取った後にモジュールのファイルをリンクへ替えても、写した本文で描く（PR #646 の
+    CodeRabbit の講評）"""
+
+    @pytest.mark.parametrize(("name", "source"), _LUA_ROUTES)
+    def test_the_copied_body_is_used(
+        self, tmp_path: Path, shared: Callable[..., ScriptCatalog], name: str, source: str
+    ) -> None:
+        """壊れると、探した場所を解き直してリンクの先を写しに無い別のファイルとして読み、写した
+        本文（0.5）の代わりに替えた後の本文（1.0）で描く"""
+        helper = tmp_path / name
+        helper.write_text("return { alpha = 0.5 }\n", "utf-8")
+        other = tmp_path / ("other" + helper.suffix)
+        other.write_text("return { alpha = 1.0 }\n", "utf-8")
+        shared(main="obj.draw()\n", roots=(tmp_path,))
+        assert _run(_preview((tmp_path,)), source, KIND) == pytest.approx(0.5)
+        snapshot = pickle.loads(pickle.dumps(take_snapshot([KIND])))
+        helper.unlink()
+        try:
+            helper.symlink_to(other)
+        except OSError as exc:
+            pytest.skip(f"ファイルのリンクを作れない: {exc}")
+        assert _run(_drawing(snapshot), source, KIND) == pytest.approx(0.5)

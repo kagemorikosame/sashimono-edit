@@ -1810,6 +1810,13 @@ class TestReusingACopySafely:
         # など）は使い回さず、置き場から受け継ぐ写しを新しく作る 写しも NULL DACL なら使い回す
         # 壊れると、元を読めた別の人が前の版へ戻す時に、案内された写しを開けない
         path, bak = self._same_bak(tmp_path)
+        # 明示の許しだけの狭い DACL にする 置き場から受け継いだだけの .bak は新しく作る写しと
+        # 同じなので使い回す（下の試験）
+        subprocess.run(
+            ["icacls", str(bak), "/inheritance:r", "/grant:r", f"{os.environ['USERNAME']}:F"],
+            check=True,
+            capture_output=True,
+        )
         from sashimono import native
 
         origin = path.stat().st_ino
@@ -1828,6 +1835,33 @@ class TestReusingACopySafely:
         # 写しも NULL DACL なら同じ範囲なので使い回す（断られるたびに増やさない）
         open_copies.add(copy.stat().st_ino)
         assert keep_pre_upgrade_copy(path) == copy
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows のアクセス制御（DACL）の話")
+    def test_a_copy_made_for_an_open_project_is_reused_with_the_inherited_access(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 元の作品が NULL DACL の時に作った写しは置き場の DACL を受け継ぐ 次の試しでそれを
+        # 使い回す 壊れると、作った写しを自分で断り、保存が断られるたびに別の名前の写しが増える
+        # （PR #646 の CodeRabbit の講評） 狭い DACL の .bak（明示の許しだけ）は使い回さない
+        path, bak = self._same_bak(tmp_path)
+        subprocess.run(
+            ["icacls", str(bak), "/inheritance:r", "/grant:r", f"{os.environ['USERNAME']}:F"],
+            check=True,
+            capture_output=True,
+        )
+        from sashimono import native
+
+        origin = path.stat().st_ino
+        real = native.safe_io_read_access
+
+        def read_access(descriptor: int) -> bytes | None:
+            return None if os.fstat(descriptor).st_ino == origin else real(descriptor)
+
+        monkeypatch.setattr(native, "safe_io_read_access", read_access)
+        copy = keep_pre_upgrade_copy(path)
+        assert copy is not None and copy != bak
+        assert keep_pre_upgrade_copy(path) == copy
+        assert sorted(tmp_path.glob("作品.pre-upgrade-*.sme")) == [copy]
 
 
 def test_a_link_left_unresolved_is_refused_as_a_loop(
@@ -1891,15 +1925,15 @@ class TestTheWindowsCopyFromTheStart:
     ) -> None:
         # 許しの並びが同じでも、持ち主が新しく作る写しの持ち主と違う物は使い回さない 壊れると、
         # 持ち主が後から許しを足して書き換えられる写しを、前の版の写しとして案内する
-        # （PR #646 の CodeRabbit の指摘） 持ち主を変えるには特権が要るので、今の利用者の方を、
-        # よく知られた別の SID（Administrators）だけと見せて確かめる
+        # （PR #646 の CodeRabbit の指摘） 持ち主を変えるには特権が要るので、今の利用者の方を
+        # 見せ替えて確かめる
         from sashimono import native
 
         path, bak = self._same_access_bak(tmp_path)
-        administrators = bytes([1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 32, 2, 0, 0])
-        monkeypatch.setattr(
-            native, "safe_io_current_owners", lambda: [administrators], raising=False
-        )
+        # 管理者で動く Windows では新しく作る物の持ち主が Administrators になりうるので、決まった
+        # 別の SID を見せると候補の持ち主と同じになりうる 誰も今の利用者でないと見せる
+        # （PR #646 の CodeRabbit の講評）
+        monkeypatch.setattr(native, "safe_io_current_owners", lambda: [], raising=False)
         copy = keep_pre_upgrade_copy(path)
         assert copy is not None and copy != bak
         assert copy.read_bytes() == path.read_bytes()

@@ -873,10 +873,30 @@ class LuaScriptRuntime:
             case ("unloadable", path, failed):
                 scripts_snapshot.note_unloadable(kind, path, failed=failed, epoch=epoch)
 
-    def _replay(self, path: Path) -> None:
-        """控えから返すモジュールが初めて読んだ時に見た物を、今の台本の物として覚え直す"""
+    def _replay(self, path: Path) -> bool:
+        """控えから返すモジュールが初めて読んだ時に見た物を、今の台本の物として覚え直す
+
+        写しで走らせている時は、覚え直す DLL の成否（``unloadable``）を今の台本のプレビューと
+        照らし、食い違えば書き出しを断って偽を返す（呼ぶ側は控えを返さない） ``require`` した
+        Lua のモジュールや Lua の ``.mod2`` の控えは、中で読んだ DLL の成否で値を変えうる
+        （``obj.module("dll") and 0.5 or 0.9``） 最初に読んだ台本の成否で決まった値を、
+        プレビューでは成否が逆だった台本へ返すと、確かめていない絵を書き出す（PR #646 の
+        CodeRabbit の講評 DLL の ``.mod2`` そのものの照らし :meth:`_cached_dll_agrees` と同じ）
+        """
+        snapshot = self._snapshot
+        agrees = True
         for event in self._deps.get(path, ()):
             self._record(event)
+            match event:
+                case ("unloadable", loaded_path, failed) if snapshot is not None and agrees:
+                    if snapshot.unloadable_in_preview(self._kind, Path(loaded_path)) != failed:
+                        name = Path(loaded_path).name
+                        snapshot.refuse(
+                            f"DLL のモジュール {name} を読めたかが、使い回したモジュール"
+                            f" {path.name} を読んだ時とこの台本のプレビューで違う"
+                        )
+                        agrees = False
+        return agrees
 
     def _first_load(self, path: Path, load: Callable[[], Any]) -> Any:
         """モジュールを初めて読む 読む間に探して読んだ物を控える（:meth:`_replay`）"""
@@ -934,10 +954,14 @@ class LuaScriptRuntime:
                 self._modules[missing] = None
             return None
 
-        resolved = path.resolve()
+        # 探した場所（:meth:`_locate`）はもう実パスなので、ここで解き直さない 写しの後に
+        # ファイルをリンクへ替えられると、解き直した先を写しに無い別のファイルとして読み、
+        # 写した本文の代わりに替えた後の本文で描く（PR #646 の CodeRabbit の講評）
+        resolved = path
         cache = ("lua", resolved)
         if cache in self._modules:
-            self._replay(resolved)
+            if not self._replay(resolved):
+                return None
             return self._modules[cache]
 
         value = None
@@ -1030,7 +1054,8 @@ class LuaScriptRuntime:
 
         # 設定の入り切りも鍵に入れる 入れないと、切ったあとも読んであった DLL の
         # 関数が返り続け、切った意味が無い
-        resolved = path.resolve()
+        # 探した場所は実パス 解き直さない（:meth:`load_module` と同じ）
+        resolved = path
         cache = ("mod2", resolved, self._native_enabled())
         if cache in self._modules:
             # 前の描画で読んだ DLL の表を使い回す時も、写しと同じファイルかを見る
@@ -1044,7 +1069,8 @@ class LuaScriptRuntime:
                 return None
             if not self._cached_dll_agrees(cache, resolved):
                 return None
-            self._replay(resolved)
+            if not self._replay(resolved):
+                return None
             return self._modules[cache]
 
         # 見つけた .mod2 そのものを読む 名前で探し直すと、同じ名前の .lua を拾う
