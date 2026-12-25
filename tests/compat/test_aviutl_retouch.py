@@ -3684,4 +3684,3 @@ class TestReviewedTwentyThird:
         assert image[140, 182, :3].min() > 250
         assert image[140, 200, :3].max() < 5
         assert image[HEIGHT // 2, 20, :3].min() > 250
-
