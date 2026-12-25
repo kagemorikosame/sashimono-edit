@@ -11,6 +11,9 @@
 - 散らばる円を集める形で描く 画素ごとに周りを渦の並びで拾い、拾った点の円がここまで
   届くときだけ足す 届く点の割合がそのまま濃さになるので、ぼけた物の外の透明な所にも
   薄くにじむ 手前のくっきりした物の上へ、奥のぼけた物はにじませない
+- 拾う円は 4 倍ずつ狭まる輪に分ける 画面の中の一番大きい半径だけで散らすと、小さくぼけた物を
+  拾えない ぼけた物の輪郭の内側は、何も無い所から届いた割合だけ薄くする 届いた重みが 1 を
+  超えたら色と透明度をまとめて割る（#653 の CodeRabbit）
 
 ライトブルーム
 
@@ -74,14 +77,34 @@ void main() {
     float own = coc(depth);
     vec4 total = vec4(0.0);
     float weight = 0.0;
-    float area = u_radius * u_radius / float(u_samples);
-    for (int i = 0; i < u_samples; ++i) {
-        // 渦の並び（黄金角） 円の中に偏りなく散らばる
-        float r = u_radius * sqrt((float(i) + 0.5) / float(u_samples));
+    // 何も無い所（奥行き 1）から届いた割合 ぼけた物の輪郭の内側では、外の透明な所の分だけ
+    // 薄くする 元の画素で埋めると、輪郭の内側の透明度が 1 のまま残って段差になる
+    float empty = 0.0;
+    // 周りが自分と同じ物だけなら届く重み 拾う点がまばらでも、ぼけた物の中が薄くならないよう
+    // これを 1 として割る
+    float expected = 0.0;
+    // 円を 4 倍ずつ狭まる輪に分けて拾う 1 つの渦だけだと、画面の中で一番大きい半径に合わせた
+    // 最初の点が中心から遠く（半径 256 で 14 画素）、小さくぼけた物の点をどれも拾えずぼけが消える
+    int rings = max(1, int(ceil(log(max(u_radius, 1.0)) / log(4.0))));
+    rings = min(rings, max(u_samples / 8, 1));
+    int per = max(u_samples / rings, 1);
+    for (int i = 0; i < per * rings; ++i) {
+        int ring = i / per;
+        float outer = u_radius / pow(4.0, float(ring));
+        float inner = ring == rings - 1 ? 0.0 : outer * 0.25;
+        float band = outer * outer - inner * inner;
+        // 輪の中に偏りなく散らばる渦の並び（黄金角） 1 点が受け持つ広さは輪ごとに違う
+        float r = sqrt(inner * inner + band * (float(i - ring * per) + 0.5) / float(per));
+        float area = band / float(per);
+        if (own >= r) expected += min(area / (own * own), 1.0);
         float a = float(i) * 2.39996323;
         vec2 offset = vec2(cos(a), sin(a)) * r;
         vec2 uv = v_uv + offset / size;
         float other_depth = texture(u_depth, uv).r;
+        if (other_depth >= 1.0) {
+            if (own >= r && own >= 0.5) empty += min(area / (own * own), 1.0);
+            continue;
+        }
         float spread = coc(other_depth);
         if (spread < r || spread < 0.5) continue;
         // 奥でぼけた物は、手前でくっきりした物の上へにじませない
@@ -90,7 +113,12 @@ void main() {
         total += texture(u_color, uv) * w;
         weight += w;
     }
-    frag_color = total + centre * max(1.0 - weight, 0.0);
+    float reached = weight + empty;
+    // 自分の円に点がほとんど入らない（くっきりした所 小さくぼけた所）なら 1 を基準にする
+    float whole = expected >= 0.5 ? expected : 1.0;
+    // 足りない分は元の画素で埋める（透明な所へのにじみは残す） 重なって基準を超えたら色と
+    // 透明度をまとめて割る 足したままだと不透明な面の中で透明度が 1 を超えて後の合成へ渡る
+    frag_color = (total + centre * max(whole - reached, 0.0)) / max(whole, reached);
 }
 """
 

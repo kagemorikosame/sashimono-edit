@@ -27,7 +27,7 @@ from __future__ import annotations
 import ctypes
 import functools
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 from OpenGL import GL
@@ -51,8 +51,16 @@ _VISIBLE = 0.5 / 255.0
 GLOW_CAP = 0.57
 GLOW_POWER = 1.3
 
-#: 影を落とせる光の数（シェーダの配列の長さ）
-MAX_SHADOWS = 4
+#: 影の絵の数（シェーダの配列の長さ） 光 1 つに 1 枚 広く照らすスポットは 5 か 6 枚を使う
+MAX_SHADOWS = 8
+
+#: 1 枚の写し方で受け持てるスポットの広がり（光の軸からの度） これより広いスポットは、
+#: 90 度ずつの写し方（前と横の 4 つ、さらに広ければ後ろも）に分けて影を描く 1 枚で写す角度を
+#: 抑えると、照らす範囲（最大で軸から 135 度）の外れで光は届くのに影の絵の外になり、遮る物が
+#: あっても明るいまま残る（#653 の CodeRabbit）
+_ONE_VIEW_ANGLE = 80.0
+#: 前と横の 4 つの写し方で、どの向きでも受け持てる広がり（立方体の角の向き 125 度より狭く取る）
+_FIVE_VIEW_ANGLE = 120.0
 
 #: 同じ奥行きと見なす幅（画素） 同じ面の 2 枚でも、四隅から補間した奥行きはわずかにずれる
 _SAME_DEPTH = 0.05
@@ -228,6 +236,20 @@ float shadow_of(int index, vec3 world, float facing) {
     return lit / count;
 }
 
+// 光の影の絵が何枚か（広いスポットは 90 度ずつの写し方に分ける）のうち、点を写せる物で見る
+float shadow_for(int first, vec3 world, float facing) {
+    int views = max(int(u_shadow_info[first].w), 1);
+    for (int k = 0; k < views; ++k) {
+        int index = first + k;
+        vec4 q = u_shadow_matrix[index] * vec4(world, 1.0);
+        if (q.w <= 0.0) continue;
+        vec2 uv = q.xy / q.w * 0.5 + 0.5;
+        if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) continue;
+        return shadow_of(index, world, facing);
+    }
+    return 1.0;
+}
+
 vec3 light_at(vec3 world, vec3 normal, vec3 view) {
     vec3 total = u_base.rgb;
     for (int i = 0; i < u_light_count; ++i) {
@@ -250,7 +272,7 @@ vec3 light_at(vec3 world, vec3 normal, vec3 view) {
         }
         float facing = dot(normal, towards);
         if (facing <= 0.0 || amount <= 0.0) continue;
-        if (a.w >= 0.0) amount *= shadow_of(int(a.w), world, facing);
+        if (a.w >= 0.0) amount *= shadow_for(int(a.w), world, facing);
         vec3 half_way = normalize(towards + view);
         float shine = pow(max(dot(normal, half_way), 0.0), u_shininess) * u_specular;
         total += u_light_color[i].rgb * amount * (u_diffuse * facing + shine);
@@ -443,6 +465,8 @@ class _ShadowView:
     texel: float
     #: スポットの 1 画素の大きさを奥行きから求める係数（平行は 0）
     spread: float
+    #: 同じ光の影の絵の数（光の 1 枚目にだけ意味がある）
+    views: int = 1
 
 
 def _look(forward: np.ndarray, tilt: float = 0.0) -> np.ndarray:
@@ -461,25 +485,46 @@ def _look(forward: np.ndarray, tilt: float = 0.0) -> np.ndarray:
     return np.stack([right, down, forward])
 
 
-def _shadow_view(light: Light, centre: Sequence[float], size: int) -> _ShadowView:
-    """影の絵の写し方 平行は ``影の範囲`` の四角を真っすぐ、スポットは光の広がりで写す"""
-    matrix = np.zeros((4, 4))
+def _shadow_views(light: Light, centre: Sequence[float], size: int) -> list[_ShadowView]:
+    """影の絵の写し方 平行は ``影の範囲`` の四角を真っすぐ、スポットは光の広がりで写す
+
+    広く照らすスポットは、光の軸と横の 4 つ（さらに広ければ後ろも）の 90 度ずつの写し方に分ける
+    """
     if light.kind == 0:
-        rows = _look(-np.asarray(light.towards, dtype=np.float64), light.tilt)
-        half = light.shadow_range / 2.0
-        origin = np.asarray(centre, dtype=np.float64)
-        matrix[0, :3] = rows[0] / half
-        matrix[1, :3] = -rows[1] / half
-        matrix[2, :3] = rows[2]
-        matrix[0, 3] = -float(rows[0] @ origin) / half
-        matrix[1, 3] = float(rows[1] @ origin) / half
-        # 奥行きは 0..FAR へ収める 真ん中を範囲の中心に置く
-        matrix[2, 3] = -float(rows[2] @ origin) + FAR / 2.0
-        matrix[3, 3] = 1.0
-        return _ShadowView(matrix=matrix, texel=light.shadow_range / size, spread=0.0)
-    rows = _look(np.asarray(light.towards, dtype=np.float64))
+        return [_parallel_view(light, centre, size)]
+    towards = np.asarray(light.towards, dtype=np.float64)
+    reach = float(np.degrees(np.arccos(max(light.cone_outer, -1.0))))
+    if reach + 2.0 <= _ONE_VIEW_ANGLE:
+        return [_spot_view(light, towards, reach + 2.0, size)]
+    right, down, forward = _look(towards)
+    faces = [forward, right, -right, down, -down]
+    if reach > _FIVE_VIEW_ANGLE:
+        faces.append(-forward)
+    views = [_spot_view(light, face, 45.0, size) for face in faces]
+    return [replace(views[0], views=len(views)), *views[1:]]
+
+
+def _parallel_view(light: Light, centre: Sequence[float], size: int) -> _ShadowView:
+    matrix = np.zeros((4, 4))
+    rows = _look(-np.asarray(light.towards, dtype=np.float64), light.tilt)
+    half = light.shadow_range / 2.0
+    origin = np.asarray(centre, dtype=np.float64)
+    matrix[0, :3] = rows[0] / half
+    matrix[1, :3] = -rows[1] / half
+    matrix[2, :3] = rows[2]
+    matrix[0, 3] = -float(rows[0] @ origin) / half
+    matrix[1, 3] = float(rows[1] @ origin) / half
+    # 奥行きは 0..FAR へ収める 真ん中を範囲の中心に置く
+    matrix[2, 3] = -float(rows[2] @ origin) + FAR / 2.0
+    matrix[3, 3] = 1.0
+    return _ShadowView(matrix=matrix, texel=light.shadow_range / size, spread=0.0)
+
+
+def _spot_view(light: Light, forward: np.ndarray, angle: float, size: int) -> _ShadowView:
+    """``forward`` を軸に、軸から ``angle`` 度までを写す 1 枚"""
+    matrix = np.zeros((4, 4))
+    rows = _look(forward)
     position = np.asarray(light.position, dtype=np.float64)
-    angle = min(float(np.degrees(np.arccos(max(light.cone_outer, -1.0)))) + 2.0, 80.0)
     scale = 1.0 / float(np.tan(np.radians(angle)))
     matrix[0, :3] = rows[0] * scale
     matrix[1, :3] = -rows[1] * scale
@@ -545,18 +590,10 @@ class DepthScene:
         if self._framebuffer and size == self._size and canvas.color == self._color:
             return
         self._release_targets()
+        # 完成を確かめてから控える 先に控えると、作れなかった描画先を次のコマが使い回す
+        framebuffer, depth = _built_target(*size, color=canvas.color)
+        self._framebuffer, self._depth = framebuffer, depth
         self._size, self._color = size, canvas.color
-        self._depth = _depth_texture(*size)
-        self._framebuffer = int(GL.glGenFramebuffers(1))
-        GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, self._framebuffer)
-        GL.glFramebufferTexture2D(
-            GL.GL_FRAMEBUFFER, GL.GL_COLOR_ATTACHMENT0, GL.GL_TEXTURE_2D, canvas.color, 0
-        )
-        GL.glFramebufferTexture2D(
-            GL.GL_FRAMEBUFFER, GL.GL_DEPTH_ATTACHMENT, GL.GL_TEXTURE_2D, self._depth, 0
-        )
-        _check_complete()
-        GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
 
     def _prepare_glow(self) -> None:
         """ブルームの元を色の 2 つ目の書き先として結ぶ 結んだあとは描く前に 0 で埋める"""
@@ -567,38 +604,32 @@ class DepthScene:
             GL.glFramebufferTexture2D(
                 GL.GL_FRAMEBUFFER, GL.GL_COLOR_ATTACHMENT1, GL.GL_TEXTURE_2D, self._glow, 0
             )
-            _check_complete()
+            try:
+                _check_complete()
+            except ShaderError:
+                # 結べなければ外して放す 結んだままだと次のコマも同じ描画先で崩れる
+                GL.glFramebufferTexture2D(
+                    GL.GL_FRAMEBUFFER, GL.GL_COLOR_ATTACHMENT1, GL.GL_TEXTURE_2D, 0, 0
+                )
+                GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
+                GL.glDeleteTextures([self._glow])
+                self._glow = 0
+                raise
             self._glow_attached = True
 
     def _prepare_soft(self) -> None:
         """深度ぼけ用の奥行きの書き先"""
         if self._soft_framebuffer:
             return
-        self._soft = _depth_texture(*self._size)
-        self._soft_framebuffer = int(GL.glGenFramebuffers(1))
-        GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, self._soft_framebuffer)
-        GL.glFramebufferTexture2D(
-            GL.GL_FRAMEBUFFER, GL.GL_DEPTH_ATTACHMENT, GL.GL_TEXTURE_2D, self._soft, 0
-        )
-        GL.glDrawBuffer(GL.GL_NONE)
-        GL.glReadBuffer(GL.GL_NONE)
-        _check_complete()
-        GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
+        # 完成を確かめてから控える 先に控えると、確かめに失敗した次の呼び出しが確かめずに
+        # 作りかけの描画先を使い回す（#653 の CodeRabbit）
+        self._soft_framebuffer, self._soft = _built_target(*self._size)
 
     def _prepare_copy(self) -> None:
         """同じ奥行きを混ぜるときの、深さの写し先"""
         if self._copy_framebuffer:
             return
-        self._copy = _depth_texture(*self._size)
-        self._copy_framebuffer = int(GL.glGenFramebuffers(1))
-        GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, self._copy_framebuffer)
-        GL.glFramebufferTexture2D(
-            GL.GL_FRAMEBUFFER, GL.GL_DEPTH_ATTACHMENT, GL.GL_TEXTURE_2D, self._copy, 0
-        )
-        GL.glDrawBuffer(GL.GL_NONE)
-        GL.glReadBuffer(GL.GL_NONE)
-        _check_complete()
-        GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
+        self._copy_framebuffer, self._copy = _built_target(*self._size)
 
     def render(
         self,
@@ -778,7 +809,8 @@ class DepthScene:
             slot = -1.0
             if light.shadow and shadow_index < len(shadows):
                 slot = float(shadow_index)
-                shadow_index += 1
+                # 広いスポットは影の絵を何枚か続けて使う 枚数は 1 枚目に書いてある
+                shadow_index += shadows[shadow_index].views
             first.append((float(light.kind), light.strength, light.decay, slot))
             colors.append((*light.color, 0.0))
             positions.append((*light.position, light.cone_inner))
@@ -793,7 +825,9 @@ class DepthScene:
                 GL.glUniformMatrix4fv(
                     location, 1, GL.GL_TRUE, np.asarray(shadow.matrix, dtype=np.float32)
                 )
-            program.set_vec4(f"u_shadow_info[{index}]", (shadow.texel, shadow.spread, FAR, 0.0))
+            program.set_vec4(
+                f"u_shadow_info[{index}]", (shadow.texel, shadow.spread, FAR, float(shadow.views))
+            )
 
     def _render_shadows(
         self,
@@ -806,8 +840,16 @@ class DepthScene:
         """影を落とす光ごとに、光から見た不透明な所の奥行きを描く"""
         if lighting is None:
             return []
-        casting = [light for light in lighting.lights if light.shadow][:MAX_SHADOWS]
-        if not casting:
+        # 影の絵は光の並びの順に、入る数まで割り当てる 入らない光は影を落とさない
+        planned: list[_ShadowView] = []
+        for light in lighting.lights:
+            if not light.shadow:
+                continue
+            wanted = _shadow_views(light, view.target, size)
+            if len(planned) + len(wanted) > MAX_SHADOWS:
+                break
+            planned.extend(wanted)
+        if not planned:
             return []
         if self._shadow_program is None:
             self._shadow_program = Program(_SHADOW_VERTEX, _SHADOW_FRAGMENT)
@@ -818,9 +860,8 @@ class DepthScene:
         GL.glDepthMask(GL.GL_TRUE)
         GL.glDisable(GL.GL_BLEND)
         try:
-            for index, light in enumerate(casting):
+            for index, shadow in enumerate(planned):
                 framebuffer, _texture = self._shadow_target(index, size)
-                shadow = _shadow_view(light, view.target, size)
                 views.append(shadow)
                 GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, framebuffer)
                 GL.glViewport(0, 0, size, size)
@@ -851,22 +892,15 @@ class DepthScene:
     def _shadow_target(self, index: int, size: int) -> tuple[int, int]:
         while len(self._shadows) <= index:
             self._shadows.append((0, 0, 0))
-        framebuffer, texture, made = self._shadows[index]
-        if framebuffer and made == size:
-            return framebuffer, texture
-        if framebuffer:
-            GL.glDeleteFramebuffers(1, [framebuffer])
-            GL.glDeleteTextures([texture])
-        texture = _depth_texture(size, size)
-        framebuffer = int(GL.glGenFramebuffers(1))
-        GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, framebuffer)
-        GL.glFramebufferTexture2D(
-            GL.GL_FRAMEBUFFER, GL.GL_DEPTH_ATTACHMENT, GL.GL_TEXTURE_2D, texture, 0
-        )
-        GL.glDrawBuffer(GL.GL_NONE)
-        GL.glReadBuffer(GL.GL_NONE)
-        _check_complete()
-        GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
+        old_framebuffer, old_texture, made = self._shadows[index]
+        if old_framebuffer and made == size:
+            return old_framebuffer, old_texture
+        # 新しい大きさの物を作って確かめてから、前の物を放して控えを替える 先に前の物を放すと、
+        # 作れなかった後に前の品質へ戻した時、放した名前を返す（#653 の CodeRabbit）
+        framebuffer, texture = _built_target(size, size)
+        if old_framebuffer:
+            GL.glDeleteFramebuffers(1, [old_framebuffer])
+            GL.glDeleteTextures([old_texture])
         self._shadows[index] = (framebuffer, texture, size)
         return framebuffer, texture
 
@@ -1058,6 +1092,36 @@ def _depth_texture(width: int, height: int) -> int:
     )
     GL.glBindTexture(GL.GL_TEXTURE_2D, 0)
     return texture
+
+
+def _built_target(width: int, height: int, *, color: int = 0) -> tuple[int, int]:
+    """奥行きの絵を結んだ描画先を作り、完成を確かめて (描画先, 奥行きの絵) を返す
+
+    ``color`` を渡せば色の書き先にも結ぶ（渡さなければ色を書かない） 完成しなければ作った物を
+    放してから上げる 放さないと、描画器の控えに入らず :meth:`DepthScene.release` でも放せない
+    """
+    texture = _depth_texture(width, height)
+    framebuffer = int(GL.glGenFramebuffers(1))
+    GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, framebuffer)
+    try:
+        if color:
+            GL.glFramebufferTexture2D(
+                GL.GL_FRAMEBUFFER, GL.GL_COLOR_ATTACHMENT0, GL.GL_TEXTURE_2D, color, 0
+            )
+        GL.glFramebufferTexture2D(
+            GL.GL_FRAMEBUFFER, GL.GL_DEPTH_ATTACHMENT, GL.GL_TEXTURE_2D, texture, 0
+        )
+        if not color:
+            GL.glDrawBuffer(GL.GL_NONE)
+            GL.glReadBuffer(GL.GL_NONE)
+        _check_complete()
+    except BaseException:
+        GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
+        GL.glDeleteFramebuffers(1, [framebuffer])
+        GL.glDeleteTextures([texture])
+        raise
+    GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
+    return framebuffer, texture
 
 
 def _check_complete() -> None:

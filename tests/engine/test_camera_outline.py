@@ -103,3 +103,61 @@ def test_a_flip_after_placing_turns_over_the_grown_box(tmp_path: Path) -> None:
         assert got == pytest.approx(want, abs=1e-6)
     # 裏返した絵は広げた入れ物（300〜380）の右半分
     assert min(x for x, _ in seen.corners) == pytest.approx(340.0)
+
+
+def test_the_pivot_is_the_one_of_the_fixed_transform() -> None:
+    # 640x360 の画面で既定のカメラ、中心 X 50・拡大率 200% の支点は (370, 180)
+    # 壊れると、固定の変形を外して求めた画面の中央を変形した (270, 180) を支点に出し、
+    # 拡大・回転のドラッグがずれた所を中心に回る（#653 の CodeRabbit）
+    seen = seen_by_camera(_FLAT, _placing(anchor_x=50.0, scale=200.0), 0, _view(), (640, 360))
+    assert seen is not None
+    assert seen.pivot == pytest.approx((370.0, 180.0), abs=1e-6)
+
+
+def test_a_plane_facing_the_camera_drops_its_tilt() -> None:
+    # 描く側はカメラの方を向かせるとき傾きを外す 壊れると、外枠だけ 60 度傾いたまま細く出て、
+    # 見えている板の端を押しても選べない（#653 の CodeRabbit）
+    placing = _placing(rotation_y=60.0)
+    seen = seen_by_camera(_FLAT, placing, 0, _view(), (640, 360), "face")
+    assert seen is not None
+    for got, want in zip(seen.corners, _FLAT.corners, strict=True):
+        assert got == pytest.approx(want, abs=1e-3)
+    # 標準の向きなら今までどおり傾いて写る
+    standard = seen_by_camera(_FLAT, placing, 0, _view(), (640, 360))
+    assert standard is not None
+    assert standard.corners[1][0] - standard.corners[0][0] < 60.0
+
+
+def test_the_origin_is_the_box_before_the_effects(tmp_path: Path) -> None:
+    # 固定でない変形で X を 50 動かし、固定の変形で原点を中心に 200% にする 描く側の原点は
+    # エフェクトを掛ける前の入れ物の中央（X 0）で、絵の中心は X 100 へ行く 壊れると、動かした
+    # 後の角の範囲の中央（X 50）を原点にして、外枠が絵から 50 ずれる（#653 の CodeRabbit）
+    from PySide6.QtGui import QImage
+
+    pixels = np.full((40, 40, 4), 255, dtype=np.uint8)
+    image = QImage(pixels.tobytes(), 40, 40, 40 * 4, QImage.Format.Format_RGBA8888)
+    path = tmp_path / "白.png"
+    assert image.save(str(path))
+    media = probe_media(path)
+    project = AddMedia(media).apply(Project.create(ProjectSettings(width=640, height=360)))
+    clip = with_fixed_items(
+        Clip(timeline_start=0, duration=10, media_id=media.id, native_size=True), picture=True
+    )
+    move = registry.require("transform").create(pos_x=AnimatedValue(50.0))
+    effects = []
+    for effect in clip.effects:
+        if effect.fixed and effect.kind == "transform":
+            params = {**effect.params, "pivot_h": "origin", "scale": AnimatedValue(200.0)}
+            effect = replace(effect, params=params)
+        effects.append(effect)
+    clip = replace(clip, effects=(move, *effects))
+    flat, placing = flat_effects(clip.effects)
+    whole = clip_outline(project, clip, 0)
+    drawn = clip_outline(project, replace(clip, effects=flat), 0)
+    assert whole is not None and drawn is not None
+    seen = seen_by_camera(drawn, placing, 0, _view(), (640, 360))
+    assert seen is not None
+    for got, want in zip(seen.corners, whole.corners, strict=True):
+        assert got == pytest.approx(want, abs=1e-6)
+    # 80 画素の絵の中心が X 100（画面の 420）
+    assert (seen.corners[0][0] + seen.corners[1][0]) / 2.0 == pytest.approx(420.0)

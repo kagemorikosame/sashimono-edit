@@ -13,7 +13,7 @@ import pytest
 from sashimono.core.model import AnimatedValue, Effect
 from sashimono.effects import registry
 from sashimono.effects.sources import CAMERA
-from sashimono.engine.camera3d import camera_view, plane_option
+from sashimono.engine.camera3d import CameraView, camera_view, plane_option
 from sashimono.engine.lighting import gloss_of, scene_bloom, scene_lighting
 
 
@@ -55,7 +55,8 @@ def test_ambient_light_replaces_the_floor() -> None:
 
 
 def test_directions_of_latitude_and_longitude() -> None:
-    # 緯度は正で上から（Y 下向きの空間で Y が負の側） 経度は正で右から
+    # 緯度は正で上から（Y 下向きの空間で Y が負の側） 経度は正で右から 壊れて符号が逆になると、
+    # 光が反対側から当たり、上や右から照らしたつもりの板の下や左が明るくなる
     lighting = scene_lighting(
         (
             _effect("light_directional", latitude=90.0),
@@ -85,6 +86,21 @@ def test_decay_and_spot_cone() -> None:
     assert spot.shadow
 
 
+@pytest.mark.parametrize("kind", ["light_point", "light_spot"])
+def test_a_huge_saved_decay_is_held_to_the_range(kind: str) -> None:
+    # 保存した作品の減衰はそのまま入るので、有限でも大きな値（1e200）を二乗すると
+    # OverflowError でカメラのコマの描画ごと落ちる 欄の範囲（0〜100）に収めて描く（#653 の
+    # CodeRabbit） 範囲の中の値は今までどおり
+    normal = scene_lighting((_effect(kind, decay=20.0),), 0)
+    assert normal is not None
+    assert normal.lights[0].decay == pytest.approx(400.0 / 102400.0)
+    huge = scene_lighting((_effect(kind, decay=1e200),), 0)
+    assert huge is not None
+    top = scene_lighting((_effect(kind, decay=100.0),), 0)
+    assert top is not None
+    assert huge.lights[0].decay == top.lights[0].decay
+
+
 def test_point_lights_cast_no_shadow() -> None:
     # 壊れると、AviUtl2 に無い点光源の影が出る
     lighting = scene_lighting((_effect("light_point"),), 0)
@@ -109,7 +125,7 @@ def test_plane_option_defaults() -> None:
     assert plane_option((option,), 0) == ("yaw", True)
 
 
-def _view(*effects: Effect):  # type: ignore[no-untyped-def]
+def _view(*effects: Effect) -> CameraView:
     return camera_view(CAMERA.create().params, 0, (640, 360), effects)
 
 
@@ -123,6 +139,27 @@ def test_orbit_moves_the_camera_around_the_target() -> None:
     above = _view(_effect("camera_orbit", vertical=30.0))
     # 垂直は正で上へ（Y 下向きの空間で Y が負）
     assert above.eye[1] < 0.0
+
+
+@pytest.mark.parametrize(
+    ("vertical", "eye"),
+    [
+        (90.0, (0.0, -1024.0, 0.0)),
+        (180.0, (0.0, 0.0, 1024.0)),
+        (270.0, (0.0, 1024.0, 0.0)),
+        (360.0, (0.0, 0.0, -1024.0)),
+        (-90.0, (0.0, 1024.0, 0.0)),
+    ],
+)
+def test_the_vertical_orbit_goes_past_the_poles(vertical: float, eye: tuple[float, ...]) -> None:
+    # 壊れると、垂直に 90 度を越えて回した値がどれも真上（真下）に止まり、180 度で反対側へ
+    # 回らず 360 度で元へ戻らない キーフレームで回しても極で止まる（#653 の CodeRabbit）
+    view = _view(_effect("camera_orbit", vertical=vertical))
+    assert view.eye == pytest.approx(eye, abs=1e-6)
+    # 真上・真下でもカメラの向きの組は崩れない
+    rows = view.basis()
+    assert np.isfinite(rows).all()
+    assert rows @ rows.T == pytest.approx(np.eye(3), abs=1e-9)
 
 
 def test_dolly_zoom_keeps_the_target_size() -> None:

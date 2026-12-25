@@ -31,9 +31,13 @@ __all__ = [
     "NEAR",
     "CameraView",
     "camera_view",
+    "facing_turn",
     "flat_effects",
+    "placed_points",
     "plane_option",
+    "plane_pivot",
     "plane_pose",
+    "untilted",
 ]
 
 #: 写す奥行きの範囲（画素） カメラと目標の欄は ±10 万まで動くので、端から端でも収まる値
@@ -184,8 +188,10 @@ def _orbit(view: CameraView, params: Mapping[str, ParamValue], frame: int) -> Ca
         return view
     # 目標から見たカメラの向きを経度と緯度にして回す Y は下向き
     longitude = math.atan2(offset[0], -offset[2]) + horizontal
+    # 極で止めずに角度のまま進める 垂直は ±3600 度まで選べるので、止めると 90 度を越えた値が
+    # どれも真上になり、180 度で反対側へ回らず 360 度で元へ戻らない（#653 の CodeRabbit）
+    # 真上と真下ではカメラの向きの組（:meth:`CameraView.basis`）が上を選び直す
     latitude = math.asin(max(-1.0, min(1.0, -offset[1] / length))) + vertical
-    latitude = max(-math.pi / 2 + 1e-6, min(math.pi / 2 - 1e-6, latitude))
     length = max(1.0, length + _number(params, "distance", frame, 0.0))
     eye = target + length * np.array(
         [
@@ -282,6 +288,37 @@ def _rotation(rx: float, ry: float, rz: float, manner: str) -> np.ndarray:
     return turn
 
 
+def _anchor(
+    params: Mapping[str, ParamValue],
+    frame: int,
+    box: tuple[float, float, float, float] | None,
+    origin: tuple[float, float] | None = None,
+) -> np.ndarray:
+    """変形 1 つの支点（板の上の点 Y 下向き） 拡大と回転はこの点の周りに掛かる"""
+
+    def choice(name: str) -> str:
+        value = params.get(name)
+        return value if isinstance(value, str) else "screen"
+
+    left, top, right, bottom = box if box is not None else (0.0, 0.0, 0.0, 0.0)
+    centre = ((left + right) / 2.0, (top + bottom) / 2.0)
+    root = origin if origin is not None else centre
+    base_x = {"left": left, "right": right, "center": centre[0], "origin": root[0]}.get(
+        choice("pivot_h"), 0.0
+    )
+    # 縦の選択肢は上向きの言葉（上端は Y の小さい側 = 下向きの空間では top）
+    base_y = {"top": top, "bottom": bottom, "middle": centre[1], "origin": root[1]}.get(
+        choice("pivot_v"), 0.0
+    )
+    return np.array(
+        [
+            base_x + _number(params, "anchor_x", frame, 0.0),
+            base_y - _number(params, "anchor_y", frame, 0.0),
+            _number(params, "anchor_z", frame, 0.0),
+        ]
+    )
+
+
 def _transform_matrix(
     params: Mapping[str, ParamValue],
     frame: int,
@@ -305,17 +342,7 @@ def _transform_matrix(
 
     left, top, right, bottom = box if box is not None else (0.0, 0.0, 0.0, 0.0)
     centre = ((left + right) / 2.0, (top + bottom) / 2.0)
-    root = origin if origin is not None else centre
-    base_x = {"left": left, "right": right, "center": centre[0], "origin": root[0]}.get(
-        choice("pivot_h"), 0.0
-    )
-    # 縦の選択肢は上向きの言葉（上端は Y の小さい側 = 下向きの空間では top）
-    base_y = {"top": top, "bottom": bottom, "middle": centre[1], "origin": root[1]}.get(
-        choice("pivot_v"), 0.0
-    )
-    anchor = np.array(
-        [base_x + read("anchor_x", 0.0), base_y - read("anchor_y", 0.0), read("anchor_z", 0.0)]
-    )
+    anchor = _anchor(params, frame, box, origin)
     position = np.array([read("pos_x", 0.0), -read("pos_y", 0.0), read("pos_z", 0.0)])
     if params.get("move_to_pivot") is True:
         # 選んだ中心が絵の元の中心へ来るように絵ごと動かす（シェーダと同じ） 奥行きも
@@ -397,6 +424,93 @@ def plane_pose(
         )
         pose = step @ pose
     return pose
+
+
+def plane_pivot(
+    placing: Sequence[Effect],
+    frame: int,
+    box: tuple[float, float, float, float] | None = None,
+    mirror: tuple[float, float, float, float] | None = None,
+) -> tuple[float, float, float] | None:
+    """固定の変形のうち 1 つ目（クリップ自身の物）の支点（板の上の点） 変形が無ければ ``None``
+
+    外枠が拡大・回転の中心として見せる点 :func:`plane_pose` と同じ入れ物の分け方で決める
+    """
+    grown = mirror if mirror is not None else box
+    origin = ((box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0) if box is not None else None
+    for effect in placing:
+        if effect.kind == _TRANSFORM:
+            anchor = _anchor(effect.params, frame, grown, origin)
+            return (float(anchor[0]), float(anchor[1]), float(anchor[2]))
+    return None
+
+
+def placed_points(
+    points: Sequence[tuple[float, float, float]],
+    placing: Sequence[Effect],
+    frame: int,
+    box: tuple[float, float, float, float] | None = None,
+    mirror: tuple[float, float, float, float] | None = None,
+    *,
+    facing: str = "standard",
+    view: CameraView | None = None,
+) -> list[np.ndarray]:
+    """板の上の点を空間へ置く 初めの 4 つは板の四隅（向かせるときの中心をここから決める）
+
+    描く側（板の置き場）と外枠（:func:`~sashimono.engine.render.outline.seen_by_camera`）が
+    同じ物を通す 別々に置くと、カメラ制御オプションの向きや固定の変形の支点が枠と絵で食い違い、
+    見えている板の端を押しても選べない所ができる（#653 の CodeRabbit）
+    ``facing`` はカメラ制御オプションの向き 向かせるときは傾き（X 軸と Y 軸）を外して置いてから
+    向きを決める（向かせるには ``view`` が要る）
+    """
+    turned = facing != "standard" and view is not None
+    pose = plane_pose(untilted(placing) if turned else placing, frame, box, mirror)
+    placed = [(pose @ np.array([x, y, z, 1.0]))[:3] for x, y, z in points]
+    if turned and view is not None:
+        centre = np.mean(placed[:4], axis=0)
+        turn = facing_turn(facing, view, centre)
+        placed = [centre + turn @ (point - centre) for point in placed]
+    return placed
+
+
+def untilted(placing: Sequence[Effect]) -> tuple[Effect, ...]:
+    """固定の変形から X 軸と Y 軸の傾きを外した物 カメラの方を向かせるときに使う
+    置き方に入る反転（:func:`~sashimono.engine.camera3d.flat_effects`）はそのまま
+    """
+    flat = AnimatedValue(0.0)
+    return tuple(
+        effect.with_param("rotation_x", flat).with_param("rotation_y", flat)
+        if effect.kind == "transform"
+        else effect
+        for effect in placing
+    )
+
+
+def facing_turn(facing: str, view: CameraView, centre: np.ndarray) -> np.ndarray:
+    """カメラの方を向かせる回転（3x3 列が板の右・下・奥） 画面に平行な板に掛ける
+
+    横方向のみは縦の軸の周りだけで回し、縦横方向のみはカメラの位置の方へ向ける
+    カメラの方を向くは、カメラの画面と平行にする（カメラの傾きにも合わせる）
+    """
+    if facing == "face":
+        right, down, forward = view.basis()
+        return np.stack([right, down, forward], axis=1)
+    offset = centre - np.asarray(view.eye, dtype=np.float64)
+    if facing == "yaw":
+        offset = np.array([offset[0], 0.0, offset[2]])
+    length = float(np.linalg.norm(offset))
+    if length < 1e-9:
+        return np.eye(3)
+    forward = offset / length
+    right = np.cross(np.array([0.0, 1.0, 0.0]), forward)
+    if float(np.linalg.norm(right)) < 1e-9:
+        # 縦横方向のみで真上か真下から見る時は、カメラの向きの組（:meth:`CameraView.basis`）と
+        # 同じく奥を上の代わりにする 向きを決めずに返すと、板が寝たままで真上のカメラには線に
+        # しか映らない（#653 の CodeRabbit） 横方向のみで縦の軸の上に来た時は上で返している
+        right = np.cross(forward, np.array([0.0, 0.0, 1.0]))
+    right /= float(np.linalg.norm(right))
+    down = np.cross(forward, right)
+    return np.stack([right, down, forward], axis=1)
 
 
 def _flip_matrix(

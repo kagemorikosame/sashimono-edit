@@ -18,8 +18,8 @@ from typing import NamedTuple
 import numpy as np
 from OpenGL import GL
 
-from sashimono.core.model import AnimatedValue, Effect
-from sashimono.engine.camera3d import FAR, CameraView, plane_pose
+from sashimono.core.model import Effect
+from sashimono.engine.camera3d import FAR, CameraView, placed_points, plane_pose
 from sashimono.engine.gpu import Compositor, Framebuffer
 from sashimono.engine.gpu.post3d import DEPTH_BLUR_SCALE, SceneFinish, blur_reach
 from sashimono.engine.gpu.scene3d import DepthScene, Mesh, Plane
@@ -200,22 +200,19 @@ class CameraStage:
         buffer = self._capture(layer, box)
         placed_box = screen_box(layer, box, resolution, shrink)
         x0, y0, x1, y1 = placed_box
-        turned = facing != "standard" and view is not None
         turning = pivot if pivot is not None else placed_box
-        # カメラの方を向かせるときは、傾き（X 軸と Y 軸）を外して置いてから向きを決める
-        pose = plane_pose(
-            _untilted(placing) if turned else placing,
+        # 左下・右下・左上・右上（Y 下向きの空間なので下は y1） 置き方は外枠と同じ物を通す
+        # （:func:`~sashimono.engine.camera3d.placed_points`）
+        flat = ((x0, y1, 0.0), (x1, y1, 0.0), (x0, y0, 0.0), (x1, y0, 0.0))
+        points = placed_points(
+            flat,
+            placing,
             frame,
             turning,
             mirror if mirror is not None else turning,
+            facing=facing,
+            view=view,
         )
-        # 左下・右下・左上・右上（Y 下向きの空間なので下は y1）
-        flat = ((x0, y1), (x1, y1), (x0, y0), (x1, y0))
-        points = [pose @ np.array([x, y, 0.0, 1.0]) for x, y in flat]
-        if turned and view is not None:
-            centre = (points[0] + points[3])[:3] / 2.0
-            turn = _facing(facing, view, centre)
-            points = [np.array([*(centre + turn @ (p[:3] - centre)), 1.0]) for p in points]
         corners = tuple((float(p[0]), float(p[1]), float(p[2])) for p in points)
         self._planes.append(
             Plane(
@@ -224,7 +221,11 @@ class CameraStage:
                 order=order,
                 gloss=gloss,
                 cull=cull,
-                mirrored=bool(np.linalg.det(pose[:3, :3]) < 0.0),
+                # 反転を含むかは置き方の向きの符号で見る（向かせる回しと傾きは符号を変えない）
+                mirrored=bool(
+                    np.linalg.det(plane_pose(placing, frame, turning, mirror or turning)[:3, :3])
+                    < 0.0
+                ),
             )
         )
 
@@ -342,40 +343,3 @@ def screen_box(
         (right / scale_x - screen_width / 2.0) / shrink,
         (bottom / scale_y - screen_height / 2.0) / shrink,
     )
-
-
-def _untilted(placing: Sequence[Effect]) -> tuple[Effect, ...]:
-    """固定の変形から X 軸と Y 軸の傾きを外した物 カメラの方を向かせるときに使う
-    置き方に入る反転（:func:`~sashimono.engine.camera3d.flat_effects`）はそのまま
-    """
-    flat = AnimatedValue(0.0)
-    return tuple(
-        effect.with_param("rotation_x", flat).with_param("rotation_y", flat)
-        if effect.kind == "transform"
-        else effect
-        for effect in placing
-    )
-
-
-def _facing(facing: str, view: CameraView, centre: np.ndarray) -> np.ndarray:
-    """カメラの方を向かせる回転（3x3 列が板の右・下・奥） 画面に平行な板に掛ける
-
-    横方向のみは縦の軸の周りだけで回し、縦横方向のみはカメラの位置の方へ向ける
-    カメラの方を向くは、カメラの画面と平行にする（カメラの傾きにも合わせる）
-    """
-    if facing == "face":
-        right, down, forward = view.basis()
-        return np.stack([right, down, forward], axis=1)
-    offset = centre - np.asarray(view.eye, dtype=np.float64)
-    if facing == "yaw":
-        offset = np.array([offset[0], 0.0, offset[2]])
-    length = float(np.linalg.norm(offset))
-    if length < 1e-9:
-        return np.eye(3)
-    forward = offset / length
-    right = np.cross(np.array([0.0, 1.0, 0.0]), forward)
-    if float(np.linalg.norm(right)) < 1e-9:
-        return np.eye(3)
-    right /= float(np.linalg.norm(right))
-    down = np.cross(forward, right)
-    return np.stack([right, down, forward], axis=1)

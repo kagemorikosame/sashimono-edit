@@ -59,6 +59,10 @@ DIFFUSE = 0.965
 
 #: 減衰の距離の目安（画素） 減衰 d で、距離 102400 / d² のときに光が半分になる
 _DECAY_SCALE = 102400.0
+#: 減衰の欄の上限（:func:`sashimono.effects.space._decay` の範囲） 二乗する前にここへ収める
+#: 保存した作品の値はそのまま入るので、有限でも大きな値（1e200 など）を二乗すると
+#: ``OverflowError`` でカメラの描画ごと落ちる（#653 の CodeRabbit）
+_DECAY_LIMIT = 100.0
 
 #: 材質設定を置かない面の光沢度
 _DEFAULT_GLOSS = 70.0
@@ -172,7 +176,7 @@ def _light(effect: Effect, frame: int) -> Light:
         strength=strength,
         position=position,
         towards=towards,
-        decay=max(read("decay", 0.0), 0.0) ** 2 / _DECAY_SCALE,
+        decay=min(max(read("decay", 0.0), 0.0), _DECAY_LIMIT) ** 2 / _DECAY_SCALE,
         cone_inner=inner,
         cone_outer=outer,
         shadow=shadow,
@@ -190,7 +194,9 @@ def scene_lighting(effects: Sequence[Effect], frame: int) -> Lighting | None:
             continue
         if effect.kind == AMBIENT_LIGHT:
             strength = min(max(_number(effect.params, "brightness", frame, 50.0), 0.0), 100.0)
-            ambient.append(tuple(c * strength / 100.0 for c in _color(effect.params)))  # type: ignore[arg-type]
+            red, green, blue = _color(effect.params)
+            share = strength / 100.0
+            ambient.append((red * share, green * share, blue * share))
         elif effect.kind in _KIND and len(lights) < MAX_LIGHTS:
             lights.append(_light(effect, frame))
     if not lights and not ambient:

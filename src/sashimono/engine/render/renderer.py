@@ -2441,7 +2441,21 @@ class FrameRenderer:
                 below_clip = grouped(below_clip, below_groups, frame)
             shape = self._capture(below_track, below_clip, frame, rate, depth)
             self._paint(layer, lambda: self._draw_clipped(target, clip, frame, rate, depth, shape))
-            stage.add(layer, (), 0, resolution, order)
+            # 材質設定とカメラ制御オプションは切り抜く側の物も板へ渡す 渡さないと光沢度は既定の 70、
+            # 向きは標準、裏面も描くままになり、置いた設定が効かない（#653 の CodeRabbit）
+            own = frame - shot.clip.timeline_start
+            facing, cull = plane_option(shot.clip.effects, own)
+            stage.add(
+                layer,
+                (),
+                0,
+                resolution,
+                order,
+                view=view,
+                facing=facing,
+                cull=cull,
+                gloss=gloss_of(shot.clip.effects, own),
+            )
             self._drawn.append((target, clip))
             return
         if not shot.members and solid_kind(clip) is not None:
