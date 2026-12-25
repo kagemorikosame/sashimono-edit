@@ -1257,6 +1257,11 @@ class PreviewWidget(QOpenGLWidget):
             if track.locked:
                 # ロック中は掴めない 掴む所を出すと動かせるように見える
                 return
+            if outline.pivot is None:
+                # 支点を写せない（カメラの後ろ）と拡大も回転も軸が決まらない 掴む所は出さず、
+                # 外枠だけを残す（#653 の CodeRabbit）
+                self._paint_guides(painter)
+                return
             knob = rotation_knob(self._widget_corners(outline), KNOB_LENGTH)
             if knob is not None:
                 painter.setPen(QPen(color, 1))
@@ -1419,6 +1424,9 @@ class PreviewWidget(QOpenGLWidget):
         hit, track, clip, outline = found
         if track.locked:
             return
+        if outline.pivot is None and hit.grip is not Grip.MOVE:
+            # 支点を写せないと拡大と回転の軸が無い 動かすのは支点が要らないので残す
+            return
         self._begin_drag(
             _Drag(
                 hit=hit,
@@ -1428,7 +1436,7 @@ class PreviewWidget(QOpenGLWidget):
                 last=self.to_canvas(position),
                 start=start_values(clip, self._frame - clip.timeline_start),
                 corners=outline.corners,
-                pivot=outline.pivot,
+                pivot=outline.pivot if outline.pivot is not None else outline.corners[0],
                 frame=self._frame,
             )
         )

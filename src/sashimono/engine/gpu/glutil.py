@@ -435,7 +435,10 @@ class Framebuffer:
         GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
 
     def resize(self, width: int, height: int) -> None:
-        if (max(1, width), max(1, height)) == (self.width, self.height):
+        # 同じ大きさでも、作り直しに失敗して資源が無い（``handle`` が 0）なら作り直す 大きさだけで
+        # 省くと、失敗した後に同じ大きさで頼まれるたびに、作れていない物を使い回して黙って描かない
+        # （仕上げの写しとブルームの置き場 #653 の CodeRabbit）
+        if (max(1, width), max(1, height)) == (self.width, self.height) and self.handle:
             return
         self.release()
         self.width, self.height = max(1, width), max(1, height)

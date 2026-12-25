@@ -114,6 +114,17 @@ def test_the_pivot_is_the_one_of_the_fixed_transform() -> None:
     assert seen.pivot == pytest.approx((370.0, 180.0), abs=1e-6)
 
 
+def test_a_pivot_behind_the_camera_keeps_the_outline() -> None:
+    # 既定のカメラで固定の変形の中心 Z だけを -2000 にした 変形は恒等なので板は Z 0 に見えたまま
+    # 支点だけがカメラの後ろへ回る 支点を写せないのを理由に外枠ごと無くすと、板は見えているのに
+    # 選べない 外枠は残し、支点だけを無しにする（#653 の CodeRabbit）
+    seen = seen_by_camera(_FLAT, _placing(anchor_z=-2000.0), 0, _view(), (640, 360))
+    assert seen is not None
+    for got, want in zip(seen.corners, _FLAT.corners, strict=True):
+        assert got == pytest.approx(want, abs=1e-6)
+    assert seen.pivot is None
+
+
 def test_a_plane_facing_the_camera_drops_its_tilt() -> None:
     # 描く側はカメラの方を向かせるとき傾きを外す 壊れると、外枠だけ 60 度傾いたまま細く出て、
     # 見えている板の端を押しても選べない（#653 の CodeRabbit）

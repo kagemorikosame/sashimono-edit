@@ -199,6 +199,7 @@ from sashimono.core.io.pre_upgrade import (
 )
 from sashimono.core.io.recovery import (
     MadeBackup,
+    Take,
     TrimItem,
     backup_with_shelf,
     restore_unplaced,
@@ -3964,7 +3965,7 @@ class MainWindow(QMainWindow):
         return self._back_up_before(
             path,
             None,
-            take=lambda destination: snapshot_of(path, approved, destination),
+            take=lambda into: snapshot_of(path, approved, None, into=into),
             most=0,
             backed=backed,
         )
@@ -3975,7 +3976,7 @@ class MainWindow(QMainWindow):
         source: Path | None,
         *,
         copied: CopiedOut | None = None,
-        take: Callable[[Path], CopiedOut] | None = None,
+        take: Take | None = None,
         most: int | None = 1,
         backed: list[MadeBackup] | None = None,
     ) -> str:
@@ -4003,7 +4004,7 @@ class MainWindow(QMainWindow):
         source: Path | None = None,
         *,
         copied: CopiedOut | None = None,
-        take: Callable[[Path], CopiedOut] | None = None,
+        take: Take | None = None,
         most: int | None = 1,
         backed: list[MadeBackup] | None = None,
     ) -> str:
