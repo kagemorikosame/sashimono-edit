@@ -374,12 +374,21 @@ void main() {
 _BLUR = _shader("""
 uniform float radius;
 uniform bool fixed_size;
+uniform float aspect;
 
 void main() {
     // 横と縦に分けて畳む 1 回で 2 次元のカーネルを回すと、計算量が半径の 2 乗になる
     vec2 direction = u_pass == 0 ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+    // 縦横比（AviUtl の ぼかし の 縦横比） 正で縦を、負で横を弱める 100 で横だけ・-100 で
+    // 縦だけをぼかす（本体の リール回転(シーンチェンジ) の向きの合い方で確かめた #593）
+    float share = clamp(aspect / 100.0, -1.0, 1.0);
+    float span = radius * (u_pass == 0 ? 1.0 - max(-share, 0.0) : 1.0 - max(share, 0.0));
+    if (span <= 0.0) {
+        frag_color = texture(u_texture, v_uv);
+        return;
+    }
     if (!fixed_size) {
-        frag_color = blur1d(u_texture, v_uv, direction, radius);
+        frag_color = blur1d(u_texture, v_uv, direction, span);
         return;
     }
     // 大きさを変えない（AviUtl の サイズ固定） 絵の置かれた範囲の外は読まずに端の画素を
@@ -392,10 +401,10 @@ void main() {
         frag_color = texture(u_texture, v_uv);
         return;
     }
-    float sigma = max(radius * 0.5, 0.5);
+    float sigma = max(span * 0.5, 0.5);
     vec4 sum = premul(texture(u_texture, v_uv));
     float total = 1.0;
-    int taps = int(min(radius, 96.0));
+    int taps = int(min(span, 96.0));
     for (int i = 1; i <= taps; ++i) {
         float offset = float(i);
         float w = exp(-0.5 * offset * offset / (sigma * sigma));
@@ -1208,17 +1217,41 @@ _FILL = _shader("""
 uniform vec4 color;
 uniform float amount;
 uniform bool keep_luma;
+// 効き方 0 が標準 1 が AviUtl2 と同じ（:data:`FILL_MANNERS` の並び）
+uniform int manner;
+
+// AviUtl の 単色化 の明るさ（BT.601 の Y）
+const vec3 LUMA_601 = vec3(0.299, 0.587, 0.114);
+
+vec3 fill_srgb(vec3 c) {
+    c = clamp(c, 0.0, 1.0);
+    return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+}
+vec3 fill_linear(vec3 c) {
+    return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
+}
 
 void main() {
     // 形はそのままに、色だけを塗る 不透明度に触ると輪郭の外まで色が出る
     vec4 base = texture(u_texture, v_uv);
     vec3 paint = color.rgb;
+    float mixing = clamp(amount * 0.01, 0.0, 1.0) * color.a;
+    if (keep_luma && manner == 1) {
+        // AviUtl2 の 輝度を保持する は符号化した値（sRGB）で、塗る色の 3 つに同じ量を足して
+        // BT.601 の Y を元の絵の Y にそろえ、0〜1 で切る（#593 灰色の階調に 6 色を掛けさせて
+        // 測った 赤なら黒で (179,0,0)・白で (255,179,179)） リニアの光で Rec.709 の明るさを
+        // そろえると、本体の 図形で隠す の白い図形が白に近い淡い色になった
+        vec3 under = fill_srgb(base.rgb);
+        vec3 tint = fill_srgb(paint);
+        vec3 kept = clamp(tint + vec3(dot(under, LUMA_601) - dot(tint, LUMA_601)), 0.0, 1.0);
+        frag_color = vec4(fill_linear(mix(under, kept, mixing)), base.a);
+        return;
+    }
     if (keep_luma) {
         // 塗る色の明るさを元の絵の明るさへそろえる（AviUtl の 単色化 の 輝度を保持する）
         // そろえないと、下の絵を透かして色を付けるアクリル矩形が一色の板になる
         paint = max(paint + vec3(dot(base.rgb, LUMA) - dot(paint, LUMA)), 0.0);
     }
-    float mixing = clamp(amount * 0.01, 0.0, 1.0) * color.a;
     frag_color = vec4(mix(base.rgb, paint, mixing), base.a);
 }
 """)
@@ -1264,6 +1297,13 @@ void main() {
     frag_color = vec4(color.rgb, color.a * keep);
 }
 """)
+
+
+#: 単色塗りの効き方 番号をシェーダへ渡すので、足すときは後ろへ
+FILL_MANNERS: tuple[tuple[str, str], ...] = (
+    ("native", tr_later("標準")),
+    ("aviutl", tr_later("AviUtl2 と同じ")),
+)
 
 
 #: AviUtl2 の効き方だけが使う欄 標準の効き方では設定パネルに出さない
@@ -1327,6 +1367,8 @@ def register_builtin_effects() -> None:
             parameters=(
                 TrackSpec("radius", tr_later("範囲"), 0, 96, 8, unit="px"),
                 CheckSpec("fixed_size", tr_later("大きさを変えない"), False),
+                # 既定の 0 は今までどおり縦横を同じだけぼかす 古い作品は欄が無くても同じ見た目
+                TrackSpec("aspect", tr_later("縦横比"), -100, 100, 0, unit="%"),
             ),
             fragment_shader=_BLUR,
             passes=2,
@@ -1578,6 +1620,10 @@ def register_builtin_effects() -> None:
                 ColorSpec("color", tr_later("色"), (1.0, 1.0, 1.0, 1.0)),
                 TrackSpec("amount", tr_later("強さ"), 0, 100, 100, unit="%"),
                 CheckSpec("keep_luma", tr_later("明るさを保つ"), False),
+                # 明るさを保つ ときの明るさのそろえ方（#593） 既定の 標準 は今までの見た目
+                # （リニアの光で Rec.709 の明るさをそろえる）のまま AviUtl の読み込みだけが
+                # AviUtl2 と同じ を選ぶ 古い作品は欄が無くても同じ見た目に開く
+                SelectSpec("manner", tr_later("効き方"), FILL_MANNERS, "native"),
             ),
             fragment_shader=_FILL,
         )

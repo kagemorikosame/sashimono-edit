@@ -214,13 +214,28 @@ class TestDepth:
         self, gl_context: OffscreenGLContext, catalog: ScriptCatalog
     ) -> None:
         # 遠近が無いと、X 軸で倒しても上下の幅が同じ長方形のまま縮むだけになる
+        # obj.rx が正なら上が手前へ来て広がる（AviUtl2 の 起き上がる(シーンチェンジ) の書き出しで
+        # 確かめた向き #593 逆だと板が反対へ倒れる）
         del catalog
         image = render(build("aviutl:試験.anm:傾き", size=160.0, track0=60), gl_context)
         _, _, top, bottom = bounds(image)
         bright = image[..., :3].max(axis=2) > 100
         top_width = int(bright[top + 1].sum())
         bottom_width = int(bright[bottom - 1].sum())
-        assert top_width < bottom_width
+        assert top_width > bottom_width
+
+    def test_a_board_turned_about_y_has_its_right_edge_near(
+        self, gl_context: OffscreenGLContext, catalog: ScriptCatalog
+    ) -> None:
+        # obj.ry が正なら右の縁が手前へ来て縦に長くなる（#593 AviUtl2 に obj.ry=40 の板を
+        # 描かせて確かめた 逆だと利用者の台本の板が反対へ向く）
+        del catalog
+        image = render(build("aviutl:試験.anm:傾き", size=160.0, track1=40), gl_context)
+        left, right, _, _ = bounds(image)
+        bright = image[..., :3].max(axis=2) > 100
+        left_height = int(bright[:, left + 1].sum())
+        right_height = int(bright[:, right - 1].sum())
+        assert right_height > left_height
 
     def test_depth_shrinks_the_object(
         self, gl_context: OffscreenGLContext, catalog: ScriptCatalog

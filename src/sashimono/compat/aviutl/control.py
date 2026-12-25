@@ -301,6 +301,10 @@ def _color(body: str, named: str | None) -> ParameterSpec:
     parts = _split(body)
     label = parts[0] if parts else "色"
     value = parts[1] if len(parts) > 1 else ""
+    if value == "nil":
+        # 初期値が nil の色は「指定なし」を持てる色にする（#593） 白にすると、nil と比べて
+        # 色を自分で決めるスクリプト（本体の 図形で隠す）が、全部白で描く
+        return ColorSpec(named or "color", label or "色", (1.0, 1.0, 1.0, 0.0), optional=True)
     return ColorSpec(named or "color", label or "色", _color_value(value, (1.0, 1.0, 1.0, 1.0)))
 
 
@@ -502,6 +506,8 @@ def lua_value(spec: ParameterSpec, value: object) -> object:
     ``color / 65536`` のような計算でいきなり落ちる AviUtl では色は
     ``0xRRGGBB`` の数値、選択肢は番号、チェックは真偽値
     """
+    if isinstance(spec, ColorSpec) and spec.is_unset(value):
+        return None
     if isinstance(spec, ColorSpec) and isinstance(value, tuple):
         red, green, blue = (int(min(max(float(part), 0.0), 1.0) * 255) for part in value[:3])
         return (red << 16) | (green << 8) | blue

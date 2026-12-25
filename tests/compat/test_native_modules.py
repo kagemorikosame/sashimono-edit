@@ -579,18 +579,23 @@ class TestKeepingTheRuntime:
 
     def test_dll_tables_stay_and_lua_sources_go_on_reset(self, tmp_path: Path) -> None:
         # 手放してはいけないのは DLL の関数の表だけ ほかの控えと印は捨てて読み直させる
+        # DLL かは読んだ時に DLL として読んだか（dll_keys）で決め、今のファイルの頭は見ない
         from sashimono.compat.aviutl.runtime import _keeps_dll_table
 
         dll = tmp_path / "本物.mod2"
         dll.write_bytes(b"MZ" + bytes(62))
         lua = tmp_path / "ソース.mod2"
         lua.write_text("return {}", "utf-8")
-        assert _keeps_dll_table(("mod2", dll.resolve(), True))
-        assert _keeps_dll_table(("aux2", tmp_path / "x.aux2", "名前"))
-        assert not _keeps_dll_table(("mod2", lua.resolve(), True))
-        assert not _keeps_dll_table(("lua", lua.resolve()))
-        assert not _keeps_dll_table(("missing", None, "名前"))
-        assert not _keeps_dll_table(("unsearched", None, "名前"))
+        read_as_dll = {("mod2", dll.resolve(), True)}
+        assert _keeps_dll_table(("mod2", dll.resolve(), True), read_as_dll)
+        assert _keeps_dll_table(("aux2", tmp_path / "x.aux2", "名前"), read_as_dll)
+        assert not _keeps_dll_table(("mod2", lua.resolve(), True), read_as_dll)
+        # Lua として読んだ後で DLL の頭へ書き換えても、Lua の表は残さない
+        lua.write_bytes(b"MZ" + bytes(62))
+        assert not _keeps_dll_table(("mod2", lua.resolve(), True), read_as_dll)
+        assert not _keeps_dll_table(("lua", lua.resolve()), read_as_dll)
+        assert not _keeps_dll_table(("missing", None, "名前"), read_as_dll)
+        assert not _keeps_dll_table(("unsearched", None, "名前"), read_as_dll)
 
     def test_a_plain_runtime_is_not_kept_for_reuse(self, tmp_path: Path) -> None:
         # DLL を読まないランタイムは手放せる 取っておくと、使わない Lua が残り続ける
@@ -610,3 +615,24 @@ class TestKeepingTheRuntime:
         runtime = LuaScriptRuntime(instruction_limit=200_000)
         runtime.run("x = 1", _state())
         assert runtime not in runtime_module._PINNED_RUNTIMES
+
+
+class TestNinthReview:
+    """#646 の 9 回目のレビュー 直す前の作りで落ちることを確かめた"""
+
+    def test_a_dll_that_could_not_be_read_is_not_kept_as_a_dll_table(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、読めなかった（None の）表まで DLL の表として残り、写しへ切り替えた後も
+        # 読み直さずに nil を返し続ける
+        _pe(tmp_path / "板.mod2", 0x8664)
+
+        def refused(_path: Path) -> Any:
+            raise NativeModuleError("読めない")
+
+        monkeypatch.setattr(native, "load", refused)
+        runtime = LuaScriptRuntime(instruction_limit=200_000)
+        runtime.set_roots((tmp_path,))
+        runtime.run('m = obj.module("板")', _state())
+        assert runtime._lua.globals()["m"] is None
+        assert not runtime._dll_keys

@@ -610,6 +610,15 @@
     "Windows だけの機能 AviUtl2 の DLL とプラグインは Windows 用なので、この OS では読まない 読もうとしたスクリプトは互換性レポートに残る": "Windows-only feature. AviUtl2 DLLs and plugins are built for Windows, so they are not loaded on this OS. Scripts that try to load them are listed in the compatibility report.",
     "プレビューのドラッグでカメラ制御を回す・寄せる": "Orbit and dolly camera controls by dragging in the preview",
     "カメラ制御を選んでいる間、プレビューを左右・上下にドラッグすると目標の周りを回り、Shift を押しながら上下にドラッグすると目標へ寄る・離れる その間はプレビューを押して別のクリップを選べないので、タイムラインで選ぶ": "While a camera control is selected, drag left/right or up/down in the preview to orbit around the target, and drag up/down with Shift to move toward or away from it. Other clips cannot be selected by clicking the preview meanwhile, so select them in the timeline.",
+    ".aup2 の場面切り替えのうち、AviUtl2 本体のシーンチェンジ（ドア・ページめくり など）を本体の script.scn2 から読んで同じ見た目で走らせる 切ると真ん中で入れ替える 読むのは手元の本体だけで、Sashimono には入っていない": "Runs the scene changes built into AviUtl2 (Door, Page Turn and so on) used in .aup2 transitions by reading script.scn2 from your AviUtl2, so they look the same. When off, the scenes switch in the middle. Only your own copy of AviUtl2 is read; Sashimono does not include it.",
+    "AviUtl2 本体のシーンチェンジの台本を読む": "Read the scene change scripts built into AviUtl2",
+    "AviUtl2 本体のフォルダ": "AviUtl2 folder",
+    "aviutl2.exe と script.scn2 のあるフォルダ 空なら環境変数 AVIUTL2_EXE と .aup2 の関連付けから探す\nLinux と macOS には関連付けが無い Windows の AviUtl2 のフォルダを丸ごと写し、ここで選ぶと本体のシーンチェンジを読める": "The folder holding aviutl2.exe and script.scn2. When empty, it is found from the AVIUTL2_EXE environment variable and the .aup2 file association.\nLinux and macOS have no association. Copy the whole AviUtl2 folder from Windows and choose it here to read the built-in scene changes.",
+    "関連付けから探す（{folder}）": "Find from the file association ({folder})",
+    "関連付けから探す（見つからない）": "Find from the file association (not found)",
+    "AviUtl2 本体のシーンチェンジを {count} 本読みました すでに読み込んだ .aup2 の場面切り替えは、読み込み直すと本体の台本で描きます": "Read {count} AviUtl2 built-in scene changes. Transitions in .aup2 files imported earlier use them after you import those files again.",
+    "置いた AviUtl スクリプトのピクセルシェーダを GPU で走らせる": "Run pixel shaders of installed AviUtl scripts on the GPU",
+    "スクリプトの obj.pixelshader を GPU で描く 重いシェーダは描き終わるまでプレビューと書き出しが止まり、途中で止められない 切っているとシェーダの所を飛ばして描く 本体のシーンチェンジはいつも走らせる": "Draws obj.pixelshader in scripts on the GPU. A heavy shader stops the preview and export until it finishes, and it cannot be interrupted. When off, the shader step is skipped. AviUtl2 built-in scene changes always run.",
     "プレビューでは雨を軽く描く": "Draw rain lightly in the preview",
     "拡散の大きい長い雨は、指定の角のまま描くと 1 枚に数秒かかり、プレビューが固まる\n入れると描く回数に上限を置き、越える分は拡散を狭めて軽く描く\n書き出しはいつも指定の拡散のまま描くので、プレビューと書き出しで見た目が違うことがある\n切るとプレビューも指定の拡散のまま描く（重い雨ではプレビューが遅くなる）": "Long rain with a wide spread can take seconds per frame when drawn at the exact angle, freezing the preview\nWhen on, the number of drawing passes is capped and the spread is narrowed beyond that\nExport always keeps the exact spread, so the preview and the export can look different\nWhen off, the preview also keeps the exact spread (heavy rain makes the preview slow)"
   }

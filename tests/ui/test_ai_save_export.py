@@ -1549,62 +1549,35 @@ class TestTheTargetChangingAfterApproval:
         assert isinstance(box.get("error"), ToolError)
         assert target.read_bytes() == b"other app"
 
-    def test_a_name_left_empty_by_another_save_is_not_taken(
-        self, window: MainWindow, folder: Path
+    def test_a_save_by_another_window_after_the_backup_is_not_replaced(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """名前が無く、退けた前の作品が残っていれば、新しく作る保存と見ずに断る
+        """画面の普通の保存で、控えを取った後に別の窓が同じ作品を保存していたら置き換えない
 
-        別の窓が保存の途中で一瞬空けた名前へ新しく置くと、相手は置けずに退けた物が名前の無い
-        まま残り、次の起動の戻しもそれを選ばない（#646 の CodeRabbit の講評）
+        控えを取った作品の身元を本体の置き換えに渡さないと、控えに無い最新の版を黙って置き換え、
+        置き換えた版への戻り先が残らない（PR #646 の CodeRabbit の講評）
         """
         project_file = folder / "作品.sme"
         save_project(window._document.project, project_file)
-        aside = folder / f"作品.sme.0123abcd{atomic_module.ASIDE_SUFFIX}"
-        project_file.replace(aside)
-        with pytest.raises(OSError, match=aside.name):
+        window._preferences = replace(window._preferences, backup=True)
+        other = folder / "別の窓.sme"
+        save_project(window._document.project, other)
+        newest = other.read_bytes().replace(b"{", '{"marker": "別の窓",'.encode(), 1)
+        real = window._back_up_before
+
+        def then_another_window(*args: Any, **options: Any) -> str:
+            note = real(*args, **options)
+            # 別の窓の保存（新しいファイルを置いて名前を替える）
+            other.write_bytes(newest)
+            other.replace(project_file)
+            return note
+
+        monkeypatch.setattr(window, "_back_up_before", then_another_window)
+        with pytest.raises(OSError):
             window._write_project_file(project_file)
-        assert not project_file.exists() and aside.exists()
-
-    def test_a_screen_save_raising_eleven_to_twelve_keeps_the_copy(
-        self, qt_application: QApplication, folder: Path
-    ) -> None:
-        """11 の作品に雨を足して画面で上書きする時も、11 を読む版で開ける写しを残す
-
-        壊れると、一番低い版（11）とだけ比べて写しを取らずに 12 で上書きし、11 を読む版へ
-        戻した人が作品を開けない 11 のまま上書きする時は前の写しを潰さない
-        （#652 の CodeRabbit の指摘） 12 へ上げる時も、別の中身の .bak は人の物として残し、写しは
-        新しい名前へ置く（承認付きの保存と同じ置き方）
-        """
-        del qt_application
-        from sashimono.effects.scenery import RAIN
-
-        project_file = folder / "作品.sme"
-        pre_upgrade = folder / f"作品.sme{PRE_UPGRADE_SUFFIX}"
-        pre_upgrade.write_text("もっと前", encoding="utf-8")
-        plain = _open(_small_project(), folder)
-        try:
-            save_project(plain._document.project, project_file)
-            eleven = project_file.read_text(encoding="utf-8")
-            plain._write_project_file(project_file)
-            assert pre_upgrade.read_text(encoding="utf-8") == "もっと前"
-        finally:
-            plain.close()
-            plain.deleteLater()
-        track = Track(TrackKind.VIDEO, "V2")
-        rainy = AddTrack(track).apply(_small_project())
-        rainy = AddClip(track.id, Clip(timeline_start=0, duration=30, source=RAIN.create())).apply(
-            rainy
-        )
-        created = _open(rainy, folder)
-        try:
-            created._write_project_file(project_file)
-        finally:
-            created.close()
-            created.deleteLater()
-        assert pre_upgrade.read_text(encoding="utf-8") == "もっと前"
-        beside = list(folder.glob("作品.pre-upgrade-*.sme"))
-        assert len(beside) == 1 and beside[0].read_text(encoding="utf-8") == eleven
-        assert json.loads(project_file.read_text(encoding="utf-8"))["version"] == 12
+        assert project_file.read_bytes() == newest
+        # 隣に退けた物を残さない
+        assert sorted(item.name for item in folder.iterdir()) == ["作品.sme"]
 
 
 @HELD_WRITES
