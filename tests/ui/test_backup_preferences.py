@@ -338,6 +338,49 @@ class TestTheBackups:
         finally:
             created.close()
 
+    def test_a_refused_save_keeps_the_old_generations(
+        self, qt_application: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、本体を置けなかった画面の保存のために古い世代を消し（入れ替えの 1 本）、
+        # 過去の戻り先だけを失う 置けた保存では今まで通り世代を入れ替える
+        del qt_application
+        root = tmp_path / "退避" / STATE_SUBFOLDER
+        created = _window(Preferences(state_folder=_setting(root), backup_generations=2))
+        try:
+            created._path = tmp_path / "本編.sme"
+            for number in range(3):
+                created.execute(RenameProject(f"{number} 回目"))
+                assert created.save_project()
+            before = sorted(backup_folder(created._path, root).iterdir())
+            assert len(before) == 2
+
+            def refused(*_args: object, **_options: object) -> None:
+                raise PermissionError("置けない")
+
+            created.execute(RenameProject("断られる回"))
+            warned: list[object] = []
+            with monkeypatch.context() as patched:
+                patched.setattr(main_window, "save_project", refused)
+                for name in ("warning", "critical"):
+                    patched.setattr(QMessageBox, name, lambda *args, **_k: warned.append(args))
+                assert not created.save_project()
+            assert warned
+            # 古い世代は消さない（置く前に書き切った今の本体の控えは残る）
+            refused_left = sorted(backup_folder(created._path, root).iterdir())
+            assert set(before) <= set(refused_left) and len(refused_left) == 3
+            # 置けた保存は、控えを足した時に、上限を超えた一番古い控えを 1 本だけ入れ替える 断られた
+            # 保存と同じ中身のままだと、その時の控えを使い回して足さないので入れ替えない（#652）
+            # 控えるのは置き換える前の作品なので、置き場の作品の中身を変えてから保存する
+            on_disk = created._path.read_text(encoding="utf-8")
+            created._path.write_text(on_disk + "\n", encoding="utf-8")
+            assert created.save_project()
+            after = sorted(backup_folder(created._path, root).iterdir())
+            added = set(after) - set(refused_left)
+            assert len(added) == 1
+            assert set(after) == {before[1], refused_left[-1], *added}
+        finally:
+            created.close()
+
     def test_turning_them_off_makes_none(
         self, qt_application: QApplication, tmp_path: Path
     ) -> None:

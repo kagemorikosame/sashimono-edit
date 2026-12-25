@@ -145,7 +145,8 @@ def _visual_track(track: Track) -> Track:
 
     **外すのはこれだけ** トラック全体のフィルタ（:attr:`Track.effects`）は
     いまのレンダラが読んでいないが、比べる側に残す 読むようになったときに、
-    黙って古い絵が出る形にはしない
+    黙って古い絵が出る形にはしない 読むようにするときは、書き出しの写しに入れる台本を数える
+    :func:`~sashimono.engine.package.plan.drawn_script_kinds` も合わせて数える（今は数えない）
     """
     return replace(track, clips=(), name="", locked=False, height=0, volume_db=0.0, pan=0.0)
 

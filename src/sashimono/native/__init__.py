@@ -99,6 +99,38 @@ def limiter_reduction(wanted: np.ndarray, out: np.ndarray, decay: float) -> None
     _ext.limiter_reduction(wanted, out, decay)
 
 
+def raster_image(
+    buffer: np.ndarray, picture: np.ndarray, left: int, top: int, alpha: float
+) -> None:
+    """絵を等倍で ``(left, top)`` から「通常」で重ねる
+
+    :func:`sashimono.compat.aviutl.raster.draw_image` の「通常」の中身
+    どちらも（高さ, 幅, 4）の uint8 で、C の並びで連続している ``buffer`` はその場で書き換える
+    """
+    with _loading():
+        import sashimono.native._ext as _ext
+    _ext.raster_image(buffer, picture, left, top, alpha)
+
+
+def raster_triangle(
+    buffer: np.ndarray,
+    points: tuple[tuple[float, float], ...],
+    alpha: float,
+    *,
+    texture: np.ndarray | None = None,
+    uvs: tuple[tuple[float, float], ...] | None = None,
+    colors: tuple[tuple[float, float, float, float], ...] | None = None,
+) -> None:
+    """仮想バッファへ三角形を「通常」で重ねる（:func:`sashimono.compat.aviutl.raster.draw_triangle`）
+
+    ``buffer`` と ``texture`` は（高さ, 幅, 4）の uint8 で、C の並びで連続している
+    ``buffer`` はその場で書き換える
+    """
+    with _loading():
+        import sashimono.native._ext as _ext
+    _ext.raster_triangle(buffer, points, alpha, texture=texture, uvs=uvs, colors=colors)
+
+
 def memory_usage() -> tuple[int, int] | None:
     """このプロセスの（載っている分, 自分だけの分）のバイト 測れなければ ``None``
 

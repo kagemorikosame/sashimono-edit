@@ -39,21 +39,23 @@ _NEAREST = 1.0
 def rotate(
     point: tuple[float, float, float], rx: float, ry: float, rz: float
 ) -> tuple[float, float, float]:
-    """点を X → Y → Z の順に回す 角度は度
+    """点を Z → Y → X の順に回す 角度は度
 
     向きは画面の見え方で決めてある Z は時計回りが正（平面の回転と同じ）、
     X は正で上端が奥へ倒れ、Y は正で右端が奥へ倒れる
+    順は AviUtl2 に ``obj.rx=30 obj.ry=30 obj.rz=30`` の板を描かせて、6 通りの順と比べて決めた
+    （#593 Z → Y → X だけが画素の差 0.1 X → Y → Z は 8.3） 1 軸だけなら順は効かない
     """
     x, y, z = point
-    if rx:
-        c, s = math.cos(math.radians(rx)), math.sin(math.radians(rx))
-        y, z = y * c + z * s, -y * s + z * c
-    if ry:
-        c, s = math.cos(math.radians(ry)), math.sin(math.radians(ry))
-        x, z = x * c - z * s, x * s + z * c
     if rz:
         c, s = math.cos(math.radians(rz)), math.sin(math.radians(rz))
         x, y = x * c - y * s, x * s + y * c
+    if ry:
+        c, s = math.cos(math.radians(ry)), math.sin(math.radians(ry))
+        x, z = x * c - z * s, x * s + z * c
+    if rx:
+        c, s = math.cos(math.radians(rx)), math.sin(math.radians(rx))
+        y, z = y * c + z * s, -y * s + z * c
     return x, y, z
 
 

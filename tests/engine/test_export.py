@@ -230,6 +230,135 @@ class TestExport:
         assert (stream.width, stream.height) == (320, 240)
         assert stream.frame_rate == FrameRate(30)
 
+    def test_a_script_change_during_export_draws_the_first_scripts(
+        self, monkeypatch: pytest.MonkeyPatch, ready_project: Project, tmp_path: Path
+    ) -> None:
+        # 壊れると、書き出しの途中で作品が使う台本が書き換わった所から新しい本文で描き、
+        # 前と後の台本で描いたコマが混ざる 始めに取った写しで描けば、終わりに比べて断らなくても
+        # 最初の本文のまま書き上がる
+        from sashimono.compat.aviutl.runtime import LuaScriptRuntime
+
+        used = _with_script(ready_project, monkeypatch, "obj.draw()\n")
+        _swap_scripts_while_drawing(monkeypatch, "obj.alpha = 0.5\nobj.draw()\n")
+        ran: list[str] = []
+        original = LuaScriptRuntime.run
+
+        def spy(self: LuaScriptRuntime, source: str, *args: Any, **kwargs: Any) -> Any:
+            ran.append(source)
+            return original(self, source, *args, **kwargs)
+
+        monkeypatch.setattr(LuaScriptRuntime, "run", spy)
+        output = tmp_path / "out.mp4"
+        export_project(used, ExportSettings(path=output, frame_range=(0, 3)))
+        assert output.exists()
+        assert len(ran) >= 2
+        assert {source.strip() for source in ran} == {"obj.draw()"}
+
+    def test_a_script_changed_after_the_preview_is_refused_at_the_start(
+        self, monkeypatch: pytest.MonkeyPatch, ready_project: Project, tmp_path: Path
+    ) -> None:
+        # 壊れると、プレビューで確かめた後に台本が入れ替わっても、確かめていない絵を書き出す
+        # 比べるのは始めの 1 回だけで、GL を作る前に断る
+        from sashimono.compat.aviutl.catalog import script_catalog
+        from sashimono.compat.aviutl.snapshot import note_run
+
+        used = _with_script(ready_project, monkeypatch, "obj.draw()\n")
+        entry = script_catalog().get(_SCRIPT_KIND)
+        assert entry is not None
+        note_run(_SCRIPT_KIND, entry)
+        script_catalog().add_text(_SCRIPT_KIND, "obj.alpha = 0.5\nobj.draw()\n")
+        made: list[object] = []
+        monkeypatch.setattr(exporter, "OffscreenGLContext", lambda *_args: made.append(1))
+        output = tmp_path / "out.mp4"
+        with pytest.raises(exporter.ExportError, match="プレビューで確かめた後"):
+            export_project(used, ExportSettings(path=output, frame_range=(0, 3)))
+        assert not output.exists()
+        assert made == []
+
+    def test_a_changed_script_drawn_while_exporting_stops_the_export(
+        self, monkeypatch: pytest.MonkeyPatch, ready_project: Project, tmp_path: Path
+    ) -> None:
+        # 壊れると、始めに数えなかった所（切り替えの前の場面・残像）でプレビューの後に書き換わった
+        # 台本を描いても、そのまま書き上げる 描く側が走らせる所で断り、中止の文にしない
+        from sashimono.compat.aviutl.catalog import script_catalog
+        from sashimono.compat.aviutl.snapshot import note_run, take_snapshot
+
+        used = _with_script(ready_project, monkeypatch, "obj.draw()\n")
+        entry = script_catalog().get(_SCRIPT_KIND)
+        assert entry is not None
+        note_run(_SCRIPT_KIND, entry)
+        script_catalog().add_text(_SCRIPT_KIND, "obj.alpha = 0.5\nobj.draw()\n")
+        # 始めに比べる所を通った写し（範囲で数えた台本には入っていなかった時と同じ）
+        snapshot = take_snapshot([_SCRIPT_KIND])
+        output = tmp_path / "out.mp4"
+        with pytest.raises(exporter.ExportError, match="プレビューで確かめた後"):
+            exporter.write_export(
+                used, ExportSettings(path=output, frame_range=(0, 3)), scripts=snapshot
+            )
+        assert snapshot.differed == _SCRIPT_KIND
+        assert not output.exists()
+
+    def test_a_script_change_does_not_stop_a_project_without_scripts(
+        self, monkeypatch: pytest.MonkeyPatch, ready_project: Project, tmp_path: Path
+    ) -> None:
+        # 台本を使わない作品まで一覧全体の変わった回数で比べると、別の作業で一覧を読み直した
+        # だけで、符号化を終えた書き出しを断ってやり直させる
+        _with_script(ready_project, monkeypatch, "obj.draw()\n")
+        _swap_scripts_while_drawing(monkeypatch, "obj.alpha = 0.5\nobj.draw()\n")
+        output = tmp_path / "out.mp4"
+        export_project(ready_project, ExportSettings(path=output, frame_range=(0, 3)))
+        assert output.exists()
+
+    def test_the_first_read_of_the_scripts_is_not_a_change(
+        self, monkeypatch: pytest.MonkeyPatch, ready_project: Project, tmp_path: Path
+    ) -> None:
+        # 一覧をまだ読んでいないプロセスでは、描く途中で初めて読むと数が変わる 何も変えて
+        # いないのに「台本が変わった」と断ると、道具から直に呼んだ初めの書き出しが通らない
+        from sashimono.compat.aviutl import catalog as catalog_module
+        from sashimono.engine.render import FrameRenderer
+
+        # 台本を使う場面を描くと、描く側がそこで初めて一覧を読む（renderer の script_catalog）
+        # 素材の場面には台本が無いので、描く入口で同じ読み込みを起こす
+        class Reading(FrameRenderer):
+            def render(self, frame: int, *args: Any, **kwargs: Any) -> Any:
+                catalog_module.script_catalog()
+                return super().render(frame, *args, **kwargs)
+
+            def compose(self, frame: int, *args: Any, **kwargs: Any) -> Any:
+                catalog_module.script_catalog()
+                return super().compose(frame, *args, **kwargs)
+
+        monkeypatch.setattr(catalog_module, "_catalog", None)
+        monkeypatch.setattr(exporter, "FrameRenderer", Reading)
+        output = tmp_path / "out.mp4"
+        export_project(ready_project, ExportSettings(path=output, frame_range=(0, 3)))
+        assert output.exists()
+
+    def test_a_failed_read_of_the_scripts_leaves_no_gl_behind(
+        self, monkeypatch: pytest.MonkeyPatch, ready_project: Project, tmp_path: Path
+    ) -> None:
+        # 一覧の読み込みは GL や描く係を作るより前 後で読んで落ちると、作った GL と描く係を
+        # 片付けずに抜け、書き出しを繰り返すたびに GL の資源が溜まる
+        made: list[object] = []
+
+        from sashimono.engine.gpu import OffscreenGLContext
+
+        class Recording(OffscreenGLContext):
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                made.append(self)
+                super().__init__(*args, **kwargs)
+
+        def broken() -> None:
+            raise RuntimeError("一覧を読めない")
+
+        monkeypatch.setattr(exporter, "OffscreenGLContext", Recording)
+        from sashimono.compat.aviutl import snapshot
+
+        monkeypatch.setattr(snapshot, "script_catalog", broken)
+        with pytest.raises(RuntimeError, match="一覧を読めない"):
+            export_project(ready_project, ExportSettings(path=tmp_path / "out.mp4"))
+        assert made == []
+
     def test_the_default_codec_skips_a_qsv_that_does_not_open(
         self, probed: list[str], ready_project: Project, tmp_path: Path
     ) -> None:
@@ -846,3 +975,55 @@ class TestBlending:
         assert image is not None
         # 灰色は行列に左右されない 残るのは limited への変換と圧縮の丸めだけ
         assert abs(int(image[32, 32, 0]) - expected) <= 3
+
+
+#: 書き出しの途中で台本を書き換える試験の台本
+_SCRIPT_KIND = "aviutl:書き出し.anm2:0"
+
+
+def _with_script(project: Project, monkeypatch: pytest.MonkeyPatch, body: str) -> Project:
+    """共有の一覧を ``body`` の台本 1 本にし、最初のクリップへ掛けた作品を返す"""
+    from dataclasses import replace
+
+    from sashimono.compat.aviutl import catalog as catalog_module
+    from sashimono.compat.aviutl.catalog import ScriptCatalog, set_script_catalog
+    from sashimono.core.model import Effect
+    from sashimono.effects.definition import registry
+
+    monkeypatch.setattr(catalog_module, "_catalog", catalog_module._catalog)
+    monkeypatch.setattr(registry, "_definitions", dict(registry._definitions))
+    catalog = ScriptCatalog(roots=())
+    catalog.add_text(_SCRIPT_KIND, body)
+    set_script_catalog(catalog)
+    track = project.timeline.tracks[0]
+    clip = replace(track.clips[0], effects=(Effect(kind=_SCRIPT_KIND, params={}),))
+    tracks = (replace(track, clips=(clip, *track.clips[1:])), *project.timeline.tracks[1:])
+    return project.with_timeline(replace(project.timeline, tracks=tracks))
+
+
+def _swap_scripts_while_drawing(monkeypatch: pytest.MonkeyPatch, body: str) -> None:
+    """書き出しが 1 コマ目を描いた所で、共有の一覧を ``body`` の台本に差し替える"""
+    from sashimono.compat.aviutl.catalog import ScriptCatalog, set_script_catalog
+    from sashimono.engine.render import FrameRenderer
+
+    swapped: list[bool] = []
+
+    def swap() -> None:
+        if not swapped:
+            swapped.append(True)
+            catalog = ScriptCatalog(roots=())
+            catalog.add_text(_SCRIPT_KIND, body)
+            set_script_catalog(catalog)
+
+    class Swapping(FrameRenderer):
+        def render(self, frame: int, *args: Any, **kwargs: Any) -> Any:
+            drawn = super().render(frame, *args, **kwargs)
+            swap()
+            return drawn
+
+        def compose(self, frame: int, *args: Any, **kwargs: Any) -> Any:
+            drawn = super().compose(frame, *args, **kwargs)
+            swap()
+            return drawn
+
+    monkeypatch.setattr(exporter, "FrameRenderer", Swapping)

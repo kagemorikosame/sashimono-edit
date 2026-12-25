@@ -188,6 +188,13 @@ class TestProjection:
         _, _, z = rotate((1.0, 0.0, 0.0), 0, 90, 0)
         assert z == pytest.approx(1.0)
 
+    def test_rotation_order_is_z_then_y_then_x(self) -> None:
+        # AviUtl2 は Z → Y → X の順に回す（#593 で 3 軸を回した板を描かせて比べた）
+        # 順を違えると、2 軸以上を回す利用者の台本の板が別の向きになる
+        # 右の点を Z で 90 度回すと下へ来て、その後の Y の回転では動かない
+        x, y, z = rotate((1.0, 0.0, 0.0), 0, 90, 90)
+        assert (round(x, 6), round(y, 6), round(z, 6)) == (0.0, 1.0, 0.0)
+
     def test_points_behind_the_camera_are_not_projected(self) -> None:
         # カメラを越えた点を丸めて写すと、板が巨大な四角形になって画面を覆う
         assert project((10.0, 0.0, -CAMERA_DISTANCE * 2), 100, 100) is None
@@ -231,6 +238,63 @@ class TestMappedDraw:
         bottom = int((result[54, :, 0] > 128).sum())
         assert 0 < top < bottom
         assert result[2, 32, 0] < 16
+
+    def test_a_cut_out_is_read_in_perspective(self, gl_context: OffscreenGLContext) -> None:
+        # drawpoly の切り出す四隅（uv）が台形なら、四角形へ射影で読む（#593） 四隅を線形に
+        # 混ぜると、2 つの三角形の境（対角線）で絵が折れて、ページめくりの紙に筋が出た
+        # 左右対称の台形を切り出すと、絵の真ん中の縦の線は射影なら真ん中にまっすぐ出る
+        # 三角形ごとに線形に混ぜると、上の方で左へ寄って折れる（y=0.2 で x=0.4）
+        stripes = np.zeros((32, 32, 4), dtype=np.uint8)
+        stripes[..., 3] = 255
+        stripes[:, 15:17, 0] = 255
+        with gl_context:
+            compositor = Compositor(32, 32)
+            texture = Texture.from_array(stripes)
+            compositor.begin((0.0, 0.0, 0.0, 1.0))
+            full = Placement(0, 0, 32, 32)
+            compositor.draw_mapped(
+                texture.handle,
+                source=full,
+                anchor=full,
+                corners=((0.0, 0.0), (32.0, 0.0), (32.0, 32.0), (0.0, 32.0)),
+                uv=((0.25, 0.0), (0.75, 0.0), (1.0, 1.0), (0.0, 1.0)),
+            )
+            result = compositor.read()
+            compositor.release()
+            texture.release()
+        # 黒一色でも argmax は 0 で揃うので、どの行にも線があることを先に見る
+        assert all(int(result[row, :, 0].max()) > 128 for row in range(2, 30))
+        centres = [float(np.argmax(result[row, :, 0])) for row in range(2, 30)]
+        assert max(centres) - min(centres) <= 1.0, centres
+        # 上は絵の半分の幅を引き伸ばすので線が太く、下は絵の全体なので細い 台形を捨てて
+        # 絵全体を貼ると上下が同じ太さになる
+        top = int((result[3, :, 0] > 128).sum())
+        bottom = int((result[28, :, 0] > 128).sum())
+        assert top > bottom, (top, bottom)
+
+    def test_a_flat_cut_out_keeps_its_row(self, gl_context: OffscreenGLContext) -> None:
+        # 四隅が一直線に潰れた切り出し（絵の 1 行を引き伸ばす）は射影変換に解けない 解けないと
+        # 前は絵全体を貼っていた 指定した行の色が四角形いっぱいに出ること
+        picture = np.zeros((32, 32, 4), dtype=np.uint8)
+        picture[..., 3] = 255
+        picture[8, :, 0] = 255
+        row = 8.5 / 32
+        with gl_context:
+            compositor = Compositor(32, 32)
+            texture = Texture.from_array(picture)
+            compositor.begin((0.0, 0.0, 0.0, 1.0))
+            full = Placement(0, 0, 32, 32)
+            compositor.draw_mapped(
+                texture.handle,
+                source=full,
+                anchor=full,
+                corners=((0.0, 0.0), (32.0, 0.0), (32.0, 32.0), (0.0, 32.0)),
+                uv=((0.0, row), (1.0, row), (1.0, row), (0.0, row)),
+            )
+            result = compositor.read()
+            compositor.release()
+            texture.release()
+        assert int(result[..., 0].min()) > 200
 
     def test_blend_modes_work_on_a_quad_too(self, gl_context: OffscreenGLContext) -> None:
         # 四角形の描画だけ合成モードを無視すると、傾けた板だけ通常で重なる

@@ -25,11 +25,14 @@ Windows の 64bit だけ 配るのは Windows 版だけで、AviUtl2 も 64bit �
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
+import hashlib
+import os
 import struct
 import sys
 import threading
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -495,6 +498,88 @@ class NativeModule:
 
 _loaded: dict[Path, NativeModule] = {}
 _loading = threading.Lock()
+#: このプロセスへ読み込んだ DLL（モジュールと汎用プラグイン）の、読み込んだ時の中身の要約
+#: 読み込んだ DLL は放さず使い回すので、後でファイルを差し替えても走るのは前の中身のまま
+#: 書き出しの写しは今のファイルと比べるので、これと比べないと、写しと同じと見て前の中身で描く
+#: （子は新しく読むので、同じ写しでも親と子で絵が変わる #593）
+_loaded_digests: dict[Path, str] = {}
+_DIGESTS_LOCK = threading.Lock()
+
+
+def digest_before_load(resolved: Path) -> str:
+    """DLL ``resolved``（実パス）を読み込む直前の中身の要約 読み込めたら :func:`remember_loaded` へ
+
+    読み込んだ後に作ると、間に差し替えられた新しい中身の要約が付く
+    """
+    from sashimono.compat.aviutl.snapshot import file_digest
+
+    return file_digest(resolved)
+
+
+#: 読み込む間に DLL を開いておく時の権利と共有（Windows の CreateFileW の値）
+_GENERIC_READ = 0x8000_0000
+_FILE_SHARE_READ = 0x1
+_OPEN_EXISTING = 3
+_DIGEST_CHUNK = 1 << 20
+
+
+@contextlib.contextmanager
+def held_for_load(resolved: Path) -> Iterator[str]:
+    """DLL ``resolved``（実パス）を読み込む間、ファイルの実体を留めて、その中身の要約を渡す
+
+    読む共有だけを許して開き（書き換え・消す・名前を変えるを許さない）、開いた手から要約を作り、
+    ``with`` の中で読み込ませる 要約を作ってから名前で読み込ませるまでの間に、別のプロセスが
+    ファイルを書き換えたり差し替えたりすると、照らした中身と読み込んだ中身が違い、写しと違う
+    DLL の初期化と描画が走る（PR #646 の CodeRabbit の講評） 開いている間は誰も書き換えられ
+    ないので、要約は読み込んだ中身の物になる 開けなければ ``OSError``（誰かが書いている途中など）
+    Windows の外では読み込まないので、名前で読んだ要約を渡すだけ
+    """
+    if sys.platform != "win32":
+        yield digest_before_load(resolved)
+        return
+    import msvcrt
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    create = kernel32.CreateFileW
+    create.argtypes = [
+        ctypes.c_wchar_p,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_void_p,
+    ]
+    create.restype = ctypes.c_void_p
+    handle = create(str(resolved), _GENERIC_READ, _FILE_SHARE_READ, None, _OPEN_EXISTING, 0, None)
+    if handle is None or handle == ctypes.c_void_p(-1).value:
+        error = ctypes.get_last_error()
+        raise OSError(error, ctypes.FormatError(error), str(resolved))
+    try:
+        number = msvcrt.open_osfhandle(handle, os.O_RDONLY)
+    except OSError:
+        kernel32.CloseHandle(ctypes.c_void_p(handle))
+        raise
+    with os.fdopen(number, "rb") as reader:
+        digest = hashlib.sha256()
+        while chunk := reader.read(_DIGEST_CHUNK):
+            digest.update(chunk)
+        yield digest.hexdigest()
+
+
+def remember_loaded(resolved: Path, digest: str) -> None:
+    """DLL ``resolved`` を読み込めた 読み込めなかった物は覚えない（直した後に読み直せる）
+
+    最初に読み込めた物を残す 同じ実パスを読み直しても、Windows は読み込み済みの物を返す
+    """
+    with _DIGESTS_LOCK:
+        _loaded_digests.setdefault(resolved, digest)
+
+
+def loaded_digest(path: Path) -> str | None:
+    """``path`` の DLL をこのプロセスへ読み込んだ時の中身の要約 読み込んでいなければ ``None``"""
+    with _DIGESTS_LOCK:
+        return _loaded_digests.get(Path(path).resolve())
 
 
 def is_native_x64(path: Path) -> bool:
@@ -535,9 +620,12 @@ def load(path: Path) -> NativeModule:
             # ほかの OS の型の検査で WinDLL が無いと落ちる ここで sys.platform を直に見せる
             raise NativeModuleError(f"{path.name} は {WINDOWS_ONLY}")
         try:
-            library = ctypes.WinDLL(str(resolved))
+            # 要約を作ってから読み込み終えるまで、ファイルの実体を留める（held_for_load）
+            with held_for_load(resolved) as digest:
+                library = ctypes.WinDLL(str(resolved))
         except OSError as exc:
             raise NativeModuleError(f"{path.name} を読めない: {exc}") from exc
+        remember_loaded(resolved, digest)
         _initialize(library, path)
         getter = getattr(library, "GetScriptModuleTable", None)
         if getter is None:

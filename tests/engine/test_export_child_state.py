@@ -24,7 +24,16 @@ SRC = Path(__file__).resolve().parents[2] / "src" / "sashimono"
 BY_RUNTIME = {
     "native_modules": "native_modules",
     "all_aviutl_plugins": "all_plugins",
+    # 本体のシーンチェンジ（#593） 子で既定に戻ると、切ったのに書き出しだけ本体の台本で描く
+    "aviutl2_folder": "builtin_folder",
+    "aviutl2_builtin_scripts": "builtin_scripts",
+    # 利用者の台本のシェーダ（#593） 子で既定に戻ると、入れたのに書き出しだけ飛ばして描く
+    "aviutl_user_pixelshader": "user_shaders",
 }
+
+#: :class:`AviUtlRuntime` の欄のうち設定の項目ではない物
+#: ``scripts`` は親が読んだ台本の要約で、子が同じ台本を読んだかを比べるのに使う（#593）
+RUNTIME_NOT_PREFERENCES = frozenset({"scripts"})
 
 #: 書き出しの窓が :class:`ExportSettings` に入れて渡す設定（子へは書き出しの設定ごと届く）
 #: ``export_process`` は子を使うかそのもの ``export_folder`` は書き出し先の既定の置き場
@@ -243,6 +252,12 @@ MODULE_GLOBALS = {
     # DLL を読むか・汎用プラグインを全部読むか :class:`AviUtlRuntime` で渡す
     ("compat/aviutl/native.py", "_enabled"): "渡す",
     ("compat/aviutl/plugin.py", "_scan_all"): "渡す",
+    # 本体の台本の置き場と読むか（#593） :class:`AviUtlRuntime` で渡す
+    ("compat/aviutl/catalog.py", "_builtin_folder"): "渡す",
+    ("compat/aviutl/catalog.py", "_builtin_enabled"): "渡す",
+    ("compat/aviutl/catalog.py", "_user_shaders"): "渡す",
+    # プレビューの記録の世代（#593） 記録はそのプロセスのプレビューの物で、子は比べない
+    ("compat/aviutl/snapshot.py", "_epoch"): "要らない",
     # スクリプトの一覧 置き場は設定に依らないので、子は :meth:`AviUtlRuntime.apply` で読み直す
     ("compat/aviutl/catalog.py", "_catalog"): "子で読む",
     # 見本の設定を試すときだけ指す置き場 アプリは書き換えない
@@ -274,7 +289,8 @@ def test_every_preference_is_decided_for_the_export_child() -> None:
 
 def test_the_runtime_carries_exactly_the_process_wide_preferences() -> None:
     """壊れると、プロセスごとに当てる設定を足しても子へ運ぶ欄が無いか、運ぶ欄だけ残る"""
-    assert set(BY_RUNTIME.values()) == {f.name for f in dataclasses.fields(AviUtlRuntime)}
+    fields = {f.name for f in dataclasses.fields(AviUtlRuntime)}
+    assert set(BY_RUNTIME.values()) == fields - RUNTIME_NOT_PREFERENCES
 
 
 def test_export_settings_keep_their_fields() -> None:

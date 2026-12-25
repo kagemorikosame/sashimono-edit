@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import replace
+from pathlib import Path
 
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
@@ -17,6 +18,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
+    QFileDialog,
     QFormLayout,
     QFrame,
     QHBoxLayout,
@@ -44,6 +46,7 @@ from sashimono.ai.remote_clients import time_text
 from sashimono.ai.send_log import KEEP_DAYS, SendLog
 from sashimono.asr.backend import MODELS as ASR_MODELS
 from sashimono.compat.aviutl import native
+from sashimono.compat.aviutl.aup2 import installed_aviutl2
 from sashimono.core.direction_recipes import GENRES, STRENGTHS
 from sashimono.core.emphasis import (
     EMPHASIS_EASING_NAMES,
@@ -390,6 +393,49 @@ def _megabytes(size: int) -> float:
     1GB に何枚入るかの見当が合わなくなる
     """
     return size / (1024 * 1024)
+
+
+class AviUtl2FolderField(QWidget):
+    """設定画面の「AviUtl2 本体のフォルダ」 空は関連付けから探す（#593）
+
+    空のときの欄には、関連付けから見つかった所か「見つからない」を薄く出す 選ばなくても
+    読めるのか、選ばないと読めないのかが、欄を見るだけで分かるようにする
+    """
+
+    def __init__(self, folder: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.line = QLineEdit(folder, self)
+        found = installed_aviutl2()
+        self.line.setPlaceholderText(
+            tr("関連付けから探す（{folder}）", folder=found)
+            if found is not None
+            else tr("関連付けから探す（見つからない）")
+        )
+        self.line.setReadOnly(True)
+        choose = QPushButton(tr("選ぶ…"), self)
+        choose.clicked.connect(self._choose)
+        reset = QPushButton(tr("既定に戻す"), self)
+        reset.clicked.connect(self.line.clear)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.line, 1)
+        layout.addWidget(choose)
+        layout.addWidget(reset)
+
+    def folder(self) -> str:
+        """選んだフォルダ 空は関連付けから探す
+
+        空白は削らない 欄は選ぶだけで手で打たないので余分な空白は入らず、Linux と macOS では
+        末尾に空白を持つフォルダも選べる 削ると別の場所を指して本体を見つけられない
+        """
+        return self.line.text()
+
+    def _choose(self) -> None:
+        chosen = QFileDialog.getExistingDirectory(
+            self, tr("AviUtl2 本体のフォルダ"), self.line.text()
+        )
+        if chosen:
+            self.line.setText(str(Path(chosen)))
 
 
 class PreferencesDialog(QDialog):
@@ -1362,6 +1408,43 @@ class PreferencesDialog(QDialog):
             )
         )
         form.addRow(self._all_plugins)
+
+        # 本体のシーンチェンジの台本（#593） 本体は配らないので、本人の手元から読む
+        self._builtin_scripts = QCheckBox(tr("AviUtl2 本体のシーンチェンジの台本を読む"), self)
+        self._builtin_scripts.setChecked(preferences.aviutl2_builtin_scripts)
+        self._builtin_scripts.setToolTip(
+            tr(
+                ".aup2 の場面切り替えのうち、AviUtl2 本体のシーンチェンジ"
+                "（ドア・ページめくり など）を本体の script.scn2 から読んで同じ見た目で走らせる "
+                "切ると真ん中で入れ替える "
+                "読むのは手元の本体だけで、Sashimono には入っていない"
+            )
+        )
+        form.addRow(self._builtin_scripts)
+        self._aviutl2_folder = AviUtl2FolderField(preferences.aviutl2_folder, self)
+        self._aviutl2_folder.setToolTip(
+            tr(
+                "aviutl2.exe と script.scn2 のあるフォルダ 空なら環境変数 AVIUTL2_EXE と "
+                ".aup2 の関連付けから探す\n"
+                "Linux と macOS には関連付けが無い Windows の AviUtl2 のフォルダを丸ごと写し、"
+                "ここで選ぶと本体のシーンチェンジを読める"
+            )
+        )
+        form.addRow(tr("AviUtl2 本体のフォルダ"), self._aviutl2_folder)
+        self._builtin_scripts.toggled.connect(self._aviutl2_folder.setEnabled)
+        self._aviutl2_folder.setEnabled(preferences.aviutl2_builtin_scripts)
+        self._user_pixelshader = QCheckBox(
+            tr("置いた AviUtl スクリプトのピクセルシェーダを GPU で走らせる"), self
+        )
+        self._user_pixelshader.setChecked(preferences.aviutl_user_pixelshader)
+        self._user_pixelshader.setToolTip(
+            tr(
+                "スクリプトの obj.pixelshader を GPU で描く 重いシェーダは描き終わるまで"
+                "プレビューと書き出しが止まり、途中で止められない "
+                "切っているとシェーダの所を飛ばして描く 本体のシーンチェンジはいつも走らせる"
+            )
+        )
+        form.addRow(self._user_pixelshader)
 
         # アシスタントの欄の上でも選べる ここにも置くのは、設定を開いて OK を
         # 押したときに、欄の上で選んだモデルを黙って既定へ戻さないため
@@ -2408,6 +2491,9 @@ class PreferencesDialog(QDialog):
             stall_watch=self._stall_watch.isChecked(),
             report_folder=self._report_folder.folder(),
             all_aviutl_plugins=self._all_plugins.isChecked(),
+            aviutl2_folder=self._aviutl2_folder.folder(),
+            aviutl2_builtin_scripts=self._builtin_scripts.isChecked(),
+            aviutl_user_pixelshader=self._user_pixelshader.isChecked(),
             media_view=str(self._media_view.currentData()),
             ai_model=str(self._ai_model.currentData()),
             ai_effort=str(self._ai_effort.currentData()),
