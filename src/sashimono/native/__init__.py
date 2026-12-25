@@ -30,18 +30,25 @@ __all__ = [
     "memory_usage",
     "safe_io_close_folder",
     "safe_io_create",
+    "safe_io_create_private",
+    "safe_io_current_owners",
     "safe_io_delete_if_unheld",
     "safe_io_folder_identity",
     "safe_io_folder_is",
     "safe_io_folder_real_path",
+    "safe_io_has_acl",
     "safe_io_hold_problem",
     "safe_io_list",
     "safe_io_lock_abandon",
     "safe_io_lock_create",
     "safe_io_lock_held",
     "safe_io_lock_release",
+    "safe_io_narrow_shelter",
     "safe_io_open_folder",
     "safe_io_open_read",
+    "safe_io_read_access",
+    "safe_io_remove_empty_folder",
+    "safe_io_remove_shelter",
     "safe_io_rename",
     "safe_io_set_stat",
     "safe_io_stat",
@@ -151,14 +158,17 @@ def safe_io_folder_real_path(handle: int) -> str | None:
     return _ext.safe_io_folder_real_path(handle)
 
 
-def safe_io_create(handle: int, folder: str, name: str, mode: int = 0o666) -> int:
+def safe_io_create(
+    handle: int, folder: str, name: str, mode: int = 0o666, access: bytes | None = None
+) -> int:
     """フォルダの中に ``name`` を新しく作り、書くための記述子を返す あれば ``FileExistsError``
 
-    ``mode`` は作るときの権限（Linux と macOS だけ umask が引かれる）
+    ``mode`` は作るときの権限（Linux と macOS だけ umask が引かれる） ``access`` は Windows で
+    作る時から持たせるアクセス制御（:func:`safe_io_read_access` で読んだ物）
     """
     with _loading():
         import sashimono.native._ext as _ext
-    return _ext.safe_io_create(handle, folder, name, mode)
+    return _ext.safe_io_create(handle, folder, name, mode, access)
 
 
 def safe_io_set_stat(descriptor: int, mode: int, accessed_ns: int, written_ns: int) -> None:
@@ -166,6 +176,68 @@ def safe_io_set_stat(descriptor: int, mode: int, accessed_ns: int, written_ns: i
     with _loading():
         import sashimono.native._ext as _ext
     _ext.safe_io_set_stat(descriptor, mode, accessed_ns, written_ns)
+
+
+def safe_io_read_access(descriptor: int) -> bytes | None:
+    """開いたファイル（記述子）のアクセス制御（持ち主と DACL）を読む Windows だけ
+    ほかの OS は ``None``"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    return _ext.safe_io_read_access(descriptor)
+
+
+def safe_io_create_private(handle: int, folder: str, name: str, shelter: str) -> int:
+    """置き場から受け継ぐ ACL を持たない、持ち主だけの仮のファイル ``name`` を作る（Linux と macOS）
+
+    置き場の中の自分だけのフォルダ ``shelter`` で作り、その ACL を外してから中に作って移す
+    Windows は断る（作る時に元のアクセス制御を持たせる :func:`safe_io_create`）
+    """
+    with _loading():
+        import sashimono.native._ext as _ext
+    return _ext.safe_io_create_private(handle, folder, name, shelter)
+
+
+def safe_io_remove_empty_folder(
+    handle: int, folder: str, name: str, expected: tuple[int, int]
+) -> bool:
+    """``folder`` の中の空のフォルダ ``name`` を、身元が ``expected`` の時だけ消す 消せたら真"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    return _ext.safe_io_remove_empty_folder(handle, folder, name, expected)
+
+
+def safe_io_remove_shelter(handle: int, folder: str, shelter: str) -> None:
+    """落ちた書き手が残した仮のフォルダ ``shelter`` を中ごと消す（Linux と macOS）"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    _ext.safe_io_remove_shelter(handle, folder, shelter)
+
+
+def safe_io_narrow_shelter(
+    handle: int, folder: str, shelter: str, device: int, inode: int, mode: int
+) -> None:
+    """前に見た身元の仮のフォルダ ``shelter`` の権限を ``mode`` にする（Linux と macOS）
+
+    見た後に名前をリンクや別のフォルダへ替えられたら、替えた先を変えずに断る（``OSError``）
+    見てから当てるまでの間の差し替えを、試験で決まった順に作るために出す
+    """
+    with _loading():
+        import sashimono.native._ext as _ext
+    _ext.safe_io_narrow_shelter(handle, folder, shelter, device, inode, mode)
+
+
+def safe_io_has_acl(descriptor: int) -> bool:
+    """開いたファイルが権限の数字の外の許し（macOS と Linux の ACL）を持つか Windows は偽"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    return _ext.safe_io_has_acl(descriptor)
+
+
+def safe_io_current_owners() -> list[bytes]:
+    """今の利用者が新しく作る物の持ち主になりうる SID（Windows だけ ほかの OS は空）"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    return _ext.safe_io_current_owners()
 
 
 def safe_io_rename(handle: int, folder: str, source: str, target: str, replace: bool) -> None:

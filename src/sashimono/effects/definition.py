@@ -162,6 +162,11 @@ class EffectDefinition:
     unused: Callable[[Mapping[str, ParamValue]], frozenset[str]] | None = field(
         default=None, compare=False
     )
+    #: エフェクトの一覧（メニュー・AI に渡す一覧）に出すか
+    #:
+    #: 風景の生成物を描くシェーダ（:mod:`sashimono.effects.scenery`）は生成物の中から呼ぶ物で、
+    #: ふつうのクリップに掛けると絵を上書きして消す 引けば使える（保存した物も開ける）
+    listed: bool = field(default=True, kw_only=True)
     #: 今の値で何回シェーダを通すかを返す（:attr:`passes` が上限） 無ければいつも :attr:`passes`
     #: 効き方を選べるエフェクト（グローの AviUtl2 と同じ効き方 #597）は、効き方ごとに要る
     #: パスの数が違う 多い方に合わせて毎回通すと、少なくて済む効き方まで写すだけのパスの分遅い
@@ -173,10 +178,20 @@ class EffectDefinition:
         """``params`` のときに設定パネルへ出さない項目 :attr:`unused` が無ければ空"""
         return self.unused(params) if self.unused is not None else frozenset()
 
-    def passes_for(self, params: Mapping[str, ParamValue]) -> int:
-        """``params`` のときに通すパスの数 1 から :attr:`passes` の間に収める"""
+    def passes_for(self, params: Mapping[str, ParamValue], frame: int | None = None) -> int:
+        """``params`` のときに通すパスの数 1 から :attr:`passes` の間に収める
+
+        ``frame`` を渡すと、動く値をそのフレームの値へ読んでから :attr:`pass_count` へ渡す
+        描くフレームの値で数えれば、補間の行き過ぎ（back の曲線）でキーの外へ出たフレームでも
+        シェーダが使う値と同じ数え方になる キーの値から見込むと、そこで足りずに絵が欠ける
+        """
         if self.pass_count is None:
             return self.passes
+        if frame is not None:
+            params = {
+                name: AnimatedValue(value.at(frame)) if isinstance(value, AnimatedValue) else value
+                for name, value in params.items()
+            }
         return min(max(self.pass_count(params), 1), self.passes)
 
     def __post_init__(self) -> None:
@@ -331,7 +346,8 @@ class EffectRegistry:
 
     def all(self) -> tuple[EffectDefinition, ...]:
         """登録順ではなく、分類 → 表示名の順で返す UI の一覧用"""
-        return tuple(sorted(self._definitions.values(), key=lambda d: (d.category, d.label)))
+        listed = (d for d in self._definitions.values() if d.listed)
+        return tuple(sorted(listed, key=lambda d: (d.category, d.label)))
 
     def sound_kinds(self) -> frozenset[str]:
         """音を加工するエフェクト（:attr:`EffectDefinition.audio_process` を持つ物）の種類

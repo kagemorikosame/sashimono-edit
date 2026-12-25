@@ -468,6 +468,7 @@ from sashimono.effects.denoise import (
     SENSITIVITY_DB_RANGE,
 )
 from sashimono.effects.emphasis import EmphasisRequest, emphasis_commands, emphasis_label
+from sashimono.effects.scenery import SCENERY
 from sashimono.effects.seams import seam_transition
 from sashimono.effects.sources import (
     GROUP,
@@ -4665,6 +4666,10 @@ def _frame_argument(arguments: dict[str, Any], key: str, default: int) -> int:
     value = arguments.get(key)
     if value is None:
         return default
+    # JSON では 2 と 2.0 の区別が送る側の道具で変わる 整数に等しい小数まで断ると、同じ位置を
+    # 頼んだのに書き方だけで置けなくなる 端数・文字列・真偽は断る（黙って丸めると違う所へ置く）
+    if isinstance(value, float) and math.isfinite(value) and value.is_integer():
+        return int(value)
     if isinstance(value, bool) or not isinstance(value, int):
         raise ToolError(
             fill_later(
@@ -6809,7 +6814,9 @@ def _add_effect(host: EditorHost, arguments: dict[str, Any]) -> object:
     _, clip = _target_clip(host, arguments)
     kind = str(arguments.get("kind", ""))
     definition = registry.get(kind)
-    if definition is None:
+    # 一覧に出さない物（風景の生成物を描くシェーダ）は積ませない 描く物は下の絵を読まずに
+    # 上書きするので、ふつうのクリップに積むと元の絵が消える 風景は add_scenery で置く
+    if definition is None or not definition.listed:
         available = "、".join(d.kind for d in registry.all())
         raise ToolError(
             fill_later(
@@ -10084,8 +10091,8 @@ def _placed_clip(host: EditorHost, commands: list[Command]) -> ClipId | None:
 
 def _place_spot(host: EditorHost, arguments: dict[str, Any]) -> tuple[int, int, TrackId | None]:
     """置く位置・長さ・置きたいトラック 位置を省けば再生ヘッド 長さを省けば画面と同じ 150"""
-    at_frame = int(arguments.get("at_frame", host.playhead))
-    duration = int(arguments.get("duration", DEFAULT_GENERATED_FRAMES))
+    at_frame = _frame_argument(arguments, "at_frame", host.playhead)
+    duration = _frame_argument(arguments, "duration", DEFAULT_GENERATED_FRAMES)
     if duration < 1:
         raise ToolError(tr_later("duration は 1 フレーム以上です"))
     track_id = str(arguments.get("track_id") or "")
@@ -10117,6 +10124,29 @@ def _add_group_control(host: EditorHost, arguments: dict[str, Any]) -> object:
         _project(host), GROUP.create(), at_frame=at_frame, duration=duration, track_id=track_id
     )
     host.apply_commands(commands, tr_later("グループ制御を追加"))
+    placed = _placed_clip(host, commands)
+    if placed is not None:
+        host.select_clip(placed)
+    return {"clip_id": str(placed) if placed is not None else None, "at_frame": at_frame}
+
+
+def _add_scenery(host: EditorHost, arguments: dict[str, Any]) -> object:
+    """風景の生成物（雪・雨・雲など #595）を置く 右クリックの〔追加〕→〔風景〕と同じ"""
+    kind = str(arguments.get("kind") or "")
+    definition = next((source for source in SCENERY if source.kind == kind), None)
+    if definition is None:
+        raise ToolError(
+            fill_later(
+                "風景の種類が違います: {kind}（{known}）",
+                kind=kind,
+                known="・".join(source.kind for source in SCENERY),
+            )
+        )
+    at_frame, duration, track_id = _place_spot(host, arguments)
+    commands = insert_generated(
+        _project(host), definition.create(), at_frame=at_frame, duration=duration, track_id=track_id
+    )
+    host.apply_commands(commands, tr_later("風景を追加"))
     placed = _placed_clip(host, commands)
     if placed is not None:
         host.select_clip(placed)
@@ -14420,6 +14450,32 @@ OPERATIONS: tuple[Operation, ...] = (
             }
         ),
         handler=_add_group_control,
+        sends=_STRUCTURE,
+        writes=True,
+    ),
+    Operation(
+        name="add_scenery",
+        description=(
+            "風景の生成物を置く 雪・雨・雲・水面・フレア・レンズフレア・走査線のどれか"
+            "（値は set_param で変える） 置いた物が選ばれる"
+        ),
+        schema=_schema(
+            {
+                "kind": {
+                    "type": "string",
+                    "enum": [source.kind for source in SCENERY],
+                    "description": "種類 "
+                    + "・".join(f"{source.kind}（{source.label}）" for source in SCENERY),
+                },
+                "at_frame": _integer("置く位置 省略すると再生ヘッド"),
+                "duration": _integer("長さ（フレーム、既定 150）"),
+                "track_id": _string(
+                    "置きたいトラック（右クリックした所） 塞がっていればいつもの決まりで選ぶ"
+                ),
+            },
+            required=["kind"],
+        ),
+        handler=_add_scenery,
         sends=_STRUCTURE,
         writes=True,
     ),

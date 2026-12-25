@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import sys
 import threading
 from collections.abc import Iterator
 from contextvars import ContextVar
@@ -67,6 +68,15 @@ class NameStatus(NamedTuple):
     #: 片付けが、時刻を写した書きかけを古い物と取り違えないために見る
     touched_ns: int
 
+    def mark(self) -> tuple[int, int, int, int]:
+        """後で同じ実体かを照らす印（装置・番号・大きさ・:attr:`touched_ns`）
+
+        装置と番号だけだと、消した後に作った別の物が同じ番号を使い回したとき（Linux の ext4 は
+        すぐに使い回す）に同じ物と見る 作り直せば ``touched_ns`` が進むので見分けられる
+        写した更新時刻（``mtime_ns``）は入れない（写しで合わせられる）
+        """
+        return (self.device, self.inode, self.size, self.touched_ns)
+
 
 class Folder:
     """開いたフォルダ 中の名前を、開いたフォルダを基準に作る・付け替える・消す
@@ -75,24 +85,41 @@ class Folder:
     名前はフォルダの中の 1 つの名前だけ 区切りを含む名前は ``ValueError``
     """
 
-    def __init__(self, path: Path, handle: int) -> None:
+    def __init__(self, path: Path, handle: int, *, steady: bool = False) -> None:
         #: 開いたときの場所
         self.path = path
         self._handle = handle
+        #: 開いている間、このフォルダと上のフォルダの改名と削除を断る手か（Windows で押さえた手）
+        #: Linux と macOS は手を基準に書くので、改名されても書く先は変わらない（常に偽）
+        self.steady = steady
         #: 開いたスレッド :func:`folder_of` はほかのスレッドの手を貸さない（下の説明）
         self._thread = threading.get_ident()
         #: 閉じたら偽 閉じた手の番号は、次に開いた別の物に使い回される
         self._open = True
 
-    def create(self, name: str, *, private: bool = False) -> BinaryIO:
+    def create(
+        self,
+        name: str,
+        *,
+        private: bool = False,
+        access: bytes | None = None,
+        shelter: str | None = None,
+    ) -> BinaryIO:
         """``name`` を新しく作って書くために開く 同じ名前が既にあれば ``FileExistsError``
 
         リンクでも辿らない 先に置かれていたのが元の素材へのリンクだったときに、素材の
         中身を書き換えない ``private`` が真なら、持ち主だけが読み書きできる権限で作る
-        （Linux と macOS 書き終えてから元の権限を付ける控えの写し #639）
+        （Linux と macOS 書き終えてから元の権限を付ける控えの写し #639） ``access`` は Windows で
+        作る時から持たせるアクセス制御（前の版で開ける写し PR #646）
+        ``shelter`` を渡すと（Linux と macOS の ``private`` だけ）、その名前の自分だけのフォルダの
+        中で作ってから ``name`` へ移す 置き場に受け継がせる ACL があっても、作った時から持たない
+        （:func:`sashimono.native.safe_io_create_private`）
         """
+        if private and shelter is not None and sys.platform != "win32":
+            number = native.safe_io_create_private(self._handle, str(self.path), name, shelter)
+            return os.fdopen(number, "wb")
         mode = 0o600 if private else 0o666
-        number = native.safe_io_create(self._handle, str(self.path), name, mode)
+        number = native.safe_io_create(self._handle, str(self.path), name, mode, access)
         return os.fdopen(number, "wb")
 
     def rename(self, source: str, target: str, *, replace: bool) -> None:
@@ -106,9 +133,21 @@ class Folder:
         """``name`` の身元（リンクは辿らない） 無ければ ``FileNotFoundError``"""
         return NameStatus(*native.safe_io_stat(self._handle, str(self.path), name))
 
+    def remove_shelter(self, shelter: str) -> None:
+        """落ちた書き手が残した仮のフォルダ ``shelter`` を中ごと消す（Linux と macOS）"""
+        native.safe_io_remove_shelter(self._handle, str(self.path), shelter)
+
     def unlink(self, name: str) -> None:
         """``name`` を消す 無ければ ``FileNotFoundError``"""
         native.safe_io_unlink(self._handle, str(self.path), name)
+
+    def remove_empty(self, name: str, identity: tuple[int, int]) -> bool:
+        """中の空のフォルダ ``name`` を、身元（:meth:`identity` と同じ形）が ``identity`` なら消す
+
+        消せたら真 違う物なら消さずに偽 名前で照らしてから名前で消すと、その間に替えられた別の
+        空のフォルダを消す（:func:`sashimono.native.safe_io_remove_empty_folder`）
+        """
+        return native.safe_io_remove_empty_folder(self._handle, str(self.path), name, identity)
 
     def names(self) -> list[str]:
         """中の名前を、開いたフォルダから並べる 並べられなければ ``OSError``
@@ -160,7 +199,7 @@ class PinnedFolder(Folder):
     """開いたまま持っているフォルダ :func:`pin_folder` が渡す"""
 
     def __init__(self, path: Path, handle: int, real: Path | None) -> None:
-        super().__init__(path, handle)
+        super().__init__(path, handle, steady=sys.platform == "win32")
         self._real = real
 
     def verify(self) -> None:
@@ -204,25 +243,37 @@ def pin_folder(path: Path) -> Iterator[PinnedFolder]:
 
 
 @contextlib.contextmanager
-def folder_of(path: Path) -> Iterator[Folder]:
+def folder_of(path: Path, *, steady: bool = False) -> Iterator[Folder]:
     """``path`` のフォルダの手を渡す 押さえていればその手を、無ければ開いて抜けるときに閉じる
 
     書く側は、名前で書かずにここで受け取った手を通して書く 押さえた手を通さないと、
     Linux と macOS では、押さえている間に差し替えられた先へ書く
+
+    ``steady`` を真にすると、Windows では開いている間このフォルダと上のフォルダの改名と削除を
+    断る手で開く（:func:`pin_folder` と同じ開き方 リンクの照らしはしない） Windows の手は名前で
+    作る・消す・並べるので、改名を止めないと、途中で差し替えた先を消す（控えの棚の整理
+    #652 の CodeRabbit の指摘） Linux と macOS は手を基準にするので今までどおり開く
     """
     path = Path(path)
     key = _key(path)
     thread = threading.get_ident()
+    hold = steady and sys.platform == "win32"
     for folder in reversed(_OPEN.get()):
         # 閉じた手とほかのスレッドの手は使わない スレッドが中身を引き継ぐ Python（3.14 の
         # 引き継ぐ設定など）では、押さえた手が子のスレッドに見え、親が閉じた後も使われうる
         # 閉じた番号は別のファイルやフォルダに使い回されるので、そこを書く先と取り違える
-        if folder._open and folder._thread == thread and _key(folder.path) == key:
+        # 改名を断る手を求められたら、改名を止めない手は使い回さない
+        if (
+            folder._open
+            and folder._thread == thread
+            and _key(folder.path) == key
+            and (folder.steady or not hold)
+        ):
             yield folder
             return
-    handle = native.safe_io_open_folder(str(path), False)
+    handle = native.safe_io_open_folder(str(path), hold)
     try:
-        opened = Folder(path, handle)
+        opened = Folder(path, handle, steady=hold)
         token = _OPEN.set((*_OPEN.get(), opened))
         try:
             yield opened

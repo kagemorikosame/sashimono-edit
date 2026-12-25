@@ -15,6 +15,7 @@ import re
 from collections.abc import Iterator
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 from PySide6.QtCore import QUrl
@@ -29,6 +30,7 @@ from sashimono.core.io import (
     backup_folder,
     default_state_root,
     find_orphans,
+    folder_pin,
 )
 from sashimono.core.io import recovery as recovery_module
 from sashimono.core.io.recovery import TrimItem
@@ -76,6 +78,9 @@ def _fill(target: Path, count: int, root: Path | None = None) -> list[Path]:
         copied = backup_before_save(target, root, keep=200)
         assert copied is not None
         made.append(copied)
+    # 控えの後にはその保存が新しい中身を書いている 今の中身を一番新しい控えと同じにしておくと、
+    # 画面の保存は断られた後の保存と見て同じ中身の控えを使い回す（#652）
+    target.write_bytes(bytes([count]) * 1000)
     return made
 
 
@@ -290,6 +295,15 @@ def _refuse(monkeypatch: pytest.MonkeyPatch, *blocked: Path) -> None:
         plain(self, missing_ok=missing_ok)
 
     monkeypatch.setattr(Path, "unlink", unlink)
+    # 控えの世代は棚を開いた手から消す（:func:`recovery.trim_backups`）
+    held_unlink = folder_pin.Folder.unlink
+
+    def unlink_held(self: folder_pin.Folder, name: str) -> None:
+        if os.path.normcase(str(self.path / name)) in keys:
+            raise PermissionError(f"使用中: {self.path / name}")
+        held_unlink(self, name)
+
+    monkeypatch.setattr(folder_pin.Folder, "unlink", unlink_held)
 
 
 def _crash_in(root: Path, name: str, days_ago: int) -> Path:
@@ -476,11 +490,12 @@ class TestABrokenCopyInTheChosenFolder:
         chosen = tmp_path / "選んだ置き場"
         plain_copy = recovery_module._copy_into
 
-        def copy(source: Path, destination: Path) -> None:
-            if Path(destination).is_relative_to(chosen):
-                Path(destination).write_bytes(b"half")
+        def copy(source: Path, held: folder_pin.Folder, name: str, copied: Any) -> None:
+            if held.path.is_relative_to(chosen):
+                with held.create(name, private=True) as writer:
+                    writer.write(b"half")
                 raise OSError("書いている途中でドライブを抜いた")
-            plain_copy(source, destination)
+            plain_copy(source, held, name, copied)
 
         monkeypatch.setattr(recovery_module, "_copy_into", copy)
         opened: list[QUrl] = []
