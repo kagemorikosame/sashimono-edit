@@ -917,8 +917,8 @@ class _Counted(NamedTuple):
 
     path: Path
     size: int
-    #: 数えた時のファイルの身元（装置・番号 フォルダの手で見た物）
-    mark: tuple[int, int]
+    #: 数えた時のファイルの印（:meth:`NameStatus.mark` フォルダの手で見た物）
+    mark: tuple[int, int, int, int]
     #: 数えた時の、入っているフォルダの身元（:meth:`Folder.identity`）
     folder: tuple[int, int]
 
@@ -936,7 +936,7 @@ def _shelf_entries(folder: Path, *, copying: bool = False) -> list[_Counted]:
         with folder_of(folder) as held:
             place = held.identity()
             found = [
-                _Counted(folder / name, entry.size, (entry.device, entry.inode), place)
+                _Counted(folder / name, entry.size, entry.mark(), place)
                 for name, entry in _held_entries(held)
             ]
             if copying:
@@ -948,9 +948,7 @@ def _shelf_entries(folder: Path, *, copying: bool = False) -> list[_Counted]:
                     except OSError:
                         continue
                     if entry.regular and not entry.link:
-                        found.append(
-                            _Counted(folder / name, entry.size, (entry.device, entry.inode), place)
-                        )
+                        found.append(_Counted(folder / name, entry.size, entry.mark(), place))
             return found
     except OSError:
         return []
@@ -974,9 +972,7 @@ def _recovery_entries(base: Path) -> dict[str, _Counted]:
                 except OSError:
                     continue
                 if entry.regular and not entry.link:
-                    found[name] = _Counted(
-                        folder / name, entry.size, (entry.device, entry.inode), place
-                    )
+                    found[name] = _Counted(folder / name, entry.size, entry.mark(), place)
     except OSError:
         return {}
     return found
@@ -1308,7 +1304,7 @@ def _remove_counted(item: TrimItem) -> None:
                 if index == 0:
                     raise
                 continue
-            if (found.device, found.inode) != mark:
+            if found.mark() != mark:
                 if index == 0:
                     raise OSError(f"数えた後に別の物へ替わったので消しません: {path}")
                 continue
@@ -1350,8 +1346,8 @@ class TrimItem:
     #: 数えた時の、``paths`` が入っているフォルダの身元 ``None`` なら名前で消す
     #: 渡すと消す所（:func:`discard_items`）がフォルダと各ファイル（``marks``）の身元を照らす
     folder: tuple[int, int] | None = None
-    #: 数えた時の ``paths`` の各ファイルの身元（装置・番号）
-    marks: tuple[tuple[int, int], ...] = ()
+    #: 数えた時の ``paths`` の各ファイルの印（:meth:`NameStatus.mark`）
+    marks: tuple[tuple[int, int, int, int], ...] = ()
 
 
 def state_usage(root: Path | None = None) -> int:

@@ -76,8 +76,8 @@ class PlacedCopy(NamedTuple):
     path: Path
     #: 置いたフォルダの身元（:meth:`~sashimono.core.io.folder_pin.Folder.identity`）
     folder: tuple[int, int]
-    #: 置いた写しの身元（装置・番号）
-    mark: tuple[int, int]
+    #: 置いた写しの印（:meth:`~sashimono.core.io.folder_pin.NameStatus.mark`）
+    mark: tuple[int, int, int, int]
 
 
 def _remember_placed(copy: Path, made: list[PlacedCopy] | None) -> None:
@@ -90,7 +90,7 @@ def _remember_placed(copy: Path, made: list[PlacedCopy] | None) -> None:
     try:
         with folder_of(copy.parent) as held:
             found = held.stat(copy.name)
-            made.append(PlacedCopy(copy, held.identity(), (found.device, found.inode)))
+            made.append(PlacedCopy(copy, held.identity(), found.mark()))
     except OSError:
         return
 
@@ -111,7 +111,7 @@ def withdraw_copies(made: list[PlacedCopy]) -> list[Path]:
                 if held.identity() != placed.folder:
                     continue
                 found = held.stat(placed.path.name)
-                if (found.device, found.inode) != placed.mark:
+                if found.mark() != placed.mark:
                     continue
                 held.unlink(placed.path.name)
         except OSError:

@@ -68,6 +68,15 @@ class NameStatus(NamedTuple):
     #: 片付けが、時刻を写した書きかけを古い物と取り違えないために見る
     touched_ns: int
 
+    def mark(self) -> tuple[int, int, int, int]:
+        """後で同じ実体かを照らす印（装置・番号・大きさ・:attr:`touched_ns`）
+
+        装置と番号だけだと、消した後に作った別の物が同じ番号を使い回したとき（Linux の ext4 は
+        すぐに使い回す）に同じ物と見る 作り直せば ``touched_ns`` が進むので見分けられる
+        写した更新時刻（``mtime_ns``）は入れない（写しで合わせられる）
+        """
+        return (self.device, self.inode, self.size, self.touched_ns)
+
 
 class Folder:
     """開いたフォルダ 中の名前を、開いたフォルダを基準に作る・付け替える・消す
