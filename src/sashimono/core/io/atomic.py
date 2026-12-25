@@ -1108,14 +1108,24 @@ def _no_wider(reader: BinaryIO, origin: CopiedOut) -> bool:
     :func:`sashimono.native.safe_io_current_owners`）で、元の作品のアクセス制御と同じ許しの並び
     （親から受け継いだ印は見ない 写しには明示の許しとして写る :func:`_access_entries`）の物だけ
     持ち主は並びに関わらず許しを書き換えられるので、別の人の写しを使い回すと後から広げられる
-    元がアクセス制御を持たない所（FAT など）は誰でも読み書きでき持ち主も無いので比べない
+    元が誰でも何でもできる（NULL DACL）か、アクセス制御を持たない所（FAT など）なら、新しく作る
+    写しは置き場の DACL を受け継ぐ（:func:`sashimono.native.safe_io_create` に ``access`` を
+    渡さない） 使い回すのは、同じく持たない物か、置き場から受け継いだ許しだけの物
+    （:func:`_inherited_only` 持ち主も今の利用者） 狭い明示の DACL の写し（作った人だけが読める
+    など）は使い回さない（PR #646 の CodeRabbit の講評） 受け継いだ物まで断ると、作った写しを
+    次の試しで自分で断り、保存が断られるたびに別の名前の写しが増える（同じ PR の講評）
     """
     found = os.fstat(reader.fileno())
     # mypy が Windows に無い os.geteuid を断らないよう、sys.platform で分ける
     if sys.platform == "win32":
-        if origin.access is None:
-            return True
         access = native.safe_io_read_access(reader.fileno())
+        if origin.access is None:
+            # 狭い DACL の写し（作った人だけが読めるなど）を使い回すと、元を読めた別の人が前の版へ
+            # 戻す時にその写しを開けない 新しく作る写しは置き場から受け継ぐので、受け継いだ許し
+            # だけの物は新しく作るのと同じ（PR #646 の講評）
+            if access is None:
+                return True
+            return _inherited_only(access) and _owner_of(access) in native.safe_io_current_owners()
         wanted = _access_entries(origin.access)
         if access is None or wanted is None or _access_entries(access) != wanted:
             return False
@@ -1188,6 +1198,35 @@ def _owner_of(descriptor: bytes) -> bytes | None:
 #: 許しの印のうち、親から受け継いだ事を表す物（INHERITED_ACE） 元の作品の許しは親から受け継いで
 #: いても、写しには受け継がない明示の許しとして写る（:func:`sashimono.native.safe_io_create`）
 _INHERITED_ACE = 0x10
+#: 記述子の印 DACL を親から受け継がない（``SE_DACL_PROTECTED``）
+_DACL_PROTECTED = 0x1000
+
+
+def _inherited_only(descriptor: bytes) -> bool:
+    """自己相対のセキュリティ記述子（Windows）の DACL が、置き場から受け継いだ許しだけか
+
+    受け継がない印（``SE_DACL_PROTECTED``）が無く、許しが 1 つ以上あってどれも受け継いだ印
+    （``INHERITED_ACE``）を持つ物 ``access`` を渡さずに新しく作った写しはこの形になる
+    明示の許しを 1 つでも持つ物（``icacls /grant`` で足した・絞った物）は違うと見る
+    """
+    if len(descriptor) < 20:
+        return False
+    control = int.from_bytes(descriptor[2:4], "little")
+    offset = int.from_bytes(descriptor[16:20], "little")
+    if not control & 0x4 or control & _DACL_PROTECTED or offset == 0:
+        return False
+    if offset + 8 > len(descriptor):
+        return False
+    count = int.from_bytes(descriptor[offset + 4 : offset + 6], "little")
+    position = offset + 8
+    for _ in range(count):
+        if position + 4 > len(descriptor):
+            return False
+        length = int.from_bytes(descriptor[position + 2 : position + 4], "little")
+        if length < 4 or not descriptor[position + 1] & _INHERITED_ACE:
+            return False
+        position += length
+    return count > 0
 
 
 def _access_entries(descriptor: bytes) -> list[tuple[int, int, bytes]] | None:

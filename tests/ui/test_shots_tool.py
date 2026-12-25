@@ -652,6 +652,21 @@ class TestCompatibilityShot:
             shots.compatibility_dialog(context).close()
         assert {definition.kind for definition in registry.all()} == kinds
 
+    def test_restoring_does_not_bring_back_what_was_taken_out(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """壊れると、前の試験が一覧を残したまま登録簿から外した定義（conftest の forget_scripts
+        の後）を、差し戻しで登録し直し、走る順しだいで登録簿が試験の前と変わって落ちる"""
+        left = ScriptCatalog(roots=())
+        left.add_text("aviutl:残した一覧.anm:何もしない", "")
+        monkeypatch.setattr(catalog_module, "_catalog", left)
+        kinds = {definition.kind for definition in registry.all()}
+        assert "aviutl:残した一覧.anm:何もしない" not in kinds
+        with _restored_scripts():
+            pass
+        assert {definition.kind for definition in registry.all()} == kinds
+        assert catalog_module._catalog is left
+
 
 @contextmanager
 def _restored_scripts() -> Iterator[None]:
@@ -666,6 +681,11 @@ def _restored_scripts() -> Iterator[None]:
     # 呼ぶと既定の探索先を走査して定義を登録し、それが基準に入って片付けから漏れる
     # 前の一覧は ``_catalog`` から直に取る 関数で取ると、同じ走査が起きる
     previous = catalog_module._catalog
+    # 差し替える前の登録簿を定義ごと控える 空の一覧へ差し替えた時に、前の一覧にしか無い定義は
+    # 登録簿から外れる（set_script_catalog は消えた台本の定義を外す #593） 差し戻すときに
+    # 控えた物だけを入れ直す 前の一覧をまるごと登録し直すと、前の試験が一覧を残したまま登録簿
+    # からは外した定義まで戻り、試験の前と登録簿が変わる（走る順で落ちた）
+    before = {definition.kind: definition for definition in registry.all()}
     set_script_catalog(ScriptCatalog(roots=()))
     kinds = {definition.kind for definition in registry.all()}
     try:
@@ -674,7 +694,9 @@ def _restored_scripts() -> Iterator[None]:
         for definition in registry.all():
             if definition.kind not in kinds:
                 registry.unregister(definition.kind)
-        # 前の一覧の定義は基準を取る前から登録されているので、差し戻すだけでよい
+        for kind, definition in before.items():
+            if registry.get(kind) is not definition:
+                registry.register(definition, replace=True)
         catalog_module._catalog = previous
 
 

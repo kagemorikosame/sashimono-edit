@@ -418,6 +418,26 @@ def _plan_target_checked(raw: Path, *, overwrite: bool, dry_run: bool) -> _Targe
             target.lock = hold_new(folder)
         except OSError as exc:
             raise InputError(f"作品の錠を置けません: {folder} ({exc})") from exc
+        # 錠を取った後にもう一度、相手の錠を見る 見てから取るまでの間に、同じ作品へ書く別の
+        # CLI や窓が錠を取っていれば、どちらも先の見る所を通り抜けて同じ作品を書く 取った後に
+        # 見れば、取り終えた両方が互いの錠を見るので、少なくとも片方は断る（PR #646 の
+        # CodeRabbit の指摘）
+        # 見る所で断っても、見られずに例外になっても、自分の錠を放してから上げる ここで上げると
+        # 呼ぶ側は錠を受け取らず（_holding へ渡らない）、錠は自分では消えないので、同じプロセスの
+        # 次の実行が残った自分の錠で断られる 正常に戻る時だけ、放すのを _holding へ任せる
+        try:
+            others = others_holding(folder, mine=target.lock.path)
+        except BaseException:
+            target.lock.release()
+            target.lock = None
+            raise
+        if others:
+            target.lock.release()
+            target.lock = None
+            raise RefusalError(
+                f"{path.name} は Sashimono の窓かほかの CLI が開いています"
+                " 閉じるのを待つか、-o で別の名前にします"
+            )
     return target
 
 

@@ -1430,6 +1430,36 @@ class TestTheTargetChangingAfterApproval:
         assert isinstance(box.get("error"), ToolError)
         assert target.read_bytes() == b"other app"
 
+    def test_a_save_by_another_window_after_the_backup_is_not_replaced(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """画面の普通の保存で、控えを取った後に別の窓が同じ作品を保存していたら置き換えない
+
+        控えを取った作品の身元を本体の置き換えに渡さないと、控えに無い最新の版を黙って置き換え、
+        置き換えた版への戻り先が残らない（PR #646 の CodeRabbit の講評）
+        """
+        project_file = folder / "作品.sme"
+        save_project(window._document.project, project_file)
+        window._preferences = replace(window._preferences, backup=True)
+        other = folder / "別の窓.sme"
+        save_project(window._document.project, other)
+        newest = other.read_bytes().replace(b"{", '{"marker": "別の窓",'.encode(), 1)
+        real = window._back_up_before
+
+        def then_another_window(*args: Any, **options: Any) -> str:
+            note = real(*args, **options)
+            # 別の窓の保存（新しいファイルを置いて名前を替える）
+            other.write_bytes(newest)
+            other.replace(project_file)
+            return note
+
+        monkeypatch.setattr(window, "_back_up_before", then_another_window)
+        with pytest.raises(OSError):
+            window._write_project_file(project_file)
+        assert project_file.read_bytes() == newest
+        # 隣に退けた物を残さない
+        assert sorted(item.name for item in folder.iterdir()) == ["作品.sme"]
+
 
 @HELD_WRITES
 class TestStoppingWhilePlacing:

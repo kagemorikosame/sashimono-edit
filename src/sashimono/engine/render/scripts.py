@@ -11,26 +11,41 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Callable, Mapping
 from typing import Any
 
 import numpy as np
 
 from sashimono.compat.aviutl import PREFIX
-from sashimono.compat.aviutl.catalog import SCRIPT_SUFFIXES, ScriptCatalog, script_catalog
+from sashimono.compat.aviutl.catalog import (
+    SCRIPT_SUFFIXES,
+    ScriptCatalog,
+    script_catalog,
+    user_shader_setting,
+)
 from sashimono.compat.aviutl.control import lua_value
 from sashimono.compat.aviutl.mapping import script_filter_effects
 from sashimono.compat.aviutl.objapi import DrawCall, EffectRequest, ObjectState
 from sashimono.compat.aviutl.runtime import acquire_runtime, blank_image, release_runtime
+from sashimono.compat.aviutl.snapshot import (
+    ScriptSnapshot,
+    ShaderCondition,
+    note_missing,
+    note_run,
+    run_epoch,
+)
 from sashimono.core.commands.fixed import TRANSFORM_EFFECT_KIND
 from sashimono.core.model import AnimatedValue, Clip, Effect, GeneratedSource, ParamValue
 from sashimono.effects.definition import registry
+from sashimono.effects.spec import ParameterSpec
 from sashimono.engine.sources import drawn_bold_italic, render_source
 
 __all__ = [
     "ScriptStage",
     "is_scene_change",
     "requested_effects",
+    "scene_change_progress",
     "script_catalog",
     "script_effects",
     "split_effects",
@@ -69,6 +84,19 @@ def is_scene_change(kind: str) -> bool:
     return SCRIPT_SUFFIXES.get(suffix) == "scn"
 
 
+def scene_change_progress(local_frame: int, duration: int) -> float:
+    """``obj.getvalue("scenechange")`` が返す進み具合
+
+    AviUtl2 は区間の頭のコマで 0、最後のコマで 1 を返す（#593 で本体のドアとページめくりを
+    40 コマで書き出し、``コマ / 長さ`` と ``コマ / (長さ - 1)`` で描いた絵と比べた 後者は差が
+    平均 0.34 前者は 2.84） ``コマ / 長さ`` だと最後のコマでも 1 に届かず、半分で切り替える
+    台本（発光・レンズブラー）が AviUtl2 より 1 コマ遅れて後の場面へ移る
+    """
+    if duration <= 1:
+        return 1.0
+    return min(max(local_frame / (duration - 1), 0.0), 1.0)
+
+
 class ScriptStage:
     """クリップに積まれた AviUtl スクリプトを走らせる係
 
@@ -78,10 +106,11 @@ class ScriptStage:
 
     def __init__(
         self,
-        catalog: ScriptCatalog,
+        catalog: ScriptCatalog | ScriptSnapshot,
         *,
         screen: tuple[int, int],
         apply_effects: ApplyEffects | None = None,
+        run_shader: Callable[..., np.ndarray] | None = None,
     ) -> None:
         self._catalog = catalog
         self._screen = screen
@@ -94,10 +123,20 @@ class ScriptStage:
         self._runtime = acquire_runtime(
             render_source=self._render_source,
             apply_effects=self._apply_requested if apply_effects is not None else None,
+            run_shader=run_shader,
         )
         self._closed = False
         # 共通処理のファイル（.mod2）はスクリプトと同じ場所に置かれている
         self._runtime.set_roots(catalog.roots)
+        #: 書き出しの写し あれば台本・モジュール・設定をここから取り、共有の一覧を見ない
+        self._snapshot = catalog if isinstance(catalog, ScriptSnapshot) else None
+        self._runtime.use_snapshot(self._snapshot)
+
+    def _user_shaders(self) -> bool:
+        """利用者の台本のシェーダを走らせるか 写しがあれば写しを取った時の設定"""
+        if self._snapshot is not None:
+            return self._snapshot.user_shaders
+        return user_shader_setting()
 
     def set_screen(self, width: int, height: int) -> None:
         self._screen = (width, height)
@@ -107,6 +146,8 @@ class ScriptStage:
         if self._closed:
             return
         self._closed = True
+        # 使い回すランタイムに写しを残さない 次の描画係が前の書き出しの写しで描く
+        self._runtime.use_snapshot(None)
         release_runtime(self._runtime)
 
     def run(
@@ -200,24 +241,78 @@ class ScriptStage:
         state.base_x, state.base_y = _placed_at(clip, frame)
 
         failed: list[Effect] = []
+        # 一覧はこのコマの頭で 1 つ取る 途中で読み直されても、前と後の台本を 1 つのコマに混ぜない
+        # 記録の世代は一覧より先に取る 間に読み直されたら、古い一覧に古い世代が付いて記録されない
+        # （読み直した後に終わった古いプレビューが、捨てた記録を作り直さない）
+        epoch = run_epoch()
+        entries = self._catalog.entries()
         for effect in effects:
-            entry = self._catalog.get(effect.kind)
-            if entry is None:
-                # 手元に無いスクリプトは走らせていない シーンチェンジでは、失敗と同じく
-                # 切り替え方どおりに描き直してもらう
+            if self._snapshot is not None and self._snapshot.note_drawn(effect.kind):
+                # 書き出しで、プレビューと違う台本を描こうとしたら断る どのコマで何を描くかは
+                # ここだけが知る（切り替えの前の場面・残像・シーンの時刻） 一覧から消えた台本も
+                # 失敗として描く前に見る 断る台本は走らせない 走らせると、書き出す範囲の外から
+                # 間接に描く道（切り替えの前の場面・残像）で、確かめていない設定の DLL を初期化する
+                # （書き出しは後で断っても、初期化の副作用は戻らない PR #646 の CodeRabbit の講評）
                 failed.append(effect)
                 continue
-            _apply_params(state, effect, frame)
+            entry = entries.get(effect.kind)
+            if entry is None:
+                # 手元に無いスクリプトは走らせていない シーンチェンジでは、失敗と同じく
+                # 切り替え方どおりに描き直してもらう プレビューでは、代わりの描き方を
+                # 確かめた事として覚える（覚えないと、消えた台本の前の記録と比べ続けて書き出せない）
+                if self._snapshot is None:
+                    note_missing(effect.kind, epoch)
+                failed.append(effect)
+                continue
+            # 欄は本文と同じ時に読んだ見出しから取る 登録簿の定義は読み直しの途中で
+            # 本文より先や後に入れ替わりうる
+            _apply_params(state, effect, frame, entry.header.parameters)
+            allowed = entry.trusted or self._user_shaders()
             result = self._runtime.run(
                 entry.source,
                 state,
                 header=entry.header,
                 script=entry.label,
-                folder=entry.folder,
+                # 本体の台本のフォルダは共通処理（.mod2 は DLL のことがある）を探す所に
+                # しない 本体の隣は利用者の置き場ではなく、そこまで信じる所を広げない
+                # 本体の台本は共通処理を使わない 探すのは利用者の置き場だけ
+                folder=None if entry.builtin else entry.folder,
+                # 本体の印を確かめた本体の台本だけをいつも走らせる 場所を見つけただけの
+                # フォルダの台本は、利用者の台本と同じく設定に従う
+                allow_shaders=allowed,
+                kind=effect.kind,
+                epoch=epoch,
+                builtin=entry.builtin,
             )
-            if result.failed:
+            outcome = result.shader_outcome
+            # 描く条件はシェーダを呼んだ時だけ作る 呼ばない台本の毎コマに効果の値の要約を作らない
+            condition = _shader_condition(clip, effect, frame, scenechange) if outcome else None
+            if self._snapshot is None:
+                # プレビューで走らせた本文と GPU の描き方を覚える 書き出しの始めに写しと比べる
+                note_run(
+                    effect.kind,
+                    entry,
+                    epoch,
+                    shader=outcome,
+                    condition=condition,
+                    allowed=allowed,
+                )
+            elif condition is not None:
+                # 書き出しで、同じ条件のプレビューと違う描き方（GPU か代わりの描き方か）に
+                # なったら断る
+                self._snapshot.note_shader(effect.kind, condition, outcome)
+            if result.failed or (scenechange is not None and result.shader_refused):
+                # シェーダを飛ばした（走らせない設定・定義が無い・移せない・通らない）
+                # シーンチェンジは描くはずの物を描いていない 描かなかった物として通すと、
+                # obj.pixelshader だけで描く台本が区間の頭から後の場面になる 失敗と同じく
+                # 切り替え方どおり（真ん中で入れ替える）に描き直してもらう
                 failed.append(effect)
 
+        if scenechange is not None:
+            # シーンチェンジは描かなかったら何も重ねない 自動で 1 回描くと、本体の
+            # 図形で隠す(放射)(シーンチェンジ) の最後のコマ（図形を 1 つも描かない）に、読み込んだ
+            # 白い図形が真ん中に出た AviUtl2 の書き出しには出ない（#593）
+            return tuple(state.draws), tuple(failed)
         return state.result(), tuple(failed)
 
     def expand_text(
@@ -273,6 +368,20 @@ class ScriptStage:
         if drawn is None:  # pragma: no cover - 種類は呼び出し側が決めている
             return np.zeros((max(1, height), max(1, width), 4), dtype=np.uint8)
         return drawn
+
+
+def _shader_condition(
+    clip: Clip, effect: Effect, frame: int, scenechange: float | None
+) -> ShaderCondition:
+    """台本 ``effect`` の ``obj.pixelshader`` の描き方を比べる描く条件
+
+    同じクリップの同じ効果を、同じ長さ・同じコマ・同じ値で描いた物どうしだけを比べる 長さは台本の
+    ``obj.totalframe`` で、台本はそれでシェーダを呼び分けられる（入れないと、プレビューの後に
+    クリップを詰めただけで違う描き方と見て断る PR #646 の CodeRabbit の指摘） 値は並びのまま
+    文字にして要約する（プレビューと書き出しは同じ作品の写しなので、並びも同じ）
+    """
+    values = hashlib.sha256(repr(effect.params).encode("utf-8", "surrogatepass")).hexdigest()
+    return (str(clip.id), str(effect.id), max(1, clip.duration), frame, scenechange, values)
 
 
 def text_font(params: Mapping[str, ParamValue], frame: int) -> dict[str, Any]:
@@ -355,14 +464,21 @@ def _placed_at(clip: Clip, frame: int) -> tuple[float, float]:
     return number("pos_x"), -number("pos_y")
 
 
-def _apply_params(state: ObjectState, effect: Effect, frame: int) -> None:
+def _apply_params(
+    state: ObjectState,
+    effect: Effect,
+    frame: int,
+    specs: tuple[ParameterSpec, ...] | None = None,
+) -> None:
     """設定欄の値を ``obj`` から見える形へ移す
 
     ``track0``…``track3`` と ``check0`` は AviUtl の決まった名前へ、それ以外は
     名前付きの値として置く スクリプトはどちらの書き方もする
+    ``specs`` は走らせる本文と同じ時に読んだ欄（:attr:`ScriptEntry.header`） 省くと登録簿から引く
     """
-    definition = registry.get(effect.kind)
-    specs = definition.parameters if definition is not None else ()
+    if specs is None:
+        definition = registry.get(effect.kind)
+        specs = definition.parameters if definition is not None else ()
 
     # 設定欄は効果ごとの物 トラックバーと同じくチェックも戻す 戻さないと、チェックを持たない
     # 後のスクリプトが、前のスクリプトで入れたチェックを自分の物として読む
@@ -414,7 +530,9 @@ def _to_effects(request: EffectRequest) -> tuple[Effect, ...]:
     Y の向きも直していなかった 1 つの頼みが 2 つになることがある（クリッピング の
     中心の位置を変更 は切った後の平行移動が続く）
     """
-    effects = script_filter_effects(request.original, request.params)
+    effects = script_filter_effects(
+        request.original, request.params, aviutl_manner=request.aviutl_manner
+    )
     if not effects:  # pragma: no cover - 対応表にある名前しか頼まれない
         return (Effect(kind=request.kind, params={}),)
     return effects

@@ -10,14 +10,21 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import pytest
 
+from sashimono.core.model import Project, ProjectSettings
+from sashimono.core.timebase import FrameRate
 from sashimono.engine import encoders, worker
 from sashimono.engine.encode import exporter
 from sashimono.engine.worker import WorkerUnavailableError
 from tests.encoder_probe_jobs import broken_driver_job
+
+
+def _empty_project() -> Project:
+    """子は起こさないので中身は要らない 親が使う台本を数えるので、作品の形はしている物"""
+    return Project.create(ProjectSettings(width=64, height=36, frame_rate=FrameRate(30)))
 
 
 @pytest.fixture(autouse=True)
@@ -229,7 +236,6 @@ class TestExportChild:
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         # 渡し忘れると、上の写しの口があっても子は何も覚えていない
-        from sashimono.core.model import Project
         from sashimono.engine.encode import export_job
 
         encoders.remember(encoders.ProbeMemory(verdicts=(("libx264", True),)))
@@ -242,7 +248,7 @@ class TestExportChild:
         with pytest.raises(exporter.ExportError):
             export_job.export_anywhere(
                 # 子は起こさないので中身は要らない
-                cast("Project", object()),
+                _empty_project(),
                 exporter.ExportSettings(path=tmp_path / "x.mp4"),
                 separate_process=True,
             )
@@ -257,7 +263,6 @@ class TestExportChild:
         書き出しの子は daemon で孫を起こせず、知らない物を子の中で試す 壊れた駆動なら
         書き出しの子ごと落ち、CPU へ戻れずに書き出しが失敗する（PR #492 の CodeRabbit の指摘）
         """
-        from sashimono.core.model import Project
         from sashimono.engine.encode import export_job
 
         monkeypatch.setattr(exporter, "VIDEO_CODEC_PREFERENCE", ("crash_nvenc", "libx264"))
@@ -269,7 +274,7 @@ class TestExportChild:
         monkeypatch.setattr(export_job, "run_in_process", fake)
         with pytest.raises(exporter.ExportError):
             export_job.export_anywhere(
-                cast("Project", object()),
+                _empty_project(),
                 exporter.ExportSettings(path=tmp_path / "x.mp4"),
                 separate_process=True,
             )
@@ -287,7 +292,6 @@ class TestNamedCpu:
         試すと、CPU を選んだのに壊れた駆動でアプリごと落ちうる
         （PR #492 の CodeRabbit の 3 回目の指摘）
         """
-        from sashimono.core.model import Project
         from sashimono.engine.encode import export_job
 
         def refuse(*_args: Any, **_options: Any) -> None:
@@ -306,7 +310,7 @@ class TestNamedCpu:
         monkeypatch.setattr(export_job, "run_in_process", fake)
         with pytest.raises(exporter.ExportError):
             export_job.export_anywhere(
-                cast("Project", object()),
+                _empty_project(),
                 exporter.ExportSettings(path=tmp_path / "x.mp4", video_codec="libx264"),
                 separate_process=True,
             )

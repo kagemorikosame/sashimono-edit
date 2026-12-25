@@ -11,10 +11,12 @@ import errno
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -26,7 +28,7 @@ from sashimono.cli import commands
 from sashimono.cli import host as host_module
 from sashimono.cli.commands import Context, Exit, Outcome, execute, main, refusal_for
 from sashimono.cli.host import HEADLESS_REFUSAL
-from sashimono.core.io import atomic, serialize
+from sashimono.core.io import atomic, locks, pre_upgrade, serialize
 from sashimono.core.io.locks import hold_new
 from sashimono.core.io.recovery import project_presence_dir
 from sashimono.core.io.serialize import load_project
@@ -180,8 +182,6 @@ class TestNew:
         # 古い形式の作品を上書きするときは、前の版で開ける写しを本体を置く前に取る（画面と AI の
         # 保存と同じ） 取れないのに上書きを済ませると、前の版へ戻した人が開ける写しが残らない
         # （#652 の CodeRabbit の指摘 #650 と同じ）
-        from sashimono.core.io import pre_upgrade
-
         path = work / "古い.sme"
         old_format = json.dumps({"format": "sashimono-project"})
         path.write_text(old_format, encoding="utf-8")
@@ -320,7 +320,6 @@ class TestNew:
         CLI が許した時のフォルダの身元を落として作り直すと、写しだけを許していないフォルダへ置く
         （#652 の CodeRabbit の講評）
         """
-        from sashimono.core.io import pre_upgrade
 
         folder = made.parent
         moved = folder.with_name(folder.name + "-移した")
@@ -389,6 +388,199 @@ class TestNew:
         assert outcome.status == "invalid"
         assert outcome.exit is Exit.INVALID
         assert not (work / "作品.txt").exists()
+
+    def _old_link(self, work: Path) -> tuple[Path, Path, str]:
+        real = work / "本物.sme"
+        old_format = json.dumps({"format": "sashimono-project", "version": 10})
+        real.write_text(old_format, encoding="utf-8")
+        link = work / "リンク.sme"
+        try:
+            link.symlink_to(real)
+        except OSError:
+            pytest.skip("リンクを作れない（Windows の権限）")
+        return link, link.with_name(link.name + serialize.PRE_UPGRADE_SUFFIX), old_format
+
+    def test_a_copy_through_a_link_is_withdrawn_when_the_save_is_refused_by_the_check(
+        self, cli: Run, work: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """リンクの道（--overwrite でリンクごと替える）でも、本体の確かめで断ったら作った写しを
+        取り消す 壊れると、許した上書きの道だけが取り消し、リンクの隣には許した後に替わった書く
+        先の前の版の中身が残る（PR #646 の 7b90e0cc を #646 だけにあるリンクの道へ合わせた所）"""
+
+        def refused(*_args: object, **_options: object) -> None:
+            raise atomic.TargetChangedError("試験: 書く先が替わった")
+
+        link, copy, old_format = self._old_link(work)
+        with monkeypatch.context() as failing:
+            failing.setattr(commands, "save_project", refused)
+            outcome = cli("new", link, "--overwrite")
+        assert outcome.status != "ok"
+        assert not copy.exists()
+        assert link.is_symlink() and link.read_text(encoding="utf-8") == old_format
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows のアクセス制御の話")
+    def test_a_link_into_another_folder_is_refused_on_windows(self, cli: Run, work: Path) -> None:
+        # Windows の写しは置く所のフォルダのアクセス制御を受け継ぎ、権限を絞れない 壊れると、
+        # 別のフォルダで読む人を絞っていた作品の写しをリンクの隣へ置き、読める人が広がる
+        # 写しを作らずに断り、リンクも行き先も触らない（#652 と同じ振る舞い）
+        elsewhere = work / "別の所"
+        elsewhere.mkdir()
+        real = elsewhere / "本物.sme"
+        old_format = json.dumps({"format": "sashimono-project", "version": 10})
+        real.write_text(old_format, encoding="utf-8")
+        link = work / "リンク.sme"
+        try:
+            link.symlink_to(real)
+        except OSError:
+            pytest.skip("リンクを作れない（管理者か開発者モードが要る）")
+        outcome = cli("new", link, "--overwrite")
+        assert outcome.status != "ok"
+        assert "別のフォルダ" in outcome.message
+        assert link.is_symlink()
+        assert real.read_text(encoding="utf-8") == old_format
+        assert not link.with_name(link.name + serialize.PRE_UPGRADE_SUFFIX).exists()
+
+    def test_a_link_leaves_the_users_bak_and_copies_beside(self, cli: Run, work: Path) -> None:
+        # リンクの書く先でも、人が残していた別の中身の .bak は上書きせず、新しい名前へ写す（通常の
+        # 道と同じ） 壊れると、本体を書く前に人の .bak を今の作品の写しで置き換えて失う
+        link, copy, old_format = self._old_link(work)
+        copy.write_text("人の控え", encoding="utf-8")
+        outcome = cli("new", link, "--overwrite")
+        assert outcome.status == "ok", outcome.message
+        assert copy.read_text(encoding="utf-8") == "人の控え"
+        beside = list(work.glob("リンク.pre-upgrade-*.sme"))
+        assert [item.read_text(encoding="utf-8") for item in beside] == [old_format]
+
+    def test_a_lock_taken_meanwhile_is_seen_after_taking_ours(
+        self, cli: Run, made: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 錠を取った後にもう一度相手の錠を見る 壊れると、見てから取るまでの間に同じ作品へ書く
+        # 別の CLI が錠を取った時、両方が通り抜けて同じ作品を書き、片方が置いた写しを相手が
+        # 使い回す
+        real_hold = locks.hold_new
+        others: list[Any] = []
+
+        def racing(folder: Path) -> Any:
+            others.append(real_hold(folder))
+            return real_hold(folder)
+
+        before = made.read_bytes()
+        with monkeypatch.context() as patched:
+            patched.setattr(commands, "hold_new", racing)
+            outcome = cli("new", made, "--overwrite")
+        try:
+            assert outcome.status == "refused", outcome.message
+            assert made.read_bytes() == before
+            # 断った側は自分の錠を残さない（相手の錠だけが残る）
+            folder = project_presence_dir(made)
+            assert sorted(folder.glob("*.lock")) == [others[0].path]
+        finally:
+            for lock in others:
+                lock.release()
+
+    def test_a_refused_save_through_a_link_leaves_the_copy_and_tells_where(
+        self, cli: Run, work: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 本体の保存が断られても、リンクの道で置いた写しは残し、断りの文に場所を出す（画面と AI と
+        # #652 と同じ） 人の .bak は置き換えない 壊れると、上書きが成り立たないのに人の .bak が
+        # 先に置き換わるか、どれが前の版で開ける写しかが分からない
+        link, copy, old_format = self._old_link(work)
+
+        def refused(*_args: object, **_options: object) -> None:
+            raise OSError(28, "空きが無い")
+
+        copy.write_text("人の控え", encoding="utf-8")
+        with monkeypatch.context() as patched:
+            patched.setattr(commands, "save_project", refused)
+            outcome = cli("new", link, "--overwrite")
+        assert outcome.status != "ok"
+        assert link.is_symlink()
+        assert copy.read_text(encoding="utf-8") == "人の控え"
+        beside = list(work.glob("リンク.pre-upgrade-*.sme"))
+        assert [item.read_text(encoding="utf-8") for item in beside] == [old_format]
+        assert str(beside[0]) in outcome.message
+
+    def test_our_lock_is_let_go_when_the_second_look_fails(
+        self, cli: Run, made: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 錠を取った後の見直しが入出力の失敗で落ちても、自分の錠を放す 壊れると、呼ぶ側は錠を
+        # 受け取らないまま上がり、残った自分の錠で同じプロセスの次の保存が断られる
+        real_holding = locks.others_holding
+        looks: list[int] = []
+
+        def failing(folder: Path, *, mine: Path | None = None) -> bool:
+            looks.append(1)
+            if len(looks) == 2:
+                raise PermissionError("錠のフォルダを見られない")
+            return real_holding(folder, mine=mine)
+
+        before = made.read_bytes()
+        with monkeypatch.context() as patched:
+            patched.setattr(commands, "others_holding", failing)
+            outcome = cli("new", made, "--overwrite")
+        assert len(looks) == 2
+        assert outcome.status != "ok", outcome.message
+        assert made.read_bytes() == before
+        assert list(project_presence_dir(made).glob("*.lock")) == []
+        # 次の保存は残った錠に止められない
+        assert cli("new", made, "--overwrite").status == "ok"
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX の権限の話")
+    def test_the_copy_from_a_link_is_only_for_the_owner(self, cli: Run, work: Path) -> None:
+        # 壊れると、親のフォルダの権限で読める人を絞っていた行き先の作品を、元のファイルの権限の
+        # まま（ほかの人も読める）リンクの隣へ写し、絞りが外れて読めてしまう
+        hidden = work / "隠した所"
+        hidden.mkdir()
+        real = hidden / "本物.sme"
+        old_format = json.dumps({"format": "sashimono-project", "version": 10})
+        real.write_text(old_format, encoding="utf-8")
+        real.chmod(0o644)
+        hidden.chmod(0o700)
+        link = work / "リンク.sme"
+        link.symlink_to(real)
+        outcome = cli("new", link, "--overwrite")
+        assert outcome.status == "ok", outcome.message
+        copy = link.with_name(link.name + serialize.PRE_UPGRADE_SUFFIX)
+        assert copy.read_text(encoding="utf-8") == old_format
+        assert stat.S_IMODE(copy.stat().st_mode) == 0o600
+
+    def test_the_copy_from_a_link_is_synced_before_it_is_named(
+        self, cli: Run, work: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、本体を置いた直後に電源が落ちたとき、名前だけあって中身の無い写しと新しい
+        # 形式の本体が残り、前の版で開ける物が無くなる
+        link, copy, old_format = self._old_link(work)
+        asked: list[bool] = []
+        real = atomic.copy_atomic
+
+        def recording(*args: object, **options: object) -> os.stat_result:
+            asked.append(bool(options.get("durable")))
+            return real(*args, **options)  # type: ignore[arg-type]
+
+        with monkeypatch.context() as patched:
+            patched.setattr(pre_upgrade, "copy_atomic", recording)
+            outcome = cli("new", link, "--overwrite")
+        assert outcome.status == "ok", outcome.message
+        assert copy.read_text(encoding="utf-8") == old_format
+        assert asked == [True]
+
+    def test_the_save_is_bound_to_the_checked_folder(
+        self, cli: Run, made: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 本体を置く所も、上書きを確かめた時のフォルダの身元で照らす 壊れると、確かめた後に親の
+        # 行き先を替えられた時、別のフォルダへ書き、そこへ置いた前の版の写しだけが残る
+        folders: list[object] = []
+        real_save = serialize.save_project
+
+        def recording(project: Any, path: Path, **options: Any) -> None:
+            folders.append(options["expect"].folder)
+            real_save(project, path, **options)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(commands, "save_project", recording)
+            outcome = cli("new", made, "--overwrite")
+        assert outcome.status == "ok", outcome.message
+        assert folders and folders[0] is not None
 
 
 class TestImportAndInfo:
