@@ -961,12 +961,18 @@ class LuaScriptRuntime:
         中身へ戻してから投げ直す 途中までの書き換えを元の表に残さない（27 回目）
         """
         with self._lock:
-            home, steps = self._plan_settle(pairs)
-            self._commit_settle(steps)
+            home, steps = self.plan_settle(pairs)
+            self.commit_settle(steps)
             return home
 
-    def _plan_settle(self, pairs: list[tuple[Any, Any]]) -> tuple[Any, list[Any]]:
-        """書き戻しの段取りを作る（:data:`_SETTLE_PLAN`） 元の表はまだ触らない"""
+    def plan_settle(self, pairs: list[tuple[Any, Any]]) -> tuple[Any, list[Any]]:
+        """書き戻しの段取りを作る（:data:`_SETTLE_PLAN`） 元の表はまだ触らない
+        返すのは写し → 元の表の覚えと段取り 段取りは :meth:`commit_settle` へ渡す
+        """
+        with self._lock:
+            return self._plan_settle_locked(pairs)
+
+    def _plan_settle_locked(self, pairs: list[tuple[Any, Any]]) -> tuple[Any, list[Any]]:
         mapping = self._lua.table()
         for original, copy in pairs:
             self._raw_set(mapping, original, copy)
@@ -989,8 +995,12 @@ class LuaScriptRuntime:
             )
         return home, steps
 
-    def _commit_settle(self, steps: list[Any]) -> None:
+    def commit_settle(self, steps: list[Any]) -> None:
         """段取りどおりに元の表を書き換える 途中で落ちたら、書いた表を控えの中身へ戻して投げ直す"""
+        with self._lock:
+            self._commit_settle_locked(steps)
+
+    def _commit_settle_locked(self, steps: list[Any]) -> None:
         written: list[Any] = []
         try:
             for step in steps:
@@ -1002,13 +1012,16 @@ class LuaScriptRuntime:
                 for key, value in contents:
                     self._raw_set(original, key, value)
         except BaseException:
-            self._undo_settle(written)
+            self.undo_settle(written)
             raise
 
-    def _undo_settle(self, steps: list[Any]) -> None:
-        """書いた表を控えの中身へ戻す 後に書いた物から戻す"""
-        for step in reversed(steps):
-            self._put_back(step)
+    def undo_settle(self, steps: list[Any]) -> None:
+        """書いた表を控えの中身へ戻す 後に書いた物から戻す 確定した後でも、別のランタイムの
+        確定が落ちたときに一緒に戻すのに使う
+        """
+        with self._lock:
+            for step in reversed(steps):
+                self._put_back(step)
 
     def _put_back(self, step: Any) -> None:
         """書きかけた元の表を控えの中身へ戻す（:meth:`settle_tables`） 戻すのも落ちうるので、
@@ -1053,7 +1066,7 @@ class LuaScriptRuntime:
             for metatable in {own(table): table for table in metatables.values()}.values()
             if self._lua_type(metatable) == "table" and own(metatable) not in homed
         )
-        home, steps = self._plan_settle(pairs)
+        home, steps = self.plan_settle(pairs)
 
         def swap(value: Any) -> Any:
             if self._lua_type(value) != "table":
@@ -1071,7 +1084,7 @@ class LuaScriptRuntime:
         }
         result = [swap(value) for value in adopted]
         # 書くのが最後の 1 歩 後は Python の値を置き換えるだけで落ちない
-        self._commit_settle(steps)
+        self.commit_settle(steps)
         for record, copy in zip(found, copies, strict=True):
             record.copy = copy
         for key, record_links in shared.items():

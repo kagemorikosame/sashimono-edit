@@ -56,6 +56,7 @@ from sashimono.core.model import (
     group_reaches,
 )
 from sashimono.core.projection import MAX_SCENE_DEPTH
+from sashimono.core.timebase import seconds_to_frame
 from sashimono.core.userdirs import config_root
 from sashimono.effects.script_control import SCRIPT_CONTROL_KIND, SCRIPT_SOURCE
 
@@ -412,7 +413,7 @@ class _Marks:
         self._canonical = canonical
         self._media = {item.id: item for item in project.media}
         self._known: dict[MediaId, str | None] = {}
-        self._scenes: dict[SceneId, _Backdrop] = {}
+        self._scenes: dict[tuple[SceneId, tuple[int, int]], _Backdrop] = {}
 
     def __call__(self, clip: Clip) -> str | None:
         """素材の印 素材を持たないクリップは空 見つからない素材は ``None``"""
@@ -431,26 +432,44 @@ class _Marks:
                 self._known[clip.media_id] = str(place) if present else None
         return self._known[clip.media_id]
 
-    def inside(self, clip: Clip) -> _Backdrop:
-        """シーンのクリップが描く中身（クリップと素材の印 入れ子のシーンも
-        :data:`MAX_SCENE_DEPTH` まで） シーンでなければ空
+    def inside(self, clip: Clip, begin: int, end: int) -> _Backdrop:
+        """シーンのクリップが、外の時刻 ``[begin, end)`` の間に描く中身（クリップと素材の印
+        入れ子のシーンも :data:`MAX_SCENE_DEPTH` まで） シーンでなければ空
 
         シーンのクリップの ID と印だけを見ると、AI がシーンの中へ素材を置いても背景の組が同じに
-        見え、外の欄の Lua が読む画素が増えても通った（PR #649 の 28 回目のレビュー）
-        中の時刻は見ずにシーン全体で数える（置いた所の時刻へ写すと、シーンごとに 1 度で済まない）
+        見え、外の欄の Lua が読む画素が増えても通った（PR #649 の 28 回目のレビュー） シーン全体で
+        数えると、シーンの中のクリップを外の欄が走る時刻へ動かしても組が同じに見えた（29 回目）
+        中の時刻は描く側と同じく、シーンのクリップの位置・頭出し・速さ（:meth:`Clip.picture_time`）
+        で外の時刻へ写し、外の範囲と重なる物だけを入れる シーンと範囲ごとに 1 度だけ作る
         """
-        if clip.scene_id is None:
+        window = self._window(clip, begin, end)
+        if clip.scene_id is None or window is None:
             return ()
-        return self._scene(clip.scene_id, ())
+        return self._scene(clip.scene_id, window, ())
 
-    def _scene(self, scene_id: SceneId, stack: tuple[SceneId, ...]) -> _Backdrop:
-        known = self._scenes.get(scene_id)
+    def _window(self, clip: Clip, begin: int, end: int) -> tuple[int, int] | None:
+        """外の時刻 ``[begin, end)`` のうちクリップが描く所を、クリップの中の時刻へ写した範囲
+        重ならなければ ``None`` 速さが負でも止めた絵でも、写した両端の小さい方から大きい方まで
+        """
+        low, high = max(begin, clip.timeline_start), min(end, clip.timeline_end)
+        if low >= high:
+            return None
+        rate = self._project.rate
+        first = seconds_to_frame(clip.picture_time(low - clip.timeline_start, rate), rate)
+        last = seconds_to_frame(clip.picture_time(high - 1 - clip.timeline_start, rate), rate)
+        return min(first, last), max(first, last) + 1
+
+    def _scene(
+        self, scene_id: SceneId, window: tuple[int, int], stack: tuple[SceneId, ...]
+    ) -> _Backdrop:
+        known = self._scenes.get((scene_id, window))
         if known is not None:
             return known
         scene = self._project.find_scene(scene_id)
         # 描く側は深さの上限で中を描かない 循環も同じ所で止まる
         if scene is None or scene_id in stack or len(stack) >= MAX_SCENE_DEPTH:
             return ()
+        begin, end = window
         entries: dict[tuple[ClipId, str], None] = {}
         for track in scene.timeline.active_picture_tracks():
             for clip in track.clips:
@@ -458,16 +477,21 @@ class _Marks:
                     continue
                 if clip.is_group or clip.is_transition or clip.is_filter:
                     continue
+                if not (clip.timeline_start < end and begin < clip.timeline_end):
+                    continue
                 mark = self(clip)
                 if mark is None:
                     continue
                 entries[(self._canonical(clip.id), mark)] = None
-                if clip.scene_id is not None:
-                    entries.update(dict.fromkeys(self._scene(clip.scene_id, (*stack, scene_id))))
+                inner = self._window(clip, begin, end)
+                if clip.scene_id is not None and inner is not None:
+                    entries.update(
+                        dict.fromkeys(self._scene(clip.scene_id, inner, (*stack, scene_id)))
+                    )
         found = tuple(entries)
         if not stack:
             # 上から入った時だけ覚える 途中で深さや循環で切った中身は、入り方で変わる
-            self._scenes[scene_id] = found
+            self._scenes[(scene_id, window)] = found
         return found
 
 
@@ -488,7 +512,8 @@ def _backdrops(
         return {}
     order = {track.id: index for index, track in enumerate(tracks)}
     imprints: dict[ClipId, str | None] = {}
-    insides: dict[ClipId, _Backdrop] = {}
+    #: 割った片ごとのシーンのクリップ（割った元の ID で引く） 片ごとに頭出しが違う
+    scenes: dict[ClipId, list[Clip]] = {}
     pictures = []
     for track in tracks:
         for clip in track.clips:
@@ -497,7 +522,7 @@ def _backdrops(
             owner = canonical(clip.id)
             imprints[owner] = marks(clip)
             if clip.scene_id is not None:
-                insides[owner] = marks.inside(clip)
+                scenes.setdefault(owner, []).append(clip)
             if not (clip.is_group or clip.is_transition or clip.is_filter):
                 pictures.append(
                     (order[track.id], clip.timeline_start, clip.timeline_end, track.id, owner)
@@ -517,13 +542,15 @@ def _backdrops(
             imprint = imprints.get(owner)
             if imprint is not None and start < stop and begin < end:
                 seen[(owner, imprint)] = None
-                # シーンのクリップは中で描く物も読む
-                seen.update(dict.fromkeys(insides.get(owner, ())))
+                # シーンのクリップは、外の欄が走る範囲の間に中で描く物も読む
+                for piece in scenes.get(owner, ()):
+                    seen.update(dict.fromkeys(marks.inside(piece, begin, stop)))
         # 欄を持つクリップ自身の素材と、シーンなら中身 替われば同じ列が別の画素の上で走る
         own = imprints.get(self_id)
         if own:
             seen[(self_id, own)] = None
-        seen.update(dict.fromkeys(insides.get(self_id, ())))
+        for piece in scenes.get(self_id, ()):
+            seen.update(dict.fromkeys(marks.inside(piece, begin, stop)))
         return tuple(seen)
 
     found: dict[_RunKey, _Backdrop] = {}

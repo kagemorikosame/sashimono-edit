@@ -3133,6 +3133,42 @@ class TestReviewedFourteenth:
         assert scripts.adopt_values([copy], field, dropped) is None
         assert (original["a"], original["b"]) == (1, 2)
 
+    def test_a_snapshot_settles_both_runtimes_or_neither(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """止まった欄を控えへ戻す時、欄の Lua と配布スクリプトの両方の表を書き戻すか、どちらも
+        書き戻さないか 配布スクリプトの側で落ちたら、先に書いた欄の Lua の側も戻し、options は
+        控えの写しのまま
+
+        欄の Lua の側を確定した後で配布スクリプトの側が落ちると、欄の Lua の側だけが書き戻って
+        options は写しを指したまま残った（PR #649 の 29 回目のレビュー）
+        """
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+        from sashimono.compat.aviutl.objapi import ObjectState
+        from sashimono.engine.render.scripts import ScriptStage
+
+        stage = ScriptStage(ScriptCatalog(roots=()), screen=(64, 64))
+        field = stage._field_lua()
+        scripts = stage._runtime
+        theirs = field._lua.eval("{x = 1}")
+        ours = scripts._lua.eval("{x = 1}")
+        seens: list[Any] = []
+        snapshot = stage._copy_options({"f": theirs, "s": ours}, seens)
+        assert snapshot is not None
+        # 止まった欄が書き換えた所
+        theirs["x"] = 99
+        ours["x"] = 99
+        state = ObjectState(image=np.zeros((4, 4, 4), dtype=np.uint8))
+        state.options = dict(snapshot)
+
+        def fails(table: Any, metatable: Any) -> Any:
+            raise MemoryError("配布スクリプトの側で落ちる")
+
+        monkeypatch.setattr(scripts, "_set_metatable", fails)
+        assert not stage._settle_snapshot(state, seens)
+        assert (theirs["x"], ours["x"]) == (99, 99)
+        assert state.options["f"]["x"] == 1
+
     def test_a_metatable_comes_back_to_the_scripts(self) -> None:
         """表のメタテーブルも、欄の Lua を挟んで配布スクリプトへ戻る 欄の Lua へは渡さない"""
         from sashimono.compat.aviutl.catalog import ScriptCatalog

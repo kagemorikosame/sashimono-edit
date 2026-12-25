@@ -269,15 +269,32 @@ class ScriptStage:
         runtimes = (self._field_lua(), self._runtime)
         if len(seens) != len(runtimes):
             return False
-        homes = []
+        # 両方のランタイムの段取りを先に作り終えてから両方を確定する 片方を確定した後に
+        # もう片方の準備や確定で落ちると、先の方だけが書き換わって残る（PR #649 の 29 回目の
+        # レビュー） 後の方で落ちたら、先に確定した方も控えの中身へ戻す
         try:
-            for runtime, seen in zip(runtimes, seens, strict=True):
-                homes.append(runtime.settle_tables(list(seen.items())))
+            plans = [
+                runtime.plan_settle(list(seen.items()))
+                for runtime, seen in zip(runtimes, seens, strict=True)
+            ]
+            homes = [home for home, _ in plans]
+            settled = {key: _copied(value, homes) for key, value in state.options.items()}
         except Exception:
-            # 書きかけた表は settle_tables が元の中身へ戻している 写しのまま続ける
+            # 元の表はまだ触っていない 写しのまま続ける
             return False
-        for key, value in list(state.options.items()):
-            state.options[key] = _copied(value, homes)
+        committed: list[tuple[LuaScriptRuntime, list[Any]]] = []
+        try:
+            for runtime, (_, steps) in zip(runtimes, plans, strict=True):
+                runtime.commit_settle(steps)
+                committed.append((runtime, steps))
+        except Exception:
+            # 落ちた方は commit_settle が戻している 先に確定した方も戻す
+            for runtime, steps in reversed(committed):
+                runtime.undo_settle(steps)
+            return False
+        # 確定した後は Python の辞書を置き換えるだけ（落ちない） options は両方とも元の表を指す
+        state.options.clear()
+        state.options.update(settled)
         return True
 
     def _hand_options(

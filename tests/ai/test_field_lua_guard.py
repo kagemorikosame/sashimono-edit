@@ -1092,9 +1092,32 @@ def test_ai_cannot_add_a_picture_inside_a_scene_under_a_person_s_field_lua(host:
     """
     scene, inner = _scene_under_a_field_lua(host)
     guard = field_lua.guarded(host)
-    added = _text_clip(100)
+    added = Track(kind=TrackKind.VIDEO, name="足す", clips=(_text_clip(10),))
     before = host.document.project
     with pytest.raises(ToolError, match="lua_script"):
-        guard.apply_commands([InScene(scene.id, AddClip(inner.id, added))], "場面へ足す")
+        guard.apply_commands([InScene(scene.id, AddTrack(added))], "場面へ足す")
     assert host.document.project is before
     guard.apply_commands([InScene(scene.id, RemoveClip(inner.clips[0].id))], "場面から消す")
+
+
+# --- PR #649 の 29 回目のレビュー ---
+
+
+def test_ai_cannot_move_a_clip_in_a_scene_to_where_an_outer_field_lua_reads(
+    host: FakeHost,
+) -> None:
+    """シーンの中のクリップを、外の欄の Lua が走る時刻（シーンのクリップを通した時刻）へ AI が
+    動かすのは断る 外の欄が走らない時刻の中で動かすのは通す
+
+    シーンの中身をシーン全体で数えていたので、中のクリップの時刻を動かしても背景の組が
+    同じに見え、外の欄の Lua が読む画素が替わっても通った（PR #649 の 29 回目のレビュー）
+    """
+    scene, _ = _scene_under_a_field_lua(host)
+    guard = field_lua.guarded(host)
+    away = _text_clip(300)
+    host.document.execute(InScene(scene.id, AddTrack(Track(kind=TrackKind.VIDEO, clips=(away,)))))
+    guard.apply_commands([InScene(scene.id, MoveClip(away.id, 400))], "外の欄が走らない所で動かす")
+    before = host.document.project
+    with pytest.raises(ToolError, match="lua_script"):
+        guard.apply_commands([InScene(scene.id, MoveClip(away.id, 0))], "外の欄が走る所へ動かす")
+    assert host.document.project is before
