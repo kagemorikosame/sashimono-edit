@@ -157,7 +157,6 @@ from sashimono.core.io import (
     RecoveryEntry,
     RecoverySession,
     UnavailableRecovery,
-    backup_before_save,
     default_state_root,
     discard,
     discard_items,
@@ -178,19 +177,32 @@ from sashimono.core.io import (
 from sashimono.core.io.atomic import (
     CopiedOut,
     Expected,
+    TargetChangedError,
     copy_out_of_folder,
     expect_now,
+    find_aside,
     write_atomic_bytes,
 )
 from sashimono.core.io.folder_pin import folder_of, verify_pinned
 from sashimono.core.io.library import Library
 from sashimono.core.io.media_memory import MediaMemory, fingerprint, with_remembered
-from sashimono.core.io.pre_upgrade import keep_pre_upgrade_of_approved
-from sashimono.core.io.recovery import TrimItem, restore_unplaced
+from sashimono.core.io.pre_upgrade import (
+    PlacedCopy,
+    keep_pre_upgrade_of_approved,
+    withdraw_copies,
+)
+from sashimono.core.io.recovery import (
+    MadeBackup,
+    TrimItem,
+    backup_with_shelf,
+    restore_unplaced,
+    trim_backups,
+)
 from sashimono.core.io.serialize import (
     PRE_UPGRADE_SUFFIX,
     PROJECT_SIZE_LIMIT,
     keep_pre_upgrade_copy,
+    project_version,
 )
 from sashimono.core.material_library import (
     LibraryFolder,
@@ -854,6 +866,7 @@ class MainWindow(QMainWindow):
             prefetch_thread=self._preferences.prefetch_thread,
         )
         self._preview.set_prefetch_yield(self._preferences.prefetch_yield)
+        self._preview.set_light_rain(self._preferences.light_rain_preview)
         self._preview.set_handles_enabled(self._preferences.preview_handles)
         self._preview.set_backdrop(
             fill_backdrop(self._preferences.preview_fill), self._preferences.preview_margin
@@ -1690,6 +1703,7 @@ class MainWindow(QMainWindow):
         self._preview.set_prefetch_bytes(preferences.prefetch_bytes())
         self._preview.set_prefetch_thread(preferences.prefetch_thread)
         self._preview.set_prefetch_yield(preferences.prefetch_yield)
+        self._preview.set_light_rain(preferences.light_rain_preview)
         self._apply_stall_watch(preferences)
         self._idle_collect.set_manual(preferences.gc_manual)
         apply_switch_interval(preferences)
@@ -3725,16 +3739,54 @@ class MainWindow(QMainWindow):
         世代を消さない）
         """
         kept: Path | None = None
+        # 本体を置く前に書いた世代の控えの棚 古い控えの入れ替えは置けた後に行う
+        backed: list[MadeBackup] = []
         if expect is None:
-            note = self._back_up_before(path, path)
-            save_project(self._document.project, path)
+            # 前の版で開ける写しが要るかを確かめた物の身元を、本体を置く所まで渡す（承認付きと
+            # 同じ照らし） 渡さないと、写しが要らないと見た後に書く先やリンクの行き先が古い形式へ
+            # 替わっても、写し無しで置き換える（#652 の CodeRabbit の指摘） 置き換えた前の
+            # ファイルは隣に残さない（前の作品は控えの置き場に取る）
+            guard = replace(expect_now(path), keep_aside=False)
+            if guard.identity is None and (aside := find_aside(path)) is not None:
+                # 名前が無く、退けた前の作品が残っている 別の窓が保存の途中で一瞬空けた名前か、
+                # 落ちて戻せなかった物 新しく作る保存として置くと、相手は置けずに退けた物が
+                # 名前の無いまま残り、次の起動の戻しもそれを選ばない（#646 の CodeRabbit の講評
+                # #646 と同じ）
+                raise TargetChangedError(
+                    tr(
+                        "置き換える前の作品が {name} として退けたまま残っているので保存しなかった"
+                        " 別の窓が保存している途中なら、終わってからもう 1 度保存してください",
+                        name=aside.name,
+                    )
+                )
+            # 世代の控えは置き換える前に書き切り、一番古い控えは消さない（``most=0``） 置く前に
+            # 入れ替えると、本体の最後の照らしで保存が断られたときに過去の戻り先だけを失う
+            # （#652 の CodeRabbit の講評 #650 と同じ形）
+            note = self._back_up_before(path, path, expect=guard, most=0, backed=backed)
+            save_project(self._document.project, path, expect=guard)
+            if guard.kept:
+                # 退けた前の本体を消せずに残した（``keep_aside`` が偽でも、消せなければ残す）
+                # 黙ると、作品の横に書きかけの片付けにもかからない物が知らないまま残る
+                note += tr(
+                    "（置き換える前の作品を消せなかったので {name} として残した 要らなければ"
+                    "消してください）",
+                    name=guard.kept[-1].name,
+                )
         else:
             approved = replace(expect, keep=self._preferences.backup_generations)
-            copy = keep_pre_upgrade_of_approved(path, approved)
+            # この保存で新しく作った写し 本体の確かめで断ったら取り消す（CLI と同じ）
+            made: list[PlacedCopy] = []
+            copy = keep_pre_upgrade_of_approved(
+                path, approved, writing=project_version(self._document.project), made=made
+            )
             try:
                 # 親フォルダは作らない 確かめて押さえた既存のフォルダにだけ書く
                 save_project(self._document.project, path, expect=approved, make_parents=False)
             except OSError as exc:
+                if isinstance(exc, TargetChangedError):
+                    # 許した後に書く先やフォルダが替わって断った 新しく作った写しを残すと、
+                    # 替わった後の書く先の隣に前の版の中身が残る（#652 の CodeRabbit の講評）
+                    withdraw_copies(made)
                 # 保存は断られても、前の版で開ける写しは置いた 黙ると、人は写しがどこにあるかを
                 # 知らない（PR #638 の CodeRabbit の指摘） 知らせるのは今ある物だけ 写しが
                 # 無くなっていれば、残した前の作品（同じ中身）の場所を知らせる
@@ -3790,6 +3842,13 @@ class MainWindow(QMainWindow):
         # 放すまでの間にフォルダを移される場合は守る範囲の外（docs/development.md の「守る範囲」）
         if kept is not None:
             note += self._back_up_kept(path, kept)
+        elif backed:
+            note += self._settle_backups(path, backed[0])
+        else:
+            # 控えを足しも使い回しもしなかった保存（前のファイルが無い名前・控えを取らない設定・
+            # 控えを作れなかった）でも、容量の上限は整理する 退避やほかの棚で上限を超えていても、
+            # 新しい名前への保存のたびに整理を飛ばすと上限が効かない（#652 の CodeRabbit の講評）
+            note += self._backups_settled([])
         self._mark_saved()
         self._update_title()
         return note
@@ -3804,9 +3863,10 @@ class MainWindow(QMainWindow):
         （PR #638 の CodeRabbit の指摘） 違えば FolderSwappedError（OSError）
         """
         # 世代の控えを取らない設定なら写さない 写すと、要らない作品の大きさの写しを毎回
-        # 使い捨ての所へ作る（PR #638 の CodeRabbit の指摘）
+        # 使い捨ての所へ作る（PR #638 の CodeRabbit の指摘） 容量の上限の整理だけは行う
+        # （控えの結果の有無に関わらず 画面の保存と同じ）
         if not self._preferences.backup:
-            return ""
+            return self._backups_settled([])
         verify_pinned(path.parent)
         # 使い捨ての所を作る・写す・片付けるのどこで失敗しても、保存は止めずに控えの警告にする
         # （_back_up_before と同じ 控えのためにいまの作業のほうを失わない） 照らしは上で済ませて
@@ -3824,7 +3884,10 @@ class MainWindow(QMainWindow):
                 # 作品より広い権限の控えができる
                 return self._back_up_before(path, snapshot, pre_upgrade=False, copied=copied)
         except OSError as exc:
-            return tr("（バックアップは作れなかった: {error}）", error=exc)
+            # 控えを作れなくても容量の上限は整理する（画面の保存と同じ）
+            return tr("（バックアップは作れなかった: {error}）", error=exc) + self._backups_settled(
+                []
+            )
 
     def _back_up_before(
         self,
@@ -3833,36 +3896,73 @@ class MainWindow(QMainWindow):
         *,
         pre_upgrade: bool = True,
         copied: CopiedOut | None = None,
+        expect: Expected | None = None,
+        most: int | None = 1,
+        backed: list[MadeBackup] | None = None,
     ) -> str:
         """上書きする前の中身（``source``）から、形式を上げる前の写しと世代の控えを取る
 
-        前の版で開ける写し（.bak）を置けなくても、世代の控えは必ず取る 同じ例外の受け口で
-        まとめて戻ると、.bak を置けない（名前の長さの上限など）ときに世代の控えも取らずに本体を
-        上書きし、保存の直前の版がどちらの控えにも残らない（PR #640 の CodeRabbit の指摘）
+        ``expect`` は本体を置く所へ渡す覚え 版を確かめた物の身元を入れる
+        （:func:`~sashimono.core.io.serialize.keep_pre_upgrade_copy`）
+        ``most`` と ``backed`` は :meth:`_back_up` と同じ
+
+        前の版で開ける写し（.bak）を置けなければ ``OSError`` で上書きを止める（AI の保存と CLI も
+        同じ） 世代の控えを取らない設定や、控えの置き場の古い世代の入れ替えでは、前の版で開ける
+        最後の中身が残らない 止めても作業は窓に残り、〔名前を付けて保存〕で別の名前に書ける
+        （新しい名前には上書きする古い形式が無いので写しは要らない）
         """
-        note = ""
-        # 古い形式のファイルを今の形式で上書きする前に、横へ写しを残す 自動更新の後で
+        # 書く版より古い形式のファイルを上書きする前に、横へ写しを残す 自動更新の後で
         # 前の版へ戻した人が、上げる前の作品を開けるように（前の版は新しい形式を読めない）
+        # 書く版で比べるので、11 の作品に風景を足して 12 で書くときも写しを取る（#595）
+        copy_note = ""
         if pre_upgrade:
             try:
-                keep_pre_upgrade_copy(path, source)
+                copy = keep_pre_upgrade_copy(
+                    path,
+                    source,
+                    writing=project_version(self._document.project),
+                    expect=expect,
+                )
+            except TargetChangedError:
+                raise
             except OSError as exc:
-                note = tr("（前の版で開ける写しは作れなかった: {error}）", error=exc)
+                raise OSError(
+                    exc.errno,
+                    tr(
+                        "前の版で開ける写し（{name}）を作れないので上書きしなかった"
+                        " 〔名前を付けて保存〕なら別の名前で保存できる: {error}",
+                        name=path.name + PRE_UPGRADE_SUFFIX,
+                        error=exc,
+                    ),
+                ) from exc
+            # 人の .bak を残して新しい名前へ置いた時は、場所を知らせる（AI の保存と同じ）
+            copy_note = _copy_note(path, copy)
         try:
-            return note + self._back_up(path, source, copied=copied)
+            return copy_note + self._back_up(path, source, copied=copied, most=most, backed=backed)
         except OSError as exc:
             # 控えが取れなくても保存は止めない 止めると、控えのために
-            # いまの作業のほうを失う
-            return note + tr("（バックアップは作れなかった: {error}）", error=exc)
+            # いまの作業のほうを失う 容量の上限の整理は、置けた後へ回す保存（``most=0``）なら
+            # 呼ぶ側が置けた後に行う ほかはここで行う（控えの結果の有無に関わらず）
+            settled = self._backups_settled([]) if most != 0 else ""
+            return copy_note + tr("（バックアップは作れなかった: {error}）", error=exc) + settled
 
     def _back_up(
-        self, target: Path, source: Path | None = None, *, copied: CopiedOut | None = None
+        self,
+        target: Path,
+        source: Path | None = None,
+        *,
+        copied: CopiedOut | None = None,
+        most: int | None = 1,
+        backed: list[MadeBackup] | None = None,
     ) -> str:
         """上書きする前の中身を、設定の置き場と世代数で控える 知らせる言葉を返す（無ければ空）
 
         設定の置き場へ書けなければ既定の置き場へ控え、そのことを保存の知らせに添える
         書けないまま黙ると、本人はバックアップがあると思ったまま無い
         既定の置き場にも書けなければ ``OSError`` をそのまま上げる（呼ぶ側が知らせる）
+        ``most`` は 1 回で消す古い控えの数 ``0`` なら消さず、控えを書けたか使い回したらその控え
+        （:class:`MadeBackup`）を ``backed`` に入れる
+        （入れ替えは :meth:`_settle_backups` が本体を置けた後に行う #650 と同じ）
         """
         preferences = self._preferences
         if not preferences.backup:
@@ -3875,15 +3975,38 @@ class MainWindow(QMainWindow):
         # 確かめたときにだけ詰める（置き場を変えた先や、別の窓の設定で超えていても黙って消さない）
         # 入れ替えで消せなかった古い控え 黙らない決まりで、保存の知らせに添える
         stuck: list[Path] = []
+        # 入れ替えを置けた後へ回す保存（``most=0``）は、同じ中身の控えを使い回す 断られ続けると、
+        # 古い戻り先を守ったまま同じ中身の控えが積もる（#652 の CodeRabbit の講評）
+        # 〔バックアップのフォルダを開く〕が見る置き場をすべて渡し、ほかの棚の方が新しければ
+        # 使い回さない 使い回した控えは名前の時刻が進まず、開くのが直前の保存の控えの無い棚に
+        # なる（#652 の CodeRabbit の指摘）
+        reuse = most == 0
+        others = recovery_roots(preferences) if reuse else []
         try:
-            backup_before_save(
-                target, root, keep=keep, most=1, failed=stuck, source=source, copied=copied
+            made = backup_with_shelf(
+                target,
+                root,
+                keep=keep,
+                most=most,
+                failed=stuck,
+                source=source,
+                copied=copied,
+                reuse=reuse,
+                others=others,
             )
         except OSError as exc:
             if root == default:
                 raise
-            backup_before_save(
-                target, default, keep=keep, most=1, failed=stuck, source=source, copied=copied
+            made = backup_with_shelf(
+                target,
+                default,
+                keep=keep,
+                most=most,
+                failed=stuck,
+                source=source,
+                copied=copied,
+                reuse=reuse,
+                others=others,
             )
             note = tr(
                 "（{place} に書けないので、バックアップは既定の置き場 {default} へ: {error}）",
@@ -3891,6 +4014,47 @@ class MainWindow(QMainWindow):
                 default=default,
                 error=exc,
             )
+        if most == 0:
+            # 入れ替えるのは控えを書けた時だけ、書いた棚（控えの親）を 書けなかった（前の作品が
+            # 無い）のに入れ替えると、新しい控えが無いまま古い控えを 1 本消す 棚を書く先から
+            # 決め直すと、リンクの行き先から決めた棚と違う棚を入れ替える
+            # （#652 の CodeRabbit の指摘）
+            # 棚の身元も覚え、置けた後に同じ棚かを照らしてから入れ替える（:func:`trim_backups`）
+            # 身元は控えを置いた手で見た物（:func:`backup_with_shelf`） 置いた後に名前で親を
+            # 見ると、その間に替えられた控えの無い棚を覚える（#652 の CodeRabbit の講評）
+            # 一番新しい控えを使い回した（足していない）時も覚える 世代の入れ替えはしないが、
+            # 容量の上限の整理は置けた後に回す（:meth:`_settle_backups`）
+            if backed is not None and made is not None:
+                backed.append(made)
+            return note
+        return note + self._backups_settled(stuck)
+
+    def _settle_backups(self, target: Path, made: MadeBackup) -> str:
+        """本体を置けた後に、控えを書いた棚の古い控えを入れ替え（1 本まで）、容量の上限を整理する
+
+        世代の入れ替えは控えを足した時（``made.added``）だけ 一番新しい控えを使い回した時に
+        入れ替えると、保存が済んだだけで世代の総数が減る（#652 の CodeRabbit の講評） 容量の
+        上限の整理は使い回した時も行う ほかの棚や退避で上限を超えていても、使い回しで済む
+        保存のたびに整理を飛ばすと、上限が効かない（#652 の CodeRabbit の講評）
+        知らせに添える言葉を返す 消せなくても保存は済んでいるので警告にする
+        """
+        stuck: list[Path] = []
+        if made.added:
+            try:
+                trim_backups(
+                    target,
+                    keep=self._preferences.backup_generations,
+                    most=1,
+                    failed=stuck,
+                    shelf=made.shelf,
+                )
+            except OSError as exc:
+                return tr("（古いバックアップを入れ替えられなかった: {error}）", error=exc)
+        return self._backups_settled(stuck)
+
+    def _backups_settled(self, stuck: list[Path]) -> str:
+        """控えの入れ替えの後に知らせる言葉 消せなかった控えと、上限を超えて片付けた物"""
+        note = ""
         if stuck:
             note += tr("（古いバックアップ {count} 本は消せなかったので残した）", count=len(stuck))
         # 控えを足したぶん上限を超えうる 超えたら古い物から片付けて、何を消したかを添える

@@ -697,6 +697,42 @@ class TestObjectBaking:
         assert tally.stopped == 1
         assert any("縦横比が動く" in line for line in report.lines())
 
+    @pytest.mark.parametrize(("room", "kept"), [(60, True), (59, False)])
+    def test_a_partial_filter_counts_only_its_position(self, room: int, kept: bool) -> None:
+        # サイズ と ぼかし は先頭の値だけを使う 捨てる点まで数えると、X の 60 点が入る枠でも
+        # X が止まる 止めて写し直したときも、大きさとぼかしの動きを捨てた記録は残す
+        body = (
+            "[Object]\nframe=0,59\n[Object.0]\neffect.name=部分フィルタ\n"
+            "X=-300,300,反復移動,0|15\nY=0\nサイズ=0,100,反復移動,0|15\n縦横比=0\n"
+            "ぼかし=0,50,反復移動,0|15\nマスクの種類=円\n"
+            "[Object.1]\neffect.name=単色化\n強さ=100.0\n"
+        )
+        item, report, tally = _in_budget(room, body)
+        (region,) = (effect for effect in item.clip.effects if effect.kind == "partial_filter")
+        assert len(_animated(region.params["center_x"]).keyframes) == (60 if kept else 0)
+        assert tally.stopped == (0 if kept else 1)
+        assert "部分フィルタの大きさが動く（最初の値で止める）" in report.missing
+        assert "部分フィルタのぼかしが動く（最初の値で止める）" in report.missing
+
+    @pytest.mark.parametrize(("room", "kept"), [(3, True), (2, False)])
+    def test_particle_values_held_at_their_first_value_are_not_counted(
+        self, room: int, kept: bool
+    ) -> None:
+        # 生存時間・出力速度・重力 も先頭の値だけを使う 捨てる点を数えると、枠に入る X が止まる
+        # 動かすのはパーティクル出力の X 標準描画の X を動かしても後ろの X=0 で上書きされ、
+        # 残る X が無いまま数えの合計だけで通ってしまう
+        body = _object("X=0") + (
+            "[Object.2]\neffect.name=パーティクル出力\nX=0,0.1,直線移動(回転),0\nY=0\n"
+            "出力頻度=20\n生存時間=1,5,反復移動,0|15\n出力速度=400,800,反復移動,0|15\n"
+            "重力=0,50,反復移動,0|15\n"
+        )
+        item, report, tally = _in_budget(room, body)
+        assert len(_param(item, "pos_x").keyframes) == (3 if kept else 0)
+        assert tally.stopped == (0 if kept else 1)
+        assert tally.baked == (3 if kept else 0)
+        for key in ("生存時間", "出力速度", "重力"):
+            assert f"パーティクル出力の{key}が動く（最初の値で止める）" in report.missing
+
     @pytest.mark.parametrize(
         "line",
         [

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -29,6 +30,7 @@ from sashimono.core.io import (
     discard_items,
     find_orphans,
     find_orphans_in,
+    folder_pin,
     folder_problem,
     forget_empty_roots,
     latest_backup_folder,
@@ -47,6 +49,7 @@ from sashimono.core.io.atomic import copy_out_of_folder
 from sashimono.core.io.folder_pin import Folder
 from sashimono.core.io.locks import try_hold
 from sashimono.core.io.recovery import TrimItem
+from sashimono.core.io.serialize import SUFFIX
 from sashimono.core.model import Project
 
 
@@ -176,6 +179,245 @@ class TestBackup:
             backup_before_save(target, tmp_path / "state", keep=2)
         kept = sorted(backup_folder(target, tmp_path / "state").iterdir())
         assert [path.read_text("utf-8") for path in kept] == ["2", "3"]
+
+    def test_a_newest_backup_swapped_for_a_link_is_not_reused(self, tmp_path: Path) -> None:
+        # 壊れると、一番新しい控えの名前を同じ中身の別の物へのリンクに替えられた時、控えの無い
+        # まま控えたと見て使い回し、その後の入れ替えで本物の古い控えを刈る（PR #646 の 787abf7f
+        # への CodeRabbit の指摘） 使い回すのは、リンクを辿らずに開いた普通のファイルだけ
+        target = tmp_path / "本編.sme"
+        target.write_text("同じ中身", "utf-8")
+        first = backup_before_save(target, tmp_path / "state", reuse=True)
+        assert first is not None
+        assert backup_before_save(target, tmp_path / "state", reuse=True) == first
+        elsewhere = tmp_path / "よその物.sme"
+        elsewhere.write_text("同じ中身", "utf-8")
+        first.unlink()
+        try:
+            first.symlink_to(elsewhere)
+        except OSError as exc:
+            pytest.skip(f"リンクを作れない: {exc}")
+        again = backup_before_save(target, tmp_path / "state", reuse=True)
+        assert again is not None and again != first
+        assert not again.is_symlink() and again.read_text("utf-8") == "同じ中身"
+
+    def test_a_shelf_moved_after_placing_is_not_reported_as_the_backup(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、Linux と macOS では開いた棚を改名されても手で書けるので、控えの無い場所を
+        # 控えとして返し、画面は既定の置き場へ控え直さない（#652 の CodeRabbit の指摘） 返す前に
+        # 棚がまだその場所にあるかを照らし、違えば OSError
+        target = tmp_path / "本編.sme"
+        target.write_text("中身", "utf-8")
+        state = tmp_path / "state"
+        shelf = backup_folder(target, state)
+        plain_place = recovery._place_exclusive
+
+        def placed_then_moved(*args: Any) -> bool:
+            placed: bool = plain_place(*args)
+            try:
+                shelf.rename(shelf.with_name(shelf.name + "-移した"))
+            except PermissionError as exc:
+                pytest.skip(f"押さえた棚は移せない（Windows）: {exc}")
+            return placed
+
+        monkeypatch.setattr(recovery, "_place_exclusive", placed_then_moved)
+        with pytest.raises(OSError):
+            backup_before_save(target, state)
+
+    def test_a_shelf_moved_before_reusing_is_not_reported_as_the_backup(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 使い回す時も同じ 照らさないと、移した棚の控えの名前を、今の場所の控えとして返す
+        target = tmp_path / "本編.sme"
+        target.write_text("中身", "utf-8")
+        state = tmp_path / "state"
+        assert backup_before_save(target, state, reuse=True) is not None
+        shelf = backup_folder(target, state)
+        plain_same = recovery._same_as_newest
+
+        def same_then_moved(*args: Any) -> str | None:
+            found: str | None = plain_same(*args)
+            try:
+                shelf.rename(shelf.with_name(shelf.name + "-移した"))
+            except PermissionError as exc:
+                pytest.skip(f"押さえた棚は移せない（Windows）: {exc}")
+            return found
+
+        monkeypatch.setattr(recovery, "_same_as_newest", same_then_moved)
+        with pytest.raises(OSError):
+            backup_before_save(target, state, reuse=True)
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX の権限の話")
+    def test_a_backup_with_other_permissions_is_not_reused(self, tmp_path: Path) -> None:
+        # 壊れると、中身だけで使い回すので、作品の共有を狭めた後の保存でも、前のグループに
+        # 読める控えが残る（#652 の CodeRabbit の講評） 新しく作るなら付く権限と同じ物だけ
+        target = tmp_path / "本編.sme"
+        target.write_text("中身", "utf-8")
+        target.chmod(0o640)
+        state = tmp_path / "state"
+        first = backup_before_save(target, state, reuse=True)
+        assert first is not None
+        assert stat.S_IMODE(first.stat().st_mode) == 0o640
+        target.chmod(0o600)
+        again = backup_before_save(target, state, reuse=True)
+        assert again is not None and again != first
+        assert stat.S_IMODE(again.stat().st_mode) == 0o600
+
+    def test_the_folder_menu_skips_a_shelf_with_only_a_link(self, tmp_path: Path) -> None:
+        # 壊れると、〔バックアップのフォルダを開く〕だけがリンクを控えと数え、使い回した控えの
+        # ある棚ではなく、より新しい名前のリンクが残る棚を開く（#652 の CodeRabbit の講評）
+        target = tmp_path / "本編.sme"
+        target.write_text("中身", "utf-8")
+        chosen = tmp_path / "選んだ置き場"
+        default = tmp_path / "既定の置き場"
+        roots = [chosen, default]
+        first = recovery.backup_with_shelf(target, chosen, reuse=True, others=roots)
+        assert first is not None
+        other = backup_folder(target, default)
+        other.mkdir(parents=True)
+        elsewhere = tmp_path / "よその物.sme"
+        elsewhere.write_text("よその中身", "utf-8")
+        try:
+            (other / f"29991231-000000-000000-000{SUFFIX}").symlink_to(elsewhere)
+        except OSError as exc:
+            pytest.skip(f"リンクを作れない: {exc}")
+        again = recovery.backup_with_shelf(target, chosen, reuse=True, others=roots)
+        assert again is not None and not again.added
+        assert latest_backup_folder(target, roots) == backup_folder(target, chosen)
+
+    def test_a_shelf_reached_through_a_link_is_the_same_shelf(self, tmp_path: Path) -> None:
+        # 壊れると、既定の置き場の backups が選んだ置き場の backups へのリンクの時に、同じ棚を
+        # 別の棚と見て使い回さず、断られた保存のたびに同じ中身の控えが積もる（#652 の
+        # CodeRabbit の指摘） 同じ棚かは場所の文字でなく身元で見る
+        target = tmp_path / "本編.sme"
+        target.write_text("同じ中身", "utf-8")
+        chosen = tmp_path / "選んだ置き場"
+        default = tmp_path / "既定の置き場"
+        (chosen / "backups").mkdir(parents=True)
+        default.mkdir()
+        try:
+            (default / "backups").symlink_to(chosen / "backups", target_is_directory=True)
+        except OSError as exc:
+            pytest.skip(f"リンクを作れない: {exc}")
+        roots = [chosen, default]
+        first = recovery.backup_with_shelf(target, chosen, reuse=True, others=roots)
+        again = recovery.backup_with_shelf(target, chosen, reuse=True, others=roots)
+        assert first is not None and again is not None
+        assert again.path == first.path
+        assert len(list(backup_folder(target, chosen).glob(f"*{SUFFIX}"))) == 1
+
+    def test_a_shelf_swapped_before_copying_is_neither_written_nor_removed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、一時の控えを名前で作るので、作る前に棚を差し替えられたとき、差し替えた先へ
+        # 書き、置けずに片付ける時に、今作った棚と見て差し替えた先の空のフォルダまで消す
+        # （#652 の CodeRabbit の指摘） 作るのも片付けるのも押さえた棚の手から行う
+        target = tmp_path / "本編.sme"
+        target.write_text("中身", "utf-8")
+        state = tmp_path / "state"
+        shelf = backup_folder(target, state)
+        plain_stamp = recovery._next_stamp
+        swapped: list[Path] = []
+
+        def stamp_after_swap() -> datetime:
+            if not swapped:
+                try:
+                    shelf.rename(shelf.with_name(shelf.name + "-退けた"))
+                except PermissionError as exc:
+                    pytest.skip(f"押さえた棚は移せない（Windows）: {exc}")
+                shelf.mkdir()
+                swapped.append(shelf)
+            return plain_stamp()
+
+        monkeypatch.setattr(recovery, "_next_stamp", stamp_after_swap)
+        with contextlib.suppress(OSError):
+            backup_before_save(target, state)
+        assert swapped and shelf.is_dir() and list(shelf.iterdir()) == []
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows の手は名前で消す")
+    def test_a_shelf_being_trimmed_cannot_be_swapped_on_windows(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、Windows の手は棚の改名を止めずに名前で並べて消すので、整理の途中で同じ場所の
+        # 別の棚へ替えられたとき、替えた先の世代を消す（#652 の CodeRabbit の指摘） 整理の間は
+        # 改名を断る手で棚を押さえる
+        target = tmp_path / "本編.sme"
+        state = tmp_path / "state"
+        for number in range(3):
+            target.write_bytes(bytes([number]) * 10)
+            backup_before_save(target, state, keep=200)
+        shelf = backup_folder(target, state)
+        plain_held = recovery._held_generations
+        others: list[Path] = []
+        blocked: list[OSError] = []
+
+        def swap_then_list(held: Folder) -> list[str]:
+            if not others and not blocked:
+                try:
+                    shelf.rename(shelf.with_name(shelf.name + "-退けた"))
+                except PermissionError as exc:
+                    blocked.append(exc)
+                else:
+                    shelf.mkdir()
+                    for number in range(3):
+                        other = shelf / f"20200101-000000-00000{number}-000{SUFFIX}"
+                        other.write_bytes(b"x")
+                        others.append(other)
+            return plain_held(held)
+
+        monkeypatch.setattr(recovery, "_held_generations", swap_then_list)
+        recovery.trim_backups(target, state, keep=1)
+        assert all(other.exists() for other in others)
+        assert blocked and len(list(shelf.glob(f"*{SUFFIX}"))) == 1
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="開いた棚の手と名前の身元を比べる（POSIX）")
+    def test_a_shelf_swapped_after_the_check_is_not_trimmed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、棚の身元を照らした後に名前で並べて消すので、その間に同じ場所の別の棚へ
+        # 替えられたとき、照らしていない（今回の控えの無い）棚の古い世代を消す（#652 の
+        # CodeRabbit の講評） 照らした手から並べて消せば、替えた後の棚には触らない
+        target = tmp_path / "本編.sme"
+        state = tmp_path / "state"
+        for number in range(3):
+            target.write_bytes(bytes([number]) * 10)
+            backup_before_save(target, state, keep=200)
+        shelf = backup_folder(target, state)
+        found = shelf.stat()
+        others: list[Path] = []
+
+        def swap_once() -> None:
+            if others:
+                return
+            shelf.rename(shelf.with_name(shelf.name + "-退けた"))
+            shelf.mkdir()
+            for number in range(3):
+                other = shelf / f"20200101-000000-00000{number}-000{SUFFIX}"
+                other.write_bytes(b"x")
+                others.append(other)
+
+        # 直す前は名前で並べる所、直した後は手で並べる所の手前で替える
+        plain_usable = getattr(recovery, "_usable_generations", None)
+
+        def usable_after_swap(folder: Path) -> list[Path]:
+            swap_once()
+            assert plain_usable is not None
+            result: list[Path] = plain_usable(folder)
+            return result
+
+        plain_held = getattr(recovery, "_held_generations", None)
+
+        def held_after_swap(held: Folder) -> list[str]:
+            swap_once()
+            assert plain_held is not None
+            result: list[str] = plain_held(held)
+            return result
+
+        monkeypatch.setattr(recovery, "_usable_generations", usable_after_swap, raising=False)
+        monkeypatch.setattr(recovery, "_held_generations", held_after_swap, raising=False)
+        shelved = recovery.BackupShelf(shelf, found.st_dev, found.st_ino)
+        recovery.trim_backups(target, state, keep=1, shelf=shelved)
+        assert others and all(other.exists() for other in others)
 
     def test_saves_within_the_same_instant_keep_every_copy(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -553,6 +795,56 @@ class TestTheSizeLimit:
         assert [item.paths for item in trimmed] == [(made[0],)]
         assert made[1].is_file() and made[2].is_file()
 
+    def test_a_link_among_the_backups_is_neither_counted_nor_listed(self, tmp_path: Path) -> None:
+        # 壊れると、容量の整理だけがリンクを辿って先の大きさを控えと数え、上限を超えたと見て
+        # 本物の古い控えを消す 世代数の整理もリンクを 1 本と数え、本物の控えを詰める
+        # （#652 の CodeRabbit の指摘 使い回しと入れ替えと同じ決まりで拾う）
+        state = tmp_path / "state"
+        made = self._backups(state, "本編.sme", 2)
+        shelf = made[0].parent
+        elsewhere = tmp_path / "よその大きな物.sme"
+        elsewhere.write_bytes(b"x" * 100_000)
+        try:
+            (shelf / f"29991231-000000-000000-000{SUFFIX}").symlink_to(elsewhere)
+            (state / "recovery").mkdir(parents=True, exist_ok=True)
+            (state / "recovery" / f"{'0' * 32}.sme").symlink_to(elsewhere)
+        except OSError as exc:
+            pytest.skip(f"リンクを作れない: {exc}")
+        assert state_usage(state) == 2000
+        assert plan_trim(10_000, state) == []
+        # 一番新しい本物の控えは残し、古い方だけを挙げる（リンクを一番新しい控えと見ない）
+        assert [item.paths for item in plan_trim(1, state)] == [(made[0],)]
+        assert plan_prune(2, state) == []
+
+    def test_a_shelf_switched_after_planning_is_not_trimmed(self, tmp_path: Path) -> None:
+        # 壊れると、計画の後に棚を同じ名前の別の棚へ切り替えられた時、切り替えた先の同じ名前の
+        # 控え（そちらの一覧なら残す物）を消す（#652 の CodeRabbit の講評 世代の入れ替えと同じ）
+        state = tmp_path / "state"
+        made = self._backups(state, "本編.sme", 3)
+        plan = plan_trim(1, state)
+        assert [item.paths for item in plan] == [(made[0],), (made[1],)]
+        shelf = made[0].parent
+        shelf.rename(shelf.with_name(shelf.name + "-移した"))
+        shelf.mkdir()
+        for path in made[:2]:
+            path.write_bytes(b"switched")
+        failed: list[TrimItem] = []
+        assert discard_items(plan, failed=failed) == []
+        assert failed == plan
+        assert all(path.read_bytes() == b"switched" for path in made[:2])
+
+    def test_a_backup_switched_after_planning_is_not_trimmed(self, tmp_path: Path) -> None:
+        # 壊れると、計画の後に同じ名前の別の物へ替えられた控えを消す
+        state = tmp_path / "state"
+        made = self._backups(state, "本編.sme", 2)
+        (item,) = plan_trim(1, state)
+        made[0].unlink()
+        made[0].write_bytes(b"switched")
+        failed: list[TrimItem] = []
+        assert discard_items([item], failed=failed) == []
+        assert failed == [item]
+        assert made[0].read_bytes() == b"switched"
+
     def test_nothing_confirmed_means_nothing_goes(self, tmp_path: Path) -> None:
         # 確かめていない物を消すと、窓で見せていない控えを失う
         state = tmp_path / "state"
@@ -787,6 +1079,15 @@ def _refuse(monkeypatch: pytest.MonkeyPatch, *blocked: Path) -> None:
         plain(self, missing_ok=missing_ok)
 
     monkeypatch.setattr(Path, "unlink", unlink)
+    # 控えの世代は棚を開いた手から消す（:func:`recovery.trim_backups`）
+    held_unlink = folder_pin.Folder.unlink
+
+    def unlink_held(self: folder_pin.Folder, name: str) -> None:
+        if os.path.normcase(str(self.path / name)) in keys:
+            raise PermissionError(f"使用中: {self.path / name}")
+        held_unlink(self, name)
+
+    monkeypatch.setattr(folder_pin.Folder, "unlink", unlink_held)
 
 
 class TestAFailureMidwayDoesNotHideWhatWent:
@@ -896,8 +1197,9 @@ class TestAFailureMidwayDoesNotHideWhatWent:
 def _break_copy(monkeypatch: pytest.MonkeyPatch) -> None:
     """控えを写す途中で書けなくなったことにする 途中まで書いてから上げる"""
 
-    def partial(source: Path, destination: Path) -> None:
-        Path(destination).write_bytes(b"half")
+    def partial(source: Path, held: Folder, name: str, copied: object) -> None:
+        with held.create(name, private=True) as writer:
+            writer.write(b"half")
         raise OSError("書いている途中でドライブを抜いた")
 
     monkeypatch.setattr(recovery, "_copy_into", partial)
@@ -1043,8 +1345,9 @@ class TestCopiesAreWrittenAside:
         target = tmp_path / "本編.sme"
         target.write_bytes(b"x" * 1000)
 
-        def short(source: Path, destination: Path) -> None:
-            Path(destination).write_bytes(b"x" * 10)
+        def short(source: Path, held: Folder, name: str, copied: object) -> None:
+            with held.create(name, private=True) as writer:
+                writer.write(b"x" * 10)
 
         monkeypatch.setattr(recovery, "_copy_into", short)
         state = tmp_path / "state"

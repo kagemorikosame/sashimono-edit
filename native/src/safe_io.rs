@@ -18,6 +18,10 @@
 //!   いないかを見る（破られていれば元の名前へ戻す） macOS は開いている人を確かめる手段が無いので
 //!   消さない
 //!
+//! - 読める人の写し（Windows） 前の版で開ける写しを、元の作品のアクセス制御（DACL）を持たせて
+//!   作る 持たせないと、写しは置く所のフォルダから広い読み取りを受け継ぎうる Linux と macOS は
+//!   権限（`fchmod`）で同じ事をするので、ここでは何もしない
+//!
 //! Python の側（`core/io/folder_pin.py` `atomic.py` `locks.py`）は OS で分かれずにここを呼ぶ
 //! 渡す手（handle）は Windows ではフォルダのハンドル、ほかは記述子 押さえない Windows の手は 0
 //! （何も開かない 名前で扱っても、押さえていないのは前と同じ）
@@ -77,7 +81,7 @@ fn os_error(error: io::Error, filename: &Path) -> PyErr {
 mod os {
     //! Linux と macOS 開いたフォルダの記述子を基準に扱う
 
-    use std::ffi::{CString, OsStr, OsString};
+    use std::ffi::{CStr, CString, OsStr, OsString};
     use std::io;
     use std::os::unix::ffi::OsStrExt;
     use std::path::{Component, Path};
@@ -220,11 +224,13 @@ mod os {
         Ok(None)
     }
 
+    /// `_access` は Windows のアクセス制御 ここでは [`read_access`] が返さないので来ない
     pub fn create(
         handle: Handle,
         _folder: &Path,
         name: &OsStr,
         mode: u32,
+        _access: Option<&[u8]>,
     ) -> io::Result<libc::c_int> {
         let text = c_text(name)?;
         // 必ず新しく作る（O_EXCL） 先に置かれた物（リンクを含む O_NOFOLLOW）の中身へは書かない
@@ -252,6 +258,407 @@ mod os {
         let times = [spec(accessed_ns), spec(written_ns)];
         // SAFETY: times は timespec 2 つ分
         check(unsafe { libc::futimens(created, times.as_ptr()) })?;
+        Ok(())
+    }
+
+    /// 読める人は権限（[`set_stat`]）で合わせるので、アクセス制御は持たない
+    pub fn read_access(_descriptor: i64) -> io::Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+
+    /// 持ち主は uid で比べる（Python の os.geteuid）ので、ここでは何も返さない
+    pub fn current_owners() -> io::Result<Vec<Vec<u8>>> {
+        Ok(Vec::new())
+    }
+
+    /// 開いたファイルが、権限の数字の外の許し（拡張の ACL）を持つか
+    /// macOS は `acl_get_fd` が許しを 1 つでも返すか Linux は POSIX ACL（`system.posix_acl_access`）
+    /// があるか 持たない所（ACL を受けないファイルシステム）は偽 それ以外の失敗は OSError
+    pub fn has_acl(opened: i64) -> io::Result<bool> {
+        let opened = descriptor(opened)?;
+        acl_of(opened)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn acl_of(opened: libc::c_int) -> io::Result<bool> {
+        unsafe extern "C" {
+            fn acl_get_fd(fd: libc::c_int) -> *mut std::ffi::c_void;
+            fn acl_get_entry(
+                acl: *mut std::ffi::c_void,
+                entry: libc::c_int,
+                found: *mut *mut std::ffi::c_void,
+            ) -> libc::c_int;
+            fn acl_free(object: *mut std::ffi::c_void) -> libc::c_int;
+        }
+        const ACL_FIRST_ENTRY: libc::c_int = 0;
+        // SAFETY: opened は呼んだ側が開いている記述子 返る ACL は acl_free で放す
+        let acl = unsafe { acl_get_fd(opened) };
+        if acl.is_null() {
+            let error = io::Error::last_os_error();
+            // 許しが無い（ENOENT）・ACL を受けない所（ENOTSUP）は持たないと見る
+            return match error.raw_os_error() {
+                Some(libc::ENOENT) | Some(libc::ENOTSUP) => Ok(false),
+                _ => Err(error),
+            };
+        }
+        let mut entry: *mut std::ffi::c_void = std::ptr::null_mut();
+        // SAFETY: acl は上で取った物 entry は書ける場所
+        let found = unsafe { acl_get_entry(acl, ACL_FIRST_ENTRY, &mut entry) } == 0;
+        // SAFETY: acl は acl_get_fd が返した物
+        unsafe { acl_free(acl) };
+        Ok(found)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn acl_of(opened: libc::c_int) -> io::Result<bool> {
+        let name = c"system.posix_acl_access";
+        // SAFETY: 大きさだけを聞く（入れ物は渡さない）
+        let size = unsafe { libc::fgetxattr(opened, name.as_ptr(), std::ptr::null_mut(), 0) };
+        if size >= 0 {
+            return Ok(true);
+        }
+        let error = io::Error::last_os_error();
+        match error.raw_os_error() {
+            Some(libc::ENODATA) | Some(libc::ENOTSUP) => Ok(false),
+            _ => Err(error),
+        }
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    fn acl_of(_opened: libc::c_int) -> io::Result<bool> {
+        Ok(false)
+    }
+
+    /// 仮のファイルを中で作る、自分だけのフォルダの中の名前
+    const SHELTERED: &CStr = c"w";
+
+    /// 置き場から受け継ぐ許し（ACL）を持たない、持ち主だけが読み書きできる仮のファイルを作る
+    ///
+    /// 置き場に受け継がせる ACL（Linux の既定の ACL・macOS の継承の許し）があると、置き場へ
+    /// じかに作ったファイルは作った時からそれを持つ 作った後に外しても、外す前に開かれた手は
+    /// 後から書く中身を読める（#652 の CodeRabbit の講評） そこで置き場の中に自分だけのフォルダ
+    /// `shelter`（0700）を作り、そのフォルダの ACL を外して外れた事を確かめてから、その中に
+    /// ファイルを作り、空のまま置き場の `name` へ置き換えずに移す 外した後のフォルダの中は、前に
+    /// フォルダを開いていた手からでも開けない（中の名前を引く時に今の許しで見られる） 移しても
+    /// ファイルの許しは変わらないので、置き場で ACL を持たない 仮のフォルダは最後に消す
+    /// （消せずに残った物は、Python の古い書きかけの片付けが [`remove_shelter`] で消す）
+    pub fn create_private(
+        handle: Handle,
+        name: &OsStr,
+        shelter: &OsStr,
+    ) -> io::Result<libc::c_int> {
+        let folder = descriptor(handle)?;
+        let (name, shelter) = (c_text(name)?, c_text(shelter)?);
+        // SAFETY: shelter は NUL で終わる
+        check(unsafe { libc::mkdirat(folder, shelter.as_ptr(), 0o700) })?;
+        let made = sheltered(folder, &name, &shelter);
+        // 中は空（移したか、失敗して消した）なので、フォルダごと消す 消せなければ片付けに任せる
+        // SAFETY: shelter は NUL で終わる
+        unsafe { libc::unlinkat(folder, shelter.as_ptr(), libc::AT_REMOVEDIR) };
+        let made = made?;
+        let number = made.0;
+        std::mem::forget(made);
+        Ok(number)
+    }
+
+    fn sheltered(folder: libc::c_int, name: &CString, shelter: &CString) -> io::Result<Owned> {
+        let made = readable_shelter(folder, shelter)?;
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        // SAFETY: shelter は NUL で終わる
+        let inside = Owned(check(unsafe {
+            libc::openat(folder, shelter.as_ptr(), flags)
+        })?);
+        // 作ったフォルダが自分の物か（同じ名前の物を先に置かれたなら mkdirat が断る） 開いた物が
+        // 権限を整えた物と同じ実体か（整えた後に名前を差し替えられていないか）も照らす
+        let opened = status(inside.0)?;
+        // SAFETY: 引数を取らない
+        if opened.st_uid != unsafe { libc::geteuid() } || !same(&made, &opened) {
+            return Err(io::Error::from_raw_os_error(libc::EPERM));
+        }
+        drop_acl(inside.0)?;
+        if acl_of(inside.0)? || default_acl_of(inside.0)? {
+            return Err(io::Error::from_raw_os_error(libc::EPERM));
+        }
+        // ACL を外すと、Linux はグループの分に ACL の上限（mask）が残りうる 持ち主だけに戻す
+        // 親の setgid（中に作る物が親のグループを受け継ぐ印）は残す 落とすと、写しのグループが
+        // 保存した人の実効グループになり、持ち主やグループが元と違う写しとして権限が持ち主だけに
+        // 絞られ、元の作品を読めたグループの人が写しを読めない（#652 の CodeRabbit の指摘）
+        // Linux の mkdirat は親の setgid を受け継ぐので、印が既に合っていれば chmod しない
+        // グループの外の人の chmod は setgid を黙って落とすため、要らない chmod で消さない
+        let inherit = status(folder)?.st_mode & libc::S_ISGID as libc::mode_t;
+        let wanted = 0o700 | inherit;
+        let now = status(inside.0)?.st_mode & 0o7777;
+        if now != wanted {
+            // SAFETY: inside は上で開いた記述子
+            check(unsafe { libc::fchmod(inside.0, wanted) })?;
+        }
+        if status(inside.0)?.st_mode & 0o077 != 0 {
+            return Err(io::Error::from_raw_os_error(libc::EPERM));
+        }
+        let flags =
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        // SAFETY: SHELTERED は NUL で終わる
+        let created = Owned(check(unsafe {
+            libc::openat(inside.0, SHELTERED.as_ptr(), flags, 0o600 as libc::c_uint)
+        })?);
+        let placed = if acl_of(created.0)? {
+            Err(io::Error::from_raw_os_error(libc::EPERM))
+        } else {
+            rename_new(inside.0, &SHELTERED.to_owned(), folder, name)
+        };
+        if let Err(error) = placed {
+            // SAFETY: SHELTERED は NUL で終わる
+            unsafe { libc::unlinkat(inside.0, SHELTERED.as_ptr(), 0) };
+            return Err(error);
+        }
+        Ok(created)
+    }
+
+    /// 作ったばかりの仮のフォルダ `shelter` を、持ち主が読める権限にしてから身元を返す
+    ///
+    /// umask が持ち主の読みを落とす（0444 など）と、`mkdirat(…, 0700)` は 0300 のフォルダを作り、
+    /// 読むために開けず（EACCES）、ACL を外す所まで進めない（PR #646 の CodeRabbit の指摘）
+    /// 持ち主の分だけを足し、グループとほかの人の分は落とす（広げない） 自分の作ったフォルダの
+    /// 時だけ整える 整えた後に開いた物は、呼ぶ側が同じ実体かを照らす
+    ///
+    /// 権限は名前で辿り直さず、リンクを辿らずに見た同じ実体へ当てる（[`narrow_to_owner`]）
+    /// 見た後に名前をリンクへ替えられると、名前で当てる `fchmodat(…, 0)` はリンクの先（別の人が
+    /// 選んだ自分の物）の権限を変えてしまう（PR #646 の 787abf7f への CodeRabbit の指摘）
+    fn readable_shelter(folder: libc::c_int, shelter: &CString) -> io::Result<libc::stat> {
+        let found = status_at(folder, shelter, libc::AT_SYMLINK_NOFOLLOW)?;
+        own_folder(&found)?;
+        let mode = found.st_mode & 0o7777;
+        if mode & 0o700 == 0o700 {
+            return Ok(found);
+        }
+        narrow_to_owner(folder, shelter, identity(&found), (mode & !0o077) | 0o700)
+    }
+
+    /// 身元（装置と番号）を比べられる形にする 型は OS ごとに違う（macOS の装置は符号付き）
+    #[allow(clippy::unnecessary_cast)]
+    fn identity(found: &libc::stat) -> (u64, u64) {
+        (found.st_dev as u64, found.st_ino as u64)
+    }
+
+    /// 前に見た身元 `seen` の仮のフォルダ `shelter` の権限を `wanted` にする（[`narrow_to_owner`]）
+    /// 見た後に名前を差し替えられた時に、差し替えた先の権限を変えずに断るかを試験で確かめるため
+    /// に外へ出す（見てから当てるまでの間は、外からは決まった順で差し替えられない）
+    pub fn narrow_shelter(
+        handle: Handle,
+        shelter: &OsStr,
+        seen: (u64, u64),
+        wanted: u32,
+    ) -> io::Result<()> {
+        let folder = descriptor(handle)?;
+        let shelter = c_text(shelter)?;
+        let wanted = libc::mode_t::try_from(wanted & 0o7777)
+            .map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
+        narrow_to_owner(folder, &shelter, seen, wanted).map(|_| ())
+    }
+
+    /// 自分の持つフォルダ（リンクでない）か
+    fn own_folder(found: &libc::stat) -> io::Result<()> {
+        // SAFETY: 引数を取らない
+        if found.st_mode & libc::S_IFMT != libc::S_IFDIR
+            || found.st_uid != unsafe { libc::geteuid() }
+        {
+            return Err(io::Error::from_raw_os_error(libc::EPERM));
+        }
+        Ok(())
+    }
+
+    /// Linux はパスの記述子（O_PATH と O_NOFOLLOW）で開いて身元（装置・番号・持ち主）を照らし、
+    /// その記述子が指す実体へ `/proc/self/fd/N` を通して権限を当てる O_PATH は読む権利も辿る権利も
+    /// 要らないので、持ち主の読みも辿りも落ちたフォルダでも開ける 記述子のリンクは開いた実体その物を
+    /// 指し、名前を差し替えられても動かない O_PATH の記述子へは `fchmod` が当たらず（EBADF）、
+    /// `fchmodat2` の AT_EMPTY_PATH は libc に番号が無い造りがあるので使わない /proc が無ければ
+    /// 写しを作らずに断る
+    #[cfg(target_os = "linux")]
+    fn narrow_to_owner(
+        folder: libc::c_int,
+        shelter: &CString,
+        seen: (u64, u64),
+        wanted: libc::mode_t,
+    ) -> io::Result<libc::stat> {
+        let flags = libc::O_PATH | libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC;
+        // SAFETY: shelter は NUL で終わる
+        let held = Owned(check(unsafe {
+            libc::openat(folder, shelter.as_ptr(), flags)
+        })?);
+        let opened = status(held.0)?;
+        own_folder(&opened)?;
+        if identity(&opened) != seen {
+            return Err(io::Error::from_raw_os_error(libc::EPERM));
+        }
+        let link = CString::new(format!("/proc/self/fd/{}", held.0))
+            .map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
+        // SAFETY: link は NUL で終わる 辿る先は held が押さえている実体
+        check(unsafe { libc::fchmodat(libc::AT_FDCWD, link.as_ptr(), wanted, 0) })?;
+        let after = status(held.0)?;
+        own_folder(&after)?;
+        Ok(after)
+    }
+
+    /// macOS とそのほかの Unix には O_PATH が無く、O_SEARCH は辿る権利が要る（umask 0177 では
+    /// 0600 になり開けない） `fchmodat` の AT_SYMLINK_NOFOLLOW でリンクを辿らずに当てる 見た後に
+    /// リンクへ替えられても変わるのはリンクその物の権限だけで、先の物は変わらない 自分の物でない
+    /// フォルダへ替えられても持ち主でないので当たらない（EPERM） 当てた後に名前を見直し、見た物と
+    /// 同じ実体のフォルダでなければ断る
+    #[cfg(not(target_os = "linux"))]
+    fn narrow_to_owner(
+        folder: libc::c_int,
+        shelter: &CString,
+        seen: (u64, u64),
+        wanted: libc::mode_t,
+    ) -> io::Result<libc::stat> {
+        // SAFETY: shelter は NUL で終わる
+        check(unsafe {
+            libc::fchmodat(folder, shelter.as_ptr(), wanted, libc::AT_SYMLINK_NOFOLLOW)
+        })?;
+        let after = status_at(folder, shelter, libc::AT_SYMLINK_NOFOLLOW)?;
+        own_folder(&after)?;
+        if identity(&after) != seen {
+            return Err(io::Error::from_raw_os_error(libc::EPERM));
+        }
+        Ok(after)
+    }
+
+    /// 落ちた書き手が残した仮のフォルダ `shelter` を、中の仮のファイルごと消す
+    /// フォルダでなければ（リンクも）断る
+    pub fn remove_shelter(handle: Handle, shelter: &OsStr) -> io::Result<()> {
+        let folder = descriptor(handle)?;
+        let shelter = c_text(shelter)?;
+        // 持ち主の読みを落とす umask で作られた物も開けるようにする（[`readable_shelter`]）
+        readable_shelter(folder, &shelter)?;
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        // SAFETY: shelter は NUL で終わる
+        let inside = Owned(check(unsafe {
+            libc::openat(folder, shelter.as_ptr(), flags)
+        })?);
+        // SAFETY: SHELTERED は NUL で終わる
+        if unsafe { libc::unlinkat(inside.0, SHELTERED.as_ptr(), 0) } != 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() != Some(libc::ENOENT) {
+                return Err(error);
+            }
+        }
+        drop(inside);
+        // SAFETY: shelter は NUL で終わる
+        check(unsafe { libc::unlinkat(folder, shelter.as_ptr(), libc::AT_REMOVEDIR) })?;
+        Ok(())
+    }
+
+    /// 開いたフォルダ `handle` の中の空のフォルダ `name` を、身元が `expected` の時だけ消す
+    /// 消せたら真 違う物なら消さずに偽
+    ///
+    /// 名前で照らしてから消すと、その間に同じ名前へ替えられた別の空のフォルダを消す 名前に今
+    /// ある物を自分だけが知る名前へ 1 度に移してから照らし、違えば元の名前へ戻す（元の名前に
+    /// 先に何か置かれていれば戻さずに残す 消しはしない）
+    ///
+    /// 移すのも戻すのも置き換えない改名（[`exclusive_rename`]）だけで行う 使えない所（古い
+    /// カーネル・印を扱えないファイルシステム・呼び出しを断るコンテナ）では、移す前に分かるので
+    /// 片付けを見送って偽を返す フォルダはハードリンクを張れないので、ファイル用の張って外す
+    /// 改名（[`rename_new`]）へ落ちると戻せず、棚が隠れた名前のまま残る（#652 の CodeRabbit の指摘）
+    pub fn remove_empty_folder(
+        handle: Handle,
+        _folder: &Path,
+        name: &OsStr,
+        expected: (u64, u64),
+    ) -> io::Result<bool> {
+        let folder = descriptor(handle)?;
+        let name = c_text(name)?;
+        let hidden = c_text(OsStr::new(&format!(".sashimono-{}.emptied", unique())))?;
+        // 移す先は自分だけが知る名前なので何も上書きしない 移せる事そのものが、戻すのにも同じ
+        // 改名が使える確かめになる
+        if !exclusive_rename(folder, &name, folder, &hidden)? {
+            return Ok(false);
+        }
+        #[allow(clippy::unnecessary_cast)] // 型の幅は OS ごとに違う
+        let matched = status_at(folder, &hidden, libc::AT_SYMLINK_NOFOLLOW).is_ok_and(|found| {
+            found.st_mode & libc::S_IFMT == libc::S_IFDIR
+                && (found.st_dev as u64, found.st_ino as u64) == expected
+        });
+        if matched {
+            // SAFETY: hidden は NUL で終わる 空でなければ断られる
+            if unsafe { libc::unlinkat(folder, hidden.as_ptr(), libc::AT_REMOVEDIR) } == 0 {
+                return Ok(true);
+            }
+            let error = io::Error::last_os_error();
+            // 戻せなくても中身は隠れた名前のまま残る（消さない）
+            let _ = exclusive_rename(folder, &hidden, folder, &name);
+            return Err(error);
+        }
+        let _ = exclusive_rename(folder, &hidden, folder, &name);
+        Ok(false)
+    }
+
+    /// フォルダが、中に作る物へ受け継がせる ACL（Linux の既定の ACL）を持つか
+    /// macOS は継承の許しも [`acl_of`] が見る許しの 1 つなので、ここでは見ない
+    #[cfg(target_os = "linux")]
+    fn default_acl_of(opened: libc::c_int) -> io::Result<bool> {
+        let name = c"system.posix_acl_default";
+        // SAFETY: 大きさだけを聞く（入れ物は渡さない）
+        let size = unsafe { libc::fgetxattr(opened, name.as_ptr(), std::ptr::null_mut(), 0) };
+        if size >= 0 {
+            return Ok(true);
+        }
+        let error = io::Error::last_os_error();
+        match error.raw_os_error() {
+            Some(libc::ENODATA) | Some(libc::ENOTSUP) => Ok(false),
+            _ => Err(error),
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn default_acl_of(_opened: libc::c_int) -> io::Result<bool> {
+        Ok(false)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn drop_acl(opened: libc::c_int) -> io::Result<()> {
+        unsafe extern "C" {
+            fn acl_init(count: libc::c_int) -> *mut std::ffi::c_void;
+            fn acl_set_fd(fd: libc::c_int, acl: *mut std::ffi::c_void) -> libc::c_int;
+            fn acl_free(object: *mut std::ffi::c_void) -> libc::c_int;
+        }
+        // SAFETY: 空の ACL を作る 返る物は acl_free で放す
+        let empty = unsafe { acl_init(0) };
+        if empty.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: opened は呼んだ側が開いている記述子 empty は上で作った物
+        let result = unsafe { acl_set_fd(opened, empty) };
+        let error = io::Error::last_os_error();
+        // SAFETY: empty は acl_init が返した物
+        unsafe { acl_free(empty) };
+        if result == 0 {
+            return Ok(());
+        }
+        match error.raw_os_error() {
+            Some(libc::ENOTSUP) => Ok(()),
+            _ => Err(error),
+        }
+    }
+
+    /// 開いたフォルダから、読める人の ACL と受け継がせる ACL（既定の ACL）を外す
+    #[cfg(target_os = "linux")]
+    fn drop_acl(opened: libc::c_int) -> io::Result<()> {
+        for name in [c"system.posix_acl_access", c"system.posix_acl_default"] {
+            // SAFETY: opened は呼んだ側が開いている記述子 name は 0 で終わる
+            if unsafe { libc::fremovexattr(opened, name.as_ptr()) } == 0 {
+                continue;
+            }
+            let error = io::Error::last_os_error();
+            match error.raw_os_error() {
+                Some(libc::ENODATA) | Some(libc::ENOTSUP) => {}
+                _ => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    fn drop_acl(_opened: libc::c_int) -> io::Result<()> {
         Ok(())
     }
 
@@ -826,6 +1233,16 @@ mod os {
     const GENERIC_READ: u32 = 0x8000_0000;
     const GENERIC_WRITE: u32 = 0x4000_0000;
     const DELETE: u32 = 0x0001_0000;
+    const SE_FILE_OBJECT: i32 = 1;
+    const DACL_SECURITY_INFORMATION: u32 = 0x4;
+    const OWNER_SECURITY_INFORMATION: u32 = 0x1;
+    const TOKEN_QUERY: u32 = 0x0008;
+    const TOKEN_USER: i32 = 1;
+    const TOKEN_OWNER: i32 = 4;
+    const SE_DACL_PROTECTED: u16 = 0x1000;
+    const SECURITY_DESCRIPTOR_REVISION: u32 = 1;
+    const ERROR_INVALID_FUNCTION: u32 = 1;
+    const ERROR_NOT_SUPPORTED: u32 = 50;
     const FILE_LIST_DIRECTORY: u32 = 0x0001;
     const FILE_READ_ATTRIBUTES: u32 = 0x0080;
     const FILE_SHARE_READ: u32 = 0x1;
@@ -877,6 +1294,14 @@ mod os {
         delete: u8,
     }
 
+    /// `SECURITY_ATTRIBUTES`
+    #[repr(C)]
+    struct SecurityAttributes {
+        length: u32,
+        descriptor: *mut c_void,
+        inherit: i32,
+    }
+
     #[repr(C)]
     #[derive(Default)]
     struct FileIdInformation {
@@ -924,6 +1349,49 @@ mod os {
             accessed: *const FileTime,
             written: *const FileTime,
         ) -> i32;
+        fn LocalFree(memory: *mut c_void) -> *mut c_void;
+        // 戻りの型は memory.rs と ipc の宣言と合わせる（同じ関数を違う形で宣言すると clippy が断る）
+        fn GetCurrentProcess() -> *mut c_void;
+    }
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn GetSecurityInfo(
+            handle: RawHandle,
+            kind: i32,
+            information: u32,
+            owner: *mut *mut c_void,
+            group: *mut *mut c_void,
+            dacl: *mut *mut c_void,
+            sacl: *mut *mut c_void,
+            descriptor: *mut *mut c_void,
+        ) -> u32;
+        fn InitializeSecurityDescriptor(descriptor: *mut c_void, revision: u32) -> i32;
+        fn SetSecurityDescriptorDacl(
+            descriptor: *mut c_void,
+            present: i32,
+            dacl: *const c_void,
+            defaulted: i32,
+        ) -> i32;
+        fn SetSecurityDescriptorControl(descriptor: *mut c_void, mask: u16, bits: u16) -> i32;
+        fn GetSecurityDescriptorLength(descriptor: *const c_void) -> u32;
+        fn IsValidSecurityDescriptor(descriptor: *const c_void) -> i32;
+        fn GetSecurityDescriptorDacl(
+            descriptor: *const c_void,
+            present: *mut i32,
+            dacl: *mut *mut c_void,
+            defaulted: *mut i32,
+        ) -> i32;
+        fn OpenProcessToken(process: RawHandle, access: u32, token: *mut RawHandle) -> i32;
+        fn GetTokenInformation(
+            token: RawHandle,
+            class: i32,
+            information: *mut c_void,
+            length: u32,
+            returned: *mut u32,
+        ) -> i32;
+        fn IsValidSid(sid: *const c_void) -> i32;
+        fn GetLengthSid(sid: *const c_void) -> u32;
     }
 
     fn wide(text: &OsStr) -> Vec<u16> {
@@ -937,14 +1405,27 @@ mod os {
         disposition: u32,
         flags: u32,
     ) -> io::Result<RawHandle> {
+        open_secured(path, access, share, disposition, flags, std::ptr::null())
+    }
+
+    /// [`open`] に、作る物のセキュリティ属性（`SECURITY_ATTRIBUTES` 無ければ null）を足した物
+    fn open_secured(
+        path: &Path,
+        access: u32,
+        share: u32,
+        disposition: u32,
+        flags: u32,
+        security: *const c_void,
+    ) -> io::Result<RawHandle> {
         let name = wide(path.as_os_str());
-        // SAFETY: name は 0 で終わる UTF-16 守りの属性は渡さない（引き継がない）
+        // SAFETY: name は 0 で終わる UTF-16 security は null か、呼ぶ側が生かしている属性
+        // ハンドルは子のプロセスへ引き継がない（属性の引き継ぎの印は 0）
         let handle = unsafe {
             CreateFileW(
                 name.as_ptr(),
                 access,
                 share,
-                std::ptr::null(),
+                security,
                 disposition,
                 flags,
                 0,
@@ -1061,15 +1542,262 @@ mod os {
     }
 
     /// 新しく作る（CREATE_NEW） 共有は Python の open と同じ読み書きだけ ハンドルを返す
-    /// 権限（`_mode`）は見ない Windows の読み書きの許しはフォルダから受け継ぐ
-    pub fn create(_handle: Handle, folder: &Path, name: &OsStr, _mode: u32) -> io::Result<isize> {
-        open(
-            &folder.join(name),
+    /// `access` が無ければ、読み書きの許しはフォルダから受け継ぐ `access`（[`read_access`] で
+    /// 読んだ元の作品のアクセス制御）があれば、その DACL を親から受け継がない印（保護）付きで
+    /// 持たせて作る 作った後に絞ると、絞る前に開かれたハンドルは絞った後に書いた中身も読める
+    /// （Windows は許しをハンドルを開く時に決める PR #646 の CodeRabbit の指摘） 作る時から
+    /// 持たせれば、元の作品を読めない人が開ける間が無い
+    pub fn create(
+        _handle: Handle,
+        folder: &Path,
+        name: &OsStr,
+        _mode: u32,
+        access: Option<&[u8]>,
+    ) -> io::Result<isize> {
+        let path = folder.join(name);
+        let share = FILE_SHARE_READ | FILE_SHARE_WRITE;
+        let Some(access) = access else {
+            return open(
+                &path,
+                GENERIC_WRITE,
+                share,
+                CREATE_NEW,
+                FILE_ATTRIBUTE_NORMAL,
+            );
+        };
+        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "アクセス制御の形が違う");
+        // 記述子の中の位置は 4 バイトの揃えを前提にする Python の bytes は揃えを約束しないので、
+        // 揃えた入れ物へ写してから読む
+        let mut aligned = vec![0u64; access.len().div_ceil(8)];
+        // SAFETY: aligned は access の長さ以上の書ける場所
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                access.as_ptr(),
+                aligned.as_mut_ptr() as *mut u8,
+                access.len(),
+            );
+        }
+        let source = aligned.as_ptr() as *const c_void;
+        // SAFETY: source は access の長さ分を持つ 形を確かめてから長さを見る
+        if unsafe { IsValidSecurityDescriptor(source) } == 0
+            || (unsafe { GetSecurityDescriptorLength(source) } as usize) > access.len()
+        {
+            return Err(invalid());
+        }
+        let (mut present, mut defaulted) = (0i32, 0i32);
+        let mut dacl: *mut c_void = std::ptr::null_mut();
+        // SAFETY: どれも書ける場所 dacl は source の中を指す（aligned が生きている間だけ使う）
+        if unsafe { GetSecurityDescriptorDacl(source, &mut present, &mut dacl, &mut defaulted) }
+            == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        if present == 0 || dacl.is_null() {
+            return Err(invalid());
+        }
+        // 絶対形の記述子（64 ビットで 40 バイト）を揃えた入れ物に作り、DACL だけを指させる
+        // 持ち主は作る人（既定）のまま
+        let mut descriptor = [0u64; 8];
+        let target = descriptor.as_mut_ptr() as *mut c_void;
+        // SAFETY: target は記述子の大きさ以上の書ける場所 dacl は aligned の中で生きている
+        let made = unsafe {
+            InitializeSecurityDescriptor(target, SECURITY_DESCRIPTOR_REVISION) != 0
+                && SetSecurityDescriptorDacl(target, 1, dacl, 0) != 0
+                && SetSecurityDescriptorControl(target, SE_DACL_PROTECTED, SE_DACL_PROTECTED) != 0
+        };
+        if !made {
+            return Err(io::Error::last_os_error());
+        }
+        let attributes = SecurityAttributes {
+            length: std::mem::size_of::<SecurityAttributes>() as u32,
+            descriptor: target,
+            inherit: 0,
+        };
+        open_secured(
+            &path,
             GENERIC_WRITE,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            share,
             CREATE_NEW,
             FILE_ATTRIBUTE_NORMAL,
+            &attributes as *const SecurityAttributes as *const c_void,
         )
+    }
+
+    /// 開いたファイルのアクセス制御（持ち主と DACL の自己相対の記述子）を読む 読むのは開いた
+    /// ハンドルからで、名前は通さない（読んだ物と写す中身が同じファイルの物になる）
+    /// 持ち主も読むのは、使い回す写しの持ち主を照らすため 持ち主は許しの並びに関わらず
+    /// DACL を書き換えられるので、別の人の写しを使い回すと、その人が後から広げられる
+    /// （PR #646 の CodeRabbit の指摘） 作る所（[`create`]）は DACL だけを使う
+    /// 制限が無い物は None 読む所がアクセス制御を持たない（FAT・exFAT は DACL の無い記述子を
+    /// 返し、問い合わせ自体を受けないファイルシステムは「対応しない」で断る）か、誰でも何でも
+    /// できる空の DACL の時で、どちらも写す物が無い（写しは置く所から受け継ぐ方が広くならない）
+    /// SMB の共有は相手のアクセス制御をそのまま返すので写す ボリュームの属性は問い合わせない
+    /// （`GetVolumeInformationByHandleW` は SMB で使えない PR #646 の CodeRabbit の指摘）
+    /// 上の 2 つ以外の失敗は OSError（呼ぶ側は写しを作らずに断る）
+    pub fn read_access(descriptor: isize) -> io::Result<Option<Vec<u8>>> {
+        let mut dacl: *mut c_void = std::ptr::null_mut();
+        let mut found: *mut c_void = std::ptr::null_mut();
+        // SAFETY: descriptor は呼んだ側が開いているハンドル 返る記述子は LocalFree で放す
+        let status = unsafe {
+            GetSecurityInfo(
+                descriptor,
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut dacl,
+                std::ptr::null_mut(),
+                &mut found,
+            )
+        };
+        if status == ERROR_INVALID_FUNCTION || status == ERROR_NOT_SUPPORTED {
+            return Ok(None);
+        }
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        // SAFETY: found は GetSecurityInfo が返した自己相対の記述子 長さの分だけ写して放す
+        let bytes = unsafe {
+            let length = GetSecurityDescriptorLength(found) as usize;
+            let copied = std::slice::from_raw_parts(found as *const u8, length).to_vec();
+            LocalFree(found);
+            copied
+        };
+        if dacl.is_null() {
+            return Ok(None);
+        }
+        Ok(Some(bytes))
+    }
+
+    /// 許しは DACL（[`read_access`]）で比べるので、ここでは持たないと見る
+    pub fn has_acl(_opened: isize) -> io::Result<bool> {
+        Ok(false)
+    }
+
+    /// 写しの許しは作る時に元の DACL を持たせる（[`create`]）ので、仮のフォルダは使わない
+    pub fn create_private(_handle: Handle, _name: &OsStr, _shelter: &OsStr) -> io::Result<isize> {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+
+    /// 仮のフォルダは作らないので、消す物も無い
+    pub fn remove_shelter(_handle: Handle, _shelter: &OsStr) -> io::Result<()> {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+
+    /// フォルダ `folder` の中の空のフォルダ `name` を、身元が `expected` の時だけ消す 消せたら真
+    ///
+    /// 消す印は開いた物そのものに付ける 名前で照らしてから名前で消すと、その間に替えられた
+    /// 別の空のフォルダを消す リンク（ジャンクション）は辿らずにリンクそのものを開くので、
+    /// 身元が合わず消さない
+    pub fn remove_empty_folder(
+        _handle: Handle,
+        folder: &Path,
+        name: &OsStr,
+        expected: (u64, u64),
+    ) -> io::Result<bool> {
+        let handle = open(
+            &folder.join(name),
+            DELETE | FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+        )?;
+        let result = information(handle).and_then(|found| {
+            let directory = found.attributes & FILE_ATTRIBUTE_DIRECTORY != 0
+                && found.attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0;
+            let identity = (
+                u64::from(found.volume),
+                (u64::from(found.index_high) << 32) | u64::from(found.index_low),
+            );
+            if !directory || identity != expected {
+                return Ok(false);
+            }
+            let disposition = FileDisposition { delete: 1 };
+            // SAFETY: 自分で開いたハンドルへ、大きさを合わせた構造体を渡す 空でなければ断られる
+            let marked = unsafe {
+                SetFileInformationByHandle(
+                    handle,
+                    FILE_DISPOSITION_INFO_CLASS,
+                    (&raw const disposition).cast(),
+                    size_of::<FileDisposition>() as u32,
+                ) != 0
+            };
+            if marked {
+                Ok(true)
+            } else {
+                Err(io::Error::last_os_error())
+            }
+        });
+        close(handle);
+        result
+    }
+
+    /// 仮のフォルダは作らないので、権限を整える物も無い
+    pub fn narrow_shelter(
+        _handle: Handle,
+        _shelter: &OsStr,
+        _seen: (u64, u64),
+        _wanted: u32,
+    ) -> io::Result<()> {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+
+    /// 今の利用者が新しく作る物の持ち主になりうる SID（トークンの利用者と、既定の持ち主）
+    /// 管理者として動く時は既定の持ち主が Administrators になるので、両方を返す 片方だけで
+    /// 比べると、自分で作った写しを他人の物と見て、断られた保存のたびに写しが増える
+    pub fn current_owners() -> io::Result<Vec<Vec<u8>>> {
+        let mut token: RawHandle = 0;
+        // SAFETY: GetCurrentProcess は閉じなくてよい疑似ハンドル token は書ける場所
+        if unsafe { OpenProcessToken(GetCurrentProcess() as RawHandle, TOKEN_QUERY, &mut token) }
+            == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let found = token_sids(token);
+        // SAFETY: token は上で開いたハンドル
+        unsafe { CloseHandle(token) };
+        found
+    }
+
+    fn token_sids(token: RawHandle) -> io::Result<Vec<Vec<u8>>> {
+        let mut sids: Vec<Vec<u8>> = Vec::new();
+        for class in [TOKEN_USER, TOKEN_OWNER] {
+            let mut needed = 0u32;
+            // SAFETY: 大きさだけを聞く（入れ物は渡さない）
+            unsafe { GetTokenInformation(token, class, std::ptr::null_mut(), 0, &mut needed) };
+            if needed == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // TOKEN_USER と TOKEN_OWNER はどちらも SID への位置で始まる 揃えた入れ物に受ける
+            let mut buffer = vec![0u64; (needed as usize).div_ceil(8)];
+            // SAFETY: buffer は needed バイト以上の書ける場所
+            if unsafe {
+                GetTokenInformation(
+                    token,
+                    class,
+                    buffer.as_mut_ptr() as *mut c_void,
+                    needed,
+                    &mut needed,
+                )
+            } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: 先頭は SID への位置で、指す先は buffer の中にある
+            let sid = unsafe { *(buffer.as_ptr() as *const *const c_void) };
+            // SAFETY: sid は上で取った位置 形を確かめてから長さを見る
+            if sid.is_null() || unsafe { IsValidSid(sid) } == 0 {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "SID の形が違う"));
+            }
+            // SAFETY: sid は長さの分だけ buffer の中にある
+            let bytes = unsafe {
+                std::slice::from_raw_parts(sid as *const u8, GetLengthSid(sid) as usize).to_vec()
+            };
+            if !sids.contains(&bytes) {
+                sids.push(bytes);
+            }
+        }
+        Ok(sids)
     }
 
     /// 時刻を、作ったハンドルへ合わせる 名前で合わせない理由は Linux と同じ 同じハンドルで
@@ -1353,19 +2081,21 @@ fn safe_io_folder_real_path(handle: Handle) -> PyResult<Option<OsString>> {
 
 /// フォルダの中に `name` を新しく作り、書くための記述子（Python の os.fdopen へ渡す番号）を返す
 /// 同じ名前が既にあれば FileExistsError（リンクでも辿らない） `mode` は作るときの権限
-/// （Linux と macOS だけ umask が引かれる）
+/// （Linux と macOS だけ umask が引かれる） `access` は Windows で作る時から持たせる元の作品の
+/// アクセス制御（[`safe_io_read_access`] で読んだ物）
 #[pyfunction]
-#[pyo3(signature = (handle, folder, name, mode = 0o666))]
+#[pyo3(signature = (handle, folder, name, mode = 0o666, access = None))]
 fn safe_io_create(
     py: Python<'_>,
     handle: Handle,
     folder: PathBuf,
     name: OsString,
     mode: u32,
+    access: Option<Vec<u8>>,
 ) -> PyResult<i64> {
     checked(&name)?;
     let created = py
-        .detach(|| os::create(handle, &folder, &name, mode))
+        .detach(|| os::create(handle, &folder, &name, mode, access.as_deref()))
         .map_err(|error| os_error(error, &folder.join(&name)))?;
     descriptor_for(py, created).inspect_err(|_| {
         // 作った後に番号へ替えられなかった 自分で作った空の名前を残すと、呼ぶ側は作れなかったと
@@ -1428,6 +2158,100 @@ fn safe_io_set_stat(
     let created = handle_of(py, descriptor)?;
     py.detach(|| os::set_stat(created, mode, accessed_ns, written_ns))
         .map_err(|error| os_error(error, Path::new(&format!("<記述子 {descriptor}>"))))
+}
+
+/// 開いたファイル（記述子）のアクセス制御を読む Windows だけ ほかの OS は None
+/// 前の版で開ける写しを、元の作品の読める人で作るため（[`safe_io_create`] の `access`）
+#[pyfunction]
+fn safe_io_read_access(py: Python<'_>, descriptor: i64) -> PyResult<Option<Vec<u8>>> {
+    let opened = handle_of(py, descriptor)?;
+    py.detach(|| os::read_access(opened))
+        .map_err(|error| os_error(error, Path::new(&format!("<記述子 {descriptor}>"))))
+}
+
+/// 今の利用者が新しく作る物の持ち主になりうる SID の並び Windows だけ ほかの OS は空
+/// 使い回す写しの持ち主を照らすため（[`safe_io_read_access`] が持ち主も返す）
+#[pyfunction]
+fn safe_io_current_owners(py: Python<'_>) -> PyResult<Vec<Vec<u8>>> {
+    py.detach(os::current_owners)
+        .map_err(|error| os_error(error, Path::new("<今の利用者>")))
+}
+
+/// 開いたファイル（記述子）が、権限の数字の外の許し（macOS の拡張の ACL・Linux の POSIX ACL）を
+/// 持つか Windows は偽（許しは [`safe_io_read_access`] の DACL で比べる）
+/// 使い回す写しが、権限の数字では見えない許しで別の人に書かせていないかを見るため
+#[pyfunction]
+fn safe_io_has_acl(py: Python<'_>, descriptor: i64) -> PyResult<bool> {
+    let opened = handle_of(py, descriptor)?;
+    py.detach(|| os::has_acl(opened))
+        .map_err(|error| os_error(error, Path::new(&format!("<記述子 {descriptor}>"))))
+}
+
+/// 置き場から受け継ぐ ACL を持たない、持ち主だけの仮のファイル `name` を作り、記述子を返す
+/// （Linux と macOS 置き場の中の自分だけのフォルダ `shelter` で作ってから移す Windows は断る）
+/// 控えの写しを、置き場の許しで元の作品を読めない人に開かせないため
+#[pyfunction]
+fn safe_io_create_private(
+    py: Python<'_>,
+    handle: Handle,
+    folder: PathBuf,
+    name: OsString,
+    shelter: OsString,
+) -> PyResult<i64> {
+    checked(&name)?;
+    checked(&shelter)?;
+    let created = py
+        .detach(|| os::create_private(handle, &name, &shelter))
+        .map_err(|error| os_error(error, &folder.join(&name)))?;
+    descriptor_for(py, created).inspect_err(|_| {
+        let _ = os::unlink(handle, &folder, &name);
+    })
+}
+
+/// 落ちた書き手が残した仮のフォルダ `shelter` を中ごと消す（Linux と macOS）
+#[pyfunction]
+fn safe_io_remove_shelter(
+    py: Python<'_>,
+    handle: Handle,
+    folder: PathBuf,
+    shelter: OsString,
+) -> PyResult<()> {
+    checked(&shelter)?;
+    py.detach(|| os::remove_shelter(handle, &shelter))
+        .map_err(|error| os_error(error, &folder.join(&shelter)))
+}
+
+/// フォルダの中の空のフォルダ `name` を、身元（[`safe_io_folder_identity`] と同じ値）が
+/// `expected` の時だけ消す 消せたら真 違う物なら消さずに偽
+#[pyfunction]
+fn safe_io_remove_empty_folder(
+    py: Python<'_>,
+    handle: Handle,
+    folder: PathBuf,
+    name: OsString,
+    expected: (u64, u64),
+) -> PyResult<bool> {
+    checked(&name)?;
+    py.detach(|| os::remove_empty_folder(handle, &folder, &name, expected))
+        .map_err(|error| os_error(error, &folder.join(&name)))
+}
+
+/// 前に見た身元（`device` と `inode`）の仮のフォルダ `shelter` の権限を `mode` にする（Linux と
+/// macOS） 見た後に名前をリンクや別のフォルダへ替えられたら、替えた先を変えずに断る 試験で
+/// 見てから当てるまでの間の差し替えを決まった順で作るために出す
+#[pyfunction]
+fn safe_io_narrow_shelter(
+    py: Python<'_>,
+    handle: Handle,
+    folder: PathBuf,
+    shelter: OsString,
+    device: u64,
+    inode: u64,
+    mode: u32,
+) -> PyResult<()> {
+    checked(&shelter)?;
+    py.detach(|| os::narrow_shelter(handle, &shelter, (device, inode), mode))
+        .map_err(|error| os_error(error, &folder.join(&shelter)))
 }
 
 #[cfg(unix)]
@@ -1581,6 +2405,13 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(safe_io_list, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_open_read, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_set_stat, module)?)?;
+    module.add_function(wrap_pyfunction!(safe_io_read_access, module)?)?;
+    module.add_function(wrap_pyfunction!(safe_io_current_owners, module)?)?;
+    module.add_function(wrap_pyfunction!(safe_io_has_acl, module)?)?;
+    module.add_function(wrap_pyfunction!(safe_io_create_private, module)?)?;
+    module.add_function(wrap_pyfunction!(safe_io_remove_shelter, module)?)?;
+    module.add_function(wrap_pyfunction!(safe_io_remove_empty_folder, module)?)?;
+    module.add_function(wrap_pyfunction!(safe_io_narrow_shelter, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_rename, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_unlink, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_stat, module)?)?;

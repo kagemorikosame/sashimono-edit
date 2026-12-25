@@ -16,6 +16,7 @@ from sashimono.core.io.presets import FORMAT_VERSION as PRESET_VERSION
 from sashimono.core.io.presets import Preset
 from sashimono.core.io.serialize import (
     FORMAT_VERSION,
+    NEWEST_FORMAT_VERSION,
     project_from_dict,
     project_to_dict,
     source_from_json,
@@ -190,7 +191,7 @@ class TestSaving:
         written = project_to_dict(Project.create())
         assert written["version"] == FORMAT_VERSION
         with pytest.raises(ProjectFileError, match="更新"):
-            project_from_dict({**written, "version": FORMAT_VERSION + 1})
+            project_from_dict({**written, "version": NEWEST_FORMAT_VERSION + 1})
 
     def test_an_old_text_opens_solid(self) -> None:
         # 9 までのファイルは項目を持たない そのまま単色で読めないと、前の作品が開けない

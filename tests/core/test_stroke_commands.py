@@ -30,6 +30,7 @@ from sashimono.core.io import Preset
 from sashimono.core.io.presets import FORMAT_VERSION as PRESET_VERSION
 from sashimono.core.io.serialize import (
     FORMAT_VERSION,
+    NEWEST_FORMAT_VERSION,
     ProjectFileError,
     clip_from_json,
     clip_to_json,
@@ -318,7 +319,7 @@ class TestSaving:
         # 後の版（#312 で 10）でも層を持つ形は読める 版は 9 より下がらない
         assert FORMAT_VERSION >= 9
         assert project_to_dict(project)["version"] == FORMAT_VERSION
-        too_new = {**project_to_dict(project), "version": FORMAT_VERSION + 1}
+        too_new = {**project_to_dict(project), "version": NEWEST_FORMAT_VERSION + 1}
         with pytest.raises(ProjectFileError, match="更新"):
             project_from_dict(too_new)
 

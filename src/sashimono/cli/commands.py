@@ -61,15 +61,21 @@ from sashimono.core.io.atomic import (
     write_atomic,
 )
 from sashimono.core.io.bounded import read_bounded
+from sashimono.core.io.folder_pin import folder_of
 from sashimono.core.io.locks import HeldLock, hold_new, others_holding
+from sashimono.core.io.pre_upgrade import (
+    PlacedCopy,
+    keep_pre_upgrade_of_approved,
+    withdraw_copies,
+)
 from sashimono.core.io.recovery import project_presence_dir, restore_unplaced, unplaced
 from sashimono.core.io.serialize import (
     LEGACY_SUFFIXES,
     SUFFIX,
     ProjectFileError,
     json_text,
-    keep_pre_upgrade_copy,
     load_project,
+    project_version,
     save_project,
 )
 from sashimono.core.relink import missing_media
@@ -355,6 +361,8 @@ class _Target:
     kept: Path | None = None
     #: 書いたときの片付けの様子（片付けられずに残る前の作品 :func:`describe_waiting`）
     tidied: Expected | None = None
+    #: 書いたときに置いた（または使い回した）前の版で開ける写し 無ければ ``None``
+    copy: Path | None = None
 
 
 def _plan_target(raw: Path, *, overwrite: bool, dry_run: bool) -> _Target:
@@ -413,22 +421,67 @@ def _plan_target_checked(raw: Path, *, overwrite: bool, dry_run: bool) -> _Targe
     return target
 
 
+def _copy_now(copy: Path | None) -> Path | None:
+    """前の版で開ける写し ``copy`` が今あればその場所 無ければ ``None``（フォルダの手から見る）"""
+    if copy is None:
+        return None
+    try:
+        with folder_of(copy.parent) as folder:
+            folder.stat(copy.name)
+    except OSError:
+        return None
+    return copy
+
+
+def _copy_left(copy: Path | None) -> str:
+    """本体の保存が断られた時に、前の版で開ける写しの場所を添える文 無ければ空
+
+    写しは片付けずに残し、場所を知らせる（画面と AI の保存と同じ PR #638 の CodeRabbit の指摘）
+    黙ると、断られるたびに人の知らない写しが隣に増えたように見え、どれが前の版で開ける物かも
+    分からない 知らせるのは今ある物だけ（書く先のフォルダの手から見る）
+    """
+    found = _copy_now(copy)
+    return "" if found is None else f" 前の版で開ける写しは {found} にある"
+
+
 def _write(host: HeadlessHost, target: _Target) -> None:
     """画面の保存と同じ書き方（書いてから名前を付ける）で書く 前の作品は横に残す"""
-    expect = Expected(target.expect.identity, keep=KEPT_GENERATIONS)
+    # 許した時のフォルダの身元も渡す 身元だけで作り直すと、読んだ後に親の行き先を替えられた時、
+    # 前の版で開ける写しを許していないフォルダへ置く（#652 の CodeRabbit の講評）
+    expect = Expected(target.expect.identity, keep=KEPT_GENERATIONS, folder=target.expect.folder)
+    # この保存で新しく作った写し 本体の確かめで断ったら取り消す
+    made: list[PlacedCopy] = []
+    # 書く版より古い形式の作品を上書きするときは、前の版で開ける写しを本体を置く前に取る
+    # （画面と AI の保存と同じ） 取れなければ書かない 書いた後に取って失敗を黙ると、前の版へ
+    # 戻した人が開ける写しの無いまま上書きを済ませる 書く版で比べるので、11 の作品に風景を
+    # 足して 12 で書くときも取る（#595）
     try:
-        save_project(host.document.project, target.path, expect=expect)
+        copy = keep_pre_upgrade_of_approved(
+            target.path, expect, writing=project_version(host.document.project), made=made
+        )
     except TargetChangedError as exc:
         raise RefusalError(f"読んだ後に書く先が変わったので書きませんでした: {exc}") from exc
     except OSError as exc:
-        raise InputError(f"保存できませんでした: {target.path} ({exc})") from exc
+        raise InputError(
+            f"前の版で開ける写しを作れないので上書きしませんでした: {target.path} ({exc})"
+            " -o で別の名前に書けます"
+        ) from exc
+    try:
+        save_project(host.document.project, target.path, expect=expect)
+    except TargetChangedError as exc:
+        # 本体の確かめで断った 新しく作った写しは取り消す 残すと、許した後に替わった書く先や
+        # フォルダの隣に前の版の中身が残る（#652 の CodeRabbit の講評 前は写しを作らずに断って
+        # いた） 使い回した写しと、消せなかった写しは残し、今ある物の場所を知らせる
+        withdraw_copies(made)
+        raise RefusalError(
+            f"読んだ後に書く先が変わったので書きませんでした: {exc}{_copy_left(copy)}"
+        ) from exc
+    except OSError as exc:
+        raise InputError(f"保存できませんでした: {target.path} ({exc}){_copy_left(copy)}") from exc
     target.tidied = expect
+    target.copy = copy
     if expect.kept:
         target.kept = expect.kept[-1]
-        # 古い形式の作品を今の形式で上書きしたら、上げる前の写しも残す（画面の保存と同じ）
-        # 前の版へ戻した人が開けるように 写せなくても保存は止めない（前の作品は残してある）
-        with contextlib.suppress(OSError):
-            keep_pre_upgrade_copy(target.path, target.kept)
     target.written = True
     host.mark_saved(target.path)
 
@@ -454,6 +507,12 @@ def _project_note(
         # 片付けられずに世代の数を超えて残る前の作品 黙ると、保存のたびに溜まり続ける
         "kept_waiting": (
             describe_waiting(target.tidied) if target is not None and target.tidied else ""
+        ),
+        # 前の版で開ける写しの場所 `.sme.bak` に別の中身があれば `pre-upgrade-<時刻>-<連番>` の
+        # 名前へ置くので、知らせないと人は古い `.bak` を今回の写しと取り違える（#652 の
+        # CodeRabbit の指摘） 知らせるのは今ある物だけ
+        "pre_upgrade_copy": (
+            str(found) if target is not None and (found := _copy_now(target.copy)) else None
         ),
         "changed": changed,
     }

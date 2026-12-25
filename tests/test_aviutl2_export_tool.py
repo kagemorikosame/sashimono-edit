@@ -401,6 +401,21 @@ def test_png_frames_are_read_by_their_number_over_black(
     assert isinstance(found[7], np.ndarray)
 
 
+def test_png_frames_come_in_the_order_of_their_number(compare: ModuleType, tmp_path: Path) -> None:
+    """名前の並び（frame10 が frame9 より前）で渡すと、見本ごとに集めて手放す側が絵を抱え込む"""
+    from PySide6.QtGui import QColor, QImage
+
+    folder = tmp_path / compare.PNG_FOLDER
+    folder.mkdir()
+    for number in (9, 10, 100, 11):
+        image = QImage(1, 1, QImage.Format.Format_RGBA8888)
+        image.fill(QColor(255, 255, 255, 255))
+        image.save(str(folder / f"frame{number}.png"))
+    found = compare.each_reference_frame(tmp_path, {9, 10, 11, 100})
+    assert found is not None
+    assert [number for number, _ in found] == [9, 10, 11, 100]
+
+
 def test_reference_frames_can_be_read_one_at_a_time(compare: ModuleType, tmp_path: Path) -> None:
     """書き出しの絵は 1 枚ずつ受け取れる まとめて持つと追う見本の 1000 枚で 8GB 近く使う
 

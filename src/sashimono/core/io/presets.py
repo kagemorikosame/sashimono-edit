@@ -29,6 +29,8 @@ from sashimono.core import userdirs
 from sashimono.core.io.atomic import write_atomic
 from sashimono.core.io.serialize import (
     BROKEN_VALUE_ERRORS,
+    NEWER_FIELDS,
+    NEWER_KINDS,
     ProjectFileError,
     effect_from_json,
     effect_to_json,
@@ -78,6 +80,9 @@ FORMAT_NAME = "sashimono-preset"
 #: 版 5 でカラーキー・極座標・レンズブラーの効き方（#599 #601）と、極座標の拡大率と回転、
 #: モーションブラー（#603）を足した 版 4 を読む本体もこれらの欄と種類を知らずに捨て、前の
 #: 描き方で黙って当てる 同じ版 4 のまま書くと、その本体は断らずに読んでしまう
+#: 同じ版 5 で風景の生成物・周辺ボケ光量と、部分フィルタの縦の境目のぼかし（#595）も足した
+#: 版 4 を読む本体は、風景を描かず、周辺ボケ光量を掛けず、縦のぼかしを横と同じ幅で黙って当てる
+#: 使った物だけ版 5 で書き、ほかは今までの版のまま（作品の版 12 と同じ物）
 FORMAT_VERSION = 5
 #: グロー・ノイズ・色ずれ・点滅・振動・砕け散る・登場などの効き方と粒子化、#594 の種類と
 #: 四隅の変形と反転（版 4 で足した物）だけを使うプリセットを書く版
@@ -324,7 +329,11 @@ def _version_of(source: GeneratedSource | None, effects: tuple[Effect, ...] = ()
     版 2 までの本体は項目を知らず、図形を単色で、エフェクトを前からの 2 色や「色 1」… で塗る
     """
     held = (*effects, *(e for stroke in (source.strokes if source else ()) for e in stroke.effects))
-    if any(_is_newer(effect) for effect in held):
+    # 風景の生成物（#595）は中身の種類で決まる エフェクトだけを見ると、雨のプリセットを版 4 で
+    # 書き、版 4 を読む本体が描けない雨を黙って空の絵で当てる
+    if (source is not None and source.kind in _NEWER_KINDS) or any(
+        _is_newer(effect) for effect in held
+    ):
         return FORMAT_VERSION
     if any(
         _has_manner(effect) or _has_aviutl_mesh(effect) or _has_alpha_flip(effect)
@@ -473,11 +482,27 @@ def _is_newer(effect: Effect) -> bool:
         return True
     # 既定のまま（極座標なら拡大率 100 と回転 0）なら前と同じ絵なので版を上げない
     defaults = _NEW_VALUES.get(effect.kind, {})
-    return any(_differs(effect.params.get(name), default) for name, default in defaults.items())
+    return any(
+        _differs(effect.params.get(name), default) and _takes_effect(effect, name)
+        for name, default in defaults.items()
+    )
 
 
-#: 版 5 で足したエフェクトの種類（版 4 の :data:`_NEW_KINDS` とは段が違う）
-_NEWER_KINDS: frozenset[str] = frozenset({"motion_blur"})
+def _takes_effect(effect: Effect, name: str) -> bool:
+    """足した欄 ``name`` が絵に効くか 効くのに要る欄（:data:`_NEW_VALUE_NEEDS`）が 0 なら効かない
+
+    種類と値だけで決めると、ぼかし 0 の部分フィルタ（AviUtl2 から読んだ長方形でも縦横比から
+    縦の倍率は入る）まで前の版で読めなくなる
+    """
+    needed = _NEW_VALUE_NEEDS.get(name)
+    return needed is None or _differs(effect.params.get(needed), 0.0)
+
+
+#: 版 5 で足したエフェクトと生成物の種類（版 4 の :data:`_NEW_KINDS` とは段が違う）
+#: 風景の生成物と周辺ボケ光量（#595）は作品の版 12 と同じ表
+#: （:data:`~sashimono.core.io.serialize.NEWER_KINDS`）から取る 別々に持つと、片方だけ足して、
+#: プリセットか作品の一方が前の版へ黙って届く
+_NEWER_KINDS: frozenset[str] = frozenset({"motion_blur", *NEWER_KINDS})
 
 #: 版 5 で既知の種類に足した、標準でない効き方の名前
 #: カラーキーの輝度範囲と色差範囲、レンズブラーの光の強さと形はこの効き方の時だけ描くので、
@@ -489,9 +514,16 @@ _NEW_MANNERS: dict[str, frozenset[str]] = {
 }
 
 #: 版 5 で足した、標準の効き方でも絵を変える欄と、前と同じ絵になる既定 ``種類 -> {欄: 既定}``
+#: 部分フィルタの縦の境目のぼかし（#595）は作品の版 12 と同じ表
+#: （:data:`~sashimono.core.io.serialize.NEWER_FIELDS`）から取る
 _NEW_VALUES: dict[str, dict[str, float]] = {
     "polar": {"zoom": 100.0, "rotation": 0.0},
+    **NEWER_FIELDS,
 }
+
+#: 足した欄が絵に効くのに要る欄 この欄が 0 の間は、足した欄をどう動かしても絵は同じ
+#: 縦の倍率は境目のぼかしの幅に掛かるので、ぼかしが 0 なら縦も横も 0 のまま
+_NEW_VALUE_NEEDS: dict[str, str] = {"feather_aspect": "feather"}
 
 
 def _differs(value: object, default: float) -> bool:

@@ -16,6 +16,7 @@ import os
 import re
 import shutil
 import stat
+import sys
 import time
 import uuid
 from collections.abc import Callable, Iterable, Iterator
@@ -35,16 +36,20 @@ __all__ = [
     "AsideRestoreError",
     "CopiedOut",
     "Expected",
+    "FolderChangedError",
     "TargetChangedError",
     "copy_atomic",
     "copy_beside",
     "copy_out_of_folder",
     "describe_waiting",
     "expect_now",
+    "extended_acl",
     "fill_atomic",
     "find_aside",
     "find_same_copy",
     "held_for_update",
+    "name_fits",
+    "name_too_long",
     "restore_aside",
     "verify_folder",
     "write_atomic",
@@ -55,11 +60,48 @@ __all__ = [
 #: これで終わる物を書きかけとして移さない 名前の形を変えるときは、そちらも合わせる
 WRITING_SUFFIX = ".writing"
 
+#: 控えの写しの仮のファイルを作る、自分だけの仮のフォルダの名前の後ろ（Linux と macOS）
+#: 仮のファイルの名前の ``.writing`` と入れ替えるので、名前の長さは変わらない
+#: （:func:`sashimono.native.safe_io_create_private`）
+SHELTER_SUFFIX = ".private"
+
 #: 書き手ごとの印の形（``uuid4`` の頭 8 桁）
 _MARK = re.compile(r"[0-9a-f]{8}")
 
+#: 置き換えの途中で退けた物の名前の印のうち、保存の順を表す形（``s`` と 7 桁の番号）
+#: 印の長さは書き手ごとの印と同じ 8 字にして、名前の長さの見積もり（:data:`_SCRATCH_TAIL`）を
+#: 変えない ``s`` は 16 進に無い字なので、前の版が付けた乱数の印と取り違えない
+_ASIDE_ORDER = re.compile(r"s([0-9]{7})")
+
+#: 保存の順の番号の上限（7 桁）
+_ASIDE_ORDER_LIMIT = 10**7
+
 #: ファイルの名前の長さの上限（Windows は UTF-16 の 255 字 Linux などは 255 バイト）
 _NAME_MAX = 255
+
+
+def name_fits(name: str) -> bool:
+    """ファイルの名前 ``name`` が名前の長さの上限（:data:`_NAME_MAX`）に収まるか
+
+    Windows は UTF-16 の字数、ほかの OS は UTF-8 のバイト数で数える Windows でバイトで数えると、
+    収まる日本語の名前まで長すぎると見る
+    """
+    if sys.platform == "win32":
+        return len(name.encode("utf-16-le")) // 2 <= _NAME_MAX
+    return len(name.encode("utf-8")) <= _NAME_MAX
+
+
+#: 名前が長すぎる時に Windows が返す失敗（ERROR_FILENAME_EXCED_RANGE）
+_ERROR_FILENAME_EXCED_RANGE = 206
+
+
+def name_too_long(error: OSError) -> bool:
+    """``error`` が名前の長さの上限を越えた失敗か（ファイルシステムの上限が 255 より短い所）"""
+    return (
+        error.errno == errno.ENAMETOOLONG
+        or getattr(error, "winerror", None) == _ERROR_FILENAME_EXCED_RANGE
+    )
+
 
 #: 仮のファイルの名前で、元の名前の頭の後ろに足す長さ（``.<印 8 桁>.writing``）
 _SCRATCH_TAIL = len(".") + 8 + len(WRITING_SUFFIX)
@@ -138,6 +180,9 @@ def copy_atomic(
     元の作品の権限は呼ぶ側が覚えて渡す（#639）
     ``keep_stat`` のときは、仮のファイルを持ち主だけが読み書きできる権限で作り、書き終えてから
     権限を付ける 普通の権限で作って後から絞ると、書いている間に開いた人は絞った後も読める
+    Windows は権限の代わりに、元の作品のアクセス制御（``CopiedOut.access``）を持たせて仮の
+    ファイルを作る（:func:`sashimono.native.safe_io_create` #646 と同じ） 持たせられなければ
+    ``OSError``
     """
     source = Path(source)
     with source.open("rb") as reader:
@@ -145,7 +190,13 @@ def copy_atomic(
         # ``origin`` が無ければ ``source`` 自身を元の作品として :func:`placed_mode` の決まりを
         # 通す 数字の権限をそのまま付けると、持ち主やグループの違う写しで、元を読めなかった人が
         # 写しなら読める（画面と CLI の .bak PR #640 の CodeRabbit の指摘）
-        like = origin or CopiedOut(b"", status.st_mode, status.st_uid, status.st_gid)
+        like = origin or CopiedOut(
+            b"",
+            status.st_mode,
+            status.st_uid,
+            status.st_gid,
+            native.safe_io_read_access(reader.fileno()) if keep_stat else None,
+        )
         return _fill(
             Path(path),
             lambda handle: shutil.copyfileobj(reader, handle, _COPY_CHUNK),
@@ -153,6 +204,7 @@ def copy_atomic(
             expect,
             _stat_like(status, like) if keep_stat else None,
             private=keep_stat,
+            access=like.access if keep_stat else None,
         )
 
 
@@ -163,11 +215,25 @@ def placed_mode(origin: CopiedOut, placed: os.stat_result) -> int:
     グループとほかの人の分を、持ち主やグループの違う物へそのまま付けると、元の作品を読めなかった
     人（元のグループの外の人や、置いた先のグループの人）が控えなら読める（#639 PR #640 の
     CodeRabbit の指摘） 持ち主は自分で、元を読めた人なので、読み書きを足しても広げない
+    元が ACL で読める人を決めていれば（``origin.extended``）、持ち主の分だけにする ACL を持つ
+    ファイルの数字のグループの欄は ACL の上限（mask）で、グループそのものの許しではない ACL を
+    持たない写しへ同じ数字を付けると、元では ACL で外されていたグループの人が写しを読める
+    （Linux #652 の CodeRabbit の講評） macOS の ACL は断る許しも持てるので同じく絞る
     """
     mode = stat.S_IMODE(origin.mode)
-    if (placed.st_uid, placed.st_gid) != (origin.uid, origin.gid):
+    if origin.extended or (placed.st_uid, placed.st_gid) != (origin.uid, origin.gid):
         mode = (mode & stat.S_IRWXU) | stat.S_IRUSR | stat.S_IWUSR
     return mode
+
+
+def extended_acl(reader: BinaryIO) -> bool:
+    """開いた元の作品が、権限の数字の外の許し（Linux と macOS の ACL）を持つか Windows は偽
+
+    Windows はアクセス制御そのもの（``CopiedOut.access``）を写すので、ここでは見ない
+    """
+    if sys.platform == "win32":
+        return False
+    return native.safe_io_has_acl(reader.fileno())
 
 
 def _stat_like(
@@ -215,6 +281,13 @@ class CopiedOut(NamedTuple):
     #: 元の持ち主とグループ 置いた物と違えば、元の権限を広げて付けない
     uid: int = 0
     gid: int = 0
+    #: 元のアクセス制御（Windows だけ :func:`sashimono.native.safe_io_read_access`） Windows の
+    #: 写しは置く所のフォルダから読み書きの許しを受け継ぐので、元の作品が自分だけ読めるよう
+    #: 絞っていても、写しは親の広い読み取りで読める 前の版で開ける写しへは、これを写す
+    access: bytes | None = None
+    #: 元が権限の数字の外の許し（Linux の POSIX ACL・macOS の拡張の ACL）を持つか
+    #: （:func:`extended_acl`） 持てば写しは持ち主の分だけにする（:func:`placed_mode`）
+    extended: bool = False
 
 
 def copy_out_of_folder(
@@ -223,6 +296,7 @@ def copy_out_of_folder(
     *,
     identity: tuple[int, int, int, int] | None = None,
     limit: int | None = None,
+    with_access: bool = False,
 ) -> CopiedOut:
     """``source`` を、そのフォルダの手から開いて ``destination`` へ新しく写す 時刻も合わせる
 
@@ -263,6 +337,10 @@ def copy_out_of_folder(
                 0o600,
             )
             made = True
+            if sys.platform != "win32":
+                # umask が持ち主の読みを落とす（0444 など）と 0200 で作られ、写した後に自分で
+                # 読めない 使い捨ての所の中なので持ち主の読み書きに整える（広げない）
+                os.fchmod(number, 0o600)
             with os.fdopen(number, "wb") as writer:
                 copied = _HashingWriter(writer, limit)
                 shutil.copyfileobj(reader, copied, _COPY_CHUNK)
@@ -309,7 +387,14 @@ def copy_out_of_folder(
             if made:
                 destination.unlink(missing_ok=True)
             raise
-    return CopiedOut(copied.digest.digest(), status.st_mode, status.st_uid, status.st_gid)
+        # 読んだのと同じ手から元のアクセス制御も覚える（名前で読み直すと、別の物の許しを写す）
+        # 覚えるのは前の版で開ける写しを作る時だけ（``with_access``） 世代の控えのたびに
+        # 問い合わせると、アクセス制御を返さない所への版を上げない保存まで止まる
+        access = native.safe_io_read_access(reader.fileno()) if with_access else None
+        extended = extended_acl(reader) if with_access else False
+    return CopiedOut(
+        copied.digest.digest(), status.st_mode, status.st_uid, status.st_gid, access, extended
+    )
 
 
 def fill_atomic(
@@ -367,10 +452,28 @@ class Expected:
     #: 残したが、アプリが残した物として覚えられなかった前のファイル（覚えの置き場が読めない・
     #: 書けない） 片付けで消さないので、呼んだ側が知らせる（:func:`describe_waiting` #639）
     unremembered: list[Path] = field(default_factory=list, compare=False)
+    #: 書く先がリンクのとき、前の版で開ける写しが要るかを決めた時の指す先の身元（装置・番号・
+    #: 大きさ・更新時刻 :mod:`sashimono.core.io.pre_upgrade` が入れる） 置き換える前に指す先も
+    #: 照らす 照らさないと、写しが要らないと見た後に指す先が古い形式へ替わっても写し無しで
+    #: 置き、写した後に替わっても写しと最後に開いた作品が食い違う 照らす身元ではないので比べない
+    #: 指す先が無かった時は ``None`` を入れ、置く前に指す先が現れていれば断る
+    pointed: list[tuple[int, int, int, int] | None] = field(default_factory=list, compare=False)
+    #: 置き換えた前のファイルを隣に残すか 偽なら、照らして置き換えた後に退けた物を消す（画面の
+    #: 承認の無い保存 前の作品の控えは控えの置き場に取るので、隣に ``.before-`` を増やさない）
+    #: 照らす所（身元・指す先）は残すときと同じ 照らす身元ではないので比べない
+    keep_aside: bool = field(default=True, compare=False)
 
 
 class TargetChangedError(FileExistsError):
     """書く先が、確かめたときから変わった（名前が現れた・中身が変わった） 何も置いていない"""
+
+
+class FolderChangedError(TargetChangedError):
+    """書く先のフォルダが、確かめたときのフォルダから別のフォルダへ変わった 何も置いていない
+
+    名前が埋まっていた（:class:`TargetChangedError`）のとは分ける 写しを置く所は、名前が
+    埋まっていれば次の名前を試すが、フォルダが替わったなら、どの名前にも置かずに断る
+    """
 
 
 class PlacingError(OSError):
@@ -422,9 +525,21 @@ def verify_folder(path: Path, expect: Expected) -> None:
         _verify_folder_of(folder, path, expect)
 
 
+def _pointed_now(link: Path) -> tuple[int, int, int, int] | None:
+    """リンク（``link``）の今の指す先の身元 辿れなければ ``None``
+
+    退けたリンクは同じフォルダの中で名前を変えただけなので、相対の指す先も同じ物を指す
+    """
+    try:
+        status = link.stat()
+    except OSError:
+        return None
+    return (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns)
+
+
 def _verify_folder_of(folder: Folder, path: Path, expect: Expected) -> None:
     if expect.folder is not None and folder.identity() != expect.folder:
-        raise TargetChangedError(
+        raise FolderChangedError(
             f"書く先のフォルダが許した後に別のフォルダへ変わったので書きません: {path}"
         )
 
@@ -441,11 +556,14 @@ def _fill(
     finish: Callable[[BinaryIO], object] | None = None,
     *,
     private: bool = False,
+    access: bytes | None = None,
 ) -> os.stat_result:
     """仮のファイルを新しく作って ``fill`` で中身を入れ、``path`` の名前を付ける
 
     ``finish`` は書き終えた仮のファイル（開いたまま）を受け取る（時刻を合わせる など）
     ``private`` が真なら、仮のファイルを持ち主だけが読み書きできる権限で作る（:func:`copy_atomic`）
+    ``access`` を渡すと（Windows）、仮のファイルをそのアクセス制御を持たせて作る 作った後に
+    絞ると、絞る前に開かれたハンドルで後から書いた中身まで読める（許しは開く時に決まる）
     書いた後に呼ぶので、閉じるときに残りを書いて時刻が進むことは無い
 
     ``expect`` を渡すと、名前を付ける所で書く先が覚えたときのままかを照らす
@@ -462,9 +580,13 @@ def _fill(
         # 仮のファイルは必ず新しく作る 同じ名前の物が先に置かれていたら、その中身へは
         # 書かずに断る 開いて上書きすると、置かれていたのが元の素材へのハードリンクだったとき
         # 元の素材の中身を書き換える 断った名前は自分の物ではないので片付けない
-        handle = folder.create(temporary.name, private=private)
+        handle = folder.create(
+            temporary.name, private=private, access=access, shelter=_shelter_for(temporary.name)
+        )
         try:
             with handle:
+                if private:
+                    _refuse_extra_acl(handle)
                 fill(handle)
                 handle.flush()
                 if finish is not None:
@@ -491,6 +613,29 @@ def _fill(
     return written
 
 
+def _shelter_for(scratch: str) -> str:
+    """仮のファイル ``scratch`` を作る自分だけの仮のフォルダの名前（``.writing`` を入れ替える）"""
+    return scratch.removesuffix(WRITING_SUFFIX) + SHELTER_SUFFIX
+
+
+def _refuse_extra_acl(handle: BinaryIO) -> None:
+    """作った控えの写しが、権限の数字の外の許し（ACL）を持てば、中身を書く前に断る
+
+    写しを読める人と書ける人は権限の数字（元の作品から決める :func:`placed_mode`）だけで決める
+    置き場に受け継がせる ACL（macOS の継承の許し・Linux の既定の ACL）があると、置き場へじかに
+    作った写しは作った時からそれを持ち、外す前に開かれた手は後から書く中身を読める（#652 の
+    CodeRabbit の講評） そこで写しは、ACL を外した自分だけの仮のフォルダの中で作ってから置き場へ
+    移す（:meth:`~sashimono.core.io.folder_pin.Folder.create` の ``shelter``） ここはその後の
+    照らしで、それでも持っていれば写しを作らずに断る 元の作品が持つ ACL は写さない（写しの方が
+    狭くなりうるが、広くはならない） Windows は作る時に元のアクセス制御を持たせる
+    （:func:`sashimono.native.safe_io_create`）ので、ここでは何もしない
+    """
+    if sys.platform == "win32":
+        return
+    if native.safe_io_has_acl(handle.fileno()):
+        raise OSError(errno.EPERM, "置き場から受け継いだ許しが写しに付いたので写しを作りません")
+
+
 #: 置き換える前のファイルを退ける名前の後ろ 書きかけ（``.writing``）と分けるのは、古い
 #: 書きかけの片付け（:func:`_sweep_stale`）で消させないため 戻せずに残した物は人が見て決める
 ASIDE_SUFFIX = ".replaced"
@@ -515,9 +660,8 @@ def _replace_expected(temporary: Path, path: Path, expect: Expected) -> None:
     ``ReplaceFileW`` は置き換える物の身元を照らせず、照らしと置き換えの間の割り込みは
     同じく防げないので使わない
     """
-    aside = path.with_name(f"{_scratch_head(path.name)}.{uuid.uuid4().hex[:8]}{ASIDE_SUFFIX}")
     try:
-        _rename_new(path, aside)
+        aside = _set_aside(path)
     except FileNotFoundError as exc:
         raise TargetChangedError(
             f"書く先が許した後に消えたので、何も置きませんでした: {path}"
@@ -530,6 +674,10 @@ def _replace_expected(temporary: Path, path: Path, expect: Expected) -> None:
             raise TargetChangedError(
                 f"書く先が許した後に変わったので、前のファイルを残しました: {path}"
             )
+        if expect.pointed and _pointed_now(aside) != expect.pointed[-1]:
+            raise TargetChangedError(
+                f"リンクの指す先が写しを決めた後に変わったので、前のファイルを残しました: {path}"
+            )
         _place_new(temporary, path)
     except TargetChangedError as exc:
         raise TargetChangedError(f"{exc}{_put_back(aside, path)}") from exc
@@ -539,6 +687,15 @@ def _replace_expected(temporary: Path, path: Path, expect: Expected) -> None:
         # 中断など 戻すだけ試して、元の理由のまま上げる
         _put_back(aside, path)
         raise
+    if not expect.keep_aside:
+        # 置き換えは済んだ 退けた物は、照らさずに置き換えていた前と同じく残さない 消せなければ
+        # 退けた名前のまま残し、呼ぶ側が知らせられるよう覚える
+        try:
+            with folder_of(path.parent) as folder:
+                folder.unlink(aside.name)
+        except OSError:
+            expect.kept.append(aside)
+        return
     try:
         kept = _keep_beside(aside, path)
     except Exception:
@@ -831,13 +988,22 @@ def _keep_beside(aside: Path, path: Path) -> Path:
     return aside
 
 
-def copy_beside(source: Path, path: Path, *, origin: CopiedOut | None = None) -> Path:
+def copy_beside(
+    source: Path,
+    path: Path,
+    *,
+    origin: CopiedOut | None = None,
+    durable: bool = False,
+    folder: tuple[int, int] | None = None,
+) -> Path:
     """``source`` の写しを、``path`` の隣に前の版で開ける写しの名前の形で新しく置く
 
     名前は ``<名前の頭>.pre-upgrade-<時刻>-<連番><元の後ろ>``（:data:`_PRE_UPGRADE`） 連番の
     決まりは :func:`_keep_beside` と同じ 置き換えない付け方で、空いている名前にだけ置く
     世代の片付けにはかけない（人が消すまで残る） 置いた場所を返す 時刻と権限は ``source`` に
-    合わせる ``origin`` を渡すと権限は元の作品の物にする（:func:`copy_atomic`）
+    合わせる ``origin`` を渡すと権限は元の作品の物にする（:func:`copy_atomic`） ``durable`` も
+    :func:`copy_atomic` と同じ ``folder`` を渡すと、置く所がその身元のフォルダかを照らし、違えば
+    置かずに :class:`FolderChangedError`（:attr:`Expected.folder` と同じ）
     """
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     stem, suffix = _kept_parts(path)
@@ -845,47 +1011,213 @@ def copy_beside(source: Path, path: Path, *, origin: CopiedOut | None = None) ->
         name = _PRE_UPGRADE.format(stem=stem, stamp=f"{stamp}-{number:03d}", suffix=suffix)
         target = path.with_name(name)
         try:
-            copy_atomic(source, target, keep_stat=True, expect=Expected(None), origin=origin)
+            copy_atomic(
+                source,
+                target,
+                durable=durable,
+                keep_stat=True,
+                expect=Expected(None, folder=folder),
+                origin=origin,
+            )
+        except FolderChangedError:
+            raise
         except TargetChangedError:
             continue
         return target
     raise FileExistsError(errno.EEXIST, "写しを置く名前が空いていません", str(path))
 
 
-def find_same_copy(path: Path, names: list[str], digest: bytes, size: int) -> Path | None:
+def find_same_copy(
+    path: Path,
+    names: list[str],
+    digest: bytes,
+    size: int,
+    origin: CopiedOut | None = None,
+    *,
+    durable: bool = False,
+    folder: tuple[int, int] | None = None,
+) -> Path | None:
     """``path`` の隣で、中身が ``digest``（sha256）と同じ写しを探す 無ければ ``None``
 
     見るのは ``names`` と、前の版で開ける写しの名前の形（:func:`copy_beside`）の物 押さえた
     手から開いて比べる 同じ写しを何度も置くと、保存が断られるたびに作品の大きさの写しが増える
+    ``origin`` を渡すと、新しく作る写し（元の作品 ``origin`` の権限やアクセス制御）と比べて、
+    読める人や書ける人が違う物は使い回さない（:func:`_no_wider` #646 と同じ） 保存する人には
+    読めても、前の版で戻す人には読めない写しを使い回すと、新しい写しを作らずに本体を上げ、戻す
+    人は元の作品も写しも開けない 広すぎる物を使い回すと、元を書き換えられない人が写しを書き換える
+    ``durable`` なら、使い回す前にその写しを書き切る（:func:`_flush_found`） 書き切れない物は
+    使い回さない 前の版の書き手は写しを書き切らずに名前を付けていたので、同じ中身の写しでも
+    ディスクに無い事がある 書き切らずに本体を上げると、直後に電源が落ちた時に前の版で開ける
+    物が残らない（#652 の CodeRabbit の指摘）
+    ``folder`` を渡すと、開いたフォルダがその身元の時だけ探す（違えば ``None`` 置く所が断る）
     """
     stem, suffix = _kept_parts(path)
     shape = re.compile(
         re.escape(f"{stem}.pre-upgrade-") + _BEFORE_STAMP.pattern + re.escape(suffix), re.DOTALL
     )
     try:
-        with folder_of(path.parent) as folder:
-            listed = folder.names()
+        with folder_of(path.parent) as opened:
+            if folder is not None and opened.identity() != folder:
+                return None
+            listed = opened.names()
             copies = sorted(name for name in listed if shape.fullmatch(name))
             for name in [*names, *copies]:
                 if name not in listed:
                     continue
                 try:
-                    found = folder.stat(name)
+                    found = opened.stat(name)
                     if not found.regular or found.size != size:
                         continue
-                    with folder.open_read(name) as reader:
+                    with opened.open_read(name) as reader:
+                        if origin is not None and not _no_wider(reader, origin):
+                            continue
                         seen = hashlib.sha256()
                         left = size + 1
                         while left > 0 and (chunk := reader.read(min(_COPY_CHUNK, left))):
                             seen.update(chunk)
                             left -= len(chunk)
+                        if seen.digest() != digest:
+                            continue
+                        # 確かめた手を閉じずに書き切り、名前がまだその実体を指すかを照らす 名前で
+                        # 開き直すと、確かめた後に名前を別の普通のファイルへ替えられた時に、中身も
+                        # 権限も確かめていない物を前の版の写しとして案内する（#652 の CodeRabbit の
+                        # 講評）
+                        if durable and not _flush_found(opened, name, reader):
+                            continue
+                        if not _still_named(opened, name, reader):
+                            continue
                 except OSError:
                     continue
-                if seen.digest() == digest:
-                    return path.with_name(name)
+                return path.with_name(name)
     except OSError:
         return None
     return None
+
+
+def _no_wider(reader: BinaryIO, origin: CopiedOut) -> bool:
+    """開いた写し（``reader``）を読める人と書ける人が、元の作品 ``origin`` から新しく作る写しと
+    同じ範囲か（広くも狭くもないか）
+
+    Linux と macOS は、持ち主が自分で、グループが元の作品と同じで、権限が新しく作る時に付ける物
+    （:func:`placed_mode`）と同じ物だけ 持ち主が別の人なら、その人は権限を変えて書き換えられる
+    グループは候補の物ではなく、新しく作る写しの物（元の作品のグループ）を基準にする 候補の
+    グループで決めると、別のグループの候補へは持ち主だけの権限を求めるので、持ち主だけの写しを
+    「正しい」と見て使い回し、元のグループの人が前の版で戻す時に読めない（PR #646 の CodeRabbit
+    の指摘） 狭い権限も同じ理由で使い回さない
+    Windows は、持ち主が今の利用者（新しく作る物の持ち主になりうる SID
+    :func:`sashimono.native.safe_io_current_owners`）で、元の作品のアクセス制御と同じ許しの並び
+    （親から受け継いだ印は見ない 写しには明示の許しとして写る :func:`_access_entries`）の物だけ
+    持ち主は並びに関わらず許しを書き換えられるので、別の人の写しを使い回すと後から広げられる
+    元がアクセス制御を持たない所（FAT など）は誰でも読み書きでき持ち主も無いので比べない
+    """
+    found = os.fstat(reader.fileno())
+    # mypy が Windows に無い os.geteuid を断らないよう、sys.platform で分ける
+    if sys.platform == "win32":
+        if origin.access is None:
+            return True
+        access = native.safe_io_read_access(reader.fileno())
+        wanted = _access_entries(origin.access)
+        if access is None or wanted is None or _access_entries(access) != wanted:
+            return False
+        return _owner_of(access) in native.safe_io_current_owners()
+    if found.st_uid != os.geteuid() or found.st_gid != origin.gid:
+        return False
+    # 権限の数字の外の許し（macOS の拡張の ACL・Linux の POSIX ACL）は数字では見えず、持ち主だけの
+    # 権限でも別の人に書かせうる 新しく作る写しには付けないので、付いている物は使い回さない
+    # （#652 の CodeRabbit の講評）
+    if native.safe_io_has_acl(reader.fileno()):
+        return False
+    return stat.S_IMODE(found.st_mode) == placed_mode(origin, found)
+
+
+def _flush_found(folder: Folder, name: str, reader: BinaryIO) -> bool:
+    """使い回す写し（確かめた手 ``reader``）の中身をディスクへ書き切る 書き切れたら真
+
+    Linux と macOS は確かめた読む手のまま書き切る Windows は書き込みの手でしか書き切れない
+    （FlushFileBuffers）ので書く手を開くが、開いた物が確かめた手と同じ実体（身元）の時だけ
+    書き切る 読むだけの印や許しで書く手を開けなければ偽で、呼ぶ側は新しく書き切った写しを作る
+    中身は書かない（開くだけでは時刻も中身も変わらない）
+    """
+    try:
+        if sys.platform != "win32":
+            os.fsync(reader.fileno())
+            return True
+        checked = os.fstat(reader.fileno())
+        handle = os.open(folder.path / name, os.O_WRONLY | getattr(os, "O_BINARY", 0))
+    except OSError:
+        return False
+    try:
+        opened = os.fstat(handle)
+        if (opened.st_dev, opened.st_ino) != (checked.st_dev, checked.st_ino):
+            return False
+        os.fsync(handle)
+    except OSError:
+        return False
+    finally:
+        os.close(handle)
+    return True
+
+
+def _still_named(folder: Folder, name: str, reader: BinaryIO) -> bool:
+    """名前 ``name`` が、まだ確かめた手 ``reader`` の実体（リンクでない普通のファイル）を指すか"""
+    try:
+        checked = os.fstat(reader.fileno())
+        now = (folder.path / name).stat(follow_symlinks=False)
+    except OSError:
+        return False
+    return stat.S_ISREG(now.st_mode) and (now.st_dev, now.st_ino) == (
+        checked.st_dev,
+        checked.st_ino,
+    )
+
+
+def _owner_of(descriptor: bytes) -> bytes | None:
+    """自己相対のセキュリティ記述子（Windows）から持ち主の SID を取り出す 無ければ ``None``"""
+    if len(descriptor) < 20:
+        return None
+    offset = int.from_bytes(descriptor[4:8], "little")
+    if offset == 0 or offset + 8 > len(descriptor):
+        return None
+    # SID の長さは、下位の権限の数（2 バイト目）から決まる
+    length = 8 + 4 * descriptor[offset + 1]
+    if offset + length > len(descriptor):
+        return None
+    return descriptor[offset : offset + length]
+
+
+#: 許しの印のうち、親から受け継いだ事を表す物（INHERITED_ACE） 元の作品の許しは親から受け継いで
+#: いても、写しには受け継がない明示の許しとして写る（:func:`sashimono.native.safe_io_create`）
+_INHERITED_ACE = 0x10
+
+
+def _access_entries(descriptor: bytes) -> list[tuple[int, int, bytes]] | None:
+    """自己相対のセキュリティ記述子（Windows）から、DACL の許しの並びを取り出す
+
+    並びは許しの種類・印（受け継いだ印は除く）・中身（権利と SID） 読めない形や DACL の無い
+    記述子は ``None`` 同じ並びなら、読める人と書ける人は同じ
+    """
+    if len(descriptor) < 20:
+        return None
+    control = int.from_bytes(descriptor[2:4], "little")
+    offset = int.from_bytes(descriptor[16:20], "little")
+    # DACL が無い（SE_DACL_PRESENT が無い）物は、誰でも何でもできる
+    if not control & 0x4 or offset == 0 or offset + 8 > len(descriptor):
+        return None
+    count = int.from_bytes(descriptor[offset + 4 : offset + 6], "little")
+    position = offset + 8
+    entries: list[tuple[int, int, bytes]] = []
+    for _ in range(count):
+        if position + 4 > len(descriptor):
+            return None
+        kind, flags = descriptor[position], descriptor[position + 1]
+        length = int.from_bytes(descriptor[position + 2 : position + 4], "little")
+        if length < 4 or position + length > len(descriptor):
+            return None
+        entries.append(
+            (kind, flags & ~_INHERITED_ACE, descriptor[position + 4 : position + length])
+        )
+        position += length
+    return entries
 
 
 def _next_number(path: Path, stamp: str, *, kind: str = "before") -> int:
@@ -1134,6 +1466,13 @@ def _sweep_stale(path: Path) -> None:
     try:
         with folder_of(path.parent) as folder:
             for name in folder.names():
+                if _is_leftover_shelter(name, path.name):
+                    # 控えの写しを作る途中で落ちた仮のフォルダ（中は空か仮のファイル 1 つ）
+                    with contextlib.suppress(OSError):
+                        found = folder.stat(name)
+                        if not found.regular and not found.link and found.mtime_ns < limit:
+                            folder.remove_shelter(name)
+                    continue
                 if not _is_leftover(name, path.name):
                     continue
                 with contextlib.suppress(OSError):
@@ -1264,6 +1603,61 @@ def _scratch_head(name: str) -> str:
     return head + digest
 
 
+def _aside_order(name: str, head: str) -> int | None:
+    """退けた物の名前 ``name`` の保存の順の番号 順の印の形でなければ ``None``"""
+    if not (name.startswith(head) and name.endswith(ASIDE_SUFFIX)):
+        return None
+    found = _ASIDE_ORDER.fullmatch(name[len(head) : -len(ASIDE_SUFFIX)])
+    return int(found.group(1)) if found is not None else None
+
+
+def _set_aside(path: Path) -> Path:
+    """``path`` を、保存の順の印を付けた名前へ退ける 退けた先を返す
+
+    名前は ``<名前の頭>.s<番号 7 桁>.replaced``
+
+    番号は、同じ書く先の退けた物に残っている一番大きい番号の次 戻す時（:func:`find_aside`）は
+    この番号で一番新しい物を選ぶ 更新時刻で選ぶと、置いた後に消し損ねて残った前の前の作品と、
+    置く前に落ちて残った直前の作品が並んだとき、時刻の狂い（写して時刻を合わせた・時計を戻した
+    など）で古い方を戻す（#652 の CodeRabbit の講評） 番号は空いた物を使い直さないので、残って
+    いる物の中では後で退けた物ほど大きい 退けるのは作品の錠を持つ書き手だけなので、並べてから
+    退けるまでに別の書き手が同じ番号を取ることはふつう無い 取られていても置き換えない改名が
+    断るので、次の番号で試し直す
+
+    フォルダを並べられない（書けて辿れるが読めない）・番号を使い切った時は、退けずに ``OSError``
+    で置き換えを断る（書く先には触らない） 順を保てないまま退けると、欠番に入った新しい物が
+    残っている古い物より小さい番号になり、落ちた後の戻しが古い方を選ぶ（#652 の CodeRabbit の指摘）
+    書く先のフォルダが無ければ ``FileNotFoundError``（呼ぶ側が「書く先が消えた」と断る）
+    """
+    head = f"{_scratch_head(path.name)}."
+    try:
+        with folder_of(path.parent) as folder:
+            names = folder.names()
+    except FileNotFoundError:
+        raise
+    except OSError as exc:
+        raise OSError(
+            exc.errno,
+            f"置き換える前の作品を退ける順を決めるためにフォルダを並べられないので、置き換えませんでした:"
+            f" {path.parent}（{exc}）",
+        ) from exc
+    orders = (order for name in names if (order := _aside_order(name, head)) is not None)
+    for number in range(max(orders, default=0) + 1, _ASIDE_ORDER_LIMIT):
+        aside = path.with_name(f"{head}s{number:07d}{ASIDE_SUFFIX}")
+        try:
+            _rename_new(path, aside)
+        except FileExistsError:
+            continue
+        return aside
+    # 番号を使い切った（退けた物が 1000 万本残っている） 乱数の印で退けると、戻す時に残っている
+    # 物より古いと見られるので断る
+    raise OSError(
+        errno.ENOSPC,
+        f"置き換える前の作品を退ける番号を使い切ったので、置き換えませんでした: {path}"
+        f" 同じフォルダの {head}s*{ASIDE_SUFFIX} を片付けてください",
+    )
+
+
 def restore_aside(path: Path) -> Path | None:
     """元の名前が無く、置き換えの途中で退けた物（``<名前>.<印>.replaced``）だけが残っていれば戻す
 
@@ -1273,7 +1667,8 @@ def restore_aside(path: Path) -> Path | None:
     読む前と書く前にこれを呼び、退けた物を置き換えない改名で元の名前へ戻す 戻した物を返す
 
     元の名前があれば何もしない（戻せずに残した物は人が決める :func:`_put_back`）
-    いくつも残っていれば一番新しい物を戻す 別の書き手が今まさに退けている所と重ならないよう、
+    いくつも残っていれば一番新しい物（保存の順の印が一番大きい物 :func:`find_aside`）を戻し、
+    ほかは触らずに残す 別の書き手が今まさに退けている所と重ならないよう、
     呼ぶ側は作品の錠（別の窓が開いていないこと）を確かめてから呼ぶ
     退けた物がリンク（作品へのリンクを保存した）でも、リンクのまま戻す 戻さないと元の名前が
     空のまま残り、次の書き込みが無い物として上書きの断りを通り抜ける
@@ -1301,6 +1696,10 @@ def restore_aside(path: Path) -> Path | None:
 def find_aside(path: Path) -> Path | None:
     """元の名前が無く、退けた物だけが残っていれば、戻す候補（一番新しい物）を返す 触らない
 
+    一番新しいかは名前の保存の順の印（:func:`_set_aside`）で決め、更新時刻には頼らない
+    前の版が付けた乱数の印の物は、順の印の物より古いと見る（前の版で退けた物は、この版で
+    退けた物より前） 乱数の印の物どうしだけは順が分からないので更新時刻で比べる
+
     試すだけで何も変えない ``--dry-run`` は戻したときと同じ判断（上書きか・何を読むか）を
     これで行う（PR #565 の CodeRabbit の指摘 試しでファイルの名前を変えない）
     フォルダを読めないときは :class:`AsideRestoreError` 候補なしと読むと、退けた作品があるのに
@@ -1308,7 +1707,7 @@ def find_aside(path: Path) -> Path | None:
     """
     path = Path(path)
     head = f"{_scratch_head(path.name)}."
-    newest: tuple[int, Path] | None = None
+    newest: tuple[tuple[int, int], Path] | None = None
     try:
         # 照らすのは書く先のフォルダの手を通す（#610） 押さえたフォルダの中で呼ばれたとき、
         # 差し替えた先の名前を候補にすると、戻す改名が見つからずに回り続ける
@@ -1318,7 +1717,8 @@ def find_aside(path: Path) -> Path | None:
             # 並べるのも同じ手から 名前で並べると、差し替えた先の空のフォルダを見て、押さえた
             # フォルダに残る退けた物を無いと読む 並べられなければ確かめの失敗（下の except）
             for name in folder.names():
-                if not (
+                order = _aside_order(name, head)
+                if order is None and not (
                     name.startswith(head)
                     and name.endswith(ASIDE_SUFFIX)
                     and _MARK.fullmatch(name[len(head) : -len(ASIDE_SUFFIX)]) is not None
@@ -1338,8 +1738,10 @@ def find_aside(path: Path) -> Path | None:
                     ) from exc
                 if not (found.link or found.regular):
                     continue
-                if newest is None or found.mtime_ns > newest[0]:
-                    newest = (found.mtime_ns, path.parent / name)
+                # 順の印の物は番号で、乱数の印の物はそれより下に置いて更新時刻で並べる
+                rank = (1, order) if order is not None else (0, found.mtime_ns)
+                if newest is None or rank > newest[0]:
+                    newest = (rank, path.parent / name)
     except AsideRestoreError:
         raise
     except FileNotFoundError:
@@ -1376,6 +1778,14 @@ def _is_leftover(name: str, target: str) -> bool:
     if not name.startswith(head) or not name.endswith(WRITING_SUFFIX):
         return False
     return _MARK.fullmatch(name[len(head) : -len(WRITING_SUFFIX)]) is not None
+
+
+def _is_leftover_shelter(name: str, target: str) -> bool:
+    """``target`` のファイルの控えを作る仮のフォルダの名前か（:func:`_is_leftover` と同じ形）"""
+    head = f"{_scratch_head(target)}."
+    if not name.startswith(head) or not name.endswith(SHELTER_SUFFIX):
+        return False
+    return _MARK.fullmatch(name[len(head) : -len(SHELTER_SUFFIX)]) is not None
 
 
 @contextlib.contextmanager

@@ -668,16 +668,22 @@ def png_frames(folder: Path, wanted: set[int]) -> dict[int, np.ndarray]:
 def _each_png_frame(folder: Path, wanted: set[int]) -> Iterator[tuple[int, np.ndarray]]:
     from PySide6.QtGui import QImage
 
+    # 番号の順に読む 名前の並び（``iterdir`` の順）で渡すと、見本ごとに集めて手放す側が、
+    # 最後の 1 枚の届くまで多くの見本の絵を抱えたままになる 番号は名前だけから取るので、
+    # 並べるのに絵は読まない
+    numbered: list[tuple[int, Path]] = []
     for path in folder.iterdir():
         match = _PNG_NUMBER.search(path.name)
-        if match is None or int(match.group(1)) not in wanted:
-            continue
+        if match is not None and int(match.group(1)) in wanted:
+            numbered.append((int(match.group(1)), path))
+    numbered.sort(key=lambda pair: pair[0])
+    for number, path in numbered:
         image = QImage(str(path)).convertToFormat(QImage.Format.Format_RGBA8888)
         if image.isNull():
             continue
         rgba = np.frombuffer(image.constBits(), np.uint8).reshape(image.height(), image.width(), 4)
         alpha = rgba[..., 3:4].astype(np.float32) / 255.0
-        yield int(match.group(1)), np.rint(rgba[..., :3] * alpha).astype(np.uint8)
+        yield number, np.rint(rgba[..., :3] * alpha).astype(np.uint8)
 
 
 def reference_frames(work: Path, wanted: set[int]) -> dict[int, np.ndarray] | None:
