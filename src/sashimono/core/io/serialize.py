@@ -1181,12 +1181,23 @@ _DEPTH_PARAMS = ("pos_z", "anchor_z")
 
 
 def _nonzero(value: ParamValue | None) -> bool:
-    """数の欄が 0 でない値を持つか キーフレームがあれば静止の値は使われないので見ない"""
+    """数の欄が 0 でない値を持つか キーフレームがあれば静止の値は使われないので見ない
+
+    素の値は描く側（:meth:`~sashimono.effects.spec.TrackSpec.coerce`）と同じく数へ直して見る
+    真偽は 1 と 0 で、真偽を外すと ``pos_z: true``（描く側は Z = 1）を 11 の版で書き、11 までの
+    本体で奥行きの無い絵になる（#650 の CodeRabbit） float に収まらない整数は描く側が既定（0）
+    へ戻すので数えない
+    """
     if isinstance(value, AnimatedValue):
         if value.keyframes:
             return any(keyframe.value != 0.0 for keyframe in value.keyframes)
         return value.static != 0.0
-    return isinstance(value, int | float) and not isinstance(value, bool) and value != 0
+    if not isinstance(value, bool | int | float):
+        return False
+    try:
+        return float(value) != 0.0
+    except OverflowError:
+        return False
 
 
 def _uses_depth(params: dict[str, Any]) -> bool:

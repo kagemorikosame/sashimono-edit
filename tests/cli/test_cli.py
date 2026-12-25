@@ -245,7 +245,8 @@ class TestNew:
         real.write_bytes(json.dumps({"format": "sashimono-project", "version": 10}).encode())
         real.chmod(0o644)
         link = work / "リンク.sme"
-        link.symlink_to(real)
+        # POSIX でも試験のファイルシステムがリンクを断ることがある そこでは理由を出して飛ばす
+        _link_or_skip(link, str(real))
         outcome = cli("new", link, "--overwrite")
         assert outcome.status == "ok", outcome.message
         copy = link.with_name(link.name + serialize.PRE_UPGRADE_SUFFIX)
@@ -563,7 +564,7 @@ class TestNew:
         real.chmod(0o644)
         hidden.chmod(0o700)
         link = work / "リンク.sme"
-        link.symlink_to(real)
+        _link_or_skip(link, str(real))
         outcome = cli("new", link, "--overwrite")
         assert outcome.status == "ok", outcome.message
         copy = link.with_name(link.name + serialize.PRE_UPGRADE_SUFFIX)

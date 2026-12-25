@@ -758,6 +758,9 @@ class PreviewWidget(QOpenGLWidget):
             return
         self._selection = clip_id
         self._cancel_drag()
+        # カメラを掴んだまま選びが替わったら、カメラの取っ手も放す 残すと離した時に、もう
+        # 選んでいない前のカメラへの命令が確定する
+        self._cancel_camera_drag()
         self.update()
 
     @property
@@ -814,11 +817,18 @@ class PreviewWidget(QOpenGLWidget):
         return self._camera_handles
 
     def _selected_camera(self) -> tuple[Track, Clip] | None:
-        """選んでいるクリップがカメラ制御なら、そのトラックとクリップ"""
+        """選んでいるクリップが今のコマで撮っているカメラ制御なら、そのトラックとクリップ
+
+        無効・ミュート・ほかのソロで映っていないカメラや、区間の外のカメラは掴ませない
+        掴めると、画面には何も変わらないまま値が変わり、その区間へ戻った時に初めて現れる
+        （区間の外の時刻は :func:`camera_commands` がクリップの中へ丸めるので断られない）
+        """
         if self._selection is None:
             return None
-        located = self._project.timeline.locate_clip(self._selection)
+        located = self._shown_clip(self._selection)
         if located is None or not located[1].is_camera:
+            return None
+        if not located[1].contains(self._frame):
             return None
         return located
 

@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Sequence
 
 import numpy as np
@@ -25,6 +26,11 @@ from sashimono.engine.gpu.scene3d import DepthScene, Plane
 __all__ = ["CameraStage", "screen_box"]
 
 
+#: 置き場の余りを決めるときに見る、近ごろ撮り終えたカメラの数 1 コマに同じ深さのカメラが
+#: いくつ並んでも、その中で一番多い板の数は残す 板の多い場面を過ぎたら、これだけ撮った後に放す
+_RECENT_SHOTS = 32
+
+
 class CameraStage:
     """板の絵の置き場と、奥行きで描く係 使うまで GL の物を作らない"""
 
@@ -34,6 +40,8 @@ class CameraStage:
         self._planes: list[Plane] = []
         #: このカメラで写し取った絵の数（置き場を使う数）
         self._captured = 0
+        #: 近ごろ撮り終えたカメラが使った置き場の数 多い場面を過ぎた後の余りを放すのに使う
+        self._recent: deque[int] = deque(maxlen=_RECENT_SHOTS)
 
     def begin(self) -> None:
         """1 つのカメラの板を集め始める"""
@@ -139,13 +147,29 @@ class CameraStage:
         直すとき、下の物を撮った時の画面を作り直すため
         """
         planes = self._planes if upto is None else self._planes[:upto]
-        if not planes:
-            return
-        if self._scene is None:
-            self._scene = DepthScene()
-        self._scene.render(target.canvas, planes, view, mix=mix)
+        if planes:
+            if self._scene is None:
+                self._scene = DepthScene()
+            self._scene.render(target.canvas, planes, view, mix=mix)
         if not keep and upto is None:
+            # 何も撮らなかったカメラも数える 撮る物の無い場面が続けば余りを放せる
             self._planes = []
+            self._trim()
+
+    def _trim(self) -> None:
+        """近ごろ撮ったどのカメラも使わなかった置き場を放す
+
+        置き場は板ごとに 1 つ持ち、板の多い場面を過ぎても残していた 画面を広く覆う板が多い
+        作品では、少ない場面へ戻っても GPU のメモリをその分だけ持ち続け、プレビューや書き出しの
+        余力が減る（#650 の CodeRabbit） 撮り終えるたびに数を覚え、近ごろの一番多い数を超える
+        物だけを放す 撮り終えるたびに使った数まで放すと、同じ深さに板の数の違うカメラが
+        並ぶ作品で、毎コマ作り直しになる
+        """
+        self._recent.append(self._captured)
+        wanted = max(self._recent)
+        for buffer in self._buffers[wanted:]:
+            buffer.release()
+        del self._buffers[wanted:]
 
     def release(self) -> None:
         for buffer in self._buffers:
