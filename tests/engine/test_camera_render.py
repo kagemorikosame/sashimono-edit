@@ -34,13 +34,13 @@ from sashimono.core.model import (
     Track,
     TrackKind,
 )
+from sashimono.core.projection import MAX_SCENE_DEPTH
 from sashimono.core.timebase import FrameRate
 from sashimono.effects import registry
 from sashimono.effects.sources import CAMERA, PREVIOUS_OBJECT, TRANSITION
 from sashimono.engine.decode import probe_media
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.render import FrameRenderer
-from sashimono.engine.render.renderer import MAX_SCENE_DEPTH
 
 SETTINGS = ProjectSettings(width=320, height=180, frame_rate=FrameRate(30))
 
