@@ -1252,6 +1252,33 @@ class TestTheCopyAfterTheEleventhLook:
             os.close(handle)
             other.chmod(0o700)
 
+    def test_an_approved_copy_is_placed_only_in_the_approved_folder(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """許した保存の写しも、置く所が許した時のフォルダかを照らし、違えば置かずに断る
+
+        始めだけ照らすと、読んだ後に親の行き先を替えられた時、写しだけを許していないフォルダへ
+        置く（#652 の CodeRabbit の講評）
+        """
+        folder = tmp_path / "作業"
+        folder.mkdir()
+        path = folder / "作品.sme"
+        _written(path, FORMAT_VERSION - 1)
+        approved = expect_now(path)
+        real = checked_older_format
+
+        def swap_after_reading(snapshot: Path, writing: int) -> bool:
+            older = real(snapshot, writing)
+            folder.rename(tmp_path / "移した")
+            folder.mkdir()
+            return older
+
+        monkeypatch.setattr(pre_upgrade, "checked_older_format", swap_after_reading)
+        with pytest.raises(atomic.TargetChangedError):
+            keep_pre_upgrade_of_approved(path, approved, writing=NEWEST_FORMAT_VERSION)
+        assert list(folder.iterdir()) == []
+        assert sorted(item.name for item in (tmp_path / "移した").iterdir()) == ["作品.sme"]
+
     def test_a_shelter_left_by_a_crashed_writer_is_swept(self, tmp_path: Path) -> None:
         """控えの写しを作る途中で落ちた書き手の仮のフォルダは、古ければ次の書き込みで片付ける
 
