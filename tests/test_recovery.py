@@ -397,11 +397,13 @@ class TestBackup:
                 others.append(other)
 
         # 直す前は名前で並べる所、直した後は手で並べる所の手前で替える
-        plain_usable = recovery._usable_generations
+        plain_usable = getattr(recovery, "_usable_generations", None)
 
         def usable_after_swap(folder: Path) -> list[Path]:
             swap_once()
-            return plain_usable(folder)
+            assert plain_usable is not None
+            result: list[Path] = plain_usable(folder)
+            return result
 
         plain_held = getattr(recovery, "_held_generations", None)
 
@@ -411,7 +413,7 @@ class TestBackup:
             result: list[str] = plain_held(held)
             return result
 
-        monkeypatch.setattr(recovery, "_usable_generations", usable_after_swap)
+        monkeypatch.setattr(recovery, "_usable_generations", usable_after_swap, raising=False)
         monkeypatch.setattr(recovery, "_held_generations", held_after_swap, raising=False)
         shelved = recovery.BackupShelf(shelf, found.st_dev, found.st_ino)
         recovery.trim_backups(target, state, keep=1, shelf=shelved)
@@ -792,6 +794,27 @@ class TestTheSizeLimit:
         trimmed = trim_state(1, state, allowed=[p for item in confirmed for p in item.paths])
         assert [item.paths for item in trimmed] == [(made[0],)]
         assert made[1].is_file() and made[2].is_file()
+
+    def test_a_link_among_the_backups_is_neither_counted_nor_listed(self, tmp_path: Path) -> None:
+        # 壊れると、容量の整理だけがリンクを辿って先の大きさを控えと数え、上限を超えたと見て
+        # 本物の古い控えを消す 世代数の整理もリンクを 1 本と数え、本物の控えを詰める
+        # （#652 の CodeRabbit の指摘 使い回しと入れ替えと同じ決まりで拾う）
+        state = tmp_path / "state"
+        made = self._backups(state, "本編.sme", 2)
+        shelf = made[0].parent
+        elsewhere = tmp_path / "よその大きな物.sme"
+        elsewhere.write_bytes(b"x" * 100_000)
+        try:
+            (shelf / f"29991231-000000-000000-000{SUFFIX}").symlink_to(elsewhere)
+            (state / "recovery").mkdir(parents=True, exist_ok=True)
+            (state / "recovery" / f"{'0' * 32}.sme").symlink_to(elsewhere)
+        except OSError as exc:
+            pytest.skip(f"リンクを作れない: {exc}")
+        assert state_usage(state) == 2000
+        assert plan_trim(10_000, state) == []
+        # 一番新しい本物の控えは残し、古い方だけを挙げる（リンクを一番新しい控えと見ない）
+        assert [item.paths for item in plan_trim(1, state)] == [(made[0],)]
+        assert plan_prune(2, state) == []
 
     def test_nothing_confirmed_means_nothing_goes(self, tmp_path: Path) -> None:
         # 確かめていない物を消すと、窓で見せていない控えを失う

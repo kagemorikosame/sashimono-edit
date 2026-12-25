@@ -884,14 +884,22 @@ def _write_backup(held: Folder, folder: Path, origin: Path, copied: CopiedOut | 
 
 
 def _held_generations(held: Folder) -> list[str]:
-    """押さえた棚 ``held`` の、戻すのに使える控えの名前 古い順
+    """押さえた棚 ``held`` の、戻すのに使える控えの名前 古い順（:func:`_held_entries`）"""
+    return [name for name, _size in _held_entries(held)]
+
+
+def _held_entries(held: Folder) -> list[tuple[str, int]]:
+    """押さえた棚 ``held`` の、戻すのに使える控えの名前と大きさ 古い順
 
     名前を並べるのも身元を見るのも押さえた手から行う 名前で並べると、照らした後に棚を替え
     られたとき、照らしていない棚の控えを数えて消す（#652 の CodeRabbit の講評）
     数えるのは中身のある普通のファイルだけ リンクは数えない（辿った先の別の物を控えと見ない）
+    使い回す・入れ替える・〔バックアップのフォルダを開く〕・容量の上限と世代数の整理が、
+    すべてこの決まりで拾う 容量の数えだけが名前で辿ると、リンクの先の大きさを控えと数えて
+    上限を超えたと見、本物の古い控えを消す（#652 の CodeRabbit の指摘）
     並べられなければ ``OSError``
     """
-    usable: list[str] = []
+    usable: list[tuple[str, int]] = []
     for name in sorted(held.names()):
         if not _is_generation(Path(name)):
             continue
@@ -900,8 +908,34 @@ def _held_generations(held: Folder) -> list[str]:
         except OSError:
             continue
         if found.regular and not found.link and found.size > 0:
-            usable.append(name)
+            usable.append((name, found.size))
     return usable
+
+
+def _shelf_entries(folder: Path, *, copying: bool = False) -> list[tuple[Path, int]]:
+    """棚 ``folder`` の戻すのに使える控えの場所と大きさ 古い順 棚が無い・開けなければ空
+
+    容量の上限と世代数の整理（:func:`plan_trim` :func:`plan_prune` :func:`state_usage`）が使う
+    拾う決まりは :func:`_held_entries`（使い回しや入れ替えと同じ）
+    ``copying`` なら、写している途中の一時の控え（``.copying``）も足す 容量には数えるが、
+    消す候補には挙げない（書いている最中の物を消さない） これもリンクは数えない
+    """
+    try:
+        with folder_of(folder) as held:
+            found = [(folder / name, size) for name, size in _held_entries(held)]
+            if copying:
+                for name in sorted(held.names()):
+                    if not name.endswith(_COPYING):
+                        continue
+                    try:
+                        entry = held.stat(name)
+                    except OSError:
+                        continue
+                    if entry.regular and not entry.link:
+                        found.append((folder / name, entry.size))
+            return found
+    except OSError:
+        return []
 
 
 def _same_as_newest(held: Folder, origin: Path, copied: CopiedOut | None = None) -> str | None:
@@ -1138,23 +1172,6 @@ def _is_generation(path: Path) -> bool:
     return False
 
 
-def _generations(folder: Path) -> list[Path]:
-    """そのプロジェクトの控え 古い順 Sashimono が付けた名前の形に合う物だけ"""
-    try:
-        return sorted(path for path in folder.iterdir() if _is_generation(path))
-    except OSError:
-        return []
-
-
-def _usable_generations(folder: Path) -> list[Path]:
-    """戻すのに使える控え 古い順 中身の無い控え（壊れて残った物）は数えない
-
-    数えると、世代数を減らしたときに名前の新しい壊れた控えを残し、古い正常な控えを消す
-    壊れた控えは消しもしない（本人が中を見て判断できるように残す）
-    """
-    return [path for path in _generations(folder) if _size(path) > 0]
-
-
 def _backup_folders(root: Path | None) -> list[Path]:
     base = (root if root is not None else default_state_root()) / "backups"
     try:
@@ -1179,11 +1196,14 @@ def plan_prune(keep: int, root: Path | None = None) -> list[TrimItem]:
     """
     items: list[TrimItem] = []
     for folder in _backup_folders(root):
-        generations = _usable_generations(folder)
+        # 中身の無い控え（壊れて残った物）とリンクは数えない（:func:`_held_entries`）
+        # 中身の無い物を数えると、世代数を減らしたときに名前の新しい壊れた控えを残し、古い
+        # 正常な控えを消す 壊れた控えは消しもしない（本人が中を見て判断できるように残す）
+        generations = _shelf_entries(folder)
         label = _backup_label(folder)
         items.extend(
-            TrimItem(label, (path,), _size(path), _backup_stamp(path))
-            for path in generations[: max(0, len(generations) - keep)]
+            TrimItem(label, (path,), size, _backup_stamp(path))
+            for path, size in generations[: max(0, len(generations) - keep)]
         )
     return sorted(items, key=lambda item: item.stamp)
 
@@ -1236,7 +1256,7 @@ class TrimItem:
 def state_usage(root: Path | None = None) -> int:
     """置き場の退避とバックアップが使っている大きさ（バイト）"""
     base = root if root is not None else default_state_root()
-    return sum(_size(path) for path in _owned_files(base))
+    return sum(size for _path, size in _owned_files(base))
 
 
 def plan_trim(
@@ -1262,17 +1282,21 @@ def plan_trim(
     """
     base = root if root is not None else default_state_root()
     gone = {_root_key(path) for path in already}
-    freed = sum(_size(path) for path in _owned_files(base) if _root_key(path) in gone)
-    excess = state_usage(base) - freed - limit
+    # 使っている大きさと消す候補は、同じ 1 回の数えから取る（どちらもリンクを数えない）
+    owned = _owned_files(base)
+    freed = sum(size for path, size in owned if _root_key(path) in gone)
+    excess = sum(size for _path, size in owned) - freed - limit
     if excess <= 0:
         return []
     candidates: list[TrimItem] = []
     for folder in _backup_folders(base):
         # このプロジェクトのいちばん新しい控えは数から外す 世代数で消える物を除いた後の物
-        remaining = [path for path in _usable_generations(folder) if _root_key(path) not in gone]
+        remaining = [
+            (path, size) for path, size in _shelf_entries(folder) if _root_key(path) not in gone
+        ]
         label = _backup_label(folder)
         candidates.extend(
-            TrimItem(label, (path,), _size(path), _backup_stamp(path)) for path in remaining[:-1]
+            TrimItem(label, (path,), size, _backup_stamp(path)) for path, size in remaining[:-1]
         )
     # この起動で初めて勧めた退避（``spare`` 中身の場所）は外す 〔あとで決める〕を選んだ
     # 直後に容量で消すと、「次の起動でまた出る」が守られない
@@ -1280,12 +1304,18 @@ def plan_trim(
     for entry in find_orphans(base):
         if not entry.offered or _root_key(entry.path) in spared:
             continue
-        files = tuple(path for path in _session_files(entry) if path.is_file())
+        sized = [
+            (path, size)
+            for path in _session_files(entry)
+            if (size := _plain_size(path)) is not None
+        ]
+        if not sized:
+            continue
         candidates.append(
             TrimItem(
                 f"落ちた作業 {entry.name}",
-                files,
-                sum(_size(path) for path in files),
+                tuple(path for path, _size in sized),
+                sum(size for _path, size in sized),
                 entry.saved_at.timestamp(),
             )
         )
@@ -1321,33 +1351,36 @@ def trim_state(
     return discard_items(items, failed=failed)
 
 
-def _owned_files(base: Path) -> list[Path]:
-    """置き場の中で Sashimono が書いた形の物（退避と控え） 容量はこれだけを数える
+def _owned_files(base: Path) -> list[tuple[Path, int]]:
+    """置き場の中で Sashimono が書いた形の物（退避と控え）と大きさ 容量はこれだけを数える
 
     本人の物が紛れていても数えない 数えると、その分だけ Sashimono の控えを余計に消す
+    リンクも数えない 控えは消す候補と同じ決まり（:func:`_shelf_entries`）で拾う
     """
-    owned: list[Path] = []
+    owned: list[tuple[Path, int]] = []
     with contextlib.suppress(OSError):
-        owned.extend(
-            path
-            for path in (base / "recovery").iterdir()
-            if path.is_file() and _SESSION_NAME.fullmatch(path.name.split(".", 1)[0])
-        )
+        for path in (base / "recovery").iterdir():
+            if not _SESSION_NAME.fullmatch(path.name.split(".", 1)[0]):
+                continue
+            size = _plain_size(path)
+            if size is not None:
+                owned.append((path, size))
     for folder in _backup_folders(base):
-        with contextlib.suppress(OSError):
-            owned.extend(
-                path
-                for path in folder.iterdir()
-                if path.is_file() and (_is_generation(path) or path.name.endswith(_COPYING))
-            )
+        owned.extend(_shelf_entries(folder, copying=True))
     return owned
 
 
-def _size(path: Path) -> int:
+def _plain_size(path: Path) -> int | None:
+    """リンクでない普通のファイル ``path`` の大きさ そうでない・調べられなければ ``None``
+
+    辿って測ると、退避の置き場に置かれたリンクの先の大きさを Sashimono の物と数え、上限を
+    超えたと見て本物の退避や控えを消す（#652 の CodeRabbit の指摘 控えと同じ決まり）
+    """
     try:
-        return path.stat().st_size
+        found = path.lstat()
     except OSError:
-        return 0
+        return None
+    return found.st_size if stat.S_ISREG(found.st_mode) else None
 
 
 def _backup_stamp(path: Path) -> float:
