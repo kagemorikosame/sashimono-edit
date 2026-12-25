@@ -611,6 +611,8 @@
     "プレビューのドラッグでカメラ制御を回す・寄せる": "Orbit and dolly camera controls by dragging in the preview",
     "カメラ制御を選んでいる間、プレビューを左右・上下にドラッグすると目標の周りを回り、Shift を押しながら上下にドラッグすると目標へ寄る・離れる その間はプレビューを押して別のクリップを選べないので、タイムラインで選ぶ": "While a camera control is selected, drag left/right or up/down in the preview to orbit around the target, and drag up/down with Shift to move toward or away from it. Other clips cannot be selected by clicking the preview meanwhile, so select them in the timeline.",
     "3D の品質": "3D quality",
-    "カメラ制御の影の細かさと深度ぼけの滑らかさ 高はプレビューでも書き出しと同じ絵になるが重い 書き出しはいつも高": "Detail of camera control shadows and smoothness of depth blur. High makes the preview match the export but is slower. Export always uses High."
+    "カメラ制御の影の細かさと深度ぼけの滑らかさ 高はプレビューでも書き出しと同じ絵になるが重い 書き出しはいつも高": "Detail of camera control shadows and smoothness of depth blur. High makes the preview match the export but is slower. Export always uses High.",
+    "プレビューでは雨を軽く描く": "Draw rain lightly in the preview",
+    "拡散の大きい長い雨は、指定の角のまま描くと 1 枚に数秒かかり、プレビューが固まる\n入れると描く回数に上限を置き、越える分は拡散を狭めて軽く描く\n書き出しはいつも指定の拡散のまま描くので、プレビューと書き出しで見た目が違うことがある\n切るとプレビューも指定の拡散のまま描く（重い雨ではプレビューが遅くなる）": "Long rain with a wide spread can take seconds per frame when drawn at the exact angle, freezing the preview\nWhen on, the number of drawing passes is capped and the spread is narrowed beyond that\nExport always keeps the exact spread, so the preview and the export can look different\nWhen off, the preview also keeps the exact spread (heavy rain makes the preview slow)"
   }
 }

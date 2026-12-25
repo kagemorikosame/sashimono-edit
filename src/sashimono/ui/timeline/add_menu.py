@@ -65,6 +65,7 @@ from sashimono.core.model import (
     TrackKind,
 )
 from sashimono.effects.definition import EffectDefinition, registry
+from sashimono.effects.scenery import SCENERY
 from sashimono.effects.sources import (
     CAMERA,
     GROUP,
@@ -222,6 +223,16 @@ class TimelineAddMenus:
                 self.place_source, MODEL.create(), "モデルファイルを追加", frame, track_id
             ),
         )
+        # 雪・雨・雲などの風景の生成物（#595） 1 段にまとめ、よく使う物の並びを長くしない
+        scenery = add.addMenu(tr("風景"))
+        for definition in SCENERY:
+            _action(
+                scenery,
+                tr(definition.label),
+                functools.partial(
+                    self.place_source, definition.create(), "風景を追加", frame, track_id
+                ),
+            )
         add.addSeparator()
         custom = add.addMenu(tr("カスタムオブジェクト"))
         _lazily(custom, functools.partial(self._fill_custom_objects, custom, frame, track_id))

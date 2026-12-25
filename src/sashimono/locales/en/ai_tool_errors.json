@@ -418,6 +418,7 @@
     "読み込むオブジェクトのファイル": "Object file to load",
     "画面の文字": "On-screen text",
     "顔の位置": "Face positions",
-    "{name} の{label}を調べられませんでした: {failure}": "Couldn't check {label} of {name}: {failure}"
+    "{name} の{label}を調べられませんでした: {failure}": "Couldn't check {label} of {name}: {failure}",
+    "風景の種類が違います: {kind}（{known}）": "Unknown scenery kind: {kind} ({known})"
   }
 }

@@ -139,6 +139,15 @@
     "簡易変形": "Simple deform",
     "ランダム小物配置": "Random props",
     "モデルファイル": "Model file",
+    "フレア": "Flare",
+    "レンズフレア": "Lens flare",
+    "周辺ボケ光量": "Vignette and edge blur",
+    "水面": "Water surface",
+    "走査線": "Scanlines",
+    "雨": "Rain",
+    "雪": "Snow",
+    "雲": "Clouds",
+    "生成": "Generate",
     "モーションブラー": "Motion blur",
     "粒子化": "Disintegrate"
   }

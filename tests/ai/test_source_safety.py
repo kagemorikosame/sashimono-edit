@@ -153,6 +153,7 @@ UNDOABLE_TOOLS = frozenset(
         "add_camera_control",
         "add_random_props",
         "add_model_file",
+        "add_scenery",
         "remove_effect",
         "move_effect",
         "set_effect_enabled",

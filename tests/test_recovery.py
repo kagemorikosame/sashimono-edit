@@ -182,8 +182,8 @@ class TestBackup:
 
     def test_a_newest_backup_swapped_for_a_link_is_not_reused(self, tmp_path: Path) -> None:
         # 壊れると、一番新しい控えの名前を同じ中身の別の物へのリンクに替えられた時、控えの無い
-        # まま控えたと見て使い回し、その後の入れ替えで本物の古い控えを刈る（#646 と同じ）
-        # 使い回すのは、リンクを辿らずに開いた普通のファイルだけ
+        # まま控えたと見て使い回し、その後の入れ替えで本物の古い控えを刈る（PR #646 の 787abf7f
+        # への CodeRabbit の指摘） 使い回すのは、リンクを辿らずに開いた普通のファイルだけ
         target = tmp_path / "本編.sme"
         target.write_text("同じ中身", "utf-8")
         first = backup_before_save(target, tmp_path / "state", reuse=True)

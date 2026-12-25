@@ -27,6 +27,7 @@ from sashimono.core.model import (
     controlling_camera,
     controlling_groups,
 )
+from sashimono.effects.scenery import PREVIEW_RAIN_PASSES
 from sashimono.engine.cache.proxy import ProxyStore
 from sashimono.engine.camera3d import camera_view, flat_effects
 from sashimono.engine.gpu import CurrentGLContext, fit_placement
@@ -241,6 +242,8 @@ class PreviewWidget(QOpenGLWidget):
         self._prefetch_bytes = max(0, prefetch_bytes)
         #: レイヤーごとの並列デコードのスレッド数 GL を作る前に決まっていることがある
         self._decode_threads = decode_threads
+        #: 雨を描く回数の上限（設定の「プレビューでは雨を軽く描く」 既定は入）
+        self._rain_passes: int | None = PREVIEW_RAIN_PASSES
         self._cache: PreviewCache | None = None
         #: まだ置き場へ渡していないメモリの量 GL を確実に使える所で渡す
         self._pending_budget: int | None = None
@@ -546,6 +549,21 @@ class PreviewWidget(QOpenGLWidget):
         self.update()
         self._restart_prefetch()
 
+    def set_light_rain(self, enabled: bool) -> None:
+        """雨を軽く描くかを切り替える 入なら描く回数に上限を置き、越える雨は拡散を狭める
+
+        覚えた絵は前の描き方の物なので捨てる 先読みの走り係にも同じ上限を渡す
+        """
+        passes = PREVIEW_RAIN_PASSES if enabled else None
+        if passes == self._rain_passes:
+            return
+        self._rain_passes = passes
+        if self._renderer is not None:
+            self._renderer.set_rain_passes(passes)
+        if self._background is not None:
+            self._background.set_rain_passes(passes)
+        self.refresh_all()
+
     def set_decode_threads(self, threads: int) -> None:
         """レイヤーごとの並列デコードのスレッド数を変える 1 で並べない
 
@@ -662,6 +680,7 @@ class PreviewWidget(QOpenGLWidget):
             quality=self._quality,
             proxies=self._proxies,
             decode_threads=self._decode_threads,
+            rain_passes=self._rain_passes,
         )
         self._renderer.set_camera_view(self._camera_view)
         self._renderer.set_scene_quality(self._scene_quality)
@@ -1661,6 +1680,7 @@ class PreviewWidget(QOpenGLWidget):
                 quality=self._quality,
                 proxies=self._proxies,
                 decode_threads=self._decode_threads,
+                rain_passes=self._rain_passes,
                 budget_bytes=self._prefetch_bytes,
                 playhead=self._frame,
                 backdrop=self._backdrop,

@@ -48,6 +48,7 @@ from sashimono.core.relink import moved_media
 from sashimono.core.timebase import FrameRate, seconds_to_frame
 from sashimono.effects.definition import registry
 from sashimono.effects.easing import ease
+from sashimono.effects.scenery import is_drawing, is_scenery, with_scenery
 from sashimono.effects.sources import CAMERA, PREVIOUS_OBJECT, PROPS_KIND
 from sashimono.engine.audio_shapes import spectrum_window
 from sashimono.engine.cache.proxy import ProxyStore
@@ -690,9 +691,13 @@ class FrameRenderer:
         quality: RenderQuality = FULL_QUALITY,
         proxies: ProxyStore | None = None,
         decode_threads: int = DEFAULT_DECODE_THREADS,
+        rain_passes: int | None = None,
     ) -> None:
         self._project = project
         self._quality = quality
+        #: プレビューで雨を描く回数の上限（設定の「プレビューでは雨を軽く描く」）
+        #: **書き出しでは必ず None** 指定の拡散のまま、要るだけ描画を分けて描く
+        self._rain_passes = rain_passes
         #: 使えないので捨てた控えの素材 作り直しを頼む側が拾う
         self._discarded: set[MediaId] = set()
         #: プレビュー用の控えの置き場 既定は使わない
@@ -855,6 +860,13 @@ class FrameRenderer:
             if self._spill is not None:
                 self._spill.retain_images(image_paths(project))
 
+    def set_rain_passes(self, passes: int | None) -> None:
+        """雨を描く回数の上限を変える ``None`` で上限を置かない（指定の拡散のまま描く）
+
+        覚えた絵は呼ぶ側が捨てる（プレビューの控え） ここでは次に描く絵から効く
+        """
+        self._rain_passes = passes
+
     def set_decode_threads(self, threads: int) -> None:
         """レイヤーごとの並列デコードのスレッド数を変える 1 で並べない
 
@@ -991,8 +1003,11 @@ class FrameRenderer:
         切り抜いて何も映らない
         """
         rate = self._project.rate
+        screen = self._project.settings.resolution
+        # 風景の生成物は描くエフェクトを先頭に足しておく ここで足せば、切り抜き・残像・
+        # グループ制御のどの道で描いても同じ絵になる
         visible = [
-            (index, track, clip)
+            (index, track, with_scenery(clip, screen, self._rain_passes))
             for index, track in enumerate(tracks)
             if (clip := track.clip_at(frame)) is not None
             and clip.enabled
@@ -1539,6 +1554,9 @@ class FrameRenderer:
         local_frame = frame - clip.timeline_start
         opacity = clip.opacity.at(local_frame)
         gpu_effects, scripts = split_effects(clip.effects)
+        if scripts and is_scenery(clip):
+            self._draw_scripted_scenery(track, clip, gpu_effects, frame, rate, depth, below)
+            return
         # スクリプトは画面の画素で数える（:meth:`_draw_scripted`） 画質を落としていても
         # 書き出しと同じ大きさの絵を渡す 縮めた絵を渡すと obj.w から決める位置や大きさがずれる
         image = (
@@ -1636,6 +1654,48 @@ class FrameRenderer:
             opacity=opacity,
             flip=False,
             blend=clip.blend_mode,
+        )
+
+    def _draw_scripted_scenery(
+        self,
+        track: Track,
+        clip: Clip,
+        gpu_effects: tuple[Effect, ...],
+        frame: int,
+        rate: FrameRate,
+        depth: int,
+        below: Compositor | None,
+    ) -> None:
+        """スクリプトを積んだ風景の生成物を描く 風景を先に絵にしてからスクリプトへ渡す
+
+        風景は描くエフェクト（:func:`~sashimono.effects.scenery.with_scenery` が先頭に足す）が
+        GPU で描くので、CPU で作る絵は透明のまま 渡すとスクリプトは透明な画素を読み、描く
+        エフェクトを後から掛けるとスクリプトの書き換えを上書きする 描くエフェクトだけで 1 枚
+        描いて読み戻し、残りのエフェクトはスクリプトの後に掛ける（シーンや写しと同じ形）
+        """
+        drawings = tuple(effect for effect in gpu_effects if is_drawing(effect))
+        rest = tuple(effect for effect in gpu_effects if not is_drawing(effect))
+        bare = replace(clip, effects=drawings, opacity=AnimatedValue(1.0), blend_mode="normal")
+        layer = self._layer("scenery_scripted", depth)
+        outer = self._compositor
+        self._compositor = layer
+        try:
+            layer.begin((0.0, 0.0, 0.0, 0.0))
+            self._draw_clip(track, bare, frame, rate, depth, below=below)
+        finally:
+            self._compositor = outer
+        local_frame = frame - clip.timeline_start
+        # ストレートアルファで読む 事前乗算のまま渡すと、半透明の粒が暗くなる
+        self._draw_scripted(
+            track,
+            clip,
+            layer.read(straight=True),
+            rest,
+            local_frame,
+            rate,
+            clip.opacity.at(local_frame),
+            on_canvas=True,
+            below=below,
         )
 
     def _draw_spilling(
@@ -1769,6 +1829,8 @@ class FrameRenderer:
         """
         if not is_generated(clip):
             return None
+        if is_scenery(clip):
+            return self._scenery_extent()
         if split_effects(clip.effects)[1]:
             # スクリプトを積んだ物は、描く側が画面の画素で作った絵を使う 合成の画素で作り直すと、
             # 選んでいる間は描くたびに 2 つの大きさを作り直すことになる 枠はスクリプト次第で
@@ -1792,7 +1854,7 @@ class FrameRenderer:
         字の無い余白まで含むので、入れると字の収まった字幕まではみ出すと言ってしまう
         スクリプトを積んだ物は描く側の絵の作り方が違うので :meth:`object_extent` に任せる
         """
-        if not is_generated(clip) or split_effects(clip.effects)[1]:
+        if not is_generated(clip) or is_scenery(clip) or split_effects(clip.effects)[1]:
             return self.object_extent(clip, frame)
         image = self._generate(clip, frame, self._project.rate, gpu=False)
         if image is None:
@@ -1801,6 +1863,16 @@ class FrameRenderer:
         if box is None:
             return None
         return box, (int(image.shape[1]), int(image.shape[0]))
+
+    def _scenery_extent(self) -> tuple[tuple[float, float, float, float], tuple[int, int]]:
+        """風景の生成物の入れ物 画面の全体
+
+        風景は GPU のシェーダで画面の大きさの絵を描くので、CPU で作る絵は透明のまま
+        透明な絵から範囲を探すと見つからず、選んでも枠と手で動かす所が出ない 絵を読み戻さずに
+        済むよう、描く範囲（画面の全体）をそのまま返す
+        """
+        width, height = self._compositor.width, self._compositor.height
+        return (0.0, 0.0, float(width), float(height)), (width, height)
 
     def _exact_box(
         self,

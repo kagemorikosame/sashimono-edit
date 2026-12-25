@@ -877,6 +877,17 @@ class SourceRegistry:
     def __init__(self, definitions: tuple[SourceDefinition, ...]) -> None:
         self._definitions = {definition.kind: definition for definition in definitions}
 
+    def register(self, definition: SourceDefinition) -> None:
+        """一覧に足す 同じ種類を 2 度足すのは書き間違いなので断る
+
+        風景の生成物（:mod:`sashimono.effects.scenery`）は描くシェーダを持つので、
+        エフェクトの一覧へ載せるのと同じ所で足す ここで作る一覧へ並べると、
+        エフェクトの定義とこのモジュールが互いを読み込み合う
+        """
+        if definition.kind in self._definitions:
+            raise ValueError(f"生成オブジェクトの種類が重複している: {definition.kind}")
+        self._definitions[definition.kind] = definition
+
     def get(self, kind: str) -> SourceDefinition | None:
         return self._definitions.get(kind)
 
