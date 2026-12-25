@@ -433,14 +433,24 @@ class TestNew:
             link.symlink_to(beside)
             return read
 
+        # 差し替えたリンクは本体の確かめで断られ、この保存で作った写しは取り消される（7b90e0cc）
+        # 取り消す前の写しの中身と権限を見るため、取り消しは覚えるだけにする
+        withdrawn: list[list[pre_upgrade.PlacedCopy]] = []
+
+        def remembering(made: list[pre_upgrade.PlacedCopy]) -> list[Path]:
+            withdrawn.append(list(made))
+            return []
+
         with monkeypatch.context() as patched:
             # 読むのは pre_upgrade（前は commands） どちらで読んでも差し替える
             patched.setattr(commands, "read_bounded", swapping, raising=False)
             patched.setattr(pre_upgrade, "read_bounded", swapping)
+            patched.setattr(commands, "withdraw_copies", remembering)
             cli("new", link, "--overwrite")
         copy = link.with_name(link.name + serialize.PRE_UPGRADE_SUFFIX)
         assert copy.read_text(encoding="utf-8") == old_format
         assert stat.S_IMODE(copy.stat().st_mode) == 0o600
+        assert [placed.path for placed in withdrawn[0]] == [copy]
 
     def test_the_copy_from_a_link_is_synced_before_it_is_named(
         self, cli: Run, work: Path, monkeypatch: pytest.MonkeyPatch
