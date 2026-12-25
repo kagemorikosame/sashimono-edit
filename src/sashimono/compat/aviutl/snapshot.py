@@ -29,7 +29,9 @@ from __future__ import annotations
 
 import hashlib
 import threading
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -47,6 +49,7 @@ __all__ = [
     "entry_digest",
     "file_digest",
     "forget_runs",
+    "is_probing",
     "note_file",
     "note_lookup",
     "note_missing",
@@ -55,6 +58,7 @@ __all__ = [
     "note_run",
     "note_seen",
     "note_unloadable",
+    "probing",
     "take_snapshot",
 ]
 
@@ -194,6 +198,32 @@ def _run_of(kind: str) -> _Run:
     return _runs.setdefault(kind, _Run())
 
 
+#: いま描いているのが診断の描き直し（:func:`probing`）か 描画のスレッドごとに分かれる
+_PROBING: ContextVar[bool] = ContextVar("script_probing", default=False)
+
+
+@contextmanager
+def probing() -> Iterator[None]:
+    """この中で描く物は、プレビューの記録（書き出しの照らしの基準）に何も書かない
+
+    AI へ返す欄の Lua の記録を取る 1 枚の描き直し（PR #649 の 33 回目）が使う 描き直しは
+    人が見た絵ではない 台本を読み直した後、人が新しい絵を見る前に描き直すと、そこで走らせた
+    本文・読んだモジュール・DLL の成否・シェーダの描き方が今の記録になり、後の
+    :func:`take_snapshot` がそれを人の見た物として比べ、書き出しで違いを見逃す
+    描き直しは呼んだスレッドで走るので、スレッドごとの値で足りる
+    """
+    token = _PROBING.set(True)
+    try:
+        yield
+    finally:
+        _PROBING.reset(token)
+
+
+def is_probing() -> bool:
+    """いま診断の描き直しの中か（:func:`probing`）"""
+    return _PROBING.get()
+
+
 #: プレビューの記録の世代 共有の一覧を読み直して記録を捨てるたびに増える（:func:`forget_runs`）
 _epoch = 0
 
@@ -231,7 +261,8 @@ def note_run(
     変えた直後に、確かめたプレビュー（GPU で描いた絵や代わりの描き方の絵）と違う映像を書き出す
     （PR #646 の CodeRabbit の講評）
     """
-    if not kind:
+    # 診断の描き直しは人が見た絵ではないので覚えない（:func:`probing`）
+    if not kind or _PROBING.get():
         return
     with _RUNS_LOCK:
         if not _current(epoch):
@@ -260,7 +291,8 @@ def note_run(
 
 def note_seen(kind: str, epoch: int | None = None) -> None:
     """一覧の台本ではない Lua（テキストに埋め込んだ物 :func:`embedded_kind`）を描き終えた"""
-    if not kind:
+    # 診断の描き直しは人が見た絵ではないので覚えない（:func:`probing`）
+    if not kind or _PROBING.get():
         return
     with _RUNS_LOCK:
         if not _current(epoch):
@@ -275,7 +307,8 @@ def note_missing(kind: str, epoch: int | None = None) -> None:
     代わりの描き方もプレビューで確かめた事として覚える 覚えないと、消えた台本の前の記録と
     比べ続け、代わりの絵を確かめ直しても書き出せない 後で台本が戻れば違う物として断る
     """
-    if not kind:
+    # 診断の描き直しは人が見た絵ではないので覚えない（:func:`probing`）
+    if not kind or _PROBING.get():
         return
     with _RUNS_LOCK:
         if not _current(epoch):
@@ -293,7 +326,8 @@ def note_native(kind: str, enabled: bool, epoch: int | None = None) -> None:
     読むか読まないかで、同じ台本・同じモジュールの置き場でも絵が変わる 読まない時は読んだ DLL の
     記録が残らないので、設定そのものを覚えて書き出しの始めに比べる（PR #646 の CodeRabbit の講評）
     """
-    if not kind:
+    # 診断の描き直しは人が見た絵ではないので覚えない（:func:`probing`）
+    if not kind or _PROBING.get():
         return
     with _RUNS_LOCK:
         if not _current(epoch):
@@ -307,7 +341,8 @@ def note_unloadable(kind: str, path: str, *, failed: bool, epoch: int | None = N
 
     書き出しで読めたかがプレビューと同じ台本だけ通す（:meth:`ScriptSnapshot.unloadable_in_preview`）
     """
-    if not kind:
+    # 診断の描き直しは人が見た絵ではないので覚えない（:func:`probing`）
+    if not kind or _PROBING.get():
         return
     with _RUNS_LOCK:
         if not _current(epoch):
@@ -321,7 +356,8 @@ def note_unloadable(kind: str, path: str, *, failed: bool, epoch: int | None = N
 
 def note_lookup(kind: str, key: LookupKey, path: Path | None, epoch: int | None = None) -> None:
     """台本 ``kind`` がモジュールを ``key`` で探し、``path`` を選んだ（無ければ ``None``）"""
-    if not kind:
+    # 診断の描き直しは人が見た絵ではないので覚えない（:func:`probing`）
+    if not kind or _PROBING.get():
         return
     with _RUNS_LOCK:
         if not _current(epoch):
@@ -333,7 +369,8 @@ def note_file(
     kind: str, path: Path, digest: str, *, native: bool, epoch: int | None = None
 ) -> None:
     """台本 ``kind`` が、中身が ``digest`` の ``path`` のモジュールを使った"""
-    if not kind:
+    # 診断の描き直しは人が見た絵ではないので覚えない（:func:`probing`）
+    if not kind or _PROBING.get():
         return
     with _RUNS_LOCK:
         if not _current(epoch):
@@ -348,7 +385,8 @@ def note_plugin(
 
     ``path`` が ``None`` は、その名前を出すプラグインが無かった（ファイルを探す道へ進んだ）
     """
-    if not kind:
+    # 診断の描き直しは人が見た絵ではないので覚えない（:func:`probing`）
+    if not kind or _PROBING.get():
         return
     with _RUNS_LOCK:
         if not _current(epoch):

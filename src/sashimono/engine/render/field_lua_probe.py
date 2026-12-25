@@ -15,6 +15,7 @@ import logging
 from pathlib import Path
 
 from sashimono.compat.aviutl.report import ReportRecords, capturing
+from sashimono.compat.aviutl.snapshot import probing
 from sashimono.core.model import Project
 from sashimono.engine.gpu import GLScope
 from sashimono.engine.render.renderer import FrameRenderer
@@ -37,7 +38,8 @@ def field_lua_records(
     if any(not item.packed and not Path(item.path).is_file() for item in project.media):
         return None
     try:
-        with capturing() as received:
+        # 記録は新しい器へ集め、プレビューの記録（書き出しの照らしの基準）には何も書かない
+        with capturing() as received, probing():
             renderer = FrameRenderer(project, context=context)
             try:
                 renderer.render(frame)

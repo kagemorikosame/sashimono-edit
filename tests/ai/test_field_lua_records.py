@@ -166,3 +166,52 @@ def test_the_drawn_again_frame_is_the_playhead_and_other_records_stay(host: Fake
     assert "描き直した画素 7070" in sent
     assert "溜めた画素 6060" not in sent
     assert '"summary": "未実装 API 2 種"' in sent
+
+
+def test_drawing_again_does_not_become_the_preview_the_export_is_checked_against(
+    gl: OffscreenGLContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """壊れると、台本を読み直した後、人が新しい絵を見る前に AI が互換性レポートを読むと、描き直しで
+    走らせた新しい本文がプレビューの記録になり、書き出しの照らしが人の見ていない台本を通す
+    描き直しは人が見た絵ではない（PR #649 の 33 回目）"""
+    from sashimono.compat.aviutl import snapshot as snapshot_module
+    from sashimono.compat.aviutl.catalog import script_catalog, set_script_catalog
+
+    kind = "aviutl:描き直しの照らし.anm2:0"
+    monkeypatch.setattr(catalog_module, "_catalog", catalog_module._catalog)
+    monkeypatch.setattr(registry, "_definitions", dict(registry._definitions))
+    monkeypatch.setattr(snapshot_module, "_runs", {})
+    monkeypatch.setattr(snapshot_module, "_stale_runs", {})
+    catalog = ScriptCatalog(roots=())
+    seen = catalog.add_text(kind, "obj.draw()\n")
+    catalog.register_all()
+    set_script_catalog(catalog)
+    # 人がプレビューで前の本文を見た
+    snapshot_module.note_run(kind, seen, snapshot_module.run_epoch())
+    # 台本を読み直した 新しい本文はまだ誰も見ていない
+    script_catalog().add_text(kind, 'debug_print("新しい本文")\nobj.alpha = 0.5\nobj.draw()\n')
+    script_catalog().register_all()
+    snapshot_module.forget_runs()
+    assert snapshot_module.take_snapshot([kind]).differs_from_preview()
+    project = _project(Effect(kind=kind, params={}))
+    records = field_lua_records(project, 0, context=gl)
+    assert records is not None
+    # 描き直しは新しい本文で走った（試験の前提）
+    assert any("新しい本文" in name for name, _ in records[0])
+    # それでも書き出しの基準は人が見た前の本文のまま 違いを断る
+    assert snapshot_module.take_snapshot([kind]).differs_from_preview()
+
+
+def test_drawing_again_does_not_take_an_idle_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
+    """壊れると、描き直しが手の空いた手放せないランタイム（DLL の関数の表を残した物）を借り、
+    前に描いた物から持ち越した値で描き直す"""
+    from sashimono.compat.aviutl import runtime as runtime_module
+    from sashimono.compat.aviutl.snapshot import probing
+
+    idle = runtime_module.LuaScriptRuntime()
+    monkeypatch.setattr(runtime_module, "_IDLE_RUNTIMES", [idle])
+    with probing():
+        fresh = runtime_module.acquire_runtime()
+    assert fresh is not idle
+    assert [idle] == runtime_module._IDLE_RUNTIMES
+    assert runtime_module.acquire_runtime() is idle

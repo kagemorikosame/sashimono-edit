@@ -549,9 +549,16 @@ def _keeps_dll_table(key: tuple[Any, ...], dll_keys: Collection[tuple[Any, ...]]
 def acquire_runtime(
     *, render_source: Any = None, apply_effects: Any = None, run_shader: Any = None
 ) -> LuaScriptRuntime:
-    """ランタイムを借りる 手の空いている手放せないランタイムがあれば、それを使い回す"""
-    with _IDLE_LOCK:
-        idle = _IDLE_RUNTIMES.pop() if _IDLE_RUNTIMES else None
+    """ランタイムを借りる 手の空いている手放せないランタイムがあれば、それを使い回す
+
+    診断の描き直し（:func:`~sashimono.compat.aviutl.snapshot.probing`）では使い回さない
+    手放せないランタイムは DLL の関数の表を残したまま戻るので、前に描いた物から持ち越した値で
+    描き直すことになる
+    """
+    idle = None
+    if not scripts_snapshot.is_probing():
+        with _IDLE_LOCK:
+            idle = _IDLE_RUNTIMES.pop() if _IDLE_RUNTIMES else None
     if idle is None:
         return LuaScriptRuntime(
             render_source=render_source, apply_effects=apply_effects, run_shader=run_shader
