@@ -28,7 +28,7 @@ from sashimono.ai.outbound import ASKED, SendChoice
 from sashimono.ai.sheet import SheetLayout
 from sashimono.ai.sound_graph import SoundGraph
 from sashimono.compat.aviutl.catalog import ScriptEntry
-from sashimono.compat.aviutl.report import CompatibilityReport, current_target
+from sashimono.compat.aviutl.report import NO_RECORDS, CompatibilityReport, ReportRecords
 from sashimono.compat.catalog import TemplateEntry
 from sashimono.compat.subtitle_looks import LookRules, SavedLooks, saved_looks
 from sashimono.core.clipboard import ClipboardContent
@@ -269,8 +269,10 @@ class FakeHost:
         )
         #: 互換性レポート（#352） 試験が入れる 既定は記録の無いレポート
         self.compat = CompatReport.of(CompatibilityReport(), scripts=0, folders=())
-        #: 置けば、画面と同じく読む時にこの記録から写す（フレームで絞るのを試す）
-        self.compat_records: CompatibilityReport | None = None
+        #: 描き直した 1 枚の記録（:meth:`field_lua_records`） 試験が入れる ``None`` は描き直せない
+        self.fresh_records: ReportRecords | None = NO_RECORDS
+        #: 描き直しを頼まれたフレーム
+        self.redrawn: list[int] = []
 
     @property
     def saved_looks(self) -> SavedLooks:
@@ -790,15 +792,12 @@ class FakeHost:
     def view_state(self) -> ViewState:
         return self.screen
 
-    def compat_report(self, frame: int | None = None) -> CompatReport:
-        if self.compat_records is None:
-            return self.compat
-        return CompatReport.of(
-            self.compat_records,
-            scripts=self.compat.scripts,
-            folders=self.compat.folders,
-            target=None if frame is None else current_target(frame),
-        )
+    def compat_report(self) -> CompatReport:
+        return self.compat
+
+    def field_lua_records(self, frame: int) -> ReportRecords | None:
+        self.redrawn.append(frame)
+        return self.fresh_records
 
     def app_settings(self) -> dict[str, object]:
         return self.settings

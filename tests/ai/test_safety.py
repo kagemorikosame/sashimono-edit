@@ -205,6 +205,9 @@ class TestAppSettingsAreReadOnly:
             "check_waiter",
             # 互換性レポートと画面の表示の写し（#352） 読むだけで、記録を消す・表示を変える口は無い
             "compat_report",
+            # 欄の Lua の記録を取る描き直し（PR #649 の 32 回目） 新しい描き手で 1 枚描いて捨てる
+            # 画面の描き手も作品もアプリの設定も変えない
+            "field_lua_records",
             # OS のクリップボードへ絵と文字を置く（#349） 作品もアプリの設定も変えない
             "copy_snapshot_image",
             "copy_text",

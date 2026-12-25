@@ -41,7 +41,7 @@ from sashimono.ai.outbound import (
     secret_pairs,
     text_secrets,
 )
-from sashimono.compat.aviutl.report import CompatibilityReport, field_lua_origin, rendering
+from sashimono.compat.aviutl.report import CompatibilityReport, field_lua_origin
 from sashimono.compat.catalog import TemplateEntry
 from sashimono.compat.subtitle_looks import template_choice
 from sashimono.core.commands import (
@@ -1571,6 +1571,8 @@ class TestUntypedTextIsHidden:
                 recorded.note_missing("obj.getpixel")
             recorded.note_failure("スクリプト制御", "画素 4959")
         host.compat = CompatReport.of(recorded, scripts=1, folders=())
+        # 絵を送ってよい人へは、描き直した 1 枚の記録（ここでは同じ物）を返す
+        host.fresh_records = recorded.records()
         bridge = EditorBridge(host)
         bridge.set_send_choices(dict.fromkeys(ASKED, SendChoice.ALLOW) | {Outbound.FRAMES: frames})
         _seen, box = _run(bridge, "get_compat_report")
@@ -1580,100 +1582,6 @@ class TestUntypedTextIsHidden:
         assert ("画素 4959" in sent) is shown
         assert ('"count": 37' in sent) is shown
         assert ("未実装 API 3 種" in sent) is shown
-
-    def test_records_of_a_field_lua_from_another_frame_stay_behind(
-        self, host: FakeHost, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """壊れると、今のフレームの絵を送ってよいと確かめた時に、先に別のフレームで欄の Lua が
-        出した記録（そこの画素から作れる）まで一緒に送る 回数も別のフレームの分まで足して送る
-        記録はアプリで 1 つで、フレームを区別せずに溜まるため（PR #649 の 30 回目）"""
-        monkeypatch.setattr("sashimono.compat.aviutl.report._work_marker", lambda: "作品 1")
-        recorded = CompatibilityReport()
-        recorded.note_missing("obj.getpixeldata")
-        with field_lua_origin():
-            with rendering(10):
-                recorded.note_missing("debug_print: 画素 1010")
-                for _ in range(5):
-                    recorded.note_missing("obj.getpixel")
-                recorded.note_failure("スクリプト制御", "画素 1111")
-            with rendering(12):
-                recorded.note_missing("debug_print: 画素 1212")
-                for _ in range(37):
-                    recorded.note_missing("obj.getpixel")
-        host.compat_records = recorded
-        host.frame = 12
-        bridge = EditorBridge(host)
-        bridge.set_send_choices(dict.fromkeys(ASKED, SendChoice.ALLOW))
-        _seen, box = _run(bridge, "get_compat_report")
-        sent = json.dumps(box["result"], ensure_ascii=False)
-        assert "画素 1212" in sent
-        assert "画素 1010" not in sent
-        assert "画素 1111" not in sent
-        # 件数と要約も絞った後で数える 別のフレームの 5 回と失敗 1 件を足さない
-        assert '"count": 37' in sent
-        assert '"count": 42' not in sent
-        assert "未実装 API 3 種" in sent
-        assert '"summary": "未実装 API 3 種"' in sent
-
-    def test_a_failure_text_from_another_frame_stays_behind(
-        self, host: FakeHost, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """壊れると、今のフレームで同じ名前の失敗が起きた時に、先に別のフレームで取った失敗の本文
-        （そこの画素から作れる）を今のフレームの物として送る 本文はスクリプト名ごとに最初の 1 件
-        だけを持っていたため（PR #649 の 31 回目）"""
-        monkeypatch.setattr("sashimono.compat.aviutl.report._work_marker", lambda: "作品 1")
-        recorded = CompatibilityReport()
-        with field_lua_origin():
-            with rendering(10):
-                recorded.note_failure("スクリプト制御", "画素 1111")
-            with rendering(12):
-                recorded.note_failure("スクリプト制御", "画素 1212")
-        host.compat_records = recorded
-        host.frame = 12
-        bridge = EditorBridge(host)
-        bridge.set_send_choices(dict.fromkeys(ASKED, SendChoice.ALLOW))
-        _seen, box = _run(bridge, "get_compat_report")
-        sent = json.dumps(box["result"], ensure_ascii=False)
-        assert "画素 1212" in sent
-        assert "画素 1111" not in sent
-        assert '"summary": "失敗 1 件"' in sent
-
-    def test_records_of_a_field_lua_from_the_previous_work_stay_behind(
-        self, host: FakeHost, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """壊れると、作品を開き直した後も、前の作品の同じフレームで欄の Lua が出した記録を今の
-        作品の物として送る 記録は作品を替えても消えずに残るため（PR #649 の 30 回目）"""
-        marker = ["作品 1"]
-        monkeypatch.setattr("sashimono.compat.aviutl.report._work_marker", lambda: marker[0])
-        recorded = CompatibilityReport()
-        with field_lua_origin(), rendering(0):
-            recorded.note_missing("debug_print: 画素 2020")
-        marker[0] = "作品 2"
-        with field_lua_origin(), rendering(0):
-            recorded.note_missing("debug_print: 画素 3030")
-        host.compat_records = recorded
-        bridge = EditorBridge(host)
-        bridge.set_send_choices(dict.fromkeys(ASKED, SendChoice.ALLOW))
-        _seen, box = _run(bridge, "get_compat_report")
-        sent = json.dumps(box["result"], ensure_ascii=False)
-        assert "画素 3030" in sent
-        assert "画素 2020" not in sent
-        assert "未実装 API 1 種" in sent
-
-    def test_records_merged_from_an_export_child_stay_behind(self, host: FakeHost) -> None:
-        """壊れると、書き出しの子から戻った欄の Lua の記録（どのフレームで出たか分からない）を、
-        今のフレームの物として送る 分からない物は送らない側へ寄せる（PR #649 の 30 回目）"""
-        recorded = CompatibilityReport()
-        child = CompatibilityReport()
-        with field_lua_origin(), rendering(0):
-            child.note_missing("debug_print: 画素 4040")
-        recorded.merge(child.records())
-        host.compat_records = recorded
-        bridge = EditorBridge(host)
-        bridge.set_send_choices(dict.fromkeys(ASKED, SendChoice.ALLOW))
-        _seen, box = _run(bridge, "get_compat_report")
-        sent = json.dumps(box["result"], ensure_ascii=False)
-        assert "画素 4040" not in sent
 
     @pytest.mark.parametrize(
         ("name", "arguments", "prepare"),

@@ -21,7 +21,13 @@ from typing import Protocol
 from sashimono.ai.sheet import SheetLayout
 from sashimono.ai.sound_graph import SoundGraph
 from sashimono.compat.aviutl.catalog import ScriptEntry
-from sashimono.compat.aviutl.report import CompatibilityReport, RecordTarget, summary_of
+from sashimono.compat.aviutl.report import (
+    NO_RECORDS,
+    CompatibilityReport,
+    ReportRecords,
+    is_field_lua_record,
+    summary_of,
+)
 from sashimono.compat.catalog import TemplateEntry
 from sashimono.compat.subtitle_looks import LookRules, SavedLooks
 from sashimono.core.clipboard import ClipboardContent
@@ -172,25 +178,38 @@ class CompatReport:
 
     @classmethod
     def of(
-        cls,
-        report: CompatibilityReport,
-        *,
-        scripts: int,
-        folders: tuple[str, ...],
-        target: RecordTarget | None = None,
+        cls, report: CompatibilityReport, *, scripts: int, folders: tuple[str, ...]
     ) -> CompatReport:
-        """記録の今の写し 窓と同じく多い順に並べる 写すのは、描く裏のスレッドが数え続けるため
+        """記録の今の写し 窓と同じく多い順に並べる 写すのは、描く裏のスレッドが数え続けるため"""
+        missing, controls, failures = report.records()
+        return cls(report.summary(), missing, controls, failures, scripts, folders)
 
-        ``target`` を渡すと、作品の欄の Lua の記録はその作品のそのフレームで出た物だけにし、
-        要約もその後の数で作る（:meth:`CompatibilityReport.records`）
+    def with_field_lua(self, records: ReportRecords | None) -> CompatReport:
+        """作品の欄の Lua の記録を ``records`` の物（描き直した 1 枚の記録）に替えた写し
+
+        ``None`` なら欄の Lua の記録を 1 件も持たない（描き直せなかった） 欄の Lua でない記録は
+        アプリの記録のまま 要約は替えた後の数で作り直す 替える前の要約を残すと、外した行の
+        種類の数がそこから読める
         """
-        missing, controls, failures = report.records(target)
-        summary = (
-            report.summary()
-            if target is None
-            else summary_of(len(missing), len(controls), len(failures))
+        fresh_missing, fresh_controls, fresh_failures = (
+            records if records is not None else NO_RECORDS
         )
-        return cls(summary, missing, controls, failures, scripts, folders)
+        missing = _merged(self.missing, fresh_missing)
+        controls = _merged(self.controls, fresh_controls)
+        failures = tuple(row for row in self.failures if not is_field_lua_record(row[0])) + tuple(
+            row for row in fresh_failures if is_field_lua_record(row[0])
+        )
+        summary = summary_of(len(missing), len(controls), len(failures))
+        return CompatReport(summary, missing, controls, failures, self.scripts, self.folders)
+
+
+def _merged(
+    kept: tuple[tuple[str, int], ...], fresh: tuple[tuple[str, int], ...]
+) -> tuple[tuple[str, int], ...]:
+    """欄の Lua でない ``kept`` の行と、欄の Lua の ``fresh`` の行を多い順に並べる"""
+    rows = [row for row in kept if not is_field_lua_record(row[0])]
+    rows += [row for row in fresh if is_field_lua_record(row[0])]
+    return tuple(sorted(rows, key=lambda row: -row[1]))
 
 
 class ToolError(RuntimeError):
@@ -1047,12 +1066,18 @@ class EditorHost(Protocol):
         """
         ...
 
-    def compat_report(self, frame: int | None = None) -> CompatReport:
-        """互換性レポートの写し（#352） 読むだけ 記録を消す・読み直すのは人の窓だけ
+    def compat_report(self) -> CompatReport:
+        """互換性レポートの写し（#352） 読むだけ 記録を消す・読み直すのは人の窓だけ"""
+        ...
 
-        ``frame`` を渡すと、作品の欄の Lua の記録は今の作品のそのフレームを描いた時に出た物だけを
-        返す（:meth:`CompatReport.of` の ``target``） 記録はアプリで 1 つなので、絞らないと
-        そのフレームを送ってよいと確かめた時に、別のフレームや前の作品で出た記録まで送る
+    def field_lua_records(self, frame: int) -> ReportRecords | None:
+        """今のシーンの ``frame`` を新しい描き手で 1 枚描き直し、その 1 回で出た互換の記録
+
+        持ち越しの無い新しいランタイム（欄の Lua と配布スクリプトの両方）で描く 画面の描き手と
+        その覚えは使わず、変えない 描き直せない（見つからない素材がある・描けずに落ちた）なら
+        ``None`` AI へ欄の Lua の記録を返すときに使う（PR #649 の 32 回目） アプリの記録は
+        シーン・作品の中身・フレームを区別せずに溜まり、持ち越した値から後で出た物も混ざるので、
+        送ってよいと確かめた絵と同じ物から出た記録とは言えない
         """
         ...
 

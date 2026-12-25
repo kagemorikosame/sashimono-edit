@@ -104,7 +104,7 @@ from sashimono.ai.sheet import SheetLayout
 from sashimono.ai.sound_graph import SoundGraph
 from sashimono.compat.aviutl import native, plugin
 from sashimono.compat.aviutl.catalog import ScriptEntry
-from sashimono.compat.aviutl.report import set_work_marker
+from sashimono.compat.aviutl.report import ReportRecords
 from sashimono.compat.subtitle_looks import LookRules, SavedLooks, saved_looks
 from sashimono.core import userdirs
 from sashimono.core.clipboard import ClipboardContent
@@ -299,6 +299,7 @@ from sashimono.engine.reframe import (
 from sashimono.engine.relink_check import plan_relink
 from sashimono.engine.render import FrameRenderer, RenderQuality
 from sashimono.engine.render.backdrop import fill_backdrop
+from sashimono.engine.render.field_lua_probe import field_lua_records as probe_field_lua_records
 from sashimono.engine.vision import OCR_RAPID, RAPIDOCR_PACK, VISION_PACK, ScreenKind
 from sashimono.engine.worker import stop_all as stop_workers
 from sashimono.links import MANUAL_URL, REPORT_URL
@@ -631,16 +632,6 @@ class MainWindow(QMainWindow):
         self._document = Document(
             project if project is not None else self._blank_project(), sound_history=history_seconds
         )
-        # 互換の記録へ、書いた時の作品の印（この窓と作品を開き直した回数）を添える AI へ送る時は
-        # 今の印の記録だけを送り、前に開いていた作品で出た記録は送らない（PR #649 の 30 回目）
-        # 窓は弱く持つ 記録の側（アプリで 1 つ）が窓を持ち続けると、閉じた窓が消えない
-        window = weakref.ref(self)
-
-        def work_marker() -> object:
-            current = window()
-            return None if current is None else (id(current), current._document.generation)
-
-        set_work_marker(work_marker)
         #: 前に画面へ映した作品 素材の場所が変わった（付け替え・その取り消しとやり直し #447）かを
         #: 見比べる 画面・AI・取り消しのどの道で変わっても、映す所の 1 か所で頼み直すため
         self._shown_root = self._document.project
@@ -6556,7 +6547,7 @@ class MainWindow(QMainWindow):
             person_export=dialog.export_progress if dialog is not None else None,
         )
 
-    def compat_report(self, frame: int | None = None) -> CompatReport:
+    def compat_report(self) -> CompatReport:
         """互換性レポートの写し（#352） 〔互換〕→〔互換性レポート…〕と同じ記録とスクリプトの一覧"""
         # 窓と同じく使うときに読み込む（〔スクリプトを読み直す〕と同じ）
         from sashimono.compat.aviutl import report as report_module
@@ -6567,8 +6558,16 @@ class MainWindow(QMainWindow):
             report_module.global_report,
             scripts=len(catalog.all()),
             folders=tuple(str(root) for root in catalog.roots),
-            target=None if frame is None else report_module.current_target(frame),
         )
+
+    def field_lua_records(self, frame: int) -> ReportRecords | None:
+        """今のシーンの ``frame`` を新しい描き手で 1 枚描き直し、その 1 回で出た互換の記録
+
+        画面と AI の絵の描き手は使わない 描き手は配布スクリプトのランタイムと覚え（絵の控え・
+        先読み）を持ち越すので、前のフレームや前の中身から出た値が今の記録に混ざる
+        （:mod:`~sashimono.engine.render.field_lua_probe`） 重さは 1 枚分
+        """
+        return probe_field_lua_records(self.view_project, frame)
 
     # --- AI の保存と書き出し（B1 #327） ---
 

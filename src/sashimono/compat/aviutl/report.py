@@ -16,7 +16,6 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any
 
 __all__ = [
     "AVIUTL_OBJ_NAMES",
@@ -27,22 +26,15 @@ __all__ = [
     "KNOWN_RECORDS",
     "NO_RECORDS",
     "CompatibilityReport",
-    "RecordPlace",
-    "RecordTarget",
     "ReportRecords",
     "ScriptFailure",
-    "at_clip",
-    "at_effect",
-    "current_target",
-    "current_work",
+    "capturing",
     "field_lua_item_record",
     "field_lua_origin",
     "from_field_lua",
     "global_report",
     "is_field_lua_record",
     "is_known_record",
-    "rendering",
-    "set_work_marker",
     "start_field_lua_origin",
     "summary_of",
 ]
@@ -56,28 +48,6 @@ ReportRecords = tuple[
 
 #: 記録が無いときの写し
 NO_RECORDS: ReportRecords = ((), (), ())
-
-
-@dataclass(frozen=True, slots=True)
-class RecordPlace:
-    """作品の欄の Lua の記録を書いた所（:meth:`CompatibilityReport.records` の ``target``）
-
-    欄の Lua の記録は画面の画素から作れるので、AI へは確かめた作品とフレームで出た物だけを送る
-    印が無いと、今のフレームを送ってよいと確かめても、先に別のフレームや前の作品で出た記録まで
-    一緒に送る（PR #649 の 30 回目のレビュー）
-    """
-
-    #: 作品の印（:func:`set_work_marker` 作品を開き直すと替わる） 置いていなければ ``None``
-    work: object
-    #: 描いた時刻（:func:`rendering` 描く側の根のフレーム） 描く外で書いた記録は ``None``
-    frame: int | None
-    #: 走らせていたクリップと欄（:func:`at_clip`・:func:`at_effect`） 分からなければ空
-    clip: str = ""
-    effect: str = ""
-
-
-#: 送る記録を絞る対象 （作品の印, フレーム）
-RecordTarget = tuple[object, int]
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,64 +74,37 @@ class CompatibilityReport:
     #: 消した回数 覚えた記録を器へ 1 度だけ伝える所（汎用プラグインの読めなかった
     #: 理由など）が、消されたことに気付いて伝え直すのに使う
     cleared: int = 0
-    #: 作品の欄の Lua の記録ごとの、書いた所と回数（（種類, 記録の文） → 所 → 回数）
-    #: 種類は ``missing``・``controls``・``failures`` 送る記録を絞るのに使う（:meth:`records`）
-    places: dict[tuple[str, str], Counter[RecordPlace]] = field(default_factory=dict)
-    #: 作品の欄の Lua の失敗の本文 書いた所ごとに最初の 1 件（スクリプト名 → 所 → 本文）
-    #: ``failures`` はスクリプト名ごとに最初の 1 件だけなので、それを送ると、今の対象で同じ名前の
-    #: 失敗が起きた時に、別のフレームや前の作品で取った本文（そこの画素から作れる）が出る
-    #: 持つ所の数は :data:`MAX_PLACES` まで（書いた所の数え方と同じ上限）
-    failure_texts: dict[str, dict[RecordPlace, str]] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     # 書く所では出どころ（:func:`field_lua_origin`）を見て印を付ける 呼ぶ所ごとに印を
     # 付けると、付け忘れた所（後で効果へ写すときの記録など）から印の無い記録が漏れる
 
+    # 受け取る器（:func:`capturing`）があれば、そちらへ書く 描き直しの 1 枚の記録をアプリの記録へ
+    # 混ぜず、その 1 回で出た物だけを取り出すため
+
     def note_missing(self, name: str) -> None:
         name = _tagged(name)
-        place = _place()
-        with self._lock:
-            name = _bounded(self.missing, name)
-            self.missing[name] += 1
-            self._note_place("missing", name, place)
+        target = _receiver(self)
+        with target._lock:
+            target.missing[_bounded(target.missing, name)] += 1
 
     def note_control(self, line: str) -> None:
         line = _tagged(line)
-        place = _place()
-        with self._lock:
-            line = _bounded(self.controls, line)
-            self.controls[line] += 1
-            self._note_place("controls", line, place)
+        target = _receiver(self)
+        with target._lock:
+            target.controls[_bounded(target.controls, line)] += 1
 
     def note_failure(self, script: str, message: str) -> None:
         script = _tagged(script)
-        place = _place()
-        with self._lock:
-            self.failures.setdefault(script, ScriptFailure(script, message))
-            self._note_place("failures", script, place)
-            if place is not None and is_field_lua_record(script):
-                texts = self.failure_texts.setdefault(script, {})
-                if place not in texts and len(texts) < MAX_PLACES:
-                    texts[place] = message
-
-    def _note_place(self, kind: str, key: str, place: RecordPlace | None) -> None:
-        """欄の Lua の記録の書いた所を数える 錠の中で呼ぶ 所の数は記録ごとに上限まで
-
-        上限を越えた所は覚えない その所では送る物に入らない（送らない側へ寄る）
-        """
-        if place is None or not is_field_lua_record(key):
-            return
-        seen = self.places.setdefault((kind, key), Counter())
-        if place in seen or len(seen) < MAX_PLACES:
-            seen[place] += 1
+        target = _receiver(self)
+        with target._lock:
+            target.failures.setdefault(script, ScriptFailure(script, message))
 
     def clear(self) -> None:
         with self._lock:
             self.missing.clear()
             self.controls.clear()
             self.failures.clear()
-            self.places.clear()
-            self.failure_texts.clear()
             self.cleared += 1
 
     @property
@@ -191,55 +134,18 @@ class CompatibilityReport:
             for script, message in failures:
                 self.failures.setdefault(script, ScriptFailure(script, message))
 
-    def records(self, target: RecordTarget | None = None) -> ReportRecords:
+    def records(self) -> ReportRecords:
         """記録の写し（未実装の API・制御文字は多い順、失敗はスクリプトと文）
 
         AI が読む口（#352）が使う 3 つを同じ錠の中で写す 錠の外で辞書を辿ると、描く裏の
         スレッドが同じときに数え足して「辿る間に大きさが変わった」で落ちる
-
-        ``target``（作品の印とフレーム）を渡すと、作品の欄の Lua の記録はその作品のそのフレームで
-        書いた物だけを残し、回数もそこで書いた分だけにする 書いた所の分からない物（書き出しの
-        子から戻った記録・上限を越えた所）は残さない ほかの記録はそのまま
         """
         with self._lock:
-            missing = self.missing.most_common()
-            controls = self.controls.most_common()
-            failures = [(f.script, f.message) for f in self.failures.values()]
-            if target is None:
-                return tuple(missing), tuple(controls), tuple(failures)
-
-            def count(kind: str, key: str, total: int) -> int:
-                if not is_field_lua_record(key):
-                    return total
-                seen = self.places.get((kind, key), Counter())
-                return sum(
-                    times
-                    for place, times in seen.items()
-                    if place.work == target[0] and place.frame == target[1]
-                )
-
-            kept_missing = [(name, count("missing", name, n)) for name, n in missing]
-            kept_controls = [(line, count("controls", line, n)) for line, n in controls]
-            # 欄の Lua の失敗の本文は、対象で取れた物だけを出す 無ければ空（名前だけ送る）
-            kept_failures = [
-                (script, self._failure_text(script, message, target))
-                for script, message in failures
-                if count("failures", script, 1) > 0
-            ]
-        return (
-            tuple(sorted(((k, n) for k, n in kept_missing if n > 0), key=lambda row: -row[1])),
-            tuple(sorted(((k, n) for k, n in kept_controls if n > 0), key=lambda row: -row[1])),
-            tuple(kept_failures),
-        )
-
-    def _failure_text(self, script: str, message: str, target: RecordTarget) -> str:
-        """送る対象 ``target`` で取れた失敗の本文 錠の中で呼ぶ 欄の Lua の物でなければそのまま"""
-        if not is_field_lua_record(script):
-            return message
-        for place, text in self.failure_texts.get(script, {}).items():
-            if place.work == target[0] and place.frame == target[1]:
-                return text
-        return ""
+            return (
+                tuple(self.missing.most_common()),
+                tuple(self.controls.most_common()),
+                tuple((f.script, f.message) for f in self.failures.values()),
+            )
 
     def lines(self) -> tuple[str, ...]:
         """一覧に出す行 多い順に並べる"""
@@ -381,90 +287,31 @@ FIELD_LUA_UNKNOWN_FILTER = "obj.effect（欄の Lua の未対応のフィルタ�
 #: いま書く記録の出どころが作品の欄の Lua か 描画のスレッドごとに分かれる
 _FIELD_LUA: ContextVar[bool] = ContextVar("field_lua", default=False)
 
-#: いま描いている根のフレーム・走らせているクリップと欄（:class:`RecordPlace`）
-_FRAME: ContextVar[int | None] = ContextVar("report_frame", default=None)
-_CLIP: ContextVar[str] = ContextVar("report_clip", default="")
-_EFFECT: ContextVar[str] = ContextVar("report_effect", default="")
-#: 描いている作品の印（:func:`rendering`） 置いていなければ ``_UNSET``
-_UNSET = object()
-_WORK: ContextVar[object] = ContextVar("report_work", default=_UNSET)
-
-#: 作品の欄の Lua の記録 1 件ごとに覚える、書いた所の数の上限 フレームごとに増えるので、
-#: 長い作品を流し見るだけで記録が膨らまないようにする
-MAX_PLACES = 256
+#: いま書く記録を受け取る器（:func:`capturing`） 無ければ書いた器そのもの
+_RECEIVER: ContextVar[CompatibilityReport | None] = ContextVar("report_receiver", default=None)
 
 
-def _no_work() -> object:
-    return None
+def _receiver(report: CompatibilityReport) -> CompatibilityReport:
+    receiver = _RECEIVER.get()
+    return report if receiver is None else receiver
 
 
-#: 今の作品の印を返す関数（:func:`set_work_marker`）
-_work_marker: Callable[[], object] = _no_work
+@contextmanager
+def capturing() -> Iterator[CompatibilityReport]:
+    """この中で書く記録を、どの器へ書いたものも、新しい器 1 つへ集める
 
-
-def set_work_marker(marker: Callable[[], object]) -> None:
-    """今の作品の印を返す関数を置く 画面は開いている作品と開き直した回数を返す
-
-    記録には書いた時の印が付き、送るときは今の印と同じ物だけを送る（作品を替えたら前の作品の
-    記録は送らない） 置かなければ印は ``None`` で、作品で分けない
+    AI へ欄の Lua の記録を返すとき、1 枚を描き直す間だけ使う（PR #649 の 32 回目）
+    アプリの記録は溜めた物で、どのシーン・どの作品の中身・どのフレームで出たかを持たない 持ち越した
+    配布スクリプトの値から後で出た物もある 描き直した 1 回の記録だけなら、今のシーンと中身と
+    フレームから出た物に限られる アプリの記録へは書かないので、人の窓の記録は増えない
+    描き直しは呼んだスレッドで走るので、スレッドごとの値で足りる
     """
-    global _work_marker
-    _work_marker = marker
-
-
-def current_work() -> object:
-    """今の作品の印（:func:`set_work_marker`）"""
-    return _work_marker()
-
-
-def current_target(frame: int) -> RecordTarget:
-    """今の作品の ``frame`` を送る対象（:meth:`CompatibilityReport.records`）"""
-    return (_work_marker(), frame)
-
-
-def _scoped(variable: ContextVar[Any], value: Any) -> Iterator[None]:
-    token = variable.set(value)
+    receiver = CompatibilityReport()
+    token = _RECEIVER.set(receiver)
     try:
-        yield
+        yield receiver
     finally:
-        variable.reset(token)
-
-
-@contextmanager
-def rendering(frame: int, work: object = _UNSET) -> Iterator[None]:
-    """この中で書く記録は、作品 ``work`` の根のフレーム ``frame`` を描いた時の物
-
-    描く側の 1 フレームの入口で使う ``work`` は描く作品を受け取った時の印（:func:`current_work`）
-    書く時に今の印を引くと、作品を開き直した直後に前の作品を描き終えた記録へ新しい作品の印が付き、
-    前の作品で出た記録を今の作品の物として送る
-    """
-    token = _WORK.set(work)
-    try:
-        yield from _scoped(_FRAME, frame)
-    finally:
-        _WORK.reset(token)
-
-
-@contextmanager
-def at_clip(clip: str) -> Iterator[None]:
-    """この中で書く記録は、クリップ ``clip`` の効果を走らせた時の物"""
-    yield from _scoped(_CLIP, clip)
-
-
-@contextmanager
-def at_effect(effect: str) -> Iterator[None]:
-    """この中で書く記録は、欄 ``effect`` を走らせた時の物"""
-    yield from _scoped(_EFFECT, effect)
-
-
-def _place() -> RecordPlace | None:
-    """いま書く記録の所 欄の Lua の出どころでなければ ``None``（所を覚えない）"""
-    if not from_field_lua():
-        return None
-    work = _WORK.get()
-    if work is _UNSET:
-        work = _work_marker()
-    return RecordPlace(work, _FRAME.get(), _CLIP.get(), _EFFECT.get())
+        _RECEIVER.reset(token)
 
 
 @contextmanager

@@ -27,7 +27,7 @@ from sashimono.ai.host import CompatReport, ToolError, ViewState, reason_of
 from sashimono.ai.sheet import SheetLayout
 from sashimono.ai.sound_graph import SoundGraph
 from sashimono.compat.aviutl.catalog import ScriptEntry
-from sashimono.compat.aviutl.report import CompatibilityReport
+from sashimono.compat.aviutl.report import NO_RECORDS, CompatibilityReport, ReportRecords
 from sashimono.compat.catalog import TemplateEntry
 from sashimono.compat.subtitle_looks import LookRules, SavedLooks
 from sashimono.core.clipboard import ClipboardContent
@@ -471,10 +471,14 @@ class HeadlessHost:
             person_export=None,
         )
 
-    def compat_report(self, frame: int | None = None) -> CompatReport:
-        # 窓の無い CLI は描いて記録を溜めないので、どのフレームで絞っても空のまま
-        del frame
+    def compat_report(self) -> CompatReport:
         return CompatReport.of(CompatibilityReport(), scripts=0, folders=())
+
+    def field_lua_records(self, frame: int) -> ReportRecords | None:
+        # 窓の無い CLI は互換の記録を溜めない（:meth:`compat_report` も空） 描き直しても送る
+        # 相手の記録が無いので、描かずに空を返す
+        del frame
+        return NO_RECORDS
 
     # --- 画面か裏の仕事が要る物 ---
 
