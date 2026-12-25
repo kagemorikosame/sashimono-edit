@@ -28,7 +28,7 @@ from sashimono.core.io.atomic import (
     expect_now,
 )
 from sashimono.core.io.folder_pin import pin_folder
-from sashimono.core.io.pre_upgrade import keep_pre_upgrade_of_approved
+from sashimono.core.io.pre_upgrade import keep_pre_upgrade_of_approved, snapshot_of
 from sashimono.core.io.serialize import (
     FORMAT_VERSION,
     NEWEST_FORMAT_VERSION,
@@ -358,6 +358,27 @@ class TestTheVersionBeingWritten:
             with pytest.raises(TargetChangedError):
                 save_project(Project.create(), link, expect=expect, make_parents=False)
         assert link.is_symlink()
+
+    def test_the_backup_of_a_link_to_nothing_is_not_a_changed_target(self, tmp_path: Path) -> None:
+        """許した時も今も行き先の無いリンクは、世代の控えを取る時も行き先が無いだけと扱う
+
+        行き先が変わった扱い（TargetChangedError）にすると、控えを取る設定の時だけ、行き先の
+        無いリンクへの手の保存が止まる 許した後に行き先が現れた時は今までどおり断る（#650 の
+        CodeRabbit）
+        """
+        link = tmp_path / "作品.sme"
+        try:
+            link.symlink_to(tmp_path / "本物.sme")
+        except OSError:
+            pytest.skip("この機械ではリンクを作れない")
+        expect = expect_now(link)
+        with pin_folder(tmp_path.resolve()):
+            assert keep_pre_upgrade_of_approved(link, expect, writing=NEWEST_FORMAT_VERSION) is None
+        with pytest.raises(FileNotFoundError):
+            snapshot_of(link, expect, tmp_path / "控え.sme")
+        _written(tmp_path / "本物.sme", FORMAT_VERSION - 1)
+        with pytest.raises(TargetChangedError):
+            snapshot_of(link, expect, tmp_path / "控え.sme")
 
     def test_the_narrowing_is_decided_on_the_target_that_is_copied(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

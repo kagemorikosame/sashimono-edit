@@ -170,8 +170,11 @@ def test_the_default_camera_looks_like_the_flat_picture() -> None:
     # 既定のカメラは、カメラ制御を置く前の平らな遠近（距離 1024）と同じ所から見る
     # 置いただけで絵が変わると、何を変えたのか分からない
     params = CAMERA.create().params
-    assert params["pos_z"].at(0) == -1024.0  # type: ignore[union-attr]
-    assert params["fov"].at(0) == 0.0  # type: ignore[union-attr]
+    # 数の欄は動かせる値で持つ 違う形で作ると、カメラの距離をキーフレームで動かせない
+    depth, fov = params["pos_z"], params["fov"]
+    assert isinstance(depth, AnimatedValue) and isinstance(fov, AnimatedValue)
+    assert depth.at(0) == -1024.0
+    assert fov.at(0) == 0.0
     assert params["manner"] == "native"
 
 
@@ -180,8 +183,10 @@ def test_the_transform_gains_depth_with_old_defaults() -> None:
     transform = registry.get("transform")
     assert transform is not None
     created = transform.create()
-    assert created.params["pos_z"].at(0) == 0.0  # type: ignore[union-attr]
-    assert created.params["anchor_z"].at(0) == 0.0  # type: ignore[union-attr]
+    depth, anchor = created.params["pos_z"], created.params["anchor_z"]
+    assert isinstance(depth, AnimatedValue) and isinstance(anchor, AnimatedValue)
+    assert depth.at(0) == 0.0
+    assert anchor.at(0) == 0.0
     assert created.params["manner"] == "native"
 
 
@@ -262,7 +267,7 @@ def test_a_new_camera_track_keeps_the_solo_of_every_picture_track() -> None:
     assert not added_track.track.solo
 
 
-def _transformed(**values: float | str | AnimatedValue) -> Clip:
+def _transformed(**values: float | str | bool | AnimatedValue) -> Clip:
     transform = registry.require("transform").create()
     for name, value in values.items():
         transform = transform.with_param(
@@ -297,6 +302,14 @@ def test_depth_without_a_camera_is_written_with_the_next_version() -> None:
     assert _version_of(_transformed(rotation_x=30.0, rotation_y=40.0)) == FORMAT_VERSION
     # エイリアスのクリップも同じ決まり
     assert Alias.of("奥", _transformed(pos_z=300.0)).to_dict()["clip_version"] == 12
+
+
+def test_a_depth_written_as_true_counts_as_one() -> None:
+    # 手で書いた作品の pos_z: true は描く側が Z = 1 と読む 版の判定が真偽を外すと 11 で書き、
+    # 11 までの本体で奥行きの無い絵になる（#650 の CodeRabbit） false は 0 なので 11 のまま
+    assert _version_of(_transformed(pos_z=True)) == NEWEST_FORMAT_VERSION
+    assert _version_of(_transformed(anchor_z=True)) == NEWEST_FORMAT_VERSION
+    assert _version_of(_transformed(pos_z=False)) == FORMAT_VERSION
 
 
 def test_tilting_one_axis_at_a_time_stays_with_eleven() -> None:

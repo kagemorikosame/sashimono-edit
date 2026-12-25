@@ -24,6 +24,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
 import stat
@@ -348,6 +349,12 @@ def snapshot_of(path: Path, approved: Expected, snapshot: Path) -> CopiedOut:
     target = resolve_link(path)
     if approved.pointed:
         pointed = approved.pointed[-1]
+        if pointed is None and not os.path.lexists(target):
+            # 許した時も今も行き先が無い 控える中身が無いだけなので、行き先が変わった扱い
+            # （TargetChangedError）にせず決まりどおり FileNotFoundError にする そうしないと、
+            # 世代の控えを取る設定の時だけ、行き先の無いリンクへの保存が止まる 許した後に
+            # 行き先が現れた時は、許していない物なので下の照らしで断る（#650 の CodeRabbit）
+            raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(target))
     else:
         status = target.stat()
         pointed = (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns)
