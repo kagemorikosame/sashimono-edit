@@ -382,11 +382,13 @@ class TestTheBackups:
         finally:
             created.close()
 
-    def test_a_scratch_folder_that_cannot_be_made_does_not_stop_the_save(
+    def test_a_scratch_folder_that_cannot_be_made_does_not_stop_the_backup(
         self, qt_application: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # 控えのための使い捨ての所を作れないだけで、保存先も控えの置き場も使えるのに本体を
-        # 保存できなかった 控えの失敗として知らせ、本体は置く（#650 の CodeRabbit の講評）
+        # 保存できなかった（#650 の CodeRabbit の講評） その後も控えが取れなかった 控えは
+        # 使い捨ての所を通さずに棚へ直に写すので、作れなくても本体を置き、控えも取る（#650 の
+        # 承認の講評）
         del qt_application
         root = tmp_path / "退避" / STATE_SUBFOLDER
         created = _window(Preferences(state_folder=_setting(root), backup_generations=2))
@@ -403,7 +405,11 @@ class TestTheBackups:
                 patched.setattr(tempfile, "TemporaryDirectory", no_scratch)
                 assert created.save_project()
             assert "2 回目" in created._path.read_text(encoding="utf-8")
-            assert "バックアップは作れなかった" in created.statusBar().currentMessage()
+            assert "バックアップは作れなかった" not in created.statusBar().currentMessage()
+            kept = sorted(backup_folder(created._path, root).iterdir())
+            # 控えの中身は置き換える前の作品（1 回目） 写しかけの一時の名前は残らない
+            assert len(kept) == 1
+            assert "1 回目" in kept[0].read_text(encoding="utf-8")
         finally:
             created.close()
 

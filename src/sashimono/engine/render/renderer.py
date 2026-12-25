@@ -771,6 +771,8 @@ class FrameRenderer:
         #: 段ごとに、最後に写し取ったフレームバッファのクリップ 写し取った絵は
         #: ``framebuffer_seen`` の合成先にある（:meth:`_draw_previous` が下の写しに使う）
         self._framebuffer_seen: dict[int, str] = {}
+        #: 写し取った絵を置く合成先の役目 切り抜く形を描く間（:meth:`_capture`）は別の役目にする
+        self._seen_role = "framebuffer_seen"
         #: 音声波形が音を読むデコーダ（道ごと） 映像のデコーダとは別に持つ
         self._audio: OrderedDict[WaveformKey, AudioDecoder] = OrderedDict()
         #: 開けなかった音 毎フレーム開き直さないために覚えておく
@@ -2029,10 +2031,24 @@ class FrameRenderer:
         （木製看板テロップは、板の下に不透明度 56.4%（YMM4 の設定の値）の陰の図形を敷いている
         当てていたころは板が 56.4% しか出ず、下の木枠が透けて見えていた）
         不透明度は、この形で切り抜いたクリップ自身を描くときに当たる
+
+        形を描く間にフレームバッファが写し取った画面は、直前オブジェクトが写す絵（最初に描いた
+        ときに写し取った物 :meth:`_draw_previous`）とは別の所へ置き、覚えも戻す 同じ所へ置くと、
+        切り抜く直前オブジェクトの写しが、形のために後から取り直した画面（カメラの中では撮った
+        板の無いカメラより下の絵だけ）になる（#650 の承認の講評）
         """
         layer = self._layer("below", depth)
         shape = replace(clip, opacity=AnimatedValue(1.0))
-        self._draw_into(layer, track, shape, frame, rate, depth)
+        outer_role, outer_seen = self._seen_role, self._framebuffer_seen.get(depth)
+        self._seen_role = "framebuffer_seen_shape"
+        try:
+            self._draw_into(layer, track, shape, frame, rate, depth)
+        finally:
+            self._seen_role = outer_role
+            if outer_seen is None:
+                self._framebuffer_seen.pop(depth, None)
+            else:
+                self._framebuffer_seen[depth] = outer_seen
         return layer
 
     def _draw_clipped(
@@ -2786,7 +2802,7 @@ class FrameRenderer:
                 self._compositor.underlay((0.0, 0.0, 0.0, 1.0), target=self._grab)
             # 直前オブジェクトが写すのは、このとき写し取った絵（:meth:`_draw_previous`）
             # 後から写し直すと、自分が置いた縮めた写しまで入る（#195 の探り po05）
-            seen = self._layer("framebuffer_seen", depth)
+            seen = self._layer(self._seen_role, depth)
             seen.begin((0.0, 0.0, 0.0, 0.0))
             seen.draw_handle(
                 self._grab.color,
