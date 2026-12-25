@@ -247,6 +247,9 @@ MODULE_GLOBALS = {
     ("compat/catalog.py", "_catalog"): "要らない",
     # 読み込みの間だけ記録の器を指す 書き出しでは使わない
     ("compat/ymm4/effects.py", "_active_report"): "要らない",
+    # 互換の記録に添える作品の印（PR #649 の 30 回目） 子の記録は所を持たずに親へ戻り、AI へは
+    # 送らない側へ寄るので、子で印を置かなくても漏れない
+    ("compat/aviutl/report.py", "_work_marker"): "要らない",
     # 退避のファイルの名前に付ける時刻 保存の側だけ
     ("core/io/recovery.py", "_last_stamp"): "要らない",
     # 自己診断が作る Qt のアプリ 子は自分で作る

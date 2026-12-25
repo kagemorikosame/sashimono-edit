@@ -1612,7 +1612,7 @@ class TestUntypedTextIsHidden:
         assert '"count": 37' in sent
         assert '"count": 42' not in sent
         assert "未実装 API 3 種" in sent
-        assert "失敗" not in box["result"]["summary"]
+        assert '"summary": "未実装 API 3 種"' in sent
 
     def test_records_of_a_field_lua_from_the_previous_work_stay_behind(
         self, host: FakeHost, monkeypatch: pytest.MonkeyPatch
