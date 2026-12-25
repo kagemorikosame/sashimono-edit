@@ -3954,18 +3954,22 @@ class MainWindow(QMainWindow):
         許した身元と違えば ``TargetChangedError`` で保存を止める 写せない・書けないときは
         保存は止めずに警告にする（控えのためにいまの作業のほうを失わない）
         """
-        with tempfile.TemporaryDirectory(
-            prefix="sashimono-before-", ignore_cleanup_errors=True
-        ) as scratch:
-            snapshot = Path(scratch) / path.name
-            try:
+        # 使い捨ての所を作る・写す・片付けるのどこで失敗しても、保存は止めずに控えの警告にする
+        # （main の退けた物の控えと同じ形） 使い捨ての所を作れないだけで止めると、保存先も控えの
+        # 置き場も使えるのに本体を保存できない（#650 の CodeRabbit の講評） 許した身元との違い
+        # （TargetChangedError）だけは止める 警告にすると、差し替えた物を控えて保存済みにする
+        try:
+            with tempfile.TemporaryDirectory(
+                prefix="sashimono-before-", ignore_cleanup_errors=True
+            ) as scratch:
+                snapshot = Path(scratch) / path.name
                 # 許した身元の物だけを写す リンクなら行き先の中身（前の版で開ける写しと同じ物）
                 copied = snapshot_of(path, approved, snapshot)
-            except TargetChangedError:
-                raise
-            except OSError as exc:
-                return tr("（バックアップは作れなかった: {error}）", error=exc)
-            return self._back_up_before(path, snapshot, copied=copied, most=0, backed=backed)
+                return self._back_up_before(path, snapshot, copied=copied, most=0, backed=backed)
+        except TargetChangedError:
+            raise
+        except OSError as exc:
+            return tr("（バックアップは作れなかった: {error}）", error=exc)
 
     def _back_up_before(
         self,

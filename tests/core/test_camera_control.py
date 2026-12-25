@@ -310,6 +310,11 @@ def test_a_depth_written_as_true_counts_as_one() -> None:
     assert _version_of(_transformed(pos_z=True)) == NEWEST_FORMAT_VERSION
     assert _version_of(_transformed(anchor_z=True)) == NEWEST_FORMAT_VERSION
     assert _version_of(_transformed(pos_z=False)) == FORMAT_VERSION
+    # 傾きの真偽も同じ 描く側は rotation_x: true を 1 度と読み、Y のキーと同時に傾く
+    y_key = AnimatedValue(0.0, (Keyframe(0, 40.0),))
+    for x, y in ((True, y_key), (y_key, True)):
+        tilted = _transformed(manner="aviutl", rotation_x=x, rotation_y=y)
+        assert _version_of(tilted) == NEWEST_FORMAT_VERSION
 
 
 def test_tilting_one_axis_at_a_time_stays_with_eleven() -> None:

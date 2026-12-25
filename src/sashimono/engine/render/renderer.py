@@ -945,6 +945,9 @@ class FrameRenderer:
         # 使われなかった先読みを必ず回収する 置き去りにすると、次のフレームで
         # 同じデコーダへ頼んだときに前の走りと重なり、例外も誰も受け取らない
         self._drain_decodes()
+        # カメラの板の置き場は、近ごろのコマで使わなかった余りを放す（コマの区切りで数える）
+        for stage in self._cameras.values():
+            stage.end_frame()
         if underlay:
             self._compositor.underlay(
                 backdrop.color,
