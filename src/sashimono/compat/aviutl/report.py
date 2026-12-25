@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 __all__ = [
     "AVIUTL_OBJ_NAMES",
     "FIELD_LUA_KEPT_STATE",
+    "FIELD_LUA_PROBE_SKIPPED_DLL",
     "FIELD_LUA_TAG",
     "FIELD_LUA_UNCOPIED",
     "FIELD_LUA_UNKNOWN_FILTER",
@@ -283,6 +284,14 @@ FIELD_LUA_TAG = "［作品の欄の Lua］"
 #: 作品の欄の Lua が ``obj.effect`` へ表に無いフィルタの名前を渡したときの記録
 #: 名前は Lua が組み立てられる（読んだ画素の値を入れられる）ので、決まった文だけを書く
 FIELD_LUA_UNKNOWN_FILTER = "obj.effect（欄の Lua の未対応のフィルタ）"
+
+#: AI へ返す欄の Lua の記録を取る描き直しで、DLL のモジュールを読まずにおいた印
+#: （PR #649 の 34 回目）
+#: 描き直しでは DLL を走らせないので、DLL の値で描く配布スクリプトは画面と違う道を通りうる
+#: 印が無いと、AI は描き直しの記録を画面と同じ絵の物として読む
+FIELD_LUA_PROBE_SKIPPED_DLL = (
+    "描き直しでは DLL のモジュール {name} を読まず、DLL の部分は走らせていない"
+)
 
 #: いま書く記録の出どころが作品の欄の Lua か 描画のスレッドごとに分かれる
 _FIELD_LUA: ContextVar[bool] = ContextVar("field_lua", default=False)

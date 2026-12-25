@@ -215,3 +215,46 @@ def test_drawing_again_does_not_take_an_idle_runtime(monkeypatch: pytest.MonkeyP
     assert fresh is not idle
     assert [idle] == runtime_module._IDLE_RUNTIMES
     assert runtime_module.acquire_runtime() is idle
+
+
+def test_drawing_again_does_not_pile_up_runtimes_holding_a_dll(
+    gl: OffscreenGLContext, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """壊れると、配布スクリプトが DLL のモジュールを読む作品で AI が診断を読むたびに、DLL を読んで
+    手放せなくなったランタイムが 1 つずつ溜まり、プロセスが終わるまで返らない（Windows は DLL を
+    外せない） 描き直しは DLL を読まず、読まなかった事を AI へ返す記録に残す
+    （PR #649 の 34 回目）"""
+    from sashimono.compat.aviutl import native
+    from sashimono.compat.aviutl import runtime as runtime_module
+    from sashimono.compat.aviutl.report import FIELD_LUA_PROBE_SKIPPED_DLL, FIELD_LUA_TAG
+
+    (tmp_path / "板.mod2").write_bytes(b"MZ")
+    calls: list[str] = []
+
+    class Fake:
+        names = ("scan",)
+        path = tmp_path / "板.mod2"
+
+        def call(self, name: str, args: list[object]) -> list[object]:
+            calls.append(name)
+            return [1]
+
+    monkeypatch.setattr(native, "load", lambda path: Fake())
+    # 試験ごとの一覧にする 読んだランタイムは手放せず、ほかの試験の物と混ざる
+    monkeypatch.setattr(runtime_module, "_PINNED_RUNTIMES", [])
+    monkeypatch.setattr(runtime_module, "_IDLE_RUNTIMES", [])
+    native.set_enabled(True)
+    catalog = ScriptCatalog(roots=(tmp_path,))
+    entry = catalog.add_text("aviutl:試験/板読み.anm:0", 'obj.module("板").scan()\nobj.draw()')
+    monkeypatch.setattr(catalog_module, "_catalog", catalog)
+    project = _project(Effect(kind=entry.identifier, params={}))
+    sent = []
+    for _ in range(3):
+        records = field_lua_records(project, 0, context=gl)
+        assert records is not None
+        sent.append(records)
+    assert runtime_module._PINNED_RUNTIMES == []
+    assert calls == []
+    mark = FIELD_LUA_TAG + FIELD_LUA_PROBE_SKIPPED_DLL.format(name="板")
+    for missing, _, _ in sent:
+        assert (mark, 1) in missing

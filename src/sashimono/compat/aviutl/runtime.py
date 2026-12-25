@@ -685,6 +685,7 @@ class LuaScriptRuntime:
         self._folder: Path | None = None
         #: DLL のモジュールと汎用プラグインを読んで呼んでよいランタイムか（作品の欄の Lua 用は偽）
         self._allow_dll = allow_dll
+        self._spoiled = False
         #: 実行ごとに ``obj`` と大域変数を区切るか（作品の欄の Lua 用は真）
         self._isolate_runs = isolate_runs
         #: いま走らせている台本の種類 プレビューで見たモジュールを台本ごとに覚えるのに使う
@@ -938,23 +939,14 @@ class LuaScriptRuntime:
             self._kind = kind
             self._epoch = epoch if epoch is not None else scripts_snapshot.run_epoch()
             _RUNNING.stack.append(self._allow_dll)
+            failure: str | None = None
             try:
                 self._prepare(api, header, state)
                 function = self._compile(self._with_locals(source, state, header), script)
                 self._call_guarded(function)
             except LuaError as exc:
                 self._report.note_failure(script or "スクリプト", str(exc))
-                # 途中で止まった時も、それまでのシェーダの描き方を渡す 渡さないと、プレビューは
-                # GPU で描いて通り、書き出しはシェーダを飛ばした後の assert で止まった時に、
-                # 比べずに代わりの描き方で書き上げる（PR #646 の CodeRabbit の指摘）
-                return ScriptResult(
-                    draws=(state.snapshot(),),
-                    failed=True,
-                    message=str(exc),
-                    state=state,
-                    shader_refused=api.shader_refused,
-                    shader_trace=tuple(api.shader_trace),
-                )
+                failure = str(exc)
             finally:
                 _RUNNING.stack.pop()
                 if self._isolate_runs:
@@ -967,13 +959,49 @@ class LuaScriptRuntime:
                     # 閉じるまで溜まる（Lua のメモリの上限は Python の配列を数えない） 実行ごとに
                     # 用意したての大域へ戻す AviUtl2 は大域を次のコマへ持ち越すので、持ち越しに
                     # 頼る欄の Lua は AviUtl2 と違う絵になる（決めた理由は docs の 6 回目）
-                    self.reset()
+                    cleanup = self._reset_after_field_lua()
+                    if cleanup is not None:
+                        self._report.note_failure(script or "スクリプト", cleanup)
+                        failure = failure or cleanup
+        if failure is not None:
+            # 途中で止まった時も、それまでのシェーダの描き方を渡す 渡さないと、プレビューは
+            # GPU で描いて通り、書き出しはシェーダを飛ばした後の assert で止まった時に、
+            # 比べずに代わりの描き方で書き上げる（PR #646 の CodeRabbit の指摘）
+            return ScriptResult(
+                draws=(state.snapshot(),),
+                failed=True,
+                message=failure,
+                state=state,
+                shader_refused=api.shader_refused,
+                shader_trace=tuple(api.shader_trace),
+            )
         return ScriptResult(
             draws=state.result(),
             state=state,
             shader_refused=api.shader_refused,
             shader_trace=tuple(api.shader_trace),
         )
+
+    def _reset_after_field_lua(self) -> str | None:
+        """欄の Lua が走り終えた後に大域を戻す 戻せなければ理由を返し、このランタイムを捨てさせる
+
+        戻す途中で Lua のメモリの上限（LuaMemoryError）などに当たると、大域の一部だけが戻った
+        ランタイムが残る 例外のまま投げると、:meth:`run` は失敗の結果を返せず、呼ぶ側
+        （:class:`~sashimono.engine.render.scripts.ScriptStage`）が走らせる前の控えへ戻す所も
+        飛ばす（PR #649 の 34 回目） 中途半端に戻ったランタイムで次の欄を走らせると、前の欄の
+        大域や読んだ画素が見えるので、使い回さず捨てる（:attr:`spoiled`）
+        """
+        try:
+            self.reset()
+        except Exception as exc:
+            self._spoiled = True
+            return f"走り終えた後に大域を戻せない: {exc}"
+        return None
+
+    @property
+    def spoiled(self) -> bool:
+        """走り終えた後の片付けに失敗し、もう走らせてはいけないか（:meth:`_reset_after_field_lua`）"""
+        return self._spoiled
 
     def _shader_blocks(self, source: str) -> dict[str, str]:
         """本文の頭のピクセルシェーダ 本文ごとに 1 度だけ探す"""
@@ -1911,6 +1939,12 @@ class LuaScriptRuntime:
         # 読む時に DLL は初期化まで走るので、呼ぶ時（:meth:`_native_function`）に断っても遅い
         if not self._dll_allowed() or _running_forbids_dll():
             return None
+        if scripts_snapshot.is_probing():
+            # 診断の描き直しでは汎用プラグインも読まない（:meth:`_native_module` と同じ理由）
+            # 引けば読みに行く名前だけを、読まずにおいた物として残す
+            if name in plugin.KNOWN_PROVIDERS or plugin.scan_all():
+                scripts_snapshot.note_probe_skipped_dll(name)
+            return None
         snapshot = self._snapshot
         known, recorded = snapshot.plugin(name) if snapshot is not None else (False, None)
         try:
@@ -1981,6 +2015,15 @@ class LuaScriptRuntime:
             self._report.note_missing(
                 f'モジュール "{name}" は DLL（{path.name}）で、読まない設定になっている'
             )
+            return None
+        if scripts_snapshot.is_probing():
+            # AI へ返す記録を取る診断の描き直しでは DLL を読まない 読んだランタイムは手放せず
+            # （下の _PINNED_RUNTIMES）、描き直しは手の空いた物を使い回さないので、診断を読む
+            # たびに DLL を持ったランタイムが 1 つずつ溜まり、プロセスが終わるまで返らない
+            # 短命の子のプロセスで描き直す道は、作品の読み直しと描き手の用意を診断ごとに払う
+            # 割に、欄の Lua 自身は元から DLL を読まない（AI が要るのは欄の Lua の記録）
+            # 読まなかった事は呼ぶ側が記録に残し、AI に DLL の部分は走らせていないと分からせる
+            scripts_snapshot.note_probe_skipped_dll(name)
             return None
         if self._snapshot is not None:
             if not self._snapshot.check_native(path):

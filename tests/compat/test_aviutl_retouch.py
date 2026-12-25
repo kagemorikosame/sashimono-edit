@@ -3693,3 +3693,53 @@ class TestReviewedTwentyThird:
         assert image[140, 182, :3].min() > 250
         assert image[140, 200, :3].max() < 5
         assert image[HEIGHT // 2, 20, :3].min() > 250
+
+
+class TestReviewedThirtyFourth:
+    """PR #649 の 34 回目のレビュー"""
+
+    def test_a_field_lua_whose_cleanup_fails_returns_a_failure_and_is_put_back(self) -> None:
+        """欄の Lua が走り終えた後の大域の戻し（reset）が Lua のメモリの上限で落ちても、その欄は
+        失敗として走らせる前の控えへ戻り、中途半端に戻ったランタイムは捨てて次の欄を新しい物で走らせる
+
+        例外のまま投げていたので、失敗の結果を返せず、控えへ戻す所も飛ばしてフレームごと落ちた
+        """
+        from sashimono.compat.aviutl import runtime as runtime_module
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+        from sashimono.engine.render.scripts import ScriptStage
+
+        lua = runtime_module._load_module()
+        assert lua is not None
+        clip = Clip(timeline_start=0, duration=30, source=SHAPE.create(), effects=())
+        stage = ScriptStage(ScriptCatalog(roots=()), screen=(64, 64))
+        broken = stage._field_lua()
+
+        def fails() -> None:
+            raise lua.LuaMemoryError("not enough memory")
+
+        broken.reset = fails  # type: ignore[method-assign]
+        try:
+            calls, failed, _ = stage._run(
+                clip,
+                (_field("obj.ox = 5"),),
+                np.zeros((8, 8, 4), dtype=np.uint8),
+                frame=0,
+                fps=30.0,
+            )
+            (call,) = calls
+            assert call.x == 0
+            assert len(failed) == 1
+            assert broken.spoiled
+            assert stage._field_lua() is not broken
+            calls, failed, _ = stage._run(
+                clip,
+                (_field("obj.ox = 7"),),
+                np.zeros((8, 8, 4), dtype=np.uint8),
+                frame=1,
+                fps=30.0,
+            )
+            (call,) = calls
+            assert call.x == 7
+            assert not failed
+        finally:
+            stage.close()

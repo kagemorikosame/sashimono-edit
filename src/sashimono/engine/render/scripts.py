@@ -385,8 +385,12 @@ class ScriptStage:
         return self._ran_from_field_lua
 
     def _field_lua(self) -> LuaScriptRuntime:
-        """作品の欄に書いた Lua を走らせるランタイム DLL のモジュールを読まない"""
-        if self._field_runtime is None:
+        """作品の欄に書いた Lua を走らせるランタイム DLL のモジュールを読まない
+
+        走り終えた後の片付けに失敗したランタイム（:attr:`LuaScriptRuntime.spoiled`）は捨てて
+        作り直す 大域が一部だけ戻ったまま次の欄を走らせると、前の欄の値が見える
+        """
+        if self._field_runtime is None or self._field_runtime.spoiled:
             runtime = LuaScriptRuntime(
                 render_source=self._render_source,
                 apply_effects=self._apply_requested if self._apply_effects is not None else None,

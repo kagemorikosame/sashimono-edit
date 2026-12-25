@@ -7,6 +7,9 @@
 
 ここでは描き手を新しく作り（欄の Lua と配布スクリプトのランタイムも新しい）、1 枚だけ描いて、
 その 1 回で出た記録だけを返す 描き手は閉じて捨てるので、画面の描き手と覚えは変わらない
+
+描き直しでは DLL のモジュールと汎用プラグインを読まない（PR #649 の 34 回目） 読んだランタイムは
+Windows では手放せず、診断を読むたびに溜まる 読まずにおいた物は記録に印を残す
 """
 
 from __future__ import annotations
@@ -14,7 +17,12 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from sashimono.compat.aviutl.report import ReportRecords, capturing
+from sashimono.compat.aviutl.report import (
+    FIELD_LUA_PROBE_SKIPPED_DLL,
+    ReportRecords,
+    capturing,
+    field_lua_origin,
+)
 from sashimono.compat.aviutl.snapshot import probing
 from sashimono.core.model import Project
 from sashimono.engine.gpu import GLScope
@@ -39,7 +47,7 @@ def field_lua_records(
         return None
     try:
         # 記録は新しい器へ集め、プレビューの記録（書き出しの照らしの基準）には何も書かない
-        with capturing() as received, probing():
+        with capturing() as received, probing() as skipped:
             renderer = FrameRenderer(project, context=context)
             try:
                 renderer.render(frame)
@@ -48,4 +56,9 @@ def field_lua_records(
     except Exception:
         _log.warning("欄の Lua の記録を取る描き直しに失敗した", exc_info=True)
         return None
+    # DLL を読まずに描いた事を、欄の Lua の記録として添える AI はこの記録だけを受け取るので、
+    # 添えないと DLL を走らせた画面と同じ絵の記録として読む
+    with field_lua_origin():
+        for name in skipped:
+            received.note_missing(FIELD_LUA_PROBE_SKIPPED_DLL.format(name=name))
     return received.records()
