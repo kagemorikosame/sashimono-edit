@@ -6,16 +6,23 @@
 
 from __future__ import annotations
 
+import pickle
+from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from sashimono.compat.aviutl import native, plugin
+from sashimono.compat.aviutl import snapshot as snapshot_module
+from sashimono.compat.aviutl.catalog import ScriptCatalog, script_catalog, set_script_catalog
 from sashimono.compat.aviutl.report import CompatibilityReport
+from sashimono.compat.aviutl.snapshot import ScriptSnapshot, note_run, take_snapshot
 from sashimono.core.commands import Document, insert_media
-from sashimono.core.model import Project, ProjectSettings
+from sashimono.core.model import Effect, Project, ProjectSettings
 from sashimono.core.timebase import FrameRate
+from sashimono.effects.definition import registry
 from sashimono.engine.decode import probe_media
 from sashimono.engine.encode import ExportError, ExportSettings
 from sashimono.engine.encode import export_job as job_module
@@ -338,7 +345,7 @@ def test_the_child_gets_the_aviutl_settings_of_this_process(
     子は spawn で起こすので、渡さないとプロセスごとの値が既定へ戻る"""
     native.set_enabled(runtime.native_modules)
     plugin.set_scan_all(runtime.all_plugins)
-    sent: list[object] = []
+    sent: list[AviUtlRuntime] = []
 
     def run(_job: object, options: dict[str, Any], **_kwargs: object) -> object:
         sent.append(options["runtime"])
@@ -347,7 +354,8 @@ def test_the_child_gets_the_aviutl_settings_of_this_process(
 
     monkeypatch.setattr(job_module, "run_in_process", run)
     export_anywhere(project, ExportSettings(path=tmp_path / "x.mp4"), separate_process=True)
-    assert sent == [runtime]
+    # 台本の写しは別の試験で見る（test_the_child_gets_the_snapshot_itself）
+    assert [replace(each, scripts=None) for each in sent] == [runtime]
 
 
 @pytest.mark.usefixtures("runtime_restored")
@@ -372,3 +380,137 @@ def test_the_child_applies_the_settings_before_drawing(
         runtime=AviUtlRuntime(native_modules=False, all_plugins=True),
     )
     assert seen == [(False, True)]
+
+
+#: 子が同じ台本を読んだかを比べる試験の台本
+SCRIPT_KIND = "aviutl:比べる.anm2:0"
+
+
+@pytest.fixture
+def scripts_restored(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """共有の台本の一覧と本体の設定を試験の後で戻す"""
+    from sashimono.compat.aviutl import catalog as catalog_module
+
+    monkeypatch.setattr(catalog_module, "_catalog", catalog_module._catalog)
+    monkeypatch.setattr(catalog_module, "_builtin_folder", catalog_module._builtin_folder)
+    monkeypatch.setattr(catalog_module, "_builtin_enabled", catalog_module._builtin_enabled)
+    monkeypatch.setattr(catalog_module, "_user_shaders", catalog_module._user_shaders)
+    yield
+    registry.unregister(SCRIPT_KIND)
+
+
+def _use_script(text: str) -> None:
+    catalog = ScriptCatalog(roots=())
+    catalog.add_text(SCRIPT_KIND, text)
+    set_script_catalog(catalog)
+
+
+def _with_script(project: Project) -> Project:
+    track = project.timeline.tracks[0]
+    clip = replace(track.clips[0], effects=(Effect(kind=SCRIPT_KIND, params={}),))
+    tracks = (replace(track, clips=(clip, *track.clips[1:])), *project.timeline.tracks[1:])
+    return project.with_timeline(replace(project.timeline, tracks=tracks))
+
+
+def _sending(monkeypatch: pytest.MonkeyPatch) -> list[AviUtlRuntime]:
+    """子を起こす代わりに、子へ渡す値を覚えて書き上げたことにする"""
+    sent: list[AviUtlRuntime] = []
+
+    def run(_job: object, options: dict[str, Any], **_kwargs: object) -> object:
+        sent.append(options["runtime"])
+        Path(options["settings"].path).write_bytes(b"done")
+        return ExportOutcome(path="", notes=())
+
+    monkeypatch.setattr(job_module, "run_in_process", run)
+    return sent
+
+
+@pytest.mark.usefixtures("runtime_restored", "scripts_restored")
+def test_the_child_gets_the_snapshot_itself(
+    project: Project, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """壊れると、子が自分の一覧とファイルから台本を読み直し、親が確かめた物と別の本文で描く"""
+    _use_script("obj.draw()\n")
+    sent = _sending(monkeypatch)
+    export_anywhere(
+        _with_script(project), ExportSettings(path=tmp_path / "x.mp4"), separate_process=True
+    )
+    (runtime,) = sent
+    assert isinstance(runtime.scripts, ScriptSnapshot)
+    # 子へはバイト列にして渡る 戻した写しが同じ本文を持つ
+    copied = pickle.loads(pickle.dumps(runtime))
+    entry = copied.scripts.get(SCRIPT_KIND)
+    assert entry is not None and entry.source.strip() == "obj.draw()"
+
+
+def _job(project: Project, target: Path, runtime: AviUtlRuntime) -> None:
+    job_module.export_job(
+        progress=lambda _value: None,
+        should_cancel=lambda: False,
+        project=project,
+        settings=ExportSettings(path=target),
+        runtime=runtime,
+    )
+
+
+@pytest.mark.usefixtures("runtime_restored", "scripts_restored")
+def test_the_child_draws_from_the_parents_snapshot(
+    project: Project, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """壊れると、親が写しを取った後に台本が書き換わると、子が新しい本文で描く"""
+    _use_script("obj.draw()\n")
+    runtime = AviUtlRuntime.capture(take_snapshot([SCRIPT_KIND]))
+    _use_script("obj.alpha = 0.5\nobj.draw()\n")
+    given: list[object] = []
+    monkeypatch.setattr(
+        job_module, "write_export", lambda *args, **kwargs: given.append(kwargs["scripts"])
+    )
+    _job(project, tmp_path / "x.mp4", runtime)
+    assert given == [runtime.scripts]
+
+
+@pytest.mark.usefixtures("runtime_restored", "scripts_restored")
+def test_the_parent_refuses_a_module_that_changed_after_the_preview(
+    project: Project, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """壊れると、台本が require で読むモジュールだけを書き換えても、子が新しい値で描く
+    比べるのは書き出しの始めの 1 回だけで、子を起こす前に断る"""
+    from sashimono.compat.aviutl.objapi import ObjectState
+    from sashimono.compat.aviutl.runtime import LuaScriptRuntime, blank_image
+
+    helper = tmp_path / "helper.lua"
+    helper.write_text("return { alpha = 0.5 }\n", "utf-8")
+    _use_script("obj.draw()\n")
+    preview = LuaScriptRuntime(report=CompatibilityReport())
+    preview.set_roots((tmp_path,))
+    preview.run(
+        'local h = require("helper")\nobj.alpha = h.alpha\n',
+        ObjectState(image=blank_image(4, 4)),
+        kind=SCRIPT_KIND,
+    )
+    helper.write_text("return { alpha = 1.0 }\n", "utf-8")
+    sent = _sending(monkeypatch)
+    with pytest.raises(ExportError, match="プレビューで確かめた後"):
+        export_anywhere(
+            _with_script(project), ExportSettings(path=tmp_path / "x.mp4"), separate_process=True
+        )
+    assert sent == []
+
+
+@pytest.mark.usefixtures("runtime_restored", "scripts_restored")
+def test_an_audio_only_export_does_not_compare_the_scripts(
+    project: Project, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """壊れると、音声だけの書き出しが、描かない映像の台本が変わっただけで断られる"""
+    _use_script("obj.draw()\n")
+    entry = script_catalog().get(SCRIPT_KIND)
+    assert entry is not None
+    note_run(SCRIPT_KIND, entry)
+    script_catalog().add_text(SCRIPT_KIND, "obj.alpha = 0.5\nobj.draw()\n")
+    sent = _sending(monkeypatch)
+    export_anywhere(
+        _with_script(project), ExportSettings(path=tmp_path / "x.wav"), separate_process=True
+    )
+    (runtime,) = sent
+    assert runtime.scripts is None
+    assert snapshot_module._runs

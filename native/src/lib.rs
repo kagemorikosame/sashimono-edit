@@ -15,6 +15,7 @@ mod ipc;
 mod limiter;
 mod memory;
 mod mesh3d;
+mod raster;
 mod safe_io;
 
 #[pymodule]
@@ -24,6 +25,7 @@ fn _ext(module: &Bound<'_, PyModule>) -> PyResult<()> {
     limiter::register(module)?;
     memory::register(module)?;
     mesh3d::register(module)?;
+    raster::register(module)?;
     safe_io::register(module)?;
     Ok(())
 }

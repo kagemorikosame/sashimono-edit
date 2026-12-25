@@ -115,6 +115,93 @@ class TestTriangles:
         )
         assert buffer[1, 1].tolist() == [255, 0, 0, 128]
 
+    def test_vertex_colors_ignore_the_picture(self) -> None:
+        """obj.drawpoly は色で塗るときも今の絵を渡す 絵を Rust の版へ渡すと受け付けずに
+        例外になり、台本ごと失敗に数えていた（#593） 色だけで塗った物と同じになること"""
+        with_picture = np.zeros((10, 10, 4), np.uint8)
+        alone = np.zeros((10, 10, 4), np.uint8)
+        texture = np.full((4, 4, 4), 200, np.uint8)
+        green = (0.0, 1.0, 0.0, 1.0)
+        points = ((-5, -5), (5, -5), (-5, 5))
+        uvs = ((0.0, 0.0), (1.0, 0.0), (0.0, 1.0))
+        raster.draw_triangle(
+            with_picture, points, texture=texture, uvs=uvs, colors=(green, green, green)
+        )
+        raster.draw_triangle(alone, points, colors=(green, green, green))
+        assert np.array_equal(with_picture, alone)
+        assert with_picture[1, 1].tolist() == [0, 255, 0, 255]
+
+
+class TestRustTriangles:
+    """「通常」の三角形は Rust の版が描く（#593） numpy の版と画素まで同じであること"""
+
+    @pytest.mark.parametrize("seed", range(6))
+    def test_the_same_pixels_as_numpy(self, seed: int, monkeypatch: pytest.MonkeyPatch) -> None:
+        # 壊れると Rust の部品が組めた機械と組めない描き方で、仮想バッファの絵が変わる
+        rng = np.random.default_rng(seed)
+        base = rng.integers(0, 256, (24, 32, 4), dtype=np.uint8)
+        texture = rng.integers(0, 256, (7, 5, 4), dtype=np.uint8)
+        calls = []
+        for _ in range(12):
+            points = tuple((float(x), float(y)) for x, y in rng.uniform(-20, 20, (3, 2)))
+            uvs = tuple((float(u), float(v)) for u, v in rng.uniform(-0.2, 1.2, (3, 2)))
+            colors = tuple(
+                (float(r) * a, float(g) * a, float(b) * a, float(a))
+                for r, g, b, a in rng.uniform(0, 1, (3, 4))
+            )
+            alpha = float(rng.uniform(0.2, 1.0))
+            calls.append((points, uvs, colors, alpha))
+
+        def draw(buffer: np.ndarray) -> None:
+            for index, (points, uvs, colors, alpha) in enumerate(calls):
+                if index % 2:
+                    raster.draw_triangle(buffer, points, colors=colors, alpha=alpha)
+                else:
+                    raster.draw_triangle(buffer, points, texture=texture, uvs=uvs, alpha=alpha)
+
+        fast = base.copy()
+        draw(fast)
+        monkeypatch.setattr(raster, "_native_ready", lambda *_: False)
+        slow = base.copy()
+        draw(slow)
+        assert np.array_equal(fast, slow)
+        assert not np.array_equal(fast, base)
+
+    @pytest.mark.parametrize("alpha", [1.0, 0.37])
+    def test_pasting_gives_the_same_pixels_as_numpy(
+        self, alpha: float, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると Rust の版で置いた絵だけ縁の位置や半透明の色が numpy の版とずれる
+        rng = np.random.default_rng(7)
+        base = rng.integers(0, 256, (24, 32, 4), dtype=np.uint8)
+        picture = rng.integers(0, 256, (9, 40, 4), dtype=np.uint8)
+        fast = base.copy()
+        raster.draw_image(fast, picture, -3.4, 8.6, alpha)
+        monkeypatch.setattr(raster, "_native_ready", lambda *_: False)
+        slow = base.copy()
+        raster.draw_image(slow, picture, -3.4, 8.6, alpha)
+        assert np.array_equal(fast, slow)
+
+    def test_pasting_the_buffer_onto_itself(self) -> None:
+        # 仮想バッファを読んで仮想バッファへ置く 読みながら書くと、書いた赤を読み直して
+        # 赤が右の端まで伸びる 置く前の絵を 2 画素ずらした形になること
+        buffer = np.zeros((4, 8, 4), np.uint8)
+        buffer[:, :4] = (255, 0, 0, 255)
+        buffer[:, 4:] = (0, 0, 255, 255)
+        raster.draw_image(buffer, buffer, 2.0, 0.0)
+        assert buffer[0, 5].tolist() == [255, 0, 0, 255]
+        assert buffer[0, 6].tolist() == [0, 0, 255, 255]
+        assert buffer[0, 7].tolist() == [0, 0, 255, 255]
+
+    def test_shared_edges_are_drawn_once(self) -> None:
+        # 2 つの三角形で作った四角形の対角線が二重に塗られると、半透明の板に濃い線が出る
+        buffer = np.zeros((10, 10, 4), np.uint8)
+        grey = (0.5, 0.5, 0.5, 0.5)
+        quad = [(-5.0, -5.0), (5.0, -5.0), (5.0, 5.0), (-5.0, 5.0)]
+        for a, b, c in ((0, 1, 2), (0, 2, 3)):
+            raster.draw_triangle(buffer, (quad[a], quad[b], quad[c]), colors=(grey, grey, grey))
+        assert len({tuple(pixel) for pixel in buffer.reshape(-1, 4).tolist()}) == 1
+
 
 class TestPastingAPicture:
     def test_it_is_centred(self) -> None:

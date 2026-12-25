@@ -26,11 +26,26 @@ from typing import Any
 import numpy as np
 
 from sashimono.compat.aviutl import raster
+from sashimono.compat.aviutl.hlsl import HlslError, PixelShader, translate_pixel_shader
 from sashimono.compat.aviutl.mapping import script_filter_kind
 from sashimono.compat.aviutl.native import PixelData
 from sashimono.compat.aviutl.report import CompatibilityReport, global_report
 
-__all__ = ["LUA_ENCODING", "DrawCall", "EffectRequest", "ObjApi", "ObjectState", "lua_text"]
+__all__ = [
+    "LUA_ENCODING",
+    "SHADER_FALLBACK",
+    "SHADER_GPU",
+    "DrawCall",
+    "EffectRequest",
+    "ObjApi",
+    "ObjectState",
+    "lua_text",
+]
+
+#: ``obj.pixelshader`` 1 回の描き方（:attr:`ObjApi.shader_trace`） GPU で走らせて描いた
+SHADER_GPU = "gpu"
+#: 描かずに飛ばした（走らせない設定・定義が無い・移せない・通らない）
+SHADER_FALLBACK = "fallback"
 
 
 #: Lua とやり取りする文字の符号化の名前 lupa のランタイムにこの名前を渡す
@@ -99,6 +114,9 @@ class EffectRequest:
     params: dict[str, float | str]
     #: AviUtl での呼ばれ方 記録に残すため
     original: str = ""
+    #: AviUtl2 本体の台本が頼んだか 本体の台本だけ AviUtl2 と同じ効き方と省略値で写す
+    #: 前からある台本（利用者の物）は前の写し方のまま 変えると保存済みの作品の見た目が変わる
+    aviutl_manner: bool = False
 
 
 @dataclass(slots=True)
@@ -325,8 +343,14 @@ class ObjApi:
         load_script_module: Any = None,
         emit: Any = None,
         apply_effects: Any = None,
+        run_shader: Any = None,
+        shaders: dict[str, str] | None = None,
+        shader_refusal: str = "GPU で走らせる係が無い",
+        builtin: bool = False,
     ) -> None:
         self.state = state
+        #: AviUtl2 本体の台本を走らせているか（:attr:`EffectRequest.aviutl_manner`）
+        self._builtin = builtin
         self._report = report if report is not None else global_report
         self._script = script
         #: テキストや図形を絵にする関数 Qt に依存するので外から渡す
@@ -341,6 +365,22 @@ class ObjApi:
         #: 積んだ効果をいまの絵へ掛けて返す関数 ``(絵, 効果の組) -> 絵`` 効果は GPU で
         #: 掛けるので外から渡す 無ければ焼き込めない（:meth:`_settle_effects`）
         self._apply_effects = apply_effects
+        #: ``obj.pixelshader`` を GPU で走らせる関数 ``(シェーダ, 資源, (幅, 高さ), 定数) -> 絵``
+        #: 無ければ走らせられない（GPU を持たない試験や道具）
+        self._run_shader = run_shader
+        #: 走らせているスクリプトの頭に書かれたピクセルシェーダ ``{登録名: HLSL}``
+        self._shaders = shaders or {}
+        #: ``run_shader`` が無いときに記録へ残す理由
+        self._shader_refusal = shader_refusal
+        #: ``obj.pixelshader`` を描かずに飛ばしたか（:meth:`_shader_failed`） 呼ぶ側が、
+        #: わざと何も描かない台本と描くはずの物を描けなかった台本を見分ける
+        #: （シーンチェンジは前の形へ戻す）
+        self.shader_refused = False
+        #: ``obj.pixelshader`` を呼んだ順の描き方（GPU で走らせた :data:`SHADER_GPU` か飛ばした
+        #: :data:`SHADER_FALLBACK` か） プレビューと書き出しで比べる 走った・飛ばしたの 1 語に
+        #: まとめると、一部だけ飛ばした物（走った物の絵は残る）と全部飛ばした物が同じに見え、
+        #: プレビューは赤で書き出しは黒でも気付かない（PR #646 の CodeRabbit の指摘）
+        self.shader_trace: list[str] = []
         #: この実行で焼き込んだ回数（:data:`MAX_BAKES`）
         self._bakes = 0
         #: 持ち運んだ効果を掛けられなかったバッファ 同じ絵と同じ効果では掛けられない条件
@@ -621,6 +661,15 @@ class ObjApi:
         if not vertices:
             return
         width = len(vertices[0])
+        if width in _FLAT_POLY_WIDTHS and all(len(vertex) == width for vertex in vertices):
+            # 四隅の数を並べた表を並べた形（``{x0,y0,z0,…,x3,y3,z3,u0,v0,…,u3,v3}`` の表
+            # 後ろに法線が付くこともある） 本体の 砕け散る(シーンチェンジ) と
+            # 図形ワイプ(シーンチェンジ) が破片をまとめて描く 中の表は数を並べた形の
+            # ``obj.drawpoly`` と同じなので 1 つずつそちらへ渡す 後ろの引数は透明度（#593）
+            # 法線は使わない（光源を持たない）
+            for vertex in vertices:
+                self.lua_drawpoly(*vertex[:20], *rest[:1])
+            return
         if width not in (5, 7) or any(len(vertex) != width for vertex in vertices):
             self._report.note_missing(f"obj.drawpoly（表の形 {width} 個ずつ）")
             return
@@ -737,6 +786,22 @@ class ObjApi:
             if not self.state.effects:
                 in_place(params)
                 return
+        effects = self.state.effects
+        if self._builtin and effects and _replaces_fill(effects[-1], original, params):
+            # 明るさを保つ 単色化 を重ねても、AviUtl2 は後の色だけで塗る（:func:`_replaces_fill`）
+            # 本体の 図形で隠す(シーンチェンジ) は図形を描くたびに積み、1 コマで 2700 回の
+            # GPU のパスになっていた（1 コマ 128ms） 前の物を差し替えて 1 回にする（#593）
+            # 本体の台本だけ（AviUtl2 の効き方と省略値で写すのは本体の台本だけ） 前からある台本は
+            # 前の写し方のまま重ねる
+            effects[-1] = EffectRequest(
+                kind=kind, params=params, original=original, aviutl_manner=self._builtin
+            )
+            return
+        if len(self.state.effects) >= MAX_STACKED_EFFECTS:
+            # 先に積んだ分を絵へ焼き込んで列を空ける AviUtl の obj.effect はその場で絵を変える
+            # ので、焼いても結果は同じ 本体の 図形で隠す(シーンチェンジ) は図形を 100 回描く
+            # たびに 単色化 を積み、焼かずに捨てると 33 個目からの図形が全部同じ色になった（#593）
+            self._settle_effects(f"obj.effect({original})", note=False)
         if len(self.state.effects) >= MAX_STACKED_EFFECTS:
             # 積んだ効果は描くときに 1 つずつ GPU のパスになる 焼き込みの上限を越えた後や、
             # 焼き込まずに積み続けるスクリプトでは列が命令数の上限まで伸び、1 コマが止まる
@@ -747,7 +812,9 @@ class ObjApi:
                     f"obj.effect({original})（積んだ効果が {MAX_STACKED_EFFECTS} 個を越えた）"
                 )
             return
-        self.state.effects.append(EffectRequest(kind=kind, params=params, original=original))
+        self.state.effects.append(
+            EffectRequest(kind=kind, params=params, original=original, aviutl_manner=self._builtin)
+        )
 
     def _in_place(
         self, original: str, params: dict[str, float | str]
@@ -1009,7 +1076,14 @@ class ObjApi:
             # サイズ固定 はここで扱う 写す先の ぼかし へ渡すと、扱えた物まで未対応と記録される
             last = requests[-1]
             kept = {name: value for name, value in last.params.items() if name != FIXED_SIZE}
-            requests = (EffectRequest(kind=last.kind, params=kept, original=last.original),)
+            requests = (
+                EffectRequest(
+                    kind=last.kind,
+                    params=kept,
+                    original=last.original,
+                    aviutl_manner=last.aviutl_manner,
+                ),
+            )
         # 掛ける側が断った（GPU の作れる大きさを超える）ときも None 理由は掛ける側が記録に残す
         baked: np.ndarray | None = apply(image, requests)
         if baked is not None and fixed:
@@ -1039,6 +1113,8 @@ class ObjApi:
             self._load_text(args)
         elif name in ("buffer", "tmp", "tempbuffer", "object"):
             self._load_buffer((name,) if name != "buffer" else args)
+        elif name == "framebuffer":
+            self._load_framebuffer(args)
         elif name in ("image", "movie"):
             self._report.note_missing(f'obj.load("{name}")')
         else:
@@ -1099,6 +1175,34 @@ class ObjApi:
     def _load_text(self, args: tuple[Any, ...]) -> None:
         """``obj.load("text", 本文)`` 書体は :meth:`lua_setfont` の指定に従う"""
         self.lua_mes(str(args[0]) if args else "")
+
+    def _load_framebuffer(self, args: tuple[Any, ...]) -> None:
+        """``obj.load("framebuffer"[,x,y,w,h][,alpha])`` それまでに描いた画面を絵にする
+
+        AviUtl2 本体のシーンチェンジ（発光・レンズブラー・リール回転）は、後半で後の場面を
+        こうして読み、効果を掛けて描き直す（#593） 読めないと後半も前の場面のまま光る
+        ``alpha`` を立てない限り不透明にする（lua.txt の既定は「維持しない」）
+        """
+        state = self.state
+        screen = state.framebuffer() if state.framebuffer is not None else None
+        if screen is None:
+            self._report.note_missing('obj.load("framebuffer")')
+            return
+        numbers = [_as_float(value) for value in args if isinstance(value, int | float)]
+        keep_alpha = bool(args and isinstance(args[-1], bool) and args[-1])
+        image = screen
+        if len(numbers) >= 4:
+            left, top = max(0, int(numbers[0])), max(0, int(numbers[1]))
+            width, height = max(1, int(numbers[2])), max(1, int(numbers[3]))
+            image = screen[top : top + height, left : left + width]
+            if image.size == 0:
+                image = screen[:1, :1]
+        image = np.array(image, copy=True)
+        if not keep_alpha:
+            image[..., 3] = 255
+        self._drop_effects()
+        state.image = image
+        state.image_shared = False
 
     def _load_buffer(self, args: tuple[Any, ...]) -> None:
         name = _buffer_name(str(args[0]) if args else "tmp")
@@ -1414,7 +1518,10 @@ class ObjApi:
             self.state.buffers["tmp"] = np.zeros((height, width, 4), dtype=np.uint8)
             # 作り直した空の仮想バッファに、前の絵と持ち運んだ効果を残さない
             self._carry("tmp", ())
-        if key not in ("drawtarget", "blend", "focus_mode", "culling", "billboard"):
+        if key not in ("drawtarget", "blend", "focus_mode", "culling", "billboard", "antialias"):
+            # antialias は板の縁をなめらかにするか こちらの板（drawpoly）はいつも同じ描き方で、
+            # 本体の 砕け散る(シーンチェンジ) が並べたままの破片で切る所と比べて縁の差は
+            # 見えなかった（#593） 数えると 1 コマに破片の数だけ積もる
             self._report.note_missing(f'obj.setoption("{key}")')
 
     def lua_getoption(self, name: str = "", *args: Any) -> Any:
@@ -1514,9 +1621,172 @@ class ObjApi:
         points = [_as_float(value) for value in args[1:]]
         return _catmull_rom(position, points)
 
-    def lua_pixelshader(self, *args: Any) -> None:
-        del args
-        self._report.note_missing("obj.pixelshader")
+    def lua_pixelshader(
+        self,
+        name: Any = "",
+        target: Any = "",
+        resources: Any = None,
+        constants: Any = None,
+        blend: Any = "copy",
+        *rest: Any,
+    ) -> None:
+        """``obj.pixelshader(登録名, 出力先, {資源…}[, {定数…}, 合成, 標本])`` （#593）
+
+        スクリプトの頭の HLSL を GLSL へ移し（:mod:`sashimono.compat.aviutl.hlsl`）、描く側が
+        渡した関数で GPU に描かせる 出力先がフレームバッファなら、画面いっぱいの絵として
+        描画の列へ積む（こちらは画面へ直に書かず、描く順を合成に任せる作りのため）
+        標本の種類（``rest``）は捨てて、端の色を伸ばす線形補間で読む
+        """
+        del rest
+        label = str(name)
+        hlsl = self._shaders.get(label)
+        if hlsl is None:
+            # ``登録名@スクリプト名`` で別のスクリプトのシェーダを借りる形は探さない 本体の台本は
+            # 自分の頭に書いた物しか使わず、借りる形の実物を持っていない
+            self._shader_failed(f"シェーダ {label} が見つからない")
+            return
+        if self._run_shader is None:
+            self._shader_failed(self._shader_refusal)
+            return
+        try:
+            shader = _translated(hlsl, label)
+        except HlslError as exc:
+            self._shader_failed(f"HLSL を移せない: {exc}")
+            return
+        names = (
+            [str(item) for item in _table_items(resources)]
+            if _is_table(resources)
+            else ([str(resources)] if resources is not None else [])
+        )
+        images: list[np.ndarray] = []
+        for resource in names:
+            image = self._shader_resource(resource)
+            if image is None:
+                self._shader_failed(f'資源 "{resource}" を読めない')
+                return
+            images.append(image)
+        destination = _buffer_name(str(target))
+        if self._shader_target_size(destination) is None:
+            self._shader_failed(f'出力先 "{target}"')
+            return
+        if (
+            destination.startswith("cache:")
+            and destination not in self.state.buffers
+            and len(self.state.buffers) >= MAX_BUFFERS
+        ):
+            # 名前は台本が決める 毎回違う名前へ描かれると画面 1 枚ぶんずつ溜まる
+            # （:meth:`lua_copybuffer` と同じ上限） GPU に描かせる前に断る
+            self._shader_failed("バッファの数が上限を超えた")
+            return
+        mode = str(blend or "copy")
+        if mode != "copy" and not self._settle_target(destination):
+            # 重ねる先に積んだ効果を先に掛けられない 掛ける前の絵へ重ねて効果を捨てると、
+            # 積んだぼかしが黙って消える 効果は残し、描いた物は捨てて数える
+            self._shader_failed("重ねる先の効果を先に掛けられない")
+            return
+        # 大きさは重ねる先の効果を掛けた後に取る 先に取ると、大きさを広げるぼかしを積んだ
+        # 先へ古い大きさで描き、重ねるときに形が合わず下の絵を捨てる
+        size = self._shader_target_size(destination)
+        if size is None:  # pragma: no cover - 上で確かめた出力先は消えない
+            self._shader_failed(f'出力先 "{target}"')
+            return
+        numbers = _table_values(constants) if _is_table(constants) else []
+        try:
+            result = self._run_shader(shader, images, size, numbers)
+        except Exception as exc:  # 移した GLSL が通らない 描画ごと止めずに数えて残す
+            self._shader_failed(f"GLSL が通らない: {type(exc).__name__}")
+            return
+        self._put_shader_result(destination, result, mode)
+        self.shader_trace.append(SHADER_GPU)
+
+    def _shader_failed(self, reason: str) -> None:
+        """``obj.pixelshader`` を描かずに飛ばしたことを数え、呼ぶ側へ伝える印を立てる
+
+        シェーダだけで描く台本は、飛ばすと何も描かない台本と見分けが付かない シーンチェンジで
+        それを通すと区間の頭から後の場面になるので、失敗として切り替え方どおりに描き直してもらう
+        （:class:`~sashimono.engine.render.scripts.ScriptStage`） 走らせない設定・定義が無い・
+        HLSL を移せない・GLSL が通らないなど、描くはずの物を描けなかった所はどれもここを通る
+        """
+        self._report.note_missing(f"obj.pixelshader（{reason}）")
+        self.shader_refused = True
+        self.shader_trace.append(SHADER_FALLBACK)
+
+    def _settle_target(self, destination: str) -> bool:
+        """``obj.pixelshader`` の重ねる先に積んだ効果を先に掛ける 残らなければ真
+
+        重ねる（``draw`` ``add`` ``mask``）先の絵は、積んだ効果を掛けた後の物でなければ
+        ならない 資源に同じ絵を入れたときだけ掛けていて、入れないと掛ける前の絵へ重ねていた
+        """
+        if destination == "obj":
+            return self._settle_effects("obj.pixelshader")
+        if destination in self.state.buffers:
+            self._settle_buffer(destination, "obj.pixelshader")
+            return not self.state.buffer_effects.get(destination)
+        return True
+
+    def _shader_resource(self, name: str) -> np.ndarray | None:
+        """``obj.pixelshader`` の資源の絵（ストレートの RGBA） 読めなければ ``None``
+
+        積んだ効果を掛けられなければ読めない物とする 掛ける前の絵をシェーダへ渡すと、
+        出力を入れる所で効果を捨てる（:meth:`_put_shader_result`）ので、積んだぼかしが黙って消える
+        """
+        state = self.state
+        buffer = _buffer_name(name)
+        if buffer == "obj":
+            return state.image if self._settle_effects("obj.pixelshader") else None
+        if buffer == FRAMEBUFFER:
+            if state.draws:
+                # こちらは描いた物を後でまとめて合成するので、この時点の画面には後の場面しか無い
+                self._report.note_missing("obj.pixelshader（描いた後のフレームバッファを読む）")
+            return state.framebuffer() if state.framebuffer is not None else None
+        if buffer == "tmp":
+            image = self._tempbuffer()
+            return None if state.buffer_effects.get("tmp") else image
+        stored = state.buffers.get(buffer)
+        if stored is not None:
+            self._settle_buffer(buffer, "obj.pixelshader")
+            if state.buffer_effects.get(buffer):
+                return None
+            return state.buffers.get(buffer)
+        return None
+
+    def _shader_target_size(self, destination: str) -> tuple[int, int] | None:
+        """出力先の大きさ（幅, 高さ） 名前の付いたバッファがまだ無ければ画面の大きさ"""
+        state = self.state
+        if destination == FRAMEBUFFER:
+            return state.screen_w, state.screen_h
+        if destination == "obj":
+            return state.width, state.height
+        if destination == "tmp":
+            image = self._tempbuffer()
+            return image.shape[1], image.shape[0]
+        if destination.startswith("cache:") or destination in state.buffers:
+            stored = state.buffers.get(destination)
+            if stored is None:
+                return state.screen_w, state.screen_h
+            return stored.shape[1], stored.shape[0]
+        return None
+
+    def _put_shader_result(self, destination: str, result: np.ndarray, blend: str) -> None:
+        """描いた絵を出力先へ 合成は lua.txt の ``copy`` ``draw`` ``add`` ``mask``"""
+        state = self.state
+        if destination == FRAMEBUFFER:
+            if blend not in ("draw", "copy"):
+                self._report.note_missing(f'obj.pixelshader（フレームバッファへの合成 "{blend}"）')
+            if blend == "copy":
+                # 下を消して書き換える物 こちらは下の絵を消せないので重ねて描く
+                self._report.note_missing('obj.pixelshader（フレームバッファへの "copy"）')
+            state.draws.append(DrawCall(image=result))
+            return
+        current = state.image if destination == "obj" else state.buffers.get(destination)
+        merged = _shader_blend(current, result, blend, self._report)
+        if destination == "obj":
+            self._drop_effects()
+            state.image = merged
+            state.image_shared = False
+        else:
+            state.buffers[destination] = merged
+            self._carry(destination, ())
 
     def lua_computeshader(self, *args: Any) -> None:
         del args
@@ -1552,6 +1822,10 @@ MAX_BAKES = 64
 #: 焼き込まずに積んでおける効果の数の上限（:meth:`ObjApi.lua_effect`） 1 つずつ描くときの
 #: GPU のパスになる 実物の配布物が 1 度に積むのは数個（sigma の 単色化 → ぼかし など）
 MAX_STACKED_EFFECTS = 32
+
+#: ``obj.drawpoly`` の表の形のうち、四隅の数をそのまま並べた表の長さ（法線なし・あり）
+#: lua.txt の ``obj.drawpoly({table}[,alpha])`` 色を並べた形（28 と 40）はまだ描かない
+_FLAT_POLY_WIDTHS = (20, 32)
 
 #: フレームバッファ（それまでに下へ重ねた画面）のバッファ名 lua.txt の ``frm``
 FRAMEBUFFER = "frm"
@@ -1683,6 +1957,78 @@ def _table_values(value: Any) -> list[float]:
     return [_as_float(item) for item in _table_items(value)]
 
 
+def _replaces_fill(last: EffectRequest, original: str, params: dict[str, float | str]) -> bool:
+    """続けて積んだ 単色化 が、前の 単色化 を差し替えてよいか
+
+    明るさを保つ（AviUtl2 の既定）強さ 100 の 単色化 を続けて掛けると、AviUtl2 は前の色を
+    残さず後の色だけで塗る AviUtl2 に描かせて確かめた（#593 灰色の階調に 黒→赤→灰色 を
+    掛けると黒のまま 後の物だけとの差 0.00〜0.14） こちらの塗りは明るさを 0〜1 で切るので、
+    順に掛けると前の色で上がった明るさが残り、差が 3.6〜24.9 になる 差し替えないと AviUtl2 と
+    違う絵になる 強さを下げた物や明るさを保たない物は前の色が混ざるので差し替えない
+    """
+    if original != "単色化" or last.original != "単色化":
+        return False
+    return all(_full_fill(values) for values in (last.params, params))
+
+
+def _full_fill(params: dict[str, float | str]) -> bool:
+    """強さ 100 で明るさを保つ 単色化 か（渡さなかった項目は AviUtl2 の既定）"""
+    strength = params.get("強さ", 100)
+    keep = params.get("輝度を保持する", 1)
+    try:
+        return float(strength) >= 100.0 and float(keep) != 0.0
+    except ValueError:
+        return False
+
+
+def _translated(hlsl: str, entry: str) -> PixelShader:
+    """HLSL を GLSL へ 同じ本文は 1 度だけ移す"""
+    key = (hlsl, entry)
+    found = _TRANSLATED.get(key)
+    if found is None:
+        found = translate_pixel_shader(hlsl, entry)
+        if len(_TRANSLATED) >= 64:
+            _TRANSLATED.clear()
+        _TRANSLATED[key] = found
+    return found
+
+
+#: 移した GLSL（:func:`_translated`）
+_TRANSLATED: dict[tuple[str, str], PixelShader] = {}
+
+
+def _shader_blend(
+    current: np.ndarray | None, result: np.ndarray, blend: str, report: CompatibilityReport
+) -> np.ndarray:
+    """``obj.pixelshader`` の結果を出力先へ重ねる 大きさは出力先に合わせて描いてある"""
+    if current is None or current.shape != result.shape or blend == "copy":
+        if blend not in ("copy", "draw", "add", "mask"):
+            report.note_missing(f'obj.pixelshader（合成 "{blend}"）')
+        return result
+    if blend == "mask":
+        out = current.copy()
+        out[..., 3] = np.rint(
+            current[..., 3].astype(np.float32) * result[..., 3].astype(np.float32) / 255.0
+        ).astype(np.uint8)
+        return out
+    top = result.astype(np.float32) / 255.0
+    bottom = current.astype(np.float32) / 255.0
+    top_rgb = top[..., :3] * top[..., 3:4]
+    bottom_rgb = bottom[..., :3] * bottom[..., 3:4]
+    if blend == "add":
+        rgb = np.clip(top_rgb + bottom_rgb, 0.0, 1.0)
+        alpha = np.clip(top[..., 3:4] + bottom[..., 3:4], 0.0, 1.0)
+    else:
+        if blend != "draw":
+            report.note_missing(f'obj.pixelshader（合成 "{blend}"）')
+        rgb = top_rgb + bottom_rgb * (1.0 - top[..., 3:4])
+        alpha = top[..., 3:4] + bottom[..., 3:4] * (1.0 - top[..., 3:4])
+    safe = np.where(alpha > 0, alpha, 1.0)
+    out = np.concatenate([np.where(alpha > 0, rgb / safe, 0.0), alpha], axis=2)
+    merged: np.ndarray = np.rint(np.clip(out, 0.0, 1.0) * 255.0).astype(np.uint8)
+    return merged
+
+
 def _buffer_name(name: str) -> str:
     """バッファ名を揃える
 
@@ -1694,6 +2040,9 @@ def _buffer_name(name: str) -> str:
         return "obj"
     if cleaned in ("tmp", "temp", "tempbuffer"):
         return "tmp"
+    if cleaned == "framebuffer":
+        # AviUtl2 の綴り（lua.txt の ``getpixeldata`` など） ``frm`` と同じ物
+        return FRAMEBUFFER
     return cleaned
 
 

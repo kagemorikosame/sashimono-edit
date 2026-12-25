@@ -216,6 +216,19 @@ def isolated_user_folders(
 
 
 @pytest.fixture(autouse=True)
+def forget_script_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """プレビューで走らせた台本の記録（#593 の写し）を試験ごとに空にする
+
+    残すと、前の試験が同じ種類の名前で別の本文を走らせた記録と比べて、次の試験の書き出しが
+    「プレビューで確かめた後に台本が書き換わった」で断られる
+    """
+    from sashimono.compat.aviutl import snapshot
+
+    monkeypatch.setattr(snapshot, "_runs", {})
+    monkeypatch.setattr(snapshot, "_stale_runs", {})
+
+
+@pytest.fixture(autouse=True)
 def decline_matching_video(monkeypatch: pytest.MonkeyPatch) -> None:
     """「プロジェクトを動画に合わせますか」には合わせないと答える
 
