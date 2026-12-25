@@ -41,6 +41,8 @@ from sashimono.core.commands import AddClip, AddTrack, Command, RenameTrack, Set
 from sashimono.core.commands.fixed import fixed_rank, takes_picture_items, with_fixed_items
 from sashimono.core.commands.layers import places_mixed
 from sashimono.core.model import (
+    CAMERA_KIND,
+    CAMERA_LAYERS,
     GROUP_AS_ONE,
     GROUP_LAYERS,
     AnimatedValue,
@@ -71,6 +73,7 @@ from sashimono.effects.scenery import (
     WATER,
 )
 from sashimono.effects.sources import (
+    CAMERA,
     FILTER,
     GROUP,
     PREVIOUS_OBJECT,
@@ -1401,7 +1404,15 @@ def _map_object(obj: ExoObject, rate: FrameRate, log: CompatibilityReport) -> Ma
         if transform is not None:
             # 標準描画 はオブジェクトが最初から持つ欄 置くときに同じ種類を足さないよう
             # 印を付ける（:func:`sashimono.core.commands.fixed.with_fixed_items`）
-            effects.append(replace(transform.create(**placement), fixed=True))
+            # 効き方は AviUtl2 と同じ 傾ける順が Y 軸から先になる（変形の標準は X 軸が先）
+            centred: dict[str, ParamInput] = {}
+            if any(
+                placement[name].is_animated or placement[name].static != 0.0 for name in _ANCHORS
+            ):
+                centred = {"pivot_h": "center", "pivot_v": "middle", "move_to_pivot": True}
+            effects.append(
+                replace(transform.create(**placement, **centred, manner="aviutl"), fixed=True)
+            )
     # 固定の欄（配置・音量）は列の末尾へ集める AviUtl も フィルタを掛けた絵を最後に
     # 標準描画 で置き、音声再生 で鳴らす 先頭や途中に残すと、読み込んだフィルタが
     # 欄の後ろに閉じ込められ、あとで足したエフェクトと並べ替えられない
@@ -1588,21 +1599,27 @@ _PLACEMENT_DEFAULTS: dict[str, float] = {
     "scale": 100.0,
     "scale_y": 100.0,
     "rotation": 0.0,
+    "pos_z": 0.0,
+    "rotation_x": 0.0,
+    "rotation_y": 0.0,
+    "anchor_x": 0.0,
+    "anchor_y": 0.0,
+    "anchor_z": 0.0,
 }
+
+#: 描画設定の中心 X・Y・Z の欄
+_ANCHORS = ("anchor_x", "anchor_y", "anchor_z")
 
 
 def _placement(
     entry: ExoEntry, points: tuple[int, ...], log: CompatibilityReport
 ) -> dict[str, AnimatedValue]:
-    """描画設定（位置・拡大・回転）を変形エフェクトのパラメータへ
+    """描画設定（位置・奥行き・拡大・回転）を変形エフェクトのパラメータへ
 
-    AviUtl2 は軸ごとに分けて持つ 回転として使えるのは Z 軸だけで、
-    X/Y 軸の回転は板を傾ける立体的な変形なのでここでは写せない
+    AviUtl2 は回転を軸ごとに分けて持つ Z 軸は平面の回転、X 軸と Y 軸は板を傾ける回転
+    Z（奥行き）は奥が正で、カメラ制御が無くても画面の中央へ向かって縮む（AviUtl2 で
+    Z 1024 の 200 画素の四角が 100 画素だった #592） カメラ制御の中では 3D の位置になる
     """
-    for axis in ("X軸回転", "Y軸回転"):
-        motion = entry.motion(axis)
-        if motion is not None and (motion.first != 0.0 or motion.moves):
-            log.note_missing(f"描画設定: {axis}")
 
     rate = animated_value(
         entry.params.get("拡大率"), points=points, log=log, label="描画設定の拡大率", default=100.0
@@ -1632,6 +1649,18 @@ def _placement(
         "scale": scale,
         "scale_y": scale_y,
         "rotation": _drawn(entry, "Z軸回転", points, log, label="描画設定の回転"),
+        "pos_z": _drawn(entry, "Z", points, log),
+        # 中心 は回転と拡大の中心を絵の中央からずらし、その点を X・Y・Z の位置へ置く
+        # （AviUtl2 で 中心X 50 の四角が回さなくても 50 画素左へ寄った） 変形の
+        # 「中心を絵の中央の位置へ寄せる」と同じ置き方 Y は下向き正なので返す
+        "anchor_x": _drawn(entry, "中心X", points, log),
+        "anchor_y": _drawn(entry, "中心Y", points, log, convert=lambda value: -value),
+        "anchor_z": _drawn(entry, "中心Z", points, log),
+        # AviUtl2 の X軸回転 と Y軸回転 は、変形の X 軸回転・Y 軸回転と傾く向きが逆
+        # （Y は正で右端が手前へ来た X 字に交わる 2 枚の前後と、傾けた四角の台形の
+        # 向きで確かめた） 符号を返して写す
+        "rotation_x": _drawn(entry, "X軸回転", points, log, convert=lambda value: -value),
+        "rotation_y": _drawn(entry, "Y軸回転", points, log, convert=lambda value: -value),
     }
 
 
@@ -1664,12 +1693,17 @@ def _drawn(
     label: str | None = None,
     convert: Callable[[float], float] | None = None,
     default: float = 0.0,
+    groups: tuple[tuple[tuple[str, ...], ...], ...] = _DRAW_GROUPS,
+    angular_group: int | None = _ANGULAR_GROUP,
+    label_of: Callable[[tuple[str, ...]], str] = _drawn_label,
 ) -> AnimatedValue:
     """描画設定の 1 項目を、組の相手の行も添えて読む
 
     描画設定の項目は、どれもここを通して読む 組を添えずに :func:`animated_value` を呼ぶと、
     回転 と (回転) の付く移動方法が組の何番目か分からず、1 つ目の決まりで動く（回転 の Z が
     0 から 300 へ動いて縮んだ AviUtl2 は Z を始めの値のまま動かさない #606 の m7rt03）
+    描画設定のほかに同じ組を持つ物（カメラ制御の位置と目標）は ``groups`` に組を、
+    ``label_of`` に出力の名前の決め方を渡す ``angular_group`` は角度として描く組の番号
     """
 
     def raw(names: tuple[str, ...]) -> str | None:
@@ -1682,7 +1716,7 @@ def _drawn(
                 return found
         return present[0] if present else None
 
-    for number, group in enumerate(_DRAW_GROUPS):
+    for number, group in enumerate(groups):
         for axis, names in enumerate(group):
             if key in names:
                 lines = tuple(raw(each) for each in group)
@@ -1695,8 +1729,8 @@ def _drawn(
                     default=default,
                     group=lines,
                     axis=axis,
-                    angular=number == _ANGULAR_GROUP,
-                    labels=tuple(_drawn_label(each) for each in group),
+                    angular=number == angular_group,
+                    labels=tuple(label_of(each) for each in group),
                 )
     return animated_value(
         entry.params.get(key),
@@ -1989,6 +2023,8 @@ def _content(
         return empty_object(), "", entry.name
     if entry.name == _SCENE_CHANGE or _is_scene_change_item(entry.name):
         return _scene_change(entry, log), "", _SCENE_CHANGE
+    if entry.name == _CAMERA:
+        return _camera(entry, points, log), "", CAMERA_KIND
     if entry.name == "フレームバッファ":
         # それまでに重ねた画面を素材にする（YMM4 の FrameBufferItem と同じ写し先）
         # AviUtl2 に下のレイヤーの白い四角を拡大率 50 で写させると、元の四角の上に半分の
@@ -2059,6 +2095,88 @@ def _content(
     else:
         log.note_missing(f"未対応の中身: {entry.name}")
     return None, "", entry.name
+
+
+#: AviUtl2 のカメラ制御（#592）
+_CAMERA = "カメラ制御"
+#: カメラ制御の組 位置と目標は .aup2 で Group の行に区切られた X Y Z の組
+_CAMERA_GROUPS: tuple[tuple[tuple[str, ...], ...], ...] = (
+    (("X",), ("Y",), ("Z",)),
+    (("目標X",), ("目標Y",), ("目標Z",)),
+)
+
+
+def _camera(entry: ExoEntry, points: tuple[int, ...], log: CompatibilityReport) -> GeneratedSource:
+    """カメラ制御をカメラ制御のクリップへ
+
+    位置と目標の Y は AviUtl2 が下向き正なので符号を返す 視野角 0 は既定の遠近
+    （AviUtl2 に描かせて、視野角 30・60・90・120 が画面の高さに対する縦の角度だった）
+    同じ奥行きの 2 枚は AviUtl2 と同じく半分ずつ混ぜる（効き方 Sashimono の標準は後の物が前）
+    """
+
+    def value(key: str, label: str, *, flip: bool = False, default: float = 0.0) -> AnimatedValue:
+        # 位置と目標は描画設定と同じ X Y Z の組として読む AviUtl2 に 回転 と 直線移動(回転) を
+        # 掛けた見本を描かせ、組の相手の行を使う動きと画素まで重なった（.work/aviutl-592/probe10
+        # 回転 の Z は始めの値のまま動かず、組にしないと差が 138 だった） 組の無い項目
+        # （傾き・視野角など）は組に当たらないので、そのまま 1 行で読む
+        return _drawn(
+            entry,
+            key,
+            points,
+            log,
+            label=f"カメラ制御の{label}",
+            default=default,
+            convert=(lambda number: -number) if flip else None,
+            groups=_CAMERA_GROUPS,
+            angular_group=None,
+            label_of=lambda names: f"カメラ制御の{names[0]}",
+        )
+
+    params: dict[str, ParamValue] = {
+        CAMERA_LAYERS: _camera_layers(entry, log),
+        "pos_x": value("X", "X"),
+        "pos_y": value("Y", "Y", flip=True),
+        "pos_z": value("Z", "Z", default=-1024.0),
+        "target_x": value("目標X", "目標X"),
+        "target_y": value("目標Y", "目標Y", flip=True),
+        "target_z": value("目標Z", "目標Z"),
+        "roll": value("傾き", "傾き"),
+        "fov": value("視野角", "視野角"),
+        "manner": "aviutl",
+    }
+    handled = {
+        "対象レイヤー数",
+        "X",
+        "Y",
+        "Z",
+        "目標X",
+        "目標Y",
+        "目標Z",
+        "傾き",
+        "視野角",
+    }
+    # 目標レイヤー・焦点レイヤー・深度ぼけは写さない 処理済みに入れず _note_dropped へ渡す
+    # （生の値が動かない 0 の物だけを _is_off が外す） 読んだ数で 0 かを見ると、0 から始まる
+    # 参照式や読めない値（読めないと 0 になる）まで写せたことになり、記録から消える
+    _note_dropped(entry, handled, log)
+    source = CAMERA.create()
+    return GeneratedSource(kind=CAMERA_KIND, params={**source.params, **params})
+
+
+def _camera_layers(entry: ExoEntry, log: CompatibilityReport) -> int:
+    """カメラ制御の対象レイヤー数 無い・空なら 0（手前の全部）
+
+    数として読めない値も 0 にするが、記録に残す 0 は手前の全部を撮る値なので、黙って 0 に
+    すると、限った範囲の外の物までカメラで撮った絵になったことに気付けない
+    """
+    raw = entry.params.get("対象レイヤー数", "").strip()
+    if not raw:
+        return 0
+    number = _as_number(raw)
+    if number is None:
+        log.note_missing("AviUtl の数として読めない値: カメラ制御の対象レイヤー数")
+        return 0
+    return max(0, int(number))
 
 
 def _target_layers(entry: ExoEntry, log: CompatibilityReport) -> int:

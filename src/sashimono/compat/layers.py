@@ -51,11 +51,16 @@ def crowded(existing: Sequence[Track], spans: Spans | None) -> bool:
 
 
 def in_front(layers: Iterable[int], make: Callable[[int], Track]) -> dict[int, Track]:
-    """使う番号の分だけ新しいトラックを作り、番号の小さい順に末尾（手前）へ並べる
+    """使う番号の一番小さい物から一番大きい物まで新しいトラックを作り、末尾（手前）へ並べる
 
-    間の空いた番号は詰める 一番手前へ足すので、詰めても上下の並びは変わらない
+    間の空いた番号も空のトラックにして残す（空いた所へ置いたときと同じ間隔） グループ制御と
+    カメラ制御は受け持つ物を手前のレイヤーの本数で数えるので、詰めると、対象 1 のカメラの
+    1 つ空けた先の文字がカメラの隣へ来て撮られる 一番小さい番号より奥は数えに入らないので作らない
     """
-    return {layer: make(layer) for layer in sorted(set(layers))}
+    used = sorted(set(layers))
+    if not used:
+        return {}
+    return {layer: make(layer) for layer in range(used[0], used[-1] + 1)}
 
 
 def layer_tracks(

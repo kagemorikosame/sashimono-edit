@@ -30,6 +30,8 @@ from sashimono.core.model.stroke import Stroke
 from sashimono.core.timebase import FrameRate
 
 __all__ = [
+    "CAMERA_KIND",
+    "CAMERA_LAYERS",
     "FILTER_KIND",
     "GROUP_AS_ONE",
     "GROUP_KIND",
@@ -41,6 +43,9 @@ __all__ = [
     "Timeline",
     "Track",
     "TrackKind",
+    "camera_layers",
+    "camera_reaches",
+    "controlling_camera",
     "controlling_groups",
     "default_track_name",
     "draws_picture",
@@ -92,6 +97,19 @@ GROUP_LAYERS = "layers"
 #: 1 枚に重ねてから、グループの配置・不透明度・エフェクトを掛ける（重なった半透明が透けない）
 #: 偽（既定）なら 1 本ずつに掛ける
 GROUP_AS_ONE = "as_one"
+
+#: 下のレイヤーのオブジェクトを 3D の空間へ置き、カメラから見た絵にまとめる生成オブジェクトの
+#: 種類（AviUtl2 のカメラ制御 #592） 自分では何も描かず、置いたトラックより手前（並びの後ろ）の
+#: :data:`CAMERA_LAYERS` 本のトラックの絵を 1 枚ずつ板にして、変形の位置・回転・奥行きで
+#: 3D に置き、奥行きで前後を決めて描く 描き方は :mod:`sashimono.engine.render.camera`
+#:
+#: 受け持つ範囲の決まりはグループ制御と同じ（空のトラックも数える AviUtl2 で測った）
+#: 違うのは、手前にもう 1 つカメラ制御があると、そこから先はそちらが受け持つ所
+#: （AviUtl2 で 2 つ重ねると、下のカメラ制御の物は上のカメラの絵に入らなかった）
+CAMERA_KIND = "camera_control"
+
+#: カメラ制御の「対象レイヤー数」の項目の名前 0 なら手前のすべて
+CAMERA_LAYERS = "layers"
 
 
 @dataclass(frozen=True, slots=True)
@@ -305,6 +323,20 @@ class Clip:
     def is_group(self) -> bool:
         """下のレイヤーのオブジェクトを動かすグループ制御か（:data:`GROUP_KIND`）"""
         return self.source is not None and self.source.kind == GROUP_KIND
+
+    @property
+    def is_camera(self) -> bool:
+        """下のレイヤーのオブジェクトを 3D に置いて撮るカメラ制御か（:data:`CAMERA_KIND`）"""
+        return self.source is not None and self.source.kind == CAMERA_KIND
+
+    @property
+    def controls_others(self) -> bool:
+        """自分の絵を持たず、下のレイヤーの物を受け持つ制御か（グループ制御とカメラ制御）
+
+        枠・合成モード・切り抜き・塗りの色など「自分の絵」を前提にする所は、
+        どちらも同じく外す 片方だけ外すと、カメラ制御に効かない欄が並ぶ
+        """
+        return self.is_group or self.is_camera
 
     def contains(self, frame: int) -> bool:
         return self.timeline_start <= frame < self.timeline_end
@@ -647,6 +679,67 @@ def controlling_groups(
         if reach == 0 or position - index <= reach:
             found.append((track, clip))
     return found
+
+
+def camera_layers(clip: Clip) -> int:
+    """カメラ制御が受け持つトラックの本数 0 なら手前のすべて
+
+    既定は AviUtl2 のカメラ制御と同じ 0 壊れた値も 0 より小さくしない
+    """
+    value = clip.source.params.get(CAMERA_LAYERS) if clip.source is not None else None
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return 0
+    return max(0, int(value))
+
+
+def controlling_camera(
+    tracks: Sequence[Track],
+    track_id: TrackId,
+    frame: int,
+    *,
+    drawn: Collection[TrackId] | None = None,
+) -> tuple[Track, Clip] | None:
+    """``track_id`` のトラックの ``frame`` の絵を撮るカメラ制御 無ければ ``None``
+
+    ``tracks`` は :func:`controlling_groups` と同じ並び（描かない物も含む）
+    近い物から探し、最初に見つかったカメラ制御だけを見る 届かなければ、その奥の
+    カメラ制御も見ない 手前のカメラ制御が範囲を切るので、奥のカメラは越えて届かない
+
+    ``drawn`` を渡すと、その中のトラックのカメラ制御だけを候補にする（描く物 ミュートや
+    ソロで外れた物を除く） 本数は ``tracks`` の並びのまま数える 描かないカメラを選ぶと、
+    その奥の描くカメラも撮らず、絵が平らなまま出る
+    """
+    position = next((index for index, track in enumerate(tracks) if track.id == track_id), None)
+    if position is None:
+        return None
+    for index in range(position - 1, -1, -1):
+        track = tracks[index]
+        clip = track.clip_at(frame)
+        if clip is None or not clip.enabled or not clip.is_camera:
+            continue
+        if drawn is not None and track.id not in drawn:
+            continue
+        reach = camera_layers(clip)
+        if reach == 0 or position - index <= reach:
+            return track, clip
+        return None
+    return None
+
+
+def camera_reaches(
+    tracks: Sequence[Track],
+    camera_track: TrackId,
+    frame: int,
+    track_id: TrackId,
+    *,
+    drawn: Collection[TrackId] | None = None,
+) -> bool:
+    """``camera_track`` に置いたカメラ制御が、``frame`` で ``track_id`` のトラックを撮るか
+
+    ``drawn`` は :func:`controlling_camera` と同じ
+    """
+    found = controlling_camera(tracks, track_id, frame, drawn=drawn)
+    return found is not None and found[0].id == camera_track
 
 
 def heard_stream(track: Track, clip: Clip) -> int | None:

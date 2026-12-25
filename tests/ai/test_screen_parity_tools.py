@@ -38,7 +38,7 @@ from sashimono.core.model import (
 from sashimono.core.projection import source_seconds_at
 from sashimono.effects import registry
 from sashimono.effects.scenery import SNOW, drawing_kind
-from sashimono.effects.sources import GROUP, TEXT, TRANSITION
+from sashimono.effects.sources import CAMERA, GROUP, TEXT, TRANSITION
 from tests.ai.conftest import FakeHost
 from tests.ai.test_operations import run
 
@@ -266,7 +266,12 @@ class TestWorkArea:
 
 class TestPlacingFilters:
     @pytest.mark.parametrize(
-        ("tool", "kind"), [("add_filter", FILTER_KIND), ("add_group_control", GROUP.kind)]
+        ("tool", "kind"),
+        [
+            ("add_filter", FILTER_KIND),
+            ("add_group_control", GROUP.kind),
+            ("add_camera_control", CAMERA.kind),
+        ],
     )
     def test_it_is_placed_at_the_playhead_and_selected(
         self, host: FakeHost, tool: str, kind: str

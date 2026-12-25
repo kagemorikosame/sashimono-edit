@@ -78,6 +78,7 @@ FORMAT_NAME = "sashimono-preset"
 #: 版 5 でカラーキー・極座標・レンズブラーの効き方（#599 #601）と、極座標の拡大率と回転、
 #: モーションブラー（#603）を足した 版 4 を読む本体もこれらの欄と種類を知らずに捨て、前の
 #: 描き方で黙って当てる 同じ版 4 のまま書くと、その本体は断らずに読んでしまう
+#: 同じ版 5 でカメラ制御と、変形の Z・中心 Z・AviUtl2 と同じ傾ける順（#592）も足した
 #: 同じ版 5 で風景の生成物・周辺ボケ光量と、部分フィルタの縦の境目のぼかし（#595）も足した
 #: 版 4 を読む本体は、風景を描かず、周辺ボケ光量を掛けず、縦のぼかしを横と同じ幅で黙って当てる
 #: 使った物だけ版 5 で書き、ほかは今までの版のまま（作品の版 12 と同じ物）
@@ -125,7 +126,7 @@ def clip_values_for(clip: Clip, *, picture: bool) -> frozenset[str]:
     """
     if not picture or (clip.source is not None and clip.source.kind == _TRANSITION):
         return frozenset()
-    if clip.is_filter or clip.is_group:
+    if clip.is_filter or clip.controls_others:
         return frozenset({"opacity"})
     return frozenset({"opacity", "blend_mode", "clip_to_below"})
 
@@ -414,7 +415,8 @@ def _takes_effect(effect: Effect, name: str) -> bool:
 #: 版 5 で足したエフェクトと生成物の種類（版 4 の :data:`_NEW_KINDS` とは段が違う）
 #: 風景の生成物と周辺ボケ光量（#595）は作品の版 12 と同じ表
 #: （:data:`~sashimono.core.io.serialize.NEWER_KINDS`）から取る 別々に持つと、片方だけ足して、
-#: プリセットか作品の一方が前の版へ黙って届く
+#: プリセットか作品の一方が前の版へ黙って届く カメラ制御（#592）も同じ表から入る 0.2.9 は
+#: カメラを知らず、受け持つ物を撮らずに平らなまま当てる
 _NEWER_KINDS: frozenset[str] = frozenset({"motion_blur", *NEWER_KINDS})
 
 #: 版 5 で既知の種類に足した、標準でない効き方の名前
@@ -427,6 +429,10 @@ _NEW_MANNERS: dict[str, frozenset[str]] = {
     "color_key": frozenset({"aviutl"}),
     "polar": frozenset({"aviutl"}),
     "lens_blur": frozenset({"aviutl"}),
+    # 傾ける順を Y 軸から先にする（#592） 0.2.9 は欄を知らず X 軸から先に傾けて黙って違う絵にする
+    # 段は 0.2.9 が読めない一番低い物を守るためにあり、作りかけの 0.2.10 どうしは分けない
+    # ので、main にある一番新しい段（版 5）へ足す
+    "transform": frozenset({"aviutl"}),
     **NEWER_MANNERS,
 }
 
@@ -435,6 +441,8 @@ _NEW_MANNERS: dict[str, frozenset[str]] = {
 #: （:data:`~sashimono.core.io.serialize.NEWER_FIELDS`）から取る
 _NEW_VALUES: dict[str, dict[str, float]] = {
     "polar": {"zoom": 100.0, "rotation": 0.0},
+    # 変形の Z と中心 Z（#592） 0.2.9 の変形は欄を持たず、奥へ置いた絵を画面の面に描く
+    "transform": {"pos_z": 0.0, "anchor_z": 0.0},
     **NEWER_FIELDS,
 }
 

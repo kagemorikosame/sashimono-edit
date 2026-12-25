@@ -961,6 +961,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/operations/add_camera_control": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * add_camera_control
+         * @description カメラ制御を置く 手前の対象レイヤー数ぶんのトラックの物を 1 枚ずつ板にして 3D に置き、カメラから撮った絵にまとめる 板の位置・奥行き・回転は各クリップの変形の pos_x・pos_y・pos_z・rotation・rotation_x・rotation_y、カメラの位置・目標・傾き・視野角はこのクリップの欄（値は set_param で変える） 置いた物が選ばれる
+         */
+        post: operations["add_camera_control"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/operations/add_scenery": {
         parameters: {
             query?: never;
@@ -7185,6 +7205,118 @@ export interface operations {
         };
     };
     add_group_control: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @description 置く位置 省略すると再生ヘッド */
+                    at_frame?: number;
+                    /** @description 長さ（フレーム、既定 150） */
+                    duration?: number;
+                    /** @description 置きたいトラック（右クリックした所） 塞がっていればいつもの決まりで選ぶ */
+                    track_id?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationResult"];
+                };
+            };
+            /** @description 合言葉が無いか違う */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 127.0.0.1 以外・Host か Origin が違う */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 知らない操作 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が大きすぎる */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が JSON でない */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 引数の形がスキーマに合わない */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    add_camera_control: {
         parameters: {
             query?: never;
             header?: never;

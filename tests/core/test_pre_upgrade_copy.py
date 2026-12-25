@@ -28,7 +28,7 @@ from sashimono.core.io.atomic import (
     expect_now,
 )
 from sashimono.core.io.folder_pin import pin_folder
-from sashimono.core.io.pre_upgrade import keep_pre_upgrade_of_approved
+from sashimono.core.io.pre_upgrade import keep_pre_upgrade_of_approved, snapshot_of
 from sashimono.core.io.serialize import (
     FORMAT_VERSION,
     NEWEST_FORMAT_VERSION,
@@ -358,6 +358,27 @@ class TestTheVersionBeingWritten:
             with pytest.raises(TargetChangedError):
                 save_project(Project.create(), link, expect=expect, make_parents=False)
         assert link.is_symlink()
+
+    def test_the_backup_of_a_link_to_nothing_is_not_a_changed_target(self, tmp_path: Path) -> None:
+        """許した時も今も行き先の無いリンクは、世代の控えを取る時も行き先が無いだけと扱う
+
+        行き先が変わった扱い（TargetChangedError）にすると、控えを取る設定の時だけ、行き先の
+        無いリンクへの手の保存が止まる 許した後に行き先が現れた時は今までどおり断る（#650 の
+        CodeRabbit）
+        """
+        link = tmp_path / "作品.sme"
+        try:
+            link.symlink_to(tmp_path / "本物.sme")
+        except OSError:
+            pytest.skip("この機械ではリンクを作れない")
+        expect = expect_now(link)
+        with pin_folder(tmp_path.resolve()):
+            assert keep_pre_upgrade_of_approved(link, expect, writing=NEWEST_FORMAT_VERSION) is None
+        with pytest.raises(FileNotFoundError):
+            snapshot_of(link, expect, tmp_path / "控え.sme")
+        _written(tmp_path / "本物.sme", FORMAT_VERSION - 1)
+        with pytest.raises(TargetChangedError):
+            snapshot_of(link, expect, tmp_path / "控え.sme")
 
     def test_the_narrowing_is_decided_on_the_target_that_is_copied(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -2000,3 +2021,67 @@ class TestCheckingTheFormat:
         path = tmp_path / "作品.sme"
         path.write_text("JSON ではない", encoding="utf-8")
         assert checked_older_format(path) is False
+
+
+class TestTheCopyOfAnApprovedSave:
+    """写しの置き方と、置く前に照らす物（#646 #652 と同じ名前と振る舞い #650 の 7 回目）"""
+
+    def _linked_current(self, tmp_path: Path) -> tuple[Path, Path]:
+        real = tmp_path / "本物.sme"
+        _written(real, FORMAT_VERSION)
+        link = tmp_path / "作品.sme"
+        try:
+            link.symlink_to(real)
+        except OSError:
+            pytest.skip("この機械ではリンクを作れない")
+        return real, link
+
+    def test_a_link_target_written_while_copying_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """版を確かめた後、写す間にリンクの指す先が書き換えられたら、写しを受け取らずに断る
+
+        写す所へ確かめた時の身元を渡さないと、前後の混じった中身を前の版で開ける写しとして
+        受け取る（#650 の CodeRabbit の 7 回目の指摘）
+        """
+        real, link = self._linked_current(tmp_path)
+        _written(real, FORMAT_VERSION - 1)
+        original = copy_out_of_folder
+
+        def written_meanwhile(source: Path, destination: Path, **options: Any) -> CopiedOut:
+            real.write_text(
+                json.dumps({"format": "sashimono-project", "version": 1, "marker": "写す間に"}),
+                encoding="utf-8",
+            )
+            return original(source, destination, **options)
+
+        monkeypatch.setattr(pre_upgrade, "copy_out_of_folder", written_meanwhile)
+        with pin_folder(tmp_path.resolve()), pytest.raises(TargetChangedError):
+            keep_pre_upgrade_of_approved(link, expect_now(link), writing=NEWEST_FORMAT_VERSION)
+        assert not (tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}").exists()
+
+    def test_a_link_into_another_folder_is_saved_when_no_copy_is_needed(
+        self, tmp_path: Path
+    ) -> None:
+        """別のフォルダを指すリンクでも、版を上げない（写しが要らない）保存は断らない
+
+        読める人を絞れないのは写しを作る時の話 写しの要否を決める前に断ると、Windows で版 11 の
+        リンクを 11 のまま保存できない（#650 の CodeRabbit の 7 回目の講評）
+        """
+        elsewhere = tmp_path / "別の所"
+        elsewhere.mkdir()
+        real = elsewhere / "本物.sme"
+        _written(real, FORMAT_VERSION)
+        here = tmp_path / "ここ"
+        here.mkdir()
+        link = here / "作品.sme"
+        try:
+            link.symlink_to(real)
+        except OSError:
+            pytest.skip("この機械ではリンクを作れない")
+        expect = expect_now(link)
+        with pin_folder(here.resolve()):
+            assert keep_pre_upgrade_of_approved(link, expect) is None
+            save_project(Project.create(), link, expect=expect, make_parents=False)
+        assert not link.is_symlink()
+        assert real.read_text(encoding="utf-8")

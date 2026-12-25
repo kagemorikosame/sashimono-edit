@@ -228,6 +228,17 @@ class TestTheOutlineIsWhereThePictureIs:
         for point in _inset(outline, 3.0):
             assert _lit(image, point)
 
+    def test_a_picture_brought_forward_by_its_centre_z(
+        self, gl_context: OffscreenGLContext, picture: MediaItem
+    ) -> None:
+        # 中心を寄せると中心 Z だけ手前に置かれて大きく描かれる 位置の Z だけを見ると、
+        # 2 倍に描いた絵に元の大きさの枠が出て、近い形の印も付かない
+        clip = _picture_clip(picture, anchor_z=512, move_to_pivot=True)
+        image, outline = _outline_of(_project(clip, picture), gl_context)
+        _assert_matches(image, outline)
+        left, top, right, bottom = _bounds(outline)
+        assert (right - left, bottom - top) == pytest.approx((128.0, 64.0))
+
     def test_a_lighter_preview(self, gl_context: OffscreenGLContext, picture: MediaItem) -> None:
         # 画質を落としたプレビューでは合成が小さい 枠もその画素で数える
         clip = _picture_clip(picture, pos_x=10, scale=200)

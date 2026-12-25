@@ -471,6 +471,7 @@ from sashimono.effects.emphasis import EmphasisRequest, emphasis_commands, empha
 from sashimono.effects.scenery import SCENERY
 from sashimono.effects.seams import seam_transition
 from sashimono.effects.sources import (
+    CAMERA,
     GROUP,
     SHAPE,
     TEXT,
@@ -10130,6 +10131,19 @@ def _add_group_control(host: EditorHost, arguments: dict[str, Any]) -> object:
     return {"clip_id": str(placed) if placed is not None else None, "at_frame": at_frame}
 
 
+def _add_camera_control(host: EditorHost, arguments: dict[str, Any]) -> object:
+    """カメラ制御を置く 手前の対象レイヤー数ぶんのトラックの物を 3D に置いて撮る（#592）"""
+    at_frame, duration, track_id = _place_spot(host, arguments)
+    commands = insert_generated(
+        _project(host), CAMERA.create(), at_frame=at_frame, duration=duration, track_id=track_id
+    )
+    host.apply_commands(commands, tr_later("カメラ制御を追加"))
+    placed = _placed_clip(host, commands)
+    if placed is not None:
+        host.select_clip(placed)
+    return {"clip_id": str(placed) if placed is not None else None, "at_frame": at_frame}
+
+
 def _add_scenery(host: EditorHost, arguments: dict[str, Any]) -> object:
     """風景の生成物（雪・雨・雲など #595）を置く 右クリックの〔追加〕→〔風景〕と同じ"""
     kind = str(arguments.get("kind") or "")
@@ -14450,6 +14464,27 @@ OPERATIONS: tuple[Operation, ...] = (
             }
         ),
         handler=_add_group_control,
+        sends=_STRUCTURE,
+        writes=True,
+    ),
+    Operation(
+        name="add_camera_control",
+        description=(
+            "カメラ制御を置く 手前の対象レイヤー数ぶんのトラックの物を 1 枚ずつ板にして 3D に置き、"
+            "カメラから撮った絵にまとめる 板の位置・奥行き・回転は各クリップの変形の pos_x・pos_y・"
+            "pos_z・rotation・rotation_x・rotation_y、カメラの位置・目標・傾き・視野角はこのクリップの"
+            "欄（値は set_param で変える） 置いた物が選ばれる"
+        ),
+        schema=_schema(
+            {
+                "at_frame": _integer("置く位置 省略すると再生ヘッド"),
+                "duration": _integer("長さ（フレーム、既定 150）"),
+                "track_id": _string(
+                    "置きたいトラック（右クリックした所） 塞がっていればいつもの決まりで選ぶ"
+                ),
+            }
+        ),
+        handler=_add_camera_control,
         sends=_STRUCTURE,
         writes=True,
     ),

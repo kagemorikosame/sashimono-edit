@@ -1051,6 +1051,16 @@ class PreferencesDialog(QDialog):
             )
         )
         form.addRow(self._preview_handles)
+        self._camera_handles = QCheckBox(tr("プレビューのドラッグでカメラ制御を回す・寄せる"), self)
+        self._camera_handles.setChecked(preferences.camera_handles)
+        self._camera_handles.setToolTip(
+            tr(
+                "カメラ制御を選んでいる間、プレビューを左右・上下にドラッグすると目標の周りを回り、"
+                "Shift を押しながら上下にドラッグすると目標へ寄る・離れる "
+                "その間はプレビューを押して別のクリップを選べないので、タイムラインで選ぶ"
+            )
+        )
+        form.addRow(self._camera_handles)
         self._keyframe_drag = QComboBox(self)
         for value, text in KEYFRAME_DRAG_CHOICES:
             self._keyframe_drag.addItem(tr(text), value)
@@ -1058,8 +1068,11 @@ class PreferencesDialog(QDialog):
             max(0, self._keyframe_drag.findData(preferences.keyframe_drag))
         )
         form.addRow(tr("キーフレームのある値を動かしたとき"), self._keyframe_drag)
-        self._preview_handles.toggled.connect(self._keyframe_drag.setEnabled)
-        self._keyframe_drag.setEnabled(preferences.preview_handles)
+        # 外枠の取っ手とカメラのドラッグは同じ方針で値を書く どちらか一方でも使うなら選べる
+        # ようにする 外枠だけで決めると、カメラだけを使う人が方針を変えられない
+        self._preview_handles.toggled.connect(self._update_keyframe_drag)
+        self._camera_handles.toggled.connect(self._update_keyframe_drag)
+        self._update_keyframe_drag()
 
         self._value_lines = QCheckBox(tr("タイムラインのクリップに不透明度・音量の線を出す"), self)
         self._value_lines.setChecked(preferences.value_lines)
@@ -2419,6 +2432,12 @@ class PreferencesDialog(QDialog):
                 return
         self.http_api_token.setText(new_api_token())
 
+    def _update_keyframe_drag(self) -> None:
+        """キーフレームの方針の欄は、外枠の取っ手かカメラのドラッグのどちらかを使うときに選べる"""
+        self._keyframe_drag.setEnabled(
+            self._preview_handles.isChecked() or self._camera_handles.isChecked()
+        )
+
     def preferences(self) -> Preferences:
         """画面で選ばれた設定
 
@@ -2472,6 +2491,7 @@ class PreferencesDialog(QDialog):
             match_video=str(self._match_video.currentData()),
             dock_tabs=str(self._dock_tabs.currentData()),
             preview_handles=self._preview_handles.isChecked(),
+            camera_handles=self._camera_handles.isChecked(),
             preview_fill=str(self._preview_fill.currentData()),
             preview_margin=str(self._preview_margin.currentData()),
             keyframe_drag=str(self._keyframe_drag.currentData()),

@@ -508,3 +508,34 @@ def test_the_placed_position_is_kept_on_layers(files: dict[str, Path]) -> None:
     ]
     project = put(objects, project_of(LayerMode.MIXED), at_frame=7)
     assert only_clip(layers(project)[0]).timeline_start == 7
+
+
+def test_a_composite_group_past_the_limit_is_left_out_and_counted() -> None:
+    # 合成するグループは中身をまとめてから置き場を決めるので、1 つずつの物を読む所の上限を
+    # 通らない 先に除かないと、上限の外のグループがまとめたシーンを遠い番号へ置こうとする
+    from sashimono.compat.aviutl.exo import LAYER_LIMIT
+
+    report = CompatibilityReport()
+    group = ymm4_item("GroupItem", Layer=LAYER_LIMIT, Length=60, GroupRange=1, IsComposite=True)
+    objects = map_template(
+        [text_item(Layer=0), group, text_item(Layer=LAYER_LIMIT + 1, Text="遠い")],
+        report=report,
+    )
+    assert len(objects) == 1
+    assert objects[0].children == ()
+    assert any("レイヤーの番号が大きすぎる" in line for line in report.missing)
+
+
+def test_a_layer_past_the_limit_is_left_out_and_counted() -> None:
+    # 置く側は番号の数だけトラックを作る 上限が無いと Layer=999999999 の 1 つで 10 億本の
+    # トラックを作ろうとして止まる AviUtl の読み込みと同じ上限で、その物だけを読まずに数える
+    from sashimono.compat.aviutl.exo import LAYER_LIMIT
+
+    report = CompatibilityReport()
+    objects = map_template(
+        [text_item(Layer=0), text_item(Layer=LAYER_LIMIT, Text="遠い")], report=report
+    )
+    assert len(objects) == 1
+    assert any("レイヤーの番号が大きすぎる" in line for line in report.missing)
+    project = put(objects, project_of(LayerMode.MIXED))
+    assert len(layers(project)) == 1

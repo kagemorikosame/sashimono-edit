@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -378,6 +379,31 @@ class TestTheBackups:
             added = set(after) - set(refused_left)
             assert len(added) == 1
             assert set(after) == {before[1], refused_left[-1], *added}
+        finally:
+            created.close()
+
+    def test_a_scratch_folder_that_cannot_be_made_does_not_stop_the_save(
+        self, qt_application: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 控えのための使い捨ての所を作れないだけで、保存先も控えの置き場も使えるのに本体を
+        # 保存できなかった 控えの失敗として知らせ、本体は置く（#650 の CodeRabbit の講評）
+        del qt_application
+        root = tmp_path / "退避" / STATE_SUBFOLDER
+        created = _window(Preferences(state_folder=_setting(root), backup_generations=2))
+        try:
+            created._path = tmp_path / "本編.sme"
+            created.execute(RenameProject("1 回目"))
+            assert created.save_project()
+
+            def no_scratch(*_args: object, **_options: object) -> object:
+                raise PermissionError("使い捨ての所を作れない")
+
+            created.execute(RenameProject("2 回目"))
+            with monkeypatch.context() as patched:
+                patched.setattr(tempfile, "TemporaryDirectory", no_scratch)
+                assert created.save_project()
+            assert "2 回目" in created._path.read_text(encoding="utf-8")
+            assert "バックアップは作れなかった" in created.statusBar().currentMessage()
         finally:
             created.close()
 

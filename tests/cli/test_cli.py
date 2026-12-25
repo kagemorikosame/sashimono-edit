@@ -67,6 +67,14 @@ def gap(media_dir: Path) -> Path:
     return make_silent_gap(media_dir, "cli_gap.wav")
 
 
+def _link_or_skip(link: Path, target: str) -> None:
+    """``link`` を ``target`` へのシンボリックリンクにする 作れない所（Windows の権限）では飛ばす"""
+    try:
+        link.symlink_to(target)
+    except OSError as exc:
+        pytest.skip(f"シンボリックリンクを作れない: {exc}")
+
+
 @pytest.fixture
 def made(cli: Run, work: Path) -> Path:
     """CLI で作った空の作品"""
@@ -224,6 +232,25 @@ class TestNew:
         assert real.read_text(encoding="utf-8") == old_format
         copy = link.with_name(link.name + serialize.PRE_UPGRADE_SUFFIX)
         assert copy.read_text(encoding="utf-8") == old_format
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX の権限の話")
+    def test_a_copy_of_a_project_linked_from_elsewhere_is_only_for_the_owner(
+        self, cli: Run, work: Path, tmp_path: Path
+    ) -> None:
+        # 指す先が別のフォルダなら、そのフォルダの権限はリンクの隣の写しに効かない 元の権限の
+        # まま置くと、元のフォルダを通れなかった人が写しを読める 持ち主だけに絞る
+        elsewhere = tmp_path / "別の所"
+        elsewhere.mkdir()
+        real = elsewhere / "本物.sme"
+        real.write_bytes(json.dumps({"format": "sashimono-project", "version": 10}).encode())
+        real.chmod(0o644)
+        link = work / "リンク.sme"
+        # POSIX でも試験のファイルシステムがリンクを断ることがある そこでは理由を出して飛ばす
+        _link_or_skip(link, str(real))
+        outcome = cli("new", link, "--overwrite")
+        assert outcome.status == "ok", outcome.message
+        copy = link.with_name(link.name + serialize.PRE_UPGRADE_SUFFIX)
+        assert stat.S_IMODE(copy.stat().st_mode) == 0o600
 
     def test_overwriting_a_link_to_nothing_replaces_the_link(self, cli: Run, work: Path) -> None:
         """行き先の無いリンクへ --overwrite で明示して上書きする時は、前のように通す
@@ -537,7 +564,7 @@ class TestNew:
         real.chmod(0o644)
         hidden.chmod(0o700)
         link = work / "リンク.sme"
-        link.symlink_to(real)
+        _link_or_skip(link, str(real))
         outcome = cli("new", link, "--overwrite")
         assert outcome.status == "ok", outcome.message
         copy = link.with_name(link.name + serialize.PRE_UPGRADE_SUFFIX)

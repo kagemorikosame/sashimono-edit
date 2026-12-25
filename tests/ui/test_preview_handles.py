@@ -828,6 +828,25 @@ class TestPreferences:
         # 直接動かさないなら、キーフレームの決まりは効かない
         assert not dialog._keyframe_drag.isEnabled()
 
+    @pytest.mark.parametrize(
+        ("frame", "camera", "enabled"),
+        [(False, False, False), (True, False, True), (False, True, True), (True, True, True)],
+    )
+    def test_the_keyframe_rule_follows_either_drag(
+        self, qt_application: QApplication, frame: bool, camera: bool, enabled: bool
+    ) -> None:
+        # カメラのドラッグも同じ決まりで値を書く 外枠だけで決めると、カメラだけを使う人が
+        # 決まりを変えられない どちらのチェックを変えても欄が追い付く
+        del qt_application
+        from sashimono.ui.preferences_dialog import PreferencesDialog
+
+        dialog = PreferencesDialog(Preferences(preview_handles=frame, camera_handles=camera))
+        assert dialog._keyframe_drag.isEnabled() is enabled
+        dialog._camera_handles.setChecked(not camera)
+        assert dialog._keyframe_drag.isEnabled() is (frame or not camera)
+        dialog._preview_handles.setChecked(not frame)
+        assert dialog._keyframe_drag.isEnabled() is (not frame or not camera)
+
 
 class TestTheWindow:
     """窓のつなぎ タイムラインと選択を 1 つにそろえ、離したら 1 段で積む"""

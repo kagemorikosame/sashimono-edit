@@ -57,6 +57,8 @@ from sashimono.core.model.style import (
     valid_style_color,
 )
 from sashimono.core.model.timeline import (
+    CAMERA_KIND,
+    CAMERA_LAYERS,
     FILTER_KIND,
     GROUP_AS_ONE,
     GROUP_KIND,
@@ -69,6 +71,9 @@ from sashimono.core.model.timeline import (
     Timeline,
     Track,
     TrackKind,
+    camera_layers,
+    camera_reaches,
+    controlling_camera,
     controlling_groups,
     default_track_name,
     draws_picture,
@@ -81,6 +86,8 @@ from sashimono.core.model.timeline import (
 from sashimono.core.model.transcript import Transcript, TranscriptSegment, Word
 
 __all__ = [
+    "CAMERA_KIND",
+    "CAMERA_LAYERS",
     "FILTER_KIND",
     "GROUP_AS_ONE",
     "GROUP_KIND",
@@ -126,6 +133,9 @@ __all__ = [
     "TranscriptSegment",
     "VideoStreamInfo",
     "Word",
+    "camera_layers",
+    "camera_reaches",
+    "controlling_camera",
     "controlling_groups",
     "default_track_name",
     "draws_picture",

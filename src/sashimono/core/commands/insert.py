@@ -708,6 +708,10 @@ def insert_clip(
         # ここで足さないと、置いたクリップによってパネルの描画の組の中身が食い違う
         placed = with_fixed_items(placed, picture=True)
     track = _wanted_track(project, track_id, start, placed.timeline_end)
+    if track is None and placed.is_camera:
+        # カメラ制御は手前のトラックの絵を撮る 絵より手前に置くと何も撮らないので、ここだけ
+        # 奥へ置く テキスト・図形・フィルタは絵より手前に置く決まりのまま（下の分岐）
+        track = _camera_track(project, start, placed.timeline_end, commands)
     if track is None and places_mixed(project):
         # テキスト・フィルタ・シーンはどれも絵を描く 範囲の絵より手前のレイヤーへ置く
         # フィルタもこれで下の絵すべてに掛かる（:func:`_filter_track` と同じ考え）
@@ -722,6 +726,53 @@ def insert_clip(
         )
     commands.append(AddClip(track.id, placed))
     return commands
+
+
+def _camera_track(project: Project, start: int, end: int, commands: list[Command]) -> Track | None:
+    """カメラ制御の置き先 ``[start, end)`` で絵を描く一番奥のトラックより奥の、空いて映るトラック
+
+    奥に空きが無ければ並びの一番奥へ 1 本足す（後ろの並びの間隔は変わらないので、ほかの
+    グループ制御やカメラ制御が受け持つ物は変わらない） 範囲に絵が無ければ ``None``
+    （いつもの決まりで選ぶ）
+    """
+    timeline = project.timeline
+    mixed = places_mixed(project)
+    kind = TrackKind.MIXED if mixed else TrackKind.VIDEO
+    drawn = {t.id for t in timeline.active_picture_tracks()}
+    bottom = min(
+        (
+            index
+            for index, track in enumerate(timeline.tracks)
+            if track.id in drawn
+            and any(
+                clip.overlaps(start, end) and project.draws_picture(track, clip)
+                for clip in track.clips
+            )
+        ),
+        default=None,
+    )
+    if bottom is None:
+        return None
+    for track in timeline.tracks[:bottom]:
+        if (
+            track.kind is kind
+            and track.id in drawn
+            and not track.locked
+            and not any(clip.overlaps(start, end) for clip in track.clips)
+        ):
+            return track
+    taken = {t.name for t in timeline.tracks}
+    count = sum(1 for t in timeline.tracks if t.kind is kind)
+    track = Track(
+        kind=kind,
+        name=default_track_name(kind, count + 1, taken),
+        # ソロは絵の役割の全体から引き継ぐ 種類の中だけを見ると、混合のレイヤーをソロにした後で
+        # 分ける方式へ切り替えた作品では映像トラックにソロが無いので付かず、足したカメラが
+        # 映る物から外れて動かしても絵が変わらない 音だけのソロは絵の役割に入らないので見ない
+        solo=any(t.solo and not t.muted for t in timeline.picture_tracks()),
+    )
+    commands.append(AddTrack(track, index=0))
+    return track
 
 
 def _covers_below(clip: Clip) -> bool:

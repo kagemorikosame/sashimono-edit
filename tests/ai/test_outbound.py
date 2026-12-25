@@ -552,6 +552,7 @@ WRITE_EXAMPLES: dict[str, Callable[[dict[str, str]], dict[str, Any]]] = {
     "set_work_area": lambda _ids: {"start_frame": 0, "end_frame": 30},
     "add_filter": lambda _ids: {},
     "add_group_control": lambda _ids: {},
+    "add_camera_control": lambda _ids: {},
     "add_scenery": lambda _ids: {"kind": "snow"},
     "remove_effect": lambda ids: {"clip_id": ids["text"], "effect_id": "無い"},
     "move_effect": lambda ids: {"clip_id": ids["text"], "effect_id": "無い", "index": 0},
