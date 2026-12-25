@@ -61,7 +61,63 @@ from sashimono.core.io.serialize import (
 #: 身元（装置・番号・大きさ・更新時刻）
 _Identity = tuple[int, int, int, int]
 
-__all__ = ["keep_pre_upgrade_of_approved", "place_pre_upgrade_copy", "place_read_copy"]
+__all__ = [
+    "PlacedCopy",
+    "keep_pre_upgrade_of_approved",
+    "place_pre_upgrade_copy",
+    "place_read_copy",
+    "withdraw_copies",
+]
+
+
+class PlacedCopy(NamedTuple):
+    """この保存で新しく作った前の版で開ける写し 本体の確かめで断った時に取り消すために覚える"""
+
+    path: Path
+    #: 置いたフォルダの身元（:meth:`~sashimono.core.io.folder_pin.Folder.identity`）
+    folder: tuple[int, int]
+    #: 置いた写しの身元（装置・番号）
+    mark: tuple[int, int]
+
+
+def _remember_placed(copy: Path, made: list[PlacedCopy] | None) -> None:
+    """新しく置いた写し ``copy`` を、置いたフォルダの手で見た身元と一緒に ``made`` へ覚える
+
+    見られなければ覚えない（取り消す時に同じ物かを照らせない物は消さない）
+    """
+    if made is None:
+        return
+    try:
+        with folder_of(copy.parent) as held:
+            found = held.stat(copy.name)
+            made.append(PlacedCopy(copy, held.identity(), (found.device, found.inode)))
+    except OSError:
+        return
+
+
+def withdraw_copies(made: list[PlacedCopy]) -> list[Path]:
+    """この保存で新しく作った写し（``made``）を取り消す 消した物を返す
+
+    本体の確かめ（許した後に書く先やフォルダが替わった）で保存を断った時に呼ぶ 断った保存の写しを
+    残すと、許していないフォルダや替わった後の書く先の隣に、前の版の中身が残る（#652 の
+    CodeRabbit の講評 前は同じ断り方で写しを作らなかった） 置いたフォルダと写しの身元が覚えた
+    ままの物だけを、そのフォルダの手から消す 替わっていれば人の物かもしれないので触らない
+    消せなかった物は残す（呼ぶ側が今ある物を知らせる）
+    """
+    gone: list[Path] = []
+    for placed in made:
+        try:
+            with folder_of(placed.path.parent, steady=True) as held:
+                if held.identity() != placed.folder:
+                    continue
+                found = held.stat(placed.path.name)
+                if (found.device, found.inode) != placed.mark:
+                    continue
+                held.unlink(placed.path.name)
+        except OSError:
+            continue
+        gone.append(placed.path)
+    return gone
 
 
 def place_pre_upgrade_copy(
@@ -72,6 +128,7 @@ def place_pre_upgrade_copy(
     origin: CopiedOut,
     *,
     folder: tuple[int, int] | None = None,
+    made: list[PlacedCopy] | None = None,
 ) -> Path:
     """作品（``path``）の使い捨ての写し ``snapshot`` を、作品の隣へ前の版で開ける写しとして置く
 
@@ -83,6 +140,8 @@ def place_pre_upgrade_copy(
     置き換えずに新しい名前（:func:`~sashimono.core.io.atomic.copy_beside`）へ置く 人が残していた
     ``.bak`` を上書きすると、本体の保存が後で断られたときに、その人の写しだけが失われる
     置いた写しは本体の保存が断られても残す（今の本体の写しなので害は無く、呼ぶ側が場所を知らせる）
+    ただし許した後に書く先やフォルダが替わって断った時は、呼ぶ側が新しく作った物を取り消す
+    （``made`` と :func:`withdraw_copies`）
     写しは中身を書き切って（fsync）から名前を付ける 書き切らずに付けると、本体を置いた直後に
     電源が落ちたとき、名前だけで中身の無い写しと新しい形式の本体が残り、前の版で開ける物が
     無くなる 付けた名前のフォルダの書き切りは、本体の保存（``save_project``）と同じく求めない
@@ -92,6 +151,8 @@ def place_pre_upgrade_copy(
     置く所がそのフォルダかを照らし、違えば置かずに :class:`FolderChangedError` 照らさないと、
     確かめた後に親の行き先を替えられた時、本体の置き換えは断れても写しだけを別のフォルダに残す
     （#646 の CodeRabbit の講評 #646 と同じ）
+    ``made`` を渡すと、新しく作った写し（使い回した物は除く）を身元と一緒に足す
+    （:func:`withdraw_copies`）
     """
     copy = path.with_name(path.name + PRE_UPGRADE_SUFFIX)
     # 使い回す写しも書き切ってから返す 書き切れなければ新しく書き切った写しを作る（人の .bak は
@@ -106,6 +167,20 @@ def place_pre_upgrade_copy(
     )
     if same is not None:
         return same
+    placed = _place_new_copy(snapshot, path, copy, fits, origin, folder)
+    _remember_placed(placed, made)
+    return placed
+
+
+def _place_new_copy(
+    snapshot: Path,
+    path: Path,
+    copy: Path,
+    fits: bool,
+    origin: CopiedOut,
+    folder: tuple[int, int] | None,
+) -> Path:
+    """使い回せる写しが無い時に、写しを新しく置く（:func:`place_pre_upgrade_copy` の後半）"""
     if not fits:
         return copy_beside(snapshot, path, origin=origin, durable=True, folder=folder)
     # 権限は使い捨ての写し（持ち主の読み書きを足した物）ではなく、元の作品の物を改めて付ける
@@ -258,7 +333,11 @@ def _is_approved_link(path: Path, approved: Expected) -> bool:
 
 
 def keep_pre_upgrade_of_approved(
-    path: Path, approved: Expected, *, writing: int = FORMAT_VERSION
+    path: Path,
+    approved: Expected,
+    *,
+    writing: int = FORMAT_VERSION,
+    made: list[PlacedCopy] | None = None,
 ) -> Path | None:
     """許した作品（``path``）が書く版 ``writing`` より古い形式なら、本体を置く前に前の版で開ける
     写しを置く ``writing`` は書く作品の版（:func:`~sashimono.core.io.serialize.project_version`）
@@ -267,6 +346,9 @@ def keep_pre_upgrade_of_approved(
     その場所を返す（本体の保存が断られるたびに、作品の大きさの写しが増えない）
     許した後に作品やフォルダが変われば :class:`~sashimono.core.io.atomic.TargetChangedError`
     形式を確かめられない・写しを作れなければ ``OSError`` どれも保存を断る
+    写しを置く所も許した時のフォルダ（``approved.folder``）かを照らす 始めだけ照らすと、読んだ後に
+    親の行き先を替えられた時、写しだけを許していないフォルダへ置く（#652 の CodeRabbit の講評）
+    ``made`` は :func:`place_pre_upgrade_copy` と同じ
     """
     if approved.identity is None:
         return None
@@ -306,8 +388,17 @@ def keep_pre_upgrade_of_approved(
         try:
             # 大きさは写した中身の物 許した身元の大きさは、リンクならリンクそのものの大きさ
             return place_pre_upgrade_copy(
-                snapshot, path, copied.digest, snapshot.stat().st_size, copied
+                snapshot,
+                path,
+                copied.digest,
+                snapshot.stat().st_size,
+                copied,
+                folder=approved.folder,
+                made=made,
             )
+        except TargetChangedError:
+            # 置く所が許した時のフォルダでない 写しを作れない失敗と分ける（呼ぶ側が断りとして扱う）
+            raise
         except OSError as exc:
             raise OSError(
                 exc.errno,

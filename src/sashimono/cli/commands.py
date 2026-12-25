@@ -63,7 +63,11 @@ from sashimono.core.io.atomic import (
 from sashimono.core.io.bounded import read_bounded
 from sashimono.core.io.folder_pin import folder_of
 from sashimono.core.io.locks import HeldLock, hold_new, others_holding
-from sashimono.core.io.pre_upgrade import keep_pre_upgrade_of_approved
+from sashimono.core.io.pre_upgrade import (
+    PlacedCopy,
+    keep_pre_upgrade_of_approved,
+    withdraw_copies,
+)
 from sashimono.core.io.recovery import project_presence_dir, restore_unplaced, unplaced
 from sashimono.core.io.serialize import (
     LEGACY_SUFFIXES,
@@ -442,14 +446,18 @@ def _copy_left(copy: Path | None) -> str:
 
 def _write(host: HeadlessHost, target: _Target) -> None:
     """画面の保存と同じ書き方（書いてから名前を付ける）で書く 前の作品は横に残す"""
-    expect = Expected(target.expect.identity, keep=KEPT_GENERATIONS)
+    # 許した時のフォルダの身元も渡す 身元だけで作り直すと、読んだ後に親の行き先を替えられた時、
+    # 前の版で開ける写しを許していないフォルダへ置く（#652 の CodeRabbit の講評）
+    expect = Expected(target.expect.identity, keep=KEPT_GENERATIONS, folder=target.expect.folder)
+    # この保存で新しく作った写し 本体の確かめで断ったら取り消す
+    made: list[PlacedCopy] = []
     # 書く版より古い形式の作品を上書きするときは、前の版で開ける写しを本体を置く前に取る
     # （画面と AI の保存と同じ） 取れなければ書かない 書いた後に取って失敗を黙ると、前の版へ
     # 戻した人が開ける写しの無いまま上書きを済ませる 書く版で比べるので、11 の作品に風景を
     # 足して 12 で書くときも取る（#595）
     try:
         copy = keep_pre_upgrade_of_approved(
-            target.path, expect, writing=project_version(host.document.project)
+            target.path, expect, writing=project_version(host.document.project), made=made
         )
     except TargetChangedError as exc:
         raise RefusalError(f"読んだ後に書く先が変わったので書きませんでした: {exc}") from exc
@@ -461,6 +469,10 @@ def _write(host: HeadlessHost, target: _Target) -> None:
     try:
         save_project(host.document.project, target.path, expect=expect)
     except TargetChangedError as exc:
+        # 本体の確かめで断った 新しく作った写しは取り消す 残すと、許した後に替わった書く先や
+        # フォルダの隣に前の版の中身が残る（#652 の CodeRabbit の講評 前は写しを作らずに断って
+        # いた） 使い回した写しと、消せなかった写しは残し、今ある物の場所を知らせる
+        withdraw_copies(made)
         raise RefusalError(
             f"読んだ後に書く先が変わったので書きませんでした: {exc}{_copy_left(copy)}"
         ) from exc

@@ -184,7 +184,11 @@ from sashimono.core.io.atomic import (
 from sashimono.core.io.folder_pin import folder_of, verify_pinned
 from sashimono.core.io.library import Library
 from sashimono.core.io.media_memory import MediaMemory, fingerprint, with_remembered
-from sashimono.core.io.pre_upgrade import keep_pre_upgrade_of_approved
+from sashimono.core.io.pre_upgrade import (
+    PlacedCopy,
+    keep_pre_upgrade_of_approved,
+    withdraw_copies,
+)
 from sashimono.core.io.recovery import (
     MadeBackup,
     TrimItem,
@@ -3758,13 +3762,19 @@ class MainWindow(QMainWindow):
                 )
         else:
             approved = replace(expect, keep=self._preferences.backup_generations)
+            # この保存で新しく作った写し 本体の確かめで断ったら取り消す（CLI と同じ）
+            made: list[PlacedCopy] = []
             copy = keep_pre_upgrade_of_approved(
-                path, approved, writing=project_version(self._document.project)
+                path, approved, writing=project_version(self._document.project), made=made
             )
             try:
                 # 親フォルダは作らない 確かめて押さえた既存のフォルダにだけ書く
                 save_project(self._document.project, path, expect=approved, make_parents=False)
             except OSError as exc:
+                if isinstance(exc, TargetChangedError):
+                    # 許した後に書く先やフォルダが替わって断った 新しく作った写しを残すと、
+                    # 替わった後の書く先の隣に前の版の中身が残る（#652 の CodeRabbit の講評）
+                    withdraw_copies(made)
                 # 保存は断られても、前の版で開ける写しは置いた 黙ると、人は写しがどこにあるかを
                 # 知らない（PR #638 の CodeRabbit の指摘） 知らせるのは今ある物だけ 写しが
                 # 無くなっていれば、残した前の作品（同じ中身）の場所を知らせる

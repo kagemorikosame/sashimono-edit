@@ -1623,29 +1623,39 @@ def _set_aside(path: Path) -> Path:
     いる物の中では後で退けた物ほど大きい 退けるのは作品の錠を持つ書き手だけなので、並べてから
     退けるまでに別の書き手が同じ番号を取ることはふつう無い 取られていても置き換えない改名が
     断るので、次の番号で試し直す
+
+    フォルダを並べられない（書けて辿れるが読めない）・番号を使い切った時は、退けずに ``OSError``
+    で置き換えを断る（書く先には触らない） 順を保てないまま退けると、欠番に入った新しい物が
+    残っている古い物より小さい番号になり、落ちた後の戻しが古い方を選ぶ（#652 の CodeRabbit の指摘）
+    書く先のフォルダが無ければ ``FileNotFoundError``（呼ぶ側が「書く先が消えた」と断る）
     """
     head = f"{_scratch_head(path.name)}."
-    # 並べられない（書けて辿れるが読めない）フォルダでは、1 から順に空いた番号を試す 置き換えを
-    # 止めると、読めないフォルダへの保存が書けなくなる 残る物は戻す時に一番大きい番号が抜ける
-    # ので、空きはふつう上の端にでき、試した最初の空きは残っている物より大きい
-    start = 1
-    with contextlib.suppress(OSError):
+    try:
         with folder_of(path.parent) as folder:
             names = folder.names()
-        orders = (order for name in names if (order := _aside_order(name, head)) is not None)
-        start = max(orders, default=0) + 1
-    for number in range(start, _ASIDE_ORDER_LIMIT):
+    except FileNotFoundError:
+        raise
+    except OSError as exc:
+        raise OSError(
+            exc.errno,
+            f"置き換える前の作品を退ける順を決めるためにフォルダを並べられないので、置き換えませんでした:"
+            f" {path.parent}（{exc}）",
+        ) from exc
+    orders = (order for name in names if (order := _aside_order(name, head)) is not None)
+    for number in range(max(orders, default=0) + 1, _ASIDE_ORDER_LIMIT):
         aside = path.with_name(f"{head}s{number:07d}{ASIDE_SUFFIX}")
         try:
             _rename_new(path, aside)
         except FileExistsError:
             continue
         return aside
-    # 番号を使い切った（退けた物が 1000 万本残っている） 置き換えを止めないよう、前の版と同じ
-    # 乱数の印で退ける 戻す時は順の印の物より古いと見る
-    aside = path.with_name(f"{head}{uuid.uuid4().hex[:8]}{ASIDE_SUFFIX}")
-    _rename_new(path, aside)
-    return aside
+    # 番号を使い切った（退けた物が 1000 万本残っている） 乱数の印で退けると、戻す時に残っている
+    # 物より古いと見られるので断る
+    raise OSError(
+        errno.ENOSPC,
+        f"置き換える前の作品を退ける番号を使い切ったので、置き換えませんでした: {path}"
+        f" 同じフォルダの {head}s*{ASIDE_SUFFIX} を片付けてください",
+    )
 
 
 def restore_aside(path: Path) -> Path | None:
