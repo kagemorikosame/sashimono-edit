@@ -471,7 +471,9 @@ class HeadlessHost:
             person_export=None,
         )
 
-    def compat_report(self) -> CompatReport:
+    def compat_report(self, frame: int | None = None) -> CompatReport:
+        # 窓の無い CLI は描いて記録を溜めないので、どのフレームで絞っても空のまま
+        del frame
         return CompatReport.of(CompatibilityReport(), scripts=0, folders=())
 
     # --- 画面か裏の仕事が要る物 ---

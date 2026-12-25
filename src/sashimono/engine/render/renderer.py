@@ -23,8 +23,10 @@ from PySide6.QtGui import QImage
 from sashimono.compat.aviutl.embedded import has_embedded
 from sashimono.compat.aviutl.objapi import DrawCall
 from sashimono.compat.aviutl.report import (
+    current_work,
     field_lua_origin,
     global_report,
+    rendering,
     start_field_lua_origin,
 )
 from sashimono.core.commands.fixed import PICTURE_FIXED
@@ -783,6 +785,9 @@ class FrameRenderer:
         decode_threads: int = DEFAULT_DECODE_THREADS,
     ) -> None:
         self._project = project
+        #: 描く作品の印 互換の記録に添える（:func:`~sashimono.compat.aviutl.report.rendering`）
+        #: 受け取った時に引く 描く時に引くと、開き直した直後の前の作品の記録へ次の作品の印が付く
+        self._work = current_work()
         self._quality = quality
         #: 使えないので捨てた控えの素材 作り直しを頼む側が拾う
         self._discarded: set[MediaId] = set()
@@ -877,6 +882,7 @@ class FrameRenderer:
         """
         previous = self._project
         self._project = project
+        self._work = current_work()
         # 先読みが走ったままデコーダを閉じると、走っているスレッドが解放済みの
         # コンテナを触る 閉じる前に必ず受け取り終える
         self._settle_decodes()
@@ -985,7 +991,9 @@ class FrameRenderer:
         # 写し取る絵（フレームバッファ）は、写すときに黒を敷く（YMM4 と同じ）
         self._compositor.begin((0.0, 0.0, 0.0, 0.0))
         try:
-            self._compose_timeline(self._project.timeline, frame, depth=0)
+            # 記録に作品とフレームの印を添える AI へ送るときに、確かめたフレームの物だけに絞る
+            with rendering(frame, self._work):
+                self._compose_timeline(self._project.timeline, frame, depth=0)
         except BaseException:
             # 描く側が投げたときは、先読みを受け取るだけにして元の失敗を残す
             # ここで先読みの失敗を投げ直すと、本当の原因がそれに置き換わって消える

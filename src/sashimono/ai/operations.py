@@ -2158,10 +2158,14 @@ _CLIP_NOTE = (
 
 
 def _get_compat_report(host: EditorHost, arguments: dict[str, Any]) -> object:
-    report = host.compat_report()
+    frames = sendable_now(Outbound.FRAMES)
+    # 絵を送ってよい人の所でも、欄の Lua の記録は今の作品の今のフレーム（再生ヘッド）で出た物だけを
+    # 送る（PR #649 の 30 回目） 送ってよいと確かめたのはそのフレームの絵で、記録はアプリで 1 つ
+    # 絞らないと、先に別のフレームや前の作品で出た記録（そこの画素から作れる）まで一緒に送る
+    report = host.compat_report(frame=host.playhead if frames else None)
     missing, controls, failures = report.missing, report.controls, report.failures
     summary = report.summary
-    if not sendable_now(Outbound.FRAMES):
+    if not frames:
         # 作品の欄の Lua が書いた記録は、絵を送らない人の所では行ごと除く（#594） 欄の Lua は
         # 画面の画素を読めるので、読んだ値を記録の文にも回数にも埋められる 文を伏せても
         # 回数と種類の数は残るので、行ごと除いて要約も除いた後の数で作り直す

@@ -3684,3 +3684,43 @@ class TestReviewedTwentyThird:
         assert image[140, 182, :3].min() > 250
         assert image[140, 200, :3].max() < 5
         assert image[HEIGHT // 2, 20, :3].min() > 250
+
+
+class TestReviewedThirtieth:
+    """PR #649 の 30 回目のレビュー 互換の記録に作品とフレームの印を付ける"""
+
+    def test_a_record_carries_the_frame_the_clip_and_the_field_it_came_from(
+        self, gl: OffscreenGLContext, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """欄の Lua の記録には、描いた作品とフレームと、走らせたクリップと欄が付く 2 つのフレームを
+        描くと、送る対象（作品とフレーム）で絞った写しには、そのフレームで出た物だけが残る
+
+        印が無いと、記録はアプリで 1 つのままフレームを区別せずに溜まり、今のフレームを送って
+        よいと確かめても、先に別のフレームで出た記録まで AI へ送る
+        """
+        from sashimono.compat.aviutl import report as report_module
+        from sashimono.compat.aviutl.report import RecordPlace
+
+        recorded = report_module.global_report
+        recorded.clear()
+        monkeypatch.setattr(report_module, "_work_marker", lambda: "作品 1")
+        field = _field('debug_print("画素 " .. obj.frame)')
+        project = _over_white(field)
+        square = project.timeline.tracks[1].clips[0]
+        renderer = FrameRenderer(project, context=gl)
+        try:
+            renderer.render(3)
+            renderer.render(5)
+        finally:
+            renderer.close()
+        missing, _, _ = recorded.records(("作品 1", 5))
+        assert [name for name, _ in missing if "画素" in name] == [
+            report_module.FIELD_LUA_TAG + "debug_print: 画素 5"
+        ]
+        key = ("missing", report_module.FIELD_LUA_TAG + "debug_print: 画素 3")
+        assert set(recorded.places[key]) == {
+            RecordPlace("作品 1", 3, str(square.id), str(field.id))
+        }
+        # 別の作品の同じフレームとして読むと、欄の Lua の記録は 1 つも残らない
+        missing, _, _ = recorded.records(("作品 2", 5))
+        assert not [name for name, _ in missing if "画素" in name]

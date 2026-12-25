@@ -21,7 +21,7 @@ from typing import Protocol
 from sashimono.ai.sheet import SheetLayout
 from sashimono.ai.sound_graph import SoundGraph
 from sashimono.compat.aviutl.catalog import ScriptEntry
-from sashimono.compat.aviutl.report import CompatibilityReport
+from sashimono.compat.aviutl.report import CompatibilityReport, RecordTarget, summary_of
 from sashimono.compat.catalog import TemplateEntry
 from sashimono.compat.subtitle_looks import LookRules, SavedLooks
 from sashimono.core.clipboard import ClipboardContent
@@ -172,11 +172,25 @@ class CompatReport:
 
     @classmethod
     def of(
-        cls, report: CompatibilityReport, *, scripts: int, folders: tuple[str, ...]
+        cls,
+        report: CompatibilityReport,
+        *,
+        scripts: int,
+        folders: tuple[str, ...],
+        target: RecordTarget | None = None,
     ) -> CompatReport:
-        """記録の今の写し 窓と同じく多い順に並べる 写すのは、描く裏のスレッドが数え続けるため"""
-        missing, controls, failures = report.records()
-        return cls(report.summary(), missing, controls, failures, scripts, folders)
+        """記録の今の写し 窓と同じく多い順に並べる 写すのは、描く裏のスレッドが数え続けるため
+
+        ``target`` を渡すと、作品の欄の Lua の記録はその作品のそのフレームで出た物だけにし、
+        要約もその後の数で作る（:meth:`CompatibilityReport.records`）
+        """
+        missing, controls, failures = report.records(target)
+        summary = (
+            report.summary()
+            if target is None
+            else summary_of(len(missing), len(controls), len(failures))
+        )
+        return cls(summary, missing, controls, failures, scripts, folders)
 
 
 class ToolError(RuntimeError):
@@ -1033,8 +1047,13 @@ class EditorHost(Protocol):
         """
         ...
 
-    def compat_report(self) -> CompatReport:
-        """互換性レポートの写し（#352） 読むだけ 記録を消す・読み直すのは人の窓だけ"""
+    def compat_report(self, frame: int | None = None) -> CompatReport:
+        """互換性レポートの写し（#352） 読むだけ 記録を消す・読み直すのは人の窓だけ
+
+        ``frame`` を渡すと、作品の欄の Lua の記録は今の作品のそのフレームを描いた時に出た物だけを
+        返す（:meth:`CompatReport.of` の ``target``） 記録はアプリで 1 つなので、絞らないと
+        そのフレームを送ってよいと確かめた時に、別のフレームや前の作品で出た記録まで送る
+        """
         ...
 
     def app_settings(self) -> dict[str, object]:
