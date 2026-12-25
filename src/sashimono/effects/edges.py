@@ -33,6 +33,7 @@ __all__ = [
     "moves_picture",
     "placed_edges",
     "staying_edges",
+    "transformed_box",
     "transformed_edges",
 ]
 
@@ -335,6 +336,27 @@ def moved_board(moves: MoveEdges | None, board: _Corners, step: EdgeStep) -> _Co
         return _deepened(moved, step)
     # 動かし方の分からない物（粒・ぼかし・揺れ）の後は追わない
     return None
+
+
+def transformed_box(box: _Box, step: EdgeStep) -> _Box | None:
+    """変形の後の入れ物の範囲（左・下・右・上） 追えなければ ``None``
+
+    縁（:func:`transformed_edges`）は奥行き（Z）へ置いた絵を追わない（縁の画素の端数が
+    そろわない）が、入れ物はどこまで絵が載りうるかだけなので、平面の動きで運んでから
+    奥行きで縮める（:func:`_deepened`） 縮めないと、奥へ置いて縮んだ絵の外の帯まで入れ物に
+    残り、後で置き直す板の範囲になって、透明度の反転がそこを黒で不透明にする
+    （PR #649 の 39 回目のレビューの続き）
+    """
+    flat_step = replace(
+        step, number=lambda name: 0.0 if name in ("pos_z", "anchor_z") else step.number(name)
+    )
+    flat = transformed_edges(PictureEdges(box, (0.5, 0.5, 0.5, 0.5)), flat_step)
+    if flat is None:
+        return None
+    left, bottom, right, top = flat.box
+    points = _deepened(((left, bottom), (right, bottom), (right, top), (left, top)), step)
+    xs, ys = [x for x, _ in points], [y for _, y in points]
+    return (min(xs), min(ys), max(xs), max(ys))
 
 
 def _deepened(points: _Corners, step: EdgeStep) -> _Corners:

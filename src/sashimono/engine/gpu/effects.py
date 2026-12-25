@@ -38,6 +38,7 @@ from sashimono.effects.edges import (
     placed_edges,
     then,
     transform_affine,
+    transformed_box,
     transformed_edges,
 )
 from sashimono.effects.optics import MOTION_SAMPLES
@@ -970,13 +971,16 @@ class EffectProcessor:
         """
         if definition.moves_edges is None or box is None:
             return None
-        moved = definition.moves_edges(
-            PictureEdges(box, (0.5, 0.5, 0.5, 0.5)),
-            self._edge_step(definition, effect, frame),
-        )
-        if moved is None or not all(map(math.isfinite, moved.box)):
+        step = self._edge_step(definition, effect, frame)
+        if definition.moves_edges is transformed_edges:
+            # 奥行きへ置いた変形も入れ物は運べる（縁と違い端数をそろえなくてよい）
+            found = transformed_box(box, step)
+        else:
+            moved = definition.moves_edges(PictureEdges(box, (0.5, 0.5, 0.5, 0.5)), step)
+            found = None if moved is None else moved.box
+        if found is None or not all(map(math.isfinite, found)):
             return None
-        return moved.box
+        return found
 
     def _set_edges(self, program: Program, screen: tuple[float, float, float, float]) -> None:
         """画面の範囲と絵の縁を渡す"""

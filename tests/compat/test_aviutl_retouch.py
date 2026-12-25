@@ -3971,6 +3971,28 @@ class TestReviewedThirtyNinth:
         assert image[centre_y, centre_x - 15, :3].min() > 250
         assert image[centre_y, centre_x, :3].max() < 5
 
+    def test_a_picture_placed_deeper_before_offscreen_keeps_a_shrunk_extent(
+        self, draw: Callable[[Project], np.ndarray], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """drawpoly の 40 画素の板 → 奥へ置く変形（Z 1024）→ オフスクリーン描画 → 透明度の反転
+
+        奥行きへ置いた変形の後は入れ物の範囲も追わず、縮む前の範囲から板を置き直したので、
+        20 画素に縮んだ絵の外の帯まで板の中と見て、透明度の反転がそこを黒で不透明にした
+        """
+        image = _drawn_with(
+            draw,
+            monkeypatch,
+            "奥へ置いてから画面へ",
+            _POLY,
+            registry.require(TRANSFORM_EFFECT_KIND).create(pos_z=1024.0),
+            registry.require(OFFSCREEN_KIND).create(),
+            registry.require("flip").create(horizontal=False, alpha=True),
+        )
+        centre_y, centre_x = HEIGHT // 2, WIDTH // 2
+        assert image[centre_y, centre_x + 15, :3].min() > 250
+        assert image[centre_y, centre_x - 15, :3].min() > 250
+        assert image[centre_y, centre_x, :3].max() < 5
+
     def test_the_camera_distance_for_edges_matches_the_renderer(self) -> None:
         """縁の計算のカメラの距離は描く側と同じ値 違うと、奥へ置いた板の四隅が描いた絵とずれる"""
         from sashimono.effects.edges import CAMERA_DISTANCE as EDGE_CAMERA
