@@ -107,6 +107,11 @@ class CompatibilityReport:
     #: 作品の欄の Lua の記録ごとの、書いた所と回数（（種類, 記録の文） → 所 → 回数）
     #: 種類は ``missing``・``controls``・``failures`` 送る記録を絞るのに使う（:meth:`records`）
     places: dict[tuple[str, str], Counter[RecordPlace]] = field(default_factory=dict)
+    #: 作品の欄の Lua の失敗の本文 書いた所ごとに最初の 1 件（スクリプト名 → 所 → 本文）
+    #: ``failures`` はスクリプト名ごとに最初の 1 件だけなので、それを送ると、今の対象で同じ名前の
+    #: 失敗が起きた時に、別のフレームや前の作品で取った本文（そこの画素から作れる）が出る
+    #: 持つ所の数は :data:`MAX_PLACES` まで（書いた所の数え方と同じ上限）
+    failure_texts: dict[str, dict[RecordPlace, str]] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     # 書く所では出どころ（:func:`field_lua_origin`）を見て印を付ける 呼ぶ所ごとに印を
@@ -134,6 +139,10 @@ class CompatibilityReport:
         with self._lock:
             self.failures.setdefault(script, ScriptFailure(script, message))
             self._note_place("failures", script, place)
+            if place is not None and is_field_lua_record(script):
+                texts = self.failure_texts.setdefault(script, {})
+                if place not in texts and len(texts) < MAX_PLACES:
+                    texts[place] = message
 
     def _note_place(self, kind: str, key: str, place: RecordPlace | None) -> None:
         """欄の Lua の記録の書いた所を数える 錠の中で呼ぶ 所の数は記録ごとに上限まで
@@ -152,6 +161,7 @@ class CompatibilityReport:
             self.controls.clear()
             self.failures.clear()
             self.places.clear()
+            self.failure_texts.clear()
             self.cleared += 1
 
     @property
@@ -210,8 +220,9 @@ class CompatibilityReport:
 
             kept_missing = [(name, count("missing", name, n)) for name, n in missing]
             kept_controls = [(line, count("controls", line, n)) for line, n in controls]
+            # 欄の Lua の失敗の本文は、対象で取れた物だけを出す 無ければ空（名前だけ送る）
             kept_failures = [
-                (script, message)
+                (script, self._failure_text(script, message, target))
                 for script, message in failures
                 if count("failures", script, 1) > 0
             ]
@@ -220,6 +231,15 @@ class CompatibilityReport:
             tuple(sorted(((k, n) for k, n in kept_controls if n > 0), key=lambda row: -row[1])),
             tuple(kept_failures),
         )
+
+    def _failure_text(self, script: str, message: str, target: RecordTarget) -> str:
+        """送る対象 ``target`` で取れた失敗の本文 錠の中で呼ぶ 欄の Lua の物でなければそのまま"""
+        if not is_field_lua_record(script):
+            return message
+        for place, text in self.failure_texts.get(script, {}).items():
+            if place.work == target[0] and place.frame == target[1]:
+                return text
+        return ""
 
     def lines(self) -> tuple[str, ...]:
         """一覧に出す行 多い順に並べる"""

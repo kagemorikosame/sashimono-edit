@@ -3724,3 +3724,32 @@ class TestReviewedThirtieth:
         # 別の作品の同じフレームとして読むと、欄の Lua の記録は 1 つも残らない
         missing, _, _ = recorded.records(("作品 2", 5))
         assert not [name for name, _ in missing if "画素" in name]
+
+
+class TestReviewedThirtyFirst:
+    """PR #649 の 31 回目のレビュー 失敗の本文を記録の所ごとに持つ"""
+
+    def test_failure_texts_are_kept_per_place_up_to_the_limit(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """欄の Lua の失敗の本文は所ごとに最初の 1 件を持ち、持つ所の数は上限で止まる 送る時は
+        対象で取れた本文だけを出す
+
+        上限が無いと、長い作品を流し見るだけで、フレームごとの本文が記録に溜まり続ける
+        """
+        from sashimono.compat.aviutl import report as report_module
+
+        monkeypatch.setattr(report_module, "_work_marker", lambda: "作品 1")
+        recorded = report_module.CompatibilityReport()
+        with report_module.field_lua_origin():
+            for frame in range(report_module.MAX_PLACES + 20):
+                with report_module.rendering(frame):
+                    recorded.note_failure("スクリプト制御", f"画素 {frame}")
+                    recorded.note_failure("スクリプト制御", f"後の本文 {frame}")
+        (texts,) = recorded.failure_texts.values()
+        assert len(texts) == report_module.MAX_PLACES
+        _, _, failures = recorded.records(("作品 1", 3))
+        assert [message for _, message in failures] == ["画素 3"]
+        # 上限を越えた所の失敗は、名前も本文も送らない
+        _, _, failures = recorded.records(("作品 1", report_module.MAX_PLACES + 5))
+        assert failures == ()

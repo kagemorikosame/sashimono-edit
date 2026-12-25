@@ -1615,6 +1615,29 @@ class TestUntypedTextIsHidden:
         assert "未実装 API 3 種" in sent
         assert '"summary": "未実装 API 3 種"' in sent
 
+    def test_a_failure_text_from_another_frame_stays_behind(
+        self, host: FakeHost, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """壊れると、今のフレームで同じ名前の失敗が起きた時に、先に別のフレームで取った失敗の本文
+        （そこの画素から作れる）を今のフレームの物として送る 本文はスクリプト名ごとに最初の 1 件
+        だけを持っていたため（PR #649 の 31 回目）"""
+        monkeypatch.setattr("sashimono.compat.aviutl.report._work_marker", lambda: "作品 1")
+        recorded = CompatibilityReport()
+        with field_lua_origin():
+            with rendering(10):
+                recorded.note_failure("スクリプト制御", "画素 1111")
+            with rendering(12):
+                recorded.note_failure("スクリプト制御", "画素 1212")
+        host.compat_records = recorded
+        host.frame = 12
+        bridge = EditorBridge(host)
+        bridge.set_send_choices(dict.fromkeys(ASKED, SendChoice.ALLOW))
+        _seen, box = _run(bridge, "get_compat_report")
+        sent = json.dumps(box["result"], ensure_ascii=False)
+        assert "画素 1212" in sent
+        assert "画素 1111" not in sent
+        assert '"summary": "失敗 1 件"' in sent
+
     def test_records_of_a_field_lua_from_the_previous_work_stay_behind(
         self, host: FakeHost, monkeypatch: pytest.MonkeyPatch
     ) -> None:
