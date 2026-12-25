@@ -236,6 +236,14 @@ def extended_acl(reader: BinaryIO) -> bool:
     return native.safe_io_has_acl(reader.fileno())
 
 
+def _extended_or_unknown(reader: BinaryIO) -> bool:
+    """:func:`extended_acl` 判らなければ真（写しを持ち主だけにする側）"""
+    try:
+        return extended_acl(reader)
+    except OSError:
+        return True
+
+
 def _stat_like(
     status: os.stat_result, origin: CopiedOut | None = None
 ) -> Callable[[BinaryIO], None]:
@@ -391,7 +399,11 @@ def copy_out_of_folder(
         # 覚えるのは前の版で開ける写しを作る時だけ（``with_access``） 世代の控えのたびに
         # 問い合わせると、アクセス制御を返さない所への版を上げない保存まで止まる
         access = native.safe_io_read_access(reader.fileno()) if with_access else None
-        extended = extended_acl(reader) if with_access else False
+        # 権限の数字の外の許し（POSIX の ACL）は、世代の控えでも同じ手から見る 見ないと ACL で
+        # グループの人を外していた作品の控えに、数字のグループの欄（ACL の上限）がそのまま付き、
+        # 元を読めなかった人が控えを読める（#650 の承認の講評） 問い合わせに失敗して判らない時は、
+        # 持ち主だけにする側（持つと見る）へ倒す 控えのために保存を止めない
+        extended = _extended_or_unknown(reader)
     return CopiedOut(
         copied.digest.digest(), status.st_mode, status.st_uid, status.st_gid, access, extended
     )

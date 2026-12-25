@@ -36,7 +36,7 @@ from sashimono.core.model import (
 )
 from sashimono.core.timebase import FrameRate
 from sashimono.effects import registry
-from sashimono.effects.sources import CAMERA, PREVIOUS_OBJECT, TRANSITION
+from sashimono.effects.sources import CAMERA, FRAMEBUFFER, PREVIOUS_OBJECT, TRANSITION
 from sashimono.engine.decode import probe_media
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.render import FrameRenderer
@@ -628,6 +628,24 @@ def test_the_previous_object_copies_a_picture_the_camera_shot(
     assert _at(seen, 260, 90)[0] > 200
 
 
+def test_a_clipped_previous_object_copies_the_framebuffer_the_camera_shot(
+    gl_context: OffscreenGLContext, red: MediaItem
+) -> None:
+    # カメラが赤とフレームバッファを撮り、その上の直前オブジェクトがフレームバッファの形で切って
+    # 写す 写すのはフレームバッファが撮られた時に写し取った画面（赤の板を含む） 切る形を描く時に
+    # 写し取り直した画面（カメラより下の絵だけで赤が無い）で上書きすると、写しから赤が消える
+    # （#650 の承認の講評）
+    screen = Clip(timeline_start=0, duration=10, source=FRAMEBUFFER.create())
+    copy = replace(
+        _placed(Clip(timeline_start=0, duration=10, source=PREVIOUS_OBJECT.create()), pos_x=100.0),
+        clip_to_below=True,
+    )
+    seen = _render(gl_context, (red,), _camera(), _object(red), screen, copy)
+    flat = _render(gl_context, (red,), None, _object(red), screen, copy)
+    _same(seen, flat)
+    assert _at(seen, 260, 90)[0] > 200
+
+
 def test_the_previous_object_past_the_reach_copies_what_the_camera_shot(
     gl_context: OffscreenGLContext, red: MediaItem
 ) -> None:
@@ -945,3 +963,43 @@ def test_buffers_used_every_frame_stay_however_often_the_cameras_shoot(
             assert stage._buffers == []
         finally:
             stage.release()
+
+
+def test_buffers_shot_through_add_and_finish_stay_however_often_the_cameras_shoot(
+    gl_context: OffscreenGLContext,
+) -> None:
+    # 上と同じ決まりを、板を本当に集めて描く道（add で撮り finish で描く）で確かめる 数を直に
+    # 置くと、撮った数を数え直す所（finish の前に数を戻すなど）が崩れても気付かない
+    # （#650 の承認の講評）
+    from sashimono.engine.camera3d import camera_view
+    from sashimono.engine.gpu import Compositor
+    from sashimono.engine.render.camera import CameraStage
+
+    resolution = (320, 180)
+    view = camera_view(CAMERA.create().params, 0, resolution)
+    with gl_context:
+        stage = CameraStage()
+        layer = Compositor(*resolution)
+        target = Compositor(*resolution)
+        try:
+            for _frame in range(3):
+                stage.begin()
+                for order in range(3):
+                    # 画面いっぱいの赤の板 撮るたびに置き場を 1 つ使う
+                    layer.begin((1.0, 0.0, 0.0, 1.0))
+                    stage.add(layer, (), 0, resolution, order, view=view)
+                target.begin((0.0, 0.0, 0.0, 0.0))
+                stage.finish(target, view, mix=False, resolution=resolution)
+                for _empty in range(33):
+                    stage.begin()
+                    target.begin((0.0, 0.0, 0.0, 0.0))
+                    stage.finish(target, view, mix=False, resolution=resolution)
+                stage.end_frame()
+                assert len(stage._buffers) == 3
+            for _frame in range(40):
+                stage.end_frame()
+            assert stage._buffers == []
+        finally:
+            stage.release()
+            layer.release()
+            target.release()

@@ -9,6 +9,7 @@ from __future__ import annotations
 import errno
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -379,6 +380,58 @@ class TestTheVersionBeingWritten:
         _written(tmp_path / "本物.sme", FORMAT_VERSION - 1)
         with pytest.raises(TargetChangedError):
             snapshot_of(link, expect, tmp_path / "控え.sme")
+
+    def test_the_backup_of_a_file_with_extended_access_is_only_for_the_owner(
+        self, tmp_path: Path
+    ) -> None:
+        """世代の控えの写しも、元を開いた手で ACL を見る ACL を持つ元の控えは持ち主だけにする
+
+        見ないと、ACL でグループの人を外していた作品の控えに数字のグループの欄（ACL の上限）が
+        付き、元を読めなかった人が控えを読める（#650 の承認の講評）
+        """
+        if sys.platform == "win32":
+            pytest.skip("Windows の許しは DACL で写す")
+        path = tmp_path / "作品.sme"
+        _written(path, FORMAT_VERSION)
+        path.chmod(0o640)
+        if sys.platform == "darwin":
+            command = ["chmod", "+a", "everyone deny read", str(path)]
+        else:
+            if shutil.which("setfacl") is None:
+                pytest.skip("setfacl が無い")
+            # 名前付きの許しを足すと、数字のグループの欄は ACL の上限になる
+            command = ["setfacl", "-m", "u:nobody:r", str(path)]
+        done = subprocess.run(command, capture_output=True, text=True, check=False)
+        if done.returncode != 0:
+            pytest.skip(f"ACL を付けられない: {done.stderr}")
+        copied = snapshot_of(path, expect_now(path), tmp_path / "控え.sme")
+        assert copied.extended
+        placed = tmp_path / "置いた控え.sme"
+        placed.write_bytes(b"")
+        assert atomic.placed_mode(copied, placed.stat()) & 0o077 == 0
+
+    def test_access_that_cannot_be_read_makes_the_backup_only_for_the_owner(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """ACL を問い合わせて判らない時は、控えを持ち主だけにする側へ倒す 保存は止めない
+
+        判らないのを持たないと見ると、ACL で外されていた人が控えを読めるかもしれない
+        """
+        if sys.platform == "win32":
+            pytest.skip("Windows の許しは DACL で写す")
+        path = tmp_path / "作品.sme"
+        _written(path, FORMAT_VERSION)
+        path.chmod(0o640)
+
+        def unknown(_descriptor: int) -> bool:
+            raise OSError(errno.EOPNOTSUPP, "ACL を読めない")
+
+        monkeypatch.setattr(native, "safe_io_has_acl", unknown)
+        copied = snapshot_of(path, expect_now(path), tmp_path / "控え.sme")
+        assert copied.extended
+        placed = tmp_path / "置いた控え.sme"
+        placed.write_bytes(b"")
+        assert atomic.placed_mode(copied, placed.stat()) & 0o077 == 0
 
     def test_the_narrowing_is_decided_on_the_target_that_is_copied(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

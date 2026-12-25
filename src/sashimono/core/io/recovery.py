@@ -26,7 +26,7 @@ import sys
 import threading
 import time
 import uuid
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -740,8 +740,14 @@ def backup_with_shelf(
     copied: CopiedOut | None = None,
     reuse: bool = False,
     others: Sequence[Path] = (),
+    take: Callable[[Path], CopiedOut] | None = None,
 ) -> MadeBackup | None:
     """上書きする前の中身を控える ``target`` がまだ無ければ何もしない
+
+    ``take`` を渡すと、中身はそれに書かせる（渡した所へ元を写し、写した覚えを返す関数 画面の
+    手の保存は許した身元と照らしながら写す :func:`~sashimono.core.io.pre_upgrade.snapshot_of`）
+    書かせる所は押さえた棚の中の一時の名前で、そのまま控えとして置く 使い捨ての所（OS の一時の
+    フォルダ）を通さない 通すと、一時の所を作れないだけで控えが取れない（#650 の承認の講評）
 
     ``source`` を渡すと、中身はそこから取る（控えの棚は ``target`` で決める） AI の保存は
     置き換えた後に、人が許した前のファイル（残した物）から控える（#327）
@@ -772,7 +778,7 @@ def backup_with_shelf(
     """
     target = Path(target)
     origin = Path(source) if source is not None else target
-    if not origin.is_file():
+    if take is None and not origin.is_file():
         return None
     folder = backup_folder(target, root)
     existed = folder.is_dir()
@@ -785,6 +791,24 @@ def backup_with_shelf(
             identity = held.identity()
             shelf = BackupShelf(folder, *identity)
             _clear_stale_copies(held)
+            if take is not None:
+                temporary, taken = _take_into(held, folder, take)
+                try:
+                    same = _same_as_newest(held, folder / temporary, taken) if reuse else None
+                    if same is not None and not _newer_elsewhere(target, identity, same, others):
+                        # 同じ中身の控えを使い回す 写した物は要らない
+                        with contextlib.suppress(OSError):
+                            held.unlink(temporary)
+                        held.verify()
+                        return MadeBackup(folder / same, shelf, added=False)
+                    made = _place_taken(held, folder, temporary)
+                except OSError:
+                    with contextlib.suppress(OSError):
+                        held.unlink(temporary)
+                    raise
+                held.verify()
+                trim_backups(target, root, keep=keep, most=most, failed=failed, shelf=shelf)
+                return MadeBackup(made, shelf, added=True)
             same = _same_as_newest(held, origin, copied) if reuse else None
             if same is not None and not _newer_elsewhere(target, identity, same, others):
                 # 返す前に、棚がまだその場所にあるかを照らす Linux と macOS では開いた棚を改名
@@ -847,6 +871,45 @@ def _shelf_generations(folder: Path) -> tuple[tuple[int, int], list[str]] | None
             return held.identity(), _held_generations(held)
     except OSError:
         return None
+
+
+def _take_into(
+    held: Folder, folder: Path, take: Callable[[Path], CopiedOut]
+) -> tuple[str, CopiedOut]:
+    """押さえた棚 ``held`` の一時の名前へ ``take`` に元を写させる 一時の名前と写した覚えを返す
+
+    書かせた物は棚の手から開き直して、普通のファイルで写した覚えと同じ中身かを照らしてから、
+    その手で元の作品の決まりの権限を付ける（写す手は持ち主の読み書きを足してある） 名前で
+    付けると、その間に替えられた別の物に付く 失敗したら今この場で作った物だけを片付ける
+    """
+    stamp = f"{_next_stamp():%Y%m%d-%H%M%S-%f}"
+    temporary = f".{stamp}-{uuid.uuid4().hex[:8]}{_COPYING}"
+    try:
+        copied = take(folder / temporary)
+        with held.open_read(temporary) as reader:
+            opened = os.fstat(reader.fileno())
+            if not stat.S_ISREG(opened.st_mode) or _digest_from(reader) != copied.digest:
+                raise OSError(f"控えに写した物が写した中身と合わない: {folder / temporary}")
+            if sys.platform != "win32":
+                os.fchmod(reader.fileno(), placed_mode(copied, opened))
+    except OSError:
+        with contextlib.suppress(OSError):
+            held.unlink(temporary)
+        raise
+    return temporary, copied
+
+
+def _place_taken(held: Folder, folder: Path, temporary: str) -> Path:
+    """写し終えた一時の控え ``temporary`` を最後の名前へ置く 名前の決め方は :func:`_write_backup`
+    と同じ（一時の名前の頭の時刻に連番を足す）
+    """
+    stamp = temporary[1:23]
+    number = 0
+    while True:
+        candidate = f"{stamp}-{number:03d}{SUFFIX}"
+        if _place_exclusive(held, temporary, candidate):
+            return folder / candidate
+        number += 1
 
 
 def _write_backup(held: Folder, folder: Path, origin: Path, copied: CopiedOut | None) -> Path:

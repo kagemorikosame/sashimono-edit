@@ -498,6 +498,17 @@ class TestABrokenCopyInTheChosenFolder:
             plain_copy(source, held, name, copied)
 
         monkeypatch.setattr(recovery_module, "_copy_into", copy)
+        # 画面の手の保存は棚へ直に写す（_take_into） そちらも同じく途中で失敗させる
+        plain_take = recovery_module._take_into
+
+        def take(held: folder_pin.Folder, folder: Path, write: Any) -> tuple[str, Any]:
+            if held.path.is_relative_to(chosen):
+                with held.create(".20240101-000000-000000-half.copying", private=True) as writer:
+                    writer.write(b"half")
+                raise OSError("書いている途中でドライブを抜いた")
+            return plain_take(held, folder, write)
+
+        monkeypatch.setattr(recovery_module, "_take_into", take)
         opened: list[QUrl] = []
 
         def fake_open(url: QUrl) -> bool:
