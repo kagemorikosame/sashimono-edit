@@ -1434,6 +1434,27 @@ class LuaScriptRuntime:
                     return True
         return False
 
+    def table_mapping(self, pairs: list[tuple[Any, Any]]) -> Callable[[Any], Any]:
+        """``pairs``（このランタイムの表, 写した先の値）から、このランタイムの表を写した先へ引く関数
+
+        覚えに無い物と、このランタイムの表でない物はそのまま返す lupa は同じ表を取り出すたびに
+        別の Python の物を返すので、表の同じさで番号を振って引く（:data:`_IDENTITY`）
+        """
+        with self._lock:
+            numbering = self._numbering()
+            table: dict[int, Any] = {}
+            for original, copy in pairs:
+                if self._owns_table(original):
+                    table[numbering(original)] = copy
+
+        def mapping(value: Any) -> Any:
+            if not self._owns_table(value):
+                return value
+            with self._lock:
+                return table.get(numbering(value), value)
+
+        return mapping
+
     def owns(self, value: Any) -> bool:
         """このランタイムの Lua の値か（表・関数・コルーチンなど）
 

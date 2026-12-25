@@ -305,7 +305,7 @@ from sashimono.engine.reframe import (
 from sashimono.engine.relink_check import plan_relink
 from sashimono.engine.render import FrameRenderer, RenderQuality
 from sashimono.engine.render.backdrop import fill_backdrop
-from sashimono.engine.render.field_lua_probe import field_lua_records as probe_field_lua_records
+from sashimono.engine.render.field_lua_probe import FieldLuaProbes
 from sashimono.engine.vision import OCR_RAPID, RAPIDOCR_PACK, VISION_PACK, ScreenKind
 from sashimono.engine.worker import stop_all as stop_workers
 from sashimono.links import MANUAL_URL, REPORT_URL
@@ -1090,6 +1090,8 @@ class MainWindow(QMainWindow):
         self._missing_dialog: MissingMediaDialog | None = None
         #: 展開を始めたときの作品の世代（:attr:`Document.generation`）
         self._package_from = 0
+        #: AI へ返す欄の Lua の記録を取った描き直しの、最後の 1 回の結果
+        self._field_lua_probes = FieldLuaProbes()
         self._package_indicator = ProgressIndicator(self, cancel_text=tr("止める"))
         stop = self._package_indicator.cancel_button
         if stop is not None:
@@ -6609,8 +6611,11 @@ class MainWindow(QMainWindow):
         画面と AI の絵の描き手は使わない 描き手は配布スクリプトのランタイムと覚え（絵の控え・
         先読み）を持ち越すので、前のフレームや前の中身から出た値が今の記録に混ざる
         （:mod:`~sashimono.engine.render.field_lua_probe`） 重さは 1 枚分
+        そのコマに欄の Lua が無ければ描かず、同じ作品・シーン・コマ・台本の版なら前の結果を使う
         """
-        return probe_field_lua_records(self.view_project, frame)
+        return self._field_lua_probes.records(
+            self.view_project, frame, source=self._document.project, scene=self._active_scene
+        )
 
     # --- AI の保存と書き出し（B1 #327） ---
 

@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any
 
 from sashimono.compat.aviutl.catalog import ScriptEntry, script_catalog, user_shader_setting
+from sashimono.compat.aviutl.report import is_elsewhen
 from sashimono.compat.limits import FILE_LIMIT, read_limited
 
 __all__ = [
@@ -45,6 +46,7 @@ __all__ = [
     "ModuleFile",
     "ScriptSnapshot",
     "ShaderCondition",
+    "SkippedDll",
     "embedded_kind",
     "entry_digest",
     "file_digest",
@@ -202,11 +204,23 @@ def _run_of(kind: str) -> _Run:
 #: 診断の描き直しの中なら、そこで読まずにおいた DLL のモジュールの名前を集める器（:func:`probing`）
 #: 名前は読まずにおいた順に持つ 重なりは辞書の鍵で見る（一覧を先頭から見ると、汎用プラグインを全部
 #: 探す設定で 2 万の名前を引く台本が、名前の比べだけで 2 億回になる PR #649 の 35 回目）
-_PROBING: ContextVar[dict[str, None] | None] = ContextVar("script_probing", default=None)
+_PROBING: ContextVar[SkippedDll | None] = ContextVar("script_probing", default=None)
+
+
+@dataclass
+class SkippedDll:
+    """診断の描き直しで読まずにおいた DLL のモジュールの名前（:func:`probing`）
+
+    描いているコマの物と、残像などで別の時刻を描いた間の物に分ける
+    （:func:`~sashimono.compat.aviutl.report.drawing_elsewhen` PR #649 の 36 回目）
+    """
+
+    now: dict[str, None] = field(default_factory=dict)
+    aside: dict[str, None] = field(default_factory=dict)
 
 
 @contextmanager
-def probing() -> Iterator[dict[str, None]]:
+def probing() -> Iterator[SkippedDll]:
     """この中で描く物は、プレビューの記録（書き出しの照らしの基準）に何も書かない
 
     AI へ返す欄の Lua の記録を取る 1 枚の描き直し（PR #649 の 33 回目）が使う 描き直しは
@@ -220,7 +234,7 @@ def probing() -> Iterator[dict[str, None]]:
     物を使い回さないので、AI が診断を読むたびに 1 つずつ溜まる 読まずにおいたモジュールの名前は
     返す器へ集め、呼ぶ側が「DLL の部分は描き直しで走らせていない」と記録に残す
     """
-    skipped: dict[str, None] = {}
+    skipped = SkippedDll()
     token = _PROBING.set(skipped)
     try:
         yield skipped
@@ -237,7 +251,8 @@ def note_probe_skipped_dll(name: str) -> None:
     """診断の描き直しで、DLL のモジュール ``name`` を読まずにおいた 描き直しの外では何もしない"""
     skipped = _PROBING.get()
     if skipped is not None:
-        skipped.setdefault(name, None)
+        # 残像などで別の時刻を描く間に読まずにおいた名前は、再生ヘッドのコマの物と分ける
+        (skipped.aside if is_elsewhen() else skipped.now).setdefault(name, None)
 
 
 #: プレビューの記録の世代 共有の一覧を読み直して記録を捨てるたびに増える（:func:`forget_runs`）

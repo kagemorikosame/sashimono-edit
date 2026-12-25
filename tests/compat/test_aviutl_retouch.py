@@ -3797,3 +3797,110 @@ class TestReviewedThirtyFifth:
         assert (call.x, call.y, call.z) == (9, 0, 7)
         assert len(failed) == 1
         assert broken.spoiled
+
+
+class TestReviewedThirtySixth:
+    """PR #649 の 36 回目のレビュー"""
+
+    @staticmethod
+    def _spoil_second_reset(stage: Any) -> Any:
+        """欄の Lua のランタイムの 2 度目の片付け（reset）を Lua のメモリの上限で落とす"""
+        from sashimono.compat.aviutl import runtime as runtime_module
+
+        lua = runtime_module._load_module()
+        assert lua is not None
+        broken = stage._field_lua()
+        resets = [0]
+        original = broken.reset
+
+        def second_fails() -> None:
+            resets[0] += 1
+            if resets[0] == 2:
+                raise lua.LuaMemoryError("not enough memory")
+            original()
+
+        broken.reset = second_fails
+        return broken
+
+    def test_a_function_in_a_table_keeps_working_after_the_field_lua_runtime_is_replaced(
+        self,
+    ) -> None:
+        """配布スクリプトが置いた関数入りの表を欄の Lua が受け取り、その後で欄の Lua のランタイムを
+        替えても、後ろの配布スクリプトはその関数を呼べる
+
+        替えた後も、配布スクリプトから写した表の記録が古いランタイムの表を指したまま残り、写し
+        戻す時に関数を足し直せずに黙って消えた 後ろの台本は ``g()`` で止まり、位置が動かない
+        欄の Lua の関数は元から配布スクリプトへ渡さないので、関数は配布スクリプトの側で置く
+        """
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+        from sashimono.compat.aviutl.report import FIELD_LUA_KEPT_STATE, FIELD_LUA_TAG
+        from sashimono.engine.render.scripts import ScriptStage
+
+        catalog = ScriptCatalog(roots=())
+        put = catalog.add_text(
+            "aviutl:試験/関数を置く.anm:0",
+            'obj.setoption("saved", {x = 7, g = function() return 40 end})',
+        )
+        call_it = catalog.add_text(
+            "aviutl:試験/関数を呼ぶ.anm:0", 'obj.ox = obj.getoption("saved").g()'
+        )
+        clip = Clip(timeline_start=0, duration=30, source=SHAPE.create(), effects=())
+        stage = ScriptStage(catalog, screen=(64, 64))
+        broken = self._spoil_second_reset(stage)
+        before = _recorded(FIELD_LUA_TAG + FIELD_LUA_KEPT_STATE)
+        try:
+            calls, failed, _ = stage._run(
+                clip,
+                (
+                    Effect(kind=put.identifier, params={}),
+                    _field('obj.oz = obj.getoption("saved").x'),
+                    _field("obj.oy = 3"),
+                    _field('obj.oy = obj.getoption("saved").x'),
+                    Effect(kind=call_it.identifier, params={}),
+                ),
+                np.zeros((8, 8, 4), dtype=np.uint8),
+                frame=0,
+                fps=30.0,
+            )
+        finally:
+            stage.close()
+        (call,) = calls
+        assert (call.x, call.y, call.z) == (40, 7, 7)
+        assert len(failed) == 1
+        assert broken.spoiled
+        # 表を写しただけで関数は外していない 戻らない物は無いので記録しない
+        assert _recorded(FIELD_LUA_TAG + FIELD_LUA_KEPT_STATE) == before
+
+    def test_moving_a_plain_table_to_a_new_field_lua_runtime_is_not_recorded_as_lost(
+        self,
+    ) -> None:
+        """欄の Lua のランタイムを替える時に、関数の無い表を移しただけでは「戻らない」と記録しない
+
+        何も落とさなかった表にも移した記録が付くので、それを数えて、戻らない物が無いのに戻らない
+        と書いた 人と AI は、無い食い違いを探しに行く
+        """
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+        from sashimono.compat.aviutl.report import FIELD_LUA_KEPT_STATE, FIELD_LUA_TAG
+        from sashimono.engine.render.scripts import ScriptStage
+
+        clip = Clip(timeline_start=0, duration=30, source=SHAPE.create(), effects=())
+        stage = ScriptStage(ScriptCatalog(roots=()), screen=(64, 64))
+        self._spoil_second_reset(stage)
+        before = _recorded(FIELD_LUA_TAG + FIELD_LUA_KEPT_STATE)
+        try:
+            calls, _, _ = stage._run(
+                clip,
+                (
+                    _field('obj.setoption("saved", {x = 7})'),
+                    _field("obj.oy = 3"),
+                    _field('obj.oz = obj.getoption("saved").x'),
+                ),
+                np.zeros((8, 8, 4), dtype=np.uint8),
+                frame=0,
+                fps=30.0,
+            )
+        finally:
+            stage.close()
+        (call,) = calls
+        assert call.z == 7
+        assert _recorded(FIELD_LUA_TAG + FIELD_LUA_KEPT_STATE) == before

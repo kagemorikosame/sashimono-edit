@@ -37,6 +37,7 @@ __all__ = [
     "field_lua_origin",
     "from_field_lua",
     "global_report",
+    "is_elsewhen",
     "is_field_lua_record",
     "is_known_record",
     "start_field_lua_origin",
@@ -322,6 +323,11 @@ _RECEIVER: ContextVar[Captured | None] = ContextVar("report_receiver", default=N
 
 #: いま描いているのが、描くコマとは別の時刻か（:func:`drawing_elsewhen`）
 _ELSEWHEN: ContextVar[bool] = ContextVar("report_elsewhen", default=False)
+
+
+def is_elsewhen() -> bool:
+    """いま描いているのが、描くコマとは別の時刻か（:func:`drawing_elsewhen` の中か）"""
+    return _ELSEWHEN.get()
 
 
 def _receiver(report: CompatibilityReport) -> CompatibilityReport:

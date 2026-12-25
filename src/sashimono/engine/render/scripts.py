@@ -415,9 +415,13 @@ class ScriptStage:
         大域が一部だけ戻ったランタイムで次の欄を走らせると、前の欄の値や読んだ画素が見える
         捨てる方の表（options に置いた物）は新しい方へ中身ごと写して置き直す（PR #649 の 35 回目）
         写さずに替えると、控えへ戻した表が古いランタイムの物のまま残り、後ろへ写す所で持ち主を
-        取り違えて、関係の無い後ろの台本まで止まる 古い方の関数は新しい方へ渡せないので外す
-        古い方が配布スクリプトへ写した表の記録は、足し直す関数が古い方の物で使えないので捨てる
-        （写しは配布スクリプトの表のまま残り、新しい方へは普通の表として写る）
+        取り違えて、関係の無い後ろの台本まで止まる
+
+        配布スクリプトから古い方へ写した表の記録（落とした関数を足し直す物）も、写しと ``links``
+        を新しい方の表へ付け替えて残す（36 回目） 古い表を指したままだと、後で配布スクリプトへ
+        写し戻す時に足し直す先が見つからず、表の関数が黙って消える 付け替えられなかった記録と、
+        古い方の関数（新しい方へ渡せない）は外し、戻らない事を記録に残す 何も落とさずに表を
+        写しただけなら記録しない 古い方が持ち主の記録は、足し直す関数が古い方の物なので捨てる
         """
         old = self._field_runtime
         if old is None or not old.spoiled:
@@ -426,20 +430,37 @@ class ScriptStage:
         options = state.options
         # 古い方の物だけを写す 配布スクリプトの表は持ち主が違い、古い方を元にして写すと断られる
         keys = [key for key in options if old.owns(options[key])]
+        carried = [record for record in dropped if record.owner is not old]
+        lists: dict[int, list[tuple[Any, Any]]] = {}
+        for record in carried:
+            lists.setdefault(id(record.links), record.links)
+        copies = [record.copy for record in carried if old.owns(record.copy)]
+        copies += [copy for links in lists.values() for _, copy in links if old.owns(copy)]
+        values = [options[key] for key in keys]
         moved: list[Dropped] = []
-        adopted = fresh.adopt_values([options[key] for key in keys], old, moved)
+        # 1 度に写す 同じ表を指す options の値と記録の写しは、写した後も同じ表を指す
+        adopted = fresh.adopt_values(values + copies, old, moved)
         if adopted is None:
             return False
-        for key, value in zip(keys, adopted, strict=True):
+        lost = any(record.pairs or record.metatable is not None for record in moved)
+        for key, value in zip(keys, adopted, strict=False):
             if value is FOREIGN:
                 del options[key]
+                lost = True
             elif value is not options[key]:
                 options[key] = value
-        if moved or any(value is FOREIGN for value in adopted):
-            # 古い方の関数を外した 戻らない事を記録に残す（:meth:`_note_kept_state` と同じ文）
+        remap_dropped(carried, old.table_mapping(list(zip(values + copies, adopted, strict=True))))
+        kept = [
+            record
+            for record in carried
+            if not old.owns(record.copy) and not any(old.owns(copy) for _, copy in record.links)
+        ]
+        lost = lost or len(kept) != len(carried)
+        if lost:
+            # 古い方の関数を外したか、足し直す記録を付け替えられなかった 戻らない事を残す
             with field_lua_origin():
                 global_report.note_missing(FIELD_LUA_KEPT_STATE)
-        dropped[:] = [record for record in dropped if record.owner is not old]
+        dropped[:] = kept
         self._field_runtime = fresh
         return True
 

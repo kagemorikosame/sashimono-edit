@@ -193,7 +193,8 @@ def test_drawing_again_does_not_become_the_preview_the_export_is_checked_against
     script_catalog().register_all()
     snapshot_module.forget_runs()
     assert snapshot_module.take_snapshot([kind]).differs_from_preview()
-    project = _project(Effect(kind=kind, params={}))
+    # 欄の Lua の無いコマは描き直さないので、欄の Lua も積む
+    project = _project(_field("obj.ox = 0"), Effect(kind=kind, params={}))
     records = field_lua_records(project, 0, context=gl)
     assert records is not None
     # 描き直しは新しい本文で走った（試験の前提）
@@ -247,7 +248,7 @@ def test_drawing_again_does_not_pile_up_runtimes_holding_a_dll(
     catalog = ScriptCatalog(roots=(tmp_path,))
     entry = catalog.add_text("aviutl:試験/板読み.anm:0", 'obj.module("板").scan()\nobj.draw()')
     monkeypatch.setattr(catalog_module, "_catalog", catalog)
-    project = _project(Effect(kind=entry.identifier, params={}))
+    project = _project(_field("obj.ox = 0"), Effect(kind=entry.identifier, params={}))
     sent = []
     for _ in range(3):
         records = field_lua_records(project, 0, context=gl)
@@ -300,6 +301,88 @@ def test_names_skipped_in_drawing_again_are_kept_once_without_scanning_them_all(
         for name in names:
             note_probe_skipped_dll(name)
         note_probe_skipped_dll(Name("無い0"))
-    assert list(skipped) == names
+    assert list(skipped.now) == names
     # 一覧を頭から見ると 2000 * 1999 / 2 回ほど比べる 集合や辞書なら重なった名前の分だけ
     assert compared[0] < 100
+
+
+def test_a_dll_skipped_only_for_an_earlier_frame_is_not_marked_for_the_playhead(
+    gl: OffscreenGLContext, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """壊れると、残像のために描いた前のコマでだけ読まずにおいた DLL を、再生ヘッドのコマで
+    走らせていない物として AI へ返し、そのコマの絵に要らない DLL を探させる 外した件数には入る
+    （PR #649 の 36 回目）"""
+    from sashimono.compat.aviutl import native
+    from sashimono.compat.aviutl import runtime as runtime_module
+    from sashimono.compat.aviutl.report import (
+        FIELD_LUA_PROBE_ASIDE,
+        FIELD_LUA_PROBE_SKIPPED_DLL,
+        FIELD_LUA_TAG,
+    )
+
+    (tmp_path / "板.mod2").write_bytes(b"MZ")
+    monkeypatch.setattr(native, "load", lambda path: pytest.fail("描き直しで DLL を読んだ"))
+    monkeypatch.setattr(runtime_module, "_PINNED_RUNTIMES", [])
+    monkeypatch.setattr(runtime_module, "_IDLE_RUNTIMES", [])
+    native.set_enabled(True)
+    catalog = ScriptCatalog(roots=(tmp_path,))
+    entry = catalog.add_text(
+        "aviutl:試験/前だけ板.anm:0", 'if obj.frame < 5 then obj.module("板") end\nobj.draw()'
+    )
+    monkeypatch.setattr(catalog_module, "_catalog", catalog)
+    trail = registry.require("after_image").create()
+    project = _project(trail, _field("obj.ox = 0"), Effect(kind=entry.identifier, params={}))
+    records = field_lua_records(project, 5, context=gl)
+    assert records is not None
+    missing = dict(records[0])
+    assert FIELD_LUA_TAG + FIELD_LUA_PROBE_SKIPPED_DLL.format(name="板") not in missing
+    assert missing.get(FIELD_LUA_TAG + FIELD_LUA_PROBE_ASIDE, 0) >= 1
+
+
+def test_a_frame_without_a_field_lua_is_not_drawn_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """壊れると、欄の Lua の無い作品でも AI が互換性レポートを読むたびに画面のスレッドで 1 枚
+    描き、重い作品では読むたびに手が止まる 返す欄の Lua の記録も無い（PR #649 の 36 回目）"""
+    from sashimono.compat.aviutl.report import NO_RECORDS
+    from sashimono.engine.render import field_lua_probe
+
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("欄の Lua の無いコマを描き直した")
+
+    monkeypatch.setattr(field_lua_probe, "FrameRenderer", refuse)
+    later = Clip(timeline_start=40, duration=10, source=SHAPE.create(), effects=(_field("x = 1"),))
+    project = _project()
+    track = Track(kind=TrackKind.VIDEO, clips=(later,))
+    project = project.with_timeline(
+        project.timeline.__class__(rate=project.rate, tracks=(*project.timeline.tracks, track))
+    )
+    assert field_lua_records(project, 5) == NO_RECORDS
+
+
+def test_reading_the_report_again_for_the_same_frame_reuses_the_drawing(
+    gl: OffscreenGLContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """壊れると、同じ作品・シーン・コマ・台本の版で互換性レポートを続けて読むたびに描き直し、
+    画面のスレッドが止まる 作品・コマ・台本の版のどれかが変われば描き直す（PR #649 の 36 回目）"""
+    from sashimono.compat.aviutl import snapshot as snapshot_module
+    from sashimono.engine.render import field_lua_probe
+
+    drawn: list[int] = []
+
+    class Counting(FrameRenderer):
+        def render(self, frame: int, *, transparent: bool = False) -> object:  # type: ignore[override]
+            drawn.append(frame)
+            return super().render(frame, transparent=transparent)
+
+    monkeypatch.setattr(field_lua_probe, "FrameRenderer", Counting)
+    probes = field_lua_probe.FieldLuaProbes()
+    project = _project(_field('debug_print("見た " .. obj.frame)'))
+    first = probes.records(project, 3, source=project, scene=None, context=gl)
+    again = probes.records(project, 3, source=project, scene=None, context=gl)
+    assert first is again
+    assert drawn == [3]
+    probes.records(project, 4, source=project, scene=None, context=gl)
+    edited = replace(project)
+    probes.records(edited, 4, source=edited, scene=None, context=gl)
+    snapshot_module.forget_runs()
+    probes.records(edited, 4, source=edited, scene=None, context=gl)
+    assert drawn == [3, 4, 4, 4]
