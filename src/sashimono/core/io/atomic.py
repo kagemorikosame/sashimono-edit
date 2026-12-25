@@ -36,6 +36,7 @@ __all__ = [
     "AsideRestoreError",
     "CopiedOut",
     "Expected",
+    "FolderChangedError",
     "TargetChangedError",
     "copy_atomic",
     "copy_beside",
@@ -180,7 +181,8 @@ def copy_atomic(
     ``keep_stat`` のときは、仮のファイルを持ち主だけが読み書きできる権限で作り、書き終えてから
     権限を付ける 普通の権限で作って後から絞ると、書いている間に開いた人は絞った後も読める
     Windows は権限の代わりに、元の作品のアクセス制御（``CopiedOut.access``）を持たせて仮の
-    ファイルを作る（:func:`sashimono.native.safe_io_create`） 持たせられなければ ``OSError``
+    ファイルを作る（:func:`sashimono.native.safe_io_create` #646 と同じ） 持たせられなければ
+    ``OSError``
     """
     source = Path(source)
     with source.open("rb") as reader:
@@ -450,14 +452,28 @@ class Expected:
     #: 残したが、アプリが残した物として覚えられなかった前のファイル（覚えの置き場が読めない・
     #: 書けない） 片付けで消さないので、呼んだ側が知らせる（:func:`describe_waiting` #639）
     unremembered: list[Path] = field(default_factory=list, compare=False)
+    #: 書く先がリンクのとき、前の版で開ける写しが要るかを決めた時の指す先の身元（装置・番号・
+    #: 大きさ・更新時刻 :mod:`sashimono.core.io.pre_upgrade` が入れる） 置き換える前に指す先も
+    #: 照らす 照らさないと、写しが要らないと見た後に指す先が古い形式へ替わっても写し無しで
+    #: 置き、写した後に替わっても写しと最後に開いた作品が食い違う 照らす身元ではないので比べない
+    #: 指す先が無かった時は ``None`` を入れ、置く前に指す先が現れていれば断る
+    pointed: list[tuple[int, int, int, int] | None] = field(default_factory=list, compare=False)
     #: 置き換えた前のファイルを隣に残すか 偽なら、照らして置き換えた後に退けた物を消す（画面の
     #: 承認の無い保存 前の作品の控えは控えの置き場に取るので、隣に ``.before-`` を増やさない）
-    #: 照らす所（身元）は残すときと同じ 照らす身元ではないので比べない（#652 と同じ形）
+    #: 照らす所（身元・指す先）は残すときと同じ 照らす身元ではないので比べない
     keep_aside: bool = field(default=True, compare=False)
 
 
 class TargetChangedError(FileExistsError):
     """書く先が、確かめたときから変わった（名前が現れた・中身が変わった） 何も置いていない"""
+
+
+class FolderChangedError(TargetChangedError):
+    """書く先のフォルダが、確かめたときのフォルダから別のフォルダへ変わった 何も置いていない
+
+    名前が埋まっていた（:class:`TargetChangedError`）のとは分ける 写しを置く所は、名前が
+    埋まっていれば次の名前を試すが、フォルダが替わったなら、どの名前にも置かずに断る
+    """
 
 
 class PlacingError(OSError):
@@ -509,9 +525,21 @@ def verify_folder(path: Path, expect: Expected) -> None:
         _verify_folder_of(folder, path, expect)
 
 
+def _pointed_now(link: Path) -> tuple[int, int, int, int] | None:
+    """リンク（``link``）の今の指す先の身元 辿れなければ ``None``
+
+    退けたリンクは同じフォルダの中で名前を変えただけなので、相対の指す先も同じ物を指す
+    """
+    try:
+        status = link.stat()
+    except OSError:
+        return None
+    return (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns)
+
+
 def _verify_folder_of(folder: Folder, path: Path, expect: Expected) -> None:
     if expect.folder is not None and folder.identity() != expect.folder:
-        raise TargetChangedError(
+        raise FolderChangedError(
             f"書く先のフォルダが許した後に別のフォルダへ変わったので書きません: {path}"
         )
 
@@ -645,6 +673,10 @@ def _replace_expected(temporary: Path, path: Path, expect: Expected) -> None:
         if _expect_in(aside) != expect:
             raise TargetChangedError(
                 f"書く先が許した後に変わったので、前のファイルを残しました: {path}"
+            )
+        if expect.pointed and _pointed_now(aside) != expect.pointed[-1]:
+            raise TargetChangedError(
+                f"リンクの指す先が写しを決めた後に変わったので、前のファイルを残しました: {path}"
             )
         _place_new(temporary, path)
     except TargetChangedError as exc:
@@ -969,8 +1001,9 @@ def copy_beside(
     名前は ``<名前の頭>.pre-upgrade-<時刻>-<連番><元の後ろ>``（:data:`_PRE_UPGRADE`） 連番の
     決まりは :func:`_keep_beside` と同じ 置き換えない付け方で、空いている名前にだけ置く
     世代の片付けにはかけない（人が消すまで残る） 置いた場所を返す 時刻と権限は ``source`` に
-    合わせる ``origin`` を渡すと権限は元の作品の物にする ``durable`` は :func:`copy_atomic` と同じ
-    ``folder`` を渡すと、置く所がそのフォルダ（身元）かを照らし、違えば :class:`TargetChangedError`
+    合わせる ``origin`` を渡すと権限は元の作品の物にする（:func:`copy_atomic`） ``durable`` も
+    :func:`copy_atomic` と同じ ``folder`` を渡すと、置く所がその身元のフォルダかを照らし、違えば
+    置かずに :class:`FolderChangedError`（:attr:`Expected.folder` と同じ）
     """
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     stem, suffix = _kept_parts(path)
@@ -986,10 +1019,9 @@ def copy_beside(
                 expect=Expected(None, folder=folder),
                 origin=origin,
             )
+        except FolderChangedError:
+            raise
         except TargetChangedError:
-            # 名前が埋まっていたのか、フォルダが替わったのかを分ける 替わっていれば次の名前でも
-            # 置けないので、1000 回試さずにここで上げる
-            verify_folder(path, Expected(None, folder=folder))
             continue
         return target
     raise FileExistsError(errno.EEXIST, "写しを置く名前が空いていません", str(path))
@@ -1003,36 +1035,40 @@ def find_same_copy(
     origin: CopiedOut | None = None,
     *,
     durable: bool = False,
+    folder: tuple[int, int] | None = None,
 ) -> Path | None:
     """``path`` の隣で、中身が ``digest``（sha256）と同じ写しを探す 無ければ ``None``
 
     見るのは ``names`` と、前の版で開ける写しの名前の形（:func:`copy_beside`）の物 押さえた
     手から開いて比べる 同じ写しを何度も置くと、保存が断られるたびに作品の大きさの写しが増える
     ``origin`` を渡すと、新しく作る写し（元の作品 ``origin`` の権限やアクセス制御）と比べて、
-    読める人や書ける人が違う物は使い回さない（:func:`_no_wider` #652 と同じ） 保存する人には
+    読める人や書ける人が違う物は使い回さない（:func:`_no_wider` #646 と同じ） 保存する人には
     読めても、前の版で戻す人には読めない写しを使い回すと、新しい写しを作らずに本体を上げ、戻す
     人は元の作品も写しも開けない 広すぎる物を使い回すと、元を書き換えられない人が写しを書き換える
     ``durable`` なら、使い回す前にその写しを書き切る（:func:`_flush_found`） 書き切れない物は
     使い回さない 前の版の書き手は写しを書き切らずに名前を付けていたので、同じ中身の写しでも
     ディスクに無い事がある 書き切らずに本体を上げると、直後に電源が落ちた時に前の版で開ける
     物が残らない（#652 の CodeRabbit の指摘）
+    ``folder`` を渡すと、開いたフォルダがその身元の時だけ探す（違えば ``None`` 置く所が断る）
     """
     stem, suffix = _kept_parts(path)
     shape = re.compile(
         re.escape(f"{stem}.pre-upgrade-") + _BEFORE_STAMP.pattern + re.escape(suffix), re.DOTALL
     )
     try:
-        with folder_of(path.parent) as folder:
-            listed = folder.names()
+        with folder_of(path.parent) as opened:
+            if folder is not None and opened.identity() != folder:
+                return None
+            listed = opened.names()
             copies = sorted(name for name in listed if shape.fullmatch(name))
             for name in [*names, *copies]:
                 if name not in listed:
                     continue
                 try:
-                    found = folder.stat(name)
+                    found = opened.stat(name)
                     if not found.regular or found.size != size:
                         continue
-                    with folder.open_read(name) as reader:
+                    with opened.open_read(name) as reader:
                         if origin is not None and not _no_wider(reader, origin):
                             continue
                         seen = hashlib.sha256()
@@ -1046,9 +1082,9 @@ def find_same_copy(
                         # 開き直すと、確かめた後に名前を別の普通のファイルへ替えられた時に、中身も
                         # 権限も確かめていない物を前の版の写しとして案内する（#652 の CodeRabbit の
                         # 講評）
-                        if durable and not _flush_found(folder, name, reader):
+                        if durable and not _flush_found(opened, name, reader):
                             continue
-                        if not _still_named(folder, name, reader):
+                        if not _still_named(opened, name, reader):
                             continue
                 except OSError:
                     continue
@@ -1062,26 +1098,26 @@ def _no_wider(reader: BinaryIO, origin: CopiedOut) -> bool:
     """開いた写し（``reader``）を読める人と書ける人が、元の作品 ``origin`` から新しく作る写しと
     同じ範囲か（広くも狭くもないか）
 
-    どの OS も、持ち主が今の利用者（Windows は新しく作る物の持ち主になりうる SID
-    :func:`sashimono.native.safe_io_current_owners`）の物だけ 持ち主が別の人なら、その人は
-    権限やアクセス制御を変えて、後から書き換えられる Linux と macOS は、さらにグループが元の作品と
-    同じで、権限が元のグループで新しく作る時に付ける物（:func:`placed_mode`）と同じ物だけ 候補の
-    グループで決めると、グループの違う候補には持ち主だけの権限が正しく見え、元のグループの人が
-    読めない写しを使い回す（PR #646 の CodeRabbit の指摘） 狭い権限（グループに読めないなど）は
-    戻す人が読めない時があるので同じ物だけにする Windows は持ち主に加えて、元の作品のアクセス
-    制御と同じ許しの並び（親から受け継いだ印は見ない 写しには明示の許しとして写る
-    :func:`_access_entries`）の物だけ 元がアクセス制御を持たない（NULL DACL・FAT など）時は、
-    写しも持たない物だけ
+    Linux と macOS は、持ち主が自分で、グループが元の作品と同じで、権限が新しく作る時に付ける物
+    （:func:`placed_mode`）と同じ物だけ 持ち主が別の人なら、その人は権限を変えて書き換えられる
+    グループは候補の物ではなく、新しく作る写しの物（元の作品のグループ）を基準にする 候補の
+    グループで決めると、別のグループの候補へは持ち主だけの権限を求めるので、持ち主だけの写しを
+    「正しい」と見て使い回し、元のグループの人が前の版で戻す時に読めない（PR #646 の CodeRabbit
+    の指摘） 狭い権限も同じ理由で使い回さない
+    Windows は、持ち主が今の利用者（新しく作る物の持ち主になりうる SID
+    :func:`sashimono.native.safe_io_current_owners`）で、元の作品のアクセス制御と同じ許しの並び
+    （親から受け継いだ印は見ない 写しには明示の許しとして写る :func:`_access_entries`）の物だけ
+    持ち主は並びに関わらず許しを書き換えられるので、別の人の写しを使い回すと後から広げられる
+    元が誰でも何でもできる（NULL DACL）か、アクセス制御を持たない所（FAT など）なら、写しも同じく
+    持たない物だけを使い回す（PR #646 の CodeRabbit の講評）
     """
     found = os.fstat(reader.fileno())
     # mypy が Windows に無い os.geteuid を断らないよう、sys.platform で分ける
     if sys.platform == "win32":
         access = native.safe_io_read_access(reader.fileno())
         if origin.access is None:
-            # 元が誰でも何でもできる（NULL DACL）か、アクセス制御を持たない所（FAT など） 写しも
-            # 同じく持たない物だけを使い回す 狭い DACL の写し（作った人だけが読めるなど）を使い
-            # 回すと、元を読めた別の人が前の版へ戻す時にその写しを開けない 新しく作る写しは置き場
-            # から受け継ぐ（PR #646 の CodeRabbit の講評）
+            # 狭い DACL の写し（作った人だけが読めるなど）を使い回すと、元を読めた別の人が前の版へ
+            # 戻す時にその写しを開けない 新しく作る写しは置き場から受け継ぐ（PR #646 の講評）
             return access is None
         wanted = _access_entries(origin.access)
         if access is None or wanted is None or _access_entries(access) != wanted:

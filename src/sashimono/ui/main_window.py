@@ -865,6 +865,7 @@ class MainWindow(QMainWindow):
             prefetch_thread=self._preferences.prefetch_thread,
         )
         self._preview.set_prefetch_yield(self._preferences.prefetch_yield)
+        self._preview.set_light_rain(self._preferences.light_rain_preview)
         self._preview.set_handles_enabled(self._preferences.preview_handles)
         self._preview.set_backdrop(
             fill_backdrop(self._preferences.preview_fill), self._preferences.preview_margin
@@ -1701,6 +1702,7 @@ class MainWindow(QMainWindow):
         self._preview.set_prefetch_bytes(preferences.prefetch_bytes())
         self._preview.set_prefetch_thread(preferences.prefetch_thread)
         self._preview.set_prefetch_yield(preferences.prefetch_yield)
+        self._preview.set_light_rain(preferences.light_rain_preview)
         self._apply_stall_watch(preferences)
         self._idle_collect.set_manual(preferences.gc_manual)
         apply_switch_interval(preferences)
@@ -3749,16 +3751,16 @@ class MainWindow(QMainWindow):
         # 本体を置く前に書いた世代の控えの棚 古い控えの入れ替えは置けた後に行う
         backed: list[MadeBackup] = []
         if expect is None:
-            # 前の版で開ける写しと世代の控えを取る前の身元を覚え、本体を置く所まで渡す（承認付きと
-            # 同じ照らし） 渡さないと、控えを取った後に別の窓が同じ作品を保存した時、控えに無い
-            # 最新の版を黙って置き換え、前の版へ戻す道も、置き換えた版への戻り先も残らない
-            # （PR #646 の CodeRabbit の講評 #652 と同じ形） 置き換えた前のファイルは隣に
-            # 残さない（前の作品は控えの置き場に取る）
+            # 前の版で開ける写しが要るかを確かめた物の身元を、本体を置く所まで渡す（承認付きと
+            # 同じ照らし） 渡さないと、写しが要らないと見た後に書く先やリンクの行き先が古い形式へ
+            # 替わっても、写し無しで置き換える（#652 の CodeRabbit の指摘） 置き換えた前の
+            # ファイルは隣に残さない（前の作品は控えの置き場に取る）
             guard = replace(expect_now(path), keep_aside=False)
             if guard.identity is None and (aside := find_aside(path)) is not None:
                 # 名前が無く、退けた前の作品が残っている 別の窓が保存の途中で一瞬空けた名前か、
                 # 落ちて戻せなかった物 新しく作る保存として置くと、相手は置けずに退けた物が
-                # 名前の無いまま残り、次の起動の戻しもそれを選ばない（PR #646 の CodeRabbit の講評）
+                # 名前の無いまま残り、次の起動の戻しもそれを選ばない（#646 の CodeRabbit の講評
+                # #646 と同じ）
                 raise TargetChangedError(
                     tr(
                         "置き換える前の作品が {name} として退けたまま残っているので保存しなかった"
@@ -3769,14 +3771,11 @@ class MainWindow(QMainWindow):
             # 世代の控えは置き換える前に書き切り、一番古い控えは消さない（``most=0``） 置く前に
             # 入れ替えると、本体の最後の照らしで保存が断られたときに過去の戻り先だけを失う
             # （#652 の CodeRabbit の講評 #650 と同じ形）
-            # 写しの呼び出しにも同じフォルダの身元を渡す 渡さないと、本体の置き換えは断れても、
-            # 確かめた後に親の行き先を替えられた時に写しだけを別のフォルダに残す（CLI と同じ
-            # PR #646 の CodeRabbit の講評）
-            note = self._back_up_before(path, path, most=0, backed=backed, folder=guard.folder)
+            note = self._back_up_before(path, path, expect=guard, most=0, backed=backed)
             save_project(self._document.project, path, expect=guard)
             if guard.kept:
-                # 退けた前の本体を消せずに残した 黙ると、作品の横に書きかけの片付けにもかからない
-                # 物が知らないまま残る
+                # 退けた前の本体を消せずに残した（``keep_aside`` が偽でも、消せなければ残す）
+                # 黙ると、作品の横に書きかけの片付けにもかからない物が知らないまま残る
                 note += tr(
                     "（置き換える前の作品を消せなかったので {name} として残した 要らなければ"
                     "消してください）",
@@ -3906,14 +3905,15 @@ class MainWindow(QMainWindow):
         *,
         pre_upgrade: bool = True,
         copied: CopiedOut | None = None,
+        expect: Expected | None = None,
         most: int | None = 1,
         backed: list[MadeBackup] | None = None,
-        folder: tuple[int, int] | None = None,
     ) -> str:
         """上書きする前の中身（``source``）から、形式を上げる前の写しと世代の控えを取る
 
-        ``most`` と ``backed`` は :meth:`_back_up` と同じ ``folder`` は保存の始めに覚えた作品の
-        フォルダの身元 写しを置く所がそのフォルダかを照らす（CLI と同じ）
+        ``expect`` は本体を置く所へ渡す覚え 版を確かめた物の身元を入れる
+        （:func:`~sashimono.core.io.serialize.keep_pre_upgrade_copy`）
+        ``most`` と ``backed`` は :meth:`_back_up` と同じ
 
         前の版で開ける写し（.bak）を置けなければ ``OSError`` で上書きを止める（AI の保存と CLI も
         同じ） 世代の控えを取らない設定や、控えの置き場の古い世代の入れ替えでは、前の版で開ける
@@ -3922,12 +3922,19 @@ class MainWindow(QMainWindow):
         """
         # 書く版より古い形式のファイルを上書きする前に、横へ写しを残す 自動更新の後で
         # 前の版へ戻した人が、上げる前の作品を開けるように（前の版は新しい形式を読めない）
-        # 書く版で比べるので、11 の作品に fill の効き方を足して 12 で書くときも写しを取る（#593）
+        # 書く版で比べるので、11 の作品に風景や fill の効き方を足して 12 で書くときも写しを取る
+        # （#595 #593）
+        copy_note = ""
         if pre_upgrade:
             try:
-                keep_pre_upgrade_copy(
-                    path, writing=project_version(self._document.project), folder=folder
+                copy = keep_pre_upgrade_copy(
+                    path,
+                    source,
+                    writing=project_version(self._document.project),
+                    expect=expect,
                 )
+            except TargetChangedError:
+                raise
             except OSError as exc:
                 raise OSError(
                     exc.errno,
@@ -3938,14 +3945,16 @@ class MainWindow(QMainWindow):
                         error=exc,
                     ),
                 ) from exc
+            # 人の .bak を残して新しい名前へ置いた時は、場所を知らせる（AI の保存と同じ）
+            copy_note = _copy_note(path, copy)
         try:
-            return self._back_up(path, source, copied=copied, most=most, backed=backed)
+            return copy_note + self._back_up(path, source, copied=copied, most=most, backed=backed)
         except OSError as exc:
             # 控えが取れなくても保存は止めない 止めると、控えのために
             # いまの作業のほうを失う 容量の上限の整理は、置けた後へ回す保存（``most=0``）なら
             # 呼ぶ側が置けた後に行う ほかはここで行う（控えの結果の有無に関わらず）
             settled = self._backups_settled([]) if most != 0 else ""
-            return tr("（バックアップは作れなかった: {error}）", error=exc) + settled
+            return copy_note + tr("（バックアップは作れなかった: {error}）", error=exc) + settled
 
     def _back_up(
         self,
@@ -4019,7 +4028,7 @@ class MainWindow(QMainWindow):
             # 入れ替えるのは控えを書けた時だけ、書いた棚（控えの親）を 書けなかった（前の作品が
             # 無い）のに入れ替えると、新しい控えが無いまま古い控えを 1 本消す 棚を書く先から
             # 決め直すと、リンクの行き先から決めた棚と違う棚を入れ替える
-            # （PR #646 の CodeRabbit の指摘 #652 と同じ形）
+            # （#652 の CodeRabbit の指摘）
             # 棚の身元も覚え、置けた後に同じ棚かを照らしてから入れ替える（:func:`trim_backups`）
             # 身元は控えを置いた手で見た物（:func:`backup_with_shelf`） 置いた後に名前で親を
             # 見ると、その間に替えられた控えの無い棚を覚える（#652 の CodeRabbit の講評）

@@ -666,6 +666,18 @@ class PreferencesDialog(QDialog):
         )
         form.addRow(self._prefetch_yield)
 
+        self._light_rain = QCheckBox(tr("プレビューでは雨を軽く描く"), self)
+        self._light_rain.setChecked(preferences.light_rain_preview)
+        self._light_rain.setToolTip(
+            tr(
+                "拡散の大きい長い雨は、指定の角のまま描くと 1 枚に数秒かかり、プレビューが固まる\n"
+                "入れると描く回数に上限を置き、越える分は拡散を狭めて軽く描く\n"
+                "書き出しはいつも指定の拡散のまま描くので、プレビューと書き出しで見た目が違うことがある\n"
+                "切るとプレビューも指定の拡散のまま描く（重い雨ではプレビューが遅くなる）"
+            )
+        )
+        form.addRow(self._light_rain)
+
         (slow_click, slow_proxy), (quick_click, quick_proxy) = MEASURED_SWITCH
         self._responsive_switch = QCheckBox(tr("裏の処理より画面の応答を優先する"), self)
         self._responsive_switch.setChecked(preferences.responsive_switch)
@@ -2427,6 +2439,7 @@ class PreferencesDialog(QDialog):
             prefetch_budget_mb=int(self._prefetch_budget.currentData()),
             prefetch_thread=self._prefetch_thread.isChecked(),
             prefetch_yield=self._prefetch_yield.isChecked(),
+            light_rain_preview=self._light_rain.isChecked(),
             responsive_switch=self._responsive_switch.isChecked(),
             gc_manual=self._gc_manual.isChecked(),
             analysis_process=self._analysis_process.isChecked(),

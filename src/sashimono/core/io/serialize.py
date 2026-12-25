@@ -15,13 +15,22 @@ import json
 import math
 import os
 import re
-from collections.abc import Callable, Iterable
+import stat
+from collections.abc import Callable
 from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
-from sashimono.core.io.atomic import Expected, write_atomic
+from sashimono import native
+from sashimono.core.i18n import tr
+from sashimono.core.io.atomic import (
+    CopiedOut,
+    Expected,
+    TargetChangedError,
+    extended_acl,
+    write_atomic,
+)
 from sashimono.core.io.bounded import read_bounded
 from sashimono.core.io.folder_pin import is_pinned
 from sashimono.core.model import (
@@ -65,10 +74,11 @@ from sashimono.core.model.easing import CURVES
 from sashimono.core.timebase import FrameRate
 
 __all__ = [
-    "FILL_FORMAT_VERSION",
     "FORMAT_NAME",
     "FORMAT_VERSION",
     "LEGACY_SUFFIXES",
+    "NEWER_FIELDS",
+    "NEWER_KINDS",
     "NEWER_MANNERS",
     "NEWEST_FORMAT_VERSION",
     "PRE_UPGRADE_SUFFIX",
@@ -84,11 +94,9 @@ __all__ = [
     "load_project",
     "media_defaults_from_json",
     "media_defaults_to_json",
-    "older_format_in",
     "project_from_dict",
     "project_to_dict",
     "project_version",
-    "resolve_link",
     "save_project",
     "source_from_json",
     "source_to_json",
@@ -171,30 +179,49 @@ FORMAT_NAME = "sashimono-project"
 #: 決めたときだけ書く 9 までのファイルと方針の無いファイルは、空の方針（決めていない）で読む
 #: 同じ 10 で作った声の表記（``credits`` #335）も足した 同じ理由で版を分けない 声を作ったとき
 #: だけ書く 9 までのファイルと表記の無いファイルは、表記なしで読む
-#: 11 で AviUtl2 から読んだ効果の「効き方」の欄（グロー・発光・ノイズ・色ずれ・単色塗りの ``manner``
-#: #597 #598 #602 #593）を足した 10 までの本体は欄を知らずに標準の効き方で描くので、AviUtl2 から
+#: 11 で AviUtl2 から読んだ効果の「効き方」の欄（グロー・発光・ノイズ・色ずれの ``manner``
+#: #597 #598 #602）を足した 10 までの本体は欄を知らずに標準の効き方で描くので、AviUtl2 から
 #: 読んだ作品が黙って違う見た目で開き、そのまま書き出せてしまう 3 と同じく「更新してください」
 #: で止める 10 までのファイルは欄を持たないので、何も直さずに読める（欄の無い効果は標準の
 #: 効き方で、前と同じ絵で描く） エイリアスのクリップも同じ版で書くので、前の版は読まずに断る
-#: 0.2.10 で同じ形の欄を足すほかの効果も、11 はまだどの公開版も書いていないので版を分けない
 #: 同じ 11 で、点滅・振動・震える・砕け散る・リール回転・エッジ抽出の効き方の欄
 #: （``manner`` #600 #604）と、新しい効果の粒子化（``dissolve``）も足した 11 はまだどの公開版も
 #: 書いていないので版を分けない 10 までの本体は知らない効果を黙って描かないので、粒子化を持つ
 #: 作品も「更新してください」で止める
-#: 作品とエイリアスのクリップを書く一番低い版 新しい版の物を使わない作品はこの版で書く
+#: 使った物で決まる一番低い版で書く（:func:`written_version`） 新しい物を使わない作品はこの版
 FORMAT_VERSION = 11
 
-#: 12 で単色化の明るさのそろえ方（``fill`` の ``manner`` #593）を足した 11 を読む本体（#643 の
-#: 後の開発版）は fill の効き方を知らずに標準の単色化で黙って描くので、「更新してください」で
-#: 止める 11 までのファイルは何も直さずに読める（fill の効き方の無い単色化は前と同じ絵）
-#: 12 で書くのは fill の効き方（:data:`NEWER_MANNERS`）を使った作品だけ（:func:`written_version`）
-#: 使わない作品まで 12 で書くと、11 を読む本体で開けなくなる（プリセットの版と同じ考え）
-FILL_FORMAT_VERSION = 12
+#: 12 で風景の生成物（雪・雨・雲・水面・フレア・レンズフレア・走査線）と周辺ボケ光量
+#: （``vignette``）、部分フィルタの縦の境目のぼかし（``feather_aspect``）を足した（#595）
+#: 11 を読む本体（#643 の後の開発版）は描く定義を知らず、風景を黙って描かず、周辺ボケ光量を
+#: 掛けず、縦のぼかしを横と同じ幅で描くので、「更新してください」で止める
+#: **使った作品だけ** 12 で書く 使わない作品まで 12 にすると、11 を読む版で同じ絵になる作品まで
+#: 開けなくなる（プリセットの版と同じ考え） 11 までのファイルは何も直さずに読める
+#: 0.2.10 のほかの物（カメラ制御 #592・単色化の効き方 #593）も同じ 12 の段に入れる
+NEWEST_FORMAT_VERSION = 12
 
-#: 読める一番新しい版
-NEWEST_FORMAT_VERSION = FILL_FORMAT_VERSION
-
-#: 版 12 で足した効き方 種類 → 効き方の名前 11 を読む本体は知らずに標準の効き方で描く
+#: 版 12 で足した生成物とエフェクトの種類（#595） 11 を読む本体は知らずに描かない
+NEWER_KINDS: frozenset[str] = frozenset(
+    {
+        "snow",
+        "rain",
+        "clouds",
+        "water_surface",
+        "flare",
+        "lens_flare",
+        "scanlines",
+        "vignette",
+    }
+)
+#: 版 12 で足した欄と、11 を読む本体と同じ絵になる値 エフェクトの種類ごと
+#: 縦の倍率は境目のぼかしに掛かるので、ぼかし（``feather``）が 0 の間は 100 でなくても同じ絵
+NEWER_FIELDS: dict[str, dict[str, float]] = {
+    "partial_filter": {"feather_aspect": 100.0},
+    "region_blur": {"feather_aspect": 100.0},
+}
+#: 版 12 で足した効き方 種類 → 効き方の名前（単色化の明るさのそろえ方 ``fill`` の ``manner``
+#: #593） 11 を読む本体は fill の効き方を知らずに標準の単色化で黙って描く 効き方の無い単色化は
+#: 前と同じ絵なので 11 のまま書く
 NEWER_MANNERS: dict[str, frozenset[str]] = {"fill": frozenset({"aviutl"})}
 
 #: 映像の終わり（``end_time``）を素材の頭から数え始めた版 これより前の値は捨てる
@@ -1118,56 +1145,89 @@ def project_to_dict(project: Project, *, base: Path | None = None) -> dict[str, 
         ],
         **extra,
     }
-    # 版は書いた本編とシーンのタイムラインで決める（:func:`project_version` と同じ物を見る）
-    written["version"] = _json_version(
-        [written["timeline"], *(scene["timeline"] for scene in written["scenes"])]
-    )
+    written["version"] = written_version(written)
     return written
 
 
-def written_version(clips: Iterable[Clip]) -> int:
-    """``clips`` を書く版 使った物で決まる一番低い版にする（:func:`_json_version`）"""
-    return max((_json_version(clip_to_json(clip)) for clip in clips), default=FORMAT_VERSION)
+def _json_number(raw: object) -> list[float]:
+    """書いた欄の値（素の数・真偽・``{"static", "keyframes"}``）が描くときに取る数
 
-
-def project_version(project: Project) -> int:
-    """``project`` を書く版（:func:`project_to_dict` が書く ``version`` と同じ）
-
-    保存の前に、上書きする作品が書く版より古いかを見る所（:func:`keep_pre_upgrade_copy`）も
-    使う 11 の作品に fill の効き方を足して 12 で上書きするときも、前の版で開ける写しを残すため
-    本編とシーンのタイムラインを書いてたどる（トラックの効果・縁取りの層・後の場面も数える）
+    キーがあれば静止の値は使われないのでキーの値だけ 真偽は描く側と同じく 1 と 0
     """
-    return _json_version(
-        [
-            _timeline_to_json(timeline)
-            for timeline in (project.timeline, *(scene.timeline for scene in project.scenes))
-        ]
-    )
+    if isinstance(raw, bool | int | float):
+        return [float(raw)]
+    if isinstance(raw, dict):
+        keys = raw.get("keyframes")
+        if isinstance(keys, list) and keys:
+            return [
+                float(key["value"])
+                for key in keys
+                if isinstance(key, dict) and isinstance(key.get("value"), int | float)
+            ]
+        static = raw.get("static")
+        if isinstance(static, int | float):
+            return [float(static)]
+    return []
 
 
-def _json_version(written: object) -> int:
+def _uses_newer(entry: dict[str, Any]) -> bool:
+    """書いた辞書 1 つ（エフェクトか生成物）が版 12 で足した物を使うか"""
+    kind = entry.get("kind")
+    if not isinstance(kind, str):
+        return False
+    # 風景を描く内部のエフェクト（``scenery.`` で始まる）は描くときに外すが、書かれていれば
+    # 11 を読む本体はそのまま描きうる
+    if kind in NEWER_KINDS or kind.startswith("scenery."):
+        return True
+    params = entry.get("params")
+    manners = NEWER_MANNERS.get(kind)
+    manner = params.get("manner") if isinstance(params, dict) else None
+    # 文字の時だけ照らす 辞書（アニメーションの値）や数の並びは描く側が標準の効き方へ戻すので
+    # 前の版でも同じ絵 集合へ照らすと hash できずに保存ごと落ちる
+    if manners and isinstance(manner, str) and manner in manners:
+        return True
+    fields = NEWER_FIELDS.get(kind)
+    if not fields or not isinstance(params, dict):
+        return False
+    for name, plain in fields.items():
+        if not any(value != plain for value in _json_number(params.get(name))):
+            continue
+        # 縦の倍率はぼかしが効くときだけ絵を変える
+        if any(value != 0.0 for value in _json_number(params.get("feather"))):
+            return True
+    return False
+
+
+def written_version(written: object) -> int:
     """書いた中身（JSON にする辞書）を読める一番低い版
 
-    版 12 で足した効き方（:data:`NEWER_MANNERS`）を使う所が 1 つでもあれば 12、無ければ 11
-    書いた辞書をたどって探す モデルをたどると、エフェクトを持つ所（シーン・縁取りの層・後の
-    場面）を足した時に数え忘れ、11 を読む本体が黙って違う絵で開く
+    版 12 で足した物（:data:`NEWER_KINDS`・:data:`NEWER_FIELDS`・:data:`NEWER_MANNERS`）を
+    使う所が 1 つでもあれば :data:`NEWEST_FORMAT_VERSION`、無ければ :data:`FORMAT_VERSION`
+    書いた辞書をたどって探す
+    モデルをたどると、エフェクトを持つ所（シーン・縁取りの層・後の場面）を足した時に数え忘れ、
+    11 を読む本体が黙って欠けた絵で開く
     """
     stack = [written]
     while stack:
         value = stack.pop()
         if isinstance(value, dict):
-            kind = value.get("kind")
-            manners = NEWER_MANNERS.get(kind) if isinstance(kind, str) else None
-            params = value.get("params")
-            manner = params.get("manner") if isinstance(params, dict) else None
-            # 文字の時だけ照らす 辞書（アニメーションの値）や数の並びは描く側が標準の効き方へ
-            # 戻すので前の版でも同じ絵 集合へ照らすと hash できずに保存ごと落ちる
-            if manners and isinstance(manner, str) and manner in manners:
-                return FILL_FORMAT_VERSION
+            if _uses_newer(value):
+                return NEWEST_FORMAT_VERSION
             stack.extend(value.values())
         elif isinstance(value, list):
             stack.extend(value)
     return FORMAT_VERSION
+
+
+def project_version(project: Project) -> int:
+    """``project`` を書く版（:func:`project_to_dict` が書く ``version``）
+
+    保存の前に、上書きする作品が書く版より古いかを見る所（:func:`keep_pre_upgrade_copy`）も
+    これで比べる 一番低い版（:data:`FORMAT_VERSION`）とだけ比べると、11 の作品に風景を足して
+    12 で上書きするときに前の版で開ける写しを取らない
+    """
+    version = project_to_dict(project)["version"]
+    return version if isinstance(version, int) else FORMAT_VERSION
 
 
 #: 型を 1 つずつ確かめる検査をすり抜けた壊れた値が、モデルの検査や数の変換で出す例外
@@ -1384,10 +1444,9 @@ def checked_older_format(path: Path, writing: int = FORMAT_VERSION) -> bool:
     """``path`` が書く版 ``writing``（:func:`project_version`）より古い形式の作品か
     作品でない物（JSON でない など）は偽
 
-    書く版で比べる 今の一番低い版（:data:`FORMAT_VERSION`）とだけ比べると、11 の作品に
-    fill の効き方を足して 12 で上書きするときに前の版で開ける写しを取らない 世代の控えを
-    切っている人は、前の版で開ける中身を失う 11 のまま書くときは 11 の作品を古いと見ないので、
-    既にある写しには触らない
+    書く版で比べる 一番低い版（:data:`FORMAT_VERSION`）とだけ比べると、11 の作品に風景を
+    足して 12 で上書きするときに前の版で開ける写しを取らない 11 のまま書くときは 11 の作品を
+    古いとみなさない（前に上げたときの写しを、上げない保存で潰さない）
 
     読めなければ ``OSError``、作品の上限（:data:`PROJECT_SIZE_LIMIT`）を超えていれば
     ``OSError``（EFBIG） 読めないのを「古くない」と読むと、AI の保存が前の版で開ける写しを
@@ -1395,17 +1454,43 @@ def checked_older_format(path: Path, writing: int = FORMAT_VERSION) -> bool:
     ファイルの形式を確かめるだけでメモリを使い切る（PR #638 の CodeRabbit の指摘）
     """
     path = Path(path)
-    with path.open("rb") as reader:
+    with open_regular(path) as reader:
         raw = read_bounded(reader, PROJECT_SIZE_LIMIT)
-    return older_format_in(raw, writing, path)
+    return older_format_in(raw, path, writing)
 
 
-def older_format_in(raw: bytes, writing: int, path: Path, limit: int | None = None) -> bool:
-    """読んだ中身 ``raw``（``path`` から :func:`read_bounded` で上限の 1 つ先まで読んだ物）が、
-    書く版 ``writing`` より古い形式の作品か（:func:`checked_older_format`）
+def open_regular(path: Path, *, follow: bool = True) -> BinaryIO:
+    """``path`` を待たずに（``O_NONBLOCK``）読むために開き、普通のファイルでなければ ``OSError``
 
-    作品の上限 ``limit`` を超えていれば ``OSError``（EFBIG） 読む所を呼ぶ側が選べるように分けた
-    （押さえたフォルダの手から読む AI と CLI の保存 :mod:`sashimono.core.io.pre_upgrade`）
+    名前で普通に開くと、作品の場所が書き手のいない FIFO のとき、書き手が現れるまで開く所で
+    止まり、画面の保存が戻らない（承認付きの保存は押さえたフォルダから同じく待たずに開く
+    :mod:`sashimono.core.io.pre_upgrade`） リンクは辿る（画面の保存はリンクの先の中身を写す）
+    Windows には名前の付いた FIFO を置けないので、待たない印は無くてよい
+    ``follow`` が偽なら、最後の名前がリンクの時は辿らずに断る（Linux と macOS の ``O_NOFOLLOW``
+    Windows は呼ぶ側が開いた手の身元を名前と照らす）
+    """
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+    if not follow:
+        flags |= getattr(os, "O_NOFOLLOW", 0)
+    number = os.open(path, flags)
+    try:
+        if not stat.S_ISREG(os.fstat(number).st_mode):
+            raise OSError(errno.EINVAL, "普通のファイルではないので読みません", str(path))
+        return os.fdopen(number, "rb")
+    except BaseException:
+        os.close(number)
+        raise
+
+
+def older_format_in(
+    raw: bytes, path: Path, writing: int = FORMAT_VERSION, *, limit: int | None = None
+) -> bool:
+    """読んだ作品の中身（``raw`` 上限の 1 バイト先まで）が書く版 ``writing`` より古い形式か
+
+    :func:`checked_older_format` の中身の判定 開き方を呼ぶ側が選べるよう分けてある（承認付きの
+    保存は押さえたフォルダから、待たずに普通のファイルだけを開く
+    :mod:`sashimono.core.io.pre_upgrade`） ``path`` は断りの文に入れるだけ ``limit`` は読んだ
+    上限（読む所と同じ値を渡す 省けば :data:`PROJECT_SIZE_LIMIT`）
     """
     if limit is None:
         limit = PROJECT_SIZE_LIMIT
@@ -1429,35 +1514,101 @@ def older_format_in(raw: bytes, writing: int, path: Path, limit: int | None = No
 
 
 def keep_pre_upgrade_copy(
-    path: Path, *, writing: int = FORMAT_VERSION, folder: tuple[int, int] | None = None
+    path: Path,
+    source: Path | None = None,
+    *,
+    writing: int = FORMAT_VERSION,
+    expect: Expected | None = None,
 ) -> Path | None:
-    """上書きしようとしているファイルが書く版 ``writing`` より古い形式なら、横に前の版で開ける
-    写しを残す（画面の保存） ``writing`` は書く作品の版（:func:`project_version`）
+    """上書きしようとしているファイルが書く版 ``writing`` より古い形式なら、横に
+    ``名前.sme.bak`` として写しを残す ``writing`` は書く作品の版（:func:`project_version`）
 
-    写した場所を返す 古い形式でない・無い（新しい保存・行き先の無いリンク）なら何もしない
-    版を上げる（``writing`` が一番低い版より上）のに、在る物を読めない・大きすぎて形式を
-    確かめられない・写せないなら ``OSError`` 呼ぶ側は上書きを止める 読めないのを「古くない」と
-    読むと、写しを取らずに 12 で上書きし、11 を読む版へ戻した人が開ける中身を失う 一番低い版で
-    書く時は、読めなければ前のように写さずに置き換える
+    写した場所を返す 古い形式でない・無い（新しく保存する）なら何もしない
+    既にあるのに読めない（権限が無い・作品の上限を超える など）なら ``OSError`` で、呼ぶ側は
+    上書きを止める 読めないのを「古くない」と読むと、11 の作品を開いた後に読む権限を失ったまま
+    12 で上書きし、前の版で開ける中身をどこにも残さない（フォルダへ書ければ置き換えは通る）
     自動更新で新しい版にしたあと、前の版へ戻した人のため 古い版は新しい形式を開けない
     （「更新してください」で止まる）ので、上げる前の写しが無いと、保存し直した作品へ戻る道が無い
+    写しは上げるたびに書き直す 上げる前の最後の中身が要るので、前に上げたときの写しは古すぎる
 
-    読み方・置き方・読める人の合わせ方は CLI でリンクへ書く時と同じ
-    （:func:`~sashimono.core.io.pre_upgrade.keep_pre_upgrade_by_name`） ``.bak`` が空いていれば
-    そこへ、別の中身で埋まっていれば上書きせずに ``名前.pre-upgrade-<時刻>-<連番>.sme`` へ置き、
-    読める人の同じ中身の写しがあれば使い回す リンクの名前のまま保存する時は行き先を 1 度だけ
-    解き、行き先が別のフォルダなら Linux と macOS は持ち主だけが読める写しにし、Windows は
-    写しを作らずに止める（PR #646 の CodeRabbit の講評）
-    ``folder`` は保存の始めに覚えた作品のフォルダの身元
-    （:attr:`~sashimono.core.io.atomic.Expected.folder`） 渡すと、写しを置く所がそのフォルダかを
-    照らし、違えば置かずに断る（CLI と同じ） 照らさないと、確かめた後に親の行き先を替えられた時、
-    本体の置き換えは断れても写しだけを別のフォルダに残す
-    （PR #646 の CodeRabbit の講評）
+    ``source`` を渡すと、中身はそこから取る（写しの名前は ``path`` から作る） AI の保存は
+    置き換えた後に、人が許した前のファイル（残した物）から写す（#327） 置き換える前に
+    ``path`` から写すと、照らす前に外のアプリが書き換えた中身で前の写しを潰す
     """
+    path = Path(path)
+    # 画面の普通の保存は、中身を取る所にも書く先そのもの（``source=path``）を渡す 別の写しから
+    # 取るのではないので、渡さなかった時と同じく扱う 分けると、書く先が別のフォルダを指すリンクでも
+    # 写しの権限を絞らず、元のフォルダへ入れない人がリンクの隣の写しを読める（#652 の CodeRabbit
+    # の指摘） 別の写し（AI の保存の残した物）から取る時は、今まで通りその物を写す
+    if source is not None and Path(source) == path:
+        source = None
+    origin = Path(source) if source is not None else path
+    # リンクなら行き先を 1 度だけ解き、その行き先から中身・権限・アクセス制御を読み、隣へ置く写しの
+    # 権限を絞るかもその行き先で決める 決める所で名前を読み直すと、その間だけ同じフォルダの囮へ
+    # 差し替えられたとき、絞るべき写しを元の権限のまま置く（#652 の CodeRabbit の指摘 #646 も同じ）
+    linked = source is None and path.is_symlink()
+    target = resolve_link(path) if linked else origin
+    try:
+        # 解いた行き先は辿り直さない 解いた後に行き先の名前を別のリンクへ替えられた時に辿ると、
+        # 権限を決めたのとは別のフォルダの作品を写し、同じフォルダの写しとして広く置く（#652 の
+        # CodeRabbit の講評） 開いた手の身元が、名前の今の実体（リンクでない物）と同じかも照らす
+        with open_regular(target, follow=not linked) as reader:
+            status = os.fstat(reader.fileno())
+            if linked:
+                now = target.stat(follow_symlinks=False)
+                if stat.S_ISLNK(now.st_mode) or (now.st_dev, now.st_ino) != (
+                    status.st_dev,
+                    status.st_ino,
+                ):
+                    raise OSError(f"リンクの行き先を確かめた後に替わったので写しません: {path}")
+            raw = read_bounded(reader, PROJECT_SIZE_LIMIT)
+            older = older_format_in(raw, origin, writing)
+            # 読んだのと同じ手から読める人も覚える（Windows のアクセス制御 ほかの OS は None）
+            # 問い合わせるのは版を上げて写しが要る時だけ いつも問い合わせると、アクセス制御の
+            # 問い合わせを受けない所（SMB の一部など）で、写しの要らない保存まで止まる
+            # （#646 と同じ）
+            access = native.safe_io_read_access(reader.fileno()) if older else None
+            extended = extended_acl(reader) if older else False
+    except FileNotFoundError:
+        # 新しく保存する先・行き先の無いリンク 上書きする物が無いので写しは要らない 置く前に
+        # 行き先が現れていれば、本体の保存が断る（``expect.pointed``）
+        if expect is not None and linked:
+            expect.pointed[:] = [None]
+        return None
+    found = (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns)
+    if expect is not None:
+        # 版を確かめた物の身元を、本体を置く所へ渡す 渡さないと、写しが要らないと見た後に
+        # 書く先やリンクの行き先が古い形式へ替わっても、写し無しで置き換える（承認付きと同じ照らし）
+        if linked:
+            expect.pointed[:] = [found]
+        elif source is None and found != expect.identity:
+            raise TargetChangedError(f"確かめた後に書く先が変わったので保存しません: {path}")
+    if not older:
+        return None
+    # 書く先が別のフォルダを指すリンクなら、承認付きの保存と同じく読める人を広げない
+    elsewhere = linked and target_elsewhere(path, target)
+    like = CopiedOut(
+        b"",
+        LINKED_COPY.mode if elsewhere else status.st_mode,
+        status.st_uid,
+        status.st_gid,
+        None if elsewhere else access,
+        extended,
+    )
     # 循環を避けてここで読む（pre_upgrade はこのモジュールの版の照合を使う）
-    from sashimono.core.io.pre_upgrade import keep_pre_upgrade_by_name
+    from sashimono.core.io.pre_upgrade import place_read_copy
 
-    return keep_pre_upgrade_by_name(Path(path), writing, folder=folder)
+    # 置き方は承認付きの保存と同じ 人が残した .bak を上書きせず、別の中身なら新しい名前へ置き、
+    # 同じ中身で広すぎない写しは使い回す 写しの名前の先（元の素材へのハードリンクや外へのリンク）
+    # へは書かない 時刻は元に合わせる（写しがいつの中身かを、ファイルの時刻で見分けられるように）
+    # 保存の始めに覚えたフォルダの身元も渡し、写しを置く所がそのフォルダかを照らす（CLI と同じ）
+    return place_read_copy(raw, status, path, like, folder=expect.folder if expect else None)
+
+
+#: 別のフォルダを指すリンクの隣へ置く写しの権限の元（持ち主の読み書きだけ）
+#: :func:`~sashimono.core.io.atomic.placed_mode` は持ち主とグループが違っても持ち主の分だけを
+#: 残すので、どちらでもこの権限になる
+LINKED_COPY = CopiedOut(b"", stat.S_IFREG | stat.S_IRUSR | stat.S_IWUSR)
 
 
 def resolve_link(path: Path, *, strict: bool = False) -> Path:
@@ -1465,12 +1616,11 @@ def resolve_link(path: Path, *, strict: bool = False) -> Path:
 
     Python 3.12 の :meth:`Path.resolve` は循環したリンクで ``RuntimeError`` を上げる（3.13 から
     ``OSError``） そのまま通すと、保存の所の ``OSError`` の受け止めを抜けて、断る理由を出さずに
-    画面や CLI ごと落ちる（PR #646 の CodeRabbit の指摘） 直すのは解く所だけで、ほかの
-    ``RuntimeError`` は変えない
+    画面や CLI ごと落ちる（PR #646 の CodeRabbit の指摘）
     3.13 からの解き方（``strict`` が偽）は、循環でも上げずに解けた所までを返す 返した物がまだ
     リンクなら循環として断る Windows はリンクを辿らずに開く所（:meth:`Folder.open_read`）が
     リンクそのもの（中身の無い物）を読むので、断らないと古い形式かを空の中身で決めてしまい、
-    写しを作らずにリンクを置き換える（#652 と同じ）
+    写しを作らずにリンクを置き換える
     """
     try:
         found = path.resolve(strict=strict)
@@ -1479,6 +1629,30 @@ def resolve_link(path: Path, *, strict: bool = False) -> Path:
     if found.is_symlink():
         raise OSError(errno.ELOOP, f"リンクが循環しています: {found}", str(path))
     return found
+
+
+def target_elsewhere(link: Path, target: Path) -> bool:
+    """リンク（``link``）の解いた行き先 ``target`` が、リンクと別のフォルダにあるか そうなら
+    前の版で開ける写しは持ち主だけに絞る
+
+    写しはリンクの隣に置くので、行き先のフォルダの権限（通れる人を絞る など）が効かない 元の
+    ファイルの権限をそのまま付けると、元のフォルダを通れなかった人が写しを読める Windows は
+    行き先のフォルダが受け継がせていた許しまでは写せないので、読める人を元と同じに絞れない
+    そこで ``OSError`` で写しを断り、呼ぶ側は上書きを止める 行き先は呼ぶ側が 1 度だけ解いて、
+    中身を読んだのと同じ物を渡す（ここでリンクを読み直さない）
+    """
+    if target.parent == resolve_link(Path(link).parent, strict=True):
+        return False
+    if os.name == "nt":
+        raise OSError(
+            errno.EPERM,
+            tr(
+                "リンクの指す先が別のフォルダにあり、前の版で開ける写しを読める人を元と同じに"
+                "絞れません: {target}",
+                target=target,
+            ),
+        )
+    return True
 
 
 #: 作品のファイルの大きさの上限 作品はまるごと読んで JSON にするので、上限が無いと

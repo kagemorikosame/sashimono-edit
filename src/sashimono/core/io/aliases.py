@@ -32,12 +32,14 @@ from sashimono.core.i18n import tr_later
 from sashimono.core.io.atomic import write_atomic
 from sashimono.core.io.serialize import (
     BROKEN_VALUE_ERRORS,
-    NEWEST_FORMAT_VERSION,
     ProjectFileError,
     clip_from_json,
     clip_to_json,
     json_text,
     written_version,
+)
+from sashimono.core.io.serialize import (
+    NEWEST_FORMAT_VERSION as CLIP_FORMAT_VERSION,
 )
 from sashimono.core.model import Clip, Effect, new_clip_id
 
@@ -128,15 +130,17 @@ class Alias:
         )
 
     def to_dict(self) -> dict[str, Any]:
+        clip = clip_to_json(self.clip)
         return {
             "format": FORMAT_NAME,
             "version": FORMAT_VERSION,
-            # クリップも作品と同じく、使った物を読める一番低い版で書く
-            "clip_version": written_version((self.clip,)),
+            # 作品と同じく、使った物で決まる一番低い版で書く 風景を使わないクリップまで 12 に
+            # すると、11 を読む本体で置けなくなる
+            "clip_version": written_version(clip),
             "name": self.name,
             # 項目を足しただけなので版は上げない 前の版の本体は読み飛ばして置ける
             "category": self.category,
-            "clip": clip_to_json(self.clip),
+            "clip": clip,
         }
 
     @classmethod
@@ -149,7 +153,7 @@ class Alias:
         clip_version = data.get("clip_version", 0)
         # 新しい本体が足した項目は、この本体では読み飛ばされる 置き直して上書きすると
         # 消えるので、新しい物は読まずに断る
-        if not isinstance(clip_version, int) or clip_version > NEWEST_FORMAT_VERSION:
+        if not isinstance(clip_version, int) or clip_version > CLIP_FORMAT_VERSION:
             raise ProjectFileError(f"新しい版で保存したエイリアス (clip_version {clip_version})")
         try:
             clip = clip_from_json(data.get("clip"))

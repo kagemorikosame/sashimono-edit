@@ -142,6 +142,15 @@ class TestScriptsAndCustomObjects:
         assert host.selected_clip == clip.id
         _undo_returns(host, before)
 
+    def test_a_custom_object_takes_a_whole_number_sent_as_a_float(self, host: FakeHost) -> None:
+        # 壊れると、位置を 400.0 と書く道具からは、前は置けたカスタムオブジェクトが置けない
+        catalog = ScriptCatalog(roots=())
+        host.scripts = [catalog.add_text("aviutl:試験.obj:円", "@円\n", kind="obj")]
+        placed = run(host, "add_custom_object", name="円", at_frame=400.0, duration=30.0)
+        located = host.document.project.timeline.locate_clip(ClipId(placed["clip_id"]))
+        assert located is not None
+        assert (located[1].timeline_start, located[1].duration) == (400, 30)
+
     def test_objects_sharing_a_name_are_picked_by_their_key(self, host: FakeHost) -> None:
         # 壊れると、別の .obj と .obj2 に同じ名前の節があるだけで、画面のメニューでは
         # どちらも置けるのに AI からはどちらも置けない

@@ -3728,6 +3728,60 @@
   "asks": false,
   "asks_first": false,
   "consent": false,
+  "description": "風景の生成物を置く 雪・雨・雲・水面・フレア・レンズフレア・走査線のどれか（値は set_param で変える） 置いた物が選ばれる",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "add_scenery",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "at_frame": {
+     "description": "置く位置 省略すると再生ヘッド",
+     "type": "integer"
+    },
+    "duration": {
+     "description": "長さ（フレーム、既定 150）",
+     "type": "integer"
+    },
+    "kind": {
+     "description": "種類 snow（雪）・rain（雨）・clouds（雲）・water_surface（水面）・flare（フレア）・lens_flare（レンズフレア）・scanlines（走査線）",
+     "enum": [
+      "snow",
+      "rain",
+      "clouds",
+      "water_surface",
+      "flare",
+      "lens_flare",
+      "scanlines"
+     ],
+     "type": "string"
+    },
+    "track_id": {
+     "description": "置きたいトラック（右クリックした所） 塞がっていればいつもの決まりで選ぶ",
+     "type": "string"
+    }
+   },
+   "required": [
+    "kind"
+   ],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
   "description": "クリップのエフェクトを外す（設定パネルの ✕） 最初から持つ欄（fixed）は外せない（set_effect_enabled で無効にする） 取り消し 1 回で戻る",
   "edits": false,
   "frames_elsewhere": false,
