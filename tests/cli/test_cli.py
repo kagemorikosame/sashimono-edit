@@ -189,7 +189,6 @@ class TestNew:
         # 古い形式の作品を上書きするときは、前の版で開ける写しを本体を置く前に取る（画面と AI の
         # 保存と同じ） 取れないのに上書きを済ませると、前の版へ戻した人が開ける写しが残らない
         # （#652 の CodeRabbit の指摘 #650 と同じ）
-
         path = work / "古い.sme"
         old_format = json.dumps({"format": "sashimono-project"})
         path.write_text(old_format, encoding="utf-8")
