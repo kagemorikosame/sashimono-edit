@@ -3820,8 +3820,13 @@ class MainWindow(QMainWindow):
         # 放すまでの間にフォルダを移される場合は守る範囲の外（docs/development.md の「守る範囲」）
         if kept is not None:
             note += self._back_up_kept(path, kept)
-        if backed:
+        elif backed:
             note += self._settle_backups(path, backed[0])
+        else:
+            # 控えを足しも使い回しもしなかった保存（前のファイルが無い名前・控えを取らない設定・
+            # 控えを作れなかった）でも、容量の上限は整理する 退避やほかの棚で上限を超えていても、
+            # 新しい名前への保存のたびに整理を飛ばすと上限が効かない（#652 の CodeRabbit の講評）
+            note += self._backups_settled([])
         self._mark_saved()
         self._update_title()
         return note
@@ -3836,9 +3841,10 @@ class MainWindow(QMainWindow):
         （PR #638 の CodeRabbit の指摘） 違えば FolderSwappedError（OSError）
         """
         # 世代の控えを取らない設定なら写さない 写すと、要らない作品の大きさの写しを毎回
-        # 使い捨ての所へ作る（PR #638 の CodeRabbit の指摘）
+        # 使い捨ての所へ作る（PR #638 の CodeRabbit の指摘） 容量の上限の整理だけは行う
+        # （控えの結果の有無に関わらず 画面の保存と同じ）
         if not self._preferences.backup:
-            return ""
+            return self._backups_settled([])
         verify_pinned(path.parent)
         # 使い捨ての所を作る・写す・片付けるのどこで失敗しても、保存は止めずに控えの警告にする
         # （_back_up_before と同じ 控えのためにいまの作業のほうを失わない） 照らしは上で済ませて
@@ -3856,7 +3862,10 @@ class MainWindow(QMainWindow):
                 # 作品より広い権限の控えができる
                 return self._back_up_before(path, snapshot, pre_upgrade=False, copied=copied)
         except OSError as exc:
-            return tr("（バックアップは作れなかった: {error}）", error=exc)
+            # 控えを作れなくても容量の上限は整理する（画面の保存と同じ）
+            return tr("（バックアップは作れなかった: {error}）", error=exc) + self._backups_settled(
+                []
+            )
 
     def _back_up_before(
         self,
@@ -3910,8 +3919,10 @@ class MainWindow(QMainWindow):
             return copy_note + self._back_up(path, source, copied=copied, most=most, backed=backed)
         except OSError as exc:
             # 控えが取れなくても保存は止めない 止めると、控えのために
-            # いまの作業のほうを失う
-            return copy_note + tr("（バックアップは作れなかった: {error}）", error=exc)
+            # いまの作業のほうを失う 容量の上限の整理は、置けた後へ回す保存（``most=0``）なら
+            # 呼ぶ側が置けた後に行う ほかはここで行う（控えの結果の有無に関わらず）
+            settled = self._backups_settled([]) if most != 0 else ""
+            return copy_note + tr("（バックアップは作れなかった: {error}）", error=exc) + settled
 
     def _back_up(
         self,

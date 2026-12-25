@@ -68,6 +68,14 @@ SHELTER_SUFFIX = ".private"
 #: 書き手ごとの印の形（``uuid4`` の頭 8 桁）
 _MARK = re.compile(r"[0-9a-f]{8}")
 
+#: 置き換えの途中で退けた物の名前の印のうち、保存の順を表す形（``s`` と 7 桁の番号）
+#: 印の長さは書き手ごとの印と同じ 8 字にして、名前の長さの見積もり（:data:`_SCRATCH_TAIL`）を
+#: 変えない ``s`` は 16 進に無い字なので、前の版が付けた乱数の印と取り違えない
+_ASIDE_ORDER = re.compile(r"s([0-9]{7})")
+
+#: 保存の順の番号の上限（7 桁）
+_ASIDE_ORDER_LIMIT = 10**7
+
 #: ファイルの名前の長さの上限（Windows は UTF-16 の 255 字 Linux などは 255 バイト）
 _NAME_MAX = 255
 
@@ -652,9 +660,8 @@ def _replace_expected(temporary: Path, path: Path, expect: Expected) -> None:
     ``ReplaceFileW`` は置き換える物の身元を照らせず、照らしと置き換えの間の割り込みは
     同じく防げないので使わない
     """
-    aside = path.with_name(f"{_scratch_head(path.name)}.{uuid.uuid4().hex[:8]}{ASIDE_SUFFIX}")
     try:
-        _rename_new(path, aside)
+        aside = _set_aside(path)
     except FileNotFoundError as exc:
         raise TargetChangedError(
             f"書く先が許した後に消えたので、何も置きませんでした: {path}"
@@ -1596,6 +1603,51 @@ def _scratch_head(name: str) -> str:
     return head + digest
 
 
+def _aside_order(name: str, head: str) -> int | None:
+    """退けた物の名前 ``name`` の保存の順の番号 順の印の形でなければ ``None``"""
+    if not (name.startswith(head) and name.endswith(ASIDE_SUFFIX)):
+        return None
+    found = _ASIDE_ORDER.fullmatch(name[len(head) : -len(ASIDE_SUFFIX)])
+    return int(found.group(1)) if found is not None else None
+
+
+def _set_aside(path: Path) -> Path:
+    """``path`` を、保存の順の印を付けた名前へ退ける 退けた先を返す
+
+    名前は ``<名前の頭>.s<番号 7 桁>.replaced``
+
+    番号は、同じ書く先の退けた物に残っている一番大きい番号の次 戻す時（:func:`find_aside`）は
+    この番号で一番新しい物を選ぶ 更新時刻で選ぶと、置いた後に消し損ねて残った前の前の作品と、
+    置く前に落ちて残った直前の作品が並んだとき、時刻の狂い（写して時刻を合わせた・時計を戻した
+    など）で古い方を戻す（#652 の CodeRabbit の講評） 番号は空いた物を使い直さないので、残って
+    いる物の中では後で退けた物ほど大きい 退けるのは作品の錠を持つ書き手だけなので、並べてから
+    退けるまでに別の書き手が同じ番号を取ることはふつう無い 取られていても置き換えない改名が
+    断るので、次の番号で試し直す
+    """
+    head = f"{_scratch_head(path.name)}."
+    # 並べられない（書けて辿れるが読めない）フォルダでは、1 から順に空いた番号を試す 置き換えを
+    # 止めると、読めないフォルダへの保存が書けなくなる 残る物は戻す時に一番大きい番号が抜ける
+    # ので、空きはふつう上の端にでき、試した最初の空きは残っている物より大きい
+    start = 1
+    with contextlib.suppress(OSError):
+        with folder_of(path.parent) as folder:
+            names = folder.names()
+        orders = (order for name in names if (order := _aside_order(name, head)) is not None)
+        start = max(orders, default=0) + 1
+    for number in range(start, _ASIDE_ORDER_LIMIT):
+        aside = path.with_name(f"{head}s{number:07d}{ASIDE_SUFFIX}")
+        try:
+            _rename_new(path, aside)
+        except FileExistsError:
+            continue
+        return aside
+    # 番号を使い切った（退けた物が 1000 万本残っている） 置き換えを止めないよう、前の版と同じ
+    # 乱数の印で退ける 戻す時は順の印の物より古いと見る
+    aside = path.with_name(f"{head}{uuid.uuid4().hex[:8]}{ASIDE_SUFFIX}")
+    _rename_new(path, aside)
+    return aside
+
+
 def restore_aside(path: Path) -> Path | None:
     """元の名前が無く、置き換えの途中で退けた物（``<名前>.<印>.replaced``）だけが残っていれば戻す
 
@@ -1605,7 +1657,8 @@ def restore_aside(path: Path) -> Path | None:
     読む前と書く前にこれを呼び、退けた物を置き換えない改名で元の名前へ戻す 戻した物を返す
 
     元の名前があれば何もしない（戻せずに残した物は人が決める :func:`_put_back`）
-    いくつも残っていれば一番新しい物を戻す 別の書き手が今まさに退けている所と重ならないよう、
+    いくつも残っていれば一番新しい物（保存の順の印が一番大きい物 :func:`find_aside`）を戻し、
+    ほかは触らずに残す 別の書き手が今まさに退けている所と重ならないよう、
     呼ぶ側は作品の錠（別の窓が開いていないこと）を確かめてから呼ぶ
     退けた物がリンク（作品へのリンクを保存した）でも、リンクのまま戻す 戻さないと元の名前が
     空のまま残り、次の書き込みが無い物として上書きの断りを通り抜ける
@@ -1633,6 +1686,10 @@ def restore_aside(path: Path) -> Path | None:
 def find_aside(path: Path) -> Path | None:
     """元の名前が無く、退けた物だけが残っていれば、戻す候補（一番新しい物）を返す 触らない
 
+    一番新しいかは名前の保存の順の印（:func:`_set_aside`）で決め、更新時刻には頼らない
+    前の版が付けた乱数の印の物は、順の印の物より古いと見る（前の版で退けた物は、この版で
+    退けた物より前） 乱数の印の物どうしだけは順が分からないので更新時刻で比べる
+
     試すだけで何も変えない ``--dry-run`` は戻したときと同じ判断（上書きか・何を読むか）を
     これで行う（PR #565 の CodeRabbit の指摘 試しでファイルの名前を変えない）
     フォルダを読めないときは :class:`AsideRestoreError` 候補なしと読むと、退けた作品があるのに
@@ -1640,7 +1697,7 @@ def find_aside(path: Path) -> Path | None:
     """
     path = Path(path)
     head = f"{_scratch_head(path.name)}."
-    newest: tuple[int, Path] | None = None
+    newest: tuple[tuple[int, int], Path] | None = None
     try:
         # 照らすのは書く先のフォルダの手を通す（#610） 押さえたフォルダの中で呼ばれたとき、
         # 差し替えた先の名前を候補にすると、戻す改名が見つからずに回り続ける
@@ -1650,7 +1707,8 @@ def find_aside(path: Path) -> Path | None:
             # 並べるのも同じ手から 名前で並べると、差し替えた先の空のフォルダを見て、押さえた
             # フォルダに残る退けた物を無いと読む 並べられなければ確かめの失敗（下の except）
             for name in folder.names():
-                if not (
+                order = _aside_order(name, head)
+                if order is None and not (
                     name.startswith(head)
                     and name.endswith(ASIDE_SUFFIX)
                     and _MARK.fullmatch(name[len(head) : -len(ASIDE_SUFFIX)]) is not None
@@ -1670,8 +1728,10 @@ def find_aside(path: Path) -> Path | None:
                     ) from exc
                 if not (found.link or found.regular):
                     continue
-                if newest is None or found.mtime_ns > newest[0]:
-                    newest = (found.mtime_ns, path.parent / name)
+                # 順の印の物は番号で、乱数の印の物はそれより下に置いて更新時刻で並べる
+                rank = (1, order) if order is not None else (0, found.mtime_ns)
+                if newest is None or rank > newest[0]:
+                    newest = (rank, path.parent / name)
     except AsideRestoreError:
         raise
     except FileNotFoundError:
