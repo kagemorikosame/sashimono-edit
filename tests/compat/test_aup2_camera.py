@@ -244,6 +244,8 @@ def test_lights_and_camera_effects_go_on_the_camera(tmp_path: Path) -> None:
 
 def test_material_and_option_go_on_the_shot_clip(tmp_path: Path) -> None:
     # 材質とカメラ制御オプションは撮られる物の効果 向きの選択肢は本体の中の文字列のまま読む
+    # 壊れて読み落とすと、撮られる物の光沢（照り返し）が既定の 70 に戻り、カメラの方を向かせた
+    # 板が向かずに置いた向きのまま写る 裏面を表示しない設定も効かない
     extra = (
         "[1.2]\neffect.name=材質設定(カメラ制御)\n光沢度=30\n"
         "[1.3]\neffect.name=カメラ制御オプション\nオブジェクトの向き=カメラの方を向く(横方向のみ)\n"

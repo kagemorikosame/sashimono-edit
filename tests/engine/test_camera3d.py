@@ -135,3 +135,24 @@ def test_groups_wrap_the_clip_from_outside() -> None:
     moved = _point(pose, 0.0, 0.0)
     assert moved[0] == pytest.approx(0.0, abs=1e-9)
     assert abs(moved[1]) == pytest.approx(100.0)
+
+
+@pytest.mark.parametrize("height", [-1024.0, 1024.0])
+def test_an_upright_plane_faces_a_camera_right_above_or_below(height: float) -> None:
+    # 壊れると、縦横方向のみでカメラの方を向かせた板が、真上か真下のカメラでは向きを決められずに
+    # 寝たまま残り、カメラには線にしか映らず絵が消える（#653 の CodeRabbit）
+    from sashimono.engine.camera3d import facing_turn
+
+    view = CameraView(
+        eye=(0.0, height, 0.0),
+        target=(0.0, 0.0, 0.0),
+        roll=0.0,
+        fov=0.0,
+        width=float(_SIZE[0]),
+        height=float(_SIZE[1]),
+    )
+    turn = facing_turn("upright", view, np.zeros(3))
+    # 板の奥（3 列目）はカメラから板への向き 右と下はそれに直交する
+    forward = -np.asarray(view.eye) / abs(height)
+    assert turn[:, 2] == pytest.approx(forward)
+    assert turn.T @ turn == pytest.approx(np.eye(3), abs=1e-9)

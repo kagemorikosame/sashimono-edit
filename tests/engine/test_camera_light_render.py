@@ -172,6 +172,39 @@ def test_depth_blur_reaches_translucent_planes(
     assert edge(20.0) > edge(0.0) + 6
 
 
+def _transparent(gl_context: OffscreenGLContext, media: MediaItem, *clips: Clip) -> np.ndarray:
+    """透明な背景の上に描いた絵（透明度まで見る）"""
+    renderer = FrameRenderer(_project((media,), clips), context=gl_context)
+    renderer.set_camera_view(True)
+    try:
+        return renderer.render(0, transparent=True).astype(np.int16)
+    finally:
+        renderer.close()
+
+
+@pytest.mark.parametrize("far_off", [False, True])
+def test_depth_blur_thins_the_inside_of_a_blurred_edge(
+    gl_context: OffscreenGLContext, red: MediaItem, far_off: bool
+) -> None:
+    # 透明な背景の上でぼけた板の輪郭は、内側も外の透明な所の分だけ薄くなる 壊れると、届かない
+    # 分を元の不透明な画素で埋め、輪郭の内側の透明度が 1 のまま残って段差になる 画面の外の
+    # 手前に別の板（ぼけの半径の最大が 256）があっても同じ 壊れると、拾う点が中心から遠すぎて
+    # 板のぼけが消えるか、重みが 1 を超えて透明度が 1 を超え、不透明度を下げても薄くならない
+    # （#653 の CodeRabbit）
+    camera = replace(_camera(depth_blur=20.0), opacity=AnimatedValue(0.5))
+    clips: list[Clip] = [camera, _object(red, scale=200.0, pos_z=600.0)]
+    if far_off:
+        clips.append(_object(red, pos_x=5000.0, pos_z=-1000.0))
+    seen = _transparent(gl_context, red, *clips)
+    # 板（画面で約 50 画素）の輪郭（x=185）の 2 画素内側は、半分の不透明度の 128 より十分薄い
+    assert seen[90, 183, 3] < 100
+    # 板の中は不透明度 50% のまま（1 を超えた透明度を後へ渡さない）
+    assert seen[90, 160, 3] <= 128 + 4
+    assert seen[90, 160, 3] > 90
+    # 外へもにじむ
+    assert seen[90, 192, 3] > 10
+
+
 def test_bloom_spreads_light_outside(gl_context: OffscreenGLContext, white: MediaItem) -> None:
     # 壊れると、ライトブルームを積んでも明るい所がにじまない
     camera = _with(_camera(), _effect("light_directional", brightness=50.0, shadow=False))
@@ -235,3 +268,97 @@ def test_cull_keeps_a_picture_flipped_by_its_group(
     seen = _render(gl_context, (red,), _camera(), _flipped_group(), child)
     assert _at(flat, 120, 90)[0] > 200
     assert _at(seen, 120, 90)[0] > 200
+
+
+def test_a_target_that_could_not_be_built_is_not_reused(
+    gl_context: OffscreenGLContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 影の絵と深度ぼけ用の奥行きの描画先は、完成を確かめてから控える 壊れると、作れなかった後に
+    # 前の影の品質へ戻すと放した名前を返し、深度ぼけ用の物は確かめずに作りかけを使い回して、同じ
+    # 描画器では描き直せない（#653 の CodeRabbit）
+    from OpenGL import GL
+
+    from sashimono.engine.gpu import scene3d
+    from sashimono.engine.gpu.glutil import ShaderError
+
+    gl_context.make_current()
+    scene = scene3d.DepthScene()
+    real = scene3d._check_complete
+
+    def broken() -> None:
+        raise ShaderError("作れない")
+
+    try:
+        framebuffer, texture = scene._shadow_target(0, 256)
+        monkeypatch.setattr(scene3d, "_check_complete", broken)
+        with pytest.raises(ShaderError):
+            scene._shadow_target(0, 512)
+        # 前の大きさの物はまだ生きている
+        assert scene._shadow_target(0, 256) == (framebuffer, texture)
+        assert GL.glIsFramebuffer(framebuffer) and GL.glIsTexture(texture)
+        # 放した名前は作りかけの物に使い回されうるので、中身が前の大きさのままかも見る
+        GL.glBindTexture(GL.GL_TEXTURE_2D, texture)
+        assert GL.glGetTexLevelParameteriv(GL.GL_TEXTURE_2D, 0, GL.GL_TEXTURE_WIDTH) == 256
+        GL.glBindTexture(GL.GL_TEXTURE_2D, 0)
+        scene._size = (64, 64)
+        with pytest.raises(ShaderError):
+            scene._prepare_soft()
+        assert scene._soft_framebuffer == 0 and scene._soft == 0
+        monkeypatch.setattr(scene3d, "_check_complete", real)
+        scene._prepare_soft()
+        assert GL.glIsFramebuffer(scene._soft_framebuffer)
+    finally:
+        scene.release()
+
+
+def test_a_wide_spot_light_casts_a_shadow_at_its_edge(
+    gl_context: OffscreenGLContext, white: MediaItem, red: MediaItem
+) -> None:
+    # 範囲 90 度のスポットは、光の軸から 80 度を越えた所にも光が届く 影の絵もそこまで写す
+    # 壊れると、そこは影の絵の外になり、遮る物があっても明るいまま残る（#653 の CodeRabbit）
+    # 光は画面の左寄り・手前から右へ向け、軸と直角に立てた板（カメラからは縁しか見えない）で
+    # 奥の白い板への光を遮る
+    def scene(shadow: bool, *, wall: bool = True) -> np.ndarray:
+        spot = _effect(
+            "light_spot",
+            brightness=100.0,
+            pos_x=-150.0,
+            pos_z=-100.0,
+            target_x=1000.0,
+            target_z=-100.0,
+            range=90.0,
+            blur=0.0,
+            shadow=shadow,
+        )
+        back = _object(white, scale=800.0)
+        clips = [_with(_camera(), spot), back]
+        if wall:
+            clips.append(_object(red, scale=250.0, pos_x=-145.0, pos_z=-50.0, rotation_y=90.0))
+        return _render(gl_context, (white, red), *clips)
+
+    lit, shaded = scene(False), scene(True)
+    # 奥の板の x = -140（画面の 20）は光の軸から 84 度 遮る板の向こうなので影になる
+    assert _at(lit, 20, 90)[0] > 100
+    assert _at(shaded, 20, 90)[0] < _at(lit, 20, 90)[0] / 2
+    # 遮る物が無ければ、影を付けても明るいまま（分けた写し方の継ぎ目で自分に影を落とさない）
+    open_air, unshaded = scene(True, wall=False), scene(False, wall=False)
+    for x in (20, 40, 80, 160):
+        assert abs(_at(open_air, x, 90)[0] - _at(unshaded, x, 90)[0]) <= 8
+
+
+def test_a_cut_clip_keeps_its_camera_option(
+    gl_context: OffscreenGLContext, red: MediaItem, white: MediaItem
+) -> None:
+    # 下の形で切り抜く物にも、カメラ制御オプションの向きを渡す 壊れると、カメラの方を向かせても
+    # 切り抜いた板は斜めのまま細く写る（材質設定も同じ道で落ちる #653 の CodeRabbit）
+    def width(*effects: Effect) -> int:
+        cut = replace(_with(_object(red, scale=400.0), *effects), clip_to_below=True)
+        seen = _render(gl_context, (red, white), _camera(pos_x=1000.0), _object(white), cut)
+        return int((seen[90, :, 0] > 128).sum())
+
+    slanted = width()
+    facing = width(_effect("camera_option", facing="face"))
+    # カメラから 1431 離れた 40 画素の板は、向かせると 40 × 1024 / 1431 = 28.6 画素に写る
+    # 斜めのままなら cos 44 度の分だけ細い
+    assert facing >= 27
+    assert slanted < facing - 5
