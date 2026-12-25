@@ -410,14 +410,23 @@ class ScriptStage:
         return self._field_runtime is not None and self._field_runtime.spoiled
 
     def end_frame(self) -> None:
-        """1 コマを描き終えた 片付けに失敗した欄の Lua のランタイムをここで捨てる
+        """1 コマを描き終えた 片付けに失敗した欄の Lua のランタイムが残っていれば捨てる
 
-        そのコマの中では替えない（PR #649 の 37 回目） options と控えの写しと落とした物の
-        記録は古いランタイムの表を指しており、コマの途中で替えると、そのすべてを新しい方へ
-        付け替える道が要り、付け替え損ねた所から後ろの台本が止まった そのコマの残りの欄の Lua は
-        走らせず（:meth:`_run`）、配布スクリプトは古い方の表をそのまま受け取って走る 次に
-        欄の Lua を走らせる時に新しいランタイムを作る 古い方の表は移さないので、移せなかった事を
-        1 度だけ記録に残す
+        ふつうはクリップを描き終えた所（:meth:`_run`）で捨ててある ここは描く途中で投げた時の
+        取り残しを拾う
+        """
+        self._discard_spoiled()
+
+    def _discard_spoiled(self) -> None:
+        """片付けに失敗した欄の Lua のランタイムを捨てる 次に走らせる時に新しい物を作る
+
+        1 つのクリップの実行（:meth:`_run`）の中では替えない（PR #649 の 37 回目） options と
+        控えの写しと落とした物の記録は古いランタイムの表を指しており、途中で替えると、その
+        すべてを新しい方へ付け替える道が要り、付け替え損ねた所から後ろの台本が止まった その
+        クリップの残りの欄の Lua は走らせず、配布スクリプトは古い方の表をそのまま受け取って走る
+        クリップを描き終えた境で捨てる（38 回目） コマの終わりまで待つと、同じコマで後に描く
+        別のクリップの欄の Lua まで走らない 次のクリップは新しい ``obj`` で始まるので、古い表を
+        指す物は残らない 古い方の表は移さないので、移せなかった事を 1 度だけ記録に残す
         """
         if not self._field_lua_spoiled():
             return
@@ -537,6 +546,36 @@ class ScriptStage:
         framebuffer: Callable[[], np.ndarray | None] | None = None,
         scenechange: float | None = None,
     ) -> tuple[tuple[DrawCall, ...], tuple[Effect, ...], tuple[tuple[Effect, ...], ...]]:
+        """1 つのクリップのスクリプトを走らせる（:meth:`_run_clip`）
+
+        走り終えた境で、片付けに失敗した欄の Lua のランタイムを捨てる（:meth:`_discard_spoiled`）
+        """
+        try:
+            return self._run_clip(
+                clip,
+                effects,
+                image,
+                frame=frame,
+                fps=fps,
+                layer=layer,
+                framebuffer=framebuffer,
+                scenechange=scenechange,
+            )
+        finally:
+            self._discard_spoiled()
+
+    def _run_clip(
+        self,
+        clip: Clip,
+        effects: tuple[Effect, ...],
+        image: np.ndarray,
+        *,
+        frame: int,
+        fps: float,
+        layer: int = 0,
+        framebuffer: Callable[[], np.ndarray | None] | None = None,
+        scenechange: float | None = None,
+    ) -> tuple[tuple[DrawCall, ...], tuple[Effect, ...], tuple[tuple[Effect, ...], ...]]:
         """スクリプトを順に走らせ、描画の一覧と、走らなかった効果と、描画ごとの効果の並びを返す
 
         描画ごとの並びは :meth:`run_ordered` を見る
@@ -632,7 +671,8 @@ class ScriptStage:
                         # 走らせる前に引き取った記録も戻す 写し戻したときに使い切った記録が
                         # 無いと、戻した表を次の欄が引き取っても関数やメタテーブルを足せない
                         dropped[:] = kept
-                        if not self._settle_snapshot(state, seens):
+                        settled = self._settle_snapshot(state, seens)
+                        if not settled:
                             # 元の表へ書き戻せなかった options は控えの写しのまま 落とした物の
                             # 記録が指す表も写しへ付け替える 元の表のままだと、写し戻すときに
                             # 対応する表が見つからず、配布スクリプトが置いた関数を足し直せない
@@ -640,7 +680,15 @@ class ScriptStage:
                         # 戻して手放した描画の絵は持つ量から外す 戻した後も持つ絵は外さない
                         release_pixels(dropped_images, _held_images(state), dropped_draws)
                         failed.append(effect)
-                        self._note_kept_state(state.options)
+                        if settled:
+                            self._note_kept_state(state.options)
+                        else:
+                            # 書き戻せなかった（準備で落ちた時も） 後ろの台本が見る表は控えの
+                            # 写しで、配布スクリプトが自分で持つ元の表（上値など）とは別の表に
+                            # なる 中身が同じでも後の書き換えが分かれるので、関数が無くても
+                            # 戻らない事を残す（PR #649 の 38 回目）
+                            with field_lua_origin():
+                                global_report.note_missing(FIELD_LUA_KEPT_STATE)
                     # 止まった欄も、戻せない関数の中の状態へ書けるので同じに見る
                     handed = True
                     state.settle_limit = None

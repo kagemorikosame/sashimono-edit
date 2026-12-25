@@ -1151,3 +1151,90 @@ def test_ai_cannot_slide_a_placed_scene_onto_a_field_lua_it_did_not_show(host: F
             value=float(110 * rate.frame_duration),
         )
     assert host.document.project is before
+
+
+def test_ai_cannot_slide_a_placed_scene_onto_a_group_control_field_lua(host: FakeHost) -> None:
+    """置いた場面の頭出しを替えて、場面の中の 1 本ずつに掛けるグループ制御の欄の Lua が掛かる
+    時刻を描かせるのは断る
+
+    グループ制御の列を受け持つクリップの全長で測ったので、グループ制御が [30, 60) で受け持つ
+    クリップが [0, 60) なら、[0, 30) を描く置き方から [30, 60) へ替えても同じ区間に掛かって
+    見え、前は走っていなかったグループ制御の欄の Lua が本編で走った（PR #649 の 38 回目）
+    """
+    rate = host.document.project.rate
+    group = replace(_group(as_one=False, effects=(_lua(),)), timeline_start=30, duration=30)
+    scene = Scene(
+        name="後ろにグループ制御",
+        timeline=Timeline(
+            rate=rate,
+            tracks=(
+                Track(kind=TrackKind.VIDEO, name="G", clips=(group,)),
+                Track(kind=TrackKind.VIDEO, name="R", clips=(_text_clip(),)),
+            ),
+        ),
+    )
+    host.document.execute(AddScene(scene))
+    placed = Clip(timeline_start=0, duration=30, scene_id=scene.id)
+    host.document.execute(AddTrack(Track(kind=TrackKind.VIDEO, name="置く", clips=(placed,))))
+    before = host.document.project
+    with pytest.raises(ToolError, match="lua_script"):
+        run(
+            host,
+            "set_clip_property",
+            clip_id=str(placed.id),
+            name="source_in",
+            value=float(30 * rate.frame_duration),
+        )
+    assert host.document.project is before
+
+
+#: 置いた場面のどの頭出しの区間にも掛かる長さ（6 の 8 乗より長い）
+_LONG = 2_000_000
+
+
+def test_placements_with_different_offsets_do_not_multiply_the_spans(host: FakeHost) -> None:
+    """頭出しの違う置き方を重ねても、置き方ごとの区間を掛け合わせて数えない
+
+    置き方ごとの区間で分けて数えると、6 本ずつ違う頭出しで 8 段重ねただけで末端の区間が
+    28 万になり、AI の編集が止まる（PR #649 の 38 回目）
+    """
+    import time
+
+    rate = host.document.project.rate
+    last = Scene(
+        name="末端",
+        timeline=Timeline(
+            rate=rate,
+            tracks=(
+                Track(
+                    kind=TrackKind.VIDEO,
+                    clips=(_text_clip(effects=(_lua(),), duration=_LONG),),
+                ),
+            ),
+        ),
+    )
+    scenes = [last]
+    for level in range(7):
+        child = scenes[-1]
+        tracks = tuple(
+            Track(
+                kind=TrackKind.VIDEO,
+                clips=(
+                    Clip(
+                        timeline_start=0,
+                        duration=_LONG,
+                        scene_id=child.id,
+                        source_in=index * 6**level * rate.frame_duration,
+                    ),
+                ),
+            )
+            for index in range(6)
+        )
+        scenes.append(Scene(name=f"段 {level}", timeline=Timeline(rate=rate, tracks=tracks)))
+    for scene in scenes:
+        host.document.execute(AddScene(scene))
+    began = time.perf_counter()
+    counts = field_lua._run_counts(host.document.project)
+    # 区間で分けて数えた時はこの機械で 3 秒掛かった 和にまとめると数ミリ秒
+    assert time.perf_counter() - began < 1.0
+    assert any(key[0] == last.id for key in counts)

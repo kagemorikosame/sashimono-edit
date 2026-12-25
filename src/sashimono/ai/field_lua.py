@@ -251,7 +251,19 @@ class _Walk:
             limit = MAX_SCENE_DEPTH - extra
         self._note(self._own(clip), owner, limit, anchor)
         for _, group in groups:
-            self._note(self._own(group), owner, limit, anchor)
+            # グループ制御の列は、受け持つクリップとグループ制御の重なる時刻にだけ走る クリップの
+            # 全長で測ると、置いた場面の頭出しを替えてグループ制御の掛かる時刻を描かせても、
+            # 前と同じ区間に掛かって見え、前は走っていなかったグループ制御の欄の Lua が走る
+            # （PR #649 の 38 回目のレビュー）
+            scope, track, start, end, target = anchor
+            shared = (
+                scope,
+                track,
+                max(start, group.timeline_start),
+                min(end, group.timeline_end),
+                target,
+            )
+            self._note(self._own(group), owner, limit, shared)
 
     def transition(self, clip: Clip, extra: int, anchor: _Anchor) -> None:
         """場面切り替え 描く側は深さの上限で何もせずに返す 前の場面と後の場面の列が走る"""
@@ -620,16 +632,19 @@ def _run_view(
                 reaching.add(key)
                 changed = True
     counts: Counter[_RunKey] = Counter()
-    # 深さ → （タイムライン, 描く時刻の区間） → そこへ届く道の数 区間 ``None`` はタイムライン全部
-    # （本編と、開いて見る場面） 置いた場面は、置いたクリップの頭出し・速さを通して描く時刻だけを
-    # 描く 場面ごとにまとめて数えると、置いたクリップの頭出しを替えて場面の別の時刻を描かせても
+    # 深さ → タイムライン → （そこへ届く道の数, 描く時刻の区間の和） 区間 ``None`` はタイムライン
+    # 全部（本編と、開いて見る場面） 置いた場面は、置いたクリップの頭出し・速さを通して描く時刻
+    # だけを描く 区間を見ずに数えると、置いたクリップの頭出しを替えて場面の別の時刻を描かせても
     # 道の数が同じに見え、その置き方では走っていなかった場面の中の欄の Lua が本編で走る
-    # （PR #649 の 37 回目のレビュー） 区間に掛かる走る所だけを数え、区間が広がれば道が増える
-    layers: dict[int, Counter[tuple[SceneId | None, _Spans | None]]] = {
-        0: Counter((key, None) for key in timelines)
+    # （PR #649 の 37 回目のレビュー） 区間は場面ごとに和をとって 1 つにする（38 回目） 置き方
+    # ごとの区間で分けると、頭出しの違う置き方が重なった所で区間の数が掛け算で増え、深さ 8 で
+    # 末端が数十万の区間になる 和の区間に掛かる走る所だけに道を足す 前は和に掛かっていなかった
+    # 走る所が掛かれば道が増えて断る 区間が :data:`_SPAN_LIMIT` を越えたら場面の全部とみなす
+    layers: dict[int, dict[SceneId | None, tuple[int, _Spans | None]]] = {
+        0: dict.fromkeys(timelines, (1, None))
     }
     for depth in range(MAX_SCENE_DEPTH + 1):
-        for (key, window), ways in layers.pop(depth, Counter()).items():
+        for key, (ways, window) in layers.pop(depth, {}).items():
             local = scans[key]
             for run, limit in local.runs.items():
                 if depth <= limit and _meets(local.anchors.get(run, ()), window):
@@ -644,14 +659,34 @@ def _run_view(
                     # 割った片は割った元 1 つにまとめ、片の描く時刻を合わせた区間で 1 度だけ数える
                     # 片ごとに数えると、場面のクリップを割るだけで道が増えて断る
                     inner = _inner_spans(marks, pieces.get(owner, {}).values(), window)
-                    if inner:
-                        layers.setdefault(depth + extra + 1, Counter())[(scene, inner)] += ways
+                    if not inner:
+                        continue
+                    below = layers.setdefault(depth + extra + 1, {})
+                    known = below.get(scene)
+                    below[scene] = (
+                        (ways, inner)
+                        if known is None
+                        else (known[0] + ways, _union(known[1], inner))
+                    )
     backdrops = {run: scans[run[0]].backdrops.get(run, ()) for run in counts}
     return counts, backdrops
 
 
 #: 描く時刻の区間 重ならないようにまとめ、頭の順に並べた ``[頭, 終わり)`` の並び
 _Spans = tuple[tuple[int, int], ...]
+
+
+#: 場面ごとの描く時刻の区間の和が持つ区間の数の上限 越えたら場面の全部とみなす 和は場面の
+#: コマ数までしか分かれないが、長い場面で頭出しの違う置き方が多いと比べるのに時間が掛かる
+_SPAN_LIMIT = 64
+
+
+def _union(known: _Spans | None, more: _Spans) -> _Spans | None:
+    """区間の和 ``None``（全部）はそのまま 数が :data:`_SPAN_LIMIT` を越えたら ``None``"""
+    if known is None:
+        return None
+    merged = tuple(_spans((*known, *more)))
+    return None if len(merged) > _SPAN_LIMIT else merged
 
 
 def _meets(anchors: Iterable[_Anchor], window: _Spans | None) -> bool:
@@ -672,7 +707,12 @@ def _inner_spans(marks: _Marks, clips: Iterable[Clip], window: _Spans | None) ->
             inner = marks.window(clip, low, high)
             if inner is not None:
                 found.append(inner)
-    return tuple(_spans(found))
+    merged = tuple(_spans(found))
+    return (
+        merged
+        if len(merged) <= _SPAN_LIMIT
+        else ((min(a for a, _ in merged), max(b for _, b in merged)),)
+    )
 
 
 def _canonical(pieces: Mapping[ClipId, ClipId]) -> Callable[[ClipId], ClipId]:

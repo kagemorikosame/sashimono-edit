@@ -3730,8 +3730,10 @@ class TestReviewedThirtyFourth:
         self,
     ) -> None:
         """欄の Lua が走り終えた後の大域の戻し（reset）が Lua のメモリの上限で落ちても、その欄は
-        失敗として走らせる前の控えへ戻る そのコマの残りの欄の Lua は走らせず、コマの境で
-        ランタイムを捨て、次のコマは新しいランタイムで走る
+        失敗として走らせる前の控えへ戻る そのクリップの残りの欄の Lua は走らせず、クリップを
+        描き終えた境でランタイムを捨て、同じコマで次に描くクリップは新しいランタイムで走る
+        コマの終わりまで捨てずにいた時は、同じコマの後のクリップの欄の Lua まで走らなかった
+        （38 回目）
 
         例外のまま投げていたので、失敗の結果を返せず、控えへ戻す所も飛ばしてフレームごと落ちた
         コマの途中でランタイムを替えると、古い表を指す控えや記録を付け替える道が要り、付け
@@ -3756,9 +3758,9 @@ class TestReviewedThirtyFourth:
             assert resets == [1]
             assert broken.spoiled
             assert _recorded(FIELD_LUA_TAG + FIELD_LUA_SPOILED) == skipped + 1
-            stage.end_frame()
+            # 同じコマで次に描くクリップは、新しいランタイムで欄の Lua を走らせる（38 回目）
             calls, failed, _ = stage._run(
-                clip, (_field("obj.ox = 7"),), _image(), frame=1, fps=30.0
+                clip, (_field("obj.ox = 7"),), _image(), frame=0, fps=30.0
             )
             (call,) = calls
             assert call.x == 7
@@ -3846,8 +3848,54 @@ class TestReviewedThirtySixth:
             )
             assert resets == [2]
             assert broken.spoiled
-            stage.end_frame()
+            # クリップを描き終えた境で捨てた後は、コマの境で何もしない
             stage.end_frame()
         finally:
             stage.close()
+        assert _recorded(FIELD_LUA_TAG + FIELD_LUA_KEPT_STATE) == before + 1
+
+
+class TestReviewedThirtyEighth:
+    """PR #649 の 38 回目のレビュー"""
+
+    def test_a_table_that_could_not_be_written_back_is_reported_as_split(self) -> None:
+        """止まった欄の Lua を戻す時に元の表へ書き戻せなければ（書き戻しの準備で落ちても）、関数が
+        無くても、後ろの台本の見る表が配布スクリプトの持つ元の表と分かれた事を記録に残す
+
+        関数とコルーチンを探す記録だけで見ていたので、表だけの options では何も残らず、後の
+        書き換えが分かれても、元の表へ戻った時と見分けられなかった
+        """
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+        from sashimono.compat.aviutl.report import FIELD_LUA_KEPT_STATE, FIELD_LUA_TAG
+        from sashimono.engine.render.scripts import ScriptStage
+
+        clip = Clip(timeline_start=0, duration=30, source=SHAPE.create(), effects=())
+        stage = ScriptStage(ScriptCatalog(roots=()), screen=(64, 64))
+        planned: list[int] = []
+
+        def fails(*_args: Any) -> Any:
+            planned.append(1)
+            raise MemoryError("not enough memory")
+
+        stage._field_lua().plan_settle = fails  # type: ignore[method-assign,assignment]
+        before = _recorded(FIELD_LUA_TAG + FIELD_LUA_KEPT_STATE)
+        try:
+            calls, failed, _ = stage._run(
+                clip,
+                (
+                    _field('obj.setoption("saved", {x = 1})'),
+                    _field('obj.getoption("saved").x = 2\nerror("止める")'),
+                    _field('obj.ox = obj.getoption("saved").x'),
+                ),
+                _image(),
+                frame=0,
+                fps=30.0,
+            )
+        finally:
+            stage.close()
+        (call,) = calls
+        # 注入した書き戻しの失敗が起き、控えの写しのまま続いた
+        assert planned
+        assert len(failed) == 1
+        assert call.x == 1
         assert _recorded(FIELD_LUA_TAG + FIELD_LUA_KEPT_STATE) == before + 1
