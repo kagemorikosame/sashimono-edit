@@ -1095,6 +1095,38 @@ class TestTheTargetChangingAfterApproval:
         window._write_project_file(project_file)
         assert calls
 
+    @pytest.mark.parametrize(
+        ("backup", "approved"),
+        [(True, False), (False, False), (True, True)],
+        ids=["控えを取る設定", "控えを取らない設定", "許した保存"],
+    )
+    def test_a_save_to_a_new_name_still_keeps_the_size_limit(
+        self,
+        window: MainWindow,
+        folder: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        backup: bool,
+        approved: bool,
+    ) -> None:
+        """前のファイルが無い名前への保存（控えを作らない保存）でも、置けた後に容量の上限を整理する
+
+        控えの結果が無いからと整理を飛ばすと、退避やほかの棚で上限を超えていても、新しい名前への
+        保存のたびに整理されない（#652 の CodeRabbit の講評）
+        """
+        project_file = folder / "新しい作品.sme"
+        window._preferences = replace(window._preferences, backup=backup, backup_generations=5)
+        calls: list[int] = []
+
+        def counted() -> str:
+            calls.append(1)
+            return ""
+
+        monkeypatch.setattr(window, "_trim_state", counted)
+        expect = atomic_module.expect_now(project_file) if approved else None
+        window._write_project_file(project_file, expect=expect)
+        assert project_file.is_file()
+        assert calls == [1]
+
     def test_a_reused_backup_keeps_its_shelf_the_one_to_open(
         self, window: MainWindow, folder: Path, tmp_path: Path
     ) -> None:
