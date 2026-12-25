@@ -63,6 +63,8 @@ NOT_FOR_THE_CHILD = frozenset(
         "prefetch_budget_mb",
         "prefetch_thread",
         "prefetch_yield",
+        # プレビューの雨を軽く描くか 書き出しはいつも指定の拡散のまま描くので子へ渡さない
+        "light_rain_preview",
         "scene_analysis",
         "scene_threads",
         "screen_analysis",

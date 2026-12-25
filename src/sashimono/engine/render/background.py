@@ -139,6 +139,7 @@ class BackgroundPrefetch(QObject):
         playhead: int,
         backdrop: Backdrop = BLACK,
         camera_view: bool = True,
+        rain_passes: int | None = None,
     ) -> None:
         super().__init__()
         self._shelf = _Shelf()
@@ -160,6 +161,7 @@ class BackgroundPrefetch(QObject):
                 playhead=playhead,
                 backdrop=backdrop,
                 camera_view=camera_view,
+                rain_passes=rain_passes,
                 failed=lambda reason: self.failed.emit(self, reason),
                 ended=lambda reason: self.ended.emit(self, reason),
             )
@@ -224,6 +226,10 @@ class BackgroundPrefetch(QObject):
 
     def set_decode_threads(self, threads: int) -> None:
         self._send("threads", threads)
+
+    def set_rain_passes(self, passes: int | None) -> None:
+        """雨を描く回数の上限 画面の側のレンダラと同じにしないと、先読みの絵だけ見た目が違う"""
+        self._send("rain", passes)
 
     def set_playhead(self, frame: int) -> None:
         """再生ヘッドを動かす 貯め終えて休んでいた走り係もここで起きる"""
@@ -323,6 +329,7 @@ class _Worker(QThread):
         playhead: int,
         backdrop: Backdrop,
         camera_view: bool,
+        rain_passes: int | None,
         failed: Callable[[str], None],
         ended: Callable[[str], None],
     ) -> None:
@@ -338,6 +345,7 @@ class _Worker(QThread):
         self._playhead = playhead
         self._backdrop = backdrop
         self._camera_view = camera_view
+        self._rain_passes = rain_passes
         self._failed = failed
         self._ended = ended
         #: いま描いている頼みの代 一覧の代と同じときだけ載せる
@@ -363,6 +371,7 @@ class _Worker(QThread):
                 quality=self._quality,
                 proxies=self._proxies,
                 decode_threads=self._decode_threads,
+                rain_passes=self._rain_passes,
             )
             renderer.set_camera_view(self._camera_view)
             cache = PreviewCache(
@@ -503,6 +512,11 @@ class _Worker(QThread):
             (threads,) = args
             assert isinstance(threads, int)
             renderer.set_decode_threads(threads)
+        elif name == "rain":
+            (passes,) = args
+            assert passes is None or isinstance(passes, int)
+            renderer.set_rain_passes(passes)
+            cache.invalidate(Invalidation.all())
         elif name == "playhead":
             (frame,) = args
             assert isinstance(frame, int)

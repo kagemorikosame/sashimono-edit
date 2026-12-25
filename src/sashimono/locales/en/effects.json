@@ -123,6 +123,15 @@
     "ミラー": "Mirror",
     "万華鏡": "Kaleidoscope",
     "領域拡張": "Expand area",
+    "フレア": "Flare",
+    "レンズフレア": "Lens flare",
+    "周辺ボケ光量": "Vignette and edge blur",
+    "水面": "Water surface",
+    "走査線": "Scanlines",
+    "雨": "Rain",
+    "雪": "Snow",
+    "雲": "Clouds",
+    "生成": "Generate",
     "モーションブラー": "Motion blur",
     "粒子化": "Disintegrate"
   }

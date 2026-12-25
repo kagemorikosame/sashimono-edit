@@ -183,9 +183,18 @@ class LookRenderer:
     ``context`` は描画係に使わせるコンテキスト（:class:`LookWorker` が渡す） 省くと自前で作る
     """
 
-    def __init__(self, *, gpu: bool = True, context: GLScope | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        gpu: bool = True,
+        context: GLScope | None = None,
+        rain_passes: int | None = None,
+    ) -> None:
         self._gpu = gpu
         self._context = context
+        #: 雨を描く回数の上限（タイムラインと同じ「プレビューでは雨を軽く描く」） 渡さないと
+        #: 雨の見た目の見本だけが書き出しと同じ重さで描き、棚を開くたびに待たされる
+        self._rain_passes = rain_passes
         # 型は描画係 読み込みに GL の部品が要るので、使うまで import しない
         self._renderer: object | None = None
 
@@ -218,7 +227,10 @@ class LookRenderer:
         renderer = self._renderer
         if renderer is None:
             renderer = FrameRenderer(
-                project, context=self._context, quality=RenderQuality(_QUALITY_DIVISOR)
+                project,
+                context=self._context,
+                quality=RenderQuality(_QUALITY_DIVISOR),
+                rain_passes=self._rain_passes,
             )
             self._renderer = renderer
         assert isinstance(renderer, FrameRenderer)
@@ -282,9 +294,10 @@ class LookWorker(QThread):
     #: GPU のコンテキストを作れなかった（理由） 以後は簡易の描き方で描く
     gpu_failed = Signal(str)
 
-    def __init__(self, *, gpu: bool) -> None:
+    def __init__(self, *, gpu: bool, rain_passes: int | None = None) -> None:
         super().__init__()
         self.setObjectName("sashimono-look-preview")
+        self._rain_passes = rain_passes
         self._requests: queue.SimpleQueue[_Request] = queue.SimpleQueue()
         self._context: OffscreenGLContext | None = None
         if gpu:
@@ -296,11 +309,15 @@ class LookWorker(QThread):
     def submit(self, key: str, item: Item) -> None:
         self._requests.put((key, item))
 
-    def stop(self) -> None:
+    def stop(self, *, wait: bool = True) -> None:
         """描きかけの 1 枚を終えて止まる 頼んだまま描いていない物は捨てる
 
         止まれの合図を列の末尾に入れるだけだと、数百件頼んだ後に設定を変えたり閉じたり
         すると、残りを全部描き終えるまで画面のスレッドが止まる 先に列を空にする
+
+        ``wait`` が偽なら合図だけ入れて戻る 設定を変えたときは描きかけの 1 枚（書き出しと
+        同じ重さの雨など）を待つと画面が止まるので待たない 走り終えた後に
+        :meth:`release_context` を呼ぶのは呼ぶ側の受け持ち
         """
         while True:
             try:
@@ -308,7 +325,13 @@ class LookWorker(QThread):
             except queue.Empty:
                 break
         self._requests.put(None)
+        if not wait:
+            return
         self.wait()
+        self.release_context()
+
+    def release_context(self) -> None:
+        """コンテキストを手放す 走り終えて、画面のスレッドへ戻った後に呼ぶ"""
         if self._context is not None:
             self._context.release()
             self._context = None
@@ -328,7 +351,9 @@ class LookWorker(QThread):
             except GLContextError as exc:
                 # GPU の無い機械 黙って空の見本を並べず、簡易の描き方に替えて知らせる
                 self.gpu_failed.emit(str(exc))
-        renderer = LookRenderer(gpu=entered, context=context if entered else None)
+        renderer = LookRenderer(
+            gpu=entered, context=context if entered else None, rain_passes=self._rain_passes
+        )
         try:
             while True:
                 request = self._requests.get()

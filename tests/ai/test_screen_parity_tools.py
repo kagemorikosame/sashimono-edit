@@ -37,6 +37,7 @@ from sashimono.core.model import (
 )
 from sashimono.core.projection import source_seconds_at
 from sashimono.effects import registry
+from sashimono.effects.scenery import SNOW, drawing_kind
 from sashimono.effects.sources import CAMERA, GROUP, TEXT, TRANSITION
 from tests.ai.conftest import FakeHost
 from tests.ai.test_operations import run
@@ -287,6 +288,45 @@ class TestPlacingFilters:
         assert [e for e in clip.effects if not e.fixed] == []
         assert host.selected_clip == clip.id
         _undo_returns(host, before)
+
+    def test_scenery_is_placed_by_kind_and_a_wrong_kind_is_refused(self, host: FakeHost) -> None:
+        # 壊れると、AI が雪を置けない・知らない種類で黙って何も置かない
+        result = run(host, "add_scenery", kind="rain")
+        located = host.document.project.timeline.locate_clip(ClipId(result["clip_id"]))
+        assert located is not None
+        assert located[1].source is not None and located[1].source.kind == "rain"
+        with pytest.raises(ToolError, match="風景の種類"):
+            run(host, "add_scenery", kind="fog")
+
+    def test_a_scenery_drawing_is_not_stacked_on_an_ordinary_clip(self, host: FakeHost) -> None:
+        """風景を描くシェーダは下の絵を読まずに上書きする 積めると AI が元の絵を消せる"""
+        clip = _text_clip(host)
+        before = host.document.project
+        with pytest.raises(ToolError, match="そのエフェクトはありません"):
+            run(host, "add_effect", clip_id=str(clip.id), kind=drawing_kind(SNOW.kind))
+        assert host.document.project == before
+
+    @pytest.mark.parametrize("bad", ({"duration": 1.5}, {"at_frame": "10"}))
+    def test_a_placement_that_is_not_a_whole_frame_is_refused(
+        self, host: FakeHost, bad: dict[str, object]
+    ) -> None:
+        """int() に任せると 1.5 は黙って 1 フレームへ切り捨てられる"""
+        with pytest.raises(ToolError, match="整数のフレーム"):
+            run(host, "add_scenery", kind="snow", **bad)
+
+    @pytest.mark.parametrize(
+        ("tool", "extra"),
+        [("add_filter", {}), ("add_group_control", {}), ("add_scenery", {"kind": "snow"})],
+    )
+    def test_a_whole_number_sent_as_a_float_is_placed(
+        self, host: FakeHost, tool: str, extra: dict[str, object]
+    ) -> None:
+        """JSON の 120.0 は整数の 120 と同じ位置 書き方だけで断ると、前は置けた呼び方が通らない"""
+        result = run(host, tool, at_frame=120.0, duration=30.0, **extra)
+        located = host.document.project.timeline.locate_clip(ClipId(result["clip_id"]))
+        assert located is not None
+        assert located[1].timeline_start == 120
+        assert located[1].duration == 30
 
 
 class TestEffects:

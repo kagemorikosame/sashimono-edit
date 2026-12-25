@@ -179,6 +179,7 @@ from sashimono.core.io.atomic import (
     TargetChangedError,
     copy_out_of_folder,
     expect_now,
+    find_aside,
     write_atomic_bytes,
 )
 from sashimono.core.io.folder_pin import folder_of, verify_pinned
@@ -854,6 +855,7 @@ class MainWindow(QMainWindow):
             prefetch_thread=self._preferences.prefetch_thread,
         )
         self._preview.set_prefetch_yield(self._preferences.prefetch_yield)
+        self._preview.set_light_rain(self._preferences.light_rain_preview)
         self._preview.set_handles_enabled(self._preferences.preview_handles)
         self._preview.set_camera_handles(self._preferences.camera_handles)
         self._preview.set_backdrop(
@@ -1691,6 +1693,7 @@ class MainWindow(QMainWindow):
         self._preview.set_prefetch_bytes(preferences.prefetch_bytes())
         self._preview.set_prefetch_thread(preferences.prefetch_thread)
         self._preview.set_prefetch_yield(preferences.prefetch_yield)
+        self._preview.set_light_rain(preferences.light_rain_preview)
         self._apply_stall_watch(preferences)
         self._idle_collect.set_manual(preferences.gc_manual)
         apply_switch_interval(preferences)
@@ -3865,6 +3868,18 @@ class MainWindow(QMainWindow):
         行う（置けなかった保存で過去の戻り先を失わない）
         """
         approved = replace(expect_now(path), keep_aside=False)
+        if approved.identity is None and (aside := find_aside(path)) is not None:
+            # 名前が無く、退けた前の作品が残っている 別の窓が保存の途中で一瞬空けた名前か、
+            # 落ちて戻せなかった物 新しく作る保存として置くと、相手は置けずに退けた物が
+            # 名前の無いまま残り、次の起動の戻しもそれを選ばない（#646 の CodeRabbit の講評
+            # main の画面の保存と同じ）
+            raise TargetChangedError(
+                tr(
+                    "置き換える前の作品が {name} として退けたまま残っているので保存しなかった"
+                    " 別の窓が保存している途中なら、終わってからもう 1 度保存してください",
+                    name=aside.name,
+                )
+            )
         try:
             copy = keep_pre_upgrade_of_approved(
                 path, approved, writing=project_version(self._document.project)
