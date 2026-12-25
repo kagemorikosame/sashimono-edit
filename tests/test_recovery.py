@@ -816,6 +816,35 @@ class TestTheSizeLimit:
         assert [item.paths for item in plan_trim(1, state)] == [(made[0],)]
         assert plan_prune(2, state) == []
 
+    def test_a_shelf_switched_after_planning_is_not_trimmed(self, tmp_path: Path) -> None:
+        # 壊れると、計画の後に棚を同じ名前の別の棚へ切り替えられた時、切り替えた先の同じ名前の
+        # 控え（そちらの一覧なら残す物）を消す（#652 の CodeRabbit の講評 世代の入れ替えと同じ）
+        state = tmp_path / "state"
+        made = self._backups(state, "本編.sme", 3)
+        plan = plan_trim(1, state)
+        assert [item.paths for item in plan] == [(made[0],), (made[1],)]
+        shelf = made[0].parent
+        shelf.rename(shelf.with_name(shelf.name + "-移した"))
+        shelf.mkdir()
+        for path in made[:2]:
+            path.write_bytes(b"switched")
+        failed: list[TrimItem] = []
+        assert discard_items(plan, failed=failed) == []
+        assert failed == plan
+        assert all(path.read_bytes() == b"switched" for path in made[:2])
+
+    def test_a_backup_switched_after_planning_is_not_trimmed(self, tmp_path: Path) -> None:
+        # 壊れると、計画の後に同じ名前の別の物へ替えられた控えを消す
+        state = tmp_path / "state"
+        made = self._backups(state, "本編.sme", 2)
+        (item,) = plan_trim(1, state)
+        made[0].unlink()
+        made[0].write_bytes(b"switched")
+        failed: list[TrimItem] = []
+        assert discard_items([item], failed=failed) == []
+        assert failed == [item]
+        assert made[0].read_bytes() == b"switched"
+
     def test_nothing_confirmed_means_nothing_goes(self, tmp_path: Path) -> None:
         # 確かめていない物を消すと、窓で見せていない控えを失う
         state = tmp_path / "state"

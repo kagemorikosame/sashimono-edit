@@ -16,6 +16,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -342,6 +343,60 @@ class TestNew:
         assert Path(placed).read_bytes() == before
         assert bak.read_text(encoding="utf-8") == "前の写し"
 
+    def test_a_copy_is_withdrawn_when_the_save_is_refused_by_the_check(
+        self, cli: Run, work: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """本体の確かめ（許した後に書く先が替わった）で断ったら、この保存で作った写しを取り消す
+
+        残すと、許した後に替わった書く先の隣に前の版の中身が残る 前は写しを作らずに断っていた
+        （#652 の CodeRabbit の講評 3D には風景の操作が無いので、版 10 の作品を上げる形にした）
+        """
+        path = work / "十.sme"
+        before = json.dumps({"format": "sashimono-project", "version": 10}).encode()
+        path.write_bytes(before)
+
+        def refused(*_args: object, **_options: object) -> None:
+            raise atomic.TargetChangedError("試験: 書く先が替わった")
+
+        copy = path.with_name(path.name + serialize.PRE_UPGRADE_SUFFIX)
+        with monkeypatch.context() as failing:
+            failing.setattr(commands, "save_project", refused)
+            outcome = cli("new", path, "--overwrite")
+        assert outcome.status != "ok"
+        assert not copy.exists()
+        assert str(copy) not in outcome.message
+        assert path.read_bytes() == before
+
+    def test_the_copy_is_placed_only_in_the_approved_folder(
+        self, cli: Run, work: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """読んだ後に書く先の親を替えられたら、前の版で開ける写しを替えた先のフォルダへ置かない
+
+        CLI が許した時のフォルダの身元を落として作り直すと、写しだけを許していないフォルダへ置く
+        （#652 の CodeRabbit の講評）
+        """
+        folder = work / "作業"
+        folder.mkdir()
+        path = folder / "十.sme"
+        path.write_bytes(json.dumps({"format": "sashimono-project", "version": 10}).encode())
+        moved = folder.with_name(folder.name + "-移した")
+        real = serialize.checked_older_format
+
+        def swap_after_reading(snapshot: Path, writing: int) -> bool:
+            older = real(snapshot, writing)
+            try:
+                folder.rename(moved)
+            except OSError as exc:
+                pytest.skip(f"開いている間はフォルダを移せない: {exc}")
+            folder.mkdir()
+            return older
+
+        with monkeypatch.context() as patched:
+            patched.setattr(pre_upgrade, "checked_older_format", swap_after_reading)
+            outcome = cli("new", path, "--overwrite")
+        assert outcome.status != "ok"
+        assert not any(entry.name.startswith(path.name + ".") for entry in folder.iterdir())
+
     def test_a_refused_save_through_a_link_leaves_the_copy_and_tells_where_it_is(
         self, cli: Run, work: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -375,9 +430,11 @@ class TestNew:
         real_keep = pre_upgrade.keep_pre_upgrade_of_approved
         real_save = serialize.save_project
 
-        def keeping(target: Path, approved: atomic.Expected, *, writing: int) -> Path | None:
+        def keeping(
+            target: Path, approved: atomic.Expected, *, writing: int, **options: Any
+        ) -> Path | None:
             folders.append(("写し", approved.folder))
-            return real_keep(target, approved, writing=writing)
+            return real_keep(target, approved, writing=writing, **options)
 
         def saving(project: Project, target: Path, *, expect: atomic.Expected) -> None:
             folders.append(("本体", expect.folder))
