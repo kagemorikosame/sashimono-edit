@@ -182,7 +182,6 @@ class TestNew:
         # 古い形式の作品を上書きするときは、前の版で開ける写しを本体を置く前に取る（画面と AI の
         # 保存と同じ） 取れないのに上書きを済ませると、前の版へ戻した人が開ける写しが残らない
         # （#652 の CodeRabbit の指摘 #650 と同じ）
-
         path = work / "古い.sme"
         old_format = json.dumps({"format": "sashimono-project"})
         path.write_text(old_format, encoding="utf-8")
@@ -550,7 +549,6 @@ class TestNew:
     ) -> None:
         # 壊れると、本体を置いた直後に電源が落ちたとき、名前だけあって中身の無い写しと新しい
         # 形式の本体が残り、前の版で開ける物が無くなる
-
         link, copy, old_format = self._old_link(work)
         asked: list[bool] = []
         real = atomic.copy_atomic
