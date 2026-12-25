@@ -33,9 +33,9 @@ QUALITY = {"standard": (1024, 0, 48), "high": (2048, 0, 160)}
 __all__ = ["CameraStage", "screen_box"]
 
 
-#: 置き場の余りを決めるときに見る、近ごろ撮り終えたカメラの数 1 コマに同じ深さのカメラが
-#: いくつ並んでも、その中で一番多い板の数は残す 板の多い場面を過ぎたら、これだけ撮った後に放す
-_RECENT_SHOTS = 32
+#: 置き場の余りを決めるときに見る、近ごろ描いたコマの数 板の多い場面を過ぎたら、これだけの
+#: コマを描いた後に余りを放す
+_RECENT_FRAMES = 32
 
 
 class CameraStage:
@@ -49,7 +49,9 @@ class CameraStage:
         #: このカメラで写し取った絵の数（置き場を使う数）
         self._captured = 0
         #: 近ごろ撮り終えたカメラが使った置き場の数 多い場面を過ぎた後の余りを放すのに使う
-        self._recent: deque[int] = deque(maxlen=_RECENT_SHOTS)
+        self._recent: deque[int] = deque(maxlen=_RECENT_FRAMES)
+        #: 今のコマで撮り終えたカメラのうち、一番多く使った置き場の数
+        self._used = 0
 
     def begin(self) -> None:
         """1 つのカメラの板を集め始める"""
@@ -199,9 +201,8 @@ class CameraStage:
                 resolution=resolution,
             )
         if not keep and upto is None:
-            # 何も撮らなかったカメラも数える 撮る物の無い場面が続けば余りを放せる
             self._planes = []
-            self._trim()
+            self._used = max(self._used, self._captured)
 
     def _draw(
         self,
@@ -267,16 +268,18 @@ class CameraStage:
                 linear=not target.encoded,
             )
 
-    def _trim(self) -> None:
-        """近ごろ撮ったどのカメラも使わなかった置き場を放す
+    def end_frame(self) -> None:
+        """1 コマを描き終えた 近ごろのどのコマも使わなかった置き場を放す
 
         置き場は板ごとに 1 つ持ち、板の多い場面を過ぎても残していた 画面を広く覆う板が多い
         作品では、少ない場面へ戻っても GPU のメモリをその分だけ持ち続け、プレビューや書き出しの
-        余力が減る（#650 の CodeRabbit） 撮り終えるたびに数を覚え、近ごろの一番多い数を超える
-        物だけを放す 撮り終えるたびに使った数まで放すと、同じ深さに板の数の違うカメラが
-        並ぶ作品で、毎コマ作り直しになる
+        余力が減る（#650 の CodeRabbit） コマごとに一番多く使った数を覚え、近ごろのコマの
+        一番多い数を超える物だけを放す 撮ったカメラの回数で覚えると、同じ深さで 1 コマに
+        何度も撮る作品（何も撮らないカメラが並ぶ など）で、毎コマ使う置き場まで放して作り直す
+        撮るカメラの無いコマも 0 として数える
         """
-        self._recent.append(self._captured)
+        self._recent.append(self._used)
+        self._used = 0
         wanted = max(self._recent)
         for buffer in self._buffers[wanted:]:
             buffer.release()

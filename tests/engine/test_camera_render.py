@@ -910,3 +910,38 @@ def test_plane_buffers_left_over_from_a_busy_scene_are_let_go(
         assert renderer.render(0)[:, :, 0].max() > 100
     finally:
         renderer.close()
+
+
+def test_buffers_used_every_frame_stay_however_often_the_cameras_shoot(
+    gl_context: OffscreenGLContext,
+) -> None:
+    # 同じ深さで 1 コマに何度も撮る作品（何も撮らないカメラが 33 並ぶ など）でも、毎コマ使う
+    # 置き場は残す 撮った回数で覚えると、1 コマの中の空の撮影で前の板の置き場を放し、毎コマ
+    # 作り直す（#650 の CodeRabbit）
+    from typing import cast
+
+    from sashimono.engine.camera3d import camera_view
+    from sashimono.engine.gpu import Compositor, Framebuffer
+    from sashimono.engine.render.camera import CameraStage
+
+    view = camera_view(CAMERA.create().params, 0, (320, 180))
+    nowhere = cast(Compositor, None)
+    with gl_context:
+        stage = CameraStage()
+        try:
+            stage._buffers = [Framebuffer(1, 1) for _ in range(3)]
+            for _frame in range(3):
+                stage.begin()
+                stage._captured = 3
+                stage.finish(nowhere, view, mix=False)
+                for _empty in range(33):
+                    stage.begin()
+                    stage.finish(nowhere, view, mix=False)
+                stage.end_frame()
+            assert len(stage._buffers) == 3
+            # 撮るカメラの無いコマが続けば放す
+            for _frame in range(40):
+                stage.end_frame()
+            assert stage._buffers == []
+        finally:
+            stage.release()

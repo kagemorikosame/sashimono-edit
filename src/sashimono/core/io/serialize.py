@@ -1313,11 +1313,19 @@ class _Axis:
 
 
 def _value_at(value: ParamValue | None, frame: int) -> float:
-    """数の欄の ``frame`` での値 数でない物は 0"""
+    """数の欄の ``frame`` での値 数でない物は 0
+
+    素の値は :func:`_nonzero` と同じく描く側（``TrackSpec.coerce``）と同じ数へ直す 真偽は 1 と 0
+    真偽を 0 と見ると、``rotation_x: true``（描く側は 1 度）と Y の傾きを同時に使う作品を 11 で
+    書く（#650 の CodeRabbit） float に収まらない整数は描く側が既定（0）へ戻す
+    """
     if isinstance(value, AnimatedValue):
         return value.at(frame)
-    if isinstance(value, int | float) and not isinstance(value, bool):
-        return float(value)
+    if isinstance(value, bool | int | float):
+        try:
+            return float(value)
+        except OverflowError:
+            return 0.0
     return 0.0
 
 
