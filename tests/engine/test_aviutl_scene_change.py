@@ -18,7 +18,12 @@ import numpy as np
 import pytest
 
 from sashimono.compat.aviutl import catalog as catalog_module
-from sashimono.compat.aviutl.catalog import ScriptCatalog, set_script_catalog
+from sashimono.compat.aviutl.catalog import (
+    ScriptCatalog,
+    set_script_catalog,
+    set_user_shader_setting,
+    user_shader_setting,
+)
 from sashimono.compat.aviutl.objapi import ObjApi, ObjectState
 from sashimono.compat.aviutl.report import CompatibilityReport, global_report
 from sashimono.compat.aviutl.runtime import blank_image
@@ -59,6 +64,24 @@ obj.draw()
 @落ちる
 local ffi = require"ffi"
 ffi.cast("uint8_t*", 0)
+@暗くする
+--[[pixelshader@dim:
+Texture2D before : register(t0);
+Texture2D after : register(t1);
+cbuffer constant0 : register(b0) {
+    float level;
+};
+float4 dim(float4 pos : SV_Position) : SV_Target {
+    float4 color = before[int2(pos.xy)];
+    if (pos.y < 18.0) {
+        color = after[int2(pos.xy)];
+    }
+    return float4(color.rgb * level, 1.0f);
+}
+]]
+obj.pixelshader("dim","framebuffer",{"object","framebuffer"},{0.5},"draw")
+@描かない
+obj.load("figure","円",0xffffff,20)
 """
 
 
@@ -91,10 +114,13 @@ def _fill(color: tuple[float, float, float, float]) -> GeneratedSource:
     return GeneratedSource(kind="shape", params={"shape": "background", "color": color})
 
 
-def _project(scripts: ScriptCatalog, *labels: str, enabled: bool = True) -> Project:
+def _project(
+    scripts: ScriptCatalog, *labels: str, enabled: bool = True, start: int = 20
+) -> Project:
     """赤（0〜30）から青（30〜60）へ シーンチェンジは 20〜40 真ん中で入れ替わる形を既定にする
 
     ``labels`` のスクリプトを並べた順に積む ``enabled`` を倒すとどれも切った状態で積む
+    ``start`` はシーンチェンジの頭 30 にすると、区間の頭から後の場面（青）が映っている
     """
     effects = []
     for label in labels:
@@ -111,7 +137,7 @@ def _project(scripts: ScriptCatalog, *labels: str, enabled: bool = True) -> Proj
         ),
     )
     change = Clip(
-        timeline_start=20,
+        timeline_start=start,
         duration=20,
         source=TRANSITION.create(style="switch"),
         effects=tuple(effects),
@@ -240,6 +266,57 @@ class TestRender:
         assert early[18, 32, 0] > 200 and early[18, 32, 2] < 30, early[18, 32]
         assert late[18, 32, 2] > 200 and late[18, 32, 0] < 30, late[18, 32]
         assert "場面切り替えに積んだ AviUtl スクリプト" not in report.missing
+
+    def test_a_pixel_shader_draws_over_the_new_scene(
+        self, scripts: ScriptCatalog, gl_context: OffscreenGLContext
+    ) -> None:
+        # 本体の 図形ワイプ は HLSL で前の場面を切り抜いて描く（#593） 走らないと素通しになる
+        # 上半分は後の場面（青）、下半分は前の場面（赤）を、どちらも半分の明るさで描く
+        # 行の向きが裏返ると上下が入れ替わる
+        # 試験の台本は利用者の置き場の物なので、利用者の台本のシェーダを走らせる設定を入れる
+        project = _project(scripts, "暗くする")
+        saved = user_shader_setting()
+        set_user_shader_setting(True)
+        try:
+            (drawn,), report = _render(project, gl_context, 30)
+        finally:
+            set_user_shader_setting(saved)
+        top, bottom = drawn[4, 32], drawn[30, 32]
+        assert 110 < int(top[2]) < 145 and int(top[0]) < 20, top
+        assert 110 < int(bottom[0]) < 145 and int(bottom[2]) < 20, bottom
+        assert not [line for line in report.missing if "pixelshader" in line], report.missing
+
+    def test_a_refused_pixel_shader_just_switches_the_scenes(
+        self, scripts: ScriptCatalog, gl_context: OffscreenGLContext
+    ) -> None:
+        # 利用者の台本のシェーダを走らせない設定（既定）では obj.pixelshader を飛ばす
+        # シェーダだけで描く台本を、わざと何も描かない台本と同じに扱うと、区間の頭から
+        # 後の場面（青）になる 失敗した台本と同じく切り替え方どおり（真ん中で入れ替える）に
+        # 描き直し、飛ばした事と素通しを数える
+        saved = user_shader_setting()
+        set_user_shader_setting(False)
+        try:
+            drawn, report = _render(_project(scripts, "暗くする", start=30), gl_context, 33, 47)
+            failing, _ = _render(_project(scripts, "落ちる", start=30), gl_context, 33, 47)
+            nothing, _ = _render(_project(scripts, "描かない", start=30), gl_context, 33)
+        finally:
+            set_user_shader_setting(saved)
+        early, late = drawn
+        assert int(nothing[0][18, 32, 2]) > 200, nothing[0][18, 32]
+        assert int(early[18, 32, 2]) < 30, early[18, 32]
+        assert np.array_equal(early, failing[0]) and np.array_equal(late, failing[1])
+        assert late[18, 32, 2] > 200 and late[18, 32, 0] < 30, late[18, 32]
+        assert report.missing["シーンチェンジのスクリプトが走らない（素通し）: 暗くする"] == 2
+        assert [line for line in report.missing if "pixelshader" in line], report.missing
+
+    def test_a_scene_change_that_draws_nothing_shows_the_new_scene(
+        self, scripts: ScriptCatalog, gl_context: OffscreenGLContext
+    ) -> None:
+        # 本体の 図形で隠す(放射) は最後のコマで図形を読むだけで描かない 自動で描くと、
+        # AviUtl2 には出ない白い円が後の場面の真ん中に出た（#593）
+        project = _project(scripts, "描かない")
+        (drawn,), _report = _render(project, gl_context, 30)
+        assert int(drawn[18, 32, 2]) > 200 and int(drawn[18, 32, 0]) < 30, drawn[18, 32]
 
 
 def test_a_failure_carried_from_a_field_lua_is_marked(

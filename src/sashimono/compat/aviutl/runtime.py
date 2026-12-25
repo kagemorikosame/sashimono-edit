@@ -15,7 +15,7 @@ from __future__ import annotations
 import ctypes
 import re
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -23,9 +23,11 @@ from typing import Any
 import numpy as np
 
 from sashimono.compat.aviutl import native, plugin
+from sashimono.compat.aviutl import snapshot as scripts_snapshot
 from sashimono.compat.aviutl.control import ScriptHeader
 from sashimono.compat.aviutl.embedded import EMIT, build_source, has_embedded, literal_text
-from sashimono.compat.aviutl.encoding import read_text
+from sashimono.compat.aviutl.encoding import decode_bytes
+from sashimono.compat.aviutl.hlsl import shader_blocks
 from sashimono.compat.aviutl.objapi import (
     LUA_ENCODING,
     DrawCall,
@@ -43,6 +45,7 @@ from sashimono.compat.aviutl.report import (
     from_field_lua,
     global_report,
 )
+from sashimono.compat.aviutl.snapshot import LookupKey, ScriptSnapshot, file_digest, read_module
 
 __all__ = [
     "FOREIGN",
@@ -450,6 +453,22 @@ def _new_runtime(module: Any) -> Any:
         raise LuaError(f"メモリの上限を付けられない Lua です: {exc}") from exc
 
 
+#: ピクセルシェーダを探した本文を覚えておく数 越えたら忘れて探し直す
+_SHADER_SOURCES = 64
+
+#: ``rotation(x0,y0,…,x3,y3,zoom,r)`` の実体
+_ROTATION = """
+function rotation(x0, y0, x1, y1, x2, y2, x3, y3, zoom, r)
+    local angle = math.rad(r or 0)
+    local c, s = math.cos(angle) * (zoom or 1), math.sin(angle) * (zoom or 1)
+    return x0 * c - y0 * s, x0 * s + y0 * c,
+        x1 * c - y1 * s, x1 * s + y1 * c,
+        x2 * c - y2 * s, x2 * s + y2 * c,
+        x3 * c - y3 * s, x3 * s + y3 * c
+end
+"""
+
+
 @dataclass(frozen=True, slots=True)
 class ScriptResult:
     """1 回の実行の結果"""
@@ -460,6 +479,17 @@ class ScriptResult:
     message: str = ""
     #: 実行後の状態 値を取り出したいときに使う
     state: ObjectState | None = field(default=None, repr=False)
+    #: ``obj.pixelshader`` を走らせずに飛ばしたか（:attr:`ObjApi.shader_refused`）
+    shader_refused: bool = False
+    #: ``obj.pixelshader`` を呼んだ順の描き方（:attr:`ObjApi.shader_trace`）
+    shader_trace: tuple[str, ...] = ()
+
+    @property
+    def shader_outcome(self) -> tuple[str, ...] | None:
+        """GPU の描き方の並び（呼んだ順に
+        :data:`~sashimono.compat.aviutl.objapi.SHADER_GPU` か ``SHADER_FALLBACK``）
+        ``obj.pixelshader`` を呼ばなければ ``None``"""
+        return self.shader_trace or None
 
 
 #: DLL のモジュールを読んだランタイム 手放さずに持ち続ける（``_native_module`` を参照）
@@ -503,25 +533,30 @@ def _running_forbids_dll() -> bool:
 _IDLE_LOCK = threading.Lock()
 
 
-def _keeps_dll_table(key: tuple[object, ...]) -> bool:
-    """使い回すときに残すモジュールの控えか DLL の関数の表だけ（:meth:`LuaScriptRuntime.reset`）"""
+def _keeps_dll_table(key: tuple[Any, ...], dll_keys: Collection[tuple[Any, ...]]) -> bool:
+    """使い回すときに残すモジュールの控えか DLL の関数の表だけ（:meth:`LuaScriptRuntime.reset`）
+
+    ``.mod2`` は DLL のことも Lua のソースのこともある 残すかは読んだ時に DLL として読んだか
+    （``dll_keys``）で決め、今のファイルの頭は見ない 見ると、Lua として読んだ後で DLL へ
+    書き換えられた時に、古い Lua の表を DLL の表として残し、写しで描く時にも返す
+    """
     kind = key[0] if key else None
     if kind == "aux2":
         return True
-    if kind == "mod2":
-        # .mod2 は DLL のことも Lua のソースのこともある 鍵は（種類, 場所, 設定）
-        location = key[1]
-        return isinstance(location, Path) and _is_native(location)
-    return False
+    return kind == "mod2" and key in dll_keys
 
 
-def acquire_runtime(*, render_source: Any = None, apply_effects: Any = None) -> LuaScriptRuntime:
+def acquire_runtime(
+    *, render_source: Any = None, apply_effects: Any = None, run_shader: Any = None
+) -> LuaScriptRuntime:
     """ランタイムを借りる 手の空いている手放せないランタイムがあれば、それを使い回す"""
     with _IDLE_LOCK:
         idle = _IDLE_RUNTIMES.pop() if _IDLE_RUNTIMES else None
     if idle is None:
-        return LuaScriptRuntime(render_source=render_source, apply_effects=apply_effects)
-    idle.rebind(render_source=render_source, apply_effects=apply_effects)
+        return LuaScriptRuntime(
+            render_source=render_source, apply_effects=apply_effects, run_shader=run_shader
+        )
+    idle.rebind(render_source=render_source, apply_effects=apply_effects, run_shader=run_shader)
     return idle
 
 
@@ -579,6 +614,7 @@ class LuaScriptRuntime:
         apply_effects: Any = None,
         allow_dll: bool = True,
         isolate_runs: bool = False,
+        run_shader: Any = None,
     ) -> None:
         """``allow_dll`` が偽なら DLL のモジュールと汎用プラグインを読まず、呼ばない
         ``isolate_runs`` が真なら、走り終えた ``obj`` とその関数を使えなくし、大域変数を
@@ -597,6 +633,10 @@ class LuaScriptRuntime:
         self._render_source = render_source
         #: 積んだ効果をその場で掛ける関数（:meth:`ObjApi._settle_effects`） GPU を持つ描画側が渡す
         self._apply_effects = apply_effects
+        #: ``obj.pixelshader`` を GPU で走らせる関数（#593） GPU を持つ描画側が渡す
+        self._run_shader = run_shader
+        #: 本文ごとのピクセルシェーダ（:func:`shader_blocks`） 毎コマ探し直さない
+        self._shaders: dict[str, dict[str, str]] = {}
         self._instruction_limit = instruction_limit
         self._lua = _new_runtime(module)
         #: 値の種類を Lua の見方で調べる（表かどうか） DLL へ渡す前に写すため
@@ -640,6 +680,28 @@ class LuaScriptRuntime:
         self._allow_dll = allow_dll
         #: 実行ごとに ``obj`` と大域変数を区切るか（作品の欄の Lua 用は真）
         self._isolate_runs = isolate_runs
+        #: いま走らせている台本の種類 プレビューで見たモジュールを台本ごとに覚えるのに使う
+        self._kind = ""
+        #: いま走らせている台本の一覧を取った時の記録の世代（:meth:`run` の ``epoch``）
+        self._epoch: int | None = None
+        #: DLL として読んだ表の控えの鍵 写しへ切り替える時と使い回す時に残すのはこれだけ
+        #: 今のファイルの頭で決めると、Lua として読んだ後で DLL へ書き換えられた時に古い Lua の
+        #: 表を DLL の表として残す
+        self._dll_keys: set[tuple[Any, ...]] = set()
+        #: DLL として読もうとして読めなかった（``None`` を控えた）``.mod2`` の控えの鍵
+        #: 控えから返す時も、今の台本のプレビューで読めたかと照らす（:meth:`_cached_dll_agrees`）
+        #: ``None`` の控えは使い回す時と写しへ切り替える時に捨てるので、この印も一緒に捨てる
+        self._dll_failed: set[tuple[Any, ...]] = set()
+        #: 書き出しの写し（:mod:`sashimono.compat.aviutl.snapshot`） あればモジュールの場所と
+        #: 本文、DLL の要約、設定をここから取り、ファイルを読み直さない
+        self._snapshot: ScriptSnapshot | None = None
+        #: 初めて読んだ時に、そのモジュールが探して読んだ物（控えから返す時に、今の台本の物として
+        #: 覚え直す 覚え直さないと、間に挟んだモジュールの先の書き換えに気付かない）
+        self._deps: dict[Path, tuple[tuple[Any, ...], ...]] = {}
+        #: いま読んでいる最中のモジュールが探して読んだ物（入れ子になる 重ねずに順を保つ）
+        self._loading: list[dict[tuple[Any, ...], None]] = []
+        #: 汎用プラグインの DLL の要約 毎コマ読み直さない
+        self._plugin_digests: dict[Path, str] = {}
         #: モジュールを探すフォルダ
         self._roots: tuple[Path, ...] = ()
         #: 読み込み済みのモジュール 名前ごとに 1 度だけ実行する
@@ -681,10 +743,12 @@ class LuaScriptRuntime:
         render_source: Any = None,
         apply_effects: Any = None,
         report: CompatibilityReport | None = None,
+        run_shader: Any = None,
     ) -> None:
         """描く側の手を付け替える 使い回すときに、前の描画係を握ったままにしない"""
         self._render_source = render_source
         self._apply_effects = apply_effects
+        self._run_shader = run_shader
         self._report = report if report is not None else global_report
 
     def reset(self) -> None:
@@ -712,14 +776,23 @@ class LuaScriptRuntime:
             # 控えの値だけを返すと、上で消した大域の関数が無いままになる
             # 見つからない・探さなかった印も捨てる（記録は描画係ごとに 1 度に戻る）
             self._modules = {
-                key: value for key, value in self._modules.items() if _keeps_dll_table(key)
+                key: value
+                for key, value in self._modules.items()
+                if _keeps_dll_table(key, self._dll_keys)
             }
+            self._dll_failed.clear()
             self._found.clear()
             self._deep.clear()
             # 残した値を消したので、欄の Lua の出どころも外す ただし DLL の関数の表を残した
             # ランタイムは外さない DLL は渡した値を自分の中に持ちうるが、それは消せない
             if not self._modules:
                 self._carries_field_lua = False
+            # 走り直すモジュールは読み直した時の物で覚え直す 残す DLL は読んだ時の物のまま
+            kept = {key[1] for key in self._modules if len(key) > 1}
+            self._deps = {path: deps for path, deps in self._deps.items() if path in kept}
+            self._loading.clear()
+            self._kind = ""
+            self._snapshot = None
 
     # --- 準備 ---
 
@@ -748,6 +821,11 @@ class LuaScriptRuntime:
         globals_table["XOR"] = lambda a, b: int(a) ^ int(b)
         globals_table["NOT"] = lambda a: ~int(a)
         globals_table["SHIFT"] = _shift
+        # 四隅を原点の周りで拡大・回転する本体の関数（lua.txt の ``rotation``） 本体の
+        # 図形ワイプ(シーンチェンジ) がこれで図形の四隅を回す 値を 8 つ返すので Lua で書く
+        # 回る向きは ``obj.rz`` と同じ（画面の下が正の座標で時計回り）と読んだ 確かめたのは
+        # 回さない（角度 0）ときだけ
+        self._lua.execute(_ROTATION)
         globals_table["debug_print"] = self._debug_print
         # 配布スクリプトは共通処理を別ファイルへ切り出している 読めないと
         # 本体の 1 行目で落ちるので、スクリプトフォルダの中だけを許して通す
@@ -769,6 +847,10 @@ class LuaScriptRuntime:
         script: str = "",
         folder: Path | None = None,
         emit: Any = None,
+        allow_shaders: bool = True,
+        kind: str = "",
+        epoch: int | None = None,
+        builtin: bool = False,
     ) -> ScriptResult:
         """スクリプトを 1 回走らせる
 
@@ -777,6 +859,13 @@ class LuaScriptRuntime:
 
         ``emit`` を渡すと ``obj.mes`` が絵ではなく本文を書き出す
         テキスト欄に埋め込んだ Lua（:meth:`expand_text`）だけが使う
+        ``allow_shaders`` が偽なら ``obj.pixelshader`` を GPU で走らせない（利用者の台本で
+        設定が切のとき :func:`~sashimono.compat.aviutl.catalog.set_user_shader_setting`）
+        ``kind`` は台本の種類 読んだモジュールをその台本の物としてプレビューの記録へ覚える
+        ``epoch`` は台本の一覧を取った時の記録の世代（:func:`snapshot.run_epoch`） 一覧を
+        読み直した後は、古い一覧で走らせた物を記録しない 省けば走らせ始めた時の世代
+        ``builtin`` は AviUtl2 本体の台本か ``obj.effect`` を AviUtl2 と同じ効き方と省略値で
+        写すのは本体の台本だけ（前からある台本は前の写し方のまま）
         """
         # 作品の欄の Lua の実行の中で書く記録は、すべて欄の Lua の出どころにする 配布スクリプトが
         # 置いた関数やローダーを欄の Lua から呼んで書かれた記録も、ここで印が付く
@@ -786,7 +875,18 @@ class LuaScriptRuntime:
             field_lua_origin(self._isolate_runs or self._carries_field_lua),
             holding_pixels(self._isolate_runs),
         ):
-            return self._run(source, state, header=header, script=script, folder=folder, emit=emit)
+            return self._run(
+                source,
+                state,
+                header=header,
+                script=script,
+                folder=folder,
+                emit=emit,
+                allow_shaders=allow_shaders,
+                kind=kind,
+                epoch=epoch,
+                builtin=builtin,
+            )
 
     def _run(
         self,
@@ -797,8 +897,13 @@ class LuaScriptRuntime:
         script: str,
         folder: Path | None,
         emit: Any,
+        allow_shaders: bool,
+        kind: str,
+        epoch: int | None,
+        builtin: bool,
     ) -> ScriptResult:
         """:meth:`run` の中身"""
+        shaders_on = allow_shaders and emit is None
         api = ObjApi(
             state,
             report=self._report,
@@ -812,9 +917,19 @@ class LuaScriptRuntime:
             # 作品の欄の Lua のランタイムだけが isolate_runs で走る
             aviutl_manner=self._isolate_runs,
             keep=self.kept_value,
+            # テキスト欄に埋め込んだ Lua には GPU を渡さない 作品の文字の中に書けるので、
+            # 開いただけの作品が GPU を使う道を増やさない 本体と配布の台本だけが使う
+            run_shader=self._run_shader if shaders_on else None,
+            shaders=self._shader_blocks(source) if emit is None else {},
+            shader_refusal=(
+                "GPU で走らせる係が無い" if shaders_on else "利用者の台本のシェーダを走らせない設定"
+            ),
+            builtin=builtin,
         )
         with self._lock:
             self._folder = folder
+            self._kind = kind
+            self._epoch = epoch if epoch is not None else scripts_snapshot.run_epoch()
             _RUNNING.stack.append(self._allow_dll)
             try:
                 self._prepare(api, header, state)
@@ -822,8 +937,16 @@ class LuaScriptRuntime:
                 self._call_guarded(function)
             except LuaError as exc:
                 self._report.note_failure(script or "スクリプト", str(exc))
+                # 途中で止まった時も、それまでのシェーダの描き方を渡す 渡さないと、プレビューは
+                # GPU で描いて通り、書き出しはシェーダを飛ばした後の assert で止まった時に、
+                # 比べずに代わりの描き方で書き上げる（PR #646 の CodeRabbit の指摘）
                 return ScriptResult(
-                    draws=(state.snapshot(),), failed=True, message=str(exc), state=state
+                    draws=(state.snapshot(),),
+                    failed=True,
+                    message=str(exc),
+                    state=state,
+                    shader_refused=api.shader_refused,
+                    shader_trace=tuple(api.shader_trace),
                 )
             finally:
                 _RUNNING.stack.pop()
@@ -838,7 +961,22 @@ class LuaScriptRuntime:
                     # 用意したての大域へ戻す AviUtl2 は大域を次のコマへ持ち越すので、持ち越しに
                     # 頼る欄の Lua は AviUtl2 と違う絵になる（決めた理由は docs の 6 回目）
                     self.reset()
-        return ScriptResult(draws=state.result(), state=state)
+        return ScriptResult(
+            draws=state.result(),
+            state=state,
+            shader_refused=api.shader_refused,
+            shader_trace=tuple(api.shader_trace),
+        )
+
+    def _shader_blocks(self, source: str) -> dict[str, str]:
+        """本文の頭のピクセルシェーダ 本文ごとに 1 度だけ探す"""
+        found = self._shaders.get(source)
+        if found is None:
+            found = shader_blocks(source)
+            if len(self._shaders) >= _SHADER_SOURCES:
+                self._shaders.clear()
+            self._shaders[source] = found
+        return found
 
     def kept_value(self, value: Any) -> Any:
         """台本から受けた Lua の値を、走り終えた後も持てる物にする（Lua の値でなければそのまま）
@@ -1273,7 +1411,7 @@ class LuaScriptRuntime:
 
     def _dll_allowed(self) -> bool:
         """DLL のモジュールを読んで呼んでよいか 設定で切っていず、作品の欄の Lua 用でない"""
-        return native.enabled() and self._allow_dll
+        return self._native_enabled() and self._allow_dll
 
     def expand_text(self, text: str, state: ObjectState, *, script: str = "テキスト") -> str:
         """テキスト欄に埋め込んだ Lua（``<?…?>``）を走らせ、画面に出す文字を返す
@@ -1309,8 +1447,26 @@ class LuaScriptRuntime:
                 emit(self._tostring(value))
 
             globals_table[EMIT] = self._limit_emit(emit, EMBEDDED_TEXT_LIMIT * 4)
+            # 埋め込みの Lua にも本文ごとの名前を付け、読んだモジュールをプレビューの記録と
+            # 書き出しの写しへ入れる 付けないと、プレビューの後に書き換えたモジュールで書き出す
+            kind = scripts_snapshot.embedded_kind(text)
+            epoch = scripts_snapshot.run_epoch()
+            if self._snapshot is not None and self._snapshot.note_drawn(kind):
+                # 書き出しを断る台本は走らせない（DLL の初期化などの副作用を起こさない
+                # :meth:`ScriptSnapshot.note_drawn`）
+                globals_table[EMIT] = None
+                return literal_text(text)
             try:
-                result = self.run(build_source(text), state, script=script, emit=emit_value)
+                result = self.run(
+                    build_source(text),
+                    state,
+                    script=script,
+                    emit=emit_value,
+                    kind=kind,
+                    epoch=epoch,
+                )
+                if self._snapshot is None:
+                    scripts_snapshot.note_seen(kind, epoch)
             finally:
                 # 残すと、次に走るスクリプトの ``mes`` がテキストの書き出しを呼ぶ
                 globals_table[EMIT] = None
@@ -1398,12 +1554,141 @@ class LuaScriptRuntime:
         self._found.clear()
         self._deep.clear()
 
+    def use_snapshot(self, snapshot: ScriptSnapshot | None) -> None:
+        """書き出しの写しで走らせる（``None`` で戻す） 探した場所と本文を写しから取る
+
+        Lua のモジュールの控えと探した場所の控えは捨てる 残すと、写しを取る前に共有のファイルから
+        読んだ物を写しの代わりに使う DLL の表は残す（手放せない :meth:`reset` と同じ）
+        """
+        with self._lock:
+            self._snapshot = snapshot
+            self._modules = {
+                key: value
+                for key, value in self._modules.items()
+                if _keeps_dll_table(key, self._dll_keys)
+            }
+            self._dll_failed.clear()
+            self._found.clear()
+            self._deep.clear()
+
+    def _native_enabled(self) -> bool:
+        """DLL のモジュールを読むか 写しがあれば写しを取った時の設定
+
+        写しでは読むのに今の設定が切ってあれば、読み込み（:func:`native.load`）は今の設定で断る
+        DLL の関数が無いまま黙って描き上げないよう、ここで写しを断る
+
+        見た設定は、今の台本がそれで描いた物として覚える（:func:`snapshot.note_native`）
+        覚えないと、DLL を読まない設定で確かめたプレビューの後に読む設定へ変えた時、確かめて
+        いない DLL の絵を書き出す（読まない時は読んだ DLL の記録が残らないので、ほかの照らしでは
+        気付けない PR #646 の CodeRabbit の講評）
+        """
+        snapshot = self._snapshot
+        if snapshot is None:
+            enabled = native.enabled()
+        elif snapshot.native_modules and not native.enabled():
+            snapshot.refuse("DLL のモジュールを読む設定が書き出しの始めと違う")
+            enabled = False
+        else:
+            enabled = snapshot.native_modules
+        self._record(("native", enabled))
+        return enabled
+
+    def _module_is_native(self, path: Path) -> bool:
+        """モジュールのファイルが DLL か 写しにある物は写しの形式で決め、今のファイルを見ない
+
+        写しの後に Lua の物を DLL へ（または逆へ）書き換えられても、写した本文で描くか、DLL なら
+        比べて断る 今のファイルの頭で決めると、写した本文を使わずに nil で描き上げる
+        """
+        if self._snapshot is not None:
+            return self._snapshot.module(path, lambda: _is_native(path)).native
+        return _is_native(path)
+
+    def _record(self, event: tuple[Any, ...]) -> None:
+        """モジュールの場所・中身・汎用プラグインを使ったことを、今の台本の物として覚える
+
+        読んでいる最中のモジュールの控えにも入れる（写しで走らせている時も 書き出しの後に同じ
+        ランタイムで DLL の表を使い回すプレビューが、控えから覚え直せるように）
+        控えは同じ物を 2 度入れない 入れると、入れ子のモジュールが前の物を何度も require した時に
+        控えが段の数だけ倍々に増える 共有の記録（プレビューの記録）へは写しで走らせている間は
+        書かない（写しが同じ物を持っている）
+        """
+        for deps in self._loading:
+            deps.setdefault(event, None)
+        if self._snapshot is not None:
+            return
+        kind = self._kind
+        epoch = self._epoch
+        match event:
+            case ("lookup", key, path):
+                scripts_snapshot.note_lookup(kind, key, path, epoch)
+            case ("file", path, digest, is_native):
+                scripts_snapshot.note_file(kind, path, digest, native=is_native, epoch=epoch)
+            case ("plugin", name, path, digest):
+                scripts_snapshot.note_plugin(kind, name, path, digest, epoch)
+            case ("native", enabled):
+                scripts_snapshot.note_native(kind, enabled, epoch)
+            case ("unloadable", path, failed):
+                scripts_snapshot.note_unloadable(kind, path, failed=failed, epoch=epoch)
+
+    def _replay(self, path: Path) -> bool:
+        """控えから返すモジュールが初めて読んだ時に見た物を、今の台本の物として覚え直す
+
+        写しで走らせている時は、覚え直す DLL の成否（``unloadable``）を今の台本のプレビューと
+        照らし、食い違えば書き出しを断って偽を返す（呼ぶ側は控えを返さない） ``require`` した
+        Lua のモジュールや Lua の ``.mod2`` の控えは、中で読んだ DLL の成否で値を変えうる
+        （``obj.module("dll") and 0.5 or 0.9``） 最初に読んだ台本の成否で決まった値を、
+        プレビューでは成否が逆だった台本へ返すと、確かめていない絵を書き出す（PR #646 の
+        CodeRabbit の講評 DLL の ``.mod2`` そのものの照らし :meth:`_cached_dll_agrees` と同じ）
+        """
+        snapshot = self._snapshot
+        agrees = True
+        for event in self._deps.get(path, ()):
+            self._record(event)
+            match event:
+                case ("unloadable", loaded_path, failed) if snapshot is not None and agrees:
+                    if snapshot.unloadable_in_preview(self._kind, Path(loaded_path)) != failed:
+                        name = Path(loaded_path).name
+                        snapshot.refuse(
+                            f"DLL のモジュール {name} を読めたかが、使い回したモジュール"
+                            f" {path.name} を読んだ時とこの台本のプレビューで違う"
+                        )
+                        agrees = False
+        return agrees
+
+    def _first_load(self, path: Path, load: Callable[[], Any]) -> Any:
+        """モジュールを初めて読む 読む間に探して読んだ物を控える（:meth:`_replay`）"""
+        deps: dict[tuple[Any, ...], None] = {}
+        self._loading.append(deps)
+        try:
+            return load()
+        finally:
+            self._loading.pop()
+            self._deps[path] = tuple(deps)
+
     def _locate(self, name: str, suffixes: tuple[str, ...]) -> Path | None:
-        """モジュールの場所 スクリプトのフォルダと名前ごとに 1 度だけ探す"""
-        key = (self._folder, name, suffixes)
-        if key not in self._found:
-            self._found[key] = self._find_module(name, suffixes=suffixes)
-        return self._found[key]
+        """モジュールの場所 スクリプトのフォルダと名前ごとに 1 度だけ探す
+
+        写しがあれば写しの場所を使い、名前を探し直さない（子がプレビューと別の物を選ばない）
+        """
+        key: LookupKey = (str(self._folder) if self._folder is not None else "", name, suffixes)
+        if self._snapshot is not None:
+            path = self._snapshot.lookup(key, lambda: self._resolved_module(name, suffixes))
+        else:
+            cached = (self._folder, name, suffixes)
+            if cached not in self._found:
+                self._found[cached] = self._resolved_module(name, suffixes)
+            path = self._found[cached]
+        self._record(("lookup", key, path))
+        return path
+
+    def _resolved_module(self, name: str, suffixes: tuple[str, ...]) -> Path | None:
+        """モジュールを探し、見つけた所を実パス（リンクをたどった先）で返す
+
+        探した結果と本文の鍵（写しの ``files``）を同じ実パスで持つ 探した結果をリンクのまま
+        持つと、写しの後にリンクを付け替えた時、書き出しが写した本文の代わりに付け替えた先を読む
+        """
+        found = self._find_module(name, suffixes=suffixes)
+        return found.resolve() if found is not None else None
 
     def load_module(self, name: str = "") -> Any:
         """``obj.module`` と ``require`` の実体
@@ -1426,12 +1711,18 @@ class LuaScriptRuntime:
                 self._modules[missing] = None
             return None
 
-        cache = ("lua", path.resolve())
+        # 探した場所（:meth:`_locate`）はもう実パスなので、ここで解き直さない 写しの後に
+        # ファイルをリンクへ替えられると、解き直した先を写しに無い別のファイルとして読み、
+        # 写した本文の代わりに替えた後の本文で描く（PR #646 の CodeRabbit の講評）
+        resolved = path
+        cache = ("lua", resolved)
         if cache in self._modules:
+            if not self._replay(resolved):
+                return None
             return self._modules[cache]
 
         value = None
-        if _is_native(path):
+        if self._module_is_native(resolved):
             # DLL は ``obj.module`` で読む（``load_script_module``） ``require`` は Lua の
             # ファイルを読む物で、DLL を渡されても Lua として走らせられない
             self._report.note_missing(
@@ -1439,7 +1730,7 @@ class LuaScriptRuntime:
                 "（obj.module で読む）"
             )
         else:
-            value = self._run_file(path)
+            value = self._first_load(resolved, lambda: self._run_file(resolved))
         self._modules[cache] = value
         return value
 
@@ -1472,9 +1763,22 @@ class LuaScriptRuntime:
         return f'モジュール "{name}" は Lua の C モジュールの DLL（{library.name}）で、読めない'
 
     def _run_file(self, path: Path) -> Any:
-        """Lua のモジュールのファイルを走らせ、返した値を受け取る 読めなければ ``nil``"""
+        """Lua のモジュールのファイルを走らせ、返した値を受け取る 読めなければ ``nil``
+
+        本文は写し（あれば）か、今 1 度だけ読んだバイト列から取り、要約も同じバイト列で作る
+        走らせた後に読み直して要約を作ると、間に保存された別の本文の要約が付く
+        """
+        if self._snapshot is not None:
+            copied = self._snapshot.module(path, lambda: False)
+        else:
+            copied = read_module(path, native=False)
+        self._record(("file", str(path), copied.digest, False))
+        if copied.data is None:
+            # 上限（64 MiB）を超えたか開けない 今までどおり読まずに記録する
+            self._report.note_failure(path.name, "モジュールを読めない: 開けないか大きすぎる")
+            return None
         try:
-            text, _ = read_text(path)
+            text, _ = decode_bytes(copied.data)
             # 上限の包みの中で走らせる Python から直に実行すると命令数のフックが
             # 掛からず、モジュールの無限ループで固まる
             return self._call_guarded(self._compile(text, path.name))
@@ -1508,14 +1812,64 @@ class LuaScriptRuntime:
         # 設定の入り切りも鍵に入れる 入れないと、切ったあとも読んであった DLL の
         # 関数が返り続け、切った意味が無い いま走っている実行の決まりも入れる 作品の欄の Lua が
         # 置かれたローダーを通して読んで断った印を、後の配布スクリプトに返さないため
-        cache = ("mod2", path.resolve(), self._dll_allowed() and not _running_forbids_dll())
+        # 探した場所は実パス 解き直さない（:meth:`load_module` と同じ）
+        resolved = path
+        cache = ("mod2", resolved, self._dll_allowed() and not _running_forbids_dll())
         if cache in self._modules:
+            # 前の描画で読んだ DLL の表を使い回す時も、写しと同じファイルかを見る
+            # （1 度同じと分かれば読み直さない）
+            snapshot = self._snapshot
+            if (
+                snapshot is not None
+                and cache in self._dll_keys
+                and not snapshot.check_native(resolved)
+            ):
+                return None
+            if not self._cached_dll_agrees(cache, resolved):
+                return None
+            if not self._replay(resolved):
+                return None
             return self._modules[cache]
 
         # 見つけた .mod2 そのものを読む 名前で探し直すと、同じ名前の .lua を拾う
-        value = self._native_module(path, key) if _is_native(path) else self._run_file(path)
+        if self._module_is_native(resolved):
+            value = self._first_load(resolved, lambda: self._native_module(resolved, key))
+            if value is not None:
+                # 読めた表だけを DLL の表として残す 断った・読めなかった物（None）まで残すと、
+                # 写しへ切り替えた後も読まずに None を返し続け、写しで読み直す機会が無い
+                self._dll_keys.add(cache)
+            elif cache[2]:
+                self._dll_failed.add(cache)
+        else:
+            value = self._first_load(resolved, lambda: self._run_file(resolved))
         self._modules[cache] = value
         return value
+
+    def _cached_dll_agrees(self, cache: tuple[Any, ...], path: Path) -> bool:
+        """控えた DLL の ``.mod2`` を返す時に、読めたかが今の台本のプレビューと同じか
+
+        控えは台本をまたいで使い回すので、読む時の照らし（:meth:`_native_module`）は最初に読んだ
+        台本の分しか通らない 台本 A がプレビューで読めずに控えた ``None`` を、プレビューで読めた
+        台本 B へ返すと B は値なしで描き、A が読めた表を、プレビューで読めなかった台本へ返すと
+        確かめていない DLL の値で描く（PR #646 の 25f0c8f5 への CodeRabbit の指摘） 食い違えば
+        書き出しを断る どちらも読めた・どちらも読めなかった時と、プレビュー（写しが無い）は通す
+        """
+        snapshot = self._snapshot
+        if snapshot is None:
+            return True
+        loaded = cache in self._dll_keys
+        if not loaded and cache not in self._dll_failed:
+            # Lua のソースの .mod2 か、読まない設定で読まなかった物
+            return True
+        if snapshot.unloadable_in_preview(self._kind, path) != loaded:
+            return True
+        if loaded:
+            snapshot.refuse(
+                f"DLL のモジュール {path.name} をプレビューで読めなかったのに書き出しで読めた"
+            )
+        else:
+            snapshot.refuse(f"DLL のモジュール {path.name} を書き出しで読めない")
+        return False
 
     def _note_unsearched_plugins(self, name: str) -> None:
         """読まずにおいた汎用プラグインが出しているかもしれない、と 1 度だけ記録する
@@ -1550,19 +1904,53 @@ class LuaScriptRuntime:
         # 読む時に DLL は初期化まで走るので、呼ぶ時（:meth:`_native_function`）に断っても遅い
         if not self._dll_allowed() or _running_forbids_dll():
             return None
+        snapshot = self._snapshot
+        known, recorded = snapshot.plugin(name) if snapshot is not None else (False, None)
         try:
-            # 名前を渡して、その名前を出すプラグインだけを読ませる 全部を読むと、
-            # テレビ字幕（中身は .mod2 のファイル）を描くだけで関係の無い
-            # プラグインが初期化され、本人の AviUtl2 の置き場へ書く（Issue #135）
-            module = plugin.script_module(name, report=self._report)
+            if snapshot is not None and known:
+                # 写しにある名前は名前で探さず、記録した場所の DLL だけを読む 探すと、記録に
+                # 無い別のプラグインまで初期化する（その副作用は書き出しを断っても戻らない）
+                # 写しで「出すプラグインが無かった」名前は、後から置かれても読まない
+                if recorded is None or not snapshot.check_plugin(name):
+                    return None
+                module = plugin.script_module_at(Path(recorded[0]), name, report=self._report)
+                if module is None:
+                    snapshot.refuse(f"モジュール {name} を出す汎用プラグインを書き出しで読めない")
+                    return None
+            else:
+                # 名前を渡して、その名前を出すプラグインだけを読ませる 全部を読むと、
+                # テレビ字幕（中身は .mod2 のファイル）を描くだけで関係の無い
+                # プラグインが初期化され、本人の AviUtl2 の置き場へ書く（Issue #135）
+                module = plugin.script_module(
+                    name,
+                    report=self._report,
+                    # 写しがあれば、写しを取った時の「全部を読んで探す」の設定で探す
+                    all_plugins=snapshot.all_plugins if snapshot is not None else None,
+                )
         except Exception as exc:  # pragma: no cover - 読み込みは実物が要る
             # プラグインの読み込みは他人の DLL を走らせる 何が出てくるか
             # 分からないので、ここで止めてスクリプト側は素の道へ進ませる
             self._report.note_missing(f"汎用プラグインを読めない: {exc}")
             return None
         if module is None:
+            if snapshot is not None:
+                snapshot.keep_plugin(name, None)
+            self._record(("plugin", name, None, ""))
             return None
-        cache = ("aux2", module.path.resolve(), name)
+        resolved = module.path.resolve()
+        if snapshot is not None:
+            if not snapshot.keep_plugin(name, resolved):
+                return None
+            _, kept = snapshot.plugin(name)
+            digest = kept[1] if kept is not None else ""
+        else:
+            # 読み込み済みの中身の要約を使う 今のファイルの要約を付けると、差し替えた後に別の
+            # 描画係が同じ DLL を使った時、前の中身で描いた結果に新しい中身の要約が付く
+            digest = native.loaded_digest(resolved) or self._plugin_digests.get(resolved, "")
+            if not digest:
+                digest = self._plugin_digests[resolved] = file_digest(resolved)
+        self._record(("plugin", name, str(resolved), digest))
+        cache = ("aux2", resolved, name)
         if cache not in self._modules:
             functions = {
                 function: self._native_function(module, function) for function in module.names
@@ -1571,25 +1959,66 @@ class LuaScriptRuntime:
         return self._modules[cache]
 
     def _native_module(self, path: Path, name: str) -> Any:
-        """DLL のモジュールを読み、Lua から呼べる表にする 読めなければ ``nil``"""
+        """DLL のモジュールを読み、Lua から呼べる表にする 読めなければ ``nil``
+
+        写しがあれば、読む前に今のファイルが写しの要約と同じかを見る 違えば読まずに書き出しを
+        断る（DLL は写せないので、場所と中身の要約だけを持つ）
+        """
         # いま走っている実行の決まりも見る（:meth:`_plugin_module` と同じ理由）
         if not self._allow_dll or _running_forbids_dll():
             self._report.note_missing(
                 f'モジュール "{name}" は DLL（{path.name}）で、作品の欄に書いた Lua からは読まない'
             )
             return None
-        if not native.enabled():
+        if not self._native_enabled():
             self._report.note_missing(
                 f'モジュール "{name}" は DLL（{path.name}）で、読まない設定になっている'
             )
             return None
+        if self._snapshot is not None:
+            if not self._snapshot.check_native(path):
+                return None
+            # 写しで読んだ DLL の表も、読んだ時の場所と要約を控えに残す 表はランタイムに残り、
+            # 後のプレビューが使い回す時に控えから覚え直す（残さないと、その DLL の差し替えに
+            # 書き出しの始めで気付けない）
+            digest = self._snapshot.module(path, lambda: True).digest
+        else:
+            digest = ""
         try:
             module = native.load(path)
         except (native.NativeModuleError, OSError, ValueError, ctypes.ArgumentError) as exc:
             # 関数の一覧が壊れている DLL もある 投げ返すとスクリプトごと落ちるので、
             # 読めなかったこととして記録して nil を返す
+            self._record(("file", str(path), digest or file_digest(path), True))
+            self._record(("unloadable", str(path), True))
             self._report.note_missing(f'モジュール "{name}" を読めない: {exc}')
+            # 書き出しで読めなかった DLL は、同じ台本がプレビューでも読めなかった物でなければ書き
+            # 出しを断る 値なしのまま描き続けると、代わりの描き方で描ける台本はプレビューと違う
+            # 絵を完成品として渡す（Windows は読み込みに写しの照らしの外の共有の条件が要る PR #646
+            # の CodeRabbit の講評） 台本を見ないと、別の台本が読めなかっただけで通す
+            if self._snapshot is not None and not self._snapshot.unloadable_in_preview(
+                self._kind, path
+            ):
+                self._snapshot.refuse(f"DLL のモジュール {path.name} を書き出しで読めない: {exc}")
             return None
+        # 写しで描く時は、読み込んだ中身（読み込む間に留めた実体の要約）も写しと比べる 読む前の
+        # 照らし（check_native）から読み込むまでの間に差し替えられると、照らした物と違う DLL で
+        # 描く（PR #646 の CodeRabbit の講評） 読み込んだ DLL は放せないので、ここで描くのを断る
+        if self._snapshot is not None and not self._snapshot.check_loaded(path):
+            return None
+        # 同じ台本がプレビューで読めなかった DLL が書き出しで読めた時も断る プレビューは値なしで
+        # 描いたので、DLL の値で描くと確かめた絵と違う（PR #646 の 787abf7f への CodeRabbit の指摘）
+        if self._snapshot is not None and self._snapshot.unloadable_in_preview(self._kind, path):
+            self._snapshot.refuse(
+                f"DLL のモジュール {path.name} をプレビューで読めなかったのに書き出しで読めた"
+            )
+            return None
+        # プレビューは読み込み済みの中身の要約を記録する 今のファイルの要約を付けると、差し替えた
+        # 後に別の描画係が同じ DLL を使った時、前の中身で描いた結果に新しい中身の要約が付く
+        if not digest:
+            digest = native.loaded_digest(path) or file_digest(path)
+        self._record(("file", str(path), digest, True))
+        self._record(("unloadable", str(path), False))
         functions = {function: self._native_function(module, function) for function in module.names}
         # DLL のモジュールを読んだランタイムは、プロセスが終わるまで手放さない
         # 手放すと Lua の片付けの中で落ちる（アクセス違反 描画係を閉じた後のごみ集めで
@@ -1609,7 +2038,7 @@ class LuaScriptRuntime:
         def call(*args: Any) -> Any:
             # 呼ぶたびに設定を見る スクリプトが関数の表を大域変数へ取っておくと、
             # 設定を切ったあとも同じ表から DLL を呼べてしまう
-            if not native.enabled():
+            if not self._native_enabled():
                 raise LuaError(f"{module.path.name} の {name}: DLL のモジュールを読まない設定")
             # 作ったランタイムではなく、いま走っているランタイムの決まりで見る 配布スクリプトが
             # 関数を ``obj.setoption`` へ置くと、作品の欄の Lua（DLL を読まないランタイム）が

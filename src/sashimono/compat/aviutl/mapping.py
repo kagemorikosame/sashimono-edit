@@ -183,6 +183,9 @@ _AVIUTL_MANNER: dict[str, str] = {
     "砕け散る": AVIUTL,
     "リール回転": AVIUTL,
     "エッジ抽出": AVIUTL,
+    # 輝度を保持する の明るさのそろえ方（#593 灰色の階調に 6 色を掛けさせて測った）
+    # 台本の obj.effect では本体の台本だけ（:func:`script_filter_effects`）
+    "単色化": AVIUTL,
     # AviUtl2 に描かせた絵で決まりを測った（#599 #601 ``aviutl_filter_probes.py --key-polar-blur``）
     "カラーキー": AVIUTL,
     "極座標変換": AVIUTL,
@@ -477,7 +480,11 @@ def _byte_percent(value: float) -> float:
 #: 項目名は AviUtl2 に効果を積んだエイリアスを作らせて読み取った（推測していない）
 _PARAMS: dict[str, dict[str, _Param]] = {
     # サイズ固定 は絵の範囲の外を読まない（外へにじまず端も薄れない AviUtl2 で測った #188）
-    "ぼかし": {"範囲": _Param("radius"), "サイズ固定": _Param("fixed_size")},
+    "ぼかし": {
+        "範囲": _Param("radius"),
+        "サイズ固定": _Param("fixed_size"),
+        "縦横比": _Param("aspect"),
+    },
     # 発光 と グロー は AviUtl2 と同じ効き方で描く（:data:`_FIXED_PARAMS` #597）
     # しきい値 は 0..100 で、こちらは 0..1 前は値のまま入れていて、既定の 80 が上限の 1 に
     # 止まり、白の点でもほとんど光らなかった（AviUtl2 の平均の明るさ 3.54 に対し 0.69）
@@ -1414,6 +1421,12 @@ def _map_object(obj: ExoObject, rate: FrameRate, log: CompatibilityReport) -> Ma
             if merged is not None:
                 effects[-1] = merged
                 continue
+        if effect is not None and effects and _hides_fill(effects[-1], effect):
+            # 輝度を保持する 単色化 を続けて置くと、AviUtl2 は前の色を残さず後の色だけで塗る
+            # （#593 黒→赤→灰色が黒になる 測った差 0.00〜0.14） こちらの塗りは明るさを
+            # 0〜1 で切るので、順に掛けると前の色の明るさが残って最大 27 ずれる
+            effects[-1] = effect
+            continue
         if effect is not None:
             effects.append(effect)
             if entry.name == "クリッピング":
@@ -2451,15 +2464,32 @@ def _scene_change(entry: ExoEntry, log: CompatibilityReport) -> GeneratedSource:
                 f"シーンチェンジ: 組み込みの番号 {entry.params.get('type', '').strip()}"
             )
         elif _find_script(name, "scn") is None:
-            log.note_missing(f"シーンチェンジ: {name}")
+            log.note_missing(f"シーンチェンジ: {name}{_builtin_missing(name)}")
     return TRANSITION.create(style=style)
+
+
+def _builtin_missing(name: str) -> str:
+    """本体のシーンチェンジが見つからなかった理由（記録の後ろに添える） 本体の物でなければ空
+
+    本体の台本は利用者の手元の AviUtl2 から読む（#593） 理由が分かれば、設定画面で本体の
+    フォルダを選ぶ・読むを入れる、のどちらで直るかが互換性レポートから分かる
+    """
+    if not name.endswith(_SCENE_CHANGE_SUFFIX):
+        return ""
+    from sashimono.compat.aviutl.catalog import builtin_script_folder, builtin_script_setting
+
+    if not builtin_script_setting()[1]:
+        return "（本体の台本を読まない設定）"
+    if builtin_script_folder() is None:
+        return "（AviUtl2 本体の場所が分からない）"
+    return "（本体の台本に無い）"
 
 
 #: AviUtl2 本体のシーンチェンジのスクリプトの名前の終わり 本体の ``script.scn2`` の 10 本は
 #: どれも ``発光(シーンチェンジ)`` のようにこれで終わり、.aup2 には中身の名前としてそのまま
-#: 書かれる（#460 で AviUtl2 に保存させた） 本体の場所はこちらから分からないので、スクリプトが
-#: 見つからなくても名前で見分ける 見分けないと「知らないオブジェクト」として捨てられ、
-#: 場面の切り替わりそのものが無くなる
+#: 書かれる（#460 で AviUtl2 に保存させた） 本体の場所が分からない・読まない設定の人もいるので、
+#: スクリプトが見つからなくても名前で見分ける 見分けないと「知らないオブジェクト」として
+#: 捨てられ、場面の切り替わりそのものが無くなる
 _SCENE_CHANGE_SUFFIX = "(シーンチェンジ)"
 
 
@@ -3632,7 +3662,11 @@ _SCRIPT_DEFAULTS: dict[str, dict[str, str]] = {
 #: だけで 1% の速さになり、破片も粒子もほとんど動かない カラーキー と ルミナンスキー の範囲と
 #: 輝度は 0〜4096 で、前の写し方の百分率では書けない（色差範囲 400 を % へ入れると上限に張り付き、
 #: 絵が全部抜ける）
+#: 単色化 の 輝度を保持する は、前からある台本では前の省略値（切）のまま 入れると保存済みの作品が
+#: 台本を変えずに淡い色へ変わる 本体の台本は AviUtl2 の省略値で写す（#593 の決め
+#: :data:`_SCRIPT_FILTER_DEFAULTS`） 作品の欄の Lua は AviUtl2 の写し方なので入る
 _LEGACY_DEFAULTS: dict[str, dict[str, str | None]] = {
+    "単色化": {"輝度を保持する": None},
     "砕け散る": {"再生速度": "100"},
     "粒子化": {"粒子速度": "100"},
     "カラーキー": {"色差範囲": None, "基準色": None},
@@ -3657,12 +3691,35 @@ def script_filter_kind(name: str) -> str | None:
     return _FILTERS.get(name)
 
 
+def _hides_fill(earlier: Effect, later: Effect) -> bool:
+    """後の 単色化 が前の 単色化 を覆い隠すか（どちらも強さ 100 で輝度を保持する AviUtl2 の物）"""
+    return _full_fill(earlier) and _full_fill(later)
+
+
+def _full_fill(effect: Effect) -> bool:
+    """強さ 100 で輝度を保持する、AviUtl2 の効き方の 単色化 か 強さが動く物は違う"""
+    if effect.kind != "fill" or effect.params.get("manner") != "aviutl":
+        return False
+    keep = effect.params.get("keep_luma")
+    value = effect.params.get("amount")
+    if isinstance(value, AnimatedValue):
+        if value.is_animated:
+            return False
+        amount = float(value.static)
+    elif isinstance(value, (int, float)):
+        amount = float(value)
+    else:
+        return False
+    return keep is True and amount >= 100.0
+
+
 def script_filter_effects(
     name: str,
     values: dict[str, float | str],
     *,
     report: CompatibilityReport | None = None,
     aviutl_manner: bool = False,
+    builtin: bool = False,
 ) -> tuple[Effect, ...]:
     """``obj.effect(名前, 項目, 値, …)`` をエフェクトにする 写せなければ空
 
@@ -3678,6 +3735,9 @@ def script_filter_effects(
     効き方（:data:`_AVIUTL_MANNER`）と単位で写す 配布のスクリプトは前の写し方のまま
     （:data:`_LEGACY_PARAMS` 変えると 0.2.9 までに保存した作品の見た目が変わる 欄の Lua は
     まだ保存された作品が無い）
+    ``builtin`` は AviUtl2 本体の台本が頼んだか 本体の台本だけ AviUtl2 と同じ効き方と、
+    渡さなかった項目の AviUtl2 の省略値（:data:`_SCRIPT_FILTER_DEFAULTS`）で写す 前からある
+    台本は前の写し方のまま（変えると保存済みの作品の見た目が変わる）
     """
     if name not in _FILTERS:
         return ()
@@ -3700,6 +3760,10 @@ def script_filter_effects(
                 params[field] = str(value)
             continue
         params[key] = _number_text(value)
+    if builtin:
+        # 本体の台本の省略値を先に入れる 後の埋める値（前の写し方の省略値）で塞がれないように
+        for key, value in _SCRIPT_FILTER_DEFAULTS.get(name, {}).items():
+            params.setdefault(key, value)
     # 写す先がもう決まっている項目は埋めない 別名（発光の 範囲 と 拡散 はどちらも spread）を
     # 渡したのに既定の 拡散 を足すと、後から読んだ既定が渡した値を上書きする
     given = {field for key in params for field in _script_targets(name, key)}
@@ -3717,6 +3781,11 @@ def script_filter_effects(
     effect = _filter(entry, (), log, names=_SCRIPT_PARAMS.get(name), aviutl_manner=aviutl_manner)
     if effect is None:
         return ()
+    manner = _BUILTIN_SCRIPT_MANNERS.get(name)
+    if builtin and manner is not None:
+        # 本体の台本だけ AviUtl2 と同じ効き方にする ほかの効果の効き方（#600 #604）は本体の台本でも
+        # 前の写し方のまま（本体の台本の測り #593 は単色化だけを合わせた）
+        effect = replace(effect, params={**effect.params, MANNER: manner})
     if name == "クリッピング":
         recentred = _clip_recentre(entry, (), log)
         if recentred is not None:
@@ -3738,6 +3807,19 @@ def _script_targets(name: str, key: str) -> frozenset[str]:
     return frozenset()
 
 
+#: 本体の台本の ``obj.effect`` で選ぶ AviUtl2 と同じ効き方 効果の名前 → 効き方
+_BUILTIN_SCRIPT_MANNERS: dict[str, str] = {"単色化": AVIUTL}
+
+#: ``obj.effect`` で渡さなかった項目の AviUtl2 の既定 こちらの既定と違う物だけ
+#: AviUtl2 v2.1.6a に既定のまま保存させた .aup2（``tools/aup2_probes.py save``）から読んだ
+#: 当てるのは本体の台本だけ 前からある台本は前の省略値（切）のまま
+#: 単色化 は 輝度を保持する が入りで、本体の 図形で隠す(シーンチェンジ) は色だけを渡して
+#: 白い図形を淡い色にする こちらの既定（切）のままだと濃い原色になった（#593）
+_SCRIPT_FILTER_DEFAULTS: dict[str, dict[str, str]] = {
+    "単色化": {"輝度を保持する": "1"},
+}
+
+
 def _number_text(value: float | str) -> str:
     """数をエイリアスの書き方の文字へ 整数は小数点を付けない
 
@@ -3746,7 +3828,17 @@ def _number_text(value: float | str) -> str:
     if isinstance(value, str):
         return value
     number = float(value)
-    return str(int(number)) if number.is_integer() else repr(number)
+    if number.is_integer():
+        return str(int(number))
+    text = repr(number)
+    if "e" in text or "E" in text:
+        # ``5e-15`` は値の読み方（:func:`parse_motion`）が数として読めず、既定の値へ落ちる
+        # 本体の 発光(シーンチェンジ) は頭のコマで強さに 50*t^4 のような小さな数を渡す（#593）
+        # 小数で書き直す 桁は倍精度の有効桁が収まる分だけ取る
+        text = f"{number:.20f}".rstrip("0").rstrip(".") or "0"
+        if text in ("-0", ""):
+            text = "0"
+    return text
 
 
 def _check_images(
@@ -3919,7 +4011,44 @@ def _script_values(
     if check is not None and raw_check is not None:
         params[check.name] = check.coerce(raw_check.strip() not in ("", "0"))
     _dialog_values(definition, params, entry.params.get("param", ""), points, log, label)
+    _labelled_values(definition, params, entry, points, log, label)
     return Effect(kind=found.identifier, params=params)
+
+
+def _labelled_values(
+    definition: EffectDefinition,
+    params: dict[str, ParamValue],
+    entry: ExoEntry,
+    points: tuple[int, ...],
+    log: CompatibilityReport,
+    label: str,
+) -> None:
+    """AviUtl2 の書き方（欄の表示名 ``明るさ=33.0``）の値を入れる
+
+    AviUtl2 はスクリプトの欄を ``track0`` ではなく制御文字の表示名で保存する（#593 で本体の
+    シーンチェンジ 10 本を v2.1.6a に保存させて確かめた） AviUtl1 の名前で読める物は上で
+    入れてあり、表示名が ``track0`` などと重ならないので両方を見てよい
+    """
+    for spec in definition.parameters:
+        raw = entry.params.get(spec.label)
+        if raw is None or spec.label in _AVIUTL1_SCRIPT_KEYS:
+            continue
+        if isinstance(spec, CheckSpec):
+            params[spec.name] = spec.coerce(raw.strip() not in ("", "0"))
+        elif isinstance(spec, ColorSpec) and spec.optional and not raw.strip():
+            # 空の色は「指定なし」 スクリプトは nil と比べて色を自分で決める（図形で隠す の
+            # 色ごとに変わる図形） 白にすると全部が白い図形になる
+            params[spec.name] = spec.default_value()
+        else:
+            params[spec.name] = spec.coerce(
+                _spec_value(spec, raw, points, log, f"{label}の{spec.label}")
+            )
+
+
+#: AviUtl1 のスクリプトの値の行の名前 表示名として読まない
+_AVIUTL1_SCRIPT_KEYS = frozenset(
+    {"track0", "track1", "track2", "track3", "check0", "param", "name", "type", "調整"}
+)
 
 
 def _find_script(name: str, kind: str) -> ScriptEntry | None:
@@ -3953,8 +4082,13 @@ def _find_script(name: str, kind: str) -> ScriptEntry | None:
     # どちらも無ければ選ばない ``foo.anm`` に ``@bar`` ``@baz`` しか無いとき、先頭の
     # ``bar`` を走らせると、頼まれていない効果が黙って掛かる 見つからないと記録する方がよい
     singles = [item for item in candidates if item.path.stem == label]
-    return next((item for item in singles if item.name == label), None) or next(
-        (item for item in singles if not item.name), None
+    return (
+        next((item for item in singles if item.name == label), None)
+        or next((item for item in singles if not item.name), None)
+        # AviUtl2 本体の ``script.*2`` の物は ``発光(シーンチェンジ)`` のように名前だけで
+        # 書かれる（#593） ファイル名で引けないので見出しで引く 利用者の物より後に見る
+        # 本体の物を利用者が差し替えた物も同じ名前で書かれるので、そちらも引く
+        or next((item for item in candidates if item.by_name and item.name == label), None)
     )
 
 

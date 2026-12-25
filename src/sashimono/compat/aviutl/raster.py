@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from sashimono import native
+
 __all__ = ["BLENDS", "draw_image", "draw_triangle", "resize"]
 
 #: 仮想バッファへ描くときに写してある合成モード（lua.txt の ``obj.setoption("blend")``）
@@ -180,6 +182,11 @@ def draw_image(
     x1, y1 = min(width, left + w), min(height, top + h)
     if x0 >= x1 or y0 >= y1:
         return
+    if blend == "none" and _native_ready(buffer, image):
+        # 「通常」は Rust の版で重ねる（#593 本体の リール回転 が画面の大きさの絵を 1 コマに
+        # 何枚も置き、numpy の版では 1 コマ 20ms かかった） 値はこの関数と同じ
+        native.raster_image(buffer, np.ascontiguousarray(image), left, top, float(alpha))
+        return
     part = image[y0 - top : y1 - top, x0 - left : x1 - left]
     region = buffer[y0:y1, x0:x1]
     buffer[y0:y1, x0:x1] = _over(region, part, np.full(part.shape[:2], alpha, np.float32), blend)
@@ -206,6 +213,24 @@ def draw_triangle(
     画素の真ん中が三角形の中にある画素を塗る 隣り合う三角形の境目が
     二重に塗られて濃くなったり、隙間が空いたりしないよう、辺の上は片側だけに含める
     """
+    if colors is not None:
+        # 頂点の色で塗るときは絵を読まない（numpy の版も色を先に見る） obj.drawpoly は
+        # 色で塗るときも今の絵を渡してくるので、そのまま Rust の版へ渡すと受け付けずに
+        # 例外になり、台本ごと失敗に数えていた
+        texture = None
+        uvs = None
+    if blend == "none" and _native_ready(buffer, texture):
+        # 「通常」は Rust の版で描く（#593 本体の 図形ワイプ が 1 コマに 600 を越える四角形を
+        # 描き、numpy の版では 1 コマ 50ms かかった） 決まりと値はこの関数と同じ
+        native.raster_triangle(
+            buffer,
+            tuple((float(x), float(y)) for x, y in points),
+            float(alpha),
+            texture=np.ascontiguousarray(texture) if texture is not None else None,
+            uvs=tuple((float(u), float(v)) for u, v in uvs) if uvs is not None else None,
+            colors=(tuple(_rgba(color) for color in colors) if colors is not None else None),
+        )
+        return
     height, width = buffer.shape[:2]
     pts = np.array(points, dtype=np.float64) + np.array([width / 2.0, height / 2.0])
     x_min = max(0, int(np.floor(pts[:, 0].min())))
@@ -268,6 +293,30 @@ def draw_triangle(
     coverage = np.where(inside, coverage, 0.0).astype(np.float32)
     blended = _over(region, np.clip(color, 0, 255).astype(np.uint8), coverage, blend)
     buffer[y_min:y_max, x_min:x_max] = np.where(inside[..., None], blended, region)
+
+
+def _rgba(color: tuple[float, float, float, float]) -> tuple[float, float, float, float]:
+    red, green, blue, alpha = color
+    return float(red), float(green), float(blue), float(alpha)
+
+
+def _native_ready(buffer: np.ndarray, texture: np.ndarray | None) -> bool:
+    """Rust の版へ渡せる形か その場で書き換えるので、連続して書き込める uint8 の配列に限る
+
+    貼る絵が書き込む先と同じ所を指す（仮想バッファを読んで仮想バッファへ描く）ときも渡さない
+    Rust の版は読みながら書くので、書いた画素を後で読み直して numpy の版と値が変わる
+    """
+    shaped = buffer.dtype == np.uint8 and buffer.ndim == 3 and buffer.shape[2] == 4
+    if not (shaped and buffer.flags.c_contiguous and buffer.flags.writeable):
+        return False
+    if texture is None:
+        return True
+    return (
+        texture.dtype == np.uint8
+        and texture.ndim == 3
+        and texture.shape[2] == 4
+        and not np.may_share_memory(buffer, texture)
+    )
 
 
 #: 辺の上にちょうど乗っているとみなす幅 画素の真ん中と頂点が整数の座標だと、

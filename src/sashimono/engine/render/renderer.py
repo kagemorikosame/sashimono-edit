@@ -20,6 +20,7 @@ from OpenGL import GL
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage
 
+from sashimono.compat.aviutl.catalog import ScriptCatalog
 from sashimono.compat.aviutl.embedded import has_embedded
 from sashimono.compat.aviutl.objapi import DrawCall
 from sashimono.compat.aviutl.report import (
@@ -27,6 +28,7 @@ from sashimono.compat.aviutl.report import (
     global_report,
     start_field_lua_origin,
 )
+from sashimono.compat.aviutl.snapshot import ScriptSnapshot
 from sashimono.core.commands.fixed import PICTURE_FIXED
 from sashimono.core.model import (
     AnimatedValue,
@@ -80,12 +82,14 @@ from sashimono.engine.render.invalidate import image_paths
 from sashimono.engine.render.moving_text import MAX_SPRITE_SCREENS, Sprite, SpriteShelf, spot_of
 from sashimono.engine.render.outline import canvas_scale, is_generated, media_pixel_size
 from sashimono.engine.render.script_bake import BAKE_CANVAS_LIMIT, ScriptEffectBaker
+from sashimono.engine.render.script_shader import ScriptShaderRunner
 from sashimono.engine.render.scripts import (
     ScriptStage,
     has_lua_script,
     is_scene_change,
     is_scripted_kind,
     requested_effects,
+    scene_change_progress,
     script_catalog,
     script_effects,
     split_effects,
@@ -758,8 +762,11 @@ def _call_transform(call: DrawCall, offset: tuple[float, float]) -> Transform:
         scale_x=call.sx,
         scale_y=call.sy,
         z=call.z,
-        rotation_x=call.rx,
-        rotation_y=call.ry,
+        # obj.rx と obj.ry は、こちらの板の回し方（:func:`rotate`）と向きが逆 AviUtl2 に
+        # 1 軸ずつ回した板を描かせて確かめた（#593 そのまま渡すと差 5.8 裏返すと 0.1
+        # 本体の 起き上がる(シーンチェンジ) も逆へ倒れていた） obj.rz は同じ向き
+        rotation_x=-call.rx,
+        rotation_y=-call.ry,
     )
 
 
@@ -782,10 +789,14 @@ class FrameRenderer:
         quality: RenderQuality = FULL_QUALITY,
         proxies: ProxyStore | None = None,
         decode_threads: int = DEFAULT_DECODE_THREADS,
+        scripts: ScriptSnapshot | None = None,
         rain_passes: int | None = None,
     ) -> None:
         self._project = project
         self._quality = quality
+        #: 書き出しが描く台本の写し（:mod:`sashimono.compat.aviutl.snapshot`） あれば共有の
+        #: 一覧ではなくこれだけで描く プレビューは ``None``（変えた所で描き直す）
+        self._script_snapshot = scripts
         #: プレビューで雨を描く回数の上限（設定の「プレビューでは雨を軽く描く」）
         #: **書き出しでは必ず None** 指定の拡散のまま、要るだけ描画を分けて描く
         self._rain_passes = rain_passes
@@ -826,6 +837,8 @@ class FrameRenderer:
         self._scripts: ScriptStage | None = None
         #: スクリプトが積んだ効果を、その場で絵へ掛ける係（#176） GPU の物は使うまで作らない
         self._script_baker = ScriptEffectBaker()
+        #: スクリプトの ``obj.pixelshader`` を GPU で描く係（#593） GL の物は使うまで作らない
+        self._script_shader = ScriptShaderRunner()
         #: フレームバッファのクリップが画面を写し取る先 使うまで作らない
         self._grab: Framebuffer | None = None
         #: クリップごとに作った絵 同じ設定と同じフレームなら作り直さない
@@ -1274,7 +1287,13 @@ class FrameRenderer:
 
         outer.begin((0.0, 0.0, 0.0, 0.0))
         if scene_changes and self._draw_scene_change(
-            scene_changes, before_image, after_image, clip, local_frame, rate, progress
+            scene_changes,
+            before_image,
+            after_image,
+            clip,
+            local_frame,
+            rate,
+            scene_change_progress(local_frame, clip.duration),
         ):
             return
         direction = (math.cos(math.radians(degrees)), math.sin(math.radians(degrees)))
@@ -1369,7 +1388,7 @@ class FrameRenderer:
             # ほかの道と同じく AI へ渡さない
             with field_lua_origin(stage.ran_from_field_lua):
                 for effect in failed:
-                    entry = script_catalog().get(effect.kind)
+                    entry = self._script_source().get(effect.kind)
                     label = entry.label if entry is not None else effect.kind
                     global_report.note_missing(
                         f"シーンチェンジのスクリプトが走らない（素通し）: {label}"
@@ -1486,6 +1505,7 @@ class FrameRenderer:
                 self._spill.release()
                 self._spill = None
             self._script_baker.release()
+            self._script_shader.release()
             if self._grab is not None:
                 self._grab.release()
             for nested in (*self._nested.values(), *self._layers.values()):
@@ -3078,6 +3098,12 @@ class FrameRenderer:
             blend=blend,
         )
 
+    def _script_source(self) -> ScriptCatalog | ScriptSnapshot:
+        """台本を引く所 書き出しは写し、プレビューは共有の一覧"""
+        if self._script_snapshot is not None:
+            return self._script_snapshot
+        return script_catalog()
+
     def _script_stage(self) -> ScriptStage | None:
         """スクリプトを走らせる係 初めて必要になったときに作る
 
@@ -3086,9 +3112,10 @@ class FrameRenderer:
         """
         if self._scripts is None:
             self._scripts = ScriptStage(
-                script_catalog(),
+                self._script_source(),
                 screen=self._project.settings.resolution,
                 apply_effects=self._script_baker.apply,
+                run_shader=self._script_shader.run,
             )
         else:
             # スクリプトへ見せる画面は画質に関わらずプロジェクトの解像度（:meth:`_draw_scripted`）

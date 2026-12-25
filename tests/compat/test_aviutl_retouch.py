@@ -1296,9 +1296,18 @@ class TestReviewedSixthFollowUp:
         self, name: str, field: str, expected: float | bool
     ) -> None:
         """渡さなかった項目は AviUtl2 の初期値で掛かる こちらの既定とは数が違う"""
-        (effect,) = script_filter_effects(name, {})[:1]
+        # 単色化 の 輝度を保持する は前からある台本では前の省略値（切）のまま（#593 の決め）
+        # 作品の欄の Lua（AviUtl2 の写し方）では AviUtl2 の初期値で入る
+        manner = name == "単色化"
+        (effect,) = script_filter_effects(name, {}, aviutl_manner=manner)[:1]
         value = effect.params[field]
         assert (value.static if isinstance(value, AnimatedValue) else value) == expected
+
+    def test_an_old_script_keeps_the_old_monochrome_default(self) -> None:
+        """壊れると、前からある台本の 単色化 が AviUtl2 の省略値（明るさを保つ）で塗られ、
+        保存済みの作品が台本を変えずに淡い色へ変わる（#593 と #594 の取り込みで食い違った所）"""
+        (effect,) = script_filter_effects("単色化", {})
+        assert effect.params.get("keep_luma") is False
 
     def test_the_alias_alpha_inversion_is_read(self) -> None:
         """エイリアスの 反転 の 透明度反転 は 反転 の 透明度を反転 へ写る 前は記録に回って落ちた"""

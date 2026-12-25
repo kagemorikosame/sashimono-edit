@@ -31,6 +31,7 @@ from sashimono.core.io.serialize import (
     BROKEN_VALUE_ERRORS,
     NEWER_FIELDS,
     NEWER_KINDS,
+    NEWER_MANNERS,
     ProjectFileError,
     effect_from_json,
     effect_to_json,
@@ -356,6 +357,7 @@ _MANNERS: dict[str, frozenset[str]] = {
     "glow": frozenset({"aviutl_glow", "aviutl_light"}),
     "noise": frozenset({"aviutl"}),
     "color_shift": frozenset({"aviutl"}),
+    "fill": frozenset({"aviutl"}),
     # #600 #604 点滅・振動と震える・砕け散る・リール回転・エッジ抽出
     "repeat_opacity": frozenset({"aviutl"}),
     "random_move": frozenset({"aviutl", "aviutl_tremble"}),
@@ -507,10 +509,14 @@ _NEWER_KINDS: frozenset[str] = frozenset({"motion_blur", *NEWER_KINDS})
 #: 版 5 で既知の種類に足した、標準でない効き方の名前
 #: カラーキーの輝度範囲と色差範囲、レンズブラーの光の強さと形はこの効き方の時だけ描くので、
 #: 効き方を見れば足りる（標準の効き方では前と同じ絵）
+#: 単色化の効き方（#593）は作品の版 12 と同じ表
+#: （:data:`~sashimono.core.io.serialize.NEWER_MANNERS`）から取る 別々に持つと、片方だけ足して、
+#: プリセットか作品の一方が前の版へ黙って届く
 _NEW_MANNERS: dict[str, frozenset[str]] = {
     "color_key": frozenset({"aviutl"}),
     "polar": frozenset({"aviutl"}),
     "lens_blur": frozenset({"aviutl"}),
+    **NEWER_MANNERS,
 }
 
 #: 版 5 で足した、標準の効き方でも絵を変える欄と、前と同じ絵になる既定 ``種類 -> {欄: 既定}``

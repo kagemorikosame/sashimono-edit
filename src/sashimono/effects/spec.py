@@ -219,8 +219,21 @@ class ColorSpec:
     default: tuple[float, float, float, float] = (1.0, 1.0, 1.0, 1.0)
     #: アルファを編集させるか 縁取りの色など、不透明が前提のものは偽
     with_alpha: bool = True
+    #: 「指定なし」を持てる色か アルファが 0 の値を指定なしとして読む（#593）
+    #: AviUtl のスクリプトの ``--color@color:色,nil`` は、色を選ばないと nil のまま走り、
+    #: スクリプトが自分で色を決める（本体の 図形で隠す は図形ごとに違う色にする）
+    optional: bool = False
 
     kind = ParameterKind.COLOR
+
+    def is_unset(self, value: object) -> bool:
+        """指定なしの値か 指定なしを持てない色は常に偽"""
+        return (
+            self.optional
+            and isinstance(value, tuple)
+            and len(value) >= 4
+            and float(value[3]) <= 0.0
+        )
 
     def default_value(self) -> tuple[float, ...]:
         return self.default

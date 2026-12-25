@@ -10,6 +10,7 @@ import errno
 import json
 import os
 import stat
+import subprocess
 import sys
 import threading
 from dataclasses import replace
@@ -81,7 +82,8 @@ class TestThePreUpgradeCopy:
         assert copy.read_text(encoding="utf-8") == text
 
     def test_the_copy_is_the_last_one_before_the_upgrade(self, tmp_path: Path) -> None:
-        """前に上げたときの写しは古すぎる 上げる直前の中身で書き直す"""
+        """前に上げたときの写しは古すぎる 上げる直前の中身の写しを返す（前の写しは上書きせずに
+        残し、新しい名前へ置く） 壊れると、前の版で開ける最後の中身が残らない"""
         path = tmp_path / "作品.sme"
         (tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}").write_text("もっと前", encoding="utf-8")
         text = _written(path, FORMAT_VERSION - 1)
@@ -130,9 +132,10 @@ class TestThePreUpgradeCopy:
             status = real_fstat(descriptor)
             return _OtherGroup(status) if status.st_ino == inode else status
 
-        monkeypatch.setattr(os, "fstat", other_group)
-        copy = keep_pre_upgrade_copy(path)
-        monkeypatch.undo()
+        # 差し替えはこの中だけ戻す undo() は利用者の置き場を一時の所へ向けた設定まで戻す
+        with monkeypatch.context() as patched:
+            patched.setattr(os, "fstat", other_group)
+            copy = keep_pre_upgrade_copy(path)
         assert copy is not None
         assert stat.S_IMODE(copy.stat().st_mode) == 0o600
         assert copy.read_text(encoding="utf-8") == text
@@ -1469,10 +1472,10 @@ class TestTheCopyTakenBeforeAnAiSave:
             status = real_fstat(descriptor)
             return _GroupOnly(status) if status.st_ino == inode else status
 
-        monkeypatch.setattr(os, "fstat", group_only)
-        with pin_folder(tmp_path.resolve()):
+        # 差し替えはこの中だけ戻す undo() は利用者の置き場を一時の所へ向けた設定まで戻す
+        with monkeypatch.context() as patched, pin_folder(tmp_path.resolve()):
+            patched.setattr(os, "fstat", group_only)
             placed = keep_pre_upgrade_of_approved(path, expect_now(path))
-        monkeypatch.undo()
         assert placed == copy
         # 置いた写しの権限は、使い捨ての写しの物ではなく元の作品の物
         assert stat.S_IMODE(copy.stat().st_mode) == 0o040
@@ -1500,6 +1503,460 @@ class TestTheCopyTakenBeforeAnAiSave:
         with pin_folder(tmp_path.resolve()), pytest.raises(OSError, match="形式"):
             keep_pre_upgrade_of_approved(path, expect_now(path))
         assert not copy.exists()
+
+
+class TestTheCopyIsWrittenThrough:
+    """写しは中身を書き切ってから名前を付け、断られた保存の後は自分の置いた物だけを片付ける"""
+
+    def _old(self, tmp_path: Path) -> tuple[Path, Path]:
+        path = tmp_path / "作品.sme"
+        _written(path, FORMAT_VERSION - 1)
+        return path, tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}"
+
+    @pytest.mark.parametrize("taken", [False, True])
+    def test_the_copy_is_synced_before_it_is_named(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, taken: bool
+    ) -> None:
+        # 壊れると、本体を置いた直後に電源が落ちたとき、名前だけあって中身の無い写しと新しい
+        # 形式の本体が残り、前の版で開ける物が無くなる .bak と新しい名前の両方を見る
+        path, copy = self._old(tmp_path)
+        if taken:
+            copy.write_text("前の控え", encoding="utf-8")
+        asked: list[bool] = []
+        real = atomic.copy_atomic
+
+        def recording(*args: Any, **options: Any) -> os.stat_result:
+            asked.append(bool(options.get("durable")))
+            return real(*args, **options)
+
+        monkeypatch.setattr(pre_upgrade, "copy_atomic", recording)
+        monkeypatch.setattr(atomic, "copy_atomic", recording)
+        with pin_folder(tmp_path.resolve()):
+            placed = keep_pre_upgrade_of_approved(path, expect_now(path))
+        assert placed is not None and placed.exists()
+        assert asked and all(asked)
+
+    def test_the_screen_copy_is_synced_before_it_is_named(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 画面の保存の写しも書き切ってから名前を付ける 壊れると、本体を置いた直後に電源が落ちた
+        # とき、名前だけあって中身の無い写しと新しい形式の本体が残る
+        path, _copy = self._old(tmp_path)
+        asked: list[bool] = []
+        real = atomic.copy_atomic
+
+        def recording(*args: Any, **options: Any) -> os.stat_result:
+            asked.append(bool(options.get("durable")))
+            return real(*args, **options)
+
+        monkeypatch.setattr(pre_upgrade, "copy_atomic", recording)
+        monkeypatch.setattr(serialize, "copy_atomic", recording, raising=False)
+        assert keep_pre_upgrade_copy(path) is not None
+        assert asked == [True]
+
+
+class TestTheScreenCopyKeepsTheUsersBak:
+    """画面の保存の写しも AI と CLI と同じ置き方にする（PR #646 の CodeRabbit の講評）"""
+
+    def test_a_bak_with_other_content_is_left(self, tmp_path: Path) -> None:
+        # 壊れると、画面の保存が人の .bak を今の作品の写しで置き換え、本体の保存が後で断られた
+        # 時に、その人の写しだけを失う
+        path = tmp_path / "作品.sme"
+        text = _written(path, FORMAT_VERSION - 1)
+        bak = tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}"
+        bak.write_text("人の控え", encoding="utf-8")
+        copy = keep_pre_upgrade_copy(path)
+        assert bak.read_text(encoding="utf-8") == "人の控え"
+        assert copy is not None and ".pre-upgrade-" in copy.name
+        assert copy.read_text(encoding="utf-8") == text
+
+    def test_the_same_content_is_not_copied_again(self, tmp_path: Path) -> None:
+        # 壊れると、本体の保存が断られるたびに作品の大きさの写しが隣に増える
+        path = tmp_path / "作品.sme"
+        _written(path, FORMAT_VERSION - 1)
+        bak = tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}"
+        bak.write_text("人の控え", encoding="utf-8")
+        first = keep_pre_upgrade_copy(path)
+        assert keep_pre_upgrade_copy(path) == first
+        assert len(list(tmp_path.glob("作品.pre-upgrade-*.sme"))) == 1
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows のアクセス制御の話")
+class TestTheCopyKeepsTheAccessOnWindows:
+    """Windows の写しへ元の作品のアクセス制御を写す（PR #646 の CodeRabbit の講評）"""
+
+    def _restricted(self, tmp_path: Path) -> Path:
+        # 置き場は誰でも読める許しを中の物へ受け継がせ、作品だけは自分だけが読めるよう絞る
+        subprocess.run(
+            ["icacls", str(tmp_path), "/grant", "*S-1-1-0:(OI)(R)"],
+            check=True,
+            capture_output=True,
+        )
+        path = tmp_path / "作品.sme"
+        _written(path, FORMAT_VERSION - 1)
+        subprocess.run(
+            [
+                "icacls",
+                str(path),
+                "/inheritance:r",
+                "/grant:r",
+                f"{os.environ['USERNAME']}:F",
+            ],
+            check=True,
+            capture_output=True,
+        )
+        assert "Everyone" not in _access(path)
+        return path
+
+    def test_the_screen_copy_is_not_readable_by_everyone(self, tmp_path: Path) -> None:
+        # 壊れると、自分だけが読めるよう絞った作品の写しが、置き場から誰でも読める許しを
+        # 受け継ぎ、元の作品を読めなかった人が前の版の写しなら読める
+        path = self._restricted(tmp_path)
+        copy = keep_pre_upgrade_copy(path)
+        assert copy is not None
+        assert "Everyone" not in _access(copy)
+
+    def test_the_ai_copy_is_not_readable_by_everyone(self, tmp_path: Path) -> None:
+        # 壊れると、AI の保存の写しも置き場の広い読み取りを受け継ぐ（使い捨ての写しを通すので、
+        # 元の作品から読んだアクセス制御を持ち回る）
+        path = self._restricted(tmp_path)
+        with pin_folder(tmp_path.resolve()):
+            copy = keep_pre_upgrade_of_approved(path, expect_now(path))
+        assert copy is not None
+        assert "Everyone" not in _access(copy)
+
+
+class TestTheCopyAfterTheTwelfthLook:
+    """1b001faa へのレビュー（PR #646 の CodeRabbit）で直した所"""
+
+    def test_the_copy_is_placed_only_in_the_checked_folder(self, tmp_path: Path) -> None:
+        # 上書きを確かめた時のフォルダと違えば写しを置かない 壊れると、確かめた後に親の行き先を
+        # 替えられた時、別のフォルダに写しを置き、本体の保存が断られても写しだけが残る
+        path = tmp_path / "作品.sme"
+        text = _written(path, FORMAT_VERSION - 1)
+        snapshot = tmp_path / "使い捨て.sme"
+        snapshot.write_text(text, encoding="utf-8")
+        origin = CopiedOut(b"", snapshot.stat().st_mode)
+        with pytest.raises(atomic.TargetChangedError):
+            pre_upgrade.place_pre_upgrade_copy(
+                snapshot, path, b"", len(text.encode("utf-8")), origin, folder=(0, 0)
+            )
+        assert not (tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}").exists()
+        assert list(tmp_path.glob("作品.pre-upgrade-*.sme")) == []
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX の権限の話")
+    def test_a_copy_with_other_permissions_is_not_reused(self, tmp_path: Path) -> None:
+        # 同じ中身でも、新しく作る写しと権限が違う物は使い回さない 壊れると、保存する人には
+        # 読めても前の版で戻す人には読めない写しを使い回し、新しい写しを作らずに本体を上げる
+        path = tmp_path / "作品.sme"
+        _written(path, FORMAT_VERSION - 1)
+        path.chmod(0o644)
+        bak = tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}"
+        bak.write_bytes(path.read_bytes())
+        bak.chmod(0o600)
+        copy = keep_pre_upgrade_copy(path)
+        assert copy is not None and copy != bak
+        assert stat.S_IMODE(copy.stat().st_mode) == 0o644
+        assert stat.S_IMODE(bak.stat().st_mode) == 0o600
+
+    def test_a_screen_save_through_a_link_into_another_folder_guards_the_copy(
+        self, tmp_path: Path
+    ) -> None:
+        # 画面からリンクの名前のまま 12 で保存する時も、行き先が別のフォルダなら CLI と同じく
+        # Linux と macOS は持ち主だけが読める写しにし、Windows は写しを作らずに止める 壊れると、
+        # 行き先の親のフォルダで絞っていた前の作品が、リンク側のフォルダに広く読める写しで残る
+        hidden = tmp_path / "隠した所"
+        hidden.mkdir()
+        real = hidden / "本物.sme"
+        text = _written(real, FORMAT_VERSION - 1)
+        link = tmp_path / "リンク.sme"
+        try:
+            link.symlink_to(real)
+        except OSError as exc:
+            pytest.skip(f"リンクを作れない: {exc}")
+        if sys.platform == "win32":
+            with pytest.raises(OSError, match="別のフォルダ"):
+                keep_pre_upgrade_copy(link)
+            assert not (tmp_path / f"リンク.sme{PRE_UPGRADE_SUFFIX}").exists()
+            return
+        real.chmod(0o644)
+        hidden.chmod(0o700)
+        copy = keep_pre_upgrade_copy(link)
+        assert copy is not None and copy.read_text(encoding="utf-8") == text
+        assert stat.S_IMODE(copy.stat().st_mode) == 0o600
+
+
+class TestALinkThatLoops:
+    """回るリンクは、どの版の Python でも OSError として扱う（PR #646 の CodeRabbit の指摘）
+    回るリンクを断る所は main の ``test_a_looping_link_is_refused_as_an_os_error`` が見る"""
+
+    def test_only_the_resolving_turns_into_an_os_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 3.12 の振る舞いをどの版でも見る 壊れると、解決の RuntimeError をそのまま上げる・
+        # 解決の外の RuntimeError まで OSError に変えて不具合を隠す
+        path = tmp_path / "作品.sme"
+        _written(path, FORMAT_VERSION - 1)
+
+        def loops(self: Path, strict: bool = False) -> Path:
+            raise RuntimeError(f"Symlink loop from {self!r}")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(Path, "resolve", loops)
+            with pytest.raises(OSError) as caught:
+                serialize.resolve_link(path)
+        assert caught.value.errno == errno.ELOOP
+
+        def broken(*_args: object, **_kwargs: object) -> bool:
+            raise RuntimeError("解決の外")
+
+        monkeypatch.setattr(pre_upgrade, "older_format_in", broken)
+        with pytest.raises(RuntimeError, match="解決の外"):
+            keep_pre_upgrade_of_approved(path, expect_now(path), writing=FORMAT_VERSION + 1)
+
+
+class TestReusingACopySafely:
+    """使い回す写しは書き切ってから使い、拡張のアクセス制御が付いた物は使わない（#652 の
+    CodeRabbit の指摘）"""
+
+    def _same_bak(self, tmp_path: Path) -> tuple[Path, Path]:
+        path = tmp_path / "作品.sme"
+        _written(path, FORMAT_VERSION - 1)
+        bak = tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}"
+        bak.write_bytes(path.read_bytes())
+        if sys.platform != "win32":
+            path.chmod(0o644)
+            bak.chmod(0o644)
+        return path, bak
+
+    def test_a_reused_copy_is_synced(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        # 壊れると、前の版の書き手が書き切らずに置いた写しを、そのまま前の版の写しとして使い、
+        # 本体を置いた直後に電源が落ちると写しの中身が失われる
+        path, bak = self._same_bak(tmp_path)
+        synced: list[int] = []
+        real_fsync = os.fsync
+
+        def fsync(descriptor: int) -> None:
+            synced.append(os.fstat(descriptor).st_ino)
+            real_fsync(descriptor)
+
+        monkeypatch.setattr(os, "fsync", fsync)
+        assert keep_pre_upgrade_copy(path) == bak
+        assert bak.stat().st_ino in synced
+
+    def test_a_copy_that_cannot_be_synced_is_not_reused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 書き切れない写し（Windows で書ける手を開けない など）は使い回さず、書き切った写しを
+        # 新しい名前で作る 前の写しは上書きしない 壊れると、書き切れない写しを頼りに本体を上げる
+        path, bak = self._same_bak(tmp_path)
+        before = bak.read_bytes()
+        monkeypatch.setattr(atomic, "_flush_found", lambda *_args: False)
+        copy = keep_pre_upgrade_copy(path)
+        assert copy is not None and copy != bak
+        assert copy.read_bytes() == path.read_bytes()
+        assert bak.read_bytes() == before
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX の拡張のアクセス制御の話")
+    def test_a_copy_with_extended_access_is_not_reused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 権限の数字が同じでも、拡張のアクセス制御で別の人に書き込みを許す写しは使い回さない
+        # 壊れると、元を書き換えられない人が書き換えられる写しを前の版の写しとして案内する
+        path, bak = self._same_bak(tmp_path)
+        from sashimono import native
+
+        inode = bak.stat().st_ino
+        real = native.safe_io_has_acl
+        monkeypatch.setattr(
+            native,
+            "safe_io_has_acl",
+            lambda descriptor: os.fstat(descriptor).st_ino == inode or real(descriptor),
+            raising=False,
+        )
+        copy = keep_pre_upgrade_copy(path)
+        assert copy is not None and copy != bak
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX の拡張のアクセス制御の話")
+    def test_a_real_acl_on_the_copy_is_seen(self, tmp_path: Path) -> None:
+        # 実物の ACL を付けた写し（macOS は chmod +a Linux は setfacl） 壊れると、ACL を
+        # 見落として使い回す 付ける道具が無い・付けられない所では飛ばす
+        path, bak = self._same_bak(tmp_path)
+        if sys.platform == "darwin":
+            command = ["chmod", "+a", "everyone allow write", str(bak)]
+        else:
+            command = ["setfacl", "-m", "u:nobody:rw", str(bak)]
+        try:
+            given = subprocess.run(command, capture_output=True)
+        except OSError as exc:
+            pytest.skip(f"ACL を付ける道具が無い: {exc}")
+        if given.returncode != 0:
+            pytest.skip(f"ACL を付けられない: {given.stderr!r}")
+        from sashimono import native
+
+        with bak.open("rb") as reader:
+            assert native.safe_io_has_acl(reader.fileno())
+        copy = keep_pre_upgrade_copy(path)
+        assert copy is not None and copy != bak
+        # 付いていない写しは見ない
+        with copy.open("rb") as reader:
+            assert not native.safe_io_has_acl(reader.fileno())
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows のアクセス制御（DACL）の話")
+    def test_a_narrower_copy_of_an_open_project_is_not_reused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 元の作品が NULL DACL（誰でも何でもできる）なら、DACL を持つ写し（作った人だけが読める
+        # など）は使い回さず、置き場から受け継ぐ写しを新しく作る 写しも NULL DACL なら使い回す
+        # 壊れると、元を読めた別の人が前の版へ戻す時に、案内された写しを開けない
+        path, bak = self._same_bak(tmp_path)
+        # 明示の許しだけの狭い DACL にする 置き場から受け継いだだけの .bak は新しく作る写しと
+        # 同じなので使い回す（下の試験）
+        subprocess.run(
+            ["icacls", str(bak), "/inheritance:r", "/grant:r", f"{os.environ['USERNAME']}:F"],
+            check=True,
+            capture_output=True,
+        )
+        from sashimono import native
+
+        origin = path.stat().st_ino
+        open_copies: set[int] = set()
+        real = native.safe_io_read_access
+
+        def read_access(descriptor: int) -> bytes | None:
+            inode = os.fstat(descriptor).st_ino
+            if inode == origin or inode in open_copies:
+                return None
+            return real(descriptor)
+
+        monkeypatch.setattr(native, "safe_io_read_access", read_access)
+        copy = keep_pre_upgrade_copy(path)
+        assert copy is not None and copy != bak
+        # 写しも NULL DACL なら同じ範囲なので使い回す（断られるたびに増やさない）
+        open_copies.add(copy.stat().st_ino)
+        assert keep_pre_upgrade_copy(path) == copy
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows のアクセス制御（DACL）の話")
+    def test_a_copy_made_for_an_open_project_is_reused_with_the_inherited_access(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 元の作品が NULL DACL の時に作った写しは置き場の DACL を受け継ぐ 次の試しでそれを
+        # 使い回す 壊れると、作った写しを自分で断り、保存が断られるたびに別の名前の写しが増える
+        # （PR #646 の CodeRabbit の講評） 狭い DACL の .bak（明示の許しだけ）は使い回さない
+        path, bak = self._same_bak(tmp_path)
+        subprocess.run(
+            ["icacls", str(bak), "/inheritance:r", "/grant:r", f"{os.environ['USERNAME']}:F"],
+            check=True,
+            capture_output=True,
+        )
+        from sashimono import native
+
+        origin = path.stat().st_ino
+        real = native.safe_io_read_access
+
+        def read_access(descriptor: int) -> bytes | None:
+            return None if os.fstat(descriptor).st_ino == origin else real(descriptor)
+
+        monkeypatch.setattr(native, "safe_io_read_access", read_access)
+        copy = keep_pre_upgrade_copy(path)
+        assert copy is not None and copy != bak
+        assert keep_pre_upgrade_copy(path) == copy
+        assert sorted(tmp_path.glob("作品.pre-upgrade-*.sme")) == [copy]
+
+
+def test_a_link_left_unresolved_is_refused_as_a_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """壊れると、Python 3.13 からの解き方が循環で上げずにリンクのまま返した物を行き先と見て、
+    Windows はリンクそのもの（中身の無い物）で形式を決め、写しを作らずにリンクを置き換える"""
+    link = tmp_path / "回る.sme"
+    monkeypatch.setattr(Path, "resolve", lambda self, strict=False: self)
+    monkeypatch.setattr(Path, "is_symlink", lambda self: True)
+    with pytest.raises(OSError) as caught:
+        serialize.resolve_link(link, strict=True)
+    assert caught.value.errno == errno.ELOOP
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows のアクセス制御の話")
+class TestTheWindowsCopyFromTheStart:
+    """Windows の写しは作る時から元のアクセス制御を持つ（PR #646 の CodeRabbit の指摘）"""
+
+    def test_the_scratch_file_is_narrow_from_the_start(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、作った直後の仮のファイルが置き場の誰でも読める許しを持ち、絞る前に開かれた
+        # ハンドルで、後から書いた前の作品の中身を読まれる
+        from sashimono.core.io import folder_pin
+
+        path = TestTheCopyKeepsTheAccessOnWindows()._restricted(tmp_path)
+        seen: list[str] = []
+        real_create = folder_pin.Folder.create
+
+        def watching(self: Any, name: str, **options: Any) -> Any:
+            handle = real_create(self, name, **options)
+            if options.get("private"):
+                seen.append(_access(self.path / name))
+            return handle
+
+        monkeypatch.setattr(folder_pin.Folder, "create", watching)
+        assert keep_pre_upgrade_copy(path) is not None
+        assert seen
+        assert all("Everyone" not in found for found in seen)
+
+    def _same_access_bak(self, tmp_path: Path) -> tuple[Path, Path]:
+        path = TestTheCopyKeepsTheAccessOnWindows()._restricted(tmp_path)
+        bak = tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}"
+        bak.write_bytes(path.read_bytes())
+        subprocess.run(
+            ["icacls", str(bak), "/inheritance:r", "/grant:r", f"{os.environ['USERNAME']}:F"],
+            check=True,
+            capture_output=True,
+        )
+        return path, bak
+
+    def test_a_copy_of_ours_with_the_same_access_is_reused(self, tmp_path: Path) -> None:
+        # 壊れると、持ち主を照らす所が自分で作った写しまで断り、保存が断られるたびに作品の
+        # 大きさの写しが増える
+        path, bak = self._same_access_bak(tmp_path)
+        assert keep_pre_upgrade_copy(path) == bak
+
+    def test_a_copy_owned_by_someone_else_is_not_reused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 許しの並びが同じでも、持ち主が新しく作る写しの持ち主と違う物は使い回さない 壊れると、
+        # 持ち主が後から許しを足して書き換えられる写しを、前の版の写しとして案内する
+        # （PR #646 の CodeRabbit の指摘） 持ち主を変えるには特権が要るので、今の利用者の方を
+        # 見せ替えて確かめる
+        from sashimono import native
+
+        path, bak = self._same_access_bak(tmp_path)
+        # 管理者で動く Windows では新しく作る物の持ち主が Administrators になりうるので、決まった
+        # 別の SID を見せると候補の持ち主と同じになりうる 誰も今の利用者でないと見せる
+        # （PR #646 の CodeRabbit の講評）
+        monkeypatch.setattr(native, "safe_io_current_owners", lambda: [], raising=False)
+        copy = keep_pre_upgrade_copy(path)
+        assert copy is not None and copy != bak
+        assert copy.read_bytes() == path.read_bytes()
+
+    def test_a_copy_given_to_another_owner_is_not_reused(self, tmp_path: Path) -> None:
+        # 実際に持ち主を変えた写し（管理者で動く CI の機械だけで変えられる） 壊れると、別の
+        # 持ち主の写しを使い回す
+        path, bak = self._same_access_bak(tmp_path)
+        given = subprocess.run(["icacls", str(bak), "/setowner", "*S-1-5-18"], capture_output=True)
+        if given.returncode != 0:
+            pytest.skip("持ち主を変える特権が無い")
+        copy = keep_pre_upgrade_copy(path)
+        assert copy is not None and copy != bak
+
+
+def _access(path: Path) -> str:
+    """icacls が出すアクセス制御の一覧（Everyone は日本語の Windows でも同じ名前で出る）"""
+    # 取れなければ試験を落とす 空の出力を「Everyone が無い」と読むと、読めないのに通る
+    found = subprocess.run(
+        ["icacls", str(path)], capture_output=True, text=True, encoding="mbcs", check=True
+    )
+    assert found.stdout.strip(), "アクセス制御を読めなかった"
+    return found.stdout
 
 
 class TestCheckingTheFormat:

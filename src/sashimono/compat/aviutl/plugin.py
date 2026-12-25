@@ -81,9 +81,11 @@ __all__ = [
     "default_plugin_roots",
     "forget",
     "may_provide",
+    "permits",
     "plugin_files",
     "scan_all",
     "script_module",
+    "script_module_at",
     "script_modules",
     "set_app_data_path",
     "set_scan_all",
@@ -286,11 +288,15 @@ def app_data_path() -> Path | None:
 
 
 #: 既定の置き場で見つけたモジュール 探した名前の分だけ増える
-_modules: dict[str, NativeModule] = {}
-#: 既定の置き場で探し終えた名前 ``None`` は「全部を読んだ」
+#: 全部を読んで探したか（:func:`script_module` の ``all_plugins``）ごとに分ける 分けないと、
+#: 全部を読む設定のプレビューが見つけた物を、全部を読まない設定で写しを取った書き出しが返し、
+#: 同じ写しの子（自分では全部を読まない）と違う物で描く 読んだ DLL（:data:`_loaded`）は分けない
+#: （同じ DLL を 2 度初期化しない）
+_modules: dict[bool, dict[str, NativeModule]] = {False: {}, True: {}}
+#: 既定の置き場で探し終えた名前 ``None`` は「全部を読んだ」 分け方は :data:`_modules` と同じ
 #: 名前ごとに覚えないと、見つからない名前を引くたびに探し直し、壊れた
 #: プラグインの読み込みを毎コマ繰り返す
-_searched: set[str | None] = set()
+_searched: dict[bool, set[str | None]] = {False: set(), True: set()}
 #: 全部を読んで探すか 既定は切 理由はモジュールの説明を見る
 _scan_all = False
 #: 読んだときに記録した「読めなかった理由」と回数 読み結果と一緒に覚えておく
@@ -310,6 +316,12 @@ _loaded: dict[Path, Any] = {}
 #: 読めたが一部を使えなかった理由 プラグインごと（実体のパス）に覚える
 #: `_register` からは記録の器に触れないので、ここへ置いて `_scan` が記録する
 _problems: dict[Path, list[str]] = {}
+#: 場所を指して読んだ道（:func:`script_module_at`）で、:data:`_problems` を伝えた器と、
+#: そのときの器の「消した回数」と伝えたプラグイン 持ち方は :data:`_told` と同じ
+_problems_targets: weakref.WeakValueDictionary[int, CompatibilityReport] = (
+    weakref.WeakValueDictionary()
+)
+_problems_told: dict[int, tuple[int, frozenset[Path]]] = {}
 _lock = threading.RLock()
 
 
@@ -320,11 +332,15 @@ def forget() -> None:
     プラグインの中の状態が二重になる
     """
     with _lock:
-        _modules.clear()
-        _searched.clear()
+        for found in _modules.values():
+            found.clear()
+        for searched in _searched.values():
+            searched.clear()
         _diagnostics.clear()
         _told.clear()
         _told_at.clear()
+        _problems_targets.clear()
+        _problems_told.clear()
 
 
 def scan_all() -> bool:
@@ -346,6 +362,18 @@ def set_scan_all(value: bool) -> None:
             forget()
 
 
+def permits(name: str, path: Path, *, all_plugins: bool) -> bool:
+    """モジュール ``name`` を出すプラグインに ``path`` を選んでよいか（``all_plugins`` は探す設定）
+
+    全部を読んで探さない設定では、その名前を出すと分かっているプラグイン（:data:`KNOWN_PROVIDERS`）
+    だけ 書き出しの写しへ前のプレビューで選んだプラグインを引き継ぐ時に照らす 照らさないと、
+    設定を切った後も、全部を読んだ時に選んだプラグインを書き出しが初期化する
+    """
+    if all_plugins:
+        return True
+    return Path(path).name.lower() in KNOWN_PROVIDERS.get(str(name), ())
+
+
 def may_provide(name: str) -> bool:
     """その名前を、まだ読んでいない汎用プラグインが出しているかもしれないか
 
@@ -363,7 +391,9 @@ def may_provide(name: str) -> bool:
     )
 
 
-def script_module(name: str, *, report: CompatibilityReport | None = None) -> NativeModule | None:
+def script_module(
+    name: str, *, report: CompatibilityReport | None = None, all_plugins: bool | None = None
+) -> NativeModule | None:
     """利用者の AviUtl2 の汎用プラグインが、その名前で登録したスクリプトモジュール
 
     既定では、その名前を出すと分かっているプラグイン（:data:`KNOWN_PROVIDERS`）
@@ -373,6 +403,8 @@ def script_module(name: str, *, report: CompatibilityReport | None = None) -> Na
     全部を読んで探すのは :func:`set_scan_all` で入れたときだけ
 
     名前ごとに 1 度だけ探す 無ければ ``None`` で、呼ぶ側はファイルを探す道へ進む
+    ``all_plugins`` は全部を読んで探すかの指定 省けば今の設定（:func:`set_scan_all`）
+    書き出しは写しを取った時の設定を渡す（途中で設定を変えても探す範囲を変えない #593）
     """
     key = str(name)
     target = report if report is not None else global_report
@@ -380,17 +412,69 @@ def script_module(name: str, *, report: CompatibilityReport | None = None) -> Na
         # 読めない OS では全部を読む設定でも名前ごとに探す 全部（None）で 1 度探して終えると、
         # 置き場の無い OS では何も挙がらず、求められた名前を出すと分かっているプラグインまで
         # 「Windows だけの機能」と残らない
-        wanted: str | None = None if _scan_all and native.supported() else key
-        if None not in _searched and wanted not in _searched:
+        every = bool(_scan_all if all_plugins is None else all_plugins)
+        wanted: str | None = None if every and native.supported() else key
+        modules = _modules[every]
+        searched = _searched[every]
+        if None not in searched and wanted not in searched:
             collector = CompatibilityReport()
             for found_name, module in _scan(default_plugin_roots(), collector, wanted).items():
                 # 先に見つけた物を残す 名前ごとに探すので、全部を読んだ後に
                 # 同じ名前を別のプラグインから拾い直すことはない
-                _modules.setdefault(found_name, module)
+                modules.setdefault(found_name, module)
             _diagnostics.extend(collector.missing.items())
-            _searched.add(wanted)
+            searched.add(wanted)
         _tell(target)
-        return _modules.get(key)
+        return modules.get(key)
+
+
+def script_module_at(
+    path: Path, name: str, *, report: CompatibilityReport | None = None
+) -> NativeModule | None:
+    """``path`` の汎用プラグインだけを読み、それが出すモジュール ``name`` を返す
+
+    書き出しの写しに記録したプラグインを読むのに使う（#593） 名前で探すと、記録に無い別の
+    プラグインまで初期化し、その副作用は書き出しを断っても戻らない 読むのは利用者の AviUtl2 の
+    置き場（:func:`default_plugin_roots`）にあるプラグインだけで、それ以外の場所は読まない
+    """
+    target = report if report is not None else global_report
+    if not enabled():
+        return None
+    resolved = Path(path).resolve()
+    allowed = {each.resolve() for root in default_plugin_roots() for each in plugin_files(root)}
+    if resolved not in allowed:
+        target.note_missing(f"汎用プラグイン {resolved.name} は置き場に無いので読まない")
+        return None
+    with _lock:
+        try:
+            loaded = _load(resolved)
+        except (NativeModuleError, OSError, ValueError, ctypes.ArgumentError) as exc:
+            target.note_missing(f"汎用プラグイン {resolved.name} を読めない: {exc}")
+            return None
+        _tell_problems(target, resolved)
+        return loaded.get(str(name))
+
+
+def _tell_problems(target: CompatibilityReport, resolved: Path) -> None:
+    """プラグイン ``resolved`` を読んだ時に使えなかった登録の理由を、器へ 1 度だけ書く
+
+    名前で探す道（:func:`_scan`）は書くが、場所を指して読む道で書かないと、使える登録と名前の
+    無い登録を持つ DLL で書き出しは進み、使えなかった理由が記録に残らない 覚えから読んだ時も
+    書く 同じ器へは重ねない（描くたびに書くと回数が膨らむ） 器が消されたら書き直す
+    """
+    key = id(target)
+    known = _problems_targets.get(key) is target
+    cleared, told = _problems_told.get(key, (-1, frozenset())) if known else (-1, frozenset())
+    if cleared != target.cleared:
+        told = frozenset()
+    if resolved in told:
+        return
+    for line in _problems.get(resolved, ()):
+        target.note_missing(line)
+    if not known:
+        weakref.finalize(target, _problems_told.pop, key, None)
+    _problems_targets[key] = target
+    _problems_told[key] = (target.cleared, told | {resolved})
 
 
 def _tell(target: CompatibilityReport) -> None:
@@ -543,9 +627,12 @@ def _load(path: Path) -> dict[str, NativeModule]:
             # ほかの OS の型の検査で WinDLL が無いと落ちる ここで sys.platform を直に見せる
             raise NativeModuleError(f"{path.name} は {WINDOWS_ONLY}")
         try:
-            library = ctypes.WinDLL(str(resolved))
+            # 要約を作ってから読み込み終えるまで、ファイルの実体を留める（native.held_for_load）
+            with native.held_for_load(resolved) as digest:
+                library = ctypes.WinDLL(str(resolved))
         except OSError as exc:
             raise NativeModuleError(f"{path.name} を読めない: {exc}") from exc
+        native.remember_loaded(resolved, digest)
         modules = _register(library, path, _problems.setdefault(resolved, []))
         _loaded[resolved] = modules
         return dict(modules)
