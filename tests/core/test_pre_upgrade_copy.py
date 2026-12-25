@@ -1867,7 +1867,7 @@ class TestTheCopyAfterTheEleventhLook:
     def test_a_null_dacl_original_reuses_only_a_copy_without_one(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Windows で元の作品の DACL が NULL（許しが無い）なら、明示の許しだけの狭い写しは使い回さない
+        """Windows で元の作品の DACL が NULL なら、明示の許しだけの狭い写しは使い回さない
 
         許しを比べずに通すと、更新した人だけが読める同じ中身の写しを使い回し、別の人が前の版で
         戻す時に開けない（#646 の CodeRabbit の講評）
