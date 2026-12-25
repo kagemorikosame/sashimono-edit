@@ -41,6 +41,7 @@ from sashimono.compat.aviutl.objapi import (
 )
 from sashimono.compat.aviutl.report import (
     FIELD_LUA_KEPT_STATE,
+    FIELD_LUA_SPOILED,
     FIELD_LUA_UNCOPIED,
     CompatibilityReport,
     field_lua_item_record,
@@ -385,84 +386,44 @@ class ScriptStage:
         return self._ran_from_field_lua
 
     def _field_lua(self) -> LuaScriptRuntime:
-        """作品の欄に書いた Lua のランタイム DLL のモジュールを読まない
-
-        走り終えた後の片付けに失敗したランタイム（:attr:`LuaScriptRuntime.spoiled`）もここでは
-        替えない options と控えの写しと落とした物の記録は、まだその中の表を指している 替えるのは
-        次に欄の Lua を走らせる前（:meth:`_renew_field_lua`）で、そこで表を新しい方へ移す
-        """
+        """作品の欄に書いた Lua を走らせるランタイム DLL のモジュールを読まない"""
         if self._field_runtime is None:
-            self._field_runtime = self._new_field_runtime()
+            runtime = LuaScriptRuntime(
+                render_source=self._render_source,
+                apply_effects=self._apply_requested if self._apply_effects is not None else None,
+                # 欄の Lua は画面の画素を読める 実行の中で書いた記録には印が付き、絵を送らない
+                # 人の所では AI へ渡さない（:func:`~sashimono.compat.aviutl.report.field_lua_origin`
+                # ``isolate_runs`` のランタイムの実行が出どころを決める）
+                report=global_report,
+                allow_dll=False,
+                isolate_runs=True,
+            )
+            runtime.set_roots(self._catalog.roots)
+            self._field_runtime = runtime
         return self._field_runtime
 
-    def _new_field_runtime(self) -> LuaScriptRuntime:
-        runtime = LuaScriptRuntime(
-            render_source=self._render_source,
-            apply_effects=self._apply_requested if self._apply_effects is not None else None,
-            # 欄の Lua は画面の画素を読める 実行の中で書いた記録には印が付き、絵を送らない
-            # 人の所では AI へ渡さない（:func:`~sashimono.compat.aviutl.report.field_lua_origin`
-            # ``isolate_runs`` のランタイムの実行が出どころを決める）
-            report=global_report,
-            allow_dll=False,
-            isolate_runs=True,
-        )
-        runtime.set_roots(self._catalog.roots)
-        return runtime
+    def _field_lua_spoiled(self) -> bool:
+        """欄の Lua のランタイムが、走り終えた後の片付けに失敗したままか
 
-    def _renew_field_lua(self, state: ObjectState, dropped: list[Dropped]) -> bool:
-        """片付けに失敗した欄の Lua のランタイムを、走らせる前に新しい物へ替える 替えられなければ偽
-
-        大域が一部だけ戻ったランタイムで次の欄を走らせると、前の欄の値や読んだ画素が見える
-        捨てる方の表（options に置いた物）は新しい方へ中身ごと写して置き直す（PR #649 の 35 回目）
-        写さずに替えると、控えへ戻した表が古いランタイムの物のまま残り、後ろへ写す所で持ち主を
-        取り違えて、関係の無い後ろの台本まで止まる
-
-        配布スクリプトから古い方へ写した表の記録（落とした関数を足し直す物）も、写しと ``links``
-        を新しい方の表へ付け替えて残す（36 回目） 古い表を指したままだと、後で配布スクリプトへ
-        写し戻す時に足し直す先が見つからず、表の関数が黙って消える 付け替えられなかった記録と、
-        古い方の関数（新しい方へ渡せない）は外し、戻らない事を記録に残す 何も落とさずに表を
-        写しただけなら記録しない 古い方が持ち主の記録は、足し直す関数が古い方の物なので捨てる
+        （:attr:`LuaScriptRuntime.spoiled`）
         """
-        old = self._field_runtime
-        if old is None or not old.spoiled:
-            return True
-        fresh = self._new_field_runtime()
-        options = state.options
-        # 古い方の物だけを写す 配布スクリプトの表は持ち主が違い、古い方を元にして写すと断られる
-        keys = [key for key in options if old.owns(options[key])]
-        carried = [record for record in dropped if record.owner is not old]
-        lists: dict[int, list[tuple[Any, Any]]] = {}
-        for record in carried:
-            lists.setdefault(id(record.links), record.links)
-        copies = [record.copy for record in carried if old.owns(record.copy)]
-        copies += [copy for links in lists.values() for _, copy in links if old.owns(copy)]
-        values = [options[key] for key in keys]
-        moved: list[Dropped] = []
-        # 1 度に写す 同じ表を指す options の値と記録の写しは、写した後も同じ表を指す
-        adopted = fresh.adopt_values(values + copies, old, moved)
-        if adopted is None:
-            return False
-        lost = any(record.pairs or record.metatable is not None for record in moved)
-        for key, value in zip(keys, adopted, strict=False):
-            if value is FOREIGN:
-                del options[key]
-                lost = True
-            elif value is not options[key]:
-                options[key] = value
-        remap_dropped(carried, old.table_mapping(list(zip(values + copies, adopted, strict=True))))
-        kept = [
-            record
-            for record in carried
-            if not old.owns(record.copy) and not any(old.owns(copy) for _, copy in record.links)
-        ]
-        lost = lost or len(kept) != len(carried)
-        if lost:
-            # 古い方の関数を外したか、足し直す記録を付け替えられなかった 戻らない事を残す
-            with field_lua_origin():
-                global_report.note_missing(FIELD_LUA_KEPT_STATE)
-        dropped[:] = kept
-        self._field_runtime = fresh
-        return True
+        return self._field_runtime is not None and self._field_runtime.spoiled
+
+    def end_frame(self) -> None:
+        """1 コマを描き終えた 片付けに失敗した欄の Lua のランタイムをここで捨てる
+
+        そのコマの中では替えない（PR #649 の 37 回目） options と控えの写しと落とした物の
+        記録は古いランタイムの表を指しており、コマの途中で替えると、そのすべてを新しい方へ
+        付け替える道が要り、付け替え損ねた所から後ろの台本が止まった そのコマの残りの欄の Lua は
+        走らせず（:meth:`_run`）、配布スクリプトは古い方の表をそのまま受け取って走る 次に
+        欄の Lua を走らせる時に新しいランタイムを作る 古い方の表は移さないので、移せなかった事を
+        1 度だけ記録に残す
+        """
+        if not self._field_lua_spoiled():
+            return
+        self._field_runtime = None
+        with field_lua_origin():
+            global_report.note_missing(FIELD_LUA_KEPT_STATE)
 
     def run(
         self,
@@ -630,13 +591,15 @@ class ScriptStage:
                     # 走らせる前の obj を写しておく 途中で止まった（誤り・命令数の上限）ときに、
                     # 動かしかけた位置や積みかけた描画を後ろへ渡さず、前の状態のまま続ける
                     #: 控えの写しを元の表から引く覚え 止まって控えへ戻したときに使う
+                    if self._field_lua_spoiled():
+                        # 前の欄の片付けに失敗した 大域が一部だけ戻ったランタイムで走らせると、
+                        # 前の欄の値や読んだ画素が見える このコマでは走らせない（:meth:`end_frame`）
+                        with field_lua_origin():
+                            global_report.note_missing(FIELD_LUA_SPOILED)
+                        failed.append(effect)
+                        continue
                     seens: list[Any] = []
-                    renewed = self._renew_field_lua(state, dropped)
-                    before = (
-                        _snapshot(state, partial(self._copy_options, seens=seens))
-                        if renewed
-                        else None
-                    )
+                    before = _snapshot(state, partial(self._copy_options, seens=seens))
                     if before is None:
                         # 控えが無いまま走らせると、止まったときに書きかけを戻せない 走らせずに
                         # 止まった欄と同じく扱う

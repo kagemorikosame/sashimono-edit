@@ -602,15 +602,16 @@ def _chain(rate: Any, depth: int, fan: int) -> tuple[list[Scene], Scene]:
     scenes = [last]
     for level in range(depth - 1):
         child = scenes[-1]
+        # 置く場面はどれも同じ時刻に重ねる 置いたクリップが描く場面の時刻（頭出しと速さを通した
+        # 区間）に掛かる物だけが走るので、ずらして並べると次の段では 1 本しか描かれない
         placed = tuple(
-            Clip(timeline_start=index * 10, duration=10, scene_id=child.id) for index in range(fan)
-        )
-        scenes.append(
-            Scene(
-                name=f"段 {level}",
-                timeline=Timeline(rate=rate, tracks=(Track(kind=TrackKind.VIDEO, clips=placed),)),
+            Track(
+                kind=TrackKind.VIDEO,
+                clips=(Clip(timeline_start=0, duration=10, scene_id=child.id),),
             )
+            for _ in range(fan)
         )
+        scenes.append(Scene(name=f"段 {level}", timeline=Timeline(rate=rate, tracks=placed)))
     return scenes, last
 
 
@@ -1120,4 +1121,33 @@ def test_ai_cannot_move_a_clip_in_a_scene_to_where_an_outer_field_lua_reads(
     before = host.document.project
     with pytest.raises(ToolError, match="lua_script"):
         guard.apply_commands([InScene(scene.id, MoveClip(away.id, 0))], "外の欄が走る所へ動かす")
+    assert host.document.project is before
+
+
+def test_ai_cannot_slide_a_placed_scene_onto_a_field_lua_it_did_not_show(host: FakeHost) -> None:
+    """置いた場面の頭出しを替えて、その置き方では描いていなかった場面の時刻を描かせるのは断る
+
+    場面の中の欄の Lua は、場面を開いて見れば走るが、置いた所では描いた時刻にしか走らない
+    置き方ごとに描く時刻を見ずに場面ごとに数えたので、頭出しを替えても道の数が同じに見え、
+    本編のその置き方で走っていなかった欄の Lua が、置いた所の別の素材の上で走った
+    （PR #649 の 37 回目のレビュー）
+    """
+    rate = host.document.project.rate
+    later = _text_clip(start=100, effects=(_lua(),))
+    scene = Scene(
+        name="後ろに欄の Lua",
+        timeline=Timeline(rate=rate, tracks=(Track(kind=TrackKind.VIDEO, clips=(later,)),)),
+    )
+    host.document.execute(AddScene(scene))
+    placed = Clip(timeline_start=0, duration=30, scene_id=scene.id)
+    host.document.execute(AddTrack(Track(kind=TrackKind.VIDEO, name="置く", clips=(placed,))))
+    before = host.document.project
+    with pytest.raises(ToolError, match="lua_script"):
+        run(
+            host,
+            "set_clip_property",
+            clip_id=str(placed.id),
+            name="source_in",
+            value=float(110 * rate.frame_duration),
+        )
     assert host.document.project is before

@@ -157,6 +157,9 @@ class _Local:
     #: 描くシーンのクリップが置く場面 → 置くクリップ → タイムラインの深さから足す段の数
     #: （1 枚の絵にまとめるグループ制御の中なら、まとめる段の数だけ深い）
     placements: dict[SceneId, dict[ClipId, int]]
+    #: 描くシーンのクリップが置く場面 → 置くクリップ（割った元の ID） → 描く片（片の ID → 片）
+    #: 片ごとに頭出し・速さ・範囲が違い、置いた場面のどの時刻を描くかが変わる（:func:`_run_view`）
+    placed: dict[SceneId, dict[ClipId, dict[ClipId, Clip]]] = field(default_factory=dict)
     #: 走る所 → 背景の組を測る足場（:data:`_Anchor`） 欄の Lua は下に描いた絵（frm）を読むので、
     #: 背景の組が替われば同じ列でも別の入力になる（PR #649 の 23 回目のレビュー）
     anchors: dict[_RunKey, set[_Anchor]] = field(default_factory=dict)
@@ -242,6 +245,8 @@ class _Walk:
             if limit >= 0:
                 placed = self.local.placements.setdefault(clip.scene_id, {})
                 placed[owner] = min(placed.get(owner, extra), extra)
+                pieces = self.local.placed.setdefault(clip.scene_id, {}).setdefault(owner, {})
+                pieces[clip.id] = clip
         else:
             limit = MAX_SCENE_DEPTH - extra
         self._note(self._own(clip), owner, limit, anchor)
@@ -442,12 +447,12 @@ class _Marks:
         中の時刻は描く側と同じく、シーンのクリップの位置・頭出し・速さ（:meth:`Clip.picture_time`）
         で外の時刻へ写し、外の範囲と重なる物だけを入れる シーンと範囲ごとに 1 度だけ作る
         """
-        window = self._window(clip, begin, end)
+        window = self.window(clip, begin, end)
         if clip.scene_id is None or window is None:
             return ()
         return self._scene(clip.scene_id, window, ())
 
-    def _window(self, clip: Clip, begin: int, end: int) -> tuple[int, int] | None:
+    def window(self, clip: Clip, begin: int, end: int) -> tuple[int, int] | None:
         """外の時刻 ``[begin, end)`` のうちクリップが描く所を、クリップの中の時刻へ写した範囲
         重ならなければ ``None`` 速さが負でも止めた絵でも、写した両端の小さい方から大きい方まで
         """
@@ -483,7 +488,7 @@ class _Marks:
                 if mark is None:
                     continue
                 entries[(self._canonical(clip.id), mark)] = None
-                inner = self._window(clip, begin, end)
+                inner = self.window(clip, begin, end)
                 if clip.scene_id is not None and inner is not None:
                     entries.update(
                         dict.fromkeys(self._scene(clip.scene_id, inner, (*stack, scene_id)))
@@ -615,22 +620,59 @@ def _run_view(
                 reaching.add(key)
                 changed = True
     counts: Counter[_RunKey] = Counter()
-    # 深さ → タイムライン → そこへ届く道の数
-    layers: dict[int, Counter[SceneId | None]] = {0: Counter(timelines.keys())}
+    # 深さ → （タイムライン, 描く時刻の区間） → そこへ届く道の数 区間 ``None`` はタイムライン全部
+    # （本編と、開いて見る場面） 置いた場面は、置いたクリップの頭出し・速さを通して描く時刻だけを
+    # 描く 場面ごとにまとめて数えると、置いたクリップの頭出しを替えて場面の別の時刻を描かせても
+    # 道の数が同じに見え、その置き方では走っていなかった場面の中の欄の Lua が本編で走る
+    # （PR #649 の 37 回目のレビュー） 区間に掛かる走る所だけを数え、区間が広がれば道が増える
+    layers: dict[int, Counter[tuple[SceneId | None, _Spans | None]]] = {
+        0: Counter((key, None) for key in timelines)
+    }
     for depth in range(MAX_SCENE_DEPTH + 1):
-        for key, ways in layers.pop(depth, Counter()).items():
+        for (key, window), ways in layers.pop(depth, Counter()).items():
             local = scans[key]
             for run, limit in local.runs.items():
-                if depth <= limit:
+                if depth <= limit and _meets(local.anchors.get(run, ()), window):
                     counts[run] += ways
             for scene, owners in local.placements.items():
                 if scene not in reaching or scene not in scans:
                     continue
-                for extra in owners.values():
-                    if depth + extra < MAX_SCENE_DEPTH:
-                        layers.setdefault(depth + extra + 1, Counter())[scene] += ways
+                pieces = local.placed.get(scene, {})
+                for owner, extra in owners.items():
+                    if depth + extra >= MAX_SCENE_DEPTH:
+                        continue
+                    # 割った片は割った元 1 つにまとめ、片の描く時刻を合わせた区間で 1 度だけ数える
+                    # 片ごとに数えると、場面のクリップを割るだけで道が増えて断る
+                    inner = _inner_spans(marks, pieces.get(owner, {}).values(), window)
+                    if inner:
+                        layers.setdefault(depth + extra + 1, Counter())[(scene, inner)] += ways
     backdrops = {run: scans[run[0]].backdrops.get(run, ()) for run in counts}
     return counts, backdrops
+
+
+#: 描く時刻の区間 重ならないようにまとめ、頭の順に並べた ``[頭, 終わり)`` の並び
+_Spans = tuple[tuple[int, int], ...]
+
+
+def _meets(anchors: Iterable[_Anchor], window: _Spans | None) -> bool:
+    """走る所の絵のクリップ（足場の頭と終わり）が、描く時刻の区間 ``window`` に掛かるか"""
+    if window is None:
+        return True
+    return any(
+        start < high and low < stop for _, _, start, stop, _ in anchors for low, high in window
+    )
+
+
+def _inner_spans(marks: _Marks, clips: Iterable[Clip], window: _Spans | None) -> _Spans:
+    """場面を置いたクリップ（片）が、外の区間 ``window`` の間に描く場面の中の時刻の区間"""
+    found: list[tuple[int, int]] = []
+    for clip in clips:
+        outer = ((clip.timeline_start, clip.timeline_end),) if window is None else window
+        for low, high in outer:
+            inner = marks.window(clip, low, high)
+            if inner is not None:
+                found.append(inner)
+    return tuple(_spans(found))
 
 
 def _canonical(pieces: Mapping[ClipId, ClipId]) -> Callable[[ClipId], ClipId]:

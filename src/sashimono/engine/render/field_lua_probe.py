@@ -13,8 +13,9 @@
 Windows では手放せず、診断を読むたびに溜まる 読まずにおいた物は記録に印を残す
 
 今のシーンの再生ヘッドのコマに欄の Lua を持つクリップが無ければ描かない（PR #649 の 36 回目）
-描き直しは画面のスレッドで 1 枚分の重さが掛かり、欄の Lua の無い作品では返す物が無い 同じ
-作品・シーン・コマ・台本の版で続けて読む時は、前の描き直しの結果を使い回す（:class:`FieldLuaProbes`）
+描き直しは画面のスレッドで 1 枚分の重さが掛かり、欄の Lua の無い作品では返す物が無い
+前の描き直しの結果は使い回さない 素材や描き方の設定まで鍵に入れないと古い診断を返し、入れる物を
+数え漏らすたびに穴になる（37 回目）
 """
 
 from __future__ import annotations
@@ -31,13 +32,13 @@ from sashimono.compat.aviutl.report import (
     field_lua_origin,
     is_field_lua_record,
 )
-from sashimono.compat.aviutl.snapshot import probing, run_epoch
+from sashimono.compat.aviutl.snapshot import probing
 from sashimono.core.model import Project
 from sashimono.effects.script_control import SCRIPT_CONTROL_KIND
 from sashimono.engine.gpu import GLScope
 from sashimono.engine.render.renderer import FrameRenderer
 
-__all__ = ["FieldLuaProbes", "field_lua_records", "has_field_lua_at"]
+__all__ = ["field_lua_records", "has_field_lua_at"]
 
 _log = logging.getLogger(__name__)
 
@@ -108,38 +109,3 @@ def _field_lua_count(records: ReportRecords) -> int:
     missing, controls, failures = records
     counted = sum(count for text, count in (*missing, *controls) if is_field_lua_record(text))
     return counted + sum(1 for script, _ in failures if is_field_lua_record(script))
-
-
-class FieldLuaProbes:
-    """描き直した結果を 1 つだけ覚え、同じ物を続けて読む時に使い回す（PR #649 の 36 回目）
-
-    AI は互換性レポートを続けて読むことがあり、そのたびに画面のスレッドで 1 枚描くと重い作品で
-    手が止まる 鍵は作品（``source`` 編集のたびに別の物になるので、同じ物かで見る 中身を比べると
-    大きな作品で比べるだけで重い）・シーン・コマ・台本の版（:func:`run_epoch` 台本を読み直すと
-    変わる） 描けなかった時（``None``）は覚えない 見つからない素材は作品を変えずに戻りうる
-    """
-
-    def __init__(self) -> None:
-        self._source: object = None
-        self._key: tuple[object, int, int] | None = None
-        self._records: ReportRecords = NO_RECORDS
-
-    def records(
-        self,
-        project: Project,
-        frame: int,
-        *,
-        source: object,
-        scene: object,
-        context: GLScope | None = None,
-    ) -> ReportRecords | None:
-        """``project`` の ``frame`` の記録（:func:`field_lua_records`） 前と同じなら覚えた物"""
-        key = (scene, frame, run_epoch())
-        if self._key is not None and self._source is source and self._key == key:
-            return self._records
-        records = field_lua_records(project, frame, context=context)
-        if records is None:
-            self._source, self._key = None, None
-        else:
-            self._source, self._key, self._records = source, key, records
-        return records

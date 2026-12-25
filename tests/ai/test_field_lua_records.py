@@ -358,31 +358,25 @@ def test_a_frame_without_a_field_lua_is_not_drawn_again(monkeypatch: pytest.Monk
     assert field_lua_records(project, 5) == NO_RECORDS
 
 
-def test_reading_the_report_again_for_the_same_frame_reuses_the_drawing(
-    gl: OffscreenGLContext, monkeypatch: pytest.MonkeyPatch
+def test_a_dll_skipped_for_an_earlier_frame_is_marked_again_when_the_playhead_needs_it(
+    gl: OffscreenGLContext, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """壊れると、同じ作品・シーン・コマ・台本の版で互換性レポートを続けて読むたびに描き直し、
-    画面のスレッドが止まる 作品・コマ・台本の版のどれかが変われば描き直す（PR #649 の 36 回目）"""
-    from sashimono.compat.aviutl import snapshot as snapshot_module
-    from sashimono.engine.render import field_lua_probe
+    """壊れると、残像の前のコマで先に読まずにおいた DLL を、再生ヘッドのコマでは控えの nil から
+    返すだけで記録せず、AI はそのコマの絵を DLL を走らせた物として読む（PR #649 の 37 回目）"""
+    from sashimono.compat.aviutl import native
+    from sashimono.compat.aviutl import runtime as runtime_module
+    from sashimono.compat.aviutl.report import FIELD_LUA_PROBE_SKIPPED_DLL, FIELD_LUA_TAG
 
-    drawn: list[int] = []
-
-    class Counting(FrameRenderer):
-        def render(self, frame: int, *, transparent: bool = False) -> object:  # type: ignore[override]
-            drawn.append(frame)
-            return super().render(frame, transparent=transparent)
-
-    monkeypatch.setattr(field_lua_probe, "FrameRenderer", Counting)
-    probes = field_lua_probe.FieldLuaProbes()
-    project = _project(_field('debug_print("見た " .. obj.frame)'))
-    first = probes.records(project, 3, source=project, scene=None, context=gl)
-    again = probes.records(project, 3, source=project, scene=None, context=gl)
-    assert first is again
-    assert drawn == [3]
-    probes.records(project, 4, source=project, scene=None, context=gl)
-    edited = replace(project)
-    probes.records(edited, 4, source=edited, scene=None, context=gl)
-    snapshot_module.forget_runs()
-    probes.records(edited, 4, source=edited, scene=None, context=gl)
-    assert drawn == [3, 4, 4, 4]
+    (tmp_path / "板.mod2").write_bytes(b"MZ")
+    monkeypatch.setattr(native, "load", lambda path: pytest.fail("描き直しで DLL を読んだ"))
+    monkeypatch.setattr(runtime_module, "_PINNED_RUNTIMES", [])
+    monkeypatch.setattr(runtime_module, "_IDLE_RUNTIMES", [])
+    native.set_enabled(True)
+    catalog = ScriptCatalog(roots=(tmp_path,))
+    entry = catalog.add_text("aviutl:試験/毎コマ板.anm:0", 'obj.module("板")\nobj.draw()')
+    monkeypatch.setattr(catalog_module, "_catalog", catalog)
+    trail = registry.require("after_image").create()
+    project = _project(trail, _field("obj.ox = 0"), Effect(kind=entry.identifier, params={}))
+    records = field_lua_records(project, 5, context=gl)
+    assert records is not None
+    assert (FIELD_LUA_TAG + FIELD_LUA_PROBE_SKIPPED_DLL.format(name="板"), 1) in records[0]

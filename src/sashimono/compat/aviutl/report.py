@@ -22,6 +22,7 @@ __all__ = [
     "FIELD_LUA_KEPT_STATE",
     "FIELD_LUA_PROBE_ASIDE",
     "FIELD_LUA_PROBE_SKIPPED_DLL",
+    "FIELD_LUA_SPOILED",
     "FIELD_LUA_TAG",
     "FIELD_LUA_UNCOPIED",
     "FIELD_LUA_UNKNOWN_FILTER",
@@ -247,6 +248,11 @@ AVIUTL_OBJ_NAMES: frozenset[str] = frozenset(
 #: 作品の欄の Lua を、走らせる前の ``obj`` の控えを写せず（Lua のメモリや深さの上限）走らせなかった
 #: 控えが無いまま走らせると、止まったときに戻せない
 FIELD_LUA_UNCOPIED = "スクリプト制御（控えを写せず走らせなかった）"
+
+#: 前の欄の Lua の後片付けに失敗したので、そのコマの残りの欄の Lua を走らせなかった記録
+#: （PR #649 の 37 回目 :meth:`~sashimono.engine.render.scripts.ScriptStage.end_frame`）
+FIELD_LUA_SPOILED = "スクリプト制御（前の欄の後片付けに失敗したので、このコマでは走らせなかった）"
+
 #: 止まった欄の Lua を戻した後も、``obj.setoption`` の値に関数かコルーチンが残る その中の状態
 #: （上値・止まった所）は写せないので、止まった欄が進めた分は後ろの欄へそのまま渡る
 FIELD_LUA_KEPT_STATE = "スクリプト制御（止まった欄が obj.setoption の関数の中を変えた分は戻らない）"

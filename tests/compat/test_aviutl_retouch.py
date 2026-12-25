@@ -3695,145 +3695,94 @@ class TestReviewedTwentyThird:
         assert image[HEIGHT // 2, 20, :3].min() > 250
 
 
-class TestReviewedThirtyFourth:
-    """PR #649 の 34 回目のレビュー"""
+def _spoil_reset(stage: Any, at: int) -> tuple[Any, list[int]]:
+    """欄の Lua のランタイムの ``at`` 度目の片付け（reset）を Lua のメモリの上限で落とす
 
-    def test_a_field_lua_whose_cleanup_fails_returns_a_failure_and_is_put_back(self) -> None:
+    落としたランタイムと、片付けを呼んだ回数（落とした回も数える）を返す 回数で、注入した失敗が
+    実際に起きたかを確かめる
+    """
+    from sashimono.compat.aviutl import runtime as runtime_module
+
+    lua = runtime_module._load_module()
+    assert lua is not None
+    broken = stage._field_lua()
+    resets = [0]
+    original = broken.reset
+
+    def fails_once() -> None:
+        resets[0] += 1
+        if resets[0] == at:
+            raise lua.LuaMemoryError("not enough memory")
+        original()
+
+    broken.reset = fails_once
+    return broken, resets
+
+
+def _image() -> np.ndarray:
+    return np.zeros((8, 8, 4), dtype=np.uint8)
+
+
+class TestReviewedThirtyFourth:
+    """PR #649 の 34 回目と 37 回目のレビュー"""
+
+    def test_a_field_lua_whose_cleanup_fails_is_put_back_and_the_rest_of_the_frame_skips_field_luas(
+        self,
+    ) -> None:
         """欄の Lua が走り終えた後の大域の戻し（reset）が Lua のメモリの上限で落ちても、その欄は
-        失敗として走らせる前の控えへ戻り、中途半端に戻ったランタイムは捨てて次の欄を新しい物で走らせる
+        失敗として走らせる前の控えへ戻る そのコマの残りの欄の Lua は走らせず、コマの境で
+        ランタイムを捨て、次のコマは新しいランタイムで走る
 
         例外のまま投げていたので、失敗の結果を返せず、控えへ戻す所も飛ばしてフレームごと落ちた
+        コマの途中でランタイムを替えると、古い表を指す控えや記録を付け替える道が要り、付け
+        替え損ねた所から後ろの台本が止まった（37 回目）
         """
-        from sashimono.compat.aviutl import runtime as runtime_module
         from sashimono.compat.aviutl.catalog import ScriptCatalog
+        from sashimono.compat.aviutl.report import FIELD_LUA_SPOILED, FIELD_LUA_TAG
         from sashimono.engine.render.scripts import ScriptStage
 
-        lua = runtime_module._load_module()
-        assert lua is not None
         clip = Clip(timeline_start=0, duration=30, source=SHAPE.create(), effects=())
         stage = ScriptStage(ScriptCatalog(roots=()), screen=(64, 64))
-        broken = stage._field_lua()
-
-        def fails() -> None:
-            raise lua.LuaMemoryError("not enough memory")
-
-        broken.reset = fails  # type: ignore[method-assign]
+        broken, resets = _spoil_reset(stage, 1)
+        skipped = _recorded(FIELD_LUA_TAG + FIELD_LUA_SPOILED)
         try:
             calls, failed, _ = stage._run(
-                clip,
-                (_field("obj.ox = 5"),),
-                np.zeros((8, 8, 4), dtype=np.uint8),
-                frame=0,
-                fps=30.0,
+                clip, (_field("obj.ox = 5"), _field("obj.oy = 6")), _image(), frame=0, fps=30.0
             )
             (call,) = calls
-            assert call.x == 0
-            assert len(failed) == 1
+            assert (call.x, call.y) == (0, 0)
+            assert len(failed) == 2
+            # 注入した失敗が起き、後ろの欄は走らせなかった
+            assert resets == [1]
             assert broken.spoiled
+            assert _recorded(FIELD_LUA_TAG + FIELD_LUA_SPOILED) == skipped + 1
+            stage.end_frame()
             calls, failed, _ = stage._run(
-                clip,
-                (_field("obj.ox = 7"),),
-                np.zeros((8, 8, 4), dtype=np.uint8),
-                frame=1,
-                fps=30.0,
+                clip, (_field("obj.ox = 7"),), _image(), frame=1, fps=30.0
             )
             (call,) = calls
             assert call.x == 7
             assert not failed
-            # 捨てたランタイムでは走らせ直さず、次の欄は新しいランタイムで走った
             assert stage._field_runtime is not broken
         finally:
             stage.close()
 
 
-class TestReviewedThirtyFifth:
-    """PR #649 の 35 回目のレビュー"""
-
-    def test_a_script_after_a_spoiled_field_lua_still_runs_with_the_saved_table(self) -> None:
-        """欄 A が表を置いた後、欄 B の片付け（reset）が落ちても、後ろの配布スクリプトは走り、
-        A の置いた表は次の欄の Lua の新しいランタイムへ移って読める
-
-        捨てたランタイムを作り直す所で、控えへ戻した表が古いランタイムの物のまま残り、後ろの
-        配布スクリプトへ写す所で落ちて、``obj.ox = 9`` だけの台本まで走らなかった
-        """
-        from sashimono.compat.aviutl import runtime as runtime_module
-        from sashimono.compat.aviutl.catalog import ScriptCatalog
-        from sashimono.engine.render.scripts import ScriptStage
-
-        lua = runtime_module._load_module()
-        assert lua is not None
-        catalog = ScriptCatalog(roots=())
-        after = catalog.add_text("aviutl:試験/後ろ.anm:0", "obj.ox = 9")
-        clip = Clip(timeline_start=0, duration=30, source=SHAPE.create(), effects=())
-        stage = ScriptStage(catalog, screen=(64, 64))
-        broken = stage._field_lua()
-        resets = [0]
-        original = broken.reset
-
-        def second_fails() -> None:
-            resets[0] += 1
-            if resets[0] == 2:
-                raise lua.LuaMemoryError("not enough memory")
-            original()
-
-        broken.reset = second_fails  # type: ignore[method-assign]
-        try:
-            calls, failed, _ = stage._run(
-                clip,
-                (
-                    _field('obj.setoption("saved", {x = 7})'),
-                    _field("obj.oy = 3"),
-                    Effect(kind=after.identifier, params={}),
-                    _field('obj.oz = obj.getoption("saved").x'),
-                ),
-                np.zeros((8, 8, 4), dtype=np.uint8),
-                frame=0,
-                fps=30.0,
-            )
-        finally:
-            stage.close()
-        (call,) = calls
-        # 落ちた欄 B は戻り、後ろの配布スクリプトと次の欄の Lua は走った
-        assert (call.x, call.y, call.z) == (9, 0, 7)
-        assert len(failed) == 1
-        assert broken.spoiled
-
-
 class TestReviewedThirtySixth:
-    """PR #649 の 36 回目のレビュー"""
+    """PR #649 の 36 回目と 37 回目のレビュー"""
 
-    @staticmethod
-    def _spoil_second_reset(stage: Any) -> Any:
-        """欄の Lua のランタイムの 2 度目の片付け（reset）を Lua のメモリの上限で落とす"""
-        from sashimono.compat.aviutl import runtime as runtime_module
-
-        lua = runtime_module._load_module()
-        assert lua is not None
-        broken = stage._field_lua()
-        resets = [0]
-        original = broken.reset
-
-        def second_fails() -> None:
-            resets[0] += 1
-            if resets[0] == 2:
-                raise lua.LuaMemoryError("not enough memory")
-            original()
-
-        broken.reset = second_fails
-        return broken
-
-    def test_a_function_in_a_table_keeps_working_after_the_field_lua_runtime_is_replaced(
+    def test_a_distributed_script_still_calls_a_function_in_its_table_after_a_field_lua_fails(
         self,
     ) -> None:
-        """配布スクリプトが置いた関数入りの表を欄の Lua が受け取り、その後で欄の Lua のランタイムを
-        替えても、後ろの配布スクリプトはその関数を呼べる
+        """配布スクリプトが置いた関数入りの表を欄の Lua が受け取り、後の欄の片付けが落ちても、
+        後ろの配布スクリプトはその関数を呼べる 落ちた後の欄の Lua は走らない
 
-        替えた後も、配布スクリプトから写した表の記録が古いランタイムの表を指したまま残り、写し
-        戻す時に関数を足し直せずに黙って消えた 後ろの台本は ``g()`` で止まり、位置が動かない
-        欄の Lua の関数は元から配布スクリプトへ渡さないので、関数は配布スクリプトの側で置く
+        欄の Lua のランタイムを途中で替えていた時は、写した表の記録が古いランタイムの表を指した
+        まま残り、写し戻す時に関数を足し直せずに黙って消えた 後ろの台本は ``g()`` で止まり、
+        位置が動かない 欄の Lua の関数は元から配布スクリプトへ渡さないので、関数は配布
+        スクリプトの側で置く
         """
         from sashimono.compat.aviutl.catalog import ScriptCatalog
-        from sashimono.compat.aviutl.report import FIELD_LUA_KEPT_STATE, FIELD_LUA_TAG
         from sashimono.engine.render.scripts import ScriptStage
 
         catalog = ScriptCatalog(roots=())
@@ -3846,8 +3795,7 @@ class TestReviewedThirtySixth:
         )
         clip = Clip(timeline_start=0, duration=30, source=SHAPE.create(), effects=())
         stage = ScriptStage(catalog, screen=(64, 64))
-        broken = self._spoil_second_reset(stage)
-        before = _recorded(FIELD_LUA_TAG + FIELD_LUA_KEPT_STATE)
+        broken, resets = _spoil_reset(stage, 2)
         try:
             calls, failed, _ = stage._run(
                 clip,
@@ -3855,29 +3803,25 @@ class TestReviewedThirtySixth:
                     Effect(kind=put.identifier, params={}),
                     _field('obj.oz = obj.getoption("saved").x'),
                     _field("obj.oy = 3"),
-                    _field('obj.oy = obj.getoption("saved").x'),
+                    _field("obj.oy = 4"),
                     Effect(kind=call_it.identifier, params={}),
                 ),
-                np.zeros((8, 8, 4), dtype=np.uint8),
+                _image(),
                 frame=0,
                 fps=30.0,
             )
         finally:
             stage.close()
         (call,) = calls
-        assert (call.x, call.y, call.z) == (40, 7, 7)
-        assert len(failed) == 1
+        assert (call.x, call.y, call.z) == (40, 0, 7)
+        assert len(failed) == 2
+        assert resets == [2]
         assert broken.spoiled
-        # 表を写しただけで関数は外していない 戻らない物は無いので記録しない
-        assert _recorded(FIELD_LUA_TAG + FIELD_LUA_KEPT_STATE) == before
 
-    def test_moving_a_plain_table_to_a_new_field_lua_runtime_is_not_recorded_as_lost(
-        self,
-    ) -> None:
-        """欄の Lua のランタイムを替える時に、関数の無い表を移しただけでは「戻らない」と記録しない
-
-        何も落とさなかった表にも移した記録が付くので、それを数えて、戻らない物が無いのに戻らない
-        と書いた 人と AI は、無い食い違いを探しに行く
+    def test_the_tables_a_failed_field_lua_runtime_held_are_reported_once(self) -> None:
+        """片付けに失敗した欄の Lua のランタイムを捨てる時、持っていた表を新しい方へ移せない事を
+        1 度だけ記録に残す 何度も書くと、人と AI は同じ食い違いを何度も探しに行く 書かないと、
+        次のコマの欄の Lua が前の欄の値を受け取れない理由に辿り着けない
         """
         from sashimono.compat.aviutl.catalog import ScriptCatalog
         from sashimono.compat.aviutl.report import FIELD_LUA_KEPT_STATE, FIELD_LUA_TAG
@@ -3885,22 +3829,25 @@ class TestReviewedThirtySixth:
 
         clip = Clip(timeline_start=0, duration=30, source=SHAPE.create(), effects=())
         stage = ScriptStage(ScriptCatalog(roots=()), screen=(64, 64))
-        self._spoil_second_reset(stage)
+        broken, resets = _spoil_reset(stage, 2)
         before = _recorded(FIELD_LUA_TAG + FIELD_LUA_KEPT_STATE)
         try:
-            calls, _, _ = stage._run(
+            stage._run(
                 clip,
                 (
                     _field('obj.setoption("saved", {x = 7})'),
                     _field("obj.oy = 3"),
-                    _field('obj.oz = obj.getoption("saved").x'),
+                    _field("obj.oy = 4"),
+                    _field("obj.oy = 5"),
                 ),
-                np.zeros((8, 8, 4), dtype=np.uint8),
+                _image(),
                 frame=0,
                 fps=30.0,
             )
+            assert resets == [2]
+            assert broken.spoiled
+            stage.end_frame()
+            stage.end_frame()
         finally:
             stage.close()
-        (call,) = calls
-        assert call.z == 7
-        assert _recorded(FIELD_LUA_TAG + FIELD_LUA_KEPT_STATE) == before
+        assert _recorded(FIELD_LUA_TAG + FIELD_LUA_KEPT_STATE) == before + 1

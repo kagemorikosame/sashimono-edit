@@ -1023,6 +1023,10 @@ class FrameRenderer:
             if self._field_lua_undo is not None:
                 self._field_lua_undo()
                 self._field_lua_undo = None
+            # 片付けに失敗した欄の Lua のランタイムは、コマの境で捨てる
+            # （:meth:`ScriptStage.end_frame`）
+            if self._scripts is not None:
+                self._scripts.end_frame()
         # 使われなかった先読みを必ず回収する 置き去りにすると、次のフレームで
         # 同じデコーダへ頼んだときに前の走りと重なり、例外も誰も受け取らない
         self._drain_decodes()

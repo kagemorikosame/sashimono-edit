@@ -1434,40 +1434,6 @@ class LuaScriptRuntime:
                     return True
         return False
 
-    def table_mapping(self, pairs: list[tuple[Any, Any]]) -> Callable[[Any], Any]:
-        """``pairs``（このランタイムの表, 写した先の値）から、このランタイムの表を写した先へ引く関数
-
-        覚えに無い物と、このランタイムの表でない物はそのまま返す lupa は同じ表を取り出すたびに
-        別の Python の物を返すので、表の同じさで番号を振って引く（:data:`_IDENTITY`）
-        """
-        with self._lock:
-            numbering = self._numbering()
-            table: dict[int, Any] = {}
-            for original, copy in pairs:
-                if self._owns_table(original):
-                    table[numbering(original)] = copy
-
-        def mapping(value: Any) -> Any:
-            if not self._owns_table(value):
-                return value
-            with self._lock:
-                return table.get(numbering(value), value)
-
-        return mapping
-
-    def owns(self, value: Any) -> bool:
-        """このランタイムの Lua の値か（表・関数・コルーチンなど）
-
-        別のランタイムの物と、Lua の値でない物は偽
-        """
-        if self._lua_type(value) is None:
-            return False
-        try:
-            self._raw_own(value)
-        except Exception:
-            return False
-        return True
-
     def _owns_table(self, value: Any) -> bool:
         """このランタイムの Lua の表か 別のランタイムの表は lupa が渡すときに断る"""
         if self._lua_type(value) != "table":
@@ -1885,6 +1851,11 @@ class LuaScriptRuntime:
         resolved = path
         cache = ("mod2", resolved, self._dll_allowed() and not _running_forbids_dll())
         if cache in self._modules:
+            if scripts_snapshot.is_probing() and cache in self._dll_failed:
+                # 診断の描き直しで読まずにおいた DLL（:meth:`_native_module`） 控えから返す時も
+                # 読まなかった物として残す 残像の前のコマで先に引くと、控えの nil だけが返り、
+                # 再生ヘッドのコマで要った事が記録に出ない（PR #649 の 37 回目）
+                scripts_snapshot.note_probe_skipped_dll(key)
             # 前の描画で読んだ DLL の表を使い回す時も、写しと同じファイルかを見る
             # （1 度同じと分かれば読み直さない）
             snapshot = self._snapshot
