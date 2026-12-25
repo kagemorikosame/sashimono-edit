@@ -1867,7 +1867,7 @@ class TestTheCopyAfterTheEleventhLook:
     def test_a_null_dacl_original_reuses_only_a_copy_without_one(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Windows で元の作品の DACL が NULL（許しが無い）なら、許しを持たない写しだけを使い回す
+        """Windows で元の作品の DACL が NULL（許しが無い）なら、明示の許しだけの狭い写しは使い回さない
 
         許しを比べずに通すと、更新した人だけが読める同じ中身の写しを使い回し、別の人が前の版で
         戻す時に開けない（#646 の CodeRabbit の講評）
@@ -1876,6 +1876,13 @@ class TestTheCopyAfterTheEleventhLook:
             pytest.skip("Windows の DACL の話")
         candidate = tmp_path / "写し.sme.bak"
         candidate.write_text("同じ中身", encoding="utf-8")
+        # 明示の許しだけの狭い DACL にする 置き場から受け継いだだけの物は新しく作る写しと同じ
+        # なので使い回す（下の試験）
+        subprocess.run(
+            ["icacls", str(candidate), "/inheritance:r", "/grant:r", f"{os.environ['USERNAME']}:F"],
+            check=True,
+            capture_output=True,
+        )
         origin = CopiedOut(b"", stat.S_IFREG | 0o666, access=None)
         with candidate.open("rb") as reader:
             assert native.safe_io_read_access(reader.fileno()) is not None
@@ -1884,3 +1891,36 @@ class TestTheCopyAfterTheEleventhLook:
         monkeypatch.setattr(native, "safe_io_read_access", lambda _descriptor: None)
         with candidate.open("rb") as reader:
             assert atomic._no_wider(reader, origin)
+
+    def test_a_copy_made_for_a_null_dacl_original_is_reused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """元の作品が NULL DACL の時に作った写し（置き場から受け継いだ許しだけ）は次も使い回す
+
+        新しく作る写しは置き場の DACL を受け継ぐので、受け継いだ物まで断ると、作った写しを次の
+        試しで自分で断り、保存が断られるたびに別の名前の写しが増える（#646 の CodeRabbit の講評）
+        明示の許しだけの狭い .bak は使い回さない
+        """
+        if sys.platform != "win32":
+            pytest.skip("Windows の DACL の話")
+        path = tmp_path / "作品.sme"
+        _written(path, FORMAT_VERSION - 1)
+        bak = path.with_name(path.name + PRE_UPGRADE_SUFFIX)
+        bak.write_bytes(path.read_bytes())
+        subprocess.run(
+            ["icacls", str(bak), "/inheritance:r", "/grant:r", f"{os.environ['USERNAME']}:F"],
+            check=True,
+            capture_output=True,
+        )
+        origin = path.stat().st_ino
+        real = native.safe_io_read_access
+
+        def read_access(descriptor: int) -> bytes | None:
+            # 元の作品だけ NULL DACL に見せる 本当に NULL DACL にするには特権が要る
+            return None if os.fstat(descriptor).st_ino == origin else real(descriptor)
+
+        monkeypatch.setattr(native, "safe_io_read_access", read_access)
+        copy = keep_pre_upgrade_copy(path, writing=NEWEST_FORMAT_VERSION)
+        assert copy is not None and copy != bak
+        assert keep_pre_upgrade_copy(path, writing=NEWEST_FORMAT_VERSION) == copy
+        assert sorted(tmp_path.glob("作品.pre-upgrade-*.sme")) == [copy]
