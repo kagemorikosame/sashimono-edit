@@ -3730,7 +3730,6 @@ class TestReviewedThirtyFourth:
             assert call.x == 0
             assert len(failed) == 1
             assert broken.spoiled
-            assert stage._field_lua() is not broken
             calls, failed, _ = stage._run(
                 clip,
                 (_field("obj.ox = 7"),),
@@ -3741,5 +3740,60 @@ class TestReviewedThirtyFourth:
             (call,) = calls
             assert call.x == 7
             assert not failed
+            # 捨てたランタイムでは走らせ直さず、次の欄は新しいランタイムで走った
+            assert stage._field_runtime is not broken
         finally:
             stage.close()
+
+
+class TestReviewedThirtyFifth:
+    """PR #649 の 35 回目のレビュー"""
+
+    def test_a_script_after_a_spoiled_field_lua_still_runs_with_the_saved_table(self) -> None:
+        """欄 A が表を置いた後、欄 B の片付け（reset）が落ちても、後ろの配布スクリプトは走り、
+        A の置いた表は次の欄の Lua の新しいランタイムへ移って読める
+
+        捨てたランタイムを作り直す所で、控えへ戻した表が古いランタイムの物のまま残り、後ろの
+        配布スクリプトへ写す所で落ちて、``obj.ox = 9`` だけの台本まで走らなかった
+        """
+        from sashimono.compat.aviutl import runtime as runtime_module
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+        from sashimono.engine.render.scripts import ScriptStage
+
+        lua = runtime_module._load_module()
+        assert lua is not None
+        catalog = ScriptCatalog(roots=())
+        after = catalog.add_text("aviutl:試験/後ろ.anm:0", "obj.ox = 9")
+        clip = Clip(timeline_start=0, duration=30, source=SHAPE.create(), effects=())
+        stage = ScriptStage(catalog, screen=(64, 64))
+        broken = stage._field_lua()
+        resets = [0]
+        original = broken.reset
+
+        def second_fails() -> None:
+            resets[0] += 1
+            if resets[0] == 2:
+                raise lua.LuaMemoryError("not enough memory")
+            original()
+
+        broken.reset = second_fails  # type: ignore[method-assign]
+        try:
+            calls, failed, _ = stage._run(
+                clip,
+                (
+                    _field('obj.setoption("saved", {x = 7})'),
+                    _field("obj.oy = 3"),
+                    Effect(kind=after.identifier, params={}),
+                    _field('obj.oz = obj.getoption("saved").x'),
+                ),
+                np.zeros((8, 8, 4), dtype=np.uint8),
+                frame=0,
+                fps=30.0,
+            )
+        finally:
+            stage.close()
+        (call,) = calls
+        # 落ちた欄 B は戻り、後ろの配布スクリプトと次の欄の Lua は走った
+        assert (call.x, call.y, call.z) == (9, 0, 7)
+        assert len(failed) == 1
+        assert broken.spoiled

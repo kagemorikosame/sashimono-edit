@@ -258,3 +258,48 @@ def test_drawing_again_does_not_pile_up_runtimes_holding_a_dll(
     mark = FIELD_LUA_TAG + FIELD_LUA_PROBE_SKIPPED_DLL.format(name="板")
     for missing, _, _ in sent:
         assert (mark, 1) in missing
+
+
+def test_records_from_earlier_frames_drawn_for_an_afterimage_are_not_sent(
+    gl: OffscreenGLContext,
+) -> None:
+    """壊れると、残像のために描き直しの中で前のコマを描いた時に欄の Lua が出した記録（前のコマの
+    画素から作れる）を、再生ヘッドのコマの物として AI へ返す 外した事は件数だけ添える
+    （PR #649 の 35 回目）"""
+    from sashimono.compat.aviutl.report import FIELD_LUA_PROBE_ASIDE, FIELD_LUA_TAG
+
+    trail = registry.require("after_image").create()
+    project = _project(trail, _field('debug_print("コマ " .. obj.frame)'))
+    records = field_lua_records(project, 5, context=gl)
+    assert records is not None
+    missing, _, _ = records
+    printed = sorted(name for name, _ in missing if "コマ " in name)
+    assert printed == [FIELD_LUA_TAG + "debug_print: コマ 5"]
+    aside = dict(missing).get(FIELD_LUA_TAG + FIELD_LUA_PROBE_ASIDE, 0)
+    # 残像は前のコマを描いた（試験の前提） 描いた数だけ外した
+    assert aside > 0
+
+
+def test_names_skipped_in_drawing_again_are_kept_once_without_scanning_them_all() -> None:
+    """壊れると、汎用プラグインを全部探す設定で 2 万の名前を引く台本の描き直しが、読まずにおいた
+    名前の重なりを毎回一覧の頭から見て、名前の比べだけで 2 億回になる 順と重なりの無さは保つ
+    （PR #649 の 35 回目）"""
+    from sashimono.compat.aviutl.snapshot import note_probe_skipped_dll, probing
+
+    compared = [0]
+
+    class Name(str):
+        __hash__ = str.__hash__
+
+        def __eq__(self, other: object) -> bool:
+            compared[0] += 1
+            return str.__eq__(self, other)
+
+    names = [Name(f"無い{index}") for index in range(2000)]
+    with probing() as skipped:
+        for name in names:
+            note_probe_skipped_dll(name)
+        note_probe_skipped_dll(Name("無い0"))
+    assert list(skipped) == names
+    # 一覧を頭から見ると 2000 * 1999 / 2 回ほど比べる 集合や辞書なら重なった名前の分だけ
+    assert compared[0] < 100

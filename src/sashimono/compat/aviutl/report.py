@@ -20,16 +20,19 @@ from dataclasses import dataclass, field
 __all__ = [
     "AVIUTL_OBJ_NAMES",
     "FIELD_LUA_KEPT_STATE",
+    "FIELD_LUA_PROBE_ASIDE",
     "FIELD_LUA_PROBE_SKIPPED_DLL",
     "FIELD_LUA_TAG",
     "FIELD_LUA_UNCOPIED",
     "FIELD_LUA_UNKNOWN_FILTER",
     "KNOWN_RECORDS",
     "NO_RECORDS",
+    "Captured",
     "CompatibilityReport",
     "ReportRecords",
     "ScriptFailure",
     "capturing",
+    "drawing_elsewhen",
     "field_lua_item_record",
     "field_lua_origin",
     "from_field_lua",
@@ -83,11 +86,12 @@ class CompatibilityReport:
     # 受け取る器（:func:`capturing`）があれば、そちらへ書く 描き直しの 1 枚の記録をアプリの記録へ
     # 混ぜず、その 1 回で出た物だけを取り出すため
 
-    def note_missing(self, name: str) -> None:
+    def note_missing(self, name: str, count: int = 1) -> None:
+        """未実装の API などを ``count`` 回呼んだと書く（回数をまとめて書く時に ``count``）"""
         name = _tagged(name)
         target = _receiver(self)
         with target._lock:
-            target.missing[_bounded(target.missing, name)] += 1
+            target.missing[_bounded(target.missing, name)] += count
 
     def note_control(self, line: str) -> None:
         line = _tagged(line)
@@ -293,34 +297,73 @@ FIELD_LUA_PROBE_SKIPPED_DLL = (
     "描き直しでは DLL のモジュール {name} を読まず、DLL の部分は走らせていない"
 )
 
+#: AI へ返す欄の Lua の記録を取る描き直しで、再生ヘッドのコマとは別の時刻を描く間に出たので外した
+#: 欄の Lua の記録 回数は外した記録の件数（PR #649 の 35 回目）
+FIELD_LUA_PROBE_ASIDE = (
+    "描き直しで別の時刻（残像の前のコマ・止めた前の場面）を描く間に出た欄の Lua の記録は外した"
+)
+
 #: いま書く記録の出どころが作品の欄の Lua か 描画のスレッドごとに分かれる
 _FIELD_LUA: ContextVar[bool] = ContextVar("field_lua", default=False)
 
+
+@dataclass
+class Captured:
+    """:func:`capturing` が集めた記録 描いているコマの物と、ほかの時刻を描いた間の物に分ける"""
+
+    #: 描き直したコマそのものを描く間に書いた記録
+    now: CompatibilityReport = field(default_factory=CompatibilityReport)
+    #: 残像などのために、ほかの時刻を描いた間に書いた記録（:func:`drawing_elsewhen`）
+    aside: CompatibilityReport = field(default_factory=CompatibilityReport)
+
+
 #: いま書く記録を受け取る器（:func:`capturing`） 無ければ書いた器そのもの
-_RECEIVER: ContextVar[CompatibilityReport | None] = ContextVar("report_receiver", default=None)
+_RECEIVER: ContextVar[Captured | None] = ContextVar("report_receiver", default=None)
+
+#: いま描いているのが、描くコマとは別の時刻か（:func:`drawing_elsewhen`）
+_ELSEWHEN: ContextVar[bool] = ContextVar("report_elsewhen", default=False)
 
 
 def _receiver(report: CompatibilityReport) -> CompatibilityReport:
-    receiver = _RECEIVER.get()
-    return report if receiver is None else receiver
+    captured = _RECEIVER.get()
+    if captured is None:
+        return report
+    return captured.aside if _ELSEWHEN.get() else captured.now
 
 
 @contextmanager
-def capturing() -> Iterator[CompatibilityReport]:
-    """この中で書く記録を、どの器へ書いたものも、新しい器 1 つへ集める
+def capturing() -> Iterator[Captured]:
+    """この中で書く記録を、どの器へ書いたものも、新しい器へ集める
 
     AI へ欄の Lua の記録を返すとき、1 枚を描き直す間だけ使う（PR #649 の 32 回目）
     アプリの記録は溜めた物で、どのシーン・どの作品の中身・どのフレームで出たかを持たない 持ち越した
     配布スクリプトの値から後で出た物もある 描き直した 1 回の記録だけなら、今のシーンと中身と
     フレームから出た物に限られる アプリの記録へは書かないので、人の窓の記録は増えない
     描き直しは呼んだスレッドで走るので、スレッドごとの値で足りる
+
+    1 枚を描く中でも、残像などはほかの時刻のクリップを描く その間に書いた記録は
+    :attr:`Captured.aside` へ分ける（PR #649 の 35 回目） 分けないと、前のコマで欄の Lua が
+    読んだ画素から作った記録を、再生ヘッドのコマの物として AI へ返す
     """
-    receiver = CompatibilityReport()
-    token = _RECEIVER.set(receiver)
+    captured = Captured()
+    token = _RECEIVER.set(captured)
     try:
-        yield receiver
+        yield captured
     finally:
         _RECEIVER.reset(token)
+
+
+@contextmanager
+def drawing_elsewhen() -> Iterator[None]:
+    """この中で描くのは、描くコマとは別の時刻（残像の前のコマ・止めた前の場面）
+
+    :func:`capturing` の中でだけ効き、書いた記録を :attr:`Captured.aside` へ分ける 外では何もしない
+    """
+    token = _ELSEWHEN.set(True)
+    try:
+        yield
+    finally:
+        _ELSEWHEN.reset(token)
 
 
 @contextmanager

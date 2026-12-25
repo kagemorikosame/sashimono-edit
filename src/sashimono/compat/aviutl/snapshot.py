@@ -199,13 +199,14 @@ def _run_of(kind: str) -> _Run:
     return _runs.setdefault(kind, _Run())
 
 
-#: いま描いているのが診断の描き直し（:func:`probing`）か 描画のスレッドごとに分かれる
 #: 診断の描き直しの中なら、そこで読まずにおいた DLL のモジュールの名前を集める器（:func:`probing`）
-_PROBING: ContextVar[list[str] | None] = ContextVar("script_probing", default=None)
+#: 名前は読まずにおいた順に持つ 重なりは辞書の鍵で見る（一覧を先頭から見ると、汎用プラグインを全部
+#: 探す設定で 2 万の名前を引く台本が、名前の比べだけで 2 億回になる PR #649 の 35 回目）
+_PROBING: ContextVar[dict[str, None] | None] = ContextVar("script_probing", default=None)
 
 
 @contextmanager
-def probing() -> Iterator[list[str]]:
+def probing() -> Iterator[dict[str, None]]:
     """この中で描く物は、プレビューの記録（書き出しの照らしの基準）に何も書かない
 
     AI へ返す欄の Lua の記録を取る 1 枚の描き直し（PR #649 の 33 回目）が使う 描き直しは
@@ -219,7 +220,7 @@ def probing() -> Iterator[list[str]]:
     物を使い回さないので、AI が診断を読むたびに 1 つずつ溜まる 読まずにおいたモジュールの名前は
     返す器へ集め、呼ぶ側が「DLL の部分は描き直しで走らせていない」と記録に残す
     """
-    skipped: list[str] = []
+    skipped: dict[str, None] = {}
     token = _PROBING.set(skipped)
     try:
         yield skipped
@@ -235,8 +236,8 @@ def is_probing() -> bool:
 def note_probe_skipped_dll(name: str) -> None:
     """診断の描き直しで、DLL のモジュール ``name`` を読まずにおいた 描き直しの外では何もしない"""
     skipped = _PROBING.get()
-    if skipped is not None and name not in skipped:
-        skipped.append(name)
+    if skipped is not None:
+        skipped.setdefault(name, None)
 
 
 #: プレビューの記録の世代 共有の一覧を読み直して記録を捨てるたびに増える（:func:`forget_runs`）

@@ -24,6 +24,7 @@ from sashimono.compat.aviutl.catalog import ScriptCatalog
 from sashimono.compat.aviutl.embedded import has_embedded
 from sashimono.compat.aviutl.objapi import DrawCall
 from sashimono.compat.aviutl.report import (
+    drawing_elsewhen,
     field_lua_origin,
     global_report,
     start_field_lua_origin,
@@ -1193,7 +1194,10 @@ class FrameRenderer:
                 effects=tuple(e for e in sample.effects if e.kind != "after_image"),
                 opacity=AnimatedValue(sample.opacity.at(earlier - sample.timeline_start) * weight),
             )
-            self._draw_clip(track, faded, earlier, rate, depth)
+            # 前のコマを描く間に書いた記録は、再生ヘッドのコマの物と分ける（AI へ返す欄の Lua の
+            # 記録を描き直す時 :func:`~sashimono.compat.aviutl.report.drawing_elsewhen`）
+            with drawing_elsewhen():
+                self._draw_clip(track, faded, earlier, rate, depth)
 
     def _draw_transition(
         self, tracks: list[Track], clip: Clip, frame: int, rate: FrameRate, depth: int
@@ -1261,6 +1265,10 @@ class FrameRenderer:
             # 後の場面と同じ絵 描き直さずに写す
             if before_frame == frame and not self._starts_within(tracks, frame, start):
                 before.draw_handle(after.canvas.color, full, flip=False, premultiplied=True)
+            elif before_frame != frame:
+                # 止めた前の場面は別の時刻の絵 書いた記録は再生ヘッドのコマの物と分ける
+                with drawing_elsewhen():
+                    self._compose_tracks(tracks, before_frame, depth + 1, started_before=start)
             else:
                 self._compose_tracks(tracks, before_frame, depth + 1, started_before=start)
         finally:

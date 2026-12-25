@@ -1434,6 +1434,19 @@ class LuaScriptRuntime:
                     return True
         return False
 
+    def owns(self, value: Any) -> bool:
+        """このランタイムの Lua の値か（表・関数・コルーチンなど）
+
+        別のランタイムの物と、Lua の値でない物は偽
+        """
+        if self._lua_type(value) is None:
+            return False
+        try:
+            self._raw_own(value)
+        except Exception:
+            return False
+        return True
+
     def _owns_table(self, value: Any) -> bool:
         """このランタイムの Lua の表か 別のランタイムの表は lupa が渡すときに断る"""
         if self._lua_type(value) != "table":

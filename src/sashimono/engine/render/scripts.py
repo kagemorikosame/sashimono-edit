@@ -385,25 +385,63 @@ class ScriptStage:
         return self._ran_from_field_lua
 
     def _field_lua(self) -> LuaScriptRuntime:
-        """作品の欄に書いた Lua を走らせるランタイム DLL のモジュールを読まない
+        """作品の欄に書いた Lua のランタイム DLL のモジュールを読まない
 
-        走り終えた後の片付けに失敗したランタイム（:attr:`LuaScriptRuntime.spoiled`）は捨てて
-        作り直す 大域が一部だけ戻ったまま次の欄を走らせると、前の欄の値が見える
+        走り終えた後の片付けに失敗したランタイム（:attr:`LuaScriptRuntime.spoiled`）もここでは
+        替えない options と控えの写しと落とした物の記録は、まだその中の表を指している 替えるのは
+        次に欄の Lua を走らせる前（:meth:`_renew_field_lua`）で、そこで表を新しい方へ移す
         """
-        if self._field_runtime is None or self._field_runtime.spoiled:
-            runtime = LuaScriptRuntime(
-                render_source=self._render_source,
-                apply_effects=self._apply_requested if self._apply_effects is not None else None,
-                # 欄の Lua は画面の画素を読める 実行の中で書いた記録には印が付き、絵を送らない
-                # 人の所では AI へ渡さない（:func:`~sashimono.compat.aviutl.report.field_lua_origin`
-                # ``isolate_runs`` のランタイムの実行が出どころを決める）
-                report=global_report,
-                allow_dll=False,
-                isolate_runs=True,
-            )
-            runtime.set_roots(self._catalog.roots)
-            self._field_runtime = runtime
+        if self._field_runtime is None:
+            self._field_runtime = self._new_field_runtime()
         return self._field_runtime
+
+    def _new_field_runtime(self) -> LuaScriptRuntime:
+        runtime = LuaScriptRuntime(
+            render_source=self._render_source,
+            apply_effects=self._apply_requested if self._apply_effects is not None else None,
+            # 欄の Lua は画面の画素を読める 実行の中で書いた記録には印が付き、絵を送らない
+            # 人の所では AI へ渡さない（:func:`~sashimono.compat.aviutl.report.field_lua_origin`
+            # ``isolate_runs`` のランタイムの実行が出どころを決める）
+            report=global_report,
+            allow_dll=False,
+            isolate_runs=True,
+        )
+        runtime.set_roots(self._catalog.roots)
+        return runtime
+
+    def _renew_field_lua(self, state: ObjectState, dropped: list[Dropped]) -> bool:
+        """片付けに失敗した欄の Lua のランタイムを、走らせる前に新しい物へ替える 替えられなければ偽
+
+        大域が一部だけ戻ったランタイムで次の欄を走らせると、前の欄の値や読んだ画素が見える
+        捨てる方の表（options に置いた物）は新しい方へ中身ごと写して置き直す（PR #649 の 35 回目）
+        写さずに替えると、控えへ戻した表が古いランタイムの物のまま残り、後ろへ写す所で持ち主を
+        取り違えて、関係の無い後ろの台本まで止まる 古い方の関数は新しい方へ渡せないので外す
+        古い方が配布スクリプトへ写した表の記録は、足し直す関数が古い方の物で使えないので捨てる
+        （写しは配布スクリプトの表のまま残り、新しい方へは普通の表として写る）
+        """
+        old = self._field_runtime
+        if old is None or not old.spoiled:
+            return True
+        fresh = self._new_field_runtime()
+        options = state.options
+        # 古い方の物だけを写す 配布スクリプトの表は持ち主が違い、古い方を元にして写すと断られる
+        keys = [key for key in options if old.owns(options[key])]
+        moved: list[Dropped] = []
+        adopted = fresh.adopt_values([options[key] for key in keys], old, moved)
+        if adopted is None:
+            return False
+        for key, value in zip(keys, adopted, strict=True):
+            if value is FOREIGN:
+                del options[key]
+            elif value is not options[key]:
+                options[key] = value
+        if moved or any(value is FOREIGN for value in adopted):
+            # 古い方の関数を外した 戻らない事を記録に残す（:meth:`_note_kept_state` と同じ文）
+            with field_lua_origin():
+                global_report.note_missing(FIELD_LUA_KEPT_STATE)
+        dropped[:] = [record for record in dropped if record.owner is not old]
+        self._field_runtime = fresh
+        return True
 
     def run(
         self,
@@ -572,7 +610,12 @@ class ScriptStage:
                     # 動かしかけた位置や積みかけた描画を後ろへ渡さず、前の状態のまま続ける
                     #: 控えの写しを元の表から引く覚え 止まって控えへ戻したときに使う
                     seens: list[Any] = []
-                    before = _snapshot(state, partial(self._copy_options, seens=seens))
+                    renewed = self._renew_field_lua(state, dropped)
+                    before = (
+                        _snapshot(state, partial(self._copy_options, seens=seens))
+                        if renewed
+                        else None
+                    )
                     if before is None:
                         # 控えが無いまま走らせると、止まったときに書きかけを戻せない 走らせずに
                         # 止まった欄と同じく扱う
