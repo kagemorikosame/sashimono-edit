@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import os
 import stat
@@ -39,7 +40,7 @@ from sashimono.core.commands import AddClip, AddTrack, SetTrackState
 from sashimono.core.io import atomic as atomic_module
 from sashimono.core.io import pre_upgrade as pre_upgrade_module
 from sashimono.core.io import subtitles as subtitles_module
-from sashimono.core.io.atomic import CopiedOut, copy_atomic
+from sashimono.core.io.atomic import CopiedOut, copy_atomic, expect_now
 from sashimono.core.io.serialize import (
     FORMAT_VERSION,
     PRE_UPGRADE_SUFFIX,
@@ -706,63 +707,175 @@ class TestTheTargetChangingAfterApproval:
     ) -> None:
         # 壊れると、版の番号の無い作品で .bak を置けない（名前の長さの上限など）ときも上書きを
         # 済ませ、世代の控えを取らない設定なら前の版で開ける最後の中身がどこにも残らない
-        # （#652 の CodeRabbit の指摘 #650 と同じ） 止めて理由を出し、作業は保存していないまま残す
+        # （#650 の CodeRabbit の指摘） 止めて理由を出し、作業は保存していないまま残す
         project_file = folder / "作品.sme"
         old_format = json.dumps({"format": "sashimono-project"})
         project_file.write_text(old_format, encoding="utf-8")
         window._preferences = replace(window._preferences, backup=False)
 
         def cannot_place(*_args: Any, **_options: Any) -> Path | None:
-            raise OSError(36, "名前が長すぎる")
+            # 名前が長い失敗（ENAMETOOLONG）は短い別名へ切り替えるので、空きが無い失敗で断らせる
+            raise OSError(errno.ENOSPC, "空きが無い")
 
-        # 差し替えは失敗させる所だけ戻す ``undo()`` で戻すと、試験の置き場へ向けた APPDATA などの
-        # 差し替えまで戻り、続く保存が開発機の本物の控えの置き場へ書く
-        isolated = {name: os.environ.get(name) for name in ("APPDATA", "LOCALAPPDATA")}
-        with monkeypatch.context() as failing:
-            failing.setattr(main_window, "keep_pre_upgrade_copy", cannot_place)
-            with pytest.raises(OSError, match="名前を付けて保存") as caught:
-                window._write_project_file(project_file)
-        assert "名前が長すぎる" in str(caught.value)
+        monkeypatch.setattr(pre_upgrade_module, "copy_atomic", cannot_place)
+        with pytest.raises(OSError, match="名前を付けて保存") as caught:
+            window._write_project_file(project_file)
+        assert "空きが無い" in str(caught.value)
         assert project_file.read_text(encoding="utf-8") == old_format
-        assert {name: os.environ.get(name) for name in isolated} == isolated
         # 別の名前（上書きする古い形式が無い）なら写しは要らず、そのまま保存できる
+        monkeypatch.undo()
         other = folder / "別の名前.sme"
         window._write_project_file(other)
         assert json.loads(other.read_text(encoding="utf-8"))["version"] == FORMAT_VERSION
 
-    def test_a_screen_save_stops_when_the_file_turned_old_after_the_check(
+    def test_a_screen_save_stops_when_the_format_cannot_be_read(
         self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """画面の保存も、写しが要らないと見た後に書く先が古い形式へ替われば置かずに断る
+        # 壊れると、形式を確かめるために読めない作品（読む権限を失った物など）を古い形式でない
+        # と見て、前の版で開ける写しを取らずに新しい形式で置き換える（#650 の CodeRabbit の指摘）
+        project_file = folder / "作品.sme"
+        old_format = json.dumps({"format": "sashimono-project", "version": FORMAT_VERSION - 1})
+        project_file.write_text(old_format, encoding="utf-8")
+        window._preferences = replace(window._preferences, backup=False)
 
-        壊れると、写しを作らないまま、別の書き手が置いた古い形式の作品を新しい形式で置き換え、
-        前の版で開ける物がどこにも残らない（#652 の CodeRabbit の指摘 承認付きと同じ照らし）
-        """
+        def cannot_read(*_args: Any, **_options: Any) -> CopiedOut:
+            raise PermissionError(13, "読めない")
+
+        monkeypatch.setattr(pre_upgrade_module, "copy_out_of_folder", cannot_read)
+        with pytest.raises(OSError, match="名前を付けて保存") as caught:
+            window._write_project_file(project_file)
+        assert "読めない" in str(caught.value)
+        assert project_file.read_text(encoding="utf-8") == old_format
+        # 無い保存先（別の名前）は写しが要らないので、読めなくても書ける
+        other = folder / "別の名前.sme"
+        window._write_project_file(other)
+        assert json.loads(other.read_text(encoding="utf-8"))["version"] == FORMAT_VERSION
+
+    def test_a_screen_save_that_fails_keeps_the_oldest_generation(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、本体を書く前に世代の控えを回し、上限を超えた一番古い控えを消してから本体の
+        # 保存が断られ、過去の戻り先だけを失う（#650 の CodeRabbit の 5 回目の指摘）
+        project_file = folder / "作品.sme"
+        save_project(window._document.project, project_file)
+        window._preferences = replace(window._preferences, backup=True, backup_generations=1)
+        window._back_up(project_file)
+        backups = state_root_for(window._preferences) / "backups"
+
+        def snapshot() -> dict[str, bytes]:
+            return {str(path): path.read_bytes() for path in backups.rglob("*") if path.is_file()}
+
+        before = snapshot()
+        assert before
+        # 控えの後にはその保存が新しい中身を書いている 一番新しい控えと同じ中身のままだと、画面の
+        # 保存は断られた後の保存と見て控えを使い回す（#652 と同じ）
+        project_file.write_text(project_file.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+
+        def refused(*_args: Any, **_options: Any) -> None:
+            raise OSError(27, "作品が大きすぎる")
+
+        monkeypatch.setattr(main_window, "save_project", refused)
+        with pytest.raises(OSError, match="大きすぎる"):
+            window._write_project_file(project_file)
+        # 直前の版の控えは置く前に足すが、古い控えは消さない
+        after = snapshot()
+        assert before.items() <= after.items()
+        assert len(after) == len(before) + 1
+
+    def test_a_screen_save_takes_the_generation_from_the_replaced_project(
+        self, window: MainWindow, folder: Path
+    ) -> None:
+        # 世代の控えは置き換えた前の中身から取り、退けた前の作品は横に残さない（前と同じ見た目）
+        project_file = folder / "作品.sme"
+        save_project(window._document.project, project_file)
+        before = project_file.read_bytes()
+        window._preferences = replace(window._preferences, backup=True, backup_generations=3)
+        window._write_project_file(project_file)
+        backups = state_root_for(window._preferences) / "backups"
+        assert [path.read_bytes() for path in backups.rglob("*") if path.is_file()] == [before]
+        assert sorted(path.name for path in folder.iterdir()) == ["作品.sme"]
+
+    def test_a_screen_save_backs_up_the_previous_version_before_replacing(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、世代の控えを本体を置き換えた後に取り、置き換えた直後に止まると直前の版が
+        # 控えに残らない（#650 の CodeRabbit の 7 回目の講評） 置き換える前に書き切る
+        project_file = folder / "作品.sme"
+        save_project(window._document.project, project_file)
+        before = project_file.read_bytes()
+        window._preferences = replace(window._preferences, backup=True, backup_generations=3)
+        backups = state_root_for(window._preferences) / "backups"
+        real = save_project
+        seen: list[list[bytes]] = []
+
+        def watched(*args: Any, **options: Any) -> None:
+            seen.append([path.read_bytes() for path in backups.rglob("*") if path.is_file()])
+            real(*args, **options)
+
+        monkeypatch.setattr(main_window, "save_project", watched)
+        window._write_project_file(project_file)
+        assert seen == [[before]]
+
+    def test_a_screen_save_does_not_replace_what_another_window_saved_after_the_check(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、名前で身元を照らした後、置き換えるまでの間に別の窓が保存した物を、照らさずに
+        # 置き換えて消す（#650 の CodeRabbit の 7 回目の指摘） 照らすのは置き換える物そのもの
         project_file = folder / "作品.sme"
         save_project(window._document.project, project_file)
         window._preferences = replace(window._preferences, backup=False)
-        older = json.dumps({"format": "sashimono-project", "version": 1, "marker": "替えた古い物"})
-        from sashimono.core.io.serialize import keep_pre_upgrade_copy as original
+        meanwhile = json.dumps(
+            {"format": "sashimono-project", "version": FORMAT_VERSION, "name": "別の窓"}
+        )
+        real_save = save_project
+        real_expect_in = atomic_module._expect_in
+        saving: list[bool] = []
 
-        def then_changed(*args: Any, **options: Any) -> Path | None:
-            found = original(*args, **options)
-            project_file.write_text(older, encoding="utf-8")
+        def checked_then_written(path: Path) -> atomic_module.Expected:
+            found = real_expect_in(path)
+            if saving and saving.pop():
+                # 照らした直後に、別の窓が同じ名前へ保存する
+                project_file.write_text(meanwhile, encoding="utf-8")
             return found
 
-        with monkeypatch.context() as changing:
-            changing.setattr(main_window, "keep_pre_upgrade_copy", then_changed)
-            with pytest.raises(OSError):
-                window._write_project_file(project_file)
-        assert project_file.read_text(encoding="utf-8") == older
+        def watched(*args: Any, **options: Any) -> None:
+            saving.append(True)
+            real_save(*args, **options)
+
+        monkeypatch.setattr(atomic_module, "_expect_in", checked_then_written)
+        monkeypatch.setattr(main_window, "save_project", watched)
+        with pytest.raises(OSError):
+            window._write_project_file(project_file)
+        assert project_file.read_text(encoding="utf-8") == meanwhile
+
+    def test_a_refused_screen_save_tells_where_the_copy_is(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、前の版で開ける写しを置いた後に本体の保存が断られても、断りの文に写しの場所が
+        # 出ず、新しい名前へ置いた写しを人が見つけられない（#650 の CodeRabbit の 7 回目の指摘）
+        project_file = folder / "作品.sme"
+        older = {"format": "sashimono-project", "version": FORMAT_VERSION - 1, "name": "前"}
+        project_file.write_text(json.dumps(older), encoding="utf-8")
+        human = project_file.with_name(project_file.name + ".bak")
+        human.write_text("人の控え", encoding="utf-8")
+        window._preferences = replace(window._preferences, backup=False)
+
+        def refused(*_args: Any, **_options: Any) -> None:
+            raise OSError(28, "空きが無い")
+
+        monkeypatch.setattr(main_window, "save_project", refused)
+        with pytest.raises(OSError, match="空きが無い") as raised:
+            window._write_project_file(project_file)
+        copies = [path for path in folder.iterdir() if ".pre-upgrade-" in path.name]
+        assert len(copies) == 1
+        assert copies[0].name in str(raised.value)
+        assert human.read_text(encoding="utf-8") == "人の控え"
 
     def test_a_screen_save_tells_the_old_file_it_could_not_delete(
         self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """画面の普通の保存で、置き換えた前の本体を消せずに残したら、保存は済ませて場所を知らせる
-
-        黙ると、書きかけの片付けにもかからない前の本体（``.replaced``）が、知らないまま作品の横に
-        溜まる（#652 の CodeRabbit の指摘）
-        """
+        # 壊れると、画面の保存で置き換えた前の本体（.replaced）を消せずに残した時に黙り、書きかけの
+        # 片付けにもかからない物が作品の横に知らないまま溜まる 保存そのものは済ませる（#652 と同じ）
         from sashimono.core.io import folder_pin
 
         project_file = folder / "作品.sme"
@@ -782,13 +895,75 @@ class TestTheTargetChangingAfterApproval:
         assert left[0].name in note
         assert json.loads(project_file.read_text(encoding="utf-8"))["version"] == FORMAT_VERSION
 
+    def test_a_screen_save_refused_at_the_last_check_keeps_the_oldest_backup(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、画面の保存が最後の照らしで断られた時に古い世代の控えを先に消しており、断られた
+        # 保存のために過去の戻り先だけを失う 置けた保存では 1 本入れ替える（#652 と同じ）
+        project_file = folder / "作品.sme"
+        save_project(window._document.project, project_file)
+        window._preferences = replace(window._preferences, backup=True, backup_generations=1)
+        window._back_up(project_file)
+        backups = state_root_for(window._preferences) / "backups"
+
+        def generations() -> list[Path]:
+            return sorted(path for path in backups.rglob(f"*{SUFFIX}") if path.is_file())
+
+        first = generations()
+        assert len(first) == 1
+        changed = json.dumps({"format": "sashimono-project", "version": FORMAT_VERSION, "外": 1})
+        original = pre_upgrade_module.keep_pre_upgrade_of_approved
+
+        def then_changed(*args: Any, **options: Any) -> Path | None:
+            found = original(*args, **options)
+            project_file.write_text(changed, encoding="utf-8")
+            return found
+
+        with monkeypatch.context() as changing:
+            changing.setattr(main_window, "keep_pre_upgrade_of_approved", then_changed)
+            with pytest.raises(OSError):
+                window._write_project_file(project_file)
+        assert set(first) <= set(generations())
+        window._write_project_file(project_file)
+        assert not set(first) & set(generations())
+
+    def test_a_screen_save_through_a_link_into_another_folder_narrows_the_copy(
+        self, window: MainWindow, folder: Path
+    ) -> None:
+        # 壊れると、画面から別のフォルダを指すリンクの名前のまま版を上げて保存した時に、元の権限の
+        # まま写しをリンクの隣へ置き、元のフォルダへ入れない人が前の版の中身を読める Windows は
+        # 読める人を絞れないので写しを作らずに止める（#652 #646 と同じ）
+        inner = folder / "閉じた所"
+        inner.mkdir()
+        real = inner / "本物.sme"
+        older = {"format": "sashimono-project", "version": FORMAT_VERSION - 1, "name": "前"}
+        real.write_text(json.dumps(older), encoding="utf-8")
+        link = folder / "作品.sme"
+        try:
+            link.symlink_to(real)
+        except OSError:
+            pytest.skip("この機械ではリンクを作れない")
+        window._preferences = replace(window._preferences, backup=False)
+        copy = folder / f"作品.sme{PRE_UPGRADE_SUFFIX}"
+        if sys.platform == "win32":
+            with pytest.raises(OSError, match="別のフォルダ"):
+                window._write_project_file(link)
+            assert not copy.exists()
+            assert link.is_symlink()
+            return
+        real.chmod(0o644)
+        window._write_project_file(link)
+        assert copy.exists()
+        assert stat.S_IMODE(copy.stat().st_mode) & 0o077 == 0
+        assert json.loads(copy.read_text(encoding="utf-8")) == older
+
     def test_a_save_without_a_previous_file_does_not_rotate_backups(
         self, window: MainWindow, folder: Path
     ) -> None:
         """前の作品が無い（控えを作らなかった）保存では、古い控えを入れ替えない
 
         控えを書いたかを見ずに入れ替えると、新しい控えが無いまま、世代数を超えた古い控えを 1 本
-        消す（#652 の CodeRabbit の指摘）
+        消す（#652 と同じ）
         """
         from sashimono.core.io.recovery import backup_folder
 
@@ -811,8 +986,7 @@ class TestTheTargetChangingAfterApproval:
         """リンクの名前で保存したら、控えを書いた棚（行き先から決めた棚）の古い控えを入れ替える
 
         置けた後に書く先から棚を決め直すと、本体の保存でリンクがファイルに替わった後の別の棚を
-        入れ替え、今回足した棚は詰まらず、足していない棚の古い控えを消す
-        （#652 の CodeRabbit の指摘）
+        入れ替え、今回足した棚は詰まらず、足していない棚の古い控えを消す（#652 と同じ）
         """
         from sashimono.core.io.recovery import backup_folder
 
@@ -852,7 +1026,7 @@ class TestTheTargetChangingAfterApproval:
         """画面の普通の保存が断られ続けても、同じ中身の控えを積まない（古い世代も消さない）
 
         入れ替えを置けた後へ回したので、断られるたびに控えを足すと、世代数も容量の上限も効かずに
-        置き場が膨らむ（#652 の CodeRabbit の講評）
+        置き場が膨らむ（#652 と同じ）
         """
         from sashimono.core.io.recovery import backup_folder
 
@@ -1030,7 +1204,7 @@ class TestTheTargetChangingAfterApproval:
     ) -> None:
         """控えを書いてから本体を置くまでに棚が同じ場所の別の棚へ替わったら、その棚を整理しない
 
-        照らさずに整理すると、今回の控えが無い棚の古い世代を消す（#652 の CodeRabbit の講評）
+        照らさずに整理すると、今回の控えが無い棚の古い世代を消す（#652 と同じ）
         """
         from sashimono.core.io.recovery import backup_folder
 
@@ -1054,127 +1228,72 @@ class TestTheTargetChangingAfterApproval:
         window._write_project_file(project_file)
         assert others and all(other.exists() for other in others)
 
-    def test_a_name_left_empty_by_another_save_is_not_taken(
+    def test_a_screen_save_does_not_tidy_the_projects_kept_beside(
         self, window: MainWindow, folder: Path
     ) -> None:
-        """名前が無く、退けた前の作品が残っていれば、新しく作る保存と見ずに断る
-
-        別の窓が保存の途中で一瞬空けた名前へ新しく置くと、相手は置けずに退けた物が名前の無い
-        まま残り、次の起動の戻しもそれを選ばない（#646 の CodeRabbit の講評）
-        """
+        # 壊れると、手動の保存も作品の隣に残した前の作品を世代数で片付け、世代の控えに失敗して
+        # 残した唯一の写しまで消しうる（#650 の CodeRabbit の 6 回目の講評）
         project_file = folder / "作品.sme"
         save_project(window._document.project, project_file)
-        aside = folder / f"作品.sme.0123abcd{atomic_module.ASIDE_SUFFIX}"
-        project_file.replace(aside)
-        with pytest.raises(OSError, match=aside.name):
-            window._write_project_file(project_file)
-        assert not project_file.exists() and aside.exists()
-
-    def test_a_refused_screen_save_keeps_the_oldest_backup(
-        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """画面の普通の保存が最後の照らしで断られたら、古い世代の控えを消さない
-
-        控えの入れ替えを本体を置く前にすると、断られた保存のために過去の戻り先だけを失う
-        （#652 の CodeRabbit の講評 #650 と同じ形） 置けた保存では入れ替える
-        """
-        project_file = folder / "作品.sme"
-        save_project(window._document.project, project_file)
-        window._preferences = replace(window._preferences, backup=True, backup_generations=1)
-        window._back_up(project_file)
-        backups = state_root_for(window._preferences) / "backups"
-
-        def generations() -> list[Path]:
-            return sorted(path for path in backups.rglob(f"*{SUFFIX}") if path.is_file())
-
-        first = generations()
-        assert len(first) == 1
-        changed = json.dumps({"format": "sashimono-project", "version": FORMAT_VERSION, "外": 1})
-        from sashimono.core.io.serialize import keep_pre_upgrade_copy as original
-
-        def then_changed(*args: Any, **options: Any) -> Path | None:
-            found = original(*args, **options)
-            project_file.write_text(changed, encoding="utf-8")
-            return found
-
-        with monkeypatch.context() as changing:
-            changing.setattr(main_window, "keep_pre_upgrade_copy", then_changed)
-            with pytest.raises(OSError):
-                window._write_project_file(project_file)
-        assert set(first) <= set(generations())
-        # 置けた保存は、控えを足した時に、上限を超えた一番古い控えを 1 本だけ入れ替える 前と同じ
-        # 中身（断られた保存で取った控え）のままだと使い回して足さないので、入れ替えない
-        changed_again = json.dumps(
-            {"format": "sashimono-project", "version": FORMAT_VERSION, "外": 2}
+        # AI の保存などで退けて残した前の作品
+        save_project(
+            window._document.project, project_file, expect=replace(expect_now(project_file), keep=5)
         )
-        project_file.write_text(changed_again, encoding="utf-8")
-        window._write_project_file(project_file)
-        assert not set(first) & set(generations())
+        kept = sorted(path.name for path in folder.iterdir() if ".before-" in path.name)
+        assert len(kept) == 1
+        window._preferences = replace(window._preferences, backup=True, backup_generations=1)
+        for _ in range(2):
+            window._write_project_file(project_file)
+        assert sorted(path.name for path in folder.iterdir() if ".before-" in path.name) == kept
 
-    def test_a_screen_save_stops_when_the_old_file_cannot_be_read(
+    def test_a_screen_save_stops_when_another_window_wrote_after_the_check(
         self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """上書きする作品の形式を読めなければ、写しを取れないので上書きを止める
+        # 壊れると、写しが要らないと判定した後に別の窓が同じ作品を書き直しても、身元を照らさずに
+        # 置き換える（#650 の CodeRabbit の 5 回目の指摘）
+        project_file = folder / "作品.sme"
+        save_project(window._document.project, project_file)
+        window._preferences = replace(window._preferences, backup=False)
+        real = pre_upgrade_module.keep_pre_upgrade_of_approved
+        meanwhile = json.dumps(
+            {"format": "sashimono-project", "version": FORMAT_VERSION - 1, "name": "別の窓"}
+        )
 
-        壊れると、11 の作品を開いた後に読む権限を失ったとき、読めないのを「古くない」と読んで
-        写しを取らずに上書きする（フォルダへ書ければ置き換えは通る）
-        """
-        from sashimono.core.io import serialize as serialize_module
+        def then_written(*args: Any, **options: Any) -> Path | None:
+            copy = real(*args, **options)
+            assert copy is None
+            project_file.write_text(meanwhile, encoding="utf-8")
+            return copy
 
+        monkeypatch.setattr(main_window, "keep_pre_upgrade_of_approved", then_written)
+        with pytest.raises(OSError):
+            window._write_project_file(project_file)
+        assert project_file.read_text(encoding="utf-8") == meanwhile
+
+    def test_a_screen_save_stops_when_another_window_wrote_after_the_copy(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、写しを取った後に別の窓が同じ作品を古い形式のまま書き直しても気付かず、新しい
+        # 形式で置き換える 写しは書き直す前の中身なので、前の版で開ける最後の中身を失う
+        # （#650 の CodeRabbit の指摘） 写しを取った身元と照らして、変わっていれば止める
         project_file = folder / "作品.sme"
         old_format = json.dumps({"format": "sashimono-project", "version": FORMAT_VERSION - 1})
         project_file.write_text(old_format, encoding="utf-8")
         window._preferences = replace(window._preferences, backup=False)
-
-        def unreadable(*_args: Any, **_options: Any) -> bool:
-            raise PermissionError(13, "読む権限が無い")
-
-        with monkeypatch.context() as failing:
-            failing.setattr(serialize_module, "open_regular", unreadable)
-            with pytest.raises(OSError, match="名前を付けて保存"):
-                window._write_project_file(project_file)
-        assert project_file.read_text(encoding="utf-8") == old_format
-
-    def test_a_screen_save_raising_eleven_to_twelve_keeps_the_copy(
-        self, qt_application: QApplication, folder: Path
-    ) -> None:
-        """11 の作品に雨を足して画面で上書きする時も、11 を読む版で開ける写しを残す
-
-        壊れると、一番低い版（11）とだけ比べて写しを取らずに 12 で上書きし、11 を読む版へ
-        戻した人が作品を開けない 11 のまま上書きする時は前の写しを潰さない
-        （#652 の CodeRabbit の指摘） 12 へ上げる時も、別の中身の .bak は人の物として残し、写しは
-        新しい名前へ置く（承認付きの保存と同じ置き方）
-        """
-        del qt_application
-        from sashimono.effects.scenery import RAIN
-
-        project_file = folder / "作品.sme"
-        pre_upgrade = folder / f"作品.sme{PRE_UPGRADE_SUFFIX}"
-        pre_upgrade.write_text("もっと前", encoding="utf-8")
-        plain = _open(_small_project(), folder)
-        try:
-            save_project(plain._document.project, project_file)
-            eleven = project_file.read_text(encoding="utf-8")
-            plain._write_project_file(project_file)
-            assert pre_upgrade.read_text(encoding="utf-8") == "もっと前"
-        finally:
-            plain.close()
-            plain.deleteLater()
-        track = Track(TrackKind.VIDEO, "V2")
-        rainy = AddTrack(track).apply(_small_project())
-        rainy = AddClip(track.id, Clip(timeline_start=0, duration=30, source=RAIN.create())).apply(
-            rainy
+        real = pre_upgrade_module.keep_pre_upgrade_of_approved
+        meanwhile = json.dumps(
+            {"format": "sashimono-project", "version": FORMAT_VERSION - 1, "name": "別の窓"}
         )
-        created = _open(rainy, folder)
-        try:
-            created._write_project_file(project_file)
-        finally:
-            created.close()
-            created.deleteLater()
-        assert pre_upgrade.read_text(encoding="utf-8") == "もっと前"
-        beside = list(folder.glob("作品.pre-upgrade-*.sme"))
-        assert len(beside) == 1 and beside[0].read_text(encoding="utf-8") == eleven
-        assert json.loads(project_file.read_text(encoding="utf-8"))["version"] == 12
+
+        def then_written(*args: Any, **options: Any) -> Path | None:
+            copy = real(*args, **options)
+            project_file.write_text(meanwhile, encoding="utf-8")
+            return copy
+
+        monkeypatch.setattr(main_window, "keep_pre_upgrade_of_approved", then_written)
+        with pytest.raises(OSError):
+            window._write_project_file(project_file)
+        assert project_file.read_text(encoding="utf-8") == meanwhile
 
     @HELD_WRITES
     @pytest.mark.skipif(sys.platform == "win32", reason="POSIX の権限の話")

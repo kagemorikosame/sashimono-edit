@@ -3728,6 +3728,45 @@
   "asks": false,
   "asks_first": false,
   "consent": false,
+  "description": "カメラ制御を置く 手前の対象レイヤー数ぶんのトラックの物を 1 枚ずつ板にして 3D に置き、カメラから撮った絵にまとめる 板の位置・奥行き・回転は各クリップの変形の pos_x・pos_y・pos_z・rotation・rotation_x・rotation_y、カメラの位置・目標・傾き・視野角はこのクリップの欄（値は set_param で変える） 置いた物が選ばれる",
+  "edits": false,
+  "frames_elsewhere": false,
+  "hidden": [],
+  "irreversible": false,
+  "labels": false,
+  "name": "add_camera_control",
+  "name_keys": [],
+  "preview": null,
+  "safety": "undoable",
+  "schema": {
+   "additionalProperties": false,
+   "properties": {
+    "at_frame": {
+     "description": "置く位置 省略すると再生ヘッド",
+     "type": "integer"
+    },
+    "duration": {
+     "description": "長さ（フレーム、既定 150）",
+     "type": "integer"
+    },
+    "track_id": {
+     "description": "置きたいトラック（右クリックした所） 塞がっていればいつもの決まりで選ぶ",
+     "type": "string"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "sends": [
+   "project"
+  ],
+  "writes": true
+ },
+ {
+  "approved": false,
+  "asks": false,
+  "asks_first": false,
+  "consent": false,
   "description": "風景の生成物を置く 雪・雨・雲・水面・フレア・レンズフレア・走査線のどれか（値は set_param で変える） 置いた物が選ばれる",
   "edits": false,
   "frames_elsewhere": false,

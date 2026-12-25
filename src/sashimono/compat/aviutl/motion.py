@@ -1065,7 +1065,7 @@ def _spun(
       進み具合に掛けた物で、中間点ごとに頭から回り直す（値は始めの 2 つだけを使う）
     - 組の 0 番目（X など）は ``e + (s - e)cosθ - d sinθ``、1 番目（Y など）は
       ``e + d sinθ + (s - e)cosθ`` ``d`` は相手の行も 回転 ならその ``s - e``、そうでなければ自分の
-      ``s - e`` 組でない項目（拡大率 など）は 0 番目と同じ 組の 2 番目（Z など）は始めの値のまま
+      ``s - e`` 組でない項目（拡大率 など）は 0 番目と同じ 組の 2 番目（Z など）は 0
     """
     degrees = _spin_degrees(motion, points)
     if degrees is None:
@@ -1088,10 +1088,12 @@ def _spun(
         log.note_missing(f"AviUtl の回る動きの値が大きすぎる（先頭の値で止めた）: {label}")
         return None
     if group is not None and axis >= 2:
-        # 組の 3 番目は回らない（Z軸回転 を 0 から 90 へ 回転 にしても 0 のままだった m6rt06）
+        # 組の 3 番目は回らず 0 になる（Z軸回転 を 0 から 90 へ 回転 にしても 0 のままだった
+        # m6rt06 始めの値が 0 でない物も 0 だった カメラ制御の Z -1024 から -500・標準描画の
+        # Z 200 から 500 と -300 から 200 #592 の probe10 probe11）
         # 回るときの点の数で枠を確かめると、2 点しか出さない軸のせいでほかの動きまで止まる
         # ので、枠を見る前に返す（PR #647 の CodeRabbit の指摘）
-        return [(0, start), (points[-1] - points[0], start)]
+        return [(0, 0.0), (points[-1] - points[0], 0.0)]
     if not _fits((left, right, degrees) for left, right in itertools.pairwise(points)):
         # 値を出す前に断る（:func:`_fits`）
         _too_many(log, label)

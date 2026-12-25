@@ -36,7 +36,7 @@ from sashimono.core.model import (
     TrackKind,
 )
 from sashimono.core.model.fitting import fitted_value
-from sashimono.effects.sources import SHAPE, TEXT, TRANSITION
+from sashimono.effects.sources import CAMERA, SHAPE, TEXT, TRANSITION
 
 
 def _text(duration: int = 60, **params: object) -> Clip:
@@ -116,6 +116,42 @@ class TestFormat:
 
 
 class TestApply:
+    def test_the_depth_stays_unless_the_position_is_applied(self) -> None:
+        # 描画の欄は Z（0）も持つ 位置と同じく守らないと、Z 300 に置いた絵へ見た目だけ当てたのに
+        # Z が 0 へ戻り、奥へ置いた物が手前へ出てくる 位置も当てるなら保存した Z を当てる
+        saved = Preset.capture("見た目", _text(size=90))
+        deep = replace(
+            _text(),
+            effects=tuple(
+                e.with_param("pos_z", AnimatedValue(300.0))
+                if e.kind == TRANSFORM_EFFECT_KIND
+                else e
+                for e in _text().effects
+            ),
+        )
+
+        def depth(clip: Clip) -> object:
+            placed = next(e for e in clip.effects if e.kind == TRANSFORM_EFFECT_KIND)
+            return placed.params["pos_z"]
+
+        assert depth(_applied(deep, saved)) == AnimatedValue(300.0)
+        moved = _applied(deep, saved, options=PresetOptions(with_position=True))
+        assert depth(moved) == AnimatedValue(0.0)
+
+    def test_the_camera_depth_stays_unless_the_position_is_applied(self) -> None:
+        # カメラ制御の中身の Z も位置 守らないと、置いたカメラの距離が保存した物へ戻る
+        saved = Preset.capture(
+            "カメラ", Clip(timeline_start=0, duration=30, source=CAMERA.create())
+        )
+        target = Clip(
+            timeline_start=0,
+            duration=30,
+            source=CAMERA.create(pos_z=AnimatedValue(-3000.0)),
+        )
+        after = _applied(target, saved)
+        assert after.source is not None
+        assert after.source.params["pos_z"] == AnimatedValue(-3000.0)
+
     def test_a_different_kind_of_source_is_left_alone(self) -> None:
         # テキストを図形に変えるのは置き直し（エイリアス）で、見た目を当てる操作ではない
         shape = Preset.capture("四角", Clip(timeline_start=0, duration=30, source=SHAPE.create()))

@@ -269,6 +269,12 @@ class TestDrawingGroups:
         depth = self._drawn("Z=0,300,回転,0|360", "Z")
         assert all(float(depth.at(frame)) == 0.0 for frame in range(60))
 
+    def test_spin_puts_the_depth_at_zero(self) -> None:
+        # 始めの値が 0 でなくても 0 になる（Z 200 から 500 と -300 から 200 #592 の probe11）
+        # 始めの値のまま残すと、奥や手前に置いたままの大きさで出る
+        depth = self._drawn("Z=200,500,回転,0|360", "Z")
+        assert all(float(depth.at(frame)) == 0.0 for frame in range(60))
+
     def test_a_turned_position_moves_the_depth_too(self) -> None:
         # X Y Z が (回転) なら Z も角度の組から戻した値で動く AviUtl2 は絵の大きさが
         # 1.21 倍（Z -180）から 0.86 倍（Z 167）まで変わった（m7lr01）
@@ -558,12 +564,15 @@ class TestSpinFilterAxes:
 class TestObjectBaking:
     """焼く点の枠は、オブジェクトを丸ごと焼いてみて実際に残る点で決める（PR #647 のレビュー）"""
 
-    def test_an_axis_that_is_not_drawn_is_not_counted(self) -> None:
-        # 描画設定は Z を出力しない 角度に使うだけの Z を数えると、枠に入る X が止まる
+    @pytest.mark.parametrize(("room", "kept"), [(119, False), (120, True)])
+    def test_the_drawn_depth_is_counted_with_its_partner(self, room: int, kept: bool) -> None:
+        # Z は奥行きとして描く（#592） X の角度に使う相手であり、自分の出力でもあるので、
+        # 出力の点として数える 数えずに採ると、枠を越えて Z の 60 点が残る
         body = _object("X=0,100,回転,0|360\nY=0\nZ=0,60,直線移動(回転),0")
-        item, _, tally = _in_budget(60, body)
-        assert len(_param(item, "pos_x").keyframes) == 60
-        assert tally.stopped == 0
+        item, _, tally = _in_budget(room, body)
+        counts = [len(_param(item, name).keyframes) for name in ("pos_x", "pos_z")]
+        assert counts == ([60, 60] if kept else [0, 0])
+        assert tally.stopped == (0 if kept else 2)
 
     def test_the_frames_actually_used_are_counted(self) -> None:
         # 値が 2 つの行は区切りの両端だけを使う 区切りを全部数えると、枠に入る動きが止まる
@@ -603,6 +612,7 @@ class TestObjectBaking:
     def test_a_partner_is_worked_out_once_per_object(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # X と Y の両方が (回転) なら同じ Z を読む 読むたびに作り直すと時間が行の数だけ増え、
         # 読み込みの終わりまで取っておくと、オブジェクトの数だけ相手の点がたまる
+        # Z は奥行きとして自分でも出力する（#592）ので、1 つのオブジェクトで相手と出力の 2 回
         from sashimono.compat.aviutl import motion
 
         made: list[str] = []
@@ -618,7 +628,7 @@ class TestObjectBaking:
         with bake_budget():
             for _ in range(2):
                 map_object(parse_exo(body).objects[0], RATE, report=report)
-        assert made == ["z", "z"]
+        assert made == ["z", "z"] * 2
 
     def test_trials_have_their_own_limit(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # 相手の点と捨てる試しの点は出力の枠に数えないが、上限が無いと何度でも作れる
@@ -629,7 +639,9 @@ class TestObjectBaking:
         body = _object("X=0,60,直線移動(回転),0\nZ=0,30,反復移動,0|15")
         item, _, tally = _in_budget(None, body)
         assert not _param(item, "pos_x").is_animated
-        assert tally.stopped == 1
+        # 奥行きとして描く Z（#592）も同じオブジェクトの焼く行なので、一緒に止まる
+        assert not _param(item, "pos_z").is_animated
+        assert tally.stopped == 2
 
     def test_a_random_partner_uses_the_same_seed_as_its_output(
         self, monkeypatch: pytest.MonkeyPatch

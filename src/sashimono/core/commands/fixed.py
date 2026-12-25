@@ -16,7 +16,14 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from sashimono.core.model import FILTER_KIND, AnimatedValue, Clip, Effect, ParamValue
+from sashimono.core.model import (
+    CAMERA_KIND,
+    FILTER_KIND,
+    AnimatedValue,
+    Clip,
+    Effect,
+    ParamValue,
+)
 
 __all__ = [
     "FADE_EFFECT_KIND",
@@ -72,6 +79,9 @@ _DEFAULTS: dict[str, tuple[tuple[str, float | bool | str], ...]] = {
         ("rotation_y", 0.0),
         ("anchor_x", 0.0),
         ("anchor_y", 0.0),
+        ("pos_z", 0.0),
+        ("anchor_z", 0.0),
+        ("manner", "native"),
         ("pivot_h", "screen"),
         ("pivot_v", "screen"),
         ("move_to_pivot", False),
@@ -142,10 +152,11 @@ def takes_picture_items(clip: Clip) -> bool:
 
     フィルタは自分の絵を持たず下の絵へ掛けるだけで、場面切り替えは前と後の場面を
     自分で動かす どちらも置く位置を持たないので、欄を付けると効かない欄が並ぶ
+    カメラ制御も置く位置を持たない（受け持つ物の位置はそれぞれの配置の欄で決まる）
     """
     if clip.source is None:
         return True
-    return clip.source.kind not in (FILTER_KIND, "transition")
+    return clip.source.kind not in (FILTER_KIND, "transition", CAMERA_KIND)
 
 
 def with_fixed_items(clip: Clip, *, picture: bool = False, sound: bool = False) -> Clip:

@@ -617,6 +617,10 @@ class Preferences:
     #: 既定は入 数を打つより早く、枠が無いと絵がどこまであるのか分からない 枠が絵の
     #: 確認の邪魔になる人は切れるようにする
     preview_handles: bool = True
+    #: 選んだカメラ制御を、プレビューの上のドラッグで目標の周りへ回す・寄せる（#592）
+    #: 既定は切 入れている間は、カメラ制御を選ぶとプレビューを押しても別のクリップを
+    #: 選べなくなるので、知らない人が戸惑わない側にする
+    camera_handles: bool = False
     #: プレビューで、画面の中の何も描いていない所に敷く地（#456） 既定は黒（書き出しと同じ）
     #: 黒い映像と見分けたい人は市松・暗い地・明るい地にする 書き出しとスナップショットは
     #: どれを選んでも黒 既定を変えると今までの見え方と書き出しの見え方が食い違うので、黒のまま
@@ -1491,6 +1495,7 @@ class PreferenceStore:
             match_video=_choice(data.get("match_video"), MATCH_MODES, plain.match_video),
             dock_tabs=_choice(data.get("dock_tabs"), DOCK_TAB_POSITIONS, plain.dock_tabs),
             preview_handles=_flag(data.get("preview_handles"), plain.preview_handles),
+            camera_handles=_flag(data.get("camera_handles"), plain.camera_handles),
             preview_fill=_choice(data.get("preview_fill"), FILL_MODES, plain.preview_fill),
             preview_margin=_choice(data.get("preview_margin"), MARGIN_MODES, plain.preview_margin),
             keyframe_drag=_choice(

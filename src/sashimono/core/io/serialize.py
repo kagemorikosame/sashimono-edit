@@ -34,6 +34,7 @@ from sashimono.core.io.atomic import (
 from sashimono.core.io.bounded import read_bounded
 from sashimono.core.io.folder_pin import is_pinned
 from sashimono.core.model import (
+    CAMERA_KIND,
     AnimatedValue,
     AudioStreamInfo,
     Blending,
@@ -201,6 +202,9 @@ FORMAT_VERSION = 11
 #: **使った作品だけ** 12 で書く 使わない作品まで 12 にすると、11 を読む版で同じ絵になる作品まで
 #: 開けなくなる（プリセットの版と同じ考え） 11 までのファイルは何も直さずに読める
 #: 0.2.10 のほかの物（カメラ制御 #592・単色化の効き方 #593）も同じ 12 の段に入れる
+#: カメラ制御は生成物の種類（:data:`NEWER_KINDS`）、変形の奥行き（Z・中心 Z）と傾ける順の
+#: 効き方（``manner`` 同じく #592）は既定の外の値を使う時だけ（:func:`_uses_depth`）12 で書く
+#: 11 までの本体はこの欄を知らずに奥行きを無視して描く
 NEWEST_FORMAT_VERSION = 12
 
 #: 版 12 で足した生成物とエフェクトの種類（#595） 11 を読む本体は知らずに描かない
@@ -214,6 +218,8 @@ NEWER_KINDS: frozenset[str] = frozenset(
         "lens_flare",
         "scanlines",
         "vignette",
+        # カメラ制御（#592） 11 を読む本体はカメラを知らず、受け持つ物を平らに並べて描く
+        CAMERA_KIND,
     }
 )
 #: 版 12 で足した欄と、11 を読む本体と同じ絵になる値 エフェクトの種類ごと
@@ -1173,6 +1179,159 @@ def _json_number(raw: object) -> list[float]:
     return []
 
 
+#: 版 12 で描くようになった変形の欄（#592） 0 でなければ 11 までの本体と違う絵になる
+_DEPTH_PARAMS = ("pos_z", "anchor_z")
+
+
+def _nonzero(value: ParamValue | None) -> bool:
+    """数の欄が 0 でない値を持つか キーフレームがあれば静止の値は使われないので見ない
+
+    素の値は描く側（:meth:`~sashimono.effects.spec.TrackSpec.coerce`）と同じく数へ直して見る
+    真偽は 1 と 0 で、真偽を外すと ``pos_z: true``（描く側は Z = 1）を 11 の版で書き、11 までの
+    本体で奥行きの無い絵になる（#650 の CodeRabbit） float に収まらない整数は描く側が既定（0）
+    へ戻すので数えない
+    """
+    if isinstance(value, AnimatedValue):
+        if value.keyframes:
+            return any(keyframe.value != 0.0 for keyframe in value.keyframes)
+        return value.static != 0.0
+    if not isinstance(value, bool | int | float):
+        return False
+    try:
+        return float(value) != 0.0
+    except OverflowError:
+        return False
+
+
+def _uses_depth(params: dict[str, Any]) -> bool:
+    """書いた変形の欄（``params``）が、版 12 で描くようになった欄（:data:`_DEPTH_PARAMS` と傾ける
+    順）を既定の外で使うか（#592） 書いた辞書から :func:`written_version` が呼ぶ
+
+    切った効果も数える 11 までの本体で開いて入れ直すと、奥行きを無視した絵になる
+    傾ける順（``manner``）は X 軸と Y 軸の両方で**同時に**傾けるときだけ絵を変えるので、
+    そのときだけ数える AviUtl2 から読んだ物はどれも ``aviutl`` を持ち、傾けない物まで 12 に
+    すると、11 を読む版で同じ絵になる作品まで開けなくなる 両方の欄がどこかで 0 でないだけで
+    数えると、X で傾けてから戻し、その後に Y で傾ける動き（どの時刻も 1 軸だけ）まで 12 になる
+    """
+    # 書いた値を読む時と同じ形（キーフレームの曲線・瞬間移動）へ戻してから見る 書いた辞書の
+    # 数だけで見ると、瞬間移動で 1 軸ずつ傾ける動きまで 2 軸で傾くと数える 読めない値は
+    # 読む所が断るので、ここでは数えない
+    values: dict[str, ParamValue] = {}
+    for name in (*_DEPTH_PARAMS, "rotation_x", "rotation_y"):
+        if name in params:
+            try:
+                values[name] = _param_from_json(params[name])
+            except ProjectFileError:
+                continue
+    if any(_nonzero(values.get(name)) for name in _DEPTH_PARAMS):
+        return True
+    manner = params.get("manner")
+    return (
+        isinstance(manner, str)
+        and manner != "native"
+        and _both_nonzero(values.get("rotation_x"), values.get("rotation_y"))
+    )
+
+
+def _both_nonzero(first: ParamValue | None, second: ParamValue | None) -> bool:
+    """2 つの数の欄が同じ時刻に両方 0 でないことがあるか
+
+    両方のキーフレームの位置で区切り、区切りの点と、点の間（どちらの欄も 1 つの区間の中）を
+    1 つずつ見る 点の間の値は区間の両端の値から決まる 間で 0 を横切る曲線は 0 でないと見る
+    （横切る 1 点だけ 1 軸になっても、その前後は 2 軸なので数えて困らない）
+    区切りは前から 1 度だけなめ、各軸の今いる区間も一緒に進める 区切りごとに値を先頭から
+    引くと、キーの多い作品で保存と自動退避のたびに 2 乗の時間が掛かる
+    """
+    if not (_nonzero(first) and _nonzero(second)):
+        return False
+    frames = sorted(
+        {
+            keyframe.frame
+            for value in (first, second)
+            if isinstance(value, AnimatedValue)
+            for keyframe in value.keyframes
+        }
+    )
+    if not frames:
+        return True
+    one, other = _Axis(first), _Axis(second)
+    for index, frame in enumerate(frames):
+        one.reach(frame)
+        other.reach(frame)
+        if one.at(frame) != 0.0 and other.at(frame) != 0.0:
+            return True
+        if index + 1 < len(frames):
+            following = frames[index + 1]
+            if one.between(frame, following) and other.between(frame, following):
+                return True
+    return False
+
+
+class _Axis:
+    """:func:`_both_nonzero` が区切りを前から進めながら見る 1 つの欄
+
+    ``reach`` で今の区切りを含む区間（左のキー）まで進める 戻らないので、区切りは小さい順に渡す
+    """
+
+    def __init__(self, value: ParamValue | None) -> None:
+        self._value = value
+        self._keys = value.keyframes if isinstance(value, AnimatedValue) else ()
+        self._left = 0
+
+    def reach(self, frame: int) -> None:
+        keys = self._keys
+        while self._left + 1 < len(keys) and keys[self._left + 1].frame <= frame:
+            self._left += 1
+
+    def at(self, frame: int) -> float:
+        """区切り ``frame`` での値（:meth:`AnimatedValue.at` と同じ値）"""
+        keys = self._keys
+        if not keys:
+            return _value_at(self._value, frame)
+        if frame <= keys[0].frame:
+            return keys[0].value
+        if frame >= keys[-1].frame:
+            return keys[-1].value
+        # 挟む 2 つだけの値にして引く 先頭から区間を探し直さない
+        pair = AnimatedValue(0.0, (keys[self._left], keys[self._left + 1]))
+        return pair.at(frame)
+
+    def between(self, start: int, end: int) -> bool:
+        """``start`` と ``end`` の間（両端を除く 間にキーは無い）で 0 でない値を取りうるか
+
+        瞬間移動の区間は左の値のまま 動く区間は両端が 0 のときだけ間も 0（どの曲線も両端の
+        差を掛けて動く）
+        """
+        keys = self._keys
+        if not keys:
+            return _value_at(self._value, start) != 0.0
+        if end <= keys[0].frame:
+            return keys[0].value != 0.0
+        if start >= keys[-1].frame:
+            return keys[-1].value != 0.0
+        left, right = keys[self._left], keys[self._left + 1]
+        if left.interpolation is Interpolation.HOLD:
+            return left.value != 0.0
+        return left.value != 0.0 or right.value != 0.0
+
+
+def _value_at(value: ParamValue | None, frame: int) -> float:
+    """数の欄の ``frame`` での値 数でない物は 0
+
+    素の値は :func:`_nonzero` と同じく描く側（``TrackSpec.coerce``）と同じ数へ直す 真偽は 1 と 0
+    真偽を 0 と見ると、``rotation_x: true``（描く側は 1 度）と Y の傾きを同時に使う作品を 11 で
+    書く（#650 の CodeRabbit） float に収まらない整数は描く側が既定（0）へ戻す
+    """
+    if isinstance(value, AnimatedValue):
+        return value.at(frame)
+    if isinstance(value, bool | int | float):
+        try:
+            return float(value)
+        except OverflowError:
+            return 0.0
+    return 0.0
+
+
 def _uses_newer(entry: dict[str, Any]) -> bool:
     """書いた辞書 1 つ（エフェクトか生成物）が版 12 で足した物を使うか"""
     kind = entry.get("kind")
@@ -1183,6 +1342,9 @@ def _uses_newer(entry: dict[str, Any]) -> bool:
     if kind in NEWER_KINDS or kind.startswith("scenery."):
         return True
     params = entry.get("params")
+    # 変形の奥行きと傾ける順（#592）は欄の組み合わせで決まるので、表とは別に見る
+    if kind == "transform" and isinstance(params, dict) and _uses_depth(params):
+        return True
     manners = NEWER_MANNERS.get(kind)
     manner = params.get("manner") if isinstance(params, dict) else None
     # 文字の時だけ照らす 辞書（アニメーションの値）や数の並びは描く側が標準の効き方へ戻すので

@@ -76,6 +76,7 @@ from sashimono.core.io.serialize import (
     json_text,
     load_project,
     project_version,
+    resolve_link,
     save_project,
 )
 from sashimono.core.relink import missing_media
@@ -315,7 +316,7 @@ def _plan_result_checked(options: argparse.Namespace) -> ResultFile | None:
 def _same_place(first: Path, second: Path) -> bool:
     """同じ場所か 大文字と小文字・相対の書き方・リンクの違いで別物と見ない"""
     try:
-        return os.path.normcase(first.resolve()) == os.path.normcase(second.resolve())
+        return os.path.normcase(resolve_link(first)) == os.path.normcase(resolve_link(second))
     except OSError:
         return os.path.normcase(first.absolute()) == os.path.normcase(second.absolute())
 

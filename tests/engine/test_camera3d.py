@@ -1,0 +1,137 @@
+"""カメラ制御の数式（#592） 板の置き方とカメラの写し方
+
+数はどれも AviUtl2 v2.1.6a に描かせた絵から決めた（``.work/aviutl-592`` の probe1〜3）
+"""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+import pytest
+
+from sashimono.core.model import AnimatedValue, Effect
+from sashimono.effects import registry
+from sashimono.effects.sources import CAMERA
+from sashimono.engine.camera3d import CameraView, camera_view, flat_effects, plane_pose
+from sashimono.engine.gpu.projection import CAMERA_DISTANCE
+
+_SIZE = (640, 360)
+
+
+def _transform(*, fixed: bool = True, **values: float | str | bool) -> Effect:
+    transform = registry.get("transform")
+    assert transform is not None
+    effect = transform.create(**values)
+    return Effect(kind=effect.kind, params=effect.params, fixed=fixed)
+
+
+def _camera(**values: float) -> CameraView:
+    params = dict(CAMERA.create().params)
+    params.update({name: AnimatedValue(value) for name, value in values.items()})
+    return camera_view(params, 0, _SIZE)
+
+
+def _point(pose: np.ndarray, x: float, y: float) -> np.ndarray:
+    placed: np.ndarray = (pose @ np.array([x, y, 0.0, 1.0]))[:3]
+    return placed
+
+
+def test_the_default_camera_matches_the_flat_depth() -> None:
+    # 変形の Z だけで奥へ置いた板と、既定のカメラで撮った板は同じ大きさになる
+    view = _camera()
+    assert view.focal == CAMERA_DISTANCE
+    shown = view.project((100.0, 0.0, 300.0))
+    assert shown is not None
+    assert shown[0] - _SIZE[0] / 2 == pytest.approx(100.0 * 1024.0 / 1324.0)
+
+
+def test_fov_is_the_vertical_angle_of_the_screen() -> None:
+    # 視野角 60 で、画面の高さの半分が tan(30 度) の所に来る（probe1 c13）
+    view = _camera(fov=60.0)
+    assert view.focal == pytest.approx(180.0 / math.tan(math.radians(30.0)))
+
+
+def test_roll_turns_the_picture_clockwise() -> None:
+    # 傾き 30 で、右に置いた板は右下へ回る（probe1 c15 画面の Y は下が正）
+    shown = _camera(roll=30.0).project((100.0, 0.0, 0.0))
+    assert shown is not None
+    assert shown[0] > _SIZE[0] / 2 and shown[1] > _SIZE[1] / 2
+
+
+def test_camera_y_is_up_positive() -> None:
+    # カメラを上へ動かすと、絵は下へずれる（数の欄はほかの Y と同じく上が正）
+    shown = _camera(pos_y=100.0, target_y=100.0).project((0.0, 0.0, 0.0))
+    assert shown is not None
+    assert shown[1] > _SIZE[1] / 2
+
+
+def test_behind_the_camera_is_not_shown() -> None:
+    # 後ろの点を写すと、カメラの後ろの物が上下左右を返して画面に出る
+    assert _camera().project((0.0, 0.0, -2000.0)) is None
+
+
+def test_only_fixed_transforms_place_the_plane() -> None:
+    # 利用者が足した変形は絵の中の動きとして残す 固定の物だけを板の置き方へ回す
+    own = _transform(fixed=False, pos_x=10.0)
+    fixed = _transform(pos_x=20.0)
+    flat, placing = flat_effects((own, fixed))
+    assert flat == (own,)
+    assert placing == (fixed,)
+
+
+def test_a_disabled_transform_does_not_place() -> None:
+    # 無効にした変形で置くと、無効にしても板が動いたままで外した絵が見られない
+    from dataclasses import replace
+
+    fixed = replace(_transform(pos_x=20.0), enabled=False)
+    flat, placing = flat_effects((fixed,))
+    assert flat == () and placing == ()
+
+
+def test_position_is_up_positive_and_depth_goes_away() -> None:
+    # Y の符号を返し忘れると、上へ置いた物が下へ出る（ほかの Y と同じく上が正）
+    pose = plane_pose((_transform(pos_x=10.0, pos_y=20.0, pos_z=30.0),), 0)
+    assert _point(pose, 0.0, 0.0) == pytest.approx([10.0, -20.0, 30.0])
+
+
+def test_the_tilt_order_of_aviutl2_is_y_first() -> None:
+    # 3 軸とも 30 度の四角は、Y → X の順に傾けたときだけ AviUtl2 と画素まで重なった（probe3 e03）
+    ours = plane_pose((_transform(rotation_x=30.0, rotation_y=30.0),), 0)
+    theirs = plane_pose((_transform(rotation_x=30.0, rotation_y=30.0, manner="aviutl"),), 0)
+    corner = (50.0, 50.0)
+    assert not np.allclose(_point(ours, *corner), _point(theirs, *corner))
+    # 片方の軸だけなら順は関係ない
+    one = plane_pose((_transform(rotation_x=30.0),), 0)
+    other = plane_pose((_transform(rotation_x=30.0, manner="aviutl"),), 0)
+    assert np.allclose(one, other)
+
+
+def test_the_centre_moves_onto_the_position_when_asked() -> None:
+    # AviUtl2 の中心 X 50 は、回さなくても四角を 50 画素左へ寄せた（probe3 e14）
+    box = (-50.0, -50.0, 50.0, 50.0)
+    pose = plane_pose(
+        (_transform(anchor_x=50.0, pivot_h="center", pivot_v="middle", move_to_pivot=True),),
+        0,
+        box,
+    )
+    assert _point(pose, 0.0, 0.0) == pytest.approx([-50.0, 0.0, 0.0])
+
+
+def test_the_centre_z_brings_the_plane_forward() -> None:
+    # 中心 Z 100 の点を位置の Z へ置く 板そのものは 100 だけ手前に来る（probe3 e04）
+    box = (-50.0, -50.0, 50.0, 50.0)
+    pose = plane_pose(
+        (_transform(anchor_z=100.0, pivot_h="center", pivot_v="middle", move_to_pivot=True),),
+        0,
+        box,
+    )
+    assert _point(pose, 0.0, 0.0) == pytest.approx([0.0, 0.0, -100.0])
+
+
+def test_groups_wrap_the_clip_from_outside() -> None:
+    # 1 つ目がクリップ自身、後ろがグループ制御 グループの回転はクリップの位置ごと回す
+    pose = plane_pose((_transform(pos_x=100.0), _transform(rotation=90.0)), 0)
+    moved = _point(pose, 0.0, 0.0)
+    assert moved[0] == pytest.approx(0.0, abs=1e-9)
+    assert abs(moved[1]) == pytest.approx(100.0)

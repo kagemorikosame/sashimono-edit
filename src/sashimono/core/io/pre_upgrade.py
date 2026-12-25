@@ -24,6 +24,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
 import stat
@@ -66,6 +67,7 @@ __all__ = [
     "keep_pre_upgrade_of_approved",
     "place_pre_upgrade_copy",
     "place_read_copy",
+    "snapshot_of",
     "withdraw_copies",
 ]
 
@@ -276,38 +278,87 @@ def _read_approved(path: Path, approved: Expected) -> _Read:
     return _Read(raw, target, (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns))
 
 
-def _snapshot_of(path: Path, approved: Expected, snapshot: Path, read: _Read) -> CopiedOut:
-    """許した作品（``path``）の中身を ``snapshot`` へ写す 写す前は許したときの大きさで、写す間も
-    作品の上限で止める
+def _copy_target(
+    path: Path, approved: Expected, snapshot: Path, read: _Read, *, with_access: bool = False
+) -> CopiedOut:
+    """許した作品の中身を ``snapshot`` へ写す 写す物が版を確かめた物（``read``）と違えば
+    :class:`TargetChangedError`
 
-    ``path`` がリンクなら、版を確かめた時に解いた行き先（``read.target``）の中身を写す 本体の
-    保存はリンクそのものを置き換えるので、上書きで前の版から開けなくなるのは、その名前で開いて
-    いた行き先の中身 リンクを辿らずに開く所（``O_NOFOLLOW``）で読むと開けずに、リンクへの上書きが
-    どれも断られる 写す物が版を確かめた物（``read.pointed``）と違えば :class:`TargetChangedError`
-    （確かめた物と写した物を食い違わせない） 写した後にリンクの身元と行き先も照らす
+    リンクなら、版を確かめた時に解いた行き先の中身を、確かめた時の身元（``read.pointed``）と
+    照らしながら写す（写す前後の身元と中身の要約
+    :func:`~sashimono.core.io.atomic.copy_out_of_folder`）
+    身元を渡さないと、写す間に行き先を書き換えられたとき、前後の混じった中身を写しとして
+    受け取る（#650 の CodeRabbit の 7 回目の指摘） 写した後にリンクの身元と行き先も照らす
+    ``with_access`` は :func:`~sashimono.core.io.atomic.copy_out_of_folder` と同じ（読める人を
+    問い合わせるのは前の版で開ける写しを作る時だけ）
     """
     assert approved.identity is not None
     if read.target is None:
         return copy_out_of_folder(
-            path, snapshot, identity=approved.identity, limit=PROJECT_SIZE_LIMIT, with_access=True
+            path,
+            snapshot,
+            identity=approved.identity,
+            limit=PROJECT_SIZE_LIMIT,
+            with_access=with_access,
         )
     target = read.target
-    # 権限を絞るかは、写すのと同じ解いた行き先で決める ここでリンクを読み直すと、その間だけ同じ
-    # フォルダの囮へ差し替えて戻されたとき、絞るべき写しを元の権限のまま置く（#652 の
-    # CodeRabbit の指摘 #646 も同じ所を直した） Windows は読める人を元と同じに絞れないので断る
-    elsewhere = target_elsewhere(path, target)
+    if read.pointed is None:
+        raise TargetChangedError(f"許した後にリンクの行き先が変わったので写しません: {path}")
     copied = copy_out_of_folder(
-        target, snapshot, identity=read.pointed, limit=PROJECT_SIZE_LIMIT, with_access=True
+        target, snapshot, identity=read.pointed, limit=PROJECT_SIZE_LIMIT, with_access=with_access
     )
     # 写している間にリンクを付け替えられていれば、許していない物の写しになる
     if not _is_approved_link(path, approved) or resolve_link(path, strict=True) != target:
         raise TargetChangedError(f"許した後にリンクが変わったので写しません: {path}")
+    return copied
+
+
+def _snapshot_of(path: Path, approved: Expected, snapshot: Path, read: _Read) -> CopiedOut:
+    """前の版で開ける写しのために、許した作品（``path``）の中身を ``snapshot`` へ写す
+
+    ``path`` がリンクなら、版を確かめた時に解いた行き先（``read.target``）の中身を写す 本体の
+    保存はリンクそのものを置き換えるので、上書きで前の版から開けなくなるのは、その名前で開いて
+    いた行き先の中身 行き先が別のフォルダなら、写しは持ち主だけが読み書きできる物にする
+    （Windows は断る :func:`~sashimono.core.io.serialize.target_elsewhere`） 絞るかを決めるのは
+    写しが要る時だけ 版を上げない上書きは、写しを作らないので断らない（#650 の 7 回目の講評）
+    """
+    elsewhere = read.target is not None and target_elsewhere(path, read.target)
+    # ここへは版を上げて写しが要る時だけ来るので、読める人（Windows のアクセス制御）も同じ手から
+    # 覚える 世代の控え（:func:`snapshot_of`）でも問い合わせると、アクセス制御を返さない所への
+    # 版を上げない保存まで止まる（#646 と同じ）
+    copied = _copy_target(path, approved, snapshot, read, with_access=True)
     if elsewhere:
         # 行き先のフォルダの権限（通れる人を絞る など）は、リンクの隣へ写すと効かない 写しは
         # 持ち主（自分 元を読めた人）だけが読み書きできる物にする 元の権限をそのまま付けると、
         # 元のフォルダを通れなかった人がリンクの隣の写しを読める
         copied = copied._replace(mode=LINKED_COPY.mode, access=None)
     return copied
+
+
+def snapshot_of(path: Path, approved: Expected, snapshot: Path) -> CopiedOut:
+    """許した作品（``path``）の中身を ``snapshot`` へ写す 画面の手動の保存が世代の控えのために
+    使う（控えの置き場へ写すので、行き先のフォルダの権限の話は無く、Windows でも断らない）
+
+    リンクなら行き先の中身を写す 前の版で開ける写しが要るかを決めた時の行き先の身元
+    （``approved.pointed`` :func:`keep_pre_upgrade_of_approved` が入れる）があれば、それと
+    照らしながら写す 行き先が無ければ ``FileNotFoundError``
+    """
+    assert approved.identity is not None
+    if not _is_approved_link(path, approved):
+        return _copy_target(path, approved, snapshot, _Read(None, None, None))
+    target = resolve_link(path)
+    if approved.pointed:
+        pointed = approved.pointed[-1]
+        if pointed is None and not os.path.lexists(target):
+            # 許した時も今も行き先が無い 控える中身が無いだけなので、行き先が変わった扱い
+            # （TargetChangedError）にせず決まりどおり FileNotFoundError にする そうしないと、
+            # 世代の控えを取る設定の時だけ、行き先の無いリンクへの保存が止まる 許した後に
+            # 行き先が現れた時は、許していない物なので下の照らしで断る（#650 の CodeRabbit）
+            raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(target))
+    else:
+        status = target.stat()
+        pointed = (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns)
+    return _copy_target(path, approved, snapshot, _Read(None, target, pointed))
 
 
 def _unreadable(exc: OSError) -> OSError:
@@ -346,6 +397,10 @@ def keep_pre_upgrade_of_approved(
     その場所を返す（本体の保存が断られるたびに、作品の大きさの写しが増えない）
     許した後に作品やフォルダが変われば :class:`~sashimono.core.io.atomic.TargetChangedError`
     形式を確かめられない・写しを作れなければ ``OSError`` どれも保存を断る
+    本体の保存が後で断られても写しは片付けない 今の本体と同じ中身なので残して害は無く、
+    呼ぶ側が場所を知らせる（PR #638 で決めた形 画面・AI・CLI とも同じ） ただし本体の確かめで
+    断った時（:class:`~sashimono.core.io.atomic.TargetChangedError`）は、呼ぶ側が ``made`` に
+    覚えた新しく作った写しを取り消す（:func:`withdraw_copies`）
     写しを置く所も許した時のフォルダ（``approved.folder``）かを照らす 始めだけ照らすと、読んだ後に
     親の行き先を替えられた時、写しだけを許していないフォルダへ置く（#652 の CodeRabbit の講評）
     ``made`` は :func:`place_pre_upgrade_copy` と同じ

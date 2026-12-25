@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 
 from sashimono.core.i18n import tr_later
 from sashimono.core.model import (
+    CAMERA_KIND,
+    CAMERA_LAYERS,
     FILTER_KIND,
     GROUP_AS_ONE,
     GROUP_KIND,
@@ -39,6 +41,8 @@ from sashimono.effects.spec import (
 )
 
 __all__ = [
+    "CAMERA",
+    "CAMERA_DISTANCE",
     "FILTER",
     "FRAMEBUFFER",
     "GROUP",
@@ -708,6 +712,46 @@ GROUP = SourceDefinition(
 )
 
 
+#: 既定のカメラの奥行き（画素 手前が負） 画面からカメラまでの距離で、変形の奥行き Z の
+#: 遠近（:data:`sashimono.engine.gpu.projection.CAMERA_DISTANCE`）と同じ値 既定のカメラで
+#: 撮った絵が、カメラ制御の無い絵と画素まで同じになる（AviUtl2 でも同じだった）
+CAMERA_DISTANCE = 1024.0
+
+
+#: 手前のレイヤーのオブジェクトを 3D に置き、カメラから見た絵にまとめる（AviUtl2 のカメラ制御
+#: #592） 自分では何も描かない 撮り方は :mod:`sashimono.engine.render.camera`
+#: 位置と目標は画面の中央が原点で、Y は上が正、Z は奥が正（変形の Z と同じ）
+#: 視野角 0 は既定の遠近（画面から 1024 画素） 0 より大きいと画面の高さに対する縦の視野角
+#: 効き方は同じ奥行きの重なり方 標準は後のレイヤーが前（タイムラインの重なり順と同じ）
+#: AviUtl2 と同じは半分ずつ混ぜる .aup2 から読んだ物だけがそちらを使う
+CAMERA = SourceDefinition(
+    kind=CAMERA_KIND,
+    label=tr_later("カメラ制御"),
+    parameters=(
+        ValueSpec(
+            CAMERA_LAYERS, tr_later("対象レイヤー数（0 で手前の全部）"), 0, minimum=0, maximum=1000
+        ),
+        TrackSpec("pos_x", tr_later("カメラ X"), -100000, 100000, 0, step=1, unit="px"),
+        TrackSpec("pos_y", tr_later("カメラ Y"), -100000, 100000, 0, step=1, unit="px"),
+        TrackSpec(
+            "pos_z", tr_later("カメラ Z"), -100000, 100000, -CAMERA_DISTANCE, step=1, unit="px"
+        ),
+        TrackSpec("target_x", tr_later("目標 X"), -100000, 100000, 0, step=1, unit="px"),
+        TrackSpec("target_y", tr_later("目標 Y"), -100000, 100000, 0, step=1, unit="px"),
+        TrackSpec("target_z", tr_later("目標 Z"), -100000, 100000, 0, step=1, unit="px"),
+        TrackSpec("roll", tr_later("傾き"), -3600, 3600, 0, unit=tr_later("度")),
+        TrackSpec("fov", tr_later("視野角（0 で標準）"), 0, 179, 0, unit=tr_later("度")),
+        # 欄の名前と値はグローやノイズの効き方（``manner``）とそろえる
+        SelectSpec(
+            "manner",
+            tr_later("効き方"),
+            (("native", tr_later("標準")), ("aviutl", tr_later("AviUtl2 と同じ"))),
+            "native",
+        ),
+    ),
+)
+
+
 #: すぐ下に重ねたクリップの絵を、自分の位置へ写す（AviUtl の ``直前オブジェクト``）
 #: 写すのは下のクリップのエフェクトを掛けた絵で、下のクリップの描画の欄（反転・配置）と
 #: 不透明度・合成方法は写さない 置く位置・大きさは自分の描画の欄で決める
@@ -794,5 +838,5 @@ class SourceRegistry:
 
 
 source_registry = SourceRegistry(
-    (TEXT, SHAPE, FRAMEBUFFER, FILTER, GROUP, TRANSITION, PREVIOUS_OBJECT)
+    (TEXT, SHAPE, FRAMEBUFFER, FILTER, GROUP, CAMERA, TRANSITION, PREVIOUS_OBJECT)
 )

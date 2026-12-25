@@ -42,7 +42,7 @@ from sashimono.core.model import (
 )
 from sashimono.core.timebase import FrameRate
 from sashimono.effects import registry
-from sashimono.effects.sources import SHAPE
+from sashimono.effects.sources import SHAPE, source_registry
 from sashimono.effects.spec import SelectSpec
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.render import FrameRenderer, RenderQuality
@@ -476,6 +476,24 @@ class TestKeepingNativeLooks:
         native_noise = Effect("noise", params={"manner": "native"})
         assert Preset(name="標準", effects=(native_noise,)).to_dict()["version"] == 1
 
+    def test_a_preset_with_an_aviutl_3d_manner_is_refused_by_older_versions(self) -> None:
+        # 変形の傾ける順・奥行きとカメラ制御（#592）も、0.2.9 は黙って標準の平らな絵で描く
+        # 段は 0.2.9 が読めない一番低い物を守るためなので、main の一番新しい段（版 5）で書く
+        transform = Effect("transform", params={"manner": "aviutl"})
+        assert Preset(name="互換", effects=(transform,)).to_dict()["version"] == PRESET_VERSION
+        camera = GeneratedSource(kind="camera_control", params={"manner": "aviutl"})
+        assert Preset(name="互換", source=camera).to_dict()["version"] == PRESET_VERSION
+        plain = GeneratedSource(kind="camera_control", params={"manner": "native"})
+        assert Preset(name="標準", source=plain).to_dict()["version"] == PRESET_VERSION
+        # 標準の傾ける順で奥へ置いた変形も、0.2.9 は Z を知らずに画面の面へ描く
+        deep = Effect("transform", params={"manner": "native", "pos_z": AnimatedValue(300.0)})
+        assert Preset(name="奥", effects=(deep,)).to_dict()["version"] == PRESET_VERSION
+        centred = Effect("transform", params={"anchor_z": AnimatedValue(-50.0)})
+        assert Preset(name="奥", effects=(centred,)).to_dict()["version"] == PRESET_VERSION
+        # 普通の変形は前の版のまま
+        flat = Effect("transform", params={"manner": "native", "pos_z": AnimatedValue(0.0)})
+        assert Preset(name="平ら", effects=(flat,)).to_dict()["version"] == 1
+
     @pytest.mark.parametrize(
         "effect",
         [
@@ -496,7 +514,8 @@ class TestKeepingNativeLooks:
         from sashimono.core.io.presets import _MANNERS
 
         for kind, manners in _MANNERS.items():
-            definition = registry.get(kind)
+            # カメラ制御は生成オブジェクトの効き方（#592）
+            definition = registry.get(kind) or source_registry.get(kind)
             assert definition is not None
             spec = definition.spec("manner")
             assert isinstance(spec, SelectSpec)
