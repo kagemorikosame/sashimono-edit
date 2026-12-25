@@ -173,6 +173,32 @@ def test_stopping_drops_the_queue_instead_of_drawing_it_all(
     assert drawn == ["0"]
 
 
+def test_the_rain_limit_reaches_the_renderer(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 渡さないと、棚の見本だけが雨を書き出しと同じ回数に分けて描き、プレビューの設定が効かない
+    from sashimono.engine.render import renderer as renderer_module
+
+    seen: list[object] = []
+
+    class Renderer:
+        def __init__(self, _project: object, **options: object) -> None:
+            seen.append(options.get("rain_passes"))
+
+        def set_project(self, _project: object) -> None:
+            pass
+
+        def render(self, _frame: int, *, transparent: bool) -> np.ndarray:
+            return np.zeros((1080, 1920, 4), dtype=np.uint8)
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(renderer_module, "FrameRenderer", Renderer)
+    look = LookRenderer(gpu=True, rain_passes=2)
+    look.render(Preset.capture("見出し", _clip()))
+    look.close()
+    assert seen == [2]
+
+
 @pytest.mark.usefixtures("gpu")
 def test_closing_the_renderer_hands_the_lua_back() -> None:
     # 返さないと、配布物の DLL を読んだランタイム（手放せない）が描画係の数だけ積み上がる

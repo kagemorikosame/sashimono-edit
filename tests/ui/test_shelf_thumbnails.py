@@ -233,6 +233,126 @@ class TestPreference:
         finally:
             shiboken6.delete(dialog)
 
+    @pytest.mark.parametrize("light", [True, False])
+    def test_the_light_rain_setting_reaches_the_shelf(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, light: bool
+    ) -> None:
+        # 渡さないと、タイムラインで雨を軽くしていても、棚の雨の見本は書き出しと同じ重さで描く
+        from sashimono.effects.scenery import PREVIEW_RAIN_PASSES
+        from sashimono.ui import library_thumbnails
+
+        made: list[int | None] = []
+
+        class Worker:
+            def __init__(self, *, gpu: bool, rain_passes: int | None = None) -> None:
+                made.append(rain_passes)
+                self.drawn = self.gpu_failed = self
+
+            def connect(self, _slot: object) -> None:
+                pass
+
+            disconnect = connect
+
+            def start(self) -> None:
+                pass
+
+            def stop(self) -> None:
+                pass
+
+            def deleteLater(self) -> None:  # noqa: N802 - Qt の名前に合わせる
+                pass
+
+        monkeypatch.setattr(library_thumbnails, "LookWorker", Worker)
+        options = Preferences(light_rain_preview=light).library_options
+        assert options.light_rain is light
+        thumbs = LookThumbnails(tmp_path / "cache", light_rain=options.light_rain)
+        thumbs._ensure_worker()
+        thumbs.release()
+        assert made == [PREVIEW_RAIN_PASSES if light else None]
+
+    def test_pictures_with_light_rain_are_kept_apart(self, tmp_path: Path) -> None:
+        # 鍵が同じだと、設定を切った後も軽く描いた雨の見本が置き場から出続ける
+        from sashimono.core.io.presets import Preset
+        from sashimono.effects.scenery import RAIN
+
+        item = Preset(name="雨", source=RAIN.create())
+        light = LookThumbnails(tmp_path / "cache", light_rain=True)
+        full = LookThumbnails(tmp_path / "cache", light_rain=False)
+        assert light.key_for(item) != full.key_for(item)
+
+    def test_changing_the_setting_does_not_wait_for_the_picture_being_drawn(
+        self, tmp_path: Path
+    ) -> None:
+        # 待つと、重い雨の見本を描いている間に設定を決めた人が、描き終わるまで画面で待たされる
+        # 描いている 1 枚は止めておき、設定を変える呼び出しがその前に戻るかを見る
+        import threading
+
+        from sashimono.core.io.presets import Preset
+        from sashimono.effects.sources import TEXT
+        from tests.waiting import wait_until
+
+        thumbs = LookThumbnails(tmp_path / "cache", mode=THUMBNAILS_SIMPLE)
+        started = threading.Event()
+        release = threading.Event()
+        try:
+            # 頼む前に止める線をつなぐ 頼んでからつなぐと、つなぐ前に描き終えて止まらない
+            worker = thumbs._ensure_worker()
+
+            def hold(_key: str, _result: object) -> None:
+                started.set()
+                # 止めるのは 15 秒まで 待つ作りでも試験がそこで戻り、かかった時間で落ちる
+                release.wait(15.0)
+
+            worker.drawn.connect(hold, Qt.ConnectionType.DirectConnection)
+            thumbs.request(Preset(name="字", source=TEXT.create(text="字")))
+            wait_until(started.is_set, "描きかけの 1 枚")
+            began = time.monotonic()
+            thumbs.set_light_rain(False)
+            assert time.monotonic() - began < 5.0
+            assert not release.is_set()
+        finally:
+            release.set()
+            thumbs.release()
+        assert not thumbs._retired
+
+    def test_the_next_worker_waits_for_the_one_let_go(self, tmp_path: Path) -> None:
+        # 前の係が走り終える前に次の係を立てると、設定を変えるたびに GPU の描く係が増える
+        # 前の係が描いている間に頼んだ物は、前の係が走り終えてから次の係が描く
+        import threading
+
+        from sashimono.core.io.presets import Preset
+        from sashimono.effects.sources import TEXT
+        from tests.waiting import wait_until
+
+        thumbs = LookThumbnails(tmp_path / "cache", mode=THUMBNAILS_SIMPLE)
+        started = threading.Event()
+        release = threading.Event()
+        try:
+            worker = thumbs._ensure_worker()
+
+            def hold(_key: str, _result: object) -> None:
+                started.set()
+                release.wait(15.0)
+
+            worker.drawn.connect(hold, Qt.ConnectionType.DirectConnection)
+            thumbs.request(Preset(name="一", source=TEXT.create(text="一")))
+            wait_until(started.is_set, "描きかけの 1 枚")
+            thumbs.set_light_rain(False)
+            key = thumbs.request(Preset(name="二", source=TEXT.create(text="二")))
+            assert key is not None
+            assert thumbs._worker is None
+            release.set()
+            # 前の係の終わりの知らせは画面のスレッドで受けるので、待つ間も画面の仕事を拾う
+            wait_until(
+                lambda: thumbs.thumbnail(key) is not None,
+                "次の係の見本",
+                step=QApplication.processEvents,
+            )
+            assert not thumbs._retired
+        finally:
+            release.set()
+            thumbs.release()
+
 
 #: 見本を描いて係を手放し、ごみ集めを回して終わる台本 引数は置き場と、棚の置き場（省略可）
 _EXIT_SCRIPT = """

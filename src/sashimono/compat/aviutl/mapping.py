@@ -43,6 +43,8 @@ from sashimono.core.commands.layers import places_mixed
 from sashimono.core.model import (
     CAMERA_KIND,
     CAMERA_LAYERS,
+    GROUP_AS_ONE,
+    GROUP_LAYERS,
     AnimatedValue,
     Clip,
     Effect,
@@ -58,7 +60,26 @@ from sashimono.core.model import (
 from sashimono.core.timebase import FrameRate
 from sashimono.effects.definition import EffectDefinition, registry
 from sashimono.effects.manner import AVIUTL, AVIUTL_TREMBLE, MANNER
-from sashimono.effects.sources import CAMERA, PREVIOUS_OBJECT, TRANSITION
+from sashimono.effects.optics import MAX_PARTICLES
+from sashimono.effects.region import FEATHER_ASPECT_LIMIT, PARTIAL_FILTER
+from sashimono.effects.scenery import (
+    CLOUDS,
+    FLARE,
+    LENS_FLARE,
+    RAIN,
+    SCANLINES,
+    SNOW,
+    VIGNETTE,
+    WATER,
+)
+from sashimono.effects.sources import (
+    CAMERA,
+    FILTER,
+    GROUP,
+    PREVIOUS_OBJECT,
+    TRANSITION,
+    SourceDefinition,
+)
 from sashimono.effects.spec import (
     IMAGE_SUFFIXES,
     CheckSpec,
@@ -189,7 +210,11 @@ _CONTENT_NAMES = frozenset(
 #: 絵の側はここで、音の側は :func:`_playback_sound` が読む 手元の本人の .aup2 22 本で
 #: 104 回出ていて、読まないと動画ファイルの位置と大きさがどれも既定へ戻っていた
 _PLAYBACK_DRAW = "映像再生"
-_DRAW_NAMES = frozenset({"標準描画", "拡張描画", _PLAYBACK_DRAW})
+#: ``基本出力`` は フレームバッファ の置き方 項目は 標準描画 のうち X Y 拡大率 透明度 合成モード
+#: だけで、AviUtl2 に描かせると下の四角の写しを X と拡大率どおりに置き、透明度 50 で半分の濃さ、
+#: 加算で下と足し合わせた（#595 の ``obo01``〜``obo03``） 標準描画 と同じ写し方で合う
+_BASIC_OUTPUT = "基本出力"
+_DRAW_NAMES = frozenset({"標準描画", "拡張描画", _PLAYBACK_DRAW, _BASIC_OUTPUT})
 
 #: 先頭に来ても中身ではなく効果として読む要素
 #: AviUtl1 の効果のエイリアス（sigma_aviutl_scripts の ``exa/anm`` の 30 本）は
@@ -214,6 +239,154 @@ _SCENE = "シーン"
 #: AviUtl2 v2.1.6a の本体の名前 AviUtl2 に書き出させて確かめたのはこの名前だけ
 _PREVIOUS_OBJECT = "直前オブジェクト"
 
+#: 手前のレイヤーのオブジェクトを 1 本ずつ動かす（生成オブジェクト ``group_control``）
+_GROUP_CONTROL = "グループ制御"
+
+#: 手前のレイヤーを 1 枚に重ねてから置く（グループ制御の「1 枚の絵として扱う」）
+_IMAGE_COMPOSITE = "画像合成(オブジェクト)"
+
+#: 範囲を持つフィルタオブジェクト（フィルタ ``filter`` の頭に ``partial_filter`` を積む）
+_PARTIAL_FILTER_OBJECT = "部分フィルタ"
+
+#: 手前のレイヤーの時刻を動かす（位置 0 のままの物だけ読める）
+_TIME_CONTROL = "時間制御(オブジェクト)"
+
+#: 手前のレイヤーの音をまとめて動かす（音量 100・左右 0 のままの物だけ読める）
+_SOUND_GROUP = "グループ制御(音声)"
+
+#: 自分の絵を粒にして放つ置き方（標準描画の代わりに積む 粒は ``particles`` で描く）
+_PARTICLE_OUTPUT = "パーティクル出力"
+
+#: パーティクル出力の項目のうち、``particles`` に無い物と AviUtl2 の既定の値
+#: 既定から動かした物だけを記録に残す（加速度・透過速度などは粒の動きの式が違う #595）
+_PARTICLE_FIXED: dict[str, str] = {
+    "Z": "0",
+    "加速度": "0",
+    "透過率": "0",
+    "透過速度": "0",
+    "拡大速度": "0",
+    "回転速度": "0",
+    "出力終了調整": "0",
+    "合成モード": "通常",
+    "移動範囲の座標からランダムに出力": "0",
+    "出力方向の基準を移動方向にする": "0",
+    "回転角の基準を移動方向にする": "0",
+    "3Dランダム回転": "0",
+}
+
+#: 生存時間 0（画面の外へ出るまで）のときに持たせる寿命の上限（秒） 粒のエフェクトは寿命の
+#: 間に生まれた粒をすべて調べるので、長いほど重い 画面の対角線を進むのに足りる長さにする
+_PARTICLE_LIFE_LIMIT = 30.0
+
+#: 下のレイヤーを重ねた絵の周りを暗くぼかすフィルタオブジェクト（フィルタに ``vignette`` を積む）
+_VIGNETTE_OBJECT = "周辺ボケ光量"
+
+#: AviUtl2 の風景の生成物と、こちらの生成物の項目（AviUtl2 の項目名 → こちらの項目名）
+#: 色の項目は別に読む（:func:`_scenery`） 方向 Y は下が正なので向きを返す
+_SCENERY_ITEMS: dict[str, tuple[SourceDefinition, dict[str, str]]] = {
+    "雪": (
+        SNOW,
+        {
+            "個数": "count",
+            "速度": "speed",
+            "方向": "direction",
+            "ゆらぎ幅": "sway_width",
+            "ゆらぎ速度": "sway_speed",
+            "奥行き": "depth",
+            "サイズ": "size",
+        },
+    ),
+    "雨": (
+        RAIN,
+        {
+            "個数": "count",
+            "速度": "speed",
+            "方向": "direction",
+            "拡散": "spread",
+            "奥行き": "depth",
+            "長さ": "streak_length",
+        },
+    ),
+    "雲": (
+        CLOUDS,
+        {
+            "速度": "speed",
+            "方向": "direction",
+            "濃さ": "density",
+            "傾き": "tilt",
+            "空気遠近": "aerial",
+            "形状": "detail",
+            "変化速度": "change_speed",
+            "解像度": "resolution",
+        },
+    ),
+    "水面": (
+        WATER,
+        {
+            "速度": "speed",
+            "方向": "direction",
+            "波紋": "ripple",
+            "傾き": "tilt",
+            "波紋幅": "ripple_width",
+            "波紋位置": "ripple_position",
+            "波紋速度": "ripple_speed",
+            "水平境界ぼかし": "horizon_blur",
+            "解像度": "resolution",
+        },
+    ),
+    "フレア": (
+        FLARE,
+        {
+            "サイズ": "size",
+            "光芒長さ": "ray_length",
+            "光芒数": "ray_count",
+            "光芒強さ": "ray_strength",
+            "光芒変化速度": "ray_change",
+            "水平光芒": "streak_length",
+            "水平光芒高さ": "streak_height",
+            "水平光芒数": "streak_count",
+            "点滅": "blink",
+        },
+    ),
+    "レンズフレア": (
+        LENS_FLARE,
+        {
+            "方向X": "direction_x",
+            "方向Y": "direction_y",
+            "サイズ": "size",
+            "光芒強さ": "ray_strength",
+            "光芒長さ": "ray_length",
+            "光芒数": "ray_count",
+            "光芒変化速度": "ray_change",
+            "虹輪強さ": "ring_strength",
+            "虹輪拡大率": "ring_scale",
+            "光輪強さ": "halo_strength",
+            "光輪拡大率": "halo_scale",
+            "点滅": "blink",
+        },
+    ),
+    "走査線": (SCANLINES, {"濃さ": "strength", "ライン幅": "line_width", "間隔補正": "gap"}),
+}
+
+#: 風景の生成物の項目のうち、こちらに無い物と、AviUtl2 の既定の値（既定のままなら絵は合う）
+#: 既定から動かした物だけを記録に残す 既定の値は AviUtl2 v2.1.6a が保存した .aup2 から取った
+_SCENERY_FIXED: dict[str, dict[str, str]] = {
+    "雪": {"形状": "円", "単一オブジェクト化": "0"},
+    "雨": {"単一オブジェクト化": "0"},
+    "雲": {"位置補正": "25"},
+    "水面": {"位置補正": "25"},
+    "レンズフレア": {
+        "光芒拡大率": "1.1",
+        "虹輪開閉率": "1.1",
+        "虹輪数": "1",
+        "形状角度": "20",
+        "形状": "円",
+        "光輪ｽｸﾘｰﾝ合成": "0",
+    },
+    # 光の強さ は一様な灰の上で 100 まで上げても明るさが変わらなかった（#595 の gvg07）
+    "周辺ボケ光量": {"光の強さ": "8"},
+}
+
 #: 組み込みのシーンチェンジのうち、場面切り替えの切り替え方でそのまま描ける物
 #: 名前は AviUtl の一覧の表示名 実物の配布物には 1 回も出てこない（sigma の 4 本は
 #: どれもスクリプト） ワイプや押し出しの向きは確かめる物が無いので、ここへは足さない
@@ -236,6 +409,11 @@ class _Param:
 def _flip(value: float) -> float:
     """AviUtl の下向き正の Y を、こちらの上向き正へ"""
     return -value
+
+
+def _toward_down(value: float) -> float:
+    """AviUtl2 の出力方向（0 が真下・90 が左）を、粒の放つ角度（90 が真下・180 が左）へ"""
+    return 90.0 + value
 
 
 def _rest(value: float) -> float:
@@ -1146,6 +1324,12 @@ def _map_object(obj: ExoObject, rate: FrameRate, log: CompatibilityReport) -> Ma
         source, media_path, kind = _content(content, obj.relative_points(), log)
         stacked = tuple(obj.filters())
     effects: list[Effect] = []
+    if content.name == _VIGNETTE_OBJECT:
+        effects.append(_vignette(content, obj.relative_points(), log))
+    if content.name == _PARTIAL_FILTER_OBJECT:
+        # 部分フィルタ は範囲を自分で持つフィルタオブジェクト 範囲を列の頭に積むと、後ろの
+        # フィルタ効果は範囲の中だけに掛かる（エンジンの部分フィルタの決まりと同じ）
+        effects.append(_partial_filter(content, obj.relative_points(), log))
     if kind == _CUSTOM_OBJECT and source is not None:
         # 中身を作るスクリプトは列の先頭 後ろのフィルタは、スクリプトが作った絵に掛かる
         found = _find_script(content.params.get("name", ""), "obj")
@@ -1167,6 +1351,13 @@ def _map_object(obj: ExoObject, rate: FrameRate, log: CompatibilityReport) -> Ma
     # 中間点はオブジェクトの持ち物 トラックバーの値はこの点の数だけ並ぶ
     points = obj.relative_points()
     placement: dict[str, AnimatedValue] | None = None
+    if content.name == _GROUP_CONTROL:
+        # グループ制御は自分の項目に位置・拡大率・回転を持つ 標準描画 と同じ名前なので同じく読む
+        # AviUtl2 に描かせると、受け持つ四角は画面の中央を支点に拡大・回転してからグループの
+        # 位置だけずれた（#595 の ``ogr01``〜``ogr03``） こちらのグループ制御の決まりと同じ
+        placement = _placement(content, points, log)
+        if _moves_off_zero(content.params.get("Z")):
+            log.note_missing("グループ制御の Z")
     # オブジェクト分割 の分け方 切らないうちは 1 マスなので、個別の効果は何も動かさない
     # （AviUtl2 でも分割なしの 個別の拡大 50 は元の絵のままだった）
     grid: dict[str, ParamValue] = {}
@@ -1182,6 +1373,18 @@ def _map_object(obj: ExoObject, rate: FrameRate, log: CompatibilityReport) -> Ma
         if entry.name == _SPLIT:
             at_head = False
             grid = _split_grid(entry, points, log)
+            continue
+        if entry.name == _PARTICLE_OUTPUT:
+            # 置き方の 1 つ 位置だけを置く所へ、粒の動きは粒のエフェクトへ分ける
+            # 拡大率と回転角は粒 1 つずつの物なので、置く所（全体を拡大・回す）へは渡さない
+            placement = _placement(
+                replace(
+                    entry, params={k: entry.params[k] for k in ("X", "Y", "Z") if k in entry.params}
+                ),
+                points,
+                log,
+            )
+            effects.append(_particle_output(entry, points, log))
             continue
         if entry.name in _DRAW_NAMES:
             placement = _placement(entry, points, log)
@@ -1879,6 +2082,44 @@ def _content(
             "",
             "framebuffer",
         )
+    if entry.name == _GROUP_CONTROL:
+        return _group_control(entry, log), "", GROUP.kind
+    if entry.name == _IMAGE_COMPOSITE:
+        # 受け持つレイヤーを 1 枚に重ねてから、自分の 標準描画 で置く（#595 の ``oic01``）
+        # AviUtl2 に 200 の四角を 対象レイヤー数 1・X 200・拡大率 50 で描かせると、100 の四角が
+        # X 200 に出て、受け持ちの外の赤い四角は動かなかった グループ制御の「1 枚の絵として扱う」
+        # と同じ形 下のレイヤーの絵との重ね方は変わらなかった（``oic03`` 青の上の白は白のまま）
+        _note_dropped(entry, {"対象レイヤー数"}, log)
+        return (
+            GROUP.create(**{GROUP_LAYERS: _target_layers(entry, log), GROUP_AS_ONE: True}),
+            "",
+            GROUP.kind,
+        )
+    if entry.name == _PARTIAL_FILTER_OBJECT:
+        # 範囲は :func:`map_object` がエフェクトの列の頭に積む 後ろに積んだフィルタ効果は、
+        # 下のレイヤーを重ねた絵の範囲の中にだけ掛かる（#595 の ``opf01``〜``opf05``）
+        return FILTER.create(), "", FILTER.kind
+    if entry.name == _SOUND_GROUP:
+        # 受け持つレイヤーの音の大きさと左右を掛け直す 音量 100・左右 0（AviUtl2 の既定）は
+        # 掛けても音を変えない ほかの値は、AviUtl2 の音を書き出して測る道具が無く確かめて
+        # いないので数えて残す（測れるのは絵だけ tools/aviutl2_export）
+        volume = entry.params.get("音量", "100")
+        pan = entry.params.get("左右", "0")
+        if not (_equal_setting(volume, "100") and _equal_setting(pan, "0")):
+            log.note_missing(f"オブジェクト: {entry.name}（音量・左右を既定から動かした物）")
+        return None, "", entry.name
+    if entry.name in _SCENERY_ITEMS:
+        source = _scenery(entry, points, log)
+        return source, "", source.kind
+    if entry.name == _VIGNETTE_OBJECT:
+        # 下のレイヤーを重ねた絵に掛かる 黒の上に 1 つだけ置くと何も出なかった（#595 の gvg08）
+        # 掛ける効果は :func:`map_object` がフィルタの列の頭に積む
+        return FILTER.create(), "", FILTER.kind
+    if entry.name == _TIME_CONTROL and _still_time_control(entry):
+        # 位置 0 のまま（AviUtl2 の既定）なら、受け持つレイヤーはそのままの時刻で動いた
+        # （#595 の ``tc01`` 直線移動の四角が 1 秒で -600 から 600 へ進み、置かない時と同じ）
+        # 何も描かないので置かない 位置を動かした物は AviUtl2 が開くと落ちて測れていない（#195）
+        return None, "", entry.name
     if entry.name == _PREVIOUS_OBJECT:
         # AviUtl2 は下のレイヤーの四角を、下の位置を足さずに自分の位置へ同じ大きさで写し、
         # 下に掛けた単色化の赤も写した（#195） 測った物は項目を持たないので、書いてあれば数える
@@ -1982,6 +2223,324 @@ def _camera_layers(entry: ExoEntry, log: CompatibilityReport) -> int:
         log.note_missing("AviUtl の数として読めない値: カメラ制御の対象レイヤー数")
         return 0
     return max(0, int(number))
+
+
+def _target_layers(entry: ExoEntry, log: CompatibilityReport) -> int:
+    """``対象レイヤー数`` 0 は手前のすべて（AviUtl2 で 0 のグループ制御が 2 本とも動かした）"""
+    motion = entry.motion("対象レイヤー数")
+    if motion is None:
+        return max(0, entry.integer("対象レイヤー数", 1))
+    if _varies(motion):
+        log.note_missing(f"{entry.name}の対象レイヤー数が動く（最初の値で止める）")
+    # 動きの書かれた値（``2,3,直線移動,0``）は整数として読めず、``entry.integer`` だと既定の 1 へ
+    # 落ちる 記録した「最初の値で止める」と違い、2 本目が対象から外れる
+    first = motion.first
+    return max(0, int(first)) if math.isfinite(first) and abs(first) < 1e9 else 1
+
+
+def _group_control(entry: ExoEntry, log: CompatibilityReport) -> GeneratedSource:
+    """グループ制御 位置・拡大率・回転は :func:`map_object` が配置として読む"""
+    _note_dropped(
+        entry,
+        {"X", "Y", "Z", "Group", "X軸回転", "Y軸回転", "Z軸回転", "拡大率", "対象レイヤー数"},
+        log,
+    )
+    return GROUP.create(**{GROUP_LAYERS: _target_layers(entry, log)})
+
+
+def _moves_off_zero(raw: str | None) -> bool:
+    """項目が 0 のまま動かないのでなければ真 書いていなければ偽"""
+    if raw is None:
+        return False
+    motion = parse_motion(raw)
+    return motion is None or _varies(motion) or any(v != 0.0 for v in motion.values)
+
+
+def _still_time_control(entry: ExoEntry) -> bool:
+    """時間制御(オブジェクト) が受け持つレイヤーの時刻を動かさないか
+
+    AviUtl2 に描かせて確かめたのは 位置 0・繰り返し 1・コマ落ち 1（どれも AviUtl2 の既定）だけ
+    ほかの値は効き方を測れていない（位置を変えた見本で AviUtl2 が落ちた #195）
+    """
+    measured = {"位置": "0", "繰り返し": "1", "コマ落ち": "1"}
+    for key, expected in measured.items():
+        motion = parse_motion(entry.params.get(key, expected))
+        if motion is None or _varies(motion) or motion.first != float(expected):
+            return False
+    return not (set(entry.params) - set(measured) - {"対象レイヤー数"})
+
+
+#: 部分フィルタ の マスクの種類 と、こちらの範囲の形 AviUtl2 に円と四角形を描かせて合わせた
+_PARTIAL_SHAPES = {"円": "ellipse", "四角形": "rect"}
+
+
+def _partial_filter(entry: ExoEntry, points: tuple[int, ...], log: CompatibilityReport) -> Effect:
+    """部分フィルタ の範囲を ``partial_filter`` へ
+
+    AviUtl2 に市松の絵の上で描かせて測った（#595 の ``opf01``〜``opf05``）
+
+    - 後ろにフィルタ効果が無ければ何も変わらない 単色化を積むと サイズ 400 の円の中だけが赤い
+    - X Y は画面の中央から（Y は下が正） 四角形の X 300 は右へ 300 動いた
+    - 縦横比 は 標準描画 と同じく正で横を縮める（50 で幅 200・高さ 400 の楕円）
+    - マスクの反転 で範囲の外に掛かる
+    """
+    track = _tracks_of(entry, points, log)
+    with unkept() as sized:
+        # サイズ・縦横比・ぼかしは先頭の値だけを使う 動きの点は作品に残らないので、残る点に
+        # 数えない 数えると、捨てる点のせいで残せる X や Y の動きまで止まる
+        size = track("サイズ", 100.0)
+        aspect = animated_value(
+            entry.params.get("縦横比"), points=points, log=log, label="部分フィルタの縦横比"
+        )
+    # 止めて写し直したときは値に動きが残らない 止めたかどうかも見ないと、動きを捨てた記録が消える
+    if aspect.is_animated or size.is_animated or sized.held:
+        log.note_missing("部分フィルタの大きさが動く（最初の値で止める）")
+    ratio = min(max(aspect.static, -100.0), 100.0) / 100.0
+    across, down = 1.0 - max(ratio, 0.0), 1.0 - max(-ratio, 0.0)
+    with unkept() as blurred:
+        blur = track("ぼかし", 0.0)
+    if blur.is_animated or blurred.held:
+        log.note_missing("部分フィルタのぼかしが動く（最初の値で止める）")
+    # AviUtl2 は ぼかし を境目の内と外へ同じだけ広げ（サイズ 400 の円の ぼかし 50 は半径 150〜250 で
+    # 移った）、縦横比で縮めると、ぼけ幅も同じ向きに縮んだ（``opf05`` 横 ±25・縦 ±50）
+    # こちらのなじませ幅は境目から内側へ取るので、範囲を ぼかし だけ広げ、幅を 2 倍にする
+    spread = max(blur.static, 0.0)
+    width = (size.static + 2.0 * spread) * across
+    height = (size.static + 2.0 * spread) * down
+    name = entry.params.get("マスクの種類", "円").strip()
+    shape = _PARTIAL_SHAPES.get(name)
+    if shape is None:
+        log.note_missing(f"部分フィルタのマスクの種類: {name}")
+        shape = "ellipse"
+    if not _is_off(entry.params.get("シーンの長さを合わせる", "0")):
+        log.note_missing("部分フィルタのシーンの長さを合わせる")
+    # なじませ幅は横を 2 x ぼかし x 横の縮み、縦を 2 x ぼかし x 縦の縮みにする
+    # 楕円は半径 1 の円に直して短い方の半径で割るので、短い方の幅を 1 つ渡せば縦と横の
+    # どちらも縮みに合う 四角は縦と横の境目を別に測るので、縦の幅を倍率で渡す
+    feather = 2.0 * spread * min(across, down)
+    feather_aspect = 100.0
+    if shape == "rect":
+        feather = 2.0 * spread * across
+        if across > 0.0:
+            # 縦横比 99.99 で 1 万倍になる 切ると縦のぼかしが AviUtl2 より狭くなる
+            feather_aspect = min(down / across * 100.0, FEATHER_ASPECT_LIMIT)
+    _note_dropped(
+        entry,
+        {
+            "X",
+            "Y",
+            "Group",
+            "回転",
+            "サイズ",
+            "縦横比",
+            "ぼかし",
+            "マスクの種類",
+            "マスクの反転",
+            "シーンの長さを合わせる",
+        },
+        log,
+    )
+    definition = registry.require(PARTIAL_FILTER)
+    return definition.create(
+        shape=shape,
+        center_x=track("X", 0.0),
+        center_y=animated_value(
+            entry.params.get("Y"), points=points, log=log, label="部分フィルタの Y", convert=_flip
+        ),
+        region_width=width,
+        region_height=height,
+        rotation=track("回転", 0.0),
+        feather=feather,
+        feather_aspect=feather_aspect,
+        invert=not _is_off(entry.params.get("マスクの反転", "0")),
+    )
+
+
+def _equal_setting(value: str, expected: str) -> bool:
+    """項目の値が ``expected`` と同じか 数は数として比べる（``25`` と ``25.0``）"""
+    try:
+        return float(value) == float(expected)
+    except ValueError:
+        return value.strip() == expected
+
+
+def _note_fixed(entry: ExoEntry, log: CompatibilityReport) -> None:
+    """こちらに無い項目を、AviUtl2 の既定から動かしたときだけ記録する"""
+    for name, expected in _SCENERY_FIXED.get(entry.name, {}).items():
+        value = entry.params.get(name)
+        if value is not None and not _equal_setting(value, expected):
+            log.note_missing(f"{entry.name}の項目: {name}")
+
+
+def _scenery(entry: ExoEntry, points: tuple[int, ...], log: CompatibilityReport) -> GeneratedSource:
+    """雪・雨・雲・水面・フレア・レンズフレア・走査線を風景の生成物へ（#595）
+
+    形と数は AviUtl2 に描かせた絵の測りで合わせた（:mod:`sashimono.effects.scenery`）
+    項目は名前を付け替えるだけ 値の意味の換算は生成物の側で持つ（だれが置いても同じ絵）
+    """
+    definition, names = _SCENERY_ITEMS[entry.name]
+    track = _tracks_of(entry, points, log)
+    values: dict[str, ParamInput] = {}
+    for source_name, name in names.items():
+        spec = definition.spec(name)
+        default = spec.default if isinstance(spec, TrackSpec) else 0.0
+        if source_name == "方向Y":
+            # AviUtl2 の Y は下が正 こちらは上が正 項目が無いときの既定にも向きの変換が掛かる
+            values[name] = animated_value(
+                entry.params.get(source_name),
+                points=points,
+                log=log,
+                label=f"{entry.name}の{source_name}",
+                convert=_flip,
+                default=-default,
+            )
+            continue
+        values[name] = track(source_name, default)
+    for color_name in ("色", "光芒色"):
+        if color_name in entry.params:
+            values["color"] = _color(entry.params[color_name])
+    _note_fixed(entry, log)
+    _note_dropped(entry, {*names, "色", "光芒色", *_SCENERY_FIXED.get(entry.name, {})}, log)
+    return definition.create(**values)
+
+
+def _particle_output(entry: ExoEntry, points: tuple[int, ...], log: CompatibilityReport) -> Effect:
+    """パーティクル出力 を ``particles`` へ（#595 の opo01〜opo06）
+
+    AviUtl2 に 40 の四角を放たせて測った
+
+    - 出力頻度 20 で 3 フレームに 1 つ（60fps） 1 秒の数そのもの
+    - 出力方向 0 で真下へ、90 で左へ出た こちらの放つ角度は 90 が真下
+    - 出力速度 400 で 1 フレーム 6.7 画素 1 秒の画素
+    - 拡散角度 30 で画面の下の端までに左右 ±15 度へ散った（広がりの全幅）
+    - 生存時間 0 は画面の外へ出るまで消えない
+    """
+    track = _tracks_of(entry, points, log)
+    held: dict[str, float] = {}
+    for key, default in (("生存時間", 0.0), ("出力速度", 400.0), ("重力", 0.0)):
+        with unkept() as stopped:
+            # 先頭の値だけを使うので、動きの点は作品に残らない 残る点に数えない
+            moving = track(key, default)
+        if moving.is_animated or stopped.held:
+            log.note_missing(f"{entry.name}の{key}が動く（最初の値で止める）")
+        # 3 つとも最初の値で止める 寿命だけ止めて速さと重力を動かすと、画面の外へ出るまでの
+        # 寿命を、測っていない速さで決めることになる（記録の文言とも合わなくなる）
+        held[key] = moving.at(0)
+    speed = held["出力速度"]
+    lifetime = held["生存時間"]
+    if lifetime <= 0.0:
+        # 画面の外へ出るまで 対角線（1920x1080 で 2203 画素）を進む時間で足りる
+        reach = 2203.0 / max(speed, 1.0) + 0.5
+        if reach > _PARTICLE_LIFE_LIMIT:
+            # 遅い粒は画面の中に居るうちに寿命で消える AviUtl2 では画面の外へ出るまで残る
+            log.note_missing(
+                f"{entry.name}の生存時間 0（遅い粒は {_PARTICLE_LIFE_LIMIT:g} 秒で消える）"
+            )
+        lifetime = min(_PARTICLE_LIFE_LIMIT, reach)
+    else:
+        spec = registry.require("particles").spec("lifetime")
+        longest = spec.maximum if isinstance(spec, TrackSpec) else lifetime
+        if lifetime > longest:
+            # 描く側の寿命の上限で切られ、古い粒が AviUtl2 より早く消える 黙って切ると
+            # 同時に居る粒の数の記録も出ず、写せなかった所に気付けない
+            log.note_missing(
+                f"{entry.name}の生存時間（{longest:g} 秒より長い粒は {longest:g} 秒で消える）"
+            )
+            lifetime = longest
+    held["生存時間"] = lifetime
+    particles = registry.require("particles")
+    for key, name in (("生存時間", "lifetime"), ("出力速度", "speed"), ("重力", "gravity")):
+        # 止めた値は素の数で渡すので、作る所（TrackSpec.coerce）が項目の範囲へ黙って収める
+        # 収めた値は AviUtl2 と違う速さ・重さ・寿命で描くので、記録してから先へ進む
+        limits = particles.spec(name)
+        if not isinstance(limits, TrackSpec):
+            continue
+        kept = limits.clamp(held[key])
+        if kept != held[key]:
+            log.note_missing(f"{entry.name}の{key}（{held[key]:g} は {kept:g} で描く）")
+    speed = held["出力速度"]
+    lifetime = held["生存時間"]
+    rate = track("出力頻度", 20.0)
+    # 同時に居る粒は 1 秒の数 x 寿命 描く側は MAX_PARTICLES を超えた古い粒を描かないので、
+    # 黙って消さずに記録する 頻度が動くなら、いちばん多い所で数える（YMM4 の読み込みと同じ）
+    alive = max(_peak(rate), 0.0) * lifetime
+    if not math.isfinite(alive) or alive > MAX_PARTICLES:
+        log.note_missing(
+            f"{entry.name}の同時に居る粒の数（上限 {MAX_PARTICLES} を超えた古い粒は描かない）"
+        )
+    for name, expected in _PARTICLE_FIXED.items():
+        value = entry.params.get(name)
+        if value is not None and not _equal_setting(value, expected):
+            log.note_missing(f"{entry.name}の項目: {name}")
+    _note_dropped(
+        entry,
+        {
+            "X",
+            "Y",
+            "Group",
+            "出力頻度",
+            "出力速度",
+            "出力方向",
+            "拡散角度",
+            "拡大率",
+            "回転角",
+            "重力",
+            "生存時間",
+            *_PARTICLE_FIXED,
+        },
+        log,
+    )
+    return registry.require("particles").create(
+        rate=rate,
+        lifetime=lifetime,
+        size=track("拡大率", 100.0),
+        end_scale=100.0,
+        emit_angle=animated_value(
+            entry.params.get("出力方向"),
+            points=points,
+            log=log,
+            label=f"{entry.name}の出力方向",
+            convert=_toward_down,
+        ),
+        spread=track("拡散角度", 30.0),
+        speed=speed,
+        gravity=held["重力"],
+        rotation=track("回転角", 0.0),
+        randomness=0.0,
+    )
+
+
+def _peak(value: AnimatedValue) -> float:
+    """動く値のいちばん大きい所
+
+    補間移動 のベジェはキーの値の外へ出る（``400,399,0`` でも 600F は 440 ほど） キーの値だけ
+    見ると、その行き過ぎで超える数を見落とす 曲線の山は :meth:`AnimatedValue.bounds` が式から
+    出す フレームごとに ``at`` で引くと、長い尺や中間点の多い物（反復移動で 3601 キー）で
+    読み込みが返らなくなる
+    """
+    if not value.is_animated:
+        return value.static
+    keys = value.keyframes
+    return value.bounds(keys[0].frame, keys[-1].frame)[1]
+
+
+def _vignette(entry: ExoEntry, points: tuple[int, ...], log: CompatibilityReport) -> Effect:
+    """周辺ボケ光量 を ``vignette`` へ 一様な灰と市松の絵の上で測った（#595 の gvg01〜gvg07）"""
+    track = _tracks_of(entry, points, log)
+    _note_fixed(entry, log)
+    _note_dropped(
+        entry,
+        {"ボケ", "光量", "半径", "境界", "色ずれ量", "縦横比補正", *_SCENERY_FIXED[entry.name]},
+        log,
+    )
+    return registry.require(VIGNETTE).create(
+        blur=track("ボケ", 60.0),
+        light=track("光量", 90.0),
+        radius=track("半径", 100.0),
+        boundary=track("境界", 150.0),
+        color_shift=track("色ずれ量", 0.0),
+        aspect=not _is_off(entry.params.get("縦横比補正", "0")),
+    )
 
 
 def _scene_change(entry: ExoEntry, log: CompatibilityReport) -> GeneratedSource:

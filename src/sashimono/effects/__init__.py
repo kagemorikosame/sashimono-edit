@@ -14,6 +14,7 @@ from sashimono.effects import motion as _motion
 from sashimono.effects import optics as _optics
 from sashimono.effects import paint as _paint
 from sashimono.effects import region as _region
+from sashimono.effects import scenery as _scenery
 from sashimono.effects import space as _space
 from sashimono.effects import spawn as _spawn
 from sashimono.effects import stylize as _stylize
@@ -46,6 +47,7 @@ _grading.register_grading_effects()
 _warp.register_warp_effects()
 _spawn.register_spawn_effects()
 _region.register_region_effects()
+_scenery.register_scenery()
 _audio.register_audio_effects()
 _space.register_space_effects()
 

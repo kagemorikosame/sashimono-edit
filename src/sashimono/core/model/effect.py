@@ -7,11 +7,14 @@
 
 from __future__ import annotations
 
+import functools
+import itertools
+import math
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from fractions import Fraction
 
-from sashimono.core.model.easing import CURVES, ease
+from sashimono.core.model.easing import CURVES, ease, ease_range
 from sashimono.core.model.ids import EffectId, new_effect_id
 
 __all__ = [
@@ -132,6 +135,60 @@ class AnimatedValue:
             progress = float((Fraction(frame) - left.frame) / span)
         eased = _ease(progress, left.interpolation, left.control_points, left.curve)
         return left.value + (right.value - left.value) * eased
+
+    def bounds(self, start: int, end: int) -> tuple[float, float]:
+        """``start`` から ``end`` まで（両端を含む整数のフレーム）で取る値の一番小さい物と大きい物
+
+        補間の行き過ぎ（back の曲線や、制御点が 0..1 の外のベジェ）でキーの外へ出た値も囲む
+        区間の外のキーの値は入れない（クリップの外で動く値で、見えている所の幅を広げない）
+        手間はキーの数に比例し、フレームの数によらない フレームごとに :meth:`at` で読むと、
+        長いクリップに多くのキーがあるとき フレームの数 x キーの数 の手間になる
+        曲線の山は式から出すので、点の間の山も取り逃さない 返す幅は整数のフレームの値より
+        わずかに広いことがある（連続した曲線の幅で囲むため）
+        """
+        if not self.keyframes:
+            return self.static, self.static
+        first, last = self.keyframes[0], self.keyframes[-1]
+        found: list[float] = []
+        # キーの外は端のキーの値のまま
+        if start < first.frame:
+            found.append(first.value)
+        if end > last.frame:
+            found.append(last.value)
+        if len(self.keyframes) == 1:
+            found.append(first.value)
+        for left, right in itertools.pairwise(self.keyframes):
+            low_frame, high_frame = max(start, left.frame), min(end, right.frame)
+            if low_frame > high_frame:
+                continue
+            # 幅の中のキーの所は、そのキーの値を読む（:meth:`at` と同じ） 補間の式で組み直すと、
+            # 1e20 から 1 へ動く直線の終わりが ``1e20 + (1 - 1e20)`` の丸めで 0 になる
+            if low_frame == left.frame:
+                found.append(left.value)
+            if high_frame == right.frame:
+                found.append(right.value)
+                # 右のキーの所は :meth:`at` もキーの値を返す 式はその手前のフレームまでで囲む
+                # 進み具合 1 を式で読むと、丸めで実際には取らない値（上の 0）が幅に入る
+                high_frame -= 1
+                if high_frame < low_frame:
+                    continue
+            if left.interpolation is Interpolation.HOLD:
+                # 右のキーの手前は、:meth:`at` と同じく左の値を保つ 進み具合へ直すと、遠いキーから
+                # の区間では丸めで 1 になり、保っている間を右の値と読んで実際の値を外す
+                found.append(left.value)
+                continue
+            span = right.frame - left.frame
+            low, high = _eased_range(
+                left.interpolation,
+                left.control_points,
+                left.curve,
+                (low_frame - left.frame) / span,
+                (high_frame - left.frame) / span,
+            )
+            found.extend(
+                (_blend(left.value, right.value, low), _blend(left.value, right.value, high))
+            )
+        return min(found), max(found)
 
     def with_keyframe_at(self, frame: int) -> AnimatedValue:
         """``frame`` に点を足し、どのフレームの値も足す前と変えない値
@@ -326,6 +383,141 @@ def _split_segment(left: Keyframe, added: Keyframe, progress: float) -> tuple[Ke
         replace(left, interpolation=Interpolation.BEZIER, control_points=first, curve=""),
         replace(added, interpolation=Interpolation.BEZIER, control_points=second),
     )
+
+
+def _blend(start: float, end: float, eased: float) -> float:
+    """``start`` から ``end`` へ ``eased`` だけ進んだ値（:meth:`AnimatedValue.at` と同じ式）
+
+    進み具合が 1 でもキーの値に置き換えない 区間の中のフレームの進み具合が丸めで 1 になった
+    時も、:meth:`AnimatedValue.at` は式の値（1e20 から 1 へなら 0）を返す 本当のキーの時刻の
+    値は呼ぶ側がキーから足す 0 と差が 0 の所は掛けない 無限大の幅（囲めない曲線）と 0 を
+    掛けると NaN になり、幅の比べがどれも偽になって山を落とす
+    """
+    if eased == 0.0:
+        return start
+    change = end - start
+    if change == 0.0:
+        return start
+    return start + change * eased
+
+
+#: 曲線で囲んだ幅を広げる量（0..1 の進み具合で） :meth:`AnimatedValue.at` はベジェの t を
+#: 1e-7 の誤差で解くので、端のフレームが山の向こう側をわずかに読むことがある
+_RANGE_SLACK = 1e-6
+
+
+@functools.lru_cache(maxsize=1024)
+def _eased_range(
+    interpolation: Interpolation,
+    control_points: tuple[float, float, float, float] | None,
+    curve: str,
+    low: float,
+    high: float,
+) -> tuple[float, float]:
+    """進み具合 ``low`` から ``high`` までで、この補間が取る値（0 から 1 へ動くとき）の幅
+
+    曲線の形と進み具合の幅ごとに覚える クリップの中に収まる区間は、どれも 0..1 で同じ答え
+    x が t について増えないベジェは、実際の値を必ず含む広めの幅（:func:`_loose_bezier_range`）
+    """
+    if interpolation is Interpolation.HOLD:
+        # 呼ぶ所（:meth:`AnimatedValue.bounds`）は右のキーの手前だけを渡すので、ずっと左の値
+        # 進み具合では見ない 丸めで 1 になっても、まだ保っている間
+        return 0.0, 0.0
+    if interpolation is Interpolation.LINEAR:
+        return low, high
+    mode = _CURVE_MODES.get(interpolation)
+    if curve and mode is not None:
+        bottom, top = ease_range(curve, mode, low, high)
+        return bottom - _RANGE_SLACK, top + _RANGE_SLACK
+    if interpolation is Interpolation.BEZIER:
+        if control_points is None:
+            raise ValueError("BEZIER には control_points が必要")
+        x1, y1, x2, y2 = control_points
+    else:
+        x1, y1, x2, y2 = _EASING_CONTROL_POINTS[interpolation]
+    # x が t について増えない（制御点の x が 0..1 の外）と、解き方がどの t を返すか決まらない
+    # フレームごとに読むと、長いクリップで手間と持つ量がフレームの数だけ増える
+    if not (0.0 <= x1 <= 1.0 and 0.0 <= x2 <= 1.0):
+        return _loose_bezier_range(x1, y1, x2, y2)
+    # 端は :meth:`AnimatedValue.at` と同じ解き方で読む
+    values = [_cubic_bezier(low, x1, y1, x2, y2), _cubic_bezier(high, x1, y1, x2, y2)]
+    # y(t) の傾きが 0 になる t は 2 次式の根 x(t) は t について増えるので、その t の x が
+    # 幅の中にある根だけが幅の中の山や谷
+    for t in _bezier_turns(y1, y2):
+        if low <= _bezier_axis(t, x1, x2) <= high:
+            values.append(_bezier_axis(t, y1, y2))
+    return min(values) - _RANGE_SLACK, max(values) + _RANGE_SLACK
+
+
+def _loose_bezier_range(x1: float, y1: float, x2: float, y2: float) -> tuple[float, float]:
+    """x が t について増えないベジェが、どの進み具合でも取りうる値を必ず含む幅
+
+    解き方（:func:`_solve_bezier_t`）の返す t は、二分法なら 0..1、ニュートン法なら x(t) が
+    進み具合（0..1）から 1e-7 の内 どちらも |x(t)| <= 2 の t に入る x(t) は t の 3 次式なので、
+    その t は根の上限（Cauchy の式）の内に収まる その幅の y の山と谷と端で囲む 手間は決まった
+    数で、区間のフレームの数によらない 囲めない桁なら無限大の幅を返す（狭く見積もらない）
+    """
+    reach = _bezier_reach(x1, x2)
+    if not math.isfinite(reach):
+        return -math.inf, math.inf
+    ends = (-reach, reach)
+    values = [_bezier_axis(t, y1, y2) for t in ends]
+    values.extend(_bezier_axis(t, y1, y2) for t in _bezier_turns(y1, y2, *ends))
+    if any(math.isnan(value) for value in values):
+        return -math.inf, math.inf
+    return min(values) - _RANGE_SLACK, max(values) + _RANGE_SLACK
+
+
+def _bezier_reach(p1: float, p2: float) -> float:
+    """(0, p1, p2, 1) の 3 次ベジェの値の絶対値が 2 以下になる t は、みなこの値の内（1 以上）
+
+    値は A t^3 + B t^2 + C t（A = 1 + 3 p1 - 3 p2、B = 3 p2 - 6 p1、C = 3 p1） 一番高い次の
+    0 でない係数で、根の上限 1 + max(|ほかの係数|, 2) / |その係数| を取る 制御点の桁で割って
+    から係数を作る（1e308 の制御点で係数が溢れない 根の場所は割っても変わらない）
+    """
+    scale = max(1.0, abs(p1), abs(p2))
+    s1, s2, one = p1 / scale, p2 / scale, 1.0 / scale
+    terms = (one + 3.0 * s1 - 3.0 * s2, 3.0 * s2 - 6.0 * s1, 3.0 * s1)
+    bound = 2.0 / scale
+    for index, lead in enumerate(terms):
+        if lead != 0.0:
+            rest = max((abs(term) for term in terms[index + 1 :]), default=0.0)
+            return max(1.0, 1.0 + max(rest, bound) / abs(lead))
+    return math.inf
+
+
+def _bezier_turns(p1: float, p2: float, low: float = 0.0, high: float = 1.0) -> list[float]:
+    """(0, p1, p2, 1) の 3 次ベジェの傾きが 0 になる ``low``..``high`` の t
+
+    傾きは 3 (a t^2 + b t + c) の形 a = 3 p1 - 3 p2 + 1、b = 2 (p2 - 2 p1)、c = p1
+    係数は制御点の桁で割ってから作る（根の場所は変わらない） 割らずに作ると、1e308 の制御点で
+    a と b が溢れて NaN と無限大になり、山を捨てる
+    """
+    scale = max(1.0, abs(p1), abs(p2))
+    s1, s2 = p1 / scale, p2 / scale
+    a = 3.0 * s1 - 3.0 * s2 + 1.0 / scale
+    b = 2.0 * (s2 - 2.0 * s1)
+    c = s1
+    # 制御点はファイルから来るので桁が極端になりうる 一番大きい係数で割ってから解く
+    # 割らないと b * b が溢れ、1 と 1e18 のような桁の違う項を足すところで 1 が消える
+    scale = max(abs(a), abs(b), abs(c))
+    if scale == 0.0 or not math.isfinite(scale):
+        return []
+    a, b, c = a / scale, b / scale, c / scale
+    roots: list[float] = []
+    if abs(a) < 1e-12:
+        if abs(b) > 1e-12:
+            roots.append(-c / b)
+    else:
+        discriminant = b * b - 4.0 * a * c
+        if discriminant >= 0.0:
+            # 根の公式をそのまま使うと -b と sqrt が打ち消し合う側の根が 0 に丸まる
+            # 符号のそろう側で q を作り、もう 1 つは根の積 c / a から出す
+            q = -0.5 * (b + math.copysign(math.sqrt(discriminant), b))
+            roots.append(q / a)
+            if q != 0.0:
+                roots.append(c / q)
+    return [t for t in roots if low <= t <= high]
 
 
 def _bezier_axis_derivative(t: float, p1: float, p2: float) -> float:

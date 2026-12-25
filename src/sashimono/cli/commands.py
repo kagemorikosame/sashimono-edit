@@ -70,11 +70,9 @@ from sashimono.core.io.pre_upgrade import (
 )
 from sashimono.core.io.recovery import project_presence_dir, restore_unplaced, unplaced
 from sashimono.core.io.serialize import (
-    FORMAT_VERSION,
     LEGACY_SUFFIXES,
     SUFFIX,
     ProjectFileError,
-    is_older_format,
     json_text,
     load_project,
     project_version,
@@ -439,7 +437,7 @@ def _copy_now(copy: Path | None) -> Path | None:
 def _copy_left(copy: Path | None) -> str:
     """本体の保存が断られた時に、前の版で開ける写しの場所を添える文 無ければ空
 
-    写しは片付けずに残し、場所を知らせる（画面と AI の保存と同じ PR #638 で決めた形 #652 と同じ）
+    写しは片付けずに残し、場所を知らせる（画面と AI の保存と同じ PR #638 の CodeRabbit の指摘）
     黙ると、断られるたびに人の知らない写しが隣に増えたように見え、どれが前の版で開ける物かも
     分からない 知らせるのは今ある物だけ（書く先のフォルダの手から見る）
     """
@@ -449,33 +447,26 @@ def _copy_left(copy: Path | None) -> str:
 
 def _write(host: HeadlessHost, target: _Target) -> None:
     """画面の保存と同じ書き方（書いてから名前を付ける）で書く 前の作品は横に残す"""
-    # 上書きを確かめた時のフォルダの身元も持ち回る 写しを置く所と本体を置く所の両方で照らし、
-    # 確かめた後に親の行き先を替えられていれば断る（落とすと、別のフォルダへ写しや本体を置く
-    # PR #646 #652 の CodeRabbit の講評と同じ）
+    # 許した時のフォルダの身元も渡す 身元だけで作り直すと、読んだ後に親の行き先を替えられた時、
+    # 前の版で開ける写しを許していないフォルダへ置く（#652 の CodeRabbit の講評）
     expect = Expected(target.expect.identity, keep=KEPT_GENERATIONS, folder=target.expect.folder)
     # この保存で新しく作った写し 本体の確かめで断ったら取り消す
     made: list[PlacedCopy] = []
-    writing = project_version(host.document.project)
-    # 写しが要るかは「既にある作品の版 < 書く版」で決める（10 を 11 で上書きするときも同じ）
-    # 要るときは前の版で開ける写しを本体を置く前に取り（画面と AI の保存と同じ）、取れなければ
-    # 書かない 書いた後に取って失敗を黙ると、写しは片付けにかかる前の作品（.before-）にしか
-    # 残らない 形式を読めない出力先は前と同じく置き換える（リンクや読めないが置き換えられる物を
-    # --overwrite でも断らない） ただし 12 に上げるときは、読めない物も写しが要るかもしれない
-    # ので断る
-    copy = None
-    if target.expect.identity is not None and (
-        writing > FORMAT_VERSION or is_older_format(target.path, writing)
-    ):
-        try:
-            # リンクなら指す先の中身を写す（:func:`~sashimono.core.io.pre_upgrade._snapshot_of`）
-            copy = keep_pre_upgrade_of_approved(target.path, expect, writing=writing, made=made)
-        except TargetChangedError as exc:
-            raise RefusalError(f"読んだ後に書く先が変わったので書きませんでした: {exc}") from exc
-        except OSError as exc:
-            raise InputError(
-                f"前の版で開ける写しを作れないので上書きしませんでした: {target.path} ({exc})"
-                " -o で別の名前に書けます"
-            ) from exc
+    # 書く版より古い形式の作品を上書きするときは、前の版で開ける写しを本体を置く前に取る
+    # （画面と AI の保存と同じ） 取れなければ書かない 書いた後に取って失敗を黙ると、前の版へ
+    # 戻した人が開ける写しの無いまま上書きを済ませる 書く版で比べるので、11 の作品に風景を
+    # 足して 12 で書くときも取る（#595）
+    try:
+        copy = keep_pre_upgrade_of_approved(
+            target.path, expect, writing=project_version(host.document.project), made=made
+        )
+    except TargetChangedError as exc:
+        raise RefusalError(f"読んだ後に書く先が変わったので書きませんでした: {exc}") from exc
+    except OSError as exc:
+        raise InputError(
+            f"前の版で開ける写しを作れないので上書きしませんでした: {target.path} ({exc})"
+            " -o で別の名前に書けます"
+        ) from exc
     try:
         save_project(host.document.project, target.path, expect=expect)
     except TargetChangedError as exc:
