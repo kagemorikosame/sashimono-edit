@@ -63,7 +63,12 @@ from sashimono.core.io.atomic import (
 from sashimono.core.io.bounded import read_bounded
 from sashimono.core.io.folder_pin import folder_of
 from sashimono.core.io.locks import HeldLock, hold_new, others_holding
-from sashimono.core.io.pre_upgrade import keep_pre_upgrade_by_name, keep_pre_upgrade_of_approved
+from sashimono.core.io.pre_upgrade import (
+    PlacedCopy,
+    keep_pre_upgrade_by_name,
+    keep_pre_upgrade_of_approved,
+    withdraw_copies,
+)
 from sashimono.core.io.recovery import project_presence_dir, restore_unplaced, unplaced
 from sashimono.core.io.serialize import (
     LEGACY_SUFFIXES,
@@ -437,7 +442,9 @@ def _plan_target_checked(raw: Path, *, overwrite: bool, dry_run: bool) -> _Targe
     return target
 
 
-def _keep_pre_upgrade_of_link(path: Path, expect: Expected, writing: int) -> Path | None:
+def _keep_pre_upgrade_of_link(
+    path: Path, expect: Expected, writing: int, made: list[PlacedCopy]
+) -> Path | None:
     """書く先がリンクのとき、前の版で開ける写しを、リンクの行き先の中身から本体より先に取る
 
     --overwrite はリンクを辿らずにリンクごと替える（行き先のファイルには書かない） 許した物と
@@ -447,11 +454,12 @@ def _keep_pre_upgrade_of_link(path: Path, expect: Expected, writing: int) -> Pat
     読み方・置き方・別のフォルダの扱いは画面の保存と同じ（:func:`keep_pre_upgrade_by_name`）
     写しは上書きを確かめた時のフォルダ（``expect.folder``）にだけ置く 確かめた後に親の行き先を
     替えられると、別のフォルダに写しを置き、本体の保存が断られても写しだけが残る（PR #646 の
-    CodeRabbit の講評）
+    CodeRabbit の講評） 新しく作った写しは ``made`` に足す（本体の確かめで断ったら取り消す
+    :func:`~sashimono.core.io.pre_upgrade.withdraw_copies` 許した上書きの道と同じ）
     """
     if expect_now(path).identity != expect.identity:
         raise TargetChangedError(f"許した後に書く先が変わったので写しません: {path}")
-    return keep_pre_upgrade_by_name(path, writing, folder=expect.folder)
+    return keep_pre_upgrade_by_name(path, writing, folder=expect.folder, made=made)
 
 
 def _copy_now(copy: Path | None) -> Path | None:
@@ -484,6 +492,8 @@ def _write(host: HeadlessHost, target: _Target) -> None:
     # 確かめた後に親の行き先を替えられていれば断る（落とすと、別のフォルダへ写しや本体を置く
     # PR #646 の CodeRabbit の講評）
     expect = Expected(target.expect.identity, keep=KEPT_GENERATIONS, folder=target.expect.folder)
+    # この保存で新しく作った写し 本体の確かめで断ったら取り消す
+    made: list[PlacedCopy] = []
     # 書く版より古い形式の作品を上書きするときは、前の版で開ける写しを本体を置く前に取る
     # （画面と AI の保存と同じ） 取れなければ書かない 書いた後に取って失敗を黙ると、前の版へ
     # 戻した人が開ける写しの無いまま上書きを済ませる 書く版で比べるので、11 の作品に fill の
@@ -491,9 +501,11 @@ def _write(host: HeadlessHost, target: _Target) -> None:
     writing = project_version(host.document.project)
     try:
         if target.path.is_symlink():
-            copy = _keep_pre_upgrade_of_link(target.path, expect, writing)
+            copy = _keep_pre_upgrade_of_link(target.path, expect, writing, made)
         else:
-            copy = keep_pre_upgrade_of_approved(target.path, expect, writing=writing, strict=False)
+            copy = keep_pre_upgrade_of_approved(
+                target.path, expect, writing=writing, strict=False, made=made
+            )
     except TargetChangedError as exc:
         raise RefusalError(f"読んだ後に書く先が変わったので書きませんでした: {exc}") from exc
     except OSError as exc:
@@ -504,6 +516,10 @@ def _write(host: HeadlessHost, target: _Target) -> None:
     try:
         save_project(host.document.project, target.path, expect=expect)
     except TargetChangedError as exc:
+        # 本体の確かめで断った 新しく作った写しは取り消す 残すと、許した後に替わった書く先や
+        # フォルダの隣に前の版の中身が残る（#652 の CodeRabbit の講評 前は写しを作らずに断って
+        # いた） 使い回した写しと、消せなかった写しは残し、今ある物の場所を知らせる
+        withdraw_copies(made)
         raise RefusalError(
             f"読んだ後に書く先が変わったので書きませんでした: {exc}{_copy_left(copy)}"
         ) from exc

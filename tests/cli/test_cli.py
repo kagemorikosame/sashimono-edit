@@ -258,6 +258,73 @@ class TestNew:
         assert Path(placed).read_text(encoding="utf-8") == eleven
         assert bak.read_text(encoding="utf-8") == "前の写し"
 
+    def _eleven_with_fill(self, work: Path) -> tuple[Path, str]:
+        """版 11 の作品と、12 へ上げる塗りつぶしの AviUtl 方式を足す引数（#646 で上げる形）"""
+        from dataclasses import replace
+
+        from sashimono.core.model import Clip, GeneratedSource, Project, Track, TrackKind
+
+        made = work / "作品.sme"
+        clip = Clip(timeline_start=0, duration=30, source=GeneratedSource(kind="solid", params={}))
+        base = Project.create()
+        tracks = (Track(kind=TrackKind.VIDEO, clips=(clip,)),)
+        serialize.save_project(base.with_timeline(replace(base.timeline, tracks=tracks)), made)
+        arguments = json.dumps(
+            {"clip_id": str(clip.id), "kind": "fill", "params": {"manner": "aviutl"}}
+        )
+        return made, arguments
+
+    def test_a_copy_is_withdrawn_when_the_save_is_refused_by_the_check(
+        self, cli: Run, work: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """本体の確かめ（許した後に書く先が替わった）で断ったら、この保存で作った写しを取り消す
+
+        残すと、許した後に替わった書く先の隣に前の版の中身が残る 前は写しを作らずに断っていた
+        （#652 の CodeRabbit の講評）
+        """
+
+        def refused(*_args: object, **_options: object) -> None:
+            raise atomic.TargetChangedError("試験: 書く先が替わった")
+
+        made, arguments = self._eleven_with_fill(work)
+        eleven = made.read_text(encoding="utf-8")
+        copy = made.with_name(made.name + serialize.PRE_UPGRADE_SUFFIX)
+        with monkeypatch.context() as failing:
+            failing.setattr(commands, "save_project", refused)
+            outcome = cli("run", made, "add_effect", "--args", arguments, "--overwrite")
+        assert outcome.status != "ok"
+        assert not copy.exists()
+        assert str(copy) not in outcome.message
+        assert made.read_text(encoding="utf-8") == eleven
+
+    def test_the_copy_is_placed_only_in_the_approved_folder(
+        self, cli: Run, work: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """読んだ後に書く先の親を替えられたら、前の版で開ける写しを替えた先のフォルダへ置かない
+
+        CLI が許した時のフォルダの身元を落として作り直すと、写しだけを許していないフォルダへ置く
+        （#652 の CodeRabbit の講評）
+        """
+        made, arguments = self._eleven_with_fill(work)
+        folder = made.parent
+        moved = folder.with_name(folder.name + "-移した")
+        real = serialize.checked_older_format
+
+        def swap_after_reading(snapshot: Path, writing: int) -> bool:
+            older = real(snapshot, writing)
+            try:
+                folder.rename(moved)
+            except OSError as exc:
+                pytest.skip(f"開いている間はフォルダを移せない: {exc}")
+            folder.mkdir()
+            return older
+
+        with monkeypatch.context() as patched:
+            patched.setattr(pre_upgrade, "checked_older_format", swap_after_reading)
+            outcome = cli("run", made, "add_effect", "--args", arguments, "--overwrite")
+        assert outcome.status != "ok"
+        assert not any(path.name.startswith(made.name + ".") for path in folder.iterdir())
+
     def test_overwriting_a_link_keeps_the_copy_and_replaces_the_link(
         self, cli: Run, work: Path
     ) -> None:
@@ -278,6 +345,24 @@ class TestNew:
         assert real.read_text(encoding="utf-8") == old_format
         copy = link.with_name(link.name + serialize.PRE_UPGRADE_SUFFIX)
         assert copy.read_text(encoding="utf-8") == old_format
+
+    def test_a_copy_through_a_link_is_withdrawn_when_the_save_is_refused_by_the_check(
+        self, cli: Run, work: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """リンクの道（--overwrite でリンクごと替える）でも、本体の確かめで断ったら作った写しを
+        取り消す 壊れると、許した上書きの道だけが取り消し、リンクの隣には許した後に替わった書く
+        先の前の版の中身が残る（PR #646 の 7b90e0cc を #646 だけにあるリンクの道へ合わせた所）"""
+
+        def refused(*_args: object, **_options: object) -> None:
+            raise atomic.TargetChangedError("試験: 書く先が替わった")
+
+        link, copy, old_format = self._old_link(work)
+        with monkeypatch.context() as failing:
+            failing.setattr(commands, "save_project", refused)
+            outcome = cli("new", link, "--overwrite")
+        assert outcome.status != "ok"
+        assert not copy.exists()
+        assert link.is_symlink() and link.read_text(encoding="utf-8") == old_format
 
     def _old_link(self, work: Path) -> tuple[Path, Path, str]:
         real = work / "本物.sme"

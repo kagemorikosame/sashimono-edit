@@ -31,7 +31,7 @@ import os
 import stat
 import tempfile
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, NamedTuple
 
 from sashimono import native
 from sashimono.core.i18n import tr
@@ -59,12 +59,67 @@ from sashimono.core.io.serialize import (
     resolve_link,
 )
 
+#: 身元（装置・番号・大きさ・更新時刻）
+_Identity = tuple[int, int, int, int]
+
 __all__ = [
+    "PlacedCopy",
     "keep_pre_upgrade_by_name",
     "keep_pre_upgrade_of_approved",
     "place_pre_upgrade_copy",
     "place_read_copy",
+    "withdraw_copies",
 ]
+
+
+class PlacedCopy(NamedTuple):
+    """この保存で新しく作った前の版で開ける写し 本体の確かめで断った時に取り消すために覚える"""
+
+    path: Path
+    #: 置いたフォルダの身元（:meth:`~sashimono.core.io.folder_pin.Folder.identity`）
+    folder: tuple[int, int]
+    #: 置いた写しの印（:meth:`~sashimono.core.io.folder_pin.NameStatus.mark`）
+    mark: tuple[int, int, int, int]
+
+
+def _remember_placed(copy: Path, made: list[PlacedCopy] | None) -> None:
+    """新しく置いた写し ``copy`` を、置いたフォルダの手で見た身元と一緒に ``made`` へ覚える
+
+    見られなければ覚えない（取り消す時に同じ物かを照らせない物は消さない）
+    """
+    if made is None:
+        return
+    try:
+        with folder_of(copy.parent) as held:
+            found = held.stat(copy.name)
+            made.append(PlacedCopy(copy, held.identity(), found.mark()))
+    except OSError:
+        return
+
+
+def withdraw_copies(made: list[PlacedCopy]) -> list[Path]:
+    """この保存で新しく作った写し（``made``）を取り消す 消した物を返す
+
+    本体の確かめ（許した後に書く先やフォルダが替わった）で保存を断った時に呼ぶ 断った保存の写しを
+    残すと、許していないフォルダや替わった後の書く先の隣に、前の版の中身が残る（#652 の
+    CodeRabbit の講評 前は同じ断り方で写しを作らなかった） 置いたフォルダと写しの身元が覚えた
+    ままの物だけを、そのフォルダの手から消す 替わっていれば人の物かもしれないので触らない
+    消せなかった物は残す（呼ぶ側が今ある物を知らせる）
+    """
+    gone: list[Path] = []
+    for placed in made:
+        try:
+            with folder_of(placed.path.parent, steady=True) as held:
+                if held.identity() != placed.folder:
+                    continue
+                found = held.stat(placed.path.name)
+                if found.mark() != placed.mark:
+                    continue
+                held.unlink(placed.path.name)
+        except OSError:
+            continue
+        gone.append(placed.path)
+    return gone
 
 
 def place_pre_upgrade_copy(
@@ -75,6 +130,7 @@ def place_pre_upgrade_copy(
     origin: CopiedOut,
     *,
     folder: tuple[int, int] | None = None,
+    made: list[PlacedCopy] | None = None,
 ) -> Path:
     """作品（``path``）の使い捨ての写し ``snapshot`` を、作品の隣へ前の版で開ける写しとして置く
 
@@ -94,6 +150,8 @@ def place_pre_upgrade_copy(
     違えば :class:`~sashimono.core.io.atomic.TargetChangedError` 照らさないと、確かめた後に親の
     行き先を替えられた時、別のフォルダに写しを置く
     置けなければ ``OSError`` 呼ぶ側は保存を断る
+    ``made`` を渡すと、新しく作った写し（使い回した物は除く）を身元と一緒に足す
+    （:func:`withdraw_copies`） 許した後に書く先やフォルダが替わって断った時は、呼ぶ側が取り消す
     """
     expect = Expected(None, folder=folder)
     verify_folder(path, expect)
@@ -108,6 +166,21 @@ def place_pre_upgrade_copy(
     same = find_same_copy(path, [copy.name] if fits else [], digest, size, origin, durable=True)
     if same is not None:
         return same
+    placed = _place_new_copy(snapshot, path, copy, fits, origin, folder)
+    _remember_placed(placed, made)
+    return placed
+
+
+def _place_new_copy(
+    snapshot: Path,
+    path: Path,
+    copy: Path,
+    fits: bool,
+    origin: CopiedOut,
+    folder: tuple[int, int] | None,
+) -> Path:
+    """使い回せる写しが無い時に、写しを新しく置く（:func:`place_pre_upgrade_copy` の後半）"""
+    expect = Expected(None, folder=folder)
     if not fits:
         return copy_beside(snapshot, path, origin=origin, durable=True, folder=folder)
     # 権限は使い捨ての写し（持ち主の読み書きを足した物）ではなく、元の作品の物を改めて付ける
@@ -136,13 +209,15 @@ def place_read_copy(
     origin: CopiedOut,
     *,
     folder: tuple[int, int] | None = None,
+    made: list[PlacedCopy] | None = None,
 ) -> Path:
     """読んだ作品の中身 ``raw`` を、作品（``path``）の隣へ前の版で開ける写しとして置く
 
     ``status`` は読んだ物の ``fstat``（写しの時刻にする） 版を照らしたのと同じ中身を写す 名前で
     読み直すと、照らした物と写した物が違いうる 中身は呼ぶ側だけの使い捨ての所へ一度置いてから
     :func:`place_pre_upgrade_copy` で置く 時刻は元の作品の物にする（写しの時刻は、前の版の作品が
-    いつの物かを人が見分ける手がかり） ``folder`` は :func:`place_pre_upgrade_copy` と同じ
+    いつの物かを人が見分ける手がかり）
+    ``folder`` と ``made`` は :func:`place_pre_upgrade_copy` と同じ
     """
     with tempfile.TemporaryDirectory(
         prefix="sashimono-before-", ignore_cleanup_errors=True
@@ -154,12 +229,22 @@ def place_read_copy(
         snapshot.chmod(0o600)
         os.utime(snapshot, ns=(status.st_atime_ns, status.st_mtime_ns))
         return place_pre_upgrade_copy(
-            snapshot, path, hashlib.sha256(raw).digest(), len(raw), origin, folder=folder
+            snapshot,
+            path,
+            hashlib.sha256(raw).digest(),
+            len(raw),
+            origin,
+            folder=folder,
+            made=made,
         )
 
 
 def keep_pre_upgrade_by_name(
-    path: Path, writing: int, *, folder: tuple[int, int] | None = None
+    path: Path,
+    writing: int,
+    *,
+    folder: tuple[int, int] | None = None,
+    made: list[PlacedCopy] | None = None,
 ) -> Path | None:
     """名前（``path``）で開く作品が書く版 ``writing`` より古ければ、隣へ前の版で開ける写しを置く
 
@@ -215,7 +300,7 @@ def keep_pre_upgrade_by_name(
     # 同じフォルダなら元の権限（持ち主やグループが違えば持ち主だけ placed_mode）
     mode = stat.S_IFREG | 0o600 if elsewhere else status.st_mode
     origin = CopiedOut(b"", mode, status.st_uid, status.st_gid, access, extended)
-    return place_read_copy(raw, status, path, origin, folder=folder)
+    return place_read_copy(raw, status, path, origin, folder=folder, made=made)
 
 
 def _approved_is_older(path: Path, approved: Expected, writing: int) -> bool:
@@ -241,7 +326,12 @@ def _check_same(reader: BinaryIO, approved: Expected, path: Path) -> None:
 
 
 def keep_pre_upgrade_of_approved(
-    path: Path, approved: Expected, *, writing: int = FORMAT_VERSION, strict: bool = True
+    path: Path,
+    approved: Expected,
+    *,
+    writing: int = FORMAT_VERSION,
+    strict: bool = True,
+    made: list[PlacedCopy] | None = None,
 ) -> Path | None:
     """許した作品（``path``）が書く版 ``writing`` より古い形式なら、本体を置く前に前の版で開ける
     写しを置く ``writing`` は書く作品の版（:func:`~sashimono.core.io.serialize.project_version`）
@@ -253,6 +343,9 @@ def keep_pre_upgrade_of_approved(
     ``strict`` を偽にすると（CLI）、一番低い版で書く時は形式を読めなくても写さずに ``None``
     CLI は前から読めない作品も置き換えていた 止めると、読む権限を足せない人が同じ名前へ書けない
     AI は人が許した物だけを書くので、読めなければこれまでどおり断る
+    写しを置く所も許した時のフォルダ（``approved.folder``）かを照らす 始めだけ照らすと、読んだ後に
+    親の行き先を替えられた時、写しだけを許していないフォルダへ置く（#652 の CodeRabbit の講評）
+    ``made`` は :func:`place_pre_upgrade_copy` と同じ
     """
     if approved.identity is None:
         return None
@@ -309,8 +402,17 @@ def keep_pre_upgrade_of_approved(
         copy = path.with_name(path.name + PRE_UPGRADE_SUFFIX)
         try:
             return place_pre_upgrade_copy(
-                snapshot, path, copied.digest, approved.identity[2], copied, folder=approved.folder
+                snapshot,
+                path,
+                copied.digest,
+                approved.identity[2],
+                copied,
+                folder=approved.folder,
+                made=made,
             )
+        except TargetChangedError:
+            # 置く所が許した時のフォルダでない 写しを作れない失敗と分ける（呼ぶ側が断りとして扱う）
+            raise
         except OSError as exc:
             raise OSError(
                 exc.errno,

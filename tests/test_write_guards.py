@@ -853,7 +853,12 @@ class TestTidyingKeepsWhatOthersHold:
         target = tmp_path / "完成.mp4"
         target.write_bytes(b"0")
 
-        def refuse(_self: Folder) -> list[str]:
+        plain_names = Folder.names
+
+        def refuse(self: Folder) -> list[str]:
+            # 退ける順を決める所は並べられる（そこで並べられなければ置き換えを断る 下の試験）
+            if sys._getframe(1).f_code.co_name == "_set_aside":
+                return plain_names(self)
             raise PermissionError(13, "読めない", str(tmp_path))
 
         monkeypatch.setattr(Folder, "names", refuse)
@@ -861,6 +866,26 @@ class TestTidyingKeepsWhatOthersHold:
         write_atomic(target, "1", expect=expect)
         assert expect.unlisted and expect.waiting == []
         assert "並べられませんでした" in atomic.describe_waiting(expect)
+
+    def test_a_folder_that_cannot_be_listed_is_not_replaced_out_of_order(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、並べられないフォルダで退ける番号を決められないまま欠番へ退け、落ちた後の戻しが
+        # 残っている古い物を選ぶ（#652 の CodeRabbit の指摘） 並べられなければ書く先に触らずに断る
+        target = tmp_path / "作品.sme"
+        target.write_bytes(b"before")
+        left = tmp_path / f"作品.sme.s0000002{atomic.ASIDE_SUFFIX}"
+        left.write_bytes(b"older")
+
+        def refuse(_self: Folder) -> list[str]:
+            raise PermissionError(13, "読めない", str(tmp_path))
+
+        monkeypatch.setattr(Folder, "names", refuse)
+        with pytest.raises(OSError, match="並べられない"):
+            write_atomic(target, "after", expect=expect_now(target))
+        monkeypatch.undo()
+        assert target.read_bytes() == b"before"
+        assert sorted(path.name for path in _asides(tmp_path)) == [left.name]
 
 
 class TestSubtitleFiles:

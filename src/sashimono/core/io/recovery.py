@@ -44,7 +44,7 @@ from sashimono.core.io.atomic import (
     restore_aside,
     write_atomic,
 )
-from sashimono.core.io.folder_pin import Folder, folder_of
+from sashimono.core.io.folder_pin import Folder, FolderSwappedError, NameStatus, folder_of
 from sashimono.core.io.locks import HeldLock, is_held, others_holding, try_hold
 from sashimono.core.io.serialize import LEGACY_SUFFIXES, SUFFIX, save_project
 from sashimono.core.model import Project
@@ -885,11 +885,11 @@ def _write_backup(held: Folder, folder: Path, origin: Path, copied: CopiedOut | 
 
 def _held_generations(held: Folder) -> list[str]:
     """押さえた棚 ``held`` の、戻すのに使える控えの名前 古い順（:func:`_held_entries`）"""
-    return [name for name, _size in _held_entries(held)]
+    return [name for name, _found in _held_entries(held)]
 
 
-def _held_entries(held: Folder) -> list[tuple[str, int]]:
-    """押さえた棚 ``held`` の、戻すのに使える控えの名前と大きさ 古い順
+def _held_entries(held: Folder) -> list[tuple[str, NameStatus]]:
+    """押さえた棚 ``held`` の、戻すのに使える控えの名前と身元（大きさを含む） 古い順
 
     名前を並べるのも身元を見るのも押さえた手から行う 名前で並べると、照らした後に棚を替え
     られたとき、照らしていない棚の控えを数えて消す（#652 の CodeRabbit の講評）
@@ -899,7 +899,7 @@ def _held_entries(held: Folder) -> list[tuple[str, int]]:
     上限を超えたと見、本物の古い控えを消す（#652 の CodeRabbit の指摘）
     並べられなければ ``OSError``
     """
-    usable: list[tuple[str, int]] = []
+    usable: list[tuple[str, NameStatus]] = []
     for name in sorted(held.names()):
         if not _is_generation(Path(name)):
             continue
@@ -908,21 +908,37 @@ def _held_entries(held: Folder) -> list[tuple[str, int]]:
         except OSError:
             continue
         if found.regular and not found.link and found.size > 0:
-            usable.append((name, found.size))
+            usable.append((name, found))
     return usable
 
 
-def _shelf_entries(folder: Path, *, copying: bool = False) -> list[tuple[Path, int]]:
-    """棚 ``folder`` の戻すのに使える控えの場所と大きさ 古い順 棚が無い・開けなければ空
+class _Counted(NamedTuple):
+    """容量と世代数の整理で数えた物 1 つ 消す前に同じ物かを照らすため、数えた時の身元を持つ"""
+
+    path: Path
+    size: int
+    #: 数えた時のファイルの印（:meth:`NameStatus.mark` フォルダの手で見た物）
+    mark: tuple[int, int, int, int]
+    #: 数えた時の、入っているフォルダの身元（:meth:`Folder.identity`）
+    folder: tuple[int, int]
+
+
+def _shelf_entries(folder: Path, *, copying: bool = False) -> list[_Counted]:
+    """棚 ``folder`` の戻すのに使える控え 古い順 棚が無い・開けなければ空
 
     容量の上限と世代数の整理（:func:`plan_trim` :func:`plan_prune` :func:`state_usage`）が使う
-    拾う決まりは :func:`_held_entries`（使い回しや入れ替えと同じ）
+    拾う決まりは :func:`_held_entries`（使い回しや入れ替えと同じ） 消す所（:func:`discard_items`）が
+    同じ棚の同じ物かを照らせるよう、棚とファイルの身元も返す
     ``copying`` なら、写している途中の一時の控え（``.copying``）も足す 容量には数えるが、
     消す候補には挙げない（書いている最中の物を消さない） これもリンクは数えない
     """
     try:
         with folder_of(folder) as held:
-            found = [(folder / name, size) for name, size in _held_entries(held)]
+            place = held.identity()
+            found = [
+                _Counted(folder / name, entry.size, entry.mark(), place)
+                for name, entry in _held_entries(held)
+            ]
             if copying:
                 for name in sorted(held.names()):
                     if not name.endswith(_COPYING):
@@ -932,10 +948,34 @@ def _shelf_entries(folder: Path, *, copying: bool = False) -> list[tuple[Path, i
                     except OSError:
                         continue
                     if entry.regular and not entry.link:
-                        found.append((folder / name, entry.size))
+                        found.append(_Counted(folder / name, entry.size, entry.mark(), place))
             return found
     except OSError:
         return []
+
+
+def _recovery_entries(base: Path) -> dict[str, _Counted]:
+    """置き場 ``base`` の退避のフォルダにある、退避の形の名前の普通のファイル 名前ごと
+
+    控えの棚と同じく、フォルダを開いた手で並べて身元を見る（リンクは数えない） 開けなければ空
+    """
+    folder = base / "recovery"
+    found: dict[str, _Counted] = {}
+    try:
+        with folder_of(folder) as held:
+            place = held.identity()
+            for name in held.names():
+                if not _SESSION_NAME.fullmatch(name.split(".", 1)[0]):
+                    continue
+                try:
+                    entry = held.stat(name)
+                except OSError:
+                    continue
+                if entry.regular and not entry.link:
+                    found[name] = _Counted(folder / name, entry.size, entry.mark(), place)
+    except OSError:
+        return {}
+    return found
 
 
 def _same_as_newest(held: Folder, origin: Path, copied: CopiedOut | None = None) -> str | None:
@@ -1202,8 +1242,7 @@ def plan_prune(keep: int, root: Path | None = None) -> list[TrimItem]:
         generations = _shelf_entries(folder)
         label = _backup_label(folder)
         items.extend(
-            TrimItem(label, (path,), size, _backup_stamp(path))
-            for path, size in generations[: max(0, len(generations) - keep)]
+            _trim_item(label, (found,)) for found in generations[: max(0, len(generations) - keep)]
         )
     return sorted(items, key=lambda item: item.stamp)
 
@@ -1229,13 +1268,66 @@ def discard_items(
             continue
         seen.update(keys)
         try:
-            _remove_files(item.paths)
+            if item.folder is None:
+                _remove_files(item.paths)
+            else:
+                _remove_counted(item)
         except OSError:
             if failed is not None:
                 failed.append(item)
             continue
         done.append(item)
     return done
+
+
+def _remove_counted(item: TrimItem) -> None:
+    """数えた時の身元を持つ ``item`` を、数えた時のフォルダの手から消す
+
+    フォルダを開いて数えた時と同じ身元かを照らし、違えば何も消さずに ``OSError``（消せなかった
+    物として知らせる） ファイルも 1 つずつ数えた時の身元と照らし、違う物は消さない 名前で
+    消すと、計画の後に置き場やその中のフォルダを切り替えられた時、切り替えた先の同じ名前の
+    控えを消す 切り替えた先の一覧なら一番新しい物として残す控えでも消す（#652 の CodeRabbit の
+    講評 世代の入れ替え :func:`trim_backups` と同じ形） 先頭（中身）は消せなければ ``OSError``
+    ほかは消せる分だけ消す（:func:`_remove_files` と同じ）
+    Windows は消し終えるまでフォルダと上のフォルダの改名を断る手で開く
+    """
+    parent = item.paths[0].parent
+    with folder_of(parent, steady=True) as held:
+        if held.identity() != item.folder:
+            raise FolderSwappedError(f"数えた後にフォルダが替わったので消しません: {parent}")
+        for index, (path, mark) in enumerate(zip(item.paths, item.marks, strict=True)):
+            try:
+                found = held.stat(path.name)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                if index == 0:
+                    raise
+                continue
+            if found.mark() != mark:
+                if index == 0:
+                    raise OSError(f"数えた後に別の物へ替わったので消しません: {path}")
+                continue
+            try:
+                held.unlink(path.name)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                if index == 0:
+                    raise
+
+
+def _trim_item(label: str, counted: Sequence[_Counted], stamp: float | None = None) -> TrimItem:
+    """数えた物（同じフォルダの物）から片付ける物 1 つを作る 身元も消す所まで持たせる"""
+    head = counted[0]
+    return TrimItem(
+        label,
+        tuple(found.path for found in counted),
+        sum(found.size for found in counted),
+        _backup_stamp(head.path) if stamp is None else stamp,
+        folder=head.folder,
+        marks=tuple(found.mark for found in counted),
+    )
 
 
 # --- 容量の上限 -------------------------------------------------------------
@@ -1251,12 +1343,17 @@ class TrimItem:
     size: int
     #: 古い順に並べる時刻
     stamp: float
+    #: 数えた時の、``paths`` が入っているフォルダの身元 ``None`` なら名前で消す
+    #: 渡すと消す所（:func:`discard_items`）がフォルダと各ファイル（``marks``）の身元を照らす
+    folder: tuple[int, int] | None = None
+    #: 数えた時の ``paths`` の各ファイルの印（:meth:`NameStatus.mark`）
+    marks: tuple[tuple[int, int, int, int], ...] = ()
 
 
 def state_usage(root: Path | None = None) -> int:
     """置き場の退避とバックアップが使っている大きさ（バイト）"""
     base = root if root is not None else default_state_root()
-    return sum(size for _path, size in _owned_files(base))
+    return sum(found.size for found in _owned_files(base))
 
 
 def plan_trim(
@@ -1284,40 +1381,30 @@ def plan_trim(
     gone = {_root_key(path) for path in already}
     # 使っている大きさと消す候補は、同じ 1 回の数えから取る（どちらもリンクを数えない）
     owned = _owned_files(base)
-    freed = sum(size for path, size in owned if _root_key(path) in gone)
-    excess = sum(size for _path, size in owned) - freed - limit
+    freed = sum(found.size for found in owned if _root_key(found.path) in gone)
+    excess = sum(found.size for found in owned) - freed - limit
     if excess <= 0:
         return []
     candidates: list[TrimItem] = []
     for folder in _backup_folders(base):
         # このプロジェクトのいちばん新しい控えは数から外す 世代数で消える物を除いた後の物
-        remaining = [
-            (path, size) for path, size in _shelf_entries(folder) if _root_key(path) not in gone
-        ]
+        remaining = [found for found in _shelf_entries(folder) if _root_key(found.path) not in gone]
         label = _backup_label(folder)
-        candidates.extend(
-            TrimItem(label, (path,), size, _backup_stamp(path)) for path, size in remaining[:-1]
-        )
+        candidates.extend(_trim_item(label, (found,)) for found in remaining[:-1])
     # この起動で初めて勧めた退避（``spare`` 中身の場所）は外す 〔あとで決める〕を選んだ
     # 直後に容量で消すと、「次の起動でまた出る」が守られない
     spared = {_root_key(path) for path in spare}
+    sessions = _recovery_entries(base)
     for entry in find_orphans(base):
         if not entry.offered or _root_key(entry.path) in spared:
             continue
-        sized = [
-            (path, size)
-            for path in _session_files(entry)
-            if (size := _plain_size(path)) is not None
-        ]
-        if not sized:
+        # 退避のファイルも数えた手で見た身元を持たせる（控えと同じ） 退避のフォルダの外の物
+        # （数えていない物）は挙げない 退避の名前は起動ごとに違うので、名前で引けば同じ退避の物
+        counted = [sessions[path.name] for path in _session_files(entry) if path.name in sessions]
+        if not counted:
             continue
         candidates.append(
-            TrimItem(
-                f"落ちた作業 {entry.name}",
-                tuple(path for path, _size in sized),
-                sum(size for _path, size in sized),
-                entry.saved_at.timestamp(),
-            )
+            _trim_item(f"落ちた作業 {entry.name}", counted, entry.saved_at.timestamp())
         )
     chosen: list[TrimItem] = []
     for item in sorted(candidates, key=lambda item: item.stamp):
@@ -1351,36 +1438,17 @@ def trim_state(
     return discard_items(items, failed=failed)
 
 
-def _owned_files(base: Path) -> list[tuple[Path, int]]:
-    """置き場の中で Sashimono が書いた形の物（退避と控え）と大きさ 容量はこれだけを数える
+def _owned_files(base: Path) -> list[_Counted]:
+    """置き場の中で Sashimono が書いた形の物（退避と控え） 容量はこれだけを数える
 
     本人の物が紛れていても数えない 数えると、その分だけ Sashimono の控えを余計に消す
-    リンクも数えない 控えは消す候補と同じ決まり（:func:`_shelf_entries`）で拾う
+    リンクも数えない 退避も控えも、消す候補と同じ決まり（フォルダの手で見た普通のファイル
+    :func:`_recovery_entries` :func:`_shelf_entries`）で拾う
     """
-    owned: list[tuple[Path, int]] = []
-    with contextlib.suppress(OSError):
-        for path in (base / "recovery").iterdir():
-            if not _SESSION_NAME.fullmatch(path.name.split(".", 1)[0]):
-                continue
-            size = _plain_size(path)
-            if size is not None:
-                owned.append((path, size))
+    owned: list[_Counted] = list(_recovery_entries(base).values())
     for folder in _backup_folders(base):
         owned.extend(_shelf_entries(folder, copying=True))
     return owned
-
-
-def _plain_size(path: Path) -> int | None:
-    """リンクでない普通のファイル ``path`` の大きさ そうでない・調べられなければ ``None``
-
-    辿って測ると、退避の置き場に置かれたリンクの先の大きさを Sashimono の物と数え、上限を
-    超えたと見て本物の退避や控えを消す（#652 の CodeRabbit の指摘 控えと同じ決まり）
-    """
-    try:
-        found = path.lstat()
-    except OSError:
-        return None
-    return found.st_size if stat.S_ISREG(found.st_mode) else None
 
 
 def _backup_stamp(path: Path) -> float:
