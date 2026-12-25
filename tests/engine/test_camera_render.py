@@ -886,3 +886,27 @@ def test_a_cut_just_past_the_reach_keeps_the_shape_the_camera_shot(
     _same(seen, front)
     assert _at(seen, 160, 90)[0] > 200
     assert _at(seen, 20, 20) == (0, 0, 0)
+
+
+def test_plane_buffers_left_over_from_a_busy_scene_are_let_go(
+    gl_context: OffscreenGLContext, red: MediaItem
+) -> None:
+    # 板は 1 枚ごとに GPU の置き場を持つ 板の多い場面を過ぎても余りを持ち続けると、画面を
+    # 広く覆う板が多い作品で GPU のメモリが減ったままになる（#650 の CodeRabbit）
+    many = [replace(_object(red, pos_x=float(10 * i)), duration=5) for i in range(6)]
+    one = replace(_object(red), timeline_start=5, duration=60)
+    camera = replace(_camera(), duration=65)
+    renderer = FrameRenderer(_project((red,), (camera, *many, one)), context=gl_context)
+    renderer.set_camera_view(True)
+    try:
+        renderer.render(0)
+        stage = renderer._cameras[0]
+        assert len(stage._buffers) == 6
+        for frame in range(5, 5 + 40):
+            renderer.render(frame)
+        # 1 枚の場面が続いた後は 1 つだけ持つ
+        assert len(stage._buffers) == 1
+        # また板の多い場面へ戻っても描ける
+        assert renderer.render(0)[:, :, 0].max() > 100
+    finally:
+        renderer.close()

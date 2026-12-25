@@ -183,6 +183,45 @@ class TestDraggingOnThePreview:
         assert located is not None and located[1].source is not None
         assert located[1].source.params["pos_z"].at(0) > -1024.0  # type: ignore[union-attr]
 
+    def test_a_camera_outside_its_span_is_not_grabbed(self, make_widget: MakeWidget) -> None:
+        # 区間の外のカメラを掴めると、画面に何も出ないまま値が変わり、その区間へ戻った時に
+        # 初めて現れる（#650 の CodeRabbit）
+        project, camera = self._camera()
+        widget = make_widget(project, camera.id)
+        widget.set_camera_handles(True)
+        widget.set_frame(camera.timeline_end + 5)
+        seen = _Recorder(widget)
+        _drag(widget, (160, 90), (200, 90))
+        assert seen.committed == []
+
+    def test_a_muted_camera_is_not_grabbed(self, make_widget: MakeWidget) -> None:
+        # 映っていないカメラを掴めると、見えない所で値が変わる（#650 の CodeRabbit）
+        project, camera = self._camera()
+        track = project.timeline.tracks[0]
+        project = replace(
+            project,
+            timeline=replace(project.timeline, tracks=(replace(track, muted=True),)),
+        )
+        widget = make_widget(project, camera.id)
+        widget.set_camera_handles(True)
+        seen = _Recorder(widget)
+        _drag(widget, (160, 90), (200, 90))
+        assert seen.committed == []
+
+    def test_choosing_another_clip_lets_go_of_the_camera(self, make_widget: MakeWidget) -> None:
+        # 掴んだまま選びが替わってもカメラを放さないと、離した時にもう選んでいない前のカメラへの
+        # 命令が確定する（#650 の CodeRabbit）
+        project, camera = self._camera()
+        widget = make_widget(project, camera.id)
+        widget.set_camera_handles(True)
+        seen = _Recorder(widget)
+        _send(widget, QEvent.Type.MouseButtonPress, (160, 90))
+        _send(widget, QEvent.Type.MouseMove, (200, 90))
+        widget.set_selection(None)
+        _send(widget, QEvent.Type.MouseButtonRelease, (200, 90))
+        assert seen.committed == []
+        assert seen.previewed[-1] == []
+
     def test_escape_puts_it_back(self, make_widget: MakeWidget) -> None:
         # 戻らないと、やめたつもりの途中の絵がプレビューに残る
         project, camera = self._camera()
