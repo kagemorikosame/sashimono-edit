@@ -4391,6 +4391,14 @@ AviUtl2 のカメラ制御と同じ考えの生成オブジェクト（`CAMERA_K
     身元と照らしながら写す 控えの置き場へ写すので Windows でも断らない） 一番古い控えの入れ替えは
     本体を置けた後（`most=0` の後に `_settle_backups`） 名前が無く退けた前の作品が残っていれば、
     新しく作る保存と見ずに断る（`find_aside` main の画面の保存と同じ）
+  - 世代の控えの写し方は 1 つ（`recovery.backup_with_shelf` の `take`） OS の一時の所は通さない
+    1. 押さえた棚（`folder_of`）で、まず書かずに照らした要約（`snapshot_of(..., None)`）を一番新しい
+       控えと比べる 同じ中身と権限なら一時の物を作らずに使い回す（新しく作れない棚でも使える）
+    2. 違えば棚の手から一時の名前（`.copying`）へ写す（`snapshot_of(..., into=(棚, 名前))`）
+       名前で開き直さない 写した物は持ち主だけ（0600）のまま 元の権限は `CopiedOut.mode` で返す
+    3. 置く時（`_place_taken`）に棚の手から開き直して中身を照らし、`placed_mode` を 1 度だけ付けて
+       最後の名前へ排他で置く 途中で止まって残った物は 0600 のまま
+    元の拡張 ACL（POSIX）は写す手で見て `CopiedOut.extended` に入れる 判らなければ持ち主だけ
 - プリセットは 0.2.9 の本体が読めない一番低い段で書く カメラ制御・AviUtl2 と同じ傾ける順の
   変形・0 でない Z か中心 Z を持つ物は main の一番新しい段（5 `core/io/presets.py` の
   `_NEWER_KINDS`（作品の `NEWER_KINDS` から取る）`_NEW_MANNERS` `_NEW_VALUES`） 0.2.10 の

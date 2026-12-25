@@ -291,3 +291,34 @@ def test_aligning_a_filmed_clip_moves_it_on_its_own_plane(
         assert (min(ys) + max(ys)) / 2.0 == pytest.approx(90.0, abs=0.05)
     else:
         assert (min(xs), min(ys)) == pytest.approx((0.0, 0.0), abs=0.05)
+
+
+def test_a_pivot_behind_the_camera_keeps_moving_but_not_scaling(make_widget: MakeWidget) -> None:
+    # 固定の変形の中心 Z だけを -2000 にした絵を既定のカメラで撮る 板は見えたまま支点だけが
+    # カメラの後ろへ回る 外枠と選ぶ判定は残し、真ん中を掴めば動かせる 支点の要る拡大と回転は
+    # 掴めない（軸が決まらない #653 の CodeRabbit）
+    camera = Clip(timeline_start=0, duration=60, source=CAMERA.create())
+    picture = _clip(_media())
+    effects = tuple(
+        replace(e, params={**e.params, "anchor_z": AnimatedValue(-2000.0)})
+        if e.fixed and e.kind == TRANSFORM_EFFECT_KIND
+        else e
+        for e in picture.effects
+    )
+    picture = replace(picture, effects=effects)
+    project, _tracks = _tracks_of(camera, picture)
+    widget = make_widget(project, picture.id)
+    widget.set_camera_view(True)
+    located = project.timeline.locate_clip(picture.id)
+    assert located is not None
+    outline = widget.outline_of(located[1])
+    assert outline is not None and outline.pivot is None
+    # 描いても落ちない（支点の印と掴む所だけを出さない）
+    widget.grab()
+    recorder = _Recorder(widget)
+    # 右下の隅（拡大の掴み）を引いても何もしない
+    _drag(widget, (240.0, 135.0), (280.0, 160.0))
+    assert recorder.committed == []
+    # 真ん中を引けば動く
+    _drag(widget, (160.0, 90.0), (180.0, 90.0))
+    assert recorder.committed

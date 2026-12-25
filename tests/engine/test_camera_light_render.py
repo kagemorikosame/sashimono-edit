@@ -362,3 +362,50 @@ def test_a_cut_clip_keeps_its_camera_option(
     # 斜めのままなら cos 44 度の分だけ細い
     assert facing >= 27
     assert slanted < facing - 5
+
+
+def test_finish_buffers_that_failed_to_rebuild_are_rebuilt_at_the_same_size(
+    gl_context: OffscreenGLContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """仕上げの写し（``_copy_of``）とブルームの置き場（``_small``）の作り直しに 1 度失敗しても、
+    同じ大きさでもう 1 度頼めば使える物になる
+
+    失敗した物は大きさだけ新しく資源が無いまま残る 大きさだけで作り直しを省くと、後は黙って
+    何も描かない（#653 の CodeRabbit）
+    """
+    from sashimono.engine.gpu import glutil
+    from sashimono.engine.gpu.glutil import Framebuffer
+    from sashimono.engine.gpu.post3d import _BLOOM_DOWN, SceneFinish
+
+    plain = glutil.Framebuffer._build
+    failing: list[int] = []
+
+    def build(buffer: Framebuffer) -> None:
+        if buffer.width in failing:
+            raise glutil.ShaderError("作り直しに失敗した")
+        plain(buffer)
+
+    with gl_context:
+        finish = SceneFinish()
+        first = Framebuffer(8, 8)
+        canvas = Framebuffer(256, 128)
+        glow = Framebuffer(256, 128)
+        try:
+            # 前のコマの大きさで写しとブルームの置き場を作っておく
+            finish.bloom(first, first.color, strength=1.0, spread=1.0, scale=1.0)
+            monkeypatch.setattr(glutil.Framebuffer, "_build", build)
+            failing[:] = [256]
+            with pytest.raises(glutil.ShaderError):
+                finish._copy_of(canvas)
+            failing[:] = []
+            assert finish._copy_of(canvas).handle != 0
+            failing[:] = [256 // _BLOOM_DOWN]
+            with pytest.raises(glutil.ShaderError):
+                finish.bloom(canvas, glow.color, strength=1.0, spread=1.0, scale=1.0)
+            failing[:] = []
+            finish.bloom(canvas, glow.color, strength=1.0, spread=1.0, scale=1.0)
+            assert finish._small and all(buffer.handle for buffer in finish._small)
+        finally:
+            for buffer in (first, canvas, glow):
+                buffer.release()
+            finish.release()

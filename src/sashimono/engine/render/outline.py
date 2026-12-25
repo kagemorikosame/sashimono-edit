@@ -58,8 +58,10 @@ class Outline:
 
     #: 四隅 置く前の絵の 左上・右上・右下・左下 が行き着いた所 回せば並びごと回る
     corners: tuple[Point, Point, Point, Point]
-    #: 固定の配置の拡大と回転の中心が、画面のどこに来ているか
-    pivot: Point
+    #: 固定の配置の拡大と回転の中心が、画面のどこに来ているか 写せない時は ``None``（カメラの
+    #: 後ろへ回った支点 :func:`seen_by_camera`） その時は支点の要る表示と操作（中心の印・拡大と
+    #: 回転の掴み）だけを止め、外枠と選ぶ判定は残す
+    pivot: Point | None
     #: 近い値でしかない 固定の配置より後ろに絵を変えるエフェクトがある、奥行きの回転がある、
     #: スクリプトを積んでいる、のどれか 枠を点線にして、ぴったりではないと分かるようにする
     approximate: bool
@@ -508,7 +510,12 @@ def seen_by_camera(
     # 支点は固定の変形の物（拡大と回転が掛かる中心） 固定の変形が無ければ置く前の絵の支点
     # flat.pivot は固定の変形を外して求めた点で、固定の変形の支点ではない
     anchor = plane_pivot(placing, local_frame, turning, mirror)
-    pivot = anchor if anchor is not None else (*centred(flat.pivot), 0.0)
+    if anchor is not None:
+        pivot = anchor
+    elif flat.pivot is not None:
+        pivot = (*centred(flat.pivot), 0.0)
+    else:
+        pivot = ((turning[0] + turning[2]) / 2.0, (turning[1] + turning[3]) / 2.0, 0.0)
     placed = placed_points(
         [(x, y, 0.0) for x, y in points] + [pivot],
         placing,
@@ -518,10 +525,15 @@ def seen_by_camera(
         facing=facing,
         view=view,
     )
-    seen: list[Point] = []
+    seen: list[Point | None] = []
     for point in placed:
         projected = view.project((float(point[0]), float(point[1]), float(point[2])))
-        if projected is None:
-            return None
-        seen.append((projected[0] * scale_x, projected[1] * scale_y))
-    return Outline(corners=(seen[0], seen[1], seen[2], seen[3]), pivot=seen[4], approximate=True)
+        seen.append(None if projected is None else (projected[0] * scale_x, projected[1] * scale_y))
+    corners = seen[:4]
+    if any(corner is None for corner in corners):
+        return None
+    # 支点だけを写せない（支点の奥行きだけがカメラの後ろ 固定の変形の anchor_z を大きく引いた
+    # 板など）時は、外枠と選ぶ判定は残し、支点だけを無しにする まとめて出さないと、板は見えて
+    # いるのに選べない（#653 の CodeRabbit）
+    first, second, third, fourth = (corner for corner in corners if corner is not None)
+    return Outline(corners=(first, second, third, fourth), pivot=seen[4], approximate=True)

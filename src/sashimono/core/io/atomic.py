@@ -23,7 +23,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import BinaryIO, NamedTuple
+from typing import BinaryIO, NamedTuple, cast
 
 from sashimono import native
 from sashimono.core import userdirs
@@ -278,6 +278,16 @@ class _HashingWriter:
         return self._writer.write(data)
 
 
+class _Discard:
+    """書いた物を捨てる書き先 写さずに照らして要約だけを取る時（:func:`copy_out_of_folder`）"""
+
+    def write(self, data: bytes) -> int:
+        return len(data)
+
+    def flush(self) -> None:
+        return None
+
+
 class CopiedOut(NamedTuple):
     """:func:`copy_out_of_folder` が写した物の覚え"""
 
@@ -300,11 +310,12 @@ class CopiedOut(NamedTuple):
 
 def copy_out_of_folder(
     source: Path,
-    destination: Path,
+    destination: Path | None,
     *,
     identity: tuple[int, int, int, int] | None = None,
     limit: int | None = None,
     with_access: bool = False,
+    into: tuple[Folder, str] | None = None,
 ) -> CopiedOut:
     """``source`` を、そのフォルダの手から開いて ``destination`` へ新しく写す 時刻も合わせる
 
@@ -324,6 +335,15 @@ def copy_out_of_folder(
     写した中身と読み直した中身の hash で見る 同じ実体を書け、照らす属性まで同じ値に戻せ、
     1 度目の読みの間だけ中身を変えて 2 度目の前に戻す書き手は守る対象の外（その相手は控えを
     使わずとも本体を書き換えられる 全体の線引きは docs/development.md の「守る範囲」）
+
+    ``into``（押さえたフォルダと名前）を渡すと ``destination`` の代わりにそこへ、フォルダの手を
+    基準に作って写す（画面の手の保存が世代の控えの棚へ直に写す） 名前で開くと、押さえた後に
+    棚の場所を差し替えられたとき、照らしも片付けもしない別のフォルダへ作品を書き残す（#653 の
+    CodeRabbit） そこへ写した物は持ち主だけの 0600 のまま、時刻だけ合わせる 元の権限は返す
+    :class:`CopiedOut` の ``mode`` で渡し、置く側が照らし終えてから 1 度だけ付ける 写した所で
+    元の権限を付けると、照らしている間と途中で止まって残った物を、元を読めなかった人が読める
+    （#653 の CodeRabbit） ``destination`` も ``into`` も無ければ、どこにも書かずに照らして
+    要約だけを返す（新しく写す前に、同じ中身の控えを使い回せるかを見る）
     """
     source = Path(source)
     if limit is not None and identity is not None and identity[2] > limit:
@@ -333,23 +353,31 @@ def copy_out_of_folder(
         found = (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns)
         if identity is not None and found != identity:
             raise TargetChangedError(f"許した後に中身が変わったので写しません: {source}")
-        destination = Path(destination)
         # 写しかけを残さない 上限や書き換えで断ったときに、途中までの写しが使い捨ての所を埋める
         # 作ったのは自分（新しく作った ``xb``）なので消してよい
         made = False
         try:
-            # 持ち主だけが読み書きできる権限で作る（書き終えてから権限を付ける）
-            number = os.open(
-                destination,
-                os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0),
-                0o600,
-            )
-            made = True
-            if sys.platform != "win32":
-                # umask が持ち主の読みを落とす（0444 など）と 0200 で作られ、写した後に自分で
-                # 読めない 使い捨ての所の中なので持ち主の読み書きに整える（広げない）
-                os.fchmod(number, 0o600)
-            with os.fdopen(number, "wb") as writer:
+            opened: contextlib.AbstractContextManager[BinaryIO]
+            if into is not None:
+                # 押さえたフォルダの手から、持ち主だけが読み書きできる権限で作る
+                opened = into[0].create(into[1], private=True)
+                made = True
+            elif destination is not None:
+                # 持ち主だけが読み書きできる権限で作る（書き終えてから権限を付ける）
+                number = os.open(
+                    destination,
+                    os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0),
+                    0o600,
+                )
+                made = True
+                if sys.platform != "win32":
+                    # umask が持ち主の読みを落とす（0444 など）と 0200 で作られ、写した後に自分で
+                    # 読めない 使い捨ての所の中なので持ち主の読み書きに整える（広げない）
+                    os.fchmod(number, 0o600)
+                opened = os.fdopen(number, "wb")
+            else:
+                opened = contextlib.nullcontext(cast(BinaryIO, _Discard()))
+            with opened as writer:
                 copied = _HashingWriter(writer, limit)
                 shutil.copyfileobj(reader, copied, _COPY_CHUNK)
                 writer.flush()
@@ -385,15 +413,25 @@ def copy_out_of_folder(
                 # 権限で読めても、持ち主の読み取りの無い権限（0040 など）をそのまま付けると開き
                 # 直せず、画面の保存は通るのに AI の保存だけ断る（#639） 足すのは持ち主の分だけ
                 # なので、ほかの人に読める範囲は広げない 元の権限は返し、置くときに改めて付ける
-                native.safe_io_set_stat(
-                    writer.fileno(),
-                    status.st_mode | stat.S_IRUSR | stat.S_IWUSR,
-                    status.st_atime_ns,
-                    status.st_mtime_ns,
-                )
+                # 棚へ直に写す物（``into``）は 0600 のまま時刻だけ（置く側が照らしてから付ける）
+                if into is not None:
+                    native.safe_io_set_stat(
+                        writer.fileno(), 0o600, status.st_atime_ns, status.st_mtime_ns
+                    )
+                elif destination is not None:
+                    native.safe_io_set_stat(
+                        writer.fileno(),
+                        status.st_mode | stat.S_IRUSR | stat.S_IWUSR,
+                        status.st_atime_ns,
+                        status.st_mtime_ns,
+                    )
         except BaseException:
-            if made:
-                destination.unlink(missing_ok=True)
+            if made and into is not None:
+                # 片付けも押さえたフォルダの手から（名前で消すと差し替えた先の物を消す）
+                with contextlib.suppress(OSError):
+                    into[0].unlink(into[1])
+            elif made and destination is not None:
+                Path(destination).unlink(missing_ok=True)
             raise
         # 読んだのと同じ手から元のアクセス制御も覚える（名前で読み直すと、別の物の許しを写す）
         # 覚えるのは前の版で開ける写しを作る時だけ（``with_access``） 世代の控えのたびに
