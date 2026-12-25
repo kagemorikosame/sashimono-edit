@@ -600,6 +600,10 @@ class ScriptStage:
         failed: list[Effect] = []
         #: 後へ回した GPU の効果と、その前に走ったスクリプトの数
         pending: list[tuple[Effect, int]] = []
+        #: 今の絵へ掛けた GPU の効果のうち、掛ける前に保存してあった描画にも掛ける物
+        #: （掛けた時の描画の数, 効果, その前に走ったスクリプトの数）
+        #: 描画の数より前の描画だけに掛ける
+        held: list[tuple[int, Effect, int]] = []
         #: obj.effect の要求と、積んだスクリプトの番号（1 から） 要求は描画や退避
         #: バッファへ同じ物が写されて渡るので、物で引ける
         slots: _Slots = []
@@ -625,7 +629,9 @@ class ScriptStage:
                 ran += 1
                 if effect.kind == SCRIPT_CONTROL_KIND:
                     if pending:
-                        self._bake_pending(state, pending, slots, frame, fps, max(1, clip.duration))
+                        self._bake_pending(
+                            state, pending, slots, frame, fps, max(1, clip.duration), held
+                        )
                     # 欄に書いた Lua 置き場のスクリプトと同じく 1 つの obj を渡していく
                     # 走らせる前の obj を写しておく 途中で止まった（誤り・命令数の上限）ときに、
                     # 動かしかけた位置や積みかけた描画を後ろへ渡さず、前の状態のまま続ける
@@ -781,7 +787,17 @@ class ScriptStage:
         # 図形で隠す(放射)(シーンチェンジ) の最後のコマ（図形を 1 つも描かない）に、読み込んだ
         # 白い図形が真ん中に出た AviUtl2 の書き出しには出ない（#593）
         draws = tuple(state.draws) if scenechange is not None else state.result()
-        orders = tuple(_ordered(pending, call.effects, slots) for call in draws)
+        # 描画ごとに、その描画より前の並びにあって掛けていない効果だけを混ぜる 今の絵へ
+        # 掛けた効果は、掛ける前に保存してあった描画にだけ掛ける 全部の描画へ掛けると、欄の
+        # Lua が後で読み込んで描いた図形にも前の効果が掛かる（PR #649 の 39 回目のレビュー）
+        orders = tuple(
+            _ordered(
+                [*((effect, slot) for count, effect, slot in held if index < count), *pending],
+                call.effects,
+                slots,
+            )
+            for index, call in enumerate(draws)
+        )
         return draws, tuple(failed), orders
 
     def expand_text(
@@ -824,21 +840,26 @@ class ScriptStage:
         frame: int,
         fps: float,
         duration: int,
+        held: list[tuple[int, Effect, int]],
     ) -> None:
         """欄に書いた Lua の前の GPU の効果を、いまの絵へ掛ける 掛けた物は ``pending`` から除く
 
         前の Lua が ``obj.effect`` で積んだ要求と混ぜ、並びどおりに頭から掛ける 要求を残した
         まま後ろの効果を掛けると、要求は描くときに掛かり順が入れ替わる
-        保存した描画（``obj.draw``）があれば掛けない 保存した描画は今の絵と別の絵なので、
-        掛けた印だけが付いて効果が消える 退避したバッファ（``obj.copybuffer("tmp", "obj")``）が
-        あるときも同じ 前の効果の後で退避した絵は、効果を掛けずに退避してある（効果は描くときに
-        掛ける約束） 今の絵にだけ掛けて並びから除くと、後でバッファを読み戻したときに効果が消える
+        保存した描画（``obj.draw``）があるときも今の絵へ掛け、保存した描画にも掛けるよう
+        ``held`` に残す 保存した描画は今の絵と別の絵なので、今の絵へ掛けて並びから除くだけでは
+        保存した描画の効果が消える 後へ回して全部の描画へ掛けると、後ろの欄の Lua が読み込んで
+        描いた図形にも、並びで前の効果が掛かる
+        退避したバッファ（``obj.copybuffer("tmp", "obj")``）があるときは掛けない 前の効果の
+        後で退避した絵は、効果を掛けずに退避してある（効果は描くときに掛ける約束） 今の絵に
+        だけ掛けて並びから除くと、後でバッファを読み戻したときに効果が消える
         オフスクリーン描画に着いたら止める ここは画面を知らない作業場で、オフスクリーン
         描画とその後ろの物（効果も要求も）は画面の座標で掛ける約束を守れない 後へ回して
         画面の上で掛ける 掛けられなかった物も前と同じく後へ回す
         """
-        if self._apply_effects is None or state.draws or state.buffers:
+        if self._apply_effects is None or state.buffers:
             return
+        drawn = len(state.draws)
         while pending or state.effects:
             effect_key = float(pending[0][1]) if pending else math.inf
             request_key = _request_key(state.effects[0], slots) if state.effects else math.inf
@@ -871,6 +892,8 @@ class ScriptStage:
                 # そのままで切った所が透明になり、続く欄の Lua の 透明度反転 がそこを不透明に
                 # する（AviUtl2 の f6ci02 は切った所も透明のまま） obj.w も切った後の大きさになる
                 clip_state(state, sides)
+                if drawn:
+                    held.append((drawn, *pending[0]))
                 del pending[0]
                 continue
             # GPU の効果の続きのうち、次の要求とオフスクリーン描画とクリッピングより前の物を
@@ -886,6 +909,8 @@ class ScriptStage:
             group = [effect for effect, _ in pending[:count]]
             if not self._bake_effects(state, group, frame, fps, duration):
                 return
+            if drawn:
+                held.extend((drawn, effect, slot) for effect, slot in pending[:count])
             del pending[:count]
 
     def _bake_effects(

@@ -615,34 +615,68 @@ def _chain(rate: Any, depth: int, fan: int) -> tuple[list[Scene], Scene]:
     return scenes, last
 
 
-def test_a_scene_root_counts_as_deep_as_the_renderer(host: FakeHost) -> None:
-    """場面を根にしても、描く側と同じく深さ 0 から 8 段先まで数える
-
-    根を循環の見張りに入れて 1 段浅く止めていたので、開いた場面から 8 段先の欄の Lua を
-    描く側は走らせるのに、守りは数えていなかった
-    """
-    rate = host.document.project.rate
-    scenes, last = _chain(rate, 9, 1)
+def _place_top(host: FakeHost, scenes: list[Scene]) -> Clip:
+    """連なりのいちばん上の場面を本編へ置く（人の手で）"""
     for scene in scenes:
         host.document.execute(AddScene(scene))
-    counts = field_lua._run_counts(host.document.project)
-    (ways,) = [ways for key, ways in counts.items() if key[0] == last.id]
-    # 末端を根にした 1 本と、上の 8 段の場面それぞれを根にした 8 本（いちばん上は 8 段先）
-    assert ways == 9
+    placed = Clip(timeline_start=0, duration=10, scene_id=scenes[-1].id)
+    host.document.execute(AddTrack(Track(kind=TrackKind.VIDEO, name="置く", clips=(placed,))))
+    return placed
+
+
+def _slide(host: FakeHost, clip: Clip, frames: int) -> None:
+    """置いたクリップの頭出しを ``frames`` コマ後ろへ替える（AI の道具で）"""
+    rate = host.document.project.rate
+    run(
+        host,
+        "set_clip_property",
+        clip_id=str(clip.id),
+        name="source_in",
+        value=float(frames * rate.frame_duration),
+    )
+
+
+def test_a_placement_reaching_a_field_lua_as_deep_as_the_renderer_is_refused(
+    host: FakeHost,
+) -> None:
+    """置いた所から 8 段目の場面の欄の Lua まで、置き方を替えるのを断る 9 段目は描く側が
+    描かないので通す
+
+    深さを 1 段浅く止めると、描く側が走らせる 8 段目の欄の Lua の走る時刻を AI が替えられる
+    深さで止めないと、描かれない所のために置き方の手直しまで断る
+    """
+    rate = host.document.project.rate
+    scenes, _ = _chain(rate, 8, 1)
+    placed = _place_top(host, scenes)
+    before = host.document.project
+    with pytest.raises(ToolError, match="lua_script"):
+        _slide(host, placed, 1)
+    assert host.document.project is before
+
+
+def test_a_placement_whose_field_lua_is_past_the_depth_limit_passes(host: FakeHost) -> None:
+    """9 段目の場面の欄の Lua は描く側が走らせないので、置き方を替えても通す"""
+    rate = host.document.project.rate
+    scenes, _ = _chain(rate, 9, 1)
+    placed = _place_top(host, scenes)
+    _slide(host, placed, 1)
+    assert not field_lua_records()
 
 
 def test_a_reused_scene_is_not_expanded_per_path(host: FakeHost) -> None:
-    """同じ場面を何度も置いても、置いた道ごとに中を展開し直さず、数を掛け合わせる
+    """同じ場面を何度も置いても、置いた道ごとに中を見直さず、場面と段ごとに 1 度だけ見る
 
-    道ごとに展開すると、10 本ずつ 6 段置いただけで 100 万回中を見て、AI の編集が止まる
+    道ごとに展開すると、10 本ずつ 8 段置いただけで 1 億回中を見て、AI の編集が止まる
     """
+    import time
+
     rate = host.document.project.rate
-    scenes, last = _chain(rate, 7, 10)
-    for scene in scenes:
-        host.document.execute(AddScene(scene))
-    counts = field_lua._run_counts(host.document.project)
-    (ways,) = [ways for key, ways in counts.items() if key[0] == last.id]
-    assert ways == sum(10**level for level in range(7))
+    scenes, _ = _chain(rate, 8, 10)
+    placed = _place_top(host, scenes)
+    began = time.perf_counter()
+    with pytest.raises(ToolError, match="lua_script"):
+        _slide(host, placed, 1)
+    assert time.perf_counter() - began < 1.0
 
 
 def _group(*, as_one: bool, effects: tuple[Effect, ...] = ()) -> Clip:
@@ -668,48 +702,6 @@ def test_ai_cannot_show_a_clip_under_a_per_clip_group_with_a_field_lua(host: Fak
     with pytest.raises(ToolError, match="lua_script"):
         run(host, "set_track_state", track_id=str(below.id), muted=False)
     assert host.document.project.timeline.tracks[-1].muted is True
-
-
-def test_a_field_lua_inside_a_one_picture_group_counts_one_level_deeper(host: FakeHost) -> None:
-    """1 枚の絵にまとめるグループ制御の中は、描く側と同じく 1 段深く数える
-
-    描く側はまとめた中をシーンと同じく 1 段深く描き、深さの上限で止める 守りが数えないと、
-    描かない所を走る所と数え、走る所の数が描く側と食い違う
-    """
-    rate = host.document.project.rate
-    inner = Scene(
-        name="まとめ",
-        timeline=Timeline(
-            rate=rate,
-            tracks=(
-                Track(kind=TrackKind.VIDEO, clips=(_group(as_one=True),)),
-                Track(kind=TrackKind.VIDEO, clips=(_text_clip(effects=(_lua(),)),)),
-            ),
-        ),
-    )
-    scenes = [inner]
-    for level in range(8):
-        scenes.append(
-            Scene(
-                name=f"段 {level}",
-                timeline=Timeline(
-                    rate=rate,
-                    tracks=(
-                        Track(
-                            kind=TrackKind.VIDEO,
-                            clips=(Clip(timeline_start=0, duration=60, scene_id=scenes[-1].id),),
-                        ),
-                    ),
-                ),
-            )
-        )
-    for scene in scenes:
-        host.document.execute(AddScene(scene))
-    counts = field_lua._run_counts(host.document.project)
-    (ways,) = [ways for key, ways in counts.items() if key[0] == inner.id]
-    # まとめた場面を根にした 1 本と、上の 7 段を根にした 7 本 いちばん上（8 段上）からは
-    # まとめた中が 9 段目になり、描く側は描かない
-    assert ways == 8
 
 
 def test_ai_cannot_move_a_track_so_a_per_clip_group_s_field_lua_runs_on_another_clip(
@@ -1192,11 +1184,11 @@ def test_ai_cannot_slide_a_placed_scene_onto_a_group_control_field_lua(host: Fak
 _LONG = 2_000_000
 
 
-def test_placements_with_different_offsets_do_not_multiply_the_spans(host: FakeHost) -> None:
-    """頭出しの違う置き方を重ねても、置き方ごとの区間を掛け合わせて数えない
+def test_placements_with_different_offsets_stay_quick(host: FakeHost) -> None:
+    """頭出しの違う置き方を 6 本ずつ 8 段重ねても、守りは速く断る
 
-    置き方ごとの区間で分けて数えると、6 本ずつ違う頭出しで 8 段重ねただけで末端の区間が
-    28 万になり、AI の編集が止まる（PR #649 の 38 回目）
+    置き方ごとの描く時刻の区間で数えた時は、末端の区間が 28 万になり、AI の編集が止まった
+    （PR #649 の 38 回目）
     """
     import time
 
@@ -1231,10 +1223,152 @@ def test_placements_with_different_offsets_do_not_multiply_the_spans(host: FakeH
             for index in range(6)
         )
         scenes.append(Scene(name=f"段 {level}", timeline=Timeline(rate=rate, tracks=tracks)))
-    for scene in scenes:
-        host.document.execute(AddScene(scene))
+    placed = _place_top(host, scenes)
     began = time.perf_counter()
-    counts = field_lua._run_counts(host.document.project)
-    # 区間で分けて数えた時はこの機械で 3 秒掛かった 和にまとめると数ミリ秒
+    with pytest.raises(ToolError, match="lua_script"):
+        _slide(host, placed, 1)
     assert time.perf_counter() - began < 1.0
-    assert any(key[0] == last.id for key in counts)
+
+
+# --- 描く時刻を選ぶ物の形で断る（PR #649 の 39 回目のレビュー） ---
+
+
+def _scene_with_lua_at(host: FakeHost, frame: int, length: int) -> Scene:
+    """``frame`` から ``length`` コマだけ欄の Lua を持つクリップがある場面"""
+    rate = host.document.project.rate
+    clip = replace(_text_clip(start=frame, effects=(_lua(),)), duration=length)
+    scene = Scene(
+        name="中に欄の Lua",
+        timeline=Timeline(rate=rate, tracks=(Track(kind=TrackKind.VIDEO, clips=(clip,)),)),
+    )
+    host.document.execute(AddScene(scene))
+    return scene
+
+
+def _placement(scene: Scene, *, start: int, length: int, head: int, rate: Any) -> Clip:
+    return Clip(
+        timeline_start=start,
+        duration=length,
+        scene_id=scene.id,
+        source_in=head * rate.frame_duration,
+    )
+
+
+def test_ai_cannot_slide_a_second_placement_onto_a_field_lua_another_placement_shows(
+    host: FakeHost,
+) -> None:
+    """同じ場面の置き方 A が欄の Lua の時刻を描くとき、描いていない置き方 B の頭出しをそこへ
+    替えるのは断る
+
+    場面ごとに描く時刻の和で数えると、A が和を欄の Lua に掛けているので B を替えても数が
+    同じに見え、B の所の別の素材の上で欄の Lua が新しく走った
+    """
+    rate = host.document.project.rate
+    scene = _scene_with_lua_at(host, 100, 10)
+    shown = _placement(scene, start=0, length=10, head=100, rate=rate)
+    hidden = _placement(scene, start=200, length=10, head=0, rate=rate)
+    host.document.execute(AddTrack(Track(kind=TrackKind.VIDEO, name="A", clips=(shown,))))
+    host.document.execute(AddTrack(Track(kind=TrackKind.VIDEO, name="B", clips=(hidden,))))
+    before = host.document.project
+    with pytest.raises(ToolError, match="lua_script"):
+        _slide(host, hidden, 100)
+    assert host.document.project is before
+
+
+def test_ai_cannot_slide_one_of_many_placements_onto_a_field_lua(host: FakeHost) -> None:
+    """65 本の置き方がどれも欄の Lua の時刻を描かないとき、1 本の頭出しをそこへ替えるのは断る
+
+    区間の数が上限を越えたら場面の全部とみなしたので、前から全部の時刻を描いた事になり、
+    頭出しを替えても数が同じに見えて通った
+    """
+    rate = host.document.project.rate
+    scene = _scene_with_lua_at(host, 1000, 1)
+    placements = [
+        _placement(scene, start=index * 2, length=1, head=index * 2, rate=rate)
+        for index in range(65)
+    ]
+    for index, clip in enumerate(placements):
+        name = f"P{index}"
+        host.document.execute(AddTrack(Track(kind=TrackKind.VIDEO, name=name, clips=(clip,))))
+    before = host.document.project
+    with pytest.raises(ToolError, match="lua_script"):
+        _slide(host, placements[-1], 1000)
+    assert host.document.project is before
+
+
+def test_ai_cannot_move_a_field_lua_inside_a_placed_scene(host: FakeHost) -> None:
+    """置いた場面の中で欄の Lua を持つクリップを動かすのは断る 置いたクリップが描く時刻へ
+    動かせば、置いた所で前は走っていなかった欄の Lua が走る
+    """
+    rate = host.document.project.rate
+    scene = _scene_with_lua_at(host, 100, 10)
+    placed = _placement(scene, start=0, length=30, head=0, rate=rate)
+    host.document.execute(AddTrack(Track(kind=TrackKind.VIDEO, name="置く", clips=(placed,))))
+    (inner,) = scene.timeline.tracks[0].clips
+    guard = field_lua.FieldLuaGuard(host)
+    before = host.document.project
+    with pytest.raises(ToolError, match="lua_script"):
+        guard.apply_commands([InScene(scene.id, MoveClip(inner.id, 0))], "置いた中で動かす")
+    assert host.document.project is before
+
+
+def test_ai_can_split_a_placement_of_a_scene_with_a_field_lua(host: FakeHost) -> None:
+    """中に欄の Lua がある場面の置き方でも、割るだけなら通す 描く時刻が 1 枚も変わらない
+
+    断ると、欄の Lua を使う場面を置いた作品で AI のカットが使えない
+    """
+    rate = host.document.project.rate
+    scene = _scene_with_lua_at(host, 0, 30)
+    placed = _placement(scene, start=0, length=30, head=0, rate=rate)
+    host.document.execute(AddTrack(Track(kind=TrackKind.VIDEO, name="置く", clips=(placed,))))
+    run(host, "split_clip", clip_id=str(placed.id), frame=10)
+    run(host, "undo")
+    run(host, "redo")
+    assert len(host.document.project.timeline.tracks[-1].clips) == 2
+    assert not field_lua_records()
+
+
+def test_ai_cannot_unmute_a_track_placing_a_scene_with_a_field_lua(host: FakeHost) -> None:
+    """ミュートしたトラックに置いた場面の中に欄の Lua があるとき、ミュートを外すのは断る
+
+    場面の中の走る所は場面を開けば走るので前からあり、走る所の有る無しでは見分けられない
+    """
+    rate = host.document.project.rate
+    scene = _scene_with_lua_at(host, 0, 30)
+    placed = _placement(scene, start=0, length=30, head=0, rate=rate)
+    track = Track(kind=TrackKind.VIDEO, name="置く", clips=(placed,), muted=True)
+    host.document.execute(AddTrack(track))
+    with pytest.raises(ToolError, match="lua_script"):
+        run(host, "set_track_state", track_id=str(track.id), muted=False)
+    assert host.document.project.timeline.tracks[-1].muted is True
+
+
+def test_a_body_that_cannot_be_written_is_refused_before_the_edit(host: FakeHost) -> None:
+    """許した受け口でも、UTF-8 にできない本文（単独のサロゲート）は作品を変える前に断る
+
+    当ててから記録で落ちると、作品は変わったのに道具は断りを返し、記録も残らなかった
+    """
+    host.field_lua = True
+    clip = str(_clip(host.document.project).id)
+    before = host.document.project
+    with pytest.raises(ToolError, match="UTF-8"):
+        run(
+            host,
+            "add_effect",
+            clip_id=clip,
+            kind=SCRIPT_CONTROL_KIND,
+            params={"source": "--\ud800"},
+        )
+    assert host.document.project is before
+    added = run(host, "add_effect", clip_id=clip, kind=SCRIPT_CONTROL_KIND)
+    with pytest.raises(ToolError, match="UTF-8"):
+        run(
+            host,
+            "set_param",
+            clip_id=clip,
+            effect_id=added["effect_id"],
+            name="source",
+            value="--\ud800",
+        )
+    assert not field_lua_sources(host.document.project)
+    assert not field_lua_records()

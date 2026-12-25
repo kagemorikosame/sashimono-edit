@@ -3899,3 +3899,148 @@ class TestReviewedThirtyEighth:
         assert len(failed) == 1
         assert call.x == 1
         assert _recorded(FIELD_LUA_TAG + FIELD_LUA_KEPT_STATE) == before + 1
+
+
+def _fixed_transform(**values: Any) -> Effect:
+    """クリップが最初から持つ配置（固定の欄）"""
+    from sashimono.core.commands.fixed import fixed_effect
+
+    placed = fixed_effect(TRANSFORM_EFFECT_KIND)
+    for name, value in values.items():
+        placed = placed.with_param(name, value)
+    return placed
+
+
+class TestReviewedThirtyNinth:
+    """PR #649 の 39 回目のレビュー"""
+
+    def test_a_motion_blur_after_offscreen_follows_the_placement_drawn_first(
+        self, gl: OffscreenGLContext
+    ) -> None:
+        """オフスクリーン描画 → 変形（200%）→ モーションブラー → 固定の配置 の順で、固定の配置の
+        X を動かすと、描いたとおり（固定の配置が先で 200% が後）の動きでぶらす
+
+        動きの並びを元の順のまま求めたので、前倒しした固定の配置の動きを 200% の後に重ね、
+        ぶれの長さが描いた絵の動き（20 画素）の半分になった
+        """
+        moving = AnimatedValue(
+            keyframes=(Keyframe(frame=9, value=40.0), Keyframe(frame=10, value=50.0))
+        )
+        placed = _fixed_transform(pos_x=moving)
+        zoom = registry.require(TRANSFORM_EFFECT_KIND).create(scale=200.0)
+        blur = registry.require("motion_blur").create(shutter=1.0, samples=21)
+        offscreen = registry.require(OFFSCREEN_KIND).create()
+        figure = SHAPE.create(width=20.0, height=20.0, color=(1.0, 1.0, 1.0, 1.0))
+
+        def at_ten(*effects: Effect) -> np.ndarray:
+            renderer = FrameRenderer(_project(figure, effects), context=gl)
+            try:
+                return np.asarray(renderer.render(10)).astype(int)
+            finally:
+                renderer.close()
+
+        # 前倒しを使わずに同じ順（固定の配置 → 200% → ブラー）で描いた物が見本
+        expected = _painted(at_ten(placed, zoom, blur))
+        drawn = _painted(at_ten(offscreen, zoom, blur, placed))
+        sharp = _painted(at_ten(placed, zoom))
+        # 見本は 20 画素ぶれる 元の順のままだと 10 画素しかぶれない
+        assert sharp[0] - expected[0] >= 15
+        assert abs(drawn[0] - expected[0]) <= 2
+        assert abs(drawn[2] - expected[2]) <= 2
+
+    def test_a_board_placed_deeper_is_shrunk_with_the_picture(
+        self, draw: Callable[[Project], np.ndarray], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """drawpoly の 40 画素の板 → オフスクリーン描画 → 奥へ置く変形（Z 1024）→ 透明度の反転
+
+        板の四隅を平面の動きだけで運んだので、奥へ置いて 20 画素に縮んだ絵の外の帯まで板の中と
+        見て、透明度の反転がそこを黒で不透明にした 板の外は白
+        """
+        image = _drawn_with(
+            draw,
+            monkeypatch,
+            "奥へ置く板",
+            _POLY,
+            registry.require(OFFSCREEN_KIND).create(),
+            registry.require(TRANSFORM_EFFECT_KIND).create(pos_z=1024.0),
+            registry.require("flip").create(horizontal=False, alpha=True),
+        )
+        centre_y, centre_x = HEIGHT // 2, WIDTH // 2
+        # 縮んだ板は中心から 10 画素まで その外の 15 画素の所は白 前は 20 画素まで板の中と見た
+        assert image[centre_y, centre_x + 15, :3].min() > 250
+        assert image[centre_y, centre_x - 15, :3].min() > 250
+        assert image[centre_y, centre_x, :3].max() < 5
+
+    def test_the_camera_distance_for_edges_matches_the_renderer(self) -> None:
+        """縁の計算のカメラの距離は描く側と同じ値 違うと、奥へ置いた板の四隅が描いた絵とずれる"""
+        from sashimono.effects.edges import CAMERA_DISTANCE as EDGE_CAMERA
+        from sashimono.engine.gpu.projection import CAMERA_DISTANCE
+
+        assert EDGE_CAMERA == CAMERA_DISTANCE
+
+    def test_a_collapsed_uv_keeps_the_board_as_the_extent(
+        self, draw: Callable[[Project], np.ndarray], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """四隅が一直線に潰れた UV を 40 画素の板へ貼り、動かす → オフスクリーン描画 → 透明度の反転
+
+        写しを作れない時に板の四隅と範囲の両方を捨てたので、後ろの透明度の反転が画面全体を
+        板の中と見て、板の外を黒で不透明にした 板の外は白
+        """
+        collapsed = (
+            "obj.drawpoly(-20, -20, 0, 20, -20, 0, 20, 20, 0, -20, 20, 0,"
+            " 0, obj.h * 0.5, obj.w, obj.h * 0.5, obj.w, obj.h * 0.5, 0, obj.h * 0.5)"
+        )
+        image = _drawn_with(
+            draw,
+            monkeypatch,
+            "潰れた UV",
+            collapsed,
+            registry.require(TRANSFORM_EFFECT_KIND).create(pos_x=10.0),
+            registry.require(OFFSCREEN_KIND).create(),
+            registry.require("flip").create(horizontal=False, alpha=True),
+        )
+        centre_y, centre_x = HEIGHT // 2, WIDTH // 2
+        # 板（動いた後は 190〜230）の外は白
+        assert image[centre_y, centre_x - 30, :3].min() > 250
+        assert image[centre_y, centre_x + 45, :3].min() > 250
+        assert image[20, 20, :3].min() > 250
+
+    def test_an_effect_before_a_field_lua_skips_the_figure_it_draws_later(self) -> None:
+        """欄の Lua A が描く → GPU の効果 → 欄の Lua L が図形を読み込んで描く の順で、効果は A の
+        描画にだけ掛け、L の描画には掛けない
+
+        保存した描画があると効果を後へ回し、どの描画にも掛けたので、並びで効果より後ろの
+        L が描いた図形にも効果が掛かった
+        """
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+        from sashimono.engine.render.scripts import ScriptStage
+
+        baked: list[tuple[str, ...]] = []
+
+        def apply(image: np.ndarray, effects: tuple[Effect, ...], *_args: Any) -> np.ndarray | None:
+            baked.append(tuple(effect.kind for effect in effects))
+            return image
+
+        clip = Clip(timeline_start=0, duration=30, source=SHAPE.create(), effects=())
+        stage = ScriptStage(ScriptCatalog(roots=()), screen=(64, 64), apply_effects=apply)
+        flip = registry.require("flip").create(horizontal=True)
+        try:
+            calls, failed, orders = stage._run(
+                clip,
+                (
+                    _field("obj.draw()"),
+                    flip,
+                    _field('obj.load("figure", "四角形", 0xffffff, 10)\nobj.draw()'),
+                ),
+                _image(),
+                frame=0,
+                fps=30.0,
+            )
+        finally:
+            stage.close()
+        assert not failed
+        assert len(calls) == 2
+        assert [effect.kind for effect in orders[0]] == ["flip"]
+        assert [effect.kind for effect in orders[1]] == []
+        # 今の絵（L が読み込む前の絵）には掛けた
+        assert ("flip",) in baked

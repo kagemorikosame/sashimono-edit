@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from sashimono.effects.definition import EffectDefinition
 
 __all__ = [
+    "CAMERA_DISTANCE",
     "MASK_PIECES",
     "MASK_POINTS",
     "EdgeStep",
@@ -79,11 +80,19 @@ class EdgeStep:
     buffer: _Box | None = None
     #: いまの絵の入れ物（``u_picture``） オフスクリーン描画の後は画面 省くとバッファ全体
     picture: _Box | None = None
+    #: 合成の画素 1 つが画面の画素いくつ分かの逆数（``u_pixel_scale``） 奥行きの縮み方は
+    #: 画面の画素で数えたカメラの距離（:data:`CAMERA_DISTANCE`）をこれで合成の画素へ直す
+    pixel_scale: float = 1.0
 
     @property
     def center(self) -> tuple[float, float]:
         left, bottom, right, top = self.placed
         return ((left + right) * 0.5, (bottom + top) * 0.5)
+
+
+#: 画面からカメラまでの距離（画面の画素） :data:`sashimono.engine.gpu.projection.CAMERA_DISTANCE`
+#: と同じ値 縁の計算は GL を使う側を読まないので、ここにも置く（同じ値かは試験で見る）
+CAMERA_DISTANCE = 1024.0
 
 
 #: エフェクトの後の縁を返す関数 追えなくなったら ``None``
@@ -322,9 +331,32 @@ def moved_board(moves: MoveEdges | None, board: _Corners, step: EdgeStep) -> _Co
         if step.number("rotation_x") != 0.0 or step.number("rotation_y") != 0.0:
             return None
         a, b, c, d, x, y = transform_affine(step)
-        return tuple((a * px + b * py + x, c * px + d * py + y) for px, py in board)
+        moved = tuple((a * px + b * py + x, c * px + d * py + y) for px, py in board)
+        return _deepened(moved, step)
     # 動かし方の分からない物（粒・ぼかし・揺れ）の後は追わない
     return None
+
+
+def _deepened(points: _Corners, step: EdgeStep) -> _Corners:
+    """奥行き（Z）へ置いた変形の後の点 シェーダ（``_TRANSFORM``）と同じく、置いた支点を中心に
+    カメラの距離との比で縮める（手前なら広げる）
+
+    平面の動きだけで運ぶと、奥へ置いて縮んだ絵の外の帯まで板の中に残り、後ろの透明度の
+    反転がそこを黒で不透明にする（PR #649 の 39 回目のレビュー） 奥行きがあるときに四隅を
+    捨てると縁も無くなり、透明な画面全体が黒く不透明になる
+    """
+    depth = step.number("pos_z")
+    to_pivot = step.checked("move_to_pivot")
+    if to_pivot:
+        # 中心を寄せるときは中心 Z の点が奥行き 0 へ来るので、板は中心 Z だけ手前にある
+        depth -= step.number("anchor_z")
+    if depth == 0.0:
+        return points
+    camera = CAMERA_DISTANCE * step.pixel_scale
+    ratio = camera / max(camera + depth, 1.0)
+    base = step.center if to_pivot else step.pivot()
+    px, py = base[0] + step.number("pos_x"), base[1] + step.number("pos_y")
+    return tuple((px + (x - px) * ratio, py + (y - py) * ratio) for x, y in points)
 
 
 def _clear_of(edge: float, soft: float) -> float:

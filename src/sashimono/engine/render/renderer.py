@@ -3470,7 +3470,10 @@ class FrameRenderer:
             (corners[0], corners[1], corners[2], corners[3]),
         )
         if rows is None:
-            return None, None
+            # 潰れた UV（四隅が一直線）は写しを作れないが、描く側は一次の写しで板全体へ貼る
+            # 範囲ごと捨てると、後ろの透明度の反転が画面全体を板の中と見て、板の外を黒で
+            # 不透明にする 板の四隅は描いた所を囲むので、そのまま渡す（PR #649 の 39 回目）
+            return corners, None
         left, top, right, bottom = self._effects.picture_extent()
         if call.quad is not None and call.uv is not None:
             # 切り出して貼る板は、切り出した所の外を描かない（:meth:`_draw_on_quad`） 動いた後の

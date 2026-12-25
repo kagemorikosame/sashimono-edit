@@ -9,12 +9,18 @@
 当てた作品の本文を比べて根で閉じる 空の本文は何も走らせないので比べない
 人が置いた本文でも、欄の Lua が新しく走る所が増える編集（別のクリップ・トラックへ写す・貼る、
 切ってあった物を入れる、同じ列にもう 1 つ足す、無効のクリップを有効にする、映らないトラックを
-映す、場面をもう 1 度置く）は断る 同じ本文を別の素材の上で走らせれば、新しい本文と同じく別の
-画素を読める 走る所は描く側が実際に走らせる所だけを、描く側と同じ判定で数える（:func:`_run_counts`）
+映す）は断る 同じ本文を別の素材の上で走らせれば、新しい本文と同じく別の画素を読める
+走る所は描く側が実際に走らせる所だけを、描く側と同じ判定で見る（:func:`_run_view`）
+描く時刻を選ぶ物の形を替える編集も、及ぶ先に欄の Lua が 1 つでもあれば断る（:func:`_retimed`）
+置いた場面とグループ制御の置く時刻・長さ・頭出し・速さ・トラック・有効と無効・置く場面、
+置く・消す、置いた場面の中のクリップの同じ物 置いた場面の中は置いたクリップが描く時刻だけ
+走るので、替えると前は走っていなかった時刻の欄の Lua が走りうる 走る数を数えて比べる作りは
+数え方の穴が回ごとに出たので、形で断る（PR #649 の 39 回目のレビュー）
 AI の取り消し・やり直しも、戻る先の作品を同じ判定に通す 人が置いた走る所へ戻すだけなら通す
-（:class:`_Ledger`）
-同じクリップのまま動かす・長さを変える・割る・切るのは、走る相手が変わらないので通す
-（線の引き方は :func:`new_runs`） 本文を置くのは人が設定パネルで行う
+（:class:`_Ledger`） 描く時刻の形は人の物でも戻さない
+本編と置いていない場面で同じクリップのまま動かす・長さを変える・割る・切るのは、走る相手が
+変わらないので通す 割るだけなら置いた場面の中でも通す（線の引き方は :func:`new_runs`）
+本文を置くのは人が設定パネルで行う
 
 AI に Lua を書かせたい人もいるので、許すかは受け口ごとに切り替えられる
 （:attr:`EditorHost.allows_field_lua`） 画面の AI と外の AI（MCP・HTTP）は本人の設定
@@ -33,15 +39,19 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 from weakref import WeakKeyDictionary
 
 from sashimono.ai.host import EditorHost, ToolError
 from sashimono.core.commands import Author, Command, Document, InScene, noting_pieces
+from sashimono.core.commands.edit import _reads_source_time
 from sashimono.core.i18n import tr_later
 from sashimono.core.io.atomic import held_for_update, write_atomic
 from sashimono.core.model import (
+    GROUP_AS_ONE,
+    GROUP_LAYERS,
     Clip,
     ClipId,
     Effect,
@@ -56,7 +66,7 @@ from sashimono.core.model import (
     group_reaches,
 )
 from sashimono.core.projection import MAX_SCENE_DEPTH
-from sashimono.core.timebase import seconds_to_frame
+from sashimono.core.timebase import FrameRate, seconds_to_frame
 from sashimono.core.userdirs import config_root
 from sashimono.effects.script_control import SCRIPT_CONTROL_KIND, SCRIPT_SOURCE
 
@@ -64,6 +74,7 @@ __all__ = [
     "FIELD_LUA_RECORD_FILE",
     "REFUSED_BY_PREFERENCE",
     "REFUSED_WITHOUT_FLAG",
+    "UNWRITABLE_BODY",
     "FieldLuaGuard",
     "field_lua_records",
     "field_lua_sources",
@@ -77,6 +88,11 @@ REFUSED_BY_PREFERENCE = tr_later(
     "欄の Lua（lua_script）の本文を置く・書き換える・別のクリップへ写す・切ってある物を入れるのは"
     " AI からはできません 画面の画素を読めるコードなので、人が設定パネルで行ってください"
     " AI に任せるときは、本人が 表示 → 設定… の「AI が作品の欄の Lua を書くのを許す」を入れます"
+)
+#: 記録に残せない本文への断り 単独のサロゲートは UTF-8 にできず、ハッシュも本文も残せない
+UNWRITABLE_BODY = tr_later(
+    "欄の Lua（lua_script）の本文に UTF-8 にできない文字（対になっていないサロゲート）が"
+    "入っているので置けません 文字を直してから置き直してください"
 )
 #: CLI へ返す断り CLI は設定を見ないので、付ける引数を案内する
 REFUSED_WITHOUT_FLAG = tr_later(
@@ -154,12 +170,6 @@ class _Local:
 
     #: 走る所 → そのタイムラインを描く深さがいくつまでなら走るか
     runs: dict[_RunKey, int]
-    #: 描くシーンのクリップが置く場面 → 置くクリップ → タイムラインの深さから足す段の数
-    #: （1 枚の絵にまとめるグループ制御の中なら、まとめる段の数だけ深い）
-    placements: dict[SceneId, dict[ClipId, int]]
-    #: 描くシーンのクリップが置く場面 → 置くクリップ（割った元の ID） → 描く片（片の ID → 片）
-    #: 片ごとに頭出し・速さ・範囲が違い、置いた場面のどの時刻を描くかが変わる（:func:`_run_view`）
-    placed: dict[SceneId, dict[ClipId, dict[ClipId, Clip]]] = field(default_factory=dict)
     #: 走る所 → 背景の組を測る足場（:data:`_Anchor`） 欄の Lua は下に描いた絵（frm）を読むので、
     #: 背景の組が替われば同じ列でも別の入力になる（PR #649 の 23 回目のレビュー）
     anchors: dict[_RunKey, set[_Anchor]] = field(default_factory=dict)
@@ -205,7 +215,7 @@ class _Walk:
         self._canonical = canonical
         # グループ制御が受け持つ本数は、描かないトラックも含めた並びで数える（描く側と同じ）
         self._order = timeline.picture_tracks()
-        self.local = _Local({}, {})
+        self.local = _Local({})
 
     def _note(self, keys: Iterable[_ListKey], target: ClipId, limit: int, anchor: _Anchor) -> None:
         for key in keys:
@@ -240,15 +250,8 @@ class _Walk:
         ほかのクリップは深さで止めない（止めるのは包むシーン・グループの側）
         """
         owner = self._canonical(clip.id)
-        if clip.scene_id is not None:
-            limit = MAX_SCENE_DEPTH - extra - 1
-            if limit >= 0:
-                placed = self.local.placements.setdefault(clip.scene_id, {})
-                placed[owner] = min(placed.get(owner, extra), extra)
-                pieces = self.local.placed.setdefault(clip.scene_id, {}).setdefault(owner, {})
-                pieces[clip.id] = clip
-        else:
-            limit = MAX_SCENE_DEPTH - extra
+        # シーンは自分の列も含めて 1 段深い所で止まる
+        limit = MAX_SCENE_DEPTH - extra - (1 if clip.scene_id is not None else 0)
         self._note(self._own(clip), owner, limit, anchor)
         for _, group in groups:
             # グループ制御の列は、受け持つクリップとグループ制御の重なる時刻にだけ走る クリップの
@@ -593,126 +596,208 @@ def _grows(before: _Backdrop, after: _Backdrop) -> bool:
     return [owner for owner in before if owner in kept] != list(after)
 
 
-#: 作品の中の走る所の見え方 （走る所ごとの道の数, 走る所ごとの背景の組）
-_RunView = tuple[Counter[_RunKey], dict[_RunKey, _Backdrop]]
-
-
-def _run_counts(
-    project: Project, canonical: Callable[[ClipId], ClipId] = lambda clip: clip
-) -> Counter[_RunKey]:
-    """作品の中で欄の Lua が走る所ごとの、描く側がそこを走らせる道の数（:func:`_run_view`）"""
-    return _run_view(project, canonical)[0]
+#: 作品の中の走る所の見え方 走る所 → 背景の組
+#: 走る所の有る無しだけを見て、道の数（置いた場面を何度描くか）は数えない 場面の中の走る所は
+#: 場面を開けば走るので、根の場面から深さ 0 で必ず入る 置き方で描く時刻が変わる所は、数えて
+#: 比べる代わりに形で断る（:func:`_retimed`） 数えて比べる作りは、道の数と描く時刻の区間の和の
+#: 数え方で回ごとに穴が出た（PR #649 の 37〜39 回目のレビュー）
+_RunView = dict[_RunKey, _Backdrop]
 
 
 def _run_view(
     project: Project, canonical: Callable[[ClipId], ClipId] = lambda clip: clip
 ) -> _RunView:
-    """作品の中で欄の Lua が走る所ごとの、描く側がそこを走らせる道の数と背景の組
+    """作品の中で欄の Lua が走る所と、その背景の組
 
-    根は本編と、開いて見られる場面（場面を開くと、その場面を根にして深さ 0 から描く）
-    深さは描く側と同じ値（:data:`MAX_SCENE_DEPTH`）と同じ数え方 シーンと 1 枚にまとめる
-    グループ制御が 1 段ずつ深くする（:class:`_Walk`） 循環はこの深さで止まる
-    同じ場面を何度置いても中を展開し直さない タイムラインごとに 1 度だけ見て
-    （:func:`_scan`）、置いた数を深さごとに掛け合わせる 欄の Lua に届かない場面へは降りない
-    打ち切らないので、見ていない所を通す事は無い
+    タイムライン（本編と場面）ごとに 1 度だけ見る（:func:`_scan`） 場面は開いて見られるので、
+    どの場面も深さ 0 の根になる 1 枚にまとめるグループ制御が同じタイムラインの中で深くする分は
+    描く側と同じく :data:`MAX_SCENE_DEPTH` で止める（:class:`_Walk`）
     """
     timelines: dict[SceneId | None, Timeline] = {None: project.timeline}
     timelines.update((scene.id, scene.timeline) for scene in project.scenes)
     marks = _Marks(project, canonical)
-    scans = {
-        key: _scan(project, key, timeline, canonical, marks) for key, timeline in timelines.items()
+    view: _RunView = {}
+    for key, timeline in timelines.items():
+        local = _scan(project, key, timeline, canonical, marks)
+        for run, limit in local.runs.items():
+            if limit >= 0:
+                view[run] = local.backdrops.get(run, ())
+    return view
+
+
+def _own_lua(clip: Clip) -> set[str]:
+    """クリップ自身の列（前と後の場面の列）で走りうる欄の Lua の本文"""
+    return {
+        key[3]
+        for name, effects in (("clip", clip.effects), ("after", clip.after_effects))
+        for key in _keys(None, clip.id, name, effects)
     }
-    # 欄の Lua に届く場面 自分の中にあるか、置いた場面が届くか（置き方の向きを逆に辿る）
-    reaching = {key for key, local in scans.items() if local.runs and key is not None}
-    changed = True
-    while changed:
-        changed = False
-        for key, local in scans.items():
-            if key is not None and key not in reaching and reaching & local.placements.keys():
-                reaching.add(key)
-                changed = True
-    counts: Counter[_RunKey] = Counter()
-    # 深さ → タイムライン → （そこへ届く道の数, 描く時刻の区間の和） 区間 ``None`` はタイムライン
-    # 全部（本編と、開いて見る場面） 置いた場面は、置いたクリップの頭出し・速さを通して描く時刻
-    # だけを描く 区間を見ずに数えると、置いたクリップの頭出しを替えて場面の別の時刻を描かせても
-    # 道の数が同じに見え、その置き方では走っていなかった場面の中の欄の Lua が本編で走る
-    # （PR #649 の 37 回目のレビュー） 区間は場面ごとに和をとって 1 つにする（38 回目） 置き方
-    # ごとの区間で分けると、頭出しの違う置き方が重なった所で区間の数が掛け算で増え、深さ 8 で
-    # 末端が数十万の区間になる 和の区間に掛かる走る所だけに道を足す 前は和に掛かっていなかった
-    # 走る所が掛かれば道が増えて断る 区間が :data:`_SPAN_LIMIT` を越えたら場面の全部とみなす
-    layers: dict[int, dict[SceneId | None, tuple[int, _Spans | None]]] = {
-        0: dict.fromkeys(timelines, (1, None))
-    }
-    for depth in range(MAX_SCENE_DEPTH + 1):
-        for key, (ways, window) in layers.pop(depth, {}).items():
-            local = scans[key]
-            for run, limit in local.runs.items():
-                if depth <= limit and _meets(local.anchors.get(run, ()), window):
-                    counts[run] += ways
-            for scene, owners in local.placements.items():
-                if scene not in reaching or scene not in scans:
+
+
+#: クリップの形のうち、描く時刻と描くかどうかを決める物 （トラック, 描くか, 有効か, 速さ,
+#: 止める時刻, 置く場面, 素材, 絵を出すか, 中身の種類, グループ制御の受け持つ本数, まとめるか）
+_Static = tuple[object, ...]
+#: 割った片をつないだ 1 続きの形 （:data:`_Static`, 頭, 終わり, 素材の読み始め）
+_Segment = tuple[_Static, int, int, Fraction]
+
+
+class _Shapes:
+    """作品の中のクリップの描く時刻の形と、編集の及ぶ先の欄の Lua（:func:`_retimed`）"""
+
+    def __init__(self, project: Project, canonical: Callable[[ClipId], ClipId]) -> None:
+        self._project = project
+        self._timelines: dict[SceneId | None, Timeline] = {None: project.timeline}
+        self._timelines.update((scene.id, scene.timeline) for scene in project.scenes)
+        #: （タイムライン, 割った元の ID） → 片とそのトラック
+        self.pieces: dict[tuple[SceneId | None, ClipId], list[tuple[Track, Clip]]] = {}
+        #: どこかのシーンのクリップが置いている場面
+        self.placed: set[SceneId] = set()
+        for key, timeline in self._timelines.items():
+            for track in timeline.tracks:
+                for clip in track.clips:
+                    self.pieces.setdefault((key, canonical(clip.id)), []).append((track, clip))
+                    if clip.scene_id is not None:
+                        self.placed.add(clip.scene_id)
+        self._reach: dict[tuple[SceneId, int], frozenset[str]] = {}
+        self._active = {
+            key: {track.id for track in timeline.active_picture_tracks()}
+            for key, timeline in self._timelines.items()
+        }
+
+    def _static(self, key: SceneId | None, track: Track, clip: Clip) -> _Static:
+        drawn = track.id in self._active[key] and self._project.draws_clip(track, clip)
+        source = clip.source
+        params = source.params if source is not None else {}
+        return (
+            track.id,
+            drawn,
+            clip.enabled,
+            clip.speed,
+            clip.hold_at,
+            clip.scene_id,
+            clip.media_id,
+            clip.show_picture,
+            source.kind if source is not None else None,
+            params.get(GROUP_LAYERS) if clip.is_group else None,
+            params.get(GROUP_AS_ONE) if clip.is_group else None,
+        )
+
+    def shape(self, place: tuple[SceneId | None, ClipId]) -> tuple[_Segment, ...]:
+        """割った片を、割る前の 1 本に戻した形 割るだけなら割る前と同じ形になる
+
+        つなぐのは、前の片の終わりから次の片が始まり、素材の読み始めが前の片の進んだ分だけ
+        進んでいて（割る命令と同じ :func:`_reads_source_time` の数え方）、ほかの形が同じ時だけ
+        描く時刻が 1 枚も変わらない時だけ同じに見える
+        """
+        rate = self._project.rate
+        segments: list[_Segment] = []
+        ended: Fraction | None = None
+        for track, clip in sorted(
+            self.pieces.get(place, ()), key=lambda pair: pair[1].timeline_start
+        ):
+            static = self._static(place[0], track, clip)
+            if segments and ended is not None:
+                last = segments[-1]
+                if last[0] == static and last[2] == clip.timeline_start and ended == clip.source_in:
+                    segments[-1] = (static, last[1], clip.timeline_end, last[3])
+                    ended = clip.source_in + self._consumed(clip, rate)
                     continue
-                pieces = local.placed.get(scene, {})
-                for owner, extra in owners.items():
-                    if depth + extra >= MAX_SCENE_DEPTH:
+            segments.append((static, clip.timeline_start, clip.timeline_end, clip.source_in))
+            ended = clip.source_in + self._consumed(clip, rate)
+        return tuple(segments)
+
+    def _consumed(self, clip: Clip, rate: FrameRate) -> Fraction:
+        if not _reads_source_time(self._project, clip):
+            return Fraction(0)
+        return clip.duration * rate.frame_duration * clip.speed
+
+    def reach(self, scene: SceneId, level: int = 1) -> frozenset[str]:
+        """場面を置いた所から ``level`` 段目に描く場面の中と、その先の :data:`MAX_SCENE_DEPTH`
+        段目までの場面の中にある欄の Lua の本文
+
+        置いたクリップがどの深さにあるかは置き方で変わるので、いちばん浅い所（深さ 0）に
+        置いたとみなす 場面と段ごとに 1 度だけ作るので、同じ場面を何度置いても重くならない
+        """
+        known = self._reach.get((scene, level))
+        if known is not None:
+            return known
+        timeline = self._timelines.get(scene)
+        found: set[str] = set()
+        if timeline is not None:
+            for track in timeline.tracks:
+                for clip in track.clips:
+                    found |= _own_lua(clip)
+                    if clip.scene_id is not None and level < MAX_SCENE_DEPTH:
+                        found |= self.reach(clip.scene_id, level + 1)
+        result = frozenset(found)
+        self._reach[(scene, level)] = result
+        return result
+
+    def _inner(self, clip: Clip) -> set[str]:
+        """クリップ自身の列と、シーンなら中の場面の欄の Lua"""
+        found = _own_lua(clip)
+        if clip.scene_id is not None:
+            found |= self.reach(clip.scene_id)
+        return found
+
+    def touches(self, place: tuple[SceneId | None, ClipId], placed: set[SceneId]) -> set[str]:
+        """``place`` のクリップの描く時刻が替わった時に、走る時刻が変わりうる欄の Lua の本文
+
+        シーンのクリップは中の場面 グループ制御は自身と受け持つクリップ（シーンなら中も）
+        ほかのクリップは、どこかに置いた場面の中にある時だけ、自身と掛かるグループ制御の列
+        置いた場面の中の時刻は、置いたクリップが描く時刻だけが走るので、動かすと走る時刻が
+        増えうる 本編と置いていない場面は、根から全部の時刻を描くので、動かしても走る時刻は
+        そのクリップの時刻のまま（下に読む絵が替われば背景の組が見る）
+        """
+        found: set[str] = set()
+        key = place[0]
+        timeline = self._timelines.get(key)
+        # 足した・消した場面の中は片方の作品にしか無い 無い側は及ぶ先も無い
+        if timeline is None:
+            return found
+        order = timeline.picture_tracks()
+        for track, clip in self.pieces.get(place, ()):
+            if clip.scene_id is not None:
+                found |= self._inner(clip)
+            elif clip.is_group:
+                found |= _own_lua(clip)
+                for other in timeline.tracks:
+                    if not group_reaches(order, track.id, clip, other.id):
                         continue
-                    # 割った片は割った元 1 つにまとめ、片の描く時刻を合わせた区間で 1 度だけ数える
-                    # 片ごとに数えると、場面のクリップを割るだけで道が増えて断る
-                    inner = _inner_spans(marks, pieces.get(owner, {}).values(), window)
-                    if not inner:
-                        continue
-                    below = layers.setdefault(depth + extra + 1, {})
-                    known = below.get(scene)
-                    below[scene] = (
-                        (ways, inner)
-                        if known is None
-                        else (known[0] + ways, _union(known[1], inner))
-                    )
-    backdrops = {run: scans[run[0]].backdrops.get(run, ()) for run in counts}
-    return counts, backdrops
+                    for target in other.clips:
+                        if target.overlaps(clip.timeline_start, clip.timeline_end):
+                            found |= self._inner(target)
+            elif key is not None and key in placed:
+                found |= _own_lua(clip)
+                for group_track in timeline.tracks:
+                    for group in group_track.clips:
+                        if (
+                            group.is_group
+                            and group.overlaps(clip.timeline_start, clip.timeline_end)
+                            and group_reaches(order, group_track.id, group, track.id)
+                        ):
+                            found |= _own_lua(group)
+        return found
 
 
-#: 描く時刻の区間 重ならないようにまとめ、頭の順に並べた ``[頭, 終わり)`` の並び
-_Spans = tuple[tuple[int, int], ...]
+def _retimed(before: Project, after: Project, canonical: Callable[[ClipId], ClipId]) -> set[str]:
+    """編集が描く時刻の形（置く時刻・長さ・頭出し・速さ・トラック・有効と無効・描くか・置く
+    場面・足す・消す）を替えたクリップのうち、及ぶ先に欄の Lua がある物の本文
 
-
-#: 場面ごとの描く時刻の区間の和が持つ区間の数の上限 越えたら場面の全部とみなす 和は場面の
-#: コマ数までしか分かれないが、長い場面で頭出しの違う置き方が多いと比べるのに時間が掛かる
-_SPAN_LIMIT = 64
-
-
-def _union(known: _Spans | None, more: _Spans) -> _Spans | None:
-    """区間の和 ``None``（全部）はそのまま 数が :data:`_SPAN_LIMIT` を越えたら ``None``"""
-    if known is None:
-        return None
-    merged = tuple(_spans((*known, *more)))
-    return None if len(merged) > _SPAN_LIMIT else merged
-
-
-def _meets(anchors: Iterable[_Anchor], window: _Spans | None) -> bool:
-    """走る所の絵のクリップ（足場の頭と終わり）が、描く時刻の区間 ``window`` に掛かるか"""
-    if window is None:
-        return True
-    return any(
-        start < high and low < stop for _, _, start, stop, _ in anchors for low, high in window
-    )
-
-
-def _inner_spans(marks: _Marks, clips: Iterable[Clip], window: _Spans | None) -> _Spans:
-    """場面を置いたクリップ（片）が、外の区間 ``window`` の間に描く場面の中の時刻の区間"""
-    found: list[tuple[int, int]] = []
-    for clip in clips:
-        outer = ((clip.timeline_start, clip.timeline_end),) if window is None else window
-        for low, high in outer:
-            inner = marks.window(clip, low, high)
-            if inner is not None:
-                found.append(inner)
-    merged = tuple(_spans(found))
-    return (
-        merged
-        if len(merged) <= _SPAN_LIMIT
-        else ((min(a for a, _ in merged), max(b for _, b in merged)),)
-    )
+    割るだけの編集（:meth:`_Shapes.shape` が同じ）は入れない 走る数を数えて比べると、置いた
+    場面のどの時刻を描くかの数え方で穴が出るので、及ぶ先に欄の Lua があれば形だけで断る
+    （PR #649 の 39 回目のレビュー）
+    """
+    earlier = _Shapes(before, canonical)
+    later = _Shapes(after, canonical)
+    placed = earlier.placed | later.placed
+    found: set[str] = set()
+    for place in earlier.pieces.keys() | later.pieces.keys():
+        if earlier.shape(place) == later.shape(place):
+            continue
+        found |= earlier.touches(place, placed)
+        found |= later.touches(place, placed)
+    return found
 
 
 def _canonical(pieces: Mapping[ClipId, ClipId]) -> Callable[[ClipId], ClipId]:
@@ -729,14 +814,16 @@ def _canonical(pieces: Mapping[ClipId, ClipId]) -> Callable[[ClipId], ClipId]:
 
 
 def new_runs(before: Project, after: Project, pieces: Mapping[ClipId, ClipId]) -> set[str]:
-    """``after`` で欄の Lua が新しく走る所の本文 本文が前から作品にあっても、走る所か
-    走る道の数が増えれば入る
+    """``after`` で欄の Lua が新しく走る所か、走る時刻が変わりうる所の本文 本文が前から作品に
+    あっても入る
 
-    線は「同じ物（クリップ）の同じ列が、同じ有効な本文を同じ数だけ、描かれる所で持ち続けるか」で
-    引く 同じクリップを動かす・長さを変える・別のトラックへ移す・切る・ミュートするのは入れない
-    写す・貼る・別の物へ移す・切ってあった物を入れる・同じ列にもう 1 つ足す・無効のクリップを
-    有効にする・映らないトラックを映す・場面をもう 1 度置く・欄の Lua を持つ 1 本ずつの
-    グループ制御の下へクリップを足すのは入る
+    線は「同じ物（クリップ）の同じ列が、同じ有効な本文を、描かれる所で持ち続けるか」と
+    「描く時刻を選ぶ物（置いた場面・グループ制御）の形を替えた先に欄の Lua があるか」で引く
+    本編と置いていない場面で同じクリップを動かす・長さを変える・別のトラックへ移す・切る・
+    ミュートするのは入れない 写す・貼る・別の物へ移す・切ってあった物を入れる・同じ列に
+    もう 1 つ足す・無効のクリップを有効にする・映らないトラックを映す・欄の Lua を持つ 1 本
+    ずつのグループ制御の下へクリップを足す・中に欄の Lua がある場面の置き方を替える・置く・
+    消す・置いた場面の中の欄の Lua を動かすのは入る
 
     割った片は ``pieces``（割る命令が作った片と元 :func:`~sashimono.core.commands.noting_pieces`）
     で割った元の ID へ戻して比べる（前と後の両方 前の作品にも前の編集で割った片がある）
@@ -744,7 +831,8 @@ def new_runs(before: Project, after: Project, pieces: Mapping[ClipId, ClipId]) -
     欄の Lua を持つ作品でカットや挿入の道具が使えない 置き場で見分けると、挿入貼り付けで元の
     置き場へ入った写しまで片に見える（PR #649 の 19 回目のレビュー）
     """
-    return _sources(_increased(before, after, _canonical(pieces)))
+    canonical = _canonical(pieces)
+    return _sources(_increased(before, after, canonical)) | _retimed(before, after, canonical)
 
 
 def _increased(
@@ -752,44 +840,49 @@ def _increased(
     after: Project,
     canonical: Callable[[ClipId], ClipId],
     allowed: _Allowance | None = None,
-) -> Counter[_RunKey]:
-    """``after`` で新しく走る所と、その道の数（:func:`_compared`）"""
+) -> set[_RunKey]:
+    """``after`` で新しく走る所（:func:`_compared`）"""
     return _compared(_run_view(before, canonical), _run_view(after, canonical), allowed)
 
 
-#: 人が置いた走る所 人の段ごとの（走る所ごとの道の数, 走る所ごとの背景の組）
-#: 回数と背景の組は同じ段の対で許す 別々に許すと、ある段の多い回数と別の段の背景の組を
+#: 人が置いた走る所 人の段ごとの走る所と背景の組
+#: 走る所と背景の組は同じ段の対で許す 別々に許すと、ある段の走る所と別の段の背景の組を
 #: 合わせた、人が一度も置いていない走る所が通る（PR #649 の 24 回目のレビュー）
-_Allowance = Iterable[tuple[Mapping[_RunKey, int], Mapping[_RunKey, _Backdrop]]]
+_Allowance = Iterable[Mapping[_RunKey, _Backdrop]]
 
 
 def _compared(
     earlier: _RunView, later: _RunView, allowed: _Allowance | None = None
-) -> Counter[_RunKey]:
-    """``later`` で道の数が増えたか、背景の組が増えた・順が替わった走る所と、その道の数
+) -> set[_RunKey]:
+    """``later`` で新しく現れたか、背景の組が増えた・順が替わった走る所
 
-    ``allowed`` に入る物（人の段のどれか 1 つで、その段が置いた数までで、その段で見た背景の組
-    から増えていない）は入れない
+    ``allowed`` に入る物（人の段のどれか 1 つが置いた走る所で、その段で見た背景の組から
+    増えていない）は入れない
     """
-    counts, backdrops = earlier
-    pairs = list(allowed) if allowed is not None else []
-    found: Counter[_RunKey] = Counter()
-    for key, ways in later[0].items():
-        backdrop = later[1].get(key, ())
-        grown = ways > counts[key] or _grows(backdrops.get(key, ()), backdrop)
+    seen_by_person = list(allowed) if allowed is not None else []
+    found: set[_RunKey] = set()
+    for key, backdrop in later.items():
+        grown = key not in earlier or _grows(earlier[key], backdrop)
         if not grown:
             continue
-        if any(
-            key in runs and ways <= runs[key] and not _grows(seen.get(key, ()), backdrop)
-            for runs, seen in pairs
-        ):
+        if any(key in seen and not _grows(seen[key], backdrop) for seen in seen_by_person):
             continue
-        found[key] = ways
+        found.add(key)
     return found
 
 
 def _sources(runs: Iterable[_RunKey]) -> set[str]:
     return {key[3] for key in runs}
+
+
+def _unwritable(sources: Iterable[str]) -> bool:
+    """UTF-8 にできない本文（単独のサロゲート）があるか 記録はハッシュと本文を UTF-8 で残す"""
+    for source in sources:
+        try:
+            source.encode("utf-8")
+        except UnicodeEncodeError:
+            return True
+    return False
 
 
 def _step_name(host: EditorHost, label: str) -> str:
@@ -840,9 +933,16 @@ class FieldLuaGuard:
         placed = field_lua_sources(tried) - field_lua_sources(project)
         # 本文の一致だけで通すと、人が置いた本文を別のクリップへ写す・切ってあった物を入れるだけで、
         # 別の素材の上で画素を読ませられる（PR #649 の 18 回目のレビュー）
-        started = _sources(_increased(project, tried, _canonical({**ledger.lineage, **pieces})))
+        canonical = _canonical({**ledger.lineage, **pieces})
+        started = _sources(_increased(project, tried, canonical)) | _retimed(
+            project, tried, canonical
+        )
         if (placed or started) and not self._host.allows_field_lua:
             raise ToolError(self._host.field_lua_refusal)
+        if _unwritable(placed | started):
+            # 当ててから記録で落ちると、作品は変わったのに道具は断りを返し、記録も残らない
+            # （PR #649 の 39 回目のレビュー）
+            raise ToolError(UNWRITABLE_BODY)
         # 本当に当てる所でも割った片を覚える 試しに当てた片とは ID が違う（挿入は当てるたびに
         # 新しい ID を振る） 覚えないと、割った段を AI がやり直すとき片が新しい所に見える
         try:
@@ -885,11 +985,16 @@ class FieldLuaGuard:
             step()
             return
         placed = field_lua_sources(target) - field_lua_sources(project) - ledger.sources
+        canonical = _canonical(ledger.lineage)
+        # 描く時刻の形を替える所は人の物でも許さない 人の段で見た形を覚えて比べると、
+        # 数えて比べる作りと同じく比べ方の穴が出る 人が置き直せば通る
         started = _sources(
-            _increased(project, target, _canonical(ledger.lineage), allowed=ledger.allowance())
-        )
+            _increased(project, target, canonical, allowed=ledger.allowance())
+        ) | _retimed(project, target, canonical)
         if (placed or started) and not self._host.allows_field_lua:
             raise ToolError(self._host.field_lua_refusal)
+        if _unwritable(placed | started):
+            raise ToolError(UNWRITABLE_BODY)
         step()
         if placed or started:
             record_field_lua(label or "", placed | started)
@@ -910,8 +1015,8 @@ class _Credit:
 
     #: 段の番号（:meth:`Document.watch_steps`） 戻された段の分を後で外すのに使う
     serial: int
-    runs: Counter[_RunKey]
-    backdrops: dict[_RunKey, _Backdrop]
+    #: 足した走る所と、その段で見た背景の組
+    runs: _RunView
     sources: set[str]
     #: 作品を開いた（最初に見た・差し替えた）時の分か ここから後の分だけが今の作品の物
     opened: bool = False
@@ -967,8 +1072,8 @@ class _Ledger:
         return {source for credit in self._current() for source in credit.sources}
 
     def allowance(self) -> _Allowance:
-        """人の段ごとの（道の数, 背景の組）の対（:data:`_Allowance`）"""
-        return [(credit.runs, credit.backdrops) for credit in self._current()]
+        """人の段ごとの走る所と背景の組（:data:`_Allowance`）"""
+        return [credit.runs for credit in self._current()]
 
     def stepped(
         self, serial: int, before: Project, after: Project, by: Author, replaced: bool
@@ -1003,15 +1108,13 @@ class _Ledger:
         grown = _compared(_run_view(before, canonical), later)
         sources = _sources(grown) | (field_lua_sources(after) - field_lua_sources(before))
         if grown or sources:
-            backdrops = {key: later[1].get(key, ()) for key in grown}
-            self.credits.append(_Credit(serial, grown, backdrops, sources))
+            runs = {key: later[key] for key in grown}
+            self.credits.append(_Credit(serial, runs, sources))
 
     def everything(self, project: Project, serial: int = 0) -> None:
         """``project`` の中の物をすべて人の物にする（最初に見た作品・開き直した作品）"""
-        counts, backdrops = _run_view(project, _canonical(self.lineage))
-        self.credits.append(
-            _Credit(serial, counts, dict(backdrops), field_lua_sources(project), opened=True)
-        )
+        view = _run_view(project, _canonical(self.lineage))
+        self.credits.append(_Credit(serial, view, field_lua_sources(project), opened=True))
 
     @contextmanager
     def applying(self) -> Iterator[None]:

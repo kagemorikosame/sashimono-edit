@@ -328,8 +328,15 @@ class EffectProcessor:
         scope: tuple[_Compiled, Effect] | None = None
         #: モーションブラーが動きを求める並び（変形と反転、支点の決まる範囲を変える物）
         #: ブラーより後ろの変形の動きも要るので、描く前に並び全体を拾っておく 外で掛ける
-        #: 置き方（``following``）も続きとして入れる
-        path = _Path(self._motion_moves(whole, planned_whole), self._object)
+        #: 置き方（``following``）も続きとして入れる 並べるのは実際に描く順 オフスクリーン
+        #: 描画が前倒しで掛ける配置は、その位置へ移す 元の並びのままだと、前倒しした固定の
+        #: 配置の動きを後ろの変形の後に重ね、ブラーの長さが描いた絵の動きと食い違う
+        #: （PR #649 の 39 回目のレビュー）
+        drawn = (*_drawing_order(effects), *range(len(effects), len(whole)))
+        path = _Path(
+            self._motion_moves(tuple(whole[i] for i in drawn), [planned_whole[i] for i in drawn]),
+            self._object,
+        )
         #: 並びのうち、今のエフェクトより前にある動きの数
         passed = 0
         #: オフスクリーン描画が前倒しで掛けた配置（並びの番号） 後ろで同じ物を掛け直さない
@@ -1045,6 +1052,7 @@ class EffectProcessor:
             placed=self._object,
             buffer=(0.0, 0.0, float(self.width), float(self.height)),
             picture=self._picture(),
+            pixel_scale=self.pixel_scale,
         )
 
     def _pivot(
@@ -1302,6 +1310,28 @@ class _Path:
             ],
             self.start,
         )
+
+
+def _drawing_order(effects: tuple[Effect, ...]) -> list[int]:
+    """並びを描く順（並びの番号） オフスクリーン描画は後ろの固定の配置（反転・変形）を
+    すぐ後ろへ前倒しで掛ける（:meth:`EffectProcessor._place_early` と同じ選び方）
+
+    前のオフスクリーン描画が掛けた配置は、後ろのオフスクリーン描画で掛け直さない
+    """
+    order: list[int] = []
+    done: set[int] = set()
+    for index, effect in enumerate(effects):
+        if index in done:
+            continue
+        order.append(index)
+        if effect.kind != OFFSCREEN_KIND or not effect.enabled:
+            continue
+        for later in range(index + 1, len(effects)):
+            item = effects[later]
+            if later not in done and item.fixed and item.kind in PICTURE_FIXED:
+                done.add(later)
+                order.append(later)
+    return order
 
 
 def _counts_for_motion(definition: EffectDefinition) -> bool:
