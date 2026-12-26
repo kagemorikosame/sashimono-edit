@@ -9,6 +9,7 @@ llvmpipe でも同じに出るよう、縁から離れた所の画素で比べ�
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
@@ -17,17 +18,26 @@ import numpy as np
 import pytest
 
 from sashimono import native
-from sashimono.core.model import AnimatedValue, Clip, Effect, GeneratedSource, MediaItem
+from sashimono.core.model import (
+    AnimatedValue,
+    Blending,
+    Clip,
+    Effect,
+    GeneratedSource,
+    MediaItem,
+)
 from sashimono.effects import registry
 from sashimono.effects.sources import MODEL, PREVIOUS_OBJECT, PROPS
 from sashimono.engine import shapes3d
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
+from sashimono.engine.render.renderer import FrameRenderer
 from tests.engine.test_camera_render import (
     _at,
     _camera,
     _image,
     _object,
     _placed,
+    _project,
     _render,
     _screen_copier,
 )
@@ -182,9 +192,91 @@ def _model_clip(path: Path) -> Clip:
 def test_a_model_draws_its_material_colour(gl_context: OffscreenGLContext, tmp_path: Path) -> None:
     # OBJ の 1 は 100 画素 MTL の Kd が色になる 壊れると、モデルが灰色か小さく出る
     seen = _render(gl_context, (), _camera(), _model_clip(_obj(tmp_path)))
-    assert _at(seen, 160, 90)[0] >= 200
-    assert _at(seen, 160 + 25, 90 - 25)[0] >= 200
+    # 赤だけが強い 白で描かれても R だけ見れば通ってしまう（#654 の CodeRabbit）
+    for x, y in ((160, 90), (160 + 25, 90 - 25)):
+        r, g, b = _at(seen, x, y)
+        assert r >= 200 and g <= 60 and b <= 60
     assert _at(seen, 160 + 36, 90)[0] <= BACKGROUND
+
+
+def _later(path: Path) -> None:
+    """書き換えた物の更新時刻を確かに進める（刻みの粗い所で同じ時刻にならないよう）"""
+    found = path.stat()
+    os.utime(path, ns=(found.st_atime_ns, found.st_mtime_ns + 2_000_000_000))
+
+
+def test_a_changed_mtl_is_read_again(tmp_path: Path) -> None:
+    # MTL だけを書き換えても OBJ の日時と大きさは変わらない 壊れると、材質の色を変えても前の
+    # 色のまま描き続け、新しく開いた画面とだけ違う（#654 の CodeRabbit）
+    path = _obj(tmp_path)
+    store = shapes3d.ModelStore()
+    first = store.get(path, False)
+    assert first is not None and float(first.vertices[0, 8]) == pytest.approx(1.0)
+    mtl = tmp_path / "m.mtl"
+    mtl.write_text("newmtl red\nKd 0 1 0\n", encoding="utf-8")
+    _later(mtl)
+    again = store.get(path, False)
+    assert again is not None
+    assert float(again.vertices[0, 8]) == pytest.approx(0.0)
+    assert float(again.vertices[0, 9]) == pytest.approx(1.0)
+
+
+def _textured(tmp_path: Path, colour: tuple[int, int, int, int]) -> Path:
+    """絵を貼った四角の OBJ（絵は 1 色 ``colour``）"""
+    _picture(tmp_path / "絵.png", colour)
+    (tmp_path / "t.mtl").write_text("newmtl pic\nKd 1 1 1\nmap_Kd 絵.png\n", encoding="utf-8")
+    text = (
+        "mtllib t.mtl\nv -0.3 -0.3 0\nv 0.3 -0.3 0\nv 0.3 0.3 0\nv -0.3 0.3 0\n"
+        "vt 0 1\nvt 1 1\nvt 1 0\nvt 0 0\nvn 0 0 -1\nusemtl pic\nf 1/1/1 2/2/1 3/3/1 4/4/1\n"
+    )
+    path = tmp_path / "絵の四角.obj"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def _picture(path: Path, colour: tuple[int, int, int, int]) -> None:
+    from PySide6.QtGui import QImage
+
+    pixels = np.ascontiguousarray(np.full((8, 8, 4), colour, dtype=np.uint8))
+    image = QImage(pixels.tobytes(), 8, 8, 8 * 4, QImage.Format.Format_RGBA8888)
+    assert image.save(str(path))
+
+
+def test_a_replaced_material_picture_is_read_again(
+    gl_context: OffscreenGLContext, tmp_path: Path
+) -> None:
+    # 同じ場所の絵を差し替えても、覚えた絵を使い続けると前の絵のまま描く（#654 の CodeRabbit）
+    path = _textured(tmp_path, (255, 0, 0, 255))
+    renderer = FrameRenderer(_project((), (_camera(), _model_clip(path))), context=gl_context)
+    renderer.set_camera_view(True)
+    try:
+        first = renderer.render(0).astype(np.int16)
+        _picture(tmp_path / "絵.png", (0, 255, 0, 255))
+        _later(tmp_path / "絵.png")
+        again = renderer.render(0).astype(np.int16)
+    finally:
+        renderer.close()
+    assert _at(first, 160, 90)[0] >= 200
+    r, g, _b = _at(again, 160, 90)
+    assert g >= 200 and r <= 60
+
+
+def test_a_half_clear_material_is_not_darkened_in_linear_blending(
+    gl_context: OffscreenGLContext, tmp_path: Path
+) -> None:
+    # リニアで重ねる作品では、半分透ける白の絵は黒の上でリニアの 0.5（sRGB で約 188）になる
+    # sRGB の値に透明度を掛けてから GPU に戻させると 0.22（約 128）になり、材質の絵が暗くなる
+    # （#654 の CodeRabbit）
+    path = _textured(tmp_path, (255, 255, 255, 128))
+    project = _project((), (_camera(), _model_clip(path)))
+    project = replace(project, settings=replace(project.settings, blending=Blending.LINEAR))
+    renderer = FrameRenderer(project, context=gl_context)
+    renderer.set_camera_view(True)
+    try:
+        seen = renderer.render(0).astype(np.int16)
+    finally:
+        renderer.close()
+    assert 170 <= _at(seen, 160, 90)[0] <= 205
 
 
 def test_normals_are_made_when_missing(tmp_path: Path) -> None:

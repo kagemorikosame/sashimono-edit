@@ -809,6 +809,10 @@ MODEL = SourceDefinition(
             filter="OBJ (*.obj);;すべてのファイル (*)",
         ),
         CheckSpec("adjust", tr_later("座標系を調整（Z を手前へ返す）"), False),
+        # 外の AI が置いたモデルは入れて置く 範囲の中の OBJ が範囲の外の MTL や絵を指しても、
+        # 描く時に開かない（#654 の CodeRabbit の講評） 本人が置く物は既定の切のまま（隣の
+        # フォルダの絵を指す OBJ もそのまま描ける）
+        CheckSpec("confined", tr_later("MTL と絵は OBJ のフォルダの中の物だけ読む"), False),
     ),
 )
 

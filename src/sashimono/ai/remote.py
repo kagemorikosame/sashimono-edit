@@ -55,11 +55,13 @@ from sashimono.ai.operations import QUIET_READS, REGISTRY, Pending
 from sashimono.ai.remote_clients import ClientBook, Refusal, clean_name
 from sashimono.ai.send_log import SendLog
 from sashimono.ai.server import result_content
-from sashimono.core.commands import Command, InScene
+from sashimono.core.commands import Command, InScene, SetSource
 from sashimono.core.commands.history import Author
 from sashimono.core.i18n import Filled, fill_later, tr_later
-from sashimono.core.model import Project
+from sashimono.core.model import ClipId, GeneratedSource, Project, SceneId
+from sashimono.effects.sources import MODEL_KIND
 from sashimono.engine.package.plan import file_paths
+from sashimono.engine.shapes3d import model_dependencies
 from sashimono.external.limits import DEFAULT_WAIT_SECONDS, WAIT_CHOICES
 from sashimono.external.pipe import (
     UNSUPPORTED_MESSAGE,
@@ -644,6 +646,9 @@ class _GuardedHost:
 
     def __init__(self, host: EditorHost) -> None:
         self._host = host
+        #: 外の AI が置いた・変えたモデルの、範囲の外なので開かなかった MTL と絵（解いた場所）
+        #: 呼び出しの結果に添えて返す（#654 の CodeRabbit の講評）
+        self.withheld: list[Path] = []
 
     def probe(self, path: Path) -> object:
         try:
@@ -667,16 +672,22 @@ class _GuardedHost:
         project = self._host.document.project
         before = _references(project)
         scene = self._host.active_scene
-        tried: Project | None = project
-        try:
-            for command in commands:
-                # 編集画面と同じく、開いているシーンの中で当てる（包まないと別の所へ当たる）
-                if scene is not None and not isinstance(command, InScene):
-                    command = InScene(scene, command)
-                project = command.apply(project)
-            tried = project
-        except (ValueError, KeyError):
-            tried = None
+        tried = _tried(project, commands, scene)
+        if tried is not None:
+            confining = _confining(project, tried, scene)
+            if confining:
+                # 外の AI が置いた・ファイルを変えたモデルは、MTL と絵を OBJ のフォルダの中だけから
+                # 読ませる 描く時に読むので、ここで範囲を見るだけでは、後から OBJ を書き換えて
+                # 範囲の外を指させられる（#654 の CodeRabbit の講評） 当てる前に足すので、先読みが
+                # 範囲の外を読み始めることも無い
+                commands = [*commands, *confining]
+                tried = _tried(project, commands, scene)
+                for command in confining:
+                    file = command.source.params.get("file") if command.source else None
+                    if isinstance(file, str) and file:
+                        self.withheld.extend(
+                            model_dependencies(Path(file), partial(_readable, self._host))
+                        )
         if tried is not None:
             for place in sorted(_references(tried) - before):
                 reason = outside_reason(self._host, place)
@@ -686,6 +697,53 @@ class _GuardedHost:
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._host, name)
+
+
+def _tried(project: Project, commands: list[Command], scene: SceneId | None) -> Project | None:
+    """命令を試しに当てた作品 命令が弾けば ``None`` 道具が作る命令は作品を写して返すだけで何も読まない"""
+    try:
+        for command in commands:
+            # 編集画面と同じく、開いているシーンの中で当てる（包まないと別の所へ当たる）
+            if scene is not None and not isinstance(command, InScene):
+                command = InScene(scene, command)
+            project = command.apply(project)
+    except (ValueError, KeyError):
+        return None
+    return project
+
+
+def _models(project: Project) -> dict[ClipId, GeneratedSource]:
+    """作品のモデルファイルのクリップ（本編と場面のすべて）と、その生成物"""
+    found: dict[ClipId, GeneratedSource] = {}
+    for timeline in (project.timeline, *(scene.timeline for scene in project.scenes)):
+        for track in timeline.tracks:
+            for clip in track.clips:
+                if clip.source is not None and clip.source.kind == MODEL_KIND:
+                    found[clip.id] = clip.source
+    return found
+
+
+def _confining(before: Project, after: Project, scene: SceneId | None) -> list[SetSource]:
+    """外の編集で新しく置いた・ファイルか読む範囲を変えたモデルのうち、読む範囲を OBJ のフォルダに
+    限っていない物へ、限る命令 開いている時間軸に無い物は断る（命令を当てる所が無い）
+    """
+    earlier = _models(before)
+    timeline = after.timeline if scene is None else after.require_scene(scene).timeline
+    commands: list[SetSource] = []
+    for clip_id, source in _models(after).items():
+        if source.params.get("confined") is True:
+            continue
+        old = earlier.get(clip_id)
+        if old is not None and old.params.get("file") == source.params.get("file"):
+            if old.params.get("confined") is not True:
+                # 外の編集の前から限っていない物（本人が置いた物）はそのまま
+                continue
+        if timeline.locate_clip(clip_id) is None:
+            raise _OutsidePlace(
+                tr_later("外の AI からは、開いていない場面のモデルファイルは変えられません")
+            )
+        commands.append(SetSource(clip_id, source.with_param("confined", True)))
+    return commands
 
 
 def _check_inner_places(host: EditorHost, operation: Operation, arguments: dict[str, Any]) -> None:
@@ -1003,6 +1061,12 @@ class ExternalBridge(EditorBridge):
                     if state.caller.gone.is_set():
                         raise ToolError(GONE_REFUSAL)
                     result = operation.start(cast(EditorHost, tool_host), arguments)
+                    if isinstance(tool_host, _GuardedHost) and tool_host.withheld:
+                        # 範囲の外なので開かなかったモデルの MTL と絵を、外の AI へ記録として返す
+                        # 黙って灰色や白で描くと、材質が付かない訳が分からない
+                        unread = [str(place) for place in dict.fromkeys(tool_host.withheld)]
+                        if isinstance(result, dict):
+                            result = {**result, "unread_model_files": unread}
                 except _OutsidePlace as exc:
                     # 開く前に止めた 段ごと戻して断る（素材を 1 つ落として続けると、外の AI は
                     # 範囲の外の場所を何度でも試せる）

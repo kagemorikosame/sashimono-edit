@@ -785,7 +785,8 @@ class FrameRenderer:
         #: 読んだモデルファイル（#592） 同じファイルをコマごとに読み直さない
         self._models = ModelStore()
         #: モデルの材質の絵（パスと合成の符号化ごと）と、絵を持たない立体に貼る白
-        self._solid_textures: dict[tuple[str, bool], Texture] = {}
+        #: モデルの材質の絵 読んだ時の絵の更新時刻と大きさも持ち、変われば読み直す
+        self._solid_textures: dict[tuple[str, bool], tuple[tuple[int, int], Texture]] = {}
         self._white: Texture | None = None
         #: カメラ制御の板を集めて奥行きで描く係（#592） 入れ子の深さごとに持つ
         #: 1 つを使い回すと、板にしたシーンの中のカメラが外のカメラの集めた板と置き場を消す
@@ -1528,7 +1529,7 @@ class FrameRenderer:
             self._script_shader.release()
             if self._grab is not None:
                 self._grab.release()
-            for texture in self._solid_textures.values():
+            for _seen, texture in self._solid_textures.values():
                 texture.release()
             self._solid_textures.clear()
             if self._white is not None:
@@ -2391,7 +2392,11 @@ class FrameRenderer:
             file = source.params.get("file")
             if not isinstance(file, str) or not file:
                 return None
-            model = self._models.get(Path(file), source.params.get("adjust") is True)
+            model = self._models.get(
+                Path(file),
+                source.params.get("adjust") is True,
+                confined=source.params.get("confined") is True,
+            )
             if model is None:
                 return None
             vertices = model.vertices.copy()
@@ -2414,19 +2419,36 @@ class FrameRenderer:
             return self._white_texture().handle
         encoded = self._compositor.encoded
         key = (str(path), encoded)
-        texture = self._solid_textures.get(key)
-        if texture is None:
-            image = read_image(path)
-            if image is None:
-                return self._white_texture().handle
-            # 板の絵と同じく事前乗算で持つ 合成がリニアなら読むときに戻す
-            alpha = image[..., 3:4].astype(np.float32) / 255.0
-            premultiplied = image.astype(np.float32)
-            premultiplied[..., :3] *= alpha
-            texture = Texture.from_array(
-                np.clip(premultiplied + 0.5, 0, 255).astype(np.uint8), srgb=not encoded
+        try:
+            found = path.stat()
+        except OSError:
+            return self._white_texture().handle
+        seen = (found.st_mtime_ns, found.st_size)
+        held = self._solid_textures.get(key)
+        if held is not None and held[0] == seen:
+            return held[1].handle
+        if held is not None:
+            # 同じ場所の絵を差し替えた 古い絵は放して読み直す（モデルの読み直しとは別に見る
+            # MTL や OBJ を変えずに絵だけを描き直すこともある #654 の CodeRabbit）
+            held[1].release()
+            del self._solid_textures[key]
+        image = read_image(path)
+        if image is None:
+            return self._white_texture().handle
+        # 板の絵と同じく事前乗算で持つ 合成がリニアなら、先に sRGB をリニアへ戻してから掛け、
+        # 戻した値のまま（GPU で戻さない形で）置く sRGB の値に掛けてから GPU に戻させると、
+        # 半分の白が 0.5 ではなく 0.22 になり、材質の絵や縁が暗くなる（#654 の CodeRabbit）
+        alpha = image[..., 3:4].astype(np.float32) / 255.0
+        colour = image[..., :3].astype(np.float32) / 255.0
+        if not encoded:
+            colour = np.where(
+                colour <= 0.04045, colour / 12.92, ((colour + 0.055) / 1.055) ** 2.4
             )
-            self._solid_textures[key] = texture
+        premultiplied = np.concatenate([colour * alpha, alpha], axis=2) * 255.0
+        texture = Texture.from_array(
+            np.clip(premultiplied + 0.5, 0, 255).astype(np.uint8), srgb=False
+        )
+        self._solid_textures[key] = (seen, texture)
         return texture.handle
 
     def _shoot(

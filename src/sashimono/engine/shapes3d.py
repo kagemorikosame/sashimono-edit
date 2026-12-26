@@ -20,9 +20,10 @@
 from __future__ import annotations
 
 import math
+import os
 import threading
 from collections import OrderedDict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -38,6 +39,8 @@ __all__ = [
     "MODEL_SCALE",
     "Model",
     "ModelStore",
+    "load_model",
+    "model_dependencies",
     "props_vertices",
     "shape_of",
     "shape_vertices",
@@ -165,6 +168,10 @@ def props_vertices(params: Mapping[str, ParamValue], frame: int, seconds: float)
     )
 
 
+#: ファイルの更新時刻と大きさ 無いか見られなければ ``None``（後から作られたら読み直す）
+Signature = tuple[int, int] | None
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class Model:
     """読んだモデル 頂点は形の座標（Y 下向き 画素） ``parts`` は材質ごとの
@@ -173,6 +180,18 @@ class Model:
 
     vertices: np.ndarray
     parts: tuple[tuple[Path | None, int, int], ...]
+    #: 読んだ（読もうとした）MTL と、その時の更新時刻と大きさ 変われば読み直す（#654 の CodeRabbit）
+    libraries: tuple[tuple[Path, Signature], ...] = ()
+    #: OBJ のフォルダの外なので開かなかった MTL と絵（``confined`` の時だけ）
+    refused: tuple[Path, ...] = ()
+
+
+def _signature(path: Path) -> Signature:
+    try:
+        found = path.stat()
+    except OSError:
+        return None
+    return (found.st_mtime_ns, found.st_size)
 
 
 def _read_limited(path: Path) -> bytes | None:
@@ -184,8 +203,71 @@ def _read_limited(path: Path) -> bytes | None:
         return None
 
 
-def load_model(path: Path, adjust: bool) -> Model | None:
-    """OBJ（と隣の MTL）を読む 読めない・壊れている・大きすぎる物は ``None``"""
+def _within(path: Path, folder: Path) -> bool:
+    """解いた ``path`` が、解いた ``folder`` の中か（区切りごとに、大文字と小文字を OS の決まりで比べる）"""
+    child = [os.path.normcase(part) for part in path.parts]
+    root = [os.path.normcase(part) for part in folder.parts]
+    return len(child) > len(root) and child[: len(root)] == root
+
+
+def _dependency(obj: Path, name: str, folder: Path | None) -> Path | None:
+    """OBJ が指す MTL や絵の場所 ``folder``（OBJ のフォルダを解いた物）を渡すと、リンクと ``..`` を
+    解いた先がその中の時だけ返し、外なら ``None``（開かない） 解いた場所を返すので、確かめた後に
+    名前を差し替えられても、確かめていない別の場所は開かない
+    """
+    candidate = obj.parent / name
+    if folder is None:
+        return candidate
+    try:
+        resolved = candidate.resolve()
+    except (OSError, RuntimeError):
+        return None
+    return resolved if _within(resolved, folder) else None
+
+
+def model_dependencies(path: Path, allowed: Callable[[Path], bool]) -> tuple[Path, ...]:
+    """OBJ ``path`` が指す MTL と絵のうち、``allowed`` が許さない物（解いた場所） 許さない物は開かない
+
+    外の AI がモデルを置く時に、範囲の外の依存を開かずに記録へ出す（#654 の CodeRabbit の講評）
+    OBJ そのものは呼ぶ側が範囲で確かめてある 読めない OBJ は依存も無いと見る
+    """
+    data = _read_limited(path)
+    if data is None:
+        return ()
+    try:
+        parsed = native.mesh3d_parse_obj(data)
+    except ValueError:
+        return ()
+    outside: list[Path] = []
+
+    def checked(name: str) -> Path | None:
+        try:
+            resolved = (path.parent / name).resolve()
+        except (OSError, RuntimeError):
+            return None
+        if allowed(resolved):
+            return resolved
+        outside.append(resolved)
+        return None
+
+    for library in parsed.libraries:
+        place = checked(library)
+        text = _read_limited(place) if place is not None else None
+        if text is None:
+            continue
+        for _name, _color, texture in native.mesh3d_parse_mtl(text):
+            if texture:
+                checked(texture)
+    return tuple(dict.fromkeys(outside))
+
+
+def load_model(path: Path, adjust: bool, *, confined: bool = False) -> Model | None:
+    """OBJ（と隣の MTL）を読む 読めない・壊れている・大きすぎる物は ``None``
+
+    ``confined`` なら、MTL と絵は OBJ のフォルダの中の物だけを開く（外の AI が置いたモデル）
+    外の物は開かず、読めない時と同じく材質は灰色・絵は白にする 外の AI が範囲の中に置いた OBJ に
+    範囲の外の MTL や絵を書かせると、描く時にアプリの権限で開いてしまう（#654 の CodeRabbit の講評）
+    """
     data = _read_limited(path)
     if data is None:
         return None
@@ -193,9 +275,22 @@ def load_model(path: Path, adjust: bool) -> Model | None:
         parsed = native.mesh3d_parse_obj(data)
     except ValueError:
         return None
+    folder: Path | None = None
+    if confined:
+        try:
+            folder = path.resolve().parent
+        except (OSError, RuntimeError):
+            return None
+    refused: list[Path] = []
+    libraries: list[tuple[Path, Signature]] = []
     materials: dict[str, tuple[tuple[float, ...], str | None]] = {}
     for library in parsed.libraries:
-        text = _read_limited(path.parent / library)
+        place = _dependency(path, library, folder)
+        if place is None:
+            refused.append(path.parent / library)
+            continue
+        libraries.append((place, _signature(place)))
+        text = _read_limited(place)
         if text is None:
             continue
         for name, color, texture in native.mesh3d_parse_mtl(text):
@@ -206,7 +301,10 @@ def load_model(path: Path, adjust: bool) -> Model | None:
         color, texture = materials.get(name, (MODEL_GRAY, None))
         r, g, b, a = (float(c) for c in (*color, 1.0, 1.0, 1.0, 1.0)[:4])
         colors.append((r, g, b, a))
-        textures.append(path.parent / texture if texture else None)
+        image = _dependency(path, texture, folder) if texture else None
+        if texture and image is None:
+            refused.append(path.parent / texture)
+        textures.append(image)
     out = np.empty((parsed.triangles * 3, native.MESH_STRIDE), dtype=np.float32)
     axes = (MODEL_SCALE, -MODEL_SCALE, -MODEL_SCALE if adjust else MODEL_SCALE)
     try:
@@ -218,27 +316,39 @@ def load_model(path: Path, adjust: bool) -> Model | None:
         for texture, (first, count) in zip(textures, ranges, strict=True)
         if count > 0
     )
-    return Model(vertices=out, parts=parts)
+    return Model(
+        vertices=out,
+        parts=parts,
+        libraries=tuple(libraries),
+        refused=tuple(dict.fromkeys(refused)),
+    )
 
 
 class ModelStore:
-    """読んだモデルを覚えておく 書き換えた日時と大きさが変われば読み直す"""
+    """読んだモデルを覚えておく OBJ か、読んだ MTL の書き換えた日時と大きさが変われば読み直す"""
 
     def __init__(self) -> None:
-        self._models: OrderedDict[tuple[str, int, int, bool], Model | None] = OrderedDict()
+        self._models: OrderedDict[tuple[str, int, int, bool, bool], Model | None] = OrderedDict()
         self._lock = threading.Lock()
 
-    def get(self, path: Path, adjust: bool) -> Model | None:
+    def get(self, path: Path, adjust: bool, *, confined: bool = False) -> Model | None:
         try:
             stat = path.stat()
         except OSError:
             return None
-        key = (str(path), stat.st_mtime_ns, stat.st_size, adjust)
+        key = (str(path), stat.st_mtime_ns, stat.st_size, adjust, confined)
         with self._lock:
             if key in self._models:
-                self._models.move_to_end(key)
-                return self._models[key]
-        model = load_model(path, adjust)
+                cached = self._models[key]
+                # MTL だけを書き換えても OBJ の日時は変わらない MTL の日時と大きさも見て、
+                # 変わっていれば材質と頂点の色を読み直す（#654 の CodeRabbit）
+                if cached is None or all(
+                    _signature(place) == seen for place, seen in cached.libraries
+                ):
+                    self._models.move_to_end(key)
+                    return cached
+                del self._models[key]
+        model = load_model(path, adjust, confined=confined)
         with self._lock:
             self._models[key] = model
             while len(self._models) > _MODEL_CACHE:

@@ -571,6 +571,13 @@ pub fn parse_obj(data: &[u8]) -> Result<Obj, ObjError> {
             "f" => {
                 let mut corners: Vec<Corner> = Vec::new();
                 for token in parts {
+                    // 角を読んで足す前に、この面から割れる三角形（角の数 - 2）を足して上限を超えないかを
+                    // 見る 角を全部積んでから見ると、1 行に角を 5,000 万並べた OBJ（ファイルの大きさの
+                    // 上限の内）で、断る前に角の入れ物が大きく膨らむ（#654 の CodeRabbit）
+                    if corners.len() >= 2 && obj.triangles.len() + corners.len() - 1 > MAX_TRIANGLES
+                    {
+                        return Err(ObjError::TooMany(obj.triangles.len() + corners.len() - 1));
+                    }
                     let mut fields = token.split('/');
                     let position = fields.next().unwrap_or("");
                     let Some(p) = resolve(position, obj.positions.len()) else {
@@ -700,12 +707,18 @@ pub fn obj_vertices(
             n[2] * axes[2].signum(),
         ])
     };
-    for (material, color) in colors.iter().enumerate() {
+    // 三角形は 1 度だけ材質ごとに分けてから書く 材質ごとに全部の三角形を見ると、usemtl と面を
+    // 10 万ずつ交互に並べた OBJ（約 2 MB）で 100 億回の比べになる（#654 の CodeRabbit）
+    let mut by_material: Vec<Vec<usize>> = vec![Vec::new(); colors.len()];
+    for (index, (_, used)) in obj.triangles.iter().enumerate() {
+        if let Some(list) = by_material.get_mut(*used) {
+            list.push(index);
+        }
+    }
+    for (color, indices) in colors.iter().zip(&by_material) {
         let start = w.at / STRIDE;
-        for (corners, used) in &obj.triangles {
-            if *used != material {
-                continue;
-            }
+        for &index in indices {
+            let (corners, _) = &obj.triangles[index];
             let points = corners.map(|(p, _, _)| map(obj.positions[p]));
             let face = unit(cross(sub(points[1], points[0]), sub(points[2], points[0])));
             for ((_, uv, normal), point) in corners.iter().zip(points) {
@@ -732,6 +745,8 @@ fn rows_of(buffer: &PyBuffer<f32>, vertices: usize, name: &str) -> PyResult<()> 
 fn mesh3d_cube(py: Python<'_>, size: f64, out: PyBuffer<f32>) -> PyResult<()> {
     rows_of(&out, CUBE_VERTICES, "out")?;
     let mut target = writable(&out, "out")?;
+    // SAFETY: out はこの関数の終わりまで生きている PyBuffer で、target は writable が書ける
+    // ことを確かめた唯一の切れ端（ほかにこの所を読み書きする切れ端は作らない）
     py.detach(move || cube(size, unsafe { target.slice_mut() }));
     Ok(())
 }
@@ -751,6 +766,8 @@ fn mesh3d_sphere(
     }
     rows_of(&out, sphere_vertices(segments, rings), "out")?;
     let mut target = writable(&out, "out")?;
+    // SAFETY: out はこの関数の終わりまで生きている PyBuffer で、target は writable が書ける
+    // ことを確かめた唯一の切れ端（ほかにこの所を読み書きする切れ端は作らない）
     py.detach(move || sphere(radius, segments, rings, unsafe { target.slice_mut() }));
     Ok(())
 }
@@ -767,6 +784,8 @@ fn mesh3d_patch(
     }
     rows_of(&out, patch_vertices(divisions), "out")?;
     let mut target = writable(&out, "out")?;
+    // SAFETY: out はこの関数の終わりまで生きている PyBuffer で、target は writable が書ける
+    // ことを確かめた唯一の切れ端（ほかにこの所を読み書きする切れ端は作らない）
     py.detach(move || patch(corners, divisions, unsafe { target.slice_mut() }));
     Ok(())
 }
@@ -811,6 +830,8 @@ fn mesh3d_props(
         random_color,
         seed,
     };
+    // SAFETY: out はこの関数の終わりまで生きている PyBuffer で、target は writable が書ける
+    // ことを確かめた唯一の切れ端（ほかにこの所を読み書きする切れ端は作らない）
     py.detach(move || props(&settings, unsafe { target.slice_mut() }));
     Ok(())
 }
@@ -857,6 +878,8 @@ impl ObjModel {
         rows_of(&out, self.obj.triangle_count() * 3, "out")?;
         let mut target = writable(&out, "out")?;
         let obj = &self.obj;
+        // SAFETY: out はこの関数の終わりまで生きている PyBuffer で、target は writable が書ける
+        // ことを確かめた唯一の切れ端（obj は自分の持ち物で out とは重ならない）
         Ok(py.detach(move || obj_vertices(obj, &colors, axes, unsafe { target.slice_mut() })))
     }
 }
@@ -931,6 +954,45 @@ mod tests {
         let mut out = vec![0.0_f32; 9 * STRIDE];
         let ranges = obj_vertices(&obj, &[WHITE; 3], [1.0, 1.0, 1.0], &mut out);
         assert_eq!(ranges, vec![(0, 0), (0, 6), (6, 3)]);
+    }
+
+    #[test]
+    fn a_face_past_the_triangle_limit_is_refused_before_all_its_corners_are_read() {
+        // 上限を超える角の面は、残りの角を積む前に断る 壊れると、1 行に角を並べただけの OBJ で
+        // 断る前に角の入れ物が膨らむ（後ろの読めない角まで読みに行って番号の誤りで断る）
+        let mut text = String::from("v 0 0 0\nf ");
+        text.push_str(&"1 ".repeat(MAX_TRIANGLES + 2));
+        text.push_str("9\n");
+        match parse_obj(text.as_bytes()) {
+            Err(ObjError::TooMany(count)) => assert_eq!(count, MAX_TRIANGLES + 1),
+            other => panic!(
+                "上限で断っていない: {:?}",
+                other.map(|obj| obj.triangle_count())
+            ),
+        }
+    }
+
+    #[test]
+    fn each_material_range_holds_only_its_own_triangles() {
+        // 材質ごとに分けて書いた範囲は、その材質の三角形だけを持つ 壊れると、OBJ の材質の色が
+        // 別の面に付く
+        let obj = parse_obj(
+            b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\nusemtl a\nf 1 2 3\nusemtl b\nf 1 2 3\nusemtl a\nf 1 2 3\n",
+        )
+        .unwrap();
+        let colors = [
+            [0.0, 0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0, 1.0],
+            [0.0, 1.0, 0.0, 1.0],
+        ];
+        let mut out = vec![0.0_f32; 12 * STRIDE];
+        let ranges = obj_vertices(&obj, &colors, [1.0, 1.0, 1.0], &mut out);
+        assert_eq!(ranges, vec![(0, 3), (3, 6), (9, 3)]);
+        for (material, (start, count)) in ranges.iter().enumerate() {
+            for vertex in out[start * STRIDE..(start + count) * STRIDE].chunks_exact(STRIDE) {
+                assert_eq!(vertex[STRIDE - 4..], colors[material]);
+            }
+        }
     }
 
     #[test]

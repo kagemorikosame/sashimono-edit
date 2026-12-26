@@ -815,6 +815,52 @@ def test_a_new_reference_outside_is_taken_back(outside: Outside, tmp_path: Path)
     assert outside.host.document.history_labels == labels
 
 
+def test_a_model_from_outside_never_opens_its_files_outside_the_range(
+    outside: Outside, tmp_path: Path
+) -> None:
+    """外の AI が範囲の中に置いた OBJ が、範囲の外の MTL と絵を指していると、描く時にアプリの権限で
+    開いてしまう（#654 の CodeRabbit の講評） 置いた時は外の物を開かずに記録として返し、描く時も
+    OBJ のフォルダの外は開かない
+    """
+    from sashimono.engine.shapes3d import load_model
+
+    outside.bridge.auto_approve = True
+    project_folder = tmp_path / "作品"
+    project_folder.mkdir()
+    outside.host.saved_at = project_folder / "作品.sme"
+    secret = tmp_path / "外"
+    secret.mkdir()
+    (secret / "秘密.mtl").write_text("newmtl red\nKd 1 0 0\nmap_Kd 秘密.png\n", encoding="utf-8")
+    (project_folder / "近く.mtl").write_text(
+        "newmtl near\nKd 0 1 0\nmap_Kd ../外/秘密.png\n", encoding="utf-8"
+    )
+    obj = project_folder / "形.obj"
+    obj.write_text(
+        "mtllib ../外/秘密.mtl\nmtllib 近く.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\n"
+        "usemtl red\nf 1 2 3\nusemtl near\nf 1 2 3\n",
+        encoding="utf-8",
+    )
+    result = outside.call("add_model_file", {"file": str(obj)})
+    assert result["isError"] is False, result
+    answer = json.loads(_text(result))
+    unread = {Path(place).resolve() for place in answer["unread_model_files"]}
+    assert unread == {(secret / "秘密.mtl").resolve(), (secret / "秘密.png").resolve()}
+    models = [
+        clip.source
+        for track in outside.host.document.project.timeline.tracks
+        for clip in track.clips
+        if clip.source is not None and clip.source.kind == "model_3d"
+    ]
+    assert len(models) == 1 and models[0].params.get("confined") is True
+    # 描く時の読み方 範囲の外の MTL は開かず（赤が付かない）、中の MTL の色は付く
+    model = load_model(obj, False, confined=True)
+    assert model is not None
+    assert {place.resolve() for place in model.refused} == unread
+    colors = {tuple(round(float(c), 2) for c in row[8:11]) for row in model.vertices}
+    assert (0.0, 1.0, 0.0) in colors and (1.0, 0.0, 0.0) not in colors
+    assert all(texture is None for texture, _first, _count in model.parts)
+
+
 def test_an_outside_image_in_a_value_never_reaches_the_screen(
     outside: Outside, tmp_path: Path
 ) -> None:
