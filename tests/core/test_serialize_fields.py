@@ -61,6 +61,9 @@ NOT_WRITTEN: dict[type, dict[str, str]] = {
         "_starts": "字幕の頭の並びから作る索引",
         "_reach": "字幕の終わりの最大の並びから作る索引",
     },
+    # AI が開いた作品の欄の Lua を止めるか（PR #649 の 41 回目のレビュー） 開き方で決まる
+    # 書くと、人が開き直しても止まったままになる
+    Project: {"field_lua_held": "開き方で決まり、開き直すと決め直す"},
 }
 
 #: 型の項目ではないが書く鍵（ファイルの形式の名前と版）
@@ -356,6 +359,9 @@ class TestEveryFieldIsSaved:
         # 型に項目を足したら :func:`_full_project` にも既定と違う値を入れる
         samples = _instances(_full_project())[kind]
         for field in dataclasses.fields(kind):
+            if field.name in NOT_WRITTEN.get(kind, {}):
+                # 書かない物は往復で既定へ戻るので、見本に入れると往復の試験が食い違う
+                continue
             if field.default is not dataclasses.MISSING:
                 default: Any = field.default
             elif field.default_factory is not dataclasses.MISSING:
