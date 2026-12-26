@@ -723,8 +723,11 @@ class _Shapes:
     def _controllers(self, place: tuple[SceneId | None, ClipId]) -> frozenset[tuple[ClipId, bool]]:
         """片のどれかに掛かるグループ制御（割った元の ID と、1 枚にまとめるか）"""
         key = place[0]
-        order = self._orders[key]
+        order = self._orders.get(key)
         found: set[tuple[ClipId, bool]] = set()
+        if order is None:
+            # 片側にしか無い場面（足した・消した場面） 形は片の有る無しで違う
+            return frozenset(found)
         for track, clip in self.pieces.get(place, ()):
             for group_track, group in self._groups[key]:
                 if (
