@@ -70,6 +70,7 @@ from sashimono.engine.package.remux import (
 from sashimono.engine.package.scrub import scrub_image, scrubbable
 from sashimono.engine.shapes3d import (
     ModelFiles,
+    model_file_fits,
     model_files,
     rewritten_mtl,
     rewritten_obj,
@@ -279,6 +280,43 @@ def _require_space(folder: Path, needed: int, what: str) -> None:
         )
 
 
+#: 目録の見積もりで、書く前に決まらない欄（大きさと要約）に置く値 どれも書いた後の値より長い
+_PLACEHOLDER_SIZE = 10**18
+_PLACEHOLDER_DIGEST = "0" * 64
+#: 目録の見積もりで、1 つの入れる物に足す余り 作り直した素材の欄（形式の名前と画質）は書いて
+#: から決まる
+_MANIFEST_ROOM = 512
+
+
+def _manifest_refusal(size: int) -> str:
+    """目録が開く側の上限を越える時の知らせ"""
+    limit = _megabytes(_MANIFEST_LIMIT)
+    return (
+        f"パッケージの目録が {_megabytes(size)} になり、開ける上限（{limit}）を超えるので、"
+        "パッケージにできません 入れるファイル（モデルの MTL と絵を含む）を減らしてから"
+        "書き出してください"
+    )
+
+
+def _require_manifest_room(project: Project, entries: list[_Entry], found: Usage) -> None:
+    """書き出す前に、目録が開く側の上限（:data:`_MANIFEST_LIMIT`）に収まるかを見積もる
+
+    モデルの MTL と絵は欄から見えないまま目録の項目になるので、モデルを入れるだけで目録が上限を
+    越え、書けても同じ版で開けないパッケージになりうる（#654 の CodeRabbit の講評） 書いてから
+    分かるより先に、書き出しを始める前に理由を言って断る 上限は開く側と同じ定数を使う
+    """
+    placeholders = [
+        replace(entry, size=_PLACEHOLDER_SIZE, sha256=_PLACEHOLDER_DIGEST) for entry in entries
+    ]
+    project_entry = _Entry(
+        PROJECT_ENTRY, "project", Path(), "", size=_PLACEHOLDER_SIZE, sha256=_PLACEHOLDER_DIGEST
+    )
+    manifest = _manifest(project, placeholders, project_entry, found)
+    estimate = len(json_text(manifest).encode("utf-8")) + _MANIFEST_ROOM * len(entries)
+    if estimate > _MANIFEST_LIMIT:
+        raise PackageError(_manifest_refusal(estimate))
+
+
 def _megabytes(size: int) -> str:
     """大きさを人が読む形にする（知らせの文に使う）"""
     if size >= 1 << 30:
@@ -372,6 +410,22 @@ def write_package(
         entries.append(entry)
         file_names[value] = entry.name
         file_entries[value] = entry
+    # 読めないと決まっている OBJ（開いてよくない・大きすぎる）は、容量を見積もる前に外す 外さずに
+    # 見積もると、収めない大きな OBJ の分まで空きを求めて書ける書き出しを断る（#654 の CodeRabbit）
+    # 本人の物があれば本人の範囲で、外の AI の物だけなら狭い範囲で見る（:func:`_model_parts` と
+    # 同じ）
+    models = model_files_used(project)
+    chosen_scope = scope if scope is not None else scope_now()
+    unfit: list[str] = []
+    for value, origins in models.items():
+        model = file_entries.get(value)
+        if model is None:
+            continue
+        if not model_file_fits(model.source, None if False in origins else chosen_scope):
+            entries.remove(model)
+            del file_names[value]
+            del file_entries[value]
+            unfit.append(model.original)
     # モデルの MTL と絵は、容量と取り消しを確かめてから読む 先に読むと、書けない書き出し先や
     # 止めた書き出しでも、依存を読み終えるまで待たせ、読んだ中身を持ち続ける（#654 の CodeRabbit の
     # 講評）
@@ -382,7 +436,6 @@ def write_package(
         _require_space(scratch, largest, "作業用のフォルダ（アプリのキャッシュ）")
     if cancelled():
         raise Cancelled
-    models = model_files_used(project)
     parts = _model_parts(
         [
             (file_entries[value], origins)
@@ -390,9 +443,10 @@ def write_package(
             if value in file_entries
         ],
         len(found.files) + 1,
-        scope if scope is not None else scope_now(),
+        chosen_scope,
         cancelled,
     )
+    parts.withheld[:0] = unfit
     #: 外の AI のクリップの OBJ の欄の値 -> 外の AI の範囲で収めた物の名前 無ければ名前だけにする
     outside_names = {
         value: narrow_name
@@ -410,6 +464,7 @@ def write_package(
     # 書き換えた OBJ と足した MTL と絵の分で、もう 1 度確かめる
     total = sum(entry.weight for entry in entries) or 1
     _require_space(target.parent, total, "書き出し先")
+    _require_manifest_room(project, entries, found)
 
     def missing_name(value: str) -> str:
         """設定が指すファイルの中の名前 入れなかった物は名前だけ"""
@@ -490,8 +545,11 @@ def write_package(
             project_entry.size = len(project_bytes)
             project_entry.sha256 = hashlib.sha256(project_bytes).hexdigest()
             zipped.writestr(PROJECT_ENTRY, project_bytes)
-            manifest = _manifest(project, entries, project_entry, found)
-            zipped.writestr(MANIFEST, json_text(manifest).encode("utf-8"))
+            manifest = json_text(_manifest(project, entries, project_entry, found)).encode("utf-8")
+            if len(manifest) > _MANIFEST_LIMIT:
+                # 見積もりは書く前の物 書いた後の目録が越えたら、開けないパッケージを残さずに断る
+                raise PackageError(_manifest_refusal(len(manifest)))
+            zipped.writestr(MANIFEST, manifest)
         progress(1.0, "書き終えました")
 
     try:

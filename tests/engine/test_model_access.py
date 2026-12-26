@@ -256,20 +256,31 @@ class TestTheLimitsOfTheParts:
     数と量に限りが無いと画面を長く止め、メモリを使う 越えた残りは読まずに断った物として出す
     """
 
-    def _model(self, folder: Path, libraries: int, pictures: int) -> Path:
+    def _model(
+        self, folder: Path, libraries: int, pictures: int, *, size: int = 64, unused: int = 0
+    ) -> Path:
+        """MTL を ``libraries`` 個、それぞれに絵を貼った材質を ``pictures`` 個持つ OBJ 材質はどれも
+        面が使う ``unused`` 個の使わない材質（絵付き）を各 MTL の頭に置く
+        """
         folder.mkdir(parents=True, exist_ok=True)
         names = []
+        faces = []
         for number in range(libraries):
             text = "".join(
-                f"newmtl m{number}_{index}\nKd 1 0 0\nmap_Kd p{number}_{index}.png\n"
-                for index in range(pictures)
+                f"newmtl unused{number}_{index}\nKd 1 1 1\nmap_Kd u{number}_{index}.png\n"
+                for index in range(unused)
             )
-            (folder / f"{number}.mtl").write_text(text, encoding="utf-8")
+            for index in range(unused):
+                (folder / f"u{number}_{index}.png").write_bytes(b"x" * size)
             for index in range(pictures):
-                (folder / f"p{number}_{index}.png").write_bytes(b"x" * 64)
+                text += f"newmtl m{number}_{index}\nKd 1 0 0\nmap_Kd p{number}_{index}.png\n"
+                (folder / f"p{number}_{index}.png").write_bytes(b"x" * size)
+                faces.append(f"usemtl m{number}_{index}\nf 1 2 3\n")
+            (folder / f"{number}.mtl").write_text(text, encoding="utf-8")
             names.append(f"mtllib {number}.mtl\n")
         obj = folder / "形.obj"
-        obj.write_text("".join(names) + "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", encoding="utf-8")
+        body = "".join(names) + "v 0 0 0\nv 1 0 0\nv 0 1 0\n" + ("".join(faces) or "f 1 2 3\n")
+        obj.write_text(body, encoding="utf-8")
         return obj
 
     def test_mtl_files_past_the_count_are_not_opened(
@@ -316,3 +327,41 @@ class TestTheLimitsOfTheParts:
         # 数で 1 枚 量（64 バイトずつ 2 枚で上限）で 1 枚 断る
         assert [name for name, _place, _data in files.textures] == ["p0_0.png", "p0_1.png"]
         assert sorted(path.name for path in files.refused) == ["p0_2.png", "p0_3.png"]
+
+    def test_an_mtl_that_crosses_the_total_size_is_not_kept(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 読んだ量だけで上限を見ると、上限の手前で大きな MTL を読み、上限をまたいで持つ
+        obj = self._model(tmp_path / "モデル", 2, 1)
+        first = (tmp_path / "モデル" / "0.mtl").stat().st_size
+        second = (tmp_path / "モデル" / "1.mtl").stat().st_size
+        monkeypatch.setattr(shapes3d, "MAX_MODEL_LIBRARY_BYTES", first + second - 1)
+        files = shapes3d.model_files(obj)
+        assert files is not None
+        assert [name for name, _place, _data in files.libraries] == ["0.mtl"]
+        assert "1.mtl" in [path.name for path in files.refused]
+
+    def test_pictures_stop_at_the_total_even_when_they_are_too_large(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 大きすぎて断る絵の読んだ分を数えないと、断られる絵が続くだけで上限より多く読む 上限を
+        # またぐ絵も持たない
+        obj = self._model(tmp_path / "モデル", 1, 3, size=80)
+        monkeypatch.setattr(shapes3d, "MAX_MODEL_TEXTURE_BYTES", 100)
+        files = shapes3d.model_files(obj)
+        assert files is not None
+        assert [name for name, _place, _data in files.textures] == ["p0_0.png"]
+        assert sorted(path.name for path in files.refused) == ["p0_1.png", "p0_2.png"]
+
+    def test_unused_materials_do_not_use_up_the_picture_count(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # MTL の定義を全部数えると、使わない材質の絵で上限を使い切り、使う材質の絵まで断る
+        obj = self._model(tmp_path / "モデル", 1, 1, unused=2)
+        monkeypatch.setattr(shapes3d, "MAX_MODEL_TEXTURES", 1)
+        files = shapes3d.model_files(obj)
+        assert files is not None
+        assert [name for name, _place, _data in files.textures] == ["p0_0.png"]
+        model = shapes3d.load_model(obj, False)
+        assert model is not None
+        assert [part[0].name for part in model.parts if part[0] is not None] == ["p0_0.png"]

@@ -906,6 +906,60 @@ class TestRoundTrip:
             )
         assert read == []
 
+    def test_a_package_whose_manifest_would_be_too_large_is_refused_before_writing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """モデルの MTL と絵は欄から見えないまま目録の項目になる 書く側が開く側と同じ上限で
+        見ないと、書けても同じ版で開けないパッケージになる（#654 の CodeRabbit の講評）
+        """
+        from sashimono.effects.sources import MODEL
+        from sashimono.engine.package import archive
+
+        folder = tmp_path / "モデル"
+        folder.mkdir()
+        names = []
+        for number in range(40):
+            (folder / f"{number}.mtl").write_text(f"newmtl m{number}\nKd 1 0 0\n", encoding="utf-8")
+            names.append(f"mtllib {number}.mtl\n")
+        obj = folder / "形.obj"
+        obj.write_text("".join(names) + "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", encoding="utf-8")
+        params = {**MODEL.default_params(), "file": str(obj)}
+        project = _project(
+            [], [Clip(timeline_start=0, duration=30, source=GeneratedSource(MODEL.kind, params))]
+        )
+        # 開く側と同じ定数を下げると、書く側も同じ値で断る
+        monkeypatch.setattr(archive, "_MANIFEST_LIMIT", 8 << 10)
+        package = tmp_path / f"大きな目録{PACKAGE_SUFFIX}"
+        with pytest.raises(PackageError, match="目録"):
+            write_package(project, package, PackOptions(), scratch=tmp_path / "scratch")
+        assert not package.exists()
+
+    def test_an_obj_that_cannot_be_read_does_not_count_for_the_space(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """読めないと決まっている大きな OBJ は収めない 容量の見積もりに入れると、収めない分まで
+        空きを求め、書ける書き出しを断る（#654 の CodeRabbit）
+        """
+        from sashimono.effects.sources import MODEL
+        from sashimono.engine import shapes3d
+        from sashimono.engine.package import archive
+
+        obj = tmp_path / "大きい.obj"
+        obj.write_text("v 0 0 0\n" * 1000, encoding="utf-8")
+        monkeypatch.setattr(shapes3d, "MAX_MODEL_BYTES", 4000)
+        monkeypatch.setattr(archive, "_SPACE_RATIO", Fraction(1))
+        monkeypatch.setattr(archive, "_SPACE_EXTRA", 0)
+        monkeypatch.setattr(archive, "_free_space", lambda _folder: 2000)
+        params = {**MODEL.default_params(), "file": str(obj)}
+        project = _project(
+            [], [Clip(timeline_start=0, duration=30, source=GeneratedSource(MODEL.kind, params))]
+        )
+        result = write_package(
+            project, tmp_path / f"収めない{PACKAGE_SUFFIX}", PackOptions(), scratch=tmp_path / "s"
+        )
+        assert result.withheld_model_files == ("大きい.obj",)
+        assert result.file_count == 0
+
     def test_one_mtl_used_from_two_folders_keeps_each_picture(self, tmp_path: Path) -> None:
         """絵の名前は OBJ のフォルダから解くので、同じ MTL でも OBJ ごとに指す絵が違いうる MTL を
         場所だけで 1 度にまとめると、後の OBJ が前の OBJ の絵を指す（#654 の CodeRabbit）

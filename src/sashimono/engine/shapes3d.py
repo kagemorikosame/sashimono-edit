@@ -47,6 +47,7 @@ __all__ = [
     "authorize_model_file",
     "load_model",
     "model_dependencies",
+    "model_file_fits",
     "model_files",
     "props_vertices",
     "read_model_texture",
@@ -302,11 +303,17 @@ def authorize_model_file(
 
 @dataclass(frozen=True, slots=True)
 class _Opened:
-    """:func:`_open_checked` の結果 ``refused`` は決まりで断った ``place`` は開いた実体の場所"""
+    """:func:`_open_checked` の結果 ``refused`` は決まりで断った ``place`` は開いた実体の場所
+
+    ``large`` は上限より大きいので中身を持たなかった ``spent`` は実際に読んだバイト数（大きすぎて
+    捨てた分も数える 合わせた量の上限で読む量を抑えるため）
+    """
 
     refused: bool = False
     place: Path | None = None
     data: bytes | None = None
+    large: bool = False
+    spent: int = 0
 
 
 _MISSING = _Opened()
@@ -320,6 +327,7 @@ def _open_checked(
     folder: Path | None = None,
     scope: ModelScope | None = None,
     read: bool = True,
+    limit: int | None = None,
 ) -> _Opened:
     """:func:`authorize_model_file` で確かめてから開き、開いた実体の場所でもう 1 度確かめて読む
 
@@ -329,8 +337,12 @@ def _open_checked(
     行き先を確かめる（行き先が範囲の中なら読む）
 
     普通のファイルだけを、上限の大きさまで読む 大きさを見てから丸ごと読むと、大きさを 0 と言う
-    特別なファイル（``/dev/zero`` や名前付きの管）で読み終わらず、画面ごと止まる
+    特別なファイル（``/dev/zero`` や名前付きの管）で読み終わらず、画面ごと止まる ``limit`` は
+    この 1 つに読んでよい大きさ（合わせた量の上限の残り） 開いた物の大きさが越えれば読まず、
+    読んで越えれば捨てて ``large`` で返す 省けば 1 つの上限（:data:`MAX_MODEL_BYTES`）
     """
+    if limit is None:
+        limit = MAX_MODEL_BYTES
     first = authorize_model_file(path, purpose, folder=folder, scope=scope)
     if first is None:
         return _REFUSED
@@ -340,7 +352,8 @@ def _open_checked(
     except (OSError, ValueError):
         return _MISSING
     try:
-        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+        status = os.fstat(descriptor)
+        if not stat.S_ISREG(status.st_mode):
             return _MISSING
         place = _final_path(descriptor)
         if place is None:
@@ -351,15 +364,19 @@ def _open_checked(
             return _REFUSED
         if not read:
             return _Opened(place=place)
+        if status.st_size > limit:
+            # 大きさで分かる物は読まない 読んでから捨てると、大きな物が続くだけで合わせた量の
+            # 上限より多く読む（#654 の CodeRabbit）
+            return _Opened(large=True)
         with os.fdopen(descriptor, "rb", closefd=False) as reader:
-            data = reader.read(MAX_MODEL_BYTES + 1)
+            data = reader.read(limit + 1)
     except OSError:
         return _MISSING
     finally:
         os.close(descriptor)
-    if len(data) > MAX_MODEL_BYTES:
-        return _MISSING
-    return _Opened(place=place, data=data)
+    if len(data) > limit:
+        return _Opened(large=True, spent=len(data))
+    return _Opened(place=place, data=data, spent=len(data))
 
 
 @dataclass(frozen=True, slots=True)
@@ -402,21 +419,33 @@ def _walk(path: Path, scope: ModelScope | None) -> _Walked | None:
     materials: dict[str, tuple[tuple[float, ...], str | None]] = {}
     textures: dict[str, Path | None] = {}
 
-    def checked(name: str, purpose: Purpose, *, read: bool) -> _Opened:
-        found = _open_checked(folder / name, purpose, folder=folder, scope=scope, read=read)
+    def checked(name: str, purpose: Purpose, *, read: bool, limit: int | None = None) -> _Opened:
+        found = _open_checked(
+            folder / name, purpose, folder=folder, scope=scope, read=read, limit=limit
+        )
         if found.refused:
             refused.append(folder / name)
         return found
 
     read = 0
     for index, library in enumerate(parsed.libraries):
-        if index >= MAX_MODEL_LIBRARIES or read >= MAX_MODEL_LIBRARY_BYTES:
+        left = MAX_MODEL_LIBRARY_BYTES - read
+        if index >= MAX_MODEL_LIBRARIES or left <= 0:
             # 上限を越えた残りは開かない 断った物として出し、後から置かれた物とも見ない
             refused.append(folder / library)
             libraries.append((library, None, None))
             continue
-        found = checked(library, "library", read=True)
-        read += len(found.data or b"")
+        # 1 つの上限と、合わせた量の残りの小さい方まで読む 読み終えてから合わせた量を見ると、
+        # 上限の手前で大きな物を読み、上限をまたいで持つ（#654 の CodeRabbit）
+        allowed = min(MAX_MODEL_BYTES, left)
+        found = checked(library, "library", read=True, limit=allowed)
+        read += found.spent
+        if found.large and allowed < MAX_MODEL_BYTES:
+            # 合わせた量の残りに収まらない 断った物として出す（1 つの上限を越えた物は前と同じく
+            # 読めない物）
+            refused.append(folder / library)
+            libraries.append((library, None, None))
+            continue
         libraries.append((library, found.place, found.data))
         if found.data is None:
             if not found.refused:
@@ -425,7 +454,10 @@ def _walk(path: Path, scope: ModelScope | None) -> _Walked | None:
             continue
         for name, color, texture in native.mesh3d_parse_mtl(found.data):
             materials.setdefault(name, (color, texture))
-    for _color_value, texture in materials.values():
+    # 数えるのは OBJ が使う材質の絵だけ MTL の定義を全部数えると、使わない材質の絵で上限を使い
+    # 切り、使う材質の絵まで断る（#654 の CodeRabbit）
+    for used in parsed.materials:
+        _color_value, texture = materials.get(used, (MODEL_GRAY, None))
         if texture and texture not in textures:
             if len(textures) >= MAX_MODEL_TEXTURES:
                 refused.append(folder / texture)
@@ -486,6 +518,23 @@ class ModelFiles:
     refused: tuple[Path, ...]
 
 
+def model_file_fits(path: Path, scope: ModelScope | None = None) -> bool:
+    """OBJ ``path`` を :func:`model_files` が読みうるか（開いてよく、普通のファイルで、上限の
+    大きさまで） 中は読まない
+
+    持ち出し用パッケージが容量を見積もる前に、読めないと決まっている OBJ を外すため 外さずに
+    見積もると、読まずに外す大きな OBJ の分まで空きを求め、書ける書き出しを断る（#654 の
+    CodeRabbit） 読めるかの最後の決め手は :func:`model_files`（開いた実体で確かめ直す）
+    """
+    if authorize_model_file(path, "model", scope=scope) is None:
+        return False
+    try:
+        status = path.stat()
+    except (OSError, ValueError):
+        return False
+    return stat.S_ISREG(status.st_mode) and status.st_size <= MAX_MODEL_BYTES
+
+
 def model_files(path: Path, scope: ModelScope | None = None) -> ModelFiles | None:
     """OBJ ``path`` と、描く時に読む MTL と絵（持ち出し用パッケージに収める物）
 
@@ -502,12 +551,18 @@ def model_files(path: Path, scope: ModelScope | None = None) -> ModelFiles | Non
     for name, place in walked.textures.items():
         if place is None:
             continue
-        if read >= MAX_MODEL_TEXTURE_BYTES:
+        left = MAX_MODEL_TEXTURE_BYTES - read
+        if left <= 0:
             # 読んだ絵の合わせた大きさが上限に達した 残りは読まずに収めない物として出す
             refused.append(place)
             continue
-        found = _open_checked(place, "texture", folder=folder, scope=scope)
-        read += len(found.data or b"")
+        allowed = min(MAX_MODEL_BYTES, left)
+        found = _open_checked(place, "texture", folder=folder, scope=scope, limit=allowed)
+        # 大きすぎて捨てた分も数える 数えないと、断られる大きな絵が続くだけで上限より多く読む
+        read += found.spent
+        if found.large:
+            refused.append(place)
+            continue
         if found.refused:
             refused.append(place)
         elif found.place is not None and found.data is not None:
