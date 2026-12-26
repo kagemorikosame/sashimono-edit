@@ -1,8 +1,8 @@
-"""AI が開いた作品の欄の Lua を止めておく（#594 PR #649 の 40 回目のレビュー）
+"""AI が開いた作品の欄の Lua を止めておく（#594 PR #649 の 40・41 回目のレビュー）
 
 人が AI の開く操作で確かめるのは開く場所だけで、中の欄の Lua を走らせる事ではない
 止めないと、AI の欄の Lua を許していない人の所でも、AI が選んだ作品の欄の Lua が画面の画素を
-読み始める
+読み始める 止める値は作品が持つ（保存はしない）
 """
 
 from __future__ import annotations
@@ -14,8 +14,8 @@ from pathlib import Path
 import pytest
 from PySide6.QtWidgets import QApplication, QFileDialog
 
-from sashimono.compat.aviutl.catalog import field_lua_held, set_field_lua_held
-from sashimono.core.io.serialize import save_project
+from sashimono.compat.aviutl.catalog import field_lua_allowed, set_field_lua_allowed
+from sashimono.core.io.serialize import load_project, save_project
 from sashimono.core.model import Project
 from sashimono.ui.main_window import MainWindow
 from sashimono.ui.workspace import Preferences
@@ -28,8 +28,8 @@ def window(qt_application: QApplication) -> Iterator[MainWindow]:
     yield created
     created.close()
     created.deleteLater()
-    # プロセスの値なので、後の試験へ持ち越さない
-    set_field_lua_held(False)
+    # 許す設定はプロセスの値なので、後の試験へ持ち越さない
+    set_field_lua_allowed(False)
 
 
 @pytest.fixture
@@ -39,13 +39,37 @@ def saved(tmp_path: Path) -> Path:
     return path
 
 
-def test_a_project_the_ai_opened_holds_its_field_lua(window: MainWindow, saved: Path) -> None:
-    """許す設定が切の時に AI が開いた作品は、欄の Lua を止めて開く
+def _person_opens(window: MainWindow, path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    window._mark_saved()
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_a, **_k: (str(path), ""))
+    window.open_project()
 
-    止めないと、開いた所の 1 枚から AI が選んだ作品の欄の Lua が走る
+
+def _refreshes(window: MainWindow, monkeypatch: pytest.MonkeyPatch) -> list[None]:
+    seen: list[None] = []
+    original = window._preview.refresh_all
+
+    def counted() -> None:
+        seen.append(None)
+        original()
+
+    monkeypatch.setattr(window._preview, "refresh_all", counted)
+    return seen
+
+
+def test_a_project_the_ai_opened_holds_its_field_lua(
+    window: MainWindow, saved: Path, tmp_path: Path
+) -> None:
+    """許す設定が切の時に AI が開いた作品は、欄の Lua を止めて開く 止める値は保存しない
+
+    止めないと、開いた所の 1 枚から AI が選んだ作品の欄の Lua が走る 保存すると、人が
+    開き直しても止まったままになる
     """
     window.open_project_file(saved)
-    assert field_lua_held()
+    assert window.document.project.field_lua_held
+    copy = tmp_path / "写し.sme"
+    save_project(window.document.project, copy)
+    assert not load_project(copy).field_lua_held
 
 
 def test_a_person_opening_again_runs_the_field_lua(
@@ -56,20 +80,58 @@ def test_a_person_opening_again_runs_the_field_lua(
     止めたままだと、人が自分で開いた作品の欄の Lua まで走らない
     """
     window.open_project_file(saved)
-    window._mark_saved()
-    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_a, **_k: (str(saved), ""))
-    window.open_project()
-    assert not field_lua_held()
+    _person_opens(window, saved, monkeypatch)
+    assert not window.document.project.field_lua_held
 
 
-def test_turning_on_the_allowance_runs_the_field_lua(window: MainWindow, saved: Path) -> None:
-    """許す設定を入れれば、AI が開いた作品の欄の Lua も走る
+def test_reopening_the_same_file_draws_the_preview_again(
+    window: MainWindow, saved: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """止める値が替わる開き直し（AI が開く・人が同じファイルを開き直す）は、プレビューの
+    控えのコマを描き直す（PR #649 の 41 回目のレビュー）
 
-    外さないと、許した後も開き直すまで欄の Lua が止まったまま
+    止める値はクリップの差分に出ないので、同じ中身の作品へ替えると控えのコマが前の値で
+    描いたまま残り、人が開き直しても止めた絵を出し続ける
+    """
+    seen = _refreshes(window, monkeypatch)
+    window.open_project_file(saved)
+    assert len(seen) == 1
+    _person_opens(window, saved, monkeypatch)
+    assert len(seen) == 2
+
+
+def test_a_refused_ai_open_leaves_the_earlier_project_running(
+    window: MainWindow, saved: Path
+) -> None:
+    """AI の open_project が開いた後に断られ（外の AI の素材の範囲など）、段ごと戻ったら、前の
+    作品の欄の Lua は止めない（PR #649 の 41 回目のレビュー 段を断ると
+    :meth:`Document.checkpoint` が始めの作品へ戻す）
+
+    止める値をプロセスで持つと、戻した前の作品に、断った作品の止める値が残る
+    """
+    document = window.document
+    start = document.project
+    with pytest.raises(RuntimeError, match="範囲の外"), document.checkpoint("AI が開く"):
+        window.open_project_file(saved)
+        assert document.project.field_lua_held
+        raise RuntimeError("範囲の外の素材")
+    assert document.project is start
+    assert not document.project.field_lua_held
+
+
+def test_turning_on_the_allowance_runs_the_field_lua(
+    window: MainWindow, saved: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """許す設定を入れれば、AI が開いた作品の欄の Lua も走る（作品の値より上で効く）
+
+    効かないと、許した後も開き直すまで欄の Lua が止まったまま 描き直さないと控えの
+    コマが止めた絵のまま残る
     """
     window.open_project_file(saved)
+    seen = _refreshes(window, monkeypatch)
     window._apply_preferences(replace(Preferences(), ai_field_lua=True))
-    assert not field_lua_held()
+    assert field_lua_allowed()
+    assert seen
 
 
 def test_with_the_allowance_the_ai_s_project_runs(window: MainWindow, saved: Path) -> None:
@@ -79,4 +141,4 @@ def test_with_the_allowance_the_ai_s_project_runs(window: MainWindow, saved: Pat
     """
     window._apply_preferences(replace(Preferences(), ai_field_lua=True))
     window.open_project_file(saved)
-    assert not field_lua_held()
+    assert not window.document.project.field_lua_held

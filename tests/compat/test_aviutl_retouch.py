@@ -4072,50 +4072,95 @@ class TestReviewedFortieth:
     """PR #649 の 40 回目のレビュー"""
 
     def test_a_held_field_lua_does_not_run_and_is_reported(self) -> None:
-        """欄の Lua を止めている間（AI が開いた作品）は走らせず、止めた事を記録に出す
+        """欄の Lua を止めている作品（AI が開いた作品）は走らせず、止めた事を記録に出す
+        AI の欄の Lua を許す設定を入れれば、作品の値より上で効いて走る
 
         走らせると、AI の欄の Lua を許していない人の所で、AI が選んだ作品の欄の Lua が
         画面の画素を読む 記録が無いと、なぜ描かれないのかが人にも AI にも分からない
         """
-        from sashimono.compat.aviutl.catalog import ScriptCatalog, set_field_lua_held
+        from sashimono.compat.aviutl.catalog import ScriptCatalog, set_field_lua_allowed
         from sashimono.compat.aviutl.report import FIELD_LUA_HELD
         from sashimono.engine.render.scripts import ScriptStage
 
         clip = Clip(timeline_start=0, duration=30, source=SHAPE.create(), effects=())
         stage = ScriptStage(ScriptCatalog(roots=()), screen=(64, 64))
         before = _recorded(FIELD_LUA_HELD)
-        set_field_lua_held(True)
         try:
-            calls, failed, _ = stage._run(
+            stage.set_field_lua_held(True)
+            held, failed, _ = stage._run(
                 clip, (_field("obj.ox = 50"),), _image(), frame=0, fps=30.0
             )
+            set_field_lua_allowed(True)
+            try:
+                allowed, _, _ = stage._run(
+                    clip, (_field("obj.ox = 50"),), _image(), frame=0, fps=30.0
+                )
+            finally:
+                set_field_lua_allowed(False)
         finally:
-            set_field_lua_held(False)
             stage.close()
-        (call,) = calls
-        assert call.x == 0
+        assert [call.x for call in held] == [0]
         assert len(failed) == 1
         assert _recorded(FIELD_LUA_HELD) == before + 1
+        assert [call.x for call in allowed] == [50]
 
-    def test_the_export_child_holds_the_field_lua_too(self) -> None:
-        """書き出しの子へも止めている事を写す 写さないと、書き出しでだけ欄の Lua が走る"""
-        from sashimono.compat.aviutl.catalog import field_lua_held, set_field_lua_held
+    def test_an_old_project_keeps_its_hold_while_a_new_one_is_drawn(
+        self, gl: OffscreenGLContext
+    ) -> None:
+        """止める値は作品が持つ 先読みの働き手がまだ描いている古い作品（AI が開いた作品）の
+        コマは、新しい作品を描いた後も止めたまま描く（PR #649 の 41 回目のレビュー）
+
+        プロセスの値で持つと、新しい作品で外した値を古い作品のコマが読み、許していない
+        欄の Lua が画素を読む
+        """
+        figure = SHAPE.create(width=20.0, height=20.0, color=(1.0, 1.0, 1.0, 1.0))
+        plain = _project(figure, ())
+        lua = _project(figure, (_field("obj.ox = 100"),))
+        held = replace(lua, field_lua_held=True)
+
+        def render(renderer: FrameRenderer) -> np.ndarray:
+            return np.asarray(renderer.render(0)).astype(int)
+
+        old = FrameRenderer(held, context=gl)
+        new = FrameRenderer(lua, context=gl)
+        flat = FrameRenderer(plain, context=gl)
+        try:
+            unmoved = render(flat)
+            first = render(old)
+            moved = render(new)
+            again = render(old)
+        finally:
+            for renderer in (old, new, flat):
+                renderer.close()
+        assert np.abs(moved - unmoved).max() > 100
+        assert np.abs(first - unmoved).max() <= 1
+        assert np.abs(again - unmoved).max() <= 1
+
+    def test_the_export_child_gets_the_hold_and_the_allowance(self) -> None:
+        """止める値は作品と一緒に子へ渡り、許す設定は子へ写す 写さないと、書き出しでだけ
+        欄の Lua が走るか、許したのに止まる
+        """
+        import pickle
+
+        from sashimono.compat.aviutl.catalog import field_lua_allowed, set_field_lua_allowed
         from sashimono.compat.aviutl.snapshot import ScriptSnapshot
         from sashimono.engine.encode.export_job import AviUtlRuntime
 
-        set_field_lua_held(True)
+        held = replace(_project(None, ()), field_lua_held=True)
+        assert pickle.loads(pickle.dumps(held)).field_lua_held
+        set_field_lua_allowed(True)
         try:
             runtime = AviUtlRuntime.capture()
-            snapshot = ScriptSnapshot({}, field_lua_held=field_lua_held())
+            snapshot = ScriptSnapshot({}, field_lua_allowed=field_lua_allowed())
         finally:
-            set_field_lua_held(False)
-        assert runtime.field_lua_held
-        assert snapshot.field_lua_held
+            set_field_lua_allowed(False)
+        assert runtime.field_lua_allowed
+        assert snapshot.field_lua_allowed
         try:
             runtime.apply()
-            assert field_lua_held()
+            assert field_lua_allowed()
         finally:
-            set_field_lua_held(False)
+            set_field_lua_allowed(False)
 
     def test_a_blur_after_offscreen_ignores_a_move_inside_the_closed_filter(
         self, gl: OffscreenGLContext

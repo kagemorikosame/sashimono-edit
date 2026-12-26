@@ -107,9 +107,9 @@ from sashimono.compat.aviutl import native, plugin
 from sashimono.compat.aviutl.catalog import (
     ScriptEntry,
     builtin_script_setting,
-    field_lua_held,
+    field_lua_allowed,
     set_builtin_script_setting,
-    set_field_lua_held,
+    set_field_lua_allowed,
     set_user_shader_setting,
     user_shader_setting,
 )
@@ -707,6 +707,7 @@ class MainWindow(QMainWindow):
             self._preferences.aviutl2_folder, enabled=self._preferences.aviutl2_builtin_scripts
         )
         set_user_shader_setting(self._preferences.aviutl_user_pixelshader)
+        set_field_lua_allowed(self._preferences.ai_field_lua)
         #: プレビュー用の控えを作る係 **書き出しには渡さない**
         #: 渡すと、画面では気付かないまま低解像度の絵が最終出力に入る
         self._proxies = ProxyBuilder(
@@ -772,6 +773,8 @@ class MainWindow(QMainWindow):
         #: 編集しているシーン ``None`` ならメイン モデルではなく画面の状態なので
         #: 窓が持つ（保存しない 開き直したらメインから始まる）
         self._active_scene: SceneId | None = None
+        #: プレビューへ最後に渡した作品が欄の Lua を止めていたか（:meth:`_on_project_changed`）
+        self._shown_held = False
         #: 裏で調べている読み込み 1 度に 1 回分だけ走らせ、後から頼まれた分は順に待たせる
         #: 並べて走らせると、後から頼んだ方が先に置かれることがあり、置く順が
         #: 頼んだ順と食い違う
@@ -1742,9 +1745,10 @@ class MainWindow(QMainWindow):
             set_user_shader_setting(preferences.aviutl_user_pixelshader)
             # シェーダを走らせるか飛ばすかで絵が変わる
             self._preview.refresh_all()
-        if preferences.ai_field_lua and field_lua_held():
-            # 許す設定を入れたら、AI が開いた作品の欄の Lua も走らせる 絵が変わる
-            set_field_lua_held(False)
+        if field_lua_allowed() != preferences.ai_field_lua:
+            set_field_lua_allowed(preferences.ai_field_lua)
+            # 許す設定は作品の止める値より上で効く AI が開いた作品の欄の Lua を走らせるか
+            # 止めるかが替わり、絵が変わる
             self._preview.refresh_all()
         self._request_all_proxies()
         self._apply_auto_quality()
@@ -2286,6 +2290,11 @@ class MainWindow(QMainWindow):
         self._graph.set_project(project)
         self._subtitles.set_project(project)
         self._preview.set_project(project)
+        if root.field_lua_held != self._shown_held:
+            # 止める値はクリップの差分に出ないので、同じ中身の作品へ替えると控えのコマが
+            # 前の値で描いたまま残る（人が開き直した・AI が開き直した・取り消しで戻した）
+            self._shown_held = root.field_lua_held
+            self._preview.refresh_all()
         self._playback.set_project(project)
         self._transport.set_rate(project.rate)
         self._transport.set_duration(project.duration)
@@ -3546,8 +3555,6 @@ class MainWindow(QMainWindow):
         """
         self._playback.stop()
         previous = self._document.project
-        # 新しい作品は欄の Lua を持たない 後で人が置いた欄の Lua は人の物として走らせる
-        set_field_lua_held(False)
         self._document.reset(created, within_checkpoint=self._document.in_checkpoint)
         self._leave_project(previous)
         self._path = None
@@ -3642,14 +3649,16 @@ class MainWindow(QMainWindow):
         道具の結果で知らせ、持ち出し用パッケージは使っていない素材をわざと入れないので出さない
 
         ``by_assistant`` は AI が選んで開いたか AI の欄の Lua を許していなければ、開いた作品の
-        欄の Lua を止めておく（:func:`set_field_lua_held` PR #649 の 40 回目のレビュー） 人が
-        確かめたのは開く場所だけで、中の欄の Lua を走らせる事ではない 人が開いた作品は人の物
-        として走らせる
+        欄の Lua を止めておく（:attr:`Project.field_lua_held` PR #649 の 40・41 回目のレビュー）
+        人が確かめたのは開く場所だけで、中の欄の Lua を走らせる事ではない 人が開いた作品は
+        人の物として走らせる 作品に持たせるので、差し替えて最初に描く 1 枚から効き、取り消しの
+        戻しで前の作品へ戻すと前の作品の値へ戻る
         """
         self._playback.stop()
         previous = self._document.project
-        # 差し替えてプレビューへ渡すより先に決める 後で決めると、開いた所の 1 枚で走る
-        set_field_lua_held(by_assistant and not self._preferences.ai_field_lua)
+        project = replace(
+            project, field_lua_held=by_assistant and not self._preferences.ai_field_lua
+        )
         self._document.reset(project, within_checkpoint=self._document.in_checkpoint)
         self._leave_project(previous)
         self._path = path

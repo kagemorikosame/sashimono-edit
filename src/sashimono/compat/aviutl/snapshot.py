@@ -38,7 +38,7 @@ from typing import Any
 
 from sashimono.compat.aviutl.catalog import (
     ScriptEntry,
-    field_lua_held,
+    field_lua_allowed,
     script_catalog,
     user_shader_setting,
 )
@@ -466,7 +466,7 @@ class ScriptSnapshot:
         *,
         roots: tuple[Path, ...] = (),
         user_shaders: bool = False,
-        field_lua_held: bool = False,
+        field_lua_allowed: bool = False,
         native_modules: bool = True,
         all_plugins: bool = False,
         lookups: Mapping[LookupKey, str | None] | None = None,
@@ -483,9 +483,9 @@ class ScriptSnapshot:
         self.roots = roots
         #: 利用者の台本の ``obj.pixelshader`` を走らせるか
         self.user_shaders = user_shaders
-        #: 作品の欄の Lua を止めているか（写しを取った時の設定 書き出しの途中で人が許しても、
-        #: 1 本の書き出しの中で走る所と走らない所が混ざらない）
-        self.field_lua_held = field_lua_held
+        #: AI が作品の欄の Lua を書くのを許しているか（写しを取った時の設定 書き出しの途中で
+        #: 人が許しても、1 本の書き出しの中で走る所と走らない所が混ざらない）
+        self.field_lua_allowed = field_lua_allowed
         #: DLL のモジュールと汎用プラグインを読むか
         self.native_modules = native_modules
         #: 写しに無い名前を探す時に、汎用プラグインを全部読んで探すか（写しを取った時の設定）
@@ -857,7 +857,7 @@ def take_snapshot(kinds: Iterable[str]) -> ScriptSnapshot:
         entries,
         roots=catalog.roots,
         user_shaders=user_shader_setting(),
-        field_lua_held=field_lua_held(),
+        field_lua_allowed=field_lua_allowed(),
         native_modules=native.enabled(),
         all_plugins=every,
         lookups=lookups,

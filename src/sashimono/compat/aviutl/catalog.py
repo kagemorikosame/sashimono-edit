@@ -44,11 +44,11 @@ __all__ = [
     "builtin_script_folder",
     "builtin_script_setting",
     "default_script_roots",
-    "field_lua_held",
+    "field_lua_allowed",
     "is_aviutl2_install",
     "script_catalog",
     "set_builtin_script_setting",
-    "set_field_lua_held",
+    "set_field_lua_allowed",
     "set_script_catalog",
     "set_user_shader_setting",
     "user_shader_setting",
@@ -167,8 +167,8 @@ _builtin_enabled = True
 #: 利用者の台本の ``obj.pixelshader`` を GPU で走らせるか 既定は切
 #: （:func:`set_user_shader_setting`）
 _user_shaders = False
-#: 作品の欄の Lua（スクリプト制御）を止めておくか（:func:`set_field_lua_held`） 既定は走らせる
-_field_lua_held = False
+#: AI が作品の欄の Lua を書くのを許しているか（:func:`set_field_lua_allowed`） 既定は切
+_field_lua_allowed = False
 #: 共有の一覧の中身と登録簿の定義をまとめて入れ替える錠
 #: 別々に入れ替えると、描く側が新しい本文に古い設定欄の定義を合わせて描きうる
 _PUBLISH_LOCK = threading.RLock()
@@ -190,21 +190,20 @@ def user_shader_setting() -> bool:
     return _user_shaders
 
 
-def set_field_lua_held(held: bool) -> None:
-    """作品の欄の Lua を止めておくか（PR #649 の 40 回目のレビュー）
+def set_field_lua_allowed(allowed: bool) -> None:
+    """AI が作品の欄の Lua を書くのを許しているか（設定の ``ai_field_lua``）
 
-    AI の欄の Lua を許していない時に AI が開いた作品は、中の欄の Lua を利用者が走らせると
-    決めていない 開く場所を確かめただけで走らせると、AI が選んだ作品の欄の Lua が画面の
-    画素を読み始める 画面の側が、AI が開いた時に入れ、人が開き直すか許す設定を入れた時に外す
-    窓ごとに別のプロセスなので、プロセスの値で持つ（書き出しの子へは親が写す）
+    許していれば、AI が開いた作品（:attr:`~sashimono.core.model.Project.field_lua_held`）の
+    欄の Lua も走らせる 止めるかは作品が持ち、許す設定は作品の値より上で効く 窓ごとに別の
+    プロセスなので、プロセスの値で持つ（書き出しの子へは親が写す）
     """
-    global _field_lua_held
-    _field_lua_held = held
+    global _field_lua_allowed
+    _field_lua_allowed = allowed
 
 
-def field_lua_held() -> bool:
-    """作品の欄の Lua を止めているか 書き出しの子へ写すのに使う"""
-    return _field_lua_held
+def field_lua_allowed() -> bool:
+    """AI が作品の欄の Lua を書くのを許しているか 書き出しの子へ写すのに使う"""
+    return _field_lua_allowed
 
 
 def set_builtin_script_setting(folder: str, *, enabled: bool) -> None:

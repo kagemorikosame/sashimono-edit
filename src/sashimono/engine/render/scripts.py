@@ -24,7 +24,7 @@ from sashimono.compat.aviutl import PREFIX
 from sashimono.compat.aviutl.catalog import (
     SCRIPT_SUFFIXES,
     ScriptCatalog,
-    field_lua_held,
+    field_lua_allowed,
     script_catalog,
     user_shader_setting,
 )
@@ -237,6 +237,8 @@ class ScriptStage:
         self._field_runtime: LuaScriptRuntime | None = None
         #: 前の 1 回（:meth:`_run`）の結果が欄の Lua の影響を受けたか（:attr:`ran_from_field_lua`）
         self._ran_from_field_lua = False
+        #: 描いている作品の欄の Lua を止めているか（:meth:`set_field_lua_held`）
+        self._held = False
         self._closed = False
         # 共通処理のファイル（.mod2）はスクリプトと同じ場所に置かれている
         self._runtime.set_roots(catalog.roots)
@@ -250,11 +252,24 @@ class ScriptStage:
             return self._snapshot.user_shaders
         return user_shader_setting()
 
+    def set_field_lua_held(self, held: bool) -> None:
+        """描いている作品の欄の Lua を止めているか
+
+        値は :attr:`~sashimono.core.model.Project.field_lua_held`
+
+        描く係が描く度に、自分の描いている作品の値を入れる プロセスの値を読むと、先読みの
+        働き手がまだ描いている古い作品のコマに、新しい作品の値が効く
+        """
+        self._held = held
+
     def _field_lua_held(self) -> bool:
-        """作品の欄の Lua を止めているか 写しがあれば写しを取った時の設定"""
+        """作品の欄の Lua を止めるか 許す設定は作品の値より上で効く 写しがあれば写しを
+        取った時の設定"""
+        if not self._held:
+            return False
         if self._snapshot is not None:
-            return self._snapshot.field_lua_held
-        return field_lua_held()
+            return not self._snapshot.field_lua_allowed
+        return not field_lua_allowed()
 
     def set_screen(self, width: int, height: int) -> None:
         self._screen = (width, height)

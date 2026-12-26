@@ -255,7 +255,7 @@ FIELD_LUA_UNCOPIED = "スクリプト制御（控えを写せず走らせなか�
 FIELD_LUA_SPOILED = "スクリプト制御（前の欄の後片付けに失敗したので、このコマでは走らせなかった）"
 
 #: AI が開いた作品の欄の Lua を止めているので走らせなかった記録
-#: （:func:`~sashimono.compat.aviutl.catalog.set_field_lua_held` PR #649 の 40 回目のレビュー）
+#: （:attr:`~sashimono.core.model.Project.field_lua_held` PR #649 の 40 回目のレビュー）
 FIELD_LUA_HELD = (
     "スクリプト制御（AI が開いた作品なので止めている 人が開き直すか、"
     "AI が作品の欄の Lua を書くのを許すと走る）"
@@ -270,6 +270,9 @@ FIELD_LUA_KEPT_STATE = "スクリプト制御（止まった欄が obj.setoption
 KNOWN_RECORDS: frozenset[str] = frozenset(
     {f"obj.{name}" for name in AVIUTL_OBJ_NAMES}
     | {f"obj.{name} への代入" for name in AVIUTL_OBJ_NAMES}
+    # 決まった文で、利用者の書いた物も画素も入らない 伏せると、文やファイル名を送らない人の
+    # 所で、AI が欄の Lua の描かれない訳を読めない（PR #649 の 41 回目のレビュー）
+    | {FIELD_LUA_HELD}
 )
 
 

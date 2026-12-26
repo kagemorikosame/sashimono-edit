@@ -3762,6 +3762,8 @@ class FrameRenderer:
         else:
             # スクリプトへ見せる画面は画質に関わらずプロジェクトの解像度（:meth:`_draw_scripted`）
             self._scripts.set_screen(*self._project.settings.resolution)
+        # 自分が描いている作品の値を入れる 作品を替えるまで、古い作品は古い値のまま描く
+        self._scripts.set_field_lua_held(self._project.field_lua_held)
         return self._scripts
 
     def _waveform_audio(

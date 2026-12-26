@@ -29,13 +29,14 @@ BY_RUNTIME = {
     "aviutl2_builtin_scripts": "builtin_scripts",
     # 利用者の台本のシェーダ（#593） 子で既定に戻ると、入れたのに書き出しだけ飛ばして描く
     "aviutl_user_pixelshader": "user_shaders",
+    # AI が作品の欄の Lua を書くのを許すか（PR #649 の 41 回目のレビュー） 子で既定に戻ると、
+    # 許したのに AI が開いた作品の欄の Lua が書き出しでだけ止まる
+    "ai_field_lua": "field_lua_allowed",
 }
 
 #: :class:`AviUtlRuntime` の欄のうち設定の項目ではない物
 #: ``scripts`` は親が読んだ台本の要約で、子が同じ台本を読んだかを比べるのに使う（#593）
-#: ``field_lua_held`` は AI が開いた作品の欄の Lua を止めているか（PR #649 の 40 回目のレビュー）
-#: 設定ではなく開き方で決まる 子で既定に戻ると、止めた欄の Lua が書き出しでだけ走る
-RUNTIME_NOT_PREFERENCES = frozenset({"scripts", "field_lua_held"})
+RUNTIME_NOT_PREFERENCES = frozenset({"scripts"})
 
 #: 書き出しの窓が :class:`ExportSettings` に入れて渡す設定（子へは書き出しの設定ごと届く）
 #: ``export_process`` は子を使うかそのもの ``export_folder`` は書き出し先の既定の置き場
@@ -218,7 +219,6 @@ NOT_FOR_THE_CHILD = frozenset(
         "ai_ask_questions",
         "ai_plan_first",
         "ai_ask_before_ungroup",
-        "ai_field_lua",
         "ai_auto_approve",
         "ai_external_access",
         "ai_external_auto_approve",
@@ -257,7 +257,7 @@ MODULE_GLOBALS = {
     ("compat/aviutl/catalog.py", "_builtin_folder"): "渡す",
     ("compat/aviutl/catalog.py", "_builtin_enabled"): "渡す",
     ("compat/aviutl/catalog.py", "_user_shaders"): "渡す",
-    ("compat/aviutl/catalog.py", "_field_lua_held"): "渡す",
+    ("compat/aviutl/catalog.py", "_field_lua_allowed"): "渡す",
     # プレビューの記録の世代（#593） 記録はそのプロセスのプレビューの物で、子は比べない
     ("compat/aviutl/snapshot.py", "_epoch"): "要らない",
     # スクリプトの一覧 置き場は設定に依らないので、子は :meth:`AviUtlRuntime.apply` で読み直す
