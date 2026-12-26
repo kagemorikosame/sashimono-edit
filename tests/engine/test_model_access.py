@@ -413,8 +413,12 @@ class TestTheLimitsOfTheParts:
         real_stat, real_realpath = Path.stat, os.path.realpath
 
         def is_outside(value: object) -> bool:
+            # Linux と macOS の \ は区切りでないので、\\server... はフォルダの中の名前 外へ出る
+            # 物（フォルダの下でない場所・.. の先・0 の文字）だけを数える
             text = str(value)
-            return "server" in text or "外" in text or "\0" in text
+            if "\0" in text or "外" in text:
+                return True
+            return "server" in text and not text.startswith(str(folder))
 
         def stat(self: Path, *args: object, **kwargs: object) -> os.stat_result:
             if is_outside(self):
