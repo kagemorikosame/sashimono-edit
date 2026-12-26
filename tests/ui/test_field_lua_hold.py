@@ -15,8 +15,9 @@ import pytest
 from PySide6.QtWidgets import QApplication, QFileDialog
 
 from sashimono.compat.aviutl.catalog import field_lua_allowed, set_field_lua_allowed
+from sashimono.core.commands import AddTrack
 from sashimono.core.io.serialize import load_project, save_project
-from sashimono.core.model import Project
+from sashimono.core.model import Project, Track, TrackKind
 from sashimono.ui.main_window import MainWindow
 from sashimono.ui.workspace import Preferences
 
@@ -101,22 +102,44 @@ def test_reopening_the_same_file_draws_the_preview_again(
 
 
 def test_a_refused_ai_open_leaves_the_earlier_project_running(
-    window: MainWindow, saved: Path
+    window: MainWindow, saved: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """AI の open_project が開いた後に断られ（外の AI の素材の範囲など）、段ごと戻ったら、前の
     作品の欄の Lua は止めない（PR #649 の 41 回目のレビュー 段を断ると
     :meth:`Document.checkpoint` が始めの作品へ戻す）
 
-    止める値をプロセスで持つと、戻した前の作品に、断った作品の止める値が残る
+    止める値をプロセスで持つと、戻した前の作品に、断った作品の止める値が残る 戻した後に
+    画面が追い付かないと、プレビューは止めた絵の控えを出し続ける
     """
     document = window.document
     start = document.project
     with pytest.raises(RuntimeError, match="範囲の外"), document.checkpoint("AI が開く"):
         window.open_project_file(saved)
         assert document.project.field_lua_held
+        seen = _refreshes(window, monkeypatch)
         raise RuntimeError("範囲の外の素材")
     assert document.project is start
     assert not document.project.field_lua_held
+    QApplication.processEvents()
+    assert seen
+    assert not window._shown_held
+
+
+def test_a_step_rolled_back_by_the_document_brings_the_screen_back(window: MainWindow) -> None:
+    """画面の口で当てた編集を、段を断って文書だけで戻しても、画面が文書へ追い付く
+    （PR #649 の 41 回目のレビューで追った :meth:`Document.checkpoint` の戻し）
+
+    追い付かないと、タイムラインとプレビューに戻したはずのトラックが残って見える
+    """
+    document = window.document
+    start = document.project
+    with pytest.raises(RuntimeError, match="断る"), document.checkpoint("段"):
+        window.execute(AddTrack(Track(kind=TrackKind.VIDEO, name="戻す")))
+        assert window._timeline.project is not start
+        raise RuntimeError("断る")
+    assert document.project is start
+    QApplication.processEvents()
+    assert window._timeline.project is window.view_project
 
 
 def test_turning_on_the_allowance_runs_the_field_lua(

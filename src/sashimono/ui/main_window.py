@@ -644,6 +644,8 @@ class MainWindow(QMainWindow):
         #: 前に画面へ映した作品 素材の場所が変わった（付け替え・その取り消しとやり直し #447）かを
         #: 見比べる 画面・AI・取り消しのどの道で変わっても、映す所の 1 か所で頼み直すため
         self._shown_root = self._document.project
+        #: 画面が文書に追い付く頼みを積んだか（:meth:`_on_document_moved`）
+        self._catch_up_queued = False
         #: 再生ヘッドのフレームを数えているレート 変わったら数え直す（:meth:`_retime_playhead`）
         self._playhead_rate = self._document.project.rate
         #: 前に自動で決めた再生品質の分母 決め直した値が同じなら当てない（#487）
@@ -775,6 +777,7 @@ class MainWindow(QMainWindow):
         self._active_scene: SceneId | None = None
         #: プレビューへ最後に渡した作品が欄の Lua を止めていたか（:meth:`_on_project_changed`）
         self._shown_held = False
+        self._document.subscribe(self._on_document_moved)
         #: 裏で調べている読み込み 1 度に 1 回分だけ走らせ、後から頼まれた分は順に待たせる
         #: 並べて走らせると、後から頼んだ方が先に置かれることがあり、置く順が
         #: 頼んだ順と食い違う
@@ -2275,6 +2278,27 @@ class MainWindow(QMainWindow):
         """〔やり直す〕 AI の redo も同じここを通る（#333）"""
         self._document.redo()
         self._on_project_changed()
+
+    def _on_document_moved(self, project: Project) -> None:
+        """文書の作品が替わった 画面を通らない道で替わったら、次の出来事の回で画面を追い付かせる
+
+        段を断ると :meth:`Document.checkpoint` が始めの作品へ戻すが、戻すのは文書だけで画面は
+        知らない 画面の口で当てた編集を段ごと戻すと、プレビュー・タイムライン・欄の Lua を
+        止める値（:attr:`Project.field_lua_held`）が戻す前のまま残る（PR #649 の 41 回目の
+        レビュー） 画面の道は当てた後に自分で :meth:`_on_project_changed` を呼ぶので、その場では
+        呼ばずに後へ回し、追い付いていない時だけ呼ぶ その場で呼ぶと、命令を 1 つ当てる度に
+        画面を作り直す
+        """
+        del project
+        if self._catch_up_queued:
+            return
+        self._catch_up_queued = True
+        QTimer.singleShot(0, self, self._catch_up_with_document)
+
+    def _catch_up_with_document(self) -> None:
+        self._catch_up_queued = False
+        if self._document.project is not self._shown_root:
+            self._on_project_changed()
 
     def _on_project_changed(self) -> None:
         root = self._document.project
