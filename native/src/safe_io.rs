@@ -764,6 +764,11 @@ mod os {
         };
         #[allow(clippy::unnecessary_cast)] // mode_t の幅は OS ごとに違う
         let wanted = mode.unwrap_or((found.st_mode as u32) & 0o7777);
+        // 棚の許しは仮の名のうちに当てる 完成の名前へ移した後に当てると、その間に止まった時に
+        // 戻す人が読めない控えが世代として残る（#654 の CodeRabbit の講評） 当てるのは照らし
+        // 終えた中身（完成の世代と同じ物）なので、仮の名のうちに読める人は完成の名前でも読める
+        // 人で、新しく読めるようになる人はいない 止まって残った仮の名は次の片付けで消す 両方を
+        // 同時に満たす道が無いので、戻せない控えを残さない方を選んだ
         let applied = access.apply(opened.0, wanted).and_then(|()| {
             // SAFETY: 自分で開いた記述子へ権限の数字を当てる
             check(unsafe { libc::fchmod(opened.0, wanted as libc::mode_t) }).map(drop)

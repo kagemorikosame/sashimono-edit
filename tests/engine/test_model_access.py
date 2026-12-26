@@ -387,3 +387,48 @@ class TestTheLimitsOfTheParts:
         (folder / "1.mtl").write_text("newmtl b\nKd 1 0 0\n", encoding="utf-8")
         again = store.get(obj, False)
         assert again is not None and float(again.vertices[0, 8]) == pytest.approx(1.0)
+
+    def test_names_past_the_total_are_not_asked_about_outside(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 合わせた量を使い切った後の MTL の名前を確かめずに見張ると、描くたびに共有のフォルダ
+        # （UNC）や .. の先へ stat を打ち、0 の文字を含む名前では例外で落ちる
+        folder = tmp_path / "モデル"
+        folder.mkdir()
+        (folder / "0.mtl").write_text("newmtl a\nKd 1 0 0\n", encoding="utf-8")
+        names = [
+            "0.mtl",
+            "\\\\server\\share\\x.mtl",
+            "//server/share/y.mtl",
+            "../外.mtl",
+            "a\0b.mtl",
+        ]
+        obj = folder / "形.obj"
+        obj.write_text(
+            "".join(f"mtllib {name}\n" for name in names) + "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(shapes3d, "MAX_MODEL_LIBRARY_BYTES", 1)
+        asked: list[str] = []
+        real_stat, real_realpath = Path.stat, os.path.realpath
+
+        def is_outside(value: object) -> bool:
+            text = str(value)
+            return "server" in text or "外" in text or "\0" in text
+
+        def stat(self: Path, *args: object, **kwargs: object) -> os.stat_result:
+            if is_outside(self):
+                asked.append(str(self))
+            return real_stat(self, *args, **kwargs)  # type: ignore[arg-type]
+
+        def realpath(value: str, *args: object, **kwargs: object) -> str:
+            if is_outside(value):
+                asked.append(str(value))
+            return real_realpath(value, *args, **kwargs)  # type: ignore[call-overload,no-any-return]
+
+        monkeypatch.setattr(Path, "stat", stat)
+        monkeypatch.setattr(os.path, "realpath", realpath)
+        store = shapes3d.ModelStore()
+        assert store.get(obj, False) is not None
+        assert store.get(obj, False) is not None
+        assert asked == []

@@ -82,7 +82,9 @@ MAX_MODEL_LIBRARY_BYTES = MAX_MODEL_BYTES
 #: 1 つのモデルが使う材質の絵の数と、持ち出し用パッケージに収める時に読む絵の合わせた大きさの
 #: 上限 越えた残りは開かずに断った物として記録へ出す（描く時は白） 絵は描く時に 1 枚ずつ読むが、
 #: 置く時の確かめは 1 枚ずつ開き、パッケージは読んだ中身を書き終えるまで持つ 材質ごとに 1 枚なら
-#: 256 枚は十分に多く、合わせて 512 MiB あれば 4K の絵を数十枚収められる
+#: 256 枚は十分に多く、合わせて 512 MiB あれば 4K の絵を数十枚収められる 描く時は 1 枚ずつ読むので
+#: この上限を越えても描けるが、パッケージには入らない 持ち出しの大きさと書き出しの時間の釣り合い
+#: で決めた数で、入らなかった絵は ``withheld_model_files`` で知らせる
 MAX_MODEL_TEXTURES = 256
 MAX_MODEL_TEXTURE_BYTES = 512 * 1024 * 1024
 
@@ -221,7 +223,8 @@ class Model:
 def _signature(path: Path) -> Signature:
     try:
         found = path.stat()
-    except OSError:
+    except (OSError, ValueError):
+        # 0 の文字を含む名前は ValueError になる 読めない物と同じく材質を灰色にする
         return None
     return (found.st_mtime_ns, found.st_size)
 
@@ -290,6 +293,10 @@ def authorize_model_file(
     ファイルシステムの本当の書き方なので、区別するフォルダの ``Models`` と ``models`` を同じと
     見ない ここは開く前の確かめで、開いた後にも実体の場所で確かめ直す（名前の差し替えに備える）
     """
+    if purpose != "model" and (folder is None or not _written_inside(path, folder)):
+        # 解く前に字句で断る 解くとリンクを辿るために名前の場所へ問い合わせるので、共有の
+        # フォルダ（UNC）なら外の機械へつなぎ、Windows の認証を試みる（#654 の CodeRabbit）
+        return None
     try:
         resolved = path.resolve()
     except (OSError, RuntimeError, ValueError):
@@ -299,6 +306,21 @@ def authorize_model_file(
     if scope is not None and not scope.allows(resolved):
         return None
     return resolved
+
+
+def _written_inside(path: Path, folder: Path) -> bool:
+    """``path`` が、書き方のままで ``folder`` の下か（解かない 0 の文字・``..``・別の根は外）
+
+    MTL と絵の名前は OBJ の中身が決めるので、絶対の場所や共有のフォルダ（UNC）や ``..`` を
+    書ける 解いてから比べると、比べる前に名前の場所へ問い合わせる 書き方で外と分かる物は
+    ここで断り、残った物を解いて実体でも確かめる（:func:`authorize_model_file`）
+    """
+    if "\x00" in str(path):
+        return False
+    parts, root = path.parts, folder.parts
+    if parts[: len(root)] != root:
+        return False
+    return ".." not in parts[len(root) :]
 
 
 @dataclass(frozen=True, slots=True)
@@ -435,7 +457,11 @@ def _walk(path: Path, scope: ModelScope | None) -> _Walked | None:
             # MTL を縮めると読める 見張らないと、変えても前の読み込みのまま）
             refused.append(folder / library)
             libraries.append((library, None, None))
-            if index < MAX_MODEL_LIBRARIES:
+            # 見張るのは開いてよい名前だけ 確かめずに見張ると、描くたびに範囲の外の名前（共有の
+            # フォルダなど）へ stat を打つ（#654 の CodeRabbit）
+            if index < MAX_MODEL_LIBRARIES and authorize_model_file(
+                folder / library, "library", folder=folder, scope=scope
+            ):
                 absent.append(folder / library)
             continue
         # 1 つの上限と、合わせた量の残りの小さい方まで読む 読み終えてから合わせた量を見ると、
