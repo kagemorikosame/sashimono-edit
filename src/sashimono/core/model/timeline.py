@@ -315,6 +315,15 @@ class Clip:
         return seconds
 
     @property
+    def is_transition(self) -> bool:
+        """場面切り替えのクリップか（:data:`TRANSITION_KIND`） 後の場面の列
+        （:attr:`after_effects`）を描くのはこのクリップだけ
+
+        描く側と、欄の Lua が走る所を数える所（:mod:`sashimono.ai.field_lua`）が同じ判定を使う
+        """
+        return self.source is not None and self.source.kind == TRANSITION_KIND
+
+    @property
     def is_filter(self) -> bool:
         """下のトラックの絵へエフェクトを掛けるクリップか（:data:`FILTER_KIND`）"""
         return self.source is not None and self.source.kind == FILTER_KIND

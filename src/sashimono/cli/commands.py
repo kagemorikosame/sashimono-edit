@@ -549,8 +549,13 @@ class Context:
     preferences: Preferences = field(default_factory=Preferences)
     cache: CacheStore | None = None
 
-    def host(self, path: Path, *, dry_run: bool = False) -> HeadlessHost:
-        """作品を読む ``dry_run`` なら、退けた作品を戻さずにそちらから読む（名前を変えない）"""
+    def host(
+        self, path: Path, *, dry_run: bool = False, allow_field_lua: bool = False
+    ) -> HeadlessHost:
+        """作品を読む ``dry_run`` なら、退けた作品を戻さずにそちらから読む（名前を変えない）
+
+        ``allow_field_lua`` は ``--allow-field-lua``（欄の Lua の本文を置くのを許す #594）
+        """
         source = Path(path).absolute()
         # 前の保存（画面か CLI）が途中で止まって元の名前が空なら、退けた名前から戻してから読む
         # 戻さないと入出力の失敗（5）になり、作品が消えたように見える（PR #565）
@@ -566,7 +571,13 @@ class Context:
             project = load_project(read_from, relative_first=self.preferences.media_relative_first)
         except ProjectFileError as exc:
             raise InputError(str(exc)) from exc
-        return HeadlessHost(project, path=source, preferences=self.preferences, cache=self.cache)
+        return HeadlessHost(
+            project,
+            path=source,
+            preferences=self.preferences,
+            cache=self.cache,
+            allow_field_lua=allow_field_lua,
+        )
 
 
 def _never_invoked(operation: Operation, arguments: dict[str, Any], /) -> object:
@@ -606,7 +617,11 @@ def _edit(
         else None
     )
     with _holding(target):
-        host = context.host(source, dry_run=options.dry_run)
+        host = context.host(
+            source,
+            dry_run=options.dry_run,
+            allow_field_lua=getattr(options, "allow_field_lua", False),
+        )
         reply = REGISTRY.call(name, arguments, HeadlessInvoke(host))
         outcome = _from_reply(reply, command, name)
         changed = host.is_modified
@@ -777,6 +792,18 @@ def _add_write_options(parser: argparse.ArgumentParser, *, output: bool) -> None
     parser.add_argument("--dry-run", action="store_true", help="動かして答えを返すが、何も書かない")
 
 
+def _add_field_lua_option(parser: argparse.ArgumentParser) -> None:
+    # 既定で止め、付けたときだけ通す 人が打つ事も多いが、引数の JSON や読み込む .aup2 に
+    # 紛れた本文は打った人にも見えにくい 画面の設定と分けるのは、CLI は 1 回ごとに決めるため
+    parser.add_argument(
+        "--allow-field-lua",
+        action="store_true",
+        help=(
+            "作品の欄の Lua（lua_script）の本文を置く・書き換えるのを許す（置いた本文は記録に残す）"
+        ),
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = _Parser(
         prog="sashimono-cli",
@@ -807,6 +834,7 @@ def build_parser() -> argparse.ArgumentParser:
     imported.add_argument("files", type=Path, nargs="+", help="読み込むファイル")
     imported.add_argument("--pool-only", action="store_true", help="素材一覧へ入れるだけで置かない")
     _add_write_options(imported, output=True)
+    _add_field_lua_option(imported)
     imported.set_defaults(handler=_import)
 
     run = commands.add_parser("run", help="操作を 1 つ動かす（ops で一覧）")
@@ -815,6 +843,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--args", help='操作の引数の JSON（{"media_id": "..."} など）')
     run.add_argument("--args-file", type=Path, help="操作の引数の JSON を書いたファイル")
     _add_write_options(run, output=True)
+    _add_field_lua_option(run)
     run.set_defaults(handler=_run)
 
     save = commands.add_parser("save", help="名前を付けて保存する")

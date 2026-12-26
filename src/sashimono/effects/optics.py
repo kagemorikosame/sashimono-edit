@@ -15,7 +15,7 @@ from sashimono.core.i18n import tr_later
 from sashimono.effects.blending import BLEND_FUNCTIONS, BLEND_MODES
 from sashimono.effects.builtin import PRELUDE
 from sashimono.effects.definition import EffectDefinition, registry
-from sashimono.effects.edges import flipped_edges
+from sashimono.effects.edges import MASK_POINTS, flipped_edges, inverted_edges
 from sashimono.effects.manner import manner_spec
 from sashimono.effects.motion import _IN_OUT, _JUMP_SHAPE, _WAVE, _easing, _in_out_specs
 from sashimono.effects.spec import CheckSpec, ColorSpec, SelectSpec, TrackSpec, ValueSpec
@@ -1160,9 +1160,61 @@ void main() {
 )
 
 _FLIP = _shader(
-    """
+    f"""
+const int MASK_POINTS = {MASK_POINTS};
+"""
+    + """
 uniform bool horizontal;
 uniform bool vertical;
+uniform bool alpha;
+uniform vec4 u_edges;
+uniform bool u_edge_known;
+uniform vec4 u_picture;
+uniform bool u_quad_known;
+uniform vec4 u_quad_a;  // 置いた板の四隅 1 つ目と 2 つ目（画素）
+uniform vec4 u_quad_b;  // 3 つ目と 4 つ目
+uniform bool u_mask_known;
+// 板の中で絵を描いた凸の多角形（画素） 凸でない切り出しは割った 2 つ 使わない方は頂点 0
+uniform int u_mask_count_a;
+uniform vec2 u_mask_a[MASK_POINTS];
+uniform int u_mask_count_b;
+uniform vec2 u_mask_b[MASK_POINTS];
+
+// 点が四隅の四角形の中か 辺を横切る数の偶奇で見る（向きによらない）
+bool in_quad(vec2 p) {
+    vec2 corners[4] = vec2[4](u_quad_a.xy, u_quad_a.zw, u_quad_b.xy, u_quad_b.zw);
+    bool inside = false;
+    for (int i = 0, j = 3; i < 4; j = i++) {
+        vec2 a = corners[i];
+        vec2 b = corners[j];
+        if ((a.y > p.y) != (b.y > p.y)
+            && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x) {
+            inside = !inside;
+        }
+    }
+    return inside;
+}
+
+// 点が多角形の中か in_quad と同じ数え方 頂点が 3 つより少なければ中は無い
+bool in_polygon(vec2 points[MASK_POINTS], int count, vec2 p) {
+    bool inside = false;
+    for (int i = 0; i < MASK_POINTS; ++i) {
+        if (i >= count) break;
+        int j = i == 0 ? count - 1 : i - 1;
+        vec2 a = points[i];
+        vec2 b = points[j];
+        if ((a.y > p.y) != (b.y > p.y)
+            && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x) {
+            inside = !inside;
+        }
+    }
+    return count >= 3 && inside;
+}
+
+// 点が描いた形のどれかの中か
+bool in_mask(vec2 p) {
+    return in_polygon(u_mask_a, u_mask_count_a, p) || in_polygon(u_mask_b, u_mask_count_b, p);
+}
 
 void main() {
     // 絵の中心を軸に裏返す
@@ -1170,7 +1222,47 @@ void main() {
     vec2 p = v_uv * u_size - centre;
     if (horizontal) p.x = -p.x;
     if (vertical) p.y = -p.y;
-    frag_color = sample_pixel(centre + p);
+    if (!alpha) {
+        frag_color = sample_pixel(centre + p);
+        return;
+    }
+    // 透明度だけを入れ替え、色はそのまま残す（AviUtl の 透明度反転） 透明だった所は持っていた
+    // 色で不透明になる オフスクリーン描画の後ろでは画面の大きさの入れ物に掛かるので、絵の外も
+    // 含めて入れ替わる
+    // 透明な画素の色も読む sample_pixel は透明な画素を黒（vec4(0)）にするので、2 回入れ替えると
+    // 元の色に戻らず黒くなる 裏返しは画素の真ん中どうしを写すので、補間で色がにじむ所は無い
+    vec2 at = centre + p;
+    vec2 uv = at / u_size;
+    // 入れ物（u_picture オフスクリーン描画の後は画面）の外は絵ではないので透明のまま
+    // AviUtl2 で四角へそのまま掛けると、四角の外は何も出なかった（f6iv01）
+    // 入れ物も縁と同じく裏返した後の読む位置（at）で見る 書く位置で見ると、片側を切って
+    // 裏返した絵で、裏返した後の入れ物の外（切った側の反対）が白く不透明になる
+    if (any(lessThan(at, u_picture.xy)) || any(greaterThan(at, u_picture.zw))) {
+        frag_color = vec4(0.0);
+        return;
+    }
+    // 入れ物の中で絵の縁の外（何も無い所）は白で不透明になる AviUtl2 でオフスクリーン描画の
+    // 後ろに掛けると、200 px の白い四角の外の画面が白く、四角の所が抜けた（f6sc10 f6iv02）
+    // 黒にすると画面が黒く覆われる 縁の中の透明な所は持っていた色のまま（2 回入れ替えると
+    // 元の色に戻る）
+    // 回して置いた板は、外接の四角（u_edges）の中でも板の形（u_quad）の外は何も無い所
+    // 縁（四角）と四隅はそれぞれの既知で見る 斜めに回す変形の後は縁を追えない（四角でない）が、
+    // 四隅は運べる 縁の既知で四隅まで止めると、回した板の外が黒で不透明になる
+    bool outside = (u_edge_known
+            && (at.x < u_edges.x || at.y < u_edges.y || at.x > u_edges.z || at.y > u_edges.w))
+        || (u_quad_known && !in_quad(at));
+    // 板の外でも入力の透明度は読む 回して描いた板の輪郭は外へ半透明の画素がはみ出すので、
+    // 不透明の白にすると輪郭の外に白い線が付く 白にするのは色だけで、透明度は 1 - 入力
+    // 入力が読めない所（uv がバッファの外）は何も無い所なので、透明として読む
+    vec4 colour = (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) ? vec4(0.0)
+        : texture(u_texture, uv);
+    // 描いた形（u_mask）の外は、入力が透明な所だけを何も無い所として白にする 形は置いた時の
+    // 物で、後ろの効果（モーションブラーの裾）が形の外へ広げた絵は、透明でなければ絵の色のまま
+    // 板と縁の外は前のとおり透明度によらず白（輪郭のはみ出しは板の外の何も無い所の色）
+    bool unmasked = u_mask_known && colour.a <= 0.0 && !in_mask(at);
+    if (outside || unmasked) colour.rgb = vec3(1.0);
+    colour.a = 1.0 - colour.a;
+    frag_color = colour;
 }
 """
 )
@@ -1558,14 +1650,19 @@ def register_optics_effects() -> None:
             parameters=(
                 CheckSpec("horizontal", tr_later("左右"), True),
                 CheckSpec("vertical", tr_later("上下"), False),
+                # 既定は切 AviUtl2 の 反転 の 透明度反転 を写す先（#594） 足す前の作品と
+                # クリップが最初から持つ左右反転は、この欄を持たないまま前と同じ絵で描く
+                CheckSpec("alpha", tr_later("透明度を反転"), False),
             ),
             fragment_shader=_FLIP,
-            moves_edges=flipped_edges,
-            # 裏返しはもう 1 度裏返すと戻るので、掛ける前の画面も同じ式
+            # 透明度を反転したらバッファ全体が絵になる（:func:`inverted_edges`）
+            moves_edges=inverted_edges,
+            # 裏返しはもう 1 度裏返すと戻るので、掛ける前の画面も同じ式 透明度の反転は画面を
+            # 動かさないので、こちらは裏返しの分だけ
             screen_before=flipped_edges,
             # どちらも裏返さなければ絵は変わらない クリップが最初から持つ左右反転は
             # この値で付く（:mod:`sashimono.core.commands.fixed`）
-            idle_when=(("horizontal", False), ("vertical", False)),
+            idle_when=(("horizontal", False), ("vertical", False), ("alpha", False)),
         ),
         EffectDefinition(
             kind="after_image",

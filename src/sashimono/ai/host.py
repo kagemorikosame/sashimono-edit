@@ -21,7 +21,13 @@ from typing import Protocol
 from sashimono.ai.sheet import SheetLayout
 from sashimono.ai.sound_graph import SoundGraph
 from sashimono.compat.aviutl.catalog import ScriptEntry
-from sashimono.compat.aviutl.report import CompatibilityReport
+from sashimono.compat.aviutl.report import (
+    NO_RECORDS,
+    CompatibilityReport,
+    ReportRecords,
+    is_field_lua_record,
+    summary_of,
+)
 from sashimono.compat.catalog import TemplateEntry
 from sashimono.compat.subtitle_looks import LookRules, SavedLooks
 from sashimono.core.clipboard import ClipboardContent
@@ -177,6 +183,33 @@ class CompatReport:
         """記録の今の写し 窓と同じく多い順に並べる 写すのは、描く裏のスレッドが数え続けるため"""
         missing, controls, failures = report.records()
         return cls(report.summary(), missing, controls, failures, scripts, folders)
+
+    def with_field_lua(self, records: ReportRecords | None) -> CompatReport:
+        """作品の欄の Lua の記録を ``records`` の物（描き直した 1 枚の記録）に替えた写し
+
+        ``None`` なら欄の Lua の記録を 1 件も持たない（描き直せなかった） 欄の Lua でない記録は
+        アプリの記録のまま 要約は替えた後の数で作り直す 替える前の要約を残すと、外した行の
+        種類の数がそこから読める
+        """
+        fresh_missing, fresh_controls, fresh_failures = (
+            records if records is not None else NO_RECORDS
+        )
+        missing = _merged(self.missing, fresh_missing)
+        controls = _merged(self.controls, fresh_controls)
+        failures = tuple(row for row in self.failures if not is_field_lua_record(row[0])) + tuple(
+            row for row in fresh_failures if is_field_lua_record(row[0])
+        )
+        summary = summary_of(len(missing), len(controls), len(failures))
+        return CompatReport(summary, missing, controls, failures, self.scripts, self.folders)
+
+
+def _merged(
+    kept: tuple[tuple[str, int], ...], fresh: tuple[tuple[str, int], ...]
+) -> tuple[tuple[str, int], ...]:
+    """欄の Lua でない ``kept`` の行と、欄の Lua の ``fresh`` の行を多い順に並べる"""
+    rows = [row for row in kept if not is_field_lua_record(row[0])]
+    rows += [row for row in fresh if is_field_lua_record(row[0])]
+    return tuple(sorted(rows, key=lambda row: -row[1]))
 
 
 class ToolError(RuntimeError):
@@ -514,6 +547,24 @@ class EditorHost(Protocol):
     def ripple_follows_layers(self) -> bool:
         """詰めて消すとき別のトラックの重ねの層も動かすか
         （本人の設定 :attr:`~sashimono.ui.workspace.Preferences.ripple_layers`）"""
+        ...
+
+    @property
+    def allows_field_lua(self) -> bool:
+        """道具が作品の欄の Lua（``lua_script``）の本文を置く・書き換えるのを許すか（#594）
+
+        画面は本人の設定（:attr:`~sashimono.ui.workspace.Preferences.ai_field_lua` 既定は切）、
+        CLI は打った人が ``--allow-field-lua`` を付けたときだけ 許しても、置いた本文は
+        :mod:`sashimono.ai.field_lua` の記録に残る
+        """
+        ...
+
+    @property
+    def field_lua_refusal(self) -> str:
+        """許さないときの断りの文（``tr_later`` の印付き） 許し方を受け口ごとに案内する
+
+        画面は設定の項目、CLI は引数 同じ文にすると、CLI を打つ人が設定画面を探し回る
+        """
         ...
 
     @property
@@ -1017,6 +1068,17 @@ class EditorHost(Protocol):
 
     def compat_report(self) -> CompatReport:
         """互換性レポートの写し（#352） 読むだけ 記録を消す・読み直すのは人の窓だけ"""
+        ...
+
+    def field_lua_records(self, frame: int) -> ReportRecords | None:
+        """今のシーンの ``frame`` を新しい描き手で 1 枚描き直し、その 1 回で出た互換の記録
+
+        持ち越しの無い新しいランタイム（欄の Lua と配布スクリプトの両方）で描く 画面の描き手と
+        その覚えは使わず、変えない 描き直せない（見つからない素材がある・描けずに落ちた）なら
+        ``None`` AI へ欄の Lua の記録を返すときに使う（PR #649 の 32 回目） アプリの記録は
+        シーン・作品の中身・フレームを区別せずに溜まり、持ち越した値から後で出た物も混ざるので、
+        送ってよいと確かめた絵と同じ物から出た記録とは言えない
+        """
         ...
 
     def app_settings(self) -> dict[str, object]:

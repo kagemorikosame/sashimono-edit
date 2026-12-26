@@ -313,6 +313,7 @@
     "既定: {key}": "Default: {key}",
     "欄を選んでキーを押すと割り当てます 空にすると割り当てなし": "Select a field and press a key to assign it. Leave it empty for no shortcut.",
     "カメラから見た絵": "View Through Camera",
-    "正面から見た絵（カメラ無し）": "Front View (No Camera)"
+    "正面から見た絵（カメラ無し）": "Front View (No Camera)",
+    "{name} は別の Sashimono の窓で開いているので、戻した作品の保存先を外しました 保存するときは〔名前を付けて保存…〕で場所を選んでください": "{name} is open in another Sashimono window, so the restored project no longer has a save location. Use Save As... to choose where to save it."
   }
 }

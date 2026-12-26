@@ -270,3 +270,94 @@ class TestReadingThisTree:
         assert {step for step, _ in seen} >= {"-m pytest", "-m mypy"}
         for step, path in seen:
             assert path.split(os.pathsep)[0] == own, f"{step} に自分の木の src が渡っていない"
+
+
+class TestAMissingSummary:
+    """集計の行が無い回は通ったと言わない（PR #649 で 1 度 verify が集計を出さずに終わった）
+
+    件数を読めない回を通ったと数えると、途中で止まった pytest や、``-q`` を重ねて集計を消した
+    回（pyproject の addopts が ``-q`` なので -qq になる）を通ったと取り違える
+    """
+
+    @staticmethod
+    def _run(
+        verify: ModuleType, monkeypatch: pytest.MonkeyPatch, returncode: int, stdout: str
+    ) -> int:
+        def run(command: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+            return subprocess.CompletedProcess(command, returncode, stdout, "")
+
+        monkeypatch.setattr(verify.subprocess, "run", run)
+        monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+        monkeypatch.delenv(verify.WORKERS_VARIABLE, raising=False)
+        result: int = verify._run_tests(ROOT, ["-m", "pytest"], dict(os.environ))
+        return result
+
+    def test_a_clean_exit_without_the_summary_fails(
+        self,
+        verify: ModuleType,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """集計の行が無い回は終了コード 0 でも落ちた扱い 通ったと数えると止まった回を見落とす"""
+        assert self._run(verify, monkeypatch, 0, "....  [100%]\n") == 1
+        assert "集計の行が無い（終了コード 0）" in capsys.readouterr().err
+
+    def test_the_exit_code_of_a_stopped_run_is_kept_and_shown(
+        self,
+        verify: ModuleType,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        # 落ち方（0xC0000005 のような Windows の例外の番号など）を後で見分けられるようにする
+        assert self._run(verify, monkeypatch, 3221225477, "....") == 3221225477
+        assert "終了コード 3221225477" in capsys.readouterr().err
+
+    def test_a_run_with_the_summary_is_read_by_its_exit_code(
+        self, verify: ModuleType, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """集計の行がある回は今までどおり終了コードで決める 変えると通った回まで落ちる"""
+        assert self._run(verify, monkeypatch, 0, "..\n2 passed in 0.10s\n") == 0
+        assert self._run(verify, monkeypatch, 1, "F.\n1 failed, 1 passed in 0.10s\n") == 1
+
+    def test_a_colored_summary_is_read(
+        self, verify: ModuleType, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """色の付いた集計の行（``PYTEST_ADDOPTS=--color=yes``）も集計として読む
+
+        数の直前の色の印で語の境が無くなり、通った回を集計の無い回として落としていた
+        """
+        colored = "\x1b[32m\x1b[1m2 passed\x1b[0m\x1b[32m in 0.10s\x1b[0m\n"
+        assert self._run(verify, monkeypatch, 0, colored) == 0
+        assert verify.summarize(colored, "3.12")[0] == "### Python 3.12: 2 passed in 0.10s"
+
+    def test_the_real_pytest_without_an_extra_quiet_prints_the_summary(
+        self, tmp_path: Path
+    ) -> None:
+        """verify が渡す引数（-q を足さない）で、本物の pytest が集計の行を出す
+
+        addopts の ``-q`` に verify が ``-q`` を足すと -qq になり、集計の行が消える
+        """
+        (tmp_path / "test_one.py").write_text("def test_one():\n    pass\n", encoding="utf-8")
+        # 親の PYTEST_ADDOPTS（-v や -q）を子へ渡すと、集計の出る出ないが試験の外で決まる
+        environment = {k: v for k, v in os.environ.items() if k != "PYTEST_ADDOPTS"}
+        completed = subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", str(tmp_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=tmp_path,
+            env=environment,
+        )
+        assert "1 passed" in completed.stdout
+        doubled = subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", "-q", "-p", "no:cacheprovider", str(tmp_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=tmp_path,
+            env=environment,
+        )
+        # 子が正しく走り終えたうえで集計が無いことを見る 落ちて何も出さない回を数えない
+        assert doubled.returncode == 0, doubled.stderr
+        # -qq では集計の行が消える（verify が -q を足してはいけない理由）
+        assert "1 passed" not in doubled.stdout

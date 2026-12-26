@@ -474,7 +474,7 @@ class TestValues:
         # 本体の 図形で隠す は色だけを渡す 輝度を保持する が既定で入り、明るさのそろえ方も
         # AviUtl2 の物にする 切れていると原色に、そろえ方が違うと淡い色になる
         # 本体の台本だけの写し方（前からある台本は前の写し方のまま）
-        (effect,) = script_filter_effects("単色化", {"color": 0xCE9500}, aviutl_manner=True)
+        (effect,) = script_filter_effects("単色化", {"color": 0xCE9500}, builtin=True)
         assert effect.params["keep_luma"] is True
         assert effect.params["manner"] == "aviutl"
 

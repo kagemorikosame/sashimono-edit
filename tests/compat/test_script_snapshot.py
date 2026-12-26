@@ -974,7 +974,7 @@ class TestTenthReview:
         (kept,) = script_filter_effects("単色化", {"color": 0xFF0000, "輝度を保持する": 1})
         assert kept.params.get("keep_luma") is True
         assert kept.params.get("manner", "native") == "native"
-        (builtin,) = script_filter_effects("単色化", {"color": 0xFF0000}, aviutl_manner=True)
+        (builtin,) = script_filter_effects("単色化", {"color": 0xFF0000}, builtin=True)
         assert builtin.params.get("keep_luma") is True
         assert builtin.params.get("manner") == "aviutl"
 
@@ -986,7 +986,7 @@ class TestTenthReview:
             state = ObjectState(image=blank_image(4, 4))
             runtime = LuaScriptRuntime(report=CompatibilityReport())
             assert not runtime.run(body, state, builtin=builtin).failed
-            assert {request.aviutl_manner for request in state.effects} == {builtin}
+            assert {request.builtin for request in state.effects} == {builtin}
             # 重ねた 単色化 を後の物だけにするのも本体の台本だけ
             assert len(state.effects) == (1 if builtin else 2)
 

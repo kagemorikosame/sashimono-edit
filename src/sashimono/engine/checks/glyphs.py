@@ -10,9 +10,9 @@ from bisect import bisect_left
 from collections.abc import Callable, Iterator
 
 from sashimono.core.model import Clip, Project, Timeline
+from sashimono.core.projection import MAX_SCENE_DEPTH
 from sashimono.core.timebase import seconds_to_frame
 from sashimono.engine.checks.scan import MISSING_GLYPH, Run
-from sashimono.engine.render.renderer import MAX_SCENE_DEPTH
 from sashimono.engine.sources import missing_glyphs
 
 __all__ = ["glyph_runs"]

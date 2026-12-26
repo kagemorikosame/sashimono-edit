@@ -135,6 +135,13 @@ class Project:
     #: 求める物で、書き出しのときに知らせる 作品に付けるのは、別の機械で開いて書き出しても
     #: 知らせ漏らさないため 足すのはナレーションを作る道具だけで、取り消し 1 回で戻る
     credits: tuple[str, ...] = ()
+    #: AI が開いた作品の欄の Lua（スクリプト制御）を止めておくか（PR #649 の 40・41 回目の
+    #: レビュー） 保存しない（開き方で決まる） 作品に持たせるのは、先読みの働き手・書き出しの
+    #: 写し・書き出しの子へ作品と一緒に渡り、古い作品のコマを古い作品の値のまま描くため
+    #: プロセスの値で持つと、新しい作品で外した値を、まだ描いている古い作品が読む 取り消しの
+    #: 戻しで作品を戻すと、この値も一緒に戻る AI の欄の Lua を許す設定は、この値より上で効く
+    #: （:func:`~sashimono.compat.aviutl.catalog.set_field_lua_allowed`）
+    field_lua_held: bool = False
 
     def __post_init__(self) -> None:
         if self.timeline.rate != self.settings.frame_rate:
@@ -207,6 +214,15 @@ class Project:
         if track.kind is not TrackKind.MIXED or clip.media_id is None:
             return draws_picture(track, clip, None)
         return draws_picture(track, clip, self.find_media(clip.media_id))
+
+    def draws_clip(self, track: Track, clip: Clip) -> bool:
+        """描く側が ``track`` の ``clip`` を重ねに入れるか 有効で、絵を描くクリップ
+
+        トラックが映るか（ミュート・ソロ）は :meth:`Timeline.active_picture_tracks` が決める
+        描く側と、欄の Lua が走る所を数える所（:mod:`sashimono.ai.field_lua`）が同じ判定を
+        使う 別々に書くと、描かないと数えた欄の Lua を、描く側が走らせる
+        """
+        return clip.enabled and self.draws_picture(track, clip)
 
     def plays_sound(self, track: Track, clip: Clip) -> bool:
         """``track`` の ``clip`` の音を鳴らすか（:func:`~sashimono.core.model.plays_sound`）"""

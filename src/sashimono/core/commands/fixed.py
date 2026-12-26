@@ -67,7 +67,7 @@ FIXED_ORDER = (*PICTURE_FIXED, *SOUND_FIXED)
 #: 置いたときの値 どれも絵も音も変えない値にする 反転の定義の既定は「左右 真」
 #: （足したら裏返ってほしいので）だが、最初から持つ欄は裏返さない値で持つ
 _DEFAULTS: dict[str, tuple[tuple[str, float | bool | str], ...]] = {
-    FLIP_EFFECT_KIND: (("horizontal", False), ("vertical", False)),
+    FLIP_EFFECT_KIND: (("horizontal", False), ("vertical", False), ("alpha", False)),
     TRANSFORM_EFFECT_KIND: (
         ("pos_x", 0.0),
         ("pos_y", 0.0),

@@ -1219,3 +1219,36 @@ def test_the_order_starts_idle() -> None:
     order.set_inside_working(True)
     assert order.inside_working
     assert not order.wait_idle(0.01)
+
+
+# --- 欄の Lua の本文（#594 PR #649） ---
+
+#: 画面の画素を読む欄の Lua
+_FIELD_READER = 'local c = obj.getpixel(0, 0, "frm")\nobj.ox = c'
+
+
+def _place_field_lua(outside: Outside) -> dict[str, Any]:
+    clip = outside.host.document.project.timeline.tracks[0].clips[0]
+    return outside.call(
+        "add_effect",
+        {"clip_id": str(clip.id), "kind": "lua_script", "params": {"source": _FIELD_READER}},
+    )
+
+
+def test_an_outside_ai_follows_the_field_lua_setting(outside: Outside) -> None:
+    """外の AI（MCP・HTTP）も本人の設定に従う 切なら断って許し方を案内し、入なら置いて記録に残す
+
+    従わないと、画面の AI には許していない本文を外の AI が置けるか、許した人の所でも外から置けない
+    """
+    from sashimono.ai.field_lua import field_lua_records, field_lua_sources
+
+    refused = _place_field_lua(outside)
+    assert refused["isError"] is True
+    assert "AI が作品の欄の Lua を書くのを許す" in _text(refused)
+    assert not field_lua_sources(outside.host.document.project)
+    outside.host.field_lua = True
+    placed = _place_field_lua(outside)
+    assert placed["isError"] is False, placed
+    assert field_lua_sources(outside.host.document.project) == {_FIELD_READER}
+    (entry,) = field_lua_records()
+    assert entry["label"].startswith("〔外の AI codex-test〕")

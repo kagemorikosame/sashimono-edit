@@ -17,11 +17,12 @@ from dataclasses import dataclass, field, replace
 from fractions import Fraction
 
 from sashimono.core.model import Clip, Project, Timeline, Track, controlling_groups
+from sashimono.core.projection import MAX_SCENE_DEPTH
 from sashimono.core.timebase import seconds_to_frame
 from sashimono.engine.checks.scan import TEXT_OVERFLOW, CheckLimits, Run
 from sashimono.engine.render.groups import grouped
 from sashimono.engine.render.outline import Point, clip_outline
-from sashimono.engine.render.renderer import MAX_SCENE_DEPTH, FrameRenderer
+from sashimono.engine.render.renderer import FrameRenderer
 
 __all__ = ["SAMPLE_SECONDS", "OverflowScan"]
 

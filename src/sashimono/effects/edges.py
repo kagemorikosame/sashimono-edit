@@ -20,18 +20,35 @@ if TYPE_CHECKING:
     from sashimono.effects.definition import EffectDefinition
 
 __all__ = [
+    "CAMERA_DISTANCE",
+    "MASK_PIECES",
+    "MASK_POINTS",
     "EdgeStep",
     "MoveEdges",
     "PictureEdges",
     "cropped_edges",
     "flipped_edges",
+    "inverted_edges",
+    "moved_board",
     "moves_picture",
     "placed_edges",
     "staying_edges",
+    "transformed_box",
     "transformed_edges",
 ]
 
 _Box = tuple[float, float, float, float]
+#: 置いた板の四隅（合成の画素 Y は上が正）
+_Corners = tuple[tuple[float, float], ...]
+
+#: 透明度の反転へ渡す、板の中で絵を描いた形 1 つの頂点の上限 形は凸の多角形だけにする
+#: 切り出しは描く側と同じ三角 2 つに割ってから四角の範囲で切るので、三角は範囲の辺 4 本が
+#: 1 つずつ頂点を足して最大 7 凸の四角のまま切っても最大 8 なので、どちらも収まる 8 にする
+#: 割らずに凹んだ・辺の交わる四角を切ると、凹みが範囲の辺と何度も交わって頂点が増え
+#: （10 を越える）、上限を決められない シェーダの配列の長さと同じ
+MASK_POINTS = 8
+#: 形の数の上限 描く側が板を描く三角 2 つ シェーダの配列の数と同じ
+MASK_PIECES = 2
 
 #: 画素の真ん中に乗ったかを見るときの遊び 計算の誤差で 1 画素隣を縁と取り違えないため
 _SLACK = 0.001
@@ -60,11 +77,23 @@ class EdgeStep:
     pivot: Callable[[], tuple[float, float]]
     #: 絵の置かれた範囲（``u_object``） 変形では動かない
     placed: _Box
+    #: エフェクトが書くバッファ全体 省くと置かれた範囲（バッファを知らない試験や道具）
+    buffer: _Box | None = None
+    #: いまの絵の入れ物（``u_picture``） オフスクリーン描画の後は画面 省くとバッファ全体
+    picture: _Box | None = None
+    #: 合成の画素 1 つが画面の画素いくつ分かの逆数（``u_pixel_scale``） 奥行きの縮み方は
+    #: 画面の画素で数えたカメラの距離（:data:`CAMERA_DISTANCE`）をこれで合成の画素へ直す
+    pixel_scale: float = 1.0
 
     @property
     def center(self) -> tuple[float, float]:
         left, bottom, right, top = self.placed
         return ((left + right) * 0.5, (bottom + top) * 0.5)
+
+
+#: 画面からカメラまでの距離（画面の画素） :data:`sashimono.engine.gpu.projection.CAMERA_DISTANCE`
+#: と同じ値 縁の計算は GL を使う側を読まないので、ここにも置く（同じ値かは試験で見る）
+CAMERA_DISTANCE = 1024.0
 
 
 #: エフェクトの後の縁を返す関数 追えなくなったら ``None``
@@ -112,6 +141,24 @@ def cropped_edges(edges: PictureEdges, step: EdgeStep) -> PictureEdges:
     return replace(
         edges, box=(box[0], box[1], box[2], box[3]), soft=(soft[0], soft[1], soft[2], soft[3])
     )
+
+
+def inverted_edges(edges: PictureEdges, step: EdgeStep) -> PictureEdges:
+    """反転の後の縁 透明度を反転したら、入れ物（``u_picture``）全体が絵になる
+
+    入れ物の中の透明だった所（絵の外）が不透明に変わるので、前の縁のままだと後ろの効果が
+    入れ物を前の絵の大きさと取り違える ノイズ除去 と インターレース解除 は前の範囲の外を
+    読まずに端の画素を読み直し、変形は前の縁の外を透明として扱う 入れ物の外は絵ではないので
+    透明のまま（:data:`sashimono.effects.optics` の 反転） 裏返すだけなら
+    :func:`flipped_edges` と同じ
+    """
+    if not step.checked("alpha"):
+        return flipped_edges(edges, step)
+    whole = next(box for box in (step.picture, step.buffer, step.placed) if box is not None)
+    # 入れ物の端は四角で切れるのでなまらない 一緒に裏返すなら入れ物も裏返す ``step.picture`` は
+    # 掛ける前の入れ物（入れ物と縁の両方を、同じ前の入れ物から動かす
+    # :mod:`sashimono.engine.gpu.effects`）
+    return flipped_edges(PictureEdges(whole, (0.5, 0.5, 0.5, 0.5)), step)
 
 
 def staying_edges(edges: PictureEdges, _step: EdgeStep) -> PictureEdges:
@@ -259,6 +306,81 @@ def inverse(move: Affine) -> Affine | None:
     return (ia, ib, ic, id_, -(ia * x + ib * y), -(ic * x + id_ * y))
 
 
+def moved_board(moves: MoveEdges | None, board: _Corners, step: EdgeStep) -> _Corners | None:
+    """縁を ``moves`` で動かすエフェクトの後の、置いた板の四隅 追えなければ ``None``
+
+    四隅は透明度の反転が板の形の外を白にするのに使う（:data:`sashimono.effects.optics` の 反転）
+    捨てると斜めの板の角の外が外接の四角の中で黒くなるので、運べる物は運ぶ
+    """
+    if moves is staying_edges or moves is cropped_edges:
+        # 切るだけなら板は動かない 切った側は縁（外接の四角）が狭まるので両方で見ればよい
+        return board
+    if moves is inverted_edges and step.checked("alpha"):
+        # 透明度を反転した後は入れ物全体が絵になる（:func:`inverted_edges`） 前の板の形で
+        # 見続けると、後で塗った板の外の色を次の反転が白に替える
+        return None
+    if moves is flipped_edges or moves is inverted_edges:
+        # 裏返す軸はシェーダと同じ置いた範囲の中央
+        x, y = step.center
+        horizontal, vertical = step.checked("horizontal"), step.checked("vertical")
+        return tuple(
+            (2.0 * x - px if horizontal else px, 2.0 * y - py if vertical else py)
+            for px, py in board
+        )
+    if moves is transformed_edges:
+        # 縁（外接の四角）と違い、四隅は斜めに回しても運べる 奥へ傾けると平らな四角形でなくなる
+        if step.number("rotation_x") != 0.0 or step.number("rotation_y") != 0.0:
+            return None
+        a, b, c, d, x, y = transform_affine(step)
+        moved = tuple((a * px + b * py + x, c * px + d * py + y) for px, py in board)
+        return _deepened(moved, step)
+    # 動かし方の分からない物（粒・ぼかし・揺れ）の後は追わない
+    return None
+
+
+def transformed_box(box: _Box, step: EdgeStep) -> _Box | None:
+    """変形の後の入れ物の範囲（左・下・右・上） 追えなければ ``None``
+
+    縁（:func:`transformed_edges`）は奥行き（Z）へ置いた絵を追わない（縁の画素の端数が
+    そろわない）が、入れ物はどこまで絵が載りうるかだけなので、平面の動きで運んでから
+    奥行きで縮める（:func:`_deepened`） 縮めないと、奥へ置いて縮んだ絵の外の帯まで入れ物に
+    残り、後で置き直す板の範囲になって、透明度の反転がそこを黒で不透明にする
+    （PR #649 の 39 回目のレビューの続き）
+    """
+    flat_step = replace(
+        step, number=lambda name: 0.0 if name in ("pos_z", "anchor_z") else step.number(name)
+    )
+    flat = transformed_edges(PictureEdges(box, (0.5, 0.5, 0.5, 0.5)), flat_step)
+    if flat is None:
+        return None
+    left, bottom, right, top = flat.box
+    points = _deepened(((left, bottom), (right, bottom), (right, top), (left, top)), step)
+    xs, ys = [x for x, _ in points], [y for _, y in points]
+    return (min(xs), min(ys), max(xs), max(ys))
+
+
+def _deepened(points: _Corners, step: EdgeStep) -> _Corners:
+    """奥行き（Z）へ置いた変形の後の点 シェーダ（``_TRANSFORM``）と同じく、置いた支点を中心に
+    カメラの距離との比で縮める（手前なら広げる）
+
+    平面の動きだけで運ぶと、奥へ置いて縮んだ絵の外の帯まで板の中に残り、後ろの透明度の
+    反転がそこを黒で不透明にする（PR #649 の 39 回目のレビュー） 奥行きがあるときに四隅を
+    捨てると縁も無くなり、透明な画面全体が黒く不透明になる
+    """
+    depth = step.number("pos_z")
+    to_pivot = step.checked("move_to_pivot")
+    if to_pivot:
+        # 中心を寄せるときは中心 Z の点が奥行き 0 へ来るので、板は中心 Z だけ手前にある
+        depth -= step.number("anchor_z")
+    if depth == 0.0:
+        return points
+    camera = CAMERA_DISTANCE * step.pixel_scale
+    ratio = camera / max(camera + depth, 1.0)
+    base = step.center if to_pivot else step.pivot()
+    px, py = base[0] + step.number("pos_x"), base[1] + step.number("pos_y")
+    return tuple((px + (x - px) * ratio, py + (y - py) * ratio) for x, y in points)
+
+
 def _clear_of(edge: float, soft: float) -> float:
     """縁から、混ざっていない最初の画素の真ん中までの長さ（大きい方が内）"""
     return math.ceil(edge + soft - 0.5 - _SLACK) + 0.5 - edge
@@ -271,7 +393,8 @@ def moves_picture(definition: EffectDefinition) -> bool:
     キーフレームのまま渡す（:mod:`sashimono.engine.render.groups`）
     """
     return (
-        definition.moves_edges in (transformed_edges, flipped_edges)
+        # 反転（透明度の反転を持つので縁は :func:`inverted_edges` で動かす）も裏返して動かす
+        definition.moves_edges in (transformed_edges, flipped_edges, inverted_edges)
         or definition.expands_object is not None
         or definition.turns_object
     )

@@ -78,6 +78,7 @@ from sashimono.ai.auto_fix import (
     raise_cap,
     redoable_limiters,
 )
+from sashimono.ai.field_lua import REFUSED_BY_PREFERENCE
 from sashimono.ai.host import (
     UNSAVED_REFUSAL,
     CompatReport,
@@ -106,10 +107,13 @@ from sashimono.compat.aviutl import native, plugin
 from sashimono.compat.aviutl.catalog import (
     ScriptEntry,
     builtin_script_setting,
+    field_lua_allowed,
     set_builtin_script_setting,
+    set_field_lua_allowed,
     set_user_shader_setting,
     user_shader_setting,
 )
+from sashimono.compat.aviutl.report import ReportRecords
 from sashimono.compat.subtitle_looks import LookRules, SavedLooks, saved_looks
 from sashimono.core import userdirs
 from sashimono.core.clipboard import ClipboardContent
@@ -305,6 +309,7 @@ from sashimono.engine.reframe import (
 from sashimono.engine.relink_check import plan_relink
 from sashimono.engine.render import FrameRenderer, RenderQuality
 from sashimono.engine.render.backdrop import fill_backdrop
+from sashimono.engine.render.field_lua_probe import field_lua_records as probe_field_lua_records
 from sashimono.engine.vision import OCR_RAPID, RAPIDOCR_PACK, VISION_PACK, ScreenKind
 from sashimono.engine.worker import stop_all as stop_workers
 from sashimono.links import MANUAL_URL, REPORT_URL
@@ -640,6 +645,13 @@ class MainWindow(QMainWindow):
         #: 前に画面へ映した作品 素材の場所が変わった（付け替え・その取り消しとやり直し #447）かを
         #: 見比べる 画面・AI・取り消しのどの道で変わっても、映す所の 1 か所で頼み直すため
         self._shown_root = self._document.project
+        #: 画面が文書に追い付く頼みを積んだか（:meth:`_on_document_moved`）
+        self._catch_up_queued = False
+        #: 段の中で作品を差し替える前の作品と場所と保存の印（:meth:`_keep_before_replace`）
+        #: （段の番号, 段の始めの作品, 場所, 保存した作品, 退避した作品）
+        self._before_replace: (
+            tuple[int, Project | None, Path | None, Project | None, Project | None] | None
+        ) = None
         #: 再生ヘッドのフレームを数えているレート 変わったら数え直す（:meth:`_retime_playhead`）
         self._playhead_rate = self._document.project.rate
         #: 前に自動で決めた再生品質の分母 決め直した値が同じなら当てない（#487）
@@ -703,6 +715,7 @@ class MainWindow(QMainWindow):
             self._preferences.aviutl2_folder, enabled=self._preferences.aviutl2_builtin_scripts
         )
         set_user_shader_setting(self._preferences.aviutl_user_pixelshader)
+        set_field_lua_allowed(self._preferences.ai_field_lua)
         #: プレビュー用の控えを作る係 **書き出しには渡さない**
         #: 渡すと、画面では気付かないまま低解像度の絵が最終出力に入る
         self._proxies = ProxyBuilder(
@@ -768,6 +781,9 @@ class MainWindow(QMainWindow):
         #: 編集しているシーン ``None`` ならメイン モデルではなく画面の状態なので
         #: 窓が持つ（保存しない 開き直したらメインから始まる）
         self._active_scene: SceneId | None = None
+        #: プレビューへ最後に渡した作品が欄の Lua を止めていたか（:meth:`_on_project_changed`）
+        self._shown_held = False
+        self._document.subscribe(self._on_document_moved)
         #: 裏で調べている読み込み 1 度に 1 回分だけ走らせ、後から頼まれた分は順に待たせる
         #: 並べて走らせると、後から頼んだ方が先に置かれることがあり、置く順が
         #: 頼んだ順と食い違う
@@ -1740,6 +1756,11 @@ class MainWindow(QMainWindow):
             set_user_shader_setting(preferences.aviutl_user_pixelshader)
             # シェーダを走らせるか飛ばすかで絵が変わる
             self._preview.refresh_all()
+        if field_lua_allowed() != preferences.ai_field_lua:
+            set_field_lua_allowed(preferences.ai_field_lua)
+            # 許す設定は作品の止める値より上で効く AI が開いた作品の欄の Lua を走らせるか
+            # 止めるかが替わり、絵が変わる
+            self._preview.refresh_all()
         self._request_all_proxies()
         self._apply_auto_quality()
         self._apply_autosave_timer(preferences)
@@ -2266,8 +2287,88 @@ class MainWindow(QMainWindow):
         self._document.redo()
         self._on_project_changed()
 
+    def _on_document_moved(self, project: Project) -> None:
+        """文書の作品が替わった 画面を通らない道で替わったら、次の出来事の回で画面を追い付かせる
+
+        段を断ると :meth:`Document.checkpoint` が始めの作品へ戻すが、戻すのは文書だけで画面は
+        知らない 画面の口で当てた編集を段ごと戻すと、プレビュー・タイムライン・欄の Lua を
+        止める値（:attr:`Project.field_lua_held`）が戻す前のまま残る（PR #649 の 41 回目の
+        レビュー） 画面の道は当てた後に自分で :meth:`_on_project_changed` を呼ぶので、その場では
+        呼ばずに後へ回し、追い付いていない時だけ呼ぶ その場で呼ぶと、命令を 1 つ当てる度に
+        画面を作り直す
+        """
+        del project
+        if self._catch_up_queued:
+            return
+        self._catch_up_queued = True
+        QTimer.singleShot(0, self, self._catch_up_with_document)
+
+    def _catch_up_with_document(self) -> None:
+        self._catch_up_queued = False
+        if self._document.project is not self._shown_root:
+            self._on_project_changed()
+
+    def _keep_before_replace(self) -> None:
+        """段の中で作品を差し替える前に、段の始めの作品と場所と保存の印を覚える
+
+        段を断ると :meth:`Document.checkpoint` は作品だけを段の始めへ戻す 場所を覚えないと、
+        戻した作品に差し替えた作品の場所が残り、上書き保存が差し替えた作品のファイルへ前の
+        作品を書く 同じ段で 2 度差し替えても、戻るのは段の始めなので初めの 1 回だけ覚える
+        """
+        document = self._document
+        if not document.in_checkpoint:
+            return
+        kept = self._before_replace
+        if kept is not None and kept[0] == document.checkpoint_serial:
+            return
+        self._before_replace = (
+            document.checkpoint_serial,
+            document.checkpoint_before,
+            self._path,
+            self._saved,
+            self._autosaved,
+        )
+
+    def _restore_before_replace(self, root: Project) -> None:
+        """段を断って差し替える前の作品へ戻ったら、場所と保存の印と錠も戻す"""
+        kept = self._before_replace
+        if kept is None:
+            return
+        _, start, path, saved, autosaved = kept
+        if root is not start:
+            if not self._document.in_checkpoint:
+                # 段を閉じた（差し替えたまま終えた） もう戻らない
+                self._before_replace = None
+            return
+        self._before_replace = None
+        self._path = path
+        self._saved = saved
+        self._autosaved = autosaved
+        if path is None:
+            self._release_lock()
+        elif not self._claim(path, ask=False):
+            # 尋ねない 戻すのは前に自分が開いていた作品で、窓を出すと戻す途中で止まる
+            # 戻す間に別の窓が開いた 場所だけ戻すと、錠は差し替えた作品の物のまま、上書き保存は
+            # 別の窓が開いている作品のファイルへ書く 錠を放して名前の無い作品にし、保存先は
+            # 人に選ばせる（PR #649 の 42 回目のレビュー）
+            self._release_lock()
+            self._path = None
+            self._saved = None
+            # 退避した印も外す 残すと、戻した作品は編集するまで自動の退避に書かれない
+            # （PR #649 の 43 回目のレビュー）
+            self._autosaved = None
+            self.statusBar().showMessage(
+                tr(
+                    "{name} は別の Sashimono の窓で開いているので、戻した作品の保存先を外しました"
+                    " 保存するときは〔名前を付けて保存…〕で場所を選んでください",
+                    name=path.name,
+                ),
+                8000,
+            )
+
     def _on_project_changed(self) -> None:
         root = self._document.project
+        self._restore_before_replace(root)
         if self._active_scene is not None and root.find_scene(self._active_scene) is None:
             # 取り消しでシーンが消えたら、メインへ戻る
             self._active_scene = None
@@ -2280,6 +2381,11 @@ class MainWindow(QMainWindow):
         self._graph.set_project(project)
         self._subtitles.set_project(project)
         self._preview.set_project(project)
+        if root.field_lua_held != self._shown_held:
+            # 止める値はクリップの差分に出ないので、同じ中身の作品へ替えると控えのコマが
+            # 前の値で描いたまま残る（人が開き直した・AI が開き直した・取り消しで戻した）
+            self._shown_held = root.field_lua_held
+            self._preview.refresh_all()
         self._playback.set_project(project)
         self._transport.set_rate(project.rate)
         self._transport.set_duration(project.duration)
@@ -3540,6 +3646,7 @@ class MainWindow(QMainWindow):
         """
         self._playback.stop()
         previous = self._document.project
+        self._keep_before_replace()
         self._document.reset(created, within_checkpoint=self._document.in_checkpoint)
         self._leave_project(previous)
         self._path = None
@@ -3624,15 +3731,27 @@ class MainWindow(QMainWindow):
             return
         self._adopt_opened(project, Path(name))
 
-    def _adopt_opened(self, project: Project, path: Path, *, notice: bool = True) -> None:
+    def _adopt_opened(
+        self, project: Project, path: Path, *, notice: bool = True, by_assistant: bool = False
+    ) -> None:
         """開いた作品へ差し替える 画面の〔開く…〕と AI の open_project（#349）が通る所
 
         AI の指示の段を開いていれば開いたまま差し替える（:meth:`_adopt_new` と同じ訳）
         ``notice`` が真なら、見つからない素材があれば窓で知らせる（#447） AI が開いたときは
         道具の結果で知らせ、持ち出し用パッケージは使っていない素材をわざと入れないので出さない
+
+        ``by_assistant`` は AI が選んで開いたか AI の欄の Lua を許していなければ、開いた作品の
+        欄の Lua を止めておく（:attr:`Project.field_lua_held` PR #649 の 40・41 回目のレビュー）
+        人が確かめたのは開く場所だけで、中の欄の Lua を走らせる事ではない 人が開いた作品は
+        人の物として走らせる 作品に持たせるので、差し替えて最初に描く 1 枚から効き、取り消しの
+        戻しで前の作品へ戻すと前の作品の値へ戻る
         """
         self._playback.stop()
         previous = self._document.project
+        project = replace(
+            project, field_lua_held=by_assistant and not self._preferences.ai_field_lua
+        )
+        self._keep_before_replace()
         self._document.reset(project, within_checkpoint=self._document.in_checkpoint)
         self._leave_project(previous)
         self._path = path
@@ -4468,7 +4587,7 @@ class MainWindow(QMainWindow):
         from sashimono.ui.recovery_dialog import RecoveryDialog
 
         while entries := find_orphans_in(roots):
-            dialog = RecoveryDialog(entries, self)
+            dialog = RecoveryDialog(entries, self, field_lua_allowed=self._preferences.ai_field_lua)
             answer = dialog.exec()
             # 開くたびに作る窓 閉じたら捨てる 消えるのは呼んだイベントループへ戻ったときなので、
             # この後で結果を読む間は残る
@@ -4565,6 +4684,11 @@ class MainWindow(QMainWindow):
         # load_project は「無題」をファイル名で置き換える 退避のファイル名は
         # 意味の無い英数字なので、退避したときの名前へ戻す
         project = project.renamed(entry.name)
+        # 欄の Lua を止める値は本文に無いので、退避のメモから戻す（PR #649 の 42 回目の
+        # レビュー） 戻さないと、AI が開いて止めた作品が、落ちた後の復元で走り出す 許す設定で
+        # 書き換えない（43 回目） 許す設定は描く時に上で効くので、入なら走る 書き換えると退避し
+        # 直したメモからも止める値が消え、後で許す設定を切っても止めた状態へ戻れない
+        project = replace(project, field_lua_held=entry.field_lua_held)
         if entry.source is not None and not self._claim(entry.source):
             return False
 
@@ -4836,7 +4960,9 @@ class MainWindow(QMainWindow):
                 )
             )
             return
-        self._adopt_opened(opened.project, opened.project_path, notice=False)
+        self._adopt_opened(
+            opened.project, opened.project_path, notice=False, by_assistant=job.by_assistant
+        )
         lacking = opened_summary(opened)
         job.note(
             tr("開きました: {path}", path=opened.project_path) + (f"\n{lacking}" if lacking else "")
@@ -5374,7 +5500,7 @@ class MainWindow(QMainWindow):
                     "開くなら人が〔開く…〕の窓で決めてください"
                 )
             )
-        self._adopt_opened(project, path, notice=False)
+        self._adopt_opened(project, path, notice=False, by_assistant=True)
 
     def start_new_project(
         self, *, resolution: tuple[int, int] | None, frame_rate: FrameRate | None
@@ -5428,6 +5554,14 @@ class MainWindow(QMainWindow):
     @property
     def ripple_follows_layers(self) -> bool:
         return self._preferences.ripple_layers
+
+    @property
+    def allows_field_lua(self) -> bool:
+        return self._preferences.ai_field_lua
+
+    @property
+    def field_lua_refusal(self) -> str:
+        return REFUSED_BY_PREFERENCE
 
     @property
     def splits_media(self) -> bool:
@@ -6659,6 +6793,16 @@ class MainWindow(QMainWindow):
             scripts=len(catalog.all()),
             folders=tuple(str(root) for root in catalog.roots),
         )
+
+    def field_lua_records(self, frame: int) -> ReportRecords | None:
+        """今のシーンの ``frame`` を新しい描き手で 1 枚描き直し、その 1 回で出た互換の記録
+
+        画面と AI の絵の描き手は使わない 描き手は配布スクリプトのランタイムと覚え（絵の控え・
+        先読み）を持ち越すので、前のフレームや前の中身から出た値が今の記録に混ざる
+        （:mod:`~sashimono.engine.render.field_lua_probe`） 重さは 1 枚分
+        そのコマに欄の Lua が無ければ描かない
+        """
+        return probe_field_lua_records(self.view_project, frame)
 
     # --- AI の保存と書き出し（B1 #327） ---
 

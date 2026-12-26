@@ -1283,9 +1283,32 @@ _LUMINANCE_KEY = _shader("""
 uniform float threshold;
 uniform float smoothness;
 uniform bool invert;
+uniform int manner;
+
+// AviUtl2 の効き方 輝度は sRGB の値で見て、基準輝度ちょうどは残し、抜く側へ 輝度範囲 の幅で
+// まっすぐ薄くする（白・128 の灰・40 の灰を描かせて確かめた PR #649 f6lk01〜05）
+// 暗い部分を透過 基準 2048・範囲 512 で 128 の灰（2056）は残り、40 の灰（642）は消えた
+// 基準 1024 では 40 の灰が (642 - 512) / 512 の 0.25 だけ、範囲 2048 では 642 / 2048 の
+// 0.31 だけ残った 明るい部分を透過 では 128 の灰が (2560 - 2056) / 512 の 0.98 だけ残った
+// 色の重みは BT.601 赤・緑・青の升を 輝度範囲 2048 と 基準・範囲 4096 で描かせ、残った不透明度
+// （赤 0.60 0.30・緑 1 0.59・青 0.23 0.11）から確かめた（f6lk06 f6lk07） Rec.709 では緑が 0.72 残る
+float aviutl_key(vec3 rgb) {
+    vec3 c = max(rgb, 0.0);
+    vec3 srgb = mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+    float luma = dot(srgb, vec3(0.299, 0.587, 0.114));
+    float edge = threshold * 0.01;
+    float range = smoothness * 0.01;
+    if (range <= 0.0) return invert ? step(luma, edge) : step(edge, luma);
+    if (invert) return clamp((edge + range - luma) / range, 0.0, 1.0);
+    return clamp((luma - (edge - range)) / range, 0.0, 1.0);
+}
 
 void main() {
     vec4 color = texture(u_texture, v_uv);
+    if (manner == 1) {
+        frag_color = vec4(color.rgb, color.a * aviutl_key(color.rgb));
+        return;
+    }
     float luma = dot(max(color.rgb, 0.0), LUMA);
 
     float edge = clamp(threshold * 0.01, 0.0, 1.0);
@@ -1663,6 +1686,9 @@ def register_builtin_effects() -> None:
                 TrackSpec("threshold", tr_later("しきい値"), 0, 100, 50, unit="%"),
                 TrackSpec("smoothness", tr_later("境界のぼかし"), 0, 100, 10, unit="%"),
                 CheckSpec("invert", tr_later("暗いところを残す"), False),
+                # AviUtl2 と同じ効き方（PR #649） 前の版の作品は持たないので標準で開き、
+                # 見た目は変わらない 読み込んだ ルミナンスキー だけが選ぶ
+                SelectSpec("manner", tr_later("効き方"), NOISE_MANNERS, "native"),
             ),
             fragment_shader=_LUMINANCE_KEY,
         )

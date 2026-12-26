@@ -29,8 +29,16 @@ class RecoveryDialog(QDialog):
     次の起動でまた出る
     """
 
-    def __init__(self, entries: list[RecoveryEntry], parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        entries: list[RecoveryEntry],
+        parent: QWidget | None = None,
+        *,
+        field_lua_allowed: bool = False,
+    ) -> None:
         super().__init__(parent)
+        #: AI が作品の欄の Lua を書くのを許しているか 許していれば止めずに戻すので説明も出さない
+        self._field_lua_allowed = field_lua_allowed
         self.setWindowTitle(tr("作業の復元"))
         self.resize(560, 300)
         self._entries = entries
@@ -58,6 +66,18 @@ class RecoveryDialog(QDialog):
                 )
             )
         self._list.setCurrentRow(0)
+        self._list.currentRowChanged.connect(self._show_hold)
+        #: 選んだ退避の欄の Lua を止めて戻すか（PR #649 の 42 回目のレビュー） 黙って止めると、
+        #: 戻した作品の絵が前と違う訳が分からない
+        self._hold = QLabel(
+            tr(
+                "この作業は作品の欄の Lua を止めたまま戻します 走らせるなら、作品を〔開く…〕で"
+                "開き直すか、AI が作品の欄の Lua を書くのを許してください"
+            ),
+            self,
+        )
+        self._hold.setWordWrap(True)
+        self._show_hold(0)
 
         restore = QPushButton(tr("復元する"), self)
         restore.setDefault(True)
@@ -76,7 +96,12 @@ class RecoveryDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addWidget(message)
         layout.addWidget(self._list, 1)
+        layout.addWidget(self._hold)
         layout.addLayout(buttons)
+
+    def _show_hold(self, row: int) -> None:
+        held = 0 <= row < len(self._entries) and self._entries[row].field_lua_held
+        self._hold.setHidden(not held or self._field_lua_allowed)
 
     def _choose(self, action: Literal["restore", "discard"]) -> None:
         row = self._list.currentRow()

@@ -854,6 +854,12 @@ class Preferences:
     #: クリップが黙ってばらばらになり、後で仲間を動かしたときにずれて困る 任せきりで
     #: 止まってほしくない人は切れる 切ると、ほかの編集と同じ許可の窓だけになる
     ai_ask_before_ungroup: bool = True
+    #: AI の道具が作品の欄の Lua（``lua_script``）の本文を置く・書き換えるのを許すか（#594）
+    #: 欄の Lua は合成した画面の画素を読めるコードで、描くたびに走る 既定は切 映像を AI へ
+    #: 送るのを許していない人の所でも、別の素材の画素を使う処理を AI が作品に入れられてしまう
+    #: AI に Lua を書かせたい人は入れられる 入れても、置いた本文は記録に残す
+    #: （:mod:`sashimono.ai.field_lua`） 外の AI（MCP・HTTP）もこの設定に従う
+    ai_field_lua: bool = False
     #: AI のパネルの〔変更を自動で承認〕を、入れた状態で開くか（#414） 既定は切 通しの確かめで
     #: 1 本の編集に 41〜75 回の確かめが出たが、取り消せる編集でも黙って進むと困る人がいる
     #: いつも任せる人は入れておけば、起動のたびに入れ直さずに済む 取り消せない操作（保存・書き出し）
@@ -1602,6 +1608,7 @@ class PreferenceStore:
             ai_ask_before_ungroup=_flag(
                 data.get("ai_ask_before_ungroup"), plain.ai_ask_before_ungroup
             ),
+            ai_field_lua=_flag(data.get("ai_field_lua"), plain.ai_field_lua),
             ai_auto_approve=_flag(data.get("ai_auto_approve"), plain.ai_auto_approve),
             ai_external_access=_flag(data.get("ai_external_access"), plain.ai_external_access),
             ai_external_auto_approve=_flag(

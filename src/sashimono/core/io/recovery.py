@@ -127,6 +127,11 @@ class RecoveryEntry:
     offered: bool = False
     #: 初めて勧めた時刻 勧めていなければ ``None`` 日数の片付けはここからも数える
     offered_at: datetime | None = None
+    #: 退避した作品が欄の Lua を止めていたか（:attr:`Project.field_lua_held` PR #649 の
+    #: 42 回目のレビュー） 本文には書かない値なのでメモに添える メモが無い・読めない・前の版の
+    #: メモなら止める側に倒す 走らせる側に倒すと、AI が開いて止めた作品を、落ちた後の復元で
+    #: 許していない欄の Lua ごと走らせる
+    field_lua_held: bool = True
 
 
 class RecoverySession:
@@ -164,6 +169,8 @@ class RecoverySession:
             # 秒で丸めると、同じ秒に落ちた 2 つの窓の退避で新旧の順が決まらない
             # 前の版が書いた秒単位のメモも fromisoformat でそのまま読める
             "saved_at": datetime.now().isoformat(timespec="microseconds"),
+            # 本文に書かない値（:attr:`RecoveryEntry.field_lua_held`）
+            "field_lua_held": project.field_lua_held,
         }
         write_atomic(self._meta_path(self._folder, self.session), json.dumps(meta))
 
@@ -273,6 +280,7 @@ def find_orphans(root: Path | None = None) -> list[RecoveryEntry]:
             meta = {}
             saved_at = datetime.fromtimestamp(project_path.stat().st_mtime)
         source = meta.get("source")
+        held = meta.get("field_lua_held")
         found.append(
             RecoveryEntry(
                 session=session,
@@ -282,6 +290,7 @@ def find_orphans(root: Path | None = None) -> list[RecoveryEntry]:
                 saved_at=saved_at,
                 offered=(offered_at := _offered_at(folder, session)) is not None,
                 offered_at=offered_at,
+                field_lua_held=held if isinstance(held, bool) else True,
             )
         )
     return sorted(found, key=lambda entry: entry.saved_at, reverse=True)

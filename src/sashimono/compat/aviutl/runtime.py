@@ -31,16 +31,31 @@ from sashimono.compat.aviutl.hlsl import shader_blocks
 from sashimono.compat.aviutl.objapi import (
     LUA_ENCODING,
     DrawCall,
+    LuaError,
     ObjApi,
     ObjectState,
+    holding_pixels,
     hsv_to_number,
     lua_text,
     rgb_to_number,
 )
-from sashimono.compat.aviutl.report import CompatibilityReport, global_report
+from sashimono.compat.aviutl.report import (
+    CompatibilityReport,
+    field_lua_origin,
+    from_field_lua,
+    global_report,
+)
 from sashimono.compat.aviutl.snapshot import LookupKey, ScriptSnapshot, file_digest, read_module
 
-__all__ = ["LuaError", "LuaScriptRuntime", "ScriptResult", "lua_available"]
+__all__ = [
+    "FOREIGN",
+    "Dropped",
+    "LuaError",
+    "LuaScriptRuntime",
+    "ScriptResult",
+    "lua_available",
+    "remap_dropped",
+]
 
 #: 1 回の実行に許す命令数 超えたら打ち切る
 #:
@@ -90,6 +105,153 @@ function(sink, limit)
 end
 """
 
+#: :meth:`LuaScriptRuntime.adopt_values` が渡せない物（別のランタイムの関数など）に返す印
+FOREIGN = object()
+
+#: 別のランタイムの表を写すときに潜る深さの上限 自分を指す表は覚えで止まるが、深く入れ子に
+#: した表は Python の再帰の上限に届く
+_ADOPT_DEPTH = 64
+
+
+class _TooDeepError(Exception):
+    """写す表が :data:`_ADOPT_DEPTH` より深い"""
+
+
+@dataclass(slots=True)
+class Dropped:
+    """別のランタイムへ表を写すときに落とした物 元のランタイムへ写し戻すときに足し直す
+
+    落とすのは関数などを持つ対とメタテーブル（受け取る側へ渡せない） 写した表が後で元の
+    ランタイムへ戻ったとき、足し直さないと配布スクリプトが置いた関数が消え、空の欄の Lua を
+    挟むだけで後ろの配布スクリプトが止まる 何も落とさなかった表も、元の表へ戻すために記録する
+    """
+
+    #: 受け取った側のランタイムの写し
+    copy: Any
+    #: 元の表を持つランタイム
+    owner: LuaScriptRuntime
+    #: 落とした対（元のランタイムの物のまま）
+    pairs: list[tuple[Any, Any]]
+    #: 元の表のメタテーブル 無ければ ``None``
+    metatable: Any
+    #: 同じ写しで写した表の組（元の表・受け取った側の写し） 同じ写しの記録どうしで 1 つを使う
+    #: 足し直す対やメタテーブルの中の表を、写し戻した先の表へ対応付けるのに使う 元の表のまま
+    #: 足すと、``t[t]`` のように自分を指すキーや、``__index`` が指す子の表が写し戻した表と
+    #: 食い違う
+    links: list[tuple[Any, Any]]
+    #: 写した元の表（元のランタイムの物） 写しが戻ったら、新しい表を作らずにこの表の中身を
+    #: 写しの中身で置き換える（:meth:`LuaScriptRuntime.adopt_values`）
+    original: Any = None
+
+
+def remap_dropped(dropped: list[Dropped], mapping: Callable[[Any], Any]) -> None:
+    """記録の受け取った側の写しを ``mapping`` で置き換える（止まった欄を控えへ戻したとき）
+
+    同じ写しの記録は ``links`` を分け合うので、``links`` は一覧ごとに 1 度だけ付け替える
+    記録ごとに付け替えると、記録の数と一覧の長さの積だけ引き、子の表の多い options で
+    止まった欄を戻すたびに遅くなる
+    """
+    done: set[int] = set()
+    for record in dropped:
+        record.copy = mapping(record.copy)
+        if id(record.links) in done:
+            continue
+        done.add(id(record.links))
+        record.links[:] = [(original, mapping(copy)) for original, copy in record.links]
+
+
+#: 表の同じさで番号を引く関数を作る関数と、メタテーブルを通さずに読み書きする関数
+#:
+#: lupa は同じ Lua の表を取り出すたびに別の Python の物を返すので、``id`` では同じ表と分からない
+#: 自分を指す表は覚えで止まらずに深さの上限に届き、2 か所から指す表は別々の表に写る 番号は表を
+#: 持つランタイムの中で表をキーにして振る（Lua の表のキーは表の同じさで引く） 使う関数は
+#: スクリプトが走る前に取っておく（後で引くと差し替えた物を使う）
+_IDENTITY = """
+(function()
+  local rawget, rawset, setmeta = rawget, rawset, debug.setmetatable
+  local function numbering()
+    local ids, count = {}, 0
+    return function(value)
+      local found = rawget(ids, value)
+      if found == nil then
+        count = count + 1
+        found = count
+        rawset(ids, value, found)
+      end
+      return found
+    end
+  end
+  return numbering, rawget, rawset, setmeta
+end)()
+"""
+
+
+#: 標準の表を用意したてへ戻す関数と、表のメタテーブルを読む関数（:meth:`LuaScriptRuntime.reset`）
+#:
+#: 戻すときにメタメソッドを通さない（``rawset`` ``next`` ``debug.setmetatable``） 通常の代入で
+#: 戻すと、スクリプトが標準の表へ付けたメタテーブルの ``__newindex`` が呼ばれ、命令数の上限と Lua の
+#: 誤りの受け口の外で例外が出る（PR #649 の CodeRabbit の指摘） 使う関数はスクリプトが走る前に
+#: ここで取っておく 後で引くと差し替えた物を使う ``debug`` は上限の包み（_GUARD）が絞る前に取る
+_RAW_RESTORE = """
+(function()
+  local rawset, rawget, next = rawset, rawget, next
+  local setmeta, getmeta = debug.setmetatable, debug.getmetatable
+  local function restore(target, contents, meta)
+    -- 先にメタテーブルを戻す ``__metatable`` で守られていても debug の方は差し替えられる
+    setmeta(target, meta)
+    local stale, count = {}, 0
+    for key in next, target do
+      if rawget(contents, key) == nil then
+        count = count + 1
+        stale[count] = key
+      end
+    end
+    for index = 1, count do rawset(target, stale[index], nil) end
+    for key, value in next, contents do rawset(target, key, value) end
+  end
+  local type = type
+  -- 表を中身ごと写す 入れ子の表もキーの表もメタテーブルも、同じ覚え（seen）で写す
+  -- 同じ表を指す所は同じ写しを指すので、自分をキーにする表（t[t]）や、2 か所から指す表の
+  -- 同じさ（rawequal）が写した後も保たれる 覚えは呼ぶ側が options 全体で 1 つ渡す
+  -- メタテーブルも写すのは、止まった欄が中身を書き換えても戻すため 中の関数は写せないので
+  -- 上値は元と共有のまま 関数の外から上値を書き換える手段（debug.setupvalue）は上限の包み
+  -- （_GUARD）が隠すので、止まった欄が残せるのは関数が自分で持つ状態の書き換えだけ
+  local function deep(source, seen)
+    local found = seen[source]
+    if found then return found end
+    local copy = {}
+    seen[source] = copy
+    for key, value in next, source do
+      if type(key) == "table" then key = deep(key, seen) end
+      if type(value) == "table" then value = deep(value, seen) end
+      rawset(copy, key, value)
+    end
+    local meta = getmeta(source)
+    setmeta(copy, meta and deep(meta, seen) or nil)
+    return copy
+  end
+  -- 写しても戻せない物（関数とコルーチン）を表の中に持つか 中の状態（上値・止まった所）は
+  -- 写せないので、止まった欄が進めた状態は戻した後の options にも残る
+  local function holds(source, seen)
+    if seen[source] then return false end
+    seen[source] = true
+    for key, value in next, source do
+      local kind, held = type(key), type(value)
+      if kind == "function" or kind == "thread" or held == "function" or held == "thread" then
+        return true
+      end
+      if kind == "table" and holds(key, seen) then return true end
+      if held == "table" and holds(value, seen) then return true end
+    end
+    local meta = getmeta(source)
+    return meta ~= nil and holds(meta, seen)
+  end
+  -- このランタイムの物か見るための何もしない関数 別のランタイムの物を渡すと lupa が断る
+  local function own(value) return value end
+  return restore, getmeta, deep, holds, own
+end)()
+"""
+
 #: 命令数に上限を掛けて呼ぶための包み 無限ループを書いたスクリプトは実在する
 #:
 #: フックはコルーチンごとに掛かる スクリプトが自分で作ったコルーチンに掛けないと、
@@ -98,6 +260,45 @@ end
 #:
 #: ``debug.sethook`` はここで取っておき、スクリプトからは見えなくする 見えると
 #: フックを外して上限から逃げられる
+#: 写しの中身を元の表へ書き戻す前に、書く物をすべて作る（:meth:`LuaScriptRuntime.settle_tables`）
+#:
+#: 受け取るのは元の表 → 写しの表 返すのは写し → 元の表と、元の表ごとの段取り
+#: （元の表, 書く中身, 書くメタテーブル, 消す鍵, 控えの中身, 控えのメタテーブル）
+#: 中身とメタテーブルの中で写しを指す所は元の表へ付け替える 書くのは呼ぶ側が最後にまとめて行う
+#: 書いている途中で落ちたら、控えで元の中身へ戻す（作る所で落ちても元の表は触っていない）
+_SETTLE_PLAN = """
+(function()
+  local rawset, rawget, next, type = rawset, rawget, next, type
+  local getmeta = debug.getmetatable
+  return function(map)
+    local home = {}
+    for original, copy in next, map do rawset(home, copy, original) end
+    local function swap(value)
+      if type(value) == "table" then
+        local found = rawget(home, value)
+        if found ~= nil then return found end
+      end
+      return value
+    end
+    local plans, count = {}, 0
+    for original, copy in next, map do
+      local contents, backup, stale, gone = {}, {}, {}, 0
+      for key, value in next, copy do rawset(contents, swap(key), swap(value)) end
+      for key, value in next, original do
+        rawset(backup, key, value)
+        if rawget(contents, key) == nil then
+          gone = gone + 1
+          stale[gone] = key
+        end
+      end
+      count = count + 1
+      plans[count] = {original, contents, swap(getmeta(copy)), stale, backup, getmeta(original)}
+    end
+    return home, plans
+  end
+end)()
+"""
+
 _GUARD = """
 (function()
   local sethook = debug.sethook
@@ -268,10 +469,6 @@ end
 """
 
 
-class LuaError(RuntimeError):
-    """スクリプトの読み込みか実行に失敗した"""
-
-
 @dataclass(frozen=True, slots=True)
 class ScriptResult:
     """1 回の実行の結果"""
@@ -301,6 +498,38 @@ _PINNED_RUNTIMES: list[LuaScriptRuntime] = []
 #: 使い回さないと、書き出し・静止画・見本の描画係を作るたびに 1 つずつ積み上がる
 #: （描画係ごと握られて 1 つ 300MB 近く 書き出し 20 回で 5.9GB 増えた）
 _IDLE_RUNTIMES: list[LuaScriptRuntime] = []
+
+
+class _Running(threading.local):
+    """スレッドごとの、いま走っているランタイムの DLL の決まり（入れ子で積む）"""
+
+    def __init__(self) -> None:
+        self.stack: list[bool] = []
+
+
+#: :meth:`LuaScriptRuntime.run` の間だけ積む 描画の裏のスレッドと編集画面のスレッドで別に持つ
+_RUNNING = _Running()
+
+
+def _running_allows_dll() -> bool:
+    """いま走っているランタイムが DLL を呼んでよいか 何も走っていなければ偽
+
+    Lua の関数は走らせている間にしか呼ばれない 何も走っていないのに呼ばれたなら、
+    どの決まりで呼ばれたかが分からないので呼ばない
+    """
+    return bool(_RUNNING.stack) and _RUNNING.stack[-1]
+
+
+def _running_forbids_dll() -> bool:
+    """いま走っている実行が DLL を読ませない物か（作品の欄の Lua）
+
+    読み込みで見る 呼ぶとき（:func:`_running_allows_dll`）と違い、何も走っていなければ
+    作ったランタイムの決まりだけで読む Python から先に読んでおく所（試験や控え）を止めない
+    欄の Lua の関数は欄の実行の中でしか呼ばれないので、ここで断れる
+    """
+    return bool(_RUNNING.stack) and not _RUNNING.stack[-1]
+
+
 _IDLE_LOCK = threading.Lock()
 
 
@@ -320,9 +549,16 @@ def _keeps_dll_table(key: tuple[Any, ...], dll_keys: Collection[tuple[Any, ...]]
 def acquire_runtime(
     *, render_source: Any = None, apply_effects: Any = None, run_shader: Any = None
 ) -> LuaScriptRuntime:
-    """ランタイムを借りる 手の空いている手放せないランタイムがあれば、それを使い回す"""
-    with _IDLE_LOCK:
-        idle = _IDLE_RUNTIMES.pop() if _IDLE_RUNTIMES else None
+    """ランタイムを借りる 手の空いている手放せないランタイムがあれば、それを使い回す
+
+    診断の描き直し（:func:`~sashimono.compat.aviutl.snapshot.probing`）では使い回さない
+    手放せないランタイムは DLL の関数の表を残したまま戻るので、前に描いた物から持ち越した値で
+    描き直すことになる
+    """
+    idle = None
+    if not scripts_snapshot.is_probing():
+        with _IDLE_LOCK:
+            idle = _IDLE_RUNTIMES.pop() if _IDLE_RUNTIMES else None
     if idle is None:
         return LuaScriptRuntime(
             render_source=render_source, apply_effects=apply_effects, run_shader=run_shader
@@ -383,8 +619,19 @@ class LuaScriptRuntime:
         render_source: Any = None,
         instruction_limit: int = INSTRUCTION_LIMIT,
         apply_effects: Any = None,
+        allow_dll: bool = True,
+        isolate_runs: bool = False,
         run_shader: Any = None,
     ) -> None:
+        """``allow_dll`` が偽なら DLL のモジュールと汎用プラグインを読まず、呼ばない
+        ``isolate_runs`` が真なら、走り終えた ``obj`` とその関数を使えなくし、大域変数を
+        用意したてに戻す（:meth:`run`）
+
+        作品の欄に書いた Lua（スクリプト制御 #594）はこれを偽にした別のランタイムで走らせる
+        作品のファイルは人から受け取る物で、開いただけで手元の DLL を走らせる先を選べてしまう
+        同じランタイムで走る間だけ止めても、標準の表や大域変数へ置いた関数を後の配布
+        スクリプトが呼べば DLL へ届く ランタイムごと分けて、置いた物が届かないようにする
+        """
         module = _load_module()
         if module is None:  # pragma: no cover - lupa は既定で入っている
             raise LuaError("Lua ランタイム（lupa）が見つかりません")
@@ -408,6 +655,21 @@ class LuaScriptRuntime:
         # どちらも 1 度だけ組み立てる フレームごとに作り直すと、
         # コンパイルの時間がそのまま描画の遅れになる
         self._bind_obj = self._lua.eval(_BIND_OBJ)
+        (
+            self._raw_restore,
+            get_metatable,
+            self._raw_copy,
+            self._raw_holds,
+            self._raw_own,
+        ) = self._lua.eval(_RAW_RESTORE)
+        self._get_metatable = get_metatable
+        (
+            self._numbering,
+            self._raw_get,
+            self._raw_set,
+            self._set_metatable,
+        ) = self._lua.eval(_IDENTITY)
+        self._settle_plan = self._lua.eval(_SETTLE_PLAN)
         self._guard = self._lua.eval(_GUARD)
         self._limit_emit = self._lua.eval(_LIMIT_EMIT)
         #: Lua の ``tostring`` いま取っておく スクリプトが差し替えたあとに引くと、
@@ -415,8 +677,17 @@ class LuaScriptRuntime:
         self._tostring = self._lua.eval("tostring")
         #: 前回置いた大域変数 次の実行で消すために覚えておく
         self._injected: set[str] = set()
+        #: 作品の欄の Lua の出どころの中で走ったことがあるか 走った台本は読んだ画素から作った値を
+        #: 大域やモジュールに残せ、ランタイムは次の実行へ持ち越されるので、それを消すまで
+        #: （:meth:`reset`）後の実行の記録も欄の Lua の出どころにする
+        self._carries_field_lua = False
         #: いま走らせているスクリプトのフォルダ モジュールの探索に使う
         self._folder: Path | None = None
+        #: DLL のモジュールと汎用プラグインを読んで呼んでよいランタイムか（作品の欄の Lua 用は偽）
+        self._allow_dll = allow_dll
+        self._spoiled = False
+        #: 実行ごとに ``obj`` と大域変数を区切るか（作品の欄の Lua 用は真）
+        self._isolate_runs = isolate_runs
         #: いま走らせている台本の種類 プレビューで見たモジュールを台本ごとに覚えるのに使う
         self._kind = ""
         #: いま走らせている台本の一覧を取った時の記録の世代（:meth:`run` の ``epoch``）
@@ -453,13 +724,19 @@ class LuaScriptRuntime:
         self._deep: dict[Path, dict[tuple[str, str], Path]] = {}
         #: 用意したての大域変数 使い回すとき（:meth:`reset`）にここへ戻す
         self._baseline: dict[Any, Any] = dict(self._lua.globals().items())
-        #: 用意したての標準の表の中身（``string`` ``math`` など） スクリプトが標準の表へ
-        #: 関数を足すと、大域変数を戻すだけでは次の描画に残る
-        self._baseline_tables: dict[Any, dict[Any, Any]] = {
-            key: dict(value.items())
-            for key, value in self._baseline.items()
-            if self._lua_type(value) == "table"
-        }
+        # 用意したての標準の表（``string`` ``math`` など _G も入る） スクリプトが標準の表へ
+        # 関数を足すと、大域変数を戻すだけでは次の描画に残る 文字列のメタテーブル
+        # （``getmetatable("")`` の ``__index``）も、書き換えると後の実行のすべての文字列に
+        # 効くので戻す
+        tables = [value for value in self._baseline.values() if self._lua_type(value) == "table"]
+        strings = get_metatable("")
+        if self._lua_type(strings) == "table":
+            tables.append(strings)
+        #: 戻す表と、用意したての中身（Lua の表）とメタテーブル（:data:`_RAW_RESTORE`）
+        self._raw_baseline: list[tuple[Any, Any, Any]] = [
+            (table, self._lua.table_from(dict(table.items())), get_metatable(table))
+            for table in tables
+        ]
 
     # --- 使い回し ---
 
@@ -491,14 +768,9 @@ class LuaScriptRuntime:
         """
         with self._lock:
             # 大域変数の表そのもの（_G）も用意したての表に入っているので、足された
-            # 大域変数もここで消える
-            for name, contents in self._baseline_tables.items():
-                table = self._baseline[name]
-                for key in list(table.keys()):
-                    if key not in contents:
-                        table[key] = None
-                for key, value in contents.items():
-                    table[key] = value
+            # 大域変数もここで消える メタメソッドを通さずに戻し、メタテーブルも戻す（_RAW_RESTORE）
+            for table, contents, metatable in self._raw_baseline:
+                self._raw_restore(table, contents, metatable)
             # 中身を足された package は作り直す（:meth:`_install_globals` と同じ形）
             self._lua.execute("package = { loaded = {} }")
             self._injected.clear()
@@ -519,6 +791,10 @@ class LuaScriptRuntime:
             self._dll_failed.clear()
             self._found.clear()
             self._deep.clear()
+            # 残した値を消したので、欄の Lua の出どころも外す ただし DLL の関数の表を残した
+            # ランタイムは外さない DLL は渡した値を自分の中に持ちうるが、それは消せない
+            if not self._modules:
+                self._carries_field_lua = False
             # 走り直すモジュールは読み直した時の物で覚え直す 残す DLL は読んだ時の物のまま
             kept = {key[1] for key in self._modules if len(key) > 1}
             self._deps = {path: deps for path, deps in self._deps.items() if path in kept}
@@ -599,6 +875,42 @@ class LuaScriptRuntime:
         ``builtin`` は AviUtl2 本体の台本か ``obj.effect`` を AviUtl2 と同じ効き方と省略値で
         写すのは本体の台本だけ（前からある台本は前の写し方のまま）
         """
+        # 作品の欄の Lua の実行の中で書く記録は、すべて欄の Lua の出どころにする 配布スクリプトが
+        # 置いた関数やローダーを欄の Lua から呼んで書かれた記録も、ここで印が付く
+        if from_field_lua():
+            self._carries_field_lua = True
+        with (
+            field_lua_origin(self._isolate_runs or self._carries_field_lua),
+            holding_pixels(self._isolate_runs),
+        ):
+            return self._run(
+                source,
+                state,
+                header=header,
+                script=script,
+                folder=folder,
+                emit=emit,
+                allow_shaders=allow_shaders,
+                kind=kind,
+                epoch=epoch,
+                builtin=builtin,
+            )
+
+    def _run(
+        self,
+        source: str,
+        state: ObjectState,
+        *,
+        header: ScriptHeader | None,
+        script: str,
+        folder: Path | None,
+        emit: Any,
+        allow_shaders: bool,
+        kind: str,
+        epoch: int | None,
+        builtin: bool,
+    ) -> ScriptResult:
+        """:meth:`run` の中身"""
         shaders_on = allow_shaders and emit is None
         api = ObjApi(
             state,
@@ -609,6 +921,10 @@ class LuaScriptRuntime:
             load_script_module=self.load_script_module,
             emit=emit,
             apply_effects=self._apply_effects,
+            expires=self._isolate_runs,
+            # 作品の欄の Lua のランタイムだけが isolate_runs で走る
+            aviutl_manner=self._isolate_runs,
+            keep=self.kept_value,
             # テキスト欄に埋め込んだ Lua には GPU を渡さない 作品の文字の中に書けるので、
             # 開いただけの作品が GPU を使う道を増やさない 本体と配布の台本だけが使う
             run_shader=self._run_shader if shaders_on else None,
@@ -622,29 +938,70 @@ class LuaScriptRuntime:
             self._folder = folder
             self._kind = kind
             self._epoch = epoch if epoch is not None else scripts_snapshot.run_epoch()
+            _RUNNING.stack.append(self._allow_dll)
+            failure: str | None = None
             try:
                 self._prepare(api, header, state)
                 function = self._compile(self._with_locals(source, state, header), script)
                 self._call_guarded(function)
             except LuaError as exc:
                 self._report.note_failure(script or "スクリプト", str(exc))
-                # 途中で止まった時も、それまでのシェーダの描き方を渡す 渡さないと、プレビューは
-                # GPU で描いて通り、書き出しはシェーダを飛ばした後の assert で止まった時に、
-                # 比べずに代わりの描き方で書き上げる（PR #646 の CodeRabbit の指摘）
-                return ScriptResult(
-                    draws=(state.snapshot(),),
-                    failed=True,
-                    message=str(exc),
-                    state=state,
-                    shader_refused=api.shader_refused,
-                    shader_trace=tuple(api.shader_trace),
-                )
+                failure = str(exc)
+            finally:
+                _RUNNING.stack.pop()
+                if self._isolate_runs:
+                    # 作品の欄の Lua は人から受け取った作品が持つ台本で、画面（frm）の画素を
+                    # 読める 取っておいた ``obj`` や関数（``saved = obj`` ``f = obj.getpixel``）は
+                    # 別のクリップや別の時刻の状態と画面を読む口を握っている 成功でも失敗でも、
+                    # 走り終えたら使えなくする
+                    api.expire()
+                    # 読んだ画素や絵の写しを大域変数に残すと、後の欄や後のコマが使え、描画係が
+                    # 閉じるまで溜まる（Lua のメモリの上限は Python の配列を数えない） 実行ごとに
+                    # 用意したての大域へ戻す AviUtl2 は大域を次のコマへ持ち越すので、持ち越しに
+                    # 頼る欄の Lua は AviUtl2 と違う絵になる（決めた理由は docs の 6 回目）
+                    cleanup = self._reset_after_field_lua()
+                    if cleanup is not None:
+                        self._report.note_failure(script or "スクリプト", cleanup)
+                        failure = failure or cleanup
+        if failure is not None:
+            # 途中で止まった時も、それまでのシェーダの描き方を渡す 渡さないと、プレビューは
+            # GPU で描いて通り、書き出しはシェーダを飛ばした後の assert で止まった時に、
+            # 比べずに代わりの描き方で書き上げる（PR #646 の CodeRabbit の指摘）
+            return ScriptResult(
+                draws=(state.snapshot(),),
+                failed=True,
+                message=failure,
+                state=state,
+                shader_refused=api.shader_refused,
+                shader_trace=tuple(api.shader_trace),
+            )
         return ScriptResult(
             draws=state.result(),
             state=state,
             shader_refused=api.shader_refused,
             shader_trace=tuple(api.shader_trace),
         )
+
+    def _reset_after_field_lua(self) -> str | None:
+        """欄の Lua が走り終えた後に大域を戻す 戻せなければ理由を返し、このランタイムを捨てさせる
+
+        戻す途中で Lua のメモリの上限（LuaMemoryError）などに当たると、大域の一部だけが戻った
+        ランタイムが残る 例外のまま投げると、:meth:`run` は失敗の結果を返せず、呼ぶ側
+        （:class:`~sashimono.engine.render.scripts.ScriptStage`）が走らせる前の控えへ戻す所も
+        飛ばす（PR #649 の 34 回目） 中途半端に戻ったランタイムで次の欄を走らせると、前の欄の
+        大域や読んだ画素が見えるので、使い回さず捨てる（:attr:`spoiled`）
+        """
+        try:
+            self.reset()
+        except Exception as exc:
+            self._spoiled = True
+            return f"走り終えた後に大域を戻せない: {exc}"
+        return None
+
+    @property
+    def spoiled(self) -> bool:
+        """走り終えた後の片付けに失敗し、もう走らせてはいけないか（:meth:`_reset_after_field_lua`）"""
+        return self._spoiled
 
     def _shader_blocks(self, source: str) -> dict[str, str]:
         """本文の頭のピクセルシェーダ 本文ごとに 1 度だけ探す"""
@@ -655,6 +1012,441 @@ class LuaScriptRuntime:
                 self._shaders.clear()
             self._shaders[source] = found
         return found
+
+    def kept_value(self, value: Any) -> Any:
+        """台本から受けた Lua の値を、走り終えた後も持てる物にする（Lua の値でなければそのまま）
+
+        lupa は Python へ渡した Lua の値に、渡したときの Lua の状態（スレッド）を覚えさせる 台本は
+        命令数の上限を掛けるためにコルーチンの中で走る（:data:`_GUARD`）ので、``obj.setoption``
+        で受けた表はそのコルーチンの状態を指す 走り終えてコルーチンが Lua のごみ集めで片付くと、
+        その値の中を読む・値を手放すときに片付いた状態を触って落ちる（Linux で表が多いと落ちた）
+        元の状態で作った関数に通して返させると、元の状態を指す値になる 同じ表のまま変わらない
+        """
+        if self._lua_type(value) is None:
+            return value
+        try:
+            return self._raw_own(value)
+        except Exception:
+            # 別のランタイムの物 引き直せないので受けたまま持つ
+            return value
+
+    @property
+    def carries_field_lua(self) -> bool:
+        """作品の欄の Lua の出どころを持ち越しているか（:meth:`reset` まで後の実行に印を付ける）"""
+        return self._carries_field_lua
+
+    def copy_tables(self, values: list[Any], seens: list[Any] | None = None) -> list[Any] | None:
+        """このランタイムの Lua の表を中身ごと写した並び ほかはそのまま（:data:`_RAW_RESTORE`）
+
+        すべてを 1 つの覚えで写すので、2 つの値が同じ表を指していれば写しも同じ表を指す
+        値ごとに写すと、``obj.setoption("a", t)`` と ``("b", t)`` が別の表に分かれる
+        メタメソッドを通さずに写すので、スクリプトの関数は走らない 別のランタイムの表は
+        写せないので、そのまま返す
+
+        途中で写せなかった（Lua のメモリや深さの上限）ら ``None`` 覚えには写しかけの表が
+        残るので、そのまま続けると同じ表を指す後の値がその欠けた写しを受け取る
+
+        ``seens`` を渡すと、元の表から写しを引ける覚え（Lua の表）を足す 写しを options へ
+        戻したときに、元の表を指していた記録（:class:`Dropped`）を写しへ付け替えるため
+        """
+        copied = list(values)
+        with self._lock:
+            seen = self._lua.table()
+            if seens is not None:
+                seens.append(seen)
+            for index, value in enumerate(values):
+                if not self._owns_table(value):
+                    continue
+                try:
+                    copied[index] = self._raw_copy(value, seen)
+                except Exception:
+                    return None
+        return copied
+
+    def adopt_values(
+        self, values: list[Any], source: LuaScriptRuntime, dropped: list[Dropped]
+    ) -> list[Any] | None:
+        """``source`` の Lua の表を、このランタイムの表へ中身ごと写した並び
+
+        lupa はランタイムをまたいで表や関数を渡すと断る 配布スクリプトが ``obj.setoption`` へ
+        置いた表を欄の Lua が読むと、読んだ所で止まる（逆も同じ） ランタイムは分けたまま、
+        受け取る側の表へ写して渡す 関数・コルーチン・ユーザーデータは渡さない（ランタイムを
+        分けた理由そのもので、DLL の口や配布スクリプトの上値を欄の Lua へ渡さない）
+        表の中の物は対ごと落とし、そのものは :data:`FOREIGN` にする メタテーブルも写さない
+        （中の関数を渡せない）
+
+        落とした物は ``dropped`` に足す 前にこのランタイムから ``source`` へ写した表が戻って
+        きたら、そのとき落とした物を写しへ足し直し、``dropped`` から外す（走った側が同じ
+        キーへ置き直した物はそちらを残す） 戻ってきた表は新しい表にせず、写した元の表の中身を
+        戻ってきた中身で置き換える（:meth:`_settle_home`）
+
+        同じ表かは ``source`` の中の表の同じさで見るので、同じ表を指す 2 つの値は写しでも
+        同じ表を指し、自分を指す表も写せる このランタイムの物と Lua の値でない物はそのまま
+        写せなかった（深さやメモリの上限）ら ``None``
+        """
+        with self._lock, source._lock:
+            memo: dict[int, Any] = {}
+            numbering = source._numbering()
+            found: list[Dropped] = []
+            links: list[tuple[Any, Any]] = []
+            try:
+                adopted = [
+                    self._adopt(value, source, numbering, memo, found, links, 0) for value in values
+                ]
+                returned = [record for record in dropped if record.owner is self]
+                own = self._numbering()
+                resolve = self._resolver(numbering, memo, own)
+                #: 付け替えたメタテーブル（元のメタテーブルの番号ごと） 同じメタテーブルを
+                #: 分け合う表どうしは、付け替えた後も 1 つのメタテーブルを分け合う
+                metatables: dict[int, Any] = {}
+                for record in returned:
+                    self._refill(record, numbering, memo, resolve, (own, metatables))
+                homes = []
+                for record in returned:
+                    if record.original is None:
+                        continue
+                    try:
+                        fresh = memo.get(numbering(record.copy))
+                    except Exception:
+                        # 写しを持つランタイムがもう違う（作り直した）
+                        continue
+                    if fresh is not None:
+                        homes.append((fresh, record.original))
+                if homes:
+                    adopted = self._settle_home(homes, own, adopted, metatables, found)
+            except Exception:
+                # 深さ（:class:`_TooDeepError`）や Lua のメモリの上限 欠けた写しは渡さない
+                return None
+        dropped[:] = [record for record in dropped if record.owner is not self]
+        dropped.extend(found)
+        return adopted
+
+    def settle_tables(self, pairs: list[tuple[Any, Any]]) -> Any:
+        """写し（``pairs`` の 2 つ目）の中身を元の表（1 つ目）へ書き戻す 写し → 元の表の覚えを返す
+
+        元の表を残して中身だけを替える（消えた鍵も消す メタテーブルも） 中身とメタテーブルの
+        中で写しを指す所は元の表へ付け替える 入れ子の表も ``pairs`` に入っていれば同じ
+        新しい表を渡すと、元の表を捕まえた関数（上値）が元の表を見続け、受け取った表と別の
+        状態を見る（PR #649 の 25 回目と 27 回目のレビュー）
+
+        書く物（付け替えた中身・消す鍵・元の中身の控え）を先にすべて作ってから、置き換えだけを
+        最後にまとめて行う 置き換えの途中で落ちたら（Lua のメモリの上限など）、書いた表を控えの
+        中身へ戻してから投げ直す 途中までの書き換えを元の表に残さない（27 回目）
+        """
+        with self._lock:
+            home, steps = self.plan_settle(pairs)
+            self.commit_settle(steps)
+            return home
+
+    def plan_settle(self, pairs: list[tuple[Any, Any]]) -> tuple[Any, list[Any]]:
+        """書き戻しの段取りを作る（:data:`_SETTLE_PLAN`） 元の表はまだ触らない
+        返すのは写し → 元の表の覚えと段取り 段取りは :meth:`commit_settle` へ渡す
+        """
+        with self._lock:
+            return self._plan_settle_locked(pairs)
+
+    def _plan_settle_locked(self, pairs: list[tuple[Any, Any]]) -> tuple[Any, list[Any]]:
+        mapping = self._lua.table()
+        for original, copy in pairs:
+            self._raw_set(mapping, original, copy)
+        home, plans = self._settle_plan(mapping)
+        # 段取りの中身（書く中身・消す鍵・控え）もここで Python の並びへ引いておく 書く途中で
+        # 読み出しに失敗すると、書きかけのまま戻す物も分からない
+        steps = []
+        for index in range(1, len(plans) + 1):
+            plan = plans[index]
+            stale = plan[4]
+            steps.append(
+                (
+                    plan[1],
+                    list(plan[2].items()),
+                    plan[3],
+                    [stale[number] for number in range(1, len(stale) + 1)],
+                    list(plan[5].items()),
+                    plan[6],
+                )
+            )
+        return home, steps
+
+    def commit_settle(self, steps: list[Any]) -> None:
+        """段取りどおりに元の表を書き換える 途中で落ちたら、書いた表を控えの中身へ戻して投げ直す"""
+        with self._lock:
+            self._commit_settle_locked(steps)
+
+    def _commit_settle_locked(self, steps: list[Any]) -> None:
+        written: list[Any] = []
+        try:
+            for step in steps:
+                original, contents, metatable, stale, _, _ = step
+                written.append(step)
+                self._set_metatable(original, metatable)
+                for key in stale:
+                    self._raw_set(original, key, None)
+                for key, value in contents:
+                    self._raw_set(original, key, value)
+        except BaseException:
+            self.undo_settle(written)
+            raise
+
+    def undo_settle(self, steps: list[Any]) -> None:
+        """書いた表を控えの中身へ戻す 後に書いた物から戻す 確定した後でも、別のランタイムの
+        確定が落ちたときに一緒に戻すのに使う
+        """
+        with self._lock:
+            for step in reversed(steps):
+                self._put_back(step)
+
+    def _put_back(self, step: Any) -> None:
+        """書きかけた元の表を控えの中身へ戻す（:meth:`settle_tables`） 戻すのも落ちうるので、
+        1 つの表で落ちても残りの表は戻す
+        """
+        original, contents, _, _, backup, metatable = step
+        try:
+            self._set_metatable(original, metatable)
+            kept = self._lua.table()
+            for key, value in backup:
+                self._raw_set(kept, key, value)
+            for key, _ in contents:
+                if self._raw_get(kept, key) is None:
+                    self._raw_set(original, key, None)
+            for key, value in backup:
+                self._raw_set(original, key, value)
+        except Exception:
+            # 戻すのに要る物は作ってあるので、ここで落ちるのはメモリの上限だけ 他の表を戻し続ける
+            return
+
+    def _settle_home(
+        self,
+        homes: list[tuple[Any, Any]],
+        own: Any,
+        adopted: list[Any],
+        metatables: dict[int, Any],
+        found: list[Dropped],
+    ) -> list[Any]:
+        """戻ってきた表（新しく作った写し）の中身を、写した元の表へ書き戻し
+        （:meth:`settle_tables`）、写しを指す所を元の表へ付け替える
+
+        元の表を捕まえた関数（上値）がそのまま戻るので、新しい表を渡すと、受け取った表と関数が
+        別の状態を見る（欄の Lua の書き換えが関数に見えない PR #649 の 25 回目のレビュー）
+        関数を相手のランタイムへ見せない決まりは変わらない（移すのは戻ってきた中身だけ）
+        付け替えたメタテーブル（:meth:`_remapped_metatable` が作った物）も写しを指すので、
+        自分を元の表として同じく書き戻す
+        """
+        homed = {own(fresh) for fresh, _ in homes}
+        pairs = [(original, fresh) for fresh, original in homes]
+        pairs.extend(
+            (metatable, metatable)
+            for metatable in {own(table): table for table in metatables.values()}.values()
+            if self._lua_type(metatable) == "table" and own(metatable) not in homed
+        )
+        home, steps = self.plan_settle(pairs)
+
+        def swap(value: Any) -> Any:
+            if self._lua_type(value) != "table":
+                return value
+            original = self._raw_get(home, value)
+            return value if original is None else original
+
+        # 付け替えと結果の並びは書く前に作り終える 書いた後に落ちると、受け取る側は写しを
+        # 飛ばすのに元の表だけが書き換わって残る（PR #649 の 28 回目のレビュー）
+        copies = [swap(record.copy) for record in found]
+        shared = {id(record.links): record.links for record in found}
+        links = {
+            key: [(original, swap(copy)) for original, copy in record_links]
+            for key, record_links in shared.items()
+        }
+        result = [swap(value) for value in adopted]
+        # 書くのが最後の 1 歩 後は Python の値を置き換えるだけで落ちない
+        self.commit_settle(steps)
+        for record, copy in zip(found, copies, strict=True):
+            record.copy = copy
+        for key, record_links in shared.items():
+            record_links[:] = links[key]
+        return result
+
+    def _resolver(
+        self, numbering: Any, memo: dict[int, Any], own: Any
+    ) -> Callable[[Any, list[tuple[Any, Any]]], Any]:
+        """元の表を、いま写し戻した先の表へ引く関数 写し戻していない物は元のまま返す
+
+        元の表 → 前に写した写し（``links``） → いまの写しの覚え（``memo``）の順に引く
+        ``own`` はこのランタイムの表に番号を振る関数（:data:`_IDENTITY`）
+        """
+        tables: dict[int, dict[int, Any]] = {}
+
+        def resolve(value: Any, links: list[tuple[Any, Any]]) -> Any:
+            if self._lua_type(value) != "table":
+                return value
+            known = tables.get(id(links))
+            if known is None:
+                known = {own(original): copy for original, copy in links}
+                tables[id(links)] = known
+            try:
+                copy = known.get(own(value))
+            except Exception:
+                # このランタイムの表でない（足し直す物は元のランタイムの物だけのはず）
+                return value
+            if copy is None:
+                return value
+            try:
+                found = memo.get(numbering(copy))
+            except Exception:
+                # 写しがもうこのとき写したランタイムの物でない
+                return value
+            return value if found is None else found
+
+        return resolve
+
+    def _refill(
+        self,
+        record: Dropped,
+        numbering: Any,
+        memo: dict[int, Any],
+        resolve: Callable[[Any, list[tuple[Any, Any]]], Any],
+        metatables: tuple[Any, dict[int, Any]],
+    ) -> None:
+        """前に落とした物を、写し戻した表へ足し直す 写し戻していない表なら何もしない
+
+        対のキーと値、メタテーブルの中の表は、写し戻した先の表へ付け替える ``metatables`` は
+        このランタイムの表に番号を振る関数と、付け替えたメタテーブルの覚え
+        """
+        try:
+            number = numbering(record.copy)
+        except Exception:
+            # 写しを持つランタイムがもう違う（作り直した）
+            return
+        target = memo.get(number)
+        if target is None:
+            return
+        for key, item in record.pairs:
+            key = resolve(key, record.links)
+            if self._raw_get(target, key) is None:
+                self._raw_set(target, key, resolve(item, record.links))
+        if record.metatable is not None and self._get_metatable(target) is None:
+            own, remapped = metatables
+            number = own(record.metatable)
+            metatable = remapped.get(number)
+            if metatable is None:
+                # 普通の欄にも置いたメタテーブルは、その欄と一緒に写し戻した表を使う 別に作ると
+                # ``t.m`` と ``getmetatable(t.a)`` が別の表になり、片方を替えても他方が古い
+                moved = resolve(record.metatable, record.links)
+                if moved is not record.metatable:
+                    metatable = moved
+                    remapped[number] = metatable
+            if metatable is None:
+                metatable = self._remapped_metatable(record, resolve)
+                remapped[number] = metatable
+            self._set_metatable(target, metatable)
+
+    def _remapped_metatable(
+        self, record: Dropped, resolve: Callable[[Any, list[tuple[Any, Any]]], Any]
+    ) -> Any:
+        """メタテーブルの中で写し戻した表を指す所を付け替えたメタテーブル
+
+        付け替える物が無ければ元のメタテーブルのまま（ほかの表と分け合うメタテーブルの同じさを
+        保つ） 付け替えるときは浅く写した新しい表にする 元を書き換えると、同じメタテーブルを
+        持つ写し戻していない表まで指す先が変わる 付け替えるのはメタテーブルの直下だけ
+        同じ元のメタテーブルは 1 度だけ付け替え、結果を分け合う（:meth:`_refill`）
+        """
+        metatable = record.metatable
+        entries = [
+            (key, item, resolve(key, record.links), resolve(item, record.links))
+            for key, item in list(metatable.items())
+        ]
+        if all(key is moved and item is placed for key, item, moved, placed in entries):
+            return metatable
+        remapped = self._lua.table()
+        for _, _, moved, placed in entries:
+            self._raw_set(remapped, moved, placed)
+        self._set_metatable(remapped, self._get_metatable(metatable))
+        return remapped
+
+    def _adopt(
+        self,
+        value: Any,
+        source: LuaScriptRuntime,
+        numbering: Any,
+        memo: dict[int, Any],
+        found: list[Dropped],
+        links: list[tuple[Any, Any]],
+        depth: int,
+    ) -> Any:
+        kind = self._lua_type(value)
+        if kind is None:
+            return value
+        if kind == "table":
+            if self._owns_table(value):
+                return value
+        else:
+            try:
+                self._raw_own(value)
+            except Exception:
+                return FOREIGN
+            return value
+        number = numbering(value)
+        copy = memo.get(number)
+        if copy is not None:
+            return copy
+        if depth >= _ADOPT_DEPTH:
+            raise _TooDeepError
+        copy = self._lua.table()
+        memo[number] = copy
+        links.append((value, copy))
+        lost: list[tuple[Any, Any]] = []
+        for key, item in list(value.items()):
+            moved = self._adopt(key, source, numbering, memo, found, links, depth + 1)
+            placed = self._adopt(item, source, numbering, memo, found, links, depth + 1)
+            if moved is FOREIGN or placed is FOREIGN:
+                lost.append((key, item))
+                continue
+            copy[moved] = placed
+        metatable = source._get_metatable(value)
+        # 何も落とさなかった表も、戻ったときに元の表へ戻すために記録する
+        found.append(
+            Dropped(
+                copy=copy,
+                owner=source,
+                pairs=lost,
+                metatable=metatable,
+                links=links,
+                original=value,
+            )
+        )
+        return copy
+
+    def holds_state(self, values: list[Any]) -> bool:
+        """このランタイムの値に、写しても戻せない物（関数・コルーチン）があるか
+
+        表の中（キー・値・メタテーブル）まで見る 見られなかったら有ると答える
+        """
+        with self._lock:
+            seen = self._lua.table()
+            for value in values:
+                kind = self._lua_type(value)
+                if kind in ("function", "thread"):
+                    return True
+                if not self._owns_table(value):
+                    continue
+                try:
+                    if self._raw_holds(value, seen):
+                        return True
+                except Exception:
+                    return True
+        return False
+
+    def _owns_table(self, value: Any) -> bool:
+        """このランタイムの Lua の表か 別のランタイムの表は lupa が渡すときに断る"""
+        if self._lua_type(value) != "table":
+            return False
+        try:
+            self._raw_own(value)
+        except Exception:
+            return False
+        return True
+
+    def _dll_allowed(self) -> bool:
+        """DLL のモジュールを読んで呼んでよいか 設定で切っていず、作品の欄の Lua 用でない"""
+        return self._native_enabled() and self._allow_dll
 
     def expand_text(self, text: str, state: ObjectState, *, script: str = "テキスト") -> str:
         """テキスト欄に埋め込んだ Lua（``<?…?>``）を走らせ、画面に出す文字を返す
@@ -1053,11 +1845,17 @@ class LuaScriptRuntime:
             return self.load_module(key)
 
         # 設定の入り切りも鍵に入れる 入れないと、切ったあとも読んであった DLL の
-        # 関数が返り続け、切った意味が無い
+        # 関数が返り続け、切った意味が無い いま走っている実行の決まりも入れる 作品の欄の Lua が
+        # 置かれたローダーを通して読んで断った印を、後の配布スクリプトに返さないため
         # 探した場所は実パス 解き直さない（:meth:`load_module` と同じ）
         resolved = path
-        cache = ("mod2", resolved, self._native_enabled())
+        cache = ("mod2", resolved, self._dll_allowed() and not _running_forbids_dll())
         if cache in self._modules:
+            if scripts_snapshot.is_probing() and cache in self._dll_failed:
+                # 診断の描き直しで読まずにおいた DLL（:meth:`_native_module`） 控えから返す時も
+                # 読まなかった物として残す 残像の前のコマで先に引くと、控えの nil だけが返り、
+                # 再生ヘッドのコマで要った事が記録に出ない（PR #649 の 37 回目）
+                scripts_snapshot.note_probe_skipped_dll(key)
             # 前の描画で読んだ DLL の表を使い回す時も、写しと同じファイルかを見る
             # （1 度同じと分かれば読み直さない）
             snapshot = self._snapshot
@@ -1124,7 +1922,8 @@ class LuaScriptRuntime:
         if marker in self._modules:
             return
         self._modules[marker] = None
-        if not self._native_enabled() or self._locate(name, MODULE_SUFFIXES) is not None:
+        # 読まないランタイム（作品の欄の Lua）では設定を入れても探さないので、探せるとは書かない
+        if not self._dll_allowed() or self._locate(name, MODULE_SUFFIXES) is not None:
             return
         if plugin.may_provide(name):
             self._report.note_missing(
@@ -1138,9 +1937,18 @@ class LuaScriptRuntime:
         ファイルとしては存在しないので、先にここを見ないと
         「見つかりません」で終わる（合成フォントの ``compositefont``）
         プラグインを読まない設定のときと、AviUtl2 が入っていないときは ``None``
-        で、ファイルを探す従来の道へ落ちる
+        で、ファイルを探す従来の道へ落ちる 作品の欄に書いた Lua からも読まない
         """
-        if not self._native_enabled():
+        # 作ったランタイムに加えて、いま走っている実行の決まりも見る 配布スクリプトが
+        # ``obj.module`` を ``obj.setoption`` へ置くと、作品の欄の Lua がそれを通して読める
+        # 読む時に DLL は初期化まで走るので、呼ぶ時（:meth:`_native_function`）に断っても遅い
+        if not self._dll_allowed() or _running_forbids_dll():
+            return None
+        if scripts_snapshot.is_probing():
+            # 診断の描き直しでは汎用プラグインも読まない（:meth:`_native_module` と同じ理由）
+            # 引けば読みに行く名前だけを、読まずにおいた物として残す
+            if name in plugin.KNOWN_PROVIDERS or plugin.scan_all():
+                scripts_snapshot.note_probe_skipped_dll(name)
             return None
         snapshot = self._snapshot
         known, recorded = snapshot.plugin(name) if snapshot is not None else (False, None)
@@ -1202,10 +2010,25 @@ class LuaScriptRuntime:
         写しがあれば、読む前に今のファイルが写しの要約と同じかを見る 違えば読まずに書き出しを
         断る（DLL は写せないので、場所と中身の要約だけを持つ）
         """
+        # いま走っている実行の決まりも見る（:meth:`_plugin_module` と同じ理由）
+        if not self._allow_dll or _running_forbids_dll():
+            self._report.note_missing(
+                f'モジュール "{name}" は DLL（{path.name}）で、作品の欄に書いた Lua からは読まない'
+            )
+            return None
         if not self._native_enabled():
             self._report.note_missing(
                 f'モジュール "{name}" は DLL（{path.name}）で、読まない設定になっている'
             )
+            return None
+        if scripts_snapshot.is_probing():
+            # AI へ返す記録を取る診断の描き直しでは DLL を読まない 読んだランタイムは手放せず
+            # （下の _PINNED_RUNTIMES）、描き直しは手の空いた物を使い回さないので、診断を読む
+            # たびに DLL を持ったランタイムが 1 つずつ溜まり、プロセスが終わるまで返らない
+            # 短命の子のプロセスで描き直す道は、作品の読み直しと描き手の用意を診断ごとに払う
+            # 割に、欄の Lua 自身は元から DLL を読まない（AI が要るのは欄の Lua の記録）
+            # 読まなかった事は呼ぶ側が記録に残し、AI に DLL の部分は走らせていないと分からせる
+            scripts_snapshot.note_probe_skipped_dll(name)
             return None
         if self._snapshot is not None:
             if not self._snapshot.check_native(path):
@@ -1272,6 +2095,13 @@ class LuaScriptRuntime:
             # 設定を切ったあとも同じ表から DLL を呼べてしまう
             if not self._native_enabled():
                 raise LuaError(f"{module.path.name} の {name}: DLL のモジュールを読まない設定")
+            # 作ったランタイムではなく、いま走っているランタイムの決まりで見る 配布スクリプトが
+            # 関数を ``obj.setoption`` へ置くと、作品の欄の Lua（DLL を読まないランタイム）が
+            # ``obj.getoption`` で受け取って呼べる 呼ぶ側を見ないと、読まない決まりを回って届く
+            if not _running_allows_dll():
+                raise LuaError(
+                    f"{module.path.name} の {name}: 作品の欄に書いた Lua からは DLL を呼ばない"
+                )
             converted = [self._from_lua(value) for value in args]
             try:
                 results = module.call(name, converted)
