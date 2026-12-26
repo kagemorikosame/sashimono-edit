@@ -639,6 +639,8 @@ def _own_lua(clip: Clip) -> set[str]:
 _Static = tuple[object, ...]
 #: 割った片をつないだ 1 続きの形 （:data:`_Static`, 頭, 終わり, 素材の読み始め）
 _Segment = tuple[_Static, int, int, Fraction]
+#: クリップの描く時刻の形 （つないだ形の並び, 掛かるグループ制御（割った元の ID, まとめるか））
+_Shape = tuple[tuple[_Segment, ...], frozenset[tuple[ClipId, bool]]]
 
 
 class _Shapes:
@@ -652,12 +654,19 @@ class _Shapes:
         self.pieces: dict[tuple[SceneId | None, ClipId], list[tuple[Track, Clip]]] = {}
         #: どこかのシーンのクリップが置いている場面
         self.placed: set[SceneId] = set()
+        self._canonical = canonical
+        #: タイムラインごとのグループ制御（トラック, クリップ）と、受け持ちを数えるトラックの並び
+        self._groups: dict[SceneId | None, list[tuple[Track, Clip]]] = {}
+        self._orders = {key: timeline.picture_tracks() for key, timeline in self._timelines.items()}
         for key, timeline in self._timelines.items():
+            groups = self._groups.setdefault(key, [])
             for track in timeline.tracks:
                 for clip in track.clips:
                     self.pieces.setdefault((key, canonical(clip.id)), []).append((track, clip))
                     if clip.scene_id is not None:
                         self.placed.add(clip.scene_id)
+                    if clip.is_group:
+                        groups.append((track, clip))
         self._reach: dict[tuple[SceneId, int], frozenset[str]] = {}
         self._active = {
             key: {track.id for track in timeline.active_picture_tracks()}
@@ -682,8 +691,13 @@ class _Shapes:
             params.get(GROUP_AS_ONE) if clip.is_group else None,
         )
 
-    def shape(self, place: tuple[SceneId | None, ClipId]) -> tuple[_Segment, ...]:
-        """割った片を、割る前の 1 本に戻した形 割るだけなら割る前と同じ形になる
+    def shape(self, place: tuple[SceneId | None, ClipId]) -> _Shape:
+        """割った片を、割る前の 1 本に戻した形と、掛かるグループ制御 割るだけなら割る前と同じ形
+
+        掛かるグループ制御も比べる トラックの並べ替えは片の形を変えないが、1 枚にまとめる
+        グループ制御の受け持ちから外れると描く深さが浅くなり、深さの上限で止まっていた場面の
+        中の欄の Lua が走り始める（PR #649 の 40 回目のレビュー） 受け持ちの変わらない並べ替えは
+        同じ形になって通る
 
         つなぐのは、前の片の終わりから次の片が始まり、素材の読み始めが前の片の進んだ分だけ
         進んでいて（割る命令と同じ :func:`_reads_source_time` の数え方）、ほかの形が同じ時だけ
@@ -704,7 +718,22 @@ class _Shapes:
                     continue
             segments.append((static, clip.timeline_start, clip.timeline_end, clip.source_in))
             ended = clip.source_in + self._consumed(clip, rate)
-        return tuple(segments)
+        return tuple(segments), self._controllers(place)
+
+    def _controllers(self, place: tuple[SceneId | None, ClipId]) -> frozenset[tuple[ClipId, bool]]:
+        """片のどれかに掛かるグループ制御（割った元の ID と、1 枚にまとめるか）"""
+        key = place[0]
+        order = self._orders[key]
+        found: set[tuple[ClipId, bool]] = set()
+        for track, clip in self.pieces.get(place, ()):
+            for group_track, group in self._groups[key]:
+                if (
+                    group is not clip
+                    and group.overlaps(clip.timeline_start, clip.timeline_end)
+                    and group_reaches(order, group_track.id, group, track.id)
+                ):
+                    found.add((self._canonical(group.id), group_as_one(group)))
+        return frozenset(found)
 
     def _consumed(self, clip: Clip, rate: FrameRate) -> Fraction:
         if not _reads_source_time(self._project, clip):
@@ -726,7 +755,16 @@ class _Shapes:
         if timeline is not None:
             for track in timeline.tracks:
                 for clip in track.clips:
-                    found |= _own_lua(clip)
+                    # 1 段深く描く物（シーン・場面切り替え・1 枚にまとめるグループ制御）は、
+                    # 深さの上限の段では描く側が自分の列も走らせずに返す（:class:`_Walk`）
+                    # 集めると、描かれない欄の Lua のために置き方の手直しまで断る
+                    deeper = (
+                        clip.scene_id is not None
+                        or clip.is_transition
+                        or (clip.is_group and group_as_one(clip))
+                    )
+                    if level < MAX_SCENE_DEPTH or not deeper:
+                        found |= _own_lua(clip)
                     if clip.scene_id is not None and level < MAX_SCENE_DEPTH:
                         found |= self.reach(clip.scene_id, level + 1)
         result = frozenset(found)

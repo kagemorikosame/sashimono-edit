@@ -24,6 +24,7 @@ from sashimono.compat.aviutl import PREFIX
 from sashimono.compat.aviutl.catalog import (
     SCRIPT_SUFFIXES,
     ScriptCatalog,
+    field_lua_held,
     script_catalog,
     user_shader_setting,
 )
@@ -40,6 +41,7 @@ from sashimono.compat.aviutl.objapi import (
     sharing_pixels,
 )
 from sashimono.compat.aviutl.report import (
+    FIELD_LUA_HELD,
     FIELD_LUA_KEPT_STATE,
     FIELD_LUA_SPOILED,
     FIELD_LUA_UNCOPIED,
@@ -247,6 +249,12 @@ class ScriptStage:
         if self._snapshot is not None:
             return self._snapshot.user_shaders
         return user_shader_setting()
+
+    def _field_lua_held(self) -> bool:
+        """作品の欄の Lua を止めているか 写しがあれば写しを取った時の設定"""
+        if self._snapshot is not None:
+            return self._snapshot.field_lua_held
+        return field_lua_held()
 
     def set_screen(self, width: int, height: int) -> None:
         self._screen = (width, height)
@@ -627,6 +635,12 @@ class ScriptStage:
                     pending.append((effect, ran))
                     continue
                 ran += 1
+                if effect.kind == SCRIPT_CONTROL_KIND and self._field_lua_held():
+                    # AI が開いた作品の欄の Lua は、人が走らせると決めるまで走らせない 止めた事は
+                    # 記録に出す（印は付けない 画素から作った物ではなく、AI にも止めた訳が要る）
+                    global_report.note_missing(FIELD_LUA_HELD)
+                    failed.append(effect)
+                    continue
                 if effect.kind == SCRIPT_CONTROL_KIND:
                     if pending:
                         self._bake_pending(

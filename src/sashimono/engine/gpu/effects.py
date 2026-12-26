@@ -636,6 +636,11 @@ class EffectProcessor:
         plan: list[_Placed | None] = []
         scope: int | None = None
         for index, effect in enumerate(effects):
+            if effect.kind == OFFSCREEN_KIND and effect.enabled:
+                # 描く側（:meth:`apply`）はオフスクリーン描画の所で範囲を閉じる ここで閉じないと、
+                # 後ろのブラーが範囲の中の動きを絵全体の動きに数え、範囲の外の絵までぶらす
+                # （PR #649 の 40 回目のレビュー）
+                scope = None
             compiled = self._compile(effect)
             if compiled is None or not effect.enabled:
                 plan.append(None)

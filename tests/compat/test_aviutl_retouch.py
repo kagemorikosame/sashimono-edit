@@ -4066,3 +4066,85 @@ class TestReviewedThirtyNinth:
         assert [effect.kind for effect in orders[1]] == []
         # 今の絵（L が読み込む前の絵）には掛けた
         assert ("flip",) in baked
+
+
+class TestReviewedFortieth:
+    """PR #649 の 40 回目のレビュー"""
+
+    def test_a_held_field_lua_does_not_run_and_is_reported(self) -> None:
+        """欄の Lua を止めている間（AI が開いた作品）は走らせず、止めた事を記録に出す
+
+        走らせると、AI の欄の Lua を許していない人の所で、AI が選んだ作品の欄の Lua が
+        画面の画素を読む 記録が無いと、なぜ描かれないのかが人にも AI にも分からない
+        """
+        from sashimono.compat.aviutl.catalog import ScriptCatalog, set_field_lua_held
+        from sashimono.compat.aviutl.report import FIELD_LUA_HELD
+        from sashimono.engine.render.scripts import ScriptStage
+
+        clip = Clip(timeline_start=0, duration=30, source=SHAPE.create(), effects=())
+        stage = ScriptStage(ScriptCatalog(roots=()), screen=(64, 64))
+        before = _recorded(FIELD_LUA_HELD)
+        set_field_lua_held(True)
+        try:
+            calls, failed, _ = stage._run(
+                clip, (_field("obj.ox = 50"),), _image(), frame=0, fps=30.0
+            )
+        finally:
+            set_field_lua_held(False)
+            stage.close()
+        (call,) = calls
+        assert call.x == 0
+        assert len(failed) == 1
+        assert _recorded(FIELD_LUA_HELD) == before + 1
+
+    def test_the_export_child_holds_the_field_lua_too(self) -> None:
+        """書き出しの子へも止めている事を写す 写さないと、書き出しでだけ欄の Lua が走る"""
+        from sashimono.compat.aviutl.catalog import field_lua_held, set_field_lua_held
+        from sashimono.compat.aviutl.snapshot import ScriptSnapshot
+        from sashimono.engine.encode.export_job import AviUtlRuntime
+
+        set_field_lua_held(True)
+        try:
+            runtime = AviUtlRuntime.capture()
+            snapshot = ScriptSnapshot({}, field_lua_held=field_lua_held())
+        finally:
+            set_field_lua_held(False)
+        assert runtime.field_lua_held
+        assert snapshot.field_lua_held
+        try:
+            runtime.apply()
+            assert field_lua_held()
+        finally:
+            set_field_lua_held(False)
+
+    def test_a_blur_after_offscreen_ignores_a_move_inside_the_closed_filter(
+        self, gl: OffscreenGLContext
+    ) -> None:
+        """部分フィルタ → 動く変形 → オフスクリーン描画 → モーションブラー 部分フィルタは
+        オフスクリーン描画で閉じるので、範囲の中だけの動きでは範囲の外の絵をぶらさない
+
+        動きを数える計画がオフスクリーン描画で範囲を閉じなかったので、絵と交わらない範囲の
+        中の動きを絵全体の動きに数え、絵までぶらした
+        """
+        region = registry.require("partial_filter").create(
+            center_x=-1000.0, center_y=0.0, region_width=50, region_height=400
+        )
+        sliding = registry.require(TRANSFORM_EFFECT_KIND).create(
+            pos_x=AnimatedValue(
+                keyframes=(Keyframe(frame=0, value=0.0), Keyframe(frame=40, value=200.0))
+            )
+        )
+        offscreen = registry.require(OFFSCREEN_KIND).create()
+        blur = registry.require("motion_blur").create(shutter=4.0, samples=16)
+        figure = SHAPE.create(width=60.0, height=60.0, color=(1.0, 1.0, 1.0, 1.0))
+
+        def at_twenty(*effects: Effect) -> np.ndarray:
+            renderer = FrameRenderer(_project(figure, effects), context=gl)
+            try:
+                return np.asarray(renderer.render(20)).astype(int)
+            finally:
+                renderer.close()
+
+        sharp = at_twenty(region, sliding, offscreen)
+        blurred = at_twenty(region, sliding, offscreen, blur)
+        assert np.abs(sharp - blurred).max() <= 1

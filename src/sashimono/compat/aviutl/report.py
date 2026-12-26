@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 
 __all__ = [
     "AVIUTL_OBJ_NAMES",
+    "FIELD_LUA_HELD",
     "FIELD_LUA_KEPT_STATE",
     "FIELD_LUA_PROBE_ASIDE",
     "FIELD_LUA_PROBE_SKIPPED_DLL",
@@ -252,6 +253,13 @@ FIELD_LUA_UNCOPIED = "スクリプト制御（控えを写せず走らせなか�
 #: 前の欄の Lua の後片付けに失敗したので、そのコマの残りの欄の Lua を走らせなかった記録
 #: （PR #649 の 37 回目 :meth:`~sashimono.engine.render.scripts.ScriptStage.end_frame`）
 FIELD_LUA_SPOILED = "スクリプト制御（前の欄の後片付けに失敗したので、このコマでは走らせなかった）"
+
+#: AI が開いた作品の欄の Lua を止めているので走らせなかった記録
+#: （:func:`~sashimono.compat.aviutl.catalog.set_field_lua_held` PR #649 の 40 回目のレビュー）
+FIELD_LUA_HELD = (
+    "スクリプト制御（AI が開いた作品なので止めている 人が開き直すか、"
+    "AI が作品の欄の Lua を書くのを許すと走る）"
+)
 
 #: 止まった欄の Lua を戻した後も、``obj.setoption`` の値に関数かコルーチンが残る その中の状態
 #: （上値・止まった所）は写せないので、止まった欄が進めた分は後ろの欄へそのまま渡る

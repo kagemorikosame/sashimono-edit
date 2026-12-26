@@ -107,7 +107,9 @@ from sashimono.compat.aviutl import native, plugin
 from sashimono.compat.aviutl.catalog import (
     ScriptEntry,
     builtin_script_setting,
+    field_lua_held,
     set_builtin_script_setting,
+    set_field_lua_held,
     set_user_shader_setting,
     user_shader_setting,
 )
@@ -1739,6 +1741,10 @@ class MainWindow(QMainWindow):
         if user_shader_setting() != preferences.aviutl_user_pixelshader:
             set_user_shader_setting(preferences.aviutl_user_pixelshader)
             # シェーダを走らせるか飛ばすかで絵が変わる
+            self._preview.refresh_all()
+        if preferences.ai_field_lua and field_lua_held():
+            # 許す設定を入れたら、AI が開いた作品の欄の Lua も走らせる 絵が変わる
+            set_field_lua_held(False)
             self._preview.refresh_all()
         self._request_all_proxies()
         self._apply_auto_quality()
@@ -3540,6 +3546,8 @@ class MainWindow(QMainWindow):
         """
         self._playback.stop()
         previous = self._document.project
+        # 新しい作品は欄の Lua を持たない 後で人が置いた欄の Lua は人の物として走らせる
+        set_field_lua_held(False)
         self._document.reset(created, within_checkpoint=self._document.in_checkpoint)
         self._leave_project(previous)
         self._path = None
@@ -3624,15 +3632,24 @@ class MainWindow(QMainWindow):
             return
         self._adopt_opened(project, Path(name))
 
-    def _adopt_opened(self, project: Project, path: Path, *, notice: bool = True) -> None:
+    def _adopt_opened(
+        self, project: Project, path: Path, *, notice: bool = True, by_assistant: bool = False
+    ) -> None:
         """開いた作品へ差し替える 画面の〔開く…〕と AI の open_project（#349）が通る所
 
         AI の指示の段を開いていれば開いたまま差し替える（:meth:`_adopt_new` と同じ訳）
         ``notice`` が真なら、見つからない素材があれば窓で知らせる（#447） AI が開いたときは
         道具の結果で知らせ、持ち出し用パッケージは使っていない素材をわざと入れないので出さない
+
+        ``by_assistant`` は AI が選んで開いたか AI の欄の Lua を許していなければ、開いた作品の
+        欄の Lua を止めておく（:func:`set_field_lua_held` PR #649 の 40 回目のレビュー） 人が
+        確かめたのは開く場所だけで、中の欄の Lua を走らせる事ではない 人が開いた作品は人の物
+        として走らせる
         """
         self._playback.stop()
         previous = self._document.project
+        # 差し替えてプレビューへ渡すより先に決める 後で決めると、開いた所の 1 枚で走る
+        set_field_lua_held(by_assistant and not self._preferences.ai_field_lua)
         self._document.reset(project, within_checkpoint=self._document.in_checkpoint)
         self._leave_project(previous)
         self._path = path
@@ -4826,7 +4843,9 @@ class MainWindow(QMainWindow):
                 )
             )
             return
-        self._adopt_opened(opened.project, opened.project_path, notice=False)
+        self._adopt_opened(
+            opened.project, opened.project_path, notice=False, by_assistant=job.by_assistant
+        )
         lacking = opened_summary(opened)
         job.note(
             tr("開きました: {path}", path=opened.project_path) + (f"\n{lacking}" if lacking else "")
@@ -5364,7 +5383,7 @@ class MainWindow(QMainWindow):
                     "開くなら人が〔開く…〕の窓で決めてください"
                 )
             )
-        self._adopt_opened(project, path, notice=False)
+        self._adopt_opened(project, path, notice=False, by_assistant=True)
 
     def start_new_project(
         self, *, resolution: tuple[int, int] | None, frame_rate: FrameRate | None

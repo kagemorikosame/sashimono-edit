@@ -1372,3 +1372,85 @@ def test_a_body_that_cannot_be_written_is_refused_before_the_edit(host: FakeHost
         )
     assert not field_lua_sources(host.document.project)
     assert not field_lua_records()
+
+
+# --- グループ制御の受け持ちと、深さの上限の段の置き方（PR #649 の 40 回目のレビュー） ---
+
+
+def test_ai_cannot_move_a_track_out_of_a_one_picture_group_onto_a_deeper_field_lua(
+    host: FakeHost,
+) -> None:
+    """1 枚にまとめるグループ制御 G の受け持つトラック C が、8 段の場面の連なりを置き、いちばん
+    奥に欄の Lua があるとき、C を G の受け持ちから外す並べ替えは断る
+
+    G の中では 1 段深く描くので、いちばん奥の欄の Lua は深さの上限で走っていない 並べ替えは
+    クリップの形を変えないので通り、外れて浅くなった所で欄の Lua が走り始めた
+    """
+    rate = host.document.project.rate
+    scenes, _ = _chain(rate, 8, 1)
+    for scene in scenes:
+        host.document.execute(AddScene(scene))
+    group = Track(kind=TrackKind.VIDEO, name="G", clips=(_group(as_one=True),))
+    placed = Clip(timeline_start=0, duration=10, scene_id=scenes[-1].id)
+    chained = Track(kind=TrackKind.VIDEO, name="C", clips=(placed,))
+    host.document.execute(AddTrack(group))
+    host.document.execute(AddTrack(chained))
+    tracks = host.document.project.timeline.picture_tracks()
+    assert [track.name for track in tracks][-2:] == ["G", "C"]
+    before = host.document.project
+    with pytest.raises(ToolError, match="lua_script"):
+        run(host, "move_track", track_id=str(chained.id), index=0)
+    assert host.document.project is before
+
+
+def test_ai_can_move_a_track_that_keeps_its_group(host: FakeHost) -> None:
+    """グループ制御の受け持ちが変わらない並べ替えは通す 描く深さも走る所も変わらない
+
+    断ると、欄の Lua を使う場面を置いた作品で、AI がトラックの並びを整えられない
+    """
+    rate = host.document.project.rate
+    scenes, _ = _chain(rate, 8, 1)
+    for scene in scenes:
+        host.document.execute(AddScene(scene))
+    placed = Clip(timeline_start=0, duration=10, scene_id=scenes[-1].id)
+    chained = Track(kind=TrackKind.VIDEO, name="C", clips=(placed,))
+    host.document.execute(AddTrack(chained))
+    plain = Track(kind=TrackKind.VIDEO, name="P", clips=(_text_clip(),))
+    host.document.execute(AddTrack(plain))
+    run(host, "move_track", track_id=str(plain.id), index=0)
+    assert not field_lua_records()
+
+
+def test_a_scene_placement_s_own_field_lua_at_the_depth_limit_is_not_counted(
+    host: FakeHost,
+) -> None:
+    """8 段目の場面に置いた 9 段目の場面のクリップ自身の欄の Lua は、描く側が置いたクリップごと
+    描かないので、本編の置き方を替えても断らない（8 段目の普通のクリップの欄の Lua は断る）
+
+    集めると、走らない欄の Lua のために置き方の手直しまで断る
+    """
+    rate = host.document.project.rate
+    beyond = Scene(
+        name="9 段目",
+        timeline=Timeline(rate=rate, tracks=(Track(kind=TrackKind.VIDEO, clips=(_text_clip(),)),)),
+    )
+    host.document.execute(AddScene(beyond))
+    deepest = Clip(timeline_start=0, duration=10, scene_id=beyond.id, effects=(_lua(),))
+    scenes = [
+        Scene(
+            name="8 段目",
+            timeline=Timeline(rate=rate, tracks=(Track(kind=TrackKind.VIDEO, clips=(deepest,)),)),
+        )
+    ]
+    for level in range(7):
+        child = scenes[-1]
+        clip = Clip(timeline_start=0, duration=10, scene_id=child.id)
+        scenes.append(
+            Scene(
+                name=f"段 {level}",
+                timeline=Timeline(rate=rate, tracks=(Track(kind=TrackKind.VIDEO, clips=(clip,)),)),
+            )
+        )
+    placed = _place_top(host, scenes)
+    _slide(host, placed, 1)
+    assert not field_lua_records()
