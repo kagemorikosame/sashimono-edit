@@ -646,6 +646,11 @@ class MainWindow(QMainWindow):
         self._shown_root = self._document.project
         #: 画面が文書に追い付く頼みを積んだか（:meth:`_on_document_moved`）
         self._catch_up_queued = False
+        #: 段の中で作品を差し替える前の作品と場所と保存の印（:meth:`_keep_before_replace`）
+        #: （段の番号, 段の始めの作品, 場所, 保存した作品, 退避した作品）
+        self._before_replace: (
+            tuple[int, Project | None, Path | None, Project | None, Project | None] | None
+        ) = None
         #: 再生ヘッドのフレームを数えているレート 変わったら数え直す（:meth:`_retime_playhead`）
         self._playhead_rate = self._document.project.rate
         #: 前に自動で決めた再生品質の分母 決め直した値が同じなら当てない（#487）
@@ -2300,8 +2305,51 @@ class MainWindow(QMainWindow):
         if self._document.project is not self._shown_root:
             self._on_project_changed()
 
+    def _keep_before_replace(self) -> None:
+        """段の中で作品を差し替える前に、段の始めの作品と場所と保存の印を覚える
+
+        段を断ると :meth:`Document.checkpoint` は作品だけを段の始めへ戻す 場所を覚えないと、
+        戻した作品に差し替えた作品の場所が残り、上書き保存が差し替えた作品のファイルへ前の
+        作品を書く 同じ段で 2 度差し替えても、戻るのは段の始めなので初めの 1 回だけ覚える
+        """
+        document = self._document
+        if not document.in_checkpoint:
+            return
+        kept = self._before_replace
+        if kept is not None and kept[0] == document.checkpoint_serial:
+            return
+        self._before_replace = (
+            document.checkpoint_serial,
+            document.checkpoint_before,
+            self._path,
+            self._saved,
+            self._autosaved,
+        )
+
+    def _restore_before_replace(self, root: Project) -> None:
+        """段を断って差し替える前の作品へ戻ったら、場所と保存の印と錠も戻す"""
+        kept = self._before_replace
+        if kept is None:
+            return
+        _, start, path, saved, autosaved = kept
+        if root is not start:
+            if not self._document.in_checkpoint:
+                # 段を閉じた（差し替えたまま終えた） もう戻らない
+                self._before_replace = None
+            return
+        self._before_replace = None
+        self._path = path
+        self._saved = saved
+        self._autosaved = autosaved
+        if path is None:
+            self._release_lock()
+        else:
+            # 尋ねない 戻すのは前に自分が開いていた作品で、窓を出すと戻す途中で止まる
+            self._claim(path, ask=False)
+
     def _on_project_changed(self) -> None:
         root = self._document.project
+        self._restore_before_replace(root)
         if self._active_scene is not None and root.find_scene(self._active_scene) is None:
             # 取り消しでシーンが消えたら、メインへ戻る
             self._active_scene = None
@@ -3579,6 +3627,7 @@ class MainWindow(QMainWindow):
         """
         self._playback.stop()
         previous = self._document.project
+        self._keep_before_replace()
         self._document.reset(created, within_checkpoint=self._document.in_checkpoint)
         self._leave_project(previous)
         self._path = None
@@ -3683,6 +3732,7 @@ class MainWindow(QMainWindow):
         project = replace(
             project, field_lua_held=by_assistant and not self._preferences.ai_field_lua
         )
+        self._keep_before_replace()
         self._document.reset(project, within_checkpoint=self._document.in_checkpoint)
         self._leave_project(previous)
         self._path = path

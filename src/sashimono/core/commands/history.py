@@ -505,6 +505,15 @@ class Document:
         return self._generation
 
     @property
+    def checkpoint_before(self) -> Project | None:
+        """開いている一番外の段の始めの作品 段を開いていなければ None
+
+        段の中で作品を差し替える（:meth:`reset`）と差し替えた作品になる 差し替える前に読めば、
+        段を断った時に :meth:`checkpoint` が戻す作品と同じ物
+        """
+        return self._checkpoint_before
+
+    @property
     def checkpoint_serial(self) -> int:
         """一番外の段を開いた回数 開くたびに 1 つ増える（段を開いていなくても前の値のまま）"""
         return self._checkpoint_serial

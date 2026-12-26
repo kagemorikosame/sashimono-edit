@@ -165,3 +165,27 @@ def test_with_the_allowance_the_ai_s_project_runs(window: MainWindow, saved: Pat
     window._apply_preferences(replace(Preferences(), ai_field_lua=True))
     window.open_project_file(saved)
     assert not window.document.project.field_lua_held
+
+
+def test_a_rolled_back_open_brings_back_the_earlier_place(
+    window: MainWindow, saved: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """段の中で開いた作品を段ごと戻したら、作品の場所と保存の印も前の作品へ戻る
+    （PR #649 の 41 回目のレビューで追った :meth:`Document.checkpoint` の戻し）
+
+    戻さないと、前の作品に差し替えた作品の場所が残り、上書き保存が差し替えた作品の
+    ファイルへ前の作品を書く
+    """
+    earlier = tmp_path / "前の作品.sme"
+    save_project(Project.create(name="前"), earlier)
+    _person_opens(window, earlier, monkeypatch)
+    document = window.document
+    start = document.project
+    with pytest.raises(RuntimeError, match="断る"), document.checkpoint("AI が開く"):
+        window.open_project_file(saved)
+        assert window._path == saved
+        raise RuntimeError("断る")
+    assert document.project is start
+    QApplication.processEvents()
+    assert window._path == earlier
+    assert not window.is_modified
