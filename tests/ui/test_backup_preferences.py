@@ -86,6 +86,38 @@ def _placed_like_the_app(shelf: Path, name: str, data: bytes) -> None:
             held.rename(temporary, name, replace=False)
 
 
+def _inherit_nothing(folder: Path) -> None:
+    """``folder`` の DACL を、持ち主だけに許し中の物へ何も受け継がせない形にする（Windows）
+
+    icacls で受け継ぎを外すだけだと、元から明示で付いていた受け継がせる許し（CI の作業の
+    フォルダにある）が残る SDDL で DACL を丸ごと置き換える
+    """
+    if sys.platform != "win32":
+        pytest.skip("Windows の DACL の話")
+    import ctypes
+    from ctypes import wintypes
+
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    descriptor = ctypes.c_void_p()
+    convert = advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW
+    convert.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_void_p,
+    ]
+    # 持ち主の権利（OW）だけを、受け継がせない印で許し、親からも受け継がない（P）
+    assert convert("D:P(A;;FA;;;OW)", 1, ctypes.byref(descriptor), None), ctypes.get_last_error()
+    try:
+        put = advapi32.SetFileSecurityW
+        put.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_void_p]
+        # DACL_SECURITY_INFORMATION と PROTECTED_DACL_SECURITY_INFORMATION
+        assert put(str(folder), 0x4 | 0x80000000, descriptor), ctypes.get_last_error()
+    finally:
+        kernel32.LocalFree(descriptor)
+
+
 def _setting(root: Path) -> str:
     """置き場 ``root``（Sashimono 専用のフォルダ）を使う設定の値 選ぶフォルダはその親"""
     assert root.name == STATE_SUBFOLDER
@@ -727,23 +759,13 @@ class TestTheBackups:
     ) -> None:
         # 棚が中の物へ何も受け継がせないと、受け継ぎ直した物は誰も読めない その時は完成の名前へ
         # 移さずに消す（#654 の CodeRabbit の講評） 移してから気付くと、戻せない控えが世代になる
-        import getpass
-        import subprocess
-
         from sashimono.core.io import folder_pin
 
         if sys.platform != "win32":
             pytest.skip("Windows の DACL の話")
         shelf = tmp_path / "棚"
         shelf.mkdir()
-        done = subprocess.run(
-            ["icacls", str(shelf), "/inheritance:r", "/grant:r", f"{getpass.getuser()}:F"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if done.returncode != 0:
-            pytest.skip(f"許しを替えられない: {done.stdout}{done.stderr}")
+        _inherit_nothing(shelf)
         temporary, final = ".控え.sme.copying", "控え.sme"
         with folder_pin.folder_of(shelf, steady=True) as held:
             with held.create_unshared(temporary, temporary + ".private") as writer:
