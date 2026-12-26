@@ -570,6 +570,8 @@ class TestTheBackups:
             created.execute(RenameProject("1 回目"))
             assert created.save_project()
             shelf = backup_folder(created._path, root)
+            # 1 回目の保存は前の中身が無いので棚を作らない 落ちた残りのある棚を先に置く
+            shelf.mkdir(parents=True, exist_ok=True)
             left = shelf / ".20200101-000000-000000-abcdef12.copying.private"
             left.mkdir(mode=0o700)
             (left / "w").write_bytes(b"")
