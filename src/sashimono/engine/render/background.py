@@ -139,6 +139,7 @@ class BackgroundPrefetch(QObject):
         playhead: int,
         backdrop: Backdrop = BLACK,
         camera_view: bool = True,
+        scene_quality: str = "high",
         rain_passes: int | None = None,
     ) -> None:
         super().__init__()
@@ -161,6 +162,7 @@ class BackgroundPrefetch(QObject):
                 playhead=playhead,
                 backdrop=backdrop,
                 camera_view=camera_view,
+                scene_quality=scene_quality,
                 rain_passes=rain_passes,
                 failed=lambda reason: self.failed.emit(self, reason),
                 ended=lambda reason: self.ended.emit(self, reason),
@@ -223,6 +225,10 @@ class BackgroundPrefetch(QObject):
     def set_camera_view(self, enabled: bool) -> None:
         """カメラ制御を通して撮るかを変える（#592） 描いた絵が変わるので全部出さなくする"""
         self._send("camera_view", enabled, invalidation=Invalidation.all())
+
+    def set_scene_quality(self, quality: str) -> None:
+        """3D の品質を変える（#592） 描いた絵が変わるので全部出さなくする"""
+        self._send("scene_quality", quality, invalidation=Invalidation.all())
 
     def set_decode_threads(self, threads: int) -> None:
         self._send("threads", threads)
@@ -329,6 +335,7 @@ class _Worker(QThread):
         playhead: int,
         backdrop: Backdrop,
         camera_view: bool,
+        scene_quality: str,
         rain_passes: int | None,
         failed: Callable[[str], None],
         ended: Callable[[str], None],
@@ -345,6 +352,7 @@ class _Worker(QThread):
         self._playhead = playhead
         self._backdrop = backdrop
         self._camera_view = camera_view
+        self._scene_quality = scene_quality
         self._rain_passes = rain_passes
         self._failed = failed
         self._ended = ended
@@ -374,6 +382,7 @@ class _Worker(QThread):
                 rain_passes=self._rain_passes,
             )
             renderer.set_camera_view(self._camera_view)
+            renderer.set_scene_quality(self._scene_quality)
             cache = PreviewCache(
                 renderer,
                 budget_bytes=self._budget,
@@ -507,6 +516,11 @@ class _Worker(QThread):
             (enabled,) = args
             assert isinstance(enabled, bool)
             renderer.set_camera_view(enabled)
+            cache.invalidate(Invalidation.all())
+        elif name == "scene_quality":
+            (quality,) = args
+            assert isinstance(quality, str)
+            renderer.set_scene_quality(quality)
             cache.invalidate(Invalidation.all())
         elif name == "threads":
             (threads,) = args

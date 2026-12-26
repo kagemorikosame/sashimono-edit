@@ -26,7 +26,7 @@ import sys
 import threading
 import time
 import uuid
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -729,6 +729,11 @@ def backup_before_save(
     return None if made is None else made.path
 
 
+#: 世代の控えの中身を写す関数（:func:`backup_with_shelf` の ``take``） 押さえた棚と名前を渡すと
+#: 棚の手からそこへ写し、``None`` ならどこにも書かずに照らす どちらも写した覚えを返す
+Take = Callable[[tuple[Folder, str] | None], CopiedOut]
+
+
 def backup_with_shelf(
     target: Path,
     root: Path | None = None,
@@ -740,8 +745,22 @@ def backup_with_shelf(
     copied: CopiedOut | None = None,
     reuse: bool = False,
     others: Sequence[Path] = (),
+    take: Take | None = None,
 ) -> MadeBackup | None:
     """上書きする前の中身を控える ``target`` がまだ無ければ何もしない
+
+    ``take`` を渡すと、中身はそれに書かせる 押さえた棚と名前を渡すと棚の手からそこへ元を写し、
+    ``None`` を渡すとどこにも書かずに照らして、写した覚えを返す関数（画面の手の保存は許した身元と
+    照らしながら写す :func:`~sashimono.core.io.pre_upgrade.snapshot_of`） 決まりは 3 つ
+
+    - 書く所は押さえた棚の中の一時の名前（``.copying`` 世代に数えない）で、棚の手を基準に書く
+      使い捨ての所（OS の一時のフォルダ）を通さない 通すと、一時の所を作れないだけで控えが
+      取れない（#650 の承認の講評） 名前で書くと、押さえた後に棚の場所を差し替えられた時に、
+      照らしも片付けもしない別のフォルダへ作品を書き残す（#653 の CodeRabbit）
+    - 一時の物は最後まで持ち主だけ（0600） 元の権限は写した覚えで受け取り、照らし終えて置く
+      時に 1 度だけ付ける（:func:`_place_taken`） 途中で止まって残った物も 0600 のまま
+    - 使い回すかは、一時の物を作る前に、照らした要約で比べる 新しく作れない棚でも同じ中身の
+      控えを使い回せる（#653 の CodeRabbit）
 
     ``source`` を渡すと、中身はそこから取る（控えの棚は ``target`` で決める） AI の保存は
     置き換えた後に、人が許した前のファイル（残した物）から控える（#327）
@@ -772,7 +791,7 @@ def backup_with_shelf(
     """
     target = Path(target)
     origin = Path(source) if source is not None else target
-    if not origin.is_file():
+    if take is None and not origin.is_file():
         return None
     folder = backup_folder(target, root)
     existed = folder.is_dir()
@@ -785,6 +804,17 @@ def backup_with_shelf(
             identity = held.identity()
             shelf = BackupShelf(folder, *identity)
             _clear_stale_copies(held)
+            if take is not None:
+                if reuse:
+                    same = _same_digest_as_newest(held, take(None))
+                    if same is not None and not _newer_elsewhere(target, identity, same, others):
+                        held.verify()
+                        return MadeBackup(folder / same, shelf, added=False)
+                temporary, taken = _take_into(held, take)
+                made = _place_taken(held, folder, temporary, taken)
+                held.verify()
+                trim_backups(target, root, keep=keep, most=most, failed=failed, shelf=shelf)
+                return MadeBackup(made, shelf, added=True)
             same = _same_as_newest(held, origin, copied) if reuse else None
             if same is not None and not _newer_elsewhere(target, identity, same, others):
                 # 返す前に、棚がまだその場所にあるかを照らす Linux と macOS では開いた棚を改名
@@ -845,6 +875,121 @@ def _shelf_generations(folder: Path) -> tuple[tuple[int, int], list[str]] | None
     try:
         with folder_of(folder) as held:
             return held.identity(), _held_generations(held)
+    except OSError:
+        return None
+
+
+def _take_into(held: Folder, take: Take) -> tuple[str, CopiedOut]:
+    """押さえた棚 ``held`` の一時の名前へ、棚の手から ``take`` に元を写させる 一時の名前と写した
+    覚えを返す
+
+    写した物は持ち主だけのまま 失敗したら今この場で作った物だけを片付ける（写す側も片付ける
+    ので、ここでは残っていた時だけ）
+    """
+    stamp = f"{_next_stamp():%Y%m%d-%H%M%S-%f}"
+    temporary = f".{stamp}-{uuid.uuid4().hex[:8]}{_COPYING}"
+    try:
+        copied = take((held, temporary))
+    except OSError:
+        with contextlib.suppress(OSError):
+            held.unlink(temporary)
+        raise
+    return temporary, copied
+
+
+def _place_taken(held: Folder, folder: Path, temporary: str, copied: CopiedOut) -> Path:
+    """写し終えた一時の控え ``temporary`` を照らし、最後の名前へ置いて権限を付ける 置いた場所を返す
+
+    棚の手から開き直し、普通のファイルで写した覚えと同じ中身かを照らす 名前の決め方は
+    :func:`_write_backup` と同じ（一時の名前の頭の時刻に連番を足す） 失敗したら一時の物を片付ける
+
+    Linux と macOS は、照らした手を開いたまま最後の名前へ置き、置いた後にその手で元の作品の決まりの
+    権限（:func:`~sashimono.core.io.atomic.placed_mode`）を 1 度だけ付ける 一時の物（``.copying``）
+    は最後まで持ち主だけ 権限を付けてから置くと、その間に落ちた時に広い権限の一時の物が残る
+    （#653 の CodeRabbit） 置いてから付ける前に落ちると、置いた控えが持ち主だけのまま残る（狭い側
+    次の保存は権限が違うので使い回さずに新しく作る） 名前で付けると、その間に替えられた別の物に付く
+
+    Windows は権限を付けない 保存する人に作る・置く許しだけがあり中身を読む許しの無い棚では
+    読み戻せないので、写した時の大きさと更新時刻で照らして置く（#653 の CodeRabbit） 押さえた棚は
+    改名を断る手なので、照らした後に別の物へ替えられない
+    """
+    try:
+        if sys.platform == "win32":
+            _check_taken(held, folder, temporary, copied)
+            return _place_named(held, folder, temporary)
+        with held.open_read(temporary) as reader:
+            opened = os.fstat(reader.fileno())
+            if not stat.S_ISREG(opened.st_mode) or _digest_from(reader) != copied.digest:
+                raise OSError(f"控えに写した物が写した中身と合わない: {folder / temporary}")
+            placed = _place_named(held, folder, temporary)
+            try:
+                os.fchmod(reader.fileno(), placed_mode(copied, opened))
+            except OSError:
+                # 権限を付けられない控えは置いたままにしない（持ち主だけの控えが黙って増える）
+                with contextlib.suppress(OSError):
+                    held.unlink(placed.name)
+                raise
+            return placed
+    except OSError:
+        with contextlib.suppress(OSError):
+            held.unlink(temporary)
+        raise
+
+
+def _check_taken(held: Folder, folder: Path, temporary: str, copied: CopiedOut) -> None:
+    """Windows で、写し終えた一時の控えが写した物かを照らす 違えば ``OSError``
+
+    読めれば中身で照らす 読む許しの無い棚では、棚の手で見た大きさと更新時刻を、写した時の物と
+    比べる（リンクでない普通のファイルだけ）
+    """
+    try:
+        with held.open_read(temporary) as reader:
+            opened = os.fstat(reader.fileno())
+            if stat.S_ISREG(opened.st_mode) and _digest_from(reader) == copied.digest:
+                return
+            raise OSError(f"控えに写した物が写した中身と合わない: {folder / temporary}")
+    except PermissionError:
+        found = held.stat(temporary)
+        if (
+            found.regular
+            and not found.link
+            and copied.size is not None
+            and found.size == copied.size
+            and found.mtime_ns == copied.written_ns
+        ):
+            return
+        raise OSError(
+            f"控えに写した物が写した大きさと時刻に合わない: {folder / temporary}"
+        ) from None
+
+
+def _place_named(held: Folder, folder: Path, temporary: str) -> Path:
+    """一時の控え ``temporary`` を、空いている最後の名前へ排他で置く 置いた場所を返す"""
+    stamp = temporary[1:23]
+    number = 0
+    while True:
+        candidate = f"{stamp}-{number:03d}{SUFFIX}"
+        if _place_exclusive(held, temporary, candidate):
+            return folder / candidate
+        number += 1
+
+
+def _same_digest_as_newest(held: Folder, copied: CopiedOut) -> str | None:
+    """押さえた棚 ``held`` の一番新しい控えが、照らした要約 ``copied`` と同じ中身で、新しく作る
+    なら付く権限のままならその名前 違えば ``None``（:func:`_same_as_newest` の、元を読み終えた形）
+    """
+    try:
+        generations = _held_generations(held)
+        if not generations:
+            return None
+        newest = generations[-1]
+        with held.open_read(newest) as reader:
+            opened = os.fstat(reader.fileno())
+            if not stat.S_ISREG(opened.st_mode) or _is_reparse_point(opened):
+                return None
+            if not _same_permissions(opened, copied, reader, opened):
+                return None
+            return newest if _digest_from(reader) == copied.digest else None
     except OSError:
         return None
 

@@ -462,6 +462,50 @@ def _byte_percent(value: float) -> float:
 #:
 #: 項目名は AviUtl2 に効果を積んだエイリアスを作らせて読み取った（推測していない）
 _PARAMS: dict[str, dict[str, _Param]] = {
+    # カメラ制御の光源と効果（#592） 位置の Y は下向き正なので返す 緯度は正で上から当たり、
+    # Sashimono の緯度も同じ向き（AviUtl2 に緯度 20 で影が下へ落ちるのを描かせた）
+    **{
+        name: {
+            "緯度": _Param("latitude"),
+            "経度": _Param("longitude"),
+            "傾き": _Param("tilt"),
+            "明るさ": _Param("brightness"),
+            "影を付ける": _Param("shadow"),
+            "影の範囲": _Param("shadow_range"),
+        }
+        for name in ("平行光源(カメラ制御)", "並行光源(カメラ制御)")
+    },
+    "スポット光源(カメラ制御)": {
+        "X": _Param("pos_x"),
+        "Y": _Param("pos_y", _flip),
+        "Z": _Param("pos_z"),
+        "目標X": _Param("target_x"),
+        "目標Y": _Param("target_y", _flip),
+        "目標Z": _Param("target_z"),
+        "明るさ": _Param("brightness"),
+        "減衰": _Param("decay"),
+        "範囲": _Param("range"),
+        "ぼかし": _Param("blur"),
+        "影を付ける": _Param("shadow"),
+    },
+    "点光源(カメラ制御)": {
+        "X": _Param("pos_x"),
+        "Y": _Param("pos_y", _flip),
+        "Z": _Param("pos_z"),
+        "明るさ": _Param("brightness"),
+        "減衰": _Param("decay"),
+    },
+    "環境光(カメラ制御)": {"明るさ": _Param("brightness")},
+    "ライトブルーム(カメラ制御)": {"強さ": _Param("strength"), "拡散": _Param("spread")},
+    "材質設定(カメラ制御)": {"光沢度": _Param("gloss")},
+    "カメラ制御オプション": {"裏面を表示しない": _Param("cull")},
+    "手ぶれ": {"振幅": _Param("amplitude"), "角度": _Param("angle"), "間隔": _Param("interval")},
+    "目標中心回転": {
+        "水平回転": _Param("horizontal"),
+        "垂直回転": _Param("vertical"),
+        "距離": _Param("distance"),
+    },
+    "目標サイズ固定視野角": {"増減値": _Param("amount")},
     # サイズ固定 は絵の範囲の外を読まない（外へにじまず端も薄れない AviUtl2 で測った #188）
     "ぼかし": {
         "範囲": _Param("radius"),
@@ -820,6 +864,18 @@ _PARAMS: dict[str, dict[str, _Param]] = {
 
 #: AviUtl のフィルタ名と、こちらのエフェクト種別
 _FILTERS: dict[str, str] = {
+    "平行光源(カメラ制御)": "light_directional",
+    # AviUtl2 の古い版の名前（本体の中に別名として残っている）
+    "並行光源(カメラ制御)": "light_directional",
+    "スポット光源(カメラ制御)": "light_spot",
+    "点光源(カメラ制御)": "light_point",
+    "環境光(カメラ制御)": "light_ambient",
+    "ライトブルーム(カメラ制御)": "light_bloom",
+    "材質設定(カメラ制御)": "material_3d",
+    "カメラ制御オプション": "camera_option",
+    "手ぶれ": "camera_shake",
+    "目標中心回転": "camera_orbit",
+    "目標サイズ固定視野角": "camera_dolly_zoom",
     "ぼかし": "blur",
     "発光": "glow",
     "グロー": "glow",
@@ -2142,6 +2198,7 @@ def _camera(entry: ExoEntry, points: tuple[int, ...], log: CompatibilityReport) 
         "target_z": value("目標Z", "目標Z"),
         "roll": value("傾き", "傾き"),
         "fov": value("視野角", "視野角"),
+        "depth_blur": value("深度ぼけ", "深度ぼけ"),
         "manner": "aviutl",
     }
     handled = {
@@ -2155,9 +2212,11 @@ def _camera(entry: ExoEntry, points: tuple[int, ...], log: CompatibilityReport) 
         "傾き",
         "視野角",
     }
-    # 目標レイヤー・焦点レイヤー・深度ぼけは写さない 処理済みに入れず _note_dropped へ渡す
-    # （生の値が動かない 0 の物だけを _is_off が外す） 読んだ数で 0 かを見ると、0 から始まる
-    # 参照式や読めない値（読めないと 0 になる）まで写せたことになり、記録から消える
+    # 深度ぼけは写す（上の depth_blur 参照式は _drawn が数える） 目標レイヤー・焦点レイヤーは
+    # 写さない 処理済みに入れず _note_dropped へ渡す（生の値が動かない 0 の物だけを _is_off が
+    # 外す） 読んだ数で 0 かを見ると、0 から始まる参照式や読めない値（読めないと 0 になる）まで
+    # 写せたことになり、記録から消える
+    handled.add("深度ぼけ")
     _note_dropped(entry, handled, log)
     source = CAMERA.create()
     return GeneratedSource(kind=CAMERA_KIND, params={**source.params, **params})
@@ -3095,6 +3154,11 @@ def _waveform(
 
 #: 色として読むパラメータ ``ffffff`` の形で入っている **AviUtl の効果名で引く**
 _COLOR_PARAMS: dict[str, dict[str, str]] = {
+    "平行光源(カメラ制御)": {"色": "color"},
+    "並行光源(カメラ制御)": {"色": "color"},
+    "スポット光源(カメラ制御)": {"色": "color"},
+    "点光源(カメラ制御)": {"色": "color"},
+    "環境光(カメラ制御)": {"色": "color"},
     "縁取り": {"縁色": "color", "色": "color"},
     "枠線": {"枠色": "color"},
     "グラデーション": {"開始色": "start_color", "終了色": "end_color"},
@@ -3187,6 +3251,18 @@ _SELECT_PARAMS: dict[str, dict[str, tuple[str, dict[str, str]]]] = {
                 "赤緑B": "rg_b",
                 "赤青B": "rb_b",
                 "緑青B": "gb_b",
+            },
+        )
+    },
+    # 選択肢の文字列は本体の中の物（向き方の違いは AviUtl2 に 4 つ描かせて確かめた #592）
+    "カメラ制御オプション": {
+        "オブジェクトの向き": (
+            "facing",
+            {
+                "標準": "standard",
+                "カメラの方を向く(横方向のみ)": "yaw",
+                "カメラの方を向く(縦横方向のみ)": "upright",
+                "カメラの方を向く": "face",
             },
         )
     },

@@ -610,6 +610,8 @@
     "Windows だけの機能 AviUtl2 の DLL とプラグインは Windows 用なので、この OS では読まない 読もうとしたスクリプトは互換性レポートに残る": "Windows-only feature. AviUtl2 DLLs and plugins are built for Windows, so they are not loaded on this OS. Scripts that try to load them are listed in the compatibility report.",
     "プレビューのドラッグでカメラ制御を回す・寄せる": "Orbit and dolly camera controls by dragging in the preview",
     "カメラ制御を選んでいる間、プレビューを左右・上下にドラッグすると目標の周りを回り、Shift を押しながら上下にドラッグすると目標へ寄る・離れる その間はプレビューを押して別のクリップを選べないので、タイムラインで選ぶ": "While a camera control is selected, drag left/right or up/down in the preview to orbit around the target, and drag up/down with Shift to move toward or away from it. Other clips cannot be selected by clicking the preview meanwhile, so select them in the timeline.",
+    "3D の品質": "3D quality",
+    "カメラ制御の影の細かさと深度ぼけの滑らかさ 高はプレビューでも書き出しと同じ絵になるが重い 書き出しはいつも高": "Detail of camera control shadows and smoothness of depth blur. High makes the preview match the export but is slower. Export always uses High.",
     ".aup2 の場面切り替えのうち、AviUtl2 本体のシーンチェンジ（ドア・ページめくり など）を本体の script.scn2 から読んで同じ見た目で走らせる 切ると真ん中で入れ替える 読むのは手元の本体だけで、Sashimono には入っていない": "Runs the scene changes built into AviUtl2 (Door, Page Turn and so on) used in .aup2 transitions by reading script.scn2 from your AviUtl2, so they look the same. When off, the scenes switch in the middle. Only your own copy of AviUtl2 is read; Sashimono does not include it.",
     "AviUtl2 本体のシーンチェンジの台本を読む": "Read the scene change scripts built into AviUtl2",
     "AviUtl2 本体のフォルダ": "AviUtl2 folder",

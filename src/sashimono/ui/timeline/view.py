@@ -891,7 +891,7 @@ class TimelineView(QWidget):
                 self._glance(band.track, media),
             )
 
-        # グループ制御の受け持ちは、クリップの上に薄く重ねる（中身が隠れない濃さ）
+        # グループ制御とカメラ制御の受け持ちは、クリップの上に薄く重ねる（中身が隠れない濃さ）
         draw_group_reach(
             painter, self._layout, timeline, (width, self.height()), set(self._selection)
         )

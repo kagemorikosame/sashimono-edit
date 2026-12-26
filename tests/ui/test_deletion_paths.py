@@ -31,6 +31,7 @@ from sashimono.core.io import (
     default_state_root,
     find_orphans,
     folder_pin,
+    pre_upgrade,
 )
 from sashimono.core.io import recovery as recovery_module
 from sashimono.core.io.recovery import TrimItem
@@ -498,6 +499,19 @@ class TestABrokenCopyInTheChosenFolder:
             plain_copy(source, held, name, copied)
 
         monkeypatch.setattr(recovery_module, "_copy_into", copy)
+        # 画面の手の保存は棚の手から直に写す（main_window.snapshot_of） 写す側で途中まで書いて
+        # 失敗させる 片付けを受け持つ所（_take_into）ごと差し替えると、片付けたかを確かめられない
+        # （#653 の CodeRabbit）
+        plain_snapshot = pre_upgrade.snapshot_of
+
+        def snapshot(path: Path, approved: Any, where: Path | None, *, into: Any = None) -> Any:
+            if into is not None and into[0].path.is_relative_to(chosen):
+                with into[0].create(into[1], private=True) as writer:
+                    writer.write(b"half")
+                raise OSError("書いている途中でドライブを抜いた")
+            return plain_snapshot(path, approved, where, into=into)
+
+        monkeypatch.setattr(main_window, "snapshot_of", snapshot)
         opened: list[QUrl] = []
 
         def fake_open(url: QUrl) -> bool:
@@ -512,7 +526,10 @@ class TestABrokenCopyInTheChosenFolder:
             created._path = target
             created.execute(RenameProject("作業中"))
             assert created.save_project()
-            assert not backup_folder(target, chosen).exists()
+            # 棚は選んだ置き場の下の Sashimono のフォルダ（state_root_for）にある 選んだ置き場を
+            # そのまま根にして見ると、棚が残っていても通る
+            assert backup_folder(target, chosen / STATE_SUBFOLDER).parent.is_dir()
+            assert not backup_folder(target, chosen / STATE_SUBFOLDER).exists()
             created.open_backup_folder()
             assert opened == [QUrl.fromLocalFile(str(backup_folder(target)))]
         finally:

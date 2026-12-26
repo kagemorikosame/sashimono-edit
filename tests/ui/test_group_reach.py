@@ -144,3 +144,43 @@ def test_a_disabled_group_has_no_reach(views: list[TimelineView]) -> None:
         Track(TrackKind.MIXED, "レイヤー 2", (_text(),)),
     )
     assert _reach(view) == []
+
+
+def _camera(layers: int, start: int = 20) -> Clip:
+    from sashimono.core.model import CAMERA_KIND, CAMERA_LAYERS
+
+    return Clip(
+        timeline_start=start,
+        duration=40,
+        source=GeneratedSource(kind=CAMERA_KIND, params={CAMERA_LAYERS: layers}),
+    )
+
+
+def test_a_camera_control_is_marked_too(views: list[TimelineView]) -> None:
+    # カメラ制御も下のトラックを受け持つ（#592） どれを撮るのかが見えないと、対象レイヤー数を
+    # 変えても何がカメラに入ったのか分からない
+    view = _view(
+        views,
+        Track(TrackKind.MIXED, "レイヤー 1", (_camera(0),)),
+        Track(TrackKind.MIXED, "レイヤー 2", (_text(),)),
+        Track(TrackKind.MIXED, "レイヤー 3", (_text(),)),
+    )
+    (reach,) = _reach(view)
+    assert [area.top() for area in reach.areas] == [
+        _band(view, "レイヤー 2")[0],
+        _band(view, "レイヤー 3")[0],
+    ]
+
+
+def test_a_nearer_camera_cuts_the_reach(views: list[TimelineView]) -> None:
+    # 手前にもう 1 つカメラ制御があると、そこから先はそちらが撮る（AviUtl2 と同じ）
+    view = _view(
+        views,
+        Track(TrackKind.MIXED, "レイヤー 1", (_camera(0),)),
+        Track(TrackKind.MIXED, "レイヤー 2", (_text(),)),
+        Track(TrackKind.MIXED, "レイヤー 3", (_camera(0),)),
+        Track(TrackKind.MIXED, "レイヤー 4", (_text(),)),
+    )
+    first, second = sorted(_reach(view), key=lambda reach: reach.bracket_top)
+    assert [area.top() for area in first.areas] == [_band(view, "レイヤー 2")[0]]
+    assert [area.top() for area in second.areas] == [_band(view, "レイヤー 4")[0]]

@@ -64,7 +64,7 @@ from sashimono.core.emphasis import (
     EMPHASIS_ZOOM_PERCENT_RANGE,
     EmphasisStyle,
 )
-from sashimono.core.i18n import SOURCE_LANGUAGE, language_value
+from sashimono.core.i18n import SOURCE_LANGUAGE, language_value, tr_later
 from sashimono.core.io.atomic import held_for_update, write_atomic
 from sashimono.core.io.serialize import ProjectFileError, style_guide_from_json
 from sashimono.core.material_library import (
@@ -180,6 +180,8 @@ __all__ = [
     "SCENES_ON_DEMAND",
     "SCENES_WITH_AI",
     "SCENE_ANALYSIS_MODES",
+    "SCENE_QUALITIES",
+    "SCENE_QUALITY_CHOICES",
     "SCENE_THREAD_CHOICES",
     "SCRIPTS_MOVE_ASK",
     "SCRIPTS_MOVE_AUTO",
@@ -305,6 +307,11 @@ def find_conflicts(bindings: dict[str, str]) -> dict[str, list[str]]:
 DOCK_TABS_TOP = "top"
 DOCK_TABS_BOTTOM = "bottom"
 DOCK_TAB_POSITIONS = (DOCK_TABS_TOP, DOCK_TABS_BOTTOM)
+
+#: プレビューの 3D の品質 :attr:`Preferences.scene_quality` の値（#592）
+SCENE_QUALITIES = ("standard", "high")
+#: 設定画面に出す 3D の品質の並び
+SCENE_QUALITY_CHOICES = (("standard", tr_later("標準")), ("high", tr_later("高")))
 
 #: 動画の映像と音声の置き方 :attr:`Preferences.media_split` の値
 MEDIA_SPLIT = "split"
@@ -621,6 +628,9 @@ class Preferences:
     #: 既定は切 入れている間は、カメラ制御を選ぶとプレビューを押しても別のクリップを
     #: 選べなくなるので、知らない人が戸惑わない側にする
     camera_handles: bool = False
+    #: プレビューの 3D の品質（カメラ制御の影の細かさと深度ぼけの滑らかさ #592）
+    #: 既定は標準 高は影の縁と深度ぼけが書き出しと同じになるが重い 書き出しはいつも高
+    scene_quality: str = "standard"
     #: プレビューで、画面の中の何も描いていない所に敷く地（#456） 既定は黒（書き出しと同じ）
     #: 黒い映像と見分けたい人は市松・暗い地・明るい地にする 書き出しとスナップショットは
     #: どれを選んでも黒 既定を変えると今までの見え方と書き出しの見え方が食い違うので、黒のまま
@@ -1381,6 +1391,7 @@ CHOICE_PREFERENCES = frozenset(
         "reframe_follow",
         "reframe_size",
         "scene_analysis",
+        "scene_quality",
         "screen_analysis",
         "scripts_move",
         "seam_video",
@@ -1490,6 +1501,7 @@ class PreferenceStore:
             dock_tabs=_choice(data.get("dock_tabs"), DOCK_TAB_POSITIONS, plain.dock_tabs),
             preview_handles=_flag(data.get("preview_handles"), plain.preview_handles),
             camera_handles=_flag(data.get("camera_handles"), plain.camera_handles),
+            scene_quality=_choice(data.get("scene_quality"), SCENE_QUALITIES, plain.scene_quality),
             preview_fill=_choice(data.get("preview_fill"), FILL_MODES, plain.preview_fill),
             preview_margin=_choice(data.get("preview_margin"), MARGIN_MODES, plain.preview_margin),
             keyframe_drag=_choice(

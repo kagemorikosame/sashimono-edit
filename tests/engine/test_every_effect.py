@@ -35,6 +35,7 @@ from sashimono.core.model import (
 from sashimono.core.timebase import FrameRate
 from sashimono.effects import registry
 from sashimono.effects.sources import SHAPE, TEXT
+from sashimono.effects.space import SPACE_EFFECTS
 from sashimono.engine.decode import probe_media
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.render import FrameRenderer
@@ -101,11 +102,17 @@ NEEDS_INPUT: dict[str, str] = {
 
 
 def _kinds() -> list[str]:
-    """映像のエフェクト（音と、AviUtl のスクリプトは除く スクリプトは別の試験が見る）"""
+    """映像のエフェクト（音と、AviUtl のスクリプトは除く スクリプトは別の試験が見る）
+
+    カメラ制御の光・材質・カメラの動きも除く 1 枚の絵には何もせず、カメラ制御の 3D の描画
+    だけが読む（``test_camera_light_render`` が見る）
+    """
     return sorted(
         d.kind
         for d in registry.all()
-        if d.audio_process is None and not d.kind.startswith("aviutl:")
+        if d.audio_process is None
+        and not d.kind.startswith("aviutl:")
+        and d.kind not in SPACE_EFFECTS
     )
 
 
