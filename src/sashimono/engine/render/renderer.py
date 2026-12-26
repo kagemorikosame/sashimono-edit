@@ -4348,8 +4348,12 @@ def _solid_picture_effects(clip: Clip) -> tuple[tuple[Effect, ...], Clip]:
     if solid_kind(clip) is None:
         return (), clip
     flat, _placing = flat_effects(clip.effects)
+    # 描画の欄（固定の反転など）は絵へ掛けない 立体の置き方の側の物で、撮った絵に掛けると
+    # 反転しない既定の値でも効果の道を通って色が丸まり、.aup2 のモデルの差が 1 から 7 へ増えた
     render = tuple(
-        effect for effect in flat if effect.enabled and effect.kind not in _SOLID_SETTINGS
+        effect
+        for effect in flat
+        if effect.enabled and not effect.fixed and effect.kind not in _SOLID_SETTINGS
     )
     if not render:
         return (), clip
