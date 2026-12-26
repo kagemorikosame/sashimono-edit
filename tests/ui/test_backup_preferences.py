@@ -585,6 +585,56 @@ class TestTheBackups:
         finally:
             created.close()
 
+    def test_a_folder_named_by_someone_else_is_not_swept(
+        self, qt_application: QApplication, tmp_path: Path
+    ) -> None:
+        # 頭の時刻と尻の .copying.private だけを見ると、同じ人が棚に置いた別の名前のフォルダの中まで
+        # 消す 名前全体がアプリの付ける形（16 進 8 桁の印）の時だけ片付ける（#654 の CodeRabbit）
+        del qt_application
+        if sys.platform == "win32":
+            pytest.skip("自分だけのフォルダは Linux と macOS の物")
+        root = tmp_path / "退避" / STATE_SUBFOLDER
+        created = _window(Preferences(state_folder=_setting(root), backup_generations=2))
+        try:
+            created._path = tmp_path / "本編.sme"
+            created.execute(RenameProject("1 回目"))
+            assert created.save_project()
+            shelf = backup_folder(created._path, root)
+            shelf.mkdir(parents=True, exist_ok=True)
+            other = shelf / ".20200101-000000-000000-メモ.copying.private"
+            other.mkdir(mode=0o700)
+            (other / "w").write_bytes(b"memo")
+            created.execute(RenameProject("2 回目"))
+            assert created.save_project()
+            assert (other / "w").read_bytes() == b"memo"
+        finally:
+            created.close()
+
+    def test_an_old_backup_that_takes_the_shelf_dacl_is_not_reused(
+        self, qt_application: QApplication, tmp_path: Path
+    ) -> None:
+        # Windows で、前の作り方の控え（棚の許しを受け継いだ物）を同じ中身だからと使い回すと、元を
+        # 読めない人が読める控えが残り続ける 新しく今の利用者だけの控えを作る（#654 の CodeRabbit）
+        del qt_application
+        if sys.platform != "win32":
+            pytest.skip("Windows の DACL の話")
+        root = tmp_path / "退避" / STATE_SUBFOLDER
+        created = _window(Preferences(state_folder=_setting(root), backup_generations=5))
+        try:
+            created._path = tmp_path / "本編.sme"
+            created.execute(RenameProject("1 回目"))
+            assert created.save_project()
+            shelf = backup_folder(created._path, root)
+            shelf.mkdir(parents=True, exist_ok=True)
+            old = shelf / "20200101-000000-000000-000.sme"
+            old.write_bytes(created._path.read_bytes())
+            created.execute(RenameProject("2 回目"))
+            assert created.save_project()
+            kept = sorted(found.name for found in shelf.iterdir())
+            assert len(kept) == 2 and kept[0] == old.name
+        finally:
+            created.close()
+
     def test_the_copy_does_not_take_the_dacl_of_the_shelf_before_it_is_checked(
         self, qt_application: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -736,7 +786,13 @@ class TestTheBackups:
             shelf = backup_folder(created._path, root)
             shelf.mkdir(parents=True, exist_ok=True)
             same = shelf / "20990101-000000-000000-000.sme"
-            same.write_bytes(created._path.read_bytes())
+            # 控えはアプリと同じ作り方で置く（Windows は今の利用者だけの DACL 受け継いだ物は
+            # 使い回さない）
+            with (
+                folder_pin.folder_of(shelf) as held,
+                held.create_unshared(same.name, same.name + ".private") as writer,
+            ):
+                writer.write(created._path.read_bytes())
             same.chmod(stat.S_IMODE(created._path.stat().st_mode))
             # 棚の中に一時の物（.copying）を作れない フォルダの手から作るのも名前で作るのも断る
             plain_create = native.safe_io_create

@@ -32,12 +32,16 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import BinaryIO, NamedTuple
 
+from sashimono import native
 from sashimono.core import userdirs
 from sashimono.core.io.atomic import (
+    _DACL_PROTECTED,
     SHELTER_SUFFIX,
     STALE_WRITING_SECONDS,
     WRITING_SUFFIX,
     CopiedOut,
+    _access_entries,
+    _owner_of,
     extended_acl,
     find_aside,
     held_for_update,
@@ -45,7 +49,13 @@ from sashimono.core.io.atomic import (
     restore_aside,
     write_atomic,
 )
-from sashimono.core.io.folder_pin import Folder, FolderSwappedError, NameStatus, folder_of
+from sashimono.core.io.folder_pin import (
+    Folder,
+    FolderSwappedError,
+    NameStatus,
+    folder_of,
+    owner_only_access,
+)
 from sashimono.core.io.locks import HeldLock, is_held, others_holding, try_hold
 from sashimono.core.io.serialize import LEGACY_SUFFIXES, SUFFIX, save_project
 from sashimono.core.model import Project
@@ -995,7 +1005,7 @@ def _same_digest_as_newest(held: Folder, copied: CopiedOut) -> str | None:
             opened = os.fstat(reader.fileno())
             if not stat.S_ISREG(opened.st_mode) or _is_reparse_point(opened):
                 return None
-            if not _same_permissions(opened, copied, reader, opened):
+            if not _same_permissions(opened, copied, reader, opened, reader):
                 return None
             return newest if _digest_from(reader) == copied.digest else None
     except OSError:
@@ -1159,7 +1169,7 @@ def _same_as_newest(held: Folder, origin: Path, copied: CopiedOut | None = None)
             read = os.fstat(source.fileno())
             if opened.st_size != read.st_size:
                 return None
-            if not _same_permissions(opened, copied, source, read):
+            if not _same_permissions(opened, copied, source, read, reader):
                 return None
             same = _digest_from(reader) == _digest_from(source)
         return newest if same else None
@@ -1168,10 +1178,18 @@ def _same_as_newest(held: Folder, origin: Path, copied: CopiedOut | None = None)
 
 
 def _same_permissions(
-    kept: os.stat_result, copied: CopiedOut | None, source: BinaryIO, read: os.stat_result
+    kept: os.stat_result,
+    copied: CopiedOut | None,
+    source: BinaryIO,
+    read: os.stat_result,
+    held: BinaryIO,
 ) -> bool:
-    """控え ``kept`` の権限が、元から今新しく作るなら付く物と同じか（:func:`_same_as_newest`）"""
+    """控え ``kept``（開いた手 ``held``）の権限が、元から今新しく作るなら付く物と同じか
+    （:func:`_same_as_newest`）
+    """
     if sys.platform == "win32":
+        if not _owner_only(held):
+            return False
         # 使い捨ての写しから取る時（``copied``）は印を付けない（:func:`_copy_into`）
         if copied is not None:
             return (kept.st_mode & stat.S_IWRITE) != 0
@@ -1180,6 +1198,33 @@ def _same_permissions(
         return False
     wanted = placed_mode(_permission_source(copied, source, read), kept)
     return stat.S_IMODE(kept.st_mode) == wanted
+
+
+def _owner_only(held: BinaryIO) -> bool:
+    """Windows で、開いた控え ``held`` の DACL が、新しく作る控えと同じ今の利用者だけの物か
+
+    新しい控えは親から受け継がない今の利用者だけの DACL で作る（:meth:`Folder.create_unshared`）
+    前の作り方の控え（棚の広い読み取りを受け継いだ物）や、持ち主が別の人の控えを同じ中身だからと
+    使い回すと、元を読めない人が読める控えが残り続ける（#654 の CodeRabbit） アクセス制御を
+    持たない所（FAT など）は、新しく作っても持たないので使い回してよい
+    """
+    try:
+        access = native.safe_io_read_access(held.fileno())
+        wanted = _access_entries(owner_only_access())
+        owners = native.safe_io_current_owners()
+    except OSError:
+        return False
+    if access is None:
+        return True
+    control = int.from_bytes(access[2:4], "little")
+    entries = _access_entries(access)
+    return (
+        bool(control & _DACL_PROTECTED)
+        and entries is not None
+        and wanted is not None
+        and sorted(entries) == sorted(wanted)
+        and _owner_of(access) in owners
+    )
 
 
 def _is_reparse_point(found: os.stat_result) -> bool:
@@ -1271,6 +1316,10 @@ def _place_exclusive(held: Folder, temporary: str, final: str) -> bool:
 _STALE_COPY_SECONDS = 60 * 60
 
 
+#: 一時の控えを作る自分だけのフォルダの名前（:func:`_take_into` の一時の名前に接尾辞を足した物）
+_SHELTER_NAME = re.compile(r"\.\d{8}-\d{6}-\d{6}-[0-9a-f]{8}\.copying\.private")
+
+
 def _clear_stale_copies(held: Folder) -> None:
     """前に写している途中で落ちて残った一時の控えを片付ける 片付けられなくても止めない
 
@@ -1284,7 +1333,14 @@ def _clear_stale_copies(held: Folder) -> None:
         for name in held.names():
             if not name.startswith("."):
                 continue
-            if not (name.endswith(_COPYING) or name.endswith(_COPYING + SHELTER_SUFFIX)):
+            if name.endswith(SHELTER_SUFFIX):
+                # 自分だけのフォルダは中ごと消すので、名前全体がアプリの付ける形（時刻・区切り・
+                # 16 進 8 桁の印・接尾辞）の時だけ 頭と尻だけで見ると、同じ人が置いた
+                # ``.20200101-000000-000000-メモ.copying.private`` の中の物まで消す（#654 の
+                # CodeRabbit）
+                if _SHELTER_NAME.fullmatch(name) is None:
+                    continue
+            elif not name.endswith(_COPYING):
                 continue
             try:
                 started = datetime.strptime(name[1:23], "%Y%m%d-%H%M%S-%f")
