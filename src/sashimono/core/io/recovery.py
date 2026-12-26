@@ -898,31 +898,80 @@ def _take_into(held: Folder, take: Take) -> tuple[str, CopiedOut]:
 
 
 def _place_taken(held: Folder, folder: Path, temporary: str, copied: CopiedOut) -> Path:
-    """写し終えた一時の控え ``temporary`` を照らして権限を付け、最後の名前へ置く 置いた場所を返す
+    """写し終えた一時の控え ``temporary`` を照らし、最後の名前へ置いて権限を付ける 置いた場所を返す
 
-    棚の手から開き直し、普通のファイルで写した覚えと同じ中身かを照らしてから、その手で元の作品の
-    決まりの権限（:func:`~sashimono.core.io.atomic.placed_mode`）を 1 度だけ付ける 名前で付けると、
-    その間に替えられた別の物に付く 照らす間は持ち主だけのまま 名前の決め方は
+    棚の手から開き直し、普通のファイルで写した覚えと同じ中身かを照らす 名前の決め方は
     :func:`_write_backup` と同じ（一時の名前の頭の時刻に連番を足す） 失敗したら一時の物を片付ける
+
+    Linux と macOS は、照らした手を開いたまま最後の名前へ置き、置いた後にその手で元の作品の決まりの
+    権限（:func:`~sashimono.core.io.atomic.placed_mode`）を 1 度だけ付ける 一時の物（``.copying``）
+    は最後まで持ち主だけ 権限を付けてから置くと、その間に落ちた時に広い権限の一時の物が残る
+    （#653 の CodeRabbit） 置いてから付ける前に落ちると、置いた控えが持ち主だけのまま残る（狭い側
+    次の保存は権限が違うので使い回さずに新しく作る） 名前で付けると、その間に替えられた別の物に付く
+
+    Windows は権限を付けない 保存する人に作る・置く許しだけがあり中身を読む許しの無い棚では
+    読み戻せないので、写した時の大きさと更新時刻で照らして置く（#653 の CodeRabbit） 押さえた棚は
+    改名を断る手なので、照らした後に別の物へ替えられない
     """
     try:
+        if sys.platform == "win32":
+            _check_taken(held, folder, temporary, copied)
+            return _place_named(held, folder, temporary)
         with held.open_read(temporary) as reader:
             opened = os.fstat(reader.fileno())
             if not stat.S_ISREG(opened.st_mode) or _digest_from(reader) != copied.digest:
                 raise OSError(f"控えに写した物が写した中身と合わない: {folder / temporary}")
-            if sys.platform != "win32":
+            placed = _place_named(held, folder, temporary)
+            try:
                 os.fchmod(reader.fileno(), placed_mode(copied, opened))
-        stamp = temporary[1:23]
-        number = 0
-        while True:
-            candidate = f"{stamp}-{number:03d}{SUFFIX}"
-            if _place_exclusive(held, temporary, candidate):
-                return folder / candidate
-            number += 1
+            except OSError:
+                # 権限を付けられない控えは置いたままにしない（持ち主だけの控えが黙って増える）
+                with contextlib.suppress(OSError):
+                    held.unlink(placed.name)
+                raise
+            return placed
     except OSError:
         with contextlib.suppress(OSError):
             held.unlink(temporary)
         raise
+
+
+def _check_taken(held: Folder, folder: Path, temporary: str, copied: CopiedOut) -> None:
+    """Windows で、写し終えた一時の控えが写した物かを照らす 違えば ``OSError``
+
+    読めれば中身で照らす 読む許しの無い棚では、棚の手で見た大きさと更新時刻を、写した時の物と
+    比べる（リンクでない普通のファイルだけ）
+    """
+    try:
+        with held.open_read(temporary) as reader:
+            opened = os.fstat(reader.fileno())
+            if stat.S_ISREG(opened.st_mode) and _digest_from(reader) == copied.digest:
+                return
+            raise OSError(f"控えに写した物が写した中身と合わない: {folder / temporary}")
+    except PermissionError:
+        found = held.stat(temporary)
+        if (
+            found.regular
+            and not found.link
+            and copied.size is not None
+            and found.size == copied.size
+            and found.mtime_ns == copied.written_ns
+        ):
+            return
+        raise OSError(
+            f"控えに写した物が写した大きさと時刻に合わない: {folder / temporary}"
+        ) from None
+
+
+def _place_named(held: Folder, folder: Path, temporary: str) -> Path:
+    """一時の控え ``temporary`` を、空いている最後の名前へ排他で置く 置いた場所を返す"""
+    stamp = temporary[1:23]
+    number = 0
+    while True:
+        candidate = f"{stamp}-{number:03d}{SUFFIX}"
+        if _place_exclusive(held, temporary, candidate):
+            return folder / candidate
+        number += 1
 
 
 def _same_digest_as_newest(held: Folder, copied: CopiedOut) -> str | None:

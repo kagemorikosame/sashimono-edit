@@ -270,6 +270,11 @@ class _HashingWriter:
         self._written = 0
         self.digest = hashlib.sha256()
 
+    @property
+    def written(self) -> int:
+        """書いた大きさ"""
+        return self._written
+
     def write(self, data: bytes) -> int:
         self._written += len(data)
         if self._limit is not None and self._written > self._limit:
@@ -306,6 +311,10 @@ class CopiedOut(NamedTuple):
     #: 元が権限の数字の外の許し（Linux の POSIX ACL・macOS の拡張の ACL）を持つか
     #: （:func:`extended_acl`） 持てば写しは持ち主の分だけにする（:func:`placed_mode`）
     extended: bool = False
+    #: 写した大きさと、写しへ付けた更新時刻（元の物） 中身を読み戻せない置き場（Windows で書く
+    #: 許しだけがある棚）で、置く前に写した物かを照らす（:func:`copy_out_of_folder` の ``into``）
+    size: int | None = None
+    written_ns: int | None = None
 
 
 def copy_out_of_folder(
@@ -443,7 +452,14 @@ def copy_out_of_folder(
         # 持ち主だけにする側（持つと見る）へ倒す 控えのために保存を止めない
         extended = _extended_or_unknown(reader)
     return CopiedOut(
-        copied.digest.digest(), status.st_mode, status.st_uid, status.st_gid, access, extended
+        copied.digest.digest(),
+        status.st_mode,
+        status.st_uid,
+        status.st_gid,
+        access,
+        extended,
+        copied.written,
+        status.st_mtime_ns,
     )
 
 
