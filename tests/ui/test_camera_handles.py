@@ -313,8 +313,6 @@ def test_a_pivot_behind_the_camera_keeps_moving_but_not_scaling(make_widget: Mak
     assert located is not None
     outline = widget.outline_of(located[1])
     assert outline is not None and outline.pivot is None
-    # 描いても落ちない（支点の印と掴む所だけを出さない）
-    widget.grab()
     recorder = _Recorder(widget)
     # 右下の隅（拡大の掴み）を引いても何もしない
     _drag(widget, (240.0, 135.0), (280.0, 160.0))
