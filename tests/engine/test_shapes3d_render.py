@@ -400,3 +400,68 @@ def test_a_model_takes_its_picture_effects(
     seen = _render(gl_context, (), *clips)
     r, g, b = _at(seen, 160, 90)
     assert r <= 60 and g >= 200 and b >= 200
+
+
+def test_a_model_below_cuts_the_clip_above(
+    gl_context: OffscreenGLContext, red: MediaItem, tmp_path: Path
+) -> None:
+    # 上のクリップを下のモデルの形で切り抜く 形をいつもの絵の道で描くと、モデルは生成の絵を
+    # 持たないので形が透明になり、上のクリップが全て消える（#654 の CodeRabbit）
+    model = _green_model(tmp_path)
+    above = replace(_object(red, scale=400.0), clip_to_below=True)
+    seen = _render(gl_context, (red,), model, above)
+    r, g, b = _at(seen, 160, 90)
+    assert r >= 200 and g <= 60 and b <= 60
+    # モデル（60 画素の四角）の外は切られて何も無い
+    assert max(_at(seen, 160 + 50, 90)) <= BACKGROUND
+
+
+def test_picture_effects_count_from_the_model_start_in_a_camera(
+    gl_context: OffscreenGLContext, tmp_path: Path
+) -> None:
+    # カメラより後に始まるモデルの撮った絵の効果は、モデルの始まりから数える カメラの時刻で
+    # 数えると、フェードで登場が始まりの所で登場し終えた後の値になる（#654 の CodeRabbit）
+    camera = replace(_camera(), duration=60)
+    model = replace(
+        _with(_model_clip(_obj(tmp_path)), _effect("inout_fade")), timeline_start=30, duration=30
+    )
+    first = _render(gl_context, (), camera, model, frame=30)
+    # 終わりの所は退場で消えるので、登場し終えた中ほどを見る
+    later = _render(gl_context, (), camera, model, frame=45)
+    assert _at(first, 160, 90)[0] <= 60
+    assert _at(later, 160, 90)[0] >= 200
+
+
+def test_a_model_with_picture_effects_keeps_its_perspective(
+    gl_context: OffscreenGLContext, tmp_path: Path
+) -> None:
+    # 撮った絵の効果を付けたモデルも、付けないモデルと同じ大きさに写る 撮った絵をいつもの板に
+    # すると、同じカメラの遠近がもう一度掛かり、近いカメラではさらに大きく写る（#654 の
+    # CodeRabbit）
+    camera = _camera(pos_z=-512.0)
+    plain = _render(gl_context, (), camera, _model_clip(_obj(tmp_path)))
+    shot = _render(gl_context, (), camera, _with(_model_clip(_obj(tmp_path)), _effect("invert")))
+    assert _drawn(plain) > 1000
+    assert abs(_drawn(shot) - _drawn(plain)) <= _drawn(plain) * 0.05
+
+
+def test_a_shape_turns_around_the_same_container_as_a_plane(
+    gl_context: OffscreenGLContext, red: MediaItem
+) -> None:
+    # 立体（立方体）の支点も板と同じ入れ物で決める 左半分を切った四角を真ん中を支点に 180 度
+    # 回すと、板は元の四角の真ん中の周りで回って左へ移る 中身の範囲で支点を決めると、立方体だけ
+    # 残った右半分の真ん中の周りで回って右に残る（#654 の CodeRabbit）
+    crop = registry.require("crop").create(left=AnimatedValue(20.0))
+    cut = _object(red, pivot_h="center", pivot_v="middle", rotation=180.0)
+    cut = replace(cut, effects=(crop, *cut.effects))
+
+    def middle(picture: np.ndarray) -> float:
+        columns = np.nonzero(picture[:, :, 0] > 100)[1]
+        assert len(columns) > 50
+        return float(columns.mean())
+
+    plane = _render(gl_context, (red,), _camera(), cut)
+    cube = _render(gl_context, (red,), _camera(), _with(cut, _effect("shape_cube_3d", size=5.0)))
+    assert abs(middle(plane) - 150) <= 2
+    # 立方体（残った右半分の真ん中 x=170 に置く 10 画素）も同じ点の周りで回り、150 へ移る
+    assert abs(middle(cube) - 150) <= 2

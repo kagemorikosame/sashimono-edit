@@ -166,6 +166,8 @@ uniform bool u_lit;
 // 光源が無くても決まった光で陰を付ける（ランダム小物配置の球形 AviUtl2 は光源の無いカメラ
 // でも右上の手前から当たったような陰を付けた 平らな形は陰を付けず白いままだった）
 uniform bool u_self_lit;
+// 撮り終えた絵の板（:attr:`Plane.shot`） 光は撮った時に当たっているので当て直さない
+uniform bool u_shot;
 // キャンバスがリニアの値を持つか 光は AviUtl2 と同じく sRGB の値に掛ける
 uniform bool u_linear;
 uniform vec4 u_base;
@@ -305,7 +307,7 @@ void main() {
     }
     // 覆う所は奥のブルームの元を隠す 光が 1 を超えなければ色は 0 のまま
     vec4 glow = vec4(0.0, 0.0, 0.0, color.a);
-    if (u_lit && color.a > 0.0) {
+    if (u_lit && !u_shot && color.a > 0.0) {
         vec3 straight = color.rgb / color.a;
         if (u_linear) straight = encode(straight);
         vec3 lit = straight * light_at(v_world, normal, view);
@@ -421,6 +423,9 @@ class Plane:
     gloss: float = 70.0
     cull: bool = False
     mirrored: bool = False
+    #: 別のカメラで撮り終えた絵を、画面の同じ所へ戻すための板（四隅は撮ったカメラの射影を打ち消す
+    #: 所） 光と影は撮った時に当たっているので、当て直さず影も落とさない
+    shot: bool = False
 
     def normal(self) -> np.ndarray:
         """表の向き 何も回していない板はカメラ（Z の負）を向く"""
@@ -711,7 +716,9 @@ class DepthScene:
                         functools.partial(self._draw_mesh, mesh, slot, to_clip, to_view),
                     )
                 )
-        shadows = self._render_shadows(planes, view, lighting, shadow_size, meshes)
+        # 撮り終えた絵の板は影を落とさない 平らな絵の形の影になり、撮った立体の影と食い違う
+        casting = [plane for plane in planes if not plane.shot]
+        shadows = self._render_shadows(casting, view, lighting, shadow_size, meshes)
 
         glow = glow and lighting is not None
         if glow:
@@ -1017,6 +1024,7 @@ class DepthScene:
         program.set_vec4("u_normal", (*plane.normal(), 0.0))
         program.set_bool("u_cull", plane.cull)
         program.set_bool("u_self_lit", False)
+        program.set_bool("u_shot", plane.shot)
         # 光沢度 0..100 を鋭さ 1..4096 へ 既定の 70 は 337 で、AviUtl2 の照り返しの広がり
         # （平行光源 50 の正面の板で、画面の中央から 100 画素で 0.37 170 画素で 0.19）に合う
         program.set_float("u_shininess", 2.0 ** (plane.gloss / 100.0 * 12.0))

@@ -62,7 +62,13 @@ from sashimono.effects.sources import CAMERA, PREVIOUS_OBJECT, PROPS_KIND
 from sashimono.effects.space import CAMERA_OPTION, MATERIAL
 from sashimono.engine.audio_shapes import spectrum_window
 from sashimono.engine.cache.proxy import ProxyStore
-from sashimono.engine.camera3d import CameraView, camera_view, flat_effects, plane_option
+from sashimono.engine.camera3d import (
+    CameraView,
+    camera_view,
+    flat_effects,
+    plane_option,
+    plane_pose,
+)
 from sashimono.engine.decode import AudioDecoder, ProbeError, VideoDecoder
 from sashimono.engine.decode.image import read_image
 from sashimono.engine.gpu import (
@@ -2286,7 +2292,13 @@ class FrameRenderer:
         outer_role, outer_seen = self._seen_role, self._framebuffer_seen.get(depth)
         self._seen_role = "framebuffer_seen_shape"
         try:
-            self._draw_into(layer, track, shape, frame, rate, depth)
+            if stands_in_3d(shape):
+                # 立体（立体の効果・小物・モデル）は撮った絵を形にする いつもの絵の道で描くと、
+                # 小物とモデルは生成の絵を持たないので透明に、立体の効果の物は平らな板の形になり、
+                # 上のクリップが消えるか違う形で切れる（#654 の CodeRabbit）
+                self._paint(layer, partial(self._draw_standing, track, shape, frame, rate, depth))
+            else:
+                self._draw_into(layer, track, shape, frame, rate, depth)
         finally:
             self._seen_role = outer_role
             if outer_seen is None:
@@ -2559,12 +2571,14 @@ class FrameRenderer:
         depth: int,
         drawn: Collection[TrackId],
         *,
-        picture_effects: tuple[Effect, ...] | None = None,
+        picture: tuple[tuple[Effect, ...], Clip] | None = None,
     ) -> None:
         """カメラ制御 受け持つトラックの絵を 1 本ずつ板にし、3D に置いて撮ってから重ねる
 
-        ``picture_effects`` を渡せば、撮った絵へカメラ自身の効果と不透明度の代わりにそれを掛ける
-        （立体 1 つを絵にする時 :meth:`_draw_standing`）
+        ``picture`` は（効果, 撮る立体のクリップ） 渡せば、撮った絵へカメラ自身の効果と不透明度の
+        代わりにその効果を掛ける（立体 1 つを絵にする時 :meth:`_draw_standing`） 効果の経過と
+        長さは立体のクリップの物 カメラの物で数えると、カメラより後に始まる立体の効果が、
+        始まりの所から途中の値で掛かる（#654 の CodeRabbit） カメラの動きはカメラの時刻のまま
 
         板の絵はいつもの道で描く（効果・スクリプト・入れ子のシーンもそのまま） 外すのは
         固定の変形だけで、その値は板を置く位置・回転・奥行きになる 合成モードは
@@ -2634,12 +2648,18 @@ class FrameRenderer:
         nested = self._nested_layer(depth + 1)
         nested.begin((0.0, 0.0, 0.0, 0.0))
         finish(nested, keep=False)
-        shown = (
-            camera
-            if picture_effects is None
-            else replace(camera, effects=picture_effects, opacity=AnimatedValue(1.0))
+        if picture is None:
+            self._draw_nested(track, camera, nested, local, rate)
+            return
+        effects, solid = picture
+        shown = replace(
+            camera,
+            effects=effects,
+            opacity=AnimatedValue(1.0),
+            timeline_start=solid.timeline_start,
+            duration=solid.duration,
         )
-        self._draw_nested(track, shown, nested, local, rate)
+        self._draw_nested(track, shown, nested, frame - solid.timeline_start, rate)
 
     def _draw_standing(
         self, track: Track, clip: Clip, frame: int, rate: FrameRate, depth: int
@@ -2668,7 +2688,7 @@ class FrameRenderer:
                 rate,
                 inner,
                 (),
-                picture_effects=render,
+                picture=(render, clip),
             )
         finally:
             self._drawn = outer_drawn
@@ -2690,7 +2710,7 @@ class FrameRenderer:
             model = self._models.get(
                 Path(file),
                 source.params.get("adjust") is True,
-                confined=source.params.get("confined") is True,
+                outside=source.params.get("outside_ai") is True,
             )
             if model is None:
                 return None
@@ -2794,9 +2814,10 @@ class FrameRenderer:
             return
         if not shot.members and solid_kind(clip) is not None and _solid_picture_effects(clip)[0]:
             # 絵へ掛ける効果（色反転など）の付いた小物とモデルは、撮っているカメラで自分だけを
-            # 撮って効果を掛け、その絵を画面の面の板にする（切り抜く物と同じ） 頂点で置くだけでは
-            # 効果を黙って捨て、足した効果が効かない（#654 の CodeRabbit） 板にするので、ほかの
-            # 板との奥行きの前後と影は持たない
+            # 撮って効果を掛け、その絵を撮った所へ戻す板にする（:meth:`CameraStage.add_shot`）
+            # 頂点で置くだけでは効果を黙って捨て、足した効果が効かない（#654 の CodeRabbit）
+            # 板にするので、ほかの板との前後は立体の中心の奥行きで決まり（立体どうしの食い込みは
+            # 持たない）、影は落とさない
             render, rest = _solid_picture_effects(clip)
             camera_clip = self._shooting[depth]
             inner = depth + 1
@@ -2818,12 +2839,17 @@ class FrameRenderer:
                         rate,
                         inner,
                         (),
-                        picture_effects=render,
+                        picture=(render, clip),
                     ),
                 )
             finally:
                 self._drawn = outer_drawn
-            stage.add(layer, (), 0, resolution, order, view=view)
+            # 撮った絵は撮っているカメラの遠近が掛かり済み 遠近を打ち消す板で画面の同じ所へ戻す
+            # いつもの板にすると同じ遠近がもう一度掛かる（#654 の CodeRabbit）
+            _, placing = flat_effects(rest.effects)
+            own = frame - clip.timeline_start
+            centre = plane_pose(placing, own, None, solid=True)[:3, 3]
+            stage.add_shot(layer, resolution, order, view, tuple(float(v) for v in centre))
             self._drawn.append((target, clip))
             return
         if not shot.members and solid_kind(clip) is not None:
@@ -3000,6 +3026,8 @@ class FrameRenderer:
                 shrink=shrink,
                 gloss=gloss_of(picture.effects, own),
                 cull=cull,
+                pivot=pivot,
+                mirror=mirror,
             )
             return
         stage.add(

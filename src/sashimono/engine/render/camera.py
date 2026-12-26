@@ -118,17 +118,28 @@ class CameraStage:
         shrink: float = 1.0,
         gloss: float = 70.0,
         cull: bool = False,
+        pivot: tuple[float, float, float, float] | None = None,
+        mirror: tuple[float, float, float, float] | None = None,
     ) -> None:
         """``layer`` に描いた絵を、立体（立方体・球体・簡易変形）の面に貼って置く
 
         ``vertices`` は形の座標（絵の中央が原点）の頂点 置き方は板と同じ固定の変形で決める
+        ``pivot`` と ``mirror`` は板（:meth:`add`）と同じ入れ物 中身の範囲で支点を決めると、
+        箱を基準にした支点（中央・端・原点）を選んだ立体だけが、板と違う所の周りで回る
+        （#654 の CodeRabbit）
         """
         buffer = self._capture(layer, box)
         placed_box = screen_box(layer, box, resolution, shrink)
         centre = np.eye(4)
         centre[0, 3] = (placed_box[0] + placed_box[2]) / 2.0
         centre[1, 3] = (placed_box[1] + placed_box[3]) / 2.0
-        pose = plane_pose(placing, frame, placed_box, solid=True) @ centre
+        turning = pivot if pivot is not None else placed_box
+        pose = (
+            plane_pose(
+                placing, frame, turning, mirror if mirror is not None else turning, solid=True
+            )
+            @ centre
+        )
         self._meshes.append(
             Mesh(
                 vertices=vertices,
@@ -237,6 +248,41 @@ class CameraStage:
                     < 0.0
                 ),
             )
+        )
+
+    def add_shot(
+        self,
+        layer: Compositor,
+        resolution: tuple[int, int],
+        order: int,
+        view: CameraView,
+        centre: Sequence[float],
+    ) -> None:
+        """同じカメラ ``view`` で撮り終えた ``layer`` の絵を、画面の同じ所へ戻す板として置く
+
+        いつもの板（:meth:`add`）にすると、撮った絵へ同じカメラの遠近をもう一度掛け、手前の物は
+        さらに大きく、奥の物はさらに小さく写る（#654 の CodeRabbit） 板の四隅を、カメラから
+        画面の四隅へ伸ばした線の上に置くと、遠近を打ち消して撮った絵のまま写る 奥行きは
+        ``centre``（撮った物の中心 空間の位置）と同じにし、ほかの板との前後は中心で決める
+        """
+        box = layer.content_box()
+        if box is None:
+            return
+        buffer = self._capture(layer, box)
+        x0, y0, x1, y1 = screen_box(layer, box, resolution, 1.0)
+        rows = view.basis()
+        eye = np.asarray(view.eye, dtype=np.float64)
+        ahead = float(rows[2] @ (np.asarray(centre, dtype=np.float64) - eye))
+        focal = view.focal
+        # カメラの後ろや近すぎる所は画面の面の距離に置く（写り方は同じ 前後だけが変わる）
+        distance = ahead if ahead > 1.0 else focal
+        scale = distance / focal
+        # 画面の画素（中央が原点）からカメラの右・下・前の向きへ そこから空間へ
+        flat = ((x0, y1), (x1, y1), (x0, y0), (x1, y0))
+        placed = [eye + rows.T @ np.array([x * scale, y * scale, distance]) for x, y in flat]
+        corners = tuple((float(p[0]), float(p[1]), float(p[2])) for p in placed)
+        self._planes.append(
+            Plane(texture=buffer.color, corners=corners, order=order, gloss=0.0, shot=True)
         )
 
     @property
