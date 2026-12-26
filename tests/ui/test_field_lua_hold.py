@@ -225,6 +225,9 @@ def test_a_lost_lock_on_rollback_leaves_the_project_without_a_place(
         assert window._project_lock is None
         assert window.is_modified
         assert not others_holding(project_presence_dir(saved))
+        # 保存先を外した作品も自動の退避に書く（PR #649 の 43 回目のレビュー）
+        window.autosave()
+        assert window._recovery.path.is_file()
     finally:
         if other is not None:
             other.release()
@@ -301,3 +304,22 @@ def test_the_recovery_dialog_says_the_field_lua_stays_held(qt_application: QAppl
             assert dialog._hold.isHidden() is not shown
         finally:
             dialog.deleteLater()
+
+
+def test_a_held_project_restored_while_allowed_keeps_its_hold(window: MainWindow) -> None:
+    """許す設定が入の時に止めた作品を戻しても、作品の止める値は書き換えない 許す設定は描く時に
+    上で効く（PR #649 の 43 回目のレビュー）
+
+    書き換えると退避し直したメモからも止める値が消え、後で許す設定を切っても止めた状態へ
+    戻れない
+    """
+    window._apply_preferences(replace(Preferences(), ai_field_lua=True))
+    entry = _crashed(replace(Project.create(name="止めた"), field_lua_held=True), None)
+    assert window.restore_recovery(entry)
+    assert window.document.project.field_lua_held
+    note = json.loads(
+        window._recovery._meta_path(window._recovery._folder, window._recovery.session).read_text(
+            encoding="utf-8"
+        )
+    )
+    assert note["field_lua_held"] is True

@@ -5738,7 +5738,10 @@ YMM4 の画面を UI Automation で操作して、開く・〔ファイル(F)〕
 .venv\Scripts\python.exe tools\aviutl_filter_probes.py --work .work\aviutl-594 build --sixth
 .venv\Scripts\python.exe tools\aviutl2_export.py --project .work\aviutl-594\compare.aup2 --output .work\aviutl-594\aviutl --aviutl2 J:\aviutl2_v2.1.6a\aviutl2.exe
 .venv\Scripts\python.exe tools\aviutl_filter_probes.py --work .work\aviutl-594 measure
+.venv\Scripts\python.exe tools\aviutl_filter_probes.py --work .work\aviutl-594 compare
 ```
+
+表の 2 つの指標は最後の `compare` が `measure.npz` から出す（`tools/aviutl_filter_probes.py` の `outline_difference` 外形はどちらかの絵で描かれた画素を囲む四角） `measure` の `diff` は画面全体の平均なので、この表の数とは違う
 
 | 見たこと | 決まり |
 |---|---|

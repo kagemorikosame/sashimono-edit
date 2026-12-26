@@ -1820,6 +1820,49 @@ def command_measure(work: Path) -> int:
     return 0
 
 
+def outline_difference(theirs: np.ndarray, ours: np.ndarray) -> tuple[float, float] | None:
+    """2 つの絵の外形の中の差（色の差の平均と、どれかの色が 2 より大きく違う画素の割合）
+
+    外形は、どちらかの絵で何か描かれた画素を囲む四角 画面全体で平均すると、何も描かない所が
+    差を薄め、小さな見本ほど差が見えなくなる（``measure`` の ``diff``） どちらも何も描かなければ
+    ``None``
+    """
+    a = theirs[..., :3].astype(int)
+    b = ours[..., :3].astype(int)
+    drawn = (a.max(axis=2) > 0) | (b.max(axis=2) > 0)
+    if not drawn.any():
+        return None
+    ys, xs = np.nonzero(drawn)
+    box = (slice(ys.min(), ys.max() + 1), slice(xs.min(), xs.max() + 1))
+    difference = np.abs(a[box] - b[box])
+    return float(difference.mean()), float((difference.max(axis=2) > 2).mean())
+
+
+def command_compare(work: Path, only: str) -> int:
+    """``measure`` が残した絵（``measure.npz``）から、見本ごとの外形の中の差を並べる
+
+    docs/development.md の 6 回目の表の 2 つの指標（外形の中の平均の差と、どれかの色が 2 より
+    大きく違う画素の割合）はここで出す
+    """
+    saved = work / "measure.npz"
+    if not saved.is_file():
+        print(f"{saved} がありません 先に measure を走らせてください")
+        return 1
+    heads = tuple(head for head in only.split(",") if head)
+    with np.load(saved) as pictures:
+        names = sorted({key.rsplit("_", 1)[0] for key in pictures.files})
+        for name in names:
+            if heads and not name.startswith(heads):
+                continue
+            found = outline_difference(pictures[f"{name}_aviutl"], pictures[f"{name}_sashimono"])
+            if found is None:
+                print(f"{name}: どちらも描いていない")
+                continue
+            mean, over = found
+            print(f"{name}: 外形の中の平均の差 {mean:.3f} 2 より大きく違う画素 {over * 100:.2f}%")
+    return 0
+
+
 def trace(image: np.ndarray) -> list[float]:
     """明るい所の真ん中（X は右が正 Y は上が正 画面の真ん中が 0）と面積と明るさの合計"""
     lit = image.max(axis=2) >= 64
@@ -1867,7 +1910,7 @@ def describe(image: np.ndarray) -> dict[str, object]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--work", type=Path, required=True, help="作業フォルダ")
-    parser.add_argument("command", choices=("build", "measure"))
+    parser.add_argument("command", choices=("build", "measure", "compare"))
     parser.add_argument(
         "--only", default="", help="並べる見本の名前の頭（fp05,fp31 のように , で区切る）"
     )
@@ -1918,6 +1961,8 @@ def main(argv: list[str] | None = None) -> int:
             key_polar_blur=arguments.key_polar_blur,
             crashing=arguments.crashing,
         )
+    if arguments.command == "compare":
+        return command_compare(work, arguments.only)
     return command_measure(work)
 
 

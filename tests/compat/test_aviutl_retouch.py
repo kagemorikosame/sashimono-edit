@@ -1276,9 +1276,10 @@ class TestReviewedSixthFollowUp:
     def test_a_flip_given_only_vertical_does_not_flip_sideways(self) -> None:
         """obj.effect("反転","上下反転",1) は上下だけ 渡さなかった 左右反転 は AviUtl2 の既定の 0
 
-        こちらの効果の既定（左右 真）で埋めると、左右にも裏返る
+        こちらの効果の既定（左右 真）で埋めると、左右にも裏返る 埋めるのは欄の Lua と本体の台本
+        （配布のスクリプトは前の省略値のまま PR #649 の 43 回目のレビュー）
         """
-        (effect,) = script_filter_effects("反転", {"上下反転": 1.0})
+        (effect,) = script_filter_effects("反転", {"上下反転": 1.0}, aviutl_manner=True)
         assert effect.params["vertical"] is True
         assert effect.params["horizontal"] is False
 
@@ -1295,13 +1296,38 @@ class TestReviewedSixthFollowUp:
     def test_items_not_given_take_the_aviutl2_defaults(
         self, name: str, field: str, expected: float | bool
     ) -> None:
-        """渡さなかった項目は AviUtl2 の初期値で掛かる こちらの既定とは数が違う"""
-        # 単色化 の 輝度を保持する は前からある台本では前の省略値（切）のまま（#593 の決め）
-        # 作品の欄の Lua（AviUtl2 の写し方）では AviUtl2 の初期値で入る
-        manner = name == "単色化"
-        (effect,) = script_filter_effects(name, {}, aviutl_manner=manner)[:1]
+        """欄の Lua と本体の台本で渡さなかった項目は AviUtl2 の初期値で掛かる こちらの既定とは
+        数が違う（配布のスクリプトは前の省略値のまま PR #649 の 43 回目のレビュー）"""
+        for asked in ({"aviutl_manner": True}, {"builtin": True}):
+            (effect,) = script_filter_effects(name, {}, **asked)[:1]
+            value = effect.params[field]
+            assert (value.static if isinstance(value, AnimatedValue) else value) == expected
+
+    @pytest.mark.parametrize(
+        ("name", "field", "expected"),
+        [
+            # 前の版の配布のスクリプトの省略値（効果の側の既定） ぼかしの範囲 8・モザイクの大きさ 16
+            ("ぼかし", "radius", 8.0),
+            ("モザイク", "size", 16.0),
+        ],
+    )
+    def test_a_distributed_script_keeps_the_old_defaults(
+        self, name: str, field: str, expected: float
+    ) -> None:
+        """配布のスクリプトの obj.effect は、渡さなかった項目を AviUtl2 の初期値で埋めない
+        渡した値は今までどおり効く（PR #649 の 43 回目のレビュー）
+
+        埋めると、保存済みの作品の配布のスクリプトが、作品を変えずにぼかしの範囲 8 から 5、
+        モザイクの大きさ 16 から 12 の絵に変わる
+        """
+        (effect,) = script_filter_effects(name, {})[:1]
         value = effect.params[field]
-        assert (value.static if isinstance(value, AnimatedValue) else value) == expected
+        assert isinstance(value, AnimatedValue)
+        assert value.static == expected
+        (given,) = script_filter_effects(name, {"範囲" if name == "ぼかし" else "サイズ": 3})[:1]
+        value = given.params[field]
+        assert isinstance(value, AnimatedValue)
+        assert value.static == 3
 
     def test_an_old_script_keeps_the_old_monochrome_default(self) -> None:
         """壊れると、前からある台本の 単色化 が AviUtl2 の省略値（明るさを保つ）で塗られ、

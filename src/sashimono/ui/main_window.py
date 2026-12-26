@@ -2354,6 +2354,9 @@ class MainWindow(QMainWindow):
             self._release_lock()
             self._path = None
             self._saved = None
+            # 退避した印も外す 残すと、戻した作品は編集するまで自動の退避に書かれない
+            # （PR #649 の 43 回目のレビュー）
+            self._autosaved = None
             self.statusBar().showMessage(
                 tr(
                     "{name} は別の Sashimono の窓で開いているので、戻した作品の保存先を外しました"
@@ -4682,11 +4685,10 @@ class MainWindow(QMainWindow):
         # 意味の無い英数字なので、退避したときの名前へ戻す
         project = project.renamed(entry.name)
         # 欄の Lua を止める値は本文に無いので、退避のメモから戻す（PR #649 の 42 回目の
-        # レビュー） 戻さないと、AI が開いて止めた作品が、落ちた後の復元で走り出す 許す設定が
-        # 入なら、開く時と同じく止めない
-        project = replace(
-            project, field_lua_held=entry.field_lua_held and not self._preferences.ai_field_lua
-        )
+        # レビュー） 戻さないと、AI が開いて止めた作品が、落ちた後の復元で走り出す 許す設定で
+        # 書き換えない（43 回目） 許す設定は描く時に上で効くので、入なら走る 書き換えると退避し
+        # 直したメモからも止める値が消え、後で許す設定を切っても止めた状態へ戻れない
+        project = replace(project, field_lua_held=entry.field_lua_held)
         if entry.source is not None and not self._claim(entry.source):
             return False
 

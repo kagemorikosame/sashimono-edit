@@ -3960,10 +3960,14 @@ def script_filter_effects(
             params.setdefault(key, value)
     # 写す先がもう決まっている項目は埋めない 別名（発光の 範囲 と 拡散 はどちらも spread）を
     # 渡したのに既定の 拡散 を足すと、後から読んだ既定が渡した値を上書きする
+    # 埋めるのは欄の Lua と本体の台本だけ 配布のスクリプトは前の版と同じく埋めず、効果の側の
+    # 既定のまま（埋めると、保存済みの作品の obj.effect("ぼかし") の範囲が 8 から 5 に、
+    # モザイクの大きさが 16 から 12 に変わる PR #649 の 43 回目のレビュー）
     given = {field for key in params for field in _script_targets(name, key)}
-    for key, text in _script_defaults(name, aviutl_manner=aviutl_manner).items():
-        if key not in params and not (_script_targets(name, key) & given):
-            params[key] = text
+    if aviutl_manner or builtin:
+        for key, text in _script_defaults(name, aviutl_manner=aviutl_manner).items():
+            if key not in params and not (_script_targets(name, key) & given):
+                params[key] = text
     if name == "クリッピング":
         # 読み込みの _clip_recentre は 4 辺が揃っている前提（エイリアスは全部書く）
         # スクリプトは渡した辺しか書かないので、渡さなかった辺は切らない
