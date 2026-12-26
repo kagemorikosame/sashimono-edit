@@ -68,7 +68,6 @@ from sashimono.engine.package.remux import (
 )
 from sashimono.engine.package.scrub import scrub_image, scrubbable
 from sashimono.engine.shapes3d import (
-    authorize_model_file,
     model_files,
     rewritten_mtl,
     rewritten_obj,
@@ -677,18 +676,23 @@ def _model_parts(
         result.added.append(entry)
         return PurePosixPath(entry.name).name
 
-    # 欄の値から作った場所で比べる（書き方の違う同じ文字 区切りの向きなどでも外さない）
-    outside = {Path(value): flag for value, flag in models.items()}
+    # 欄の値から作った場所で比べる（書き方の違う同じ文字 区切りの向きなどでも外さない） 同じ場所に
+    # なる書き方が幾つかあれば、どれかが外の AI の物なら狭い側で収める 後の書き方で上書きすると、
+    # 外の AI の物の範囲が外れる（#654 の CodeRabbit）
+    outside: dict[Path, bool] = {}
+    for value, flag in models.items():
+        outside[Path(value)] = outside.get(Path(value), False) or flag
     for entry in entries:
         if entry.role != "file" or entry.source not in outside:
             continue
         chosen = scope if outside[entry.source] else None
-        if chosen is not None and authorize_model_file(entry.source, "model", scope=chosen) is None:
-            result.dropped.append(entry)
-            result.withheld.append(entry.original)
-            continue
         files = model_files(entry.source, chosen)
         if files is None:
+            # 開いてよくない・確かめた後に差し替えられた・読めない・壊れた OBJ は収めない 普通の
+            # ファイルの写しへ回すと、名前で開き直して確かめていない中身（範囲の外の物や、元の
+            # 場所の入った注釈）を収める（#654 の CodeRabbit の講評）
+            result.dropped.append(entry)
+            result.withheld.append(entry.original)
             continue
         result.withheld.extend(place.name for place in files.refused)
         textures: dict[str, str] = {}

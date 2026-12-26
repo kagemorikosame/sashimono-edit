@@ -261,6 +261,39 @@ def test_a_replaced_material_picture_is_read_again(
     assert g >= 200 and r <= 60
 
 
+def test_a_material_picture_that_appears_later_is_drawn(
+    gl_context: OffscreenGLContext, tmp_path: Path
+) -> None:
+    # 読んだ時に無かった絵の場所を捨てると、後から絵を置いても描き直しで白のまま
+    # （#654 の CodeRabbit）
+    path = _textured(tmp_path, (255, 0, 0, 255))
+    (tmp_path / "絵.png").unlink()
+    renderer = FrameRenderer(_project((), (_camera(), _model_clip(path))), context=gl_context)
+    renderer.set_camera_view(True)
+    try:
+        first = renderer.render(0).astype(np.int16)
+        _picture(tmp_path / "絵.png", (0, 255, 0, 255))
+        again = renderer.render(0).astype(np.int16)
+    finally:
+        renderer.close()
+    r, g, b = _at(first, 160, 90)
+    assert r >= 200 and g >= 200 and b >= 200
+    r, g, _b = _at(again, 160, 90)
+    assert g >= 200 and r <= 60
+
+
+def test_an_mtl_that_appears_later_is_read(tmp_path: Path) -> None:
+    # 読んだ時に無かった MTL も見張らないと、後から置いても灰色のまま
+    path = _obj(tmp_path)
+    (tmp_path / "m.mtl").unlink()
+    store = shapes3d.ModelStore()
+    first = store.get(path, False)
+    assert first is not None and float(first.vertices[0, 8]) != pytest.approx(1.0)
+    (tmp_path / "m.mtl").write_text("newmtl red\nKd 1 0 0\n", encoding="utf-8")
+    again = store.get(path, False)
+    assert again is not None and float(again.vertices[0, 8]) == pytest.approx(1.0)
+
+
 def test_a_material_picture_moved_outside_is_drawn_white(
     gl_context: OffscreenGLContext, tmp_path: Path
 ) -> None:
@@ -522,3 +555,24 @@ def test_a_model_with_picture_effects_is_blurred_by_depth_only_once(
     plain = edge(20.0)
     assert plain > edge(0.0) + 6
     assert abs(edge(20.0, _effect("invert")) - plain) <= 4
+
+
+def test_a_shot_behind_does_not_stop_the_blur_of_a_plane_in_front(
+    gl_context: OffscreenGLContext, tmp_path: Path, red: MediaItem
+) -> None:
+    # 撮った絵の板の所を、ぼけ用の奥行きで焦点に置き換えると、その板より手前でも焦点より奥の
+    # 物の奥行きまで置き換わり、手前の物のぼけが消える（#654 の CodeRabbit） 前後は奥行きの
+    # まま決め、撮った絵の板の所だけを印で外す
+    def edge(*behind: Clip) -> int:
+        front = _object(red, scale=40.0, pos_z=300.0)
+        seen = _render(gl_context, (red,), _camera(depth_blur=20.0), *behind, front)
+        row = seen[90, :, 0]
+        return int(((row > 20) & (row < 235)).sum())
+
+    source = GeneratedSource(
+        kind=MODEL.kind, params={**MODEL.default_params(), "file": str(_obj(tmp_path))}
+    )
+    back = _placed(Clip(timeline_start=0, duration=10, source=source), pos_z=600.0, scale=800.0)
+    alone = edge()
+    assert alone > 6
+    assert edge(_with(back, _effect("invert"))) >= alone * 0.7

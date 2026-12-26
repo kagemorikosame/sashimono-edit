@@ -168,9 +168,6 @@ uniform bool u_lit;
 uniform bool u_self_lit;
 // 撮り終えた絵の板（:attr:`Plane.shot`） 光は撮った時に当たっているので当て直さない
 uniform bool u_shot;
-// 深度ぼけ用の奥行き（3 回目）で撮り終えた絵の板が書く奥行き 焦点の距離（u_far で割った値）
-// 撮った時に深度ぼけは掛かっているので、焦点に置いて掛け直さない
-uniform float u_shot_depth;
 // キャンバスがリニアの値を持つか 光は AviUtl2 と同じく sRGB の値に掛ける
 uniform bool u_linear;
 uniform vec4 u_base;
@@ -304,8 +301,10 @@ void main() {
     float depth = v_depth / u_far;
     gl_FragDepth = depth;
     if (u_pass == 2) {
-        if (u_shot) gl_FragDepth = u_shot_depth;
-        frag_color = vec4(0.0);
+        // 深度ぼけ用の 3 回目は奥行きをそのまま書き、撮り終えた絵の板かを色の 1 つ目へ書く
+        // 撮った時に深度ぼけは掛かっているので、後のぼけはその画素で掛け直さない 奥行きを
+        // 焦点に置き換えると、奥の撮った絵の板が手前の物のぼけまで消す（#654 の CodeRabbit）
+        frag_color = vec4(u_shot ? 1.0 : 0.0, 0.0, 0.0, 0.0);
         glow_color = vec4(0.0);
         return;
     }
@@ -596,6 +595,8 @@ class DepthScene:
         #: 深度ぼけ用の奥行き 半透明の所も入る
         self._soft_framebuffer = 0
         self._soft = 0
+        #: 深度ぼけ用の、撮り終えた絵の板の所の印（赤が 1）
+        self._soft_shot = 0
         self._size = (0, 0)
         self._color = 0
         #: 影の絵（光ごと） 大きさは品質で変わる
@@ -615,6 +616,14 @@ class DepthScene:
         深度ぼけはこちらで半径を決める
         """
         return self._soft
+
+    @property
+    def soft_shot_texture(self) -> int:
+        """:attr:`soft_depth_texture` と同じ時に描いた、撮り終えた絵の板が手前の所の印（赤が 1）
+
+        撮った時にカメラの深度ぼけは掛かっている 後のぼけはこの印の所で掛け直さない
+        """
+        return self._soft_shot
 
     @property
     def glow_texture(self) -> int:
@@ -660,7 +669,13 @@ class DepthScene:
             return
         # 完成を確かめてから控える 先に控えると、確かめに失敗した次の呼び出しが確かめずに
         # 作りかけの描画先を使い回す（#653 の CodeRabbit）
-        self._soft_framebuffer, self._soft = _built_target(*self._size)
+        shot = _color_texture(*self._size)
+        try:
+            self._soft_framebuffer, self._soft = _built_target(*self._size, color=shot)
+        except BaseException:
+            GL.glDeleteTextures([shot])
+            raise
+        self._soft_shot = shot
 
     def _prepare_copy(self) -> None:
         """同じ奥行きを混ぜるときの、深さの写し先"""
@@ -780,10 +795,7 @@ class DepthScene:
             for _order, _depth, draw in sorted(items, key=lambda item: (-item[1], item[0])):
                 draw()
             if soft_depth:
-                focus = float(np.linalg.norm(np.subtract(view.target, view.eye)))
-                self._render_soft_depth(
-                    programs, [draw for _order, _depth, draw in items], focus / FAR
-                )
+                self._render_soft_depth(programs, [draw for _order, _depth, draw in items])
         finally:
             # 色の書き先を 1 つに戻す ブルームの元を結んだままでも、次に使わない描画で書かない
             GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, self._framebuffer)
@@ -794,10 +806,7 @@ class DepthScene:
             GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
 
     def _render_soft_depth(
-        self,
-        programs: Sequence[Program],
-        draws: Sequence[Callable[[], None]],
-        shot_depth: float = 0.0,
+        self, programs: Sequence[Program], draws: Sequence[Callable[[], None]]
     ) -> None:
         """色の付いた所すべての、いちばん手前の奥行きを描く（深度ぼけ用）
 
@@ -809,7 +818,8 @@ class DepthScene:
         GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, self._soft_framebuffer)
         # 消す前に書けるようにする 半透明の 2 回目で深さを書かない設定のままだと消えない
         GL.glDepthMask(GL.GL_TRUE)
-        GL.glClear(GL.GL_DEPTH_BUFFER_BIT)
+        GL.glClearColor(0.0, 0.0, 0.0, 0.0)
+        GL.glClear(GL.GL_DEPTH_BUFFER_BIT | GL.GL_COLOR_BUFFER_BIT)
         GL.glDepthFunc(GL.GL_LESS)
         GL.glDisable(GL.GL_BLEND)
         try:
@@ -817,7 +827,6 @@ class DepthScene:
                 program.use()
                 program.set_int("u_pass", 2)
                 program.set_bool("u_lit", False)
-                program.set_float("u_shot_depth", shot_depth)
             for draw in draws:
                 draw()
         finally:
@@ -1050,11 +1059,11 @@ class DepthScene:
         for framebuffer in (self._framebuffer, self._copy_framebuffer, self._soft_framebuffer):
             if framebuffer:
                 GL.glDeleteFramebuffers(1, [framebuffer])
-        for texture in (self._depth, self._copy, self._glow, self._soft):
+        for texture in (self._depth, self._copy, self._glow, self._soft, self._soft_shot):
             if texture:
                 GL.glDeleteTextures([texture])
         self._framebuffer = self._copy_framebuffer = self._soft_framebuffer = 0
-        self._depth = self._copy = self._glow = self._soft = 0
+        self._depth = self._copy = self._glow = self._soft = self._soft_shot = 0
         self._glow_attached = False
         self._size = (0, 0)
         self._color = 0

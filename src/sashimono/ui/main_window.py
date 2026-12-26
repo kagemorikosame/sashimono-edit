@@ -4284,18 +4284,32 @@ class MainWindow(QMainWindow):
         previous = self._path
         if not self._claim(Path(name)):
             return False
+        scope = self.model_scope()
         self._path = Path(name)
-        saved = self.save_project()
-        if not saved:
-            # 元の名前へ戻すのは、元の錠を取り直せたときだけ 取れないまま戻すと、
-            # 錠は新しい名前、保存先は元の名前、と食い違う
-            if previous is None:
-                self._release_lock()
-                self._path = None
-            elif self._claim(previous):
-                self._path = previous
+        try:
+            saved = self.save_project()
+            if not saved:
+                # 元の名前へ戻すのは、元の錠を取り直せたときだけ 取れないまま戻すと、
+                # 錠は新しい名前、保存先は元の名前、と食い違う
+                if previous is None:
+                    self._release_lock()
+                    self._path = None
+                elif self._claim(previous):
+                    self._path = previous
+        finally:
+            self._redraw_if_scope_changed(scope)
         self._update_title()
         return saved
+
+    def _redraw_if_scope_changed(self, before: ModelScope) -> None:
+        """作品の場所が変わって外の AI に使わせてよい場所が変わったら、プレビューを描き直す
+
+        作品のフォルダも範囲に入る 保存先を変えても描き直さないと、前の範囲で読んだ（読まな
+        かった）外の AI のモデルの材質のまま描き続ける（#654 の CodeRabbit） 戻した時も最後の
+        場所で比べる
+        """
+        if self.model_scope() != before:
+            self._preview.refresh_all()
 
     def _claim(self, path: Path, *, ask: bool = True) -> bool:
         """このファイルを開いている窓はここ、と錠で示す 別の窓が開いていれば尋ねる
@@ -6850,6 +6864,14 @@ class MainWindow(QMainWindow):
         聞くことになり、「変更を自動で承認」で席を外した人の前で止まる 断るときは
         :class:`ToolError` で AI に理由を返す
         """
+        scope = self.model_scope()
+        try:
+            return self._write_project(path, adopt=adopt, expect=expect)
+        finally:
+            self._redraw_if_scope_changed(scope)
+
+    def _write_project(self, path: Path, *, adopt: bool, expect: Expected) -> str:
+        """:meth:`write_project` の中身"""
         previous = self._path
         previous_lock = self._project_lock
         if adopt and path != previous:

@@ -927,3 +927,36 @@ class TestTheModelPlaces:
             assert not refreshed, "範囲が変わらないのに描き直した"
         finally:
             window.close()
+
+    def test_saving_to_another_folder_redraws_the_preview(
+        self, qt_application: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """作品のフォルダも範囲に入る 保存先を変えても描き直さないと、前の作品のフォルダで読んだ
+        外の AI のモデルの材質のまま描き続ける（#654 の CodeRabbit） 画面の〔名前を付けて保存〕も
+        AI の保存も同じ
+        """
+        from PySide6.QtWidgets import QFileDialog
+
+        from sashimono.core.io.atomic import expect_now
+
+        del qt_application
+        window = MainWindow(Project.create(), confirm_unsaved=False)
+        try:
+            refreshed: list[bool] = []
+            window._preview.refresh_all = lambda: refreshed.append(True)  # type: ignore[method-assign]
+            (tmp_path / "A").mkdir()
+            (tmp_path / "B").mkdir()
+            first = tmp_path / "A" / "作品.sme"
+            monkeypatch.setattr(
+                QFileDialog, "getSaveFileName", lambda *_args, **_kwargs: (str(first), "")
+            )
+            assert window.save_as()
+            assert refreshed, "名前を付けて保存で作品のフォルダが変わっても描き直していない"
+            refreshed.clear()
+            assert window.save_as()
+            assert not refreshed, "作品のフォルダが変わらないのに描き直した"
+            second = tmp_path / "B" / "作品.sme"
+            window.write_project(second, adopt=True, expect=expect_now(second))
+            assert refreshed, "AI の保存で作品のフォルダが変わっても描き直していない"
+        finally:
+            window.close()

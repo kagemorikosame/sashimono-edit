@@ -360,9 +360,11 @@ class _Walked:
     libraries: tuple[tuple[str, Path | None, bytes | None], ...]
     #: 材質の名前 -> （色, 絵の書かれた名前）
     materials: dict[str, tuple[tuple[float, ...], str | None]]
-    #: 絵の書かれた名前 -> 開いてよければ実体の場所
+    #: 絵の書かれた名前 -> 開いてよければ実体の場所 無い物は書かれた場所（後で現れたら読む）
     textures: dict[str, Path | None]
     refused: tuple[Path, ...]
+    #: 開いてよいが今は無い MTL の場所 後で現れたら読み直す
+    absent: tuple[Path, ...] = ()
 
 
 def _walk(path: Path, scope: ModelScope | None) -> _Walked | None:
@@ -382,6 +384,7 @@ def _walk(path: Path, scope: ModelScope | None) -> _Walked | None:
         return None
     folder = obj.parent
     refused: list[Path] = []
+    absent: list[Path] = []
     libraries: list[tuple[str, Path | None, bytes | None]] = []
     materials: dict[str, tuple[tuple[float, ...], str | None]] = {}
     textures: dict[str, Path | None] = {}
@@ -396,12 +399,18 @@ def _walk(path: Path, scope: ModelScope | None) -> _Walked | None:
         found = checked(library, "library", read=True)
         libraries.append((library, found.place, found.data))
         if found.data is None:
+            if not found.refused:
+                # 開いてよいが今は無い 後から置かれたら読み直すので場所を覚える
+                absent.append(folder / library)
             continue
         for name, color, texture in native.mesh3d_parse_mtl(found.data):
             materials.setdefault(name, (color, texture))
     for _color_value, texture in materials.values():
         if texture and texture not in textures:
-            textures[texture] = checked(texture, "texture", read=False).place
+            found = checked(texture, "texture", read=False)
+            # 今は無い絵も書かれた場所を残す 残さないと、後から絵を置いても描き直しで白のまま
+            # 読む時は :func:`read_model_texture` がその都度確かめる（#654 の CodeRabbit）
+            textures[texture] = found.place or (None if found.refused else folder / texture)
     return _Walked(
         obj=obj,
         data=data,
@@ -410,6 +419,7 @@ def _walk(path: Path, scope: ModelScope | None) -> _Walked | None:
         materials=materials,
         textures=textures,
         refused=tuple(dict.fromkeys(refused)),
+        absent=tuple(dict.fromkeys(absent)),
     )
 
 
@@ -567,6 +577,8 @@ def load_model(path: Path, adjust: bool, *, scope: ModelScope | None = None) -> 
         if count > 0
     )
     seen = dict.fromkeys(place for _name, place, _data in walked.libraries if place is not None)
+    # 今は無い MTL も見張る 現れたら材質を読み直す
+    seen.update(dict.fromkeys(walked.absent))
     return Model(
         vertices=out,
         parts=parts,

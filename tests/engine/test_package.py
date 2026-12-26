@@ -727,6 +727,82 @@ class TestRoundTrip:
         with zipfile.ZipFile(package) as zipped:
             assert not [name for name in zipped.namelist() if name.endswith(".obj")]
 
+    def test_an_outside_ai_model_swapped_after_the_check_is_not_copied(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """外の AI が置いた OBJ を確かめた後に範囲の外の物へ差し替えられたら、読めなかった物として
+        収めない 普通のファイルの写しへ回すと、名前で開き直して範囲の外の中身を収める（#654 の
+        CodeRabbit の講評）
+        """
+        from sashimono.core.model_scope import ModelScope
+        from sashimono.effects.sources import MODEL
+        from tests.engine.test_model_access import _swapped_before_opening
+
+        project_folder, outside = tmp_path / "作品", tmp_path / "外"
+        models = project_folder / "models"
+        models.mkdir(parents=True)
+        outside.mkdir()
+        shape = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"
+        (models / "形.obj").write_text(shape, encoding="utf-8")
+        (outside / "形.obj").write_text(f"# 範囲の外の秘密\n{shape}", encoding="utf-8")
+        params = {**MODEL.default_params(), "file": str(models / "形.obj"), "outside_ai": True}
+        project = _project(
+            [], [Clip(timeline_start=0, duration=30, source=GeneratedSource(MODEL.kind, params))]
+        )
+        _swapped_before_opening(monkeypatch, "形.obj", models, outside)
+        package = tmp_path / f"差し替え{PACKAGE_SUFFIX}"
+        result = write_package(
+            project,
+            package,
+            PackOptions(),
+            scratch=tmp_path / "scratch",
+            scope=ModelScope(project_folder=str(project_folder)),
+        )
+        monkeypatch.undo()
+        assert result.withheld_model_files == ("形.obj",)
+        with zipfile.ZipFile(package) as zipped:
+            for name in zipped.namelist():
+                assert "範囲の外の秘密".encode() not in zipped.read(name), name
+
+    def test_two_spellings_of_one_outside_ai_model_keep_the_narrow_rule(
+        self, tmp_path: Path
+    ) -> None:
+        """同じ OBJ を外の AI の物と本人の物が別の書き方で指す時、後の書き方で上書きすると外の AI
+        の物の範囲が外れ、使わせない場所の MTL まで収める（#654 の CodeRabbit）
+        """
+        from sashimono.core.model_scope import ModelScope
+        from sashimono.effects.sources import MODEL
+
+        shared = tmp_path / "共有"
+        private = shared / "非公開"
+        private.mkdir(parents=True)
+        (private / "a.mtl").write_text("newmtl red\nKd 1 0 0\n", encoding="utf-8")
+        obj = shared / "形.obj"
+        obj.write_text(
+            "mtllib 非公開/a.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl red\nf 1 2 3\n",
+            encoding="utf-8",
+        )
+
+        def clip(value: str, start: int, *, outside: bool) -> Clip:
+            params = {**MODEL.default_params(), "file": value, "outside_ai": outside}
+            return Clip(
+                timeline_start=start, duration=30, source=GeneratedSource(MODEL.kind, params)
+            )
+
+        other = f"{shared}//{obj.name}"
+        assert Path(other) == obj and other != str(obj)
+        project = _project([], [clip(str(obj), 0, outside=True), clip(other, 40, outside=False)])
+        scope = ModelScope(
+            folders=((str(shared), "効果音"), (str(private), "動画")), ai_categories=("効果音",)
+        )
+        package = tmp_path / f"2 つの書き方{PACKAGE_SUFFIX}"
+        result = write_package(
+            project, package, PackOptions(), scratch=tmp_path / "scratch", scope=scope
+        )
+        assert "a.mtl" in result.withheld_model_files
+        with zipfile.ZipFile(package) as zipped:
+            assert not [name for name in zipped.namelist() if name.endswith(".mtl")]
+
     def test_one_mtl_used_from_two_folders_keeps_each_picture(self, tmp_path: Path) -> None:
         """絵の名前は OBJ のフォルダから解くので、同じ MTL でも OBJ ごとに指す絵が違いうる MTL を
         場所だけで 1 度にまとめると、後の OBJ が前の OBJ の絵を指す（#654 の CodeRabbit）

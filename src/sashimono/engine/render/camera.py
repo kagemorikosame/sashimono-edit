@@ -393,6 +393,7 @@ class CameraStage:
                 strength=strength,
                 radius=blur_reach(strength, focus, depths),
                 samples=samples,
+                shot=self._scene.soft_shot_texture,
             )
         if bloom is not None and glowing:
             if self._finish is None:
