@@ -79,8 +79,10 @@ __all__ = [
     "FORMAT_VERSION",
     "LEGACY_SUFFIXES",
     "NEWER_FIELDS",
+    "NEWER_FORMAT_VERSION",
     "NEWER_KINDS",
     "NEWER_MANNERS",
+    "NEWEST_FIELDS",
     "NEWEST_FORMAT_VERSION",
     "PRE_UPGRADE_SUFFIX",
     "ProjectFileError",
@@ -202,7 +204,13 @@ FORMAT_VERSION = 11
 #: カメラ制御は生成物の種類（:data:`NEWER_KINDS`）、変形の奥行き（Z・中心 Z）と傾ける順の
 #: 効き方（``manner`` 同じく #592）は既定の外の値を使う時だけ（:func:`_uses_depth`）12 で書く
 #: 11 までの本体はこの欄を知らずに奥行きを無視して描く
-NEWEST_FORMAT_VERSION = 12
+NEWER_FORMAT_VERSION = 12
+
+#: 13 でカメラ制御の深度ぼけ（``depth_blur``）を足した（#592 の 2 本目） 12 を読む本体（#650 の
+#: 後の開発版）はこの欄を知らず、ぼかさずに描く 12 の段に入れると、12 で保存したカメラの作品に
+#: 深度ぼけだけを足して上書きしても版が上がらず、前の版で開ける写しを取らない（#653 の
+#: CodeRabbit） 12 と同じく **使った作品だけ**（0 でない深度ぼけ :data:`NEWEST_FIELDS`）13 で書く
+NEWEST_FORMAT_VERSION = 13
 
 #: 版 12 で足した生成物とエフェクトの種類（#595） 11 を読む本体は知らずに描かない
 NEWER_KINDS: frozenset[str] = frozenset(
@@ -225,6 +233,8 @@ NEWER_FIELDS: dict[str, dict[str, float]] = {
     "partial_filter": {"feather_aspect": 100.0},
     "region_blur": {"feather_aspect": 100.0},
 }
+#: 版 13 で足した欄と、12 を読む本体と同じ絵になる値 エフェクトか生成物の種類ごと
+NEWEST_FIELDS: dict[str, dict[str, float]] = {CAMERA_KIND: {"depth_blur": 0.0}}
 #: 版 12 で足した効き方 種類 → 効き方の名前（単色化の明るさのそろえ方 ``fill`` の ``manner``
 #: #593） 11 を読む本体は fill の効き方を知らずに標準の単色化で黙って描く 効き方の無い単色化は
 #: 前と同じ絵なので 11 のまま書く
@@ -1360,25 +1370,40 @@ def _uses_newer(entry: dict[str, Any]) -> bool:
     return False
 
 
+def _uses_newest(entry: dict[str, Any]) -> bool:
+    """書いた辞書 1 つが版 13 で足した欄（:data:`NEWEST_FIELDS`）を、前と違う値で使うか"""
+    kind = entry.get("kind")
+    fields = NEWEST_FIELDS.get(kind) if isinstance(kind, str) else None
+    params = entry.get("params")
+    if not fields or not isinstance(params, dict):
+        return False
+    return any(
+        value != plain for name, plain in fields.items() for value in _json_number(params.get(name))
+    )
+
+
 def written_version(written: object) -> int:
     """書いた中身（JSON にする辞書）を読める一番低い版
 
-    版 12 で足した物（:data:`NEWER_KINDS`・:data:`NEWER_FIELDS`・:data:`NEWER_MANNERS`）を
-    使う所が 1 つでもあれば :data:`NEWEST_FORMAT_VERSION`、無ければ :data:`FORMAT_VERSION`
+    版 13 で足した欄（:data:`NEWEST_FIELDS`）を使う所が 1 つでもあれば
+    :data:`NEWEST_FORMAT_VERSION`、版 12 で足した物（:data:`NEWER_KINDS`・:data:`NEWER_FIELDS`・
+    :data:`NEWER_MANNERS`）があれば :data:`NEWER_FORMAT_VERSION`、無ければ :data:`FORMAT_VERSION`
     書いた辞書をたどって探す
     モデルをたどると、エフェクトを持つ所（シーン・縁取りの層・後の場面）を足した時に数え忘れ、
     11 を読む本体が黙って欠けた絵で開く
     """
     stack = [written]
+    newer = False
     while stack:
         value = stack.pop()
         if isinstance(value, dict):
-            if _uses_newer(value):
+            if _uses_newest(value):
                 return NEWEST_FORMAT_VERSION
+            newer = newer or _uses_newer(value)
             stack.extend(value.values())
         elif isinstance(value, list):
             stack.extend(value)
-    return FORMAT_VERSION
+    return NEWER_FORMAT_VERSION if newer else FORMAT_VERSION
 
 
 def project_version(project: Project) -> int:

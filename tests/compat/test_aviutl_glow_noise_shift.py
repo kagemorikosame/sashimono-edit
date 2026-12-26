@@ -22,6 +22,7 @@ from sashimono.core.io.presets import FORMAT_VERSION as PRESET_VERSION
 from sashimono.core.io.presets import Preset
 from sashimono.core.io.serialize import FORMAT_VERSION as PROJECT_VERSION
 from sashimono.core.io.serialize import (
+    NEWER_FORMAT_VERSION,
     NEWEST_FORMAT_VERSION,
     ProjectFileError,
     effect_from_json,
@@ -557,7 +558,7 @@ class TestKeepingNativeLooks:
         assert project_to_dict(holding(native_fill))["version"] == 11
         aviutl_fill = Effect("fill", params={"keep_luma": True, "manner": "aviutl"})
         written = project_to_dict(holding(aviutl_fill))
-        assert written["version"] == NEWEST_FORMAT_VERSION == 12
+        assert written["version"] == NEWER_FORMAT_VERSION == 12
         assert (
             project_from_dict(json.loads(json.dumps(written)))
             .scenes[0]

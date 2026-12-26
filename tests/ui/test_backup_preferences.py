@@ -28,6 +28,7 @@ from sashimono.core.io import (
     backup_before_save,
     backup_folder,
     default_state_root,
+    folder_pin,
     remember_root,
     remembered_roots,
 )
@@ -450,6 +451,74 @@ class TestTheBackups:
             # 照らした物（一時の物）は持ち主だけ 置いた控えは元の権限
             assert seen and all(mode == 0o600 for mode in seen)
             assert stat.S_IMODE(kept[0].stat().st_mode) == 0o640
+        finally:
+            created.close()
+
+    def test_the_copy_is_still_private_when_it_gets_its_final_name(
+        self, qt_application: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 一時の控え（.copying）は最後の名前へ置く時もまだ持ち主だけ 権限を付けてから置くと、
+        # その間に落ちた時に広い権限の .copying が残る（#653 の CodeRabbit） 置いた後に付ける
+        del qt_application
+        if sys.platform == "win32":
+            pytest.skip("POSIX の権限の話")
+        root = tmp_path / "退避" / STATE_SUBFOLDER
+        created = _window(Preferences(state_folder=_setting(root), backup_generations=2))
+        try:
+            created._path = tmp_path / "本編.sme"
+            created.execute(RenameProject("1 回目"))
+            assert created.save_project()
+            created._path.chmod(0o640)
+            shelf = backup_folder(created._path, root)
+            plain = recovery_module._place_exclusive
+            modes: list[int] = []
+
+            def place(held: folder_pin.Folder, temporary: str, final: str) -> bool:
+                if temporary.endswith(".copying"):
+                    modes.append(stat.S_IMODE((shelf / temporary).stat().st_mode))
+                return plain(held, temporary, final)
+
+            monkeypatch.setattr(recovery_module, "_place_exclusive", place)
+            created.execute(RenameProject("2 回目"))
+            assert created.save_project()
+            assert modes == [0o600]
+            kept = sorted(shelf.iterdir())
+            assert [stat.S_IMODE(found.stat().st_mode) for found in kept] == [0o640]
+        finally:
+            created.close()
+
+    def test_a_shelf_that_cannot_be_read_back_still_gets_a_backup(
+        self, qt_application: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Windows で保存する人に作る・置く許しだけがあり、中身を読む許しの無い棚 置いた物を読み
+        # 戻せないだけで既定の置き場へ控え直すと、戻す人が見る棚に直前の版が残らない 写した時の
+        # 大きさと更新時刻で照らして置く（#653 の CodeRabbit）
+        del qt_application
+        if sys.platform != "win32":
+            pytest.skip("Windows の読む許しの話（POSIX の一時の物は自分の 0600）")
+        root = tmp_path / "退避" / STATE_SUBFOLDER
+        created = _window(Preferences(state_folder=_setting(root), backup_generations=2))
+        try:
+            created._path = tmp_path / "本編.sme"
+            created.execute(RenameProject("1 回目"))
+            assert created.save_project()
+            before = created._path.read_bytes()
+            plain = folder_pin.Folder.open_read
+
+            def unreadable(held: folder_pin.Folder, name: str) -> BinaryIO:
+                if held.path.is_relative_to(root):
+                    raise PermissionError("棚の中身を読む許しが無い")
+                return plain(held, name)
+
+            monkeypatch.setattr(folder_pin.Folder, "open_read", unreadable)
+            created.execute(RenameProject("2 回目"))
+            assert created.save_project()
+            message = created.statusBar().currentMessage()
+            assert "既定の置き場" not in message
+            assert "バックアップは作れなかった" not in message
+            monkeypatch.undo()
+            kept = sorted(backup_folder(created._path, root).iterdir())
+            assert [found.read_bytes() for found in kept] == [before]
         finally:
             created.close()
 
