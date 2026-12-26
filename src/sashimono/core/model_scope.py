@@ -16,6 +16,7 @@ AI に使わせる分類のフォルダの中に、使わせない分類で登�
 
 from __future__ import annotations
 
+import os
 import threading
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -84,6 +85,31 @@ class ModelScope:
             if deepest is None or depth > deepest[0]:
                 deepest = (depth, category)
         return deepest is not None and deepest[1] in self.ai_categories
+
+    def written_allows(self, path: Path) -> bool:
+        """``path`` が、解く前の書き方のままで範囲の中に見えるか（0 の文字・``..``・相対は外）
+
+        解く（``resolve``）と、比べる前に名前の場所へ問い合わせる 範囲を取り消した後の共有の
+        フォルダ（UNC）なら、外の機械へつなぐ（#654 の CodeRabbit の講評） 書き方で外と分かる物は
+        ここで断り、残った物を解いて :meth:`allows` で決める ここは問い合わせを省くための粗い
+        ふるいなので、作品のフォルダか AI に使わせる分類の登録の下に見えれば通す（入れ子の
+        使わせない登録は :meth:`allows` が断る） 大文字と小文字は OS の決まり（``normcase``）で
+        そろえる 厳しく比べると、書き方だけ違う範囲の中の物まで断る
+        """
+        if "\x00" in str(path) or not path.is_absolute() or ".." in path.parts:
+            return False
+        roots = [self.project_folder] if self.project_folder is not None else []
+        roots += [place for place, category in self.folders if category in self.ai_categories]
+        written = tuple(os.path.normcase(part) for part in path.parts)
+        for root in roots:
+            # 登録は書いたままの形と解いた形の両方で比べる 外の AI が渡す場所は解いた形のことが多い
+            for form in (Path(root), _resolved(Path(root))):
+                if form is None:
+                    continue
+                parts = tuple(os.path.normcase(part) for part in form.parts)
+                if len(written) >= len(parts) and written[: len(parts)] == parts:
+                    return True
+        return False
 
 
 #: 描く側が使う、今の範囲を返す物 置かれていなければ何も使わせない（外の AI の物は描かない）

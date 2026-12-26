@@ -297,6 +297,10 @@ def authorize_model_file(
         # 解く前に字句で断る 解くとリンクを辿るために名前の場所へ問い合わせるので、共有の
         # フォルダ（UNC）なら外の機械へつなぎ、Windows の認証を試みる（#654 の CodeRabbit）
         return None
+    if scope is not None and not scope.written_allows(path):
+        # 外の AI の物も、範囲の外と書き方で分かれば解かずに断る 範囲を取り消した後の共有の
+        # フォルダへ問い合わせない（#654 の CodeRabbit の講評）
+        return None
     try:
         resolved = path.resolve()
     except (OSError, RuntimeError, ValueError):
@@ -715,11 +719,15 @@ class ModelStore:
 
     def get(self, path: Path, adjust: bool, *, outside: bool = False) -> Model | None:
         """``outside`` は外の AI が置いたモデル（今の範囲 :func:`scope_now` で開く物を決める）"""
+        scope = scope_now() if outside else None
+        # 外の AI の物は、日時を見る前に今の範囲を当てる 先に stat を打つと、範囲を取り消した後の
+        # 共有のフォルダへも問い合わせる（#654 の CodeRabbit の講評）
+        if scope is not None and authorize_model_file(path, "model", scope=scope) is None:
+            return None
         try:
             found = path.stat()
         except (OSError, ValueError):
             return None
-        scope = scope_now() if outside else None
         # 範囲も鍵に入れる 素材ライブラリの登録を変えたら、外の AI の物は決まりを当て直す
         key = (str(path), found.st_mtime_ns, found.st_size, adjust, scope)
         with self._lock:

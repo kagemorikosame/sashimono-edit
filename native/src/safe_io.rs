@@ -487,7 +487,9 @@ mod os {
     /// 仮のフォルダの持ち主の分を落とすとここを通るので、そのままでは控えを置けない（#654 の
     /// CodeRabbit の講評） その時は
     /// 読む権利で、リンクを辿らずに開き直し、見た身元と同じ実体の時だけ `fchmod` で当てる 名前を
-    /// 差し替えられても、違う実体なら当てずに断る 読む権利も無ければ開けずに断る
+    /// 差し替えられても、違う実体なら当てずに断る 開き直すには持ち主の読む権利が要る umask が
+    /// 持ち主の読みまで落とした（0444 など）時は、/proc が無ければ整えられずに断る（写しを作らない
+    /// 安全な側） `fchmodat2` の AT_EMPTY_PATH なら O_PATH の手へ当てられるが、上の訳で使わない
     #[cfg(target_os = "linux")]
     fn narrow_to_owner(
         folder: libc::c_int,
@@ -978,21 +980,41 @@ mod os {
 
     /// 棚の既定の ACL から、中に新しく作る物が受け継ぐ ACL を組む 無ければ `None`
     ///
-    /// 棚の手は O_PATH なので拡張属性を読めない（EBADF） 手から `.` を O_DIRECTORY で開き直し
-    /// （名前で辿り直さない 手の指すフォルダそのもの）、その記述子へ `fgetxattr` を打つ
-    /// `/proc/self/fd/N` を通すと、/proc の見えない所（入れ物の中など）で棚の許しを読めず、控えを
-    /// 置けなくなる（#654 の CodeRabbit の講評） 拡張属性を持たない所（ENOTSUP）と既定の ACL の
-    /// 無い棚（ENODATA）は ACL なしとして今のまま置く 新しく作る物の許しは、作る時の数字
-    /// （ファイルは 0666）で持ち主・マスク（無ければグループ）・ほかの人の分を削った物 カーネルが
-    /// 作る時と同じ
+    /// 棚の手は O_PATH なので拡張属性を読めない（EBADF） まず `/proc/self/fd/N` を通して手の
+    /// 指す実体から読む（名前で辿り直さない） これは棚を読む権利が要らないので、書けて辿れるが
+    /// 一覧を読めない棚（0300）でも読める（#654 の CodeRabbit の指摘）
+    ///
+    /// /proc の見えない所（入れ物の中など）ではリンクが無い（ENOENT） その時だけ手から `.` を
+    /// O_DIRECTORY で開き直し（手の指すフォルダそのもの）、その記述子へ `fgetxattr` を打つ
+    /// （#654 の CodeRabbit の講評） 開き直すには棚を読む権利が要る 読めない（EACCES）なら、棚の
+    /// 既定の ACL を当てられないのはその棚の決まりとして、ACL なしで今のまま置く 控えを置けずに
+    /// 既定の棚へ逃げると、その棚を使う人に新しい世代が届かない 拡張属性を持たない所（ENOTSUP）と
+    /// 既定の ACL の無い棚（ENODATA）も ACL なしで置く ほかのエラーの時だけ止める
+    ///
+    /// 新しく作る物の許しは、作る時の数字（ファイルは 0666）で持ち主・マスク（無ければグループ）・
+    /// ほかの人の分を削った物 カーネルが作る時と同じ
     #[cfg(target_os = "linux")]
     fn inherited_access(folder: libc::c_int) -> io::Result<Option<Inherited>> {
-        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
-        // SAFETY: 定数の文字は NUL で終わる folder は呼ぶ側が持つ棚の手
-        let opened = Owned(check(unsafe {
-            libc::openat(folder, c".".as_ptr(), flags)
-        })?);
-        let Some(mut value) = attribute(c"", Some(opened.0), c"system.posix_acl_default")? else {
+        const NAME: &CStr = c"system.posix_acl_default";
+        let place = c_text(OsStr::new(&format!("/proc/self/fd/{folder}")))?;
+        let found = match attribute(&place, None, NAME) {
+            Err(error) if error.raw_os_error() == Some(libc::ENOENT) => {
+                let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
+                // SAFETY: 定数の文字は NUL で終わる folder は呼ぶ側が持つ棚の手
+                let opened = unsafe { libc::openat(folder, c".".as_ptr(), flags) };
+                if opened < 0 {
+                    let error = io::Error::last_os_error();
+                    if error.raw_os_error() == Some(libc::EACCES) {
+                        return Ok(None);
+                    }
+                    return Err(error);
+                }
+                let opened = Owned(opened);
+                attribute(c"", Some(opened.0), NAME)?
+            }
+            other => other?,
+        };
+        let Some(mut value) = found else {
             return Ok(None);
         };
         if value.len() <= ACL_HEAD {

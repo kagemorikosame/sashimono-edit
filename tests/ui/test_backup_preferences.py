@@ -118,6 +118,101 @@ def _inherit_nothing(folder: Path) -> None:
         kernel32.LocalFree(descriptor)
 
 
+#: /proc を覆った中で控えを置く 引数は棚・受け継いだと返るべきか（1 か 0）・umask（省ける）
+_PLACE_A_BACKUP = """
+import os
+import sys
+from pathlib import Path
+
+from sashimono.core.io import folder_pin
+
+assert not os.path.exists("/proc/self/fd"), "/proc が見えている"
+shelf, inherited = Path(sys.argv[1]), sys.argv[2] == "1"
+if len(sys.argv) > 3:
+    os.umask(int(sys.argv[3], 8))
+temporary, final = ".控え.sme.copying", "控え.sme"
+with folder_pin.folder_of(shelf, steady=True) as held:
+    with held.create_unshared(temporary, temporary + ".private") as writer:
+        writer.write(b"data")
+    found = held.stat(temporary)
+    placed = held.place_inherited(temporary, final, (found.device, found.inode), 0o640)
+    assert placed is inherited, placed
+assert (shelf / final).read_bytes() == b"data"
+"""
+
+#: /proc を覆った中で、見た後に別のフォルダへ差し替えた仮のフォルダの権限を整えようとする
+_NARROW_A_SWAPPED_SHELTER = """
+import os
+import stat
+import sys
+from pathlib import Path
+
+from sashimono import native
+
+assert not os.path.exists("/proc/self/fd"), "/proc が見えている"
+place = Path(sys.argv[1])
+place.mkdir()
+shelter, other = place / "作品.sme.0123.private", place / "他の物"
+shelter.mkdir()
+other.mkdir()
+shelter.chmod(0o500)
+other.chmod(0o500)
+seen = shelter.stat()
+handle = os.open(place, os.O_RDONLY)
+try:
+    native.safe_io_narrow_shelter(handle, str(place), shelter.name, seen.st_dev, seen.st_ino, 0o700)
+    assert stat.S_IMODE(shelter.stat().st_mode) == 0o700
+    shelter.rename(place / "退けた物")
+    other.rename(shelter)
+    try:
+        native.safe_io_narrow_shelter(
+            handle, str(place), shelter.name, seen.st_dev, seen.st_ino, 0o700
+        )
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError("差し替えた先の権限を変えた")
+    assert stat.S_IMODE(shelter.stat().st_mode) == 0o500
+finally:
+    os.close(handle)
+    shelter.chmod(0o700)
+"""
+
+
+def _run_without_proc(tmp_path: Path, script: str, *arguments: str) -> None:
+    """別の取り付けの名前空間で /proc を空の物で覆い、元の利用者に戻ってから ``script`` を走らせる
+    覆えない所（sudo の無い所など）では飛ばす
+    """
+    import shlex
+    import shutil
+    import subprocess
+
+    if not sys.platform.startswith("linux"):
+        pytest.skip("Linux の /proc の話")
+    written = tmp_path / "走らせる.py"
+    written.write_text(script, encoding="utf-8")
+    source = str(Path(__file__).resolve().parents[2] / "src")
+    # sudo は環境を消すので、読み込む場所は命令の中で渡す
+    parts = ("env", f"PYTHONPATH={source}", sys.executable, str(written), *arguments)
+    run = " ".join(shlex.quote(part) for part in parts)
+    cover = "mount -t tmpfs none /proc"
+    if not (shutil.which("unshare") and shutil.which("sudo") and shutil.which("setpriv")):
+        pytest.skip("/proc を覆う名前空間を作れない")
+    # 名前空間の中の root で覆い、元の利用者に戻ってから走らせる（利用者の名前空間では、棚の許しの
+    # nobody が写らない）
+    drop = f"setpriv --reuid={os.getuid()} --regid={os.getgid()} --clear-groups"
+    command = ["sudo", "-n", "unshare", "--mount", "sh", "-c"]
+    probe = subprocess.run(
+        [*command, f"{cover} && true"], capture_output=True, text=True, check=False
+    )
+    if probe.returncode != 0:
+        pytest.skip(f"/proc を覆う名前空間を作れない: {probe.stderr}")
+    done = subprocess.run(
+        [*command, f"{cover} && exec {drop} {run}"], capture_output=True, text=True, check=False
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
 def _lending_to_nobody(shelf: Path) -> Callable[[Path], bool]:
     """棚 ``shelf`` に、中に作る物を nobody に読ませる受け継がせる許しを付ける（Linux は既定の
     ACL macOS は継承の印の付いた項目） 物がその許しを受け継いだかを見る関数を返す 付けられない
@@ -921,70 +1016,68 @@ class TestTheBackups:
         assert stat.S_IMODE((shelf / final).stat().st_mode) == 0o640
 
     def test_a_backup_is_placed_where_proc_cannot_be_seen_on_linux(self, tmp_path: Path) -> None:
-        # 棚の既定の ACL を /proc/self/fd の道で読むと、/proc の見えない所（入れ物の中など）では
+        # 棚の既定の ACL を /proc/self/fd の道だけで読むと、/proc の見えない所（入れ物の中など）では
         # 読めずに控えを置けない（#654 の CodeRabbit の講評） 別の取り付けの名前空間で /proc を
-        # 空の物で覆い、その中で棚の許しを受け継いだ控えが置けるかを見る
-        import shlex
-        import shutil
-        import subprocess
-        import textwrap
-
+        # 空の物で覆い、その中で棚の許しを受け継いだ控えが置けるかを見る 棚の既定の ACL は持ち主に
+        # 辿る権利を渡さないので、仮のフォルダの権限を整える所も /proc 無しで通る
         if not sys.platform.startswith("linux"):
             pytest.skip("Linux の /proc の話")
         shelf = tmp_path / "棚"
         shelf.mkdir()
         _lending_to_nobody(shelf)
-        script = tmp_path / "置く.py"
-        script.write_text(
-            textwrap.dedent(
-                """
-                import os
-                import sys
-                from pathlib import Path
+        _run_without_proc(tmp_path, _PLACE_A_BACKUP, str(shelf), "1")
+        assert (shelf / "控え.sme").read_bytes() == b"data"
 
-                from sashimono.core.io import folder_pin
+    def test_a_shelter_narrowed_by_the_umask_is_fixed_where_proc_cannot_be_seen_on_linux(
+        self, tmp_path: Path
+    ) -> None:
+        # umask が仮のフォルダの持ち主の書く権利を落とすと、権限を整える所を通る /proc が見えない
+        # 時は、読む権利で開き直して同じ実体へ当てる（#654 の CodeRabbit の講評） 壊れると、/proc の
+        # 見えない所で umask 0277 の人は控えを置けない
+        if not sys.platform.startswith("linux"):
+            pytest.skip("Linux の /proc の話")
+        shelf = tmp_path / "棚"
+        shelf.mkdir()
+        _run_without_proc(tmp_path, _PLACE_A_BACKUP, str(shelf), "0", "0o277")
+        assert (shelf / "控え.sme").read_bytes() == b"data"
+        assert sorted(path.name for path in shelf.iterdir()) == ["控え.sme"]
 
-                assert not os.path.exists("/proc/self/fd"), "/proc が見えている"
-                shelf = Path(sys.argv[1])
-                temporary, final = ".控え.sme.copying", "控え.sme"
-                with folder_pin.folder_of(shelf, steady=True) as held:
-                    with held.create_unshared(temporary, temporary + ".private") as writer:
-                        writer.write(b"data")
-                    found = held.stat(temporary)
-                    assert held.place_inherited(
-                        temporary, final, (found.device, found.inode), 0o640
-                    )
-                assert (shelf / final).read_bytes() == b"data"
-                """
-            ),
-            encoding="utf-8",
-        )
-        source = str(Path(__file__).resolve().parents[2] / "src")
-        # sudo は環境を消すので、読み込む場所は命令の中で渡す
-        run = " ".join(
-            shlex.quote(part)
-            for part in ("env", f"PYTHONPATH={source}", sys.executable, str(script), str(shelf))
-        )
-        cover = "mount -t tmpfs none /proc"
-        tries: list[list[str]] = []
-        if shutil.which("unshare") and shutil.which("sudo") and shutil.which("setpriv"):
-            # 名前空間の中の root で覆い、元の利用者に戻ってから置く（利用者の名前空間では、棚の
-            # 許しの nobody が写らない）
-            drop = f"setpriv --reuid={os.getuid()} --regid={os.getgid()} --clear-groups"
-            tries.append(
-                ["sudo", "-n", "unshare", "--mount", "sh", "-c", f"{cover} && exec {drop} {run}"]
-            )
-        for command in tries:
-            probe = subprocess.run(
-                [*command[:-1], f"{cover} && true"], capture_output=True, text=True, check=False
-            )
-            if probe.returncode != 0:
-                continue
-            done = subprocess.run(command, capture_output=True, text=True, check=False)
-            assert done.returncode == 0, done.stdout + done.stderr
-            assert (shelf / "控え.sme").read_bytes() == b"data"
-            return
-        pytest.skip("/proc を覆う名前空間を作れない")
+    def test_a_shelter_swapped_after_being_seen_is_left_alone_where_proc_cannot_be_seen(
+        self, tmp_path: Path
+    ) -> None:
+        # /proc が見えない時に開き直す道も、見た身元と違う実体なら当てずに断る 壊れると、見た後に
+        # 名前を自分の別のフォルダへ替えられた時、その権限を変えてしまう
+        if not sys.platform.startswith("linux"):
+            pytest.skip("Linux の /proc の話")
+        _run_without_proc(tmp_path, _NARROW_A_SWAPPED_SHELTER, str(tmp_path / "置き場"))
+
+    def test_a_backup_is_placed_on_a_shelf_that_cannot_be_listed_on_linux(
+        self, tmp_path: Path
+    ) -> None:
+        # 書けて辿れるが一覧を読めない棚（0300）でも、棚の既定の ACL を受け継いだ控えを置く 棚を
+        # 読む権利で開き直して ACL を調べると断られ、控えを置けずに既定の棚へ逃げる（#654 の
+        # CodeRabbit の指摘）
+        from sashimono.core.io import folder_pin
+
+        if not sys.platform.startswith("linux"):
+            pytest.skip("Linux の ACL の話")
+        if os.geteuid() == 0:
+            pytest.skip("root は読む権利の無いフォルダも読める")
+        shelf = tmp_path / "棚"
+        shelf.mkdir()
+        lent = _lending_to_nobody(shelf)
+        temporary, final = ".控え.sme.copying", "控え.sme"
+        shelf.chmod(0o300)
+        try:
+            with folder_pin.folder_of(shelf, steady=True) as held:
+                with held.create_unshared(temporary, temporary + ".private") as writer:
+                    writer.write(b"data")
+                found = held.stat(temporary)
+                assert held.place_inherited(temporary, final, (found.device, found.inode), 0o640)
+            assert (shelf / final).read_bytes() == b"data"
+            assert lent(shelf / final)
+        finally:
+            shelf.chmod(0o700)
 
     def test_a_backup_whose_owning_group_differs_from_the_shelf_is_not_like_new_on_linux(
         self, tmp_path: Path

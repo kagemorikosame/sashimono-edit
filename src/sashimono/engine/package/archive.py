@@ -70,6 +70,7 @@ from sashimono.engine.package.remux import (
 from sashimono.engine.package.scrub import scrub_image, scrubbable
 from sashimono.engine.shapes3d import (
     ModelFiles,
+    authorize_model_file,
     model_file_fits,
     model_files,
     rewritten_mtl,
@@ -395,8 +396,18 @@ def write_package(
     #: 欄の値 -> 入れる物（モデルの OBJ を値のままの文字で由来と結ぶため）
     file_entries: dict[str, _Entry] = {}
     missing_files: list[str] = []
+    models = model_files_used(project)
+    chosen_scope = scope if scope is not None else scope_now()
+    unfit: list[str] = []
     for number, value in enumerate(found.files, start=1):
         source = Path(value)
+        if models.get(value) == frozenset({True}) and (
+            authorize_model_file(source, "model", scope=chosen_scope) is None
+        ):
+            # 外の AI の物だけが指す OBJ は、有るかを見る前に今の範囲を当てる 先に stat を打つと、
+            # 範囲を取り消した後の共有のフォルダへも問い合わせる（#654 の CodeRabbit の講評）
+            unfit.append(source.name)
+            continue
         if not source.is_file():
             missing_files.append(source.name)
             continue
@@ -414,9 +425,6 @@ def write_package(
     # 見積もると、収めない大きな OBJ の分まで空きを求めて書ける書き出しを断る（#654 の CodeRabbit）
     # 本人の物があれば本人の範囲で、外の AI の物だけなら狭い範囲で見る（:func:`_model_parts` と
     # 同じ）
-    models = model_files_used(project)
-    chosen_scope = scope if scope is not None else scope_now()
-    unfit: list[str] = []
     for value, origins in models.items():
         model = file_entries.get(value)
         if model is None:

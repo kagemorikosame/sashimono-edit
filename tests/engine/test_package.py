@@ -727,6 +727,47 @@ class TestRoundTrip:
         with zipfile.ZipFile(package) as zipped:
             assert not [name for name in zipped.namelist() if name.endswith(".obj")]
 
+    def test_an_outside_ai_model_outside_the_places_is_not_asked_about(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """外の AI の物だけが指す OBJ は、有るかを見る前に今の範囲を当てる 範囲を取り消した後の
+        共有のフォルダへ stat を打たない（#654 の CodeRabbit の講評）
+        """
+        import os
+
+        from sashimono.core.model_scope import ModelScope
+        from sashimono.effects.sources import MODEL
+
+        obj = tmp_path / "取り消した共有" / "形.obj"
+        obj.parent.mkdir()
+        obj.write_text("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", encoding="utf-8")
+        params = {**MODEL.default_params(), "file": str(obj), "outside_ai": True}
+        source = GeneratedSource(kind=MODEL.kind, params=params)
+        project = _project([], [Clip(timeline_start=0, duration=30, source=source)])
+        asked: list[str] = []
+        real_stat, real_realpath = os.stat, os.path.realpath
+
+        def counted_stat(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+            asked.append(os.fspath(path) if not isinstance(path, int) else "")
+            return real_stat(path, *args, **kwargs)
+
+        def counted_realpath(path: Any, *args: Any, **kwargs: Any) -> str:
+            asked.append(os.fspath(path))
+            return str(real_realpath(path, *args, **kwargs))
+
+        monkeypatch.setattr(os, "stat", counted_stat)
+        monkeypatch.setattr(os.path, "realpath", counted_realpath)
+        result = write_package(
+            project,
+            tmp_path / f"外{PACKAGE_SUFFIX}",
+            PackOptions(),
+            scratch=tmp_path / "scratch",
+            scope=ModelScope(project_folder=str(tmp_path / "作品")),
+        )
+        monkeypatch.undo()
+        assert str(obj) not in asked
+        assert result.file_count == 0 and result.withheld_model_files == ("形.obj",)
+
     def test_an_outside_ai_model_swapped_after_the_check_is_not_copied(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -862,10 +903,18 @@ class TestRoundTrip:
         def swapped_fits(path: Path, scope: ModelScope | None = None) -> bool:
             return fits(real.get(str(path), path), scope)
 
-        # 容量の前の確かめにも同じ実体を当てる 当てないと外の AI の物が範囲の外として先に外れ、
-        # 由来の取り違えを見ずに通る（#654 の CodeRabbit）
+        authorize = shapes3d.authorize_model_file
+
+        def swapped_authorize(
+            path: Path, purpose: shapes3d.Purpose, *, scope: ModelScope | None = None
+        ) -> Path | None:
+            return authorize(real.get(str(path), path), purpose, scope=scope)
+
+        # 容量の前の確かめと、有るかを見る前の範囲の確かめにも同じ実体を当てる 当てないと外の AI の
+        # 物が範囲の外として先に外れ、由来の取り違えを見ずに通る（#654 の CodeRabbit）
         monkeypatch.setattr(archive, "model_files", swapped)
         monkeypatch.setattr(archive, "model_file_fits", swapped_fits)
+        monkeypatch.setattr(archive, "authorize_model_file", swapped_authorize)
 
         def clip(value: Path, start: int, *, outside: bool) -> Clip:
             params = {**MODEL.default_params(), "file": str(value), "outside_ai": outside}

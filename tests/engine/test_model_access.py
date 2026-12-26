@@ -10,6 +10,7 @@ import os
 import sys
 import threading
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -219,6 +220,43 @@ def test_the_renderer_store_uses_the_current_scope_for_outside_models(tmp_path: 
         set_scope_source(lambda: ModelScope(project_folder=str(tmp_path)))
         model = store.get(obj, False, outside=True)
         assert model is not None and (1.0, 0.0, 0.0) in _colours(model)
+    finally:
+        set_scope_source(None)
+
+
+def test_the_renderer_store_does_not_ask_about_a_model_after_its_scope_is_taken_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """外の AI の印の付いたモデルは、範囲を取り消した後は日時も見ずに断る 先に stat を打つと、
+    取り消した共有のフォルダへも問い合わせる（#654 の CodeRabbit の講評）
+    """
+    shared = tmp_path / "共有"
+    shared.mkdir()
+    obj = shared / "形.obj"
+    obj.write_text(f"{_TRIANGLE}f 1 2 3\n", encoding="utf-8")
+    store = shapes3d.ModelStore()
+    try:
+        set_scope_source(
+            lambda: ModelScope(folders=((str(shared), "効果音"),), ai_categories=("効果音",))
+        )
+        assert store.get(obj, False, outside=True) is not None
+        set_scope_source(lambda: ModelScope(project_folder=str(tmp_path / "作品")))
+        asked: list[str] = []
+        real_stat, real_realpath = os.stat, os.path.realpath
+
+        def counted_stat(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+            asked.append(os.fspath(path) if not isinstance(path, int) else "")
+            return real_stat(path, *args, **kwargs)
+
+        def counted_realpath(path: Any, *args: Any, **kwargs: Any) -> str:
+            asked.append(os.fspath(path))
+            return str(real_realpath(path, *args, **kwargs))
+
+        monkeypatch.setattr(os, "stat", counted_stat)
+        monkeypatch.setattr(os.path, "realpath", counted_realpath)
+        assert store.get(obj, False, outside=True) is None
+        monkeypatch.undo()
+        assert str(obj) not in asked
     finally:
         set_scope_source(None)
 
