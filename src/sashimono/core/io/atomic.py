@@ -1578,7 +1578,7 @@ def _sweep_stale(path: Path) -> None:
                     with contextlib.suppress(OSError):
                         found = folder.stat(name)
                         if not found.regular and not found.link and found.mtime_ns < limit:
-                            folder.remove_shelter(name)
+                            folder.remove_shelter(name, found)
                     continue
                 if not _is_leftover(name, path.name):
                     continue

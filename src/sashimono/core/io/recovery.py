@@ -35,12 +35,11 @@ from typing import BinaryIO, NamedTuple
 from sashimono import native
 from sashimono.core import userdirs
 from sashimono.core.io.atomic import (
-    _DACL_PROTECTED,
     SHELTER_SUFFIX,
     STALE_WRITING_SECONDS,
     WRITING_SUFFIX,
     CopiedOut,
-    _access_entries,
+    _inherited_only,
     _owner_of,
     extended_acl,
     find_aside,
@@ -54,7 +53,6 @@ from sashimono.core.io.folder_pin import (
     FolderSwappedError,
     NameStatus,
     folder_of,
-    owner_only_access,
 )
 from sashimono.core.io.locks import HeldLock, is_held, others_holding, try_hold
 from sashimono.core.io.serialize import LEGACY_SUFFIXES, SUFFIX, save_project
@@ -936,19 +934,20 @@ def _place_taken(held: Folder, folder: Path, temporary: str, copied: CopiedOut) 
     （#653 の CodeRabbit） 置いてから付ける前に落ちると、置いた控えが持ち主だけのまま残る（狭い側
     次の保存は権限が違うので使い回さずに新しく作る） 名前で付けると、その間に替えられた別の物に付く
 
-    Windows は権限を付けない 保存する人に作る・置く許しだけがあり中身を読む許しの無い棚では
+    Windows は権限の数字を付けない 保存する人に作る・置く許しだけがあり中身を読む許しの無い棚では
     読み戻せないので、写した時の大きさと更新時刻で照らして置く（#653 の CodeRabbit） 押さえた棚は
-    改名を断る手なので、照らした後に別の物へ替えられない
+    改名を断る手なので、照らした後に別の物へ替えられない 置いた後に棚の許しを受け継ぎ直す
+    （:func:`_place_exclusive`）
     """
     try:
         if sys.platform == "win32":
-            _check_taken(held, folder, temporary, copied)
-            return _place_named(held, folder, temporary)
+            seen = _check_taken(held, folder, temporary, copied)
+            return _place_named(held, folder, temporary, seen)
         with held.open_read(temporary) as reader:
             opened = os.fstat(reader.fileno())
             if not stat.S_ISREG(opened.st_mode) or _digest_from(reader) != copied.digest:
                 raise OSError(f"控えに写した物が写した中身と合わない: {folder / temporary}")
-            placed = _place_named(held, folder, temporary)
+            placed = _place_named(held, folder, temporary, (opened.st_dev, opened.st_ino))
             try:
                 os.fchmod(reader.fileno(), placed_mode(copied, opened))
             except OSError:
@@ -963,17 +962,19 @@ def _place_taken(held: Folder, folder: Path, temporary: str, copied: CopiedOut) 
         raise
 
 
-def _check_taken(held: Folder, folder: Path, temporary: str, copied: CopiedOut) -> None:
-    """Windows で、写し終えた一時の控えが写した物かを照らす 違えば ``OSError``
+def _check_taken(held: Folder, folder: Path, temporary: str, copied: CopiedOut) -> tuple[int, int]:
+    """Windows で、写し終えた一時の控えが写した物かを照らす 照らした物の身元（装置と番号）を返す
+    違えば ``OSError``
 
     読めれば中身で照らす 読む許しの無い棚では、棚の手で見た大きさと更新時刻を、写した時の物と
-    比べる（リンクでない普通のファイルだけ）
+    比べる（リンクでない普通のファイルだけ） 置く所（:func:`_place_exclusive`）は、返した身元の
+    物だけを置く
     """
     try:
         with held.open_read(temporary) as reader:
             opened = os.fstat(reader.fileno())
             if stat.S_ISREG(opened.st_mode) and _digest_from(reader) == copied.digest:
-                return
+                return (opened.st_dev, opened.st_ino)
             raise OSError(f"控えに写した物が写した中身と合わない: {folder / temporary}")
     except PermissionError:
         found = held.stat(temporary)
@@ -984,19 +985,21 @@ def _check_taken(held: Folder, folder: Path, temporary: str, copied: CopiedOut) 
             and found.size == copied.size
             and found.mtime_ns == copied.written_ns
         ):
-            return
+            return (found.device, found.inode)
         raise OSError(
             f"控えに写した物が写した大きさと時刻に合わない: {folder / temporary}"
         ) from None
 
 
-def _place_named(held: Folder, folder: Path, temporary: str) -> Path:
-    """一時の控え ``temporary`` を、空いている最後の名前へ排他で置く 置いた場所を返す"""
+def _place_named(held: Folder, folder: Path, temporary: str, seen: tuple[int, int]) -> Path:
+    """照らした一時の控え ``temporary``（身元 ``seen``）を、空いている最後の名前へ排他で置く
+    置いた場所を返す
+    """
     stamp = temporary[1:23]
     number = 0
     while True:
         candidate = f"{stamp}-{number:03d}{SUFFIX}"
-        if _place_exclusive(held, temporary, candidate):
+        if _place_exclusive(held, temporary, candidate, seen):
             return folder / candidate
         number += 1
 
@@ -1038,12 +1041,13 @@ def _write_backup(held: Folder, folder: Path, origin: Path, copied: CopiedOut | 
     try:
         expected = origin.stat().st_size
         _copy_into(origin, held, temporary, copied)
-        if held.stat(temporary).size != expected:
+        found = held.stat(temporary)
+        if found.size != expected:
             raise OSError(f"控えの大きさが元と合わない: {folder / temporary}")
         number = 0
         while True:
             candidate = f"{stamp}-{number:03d}{SUFFIX}"
-            if _place_exclusive(held, temporary, candidate):
+            if _place_exclusive(held, temporary, candidate, (found.device, found.inode)):
                 break
             number += 1
     except OSError:
@@ -1197,7 +1201,7 @@ def _same_permissions(
     （:func:`_same_as_newest`）
     """
     if sys.platform == "win32":
-        if not _owner_only(held):
+        if not _placed_like_new(held):
             return False
         # 使い捨ての写しから取る時（``copied``）は印を付けない（:func:`_copy_into`）
         if copied is not None:
@@ -1209,31 +1213,24 @@ def _same_permissions(
     return stat.S_IMODE(kept.st_mode) == wanted
 
 
-def _owner_only(held: BinaryIO) -> bool:
-    """Windows で、開いた控え ``held`` の DACL が、新しく作る控えと同じ今の利用者だけの物か
+def _placed_like_new(held: BinaryIO) -> bool:
+    """Windows で、開いた控え ``held`` のアクセス制御が、新しく置く控えと同じ形か
 
-    新しい控えは親から受け継がない今の利用者だけの DACL で作る（:meth:`Folder.create_unshared`）
-    前の作り方の控え（棚の広い読み取りを受け継いだ物）や、持ち主が別の人の控えを同じ中身だからと
-    使い回すと、元を読めない人が読める控えが残り続ける（#654 の CodeRabbit） アクセス制御を
-    持たない所（FAT など）は、新しく作っても持たないので使い回してよい
+    新しい控えは、照らし終えるまで今の利用者だけの DACL で作り、置いた後に棚の許しを受け継ぎ直す
+    （:func:`_place_exclusive`） 置いた控えは、持ち主が今の利用者で、受け継いだ許しだけを持つ
+    （:func:`~sashimono.core.io.atomic._inherited_only`） 前の作り方の控え（保護された今の利用者
+    だけの DACL・明示の許しを足した物）や、持ち主が別の人の控えを同じ中身だからと使い回すと、
+    戻す人が読めない控えや、元を読めない人が読める控えが残り続ける（#654 の CodeRabbit）
+    アクセス制御を持たない所（FAT など）は、新しく作っても持たないので使い回してよい
     """
     try:
         access = native.safe_io_read_access(held.fileno())
-        wanted = _access_entries(owner_only_access())
         owners = native.safe_io_current_owners()
     except OSError:
         return False
     if access is None:
         return True
-    control = int.from_bytes(access[2:4], "little")
-    entries = _access_entries(access)
-    return (
-        bool(control & _DACL_PROTECTED)
-        and entries is not None
-        and wanted is not None
-        and sorted(entries) == sorted(wanted)
-        and _owner_of(access) in owners
-    )
+    return _inherited_only(access) and _owner_of(access) in owners
 
 
 def _is_reparse_point(found: os.stat_result) -> bool:
@@ -1306,15 +1303,25 @@ def trim_backups(
                     failed.append(folder / old)
 
 
-def _place_exclusive(held: Folder, temporary: str, final: str) -> bool:
-    """押さえた棚 ``held`` の中で、写し終えた一時の控えを最後の名前へ置く 既にあれば置かずに偽
+def _place_exclusive(held: Folder, temporary: str, final: str, seen: tuple[int, int]) -> bool:
+    """押さえた棚 ``held`` の中で、写し終えた一時の控え（照らした身元 ``seen``）を最後の名前へ置く
+    既にあれば置かずに偽
 
     置き換えない改名で置く（OS ごとの手段は Rust の拡張が選ぶ :func:`folder_of`）
     ``rename`` は Windows 以外では黙って上書きするので使わない 置くのは身元を取った手の中
     名前で開き直すと、その間に棚を替えられたとき、覚えた身元と違う棚へ置く
+
+    Windows は、照らし終えるまで今の利用者だけの DACL で作った一時の物
+    （:meth:`Folder.create_unshared`）を、置いた後に棚の許しを受け継ぐ形へ戻す
+    （:meth:`Folder.place_inherited`） 戻さないと、保存した人と違う人が戻す共有の棚で、新しい
+    控えを戻す人が読めない（#654 の CodeRabbit）
+    Linux と macOS は置いた後に呼ぶ側が権限を付ける
     """
     try:
-        held.rename(temporary, final, replace=False)
+        if sys.platform == "win32":
+            held.place_inherited(temporary, final, seen)
+        else:
+            held.rename(temporary, final, replace=False)
     except FileExistsError:
         return False
     return True
@@ -1368,7 +1375,7 @@ def _clear_stale_copies(held: Folder) -> None:
             # 1 つ :meth:`Folder.create_unshared`） 普通のフォルダの時だけ中ごと消す
             found = held.stat(name)
             if not found.regular and not found.link:
-                held.remove_shelter(name)
+                held.remove_shelter(name, found)
 
 
 #: この起動で最後に控えへ付けた時刻 :func:`_next_stamp` が次の時刻をこれより後にする

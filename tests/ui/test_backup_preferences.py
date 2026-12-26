@@ -69,6 +69,23 @@ def _inherited_flags(acl: bytes) -> list[bool]:
     return found
 
 
+def _placed_like_the_app(shelf: Path, name: str, data: bytes) -> None:
+    """棚 ``shelf`` に、アプリが新しく置く控えと同じ作り方で ``name`` を置く
+
+    一時の物は棚の許しを受け継がない形で作り、置いた後に Windows は棚の許しを受け継ぎ直す
+    （:meth:`~sashimono.core.io.folder_pin.Folder.place_inherited`）
+    """
+    temporary = f".{name}.copying"
+    with folder_pin.folder_of(shelf, steady=True) as held:
+        with held.create_unshared(temporary, temporary + ".private") as writer:
+            writer.write(data)
+        found = held.stat(temporary)
+        if sys.platform == "win32":
+            held.place_inherited(temporary, name, (found.device, found.inode))
+        else:
+            held.rename(temporary, name, replace=False)
+
+
 def _setting(root: Path) -> str:
     """置き場 ``root``（Sashimono 専用のフォルダ）を使う設定の値 選ぶフォルダはその親"""
     assert root.name == STATE_SUBFOLDER
@@ -485,10 +502,12 @@ class TestTheBackups:
             plain = recovery_module._place_exclusive
             modes: list[int] = []
 
-            def place(held: folder_pin.Folder, temporary: str, final: str) -> bool:
+            def place(
+                held: folder_pin.Folder, temporary: str, final: str, seen: tuple[int, int]
+            ) -> bool:
                 if temporary.endswith(".copying"):
                     modes.append(stat.S_IMODE((shelf / temporary).stat().st_mode))
-                return plain(held, temporary, final)
+                return plain(held, temporary, final, seen)
 
             monkeypatch.setattr(recovery_module, "_place_exclusive", place)
             created.execute(RenameProject("2 回目"))
@@ -610,11 +629,16 @@ class TestTheBackups:
         finally:
             created.close()
 
-    def test_an_old_backup_that_takes_the_shelf_dacl_is_not_reused(
-        self, qt_application: QApplication, tmp_path: Path
+    @pytest.mark.parametrize("made", ["narrow", "explicit"])
+    def test_an_old_backup_that_does_not_take_the_shelf_dacl_is_not_reused(
+        self, qt_application: QApplication, tmp_path: Path, made: str
     ) -> None:
-        # Windows で、前の作り方の控え（棚の許しを受け継いだ物）を同じ中身だからと使い回すと、元を
-        # 読めない人が読める控えが残り続ける 新しく今の利用者だけの控えを作る（#654 の CodeRabbit）
+        # Windows で、前の作り方の控え（受け継がない今の利用者だけの DACL のまま置いた物）や明示の
+        # 許しを足した控えを同じ中身だからと使い回すと、戻す人が読めない控えや、元を読めない人が
+        # 読める控えが残り続ける 新しく置く控えと同じ、棚から受け継いだ形の物だけ使い回す（#654 の
+        # CodeRabbit）
+        import subprocess
+
         del qt_application
         if sys.platform != "win32":
             pytest.skip("Windows の DACL の話")
@@ -627,7 +651,22 @@ class TestTheBackups:
             shelf = backup_folder(created._path, root)
             shelf.mkdir(parents=True, exist_ok=True)
             old = shelf / "20200101-000000-000000-000.sme"
-            old.write_bytes(created._path.read_bytes())
+            if made == "narrow":
+                with (
+                    folder_pin.folder_of(shelf) as held,
+                    held.create_unshared(old.name, old.name + ".private") as writer,
+                ):
+                    writer.write(created._path.read_bytes())
+            else:
+                _placed_like_the_app(shelf, old.name, created._path.read_bytes())
+                done = subprocess.run(
+                    ["icacls", str(old), "/grant", "*S-1-1-0:R"],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                if done.returncode != 0:
+                    pytest.skip(f"許しを足せない: {done.stdout}{done.stderr}")
             created.execute(RenameProject("2 回目"))
             assert created.save_project()
             kept = sorted(found.name for found in shelf.iterdir())
@@ -640,7 +679,9 @@ class TestTheBackups:
     ) -> None:
         # Windows の棚が中に作る物へ広い読み取り（Everyone）を受け継がせるとき、照らす前の一時の
         # 控えが作った時からそれを持つと、元を読めない人が前の中身を読める 一時の物は親から受け
-        # 継がない今の利用者だけの DACL で作り、そのまま置く（#653 の承認の講評）
+        # 継がない今の利用者だけの DACL で作る（#653 の承認の講評） 照らし終えて置いた後は棚の
+        # 許しを受け継ぎ直す 今の利用者だけのまま置くと、保存した人と違う人が戻す共有の棚で、
+        # 新しい控えを戻す人が読めない（#654 の CodeRabbit）
         import subprocess
 
         from sashimono.core.io import atomic
@@ -696,7 +737,19 @@ class TestTheBackups:
             assert len(kept) == 1 and kept[0].suffix == ".sme"
             assert seen and all(seen)
             with kept[0].open("rb") as reader:
-                assert owner_only(reader)
+                access = native.safe_io_read_access(reader.fileno())
+            assert access is not None
+            control = int.from_bytes(access[2:4], "little")
+            raw = access[int.from_bytes(access[16:20], "little") :]
+            inherited = _inherited_flags(raw)
+            # 受け継がない印が無く、許しはどれも棚から受け継いだ物 棚が足した Everyone の読み取りも
+            # 受け継ぐ
+            assert not control & 0x1000
+            assert inherited and all(inherited)
+            entries = atomic._access_entries(access)
+            assert entries is not None
+            everyone = bytes((1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0))
+            assert any(entry[2][4:] == everyone for entry in entries)
         finally:
             created.close()
 
@@ -786,16 +839,16 @@ class TestTheBackups:
             shelf = backup_folder(created._path, root)
             shelf.mkdir(parents=True, exist_ok=True)
             same = shelf / "20990101-000000-000000-000.sme"
-            # 控えはアプリと同じ作り方で置く（Windows は今の利用者だけの DACL 受け継いだ物は
-            # 使い回さない）
-            with (
-                folder_pin.folder_of(shelf) as held,
-                held.create_unshared(same.name, same.name + ".private") as writer,
-            ):
-                writer.write(created._path.read_bytes())
+            # 控えはアプリと同じ作り方で置く（Windows は置いた後に棚の許しを受け継ぎ直した物
+            # 受け継がないまま置いた物は使い回さない）
+            _placed_like_the_app(shelf, same.name, created._path.read_bytes())
             same.chmod(stat.S_IMODE(created._path.stat().st_mode))
-            # 棚の中に一時の物（.copying）を作れない フォルダの手から作るのも名前で作るのも断る
+            # 棚の中に一時の物（.copying）を作れない フォルダの手から作るのも、自分だけのフォルダの
+            # 中で作るのも（Linux と macOS の create_unshared）、名前で作るのも断る 自分だけの
+            # フォルダの中で作る所を断らないと、一時の物を先に作ってから消して使い回す退行でも通る
+            # （#654 の CodeRabbit）
             plain_create = native.safe_io_create
+            plain_private = native.safe_io_create_private
             plain_open = os.open
 
             def create(handle: int, folder: str, name: str, *rest: Any) -> int:
@@ -803,12 +856,18 @@ class TestTheBackups:
                     raise PermissionError("棚に新しく作れない")
                 return int(plain_create(handle, folder, name, *rest))
 
+            def create_private(handle: int, folder: str, name: str, shelter: str) -> int:
+                if name.endswith(".copying"):
+                    raise PermissionError("棚に新しく作れない")
+                return int(plain_private(handle, folder, name, shelter))
+
             def open_named(path: Any, flags: int, *rest: Any, **options: Any) -> int:
                 if str(path).endswith(".copying") and Path(path).parent == shelf:
                     raise PermissionError("棚に新しく作れない")
                 return plain_open(path, flags, *rest, **options)
 
             monkeypatch.setattr(native, "safe_io_create", create)
+            monkeypatch.setattr(native, "safe_io_create_private", create_private)
             monkeypatch.setattr(os, "open", open_named)
             created.execute(RenameProject("2 回目"))
             assert created.save_project()

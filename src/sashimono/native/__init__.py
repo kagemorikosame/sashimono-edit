@@ -55,6 +55,7 @@ __all__ = [
     "safe_io_narrow_shelter",
     "safe_io_open_folder",
     "safe_io_open_read",
+    "safe_io_place_inherited",
     "safe_io_read_access",
     "safe_io_remove_empty_folder",
     "safe_io_remove_shelter",
@@ -331,11 +332,17 @@ def safe_io_remove_empty_folder(
     return _ext.safe_io_remove_empty_folder(handle, folder, name, expected)
 
 
-def safe_io_remove_shelter(handle: int, folder: str, shelter: str) -> None:
-    """落ちた書き手が残した仮のフォルダ ``shelter`` を中ごと消す（Linux と macOS）"""
+def safe_io_remove_shelter(
+    handle: int, folder: str, shelter: str, expected: tuple[int, int]
+) -> None:
+    """落ちた書き手が残した仮のフォルダ ``shelter`` を中ごと消す（Linux と macOS）
+
+    身元（装置と番号）が ``expected``（並べた時に見た物）でなければ消さずに断る（``OSError``）
+    見た後に同じ名前へ置かれた別の実体を消さない
+    """
     with _loading():
         import sashimono.native._ext as _ext
-    _ext.safe_io_remove_shelter(handle, folder, shelter)
+    _ext.safe_io_remove_shelter(handle, folder, shelter, expected)
 
 
 def safe_io_narrow_shelter(
@@ -370,6 +377,19 @@ def safe_io_rename(handle: int, folder: str, source: str, target: str, replace: 
     with _loading():
         import sashimono.native._ext as _ext
     _ext.safe_io_rename(handle, folder, source, target, replace)
+
+
+def safe_io_place_inherited(
+    handle: int, folder: str, source: str, target: str, expected: tuple[int, int]
+) -> None:
+    """一時の物 ``source`` を置き換えずに ``target`` へ置き、フォルダの許しを受け継ぎ直す（Windows）
+
+    開いた物の身元（装置と番号）が ``expected`` でなければ断る 先があれば ``FileExistsError``
+    許しを戻せなければ置いた物を消して ``OSError``
+    """
+    with _loading():
+        import sashimono.native._ext as _ext
+    _ext.safe_io_place_inherited(handle, folder, source, target, expected)
 
 
 def safe_io_unlink(handle: int, folder: str, name: str) -> None:

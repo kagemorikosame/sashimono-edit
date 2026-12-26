@@ -524,17 +524,40 @@ mod os {
     }
 
     /// 落ちた書き手が残した仮のフォルダ `shelter` を、中の仮のファイルごと消す
-    /// フォルダでなければ（リンクも）断る
-    pub fn remove_shelter(handle: Handle, shelter: &OsStr) -> io::Result<()> {
+    /// フォルダでなければ（リンクも）断る 身元（装置と番号）が `expected`（呼ぶ側が並べた時に
+    /// 見た物）でなければ消さずに断る
+    ///
+    /// 名前で見てから名前で開き直して消すと、見た後に棚の項目を改名できる別の書き手が、同じ名前へ
+    /// 別の実体を置いた時、その実体（の中）を消す（#654 の CodeRabbit の指摘） そこで、見た物・
+    /// 権限を整えた物・開いた物・消す直前に名前が指す物のどれもが `expected` と同じ実体かを照らし、
+    /// 中のファイルは開いたフォルダの記述子から消す 照らせなければ消さずに残す
+    pub fn remove_shelter(handle: Handle, shelter: &OsStr, expected: (u64, u64)) -> io::Result<()> {
         let folder = descriptor(handle)?;
         let shelter = c_text(shelter)?;
+        let refused = || io::Error::from_raw_os_error(libc::EPERM);
+        let found = status_at(folder, &shelter, libc::AT_SYMLINK_NOFOLLOW)?;
+        own_folder(&found)?;
+        if identity(&found) != expected {
+            return Err(refused());
+        }
         // 持ち主の読みを落とす umask で作られた物も開けるようにする（[`readable_shelter`]）
-        readable_shelter(folder, &shelter)?;
+        // 権限は照らした実体へだけ当てる（[`narrow_to_owner`] が身元を照らす）
+        let mode = found.st_mode & 0o7777;
+        if mode & 0o700 != 0o700 {
+            narrow_to_owner(folder, &shelter, expected, (mode & !0o077) | 0o700)?;
+        }
         let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
         // SAFETY: shelter は NUL で終わる
         let inside = Owned(check(unsafe {
             libc::openat(folder, shelter.as_ptr(), flags)
         })?);
+        let opened = status(inside.0)?;
+        own_folder(&opened)?;
+        if identity(&opened) != expected {
+            return Err(refused());
+        }
+        // 中の仮のファイルは開いたフォルダの記述子から消す 名前で辿り直すと、開いた後に差し替え
+        // られた別のフォルダの中の物を消す
         // SAFETY: SHELTERED は NUL で終わる
         if unsafe { libc::unlinkat(inside.0, SHELTERED.as_ptr(), 0) } != 0 {
             let error = io::Error::last_os_error();
@@ -543,6 +566,12 @@ mod os {
             }
         }
         drop(inside);
+        // フォルダその物は名前でしか消せない 消す直前に名前が指す物が照らした実体かを見直す
+        // 見てから消すまでの間に替えられても、AT_REMOVEDIR は空でないフォルダを消さない
+        let last = status_at(folder, &shelter, libc::AT_SYMLINK_NOFOLLOW)?;
+        if last.st_mode & libc::S_IFMT != libc::S_IFDIR || identity(&last) != expected {
+            return Err(refused());
+        }
         // SAFETY: shelter は NUL で終わる
         check(unsafe { libc::unlinkat(folder, shelter.as_ptr(), libc::AT_REMOVEDIR) })?;
         Ok(())
@@ -684,6 +713,17 @@ mod os {
             return Ok(());
         }
         rename_new(folder, &source, folder, &target)
+    }
+
+    /// 置いた後に許しを受け継ぎ直すのは Windows だけ（Linux と macOS は置いた後に権限を付ける）
+    pub fn place_inherited(
+        _handle: Handle,
+        _folder: &Path,
+        _source: &OsStr,
+        _target: &OsStr,
+        _expected: (u64, u128),
+    ) -> io::Result<()> {
+        Err(io::Error::from_raw_os_error(libc::ENOTSUP))
     }
 
     #[cfg(target_os = "linux")]
@@ -1233,6 +1273,12 @@ mod os {
     const GENERIC_READ: u32 = 0x8000_0000;
     const GENERIC_WRITE: u32 = 0x4000_0000;
     const DELETE: u32 = 0x0001_0000;
+    const READ_CONTROL: u32 = 0x0002_0000;
+    const WRITE_DAC: u32 = 0x0004_0000;
+    const UNPROTECTED_DACL_SECURITY_INFORMATION: u32 = 0x2000_0000;
+    const PROTECTED_DACL_SECURITY_INFORMATION: u32 = 0x8000_0000;
+    const FILE_RENAME_INFO_CLASS: i32 = 3;
+    const ACL_REVISION: u8 = 2;
     const SE_FILE_OBJECT: i32 = 1;
     const DACL_SECURITY_INFORMATION: u32 = 0x4;
     const OWNER_SECURITY_INFORMATION: u32 = 0x1;
@@ -1365,6 +1411,15 @@ mod os {
             dacl: *mut *mut c_void,
             sacl: *mut *mut c_void,
             descriptor: *mut *mut c_void,
+        ) -> u32;
+        fn SetSecurityInfo(
+            handle: RawHandle,
+            kind: i32,
+            information: u32,
+            owner: *const c_void,
+            group: *const c_void,
+            dacl: *const c_void,
+            sacl: *const c_void,
         ) -> u32;
         fn InitializeSecurityDescriptor(descriptor: *mut c_void, revision: u32) -> i32;
         fn SetSecurityDescriptorDacl(
@@ -1680,7 +1735,11 @@ mod os {
     }
 
     /// 仮のフォルダは作らないので、消す物も無い
-    pub fn remove_shelter(_handle: Handle, _shelter: &OsStr) -> io::Result<()> {
+    pub fn remove_shelter(
+        _handle: Handle,
+        _shelter: &OsStr,
+        _expected: (u64, u64),
+    ) -> io::Result<()> {
         Err(io::Error::from(io::ErrorKind::Unsupported))
     }
 
@@ -1852,6 +1911,194 @@ mod os {
             return Err(io::Error::last_os_error());
         }
         Ok(())
+    }
+
+    /// 写し終えて照らした一時の物 `source` を、置き換えずに `target` へ置き、置いた後にフォルダの
+    /// 許しを受け継ぎ直す 開いた物の身元が `expected`（照らした時に見た物）でなければ何もせずに断る
+    ///
+    /// 一時の物は、照らし終えるまで棚を読める人に渡さないよう、受け継がない今の利用者だけの DACL で
+    /// 作る（[`create`]） そのまま置くと、保存した人と違う人が戻す共有の棚で、新しい控えを戻す人が
+    /// 読めない（#654 の CodeRabbit の指摘） 置いた後に受け継ぎに戻す
+    ///
+    /// 置くのも許しを戻すのも、照らした身元の物を開いた 1 つの手から行う（名前で開き直さない）
+    /// 改名は開いた手への付け替え（FileRenameInfo）なので、開いた後に同じ名前へ別の物を置かれても
+    /// その物は動かさない 許しを戻せなければ、置いた物をその手で消して断る（受け継がないまま置いた
+    /// 控えを黙って残さない） アクセス制御を持たない所（FAT など）は戻す物が無いので置いたままにする
+    pub fn place_inherited(
+        _handle: Handle,
+        folder: &Path,
+        source: &OsStr,
+        target: &OsStr,
+        expected: (u64, u128),
+    ) -> io::Result<()> {
+        let opened = open(
+            &folder.join(source),
+            READ_CONTROL | WRITE_DAC | DELETE | FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT,
+        )?;
+        let result = place_opened(opened, &folder.join(target), expected);
+        close(opened);
+        result
+    }
+
+    fn place_opened(opened: RawHandle, target: &Path, expected: (u64, u128)) -> io::Result<()> {
+        let found = identity_of(opened)?;
+        if (found.0, found.1) != expected {
+            return Err(io::Error::from_raw_os_error(ERROR_ACCESS_DENIED));
+        }
+        rename_opened(opened, target)?;
+        if let Err(error) = inherit_access(opened) {
+            let disposition = FileDisposition { delete: 1 };
+            // SAFETY: 自分で開いたハンドルへ、大きさを合わせた構造体を渡す 消えるのは置いた物だけ
+            unsafe {
+                SetFileInformationByHandle(
+                    opened,
+                    FILE_DISPOSITION_INFO_CLASS,
+                    (&raw const disposition).cast(),
+                    size_of::<FileDisposition>() as u32,
+                )
+            };
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// 開いた物を `target` へ付け替える 先があれば置き換えずに断る（ERROR_ALREADY_EXISTS）
+    fn rename_opened(opened: RawHandle, target: &Path) -> io::Result<()> {
+        let name = wide(target.as_os_str());
+        // FILE_RENAME_INFO は置き換えの印（4 バイト）・根のハンドル（8 バイトに揃う）・名前の長さ
+        // （バイト）・名前の順 名前は 0 で終わる分まで入れ物に入れる（長さには数えない）
+        let head = 2 * size_of::<usize>() + 4;
+        let bytes = head + name.len() * 2;
+        let mut buffer = vec![0u64; bytes.div_ceil(8)];
+        let base = buffer.as_mut_ptr() as *mut u8;
+        let length = ((name.len() - 1) * 2) as u32;
+        // SAFETY: buffer は bytes 以上の書ける場所 置き換えの印と根のハンドルは 0 のまま
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                length.to_le_bytes().as_ptr(),
+                base.add(2 * size_of::<usize>()),
+                4,
+            );
+            std::ptr::copy_nonoverlapping(
+                name.as_ptr() as *const u8,
+                base.add(head),
+                name.len() * 2,
+            );
+        }
+        // SAFETY: 自分で開いたハンドルへ、上で組んだ大きさの構造体を渡す
+        if unsafe {
+            SetFileInformationByHandle(
+                opened,
+                FILE_RENAME_INFO_CLASS,
+                base as *const c_void,
+                bytes as u32,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// 開いた物の DACL を、明示の許しの無い、親から受け継ぐ形へ戻す
+    ///
+    /// 受け継がない印を外して空の DACL を当てると、親の受け継がせる許しだけが付く 親が何も受け
+    /// 継がせないと誰も読めない物になるので、その時は元の DACL へ戻して断る
+    fn inherit_access(opened: RawHandle) -> io::Result<()> {
+        let mut before_dacl: *mut c_void = std::ptr::null_mut();
+        let mut before: *mut c_void = std::ptr::null_mut();
+        // SAFETY: opened は READ_CONTROL で開いたハンドル 返る記述子は LocalFree で放す
+        let status = unsafe {
+            GetSecurityInfo(
+                opened,
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut before_dacl,
+                std::ptr::null_mut(),
+                &mut before,
+            )
+        };
+        if status == ERROR_NOT_SUPPORTED || status == ERROR_INVALID_FUNCTION {
+            return Ok(());
+        }
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        let result = inherit_from(opened, before_dacl);
+        // SAFETY: GetSecurityInfo が LocalAlloc で返した記述子を 1 度だけ放す
+        unsafe { LocalFree(before) };
+        result
+    }
+
+    fn inherit_from(opened: RawHandle, before_dacl: *mut c_void) -> io::Result<()> {
+        // 空の ACL（版・大きさ 8・許しの数 0） 4 バイトに揃えた入れ物に置く
+        let empty: [u32; 2] = [u32::from(ACL_REVISION) | (8 << 16), 0];
+        // SAFETY: empty は形の正しい空の ACL で、呼ぶ間生きている
+        let status = unsafe {
+            SetSecurityInfo(
+                opened,
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION,
+                std::ptr::null(),
+                std::ptr::null(),
+                empty.as_ptr() as *const c_void,
+                std::ptr::null(),
+            )
+        };
+        if status == ERROR_NOT_SUPPORTED || status == ERROR_INVALID_FUNCTION {
+            return Ok(());
+        }
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        let mut dacl: *mut c_void = std::ptr::null_mut();
+        let mut after: *mut c_void = std::ptr::null_mut();
+        // SAFETY: 上と同じ 返る記述子は LocalFree で放す
+        let status = unsafe {
+            GetSecurityInfo(
+                opened,
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut dacl,
+                std::ptr::null_mut(),
+                &mut after,
+            )
+        };
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        // ACL の許しの数は頭から 4 バイト目の 2 バイト
+        // SAFETY: dacl は after の中の ACL を指すか null
+        let count = if dacl.is_null() {
+            None
+        } else {
+            Some(unsafe { std::ptr::read_unaligned((dacl as *const u8).add(4) as *const u16) })
+        };
+        // SAFETY: GetSecurityInfo が返した記述子を 1 度だけ放す
+        unsafe { LocalFree(after) };
+        if count.is_some_and(|count| count > 0) {
+            return Ok(());
+        }
+        // SAFETY: before_dacl は呼ぶ側が生かしている元の記述子の中の ACL
+        unsafe {
+            SetSecurityInfo(
+                opened,
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                std::ptr::null(),
+                std::ptr::null(),
+                before_dacl,
+                std::ptr::null(),
+            )
+        };
+        Err(io::Error::from_raw_os_error(ERROR_ACCESS_DENIED))
     }
 
     fn delete(path: &Path) -> io::Result<()> {
@@ -2208,16 +2455,18 @@ fn safe_io_create_private(
     })
 }
 
-/// 落ちた書き手が残した仮のフォルダ `shelter` を中ごと消す（Linux と macOS）
+/// 落ちた書き手が残した仮のフォルダ `shelter` を中ごと消す（Linux と macOS） 身元
+/// （装置と番号）が `expected` でなければ消さずに断る
 #[pyfunction]
 fn safe_io_remove_shelter(
     py: Python<'_>,
     handle: Handle,
     folder: PathBuf,
     shelter: OsString,
+    expected: (u64, u64),
 ) -> PyResult<()> {
     checked(&shelter)?;
-    py.detach(|| os::remove_shelter(handle, &shelter))
+    py.detach(|| os::remove_shelter(handle, &shelter, expected))
         .map_err(|error| os_error(error, &folder.join(&shelter)))
 }
 
@@ -2280,6 +2529,24 @@ fn safe_io_rename(
     checked(&source)?;
     checked(&target)?;
     py.detach(|| os::rename(handle, &folder, &source, &target, replace))
+        .map_err(|error| os_error(error, &folder.join(&source)))
+}
+
+/// 写し終えて照らした一時の物 `source` を、置き換えずに `target` へ置き、置いた後にフォルダの
+/// 許しを受け継ぎ直す（Windows） 開いた物の身元（装置と番号）が `expected` でなければ断る
+/// 先があれば FileExistsError
+#[pyfunction]
+fn safe_io_place_inherited(
+    py: Python<'_>,
+    handle: Handle,
+    folder: PathBuf,
+    source: OsString,
+    target: OsString,
+    expected: (u64, u128),
+) -> PyResult<()> {
+    checked(&source)?;
+    checked(&target)?;
+    py.detach(|| os::place_inherited(handle, &folder, &source, &target, expected))
         .map_err(|error| os_error(error, &folder.join(&source)))
 }
 
@@ -2413,6 +2680,7 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(safe_io_remove_empty_folder, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_narrow_shelter, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_rename, module)?)?;
+    module.add_function(wrap_pyfunction!(safe_io_place_inherited, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_unlink, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_stat, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_delete_if_unheld, module)?)?;

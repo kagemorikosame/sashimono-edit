@@ -167,6 +167,7 @@ class Folder:
         講評） Linux と macOS は自分だけのフォルダ ``shelter`` の中で ACL を外して作ってから移し
         （:func:`sashimono.native.safe_io_create_private`）、Windows は今の利用者だけに許す受け継が
         ない DACL を持たせて作る どちらもこのフォルダの手を基準に作る（名前で開き直さない）
+        Windows で照らし終えた物は :meth:`place_inherited` で置き、棚の許しを受け継ぎ直す
         """
         if sys.platform == "win32":
             return self.create(name, private=True, access=owner_only_access())
@@ -179,13 +180,29 @@ class Folder:
         """
         native.safe_io_rename(self._handle, str(self.path), source, target, replace)
 
+    def place_inherited(self, source: str, target: str, expected: tuple[int, int]) -> None:
+        """照らした一時の物 ``source`` を置き換えずに ``target`` へ置き、このフォルダの許しを
+        受け継ぎ直す（Windows :func:`sashimono.native.safe_io_place_inherited`）
+
+        :meth:`create_unshared` で作った物は、照らし終えるまで今の利用者だけの DACL を持つ そのまま
+        置くと、保存した人と違う人が戻す共有の棚で戻す人が読めない（#654 の CodeRabbit）
+        置くのも許しを戻すのも、身元が ``expected`` の物を開いた 1 つの手から行う 先があれば
+        ``FileExistsError``
+        """
+        native.safe_io_place_inherited(self._handle, str(self.path), source, target, expected)
+
     def stat(self, name: str) -> NameStatus:
         """``name`` の身元（リンクは辿らない） 無ければ ``FileNotFoundError``"""
         return NameStatus(*native.safe_io_stat(self._handle, str(self.path), name))
 
-    def remove_shelter(self, shelter: str) -> None:
-        """落ちた書き手が残した仮のフォルダ ``shelter`` を中ごと消す（Linux と macOS）"""
-        native.safe_io_remove_shelter(self._handle, str(self.path), shelter)
+    def remove_shelter(self, shelter: str, expected: NameStatus) -> None:
+        """落ちた書き手が残した仮のフォルダ ``shelter`` を中ごと消す（Linux と macOS）
+
+        ``expected`` は並べた後に :meth:`stat` で見た身元 消す時に同じ実体かを照らし、違えば
+        消さずに ``OSError`` 見た後に同じ名前へ置かれた別の実体を消さない（#654 の CodeRabbit）
+        """
+        identity = (expected.device, expected.inode)
+        native.safe_io_remove_shelter(self._handle, str(self.path), shelter, identity)
 
     def unlink(self, name: str) -> None:
         """``name`` を消す 無ければ ``FileNotFoundError``"""
