@@ -85,7 +85,12 @@ def safe_io_remove_shelter(
     handle: int, folder: str, shelter: str, expected: tuple[int, int]
 ) -> None: ...
 def safe_io_place_inherited(
-    handle: int, folder: str, source: str, target: str, expected: tuple[int, int]
+    handle: int,
+    folder: str,
+    source: str,
+    target: str,
+    expected: tuple[int, int],
+    stop_before_placing: bool = ...,
 ) -> None: ...
 def safe_io_rename(handle: int, folder: str, source: str, target: str, replace: bool) -> None: ...
 def safe_io_unlink(handle: int, folder: str, name: str) -> None: ...

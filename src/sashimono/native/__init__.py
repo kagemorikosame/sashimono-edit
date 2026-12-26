@@ -380,16 +380,23 @@ def safe_io_rename(handle: int, folder: str, source: str, target: str, replace: 
 
 
 def safe_io_place_inherited(
-    handle: int, folder: str, source: str, target: str, expected: tuple[int, int]
+    handle: int,
+    folder: str,
+    source: str,
+    target: str,
+    expected: tuple[int, int],
+    stop_before_placing: bool = False,
 ) -> None:
-    """一時の物 ``source`` を置き換えずに ``target`` へ置き、フォルダの許しを受け継ぎ直す（Windows）
+    """一時の物 ``source`` のフォルダの許しを受け継ぎ直してから、置き換えずに ``target`` へ置く
+    （Windows）
 
     開いた物の身元（装置と番号）が ``expected`` でなければ断る 先があれば ``FileExistsError``
-    許しを戻せなければ置いた物を消して ``OSError``
+    許しを戻せなければ移さずに消して ``OSError`` ``stop_before_placing`` は試験が、戻した後で
+    移す前に止まった時を作るための物（消さずに ``OSError``）
     """
     with _loading():
         import sashimono.native._ext as _ext
-    _ext.safe_io_place_inherited(handle, folder, source, target, expected)
+    _ext.safe_io_place_inherited(handle, folder, source, target, expected, stop_before_placing)
 
 
 def safe_io_unlink(handle: int, folder: str, name: str) -> None:

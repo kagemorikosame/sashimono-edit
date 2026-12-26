@@ -674,6 +674,85 @@ class TestTheBackups:
         finally:
             created.close()
 
+    def test_a_stop_before_placing_leaves_only_the_temporary_name(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 完成の名前へ移した後で棚の許しを受け継ぎ直すと、その間に止まった時に戻す人が読めない
+        # 控えが世代として残る（#654 の CodeRabbit の講評） 受け継ぎ直してから移すので、止まって
+        # 残るのは一時の名前だけ（次の保存が片付ける） 完成の名前の物はいつも棚の許しを持つ
+        import subprocess
+
+        from sashimono.core.io import folder_pin
+
+        if sys.platform != "win32":
+            pytest.skip("Windows の DACL の話")
+        shelf = tmp_path / "棚"
+        shelf.mkdir()
+        done = subprocess.run(
+            ["icacls", str(shelf), "/grant", "*S-1-1-0:(OI)(CI)R"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if done.returncode != 0:
+            pytest.skip(f"許しを足せない: {done.stdout}{done.stderr}")
+
+        def inherited_only(path: Path) -> bool:
+            with path.open("rb") as reader:
+                access = native.safe_io_read_access(reader.fileno())
+            assert access is not None
+            control = int.from_bytes(access[2:4], "little")
+            flags = _inherited_flags(access[int.from_bytes(access[16:20], "little") :])
+            return not control & 0x1000 and bool(flags) and all(flags)
+
+        temporary, final = ".控え.sme.copying", "控え.sme"
+        with folder_pin.folder_of(shelf, steady=True) as held:
+            with held.create_unshared(temporary, temporary + ".private") as writer:
+                writer.write(b"data")
+            found = held.stat(temporary)
+            monkeypatch.setattr(folder_pin, "STOP_BEFORE_PLACING", True)
+            with pytest.raises(OSError, match="interrupted"):
+                held.place_inherited(temporary, final, (found.device, found.inode))
+            monkeypatch.undo()
+            assert not (shelf / final).exists()
+            assert (shelf / temporary).read_bytes() == b"data"
+            # 止まった所の物はもう棚の許しを持つ 移すだけで完成になる
+            assert inherited_only(shelf / temporary)
+            held.place_inherited(temporary, final, (found.device, found.inode))
+        assert not (shelf / temporary).exists()
+        assert inherited_only(shelf / final)
+
+    def test_a_copy_that_cannot_take_the_shelf_access_is_removed_unplaced(
+        self, tmp_path: Path
+    ) -> None:
+        # 棚が中の物へ何も受け継がせないと、受け継ぎ直した物は誰も読めない その時は完成の名前へ
+        # 移さずに消す（#654 の CodeRabbit の講評） 移してから気付くと、戻せない控えが世代になる
+        import getpass
+        import subprocess
+
+        from sashimono.core.io import folder_pin
+
+        if sys.platform != "win32":
+            pytest.skip("Windows の DACL の話")
+        shelf = tmp_path / "棚"
+        shelf.mkdir()
+        done = subprocess.run(
+            ["icacls", str(shelf), "/inheritance:r", "/grant:r", f"{getpass.getuser()}:F"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if done.returncode != 0:
+            pytest.skip(f"許しを替えられない: {done.stdout}{done.stderr}")
+        temporary, final = ".控え.sme.copying", "控え.sme"
+        with folder_pin.folder_of(shelf, steady=True) as held:
+            with held.create_unshared(temporary, temporary + ".private") as writer:
+                writer.write(b"data")
+            found = held.stat(temporary)
+            with pytest.raises(OSError):
+                held.place_inherited(temporary, final, (found.device, found.inode))
+        assert sorted(path.name for path in shelf.iterdir()) == []
+
     def test_the_copy_does_not_take_the_dacl_of_the_shelf_before_it_is_checked(
         self, qt_application: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

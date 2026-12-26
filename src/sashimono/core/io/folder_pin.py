@@ -85,6 +85,11 @@ def owner_only_access() -> bytes:
     return header + (20).to_bytes(4, "little") + acl
 
 
+#: 試験が、許しを受け継ぎ直した後で最後の名前へ移す前に止まった時を作るための印
+#: （:meth:`Folder.place_inherited`） アプリは立てない
+STOP_BEFORE_PLACING = False
+
+
 class FolderSwappedError(OSError):
     """持っているフォルダと、その場所の今のフォルダが違う（差し替えられた）"""
 
@@ -181,15 +186,18 @@ class Folder:
         native.safe_io_rename(self._handle, str(self.path), source, target, replace)
 
     def place_inherited(self, source: str, target: str, expected: tuple[int, int]) -> None:
-        """照らした一時の物 ``source`` を置き換えずに ``target`` へ置き、このフォルダの許しを
-        受け継ぎ直す（Windows :func:`sashimono.native.safe_io_place_inherited`）
+        """照らした一時の物 ``source`` にこのフォルダの許しを受け継ぎ直してから、置き換えずに
+        ``target`` へ置く（Windows :func:`sashimono.native.safe_io_place_inherited`）
 
         :meth:`create_unshared` で作った物は、照らし終えるまで今の利用者だけの DACL を持つ そのまま
         置くと、保存した人と違う人が戻す共有の棚で戻す人が読めない（#654 の CodeRabbit）
-        置くのも許しを戻すのも、身元が ``expected`` の物を開いた 1 つの手から行う 先があれば
+        許しを戻してから移すので、途中で止まっても最後の名前に今の利用者だけの物は残らない
+        許しを戻すのも置くのも、身元が ``expected`` の物を開いた 1 つの手から行う 先があれば
         ``FileExistsError``
         """
-        native.safe_io_place_inherited(self._handle, str(self.path), source, target, expected)
+        native.safe_io_place_inherited(
+            self._handle, str(self.path), source, target, expected, STOP_BEFORE_PLACING
+        )
 
     def stat(self, name: str) -> NameStatus:
         """``name`` の身元（リンクは辿らない） 無ければ ``FileNotFoundError``"""

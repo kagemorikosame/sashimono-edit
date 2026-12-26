@@ -715,13 +715,14 @@ mod os {
         rename_new(folder, &source, folder, &target)
     }
 
-    /// 置いた後に許しを受け継ぎ直すのは Windows だけ（Linux と macOS は置いた後に権限を付ける）
+    /// 許しを受け継ぎ直してから置くのは Windows だけ（Linux と macOS は置いた後に権限を付ける）
     pub fn place_inherited(
         _handle: Handle,
         _folder: &Path,
         _source: &OsStr,
         _target: &OsStr,
         _expected: (u64, u128),
+        _stop_before_placing: bool,
     ) -> io::Result<()> {
         Err(io::Error::from_raw_os_error(libc::ENOTSUP))
     }
@@ -1913,23 +1914,27 @@ mod os {
         Ok(())
     }
 
-    /// 写し終えて照らした一時の物 `source` を、置き換えずに `target` へ置き、置いた後にフォルダの
-    /// 許しを受け継ぎ直す 開いた物の身元が `expected`（照らした時に見た物）でなければ何もせずに断る
+    /// 写し終えて照らした一時の物 `source` のフォルダの許しを受け継ぎ直してから、置き換えずに
+    /// `target` へ置く 開いた物の身元が `expected`（照らした時に見た物）でなければ何もせずに断る
     ///
     /// 一時の物は、照らし終えるまで棚を読める人に渡さないよう、受け継がない今の利用者だけの DACL で
     /// 作る（[`create`]） そのまま置くと、保存した人と違う人が戻す共有の棚で、新しい控えを戻す人が
-    /// 読めない（#654 の CodeRabbit の指摘） 置いた後に受け継ぎに戻す
+    /// 読めない（#654 の CodeRabbit の指摘） 受け継ぎに戻してから最後の名前へ移す 移した後に
+    /// 戻すと、その間に止まった時に戻す人が読めない控えが世代として残る（#654 の CodeRabbit の
+    /// 講評） 先に戻せば、止まっても残るのは一時の名前だけで、次の保存が片付ける
     ///
-    /// 置くのも許しを戻すのも、照らした身元の物を開いた 1 つの手から行う（名前で開き直さない）
+    /// 許しを戻すのも置くのも、照らした身元の物を開いた 1 つの手から行う（名前で開き直さない）
     /// 改名は開いた手への付け替え（FileRenameInfo）なので、開いた後に同じ名前へ別の物を置かれても
-    /// その物は動かさない 許しを戻せなければ、置いた物をその手で消して断る（受け継がないまま置いた
-    /// 控えを黙って残さない） アクセス制御を持たない所（FAT など）は戻す物が無いので置いたままにする
+    /// その物は動かさない 許しを戻せなければ、移さずにその手で消して断る アクセス制御を持たない所
+    /// （FAT など）は戻す物が無いのでそのまま移す `stop_before_placing` は試験が止まった時を作る
+    /// ための物 戻した後、移す前に止まったように、消さずに断る
     pub fn place_inherited(
         _handle: Handle,
         folder: &Path,
         source: &OsStr,
         target: &OsStr,
         expected: (u64, u128),
+        stop_before_placing: bool,
     ) -> io::Result<()> {
         let opened = open(
             &folder.join(source),
@@ -1938,17 +1943,21 @@ mod os {
             OPEN_EXISTING,
             FILE_FLAG_OPEN_REPARSE_POINT,
         )?;
-        let result = place_opened(opened, &folder.join(target), expected);
+        let result = place_opened(opened, &folder.join(target), expected, stop_before_placing);
         close(opened);
         result
     }
 
-    fn place_opened(opened: RawHandle, target: &Path, expected: (u64, u128)) -> io::Result<()> {
+    fn place_opened(
+        opened: RawHandle,
+        target: &Path,
+        expected: (u64, u128),
+        stop_before_placing: bool,
+    ) -> io::Result<()> {
         let found = identity_of(opened)?;
         if (found.0, found.1) != expected {
             return Err(io::Error::from_raw_os_error(ERROR_ACCESS_DENIED));
         }
-        rename_opened(opened, target)?;
         if let Err(error) = inherit_access(opened) {
             let disposition = FileDisposition { delete: 1 };
             // SAFETY: 自分で開いたハンドルへ、大きさを合わせた構造体を渡す 消えるのは置いた物だけ
@@ -1962,7 +1971,10 @@ mod os {
             };
             return Err(error);
         }
-        Ok(())
+        if stop_before_placing {
+            return Err(io::Error::from(io::ErrorKind::Interrupted));
+        }
+        rename_opened(opened, target)
     }
 
     /// 開いた物を `target` へ付け替える 先があれば置き換えずに断る（ERROR_ALREADY_EXISTS）
@@ -2532,10 +2544,11 @@ fn safe_io_rename(
         .map_err(|error| os_error(error, &folder.join(&source)))
 }
 
-/// 写し終えて照らした一時の物 `source` を、置き換えずに `target` へ置き、置いた後にフォルダの
-/// 許しを受け継ぎ直す（Windows） 開いた物の身元（装置と番号）が `expected` でなければ断る
-/// 先があれば FileExistsError
+/// 写し終えて照らした一時の物 `source` のフォルダの許しを受け継ぎ直してから、置き換えずに
+/// `target` へ置く（Windows） 開いた物の身元（装置と番号）が `expected` でなければ断る
+/// 先があれば FileExistsError `stop_before_placing` は試験が止まった時を作るための物
 #[pyfunction]
+#[pyo3(signature = (handle, folder, source, target, expected, stop_before_placing=false))]
 fn safe_io_place_inherited(
     py: Python<'_>,
     handle: Handle,
@@ -2543,11 +2556,21 @@ fn safe_io_place_inherited(
     source: OsString,
     target: OsString,
     expected: (u64, u128),
+    stop_before_placing: bool,
 ) -> PyResult<()> {
     checked(&source)?;
     checked(&target)?;
-    py.detach(|| os::place_inherited(handle, &folder, &source, &target, expected))
-        .map_err(|error| os_error(error, &folder.join(&source)))
+    py.detach(|| {
+        os::place_inherited(
+            handle,
+            &folder,
+            &source,
+            &target,
+            expected,
+            stop_before_placing,
+        )
+    })
+    .map_err(|error| os_error(error, &folder.join(&source)))
 }
 
 /// フォルダの中の名前を消す
