@@ -417,27 +417,11 @@ def _takes_effect(effect: Effect, name: str) -> bool:
 #: （:data:`~sashimono.core.io.serialize.NEWER_KINDS`）から取る 別々に持つと、片方だけ足して、
 #: プリセットか作品の一方が前の版へ黙って届く カメラ制御（#592）も同じ表から入る 0.2.9 は
 #: カメラを知らず、受け持つ物を撮らずに平らなまま当てる
-#: 3D の光・カメラの動き・材質・立体と変形（#592）も 0.2.9 は知らず、光の無い平らな絵を黙って
-#: 当てる 段は 0.2.9 が読めない一番低い物を守るためにあり、作りかけの 0.2.10 どうしは分けない
-_NEWER_KINDS: frozenset[str] = frozenset(
-    {
-        "motion_blur",
-        *NEWER_KINDS,
-        "light_directional",
-        "light_spot",
-        "light_point",
-        "light_ambient",
-        "light_bloom",
-        "camera_shake",
-        "camera_orbit",
-        "camera_dolly_zoom",
-        "material_3d",
-        "camera_option",
-        "shape_cube_3d",
-        "shape_sphere_3d",
-        "deform_3d",
-    }
-)
+#: 3D の光・カメラの動き・材質・立体と変形・ランダム小物配置・モデルファイル（#592）も同じ表から
+#: 入る 0.2.9 は知らず、光の無い平らな絵か何も無い所を黙って当てる（小物やモデルだけの物も版 5
+#: #654 の CodeRabbit の講評） 段は 0.2.9 が読めない一番低い物を守るためにあり、作りかけの
+#: 0.2.10 どうしは分けない
+_NEWER_KINDS: frozenset[str] = frozenset({"motion_blur", *NEWER_KINDS})
 
 #: 版 5 で既知の種類に足した、標準でない効き方の名前
 #: カラーキーの輝度範囲と色差範囲、レンズブラーの光の強さと形はこの効き方の時だけ描くので、

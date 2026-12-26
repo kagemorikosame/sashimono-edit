@@ -218,6 +218,26 @@ NEWER_KINDS: frozenset[str] = frozenset(
         "vignette",
         # カメラ制御（#592） 11 を読む本体はカメラを知らず、受け持つ物を平らに並べて描く
         CAMERA_KIND,
+        # 3D の光・ブルーム・カメラの動き・材質・カメラ制御オプション・立体と変形（#592）と、
+        # ランダム小物配置・モデルファイル（#592 の 3 本目） 11 を読む本体は知らず、光の無い
+        # 平らな絵か何も無い所を黙って描く カメラ制御の無い作品でも、使えば 12 で書く
+        # （#654 の CodeRabbit の講評） 名前は effects.space と effects.sources の物と同じ
+        # （コア層は effects を import しないので文字で持ち、試験で突き合わせる）
+        "light_directional",
+        "light_spot",
+        "light_point",
+        "light_ambient",
+        "light_bloom",
+        "camera_shake",
+        "camera_orbit",
+        "camera_dolly_zoom",
+        "material_3d",
+        "camera_option",
+        "shape_cube_3d",
+        "shape_sphere_3d",
+        "deform_3d",
+        "props_3d",
+        "model_3d",
     }
 )
 #: 版 12 で足した欄と、11 を読む本体と同じ絵になる値 エフェクトの種類ごと

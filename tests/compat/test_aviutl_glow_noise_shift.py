@@ -154,6 +154,13 @@ GREY_PLATE = SHAPE.create(shape="rect", width=WIDTH, height=HEIGHT, color=(GREY,
 # --- 読み込み ---------------------------------------------------------------------------
 
 
+def _source(kind: str) -> GeneratedSource:
+    """登録した生成物の既定の形"""
+    definition = source_registry.get(kind)
+    assert definition is not None
+    return definition.create()
+
+
 class TestReading:
     def test_the_glow_reads_every_item(self) -> None:
         # 角度・比率・ぼかし・形状 は前は写さずに数えていた（全部入りの .aup2 で 1 回ずつ）
@@ -507,6 +514,63 @@ class TestKeepingNativeLooks:
         # 平らな絵を当てる 標準の効き方の立方体でも同じなので、種類で版 5 にする
         effect = registry.require(kind).create()
         assert Preset(name="3D", effects=(effect,)).to_dict()["version"] == PRESET_VERSION
+
+    @pytest.mark.parametrize("kind", ["props_3d", "model_3d"])
+    def test_a_preset_with_only_a_3d_source_is_refused_by_older_versions(self, kind: str) -> None:
+        # ランダム小物配置とモデルファイルだけのプリセットも、0.2.9 は知らずに何も無い所を当てる
+        # （#654 の CodeRabbit の講評） 種類で版 5 にする
+        source = _source(kind)
+        assert Preset(name="3D", source=source).to_dict()["version"] == PRESET_VERSION
+
+    def test_every_3d_kind_is_counted_in_the_project_version(self) -> None:
+        # 作品の版 12 の表は文字で持つ（コア層は effects を import しない） 3D の種類を足して
+        # 表に書き忘れると、その種類だけの作品が 11 で書かれ、11 を読む本体が欠けた絵で開く
+        from sashimono.core.io.serialize import NEWER_KINDS
+        from sashimono.effects.sources import MODEL_KIND, PROPS_KIND
+        from sashimono.effects.space import SPACE_EFFECTS
+
+        assert {*SPACE_EFFECTS, PROPS_KIND, MODEL_KIND} <= NEWER_KINDS
+
+    @pytest.mark.parametrize(
+        "kind",
+        [
+            "shape_cube_3d",
+            "shape_sphere_3d",
+            "deform_3d",
+            "material_3d",
+            "camera_option",
+            "props_3d",
+            "model_3d",
+        ],
+    )
+    def test_a_project_with_only_a_3d_kind_is_written_as_twelve(self, kind: str) -> None:
+        # カメラ制御の無い作品でも、3D の種類を使えば 12 で書く 11 で書くと、11 を読む本体が版で
+        # 断れず、立体や小物やモデルの無い絵を正しい物として開く（#654 の CodeRabbit の講評）
+        from sashimono.core.commands import AddClip, AddTrack
+        from sashimono.core.io.serialize import (
+            FORMAT_VERSION,
+            NEWEST_FORMAT_VERSION,
+            project_version,
+        )
+        from sashimono.core.model import Clip, Project, Track, TrackKind
+
+        track = Track(TrackKind.VIDEO, "V1")
+        project = AddTrack(track).apply(Project.create())
+        if source_registry.get(kind) is not None:
+            clip = Clip(timeline_start=0, duration=30, source=_source(kind))
+        else:
+            text = _source("text")
+            clip = Clip(
+                timeline_start=0,
+                duration=30,
+                source=text,
+                effects=(registry.require(kind).create(),),
+            )
+        plain = AddClip(
+            track.id, Clip(timeline_start=0, duration=30, source=_source("text"))
+        ).apply(project)
+        assert project_version(plain) == FORMAT_VERSION
+        assert project_version(AddClip(track.id, clip).apply(project)) == NEWEST_FORMAT_VERSION
 
     @pytest.mark.parametrize(
         "effect",

@@ -186,6 +186,26 @@ class TestTheVersionBeingWritten:
         assert copy.read_text(encoding="utf-8") == text
         assert copy_name.read_text(encoding="utf-8") == "もっと前"
 
+    def test_eleven_raised_by_a_model_keeps_the_copy(self, tmp_path: Path) -> None:
+        """11 の作品にモデルファイルだけを足して上書きする時も、11 を読む版で開ける写しを残す
+
+        壊れると、カメラ制御の無いモデルだけの作品を 11 で書き、上書きの前の写しも取らない
+        11 を読む本体はモデルを知らず、何も無い所を正しい絵として黙って開く（#654 の CodeRabbit
+        の講評）
+        """
+        from sashimono.core.commands import AddClip, AddTrack
+        from sashimono.effects.sources import MODEL
+
+        path = tmp_path / "作品.sme"
+        text = _written(path, FORMAT_VERSION)
+        track = Track(TrackKind.VIDEO, "V1")
+        project = AddTrack(track).apply(Project.create())
+        model = Clip(timeline_start=0, duration=30, source=MODEL.create())
+        project = AddClip(track.id, model).apply(project)
+        assert project_version(project) == NEWEST_FORMAT_VERSION
+        copy = keep_pre_upgrade_copy(path, writing=project_version(project))
+        assert copy is not None and copy.read_text(encoding="utf-8") == text
+
     def test_a_file_that_cannot_be_read_stops_the_overwrite(self, tmp_path: Path) -> None:
         """既にあるのに読めない物は、古くないとみなさず ``OSError`` で上書きを止める
 
