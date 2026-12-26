@@ -1298,8 +1298,8 @@ class TestReviewedSixthFollowUp:
     ) -> None:
         """欄の Lua と本体の台本で渡さなかった項目は AviUtl2 の初期値で掛かる こちらの既定とは
         数が違う（配布のスクリプトは前の省略値のまま PR #649 の 43 回目のレビュー）"""
-        for asked in ({"aviutl_manner": True}, {"builtin": True}):
-            (effect,) = script_filter_effects(name, {}, **asked)[:1]
+        for manner, builtin in ((True, False), (False, True)):
+            (effect,) = script_filter_effects(name, {}, aviutl_manner=manner, builtin=builtin)[:1]
             value = effect.params[field]
             assert (value.static if isinstance(value, AnimatedValue) else value) == expected
 
