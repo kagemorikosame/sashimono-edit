@@ -854,11 +854,18 @@ class TestRoundTrip:
             path.write_text("v 0 0 0\n", encoding="utf-8")
         real = {str(lower): mine, str(upper): theirs}
         original = shapes3d.model_files
+        fits = shapes3d.model_file_fits
 
         def swapped(path: Path, scope: ModelScope | None = None) -> shapes3d.ModelFiles | None:
             return original(real.get(str(path), path), scope)
 
+        def swapped_fits(path: Path, scope: ModelScope | None = None) -> bool:
+            return fits(real.get(str(path), path), scope)
+
+        # 容量の前の確かめにも同じ実体を当てる 当てないと外の AI の物が範囲の外として先に外れ、
+        # 由来の取り違えを見ずに通る（#654 の CodeRabbit）
         monkeypatch.setattr(archive, "model_files", swapped)
+        monkeypatch.setattr(archive, "model_file_fits", swapped_fits)
 
         def clip(value: Path, start: int, *, outside: bool) -> Clip:
             params = {**MODEL.default_params(), "file": str(value), "outside_ai": outside}
@@ -876,7 +883,9 @@ class TestRoundTrip:
         write_package(project, package, PackOptions(), scratch=tmp_path / "scratch", scope=scope)
         with zipfile.ZipFile(package) as zipped:
             libraries = [name for name in zipped.namelist() if name.endswith(".mtl")]
-        # 本人の物の MTL だけ（外の AI の物の範囲の外の MTL は入らない）
+            models = [name for name in zipped.namelist() if name.lower().endswith(".obj")]
+        # 両方の OBJ が入り、MTL は本人の物だけ（外の AI の物の範囲の外の MTL は入らない）
+        assert len(models) == 2
         assert len(libraries) == 1
 
     def test_a_stopped_package_does_not_read_the_model_parts(

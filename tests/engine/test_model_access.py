@@ -365,3 +365,25 @@ class TestTheLimitsOfTheParts:
         model = shapes3d.load_model(obj, False)
         assert model is not None
         assert [part[0].name for part in model.parts if part[0] is not None] == ["p0_0.png"]
+
+    def test_an_mtl_refused_for_the_total_size_is_read_after_it_shrinks(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 合わせた量で断った MTL を見張らないと、その MTL だけを縮めても覚えたモデルが前の材質の
+        # まま返る
+        folder = tmp_path / "モデル"
+        folder.mkdir()
+        (folder / "0.mtl").write_text("newmtl a\nKd 0 0 1\n", encoding="utf-8")
+        (folder / "1.mtl").write_text("newmtl b\nKd 1 0 0\n" + "#" * 200 + "\n", encoding="utf-8")
+        obj = folder / "形.obj"
+        obj.write_text(
+            "mtllib 0.mtl\nmtllib 1.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl b\nf 1 2 3\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(shapes3d, "MAX_MODEL_LIBRARY_BYTES", 100)
+        store = shapes3d.ModelStore()
+        first = store.get(obj, False)
+        assert first is not None and float(first.vertices[0, 8]) != pytest.approx(1.0)
+        (folder / "1.mtl").write_text("newmtl b\nKd 1 0 0\n", encoding="utf-8")
+        again = store.get(obj, False)
+        assert again is not None and float(again.vertices[0, 8]) == pytest.approx(1.0)

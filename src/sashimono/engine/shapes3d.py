@@ -431,9 +431,12 @@ def _walk(path: Path, scope: ModelScope | None) -> _Walked | None:
     for index, library in enumerate(parsed.libraries):
         left = MAX_MODEL_LIBRARY_BYTES - read
         if index >= MAX_MODEL_LIBRARIES or left <= 0:
-            # 上限を越えた残りは開かない 断った物として出し、後から置かれた物とも見ない
+            # 上限を越えた残りは開かない 断った物として出す 合わせた量で断った物は見張る（前の
+            # MTL を縮めると読める 見張らないと、変えても前の読み込みのまま）
             refused.append(folder / library)
             libraries.append((library, None, None))
+            if index < MAX_MODEL_LIBRARIES:
+                absent.append(folder / library)
             continue
         # 1 つの上限と、合わせた量の残りの小さい方まで読む 読み終えてから合わせた量を見ると、
         # 上限の手前で大きな物を読み、上限をまたいで持つ（#654 の CodeRabbit）
@@ -442,9 +445,12 @@ def _walk(path: Path, scope: ModelScope | None) -> _Walked | None:
         read += found.spent
         if found.large and allowed < MAX_MODEL_BYTES:
             # 合わせた量の残りに収まらない 断った物として出す（1 つの上限を越えた物は前と同じく
-            # 読めない物）
+            # 読めない物） 縮めれば読めるので見張る 見張らないと、その MTL だけを縮めても
+            # 覚えたモデルが前の材質のまま返り、描く物とパッケージの中身が食い違う（#654 の
+            # CodeRabbit）
             refused.append(folder / library)
             libraries.append((library, None, None))
+            absent.append(folder / library)
             continue
         libraries.append((library, found.place, found.data))
         if found.data is None:
