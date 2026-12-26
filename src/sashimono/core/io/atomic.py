@@ -368,8 +368,10 @@ def copy_out_of_folder(
         try:
             opened: contextlib.AbstractContextManager[BinaryIO]
             if into is not None:
-                # 押さえたフォルダの手から、持ち主だけが読み書きできる権限で作る
-                opened = into[0].create(into[1], private=True)
+                # 押さえたフォルダの手から、持ち主だけが読み書きできて、フォルダの許しを受け継が
+                # ない形で作る 受け継ぐと、照らす前の中身を棚を読める人が読める（#653 の承認の
+                # 講評 :meth:`~sashimono.core.io.folder_pin.Folder.create_unshared`）
+                opened = into[0].create_unshared(into[1], into[1] + SHELTER_SUFFIX)
                 made = True
             elif destination is not None:
                 # 持ち主だけが読み書きできる権限で作る（書き終えてから権限を付ける）

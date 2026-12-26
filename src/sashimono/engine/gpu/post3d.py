@@ -64,10 +64,13 @@ uniform float u_strength;
 uniform float u_radius;
 uniform int u_samples;
 
+// ぼけの半径は拾う半径（u_radius 最大 256 画素 blur_reach）で抑える 抑えないと、強いぼけで
+// 自分の円が拾う範囲より大きくなり、届く重みがわずかで足りない分を元の画素で埋め、元の画素が
+// 99% 残って輪郭がくっきり戻る（#653 の Codex）
 float coc(float depth) {
     if (depth >= 1.0) return 0.0;
     float z = max(depth * u_far, 1.0);
-    return u_strength * abs(z - u_focus) / z;
+    return min(u_strength * abs(z - u_focus) / z, u_radius);
 }
 
 void main() {

@@ -13,6 +13,7 @@ import stat
 import sys
 import tempfile
 from collections.abc import Iterator
+from datetime import datetime
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -55,6 +56,17 @@ from sashimono.ui.workspace import (
     Preferences,
     PreferenceStore,
 )
+
+
+def _inherited_flags(acl: bytes) -> list[bool]:
+    """DACL（ACL の頭から）の許しごとに、親から受け継いだ印（``INHERITED_ACE``）があるか"""
+    count = int.from_bytes(acl[4:6], "little")
+    position = 8
+    found: list[bool] = []
+    for _ in range(count):
+        found.append(bool(acl[position + 1] & 0x10))
+        position += int.from_bytes(acl[position + 2 : position + 4], "little")
+    return found
 
 
 def _setting(root: Path) -> str:
@@ -484,6 +496,155 @@ class TestTheBackups:
             assert modes == [0o600]
             kept = sorted(shelf.iterdir())
             assert [stat.S_IMODE(found.stat().st_mode) for found in kept] == [0o640]
+        finally:
+            created.close()
+
+    def test_the_copy_does_not_take_the_acl_of_the_shelf_before_it_is_checked(
+        self, qt_application: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 棚が中に作る物へ許しを受け継がせる（macOS の継承の ACL・Linux の既定の ACL）とき、照らす
+        # 前の一時の控えが作った時からそれを持つと、元を読めない人が前の中身を読める 照らし終えた
+        # 控えも持たない（#653 の承認の講評）
+        import shutil
+        import subprocess
+
+        del qt_application
+        if sys.platform == "win32":
+            pytest.skip("Windows の許しは DACL の話（下の試験）")
+        place = tmp_path / "退避"
+        place.mkdir()
+        if sys.platform == "darwin":
+            inherit = "file_inherit,directory_inherit"
+            command = ["chmod", "+a", f"everyone allow read,write,execute,{inherit}", str(place)]
+        else:
+            if shutil.which("setfacl") is None:
+                pytest.skip("setfacl が無い")
+            command = ["setfacl", "-d", "-m", "u:nobody:rwx", str(place)]
+        done = subprocess.run(command, capture_output=True, text=True, check=False)
+        if done.returncode != 0:
+            pytest.skip(f"ACL を付けられない: {done.stderr}")
+        probe = place / "試し.txt"
+        probe.write_text("", encoding="utf-8")
+        with probe.open("rb") as reader:
+            if not native.safe_io_has_acl(reader.fileno()):
+                pytest.skip("置き場の ACL が受け継がれない")
+        probe.unlink()
+        root = place / STATE_SUBFOLDER
+        created = _window(Preferences(state_folder=_setting(root), backup_generations=2))
+        try:
+            created._path = tmp_path / "本編.sme"
+            created.execute(RenameProject("1 回目"))
+            assert created.save_project()
+            seen: list[bool] = []
+            plain = recovery_module._digest_from
+
+            def digest(reader: BinaryIO) -> bytes:
+                seen.append(native.safe_io_has_acl(reader.fileno()))
+                return plain(reader)
+
+            monkeypatch.setattr(recovery_module, "_digest_from", digest)
+            created.execute(RenameProject("2 回目"))
+            assert created.save_project()
+            monkeypatch.undo()
+            shelf = backup_folder(created._path, root)
+            kept = sorted(shelf.iterdir())
+            assert len(kept) == 1 and kept[0].suffix == ".sme"
+            assert seen and not any(seen)
+            with kept[0].open("rb") as reader:
+                assert not native.safe_io_has_acl(reader.fileno())
+        finally:
+            created.close()
+
+    def test_a_private_folder_left_by_a_crashed_copy_is_swept(
+        self, qt_application: QApplication, tmp_path: Path
+    ) -> None:
+        # 一時の控えを作る自分だけのフォルダ（.copying.private）は、作る途中で落ちると棚に残る
+        # 一時の控え（.copying）と同じく、古い物は次の保存で片付ける 残すと保存のたびに積もる
+        del qt_application
+        if sys.platform == "win32":
+            pytest.skip("自分だけのフォルダは Linux と macOS の物")
+        root = tmp_path / "退避" / STATE_SUBFOLDER
+        created = _window(Preferences(state_folder=_setting(root), backup_generations=2))
+        try:
+            created._path = tmp_path / "本編.sme"
+            created.execute(RenameProject("1 回目"))
+            assert created.save_project()
+            shelf = backup_folder(created._path, root)
+            left = shelf / ".20200101-000000-000000-abcdef12.copying.private"
+            left.mkdir(mode=0o700)
+            (left / "w").write_bytes(b"")
+            fresh = shelf / f".{datetime.now():%Y%m%d-%H%M%S-%f}-abcdef12.copying.private"
+            fresh.mkdir(mode=0o700)
+            created.execute(RenameProject("2 回目"))
+            assert created.save_project()
+            assert not left.exists()
+            # 今まさにほかの窓が使っているかもしれない新しい物は残す
+            assert fresh.is_dir()
+        finally:
+            created.close()
+
+    def test_the_copy_does_not_take_the_dacl_of_the_shelf_before_it_is_checked(
+        self, qt_application: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Windows の棚が中に作る物へ広い読み取り（Everyone）を受け継がせるとき、照らす前の一時の
+        # 控えが作った時からそれを持つと、元を読めない人が前の中身を読める 一時の物は親から受け
+        # 継がない今の利用者だけの DACL で作り、そのまま置く（#653 の承認の講評）
+        import subprocess
+
+        from sashimono.core.io import atomic
+
+        del qt_application
+        if sys.platform != "win32":
+            pytest.skip("Windows の DACL の話")
+        place = tmp_path / "退避"
+        place.mkdir()
+        done = subprocess.run(
+            ["icacls", str(place), "/grant", "*S-1-1-0:(OI)(CI)R"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if done.returncode != 0:
+            pytest.skip(f"許しを足せない: {done.stdout}{done.stderr}")
+        root = place / STATE_SUBFOLDER
+        owners = set(native.safe_io_current_owners())
+        created = _window(Preferences(state_folder=_setting(root), backup_generations=2))
+
+        def owner_only(reader: BinaryIO) -> bool:
+            access = native.safe_io_read_access(reader.fileno())
+            assert access is not None
+            control = int.from_bytes(access[2:4], "little")
+            entries = atomic._access_entries(access)
+            assert entries is not None
+            raw = access[int.from_bytes(access[16:20], "little") :]
+            # 受け継いだ印の付いた許しが 1 つも無く、許す相手が今の利用者だけ
+            inherited = _inherited_flags(raw)
+            return (
+                bool(control & 0x1000)
+                and not any(inherited)
+                and all(entry[2][4:] in owners for entry in entries)
+            )
+
+        try:
+            created._path = tmp_path / "本編.sme"
+            created.execute(RenameProject("1 回目"))
+            assert created.save_project()
+            seen: list[bool] = []
+            plain = recovery_module._digest_from
+
+            def digest(reader: BinaryIO) -> bytes:
+                seen.append(owner_only(reader))
+                return plain(reader)
+
+            monkeypatch.setattr(recovery_module, "_digest_from", digest)
+            created.execute(RenameProject("2 回目"))
+            assert created.save_project()
+            monkeypatch.undo()
+            kept = sorted(backup_folder(created._path, root).iterdir())
+            assert len(kept) == 1 and kept[0].suffix == ".sme"
+            assert seen and all(seen)
+            with kept[0].open("rb") as reader:
+                assert owner_only(reader)
         finally:
             created.close()
 

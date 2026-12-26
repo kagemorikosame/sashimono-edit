@@ -44,9 +44,45 @@ __all__ = [
     "PinnedFolder",
     "folder_of",
     "is_pinned",
+    "owner_only_access",
     "pin_folder",
     "verify_pinned",
 ]
+
+
+#: Windows の許しの印 ``SE_DACL_PRESENT``・``SE_DACL_PROTECTED``（親から受け継がない）・
+#: ``SE_SELF_RELATIVE``
+_OWNER_ONLY_CONTROL = 0x0004 | 0x1000 | 0x8000
+#: ファイルのすべての権利（``FILE_ALL_ACCESS``）
+_FILE_ALL_ACCESS = 0x001F01FF
+
+
+def owner_only_access() -> bytes:
+    """今の利用者だけがすべてできる、親から受け継がない DACL の自己相対の記述子（Windows）
+
+    許すのは新しく作る物の持ち主になりうる SID（:func:`sashimono.native.safe_io_current_owners`
+    トークンの利用者と既定の持ち主） 片方だけに許すと、管理者として動く時に作った物を自分で
+    読み戻せず、照らせない 取れなければ ``OSError``（控えは作らずに断る 受け継ぐ形で作らない）
+    """
+    owners = list(dict.fromkeys(native.safe_io_current_owners()))
+    if not owners:
+        raise OSError("今の利用者の SID が取れないので、持ち主だけの物を作れません")
+    entries = b"".join(
+        bytes((0, 0))
+        + (8 + len(sid)).to_bytes(2, "little")
+        + _FILE_ALL_ACCESS.to_bytes(4, "little")
+        + sid
+        for sid in owners
+    )
+    acl = (
+        bytes((2, 0))
+        + (8 + len(entries)).to_bytes(2, "little")
+        + len(owners).to_bytes(2, "little")
+        + bytes(2)
+        + entries
+    )
+    header = bytes((1, 0)) + _OWNER_ONLY_CONTROL.to_bytes(2, "little") + bytes(12)
+    return header + (20).to_bytes(4, "little") + acl
 
 
 class FolderSwappedError(OSError):
@@ -121,6 +157,20 @@ class Folder:
         mode = 0o600 if private else 0o666
         number = native.safe_io_create(self._handle, str(self.path), name, mode, access)
         return os.fdopen(number, "wb")
+
+    def create_unshared(self, name: str, shelter: str) -> BinaryIO:
+        """``name`` を、フォルダの許しを受け継がない持ち主だけの物として新しく作って書くために開く
+
+        中身を照らし終えるまで、元を読めない人に渡さない物（手の保存の世代の控え）に使う
+        :meth:`create` の ``private`` だけでは、Windows はフォルダの DACL を、macOS はフォルダの
+        継承の ACL を、作った時から受け継ぎ、照らす前の中身を棚を読める人が読める（#653 の承認の
+        講評） Linux と macOS は自分だけのフォルダ ``shelter`` の中で ACL を外して作ってから移し
+        （:func:`sashimono.native.safe_io_create_private`）、Windows は今の利用者だけに許す受け継が
+        ない DACL を持たせて作る どちらもこのフォルダの手を基準に作る（名前で開き直さない）
+        """
+        if sys.platform == "win32":
+            return self.create(name, private=True, access=owner_only_access())
+        return self.create(name, private=True, shelter=shelter)
 
     def rename(self, source: str, target: str, *, replace: bool) -> None:
         """``source`` を ``target`` へ付け替える

@@ -34,6 +34,7 @@ from typing import BinaryIO, NamedTuple
 
 from sashimono.core import userdirs
 from sashimono.core.io.atomic import (
+    SHELTER_SUFFIX,
     STALE_WRITING_SECONDS,
     WRITING_SUFFIX,
     CopiedOut,
@@ -645,7 +646,12 @@ def _copy_into(origin: Path, held: Folder, name: str, copied: CopiedOut | None) 
     写すだけだと、元と違うグループの置き場で、元を読めなかった人が控えなら読める（PR #640 の
     CodeRabbit の指摘） 既定の置き場へ控え直すときも同じ元から決める
     """
-    with held.create(name, private=True) as writer, origin.open("rb") as reader:
+    # 作るのはフォルダの許しを受け継がない形（:meth:`Folder.create_unshared`） 受け継ぐと、権限を
+    # 付ける前と書いている間に、棚を読める人が前の中身を読める（#653 の承認の講評）
+    with (
+        held.create_unshared(name, name + SHELTER_SUFFIX) as writer,
+        origin.open("rb") as reader,
+    ):
         shutil.copyfileobj(reader, writer)
         # 書き切ってから時刻を付ける 閉じる時に残りを書くと、付けた時刻が書いた時刻に戻る
         writer.flush()
@@ -758,7 +764,9 @@ def backup_with_shelf(
       取れない（#650 の承認の講評） 名前で書くと、押さえた後に棚の場所を差し替えられた時に、
       照らしも片付けもしない別のフォルダへ作品を書き残す（#653 の CodeRabbit）
     - 一時の物は最後まで持ち主だけ（0600） 元の権限は写した覚えで受け取り、照らし終えて置く
-      時に 1 度だけ付ける（:func:`_place_taken`） 途中で止まって残った物も 0600 のまま
+      時に 1 度だけ付ける（:func:`_place_taken`） 途中で止まって残った物も 0600 のまま 棚の許し
+      （Windows の DACL・macOS の継承の ACL・Linux の既定の ACL）も受け継がない形で作る
+      （:meth:`~sashimono.core.io.folder_pin.Folder.create_unshared` #653 の承認の講評）
     - 使い回すかは、一時の物を作る前に、照らした要約で比べる 新しく作れない棚でも同じ中身の
       控えを使い回せる（#653 の CodeRabbit）
 
@@ -1274,7 +1282,9 @@ def _clear_stale_copies(held: Folder) -> None:
     stale: list[str] = []
     try:
         for name in held.names():
-            if not (name.startswith(".") and name.endswith(_COPYING)):
+            if not name.startswith("."):
+                continue
+            if not (name.endswith(_COPYING) or name.endswith(_COPYING + SHELTER_SUFFIX)):
                 continue
             try:
                 started = datetime.strptime(name[1:23], "%Y%m%d-%H%M%S-%f")
@@ -1286,7 +1296,14 @@ def _clear_stale_copies(held: Folder) -> None:
         return
     for name in stale:
         with contextlib.suppress(OSError):
-            held.unlink(name)
+            if not name.endswith(SHELTER_SUFFIX):
+                held.unlink(name)
+                continue
+            # 一時の控えを作る途中で落ちた自分だけのフォルダ（Linux と macOS 中は空か一時の物
+            # 1 つ :meth:`Folder.create_unshared`） 普通のフォルダの時だけ中ごと消す
+            found = held.stat(name)
+            if not found.regular and not found.link:
+                held.remove_shelter(name)
 
 
 #: この起動で最後に控えへ付けた時刻 :func:`_next_stamp` が次の時刻をこれより後にする

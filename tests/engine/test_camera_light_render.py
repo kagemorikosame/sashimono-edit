@@ -157,6 +157,20 @@ def test_depth_blur_softens_far_planes(gl_context: OffscreenGLContext, red: Medi
     assert edge(20.0) > edge(0.0) + 6
 
 
+def test_a_strong_depth_blur_does_not_leave_a_sharp_picture(
+    gl_context: OffscreenGLContext, red: MediaItem
+) -> None:
+    # 等倍・深度ぼけ 100・焦点 1024（既定のカメラ）・板の奥行き 100（カメラから 100 手前の所）
+    # ぼけの半径は 3.66 × 100 × 924 / 100 で 3000 画素を超え、拾う半径（256）より大きい 重みに
+    # 使う半径を抑えないと、届く重みがわずかで元の画素が 99% 残り、板がくっきり出る（#653 の Codex）
+    near = _object(red, scale=15.0, pos_z=-924.0)
+    sharp = _render(gl_context, (red,), _camera(), near)
+    blurred = _render(gl_context, (red,), _camera(depth_blur=100.0), near)
+    # 板（画面で約 60 画素）は、ぼけなければ真ん中が赤い ぼければ 512 画素の円へ広がって薄い
+    assert _at(sharp, 160, 90)[0] > 200
+    assert _at(blurred, 160, 90)[0] < 128
+
+
 def test_depth_blur_reaches_translucent_planes(
     gl_context: OffscreenGLContext, red: MediaItem
 ) -> None:
