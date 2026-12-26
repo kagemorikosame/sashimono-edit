@@ -764,14 +764,18 @@ class TestRoundTrip:
             for name in zipped.namelist():
                 assert "範囲の外の秘密".encode() not in zipped.read(name), name
 
-    def test_two_spellings_of_one_outside_ai_model_keep_the_narrow_rule(
-        self, tmp_path: Path
+    @pytest.mark.parametrize("spelling", ["same", "other"])
+    def test_one_model_used_by_the_user_and_an_outside_ai_is_packed_for_each(
+        self, tmp_path: Path, spelling: str
     ) -> None:
-        """同じ OBJ を外の AI の物と本人の物が別の書き方で指す時、後の書き方で上書きすると外の AI
-        の物の範囲が外れ、使わせない場所の MTL まで収める（#654 の CodeRabbit）
+        """同じ OBJ を本人のクリップと外の AI のクリップの両方が使う時、由来ごとに描く時と同じ範囲で
+        収める 場所ごとに 1 つにまとめると、本人のクリップまで狭い範囲になって材質を失う 外の AI の
+        物を本人の範囲で収めると、使わせない場所の MTL が外の AI のクリップに渡る（#654 の
+        CodeRabbit の講評） 書き方の違う同じ場所（``//``）でも同じ
         """
         from sashimono.core.model_scope import ModelScope
         from sashimono.effects.sources import MODEL
+        from sashimono.engine.shapes3d import load_model
 
         shared = tmp_path / "共有"
         private = shared / "非公開"
@@ -789,19 +793,32 @@ class TestRoundTrip:
                 timeline_start=start, duration=30, source=GeneratedSource(MODEL.kind, params)
             )
 
-        other = f"{shared}//{obj.name}"
-        assert Path(other) == obj and other != str(obj)
-        project = _project([], [clip(str(obj), 0, outside=True), clip(other, 40, outside=False)])
+        own = str(obj) if spelling == "same" else f"{shared}//{obj.name}"
+        assert Path(own) == obj
+        project = _project([], [clip(str(obj), 0, outside=True), clip(own, 40, outside=False)])
         scope = ModelScope(
             folders=((str(shared), "効果音"), (str(private), "動画")), ai_categories=("効果音",)
         )
-        package = tmp_path / f"2 つの書き方{PACKAGE_SUFFIX}"
+        red = load_model(obj, False)
+        plain = load_model(obj, False, scope=scope)
+        assert red is not None and plain is not None
+        assert not np.array_equal(red.vertices, plain.vertices)
+        package = tmp_path / f"本人と外の AI{PACKAGE_SUFFIX}"
         result = write_package(
             project, package, PackOptions(), scratch=tmp_path / "scratch", scope=scope
         )
         assert "a.mtl" in result.withheld_model_files
-        with zipfile.ZipFile(package) as zipped:
-            assert not [name for name in zipped.namelist() if name.endswith(".mtl")]
+        opened = open_package(package, tmp_path / "開く")
+        clips = load_project(opened.project_path).timeline.tracks[0].clips
+        drawn = []
+        for found in clips:
+            assert found.source is not None
+            model = load_model(Path(str(found.source.params["file"])), False)
+            assert model is not None
+            drawn.append(model.vertices)
+        ai, mine = drawn
+        assert np.array_equal(mine, red.vertices), "本人のクリップが材質を失った"
+        assert np.array_equal(ai, plain.vertices), "外の AI のクリップに範囲の外の材質が渡った"
 
     def test_one_mtl_used_from_two_folders_keeps_each_picture(self, tmp_path: Path) -> None:
         """絵の名前は OBJ のフォルダから解くので、同じ MTL でも OBJ ごとに指す絵が違いうる MTL を

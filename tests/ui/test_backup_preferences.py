@@ -817,11 +817,12 @@ class TestTheBackups:
         assert not (shelf / temporary).exists()
         assert inherited_only(shelf / final)
 
-    def test_a_copy_that_cannot_take_the_shelf_access_is_removed_unplaced(
-        self, tmp_path: Path
-    ) -> None:
-        # 棚が中の物へ何も受け継がせないと、受け継ぎ直した物は誰も読めない その時は完成の名前へ
-        # 移さずに消す（#654 の CodeRabbit の講評） 移してから気付くと、戻せない控えが世代になる
+    def test_a_copy_on_a_shelf_that_lends_nothing_is_placed_readable(self, tmp_path: Path) -> None:
+        # 棚が中の物へ何も受け継がせないと、受け継ぎ直した物は誰も読めない 空の DACL のまま置くと
+        # 戻せない控えが世代になり、断ると前は置けた棚に置けない 前の作り方と同じ、作った人の
+        # 既定の許しを明示で付けて置く（#654 の CodeRabbit の講評）
+        import ctypes
+
         from sashimono.core.io import folder_pin
 
         if sys.platform != "win32":
@@ -834,9 +835,19 @@ class TestTheBackups:
             with held.create_unshared(temporary, temporary + ".private") as writer:
                 writer.write(b"data")
             found = held.stat(temporary)
-            with pytest.raises(OSError):
-                held.place_inherited(temporary, final, (found.device, found.inode))
-        assert sorted(path.name for path in shelf.iterdir()) == []
+            assert held.place_inherited(temporary, final, (found.device, found.inode))
+        assert sorted(path.name for path in shelf.iterdir()) == [final]
+        assert (shelf / final).read_bytes() == b"data"
+        # 許しの数が 0 でない（空の DACL ではない）事を、読めた事と別に確かめる
+        dacl, described = ctypes.c_void_p(), ctypes.c_void_p()
+        status = ctypes.windll.advapi32.GetNamedSecurityInfoW(
+            str(shelf / final), 1, 4, None, None, ctypes.byref(dacl), None, ctypes.byref(described)
+        )
+        assert status == 0 and dacl.value
+        try:
+            assert ctypes.c_ushort.from_address(dacl.value + 4).value > 0
+        finally:
+            ctypes.windll.kernel32.LocalFree(described)
 
     def test_a_new_backup_takes_the_shelf_acl_on_linux_and_macos(
         self, qt_application: QApplication, tmp_path: Path
@@ -891,6 +902,40 @@ class TestTheBackups:
             assert held.place_inherited(temporary, final, (found.device, found.inode), 0o640)
         assert lent(shelf / final)
         assert stat.S_IMODE((shelf / final).stat().st_mode) == 0o640
+
+    def test_a_backup_whose_owning_group_differs_from_the_shelf_is_not_like_new_on_linux(
+        self, tmp_path: Path
+    ) -> None:
+        # マスクがある ACL の持ち主のグループの許しは権限の数字に出ない 名前付きの項目だけを比べると
+        # 棚の既定の ACL がグループに読ませるのに、グループの読めない前の控えを使い回す（#654 の
+        # CodeRabbit）
+        import struct
+
+        from sashimono.core.io import folder_pin
+
+        if not sys.platform.startswith("linux"):
+            pytest.skip("Linux の POSIX ACL の話")
+        shelf = tmp_path / "棚"
+        shelf.mkdir()
+        lent = _lending_to_nobody(shelf)
+        temporary, final = ".控え.sme.copying", "控え.sme"
+        with folder_pin.folder_of(shelf, steady=True) as held:
+            with held.create_unshared(temporary, temporary + ".private") as writer:
+                writer.write(b"data")
+            found = held.stat(temporary)
+            assert held.place_inherited(temporary, final, (found.device, found.inode), 0o640)
+            assert lent(shelf / final)
+            with held.open_read(final) as reader:
+                assert held.access_like_new(reader)
+            # 持ち主のグループだけ読めなくする マスクと名前付きの項目と権限の数字は同じまま
+            value = bytearray(os.getxattr(shelf / final, "system.posix_acl_access"))
+            for index in range((len(value) - 4) // 8):
+                if struct.unpack_from("<H", value, 4 + 8 * index)[0] == 0x04:
+                    struct.pack_into("<H", value, 6 + 8 * index, 0)
+            os.setxattr(shelf / final, "system.posix_acl_access", bytes(value))
+            assert stat.S_IMODE((shelf / final).stat().st_mode) == 0o640
+            with held.open_read(final) as reader:
+                assert not held.access_like_new(reader)
 
     def test_the_copy_does_not_take_the_dacl_of_the_shelf_before_it_is_checked(
         self, qt_application: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

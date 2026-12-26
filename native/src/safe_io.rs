@@ -754,7 +754,7 @@ mod os {
         };
         #[allow(clippy::unnecessary_cast)] // mode_t の幅は OS ごとに違う
         let wanted = mode.unwrap_or((found.st_mode as u32) & 0o7777);
-        let applied = access.apply(opened.0).and_then(|()| {
+        let applied = access.apply(opened.0, wanted).and_then(|()| {
             // SAFETY: 自分で開いた記述子へ権限の数字を当てる
             check(unsafe { libc::fchmod(opened.0, wanted as libc::mode_t) }).map(drop)
         });
@@ -784,14 +784,18 @@ mod os {
 
     /// 開いたファイル `opened` の許しが、棚 `handle` に今新しく置くなら付く物と同じか
     ///
-    /// 名前付きの項目（Linux は名前付きの利用者とグループ macOS はすべての項目）だけを比べる
-    /// 持ち主・グループ・ほかの人の分は権限の数字と同じで、呼ぶ側が数字で比べる 棚に受け継がせる
-    /// 許しが無ければ、名前付きの項目を 1 つも持たない時だけ真
+    /// 名前付きの項目（Linux は名前付きの利用者とグループと、マスクがある時の持ち主のグループの
+    /// 効く許し macOS はすべての項目）を比べる 持ち主・マスク（無ければグループ）・ほかの人の分は
+    /// 権限の数字と同じで、呼ぶ側が数字で比べる 棚に受け継がせる許しが無ければ、名前付きの項目を
+    /// 1 つも持たない時だけ真
     pub fn access_like_new(handle: Handle, opened: i64) -> io::Result<bool> {
         let folder = descriptor(handle)?;
         let opened = descriptor(opened)?;
         let wanted = inherited_access(folder)?;
-        Ok(named_entries(opened)? == wanted.map(|access| access.named()).unwrap_or_default())
+        // 新しく置く物の権限の数字は、呼ぶ側が比べ終えた今の物の数字と同じ
+        #[allow(clippy::unnecessary_cast)] // mode_t の幅は OS ごとに違う
+        let mode = (status(opened)?.st_mode as u32) & 0o7777;
+        Ok(named_entries(opened)? == wanted.map(|access| access.named(mode)).unwrap_or_default())
     }
 
     /// 棚が中の物へ受け継がせる許し
@@ -818,27 +822,62 @@ mod os {
 
     #[cfg(target_os = "linux")]
     impl Inherited {
-        fn apply(&self, opened: libc::c_int) -> io::Result<()> {
+        /// 持ち主・マスク（無ければグループ）・ほかの人の分を権限の数字 `mode` にしてから 1 度で
+        /// 当てる 棚の既定の ACL のまま当ててから数字を付けると、その間は既定の ACL の広い許しで
+        /// 一時の物を読める（#654 の CodeRabbit）
+        fn apply(&self, opened: libc::c_int, mode: u32) -> io::Result<()> {
+            let mut value = self.0.clone();
+            let masked = entries(&value).iter().any(|(tag, _, _)| *tag == ACL_MASK);
+            for entry in value[ACL_HEAD..].as_chunks_mut::<ACL_ENTRY>().0 {
+                let tag = u16::from_le_bytes([entry[0], entry[1]]);
+                let class = match tag {
+                    ACL_USER_OBJ => Some(mode >> 6),
+                    ACL_MASK => Some(mode >> 3),
+                    ACL_GROUP_OBJ if !masked => Some(mode >> 3),
+                    ACL_OTHER => Some(mode),
+                    _ => None,
+                };
+                if let Some(class) = class {
+                    let allowed = u16::try_from(class & 0o7).unwrap_or(0);
+                    entry[2..4].copy_from_slice(&allowed.to_le_bytes());
+                }
+            }
             let name = c"system.posix_acl_access";
             // SAFETY: 自分で開いた記述子へ、組んだ大きさの値を書く
             check(unsafe {
-                libc::fsetxattr(
-                    opened,
-                    name.as_ptr(),
-                    self.0.as_ptr().cast(),
-                    self.0.len(),
-                    0,
-                )
+                libc::fsetxattr(opened, name.as_ptr(), value.as_ptr().cast(), value.len(), 0)
             })
             .map(drop)
         }
 
-        fn named(&self) -> Vec<(u16, u16, u32)> {
-            entries(&self.0)
-                .into_iter()
-                .filter(|(tag, _, _)| *tag == ACL_USER || *tag == ACL_GROUP)
-                .collect()
+        /// 権限の数字 `mode` で新しく置いた時に付く、比べる項目 マスクは数字のグループの分になる
+        fn named(&self, mode: u32) -> Vec<(u16, u16, u32)> {
+            compared(
+                entries(&self.0),
+                Some(u16::try_from((mode >> 3) & 0o7).unwrap_or(0)),
+            )
         }
+    }
+
+    /// 比べる項目 名前付きの利用者とグループ、マスクがある時は持ち主のグループの効く許し（グループ
+    /// の許しとマスクの重なり）も 持ち主・マスク（無ければグループ）・ほかの人の分は権限の数字と同じ
+    /// で、呼ぶ側が数字で比べる マスクがある時の持ち主のグループは数字に出ないので、ここで比べないと
+    /// 棚の既定の ACL のグループの分だけが違う前の控えを使い回す（#654 の CodeRabbit）
+    /// `mask` を渡すとマスクの許しをその値と見る（新しく置く物は権限の数字がマスクになるため）
+    #[cfg(target_os = "linux")]
+    fn compared(found: Vec<(u16, u16, u32)>, mask: Option<u16>) -> Vec<(u16, u16, u32)> {
+        let present = found
+            .iter()
+            .find(|(tag, _, _)| *tag == ACL_MASK)
+            .map(|(_, allowed, _)| mask.unwrap_or(*allowed));
+        found
+            .into_iter()
+            .filter_map(|(tag, allowed, id)| match (tag, present) {
+                (ACL_USER | ACL_GROUP, _) => Some((tag, allowed, id)),
+                (ACL_GROUP_OBJ, Some(limit)) => Some((tag, allowed & limit, 0)),
+                _ => None,
+            })
+            .collect()
     }
 
     #[cfg(target_os = "linux")]
@@ -939,12 +978,7 @@ mod os {
     fn named_entries(opened: libc::c_int) -> io::Result<Vec<(u16, u16, u32)>> {
         let value = attribute(c"", Some(opened), c"system.posix_acl_access")?;
         Ok(value
-            .map(|value| {
-                entries(&value)
-                    .into_iter()
-                    .filter(|(tag, _, _)| *tag == ACL_USER || *tag == ACL_GROUP)
-                    .collect()
-            })
+            .map(|value| compared(entries(&value), None))
             .unwrap_or_default())
     }
 
@@ -996,12 +1030,13 @@ mod os {
 
     #[cfg(target_os = "macos")]
     impl Inherited {
-        fn apply(&self, opened: libc::c_int) -> io::Result<()> {
+        /// macOS の ACL は権限の数字と別に効くので、数字は呼ぶ側が後で付ける
+        fn apply(&self, opened: libc::c_int, _mode: u32) -> io::Result<()> {
             // SAFETY: 自分で開いた記述子へ、組んだ ACL を当てる
             check(unsafe { acl::acl_set_fd_np(opened, self.0, acl::ACL_TYPE_EXTENDED) }).map(drop)
         }
 
-        fn named(&self) -> Vec<String> {
+        fn named(&self, _mode: u32) -> Vec<String> {
             text_of(self.0)
         }
     }
@@ -1121,11 +1156,11 @@ mod os {
 
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     impl Inherited {
-        fn apply(&self, _opened: libc::c_int) -> io::Result<()> {
+        fn apply(&self, _opened: libc::c_int, _mode: u32) -> io::Result<()> {
             Ok(())
         }
 
-        fn named(&self) -> Vec<u8> {
+        fn named(&self, _mode: u32) -> Vec<u8> {
             Vec::new()
         }
     }
@@ -1699,6 +1734,7 @@ mod os {
     const TOKEN_QUERY: u32 = 0x0008;
     const TOKEN_USER: i32 = 1;
     const TOKEN_OWNER: i32 = 4;
+    const TOKEN_DEFAULT_DACL: i32 = 6;
     const SE_DACL_PROTECTED: u16 = 0x1000;
     const SECURITY_DESCRIPTOR_REVISION: u32 = 1;
     const ERROR_INVALID_FUNCTION: u32 = 1;
@@ -2488,35 +2524,33 @@ mod os {
         if status != 0 {
             return Err(io::Error::from_raw_os_error(status as i32));
         }
-        let mut dacl: *mut c_void = std::ptr::null_mut();
-        let mut after: *mut c_void = std::ptr::null_mut();
-        // SAFETY: 上と同じ 返る記述子は LocalFree で放す
-        let status = unsafe {
-            GetSecurityInfo(
-                opened,
-                SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                &mut dacl,
-                std::ptr::null_mut(),
-                &mut after,
-            )
-        };
-        if status != 0 {
-            return Err(io::Error::from_raw_os_error(status as i32));
-        }
-        // ACL の許しの数は頭から 4 バイト目の 2 バイト
-        // SAFETY: dacl は after の中の ACL を指すか null
-        let count = if dacl.is_null() {
-            None
-        } else {
-            Some(unsafe { std::ptr::read_unaligned((dacl as *const u8).add(4) as *const u16) })
-        };
-        // SAFETY: GetSecurityInfo が返した記述子を 1 度だけ放す
-        unsafe { LocalFree(after) };
-        if count.is_some_and(|count| count > 0) {
+        if entries_of(opened)? > 0 {
             return Ok(());
+        }
+        // 棚が中の物へ何も受け継がせない 受け継ぐ形のままでは誰も読めない物になる 前の作り方
+        // （棚へじかに作った時）と同じ、作った人のトークンの既定の許し（普通は作った人と SYSTEM
+        // など）を明示で付けて置く 受け継げないからと断ると、前は置けた棚に置けず、既定の棚へ
+        // 移ってしまう（#654 の CodeRabbit の講評） 既定の許しも空なら空の DACL のまま置かない
+        if let Some(fallback) = token_default_dacl()? {
+            // SAFETY: 先頭は ACL への位置で、指す先は fallback の中にある
+            let dacl = unsafe { *(fallback.as_ptr() as *const *const c_void) };
+            if !dacl.is_null() {
+                // SAFETY: dacl は fallback が生きている間有効な ACL
+                let status = unsafe {
+                    SetSecurityInfo(
+                        opened,
+                        SE_FILE_OBJECT,
+                        DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION,
+                        std::ptr::null(),
+                        std::ptr::null(),
+                        dacl,
+                        std::ptr::null(),
+                    )
+                };
+                if status == 0 && entries_of(opened)? > 0 {
+                    return Ok(());
+                }
+            }
         }
         // SAFETY: before_dacl は呼ぶ側が生かしている元の記述子の中の ACL
         unsafe {
@@ -2531,6 +2565,84 @@ mod os {
             )
         };
         Err(io::Error::from_raw_os_error(ERROR_ACCESS_DENIED))
+    }
+
+    /// 開いた物の DACL の許しの数 DACL が無ければ 0
+    fn entries_of(opened: RawHandle) -> io::Result<u16> {
+        let mut dacl: *mut c_void = std::ptr::null_mut();
+        let mut found: *mut c_void = std::ptr::null_mut();
+        // SAFETY: opened は READ_CONTROL で開いたハンドル 返る記述子は LocalFree で放す
+        let status = unsafe {
+            GetSecurityInfo(
+                opened,
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut dacl,
+                std::ptr::null_mut(),
+                &mut found,
+            )
+        };
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        // ACL の許しの数は頭から 4 バイト目の 2 バイト
+        let count = if dacl.is_null() {
+            0
+        } else {
+            // SAFETY: dacl は found の中の ACL を指す
+            unsafe { std::ptr::read_unaligned((dacl as *const u8).add(4) as *const u16) }
+        };
+        // SAFETY: GetSecurityInfo が返した記述子を 1 度だけ放す
+        unsafe { LocalFree(found) };
+        Ok(count)
+    }
+
+    /// 今の利用者のトークンの既定の DACL（新しく作る物に、受け継ぐ許しが無い時に付く物）
+    /// 入れ物の頭は ACL への位置（TOKEN_DEFAULT_DACL） 無ければ `None`
+    fn token_default_dacl() -> io::Result<Option<Vec<u64>>> {
+        let mut token: RawHandle = 0;
+        // SAFETY: GetCurrentProcess は閉じなくてよい疑似ハンドル token は書ける場所
+        if unsafe { OpenProcessToken(GetCurrentProcess() as RawHandle, TOKEN_QUERY, &mut token) }
+            == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let mut needed = 0u32;
+        // SAFETY: 大きさだけを聞く（入れ物は渡さない）
+        unsafe {
+            GetTokenInformation(
+                token,
+                TOKEN_DEFAULT_DACL,
+                std::ptr::null_mut(),
+                0,
+                &mut needed,
+            )
+        };
+        let result = if needed == 0 {
+            Ok(None)
+        } else {
+            let mut buffer = vec![0u64; (needed as usize).div_ceil(8)];
+            // SAFETY: buffer は needed バイト以上の書ける場所
+            let read = unsafe {
+                GetTokenInformation(
+                    token,
+                    TOKEN_DEFAULT_DACL,
+                    buffer.as_mut_ptr() as *mut c_void,
+                    needed,
+                    &mut needed,
+                )
+            };
+            if read == 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(Some(buffer))
+            }
+        };
+        // SAFETY: token は上で開いたハンドル
+        unsafe { CloseHandle(token) };
+        result
     }
 
     fn delete(path: &Path) -> io::Result<()> {

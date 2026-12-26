@@ -795,7 +795,11 @@ class DepthScene:
             for _order, _depth, draw in sorted(items, key=lambda item: (-item[1], item[0])):
                 draw()
             if soft_depth:
-                self._render_soft_depth(programs, [draw for _order, _depth, draw in items])
+                # 色の 1 回目と同じレイヤーの順で描く 同じ奥行きでは後の物の印が残る（色と同じ）
+                # 並べずに描くと、同じ奥行きの撮った絵の板と普通の板で、色と印が別の板を表す
+                # （#654 の CodeRabbit）
+                ordered = sorted(items, key=lambda item: item[0])
+                self._render_soft_depth(programs, [draw for _order, _depth, draw in ordered])
         finally:
             # 色の書き先を 1 つに戻す ブルームの元を結んだままでも、次に使わない描画で書かない
             GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, self._framebuffer)
@@ -820,7 +824,8 @@ class DepthScene:
         GL.glDepthMask(GL.GL_TRUE)
         GL.glClearColor(0.0, 0.0, 0.0, 0.0)
         GL.glClear(GL.GL_DEPTH_BUFFER_BIT | GL.GL_COLOR_BUFFER_BIT)
-        GL.glDepthFunc(GL.GL_LESS)
+        # 色の 1 回目と同じく同じ奥行きでは後の物が勝つ
+        GL.glDepthFunc(GL.GL_LEQUAL)
         GL.glDisable(GL.GL_BLEND)
         try:
             for program in programs:

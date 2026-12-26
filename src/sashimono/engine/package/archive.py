@@ -52,6 +52,7 @@ from sashimono.engine.package.plan import (
     Usage,
     file_fields,
     folder_kinds,
+    map_model_files,
     map_paths,
     model_files_used,
     unknown_kinds,
@@ -68,6 +69,7 @@ from sashimono.engine.package.remux import (
 )
 from sashimono.engine.package.scrub import scrub_image, scrubbable
 from sashimono.engine.shapes3d import (
+    ModelFiles,
     model_files,
     rewritten_mtl,
     rewritten_obj,
@@ -367,11 +369,9 @@ def write_package(
         )
         entries.append(entry)
         file_names[value] = entry.name
+    models = model_files_used(project)
     parts = _model_parts(
-        entries,
-        model_files_used(project),
-        len(found.files) + 1,
-        scope if scope is not None else scope_now(),
+        entries, models, len(found.files) + 1, scope if scope is not None else scope_now()
     )
     for dropped in parts.dropped:
         entries.remove(dropped)
@@ -379,6 +379,12 @@ def write_package(
             if name == dropped.name:
                 del file_names[value]
     entries.extend(parts.added)
+    #: 外の AI のクリップの OBJ の欄の値 -> 外の AI の範囲で収めた物の名前 無ければ名前だけにする
+    outside_names = {
+        value: narrow_name
+        for value, origins in models.items()
+        if True in origins and (narrow_name := parts.outside.get(Path(value))) is not None
+    }
 
     total = sum(entry.weight for entry in entries) or 1
     _require_space(target.parent, total, "書き出し先")
@@ -390,6 +396,9 @@ def write_package(
         """設定が指すファイルの中の名前 入れなかった物は名前だけ"""
         # 見つからないファイルは場所を捨てて名前だけにする 元のフォルダ（ユーザー名が入る）を
         # 人へ渡すパッケージに残さないため 開いた先でも見つからないのは元の PC と同じ
+        if value.startswith(_OUTSIDE_MODEL):
+            value = value.removeprefix(_OUTSIDE_MODEL)
+            return outside_names.get(value, Path(value).name)
         return file_names.get(value, Path(value).name)
 
     metadata_kept: list[str] = []
@@ -447,8 +456,13 @@ def write_package(
                     for item in project.media
                 ),
             )
+            # 外の AI のクリップの OBJ の欄には印を付けてから付け替え、外の AI の範囲で収めた物を
+            # 指させる 欄の値だけで付け替えると、同じ OBJ を指す本人のクリップと同じ物を指す
+            marked = map_model_files(
+                named, lambda value, outside: _OUTSIDE_MODEL + value if outside else value
+            )
             packed = map_paths(
-                named,
+                marked,
                 lambda item: Path(names[item.id]) if item.id in names else _unused_place(item),
                 missing_name,
             )
@@ -627,20 +641,30 @@ def _put_entry(
         _put_stream(zipped, entry, reader, source.stat().st_size, cancelled)
 
 
+#: 付け替える間だけ外の AI のクリップの OBJ の欄の頭に付ける印 場所に 0 の文字は入らないので、
+#: 本当の値と重ならない
+_OUTSIDE_MODEL = "\x00outside-ai\x00"
+
+
 @dataclass(slots=True)
 class _ModelParts:
     """:func:`_model_parts` の結果"""
 
-    #: 足す MTL と絵
+    #: 足す MTL と絵（と、本人の物と中身が違う時の外の AI の物の OBJ）
     added: list[_Entry]
     #: 描く時に断るので収めなかった物（元の名前）
     withheld: list[str]
     #: 外の AI に使わせない場所の OBJ（パッケージから外す 欄は名前だけにする）
     dropped: list[_Entry]
+    #: 外の AI のクリップが指す OBJ の場所 -> 外の AI の範囲で収めた物の名前（収めなければ None）
+    outside: dict[Path, str | None]
 
 
 def _model_parts(
-    entries: list[_Entry], models: Mapping[str, bool], first: int, scope: ModelScope
+    entries: list[_Entry],
+    models: Mapping[str, frozenset[bool]],
+    first: int,
+    scope: ModelScope,
 ) -> _ModelParts:
     """モデルの OBJ が読む MTL と絵を、モデルの一部として収める物 OBJ の中の名前も書き換える
 
@@ -653,8 +677,12 @@ def _model_parts(
     中は番号の名前で平らに置くので、OBJ の ``mtllib`` と MTL の ``map_Kd`` を収めた名前へ
     書き換える 書き換えた中身は注釈と収めない場所を落とし、元の PC の場所（利用者の名前が入る）を
     残さない 中身はどれも確かめた記述子のまま読んだ物で、名前で開き直さない
+
+    同じ OBJ を本人のクリップと外の AI のクリップの両方が指す時は、由来ごとに別に収める 本人の
+    物は ``entries`` の物を、外の AI の物は狭い範囲で収めた物（中身が同じなら同じ物）を指す
+    1 つにまとめると、本人の物が狭い範囲で材質を失う（#654 の CodeRabbit の講評）
     """
-    result = _ModelParts([], [], [])
+    result = _ModelParts([], [], [], {})
     #: 絵の実体の場所 -> 収めた名前（同じ絵を使う OBJ が幾つあっても 1 度だけ入れる）
     pictures: dict[Path, str] = {}
     #: （MTL の実体の場所, 書き換えた中身） -> 収めた名前 絵の名前は OBJ のフォルダから解くので、
@@ -662,7 +690,7 @@ def _model_parts(
     #: 指す（#654 の CodeRabbit）
     libraries: dict[tuple[Path, bytes], str] = {}
 
-    def put(place: Path, data: bytes, *, rewritten: bool) -> str:
+    def put(place: Path, data: bytes, *, rewritten: bool) -> _Entry:
         entry = _Entry(
             name=_file_name(first + len(result.added), place),
             role="file",
@@ -674,41 +702,64 @@ def _model_parts(
             metadata_removed=rewritten,
         )
         result.added.append(entry)
-        return PurePosixPath(entry.name).name
+        return entry
+
+    def bundled(files: ModelFiles) -> bytes:
+        """MTL と絵を収め、収めた名前へ書き換えた OBJ の中身"""
+        result.withheld.extend(place.name for place in files.refused)
+        textures: dict[str, str] = {}
+        for name, place, data in files.textures:
+            if place not in pictures:
+                pictures[place] = PurePosixPath(put(place, data, rewritten=False).name).name
+            textures[name] = pictures[place]
+        names: dict[str, str] = {}
+        for name, place, data in files.libraries:
+            text = rewritten_mtl(data, textures)
+            if (place, text) not in libraries:
+                libraries[(place, text)] = PurePosixPath(put(place, text, rewritten=True).name).name
+            names[name] = libraries[(place, text)]
+        return rewritten_obj(files.data, names)
 
     # 欄の値から作った場所で比べる（書き方の違う同じ文字 区切りの向きなどでも外さない） 同じ場所に
-    # なる書き方が幾つかあれば、どれかが外の AI の物なら狭い側で収める 後の書き方で上書きすると、
-    # 外の AI の物の範囲が外れる（#654 の CodeRabbit）
-    outside: dict[Path, bool] = {}
-    for value, flag in models.items():
-        outside[Path(value)] = outside.get(Path(value), False) or flag
+    # なる書き方が幾つかあれば、由来を合わせる 後の書き方で上書きすると、片方の由来が消える
+    # （#654 の CodeRabbit）
+    origins: dict[Path, frozenset[bool]] = {}
+    for value, found in models.items():
+        origins[Path(value)] = origins.get(Path(value), frozenset()) | found
     for entry in entries:
-        if entry.role != "file" or entry.source not in outside:
+        if entry.role != "file" or entry.source not in origins:
             continue
-        chosen = scope if outside[entry.source] else None
-        files = model_files(entry.source, chosen)
+        own, outside = False in origins[entry.source], True in origins[entry.source]
+        # 本人の物があれば entries の物は本人の範囲（OBJ のフォルダの下）で、外の AI の物だけ
+        # なら狭い範囲で収める
+        files = model_files(entry.source, None if own else scope)
         if files is None:
             # 開いてよくない・確かめた後に差し替えられた・読めない・壊れた OBJ は収めない 普通の
             # ファイルの写しへ回すと、名前で開き直して確かめていない中身（範囲の外の物や、元の
             # 場所の入った注釈）を収める（#654 の CodeRabbit の講評）
             result.dropped.append(entry)
             result.withheld.append(entry.original)
+            if outside:
+                result.outside[entry.source] = None
             continue
-        result.withheld.extend(place.name for place in files.refused)
-        textures: dict[str, str] = {}
-        for name, place, data in files.textures:
-            if place not in pictures:
-                pictures[place] = put(place, data, rewritten=False)
-            textures[name] = pictures[place]
-        names: dict[str, str] = {}
-        for name, place, data in files.libraries:
-            text = rewritten_mtl(data, textures)
-            if (place, text) not in libraries:
-                libraries[(place, text)] = put(place, text, rewritten=True)
-            names[name] = libraries[(place, text)]
-        entry.data = rewritten_obj(files.data, names)
+        entry.data = bundled(files)
         entry.metadata_removed = True
         entry.weight = len(entry.data)
+        if not outside:
+            continue
+        if not own:
+            result.outside[entry.source] = entry.name
+            continue
+        narrow = model_files(entry.source, scope)
+        if narrow is None:
+            result.withheld.append(entry.original)
+            result.outside[entry.source] = None
+            continue
+        data = bundled(narrow)
+        # 中身が同じなら（範囲で外れる物が無ければ）本人の物と同じ物を指す
+        result.outside[entry.source] = (
+            entry.name if data == entry.data else put(entry.source, data, rewritten=True).name
+        )
     return result
 
 

@@ -576,3 +576,27 @@ def test_a_shot_behind_does_not_stop_the_blur_of_a_plane_in_front(
     alone = edge()
     assert alone > 6
     assert edge(_with(back, _effect("invert"))) >= alone * 0.7
+
+
+def test_a_shot_on_a_plane_at_the_same_depth_is_blurred_only_once(
+    gl_context: OffscreenGLContext, tmp_path: Path, red: MediaItem
+) -> None:
+    # 深度ぼけ用の印を色と違う順と比べ方で描くと、同じ奥行きの普通の板の上に後のレイヤーの撮った
+    # 絵の板を重ねた時、色は撮った絵の板なのに印は普通の板の物になり、撮った絵へぼけを掛け直す
+    # （#654 の CodeRabbit）
+    source = GeneratedSource(
+        kind=MODEL.kind, params={**MODEL.default_params(), "file": str(_obj(tmp_path))}
+    )
+    shot = _with(
+        _placed(Clip(timeline_start=0, duration=10, source=source), pos_z=600.0), _effect("invert")
+    )
+
+    def edge(*below: Clip) -> int:
+        seen = _render(gl_context, (red,), _camera(depth_blur=20.0), *below, shot)
+        # 反転した赤（水色）の緑だけを見る 下の赤い板は緑を持たない
+        row = seen[90, :, 1]
+        return int(((row > 20) & (row < 235)).sum())
+
+    alone = edge()
+    below = _object(red, scale=800.0, pos_z=600.0)
+    assert abs(edge(below) - alone) <= 4

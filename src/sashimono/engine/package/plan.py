@@ -55,6 +55,7 @@ __all__ = [
     "file_paths",
     "folder_kinds",
     "fonts_used",
+    "map_model_files",
     "map_paths",
     "media_spans",
     "model_files_used",
@@ -244,21 +245,62 @@ def file_paths(project: Project) -> tuple[str, ...]:
     return tuple(seen)
 
 
-def model_files_used(project: Project) -> dict[str, bool]:
-    """モデルファイルのクリップが指す OBJ（書いてあるままの文字） -> 外の AI が置いた物か
+def model_files_used(project: Project) -> dict[str, frozenset[bool]]:
+    """モデルファイルのクリップが指す OBJ（書いてあるままの文字） -> 指すクリップの由来の集まり
+    （外の AI が置いた物なら真 利用者本人の物なら偽）
 
     持ち出し用パッケージは、OBJ が読む MTL と絵もモデルの一部として収める（#654 の CodeRabbit の
-    講評） 欄からは OBJ しか見えないので、どの値がモデルかをここで拾う 同じ OBJ を外の AI の
-    印の付いた物と付いていない物の両方が指すなら、狭い側（外の AI の物）で収める
+    講評） 欄からは OBJ しか見えないので、どの値がモデルかをここで拾う 同じ OBJ を本人の物と
+    外の AI の物の両方が指す時は、由来ごとに描く時と同じ範囲で収める どちらか 1 つにまとめると、
+    本人の物が狭い範囲で材質を失うか、外の AI の物が広い範囲の材質を持ち出す（#654 の CodeRabbit
+    の講評）
     """
-    found: dict[str, bool] = {}
+    found: dict[str, frozenset[bool]] = {}
     for _timeline, _track, clip in _clips(project):
         source = clip.source
         if source is not None and source.kind == MODEL_KIND:
             value = source.params.get("file")
             if isinstance(value, str) and value:
-                found[value] = found.get(value, False) or source.params.get("outside_ai") is True
+                outside = source.params.get("outside_ai") is True
+                found[value] = found.get(value, frozenset()) | {outside}
     return found
+
+
+def map_model_files(project: Project, change: Callable[[str, bool], str]) -> Project:
+    """モデルファイルのクリップの OBJ の欄を ``change(値, 外の AI の物か)`` で付け替えた作品
+
+    同じ OBJ でも、パッケージでは由来（本人か外の AI か）ごとに別の収め物を指させる
+    :func:`map_paths` は欄の値しか渡さないので、由来はここで見る
+    """
+
+    def clip_of(clip: Clip) -> Clip:
+        source = clip.source
+        if source is None or source.kind != MODEL_KIND:
+            return clip
+        value = source.params.get("file")
+        if not isinstance(value, str) or not value:
+            return clip
+        changed = change(value, source.params.get("outside_ai") is True)
+        if changed == value:
+            return clip
+        return replace(clip, source=replace(source, params={**source.params, "file": changed}))
+
+    def timeline_of(timeline: Timeline) -> Timeline:
+        return replace(
+            timeline,
+            tracks=tuple(
+                replace(track, clips=tuple(clip_of(clip) for clip in track.clips))
+                for track in timeline.tracks
+            ),
+        )
+
+    return replace(
+        project,
+        timeline=timeline_of(project.timeline),
+        scenes=tuple(
+            replace(scene, timeline=timeline_of(scene.timeline)) for scene in project.scenes
+        ),
+    )
 
 
 def fonts_used(project: Project) -> tuple[str, ...]:
