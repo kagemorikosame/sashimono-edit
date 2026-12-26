@@ -271,6 +271,16 @@ mod os {
         Ok(Vec::new())
     }
 
+    /// 受け継ぎは [`access_like_new`] が見るので、ここでは偽
+    pub fn lends_files(_folder: &Path) -> io::Result<bool> {
+        Ok(false)
+    }
+
+    /// トークンの既定の DACL は Windows だけの物
+    pub fn default_access() -> io::Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+
     /// 開いたファイルが、権限の数字の外の許し（拡張の ACL）を持つか
     /// macOS は `acl_get_fd` が許しを 1 つでも返すか Linux は POSIX ACL（`system.posix_acl_access`）
     /// があるか 持たない所（ACL を受けないファイルシステム）は偽 それ以外の失敗は OSError
@@ -1735,6 +1745,8 @@ mod os {
     const TOKEN_USER: i32 = 1;
     const TOKEN_OWNER: i32 = 4;
     const TOKEN_DEFAULT_DACL: i32 = 6;
+    /// 項目の印 フォルダの中に作るファイルへ受け継がせる
+    const OBJECT_INHERIT_ACE: u8 = 0x01;
     const SE_DACL_PROTECTED: u16 = 0x1000;
     const SECURITY_DESCRIPTOR_REVISION: u32 = 1;
     const ERROR_INVALID_FUNCTION: u32 = 1;
@@ -1852,6 +1864,16 @@ mod os {
 
     #[link(name = "advapi32")]
     unsafe extern "system" {
+        fn GetNamedSecurityInfoW(
+            name: *const u16,
+            kind: i32,
+            information: u32,
+            owner: *mut *mut c_void,
+            group: *mut *mut c_void,
+            dacl: *mut *mut c_void,
+            sacl: *mut *mut c_void,
+            descriptor: *mut *mut c_void,
+        ) -> u32;
         fn GetSecurityInfo(
             handle: RawHandle,
             kind: i32,
@@ -2599,6 +2621,90 @@ mod os {
         Ok(count)
     }
 
+    /// フォルダ `folder` が中に作るファイルへ受け継がせる許し（OBJECT_INHERIT_ACE の付いた項目）を
+    /// 持つか 使い回す控えが、新しく置く物と同じ形（受け継いだ許しだけか、作った人の既定の許しか）
+    /// を決めるため 棚は押さえてあり改名できないので、名前で読んでも押さえた物 アクセス制御を
+    /// 持たない所（FAT など）は偽
+    pub fn lends_files(folder: &Path) -> io::Result<bool> {
+        let name = wide(folder.as_os_str());
+        let mut dacl: *mut c_void = std::ptr::null_mut();
+        let mut found: *mut c_void = std::ptr::null_mut();
+        // SAFETY: name は 0 で終わる UTF-16 返る記述子は LocalFree で放す
+        let status = unsafe {
+            GetNamedSecurityInfoW(
+                name.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut dacl,
+                std::ptr::null_mut(),
+                &mut found,
+            )
+        };
+        if status == ERROR_NOT_SUPPORTED || status == ERROR_INVALID_FUNCTION {
+            return Ok(false);
+        }
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        let lends = if dacl.is_null() {
+            false
+        } else {
+            // SAFETY: dacl は found の中の ACL 頭の 2 バイト目からが大きさ、4 バイト目からが数
+            let bytes = unsafe {
+                let size = std::ptr::read_unaligned((dacl as *const u8).add(2) as *const u16);
+                std::slice::from_raw_parts(dacl as *const u8, usize::from(size))
+            };
+            acl_entries(bytes)
+                .iter()
+                .any(|entry| entry[1] & OBJECT_INHERIT_ACE != 0)
+        };
+        // SAFETY: GetNamedSecurityInfoW が返した記述子を 1 度だけ放す
+        unsafe { LocalFree(found) };
+        Ok(lends)
+    }
+
+    /// 今の利用者のトークンの既定の DACL の中身（ACL のバイト列） 受け継がせる許しの無い棚に
+    /// 置く控えはこれを明示で持つ（[`inherit_from`]） 無ければ `None`
+    pub fn default_access() -> io::Result<Option<Vec<u8>>> {
+        let Some(buffer) = token_default_dacl()? else {
+            return Ok(None);
+        };
+        // SAFETY: 先頭は ACL への位置で、指す先は buffer の中にある
+        let dacl = unsafe { *(buffer.as_ptr() as *const *const u8) };
+        if dacl.is_null() {
+            return Ok(None);
+        }
+        // SAFETY: dacl は buffer が生きている間有効な ACL 頭の 2 バイト目からが大きさ
+        let bytes = unsafe {
+            let size = std::ptr::read_unaligned(dacl.add(2) as *const u16);
+            std::slice::from_raw_parts(dacl, usize::from(size)).to_vec()
+        };
+        Ok(Some(bytes))
+    }
+
+    /// ACL のバイト列 `acl` の項目（どれも頭から 種類・印・大きさ の並び） 形の崩れた所で止める
+    fn acl_entries(acl: &[u8]) -> Vec<&[u8]> {
+        let count = acl
+            .get(4..6)
+            .map_or(0, |raw| u16::from_le_bytes([raw[0], raw[1]]));
+        let mut entries = Vec::new();
+        let mut position = 8usize;
+        for _ in 0..count {
+            let Some(head) = acl.get(position..position + 4) else {
+                break;
+            };
+            let length = usize::from(u16::from_le_bytes([head[2], head[3]]));
+            let Some(entry) = acl.get(position..position + length).filter(|_| length >= 4) else {
+                break;
+            };
+            entries.push(entry);
+            position += length;
+        }
+        entries
+    }
+
     /// 今の利用者のトークンの既定の DACL（新しく作る物に、受け継ぐ許しが無い時に付く物）
     /// 入れ物の頭は ACL への位置（TOKEN_DEFAULT_DACL） 無ければ `None`
     fn token_default_dacl() -> io::Result<Option<Vec<u64>>> {
@@ -2968,6 +3074,22 @@ fn safe_io_current_owners(py: Python<'_>) -> PyResult<Vec<Vec<u8>>> {
         .map_err(|error| os_error(error, Path::new("<今の利用者>")))
 }
 
+/// フォルダが中に作るファイルへ受け継がせる許しを持つか Windows だけ ほかの OS は偽
+/// 使い回す控えの許しが、新しく置く物と同じ形かを決めるため
+#[pyfunction]
+fn safe_io_lends_files(py: Python<'_>, folder: PathBuf) -> PyResult<bool> {
+    py.detach(|| os::lends_files(&folder))
+        .map_err(|error| os_error(error, &folder))
+}
+
+/// 今の利用者のトークンの既定の DACL（ACL のバイト列） Windows だけ ほかの OS は None
+/// 受け継がせる許しの無い棚では、控えはこれを明示で持つ 使い回す控えと比べるため
+#[pyfunction]
+fn safe_io_default_access(py: Python<'_>) -> PyResult<Option<Vec<u8>>> {
+    py.detach(os::default_access)
+        .map_err(|error| os_error(error, Path::new("<今の利用者>")))
+}
+
 /// 開いたファイル（記述子）が、権限の数字の外の許し（macOS の拡張の ACL・Linux の POSIX ACL）を
 /// 持つか Windows は偽（許しは [`safe_io_read_access`] の DACL で比べる）
 /// 使い回す写しが、権限の数字では見えない許しで別の人に書かせていないかを見るため
@@ -3243,6 +3365,8 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(safe_io_set_stat, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_read_access, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_current_owners, module)?)?;
+    module.add_function(wrap_pyfunction!(safe_io_lends_files, module)?)?;
+    module.add_function(wrap_pyfunction!(safe_io_default_access, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_has_acl, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_access_like_new, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_create_private, module)?)?;

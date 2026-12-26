@@ -1023,7 +1023,7 @@ def _same_digest_as_newest(held: Folder, copied: CopiedOut) -> str | None:
                 return None
             if not _same_permissions(opened, copied, reader, opened, reader):
                 return None
-            if not held.access_like_new(reader):
+            if not _access_like_new(held, reader):
                 return None
             return newest if _digest_from(reader) == copied.digest else None
     except OSError:
@@ -1192,7 +1192,7 @@ def _same_as_newest(held: Folder, origin: Path, copied: CopiedOut | None = None)
                 return None
             # 棚の受け継がせる許しも新しく置くなら付く物と同じか 前の作り方の控え（許しを受け
             # 継がない物）を使い回すと、戻す人が読めないまま残る（#654 の CodeRabbit の講評）
-            if not held.access_like_new(reader):
+            if not _access_like_new(held, reader):
                 return None
             same = _digest_from(reader) == _digest_from(source)
         return newest if same else None
@@ -1224,13 +1224,10 @@ def _same_permissions(
 
 
 def _placed_like_new(held: BinaryIO) -> bool:
-    """Windows で、開いた控え ``held`` のアクセス制御が、新しく置く控えと同じ形か
+    """Windows で、開いた控え ``held`` の持ち主が、新しく置く控えと同じ（今の利用者）か
 
-    新しい控えは、照らし終えるまで今の利用者だけの DACL で作り、置いた後に棚の許しを受け継ぎ直す
-    （:func:`_place_exclusive`） 置いた控えは、持ち主が今の利用者で、受け継いだ許しだけを持つ
-    （:func:`~sashimono.core.io.atomic._inherited_only`） 前の作り方の控え（保護された今の利用者
-    だけの DACL・明示の許しを足した物）や、持ち主が別の人の控えを同じ中身だからと使い回すと、
-    戻す人が読めない控えや、元を読めない人が読める控えが残り続ける（#654 の CodeRabbit）
+    持ち主が別の人の控えを同じ中身だからと使い回すと、戻す人が読めない控えが残り続ける DACL の
+    形は棚の受け継がせ方で決まるので、棚と合わせて :func:`_access_like_new` で見る
     アクセス制御を持たない所（FAT など）は、新しく作っても持たないので使い回してよい
     """
     try:
@@ -1240,7 +1237,96 @@ def _placed_like_new(held: BinaryIO) -> bool:
         return False
     if access is None:
         return True
-    return _inherited_only(access) and _owner_of(access) in owners
+    return _owner_of(access) in owners
+
+
+def _access_like_new(held: Folder, reader: BinaryIO) -> bool:
+    """押さえた棚 ``held`` の控え ``reader`` の許しが、棚に今新しく置くなら付く物と同じか
+
+    Windows の新しい控えは、照らし終えるまで今の利用者だけの DACL で作り、置いた後に棚の許しを
+    受け継ぎ直す（:func:`_place_exclusive`） 棚が中のファイルへ受け継がせる許しを持てば、置いた
+    控えは受け継いだ許しだけを持つ（:func:`~sashimono.core.io.atomic._inherited_only`） 持たなければ
+    作った人のトークンの既定の DACL を明示で持つ どちらも、今の棚ならそう置く形の物だけ使い回す
+    前の作り方の控え（保護された今の利用者だけの DACL）や明示の許しを足した控えを使い回すと、戻す
+    人が読めない控えや、元を読めない人が読める控えが残り続ける 既定の DACL で置いた控えまで断ると、
+    受け継がせる許しの無い棚で、同じ中身の保存をやり直すたびに控えが増える（#654 の CodeRabbit）
+    ほかの OS は名前付きの許しを比べる（:meth:`Folder.access_like_new`）
+    """
+    if sys.platform != "win32":
+        return held.access_like_new(reader)
+    try:
+        access = native.safe_io_read_access(reader.fileno())
+        if access is None:
+            return True
+        if native.safe_io_lends_files(str(held.path)):
+            return _inherited_only(access)
+        default = native.safe_io_default_access()
+    except OSError:
+        return False
+    if default is None:
+        return False
+    found = _raw_entries(access)
+    wanted = _acl_items(default, 0)
+    if found is None or wanted is None:
+        return False
+    return [_file_rights(item) for item in found] == [_file_rights(item) for item in wanted]
+
+
+#: 汎用の権利（GENERIC_READ・WRITE・EXECUTE・ALL）と、ファイルに当てた時に替わる権利
+#: トークンの既定の DACL は汎用の権利で書かれ、ファイルに付くとファイルの権利に替わるので、
+#: 替えてから比べないと既定の DACL で置いた控えと合わない
+_GENERIC_RIGHTS = (
+    (0x80000000, 0x00120089),
+    (0x40000000, 0x00120116),
+    (0x20000000, 0x001200A0),
+    (0x10000000, 0x001F01FF),
+)
+
+
+def _file_rights(item: bytes) -> bytes:
+    """許しの項目 ``item`` の汎用の権利をファイルの権利に替えた物（許しの種類が持つ権利の欄は
+    頭の 4 バイトの後の 4 バイト）
+    """
+    if len(item) < 8:
+        return item
+    rights = int.from_bytes(item[4:8], "little")
+    for generic, specific in _GENERIC_RIGHTS:
+        if rights & generic:
+            rights = (rights & ~generic) | specific
+    return item[:4] + rights.to_bytes(4, "little") + item[8:]
+
+
+def _raw_entries(descriptor: bytes) -> list[bytes] | None:
+    """自己相対のセキュリティ記述子（Windows）の DACL の項目を、印も含めてそのまま並べる
+
+    受け継がない印（``SE_DACL_PROTECTED``）の付いた物と、DACL の無い物は ``None`` 既定の DACL で
+    置いた控えは受け継ぐ側の形（保護しない）で置く（:func:`~sashimono.native.safe_io_place_inherited`）
+    """
+    if len(descriptor) < 20:
+        return None
+    control = int.from_bytes(descriptor[2:4], "little")
+    offset = int.from_bytes(descriptor[16:20], "little")
+    if not control & 0x4 or control & 0x1000 or offset == 0:
+        return None
+    return _acl_items(descriptor, offset)
+
+
+def _acl_items(data: bytes, offset: int) -> list[bytes] | None:
+    """``data`` の ``offset`` から始まる ACL の項目 形が崩れていれば ``None``"""
+    if offset + 8 > len(data):
+        return None
+    count = int.from_bytes(data[offset + 4 : offset + 6], "little")
+    position = offset + 8
+    items: list[bytes] = []
+    for _ in range(count):
+        if position + 4 > len(data):
+            return None
+        length = int.from_bytes(data[position + 2 : position + 4], "little")
+        if length < 4 or position + length > len(data):
+            return None
+        items.append(data[position : position + length])
+        position += length
+    return items
 
 
 def _is_reparse_point(found: os.stat_result) -> bool:

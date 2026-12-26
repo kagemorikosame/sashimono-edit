@@ -820,6 +820,92 @@ class TestRoundTrip:
         assert np.array_equal(mine, red.vertices), "本人のクリップが材質を失った"
         assert np.array_equal(ai, plain.vertices), "外の AI のクリップに範囲の外の材質が渡った"
 
+    def test_two_models_whose_names_differ_only_in_case_keep_their_own_origin(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """大文字と小文字を区別するフォルダでは、大文字と小文字だけが違う 2 つの OBJ は別の物
+        Windows の ``Path`` はそれを同じと見るので、由来を ``Path`` でまとめると、外の AI の物まで
+        本人の広い範囲で読み、範囲の外の MTL を収める（#654 の CodeRabbit の講評） 大文字と小文字を
+        区別するフォルダをどの OS でも作れるとは限らないので、2 つの値を別の実体へ差し替えて作る
+        """
+        from sashimono.core.model_scope import ModelScope
+        from sashimono.effects.sources import MODEL
+        from sashimono.engine import shapes3d
+        from sashimono.engine.package import archive
+
+        def model(folder: Path) -> Path:
+            private = folder / "非公開"
+            private.mkdir(parents=True)
+            (private / "a.mtl").write_text("newmtl red\nKd 1 0 0\n# 範囲の外\n", encoding="utf-8")
+            obj = folder / "形.obj"
+            obj.write_text(
+                "mtllib 非公開/a.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl red\nf 1 2 3\n",
+                encoding="utf-8",
+            )
+            return obj
+
+        mine = model(tmp_path / "本人")
+        theirs = model(tmp_path / "共有")
+        # 欄の値は同じフォルダの大文字と小文字だけが違う 2 つ（どちらもファイルとして在る）
+        named = tmp_path / "欄"
+        named.mkdir()
+        lower, upper = named / "m.obj", named / "M.OBJ"
+        for path in (lower, upper):
+            path.write_text("v 0 0 0\n", encoding="utf-8")
+        real = {str(lower): mine, str(upper): theirs}
+        original = shapes3d.model_files
+
+        def swapped(path: Path, scope: ModelScope | None = None) -> shapes3d.ModelFiles | None:
+            return original(real.get(str(path), path), scope)
+
+        monkeypatch.setattr(archive, "model_files", swapped)
+
+        def clip(value: Path, start: int, *, outside: bool) -> Clip:
+            params = {**MODEL.default_params(), "file": str(value), "outside_ai": outside}
+            return Clip(
+                timeline_start=start, duration=30, source=GeneratedSource(MODEL.kind, params)
+            )
+
+        project = _project([], [clip(lower, 0, outside=False), clip(upper, 40, outside=True)])
+        shared = theirs.parent
+        scope = ModelScope(
+            folders=((str(shared), "効果音"), (str(shared / "非公開"), "動画")),
+            ai_categories=("効果音",),
+        )
+        package = tmp_path / f"大文字と小文字{PACKAGE_SUFFIX}"
+        write_package(project, package, PackOptions(), scratch=tmp_path / "scratch", scope=scope)
+        with zipfile.ZipFile(package) as zipped:
+            libraries = [name for name in zipped.namelist() if name.endswith(".mtl")]
+        # 本人の物の MTL だけ（外の AI の物の範囲の外の MTL は入らない）
+        assert len(libraries) == 1
+
+    def test_a_stopped_package_does_not_read_the_model_parts(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """モデルの MTL と絵は容量と取り消しを確かめてから読む 先に読むと、止めた書き出しでも依存を
+        読み終えるまで待たせ、読んだ中身を持ち続ける（#654 の CodeRabbit の講評）
+        """
+        from sashimono.effects.sources import MODEL
+        from sashimono.engine.package import archive
+
+        obj = tmp_path / "形.obj"
+        obj.write_text("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", encoding="utf-8")
+        read: list[Path] = []
+        monkeypatch.setattr(archive, "model_files", lambda path, scope=None: read.append(path))
+        params = {**MODEL.default_params(), "file": str(obj)}
+        project = _project(
+            [], [Clip(timeline_start=0, duration=30, source=GeneratedSource(MODEL.kind, params))]
+        )
+        with pytest.raises(Cancelled):
+            write_package(
+                project,
+                tmp_path / f"止める{PACKAGE_SUFFIX}",
+                PackOptions(),
+                scratch=tmp_path / "scratch",
+                cancelled=lambda: True,
+            )
+        assert read == []
+
     def test_one_mtl_used_from_two_folders_keeps_each_picture(self, tmp_path: Path) -> None:
         """絵の名前は OBJ のフォルダから解くので、同じ MTL でも OBJ ごとに指す絵が違いうる MTL を
         場所だけで 1 度にまとめると、後の OBJ が前の OBJ の絵を指す（#654 の CodeRabbit）

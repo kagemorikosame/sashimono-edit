@@ -247,3 +247,72 @@ def test_a_packaged_model_rewrites_only_the_files_it_keeps() -> None:
     assert shapes3d.rewritten_mtl(mtl, {"tex/a.png": "0003.png"}) == (
         b"newmtl a\nKd 1 0 0\nmap_Kd 0003.png\n"
     )
+
+
+class TestTheLimitsOfTheParts:
+    """OBJ が読む MTL と絵の数と量の上限（#654 の CodeRabbit の講評）
+
+    外の AI が置く時は画面の筋で依存を確かめ、パッケージは読んだ中身を持つので、範囲の中の物でも
+    数と量に限りが無いと画面を長く止め、メモリを使う 越えた残りは読まずに断った物として出す
+    """
+
+    def _model(self, folder: Path, libraries: int, pictures: int) -> Path:
+        folder.mkdir(parents=True, exist_ok=True)
+        names = []
+        for number in range(libraries):
+            text = "".join(
+                f"newmtl m{number}_{index}\nKd 1 0 0\nmap_Kd p{number}_{index}.png\n"
+                for index in range(pictures)
+            )
+            (folder / f"{number}.mtl").write_text(text, encoding="utf-8")
+            for index in range(pictures):
+                (folder / f"p{number}_{index}.png").write_bytes(b"x" * 64)
+            names.append(f"mtllib {number}.mtl\n")
+        obj = folder / "形.obj"
+        obj.write_text("".join(names) + "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", encoding="utf-8")
+        return obj
+
+    def test_mtl_files_past_the_count_are_not_opened(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 数の上限が無いと、外の AI が MTL を幾つも書いた OBJ を置くたびに画面の筋で全部開く
+        obj = self._model(tmp_path / "モデル", 3, 0)
+        monkeypatch.setattr(shapes3d, "MAX_MODEL_LIBRARIES", 2)
+        opened: list[str] = []
+        original = shapes3d._open_checked
+
+        def watched(path: Path, *args: object, **kwargs: object) -> object:
+            opened.append(path.name)
+            return original(path, *args, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(shapes3d, "_open_checked", watched)
+        scope = ModelScope(folders=((str(tmp_path), "効果音"),), ai_categories=("効果音",))
+        refused = shapes3d.model_dependencies(obj, scope)
+        assert [path.name for path in refused] == ["2.mtl"]
+        assert "2.mtl" not in opened
+
+    def test_mtl_files_past_the_total_size_are_not_opened(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 量の上限が無いと、大きな MTL を幾つも読んで中身を持ち続ける
+        obj = self._model(tmp_path / "モデル", 3, 1)
+        size = (tmp_path / "モデル" / "0.mtl").stat().st_size
+        monkeypatch.setattr(shapes3d, "MAX_MODEL_LIBRARY_BYTES", size)
+        files = shapes3d.model_files(obj)
+        assert files is not None
+        assert [name for name, _place, _data in files.libraries] == ["0.mtl"]
+        assert sorted(path.name for path in files.refused) == ["1.mtl", "2.mtl"]
+        assert [name for name, _place, _data in files.textures] == ["p0_0.png"]
+
+    def test_pictures_past_the_count_and_size_are_not_read(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 上限が無いと、パッケージが絵を全部読み、書き終えるまでメモリに持つ
+        obj = self._model(tmp_path / "モデル", 1, 4)
+        monkeypatch.setattr(shapes3d, "MAX_MODEL_TEXTURES", 3)
+        monkeypatch.setattr(shapes3d, "MAX_MODEL_TEXTURE_BYTES", 128)
+        files = shapes3d.model_files(obj)
+        assert files is not None
+        # 数で 1 枚 量（64 バイトずつ 2 枚で上限）で 1 枚 断る
+        assert [name for name, _place, _data in files.textures] == ["p0_0.png", "p0_1.png"]
+        assert sorted(path.name for path in files.refused) == ["p0_2.png", "p0_3.png"]

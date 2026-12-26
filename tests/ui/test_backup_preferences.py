@@ -849,6 +849,23 @@ class TestTheBackups:
         finally:
             ctypes.windll.kernel32.LocalFree(described)
 
+    def test_the_same_backup_is_reused_on_a_shelf_that_lends_nothing(self, tmp_path: Path) -> None:
+        # 受け継がせる許しの無い棚では、控えは作った人の既定の DACL を明示で持つ 使い回す側が
+        # 受け継いだ許しだけの物しか認めないと、本体の保存が断られて同じ中身でやり直すたびに控えが
+        # 増え、棚の容量を食う（#654 の CodeRabbit）
+        if sys.platform != "win32":
+            pytest.skip("Windows の DACL の話")
+        root = tmp_path / "退避" / STATE_SUBFOLDER
+        target = tmp_path / "本編.sme"
+        target.write_text("1 回目", encoding="utf-8")
+        shelf = backup_folder(target, root)
+        shelf.mkdir(parents=True)
+        _inherit_nothing(shelf)
+        first = recovery_module.backup_before_save(target, root, reuse=True)
+        again = recovery_module.backup_before_save(target, root, reuse=True)
+        assert first is not None and again == first
+        assert [found.name for found in shelf.iterdir()] == [first.name]
+
     def test_a_new_backup_takes_the_shelf_acl_on_linux_and_macos(
         self, qt_application: QApplication, tmp_path: Path
     ) -> None:

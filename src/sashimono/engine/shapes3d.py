@@ -72,6 +72,19 @@ MODEL_GRAY = (127.0 / 255.0, 127.0 / 255.0, 127.0 / 255.0, 1.0)
 #: そのまま読むので、誤って巨大なファイルを選んでもメモリを使い切らない
 MAX_MODEL_BYTES = 256 * 1024 * 1024
 
+#: 1 つの OBJ が読む MTL の数と、その中身の合わせた大きさの上限 越えた残りは読まずに断った物
+#: として記録へ出す（描く時は材質が灰色） 外の AI が置く時は編集を決める前に画面の筋で依存を
+#: 確かめるので、範囲の中の物でも数に限りが無いと編集画面を長く止める（#654 の CodeRabbit の
+#: 講評） 普通の OBJ の MTL は 1〜数個なので 64 個は十分に多く、合わせた大きさは 1 つの上限と同じ
+MAX_MODEL_LIBRARIES = 64
+MAX_MODEL_LIBRARY_BYTES = MAX_MODEL_BYTES
+#: 1 つのモデルが使う材質の絵の数と、持ち出し用パッケージに収める時に読む絵の合わせた大きさの
+#: 上限 越えた残りは開かずに断った物として記録へ出す（描く時は白） 絵は描く時に 1 枚ずつ読むが、
+#: 置く時の確かめは 1 枚ずつ開き、パッケージは読んだ中身を書き終えるまで持つ 材質ごとに 1 枚なら
+#: 256 枚は十分に多く、合わせて 512 MiB あれば 4K の絵を数十枚収められる
+MAX_MODEL_TEXTURES = 256
+MAX_MODEL_TEXTURE_BYTES = 512 * 1024 * 1024
+
 #: 覚えておくモデルの数 同じファイルをコマごとに読み直さない
 _MODEL_CACHE = 8
 
@@ -395,8 +408,15 @@ def _walk(path: Path, scope: ModelScope | None) -> _Walked | None:
             refused.append(folder / name)
         return found
 
-    for library in parsed.libraries:
+    read = 0
+    for index, library in enumerate(parsed.libraries):
+        if index >= MAX_MODEL_LIBRARIES or read >= MAX_MODEL_LIBRARY_BYTES:
+            # 上限を越えた残りは開かない 断った物として出し、後から置かれた物とも見ない
+            refused.append(folder / library)
+            libraries.append((library, None, None))
+            continue
         found = checked(library, "library", read=True)
+        read += len(found.data or b"")
         libraries.append((library, found.place, found.data))
         if found.data is None:
             if not found.refused:
@@ -407,6 +427,10 @@ def _walk(path: Path, scope: ModelScope | None) -> _Walked | None:
             materials.setdefault(name, (color, texture))
     for _color_value, texture in materials.values():
         if texture and texture not in textures:
+            if len(textures) >= MAX_MODEL_TEXTURES:
+                refused.append(folder / texture)
+                textures[texture] = None
+                continue
             found = checked(texture, "texture", read=False)
             # 今は無い絵も書かれた場所を残す 残さないと、後から絵を置いても描き直しで白のまま
             # 読む時は :func:`read_model_texture` がその都度確かめる（#654 の CodeRabbit）
@@ -474,10 +498,16 @@ def model_files(path: Path, scope: ModelScope | None = None) -> ModelFiles | Non
     folder = walked.obj.parent
     refused = list(walked.refused)
     textures: list[tuple[str, Path, bytes]] = []
+    read = 0
     for name, place in walked.textures.items():
         if place is None:
             continue
+        if read >= MAX_MODEL_TEXTURE_BYTES:
+            # 読んだ絵の合わせた大きさが上限に達した 残りは読まずに収めない物として出す
+            refused.append(place)
+            continue
         found = _open_checked(place, "texture", folder=folder, scope=scope)
+        read += len(found.data or b"")
         if found.refused:
             refused.append(place)
         elif found.place is not None and found.data is not None:

@@ -42,12 +42,14 @@ __all__ = [
     "safe_io_create",
     "safe_io_create_private",
     "safe_io_current_owners",
+    "safe_io_default_access",
     "safe_io_delete_if_unheld",
     "safe_io_folder_identity",
     "safe_io_folder_is",
     "safe_io_folder_real_path",
     "safe_io_has_acl",
     "safe_io_hold_problem",
+    "safe_io_lends_files",
     "safe_io_list",
     "safe_io_lock_abandon",
     "safe_io_lock_create",
@@ -364,6 +366,20 @@ def safe_io_has_acl(descriptor: int) -> bool:
     with _loading():
         import sashimono.native._ext as _ext
     return _ext.safe_io_has_acl(descriptor)
+
+
+def safe_io_lends_files(folder: str) -> bool:
+    """フォルダが中に作るファイルへ受け継がせる許しを持つか（Windows だけ ほかの OS は偽）"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    return _ext.safe_io_lends_files(folder)
+
+
+def safe_io_default_access() -> bytes | None:
+    """今の利用者のトークンの既定の DACL（ACL のバイト列 Windows だけ ほかの OS は None）"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    return _ext.safe_io_default_access()
 
 
 def safe_io_current_owners() -> list[bytes]:

@@ -25,7 +25,7 @@ import re
 import shutil
 import uuid
 import zipfile
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from pathlib import Path, PurePosixPath
@@ -354,6 +354,8 @@ def write_package(
         entries.append(entry)
 
     file_names: dict[str, str] = {}
+    #: 欄の値 -> 入れる物（モデルの OBJ を値のままの文字で由来と結ぶため）
+    file_entries: dict[str, _Entry] = {}
     missing_files: list[str] = []
     for number, value in enumerate(found.files, start=1):
         source = Path(value)
@@ -369,28 +371,45 @@ def write_package(
         )
         entries.append(entry)
         file_names[value] = entry.name
+        file_entries[value] = entry
+    # モデルの MTL と絵は、容量と取り消しを確かめてから読む 先に読むと、書けない書き出し先や
+    # 止めた書き出しでも、依存を読み終えるまで待たせ、読んだ中身を持ち続ける（#654 の CodeRabbit の
+    # 講評）
+    total = sum(entry.weight for entry in entries) or 1
+    _require_space(target.parent, total, "書き出し先")
+    largest = max((entry.weight for entry in entries if entry.spans is not None), default=0)
+    if largest:
+        _require_space(scratch, largest, "作業用のフォルダ（アプリのキャッシュ）")
+    if cancelled():
+        raise Cancelled
     models = model_files_used(project)
     parts = _model_parts(
-        entries, models, len(found.files) + 1, scope if scope is not None else scope_now()
+        [
+            (file_entries[value], origins)
+            for value, origins in models.items()
+            if value in file_entries
+        ],
+        len(found.files) + 1,
+        scope if scope is not None else scope_now(),
+        cancelled,
     )
+    #: 外の AI のクリップの OBJ の欄の値 -> 外の AI の範囲で収めた物の名前 無ければ名前だけにする
+    outside_names = {
+        value: narrow_name
+        for value, origins in models.items()
+        if True in origins
+        and value in file_entries
+        and (narrow_name := parts.outside.get(file_entries[value].name)) is not None
+    }
     for dropped in parts.dropped:
         entries.remove(dropped)
         for value, name in list(file_names.items()):
             if name == dropped.name:
                 del file_names[value]
     entries.extend(parts.added)
-    #: 外の AI のクリップの OBJ の欄の値 -> 外の AI の範囲で収めた物の名前 無ければ名前だけにする
-    outside_names = {
-        value: narrow_name
-        for value, origins in models.items()
-        if True in origins and (narrow_name := parts.outside.get(Path(value))) is not None
-    }
-
+    # 書き換えた OBJ と足した MTL と絵の分で、もう 1 度確かめる
     total = sum(entry.weight for entry in entries) or 1
     _require_space(target.parent, total, "書き出し先")
-    largest = max((entry.weight for entry in entries if entry.spans is not None), default=0)
-    if largest:
-        _require_space(scratch, largest, "作業用のフォルダ（アプリのキャッシュ）")
 
     def missing_name(value: str) -> str:
         """設定が指すファイルの中の名前 入れなかった物は名前だけ"""
@@ -656,15 +675,16 @@ class _ModelParts:
     withheld: list[str]
     #: 外の AI に使わせない場所の OBJ（パッケージから外す 欄は名前だけにする）
     dropped: list[_Entry]
-    #: 外の AI のクリップが指す OBJ の場所 -> 外の AI の範囲で収めた物の名前（収めなければ None）
-    outside: dict[Path, str | None]
+    #: 外の AI のクリップが指す OBJ の入れる物の名前 -> 外の AI の範囲で収めた物の名前（収めなければ
+    #: None）
+    outside: dict[str, str | None]
 
 
 def _model_parts(
-    entries: list[_Entry],
-    models: Mapping[str, frozenset[bool]],
+    models: list[tuple[_Entry, frozenset[bool]]],
     first: int,
     scope: ModelScope,
+    cancelled: Callable[[], bool],
 ) -> _ModelParts:
     """モデルの OBJ が読む MTL と絵を、モデルの一部として収める物 OBJ の中の名前も書き換える
 
@@ -678,17 +698,22 @@ def _model_parts(
     書き換える 書き換えた中身は注釈と収めない場所を落とし、元の PC の場所（利用者の名前が入る）を
     残さない 中身はどれも確かめた記述子のまま読んだ物で、名前で開き直さない
 
-    同じ OBJ を本人のクリップと外の AI のクリップの両方が指す時は、由来ごとに別に収める 本人の
-    物は ``entries`` の物を、外の AI の物は狭い範囲で収めた物（中身が同じなら同じ物）を指す
-    1 つにまとめると、本人の物が狭い範囲で材質を失う（#654 の CodeRabbit の講評）
+    ``models`` は OBJ の欄の値ごとの入れる物と、その値を指すクリップの由来の集まり 同じ値を本人の
+    クリップと外の AI のクリップの両方が指す時は、由来ごとに別に収める 本人の物は入れる物を、外の
+    AI の物は狭い範囲で読み直して収めた物（中身が同じなら同じ物）を指す 1 つにまとめると、本人の物
+    が狭い範囲で材質を失う（#654 の CodeRabbit の講評） 由来は値の文字のまま結び、``Path`` で
+    比べない Windows の ``Path`` は大文字と小文字を区別しないので、大文字と小文字を区別するフォルダ
+    で別の物を指す 2 つの値の由来がまとまり、外の AI の物まで広い範囲で読む（#654 の CodeRabbit の
+    講評） 収めた MTL と絵も実体の場所の文字と中身で使い回し、狭い範囲で読んだ物と中身の違う物を
+    外の AI の物に指させない 1 つ読むたびに ``cancelled`` を見る
     """
     result = _ModelParts([], [], [], {})
-    #: 絵の実体の場所 -> 収めた名前（同じ絵を使う OBJ が幾つあっても 1 度だけ入れる）
-    pictures: dict[Path, str] = {}
+    #: （絵の実体の場所, 中身） -> 収めた名前（同じ絵を使う OBJ が幾つあっても 1 度だけ入れる）
+    pictures: dict[tuple[str, bytes], str] = {}
     #: （MTL の実体の場所, 書き換えた中身） -> 収めた名前 絵の名前は OBJ のフォルダから解くので、
     #: 同じ MTL でも OBJ ごとに指す絵が違いうる 場所だけで使い回すと、後の OBJ が前の OBJ の絵を
     #: 指す（#654 の CodeRabbit）
-    libraries: dict[tuple[Path, bytes], str] = {}
+    libraries: dict[tuple[str, bytes], str] = {}
 
     def put(place: Path, data: bytes, *, rewritten: bool) -> _Entry:
         entry = _Entry(
@@ -709,27 +734,23 @@ def _model_parts(
         result.withheld.extend(place.name for place in files.refused)
         textures: dict[str, str] = {}
         for name, place, data in files.textures:
-            if place not in pictures:
-                pictures[place] = PurePosixPath(put(place, data, rewritten=False).name).name
-            textures[name] = pictures[place]
+            picture = (str(place), data)
+            if picture not in pictures:
+                pictures[picture] = PurePosixPath(put(place, data, rewritten=False).name).name
+            textures[name] = pictures[picture]
         names: dict[str, str] = {}
         for name, place, data in files.libraries:
             text = rewritten_mtl(data, textures)
-            if (place, text) not in libraries:
-                libraries[(place, text)] = PurePosixPath(put(place, text, rewritten=True).name).name
-            names[name] = libraries[(place, text)]
+            library = (str(place), text)
+            if library not in libraries:
+                libraries[library] = PurePosixPath(put(place, text, rewritten=True).name).name
+            names[name] = libraries[library]
         return rewritten_obj(files.data, names)
 
-    # 欄の値から作った場所で比べる（書き方の違う同じ文字 区切りの向きなどでも外さない） 同じ場所に
-    # なる書き方が幾つかあれば、由来を合わせる 後の書き方で上書きすると、片方の由来が消える
-    # （#654 の CodeRabbit）
-    origins: dict[Path, frozenset[bool]] = {}
-    for value, found in models.items():
-        origins[Path(value)] = origins.get(Path(value), frozenset()) | found
-    for entry in entries:
-        if entry.role != "file" or entry.source not in origins:
-            continue
-        own, outside = False in origins[entry.source], True in origins[entry.source]
+    for entry, origins in models:
+        if cancelled():
+            raise Cancelled
+        own, outside = False in origins, True in origins
         # 本人の物があれば entries の物は本人の範囲（OBJ のフォルダの下）で、外の AI の物だけ
         # なら狭い範囲で収める
         files = model_files(entry.source, None if own else scope)
@@ -740,7 +761,7 @@ def _model_parts(
             result.dropped.append(entry)
             result.withheld.append(entry.original)
             if outside:
-                result.outside[entry.source] = None
+                result.outside[entry.name] = None
             continue
         entry.data = bundled(files)
         entry.metadata_removed = True
@@ -748,16 +769,18 @@ def _model_parts(
         if not outside:
             continue
         if not own:
-            result.outside[entry.source] = entry.name
+            result.outside[entry.name] = entry.name
             continue
+        if cancelled():
+            raise Cancelled
         narrow = model_files(entry.source, scope)
         if narrow is None:
             result.withheld.append(entry.original)
-            result.outside[entry.source] = None
+            result.outside[entry.name] = None
             continue
         data = bundled(narrow)
         # 中身が同じなら（範囲で外れる物が無ければ）本人の物と同じ物を指す
-        result.outside[entry.source] = (
+        result.outside[entry.name] = (
             entry.name if data == entry.data else put(entry.source, data, rewritten=True).name
         )
     return result
