@@ -947,9 +947,11 @@ def _place_taken(held: Folder, folder: Path, temporary: str, copied: CopiedOut) 
             opened = os.fstat(reader.fileno())
             if not stat.S_ISREG(opened.st_mode) or _digest_from(reader) != copied.digest:
                 raise OSError(f"控えに写した物が写した中身と合わない: {folder / temporary}")
-            placed = _place_named(held, folder, temporary, (opened.st_dev, opened.st_ino))
+            wanted = placed_mode(copied, opened)
+            placed = _place_named(held, folder, temporary, (opened.st_dev, opened.st_ino), wanted)
             try:
-                os.fchmod(reader.fileno(), placed_mode(copied, opened))
+                # 棚の許しを当て直した時は同じ数字を付け終えている 付け直しても変わらない
+                os.fchmod(reader.fileno(), wanted)
             except OSError:
                 # 権限を付けられない控えは置いたままにしない（持ち主だけの控えが黙って増える）
                 with contextlib.suppress(OSError):
@@ -991,15 +993,17 @@ def _check_taken(held: Folder, folder: Path, temporary: str, copied: CopiedOut) 
         ) from None
 
 
-def _place_named(held: Folder, folder: Path, temporary: str, seen: tuple[int, int]) -> Path:
+def _place_named(
+    held: Folder, folder: Path, temporary: str, seen: tuple[int, int], mode: int | None = None
+) -> Path:
     """照らした一時の控え ``temporary``（身元 ``seen``）を、空いている最後の名前へ排他で置く
-    置いた場所を返す
+    置いた場所を返す ``mode`` は :func:`_place_exclusive` へ渡す
     """
     stamp = temporary[1:23]
     number = 0
     while True:
         candidate = f"{stamp}-{number:03d}{SUFFIX}"
-        if _place_exclusive(held, temporary, candidate, seen):
+        if _place_exclusive(held, temporary, candidate, seen, mode):
             return folder / candidate
         number += 1
 
@@ -1018,6 +1022,8 @@ def _same_digest_as_newest(held: Folder, copied: CopiedOut) -> str | None:
             if not stat.S_ISREG(opened.st_mode) or _is_reparse_point(opened):
                 return None
             if not _same_permissions(opened, copied, reader, opened, reader):
+                return None
+            if not held.access_like_new(reader):
                 return None
             return newest if _digest_from(reader) == copied.digest else None
     except OSError:
@@ -1184,6 +1190,10 @@ def _same_as_newest(held: Folder, origin: Path, copied: CopiedOut | None = None)
                 return None
             if not _same_permissions(opened, copied, source, read, reader):
                 return None
+            # 棚の受け継がせる許しも新しく置くなら付く物と同じか 前の作り方の控え（許しを受け
+            # 継がない物）を使い回すと、戻す人が読めないまま残る（#654 の CodeRabbit の講評）
+            if not held.access_like_new(reader):
+                return None
             same = _digest_from(reader) == _digest_from(source)
         return newest if same else None
     except OSError:
@@ -1303,7 +1313,9 @@ def trim_backups(
                     failed.append(folder / old)
 
 
-def _place_exclusive(held: Folder, temporary: str, final: str, seen: tuple[int, int]) -> bool:
+def _place_exclusive(
+    held: Folder, temporary: str, final: str, seen: tuple[int, int], mode: int | None = None
+) -> bool:
     """押さえた棚 ``held`` の中で、写し終えた一時の控え（照らした身元 ``seen``）を最後の名前へ置く
     既にあれば置かずに偽
 
@@ -1311,17 +1323,15 @@ def _place_exclusive(held: Folder, temporary: str, final: str, seen: tuple[int, 
     ``rename`` は Windows 以外では黙って上書きするので使わない 置くのは身元を取った手の中
     名前で開き直すと、その間に棚を替えられたとき、覚えた身元と違う棚へ置く
 
-    Windows は、照らし終えるまで今の利用者だけの DACL で作った一時の物
-    （:meth:`Folder.create_unshared`）を、置いた後に棚の許しを受け継ぐ形へ戻す
-    （:meth:`Folder.place_inherited`） 戻さないと、保存した人と違う人が戻す共有の棚で、新しい
-    控えを戻す人が読めない（#654 の CodeRabbit）
-    Linux と macOS は置いた後に呼ぶ側が権限を付ける
+    照らし終えるまで受け継がない形で作った一時の物（:meth:`Folder.create_unshared`）に、置く前に
+    棚の受け継がせる許しを当て直す（:meth:`Folder.place_inherited` Windows の DACL Linux の
+    既定の ACL macOS の継承の印の付いた項目） 当てないと、保存した人と違う人が戻す共有の棚で、
+    新しい控えを戻す人が読めない（#654 の CodeRabbit） ``mode`` は Linux と macOS で当てる時に
+    付ける権限の数字（省けば今の数字） 棚に受け継がせる許しが無ければ当てずに置き、権限は呼ぶ側が
+    置いた後に付ける
     """
     try:
-        if sys.platform == "win32":
-            held.place_inherited(temporary, final, seen)
-        else:
-            held.rename(temporary, final, replace=False)
+        held.place_inherited(temporary, final, seen, mode)
     except FileExistsError:
         return False
     return True

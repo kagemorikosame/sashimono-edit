@@ -12,7 +12,7 @@ import os
 import stat
 import sys
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import datetime
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -116,6 +116,63 @@ def _inherit_nothing(folder: Path) -> None:
         assert put(str(folder), 0x4 | 0x80000000, descriptor), ctypes.get_last_error()
     finally:
         kernel32.LocalFree(descriptor)
+
+
+def _lending_to_nobody(shelf: Path) -> Callable[[Path], bool]:
+    """棚 ``shelf`` に、中に作る物を nobody に読ませる受け継がせる許しを付ける（Linux は既定の
+    ACL macOS は継承の印の付いた項目） 物がその許しを受け継いだかを見る関数を返す 付けられない
+    所では飛ばす
+    """
+    if sys.platform == "win32":
+        pytest.skip("Linux と macOS の ACL の話")
+    import pwd
+    import struct
+    import subprocess
+
+    try:
+        nobody = pwd.getpwnam("nobody").pw_uid
+    except KeyError:
+        pytest.skip("nobody の利用者が無い")
+    if sys.platform.startswith("linux"):
+        # 版 2 の頭と（種類・許し・番号）の並び 持ち主・名前付きの利用者・グループ・マスク・ほかの人
+        undefined = 0xFFFFFFFF
+        entries = [(0x01, 6, undefined), (0x02, 4, nobody), (0x04, 4, undefined)]
+        entries += [(0x10, 4, undefined), (0x20, 0, undefined)]
+        value = struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *entry) for entry in entries)
+        try:
+            os.setxattr(shelf, "system.posix_acl_default", value)
+        except OSError as exc:
+            pytest.skip(f"既定の ACL を付けられない: {exc}")
+
+        def lent(path: Path) -> bool:
+            try:
+                found = os.getxattr(path, "system.posix_acl_access")
+            except OSError:
+                return False
+            return any(
+                struct.unpack_from("<HHI", found, 4 + 8 * index)[0::2] == (0x02, nobody)
+                for index in range((len(found) - 4) // 8)
+            )
+
+        return lent
+    if sys.platform == "darwin":
+        done = subprocess.run(
+            ["chmod", "+a", "nobody allow read,file_inherit", str(shelf)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if done.returncode != 0:
+            pytest.skip(f"継承の許しを付けられない: {done.stdout}{done.stderr}")
+
+        def listed(path: Path) -> bool:
+            shown = subprocess.run(
+                ["ls", "-le", str(path)], capture_output=True, text=True, check=False
+            ).stdout
+            return any("nobody" in line and "inherited" in line for line in shown.splitlines())
+
+        return listed
+    pytest.skip("Linux と macOS の ACL の話")
 
 
 def _setting(root: Path) -> str:
@@ -774,6 +831,60 @@ class TestTheBackups:
             with pytest.raises(OSError):
                 held.place_inherited(temporary, final, (found.device, found.inode))
         assert sorted(path.name for path in shelf.iterdir()) == []
+
+    def test_a_new_backup_takes_the_shelf_acl_on_linux_and_macos(
+        self, qt_application: QApplication, tmp_path: Path
+    ) -> None:
+        # 控えは照らし終えるまで ACL の無い場所で作る そのまま置くと、棚の受け継がせる許しで
+        # 控えを読んでいた人（戻す人）が、新しい控えを読めない（#654 の CodeRabbit の講評）
+        # 照らした後、最後の名前へ移す前に棚の許しを当て直す
+        del qt_application
+        if sys.platform == "win32":
+            pytest.skip("Linux と macOS の ACL の話")
+        root = tmp_path / "置き場" / STATE_SUBFOLDER
+        created = _window(Preferences(state_folder=_setting(root), backup_generations=2))
+        try:
+            created._path = tmp_path / "本編.sme"
+            created.execute(RenameProject("1 回目"))
+            assert created.save_project()
+            shelf = backup_folder(created._path, root)
+            shelf.mkdir(parents=True, exist_ok=True)
+            lent = _lending_to_nobody(shelf)
+            created.execute(RenameProject("2 回目"))
+            assert created.save_project()
+            kept = sorted(path for path in shelf.iterdir() if path.suffix == ".sme")
+            assert len(kept) == 1
+            assert lent(kept[0]), "棚の受け継がせる許しを新しい控えが持たない"
+        finally:
+            created.close()
+
+    def test_a_stop_before_placing_on_linux_and_macos_leaves_only_the_temporary_name(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 棚の許しを当ててから最後の名前へ移す 止まって残るのは一時の名前だけ 当てずに置くと
+        # 戻す人が読めない控えが世代になる
+        from sashimono.core.io import folder_pin
+
+        if sys.platform == "win32":
+            pytest.skip("Linux と macOS の ACL の話")
+        shelf = tmp_path / "棚"
+        shelf.mkdir()
+        lent = _lending_to_nobody(shelf)
+        temporary, final = ".控え.sme.copying", "控え.sme"
+        with folder_pin.folder_of(shelf, steady=True) as held:
+            with held.create_unshared(temporary, temporary + ".private") as writer:
+                writer.write(b"data")
+            assert not lent(shelf / temporary)
+            found = held.stat(temporary)
+            monkeypatch.setattr(folder_pin, "STOP_BEFORE_PLACING", True)
+            with pytest.raises(OSError, match="interrupted"):
+                held.place_inherited(temporary, final, (found.device, found.inode), 0o640)
+            monkeypatch.undo()
+            assert not (shelf / final).exists()
+            assert lent(shelf / temporary)
+            assert held.place_inherited(temporary, final, (found.device, found.inode), 0o640)
+        assert lent(shelf / final)
+        assert stat.S_IMODE((shelf / final).stat().st_mode) == 0o640
 
     def test_the_copy_does_not_take_the_dacl_of_the_shelf_before_it_is_checked(
         self, qt_application: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

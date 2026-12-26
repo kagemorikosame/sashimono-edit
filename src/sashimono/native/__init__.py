@@ -37,6 +37,7 @@ __all__ = [
     "mesh3d_patch",
     "mesh3d_props",
     "mesh3d_sphere",
+    "safe_io_access_like_new",
     "safe_io_close_folder",
     "safe_io_create",
     "safe_io_create_private",
@@ -385,18 +386,33 @@ def safe_io_place_inherited(
     source: str,
     target: str,
     expected: tuple[int, int],
+    mode: int | None = None,
     stop_before_placing: bool = False,
-) -> None:
-    """一時の物 ``source`` のフォルダの許しを受け継ぎ直してから、置き換えずに ``target`` へ置く
-    （Windows）
+) -> bool:
+    """一時の物 ``source`` に棚が受け継がせる許しを当て直してから、置き換えずに ``target`` へ置く
+    当て直したら真
 
-    開いた物の身元（装置と番号）が ``expected`` でなければ断る 先があれば ``FileExistsError``
-    許しを戻せなければ移さずに消して ``OSError`` ``stop_before_placing`` は試験が、戻した後で
-    移す前に止まった時を作るための物（消さずに ``OSError``）
+    Windows はいつも DACL を受け継ぎ直す Linux と macOS は棚の既定の ACL（macOS は継承の印の
+    付いた項目）があれば当て、権限の数字 ``mode``（省けば今の数字）も付けてから置く 無ければ当てずに
+    置いて偽 開いた物の身元（装置と番号）が ``expected`` でなければ断る 先があれば
+    ``FileExistsError`` 許しを当てられなければ移さずに消して ``OSError`` ``stop_before_placing`` は
+    試験が、当てた後で移す前に止まった時を作るための物（消さずに ``OSError``）
     """
     with _loading():
         import sashimono.native._ext as _ext
-    _ext.safe_io_place_inherited(handle, folder, source, target, expected, stop_before_placing)
+    return _ext.safe_io_place_inherited(
+        handle, folder, source, target, expected, mode, stop_before_placing
+    )
+
+
+def safe_io_access_like_new(handle: int, descriptor: int) -> bool:
+    """開いたファイル ``descriptor`` の許しが、棚 ``handle`` に今新しく置くなら付く物と同じか
+
+    Linux と macOS の名前付きの項目を比べる Windows はいつも真（DACL は別に比べる）
+    """
+    with _loading():
+        import sashimono.native._ext as _ext
+    return _ext.safe_io_access_like_new(handle, descriptor)
 
 
 def safe_io_unlink(handle: int, folder: str, name: str) -> None:

@@ -185,19 +185,33 @@ class Folder:
         """
         native.safe_io_rename(self._handle, str(self.path), source, target, replace)
 
-    def place_inherited(self, source: str, target: str, expected: tuple[int, int]) -> None:
-        """照らした一時の物 ``source`` にこのフォルダの許しを受け継ぎ直してから、置き換えずに
-        ``target`` へ置く（Windows :func:`sashimono.native.safe_io_place_inherited`）
+    def place_inherited(
+        self, source: str, target: str, expected: tuple[int, int], mode: int | None = None
+    ) -> bool:
+        """照らした一時の物 ``source`` にこのフォルダが受け継がせる許しを当て直してから、
+        置き換えずに ``target`` へ置く（:func:`sashimono.native.safe_io_place_inherited`）
+        当て直したら真
 
-        :meth:`create_unshared` で作った物は、照らし終えるまで今の利用者だけの DACL を持つ そのまま
-        置くと、保存した人と違う人が戻す共有の棚で戻す人が読めない（#654 の CodeRabbit）
-        許しを戻してから移すので、途中で止まっても最後の名前に今の利用者だけの物は残らない
-        許しを戻すのも置くのも、身元が ``expected`` の物を開いた 1 つの手から行う 先があれば
-        ``FileExistsError``
+        :meth:`create_unshared` で作った物は、照らし終えるまで受け継がない（Windows は今の利用者
+        だけの DACL Linux と macOS は ACL を外した場所で作る） そのまま置くと、棚の受け継がせる
+        許しで控えを読んでいた人（戻す人）が新しい控えを読めない（#654 の CodeRabbit の講評）
+        当ててから移すので、途中で止まっても最後の名前に受け継がない物は残らない Linux と macOS は
+        棚に受け継がせる許しが無ければ何も当てずに置いて偽（権限は呼ぶ側が置いた後に付ける）
+        ``mode`` は当てる時に付ける権限の数字（Linux と macOS） 身元が ``expected`` の物だけを
+        置く 先があれば ``FileExistsError``
         """
-        native.safe_io_place_inherited(
-            self._handle, str(self.path), source, target, expected, STOP_BEFORE_PLACING
+        return native.safe_io_place_inherited(
+            self._handle, str(self.path), source, target, expected, mode, STOP_BEFORE_PLACING
         )
+
+    def access_like_new(self, reader: BinaryIO) -> bool:
+        """開いたファイル ``reader`` の許しが、このフォルダに今新しく置くなら付く物と同じか
+
+        Linux と macOS の名前付きの許し（棚が受け継がせる物）を比べる 前の作り方の控えや、許しを
+        足した控えを使い回すと、戻す人が読めない控えや、読めるはずの無い人が読める控えが残り続ける
+        Windows は真（DACL は呼ぶ側が比べる）
+        """
+        return native.safe_io_access_like_new(self._handle, reader.fileno())
 
     def stat(self, name: str) -> NameStatus:
         """``name`` の身元（リンクは辿らない） 無ければ ``FileNotFoundError``"""

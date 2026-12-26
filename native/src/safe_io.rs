@@ -715,16 +715,429 @@ mod os {
         rename_new(folder, &source, folder, &target)
     }
 
-    /// 許しを受け継ぎ直してから置くのは Windows だけ（Linux と macOS は置いた後に権限を付ける）
+    /// 照らした一時の物 `source` に、棚が中の物へ受け継がせる許し（Linux の既定の ACL・macOS の
+    /// 継承の印の付いた項目）を当て直してから、置き換えずに `target` へ置く 当て直したら真
+    ///
+    /// 一時の物は、照らし終えるまで棚を読める人に渡さないよう、ACL を外した自分だけのフォルダで
+    /// 作る（[`create_private`]） そのまま置くと、棚の受け継がせる許しで控えを読んでいた人
+    /// （戻す人）が、新しい控えを読めない（#654 の CodeRabbit の講評） 照らした手を開き直して
+    /// 身元が `expected` かを見て、その手に許しと権限の数字 `mode`（省けば今の数字）を当て、名前が
+    /// 今もその手の物かを見てから移す 当て直せなければ移さずに消す 棚に受け継がせる許しが無ければ
+    /// 何も当てずに移して偽（権限は呼ぶ側が置いた後に付ける 今までと同じ） `stop_before_placing`
+    /// は試験が止まった時を作るための物 当てた後、移す前に止まったように、消さずに断る
     pub fn place_inherited(
-        _handle: Handle,
+        handle: Handle,
         _folder: &Path,
-        _source: &OsStr,
-        _target: &OsStr,
-        _expected: (u64, u128),
-        _stop_before_placing: bool,
-    ) -> io::Result<()> {
-        Err(io::Error::from_raw_os_error(libc::ENOTSUP))
+        source: &OsStr,
+        target: &OsStr,
+        expected: (u64, u128),
+        mode: Option<u32>,
+        stop_before_placing: bool,
+    ) -> io::Result<bool> {
+        let folder = descriptor(handle)?;
+        let (from, to) = (c_text(source)?, c_text(target)?);
+        let flags =
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK | libc::O_NOCTTY;
+        // SAFETY: from は NUL で終わる
+        let opened = Owned(check(unsafe {
+            libc::openat(folder, from.as_ptr(), flags)
+        })?);
+        let found = status(opened.0)?;
+        #[allow(clippy::unnecessary_cast)] // 型の幅は OS ごとに違う
+        let seen = (found.st_dev as u64, u128::from(found.st_ino as u64));
+        if found.st_mode & libc::S_IFMT != libc::S_IFREG || seen != expected {
+            return Err(io::Error::from_raw_os_error(libc::EACCES));
+        }
+        let Some(access) = inherited_access(folder)? else {
+            rename_new(folder, &from, folder, &to)?;
+            return Ok(false);
+        };
+        #[allow(clippy::unnecessary_cast)] // mode_t の幅は OS ごとに違う
+        let wanted = mode.unwrap_or((found.st_mode as u32) & 0o7777);
+        let applied = access.apply(opened.0).and_then(|()| {
+            // SAFETY: 自分で開いた記述子へ権限の数字を当てる
+            check(unsafe { libc::fchmod(opened.0, wanted as libc::mode_t) }).map(drop)
+        });
+        if let Err(error) = applied {
+            // 受け継がないまま置かない 開いた物と同じ実体の時だけ名前を外す
+            if status_at(folder, &from, libc::AT_SYMLINK_NOFOLLOW)
+                .is_ok_and(|now| same(&now, &found))
+            {
+                // SAFETY: from は NUL で終わる
+                unsafe { libc::unlinkat(folder, from.as_ptr(), 0) };
+            }
+            return Err(error);
+        }
+        if stop_before_placing {
+            return Err(io::Error::from(io::ErrorKind::Interrupted));
+        }
+        // 当てた物と、移す名前の物が同じかを見る 違えば移さない（別の物を控えとして置かない）
+        if !same(
+            &status_at(folder, &from, libc::AT_SYMLINK_NOFOLLOW)?,
+            &found,
+        ) {
+            return Err(io::Error::from_raw_os_error(libc::EACCES));
+        }
+        rename_new(folder, &from, folder, &to)?;
+        Ok(true)
+    }
+
+    /// 開いたファイル `opened` の許しが、棚 `handle` に今新しく置くなら付く物と同じか
+    ///
+    /// 名前付きの項目（Linux は名前付きの利用者とグループ macOS はすべての項目）だけを比べる
+    /// 持ち主・グループ・ほかの人の分は権限の数字と同じで、呼ぶ側が数字で比べる 棚に受け継がせる
+    /// 許しが無ければ、名前付きの項目を 1 つも持たない時だけ真
+    pub fn access_like_new(handle: Handle, opened: i64) -> io::Result<bool> {
+        let folder = descriptor(handle)?;
+        let opened = descriptor(opened)?;
+        let wanted = inherited_access(folder)?;
+        Ok(named_entries(opened)? == wanted.map(|access| access.named()).unwrap_or_default())
+    }
+
+    /// 棚が中の物へ受け継がせる許し
+    #[cfg(target_os = "linux")]
+    struct Inherited(Vec<u8>);
+
+    /// POSIX ACL の拡張属性の頭（版 2）と、1 つの項目（種類・許し・利用者かグループの番号）の大きさ
+    #[cfg(target_os = "linux")]
+    const ACL_HEAD: usize = 4;
+    #[cfg(target_os = "linux")]
+    const ACL_ENTRY: usize = 8;
+    #[cfg(target_os = "linux")]
+    const ACL_USER_OBJ: u16 = 0x01;
+    #[cfg(target_os = "linux")]
+    const ACL_USER: u16 = 0x02;
+    #[cfg(target_os = "linux")]
+    const ACL_GROUP_OBJ: u16 = 0x04;
+    #[cfg(target_os = "linux")]
+    const ACL_GROUP: u16 = 0x08;
+    #[cfg(target_os = "linux")]
+    const ACL_MASK: u16 = 0x10;
+    #[cfg(target_os = "linux")]
+    const ACL_OTHER: u16 = 0x20;
+
+    #[cfg(target_os = "linux")]
+    impl Inherited {
+        fn apply(&self, opened: libc::c_int) -> io::Result<()> {
+            let name = c"system.posix_acl_access";
+            // SAFETY: 自分で開いた記述子へ、組んだ大きさの値を書く
+            check(unsafe {
+                libc::fsetxattr(
+                    opened,
+                    name.as_ptr(),
+                    self.0.as_ptr().cast(),
+                    self.0.len(),
+                    0,
+                )
+            })
+            .map(drop)
+        }
+
+        fn named(&self) -> Vec<(u16, u16, u32)> {
+            entries(&self.0)
+                .into_iter()
+                .filter(|(tag, _, _)| *tag == ACL_USER || *tag == ACL_GROUP)
+                .collect()
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn entries(value: &[u8]) -> Vec<(u16, u16, u32)> {
+        value
+            .get(ACL_HEAD..)
+            .unwrap_or_default()
+            .as_chunks::<ACL_ENTRY>()
+            .0
+            .iter()
+            .map(|entry| {
+                (
+                    u16::from_le_bytes([entry[0], entry[1]]),
+                    u16::from_le_bytes([entry[2], entry[3]]),
+                    u32::from_le_bytes([entry[4], entry[5], entry[6], entry[7]]),
+                )
+            })
+            .collect()
+    }
+
+    /// 拡張属性 `name` の値 無い・受けない所は `None`
+    #[cfg(target_os = "linux")]
+    fn attribute(
+        place: &CStr,
+        opened: Option<libc::c_int>,
+        name: &CStr,
+    ) -> io::Result<Option<Vec<u8>>> {
+        let mut buffer = vec![0u8; 1024];
+        loop {
+            // SAFETY: buffer は len 分の書ける場所 名前はどれも NUL で終わる
+            let read = unsafe {
+                match opened {
+                    Some(number) => libc::fgetxattr(
+                        number,
+                        name.as_ptr(),
+                        buffer.as_mut_ptr().cast(),
+                        buffer.len(),
+                    ),
+                    None => libc::getxattr(
+                        place.as_ptr(),
+                        name.as_ptr(),
+                        buffer.as_mut_ptr().cast(),
+                        buffer.len(),
+                    ),
+                }
+            };
+            if let Ok(read) = usize::try_from(read) {
+                buffer.truncate(read);
+                return Ok(Some(buffer));
+            }
+            let error = io::Error::last_os_error();
+            match error.raw_os_error() {
+                Some(libc::ENODATA) | Some(libc::ENOTSUP) => return Ok(None),
+                Some(libc::ERANGE) if buffer.len() < 1 << 20 => {
+                    let grown = buffer.len() * 4;
+                    buffer.resize(grown, 0);
+                }
+                _ => return Err(error),
+            }
+        }
+    }
+
+    /// 棚の既定の ACL から、中に新しく作る物が受け継ぐ ACL を組む 無ければ `None`
+    ///
+    /// 棚の手は O_PATH なので拡張属性を読めない（EBADF） `/proc/self/fd/N` を通して手の指す実体
+    /// から読む（名前で辿り直さない） 新しく作る物の許しは、作る時の数字（ファイルは 0666）で
+    /// 持ち主・マスク（無ければグループ）・ほかの人の分を削った物 カーネルが作る時と同じ
+    #[cfg(target_os = "linux")]
+    fn inherited_access(folder: libc::c_int) -> io::Result<Option<Inherited>> {
+        let place = c_text(OsStr::new(&format!("/proc/self/fd/{folder}")))?;
+        let Some(mut value) = attribute(&place, None, c"system.posix_acl_default")? else {
+            return Ok(None);
+        };
+        if value.len() <= ACL_HEAD {
+            return Ok(None);
+        }
+        if !(value.len() - ACL_HEAD).is_multiple_of(ACL_ENTRY)
+            || u32::from_le_bytes([value[0], value[1], value[2], value[3]]) != 2
+        {
+            return Err(io::Error::from_raw_os_error(libc::EINVAL));
+        }
+        let masked = entries(&value).iter().any(|(tag, _, _)| *tag == ACL_MASK);
+        for entry in value[ACL_HEAD..].as_chunks_mut::<ACL_ENTRY>().0 {
+            let tag = u16::from_le_bytes([entry[0], entry[1]]);
+            let cut = tag == ACL_USER_OBJ
+                || tag == ACL_MASK
+                || tag == ACL_OTHER
+                || (tag == ACL_GROUP_OBJ && !masked);
+            if cut {
+                let allowed = u16::from_le_bytes([entry[2], entry[3]]) & 0o6;
+                entry[2..4].copy_from_slice(&allowed.to_le_bytes());
+            }
+        }
+        Ok(Some(Inherited(value)))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn named_entries(opened: libc::c_int) -> io::Result<Vec<(u16, u16, u32)>> {
+        let value = attribute(c"", Some(opened), c"system.posix_acl_access")?;
+        Ok(value
+            .map(|value| {
+                entries(&value)
+                    .into_iter()
+                    .filter(|(tag, _, _)| *tag == ACL_USER || *tag == ACL_GROUP)
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    #[cfg(target_os = "macos")]
+    mod acl {
+        //! macOS の ACL の関数（libSystem）
+        use std::ffi::c_void;
+
+        pub type Acl = *mut c_void;
+        pub type Entry = *mut c_void;
+        pub type Flags = *mut c_void;
+        pub const ACL_TYPE_EXTENDED: libc::c_int = 0x0000_0100;
+        pub const ACL_FIRST_ENTRY: libc::c_int = 0;
+        pub const ACL_NEXT_ENTRY: libc::c_int = -1;
+        pub const ACL_ENTRY_INHERITED: libc::c_int = 1 << 4;
+        pub const ACL_ENTRY_FILE_INHERIT: libc::c_int = 1 << 5;
+        pub const ACL_ENTRY_DIRECTORY_INHERIT: libc::c_int = 1 << 6;
+        pub const ACL_ENTRY_LIMIT_INHERIT: libc::c_int = 1 << 7;
+        pub const ACL_ENTRY_ONLY_INHERIT: libc::c_int = 1 << 8;
+
+        unsafe extern "C" {
+            pub fn acl_get_fd_np(fd: libc::c_int, kind: libc::c_int) -> Acl;
+            pub fn acl_get_entry(acl: Acl, id: libc::c_int, entry: *mut Entry) -> libc::c_int;
+            pub fn acl_get_flagset_np(object: *mut c_void, flags: *mut Flags) -> libc::c_int;
+            pub fn acl_get_flag_np(flags: Flags, flag: libc::c_int) -> libc::c_int;
+            pub fn acl_add_flag_np(flags: Flags, flag: libc::c_int) -> libc::c_int;
+            pub fn acl_delete_flag_np(flags: Flags, flag: libc::c_int) -> libc::c_int;
+            pub fn acl_set_flagset_np(object: *mut c_void, flags: Flags) -> libc::c_int;
+            pub fn acl_init(count: libc::c_int) -> Acl;
+            pub fn acl_create_entry(acl: *mut Acl, entry: *mut Entry) -> libc::c_int;
+            pub fn acl_copy_entry(to: Entry, from: Entry) -> libc::c_int;
+            pub fn acl_set_fd_np(fd: libc::c_int, acl: Acl, kind: libc::c_int) -> libc::c_int;
+            pub fn acl_to_text(acl: Acl, length: *mut libc::ssize_t) -> *mut libc::c_char;
+            pub fn acl_free(object: *mut c_void) -> libc::c_int;
+        }
+    }
+
+    /// acl_free で放す ACL
+    #[cfg(target_os = "macos")]
+    struct Inherited(acl::Acl);
+
+    #[cfg(target_os = "macos")]
+    impl Drop for Inherited {
+        fn drop(&mut self) {
+            // SAFETY: acl_init か acl_get_fd_np が返した物を 1 度だけ放す
+            unsafe { acl::acl_free(self.0) };
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Inherited {
+        fn apply(&self, opened: libc::c_int) -> io::Result<()> {
+            // SAFETY: 自分で開いた記述子へ、組んだ ACL を当てる
+            check(unsafe { acl::acl_set_fd_np(opened, self.0, acl::ACL_TYPE_EXTENDED) }).map(drop)
+        }
+
+        fn named(&self) -> Vec<String> {
+            text_of(self.0)
+        }
+    }
+
+    /// ACL の項目ごとの文字（利用者・許す拒む・許し・印） 比べるのに使う
+    #[cfg(target_os = "macos")]
+    fn text_of(found: acl::Acl) -> Vec<String> {
+        let mut length: libc::ssize_t = 0;
+        // SAFETY: found は呼んだ側が持つ ACL 返る文字は acl_free で放す
+        let text = unsafe { acl::acl_to_text(found, &mut length) };
+        if text.is_null() {
+            return Vec::new();
+        }
+        // SAFETY: acl_to_text は NUL で終わる文字を返す
+        let lines = unsafe { CStr::from_ptr(text) }
+            .to_string_lossy()
+            .into_owned();
+        // SAFETY: acl_to_text が返した物を 1 度だけ放す
+        unsafe { acl::acl_free(text.cast()) };
+        // 1 行目は版の見出し
+        lines.lines().skip(1).map(str::to_owned).collect()
+    }
+
+    /// 記述子 `opened` の ACL 無い・受けない所は `None`
+    #[cfg(target_os = "macos")]
+    fn acl_at(opened: libc::c_int) -> io::Result<Option<Inherited>> {
+        // SAFETY: opened は呼んだ側が開いている記述子
+        let found = unsafe { acl::acl_get_fd_np(opened, acl::ACL_TYPE_EXTENDED) };
+        if found.is_null() {
+            let error = io::Error::last_os_error();
+            return match error.raw_os_error() {
+                Some(libc::ENOENT) | Some(libc::ENOTSUP) => Ok(None),
+                _ => Err(error),
+            };
+        }
+        Ok(Some(Inherited(found)))
+    }
+
+    /// 棚の継承の印の付いた項目から、中に新しく作るファイルが受け継ぐ ACL を組む 無ければ `None`
+    ///
+    /// 受け継いだ項目は継承の印を外し、受け継いだ印を付ける（カーネルが作る時と同じ） 棚の手は
+    /// 辿る権利だけで開いた物なので、読めなければ中の「.」を読む手で開き直して読む
+    #[cfg(target_os = "macos")]
+    fn inherited_access(folder: libc::c_int) -> io::Result<Option<Inherited>> {
+        let source = match acl_at(folder) {
+            Ok(found) => found,
+            Err(_) => {
+                let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
+                // SAFETY: 定数の文字は NUL で終わる
+                let opened = Owned(check(unsafe {
+                    libc::openat(folder, c".".as_ptr(), flags)
+                })?);
+                acl_at(opened.0)?
+            }
+        };
+        let Some(source) = source else {
+            return Ok(None);
+        };
+        // SAFETY: 空の ACL を作る 返った物は Inherited が放す
+        let made = unsafe { acl::acl_init(1) };
+        if made.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let mut result = Inherited(made);
+        let mut count = 0;
+        let mut id = acl::ACL_FIRST_ENTRY;
+        loop {
+            let mut entry: acl::Entry = std::ptr::null_mut();
+            // SAFETY: source は上で取った ACL entry は書ける場所
+            if unsafe { acl::acl_get_entry(source.0, id, &mut entry) } != 0 {
+                break;
+            }
+            id = acl::ACL_NEXT_ENTRY;
+            let mut flags: acl::Flags = std::ptr::null_mut();
+            // SAFETY: entry は source の項目
+            check(unsafe { acl::acl_get_flagset_np(entry, &mut flags) })?;
+            // SAFETY: flags は entry の印
+            if unsafe { acl::acl_get_flag_np(flags, acl::ACL_ENTRY_FILE_INHERIT) } != 1 {
+                continue;
+            }
+            let mut copied: acl::Entry = std::ptr::null_mut();
+            // SAFETY: result.0 は acl_init が返した物 入れ物が足りなければ広げて付け替える
+            check(unsafe { acl::acl_create_entry(&mut result.0, &mut copied) })?;
+            // SAFETY: どちらも有効な項目
+            check(unsafe { acl::acl_copy_entry(copied, entry) })?;
+            let mut marks: acl::Flags = std::ptr::null_mut();
+            // SAFETY: copied は result の項目
+            check(unsafe { acl::acl_get_flagset_np(copied, &mut marks) })?;
+            for flag in [
+                acl::ACL_ENTRY_FILE_INHERIT,
+                acl::ACL_ENTRY_DIRECTORY_INHERIT,
+                acl::ACL_ENTRY_LIMIT_INHERIT,
+                acl::ACL_ENTRY_ONLY_INHERIT,
+            ] {
+                // SAFETY: marks は copied の印
+                check(unsafe { acl::acl_delete_flag_np(marks, flag) })?;
+            }
+            // SAFETY: 同上
+            check(unsafe { acl::acl_add_flag_np(marks, acl::ACL_ENTRY_INHERITED) })?;
+            // SAFETY: copied へ印を戻す
+            check(unsafe { acl::acl_set_flagset_np(copied, marks) })?;
+            count += 1;
+        }
+        Ok((count > 0).then_some(result))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn named_entries(opened: libc::c_int) -> io::Result<Vec<String>> {
+        Ok(acl_at(opened)?
+            .map(|found| text_of(found.0))
+            .unwrap_or_default())
+    }
+
+    /// そのほかの Unix は受け継ぐ許しを扱わない
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    struct Inherited;
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    impl Inherited {
+        fn apply(&self, _opened: libc::c_int) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn named(&self) -> Vec<u8> {
+            Vec::new()
+        }
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    fn inherited_access(_folder: libc::c_int) -> io::Result<Option<Inherited>> {
+        Ok(None)
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    fn named_entries(_opened: libc::c_int) -> io::Result<Vec<u8>> {
+        Ok(Vec::new())
     }
 
     #[cfg(target_os = "linux")]
@@ -1927,15 +2340,17 @@ mod os {
     /// 改名は開いた手への付け替え（FileRenameInfo）なので、開いた後に同じ名前へ別の物を置かれても
     /// その物は動かさない 許しを戻せなければ、移さずにその手で消して断る アクセス制御を持たない所
     /// （FAT など）は戻す物が無いのでそのまま移す `stop_before_placing` は試験が止まった時を作る
-    /// ための物 戻した後、移す前に止まったように、消さずに断る
+    /// ための物 戻した後、移す前に止まったように、消さずに断る 権限の数字（`mode`）は Windows に
+    /// 無いので見ない いつも受け継ぎ直すので真
     pub fn place_inherited(
         _handle: Handle,
         folder: &Path,
         source: &OsStr,
         target: &OsStr,
         expected: (u64, u128),
+        _mode: Option<u32>,
         stop_before_placing: bool,
-    ) -> io::Result<()> {
+    ) -> io::Result<bool> {
         let opened = open(
             &folder.join(source),
             READ_CONTROL | WRITE_DAC | DELETE | FILE_READ_ATTRIBUTES,
@@ -1945,7 +2360,12 @@ mod os {
         )?;
         let result = place_opened(opened, &folder.join(target), expected, stop_before_placing);
         close(opened);
-        result
+        result.map(|()| true)
+    }
+
+    /// Windows の受け継ぎは [`read_access`] の DACL で比べるので、ここではいつも真
+    pub fn access_like_new(_handle: Handle, _opened: isize) -> io::Result<bool> {
+        Ok(true)
     }
 
     fn place_opened(
@@ -2544,11 +2964,14 @@ fn safe_io_rename(
         .map_err(|error| os_error(error, &folder.join(&source)))
 }
 
-/// 写し終えて照らした一時の物 `source` のフォルダの許しを受け継ぎ直してから、置き換えずに
-/// `target` へ置く（Windows） 開いた物の身元（装置と番号）が `expected` でなければ断る
-/// 先があれば FileExistsError `stop_before_placing` は試験が止まった時を作るための物
+/// 写し終えて照らした一時の物 `source` に棚が受け継がせる許しを当て直してから、置き換えずに
+/// `target` へ置く 当て直したら真（Windows はいつも 棚に受け継がせる許しの無い Linux と macOS は
+/// 当てずに置いて偽） 開いた物の身元（装置と番号）が `expected` でなければ断る 先があれば
+/// FileExistsError `mode` は当て直す時に付ける権限の数字（Linux と macOS 省けば今の数字）
+/// `stop_before_placing` は試験が止まった時を作るための物
 #[pyfunction]
-#[pyo3(signature = (handle, folder, source, target, expected, stop_before_placing=false))]
+#[pyo3(signature = (handle, folder, source, target, expected, mode=None, stop_before_placing=false))]
+#[allow(clippy::too_many_arguments)] // Python から呼ぶ形のまま受ける
 fn safe_io_place_inherited(
     py: Python<'_>,
     handle: Handle,
@@ -2556,8 +2979,9 @@ fn safe_io_place_inherited(
     source: OsString,
     target: OsString,
     expected: (u64, u128),
+    mode: Option<u32>,
     stop_before_placing: bool,
-) -> PyResult<()> {
+) -> PyResult<bool> {
     checked(&source)?;
     checked(&target)?;
     py.detach(|| {
@@ -2567,10 +2991,20 @@ fn safe_io_place_inherited(
             &source,
             &target,
             expected,
+            mode,
             stop_before_placing,
         )
     })
     .map_err(|error| os_error(error, &folder.join(&source)))
+}
+
+/// 開いたファイル（記述子）の許しが、棚に今新しく置くなら付く物と同じか（Linux と macOS
+/// Windows はいつも真） 使い回す控えが、棚の受け継がせる許しを持たないまま残らないようにするため
+#[pyfunction]
+fn safe_io_access_like_new(py: Python<'_>, handle: Handle, descriptor: i64) -> PyResult<bool> {
+    let opened = handle_of(py, descriptor)?;
+    py.detach(|| os::access_like_new(handle, opened))
+        .map_err(|error| os_error(error, Path::new(&format!("<記述子 {descriptor}>"))))
 }
 
 /// フォルダの中の名前を消す
@@ -2698,6 +3132,7 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(safe_io_read_access, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_current_owners, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_has_acl, module)?)?;
+    module.add_function(wrap_pyfunction!(safe_io_access_like_new, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_create_private, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_remove_shelter, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_remove_empty_folder, module)?)?;
