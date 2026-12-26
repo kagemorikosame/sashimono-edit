@@ -73,14 +73,16 @@ def test_the_folder_is_compared_by_identity_not_by_case() -> None:
     assert not shapes3d._under(Path.cwd() / "a.mtl", Other())  # type: ignore[arg-type]
 
 
-@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="名前付きの管を作れる所だけ")
 def test_a_special_file_is_not_read_forever(tmp_path: Path) -> None:
     """大きさを見てから丸ごと読むと、大きさを 0 と言う特別なファイル（``/dev/zero`` や名前付きの
     管）で読み終わらず、画面ごと止まる（#654 の CodeRabbit） 開いた物が普通のファイルかを確かめて
     から読む 管は書く人が来るまで開くのも止まるので、止まったかを別のスレッドで見る
     """
     obj = tmp_path / "形.obj"
-    os.mkfifo(obj)
+    if sys.platform == "win32":
+        pytest.skip("名前付きの管を作れる所だけ")
+    else:
+        os.mkfifo(obj)
     found: dict[str, object] = {}
 
     def load() -> None:
