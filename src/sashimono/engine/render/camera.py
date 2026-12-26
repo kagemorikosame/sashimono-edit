@@ -128,7 +128,7 @@ class CameraStage:
         centre = np.eye(4)
         centre[0, 3] = (placed_box[0] + placed_box[2]) / 2.0
         centre[1, 3] = (placed_box[1] + placed_box[3]) / 2.0
-        pose = plane_pose(placing, frame, placed_box) @ centre
+        pose = plane_pose(placing, frame, placed_box, solid=True) @ centre
         self._meshes.append(
             Mesh(
                 vertices=vertices,
@@ -161,7 +161,7 @@ class CameraStage:
         self._meshes.append(
             Mesh(
                 vertices=vertices,
-                pose=plane_pose(placing, frame, None),
+                pose=plane_pose(placing, frame, None, solid=True),
                 parts=tuple(parts),
                 order=order,
                 gloss=gloss,
@@ -332,7 +332,13 @@ class CameraStage:
                 float((to_view @ np.array([*corner, 1.0]))[2])
                 for plane in planes
                 for corner in plane.corners
-            ] + [float((to_view @ np.array([*mesh.centre(), 1.0]))[2]) for mesh in meshes]
+            ] + [
+                # 立体は中心だけでなく囲む箱の隅の奥行きも入れる 中心が焦点の面にある立方体は、
+                # 中心だけだと半径 0 になり、手前や奥の面がぼけない（#654 の CodeRabbit）
+                float((to_view @ np.array([*corner, 1.0]))[2])
+                for mesh in meshes
+                for corner in mesh.corners()
+            ]
             self._finish.depth_blur(
                 target.canvas,
                 self._scene.soft_depth_texture,

@@ -349,6 +349,7 @@ _SHADOW_VERTEX = """
 layout(location = 0) in vec2 a_position;
 out vec2 v_uv;
 out float v_depth;
+out float v_alpha;
 // 四隅を光から見たクリップ空間へ写した位置と、光からの奥行き（画素）
 uniform vec4 u_clip[4];
 uniform float u_depth[4];
@@ -357,6 +358,8 @@ void main() {
     gl_Position = vec4(clip.xy, 0.0, clip.w);
     v_depth = u_depth[gl_VertexID];
     v_uv = a_position * 0.5 + 0.5;
+    // 板の不透明度は絵に入っている 頂点の側は 1
+    v_alpha = 1.0;
 }
 """
 
@@ -364,8 +367,10 @@ _MESH_SHADOW_VERTEX = """
 #version 430 core
 layout(location = 0) in vec3 a_position;
 layout(location = 2) in vec2 a_uv;
+layout(location = 3) in vec4 a_color;
 out vec2 v_uv;
 out float v_depth;
+out float v_alpha;
 uniform mat4 u_model;
 uniform mat4 u_shadow;
 uniform bool u_flip_v;
@@ -374,6 +379,9 @@ void main() {
     gl_Position = vec4(clip.xy, 0.0, clip.w);
     v_depth = clip.z;
     v_uv = vec2(a_uv.x, u_flip_v ? 1.0 - a_uv.y : a_uv.y);
+    // 立体の不透明度（クリップの不透明度と MTL の d・Tr）は頂点の色の濃さにある 絵だけで見ると、
+    // 不透明度 0 の立体や透明にした材質も影を落とす（#654 の CodeRabbit）
+    v_alpha = a_color.a;
 }
 """
 
@@ -381,12 +389,14 @@ _SHADOW_FRAGMENT = """
 #version 430 core
 in vec2 v_uv;
 in float v_depth;
+in float v_alpha;
 out vec4 frag_color;
 uniform sampler2D u_texture;
 uniform float u_far;
 void main() {
     // 影を落とすのは半分より濃い所 薄い所まで落とすと、円の角のような透明な所まで影になる
-    if (texture(u_texture, v_uv).a < 0.5) discard;
+    // 濃さは絵と頂点の不透明度の積
+    if (texture(u_texture, v_uv).a * v_alpha < 0.5) discard;
     gl_FragDepth = clamp(v_depth / u_far, 0.0, 1.0);
     frag_color = vec4(0.0);
 }
@@ -446,6 +456,24 @@ class Mesh:
             return np.asarray(self.pose[:3, 3], dtype=np.float64)
         local = self.vertices[:, :3].astype(np.float64).mean(axis=0)
         return np.asarray(self.pose[:3, :3] @ local + self.pose[:3, 3], dtype=np.float64)
+
+    def corners(self) -> np.ndarray:
+        """置いた形を囲む箱の 8 隅（空間の位置 ``(8, 3)``） 深度ぼけの半径が形の手前から奥まで
+        届くかを見るのに使う 頂点を全部写すと、大きなモデルでコマごとに重い
+        """
+        if len(self.vertices) == 0:
+            return np.asarray(self.pose[:3, 3], dtype=np.float64).reshape(1, 3)
+        points = self.vertices[:, :3].astype(np.float64)
+        low, high = points.min(axis=0), points.max(axis=0)
+        box = np.array(
+            [
+                [x, y, z]
+                for x in (low[0], high[0])
+                for y in (low[1], high[1])
+                for z in (low[2], high[2])
+            ]
+        )
+        return np.asarray(box @ self.pose[:3, :3].T + self.pose[:3, 3], dtype=np.float64)
 
     def turn(self) -> np.ndarray:
         """面の向きへ掛ける 3x3（置き方の逆の転置 拡大の偏りで向きが歪まない）"""
