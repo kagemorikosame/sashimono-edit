@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
@@ -16,9 +17,17 @@ from PySide6.QtWidgets import QApplication, QFileDialog
 
 from sashimono.compat.aviutl.catalog import field_lua_allowed, set_field_lua_allowed
 from sashimono.core.commands import AddTrack
+from sashimono.core.io import RecoveryEntry
+from sashimono.core.io.locks import hold_new, others_holding
+from sashimono.core.io.recovery import (
+    RecoverySession,
+    find_orphans,
+    project_presence_dir,
+)
 from sashimono.core.io.serialize import load_project, save_project
 from sashimono.core.model import Project, Track, TrackKind
 from sashimono.ui.main_window import MainWindow
+from sashimono.ui.recovery_dialog import RecoveryDialog
 from sashimono.ui.workspace import Preferences
 
 
@@ -189,3 +198,106 @@ def test_a_rolled_back_open_brings_back_the_earlier_place(
     QApplication.processEvents()
     assert window._path == earlier
     assert not window.is_modified
+
+
+def test_a_lost_lock_on_rollback_leaves_the_project_without_a_place(
+    window: MainWindow, saved: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """段を断って前の作品へ戻す間に、別の窓が前の作品を開いていたら、錠を放して場所を外す
+    （PR #649 の 42 回目のレビュー）
+
+    場所だけ戻すと、錠は差し替えた作品の物のまま残り、上書き保存が別の窓の開いている
+    作品のファイルへ書く
+    """
+    earlier = tmp_path / "前の作品.sme"
+    save_project(Project.create(name="前"), earlier)
+    _person_opens(window, earlier, monkeypatch)
+    document = window.document
+    other = None
+    try:
+        with pytest.raises(RuntimeError, match="断る"), document.checkpoint("AI が開く"):
+            window.open_project_file(saved)
+            # 別の窓が前の作品を開いた
+            other = hold_new(project_presence_dir(earlier))
+            raise RuntimeError("断る")
+        QApplication.processEvents()
+        assert window._path is None
+        assert window._project_lock is None
+        assert window.is_modified
+        assert not others_holding(project_presence_dir(saved))
+    finally:
+        if other is not None:
+            other.release()
+
+
+def _crashed(project: Project, source: Path | None) -> RecoveryEntry:
+    """``project`` を退避したまま落ちた起動の退避"""
+    crashed = RecoverySession()
+    crashed.save(project, source)
+    lock = crashed._lock
+    assert lock is not None
+    lock.abandon()
+    crashed._lock = None
+    (entry,) = find_orphans()
+    return entry
+
+
+def test_a_held_project_comes_back_held_after_a_crash(window: MainWindow, tmp_path: Path) -> None:
+    """AI が開いて止めた作品を、落ちた後に退避から戻しても欄の Lua は止めたまま
+    （PR #649 の 42 回目のレビュー） 止める値は本文に無いので退避のメモが運ぶ
+
+    戻さないと、許していない欄の Lua が、落ちて戻しただけで走り出す
+    """
+    entry = _crashed(replace(Project.create(name="落ちた"), field_lua_held=True), None)
+    assert entry.field_lua_held
+    assert window.restore_recovery(entry)
+    assert window.document.project.field_lua_held
+
+
+def test_a_person_s_project_comes_back_running_after_a_crash(
+    window: MainWindow, tmp_path: Path
+) -> None:
+    """人が開いた作品の退避は止めずに戻す 止めると、人の作品の欄の Lua が復元で止まる"""
+    entry = _crashed(Project.create(name="人の"), None)
+    assert not entry.field_lua_held
+    assert window.restore_recovery(entry)
+    assert not window.document.project.field_lua_held
+
+
+def test_a_note_without_the_hold_comes_back_held(tmp_path: Path) -> None:
+    """退避のメモに止める値が無い（前の版のメモ・壊れたメモ）なら止める側に倒す
+
+    走らせる側に倒すと、止めていた作品の欄の Lua が、メモを読めないだけで走る
+    """
+    crashed = RecoverySession()
+    crashed.save(Project.create(name="古い"), None)
+    meta = crashed._meta_path(crashed._folder, crashed.session)
+    note = json.loads(meta.read_text(encoding="utf-8"))
+    del note["field_lua_held"]
+    meta.write_text(json.dumps(note), encoding="utf-8")
+    lock = crashed._lock
+    assert lock is not None
+    lock.abandon()
+    crashed._lock = None
+    (entry,) = find_orphans()
+    assert entry.field_lua_held
+
+
+def test_the_recovery_dialog_says_the_field_lua_stays_held(qt_application: QApplication) -> None:
+    """止めて戻す退避を選ぶと、復元の窓が欄の Lua を止めている事を 1 行出す 許していれば出さない
+
+    出さないと、戻した作品の絵が前と違う訳が分からない
+    """
+    del qt_application
+    held = _crashed(replace(Project.create(name="止めた"), field_lua_held=True), None)
+    running = replace(held, field_lua_held=False)
+    for entries, allowed, shown in (
+        ([held], False, True),
+        ([held], True, False),
+        ([running], False, False),
+    ):
+        dialog = RecoveryDialog(entries, None, field_lua_allowed=allowed)
+        try:
+            assert dialog._hold.isHidden() is not shown
+        finally:
+            dialog.deleteLater()

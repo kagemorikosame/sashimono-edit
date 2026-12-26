@@ -2343,9 +2343,22 @@ class MainWindow(QMainWindow):
         self._autosaved = autosaved
         if path is None:
             self._release_lock()
-        else:
+        elif not self._claim(path, ask=False):
             # 尋ねない 戻すのは前に自分が開いていた作品で、窓を出すと戻す途中で止まる
-            self._claim(path, ask=False)
+            # 戻す間に別の窓が開いた 場所だけ戻すと、錠は差し替えた作品の物のまま、上書き保存は
+            # 別の窓が開いている作品のファイルへ書く 錠を放して名前の無い作品にし、保存先は
+            # 人に選ばせる（PR #649 の 42 回目のレビュー）
+            self._release_lock()
+            self._path = None
+            self._saved = None
+            self.statusBar().showMessage(
+                tr(
+                    "{name} は別の Sashimono の窓で開いているので、戻した作品の保存先を外しました"
+                    " 保存するときは〔名前を付けて保存…〕で場所を選んでください",
+                    name=path.name,
+                ),
+                8000,
+            )
 
     def _on_project_changed(self) -> None:
         root = self._document.project
@@ -4558,7 +4571,7 @@ class MainWindow(QMainWindow):
         from sashimono.ui.recovery_dialog import RecoveryDialog
 
         while entries := find_orphans_in(roots):
-            dialog = RecoveryDialog(entries, self)
+            dialog = RecoveryDialog(entries, self, field_lua_allowed=self._preferences.ai_field_lua)
             answer = dialog.exec()
             # 開くたびに作る窓 閉じたら捨てる 消えるのは呼んだイベントループへ戻ったときなので、
             # この後で結果を読む間は残る
@@ -4655,6 +4668,12 @@ class MainWindow(QMainWindow):
         # load_project は「無題」をファイル名で置き換える 退避のファイル名は
         # 意味の無い英数字なので、退避したときの名前へ戻す
         project = project.renamed(entry.name)
+        # 欄の Lua を止める値は本文に無いので、退避のメモから戻す（PR #649 の 42 回目の
+        # レビュー） 戻さないと、AI が開いて止めた作品が、落ちた後の復元で走り出す 許す設定が
+        # 入なら、開く時と同じく止めない
+        project = replace(
+            project, field_lua_held=entry.field_lua_held and not self._preferences.ai_field_lua
+        )
         if entry.source is not None and not self._claim(entry.source):
             return False
 
