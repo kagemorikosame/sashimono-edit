@@ -19,6 +19,7 @@ from sashimono.compat.aviutl import snapshot as snapshot_module
 from sashimono.compat.aviutl.catalog import ScriptCatalog, script_catalog, set_script_catalog
 from sashimono.compat.aviutl.report import CompatibilityReport
 from sashimono.compat.aviutl.snapshot import ScriptSnapshot, note_run, take_snapshot
+from sashimono.core import model_scope
 from sashimono.core.commands import Document, insert_media
 from sashimono.core.model import Effect, Project, ProjectSettings
 from sashimono.core.timebase import FrameRate
@@ -327,6 +328,9 @@ def runtime_restored(monkeypatch: pytest.MonkeyPatch) -> None:
     """プロセスごとの設定を試験の後で戻す（ほかの試験へ持ち越さない）"""
     monkeypatch.setattr(native, "_enabled", native.enabled())
     monkeypatch.setattr(plugin, "_scan_all", plugin.scan_all())
+    # 外の AI のモデルの範囲を返す物は、同じプロセスで先に走った画面やコマンドラインの試験が
+    # 置いたままのことがある 置いていない形（空の範囲）から始める
+    monkeypatch.setattr(model_scope, "_source", None)
 
 
 @pytest.mark.usefixtures("runtime_restored")
