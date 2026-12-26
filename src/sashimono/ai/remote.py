@@ -683,7 +683,9 @@ class _GuardedHost:
                 commands = [*commands, *confining]
                 tried = _tried(project, commands, scene)
                 for command in confining:
-                    file = command.source.params.get("file") if command.source else None
+                    inner = command.command if isinstance(command, InScene) else command
+                    assert isinstance(inner, SetSource)
+                    file = inner.source.params.get("file") if inner.source else None
                     if isinstance(file, str) and file:
                         self.withheld.extend(
                             model_dependencies(Path(file), partial(_readable, self._host))
@@ -723,13 +725,19 @@ def _models(project: Project) -> dict[ClipId, GeneratedSource]:
     return found
 
 
-def _confining(before: Project, after: Project, scene: SceneId | None) -> list[SetSource]:
+def _confining(before: Project, after: Project, scene: SceneId | None) -> list[Command]:
     """外の編集で新しく置いた・ファイルか読む範囲を変えたモデルのうち、読む範囲を OBJ のフォルダに
-    限っていない物へ、限る命令 開いている時間軸に無い物は断る（命令を当てる所が無い）
+    限っていない物へ、限る命令 場面の中の物はその場面で当てる 開いている場面の外の本編の物は
+    断る（開いている場面の中で当てると本編へ届かない）
     """
     earlier = _models(before)
-    timeline = after.timeline if scene is None else after.require_scene(scene).timeline
-    commands: list[SetSource] = []
+    owners = {
+        clip.id: owner.id
+        for owner in after.scenes
+        for track in owner.timeline.tracks
+        for clip in track.clips
+    }
+    commands: list[Command] = []
     for clip_id, source in _models(after).items():
         if source.params.get("confined") is True:
             continue
@@ -738,11 +746,16 @@ def _confining(before: Project, after: Project, scene: SceneId | None) -> list[S
             if old.params.get("confined") is not True:
                 # 外の編集の前から限っていない物（本人が置いた物）はそのまま
                 continue
-        if timeline.locate_clip(clip_id) is None:
+        command = SetSource(clip_id, source.with_param("confined", True))
+        owner = owners.get(clip_id)
+        if owner is not None:
+            commands.append(InScene(owner, command))
+        elif scene is None:
+            commands.append(command)
+        else:
             raise _OutsidePlace(
-                tr_later("外の AI からは、開いていない場面のモデルファイルは変えられません")
+                tr_later("外の AI からは、開いていない本編のモデルファイルは変えられません")
             )
-        commands.append(SetSource(clip_id, source.with_param("confined", True)))
     return commands
 
 

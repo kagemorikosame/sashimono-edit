@@ -1000,6 +1000,34 @@ def media_paths(exo: ExoFile) -> tuple[str, ...]:
     return tuple(found)
 
 
+def _located_model(item: MappedObject, files: Mapping[str, str]) -> MappedObject:
+    """モデルファイルのクリップの ``file`` を、読み込み元のフォルダで解いたパスにする"""
+    source = item.clip.source
+    if source is None or source.kind != MODEL_KIND:
+        return item
+    written = source.params.get("file")
+    located = files.get(written) if isinstance(written, str) else None
+    if located is None or located == written:
+        return item
+    return replace(item, clip=replace(item.clip, source=source.with_param("file", located)))
+
+
+def model_paths(exo: ExoFile) -> tuple[str, ...]:
+    """このファイルのモデルファイルが書いたパス（書いてあるまま 重なりを除いて出てきた順）
+
+    素材とは別に、呼び出し側が読み込み元のフォルダから解く（:func:`map_exo` の ``files``）
+    互換層はファイルを開かない
+    """
+    found: dict[str, None] = {}
+    for obj in exo.objects:
+        content = obj.content
+        if content is not None and content.name == _MODEL:
+            path = _media_file(content)
+            if path:
+                found.setdefault(path, None)
+    return tuple(found)
+
+
 def _media_file(entry: ExoEntry) -> str:
     """中身が読み込む素材ファイルのパス
 
@@ -1026,6 +1054,7 @@ def map_exo(
     report: CompatibilityReport | None = None,
     scenes: Mapping[int, SceneId] | None = None,
     layer_settings: Iterable[Aup2Layer] = (),
+    files: Mapping[str, str] | None = None,
 ) -> list[Command]:
     """ファイル全体を、タイムラインへ置くコマンドの列にする
 
@@ -1033,6 +1062,9 @@ def map_exo(
     ``シーン`` オブジェクトはそのシーンのクリップになる（.aup2 の読み込み
     :func:`~sashimono.compat.looks.aup2_commands`） 結べない物は数えて置かない
     ``layer_settings`` は .aup2 のレイヤーの設定 新しく作ったトラックへ名前・非表示・ロックを写す
+    ``files`` はモデルファイルが書いたパス（:func:`model_paths`）から、読み込み元のフォルダで解いた
+    パスへの対応 描く側は書いたパスをそのまま開くので、相対のままだと作業中のフォルダしだいで
+    見つからない（#654 の CodeRabbit）
 
     レイヤーはそのままトラックに対応させる AviUtl のレイヤー 1 が一番奥なので、
     こちらの映像トラックの並び（先頭が一番奥）と同じ向きになる
@@ -1077,7 +1109,11 @@ def map_exo(
         log.note_missing(SILENT_SOUND)
         return True
 
-    mapped = [item for item in written if item is not None and not silent(item)]
+    mapped = [
+        _located_model(item, files or {})
+        for item in written
+        if item is not None and not silent(item)
+    ]
     if not mapped:
         return []
 
@@ -2203,12 +2239,18 @@ def _deform(entry: ExoEntry, log: CompatibilityReport) -> Effect | None:
     """
     per_corner = _DEFORMS[entry.name]
     text = entry.params.get("座標", "").strip()
+    handled = {"座標", "時間経過", "分割数"}
     try:
         numbers = [float(part) for part in text.split(",")] if text else []
     except ValueError:
-        numbers = []
-    handled = {"座標", "時間経過", "分割数"}
-    if len(numbers) != 4 * per_corner or not all(math.isfinite(v) for v in numbers):
+        numbers = None
+    if numbers is None or not all(math.isfinite(v) for v in numbers):
+        # 数でない・有限でない座標は、数の違う時（AviUtl2 も形を変えない）と分けて記録する
+        # 黙って捨てると、変形の付いていない絵が読めた物として残る（#654 の CodeRabbit）
+        log.note_missing(f"{entry.name}の読めない座標")
+        _note_dropped(entry, handled, log)
+        return None
+    if len(numbers) != 4 * per_corner:
         _note_dropped(entry, handled, log)
         return None
     definition = registry.get("deform_3d")

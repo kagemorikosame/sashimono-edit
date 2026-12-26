@@ -2441,9 +2441,7 @@ class FrameRenderer:
         alpha = image[..., 3:4].astype(np.float32) / 255.0
         colour = image[..., :3].astype(np.float32) / 255.0
         if not encoded:
-            colour = np.where(
-                colour <= 0.04045, colour / 12.92, ((colour + 0.055) / 1.055) ** 2.4
-            )
+            colour = np.where(colour <= 0.04045, colour / 12.92, ((colour + 0.055) / 1.055) ** 2.4)
         premultiplied = np.concatenate([colour * alpha, alpha], axis=2) * 255.0
         texture = Texture.from_array(
             np.clip(premultiplied + 0.5, 0, 255).astype(np.uint8), srgb=False

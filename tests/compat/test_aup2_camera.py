@@ -11,6 +11,9 @@ from pathlib import Path
 
 import pytest
 
+from sashimono.compat.aviutl.aup2 import load_aup2
+from sashimono.compat.aviutl.report import CompatibilityReport
+from sashimono.compat.looks import MISSING_MODEL, aup2_commands
 from sashimono.core.commands import AddClip, AddTrack
 from sashimono.core.model import (
     CAMERA_LAYERS,
@@ -22,7 +25,7 @@ from sashimono.core.model import (
     TrackKind,
     controlling_camera,
 )
-from tests.compat.test_aup2 import HEAD, TEXT, place, project_with
+from tests.compat.test_aup2 import HEAD, TEXT, apply, place, project_with
 
 CAMERA = """effect.name=カメラ制御
 X=100.00
@@ -396,7 +399,8 @@ def _shot_effects(tmp_path: Path, extra: str) -> dict[str, dict[str, object]]:
 
 
 def test_cube_and_sphere_are_read(tmp_path: Path) -> None:
-    # サイズはそのまま 拡大率がサイズにも掛かる AviUtl2 の効き方を立てる
+    # 壊れると、読み込んだ立方体と球体の大きさが AviUtl2 と変わる（サイズはそのまま読み、拡大率が
+    # サイズにも掛かる AviUtl2 の効き方を立てる）
     extra = (
         "[1.2]\neffect.name=立方体(カメラ制御)\nサイズ=150.00\n"
         "[1.3]\neffect.name=球体(カメラ制御)\nサイズ=80.00\n"
@@ -408,7 +412,8 @@ def test_cube_and_sphere_are_read(tmp_path: Path) -> None:
 
 
 def test_deform_corners_flip_y(tmp_path: Path) -> None:
-    # 座標は左上・右上・右下・左下 Y は下向き正なので返す カメラ制御の物は Z も読む
+    # 壊れると、読み込んだ簡易変形の上下が逆になるか奥行きが消える（座標は左上・右上・右下・左下
+    # Y は下向き正なので返す カメラ制御の物は Z も読む）
     extra = (
         "[1.2]\neffect.name=簡易変形(カメラ制御)\n時間経過=0.0\n分割数=10\n"
         "座標=-50,-60,1,50,-60,2,50,60,3,-50,60,4\n"
@@ -421,9 +426,70 @@ def test_deform_corners_flip_y(tmp_path: Path) -> None:
 
 
 def test_deform_with_a_wrong_count_does_nothing(tmp_path: Path) -> None:
-    # AviUtl2 は 2D で 8 個・カメラ制御で 12 個のときだけ形を変えた ほかは何もしない
+    # 壊れると、AviUtl2 では変形しない絵が変形して読まれる（AviUtl2 は 2D で 8 個・カメラ制御で
+    # 12 個のときだけ形を変えた）
     extra = "[1.2]\neffect.name=簡易変形\n時間経過=0.0\n分割数=30\n座標=1,2,3,4,5,6\n"
     assert "deform_3d" not in _shot_effects(tmp_path, extra)
+
+
+def _placed_with_report(text: str, tmp_path: Path) -> tuple[Project, CompatibilityReport]:
+    """読み込んだ作品と、写せなかった物の記録"""
+    source = tmp_path / "試し.aup2"
+    source.write_text(text, encoding="utf-8")
+    report = CompatibilityReport()
+    project = project_with(LayerMode.MIXED)
+    _found, commands = aup2_commands(
+        load_aup2(source),
+        source,
+        project,
+        lambda _path: None,
+        report=report,
+    )
+    return apply(project, commands), report
+
+
+@pytest.mark.parametrize("written", ["-50,-60,50,-60,50,60,-50,NaN", "-50,-60,50,-60,50,60,-50,あ"])
+def test_deform_with_unreadable_coordinates_is_recorded(tmp_path: Path, written: str) -> None:
+    # 壊れると、数でない座標の簡易変形が黙って消え、変形の無い絵が読めた物として残る
+    # 数の違う時（AviUtl2 も何もしない）とは分けて記録する（#654 の CodeRabbit）
+    extra = f"[1.2]\neffect.name=簡易変形\n時間経過=0.0\n分割数=30\n座標={written}\n"
+    text = HEAD + _camera_object(0) + _text_object(1, layer=1) + extra
+    project, report = _placed_with_report(text, tmp_path)
+    shot = next(clip for clip in _clips(project) if not clip.is_camera)
+    assert all(effect.kind != "deform_3d" for effect in shot.effects)
+    assert report.missing.get("簡易変形の読めない座標") == 1
+
+
+def _model_sources(project: Project) -> list[dict[str, object]]:
+    return [
+        dict(clip.source.params)
+        for clip in _clips(project)
+        if clip.source is not None and clip.source.kind == "model_3d"
+    ]
+
+
+def test_a_relative_model_is_found_beside_the_project(tmp_path: Path) -> None:
+    # 壊れると、.aup2 の隣の models に置いたモデルが、アプリを起動したフォルダしだいで出ない
+    # （#654 の CodeRabbit）
+    (tmp_path / "models").mkdir()
+    model_file = tmp_path / "models" / "a.obj"
+    model_file.write_text("v 0 0 0\n", encoding="utf-8")
+    model = "effect.name=モデルファイル\nファイル=models\\a.obj\n"
+    project, report = _placed_with_report(HEAD + _source_object(0, model), tmp_path)
+    (params,) = _model_sources(project)
+    assert Path(str(params["file"])) == model_file.absolute()
+    assert MISSING_MODEL not in report.missing
+
+
+def test_a_missing_model_is_recorded_and_kept(tmp_path: Path) -> None:
+    # 壊れると、見つからないモデルが黙って何も描かず、出ない訳を追えない 書いたパスは残して後から
+    # 付け替えられるようにする（#654 の CodeRabbit）
+    missing = tmp_path / "無い" / "a.obj"
+    model = f"effect.name=モデルファイル\nファイル={missing}\n"
+    project, report = _placed_with_report(HEAD + _source_object(0, model), tmp_path)
+    (params,) = _model_sources(project)
+    assert params["file"] == str(missing)
+    assert report.missing.get(MISSING_MODEL) == 1
 
 
 def _source_object(index: int, body: str) -> str:
