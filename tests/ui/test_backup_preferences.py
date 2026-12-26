@@ -920,6 +920,72 @@ class TestTheBackups:
         assert lent(shelf / final)
         assert stat.S_IMODE((shelf / final).stat().st_mode) == 0o640
 
+    def test_a_backup_is_placed_where_proc_cannot_be_seen_on_linux(self, tmp_path: Path) -> None:
+        # 棚の既定の ACL を /proc/self/fd の道で読むと、/proc の見えない所（入れ物の中など）では
+        # 読めずに控えを置けない（#654 の CodeRabbit の講評） 別の取り付けの名前空間で /proc を
+        # 空の物で覆い、その中で棚の許しを受け継いだ控えが置けるかを見る
+        import shlex
+        import shutil
+        import subprocess
+        import textwrap
+
+        if not sys.platform.startswith("linux"):
+            pytest.skip("Linux の /proc の話")
+        shelf = tmp_path / "棚"
+        shelf.mkdir()
+        _lending_to_nobody(shelf)
+        script = tmp_path / "置く.py"
+        script.write_text(
+            textwrap.dedent(
+                """
+                import os
+                import sys
+                from pathlib import Path
+
+                from sashimono.core.io import folder_pin
+
+                assert not os.path.exists("/proc/self/fd"), "/proc が見えている"
+                shelf = Path(sys.argv[1])
+                temporary, final = ".控え.sme.copying", "控え.sme"
+                with folder_pin.folder_of(shelf, steady=True) as held:
+                    with held.create_unshared(temporary, temporary + ".private") as writer:
+                        writer.write(b"data")
+                    found = held.stat(temporary)
+                    assert held.place_inherited(
+                        temporary, final, (found.device, found.inode), 0o640
+                    )
+                assert (shelf / final).read_bytes() == b"data"
+                """
+            ),
+            encoding="utf-8",
+        )
+        source = str(Path(__file__).resolve().parents[2] / "src")
+        # sudo は環境を消すので、読み込む場所は命令の中で渡す
+        run = " ".join(
+            shlex.quote(part)
+            for part in ("env", f"PYTHONPATH={source}", sys.executable, str(script), str(shelf))
+        )
+        cover = "mount -t tmpfs none /proc"
+        tries: list[list[str]] = []
+        if shutil.which("unshare") and shutil.which("sudo") and shutil.which("setpriv"):
+            # 名前空間の中の root で覆い、元の利用者に戻ってから置く（利用者の名前空間では、棚の
+            # 許しの nobody が写らない）
+            drop = f"setpriv --reuid={os.getuid()} --regid={os.getgid()} --clear-groups"
+            tries.append(
+                ["sudo", "-n", "unshare", "--mount", "sh", "-c", f"{cover} && exec {drop} {run}"]
+            )
+        for command in tries:
+            probe = subprocess.run(
+                [*command[:-1], f"{cover} && true"], capture_output=True, text=True, check=False
+            )
+            if probe.returncode != 0:
+                continue
+            done = subprocess.run(command, capture_output=True, text=True, check=False)
+            assert done.returncode == 0, done.stdout + done.stderr
+            assert (shelf / "控え.sme").read_bytes() == b"data"
+            return
+        pytest.skip("/proc を覆う名前空間を作れない")
+
     def test_a_backup_whose_owning_group_differs_from_the_shelf_is_not_like_new_on_linux(
         self, tmp_path: Path
     ) -> None:

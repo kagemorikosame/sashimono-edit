@@ -408,7 +408,12 @@ class TestTheLimitsOfTheParts:
             "".join(f"mtllib {name}\n" for name in names) + "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n",
             encoding="utf-8",
         )
-        monkeypatch.setattr(shapes3d, "MAX_MODEL_LIBRARY_BYTES", 1)
+        # 0.mtl を読み終えた所で使い切る（1 バイトだと 0.mtl も読む前に断り、使い切った後の道に
+        # 届かない）
+        monkeypatch.setattr(shapes3d, "MAX_MODEL_LIBRARY_BYTES", (folder / "0.mtl").stat().st_size)
+        files = shapes3d.model_files(obj)
+        assert files is not None
+        assert [name for name, _place, _data in files.libraries] == ["0.mtl"]
         asked: list[str] = []
         real_stat, real_realpath = Path.stat, os.path.realpath
 
