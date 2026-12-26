@@ -430,11 +430,11 @@ class TestProjectVersion:
 
     def test_scenery_is_written_as_12_and_read_back(self) -> None:
         """11 を読む本体は雪を描く定義を知らず、黙って欠けた絵で開く 12 なら更新を求めて止まる"""
-        from sashimono.core.io.serialize import NEWER_FORMAT_VERSION, project_from_dict
+        from sashimono.core.io.serialize import NEWEST_FORMAT_VERSION, project_from_dict
         from sashimono.effects.scenery import SNOW
 
         written = self._written(Clip(timeline_start=0, duration=60, source=SNOW.create()))
-        assert written["version"] == NEWER_FORMAT_VERSION == 12
+        assert written["version"] == NEWEST_FORMAT_VERSION == 12
         project = project_from_dict(written)
         assert project.timeline.tracks[0].clips[0].source is not None
 
