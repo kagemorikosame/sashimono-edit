@@ -20,10 +20,10 @@ from sashimono.core.commands import (
     insert_generated,
     new_scene,
 )
+from sashimono.core.io import serialize
 from sashimono.core.io.aliases import Alias
 from sashimono.core.io.serialize import (
     FORMAT_VERSION,
-    NEWER_FORMAT_VERSION,
     NEWEST_FORMAT_VERSION,
     PRE_UPGRADE_SUFFIX,
     keep_pre_upgrade_copy,
@@ -154,16 +154,16 @@ def test_a_project_with_a_camera_is_written_with_the_next_version() -> None:
     plain = base.with_timeline(replace(base.timeline, tracks=_layers(_text())))
     assert project_to_dict(plain)["version"] == FORMAT_VERSION == 11
     shot = base.with_timeline(replace(base.timeline, tracks=_layers(_camera(), _text())))
-    assert project_to_dict(shot)["version"] == NEWER_FORMAT_VERSION == 12
+    assert project_to_dict(shot)["version"] == NEWEST_FORMAT_VERSION == 12
     scene = new_scene(base, "中")
     nested = AddScene(scene).apply(base)
     track = Track(TrackKind.MIXED, "S1")
     nested = InScene(scene.id, AddTrack(track)).apply(nested)
     nested = InScene(scene.id, AddClip(track.id, _camera())).apply(nested)
-    assert project_to_dict(nested)["version"] == NEWER_FORMAT_VERSION
+    assert project_to_dict(nested)["version"] == NEWEST_FORMAT_VERSION
     assert project_from_dict(project_to_dict(shot)).timeline.tracks[0].clips[0].is_camera
     alias = Alias.of("カメラ", _camera()).to_dict()
-    assert alias["clip_version"] == NEWER_FORMAT_VERSION
+    assert alias["clip_version"] == NEWEST_FORMAT_VERSION
     assert Alias.from_dict(alias).clip.is_camera
 
 
@@ -290,16 +290,16 @@ def test_depth_without_a_camera_is_written_with_the_next_version() -> None:
     # 既定の外の奥行きを使う作品は 12 で書き、前の本体では「更新してください」で止める
     assert _version_of(_text()) == FORMAT_VERSION
     assert _version_of(_transformed()) == FORMAT_VERSION
-    assert _version_of(_transformed(pos_z=300.0)) == NEWER_FORMAT_VERSION
-    assert _version_of(_transformed(anchor_z=-50.0)) == NEWER_FORMAT_VERSION
+    assert _version_of(_transformed(pos_z=300.0)) == NEWEST_FORMAT_VERSION
+    assert _version_of(_transformed(anchor_z=-50.0)) == NEWEST_FORMAT_VERSION
     moving = AnimatedValue(0.0, (Keyframe(0, 0.0), Keyframe(30, 200.0)))
-    assert _version_of(_transformed(pos_z=moving)) == NEWER_FORMAT_VERSION
+    assert _version_of(_transformed(pos_z=moving)) == NEWEST_FORMAT_VERSION
     # 傾ける順は X 軸と Y 軸の両方で傾けるときだけ絵を変える AviUtl2 から読んだ物はどれも
     # aviutl を持つので、傾けない物まで 12 にすると、前の本体で同じ絵になる作品も開けない
     assert _version_of(_transformed(manner="aviutl")) == FORMAT_VERSION
     assert _version_of(_transformed(manner="aviutl", rotation_x=30.0)) == FORMAT_VERSION
     tilted = _transformed(manner="aviutl", rotation_x=30.0, rotation_y=40.0)
-    assert _version_of(tilted) == NEWER_FORMAT_VERSION
+    assert _version_of(tilted) == NEWEST_FORMAT_VERSION
     assert _version_of(_transformed(rotation_x=30.0, rotation_y=40.0)) == FORMAT_VERSION
     # エイリアスのクリップも同じ決まり
     assert Alias.of("奥", _transformed(pos_z=300.0)).to_dict()["clip_version"] == 12
@@ -308,14 +308,14 @@ def test_depth_without_a_camera_is_written_with_the_next_version() -> None:
 def test_a_depth_written_as_true_counts_as_one() -> None:
     # 手で書いた作品の pos_z: true は描く側が Z = 1 と読む 版の判定が真偽を外すと 11 で書き、
     # 11 までの本体で奥行きの無い絵になる（#650 の CodeRabbit） false は 0 なので 11 のまま
-    assert _version_of(_transformed(pos_z=True)) == NEWER_FORMAT_VERSION
-    assert _version_of(_transformed(anchor_z=True)) == NEWER_FORMAT_VERSION
+    assert _version_of(_transformed(pos_z=True)) == NEWEST_FORMAT_VERSION
+    assert _version_of(_transformed(anchor_z=True)) == NEWEST_FORMAT_VERSION
     assert _version_of(_transformed(pos_z=False)) == FORMAT_VERSION
     # 傾きの真偽も同じ 描く側は rotation_x: true を 1 度と読み、Y のキーと同時に傾く
     y_key = AnimatedValue(0.0, (Keyframe(0, 40.0),))
     for x, y in ((True, y_key), (y_key, True)):
         tilted = _transformed(manner="aviutl", rotation_x=x, rotation_y=y)
-        assert _version_of(tilted) == NEWER_FORMAT_VERSION
+        assert _version_of(tilted) == NEWEST_FORMAT_VERSION
 
 
 def test_tilting_one_axis_at_a_time_stays_with_eleven() -> None:
@@ -331,14 +331,14 @@ def test_tilting_one_axis_at_a_time_stays_with_eleven() -> None:
     x_line = AnimatedValue(0.0, (Keyframe(0, 30.0), Keyframe(30, 0.0)))
     y_line = AnimatedValue(0.0, (Keyframe(0, 0.0), Keyframe(30, 40.0)))
     crossing = _transformed(manner="aviutl", rotation_x=x_line, rotation_y=y_line)
-    assert _version_of(crossing) == NEWER_FORMAT_VERSION
+    assert _version_of(crossing) == NEWEST_FORMAT_VERSION
     # 片方が止まった値でも、もう片方が 0 でない時があれば同時に傾く
     steady = _transformed(manner="aviutl", rotation_x=10.0, rotation_y=y_after)
-    assert _version_of(steady) == NEWER_FORMAT_VERSION
+    assert _version_of(steady) == NEWEST_FORMAT_VERSION
     # 区切りの点の上だけで両方 0 でない時も数える
     late = AnimatedValue(0.0, (Keyframe(0, 0.0, hold), Keyframe(30, 30.0, hold)))
     assert _version_of(_transformed(manner="aviutl", rotation_x=late, rotation_y=y_after)) == (
-        NEWER_FORMAT_VERSION
+        NEWEST_FORMAT_VERSION
     )
 
 
@@ -367,38 +367,42 @@ def test_the_tilt_check_does_not_search_every_key_again(monkeypatch: pytest.Monk
     assert max(looked, default=0) <= 2
 
 
-def test_adding_depth_blur_to_a_twelve_keeps_a_copy_for_the_older_version(tmp_path: Path) -> None:
-    # 12 で保存したカメラの作品に、深度ぼけだけを足して上書きする 12 を読む本体は深度ぼけを
-    # 知らずにぼかさずに描くので、版を 13 に上げて前の版で開ける写しを取る 12 の段で数えると
-    # 版が上がらず写しを取らない（#653 の CodeRabbit） 深度ぼけが 0 なら 12 のまま
-    base = Project.create(ProjectSettings(layer_mode=LayerMode.MIXED))
-    shot = base.with_timeline(replace(base.timeline, tracks=_layers(_camera(), _text())))
-    path = tmp_path / "作品.sme"
-    save_project(shot, path)
-    assert project_version(shot) == NEWER_FORMAT_VERSION == 12
+def _blurred(depth: float | AnimatedValue) -> Clip:
+    """深度ぼけを付けたカメラ制御"""
     camera = _camera()
     assert camera.source is not None
-    blurred_camera = replace(
-        camera,
-        source=replace(
-            camera.source, params={**camera.source.params, "depth_blur": AnimatedValue(40.0)}
-        ),
-    )
-    blurred = base.with_timeline(replace(base.timeline, tracks=_layers(blurred_camera, _text())))
-    assert project_version(blurred) == NEWEST_FORMAT_VERSION == 13
-    assert keep_pre_upgrade_copy(path, writing=project_version(shot)) is None
+    value = depth if isinstance(depth, AnimatedValue) else AnimatedValue(depth)
+    params = {**camera.source.params, "depth_blur": value}
+    return replace(camera, source=replace(camera.source, params=params))
+
+
+def test_depth_blur_is_counted_in_twelve(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # 版 11 の作品に深度ぼけを付けたカメラ制御を足して上書きすると 12 になり、前の版用の写しを
+    # 取る 深度ぼけはカメラ制御の種類とは別にも 12 の段（NEWER_VALUES）で数える 12 はまだ
+    # 公開版が書いていないので、深度ぼけを知らない開発版の 12 とは分けない（#653 の CodeRabbit）
+    base = Project.create(ProjectSettings(layer_mode=LayerMode.MIXED))
+    plain = base.with_timeline(replace(base.timeline, tracks=_layers(_text())))
+    path = tmp_path / "作品.sme"
+    save_project(plain, path)
+    blurred = base.with_timeline(replace(base.timeline, tracks=_layers(_blurred(40.0), _text())))
+    assert project_version(blurred) == NEWEST_FORMAT_VERSION == 12
     copy = keep_pre_upgrade_copy(path, writing=project_version(blurred))
     assert copy == path.with_name(path.name + PRE_UPGRADE_SUFFIX)
     assert copy.read_bytes() == path.read_bytes()
-    # 動かす深度ぼけ（キーのどれかが 0 でない）も数える 書いた物は今の版で読める
+    # カメラ制御の種類を数えなくても、深度ぼけだけで 12 にする 0 なら 11 のまま キーで動かす
+    # 深度ぼけ（キーのどれかが 0 でない）も 12 カメラ制御は種類だけでも 12 なので、深度ぼけの
+    # 数え方は種類を表から外して見る
+    monkeypatch.setattr(serialize, "NEWER_KINDS", serialize.NEWER_KINDS - {CAMERA_KIND})
+
+    def version(camera: Clip) -> int:
+        return project_version(base.with_timeline(replace(base.timeline, tracks=_layers(camera))))
+
+    assert version(_blurred(0.0)) == FORMAT_VERSION
+    assert version(_blurred(40.0)) == NEWEST_FORMAT_VERSION
     moving = AnimatedValue(0.0, (Keyframe(0, 0.0), Keyframe(10, 30.0)))
-    keyed = replace(
-        camera,
-        source=replace(camera.source, params={**camera.source.params, "depth_blur": moving}),
-    )
-    keyed_project = base.with_timeline(replace(base.timeline, tracks=_layers(keyed, _text())))
-    assert project_version(keyed_project) == NEWEST_FORMAT_VERSION
-    assert project_from_dict(project_to_dict(blurred)).timeline.tracks[0].clips[0].is_camera
+    assert version(_blurred(moving)) == NEWEST_FORMAT_VERSION
+    resting = AnimatedValue(5.0, (Keyframe(0, 0.0), Keyframe(10, 0.0)))
+    assert version(_blurred(resting)) == FORMAT_VERSION
 
 
 def test_raising_eleven_to_twelve_keeps_a_copy_for_the_older_version(tmp_path: Path) -> None:

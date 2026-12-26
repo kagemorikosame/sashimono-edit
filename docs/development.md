@@ -4379,14 +4379,13 @@ AviUtl2 のカメラ制御と同じ考えの生成オブジェクト（`CAMERA_K
 - 作品とエイリアスは使った物で決まる一番低い版で書く（main の `written_version` 書いた辞書を
   たどる） カメラ制御（`CAMERA_KIND` を `NEWER_KINDS` に足した）か、変形の Z・中心 Z を 0 でなく
   使う物、X 軸と Y 軸を同じ時刻に両方傾けて AviUtl2 と同じ順を選んだ物（`_uses_depth` 書いた欄を
-  読む時と同じ形へ戻して見る）は 12（`NEWER_FORMAT_VERSION` 風景 #595 と同じ段） 同じ時刻かは
+  読む時と同じ形へ戻して見る）は 12（`NEWEST_FORMAT_VERSION` 風景 #595 と同じ段） 同じ時刻かは
   キーフレームの区切りごとに見る（瞬間移動で X から Y へ持ち替える物は 11 区切りは 1 度なめる間に
   軸ごとの区間も進めて見る キーの数の二乗にしない） ほかは 11
-- カメラ制御の深度ぼけ（`depth_blur` を 0 でなく使う物 キーのどれかでも）は 13
-  （`NEWEST_FORMAT_VERSION` `serialize.NEWEST_FIELDS` と `_uses_newest`） 1 本目（main の #650）の
-  本体は 12 を読み、深度ぼけの欄を知らずにぼかさずに描く 12 の段に入れると、12 で保存したカメラの
-  作品に深度ぼけだけを足して上書きしても版が上がらず、前の版で開ける写しを取らない（#653 の
-  CodeRabbit） 12 と同じく使った作品だけ 13 で書く エイリアスのクリップも同じ（`written_version`）
+  カメラ制御の深度ぼけ（`depth_blur` を 0 でなく使う物 キーのどれかでも）も 12 の段
+  （`serialize.NEWER_VALUES` カメラ制御の種類と別にも数える #653 の CodeRabbit） 12 はまだ公開版が
+  書いていないので、深度ぼけを知らない開発版（1 本目 main の #650）の 12 とは段を分けない
+  （開発版どうしは守らない 0.2.10 の前に版の段を確かめる）
 - 保存の道（`project_version`・前の版で開ける写し・控えの置き場・退けた名前・容量の整理・CLI）は
   main の決まりのまま（下の「8 回目（#595）」の節） 3D にだけある所は画面の手動の保存
   - 画面の手動の保存は `_save_by_hand` を通る AI の保存と CLI と同じ
@@ -6368,7 +6367,7 @@ AviUtl2 本体の `script.scn2` に入っている 10 本（発光・レンズ�
   作品の 11 を読む本体（#643 の後の開発版）も fill の効き方は知らず、標準の単色化で黙って当てるため
   プリセットは main の版 5 の表（`_NEW_MANNERS`）へ作品と同じ表（`serialize.NEWER_MANNERS`）を足す
   版 4 の効き方だけのプリセットは版 4 のまま 作品とエイリアスのクリップも、fill の効き方を使わない
-  物は版 11（`FORMAT_VERSION`）のまま書き、使えば 12（`NEWER_FORMAT_VERSION` main の風景と同じ段）で
+  物は版 11（`FORMAT_VERSION`）のまま書き、使えば 12（`NEWEST_FORMAT_VERSION` main の風景と同じ段）で
   書く 判定は main の `serialize.written_version`（`_uses_newer`）へ `NEWER_MANNERS` を足した物 新しい段は作らない 前の版で開ける写し
   （`.bak`）が要るかは、上書きする作品を書く版（`serialize.project_version`）と比べて決める（#650 #652 と
   同じ名前と仕組み `writing` 引数 main を取り込んで main の物にそろえた） 11 の作品に fill の効き方を足して 12 で上書きする時も写しを取り、

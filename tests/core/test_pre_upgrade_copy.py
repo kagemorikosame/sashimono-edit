@@ -32,7 +32,6 @@ from sashimono.core.io.folder_pin import pin_folder
 from sashimono.core.io.pre_upgrade import keep_pre_upgrade_of_approved, snapshot_of
 from sashimono.core.io.serialize import (
     FORMAT_VERSION,
-    NEWER_FORMAT_VERSION,
     NEWEST_FORMAT_VERSION,
     PRE_UPGRADE_SUFFIX,
     checked_older_format,
@@ -165,7 +164,7 @@ class TestTheVersionBeingWritten:
     def test_the_version_follows_what_the_project_uses(self) -> None:
         """壊れると、雨を足した作品を書く版が分からず、11 を 12 で上書きする時を見分けられない"""
         assert project_version(Project.create()) == FORMAT_VERSION
-        assert project_version(_with_rain()) == NEWER_FORMAT_VERSION
+        assert project_version(_with_rain()) == NEWEST_FORMAT_VERSION
 
     def test_eleven_raised_to_twelve_keeps_the_copy(self, tmp_path: Path) -> None:
         """11 の作品に雨を足して 12 で上書きする時も、11 を読む版で開ける写しを残す
