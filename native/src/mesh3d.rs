@@ -10,7 +10,7 @@
 //! モデルファイル（OBJ）は利用者が置いたファイルを読む 壊れた行は飛ばし、頂点の番号が範囲の外を
 //! 指す・三角形が多すぎる物は [`ObjError`] で断る panic は書かない（Python のプロセスごと落ちる）
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::f64::consts::{PI, TAU};
 
 use pyo3::buffer::PyBuffer;
@@ -71,8 +71,12 @@ impl Writer<'_> {
     }
 
     /// 平らな三角形 面の向きは 3 点から求める
+    ///
+    /// 向きは立方体（[`cube`]）と同じ決まりで、Y 下向きの空間で画面に時計回りに並べた 3 点が
+    /// カメラ（Z の負）の方を向く 逆にすると、既定の簡易変形と小物のひし形が裏を向き、
+    /// 「裏面を描かない」で正面の絵が消える（#654 の CodeRabbit）
     fn flat(&mut self, points: [Vec3; 3], uvs: [[f64; 2]; 3], color: [f32; 4]) {
-        let normal = unit(cross(sub(points[1], points[0]), sub(points[2], points[0])));
+        let normal = unit(cross(sub(points[2], points[0]), sub(points[1], points[0])));
         for (p, uv) in points.iter().zip(uvs) {
             self.vertex(*p, normal, uv, color);
         }
@@ -547,6 +551,9 @@ pub fn parse_obj(data: &[u8]) -> Result<Obj, ObjError> {
     let text = String::from_utf8_lossy(data);
     let mut obj = Obj::default();
     let mut names: HashMap<String, usize> = HashMap::new();
+    // 同じ MTL を何度書かれても 1 度だけ持つ 持つと、三角形 1 つの OBJ に `mtllib m.mtl` を
+    // 10 万行書くだけで、読むたびに同じ MTL を 10 万回開いて読む（#654 の CodeRabbit）
+    let mut libraries: HashSet<String> = HashSet::new();
     let mut material = 0usize;
     for line in text.lines() {
         let line = line.split('#').next().unwrap_or("");
@@ -618,7 +625,7 @@ pub fn parse_obj(data: &[u8]) -> Result<Obj, ObjError> {
             }
             "mtllib" => {
                 let name = parts.collect::<Vec<_>>().join(" ");
-                if !name.is_empty() {
+                if !name.is_empty() && libraries.insert(name.clone()) {
                     obj.libraries.push(name);
                 }
             }
@@ -719,8 +726,15 @@ pub fn obj_vertices(
         let start = w.at / STRIDE;
         for &index in indices {
             let (corners, _) = &obj.triangles[index];
-            let points = corners.map(|(p, _, _)| map(obj.positions[p]));
-            let face = unit(cross(sub(points[1], points[0]), sub(points[2], points[0])));
+            let original = corners.map(|(p, _, _)| obj.positions[p]);
+            let points = original.map(map);
+            // 向きの無い面は、写す前の OBJ の座標（反時計回りが表）で求めてから、`vn` と同じく
+            // 符号だけを掛ける 写した後の 3 点で求めると、Y だけを返す読み方で `vn` のある面と
+            // 表裏が逆になる（#654 の CodeRabbit）
+            let face = flip(cross(
+                sub(original[1], original[0]),
+                sub(original[2], original[0]),
+            ));
             for ((_, uv, normal), point) in corners.iter().zip(points) {
                 let n = normal.map_or(face, |n| flip(obj.normals[n]));
                 let uv = uv.map_or([0.0, 0.0], |t| obj.uvs[t]);
@@ -1010,6 +1024,80 @@ mod tests {
         for vertex in out.chunks_exact(STRIDE) {
             let dot = vertex[0] * vertex[3] + vertex[1] * vertex[4] + vertex[2] * vertex[5];
             assert!(dot > 0.0);
+        }
+    }
+
+    #[test]
+    fn the_same_library_is_kept_once() {
+        // 同じ MTL を何度書いても 1 度だけ持つ 壊れると、行の数だけ同じ MTL を読む
+        let obj = parse_obj(b"mtllib m.mtl\nmtllib m.mtl\nmtllib n.mtl\nmtllib m.mtl\n").unwrap();
+        assert_eq!(obj.libraries, vec!["m.mtl", "n.mtl"]);
+    }
+
+    #[test]
+    fn a_default_patch_faces_the_camera() {
+        // 既定の簡易変形（Y 下向きの空間の左上・右上・右下・左下）はカメラ（Z の負）を向く
+        // 壊れると、「裏面を描かない」で正面の絵が消える
+        let corners = [
+            [-100.0, -100.0, 0.0],
+            [100.0, -100.0, 0.0],
+            [100.0, 100.0, 0.0],
+            [-100.0, 100.0, 0.0],
+        ];
+        let mut out = vec![0.0_f32; patch_vertices(2) * STRIDE];
+        patch(corners, 2, &mut out);
+        for vertex in out.chunks_exact(STRIDE) {
+            assert!(vertex[5] < 0.0);
+        }
+    }
+
+    #[test]
+    fn diamond_props_point_outward() {
+        // ひし形の小物の面は外を向く 壊れると、光の当たる側が内側になり、裏面を描かないと消える
+        let settings = Props {
+            count: 1,
+            range: 0.0,
+            size: 10.0,
+            spin: 0.0,
+            seconds: 0.0,
+            shape: Prop::Diamond,
+            color: WHITE,
+            random_color: false,
+            seed: 1,
+        };
+        let mut out = vec![0.0_f32; Prop::Diamond.vertices() * STRIDE];
+        props(&settings, &mut out);
+        let centre = out.chunks_exact(STRIDE).fold([0.0_f32; 3], |sum, v| {
+            [sum[0] + v[0], sum[1] + v[1], sum[2] + v[2]]
+        });
+        let n = (out.len() / STRIDE) as f32;
+        let centre = centre.map(|c| c / n);
+        for vertex in out.chunks_exact(STRIDE) {
+            let away = [
+                vertex[0] - centre[0],
+                vertex[1] - centre[1],
+                vertex[2] - centre[2],
+            ];
+            let dot = away[0] * vertex[3] + away[1] * vertex[4] + away[2] * vertex[5];
+            assert!(dot > 0.0);
+        }
+    }
+
+    #[test]
+    fn a_missing_normal_matches_the_written_one_after_flipping_y() {
+        // 向きの無い面と、同じ向きの `vn` のある面は、Y を返して読んでも同じ向きになる
+        // 壊れると、`vn` の有無で表裏が逆になる
+        let written =
+            parse_obj(b"v 0 0 0\nv 1 0 0\nv 0 1 0\nvn 0 0 1\nf 1//1 2//1 3//1\n").unwrap();
+        let missing = parse_obj(b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();
+        for axes in [[1.0, -1.0, 1.0], [1.0, -1.0, -1.0]] {
+            let mut a = vec![0.0_f32; 3 * STRIDE];
+            let mut b = vec![0.0_f32; 3 * STRIDE];
+            obj_vertices(&written, &[WHITE], axes, &mut a);
+            obj_vertices(&missing, &[WHITE], axes, &mut b);
+            for (x, y) in a.chunks_exact(STRIDE).zip(b.chunks_exact(STRIDE)) {
+                assert_eq!(x[3..6], y[3..6]);
+            }
         }
     }
 
