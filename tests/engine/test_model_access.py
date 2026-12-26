@@ -6,7 +6,9 @@ OBJ と、それが指す MTL と絵を開く所は :func:`shapes3d.authorize_mo
 
 from __future__ import annotations
 
+import os
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -71,14 +73,30 @@ def test_the_folder_is_compared_by_identity_not_by_case() -> None:
     assert not shapes3d._under(Path.cwd() / "a.mtl", Other())  # type: ignore[arg-type]
 
 
-@pytest.mark.skipif(not Path("/dev/zero").exists(), reason="/dev/zero がある所だけ")
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="名前付きの管を作れる所だけ")
 def test_a_special_file_is_not_read_forever(tmp_path: Path) -> None:
-    """大きさを見てから丸ごと読むと、大きさを 0 と言う特別なファイルで読み終わらず、画面ごと
-    止まってメモリを使い切る（#654 の CodeRabbit） 開いた物が普通のファイルかを確かめてから読む
+    """大きさを見てから丸ごと読むと、大きさを 0 と言う特別なファイル（``/dev/zero`` や名前付きの
+    管）で読み終わらず、画面ごと止まる（#654 の CodeRabbit） 開いた物が普通のファイルかを確かめて
+    から読む 管は書く人が来るまで開くのも止まるので、止まったかを別のスレッドで見る
     """
     obj = tmp_path / "形.obj"
-    obj.symlink_to("/dev/zero")
-    assert shapes3d.load_model(obj, False) is None
+    os.mkfifo(obj)
+    found: dict[str, object] = {}
+
+    def load() -> None:
+        found["model"] = shapes3d.load_model(obj, False)
+
+    worker = threading.Thread(target=load, daemon=True)
+    worker.start()
+    worker.join(5.0)
+    stuck = worker.is_alive()
+    if stuck:
+        # 止まった読み手を、書き手として開いて閉じることで終わらせる（試験の後に残さない）
+        with obj.open("wb"):
+            pass
+        worker.join(5.0)
+    assert not stuck
+    assert found["model"] is None
     assert shapes3d.model_dependencies(obj, ModelScope(project_folder=str(tmp_path))) == ()
 
 
