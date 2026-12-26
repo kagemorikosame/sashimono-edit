@@ -318,3 +318,85 @@ def test_the_aviutl_manner_zooms_the_size_too(manner: str, half: float) -> None:
     cube = Effect("shape_cube_3d", params={"size": AnimatedValue(100.0), "manner": manner})
     vertices = shapes3d.shape_vertices(cube, 0, placing)
     assert float(np.abs(vertices[:, :3]).max()) == pytest.approx(half)
+
+
+def _green_model(tmp_path: Path) -> Clip:
+    """緑の 60 画素の四角のモデル（真ん中に置く）"""
+    folder = tmp_path / "緑"
+    folder.mkdir(exist_ok=True)
+    (folder / "m.mtl").write_text("newmtl green\nKd 0 1 0\n", encoding="utf-8")
+    path = folder / "四角.obj"
+    path.write_text(
+        "mtllib m.mtl\nv -0.3 -0.3 0\nv 0.3 -0.3 0\nv 0.3 0.3 0\nv -0.3 0.3 0\n"
+        "vn 0 0 -1\nusemtl green\nf 1//1 2//1 3//1 4//1\n",
+        encoding="utf-8",
+    )
+    return _model_clip(path)
+
+
+def _changed(picture: np.ndarray, base: np.ndarray) -> np.ndarray:
+    """``base`` から変わった画素の印（縦 x 横）"""
+    return np.asarray(np.abs(picture.astype(int) - base.astype(int))[:, :, :3].max(axis=2) > 30)
+
+
+@pytest.mark.parametrize("kind", ["shape", "props", "model"])
+def test_a_solid_without_a_camera_is_cut_by_the_clip_below(
+    gl_context: OffscreenGLContext, red: MediaItem, tmp_path: Path, kind: str
+) -> None:
+    # カメラ制御の無い立体を下のクリップで切り抜くと、切った立体が下の形の中にだけ出る 相手を
+    # 渡さずに撮ると、下に絵があっても立体ごと消える（#654 の CodeRabbit）
+    blue = _image(tmp_path, "青.png", (0, 0, 255))
+    solid = {
+        "shape": _with(_object(blue), _effect("shape_cube_3d", size=30.0)),
+        "props": _props_clip(1),
+        "model": _green_model(tmp_path),
+    }[kind]
+    # 下は左半分を覆う大きな赤の四角（右端は画面の真ん中）
+    below = _object(red, scale=400.0, pos_x=-80.0)
+    alone = _render(gl_context, (red, blue), below)
+    cut = _render(gl_context, (red, blue), below, replace(solid, clip_to_below=True))
+    changed = _changed(cut, alone)
+    assert changed[:, : 160 - 4].sum() > 100
+    assert changed[:, 160 + 4 :].sum() == 0
+
+
+def test_the_previous_object_redraws_a_model(
+    gl_context: OffscreenGLContext, tmp_path: Path
+) -> None:
+    # 直前オブジェクトはすぐ下のモデルを写す いつもの絵の道で描き直すと、モデルは生成の絵を
+    # 持たないので写しが透明になる（#654 の CodeRabbit）
+    copy = _placed(
+        Clip(timeline_start=0, duration=10, source=PREVIOUS_OBJECT.create()), pos_x=100.0
+    )
+    model = replace(
+        _green_model(tmp_path), effects=_placed(_green_model(tmp_path), pos_x=-100.0).effects
+    )
+    seen = _render(gl_context, (), model, copy)
+    r, g, b = _at(seen, 160 + 100, 90)
+    assert g >= 200 and r <= 60 and b <= 60
+
+
+def test_the_previous_object_redraws_a_cube_as_a_cube(
+    gl_context: OffscreenGLContext, red: MediaItem
+) -> None:
+    # 立方体の写しも立方体のまま 平らな絵の道で描き直すと、元の 40 画素の板に戻る
+    copy = _placed(
+        Clip(timeline_start=0, duration=10, source=PREVIOUS_OBJECT.create()), pos_x=100.0
+    )
+    cube = _with(_object(red, pos_x=-100.0), _effect("shape_cube_3d", size=30.0))
+    seen = _render(gl_context, (red,), cube, copy)
+    row = seen[90, 160:, 0]
+    assert int((row > 200).sum()) >= 56
+
+
+@pytest.mark.parametrize("camera", [False, True])
+def test_a_model_takes_its_picture_effects(
+    gl_context: OffscreenGLContext, tmp_path: Path, camera: bool
+) -> None:
+    # 赤いモデルに色反転を足すと水色になる 頂点で置くだけでは効果を黙って捨て、赤いまま
+    # 出る（#654 の CodeRabbit） カメラ制御の中でも外でも効く
+    inverted = _with(_model_clip(_obj(tmp_path)), _effect("invert"))
+    clips = (_camera(), inverted) if camera else (inverted,)
+    seen = _render(gl_context, (), *clips)
+    r, g, b = _at(seen, 160, 90)
+    assert r <= 60 and g >= 200 and b >= 200

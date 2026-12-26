@@ -702,7 +702,10 @@ class _GuardedHost:
 
 
 def _tried(project: Project, commands: list[Command], scene: SceneId | None) -> Project | None:
-    """命令を試しに当てた作品 命令が弾けば ``None`` 道具が作る命令は作品を写して返すだけで何も読まない"""
+    """命令を試しに当てた作品 命令が弾けば ``None``
+
+    道具が作る命令は作品を写して返すだけで何も読まない
+    """
     try:
         for command in commands:
             # 編集画面と同じく、開いているシーンの中で当てる（包まないと別の所へ当たる）
@@ -742,10 +745,13 @@ def _confining(before: Project, after: Project, scene: SceneId | None) -> list[C
         if source.params.get("confined") is True:
             continue
         old = earlier.get(clip_id)
-        if old is not None and old.params.get("file") == source.params.get("file"):
-            if old.params.get("confined") is not True:
-                # 外の編集の前から限っていない物（本人が置いた物）はそのまま
-                continue
+        if (
+            old is not None
+            and old.params.get("file") == source.params.get("file")
+            and old.params.get("confined") is not True
+        ):
+            # 外の編集の前から限っていない物（本人が置いた物）はそのまま
+            continue
         command = SetSource(clip_id, source.with_param("confined", True))
         owner = owners.get(clip_id)
         if owner is not None:

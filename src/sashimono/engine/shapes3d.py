@@ -204,7 +204,10 @@ def _read_limited(path: Path) -> bytes | None:
 
 
 def _within(path: Path, folder: Path) -> bool:
-    """解いた ``path`` が、解いた ``folder`` の中か（区切りごとに、大文字と小文字を OS の決まりで比べる）"""
+    """解いた ``path`` が、解いた ``folder`` の中か
+
+    区切りごとに、大文字と小文字を OS の決まりで比べる
+    """
     child = [os.path.normcase(part) for part in path.parts]
     root = [os.path.normcase(part) for part in folder.parts]
     return len(child) > len(root) and child[: len(root)] == root
@@ -226,7 +229,9 @@ def _dependency(obj: Path, name: str, folder: Path | None) -> Path | None:
 
 
 def model_dependencies(path: Path, allowed: Callable[[Path], bool]) -> tuple[Path, ...]:
-    """OBJ ``path`` が指す MTL と絵のうち、``allowed`` が許さない物（解いた場所） 許さない物は開かない
+    """OBJ ``path`` が指す MTL と絵のうち、``allowed`` が許さない物（解いた場所）
+
+    許さない物は開かない
 
     外の AI がモデルを置く時に、範囲の外の依存を開かずに記録へ出す（#654 の CodeRabbit の講評）
     OBJ そのものは呼ぶ側が範囲で確かめてある 読めない OBJ は依存も無いと見る
