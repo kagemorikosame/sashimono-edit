@@ -28,7 +28,7 @@ import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import IO, Any, BinaryIO
 
 from sashimono import __version__
@@ -47,11 +47,14 @@ from sashimono.core.io.serialize import (
     save_project,
 )
 from sashimono.core.model import MediaId, MediaItem, PackedSpan, Project
+from sashimono.core.model_scope import ModelScope, scope_now
 from sashimono.engine.package.plan import (
     Usage,
     file_fields,
     folder_kinds,
+    map_model_files,
     map_paths,
+    model_files_used,
     unknown_kinds,
     usage,
 )
@@ -65,6 +68,13 @@ from sashimono.engine.package.remux import (
     reencode_media,
 )
 from sashimono.engine.package.scrub import scrub_image, scrubbable
+from sashimono.engine.shapes3d import (
+    ModelFiles,
+    model_file_fits,
+    model_files,
+    rewritten_mtl,
+    rewritten_obj,
+)
 
 __all__ = [
     "MANIFEST",
@@ -182,6 +192,8 @@ class PackResult:
     reencoded: tuple[tuple[str, Reencoded], ...] = ()
     #: 符号にし直すのを選んだのに、できずにそのまま入れた編集用の形式の素材（元の名前）
     not_reencoded: tuple[str, ...] = ()
+    #: 描く時に開かないので収めなかったモデルの OBJ と MTL と絵（元の名前 #654）
+    withheld_model_files: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -220,6 +232,8 @@ class _Entry:
     extra: dict[str, Any] = field(default_factory=dict)
     #: 符号にし直したときの結果（#446）
     reencoded: Reencoded | None = None
+    #: ファイルの代わりに入れる中身 モデルの OBJ と MTL は、中の名前を収めた名前へ書き換えて入れる
+    data: bytes | None = None
 
 
 def _media_name(number: int, source: Path, suffix: str | None = None) -> str:
@@ -266,6 +280,43 @@ def _require_space(folder: Path, needed: int, what: str) -> None:
         )
 
 
+#: 目録の見積もりで、書く前に決まらない欄（大きさと要約）に置く値 どれも書いた後の値より長い
+_PLACEHOLDER_SIZE = 10**18
+_PLACEHOLDER_DIGEST = "0" * 64
+#: 目録の見積もりで、1 つの入れる物に足す余り 作り直した素材の欄（形式の名前と画質）は書いて
+#: から決まる
+_MANIFEST_ROOM = 512
+
+
+def _manifest_refusal(size: int) -> str:
+    """目録が開く側の上限を越える時の知らせ"""
+    limit = _megabytes(_MANIFEST_LIMIT)
+    return (
+        f"パッケージの目録が {_megabytes(size)} になり、開ける上限（{limit}）を超えるので、"
+        "パッケージにできません 入れるファイル（モデルの MTL と絵を含む）を減らしてから"
+        "書き出してください"
+    )
+
+
+def _require_manifest_room(project: Project, entries: list[_Entry], found: Usage) -> None:
+    """書き出す前に、目録が開く側の上限（:data:`_MANIFEST_LIMIT`）に収まるかを見積もる
+
+    モデルの MTL と絵は欄から見えないまま目録の項目になるので、モデルを入れるだけで目録が上限を
+    越え、書けても同じ版で開けないパッケージになりうる（#654 の CodeRabbit の講評） 書いてから
+    分かるより先に、書き出しを始める前に理由を言って断る 上限は開く側と同じ定数を使う
+    """
+    placeholders = [
+        replace(entry, size=_PLACEHOLDER_SIZE, sha256=_PLACEHOLDER_DIGEST) for entry in entries
+    ]
+    project_entry = _Entry(
+        PROJECT_ENTRY, "project", Path(), "", size=_PLACEHOLDER_SIZE, sha256=_PLACEHOLDER_DIGEST
+    )
+    manifest = _manifest(project, placeholders, project_entry, found)
+    estimate = len(json_text(manifest).encode("utf-8")) + _MANIFEST_ROOM * len(entries)
+    if estimate > _MANIFEST_LIMIT:
+        raise PackageError(_manifest_refusal(estimate))
+
+
 def _megabytes(size: int) -> str:
     """大きさを人が読む形にする（知らせの文に使う）"""
     if size >= 1 << 30:
@@ -282,8 +333,12 @@ def write_package(
     progress: Progress = lambda _fraction, _text: None,
     cancelled: Callable[[], bool] = lambda: False,
     expect: Expected | None = None,
+    scope: ModelScope | None = None,
 ) -> PackResult:
     """作品と素材を ``target`` へまとめる 書き終えるまで前のファイルは無傷で残る
+
+    ``scope`` は外の AI が置いたモデルの MTL と絵を収めてよい場所 省けば描く側と同じ今の範囲
+    （:func:`~sashimono.core.model_scope.scope_now`）
 
     ``scratch`` は範囲を切り出した素材を一時に置くフォルダ（1 本ずつ書いては消す）
     止められたら :class:`Cancelled` 書けなければ :class:`PackageError`
@@ -337,6 +392,8 @@ def write_package(
         entries.append(entry)
 
     file_names: dict[str, str] = {}
+    #: 欄の値 -> 入れる物（モデルの OBJ を値のままの文字で由来と結ぶため）
+    file_entries: dict[str, _Entry] = {}
     missing_files: list[str] = []
     for number, value in enumerate(found.files, start=1):
         source = Path(value)
@@ -352,17 +409,70 @@ def write_package(
         )
         entries.append(entry)
         file_names[value] = entry.name
-
+        file_entries[value] = entry
+    # 読めないと決まっている OBJ（開いてよくない・大きすぎる）は、容量を見積もる前に外す 外さずに
+    # 見積もると、収めない大きな OBJ の分まで空きを求めて書ける書き出しを断る（#654 の CodeRabbit）
+    # 本人の物があれば本人の範囲で、外の AI の物だけなら狭い範囲で見る（:func:`_model_parts` と
+    # 同じ）
+    models = model_files_used(project)
+    chosen_scope = scope if scope is not None else scope_now()
+    unfit: list[str] = []
+    for value, origins in models.items():
+        model = file_entries.get(value)
+        if model is None:
+            continue
+        if not model_file_fits(model.source, None if False in origins else chosen_scope):
+            entries.remove(model)
+            del file_names[value]
+            del file_entries[value]
+            unfit.append(model.original)
+    # モデルの MTL と絵は、容量と取り消しを確かめてから読む 先に読むと、書けない書き出し先や
+    # 止めた書き出しでも、依存を読み終えるまで待たせ、読んだ中身を持ち続ける（#654 の CodeRabbit の
+    # 講評）
     total = sum(entry.weight for entry in entries) or 1
     _require_space(target.parent, total, "書き出し先")
     largest = max((entry.weight for entry in entries if entry.spans is not None), default=0)
     if largest:
         _require_space(scratch, largest, "作業用のフォルダ（アプリのキャッシュ）")
+    if cancelled():
+        raise Cancelled
+    parts = _model_parts(
+        [
+            (file_entries[value], origins)
+            for value, origins in models.items()
+            if value in file_entries
+        ],
+        len(found.files) + 1,
+        chosen_scope,
+        cancelled,
+    )
+    parts.withheld[:0] = unfit
+    #: 外の AI のクリップの OBJ の欄の値 -> 外の AI の範囲で収めた物の名前 無ければ名前だけにする
+    outside_names = {
+        value: narrow_name
+        for value, origins in models.items()
+        if True in origins
+        and value in file_entries
+        and (narrow_name := parts.outside.get(file_entries[value].name)) is not None
+    }
+    for dropped in parts.dropped:
+        entries.remove(dropped)
+        for value, name in list(file_names.items()):
+            if name == dropped.name:
+                del file_names[value]
+    entries.extend(parts.added)
+    # 書き換えた OBJ と足した MTL と絵の分で、もう 1 度確かめる
+    total = sum(entry.weight for entry in entries) or 1
+    _require_space(target.parent, total, "書き出し先")
+    _require_manifest_room(project, entries, found)
 
     def missing_name(value: str) -> str:
         """設定が指すファイルの中の名前 入れなかった物は名前だけ"""
         # 見つからないファイルは場所を捨てて名前だけにする 元のフォルダ（ユーザー名が入る）を
         # 人へ渡すパッケージに残さないため 開いた先でも見つからないのは元の PC と同じ
+        if value.startswith(_OUTSIDE_MODEL):
+            value = value.removeprefix(_OUTSIDE_MODEL)
+            return outside_names.get(value, Path(value).name)
         return file_names.get(value, Path(value).name)
 
     metadata_kept: list[str] = []
@@ -420,8 +530,13 @@ def write_package(
                     for item in project.media
                 ),
             )
+            # 外の AI のクリップの OBJ の欄には印を付けてから付け替え、外の AI の範囲で収めた物を
+            # 指させる 欄の値だけで付け替えると、同じ OBJ を指す本人のクリップと同じ物を指す
+            marked = map_model_files(
+                named, lambda value, outside: _OUTSIDE_MODEL + value if outside else value
+            )
             packed = map_paths(
-                named,
+                marked,
                 lambda item: Path(names[item.id]) if item.id in names else _unused_place(item),
                 missing_name,
             )
@@ -430,8 +545,11 @@ def write_package(
             project_entry.size = len(project_bytes)
             project_entry.sha256 = hashlib.sha256(project_bytes).hexdigest()
             zipped.writestr(PROJECT_ENTRY, project_bytes)
-            manifest = _manifest(project, entries, project_entry, found)
-            zipped.writestr(MANIFEST, json_text(manifest).encode("utf-8"))
+            manifest = json_text(_manifest(project, entries, project_entry, found)).encode("utf-8")
+            if len(manifest) > _MANIFEST_LIMIT:
+                # 見積もりは書く前の物 書いた後の目録が越えたら、開けないパッケージを残さずに断る
+                raise PackageError(_manifest_refusal(len(manifest)))
+            zipped.writestr(MANIFEST, manifest)
         progress(1.0, "書き終えました")
 
     try:
@@ -463,6 +581,7 @@ def write_package(
             (entry.original, entry.reencoded) for entry in entries if entry.reencoded is not None
         ),
         not_reencoded=tuple(not_reencoded),
+        withheld_model_files=tuple(dict.fromkeys(parts.withheld)),
     )
 
 
@@ -558,6 +677,19 @@ def _put_entry(
 ) -> None:
     """1 つを入れる 素材は符号にし直すか、切り出すか、取り除くか、そのまま写す"""
     source = entry.source
+    if entry.data is not None:
+        data = entry.data
+        if not options.keep_metadata and not entry.metadata_removed:
+            # モデルの材質の絵 確かめて読んだ中身から付け足しの情報を落とす
+            small = scrubbable(source.suffix) and len(data) <= _SCRUB_LIMIT
+            cleaned = scrub_image(data, source.suffix) if small else None
+            if cleaned is not None:
+                entry.metadata_removed = True
+                data = cleaned
+            else:
+                metadata_kept.append(entry.original)
+        _put_bytes(zipped, entry, data)
+        return
     if entry.role == "media" and options.reencode and editing_codec(source) is not None:
         if _put_reencoded(zipped, entry, options, scratch, cancelled):
             return
@@ -584,6 +716,132 @@ def _put_entry(
         metadata_kept.append(entry.original)
     with source.open("rb") as reader:
         _put_stream(zipped, entry, reader, source.stat().st_size, cancelled)
+
+
+#: 付け替える間だけ外の AI のクリップの OBJ の欄の頭に付ける印 場所に 0 の文字は入らないので、
+#: 本当の値と重ならない
+_OUTSIDE_MODEL = "\x00outside-ai\x00"
+
+
+@dataclass(slots=True)
+class _ModelParts:
+    """:func:`_model_parts` の結果"""
+
+    #: 足す MTL と絵（と、本人の物と中身が違う時の外の AI の物の OBJ）
+    added: list[_Entry]
+    #: 描く時に断るので収めなかった物（元の名前）
+    withheld: list[str]
+    #: 外の AI に使わせない場所の OBJ（パッケージから外す 欄は名前だけにする）
+    dropped: list[_Entry]
+    #: 外の AI のクリップが指す OBJ の入れる物の名前 -> 外の AI の範囲で収めた物の名前（収めなければ
+    #: None）
+    outside: dict[str, str | None]
+
+
+def _model_parts(
+    models: list[tuple[_Entry, frozenset[bool]]],
+    first: int,
+    scope: ModelScope,
+    cancelled: Callable[[], bool],
+) -> _ModelParts:
+    """モデルの OBJ が読む MTL と絵を、モデルの一部として収める物 OBJ の中の名前も書き換える
+
+    欄からは OBJ しか見えないので、OBJ だけを入れると、別の PC で開くと MTL と絵が無く、灰色と
+    白で描かれる（#654 の CodeRabbit の講評） 描く時と同じ決まり（:func:`model_files` OBJ の
+    フォルダの下の物だけ 外の AI が置いた物は ``scope`` の中の物だけ）で選ぶ 描く時に断る物を
+    収めると、プレビューで断った MTL や絵まで人へ渡る（#654 の CodeRabbit の講評） 収めなかった
+    物は結果に出す
+
+    中は番号の名前で平らに置くので、OBJ の ``mtllib`` と MTL の ``map_Kd`` を収めた名前へ
+    書き換える 書き換えた中身は注釈と収めない場所を落とし、元の PC の場所（利用者の名前が入る）を
+    残さない 中身はどれも確かめた記述子のまま読んだ物で、名前で開き直さない
+
+    ``models`` は OBJ の欄の値ごとの入れる物と、その値を指すクリップの由来の集まり 同じ値を本人の
+    クリップと外の AI のクリップの両方が指す時は、由来ごとに別に収める 本人の物は入れる物を、外の
+    AI の物は狭い範囲で読み直して収めた物（中身が同じなら同じ物）を指す 1 つにまとめると、本人の物
+    が狭い範囲で材質を失う（#654 の CodeRabbit の講評） 由来は値の文字のまま結び、``Path`` で
+    比べない Windows の ``Path`` は大文字と小文字を区別しないので、大文字と小文字を区別するフォルダ
+    で別の物を指す 2 つの値の由来がまとまり、外の AI の物まで広い範囲で読む（#654 の CodeRabbit の
+    講評） 収めた MTL と絵も実体の場所の文字と中身で使い回し、狭い範囲で読んだ物と中身の違う物を
+    外の AI の物に指させない 1 つ読むたびに ``cancelled`` を見る
+    """
+    result = _ModelParts([], [], [], {})
+    #: （絵の実体の場所, 中身） -> 収めた名前（同じ絵を使う OBJ が幾つあっても 1 度だけ入れる）
+    pictures: dict[tuple[str, bytes], str] = {}
+    #: （MTL の実体の場所, 書き換えた中身） -> 収めた名前 絵の名前は OBJ のフォルダから解くので、
+    #: 同じ MTL でも OBJ ごとに指す絵が違いうる 場所だけで使い回すと、後の OBJ が前の OBJ の絵を
+    #: 指す（#654 の CodeRabbit）
+    libraries: dict[tuple[str, bytes], str] = {}
+
+    def put(place: Path, data: bytes, *, rewritten: bool) -> _Entry:
+        entry = _Entry(
+            name=_file_name(first + len(result.added), place),
+            role="file",
+            source=place,
+            original=place.name,
+            weight=len(data),
+            data=data,
+            # 書き換えた OBJ と MTL は注釈と場所を落としてある
+            metadata_removed=rewritten,
+        )
+        result.added.append(entry)
+        return entry
+
+    def bundled(files: ModelFiles) -> bytes:
+        """MTL と絵を収め、収めた名前へ書き換えた OBJ の中身"""
+        result.withheld.extend(place.name for place in files.refused)
+        textures: dict[str, str] = {}
+        for name, place, data in files.textures:
+            picture = (str(place), data)
+            if picture not in pictures:
+                pictures[picture] = PurePosixPath(put(place, data, rewritten=False).name).name
+            textures[name] = pictures[picture]
+        names: dict[str, str] = {}
+        for name, place, data in files.libraries:
+            text = rewritten_mtl(data, textures)
+            library = (str(place), text)
+            if library not in libraries:
+                libraries[library] = PurePosixPath(put(place, text, rewritten=True).name).name
+            names[name] = libraries[library]
+        return rewritten_obj(files.data, names)
+
+    for entry, origins in models:
+        if cancelled():
+            raise Cancelled
+        own, outside = False in origins, True in origins
+        # 本人の物があれば entries の物は本人の範囲（OBJ のフォルダの下）で、外の AI の物だけ
+        # なら狭い範囲で収める
+        files = model_files(entry.source, None if own else scope)
+        if files is None:
+            # 開いてよくない・確かめた後に差し替えられた・読めない・壊れた OBJ は収めない 普通の
+            # ファイルの写しへ回すと、名前で開き直して確かめていない中身（範囲の外の物や、元の
+            # 場所の入った注釈）を収める（#654 の CodeRabbit の講評）
+            result.dropped.append(entry)
+            result.withheld.append(entry.original)
+            if outside:
+                result.outside[entry.name] = None
+            continue
+        entry.data = bundled(files)
+        entry.metadata_removed = True
+        entry.weight = len(entry.data)
+        if not outside:
+            continue
+        if not own:
+            result.outside[entry.name] = entry.name
+            continue
+        if cancelled():
+            raise Cancelled
+        narrow = model_files(entry.source, scope)
+        if narrow is None:
+            result.withheld.append(entry.original)
+            result.outside[entry.name] = None
+            continue
+        data = bundled(narrow)
+        # 中身が同じなら（範囲で外れる物が無ければ）本人の物と同じ物を指す
+        result.outside[entry.name] = (
+            entry.name if data == entry.data else put(entry.source, data, rewritten=True).name
+        )
+    return result
 
 
 def _put_cut(

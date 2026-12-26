@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from collections import deque
 from collections.abc import Sequence
+from typing import NamedTuple
 
 import numpy as np
 from OpenGL import GL
@@ -22,7 +23,7 @@ from sashimono.core.model import Effect
 from sashimono.engine.camera3d import FAR, CameraView, placed_points, plane_pose
 from sashimono.engine.gpu import Compositor, Framebuffer
 from sashimono.engine.gpu.post3d import DEPTH_BLUR_SCALE, SceneFinish, blur_reach
-from sashimono.engine.gpu.scene3d import DepthScene, Plane
+from sashimono.engine.gpu.scene3d import DepthScene, Mesh, Plane
 from sashimono.engine.lighting import Bloom, Lighting
 
 #: 3D の品質ごとの 影の絵の 1 辺・影の縁をならす幅・深度ぼけの拾う点の数
@@ -30,7 +31,18 @@ from sashimono.engine.lighting import Bloom, Lighting
 #: 標準は影の絵を半分の細かさにして、縁が倍ほど柔らかく粗くなる
 QUALITY = {"standard": (1024, 0, 48), "high": (2048, 0, 160)}
 
-__all__ = ["CameraStage", "screen_box"]
+__all__ = ["CameraStage", "StageMark", "screen_box"]
+
+
+class StageMark(NamedTuple):
+    """それまでに集めた板と立体の数（:attr:`CameraStage.count`）
+
+    板と立体は別の一覧に積むので、片方の数だけを印にすると、直前オブジェクトが画面を
+    作り直すとき、印より後に置いた立体まで写るか、前に置いた立体が写らない
+    """
+
+    planes: int
+    meshes: int
 
 
 #: 置き場の余りを決めるときに見る、近ごろ描いたコマの数 板の多い場面を過ぎたら、これだけの
@@ -46,7 +58,8 @@ class CameraStage:
         self._finish: SceneFinish | None = None
         self._buffers: list[Framebuffer] = []
         self._planes: list[Plane] = []
-        #: このカメラで写し取った絵の数（置き場を使う数）
+        self._meshes: list[Mesh] = []
+        #: このカメラで写し取った絵の数（板と立体で置き場を分け合う）
         self._captured = 0
         #: 近ごろ撮り終えたカメラが使った置き場の数 多い場面を過ぎた後の余りを放すのに使う
         self._recent: deque[int] = deque(maxlen=_RECENT_FRAMES)
@@ -56,6 +69,7 @@ class CameraStage:
     def begin(self) -> None:
         """1 つのカメラの板を集め始める"""
         self._planes = []
+        self._meshes = []
         self._captured = 0
 
     def _capture(self, layer: Compositor, box: tuple[int, int, int, int]) -> Framebuffer:
@@ -90,6 +104,82 @@ class CameraStage:
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR_MIPMAP_LINEAR)
         GL.glBindTexture(GL.GL_TEXTURE_2D, 0)
         return buffer
+
+    def add_shape(
+        self,
+        layer: Compositor,
+        placing: Sequence[Effect],
+        frame: int,
+        resolution: tuple[int, int],
+        order: int,
+        vertices: np.ndarray,
+        *,
+        box: tuple[int, int, int, int],
+        shrink: float = 1.0,
+        gloss: float = 70.0,
+        cull: bool = False,
+        pivot: tuple[float, float, float, float] | None = None,
+        mirror: tuple[float, float, float, float] | None = None,
+    ) -> None:
+        """``layer`` に描いた絵を、立体（立方体・球体・簡易変形）の面に貼って置く
+
+        ``vertices`` は形の座標（絵の中央が原点）の頂点 置き方は板と同じ固定の変形で決める
+        ``pivot`` と ``mirror`` は板（:meth:`add`）と同じ入れ物 中身の範囲で支点を決めると、
+        箱を基準にした支点（中央・端・原点）を選んだ立体だけが、板と違う所の周りで回る
+        （#654 の CodeRabbit）
+        """
+        buffer = self._capture(layer, box)
+        placed_box = screen_box(layer, box, resolution, shrink)
+        centre = np.eye(4)
+        centre[0, 3] = (placed_box[0] + placed_box[2]) / 2.0
+        centre[1, 3] = (placed_box[1] + placed_box[3]) / 2.0
+        turning = pivot if pivot is not None else placed_box
+        pose = (
+            plane_pose(
+                placing, frame, turning, mirror if mirror is not None else turning, solid=True
+            )
+            @ centre
+        )
+        self._meshes.append(
+            Mesh(
+                vertices=vertices,
+                pose=pose,
+                # 写し取った絵は GL の向き（下が 0） 形の絵の位置は上が 0 なので返す
+                parts=((buffer.color, 0, len(vertices), True),),
+                order=order,
+                gloss=gloss,
+                cull=cull,
+            )
+        )
+
+    def add_solid(
+        self,
+        placing: Sequence[Effect],
+        frame: int,
+        order: int,
+        vertices: np.ndarray,
+        parts: Sequence[tuple[int, int, int, bool]],
+        *,
+        gloss: float = 70.0,
+        cull: bool = False,
+        self_lit: bool = False,
+    ) -> None:
+        """自分で形を持つ物（ランダム小物配置・モデルファイル）を置く ``parts`` は絵ごとの
+        （テクスチャ, 始めの頂点, 頂点の数, 絵の上下を返すか）
+        """
+        if len(vertices) == 0:
+            return
+        self._meshes.append(
+            Mesh(
+                vertices=vertices,
+                pose=plane_pose(placing, frame, None, solid=True),
+                parts=tuple(parts),
+                order=order,
+                gloss=gloss,
+                cull=cull,
+                self_lit=self_lit,
+            )
+        )
 
     def add(
         self,
@@ -160,10 +250,45 @@ class CameraStage:
             )
         )
 
+    def add_shot(
+        self,
+        layer: Compositor,
+        resolution: tuple[int, int],
+        order: int,
+        view: CameraView,
+        centre: Sequence[float],
+    ) -> None:
+        """同じカメラ ``view`` で撮り終えた ``layer`` の絵を、画面の同じ所へ戻す板として置く
+
+        いつもの板（:meth:`add`）にすると、撮った絵へ同じカメラの遠近をもう一度掛け、手前の物は
+        さらに大きく、奥の物はさらに小さく写る（#654 の CodeRabbit） 板の四隅を、カメラから
+        画面の四隅へ伸ばした線の上に置くと、遠近を打ち消して撮った絵のまま写る 奥行きは
+        ``centre``（撮った物の中心 空間の位置）と同じにし、ほかの板との前後は中心で決める
+        """
+        box = layer.content_box()
+        if box is None:
+            return
+        buffer = self._capture(layer, box)
+        x0, y0, x1, y1 = screen_box(layer, box, resolution, 1.0)
+        rows = view.basis()
+        eye = np.asarray(view.eye, dtype=np.float64)
+        ahead = float(rows[2] @ (np.asarray(centre, dtype=np.float64) - eye))
+        focal = view.focal
+        # カメラの後ろや近すぎる所は画面の面の距離に置く（写り方は同じ 前後だけが変わる）
+        distance = ahead if ahead > 1.0 else focal
+        scale = distance / focal
+        # 画面の画素（中央が原点）からカメラの右・下・前の向きへ そこから空間へ
+        flat = ((x0, y1), (x1, y1), (x0, y0), (x1, y0))
+        placed = [eye + rows.T @ np.array([x * scale, y * scale, distance]) for x, y in flat]
+        corners = tuple((float(p[0]), float(p[1]), float(p[2])) for p in placed)
+        self._planes.append(
+            Plane(texture=buffer.color, corners=corners, order=order, gloss=0.0, shot=True)
+        )
+
     @property
-    def count(self) -> int:
-        """これまでに集めた板の数（:meth:`finish` の ``upto`` に渡す印）"""
-        return len(self._planes)
+    def count(self) -> StageMark:
+        """これまでに集めた板と立体の数（:meth:`finish` の ``upto`` に渡す印）"""
+        return StageMark(len(self._planes), len(self._meshes))
 
     def finish(
         self,
@@ -177,21 +302,23 @@ class CameraStage:
         quality: str = "high",
         resolution: tuple[int, int] = (1920, 1080),
         keep: bool = False,
-        upto: int | None = None,
+        upto: StageMark | None = None,
     ) -> None:
         """集めた板を ``target``（透明から始めた合成先）へ描く
 
         ``depth_blur`` はカメラ制御の深度ぼけ、``quality`` は 3D の品質（standard / high）
         ``keep`` なら描いた後も板を残す 撮る途中で、それまでに撮った絵を画面として読む物
         （フレームバッファ・スクリプトの画面）に渡すために使う ``upto`` を渡すと、その数
-        （:attr:`count`）までに集めた板だけを描く（板は残す） 直前オブジェクトが下の物を描き
-        直すとき、下の物を撮った時の画面を作り直すため
+        （:attr:`count`）までに集めた板と立体だけを描く（どちらも残す） 直前オブジェクトが
+        下の物を描き直すとき、下の物を撮った時の画面を作り直すため
         """
-        planes = self._planes if upto is None else self._planes[:upto]
-        if planes:
+        planes = self._planes if upto is None else self._planes[: upto.planes]
+        meshes = self._meshes if upto is None else self._meshes[: upto.meshes]
+        if planes or meshes:
             self._draw(
                 target,
                 planes,
+                meshes,
                 view,
                 mix=mix,
                 lighting=lighting,
@@ -202,12 +329,14 @@ class CameraStage:
             )
         if not keep and upto is None:
             self._planes = []
+            self._meshes = []
             self._used = max(self._used, self._captured)
 
     def _draw(
         self,
         target: Compositor,
         planes: list[Plane],
+        meshes: list[Mesh],
         view: CameraView,
         *,
         mix: bool,
@@ -217,7 +346,9 @@ class CameraStage:
         quality: str,
         resolution: tuple[int, int],
     ) -> None:
-        """``planes`` を ``target`` へ描き、光・深度ぼけ・ブルームの仕上げを当てる"""
+        """板（``planes``）と立体（``meshes``）を ``target`` へ描き、光・深度ぼけ・ブルームの
+        仕上げを当てる
+        """
         if self._scene is None:
             self._scene = DepthScene()
         shadow_size, shadow_reach, samples = QUALITY.get(quality, QUALITY["high"])
@@ -232,6 +363,7 @@ class CameraStage:
             linear=not target.encoded,
             shadow_size=shadow_size,
             shadow_reach=shadow_reach,
+            meshes=meshes,
             glow=glowing,
             soft_depth=depth_blur > 0.0,
         )
@@ -246,6 +378,12 @@ class CameraStage:
                 float((to_view @ np.array([*corner, 1.0]))[2])
                 for plane in planes
                 for corner in plane.corners
+            ] + [
+                # 立体は中心だけでなく囲む箱の隅の奥行きも入れる 中心が焦点の面にある立方体は、
+                # 中心だけだと半径 0 になり、手前や奥の面がぼけない（#654 の CodeRabbit）
+                float((to_view @ np.array([*corner, 1.0]))[2])
+                for mesh in meshes
+                for corner in mesh.corners()
             ]
             self._finish.depth_blur(
                 target.canvas,
@@ -255,6 +393,7 @@ class CameraStage:
                 strength=strength,
                 radius=blur_reach(strength, focus, depths),
                 samples=samples,
+                shot=self._scene.soft_shot_texture,
             )
         if bloom is not None and glowing:
             if self._finish is None:

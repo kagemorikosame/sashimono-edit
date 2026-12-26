@@ -44,9 +44,50 @@ __all__ = [
     "PinnedFolder",
     "folder_of",
     "is_pinned",
+    "owner_only_access",
     "pin_folder",
     "verify_pinned",
 ]
+
+
+#: Windows の許しの印 ``SE_DACL_PRESENT``・``SE_DACL_PROTECTED``（親から受け継がない）・
+#: ``SE_SELF_RELATIVE``
+_OWNER_ONLY_CONTROL = 0x0004 | 0x1000 | 0x8000
+#: ファイルのすべての権利（``FILE_ALL_ACCESS``）
+_FILE_ALL_ACCESS = 0x001F01FF
+
+
+def owner_only_access() -> bytes:
+    """今の利用者だけがすべてできる、親から受け継がない DACL の自己相対の記述子（Windows）
+
+    許すのは新しく作る物の持ち主になりうる SID（:func:`sashimono.native.safe_io_current_owners`
+    トークンの利用者と既定の持ち主） 片方だけに許すと、管理者として動く時に作った物を自分で
+    読み戻せず、照らせない 取れなければ ``OSError``（控えは作らずに断る 受け継ぐ形で作らない）
+    """
+    owners = list(dict.fromkeys(native.safe_io_current_owners()))
+    if not owners:
+        raise OSError("今の利用者の SID が取れないので、持ち主だけの物を作れません")
+    entries = b"".join(
+        bytes((0, 0))
+        + (8 + len(sid)).to_bytes(2, "little")
+        + _FILE_ALL_ACCESS.to_bytes(4, "little")
+        + sid
+        for sid in owners
+    )
+    acl = (
+        bytes((2, 0))
+        + (8 + len(entries)).to_bytes(2, "little")
+        + len(owners).to_bytes(2, "little")
+        + bytes(2)
+        + entries
+    )
+    header = bytes((1, 0)) + _OWNER_ONLY_CONTROL.to_bytes(2, "little") + bytes(12)
+    return header + (20).to_bytes(4, "little") + acl
+
+
+#: 試験が、許しを受け継ぎ直した後で最後の名前へ移す前に止まった時を作るための印
+#: （:meth:`Folder.place_inherited`） アプリは立てない
+STOP_BEFORE_PLACING = False
 
 
 class FolderSwappedError(OSError):
@@ -122,6 +163,21 @@ class Folder:
         number = native.safe_io_create(self._handle, str(self.path), name, mode, access)
         return os.fdopen(number, "wb")
 
+    def create_unshared(self, name: str, shelter: str) -> BinaryIO:
+        """``name`` を、フォルダの許しを受け継がない持ち主だけの物として新しく作って書くために開く
+
+        中身を照らし終えるまで、元を読めない人に渡さない物（手の保存の世代の控え）に使う
+        :meth:`create` の ``private`` だけでは、Windows はフォルダの DACL を、macOS はフォルダの
+        継承の ACL を、作った時から受け継ぎ、照らす前の中身を棚を読める人が読める（#653 の承認の
+        講評） Linux と macOS は自分だけのフォルダ ``shelter`` の中で ACL を外して作ってから移し
+        （:func:`sashimono.native.safe_io_create_private`）、Windows は今の利用者だけに許す受け継が
+        ない DACL を持たせて作る どちらもこのフォルダの手を基準に作る（名前で開き直さない）
+        Windows で照らし終えた物は :meth:`place_inherited` で置き、棚の許しを受け継ぎ直す
+        """
+        if sys.platform == "win32":
+            return self.create(name, private=True, access=owner_only_access())
+        return self.create(name, private=True, shelter=shelter)
+
     def rename(self, source: str, target: str, *, replace: bool) -> None:
         """``source`` を ``target`` へ付け替える
 
@@ -129,13 +185,46 @@ class Folder:
         """
         native.safe_io_rename(self._handle, str(self.path), source, target, replace)
 
+    def place_inherited(
+        self, source: str, target: str, expected: tuple[int, int], mode: int | None = None
+    ) -> bool:
+        """照らした一時の物 ``source`` にこのフォルダが受け継がせる許しを当て直してから、
+        置き換えずに ``target`` へ置く（:func:`sashimono.native.safe_io_place_inherited`）
+        当て直したら真
+
+        :meth:`create_unshared` で作った物は、照らし終えるまで受け継がない（Windows は今の利用者
+        だけの DACL Linux と macOS は ACL を外した場所で作る） そのまま置くと、棚の受け継がせる
+        許しで控えを読んでいた人（戻す人）が新しい控えを読めない（#654 の CodeRabbit の講評）
+        当ててから移すので、途中で止まっても最後の名前に受け継がない物は残らない Linux と macOS は
+        棚に受け継がせる許しが無ければ何も当てずに置いて偽（権限は呼ぶ側が置いた後に付ける）
+        ``mode`` は当てる時に付ける権限の数字（Linux と macOS） 身元が ``expected`` の物だけを
+        置く 先があれば ``FileExistsError``
+        """
+        return native.safe_io_place_inherited(
+            self._handle, str(self.path), source, target, expected, mode, STOP_BEFORE_PLACING
+        )
+
+    def access_like_new(self, reader: BinaryIO) -> bool:
+        """開いたファイル ``reader`` の許しが、このフォルダに今新しく置くなら付く物と同じか
+
+        Linux と macOS の名前付きの許し（棚が受け継がせる物）を比べる 前の作り方の控えや、許しを
+        足した控えを使い回すと、戻す人が読めない控えや、読めるはずの無い人が読める控えが残り続ける
+        Windows は真（DACL は呼ぶ側が比べる）
+        """
+        return native.safe_io_access_like_new(self._handle, reader.fileno())
+
     def stat(self, name: str) -> NameStatus:
         """``name`` の身元（リンクは辿らない） 無ければ ``FileNotFoundError``"""
         return NameStatus(*native.safe_io_stat(self._handle, str(self.path), name))
 
-    def remove_shelter(self, shelter: str) -> None:
-        """落ちた書き手が残した仮のフォルダ ``shelter`` を中ごと消す（Linux と macOS）"""
-        native.safe_io_remove_shelter(self._handle, str(self.path), shelter)
+    def remove_shelter(self, shelter: str, expected: NameStatus) -> None:
+        """落ちた書き手が残した仮のフォルダ ``shelter`` を中ごと消す（Linux と macOS）
+
+        ``expected`` は並べた後に :meth:`stat` で見た身元 消す時に同じ実体かを照らし、違えば
+        消さずに ``OSError`` 見た後に同じ名前へ置かれた別の実体を消さない（#654 の CodeRabbit）
+        """
+        identity = (expected.device, expected.inode)
+        native.safe_io_remove_shelter(self._handle, str(self.path), shelter, identity)
 
     def unlink(self, name: str) -> None:
         """``name`` を消す 無ければ ``FileNotFoundError``"""

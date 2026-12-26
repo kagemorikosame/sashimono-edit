@@ -56,6 +56,9 @@ in vec2 v_uv;
 out vec4 frag_color;
 uniform sampler2D u_color;
 uniform sampler2D u_depth;
+// 撮り終えた絵の板の所の印（赤が 1） 撮った時にぼけは掛かっているので、その画素は広げない
+uniform sampler2D u_shot;
+uniform bool u_has_shot;
 // 奥行き（0..1）に掛けて画素へ戻す数
 uniform float u_far;
 uniform float u_focus;
@@ -64,17 +67,26 @@ uniform float u_strength;
 uniform float u_radius;
 uniform int u_samples;
 
+// ぼけの半径は拾う半径（u_radius 最大 256 画素 blur_reach）で抑える 抑えないと、強いぼけで
+// 自分の円が拾う範囲より大きくなり、届く重みがわずかで足りない分を元の画素で埋め、元の画素が
+// 99% 残って輪郭がくっきり戻る（#653 の Codex）
 float coc(float depth) {
     if (depth >= 1.0) return 0.0;
     float z = max(depth * u_far, 1.0);
-    return u_strength * abs(z - u_focus) / z;
+    return min(u_strength * abs(z - u_focus) / z, u_radius);
+}
+
+// 前後は奥行きのまま決め、撮った絵の板の所だけ半径を 0 にする
+float coc_at(vec2 uv, float depth) {
+    if (u_has_shot && texture(u_shot, uv).r > 0.5) return 0.0;
+    return coc(depth);
 }
 
 void main() {
     vec2 size = vec2(textureSize(u_color, 0));
     vec4 centre = texture(u_color, v_uv);
     float depth = texture(u_depth, v_uv).r;
-    float own = coc(depth);
+    float own = coc_at(v_uv, depth);
     vec4 total = vec4(0.0);
     float weight = 0.0;
     // 何も無い所（奥行き 1）から届いた割合 ぼけた物の輪郭の内側では、外の透明な所の分だけ
@@ -105,7 +117,7 @@ void main() {
             if (own >= r && own >= 0.5) empty += min(area / (own * own), 1.0);
             continue;
         }
-        float spread = coc(other_depth);
+        float spread = coc_at(uv, other_depth);
         if (spread < r || spread < 0.5) continue;
         // 奥でぼけた物は、手前でくっきりした物の上へにじませない
         if (other_depth > depth + 1e-6 && own < r) continue;
@@ -265,8 +277,12 @@ class SceneFinish:
         strength: float,
         radius: float,
         samples: int,
+        shot: int = 0,
     ) -> None:
-        """``canvas`` の絵を奥行き（``depth`` 0..1 の奥行きの絵）でぼかす"""
+        """``canvas`` の絵を奥行き（``depth`` 0..1 の奥行きの絵）でぼかす
+
+        ``shot`` は撮り終えた絵の板の所の印の絵（赤が 1 0 なら無い） 印の所は広げない
+        """
         if strength <= 0.0 or radius < 0.5:
             return
         source = self._copy_of(canvas)
@@ -277,6 +293,9 @@ class SceneFinish:
         program.use()
         program.bind_texture("u_color", source.color, unit=0)
         program.bind_texture("u_depth", depth, unit=1)
+        # 結ばない口は実装によって読めないので、印が無い時も何かを結び、使わない印を立てる
+        program.bind_texture("u_shot", shot or depth, unit=2)
+        program.set_bool("u_has_shot", bool(shot))
         program.set_float("u_far", far)
         program.set_float("u_focus", focus)
         program.set_float("u_strength", strength)

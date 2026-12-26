@@ -1,0 +1,367 @@
+"""モデルのファイルを開いてよいかの決まり（#654 の CodeRabbit の講評）
+
+OBJ と、それが指す MTL と絵を開く所は :func:`shapes3d.authorize_model_file` 1 つを通す
+編集の側（外の AI が置く時）と描く側と持ち出し用パッケージが、同じ決まりで開く物を決める
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import threading
+from pathlib import Path
+
+import pytest
+
+from sashimono.core.model_scope import ModelScope, scope_now, set_scope_source
+from sashimono.engine import shapes3d
+from sashimono.engine.encode.export_job import AviUtlRuntime
+
+_TRIANGLE = "v 0 0 0\nv 1 0 0\nv 0 1 0\n"
+
+
+def _colours(model: shapes3d.Model) -> set[tuple[float, ...]]:
+    return {tuple(round(float(c), 2) for c in row[8:11]) for row in model.vertices}
+
+
+def test_a_library_next_to_the_obj_folder_is_never_opened(tmp_path: Path) -> None:
+    """OBJ のフォルダの外の MTL は、本人が置いたモデルでも開かない 外を指す OBJ を渡されると、
+    アプリの権限で別の場所や共有のフォルダを開く（読む範囲を外す道は作らない）
+    """
+    (tmp_path / "models").mkdir()
+    (tmp_path / "外.mtl").write_text("newmtl red\nKd 1 0 0\n", encoding="utf-8")
+    obj = tmp_path / "models" / "形.obj"
+    obj.write_text(f"mtllib ../外.mtl\n{_TRIANGLE}usemtl red\nf 1 2 3\n", encoding="utf-8")
+    model = shapes3d.load_model(obj, False)
+    assert model is not None
+    assert [place.name for place in model.refused] == ["外.mtl"]
+    assert (1.0, 0.0, 0.0) not in _colours(model)
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="大文字と小文字を区別するフォルダを作れる所だけ"
+)
+def test_a_sibling_folder_that_differs_only_in_case_is_outside(tmp_path: Path) -> None:
+    """大文字と小文字をそろえて比べると、区別するフォルダの中の ``Models`` と ``models`` を同じと
+    見て、兄弟のフォルダの MTL を OBJ のフォルダの中と見誤る（#654 の CodeRabbit）
+    """
+    upper, lower = tmp_path / "Models", tmp_path / "models"
+    upper.mkdir()
+    try:
+        lower.mkdir()
+    except FileExistsError:
+        pytest.skip("大文字と小文字を区別しないフォルダ")
+    (lower / "a.mtl").write_text("newmtl red\nKd 1 0 0\n", encoding="utf-8")
+    obj = upper / "形.obj"
+    obj.write_text(f"mtllib ../models/a.mtl\n{_TRIANGLE}usemtl red\nf 1 2 3\n", encoding="utf-8")
+    model = shapes3d.load_model(obj, False)
+    assert model is not None
+    assert [place.name for place in model.refused] == ["a.mtl"]
+
+
+def _link_folder(link: Path, target: Path) -> None:
+    """``link`` を ``target`` を指すフォルダのリンクにする Windows は特権の要らない接合点"""
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+def _swapped_before_opening(
+    monkeypatch: pytest.MonkeyPatch, name: str, folder: Path, outside: Path
+) -> None:
+    """``name`` を開く直前に、``folder`` を ``outside`` を指すリンクへ差し替える（1 度だけ）"""
+    plain = os.open
+    swapped: list[bool] = []
+
+    def opening(path: object, flags: int, *args: object, **kwargs: object) -> int:
+        if not swapped and Path(str(path)).name == name:
+            swapped.append(True)
+            folder.rename(folder.with_name(folder.name + "-前"))
+            _link_folder(folder, outside)
+        return plain(path, flags, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "open", opening)
+
+
+def test_a_library_swapped_after_the_check_is_not_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """確かめた名前を後から開き直すと、その間にフォルダをリンクへ差し替えられた時、範囲の外の
+    MTL を読む（#654 の CodeRabbit） 開いた物の実体の場所で確かめ直し、同じ手のまま読む
+    """
+    models, outside = tmp_path / "models", tmp_path / "外"
+    (models / "sub").mkdir(parents=True)
+    outside.mkdir()
+    (models / "sub" / "a.mtl").write_text("newmtl red\nKd 0 0 1\n", encoding="utf-8")
+    (outside / "a.mtl").write_text("newmtl red\nKd 1 0 0\n", encoding="utf-8")
+    obj = models / "形.obj"
+    obj.write_text(f"mtllib sub/a.mtl\n{_TRIANGLE}usemtl red\nf 1 2 3\n", encoding="utf-8")
+    _swapped_before_opening(monkeypatch, "a.mtl", models / "sub", outside)
+    model = shapes3d.load_model(obj, False)
+    assert model is not None
+    assert (1.0, 0.0, 0.0) not in _colours(model)
+    assert [place.name for place in model.refused] == ["a.mtl"]
+
+
+def test_a_picture_swapped_after_loading_is_not_read(tmp_path: Path) -> None:
+    """読んだ時に確かめた絵の場所も、後でリンクへ差し替えられると範囲の外を指す 描く直前に
+    確かめ直す（#654 の CodeRabbit） 覚えた場所の名前で読むと、範囲の外の画像を読む
+    """
+    models, outside = tmp_path / "models", tmp_path / "外"
+    (models / "tex").mkdir(parents=True)
+    outside.mkdir()
+    (models / "tex" / "a.png").write_bytes(b"inside")
+    (outside / "a.png").write_bytes(b"outside")
+    (models / "a.mtl").write_text("newmtl pic\nKd 1 1 1\nmap_Kd tex/a.png\n", encoding="utf-8")
+    obj = models / "形.obj"
+    obj.write_text(f"mtllib a.mtl\n{_TRIANGLE}usemtl pic\nf 1 2 3\n", encoding="utf-8")
+    model = shapes3d.load_model(obj, False)
+    assert model is not None
+    ((texture, _first, _count),) = model.parts
+    assert texture is not None
+    assert shapes3d.read_model_texture(model, texture) == b"inside"
+    (models / "tex").rename(models / "tex-前")
+    _link_folder(models / "tex", outside)
+    assert shapes3d.read_model_texture(model, texture) is None
+
+
+def test_a_special_file_is_not_read_forever(tmp_path: Path) -> None:
+    """大きさを見てから丸ごと読むと、大きさを 0 と言う特別なファイル（``/dev/zero`` や名前付きの
+    管）で読み終わらず、画面ごと止まる（#654 の CodeRabbit） 開いた物が普通のファイルかを確かめて
+    から読む 管は書く人が来るまで開くのも止まるので、止まったかを別のスレッドで見る
+    """
+    obj = tmp_path / "形.obj"
+    if sys.platform == "win32":
+        pytest.skip("名前付きの管を作れる所だけ")
+    else:
+        os.mkfifo(obj)
+    found: dict[str, object] = {}
+
+    def load() -> None:
+        found["model"] = shapes3d.load_model(obj, False)
+
+    worker = threading.Thread(target=load, daemon=True)
+    worker.start()
+    worker.join(5.0)
+    stuck = worker.is_alive()
+    if stuck:
+        # 止まった読み手を、書き手として開いて閉じることで終わらせる（試験の後に残さない）
+        with obj.open("wb"):
+            pass
+        worker.join(5.0)
+    assert not stuck
+    assert found["model"] is None
+    assert shapes3d.model_dependencies(obj, ModelScope(project_folder=str(tmp_path))) == ()
+
+
+def test_the_obj_itself_is_checked_before_it_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """外の AI の範囲の外の OBJ は、中の MTL を調べるためにも読まない 先に読むと、断る編集でも
+    範囲の外のファイルを開く（#654 の CodeRabbit の講評）
+    """
+    inside, outside = tmp_path / "作品", tmp_path / "外"
+    inside.mkdir()
+    outside.mkdir()
+    obj = outside / "形.obj"
+    obj.write_text(f"mtllib a.mtl\n{_TRIANGLE}f 1 2 3\n", encoding="utf-8")
+    read: list[Path] = []
+    plain = os.open
+
+    def watched(path: object, flags: int, *args: object, **kwargs: object) -> int:
+        read.append(Path(str(path)))
+        return plain(path, flags, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "open", watched)
+    scope = ModelScope(project_folder=str(inside))
+    assert shapes3d.model_dependencies(obj, scope) == ()
+    assert shapes3d.load_model(obj, False, scope=scope) is None
+    assert all(path.name != "形.obj" for path in read)
+
+
+def test_an_outside_ai_model_keeps_to_the_deepest_registration(tmp_path: Path) -> None:
+    """外の AI が置いたモデルは、AI に使わせる分類の登録の中でも、使わせない分類で登録した子の
+    フォルダの MTL と絵を開かない（編集の側のいちばん深い登録の決まりと同じ） 描く時も同じ関数で
+    断る（置いた時の記録だけで済ませない）
+    """
+    shared = tmp_path / "共有"
+    private = shared / "非公開"
+    private.mkdir(parents=True)
+    (private / "a.mtl").write_text("newmtl red\nKd 1 0 0\n", encoding="utf-8")
+    obj = shared / "形.obj"
+    obj.write_text(f"mtllib 非公開/a.mtl\n{_TRIANGLE}usemtl red\nf 1 2 3\n", encoding="utf-8")
+    scope = ModelScope(
+        folders=((str(shared), "効果音"), (str(private), "動画")), ai_categories=("効果音",)
+    )
+    model = shapes3d.load_model(obj, False, scope=scope)
+    assert model is not None
+    assert (1.0, 0.0, 0.0) not in _colours(model)
+    assert shapes3d.model_dependencies(obj, scope) == model.refused
+    # 本人が置いた物（範囲を渡さない）は OBJ のフォルダの下なので読む
+    own = shapes3d.load_model(obj, False)
+    assert own is not None and (1.0, 0.0, 0.0) in _colours(own)
+
+
+def test_the_renderer_store_uses_the_current_scope_for_outside_models(tmp_path: Path) -> None:
+    """描く側は、外の AI の印の付いたモデルを、画面が渡した今の範囲で開く 範囲を知らなければ
+    何も使わせない（空の範囲）
+    """
+    (tmp_path / "a.mtl").write_text("newmtl red\nKd 1 0 0\n", encoding="utf-8")
+    obj = tmp_path / "形.obj"
+    obj.write_text(f"mtllib a.mtl\n{_TRIANGLE}usemtl red\nf 1 2 3\n", encoding="utf-8")
+    store = shapes3d.ModelStore()
+    set_scope_source(None)
+    try:
+        assert store.get(obj, False, outside=True) is None
+        set_scope_source(lambda: ModelScope(project_folder=str(tmp_path)))
+        model = store.get(obj, False, outside=True)
+        assert model is not None and (1.0, 0.0, 0.0) in _colours(model)
+    finally:
+        set_scope_source(None)
+
+
+def test_the_export_child_gets_the_scope(tmp_path: Path) -> None:
+    """書き出しの子は画面を持たない 範囲を渡さないと、プレビューで色の付いた外の AI のモデルが
+    書き出しでだけ灰色になる
+    """
+    scope = ModelScope(project_folder=str(tmp_path), ai_categories=("効果音",))
+    set_scope_source(lambda: scope)
+    try:
+        runtime = AviUtlRuntime.capture()
+        set_scope_source(None)
+        assert scope_now() == ModelScope()
+        runtime.apply()
+        assert scope_now() == scope
+    finally:
+        set_scope_source(None)
+
+
+def test_a_packaged_model_rewrites_only_the_files_it_keeps() -> None:
+    """パッケージへ収める OBJ と MTL は、収めた名前へ付け替え、注釈と収めない場所を落とす"""
+    obj = "# C:/Users/秘密\nmtllib a.mtl\nmtllib ../外.mtl\nv 0 0 0 # 点\n".encode()
+    assert shapes3d.rewritten_obj(obj, {"a.mtl": "0002.mtl"}) == b"mtllib 0002.mtl\nv 0 0 0\n"
+    mtl = "newmtl a\nKd 1 0 0\nmap_Kd -s 1 1 1 tex/a.png\nmap_Bump C:/Users/秘密/b.png\n".encode()
+    assert shapes3d.rewritten_mtl(mtl, {"tex/a.png": "0003.png"}) == (
+        b"newmtl a\nKd 1 0 0\nmap_Kd 0003.png\n"
+    )
+
+
+class TestTheLimitsOfTheParts:
+    """OBJ が読む MTL と絵の数と量の上限（#654 の CodeRabbit の講評）
+
+    外の AI が置く時は画面の筋で依存を確かめ、パッケージは読んだ中身を持つので、範囲の中の物でも
+    数と量に限りが無いと画面を長く止め、メモリを使う 越えた残りは読まずに断った物として出す
+    """
+
+    def _model(
+        self, folder: Path, libraries: int, pictures: int, *, size: int = 64, unused: int = 0
+    ) -> Path:
+        """MTL を ``libraries`` 個、それぞれに絵を貼った材質を ``pictures`` 個持つ OBJ 材質はどれも
+        面が使う ``unused`` 個の使わない材質（絵付き）を各 MTL の頭に置く
+        """
+        folder.mkdir(parents=True, exist_ok=True)
+        names = []
+        faces = []
+        for number in range(libraries):
+            text = "".join(
+                f"newmtl unused{number}_{index}\nKd 1 1 1\nmap_Kd u{number}_{index}.png\n"
+                for index in range(unused)
+            )
+            for index in range(unused):
+                (folder / f"u{number}_{index}.png").write_bytes(b"x" * size)
+            for index in range(pictures):
+                text += f"newmtl m{number}_{index}\nKd 1 0 0\nmap_Kd p{number}_{index}.png\n"
+                (folder / f"p{number}_{index}.png").write_bytes(b"x" * size)
+                faces.append(f"usemtl m{number}_{index}\nf 1 2 3\n")
+            (folder / f"{number}.mtl").write_text(text, encoding="utf-8")
+            names.append(f"mtllib {number}.mtl\n")
+        obj = folder / "形.obj"
+        body = "".join(names) + "v 0 0 0\nv 1 0 0\nv 0 1 0\n" + ("".join(faces) or "f 1 2 3\n")
+        obj.write_text(body, encoding="utf-8")
+        return obj
+
+    def test_mtl_files_past_the_count_are_not_opened(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 数の上限が無いと、外の AI が MTL を幾つも書いた OBJ を置くたびに画面の筋で全部開く
+        obj = self._model(tmp_path / "モデル", 3, 0)
+        monkeypatch.setattr(shapes3d, "MAX_MODEL_LIBRARIES", 2)
+        opened: list[str] = []
+        original = shapes3d._open_checked
+
+        def watched(path: Path, *args: object, **kwargs: object) -> object:
+            opened.append(path.name)
+            return original(path, *args, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(shapes3d, "_open_checked", watched)
+        scope = ModelScope(folders=((str(tmp_path), "効果音"),), ai_categories=("効果音",))
+        refused = shapes3d.model_dependencies(obj, scope)
+        assert [path.name for path in refused] == ["2.mtl"]
+        assert "2.mtl" not in opened
+
+    def test_mtl_files_past_the_total_size_are_not_opened(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 量の上限が無いと、大きな MTL を幾つも読んで中身を持ち続ける
+        obj = self._model(tmp_path / "モデル", 3, 1)
+        size = (tmp_path / "モデル" / "0.mtl").stat().st_size
+        monkeypatch.setattr(shapes3d, "MAX_MODEL_LIBRARY_BYTES", size)
+        files = shapes3d.model_files(obj)
+        assert files is not None
+        assert [name for name, _place, _data in files.libraries] == ["0.mtl"]
+        assert sorted(path.name for path in files.refused) == ["1.mtl", "2.mtl"]
+        assert [name for name, _place, _data in files.textures] == ["p0_0.png"]
+
+    def test_pictures_past_the_count_and_size_are_not_read(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 上限が無いと、パッケージが絵を全部読み、書き終えるまでメモリに持つ
+        obj = self._model(tmp_path / "モデル", 1, 4)
+        monkeypatch.setattr(shapes3d, "MAX_MODEL_TEXTURES", 3)
+        monkeypatch.setattr(shapes3d, "MAX_MODEL_TEXTURE_BYTES", 128)
+        files = shapes3d.model_files(obj)
+        assert files is not None
+        # 数で 1 枚 量（64 バイトずつ 2 枚で上限）で 1 枚 断る
+        assert [name for name, _place, _data in files.textures] == ["p0_0.png", "p0_1.png"]
+        assert sorted(path.name for path in files.refused) == ["p0_2.png", "p0_3.png"]
+
+    def test_an_mtl_that_crosses_the_total_size_is_not_kept(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 読んだ量だけで上限を見ると、上限の手前で大きな MTL を読み、上限をまたいで持つ
+        obj = self._model(tmp_path / "モデル", 2, 1)
+        first = (tmp_path / "モデル" / "0.mtl").stat().st_size
+        second = (tmp_path / "モデル" / "1.mtl").stat().st_size
+        monkeypatch.setattr(shapes3d, "MAX_MODEL_LIBRARY_BYTES", first + second - 1)
+        files = shapes3d.model_files(obj)
+        assert files is not None
+        assert [name for name, _place, _data in files.libraries] == ["0.mtl"]
+        assert "1.mtl" in [path.name for path in files.refused]
+
+    def test_pictures_stop_at_the_total_even_when_they_are_too_large(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 大きすぎて断る絵の読んだ分を数えないと、断られる絵が続くだけで上限より多く読む 上限を
+        # またぐ絵も持たない
+        obj = self._model(tmp_path / "モデル", 1, 3, size=80)
+        monkeypatch.setattr(shapes3d, "MAX_MODEL_TEXTURE_BYTES", 100)
+        files = shapes3d.model_files(obj)
+        assert files is not None
+        assert [name for name, _place, _data in files.textures] == ["p0_0.png"]
+        assert sorted(path.name for path in files.refused) == ["p0_1.png", "p0_2.png"]
+
+    def test_unused_materials_do_not_use_up_the_picture_count(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # MTL の定義を全部数えると、使わない材質の絵で上限を使い切り、使う材質の絵まで断る
+        obj = self._model(tmp_path / "モデル", 1, 1, unused=2)
+        monkeypatch.setattr(shapes3d, "MAX_MODEL_TEXTURES", 1)
+        files = shapes3d.model_files(obj)
+        assert files is not None
+        assert [name for name, _place, _data in files.textures] == ["p0_0.png"]
+        model = shapes3d.load_model(obj, False)
+        assert model is not None
+        assert [part[0].name for part in model.parts if part[0] is not None] == ["p0_0.png"]

@@ -186,6 +186,26 @@ class TestTheVersionBeingWritten:
         assert copy.read_text(encoding="utf-8") == text
         assert copy_name.read_text(encoding="utf-8") == "もっと前"
 
+    def test_eleven_raised_by_a_model_keeps_the_copy(self, tmp_path: Path) -> None:
+        """11 の作品にモデルファイルだけを足して上書きする時も、11 を読む版で開ける写しを残す
+
+        壊れると、カメラ制御の無いモデルだけの作品を 11 で書き、上書きの前の写しも取らない
+        11 を読む本体はモデルを知らず、何も無い所を正しい絵として黙って開く（#654 の CodeRabbit
+        の講評）
+        """
+        from sashimono.core.commands import AddClip, AddTrack
+        from sashimono.effects.sources import MODEL
+
+        path = tmp_path / "作品.sme"
+        text = _written(path, FORMAT_VERSION)
+        track = Track(TrackKind.VIDEO, "V1")
+        project = AddTrack(track).apply(Project.create())
+        model = Clip(timeline_start=0, duration=30, source=MODEL.create())
+        project = AddClip(track.id, model).apply(project)
+        assert project_version(project) == NEWEST_FORMAT_VERSION
+        copy = keep_pre_upgrade_copy(path, writing=project_version(project))
+        assert copy is not None and copy.read_text(encoding="utf-8") == text
+
     def test_a_file_that_cannot_be_read_stops_the_overwrite(self, tmp_path: Path) -> None:
         """既にあるのに読めない物は、古くないとみなさず ``OSError`` で上書きを止める
 
@@ -910,6 +930,35 @@ class TestTheVersionBeingWritten:
         finally:
             os.close(handle)
             other.chmod(0o700)
+
+    def test_a_shelter_replaced_after_being_seen_is_not_removed(self, tmp_path: Path) -> None:
+        # 落ちて残った仮のフォルダを片付ける時は、並べた時に見た実体と消す実体を照らす 壊れると、
+        # 見た後に棚の項目を改名できる別の書き手が同じ名前へ別のフォルダを置いた時、そのフォルダと
+        # 中の物（仮のファイルと同じ名前の物）まで消す（#654 の CodeRabbit の指摘）
+        if sys.platform == "win32":
+            pytest.skip("仮のフォルダは Linux と macOS だけで作る")
+        shelter = tmp_path / ".20200101-000000-000000-0123abcd.copying.private"
+        shelter.mkdir(mode=0o700)
+        (shelter / "w").write_bytes(b"")
+        seen = shelter.stat()
+        shelter.rename(tmp_path / "退けた物")
+        shelter.mkdir(mode=0o700)
+        (shelter / "w").write_bytes(b"other")
+        handle = os.open(tmp_path, os.O_RDONLY)
+        try:
+            with pytest.raises(OSError):
+                native.safe_io_remove_shelter(
+                    handle, str(tmp_path), shelter.name, (seen.st_dev, seen.st_ino)
+                )
+            assert (shelter / "w").read_bytes() == b"other"
+            # 見た物のままなら中ごと消す
+            now = shelter.stat()
+            native.safe_io_remove_shelter(
+                handle, str(tmp_path), shelter.name, (now.st_dev, now.st_ino)
+            )
+            assert not shelter.exists()
+        finally:
+            os.close(handle)
 
     def test_the_copy_is_placed_only_in_the_folder_seen_at_the_start(self, tmp_path: Path) -> None:
         """画面の普通の保存が保存の始めに覚えたフォルダの身元と、写しを置く所が違えば置かずに断る

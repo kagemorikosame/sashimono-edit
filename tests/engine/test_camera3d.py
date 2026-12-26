@@ -129,6 +129,17 @@ def test_the_centre_z_brings_the_plane_forward() -> None:
     assert _point(pose, 0.0, 0.0) == pytest.approx([0.0, 0.0, -100.0])
 
 
+def test_the_scale_does_not_move_a_plane_with_a_centre_z() -> None:
+    # 中心 Z 100・拡大率 50 の板（回さない 中心へ寄せない）は、カメラを通さない絵と同じく奥行きを
+    # 変えない 立体の奥行きの拡大を板にも掛けると、支点の奥行きまで縮んで 50 奥へずれ、既定の
+    # カメラでも小さく写る（#654 の CodeRabbit） 立体は奥行きも拡大率どおりに縮む
+    placing = (_transform(anchor_z=100.0, scale=50.0),)
+    assert _point(plane_pose(placing, 0), 0.0, 0.0)[2] == pytest.approx(0.0)
+    solid = plane_pose(placing, 0, solid=True)
+    assert solid[2, 2] == pytest.approx(0.5)
+    assert plane_pose(placing, 0)[2, 2] == pytest.approx(1.0)
+
+
 def test_groups_wrap_the_clip_from_outside() -> None:
     # 1 つ目がクリップ自身、後ろがグループ制御 グループの回転はクリップの位置ごと回す
     pose = plane_pose((_transform(pos_x=100.0), _transform(rotation=90.0)), 0)

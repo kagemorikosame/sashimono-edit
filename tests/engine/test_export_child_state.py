@@ -36,7 +36,9 @@ BY_RUNTIME = {
 
 #: :class:`AviUtlRuntime` の欄のうち設定の項目ではない物
 #: ``scripts`` は親が読んだ台本の要約で、子が同じ台本を読んだかを比べるのに使う（#593）
-RUNTIME_NOT_PREFERENCES = frozenset({"scripts"})
+#: ``model_scope`` は外の AI が置いたモデルの MTL と絵を読んでよい場所 作品の場所と素材ライブラリの
+#: 登録から作り、1 つの設定の項目ではない（#654）
+RUNTIME_NOT_PREFERENCES = frozenset({"scripts", "model_scope"})
 
 #: 書き出しの窓が :class:`ExportSettings` に入れて渡す設定（子へは書き出しの設定ごと届く）
 #: ``export_process`` は子を使うかそのもの ``export_folder`` は書き出し先の既定の置き場
@@ -260,6 +262,8 @@ MODULE_GLOBALS = {
     ("compat/aviutl/catalog.py", "_builtin_enabled"): "渡す",
     ("compat/aviutl/catalog.py", "_user_shaders"): "渡す",
     ("compat/aviutl/catalog.py", "_field_lua_allowed"): "渡す",
+    # 外の AI が置いたモデルの MTL と絵を読んでよい場所を返す物（#654） 値を写して渡す
+    ("core/model_scope.py", "_source"): "渡す",
     # プレビューの記録の世代（#593） 記録はそのプロセスのプレビューの物で、子は比べない
     ("compat/aviutl/snapshot.py", "_epoch"): "要らない",
     # スクリプトの一覧 置き場は設定に依らないので、子は :meth:`AviUtlRuntime.apply` で読み直す

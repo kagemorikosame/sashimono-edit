@@ -58,11 +58,19 @@ from sashimono.effects.definition import registry
 from sashimono.effects.easing import ease
 from sashimono.effects.retouch import OFFSCREEN_KIND
 from sashimono.effects.scenery import is_drawing, is_scenery, with_scenery
-from sashimono.effects.sources import PREVIOUS_OBJECT
+from sashimono.effects.sources import CAMERA, PREVIOUS_OBJECT, PROPS_KIND
+from sashimono.effects.space import CAMERA_OPTION, MATERIAL
 from sashimono.engine.audio_shapes import spectrum_window
 from sashimono.engine.cache.proxy import ProxyStore
-from sashimono.engine.camera3d import CameraView, camera_view, flat_effects, plane_option
+from sashimono.engine.camera3d import (
+    CameraView,
+    camera_view,
+    flat_effects,
+    plane_option,
+    plane_pose,
+)
 from sashimono.engine.decode import AudioDecoder, ProbeError, VideoDecoder
+from sashimono.engine.decode.image import read_image_data
 from sashimono.engine.gpu import (
     IDENTITY,
     OFF_SCREEN,
@@ -82,7 +90,7 @@ from sashimono.engine.gpu.projection import homography, project
 from sashimono.engine.lighting import gloss_of, scene_bloom, scene_lighting
 from sashimono.engine.motion_shapes import TrailPaths
 from sashimono.engine.render.backdrop import BLACK, CHECKER_ROWS, Backdrop
-from sashimono.engine.render.camera import CameraStage, screen_box
+from sashimono.engine.render.camera import CameraStage, StageMark, screen_box
 from sashimono.engine.render.groups import grouped
 from sashimono.engine.render.invalidate import image_paths
 from sashimono.engine.render.moving_text import MAX_SPRITE_SCREENS, Sprite, SpriteShelf, spot_of
@@ -100,6 +108,16 @@ from sashimono.engine.render.scripts import (
     script_effects,
     split_effects,
     text_font,
+)
+from sashimono.engine.shapes3d import (
+    Model,
+    ModelStore,
+    props_vertices,
+    read_model_texture,
+    shape_of,
+    shape_vertices,
+    solid_kind,
+    stands_in_3d,
 )
 from sashimono.engine.sources import (
     MAX_CANVAS,
@@ -217,11 +235,11 @@ class _CameraScreen:
     """カメラ制御で撮っている間の、それまでに撮った絵を重ねた画面を作る物（:meth:`_draw_camera`）"""
 
     #: 板を ``upto`` 枚まで撮って、カメラより下の絵の上へ重ねた画面を作る 2 つ目は置き場の役目
-    make: Callable[[int, str], Compositor]
-    #: 今までに撮った板の数
-    count: Callable[[], int]
-    #: 撮った絵ごとの、撮る前の板の数 直前オブジェクトが描き直すときに同じ画面を作る
-    marks: dict[ClipId, int] = field(default_factory=dict)
+    make: Callable[[StageMark, str], Compositor]
+    #: 今までに撮った板と立体の数
+    count: Callable[[], StageMark]
+    #: 撮った絵ごとの、撮る前の板と立体の数 直前オブジェクトが描き直すときに同じ画面を作る
+    marks: dict[ClipId, StageMark] = field(default_factory=dict)
 
 
 def _split_at_filters(
@@ -981,6 +999,12 @@ class FrameRenderer:
         self._trail_paths = TrailPaths()
         #: クリップごとのレイヤー番号（スクリプトの ``obj.layer``） プロジェクトごとに 1 度数える
         self._layer_numbers: tuple[Project, dict[int, int], dict[ClipId, int]] | None = None
+        #: 読んだモデルファイル（#592） 同じファイルをコマごとに読み直さない
+        self._models = ModelStore()
+        #: モデルの材質の絵（パスと合成の符号化ごと）と、絵を持たない立体に貼る白
+        #: モデルの材質の絵 読んだ時の絵の更新時刻と大きさも持ち、変われば読み直す
+        self._solid_textures: dict[tuple[object, ...], tuple[tuple[int, ...], Texture]] = {}
+        self._white: Texture | None = None
         #: カメラ制御の板を集めて奥行きで描く係（#592） 入れ子の深さごとに持つ
         #: 1 つを使い回すと、板にしたシーンの中のカメラが外のカメラの集めた板と置き場を消す
         self._cameras: dict[int, CameraStage] = {}
@@ -996,6 +1020,10 @@ class FrameRenderer:
         #: カメラ制御で撮っている間の、それまでに撮った絵を重ねた画面を作る物
         #: フレームバッファとスクリプトの画面が、カメラより下の絵と先に撮った板を写す
         self._camera_screen: _CameraScreen | None = None
+        #: 撮っている最中のカメラ制御（入れ子の深さごと） 立体を絵にするため別に撮る時
+        #: （:meth:`_draw_standing`）に、使っている最中の深さの板の置き場と係を避け、撮っている
+        #: カメラの見方と光を借りる
+        self._shooting: dict[int, Clip] = {}
         #: カメラ制御の板の絵を描いている間の、スクリプトが画面を読む時に作る絵（クリップと作る物）
         #: 読まれる時まで作らない（:meth:`_screen_of`）
         self._screen_later: tuple[ClipId, Callable[[], Compositor]] | None = None
@@ -1284,6 +1312,27 @@ class FrameRenderer:
                 for after, part in later.items():
                     later_shots.setdefault(after, []).append((track, clip, part))
                 self._draw_camera(track, clip, now, frame, rate, depth, drawn_tracks)
+                below = None
+                continue
+            if stands_in_3d(clip):
+                # 立体（立方体・球体・簡易変形・小物・モデル）はカメラ制御が無くても、
+                # 既定のカメラで撮った絵にする（AviUtl2 もカメラ制御の無いレイヤーで立体に描いた）
+                groups = self._applied_groups(track.id, frame, drawn_tracks)
+                standing = grouped(clip, groups, frame) if groups else clip
+                if clip.clip_to_below:
+                    # 下の形で切る 相手を渡さずに撮ると、下に絵があっても立体ごと消える
+                    # （#654 の CodeRabbit） 相手はいつもの重ねと同じ並びのすぐ下の物
+                    partner_entry = partners.get(position)
+                    if partner_entry is not None:
+                        partner_track, partner = partner_entry
+                        partner_groups = self._applied_groups(partner_track.id, frame, drawn_tracks)
+                        if partner_groups:
+                            partner = grouped(partner, partner_groups, frame)
+                        shape = self._capture(partner_track, partner, frame, rate, depth)
+                        self._draw_clipped(track, standing, frame, rate, depth, shape)
+                else:
+                    self._draw_standing(track, standing, frame, rate, depth)
+                self._drawn.append((track, standing))
                 below = None
                 continue
             if clip.is_group:
@@ -1731,6 +1780,12 @@ class FrameRenderer:
             self._script_shader.release()
             if self._grab is not None:
                 self._grab.release()
+            for _seen, texture in self._solid_textures.values():
+                texture.release()
+            self._solid_textures.clear()
+            if self._white is not None:
+                self._white.release()
+                self._white = None
             for stage in self._cameras.values():
                 stage.release()
             self._cameras.clear()
@@ -2239,7 +2294,13 @@ class FrameRenderer:
         outer_role, outer_seen = self._seen_role, self._framebuffer_seen.get(depth)
         self._seen_role = "framebuffer_seen_shape"
         try:
-            self._draw_into(layer, track, shape, frame, rate, depth)
+            if stands_in_3d(shape):
+                # 立体（立体の効果・小物・モデル）は撮った絵を形にする いつもの絵の道で描くと、
+                # 小物とモデルは生成の絵を持たないので透明に、立体の効果の物は平らな板の形になり、
+                # 上のクリップが消えるか違う形で切れる（#654 の CodeRabbit）
+                self._paint(layer, partial(self._draw_standing, track, shape, frame, rate, depth))
+            else:
+                self._draw_into(layer, track, shape, frame, rate, depth)
         finally:
             self._seen_role = outer_role
             if outer_seen is None:
@@ -2265,7 +2326,11 @@ class FrameRenderer:
         if below is None:
             return
         layer = self._layer("clipped", depth)
-        self._draw_into(layer, track, clip, frame, rate, depth)
+        if stands_in_3d(clip):
+            # 立体は撮った絵を下の形で切る（:meth:`_draw_standing`）
+            self._paint(layer, partial(self._draw_standing, track, clip, frame, rate, depth))
+        else:
+            self._draw_into(layer, track, clip, frame, rate, depth)
         full = Placement(0.0, 0.0, float(layer.width), float(layer.height))
         layer.draw_handle(
             below.canvas.color, full, flip=False, blend=BlendMode.MASK, premultiplied=True
@@ -2507,8 +2572,15 @@ class FrameRenderer:
         rate: FrameRate,
         depth: int,
         drawn: Collection[TrackId],
+        *,
+        picture: tuple[tuple[Effect, ...], Clip] | None = None,
     ) -> None:
         """カメラ制御 受け持つトラックの絵を 1 本ずつ板にし、3D に置いて撮ってから重ねる
+
+        ``picture`` は（効果, 撮る立体のクリップ） 渡せば、撮った絵へカメラ自身の効果と不透明度の
+        代わりにその効果を掛ける（立体 1 つを絵にする時 :meth:`_draw_standing`） 効果の経過と
+        長さは立体のクリップの物 カメラの物で数えると、カメラより後に始まる立体の効果が、
+        始まりの所から途中の値で掛かる（#654 の CodeRabbit） カメラの動きはカメラの時刻のまま
 
         板の絵はいつもの道で描く（効果・スクリプト・入れ子のシーンもそのまま） 外すのは
         固定の変形だけで、その値は板を置く位置・回転・奥行きになる 合成モードは
@@ -2529,7 +2601,7 @@ class FrameRenderer:
         depth_blur = max(blur.at(local), 0.0) if isinstance(blur, AnimatedValue) else 0.0
         outer = self._compositor
 
-        def finish(target: Compositor, *, keep: bool, upto: int | None = None) -> None:
+        def finish(target: Compositor, *, keep: bool, upto: StageMark | None = None) -> None:
             stage.finish(
                 target,
                 view,
@@ -2543,10 +2615,10 @@ class FrameRenderer:
                 upto=upto,
             )
 
-        def screen_so_far(upto: int, role: str) -> Compositor:
-            # カメラより下に重ねた絵の上へ、それまでに撮った板（``upto`` 枚）を撮って重ねる 板だけを
-            # 写すと、先に撮った赤の上のフレームバッファが黒い画面を写す 光と深度ぼけも
-            # 撮り終えた絵と同じに当てる
+        def screen_so_far(upto: StageMark, role: str) -> Compositor:
+            # カメラより下に重ねた絵の上へ、それまでに撮った板と立体（``upto`` まで）を撮って
+            # 重ねる 板だけを写すと、先に撮った赤の上のフレームバッファが黒い画面を写す
+            # 光と深度ぼけも撮り終えた絵と同じに当てる
             shot_so_far = self._layer("camera_so_far", depth)
             shot_so_far.begin((0.0, 0.0, 0.0, 0.0))
             finish(shot_so_far, keep=True, upto=upto)
@@ -2560,7 +2632,9 @@ class FrameRenderer:
             return shown
 
         outer_screen = self._camera_screen
+        outer_shooting = self._shooting.get(depth)
         self._camera_screen = _CameraScreen(screen_so_far, lambda: stage.count)
+        self._shooting[depth] = camera
         try:
             # 直前オブジェクトが写す「すぐ下に描いた物」は板の中でも数え、描き終えた後も残す
             # （いつもの重ねで描いた物と同じ） 外の一覧へ戻すと、カメラの範囲の外のすぐ上に
@@ -2569,10 +2643,134 @@ class FrameRenderer:
                 self._shoot(stage, layer, shot, order, frame, rate, depth, drawn, view)
         finally:
             self._camera_screen = outer_screen
+            if outer_shooting is None:
+                del self._shooting[depth]
+            else:
+                self._shooting[depth] = outer_shooting
         nested = self._nested_layer(depth + 1)
         nested.begin((0.0, 0.0, 0.0, 0.0))
         finish(nested, keep=False)
-        self._draw_nested(track, camera, nested, local, rate)
+        if picture is None:
+            self._draw_nested(track, camera, nested, local, rate)
+            return
+        effects, solid = picture
+        shown = replace(
+            camera,
+            effects=effects,
+            opacity=AnimatedValue(1.0),
+            timeline_start=solid.timeline_start,
+            duration=solid.duration,
+        )
+        self._draw_nested(track, shown, nested, frame - solid.timeline_start, rate)
+
+    def _draw_standing(
+        self, track: Track, clip: Clip, frame: int, rate: FrameRate, depth: int
+    ) -> None:
+        """立体のクリップ 1 つ（立体の効果・小物・モデル）を既定のカメラで撮り、今の合成先へ重ねる
+
+        切り抜く物（:meth:`_draw_clipped`）と直前オブジェクトの描き直し（:meth:`_draw_previous`）
+        が使う いつもの絵の道（:meth:`_draw_clip`）で描くと、小物とモデルは生成の絵を持たないので
+        透明に、立体の効果の物は平らな板のままになる（#654 の CodeRabbit） ``clip`` は当てる
+        グループ制御を当て終えた物 撮った物は外の「すぐ下に描いた物」へ足さない（呼ぶ側が足す）
+        """
+        inner = depth
+        while inner in self._shooting:
+            inner += 1
+        render, rest = _solid_picture_effects(clip)
+        # 切り抜きは呼ぶ側が撮った絵に当てる 残すと、撮る所で相手の無い切り抜く物として何も描かない
+        rest = replace(rest, clip_to_below=False)
+        outer_drawn = self._drawn
+        self._drawn = list(outer_drawn)
+        try:
+            self._draw_camera(
+                track,
+                _lone_camera(clip),
+                [_Shot(track, rest, (), None)],
+                frame,
+                rate,
+                inner,
+                (),
+                picture=(render, clip),
+            )
+        finally:
+            self._drawn = outer_drawn
+
+    def _solid(
+        self, clip: Clip, local: int, rate: FrameRate
+    ) -> tuple[np.ndarray, list[tuple[int, int, int, bool]]] | None:
+        """自分で形を持つ物の頂点と絵（ランダム小物配置・モデルファイル） 描けなければ ``None``"""
+        source = clip.source
+        if source is None:
+            return None
+        if source.kind == PROPS_KIND:
+            vertices = props_vertices(source.params, local, local / float(rate.fps))
+            parts = [(self._white_texture().handle, 0, len(vertices), False)]
+        else:
+            file = source.params.get("file")
+            if not isinstance(file, str) or not file:
+                return None
+            model = self._models.get(
+                Path(file),
+                source.params.get("adjust") is True,
+                outside=source.params.get("outside_ai") is True,
+            )
+            if model is None:
+                return None
+            vertices = model.vertices.copy()
+            parts = [
+                (self._model_texture(model, texture), first, count, False)
+                for texture, first, count in model.parts
+            ]
+        # 不透明度は頂点の色の濃さへ（立体は板の絵を持たないので、ここで掛ける）
+        vertices[:, 11] *= max(0.0, min(1.0, clip.opacity.at(local)))
+        return vertices, parts
+
+    def _white_texture(self) -> Texture:
+        if self._white is None:
+            self._white = Texture.from_array(np.full((1, 1, 4), 255, dtype=np.uint8), srgb=False)
+        return self._white
+
+    def _model_texture(self, model: Model, path: Path | None) -> int:
+        """モデルの材質の絵 読めない・開いてよくなければ白（材質の色だけで描く）
+
+        鍵には読んだ OBJ のフォルダと範囲も入れる 素材ライブラリの登録を変えた時に、前の範囲で
+        読んだ絵を使い回さない 読み直す時は :func:`read_model_texture` が読む直前に確かめ直す
+        """
+        if path is None:
+            return self._white_texture().handle
+        encoded = self._compositor.encoded
+        key = (str(path), encoded, model.folder, model.scope)
+        try:
+            found = path.stat()
+        except OSError:
+            return self._white_texture().handle
+        # 実体（装置と番号）も見る 同じ日時と大きさのままリンクで別の物へ差し替えても読み直す
+        seen = (found.st_mtime_ns, found.st_size, found.st_ino, found.st_dev)
+        held = self._solid_textures.get(key)
+        if held is not None and held[0] == seen:
+            return held[1].handle
+        if held is not None:
+            # 同じ場所の絵を差し替えた 古い絵は放して読み直す（モデルの読み直しとは別に見る
+            # MTL や OBJ を変えずに絵だけを描き直すこともある #654 の CodeRabbit）
+            held[1].release()
+            del self._solid_textures[key]
+        data = read_model_texture(model, path)
+        image = read_image_data(data) if data is not None else None
+        if image is None:
+            return self._white_texture().handle
+        # 板の絵と同じく事前乗算で持つ 合成がリニアなら、先に sRGB をリニアへ戻してから掛け、
+        # 戻した値のまま（GPU で戻さない形で）置く sRGB の値に掛けてから GPU に戻させると、
+        # 半分の白が 0.5 ではなく 0.22 になり、材質の絵や縁が暗くなる（#654 の CodeRabbit）
+        alpha = image[..., 3:4].astype(np.float32) / 255.0
+        colour = image[..., :3].astype(np.float32) / 255.0
+        if not encoded:
+            colour = np.where(colour <= 0.04045, colour / 12.92, ((colour + 0.055) / 1.055) ** 2.4)
+        premultiplied = np.concatenate([colour * alpha, alpha], axis=2) * 255.0
+        texture = Texture.from_array(
+            np.clip(premultiplied + 0.5, 0, 255).astype(np.uint8), srgb=False
+        )
+        self._solid_textures[key] = (seen, texture)
+        return texture.handle
 
     def _shoot(
         self,
@@ -2621,6 +2819,66 @@ class FrameRenderer:
                 gloss=gloss_of(shot.clip.effects, own),
             )
             self._drawn.append((target, clip))
+            return
+        if not shot.members and solid_kind(clip) is not None and _solid_picture_effects(clip)[0]:
+            # 絵へ掛ける効果（色反転など）の付いた小物とモデルは、撮っているカメラで自分だけを
+            # 撮って効果を掛け、その絵を撮った所へ戻す板にする（:meth:`CameraStage.add_shot`）
+            # 頂点で置くだけでは効果を黙って捨て、足した効果が効かない（#654 の CodeRabbit）
+            # 板にするので、ほかの板との前後は立体の中心の奥行きで決まり（立体どうしの食い込みは
+            # 持たない）、影は落とさない
+            render, rest = _solid_picture_effects(clip)
+            camera_clip = self._shooting[depth]
+            inner = depth + 1
+            while inner in self._shooting:
+                inner += 1
+            outer_drawn = self._drawn
+            self._drawn = list(outer_drawn)
+            try:
+                self._paint(
+                    layer,
+                    partial(
+                        self._draw_camera,
+                        target,
+                        replace(
+                            camera_clip, opacity=AnimatedValue(1.0), blend_mode=BlendMode.NORMAL
+                        ),
+                        [_Shot(target, rest, (), None)],
+                        frame,
+                        rate,
+                        inner,
+                        (),
+                        picture=(render, clip),
+                    ),
+                )
+            finally:
+                self._drawn = outer_drawn
+            # 撮った絵は撮っているカメラの遠近が掛かり済み 遠近を打ち消す板で画面の同じ所へ戻す
+            # いつもの板にすると同じ遠近がもう一度掛かる（#654 の CodeRabbit）
+            _, placing = flat_effects(rest.effects)
+            own = frame - clip.timeline_start
+            centre = plane_pose(placing, own, None, solid=True)[:3, 3]
+            stage.add_shot(layer, resolution, order, view, tuple(float(v) for v in centre))
+            self._drawn.append((target, clip))
+            return
+        if not shot.members and solid_kind(clip) is not None:
+            # 自分で形を持つ物（ランダム小物配置・モデルファイル）は絵を描かずに頂点で置く
+            own = frame - clip.timeline_start
+            solid = self._solid(clip, own, rate)
+            if solid is not None:
+                _, placing = flat_effects(clip.effects)
+                _, cull = plane_option(clip.effects, own)
+                vertices, parts = solid
+                stage.add_solid(
+                    placing,
+                    own,
+                    order,
+                    vertices,
+                    parts,
+                    gloss=gloss_of(clip.effects, own),
+                    cull=cull,
+                    self_lit=_self_lit(clip),
+                )
+                self._drawn.append((target, clip))
             return
         if not shot.members:
             # 残像は前のフレームの絵を、そのときの置き方で別の板にする（いつもの重ねと同じく
@@ -2684,8 +2942,8 @@ class FrameRenderer:
         # フレームバッファだけは先に作る
         camera = self._camera_screen
         made: list[Compositor] = []
-        # この絵を撮る前の板の数 直前オブジェクトが後でこの絵を描き直すときも、同じ画面を作る
-        upto = camera.count() if camera is not None else 0
+        # この絵を撮る前の板と立体の数 直前オブジェクトが後でこの絵を描き直すときも、同じ画面を作る
+        upto = camera.count() if camera is not None else StageMark(0, 0)
         if camera is not None:
             camera.marks[picture.id] = upto
 
@@ -2762,6 +3020,24 @@ class FrameRenderer:
         own = frame - picture.timeline_start
         # カメラ制御オプションと材質設定は板の絵を作る側（固定の変形でない物）に残っている
         facing, cull = plane_option(picture.effects, own)
+        shape = shape_of(picture.effects)
+        if shape is not None:
+            # 立方体・球体・簡易変形は描いた絵を形の面に貼る
+            stage.add_shape(
+                layer,
+                placing,
+                own,
+                resolution,
+                order,
+                shape_vertices(shape, own, placing),
+                box=box,
+                shrink=shrink,
+                gloss=gloss_of(picture.effects, own),
+                cull=cull,
+                pivot=pivot,
+                mirror=mirror,
+            )
+            return
         stage.add(
             layer,
             placing,
@@ -3027,9 +3303,17 @@ class FrameRenderer:
                     lambda: camera.make(upto, f"camera_screen_previous{len(before)}"),
                 )
             try:
-                # 残像は本体とは別に前のフレームを描いて作る ここで描かないと、下のクリップには
-                # 付いている残像が写しにだけ無い
-                self._draw_into(layer, below_track, picture, frame, rate, depth, trail=True)
+                if stands_in_3d(picture):
+                    # 立体は撮り直す いつもの絵の道で描くと、小物とモデルは透明に、立体の効果の
+                    # 物は平らな板になる（#654 の CodeRabbit）
+                    self._paint(
+                        layer,
+                        partial(self._draw_standing, below_track, picture, frame, rate, depth),
+                    )
+                else:
+                    # 残像は本体とは別に前のフレームを描いて作る ここで描かないと、下のクリップ
+                    # には付いている残像が写しにだけ無い
+                    self._draw_into(layer, below_track, picture, frame, rate, depth, trail=True)
             finally:
                 self._drawn = before
                 self._screen_later = outer_later
@@ -4604,3 +4888,55 @@ class FrameRenderer:
             texture = Texture(1, 1)
             self._textures[key] = texture
         return texture
+
+
+def _self_lit(clip: Clip) -> bool:
+    """光源が無くても陰を付けるか ランダム小物配置の球形だけ（AviUtl2 の見え方）"""
+    source = clip.source
+    return (
+        source is not None
+        and source.kind == PROPS_KIND
+        and source.params.get("shape", "sphere") == "sphere"
+    )
+
+
+#: 立体の撮り方を決める効果（絵へ掛けない） 光沢度と向き・裏面は撮る時に読む
+_SOLID_SETTINGS = frozenset({MATERIAL, CAMERA_OPTION})
+
+
+def _solid_picture_effects(clip: Clip) -> tuple[tuple[Effect, ...], Clip]:
+    """小物とモデルの、撮った絵へ掛ける効果と、それを外したクリップ
+
+    小物とモデルは板の絵を持たないので、色反転やぼかしなどは撮った絵へ掛ける 置き方（固定の
+    変形）と撮り方の設定（材質・カメラ制御オプション）は外さない 立体の効果の物と、ほかの物は
+    板の絵へ掛けるので何も外さない
+    """
+    if solid_kind(clip) is None:
+        return (), clip
+    flat, _placing = flat_effects(clip.effects)
+    # 描画の欄（固定の反転など）は絵へ掛けない 立体の置き方の側の物で、撮った絵に掛けると
+    # 反転しない既定の値でも効果の道を通って色が丸まり、.aup2 のモデルの差が 1 から 7 へ増えた
+    render = tuple(
+        effect
+        for effect in flat
+        if effect.enabled and not effect.fixed and effect.kind not in _SOLID_SETTINGS
+    )
+    if not render:
+        return (), clip
+    kept = tuple(effect for effect in clip.effects if effect not in render)
+    return render, replace(clip, effects=kept)
+
+
+def _lone_camera(clip: Clip) -> Clip:
+    """カメラ制御の外の立体を撮る既定のカメラ（クリップと同じ時間に置いたカメラ制御）
+
+    不透明度と合成モードは立体の絵の側が持つので、カメラの側は既定のまま重ねる
+    """
+    return replace(
+        clip,
+        source=CAMERA.create(),
+        media_id=None,
+        scene_id=None,
+        effects=(),
+        opacity=AnimatedValue(1.0),
+    )

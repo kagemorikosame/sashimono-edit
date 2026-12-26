@@ -19,7 +19,7 @@ import contextlib
 import dataclasses
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from sashimono.compat.aviutl import native, plugin
@@ -36,6 +36,7 @@ from sashimono.compat.aviutl.report import NO_RECORDS, ReportRecords, global_rep
 from sashimono.compat.aviutl.snapshot import ScriptSnapshot
 from sashimono.core.i18n import fill_later
 from sashimono.core.model import Project
+from sashimono.core.model_scope import ModelScope, scope_now, set_scope_source
 from sashimono.engine.encode import exporter
 from sashimono.engine.encode.exporter import (
     CANCELLED_MESSAGE,
@@ -116,6 +117,9 @@ class AviUtlRuntime:
     #: AI が作品の欄の Lua を書くのを許しているか（:func:`field_lua_allowed`） 子で既定に戻ると、
     #: 許したのに AI が開いた作品の欄の Lua が書き出しでだけ止まる 止めるかは作品が子へ運ぶ
     field_lua_allowed: bool = False
+    #: 外の AI が置いたモデルの MTL と絵を読んでよい場所（:func:`scope_now`） 子は画面を持たず、
+    #: 渡さないと何も読めず、プレビューでは色の付いたモデルが書き出しでだけ灰色になる
+    model_scope: ModelScope = field(default_factory=ModelScope)
     #: 書き出しが描く台本の写し（:func:`~sashimono.engine.encode.exporter.export_snapshot`）
     #: 子は一覧もモジュールも読み直さず、親が取ったこの写しで描く ``None`` は子で取る
     #: （作品を知らない呼び出しと、台本を描かない音声だけの書き出し）
@@ -132,6 +136,7 @@ class AviUtlRuntime:
             builtin_scripts=enabled,
             user_shaders=user_shader_setting(),
             field_lua_allowed=field_lua_allowed(),
+            model_scope=scope_now(),
             scripts=scripts,
         )
 
@@ -148,6 +153,8 @@ class AviUtlRuntime:
         set_builtin_script_setting(self.builtin_folder, enabled=self.builtin_scripts)
         set_user_shader_setting(self.user_shaders)
         set_field_lua_allowed(self.field_lua_allowed)
+        scope = self.model_scope
+        set_scope_source(lambda: scope)
         script_catalog()
 
 

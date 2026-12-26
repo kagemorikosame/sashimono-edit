@@ -1001,6 +1001,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/operations/add_random_props": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * add_random_props
+         * @description ランダム小物配置を置く 球・三角・星などの小さな物を 3D の空間へ散らして回す カメラ制御に撮られる 数・範囲・サイズ・回転速度・形状・色は set_param で変える 置いた物が選ばれる
+         */
+        post: operations["add_random_props"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/operations/add_model_file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * add_model_file
+         * @description モデルファイル（OBJ）を置く 3D の形を読んでカメラ制御に撮らせる OBJ の 1 は 100 画素 隣の MTL の色と絵も読む 置いた物が選ばれる
+         */
+        post: operations["add_model_file"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/operations/remove_effect": {
         parameters: {
             query?: never;
@@ -7449,6 +7489,232 @@ export interface operations {
                     duration?: number;
                     /** @description 置きたいトラック（右クリックした所） 塞がっていればいつもの決まりで選ぶ */
                     track_id?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationResult"];
+                };
+            };
+            /** @description 合言葉が無いか違う */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 127.0.0.1 以外・Host か Origin が違う */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 知らない操作 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が大きすぎる */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が JSON でない */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 引数の形がスキーマに合わない */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    add_random_props: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @description 置く位置 省略すると再生ヘッド */
+                    at_frame?: number;
+                    /** @description 長さ（フレーム、既定 150） */
+                    duration?: number;
+                    /** @description 置きたいトラック（右クリックした所） 塞がっていればいつもの決まりで選ぶ */
+                    track_id?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationResult"];
+                };
+            };
+            /** @description 合言葉が無いか違う */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 127.0.0.1 以外・Host か Origin が違う */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 知らない操作 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が締め切りまでに届き終わらない */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 操作が断った（本人が許さなかった・作品と合わない・待ち切れなかった） ふつうは作品は変わっていない ただし message に「頼んだ操作は動き始めていて」とあるときは、後で作品が変わりうるので、頼み直す前に作品を読み直す */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が大きすぎる */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 本文が JSON でない */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 引数の形がスキーマに合わない */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description 待つ長さを過ぎた すでに始めていた操作は後で作品を変えうる */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    add_model_file: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @description 置く位置 省略すると再生ヘッド */
+                    at_frame?: number;
+                    /** @description 長さ（フレーム、既定 150） */
+                    duration?: number;
+                    /** @description 置きたいトラック（右クリックした所） 塞がっていればいつもの決まりで選ぶ */
+                    track_id?: string;
+                    /** @description OBJ ファイルのパス 省略すると空のまま置く */
+                    file?: string;
                 };
             };
         };

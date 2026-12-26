@@ -22,22 +22,34 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     import numpy as np
 
+    from sashimono.native._ext import ObjModel
+
 __all__ = [
+    "MESH_STRIDE",
     "ExtensionMissingError",
     "limiter_limit",
     "limiter_reduction",
     "memory_parse_status",
     "memory_usage",
+    "mesh3d_cube",
+    "mesh3d_parse_mtl",
+    "mesh3d_parse_obj",
+    "mesh3d_patch",
+    "mesh3d_props",
+    "mesh3d_sphere",
+    "safe_io_access_like_new",
     "safe_io_close_folder",
     "safe_io_create",
     "safe_io_create_private",
     "safe_io_current_owners",
+    "safe_io_default_access",
     "safe_io_delete_if_unheld",
     "safe_io_folder_identity",
     "safe_io_folder_is",
     "safe_io_folder_real_path",
     "safe_io_has_acl",
     "safe_io_hold_problem",
+    "safe_io_lends_files",
     "safe_io_list",
     "safe_io_lock_abandon",
     "safe_io_lock_create",
@@ -46,6 +58,7 @@ __all__ = [
     "safe_io_narrow_shelter",
     "safe_io_open_folder",
     "safe_io_open_read",
+    "safe_io_place_inherited",
     "safe_io_read_access",
     "safe_io_remove_empty_folder",
     "safe_io_remove_shelter",
@@ -148,6 +161,90 @@ def memory_parse_status(text: str) -> tuple[int, int] | None:
     return _ext.memory_parse_status(text)
 
 
+# --- カメラ制御で撮る立体の形（native/src/mesh3d.rs #592） ---
+#
+# どれも頂点を並べた ``(頂点, 12)`` の float32 を返す 並びは位置 xyz・面の向き xyz・絵の位置 uv・
+# 色 rgba 空間は ``engine/camera3d.py`` と同じ Y 下向き 配列はここで numpy に作らせる
+# （Rust の側で作ると tracemalloc に映らない）
+
+#: 1 つの頂点の数の個数
+MESH_STRIDE = 12
+
+
+def _vertices(count: int) -> np.ndarray:
+    import numpy as np
+
+    return np.empty((count, MESH_STRIDE), dtype=np.float32)
+
+
+def mesh3d_cube(size: float) -> np.ndarray:
+    """1 辺 ``2 × size`` の立方体（立方体(カメラ制御)）"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    out = _vertices(36)
+    _ext.mesh3d_cube(size, out)
+    return out
+
+
+def mesh3d_sphere(radius: float, segments: int, rings: int) -> np.ndarray:
+    """半径 ``radius`` の球（球体(カメラ制御)） 分け目は経度 ``segments``・緯度 ``rings``"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    out = _vertices(segments * rings * 6)
+    _ext.mesh3d_sphere(radius, segments, rings, out)
+    return out
+
+
+def mesh3d_patch(
+    corners: tuple[
+        tuple[float, float, float],
+        tuple[float, float, float],
+        tuple[float, float, float],
+        tuple[float, float, float],
+    ],
+    divisions: int,
+) -> np.ndarray:
+    """四隅（左上・右上・右下・左下）を双線形で結ぶ面（簡易変形）"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    out = _vertices(divisions * divisions * 6)
+    _ext.mesh3d_patch(corners, divisions, out)
+    return out
+
+
+def mesh3d_props(
+    count: int,
+    range_: float,
+    size: float,
+    spin: float,
+    seconds: float,
+    shape: int,
+    color: tuple[float, float, float, float],
+    random_color: bool,
+    seed: int,
+) -> np.ndarray:
+    """ランダム小物配置 ``shape`` は形の番号（``engine/shapes3d.py`` の PROP_SHAPES の順）"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    out = _vertices(count * _ext.mesh3d_prop_vertices(shape))
+    _ext.mesh3d_props(count, range_, size, spin, seconds, shape, color, random_color, seed, out)
+    return out
+
+
+def mesh3d_parse_obj(data: bytes) -> ObjModel:
+    """OBJ の中身を読む 番号が範囲の外・三角形が多すぎる物は ValueError"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    return _ext.mesh3d_parse_obj(data)
+
+
+def mesh3d_parse_mtl(data: bytes) -> list[tuple[str, tuple[float, ...], str | None]]:
+    """MTL の中身を読む（材質の名前・拡散の色 rgba・拡散の絵のファイル名）"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    return [(name, tuple(color), texture) for name, color, texture in _ext.mesh3d_parse_mtl(data)]
+
+
 # --- ファイルを確実に書き換える所の守り（native/src/safe_io.rs #610） ---
 #
 # 呼ぶ側は ``core/io/folder_pin.py``（フォルダの手）と ``core/io/locks.py``（錠） OS ごとの手段の
@@ -238,11 +335,17 @@ def safe_io_remove_empty_folder(
     return _ext.safe_io_remove_empty_folder(handle, folder, name, expected)
 
 
-def safe_io_remove_shelter(handle: int, folder: str, shelter: str) -> None:
-    """落ちた書き手が残した仮のフォルダ ``shelter`` を中ごと消す（Linux と macOS）"""
+def safe_io_remove_shelter(
+    handle: int, folder: str, shelter: str, expected: tuple[int, int]
+) -> None:
+    """落ちた書き手が残した仮のフォルダ ``shelter`` を中ごと消す（Linux と macOS）
+
+    身元（装置と番号）が ``expected``（並べた時に見た物）でなければ消さずに断る（``OSError``）
+    見た後に同じ名前へ置かれた別の実体を消さない
+    """
     with _loading():
         import sashimono.native._ext as _ext
-    _ext.safe_io_remove_shelter(handle, folder, shelter)
+    _ext.safe_io_remove_shelter(handle, folder, shelter, expected)
 
 
 def safe_io_narrow_shelter(
@@ -265,6 +368,20 @@ def safe_io_has_acl(descriptor: int) -> bool:
     return _ext.safe_io_has_acl(descriptor)
 
 
+def safe_io_lends_files(folder: str) -> bool:
+    """フォルダが中に作るファイルへ受け継がせる許しを持つか（Windows だけ ほかの OS は偽）"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    return _ext.safe_io_lends_files(folder)
+
+
+def safe_io_default_access() -> bytes | None:
+    """今の利用者のトークンの既定の DACL（ACL のバイト列 Windows だけ ほかの OS は None）"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    return _ext.safe_io_default_access()
+
+
 def safe_io_current_owners() -> list[bytes]:
     """今の利用者が新しく作る物の持ち主になりうる SID（Windows だけ ほかの OS は空）"""
     with _loading():
@@ -277,6 +394,41 @@ def safe_io_rename(handle: int, folder: str, source: str, target: str, replace: 
     with _loading():
         import sashimono.native._ext as _ext
     _ext.safe_io_rename(handle, folder, source, target, replace)
+
+
+def safe_io_place_inherited(
+    handle: int,
+    folder: str,
+    source: str,
+    target: str,
+    expected: tuple[int, int],
+    mode: int | None = None,
+    stop_before_placing: bool = False,
+) -> bool:
+    """一時の物 ``source`` に棚が受け継がせる許しを当て直してから、置き換えずに ``target`` へ置く
+    当て直したら真
+
+    Windows はいつも DACL を受け継ぎ直す Linux と macOS は棚の既定の ACL（macOS は継承の印の
+    付いた項目）があれば当て、権限の数字 ``mode``（省けば今の数字）も付けてから置く 無ければ当てずに
+    置いて偽 開いた物の身元（装置と番号）が ``expected`` でなければ断る 先があれば
+    ``FileExistsError`` 許しを当てられなければ移さずに消して ``OSError`` ``stop_before_placing`` は
+    試験が、当てた後で移す前に止まった時を作るための物（消さずに ``OSError``）
+    """
+    with _loading():
+        import sashimono.native._ext as _ext
+    return _ext.safe_io_place_inherited(
+        handle, folder, source, target, expected, mode, stop_before_placing
+    )
+
+
+def safe_io_access_like_new(handle: int, descriptor: int) -> bool:
+    """開いたファイル ``descriptor`` の許しが、棚 ``handle`` に今新しく置くなら付く物と同じか
+
+    Linux と macOS の名前付きの項目を比べる Windows はいつも真（DACL は別に比べる）
+    """
+    with _loading():
+        import sashimono.native._ext as _ext
+    return _ext.safe_io_access_like_new(handle, descriptor)
 
 
 def safe_io_unlink(handle: int, folder: str, name: str) -> None:
