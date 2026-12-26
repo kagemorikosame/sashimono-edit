@@ -577,6 +577,7 @@ class TestTheBackups:
     ) -> None:
         # 一時の控え（.copying）は最後の名前へ置く時もまだ持ち主だけ 権限を付けてから置くと、
         # その間に落ちた時に広い権限の .copying が残る（#653 の CodeRabbit） 置いた後に付ける
+        # 棚が受け継がせる許しを持つ時だけは、置く前に許しと権限を当てる（下の試験）
         del qt_application
         if sys.platform == "win32":
             pytest.skip("POSIX の権限の話")
@@ -592,11 +593,15 @@ class TestTheBackups:
             modes: list[int] = []
 
             def place(
-                held: folder_pin.Folder, temporary: str, final: str, seen: tuple[int, int]
+                held: folder_pin.Folder,
+                temporary: str,
+                final: str,
+                seen: tuple[int, int],
+                mode: int | None = None,
             ) -> bool:
                 if temporary.endswith(".copying"):
                     modes.append(stat.S_IMODE((shelf / temporary).stat().st_mode))
-                return plain(held, temporary, final, seen)
+                return plain(held, temporary, final, seen, mode)
 
             monkeypatch.setattr(recovery_module, "_place_exclusive", place)
             created.execute(RenameProject("2 回目"))
@@ -611,8 +616,9 @@ class TestTheBackups:
         self, qt_application: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # 棚が中に作る物へ許しを受け継がせる（macOS の継承の ACL・Linux の既定の ACL）とき、照らす
-        # 前の一時の控えが作った時からそれを持つと、元を読めない人が前の中身を読める 照らし終えた
-        # 控えも持たない（#653 の承認の講評）
+        # 前の一時の控えが作った時からそれを持つと、元を読めない人が前の中身を読める（#653 の
+        # 承認の講評） 照らし終えて最後の名前へ置く控えは棚の許しを受け継ぐ 受け継がないと、棚の
+        # 許しで控えを読んでいた人（戻す人）が読めない（#654 の CodeRabbit の講評）
         import shutil
         import subprocess
 
@@ -659,7 +665,7 @@ class TestTheBackups:
             assert len(kept) == 1 and kept[0].suffix == ".sme"
             assert seen and not any(seen)
             with kept[0].open("rb") as reader:
-                assert not native.safe_io_has_acl(reader.fileno())
+                assert native.safe_io_has_acl(reader.fileno())
         finally:
             created.close()
 
