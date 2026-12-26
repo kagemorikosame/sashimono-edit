@@ -608,6 +608,97 @@ class TestRoundTrip:
         spans = [Span(Fraction(2), Fraction(3)), Span(Fraction(6), Fraction(13, 2))]
         assert _frames_equal(item.path, moved.path, spans)
 
+    def test_a_model_keeps_its_materials_on_another_pc(self, tmp_path: Path) -> None:
+        """OBJ だけを入れると、別の PC で開いたモデルは MTL と絵が無く灰色と白になる（#654 の
+        CodeRabbit の講評） MTL と絵をモデルの一部として収め、中の名前を付け替えて同じ見た目にする
+        元の PC の場所（注釈や収めない場所）は残さない
+        """
+        from sashimono.effects.sources import MODEL
+        from sashimono.engine.shapes3d import load_model
+
+        folder = tmp_path / "秘密の人" / "モデル"
+        (folder / "tex").mkdir(parents=True)
+        shutil.copyfile(_picture(tmp_path), folder / "tex" / "肌.png")
+        (folder / "形.mtl").write_text(
+            "# C:/Users/秘密の人/作った\nnewmtl red\nKd 1 0 0\nmap_Kd -s 1 1 1 tex/肌.png\n"
+            "map_Bump C:/Users/秘密の人/凸凹.png\n",
+            encoding="utf-8",
+        )
+        obj = folder / "形.obj"
+        obj.write_text(
+            "# C:/Users/秘密の人/作った\nmtllib 形.mtl\nmtllib ../外.mtl\n"
+            "v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nusemtl red\nf 1/1 2/2 3/3\n",
+            encoding="utf-8",
+        )
+        params = {**MODEL.default_params(), "file": str(obj)}
+        source = GeneratedSource(kind=MODEL.kind, params=params)
+        project = _project([], [Clip(timeline_start=0, duration=30, source=source)])
+        before = load_model(obj, False)
+        assert before is not None
+        package = tmp_path / f"モデル{PACKAGE_SUFFIX}"
+        result = write_package(
+            project, package, PackOptions(margin=Fraction(0)), scratch=tmp_path / "scratch"
+        )
+        assert result.file_count == 3
+        with zipfile.ZipFile(package) as zipped:
+            for name in zipped.namelist():
+                if name.endswith((".obj", ".mtl")):
+                    assert "秘密の人" not in zipped.read(name).decode("utf-8"), name
+        shutil.rmtree(tmp_path / "秘密の人")
+
+        opened = open_package(package, tmp_path / "別の PC")
+        again = load_project(opened.project_path)
+        clip = again.timeline.tracks[0].clips[0]
+        assert clip.source is not None
+        moved = clip.source.params["file"]
+        assert isinstance(moved, str) and Path(moved).is_relative_to(opened.folder)
+        after = load_model(Path(moved), False)
+        assert after is not None and not after.refused
+        assert np.array_equal(after.vertices, before.vertices)
+        ((texture, _first, _count),) = after.parts
+        assert texture is not None and texture.is_relative_to(opened.folder.resolve())
+        assert texture.read_bytes() == _picture(tmp_path).read_bytes()
+
+    def test_a_packaged_model_reads_nothing_outside_the_opened_folder(self, tmp_path: Path) -> None:
+        """細工したパッケージの OBJ が展開した先の外の MTL を指しても、OBJ のフォルダの下しか
+        開かない（#654 の CodeRabbit の講評） 開くと、渡された作品が手元の別のファイルを読む
+        """
+        from sashimono.effects.sources import MODEL
+        from sashimono.engine.shapes3d import load_model
+
+        obj = tmp_path / "形.obj"
+        obj.write_text("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", encoding="utf-8")
+        params = {**MODEL.default_params(), "file": str(obj)}
+        source = GeneratedSource(kind=MODEL.kind, params=params)
+        project = _project([], [Clip(timeline_start=0, duration=30, source=source)])
+        package = tmp_path / f"細工{PACKAGE_SUFFIX}"
+        write_package(project, package, PackOptions(), scratch=tmp_path / "scratch")
+        # 中の OBJ は files/ の下に出る 2 つ上は展開した先の外
+        hostile = "mtllib ../../手元.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl red\nf 1 2 3\n".encode()
+        with zipfile.ZipFile(package) as zipped:
+            files = {name: zipped.read(name) for name in zipped.namelist()}
+        manifest = json.loads(files["manifest.json"])
+        for entry in manifest["entries"]:
+            if entry["path"].endswith(".obj"):
+                files[entry["path"]] = hostile
+                entry["size"] = len(hostile)
+                entry["sha256"] = hashlib.sha256(hostile).hexdigest()
+        files["manifest.json"] = json.dumps(manifest, ensure_ascii=False).encode("utf-8")
+        with zipfile.ZipFile(package, "w") as zipped:
+            for name, content in files.items():
+                zipped.writestr(name, content)
+        opened = open_package(package, tmp_path / "開く")
+        (opened.folder.parent / "手元.mtl").write_text("newmtl red\nKd 1 0 0\n", encoding="utf-8")
+        clip = load_project(opened.project_path).timeline.tracks[0].clips[0]
+        assert clip.source is not None
+        moved = clip.source.params["file"]
+        assert isinstance(moved, str)
+        model = load_model(Path(moved), False)
+        assert model is not None
+        assert [place.name for place in model.refused] == ["手元.mtl"]
+        colors = {tuple(round(float(c), 2) for c in row[8:11]) for row in model.vertices}
+        assert (1.0, 0.0, 0.0) not in colors
+
     def test_the_package_hides_the_original_folders(self, media_dir: Path, tmp_path: Path) -> None:
         """元のフォルダにはユーザー名が入る 渡した相手に見せない"""
         item = probe_media(_video(media_dir))

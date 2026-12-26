@@ -636,7 +636,7 @@
     "ひし形": "Diamond",
     "ファイル": "File",
     "座標系を調整（Z を手前へ返す）": "Adjust axes (flip Z toward the viewer)",
-    "MTL と絵は OBJ のフォルダの中の物だけ読む": "Read MTL and images only from inside the OBJ folder",
+    "外の AI が置いた（AI に使わせる場所の物だけ読む）": "Placed by an external AI (read only from places allowed for AI)",
     "色": "Color",
     "ゆらぎ幅": "Sway width",
     "ゆらぎ速度": "Sway speed",

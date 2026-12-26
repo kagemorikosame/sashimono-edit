@@ -21,16 +21,19 @@ from __future__ import annotations
 
 import math
 import os
+import stat
 import threading
 from collections import OrderedDict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, Literal
 
 import numpy as np
 
 from sashimono import native
 from sashimono.core.model import AnimatedValue, Clip, Effect, ParamValue
+from sashimono.core.model_scope import ModelScope, scope_now
 from sashimono.effects.sources import MODEL_KIND, PROP_SHAPES, PROPS_KIND
 from sashimono.effects.space import CUBE, DEFORM, SHAPES, SPHERE
 
@@ -38,10 +41,16 @@ __all__ = [
     "MAX_MODEL_BYTES",
     "MODEL_SCALE",
     "Model",
+    "ModelFiles",
     "ModelStore",
+    "authorize_model_file",
     "load_model",
     "model_dependencies",
+    "model_files",
     "props_vertices",
+    "read_model_file",
+    "rewritten_mtl",
+    "rewritten_obj",
     "shape_of",
     "shape_vertices",
     "solid_kind",
@@ -171,6 +180,9 @@ def props_vertices(params: Mapping[str, ParamValue], frame: int, seconds: float)
 #: ファイルの更新時刻と大きさ 無いか見られなければ ``None``（後から作られたら読み直す）
 Signature = tuple[int, int] | None
 
+#: 開く物の役目 ``model`` は OBJ そのもの ``library`` は MTL ``texture`` は材質の絵
+Purpose = Literal["model", "library", "texture"]
+
 
 @dataclass(frozen=True, slots=True, eq=False)
 class Model:
@@ -182,7 +194,7 @@ class Model:
     parts: tuple[tuple[Path | None, int, int], ...]
     #: 読んだ（読もうとした）MTL と、その時の更新時刻と大きさ 変われば読み直す（#654 の CodeRabbit）
     libraries: tuple[tuple[Path, Signature], ...] = ()
-    #: OBJ のフォルダの外なので開かなかった MTL と絵（``confined`` の時だけ）
+    #: 開くのを断った MTL と絵（:func:`authorize_model_file` が断った物）
     refused: tuple[Path, ...] = ()
 
 
@@ -195,121 +207,252 @@ def _signature(path: Path) -> Signature:
 
 
 def _read_limited(path: Path) -> bytes | None:
+    """普通のファイルだけを、上限の大きさまで読む 上限を超える・読めない物は ``None``
+
+    大きさを見てから丸ごと読むと、大きさを 0 と言う特別なファイル（``/dev/zero`` など）で
+    読み終わらず、画面ごと止まってメモリを使い切る（#654 の CodeRabbit） 開いた物で普通の
+    ファイルかを確かめ、読む量にも上限を掛ける
+    """
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
-        if path.stat().st_size > MAX_MODEL_BYTES:
+        descriptor = os.open(path, flags)
+    except (OSError, ValueError):
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
             return None
-        return path.read_bytes()
+        with os.fdopen(descriptor, "rb", closefd=False) as reader:
+            data = reader.read(MAX_MODEL_BYTES + 1)
     except OSError:
         return None
+    finally:
+        os.close(descriptor)
+    return data if len(data) <= MAX_MODEL_BYTES else None
 
 
-def _within(path: Path, folder: Path) -> bool:
-    """解いた ``path`` が、解いた ``folder`` の中か
+def read_model_file(path: Path) -> bytes | None:
+    """モデルのファイル（:func:`authorize_model_file` を通した場所）を読む 読み方は描く時と同じ"""
+    return _read_limited(path)
 
-    区切りごとに、大文字と小文字を OS の決まりで比べる
+
+def _under(resolved: Path, folder: os.stat_result) -> bool:
+    """解いた ``resolved`` が、``folder``（OBJ のフォルダの身元）の下か
+
+    場所の文字ではなく、上のフォルダを 1 つずつ開いて身元（装置と番号）で比べる 名前の大文字と
+    小文字をそろえて比べると、大文字と小文字を区別するフォルダ（Windows のフォルダごとの設定）の
+    中の ``Models`` と ``models`` を同じと見て、兄弟のフォルダの MTL を中と見誤る（#654 の
+    CodeRabbit）
     """
-    child = [os.path.normcase(part) for part in path.parts]
-    root = [os.path.normcase(part) for part in folder.parts]
-    return len(child) > len(root) and child[: len(root)] == root
+    for parent in resolved.parents:
+        try:
+            if os.path.samestat(parent.stat(), folder):
+                return True
+        except (OSError, ValueError):
+            return False
+    return False
 
 
-def _dependency(obj: Path, name: str, folder: Path | None) -> Path | None:
-    """OBJ が指す MTL や絵の場所 ``folder``（OBJ のフォルダを解いた物）を渡すと、リンクと ``..`` を
-    解いた先がその中の時だけ返し、外なら ``None``（開かない） 解いた場所を返すので、確かめた後に
-    名前を差し替えられても、確かめていない別の場所は開かない
+def authorize_model_file(
+    path: Path,
+    purpose: Purpose,
+    *,
+    folder: os.stat_result | None = None,
+    scope: ModelScope | None = None,
+) -> Path | None:
+    """モデルのファイルを開いてよいなら、解いた場所 だめなら ``None``（開かない）
+
+    モデルのファイルを開く所は、編集の側（外の AI が置く時の :func:`model_dependencies`）も
+    描く側（:func:`load_model`）も、開く前に必ずここを通す 決まりを 1 か所にまとめておかないと、
+    置く時の記録と描く時の断りが食い違う（#654 の CodeRabbit の講評）
+
+    - MTL と絵（``library`` ``texture``）は、いつも OBJ のフォルダ（``folder`` その身元）の下の
+      物だけ 外を指す OBJ を渡されても、アプリの権限で別の場所や共有のフォルダを開かない
+      持ち出し用パッケージから開いた作品も、OBJ は展開した先の中なので、その下だけを開く
+    - ``scope`` は外の AI が置いたモデルの時だけ渡す OBJ も依存も、外の AI に使わせてよい場所
+      （:class:`~sashimono.core.model_scope.ModelScope`）の中の物だけ
+
+    解いた場所を返すので、確かめた後に名前を差し替えられても、確かめていない別の場所は開かない
     """
-    candidate = obj.parent / name
-    if folder is None:
-        return candidate
     try:
-        resolved = candidate.resolve()
-    except (OSError, RuntimeError):
+        resolved = path.resolve()
+    except (OSError, RuntimeError, ValueError):
         return None
-    return resolved if _within(resolved, folder) else None
+    if purpose != "model" and (folder is None or not _under(resolved, folder)):
+        return None
+    if scope is not None and not scope.allows(resolved):
+        return None
+    return resolved
 
 
-def model_dependencies(path: Path, allowed: Callable[[Path], bool]) -> tuple[Path, ...]:
-    """OBJ ``path`` が指す MTL と絵のうち、``allowed`` が許さない物（解いた場所）
+@dataclass(frozen=True, slots=True)
+class _Walked:
+    """OBJ を読み、開いてよい MTL と絵を決めた結果（:func:`_walk`）"""
 
-    許さない物は開かない
+    obj: Path
+    parsed: Any
+    #: MTL の書かれた名前と、開いてよければ解いた場所
+    libraries: tuple[tuple[str, Path | None], ...]
+    #: 材質の名前 -> （色, 絵の書かれた名前）
+    materials: dict[str, tuple[tuple[float, ...], str | None]]
+    #: 絵の書かれた名前 -> 開いてよければ解いた場所
+    textures: dict[str, Path | None]
+    refused: tuple[Path, ...]
 
-    外の AI がモデルを置く時に、範囲の外の依存を開かずに記録へ出す（#654 の CodeRabbit の講評）
-    OBJ そのものは呼ぶ側が範囲で確かめてある 読めない OBJ は依存も無いと見る
+
+def _walk(path: Path, scope: ModelScope | None) -> _Walked | None:
+    """OBJ と、それが指す MTL と絵の名前を、:func:`authorize_model_file` を通して読む
+
+    描く時（:func:`load_model`）も、外の AI が置く時（:func:`model_dependencies`）も、持ち出し用
+    パッケージに収める時（:func:`model_files`）も、これ 1 つで決める
     """
-    data = _read_limited(path)
+    obj = authorize_model_file(path, "model", scope=scope)
+    if obj is None:
+        return None
+    data = _read_limited(obj)
     if data is None:
-        return ()
+        return None
     try:
         parsed = native.mesh3d_parse_obj(data)
-    except ValueError:
-        return ()
-    outside: list[Path] = []
-
-    def checked(name: str) -> Path | None:
-        try:
-            resolved = (path.parent / name).resolve()
-        except (OSError, RuntimeError):
-            return None
-        if allowed(resolved):
-            return resolved
-        outside.append(resolved)
+        folder = obj.parent.stat()
+    except (ValueError, OSError):
         return None
-
-    for library in parsed.libraries:
-        place = checked(library)
-        text = _read_limited(place) if place is not None else None
-        if text is None:
-            continue
-        for _name, _color, texture in native.mesh3d_parse_mtl(text):
-            if texture:
-                checked(texture)
-    return tuple(dict.fromkeys(outside))
-
-
-def load_model(path: Path, adjust: bool, *, confined: bool = False) -> Model | None:
-    """OBJ（と隣の MTL）を読む 読めない・壊れている・大きすぎる物は ``None``
-
-    ``confined`` なら、MTL と絵は OBJ のフォルダの中の物だけを開く（外の AI が置いたモデル）
-    外の物は開かず、読めない時と同じく材質は灰色・絵は白にする 外の AI が範囲の中に置いた OBJ に
-    範囲の外の MTL や絵を書かせると、描く時にアプリの権限で開いてしまう（#654 の CodeRabbit の講評）
-    """
-    data = _read_limited(path)
-    if data is None:
-        return None
-    try:
-        parsed = native.mesh3d_parse_obj(data)
-    except ValueError:
-        return None
-    folder: Path | None = None
-    if confined:
-        try:
-            folder = path.resolve().parent
-        except (OSError, RuntimeError):
-            return None
     refused: list[Path] = []
-    libraries: list[tuple[Path, Signature]] = []
+    libraries: list[tuple[str, Path | None]] = []
     materials: dict[str, tuple[tuple[float, ...], str | None]] = {}
-    for library in parsed.libraries:
-        place = _dependency(path, library, folder)
+    textures: dict[str, Path | None] = {}
+
+    def allowed(name: str, purpose: Purpose) -> Path | None:
+        place = authorize_model_file(obj.parent / name, purpose, folder=folder, scope=scope)
         if place is None:
-            refused.append(path.parent / library)
-            continue
-        libraries.append((place, _signature(place)))
-        text = _read_limited(place)
+            refused.append(obj.parent / name)
+        return place
+
+    for library in parsed.libraries:
+        place = allowed(library, "library")
+        libraries.append((library, place))
+        text = _read_limited(place) if place is not None else None
         if text is None:
             continue
         for name, color, texture in native.mesh3d_parse_mtl(text):
             materials.setdefault(name, (color, texture))
+    for _color_value, texture in materials.values():
+        if texture and texture not in textures:
+            textures[texture] = allowed(texture, "texture")
+    return _Walked(
+        obj=obj,
+        parsed=parsed,
+        libraries=tuple(libraries),
+        materials=materials,
+        textures=textures,
+        refused=tuple(dict.fromkeys(refused)),
+    )
+
+
+def model_dependencies(path: Path, scope: ModelScope) -> tuple[Path, ...]:
+    """外の AI が置いた OBJ ``path`` が指す MTL と絵のうち、描く時に断る物（開かない）
+
+    外の AI がモデルを置いた時に結果へ添える（``unread_model_files``） 描く時と同じ
+    :func:`authorize_model_file` で決めるので、置けたのに描くと欠ける食い違いが無い OBJ そのものが
+    範囲の外なら何も開かず空（置く所が断る）
+    """
+    walked = _walk(path, scope)
+    return walked.refused if walked is not None else ()
+
+
+@dataclass(frozen=True, slots=True)
+class ModelFiles:
+    """持ち出し用パッケージに収めるモデルのファイル（:func:`model_files`）
+
+    ``libraries`` と ``textures`` は書かれた名前と解いた場所 開いてよい物だけ
+    """
+
+    obj: Path
+    libraries: tuple[tuple[str, Path], ...]
+    textures: tuple[tuple[str, Path], ...]
+
+
+def model_files(path: Path) -> ModelFiles | None:
+    """OBJ ``path`` と、描く時に読む MTL と絵（持ち出し用パッケージに収める物）"""
+    walked = _walk(path, None)
+    if walked is None:
+        return None
+    return ModelFiles(
+        obj=walked.obj,
+        libraries=tuple((name, place) for name, place in walked.libraries if place is not None),
+        textures=tuple((name, place) for name, place in walked.textures.items() if place),
+    )
+
+
+def _lines(data: bytes) -> list[bytes]:
+    return data.splitlines()
+
+
+def rewritten_obj(data: bytes, names: Mapping[str, str]) -> bytes:
+    """OBJ の ``mtllib`` を ``names``（書かれた名前 -> 収めた名前）へ書き換えた物
+
+    収めない MTL の行と注釈は落とす 元の PC の場所（利用者の名前が入る）を人へ渡す
+    パッケージに残さない（素材の場所を名前だけにするのと同じ）
+    """
+    out: list[bytes] = []
+    for line in _lines(data):
+        body = line.split(b"#", 1)[0]
+        words = body.split()
+        if words and words[0] == b"mtllib":
+            name = b" ".join(words[1:]).decode("utf-8", "replace")
+            packed = names.get(name)
+            if packed is not None:
+                out.append(b"mtllib " + packed.encode("utf-8"))
+            continue
+        if body.strip():
+            out.append(body.rstrip())
+    return b"\n".join(out) + b"\n"
+
+
+#: MTL の、ファイルを指す行の頭（描くのは map_Kd だけ ほかは場所を残さないよう落とす）
+_MTL_FILES = (b"map_", b"bump", b"disp", b"decal", b"refl", b"norm")
+
+
+def rewritten_mtl(data: bytes, names: Mapping[str, str]) -> bytes:
+    """MTL の ``map_Kd`` を ``names`` へ書き換えた物 ほかのファイルを指す行と注釈は落とす
+
+    ``map_Kd`` の最後の語がファイルの名前（読む側 ``mesh3d_parse_mtl`` と同じ） 選択肢は描く時に
+    使わないので落とす
+    """
+    out: list[bytes] = []
+    for line in _lines(data):
+        body = line.split(b"#", 1)[0]
+        words = body.split()
+        if not words:
+            continue
+        if words[0] == b"map_Kd":
+            packed = names.get(words[-1].decode("utf-8", "replace")) if len(words) > 1 else None
+            if packed is not None:
+                out.append(b"map_Kd " + packed.encode("utf-8"))
+            continue
+        if words[0].startswith(_MTL_FILES):
+            continue
+        out.append(body.rstrip())
+    return b"\n".join(out) + b"\n"
+
+
+def load_model(path: Path, adjust: bool, *, scope: ModelScope | None = None) -> Model | None:
+    """OBJ（と隣の MTL）を読む 読めない・壊れている・大きすぎる・開いてよくない物は ``None``
+
+    開いてよいかは :func:`authorize_model_file` で決める MTL と絵は OBJ のフォルダの下の物だけで、
+    外の物は開かず、読めない時と同じく材質は灰色・絵は白にする ``scope`` は外の AI が置いた
+    モデルの時だけ渡す（外の AI に使わせてよい場所の外の物も開かない）
+    """
+    walked = _walk(path, scope)
+    if walked is None:
+        return None
+    parsed = walked.parsed
     colors: list[tuple[float, float, float, float]] = [MODEL_GRAY]
     textures: list[Path | None] = [None]
     for name in parsed.materials:
-        color, texture = materials.get(name, (MODEL_GRAY, None))
+        color, texture = walked.materials.get(name, (MODEL_GRAY, None))
         r, g, b, a = (float(c) for c in (*color, 1.0, 1.0, 1.0, 1.0)[:4])
         colors.append((r, g, b, a))
-        image = _dependency(path, texture, folder) if texture else None
-        if texture and image is None:
-            refused.append(path.parent / texture)
-        textures.append(image)
+        textures.append(walked.textures.get(texture) if texture else None)
     out = np.empty((parsed.triangles * 3, native.MESH_STRIDE), dtype=np.float32)
     axes = (MODEL_SCALE, -MODEL_SCALE, -MODEL_SCALE if adjust else MODEL_SCALE)
     try:
@@ -321,11 +464,12 @@ def load_model(path: Path, adjust: bool, *, confined: bool = False) -> Model | N
         for texture, (first, count) in zip(textures, ranges, strict=True)
         if count > 0
     )
+    seen = dict.fromkeys(place for _name, place in walked.libraries if place is not None)
     return Model(
         vertices=out,
         parts=parts,
-        libraries=tuple(libraries),
-        refused=tuple(dict.fromkeys(refused)),
+        libraries=tuple((place, _signature(place)) for place in seen),
+        refused=walked.refused,
     )
 
 
@@ -333,15 +477,18 @@ class ModelStore:
     """読んだモデルを覚えておく OBJ か、読んだ MTL の書き換えた日時と大きさが変われば読み直す"""
 
     def __init__(self) -> None:
-        self._models: OrderedDict[tuple[str, int, int, bool, bool], Model | None] = OrderedDict()
+        self._models: OrderedDict[tuple[object, ...], Model | None] = OrderedDict()
         self._lock = threading.Lock()
 
-    def get(self, path: Path, adjust: bool, *, confined: bool = False) -> Model | None:
+    def get(self, path: Path, adjust: bool, *, outside: bool = False) -> Model | None:
+        """``outside`` は外の AI が置いたモデル（今の範囲 :func:`scope_now` で開く物を決める）"""
         try:
-            stat = path.stat()
-        except OSError:
+            found = path.stat()
+        except (OSError, ValueError):
             return None
-        key = (str(path), stat.st_mtime_ns, stat.st_size, adjust, confined)
+        scope = scope_now() if outside else None
+        # 範囲も鍵に入れる 素材ライブラリの登録を変えたら、外の AI の物は決まりを当て直す
+        key = (str(path), found.st_mtime_ns, found.st_size, adjust, scope)
         with self._lock:
             if key in self._models:
                 cached = self._models[key]
@@ -353,7 +500,7 @@ class ModelStore:
                     self._models.move_to_end(key)
                     return cached
                 del self._models[key]
-        model = load_model(path, adjust, confined=confined)
+        model = load_model(path, adjust, scope=scope)
         with self._lock:
             self._models[key] = model
             while len(self._models) > _MODEL_CACHE:

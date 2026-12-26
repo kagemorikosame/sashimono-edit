@@ -28,7 +28,7 @@ import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import IO, Any, BinaryIO
 
 from sashimono import __version__
@@ -52,6 +52,7 @@ from sashimono.engine.package.plan import (
     file_fields,
     folder_kinds,
     map_paths,
+    model_files_used,
     unknown_kinds,
     usage,
 )
@@ -65,6 +66,7 @@ from sashimono.engine.package.remux import (
     reencode_media,
 )
 from sashimono.engine.package.scrub import scrub_image, scrubbable
+from sashimono.engine.shapes3d import model_files, read_model_file, rewritten_mtl, rewritten_obj
 
 __all__ = [
     "MANIFEST",
@@ -220,6 +222,8 @@ class _Entry:
     extra: dict[str, Any] = field(default_factory=dict)
     #: 符号にし直したときの結果（#446）
     reencoded: Reencoded | None = None
+    #: ファイルの代わりに入れる中身 モデルの OBJ と MTL は、中の名前を収めた名前へ書き換えて入れる
+    data: bytes | None = None
 
 
 def _media_name(number: int, source: Path, suffix: str | None = None) -> str:
@@ -352,6 +356,7 @@ def write_package(
         )
         entries.append(entry)
         file_names[value] = entry.name
+    entries.extend(_model_parts(entries, model_files_used(project), len(found.files) + 1))
 
     total = sum(entry.weight for entry in entries) or 1
     _require_space(target.parent, total, "書き出し先")
@@ -558,6 +563,9 @@ def _put_entry(
 ) -> None:
     """1 つを入れる 素材は符号にし直すか、切り出すか、取り除くか、そのまま写す"""
     source = entry.source
+    if entry.data is not None:
+        _put_bytes(zipped, entry, entry.data)
+        return
     if entry.role == "media" and options.reencode and editing_codec(source) is not None:
         if _put_reencoded(zipped, entry, options, scratch, cancelled):
             return
@@ -584,6 +592,58 @@ def _put_entry(
         metadata_kept.append(entry.original)
     with source.open("rb") as reader:
         _put_stream(zipped, entry, reader, source.stat().st_size, cancelled)
+
+
+def _model_parts(entries: list[_Entry], models: frozenset[str], first: int) -> list[_Entry]:
+    """モデルの OBJ が読む MTL と絵を、モデルの一部として収める物 OBJ の中の名前も書き換える
+
+    欄からは OBJ しか見えないので、OBJ だけを入れると、別の PC で開くと MTL と絵が無く、灰色と
+    白で描かれる（#654 の CodeRabbit の講評） 描く時と同じ決まり（:func:`model_files` OBJ の
+    フォルダの下の物だけ）で選び、中は番号の名前で平らに置くので、OBJ の ``mtllib`` と MTL の
+    ``map_Kd`` を収めた名前へ書き換える 書き換えた中身は注釈と収めない場所を落とし、元の PC の
+    場所（利用者の名前が入る）を残さない
+    """
+    added: list[_Entry] = []
+    #: 解いた場所 -> 収めた名前（同じ MTL や絵を使う OBJ が幾つあっても 1 度だけ入れる）
+    packed: dict[Path, str] = {}
+
+    def put(place: Path, data: bytes | None) -> str:
+        known = packed.get(place)
+        if known is not None:
+            return known
+        entry = _Entry(
+            name=_file_name(first + len(added), place),
+            role="file",
+            source=place,
+            original=place.name,
+            weight=len(data) if data is not None else place.stat().st_size,
+            data=data,
+        )
+        added.append(entry)
+        packed[place] = entry.name
+        return entry.name
+
+    # 欄の値から作った場所で比べる（書き方の違う同じ文字 区切りの向きなどでも外さない）
+    places = {Path(value) for value in models}
+    for entry in entries:
+        if entry.role != "file" or entry.source not in places:
+            continue
+        files = model_files(entry.source)
+        obj = read_model_file(files.obj) if files is not None else None
+        if files is None or obj is None:
+            continue
+        textures: dict[str, str] = {}
+        for name, place in files.textures:
+            with contextlib.suppress(OSError):
+                textures[name] = PurePosixPath(put(place, None)).name
+        libraries: dict[str, str] = {}
+        for name, place in files.libraries:
+            text = read_model_file(place)
+            if text is not None:
+                libraries[name] = PurePosixPath(put(place, rewritten_mtl(text, textures))).name
+        entry.data = rewritten_obj(obj, libraries)
+        entry.weight = len(entry.data)
+    return added
 
 
 def _put_cut(

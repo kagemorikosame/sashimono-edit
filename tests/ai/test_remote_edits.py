@@ -822,6 +822,7 @@ def test_a_model_from_outside_never_opens_its_files_outside_the_range(
     開いてしまう（#654 の CodeRabbit の講評） 置いた時は外の物を開かずに記録として返し、描く時も
     OBJ のフォルダの外は開かない
     """
+    from sashimono.core.model_scope import ModelScope
     from sashimono.engine.shapes3d import load_model
 
     outside.bridge.auto_approve = True
@@ -851,14 +852,179 @@ def test_a_model_from_outside_never_opens_its_files_outside_the_range(
         for clip in track.clips
         if clip.source is not None and clip.source.kind == "model_3d"
     ]
-    assert len(models) == 1 and models[0].params.get("confined") is True
+    assert len(models) == 1 and models[0].params.get("outside_ai") is True
     # 描く時の読み方 範囲の外の MTL は開かず（赤が付かない）、中の MTL の色は付く
-    model = load_model(obj, False, confined=True)
+    model = load_model(obj, False, scope=ModelScope.of(outside.host.saved_at, (), ()))
     assert model is not None
     assert {place.resolve() for place in model.refused} == unread
     colors = {tuple(round(float(c), 2) for c in row[8:11]) for row in model.vertices}
     assert (0.0, 1.0, 0.0) in colors and (1.0, 0.0, 0.0) not in colors
     assert all(texture is None for texture, _first, _count in model.parts)
+
+
+def _model_clips(project: Project) -> list[Any]:
+    timelines = [project.timeline, *(scene.timeline for scene in project.scenes)]
+    return [
+        clip
+        for timeline in timelines
+        for track in timeline.tracks
+        for clip in track.clips
+        if clip.source is not None and clip.source.kind == "model_3d"
+    ]
+
+
+def test_a_model_moved_outside_by_set_param_is_never_opened(
+    outside: Outside, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """外の AI が、本人の置いたモデルの file を set_param で範囲の外の OBJ へ替えると、範囲で断る
+    前にモデルの中（MTL と絵）を調べるために OBJ を読んでしまう（#654 の CodeRabbit の講評）
+    断る編集では範囲の外の OBJ を 1 バイトも読まない
+    """
+    from sashimono.core.commands import AddClip
+    from sashimono.core.model import Clip, GeneratedSource
+    from sashimono.effects.sources import MODEL
+    from sashimono.engine import shapes3d
+
+    host = outside.host
+    project_folder = tmp_path / "作品"
+    project_folder.mkdir()
+    host.saved_at = project_folder / "作品.sme"
+    (project_folder / "中.obj").write_text("v 0 0 0\n", encoding="utf-8")
+    secret = tmp_path / "外.obj"
+    secret.write_text("mtllib 外.mtl\nv 0 0 0\n", encoding="utf-8")
+    source = GeneratedSource(
+        kind=MODEL.kind, params={**MODEL.default_params(), "file": str(project_folder / "中.obj")}
+    )
+    track = host.project.timeline.tracks[0]
+    clip = Clip(timeline_start=100000, duration=10, source=source)
+    host.apply_commands([AddClip(track.id, clip)], "本人が置いた")
+    opened: list[Path] = []
+    plain = shapes3d._read_limited
+
+    def watched(path: Path) -> bytes | None:
+        opened.append(Path(path))
+        return plain(path)
+
+    monkeypatch.setattr(shapes3d, "_read_limited", watched)
+    outside.bridge.auto_approve = True
+    result = outside.call(
+        "set_param",
+        {"clip_id": str(clip.id), "target": "source", "name": "file", "value": str(secret)},
+    )
+    assert result["isError"] is True, result
+    assert "外のファイルは使えません" in _text(result)
+    assert all(path.resolve() != secret.resolve() for path in opened)
+
+
+def test_a_main_model_sharing_an_id_with_a_scene_model_is_marked(
+    outside: Outside, tmp_path: Path
+) -> None:
+    """本編と場面に同じ番号のモデルのクリップがある作品で、外の AI が本編のモデルの file を替える
+    と、番号だけで集めた一覧では場面の物が本編の物を上書きし、本編のモデルに外の AI の印が付かない
+    （#654 の CodeRabbit） 印が無いと、描く時に AI に使わせない場所の MTL と絵まで読む
+    """
+    from sashimono.core.commands import AddClip, AddScene
+    from sashimono.core.model import Clip, GeneratedSource, Scene, Timeline, Track, TrackKind
+    from sashimono.effects.sources import MODEL
+
+    host = outside.host
+    project_folder = tmp_path / "作品"
+    project_folder.mkdir()
+    host.saved_at = project_folder / "作品.sme"
+    for name in ("a.obj", "b.obj"):
+        (project_folder / name).write_text("v 0 0 0\n", encoding="utf-8")
+
+    def model(name: str) -> GeneratedSource:
+        return GeneratedSource(
+            kind=MODEL.kind, params={**MODEL.default_params(), "file": str(project_folder / name)}
+        )
+
+    main_clip = Clip(timeline_start=100000, duration=10, source=model("a.obj"))
+    scene_clip = replace(main_clip, source=model("a.obj"))
+    scene = Scene(
+        "場面",
+        Timeline(
+            rate=host.project.timeline.rate,
+            tracks=(Track(name="V1", kind=TrackKind.VIDEO, clips=(scene_clip,)),),
+        ),
+    )
+    track = host.project.timeline.tracks[0]
+    host.apply_commands([AddClip(track.id, main_clip), AddScene(scene)], "本人が置いた")
+    outside.bridge.auto_approve = True
+    result = outside.call(
+        "set_param",
+        {
+            "clip_id": str(main_clip.id),
+            "target": "source",
+            "name": "file",
+            "value": str(project_folder / "b.obj"),
+        },
+    )
+    assert result["isError"] is False, result
+    project = host.document.project
+    main = next(
+        clip for track in project.timeline.tracks for clip in track.clips if clip.id == main_clip.id
+    )
+    assert main.source is not None
+    assert main.source.params.get("file") == str(project_folder / "b.obj")
+    assert main.source.params.get("outside_ai") is True
+
+
+def test_the_unread_files_match_what_the_renderer_refuses(outside: Outside, tmp_path: Path) -> None:
+    """外の AI が置いたモデルの、置いた時に返す unread_model_files と、描く時に開かない物は同じ
+    決まりで決める（#654 の CodeRabbit の講評）
+    - 作品のフォルダの中でも OBJ のフォルダの外（``../materials``）は、描く時に開かないので返す
+    - AI に使わせる登録のフォルダの中の、使わせない分類で登録した子のフォルダの物は、描く時も
+      開かない（いちばん深い登録の決まり）
+    """
+    from sashimono.core.model_scope import ModelScope
+    from sashimono.engine.shapes3d import load_model
+
+    outside.bridge.auto_approve = True
+    host = outside.host
+    project_folder = tmp_path / "作品"
+    (project_folder / "models").mkdir(parents=True)
+    (project_folder / "materials").mkdir()
+    host.saved_at = project_folder / "作品.sme"
+    (project_folder / "materials" / "a.mtl").write_text("newmtl a\nKd 1 0 0\n", encoding="utf-8")
+    first = project_folder / "models" / "a.obj"
+    first.write_text("mtllib ../materials/a.mtl\nv 0 0 0\n", encoding="utf-8")
+
+    shared = tmp_path / "共有"
+    private = shared / "非公開"
+    private.mkdir(parents=True)
+    (shared / "b.mtl").write_text("newmtl b\nKd 0 1 0\nmap_Kd 非公開/b.png\n", encoding="utf-8")
+    (private / "b.png").write_bytes(b"not read")
+    (private / "c.mtl").write_text("newmtl c\nKd 0 0 1\n", encoding="utf-8")
+    second = shared / "b.obj"
+    second.write_text("mtllib b.mtl\nmtllib 非公開/c.mtl\nv 0 0 0\n", encoding="utf-8")
+    host.material = MaterialLibrary(
+        folders=(
+            LibraryFolder(str(shared), CATEGORY_SOUND_EFFECT),
+            LibraryFolder(str(private), CATEGORY_VIDEO),
+        ),
+        ai_categories=(CATEGORY_SOUND_EFFECT,),
+    )
+    scope = ModelScope.of(
+        host.saved_at,
+        ((str(shared), CATEGORY_SOUND_EFFECT), (str(private), CATEGORY_VIDEO)),
+        (CATEGORY_SOUND_EFFECT,),
+    )
+    for obj in (first, second):
+        result = outside.call("add_model_file", {"file": str(obj)})
+        assert result["isError"] is False, result
+        unread = {
+            Path(place).resolve() for place in json.loads(_text(result))["unread_model_files"]
+        }
+        model = load_model(obj, False, scope=scope)
+        assert model is not None
+        assert {place.resolve() for place in model.refused} == unread
+    assert unread == {(private / "c.mtl").resolve(), (private / "b.png").resolve()}
+    first_model = load_model(first, False, scope=scope)
+    assert first_model is not None
+    assert {place.resolve() for place in first_model.refused} == {
+        (project_folder / "materials" / "a.mtl").resolve()
+    }
 
 
 def test_an_outside_image_in_a_value_never_reaches_the_screen(

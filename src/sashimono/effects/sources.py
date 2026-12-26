@@ -809,10 +809,14 @@ MODEL = SourceDefinition(
             filter="OBJ (*.obj);;すべてのファイル (*)",
         ),
         CheckSpec("adjust", tr_later("座標系を調整（Z を手前へ返す）"), False),
-        # 外の AI が置いたモデルは入れて置く 範囲の中の OBJ が範囲の外の MTL や絵を指しても、
-        # 描く時に開かない（#654 の CodeRabbit の講評） 本人が置く物は既定の切のまま（隣の
-        # フォルダの絵を指す OBJ もそのまま描ける）
-        CheckSpec("confined", tr_later("MTL と絵は OBJ のフォルダの中の物だけ読む"), False),
+        # MTL と絵はいつも OBJ のフォルダの下の物だけを読む（外す欄は作らない
+        # :func:`~sashimono.engine.shapes3d.authorize_model_file`） 外の AI が置いた・ファイルを
+        # 替えたモデルは見張りが入れて置き、OBJ と MTL と絵を、外の AI に使わせてよい場所
+        # （素材ライブラリの登録の決まり）の中の物だけ読む（#654 の CodeRabbit の講評） 本人が
+        # 中を確かめたら切ってよい
+        CheckSpec(
+            "outside_ai", tr_later("外の AI が置いた（AI に使わせる場所の物だけ読む）"), False
+        ),
     ),
 )
 

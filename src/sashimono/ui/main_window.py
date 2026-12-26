@@ -243,6 +243,7 @@ from sashimono.core.model import (
     TrackId,
     heard_stream,
 )
+from sashimono.core.model_scope import ModelScope, set_scope_source
 from sashimono.core.reframe import CENTER, ReframeError, ReframeStyle
 from sashimono.core.relink import RelinkMedia, missing_media, moved_media
 from sashimono.core.seams import (
@@ -716,6 +717,16 @@ class MainWindow(QMainWindow):
         )
         set_user_shader_setting(self._preferences.aviutl_user_pixelshader)
         set_field_lua_allowed(self._preferences.ai_field_lua)
+        # 外の AI が置いたモデルの MTL と絵を描く時に読んでよい場所は、外の AI の見張りと同じ範囲
+        # （作品のフォルダと、素材ライブラリの AI に使わせる分類）で決める 描く側は作品の場所も
+        # 登録も知らないので、今の値を返す物を渡す 窓を掴み続けないよう弱い参照で持つ
+        window = weakref.ref(self)
+
+        def model_scope() -> ModelScope:
+            alive = window()
+            return alive.model_scope() if alive is not None else ModelScope()
+
+        set_scope_source(model_scope)
         #: プレビュー用の控えを作る係 **書き出しには渡さない**
         #: 渡すと、画面では気付かないまま低解像度の絵が最終出力に入る
         self._proxies = ProxyBuilder(
@@ -5985,6 +5996,15 @@ class MainWindow(QMainWindow):
     @property
     def direction_taste(self) -> DirectionTaste:
         return self._preferences.direction_taste
+
+    def model_scope(self) -> ModelScope:
+        """外の AI に使わせてよい場所の今の値（:mod:`sashimono.core.model_scope`）"""
+        preferences = self._preferences
+        return ModelScope.of(
+            self._path,
+            ((folder.path, folder.category) for folder in preferences.explorer_folders),
+            preferences.explorer_ai_categories,
+        )
 
     @property
     def material_library(self) -> MaterialLibrary:

@@ -30,7 +30,7 @@ from sashimono.core.model import (
 from sashimono.core.packed import read_windows
 from sashimono.core.projection import MAX_SCENE_DEPTH
 from sashimono.effects import registry
-from sashimono.effects.sources import source_registry
+from sashimono.effects.sources import MODEL_KIND, source_registry
 from sashimono.effects.spec import FileSpec, FontSpec
 from sashimono.effects.strokes import STROKE
 from sashimono.engine.audio.mixer import history_seconds
@@ -57,6 +57,7 @@ __all__ = [
     "fonts_used",
     "map_paths",
     "media_spans",
+    "model_files_used",
     "scripts_used",
     "unknown_kinds",
     "usage",
@@ -241,6 +242,22 @@ def file_paths(project: Project) -> tuple[str, ...]:
 
     map_paths(project, lambda item: item.path, note)
     return tuple(seen)
+
+
+def model_files_used(project: Project) -> frozenset[str]:
+    """モデルファイルのクリップが指す OBJ（書いてあるままの文字）
+
+    持ち出し用パッケージは、OBJ が読む MTL と絵もモデルの一部として収める（#654 の CodeRabbit の
+    講評） 欄からは OBJ しか見えないので、どの値がモデルかをここで拾う
+    """
+    found: set[str] = set()
+    for _timeline, _track, clip in _clips(project):
+        source = clip.source
+        if source is not None and source.kind == MODEL_KIND:
+            value = source.params.get("file")
+            if isinstance(value, str) and value:
+                found.add(value)
+    return frozenset(found)
 
 
 def fonts_used(project: Project) -> tuple[str, ...]:

@@ -58,7 +58,8 @@ from sashimono.ai.server import result_content
 from sashimono.core.commands import Command, InScene, SetSource
 from sashimono.core.commands.history import Author
 from sashimono.core.i18n import Filled, fill_later, tr_later
-from sashimono.core.model import ClipId, GeneratedSource, Project, SceneId
+from sashimono.core.model import ClipId, GeneratedSource, Project, SceneId, Timeline
+from sashimono.core.model_scope import ModelScope, inside
 from sashimono.effects.sources import MODEL_KIND
 from sashimono.engine.package.plan import file_paths
 from sashimono.engine.shapes3d import model_dependencies
@@ -506,48 +507,29 @@ def _joined(names: list[str]) -> str:
 # --- 読んでよい場所 ---
 
 
-def _resolved(place: Path) -> Path | None:
-    try:
-        return place.resolve()
-    except (OSError, RuntimeError):
-        return None
+def _scope(host: EditorHost) -> ModelScope:
+    """外の AI に使わせてよい場所（作品のフォルダと、素材ライブラリの登録とその分類）
+
+    描く側も同じ値（画面が :func:`~sashimono.core.model_scope.set_scope_source` で渡す）で
+    外の AI が置いたモデルの MTL と絵を決めるので、決まりは :class:`ModelScope` 1 つにまとめる
+    """
+    library = host.material_library
+    return ModelScope.of(
+        host.project_path,
+        ((folder.path, folder.category) for folder in library.folders),
+        library.ai_categories,
+    )
 
 
 def _readable(host: EditorHost, resolved: Path) -> bool:
     """解いた場所を外の AI が使ってよいか 作品のフォルダの中か、AI に使わせる分類の登録フォルダの中
 
-    登録フォルダは入れ子にできるので、いちばん深い登録の分類で決める AI に使わせる分類の
-    フォルダの中に、使わせない分類で登録したフォルダがあれば、その中は使わせない（AI の道具の
-    印で選ぶ道 ``find_for_ai`` と同じ決まり PR #566 の CodeRabbit の指摘） 作品のフォルダは
-    登録に関わらず使える（本人が作品を置いた所）
+    登録フォルダは入れ子にできるので、いちばん深い登録の分類で決める（:class:`ModelScope`）
     """
-    project_path = host.project_path
-    if project_path is not None:
-        folder = _resolved(project_path.parent)
-        if folder is not None and _inside(resolved, folder):
-            return True
-    library = host.material_library
-    deepest: tuple[int, str] | None = None
-    for registered in library.folders:
-        root = _resolved(Path(registered.path))
-        if root is None or not _inside(resolved, root):
-            continue
-        depth = len(root.parts)
-        if deepest is None or depth > deepest[0]:
-            deepest = (depth, registered.category)
-    return deepest is not None and deepest[1] in library.ai_categories
+    return _scope(host).allows(resolved)
 
 
-def _inside(path: Path, root: Path) -> bool:
-    """``path`` が ``root`` の中か どちらも解いた（``resolve``）場所で渡す
-
-    区切りごとの名前を大文字と小文字まで同じかで比べる 解いた場所はファイルシステムの本当の
-    書き方になるので、大文字と小文字だけ違う書き方の同じフォルダはそろう 大文字と小文字を
-    区別するフォルダ（Windows のフォルダごとの設定）の中の ``Foo`` と ``foo`` は別の場所として
-    見分ける ``normcase`` でそろえると、別のフォルダを中と見誤る（PR #566 の CodeRabbit の指摘）
-    """
-    child, parent = path.parts, root.parts
-    return len(child) >= len(parent) and tuple(child[: len(parent)]) == tuple(parent)
+_inside = inside
 
 
 def outside_reason(host: EditorHost, raw: object) -> str:
@@ -674,27 +656,27 @@ class _GuardedHost:
         scene = self._host.active_scene
         tried = _tried(project, commands, scene)
         if tried is not None:
-            confining = _confining(project, tried, scene)
-            if confining:
-                # 外の AI が置いた・ファイルを変えたモデルは、MTL と絵を OBJ のフォルダの中だけから
-                # 読ませる 描く時に読むので、ここで範囲を見るだけでは、後から OBJ を書き換えて
-                # 範囲の外を指させられる（#654 の CodeRabbit の講評） 当てる前に足すので、先読みが
-                # 範囲の外を読み始めることも無い
-                commands = [*commands, *confining]
-                tried = _tried(project, commands, scene)
-                for command in confining:
-                    inner = command.command if isinstance(command, InScene) else command
-                    assert isinstance(inner, SetSource)
-                    file = inner.source.params.get("file") if inner.source else None
-                    if isinstance(file, str) and file:
-                        self.withheld.extend(
-                            model_dependencies(Path(file), partial(_readable, self._host))
-                        )
-        if tried is not None:
+            # 新しく指すファイル（モデルの OBJ も）は、何かを開く前に範囲で見る 先にモデルの中を
+            # 調べると、断る編集でも範囲の外の OBJ を読んでしまう（#654 の CodeRabbit の講評）
             for place in sorted(_references(tried) - before):
                 reason = outside_reason(self._host, place)
                 if reason:
                     raise _OutsidePlace(reason)
+            marking = _marking(project, tried, scene)
+            if marking:
+                # 外の AI が置いた・ファイルを変えたモデルには印を付け、描く時も OBJ と MTL と絵を
+                # 外の AI に使わせてよい場所の中の物だけ読ませる 描く時に読むので、ここで範囲を
+                # 見るだけでは、後から OBJ を書き換えて範囲の外を指させられる（#654 の CodeRabbit の
+                # 講評） 当てる前に足すので、先読みが範囲の外を読み始めることも無い
+                commands = [*commands, *marking]
+                scope = _scope(self._host)
+                for command in marking:
+                    inner = command.command if isinstance(command, InScene) else command
+                    assert isinstance(inner, SetSource)
+                    file = inner.source.params.get("file") if inner.source else None
+                    if isinstance(file, str) and file:
+                        # 描く時と同じ決まり（:func:`authorize_model_file`）で、描く時に開かない物
+                        self.withheld.extend(model_dependencies(Path(file), scope))
         self._host.apply_commands(commands, label)
 
     def __getattr__(self, name: str) -> Any:
@@ -717,43 +699,44 @@ def _tried(project: Project, commands: list[Command], scene: SceneId | None) -> 
     return project
 
 
-def _models(project: Project) -> dict[ClipId, GeneratedSource]:
-    """作品のモデルファイルのクリップ（本編と場面のすべて）と、その生成物"""
-    found: dict[ClipId, GeneratedSource] = {}
-    for timeline in (project.timeline, *(scene.timeline for scene in project.scenes)):
+def _models(project: Project) -> dict[tuple[SceneId | None, ClipId], GeneratedSource]:
+    """作品のモデルファイルのクリップ（本編と場面のすべて）と、その生成物
+
+    鍵は（置いた場面 本編は ``None``, クリップ）の組 クリップの番号だけで集めると、本編と場面に
+    同じ番号のクリップがある作品で片方がもう片方を上書きし、見張りが片方の印を付け損ねる
+    （#654 の CodeRabbit）
+    """
+    found: dict[tuple[SceneId | None, ClipId], GeneratedSource] = {}
+    timelines: list[tuple[SceneId | None, Timeline]] = [(None, project.timeline)]
+    timelines.extend((scene.id, scene.timeline) for scene in project.scenes)
+    for owner, timeline in timelines:
         for track in timeline.tracks:
             for clip in track.clips:
                 if clip.source is not None and clip.source.kind == MODEL_KIND:
-                    found[clip.id] = clip.source
+                    found[(owner, clip.id)] = clip.source
     return found
 
 
-def _confining(before: Project, after: Project, scene: SceneId | None) -> list[Command]:
-    """外の編集で新しく置いた・ファイルか読む範囲を変えたモデルのうち、読む範囲を OBJ のフォルダに
-    限っていない物へ、限る命令 場面の中の物はその場面で当てる 開いている場面の外の本編の物は
-    断る（開いている場面の中で当てると本編へ届かない）
+def _marking(before: Project, after: Project, scene: SceneId | None) -> list[Command]:
+    """外の編集で新しく置いた・ファイルを変えた・印を外したモデルへ、外の AI が置いた印を付ける命令
+
+    場面の中の物はその場面で当てる 開いている場面の外の本編の物は断る（開いている場面の中で
+    当てると本編へ届かない）
     """
     earlier = _models(before)
-    owners = {
-        clip.id: owner.id
-        for owner in after.scenes
-        for track in owner.timeline.tracks
-        for clip in track.clips
-    }
     commands: list[Command] = []
-    for clip_id, source in _models(after).items():
-        if source.params.get("confined") is True:
+    for (owner, clip_id), source in _models(after).items():
+        if source.params.get("outside_ai") is True:
             continue
-        old = earlier.get(clip_id)
+        old = earlier.get((owner, clip_id))
         if (
             old is not None
             and old.params.get("file") == source.params.get("file")
-            and old.params.get("confined") is not True
+            and old.params.get("outside_ai") is not True
         ):
-            # 外の編集の前から限っていない物（本人が置いた物）はそのまま
+            # 外の編集の前から印の無い物（本人が置いた物）はそのまま
             continue
-        command = SetSource(clip_id, source.with_param("confined", True))
-        owner = owners.get(clip_id)
+        command = SetSource(clip_id, source.with_param("outside_ai", True))
         if owner is not None:
             commands.append(InScene(owner, command))
         elif scene is None:
