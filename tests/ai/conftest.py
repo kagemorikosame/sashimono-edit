@@ -14,6 +14,7 @@ from pathlib import Path
 
 from sashimono.ai.bridge import EditorBridge
 from sashimono.ai.budget import DEFAULT_IMAGE_EDGE
+from sashimono.ai.field_lua import REFUSED_BY_PREFERENCE
 from sashimono.ai.host import (
     EXPORT_RUNNING,
     UNSAVED_REFUSAL,
@@ -27,7 +28,7 @@ from sashimono.ai.outbound import ASKED, SendChoice
 from sashimono.ai.sheet import SheetLayout
 from sashimono.ai.sound_graph import SoundGraph
 from sashimono.compat.aviutl.catalog import ScriptEntry
-from sashimono.compat.aviutl.report import CompatibilityReport
+from sashimono.compat.aviutl.report import NO_RECORDS, CompatibilityReport, ReportRecords
 from sashimono.compat.catalog import TemplateEntry
 from sashimono.compat.subtitle_looks import LookRules, SavedLooks, saved_looks
 from sashimono.core.clipboard import ClipboardContent
@@ -120,6 +121,8 @@ class FakeHost:
         self.transcription_waits: list[float] = []
         #: 本人の設定の「詰めるとき重ねの層も動かす」 既定は設定と同じく動かす
         self.ripple_layers = True
+        #: 本人の設定の「AI が作品の欄の Lua を書くのを許す」 既定は設定と同じく許さない
+        self.field_lua = False
         self.transcribed_stream: int | None = None
         self.transcribed_words_only = False
         #: 起こしに渡した値（#469） 起こしていなければ None 断る試験が「起こし始めてから断った」
@@ -266,6 +269,10 @@ class FakeHost:
         )
         #: 互換性レポート（#352） 試験が入れる 既定は記録の無いレポート
         self.compat = CompatReport.of(CompatibilityReport(), scripts=0, folders=())
+        #: 描き直した 1 枚の記録（:meth:`field_lua_records`） 試験が入れる ``None`` は描き直せない
+        self.fresh_records: ReportRecords | None = NO_RECORDS
+        #: 描き直しを頼まれたフレーム
+        self.redrawn: list[int] = []
 
     @property
     def saved_looks(self) -> SavedLooks:
@@ -286,6 +293,14 @@ class FakeHost:
     @property
     def ripple_follows_layers(self) -> bool:
         return self.ripple_layers
+
+    @property
+    def allows_field_lua(self) -> bool:
+        return self.field_lua
+
+    @property
+    def field_lua_refusal(self) -> str:
+        return REFUSED_BY_PREFERENCE
 
     @property
     def subtitle_wrap_share(self) -> int:
@@ -779,6 +794,10 @@ class FakeHost:
 
     def compat_report(self) -> CompatReport:
         return self.compat
+
+    def field_lua_records(self, frame: int) -> ReportRecords | None:
+        self.redrawn.append(frame)
+        return self.fresh_records
 
     def app_settings(self) -> dict[str, object]:
         return self.settings

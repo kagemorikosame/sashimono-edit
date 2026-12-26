@@ -12,13 +12,14 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+from typing import Protocol
 
 from sashimono.core.commands.base import Command
 from sashimono.core.i18n import fill_later, tr_later
 from sashimono.core.model import MediaId, Project
 from sashimono.core.packed import HistoryReader, packed_refusal
 
-__all__ = ["REPLACED_REFUSAL", "Author", "Document", "HistoryEntry", "SeenMedia"]
+__all__ = ["REPLACED_REFUSAL", "Author", "Document", "HistoryEntry", "SeenMedia", "StepWatcher"]
 
 #: 指示の中で作品を開き直した後の AI の編集を断る文（#349 2026-10-20 利用者の決定）
 #: 差し替えた作品を同じ指示のまま編集すると、指示の取り消し（#333）が前の作品の段を指す
@@ -45,6 +46,18 @@ class Author(Enum):
     #: アプリの中の AI の段と分ける 同じ印だと、アプリの中の AI の取り消しが、頼んでいない
     #: 外の AI の編集まで戻す 履歴は作品のファイルに書かないので、保存の形式は変わらない
     EXTERNAL = "external"
+
+
+class StepWatcher(Protocol):
+    """:meth:`Document.watch_steps` へ渡す物"""
+
+    def stepped(
+        self, serial: int, before: Project, after: Project, by: Author, replaced: bool
+    ) -> None:
+        """段を積んだ 番号・変える前・変えた後・誰の段か・作品を差し替えたか"""
+
+    def rolled_back(self, since: int) -> None:
+        """途中で落ちたまとめが作品を戻した 番号 ``since`` より後の段は無かった事になった"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,6 +102,10 @@ class Document:
         self._undo: list[HistoryEntry] = []
         self._redo: list[HistoryEntry] = []
         self._listeners: list[Callable[[Project], None]] = []
+        #: 積んだ段ごとに前後と誰の段かを受け取る物（:meth:`watch_steps`）
+        self._step_watchers: list[StepWatcher] = []
+        #: 最後に渡した段の番号（:attr:`step_serial`）
+        self._step_serial = 0
         self._checkpoint_depth = 0
         self._checkpoint_label = ""
         self._checkpoint_before: Project | None = None
@@ -182,6 +199,40 @@ class Document:
 
         return unsubscribe
 
+    def watch_steps(self, watcher: StepWatcher) -> Callable[[], None]:
+        """コマンドで作品を変えるたびに、段の番号・変える前と後の作品・誰の段か・作品を差し替えたかを
+        渡す（:meth:`StepWatcher.stepped`） 途中で落ちたまとめが作品を戻した時は、まとめを始めた
+        時の番号を渡す（:meth:`StepWatcher.rolled_back`） 戻された段の作品は履歴に残らない
+
+        取り消し・やり直しでは呼ばない（新しい段を積まない 前の段の形へ戻るだけ） 作品を
+        差し替えた時（:meth:`reset`）は人の段として、差し替えたと添えて渡す
+        欄の Lua の守り（``sashimono.ai.field_lua``）が、人の段が実際に増やした物だけを
+        人の物として数えるのに使う 作品が変わった事だけで見ると、人の取り消しで戻った AI の
+        物や、人が名前を変えただけの作品の中の AI の物まで人の物になる
+        戻り値を呼ぶと解除される
+        """
+        self._step_watchers.append(watcher)
+
+        def unwatch() -> None:
+            if watcher in self._step_watchers:
+                self._step_watchers.remove(watcher)
+
+        return unwatch
+
+    @property
+    def step_serial(self) -> int:
+        """最後に :meth:`watch_steps` へ渡した段の番号 まだ無ければ 0"""
+        return self._step_serial
+
+    def _tell_step(self, before: Project, after: Project, by: Author, *, replaced: bool) -> None:
+        self._step_serial += 1
+        for watcher in list(self._step_watchers):
+            watcher.stepped(self._step_serial, before, after, by, replaced)
+
+    def _tell_rollback(self, since: int) -> None:
+        for watcher in list(self._step_watchers):
+            watcher.rolled_back(since)
+
     def execute(self, command: Command, *, by: Author | None = None) -> Project:
         """コマンドを適用し、新しいプロジェクトを返す ``by`` は誰が変えたか
 
@@ -218,7 +269,11 @@ class Document:
             else:
                 self._push_inner(HistoryEntry(label, self._project, author), merge=False)
 
+        before = self._project
         self._set_project(updated)
+        # まとめ（段の中の段）の中は、まとめの印の段として積む（:meth:`_close_nested`）
+        step_by = self._nested_by if self._checkpoint_depth >= 2 else author
+        self._tell_step(before, updated, step_by, replaced=False)
         return updated
 
     def refusal(self, updated: Project, *, by: Author | None = None) -> str | None:
@@ -254,6 +309,7 @@ class Document:
         ``merge`` と ``by`` については :meth:`begin_checkpoint` を参照
         """
         start = self._project
+        serial = self._step_serial
         # 一番外の段なら、始めた時の履歴を覚える 段の途中で別の人の変更を分けると、段を
         # その場で履歴へ積む（_land_other） 断られて形だけ戻すと、戻した後の形に合わない段が残る
         outermost = self._checkpoint_depth == 0
@@ -271,6 +327,10 @@ class Document:
                 self._checkpoint_before = start
             if self._project is not start:
                 self._set_project(start)
+            if self._step_serial != serial:
+                # 戻した段を見ていた物に知らせる 知らせないと、戻した段の前後を人の段として数え、
+                # 履歴に残らない作品の本文まで人の物にする（PR #649 の 23 回目のレビュー）
+                self._tell_rollback(serial)
             raise
         finally:
             self.end_checkpoint()
@@ -443,6 +503,15 @@ class Document:
         前の作品の計画を次の作品で続けてしまう
         """
         return self._generation
+
+    @property
+    def checkpoint_before(self) -> Project | None:
+        """開いている一番外の段の始めの作品 段を開いていなければ None
+
+        段の中で作品を差し替える（:meth:`reset`）と差し替えた作品になる 差し替える前に読めば、
+        段を断った時に :meth:`checkpoint` が戻す作品と同じ物
+        """
+        return self._checkpoint_before
 
     @property
     def checkpoint_serial(self) -> int:
@@ -683,6 +752,34 @@ class Document:
             return None
         return self._redo[-1] if self._redo else None
 
+    @property
+    def undo_target(self) -> Project | None:
+        """次の :meth:`undo` が戻す先の作品 何もしないなら ``None``
+
+        戻す前に、戻した後の作品を確かめるのに使う（AI が欄の Lua を新しく走らせないか
+        :mod:`sashimono.ai.field_lua`） 戻してから見るのでは遅い 画面は戻した所で作品を
+        プレビューへ渡し、欄の Lua が走り始める :meth:`undo` と同じ順で段を選ぶ
+        """
+        if self._applying:
+            return None
+        if self._checkpoint_depth == 1 and self._inner_undo:
+            return self._inner_undo[-1].before
+        return self._undo[-1].before if self._undo else None
+
+    @property
+    def redo_target(self) -> Project | None:
+        """次の :meth:`redo` がやり直す先の作品 何もしないなら ``None``
+
+        戻す前に確かめる訳は :attr:`undo_target` と同じ
+        """
+        if self._applying:
+            return None
+        if self._checkpoint_depth == 1 and self._inner_redo:
+            return self._inner_redo[-1].before
+        if self._next_redo() is None:
+            return None
+        return self._redo[-1].before
+
     def undo(self) -> Project:
         """直前の操作を取り消す 履歴が空なら何もしない
 
@@ -800,7 +897,10 @@ class Document:
             self._earlier_steps = []
             self._checkpoint_before = project
             self._replaced = True
+        before = self._project
         self._set_project(project)
+        # 開くのは人（AI の開く・新規でも、開いたファイルの中身は利用者の物）
+        self._tell_step(before, project, Author.PERSON, replaced=True)
 
     @property
     def replaced_in_checkpoint(self) -> bool:

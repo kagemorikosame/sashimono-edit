@@ -24,7 +24,12 @@ from PySide6.QtGui import QImage
 from sashimono.compat.aviutl.catalog import ScriptCatalog
 from sashimono.compat.aviutl.embedded import has_embedded
 from sashimono.compat.aviutl.objapi import DrawCall
-from sashimono.compat.aviutl.report import global_report
+from sashimono.compat.aviutl.report import (
+    drawing_elsewhen,
+    field_lua_origin,
+    global_report,
+    start_field_lua_origin,
+)
 from sashimono.compat.aviutl.snapshot import ScriptSnapshot
 from sashimono.core.commands.fixed import PICTURE_FIXED
 from sashimono.core.model import (
@@ -46,10 +51,12 @@ from sashimono.core.model import (
     group_as_one,
     group_reaches,
 )
+from sashimono.core.projection import MAX_SCENE_DEPTH
 from sashimono.core.relink import moved_media
 from sashimono.core.timebase import FrameRate, seconds_to_frame
 from sashimono.effects.definition import registry
 from sashimono.effects.easing import ease
+from sashimono.effects.retouch import OFFSCREEN_KIND
 from sashimono.effects.scenery import is_drawing, is_scenery, with_scenery
 from sashimono.effects.sources import PREVIOUS_OBJECT
 from sashimono.engine.audio_shapes import spectrum_window
@@ -71,7 +78,7 @@ from sashimono.engine.gpu import (
     Transform,
     fit_placement,
 )
-from sashimono.engine.gpu.projection import project
+from sashimono.engine.gpu.projection import homography, project
 from sashimono.engine.lighting import gloss_of, scene_bloom, scene_lighting
 from sashimono.engine.motion_shapes import TrailPaths
 from sashimono.engine.render.backdrop import BLACK, CHECKER_ROWS, Backdrop
@@ -84,7 +91,9 @@ from sashimono.engine.render.script_bake import BAKE_CANVAS_LIMIT, ScriptEffectB
 from sashimono.engine.render.script_shader import ScriptShaderRunner
 from sashimono.engine.render.scripts import (
     ScriptStage,
+    has_lua_script,
     is_scene_change,
+    is_scripted_kind,
     requested_effects,
     scene_change_progress,
     script_catalog,
@@ -356,10 +365,10 @@ def _as_corners(points: tuple[tuple[float, float], ...] | None) -> Corners | Non
     return (points[0], points[1], points[2], points[3])
 
 
-#: シーンの入れ子の深さの上限 循環はコマンドとファイルの読み込みで止めてあるが、
-#: 深く積んだだけでも描画の手間が掛け算で増える 画面の外から来た壊れた
-#: プロジェクトで固まらないための最後の歯止め
-MAX_SCENE_DEPTH = 8
+#: シーンの入れ子の深さの上限は :data:`sashimono.core.projection.MAX_SCENE_DEPTH` を使う
+#: 循環はコマンドとファイルの読み込みで止めてあるが、深く積んだだけでも描画の手間が掛け算で
+#: 増える 画面の外から来た壊れたプロジェクトで固まらないための最後の歯止め 欄の Lua が走る所を
+#: 数える所（:mod:`sashimono.ai.field_lua`）も同じ値で降りる 別々に持つと、数えない深さで走る
 
 #: 同時に開いておくデコーダの上限 素材ごとにコンテナとスレッドを抱えるので、
 #: 際限なく開くとファイルハンドルとメモリを食い潰す
@@ -667,6 +676,202 @@ class _Made:
     serial: int = field(default_factory=lambda: next(_MADE_SERIALS))
 
 
+#: :func:`_clip_to_cut` の答え 範囲が切り出した所を丸ごと含む（板の四隅のままでよい）
+_WHOLE_CUT = (0.0, 0.0, 0.0, 0.0)
+
+#: :func:`_clip_to_cut` の答え 範囲と切り出した所が重ならない（板に何も描いていない）
+#: :data:`_WHOLE_CUT` と違う値にする 同じ値の組は 1 つの物にまとめられ、``is`` で見分けられない
+_NO_OVERLAP = (0.0, 0.0, -1.0, -1.0)
+
+#: :meth:`FrameRenderer._moved_corners` の答え 板に何も描いていないと分かっている
+#: 範囲が分からない（``None``）とは分ける 分からないときは縁を画面全体にするので、何も無い画面を
+#: 板の中と見て、後ろの透明度の反転が白ではなく黒で不透明にする
+_NOTHING_DRAWN: tuple[tuple[float, float], ...] = ()
+
+
+def _clip_to_cut(
+    cut: tuple[tuple[float, float], ...], extent: tuple[float, float, float, float]
+) -> tuple[float, float, float, float] | None:
+    """動いた後の範囲（左・上・右・下）と切り出した所（四隅）を重ねた範囲
+
+    切り出した所が軸に沿った四角なら重ねた四角 斜めの切り出しは重ねた所が四角にならないので、
+    範囲が切り出した所を丸ごと含むときだけ :data:`_WHOLE_CUT`（板の四隅のまま）を返す
+    重ならなければ :data:`_NO_OVERLAP` 斜めの切り出しを一部だけ含むときは ``None``
+    （重ねた所は :func:`_cut_polygon` で多角形として求める）
+    """
+    left, top, right, bottom = extent
+    xs = sorted({round(x, 6) for x, _ in cut})
+    ys = sorted({round(y, 6) for _, y in cut})
+    low_x, high_x = min(x for x, _ in cut), max(x for x, _ in cut)
+    low_y, high_y = min(y for _, y in cut), max(y for _, y in cut)
+    if len(xs) <= 2 and len(ys) <= 2:
+        left, right = max(left, low_x), min(right, high_x)
+        top, bottom = max(top, low_y), min(bottom, high_y)
+        if left >= right or top >= bottom:
+            return _NO_OVERLAP
+        return (left, top, right, bottom)
+    if left <= low_x and right >= high_x and top <= low_y and bottom >= high_y:
+        return _WHOLE_CUT
+    if right <= low_x or left >= high_x or bottom <= low_y or top >= high_y:
+        return _NO_OVERLAP
+    return None
+
+
+def _cut_polygon(
+    cut: tuple[tuple[float, float], ...], extent: tuple[float, float, float, float]
+) -> list[tuple[float, float]]:
+    """斜めの切り出し（凸の四角）と範囲（左・上・右・下）を重ねた多角形 頂点は最大 8 つ
+
+    四隅の口（板の四隅と描く係）は 4 点しか持てないので、この多角形は四隅へは渡さず、
+    写した先の外接の四角を範囲にし、形は別の口（効果の係の ``mask``）で渡す
+    （:meth:`FrameRenderer._moved_corners`）
+    """
+    left, top, right, bottom = extent
+    edges: tuple[tuple[int, float, bool], ...] = (
+        (0, left, True),
+        (0, right, False),
+        (1, top, True),
+        (1, bottom, False),
+    )
+    points = list(cut)
+    for axis, limit, low in edges:
+        kept: list[tuple[float, float]] = []
+        for index, current in enumerate(points):
+            previous = points[index - 1]
+            inside_now = current[axis] >= limit if low else current[axis] <= limit
+            inside_before = previous[axis] >= limit if low else previous[axis] <= limit
+            if inside_now != inside_before:
+                span = current[axis] - previous[axis]
+                share = (limit - previous[axis]) / span if span else 0.0
+                kept.append(
+                    (
+                        previous[0] + (current[0] - previous[0]) * share,
+                        previous[1] + (current[1] - previous[1]) * share,
+                    )
+                )
+            if inside_now:
+                kept.append(current)
+        points = kept
+        if not points:
+            break
+    return points
+
+
+#: 描く側（:data:`~sashimono.engine.gpu.glutil.MAPPED_VERTEX_SHADER` の帯）が板を描く 2 つの三角
+#: （四隅の番号 左上・右上・右下・左下, 板の中の位置 左上が (0, 0) 右下が (1, 1)） 絵の位置
+#: （UV）は三角ごとに板の中の位置へ平らに対応し、板の中の位置が四隅へ射影で写る
+_DRAWN_TRIANGLES: tuple[tuple[tuple[int, int, int], tuple[tuple[float, float], ...]], ...] = (
+    ((3, 2, 0), ((0.0, 1.0), (1.0, 1.0), (0.0, 0.0))),
+    ((2, 0, 1), ((1.0, 1.0), (0.0, 0.0), (1.0, 0.0))),
+)
+#: 板の中の位置の四隅（左上・右上・右下・左下）
+_UNIT_CORNERS = ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0))
+
+
+def _cross(origin: tuple[float, float], a: tuple[float, float], b: tuple[float, float]) -> float:
+    return (a[0] - origin[0]) * (b[1] - origin[1]) - (a[1] - origin[1]) * (b[0] - origin[0])
+
+
+def _on_board(
+    triangle: tuple[tuple[float, float], ...],
+    unit: tuple[tuple[float, float], ...],
+    point: tuple[float, float],
+) -> tuple[float, float]:
+    """絵の位置の三角 ``triangle`` の中の ``point`` が、板の中のどこ（``unit`` の三角の中）に来るか
+
+    描く側は三角ごとに絵の位置を板の中の位置へ平らに割り振る（透視の補正は板の中の位置で
+    平ら） 1 つの射影で写すと、凹んだ・辺の交わる切り出しで写しが壊れ、交わる点の近くで
+    写せなくなる（PR #649 の 23 回目のレビュー）
+    """
+    a, b, c = triangle
+    whole = _cross(a, b, c)
+    first = _cross(point, b, c) / whole
+    second = _cross(a, point, c) / whole
+    third = 1.0 - first - second
+    return (
+        unit[0][0] * first + unit[1][0] * second + unit[2][0] * third,
+        unit[0][1] * first + unit[1][1] * second + unit[2][1] * third,
+    )
+
+
+def _drawn_parts(
+    cut: tuple[tuple[float, float], ...],
+) -> list[tuple[tuple[tuple[float, float], ...], tuple[tuple[float, float], ...]]]:
+    """切り出した四隅（絵の位置）を、描く側が描く 2 つの三角に分ける（絵の位置の三角, 板の三角）
+
+    形がどうでも（凹んだ四角・辺の交わる四角でも）描く側はこの 2 つの三角を描く 三角は凸なので、
+    範囲で切っても 1 つ 7 頂点まで（:data:`~sashimono.effects.edges.MASK_POINTS` に収まる）
+    面積の無い三角は何も描かないので外す
+    """
+    parts = []
+    for corners, unit in _DRAWN_TRIANGLES:
+        triangle = tuple(cut[index] for index in corners)
+        if abs(_cross(*triangle)) > 1e-9:
+            parts.append((triangle, unit))
+    return parts
+
+
+def _rect_points(rect: Placement) -> tuple[tuple[float, float], ...]:
+    """四角の四隅 左上・右上・右下・左下"""
+    right, bottom = rect.left + rect.width, rect.top + rect.height
+    return ((rect.left, rect.top), (right, rect.top), (right, bottom), (rect.left, bottom))
+
+
+def _keeps_shape(effects: tuple[Effect, ...]) -> bool:
+    """効果の並びが絵の形（どこに絵があるか）を変えないか 色だけを変える物（塗る・色調）だけ
+
+    中身を動かさない物（``keeps_content``）でも、縁を削る物（``moves_edges`` を持つ切り抜き）は
+    形を変える 分からない種類は変えると見る（範囲を写し直す方へ倒す）
+    """
+    for effect in effects:
+        if not effect.enabled:
+            continue
+        definition = registry.get(effect.kind)
+        if definition is None or not definition.keeps_content or definition.moves_edges is not None:
+            return False
+    return True
+
+
+def _extent(
+    corners: tuple[tuple[float, float], ...] | None, target: Compositor
+) -> tuple[float, float, float, float] | None:
+    """四隅の外接の範囲（左・上・右・下） 合成の外へ出た所は切る 写せないか、何も描いていない
+    （:data:`_NOTHING_DRAWN`）か、合成の外なら ``None``
+    """
+    if not corners:
+        return None
+    xs = [x for x, _ in corners]
+    ys = [y for _, y in corners]
+    left = max(0.0, min(xs))
+    top = max(0.0, min(ys))
+    right = min(float(target.width), max(xs))
+    bottom = min(float(target.height), max(ys))
+    if right <= left or bottom <= top:
+        return None
+    return (left, top, right, bottom)
+
+
+def _call_transform(call: DrawCall, offset: tuple[float, float]) -> Transform:
+    """スクリプトの描画 1 つの置き方（画面の画素）"""
+    return Transform(
+        x=call.x + offset[0],
+        y=call.y + offset[1],
+        zoom=call.zoom,
+        rotation=call.rz,
+        aspect=call.aspect,
+        pivot_x=call.cx,
+        pivot_y=call.cy,
+        scale_x=call.sx,
+        scale_y=call.sy,
+        z=call.z,
+        # obj.rx と obj.ry は、こちらの板の回し方（:func:`rotate`）と向きが逆 AviUtl2 に
+        # 1 軸ずつ回した板を描かせて確かめた（#593 そのまま渡すと差 5.8 裏返すと 0.1
+        # 本体の 起き上がる(シーンチェンジ) も逆へ倒れていた） obj.rz は同じ向き
+        rotation_x=-call.rx,
+        rotation_y=-call.ry,
+    )
+
+
 class FrameRenderer:
     """タイムラインの指定フレームを 1 枚の画像に合成する
 
@@ -748,6 +953,9 @@ class FrameRenderer:
         #: 表示の棚と分ける 字の鍵は大きさの比を含むので、同じ棚に入れると縮めた字と等倍の字が
         #: 毎フレーム入れ替わり、どちらも描き直しになる
         self._measured_sprites = SpriteShelf()
+        #: このフレームで作品の欄の Lua を走らせたときに変えた記録の出どころを戻す関数
+        #: 走らせていなければ ``None``（:meth:`_note_field_lua`）
+        self._field_lua_undo: Callable[[], None] | None = None
         #: 入れ子のシーンを描く合成先 深さごとに 1 つ 使うまで作らない
         self._nested: dict[int, Compositor] = {}
         #: クリップを下のクリップの形で切り抜くときに使う合成先（役目と深さごと）
@@ -956,12 +1164,23 @@ class FrameRenderer:
             # ここで先読みの失敗を投げ直すと、本当の原因がそれに置き換わって消える
             self._settle_decodes()
             raise
+        finally:
+            # 欄の Lua の出どころはこのフレームの中だけ 次のフレームは走らせるまで元のまま
+            # （持ち越す配布スクリプトのランタイムは、ランタイムの方で持ち越す）
+            if self._field_lua_undo is not None:
+                self._field_lua_undo()
+                self._field_lua_undo = None
+            # 片付けに失敗した欄の Lua のランタイムは、コマの境で捨てる
+            # （:meth:`ScriptStage.end_frame`）
+            if self._scripts is not None:
+                self._scripts.end_frame()
+            # カメラの板の置き場は、近ごろのコマで使わなかった余りを放す（コマの区切りで数える）
+            # 描く途中で投げたコマも 1 コマと数える 数えないと、落ちるコマが続く間は余りを放さない
+            for camera in self._cameras.values():
+                camera.end_frame()
         # 使われなかった先読みを必ず回収する 置き去りにすると、次のフレームで
         # 同じデコーダへ頼んだときに前の走りと重なり、例外も誰も受け取らない
         self._drain_decodes()
-        # カメラの板の置き場は、近ごろのコマで使わなかった余りを放す（コマの区切りで数える）
-        for stage in self._cameras.values():
-            stage.end_frame()
         if underlay:
             self._compositor.underlay(
                 backdrop.color,
@@ -1011,9 +1230,8 @@ class FrameRenderer:
             (index, track, with_scenery(clip, screen, self._rain_passes))
             for index, track in enumerate(tracks)
             if (clip := track.clip_at(frame)) is not None
-            and clip.enabled
             and (started_before is None or clip.timeline_start < started_before)
-            and self._project.draws_picture(track, clip)
+            and self._project.draws_clip(track, clip)
         ]
         # 描き始める前に、この段のクリップぶんのデコードを走らせておく
         # 描きながら 1 本ずつデコードすると、重ねた枚数だけ待ちが直列に並ぶ
@@ -1083,7 +1301,7 @@ class FrameRenderer:
                     self._draw_group(track, clip, targets, groups, frame, rate, depth)
                 below = None
                 continue
-            if clip.source is not None and clip.source.kind == "transition":
+            if clip.is_transition:
                 self._draw_transition(tracks[:index], clip, frame, rate, depth)
                 # 場面切り替えより上でカメラが撮る物は、切り替えを描いた後に撮る（フィルタと同じ）
                 for camera_track, camera, part in later_shots.pop(position, ()):
@@ -1161,7 +1379,10 @@ class FrameRenderer:
         エフェクトはフレームごとに独立して描けるので、前のフレームを描き直せば済む
         """
         for earlier, faded in self._trail_samples(clip, groups, frame):
-            self._draw_clip(track, faded, earlier, rate, depth)
+            # 前のコマを描く間に書いた記録は、再生ヘッドのコマの物と分ける（AI へ返す欄の Lua の
+            # 記録を描き直す時 :func:`~sashimono.compat.aviutl.report.drawing_elsewhen`）
+            with drawing_elsewhen():
+                self._draw_clip(track, faded, earlier, rate, depth)
 
     def _trail_samples(
         self, clip: Clip, groups: Sequence[tuple[Track, Clip]], frame: int
@@ -1259,6 +1480,10 @@ class FrameRenderer:
             # 後の場面と同じ絵 描き直さずに写す
             if before_frame == frame and not self._starts_within(tracks, frame, start):
                 before.draw_handle(after.canvas.color, full, flip=False, premultiplied=True)
+            elif before_frame != frame:
+                # 止めた前の場面は別の時刻の絵 書いた記録は再生ヘッドのコマの物と分ける
+                with drawing_elsewhen():
+                    self._compose_tracks(tracks, before_frame, depth + 1, started_before=start)
             else:
                 self._compose_tracks(tracks, before_frame, depth + 1, started_before=start)
         finally:
@@ -1365,6 +1590,8 @@ class FrameRenderer:
         stage = self._script_stage()
         if stage is None:  # pragma: no cover - 係は必ず作れる
             return False
+        if has_lua_script(effects):
+            self._note_field_lua()
         calls, failed = stage.run_scene_change(
             clip,
             effects,
@@ -1379,12 +1606,16 @@ class FrameRenderer:
             # 許さない（配布スクリプトから任意のメモリや DLL に触れられるため） 何が走らずに
             # 素通しになったのかを、スクリプトの名前で数えて残す 何本も積んだときも数えるのは
             # 走らなかった物だけ 走った物まで数えると、どれを直せばよいか分からない
-            for effect in failed:
-                entry = self._script_source().get(effect.kind)
-                label = entry.label if entry is not None else effect.kind
-                global_report.note_missing(
-                    f"シーンチェンジのスクリプトが走らない（素通し）: {label}"
-                )
+            # 前のフレームの欄の Lua の値を持ち越した配布スクリプトは、走らないかを画素で
+            # 決められる 走らなかった数も欄の Lua の出どころにし、絵を送らない人の所では
+            # ほかの道と同じく AI へ渡さない
+            with field_lua_origin(stage.ran_from_field_lua):
+                for effect in failed:
+                    entry = self._script_source().get(effect.kind)
+                    label = entry.label if entry is not None else effect.kind
+                    global_report.note_missing(
+                        f"シーンチェンジのスクリプトが走らない（素通し）: {label}"
+                    )
             return False
         outer = self._compositor
         full = Placement(0.0, 0.0, float(outer.width), float(outer.height))
@@ -2396,18 +2627,20 @@ class FrameRenderer:
             # 自分より先に描く） 今の置き方の板に重ねると、動いた跡が残らない
             for earlier, faded in self._trail_samples(shot.clip, groups, frame):
                 flat, placing = flat_effects(faded.effects)
-                self._plane(
-                    stage,
-                    layer,
-                    target,
-                    replace(faded, effects=flat, blend_mode=BlendMode.NORMAL),
-                    placing,
-                    earlier,
-                    rate,
-                    depth,
-                    order,
-                    view,
-                )
+                # 前のコマの板を描く間の記録も、再生ヘッドのコマの物と分ける（:meth:`_draw_trail`）
+                with drawing_elsewhen():
+                    self._plane(
+                        stage,
+                        layer,
+                        target,
+                        replace(faded, effects=flat, blend_mode=BlendMode.NORMAL),
+                        placing,
+                        earlier,
+                        rate,
+                        depth,
+                        order,
+                        view,
+                    )
         flat, placing = flat_effects(clip.effects)
         picture = replace(clip, effects=flat, blend_mode=BlendMode.NORMAL)
         self._plane(
@@ -2948,15 +3181,42 @@ class FrameRenderer:
         scale_x, scale_y = self._scale
         if on_canvas and (scale_x, scale_y) != (1.0, 1.0):
             image = _resized(image, self._project.settings.resolution)
-        calls = stage.run(
-            clip,
-            script_effects(clip.effects),
-            image,
-            frame=local_frame,
-            fps=float(rate.fps),
-            layer=self._layer_number(clip, track),
-            framebuffer=lambda: self._screen_picture(self._screen_of(clip, below)),
-        )
+        #: 描画ごとに掛ける効果の並び（配置の固定の欄より前） 無ければ前と同じ組み方
+        orders: tuple[tuple[Effect, ...], ...] | None = None
+        if has_lua_script(clip.effects):
+            self._note_field_lua()
+            # 欄に書いた Lua（#594）の前の GPU の効果は、Lua を走らせる前の絵へ掛ける
+            # 並びのまま渡し、掛けずに残った物だけを後で掛ける
+            wanted = {id(effect) for effect in gpu_effects if not effect.fixed}
+            ordered = tuple(
+                effect
+                for effect in clip.effects
+                if effect.enabled and (is_scripted_kind(effect.kind) or id(effect) in wanted)
+            )
+            # 下に重ねた画面（frm）は作品の欄の Lua にも読ませる AviUtl2 のスクリプト制御も
+            # obj.copybuffer で読め、読んで今の絵に混ぜる作品がある 欄の Lua のランタイムは
+            # io・os・load と DLL のモジュールを持たないので、読んだ画素を外へ出す道は無く、
+            # 届くのはこのフレームの絵だけ（#594 で確かめた） 止めると AviUtl2 と違う絵になる
+            calls, orders = stage.run_ordered(
+                clip,
+                ordered,
+                image,
+                frame=local_frame,
+                fps=float(rate.fps),
+                layer=self._layer_number(clip, track),
+                framebuffer=lambda: self._screen_picture(self._screen_of(clip, below)),
+            )
+            gpu_effects = tuple(effect for effect in gpu_effects if effect.fixed)
+        else:
+            calls = stage.run(
+                clip,
+                script_effects(clip.effects),
+                image,
+                frame=local_frame,
+                fps=float(rate.fps),
+                layer=self._layer_number(clip, track),
+                framebuffer=lambda: self._screen_picture(self._screen_of(clip, below)),
+            )
         self._draw_calls(
             self._texture_for(track.id),
             clip,
@@ -2966,6 +3226,7 @@ class FrameRenderer:
             rate,
             opacity,
             offset,
+            orders=orders,
         )
 
     def _draw_calls(
@@ -2978,11 +3239,15 @@ class FrameRenderer:
         rate: FrameRate,
         opacity: float,
         offset: tuple[float, float] = (0.0, 0.0),
+        *,
+        orders: tuple[tuple[Effect, ...], ...] | None = None,
     ) -> None:
         """スクリプトが返した描画を、いまの合成先へ順に重ねる
 
         位置と大きさは画面の画素で返ってくるので、描く直前に合成の画素へ縮める
         （:meth:`_draw_scripted`）
+        ``orders`` は描画ごとに掛ける効果の並び（:meth:`ScriptStage.run_ordered`） GPU の効果と
+        ``obj.effect`` の要求を欄の並びどおりに混ぜてある 無ければ GPU の効果を要求の前に置く
         """
         scale_x, scale_y = self._scale
         screen_width, screen_height = self._project.settings.resolution
@@ -2995,10 +3260,40 @@ class FrameRenderer:
         # 動かした後の絵を切ることになり、位置を変えた菱形が斜めの切り落としで消えていた
         leading = tuple(effect for effect in gpu_effects if not effect.fixed)
         placing = tuple(effect for effect in gpu_effects if effect.fixed)
-        for call in calls:
+        for index, call in enumerate(calls):
             texture.upload(call.image)
-            combined = leading + requested_effects(call) + placing
+            ahead = orders[index] if orders is not None else leading + requested_effects(call)
+            combined = ahead + placing
             alpha = opacity * call.alpha
+            transform = _call_transform(call, offset)
+            # 切ってあるオフスクリーン描画は境目にしない 境目にすると、掛からない効果のために
+            # 後ろの効果が画面の上へ回り、画面の端から数えて切る
+            cut = next(
+                (
+                    at
+                    for at, effect in enumerate(combined)
+                    if effect.enabled and effect.kind == OFFSCREEN_KIND
+                ),
+                None,
+            )
+            plain = (
+                call.quad is None
+                and transform.is_flat
+                and transform.matrix(screen_width, screen_height) == IDENTITY
+            )
+            if cut is not None and not plain:
+                self._draw_placed_first(
+                    texture,
+                    clip,
+                    call,
+                    combined[:cut],
+                    combined[cut:],
+                    local_frame,
+                    rate,
+                    opacity,
+                    offset,
+                )
+                continue
 
             if call.quad is not None:
                 shifted = tuple((x + offset[0], y + offset[1], z) for x, y, z in call.quad)
@@ -3027,23 +3322,6 @@ class FrameRenderer:
                 )
                 continue
 
-            transform = Transform(
-                x=call.x + offset[0],
-                y=call.y + offset[1],
-                zoom=call.zoom,
-                rotation=call.rz,
-                aspect=call.aspect,
-                pivot_x=call.cx,
-                pivot_y=call.cy,
-                scale_x=call.sx,
-                scale_y=call.sy,
-                z=call.z,
-                # obj.rx と obj.ry は、こちらの板の回し方（:func:`rotate`）と向きが逆 AviUtl2 に
-                # 1 軸ずつ回した板を描かせて確かめた（#593 そのまま渡すと差 5.8 裏返すと 0.1
-                # 本体の 起き上がる(シーンチェンジ) も逆へ倒れていた） obj.rz は同じ向き
-                rotation_x=-call.rx,
-                rotation_y=-call.ry,
-            )
             if not transform.is_flat:
                 corners = transform.corners(
                     texture.width, texture.height, screen_width, screen_height
@@ -3109,6 +3387,256 @@ class FrameRenderer:
                 blend=clip.blend_mode,
                 matrix=matrix,
             )
+
+    def _draw_placed_first(
+        self,
+        texture: Texture,
+        clip: Clip,
+        call: DrawCall,
+        head: tuple[Effect, ...],
+        tail: tuple[Effect, ...],
+        local_frame: int,
+        rate: FrameRate,
+        opacity: float,
+        offset: tuple[float, float],
+    ) -> None:
+        """オフスクリーン描画を持つ、回すか四隅で置く描画 置いてから後ろの効果を画面へ掛ける
+
+        オフスクリーン描画の後ろの効果は、置き終えた画面の座標で掛ける約束（クリッピングは
+        画面の端から切る） 回す行列や四隅は効果を掛けた後に当たるので、効果の係には画面を
+        渡せない 前の効果だけを掛けて空の画面へ置き、画面の大きさの絵へ後ろを掛けて重ねる
+        合成モードは重ねるときに当てる 空の画面へ置くときに当てると、下の絵が無いまま混ぜる
+        """
+        layer = self._layer("placed_first", 0)
+        outer = self._compositor
+        # 形を変えない効果（塗る・色を変える）だけなら置いた板のまま 掛けた後の範囲を写し直すと、
+        # 絵の一部を切り出して貼る板で、貼った所と範囲が食い違う
+        moved = self._effects.has_work(head) and not _keeps_shape(head)
+        self._compositor = layer
+        try:
+            layer.begin((0.0, 0.0, 0.0, 0.0))
+            self._draw_calls(
+                texture,
+                replace(clip, blend_mode=BlendMode.NORMAL),
+                # クリップの不透明度と描画ごとの不透明度（call.alpha）は、後ろの効果を掛けた後に
+                # 重ねるときに掛ける 回さずに描く道と同じ 先に掛けると、透明度の反転が薄めた
+                # （0 なら透明な）層を不透明にして画面を覆い、回したときだけ違う絵になる
+                (replace(call, alpha=1.0),),
+                (),
+                local_frame,
+                rate,
+                1.0,
+                offset,
+                orders=(head,),
+            )
+        finally:
+            self._compositor = outer
+        # 四隅は描いた後に求める 絵は描くときに板の絵へ送るので、前に求めると前の描画の
+        # 絵の大きさで写す
+        corners = self._placed_corners(texture, call, offset)
+        if moved:
+            # 前の効果は絵を動かし、広げ、切りうる 掛けた後の絵の範囲を、置いたときと同じ
+            # 写し方で画面へ写して後ろへ渡す 置く前の板のままだと、動いた絵の抜けた所が
+            # 板の中と見られ、透明度の反転で黒く不透明になる
+            corners, mask = self._moved_corners(texture, call, offset, corners)
+        else:
+            mask = None
+        full = Placement(0.0, 0.0, float(outer.width), float(outer.height))
+        bounds = _extent(corners, outer)
+        if bounds is not None and mask is not None:
+            # 斜めの切り出しと動いた範囲が一部だけ重なる 重ねた所の外接の四角で範囲を狭め、
+            # 重ねた所の形も添える 四角だけでは、四角と板の両方に入る交差の外（板の中の三角）を
+            # 透明度の反転が絵の中と見て黒で不透明にする 重ならなければ何も描いていない時と同じ
+            xs = [x for piece in mask for x, _ in piece]
+            ys = [y for piece in mask for _, y in piece]
+            left, top = max(bounds[0], min(xs)), max(bounds[1], min(ys))
+            right, bottom = min(bounds[2], max(xs)), min(bounds[3], max(ys))
+            bounds = (left, top, right, bottom) if left < right and top < bottom else None
+        if corners is not None and bounds is None:
+            # 板に何も描いていないか、板が合成の外 範囲が分からないときと違い、縁を画面の
+            # 真ん中の大きさの無い四角にして渡す 後ろの透明度の反転は画面全体を板の外として
+            # 白にする 描画ごと省くと、その白い画面まで消える
+            middle_x, middle_y = outer.width * 0.5, outer.height * 0.5
+            bounds = (middle_x, middle_y, middle_x, middle_y)
+            corners = None
+            mask = None
+        result = self._effects.apply(
+            layer.canvas,
+            tail,
+            frame=local_frame,
+            fps=float(rate.fps),
+            flip_source=False,
+            duration=clip.duration,
+            # 置いた絵が載る範囲を絵の縁として渡す 渡さないと縁が画面全体になり、後ろの
+            # 透明度の反転が絵の外の何も無い所を縁の中と見て、白でなく黒で不透明にする
+            # 斜めの板は外接の四角の角が板の外なので、四隅も渡して形で見分けさせる
+            bounds=bounds,
+            quad=corners,
+            mask=mask,
+            premultiplied=True,
+        )
+        outer.draw_handle(
+            result.color,
+            full,
+            opacity=opacity * call.alpha,
+            flip=False,
+            blend=clip.blend_mode,
+        )
+
+    def _moved_corners(
+        self,
+        texture: Texture,
+        call: DrawCall,
+        offset: tuple[float, float],
+        corners: tuple[tuple[float, float], ...] | None,
+    ) -> tuple[
+        tuple[tuple[float, float], ...] | None,
+        tuple[tuple[tuple[float, float], ...], ...] | None,
+    ]:
+        """前の効果を掛けた後の絵の範囲を、置いた板と同じ写し方で写した四隅（合成の画素）と、
+        板の中で絵を描いた凸の多角形の並び（合成の画素 板の四隅で足りれば ``None``）
+
+        効果は合成の大きさのバッファの中で、置き場（:meth:`_draw_calls` と同じ）へ置いた絵に
+        掛かり、置き場の四角から板の四隅への写しで画面へ貼られる 写せなければ四隅は ``None``
+        （後ろは範囲を知らずに掛ける）
+        """
+        if corners is None:
+            return None, None
+        width, height = self._compositor.width, self._compositor.height
+        transform = _call_transform(call, offset)
+        source: tuple[tuple[float, float], ...]
+        if call.quad is not None or not transform.is_flat:
+            scale_x, scale_y = self._scale
+            placed_width, placed_height = texture.width * scale_x, texture.height * scale_y
+            anchor = Placement(
+                (width - placed_width) / 2.0,
+                (height - placed_height) / 2.0,
+                placed_width,
+                placed_height,
+            )
+            if call.quad is not None and call.uv is not None:
+                # 絵の一部を切り出して貼る板 切り出した四隅（バッファの中の位置）が板の四隅へ
+                # 写る（:meth:`_draw_on_quad` と同じ対応）
+                source = tuple(
+                    (
+                        anchor.left + u / max(texture.width, 1) * anchor.width,
+                        anchor.top + v / max(texture.height, 1) * anchor.height,
+                    )
+                    for u, v in call.uv
+                )
+            else:
+                source = _rect_points(anchor)
+        else:
+            screen_width, screen_height = self._project.settings.resolution
+            placed = transform.placement(texture.width, texture.height, screen_width, screen_height)
+            scale_x, scale_y = self._scale
+            anchor = Placement(
+                placed.left * scale_x,
+                placed.top * scale_y,
+                placed.width * scale_x,
+                placed.height * scale_y,
+            )
+            source = _rect_points(anchor)
+        rows = homography(
+            (source[0], source[1], source[2], source[3]),
+            (corners[0], corners[1], corners[2], corners[3]),
+        )
+        if rows is None:
+            # 潰れた UV（四隅が一直線）は写しを作れないが、描く側は一次の写しで板全体へ貼る
+            # 範囲ごと捨てると、後ろの透明度の反転が画面全体を板の中と見て、板の外を黒で
+            # 不透明にする 板の四隅は描いた所を囲むので、そのまま渡す（PR #649 の 39 回目）
+            return corners, None
+        left, top, right, bottom = self._effects.picture_extent()
+        if call.quad is not None and call.uv is not None:
+            # 切り出して貼る板は、切り出した所の外を描かない（:meth:`_draw_on_quad`） 動いた後の
+            # 範囲を切り出した所の外まで写すと、何も描いていない板の外を板の中と取り違え、
+            # 透明度の反転がそこを黒で不透明にする 切り出した所と重ねた所までにする
+            clipped = _clip_to_cut(source, (left, top, right, bottom))
+            if clipped is _NO_OVERLAP:
+                return _NOTHING_DRAWN, None
+            if clipped is None:
+                # 範囲が斜めの切り出しを一部だけ含む 重ねた所は 8 頂点までの多角形で、四隅の
+                # 口へは渡せない 板の四隅のまま、写した多角形を形として別に添える
+                # 範囲を捨てると、後ろの透明度の反転が画面全体を板の中と見て黒で覆う
+                # 描く側と同じ 2 つの三角に分けて切り、三角ごとの対応で板へ写す
+                # （:func:`_drawn_parts`）
+                board = homography(_UNIT_CORNERS, (corners[0], corners[1], corners[2], corners[3]))
+                if board is None:
+                    return corners, None
+                pieces: list[tuple[tuple[float, float], ...]] = []
+                for triangle, unit in _drawn_parts(source):
+                    kept = _cut_polygon(triangle, (left, top, right, bottom))
+                    if len(kept) < 3:
+                        continue
+                    polygon = self._mapped_polygon(
+                        board, [_on_board(triangle, unit, point) for point in kept]
+                    )
+                    if polygon is None:
+                        return corners, None
+                    pieces.append(polygon)
+                if not pieces:
+                    return _NOTHING_DRAWN, None
+                return corners, tuple(pieces)
+            if clipped is _WHOLE_CUT:
+                # 範囲が斜めの切り出しを丸ごと含む 描いたのは板の中だけなので板の四隅のまま
+                return corners, None
+            left, top, right, bottom = clipped
+        moved: list[tuple[float, float]] = []
+        for x, y in ((left, top), (right, top), (right, bottom), (left, bottom)):
+            u, v, w = rows @ np.array((x, y, 1.0))
+            if abs(w) < 1e-9:
+                return None, None
+            moved.append((float(u / w), float(v / w)))
+        return tuple(moved), None
+
+    @staticmethod
+    def _mapped_polygon(
+        rows: np.ndarray, polygon: list[tuple[float, float]]
+    ) -> tuple[tuple[float, float], ...] | None:
+        """多角形を ``rows`` で写した多角形 写せなければ ``None``
+
+        板の写し（射影）は直線を直線へ写すので、頂点だけを写せば凸の形のまま
+        """
+        mapped: list[tuple[float, float]] = []
+        for x, y in polygon:
+            u, v, w = rows @ np.array((x, y, 1.0))
+            if abs(w) < 1e-9:
+                return None
+            mapped.append((float(u / w), float(v / w)))
+        return tuple(mapped)
+
+    def _placed_corners(
+        self, texture: Texture, call: DrawCall, offset: tuple[float, float]
+    ) -> tuple[tuple[float, float], ...] | None:
+        """描画が置かれる板の四隅（合成の画素、左上が原点） 写せなければ ``None``"""
+        scale_x, scale_y = self._scale
+        screen_width, screen_height = self._project.settings.resolution
+        if call.quad is not None:
+            shifted = [(x + offset[0], y + offset[1], z) for x, y, z in call.quad]
+            points = [project(point, screen_width, screen_height) for point in shifted]
+        else:
+            corners = _call_transform(call, offset).corners(
+                texture.width, texture.height, screen_width, screen_height
+            )
+            points = list(corners) if corners is not None else []
+        placed = [point for point in points if point is not None]
+        if len(placed) != 4:
+            return None
+        return tuple((x * scale_x, y * scale_y) for x, y in placed)
+
+    def _note_field_lua(self) -> None:
+        """このフレームで作品の欄の Lua を走らせる ここから後にこのフレームで書く記録は、
+        すべて欄の Lua の出どころにする（絵を送らない人の所では AI へ渡さない）
+
+        欄の Lua は画面の画素を読み、描いた絵・置いた値・数のどれにも画素から作った物を入れて
+        後ろへ渡せる 受け取る道（上のクリップが読む画面・場面切り替えの前後の場面・失敗した
+        ときの素通しの数・スクリプトが診断に混ぜた値）を 1 本ずつ見分けると、見分けていない道が
+        残る そこで、走らせた所から後は道を問わずにまとめて印を付ける 走らせる前に書いた記録は
+        このフレームの欄の Lua の画素を知りえない 前のフレームから持ち越す物は配布スクリプトの
+        ランタイムだけで、そちらはランタイムが印を持ち越す（:class:`LuaScriptRuntime`）
+        """
+        if self._field_lua_undo is None:
+            self._field_lua_undo = start_field_lua_origin()
 
     def _layer_number(self, clip: Clip, track: Track | None = None) -> int:
         """スクリプトへ渡す ``obj.layer`` 絵を描くトラックの奥から何本目か（1 から）
@@ -3306,6 +3834,8 @@ class FrameRenderer:
         else:
             # スクリプトへ見せる画面は画質に関わらずプロジェクトの解像度（:meth:`_draw_scripted`）
             self._scripts.set_screen(*self._project.settings.resolution)
+        # 自分が描いている作品の値を入れる 作品を替えるまで、古い作品は古い値のまま描く
+        self._scripts.set_field_lua_held(self._project.field_lua_held)
         return self._scripts
 
     def _waveform_audio(

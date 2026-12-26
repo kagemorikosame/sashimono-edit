@@ -831,6 +831,10 @@ void main() {
 #: :class:`~sashimono.effects.spec.GridSpec` の上限を揃えること
 #: 片方だけ増やすと、配列の外を読むか、渡したのに効かない点が出る
 MESH_MAX_POINTS = 9
+#: 升を三角で描くときの、升 1 つの 1 辺の割り数の上限（#594）
+#: AviUtl2 の 分割数 30 は双一次との差がほとんど無かった（簡易変形の台形を三角で描いた形と
+#: 双一次でどちらも 0.88） 細かくなるほど双一次へ寄るので、上限を越える 分割数 は双一次で描く
+MESH_MAX_TRIANGLES = 100
 
 _MESH = _shader(
     f"""
@@ -848,6 +852,15 @@ uniform int grid_columns;
 uniform int grid_rows;
 const int MESH_MAX = {MESH_MAX_POINTS};
 uniform vec2 grid_points[MESH_MAX * MESH_MAX];
+// 点を絵の真ん中から数えた位置として読むか（AviUtl2 の 簡易変形 と メッシュ変形 #594）
+// 偽なら元の位置からのずれ（前からの読み方）
+uniform bool absolute;
+// 元の位置から点までをどれだけ動かすか（AviUtl2 の メッシュ変形 の 変形率）
+uniform float amount;
+// 0 なら升を双一次で埋める（既定） 1 から上は升を n x n に割り、小升を右上と左下を結ぶ
+// 対角線で 2 つの三角に分けて描く（AviUtl2 の 分割数 #594）
+uniform int triangles;
+const int MESH_TRIANGLES = {MESH_MAX_TRIANGLES};
 """
     + """
 float cross2(vec2 a, vec2 b) { return a.x * b.y - a.y * b.x; }
@@ -883,6 +896,131 @@ vec2 inverse_bilinear(vec2 p, vec2 a, vec2 b, vec2 c, vec2 d) {
     return vec2((h.y - f.y * v) / across_y, v);
 }
 
+// 三角の中の点 p を、頂点の升の中の位置（左から s・上から t）で補間する 外なら負
+vec2 triangle_place(vec2 p, vec2 a, vec2 b, vec2 c, vec2 sa, vec2 sb, vec2 sc) {
+    float area = cross2(b - a, c - a);
+    if (abs(area) < 1e-6) return vec2(-1.0);
+    float wa = cross2(b - p, c - p) / area;
+    float wb = cross2(c - p, a - p) / area;
+    float wc = 1.0 - wa - wb;
+    // 隣り合う三角の境で画素が抜けないよう、わずかに外まで拾う
+    if (wa < -1e-4 || wb < -1e-4 || wc < -1e-4) return vec2(-1.0);
+    return sa * wa + sb * wb + sc * wc;
+}
+
+// 升を n x n の小升に割り、小升ごとに右上と左下を結ぶ対角線で 2 つの三角に分けて逆に引く
+// 返すのは升の中の位置（左から s・上から t） どの三角にも入らなければ負
+// AviUtl2 の 分割数 1 の台形と 3x3 の格子に重ねると、こちらの対角線で差 0.8 と 0.5、
+// 左上と右下を結ぶ対角線では 76 と 46 だった
+// 三角の頂点は双一次の面の上にあるので、凸な升なら双一次で引いた位置の小升とその隣だけを
+// 見れば足りる 小升を総当たりにすると 分割数 30 で画素ごとに 1800 回の判定になる
+// 小升 (i, j) の 2 つの三角を見る 入っていれば升の中の位置、外なら負
+vec2 triangle_sub(vec2 p, vec2 tl, vec2 tr, vec2 bl, vec2 br, int i, int j, int n) {
+    vec2 s0 = vec2(float(j) / float(n), float(i) / float(n));
+    vec2 s1 = vec2(float(j + 1) / float(n), float(i + 1) / float(n));
+    vec2 a = mix(mix(tl, tr, s0.x), mix(bl, br, s0.x), s0.y);
+    vec2 b = mix(mix(tl, tr, s1.x), mix(bl, br, s1.x), s0.y);
+    vec2 c = mix(mix(tl, tr, s1.x), mix(bl, br, s1.x), s1.y);
+    vec2 d = mix(mix(tl, tr, s0.x), mix(bl, br, s0.x), s1.y);
+    vec2 found = triangle_place(p, a, b, d, s0, vec2(s1.x, s0.y), vec2(s0.x, s1.y));
+    if (found.x >= 0.0) return found;
+    return triangle_place(p, b, c, d, vec2(s1.x, s0.y), s1, vec2(s0.x, s1.y));
+}
+
+// 点が辺 a→b のどちら側か 画素の距離で、升の向き（turn の符号）に合わせて内側が正
+float edge_side(vec2 p, vec2 a, vec2 b, float turn) {
+    return cross2(b - a, p - a) * sign(turn) / max(length(b - a), 1e-6);
+}
+
+// 点が三角 abc の中か 潰れた三角は中と見ない 判定は三角の判定より少し甘くする
+bool in_triangle(vec2 p, vec2 a, vec2 b, vec2 c) {
+    float area = cross2(b - a, c - a);
+    if (abs(area) < 1e-6) return false;
+    float wa = cross2(b - p, c - p) / area;
+    float wb = cross2(c - p, a - p) / area;
+    return wa >= -1e-3 && wb >= -1e-3 && 1.0 - wa - wb >= -1e-3;
+}
+
+// 点が 4 点の凸包の中か 4 点から 3 つ選ぶ三角を合わせると凸包になる
+// 升の中の点は四隅を重みが 0 以上で足した物なので、三角はすべて凸包に収まる
+// 4 つとも潰れた（点が並んだ）ときは外と言い切れないので中とする
+bool in_hull(vec2 p, vec2 a, vec2 b, vec2 c, vec2 d) {
+    bool collapsed = abs(cross2(b - a, c - a)) < 1e-6 && abs(cross2(b - a, d - a)) < 1e-6
+        && abs(cross2(c - a, d - a)) < 1e-6 && abs(cross2(c - b, d - b)) < 1e-6;
+    return collapsed || in_triangle(p, a, b, c) || in_triangle(p, a, b, d)
+        || in_triangle(p, a, c, d) || in_triangle(p, b, c, d);
+}
+
+// 小升を総当たりで探す 分割数 n で画素ごとに 2n^2 回の判定になるので、近くの探しで
+// 見つからず、升の中にあるかもしれない画素だけに使う
+vec2 triangle_search(vec2 p, vec2 tl, vec2 tr, vec2 bl, vec2 br, int n) {
+    for (int i = 0; i < MESH_TRIANGLES; ++i) {
+        if (i >= n) break;
+        for (int j = 0; j < MESH_TRIANGLES; ++j) {
+            if (j >= n) break;
+            vec2 found = triangle_sub(p, tl, tr, bl, br, i, j, n);
+            if (found.x >= 0.0) return found;
+        }
+    }
+    return vec2(-1.0);
+}
+
+// 双一次で引いた位置の小升とその隣だけを見る
+vec2 triangle_near(vec2 p, vec2 tl, vec2 tr, vec2 bl, vec2 br, vec2 near, int n) {
+    int near_j = int(floor(clamp(near.x, 0.0, 0.9999) * float(n)));
+    int near_i = int(floor(clamp(near.y, 0.0, 0.9999) * float(n)));
+    for (int di = -1; di <= 1; ++di) {
+        for (int dj = -1; dj <= 1; ++dj) {
+            int i = near_i + di;
+            int j = near_j + dj;
+            if (i < 0 || j < 0 || i >= n || j >= n) continue;
+            vec2 found = triangle_sub(p, tl, tr, bl, br, i, j, n);
+            if (found.x >= 0.0) return found;
+        }
+    }
+    return vec2(-1.0);
+}
+
+// near は双一次で引いた升の中の位置（左から s・上から t） known は引けたか
+vec2 triangle_cell(
+    vec2 p, vec2 tl, vec2 tr, vec2 bl, vec2 br, vec2 near, bool known, int n
+) {
+    // 一周（左上・右上・右下・左下）の曲がりがすべて同じ向きなら凸
+    float turn0 = cross2(tr - tl, br - tr);
+    float turn1 = cross2(br - tr, bl - br);
+    float turn2 = cross2(bl - br, tl - bl);
+    float turn3 = cross2(tl - bl, tr - tl);
+    bool convex = (turn0 > 0.0 && turn1 > 0.0 && turn2 > 0.0 && turn3 > 0.0)
+        || (turn0 < 0.0 && turn1 < 0.0 && turn2 < 0.0 && turn3 < 0.0);
+    if (convex) {
+        // 凸な升の三角は四辺の内側に収まる 四辺の外の画素はどの三角にも入らないので探さない
+        // 探すと、囲む四角の中で升の外にある画素ごとに総当たりが走り、分割数の 2 乗で重くなる
+        // 0.01 画素の余りは、三角の判定がわずかに外まで拾う分
+        if (edge_side(p, tl, tr, turn0) < -0.01 || edge_side(p, tr, br, turn0) < -0.01
+            || edge_side(p, br, bl, turn0) < -0.01 || edge_side(p, bl, tl, turn0) < -0.01) {
+            return vec2(-1.0);
+        }
+        if (known) {
+            vec2 found = triangle_near(p, tl, tr, bl, br, near, n);
+            if (found.x >= 0.0) return found;
+        }
+        // 升の中なのに近くで見つからないのは、辺の上の画素の丸めだけ 数は少ない
+        return triangle_search(p, tl, tr, bl, br, n);
+    }
+    // ねじれた・凹んだ升は、双一次の逆が升の外の値や別の解を返し、近くの探しの根拠に
+    // ならない 升の中の値が出たときだけ近くを先に見て、見つからなければ総当たりする
+    // 四隅の凸包の外は三角が無いので探さない 凹んだ升で、囲む四角の中の空いた所まで
+    // 総当たりすると 分割数 100 で 1 コマが 6 倍ほど重くなった
+    if (!in_hull(p, tl, tr, bl, br)) return vec2(-1.0);
+    bool inside = known && all(greaterThanEqual(near, vec2(-0.01)))
+        && all(lessThanEqual(near, vec2(1.01)));
+    if (inside) {
+        vec2 found = triangle_near(p, tl, tr, bl, br, near, n);
+        if (found.x >= 0.0) return found;
+    }
+    return triangle_search(p, tl, tr, bl, br, n);
+}
+
 // 格子の点 1 つのずれ 番号は左上から行ごと
 // 格子が無いときは四隅のスライダを同じ順（左上・右上・左下・右下）に並べ替えて返す
 vec2 mesh_offset(int index) {
@@ -901,7 +1039,9 @@ vec2 mesh_point(int column, int row, int columns, int rows) {
     float u = float(column) / float(columns - 1);
     float v = float(row) / float(rows - 1);
     vec2 base = vec2(mix(u_object.x, u_object.z, u), mix(u_object.w, u_object.y, v));
-    return base + mesh_offset(row * columns + column);
+    vec2 given = mesh_offset(row * columns + column);
+    vec2 target = absolute ? object_center() + given : base + given;
+    return base + (target - base) * (amount / 100.0);
 }
 
 void main() {
@@ -925,6 +1065,20 @@ void main() {
             vec2 high = max(max(top_left, top_right), max(bottom_left, bottom_right));
             if (any(lessThan(pixel, low)) || any(greaterThan(pixel, high))) continue;
             vec2 uv = inverse_bilinear(pixel, bottom_left, bottom_right, top_right, top_left);
+            if (triangles > 0) {
+                // 三角の境は双一次の面から少しずれる 双一次で升の外に出た画素も、
+                // 隣の三角に入ることがあるので、近くの小升を引いてから判定する
+                // 双一次で引けなかった画素（失敗の印 -1 か NaN）も三角には入りうる
+                bool known = !(any(isnan(uv)) || any(isinf(uv)) || uv == vec2(-1.0));
+                vec2 place = triangle_cell(
+                    pixel, top_left, top_right, bottom_left, bottom_right,
+                    known ? vec2(uv.x, 1.0 - uv.y) : vec2(0.0), known,
+                    min(triangles, MESH_TRIANGLES)
+                );
+                if (place.x < 0.0) continue;
+                // 升の中の位置は上から数えている 下からの uv へ直す
+                uv = vec2(place.x, 1.0 - place.y);
+            }
             // NaN は比較がすべて偽になり範囲の判定をすり抜けるので、先に弾く
             bool broken = any(isnan(uv)) || any(isinf(uv));
             if (broken || uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) continue;
@@ -1779,6 +1933,19 @@ def register_motion_effects() -> None:
                 # 点は四隅のスライダと同じく画面の画素のずれ 縮めずに渡すと、画質を
                 # 落としたプレビューでだけ格子の歪みが 2 倍・4 倍に出る
                 GridSpec("grid", tr_later("格子"), maximum=MESH_MAX_POINTS, pixels=True),
+                # AviUtl2 の 簡易変形 と メッシュ変形 は点を絵の真ん中からの位置で持つ（#594）
+                # 既定は前からのずれのまま 足す前の作品はこの欄が無くても同じ絵で開く
+                CheckSpec("absolute", tr_later("点を絵の真ん中からの位置で持つ"), False),
+                TrackSpec("amount", tr_later("変形率"), 0, 100, 100, unit="%"),
+                # AviUtl2 の粗い 分割数 は升を三角で描いた 読み込んだ物だけが使う（#594）
+                # 既定の 0 は前からの双一次のまま
+                ValueSpec(
+                    "triangles",
+                    tr_later("三角で描く分割数（0 でなめらか）"),
+                    0,
+                    0,
+                    MESH_MAX_TRIANGLES,
+                ),
             ),
             fragment_shader=_MESH,
         ),

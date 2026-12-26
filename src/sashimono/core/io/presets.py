@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -75,6 +76,8 @@ FORMAT_NAME = "sashimono-preset"
 #: 標準でない効き方を選んだエフェクトを持つ物だけ版 4 で書く 版 3 は 0.2.9 が書いたので足さない
 #: 同じ版 4 で点滅・振動・震える・砕け散る・リール回転・エッジ抽出の効き方と
 #: 粒子化（#600 #604）も足した
+#: 同じ 4 で四隅の変形の AviUtl2 の読み方と、反転の 透明度を反転（``alpha``）、ライトなど
+#: 5 つの種類と輝度キーの効き方（#594）も足した
 #: 版 5 でカラーキー・極座標・レンズブラーの効き方（#599 #601）と、極座標の拡大率と回転、
 #: モーションブラー（#603）を足した 版 4 を読む本体もこれらの欄と種類を知らずに捨て、前の
 #: 描き方で黙って当てる 同じ版 4 のまま書くと、その本体は断らずに読んでしまう
@@ -83,8 +86,8 @@ FORMAT_NAME = "sashimono-preset"
 #: 版 4 を読む本体は、風景を描かず、周辺ボケ光量を掛けず、縦のぼかしを横と同じ幅で黙って当てる
 #: 使った物だけ版 5 で書き、ほかは今までの版のまま（作品の版 12 と同じ物）
 FORMAT_VERSION = 5
-#: グロー・ノイズ・色ずれ・点滅・振動・砕け散る・登場などの効き方と粒子化（版 4 で足した物）
-#: だけを使うプリセットを書く版
+#: グロー・ノイズ・色ずれ・点滅・振動・砕け散る・登場などの効き方と粒子化、#594 の種類と
+#: 四隅の変形と反転（版 4 で足した物）だけを使うプリセットを書く版
 _MANNER_VERSION = 4
 #: グラデーションを使う（効き方は標準の）プリセットを書く版
 _GRADIENT_VERSION = 3
@@ -334,7 +337,10 @@ def _version_of(source: GeneratedSource | None, effects: tuple[Effect, ...] = ()
         _is_newer(effect) for effect in held
     ):
         return FORMAT_VERSION
-    if any(_has_manner(effect) for effect in held):
+    if any(
+        _has_manner(effect) or _has_aviutl_mesh(effect) or _has_alpha_flip(effect)
+        for effect in held
+    ):
         return _MANNER_VERSION
     if any(_has_stops(effect) for effect in held):
         return _GRADIENT_VERSION
@@ -359,14 +365,19 @@ _MANNERS: dict[str, frozenset[str]] = {
     "crash": frozenset({"aviutl"}),
     "reel_spin": frozenset({"aviutl"}),
     "edge_detect": frozenset({"aviutl"}),
+    # #594 輝度キー
+    "luminance_key": frozenset({"aviutl"}),
     # #605 #606 起き上がって登場・何処からともなく登場
     "inout_getup": frozenset({"aviutl"}),
     "inout_blur": frozenset({"aviutl"}),
 }
 
 #: 版 4 で足したエフェクトの種類 0.2.9 までの本体は知らない種類を黙って描かないので、
-#: 持つプリセットは版 4 で書き、前の版には新しい形式として読ませない（粒子化 #600）
-_NEW_KINDS = frozenset({"dissolve"})
+#: 持つプリセットは版 4 で書き、前の版には新しい形式として読ませない（粒子化 #600
+#: ライト・ノイズ除去・インターレース解除・オフスクリーン描画・スクリプト制御 #594）
+_NEW_KINDS = frozenset(
+    {"dissolve", "light", "noise_reduction", "deinterlace", "offscreen", "lua_script"}
+)
 
 
 def _has_manner(effect: Effect) -> bool:
@@ -379,6 +390,84 @@ def _has_manner(effect: Effect) -> bool:
         return True
     manner = effect.params.get("manner")
     return isinstance(manner, str) and manner in _MANNERS.get(effect.kind, frozenset())
+
+
+def _has_aviutl_mesh(effect: Effect) -> bool:
+    """AviUtl2 の 簡易変形・メッシュ変形 と同じ読み方を選んだ四隅の変形か（#594）
+
+    点を絵の真ん中からの位置で持つ・変形率・三角で描く分割数 は、前の版が知らずに捨てる
+    捨てると点を前からのずれとして読み、絵が大きく崩れたまま黙って当たる
+
+    値は描く側の仕様（``CheckSpec`` ``TrackSpec`` ``ValueSpec`` の ``coerce``）と同じ読み方で
+    見る ファイルに ``"amount": 50`` や ``"absolute": "1"`` と書かれていても描く側は同じ絵に
+    するので、書き方で版が変わると前の版へ違う絵が黙って届く コア層は効果の仕様を読まない
+    ので、ここで同じ読み方を持つ
+    """
+    if effect.kind != "mesh_deform":
+        return False
+    return (
+        _checked(effect.params.get("absolute"))
+        or _moved_amount(effect.params.get("amount"))
+        or _whole(effect.params.get("triangles")) > 0
+    )
+
+
+def _has_alpha_flip(effect: Effect) -> bool:
+    """透明度を反転 を入れた反転か（#594） 0.2.9 までの本体は欄を知らずに捨て、透明な所と
+    不透明な所を入れ替えないまま黙って当てる
+    """
+    return effect.kind == "flip" and _checked(effect.params.get("alpha"))
+
+
+def _checked(value: object) -> bool:
+    """``CheckSpec.coerce`` と同じ読み方の真偽 無い・読めない値は偽（既定）"""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int | float):
+        return bool(value)
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    return False
+
+
+#: 描く側が壊れた数と同じに既定へ戻す大きさ（:data:`sashimono.effects.spec.GPU_FLOAT_LIMIT`）
+#: コア層は効果の仕様を読まないので、同じ数を持つ 変えるときは両方そろえる
+_GPU_FLOAT_LIMIT = 1e30
+
+
+def _moved_amount(value: object) -> bool:
+    """変形率が既定の 100 から動いているか ``TrackSpec.coerce`` と同じ読み方で見る
+
+    数は 0..100 に収める ``AnimatedValue`` は収めない ``TrackSpec.coerce`` はそのまま持ち、
+    描く側も 150 なら 150% で掛ける ここで収めると 150 を既定と見て版 1 で書き、前の版が
+    変形率を知らないまま違う絵を描く ただし描く側が既定へ戻す値（無限・GPU の float に
+    収まらない大きさ ``TrackSpec.scaled_at``）は既定と同じ 版を上げると前の版で開けなくなる
+    """
+    if isinstance(value, AnimatedValue):
+        if value.keyframes:
+            return True
+        static = value.static
+        if not math.isfinite(static) or abs(static) > _GPU_FLOAT_LIMIT:
+            return False
+        return static != 100.0
+    if isinstance(value, bool | int | float):
+        try:
+            number = float(value)
+        except OverflowError:
+            return False
+        return math.isfinite(number) and min(max(number, 0.0), 100.0) != 100.0
+    return False
+
+
+def _whole(value: object) -> int:
+    """``ValueSpec.coerce`` と同じ読み方の整数 無い・読めない値は 0（既定）"""
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and math.isfinite(value):
+        return int(value)
+    return 0
 
 
 def _is_newer(effect: Effect) -> bool:

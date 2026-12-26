@@ -160,3 +160,43 @@ def test_the_key_polar_blur_round_writes_its_pictures(tool: ModuleType, tmp_path
     project = (tmp_path / "compare.aup2").read_text(encoding="utf-8-sig")
     assert "effect.name=カラーキー" in project
     assert "effect.name=極座標変換" in project
+
+
+def test_every_long_sixth_probe_is_traced_frame_by_frame(tool: ModuleType, tmp_path: Path) -> None:
+    """6 回目の 60 フレームの見本（簡易変形 の 時間経過 f6sd10〜14）はコマごとに外形を追う
+
+    追う見本に入れないと measure は真ん中の 1 枚だけを読み、時間経過 の効き方を読めない
+    """
+    assert tool.command_build(tmp_path, "f6sd", sixth=True) == 0
+    manifest = json.loads((tmp_path / "manifest.json").read_text(encoding="utf-8"))
+    long = {case["name"] for case in manifest["cases"] if case["length"] > tool.LENGTH}
+    assert {name[:6] for name in long} == {f"f6sd1{digit}" for digit in range(5)}
+    assert all(name.startswith(tool.TRACKED_PROBES) for name in long)
+    # 1 枚で足りる見本まで追うと、measure が 60 倍の枚数を描く
+    short = {case["name"] for case in manifest["cases"]} - long
+    assert not any(name.startswith(tool.TRACKED_PROBES) for name in short)
+
+
+def test_the_outline_difference_counts_only_inside_the_drawn_box(
+    tool: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """表の 2 つの指標（外形の中の平均の差と、2 より大きく違う画素の割合）を道具が出す
+    （PR #649 の 43 回目のレビュー）
+
+    出さないと、docs の 6 回目の表の数を、書いてある手順で出し直せない 画面全体で平均すると、
+    何も描かない所が差を薄める
+    """
+    import numpy as np
+
+    theirs = np.zeros((10, 10, 3), dtype=np.uint8)
+    ours = np.zeros((10, 10, 3), dtype=np.uint8)
+    theirs[2:4, 2:4] = 100
+    ours[2:4, 2:4] = 100
+    ours[2, 2, 0] = 110
+    mean, over = tool.outline_difference(theirs, ours)
+    assert mean == pytest.approx(10 / 12)
+    assert over == pytest.approx(1 / 4)
+    assert tool.outline_difference(np.zeros_like(theirs), np.zeros_like(ours)) is None
+    np.savez_compressed(tmp_path / "measure.npz", fp01_aviutl=theirs, fp01_sashimono=ours)
+    assert tool.main(["--work", str(tmp_path), "compare"]) == 0
+    assert "fp01: 外形の中の平均の差 0.833 2 より大きく違う画素 25.00%" in capsys.readouterr().out

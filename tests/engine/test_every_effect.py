@@ -89,6 +89,11 @@ CONTENT_BOUND: dict[tuple[str, str], str] = {
     ("flip", "shape"): "左右対称の四角は反転しても同じ",
     ("glow", "shape"): "橙の明るさは光らせる閾値（0.6）より暗い",
     ("ripple", "shape"): "外形は四角のまま（YMM4 と同じ） 一色の中身は揺らしても同じ色",
+    ("deinterlace", "shape"): "一色の四角は上下の行と混ぜても同じ色",
+    ("deinterlace", "text"): "字の行を上下の平均で埋めても、変わるのは字画の上と下の端の数画素",
+    ("noise_reduction", "shape"): "一色の四角には均す揺れが無い",
+    ("noise_reduction", "text"): "一色の文字には均す揺れが無い",
+    ("noise_reduction", "image"): "なめらかな階調は差が両側で打ち消し、升目の境はしきい値を越える",
 }
 
 #: ほかの入力が無いと何もしない物
@@ -97,6 +102,8 @@ NEEDS_INPUT: dict[str, str] = {
     "image_blend": "重ねる絵を選ぶまで何もしない",
     "partial_filter": "後ろに積んだエフェクトを範囲だけに掛ける物 後ろに何も無ければ何もしない",
     "after_image": "動いた跡を残す物 止まった物には跡が無い",
+    "offscreen": "後ろのエフェクトを配置の後へ回す物 配置が既定で後ろに何も無ければ何もしない",
+    "lua_script": "Lua を書くまで何もしない",
     "motion_blur": "動きに沿ってぶらす物 止まった物はぶれない",
 }
 

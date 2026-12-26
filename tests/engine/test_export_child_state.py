@@ -29,6 +29,9 @@ BY_RUNTIME = {
     "aviutl2_builtin_scripts": "builtin_scripts",
     # 利用者の台本のシェーダ（#593） 子で既定に戻ると、入れたのに書き出しだけ飛ばして描く
     "aviutl_user_pixelshader": "user_shaders",
+    # AI が作品の欄の Lua を書くのを許すか（PR #649 の 41 回目のレビュー） 子で既定に戻ると、
+    # 許したのに AI が開いた作品の欄の Lua が書き出しでだけ止まる
+    "ai_field_lua": "field_lua_allowed",
 }
 
 #: :class:`AviUtlRuntime` の欄のうち設定の項目ではない物
@@ -256,6 +259,7 @@ MODULE_GLOBALS = {
     ("compat/aviutl/catalog.py", "_builtin_folder"): "渡す",
     ("compat/aviutl/catalog.py", "_builtin_enabled"): "渡す",
     ("compat/aviutl/catalog.py", "_user_shaders"): "渡す",
+    ("compat/aviutl/catalog.py", "_field_lua_allowed"): "渡す",
     # プレビューの記録の世代（#593） 記録はそのプロセスのプレビューの物で、子は比べない
     ("compat/aviutl/snapshot.py", "_epoch"): "要らない",
     # スクリプトの一覧 置き場は設定に依らないので、子は :meth:`AviUtlRuntime.apply` で読み直す

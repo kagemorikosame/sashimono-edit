@@ -18,24 +18,31 @@ from dataclasses import dataclass, replace
 
 from OpenGL import GL
 
+from sashimono.core.commands.fixed import PICTURE_FIXED
 from sashimono.core.model import AnimatedValue, Effect, Interpolation, Keyframe, ParamValue
 from sashimono.effects import EffectDefinition, registry
 from sashimono.effects.definition import object_pivot, turned_object
 from sashimono.effects.edges import (
     IDENTITY,
+    MASK_PIECES,
+    MASK_POINTS,
     Affine,
     EdgeStep,
     PictureEdges,
     flip_affine,
     flipped_edges,
     inverse,
+    inverted_edges,
+    moved_board,
     moves_picture,
     placed_edges,
     then,
     transform_affine,
+    transformed_box,
     transformed_edges,
 )
 from sashimono.effects.optics import MOTION_SAMPLES
+from sashimono.effects.retouch import OFFSCREEN_KIND
 from sashimono.effects.sampling import AREA_SAMPLING
 from sashimono.effects.spec import (
     CheckSpec,
@@ -135,6 +142,29 @@ class EffectProcessor:
         #: 画面がバッファのどこか（u_screen）と、絵の縁（u_edges 追えなくなったら None）
         self._screen: tuple[float, float, float, float] = self._object
         self._edges: PictureEdges | None = None
+        #: 置いた板の四隅（画素、GL の向き 左上・右上・右下・左下） 回した板の縁の内外を形で
+        #: 見分ける（u_quad） 縁（u_edges）は外接の四角なので、斜めの板の角の外も縁の中になる
+        #: 板を運べない物（粒・ぼかし・奥への傾き）と透明度の反転の後は追わない（None）
+        #: 運び方は :func:`moved_board`
+        self._board: tuple[tuple[float, float], ...] | None = None
+        #: 板の中で絵を描いた形（画素、GL の向き 凸の多角形を :data:`MASK_PIECES` まで 頂点は
+        #: 1 つ :data:`MASK_POINTS` まで） 斜めに切り出した所と動いた範囲を重ねた所は 8 頂点までの
+        #: 多角形になり、四隅（u_quad）では持てない 持たないと、外接の四角と板の両方に入る交差の
+        #: 外を絵の中と見て、透明度の反転が黒で不透明にする 運び方は板と同じ（:func:`moved_board`）
+        self._mask: tuple[tuple[tuple[float, float], ...], ...] | None = None
+        #: 画面の大きさを知らない絵（:data:`OFF_SCREEN`）か 印の (0, 0) は空の画面ではない
+        #: 空の四角として扱うと、オフスクリーン描画が画面の外としてバッファをすべて消す
+        self._unscreened = False
+        #: いまの絵の入れ物の範囲（u_picture） 置いた範囲から始め、オフスクリーン描画の後は
+        #: 画面 縁を動かすエフェクト（変形・クリッピング）は同じ動かし方で動かす 動かし方が
+        #: 分からない物の後は None 絵の縁（u_edges）とは別に持つ 縁は素材の中身の端なので、
+        #: オフスクリーン描画の後に余白だけを切ると、画面ではなく素材の端から数え直す
+        #: 範囲の数の一致でも見分けない 全画面の絵を動かした後は数が同じでも元の範囲ではない
+        self._picture_box: tuple[float, float, float, float] | None = self._object
+        #: インターレース解除が行を数える基準の範囲（u_row_top） 入れ物と同じく動かすが、
+        #: モーションブラーで入れ物を裾まで広げても広げない 広げた上の端から数えると、後ろで
+        #: 拡大したときに広げた幅も拡大されて、残す行の偶奇がぼかしの有無で入れ替わる
+        self._row_box: tuple[float, float, float, float] | None = self._object
         self._duration = 0
         #: 事前乗算で渡される絵（合成先のキャンバス）が sRGB で符号化した値か
         #: 重ね合わせを sRGB で行うプロジェクトで真にする（:class:`Compositor` の ``encoded``）
@@ -200,6 +230,8 @@ class EffectProcessor:
         premultiplied: bool = False,
         screen: tuple[float, float] | None = None,
         exact_bounds: tuple[float, float, float, float] | None = None,
+        quad: tuple[tuple[float, float], ...] | None = None,
+        mask: tuple[tuple[tuple[float, float], ...], ...] | None = None,
         following: tuple[Effect, ...] = (),
     ) -> Framebuffer:
         """``source`` にエフェクトを掛けた結果のバッファを返す
@@ -224,6 +256,11 @@ class EffectProcessor:
         プレビューの生成オブジェクトは縮めた絵の色の付いた画素から範囲を取るので、縁の画素が
         半ば覆われていても丸ごと絵の中に入る 縁の画素の覆う割合を要るエフェクト（AviUtl2 と
         同じエッジ抽出）だけが ``u_object_exact`` で読む 省くと ``bounds`` と同じ
+        ``quad`` は置いた板の四隅（画素、左上が原点 左上・右上・右下・左下） 回して置いた絵だけが
+        渡す 透明度を反転するとき、斜めの板の角の外（何も無い所）を板の中と取り違えない
+        ``mask`` は板の中で絵を描いた凸の多角形の並び（同じ向き :data:`MASK_PIECES` まで 頂点は
+        1 つ :data:`MASK_POINTS` まで） 斜めに切り出して貼った板の、切り出した所の一部だけを
+        描いたときに渡す 透明度の反転は、どの形にも入らない透明な画素を何も無い所として白にする
 
         ``following`` は並びの後ろで、ここでは描かずに外で掛ける固定の変形（カメラ制御の板の
         置き方 #592） 描かないが、モーションブラーの動きには並びの続きとして数える 数えないと、
@@ -259,6 +296,9 @@ class EffectProcessor:
             )
         self._duration = max(duration, 0)
         self._content = self._object
+        self._picture_box = self._object
+        self._row_box = self._object
+        self._unscreened = screen == OFF_SCREEN
         seen_width, seen_height = screen or (width, height)
         self._screen = (
             (width - seen_width) * 0.5,
@@ -267,6 +307,18 @@ class EffectProcessor:
             (height + seen_height) * 0.5,
         )
         self._edges = placed_edges(self._object, placed, (source.width, source.height))
+        self._board = None if quad is None else tuple((x, height - y) for x, y in quad)
+        if mask is not None and (
+            not 1 <= len(mask) <= MASK_PIECES
+            or any(not 3 <= len(piece) <= MASK_POINTS for piece in mask)
+        ):
+            sizes = [len(piece) for piece in mask]
+            raise ValueError(f"形は {MASK_PIECES} つまで 頂点は 3 から {MASK_POINTS} まで: {sizes}")
+        self._mask = (
+            None
+            if mask is None
+            else tuple(tuple((x, height - y) for x, y in piece) for piece in mask)
+        )
 
         #: 部分フィルタの範囲をどこで開け閉めするか 描くのも動きを数えるのもこの 1 つに従う
         #: 別々に数えると、範囲の中だけの動きを絵全体の動きに数える（またはその逆）
@@ -277,11 +329,35 @@ class EffectProcessor:
         scope: tuple[_Compiled, Effect] | None = None
         #: モーションブラーが動きを求める並び（変形と反転、支点の決まる範囲を変える物）
         #: ブラーより後ろの変形の動きも要るので、描く前に並び全体を拾っておく 外で掛ける
-        #: 置き方（``following``）も続きとして入れる
-        path = _Path(self._motion_moves(whole, planned_whole), self._object)
+        #: 置き方（``following``）も続きとして入れる 並べるのは実際に描く順 オフスクリーン
+        #: 描画が前倒しで掛ける配置は、その位置へ移す 元の並びのままだと、前倒しした固定の
+        #: 配置の動きを後ろの変形の後に重ね、ブラーの長さが描いた絵の動きと食い違う
+        #: （PR #649 の 39 回目のレビュー）
+        drawn = (*_drawing_order(effects), *range(len(effects), len(whole)))
+        path = _Path(
+            self._motion_moves(tuple(whole[i] for i in drawn), [planned_whole[i] for i in drawn]),
+            self._object,
+        )
         #: 並びのうち、今のエフェクトより前にある動きの数
         passed = 0
+        #: オフスクリーン描画が前倒しで掛けた配置（並びの番号） 後ろで同じ物を掛け直さない
+        placed_early: set[int] = set()
         for index, effect in enumerate(effects):
+            if index in placed_early:
+                continue
+            if effect.kind == OFFSCREEN_KIND and effect.enabled:
+                if scope is not None:
+                    # 配置は範囲の外にある（固定の欄と同じ） 閉じてから置く
+                    self._close_scope(*scope, frame=frame, fps=fps)
+                    scope = None
+                early = self._place_early(effects, index, frame=frame, fps=fps, done=placed_early)
+                placed_early |= early
+                # 前倒しで掛けた配置の動きはここで済んだ 後ろのブラーが掛け直さないよう数える
+                for later in early:
+                    ahead = plan[later]
+                    if ahead is not None and _counts_for_motion(ahead.compiled.definition):
+                        passed += 1
+                continue
             planned = plan[index]
             if planned is None:
                 continue
@@ -310,6 +386,97 @@ class EffectProcessor:
             self._close_scope(*scope, frame=frame, fps=fps)
 
         return self._buffers[self._front]
+
+    def _place_early(
+        self,
+        effects: tuple[Effect, ...],
+        index: int,
+        *,
+        frame: int,
+        fps: float,
+        done: set[int] | frozenset[int] = frozenset(),
+    ) -> set[int]:
+        """オフスクリーン描画（#594） 後ろにあるクリップの配置（反転・変形）をここで掛ける
+
+        AviUtl2 はオブジェクトを配置して画面の大きさの絵にし、後ろのフィルタを画面の絵に
+        掛けた 後ろの クリッピング は画面の端から切り、縁取り は縮めた後の絵に付いた
+        配置した後は画面を絵の範囲として後ろへ渡す 返すのは掛けた配置の並びの番号
+
+        ``done`` は前のオフスクリーン描画が掛けた配置 2 つ積んだときに掛け直すと、X は 2 回
+        動き、左右反転は元の向きへ戻る
+        """
+        placed: set[int] = set()
+        rest = tuple(i for i in range(index + 1, len(effects)) if i not in done)
+        for later in rest:
+            item = effects[later]
+            if not (item.fixed and item.kind in PICTURE_FIXED):
+                continue
+            placed.add(later)
+            if not item.enabled or _idle(item):
+                continue
+            compiled = self._compile(item)
+            if compiled is None:
+                continue
+            following = tuple(effects[i] for i in rest if i not in placed)
+            self._apply_one(compiled, item, frame=frame, fps=fps, later=following)
+        # 画面を知らない絵（焼き込みの作業場・後で回す絵）には切る画面が無い バッファ全体を
+        # 画面の大きさの入れ物として後ろへ渡す 画面の中心はバッファの中心なので原点は同じ
+        if self._unscreened:
+            screen = (0.0, 0.0, float(self.width), float(self.height))
+        else:
+            self._clear_outside_screen()
+            screen = self._screen
+        self._object = screen
+        # 丸める前の範囲も画面へそろえる 前の絵の範囲のまま残すと、後ろの AviUtl2 と同じ
+        # エッジ抽出が前の絵の外を読まず、画面に置いた絵の輪郭が消える
+        self._exact = screen
+        self._origin = ((screen[0] + screen[2]) * 0.5, (screen[1] + screen[3]) * 0.5)
+        self._content = screen
+        self._picture_box = screen
+        self._row_box = screen
+        return placed
+
+    def _clear_outside_screen(self) -> None:
+        """画面の外の画素を消す オフスクリーン描画の入れ物は画面の大きさ
+
+        画面より大きい絵は、はみ出した所ごとバッファに置かれている 残すと、後ろのぼかしが
+        画面の端で画面の外の画素を読んで混ぜる（AviUtl2 の入れ物には画面の外が無い）
+        """
+        left, bottom, right, top = (round(value) for value in self._screen)
+        width, height = self.width, self.height
+        if (left, bottom, right, top) == (0, 0, width, height):
+            return
+        target = self._buffers[self._front]
+        target.bind()
+        GL.glClearColor(0.0, 0.0, 0.0, 0.0)
+        GL.glEnable(GL.GL_SCISSOR_TEST)
+        try:
+            bands = (
+                (0, 0, width, max(bottom, 0)),
+                (0, max(top, 0), width, max(height - top, 0)),
+                (0, bottom, max(left, 0), max(top - bottom, 0)),
+                (max(right, 0), bottom, max(width - right, 0), max(top - bottom, 0)),
+            )
+            for x, y, w, h in bands:
+                if w <= 0 or h <= 0:
+                    continue
+                GL.glScissor(x, y, w, h)
+                GL.glClear(GL.GL_COLOR_BUFFER_BIT)
+        finally:
+            GL.glDisable(GL.GL_SCISSOR_TEST)
+
+    def picture_extent(self) -> tuple[float, float, float, float]:
+        """最後に掛けた並びの後の絵の範囲（画素、左・上・右・下、左上が原点）
+
+        縁を追えていれば縁、追えなければ入れ物 前の効果を掛けた絵を後で置き直す描き方
+        （:meth:`~sashimono.engine.render.renderer.FrameRenderer._draw_placed_first`）が、
+        動いた後の絵の形を後ろの効果へ渡すのに使う
+        """
+        edges = self._edges
+        left, bottom, right, top = (
+            edges.box if edges is not None and edges.known else self._picture()
+        )
+        return (left, float(self.height) - top, right, float(self.height) - bottom)
 
     def release(self) -> None:
         for buffer in (*self._buffers, self._source):
@@ -407,6 +574,9 @@ class EffectProcessor:
             program.set_vec4("u_object_exact", self._exact)
             program.set_vec2("u_origin", self._origin)
             program.set_vec4("u_content", self._content)
+            # 使うシェーダだけが受け取る（無い uniform への設定は GL が黙って捨てる）
+            program.set_vec4("u_picture", self._picture())
+            program.set_float("u_row_top", self._row_top())
             if edge_aware:
                 self._set_edges(program, screen)
             program.set_float("u_pixel_scale", self.pixel_scale)
@@ -420,7 +590,34 @@ class EffectProcessor:
             self._quad.draw()
             self._front = 1 - self._front
 
-        self._move_edges(definition, effect, frame)
+        # 入れ物を動かしてから縁を動かすと、縁を動かす関数が見る入れ物（``EdgeStep.picture``）が
+        # もう動いた後になり、透明度を反転して裏返す 反転 で入れ物を 2 度裏返す どちらも掛ける
+        # 前の入れ物から動かし、縁を動かした後で入れ物を替える
+        moved_picture = (
+            self._moved_picture(definition, effect, frame, self._picture_box)
+            if not definition.keeps_content
+            else self._picture_box
+        )
+        moved_rows = (
+            self._moved_picture(definition, effect, frame, self._row_box)
+            if not definition.keeps_content
+            else self._row_box
+        )
+        step = self._edge_step(definition, effect, frame)
+        self._move_edges(definition, step)
+        if self._board is not None and not definition.keeps_content:
+            # 縁と同じ手掛かり（掛ける前の入れ物と置いた範囲）で四隅も運ぶ
+            self._board = moved_board(definition.moves_edges, self._board, step)
+        if self._mask is not None and not definition.keeps_content:
+            moved = [moved_board(definition.moves_edges, piece, step) for piece in self._mask]
+            # 1 つでも追えなければ形ごと捨てる 残りだけで見ると、追えない形の所を形の外と取り違える
+            self._mask = (
+                None
+                if any(piece is None for piece in moved)
+                else tuple(piece for piece in moved if piece is not None)
+            )
+        self._picture_box = moved_picture
+        self._row_box = moved_rows
         self._grow_object(definition, effect, frame)
         if not definition.keeps_content:
             if self._edges is not None and definition.moves_edges is None:
@@ -439,6 +636,11 @@ class EffectProcessor:
         plan: list[_Placed | None] = []
         scope: int | None = None
         for index, effect in enumerate(effects):
+            if effect.kind == OFFSCREEN_KIND and effect.enabled:
+                # 描く側（:meth:`apply`）はオフスクリーン描画の所で範囲を閉じる ここで閉じないと、
+                # 後ろのブラーが範囲の中の動きを絵全体の動きに数え、範囲の外の絵までぶらす
+                # （PR #649 の 40 回目のレビュー）
+                scope = None
             compiled = self._compile(effect)
             if compiled is None or not effect.enabled:
                 plan.append(None)
@@ -587,6 +789,17 @@ class EffectProcessor:
             # ぶれた裾は縁ではない 後ろで縁を当てにして硬くしない
             self._edges = replace(self._edges, known=False)
         self._content = (0.0, 0.0, float(self.width), float(self.height))
+        if self._picture_box is not None:
+            # ぶれた裾は入れ物の外へ伸びる 前の範囲のままだと、後ろのインターレース解除や
+            # ノイズ除去が裾を絵の外として素通しする 裾はどこまで伸びたか追わずバッファ全体まで
+            # 広げる 行を数える基準（``_row_box``）は広げない
+            left, bottom, right, top = self._picture_box
+            self._picture_box = (
+                min(left, 0.0),
+                min(bottom, 0.0),
+                max(right, float(self.width)),
+                max(top, float(self.height)),
+            )
 
     def _motion_at(
         self, path: _Path, frame_of: _Frame, moments: list[float]
@@ -646,7 +859,8 @@ class EffectProcessor:
         box = path.start
         for move in path.moves[:upto]:
             definition = move.definition
-            if move.places and definition.moves_edges is flipped_edges:
+            # 反転は透明度の反転も持つので縁は inverted_edges で動かす 裏返す動きは同じ
+            if move.places and definition.moves_edges in (flipped_edges, inverted_edges):
                 placed = then(placed, flip_affine(self._move_step(move, moment, box)))
             elif move.places and definition.moves_edges is transformed_edges:
                 placed = then(placed, transform_affine(self._move_step(move, moment, box)))
@@ -731,6 +945,48 @@ class EffectProcessor:
         self._blit.bind_texture("u_texture", target.color)
         self._quad.draw()
 
+    def _picture(self) -> tuple[float, float, float, float]:
+        """いまの絵の範囲（画素、左・下・右・上） 前のエフェクトが動かした後の範囲
+
+        ``u_object`` は変形で動かない 動かした後もそちらで端を切ると、動いた絵が元の位置の
+        画素を読む（#594 ノイズ除去・インターレース解除） 入れ物の範囲を追えていればその範囲、
+        追えなければ中身が載りうる範囲（``u_content``）を使う
+        """
+        if self._picture_box is not None:
+            return self._picture_box
+        return self._content
+
+    def _row_top(self) -> float:
+        """インターレース解除が行を数え始める上の端 追えていなければ入れ物の上の端"""
+        if self._row_box is not None:
+            return self._row_box[3]
+        return self._picture()[3]
+
+    def _moved_picture(
+        self,
+        definition: EffectDefinition,
+        effect: Effect,
+        frame: int,
+        box: tuple[float, float, float, float] | None,
+    ) -> tuple[float, float, float, float] | None:
+        """中身を動かすエフェクトの後の範囲 ``box``（入れ物か行の基準）を縁と同じ動かし方で
+        動かす 分からなければ None
+
+        ``u_object`` が広がる前に呼ぶ（:meth:`_move_edges` と同じ）
+        """
+        if definition.moves_edges is None or box is None:
+            return None
+        step = self._edge_step(definition, effect, frame)
+        if definition.moves_edges is transformed_edges:
+            # 奥行きへ置いた変形も入れ物は運べる（縁と違い端数をそろえなくてよい）
+            found = transformed_box(box, step)
+        else:
+            moved = definition.moves_edges(PictureEdges(box, (0.5, 0.5, 0.5, 0.5)), step)
+            found = None if moved is None else moved.box
+        if found is None or not all(map(math.isfinite, found)):
+            return None
+        return found
+
     def _set_edges(self, program: Program, screen: tuple[float, float, float, float]) -> None:
         """画面の範囲と絵の縁を渡す"""
         program.set_vec4("u_screen", screen)
@@ -740,6 +996,18 @@ class EffectProcessor:
         program.set_vec4("u_edges", whole if edges is None else edges.box)
         program.set_vec4("u_edge_soft", (0.5,) * 4 if edges is None else edges.soft)
         program.set_bool("u_edge_known", edges is not None and edges.known)
+        board = self._board
+        program.set_bool("u_quad_known", board is not None)
+        if board is not None:
+            program.set_vec4("u_quad_a", (*board[0], *board[1]))
+            program.set_vec4("u_quad_b", (*board[2], *board[3]))
+        mask = self._mask
+        program.set_bool("u_mask_known", mask is not None)
+        if mask is not None:
+            for name, piece in zip(("a", "b"), (*mask, (), ()), strict=False):
+                program.set_int(f"u_mask_count_{name}", len(piece))
+                if piece:
+                    program.set_vec2_array(f"u_mask_{name}", piece)
 
     def _screen_before(
         self, later: tuple[Effect, ...], frame: int
@@ -770,14 +1038,14 @@ class EffectProcessor:
             screen = definition.screen_before(screen, self._edge_step(definition, effect, frame))
         return (0.0, 0.0, 0.0, 0.0) if screen is None else screen.box
 
-    def _move_edges(self, definition: EffectDefinition, effect: Effect, frame: int) -> None:
+    def _move_edges(self, definition: EffectDefinition, step: EdgeStep) -> None:
         """縁を動かすエフェクトの後で、絵の縁を動かす
 
         ``u_object`` が広がる前に呼ぶ シェーダは広がる前の範囲で支点を決めている
         """
         if definition.moves_edges is None or self._edges is None:
             return
-        moved = definition.moves_edges(self._edges, self._edge_step(definition, effect, frame))
+        moved = definition.moves_edges(self._edges, step)
         # 桁の外の値（壊れたファイル）は掛け算で無限になる 次の変形が画素へ丸めるときに
         # 例外になり、そのコマの描画が止まるので、追うのをやめる
         if moved is not None and not all(map(math.isfinite, (*moved.box, *moved.soft))):
@@ -791,6 +1059,9 @@ class EffectProcessor:
             checked=lambda name: _checked(definition, effect, name),
             pivot=lambda: self._pivot(definition, effect, frame),
             placed=self._object,
+            buffer=(0.0, 0.0, float(self.width), float(self.height)),
+            picture=self._picture(),
+            pixel_scale=self.pixel_scale,
         )
 
     def _pivot(
@@ -1048,6 +1319,28 @@ class _Path:
             ],
             self.start,
         )
+
+
+def _drawing_order(effects: tuple[Effect, ...]) -> list[int]:
+    """並びを描く順（並びの番号） オフスクリーン描画は後ろの固定の配置（反転・変形）を
+    すぐ後ろへ前倒しで掛ける（:meth:`EffectProcessor._place_early` と同じ選び方）
+
+    前のオフスクリーン描画が掛けた配置は、後ろのオフスクリーン描画で掛け直さない
+    """
+    order: list[int] = []
+    done: set[int] = set()
+    for index, effect in enumerate(effects):
+        if index in done:
+            continue
+        order.append(index)
+        if effect.kind != OFFSCREEN_KIND or not effect.enabled:
+            continue
+        for later in range(index + 1, len(effects)):
+            item = effects[later]
+            if later not in done and item.fixed and item.kind in PICTURE_FIXED:
+                done.add(later)
+                order.append(later)
+    return order
 
 
 def _counts_for_motion(definition: EffectDefinition) -> bool:

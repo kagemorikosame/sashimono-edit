@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Protocol
 
+from sashimono.ai.field_lua import guarded
 from sashimono.ai.host import EditorHost, ToolError, reason_of, remember_failure
 from sashimono.ai.outbound import ASKED, Outbound, Preview, PreviewSource
 from sashimono.ai.safety import Consent, Safety
@@ -213,12 +214,16 @@ class Operation:
         return Safety.UNDOABLE if self.writes else Safety.READ_ONLY
 
     def start(self, host: EditorHost, arguments: dict[str, Any]) -> object:
-        """初めの 1 回だけ動かす 長い道具は :class:`Continue` を返す（ブリッジが続きを呼ぶ）"""
-        return self.handler(host, arguments)
+        """初めの 1 回だけ動かす 長い道具は :class:`Continue` を返す（ブリッジが続きを呼ぶ）
+
+        ホストは欄の Lua の本文を置かせない包み（:mod:`sashimono.ai.field_lua`）に入れて渡す
+        道具ごとに見分けると、置き方の増えた所から漏れる
+        """
+        return self.handler(guarded(host), arguments)
 
     def __call__(self, host: EditorHost, arguments: dict[str, Any]) -> object:
         """終わりまで動かして結果を返す 編集画面のスレッドで、手を返さずに済む所から呼ぶ"""
-        return finish(self.handler(host, arguments))
+        return finish(self.handler(guarded(host), arguments))
 
 
 @dataclass(frozen=True, slots=True)

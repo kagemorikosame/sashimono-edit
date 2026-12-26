@@ -32,6 +32,7 @@ from sashimono.ai.outbound import (
 from sashimono.compat.aviutl import objapi
 from sashimono.compat.aviutl.report import (
     AVIUTL_OBJ_NAMES,
+    FIELD_LUA_HELD,
     KNOWN_RECORDS,
     CompatibilityReport,
     is_known_record,
@@ -507,11 +508,27 @@ class TestCompatReport:
         assert "秘密" not in text
         assert names.count(TEXT_MARK) + names.count(PATH_MARK) == len(USER_RECORDS)
 
+    @pytest.mark.parametrize("refused", [Outbound.FILES, Outbound.TEXT])
+    def test_the_reason_a_field_lua_is_held_is_read(
+        self, host: FakeHost, refused: Outbound
+    ) -> None:
+        """壊れると、文やファイル名を送らない人の所で、AI が開いた作品の欄の Lua を止めた訳が
+        伏せ字になり、AI は描かれない訳を読めない（PR #649 の 41 回目のレビュー）"""
+        recorded = CompatibilityReport()
+        recorded.note_missing(FIELD_LUA_HELD)
+        recorded.note_missing("秘密の文")
+        host.compat = CompatReport.of(recorded, scripts=1, folders=())
+        result = _through_bridge(host, "get_compat_report", {}, {refused})
+        names = [row["name"] for row in result["records"]]
+        assert FIELD_LUA_HELD in names
+        assert "秘密" not in json.dumps(result, ensure_ascii=False)
+
     def test_the_known_names_are_fixed_names_only(self) -> None:
         """壊れると、決まった名前の一覧に作品やスクリプトから組み立てた文字が混ざり、利用者の
         文字がそのまま送られる 一覧が obj の受ける名前を欠くと、その API の名前が読めない"""
         shape = re.compile(r"obj\.[a-z_0-9]+(?: への代入)?")
-        assert all(shape.fullmatch(record) for record in KNOWN_RECORDS)
+        # 欄の Lua を止めた訳はアプリの決まった文 1 つだけ（PR #649 の 41 回目のレビュー）
+        assert all(shape.fullmatch(record) for record in KNOWN_RECORDS - {FIELD_LUA_HELD})
         accepted = (
             set(objapi._READABLE)
             | set(objapi._WRITABLE)

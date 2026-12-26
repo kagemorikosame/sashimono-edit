@@ -33,6 +33,14 @@ from sashimono.compat.aviutl.motion import (
     unkept,
 )
 from sashimono.compat.aviutl.report import CompatibilityReport, global_report
+from sashimono.compat.aviutl.retouch import (
+    DEFORM_FILTERS,
+    EXTENDED_COLOUR,
+    SCRIPT_CONTROL,
+    deform_effect,
+    extended_colour,
+    script_control_effect,
+)
 from sashimono.compat.aviutl.text_fill import text_gradient_fill
 from sashimono.compat.decoration import decoration_params, find_decoration
 from sashimono.compat.layers import heard_stream, layer_tracks
@@ -185,6 +193,8 @@ _AVIUTL_MANNER: dict[str, str] = {
     "カラーキー": AVIUTL,
     "極座標変換": AVIUTL,
     "レンズブラー": AVIUTL,
+    # 白・灰の升と赤・緑・青の升で測った（#594 ``aviutl_filter_probes.py --sixth`` の f6lk）
+    "ルミナンスキー": AVIUTL,
 }
 
 #: 中身として扱う要素の名前 これ以外はフィルタ
@@ -422,6 +432,16 @@ def _toward_down(value: float) -> float:
 def _rest(value: float) -> float:
     """透明度（0 で不透明）を不透明度（100 で不透明）へ"""
     return 100.0 - value
+
+
+def _luma_percent(value: float) -> float:
+    """AviUtl の輝度（0〜4096）を、こちらの輝度キーの百分率へ
+
+    AviUtl2 が保存した ルミナンスキー の初期値は 基準輝度 2048・輝度範囲 512 で、0〜100 の
+    百分率では読めない AviUtl1 から輝度は 12 ビット（0〜4096）で持ち、2048 が真ん中の灰
+    値のまま入れると百分率の上限で切られ、しきい値 100（白も半分透ける）になっていた
+    """
+    return value * 100.0 / 4096.0
 
 
 def _turn(one: int, other: int) -> int:
@@ -713,7 +733,11 @@ _PARAMS: dict[str, dict[str, _Param]] = {
         "色差範囲": _Param("chroma_range"),
         "境界補正": _Param("feather"),
     },
-    "ルミナンスキー": {"基準輝度": _Param("threshold"), "輝度範囲": _Param("smoothness")},
+    # 輝度は 0〜4096 で持つ（:func:`_luma_percent`）
+    "ルミナンスキー": {
+        "基準輝度": _Param("threshold", _luma_percent),
+        "輝度範囲": _Param("smoothness", _luma_percent),
+    },
     # 斜めクリッピング は線の片側を切り落とす（:data:`_FILTERS` の crop_slant）
     # AviUtl2 に描かせて向きを確かめた 角度 0 で下を消し、30 と -30 と 90 も線の向きどおり
     # 幅 は正で線を真ん中にした帯だけを残し、負で帯を消す（#188）
@@ -816,8 +840,12 @@ _PARAMS: dict[str, dict[str, _Param]] = {
     },
     "画像ループ": {"横回数": _Param("count_x"), "縦回数": _Param("count_y")},
     "単色化": {"強さ": _Param("amount"), "輝度を保持する": _Param("keep_luma")},
-    # 反転は軸ごとの旗 輝度・色相・透明度の反転は当たるものが無いので記録に回る
-    "反転": {"上下反転": _Param("vertical"), "左右反転": _Param("horizontal")},
+    # 反転は軸ごとの旗と透明度の反転 輝度・色相の反転は当たるものが無いので記録に回る
+    "反転": {
+        "上下反転": _Param("vertical"),
+        "左右反転": _Param("horizontal"),
+        "透明度反転": _Param("alpha"),
+    },
     # 振り子は元の角度を挟んで往復する回転 速さは 1 往復の長さ
     "振り子": {"角度": _Param("angle_z"), "速さ": _Param("interval")},
     # ローテーションは 90 度単位の回し方を数で持つ
@@ -957,6 +985,29 @@ _FILTERS: dict[str, str] = {
 
 #: 絵を切るだけで、それ自体は絵を変えないフィルタ 後ろの 個別オブジェクト の効果へ分け方を渡す
 _SPLIT = "オブジェクト分割"
+
+#: AviUtl2 本体のフィルタのうち、写す先を新しく作った物（#594 :mod:`sashimono.effects.retouch`）
+#: 値を組み直す 簡易変形・メッシュ変形・スクリプト制御・拡張色設定 は
+#: :mod:`sashimono.compat.aviutl.retouch` が読む
+_FILTERS |= {
+    "ライト": "light",
+    "ノイズ除去": "noise_reduction",
+    "インターレース解除": "deinterlace",
+    "オフスクリーン描画": "offscreen",
+}
+_PARAMS |= {
+    "ライト": {
+        "強さ": _Param("strength"),
+        "拡散": _Param("spread"),
+        "比率": _Param("ratio"),
+        "逆光": _Param("backlight"),
+    },
+    "ノイズ除去": {
+        "強さ": _Param("strength"),
+        "範囲": _Param("range"),
+        "しきい値": _Param("threshold"),
+    },
+}
 
 
 #: 絵や音をそのまま素材として持つ中身 素材一覧へ載せる側（media_paths）と、
@@ -1407,6 +1458,11 @@ def _map_object(obj: ExoObject, rate: FrameRate, log: CompatibilityReport) -> Ma
                 heard_effects.extend(_playback_sound(entry, points, log))
             continue
 
+        if entry.name == EXTENDED_COLOUR:
+            # 中身の色を塗り替える 中身のすぐ後ろでなければ AviUtl2 でも何も変わらなかった（#594）
+            source = extended_colour(entry, source, at_head=at_head, log=log)
+            at_head = False
+            continue
         effect = _filter(entry, points, log)
         head, at_head = at_head, False
         if effect is not None and source is not None and head:
@@ -3154,6 +3210,7 @@ def _waveform(
 
 #: 色として読むパラメータ ``ffffff`` の形で入っている **AviUtl の効果名で引く**
 _COLOR_PARAMS: dict[str, dict[str, str]] = {
+    "ライト": {"色": "color"},
     "平行光源(カメラ制御)": {"色": "color"},
     "並行光源(カメラ制御)": {"色": "color"},
     "スポット光源(カメラ制御)": {"色": "color"},
@@ -3216,6 +3273,10 @@ _GLOW_SHAPE_NAMES = {
 
 #: 選択肢として読むパラメータ ``元の名前 -> (こちらの名前, 表示名の対応)``
 _SELECT_PARAMS: dict[str, dict[str, tuple[str, dict[str, str]]]] = {
+    # 名前は AviUtl2 v2.1.6a の本体（aviutl2.exe）の文字列 3 つとも描かせて確かめた（#594）
+    "インターレース解除": {
+        "解除方法": ("field", {"奇数": "odd", "偶数": "even", "二重化": "double"})
+    },
     # 形状 の名前は AviUtl2 に描かせて、円と違う形になった物だけ（八角形 は円のまま描かれた）
     "レンズブラー": {
         "形状": (
@@ -3566,6 +3627,8 @@ _LEGACY_PARAMS: dict[str, dict[str, _Param]] = {
     "レンズブラー": {"範囲": _Param("radius"), "サイズ固定": _Param("fixed_size")},
     "カラーキー": {"色差範囲": _Param("tolerance"), "境界補正": _Param("feather")},
     "極座標変換": {"中心幅": _Param("core"), "渦巻": _Param("twist")},
+    # #594 より前の写し方 輝度を 0〜4096 から百分率へ直さない
+    "ルミナンスキー": {"基準輝度": _Param("threshold"), "輝度範囲": _Param("smoothness")},
     # 前は残像へ写し、間隔 と 分解能 は写していなかった
     "モーションブラー": {},
 }
@@ -3598,6 +3661,10 @@ def _filter(
 
     if entry.name in _ZOOM_FILTERS:
         return _zoom_filter(entry, points, log)
+    if entry.name in DEFORM_FILTERS:
+        return deform_effect(entry, points, log)
+    if entry.name == SCRIPT_CONTROL:
+        return script_control_effect(entry)
 
     kind = _FILTERS.get(entry.name)
     if kind is None:
@@ -3732,6 +3799,83 @@ def _border_blur(entry: ExoEntry, params: dict[str, ParamValue]) -> bool:
 #: 同じ写し先（``color_correct``）へ直したので分けておく理由が無くなった（#188）
 _SCRIPT_PARAMS: dict[str, dict[str, _Param]] = {}
 
+#: ``obj.effect`` で渡さなかった項目の AviUtl2 の既定（設定のダイアログの書き方の文字）
+#:
+#: ``obj.effect`` は渡さなかった項目をそのフィルタの初期値で掛ける エイリアスは全部の項目を
+#: 書くので読み込みでは要らないが、スクリプトは渡した項目しか書かない 埋めないと、こちらの
+#: 効果の既定で掛かる（``反転`` の 上下反転 だけを渡すと、こちらの既定の 左右 真 で左右にも
+#: 裏返っていた） 値は AviUtl2 v2.1.6a に全部のフィルタを 1 つずつ置かせて保存させた .aup2
+#: （``tools/aup2_probes.py`` の ``saved.aup2``）が書いた初期値 載せるのは、こちらの効果の
+#: 既定と読み方が違う項目だけ（その項目を足すか除くかで写した効果が変わる物）
+#: 書くのは AviUtl2 の書き方の値 前の写し方で写すときは :data:`_LEGACY_DEFAULTS` で差し替える
+_SCRIPT_DEFAULTS: dict[str, dict[str, str]] = {
+    "ぼかし": {"範囲": "5"},
+    "エッジ抽出": {"強さ": "100.0"},
+    "カラーキー": {"色差範囲": "400", "基準色": ""},
+    "グラデーション": {"角度": "0.00", "終了色": ""},
+    "グロー": {"強さ": "40.00", "しきい値": "80.0"},
+    "シャープ": {"強さ": "50.0"},
+    "ドロップシャドウ": {"X": "-40", "Y": "24", "濃さ": "40.0", "拡散": "10"},
+    "ノイズ": {"強さ": "100.0"},
+    "マスク": {"サイズ": "100"},
+    "モザイク": {"サイズ": "12"},
+    "ラスター": {"高さ": "100"},
+    "ランダム配置": {"数": "50", "範囲": "800.0"},
+    "ルミナンスキー": {"基準輝度": "2048", "輝度範囲": "512"},
+    "レンズブラー": {"範囲": "5"},
+    "万華鏡": {"繰り返し回数": "2"},
+    "凸エッジ": {"幅": "4", "高さ": "1.00", "角度": "45.00"},
+    "単色化": {"輝度を保持する": "1"},
+    "反復移動": {"速さ": "20.0", "距離": "100.0"},
+    "反転": {"左右反転": "0"},
+    "境界ぼかし": {"範囲": "5"},
+    "弾む": {"速さ": "20.0", "高さ": "150.0"},
+    "扇クリッピング": {"範囲角": "90.00", "ぼかし": "1"},
+    "拡散光": {"強さ": "50.0", "拡散": "12"},
+    "振り子": {"速さ": "2.0"},
+    "振動": {"周期": "1"},
+    "斜めクリッピング": {"ぼかし": "1"},
+    "方向ブラー": {"範囲": "20", "角度": "50.00"},
+    "枠線": {"サイズ": "10"},
+    "波紋": {"幅": "30.0", "高さ": "15.0", "速度": "150.0"},
+    "点滅": {"点滅割合": "50.0"},
+    "特定色域変換": {"色相範囲": "16", "彩度範囲": "96", "変換前の色": ""},
+    "画像ループ": {"横回数": "1", "縦回数": "1"},
+    "発光": {"拡散": "250", "しきい値": "80.0"},
+    "砕け散る": {"再生速度": "1.00"},
+    "粒子化": {"角度": "0.0", "粒子速度": "1.00", "ゆらぎ": "100"},
+    "縁取り": {"サイズ": "5", "ぼかし": "5"},
+    "色ずれ": {"ずれ幅": "5.0", "角度": "90.00"},
+    "震える": {"振幅": "5.0"},
+    "音量フェード": {"イン": "0.50", "アウト": "0.50"},
+}
+
+#: 前の写し方（:data:`_LEGACY_PARAMS`）で写すときに :data:`_SCRIPT_DEFAULTS` を差し替える値
+#: ``None`` は埋めない 前の写し方はその単位で書く 砕け散る と 粒子化 の速さは倍率（1.00 で等速）
+#: だが、前の写し方は値をそのまま % の欄へ入れるので 100 と書く 1.00 のままだと、渡さなかった
+#: だけで 1% の速さになり、破片も粒子もほとんど動かない カラーキー と ルミナンスキー の範囲と
+#: 輝度は 0〜4096 で、前の写し方の百分率では書けない（色差範囲 400 を % へ入れると上限に張り付き、
+#: 絵が全部抜ける）
+#: 単色化 の 輝度を保持する は、前からある台本では前の省略値（切）のまま 入れると保存済みの作品が
+#: 台本を変えずに淡い色へ変わる 本体の台本は AviUtl2 の省略値で写す（#593 の決め
+#: :data:`_SCRIPT_FILTER_DEFAULTS`） 作品の欄の Lua は AviUtl2 の写し方なので入る
+_LEGACY_DEFAULTS: dict[str, dict[str, str | None]] = {
+    "単色化": {"輝度を保持する": None},
+    "砕け散る": {"再生速度": "100"},
+    "粒子化": {"粒子速度": "100"},
+    "カラーキー": {"色差範囲": None, "基準色": None},
+    "ルミナンスキー": {"基準輝度": None, "輝度範囲": None},
+}
+
+
+def _script_defaults(name: str, *, aviutl_manner: bool) -> dict[str, str]:
+    """``obj.effect`` で渡さなかった項目を埋める値 写し方の単位で返す"""
+    defaults: dict[str, str | None] = dict(_SCRIPT_DEFAULTS.get(name, {}))
+    if not aviutl_manner:
+        defaults |= _LEGACY_DEFAULTS.get(name, {})
+    return {key: text for key, text in defaults.items() if text is not None}
+
+
 #: ``obj.effect`` で色を渡すときの項目名 ダイアログの名前（``色``）ではなくこれで渡す
 _SCRIPT_COLOR = "color"
 
@@ -3769,6 +3913,7 @@ def script_filter_effects(
     *,
     report: CompatibilityReport | None = None,
     aviutl_manner: bool = False,
+    builtin: bool = False,
 ) -> tuple[Effect, ...]:
     """``obj.effect(名前, 項目, 値, …)`` をエフェクトにする 写せなければ空
 
@@ -3780,7 +3925,11 @@ def script_filter_effects(
     （:func:`_clip_recentre`） 返さないと、先に効果を積んでから切るスクリプトで、
     残りを真ん中へ戻す動きだけが落ちる
 
-    ``aviutl_manner`` は AviUtl2 本体の台本が頼んだか 本体の台本だけ AviUtl2 と同じ効き方と、
+    ``aviutl_manner`` は作品の欄の Lua が頼んだか 欄の Lua だけ読み込みと同じ AviUtl2 の
+    効き方（:data:`_AVIUTL_MANNER`）と単位で写す 配布のスクリプトは前の写し方のまま
+    （:data:`_LEGACY_PARAMS` 変えると 0.2.9 までに保存した作品の見た目が変わる 欄の Lua は
+    まだ保存された作品が無い）
+    ``builtin`` は AviUtl2 本体の台本が頼んだか 本体の台本だけ AviUtl2 と同じ効き方と、
     渡さなかった項目の AviUtl2 の省略値（:data:`_SCRIPT_FILTER_DEFAULTS`）で写す 前からある
     台本は前の写し方のまま（変えると保存済みの作品の見た目が変わる）
     """
@@ -3790,32 +3939,48 @@ def script_filter_effects(
     colours = _COLOR_PARAMS.get(name, {})
     params: dict[str, str] = {}
     for key, value in values.items():
-        if key == _SCRIPT_COLOR and colours:
+        if (key == _SCRIPT_COLOR and colours) or (key in colours and not isinstance(value, str)):
+            # 色の欄の名前（``縁色``）でも数（0xRRGGBB）で渡せる AviUtl2 の スクリプト制御 で
+            # ``obj.effect("縁取り","縁色",0xff0000)`` が赤い縁になった（#594） 数を 16 進の
+            # 文字にしないと、10 進の数字を色として読んで別の色になる
+            field = key if key != _SCRIPT_COLOR else next(iter(colours))
             if isinstance(value, int | float):
                 if not math.isfinite(value):
                     # int() が例外を出してフレームの描画ごと止まる 色の欄は既定のまま
                     log.note_missing(f"{name}の color（数ではない）")
                     continue
-                params[next(iter(colours))] = f"{int(value) & 0xFFFFFF:06x}"
+                params[field] = f"{int(value) & 0xFFFFFF:06x}"
             else:
-                params[next(iter(colours))] = str(value)
+                params[field] = str(value)
             continue
         params[key] = _number_text(value)
-    if aviutl_manner:
+    if builtin:
+        # 本体の台本の省略値を先に入れる 後の埋める値（前の写し方の省略値）で塞がれないように
         for key, value in _SCRIPT_FILTER_DEFAULTS.get(name, {}).items():
             params.setdefault(key, value)
+    # 写す先がもう決まっている項目は埋めない 別名（発光の 範囲 と 拡散 はどちらも spread）を
+    # 渡したのに既定の 拡散 を足すと、後から読んだ既定が渡した値を上書きする
+    # 埋めるのは欄の Lua と本体の台本だけ 配布のスクリプトは前の版と同じく埋めず、効果の側の
+    # 既定のまま（埋めると、保存済みの作品の obj.effect("ぼかし") の範囲が 8 から 5 に、
+    # モザイクの大きさが 16 から 12 に変わる PR #649 の 43 回目のレビュー）
+    given = {field for key in params for field in _script_targets(name, key)}
+    if aviutl_manner or builtin:
+        for key, text in _script_defaults(name, aviutl_manner=aviutl_manner).items():
+            if key not in params and not (_script_targets(name, key) & given):
+                params[key] = text
     if name == "クリッピング":
         # 読み込みの _clip_recentre は 4 辺が揃っている前提（エイリアスは全部書く）
         # スクリプトは渡した辺しか書かないので、渡さなかった辺は切らない
         for side in ("上", "下", "左", "右"):
             params.setdefault(side, "0")
     entry = ExoEntry(name=name, params=params)
-    # スクリプトの道には読み込み元が届かない 保存済みの作品の見た目を変えないよう前の写し方にする
-    effect = _filter(entry, (), log, names=_SCRIPT_PARAMS.get(name), aviutl_manner=False)
+    # 配布のスクリプトの道には読み込み元が届かない 保存済みの作品の見た目を変えないよう
+    # 前の写し方にする
+    effect = _filter(entry, (), log, names=_SCRIPT_PARAMS.get(name), aviutl_manner=aviutl_manner)
     if effect is None:
         return ()
     manner = _BUILTIN_SCRIPT_MANNERS.get(name)
-    if aviutl_manner and manner is not None:
+    if builtin and manner is not None:
         # 本体の台本だけ AviUtl2 と同じ効き方にする ほかの効果の効き方（#600 #604）は本体の台本でも
         # 前の写し方のまま（本体の台本の測り #593 は単色化だけを合わせた）
         effect = replace(effect, params={**effect.params, MANNER: manner})
@@ -3824,6 +3989,20 @@ def script_filter_effects(
         if recentred is not None:
             return (effect, recentred)
     return (effect,)
+
+
+def _script_targets(name: str, key: str) -> frozenset[str]:
+    """フィルタ ``name`` の項目 ``key`` を写す先のエフェクトの項目名 写さない項目は空"""
+    target = _PARAMS.get(name, {}).get(key)
+    if target is not None:
+        return frozenset(field for field in (target.name, target.also) if field is not None)
+    colour = _COLOR_PARAMS.get(name, {}).get(key)
+    if colour is not None:
+        return frozenset({colour})
+    choice = _SELECT_PARAMS.get(name, {}).get(key)
+    if choice is not None:
+        return frozenset({choice[0]})
+    return frozenset()
 
 
 #: 本体の台本の ``obj.effect`` で選ぶ AviUtl2 と同じ効き方 効果の名前 → 効き方

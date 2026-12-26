@@ -613,8 +613,10 @@ def probes_fourth(folder: Path) -> tuple[Probe, ...]:
     return tuple(found)
 
 
-#: 5 回目（#460）で時間を追って測る見本の名前の頭 1 フレームずつ外形の真ん中と面積を読む
-TRACKED_PROBES = ("f5mv", "f5an")
+#: 時間を追って測る見本の名前の頭 1 フレームずつ外形の真ん中と面積を読む
+#: 5 回目（#460）の動きと登場、6 回目（#594）の 簡易変形 の 時間経過（f6sd10〜14 60 フレーム）
+#: 6 回目は番号まで書く ``f6sd1`` で切ると 1 枚で足りる f6sd15 f6sd16 まで 60 倍の枚数を描く
+TRACKED_PROBES = ("f5mv", "f5an", *(f"f6sd1{digit}_" for digit in range(5)))
 #: 5 回目の時間で変わる見本の長さ
 FIFTH_LENGTH = 60
 
@@ -986,6 +988,331 @@ def probes_fifth(folder: Path) -> tuple[Probe, ...]:
     return tuple(found)
 
 
+#: 6 回目（#594）の既定の並び AviUtl2 v2.1.6a に名前だけ書いて保存させた全部入りの .aup2 から写した
+SIXTH_DEFAULTS: dict[str, list[str]] = {
+    "拡張色設定": filter_block("拡張色設定", R="255", G="255", B="255", Group="1"),
+    "ライト": filter_block("ライト", 強さ="100.0", 拡散="25", 比率="0.0", 逆光="0", 色="ffffff"),
+    "簡易変形": filter_block("簡易変形", 時間経過="0.0", 分割数="30", 座標=""),
+    "メッシュ変形": filter_block(
+        "メッシュ変形", 変形率="100.0", 横格子点="5", 縦格子点="5", 分割数="50", 座標=""
+    ),
+    "ノイズ除去": filter_block("ノイズ除去", 強さ="100.0", 範囲="2", しきい値="20"),
+    "インターレース解除": filter_block("インターレース解除", 解除方法="奇数"),
+    "オフスクリーン描画": filter_block("オフスクリーン描画"),
+    "スクリプト制御": filter_block("スクリプト制御", スクリプト=""),
+    "クリッピング": filter_block(
+        "クリッピング", 上="0", 下="0", 左="0", 右="0", 中心の位置を変更="0"
+    ),
+    "縁取り": filter_block("縁取り", サイズ="5", ぼかし="5", 縁色="ffffff", パターン画像=""),
+    "反転": filter_block(
+        "反転", 上下反転="0", 左右反転="0", 輝度反転="0", 色相反転="0", 透明度反転="0"
+    ),
+    "ルミナンスキー": filter_block(
+        "ルミナンスキー", 基準輝度="2048", 輝度範囲="512", モード="暗い部分を透過"
+    ),
+}
+
+
+def _points(*values: float) -> str:
+    """座標の欄の書き方 AviUtl2 が書く数の並び（``,`` 区切り）"""
+    return ",".join(f"{value:g}" for value in values)
+
+
+def _grid(columns: int, rows: int, half: float = 150.0) -> list[list[float]]:
+    """格子の点の既定の位置 左上から行ごと（AviUtl2 の Y は下が正）"""
+    return [
+        [-half + 2 * half * column / (columns - 1), -half + 2 * half * row / (rows - 1)]
+        for row in range(rows)
+        for column in range(columns)
+    ]
+
+
+def probes_sixth(folder: Path) -> tuple[Probe, ...]:
+    """6 回目（#594） 写す先の無かった 8 つのフィルタ
+
+    拡張色設定 ライト ノイズ除去 インターレース解除 は絵の色を、簡易変形 メッシュ変形 は升目の絵の
+    曲がり方を、オフスクリーン描画 は後ろのフィルタが置いた後の絵に掛かるかを、スクリプト制御 は
+    1 行の Lua が ``obj`` をどう動かすかを読む 座標の欄の書き方は数の並びと ``{}`` の両方を置き、
+    AviUtl2 が変形して描いた方を書き方として読む
+    """
+    d = SIXTH_DEFAULTS
+    patches = image((folder / "patches.png").resolve())
+    greys = image((folder / "greys.png").resolve())
+    checker = image((folder / "checker.png").resolve())
+    noisy = image((folder / "noisy.png").resolve())
+    steps = image((folder / "steps.png").resolve())
+    impulse = image((folder / "impulse.png").resolve())
+    fields = image((folder / "fields.png").resolve())
+    luma = image((folder / "luma.png").resolve())
+    primaries = image((folder / "primaries.png").resolve())
+    grey = square(300, "808080")
+    white = square(200)
+    found: list[Probe] = []
+
+    def add(
+        name: str, subject: list[str], *blocks: list[str], placed: list[str] | None = None
+    ) -> None:
+        found.append(Probe(name, single(subject, *blocks, placed or draw())))
+
+    ex = d["拡張色設定"]
+    add("f6ex01_default", patches, ex)
+    add("f6ex02_red", patches, _with(ex, G="0", B="0"))
+    add("f6ex03_half", patches, _with(ex, R="128", G="128", B="128"))
+    add("f6ex04_mixed", patches, _with(ex, R="200", G="100", B="50"))
+    add("f6ex05_square_mixed", white, _with(ex, R="200", G="100", B="50"))
+    add("f6ex06_black", patches, _with(ex, R="0", G="0", B="0"))
+    add("f6ex07_greys_red", greys, _with(ex, G="0", B="0"))
+    add("f6ex08_greys_mixed", greys, _with(ex, R="200", G="100", B="50"))
+
+    lt = d["ライト"]
+    add("f6lt01_default", grey, lt)
+    add("f6lt02_patches", patches, lt)
+    add("f6lt03_back", grey, _with(lt, 逆光="1"))
+    add("f6lt04_ratio50", grey, _with(lt, 比率="50.0"))
+    add("f6lt05_ratio100", grey, _with(lt, 比率="100.0"))
+    add("f6lt06_ratio_neg50", grey, _with(lt, 比率="-50.0"))
+    add("f6lt07_spread100", grey, _with(lt, 拡散="100"))
+    add("f6lt08_spread0", grey, _with(lt, 拡散="0"))
+    add("f6lt09_strength50", grey, _with(lt, 強さ="50.0"))
+    add("f6lt10_strength200", grey, _with(lt, 強さ="200.0"))
+    add("f6lt11_red", grey, _with(lt, 色="ff0000"))
+    add("f6lt12_back_spread100", grey, _with(lt, 逆光="1", 拡散="100"))
+    add("f6lt13_patches_back", patches, _with(lt, 逆光="1"))
+
+    dn = d["ノイズ除去"]
+    add("f6dn01_default", noisy, dn)
+    add("f6dn02_range5", noisy, _with(dn, 範囲="5"))
+    add("f6dn03_threshold50", noisy, _with(dn, しきい値="50"))
+    add("f6dn04_threshold5", noisy, _with(dn, しきい値="5"))
+    add("f6dn05_strength50", noisy, _with(dn, 強さ="50.0"))
+    add("f6dn06_steps", steps, dn)
+    add("f6dn07_steps_threshold50", steps, _with(dn, しきい値="50"))
+    add("f6dn08_impulse", impulse, dn)
+    add("f6dn09_impulse_range5", impulse, _with(dn, 範囲="5"))
+
+    il = d["インターレース解除"]
+    for index, manner in enumerate(("奇数", "偶数", "二重化"), start=1):
+        add(f"f6il{index:02d}_{index}", fields, _with(il, 解除方法=manner))
+    add("f6il04_odd_shift", fields, il, placed=draw(y=1.0))
+
+    sd = d["簡易変形"]
+    moved = _points(-200, -200, 150, -150, 150, 150, -150, 150)
+    trapezoid = _points(-60, -150, 60, -150, 150, 150, -150, 150)
+    identity = _points(-150, -150, 150, -150, 150, 150, -150, 150)
+    add("f6sd01_default", checker, sd)
+    add("f6sd02_comma", checker, _with(sd, 座標=moved))
+    add("f6sd03_brace", checker, _with(sd, 座標="{" + moved + "}"))
+    add("f6sd04_trapezoid", checker, _with(sd, 座標=trapezoid))
+    add("f6sd05_trapezoid_div1", checker, _with(sd, 座標=trapezoid, 分割数="1"))
+    add("f6sd06_two_t50", checker, _with(sd, 座標=identity + "," + trapezoid, 時間経過="50.0"))
+    add("f6sd07_two_t100", checker, _with(sd, 座標=identity + "," + trapezoid, 時間経過="100.0"))
+    add("f6sd08_patches", patches, _with(sd, 座標=_points(-150, -50, 150, -80, 150, 50, -150, 80)))
+    # 座標を 16 個並べると 2 組の四隅になる 時間経過 の効き方は 1 コマの絵では読めなかったので、
+    # 60 フレームの見本でコマごとに外形を追う（2 回目）
+    for name, progress in (("f6sd10_two_t0", "0.0"), ("f6sd11_two_t50", "50.0")):
+        found.append(
+            Probe(
+                name,
+                single(
+                    checker, _with(sd, 座標=identity + "," + trapezoid, 時間経過=progress), draw()
+                ),
+                FIFTH_LENGTH,
+            )
+        )
+    # 動かない 時間経過 では 2 組目へ寄らず、0 から 100 へ動かすと値のとおりに寄った 始まりの値から
+    # 数えるのか、値そのものかを 50 から 100 と 100 から 0 で分ける（3 回目）
+    for name, track in (
+        ("f6sd12_two_track", "0.0,100.0,直線移動,0"),
+        ("f6sd13_two_track_half", "50.0,100.0,直線移動,0"),
+        ("f6sd14_two_track_back", "100.0,0.0,直線移動,0"),
+    ):
+        found.append(
+            Probe(
+                name,
+                single(checker, _with(sd, 座標=identity + "," + trapezoid, 時間経過=track), draw()),
+                FIFTH_LENGTH,
+            )
+        )
+    # 拡張色設定 は画像に効かず、図形の色だけを変えた（1 回目） 文字・色の付いた図形・ぼかしの
+    # 前後で効くかを見る
+    blur = filter_block("ぼかし", 範囲="20", 縦横比="0.00", 光の強さ="0.0", サイズ固定="0")
+    add("f6ex10_text", text("H"), _with(ex, R="200", G="100", B="50"))
+    add("f6ex11_red_square", square(200, "ff0000"), _with(ex, R="0", G="0", B="255"))
+    add("f6ex12_after_blur", white, blur, _with(ex, R="200", G="100", B="50"))
+    add("f6ex13_before_blur", white, _with(ex, R="200", G="100", B="50"), blur)
+    circle = [*square(200)[:1], "図形の種類=円", *square(200)[2:]]
+    add("f6ex14_circle", circle, _with(ex, R="0", G="255", B="0"))
+    add(
+        "f6ex15_after_clip",
+        white,
+        _with(d["クリッピング"], 上="20"),
+        _with(ex, R="200", G="100", B="50"),
+    )
+
+    ms = d["メッシュ変形"]
+    three = _grid(3, 3)
+    three[4] = [60.0, -50.0]
+    corner = _grid(3, 3)
+    corner[2] = [220.0, -220.0]
+    five = _grid(5, 5)
+    five[8] = [125.0, -125.0]
+    wide = _grid(3, 2)
+    wide[1] = [0.0, -220.0]
+
+    def mesh(points: list[list[float]], columns: int, rows: int, **changes: str) -> list[str]:
+        flat = [value for point in points for value in point]
+        return _with(ms, 横格子点=str(columns), 縦格子点=str(rows), 座標=_points(*flat), **changes)
+
+    add("f6ms01_default", checker, ms)
+    add("f6ms02_3x3", checker, mesh(three, 3, 3))
+    add("f6ms03_3x3_rate50", checker, mesh(three, 3, 3, 変形率="50.0"))
+    add("f6ms04_3x3_div1", checker, mesh(three, 3, 3, 分割数="1"))
+    add("f6ms05_5x5", checker, mesh(five, 5, 5))
+    add("f6ms06_3x3_corner", checker, mesh(corner, 3, 3))
+    add("f6ms07_3x2", checker, mesh(wide, 3, 2))
+    # 分割数 が格子の升ごとか全体かと、割った小升の三角の向きを読む（3 回目）
+    add("f6ms08_3x3_div2", checker, mesh(three, 3, 3, 分割数="2"))
+    add("f6ms09_3x3_div4", checker, mesh(three, 3, 3, 分割数="4"))
+    add("f6sd15_trapezoid_div2", checker, _with(sd, 座標=trapezoid, 分割数="2"))
+    add("f6sd16_trapezoid_div4", checker, _with(sd, 座標=trapezoid, 分割数="4"))
+
+    # 奇数の大きさの絵の置き方（3 回目） 1 画素の升目は、半画素ずれて置かれると灰に混ざる
+    # 位置の端数で、どの画素の格子へ寄せるかを読む
+    fine_odd = image((folder / "fine101.png").resolve())
+    fine_even = image((folder / "fine100.png").resolve())
+    add("f6pl01_odd", fine_odd)
+    add("f6pl02_even", fine_even)
+    add("f6pl03_odd_quarter", fine_odd, placed=draw(x=0.25, y=0.25))
+    add("f6pl04_odd_half", fine_odd, placed=draw(x=0.5, y=0.5))
+    add("f6pl05_even_half", fine_even, placed=draw(x=0.5, y=0.5))
+    add("f6pl06_odd_minus_half", fine_odd, placed=draw(x=-0.5, y=-0.5))
+
+    of = d["オフスクリーン描画"]
+    clip = _with(d["クリッピング"], 上="60")
+    edge = _with(d["縁取り"], サイズ="20", ぼかし="0", 縁色="ff0000")
+    turned = _with(draw(), Z軸回転="45.00")
+    shrunk = draw(x=300.0, zoom=50.0)
+    faint = _with(draw(x=200.0), 透明度="50.00")
+    add("f6of01_clip_base", white, clip, placed=turned)
+    add("f6of02_clip_off", white, of, clip, placed=turned)
+    add("f6of03_clip_then_off", white, clip, of, placed=turned)
+    add("f6of04_edge_base", white, edge, placed=shrunk)
+    add("f6of05_edge_off", white, of, edge, placed=shrunk)
+    add("f6of06_alpha_off", white, of, placed=faint)
+    add("f6of07_side_off", white, of, _with(d["クリッピング"], 左="1000"), placed=draw(x=300.0))
+    add("f6of08_side_base", white, _with(d["クリッピング"], 左="1000"), placed=draw(x=300.0))
+
+    sc = d["スクリプト制御"]
+    for name, script in (
+        ("f6sc01_ox", "obj.ox=200"),
+        ("f6sc02_zoom_rot", "obj.zoom=0.5 obj.rz=30"),
+        ("f6sc03_alpha", "obj.alpha=0.5"),
+        ("f6sc04_effect", 'obj.effect("縁取り","サイズ",20,"縁色",0xff0000)'),
+        ("f6sc05_draw", "obj.draw(-300,0) obj.draw(300,0)"),
+        ("f6sc06_lines", "obj.ox=100\\nobj.oy=-100"),
+        ("f6sc07_track", "obj.ox=obj.x+obj.w"),
+        # 渡さなかった項目の既定（PR #649 の 6 回目の後） 上下だけを渡した 反転 と、何も渡さない
+        # ぼかし 上下だけなら左右は裏返らず、ぼかしは 範囲 5 で掛かるかを読む
+        ("f6sc08_flip_v", 'obj.effect("反転","上下反転",1)'),
+        ("f6sc09_blur_default", 'obj.effect("ぼかし")'),
+    ):
+        add(name, patches if name == "f6sc08_flip_v" else white, _with(sc, スクリプト=script))
+    # 透明度反転 を オフスクリーン描画 の後ろで掛けると、絵の外（画面の残り）も入れ替わるか
+    alpha = _with(sc, スクリプト='obj.effect("反転","透明度反転",1)')
+    add("f6sc10_off_alpha", white, of, alpha)
+    add("f6sc11_alpha", white, alpha)
+    add("f6iv01_alpha", white, _with(d["反転"], 透明度反転="1"))
+    add("f6iv02_off_alpha", white, of, _with(d["反転"], 透明度反転="1"))
+    # クリッピング の後ろの 透明度反転（PR #649 の 7 回目の後） 切った所が透明のままか、
+    # 白く不透明になるか（オフスクリーン描画の後ろの画面の残りと同じか）を読む
+    cut = _with(clip, 上="0", 左="60")
+    add("f6ci01_crop_alpha", white, cut, _with(d["反転"], 透明度反転="1"))
+    add("f6ci02_crop_lua_alpha", white, cut, alpha)
+    add(
+        "f6ci03_lua_crop_alpha",
+        white,
+        _with(
+            sc, スクリプト='obj.effect("クリッピング","左",60) obj.effect("反転","透明度反転",1)'
+        ),
+    )
+    # ルミナンスキー の 基準輝度 と 輝度範囲 の単位 白・中間の灰・暗い灰の升で抜け方を読む
+    # 黒の地へ書き出すので、黒の升は抜けても残っても同じに見える 暗い升は 40 にした
+    lk = d["ルミナンスキー"]
+    add("f6lk01_default", luma, lk)
+    add("f6lk02_lua_default", luma, _with(sc, スクリプト='obj.effect("ルミナンスキー")'))
+    add("f6lk03_bright_out", luma, _with(lk, モード="明るい部分を透過"))
+    add("f6lk04_low", luma, _with(lk, 基準輝度="1024"))
+    add("f6lk05_wide", luma, _with(lk, 輝度範囲="2048"))
+    # 色の重み 赤・緑・青の升 抜ける幅を広げ、残る量が輝度にまっすぐ比べられる所で読む
+    # 範囲 2048 なら 輝度 / 2048、基準と範囲が 4096 なら 輝度 / 4096 だけ残る
+    add("f6lk06_rgb_wide", primaries, _with(lk, 輝度範囲="2048"))
+    add("f6lk07_rgb_full", primaries, _with(lk, 基準輝度="4096", 輝度範囲="4096"))
+    return tuple(found)
+
+
+def checker_png(size: int = 300, cell: int = 30) -> bytes:
+    """白と灰の升目 変形の曲がり方を升の線で読む 外の黒と見分けるため黒は使わない"""
+    ys, xs = np.mgrid[0:size, 0:size]
+    light = ((xs // cell) + (ys // cell)) % 2 == 0
+    pixels = np.where(light[..., None], 255, 100).astype(np.uint8).repeat(3, axis=2)
+    return _png(size, size, b"".join(b"\x00" + pixels[y].tobytes() for y in range(size)))
+
+
+#: ノイズ除去の見本の帯の揺れ幅（左から） 0 は揺れの無い帯で、変わらないことを見る
+NOISE_SPREADS = (0, 4, 8, 16, 32, 64)
+
+
+def noisy_png(width: int = 600, height: int = 200) -> bytes:
+    """灰 128 に帯ごとの揺れ幅の一様な乱数を足した絵 揺れは種を決めて毎回同じにする"""
+    generator = np.random.default_rng(594)
+    band = width // len(NOISE_SPREADS)
+    pixels = np.full((height, width), 128.0)
+    for index, spread in enumerate(NOISE_SPREADS):
+        part = generator.uniform(-spread, spread, (height, band))
+        pixels[:, index * band : (index + 1) * band] += part
+    grey = np.clip(np.round(pixels), 0, 255).astype(np.uint8)[..., None].repeat(3, axis=2)
+    return _png(width, height, b"".join(b"\x00" + grey[y].tobytes() for y in range(height)))
+
+
+#: 段の明るさ 隣との差が 5 から 30 まで 5 ずつ増える しきい値と比べる差の測り方を読む
+STEP_LEVELS = (100, 105, 115, 130, 150, 175, 205)
+
+
+def steps_png(width: int = 70, height: int = 100) -> bytes:
+    row = b"".join(bytes((level, level, level)) * width for level in STEP_LEVELS)
+    return _png(width * len(STEP_LEVELS), height, (b"\x00" + row) * height)
+
+
+def impulse_png(size: int = 101, base: int = 128, peak: int = 146) -> bytes:
+    """灰の真ん中の 1 画素だけ少し明るい絵 しきい値より小さい差なので、ならす重みの形が出る"""
+    pixels = np.full((size, size, 3), base, np.uint8)
+    pixels[size // 2, size // 2] = peak
+    return _png(size, size, b"".join(b"\x00" + pixels[y].tobytes() for y in range(size)))
+
+
+def fine_png(size: int) -> bytes:
+    """1 画素ごとに白と灰が入れ替わる升目 置いた位置が画素の格子からずれると、混ざって平らになる"""
+    ys, xs = np.mgrid[0:size, 0:size]
+    pixels = np.where(((xs + ys) % 2 == 0)[..., None], 255, 100).astype(np.uint8).repeat(3, axis=2)
+    return _png(size, size, b"".join(b"\x00" + pixels[y].tobytes() for y in range(size)))
+
+
+def fields_png(width: int = 300, height: int = 200) -> bytes:
+    """偶数の行は赤（明るさが下へ増える）、奇数の行は青（緑が下へ増える）
+
+    どちらの行を残し、抜いた行を何で埋めたか（上下の平均か写しか）を色で読む
+    """
+    pixels = np.zeros((height, width, 3), np.uint8)
+    ramp = (np.arange(height) * 255 // (height - 1)).astype(np.uint8)
+    for y in range(height):
+        if y % 2 == 0:
+            pixels[y, :, 0] = ramp[y]
+        else:
+            pixels[y, :, 1] = ramp[y]
+            pixels[y, :, 2] = 255
+    return _png(width, height, b"".join(b"\x00" + pixels[y].tobytes() for y in range(height)))
+
+
 #: カラーキーの升の基準色 3 色とも上下に 100 ほど余りがあり、升をどちらへずらしても飽和しない
 KEY_BASE = (140, 100, 120)
 #: カラーキーの升 1 つの大きさ（画素）
@@ -1168,10 +1495,16 @@ PATCH_COLOURS = ((128, 128, 128), (200, 100, 50), (50, 150, 220))
 PATCH = 100
 
 
-def patches_png() -> bytes:
+#: ルミナンスキー の見本の升（白・中間の灰・暗い灰） 升の場所は :data:`PATCH_COLOURS` と同じ
+LUMA_COLOURS = ((255, 255, 255), (128, 128, 128), (40, 40, 40))
+#: ルミナンスキー の色の重みを読む升（赤・緑・青）
+PRIMARY_COLOURS = ((255, 0, 0), (0, 255, 0), (0, 0, 255))
+
+
+def patches_png(colours: tuple[tuple[int, int, int], ...] = PATCH_COLOURS) -> bytes:
     rows = []
     for _ in range(PATCH):
-        row = b"".join(bytes(colour) * PATCH for colour in PATCH_COLOURS)
+        row = b"".join(bytes(colour) * PATCH for colour in colours)
         rows.append(b"\x00" + row)
     return _png(PATCH * len(PATCH_COLOURS), PATCH, b"".join(rows))
 
@@ -1275,27 +1608,42 @@ def command_build(
     third: bool = False,
     fourth: bool = False,
     fifth: bool = False,
+    sixth: bool = False,
     key_polar_blur: bool = False,
     crashing: bool = False,
 ) -> int:
-    if sum((third, fourth, fifth, key_polar_blur)) > 1:
+    if sum((third, fourth, fifth, sixth, key_polar_blur)) > 1:
         # 片方だけを黙って選ぶと、頼んだ見本の一部が無いプロジェクトを出して正常に終わる
         raise ValueError("--third と --fourth は同時に選べない")
     folder = work / "probes"
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "patches.png").write_bytes(patches_png())
+    (folder / "luma.png").write_bytes(patches_png(LUMA_COLOURS))
+    (folder / "primaries.png").write_bytes(patches_png(PRIMARY_COLOURS))
     (folder / "dots.png").write_bytes(dots_png())
     (folder / "blue.png").write_bytes(blue_png())
     (folder / "greys.png").write_bytes(greys_png())
     (folder / "dot.png").write_bytes(dots_png(200, 200, 200, 6))
     (folder / "square_on_black.png").write_bytes(square_on_black_png())
     (folder / "grey_dot.png").write_bytes(dots_png(200, 200, 200, 6, value=128))
+    for name, picture in (
+        ("checker.png", checker_png),
+        ("noisy.png", noisy_png),
+        ("steps.png", steps_png),
+        ("impulse.png", impulse_png),
+        ("fields.png", fields_png),
+    ):
+        (folder / name).write_bytes(picture())
+    (folder / "fine101.png").write_bytes(fine_png(101))
+    (folder / "fine100.png").write_bytes(fine_png(100))
     (folder / "key_grid.png").write_bytes(key_grid_png())
     (folder / "polar_pattern.png").write_bytes(polar_pattern_png())
     for width, height in ((300, 100), (100, 300), (200, 200), (400, 100), (200, 50), (300, 40)):
         (folder / f"solid_{width}x{height}.png").write_bytes(solid_png(width, height))
     builder = (
-        probes_key_polar_blur
+        probes_sixth
+        if sixth
+        else probes_key_polar_blur
         if key_polar_blur
         else probes_fifth
         if fifth
@@ -1472,6 +1820,49 @@ def command_measure(work: Path) -> int:
     return 0
 
 
+def outline_difference(theirs: np.ndarray, ours: np.ndarray) -> tuple[float, float] | None:
+    """2 つの絵の外形の中の差（色の差の平均と、どれかの色が 2 より大きく違う画素の割合）
+
+    外形は、どちらかの絵で何か描かれた画素を囲む四角 画面全体で平均すると、何も描かない所が
+    差を薄め、小さな見本ほど差が見えなくなる（``measure`` の ``diff``） どちらも何も描かなければ
+    ``None``
+    """
+    a = theirs[..., :3].astype(int)
+    b = ours[..., :3].astype(int)
+    drawn = (a.max(axis=2) > 0) | (b.max(axis=2) > 0)
+    if not drawn.any():
+        return None
+    ys, xs = np.nonzero(drawn)
+    box = (slice(ys.min(), ys.max() + 1), slice(xs.min(), xs.max() + 1))
+    difference = np.abs(a[box] - b[box])
+    return float(difference.mean()), float((difference.max(axis=2) > 2).mean())
+
+
+def command_compare(work: Path, only: str) -> int:
+    """``measure`` が残した絵（``measure.npz``）から、見本ごとの外形の中の差を並べる
+
+    docs/development.md の 6 回目の表の 2 つの指標（外形の中の平均の差と、どれかの色が 2 より
+    大きく違う画素の割合）はここで出す
+    """
+    saved = work / "measure.npz"
+    if not saved.is_file():
+        print(f"{saved} がありません 先に measure を走らせてください")
+        return 1
+    heads = tuple(head for head in only.split(",") if head)
+    with np.load(saved) as pictures:
+        names = sorted({key.rsplit("_", 1)[0] for key in pictures.files})
+        for name in names:
+            if heads and not name.startswith(heads):
+                continue
+            found = outline_difference(pictures[f"{name}_aviutl"], pictures[f"{name}_sashimono"])
+            if found is None:
+                print(f"{name}: どちらも描いていない")
+                continue
+            mean, over = found
+            print(f"{name}: 外形の中の平均の差 {mean:.3f} 2 より大きく違う画素 {over * 100:.2f}%")
+    return 0
+
+
 def trace(image: np.ndarray) -> list[float]:
     """明るい所の真ん中（X は右が正 Y は上が正 画面の真ん中が 0）と面積と明るさの合計"""
     lit = image.max(axis=2) >= 64
@@ -1519,7 +1910,7 @@ def describe(image: np.ndarray) -> dict[str, object]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--work", type=Path, required=True, help="作業フォルダ")
-    parser.add_argument("command", choices=("build", "measure"))
+    parser.add_argument("command", choices=("build", "measure", "compare"))
     parser.add_argument(
         "--only", default="", help="並べる見本の名前の頭（fp05,fp31 のように , で区切る）"
     )
@@ -1534,6 +1925,11 @@ def main(argv: list[str] | None = None) -> int:
         "--fifth",
         action="store_true",
         help="5 回目の見本（写したフィルタの既定の項目と移動方法 #460）を並べる",
+    )
+    rounds.add_argument(
+        "--sixth",
+        action="store_true",
+        help="6 回目の見本（写す先の無かった 8 つのフィルタ #594）を並べる",
     )
     rounds.add_argument(
         "--key-polar-blur",
@@ -1561,9 +1957,12 @@ def main(argv: list[str] | None = None) -> int:
             third=arguments.third,
             fourth=arguments.fourth,
             fifth=arguments.fifth,
+            sixth=arguments.sixth,
             key_polar_blur=arguments.key_polar_blur,
             crashing=arguments.crashing,
         )
+    if arguments.command == "compare":
+        return command_compare(work, arguments.only)
     return command_measure(work)
 
 
