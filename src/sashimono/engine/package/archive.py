@@ -25,7 +25,7 @@ import re
 import shutil
 import uuid
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from pathlib import Path, PurePosixPath
@@ -47,6 +47,7 @@ from sashimono.core.io.serialize import (
     save_project,
 )
 from sashimono.core.model import MediaId, MediaItem, PackedSpan, Project
+from sashimono.core.model_scope import ModelScope, scope_now
 from sashimono.engine.package.plan import (
     Usage,
     file_fields,
@@ -66,7 +67,12 @@ from sashimono.engine.package.remux import (
     reencode_media,
 )
 from sashimono.engine.package.scrub import scrub_image, scrubbable
-from sashimono.engine.shapes3d import model_files, read_model_file, rewritten_mtl, rewritten_obj
+from sashimono.engine.shapes3d import (
+    authorize_model_file,
+    model_files,
+    rewritten_mtl,
+    rewritten_obj,
+)
 
 __all__ = [
     "MANIFEST",
@@ -184,6 +190,8 @@ class PackResult:
     reencoded: tuple[tuple[str, Reencoded], ...] = ()
     #: 符号にし直すのを選んだのに、できずにそのまま入れた編集用の形式の素材（元の名前）
     not_reencoded: tuple[str, ...] = ()
+    #: 描く時に開かないので収めなかったモデルの OBJ と MTL と絵（元の名前 #654）
+    withheld_model_files: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -286,8 +294,12 @@ def write_package(
     progress: Progress = lambda _fraction, _text: None,
     cancelled: Callable[[], bool] = lambda: False,
     expect: Expected | None = None,
+    scope: ModelScope | None = None,
 ) -> PackResult:
     """作品と素材を ``target`` へまとめる 書き終えるまで前のファイルは無傷で残る
+
+    ``scope`` は外の AI が置いたモデルの MTL と絵を収めてよい場所 省けば描く側と同じ今の範囲
+    （:func:`~sashimono.core.model_scope.scope_now`）
 
     ``scratch`` は範囲を切り出した素材を一時に置くフォルダ（1 本ずつ書いては消す）
     止められたら :class:`Cancelled` 書けなければ :class:`PackageError`
@@ -356,7 +368,18 @@ def write_package(
         )
         entries.append(entry)
         file_names[value] = entry.name
-    entries.extend(_model_parts(entries, model_files_used(project), len(found.files) + 1))
+    parts = _model_parts(
+        entries,
+        model_files_used(project),
+        len(found.files) + 1,
+        scope if scope is not None else scope_now(),
+    )
+    for dropped in parts.dropped:
+        entries.remove(dropped)
+        for value, name in list(file_names.items()):
+            if name == dropped.name:
+                del file_names[value]
+    entries.extend(parts.added)
 
     total = sum(entry.weight for entry in entries) or 1
     _require_space(target.parent, total, "書き出し先")
@@ -468,6 +491,7 @@ def write_package(
             (entry.original, entry.reencoded) for entry in entries if entry.reencoded is not None
         ),
         not_reencoded=tuple(not_reencoded),
+        withheld_model_files=tuple(dict.fromkeys(parts.withheld)),
     )
 
 
@@ -564,7 +588,17 @@ def _put_entry(
     """1 つを入れる 素材は符号にし直すか、切り出すか、取り除くか、そのまま写す"""
     source = entry.source
     if entry.data is not None:
-        _put_bytes(zipped, entry, entry.data)
+        data = entry.data
+        if not options.keep_metadata and not entry.metadata_removed:
+            # モデルの材質の絵 確かめて読んだ中身から付け足しの情報を落とす
+            small = scrubbable(source.suffix) and len(data) <= _SCRUB_LIMIT
+            cleaned = scrub_image(data, source.suffix) if small else None
+            if cleaned is not None:
+                entry.metadata_removed = True
+                data = cleaned
+            else:
+                metadata_kept.append(entry.original)
+        _put_bytes(zipped, entry, data)
         return
     if entry.role == "media" and options.reencode and editing_codec(source) is not None:
         if _put_reencoded(zipped, entry, options, scratch, cancelled):
@@ -594,56 +628,84 @@ def _put_entry(
         _put_stream(zipped, entry, reader, source.stat().st_size, cancelled)
 
 
-def _model_parts(entries: list[_Entry], models: frozenset[str], first: int) -> list[_Entry]:
+@dataclass(slots=True)
+class _ModelParts:
+    """:func:`_model_parts` の結果"""
+
+    #: 足す MTL と絵
+    added: list[_Entry]
+    #: 描く時に断るので収めなかった物（元の名前）
+    withheld: list[str]
+    #: 外の AI に使わせない場所の OBJ（パッケージから外す 欄は名前だけにする）
+    dropped: list[_Entry]
+
+
+def _model_parts(
+    entries: list[_Entry], models: Mapping[str, bool], first: int, scope: ModelScope
+) -> _ModelParts:
     """モデルの OBJ が読む MTL と絵を、モデルの一部として収める物 OBJ の中の名前も書き換える
 
     欄からは OBJ しか見えないので、OBJ だけを入れると、別の PC で開くと MTL と絵が無く、灰色と
     白で描かれる（#654 の CodeRabbit の講評） 描く時と同じ決まり（:func:`model_files` OBJ の
-    フォルダの下の物だけ）で選び、中は番号の名前で平らに置くので、OBJ の ``mtllib`` と MTL の
-    ``map_Kd`` を収めた名前へ書き換える 書き換えた中身は注釈と収めない場所を落とし、元の PC の
-    場所（利用者の名前が入る）を残さない
-    """
-    added: list[_Entry] = []
-    #: 解いた場所 -> 収めた名前（同じ MTL や絵を使う OBJ が幾つあっても 1 度だけ入れる）
-    packed: dict[Path, str] = {}
+    フォルダの下の物だけ 外の AI が置いた物は ``scope`` の中の物だけ）で選ぶ 描く時に断る物を
+    収めると、プレビューで断った MTL や絵まで人へ渡る（#654 の CodeRabbit の講評） 収めなかった
+    物は結果に出す
 
-    def put(place: Path, data: bytes | None) -> str:
-        known = packed.get(place)
-        if known is not None:
-            return known
+    中は番号の名前で平らに置くので、OBJ の ``mtllib`` と MTL の ``map_Kd`` を収めた名前へ
+    書き換える 書き換えた中身は注釈と収めない場所を落とし、元の PC の場所（利用者の名前が入る）を
+    残さない 中身はどれも確かめた記述子のまま読んだ物で、名前で開き直さない
+    """
+    result = _ModelParts([], [], [])
+    #: 絵の実体の場所 -> 収めた名前（同じ絵を使う OBJ が幾つあっても 1 度だけ入れる）
+    pictures: dict[Path, str] = {}
+    #: （MTL の実体の場所, 書き換えた中身） -> 収めた名前 絵の名前は OBJ のフォルダから解くので、
+    #: 同じ MTL でも OBJ ごとに指す絵が違いうる 場所だけで使い回すと、後の OBJ が前の OBJ の絵を
+    #: 指す（#654 の CodeRabbit）
+    libraries: dict[tuple[Path, bytes], str] = {}
+
+    def put(place: Path, data: bytes, *, rewritten: bool) -> str:
         entry = _Entry(
-            name=_file_name(first + len(added), place),
+            name=_file_name(first + len(result.added), place),
             role="file",
             source=place,
             original=place.name,
-            weight=len(data) if data is not None else place.stat().st_size,
+            weight=len(data),
             data=data,
+            # 書き換えた OBJ と MTL は注釈と場所を落としてある
+            metadata_removed=rewritten,
         )
-        added.append(entry)
-        packed[place] = entry.name
-        return entry.name
+        result.added.append(entry)
+        return PurePosixPath(entry.name).name
 
     # 欄の値から作った場所で比べる（書き方の違う同じ文字 区切りの向きなどでも外さない）
-    places = {Path(value) for value in models}
+    outside = {Path(value): flag for value, flag in models.items()}
     for entry in entries:
-        if entry.role != "file" or entry.source not in places:
+        if entry.role != "file" or entry.source not in outside:
             continue
-        files = model_files(entry.source)
-        obj = read_model_file(files.obj) if files is not None else None
-        if files is None or obj is None:
+        chosen = scope if outside[entry.source] else None
+        if chosen is not None and authorize_model_file(entry.source, "model", scope=chosen) is None:
+            result.dropped.append(entry)
+            result.withheld.append(entry.original)
             continue
+        files = model_files(entry.source, chosen)
+        if files is None:
+            continue
+        result.withheld.extend(place.name for place in files.refused)
         textures: dict[str, str] = {}
-        for name, place in files.textures:
-            with contextlib.suppress(OSError):
-                textures[name] = PurePosixPath(put(place, None)).name
-        libraries: dict[str, str] = {}
-        for name, place in files.libraries:
-            text = read_model_file(place)
-            if text is not None:
-                libraries[name] = PurePosixPath(put(place, rewritten_mtl(text, textures))).name
-        entry.data = rewritten_obj(obj, libraries)
+        for name, place, data in files.textures:
+            if place not in pictures:
+                pictures[place] = put(place, data, rewritten=False)
+            textures[name] = pictures[place]
+        names: dict[str, str] = {}
+        for name, place, data in files.libraries:
+            text = rewritten_mtl(data, textures)
+            if (place, text) not in libraries:
+                libraries[(place, text)] = put(place, text, rewritten=True)
+            names[name] = libraries[(place, text)]
+        entry.data = rewritten_obj(files.data, names)
+        entry.metadata_removed = True
         entry.weight = len(entry.data)
-    return added
+    return result
 
 
 def _put_cut(

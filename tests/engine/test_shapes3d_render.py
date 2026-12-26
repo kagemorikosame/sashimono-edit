@@ -261,6 +261,44 @@ def test_a_replaced_material_picture_is_read_again(
     assert g >= 200 and r <= 60
 
 
+def test_a_material_picture_moved_outside_is_drawn_white(
+    gl_context: OffscreenGLContext, tmp_path: Path
+) -> None:
+    # 描き直す時に、覚えた絵の場所の名前で読むと、その間に絵のフォルダを範囲の外を指すリンクへ
+    # 差し替えられた時、外の画像を読んで描く（#654 の CodeRabbit） 読む直前に確かめ直し、
+    # だめなら白で描く
+    from tests.engine.test_model_access import _link_folder
+
+    models, outside = tmp_path / "models", tmp_path / "外"
+    (models / "tex").mkdir(parents=True)
+    outside.mkdir()
+    _picture(models / "tex" / "絵.png", (255, 0, 0, 255))
+    _picture(outside / "絵.png", (0, 255, 0, 255))
+    (models / "t.mtl").write_text("newmtl pic\nKd 1 1 1\nmap_Kd tex/絵.png\n", encoding="utf-8")
+    path = models / "絵の四角.obj"
+    path.write_text(_textured_text(), encoding="utf-8")
+    renderer = FrameRenderer(_project((), (_camera(), _model_clip(path))), context=gl_context)
+    renderer.set_camera_view(True)
+    try:
+        first = renderer.render(0).astype(np.int16)
+        (models / "tex").rename(models / "tex-前")
+        _link_folder(models / "tex", outside)
+        again = renderer.render(0).astype(np.int16)
+    finally:
+        renderer.close()
+    r, g, b = _at(first, 160, 90)
+    assert r >= 200 and g <= 60
+    r, g, b = _at(again, 160, 90)
+    assert r >= 200 and g >= 200 and b >= 200
+
+
+def _textured_text() -> str:
+    return (
+        "mtllib t.mtl\nv -0.3 -0.3 0\nv 0.3 -0.3 0\nv 0.3 0.3 0\nv -0.3 0.3 0\n"
+        "vt 0 1\nvt 1 1\nvt 1 0\nvt 0 0\nvn 0 0 -1\nusemtl pic\nf 1/1/1 2/2/1 3/3/1 4/4/1\n"
+    )
+
+
 def test_a_half_clear_material_is_not_darkened_in_linear_blending(
     gl_context: OffscreenGLContext, tmp_path: Path
 ) -> None:
@@ -465,3 +503,22 @@ def test_a_shape_turns_around_the_same_container_as_a_plane(
     assert abs(middle(plane) - 150) <= 2
     # 立方体（残った右半分の真ん中 x=170 に置く 10 画素）も同じ点の周りで回り、150 へ移る
     assert abs(middle(cube) - 150) <= 2
+
+
+def test_a_model_with_picture_effects_is_blurred_by_depth_only_once(
+    gl_context: OffscreenGLContext, tmp_path: Path
+) -> None:
+    # 撮った絵の効果を付けたモデルは、撮る時にカメラの深度ぼけが掛かる 撮った絵の板にもう一度
+    # 奥行きでぼけを掛けると、付けないモデルより広くぼける（#654 の CodeRabbit）
+    def edge(blur: float, *effects: Effect) -> int:
+        source = GeneratedSource(
+            kind=MODEL.kind, params={**MODEL.default_params(), "file": str(_obj(tmp_path))}
+        )
+        clip = _placed(Clip(timeline_start=0, duration=10, source=source), pos_z=600.0)
+        seen = _render(gl_context, (), _camera(depth_blur=blur), _with(clip, *effects))
+        row = seen[90, :, :3].max(axis=1)
+        return int(((row > 20) & (row < 235)).sum())
+
+    plain = edge(20.0)
+    assert plain > edge(0.0) + 6
+    assert abs(edge(20.0, _effect("invert")) - plain) <= 4

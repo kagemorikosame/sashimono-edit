@@ -618,7 +618,9 @@ class TestRoundTrip:
 
         folder = tmp_path / "秘密の人" / "モデル"
         (folder / "tex").mkdir(parents=True)
-        shutil.copyfile(_picture(tmp_path), folder / "tex" / "肌.png")
+        # 外の道具（ffmpeg）を使わずに作る 無い所でも、モデルを収める試験は走らせたい
+        skin = _png((255, 0, 0))
+        (folder / "tex" / "肌.png").write_bytes(skin)
         (folder / "形.mtl").write_text(
             "# C:/Users/秘密の人/作った\nnewmtl red\nKd 1 0 0\nmap_Kd -s 1 1 1 tex/肌.png\n"
             "map_Bump C:/Users/秘密の人/凸凹.png\n",
@@ -657,7 +659,115 @@ class TestRoundTrip:
         assert np.array_equal(after.vertices, before.vertices)
         ((texture, _first, _count),) = after.parts
         assert texture is not None and texture.is_relative_to(opened.folder.resolve())
-        assert texture.read_bytes() == _picture(tmp_path).read_bytes()
+        assert texture.read_bytes() == skin
+
+    def test_an_outside_ai_model_packs_only_what_is_drawn(self, tmp_path: Path) -> None:
+        """外の AI が置いたモデルは、描く時に AI に使わせない場所の MTL と絵を断る 収める時に同じ
+        範囲で決めないと、プレビューで断った物まで人へ渡る（#654 の CodeRabbit の講評） 収めな
+        かった物は結果に出す
+        """
+        from sashimono.core.model_scope import ModelScope
+        from sashimono.effects.sources import MODEL
+
+        shared = tmp_path / "共有"
+        private = shared / "非公開"
+        private.mkdir(parents=True)
+        (private / "a.mtl").write_text("newmtl red\nKd 1 0 0\n", encoding="utf-8")
+        obj = shared / "形.obj"
+        obj.write_text(
+            "mtllib 非公開/a.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl red\nf 1 2 3\n",
+            encoding="utf-8",
+        )
+        params = {**MODEL.default_params(), "file": str(obj), "outside_ai": True}
+        source = GeneratedSource(kind=MODEL.kind, params=params)
+        project = _project([], [Clip(timeline_start=0, duration=30, source=source)])
+        scope = ModelScope(
+            folders=((str(shared), "効果音"), (str(private), "動画")), ai_categories=("効果音",)
+        )
+        package = tmp_path / f"外の AI{PACKAGE_SUFFIX}"
+        result = write_package(
+            project, package, PackOptions(), scratch=tmp_path / "scratch", scope=scope
+        )
+        assert result.file_count == 1
+        assert result.withheld_model_files == ("a.mtl",)
+        with zipfile.ZipFile(package) as zipped:
+            assert not [name for name in zipped.namelist() if name.endswith(".mtl")]
+        # 同じモデルを本人が置いた物なら、OBJ のフォルダの下の MTL も収める
+        own = replace(source, params={**params, "outside_ai": False})
+        mine = _project([], [Clip(timeline_start=0, duration=30, source=own)])
+        result = write_package(
+            mine,
+            tmp_path / f"本人{PACKAGE_SUFFIX}",
+            PackOptions(),
+            scratch=tmp_path / "s",
+            scope=scope,
+        )
+        assert result.file_count == 2 and result.withheld_model_files == ()
+
+    def test_an_outside_ai_model_outside_the_places_is_left_out(self, tmp_path: Path) -> None:
+        """外の AI が置いた OBJ そのものが範囲の外なら、描く時に開かないので収めない"""
+        from sashimono.core.model_scope import ModelScope
+        from sashimono.effects.sources import MODEL
+
+        obj = tmp_path / "外" / "形.obj"
+        obj.parent.mkdir()
+        obj.write_text("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", encoding="utf-8")
+        params = {**MODEL.default_params(), "file": str(obj), "outside_ai": True}
+        source = GeneratedSource(kind=MODEL.kind, params=params)
+        project = _project([], [Clip(timeline_start=0, duration=30, source=source)])
+        package = tmp_path / f"外{PACKAGE_SUFFIX}"
+        result = write_package(
+            project,
+            package,
+            PackOptions(),
+            scratch=tmp_path / "scratch",
+            scope=ModelScope(project_folder=str(tmp_path / "作品")),
+        )
+        assert result.file_count == 0 and result.withheld_model_files == ("形.obj",)
+        with zipfile.ZipFile(package) as zipped:
+            assert not [name for name in zipped.namelist() if name.endswith(".obj")]
+
+    def test_one_mtl_used_from_two_folders_keeps_each_picture(self, tmp_path: Path) -> None:
+        """絵の名前は OBJ のフォルダから解くので、同じ MTL でも OBJ ごとに指す絵が違いうる MTL を
+        場所だけで 1 度にまとめると、後の OBJ が前の OBJ の絵を指す（#654 の CodeRabbit）
+        """
+        from sashimono.effects.sources import MODEL
+        from sashimono.engine.shapes3d import load_model
+
+        top = tmp_path / "モデル"
+        (top / "sub").mkdir(parents=True)
+        (top / "sub" / "m.mtl").write_text(
+            "newmtl pic\nKd 1 1 1\nmap_Kd 絵.png\n", encoding="utf-8"
+        )
+        (top / "絵.png").write_bytes(_png((255, 0, 0)))
+        (top / "sub" / "絵.png").write_bytes(_png((0, 255, 0)))
+        shape = "v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nusemtl pic\nf 1/1 2/2 3/3\n"
+        (top / "上.obj").write_text(f"mtllib sub/m.mtl\n{shape}", encoding="utf-8")
+        (top / "sub" / "下.obj").write_text(f"mtllib m.mtl\n{shape}", encoding="utf-8")
+
+        def clip(path: Path, start: int) -> Clip:
+            params = {**MODEL.default_params(), "file": str(path)}
+            return Clip(
+                timeline_start=start, duration=30, source=GeneratedSource(MODEL.kind, params)
+            )
+
+        project = _project([], [clip(top / "上.obj", 0), clip(top / "sub" / "下.obj", 40)])
+        package = tmp_path / f"2 つ{PACKAGE_SUFFIX}"
+        write_package(project, package, PackOptions(), scratch=tmp_path / "scratch")
+        opened = open_package(package, tmp_path / "開く")
+        clips = load_project(opened.project_path).timeline.tracks[0].clips
+        pictures = []
+        for found in clips:
+            assert found.source is not None
+            model = load_model(Path(str(found.source.params["file"])), False)
+            assert model is not None
+            ((texture, _first, _count),) = model.parts
+            assert texture is not None
+            pictures.append(texture.read_bytes())
+        assert pictures == [
+            (top / "絵.png").read_bytes(),
+            (top / "sub" / "絵.png").read_bytes(),
+        ]
 
     def test_a_packaged_model_reads_nothing_outside_the_opened_folder(self, tmp_path: Path) -> None:
         """細工したパッケージの OBJ が展開した先の外の MTL を指しても、OBJ のフォルダの下しか
@@ -1108,6 +1218,23 @@ class TestRoundTrip:
         with pytest.raises(ValueError, match="持ち出し用パッケージに入っている範囲"):
             document.execute(TrimClip(clip.id, head_delta=-30))
         document.execute(TrimClip(clip.id, head_delta=-10))
+
+
+def _png(colour: tuple[int, int, int]) -> bytes:
+    """1 色の 2×2 の PNG 外の道具を使わずに組む（ffmpeg の無い所でも作れる）"""
+    import zlib
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+
+    row = b"\x00" + bytes(colour) * 2
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 2, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(row * 2))
+        + chunk(b"IEND", b"")
+    )
 
 
 def _picture(directory: Path) -> Path:

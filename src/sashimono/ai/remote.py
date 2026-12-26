@@ -717,12 +717,43 @@ def _models(project: Project) -> dict[tuple[SceneId | None, ClipId], GeneratedSo
     return found
 
 
+def _model_lists(
+    project: Project,
+) -> dict[tuple[SceneId | None, ClipId], list[GeneratedSource]]:
+    """:func:`_models` と同じ鍵で、同じ番号のモデルのクリップをすべて並べた物"""
+    found: dict[tuple[SceneId | None, ClipId], list[GeneratedSource]] = {}
+    timelines: list[tuple[SceneId | None, Timeline]] = [(None, project.timeline)]
+    timelines.extend((scene.id, scene.timeline) for scene in project.scenes)
+    for owner, timeline in timelines:
+        for track in timeline.tracks:
+            for clip in track.clips:
+                if clip.source is not None and clip.source.kind == MODEL_KIND:
+                    found.setdefault((owner, clip.id), []).append(clip.source)
+    return found
+
+
+def _refuse_twins(before: Project, after: Project) -> None:
+    """同じタイムラインに同じ番号のモデルのクリップがあり、外の編集でその中身が変わったら断る
+
+    番号で当てる命令（:class:`SetSource`）は見つけた最初の 1 本だけを変える 同じ番号が 2 本
+    あると、印を付けるのはどちらか 1 本で、もう 1 本の外の AI が置いたモデルが印の無いまま
+    残る（#654 の CodeRabbit） 正しい作品では番号は重ならないので、壊れた作品の時だけ断る
+    """
+    earlier = _model_lists(before)
+    for key, sources in _model_lists(after).items():
+        if len(sources) > 1 and sources != earlier.get(key):
+            raise _OutsidePlace(
+                tr_later("番号の重なるモデルファイルがある作品は、外の AI から変えられません")
+            )
+
+
 def _marking(before: Project, after: Project, scene: SceneId | None) -> list[Command]:
     """外の編集で新しく置いた・ファイルを変えた・印を外したモデルへ、外の AI が置いた印を付ける命令
 
     場面の中の物はその場面で当てる 開いている場面の外の本編の物は断る（開いている場面の中で
     当てると本編へ届かない）
     """
+    _refuse_twins(before, after)
     earlier = _models(before)
     commands: list[Command] = []
     for (owner, clip_id), source in _models(after).items():

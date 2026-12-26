@@ -244,20 +244,21 @@ def file_paths(project: Project) -> tuple[str, ...]:
     return tuple(seen)
 
 
-def model_files_used(project: Project) -> frozenset[str]:
-    """モデルファイルのクリップが指す OBJ（書いてあるままの文字）
+def model_files_used(project: Project) -> dict[str, bool]:
+    """モデルファイルのクリップが指す OBJ（書いてあるままの文字） -> 外の AI が置いた物か
 
     持ち出し用パッケージは、OBJ が読む MTL と絵もモデルの一部として収める（#654 の CodeRabbit の
-    講評） 欄からは OBJ しか見えないので、どの値がモデルかをここで拾う
+    講評） 欄からは OBJ しか見えないので、どの値がモデルかをここで拾う 同じ OBJ を外の AI の
+    印の付いた物と付いていない物の両方が指すなら、狭い側（外の AI の物）で収める
     """
-    found: set[str] = set()
+    found: dict[str, bool] = {}
     for _timeline, _track, clip in _clips(project):
         source = clip.source
         if source is not None and source.kind == MODEL_KIND:
             value = source.params.get("file")
             if isinstance(value, str) and value:
-                found.add(value)
-    return frozenset(found)
+                found[value] = found.get(value, False) or source.params.get("outside_ai") is True
+    return found
 
 
 def fonts_used(project: Project) -> tuple[str, ...]:

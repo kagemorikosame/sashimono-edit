@@ -70,7 +70,7 @@ from sashimono.engine.camera3d import (
     plane_pose,
 )
 from sashimono.engine.decode import AudioDecoder, ProbeError, VideoDecoder
-from sashimono.engine.decode.image import read_image
+from sashimono.engine.decode.image import read_image_data
 from sashimono.engine.gpu import (
     IDENTITY,
     OFF_SCREEN,
@@ -110,8 +110,10 @@ from sashimono.engine.render.scripts import (
     text_font,
 )
 from sashimono.engine.shapes3d import (
+    Model,
     ModelStore,
     props_vertices,
+    read_model_texture,
     shape_of,
     shape_vertices,
     solid_kind,
@@ -1001,7 +1003,7 @@ class FrameRenderer:
         self._models = ModelStore()
         #: モデルの材質の絵（パスと合成の符号化ごと）と、絵を持たない立体に貼る白
         #: モデルの材質の絵 読んだ時の絵の更新時刻と大きさも持ち、変われば読み直す
-        self._solid_textures: dict[tuple[str, bool], tuple[tuple[int, int], Texture]] = {}
+        self._solid_textures: dict[tuple[object, ...], tuple[tuple[int, ...], Texture]] = {}
         self._white: Texture | None = None
         #: カメラ制御の板を集めて奥行きで描く係（#592） 入れ子の深さごとに持つ
         #: 1 つを使い回すと、板にしたシーンの中のカメラが外のカメラの集めた板と置き場を消す
@@ -2716,7 +2718,7 @@ class FrameRenderer:
                 return None
             vertices = model.vertices.copy()
             parts = [
-                (self._model_texture(texture), first, count, False)
+                (self._model_texture(model, texture), first, count, False)
                 for texture, first, count in model.parts
             ]
         # 不透明度は頂点の色の濃さへ（立体は板の絵を持たないので、ここで掛ける）
@@ -2728,17 +2730,22 @@ class FrameRenderer:
             self._white = Texture.from_array(np.full((1, 1, 4), 255, dtype=np.uint8), srgb=False)
         return self._white
 
-    def _model_texture(self, path: Path | None) -> int:
-        """モデルの材質の絵 読めなければ白（材質の色だけで描く）"""
+    def _model_texture(self, model: Model, path: Path | None) -> int:
+        """モデルの材質の絵 読めない・開いてよくなければ白（材質の色だけで描く）
+
+        鍵には読んだ OBJ のフォルダと範囲も入れる 素材ライブラリの登録を変えた時に、前の範囲で
+        読んだ絵を使い回さない 読み直す時は :func:`read_model_texture` が読む直前に確かめ直す
+        """
         if path is None:
             return self._white_texture().handle
         encoded = self._compositor.encoded
-        key = (str(path), encoded)
+        key = (str(path), encoded, model.folder, model.scope)
         try:
             found = path.stat()
         except OSError:
             return self._white_texture().handle
-        seen = (found.st_mtime_ns, found.st_size)
+        # 実体（装置と番号）も見る 同じ日時と大きさのままリンクで別の物へ差し替えても読み直す
+        seen = (found.st_mtime_ns, found.st_size, found.st_ino, found.st_dev)
         held = self._solid_textures.get(key)
         if held is not None and held[0] == seen:
             return held[1].handle
@@ -2747,7 +2754,8 @@ class FrameRenderer:
             # MTL や OBJ を変えずに絵だけを描き直すこともある #654 の CodeRabbit）
             held[1].release()
             del self._solid_textures[key]
-        image = read_image(path)
+        data = read_model_texture(model, path)
+        image = read_image_data(data) if data is not None else None
         if image is None:
             return self._white_texture().handle
         # 板の絵と同じく事前乗算で持つ 合成がリニアなら、先に sRGB をリニアへ戻してから掛け、

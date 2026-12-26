@@ -168,6 +168,9 @@ uniform bool u_lit;
 uniform bool u_self_lit;
 // 撮り終えた絵の板（:attr:`Plane.shot`） 光は撮った時に当たっているので当て直さない
 uniform bool u_shot;
+// 深度ぼけ用の奥行き（3 回目）で撮り終えた絵の板が書く奥行き 焦点の距離（u_far で割った値）
+// 撮った時に深度ぼけは掛かっているので、焦点に置いて掛け直さない
+uniform float u_shot_depth;
 // キャンバスがリニアの値を持つか 光は AviUtl2 と同じく sRGB の値に掛ける
 uniform bool u_linear;
 uniform vec4 u_base;
@@ -301,6 +304,7 @@ void main() {
     float depth = v_depth / u_far;
     gl_FragDepth = depth;
     if (u_pass == 2) {
+        if (u_shot) gl_FragDepth = u_shot_depth;
         frag_color = vec4(0.0);
         glow_color = vec4(0.0);
         return;
@@ -776,7 +780,10 @@ class DepthScene:
             for _order, _depth, draw in sorted(items, key=lambda item: (-item[1], item[0])):
                 draw()
             if soft_depth:
-                self._render_soft_depth(programs, [draw for _order, _depth, draw in items])
+                focus = float(np.linalg.norm(np.subtract(view.target, view.eye)))
+                self._render_soft_depth(
+                    programs, [draw for _order, _depth, draw in items], focus / FAR
+                )
         finally:
             # 色の書き先を 1 つに戻す ブルームの元を結んだままでも、次に使わない描画で書かない
             GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, self._framebuffer)
@@ -787,7 +794,10 @@ class DepthScene:
             GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
 
     def _render_soft_depth(
-        self, programs: Sequence[Program], draws: Sequence[Callable[[], None]]
+        self,
+        programs: Sequence[Program],
+        draws: Sequence[Callable[[], None]],
+        shot_depth: float = 0.0,
     ) -> None:
         """色の付いた所すべての、いちばん手前の奥行きを描く（深度ぼけ用）
 
@@ -807,6 +817,7 @@ class DepthScene:
                 program.use()
                 program.set_int("u_pass", 2)
                 program.set_bool("u_lit", False)
+                program.set_float("u_shot_depth", shot_depth)
             for draw in draws:
                 draw()
         finally:

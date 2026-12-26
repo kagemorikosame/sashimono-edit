@@ -22,6 +22,7 @@ from __future__ import annotations
 import math
 import os
 import stat
+import sys
 import threading
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
@@ -33,7 +34,7 @@ import numpy as np
 
 from sashimono import native
 from sashimono.core.model import AnimatedValue, Clip, Effect, ParamValue
-from sashimono.core.model_scope import ModelScope, scope_now
+from sashimono.core.model_scope import ModelScope, inside, scope_now
 from sashimono.effects.sources import MODEL_KIND, PROP_SHAPES, PROPS_KIND
 from sashimono.effects.space import CUBE, DEFORM, SHAPES, SPHERE
 
@@ -48,7 +49,7 @@ __all__ = [
     "model_dependencies",
     "model_files",
     "props_vertices",
-    "read_model_file",
+    "read_model_texture",
     "rewritten_mtl",
     "rewritten_obj",
     "shape_of",
@@ -196,6 +197,11 @@ class Model:
     libraries: tuple[tuple[Path, Signature], ...] = ()
     #: 開くのを断った MTL と絵（:func:`authorize_model_file` が断った物）
     refused: tuple[Path, ...] = ()
+    #: 読んだ OBJ の実体のフォルダ 絵を描く直前に、この下かを確かめ直す
+    #: （:func:`read_model_texture`）
+    folder: Path | None = None
+    #: 外の AI が置いたモデルの時に当てた範囲 絵を読む時も同じ範囲で確かめ直す
+    scope: ModelScope | None = None
 
 
 def _signature(path: Path) -> Signature:
@@ -206,78 +212,75 @@ def _signature(path: Path) -> Signature:
     return (found.st_mtime_ns, found.st_size)
 
 
-def _read_limited(path: Path) -> bytes | None:
-    """普通のファイルだけを、上限の大きさまで読む 上限を超える・読めない物は ``None``
+if sys.platform == "win32":
 
-    大きさを見てから丸ごと読むと、大きさを 0 と言う特別なファイル（``/dev/zero`` など）で
-    読み終わらず、画面ごと止まってメモリを使い切る（#654 の CodeRabbit） 開いた物で普通の
-    ファイルかを確かめ、読む量にも上限を掛ける
-    """
-    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+    def _windows_final(descriptor: int) -> Path | None:
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        final = kernel32.GetFinalPathNameByHandleW
+        final.argtypes = [wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD]
+        final.restype = wintypes.DWORD
+        size = 32768
+        buffer = ctypes.create_unicode_buffer(size)
+        length = final(msvcrt.get_osfhandle(descriptor), buffer, size, 0)
+        if length == 0 or length >= size:
+            return None
+        text = buffer.value
+        # 長い名前の頭を、Path.resolve と同じ書き方へ戻す（比べる相手は resolve で解いた場所）
+        if text.startswith("\\\\?\\UNC\\"):
+            text = "\\\\" + text[8:]
+        elif text.startswith("\\\\?\\"):
+            text = text[4:]
+        return Path(text)
+
+
+def _final_path(descriptor: int) -> Path | None:
+    """開いた記述子が指す実体の場所（OS が答える 名前を解き直さない） 分からなければ ``None``"""
     try:
-        descriptor = os.open(path, flags)
+        if sys.platform == "win32":
+            return _windows_final(descriptor)
+        if sys.platform == "darwin":
+            import fcntl
+
+            raw = fcntl.fcntl(descriptor, getattr(fcntl, "F_GETPATH", 50), b"\0" * 1024)
+            return Path(os.fsdecode(raw.split(b"\0", 1)[0]))
+        return Path(f"/proc/self/fd/{descriptor}").readlink()
     except (OSError, ValueError):
         return None
-    try:
-        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
-            return None
-        with os.fdopen(descriptor, "rb", closefd=False) as reader:
-            data = reader.read(MAX_MODEL_BYTES + 1)
-    except OSError:
-        return None
-    finally:
-        os.close(descriptor)
-    return data if len(data) <= MAX_MODEL_BYTES else None
-
-
-def read_model_file(path: Path) -> bytes | None:
-    """モデルのファイル（:func:`authorize_model_file` を通した場所）を読む 読み方は描く時と同じ"""
-    return _read_limited(path)
-
-
-def _under(resolved: Path, folder: os.stat_result) -> bool:
-    """解いた ``resolved`` が、``folder``（OBJ のフォルダの身元）の下か
-
-    場所の文字ではなく、上のフォルダを 1 つずつ開いて身元（装置と番号）で比べる 名前の大文字と
-    小文字をそろえて比べると、大文字と小文字を区別するフォルダ（Windows のフォルダごとの設定）の
-    中の ``Models`` と ``models`` を同じと見て、兄弟のフォルダの MTL を中と見誤る（#654 の
-    CodeRabbit）
-    """
-    for parent in resolved.parents:
-        try:
-            if os.path.samestat(parent.stat(), folder):
-                return True
-        except (OSError, ValueError):
-            return False
-    return False
 
 
 def authorize_model_file(
     path: Path,
     purpose: Purpose,
     *,
-    folder: os.stat_result | None = None,
+    folder: Path | None = None,
     scope: ModelScope | None = None,
 ) -> Path | None:
-    """モデルのファイルを開いてよいなら、解いた場所 だめなら ``None``（開かない）
+    """モデルのファイルを開いてよいなら、解いた場所 だめなら ``None``
 
     モデルのファイルを開く所は、編集の側（外の AI が置く時の :func:`model_dependencies`）も
-    描く側（:func:`load_model`）も、開く前に必ずここを通す 決まりを 1 か所にまとめておかないと、
-    置く時の記録と描く時の断りが食い違う（#654 の CodeRabbit の講評）
+    描く側（:func:`load_model` と :func:`read_model_texture`）も持ち出し用パッケージ
+    （:func:`model_files`）も、ここと同じ決まり（:func:`_open_checked`）を通す 決まりを 1 か所に
+    まとめておかないと、置く時の記録と描く時の断りと収める物が食い違う（#654 の CodeRabbit の講評）
 
-    - MTL と絵（``library`` ``texture``）は、いつも OBJ のフォルダ（``folder`` その身元）の下の
-      物だけ 外を指す OBJ を渡されても、アプリの権限で別の場所や共有のフォルダを開かない
+    - MTL と絵（``library`` ``texture``）は、いつも ``folder``（読んだ OBJ の実体のフォルダ）の
+      下の物だけ 外を指す OBJ を渡されても、アプリの権限で別の場所や共有のフォルダを開かない
       持ち出し用パッケージから開いた作品も、OBJ は展開した先の中なので、その下だけを開く
     - ``scope`` は外の AI が置いたモデルの時だけ渡す OBJ も依存も、外の AI に使わせてよい場所
       （:class:`~sashimono.core.model_scope.ModelScope`）の中の物だけ
 
-    解いた場所を返すので、確かめた後に名前を差し替えられても、確かめていない別の場所は開かない
+    比べるのは区切りごとの名前で、大文字と小文字まで同じか（:func:`inside`） 解いた場所は
+    ファイルシステムの本当の書き方なので、区別するフォルダの ``Models`` と ``models`` を同じと
+    見ない ここは開く前の確かめで、開いた後にも実体の場所で確かめ直す（名前の差し替えに備える）
     """
     try:
         resolved = path.resolve()
     except (OSError, RuntimeError, ValueError):
         return None
-    if purpose != "model" and (folder is None or not _under(resolved, folder)):
+    if purpose != "model" and (folder is None or not inside(resolved, folder)):
         return None
     if scope is not None and not scope.allows(resolved):
         return None
@@ -285,61 +288,123 @@ def authorize_model_file(
 
 
 @dataclass(frozen=True, slots=True)
+class _Opened:
+    """:func:`_open_checked` の結果 ``refused`` は決まりで断った ``place`` は開いた実体の場所"""
+
+    refused: bool = False
+    place: Path | None = None
+    data: bytes | None = None
+
+
+_MISSING = _Opened()
+_REFUSED = _Opened(refused=True)
+
+
+def _open_checked(
+    path: Path,
+    purpose: Purpose,
+    *,
+    folder: Path | None = None,
+    scope: ModelScope | None = None,
+    read: bool = True,
+) -> _Opened:
+    """:func:`authorize_model_file` で確かめてから開き、開いた実体の場所でもう 1 度確かめて読む
+
+    確かめた名前を後から開き直すと、その間に親のフォルダやファイルをリンクへ差し替えられた時、
+    確かめていない範囲の外の実体を読む（#654 の CodeRabbit） 開いた記述子が指す実体の場所を
+    OS に聞いて同じ決まりで確かめ、確かめた記述子のまま読む リンクそのものは断らず、
+    行き先を確かめる（行き先が範囲の中なら読む）
+
+    普通のファイルだけを、上限の大きさまで読む 大きさを見てから丸ごと読むと、大きさを 0 と言う
+    特別なファイル（``/dev/zero`` や名前付きの管）で読み終わらず、画面ごと止まる
+    """
+    first = authorize_model_file(path, purpose, folder=folder, scope=scope)
+    if first is None:
+        return _REFUSED
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        descriptor = os.open(first, flags)
+    except (OSError, ValueError):
+        return _MISSING
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            return _MISSING
+        place = _final_path(descriptor)
+        if place is None:
+            return _REFUSED
+        if purpose != "model" and (folder is None or not inside(place, folder)):
+            return _REFUSED
+        if scope is not None and not scope.allows(place):
+            return _REFUSED
+        if not read:
+            return _Opened(place=place)
+        with os.fdopen(descriptor, "rb", closefd=False) as reader:
+            data = reader.read(MAX_MODEL_BYTES + 1)
+    except OSError:
+        return _MISSING
+    finally:
+        os.close(descriptor)
+    if len(data) > MAX_MODEL_BYTES:
+        return _MISSING
+    return _Opened(place=place, data=data)
+
+
+@dataclass(frozen=True, slots=True)
 class _Walked:
     """OBJ を読み、開いてよい MTL と絵を決めた結果（:func:`_walk`）"""
 
     obj: Path
+    data: bytes
     parsed: Any
-    #: MTL の書かれた名前と、開いてよければ解いた場所
-    libraries: tuple[tuple[str, Path | None], ...]
+    #: MTL の書かれた名前と、開いてよければ実体の場所と中身
+    libraries: tuple[tuple[str, Path | None, bytes | None], ...]
     #: 材質の名前 -> （色, 絵の書かれた名前）
     materials: dict[str, tuple[tuple[float, ...], str | None]]
-    #: 絵の書かれた名前 -> 開いてよければ解いた場所
+    #: 絵の書かれた名前 -> 開いてよければ実体の場所
     textures: dict[str, Path | None]
     refused: tuple[Path, ...]
 
 
 def _walk(path: Path, scope: ModelScope | None) -> _Walked | None:
-    """OBJ と、それが指す MTL と絵の名前を、:func:`authorize_model_file` を通して読む
+    """OBJ と、それが指す MTL と絵を、:func:`_open_checked` を通して読む
 
     描く時（:func:`load_model`）も、外の AI が置く時（:func:`model_dependencies`）も、持ち出し用
-    パッケージに収める時（:func:`model_files`）も、これ 1 つで決める
+    パッケージに収める時（:func:`model_files`）も、これ 1 つで決める 絵も開いて実体の場所を
+    確かめる（中は読まない） 置く時の記録と描く時の断りを同じにするため
     """
-    obj = authorize_model_file(path, "model", scope=scope)
-    if obj is None:
+    opened = _open_checked(path, "model", scope=scope)
+    if opened.place is None or opened.data is None:
         return None
-    data = _read_limited(obj)
-    if data is None:
-        return None
+    obj, data = opened.place, opened.data
     try:
         parsed = native.mesh3d_parse_obj(data)
-        folder = obj.parent.stat()
-    except (ValueError, OSError):
+    except ValueError:
         return None
+    folder = obj.parent
     refused: list[Path] = []
-    libraries: list[tuple[str, Path | None]] = []
+    libraries: list[tuple[str, Path | None, bytes | None]] = []
     materials: dict[str, tuple[tuple[float, ...], str | None]] = {}
     textures: dict[str, Path | None] = {}
 
-    def allowed(name: str, purpose: Purpose) -> Path | None:
-        place = authorize_model_file(obj.parent / name, purpose, folder=folder, scope=scope)
-        if place is None:
-            refused.append(obj.parent / name)
-        return place
+    def checked(name: str, purpose: Purpose, *, read: bool) -> _Opened:
+        found = _open_checked(folder / name, purpose, folder=folder, scope=scope, read=read)
+        if found.refused:
+            refused.append(folder / name)
+        return found
 
     for library in parsed.libraries:
-        place = allowed(library, "library")
-        libraries.append((library, place))
-        text = _read_limited(place) if place is not None else None
-        if text is None:
+        found = checked(library, "library", read=True)
+        libraries.append((library, found.place, found.data))
+        if found.data is None:
             continue
-        for name, color, texture in native.mesh3d_parse_mtl(text):
+        for name, color, texture in native.mesh3d_parse_mtl(found.data):
             materials.setdefault(name, (color, texture))
     for _color_value, texture in materials.values():
         if texture and texture not in textures:
-            textures[texture] = allowed(texture, "texture")
+            textures[texture] = checked(texture, "texture", read=False).place
     return _Walked(
         obj=obj,
+        data=data,
         parsed=parsed,
         libraries=tuple(libraries),
         materials=materials,
@@ -352,34 +417,71 @@ def model_dependencies(path: Path, scope: ModelScope) -> tuple[Path, ...]:
     """外の AI が置いた OBJ ``path`` が指す MTL と絵のうち、描く時に断る物（開かない）
 
     外の AI がモデルを置いた時に結果へ添える（``unread_model_files``） 描く時と同じ
-    :func:`authorize_model_file` で決めるので、置けたのに描くと欠ける食い違いが無い OBJ そのものが
+    :func:`_open_checked` で決めるので、置けたのに描くと欠ける食い違いが無い OBJ そのものが
     範囲の外なら何も開かず空（置く所が断る）
     """
     walked = _walk(path, scope)
     return walked.refused if walked is not None else ()
 
 
+def read_model_texture(model: Model, path: Path) -> bytes | None:
+    """モデルの材質の絵を読む 読む直前に、読んだ OBJ のフォルダと範囲で確かめ直す
+
+    覚えておいたモデルの絵の場所は読んだ時に確かめた物 後でその場所をリンクへ差し替えられると、
+    次に描き直す時に範囲の外の画像を読む（#654 の CodeRabbit） 読むたびに確かめ、だめなら
+    ``None``（白で描く）
+    """
+    if model.folder is None:
+        return None
+    return _open_checked(path, "texture", folder=model.folder, scope=model.scope).data
+
+
 @dataclass(frozen=True, slots=True)
 class ModelFiles:
     """持ち出し用パッケージに収めるモデルのファイル（:func:`model_files`）
 
-    ``libraries`` と ``textures`` は書かれた名前と解いた場所 開いてよい物だけ
+    どれも確かめた記述子のまま読んだ中身を持つ（名前で開き直さない） ``libraries`` と
+    ``textures`` は（書かれた名前, 実体の場所, 中身） 開いてよい物だけ ``refused`` は
+    描く時に断るので収めない物
     """
 
     obj: Path
-    libraries: tuple[tuple[str, Path], ...]
-    textures: tuple[tuple[str, Path], ...]
+    data: bytes
+    libraries: tuple[tuple[str, Path, bytes], ...]
+    textures: tuple[tuple[str, Path, bytes], ...]
+    refused: tuple[Path, ...]
 
 
-def model_files(path: Path) -> ModelFiles | None:
-    """OBJ ``path`` と、描く時に読む MTL と絵（持ち出し用パッケージに収める物）"""
-    walked = _walk(path, None)
+def model_files(path: Path, scope: ModelScope | None = None) -> ModelFiles | None:
+    """OBJ ``path`` と、描く時に読む MTL と絵（持ち出し用パッケージに収める物）
+
+    ``scope`` は外の AI が置いたモデルの時に渡す 描く時と同じ範囲で決めるので、描く時に断る
+    MTL と絵はパッケージにも入らない（#654 の CodeRabbit の講評）
+    """
+    walked = _walk(path, scope)
     if walked is None:
         return None
+    folder = walked.obj.parent
+    refused = list(walked.refused)
+    textures: list[tuple[str, Path, bytes]] = []
+    for name, place in walked.textures.items():
+        if place is None:
+            continue
+        found = _open_checked(place, "texture", folder=folder, scope=scope)
+        if found.refused:
+            refused.append(place)
+        elif found.place is not None and found.data is not None:
+            textures.append((name, found.place, found.data))
     return ModelFiles(
         obj=walked.obj,
-        libraries=tuple((name, place) for name, place in walked.libraries if place is not None),
-        textures=tuple((name, place) for name, place in walked.textures.items() if place),
+        data=walked.data,
+        libraries=tuple(
+            (name, place, data)
+            for name, place, data in walked.libraries
+            if place is not None and data is not None
+        ),
+        textures=tuple(textures),
+        refused=tuple(dict.fromkeys(refused)),
     )
 
 
@@ -464,12 +566,14 @@ def load_model(path: Path, adjust: bool, *, scope: ModelScope | None = None) -> 
         for texture, (first, count) in zip(textures, ranges, strict=True)
         if count > 0
     )
-    seen = dict.fromkeys(place for _name, place in walked.libraries if place is not None)
+    seen = dict.fromkeys(place for _name, place, _data in walked.libraries if place is not None)
     return Model(
         vertices=out,
         parts=parts,
         libraries=tuple((place, _signature(place)) for place in seen),
         refused=walked.refused,
+        folder=walked.obj.parent,
+        scope=scope,
     )
 
 

@@ -99,6 +99,7 @@
     "範囲だけを切り出せず、全体を入れた素材": "Media included in full because the ranges could not be cut out",
     "付け足しの情報を取り除けずに入れた物": "Files included without removing metadata",
     "見つからなかったファイル（設定が指していた物）": "Files not found (referenced by settings)",
+    "描く時に開かないので入れなかったモデルのファイル（範囲の外の MTL と絵など）": "Model files left out because they are not opened when drawing (MTL and images outside the allowed places, etc.)",
     "使っていないので入れなかった素材（素材一覧には残る）": "Unused media not included (still listed in the media list)",
     "H.264 にし直して入れた素材（元との差 PSNR・大きさ）": "Media re-encoded to H.264 (PSNR difference from the original, size)",
     "し直せず（差が大きい・小さくならない・形が合わない）元のまま入れた素材": "Media included as is because it could not be re-encoded (difference too large, not smaller, or unsupported format)",

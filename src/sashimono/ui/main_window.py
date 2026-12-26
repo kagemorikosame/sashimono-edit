@@ -608,6 +608,15 @@ def _copy_note(path: Path, copy: Path | None) -> str:
     )
 
 
+def _scope_of(path: Path | None, preferences: Preferences) -> ModelScope:
+    """作品の場所と設定から、外の AI に使わせてよい場所を作る"""
+    return ModelScope.of(
+        path,
+        ((folder.path, folder.category) for folder in preferences.explorer_folders),
+        preferences.explorer_ai_categories,
+    )
+
+
 class MainWindow(QMainWindow):
     """編集画面"""
 
@@ -1771,6 +1780,10 @@ class MainWindow(QMainWindow):
             set_field_lua_allowed(preferences.ai_field_lua)
             # 許す設定は作品の止める値より上で効く AI が開いた作品の欄の Lua を走らせるか
             # 止めるかが替わり、絵が変わる
+            self._preview.refresh_all()
+        if _scope_of(self._path, previous) != _scope_of(self._path, preferences):
+            # 外の AI が置いたモデルの MTL と絵を読む範囲が変わった 描いてある絵は前の範囲の物
+            # なので描き直す（#654 の CodeRabbit）
             self._preview.refresh_all()
         self._request_all_proxies()
         self._apply_auto_quality()
@@ -3061,7 +3074,11 @@ class MainWindow(QMainWindow):
 
     def _on_explorer_folders(self, folders: tuple[LibraryFolder, ...]) -> None:
         """エクスプローラーで登録を変えた 設定に覚え、次に開いたときも同じ登録にする"""
+        before = self.model_scope()
         self._remember_preferences(replace(self._preferences, explorer_folders=tuple(folders)))
+        if self.model_scope() != before:
+            # 外の AI が置いたモデルの MTL と絵を読む範囲が変わった 前の範囲で描いた絵を捨てる
+            self._preview.refresh_all()
 
     def _place_explorer_files(self, paths: list[Path]) -> None:
         """エクスプローラーの〔タイムラインへ〕 読み込んで再生位置へ置く
@@ -4867,6 +4884,9 @@ class MainWindow(QMainWindow):
         （:func:`~sashimono.ai.safety.pinned` AI の書き出し #327 と同じ）
         """
         scratch = userdirs.cache_root() / "package-scratch"
+        # 外の AI が置いたモデルの MTL と絵は、描く側と同じ範囲で収める 書き出しの途中で設定を
+        # 変えても、始めた時の範囲で最後まで決める（裏のスレッドから設定を読まない）
+        scope = self.model_scope()
 
         def work(progress: Callable[[float, str], None], cancelled: Callable[[], bool]) -> object:
             def write(path: Path) -> PackResult:
@@ -4878,6 +4898,7 @@ class MainWindow(QMainWindow):
                     progress=progress,
                     cancelled=cancelled,
                     expect=expect,
+                    scope=scope,
                 )
 
             if check is None:
@@ -4932,6 +4953,7 @@ class MainWindow(QMainWindow):
                 *result.whole_instead,
                 *result.missing_files,
                 *result.unused_media,
+                *result.withheld_model_files,
             )
             job.note(summary)
             if not job.by_assistant:
@@ -5999,12 +6021,7 @@ class MainWindow(QMainWindow):
 
     def model_scope(self) -> ModelScope:
         """外の AI に使わせてよい場所の今の値（:mod:`sashimono.core.model_scope`）"""
-        preferences = self._preferences
-        return ModelScope.of(
-            self._path,
-            ((folder.path, folder.category) for folder in preferences.explorer_folders),
-            preferences.explorer_ai_categories,
-        )
+        return _scope_of(self._path, self._preferences)
 
     @property
     def material_library(self) -> MaterialLibrary:

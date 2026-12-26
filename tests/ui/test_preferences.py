@@ -898,3 +898,32 @@ class TestTheParallelDecodeSetting:
                 dialog.close()
         finally:
             window.close()
+
+
+class TestTheModelPlaces:
+    """外の AI が置いたモデルの MTL と絵を読む範囲（素材ライブラリの登録と AI に使わせる分類）"""
+
+    def test_changing_the_places_redraws_the_preview(self, qt_application: QApplication) -> None:
+        """範囲を変えても描き直さないと、前の範囲で読んだ（読まなかった）材質のまま描き続ける
+        （#654 の CodeRabbit）
+        """
+        from sashimono.core.material_library import LibraryFolder
+
+        del qt_application
+        window = MainWindow(Project.create(), confirm_unsaved=False)
+        try:
+            refreshed: list[bool] = []
+            window._preview.refresh_all = lambda: refreshed.append(True)  # type: ignore[method-assign]
+            folder = LibraryFolder(path=str(Path.cwd()), category="効果音")
+            window._apply_preferences(
+                Preferences(explorer_folders=(folder,), explorer_ai_categories=("効果音",))
+            )
+            assert refreshed, "使わせる分類を変えても描き直していない"
+            refreshed.clear()
+            window._on_explorer_folders(())
+            assert refreshed, "エクスプローラーで登録を外しても描き直していない"
+            refreshed.clear()
+            window._on_explorer_folders(())
+            assert not refreshed, "範囲が変わらないのに描き直した"
+        finally:
+            window.close()

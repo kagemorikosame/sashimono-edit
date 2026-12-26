@@ -59,18 +59,73 @@ def test_a_sibling_folder_that_differs_only_in_case_is_outside(tmp_path: Path) -
     assert [place.name for place in model.refused] == ["a.mtl"]
 
 
-def test_the_folder_is_compared_by_identity_not_by_case() -> None:
-    """名前の比べ方に頼らず、フォルダの身元（装置と番号）で比べる 区別するフォルダで別の物を同じと
-    扱わない形 ``normcase`` でそろえると Windows では ``Models`` と ``models`` が同じになる
+def _link_folder(link: Path, target: Path) -> None:
+    """``link`` を ``target`` を指すフォルダのリンクにする Windows は特権の要らない接合点"""
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+def _swapped_before_opening(
+    monkeypatch: pytest.MonkeyPatch, name: str, folder: Path, outside: Path
+) -> None:
+    """``name`` を開く直前に、``folder`` を ``outside`` を指すリンクへ差し替える（1 度だけ）"""
+    plain = os.open
+    swapped: list[bool] = []
+
+    def opening(path: object, flags: int, *args: object, **kwargs: object) -> int:
+        if not swapped and Path(str(path)).name == name:
+            swapped.append(True)
+            folder.rename(folder.with_name(folder.name + "-前"))
+            _link_folder(folder, outside)
+        return plain(path, flags, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "open", opening)
+
+
+def test_a_library_swapped_after_the_check_is_not_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """確かめた名前を後から開き直すと、その間にフォルダをリンクへ差し替えられた時、範囲の外の
+    MTL を読む（#654 の CodeRabbit） 開いた物の実体の場所で確かめ直し、同じ手のまま読む
     """
-    found = Path.cwd().stat()
+    models, outside = tmp_path / "models", tmp_path / "外"
+    (models / "sub").mkdir(parents=True)
+    outside.mkdir()
+    (models / "sub" / "a.mtl").write_text("newmtl red\nKd 0 0 1\n", encoding="utf-8")
+    (outside / "a.mtl").write_text("newmtl red\nKd 1 0 0\n", encoding="utf-8")
+    obj = models / "形.obj"
+    obj.write_text(f"mtllib sub/a.mtl\n{_TRIANGLE}usemtl red\nf 1 2 3\n", encoding="utf-8")
+    _swapped_before_opening(monkeypatch, "a.mtl", models / "sub", outside)
+    model = shapes3d.load_model(obj, False)
+    assert model is not None
+    assert (1.0, 0.0, 0.0) not in _colours(model)
+    assert [place.name for place in model.refused] == ["a.mtl"]
 
-    class Other:
-        st_dev = found.st_dev
-        st_ino = found.st_ino + 1
 
-    assert shapes3d._under(Path.cwd() / "a.mtl", found)
-    assert not shapes3d._under(Path.cwd() / "a.mtl", Other())  # type: ignore[arg-type]
+def test_a_picture_swapped_after_loading_is_not_read(tmp_path: Path) -> None:
+    """読んだ時に確かめた絵の場所も、後でリンクへ差し替えられると範囲の外を指す 描く直前に
+    確かめ直す（#654 の CodeRabbit） 覚えた場所の名前で読むと、範囲の外の画像を読む
+    """
+    models, outside = tmp_path / "models", tmp_path / "外"
+    (models / "tex").mkdir(parents=True)
+    outside.mkdir()
+    (models / "tex" / "a.png").write_bytes(b"inside")
+    (outside / "a.png").write_bytes(b"outside")
+    (models / "a.mtl").write_text("newmtl pic\nKd 1 1 1\nmap_Kd tex/a.png\n", encoding="utf-8")
+    obj = models / "形.obj"
+    obj.write_text(f"mtllib a.mtl\n{_TRIANGLE}usemtl pic\nf 1 2 3\n", encoding="utf-8")
+    model = shapes3d.load_model(obj, False)
+    assert model is not None
+    ((texture, _first, _count),) = model.parts
+    assert texture is not None
+    assert shapes3d.read_model_texture(model, texture) == b"inside"
+    (models / "tex").rename(models / "tex-前")
+    _link_folder(models / "tex", outside)
+    assert shapes3d.read_model_texture(model, texture) is None
 
 
 def test_a_special_file_is_not_read_forever(tmp_path: Path) -> None:
@@ -114,17 +169,17 @@ def test_the_obj_itself_is_checked_before_it_is_read(
     obj = outside / "形.obj"
     obj.write_text(f"mtllib a.mtl\n{_TRIANGLE}f 1 2 3\n", encoding="utf-8")
     read: list[Path] = []
-    plain = shapes3d._read_limited
+    plain = os.open
 
-    def watched(path: Path) -> bytes | None:
-        read.append(path)
-        return plain(path)
+    def watched(path: object, flags: int, *args: object, **kwargs: object) -> int:
+        read.append(Path(str(path)))
+        return plain(path, flags, *args, **kwargs)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(shapes3d, "_read_limited", watched)
+    monkeypatch.setattr(os, "open", watched)
     scope = ModelScope(project_folder=str(inside))
     assert shapes3d.model_dependencies(obj, scope) == ()
     assert shapes3d.load_model(obj, False, scope=scope) is None
-    assert read == []
+    assert all(path.name != "形.obj" for path in read)
 
 
 def test_an_outside_ai_model_keeps_to_the_deepest_registration(tmp_path: Path) -> None:

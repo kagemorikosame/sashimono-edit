@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -883,7 +884,6 @@ def test_a_model_moved_outside_by_set_param_is_never_opened(
     from sashimono.core.commands import AddClip
     from sashimono.core.model import Clip, GeneratedSource
     from sashimono.effects.sources import MODEL
-    from sashimono.engine import shapes3d
 
     host = outside.host
     project_folder = tmp_path / "作品"
@@ -899,13 +899,13 @@ def test_a_model_moved_outside_by_set_param_is_never_opened(
     clip = Clip(timeline_start=100000, duration=10, source=source)
     host.apply_commands([AddClip(track.id, clip)], "本人が置いた")
     opened: list[Path] = []
-    plain = shapes3d._read_limited
+    plain = os.open
 
-    def watched(path: Path) -> bytes | None:
-        opened.append(Path(path))
-        return plain(path)
+    def watched(path: object, flags: int, *args: object, **kwargs: object) -> int:
+        opened.append(Path(str(path)))
+        return plain(path, flags, *args, **kwargs)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(shapes3d, "_read_limited", watched)
+    monkeypatch.setattr(os, "open", watched)
     outside.bridge.auto_approve = True
     result = outside.call(
         "set_param",
@@ -968,6 +968,64 @@ def test_a_main_model_sharing_an_id_with_a_scene_model_is_marked(
     assert main.source is not None
     assert main.source.params.get("file") == str(project_folder / "b.obj")
     assert main.source.params.get("outside_ai") is True
+
+
+def test_two_models_sharing_an_id_in_one_timeline_are_never_left_unmarked(
+    outside: Outside, tmp_path: Path
+) -> None:
+    """同じタイムラインに同じ番号のモデルのクリップが 2 本ある壊れた作品 外の AI が file を替える
+    と、番号で当てる命令は最初の 1 本を変え、見張りは後の 1 本を見るので、変わった物に印が付かない
+    （#654 の CodeRabbit） 外の AI の置いた file の物は、どれも印が付いているか、編集ごと断る
+    """
+    from sashimono.core.commands import AddClip, AddTrack
+    from sashimono.core.model import Clip, GeneratedSource, Track, TrackKind
+    from sashimono.effects.sources import MODEL
+
+    host = outside.host
+    project_folder = tmp_path / "作品"
+    project_folder.mkdir()
+    host.saved_at = project_folder / "作品.sme"
+    for name in ("a.obj", "b.obj"):
+        (project_folder / name).write_text("v 0 0 0\n", encoding="utf-8")
+    source = GeneratedSource(
+        kind=MODEL.kind, params={**MODEL.default_params(), "file": str(project_folder / "a.obj")}
+    )
+    first = Clip(timeline_start=100000, duration=10, source=source)
+    second = Track(name="V9", kind=TrackKind.VIDEO)
+    host.apply_commands(
+        [
+            AddClip(host.project.timeline.tracks[0].id, first),
+            AddTrack(second),
+            AddClip(second.id, replace(first, timeline_start=200000)),
+        ],
+        "本人が置いた",
+    )
+    twins = [
+        clip
+        for track in host.project.timeline.tracks
+        for clip in track.clips
+        if clip.id == first.id
+    ]
+    assert len(twins) == 2
+    outside.bridge.auto_approve = True
+    result = outside.call(
+        "set_param",
+        {
+            "clip_id": str(first.id),
+            "target": "source",
+            "name": "file",
+            "value": str(project_folder / "b.obj"),
+        },
+    )
+    changed = [
+        clip.source
+        for track in host.document.project.timeline.tracks
+        for clip in track.clips
+        if clip.source is not None
+        and clip.source.params.get("file") == str(project_folder / "b.obj")
+    ]
+    assert all(found.params.get("outside_ai") is True for found in changed), result
+    assert result["isError"] is True or changed, result
 
 
 def test_the_unread_files_match_what_the_renderer_refuses(outside: Outside, tmp_path: Path) -> None:
