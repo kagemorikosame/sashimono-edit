@@ -1055,7 +1055,11 @@ def test_the_unread_files_match_what_the_renderer_refuses(outside: Outside, tmp_
     (private / "b.png").write_bytes(b"not read")
     (private / "c.mtl").write_text("newmtl c\nKd 0 0 1\n", encoding="utf-8")
     second = shared / "b.obj"
-    second.write_text("mtllib b.mtl\nmtllib 非公開/c.mtl\nv 0 0 0\n", encoding="utf-8")
+    # 絵は OBJ が使う材質の物だけを数えるので、面に b を使わせる
+    second.write_text(
+        "mtllib b.mtl\nmtllib 非公開/c.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl b\nf 1 2 3\n",
+        encoding="utf-8",
+    )
     host.material = MaterialLibrary(
         folders=(
             LibraryFolder(str(shared), CATEGORY_SOUND_EFFECT),
