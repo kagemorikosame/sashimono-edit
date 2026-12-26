@@ -2270,8 +2270,9 @@ _CAMERA_GROUPS: tuple[tuple[tuple[str, ...], ...], ...] = (
 _PROPS = "ランダム小物配置(カメラ制御)"
 _MODEL = "モデルファイル"
 
-#: 簡易変形 ``名前 -> 1 つの角の数の個数`` カメラ制御の物は X・Y・Z、そうでない物は X・Y
-_DEFORMS = {"簡易変形": 2, "簡易変形(カメラ制御)": 3}
+#: 3D の簡易変形 ``名前 -> 1 つの角の数の個数``（X・Y・Z） カメラ制御でない 簡易変形 は
+#: #649 の 2D の四隅の変形（:func:`~sashimono.compat.aviutl.retouch.deform_effect`）が読む
+_DEFORMS = {"簡易変形(カメラ制御)": 3}
 
 #: ランダム小物配置の 形状 の文字列（本体の中の物 7 つとも AviUtl2 に描かせた）
 _PROP_SHAPES = {
@@ -2286,7 +2287,7 @@ _PROP_SHAPES = {
 
 
 def _deform(entry: ExoEntry, log: CompatibilityReport) -> Effect | None:
-    """簡易変形を四隅の変形へ
+    """簡易変形(カメラ制御)を 3D の四隅の変形（``deform_3d``）へ
 
     座標 は四隅（左上・右上・右下・左下）の画素を並べた物 AviUtl2 に描かせると、カメラ制御で
     ない物は X・Y の 8 個、カメラ制御の物は X・Y・Z の 12 個のときだけ形が変わり、ほかの数

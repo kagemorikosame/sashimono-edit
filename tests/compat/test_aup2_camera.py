@@ -448,16 +448,18 @@ def _placed_with_report(text: str, tmp_path: Path) -> tuple[Project, Compatibili
     return apply(project, commands), report
 
 
-@pytest.mark.parametrize("written", ["-50,-60,50,-60,50,60,-50,NaN", "-50,-60,50,-60,50,60,-50,あ"])
+@pytest.mark.parametrize(
+    "written", ["-50,-60,0,50,-60,0,50,60,0,-50,60,NaN", "-50,-60,0,50,-60,0,50,60,0,-50,60,あ"]
+)
 def test_deform_with_unreadable_coordinates_is_recorded(tmp_path: Path, written: str) -> None:
     # 壊れると、数でない座標の簡易変形が黙って消え、変形の無い絵が読めた物として残る
     # 数の違う時（AviUtl2 も何もしない）とは分けて記録する（#654 の CodeRabbit）
-    extra = f"[1.2]\neffect.name=簡易変形\n時間経過=0.0\n分割数=30\n座標={written}\n"
+    extra = f"[1.2]\neffect.name=簡易変形(カメラ制御)\n時間経過=0.0\n分割数=30\n座標={written}\n"
     text = HEAD + _camera_object(0) + _text_object(1, layer=1) + extra
     project, report = _placed_with_report(text, tmp_path)
     shot = next(clip for clip in _clips(project) if not clip.is_camera)
     assert all(effect.kind != "deform_3d" for effect in shot.effects)
-    assert report.missing.get("簡易変形の読めない座標") == 1
+    assert report.missing.get("簡易変形(カメラ制御)の読めない座標") == 1
 
 
 def _model_sources(project: Project) -> list[dict[str, object]]:
