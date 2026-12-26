@@ -19,9 +19,16 @@ import numpy as np
 from OpenGL import GL
 
 from sashimono.core.model import Effect
-from sashimono.engine.camera3d import CameraView, plane_pose
+from sashimono.engine.camera3d import FAR, CameraView, placed_points, plane_pose
 from sashimono.engine.gpu import Compositor, Framebuffer
+from sashimono.engine.gpu.post3d import DEPTH_BLUR_SCALE, SceneFinish, blur_reach
 from sashimono.engine.gpu.scene3d import DepthScene, Plane
+from sashimono.engine.lighting import Bloom, Lighting
+
+#: 3D の品質ごとの 影の絵の 1 辺・影の縁をならす幅・深度ぼけの拾う点の数
+#: 高は AviUtl2 と同じ柔らかさ（影の範囲 20000 で縁が 10 画素ほど 影の絵の 1 画素ぶん）
+#: 標準は影の絵を半分の細かさにして、縁が倍ほど柔らかく粗くなる
+QUALITY = {"standard": (1024, 0, 48), "high": (2048, 0, 160)}
 
 __all__ = ["CameraStage", "screen_box"]
 
@@ -36,6 +43,7 @@ class CameraStage:
 
     def __init__(self) -> None:
         self._scene: DepthScene | None = None
+        self._finish: SceneFinish | None = None
         self._buffers: list[Framebuffer] = []
         self._planes: list[Plane] = []
         #: このカメラで写し取った絵の数（置き場を使う数）
@@ -91,7 +99,11 @@ class CameraStage:
         resolution: tuple[int, int],
         order: int,
         *,
+        view: CameraView | None = None,
         shrink: float = 1.0,
+        facing: str = "standard",
+        gloss: float = 70.0,
+        cull: bool = False,
         box: tuple[int, int, int, int] | None = None,
         pivot: tuple[float, float, float, float] | None = None,
         mirror: tuple[float, float, float, float] | None = None,
@@ -99,6 +111,8 @@ class CameraStage:
         """``layer`` に描いた 1 本の絵を板にする ``placing`` は固定の変形（近い物から）
 
         ``shrink`` は絵を縮めて描いた倍率（置くときに同じだけ広げる）
+        ``facing`` はカメラの方を向くか（カメラ制御オプション 向かせるには ``view`` が要る）
+        ``gloss`` は光沢度、``cull`` は裏から見える所を描かないか
         ``box`` は呼ぶ側が測った中身の範囲 測り直すと GPU を待つ読み戻しが板ごとにもう 1 回入る
         ``pivot`` は変形の支点を決める絵の入れ物（``u_object`` 画面の画素 画面の中央が原点）
         切り抜きは中身の範囲だけを狭め、入れ物は変えない 中身の範囲で支点を決めると、
@@ -118,14 +132,33 @@ class CameraStage:
         placed_box = screen_box(layer, box, resolution, shrink)
         x0, y0, x1, y1 = placed_box
         turning = pivot if pivot is not None else placed_box
-        pose = plane_pose(placing, frame, turning, mirror if mirror is not None else turning)
-        # 左下・右下・左上・右上（Y 下向きの空間なので下は y1）
-        flat = ((x0, y1), (x1, y1), (x0, y0), (x1, y0))
-        corners: list[tuple[float, float, float]] = []
-        for x, y in flat:
-            placed = pose @ np.array([x, y, 0.0, 1.0])
-            corners.append((float(placed[0]), float(placed[1]), float(placed[2])))
-        self._planes.append(Plane(texture=buffer.color, corners=tuple(corners), order=order))
+        # 左下・右下・左上・右上（Y 下向きの空間なので下は y1） 置き方は外枠と同じ物を通す
+        # （:func:`~sashimono.engine.camera3d.placed_points`）
+        flat = ((x0, y1, 0.0), (x1, y1, 0.0), (x0, y0, 0.0), (x1, y0, 0.0))
+        points = placed_points(
+            flat,
+            placing,
+            frame,
+            turning,
+            mirror if mirror is not None else turning,
+            facing=facing,
+            view=view,
+        )
+        corners = tuple((float(p[0]), float(p[1]), float(p[2])) for p in points)
+        self._planes.append(
+            Plane(
+                texture=buffer.color,
+                corners=corners,
+                order=order,
+                gloss=gloss,
+                cull=cull,
+                # 反転を含むかは置き方の向きの符号で見る（向かせる回しと傾きは符号を変えない）
+                mirrored=bool(
+                    np.linalg.det(plane_pose(placing, frame, turning, mirror or turning)[:3, :3])
+                    < 0.0
+                ),
+            )
+        )
 
     @property
     def count(self) -> int:
@@ -138,11 +171,17 @@ class CameraStage:
         view: CameraView,
         *,
         mix: bool,
+        lighting: Lighting | None = None,
+        bloom: Bloom | None = None,
+        depth_blur: float = 0.0,
+        quality: str = "high",
+        resolution: tuple[int, int] = (1920, 1080),
         keep: bool = False,
         upto: int | None = None,
     ) -> None:
         """集めた板を ``target``（透明から始めた合成先）へ描く
 
+        ``depth_blur`` はカメラ制御の深度ぼけ、``quality`` は 3D の品質（standard / high）
         ``keep`` なら描いた後も板を残す 撮る途中で、それまでに撮った絵を画面として読む物
         （フレームバッファ・スクリプトの画面）に渡すために使う ``upto`` を渡すと、その数
         （:attr:`count`）までに集めた板だけを描く（板は残す） 直前オブジェクトが下の物を描き
@@ -150,12 +189,84 @@ class CameraStage:
         """
         planes = self._planes if upto is None else self._planes[:upto]
         if planes:
-            if self._scene is None:
-                self._scene = DepthScene()
-            self._scene.render(target.canvas, planes, view, mix=mix)
+            self._draw(
+                target,
+                planes,
+                view,
+                mix=mix,
+                lighting=lighting,
+                bloom=bloom,
+                depth_blur=depth_blur,
+                quality=quality,
+                resolution=resolution,
+            )
         if not keep and upto is None:
             self._planes = []
             self._used = max(self._used, self._captured)
+
+    def _draw(
+        self,
+        target: Compositor,
+        planes: list[Plane],
+        view: CameraView,
+        *,
+        mix: bool,
+        lighting: Lighting | None,
+        bloom: Bloom | None,
+        depth_blur: float,
+        quality: str,
+        resolution: tuple[int, int],
+    ) -> None:
+        """``planes`` を ``target`` へ描き、光・深度ぼけ・ブルームの仕上げを当てる"""
+        if self._scene is None:
+            self._scene = DepthScene()
+        shadow_size, shadow_reach, samples = QUALITY.get(quality, QUALITY["high"])
+        # ブルームは光が 1 を超えた所だけをにじませる 光源が無ければ何もにじまない（AviUtl2）
+        glowing = bloom is not None and lighting is not None
+        self._scene.render(
+            target.canvas,
+            planes,
+            view,
+            mix=mix,
+            lighting=lighting,
+            linear=not target.encoded,
+            shadow_size=shadow_size,
+            shadow_reach=shadow_reach,
+            glow=glowing,
+            soft_depth=depth_blur > 0.0,
+        )
+        scale = target.height / max(resolution[1], 1)
+        if depth_blur > 0.0:
+            if self._finish is None:
+                self._finish = SceneFinish()
+            focus = float(np.linalg.norm(np.subtract(view.target, view.eye)))
+            strength = depth_blur * DEPTH_BLUR_SCALE * scale
+            to_view = view.view_matrix()
+            depths = [
+                float((to_view @ np.array([*corner, 1.0]))[2])
+                for plane in planes
+                for corner in plane.corners
+            ]
+            self._finish.depth_blur(
+                target.canvas,
+                self._scene.soft_depth_texture,
+                far=FAR,
+                focus=focus,
+                strength=strength,
+                radius=blur_reach(strength, focus, depths),
+                samples=samples,
+            )
+        if bloom is not None and glowing:
+            if self._finish is None:
+                self._finish = SceneFinish()
+            self._finish.bloom(
+                target.canvas,
+                self._scene.glow_texture,
+                strength=bloom.strength,
+                spread=bloom.spread,
+                scale=scale,
+                linear=not target.encoded,
+            )
 
     def end_frame(self) -> None:
         """1 コマを描き終えた 近ごろのどのコマも使わなかった置き場を放す
@@ -181,6 +292,9 @@ class CameraStage:
         if self._scene is not None:
             self._scene.release()
             self._scene = None
+        if self._finish is not None:
+            self._finish.release()
+            self._finish = None
 
 
 def screen_box(

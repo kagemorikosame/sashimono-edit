@@ -62,6 +62,8 @@ BY_EXPORT_SETTINGS = frozenset(
 #: 編集の時に作品へ書き込む物（字幕・強調・つなぎ目など）は作品ごと子へ渡る
 NOT_FOR_THE_CHILD = frozenset(
     {
+        # 3D の品質はプレビューの速さ用 書き出しのレンダラはいつも高で描く（#592）
+        "scene_quality",
         # 控え・先読み・解析 プレビューの速さ用で、書き出しは控えを使わない
         "use_proxy",
         "proxy_height",

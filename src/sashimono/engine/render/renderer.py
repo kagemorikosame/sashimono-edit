@@ -61,7 +61,7 @@ from sashimono.effects.scenery import is_drawing, is_scenery, with_scenery
 from sashimono.effects.sources import PREVIOUS_OBJECT
 from sashimono.engine.audio_shapes import spectrum_window
 from sashimono.engine.cache.proxy import ProxyStore
-from sashimono.engine.camera3d import camera_view, flat_effects
+from sashimono.engine.camera3d import CameraView, camera_view, flat_effects, plane_option
 from sashimono.engine.decode import AudioDecoder, ProbeError, VideoDecoder
 from sashimono.engine.gpu import (
     IDENTITY,
@@ -79,6 +79,7 @@ from sashimono.engine.gpu import (
     fit_placement,
 )
 from sashimono.engine.gpu.projection import homography, project
+from sashimono.engine.lighting import gloss_of, scene_bloom, scene_lighting
 from sashimono.engine.motion_shapes import TrailPaths
 from sashimono.engine.render.backdrop import BLACK, CHECKER_ROWS, Backdrop
 from sashimono.engine.render.camera import CameraStage, screen_box
@@ -969,6 +970,8 @@ class FrameRenderer:
         #: 段ごとに、最後に写し取ったフレームバッファのクリップ 写し取った絵は
         #: ``framebuffer_seen`` の合成先にある（:meth:`_draw_previous` が下の写しに使う）
         self._framebuffer_seen: dict[int, str] = {}
+        #: 写し取った絵を置く合成先の役目 切り抜く形を描く間（:meth:`_capture`）は別の役目にする
+        self._seen_role = "framebuffer_seen"
         #: 音声波形が音を読むデコーダ（道ごと） 映像のデコーダとは別に持つ
         self._audio: OrderedDict[WaveformKey, AudioDecoder] = OrderedDict()
         #: 開けなかった音 毎フレーム開き直さないために覚えておく
@@ -999,6 +1002,9 @@ class FrameRenderer:
         #: カメラ制御で撮るか 偽ならカメラ制御を無いものとして、受け持つ物を平らに描く
         #: （プレビューの「正面から見た絵」） 書き出しは作り直さずに使うので必ず真
         self._camera_view = True
+        #: 3D の品質（影の細かさと深度ぼけの滑らかさ） 書き出しはいつも高 プレビューは
+        #: 設定の値を入れる（:meth:`set_scene_quality`）
+        self._scene_quality = "high"
         self._closed = False
 
     @property
@@ -1094,6 +1100,14 @@ class FrameRenderer:
         貯めた絵はどちらで描いたかを持たないので、切り替えた側（プレビュー）が捨てる
         """
         self._camera_view = bool(enabled)
+
+    @property
+    def scene_quality(self) -> str:
+        return self._scene_quality
+
+    def set_scene_quality(self, quality: str) -> None:
+        """3D の品質（``standard`` / ``high``） 描く絵が変わるので、貯めた絵は呼ぶ側が捨てる"""
+        self._scene_quality = "standard" if quality == "standard" else "high"
 
     def _resize(self, width: int, height: int) -> None:
         with self._context:
@@ -2214,10 +2228,24 @@ class FrameRenderer:
         （木製看板テロップは、板の下に不透明度 56.4%（YMM4 の設定の値）の陰の図形を敷いている
         当てていたころは板が 56.4% しか出ず、下の木枠が透けて見えていた）
         不透明度は、この形で切り抜いたクリップ自身を描くときに当たる
+
+        形を描く間にフレームバッファが写し取った画面は、直前オブジェクトが写す絵（最初に描いた
+        ときに写し取った物 :meth:`_draw_previous`）とは別の所へ置き、覚えも戻す 同じ所へ置くと、
+        切り抜く直前オブジェクトの写しが、形のために後から取り直した画面（カメラの中では撮った
+        板の無いカメラより下の絵だけ）になる（#650 の承認の講評）
         """
         layer = self._layer("below", depth)
         shape = replace(clip, opacity=AnimatedValue(1.0))
-        self._draw_into(layer, track, shape, frame, rate, depth)
+        outer_role, outer_seen = self._seen_role, self._framebuffer_seen.get(depth)
+        self._seen_role = "framebuffer_seen_shape"
+        try:
+            self._draw_into(layer, track, shape, frame, rate, depth)
+        finally:
+            self._seen_role = outer_role
+            if outer_seen is None:
+                self._framebuffer_seen.pop(depth, None)
+            else:
+                self._framebuffer_seen[depth] = outer_seen
         return layer
 
     def _draw_clipped(
@@ -2490,19 +2518,38 @@ class FrameRenderer:
             return
         resolution = self._project.settings.resolution
         local = frame - camera.timeline_start
-        view = camera_view(camera.source.params, local, resolution)
+        view = camera_view(camera.source.params, local, resolution, camera.effects)
         layer = self._layer("camera", depth)
         stage = self._camera_stage(depth)
         stage.begin()
         mix = camera.source.params.get("manner") == "aviutl"
+        blur = camera.source.params.get("depth_blur")
+        lighting = scene_lighting(camera.effects, local)
+        bloom = scene_bloom(camera.effects, local)
+        depth_blur = max(blur.at(local), 0.0) if isinstance(blur, AnimatedValue) else 0.0
         outer = self._compositor
+
+        def finish(target: Compositor, *, keep: bool, upto: int | None = None) -> None:
+            stage.finish(
+                target,
+                view,
+                mix=mix,
+                lighting=lighting,
+                bloom=bloom,
+                depth_blur=depth_blur,
+                quality=self._scene_quality,
+                resolution=resolution,
+                keep=keep,
+                upto=upto,
+            )
 
         def screen_so_far(upto: int, role: str) -> Compositor:
             # カメラより下に重ねた絵の上へ、それまでに撮った板（``upto`` 枚）を撮って重ねる 板だけを
-            # 写すと、先に撮った赤の上のフレームバッファが黒い画面を写す
+            # 写すと、先に撮った赤の上のフレームバッファが黒い画面を写す 光と深度ぼけも
+            # 撮り終えた絵と同じに当てる
             shot_so_far = self._layer("camera_so_far", depth)
             shot_so_far.begin((0.0, 0.0, 0.0, 0.0))
-            stage.finish(shot_so_far, view, mix=mix, keep=True, upto=upto)
+            finish(shot_so_far, keep=True, upto=upto)
             # 置き場は役目（``role``）ごとに分ける 直前オブジェクトが下の物の画面を作り直しても、
             # 自分の画面を上書きしない
             shown = self._layer(role, depth)
@@ -2519,12 +2566,12 @@ class FrameRenderer:
             # （いつもの重ねで描いた物と同じ） 外の一覧へ戻すと、カメラの範囲の外のすぐ上に
             # 置いた直前オブジェクトが、カメラの撮った物を写せずに何も描かない
             for order, shot in enumerate(shots):
-                self._shoot(stage, layer, shot, order, frame, rate, depth, drawn)
+                self._shoot(stage, layer, shot, order, frame, rate, depth, drawn, view)
         finally:
             self._camera_screen = outer_screen
         nested = self._nested_layer(depth + 1)
         nested.begin((0.0, 0.0, 0.0, 0.0))
-        stage.finish(nested, view, mix=mix)
+        finish(nested, keep=False)
         self._draw_nested(track, camera, nested, local, rate)
 
     def _shoot(
@@ -2537,6 +2584,7 @@ class FrameRenderer:
         rate: FrameRate,
         depth: int,
         drawn: Collection[TrackId],
+        view: CameraView,
     ) -> None:
         """カメラが撮る物 1 つを板にする いつもの重ねと同じ条件（当てるグループ制御・
         切り抜き・残像・1 枚にまとめるグループ）をここで板の作り方へ移す
@@ -2557,7 +2605,21 @@ class FrameRenderer:
                 below_clip = grouped(below_clip, below_groups, frame)
             shape = self._capture(below_track, below_clip, frame, rate, depth)
             self._paint(layer, lambda: self._draw_clipped(target, clip, frame, rate, depth, shape))
-            stage.add(layer, (), 0, resolution, order)
+            # 材質設定とカメラ制御オプションは切り抜く側の物も板へ渡す 渡さないと光沢度は既定の 70、
+            # 向きは標準、裏面も描くままになり、置いた設定が効かない（#653 の CodeRabbit）
+            own = frame - shot.clip.timeline_start
+            facing, cull = plane_option(shot.clip.effects, own)
+            stage.add(
+                layer,
+                (),
+                0,
+                resolution,
+                order,
+                view=view,
+                facing=facing,
+                cull=cull,
+                gloss=gloss_of(shot.clip.effects, own),
+            )
             self._drawn.append((target, clip))
             return
         if not shot.members:
@@ -2577,10 +2639,13 @@ class FrameRenderer:
                         rate,
                         depth,
                         order,
+                        view,
                     )
         flat, placing = flat_effects(clip.effects)
         picture = replace(clip, effects=flat, blend_mode=BlendMode.NORMAL)
-        self._plane(stage, layer, target, picture, placing, frame, rate, depth, order, shot.members)
+        self._plane(
+            stage, layer, target, picture, placing, frame, rate, depth, order, view, shot.members
+        )
         if not shot.members:
             self._drawn.append((target, clip))
 
@@ -2595,6 +2660,7 @@ class FrameRenderer:
         rate: FrameRate,
         depth: int,
         order: int,
+        view: CameraView,
         members: tuple[Track, ...] = (),
     ) -> None:
         """固定の変形を外した ``picture`` を ``layer`` に描き、``placing`` で置く板にする
@@ -2693,14 +2759,20 @@ class FrameRenderer:
                 pivot = screen_box(layer, seen[1], resolution)
             if seen[2] is not None:
                 mirror = screen_box(layer, seen[2], resolution)
-        local = frame - picture.timeline_start
+        own = frame - picture.timeline_start
+        # カメラ制御オプションと材質設定は板の絵を作る側（固定の変形でない物）に残っている
+        facing, cull = plane_option(picture.effects, own)
         stage.add(
             layer,
             placing,
-            local,
+            own,
             resolution,
             order,
+            view=view,
             shrink=shrink,
+            facing=facing,
+            cull=cull,
+            gloss=gloss_of(picture.effects, own),
             box=box,
             pivot=pivot,
             mirror=mirror,
@@ -2841,7 +2913,7 @@ class FrameRenderer:
                 self._compositor.underlay((0.0, 0.0, 0.0, 1.0), target=self._grab)
             # 直前オブジェクトが写すのは、このとき写し取った絵（:meth:`_draw_previous`）
             # 後から写し直すと、自分が置いた縮めた写しまで入る（#195 の探り po05）
-            seen = self._layer("framebuffer_seen", depth)
+            seen = self._layer(self._seen_role, depth)
             seen.begin((0.0, 0.0, 0.0, 0.0))
             seen.draw_handle(
                 self._grab.color,

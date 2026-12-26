@@ -47,7 +47,7 @@ from sashimono.core.io.atomic import (
     verify_folder,
 )
 from sashimono.core.io.bounded import read_bounded
-from sashimono.core.io.folder_pin import folder_of, verify_pinned
+from sashimono.core.io.folder_pin import Folder, folder_of, verify_pinned
 from sashimono.core.io.serialize import (
     FORMAT_VERSION,
     LINKED_COPY,
@@ -279,7 +279,13 @@ def _read_approved(path: Path, approved: Expected) -> _Read:
 
 
 def _copy_target(
-    path: Path, approved: Expected, snapshot: Path, read: _Read, *, with_access: bool = False
+    path: Path,
+    approved: Expected,
+    snapshot: Path | None,
+    read: _Read,
+    *,
+    with_access: bool = False,
+    into: tuple[Folder, str] | None = None,
 ) -> CopiedOut:
     """許した作品の中身を ``snapshot`` へ写す 写す物が版を確かめた物（``read``）と違えば
     :class:`TargetChangedError`
@@ -290,7 +296,8 @@ def _copy_target(
     身元を渡さないと、写す間に行き先を書き換えられたとき、前後の混じった中身を写しとして
     受け取る（#650 の CodeRabbit の 7 回目の指摘） 写した後にリンクの身元と行き先も照らす
     ``with_access`` は :func:`~sashimono.core.io.atomic.copy_out_of_folder` と同じ（読める人を
-    問い合わせるのは前の版で開ける写しを作る時だけ）
+    問い合わせるのは前の版で開ける写しを作る時だけ） ``into`` も同じ（押さえたフォルダの手から
+    写す ``snapshot`` も ``into`` も無ければ照らして要約だけを返す）
     """
     assert approved.identity is not None
     if read.target is None:
@@ -300,12 +307,18 @@ def _copy_target(
             identity=approved.identity,
             limit=PROJECT_SIZE_LIMIT,
             with_access=with_access,
+            into=into,
         )
     target = read.target
     if read.pointed is None:
         raise TargetChangedError(f"許した後にリンクの行き先が変わったので写しません: {path}")
     copied = copy_out_of_folder(
-        target, snapshot, identity=read.pointed, limit=PROJECT_SIZE_LIMIT, with_access=with_access
+        target,
+        snapshot,
+        identity=read.pointed,
+        limit=PROJECT_SIZE_LIMIT,
+        with_access=with_access,
+        into=into,
     )
     # 写している間にリンクを付け替えられていれば、許していない物の写しになる
     if not _is_approved_link(path, approved) or resolve_link(path, strict=True) != target:
@@ -335,17 +348,26 @@ def _snapshot_of(path: Path, approved: Expected, snapshot: Path, read: _Read) ->
     return copied
 
 
-def snapshot_of(path: Path, approved: Expected, snapshot: Path) -> CopiedOut:
+def snapshot_of(
+    path: Path,
+    approved: Expected,
+    snapshot: Path | None,
+    *,
+    into: tuple[Folder, str] | None = None,
+) -> CopiedOut:
     """許した作品（``path``）の中身を ``snapshot`` へ写す 画面の手動の保存が世代の控えのために
     使う（控えの置き場へ写すので、行き先のフォルダの権限の話は無く、Windows でも断らない）
 
     リンクなら行き先の中身を写す 前の版で開ける写しが要るかを決めた時の行き先の身元
     （``approved.pointed`` :func:`keep_pre_upgrade_of_approved` が入れる）があれば、それと
     照らしながら写す 行き先が無ければ ``FileNotFoundError``
+    ``into`` を渡すと、押さえた控えの棚の手からその名前へ写す（持ち主だけのまま 元の権限は返す
+    :class:`~sashimono.core.io.atomic.CopiedOut` で渡す） ``snapshot`` も ``into`` も無ければ、
+    どこにも書かずに照らして要約だけを返す（同じ中身の控えを使い回せるかを、新しく作る前に見る）
     """
     assert approved.identity is not None
     if not _is_approved_link(path, approved):
-        return _copy_target(path, approved, snapshot, _Read(None, None, None))
+        return _copy_target(path, approved, snapshot, _Read(None, None, None), into=into)
     target = resolve_link(path)
     if approved.pointed:
         pointed = approved.pointed[-1]
@@ -358,7 +380,7 @@ def snapshot_of(path: Path, approved: Expected, snapshot: Path) -> CopiedOut:
     else:
         status = target.stat()
         pointed = (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns)
-    return _copy_target(path, approved, snapshot, _Read(None, target, pointed))
+    return _copy_target(path, approved, snapshot, _Read(None, target, pointed), into=into)
 
 
 def _unreadable(exc: OSError) -> OSError:

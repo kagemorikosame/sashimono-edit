@@ -11,6 +11,7 @@ from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import QApplication
 
 from sashimono.core.commands import AddClip, AddTrack, SetKeyframe, SetParam
+from sashimono.core.commands.fixed import TRANSFORM_EFFECT_KIND
 from sashimono.core.model import AnimatedValue, Clip, Keyframe, Project, Track, TrackKind
 from sashimono.effects.sources import CAMERA
 from sashimono.ui.camera_handles import (
@@ -25,11 +26,14 @@ from sashimono.ui.workspace import Preferences
 from tests.ui.test_preview_handles import (
     MakeWidget,
     _apply,
+    _clip,
     _drag,
+    _media,
     _Recorder,
     _send,
     make_widget,
 )
+from tests.ui.test_preview_handles import _project as _tracks_of
 
 # 窓を作る係（fixture）は配置の取っ手の試験から借りる
 __all__ = ["make_widget"]
@@ -231,3 +235,88 @@ class TestDraggingOnThePreview:
         _send(widget, QEvent.Type.MouseButtonRelease, (200, 90))
         assert seen.committed == []
         assert seen.previewed[-1] == []
+
+
+def test_the_outline_follows_the_camera_that_draws(make_widget: MakeWidget) -> None:
+    # 奥から 動かしたカメラ A・ミュートしたカメラ B・文字 描く側は B を飛ばして A で撮る
+    # 近いカメラを選んでから映るかを見ると、B が A を隠し、描いた絵と違う平らな枠が出る
+    from sashimono.effects.sources import TEXT
+
+    moved = Clip(timeline_start=0, duration=60, source=CAMERA.create())
+    muted = Clip(timeline_start=0, duration=60, source=CAMERA.create())
+    text = Clip(timeline_start=0, duration=60, source=TEXT.create())
+    project = Project.create()
+    for index, (clip, silent) in enumerate(((moved, False), (muted, True), (text, False))):
+        track = Track(kind=TrackKind.VIDEO, name=f"V{index + 1}", muted=silent)
+        project = AddClip(track.id, clip).apply(AddTrack(track).apply(project))
+    widget = make_widget(project)
+    widget.set_camera_view(True)
+    found = widget._camera_of(text)
+    assert found is not None and found.id == moved.id
+
+
+@pytest.mark.parametrize("anchor", ["center", "top_left"])
+def test_aligning_a_filmed_clip_moves_it_on_its_own_plane(
+    make_widget: MakeWidget, anchor: str
+) -> None:
+    # 2048 奥から撮ると、板の上の X 100 は画面の 50 にしかならない 画面のずれをそのまま X へ
+    # 足すと、中央へ寄せても X は 50 にしかならず、絵は 25 ずれたまま残る（#653 の CodeRabbit）
+    source = CAMERA.create()
+    source = replace(source, params={**source.params, "pos_z": AnimatedValue(-2048.0)})
+    camera = Clip(timeline_start=0, duration=60, source=source)
+    picture = _clip(_media())
+    effects = tuple(
+        replace(e, params={**e.params, "pos_x": AnimatedValue(100.0)})
+        if e.fixed and e.kind == TRANSFORM_EFFECT_KIND
+        else e
+        for e in picture.effects
+    )
+    picture = replace(picture, effects=effects)
+    project, _tracks = _tracks_of(camera, picture)
+    widget = make_widget(project, picture.id)
+    widget.set_camera_view(True)
+    commands = widget.alignment_commands(picture.id, anchor)
+    assert commands
+    moved = _apply(project, commands)
+    located = moved.timeline.locate_clip(picture.id)
+    assert located is not None
+    widget.set_project(moved)
+    outline = widget.outline_of(located[1])
+    assert outline is not None
+    xs = [x for x, _ in outline.corners]
+    ys = [y for _, y in outline.corners]
+    if anchor == "center":
+        # 写った枠の中央が画面（320 × 180）の中央へ来る
+        assert (min(xs) + max(xs)) / 2.0 == pytest.approx(160.0, abs=0.05)
+        assert (min(ys) + max(ys)) / 2.0 == pytest.approx(90.0, abs=0.05)
+    else:
+        assert (min(xs), min(ys)) == pytest.approx((0.0, 0.0), abs=0.05)
+
+
+def test_a_pivot_behind_the_camera_keeps_moving_but_not_scaling(make_widget: MakeWidget) -> None:
+    # 固定の変形の中心 Z だけを -2000 にした絵を既定のカメラで撮る 板は見えたまま支点だけが
+    # カメラの後ろへ回る 外枠と選ぶ判定は残し、真ん中を掴めば動かせる 支点の要る拡大と回転は
+    # 掴めない（軸が決まらない #653 の CodeRabbit）
+    camera = Clip(timeline_start=0, duration=60, source=CAMERA.create())
+    picture = _clip(_media())
+    effects = tuple(
+        replace(e, params={**e.params, "anchor_z": AnimatedValue(-2000.0)})
+        if e.fixed and e.kind == TRANSFORM_EFFECT_KIND
+        else e
+        for e in picture.effects
+    )
+    picture = replace(picture, effects=effects)
+    project, _tracks = _tracks_of(camera, picture)
+    widget = make_widget(project, picture.id)
+    widget.set_camera_view(True)
+    located = project.timeline.locate_clip(picture.id)
+    assert located is not None
+    outline = widget.outline_of(located[1])
+    assert outline is not None and outline.pivot is None
+    recorder = _Recorder(widget)
+    # 右下の隅（拡大の掴み）を引いても何もしない
+    _drag(widget, (240.0, 135.0), (280.0, 160.0))
+    assert recorder.committed == []
+    # 真ん中を引けば動く
+    _drag(widget, (160.0, 90.0), (180.0, 90.0))
+    assert recorder.committed

@@ -81,6 +81,7 @@ __all__ = [
     "NEWER_FIELDS",
     "NEWER_KINDS",
     "NEWER_MANNERS",
+    "NEWER_VALUES",
     "NEWEST_FORMAT_VERSION",
     "PRE_UPGRADE_SUFFIX",
     "ProjectFileError",
@@ -232,6 +233,11 @@ NEWER_FIELDS: dict[str, dict[str, float]] = {
 #: #593） 11 を読む本体は fill の効き方を知らずに標準の単色化で黙って描く 効き方の無い単色化は
 #: 前と同じ絵なので 11 のまま書く
 NEWER_MANNERS: dict[str, frozenset[str]] = {"fill": frozenset({"aviutl"})}
+#: 版 12 で足した欄と、11 を読む本体と同じ絵になる値（ほかの欄に左右されない物） 種類ごと
+#: カメラ制御の深度ぼけ（``depth_blur`` #653）は、カメラ制御（:data:`NEWER_KINDS`）と同じ 12 の段
+#: 12 はまだ公開版が書いていないので、深度ぼけを知らない開発版の 12 とは分けない（開発版どうしは
+#: 守らない） カメラ制御の種類と別にも数え、種類の表から外しても深度ぼけを使う作品を 11 で書かない
+NEWER_VALUES: dict[str, dict[str, float]] = {CAMERA_KIND: {"depth_blur": 0.0}}
 
 #: 映像の終わり（``end_time``）を素材の頭から数え始めた版 これより前の値は捨てる
 MEDIA_CLOCK_VERSION = 5
@@ -1345,6 +1351,12 @@ def _uses_newer(entry: dict[str, Any]) -> bool:
     # 変形の奥行きと傾ける順（#592）は欄の組み合わせで決まるので、表とは別に見る
     if kind == "transform" and isinstance(params, dict) and _uses_depth(params):
         return True
+    values = NEWER_VALUES.get(kind)
+    if values and isinstance(params, dict):
+        for name, plain in values.items():
+            # キーのどれかでも前と違う値なら数える（:func:`_json_number`）
+            if any(value != plain for value in _json_number(params.get(name))):
+                return True
     manners = NEWER_MANNERS.get(kind)
     manner = params.get("manner") if isinstance(params, dict) else None
     # 文字の時だけ照らす 辞書（アニメーションの値）や数の並びは描く側が標準の効き方へ戻すので
@@ -1366,7 +1378,8 @@ def _uses_newer(entry: dict[str, Any]) -> bool:
 def written_version(written: object) -> int:
     """書いた中身（JSON にする辞書）を読める一番低い版
 
-    版 12 で足した物（:data:`NEWER_KINDS`・:data:`NEWER_FIELDS`・:data:`NEWER_MANNERS`）を
+    版 12 で足した物（:data:`NEWER_KINDS`・:data:`NEWER_FIELDS`・:data:`NEWER_MANNERS`・
+    :data:`NEWER_VALUES`）を
     使う所が 1 つでもあれば :data:`NEWEST_FORMAT_VERSION`、無ければ :data:`FORMAT_VERSION`
     書いた辞書をたどって探す
     モデルをたどると、エフェクトを持つ所（シーン・縁取りの層・後の場面）を足した時に数え忘れ、

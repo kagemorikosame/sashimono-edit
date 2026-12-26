@@ -17,6 +17,7 @@ from sashimono.effects import region as _region
 from sashimono.effects import retouch as _retouch
 from sashimono.effects import scenery as _scenery
 from sashimono.effects import script_control as _script_control
+from sashimono.effects import space as _space
 from sashimono.effects import spawn as _spawn
 from sashimono.effects import stylize as _stylize
 from sashimono.effects import warp as _warp
@@ -52,6 +53,7 @@ _retouch.register_retouch_effects()
 _script_control.register_script_control()
 _scenery.register_scenery()
 _audio.register_audio_effects()
+_space.register_space_effects()
 
 __all__ = [
     "CheckSpec",

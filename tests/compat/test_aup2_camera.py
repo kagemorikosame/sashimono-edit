@@ -146,33 +146,123 @@ def test_the_camera_position_moves_as_a_group(tmp_path: Path) -> None:
     assert aim_y.at(15) == pytest.approx(-2.7746, abs=0.01)
 
 
-def test_a_used_depth_blur_is_counted(tmp_path: Path) -> None:
-    # 黙って捨てると、ぼけの無い絵が出たことに気付けない（深度ぼけは次の段で写す）
+def test_depth_blur_is_read(tmp_path: Path) -> None:
+    # 写さないと、ぼかしたはずの奥の物がくっきり出る
+    text = (HEAD + _camera_object(0) + _text_object(1, layer=1)).replace(
+        "深度ぼけ=0.00", "深度ぼけ=10.00"
+    )
+    project = place(text, project_with(LayerMode.MIXED), tmp_path)
+    camera = next(clip for clip in _clips(project) if clip.is_camera)
+    assert camera.source is not None
+    assert _number(camera.source.params["depth_blur"]) == 10.0
+
+
+LIGHTS = """effect.name=平行光源(カメラ制御)
+緯度=20.00
+経度=-30.00
+傾き=0.00
+明るさ=60.00
+色=ff0000
+影を付ける=0
+影の範囲=5000
+"""
+
+SPOT = """effect.name=スポット光源(カメラ制御)
+X=10.00
+Y=20.00
+Z=-500.00
+Group=1
+目標X=0.00
+目標Y=40.00
+目標Z=0.00
+Group2=1
+明るさ=50.00
+減衰=10.00
+範囲=30.00
+ぼかし=5.00
+色=ffffff
+影を付ける=1
+"""
+
+
+def _camera_with(effects: list[str]) -> str:
+    sections = "".join(f"[0.{n}]\n{body}" for n, body in enumerate(effects, start=1))
+    return f"[0]\nlayer=0\nframe=0,29\n[0.0]\n{CAMERA}{sections}"
+
+
+def test_lights_and_camera_effects_go_on_the_camera(tmp_path: Path) -> None:
+    # 光源とカメラの動きはカメラ制御のクリップの効果になる 落とすと平らな明るさの絵になる
     from sashimono.compat.aviutl.aup2 import load_aup2
     from sashimono.compat.aviutl.report import CompatibilityReport
     from sashimono.compat.looks import aup2_commands
 
-    text = (HEAD + _camera_object(0) + _text_object(1, layer=1)).replace(
-        "深度ぼけ=0.00", "深度ぼけ=10.00"
-    )
-    source = tmp_path / "ぼけ.aup2"
+    effects = [
+        LIGHTS,
+        SPOT,
+        "effect.name=点光源(カメラ制御)\nX=0.00\nY=-30.00\nZ=-300.00\nGroup=1\n明るさ=40.00\n"
+        "減衰=5.00\n色=00ff00\n",
+        "effect.name=環境光(カメラ制御)\n明るさ=30.00\n色=0000ff\n",
+        "effect.name=ライトブルーム(カメラ制御)\n強さ=80.0\n拡散=200\n",
+        "effect.name=手ぶれ\n振幅=5.0\n角度=1.00\n間隔=20.0\n",
+        "effect.name=目標中心回転\n水平回転=30.00\n垂直回転=-10.00\n距離=100.00\n",
+        "effect.name=目標サイズ固定視野角\n増減値=15.00\n",
+    ]
+    text = HEAD + _camera_with(effects) + _text_object(1, layer=1)
+    source = tmp_path / "光.aup2"
     source.write_text(text, encoding="utf-8")
     report = CompatibilityReport()
-    aup2_commands(
-        load_aup2(source),
-        source,
-        project_with(LayerMode.MIXED),
-        lambda _path: None,
-        report=report,
+    project = project_with(LayerMode.MIXED)
+    _found, commands = aup2_commands(
+        load_aup2(source), source, project, lambda _path: None, report=report
     )
-    assert any("深度ぼけ" in name for name in report.missing)
+    for command in commands:
+        project = command.apply(project)
+    assert report.missing == {}
+    camera = next(clip for clip in _clips(project) if clip.is_camera)
+    by_kind = {effect.kind: effect.params for effect in camera.effects}
+    directional = by_kind["light_directional"]
+    assert _number(directional["latitude"]) == 20.0
+    assert _number(directional["longitude"]) == -30.0
+    assert _number(directional["brightness"]) == 60.0
+    assert directional["shadow"] is False
+    color = directional["color"]
+    assert isinstance(color, tuple)
+    assert color[:3] == (1.0, 0.0, 0.0)
+    spot = by_kind["light_spot"]
+    # 位置と目標の Y は上向きへ返す
+    assert _number(spot["pos_y"]) == -20.0
+    assert _number(spot["target_y"]) == -40.0
+    assert _number(spot["range"]) == 30.0
+    assert spot["shadow"] is True
+    assert _number(by_kind["light_point"]["pos_y"]) == 30.0
+    assert _number(by_kind["light_ambient"]["brightness"]) == 30.0
+    assert _number(by_kind["light_bloom"]["spread"]) == 200.0
+    assert _number(by_kind["camera_shake"]["amplitude"]) == 5.0
+    assert _number(by_kind["camera_orbit"]["distance"]) == 100.0
+    assert _number(by_kind["camera_dolly_zoom"]["amount"]) == 15.0
+
+
+def test_material_and_option_go_on_the_shot_clip(tmp_path: Path) -> None:
+    # 材質とカメラ制御オプションは撮られる物の効果 向きの選択肢は本体の中の文字列のまま読む
+    # 壊れて読み落とすと、撮られる物の光沢（照り返し）が既定の 70 に戻り、カメラの方を向かせた
+    # 板が向かずに置いた向きのまま写る 裏面を表示しない設定も効かない
+    extra = (
+        "[1.2]\neffect.name=材質設定(カメラ制御)\n光沢度=30\n"
+        "[1.3]\neffect.name=カメラ制御オプション\nオブジェクトの向き=カメラの方を向く(横方向のみ)\n"
+        "裏面を表示しない=1\n"
+    )
+    text = HEAD + _camera_object(0) + _text_object(1, layer=1) + extra
+    project = place(text, project_with(LayerMode.MIXED), tmp_path)
+    shot = next(clip for clip in _clips(project) if not clip.is_camera)
+    by_kind = {effect.kind: effect.params for effect in shot.effects}
+    assert _number(by_kind["material_3d"]["gloss"]) == 30.0
+    assert by_kind["camera_option"]["facing"] == "yaw"
+    assert by_kind["camera_option"]["cull"] is True
 
 
 @pytest.mark.parametrize(
     ("name", "value", "counted"),
     [
-        ("深度ぼけ", "0,0,瞬間移動,8|time", True),
-        ("深度ぼけ", "0.00", False),
         ("目標レイヤー", "あ", True),
         ("目標レイヤー", "0,0,瞬間移動,8|time", True),
         ("焦点レイヤー", "x", True),
@@ -184,6 +274,7 @@ def test_only_a_still_zero_is_left_out_of_the_report(
 ) -> None:
     # 0 から始まる参照式は時間で 0 でなくなる 読めない値は数にすると 0 になる どちらも写せて
     # いないのに処理済みにすると、記録から消えて違う絵に気付けない 動かない 0 だけを外す
+    # （深度ぼけは写すので、参照式は値を読む所が数える）
     from sashimono.compat.aviutl.aup2 import load_aup2
     from sashimono.compat.aviutl.report import CompatibilityReport
     from sashimono.compat.looks import aup2_commands

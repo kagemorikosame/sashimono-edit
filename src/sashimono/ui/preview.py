@@ -16,18 +16,22 @@ from PySide6.QtGui import QColor, QKeyEvent, QMouseEvent, QOpenGLContext, QPaint
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 
 from sashimono.core.commands import Command
+from sashimono.core.commands.fixed import TRANSFORM_EFFECT_KIND, fixed_effect, fixed_slot
 from sashimono.core.i18n import fill_later, tr_later
 from sashimono.core.model import (
+    AnimatedValue,
     Clip,
     ClipId,
     EffectId,
     MediaId,
     Project,
     Track,
+    controlling_camera,
     controlling_groups,
 )
 from sashimono.effects.scenery import PREVIEW_RAIN_PASSES
 from sashimono.engine.cache.proxy import ProxyStore
+from sashimono.engine.camera3d import camera_view, flat_effects, plane_option
 from sashimono.engine.gpu import CurrentGLContext, fit_placement
 from sashimono.engine.render import (
     DEFAULT_DECODE_THREADS,
@@ -57,6 +61,7 @@ from sashimono.engine.render.outline import (
     clip_outline,
     has_outline,
     is_generated,
+    seen_by_camera,
 )
 from sashimono.engine.render.region_outline import RegionFrame, region_effects, region_frame
 from sashimono.ui.camera_handles import (
@@ -289,6 +294,8 @@ class PreviewWidget(QOpenGLWidget):
         self._drag: _Drag | None = None
         #: カメラ制御をドラッグで回す・寄せるか（設定 #592） 既定は切
         self._camera_handles = False
+        #: 3D の品質 編集中の既定は標準（書き出しはいつも高）
+        self._scene_quality = "standard"
         self._camera_drag: _CameraDrag | None = None
         #: 範囲の枠を出す部分フィルタ（設定パネルで最後に触った物） 選んだクリップに無ければ、
         #: そのクリップの最初の範囲を出す
@@ -451,6 +458,17 @@ class PreviewWidget(QOpenGLWidget):
     @property
     def camera_view(self) -> bool:
         return self._camera_view
+
+    def set_scene_quality(self, quality: str) -> None:
+        """3D の品質（設定の「3D の品質」 #592） 貯めた絵は品質を持たないので全部捨てる"""
+        if quality == self._scene_quality:
+            return
+        self._scene_quality = quality
+        if self._renderer is not None:
+            self._renderer.set_scene_quality(quality)
+        if self._background is not None:
+            self._background.set_scene_quality(quality)
+        self.refresh_all()
 
     @property
     def backdrop(self) -> Backdrop:
@@ -667,6 +685,7 @@ class PreviewWidget(QOpenGLWidget):
             rain_passes=self._rain_passes,
         )
         self._renderer.set_camera_view(self._camera_view)
+        self._renderer.set_scene_quality(self._scene_quality)
         self._cache = PreviewCache(
             self._renderer, budget_bytes=self._prefetch_bytes, backdrop=self._backdrop
         )
@@ -921,16 +940,67 @@ class PreviewWidget(QOpenGLWidget):
         outline = self.outline_of(clip)
         if outline is None:
             return None
-        changes = aligned_values(
-            start_values(clip, self._frame - clip.timeline_start),
-            bounding_box(outline.corners),
-            self.canvas_size(),
-            anchor,
-            scale=self.canvas_scale(),
-        )
+        start = start_values(clip, self._frame - clip.timeline_start)
+        if self._camera_of(clip) is not None:
+            found = self._camera_alignment(clip, start, outline, anchor)
+            if found is None:
+                return None
+            changes = found
+        else:
+            changes = aligned_values(
+                start,
+                bounding_box(outline.corners),
+                self.canvas_size(),
+                anchor,
+                scale=self.canvas_scale(),
+            )
         return transform_commands(
             self._project, clip.id, changes, self._frame, keyframes=self._keyframe_drag
         )
+
+    def _camera_alignment(
+        self, clip: Clip, start: dict[str, float], outline: Outline, anchor: str
+    ) -> dict[str, float] | None:
+        """カメラで撮った ``clip`` を ``anchor`` へ寄せる X と Y（#592）
+
+        写した枠の画面の上のずれを、そのまま X・Y へ足すと、カメラの遠さや向きの分だけ寄せ過ぎ・
+        寄せ足りなくなる（遠くの物は画面の 1 画素が X の 2 にも 3 にもなる #653 の CodeRabbit）
+        X・Y を少し動かしたときの枠の動きから、画面のずれを動かす平面の上の量へ戻して寄せる
+        遠近で枠の大きさも変わるので、ずれが無くなるまで何度か繰り返す 寄せられない（X・Y を
+        動かしても画面の上で動かない向き）なら ``None``
+        """
+        canvas, scale = self.canvas_size(), self.canvas_scale()
+        zero = {"pos_x": 0.0, "pos_y": 0.0}
+
+        def remaining(x: float, y: float) -> tuple[float, float] | None:
+            seen = self.outline_of(_placed_at(clip, x, y))
+            if seen is None:
+                return None
+            left = aligned_values(zero, bounding_box(seen.corners), canvas, anchor, scale=scale)
+            return left["pos_x"], left["pos_y"]
+
+        x, y = start.get("pos_x", 0.0), start.get("pos_y", 0.0)
+        first = aligned_values(zero, bounding_box(outline.corners), canvas, anchor, scale=scale)
+        left: tuple[float, float] | None = (first["pos_x"], first["pos_y"])
+        # 1 回の直しで遠近の分の端数が残る 6 回あれば、画面の外から寄せても 0.01 画素まで詰まる
+        for _ in range(6):
+            if left is None:
+                return None
+            if abs(left[0]) < 0.01 and abs(left[1]) < 0.01:
+                break
+            # 1 画素ずつ動かしたときの残りの変わり方（X・Y から画面のずれへの写し方）
+            step_x, step_y = remaining(x + 1.0, y), remaining(x, y + 1.0)
+            if step_x is None or step_y is None:
+                return None
+            a, c = step_x[0] - left[0], step_x[1] - left[1]
+            b, d = step_y[0] - left[0], step_y[1] - left[1]
+            det = a * d - b * c
+            if abs(det) < 1e-9:
+                return None
+            x -= (d * left[0] - b * left[1]) / det
+            y -= (a * left[1] - c * left[0]) / det
+            left = remaining(x, y)
+        return {"pos_x": x, "pos_y": y}
 
     def _snap_targets(self, moving: ClipId) -> tuple[list[float], list[float]]:
         """掴んだ物のほかに今のコマで描いている物の枠と、画面の端と中央"""
@@ -1019,7 +1089,55 @@ class PreviewWidget(QOpenGLWidget):
             # グループ制御で動かした物の枠は、描いた所に出す ただ掴んで動かすのはクリップ自身の
             # 配置なので、グループで拡大・回転していると指と絵の動きが合わない 点線にして知らせる
             outline = replace(outline, approximate=True)
+        camera = self._camera_of(clip)
+        if camera is not None:
+            return self._camera_outline(shown, camera, extent)
         return outline
+
+    def _camera_of(self, clip: Clip) -> Clip | None:
+        """``clip`` を撮っているカメラ制御 正面から見る表示か、撮られていなければ ``None``"""
+        if not self._camera_view:
+            return None
+        timeline = self._project.timeline
+        located = timeline.locate_clip(clip.id)
+        if located is None:
+            return None
+        # 描く側と同じく、映るカメラだけを候補にする（本数は並びのまま数える） 近いカメラを
+        # 選んでから映るかを見ると、手前のミュートしたカメラが奥の撮るカメラを隠し、描いた絵と
+        # 違う平らな枠が出る
+        drawn = {track.id for track in timeline.active_picture_tracks()}
+        found = controlling_camera(
+            timeline.picture_tracks(), located[0].id, self._frame, drawn=drawn
+        )
+        return None if found is None else found[1]
+
+    def _camera_outline(
+        self,
+        clip: Clip,
+        camera: Clip,
+        extent: tuple[tuple[float, float, float, float], tuple[int, int]] | None,
+    ) -> Outline | None:
+        """カメラ制御で撮った ``clip`` の外枠 板を 3D に置いてカメラから写した形（#592）"""
+        if camera.source is None:
+            return None
+        flat, placing = flat_effects(clip.effects)
+        outline = clip_outline(
+            self._project,
+            replace(clip, effects=flat),
+            self._frame,
+            canvas=self.canvas_size(),
+            extent=extent,
+        )
+        if outline is None:
+            return None
+        local = self._frame - camera.timeline_start
+        view = camera_view(
+            camera.source.params, local, self._project.settings.resolution, camera.effects
+        )
+        own = self._frame - clip.timeline_start
+        # カメラ制御オプションは描く側と同じく、固定の変形でない側に残っている物を見る
+        facing, _cull = plane_option(flat, own)
+        return seen_by_camera(outline, placing, own, view, self.canvas_size(), facing)
 
     def _grouped(self, clip: Clip) -> Clip:
         """グループ制御を当てた、描くときと同じクリップ 受け持つグループが無ければそのまま"""
@@ -1138,6 +1256,11 @@ class PreviewWidget(QOpenGLWidget):
             painter.drawPolygon(corners)
             if track.locked:
                 # ロック中は掴めない 掴む所を出すと動かせるように見える
+                return
+            if outline.pivot is None:
+                # 支点を写せない（カメラの後ろ）と拡大も回転も軸が決まらない 掴む所は出さず、
+                # 外枠だけを残す（#653 の CodeRabbit）
+                self._paint_guides(painter)
                 return
             knob = rotation_knob(self._widget_corners(outline), KNOB_LENGTH)
             if knob is not None:
@@ -1301,6 +1424,9 @@ class PreviewWidget(QOpenGLWidget):
         hit, track, clip, outline = found
         if track.locked:
             return
+        if outline.pivot is None and hit.grip is not Grip.MOVE:
+            # 支点を写せないと拡大と回転の軸が無い 動かすのは支点が要らないので残す
+            return
         self._begin_drag(
             _Drag(
                 hit=hit,
@@ -1310,7 +1436,7 @@ class PreviewWidget(QOpenGLWidget):
                 last=self.to_canvas(position),
                 start=start_values(clip, self._frame - clip.timeline_start),
                 corners=outline.corners,
-                pivot=outline.pivot,
+                pivot=outline.pivot if outline.pivot is not None else outline.corners[0],
                 frame=self._frame,
             )
         )
@@ -1631,6 +1757,7 @@ class PreviewWidget(QOpenGLWidget):
                 playhead=self._frame,
                 backdrop=self._backdrop,
                 camera_view=self._camera_view,
+                scene_quality=self._scene_quality,
             )
         except Exception as exc:
             # 共有したコンテキストを作れないドライバや、GL の版が足りない環境がある
@@ -1729,3 +1856,19 @@ class PreviewWidget(QOpenGLWidget):
             # 次に再生ヘッドか中身が変わったら、また試す
             self._idle.stop()
             self.prefetch_stopped.emit(f"1 コマ {elapsed / 1000:.1f} 秒掛かるので先読みを止めた")
+
+
+def _placed_at(clip: Clip, x: float, y: float) -> Clip:
+    """``clip`` の固定の配置の X・Y を、その値で止めた物（寄せる先を探すための仮の物）"""
+    effects = list(clip.effects)
+    index = next(
+        (i for i, e in enumerate(effects) if e.fixed and e.kind == TRANSFORM_EFFECT_KIND), None
+    )
+    if index is None:
+        # 前の版のクリップには固定の配置が無い 足すときと同じ所へ既定の物を入れる
+        index = fixed_slot(effects, TRANSFORM_EFFECT_KIND)
+        effects.insert(index, fixed_effect(TRANSFORM_EFFECT_KIND))
+    effect = effects[index]
+    params = {**effect.params, "pos_x": AnimatedValue(static=x), "pos_y": AnimatedValue(static=y)}
+    effects[index] = replace(effect, params=params)
+    return replace(clip, effects=tuple(effects))

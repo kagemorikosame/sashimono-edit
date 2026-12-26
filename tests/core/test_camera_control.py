@@ -20,6 +20,7 @@ from sashimono.core.commands import (
     insert_generated,
     new_scene,
 )
+from sashimono.core.io import serialize
 from sashimono.core.io.aliases import Alias
 from sashimono.core.io.serialize import (
     FORMAT_VERSION,
@@ -364,6 +365,44 @@ def test_the_tilt_check_does_not_search_every_key_again(monkeypatch: pytest.Monk
     )
     assert _version_of(taking_turns) == FORMAT_VERSION
     assert max(looked, default=0) <= 2
+
+
+def _blurred(depth: float | AnimatedValue) -> Clip:
+    """深度ぼけを付けたカメラ制御"""
+    camera = _camera()
+    assert camera.source is not None
+    value = depth if isinstance(depth, AnimatedValue) else AnimatedValue(depth)
+    params = {**camera.source.params, "depth_blur": value}
+    return replace(camera, source=replace(camera.source, params=params))
+
+
+def test_depth_blur_is_counted_in_twelve(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # 版 11 の作品に深度ぼけを付けたカメラ制御を足して上書きすると 12 になり、前の版用の写しを
+    # 取る 深度ぼけはカメラ制御の種類とは別にも 12 の段（NEWER_VALUES）で数える 12 はまだ
+    # 公開版が書いていないので、深度ぼけを知らない開発版の 12 とは分けない（#653 の CodeRabbit）
+    base = Project.create(ProjectSettings(layer_mode=LayerMode.MIXED))
+    plain = base.with_timeline(replace(base.timeline, tracks=_layers(_text())))
+    path = tmp_path / "作品.sme"
+    save_project(plain, path)
+    blurred = base.with_timeline(replace(base.timeline, tracks=_layers(_blurred(40.0), _text())))
+    assert project_version(blurred) == NEWEST_FORMAT_VERSION == 12
+    copy = keep_pre_upgrade_copy(path, writing=project_version(blurred))
+    assert copy == path.with_name(path.name + PRE_UPGRADE_SUFFIX)
+    assert copy.read_bytes() == path.read_bytes()
+    # カメラ制御の種類を数えなくても、深度ぼけだけで 12 にする 0 なら 11 のまま キーで動かす
+    # 深度ぼけ（キーのどれかが 0 でない）も 12 カメラ制御は種類だけでも 12 なので、深度ぼけの
+    # 数え方は種類を表から外して見る
+    monkeypatch.setattr(serialize, "NEWER_KINDS", serialize.NEWER_KINDS - {CAMERA_KIND})
+
+    def version(camera: Clip) -> int:
+        return project_version(base.with_timeline(replace(base.timeline, tracks=_layers(camera))))
+
+    assert version(_blurred(0.0)) == FORMAT_VERSION
+    assert version(_blurred(40.0)) == NEWEST_FORMAT_VERSION
+    moving = AnimatedValue(0.0, (Keyframe(0, 0.0), Keyframe(10, 30.0)))
+    assert version(_blurred(moving)) == NEWEST_FORMAT_VERSION
+    resting = AnimatedValue(5.0, (Keyframe(0, 0.0), Keyframe(10, 0.0)))
+    assert version(_blurred(resting)) == FORMAT_VERSION
 
 
 def test_raising_eleven_to_twelve_keeps_a_copy_for_the_older_version(tmp_path: Path) -> None:

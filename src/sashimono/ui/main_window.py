@@ -203,6 +203,7 @@ from sashimono.core.io.pre_upgrade import (
 )
 from sashimono.core.io.recovery import (
     MadeBackup,
+    Take,
     TrimItem,
     backup_with_shelf,
     restore_unplaced,
@@ -885,6 +886,7 @@ class MainWindow(QMainWindow):
         self._preview.set_light_rain(self._preferences.light_rain_preview)
         self._preview.set_handles_enabled(self._preferences.preview_handles)
         self._preview.set_camera_handles(self._preferences.camera_handles)
+        self._preview.set_scene_quality(self._preferences.scene_quality)
         self._preview.set_backdrop(
             fill_backdrop(self._preferences.preview_fill), self._preferences.preview_margin
         )
@@ -1727,6 +1729,7 @@ class MainWindow(QMainWindow):
         self._preview.set_decode_threads(preferences.decode_threads)
         self._preview.set_handles_enabled(preferences.preview_handles)
         self._preview.set_camera_handles(preferences.camera_handles)
+        self._preview.set_scene_quality(preferences.scene_quality)
         self._preview.set_backdrop(
             fill_backdrop(preferences.preview_fill), preferences.preview_margin
         )
@@ -4070,39 +4073,40 @@ class MainWindow(QMainWindow):
         許した身元と違えば ``TargetChangedError`` で保存を止める 写せない・書けないときは
         保存は止めずに警告にする（控えのためにいまの作業のほうを失わない）
         """
-        # 使い捨ての所を作る・写す・片付けるのどこで失敗しても、保存は止めずに控えの警告にする
-        # （main の退けた物の控えと同じ形） 使い捨ての所を作れないだけで止めると、保存先も控えの
-        # 置き場も使えるのに本体を保存できない（#650 の CodeRabbit の講評） 許した身元との違い
-        # （TargetChangedError）だけは止める 警告にすると、差し替えた物を控えて保存済みにする
-        try:
-            with tempfile.TemporaryDirectory(
-                prefix="sashimono-before-", ignore_cleanup_errors=True
-            ) as scratch:
-                snapshot = Path(scratch) / path.name
-                # 許した身元の物だけを写す リンクなら行き先の中身（前の版で開ける写しと同じ物）
-                copied = snapshot_of(path, approved, snapshot)
-                return self._back_up_before(path, snapshot, copied=copied, most=0, backed=backed)
-        except TargetChangedError:
-            raise
-        except OSError as exc:
-            return tr("（バックアップは作れなかった: {error}）", error=exc)
+        # 許した身元の物だけを、控えの棚の中へ直に写す リンクなら行き先の中身（前の版で開ける
+        # 写しと同じ物） OS の一時の所を通すと、それを作れないだけで控えが取れない（#650 の
+        # 承認の講評 main のほかの控えと同じく棚へ直に書く） 写せない・書けない時は保存を止めずに
+        # 控えの警告にする 許した身元との違い（TargetChangedError）だけは止める 警告にすると、
+        # 差し替えた物を控えて保存済みにする
+        return self._back_up_before(
+            path,
+            None,
+            take=lambda into: snapshot_of(path, approved, None, into=into),
+            most=0,
+            backed=backed,
+        )
 
     def _back_up_before(
         self,
         path: Path,
-        source: Path,
+        source: Path | None,
         *,
         copied: CopiedOut | None = None,
+        take: Take | None = None,
         most: int | None = 1,
         backed: list[MadeBackup] | None = None,
     ) -> str:
-        """上書きする前の中身（``source``）から世代の控えを取る 知らせに添える言葉を返す
+        """上書きする前の中身（``source`` か ``take`` が写す物）から世代の控えを取る 知らせに
+        添える言葉を返す
 
         前の版で開ける写しは呼ぶ側が先に取る（:meth:`_save_by_hand` と AI の保存）
-        ``most`` と ``backed`` は :meth:`_back_up` と同じ
+        ``take``・``most``・``backed`` は :meth:`_back_up` と同じ 許した身元との違い
+        （``TargetChangedError``）は上げる ほかの失敗は警告にする
         """
         try:
-            return self._back_up(path, source, copied=copied, most=most, backed=backed)
+            return self._back_up(path, source, copied=copied, take=take, most=most, backed=backed)
+        except TargetChangedError:
+            raise
         except OSError as exc:
             # 控えが取れなくても保存は止めない 止めると、控えのために
             # いまの作業のほうを失う 容量の上限の整理は、置けた後へ回す保存（``most=0``）なら
@@ -4116,10 +4120,14 @@ class MainWindow(QMainWindow):
         source: Path | None = None,
         *,
         copied: CopiedOut | None = None,
+        take: Take | None = None,
         most: int | None = 1,
         backed: list[MadeBackup] | None = None,
     ) -> str:
         """上書きする前の中身を、設定の置き場と世代数で控える 知らせる言葉を返す（無ければ空）
+
+        ``take`` は中身を控えの棚へ直に写す関数
+        （:func:`~sashimono.core.io.recovery.backup_with_shelf`）
 
         設定の置き場へ書けなければ既定の置き場へ控え、そのことを保存の知らせに添える
         書けないまま黙ると、本人はバックアップがあると思ったまま無い
@@ -4157,7 +4165,11 @@ class MainWindow(QMainWindow):
                 copied=copied,
                 reuse=reuse,
                 others=others,
+                take=take,
             )
+        except TargetChangedError:
+            # 許した身元と違う物は、既定の置き場へ控え直しても同じ物 控え直さずに止める
+            raise
         except OSError as exc:
             if root == default:
                 raise
@@ -4171,6 +4183,7 @@ class MainWindow(QMainWindow):
                 copied=copied,
                 reuse=reuse,
                 others=others,
+                take=take,
             )
             note = tr(
                 "（{place} に書けないので、バックアップは既定の置き場 {default} へ: {error}）",

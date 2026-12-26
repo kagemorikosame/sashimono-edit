@@ -20,6 +20,7 @@ from sashimono.core.model import Clip, Effect, Project
 from sashimono.effects import registry
 from sashimono.effects.definition import object_pivot, turned_object
 from sashimono.effects.spec import CheckSpec, SelectSpec, TrackSpec
+from sashimono.engine.camera3d import CameraView, placed_points, plane_pivot
 from sashimono.engine.gpu import fit_placement
 from sashimono.engine.gpu.projection import CAMERA_DISTANCE
 from sashimono.engine.render.scripts import split_effects
@@ -33,6 +34,7 @@ __all__ = [
     "is_generated",
     "media_pixel_size",
     "placed_rect",
+    "seen_by_camera",
     "transform_values",
 ]
 
@@ -56,11 +58,21 @@ class Outline:
 
     #: 四隅 置く前の絵の 左上・右上・右下・左下 が行き着いた所 回せば並びごと回る
     corners: tuple[Point, Point, Point, Point]
-    #: 固定の配置の拡大と回転の中心が、画面のどこに来ているか
-    pivot: Point
+    #: 固定の配置の拡大と回転の中心が、画面のどこに来ているか 写せない時は ``None``（カメラの
+    #: 後ろへ回った支点 :func:`seen_by_camera`） その時は支点の要る表示と操作（中心の印・拡大と
+    #: 回転の掴み）だけを止め、外枠と選ぶ判定は残す
+    pivot: Point | None
     #: 近い値でしかない 固定の配置より後ろに絵を変えるエフェクトがある、奥行きの回転がある、
     #: スクリプトを積んでいる、のどれか 枠を点線にして、ぴったりではないと分かるようにする
     approximate: bool
+    #: エフェクトを辿った後の絵の入れ物（``u_object`` 左・上・右・下 角と同じ座標） 領域拡張で
+    #: 広がる カメラ制御の板へ後から掛ける反転は、描く側と同じくこの中心で裏返す
+    #: （:func:`seen_by_camera`） 省けば角の範囲
+    box: tuple[float, float, float, float] | None = None
+    #: エフェクトを掛ける前の絵の入れ物（左・上・右・下 角と同じ座標） 置いた後に動かす変形が
+    #: 原点を選ぶ支点は、描く側と同じくこの中央 先の変形で動いた角の範囲の中央を使うと、
+    #: 動かした分だけ枠と絵がずれる（:func:`seen_by_camera` #653 の CodeRabbit） 省けば角の範囲
+    start: tuple[float, float, float, float] | None = None
 
 
 def canvas_scale(resolution: tuple[int, int], canvas: tuple[int, int]) -> tuple[float, float]:
@@ -247,6 +259,7 @@ def _follow_effects(
     ]
     # 絵が置かれた範囲（u_object 左・下・右・上） 配置では変わらず、広げるエフェクトだけが広げる
     obj = (left, space_height - bottom, right, space_height - top)
+    start = obj
     # 固定の配置がまだ無ければ、足したときの既定（画面の中央）が中心になる
     pivot: Point = (space_width / 2.0, space_height / 2.0)
     approximate = False
@@ -296,10 +309,16 @@ def _follow_effects(
     def screen(point: Point) -> Point:
         return (point[0] + offset[0], space_height - point[1] + offset[1])
 
+    def screen_rect(rect: Box) -> tuple[float, float, float, float]:
+        low, high = screen((rect[0], rect[3])), screen((rect[2], rect[1]))
+        return (low[0], low[1], high[0], high[1])
+
     return Outline(
         corners=(screen(points[0]), screen(points[1]), screen(points[2]), screen(points[3])),
         pivot=screen(pivot),
         approximate=approximate,
+        box=screen_rect(obj),
+        start=screen_rect(start),
     )
 
 
@@ -450,3 +469,71 @@ def _grow(
             amounts.append(0.0)
     grow_top, grow_bottom, grow_left, grow_right = amounts
     return (obj[0] - grow_left, obj[1] - grow_bottom, obj[2] + grow_right, obj[3] + grow_top)
+
+
+def seen_by_camera(
+    flat: Outline,
+    placing: Sequence[Effect],
+    local_frame: int,
+    view: CameraView,
+    canvas: tuple[int, int],
+    facing: str = "standard",
+) -> Outline | None:
+    """カメラ制御で撮ったクリップの外枠（#592）
+
+    ``flat`` は固定の変形を外して描いた外枠（合成の画素） 描く側（板の置き場）と同じ置き方
+    （:func:`~sashimono.engine.camera3d.placed_points`）で、その四隅と固定の変形の支点を 3D に
+    置き、カメラから写した所を返す ``facing`` はカメラ制御オプションの向き カメラの後ろへ回った
+    隅があれば出さない（画面の外の無限遠へ伸びる） 掴んで動かすのはクリップ自身の配置で、
+    枠と指の動きは合わないので点線（``approximate``）にする
+    """
+    scale_x = canvas[0] / max(view.width, 1.0)
+    scale_y = canvas[1] / max(view.height, 1.0)
+
+    def centred(point: Point) -> tuple[float, float]:
+        return point[0] / scale_x - view.width / 2.0, point[1] / scale_y - view.height / 2.0
+
+    def centred_rect(rect: tuple[float, float, float, float]) -> Box:
+        x0, y0 = centred((rect[0], rect[1]))
+        x1, y1 = centred((rect[2], rect[3]))
+        return (x0, y0, x1, y1)
+
+    points = [centred(point) for point in flat.corners]
+    xs = [x for x, _ in points]
+    ys = [y for _, y in points]
+    corner_range = (min(xs), min(ys), max(xs), max(ys))
+    # 原点を選ぶ支点は描く側と同じく、エフェクトを掛ける前の入れ物の中央
+    turning = centred_rect(flat.start) if flat.start is not None else corner_range
+    # 反転の軸は描く側と同じく、エフェクトを掛けた後の入れ物（領域拡張で広がる）の中心
+    # 角の範囲で裏返すと、広げた絵を反転したときに外枠が描いた絵から広げた分だけずれる
+    mirror = centred_rect(flat.box) if flat.box is not None else corner_range
+    # 支点は固定の変形の物（拡大と回転が掛かる中心） 固定の変形が無ければ置く前の絵の支点
+    # flat.pivot は固定の変形を外して求めた点で、固定の変形の支点ではない
+    anchor = plane_pivot(placing, local_frame, turning, mirror)
+    if anchor is not None:
+        pivot = anchor
+    elif flat.pivot is not None:
+        pivot = (*centred(flat.pivot), 0.0)
+    else:
+        pivot = ((turning[0] + turning[2]) / 2.0, (turning[1] + turning[3]) / 2.0, 0.0)
+    placed = placed_points(
+        [(x, y, 0.0) for x, y in points] + [pivot],
+        placing,
+        local_frame,
+        turning,
+        mirror,
+        facing=facing,
+        view=view,
+    )
+    seen: list[Point | None] = []
+    for point in placed:
+        projected = view.project((float(point[0]), float(point[1]), float(point[2])))
+        seen.append(None if projected is None else (projected[0] * scale_x, projected[1] * scale_y))
+    corners = seen[:4]
+    if any(corner is None for corner in corners):
+        return None
+    # 支点だけを写せない（支点の奥行きだけがカメラの後ろ 固定の変形の anchor_z を大きく引いた
+    # 板など）時は、外枠と選ぶ判定は残し、支点だけを無しにする まとめて出さないと、板は見えて
+    # いるのに選べない（#653 の CodeRabbit）
+    first, second, third, fourth = (corner for corner in corners if corner is not None)
+    return Outline(corners=(first, second, third, fourth), pivot=seen[4], approximate=True)
