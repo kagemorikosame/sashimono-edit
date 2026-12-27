@@ -398,7 +398,9 @@ def test_an_export_child_is_not_stopped_when_a_wider_scope_shows_more_refused_fi
     hidden = shared / "材質"
     private = hidden / "非公開"
     private.mkdir(parents=True)
-    (hidden / "a.mtl").write_text("newmtl red\nKd 1 0 0\nmap_Kd 非公開/t.png\n", encoding="utf-8")
+    # 絵の名前は OBJ のフォルダから数える
+    mtl = "newmtl red\nKd 1 0 0\nmap_Kd 材質/非公開/t.png\n"
+    (hidden / "a.mtl").write_text(mtl, encoding="utf-8")
     (private / "t.png").write_bytes(b"png")
     obj = shared / "形.obj"
     obj.write_text(f"mtllib 材質/a.mtl\n{_TRIANGLE}usemtl red\nf 1 2 3\n", encoding="utf-8")
