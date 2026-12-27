@@ -338,7 +338,8 @@ def drawn_script_kinds(
     （:mod:`sashimono.compat.aviutl.snapshot`）に入れる台本で、数え過ぎると描かない台本の
     書き換えで書き出しを断る テキストに埋め込んだ Lua も、本文ごとの種類
     （:func:`~sashimono.compat.aviutl.snapshot.embedded_kind`）で数える（使うモジュールを写すため）
-    作品の欄の Lua も同じく本文ごとの種類（:func:`~sashimono.compat.aviutl.snapshot.field_lua_kind`）
+    作品の欄の Lua も同じく本文ごとの種類
+    （:func:`~sashimono.compat.aviutl.snapshot.field_lua_kind`）で数える
 
     ``frame_range`` を渡すと、描き始める前に断るための目安として、その範囲（本編のコマ
     ``[頭, 尻)``）に重なる本編のクリップが自分で走らせる台本だけを数える シーンの中と
