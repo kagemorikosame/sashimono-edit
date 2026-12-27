@@ -1061,7 +1061,7 @@ class TestTenthReview:
             base = Project.create()
             tracks = (Track(kind=TrackKind.VIDEO, clips=(clip,)),)
             project = base.with_timeline(replace(base.timeline, tracks=tracks))
-            assert project_to_dict(project)["version"] == FORMAT_VERSION == 11
+            assert project_to_dict(project)["version"] == FORMAT_VERSION == 10
 
     def test_the_range_check_leaves_scenes_and_groups_to_the_drawing(self) -> None:
         """壊れると、倍速のシーンで飛ばすコマだけにある台本や、当てる相手の無い所のグループ制御の

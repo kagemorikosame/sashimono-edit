@@ -134,8 +134,8 @@ class Alias:
         return {
             "format": FORMAT_NAME,
             "version": FORMAT_VERSION,
-            # 作品と同じく、使った物で決まる一番低い版で書く 風景を使わないクリップまで 12 に
-            # すると、11 を読む本体で置けなくなる
+            # 作品と同じく、使った物で決まる一番低い版で書く 0.2.10 の物を使わないクリップまで 12 に
+            # すると、10 を読む本体（0.2.9）で置けなくなる
             "clip_version": written_version(clip),
             "name": self.name,
             # 項目を足しただけなので版は上げない 前の版の本体は読み飛ばして置ける

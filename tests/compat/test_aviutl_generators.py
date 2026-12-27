@@ -404,16 +404,17 @@ class TestPresetVersion:
             preset = Preset(name="周辺", effects=(registry.require(VIGNETTE).create(),))
         assert preset.to_dict()["version"] == PRESET_VERSION == 5
 
-    def test_a_manner_alone_stays_at_version_4(self) -> None:
-        """版 5 の物を使わない効き方のプリセットまで 5 にすると、版 4 を読む本体で開けなくなる"""
+    def test_a_manner_alone_needs_the_same_version(self) -> None:
+        """0.2.10 の段は 1 つ 効き方だけのプリセットも風景と同じ版 5 で書く 0.2.9 は効き方の欄を
+        捨てて標準の効き方で黙って当てる（版 4 は作りかけの間だけ書いた番号）"""
         effect = Effect(kind="noise", params={"manner": "aviutl"})
-        assert Preset(name="効き方", effects=(effect,)).to_dict()["version"] == 4
+        assert Preset(name="効き方", effects=(effect,)).to_dict()["version"] == PRESET_VERSION
 
 
 class TestProjectVersion:
     """作品は使った物で決まる一番低い版で書く
 
-    風景と周辺ボケ光量と縦のぼかしは 12（11 を読む本体は止まらずに欠けた絵で開く）
+    風景と周辺ボケ光量と縦のぼかしは 12（10 を読む本体は止まらずに欠けた絵で開く）
     """
 
     @staticmethod
@@ -451,9 +452,9 @@ class TestProjectVersion:
         )
         assert self._written(clip)["version"] == 12
 
-    @pytest.mark.parametrize(("feather", "version"), [(50.0, 12), (0.0, 11)])
+    @pytest.mark.parametrize(("feather", "version"), [(50.0, 12), (0.0, 10)])
     def test_a_squeezed_soft_edge_is_written_as_12(self, feather: float, version: int) -> None:
-        """縦の倍率はぼかしが効くときだけ絵を変える ぼかし 0 の長方形は 11 のまま"""
+        """縦の倍率はぼかしが効くときだけ絵を変える ぼかし 0 の長方形は 10 のまま"""
         from sashimono.effects.sources import TEXT
 
         region = Effect(
@@ -466,15 +467,15 @@ class TestProjectVersion:
         clip = Clip(timeline_start=0, duration=60, source=TEXT.create(text="字"), effects=(region,))
         assert self._written(clip)["version"] == version
 
-    def test_a_plain_work_stays_at_11(self) -> None:
-        """使わない作品まで 12 にすると、11 を読む版で同じ絵になる作品まで開けなくなる"""
+    def test_a_plain_work_stays_at_10(self) -> None:
+        """使わない作品まで 12 にすると、10 を読む版（0.2.9）で同じ絵になる作品まで開けなくなる"""
         from sashimono.effects.sources import TEXT
 
         clip = Clip(timeline_start=0, duration=60, source=TEXT.create(text="字"))
-        assert self._written(clip)["version"] == 11
+        assert self._written(clip)["version"] == 10
 
     def test_an_alias_of_scenery_needs_the_new_clip_version(self) -> None:
-        """エイリアスのクリップも作品と同じ決まり 11 のままだと前の本体が雨の無いクリップを置く"""
+        """エイリアスのクリップも作品と同じ決まり 10 のままだと前の本体が雨の無いクリップを置く"""
         from sashimono.core.io.aliases import Alias
         from sashimono.effects.scenery import RAIN
         from sashimono.effects.sources import TEXT
@@ -482,7 +483,7 @@ class TestProjectVersion:
         rain = Alias.of("雨", Clip(timeline_start=0, duration=60, source=RAIN.create()))
         plain = Alias.of("字", Clip(timeline_start=0, duration=60, source=TEXT.create(text="字")))
         assert rain.to_dict()["clip_version"] == 12
-        assert plain.to_dict()["clip_version"] == 11
+        assert plain.to_dict()["clip_version"] == 10
         assert Alias.from_dict(rain.to_dict()).clip.source is not None
 
 

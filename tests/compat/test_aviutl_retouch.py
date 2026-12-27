@@ -322,12 +322,12 @@ class TestSaved:
 
     def test_a_preset_with_the_aviutl_mesh_is_refused_by_older_versions(self) -> None:
         """0.2.9 までの本体は 点を絵の真ん中からの位置で持つ・変形率・三角で描く分割数 を捨て、
-        点を前からのずれとして読んで崩れた絵を黙って当てる 新しい版（4）で書いて止めさせる
+        点を前からのずれとして読んで崩れた絵を黙って当てる 新しい版で書いて止めさせる
         """
         definition = registry.require("mesh_deform")
         for changes in ({"absolute": True}, {"amount": 50.0}, {"triangles": 2}):
             written = Preset(name="互換", effects=(definition.create(**changes),)).to_dict()
-            assert written["version"] == 4 < PRESET_VERSION
+            assert written["version"] == PRESET_VERSION
         plain = Preset(name="標準", effects=(definition.create(point0_x=10.0),)).to_dict()
         assert plain["version"] == 1
 
@@ -513,7 +513,7 @@ class TestReviewed:
         """``"amount": 50`` や ``"absolute": "1"`` も描く側は同じ絵にする 版も同じにする"""
         for params in ({"amount": 50}, {"absolute": "1"}, {"triangles": 2.0}):
             effect = Effect(kind="mesh_deform", params=params)  # type: ignore[arg-type]
-            assert Preset(name="互換", effects=(effect,)).to_dict()["version"] == 4 < PRESET_VERSION
+            assert Preset(name="互換", effects=(effect,)).to_dict()["version"] == PRESET_VERSION
         for params in ({"amount": 100}, {"absolute": 0}, {"triangles": 0}):
             effect = Effect(kind="mesh_deform", params=params)  # type: ignore[arg-type]
             assert Preset(name="標準", effects=(effect,)).to_dict()["version"] == 1
@@ -665,7 +665,7 @@ class TestReviewedAgain:
         100 へ収めて版 1 で書くと、前の版が変形率を知らずに違う絵を描く
         """
         effect = Effect(kind="mesh_deform", params={"amount": AnimatedValue(150.0)})
-        assert Preset(name="互換", effects=(effect,)).to_dict()["version"] == 4 < PRESET_VERSION
+        assert Preset(name="互換", effects=(effect,)).to_dict()["version"] == PRESET_VERSION
 
     @pytest.mark.parametrize(
         "corners",
@@ -770,9 +770,9 @@ class TestReviewedThird:
             effect = Effect(kind="mesh_deform", params={"amount": AnimatedValue(static)})
             assert Preset(name="標準", effects=(effect,)).to_dict()["version"] == 1
         effect = Effect(kind="mesh_deform", params={"amount": AnimatedValue(150.0)})
-        assert Preset(name="互換", effects=(effect,)).to_dict()["version"] == 4 < PRESET_VERSION
+        assert Preset(name="互換", effects=(effect,)).to_dict()["version"] == PRESET_VERSION
         # 境の数はコア層が写して持つ 描く側と食い違うと、また版が描き方とずれる
-        from sashimono.core.io.presets import _GPU_FLOAT_LIMIT
+        from sashimono.core.io.serialize import _GPU_FLOAT_LIMIT
         from sashimono.effects.spec import GPU_FLOAT_LIMIT
 
         assert _GPU_FLOAT_LIMIT == GPU_FLOAT_LIMIT
@@ -1344,20 +1344,20 @@ class TestReviewedSixthFollowUp:
         assert not any("透明度反転" in line for line in report.lines())
 
     def test_a_preset_with_alpha_inversion_is_refused_by_older_versions(self) -> None:
-        """透明度を反転 を入れた反転は版 4 で書く 前の版は欄を捨て、入れ替えないまま当てる"""
+        """透明度を反転 を入れた反転は新しい版で書く 前の版は欄を捨て、入れ替えないまま当てる"""
         definition = registry.require("flip")
         inverted = Preset(name="反転", effects=(definition.create(alpha=True),)).to_dict()
         plain = Preset(name="反転", effects=(definition.create(),)).to_dict()
-        assert inverted["version"] == 4 < PRESET_VERSION
+        assert inverted["version"] == PRESET_VERSION
         assert plain["version"] == 1
 
     @pytest.mark.parametrize(
         "kind", ["light", "noise_reduction", "deinterlace", OFFSCREEN_KIND, SCRIPT_CONTROL_KIND]
     )
-    def test_a_preset_with_a_new_kind_is_written_as_version_4(self, kind: str) -> None:
-        """0.2.10 で足した効果を持つプリセットは版 4 で書く 前の版は知らない種類を黙って描かない"""
+    def test_a_preset_with_a_new_kind_is_written_as_the_new_version(self, kind: str) -> None:
+        """0.2.10 で足した効果を持つプリセットは新しい版で書く 前の版は知らない種類を描かない"""
         effect = registry.require(kind).create()
-        assert Preset(name="新しい", effects=(effect,)).to_dict()["version"] == 4 < PRESET_VERSION
+        assert Preset(name="新しい", effects=(effect,)).to_dict()["version"] == PRESET_VERSION
 
     def test_alpha_inversion_after_offscreen_turns_the_rest_of_the_screen(
         self, draw: Callable[[Project], np.ndarray]

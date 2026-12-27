@@ -26,7 +26,7 @@ from sashimono.compat.aviutl.mapping import _filter, script_filter_effects
 from sashimono.compat.aviutl.report import CompatibilityReport
 from sashimono.core.io.presets import FORMAT_VERSION as PRESET_VERSION
 from sashimono.core.io.presets import Preset
-from sashimono.core.io.serialize import FORMAT_VERSION, project_from_dict, project_to_dict
+from sashimono.core.io.serialize import NEWEST_FORMAT_VERSION, project_from_dict, project_to_dict
 from sashimono.core.model import (
     AnimatedValue,
     Clip,
@@ -289,17 +289,17 @@ class TestSavedManner:
     @pytest.mark.parametrize(
         "name", ["振動", "震える", "砕け散る", "点滅", "リール回転", "エッジ抽出"]
     )
-    def test_a_preset_with_an_aviutl_manner_is_written_as_version_4(self, name: str) -> None:
+    def test_a_preset_with_an_aviutl_manner_is_written_as_the_new_version(self, name: str) -> None:
         # 0.2.9 までの本体は効き方の欄を捨てて標準の効き方で黙って当てるので、新しい版で書く
         effect, _ = _mapped(name, **DEFAULTS[name])
         written = Preset(name="互換", effects=(effect,)).to_dict()
-        assert written["version"] == 4 < PRESET_VERSION
+        assert written["version"] == PRESET_VERSION
         assert Preset.from_dict(json.loads(json.dumps(written))).effects == (effect,)
 
-    def test_a_preset_with_the_dissolve_is_written_as_version_4(self) -> None:
+    def test_a_preset_with_the_dissolve_is_written_as_the_new_version(self) -> None:
         # 0.2.9 までの本体は粒子化（dissolve）を知らず、黙って描かない
         effect, _ = _mapped("粒子化", **DEFAULTS["粒子化"])
-        assert Preset(name="互換", effects=(effect,)).to_dict()["version"] == 4
+        assert Preset(name="互換", effects=(effect,)).to_dict()["version"] == PRESET_VERSION
 
     @pytest.mark.parametrize(
         "kind", ["repeat_opacity", "random_move", "crash", "reel_spin", "edge_detect"]
@@ -311,7 +311,7 @@ class TestSavedManner:
 
     def test_the_previous_version_is_told_to_update(self) -> None:
         # 10 までの本体は効き方の欄と粒子化（dissolve）を知らず、黙って欠けた絵を描く
-        assert FORMAT_VERSION >= 11
+        assert NEWEST_FORMAT_VERSION > 10
 
 
 class TestBlink:

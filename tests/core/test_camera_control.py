@@ -147,12 +147,12 @@ def test_it_survives_saving(tmp_path: Path) -> None:
 
 
 def test_a_project_with_a_camera_is_written_with_the_next_version() -> None:
-    # 11 を読む前の本体はカメラを知らず、受け持つ物を平らに並べて描く 同じ 11 で書くと黙って
+    # 10 までの本体はカメラを知らず、受け持つ物を平らに並べて描く 同じ 10 で書くと黙って
     # 開いて違う絵を書き出せてしまう カメラを持つ作品だけ 12 で書き、前の本体は断る
-    # カメラの無い作品は 11 のまま（前の本体でも開ける） シーンの中のカメラも数える
+    # カメラの無い作品は 10 のまま（前の本体でも開ける） シーンの中のカメラも数える
     base = Project.create(ProjectSettings(layer_mode=LayerMode.MIXED))
     plain = base.with_timeline(replace(base.timeline, tracks=_layers(_text())))
-    assert project_to_dict(plain)["version"] == FORMAT_VERSION == 11
+    assert project_to_dict(plain)["version"] == FORMAT_VERSION == 10
     shot = base.with_timeline(replace(base.timeline, tracks=_layers(_camera(), _text())))
     assert project_to_dict(shot)["version"] == NEWEST_FORMAT_VERSION == 12
     scene = new_scene(base, "中")
