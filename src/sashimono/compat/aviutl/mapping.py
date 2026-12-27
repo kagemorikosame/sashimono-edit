@@ -3745,6 +3745,22 @@ def _put_raw(
 #: スクリプトの道には読み込み元が届かないので、前の写し方のままにして今の見た目を残す
 #: （今の見た目を残すのは本人の決定 2026-12-19）
 _LEGACY_PARAMS: dict[str, dict[str, _Param]] = {
+    # #597 #598 #602 より前の写し方 しきい値は割合へ直さず、広がりは標準の 範囲 へ入れる
+    # 効き方も標準のまま（:data:`_FIXED_PARAMS` を入れない） 配布のスクリプトの obj.effect だけ
+    # AviUtl2 の効き方にすると、0.2.9 までに保存した作品のスクリプトのグローやノイズの見た目が
+    # 変わる（統合の宿題 #643 と #644 #645 の写し方をそろえた 保存済みの作品の見た目を変えない側）
+    # 本体の台本（#593）は前から AviUtl2 の効き方で測ったので、そのまま（``fixed_manner``）
+    "発光": {
+        "強さ": _Param("intensity"),
+        "しきい値": _Param("threshold"),
+        "範囲": _Param("radius"),
+    },
+    "グロー": {
+        "強さ": _Param("intensity"),
+        "しきい値": _Param("threshold"),
+        "拡散": _Param("radius"),
+    },
+    "ノイズ": {"強さ": _Param("strength")},
     "エッジ抽出": {"強さ": _Param("strength"), "しきい値": _Param("radius")},
     "リール回転": {"回転数": _Param("rotation")},
     "砕け散る": {
@@ -3794,13 +3810,19 @@ def _filter(
     *,
     names: dict[str, _Param] | None = None,
     aviutl_manner: bool = True,
+    fixed_manner: bool | None = None,
 ) -> Effect | None:
     """フィルタをエフェクトへ
 
     ``names`` は項目の対応を差し替えるとき（:func:`script_filter_effects`）
     ``aviutl_manner`` を外すと、AviUtl2 と同じ効き方を選ばず #600 #604 より前の写し方にする
     （:data:`_LEGACY_PARAMS`）
+    ``fixed_manner`` はグロー・発光・ノイズ・色ずれ（:data:`_FIXED_PARAMS`）だけを AviUtl2 の
+    効き方で写すか 省けば ``aviutl_manner`` と同じ 本体の台本は前からこの 4 つを
+    AviUtl2 の効き方で描いた
     """
+    if fixed_manner is None:
+        fixed_manner = aviutl_manner
     if entry.name == "アニメーション効果":
         return _animation(entry, points, log)
     if "@" in entry.name:
@@ -3834,7 +3856,7 @@ def _filter(
     manner = _AVIUTL_MANNER.get(entry.name)
     if manner is not None and aviutl_manner:
         params[MANNER] = manner
-    for name, fixed in _FIXED_PARAMS.get(entry.name, {}).items():
+    for name, fixed in (_FIXED_PARAMS.get(entry.name, {}) if fixed_manner else {}).items():
         _put_fixed(definition, params, name, fixed)
     if entry.name == "扇クリッピング":
         # 形は扇で固定 中心を通る角度の範囲だけを残す
@@ -3856,7 +3878,8 @@ def _filter(
         handled_extra: tuple[str, ...] = ("中心の位置を変更",)
     else:
         handled_extra = ()
-    if names is None and not aviutl_manner:
+    legacy = not (fixed_manner if entry.name in _FIXED_PARAMS else aviutl_manner)
+    if names is None and legacy:
         names = _LEGACY_PARAMS.get(entry.name)
     if names is None:
         names = _PARAMS.get(entry.name, {})
@@ -3900,7 +3923,7 @@ def _filter(
             spec = definition.spec(colour_target)
             if spec is not None:
                 params[spec.name] = spec.coerce(_color(value))
-            if colour_target == "tint" and entry.name in _FIXED_PARAMS:
+            if colour_target == "tint" and fixed_manner and entry.name in _FIXED_PARAMS:
                 # 光色 が空なら元の色のまま光る 色を書いたときだけ光を塗り替える（AviUtl2 の
                 # 効き方で描くグローと発光だけ 拡散光 は前からの写し方のまま）
                 _put_fixed(definition, params, "tinted", bool(value.strip()))
@@ -4132,7 +4155,14 @@ def script_filter_effects(
     entry = ExoEntry(name=name, params=params)
     # 配布のスクリプトの道には読み込み元が届かない 保存済みの作品の見た目を変えないよう
     # 前の写し方にする
-    effect = _filter(entry, (), log, names=_SCRIPT_PARAMS.get(name), aviutl_manner=aviutl_manner)
+    effect = _filter(
+        entry,
+        (),
+        log,
+        names=_SCRIPT_PARAMS.get(name),
+        aviutl_manner=aviutl_manner,
+        fixed_manner=aviutl_manner or builtin,
+    )
     if effect is None:
         return ()
     manner = _BUILTIN_SCRIPT_MANNERS.get(name)

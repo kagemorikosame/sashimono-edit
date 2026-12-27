@@ -1483,9 +1483,27 @@ class TestReviewedSeventh:
         assert effect.params["key_color"] == defaults["key_color"]
 
     def test_a_default_does_not_override_an_alias_given(self) -> None:
-        """発光 の 範囲 を渡したら、同じ所へ写る 拡散 の初期値で上書きしない"""
-        (effect,) = script_filter_effects("発光", {"範囲": 10.0})
+        """発光 の 範囲 を渡したら、同じ所へ写る 拡散 の初期値で上書きしない（欄の Lua の写し方）"""
+        (effect,) = script_filter_effects("発光", {"範囲": 10.0}, aviutl_manner=True)
         assert _static(effect, "spread") == 10.0
+
+    @pytest.mark.parametrize("name", ["グロー", "発光", "ノイズ", "色ずれ"])
+    def test_a_script_glow_keeps_the_look_it_was_saved_with(self, name: str) -> None:
+        """配布のスクリプトの obj.effect は 0.2.9 と同じ写し方（標準の効き方）のまま 壊れると、
+        点滅などと違ってこの 4 つだけ AviUtl2 の効き方になり、保存済みの作品のスクリプトの
+        グローやノイズの見た目が黙って変わる 欄の Lua は読み込みと同じ AviUtl2 の効き方"""
+        (legacy,) = script_filter_effects(name, {})
+        assert legacy.params.get("manner", "native") == "native"
+        (field,) = script_filter_effects(name, {}, aviutl_manner=True)
+        assert field.params["manner"] != "native"
+
+    def test_a_script_glow_reads_its_fields_as_before(self) -> None:
+        """前の写し方は しきい値 を割合へ直さず、広がりを標準の 範囲 へ入れる（0.2.9 と同じ絵）"""
+        (glow,) = script_filter_effects("グロー", {"拡散": 30.0, "しきい値": 0.5})
+        assert _static(glow, "radius") == 30.0
+        assert _static(glow, "threshold") == 0.5
+        (light,) = script_filter_effects("発光", {"範囲": 12.0})
+        assert _static(light, "radius") == 12.0
 
     def test_a_field_lua_cannot_load_a_dll_through_a_saved_loader(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
