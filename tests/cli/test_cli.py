@@ -242,7 +242,7 @@ class TestNew:
         elsewhere = tmp_path / "別の所"
         elsewhere.mkdir()
         real = elsewhere / "本物.sme"
-        real.write_bytes(json.dumps({"format": "sashimono-project", "version": 10}).encode())
+        real.write_bytes(json.dumps({"format": "sashimono-project", "version": 9}).encode())
         real.chmod(0o644)
         link = work / "リンク.sme"
         # POSIX でも試験のファイルシステムがリンクを断ることがある そこでは理由を出して飛ばす
@@ -418,7 +418,7 @@ class TestNew:
 
     def _old_link(self, work: Path) -> tuple[Path, Path, str]:
         real = work / "本物.sme"
-        old_format = json.dumps({"format": "sashimono-project", "version": 10})
+        old_format = json.dumps({"format": "sashimono-project", "version": 9})
         real.write_text(old_format, encoding="utf-8")
         link = work / "リンク.sme"
         try:
@@ -453,7 +453,7 @@ class TestNew:
         elsewhere = work / "別の所"
         elsewhere.mkdir()
         real = elsewhere / "本物.sme"
-        old_format = json.dumps({"format": "sashimono-project", "version": 10})
+        old_format = json.dumps({"format": "sashimono-project", "version": 9})
         real.write_text(old_format, encoding="utf-8")
         link = work / "リンク.sme"
         try:
@@ -559,7 +559,7 @@ class TestNew:
         hidden = work / "隠した所"
         hidden.mkdir()
         real = hidden / "本物.sme"
-        old_format = json.dumps({"format": "sashimono-project", "version": 10})
+        old_format = json.dumps({"format": "sashimono-project", "version": 9})
         real.write_text(old_format, encoding="utf-8")
         real.chmod(0o644)
         hidden.chmod(0o700)
