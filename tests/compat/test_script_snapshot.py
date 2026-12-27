@@ -1045,6 +1045,56 @@ class TestTenthReview:
         helper.write_text('return { text = "新" }\n', "utf-8")
         assert take_snapshot([kind]).differs_from_preview()
 
+    def test_a_module_read_from_field_lua_is_taken(
+        self, tmp_path: Path, shared: Callable[..., ScriptCatalog]
+    ) -> None:
+        """壊れると、作品の欄の Lua が require で読んだモジュールを記録も写しもせず、書き出しの
+        途中で書き換えたモジュールで、確かめた絵と違う動画を黙って書く（PR #649 の Codex P2）"""
+        from dataclasses import replace
+
+        from sashimono.compat.aviutl.snapshot import field_lua_kind
+        from sashimono.core.model import Project
+        from sashimono.core.model.timeline import Track, TrackKind
+        from sashimono.effects.script_control import SCRIPT_CONTROL_KIND, SCRIPT_SOURCE
+        from sashimono.engine.package.plan import drawn_script_kinds
+
+        helper = tmp_path / "helper.lua"
+        helper.write_text("return { alpha = 0.25 }\n", "utf-8")
+        shared(main="obj.draw()\n", roots=(tmp_path,))
+        body = 'obj.alpha = require("helper").alpha\n'
+        kind = field_lua_kind(body)
+        field = Effect(kind=SCRIPT_CONTROL_KIND, params={SCRIPT_SOURCE: body})
+
+        def alpha(catalog: ScriptCatalog | ScriptSnapshot) -> float:
+            stage = ScriptStage(catalog, screen=(8, 8))
+            try:
+                (draw,) = stage.run(
+                    Clip(timeline_start=0, duration=10),
+                    (field,),
+                    blank_image(4, 4),
+                    frame=0,
+                    fps=30.0,
+                )
+            finally:
+                stage.close()
+            return float(draw.alpha)
+
+        assert alpha(script_catalog()) == pytest.approx(0.25)
+        assert str(helper.resolve()) in snapshot_module._runs[kind].files
+        clip = Clip(timeline_start=0, duration=10, effects=(field,))
+        base = Project.create()
+        project = base.with_timeline(
+            replace(base.timeline, tracks=(Track(kind=TrackKind.VIDEO, clips=(clip,)),))
+        )
+        assert kind in drawn_script_kinds(project)
+        snapshot = take_snapshot(drawn_script_kinds(project))
+        assert not snapshot.differs_from_preview()
+        # 書き出しの途中で書き換えても、写しを取った時の中身で描く
+        helper.write_text("return { alpha = 0.75 }\n", "utf-8")
+        assert alpha(snapshot) == pytest.approx(0.25)
+        # 書き換えた後に写しを取り直すと、プレビューと違うので断る
+        assert take_snapshot([kind]).differs_from_preview()
+
     def test_a_fill_manner_that_is_not_a_word_is_saved(self) -> None:
         """壊れると、効き方の欄が文字でない（アニメーションの値・数の並び）作品を保存し直す時に
         hash できずに落ち、前は保存できた作品が保存できない"""

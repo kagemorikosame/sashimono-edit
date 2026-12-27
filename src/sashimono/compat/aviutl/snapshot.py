@@ -47,6 +47,7 @@ from sashimono.compat.limits import FILE_LIMIT, read_limited
 
 __all__ = [
     "EMBEDDED_PREFIX",
+    "FIELD_LUA_PREFIX",
     "LookupKey",
     "ModuleFile",
     "ScriptSnapshot",
@@ -54,6 +55,7 @@ __all__ = [
     "SkippedDll",
     "embedded_kind",
     "entry_digest",
+    "field_lua_kind",
     "file_digest",
     "forget_runs",
     "is_probing",
@@ -153,6 +155,8 @@ def read_module(path: Path, *, native: bool) -> ModuleFile:
 
 #: テキストに埋め込んだ Lua の種類の名前の頭 本文ごとに 1 つ（:func:`embedded_kind`）
 EMBEDDED_PREFIX = "aviutl-text:"
+#: 作品の欄に書いた Lua（スクリプト制御）の種類の名前の頭 本文ごとに 1 つ（:func:`field_lua_kind`）
+FIELD_LUA_PREFIX = "aviutl-field:"
 #: 一覧に無い台本を、代わりの描き方で描いた印（:attr:`_Run.entry`）
 _MISSING = "-"
 
@@ -167,6 +171,18 @@ def embedded_kind(text: str) -> str:
     """
     data = text.encode("utf-8", "surrogatepass")
     return EMBEDDED_PREFIX + hashlib.sha256(data).hexdigest()
+
+
+def field_lua_kind(text: str) -> str:
+    """作品の欄に書いた Lua の、プレビューの記録と写しの種類の名前
+
+    埋め込みの Lua（:func:`embedded_kind`）と同じく本文の要約で名前を付ける 名前が無いと、
+    欄の Lua が ``require`` で読んだモジュールを記録も写しもせず、書き出しの途中で
+    書き換えたモジュールで、確かめた絵と違う動画を黙って書く（PR #649 の Codex P2）
+    頭を埋め込みと分けるのは、同じ本文でも走らせ方（``obj`` の渡し方）が違うため
+    """
+    data = text.encode("utf-8", "surrogatepass")
+    return FIELD_LUA_PREFIX + hashlib.sha256(data).hexdigest()
 
 
 @dataclass(slots=True)
