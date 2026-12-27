@@ -10,6 +10,7 @@
 - 半透明の所は描く順に依らず奥から手前へ重なる 透明な所（円の角）は奥の物を隠さない
   → 2 回目に、半透明の画素だけを板の奥行きの順（奥から）に、深さを書かずに重ねる
   1 回目の深さで試すので、不透明な物の後ろへ回った半透明は隠れる
+  立体は 1 つの中の三角形も奥から並べ直して描く（材質の並びに依らない）
 
 同じ奥行きの不透明な 2 枚は、既定では後のレイヤーが前（深さの比べを「以下」にして後から
 描く） AviUtl2 は半分ずつ混ぜる（3 枚なら後の物ほど半分ずつ重なる） カメラ制御の効き方で
@@ -581,8 +582,11 @@ class DepthScene:
         #: 立体を描く係 立体を撮るときに初めて作る（板だけの作品で組み立てを待たない）
         self._mesh_program: Program | None = None
         self._mesh_shadow_program: Program | None = None
-        #: 立体の頂点の置き場（VAO, VBO） 立体ごとに 1 つ 毎コマ中身を送り直す
-        self._mesh_buffers: list[tuple[int, int]] = []
+        #: 立体の頂点の置き場（VAO, VBO, 半透明を奥から描く三角形の並びの EBO） 立体ごとに 1 つ
+        #: 毎コマ中身を送り直す
+        self._mesh_buffers: list[tuple[int, int, int]] = []
+        #: 半透明の 2 回目を描いている間か 立体は三角形を奥から並べ直して描く（:meth:`_draw_mesh`）
+        self._back_to_front = False
         self._shadow_program: Program | None = None
         self._quad = ScreenQuad()
         self._framebuffer = 0
@@ -792,8 +796,12 @@ class DepthScene:
                 program.use()
                 program.set_bool("u_mix", False)
                 program.set_int("u_pass", 1)
-            for _order, _depth, draw in sorted(items, key=lambda item: (-item[1], item[0])):
-                draw()
+            self._back_to_front = True
+            try:
+                for _order, _depth, draw in sorted(items, key=lambda item: (-item[1], item[0])):
+                    draw()
+            finally:
+                self._back_to_front = False
             if soft_depth:
                 # 色の 1 回目と同じレイヤーの順で描く 同じ奥行きでは後の物の印が残る（色と同じ）
                 # 並べずに描くと、同じ奥行きの撮った絵の板と普通の板で、色と印が別の板を表す
@@ -986,7 +994,7 @@ class DepthScene:
         for index, mesh in enumerate(meshes):
             while len(self._mesh_buffers) <= index:
                 self._mesh_buffers.append(_vertex_buffer())
-            _vao, vbo = self._mesh_buffers[index]
+            _vao, vbo, _ebo = self._mesh_buffers[index]
             data = np.ascontiguousarray(mesh.vertices, dtype=np.float32)
             GL.glBindBuffer(GL.GL_ARRAY_BUFFER, vbo)
             GL.glBufferData(
@@ -1006,7 +1014,7 @@ class DepthScene:
         program.set_float("u_far", FAR)
         _set_matrix(program, "u_shadow", matrix)
         for index, mesh in enumerate(meshes):
-            vao, _vbo = self._mesh_buffers[index]
+            vao, _vbo, _ebo = self._mesh_buffers[index]
             _set_matrix(program, "u_model", mesh.pose)
             GL.glBindVertexArray(vao)
             for texture, first, count, flip in mesh.parts:
@@ -1028,17 +1036,68 @@ class DepthScene:
         program.set_bool("u_self_lit", mesh.self_lit)
         program.set_float("u_shininess", 2.0 ** (mesh.gloss / 100.0 * 12.0))
         program.set_float("u_specular", 1.1 * mesh.gloss / 70.0)
-        vao, _vbo = self._mesh_buffers[slot]
+        vao, _vbo, ebo = self._mesh_buffers[slot]
         GL.glBindVertexArray(vao)
-        for texture, first, count, flip in mesh.parts:
-            if count <= 0:
-                continue
-            program.set_bool("u_flip_v", flip)
-            GL.glActiveTexture(GL.GL_TEXTURE0)
-            GL.glBindTexture(GL.GL_TEXTURE_2D, texture)
-            program.set_int("u_texture", 0)
-            GL.glDrawArrays(GL.GL_TRIANGLES, first, count)
+        runs = self._far_to_near(mesh, ebo, to_view) if self._back_to_front else None
+        if runs is None:
+            for texture, first, count, flip in mesh.parts:
+                if count <= 0:
+                    continue
+                self._bind_part(program, texture, flip)
+                GL.glDrawArrays(GL.GL_TRIANGLES, first, count)
+        else:
+            for part, start, count in runs:
+                texture, _first, _count, flip = mesh.parts[part]
+                self._bind_part(program, texture, flip)
+                GL.glDrawElements(
+                    GL.GL_TRIANGLES, count, GL.GL_UNSIGNED_INT, ctypes.c_void_p(start * 4)
+                )
         GL.glBindVertexArray(0)
+
+    @staticmethod
+    def _bind_part(program: Program, texture: int, flip: bool) -> None:
+        program.set_bool("u_flip_v", flip)
+        GL.glActiveTexture(GL.GL_TEXTURE0)
+        GL.glBindTexture(GL.GL_TEXTURE_2D, texture)
+        program.set_int("u_texture", 0)
+
+    @staticmethod
+    def _far_to_near(
+        mesh: Mesh, ebo: int, to_view: np.ndarray
+    ) -> list[tuple[int, int, int]] | None:
+        """半透明の 2 回目で、立体の三角形をカメラから奥の物から並べ直して ``ebo`` へ送る
+
+        返すのは（絵の番号, 並びの始め, 頂点の数）の列 並べる物が 1 つ以下なら ``None``
+        （送った順のまま描く） 材質ごとにまとめて描くと、同じモデルの中で奥の面を後の材質に
+        書いた所だけ、奥の面が手前の面に重なる（#654 の Codex P2） 同じ奥行きの三角形は
+        ファイルの順を保つ（並べ直しで前後が入れ替わって見えないように）
+        """
+        triangles = len(mesh.vertices) // 3
+        part_of = np.full(triangles, -1, dtype=np.int64)
+        for index, (_texture, first, count, _flip) in enumerate(mesh.parts):
+            if count > 0:
+                part_of[first // 3 : (first + count) // 3] = index
+        drawn = np.flatnonzero(part_of >= 0)
+        if drawn.size <= 1:
+            return None
+        local = mesh.vertices[: triangles * 3, :3].astype(np.float64)
+        centres = local.reshape(triangles, 3, 3).mean(axis=1)
+        # カメラから見た奥行き（大きいほど奥） 置き方を掛けてから奥行きの行と内積を取る
+        row = np.asarray(to_view[2], dtype=np.float64) @ np.asarray(mesh.pose, dtype=np.float64)
+        depth = centres[drawn] @ row[:3] + row[3]
+        order = drawn[np.argsort(-depth, kind="stable")]
+        indices = np.ascontiguousarray((order[:, None] * 3 + np.arange(3)).ravel(), dtype=np.uint32)
+        # VAO を結んだまま送る 並びの置き場は VAO が覚えるので、描くときに結び直さずに済む
+        GL.glBindBuffer(GL.GL_ELEMENT_ARRAY_BUFFER, ebo)
+        GL.glBufferData(GL.GL_ELEMENT_ARRAY_BUFFER, indices.nbytes, indices, GL.GL_STREAM_DRAW)
+        parts = part_of[order]
+        cuts = np.flatnonzero(np.diff(parts)) + 1
+        starts = np.concatenate(([0], cuts))
+        ends = np.concatenate((cuts, [parts.size]))
+        return [
+            (int(parts[start]), int(start) * 3, int(end - start) * 3)
+            for start, end in zip(starts, ends, strict=True)
+        ]
 
     def _draw(self, plane: Plane, clip: np.ndarray, depth: np.ndarray) -> None:
         program = self._program
@@ -1083,9 +1142,9 @@ class DepthScene:
         if self._shadow_program is not None:
             self._shadow_program.release()
             self._shadow_program = None
-        for vao, vbo in self._mesh_buffers:
+        for vao, vbo, ebo in self._mesh_buffers:
             GL.glDeleteVertexArrays(1, [vao])
-            GL.glDeleteBuffers(1, [vbo])
+            GL.glDeleteBuffers(2, [vbo, ebo])
         self._mesh_buffers.clear()
         for mesh_program in (self._mesh_program, self._mesh_shadow_program):
             if mesh_program is not None:
@@ -1095,11 +1154,16 @@ class DepthScene:
         self._quad.release()
 
 
-def _vertex_buffer() -> tuple[int, int]:
-    """立体の頂点の置き場（VAO と VBO） 並びは位置 3・面の向き 3・絵の位置 2・色 4 の f32"""
+def _vertex_buffer() -> tuple[int, int, int]:
+    """立体の頂点の置き場（VAO と VBO と EBO） 並びは位置 3・面の向き 3・絵の位置 2・色 4 の f32
+
+    EBO は半透明の 2 回目で三角形を奥から描く並び（:meth:`DepthScene._far_to_near`）
+    """
     vao = int(GL.glGenVertexArrays(1))
     vbo = int(GL.glGenBuffers(1))
+    ebo = int(GL.glGenBuffers(1))
     GL.glBindVertexArray(vao)
+    GL.glBindBuffer(GL.GL_ELEMENT_ARRAY_BUFFER, ebo)
     GL.glBindBuffer(GL.GL_ARRAY_BUFFER, vbo)
     stride = MESH_STRIDE * 4
     for location, (size, offset) in enumerate(((3, 0), (3, 3), (2, 6), (4, 8))):
@@ -1109,7 +1173,7 @@ def _vertex_buffer() -> tuple[int, int]:
         )
     GL.glBindVertexArray(0)
     GL.glBindBuffer(GL.GL_ARRAY_BUFFER, 0)
-    return vao, vbo
+    return vao, vbo, ebo
 
 
 def _set_matrix(program: Program, name: str, matrix: np.ndarray) -> None:
