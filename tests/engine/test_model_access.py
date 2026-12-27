@@ -606,8 +606,8 @@ def test_an_export_is_stopped_when_the_scope_narrows_while_its_models_are_read(
     current = [scope]
     plain = shapes3d._walk
 
-    def narrowing(path: Path, used: ModelScope | None) -> Any:
-        walked = plain(path, used)
+    def narrowing(path: Path, used: ModelScope | None, *rest: Any) -> Any:
+        walked = plain(path, used, *rest)
         current[0] = ModelScope(project_folder=str(tmp_path / "作品"))
         return walked
 
@@ -634,6 +634,8 @@ def test_an_export_is_stopped_when_the_scope_narrows_while_its_models_are_read(
     finally:
         set_scope_source(None)
     assert not target.exists()
+    # 子は起こさない（偽の子が止めの印を見て止まるのに任せない）
+    assert started == []
 
 
 def test_an_audio_only_export_does_not_read_the_models(
@@ -649,9 +651,9 @@ def test_an_audio_only_export_does_not_read_the_models(
     walked: list[Path] = []
     plain = shapes3d._walk
 
-    def counted(path: Path, used: ModelScope | None) -> Any:
+    def counted(path: Path, used: ModelScope | None, *rest: Any) -> Any:
         walked.append(path)
-        return plain(path, used)
+        return plain(path, used, *rest)
 
     sent: list[Any] = []
 
@@ -701,34 +703,164 @@ def test_models_sharing_a_texture_hold_it_once(tmp_path: Path) -> None:
     assert len([path for path in opened if path.name == "t.png"]) == 1
 
 
-def test_an_export_whose_models_are_too_large_is_not_started(
+def test_an_export_whose_models_are_too_large_is_written_in_this_process(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """書き出しの写しの合わせた量が上限を越えたら、どれで越えたかを示して始める前に止める 絵を
-    落として続けると、完成した動画だけ白い材質になる（#654 の CodeRabbit の講評）
+    """書き出しの写しの合わせた量が上限を越えたら、子を使わずに同じプロセスで書く 始める前に断ると、
+    子の要らない書き出しまで断る 絵を落として続けると完成した動画だけ白い材質になる（#654 の
+    CodeRabbit の講評）
     """
     from sashimono.engine.encode import export_job
-    from sashimono.engine.encode.exporter import ExportError, ExportSettings
+    from sashimono.engine.encode.exporter import ExportSettings
 
     obj, scope = _shared_model(tmp_path)
     started: list[object] = []
+    here: list[object] = []
     monkeypatch.setattr(export_job, "run_in_process", lambda *a, **k: started.append(a))
+
+    def written_here(_project: object, settings: ExportSettings, **_options: Any) -> Path:
+        here.append(settings)
+        settings.path.write_bytes(b"made")
+        return settings.path
+
+    monkeypatch.setattr(export_job, "export_project", written_here)
     monkeypatch.setattr(shapes3d, "MAX_FROZEN_MODEL_BYTES", obj.stat().st_size + 1)
     target = tmp_path / "出力.mp4"
     set_scope_source(lambda: scope)
     try:
-        with pytest.raises(ExportError, match="始めなかった") as caught:
+        assert (
             export_job.export_anywhere(
                 _outside_model_project(obj),
                 ExportSettings(path=target, video_codec="libx264"),
                 separate_process=True,
             )
+            == target
+        )
     finally:
         set_scope_source(None)
-    # OBJ までは上限の内で、次に読んだ MTL で越えた
-    assert "a.mtl" in str(caught.value)
     assert started == []
+    assert len(here) == 1
+    assert target.read_bytes() == b"made"
+
+
+def test_an_export_in_this_process_is_not_placed_when_a_drawn_model_is_taken_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """同じプロセスの書き出しは、描いた後に描くのに使った外の AI のモデルの物の許しが失われたら
+    置かない 描くたびの確かめでは、描き終えたコマから素材を抜けない 写す側の見張り
+    （``ScopeGuard``）も狭まったと答える（#654 の CodeRabbit）
+    """
+    from sashimono.engine.encode import export_job
+    from sashimono.engine.encode.exporter import CANCELLED_MESSAGE, ExportError, ExportSettings
+
+    obj, scope = _shared_model(tmp_path)
+    current = [scope]
+
+    def drawn_then_taken_back(_project: object, settings: ExportSettings, **options: Any) -> Path:
+        # 描く側と同じ道でモデルを引く（書き出しのスレッドで描いた事になる）
+        assert shapes3d.ModelStore().get(obj, False, outside=True) is not None
+        current[0] = ModelScope(project_folder=str(tmp_path / "作品"))
+        # 置く直前の中止の確かめ（place_export と同じ）
+        if options["should_cancel"]():
+            raise ExportError(CANCELLED_MESSAGE)
+        settings.path.write_bytes(b"made")
+        return settings.path
+
+    monkeypatch.setattr(export_job, "export_project", drawn_then_taken_back)
+    guard = export_job.ScopeGuard()
+    target = tmp_path / "出力.mp4"
+    set_scope_source(lambda: current[0])
+    try:
+        with pytest.raises(ExportError, match="狭まった"):
+            export_job.export_anywhere(
+                _outside_model_project(obj),
+                ExportSettings(path=target, video_codec="libx264"),
+                separate_process=False,
+                guard=guard,
+            )
+        assert guard.narrowed()
+    finally:
+        set_scope_source(None)
     assert not target.exists()
+
+
+def test_an_export_keeps_a_model_that_a_scene_change_draws_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """書き出す範囲の外のクリップのモデルも写しに入れる 場面切り替えは前の場面のコマを描き直すので、
+    範囲に重なるクリップだけを写すと、プレビューで見えるモデルが書き出しで消える（#654 の
+    CodeRabbit）
+    """
+    from dataclasses import replace
+
+    from sashimono.core.model import Clip, GeneratedSource, Track, TrackKind
+    from sashimono.effects.sources import MODEL
+    from sashimono.engine.encode import export_job
+    from sashimono.engine.encode.exporter import ExportSettings
+
+    obj, scope = _shared_model(tmp_path)
+    project = _outside_model_project(obj)
+    # 後ろに本人の物のクリップを置き、範囲 [35, 36) はモデルのクリップ [0, 30) に重ならない
+    params = {**MODEL.default_params(), "file": str(obj)}
+    later = Clip(timeline_start=30, duration=10, source=GeneratedSource(MODEL.kind, params))
+    track = Track(kind=TrackKind.VIDEO, name="映像 2", clips=(later,))
+    project = replace(
+        project, timeline=replace(project.timeline, tracks=(*project.timeline.tracks, track))
+    )
+    sent: list[Any] = []
+
+    def fake(_job: object, kwargs: dict[str, Any], **_options: Any) -> export_job.ExportOutcome:
+        sent.append(kwargs["runtime"])
+        written = kwargs["settings"].path
+        written.write_bytes(b"made")
+        return export_job.ExportOutcome(path=str(written), notes=(), cancelled=False)
+
+    monkeypatch.setattr(export_job, "run_in_process", fake)
+    set_scope_source(lambda: scope)
+    try:
+        export_job.export_anywhere(
+            project,
+            ExportSettings(path=tmp_path / "出力.mp4", video_codec="libx264", frame_range=(35, 36)),
+            separate_process=True,
+        )
+        ((runtime,),) = (sent,)
+        assert [value for value, files in runtime.models if files is not None] == [
+            str(Path(str(obj)))
+        ]
+        shapes3d.freeze_outside_models(dict(runtime.models))
+        assert shapes3d.ModelStore().get(obj, False, outside=True) is not None
+    finally:
+        shapes3d.freeze_outside_models(None)
+        set_scope_source(None)
+
+
+def test_a_shared_library_changed_while_freezing_stays_consistent(tmp_path: Path) -> None:
+    """2 つの OBJ が使う MTL を、写しを読む途中で書き換えても、収める MTL の本文と絵の依存が
+    食い違わない 2 つ目で読み直すと、古い本文を収めて新しい本文の絵を依存にし、子では絵を失う
+    （#654 の CodeRabbit）
+    """
+    obj, scope = _shared_model(tmp_path, "old.png")
+    other = obj.with_name("別.obj")
+    other.write_bytes(obj.read_bytes())
+    library = obj.with_name("a.mtl")
+    calls: list[int] = []
+
+    def rewrite(_places: tuple[Path, ...]) -> bool:
+        calls.append(1)
+        if len(calls) == 2:
+            (obj.parent / "new.png").write_bytes(b"\x89PNG\r\n\x1a\nnew")
+            library.write_text("newmtl red\nKd 1 0 0\nmap_Kd new.png\n", encoding="utf-8")
+        return False
+
+    frozen = shapes3d.freeze_models([str(obj), str(other)], scope, should_stop=rewrite)
+    first, second = (files for _value, files in frozen)
+    assert first is not None and second is not None
+    assert second.libraries[0][2] is first.libraries[0][2]
+    model = shapes3d.model_from_files(second, False)
+    assert model is not None
+    textures = [texture for texture, _first, _count in model.parts if texture is not None]
+    assert [texture.name for texture in textures] == ["old.png"]
+    assert shapes3d.read_model_texture(model, textures[0]) is not None
 
 
 def test_an_export_keeps_the_textures_the_preview_draws(

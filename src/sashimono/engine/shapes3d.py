@@ -25,7 +25,8 @@ import stat
 import sys
 import threading
 from collections import OrderedDict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -221,6 +222,9 @@ class Model:
     #: 書き出しの写しから組んだモデルの絵（実体の場所 -> 中身 :func:`freeze_outside_models`）
     #: これがあれば絵をファイルから読まない
     frozen: Mapping[Path, bytes] | None = None
+    #: 外の AI が置いたモデルを描くのに使う物の実体の場所（OBJ・読んだ MTL・絵）
+    #: 同じプロセスの書き出しが、描いた後に許しが失われたかを見る（:func:`recording_model_reads`）
+    reads: tuple[Path, ...] = ()
 
 
 def _signature(path: Path) -> Signature:
@@ -426,7 +430,13 @@ class _Walked:
     absent: tuple[Path, ...] = ()
 
 
-def _walk(path: Path, scope: ModelScope | None) -> _Walked | None:
+#: 読んだ MTL の中身と解いた材質（実体の場所ごと :func:`freeze_models` が使い回す）
+_Libraries = dict[Path, tuple[bytes, list[tuple[str, tuple[float, ...], str | None]]]]
+
+
+def _walk(
+    path: Path, scope: ModelScope | None, libraries_read: _Libraries | None = None
+) -> _Walked | None:
     """OBJ と、それが指す MTL と絵を、:func:`_open_checked` を通して読む
 
     描く時（:func:`load_model`）も、外の AI が置く時（:func:`model_dependencies`）も、持ち出し用
@@ -456,6 +466,31 @@ def _walk(path: Path, scope: ModelScope | None) -> _Walked | None:
             refused.append(folder / name)
         return found
 
+    def library_of(
+        name: str, allowed: int
+    ) -> tuple[_Opened, list[tuple[str, tuple[float, ...], str | None]] | None]:
+        """MTL を読んで材質を解く ``libraries_read`` があれば、同じ実体の場所の物は前に読んだ
+        中身と解いた結果を使い回す（いくつもの OBJ が使う MTL を 1 度だけ読み、写しの中身と
+        依存を同じ本文から決める）
+        """
+        if libraries_read is not None:
+            peek = checked(name, "library", read=False)
+            if peek.refused or peek.place is None:
+                return peek, None
+            known = libraries_read.get(peek.place)
+            if known is not None:
+                content, parsed_entries = known
+                if len(content) > allowed:
+                    return _Opened(place=peek.place, large=True, spent=len(content)), None
+                return _Opened(place=peek.place, data=content, spent=len(content)), parsed_entries
+        found = checked(name, "library", read=True, limit=allowed)
+        if found.data is None:
+            return found, None
+        entries = list(native.mesh3d_parse_mtl(found.data))
+        if libraries_read is not None and found.place is not None:
+            libraries_read[found.place] = (found.data, entries)
+        return found, entries
+
     read = 0
     for index, library in enumerate(parsed.libraries):
         left = MAX_MODEL_LIBRARY_BYTES - read
@@ -474,7 +509,7 @@ def _walk(path: Path, scope: ModelScope | None) -> _Walked | None:
         # 1 つの上限と、合わせた量の残りの小さい方まで読む 読み終えてから合わせた量を見ると、
         # 上限の手前で大きな物を読み、上限をまたいで持つ（#654 の CodeRabbit）
         allowed = min(MAX_MODEL_BYTES, left)
-        found = checked(library, "library", read=True, limit=allowed)
+        found, parsed_library = library_of(library, allowed)
         read += found.spent
         if found.large and allowed < MAX_MODEL_BYTES:
             # 合わせた量の残りに収まらない 断った物として出す（1 つの上限を越えた物は前と同じく
@@ -491,7 +526,7 @@ def _walk(path: Path, scope: ModelScope | None) -> _Walked | None:
                 # 開いてよいが今は無い 後から置かれたら読み直すので場所を覚える
                 absent.append(folder / library)
             continue
-        for name, color, texture in native.mesh3d_parse_mtl(found.data):
+        for name, color, texture in parsed_library or ():
             materials.setdefault(name, (color, texture))
     # 数えるのは OBJ が使う材質の絵だけ MTL の定義を全部数えると、使わない材質の絵で上限を使い
     # 切り、使う材質の絵まで断る（#654 の CodeRabbit）
@@ -689,6 +724,7 @@ def load_model(path: Path, adjust: bool, *, scope: ModelScope | None = None) -> 
         return None
     out, parts = built
     seen = dict.fromkeys(place for _name, place, _data in walked.libraries if place is not None)
+    used = (walked.obj, *seen, *(place for place in walked.textures.values() if place is not None))
     # 今は無い MTL も見張る 現れたら材質を読み直す
     seen.update(dict.fromkeys(walked.absent))
     return Model(
@@ -698,6 +734,7 @@ def load_model(path: Path, adjust: bool, *, scope: ModelScope | None = None) -> 
         refused=walked.refused,
         folder=walked.obj.parent,
         scope=scope,
+        reads=tuple(dict.fromkeys(used)) if scope is not None else (),
     )
 
 
@@ -815,8 +852,19 @@ class ModelFreezeError(Exception):
         self.limit = limit
 
 
+class ModelFreezeStoppedError(Exception):
+    """書き出しのモデルの写しを読む途中で、呼ぶ側が止めた
+
+    :func:`freeze_models` の ``should_stop`` が真を返した時
+    """
+
+
 def freeze_models(
-    values: Sequence[str], scope: ModelScope, *, limit: int | None = None
+    values: Sequence[str],
+    scope: ModelScope,
+    *,
+    limit: int | None = None,
+    should_stop: Callable[[tuple[Path, ...]], bool] | None = None,
 ) -> tuple[tuple[str, ModelFiles | None], ...]:
     """外の AI のモデルの欄の値 ``values`` を、範囲 ``scope`` で描く時と同じ決まりで読んだ写し
     （:func:`freeze_outside_models` へ渡す物） OBJ を読めない物は ``None``（子では描かない）
@@ -824,12 +872,19 @@ def freeze_models(
     依存の集まりと 1 つの上限は描く側（:func:`load_model` と :func:`read_model_texture`）と同じ
     持ち出し用パッケージの絵の合わせた上限（:data:`MAX_MODEL_TEXTURE_BYTES`）は当てない 当てると、
     プレビューで読める絵が書き出しでだけ白になる 同じ実体の場所の物は 1 度だけ読んで同じ中身を
-    使い回す（いくつものモデルが同じ大きな絵を使う時に、何度も持たない） 合わせた量が ``limit`` を
-    越えれば :class:`ModelFreezeError` 省けば :data:`MAX_FROZEN_MODEL_BYTES`
+    使い回す（いくつものモデルが同じ大きな絵を使う時に、何度も持たない） MTL は中身と解いた材質を
+    実体の場所ごとに持ち、2 つ目の OBJ からはその本文から依存を決める 読み直すと、途中で MTL を
+    書き換えられた時に、収める MTL の本文と、その本文に無い絵の依存が食い違う（#654 の
+    CodeRabbit） 同じ OBJ も 1 度だけ読む 合わせた量が ``limit``（省けば
+    :data:`MAX_FROZEN_MODEL_BYTES`）を越えれば :class:`ModelFreezeError`
+    ``should_stop`` は OBJ ごとの境界で、それまでに持った物の実体の場所を渡して呼ぶ 真なら
+    :class:`ModelFreezeStoppedError`（読んでいる間に範囲を取り消された時に、残りを読まずに止める）
     """
     if limit is None:
         limit = MAX_FROZEN_MODEL_BYTES
     held: dict[Path, bytes] = {}
+    libraries_read: _Libraries = {}
+    by_obj: dict[Path, ModelFiles] = {}
     spent = 0
 
     def keep(place: Path, data: bytes) -> bytes:
@@ -847,9 +902,18 @@ def freeze_models(
     # 鍵は描く側が引く形（``Path`` を通した文字）にそろえる 書いてあるままの文字だと、区切りの
     # 向きなどが違う時に描く側が写しを見つけられず、描かない
     for key in dict.fromkeys(str(Path(value)) for value in values):
-        walked = _walk(Path(key), scope)
+        if should_stop is not None and should_stop(tuple(held)):
+            raise ModelFreezeStoppedError(key)
+        peek = _open_checked(Path(key), "model", scope=scope, read=False)
+        if peek.place is not None and peek.place in by_obj:
+            frozen.append((key, by_obj[peek.place]))
+            continue
+        walked = _walk(Path(key), scope, libraries_read)
         if walked is None:
             frozen.append((key, None))
+            continue
+        if walked.obj in by_obj:
+            frozen.append((key, by_obj[walked.obj]))
             continue
         folder = walked.obj.parent
         # 読んだ順（OBJ・MTL・絵）に数える 越えた時に示す物が、読んだ時の順と合う
@@ -871,19 +935,61 @@ def freeze_models(
             found = _open_checked(place, "texture", folder=folder, scope=scope)
             if found.place is not None and found.data is not None:
                 textures.append((name, found.place, keep(found.place, found.data)))
-        frozen.append(
-            (
-                key,
-                ModelFiles(
-                    obj=walked.obj,
-                    data=data,
-                    libraries=libraries,
-                    textures=tuple(textures),
-                    refused=walked.refused,
-                ),
-            )
+        files = ModelFiles(
+            obj=walked.obj,
+            data=data,
+            libraries=libraries,
+            textures=tuple(textures),
+            refused=walked.refused,
         )
+        by_obj[walked.obj] = files
+        frozen.append((key, files))
     return tuple(frozen)
+
+
+class ModelReads:
+    """同じプロセスの書き出しが描くのに使った、外の AI が置いたモデルの物の実体の場所
+
+    描く側（:class:`ModelStore`）が、書き出しのスレッドで外の AI のモデルを引くたびに足す
+    書き出しが描き終えた後、置く前（画面の側が写す前も）に、このどれかの許しが失われたかを見る
+    （#654 の CodeRabbit） 足すのと見るのが別のスレッドになりうるので錠で守る
+    """
+
+    def __init__(self) -> None:
+        self._places: dict[Path, None] = {}
+        self._lock = threading.Lock()
+
+    def add(self, places: Sequence[Path]) -> None:
+        with self._lock:
+            self._places.update(dict.fromkeys(places))
+
+    def places(self) -> tuple[Path, ...]:
+        with self._lock:
+            return tuple(self._places)
+
+
+_recording = threading.local()
+
+
+@contextmanager
+def recording_model_reads(reads: ModelReads) -> Iterator[None]:
+    """この中で、このスレッドの描く側が引いた外の AI のモデルの物を ``reads`` へ足す
+
+    スレッドごとにする 書き出しは呼んだスレッドで描き、画面のプレビューは別のスレッドで描くので、
+    プレビューが読んだ物を書き出しの見張りに混ぜない
+    """
+    before = getattr(_recording, "reads", None)
+    _recording.reads = reads
+    try:
+        yield
+    finally:
+        _recording.reads = before
+
+
+def _note_reads(model: Model | None) -> None:
+    reads: ModelReads | None = getattr(_recording, "reads", None)
+    if reads is not None and model is not None and model.reads:
+        reads.add(model.reads)
 
 
 class ModelStore:
@@ -919,10 +1025,12 @@ class ModelStore:
                     _signature(place) == seen for place, seen in cached.libraries
                 ):
                     self._models.move_to_end(key)
+                    _note_reads(cached)
                     return cached
                 del self._models[key]
         model = load_model(path, adjust, scope=scope)
         self._keep(key, model)
+        _note_reads(model)
         return model
 
     def _frozen(

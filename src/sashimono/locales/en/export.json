@@ -126,7 +126,6 @@
     "テキスト (*.txt)": "Text (*.txt)",
     "書き出しの途中で別のプロセスが落ちた: {error}": "Another process crashed during export: {error}",
     "書き出しの途中で外の AI に使わせる場所が狭まったので、書き出しを止めた 狭めた後の場所で、もう一度書き出してください": "The places outside AI may use were narrowed during export, so the export was stopped. Export again with the narrowed places.",
-    "書き出しに使う外の AI のモデルの素材が合わせて {limit} MiB を越えるので、書き出しを始めなかった 越えた所: {place}": "The files of the models placed by outside AI that this export uses exceed {limit} MiB in total, so the export was not started. Exceeded at: {place}",
     "使える映像コーデックが見つからない": "No usable video codec was found",
     "出力ファイルを開けない: {path} ({error})": "Cannot open the output file: {path} ({error})",
     "書き出したファイルを置き換えられない: {target} ({error})": "Cannot replace the exported file: {target} ({error})",

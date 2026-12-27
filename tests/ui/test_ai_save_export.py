@@ -767,7 +767,7 @@ class TestTheTargetChangingAfterApproval:
 
         monkeypatch.setattr(main_window, "backup_with_shelf", privately)
         note = window._back_up(project_file)
-        assert "自分だけが読める形で置いた" in note
+        assert "自分だけが読める形になった" in note
         assert "共有の読む許しがある古い控えは消していない" in note
 
     def test_a_screen_save_placed_only_for_the_saver_keeps_the_readable_generation(
@@ -777,6 +777,10 @@ class TestTheTargetChangingAfterApproval:
         # 消さない 消すと、戻す人が読める最後の世代を失う（#654 の CodeRabbit の講評）
         project_file = folder / "作品.sme"
         save_project(window._document.project, project_file)
+        if sys.platform != "win32":
+            # 前からある控えを共有の読む許しのある物にする 控えは作品の数字を写すので、umask が
+            # 077 の機械では持ち主だけの控えになり、持ち主だけの世代として数えられて消える
+            project_file.chmod(0o644)
         window._preferences = replace(window._preferences, backup=True, backup_generations=1)
         window._back_up(project_file)
         backups = state_root_for(window._preferences) / "backups"

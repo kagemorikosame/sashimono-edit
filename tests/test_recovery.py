@@ -1474,16 +1474,20 @@ def test_backups_placed_only_for_the_saver_are_kept_to_the_same_count(
 def test_a_reused_backup_placed_only_for_the_saver_is_told(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """同じ中身の控えを使い回す時も、棚の許しを読めず持ち主だけの物なら印を返す 返さないと、
-    同じ中身で保存し直した時だけ、戻す人が読めない事を知らせない（#654 の CodeRabbit）
+    """同じ中身の控えを使い回す時も、元の作品を読めた人がいたのに持ち主のほかに誰も読めない物なら
+    印を返す 返さないと、同じ中身で保存し直した時だけ、戻す人が読めない事を知らせない（#654 の
+    CodeRabbit）
     """
     from sashimono.core.io import recovery
 
     target = tmp_path / "本編.sme"
+    _shared_target(target)
     target.write_text("中身", "utf-8")
     first = recovery.backup_with_shelf(target, tmp_path / "state")
     assert first is not None and not first.private
-    monkeypatch.setattr(Folder, "lends_unknown", lambda _self: True, raising=False)
+    from sashimono import native
+
+    monkeypatch.setattr(native, "safe_io_readable_by_others", lambda _number: False)
     again = recovery.backup_with_shelf(target, tmp_path / "state", reuse=True)
     assert again is not None and not again.added
     assert again.private

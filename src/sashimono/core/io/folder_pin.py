@@ -227,13 +227,7 @@ class Folder:
         置く所と使い回す控えの照らしは、どちらもこの数字を使う 片方だけが棚の決まりを通すと、
         置いた後に広い数字で付け直すか、使い回せる控えを違う物と見て毎回作り直す
         """
-        return native.safe_io_inherited_mode(self._handle, str(self.path), mode)[0]
-
-    def lends_unknown(self) -> bool:
-        """このフォルダの受け継がせる許しを読めず、新しく置く物を持ち主だけにするか
-        （Linux で棚の既定の ACL を読めない時） 使い回す控えにも、置いた時と同じ知らせを出すため
-        """
-        return native.safe_io_inherited_mode(self._handle, str(self.path), 0o600)[1]
+        return native.safe_io_inherited_mode(self._handle, str(self.path), mode)
 
     def access_like_new(self, reader: BinaryIO) -> bool:
         """開いたファイル ``reader`` の許しが、このフォルダに今新しく置くなら付く物と同じか

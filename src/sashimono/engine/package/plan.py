@@ -390,45 +390,6 @@ def drawn_script_kinds(
     return tuple(seen)
 
 
-def drawn_outside_models(
-    project: Project, frame_range: tuple[int, int] | None = None
-) -> tuple[str, ...]:
-    """書き出す範囲（本編のコマ ``[頭, 尻)`` 省けば作品の全体）で描く、外の AI が置いたモデルの
-    欄の値（書いてあるままの文字 重なりを除いて出てきた順）
-
-    書き出しの子へ渡すモデルの写し（:attr:`~sashimono.engine.encode.export_job.AviUtlRuntime.models`）
-    に入れる物 数え方は :func:`drawn_script_kinds` と同じく、映るトラックの、切っていない絵を描く
-    クリップだけ 本編は範囲に重なるクリップだけを見て、そこに置いたシーンは中まで（深さの上限まで）
-    たどる 作品の全体（:func:`model_files_used`）から数えると、使わないシーンや範囲の外のクリップの
-    大きな絵まで書き出しの前に読んで持つ（#654 の CodeRabbit）
-    """
-    seen: dict[str, None] = {}
-    visited: dict[object, int] = {}
-
-    def walk(timeline: Timeline, depth: int, span: tuple[int, int] | None) -> None:
-        for track in timeline.active_picture_tracks():
-            for clip in track.clips:
-                if not clip.enabled or not project.draws_picture(track, clip):
-                    continue
-                if span is not None and not clip.overlaps(*span):
-                    continue
-                source = clip.source
-                if source is not None and source.kind == MODEL_KIND:
-                    value = source.params.get("file")
-                    if isinstance(value, str) and value and source.params.get("outside_ai") is True:
-                        seen.setdefault(value, None)
-                if clip.scene_id is None or depth >= MAX_SCENE_DEPTH:
-                    continue
-                scene = project.find_scene(clip.scene_id)
-                if scene is None or visited.get(clip.scene_id, MAX_SCENE_DEPTH + 1) <= depth + 1:
-                    continue
-                visited[clip.scene_id] = depth + 1
-                walk(scene.timeline, depth + 1, None)
-
-    walk(project.timeline, 0, frame_range)
-    return tuple(seen)
-
-
 def scripts_used(project: Project) -> tuple[str, ...]:
     """使っている AviUtl のスクリプトのファイル（重なりを除いて出てきた順）
 

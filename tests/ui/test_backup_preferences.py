@@ -1151,6 +1151,92 @@ class TestTheBackups:
         assert next(allowed for tag, allowed, _id in items if tag == 0x20) == expected & 0o7
         assert stat.S_IMODE((shelf / final).stat().st_mode) == expected
 
+    @staticmethod
+    def _lend_only_to(shelf: Path, user: int) -> None:
+        """棚の既定の ACL を、持ち主 rwx・名前付きの利用者 ``user`` r--・持ち主のグループ ---・
+        マスク r--・ほかの人 --- にする 付けられなければ飛ばす
+        """
+        import struct
+
+        if not sys.platform.startswith("linux"):
+            pytest.skip("Linux の ACL の話")
+        undefined = 0xFFFFFFFF
+        entries = [(0x01, 7, undefined), (0x02, 4, user), (0x04, 0, undefined)]
+        entries += [(0x10, 4, undefined), (0x20, 0, undefined)]
+        value = struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *entry) for entry in entries)
+        try:
+            os.setxattr(shelf, "system.posix_acl_default", value)
+        except OSError as exc:
+            pytest.skip(f"既定の ACL を付けられない: {exc}")
+
+    @staticmethod
+    def _nobody() -> int:
+        if not sys.platform.startswith("linux"):
+            pytest.skip("Linux の ACL の話")
+        import pwd
+
+        try:
+            return pwd.getpwnam("nobody").pw_uid
+        except KeyError:
+            pytest.skip("nobody の利用者が無い")
+
+    def test_a_named_user_who_could_not_read_the_project_cannot_read_the_backup_on_linux(
+        self, tmp_path: Path
+    ) -> None:
+        # 元の作品がグループだけに読ませる（0640）時、棚の既定の ACL の名前付きの利用者（グループの
+        # 外の人）は控えを読めない 元の作品を読めなかった人が棚を通して控えを読める（#654 の
+        # CodeRabbit の講評） 持ち主のほかに誰も読めないので、持ち主だけで置いたと返す
+        import struct
+
+        from sashimono.core.io import folder_pin
+
+        if not sys.platform.startswith("linux"):
+            pytest.skip("Linux の ACL の話")
+        nobody = self._nobody()
+        shelf = tmp_path / "棚"
+        shelf.mkdir()
+        self._lend_only_to(shelf, nobody)
+        temporary, final = ".控え.sme.copying", "控え.sme"
+        with folder_pin.folder_of(shelf, steady=True) as held:
+            with held.create_unshared(temporary, temporary + ".private") as writer:
+                writer.write(b"data")
+            found = held.stat(temporary)
+            result = held.place_inherited(temporary, final, (found.device, found.inode), 0o640)
+        assert result.private
+        placed = os.getxattr(shelf / final, "system.posix_acl_access")
+        items = [
+            struct.unpack_from("<HHI", placed, 4 + 8 * index)
+            for index in range((len(placed) - 4) // 8)
+        ]
+        mask = next(allowed for tag, allowed, _id in items if tag == 0x10)
+        named = next(allowed for tag, allowed, uid in items if tag == 0x02 and uid == nobody)
+        assert named & mask & 0o4 == 0
+
+    def test_old_generations_stay_when_the_backup_is_readable_only_by_the_saver_on_linux(
+        self, tmp_path: Path
+    ) -> None:
+        # 棚の既定の ACL を読めても、元の作品の数字との重なりで持ち主のほかに誰も読めない控えに
+        # なった時は、その保存で読める古い世代を片付けない 片付けると、戻す人が読める最後の世代を
+        # 知らせなしに消す（#654 の CodeRabbit の講評）
+        from sashimono.core.io import recovery
+
+        nobody = self._nobody()
+        target = tmp_path / "本編.sme"
+        target.write_text("中身 0", "utf-8")
+        target.chmod(0o640)
+        root = tmp_path / "state"
+        for number in range(2):
+            target.write_text(f"中身 {number}", "utf-8")
+            assert recovery.backup_with_shelf(target, root, keep=2) is not None
+        folder = recovery.backup_folder(target, root)
+        readable = sorted(folder.iterdir())
+        assert len(readable) == 2
+        self._lend_only_to(folder, nobody)
+        target.write_text("中身 2", "utf-8")
+        made = recovery.backup_with_shelf(target, root, keep=2)
+        assert made is not None and made.private
+        assert set(readable) <= set(folder.iterdir())
+
     def test_a_backup_is_placed_on_a_shelf_that_cannot_be_listed_on_linux(
         self, tmp_path: Path
     ) -> None:

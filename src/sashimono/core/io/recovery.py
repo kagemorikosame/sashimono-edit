@@ -851,7 +851,7 @@ def backup_with_shelf(
                     same = _same_digest_as_newest(held, take(None))
                     if same is not None and not _newer_elsewhere(target, identity, same, others):
                         held.verify()
-                        private = _reused_private(held, folder / same)
+                        private = _reused_private(held, folder / same, None)
                         return MadeBackup(folder / same, shelf, added=False, private=private)
                 temporary, taken = _take_into(held, take)
                 made, private = _place_taken(held, folder, temporary, taken)
@@ -873,7 +873,7 @@ def backup_with_shelf(
                 # 画面は既定の置き場へ控え直さない（#652 の CodeRabbit の指摘） 違えば
                 # FolderSwappedError（OSError）で下の失敗の道へ渡す
                 held.verify()
-                private = _reused_private(held, folder / same)
+                private = _reused_private(held, folder / same, _source_mode(origin, copied))
                 return MadeBackup(folder / same, shelf, added=False, private=private)
             made, private = _write_backup(held, folder, origin, copied)
             held.verify()
@@ -1037,15 +1037,29 @@ def _place_named(
         number += 1
 
 
-def _reused_private(held: Folder, reused: Path) -> bool:
-    """使い回す控えが、棚の許しを読めずに持ち主だけにした物か 置いた時と同じく知らせる
-
-    使い回す控えは、今新しく置くなら付く数字と同じ物だけ（:func:`_same_permissions`） 棚の
-    許しを読めない今は、それが持ち主だけの物になる 知らせないと、同じ中身で保存し直した時だけ
-    戻す人が読めない事を案内しない（#654 の CodeRabbit）
-    """
+def _source_mode(origin: Path, copied: CopiedOut | None) -> int | None:
+    """控えの元の権限の数字（使い捨ての写しからなら写した時の覚え） 見られなければ ``None``"""
+    if copied is not None:
+        return copied.mode
     try:
-        private = held.lends_unknown()
+        return origin.stat().st_mode
+    except OSError:
+        return None
+
+
+def _reused_private(held: Folder, reused: Path, source_mode: int | None) -> bool:
+    """使い回す控えが、元の作品を読めた人がいたのに持ち主のほかに誰も読めない物か 置いた時
+    （:meth:`Folder.place_inherited` の ``private``）と同じ決まりで見て、同じく知らせる
+
+    知らせないと、同じ中身で保存し直した時だけ戻す人が読めない事を案内しない（#654 の
+    CodeRabbit） ``source_mode`` は元の権限の数字 分からない時は読めた人がいたと見る（黙るより
+    知らせる側に倒す）
+    """
+    if source_mode is not None and source_mode & 0o044 == 0:
+        return False
+    try:
+        with held.open_read(reused.name) as reader:
+            private = not native.safe_io_readable_by_others(reader.fileno())
     except OSError:
         return False
     if private:
@@ -1056,19 +1070,19 @@ def _reused_private(held: Folder, reused: Path) -> bool:
 def _warn_private(placed: Path) -> None:
     """持ち主だけで置いた（使い回した）控えを記録に警告として残す（:func:`_tell_private`）"""
     _log.warning(
-        "控えの棚の許しを確かめられないので、控えは保存した人だけが読める形で置いた"
+        "控えは保存した人だけが読める形になった（棚の許しと元の作品の権限の重なり）"
         " 戻す人が別の人なら読めない 共有の読む許しがある古い控えは消していない: %s",
         placed,
     )
 
 
 def _tell_private(placed: Path, result: Placed) -> bool:
-    """持ち主だけで置いたなら記録に警告を残して真
+    """元の作品を読めた人がいたのに、控えを持ち主のほかに誰も読めないなら記録に警告を残して真
 
-    棚の既定の ACL を確かめられない時は、控えを広げずに持ち主だけで置く 確かめられない許しは
-    拒む項目を含みうるので、元の作品の数字で置くと、棚が拒んだ人まで控えを読める 一方で、戻す人が
-    保存した人と別の人なら、その人は新しい控えを読めない 置けた事は戻せる事を意味しないので、
-    黙らずに知らせる（#654 の CodeRabbit の講評） 画面は保存の知らせにも添える
+    控えの許しは棚の決まり（既定の ACL・読めない時は持ち主だけ）と元の作品の権限の重なりで、
+    広げない側に倒す その結果、戻す人が保存した人と別の人なら新しい控えを読めない事がある 置けた
+    事は戻せる事を意味しないので、黙らずに知らせる（#654 の CodeRabbit の講評） 画面は保存の
+    知らせにも添え、その保存では読める古い世代を片付けない
     """
     if result.private:
         _warn_private(placed)
@@ -1484,10 +1498,15 @@ def trim_backups(
 
 
 def _owner_only(held: Folder, name: str) -> bool:
-    """押さえた棚の控え ``name`` が持ち主だけの物か 確かめられなければ偽（消す方へ数えない）"""
+    """押さえた棚の控え ``name`` が持ち主だけの物か 確かめられなければ偽（消す方へ数えない）
+
+    効く読む権利で見る（:func:`sashimono.native.safe_io_readable_by_others`） 権限の数字だけで
+    見ると、Linux の ACL で持ち主のグループの項目が --- の控えは、数字のグループの分（マスク）が
+    r-- のまま読める物と数え、持ち主だけの世代の数に入らない
+    """
     try:
         with held.open_read(name) as reader:
-            return stat.S_IMODE(os.fstat(reader.fileno()).st_mode) & 0o077 == 0
+            return not native.safe_io_readable_by_others(reader.fileno())
     except OSError:
         return False
 
