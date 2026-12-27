@@ -41,7 +41,7 @@ rustup が入れる maturin は上の `.[dev]` で入る 無いと `tools/verify
 .venv\Scripts\python.exe tools\verify.py
 ```
 
-Rust の部品を組む → rustfmt と clippy と使用許諾の一覧 → ruff（書式・規約）→ mypy（strict）→ pytest → 句点 →
+Rust の部品を組む → rustfmt と clippy と cargo test と使用許諾の一覧 → ruff（書式・規約）→ mypy（strict）→ pytest → 句点 →
 試験の書き添えをまとめて走らせる **1 つでも落ちたら終了コードが非 0** CI もこれと同じものを走らせるので、
 手元で通れば CI でも通る Rust の部品は crate が変わったときだけ組み直す（下の「Rust で部品を書く」）
 
@@ -2055,7 +2055,7 @@ CPU で重い処理（音の加工・粒や雲のような生成物・ファイ�
 .venv\Scripts\python.exe tools\build_native.py lint
 ```
 
-1 行目は変わっていれば組む（verify の最初の段） 2 行目は rustfmt・clippy -D warnings・使用許諾の一覧を見る
+1 行目は変わっていれば組む（verify の最初の段） 2 行目は rustfmt・clippy -D warnings・cargo test（Rust の中の単体の試験 `#[cfg(test)]`）・使用許諾の一覧を見る
 
 - maturin で wheel を組み、中の拡張 1 つだけを `src/sashimono/native/` へ取り出す 本体の包みの組み方
   （hatchling）は変えない 本体を maturin で組むと、版の出どころが `Cargo.toml` と `__init__.py` に分かれる

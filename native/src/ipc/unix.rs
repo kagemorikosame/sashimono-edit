@@ -1024,7 +1024,12 @@ impl Connection {
             let error = io::Error::last_os_error();
             match error.kind() {
                 io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted => {}
-                io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe => {
+                // macOS は相手が閉じたソケットに ENOTCONN（NotConnected）を返す 閉じた事として
+                // 扱わないと、呼ぶ側に OS の失敗として届き、外の AI が受け口の再起動を待たずに
+                // 止まる（macOS の CI で test_pipe が os error 57 で落ちた #646 の子）
+                io::ErrorKind::ConnectionReset
+                | io::ErrorKind::BrokenPipe
+                | io::ErrorKind::NotConnected => {
                     return Ok(Some(Vec::new()));
                 }
                 _ => return Err(os("ソケットを読むの", &error)),
@@ -1063,7 +1068,10 @@ impl Connection {
             let error = io::Error::last_os_error();
             match error.kind() {
                 io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted => {}
-                io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe => return Ok(Some(0)),
+                // 読む時と同じく、macOS の ENOTCONN も相手が閉じた事として扱う
+                io::ErrorKind::ConnectionReset
+                | io::ErrorKind::BrokenPipe
+                | io::ErrorKind::NotConnected => return Ok(Some(0)),
                 _ => return Err(os("ソケットに書くの", &error)),
             }
         }
@@ -1080,5 +1088,29 @@ fn refused(error: &io::Error) -> Failure {
         Some(libc::ECONNREFUSED | libc::ENOENT) => Failure::NotFound("受け口が無い".into()),
         Some(libc::EACCES | libc::EPERM) => Failure::Denied("受け口の権限で断られた".into()),
         _ => os("アプリの受け口へ繋ぐの", error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 繋がっていないソケット どの Unix でも send が ENOTCONN を返す（macOS では相手が閉じた後にも
+    /// 返る 閉じた後の競りは起こし方が決まらないので、繋がっていない物で同じ失敗を起こす）
+    fn unconnected() -> Connection {
+        // SAFETY: 引数は定数で、返った手は下で OwnedFd に渡す
+        let raw = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
+        assert!(raw >= 0, "ソケットを作れない");
+        // SAFETY: 作ったばかりで誰も持っていない手を 1 度だけ渡す
+        let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+        set_flags(fd.as_raw_fd()).expect("ソケットの旗を立てられない");
+        Connection { fd }
+    }
+
+    #[test]
+    fn writing_to_a_socket_that_is_not_connected_counts_as_closed() {
+        let connection = unconnected();
+        let written = connection.write(b"x", Some(Duration::from_secs(5)), &[]);
+        assert!(matches!(written, Ok(Some(0))), "閉じた事にならない");
     }
 }
