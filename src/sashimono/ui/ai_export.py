@@ -29,7 +29,7 @@ from PySide6.QtCore import QObject, QThread, Signal
 
 from sashimono.ai.host import EXPORT_RUNNING, ToolError, reason_of
 from sashimono.ai.safety import pinned
-from sashimono.core.i18n import fill_later, tr_later
+from sashimono.core.i18n import fill_later, tr, tr_later
 from sashimono.core.io.atomic import Expected, copy_atomic, describe_waiting
 from sashimono.core.model import Project
 from sashimono.core.userdirs import cache_root
@@ -219,6 +219,15 @@ class _Worker(QObject):
                 # 片付けられずに溜まっている（または確かめられなかった） 黙ると、書き出すたびに
                 # 動画の大きさのファイルが増える
                 note += f"（{waiting}）"
+        if self._expect is not None and self._expect.unsynced:
+            # 置けたが名前を書き切れたかを確かめられなかった 置き換えは済んでいるので成功のまま
+            # 知らせる（作品の保存と同じ文言 #666） 黙ると、電源断で名前ごと消えうる事を人も AI も
+            # 知らずに、置けたと思って元の仮のファイルを捨てる
+            note += tr(
+                "（保存したが、名前をディスクへ書き切れたかを確かめられなかった 古い控えは"
+                "片付けずに残した 電源が切れる前にもう 1 度保存してください: {error}）",
+                error=self._expect.unsynced[0],
+            )
         # 何で書いたかを AI と人の両方へ伝える 黙っていると、AI が GPU で書いたと説明しかねない
         extra = "".join(f" {text}" for text in notes)
         self.finished.emit(f"{placed}{note}{extra}")

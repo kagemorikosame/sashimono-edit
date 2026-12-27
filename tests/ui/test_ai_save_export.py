@@ -700,6 +700,29 @@ class TestTheTargetChangingAfterApproval:
         assert result["state"] == "done", result
         assert target.read_bytes() == b"new video"
 
+    def test_an_export_whose_folder_was_not_synced_is_done_and_told(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、置けたのに名前を書き切れたかを確かめられなかった事を黙り、電源断で名前ごと
+        # 消えうるのを人も AI も知らない 置けた事は成功のまま（#666 の CodeRabbit の講評）
+        from sashimono.core.io.folder_pin import Folder
+
+        def refuse(_self: Folder) -> None:
+            raise OSError(5, "書き切れない")
+
+        target = folder / "完成.mp4"
+        target.write_bytes(b"previous")
+        self._fake_export(monkeypatch, lambda: None)
+        monkeypatch.setattr(Folder, "sync", refuse)
+        _asked, box = _drive(
+            window, _operation("export_video"), {"path": str(target), "wait_seconds": 60}
+        )
+        result = box.get("result")
+        assert isinstance(result, dict)
+        assert result["state"] == "done", result
+        assert "書き切れない" in json.dumps(result, ensure_ascii=False)
+        assert target.read_bytes() == b"new video"
+
     @HELD_WRITES
     def test_the_copy_for_older_versions_exists_before_the_new_project_is_placed(
         self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
