@@ -221,6 +221,9 @@ def test_clear_faces_of_one_model_overlap_in_depth_order(
     near_first, far_first = (np.asarray(_at(picture, 160, 90)) for picture in seen)
     # 両方の色が混ざって見える（片方が隠れていない）
     assert near_first[0] > 40 and near_first[2] > 40
+    # 手前の赤が上に重なる 奥の青を後に重ねる逆の順でも、どちらの書き方でも同じ絵になり、上の
+    # 突き合わせだけでは見落とす（#666 の CodeRabbit）
+    assert near_first[0] > near_first[2]
     assert np.abs(near_first - far_first).max() <= 2
 
 
