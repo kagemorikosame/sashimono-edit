@@ -799,17 +799,91 @@ def frozen_places(models: Sequence[tuple[str, ModelFiles | None]]) -> tuple[Path
     return tuple(dict.fromkeys(places))
 
 
-def capture_outside_models(
-    values: Sequence[str], scope: ModelScope
+#: 書き出しの子へ渡す外の AI のモデルの中身の合わせた上限（実体の場所ごとに 1 度だけ数える）
+#: 親が持ち、子へ送る間にもう 1 つ写し、子も持つので、使う量はおよそこの 3 倍になる 1 つの上限
+#: （:data:`MAX_MODEL_BYTES`）の 4 つ分にした 越える作品は、絵を落として続けると完成した動画だけ
+#: 白い材質になるので、どれで越えたかを示して始める前に止める（#654 の CodeRabbit の講評）
+MAX_FROZEN_MODEL_BYTES = 4 * MAX_MODEL_BYTES
+
+
+class ModelFreezeError(Exception):
+    """書き出しのモデルの写しが :data:`MAX_FROZEN_MODEL_BYTES` を越える ``place`` は越えた物"""
+
+    def __init__(self, place: Path, limit: int) -> None:
+        super().__init__(str(place))
+        self.place = place
+        self.limit = limit
+
+
+def freeze_models(
+    values: Sequence[str], scope: ModelScope, *, limit: int | None = None
 ) -> tuple[tuple[str, ModelFiles | None], ...]:
-    """外の AI のモデルの欄の値 ``values`` を、今の範囲 ``scope`` で読んだ写し
-    （:func:`freeze_outside_models` へ渡す物） 読めない物は ``None``（子では描かない）
+    """外の AI のモデルの欄の値 ``values`` を、範囲 ``scope`` で描く時と同じ決まりで読んだ写し
+    （:func:`freeze_outside_models` へ渡す物） OBJ を読めない物は ``None``（子では描かない）
+
+    依存の集まりと 1 つの上限は描く側（:func:`load_model` と :func:`read_model_texture`）と同じ
+    持ち出し用パッケージの絵の合わせた上限（:data:`MAX_MODEL_TEXTURE_BYTES`）は当てない 当てると、
+    プレビューで読める絵が書き出しでだけ白になる 同じ実体の場所の物は 1 度だけ読んで同じ中身を
+    使い回す（いくつものモデルが同じ大きな絵を使う時に、何度も持たない） 合わせた量が ``limit`` を
+    越えれば :class:`ModelFreezeError` 省けば :data:`MAX_FROZEN_MODEL_BYTES`
     """
+    if limit is None:
+        limit = MAX_FROZEN_MODEL_BYTES
+    held: dict[Path, bytes] = {}
+    spent = 0
+
+    def keep(place: Path, data: bytes) -> bytes:
+        nonlocal spent
+        known = held.get(place)
+        if known is not None:
+            return known
+        spent += len(data)
+        if spent > limit:
+            raise ModelFreezeError(place, limit)
+        held[place] = data
+        return data
+
+    frozen: list[tuple[str, ModelFiles | None]] = []
     # 鍵は描く側が引く形（``Path`` を通した文字）にそろえる 書いてあるままの文字だと、区切りの
     # 向きなどが違う時に描く側が写しを見つけられず、描かない
-    return tuple(
-        (str(Path(value)), model_files(Path(value), scope)) for value in dict.fromkeys(values)
-    )
+    for key in dict.fromkeys(str(Path(value)) for value in values):
+        walked = _walk(Path(key), scope)
+        if walked is None:
+            frozen.append((key, None))
+            continue
+        folder = walked.obj.parent
+        # 読んだ順（OBJ・MTL・絵）に数える 越えた時に示す物が、読んだ時の順と合う
+        data = keep(walked.obj, walked.data)
+        libraries = tuple(
+            (name, place, keep(place, content))
+            for name, place, content in walked.libraries
+            if place is not None and content is not None
+        )
+        textures: list[tuple[str, Path, bytes]] = []
+        for name, place in walked.textures.items():
+            if place is None:
+                continue
+            known = held.get(place)
+            if known is not None:
+                textures.append((name, place, known))
+                continue
+            # 描く時に読むのと同じく、読む直前に OBJ のフォルダと範囲で確かめ直して読む
+            found = _open_checked(place, "texture", folder=folder, scope=scope)
+            if found.place is not None and found.data is not None:
+                textures.append((name, found.place, keep(found.place, found.data)))
+        frozen.append(
+            (
+                key,
+                ModelFiles(
+                    obj=walked.obj,
+                    data=data,
+                    libraries=libraries,
+                    textures=tuple(textures),
+                    refused=walked.refused,
+                ),
+            )
+        )
+    return tuple(frozen)
 
 
 class ModelStore:

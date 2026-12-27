@@ -1407,6 +1407,15 @@ def _place_privately(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(Folder, "place_inherited", privately)
 
 
+def _shared_target(target: Path) -> None:
+    """作品をほかの人も読める数字で作る 控えは作品の数字を写すので、umask が 077 の機械でも、
+    前からある控えを共有の読む許しのある物にする（持ち主だけの物と数え分けるため）
+    """
+    target.write_text("", "utf-8")
+    if sys.platform != "win32":
+        target.chmod(0o644)
+
+
 def _generations(target: Path, root: Path) -> list[Path]:
     from sashimono.core.io import recovery
 
@@ -1423,6 +1432,7 @@ def test_a_backup_placed_only_for_the_saver_keeps_the_readable_generations(
 
     target = tmp_path / "本編.sme"
     root = tmp_path / "state"
+    _shared_target(target)
     for number in range(2):
         target.write_text(f"中身 {number}", "utf-8")
         assert recovery.backup_with_shelf(target, root, keep=2) is not None
@@ -1447,6 +1457,7 @@ def test_backups_placed_only_for_the_saver_are_kept_to_the_same_count(
 
     target = tmp_path / "本編.sme"
     root = tmp_path / "state"
+    _shared_target(target)
     target.write_text("中身 読める", "utf-8")
     assert recovery.backup_with_shelf(target, root, keep=2) is not None
     readable = _generations(target, root)

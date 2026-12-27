@@ -73,6 +73,7 @@ __all__ = [
     "MEASURED_EXPORT_SPEED",
     "AviUtlRuntime",
     "ExportOutcome",
+    "ScopeGuard",
     "export_anywhere",
     "export_job",
     "is_gl_unavailable",
@@ -130,7 +131,7 @@ class AviUtlRuntime:
     #: （作品を知らない呼び出しと、台本を描かない音声だけの書き出し）
     scripts: ScriptSnapshot | None = None
     #: 外の AI が置いたモデルの、始めた時に今の範囲で読んだ中身（欄の値 -> 中身 読めなければ
-    #: ``None`` :func:`~sashimono.engine.shapes3d.capture_outside_models`） 子はこの写しだけで
+    #: ``None`` :func:`~sashimono.engine.shapes3d.freeze_models`） 子はこの写しだけで
     #: 描き、モデルのファイルを開かない（台本の写しと同じ考え #654 の CodeRabbit の講評）
     #: ``None`` は写さない（作品を知らない呼び出し）
     models: tuple[tuple[str, ModelFiles | None], ...] | None = None
@@ -271,23 +272,56 @@ SCOPE_NARROWED_MESSAGE = tr_later(
 )
 
 
-def _outside_models(
-    project: Project, scope: ModelScope
-) -> tuple[tuple[str, ModelFiles | None], ...]:
-    """作品の外の AI が置いたモデルを、範囲 ``scope`` で今読んだ写し
+class ScopeGuard:
+    """外の AI に使わせる場所が書き出しの途中で狭まったかを、書き出しの後で写す側にも見せる物
 
-    :attr:`AviUtlRuntime.models` へ入れる
+    外の AI の書き出しは、エンジンが仮のファイルを仕上げた後に、画面の側が利用者の書き出し先へ
+    写す（:mod:`sashimono.ui.ai_export`） エンジンの中の確かめだけだと、仕上げた後に狭まった時に
+    画面の側が写す（#654 の CodeRabbit の講評） :func:`export_anywhere` が見張りをここへ渡し、
+    写す側は写す直前に :meth:`narrowed` を見る 見張りの無い書き出しではいつも偽
     """
-    from sashimono.engine.package.plan import model_files_used
-    from sashimono.engine.shapes3d import capture_outside_models
 
-    values = [value for value, origins in model_files_used(project).items() if True in origins]
-    return capture_outside_models(values, scope)
+    def __init__(self) -> None:
+        self._watch: Callable[[], bool] = lambda: False
+
+    def watch_with(self, watch: Callable[[], bool]) -> None:
+        """:func:`export_anywhere` が使う見張りを渡す"""
+        self._watch = watch
+
+    def narrowed(self) -> bool:
+        """書き出しに使った外の AI のモデルの素材の場所が、今の範囲で許されなくなったか"""
+        return self._watch()
 
 
-def _scope_watch(models: tuple[tuple[str, ModelFiles | None], ...]) -> Callable[[], bool]:
+def _outside_models(
+    project: Project, scope: ModelScope, frame_range: tuple[int, int] | None
+) -> tuple[tuple[str, ModelFiles | None], ...]:
+    """書き出す範囲で描く外の AI が置いたモデルを、範囲 ``scope`` で今読んだ写し
+
+    :attr:`AviUtlRuntime.models` へ入れる 合わせた量が上限を越えれば :class:`ExportError`
+    （絵を落として続けると、完成した動画だけ白い材質になる）
+    """
+    from sashimono.engine.package.plan import drawn_outside_models
+    from sashimono.engine.shapes3d import ModelFreezeError, freeze_models
+
+    try:
+        return freeze_models(drawn_outside_models(project, frame_range), scope)
+    except ModelFreezeError as exc:
+        raise ExportError(
+            fill_later(
+                "書き出しに使う外の AI のモデルの素材が合わせて {limit} MiB を越えるので、"
+                "書き出しを始めなかった 越えた所: {place}",
+                limit=exc.limit // (1024 * 1024),
+                place=exc.place,
+            )
+        ) from exc
+
+
+def _scope_watch(
+    models: tuple[tuple[str, ModelFiles | None], ...], started: ModelScope
+) -> Callable[[], bool]:
     """書き出しの子へ渡した外の AI のモデルの写し ``models`` のどれかの実体の場所が、今の範囲で
-    許されなくなったら真を返す物
+    許されなくなったら真を返す物 ``started`` は写しを読む前に取った範囲
 
     子は別のプロセスで、範囲は始めた時の写しを持つ 走っている子へ範囲を送り直す道（子と親の
     管）は進み具合と取り消しの印だけを運ぶ作りで、描いている途中の子が受け取れる所が無い 送り
@@ -304,7 +338,11 @@ def _scope_watch(models: tuple[tuple[str, ModelFiles | None], ...]) -> Callable[
     reads = frozen_places(models)
     if not reads:
         return lambda: False
-    seen = scope_now()
+    # 比べる基準は写しを読む前に取った範囲 読んだ後の今の範囲を基準にすると、読んでいる間に
+    # 狭めた範囲が基準になり、その後は範囲が変わらない限り確かめず、取り消した素材を置く
+    # （#654 の CodeRabbit） 初めの 1 度は、基準と同じでも必ず確かめる
+    seen = started
+    checked = False
     narrowed = False
 
     def still_allowed(place: Path, now: ModelScope) -> bool:
@@ -312,13 +350,14 @@ def _scope_watch(models: tuple[tuple[str, ModelFiles | None], ...]) -> Callable[
         return now.written_allows(place) and now.allows(place)
 
     def watch() -> bool:
-        nonlocal seen, narrowed
+        nonlocal seen, narrowed, checked
         if narrowed:
             return True
         now = scope_now()
-        if now == seen:
+        if checked and now == seen:
             return False
         seen = now
+        checked = True
         narrowed = not all(still_allowed(place, now) for place in reads)
         return narrowed
 
@@ -333,8 +372,12 @@ def export_anywhere(
     progress: Callable[[float], None] | None = None,
     should_cancel: Callable[[], bool] | None = None,
     notice: Callable[[str], None] | None = None,
+    guard: ScopeGuard | None = None,
 ) -> Path:
     """書き出す ``separate_process`` なら別のプロセスで（:func:`export_project` と同じ約束）
+
+    ``guard`` を渡すと、外の AI に使わせる場所の見張りを渡す 書き出した物を別の所へ写す呼び出し
+    （外の AI の書き出し）が、写す直前にも狭まったかを見るため（:class:`ScopeGuard`）
 
     子を起こせない・子で GL を作れない機械では、このプロセス（呼んだスレッド）で書き出し直す
     子が書き出しの途中で落ちたときは戻さない（素材のせいで FFmpeg が落ちたのなら、今度は
@@ -374,11 +417,23 @@ def export_anywhere(
         scratch = scratch_beside(target)
         runtime = AviUtlRuntime.capture(scripts)
         # 外の AI が置いたモデルは、始めた時の範囲で親が読んで子へ渡す 子は書き出しの間ファイルを
-        # 読み直さない（:func:`~sashimono.engine.shapes3d.freeze_outside_models`）
-        runtime = dataclasses.replace(runtime, models=_outside_models(project, runtime.model_scope))
+        # 読み直さない（:func:`~sashimono.engine.shapes3d.freeze_outside_models`） 書き出す範囲で
+        # 描く物だけを読む 音声だけの書き出しはモデルを描かないので読まず、空の写しを渡す
+        # （子は何も開かない 台本の写しを取らないのと同じ）
+        models = (
+            ()
+            if chosen.audio_only
+            else _outside_models(project, runtime.model_scope, settings.frame_range)
+        )
+        runtime = dataclasses.replace(runtime, models=models)
         # 外の AI に使わせる場所が書き出しの途中で狭まったら子を止める（:func:`_scope_watch`）
         # 同じプロセスで書く時は、描くたびに今の範囲を引くので要らない
-        watch = _scope_watch(runtime.models or ())
+        watch = _scope_watch(models, runtime.model_scope)
+        if guard is not None:
+            guard.watch_with(watch)
+        if watch():
+            # 写しを読んでいる間に狭まった 子を起こさずに止める
+            raise ExportError(SCOPE_NARROWED_MESSAGE)
         narrowed = False
 
         def stop() -> bool:

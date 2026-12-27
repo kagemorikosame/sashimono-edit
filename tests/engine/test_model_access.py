@@ -581,6 +581,197 @@ def test_an_export_child_opens_no_model_files(
     assert stops == [False]
 
 
+def _shared_model(tmp_path: Path, texture: str = "t.png") -> tuple[Path, ModelScope]:
+    """絵を 1 枚使う外の AI のモデルと、それを読んでよい範囲"""
+    shared = tmp_path / "共有"
+    shared.mkdir(exist_ok=True)
+    (shared / texture).write_bytes(b"\x89PNG\r\n\x1a\n")
+    (shared / "a.mtl").write_text(f"newmtl red\nKd 1 0 0\nmap_Kd {texture}\n", encoding="utf-8")
+    obj = shared / "形.obj"
+    obj.write_text(f"mtllib a.mtl\n{_TRIANGLE}usemtl red\nf 1 2 3\n", encoding="utf-8")
+    return obj, ModelScope(folders=((str(shared), "効果音"),), ai_categories=("効果音",))
+
+
+def test_an_export_is_stopped_when_the_scope_narrows_while_its_models_are_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """書き出しのモデルの写しを読んでいる間に範囲を狭めたら、子を起こさずに止める 読んだ後の範囲を
+    見張りの基準にすると、狭めた範囲が基準になって確かめず、取り消した素材で書き出す（#654 の
+    CodeRabbit の講評）
+    """
+    from sashimono.engine.encode import export_job
+    from sashimono.engine.encode.exporter import ExportError, ExportSettings
+
+    obj, scope = _shared_model(tmp_path)
+    current = [scope]
+    plain = shapes3d._walk
+
+    def narrowing(path: Path, used: ModelScope | None) -> Any:
+        walked = plain(path, used)
+        current[0] = ModelScope(project_folder=str(tmp_path / "作品"))
+        return walked
+
+    started: list[object] = []
+
+    def fake(_job: object, kwargs: dict[str, Any], **options: Any) -> export_job.ExportOutcome:
+        started.append(kwargs)
+        stopped = bool(options["should_cancel"]())
+        written = kwargs["settings"].path
+        written.write_bytes(b"made")
+        return export_job.ExportOutcome(path=str(written), notes=(), cancelled=stopped)
+
+    monkeypatch.setattr(shapes3d, "_walk", narrowing)
+    monkeypatch.setattr(export_job, "run_in_process", fake)
+    target = tmp_path / "出力.mp4"
+    set_scope_source(lambda: current[0])
+    try:
+        with pytest.raises(ExportError, match="狭まった"):
+            export_job.export_anywhere(
+                _outside_model_project(obj),
+                ExportSettings(path=target, video_codec="libx264"),
+                separate_process=True,
+            )
+    finally:
+        set_scope_source(None)
+    assert not target.exists()
+
+
+def test_an_audio_only_export_does_not_read_the_models(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """音声だけの書き出しはモデルを描かないので、写しを読まず空の写しを渡す 読むと、音声だけの人に
+    素材の読み込みを待たせ、範囲が狭まれば音声まで断る（#654 の CodeRabbit の講評）
+    """
+    from sashimono.engine.encode import export_job
+    from sashimono.engine.encode.exporter import ExportSettings
+
+    obj, scope = _shared_model(tmp_path)
+    walked: list[Path] = []
+    plain = shapes3d._walk
+
+    def counted(path: Path, used: ModelScope | None) -> Any:
+        walked.append(path)
+        return plain(path, used)
+
+    sent: list[Any] = []
+
+    def fake(_job: object, kwargs: dict[str, Any], **options: Any) -> export_job.ExportOutcome:
+        sent.append(kwargs["runtime"])
+        written = kwargs["settings"].path
+        written.write_bytes(b"made")
+        return export_job.ExportOutcome(path=str(written), notes=(), cancelled=False)
+
+    monkeypatch.setattr(shapes3d, "_walk", counted)
+    monkeypatch.setattr(export_job, "run_in_process", fake)
+    set_scope_source(lambda: scope)
+    try:
+        export_job.export_anywhere(
+            _outside_model_project(obj),
+            ExportSettings(path=tmp_path / "出力.wav"),
+            separate_process=True,
+        )
+    finally:
+        set_scope_source(None)
+    assert walked == []
+    assert [runtime.models for runtime in sent] == [()]
+
+
+def test_models_sharing_a_texture_hold_it_once(tmp_path: Path) -> None:
+    """同じ絵を使う 2 つのモデルの写しは、絵を 1 度だけ読んで同じ中身を持つ モデルごとに読むと、
+    同じ大きな絵をモデルの数だけ持つ（#654 の CodeRabbit の講評）
+    """
+    obj, scope = _shared_model(tmp_path)
+    other = obj.with_name("別.obj")
+    other.write_bytes(obj.read_bytes())
+    opened: list[Path] = []
+    plain = shapes3d._open_checked
+
+    def counted(path: Path, purpose: Any, **kwargs: Any) -> Any:
+        # 開いて場所を確かめるだけの物（read=False）は数えない 中身を読んだ数を見る
+        if purpose == "texture" and kwargs.get("read", True):
+            opened.append(path)
+        return plain(path, purpose, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(shapes3d, "_open_checked", counted)
+        frozen = shapes3d.freeze_models([str(obj), str(other)], scope)
+    first, second = (files for _value, files in frozen)
+    assert first is not None and second is not None
+    assert first.textures[0][2] is second.textures[0][2]
+    assert len([path for path in opened if path.name == "t.png"]) == 1
+
+
+def test_an_export_whose_models_are_too_large_is_not_started(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """書き出しの写しの合わせた量が上限を越えたら、どれで越えたかを示して始める前に止める 絵を
+    落として続けると、完成した動画だけ白い材質になる（#654 の CodeRabbit の講評）
+    """
+    from sashimono.engine.encode import export_job
+    from sashimono.engine.encode.exporter import ExportError, ExportSettings
+
+    obj, scope = _shared_model(tmp_path)
+    started: list[object] = []
+    monkeypatch.setattr(export_job, "run_in_process", lambda *a, **k: started.append(a))
+    monkeypatch.setattr(shapes3d, "MAX_FROZEN_MODEL_BYTES", obj.stat().st_size + 1)
+    target = tmp_path / "出力.mp4"
+    set_scope_source(lambda: scope)
+    try:
+        with pytest.raises(ExportError, match="始めなかった") as caught:
+            export_job.export_anywhere(
+                _outside_model_project(obj),
+                ExportSettings(path=target, video_codec="libx264"),
+                separate_process=True,
+            )
+    finally:
+        set_scope_source(None)
+    # OBJ までは上限の内で、次に読んだ MTL で越えた
+    assert "a.mtl" in str(caught.value)
+    assert started == []
+    assert not target.exists()
+
+
+def test_an_export_keeps_the_textures_the_preview_draws(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """プレビューで読める絵は書き出しの写しでも落とさない 持ち出し用パッケージの絵の合わせた上限で
+    読むと、プレビューで描く絵が書き出しでだけ白になる（#654 の CodeRabbit の講評）
+    """
+    shared = tmp_path / "共有"
+    shared.mkdir()
+    names = ("a.png", "b.png", "c.png")
+    for name in names:
+        (shared / name).write_bytes(b"\x89PNG\r\n\x1a\n" + name.encode())
+    (shared / "a.mtl").write_text(
+        "".join(f"newmtl m{n}\nKd 1 0 0\nmap_Kd {name}\n" for n, name in enumerate(names)),
+        encoding="utf-8",
+    )
+    faces = "".join(f"usemtl m{n}\nf 1 2 3\n" for n in range(len(names)))
+    obj = shared / "形.obj"
+    obj.write_text(f"mtllib a.mtl\n{_TRIANGLE}{faces}", encoding="utf-8")
+    scope = ModelScope(folders=((str(shared), "効果音"),), ai_categories=("効果音",))
+    # パッケージの絵の上限を 2 枚分にする（描く側には無い上限）
+    monkeypatch.setattr(shapes3d, "MAX_MODEL_TEXTURE_BYTES", 2 * len(b"\x89PNG\r\n\x1a\na.png"))
+    preview = shapes3d.load_model(obj, False, scope=scope)
+    assert preview is not None
+    drawn = {
+        texture.name: shapes3d.read_model_texture(preview, texture)
+        for texture, _first, _count in preview.parts
+        if texture is not None
+    }
+    assert sorted(drawn) == sorted(names) and all(drawn.values())
+    ((_value, files),) = shapes3d.freeze_models([str(obj)], scope)
+    assert files is not None
+    frozen = shapes3d.model_from_files(files, False)
+    assert frozen is not None
+    kept = {
+        texture.name: shapes3d.read_model_texture(frozen, texture)
+        for texture, _first, _count in frozen.parts
+        if texture is not None
+    }
+    assert kept == drawn
+
+
 def test_a_packaged_model_rewrites_only_the_files_it_keeps() -> None:
     """パッケージへ収める OBJ と MTL は、収めた名前へ付け替え、注釈と収めない場所を落とす"""
     obj = "# C:/Users/秘密\nmtllib a.mtl\nmtllib ../外.mtl\nv 0 0 0 # 点\n".encode()
