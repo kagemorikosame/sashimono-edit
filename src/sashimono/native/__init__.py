@@ -67,6 +67,7 @@ __all__ = [
     "safe_io_rename",
     "safe_io_set_stat",
     "safe_io_stat",
+    "safe_io_sync_folder",
     "safe_io_unlink",
 ]
 
@@ -273,6 +274,13 @@ def safe_io_folder_identity(handle: int) -> tuple[int, int]:
     with _loading():
         import sashimono.native._ext as _ext
     return _ext.safe_io_folder_identity(handle)
+
+
+def safe_io_sync_folder(handle: int) -> None:
+    """持っているフォルダの中の名前の付け替えを書き切る（Windows は何もしない）"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    _ext.safe_io_sync_folder(handle)
 
 
 def safe_io_folder_is(handle: int, path: str) -> bool:

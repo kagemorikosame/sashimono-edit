@@ -278,10 +278,35 @@ class TestAFailedWriteLeavesTheOldFile:
             order.append("replace")
             plain_rename(self, source, target, replace=replace)
 
+        plain_sync = Folder.sync
+
+        def sync(self: Folder) -> None:
+            order.append("sync folder")
+            plain_sync(self)
+
         monkeypatch.setattr(os, "fsync", fsync)
         monkeypatch.setattr(Folder, "rename", rename)
+        monkeypatch.setattr(Folder, "sync", sync)
         save_project(Project.create(), tmp_path / "本編.sme")
-        assert order == ["fsync", "replace"]
+        # 名前を付けた後にフォルダも書き切る 書き切らないと電源断で名前ごと消えうる（#646 の子）
+        assert order == ["fsync", "replace", "sync folder"]
+
+    def test_an_ordinary_write_does_not_wait_for_the_folder(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、数十秒おきの退避や設定の保存までフォルダの書き切りを待ち、遅いドライブで
+        # 引っかかる
+        synced: list[None] = []
+        monkeypatch.setattr(Folder, "sync", lambda _self: synced.append(None))
+        write_atomic(tmp_path / "preferences.json", "{}")
+        assert synced == []
+
+    def test_the_folder_is_synced_for_real(self, tmp_path: Path) -> None:
+        # 本物の OS の呼び出しが通る（Linux と macOS は fsync Windows は何もしない）
+        from sashimono.core.io.folder_pin import folder_of
+
+        with folder_of(tmp_path) as folder:
+            folder.sync()
 
 
 class TestLeftoversAreTidied:
