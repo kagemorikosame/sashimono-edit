@@ -81,6 +81,7 @@ __all__ = [
     "NEWER_KINDS",
     "NEWER_PARAMS",
     "NEWER_PARAM_NEEDS",
+    "NEWER_PARAM_RANGES",
     "NEWEST_FORMAT_VERSION",
     "PRE_UPGRADE_SUFFIX",
     "ProjectFileError",
@@ -1445,7 +1446,7 @@ def _uses_newer(entry: dict[str, Any]) -> bool:
     for name, plain in NEWER_PARAMS.get(kind, {}).items():
         if kind == "transform" and name in _TRANSFORM_DEPTH_FIELDS:
             continue
-        if not _differs_from(params.get(name), plain):
+        if not _differs_from(params.get(name), plain, NEWER_PARAM_RANGES.get((kind, name))):
             continue
         needed = NEWER_PARAM_NEEDS.get(name)
         if needed is None or any(value != 0.0 for value in _json_number(params.get(needed))):
@@ -1453,12 +1454,16 @@ def _uses_newer(entry: dict[str, Any]) -> bool:
     return False
 
 
-def _differs_from(raw: object, plain: object) -> bool:
+def _differs_from(
+    raw: object, plain: object, limits: tuple[float, float, bool] | None = None
+) -> bool:
     """書いた欄の値 ``raw`` が、前の本体と同じ絵になる値 ``plain`` と違う絵を描くか
 
     描く側の仕様（``coerce``）と同じ読み方で見る 書き方（``"amount": 50`` と ``50.0``・
     ``"absolute": "1"`` と ``true``）で版が変わると、前の版へ違う絵が黙って届く 読めない値は
     描く側が既定へ戻すので数えない 欄が無ければ既定のまま
+    ``limits`` は数の欄の範囲（:data:`NEWER_PARAM_RANGES`） 素の数は描く側と同じくこの範囲へ
+    収めてから比べる
     """
     if raw is None:
         return False
@@ -1469,15 +1474,74 @@ def _differs_from(raw: object, plain: object) -> bool:
         # 既定へ戻すので前と同じ絵 集合へ照らすと hash できない値で保存ごと落ちる
         return isinstance(raw, str) and raw in plain[1:]
     if isinstance(plain, int | float):
-        # 描く側が既定へ戻す値（無限・GPU の float に収まらない大きさ ``TrackSpec.scaled_at``）は
-        # 既定と同じ絵 版を上げると前の版で同じ絵を開けなくなる
-        return any(
-            value != plain
-            for value in _json_number(raw)
-            if math.isfinite(value) and abs(value) <= _GPU_FLOAT_LIMIT
-        )
+        return _number_differs(raw, float(plain), limits)
     return raw != plain
 
+
+def _number_differs(raw: object, plain: float, limits: tuple[float, float, bool] | None) -> bool:
+    """数の欄の書いた値 ``raw`` が、前の本体と同じ絵になる ``plain`` と違う絵を描くか
+
+    描く側が既定へ戻す値（無限・GPU の float に収まらない大きさ ``TrackSpec.scaled_at``）は
+    既定と同じ絵 版を上げると前の版で同じ絵を開けなくなる
+    素の数は描く側（``TrackSpec.coerce`` ``ValueSpec.coerce``）が欄の範囲へ収めるので、収めて
+    から比べる 収めずに比べると、``amount: 150``（描く側は 100 で前と同じ絵）を新しい版で書き、
+    前の版で開けなくする（#666 の CodeRabbit） アニメーションの値（``{"static"}``）は描く側が
+    収めないので、そのまま比べる
+    キーの値が違えば、キーの間に既定と違う値が必ず出る（``2e30`` から ``-2e30`` へ動くと間で 0 を
+    通る） キーの値だけを見て、既定へ戻る大きさのキーを外すと、間の値を数え落とす
+    （#666 の CodeRabbit） 値が 1 つにそろったキーは、曲線によらず間もその値なので静止と同じに見る
+    """
+    numbers = _json_number(raw)
+    if not numbers:
+        return False
+    if len(set(numbers)) > 1:
+        return True
+    (value,) = set(numbers)
+    if not math.isfinite(value) or abs(value) > _GPU_FLOAT_LIMIT:
+        return False
+    if limits is not None and isinstance(raw, bool | int | float):
+        low, high, whole = limits
+        if whole:
+            value = float(int(value))
+        value = min(max(value, low), high)
+    return value != plain
+
+
+#: :data:`NEWER_PARAMS` の数の欄の範囲（下・上・整数へ切り捨てるか） 素の数は描く側が収めるので
+#: 収めてから比べる（:func:`_number_differs`） コア層は効果の仕様を読まないので同じ数を持ち、
+#: 試験で効果の仕様と突き合わせる 効果として登録していない欄（カメラの制御の ``depth_blur``）は
+#: 範囲で収めないので載せない
+NEWER_PARAM_RANGES: dict[tuple[str, str], tuple[float, float, bool]] = {
+    ("blur", "aspect"): (-100.0, 100.0, False),
+    ("color_key", "luma_range"): (0.0, 4096.0, False),
+    ("color_key", "chroma_range"): (0.0, 4096.0, False),
+    ("edge_detect", "threshold"): (0.0, 100.0, False),
+    ("glow", "angle"): (-3600.0, 3600.0, False),
+    ("glow", "blur"): (0.0, 200.0, False),
+    ("glow", "spread"): (0.0, 1000.0, False),
+    ("glow", "ratio"): (0.0, 100.0, False),
+    ("inout_blur", "spread"): (-10.0, 10.0, False),
+    ("inout_getup", "force"): (-10.0, 10.0, False),
+    ("lens_blur", "light"): (0.0, 60.0, False),
+    ("mesh_deform", "amount"): (0.0, 100.0, False),
+    ("mesh_deform", "triangles"): (0.0, 100.0, True),
+    ("noise", "period_x"): (0.0, 100.0, False),
+    ("noise", "period_y"): (0.0, 100.0, False),
+    ("noise", "threshold"): (0.0, 100.0, False),
+    ("partial_filter", "feather_aspect"): (0.0, 1000000.0, False),
+    ("polar", "zoom"): (0.0, 1000.0, False),
+    ("polar", "rotation"): (-3600.0, 3600.0, False),
+    ("random_move", "angle"): (0.0, 360.0, False),
+    ("random_move", "period"): (0.0, 600.0, False),
+    ("reel_spin", "blur"): (0.0, 100.0, False),
+    ("region_blur", "feather_aspect"): (0.0, 1000000.0, False),
+    ("repeat_opacity", "rate"): (0.0, 60.0, False),
+    ("repeat_opacity", "duty"): (0.0, 100.0, False),
+    ("repeat_opacity", "rise"): (0.0, 100.0, False),
+    ("repeat_opacity", "fall"): (0.0, 100.0, False),
+    ("transform", "pos_z"): (-100000.0, 100000.0, False),
+    ("transform", "anchor_z"): (-100000.0, 100000.0, False),
+}
 
 #: 描く側が壊れた数と同じに既定へ戻す大きさ（:data:`sashimono.effects.spec.GPU_FLOAT_LIMIT`）
 #: コア層は効果の仕様を読まないので、同じ数を持つ 変えるときは両方そろえる（試験で突き合わせる）
@@ -1510,7 +1574,11 @@ def uses_newer(written: object) -> bool:
         if isinstance(value, dict):
             if _uses_newer(value):
                 return True
-            stack.extend(value.values())
+            # 効果と生成物の欄（``params``）の中はたどらない 欄の値（ParamValue）は効果を持たない
+            # たどると、台本の欄 ``{"kind": "snow"}`` を風景の種類と取り違え、新しい物を使って
+            # いないのに新しい版で書く（#666 の CodeRabbit）
+            entry = isinstance(value.get("kind"), str) and isinstance(value.get("params"), dict)
+            stack.extend(item for key, item in value.items() if not (entry and key == "params"))
         elif isinstance(value, list):
             stack.extend(value)
     return False

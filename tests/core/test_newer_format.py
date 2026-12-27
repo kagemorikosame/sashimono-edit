@@ -23,6 +23,7 @@ from sashimono.core.io.serialize import (
     FORMAT_VERSION,
     NEWER_KINDS,
     NEWER_PARAM_NEEDS,
+    NEWER_PARAM_RANGES,
     NEWER_PARAMS,
     NEWEST_FORMAT_VERSION,
     effect_to_json,
@@ -144,7 +145,8 @@ def _changed(spec: Any) -> Any:
     if isinstance(spec, TrackSpec | ValueSpec):
         default = spec.default_value()
         number = default.static if hasattr(default, "static") else default
-        return number + 1
+        # 範囲の中で動かす 素の数は描く側が範囲へ収めるので、上限の既定に 1 足すと同じ絵になる
+        return number + 1 if number + 1 <= spec.maximum else number - 1
     raise AssertionError(type(spec))
 
 
@@ -175,6 +177,63 @@ def test_a_listed_field_away_from_its_default_is_counted(kind: str, name: str) -
         assert uses_newer(written), (kind, name)
     # 種類の表から外しても欄で数える（カメラ制御の深度ぼけ）
     assert _uses_without_kind(written)
+
+
+def test_the_ranges_are_the_ones_the_renderer_clamps_to() -> None:
+    # 食い違うと、描く側が範囲へ収めて前と同じ絵になる素の数を新しい版で書くか、範囲の中で
+    # 違う絵になる値を前の版で書く（#666 の CodeRabbit）
+    expected: dict[tuple[str, str], tuple[float, float, bool]] = {}
+    for kind, fields in NEWER_PARAMS.items():
+        definition = registry.get(kind)
+        if definition is None:
+            continue
+        for name, plain in fields.items():
+            spec = definition.spec(name)
+            if isinstance(plain, bool) or not isinstance(spec, TrackSpec | ValueSpec):
+                continue
+            whole = isinstance(spec, ValueSpec)
+            expected[(kind, name)] = (float(spec.minimum), float(spec.maximum), whole)
+    assert expected == NEWER_PARAM_RANGES
+
+
+def test_a_plain_number_is_clamped_before_it_is_judged() -> None:
+    # 壊れると、``amount: 150``（描く側は上限の 100 に収めて 0.2.9 と同じ絵）を 5 で書き、0.2.9 の
+    # 一覧から消える アニメーションの値は描く側が収めないので新しい版のまま（#666 の CodeRabbit）
+    from sashimono.core.model import AnimatedValue
+
+    plain = Preset(name="強い", effects=(Effect(kind="mesh_deform", params={"amount": 150}),))
+    assert plain.to_dict()["version"] < PRESET_VERSION
+    animated = Preset(
+        name="強い",
+        effects=(Effect(kind="mesh_deform", params={"amount": AnimatedValue(150.0)}),),
+    )
+    assert animated.to_dict()["version"] == PRESET_VERSION
+
+
+def test_values_between_keys_are_judged() -> None:
+    # 壊れると、``2e30`` から ``-2e30`` へ動くキーを、どちらも既定へ戻る大きさとして外し、間の
+    # コマで 0 になる量を数え落として 0.2.9 へ違う絵を届ける（#666 の CodeRabbit）
+    from sashimono.core.model import AnimatedValue, Keyframe
+
+    moving = AnimatedValue(100.0, keyframes=(Keyframe(0, 2e30), Keyframe(10, -2e30)))
+    assert uses_newer(effect_to_json(Effect(kind="mesh_deform", params={"amount": moving})))
+    # 1 つの値にそろったキーは静止と同じ（既定へ戻る大きさは既定の絵）
+    still = AnimatedValue(100.0, keyframes=(Keyframe(0, 2e30), Keyframe(10, 2e30)))
+    assert not uses_newer(effect_to_json(Effect(kind="mesh_deform", params={"amount": still})))
+
+
+def test_a_field_named_kind_is_not_taken_for_the_kind_of_an_effect() -> None:
+    # 壊れると、``params={"kind": "snow"}`` を持つ台本のプリセットを風景の種類と取り違え、新しい物を
+    # 使っていないのに 5 で書いて 0.2.9 の一覧から消える（#666 の CodeRabbit）
+    preset = Preset(name="雪の台本", effects=(Effect(kind="aviutl:雪", params={"kind": "snow"}),))
+    assert preset.to_dict()["version"] < PRESET_VERSION
+    # 縁取りやシーンの中の効果はたどって数える
+    nested = Preset(
+        name="入れ子",
+        effects=(Effect(kind="aviutl:雪", params={"kind": "snow"}),),
+        source=GeneratedSource(kind=next(iter(sorted(NEWER_KINDS))), params={}),
+    )
+    assert nested.to_dict()["version"] == PRESET_VERSION
 
 
 def _uses_without_kind(written: dict[str, Any]) -> bool:
